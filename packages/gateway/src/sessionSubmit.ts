@@ -125,6 +125,7 @@ import { startMemoryTurnPolicyLease } from './memoryTurnPolicyLease.js'
 import { contextAuthorities, type ContextTurnHandle } from './contextAuthority.js'
 import { finalizeEfficiencyTurn, prepareEfficiencyTurnNote } from './agentEfficiencyGuard.js'
 import { log } from './sessionManagerLog.js'
+import { createPreInjectHistoryGuard } from './sessionTurnCancel.js'
 import {
   resolveDefaultWorkspaceCwd,
   isCommercialManagedRuntime,
@@ -625,7 +626,7 @@ export async function submit(
   let closeIdleWait: (() => void) | undefined
   const logicalTurnAbort = new AbortController()
   let closeHelpLogical: (() => void) | undefined
-  let logicalTurnRun: Promise<void> | null = null
+  let logicalTurnRun: Promise<void> | null = null; let historyGuard: ReturnType<typeof createPreInjectHistoryGuard> | undefined
   let pendingCheckpoint: PersistedCheckpointRecord | null = null
   let checkpointAcked = false
   if (queueTurn) {
@@ -1202,14 +1203,9 @@ export async function submit(
       providerResumeId = undefined
     }
     if (providerResumeId) session._contextRebuildNoticeSent = false
-    const nativeHandoff =
-      consumingModelSwitch &&
-      transition &&
-      transition.sourceEngine !== session.providerTag &&
-      transition.summaryText &&
-      transition.summaryInjected !== true
-        ? transition
-        : null
+    historyGuard = createPreInjectHistoryGuard(session)
+    const nativeHandoff = consumingModelSwitch && transition && transition.sourceEngine !== session.providerTag && transition.summaryText && transition.summaryInjected !== true ? transition : null
+    historyGuard.bindNativeHandoff(nativeHandoff)
     if (nativeHandoff) {
       let historyForMedia = effectiveMasterHistoricalMessages
       if (!historyForMedia) {
@@ -1405,8 +1401,7 @@ export async function submit(
       logicalTurnAbort.signal,
       consumingModelSwitch ? [] : contextOverflowRetryInputs,
       opts?.automaticRetryState,
-      consumingModelSwitch ? transition : undefined,
-      opts?.grokExecutionDescriptor,
+      consumingModelSwitch ? transition : undefined, opts?.grokExecutionDescriptor, historyGuard.restore,
     )
     try {
       await Promise.race([logicalTurnRun, livenessPromise])
@@ -1454,7 +1449,7 @@ export async function submit(
         err,
       )
     } else {
-      unhandledTurnError = err
+      historyGuard?.restoreIfNotStarted(logicalTurnRun); unhandledTurnError = err
       throw err
     }
   } finally {

@@ -169,37 +169,17 @@ function stampGatewayToolEffect(tool: TurnToolEntry): TurnToolEntry {
 function _asEngineErrorEvent(event: GatewayEngineErrorEvent): SessionStreamEvent {
   return event as unknown as SessionStreamEvent
 }
-
-function throwIfLogicalTurnCancelled(signal: AbortSignal | undefined): void {
-  if (!signal?.aborted) return
-  throw signal.reason instanceof Error ? signal.reason : new Error('logical turn cancelled')
+function getTurnCancellationDeps() {
+  return {
+    tapeErrorCodeForGenericFailure: _tapeErrorCodeForGenericFailure, wireTerminalCodeForTape: _wireTerminalCodeForTape,
+    activeGoalAttribution, persistServerAuthoredTurnOutcome, scheduleSessionOutputAssetCollection,
+    sessionPersistQueuedNotice: SESSION_PERSIST_QUEUED_NOTICE, takeDurableEventOrdinal, asEngineErrorEvent: _asEngineErrorEvent,
+    createTurnUsageRecorder, mapTurnTerminalStatus,
+  }
 }
 
-function waitForRetryChunk(ms: number, signal: AbortSignal | undefined): Promise<void> {
-  throwIfLogicalTurnCancelled(signal)
-  if (!signal) return new Promise((resolve) => setTimeout(resolve, ms))
-  return new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer)
-      reject(signal.reason instanceof Error ? signal.reason : new Error('logical turn cancelled'))
-    }
-    const timer = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort)
-      resolve()
-    }, ms)
-    signal.addEventListener('abort', onAbort, { once: true })
-  })
-}
-
-/** Long Retry-After dates must never overflow Node's timer into a 1ms retry. */
-export async function waitForRetryDelay(ms: number, signal: AbortSignal | undefined): Promise<void> {
-  throwIfLogicalTurnCancelled(signal)
-  const deadline = Date.now() + ms
-  do {
-    await waitForRetryChunk(Math.min(60_000, Math.max(0, deadline - Date.now())), signal)
-    throwIfLogicalTurnCancelled(signal)
-  } while (Date.now() < deadline)
-}
+import { abortRetryLoopIfCancelled, type AttemptTerminalOutcome, canRetryAttemptErrorSummary, extractMemoryObservationText, isMatchingRejectedDispatch, LogicalTurnCancellationSettledError, LogicalTurnInterruptError, markAttemptTerminal, settleAttemptCatchOrCancel, waitForRetryDelay, waitRetryDelayOrCancel } from './sessionTurnCancel.js'
+export { LogicalTurnInterruptError, waitForRetryDelay } from './sessionTurnCancel.js'
 
 /**
  * 触发 v3MasterSink server-authored 持久化的 channel 白名单。
@@ -451,8 +431,7 @@ export async function _runOneTurn(
   retryTransientErrors = false,
   attemptOrdinal = 0,
   automaticRetryState?: AutomaticRetryState,
-  modelSwitchTransition?: AgentSession['_modelSwitchTransition'],
-  grokExecutionDescriptor?: GrokExecutionDescriptor,
+  modelSwitchTransition?: AgentSession['_modelSwitchTransition'], grokExecutionDescriptor?: GrokExecutionDescriptor, attemptOutcome?: AttemptTerminalOutcome,
 ): Promise<void> {
   const { runner } = session
   // B7: Fail-closed default — only flipped to 'completed' when a real non-error completed terminal settles.
@@ -1071,7 +1050,7 @@ export async function _runOneTurn(
       if (terminalPersistenceClaim !== 'none') {
         return partialPersistencePromise ?? Promise.resolve()
       }
-      terminalPersistenceClaim = 'partial'
+      terminalPersistenceClaim = 'partial'; markAttemptTerminal(attemptOutcome)
       partialPersistencePromise = (async () => {
         let persistenceAcknowledged = !MASTER_SINK_PERSIST_CHANNELS.has(session.channel)
         let persistenceQueuedToOutbox = false
@@ -1335,7 +1314,7 @@ export async function _runOneTurn(
         }
         await persistTerminalSnapshot?.(status, reason, errorCode, true, waiveReason)
       })()
-      return terminalRequestPromise
+      markAttemptTerminal(attemptOutcome, terminalRequestPromise); return terminalRequestPromise
     }
     session._persistActiveTurn = requestTerminalPersistence
 
@@ -1576,8 +1555,7 @@ export async function _runOneTurn(
       const allowUniversalOverflowRetry =
         universalOverflowIsSafeToRetry && (retryTransientErrors || Boolean(session.runner.executionBackend)) && (await hasCompactableSessionHistory(session))
       if (
-        result?.isError &&
-        transientContinuationIsSafe &&
+        canRetryAttemptErrorSummary(result, requestedTerminal, transientContinuationIsSafe) &&
         (allowUniversalOverflowRetry ||
           (retryTransientErrors && (TRANSIENT_RETRY_ERROR_CODES.has(transientErrorClass) || contextOverflowIsSafeToRetry)))
       ) {
@@ -1887,7 +1865,7 @@ export async function _runOneTurn(
       if (result) {
         const persistedResultStatus = terminalOverride?.status
           ?? (result.isError || result.errorDetail !== undefined || result.errorKind === 'auth' ? 'crashed' : 'completed')
-        terminalPersistenceClaim = 'complete'
+        terminalPersistenceClaim = 'complete'; markAttemptTerminal(attemptOutcome)
         flushTerminalBilling()
         const completedAssistantRaw = normalizeAssistantOutputUiFences(
           combineRetryAssistantOutput(
@@ -2608,7 +2586,7 @@ export async function runOneTurnWithRetry(
   contextOverflowRetryInputs: string[] = [],
   automaticRetryState?: AutomaticRetryState,
   modelSwitchTransition?: AgentSession['_modelSwitchTransition'],
-  grokExecutionDescriptor?: GrokExecutionDescriptor,
+  grokExecutionDescriptor?: GrokExecutionDescriptor, onZeroSubmitCancelled: () => void = () => {},
 ): Promise<void> {
   const retryState: AutomaticRetryState = automaticRetryState ?? {
     rootClientMessageId: clientMessageId ?? session.sessionKey,
@@ -2650,12 +2628,7 @@ export async function runOneTurnWithRetry(
     minimumLastTurn: session.turns,
     legacySessionIds: legacyId && legacyId !== session.sessionKey ? [legacyId] : [],
   })
-  const memoryObservationText =
-    typeof userTextOrBlocks === 'string'
-      ? userTextOrBlocks
-      : userTextOrBlocks
-          .flatMap((block) => (typeof block.text === 'string' ? [block.text] : []))
-          .join('\n')
+  const memoryObservationText = extractMemoryObservationText(userTextOrBlocks)
   await beginMemoryTurnTracking({
     sessionKey: session.sessionKey,
     turnIndex: projectedTurnIndex,
@@ -2718,20 +2691,13 @@ export async function runOneTurnWithRetry(
             dispatchContext.dispatchId,
             dispatchContext.attemptNo,
           )
-          if (
-            current?.state === 'rejected' &&
-            current.userId === dispatchContext.userId &&
-            current.sessionId === dispatchContext.sessionId &&
-            current.clientMessageId === dispatchContext.clientMessageId &&
-            current.dispatchId === dispatchContext.dispatchId &&
-            current.attemptNo === dispatchContext.attemptNo
-          ) {
+          if (current && isMatchingRejectedDispatch(current, dispatchContext)) {
             log.info('DISPATCH_QUEUED_CANCELLED_BEFORE_START', {
               dispatchId: current.dispatchId,
               attemptNo: current.attemptNo,
               state: current.state,
             })
-            return
+            onZeroSubmitCancelled(); return
           }
         } catch (err) {
           recordErr = err
@@ -2819,44 +2785,28 @@ export async function runOneTurnWithRetry(
   }
   const clearRetryStatus = (): void => onEvent({ kind: 'turn_status', status: null })
 
+  const cancelCtx = {
+    host: this, deps: getTurnCancellationDeps(), session, logicalTurnSignal, clientMessageId, turnIndex: projectedTurnIndex, turnKey, onEvent,
+    requestId, traceId, modelSwitchTransition, retryRuntimeEvents, retryAssistantSegments, retryThinkingSegments,
+    retryTools, retryStructuredBlocks, persistsToMasterSink: MASTER_SINK_PERSIST_CHANNELS.has(session.channel), onZeroSubmitCancelled,
+  }
   let attemptOrdinal = 0
   let overflowAutoCompactAttempted = false
+  try {
   for (;;) {
-    throwIfLogicalTurnCancelled(logicalTurnSignal)
+    await abortRetryLoopIfCancelled(cancelCtx, { checkPreStartFence: attemptOrdinal === 0, zeroSubmit: attemptOrdinal === 0 })
+    const attemptOutcome: AttemptTerminalOutcome = { terminalPersisted: false }
     try {
       await this._runOneTurn(
-        session,
-        retryInput,
-        onEvent,
-        requestId,
-        traceId,
-        collabAgentPolicy,
-        assistantMessageId,
-        thinkingMessageId,
-        toolMessageIdFactory,
-        turnKey,
-        clientMessageId,
-        modelAuthority,
-        retryRuntimeEvents,
-        retryAssistantSegments,
-        retryThinkingSegments,
-        retryTools,
-        retryStructuredBlocks,
-        queueLifecycle?.queueTurn === true,
-        false,
-        !phantomRetryUsed,
-        canRetry(),
-        attemptOrdinal,
-        retryState,
-        modelSwitchTransition,
-        grokExecutionDescriptor,
+        session, retryInput, onEvent, requestId, traceId, collabAgentPolicy,
+        assistantMessageId, thinkingMessageId, toolMessageIdFactory, turnKey, clientMessageId, modelAuthority,
+        retryRuntimeEvents, retryAssistantSegments, retryThinkingSegments, retryTools, retryStructuredBlocks,
+        queueLifecycle?.queueTurn === true, false, !phantomRetryUsed, canRetry(), attemptOrdinal, retryState,
+        modelSwitchTransition, grokExecutionDescriptor, attemptOutcome,
       )
       return // success
     } catch (err: any) {
-      // Liveness owns the terminal outcome for the complete logical turn.
-      // Never let an interrupted EngineTurnRun escape into another gateway
-      // retry attempt while the timeout path is persisting its exact tape.
-      throwIfLogicalTurnCancelled(logicalTurnSignal)
+      await settleAttemptCatchOrCancel(cancelCtx, attemptOutcome)
       const msg = err?.message ?? String(err)
       const isExplicitRemoteOverflow = err instanceof SafeUniversalOverflowRetryError && err.explicitPreAdmissionRejection
       // B4: Never blind-retry unknown remote errors; ONLY allow proven pre-admission overflow rejections.
@@ -2864,6 +2814,7 @@ export async function runOneTurnWithRetry(
       if (isExplicitRemoteOverflow && !overflowAutoCompactAttempted && retryAssistantSegments.length === 0) {
         overflowAutoCompactAttempted = true
         const recovered = await tryUniversalOverflowAutoCompact(this as unknown as SessionLifecycleHost, session, retryInput, onEvent)
+        await abortRetryLoopIfCancelled(cancelCtx)
         if (recovered) { retryInput = recovered; attemptOrdinal += 1; continue }
         if (session.runner.executionBackend) throw err
       }
@@ -2871,15 +2822,9 @@ export async function runOneTurnWithRetry(
       // Phantom turn: CCB 返回了不调模型的空 result(usage/cost/blocks 全为 0)。
       // 通常是 CCB 子进程长闲置后内部状态卡死,重启子进程能恢复。
       if (/PHANTOM_TURN/i.test(msg)) {
-        log.warn('phantom turn detected, restarting subprocess', {
-          sessionKey: session.sessionKey,
-          phantomRetryUsed,
-          ...(traceId ? { traceId } : {}),
-        })
-        // shutdown → 下次 submit() 会自动 respawn 一个干净的 CCB 进程。
-        // 子进程重启时 runner 的 'spawn' 事件会自动把 _lastCcbCumulativeCost 归零。
+        log.warn('phantom turn detected, restarting subprocess', { sessionKey: session.sessionKey, phantomRetryUsed, ...(traceId ? { traceId } : {}) })
         await session.runner.shutdown()
-        throwIfLogicalTurnCancelled(logicalTurnSignal)
+        await abortRetryLoopIfCancelled(cancelCtx)
         if (phantomRetryUsed) {
           return
         }
@@ -2929,6 +2874,7 @@ export async function runOneTurnWithRetry(
       if (!overflowAutoCompactAttempted && isUniversalOverflowError(msg, errorClass) && retryAssistantSegments.length === 0) {
         overflowAutoCompactAttempted = true
         const recovered = await tryUniversalOverflowAutoCompact(this as unknown as SessionLifecycleHost, session, retryInput, onEvent)
+        await abortRetryLoopIfCancelled(cancelCtx)
         if (recovered) { retryInput = recovered; attemptOrdinal += 1; continue }
       }
 
@@ -2971,12 +2917,12 @@ export async function runOneTurnWithRetry(
       // Match the only recovery action a user would take: continue the same
       // engine session. Codex/CC own tool and conversation continuation.
       retryInput = TRANSIENT_RETRY_INPUT
-      try {
-        await waitForRetryDelay(delay, logicalTurnSignal)
-      } finally {
-        clearRetryStatus()
-      }
+      await waitRetryDelayOrCancel(cancelCtx, delay, clearRetryStatus)
       attemptOrdinal += 1
     }
+  }
+  } catch (err) {
+    if (err instanceof LogicalTurnCancellationSettledError) return
+    throw err
   }
 }
