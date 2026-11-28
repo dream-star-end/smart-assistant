@@ -56,6 +56,7 @@ export interface AntigravityBrokerHookBinding {
   readonly mode?: ExecutionPolicyMode
   readonly timeoutSec?: number
   readonly trackCredFile?: (filePath: string) => void
+  readonly renew?: () => boolean
   readonly revoke?: () => void
 }
 

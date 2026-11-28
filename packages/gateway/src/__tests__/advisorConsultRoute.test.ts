@@ -691,6 +691,215 @@ describe('advisor consult route lifecycle', () => {
     assert.equal(otherUser.status, 401, JSON.stringify(otherUser.body))
   })
 
+  it('OCV5-935 P1-3: same-turn renewed v2 consult tokens carrying HMAC-signed receipt replay invocationId (200), while forged/cross-turn tokens return 401', async () => {
+    const { gw, billing } = await makeGateway()
+    const cfgVer = 'v1:advisor:gpt-6-astra'
+    const initialToken = issueConsultTurnToken({
+      agentId: 'main',
+      sessionKey: PARENT_KEY,
+      depth: 0,
+      turnKey: TURN_KEY,
+      turnIndex: 1,
+      collabMode: 'advisor',
+      configVersion: cfgVer,
+    })
+    const turnReceipt = hashConsultTurnToken(initialToken)
+
+    // 1. Register consultation with initial v2 token
+    const first = await http(
+      gw,
+      'POST',
+      '/api/agents/advisor/consult',
+      { question: 'check infinite turn receipt' },
+      {
+        [DELEGATE_CONTEXT_HEADER]: initialToken,
+        [CONSULT_INVOCATION_HEADER]: 'cinv-rolling-v2-1',
+      },
+    )
+    assert.equal(first.status, 200, JSON.stringify(first.body))
+    const rec = gw._advisorConsults.findById(first.body.consultId)
+    assert.equal(rec.tokenReceipt, turnReceipt)
+
+    // 2. Rotate same-turn v2 token twice (simulating >12h and >24h renewals) carrying `receipt: turnReceipt`
+    for (const offsetHours of [12, 24]) {
+      const rotatedToken = issueConsultTurnToken({
+        agentId: 'main',
+        sessionKey: PARENT_KEY,
+        depth: 0,
+        turnKey: TURN_KEY,
+        turnIndex: 1,
+        collabMode: 'advisor',
+        configVersion: cfgVer,
+        receipt: turnReceipt,
+        now: Date.now() + offsetHours * 60_000,
+      })
+      assert.notEqual(hashConsultTurnToken(rotatedToken), turnReceipt)
+      const replayed = await http(
+        gw,
+        'POST',
+        '/api/agents/advisor/consult',
+        { question: 'check infinite turn receipt' },
+        {
+          [DELEGATE_CONTEXT_HEADER]: rotatedToken,
+          [CONSULT_INVOCATION_HEADER]: 'cinv-rolling-v2-1',
+        },
+      )
+      assert.equal(replayed.status, 200, `offset ${offsetHours}h replay failed: ${JSON.stringify(replayed.body)}`)
+      assert.equal(replayed.body.reused, true)
+      assert.equal(replayed.body.advice, 'check the assertion first')
+    }
+    assert.equal(billing.admits.length, 1)
+    assert.equal(gw._spawnCount, 1)
+
+    // 3. Forged rotated payload with stolen `receipt` + bogus signature (`hmacOk = false`) MUST 401!
+    const forgedPayload = Buffer.from(
+      JSON.stringify({
+        v: 2,
+        agentId: 'main',
+        sessionKey: PARENT_KEY,
+        depth: 0,
+        iat: Date.now(),
+        exp: Date.now() + 3_600_000,
+        nonce: 'deadbeefdeadbeef',
+        turnKey: TURN_KEY,
+        turnIndex: 1,
+        collabMode: 'advisor',
+        configVersion: cfgVer,
+        receipt: turnReceipt,
+      }),
+    ).toString('base64url')
+    const forgedToken = `${forgedPayload}.forged-signature`
+    assert.equal(inspectConsultTurnToken(forgedToken)?.hmacOk, false)
+    const forgedRes = await http(
+      gw,
+      'POST',
+      '/api/agents/advisor/consult',
+      { question: 'check infinite turn receipt' },
+      {
+        [DELEGATE_CONTEXT_HEADER]: forgedToken,
+        [CONSULT_INVOCATION_HEADER]: 'cinv-rolling-v2-1',
+      },
+    )
+    assert.equal(forgedRes.status, 401, JSON.stringify(forgedRes.body))
+
+    // 4. Signed token with wrong receipt MUST 401!
+    const wrongReceiptToken = issueConsultTurnToken({
+      agentId: 'main',
+      sessionKey: PARENT_KEY,
+      depth: 0,
+      turnKey: TURN_KEY,
+      turnIndex: 1,
+      collabMode: 'advisor',
+      configVersion: cfgVer,
+      receipt: 'f'.repeat(64),
+    })
+    const wrongReceiptRes = await http(
+      gw,
+      'POST',
+      '/api/agents/advisor/consult',
+      { question: 'check infinite turn receipt' },
+      {
+        [DELEGATE_CONTEXT_HEADER]: wrongReceiptToken,
+        [CONSULT_INVOCATION_HEADER]: 'cinv-rolling-v2-1',
+      },
+    )
+    assert.equal(wrongReceiptRes.status, 401, JSON.stringify(wrongReceiptRes.body))
+
+    // 5. Consultation first registered using a renewed Token_1 (`claims.receipt = hash(Token_0)`):
+    //    - replays 200 with subsequent renewed Token_2 while HMAC key is live;
+    //    - after Gateway key rotation/restart (`hmacOk = false`), replays 200 ONLY with exact Token_1,
+    //      while Token_0 and Token_2 strictly return 401!
+    const token0 = issueConsultTurnToken({
+      agentId: 'main',
+      sessionKey: PARENT_KEY,
+      depth: 0,
+      turnKey: TURN_KEY,
+      turnIndex: 1,
+      collabMode: 'advisor',
+      configVersion: cfgVer,
+    })
+    const receipt0 = hashConsultTurnToken(token0)
+    const token1 = issueConsultTurnToken({
+      agentId: 'main',
+      sessionKey: PARENT_KEY,
+      depth: 0,
+      turnKey: TURN_KEY,
+      turnIndex: 1,
+      collabMode: 'advisor',
+      configVersion: cfgVer,
+      receipt: receipt0,
+      now: Date.now() + 13 * 3_600_000,
+    })
+    const token2 = issueConsultTurnToken({
+      agentId: 'main',
+      sessionKey: PARENT_KEY,
+      depth: 0,
+      turnKey: TURN_KEY,
+      turnIndex: 1,
+      collabMode: 'advisor',
+      configVersion: cfgVer,
+      receipt: receipt0,
+      now: Date.now() + 18 * 3_600_000,
+    })
+
+    const regWithRotated = await http(
+      gw,
+      'POST',
+      '/api/agents/advisor/consult',
+      { question: 'late consult after 13h renewal' },
+      {
+        [DELEGATE_CONTEXT_HEADER]: token1,
+        [CONSULT_INVOCATION_HEADER]: 'cinv-rolling-late-reg',
+      },
+    )
+    assert.equal(regWithRotated.status, 200, JSON.stringify(regWithRotated.body))
+
+    const replayLiveWithToken2 = await http(
+      gw,
+      'POST',
+      '/api/agents/advisor/consult',
+      { question: 'late consult after 13h renewal' },
+      {
+        [DELEGATE_CONTEXT_HEADER]: token2,
+        [CONSULT_INVOCATION_HEADER]: 'cinv-rolling-late-reg',
+      },
+    )
+    assert.equal(replayLiveWithToken2.status, 200, JSON.stringify(replayLiveWithToken2.body))
+    assert.equal(replayLiveWithToken2.body.reused, true)
+
+    // Rotate Gateway HMAC key (`hmacOk = false` post-restart):
+    resetDelegateContextKeyForTests()
+    gw.sessions.getByKey = () => undefined
+    assert.equal(inspectConsultTurnToken(token1, Date.now() + 13 * 3_600_000)?.hmacOk, false)
+
+    const replayAfterRestartExact = await http(
+      gw,
+      'POST',
+      '/api/agents/advisor/consult',
+      { question: 'late consult after 13h renewal' },
+      {
+        [DELEGATE_CONTEXT_HEADER]: token1,
+        [CONSULT_INVOCATION_HEADER]: 'cinv-rolling-late-reg',
+      },
+    )
+    assert.equal(replayAfterRestartExact.status, 200, JSON.stringify(replayAfterRestartExact.body))
+    assert.equal(replayAfterRestartExact.body.reused, true)
+
+    for (const nonRegisteringToken of [token0, token2]) {
+      const deniedAfterRestart = await http(
+        gw,
+        'POST',
+        '/api/agents/advisor/consult',
+        { question: 'late consult after 13h renewal' },
+        {
+          [DELEGATE_CONTEXT_HEADER]: nonRegisteringToken,
+          [CONSULT_INVOCATION_HEADER]: 'cinv-rolling-late-reg',
+        },
+      )
+      assert.equal(deniedAfterRestart.status, 401, JSON.stringify(deniedAfterRestart.body))
+    }
+  })
+
   it('in-flight replay waits for the original advice', async () => {
     const { gw, billing } = await makeGateway({ hangSubmit: true })
     gw._advisorConsultWaitMs = 2_000

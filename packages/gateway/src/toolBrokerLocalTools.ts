@@ -15,11 +15,90 @@ import type { RegisteredToolDefinition, ToolExecutionContext } from './execEnv/i
 import { killJobGroup, type BrokerBashJobManager } from './toolBrokerBashJobs.js'
 
 const MAX_LOCAL_TOOL_OUTPUT_BYTES = 1024 * 1024
+export const DEFAULT_TURN_KEEPALIVE_INTERVAL_MS = 5 * 60_000
+export const DEFAULT_BROKER_TOOL_PATH =
+  '/run/oc/platform/current/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+const SESSION_AGENT_ID_RE = /^agent:([^:]+):/
 const VALID_LIFECYCLE_CLASSES: ReadonlySet<string> = new Set([
   'ephemeral_turn',
   'managed_job',
   'daemon_service',
 ])
+
+export function buildDefaultBrokerToolEnv(homeDir: string): Readonly<Record<string, string>> {
+  return {
+    HOME: homeDir,
+    OPENCLAUDE_HOME: homeDir,
+    OC_MEMORY_POLICY_HOME: homeDir,
+    PATH: DEFAULT_BROKER_TOOL_PATH,
+    LANG: 'C.UTF-8',
+  }
+}
+
+export function buildScrubbedSessionToolEnv(
+  baseToolEnv: Readonly<Record<string, string | undefined>>,
+  sessionKey: string,
+): Record<string, string> {
+  const trimmedSession = sessionKey.trim()
+  const parsedAgentId = SESSION_AGENT_ID_RE.exec(trimmedSession)?.[1]?.trim()
+  const hasExplicitOpenClaudeAgent = Boolean(baseToolEnv.OPENCLAUDE_AGENT_ID?.trim())
+  const hasExplicitOcAgent = Boolean(baseToolEnv.OC_AGENT_ID?.trim())
+  return scrubToolBrokerEnv({
+    ...baseToolEnv,
+    ...(trimmedSession
+      ? {
+          OPENCLAUDE_SESSION_KEY: trimmedSession,
+          OC_SESSION_KEY: trimmedSession,
+        }
+      : {}),
+    ...(parsedAgentId && !hasExplicitOpenClaudeAgent ? { OPENCLAUDE_AGENT_ID: parsedAgentId } : {}),
+    ...(parsedAgentId && !hasExplicitOcAgent ? { OC_AGENT_ID: parsedAgentId } : {}),
+  })
+}
+
+export class ActiveTurnKeepaliveRegistry {
+  private readonly timers = new Map<string, ReturnType<typeof setInterval>>()
+  private readonly intervalMs: number
+
+  constructor(intervalMs = DEFAULT_TURN_KEEPALIVE_INTERVAL_MS) {
+    this.intervalMs = Number.isFinite(intervalMs) ? Math.floor(intervalMs) : DEFAULT_TURN_KEEPALIVE_INTERVAL_MS
+  }
+
+  get activeCount(): number {
+    return this.timers.size
+  }
+
+  start(sessionKey: string, turnId: string, onTick: () => boolean): () => void {
+    const key = `${sessionKey}\u0000${turnId}`
+    this.stop(sessionKey, turnId)
+    if (this.intervalMs <= 0) return () => {}
+    const timer = setInterval(() => {
+      if (!onTick()) this.clearExact(key, timer)
+    }, this.intervalMs)
+    timer.unref()
+    this.timers.set(key, timer)
+    return () => this.clearExact(key, timer)
+  }
+
+  stop(sessionKey: string, turnId: string): void {
+    const key = `${sessionKey}\u0000${turnId}`
+    const existing = this.timers.get(key)
+    if (existing !== undefined) {
+      this.timers.delete(key)
+      clearInterval(existing)
+    }
+  }
+
+  disposeAll(): void {
+    for (const timer of this.timers.values()) clearInterval(timer)
+    this.timers.clear()
+  }
+
+  private clearExact(key: string, timer: ReturnType<typeof setInterval>): void {
+    clearInterval(timer)
+    if (this.timers.get(key) === timer) this.timers.delete(key)
+  }
+}
 
 export function resolveBrokerWorkspacePath(
   rawPath: unknown,
@@ -188,7 +267,7 @@ function buildOcBashTool(deps: BrokerLocalToolsDeps): RegisteredToolDefinition {
         timeoutMs,
         killOnTimeout: args.kill_on_timeout === true,
         lifecycleClass,
-        env: scrubToolBrokerEnv(deps.baseToolEnv),
+        env: buildScrubbedSessionToolEnv(deps.baseToolEnv, ctx.sessionKey),
         signal: ctx.signal,
         onStdout: ctx.emitStdout,
         onStderr: ctx.emitStderr,

@@ -582,6 +582,8 @@ async function startRig(opts: {
   // CG2c — 注入 deps.appendCostCredits,可用于触发 billingLog.warn 路径(persist 抛错)。
   appendCostCredits?: UserChatBridgeDeps["appendCostCredits"];
   createCodexRoute?: UserChatBridgeDeps["createCodexRoute"];
+  renewCodexRoute?: UserChatBridgeDeps["renewCodexRoute"];
+  slotHeartbeatMs?: number;
   expireCodexRoute?: UserChatBridgeDeps["expireCodexRoute"];
   releaseGrokRouteLease?: UserChatBridgeDeps["releaseGrokRouteLease"];
   loadAllowedModelChecker?: UserChatBridgeDeps["loadAllowedModelChecker"];
@@ -692,6 +694,8 @@ async function startRig(opts: {
     pricing,
     codexBinding,
     createCodexRoute: opts.createCodexRoute,
+    renewCodexRoute: opts.renewCodexRoute,
+    slotHeartbeatMs: opts.slotHeartbeatMs,
     expireCodexRoute: opts.expireCodexRoute,
     releaseGrokRouteLease: opts.releaseGrokRouteLease,
     loadAllowedModelChecker: opts.loadAllowedModelChecker,
@@ -4406,6 +4410,120 @@ describe("OCV5-798 userChatBridge Codex speed tiers (readOnly / alias / capabili
       ws2.close();
     } finally {
       await stopRig(rigLegacyTakeover);
+    }
+  });
+
+  test("OCV5-935 P1-1: active Codex turn is NOT killed by CODEX_SESSION_MAX_MS and heartbeats both slot & api_relay route until terminal settlement", async () => {
+    const prevMax = process.env.CODEX_SESSION_MAX_MS;
+    process.env.CODEX_SESSION_MAX_MS = "1000";
+    const routeTok = "cd".repeat(32);
+    const renewedRoutes: string[] = [];
+    const expiredRoutes: string[] = [];
+
+    const rigKeepalive = await startRig({
+      slotHeartbeatMs: 25,
+      createCodexRoute: async () => ({
+        kind: "api_relay",
+        engine: "codex",
+        token: routeTok,
+        baseUrl: `http://127.0.0.1:18789/internal/v3/codex-relay/route/${routeTok}`,
+        modelProvider: "openai",
+        providerName: "OpenAI Relay",
+        wireApi: "responses",
+        preferredAuthMethod: "apikey",
+        disableResponseStorage: true,
+        groupId: "71",
+        credentialId: "72",
+      }),
+      renewCodexRoute: async (tok) => { renewedRoutes.push(tok); },
+      expireCodexRoute: async (tok) => { expiredRoutes.push(tok); },
+    });
+    rigKeepalive.pricing._setForTests([PRICING]);
+
+    try {
+      const containerOpenP = waitNextContainerSocket(rigKeepalive);
+      const ws = openClient(rigKeepalive.gatewayPort, await makeJwt("11"));
+      await waitOpen(ws);
+      const containerWs = await containerOpenP;
+
+      ws.send(JSON.stringify({
+        type: "inbound.message",
+        peer: { id: "codex-infinite-peer", kind: "dm" },
+        agentId: "codex",
+        model: "gpt-5.6-sol",
+        content: "long running codex turn",
+      }));
+
+      const fwd = JSON.parse((await waitContainerNextFrame(containerWs)).data) as Record<string, unknown>;
+      const reqId = fwd.requestId as string;
+      assert.ok(reqId);
+
+      // Hold the active turn past CODEX_SESSION_MAX_MS (1000ms): route must NOT expire!
+      await new Promise((r) => setTimeout(r, 1150));
+      assert.equal(expiredRoutes.length, 0, "active Codex route must NOT be expired by 10m/sessionMaxMs timeout");
+      assert.ok(renewedRoutes.length >= 5, `expected periodic route renewals while turn is live, got ${renewedRoutes.length}`);
+      assert.ok(renewedRoutes.every((t) => t === routeTok));
+
+      // Terminal billing frame settles and immediately expires route + clears heartbeat.
+      containerWs.send(JSON.stringify({
+        type: "outbound.codex_billing",
+        requestId: reqId,
+        engineSessionId: ENGINE_SID,
+        status: "success",
+        usage: { input_tokens: 100, output_tokens: 50 },
+      }));
+      const cost = await waitJsonFrameOfType(ws, "outbound.cost_charged");
+      assert.equal(cost.requestId, reqId);
+
+      await waitUntil(() => expiredRoutes.includes(routeTok));
+      const renewalsAtSettle = renewedRoutes.length;
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(renewedRoutes.length, renewalsAtSettle, "slotHeartbeat must stop immediately upon turn release");
+      ws.close();
+    } finally {
+      if (prevMax === undefined) Reflect.deleteProperty(process.env, "CODEX_SESSION_MAX_MS");
+      else process.env.CODEX_SESSION_MAX_MS = prevMax;
+      await stopRig(rigKeepalive);
+    }
+
+    // Also verify OAuth-bound Codex turns (no api_relay route) renew codexBinding slot past CODEX_SESSION_MAX_MS without premature release!
+    process.env.CODEX_SESSION_MAX_MS = "1000";
+    const rigOauth = await startRig({ slotHeartbeatMs: 25 });
+    try {
+      const containerOpenP = waitNextContainerSocket(rigOauth);
+      const ws = openClient(rigOauth.gatewayPort, await makeJwt("11"));
+      await waitOpen(ws);
+      const containerWs = await containerOpenP;
+
+      ws.send(JSON.stringify({
+        type: "inbound.message",
+        peer: { id: "codex-oauth-infinite-peer", kind: "dm" },
+        agentId: "codex",
+        model: "gpt-5.6-sol",
+        content: "long running oauth codex turn",
+      }));
+      const fwd = JSON.parse((await waitContainerNextFrame(containerWs)).data) as Record<string, unknown>;
+      const reqId = fwd.requestId as string;
+      assert.equal(rigOauth.binding.acquireCalls, 1);
+
+      await new Promise((r) => setTimeout(r, 1150));
+      assert.equal(rigOauth.binding.releaseCalls, 0, "active OAuth Codex slot must NOT be released by 10m/sessionMaxMs timeout");
+      assert.ok(rigOauth.binding.renewCalls >= 5, `expected slotHeartbeat renew calls, got ${rigOauth.binding.renewCalls}`);
+
+      containerWs.send(JSON.stringify({
+        type: "outbound.codex_billing",
+        requestId: reqId,
+        engineSessionId: ENGINE_SID,
+        status: "success",
+        usage: { input_tokens: 80, output_tokens: 40 },
+      }));
+      await waitJsonFrameOfType(ws, "outbound.cost_charged");
+      await waitUntil(() => rigOauth.binding.releaseCalls === 1);
+      ws.close();
+    } finally {
+      if (prevMax === undefined) Reflect.deleteProperty(process.env, "CODEX_SESSION_MAX_MS");
+      else process.env.CODEX_SESSION_MAX_MS = prevMax;
+      await stopRig(rigOauth);
     }
   });
 });

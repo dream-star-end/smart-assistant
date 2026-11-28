@@ -310,6 +310,48 @@ export function shouldRetryTurnStart(
   return true
 }
 
+export const CODEX_DELEGATE_CONTEXT_REFRESH_INTERVAL_MS = 4 * 60 * 60_000
+let delegateRefreshIntervalOverrideMs: number | null = null
+export function _setCodexDelegateContextRefreshMsForTests(ms: number | null): void { delegateRefreshIntervalOverrideMs = ms }
+type DelegateRefreshHost = { refreshDelegateContext: (traceId?: string, isActive?: () => boolean) => unknown }
+
+async function runPeriodicDelegateRefresh(host: DelegateRefreshHost, turnTraceId: string | undefined, isActive: () => boolean): Promise<void> {
+  if (!isActive()) return
+  try { await host.refreshDelegateContext(turnTraceId, isActive) } catch (err) { log.warn('codex delegate-context refresh failed', { traceId: turnTraceId, err: String(err) }) }
+}
+
+export async function startTurnDelegateContextRefresh(host: DelegateRefreshHost, turnTraceId: string | undefined): Promise<() => Promise<void>> {
+  let active = true
+  const isActive = () => active
+  await host.refreshDelegateContext(turnTraceId, isActive)
+  let inFlight: Promise<void> = Promise.resolve()
+  const timer = setInterval(() => { inFlight = inFlight.then(() => runPeriodicDelegateRefresh(host, turnTraceId, isActive)) }, delegateRefreshIntervalOverrideMs ?? CODEX_DELEGATE_CONTEXT_REFRESH_INTERVAL_MS)
+  timer.unref()
+  return async () => { active = false; clearInterval(timer); await inFlight }
+}
+
+function createFirstDeltaObserver(
+  host: Pick<CodexTurnExecutionHost, 'threadId'>,
+  turnTraceId: string | undefined,
+  timingStartedAt: number,
+): (message: { session_id?: unknown; event?: { delta?: { type?: string; text?: string; thinking?: string } } }) => void {
+  const seenDeltas = new Set<string>()
+  return (message) => {
+    const delta = message?.event?.delta
+    const stage =
+      delta?.type === 'text_delta' && delta.text?.length
+        ? 'first_text_delta'
+        : delta?.type === 'thinking_delta' && delta.thinking?.length
+          ? 'first_reasoning_delta'
+          : null
+    if (!stage || seenDeltas.has(stage) || message.session_id !== host.threadId) return
+    seenDeltas.add(stage)
+    log.info('codex_turn_timing', {
+      traceId: turnTraceId, threadId: host.threadId, stage, elapsedMs: performance.now() - timingStartedAt,
+    })
+  }
+}
+
 export async function runTurn(
   this: CodexTurnExecutionHost,
   prompt: string,
@@ -325,25 +367,9 @@ export async function runTurn(
   const timingStartedAt = performance.now()
   if (this._preheatPromise) await this._preheatPromise.catch(() => {})
   this.advisorReadOnly = readOnly
-  const seenDeltas = new Set<string>()
-  const observeFirstDelta = (message: any): void => {
-    const delta = message?.event?.delta
-    const stage =
-      delta?.type === 'text_delta' && delta.text?.length
-        ? 'first_text_delta'
-        : delta?.type === 'thinking_delta' && delta.thinking?.length
-          ? 'first_reasoning_delta'
-          : null
-    if (!stage || seenDeltas.has(stage) || message.session_id !== this.threadId) return
-    seenDeltas.add(stage)
-    log.info('codex_turn_timing', {
-      traceId: turnTraceId,
-      threadId: this.threadId,
-      stage,
-      elapsedMs: performance.now() - timingStartedAt,
-    })
-  }
+  const observeFirstDelta = createFirstDeltaObserver(this, turnTraceId, timingStartedAt)
   this.on('message', observeFirstDelta)
+  let stopDelegateContextRefresh: () => Promise<void> = async () => {}
   this.activeRequestId = requestId
   this.forcedShutdownResultEmitted = false
   this.settleAllPendingUserInputs('next turn started')
@@ -403,7 +429,7 @@ export async function runTurn(
       elapsedMs: performance.now() - timingStartedAt,
     })
     const threadStartedAt = performance.now()
-    this.refreshDelegateContext(turnTraceId)
+    stopDelegateContextRefresh = await startTurnDelegateContextRefresh(this, turnTraceId)
 
     if (!this.attached) {
       if (!this.threadId) {
@@ -760,6 +786,7 @@ export async function runTurn(
       ...(errorClass ? { errorClass } : {}),
     })
   } finally {
+    await stopDelegateContextRefresh()
     this.off('message', observeFirstDelta)
     this.currentCollabAgentPolicy = undefined
     this.activeRequestId = undefined

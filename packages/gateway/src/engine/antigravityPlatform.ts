@@ -28,7 +28,7 @@ import Database from 'better-sqlite3'
 import { type IdentityCompatRuntimeContext, identityCompatEnvironment } from '@openclaude/storage'
 
 import { paths } from '@openclaude/storage'
-import { issueParentCallerToken } from '../delegateContext.js'
+import { hashConsultTurnToken, issueConsultTurnToken, issueDelegateContextToken, issueParentCallerToken } from '../delegateContext.js'
 import { resolveMcpMemoryLaunch } from '../mcpMemoryEntry.js'
 import { parseLocalSwarmConcurrencyCap } from './antigravitySwarmConcurrency.js'
 import { PLATFORM_MEMORY_MCP_TOOLS } from './platformMemoryMcpTools.js'
@@ -40,9 +40,17 @@ import {
 } from './antigravityReadOnlyGuard.js'
 import {
   projectAntigravityTurnHooks,
+  resolveActiveAntigravityBrokerHook,
   type AntigravityBrokerHookArtifacts,
   type AntigravityBrokerHookBinding,
 } from './antigravityBrokerHook.js'
+import {
+  ANTIGRAVITY_CLI_TOKEN_FILE_TTL_MS,
+  antigravityCliTokenFileExpiry,
+  createAntigravityTurnCredentialRefresher,
+  formatAntigravityOauthTokenPayload,
+} from './antigravityTurnCredentials.js'
+export { ANTIGRAVITY_CLI_TOKEN_FILE_TTL_MS, antigravityCliTokenFileExpiry }
 
 export const ANTIGRAVITY_MCP_SERVER = 'openclaude-memory'
 /** MCP per-call timeout in seconds (`mcp_config.json` defaults to 180s without this). */
@@ -175,6 +183,8 @@ export interface AntigravityPlatformProjection {
   brokerHook?: AntigravityBrokerHookArtifacts | null
   /** Synchronously revokes turn-scoped broker hook/MCP tokens and unlinks private cred files (B02). */
   revokeTurnTokens?: (() => void) | null
+  /** Periodically renews turn-scoped broker tokens, CLI oauth expiry, and delegate-context HMAC token. */
+  refreshTurnCredentials?: (nowMs?: number) => Promise<void> | void
 }
 
 /** Limited (openid/userinfo) Google token minted by master for one turn. */
@@ -221,16 +231,6 @@ function writePrivate(path: string, value: string): void {
 function privateDir(path: string): string {
   mkdirSync(path, { recursive: true, mode: 0o700 })
   return path
-}
-
-/** Lifetime claimed in CLI token file (OCV5-556); outlives the 12h turn hard limit. */
-export const ANTIGRAVITY_CLI_TOKEN_FILE_TTL_MS = 24 * 60 * 60 * 1000
-
-/** max(real expiry, now + TTL); an unparseable real expiry counts as now. */
-export function antigravityCliTokenFileExpiry(realExpiresAt: string, nowMs: number = Date.now()): string {
-  const real = Date.parse(realExpiresAt)
-  const floor = nowMs + ANTIGRAVITY_CLI_TOKEN_FILE_TTL_MS
-  return new Date(Number.isFinite(real) && real > floor ? real : floor).toISOString()
 }
 
 /** Single-quoted in .profile and joined into PATH: no quotes, colons or spaces. */
@@ -814,9 +814,45 @@ function buildAntigravityMcpServerEntry(params: {
   }
 }
 
-export function projectAntigravityPlatform(
+function installAntigravityTurnHooks(
   input: AntigravityPlatformInput,
-): AntigravityPlatformProjection {
+  dirs: { openClaudeHome: string; root: string; launchHome: string; configDir: string },
+  readOnly: boolean,
+  hermeticNoTools: boolean,
+) {
+  const mode = hermeticNoTools ? 'hermetic_no_tools' : readOnly ? 'read_only' : 'normal'
+  const binding = input.brokerHook !== undefined
+    ? input.brokerHook
+    : resolveActiveAntigravityBrokerHook({
+        sessionKey: input.sessionKey, gatewayPort: input.gatewayPort, mode,
+        ...(input.workspaceCwd ? { workspaceCwd: input.workspaceCwd } : {}),
+      })
+  const hooks = projectAntigravityTurnHooks({
+    launchHome: dirs.launchHome, configDir: dirs.configDir,
+    sharedConfigDir: join(dirs.root, 'home', '.gemini', 'config'),
+    credDir: join(dirs.openClaudeHome, 'tool-broker-runtime', 'turn-creds'),
+    ensurePrivateDir: privateDir, sessionKey: input.sessionKey, gatewayPort: input.gatewayPort,
+    readOnly, hermeticNoTools, ...(input.workspaceCwd ? { workspaceCwd: input.workspaceCwd } : {}),
+    explicitBrokerHook: binding,
+  })
+  return { ...hooks, renewBrokerTokens: binding?.renew ?? null }
+}
+
+function issueTurnDelegateToken(input: AntigravityPlatformInput, nowMs?: number, consultReceipt?: string): string {
+  const base = { agentId: input.agentId, sessionKey: input.sessionKey, traceId: input.traceId, depth: input.delegationDepth }
+  if (nowMs === undefined) return issueParentCallerToken({ ...base, consultTurn: input.consultTurn })
+  const consult = input.consultTurn
+  if (consult?.turnKey && consult.configVersion) {
+    return issueConsultTurnToken({
+      ...base, turnKey: consult.turnKey, turnIndex: consult.turnIndex,
+      collabMode: 'advisor', configVersion: consult.configVersion, now: nowMs,
+      ...(consultReceipt ? { receipt: consultReceipt } : {}),
+    })
+  }
+  return issueDelegateContextToken({ ...base, now: nowMs })
+}
+
+export function projectAntigravityPlatform(input: AntigravityPlatformInput): AntigravityPlatformProjection {
   const openClaudeHome = process.env.OPENCLAUDE_HOME?.trim() || paths.home
   const root = antigravityRoot()
   const stable = antigravityStableCliDir(root)
@@ -824,8 +860,7 @@ export function projectAntigravityPlatform(
   const hermeticNoTools = input.hermeticNoTools === true
   const readOnly = input.readOnly === true || hermeticNoTools
   const { launchHome, leaseId } = acquireAntigravityLaunchHome(root, openClaudeHome, input.sessionKey, {
-    readOnly,
-    traceId: input.traceId,
+    readOnly, traceId: input.traceId,
   })
   let revokeTurnTokens: (() => void) | null | undefined
   try {
@@ -833,20 +868,7 @@ export function projectAntigravityPlatform(
     const cliDir = privateDir(join(launchHome, '.gemini', 'antigravity-cli'))
     const configDir = privateDir(join(launchHome, '.gemini', 'config'))
     projectDisabledAuxiliarySwarmSkills(configDir)
-    const credDir = join(openClaudeHome, 'tool-broker-runtime', 'turn-creds')
-    const turnHooks = projectAntigravityTurnHooks({
-      launchHome,
-      configDir,
-      sharedConfigDir: join(root, 'home', '.gemini', 'config'),
-      credDir,
-      ensurePrivateDir: privateDir,
-      sessionKey: input.sessionKey,
-      gatewayPort: input.gatewayPort,
-      readOnly,
-      hermeticNoTools,
-      ...(input.workspaceCwd ? { workspaceCwd: input.workspaceCwd } : {}),
-      explicitBrokerHook: input.brokerHook,
-    })
+    const turnHooks = installAntigravityTurnHooks(input, { openClaudeHome, root, launchHome, configDir }, readOnly, hermeticNoTools)
     revokeTurnTokens = turnHooks.revokeTurnTokens
     linkShared(join(stable, 'conversations'), join(cliDir, 'conversations'))
     linkShared(join(stable, 'bin'), join(cliDir, 'bin'))
@@ -857,81 +879,48 @@ export function projectAntigravityPlatform(
     seedAntigravitySummaryCache(stable, cliDir)
     const cliTokenFileExpiry = antigravityCliTokenFileExpiry(input.credential.accessTokenExpiresAt)
     writePrivate(join(cliDir, 'settings.json'), `${JSON.stringify({}, null, 2)}\n`)
-    writePrivate(
-      join(cliDir, 'antigravity-oauth-token'),
-      `${JSON.stringify({
-        token: {
-          access_token: input.credential.accessToken,
-          token_type: 'Bearer',
-          refresh_token: '',
-          expiry: cliTokenFileExpiry,
-        },
-        auth_method: 'consumer',
-        ...(input.credential.idToken ? { id_token: input.credential.idToken } : {}),
-      })}\n`,
-    )
+    writePrivate(join(cliDir, 'antigravity-oauth-token'), formatAntigravityOauthTokenPayload(input.credential, cliTokenFileExpiry))
 
     const advertisedMcpTools: string[] = []
     let delegateContextFile: string | null = null
+    let consultReceipt: string | undefined
     const baselineSkillsDir = process.env.OPENCLAUDE_BASELINE_SKILLS_DIR?.trim() || undefined
     const rawLocalSwarmCap = process.env.OC_MAX_CONCURRENT_LOCAL_SWARMS
-    const localSwarmMaxConcurrent =
-      rawLocalSwarmCap !== undefined ? parseLocalSwarmConcurrencyCap(rawLocalSwarmCap) : undefined
+    const localSwarmMaxConcurrent = rawLocalSwarmCap !== undefined ? parseLocalSwarmConcurrencyCap(rawLocalSwarmCap) : undefined
     const servers: Record<string, unknown> = {}
-    const mcpLaunch = hermeticNoTools
-      ? null
-      : resolveMcpMemoryLaunch(input.claudeCodePath, { fallback: 'node-tsx' })
+    const mcpLaunch = hermeticNoTools ? null : resolveMcpMemoryLaunch(input.claudeCodePath, { fallback: 'node-tsx' })
     if (mcpLaunch && input.gatewayToken) {
       const tokenFile = join(launchHome, 'gateway-token')
       delegateContextFile = join(launchHome, 'delegate-context')
+      const initialDelegateToken = issueTurnDelegateToken(input)
+      consultReceipt = input.consultTurn?.turnKey ? hashConsultTurnToken(initialDelegateToken) : undefined
       writePrivate(tokenFile, input.gatewayToken)
-      writePrivate(
-        delegateContextFile,
-        `${issueParentCallerToken({
-          agentId: input.agentId,
-          sessionKey: input.sessionKey,
-          traceId: input.traceId,
-          depth: input.delegationDepth,
-          consultTurn: input.consultTurn,
-        })}\n`,
-      )
+      writePrivate(delegateContextFile, `${initialDelegateToken}\n`)
       servers[ANTIGRAVITY_MCP_SERVER] = buildAntigravityMcpServerEntry({
-        input,
-        mcpLaunch,
-        openClaudeHome,
-        tokenFile,
-        delegateContextFile,
-        readOnly,
-        mcpBrokerEnv: turnHooks.mcpBrokerEnv,
-        baselineSkillsDir,
+        input, mcpLaunch, openClaudeHome, tokenFile, delegateContextFile,
+        readOnly, mcpBrokerEnv: turnHooks.mcpBrokerEnv, baselineSkillsDir,
       })
       advertisedMcpTools.push(...(readOnly ? ANTIGRAVITY_READ_ONLY_MCP_TOOLS : ANTIGRAVITY_MEMORY_MCP_TOOLS))
     }
     writePrivate(join(configDir, 'mcp_config.json'), `${JSON.stringify({ mcpServers: servers }, null, 2)}\n`)
     const projection: AntigravityPlatformProjection = {
-      openClaudeHome,
-      root,
-      launchHome,
-      sessionBrainDir,
-      hostPathDir,
-      cacheDir,
-      advertisedMcpTools,
-      delegateContextFile,
+      openClaudeHome, root, launchHome, sessionBrainDir, hostPathDir, cacheDir,
+      advertisedMcpTools, delegateContextFile, cliTokenFileExpiry, readOnly,
       ...(baselineSkillsDir ? { baselineSkillsDir } : {}),
       ...(localSwarmMaxConcurrent !== undefined ? { localSwarmMaxConcurrent } : {}),
-      cliTokenFileExpiry,
-      readOnly,
       ...(hermeticNoTools ? { hermeticNoTools } : {}),
       readOnlyGuard: turnHooks.readOnlyGuard,
       ...(turnHooks.brokerHook ? { brokerHook: turnHooks.brokerHook } : {}),
       ...(turnHooks.revokeTurnTokens ? { revokeTurnTokens: turnHooks.revokeTurnTokens } : {}),
     }
-    Object.defineProperty(projection, LAUNCH_LEASE, {
-      value: leaseId,
-      enumerable: false,
-      configurable: false,
-      writable: false,
+    projection.refreshTurnCredentials = createAntigravityTurnCredentialRefresher({
+      launchHome, cliDir, credential: input.credential, delegateContextFile,
+      issueDelegateToken: delegateContextFile ? (nowMs) => issueTurnDelegateToken(input, nowMs, consultReceipt) : null,
+      renewBrokerTokens: turnHooks.renewBrokerTokens,
+      isLeaseActive: () => activeLaunchOwners.get(launchHome) === leaseId,
+      onTokenExpiryUpdated: (expiry) => { projection.cliTokenFileExpiry = expiry },
     })
+    Object.defineProperty(projection, LAUNCH_LEASE, { value: leaseId, enumerable: false, configurable: false, writable: false })
     return projection
   } catch (err) {
     revokeTurnTokens?.()

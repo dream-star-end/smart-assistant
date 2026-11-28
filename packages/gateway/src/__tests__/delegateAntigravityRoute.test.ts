@@ -225,6 +225,51 @@ describe('acquireDelegateAntigravityRoute', () => {
     }
   })
 
+  it('continues renewing past 725 heartbeats (>12h) while active and stops immediately on release()', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
+    const { fn, calls } = fetcher((call) =>
+      call.url.endsWith(DELEGATE_ANTIGRAVITY_ROUTE_RELEASE_PATH)
+        ? response(200, { ok: true, expired: true })
+        : response(200, routeBody()),
+    )
+    const result = await acquireDelegateAntigravityRoute({
+      requestId: REQUEST_ID,
+      log: LOG,
+      env: ENV,
+      fetcher: fn,
+      heartbeatMs: 60_000,
+      releaseRetryMs: 1,
+    })
+    assert.equal(result.ok, true)
+    const lease = (result as { lease: any }).lease
+
+    for (let i = 0; i < 730; i++) {
+      t.mock.timers.tick(60_000)
+    }
+    await new Promise((resolve) => setImmediate(resolve))
+
+    const renewsWhileLive = calls.filter((c) =>
+      c.url.endsWith(DELEGATE_ANTIGRAVITY_ROUTE_RENEW_PATH),
+    )
+    assert.equal(renewsWhileLive.length, 730, 'heartbeat must continue past the former 720-beat (12h) cap')
+
+    await lease.release()
+    for (let i = 0; i < 50; i++) {
+      t.mock.timers.tick(60_000)
+    }
+    await new Promise((resolve) => setImmediate(resolve))
+
+    assert.equal(
+      calls.filter((c) => c.url.endsWith(DELEGATE_ANTIGRAVITY_ROUTE_RENEW_PATH)).length,
+      730,
+      'release() must immediately stop future renew heartbeats',
+    )
+    assert.equal(
+      calls.filter((c) => c.url.endsWith(DELEGATE_ANTIGRAVITY_ROUTE_RELEASE_PATH)).length,
+      1,
+    )
+  })
+
   it('rejects a mint response that is missing route fields', async () => {
     const { fn } = fetcher(() => response(200, { ok: true, route: { baseUrl: BASE } }))
     const result = await acquireDelegateAntigravityRoute({
