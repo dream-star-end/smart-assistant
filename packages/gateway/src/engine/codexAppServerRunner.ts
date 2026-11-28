@@ -863,32 +863,25 @@ export class CodexAppServerRunner extends EventEmitter {
     return ensureLaunchOverridesImpl.call(this as unknown as CodexRpcTransportHost, repoSnap)
   }
 
-  private consultTurnBinding:
-    | { turnKey: string; turnIndex: number; configVersion: string }
-    | undefined
+  private consultTurnBinding: { turnKey: string; turnIndex: number; configVersion: string } | undefined
+  private consultTurnReceipt: string | undefined
   private pendingConsultRespawn = false
 
-  setConsultTurn(
-    binding: { turnKey: string; turnIndex: number; configVersion: string } | undefined,
-  ): void {
+  setConsultTurn(binding: { turnKey: string; turnIndex: number; configVersion: string } | undefined): void {
     const prev = this.consultTurnBinding?.turnKey
+    if (prev !== binding?.turnKey) this.consultTurnReceipt = undefined
     this.consultTurnBinding = binding
-    if (binding && prev && prev !== binding.turnKey && this.proc) {
-      this.pendingConsultRespawn = true
-    }
+    if (binding && prev && prev !== binding.turnKey && this.proc) this.pendingConsultRespawn = true
   }
 
-  /** The app-server process is long-lived. Advisor-mode parents mint a v2
-   * turn token; changing origin turnKey forces a respawn so MCP env cannot
-   * reread a later turn's file. */
-  private refreshDelegateContext(traceId?: string): void {
-    writeCodexDelegateContext({
-      file: this.cachedOverrides?.delegateContextFile,
-      agentId: this.opts.agentId,
-      sessionKey: this.opts.sessionKey,
-      depth: this.opts.delegationDepth ?? 0,
-      consultTurn: this.consultTurnBinding,
-      traceId,
+  /** Long-lived app-server: v2 consult renewals preserve initial `receipt`; new `turnKey` forces respawn. */
+  private async refreshDelegateContext(traceId?: string, isActive?: () => boolean): Promise<void> {
+    const consult = this.consultTurnBinding
+    await writeCodexDelegateContext({
+      file: this.cachedOverrides?.delegateContextFile, agentId: this.opts.agentId,
+      sessionKey: this.opts.sessionKey, depth: this.opts.delegationDepth ?? 0, traceId,
+      consultTurn: consult ? { ...consult, ...(this.consultTurnReceipt ? { receipt: this.consultTurnReceipt } : {}) } : undefined,
+      onInitialConsultReceipt: (r) => { this.consultTurnReceipt = r }, isActive,
     })
   }
 

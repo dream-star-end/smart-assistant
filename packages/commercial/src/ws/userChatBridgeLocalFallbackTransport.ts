@@ -244,17 +244,11 @@ export interface BridgeLocalFallbackTransportContext {
   readonly recoveryJob: { readonly recoveryMode?: string } | undefined;
   readonly containerHasCodexSpeedTiers: boolean;
   readonly codexBillingEnabled: boolean;
-  readonly sessionMaxMs: number;
-  readonly pgPool?: Pool;
-  readonly preCheckRedis?: PreCheckRedis;
-  readonly pricing?: PricingCache;
+  readonly sessionMaxMs?: number; readonly slotHeartbeatMs?: number;
+  readonly pgPool?: Pool; readonly preCheckRedis?: PreCheckRedis; readonly pricing?: PricingCache;
   readonly codexBinding?: LocalFallbackCodexBindingHandle;
-  readonly createCodexRoute?: (args: {
-    containerId: number;
-    userId: bigint;
-    modelId: string;
-    sessionId?: string;
-  }) => Promise<LocalFallbackCodexRouteDecision | null>;
+  readonly createCodexRoute?: (args: { containerId: number; userId: bigint; modelId: string; sessionId?: string }) => Promise<LocalFallbackCodexRouteDecision | null>;
+  readonly renewCodexRoute?: (token: string) => unknown;
   readonly admitAntigravityTurn?: (args: {
     containerId: number;
     userId: bigint;
@@ -303,6 +297,14 @@ function fallbackCodexAbandonFailureCode(reason: string): JournalFailureCode {
   if (reason === "rewritten_frame_too_big") return "INVALID_REQUEST";
   if (reason === "container_forward_rejected") return "UPSTREAM_UNAVAILABLE";
   return "INTERNAL_ERROR";
+}
+
+function startFallbackCodexHeartbeat(state: LocalFallbackActiveCodexTurnState, ctx: BridgeLocalFallbackTransportContext): void {
+  state.slotHeartbeat = setInterval(() => {
+    if (state.acquiredAccountId !== null && state.acquiredSlotId !== null) ctx.codexBinding?.renew?.(state.acquiredAccountId, state.acquiredSlotId);
+    if (state.apiRelayRouteToken !== null) void Promise.resolve(ctx.renewCodexRoute?.(state.apiRelayRouteToken)).catch((err) => { void err; });
+  }, ctx.slotHeartbeatMs ?? 60_000);
+  state.slotHeartbeat.unref?.();
 }
 
 async function prepareCodexLocalFallbackTransport(
@@ -436,10 +438,7 @@ async function prepareCodexLocalFallbackTransport(
       codexTurnState.acquiredSlotId = acquired.slotId;
     }
     codexTurnState.acquireInflight = false;
-    codexTurnState.releaseTimer = setTimeout(() => {
-      ctx.releaseCodexTurnState(codexTurnState, "timeout");
-    }, ctx.sessionMaxMs);
-    codexTurnState.releaseTimer.unref?.();
+    startFallbackCodexHeartbeat(codexTurnState, ctx);
 
     const effectiveModel = ctx.localExec.canonicalModel;
     const modelPricing = ctx.localExec.pricing ?? ctx.pricing.get(effectiveModel);

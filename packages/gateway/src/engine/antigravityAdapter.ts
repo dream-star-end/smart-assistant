@@ -103,6 +103,7 @@ import {
   recoverAntigravityNativeTrajectory,
   type AntigravityNativeBinding,
 } from './antigravityNativeTrajectory.js'
+import { tickAntigravityTurnCredentialKeepalive } from './antigravityTurnCredentials.js'
 
 export interface AntigravityDeliveryDependencies {
   nativeTrajectory?: {
@@ -243,6 +244,7 @@ interface TurnContext {
   keepalive: NodeJS.Timeout | null
   routeToken: string | null
   routeRenewAt: number
+  credRenewAt: number
   routeRenewBusy: boolean
   routeRenewRevokedCount: number
   routeRenewFailureCount: number
@@ -462,7 +464,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       stderr: '', conversationId: null, initConversationId: null, resultConversationId: null, requestedConversationId: null,
       settling: false, settlingDone: null, nativeBinding: null, nativeRecovery: null,
       sawResult: false, pendingResult: null, resultTimer: null, keepalive: null,
-      routeToken: null, routeRenewAt: 0, routeRenewBusy: false, routeRenewRevokedCount: 0, routeRenewFailureCount: 0,
+      routeToken: null, routeRenewAt: 0, credRenewAt: Date.now(), routeRenewBusy: false, routeRenewRevokedCount: 0, routeRenewFailureCount: 0,
       deadlockTerminating: false, interruptSignaled: false, interruptSnapDone: null, deadlockReapDone: null, processTreeSnapshot: null, turnReapTag: randomUUID(),
       releaseRelayTrace: null, sawOutput: false, terminal: false, deliveredSuccess: false, procClosed: false,
       abandoned: false, interrupted: false, interruptReason: null, errorDetail: null,
@@ -711,7 +713,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       onStatus: (detail) => ctx.params.onEvent({ kind: 'turn_status', status: { status: 'working', detail } }),
       onHeartbeat: () => { this.lastActivityAt = Date.now(); this.emit('activity') },
       onRenewRoute: async () => {
-        ctx.routeRenewAt = Date.now()
+        ctx.routeRenewAt = Date.now(); ctx.credRenewAt = ctx.routeRenewAt; void ctx.projection?.refreshTurnCredentials?.(ctx.routeRenewAt)
         return probeAntigravityRouteHeartbeat(route.routeToken, renewAntigravityRouteLeaseDetailed, timingTestHooks?.renewRoute)
       },
       onRenewWarn: (outcome) => {
@@ -1752,6 +1754,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
         this.lastActivityAt = Date.now()
         this.emit('activity')
       }
+      tickAntigravityTurnCredentialKeepalive(ctx, timingTestHooks?.routeRenewMs)
       // CLI stdout and browser WS may both be idle during a long native tool.
       // Renew only this live execution; metadata is not our liveness proof.
       if (!ctx.interrupted && !ctx.procClosed && ctx.routeToken && !ctx.routeRenewBusy &&

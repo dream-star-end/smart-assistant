@@ -1103,6 +1103,10 @@ export interface UserChatBridgeDeps {
     modelId: string;
     sessionId?: string;
   }) => Promise<CodexRouteDecision | null>;
+  /** Keep an opaque per-turn Codex API relay route alive across silent >2h gaps while the turn is active. */
+  renewCodexRoute?: (token: string) => unknown;
+  /** Override active Codex/Grok slot & route heartbeat interval in ms (defaults to 60_000). */
+  slotHeartbeatMs?: number;
   /** Expire an opaque per-turn Codex API relay route after the turn settles or aborts. */
   expireCodexRoute?: (token: string) => Promise<void>;
   /** Expire and release the exact durable Grok subscription lease. */
@@ -6945,7 +6949,6 @@ export function createUserChatBridge(deps: UserChatBridgeDeps): UserChatBridgeHa
         const codexBinding = deps.codexBinding;
         const createCodexRoute = deps.createCodexRoute;
         const cid = containerId;
-        const sessionMaxMs = readCodexSessionMaxMs();
         // Billing rollback owns journal/reservation separately; this helper owns
         // only the session admission state, account slot, timer and relay route.
         const releaseAcquiredSlotForFailure = (): void => {
@@ -7085,25 +7088,16 @@ export function createUserChatBridge(deps: UserChatBridgeDeps): UserChatBridgeHa
               codexTurnState.acquiredSlotId = acquired.slotId;
             }
             codexTurnState.acquireInflight = false;
-            if (codexRoute?.engine === 'grok') {
-              // Grok Build is a coding agent, so a valid turn must not be cut off
-              // by Codex's legacy 10-minute fallback. Terminal/error/bridge cleanup
-              // remains authoritative; this heartbeat only preserves its occupied
-              // account slot against the generic orphan reaper while it is live.
-              codexTurnState.slotHeartbeat = setInterval(() => {
-                const accountId = codexTurnState.acquiredAccountId;
-                const slotId = codexTurnState.acquiredSlotId;
-                if (accountId !== null && slotId !== null) {
-                  deps.codexBinding?.renew?.(accountId, slotId);
-                }
-              }, 60_000);
-              codexTurnState.slotHeartbeat.unref?.();
-            } else {
-              codexTurnState.releaseTimer = setTimeout(() => {
-                releaseCodexTurnState(codexTurnState, "timeout");
-              }, sessionMaxMs);
-              codexTurnState.releaseTimer.unref?.();
-            }
+            // Active Codex & Grok turns keep their occupied account slot and
+            // api_relay route lease alive via heartbeat; terminal/error/cleanup releases.
+            codexTurnState.slotHeartbeat = setInterval(() => {
+              const { acquiredAccountId: accountId, acquiredSlotId: slotId, apiRelayRouteToken: routeTok } = codexTurnState;
+              if (accountId !== null && slotId !== null) deps.codexBinding?.renew?.(accountId, slotId);
+              if (routeTok !== null && codexTurnState.engine !== "grok") {
+                void Promise.resolve(deps.renewCodexRoute?.(routeTok)).catch((err) => { void err; });
+              }
+            }, deps.slotHeartbeatMs ?? 60_000);
+            codexTurnState.slotHeartbeat.unref?.();
 
             // PR2 v1.0.66 → M2 — codex 真扣费 path:preCheck → journal → snapshot
             //   (finalizer 延迟到 billing 帧构造)→ inflightCodexTurns Map 注册 →
@@ -7823,7 +7817,7 @@ export function createUserChatBridge(deps: UserChatBridgeDeps): UserChatBridgeHa
                 turn: ccbTurnIdentity,
                 ...(ccbTurnIdentity.peerId ? { sessionId: ccbTurnIdentity.peerId } : {}), historicalMessages: Array.isArray(enrichedParsed._masterHistoricalMessages) ? enrichedParsed._masterHistoricalMessages : undefined, ...(ccbTurnIdentity.clientMessageId ? { excludeClientMessageId: ccbTurnIdentity.clientMessageId } : {}), enableCrossPoolCheckpoint: true,
                 ...(authorityExec.placement === "remote_pool" && containerId !== undefined ? {
-                  prepareLocalFallbackTransport: (p) => prepareBridgeLocalFallbackTransport({ ...p, uid, containerId, peerId: ccbTurnIdentity.peerId, clientMessageId: ccbTurnIdentity.clientMessageId, promptQueueGrantId: dispatchRequest?.grantId ?? null, agentId: agentIdCapture, traceId: turnTraceIdCapture, parsedCapture: inboundParsedCapture, enrichedParsed, dispatchRecord: dispatchRecordC, recoveryJob, containerHasCodexSpeedTiers, codexBillingEnabled, sessionMaxMs: readCodexSessionMaxMs(), pgPool: deps.pgPool, preCheckRedis: deps.preCheckRedis, pricing: deps.pricing, codexBinding: deps.codexBinding, createCodexRoute: deps.createCodexRoute, admitAntigravityTurn: deps.admitAntigravityTurn, expireAntigravityRoute: deps.expireAntigravityRoute, activeCodexTurnsByPeer, inflightCodexTurns, pendingAntigravityRelays, codexPeerKey, isCurrentCodexTurnState, releaseCodexTurnState, expireCodexRouteToken, retryPendingGrokLeaseRelease, modelCheckerHandle, catalogSnapshot: authorityDeps?.catalog.peek() ?? null, isCleaned: () => cleaned, log: turnLogCapture }),
+                  prepareLocalFallbackTransport: (p) => prepareBridgeLocalFallbackTransport({ ...p, uid, containerId, peerId: ccbTurnIdentity.peerId, clientMessageId: ccbTurnIdentity.clientMessageId, promptQueueGrantId: dispatchRequest?.grantId ?? null, agentId: agentIdCapture, traceId: turnTraceIdCapture, parsedCapture: inboundParsedCapture, enrichedParsed, dispatchRecord: dispatchRecordC, recoveryJob, containerHasCodexSpeedTiers, codexBillingEnabled, sessionMaxMs: readCodexSessionMaxMs(), pgPool: deps.pgPool, preCheckRedis: deps.preCheckRedis, pricing: deps.pricing, codexBinding: deps.codexBinding, createCodexRoute: deps.createCodexRoute, renewCodexRoute: deps.renewCodexRoute, slotHeartbeatMs: deps.slotHeartbeatMs, admitAntigravityTurn: deps.admitAntigravityTurn, expireAntigravityRoute: deps.expireAntigravityRoute, activeCodexTurnsByPeer, inflightCodexTurns, pendingAntigravityRelays, codexPeerKey, isCurrentCodexTurnState, releaseCodexTurnState, expireCodexRouteToken, retryPendingGrokLeaseRelease, modelCheckerHandle, catalogSnapshot: authorityDeps?.catalog.peek() ?? null, isCleaned: () => cleaned, log: turnLogCapture }),
                   onLocalFallbackCommitted: (h) => { fallbackBox.current = h; if (dispatchRecordC) dispatchRecordC.remoteLane = false; },
                 } : {}),
               });

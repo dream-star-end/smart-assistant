@@ -665,4 +665,115 @@ describe('handleDelegateTask antigravity delegate route (OCV5-738)', () => {
     assert.deepEqual(billing.abandons, [], 'aborted + alreadyMinted must NEVER abandon winner admission')
     assert.equal(gw._activeDelegations, 0)
   })
+
+  it('(p) OCV5-935 P1-5: OC_DELEGATE_SM=1 持续有进展的任务跨 >2881 拍 (>12h) 不被中断，而真实无进展 (>480 拍) 或 casHeartbeat 失权正常中断', async () => {
+    const prevSm = process.env.OC_DELEGATE_SM
+    process.env.OC_DELEGATE_SM = '1'
+    const realSetInterval = globalThis.setInterval
+    const realClearInterval = globalThis.clearInterval
+
+    const runScenario = async (mode: 'active_past_2881' | 'idle_cap_481' | 'fence_lost') => {
+      let capturedTick: (() => void) | null = null
+      let cleared = false
+      const fakeHandle = { unref: () => fakeHandle } as unknown as ReturnType<typeof setInterval>
+      globalThis.setInterval = ((fn: (...args: unknown[]) => void, ms?: number) => {
+        if (ms === 15_000) {
+          capturedTick = () => { if (!cleared) fn() }
+          return fakeHandle
+        }
+        return realSetInterval(fn, ms)
+      }) as typeof setInterval
+      globalThis.clearInterval = ((h?: ReturnType<typeof setInterval>) => {
+        if (h === fakeHandle) { cleared = true; return }
+        realClearInterval(h)
+      }) as typeof clearInterval
+
+      const interruptedKeys: string[] = []
+      let heartbeatCalls = 0
+      let fenceAlive = true
+      const billing = makeBillingClient()
+      const gw = makeGateway({ billing })
+      gw.sessions.interrupt = (key: string) => {
+        interruptedKeys.push(key)
+        return true
+      }
+      gw._delegateJobs = {
+        claimQueued: () => ({ ok: true, claimToken: 'ctok-1', fencingEpoch: 1 }),
+        casHeartbeat: () => {
+          heartbeatCalls += 1
+          return fenceAlive
+        },
+        snapshotOf: () => ({
+          id: 'dlgjob-p15',
+          state: 'running',
+          traceId: '1'.repeat(32),
+          parentTraceId: '2'.repeat(32),
+          claimToken: 'ctok-1',
+          fencingEpoch: 1,
+        }),
+        recordRuntimeEvent: () => {},
+        completeRunning: () => true,
+        failRunning: () => true,
+      }
+      gw.sessions.submit = async (_s: unknown, _p: string, onEvent: (e: any) => void) => {
+        assert.ok(capturedTick, 'expected OC_DELEGATE_SM=1 15s lease heartbeat timer')
+        if (mode === 'active_past_2881') {
+          for (let beat = 1; beat <= 2900; beat++) {
+            if (beat % 200 === 0) onEvent({ kind: 'block', block: { kind: 'text', text: '.' } })
+            capturedTick()
+          }
+        } else if (mode === 'idle_cap_481') {
+          for (let beat = 1; beat <= 485; beat++) capturedTick()
+        } else {
+          capturedTick()
+          fenceAlive = false
+          capturedTick()
+        }
+        onEvent({
+          kind: 'codex_billing',
+          requestId: REQUEST_ID,
+          engineSessionId: `oceng-${'b'.repeat(48)}`,
+          model: 'gpt-5.6-sol',
+          usage: { inputTokens: 10, cachedInputTokens: 0, outputTokens: 5, reasoningOutputTokens: 0 },
+        })
+        onEvent({ kind: 'final', text: 'done', meta: { cost: 0, inputTokens: 10, outputTokens: 5, turn: 1 } })
+      }
+
+      try {
+        await gw._runDelegateTask({
+          targetAgentId: 'auditor',
+          goal: `p15-${mode}`,
+          sourceAgent: 'main',
+          model: 'gpt-5.6-sol',
+          sessionKey: `agent:auditor:delegate:p15-${mode}`,
+          backgroundJobId: 'dlgjob-p15',
+        })
+      } finally {
+        globalThis.setInterval = realSetInterval
+        globalThis.clearInterval = realClearInterval
+      }
+      return { interruptedKeys, heartbeatCalls, cleared }
+    }
+
+    try {
+      const active = await runScenario('active_past_2881')
+      assert.deepEqual(active.interruptedKeys, [], 'healthy active task must NOT be interrupted past 2880 beats (>12h)')
+      assert.equal(active.heartbeatCalls, 2900)
+
+      const idle = await runScenario('idle_cap_481')
+      assert.deepEqual(idle.interruptedKeys, ['agent:auditor:delegate:p15-idle_cap_481'])
+      assert.equal(idle.heartbeatCalls, 480)
+      assert.equal(idle.cleared, true)
+
+      const unfenced = await runScenario('fence_lost')
+      assert.deepEqual(unfenced.interruptedKeys, ['agent:auditor:delegate:p15-fence_lost'])
+      assert.equal(unfenced.heartbeatCalls, 2)
+      assert.equal(unfenced.cleared, true)
+    } finally {
+      globalThis.setInterval = realSetInterval
+      globalThis.clearInterval = realClearInterval
+      if (prevSm === undefined) Reflect.deleteProperty(process.env, 'OC_DELEGATE_SM')
+      else process.env.OC_DELEGATE_SM = prevSm
+    }
+  })
 })

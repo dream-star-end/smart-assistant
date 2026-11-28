@@ -245,15 +245,8 @@ export async function acquireDelegateAntigravityRoute(args: {
     const routeToken = route.routeToken
     const heartbeatMs = args.heartbeatMs ?? HEARTBEAT_INTERVAL_MS
     // Master renews the KV TTL on relay traffic; this heartbeat covers idle
-    // gaps and proves liveness. Hard cap: a leaked lease must not slide the
-    // master TTL forever (120 × 60s ≈ 2h, above any delegate idle timeout).
-    let beats = 0
+    // gaps and proves liveness for unbounded turns until lease.release() runs.
     let heartbeat: NodeJS.Timeout | null = setInterval(() => {
-      if (++beats > 720) {
-        if (heartbeat) clearInterval(heartbeat)
-        heartbeat = null
-        return
-      }
       postJson(
         fetcher,
         `${baseUrl}${RENEW_PATH}`,

@@ -65,7 +65,6 @@ import {
 import { getDelegateTimeoutReason, resolveDelegateTimeoutConfig } from './delegateTimeout.js'
 import {
   DelegateJobStore,
-  DELEGATE_LEASE_HEARTBEAT_ABSOLUTE_MAX_BEATS,
   DELEGATE_LEASE_HEARTBEAT_MAX_BEATS,
   DELEGATE_LEASE_HEARTBEAT_MS,
   resolveDelegateJobTtlMs,
@@ -1796,7 +1795,6 @@ export async function _runDelegateTaskCore(
   }
   if (input.taskboardControl?.signal.aborted) return cancelPreparation()
   let idleLeaseBeats = 0
-  let totalLeaseBeats = 0
   if (isDelegateSmEnabled() && input.backgroundJobId) {
     const claimed = this._delegateJobs?.claimQueued(input.backgroundJobId)
     if (!claimed?.ok) {
@@ -1835,10 +1833,7 @@ export async function _runDelegateTaskCore(
     const jobId = input.backgroundJobId
     const timer = setInterval(() => {
       idleLeaseBeats += 1
-      totalLeaseBeats += 1
-      const capHit =
-        idleLeaseBeats > DELEGATE_LEASE_HEARTBEAT_MAX_BEATS ||
-        totalLeaseBeats > DELEGATE_LEASE_HEARTBEAT_ABSOLUTE_MAX_BEATS
+      const capHit = idleLeaseBeats > DELEGATE_LEASE_HEARTBEAT_MAX_BEATS
       const ok = !capHit && this._delegateJobs?.casHeartbeat(jobId, tok, epoch)
       if (!ok) {
         clearInterval(timer)

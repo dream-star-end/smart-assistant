@@ -97,7 +97,7 @@ test('Codex queued turns retain separate traces across await and a following tra
       traceId: string | null,
     ) => {
       if (observed.length === 0) await barrier
-      writeCodexDelegateContext({
+      await writeCodexDelegateContext({
         file,
         agentId: 'coding-assistant',
         sessionKey: 'proof',
