@@ -5,46 +5,26 @@ import type { SitesEdgeClient } from './edgeClient.js'
 const sitesLog = rootLogger.child({ module: 'sites.service' })
 import { computeEnvMapDigest, decryptSiteSecretFromDb, deriveSiteDbEnvKey, encryptSiteSecretForDb, sealEdgeEnvMap } from './envCrypto.js'
 import type { SitesRepo, StoredSiteCollaboratorRow, StoredSiteEnvVarRow, StoredSiteInviteRow } from './repo.js'
+import type { SitesOverhaulRepo } from './siteOverhaulRepo.js'
+import { SitesOverhaulService } from './siteOverhaulService.js'
 import {
-  DEFAULT_SITE_MAX_PER_USER,
-  DEFAULT_SITE_MAX_TOTAL_BYTES,
-  type EdgeMetaEnvelope,
-  SITE_MAX_ACTIVE_INVITES,
-  SITE_MAX_COLLABORATORS,
-  SITE_MAX_ENV_TOTAL_BYTES,
-  SITE_MAX_ENV_VALUE_BYTES,
-  SITE_MAX_ENV_VARS,
-  SITE_PREVIEW_BOOT_TTL_SEC,
-  SITE_PREVIEW_TTL_SEC,
-  type SiteAccessRole,
-  type SiteAnalyticsResponse,
-  type SiteCollaboratorDto,
-  type SiteCollaboratorRole,
-  type SiteDbInspectResponse,
-  type SiteDbQueryResponse,
-  type SiteEnvVarDto,
-  type SiteInviteDto,
-  type SiteInvitePreviewDto,
-  type SitePreviewSessionDto,
-  type SiteVisibility,
-  SitesError,
-  type UserSiteDto,
-  type UserSiteRow,
-  customDomainTxtValueFor,
-  decodeSiteBundle,
-  generateRandomSiteSlug,
-  hashSiteInviteToken,
-  hashSitePassword,
-  normalizePreviewParentOrigin,
-  normalizeSiteTitle,
-  parseSiteCollaboratorRole,
-  parseSiteVisibility,
-  signSitePreviewToken,
-  toUserSiteDto,
-  validateCustomDomain,
-  validateEnvVarKey,
-  validateSitePasswordInput,
-  validateSiteSlug,
+  type SiteAttributionSummary, type SiteCronJobDto, type SiteCronRunResult, type SiteCronUpsertInput,
+  type SiteLogsLevelFilter, type SiteProbeApiResult, type SitePublicLookup,
+  type SiteReadOnlyDbQueryResult, type SiteReferralTrackInput, type SiteRuntimeLogEntry,
+  type SiteSsoTokenResponse, type SiteVisitorAiPort, type SiteVisitorAiResult,
+  type SiteVisitorTokenClaims, type SitesEdgeClientExtended, normalizeSiteSourceDir,
+} from './siteOverhaulTypes.js'
+import {
+  DEFAULT_SITE_MAX_PER_USER, DEFAULT_SITE_MAX_TOTAL_BYTES, type EdgeMetaEnvelope,
+  SITE_MAX_ACTIVE_INVITES, SITE_MAX_COLLABORATORS, SITE_MAX_ENV_TOTAL_BYTES,
+  SITE_MAX_ENV_VALUE_BYTES, SITE_MAX_ENV_VARS, SITE_PREVIEW_BOOT_TTL_SEC, SITE_PREVIEW_TTL_SEC,
+  type SiteAccessRole, type SiteAnalyticsResponse, type SiteCollaboratorDto, type SiteCollaboratorRole,
+  type SiteDbInspectResponse, type SiteDbQueryResponse, type SiteEnvVarDto, type SiteInviteDto,
+  type SiteInvitePreviewDto, type SitePreviewSessionDto, type SiteVisibility, SitesError,
+  type UserSiteDto, type UserSiteRow, customDomainTxtValueFor, decodeSiteBundle,
+  generateRandomSiteSlug, hashSiteInviteToken, hashSitePassword, normalizePreviewParentOrigin,
+  normalizeSiteTitle, parseSiteCollaboratorRole, parseSiteVisibility, signSitePreviewToken,
+  toUserSiteDto, validateCustomDomain, validateEnvVarKey, validateSitePasswordInput, validateSiteSlug,
 } from './types.js'
 
 export interface SitesServiceConfig {
@@ -54,7 +34,12 @@ export interface SitesServiceConfig {
   maxSiteBytes?: number
   edgeSecret?: string
   repo?: SitesRepo
-  edge?: SitesEdgeClient
+  edge?: SitesEdgeClientExtended
+  overhaulRepo?: SitesOverhaulRepo
+  visitorAiPort?: SiteVisitorAiPort
+  visitorAiUserPerMin?: number
+  visitorAiSitePerMin?: number
+  allowLoopbackRedirect?: boolean
   resolveTxt?: (hostname: string) => Promise<string[][]>
 }
 
@@ -64,7 +49,10 @@ export interface PublishSiteInput {
   visibility?: SiteVisibility
   password?: string
   spaMode?: boolean
+  allowIndexing?: boolean
+  sourceDir?: string | null
   originSessionId?: string | null
+  bindOriginSession?: boolean
   expectedSiteId?: string
   expectedBaseRevision?: number
   expectedBaseContentSha256?: string
@@ -77,7 +65,67 @@ export interface UpdateSiteInput {
   visibility?: SiteVisibility
   password?: string
   spaMode?: boolean
+  allowIndexing?: boolean
+  sourceDir?: string | null
   customDomain?: string | null
+}
+
+function effectiveAllowIndexing(visibility: SiteVisibility, allowIndexing?: boolean): boolean {
+  return visibility === 'public' ? allowIndexing !== false : false
+}
+
+function hasAnySiteUpdateField(patch: UpdateSiteInput): boolean {
+  return (
+    patch.title !== undefined ||
+    patch.visibility !== undefined ||
+    patch.password !== undefined ||
+    patch.spaMode !== undefined ||
+    patch.allowIndexing !== undefined ||
+    patch.sourceDir !== undefined ||
+    patch.customDomain !== undefined
+  )
+}
+
+function isOwnerOnlySitePatch(patch: UpdateSiteInput): boolean {
+  return (
+    patch.visibility !== undefined ||
+    patch.password !== undefined ||
+    patch.customDomain !== undefined ||
+    patch.allowIndexing !== undefined ||
+    patch.sourceDir !== undefined
+  )
+}
+
+function buildEdgeMetaFromSite(args: {
+  site: UserSiteRow
+  envDigest: string
+  customDomain: string | null
+  previewAclVersion?: number
+  title?: string
+  visibility?: SiteVisibility
+  passwordSalt?: string | null
+  passwordHash?: string | null
+  spaMode?: boolean
+  allowIndexing?: boolean
+}): EdgeMetaEnvelope {
+  const vis = args.visibility ?? args.site.visibility
+  return {
+    siteId: args.site.id,
+    title: args.title ?? args.site.title,
+    visibility: vis,
+    passwordSalt: args.passwordSalt !== undefined ? args.passwordSalt : args.site.passwordSalt,
+    passwordHash: args.passwordHash !== undefined ? args.passwordHash : args.site.passwordHash,
+    spaMode: args.spaMode ?? args.site.spaMode,
+    allowIndexing: effectiveAllowIndexing(vis, args.allowIndexing ?? args.site.allowIndexing),
+    customDomain: args.customDomain,
+    hasServerApi: args.site.hasServerApi,
+    envDigest: args.envDigest,
+    contentSha256: args.site.contentSha256,
+    previewAclVersion:
+      args.previewAclVersion ??
+      Math.max(1, args.site.previewAclVersion ?? 1, args.site.previewAclTargetVersion ?? 1),
+    expectedBaseRevision: args.site.edgeRevision,
+  }
 }
 
 export interface SetSiteEnvVarInput {
@@ -118,9 +166,10 @@ export class SitesService {
   private readonly edgeSecret: string
   private readonly dbEnvKey: Buffer | null
   private readonly repo?: SitesRepo
-  private readonly edge?: SitesEdgeClient
+  private readonly edge?: SitesEdgeClientExtended
   private readonly resolveTxt: (hostname: string) => Promise<string[][]>
   private readonly slugLocks = new Map<string, Promise<void>>()
+  private readonly overhaul: SitesOverhaulService
 
   constructor(cfg: SitesServiceConfig) {
     this.enabled = cfg.enabled
@@ -132,6 +181,17 @@ export class SitesService {
     this.repo = cfg.repo
     this.edge = cfg.edge
     this.resolveTxt = cfg.resolveTxt ?? defaultResolveTxtWithTimeout
+    this.overhaul = new SitesOverhaulService({
+      baseDomain: this.baseDomain,
+      getSecret: () => this.edgeSecret,
+      requireReady: () => this.requireReady(),
+      reconcileUser: (uid) => this.reconcilePendingByUser(uid),
+      overhaulRepo: cfg.overhaulRepo,
+      visitorAiPort: cfg.visitorAiPort,
+      visitorAiUserPerMin: cfg.visitorAiUserPerMin,
+      visitorAiSitePerMin: cfg.visitorAiSitePerMin,
+      allowLoopbackRedirect: cfg.allowLoopbackRedirect,
+    })
   }
 
   private async withSlugLock<T>(slug: string, fn: () => Promise<T>): Promise<T> {
@@ -162,7 +222,7 @@ export class SitesService {
     return this.withSlugLock(first, () => this.withSlugLock(second, fn))
   }
 
-  private requireReady(): { repo: SitesRepo; edge: SitesEdgeClient } {
+  private requireReady(): { repo: SitesRepo; edge: SitesEdgeClientExtended } {
     if (!this.enabled || !this.repo || !this.edge) {
       throw new SitesError('SITES_DISABLED', '持久化站点托管功能尚未开启', 503)
     }
@@ -348,17 +408,13 @@ export class SitesService {
                     slug: targetSlug,
                     revision: claimed.row.edgeRevision + 1,
                     meta: {
-                      siteId: claimed.row.id,
-                      title: newStatus.meta.title,
-                      visibility: newStatus.meta.visibility,
-                      passwordSalt: newStatus.meta.passwordSalt,
-                      passwordHash: newStatus.meta.passwordHash,
-                      spaMode: newStatus.meta.spaMode,
+                      siteId: claimed.row.id, title: newStatus.meta.title,
+                      visibility: newStatus.meta.visibility, passwordSalt: newStatus.meta.passwordSalt,
+                      passwordHash: newStatus.meta.passwordHash, spaMode: newStatus.meta.spaMode,
+                      allowIndexing: effectiveAllowIndexing(newStatus.meta.visibility, claimed.row.allowIndexing),
                       customDomain: newStatus.meta.customDomain ?? null,
-                      hasServerApi: Boolean(newStatus.meta.hasServerApi),
-                      envDigest: envBundle.digest,
-                      contentSha256: newStatus.meta.contentSha256,
-                      previewAclVersion: targetAcl,
+                      hasServerApi: Boolean(newStatus.meta.hasServerApi), envDigest: envBundle.digest,
+                      contentSha256: newStatus.meta.contentSha256, previewAclVersion: targetAcl,
                       expectedBaseRevision: newStatus.revision,
                     },
                     encryptedEnvB64: envBundle.sealedB64,
@@ -468,17 +524,13 @@ export class SitesService {
                 slug: claimed.row.slug,
                 revision: bumpedRev,
                 meta: {
-                  siteId: claimed.row.id,
-                  title: status.meta.title,
-                  visibility: status.meta.visibility,
-                  passwordSalt: status.meta.passwordSalt,
-                  passwordHash: status.meta.passwordHash,
+                  siteId: claimed.row.id, title: status.meta.title, visibility: status.meta.visibility,
+                  passwordSalt: status.meta.passwordSalt, passwordHash: status.meta.passwordHash,
                   spaMode: status.meta.spaMode,
+                  allowIndexing: effectiveAllowIndexing(status.meta.visibility, claimed.row.allowIndexing),
                   customDomain: status.meta.customDomain ?? null,
-                  hasServerApi: Boolean(status.meta.hasServerApi),
-                  envDigest: effectiveDigest,
-                  contentSha256: status.meta.contentSha256,
-                  previewAclVersion: desiredAcl,
+                  hasServerApi: Boolean(status.meta.hasServerApi), envDigest: effectiveDigest,
+                  contentSha256: status.meta.contentSha256, previewAclVersion: desiredAcl,
                   expectedBaseRevision: status.revision,
                 },
                 encryptedEnvB64: envBundle.sealedB64,
@@ -580,6 +632,7 @@ export class SitesService {
     if (input.password !== undefined) {
       validateSitePasswordInput(input.password)
     }
+    const normalizedSourceDir = normalizeSiteSourceDir(input.sourceDir)
 
     const explicitSlug =
       input.slug !== undefined && input.slug.trim() !== '' ? validateSiteSlug(input.slug) : null
@@ -604,6 +657,10 @@ export class SitesService {
             : preHint?.title || slug
         const hintSpaMode =
           input.spaMode !== undefined ? Boolean(input.spaMode) : (preHint?.spaMode ?? true)
+        const hintAllowIndexing =
+          input.allowIndexing !== undefined
+            ? Boolean(input.allowIndexing)
+            : (preHint?.allowIndexing ?? true)
 
         let preSalt: string | null = null
         let preHash: string | null = null
@@ -625,23 +682,16 @@ export class SitesService {
         }
 
         const reservation = await repo.beginPublishReservation({
-          userId,
-          slug,
-          title: hintTitle,
-          visibility: hintVisibility,
-          passwordSalt: preSalt,
-          passwordHash: preHash,
-          spaMode: hintSpaMode,
+          userId, slug, title: hintTitle, visibility: hintVisibility,
+          passwordSalt: preSalt, passwordHash: preHash, spaMode: hintSpaMode,
+          allowIndexing: effectiveAllowIndexing(hintVisibility, hintAllowIndexing),
+          ...(normalizedSourceDir !== undefined ? { sourceDir: normalizedSourceDir } : {}),
           originSessionId: input.originSessionId ?? null,
-          hasServerApi: decoded.hasServerApi,
-          serverApiSha256: decoded.serverApiSha256,
+          bindOriginSession: input.bindOriginSession === true,
+          hasServerApi: decoded.hasServerApi, serverApiSha256: decoded.serverApiSha256,
           ...(input.expectedSiteId !== undefined ? { expectedSiteId: input.expectedSiteId } : {}),
-          ...(input.expectedBaseRevision !== undefined
-            ? { expectedBaseRevision: input.expectedBaseRevision }
-            : {}),
-          ...(input.expectedBaseContentSha256 !== undefined
-            ? { expectedBaseContentSha256: input.expectedBaseContentSha256 }
-            : {}),
+          ...(input.expectedBaseRevision !== undefined ? { expectedBaseRevision: input.expectedBaseRevision } : {}),
+          ...(input.expectedBaseContentSha256 !== undefined ? { expectedBaseContentSha256: input.expectedBaseContentSha256 } : {}),
           ...(input.forceOverwrite ? { forceOverwrite: true } : {}),
           maxPerUser: this.maxPerUser,
         })
@@ -732,35 +782,26 @@ export class SitesService {
           input.spaMode !== undefined
             ? Boolean(input.spaMode)
             : (lockedExisting?.spaMode ?? hintSpaMode)
+        const rawAllowIndexing =
+          accessRole === 'owner' && input.allowIndexing !== undefined
+            ? Boolean(input.allowIndexing)
+            : (lockedExisting?.allowIndexing ?? hintAllowIndexing)
+        const finalAllowIndexing = effectiveAllowIndexing(finalVisibility, rawAllowIndexing)
 
-        const envPayload = await this.buildEdgeEnvPayload(
-          repo,
-          ownerId,
-          reservation.siteId,
-          slug,
-        )
+        const envPayload = await this.buildEdgeEnvPayload(repo, ownerId, reservation.siteId, slug)
         const activeVerifiedDomain =
           lockedExisting?.customDomainVerified && lockedExisting.customDomain
             ? lockedExisting.customDomain
             : null
-
         const effectiveAclVersion = Math.max(
-          1,
-          lockedExisting?.previewAclVersion ?? 1,
-          lockedExisting?.previewAclTargetVersion ?? 1,
+          1, lockedExisting?.previewAclVersion ?? 1, lockedExisting?.previewAclTargetVersion ?? 1,
         )
         const meta: EdgeMetaEnvelope = {
-          siteId: reservation.siteId,
-          title: finalTitle,
-          visibility: finalVisibility,
-          passwordSalt: finalSalt,
-          passwordHash: finalHash,
-          spaMode: finalSpa,
-          customDomain: activeVerifiedDomain,
-          hasServerApi: decoded.hasServerApi,
-          envDigest: envPayload.digest,
-          contentSha256: decoded.contentSha256,
-          previewAclVersion: effectiveAclVersion,
+          siteId: reservation.siteId, title: finalTitle, visibility: finalVisibility,
+          passwordSalt: finalSalt, passwordHash: finalHash, spaMode: finalSpa,
+          allowIndexing: finalAllowIndexing, customDomain: activeVerifiedDomain,
+          hasServerApi: decoded.hasServerApi, envDigest: envPayload.digest,
+          contentSha256: decoded.contentSha256, previewAclVersion: effectiveAclVersion,
           expectedBaseRevision: reservation.baseRevision,
         }
 
@@ -866,25 +907,20 @@ export class SitesService {
         }
 
         const committed = await repo.commitPublish({
-          siteId: reservation.siteId,
-          userId: ownerId,
-          leaseId: reservation.leaseId,
-          title: finalTitle,
-          visibility: finalVisibility,
-          passwordSalt: finalSalt,
-          passwordHash: finalHash,
-          spaMode: finalSpa,
+          siteId: reservation.siteId, userId: ownerId, leaseId: reservation.leaseId,
+          title: finalTitle, visibility: finalVisibility, passwordSalt: finalSalt,
+          passwordHash: finalHash, spaMode: finalSpa, allowIndexing: finalAllowIndexing,
+          ...(accessRole === 'owner' && normalizedSourceDir !== undefined
+            ? { sourceDir: normalizedSourceDir }
+            : {}),
           originSessionId: accessRole === 'owner' ? (input.originSessionId ?? null) : null,
+          bindOriginSession: accessRole === 'owner' && input.bindOriginSession === true,
           hasServerApi: decoded.hasServerApi,
           ...(accessRole === 'owner' ? { serverApiSha256: decoded.serverApiSha256 } : {}),
-          previewAclVersion: effectiveAclVersion,
-          envDigest: committedDigest,
-          markEnvPending,
+          previewAclVersion: effectiveAclVersion, envDigest: committedDigest, markEnvPending,
           pendingEnvDigest: markEnvPending ? envPayload.digest : null,
-          fileCount: decoded.fileCount,
-          sizeBytes: decoded.sizeBytes,
-          contentSha256: decoded.contentSha256,
-          edgeRevision: reservation.edgeRevision,
+          fileCount: decoded.fileCount, sizeBytes: decoded.sizeBytes,
+          contentSha256: decoded.contentSha256, edgeRevision: reservation.edgeRevision,
         })
         if (syncErr) {
           throw new SitesError(
@@ -894,6 +930,7 @@ export class SitesService {
             true,
           )
         }
+        void this.overhaul.recordReferredUserActivation(userId).catch(() => undefined)
         return {
           ...committed,
           accessRole,
@@ -989,13 +1026,7 @@ export class SitesService {
   async updateSite(userId: number, rawSlug: string, patch: UpdateSiteInput): Promise<UserSiteDto> {
     const { repo, edge } = this.requireReady()
     const slug = validateSiteSlug(rawSlug)
-    if (
-      patch.title === undefined &&
-      patch.visibility === undefined &&
-      patch.password === undefined &&
-      patch.spaMode === undefined &&
-      patch.customDomain === undefined
-    ) {
+    if (!hasAnySiteUpdateField(patch)) {
       throw new SitesError('INVALID_INPUT', '没有需要更新的字段', 400)
     }
     if (patch.password !== undefined) {
@@ -1003,42 +1034,37 @@ export class SitesService {
     }
     const requestedVisibility =
       patch.visibility !== undefined ? parseSiteVisibility(patch.visibility) : undefined
+    const normalizedSourceDir = normalizeSiteSourceDir(patch.sourceDir)
     let normalizedDomain: string | null | undefined = undefined
     if (patch.customDomain !== undefined) {
-      if (patch.customDomain === null || patch.customDomain.trim() === '') {
-        normalizedDomain = null
-      } else {
-        normalizedDomain = validateCustomDomain(patch.customDomain, this.baseDomain)
-      }
+      normalizedDomain =
+        patch.customDomain === null || patch.customDomain.trim() === ''
+          ? null
+          : validateCustomDomain(patch.customDomain, this.baseDomain)
     }
 
     await this.reconcilePendingByUser(userId)
-
-    const touchesOwnerOnly =
-      patch.visibility !== undefined ||
-      patch.password !== undefined ||
-      patch.customDomain !== undefined
+    const touchesOwnerOnly = isOwnerOnlySitePatch(patch)
 
     const row = await this.withSlugLock(slug, async () => {
       const { site, leaseId, nextRevision } = await repo.prepareMetaUpdate(
-        userId,
-        slug,
-        'meta',
-        null,
-        normalizedDomain ?? null,
-        !touchesOwnerOnly,
+        userId, slug, 'meta', null, normalizedDomain ?? null, !touchesOwnerOnly,
       )
       const ownerId = site.userId
       const accessRole: SiteAccessRole = site.accessRole ?? 'owner'
       if (touchesOwnerOnly && accessRole !== 'owner') {
         await repo.releaseLease(site.id, ownerId, leaseId, true).catch(() => {})
-        throw new SitesError('FORBIDDEN', '仅站点所有者可修改访问权限或自定义域名', 403)
+        throw new SitesError('FORBIDDEN', '仅站点所有者可修改访问权限、收录或自定义域名', 403)
       }
 
       const nextVisibility: SiteVisibility = requestedVisibility ?? site.visibility
       const nextTitle =
         patch.title !== undefined ? normalizeSiteTitle(patch.title, slug) : site.title
       const nextSpaMode = patch.spaMode !== undefined ? Boolean(patch.spaMode) : site.spaMode
+      const nextAllowIndexing = effectiveAllowIndexing(
+        nextVisibility,
+        patch.allowIndexing !== undefined ? Boolean(patch.allowIndexing) : site.allowIndexing,
+      )
 
       let nextCustomDomain = site.customDomain
       let nextDomainVerified = site.customDomainVerified
@@ -1069,55 +1095,30 @@ export class SitesService {
           nextHash = site.passwordHash
         } else {
           await repo.releaseLease(site.id, ownerId, leaseId).catch(() => {})
-          throw new SitesError(
-            'PASSWORD_REQUIRED',
-            '切换到口令保护模式需要设置 4–128 位访问口令',
-            400,
-          )
+          throw new SitesError('PASSWORD_REQUIRED', '切换到口令保护模式需要设置 4–128 位访问口令', 400)
         }
       }
 
       const envPayload = await this.buildEdgeEnvPayload(repo, ownerId, site.id, slug)
-      const meta: EdgeMetaEnvelope = {
-        siteId: site.id,
-        title: nextTitle,
-        visibility: nextVisibility,
-        passwordSalt: nextSalt,
-        passwordHash: nextHash,
-        spaMode: nextSpaMode,
-        customDomain: edgeCustomDomain,
-        hasServerApi: site.hasServerApi,
-        envDigest: envPayload.digest,
-        contentSha256: site.contentSha256,
-        previewAclVersion: Math.max(1, site.previewAclVersion ?? 1, site.previewAclTargetVersion ?? 1),
-        expectedBaseRevision: site.edgeRevision,
-      }
+      const meta = buildEdgeMetaFromSite({
+        site, envDigest: envPayload.digest, customDomain: edgeCustomDomain,
+        title: nextTitle, visibility: nextVisibility, passwordSalt: nextSalt,
+        passwordHash: nextHash, spaMode: nextSpaMode, allowIndexing: nextAllowIndexing,
+      })
 
       await this.pushMetaWithLeaseHandling({
-        repo,
-        edge,
-        site,
-        userId: ownerId,
-        leaseId,
-        nextRevision,
-        meta,
+        repo, edge, site, userId: ownerId, leaseId, nextRevision, meta,
         encryptedEnvB64: envPayload.sealedB64,
       })
 
       try {
         const committed = await repo.commitMetaUpdate({
-          siteId: site.id,
-          userId: ownerId,
-          leaseId,
-          title: nextTitle,
-          visibility: nextVisibility,
-          passwordSalt: nextSalt,
-          passwordHash: nextHash,
-          spaMode: nextSpaMode,
-          customDomain: nextCustomDomain,
-          customDomainVerified: nextDomainVerified,
-          customDomainToken: nextDomainToken,
-          envDigest: envPayload.digest,
+          siteId: site.id, userId: ownerId, leaseId, title: nextTitle,
+          visibility: nextVisibility, passwordSalt: nextSalt, passwordHash: nextHash,
+          spaMode: nextSpaMode, allowIndexing: nextAllowIndexing,
+          ...(normalizedSourceDir !== undefined ? { sourceDir: normalizedSourceDir } : {}),
+          customDomain: nextCustomDomain, customDomainVerified: nextDomainVerified,
+          customDomainToken: nextDomainToken, envDigest: envPayload.digest,
           previewAclVersion: Math.max(1, site.previewAclVersion ?? 1, site.previewAclTargetVersion ?? 1),
           edgeRevision: nextRevision,
         })
@@ -1189,20 +1190,7 @@ export class SitesService {
         throw new SitesError('STALE_REVISION', '站点域名配置在验证过程中发生变化，请重新验证', 409)
       }
       const envPayload = await this.buildEdgeEnvPayload(repo, userId, site.id, slug)
-      const meta: EdgeMetaEnvelope = {
-        siteId: site.id,
-        title: site.title,
-        visibility: site.visibility,
-        passwordSalt: site.passwordSalt,
-        passwordHash: site.passwordHash,
-        spaMode: site.spaMode,
-        customDomain: site.customDomain,
-        hasServerApi: site.hasServerApi,
-        envDigest: envPayload.digest,
-        contentSha256: site.contentSha256,
-        previewAclVersion: Math.max(1, site.previewAclVersion ?? 1, site.previewAclTargetVersion ?? 1),
-        expectedBaseRevision: site.edgeRevision,
-      }
+      const meta = buildEdgeMetaFromSite({ site, envDigest: envPayload.digest, customDomain: site.customDomain })
 
       await this.pushMetaWithLeaseHandling({
         repo,
@@ -1416,20 +1404,11 @@ export class SitesService {
         throw err
       }
 
-      const meta: EdgeMetaEnvelope = {
-        siteId: site.id,
-        title: site.title,
-        visibility: site.visibility,
-        passwordSalt: site.passwordSalt,
-        passwordHash: site.passwordHash,
-        spaMode: site.spaMode,
-        customDomain: site.customDomainVerified ? site.customDomain : null,
-        hasServerApi: site.hasServerApi,
+      const meta = buildEdgeMetaFromSite({
+        site,
         envDigest: envPayload.digest,
-        contentSha256: site.contentSha256,
-        previewAclVersion: Math.max(1, site.previewAclVersion ?? 1, site.previewAclTargetVersion ?? 1),
-        expectedBaseRevision: site.edgeRevision,
-      }
+        customDomain: site.customDomainVerified ? site.customDomain : null,
+      })
 
       try {
         await this.pushMetaWithLeaseHandling({
@@ -1505,20 +1484,11 @@ export class SitesService {
       await repo.deleteSiteEnvRow(site.id, userId, key)
       const updatedRows = await repo.listSiteEnvRows(site.id, userId)
       const envPayload = this.buildEdgeEnvPayloadFromRows(userId, site.id, slug, updatedRows)
-      const meta: EdgeMetaEnvelope = {
-        siteId: site.id,
-        title: site.title,
-        visibility: site.visibility,
-        passwordSalt: site.passwordSalt,
-        passwordHash: site.passwordHash,
-        spaMode: site.spaMode,
-        customDomain: site.customDomainVerified ? site.customDomain : null,
-        hasServerApi: site.hasServerApi,
+      const meta = buildEdgeMetaFromSite({
+        site,
         envDigest: envPayload.digest,
-        contentSha256: site.contentSha256,
-        previewAclVersion: Math.max(1, site.previewAclVersion ?? 1, site.previewAclTargetVersion ?? 1),
-        expectedBaseRevision: site.edgeRevision,
-      }
+        customDomain: site.customDomainVerified ? site.customDomain : null,
+      })
 
       try {
         await this.pushMetaWithLeaseHandling({
@@ -1571,13 +1541,41 @@ export class SitesService {
     if (!row) {
       throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
     }
-    return edge.getAnalytics({
+    const analytics = await edge.getAnalytics({
       slug: row.slug,
       siteId: row.id,
       expectedRevision: row.edgeRevision,
       days,
     })
+    const attribution = await this.overhaul.getAttributionForSiteId(row.id, days)
+    return { ...analytics, attribution }
   }
+
+  get allowLoopbackRedirect(): boolean { return this.overhaul.allowLoopbackRedirect }
+  setVisitorAiPort(port: SiteVisitorAiPort | undefined): void { this.overhaul.setVisitorAiPort(port) }
+  getSiteLogs(userId: number, slug: string, opts?: { limit?: number; level?: SiteLogsLevelFilter }): Promise<SiteRuntimeLogEntry[]> { return this.overhaul.getSiteLogs(userId, slug, opts) }
+  queryDbReadOnly(userId: number, slug: string, input: { sql: string; limit?: number }): Promise<SiteReadOnlyDbQueryResult> { return this.overhaul.queryDbReadOnly(userId, slug, input) }
+  downloadDbBackup(userId: number, slug: string): Promise<{ slug: string; filename: string; buffer: Buffer }> { return this.overhaul.downloadDbBackup(userId, slug) }
+  probeSiteApi(userId: number, slug: string): Promise<SiteProbeApiResult> { return this.overhaul.probeSiteApi(userId, slug) }
+  listCronJobs(userId: number, slug: string): Promise<SiteCronJobDto[]> { return this.overhaul.listCronJobs(userId, slug) }
+  upsertCronJob(userId: number, slug: string, input: SiteCronUpsertInput): Promise<{ job: SiteCronJobDto; jobs: SiteCronJobDto[] }> { return this.overhaul.upsertCronJob(userId, slug, input) }
+  deleteCronJob(userId: number, slug: string, jobId: string): Promise<{ ok: true; jobs: SiteCronJobDto[] }> { return this.overhaul.deleteCronJob(userId, slug, jobId) }
+  runCronJobNow(userId: number, slug: string, jobId: string): Promise<{ run: SiteCronRunResult; job: SiteCronJobDto }> { return this.overhaul.runCronJobNow(userId, slug, jobId) }
+  runDueCronTick(now?: Date, opts?: { fromScheduler?: boolean }): Promise<number> { return this.overhaul.runDueCronTick(now, opts) }
+  startCronScheduler(intervalMs?: number): { stop: () => Promise<void> } { return this.overhaul.startCronScheduler(intervalMs) }
+  startCronLoop(intervalMs?: number): () => void { return this.overhaul.startCronLoop(intervalMs) }
+  stopCronLoop(): void { this.overhaul.stopCronLoop() }
+  stopCronLoopAndDrain(): Promise<void> { return this.overhaul.stopCronLoopAndDrain() }
+  trackReferral(input: SiteReferralTrackInput): Promise<{ ok: true; recorded: boolean }> { return this.overhaul.trackReferral(input) }
+  recordReferredUserActivation(userId: number): Promise<boolean> { return this.overhaul.recordReferredUserActivation(userId) }
+  getAttribution(userId: number, slug: string, days = 30): Promise<SiteAttributionSummary> { return this.overhaul.getAttribution(userId, slug, days) }
+  lookupPublicSite(slug: string): Promise<SitePublicLookup | null> { return this.overhaul.lookupPublicSite(slug) }
+  prevalidateSsoAuthorize(args: Parameters<SitesOverhaulService['prevalidateSsoAuthorize']>[0]) { return this.overhaul.prevalidateSsoAuthorize(args) }
+  authorizeSso(args: Parameters<SitesOverhaulService['authorizeSso']>[0]) { return this.overhaul.authorizeSso(args) }
+  exchangeSsoCode(args: { code: string; origin?: string; codeVerifier?: string; nowSec?: number }): Promise<SiteSsoTokenResponse & { allowedOrigin: string; slug: string }> { return this.overhaul.exchangeSsoCode(args) }
+  verifyVisitorToken(slug: string, token: string | undefined, nowSec?: number): SiteVisitorTokenClaims | null { return this.overhaul.verifyVisitorToken(slug, token, nowSec) }
+  assertValidSiteOriginForSlug(slug: string, origin: string | undefined): Promise<{ site: SitePublicLookup; allowedOrigin: string }> { return this.overhaul.assertValidSiteOriginForSlug(slug, origin) }
+  invokeVisitorAi(args: { slug: string; origin: string | undefined; visitorToken: string | undefined; body: Record<string, unknown>; verifyActiveUser: (userId: number) => Promise<boolean>; signal?: AbortSignal }): Promise<{ result: SiteVisitorAiResult; allowedOrigin: string }> { return this.overhaul.invokeVisitorAi(args) }
 
   async inspectDb(
     userId: number,
@@ -1657,20 +1655,12 @@ export class SitesService {
         return
       }
       const envPayload = await this.buildEdgeEnvPayload(repo, ownerUserId, site.id, slug)
-      const meta: EdgeMetaEnvelope = {
-        siteId: site.id,
-        title: site.title,
-        visibility: site.visibility,
-        passwordSalt: site.passwordSalt,
-        passwordHash: site.passwordHash,
-        spaMode: site.spaMode,
-        customDomain: site.customDomainVerified ? site.customDomain : null,
-        hasServerApi: site.hasServerApi,
+      const meta = buildEdgeMetaFromSite({
+        site,
         envDigest: envPayload.digest,
-        contentSha256: site.contentSha256,
+        customDomain: site.customDomainVerified ? site.customDomain : null,
         previewAclVersion: targetAcl,
-        expectedBaseRevision: site.edgeRevision,
-      }
+      })
       await this.pushMetaWithLeaseHandling({
         repo,
         edge,

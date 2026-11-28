@@ -19,7 +19,10 @@ export interface PublishReservationInput {
   passwordSalt: string | null
   passwordHash: string | null
   spaMode: boolean
+  allowIndexing?: boolean
+  sourceDir?: string | null
   originSessionId?: string | null
+  bindOriginSession?: boolean
   hasServerApi: boolean
   serverApiSha256?: string
   expectedSiteId?: string
@@ -49,10 +52,13 @@ export interface CommitPublishInput {
   passwordSalt: string | null
   passwordHash: string | null
   spaMode: boolean
+  allowIndexing?: boolean
+  sourceDir?: string | null
   customDomain?: string | null
   customDomainVerified?: boolean
   customDomainToken?: string | null
   originSessionId?: string | null
+  bindOriginSession?: boolean
   hasServerApi: boolean
   serverApiSha256?: string
   previewAclVersion?: number
@@ -146,6 +152,8 @@ export interface SitesRepo {
     passwordSalt: string | null
     passwordHash: string | null
     spaMode: boolean
+    allowIndexing?: boolean
+    sourceDir?: string | null
     customDomain: string | null
     customDomainVerified: boolean
     customDomainToken: string | null
@@ -241,6 +249,8 @@ interface RawUserSiteRow {
   password_salt: string | null
   password_hash: string | null
   spa_mode: boolean
+  allow_indexing?: boolean | null
+  source_dir?: string | null
   custom_domain: string | null
   custom_domain_verified?: boolean | null
   custom_domain_token?: string | null
@@ -298,7 +308,16 @@ interface RawSiteEnvVarRow {
   updated_at: Date
 }
 
+function toDate(value: Date | string): Date {
+  return value instanceof Date ? value : new Date(value)
+}
+
+function toAclVersion(value: string | number | null | undefined, fallback = 1): number {
+  return value != null ? Math.max(1, Number(value)) : fallback
+}
+
 function mapRow(r: RawUserSiteRow): UserSiteRow {
+  const previewAclVersion = toAclVersion(r.preview_acl_version)
   return {
     id: r.id,
     slug: r.slug,
@@ -312,6 +331,8 @@ function mapRow(r: RawUserSiteRow): UserSiteRow {
     passwordSalt: r.password_salt,
     passwordHash: r.password_hash,
     spaMode: r.spa_mode,
+    allowIndexing: r.allow_indexing !== false,
+    sourceDir: r.source_dir ?? null,
     customDomain: r.custom_domain ?? null,
     customDomainVerified: Boolean(r.custom_domain_verified),
     customDomainToken: r.custom_domain_token ?? null,
@@ -319,13 +340,8 @@ function mapRow(r: RawUserSiteRow): UserSiteRow {
     hasServerApi: Boolean(r.has_server_api),
     serverApiSha256: r.server_api_sha256 ?? '',
     opServerApiSha256: r.op_server_api_sha256 ?? null,
-    previewAclVersion: r.preview_acl_version != null ? Math.max(1, Number(r.preview_acl_version)) : 1,
-    previewAclTargetVersion:
-      r.preview_acl_target_version != null
-        ? Math.max(1, Number(r.preview_acl_target_version))
-        : r.preview_acl_version != null
-          ? Math.max(1, Number(r.preview_acl_version))
-          : 1,
+    previewAclVersion,
+    previewAclTargetVersion: toAclVersion(r.preview_acl_target_version, previewAclVersion),
     envDigest: r.env_digest ?? '',
     opKind: r.op_kind ?? null,
     opRenameToSlug: r.op_rename_to_slug ?? null,
@@ -334,10 +350,9 @@ function mapRow(r: RawUserSiteRow): UserSiteRow {
     sizeBytes: Number(r.size_bytes),
     contentSha256: r.content_sha256,
     edgeRevision: Number(r.edge_revision),
-    createdAt: r.created_at instanceof Date ? r.created_at : new Date(r.created_at),
-    updatedAt: r.updated_at instanceof Date ? r.updated_at : new Date(r.updated_at),
-    lastPublishedAt:
-      r.last_published_at instanceof Date ? r.last_published_at : new Date(r.last_published_at),
+    createdAt: toDate(r.created_at),
+    updatedAt: toDate(r.updated_at),
+    lastPublishedAt: toDate(r.last_published_at),
   }
 }
 
@@ -520,6 +535,7 @@ export function createPgSitesRepo(pool: Pool): SitesRepo {
     async reconcileFromEdge(input) {
       const hasDomainPatch = input.customDomain !== undefined
       const hasEnvDigestPatch = input.envDigest !== undefined
+      const hasAllowIndexing = input.allowIndexing !== undefined
       const res = await pool.query<RawUserSiteRow>(
         `UPDATE user_sites
          SET title = $4,
@@ -527,6 +543,7 @@ export function createPgSitesRepo(pool: Pool): SitesRepo {
              password_salt = $6,
              password_hash = $7,
              spa_mode = $8,
+             allow_indexing = CASE WHEN $20::boolean THEN $21 ELSE allow_indexing END,
              file_count = $9,
              size_bytes = $10,
              content_sha256 = $11,
@@ -562,25 +579,12 @@ export function createPgSitesRepo(pool: Pool): SitesRepo {
            AND edge_revision <= $12
          RETURNING *`,
         [
-          input.siteId,
-          input.userId,
-          input.leaseId,
-          input.title,
-          input.visibility,
-          input.passwordSalt,
-          input.passwordHash,
-          input.spaMode,
-          input.fileCount,
-          input.sizeBytes,
-          input.contentSha256,
-          input.edgeRevision,
-          input.hasServerApi,
-          hasDomainPatch,
-          input.customDomain ?? null,
-          Boolean(input.customDomainVerified),
-          hasEnvDigestPatch,
-          input.envDigest ?? '',
-          Math.max(1, Math.trunc(input.previewAclVersion ?? 1)),
+          input.siteId, input.userId, input.leaseId, input.title, input.visibility,
+          input.passwordSalt, input.passwordHash, input.spaMode, input.fileCount, input.sizeBytes,
+          input.contentSha256, input.edgeRevision, input.hasServerApi,
+          hasDomainPatch, input.customDomain ?? null, Boolean(input.customDomainVerified),
+          hasEnvDigestPatch, input.envDigest ?? '', Math.max(1, Math.trunc(input.previewAclVersion ?? 1)),
+          hasAllowIndexing, input.allowIndexing !== false,
         ],
       )
       return res.rows[0] ? mapRow(res.rows[0]) : null
@@ -820,24 +824,16 @@ export function createPgSitesRepo(pool: Pool): SitesRepo {
           const ins = await client.query<{ id: string }>(
             `INSERT INTO user_sites (
                slug, user_id, title, visibility, password_salt, password_hash, spa_mode,
+               allow_indexing, source_dir,
                origin_session_id, has_server_api, op_server_api_sha256,
                edge_revision, op_lease_id, op_lease_until, op_expected_rev, op_target_rev, op_kind
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0, $11, $12, 0, $13, 'publish')
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $14, $15, $8, $9, $10, 0, $11, $12, 0, $13, 'publish')
              RETURNING id`,
             [
-              input.slug,
-              input.userId,
-              input.title,
-              input.visibility,
-              input.passwordSalt,
-              input.passwordHash,
-              input.spaMode,
-              input.originSessionId ?? null,
-              input.hasServerApi,
-              initialOwnerApiSha,
-              leaseId,
-              leaseUntil,
-              edgeRevision,
+              input.slug, input.userId, input.title, input.visibility, input.passwordSalt,
+              input.passwordHash, input.spaMode, input.originSessionId ?? null, input.hasServerApi,
+              initialOwnerApiSha, leaseId, leaseUntil, edgeRevision,
+              input.allowIndexing !== false, input.sourceDir ?? null,
             ],
           )
           const siteId = ins.rows[0]!.id
@@ -869,6 +865,8 @@ export function createPgSitesRepo(pool: Pool): SitesRepo {
       const hasEnvDigest = input.envDigest !== undefined
       const markEnvPending = Boolean(input.markEnvPending)
       const hasServerApiSha = input.serverApiSha256 !== undefined
+      const hasAllowIndexing = input.allowIndexing !== undefined
+      const hasSourceDir = input.sourceDir !== undefined
       const res = await pool.query<RawUserSiteRow>(
         `UPDATE user_sites
          SET title = $4,
@@ -876,12 +874,18 @@ export function createPgSitesRepo(pool: Pool): SitesRepo {
              password_salt = $6,
              password_hash = $7,
              spa_mode = $8,
+             allow_indexing = CASE WHEN $23::boolean THEN $24 ELSE allow_indexing END,
+             source_dir = CASE WHEN $25::boolean THEN $26 ELSE source_dir END,
              file_count = $9,
              size_bytes = $10,
              content_sha256 = $11,
              edge_revision = $12,
              has_server_api = $13,
-             origin_session_id = COALESCE($14, origin_session_id),
+             origin_session_id = CASE
+               WHEN $22::boolean AND $14::text IS NOT NULL THEN $14
+               WHEN origin_session_id IS NOT NULL AND origin_session_id <> '' THEN origin_session_id
+               ELSE $14
+             END,
              env_digest = CASE WHEN $15::boolean THEN $16 ELSE env_digest END,
              server_api_sha256 = CASE WHEN $19::boolean THEN $20 ELSE server_api_sha256 END,
              preview_acl_version = GREATEST(preview_acl_version, $21),
@@ -911,27 +915,13 @@ export function createPgSitesRepo(pool: Pool): SitesRepo {
          WHERE id = $1 AND user_id = $2 AND edge_revision < $12
          RETURNING *`,
         [
-          input.siteId,
-          input.userId,
-          input.leaseId,
-          input.title,
-          input.visibility,
-          input.passwordSalt,
-          input.passwordHash,
-          input.spaMode,
-          input.fileCount,
-          input.sizeBytes,
-          input.contentSha256,
-          input.edgeRevision,
-          input.hasServerApi,
-          input.originSessionId ?? null,
-          hasEnvDigest,
-          input.envDigest ?? '',
-          markEnvPending,
-          input.pendingEnvDigest ?? null,
-          hasServerApiSha,
-          input.serverApiSha256 ?? '',
-          Math.max(1, Math.trunc(input.previewAclVersion ?? 1)),
+          input.siteId, input.userId, input.leaseId, input.title, input.visibility,
+          input.passwordSalt, input.passwordHash, input.spaMode, input.fileCount, input.sizeBytes,
+          input.contentSha256, input.edgeRevision, input.hasServerApi, input.originSessionId ?? null,
+          hasEnvDigest, input.envDigest ?? '', markEnvPending, input.pendingEnvDigest ?? null,
+          hasServerApiSha, input.serverApiSha256 ?? '', Math.max(1, Math.trunc(input.previewAclVersion ?? 1)),
+          Boolean(input.bindOriginSession), hasAllowIndexing, input.allowIndexing !== false,
+          hasSourceDir, input.sourceDir ?? null,
         ],
       )
       if (res.rows[0]) return mapRow(res.rows[0])
@@ -1044,6 +1034,8 @@ export function createPgSitesRepo(pool: Pool): SitesRepo {
     async commitMetaUpdate(input) {
       const hasEnvDigest = input.envDigest !== undefined
       const hasPreviewAcl = input.previewAclVersion !== undefined
+      const hasAllowIndexing = input.allowIndexing !== undefined
+      const hasSourceDir = input.sourceDir !== undefined
       return withTx(pool, async (client) => {
         if (input.customDomain) {
           const dup = await client.query<{ id: string }>(
@@ -1065,6 +1057,8 @@ export function createPgSitesRepo(pool: Pool): SitesRepo {
                  password_salt = $6,
                  password_hash = $7,
                  spa_mode = $8,
+                 allow_indexing = CASE WHEN $17::boolean THEN $18 ELSE allow_indexing END,
+                 source_dir = CASE WHEN $19::boolean THEN $20 ELSE source_dir END,
                  custom_domain = $10,
                  custom_domain_verified = $11,
                  custom_domain_token = $12,
@@ -1083,22 +1077,11 @@ export function createPgSitesRepo(pool: Pool): SitesRepo {
              WHERE id = $1 AND user_id = $2 AND edge_revision < $9
              RETURNING *`,
             [
-              input.siteId,
-              input.userId,
-              input.leaseId,
-              input.title,
-              input.visibility,
-              input.passwordSalt,
-              input.passwordHash,
-              input.spaMode,
-              input.edgeRevision,
-              input.customDomain,
-              input.customDomainVerified,
-              input.customDomainToken,
-              hasEnvDigest,
-              input.envDigest ?? '',
-              hasPreviewAcl,
-              input.previewAclVersion ?? 1,
+              input.siteId, input.userId, input.leaseId, input.title, input.visibility,
+              input.passwordSalt, input.passwordHash, input.spaMode, input.edgeRevision,
+              input.customDomain, input.customDomainVerified, input.customDomainToken,
+              hasEnvDigest, input.envDigest ?? '', hasPreviewAcl, input.previewAclVersion ?? 1,
+              hasAllowIndexing, input.allowIndexing !== false, hasSourceDir, input.sourceDir ?? null,
             ],
           )
         } catch (err) {

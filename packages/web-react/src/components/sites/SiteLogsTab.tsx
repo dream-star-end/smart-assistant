@@ -1,0 +1,315 @@
+import { RefreshCw, Search, Terminal } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { apiErrorMessage } from "../../lib/api";
+import {
+  type SiteRuntimeLogEntry,
+  type SiteRuntimeLogLevel,
+  sitesApi,
+} from "../../lib/sitesApi";
+import type { AuthSession } from "../../lib/types";
+import { cn } from "../../lib/utils";
+import {
+  Alert,
+  Badge,
+  Button,
+  EmptyState,
+  Input,
+  SegmentedControl,
+  Skeleton,
+} from "../ui";
+
+function formatLogTimestamp(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mi = String(d.getMinutes()).padStart(2, "0");
+  const ss = String(d.getSeconds()).padStart(2, "0");
+  return `${mm}-${dd} ${hh}:${mi}:${ss}`;
+}
+
+function isErrorEntry(entry: SiteRuntimeLogEntry): boolean {
+  if (entry.level === "error" || entry.stream === "stderr") return true;
+  if (entry.status !== undefined && entry.status >= 400) return true;
+  return false;
+}
+
+function streamBadgeTone(
+  entry: SiteRuntimeLogEntry,
+): "danger" | "warning" | "info" | "neutral" {
+  if (entry.level === "error" || entry.stream === "stderr") return "danger";
+  if (entry.level === "warn") return "warning";
+  if (entry.stream === "http") return "info";
+  return "neutral";
+}
+
+function statusBadgeTone(status: number): "success" | "warning" | "danger" {
+  if (status >= 500) return "danger";
+  if (status >= 400) return "warning";
+  return "success";
+}
+
+function filterRuntimeLogs(
+  logs: SiteRuntimeLogEntry[],
+  levelFilter: SiteRuntimeLogLevel,
+  keyword: string,
+): SiteRuntimeLogEntry[] {
+  const q = keyword.trim().toLowerCase();
+  return logs.filter((entry) => {
+    if (levelFilter === "error" && !isErrorEntry(entry)) return false;
+    if (!q) return true;
+    const haystack = [
+      entry.message,
+      entry.stream,
+      entry.level,
+      entry.method ?? "",
+      entry.path ?? "",
+      entry.status !== undefined ? String(entry.status) : "",
+    ]
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(q);
+  });
+}
+
+type SiteLogsToolbarProps = {
+  levelFilter: SiteRuntimeLogLevel;
+  onLevelFilterChange: (level: SiteRuntimeLogLevel) => void;
+  keyword: string;
+  onKeywordChange: (value: string) => void;
+  loading: boolean;
+  onRefresh: () => void;
+};
+
+function SiteLogsToolbar({
+  levelFilter,
+  onLevelFilterChange,
+  keyword,
+  onKeywordChange,
+  loading,
+  onRefresh,
+}: SiteLogsToolbarProps) {
+  return (
+    <>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="text-section font-semibold text-fg">运行日志</h3>
+          <p className="text-caption text-muted">
+            实时采集最近 200 条服务端 stdout / stderr 与 HTTP 请求耗时状态（敏感密钥已自动脱敏）
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <SegmentedControl<SiteRuntimeLogLevel>
+            aria-label="日志级别筛选"
+            size="sm"
+            value={levelFilter}
+            onValueChange={onLevelFilterChange}
+            options={[
+              { value: "all", label: "全部日志" },
+              { value: "error", label: "仅看错误" },
+            ]}
+          />
+          <Button
+            variant="secondary"
+            size="sm"
+            className="rounded-full"
+            disabled={loading}
+            onClick={onRefresh}
+          >
+            <RefreshCw size={14} className={cn(loading && "animate-spin")} aria-hidden="true" />
+            {loading ? "正在刷新…" : "刷新"}
+          </Button>
+        </div>
+      </div>
+
+      <div className="relative">
+        <Search
+          size={15}
+          className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-faint"
+          aria-hidden="true"
+        />
+        <Input
+          type="search"
+          value={keyword}
+          aria-label="搜索运行日志"
+          placeholder="搜索接口路径、HTTP 状态码或输出内容…"
+          className="pl-9"
+          onChange={(e) => onKeywordChange(e.target.value)}
+        />
+      </div>
+    </>
+  );
+}
+
+function SiteLogEntryRow({ entry }: { entry: SiteRuntimeLogEntry }) {
+  const hasHttpMeta = Boolean(entry.method || entry.path || entry.status !== undefined);
+  return (
+    <div className="flex flex-col gap-1.5 px-4 py-2.5 transition-colors hover:bg-hover/40 sm:flex-row sm:items-start sm:gap-3">
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:w-44">
+        <span className="font-mono text-caption tabular-nums text-faint">
+          {formatLogTimestamp(entry.ts)}
+        </span>
+        <Badge tone={streamBadgeTone(entry)} size="sm" className="font-mono uppercase">
+          {entry.stream}
+        </Badge>
+      </div>
+
+      <div className="min-w-0 flex-1 space-y-1">
+        {hasHttpMeta && (
+          <div className="flex flex-wrap items-center gap-1.5 font-mono text-caption">
+            {entry.method && <span className="font-semibold text-fg">{entry.method}</span>}
+            {entry.path && <span className="text-muted">{entry.path}</span>}
+            {entry.status !== undefined && (
+              <Badge tone={statusBadgeTone(entry.status)} size="sm" className="font-mono">
+                {entry.status}
+              </Badge>
+            )}
+            {entry.durationMs !== undefined && (
+              <span className="tabular-nums text-faint">{entry.durationMs}ms</span>
+            )}
+          </div>
+        )}
+        <p className="break-all whitespace-pre-wrap font-mono text-caption leading-relaxed text-fg">
+          {entry.message}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+type SiteLogsListShellProps = {
+  loading: boolean;
+  logs: SiteRuntimeLogEntry[];
+  filteredLogs: SiteRuntimeLogEntry[];
+  levelFilter: SiteRuntimeLogLevel;
+};
+
+function SiteLogsListShell({
+  loading,
+  logs,
+  filteredLogs,
+  levelFilter,
+}: SiteLogsListShellProps) {
+  const emptyTitle =
+    logs.length === 0
+      ? "暂无运行日志"
+      : levelFilter === "error"
+        ? "当前没有错误日志"
+        : "没有匹配的日志记录";
+  const emptyHint =
+    logs.length === 0
+      ? "当站点服务端 API 被调用、打印 console 日志或运行定时任务后，最近 200 条记录会实时呈现在此。"
+      : "尝试清空搜索关键词或切换为「全部日志」查看完整输出。";
+
+  return (
+    <div className="oc-code-shell">
+      <div className="oc-code-shell-header flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+        <div className="flex items-center gap-2">
+          <span className="oc-icon-badge oc-icon-badge-info size-6 rounded-md" aria-hidden="true">
+            <Terminal size={13} strokeWidth={1.75} />
+          </span>
+          <span className="text-body font-medium text-fg">边缘沙箱日志环</span>
+        </div>
+        <Badge tone="neutral" size="sm">
+          显示 {filteredLogs.length} / {logs.length} 条
+        </Badge>
+      </div>
+
+      {loading && logs.length === 0 ? (
+        <div className="bg-surface p-5">
+          <Skeleton className="h-48 w-full rounded-lg" />
+        </div>
+      ) : filteredLogs.length === 0 ? (
+        <div className="bg-surface py-10">
+          <EmptyState icon={Terminal} title={emptyTitle} hint={emptyHint} />
+        </div>
+      ) : (
+        <div className="max-h-[480px] divide-y divide-border/60 overflow-y-auto bg-surface">
+          {filteredLogs.map((entry) => (
+            <SiteLogEntryRow key={entry.id} entry={entry} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function SiteLogsTab({ auth, slug }: { auth: AuthSession; slug: string }) {
+  const [levelFilter, setLevelFilter] = useState<SiteRuntimeLogLevel>("all");
+  const [keyword, setKeyword] = useState("");
+  const [logs, setLogs] = useState<SiteRuntimeLogEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState<string | null>(null);
+  const slugRef = useRef(slug);
+  slugRef.current = slug;
+  const reqIdRef = useRef(0);
+
+  useEffect(() => {
+    slugRef.current = slug;
+    setLogs([]);
+    setErr(null);
+    setKeyword("");
+    setLevelFilter("all");
+  }, [slug]);
+
+  const loadLogs = useCallback(
+    async (targetLevel: SiteRuntimeLogLevel) => {
+      const reqSlug = slug;
+      const reqId = ++reqIdRef.current;
+      setLoading(true);
+      setErr(null);
+      try {
+        const res = await sitesApi.getSiteLogs(auth, reqSlug, { limit: 200, level: targetLevel });
+        if (slugRef.current !== reqSlug || reqIdRef.current !== reqId) return;
+        setLogs(res.logs ?? []);
+      } catch (e) {
+        if (slugRef.current !== reqSlug || reqIdRef.current !== reqId) return;
+        setErr(apiErrorMessage(e, "加载站点运行日志失败"));
+      } finally {
+        if (slugRef.current === reqSlug && reqIdRef.current === reqId) setLoading(false);
+      }
+    },
+    [auth, slug],
+  );
+
+  useEffect(() => {
+    void loadLogs(levelFilter);
+  }, [loadLogs, levelFilter]);
+
+  const filteredLogs = useMemo(
+    () => filterRuntimeLogs(logs, levelFilter, keyword),
+    [keyword, levelFilter, logs],
+  );
+
+  return (
+    <div className="space-y-4">
+      <SiteLogsToolbar
+        levelFilter={levelFilter}
+        onLevelFilterChange={setLevelFilter}
+        keyword={keyword}
+        onKeywordChange={setKeyword}
+        loading={loading}
+        onRefresh={() => void loadLogs(levelFilter)}
+      />
+
+      {err && (
+        <Alert tone="danger">
+          <div className="flex items-center justify-between gap-3">
+            <span>{err}</span>
+            <Button size="sm" variant="secondary" onClick={() => void loadLogs(levelFilter)}>
+              重试
+            </Button>
+          </div>
+        </Alert>
+      )}
+
+      <SiteLogsListShell
+        loading={loading}
+        logs={logs}
+        filteredLogs={filteredLogs}
+        levelFilter={levelFilter}
+      />
+    </div>
+  );
+}

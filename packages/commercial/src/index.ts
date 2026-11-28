@@ -96,6 +96,7 @@ import { CodexCommissioning } from "./account-pool/codexCommissioning.js";
 import { RemoteDriverV4CommissioningService, startRemoteDriverDriftScheduler } from "./account-pool/remotePool/index.js";
 import { makeAdminCommissionContainerSource } from "./account-pool/codexCommissioningContainer.js";
 import { createCommercialHandler } from "./http/router.js";
+import { wireSiteVisitorAiPort } from "./http/siteVisitorAiAdapter.js";
 import { rootLogger } from "./logging/logger.js";
 import { warmupLoginDummyHash } from "./auth/login.js";
 import { secretToKey } from "./auth/jwt.js";
@@ -192,7 +193,7 @@ import { type AnthropicProxyHandler } from "./http/anthropicProxy.js";
 import { staticProviderKeysFromConfig } from "./http/proxy/staticProviderMeta.js";
 import type { DurableCodexBilling, StaticProviderKeys } from "@openclaude/protocol";
 import { isGrokEngineModel } from "@openclaude/protocol";
-import { createSitesFromConfig } from "./sites/assemble.js";
+import { createSitesFromConfig, startSiteCronScheduler, wrapAppendCostCreditsWithSiteReferral } from "./sites/assemble.js";
 import {
   createCodexRouteContextForModel,
   hasActiveOfficialOAuthAccountInGroup,
@@ -278,6 +279,10 @@ import { getHealthPoller } from "./compute-pool/nodeHealth.js";
 import { initComputePool } from "./compute-pool/poolInit.js";
 import { getImagePromoteScheduler } from "./compute-pool/imagePromote.js";
 import { getBaselineServer, type BaselineServer } from "./compute-pool/baselineServer.js";
+
+function runIfV5SitesEnabled(ch: string, ok: boolean, fn: () => void): void {
+  if (ch === "v5" && ok) fn();
+}
 
 /**
  * 控制面 leader 判定(单一权威,可测)。返回 true = 本实例是控制面 leader
@@ -980,23 +985,10 @@ export async function registerCommercial(
   // (request_id, 裸uid) 与 server-authored 持久化写的 (request_id, c:uid) 永不 join,
   // 成本永久孤儿在 pending_usage_patches、落不到消息 usage.costCredits → 前端无积分徽章。
   // 姊妹 dep loadMasterSessionMessages 早已加前缀,此处历史漏加(去 codex 后全量 ccb 暴露)。
-  const appendCostCreditsForUser = (
-    requestId: string,
-    rawUserId: string,
-    costCredits: string,
-    sessionId?: string | null,
-    // delegate 子会话的父客户端会话 id(web-*);普通 chat / codex 自费恒 undefined。
-    parentSessionId?: string | null,
-    // P2 债D — 委派目标 agent id(与 parentSessionId 同源);普通 chat / codex 自费恒 undefined。
-    delegateAgentId?: string | null,
-    turnKey?: string | null,
-    parentTurnKey?: string | null,
-  ) =>
-    appendCostCredits(
-      requestId,
-      rawUserId.startsWith(MASTER_USER_PREFIX) ? rawUserId : MASTER_USER_PREFIX + rawUserId,
-      costCredits, sessionId, parentSessionId, delegateAgentId, turnKey, parentTurnKey,
-    );
+  const appendCostCreditsForUser = wrapAppendCostCreditsWithSiteReferral(sitesService, (
+    requestId: string, rawUserId: string, costCredits: string, sessionId?: string | null,
+    parentSessionId?: string | null, delegateAgentId?: string | null, turnKey?: string | null, parentTurnKey?: string | null,
+  ) => appendCostCredits(requestId, rawUserId.startsWith(MASTER_USER_PREFIX) ? rawUserId : MASTER_USER_PREFIX + rawUserId, costCredits, sessionId, parentSessionId, delegateAgentId, turnKey, parentTurnKey));
   const makeDurableEngineBillingDeps = (subsys: string) => ({
     pgPool: getPool(),
     preCheckRedis,
@@ -1076,16 +1068,8 @@ export async function registerCommercial(
     // selfHostUuid 保持 undefined;下面 proxy / v3Deps / baselineServer 全部靠 guard 跳过
   }
 
-  // V3 CC 外接 plan Phase 3(2026-05-18):rateLimitRedis 与 loadUserModelAuthz
-  // 都提到 internal 块外作为外层 const,让 container strategy(私有 18791/18443)
-  // 和 api-key strategy(公网 /api/anthropic/v1/messages)共享同一份依赖闭包,
-  // 避免两份同型实现长出漂移(Codex Phase 3 plan-review NIT 采纳)。
-  //
-  // 注:rateLimitRedis 仅在两条 proxy strategy 中消费;放在外层不会额外占资源
-  // (redis 客户端是同一个,wrapIoredis 只是 typed-method 投影)。
+  // V3 CC 外接 plan Phase 3: sharedRateLimitRedis 与 loadUserModelAuthz 由内部/外接/站点访客 AI 共用。
   const sharedRateLimitRedis = wrapIoredis(redis);
-  // 2026-07-02 egress split:authz 加载器抽到 auth/userModelAuthz.ts 单一权威
-  // (master 与 egress 两进程共用同一份规则),语义与原内联实现逐行等价。
   const loadUserModelAuthz = makeLoadUserModelAuthz();
   let systemActions: ReturnType<typeof assembleSystemActions> | undefined;
 
@@ -1167,6 +1151,12 @@ export async function registerCommercial(
     setSeedPlatformAgentsForLeadership: (fn) => { seedPlatformAgentsForLeadership = fn; },
     setStopStudioOrchestrator: (fn) => { stopStudioOrchestrator = fn; },
   }));
+  wireSiteVisitorAiPort(sitesService, {
+    pgPool: getPool(), cfg, pricing, preCheckRedis, scheduler, loadUserModelAuthz,
+    rateLimitRedis: sharedRateLimitRedis, healthTracker, triggerCodexDisableFanout,
+    broadcastToUser: (uid, payload) => bridgeBroadcastRef.current(uid, payload),
+    appendCostCredits: appendCostCreditsForUser,
+  });
 
   const {
     externalApiKeyProxy,
@@ -2574,6 +2564,16 @@ export async function registerCommercial(
       },
     });
   }
+  runIfV5SitesEnabled(runtimeChannel, sitesService.enabled, () => {
+    leaderBundle.add({
+      name: "siteCron",
+      domain: "v5-owned",
+      start: () => {
+        const h = trackScheduler("siteCron", "v5-owned", startSiteCronScheduler(sitesService));
+        return { stop: () => h.stop() };
+      },
+    });
+  });
 
   if (
     runtimeChannel === "v5" &&

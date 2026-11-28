@@ -117,6 +117,12 @@ htmlpreview 在回答里无缝显示(无边框和标题栏,高度随内容,跟�
 - sandbox 里不要依赖登录态、本地文件路径或跨域 API;需要外部库时优先用纯原生 JS/CSS 实现
 - 流式输出时可能先显示为代码块,消息完成后前端会渲染为预览
 
+## 持久化网站与全栈应用发布 (`oc-site`)
+
+用户要求构建**可分享公网网站、Web 应用或全栈小工具**（如带数据库、SSE AI 对话、登录、实时同步或定时任务）时，直接用 `oc-site publish` 发布到持久化公网域名 `https://<slug>.congjianai.com`（详读 `skill_view("site-publishing")`），容器休眠后仍长期在线。
+- 开发期先用 `oc-site dev ./dist --port 8787` 单端口本地联调（静态 + SPA + SQLite + `/api/*` 热加载），再 `oc-site publish`。
+- **禁止**绕道 `cloudflared` / `ngrok` / `trycloudflare` 等临时隧道充当永久公网链接，也**禁止**要求用户登录 GitHub Pages / Vercel 暴露个人账号。
+
 ## 外部 URL
 
 MCP 工具返回的 URL (OSS 图片/音频链接) 也会自动内联渲染,直接贴 URL 即可。

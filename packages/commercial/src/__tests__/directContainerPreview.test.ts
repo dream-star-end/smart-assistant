@@ -54,6 +54,10 @@ describe('native direct container preview authorization', () => {
       assert.equal(bootstrap.headers.location, '/app?q=1')
       assert.match(String(bootstrap.headers['set-cookie']?.[0]), /SameSite=None; Partitioned/)
       assert.equal(bootstrap.headers['cache-control'], 'no-store')
+      assert.equal(
+        bootstrap.headers['permissions-policy'],
+        'camera=(self), microphone=(self), geolocation=(self)',
+      )
       const cookie = String(bootstrap.headers['set-cookie']?.[0]).split(';', 1)[0]!
 
       const replay = await request(port, publicUrl.pathname + publicUrl.search, {
@@ -66,6 +70,10 @@ describe('native direct container preview authorization', () => {
         Cookie: cookie,
       })
       assert.equal(bridge.status, 200)
+      assert.equal(
+        bridge.headers['permissions-policy'],
+        'camera=(self), microphone=(self), geolocation=(self)',
+      )
       assert.match(bridge.body, /oc-direct-preview-v1/)
       assert.match(bridge.body, /https:\/\/claudeai\.chat/)
       assert.doesNotThrow(

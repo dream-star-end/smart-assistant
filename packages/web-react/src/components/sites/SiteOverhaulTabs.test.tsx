@@ -1,0 +1,601 @@
+import "@testing-library/jest-dom/vitest";
+import { CONTAINER_PREVIEW_DESKTOP_VIEWPORT } from "@openclaude/protocol/containerPreview";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { SiteCronJobItem, SiteItem } from "../../lib/sitesApi";
+import type { AuthSession } from "../../lib/types";
+import { ToastProvider } from "../ui";
+import { buildQueryResultCsv, SiteDatabaseTab } from "./SiteDatabaseTab";
+import { SiteDetailView } from "./SiteDetailView";
+import { buildSiteLiveEditPrompt } from "./siteLiveEditPrompt";
+import {
+  captureLandingSiteReferralFromUrl,
+  consumeSafeSsoReturnTo,
+  flushAuthedSiteReferral,
+} from "../../lib/siteReferralAndSsoReturn";
+
+const AUTH: AuthSession = {
+  snapshot: () => ({
+    token: "tok-overhaul-test",
+    epoch: 1,
+    user: {
+      id: "1",
+      email: "owner@example.com",
+      emailVerified: true,
+      role: "user",
+      displayName: "Owner",
+      avatarUrl: null,
+      credits: "500",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    },
+  }),
+  getAccessGeneration: () => 1,
+  subscribeAccessGeneration: () => () => {},
+  beginIdentity: () => 1,
+  commitToken: () => true,
+  expire: () => true,
+};
+
+const BASE_SITE: SiteItem = {
+  id: "site-overhaul-1",
+  slug: "demo-app",
+  url: "https://demo-app.congjianai.com",
+  accessRole: "owner",
+  ownerEmail: "owner@example.com",
+  ownerDisplayName: "Owner",
+  collaboratorCount: 0,
+  customDomain: null,
+  customDomainStatus: "none",
+  customDomainTxtName: null,
+  customDomainTxtValue: null,
+  originSessionId: "agent:main:webchat:dm:sess-origin",
+  hasServerApi: true,
+  title: "全栈实验站",
+  visibility: "public",
+  spaMode: true,
+  allowIndexing: true,
+  sourceDir: "/workspace/projects/demo-app",
+  fileCount: 8,
+  sizeBytes: 32768,
+  contentSha256: "b".repeat(64),
+  edgeRevision: 5,
+  createdAt: "2026-11-01T00:00:00.000Z",
+  updatedAt: "2026-11-28T00:00:00.000Z",
+  lastPublishedAt: "2026-11-28T00:00:00.000Z",
+};
+
+function okJson(body: unknown, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: () => "application/json" },
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  };
+}
+
+describe("SiteOverhaulTabs", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+  let createObjectUrlMock: ReturnType<typeof vi.fn>;
+  let revokeObjectUrlMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    createObjectUrlMock = vi.fn(() => "blob:mock-download-url");
+    revokeObjectUrlMock = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      writable: true,
+      value: createObjectUrlMock,
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      configurable: true,
+      writable: true,
+      value: revokeObjectUrlMock,
+    });
+    Object.assign(navigator, {
+      clipboard: {
+        writeText: vi.fn(async () => undefined),
+      },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  test("Database tab disables backup when no DB file exists, runs read-only SQL via Ctrl+Enter, exports CSV, and downloads .sqlite backup", async () => {
+    let hasDb = false;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.startsWith("/api/sites/demo-app/db?") || url === "/api/sites/demo-app/db") {
+        return okJson({
+          db: {
+            connected: true,
+            hasDatabaseFile: hasDb,
+            sizeBytes: hasDb ? 16384 : 0,
+            tables: hasDb ? [{ name: "users", rowCount: 2 }] : [],
+            selectedTable: hasDb ? "users" : null,
+            columns: hasDb ? [{ name: "id", type: "INTEGER", pk: true, notnull: true }] : [],
+            rows: hasDb ? [{ id: 1 }] : [],
+          },
+        });
+      }
+      if (url === "/api/sites/demo-app/db/query" && method === "POST") {
+        const payload = JSON.parse(String(init?.body ?? "{}")) as { sql: string };
+        return okJson({
+          result: {
+            columns: ["id", "note", "sqlEcho"],
+            rows: [
+              { id: 1, note: 'hello, "world"', sqlEcho: payload.sql },
+              { id: 2, note: "second", sqlEcho: payload.sql },
+            ],
+            rowCount: 2,
+            truncated: true,
+            durationMs: 14,
+          },
+        });
+      }
+      if (url === "/api/sites/demo-app/db/backup" && method === "GET") {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/x-sqlite3" },
+          blob: async () => new Blob(["SQLite format 3\0"], { type: "application/x-sqlite3" }),
+        };
+      }
+      return okJson({ error: { message: "not found" } }, 404);
+    });
+
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => undefined);
+
+    const { rerender } = render(
+      <ToastProvider>
+        <SiteDatabaseTab auth={AUTH} slug="demo-app" />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText(/尚未生成 site\.db 文件/)).toBeInTheDocument();
+    const backupBtn = screen.getByRole("button", { name: /一键备份下载/ });
+    expect(backupBtn).toBeDisabled();
+
+    // Flip to active database file and refresh
+    hasDb = true;
+    rerender(
+      <ToastProvider>
+        <SiteDatabaseTab auth={AUTH} slug="demo-app" />
+      </ToastProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() => expect(backupBtn).toBeEnabled());
+
+    // Download .sqlite backup
+    fireEvent.click(backupBtn);
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/sites/demo-app/db/backup",
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Authorization: "Bearer tok-overhaul-test",
+          }),
+        }),
+      );
+    });
+    expect(createObjectUrlMock).toHaveBeenCalled();
+    expect(clickSpy).toHaveBeenCalled();
+
+    // Execute read-only SQL via Ctrl+Enter
+    const sqlBox = screen.getByLabelText("只读 SQL 查询语句");
+    fireEvent.change(sqlBox, {
+      target: { value: "SELECT id, note FROM users LIMIT 2;" },
+    });
+    fireEvent.keyDown(sqlBox, { key: "Enter", ctrlKey: true });
+
+    expect(await screen.findByText("返回 2 行")).toBeInTheDocument();
+    expect(screen.getByText("耗时 14 ms")).toBeInTheDocument();
+    expect(screen.getByText("结果超出上限已截断")).toBeInTheDocument();
+    expect(screen.getByText('hello, "world"')).toBeInTheDocument();
+
+    // CSV export
+    fireEvent.click(screen.getByRole("button", { name: /导出 CSV/ }));
+    expect(createObjectUrlMock).toHaveBeenCalledTimes(2);
+    const csvContent = buildQueryResultCsv({
+      columns: ["id", "note"],
+      rows: [{ id: 1, note: 'hello, "world"' }],
+      rowCount: 1,
+    });
+    expect(csvContent).toContain('1,"hello, ""world"""');
+  });
+
+  test("Detail view tabs cover enriched Analytics, Logs filtering, Cron CRUD + Run Now, and Settings SEO + SSO snippets", async () => {
+    let siteState: SiteItem = { ...BASE_SITE };
+    let jobsState: SiteCronJobItem[] = [
+      {
+        id: "cron-1",
+        slug: "demo-app",
+        name: "同步热门文章",
+        cronExpr: "*/15 * * * *",
+        path: "/api/__cron/sync",
+        enabled: true,
+        lastRunAt: "2026-11-28T08:00:00.000Z",
+        lastStatus: 200,
+        lastDurationMs: 85,
+        lastError: null,
+        createdAt: "2026-11-20T00:00:00.000Z",
+        updatedAt: "2026-11-28T08:00:00.000Z",
+      },
+    ];
+
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (url === "/api/sites/demo-app" && method === "GET") {
+        return okJson({ site: siteState, envVars: [] });
+      }
+      if (url === "/api/sites/demo-app" && method === "PATCH") {
+        const patch = JSON.parse(String(init?.body ?? "{}")) as Partial<SiteItem>;
+        siteState = { ...siteState, ...patch };
+        return okJson({ site: siteState });
+      }
+      if (url.startsWith("/api/sites/demo-app/analytics") && method === "GET") {
+        return okJson({
+          analytics: {
+            days: 30,
+            totals: {
+              uniqueVisitors: 128,
+              requests: 640,
+              pageViews: 310,
+              botRequests: 42,
+              apiErrors: 3,
+              eventCount: 56,
+            },
+            series: [
+              {
+                date: "2026-11-27",
+                uniqueVisitors: 60,
+                requests: 300,
+                pageViews: 150,
+                botRequests: 20,
+                apiErrors: 1,
+              },
+              {
+                date: "2026-11-28",
+                uniqueVisitors: 68,
+                requests: 340,
+                pageViews: 160,
+                botRequests: 22,
+                apiErrors: 2,
+              },
+            ],
+            topPaths: [{ path: "/pricing", count: 120 }],
+            topReferers: [{ referer: "https://news.ycombinator.com", count: 48 }],
+            events: [{ name: "try_ai_demo", slot: "hero_cta", count: 35 }],
+            attribution: {
+              clicks: 90,
+              signups: 18,
+              activeUsers: 9,
+              bySlot: [{ slot: "hero_cta", clicks: 60, signups: 15 }],
+            },
+          },
+        });
+      }
+      if (url.startsWith("/api/sites/demo-app/logs") && method === "GET") {
+        return okJson({
+          logs: [
+            {
+              id: "log-1",
+              ts: "2026-11-28T08:01:00.000Z",
+              stream: "http",
+              level: "info",
+              method: "GET",
+              path: "/api/health",
+              status: 200,
+              durationMs: 12,
+              message: "Health check passed",
+            },
+            {
+              id: "log-2",
+              ts: "2026-11-28T08:02:00.000Z",
+              stream: "stderr",
+              level: "error",
+              method: "POST",
+              path: "/api/pay",
+              status: 500,
+              durationMs: 41,
+              message: "Database lock timeout",
+            },
+          ],
+        });
+      }
+      if (url === "/api/sites/demo-app/cron" && method === "GET") {
+        return okJson({ jobs: jobsState });
+      }
+      if (url === "/api/sites/demo-app/cron" && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          id?: string;
+          name: string;
+          cronExpr: string;
+          path: string;
+          enabled?: boolean;
+        };
+        if (body.id) {
+          jobsState = jobsState.map((j) =>
+            j.id === body.id ? { ...j, enabled: body.enabled ?? j.enabled } : j,
+          );
+          const updated = jobsState.find((j) => j.id === body.id)!;
+          return okJson({ job: updated, jobs: jobsState });
+        }
+        const created: SiteCronJobItem = {
+          id: "cron-2",
+          slug: "demo-app",
+          name: body.name,
+          cronExpr: body.cronExpr,
+          path: body.path,
+          enabled: body.enabled ?? true,
+          lastRunAt: null,
+          lastStatus: null,
+          lastDurationMs: null,
+          lastError: null,
+          createdAt: "2026-11-28T09:00:00.000Z",
+          updatedAt: "2026-11-28T09:00:00.000Z",
+        };
+        jobsState = [...jobsState, created];
+        return okJson({ job: created, jobs: jobsState });
+      }
+      if (url === "/api/sites/demo-app/cron/cron-1/run" && method === "POST") {
+        const updated: SiteCronJobItem = {
+          ...jobsState[0]!,
+          lastStatus: 200,
+          lastDurationMs: 63,
+        };
+        jobsState = jobsState.map((j) => (j.id === "cron-1" ? updated : j));
+        return okJson({
+          run: { status: 200, durationMs: 63, bodyPreview: '{"refreshed":true}' },
+          job: updated,
+        });
+      }
+      if (url === "/api/sites/demo-app/cron/cron-2" && method === "DELETE") {
+        jobsState = jobsState.filter((j) => j.id !== "cron-2");
+        return okJson({ ok: true, jobs: jobsState });
+      }
+      return okJson({ error: { message: "not found" } }, 404);
+    });
+
+    render(
+      <ToastProvider>
+        <SiteDetailView
+          auth={AUTH}
+          slug="demo-app"
+          initialSite={siteState}
+          baseDomain="congjianai.com"
+          onBack={vi.fn()}
+          onEditSite={vi.fn()}
+          onSiteUpdated={vi.fn()}
+          onSiteRenamed={vi.fn()}
+          onSiteDeleted={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+
+    // 1. Settings tab: sourceDir + allowIndexing toggle + SSO/AI/Event drawer
+    expect(await screen.findByText("/workspace/projects/demo-app")).toBeInTheDocument();
+    const seoSwitch = screen.getByRole("switch", {
+      name: "搜索引擎收录（robots.txt）开关",
+    });
+    expect(seoSwitch).toHaveAttribute("aria-checked", "true");
+    await waitFor(() => expect(seoSwitch).toBeEnabled());
+    fireEvent.click(seoSwitch);
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/sites/demo-app",
+        expect.objectContaining({
+          method: "PATCH",
+          body: JSON.stringify({ allowIndexing: false }),
+        }),
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /接入代码片段/ }));
+    expect(await screen.findByText("平台能力一键接入指南")).toBeInTheDocument();
+    expect(screen.getByText(/\/api\/sites\/oauth\/authorize/)).toBeInTheDocument();
+    expect(screen.getByText(/crypto\.randomUUID\(\)/)).toBeInTheDocument();
+    expect(screen.getByText(/sessionStorage\.setItem\("oc_sso_state", state\)/)).toBeInTheDocument();
+    expect(screen.getByText(/sessionStorage\.setItem\("oc_sso_verifier", verifier\)/)).toBeInTheDocument();
+    expect(screen.getByText(/code_challenge_method=S256/)).toBeInTheDocument();
+    expect(screen.getAllByText(/scope=profile%20ai/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/\/api\/sites\/oauth\/token\?slug=demo-app/)).toBeInTheDocument();
+    expect(screen.getByText(/code_verifier: verifier/)).toBeInTheDocument();
+    expect(screen.getByText(/urlState && urlState === savedState/)).toBeInTheDocument();
+    expect(screen.getByText(/sessionStorage\.removeItem\("oc_sso_state"\)/)).toBeInTheDocument();
+    expect(screen.getByText(/\/__oc_site_ai\/v1\/chat\/completions/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "复制轻 SSO 接入代码" }));
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+      expect.stringContaining('code_challenge_method=S256'),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "关闭接入代码抽屉" }));
+
+    // 2. Analytics tab: UV vs Bot, API errors, Top Paths/Referers, Events, Attribution funnel
+    fireEvent.click(screen.getByRole("tab", { name: "分析" }));
+    expect(await screen.findByText("128")).toBeInTheDocument();
+    expect(screen.getByText("42")).toBeInTheDocument();
+    expect(screen.getByText("/pricing")).toBeInTheDocument();
+    expect(screen.getByText("https://news.ycombinator.com")).toBeInTheDocument();
+    expect(screen.getByText("try_ai_demo")).toBeInTheDocument();
+    expect(screen.getAllByText("hero_cta").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("18")).toBeInTheDocument();
+
+    // 3. Runtime Logs tab: search & error-only filter
+    fireEvent.click(screen.getByRole("tab", { name: "运行日志" }));
+    expect(await screen.findByText("Health check passed")).toBeInTheDocument();
+    expect(screen.getByText("Database lock timeout")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("radio", { name: "仅看错误" }));
+    await waitFor(() => {
+      expect(screen.queryByText("Health check passed")).not.toBeInTheDocument();
+    });
+    expect(screen.getByText("Database lock timeout")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("搜索运行日志"), {
+      target: { value: "non-existent-keyword" },
+    });
+    expect(screen.queryByText("Database lock timeout")).not.toBeInTheDocument();
+
+    // 4. Cron tab: create, Run Now, and delete
+    fireEvent.click(screen.getByRole("tab", { name: "定时任务" }));
+    expect(await screen.findByText("同步热门文章")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "立即试跑" }));
+    expect(await screen.findByText('{"refreshed":true}')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /新增定时任务/ }));
+    fireEvent.change(screen.getByLabelText("任务名称"), {
+      target: { value: "清理过期草稿" },
+    });
+    fireEvent.change(screen.getByLabelText("触发路径"), {
+      target: { value: "/api/__cron/cleanup" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存任务" }));
+    expect(await screen.findByText("清理过期草稿")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "删除定时任务 清理过期草稿" }));
+    const confirmModal = await screen.findByRole("dialog");
+    fireEvent.click(within(confirmModal).getByRole("button", { name: "确认删除" }));
+    await waitFor(() => {
+      expect(screen.queryByText("清理过期草稿")).not.toBeInTheDocument();
+    });
+  });
+
+  test("buildSiteLiveEditPrompt prioritizes sourceDir over oc-site pull and warns about dist bundles when pulling", () => {
+    const sampleAnnotations = [
+      {
+        id: "ann-1",
+        comment: "把导航栏背景改成半透明毛玻璃",
+        pageUrl: "https://demo-app.congjianai.com/",
+        pageTitle: "首页",
+        target: {
+          selector: "header.main-nav",
+          tag: "header",
+          bounds: { x: 0, y: 0, width: 1200, height: 64 },
+        },
+      },
+    ];
+
+    const withSourceDir = buildSiteLiveEditPrompt({
+      site: BASE_SITE,
+      currentUrl: "https://demo-app.congjianai.com/",
+      title: "首页",
+      viewport: CONTAINER_PREVIEW_DESKTOP_VIEWPORT,
+      annotations: sampleAnnotations,
+    });
+    expect(withSourceDir).toContain("/workspace/projects/demo-app");
+    expect(withSourceDir).toContain("严禁对混淆打包后的 dist 目录运行 `oc-site pull`");
+    expect(withSourceDir).not.toContain("oc-site pull demo-app");
+
+    const withOriginOnly = buildSiteLiveEditPrompt({
+      site: { ...BASE_SITE, sourceDir: null },
+      currentUrl: "https://demo-app.congjianai.com/",
+      title: "首页",
+      viewport: CONTAINER_PREVIEW_DESKTOP_VIEWPORT,
+      annotations: sampleAnnotations,
+    });
+    expect(withOriginOnly).toContain("原始开发会话");
+    expect(withOriginOnly).not.toContain("oc-site pull demo-app");
+
+    const coldPullFallback = buildSiteLiveEditPrompt({
+      site: { ...BASE_SITE, sourceDir: null, originSessionId: null },
+      currentUrl: "https://demo-app.congjianai.com/",
+      title: "首页",
+      viewport: CONTAINER_PREVIEW_DESKTOP_VIEWPORT,
+      annotations: sampleAnnotations,
+    });
+    expect(coldPullFallback).toContain("oc-site pull demo-app ./demo-app");
+    expect(coldPullFallback).toContain("构建产物 dist");
+  });
+
+  test("siteReferralAndSsoReturn captures landing click once, separates signup vs active stages with Bearer dedup, and enforces strict SSO returnTo allowlist", async () => {
+    sessionStorage.clear();
+    let allowActiveRecord = false;
+    const calls: Array<{ url: string; auth: string | null; body: Record<string, unknown> }> = [];
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      calls.push({
+        url: typeof input === "string" ? input : input.toString(),
+        auth: headers.get("Authorization"),
+        body,
+      });
+      if (body.eventType === "active") {
+        return okJson({ ok: true, recorded: allowActiveRecord });
+      }
+      return okJson({ ok: true, recorded: true });
+    });
+
+    const captured = captureLandingSiteReferralFromUrl({
+      search: "?ref=demo-app&from=hero_cta",
+    });
+    expect(captured).toMatchObject({ slug: "demo-app", slot: "hero_cta", clicked: true });
+    // Duplicate landing call on same tab must not re-fire click
+    captureLandingSiteReferralFromUrl({ search: "?ref=demo-app&from=hero_cta" });
+    await waitFor(() => expect(calls.length).toBe(1));
+    expect(calls[0]).toMatchObject({
+      url: "/api/sites/referrals/track",
+      auth: null,
+      body: { slug: "demo-app", slot: "hero_cta", eventType: "click" },
+    });
+
+    // R2-7: stage="signup" reports ONLY signup (never mixes active), then deduplicates
+    expect(await flushAuthedSiteReferral(AUTH, { stage: "signup" })).toBe(true);
+    expect(calls.slice(1)).toEqual([
+      expect.objectContaining({
+        url: "/api/sites/referrals/track",
+        auth: "Bearer tok-overhaul-test",
+        body: expect.objectContaining({ slug: "demo-app", slot: "hero_cta", eventType: "signup" }),
+      }),
+    ]);
+    expect(await flushAuthedSiteReferral(AUTH, { stage: "signup" })).toBe(false);
+    expect(calls.length).toBe(2);
+
+    // R2-7: stage="active" only marks activeSent once server confirms real activity (recorded: true)
+    expect(await flushAuthedSiteReferral(AUTH, { stage: "active" })).toBe(false);
+    expect(calls.length).toBe(3);
+    allowActiveRecord = true;
+    expect(await flushAuthedSiteReferral(AUTH, { stage: "active" })).toBe(true);
+    expect(calls[3]).toMatchObject({
+      url: "/api/sites/referrals/track",
+      auth: "Bearer tok-overhaul-test",
+      body: expect.objectContaining({ slug: "demo-app", slot: "hero_cta", eventType: "active" }),
+    });
+    expect(await flushAuthedSiteReferral(AUTH, { stage: "active" })).toBe(false);
+    expect(calls.length).toBe(4);
+
+    // Strict SSO returnTo validation
+    const validTarget =
+      "/api/sites/oauth/authorize?slug=demo-app&redirect_uri=https%3A%2F%2Fdemo-app.congjianai.com%2Fcb&state=st_12345678";
+    const navigated: string[] = [];
+    window.history.replaceState({}, "", `/?login=1&returnTo=${encodeURIComponent(validTarget)}`);
+    expect(consumeSafeSsoReturnTo(window.location, (target) => navigated.push(target))).toBe(
+      validTarget,
+    );
+    expect(navigated).toEqual([validTarget]);
+    expect(window.location.search).toBe("");
+
+    for (const unsafe of [
+      "https://evil.example/api/sites/oauth/authorize?slug=demo-app",
+      "//evil.example/api/sites/oauth/authorize?slug=demo-app",
+      "/api/sites/oauth/authorize?next=//evil.example",
+      "/api/sites/oauth/authorize?slug=demo\\evil",
+      "/api/sites/oauth/authorize?slug=demo\r\nSet-Cookie:x",
+      "/api/sites/oauth/token?slug=demo-app",
+      "/sites/demo-app",
+    ]) {
+      expect(consumeSafeSsoReturnTo({ search: `?returnTo=${encodeURIComponent(unsafe)}` })).toBeNull();
+    }
+  });
+});
