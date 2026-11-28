@@ -306,6 +306,45 @@ describe('Antigravity relay handler', () => {
     }
   })
 
+  test('OCV5-936: emits custom_agent_detected passive stage when allowed model sends requestType=custom_agent without altering forwarding or billing', async () => {
+    const token = await mintRoute()
+    const customLogs: Array<Record<string, unknown>> = []
+    const customRes = await relay(
+      `${ANTIGRAVITY_RELAY_PREFIX}/route/${token}/v1internal:streamGenerateContent?alt=sse`,
+      { body: generateBody('gemini-3.8-flash-high', 'custom_agent') },
+      { status: 200, body: SSE },
+      { logger: { info: (_message, fields) => { customLogs.push(fields ?? {}) } } },
+    )
+    assert.equal(customRes.status, 200)
+    assert.equal(customRes.captured.calls, 1)
+    assert.equal(customRes.captured.usage[0]?.requestType, 'custom_agent')
+    assert.ok(
+      customLogs.some((row) => row.stage === 'custom_agent_detected' && row.requestType === 'custom_agent'),
+      `expected custom_agent_detected stage in ${JSON.stringify(customLogs)}`,
+    )
+
+    // Standard agent calls and disallowed-model calls must NOT emit custom_agent_detected
+    const normalLogs: Array<Record<string, unknown>> = []
+    const normalRes = await relay(
+      `${ANTIGRAVITY_RELAY_PREFIX}/route/${token}/v1internal:streamGenerateContent?alt=sse`,
+      { body: generateBody('gemini-3.8-flash-high', 'agent') },
+      { status: 200, body: SSE },
+      { logger: { info: (_message, fields) => { normalLogs.push(fields ?? {}) } } },
+    )
+    assert.equal(normalRes.status, 200)
+    assert.equal(normalLogs.some((row) => row.stage === 'custom_agent_detected'), false)
+
+    const rejectedLogs: Array<Record<string, unknown>> = []
+    const rejectedRes = await relay(
+      `${ANTIGRAVITY_RELAY_PREFIX}/route/${token}/v1internal:streamGenerateContent?alt=sse`,
+      { body: generateBody('claude-opus-4-6-thinking', 'custom_agent') },
+      { status: 200, body: SSE },
+      { logger: { info: (_message, fields) => { rejectedLogs.push(fields ?? {}) } } },
+    )
+    assert.equal(rejectedRes.status, 403)
+    assert.equal(rejectedLogs.some((row) => row.stage === 'custom_agent_detected'), false)
+  })
+
   test('generate call: injects the account token, streams, and meters usageMetadata', async () => {
     const token = await mintRoute()
     const { status, text, captured } = await relay(

@@ -431,9 +431,12 @@ class AntigravityV5UpgradeTests(unittest.TestCase):
 import json, os, pathlib, subprocess, sys, uuid
 conv_id = str(uuid.uuid4())
 home = pathlib.Path(os.environ["HOME"])
+assert "--agent" not in sys.argv[1:]
 assert (home / ".gemini" / "config" / "mcp_config.json").is_file()
 assert (home / ".gemini" / "config" / "hooks.json").is_file()
-assert (home / ".gemini" / "antigravity-cli" / "agents" / "ocremote.md").is_file()
+assert (home / ".gemini" / "GEMINI.md").is_file()
+assert (home / ".gemini" / "config" / "rules" / "ocremote.md").is_file()
+assert not (home / ".gemini" / "antigravity-cli" / "agents" / "ocremote.md").exists()
 sys.stdout.write(json.dumps({"event": "init", "conversation_id": conv_id, "init": {"model": "gemini-4-carbon-medium", "tools": []}}) + "\n")
 sys.stdout.flush()
 for ln in sys.stdin:
@@ -582,10 +585,13 @@ for ln in sys.stdin:
                 self.assertEqual(usage_events[0]["rawCounters"], {"input_tokens": 50, "output_tokens": 10, "cache_read_tokens": 5})
                 self.assertEqual(usage_events[1]["rawCounters"], {"input_tokens": 50, "output_tokens": 10, "cache_read_tokens": 5})
 
-                # Sticky home dir exists with 0o700 and synced isolation files.
+                # Sticky home dir exists with 0o700 and synced isolation files (without legacy agents/ocremote.md).
                 sticky_dir = acct_home / "oc-sticky" / sticky_key
                 self.assertEqual(stat.S_IMODE(sticky_dir.lstat().st_mode), 0o700)
-                self.assertIn("STICKY_SYS_PROMPT", (sticky_dir / ".gemini/antigravity-cli/agents/ocremote.md").read_text(encoding="utf-8"))
+                self.assertIn("mcp_ocbridge_*", (sticky_dir / ".gemini/config/rules/ocremote.md").read_text(encoding="utf-8"))
+                self.assertIn("mcp_ocbridge_*", (sticky_dir / ".gemini/GEMINI.md").read_text(encoding="utf-8"))
+                self.assertFalse((sticky_dir / ".gemini/antigravity-cli/agents/ocremote.md").exists())
+                self.assertEqual(json.loads(spec["files"]["host_config.json"]["content"])["systemPrompt"], "STICKY_SYS_PROMPT")
             finally:
                 for s in (proc.stdin, proc.stdout, proc.stderr):
                     if s:

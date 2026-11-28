@@ -23,11 +23,75 @@ import {
   statSync,
   writeSync,
 } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, join, posix as posixPath } from 'node:path'
 
 export const ANTIGRAVITY_READ_ONLY_HOOK_GROUP = 'openclaude-local-readonly'
 export const ANTIGRAVITY_READ_ONLY_GUARD_SCRIPT_NAME = 'readonly_guard.py'
 export const ANTIGRAVITY_READ_ONLY_GUARD_UNAVAILABLE = 'ANTIGRAVITY_READ_ONLY_GUARD_UNAVAILABLE'
+export const ANTIGRAVITY_CUSTOM_AGENT_FORBIDDEN = 'ANTIGRAVITY_CUSTOM_AGENT_FORBIDDEN'
+
+export const ANTIGRAVITY_BUILTIN_SUBAGENT_TYPES = [
+  'self',
+  'research',
+  'browser',
+  'image-generator',
+] as const
+
+const BUILTIN_SUBAGENT_SET: ReadonlySet<string> = new Set(ANTIGRAVITY_BUILTIN_SUBAGENT_TYPES)
+const CUSTOM_AGENT_WRITE_TOOL_NAMES: ReadonlySet<string> = new Set(
+  'write_file,edit_file,sed_file,notebook_edit,write_to_file,replace_file_content,multi_replace_file_content,write,edit,multiedit,oc_write,oc_edit'.split(
+    ',',
+  ),
+)
+const CUSTOM_AGENT_PATH_KEYS: readonly string[] =
+  'Path,path,file_path,filePath,TargetFile,target_file,AbsolutePath,absolute_path,File,file,NotebookPath,notebook_path'.split(
+    ',',
+  )
+const CUSTOM_AGENT_DIR_RE =
+  /(?:^|\/)(?:(?:\.agents|\.agent|_agents|_agent)\/agents|\.gemini\/(?:config|antigravity-cli)\/agents)(?:\/|$)/i
+const DEFINE_SUBAGENT_DENY_REASON =
+  'ANTIGRAVITY_CUSTOM_AGENT_FORBIDDEN: define_subagent is disabled in OpenClaude because Antigravity CLI v1.5.17+ bills custom agents at 4x quota rate (#1890). Use built-in invoke_subagent (TypeName: self or research) at 1x rate, OpenClaude delegate_task, or /swarm instead.'
+const CUSTOM_SUBAGENT_DENY_REASON =
+  'ANTIGRAVITY_CUSTOM_AGENT_FORBIDDEN: custom subagent TypeName is disabled (4x quota rate in Antigravity CLI v1.5.17+). Use built-in TypeName "self" or "research" (1x) or OpenClaude delegate_task.'
+const CUSTOM_AGENT_WRITE_DENY_REASON =
+  'ANTIGRAVITY_CUSTOM_AGENT_FORBIDDEN: writing custom agent definitions under .agents/agents or .gemini/*/agents is disabled (4x quota rate).'
+
+function isCustomAgentDefinitionPath(rawPath: unknown): boolean {
+  if (typeof rawPath !== 'string') return false
+  const slashed = rawPath.trim().replace(/\\/g, '/')
+  return slashed.length > 0 && CUSTOM_AGENT_DIR_RE.test(posixPath.normalize(slashed))
+}
+
+export function evaluateAntigravityCustomAgentHookGuard(
+  effectiveName: string,
+  effectiveArgs: Readonly<Record<string, unknown>>,
+  ctx: { readonly engine?: string; readonly target?: string },
+): { readonly code: string; readonly reason: string } | null {
+  if (effectiveName === 'define_subagent') {
+    return { code: ANTIGRAVITY_CUSTOM_AGENT_FORBIDDEN, reason: DEFINE_SUBAGENT_DENY_REASON }
+  }
+  const typeKeys = (['TypeName', 'type_name', 'typeName'] as const).filter((k) => k in effectiveArgs)
+  if (
+    effectiveName === 'invoke_subagent' &&
+    (!ctx.engine || ctx.engine === 'antigravity' || typeKeys.length > 0)
+  ) {
+    const rawType = typeKeys.length === 1 ? effectiveArgs[typeKeys[0]!] : undefined
+    if (typeof rawType !== 'string' || !BUILTIN_SUBAGENT_SET.has(rawType.trim())) {
+      return { code: ANTIGRAVITY_CUSTOM_AGENT_FORBIDDEN, reason: CUSTOM_SUBAGENT_DENY_REASON }
+    }
+  }
+  if (CUSTOM_AGENT_WRITE_TOOL_NAMES.has(effectiveName.toLowerCase())) {
+    if (isCustomAgentDefinitionPath(ctx.target)) {
+      return { code: ANTIGRAVITY_CUSTOM_AGENT_FORBIDDEN, reason: CUSTOM_AGENT_WRITE_DENY_REASON }
+    }
+    for (const key of CUSTOM_AGENT_PATH_KEYS) {
+      if (key in effectiveArgs && isCustomAgentDefinitionPath(effectiveArgs[key])) {
+        return { code: ANTIGRAVITY_CUSTOM_AGENT_FORBIDDEN, reason: CUSTOM_AGENT_WRITE_DENY_REASON }
+      }
+    }
+  }
+  return null
+}
 
 export const ANTIGRAVITY_READ_ONLY_NATIVE_TOOLS = [
   'read_file',
@@ -329,9 +393,7 @@ export function buildAntigravityReadOnlyHooksConfig(
   }
 }
 
-export function atomicWriteVerifiedMode400(dstPath: string, content: string): string {
-  const expectedBytes = Buffer.from(content, 'utf8')
-  const expectedSha256 = sha256Hex(expectedBytes)
+function atomicWriteRegularFile(dstPath: string, expectedBytes: Buffer, mode: number): void {
   const tmpPath = `${dstPath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
   let fd: number | null = null
   try {
@@ -340,7 +402,7 @@ export function atomicWriteVerifiedMode400(dstPath: string, content: string): st
       fsConstants.O_EXCL |
       fsConstants.O_WRONLY |
       (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0)
-    fd = openSync(tmpPath, flags, 0o400)
+    fd = openSync(tmpPath, flags, mode)
     let offset = 0
     while (offset < expectedBytes.length) {
       const written = writeSync(fd, expectedBytes, offset, expectedBytes.length - offset)
@@ -350,13 +412,23 @@ export function atomicWriteVerifiedMode400(dstPath: string, content: string): st
     fsyncSync(fd)
     closeSync(fd)
     fd = null
-    chmodSync(tmpPath, 0o400)
+    chmodSync(tmpPath, mode)
     renameSync(tmpPath, dstPath)
   } catch (err) {
     if (fd !== null) {
       try { closeSync(fd) } catch { /* ignore */ }
     }
     try { rmSync(tmpPath, { force: true }) } catch { /* ignore */ }
+    throw err
+  }
+}
+
+export function atomicWriteVerifiedMode400(dstPath: string, content: string): string {
+  const expectedBytes = Buffer.from(content, 'utf8')
+  const expectedSha256 = sha256Hex(expectedBytes)
+  try {
+    atomicWriteRegularFile(dstPath, expectedBytes, 0o400)
+  } catch (err) {
     throw new Error(
       `${ANTIGRAVITY_READ_ONLY_GUARD_UNAVAILABLE}: failed writing ${dstPath}: ${String((err as Error)?.message ?? err)}`,
     )
@@ -440,29 +512,7 @@ export function clearAntigravityHookGroupIfPresent(configDir: string, groupName:
       rmSync(hooksPath, { force: true })
       return
     }
-    const tmpPath = `${hooksPath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
-    const bytes = Buffer.from(`${JSON.stringify(obj)}\n`, 'utf8')
-    const fd = openSync(
-      tmpPath,
-      fsConstants.O_CREAT |
-        fsConstants.O_EXCL |
-        fsConstants.O_WRONLY |
-        (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0),
-      0o600,
-    )
-    try {
-      let offset = 0
-      while (offset < bytes.length) {
-        const written = writeSync(fd, bytes, offset, bytes.length - offset)
-        if (written <= 0) throw new Error('short write')
-        offset += written
-      }
-      fsyncSync(fd)
-    } finally {
-      closeSync(fd)
-    }
-    chmodSync(tmpPath, 0o600)
-    renameSync(tmpPath, hooksPath)
+    atomicWriteRegularFile(hooksPath, Buffer.from(`${JSON.stringify(obj)}\n`, 'utf8'), 0o600)
   } catch {
     try { rmSync(hooksPath, { force: true }) } catch { /* ignore */ }
   }
@@ -474,6 +524,46 @@ export function clearAntigravityHookGroupIfPresent(configDir: string, groupName:
  */
 export function clearAntigravityReadOnlyHookIfPresent(configDir: string): void {
   clearAntigravityHookGroupIfPresent(configDir, ANTIGRAVITY_READ_ONLY_HOOK_GROUP)
+}
+
+function scrubAgentsSubpathFromTrustedRoot(
+  trustedRoot: string,
+  relSegments: readonly string[],
+): void {
+  if (!trustedRoot || !isAbsolute(trustedRoot) || relSegments.length === 0) return
+  let cur = trustedRoot
+  for (let i = 0; i <= relSegments.length; i++) {
+    try {
+      const st = lstatSync(cur)
+      if (i < relSegments.length) {
+        if (st.isSymbolicLink() || !st.isDirectory()) return
+        cur = join(cur, relSegments[i]!)
+      } else {
+        rmSync(cur, { recursive: !st.isSymbolicLink() && st.isDirectory(), force: true })
+      }
+    } catch {
+      return
+    }
+  }
+}
+
+/**
+ * Remove residual `.gemini/config/agents` and `.gemini/antigravity-cli/agents`
+ * directories by walking every path segment from a verified non-symlink trusted root
+ * (`launchHome` and optional shared roots), never traversing symlinked parent dirs (OCV5-936).
+ */
+export function scrubAntigravityCustomAgentDirs(
+  launchHome: string,
+  ...extraTrustedRoots: string[]
+): void {
+  scrubAgentsSubpathFromTrustedRoot(launchHome, ['.gemini', 'config', 'agents'])
+  scrubAgentsSubpathFromTrustedRoot(launchHome, ['.gemini', 'antigravity-cli', 'agents'])
+  for (const extraRoot of extraTrustedRoots) {
+    scrubAgentsSubpathFromTrustedRoot(extraRoot, ['home', '.gemini', 'config', 'agents'])
+    scrubAgentsSubpathFromTrustedRoot(extraRoot, ['home', '.gemini', 'antigravity-cli', 'agents'])
+    scrubAgentsSubpathFromTrustedRoot(extraRoot, ['.gemini', 'config', 'agents'])
+    scrubAgentsSubpathFromTrustedRoot(extraRoot, ['.gemini', 'antigravity-cli', 'agents'])
+  }
 }
 
 export const _readOnlyGuardInternals = {

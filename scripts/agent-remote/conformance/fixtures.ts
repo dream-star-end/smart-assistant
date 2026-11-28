@@ -350,18 +350,15 @@ export function makeAntigravityConformanceCli(dir: string): string {
 import hashlib, json, os, pathlib, signal, subprocess, sys, threading, time, uuid
 
 args = sys.argv[1:]
-if "--version" in args:
-    print("antigravity 1.5.5")
-    sys.exit(0)
-if "models" in args:
-    print("gemini-4-carbon\\ngemini-4-hydrogen\\ngemini-pro-orchestrator\\nclaude-opus-5-5\\nclaude-sonnet-5-5")
-    sys.exit(0)
+if "--version" in args: print("antigravity 1.5.5"); sys.exit(0)
+if "models" in args: print("gemini-4-carbon\\ngemini-4-hydrogen\\ngemini-pro-orchestrator\\nclaude-opus-5-5\\nclaude-sonnet-5-5"); sys.exit(0)
 
+if "--agent" in args: sys.exit(2)
 home = pathlib.Path(os.environ.get("HOME") or ".")
-agent_md = home / ".gemini" / "antigravity-cli" / "agents" / "ocremote.md"
-agent_text = agent_md.read_text(encoding="utf-8") if agent_md.is_file() else ""
-policy_relaxed = ("--agent" not in args) or ('tools: []' not in agent_text and 'tools: ["read_file"]' not in agent_text)
-
+hooks_p, rules_p = home / ".gemini" / "config" / "hooks.json", home / ".gemini" / "config" / "rules" / "ocremote.md"
+hooks_text = hooks_p.read_text(encoding="utf-8") if hooks_p.is_file() else ""
+rules_text = rules_p.read_text(encoding="utf-8") if rules_p.is_file() else ""
+policy_relaxed = ("ocremote-deny-native" not in hooks_text) or ("mcp_ocbridge_*" not in rules_text)
 model = args[args.index("--model") + 1] if "--model" in args and args.index("--model") + 1 < len(args) else "gemini-4-carbon-medium"
 conv_id = args[args.index("--conversation") + 1] if "--conversation" in args and args.index("--conversation") + 1 < len(args) else str(uuid.uuid4())
 

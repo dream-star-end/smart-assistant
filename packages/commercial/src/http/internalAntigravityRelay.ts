@@ -16,10 +16,9 @@ import { createPassiveRelayTiming } from './passiveRelayTiming.js'
  *     budget (reserve-then-check in one synchronous step, so concurrent
  *     calls cannot all pass on the same stale total), at most
  *     ANTIGRAVITY_MAX_INFLIGHT_PER_ROUTE at a time;
- *   - injects the gemini OAuth account's full-scope access token;
- *   - records every generate call's usageMetadata (antigravity_relay_usage)
- *     before ending the response, so turn settlement sees it;
- *   - reports the upstream status to the account pool.
+ *   - injects the gemini OAuth account's full-scope access token, records every generate
+ *     call's usageMetadata (antigravity_relay_usage) before ending the response so turn
+ *     settlement sees it, and reports upstream status to the pool.
  */
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -554,13 +553,6 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
   const reportModelOutcome = deps.reportModelOutcome ?? reportAntigravityModelOutcome
   const modelCoolingUntil = deps.modelCoolingUntil ?? antigravityModelCoolingUntil
   const recordUsage = deps.recordUsage ?? recordAntigravityRelayUsage
-  const resolvePrimaryPricing = (route: AntigravityRelayRoute): ModelPricing | null => {
-    if (route.pricingOverride) {
-      const frozen = parseBillingPricing({ v: 1, ...route.pricingOverride }, route.modelId)
-      if (frozen) return frozen
-    }
-    return deps.pricing?.get(route.modelId) ?? null
-  }
   const resolvePricingLookup = (
     route: AntigravityRelayRoute,
   ): Pick<PricingCache, 'get'> | undefined => {
@@ -573,6 +565,8 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
         modelId === route.modelId ? frozen : (deps.pricing?.get(modelId) ?? null),
     }
   }
+  const resolvePrimaryPricing = (route: AntigravityRelayRoute): ModelPricing | null =>
+    resolvePricingLookup(route)?.get(route.modelId) ?? null
   const meteredCost =
     deps.meteredCost ??
     (async (route: AntigravityRelayRoute) => {
@@ -726,10 +720,11 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
       return
     }
     ;(deps.renewInflightFn ?? renewInflight)(route.requestId, now())
-    const stage = createPassiveRelayTiming(deps.logger, {
+    const relayIdentity = {
       engine: 'antigravity', requestId, ...egressTraceFields(req), turnRequestId: route.requestId,
       uid: String(identity.userId), model: route.modelId, rpc,
-    }, receivedAt)
+    }
+    const stage = createPassiveRelayTiming(deps.logger, relayIdentity, receivedAt)
     stage('proxy_received')
     stage('route_ready')
     if (!deps.clientSecret) {
@@ -784,8 +779,7 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
       let payload: Record<string, unknown>
       try {
         const value = JSON.parse(body!.toString('utf8')) as unknown
-        if (!value || typeof value !== 'object' || Array.isArray(value))
-          throw new Error('not an object')
+        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('not an object')
         payload = value as Record<string, unknown>
       } catch {
         stage('json_rejected', { statusCode: 400 })
@@ -799,6 +793,7 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
         error(res, 403, 'ANTIGRAVITY_MODEL_NOT_ALLOWED', requestId)
         return
       }
+      if (requestType === 'custom_agent') stage('custom_agent_detected', { requestType })
       const billableTarget = resolveAntigravityBillableTarget(route.modelId, upstreamModel)
       if (billableTarget.bucket === 'model') {
         cooldownModelId = billableTarget.modelId
