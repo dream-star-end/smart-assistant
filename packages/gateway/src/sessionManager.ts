@@ -190,7 +190,7 @@ import {
   resolveTransientBreakerThreshold,
 } from './transientRetryCircuit.js'
 import { log } from './sessionManagerLog.js'
-import { type TurnRunnerHost, _runOneTurn as _runOneTurnImpl, runOneTurnWithRetry as runOneTurnWithRetryImpl } from './sessionTurnRunner.js'
+import { type TurnRunnerHost, LogicalTurnInterruptError, _runOneTurn as _runOneTurnImpl, runOneTurnWithRetry as runOneTurnWithRetryImpl } from './sessionTurnRunner.js'
 import { type SessionSubmitHost, submit as submitImpl, _getOrCreateExclusive as _getOrCreateExclusiveImpl, getOrCreate as getOrCreateImpl, finishIdleUnderLock as finishIdleUnderLockImpl, recordExternalTurn as recordExternalTurnImpl, beginExternalTurn as beginExternalTurnImpl, _resumeIdFor as _resumeIdForImpl, _resolveDurableResumeId as _resolveDurableResumeIdImpl } from './sessionSubmit.js'
 import { type SessionTailHost, _persistTailBatch as _persistTailBatchImpl, _dispatchPostTerminalRuntimeEvent as _dispatchPostTerminalRuntimeEventImpl, _foldPostTerminalTail as _foldPostTerminalTailImpl, _drainTailFolding as _drainTailFoldingImpl, _drainTailPersistQueue as _drainTailPersistQueueImpl, _buildTailCapMarker as _buildTailCapMarkerImpl, _scheduleTailPersistWorker as _scheduleTailPersistWorkerImpl, _chainTailPersist as _chainTailPersistImpl, _trackPersistence as _trackPersistenceImpl, _warnMissingPostTerminalOwner as _warnMissingPostTerminalOwnerImpl } from './sessionTail.js'
 import { type SessionAgentGroupsHost, deliverLateDelegateAgentGroup as deliverLateDelegateAgentGroupImpl, bufferPendingAgentGroup as bufferPendingAgentGroupImpl, drainPendingAgentGroups as drainPendingAgentGroupsImpl, _settleDrainedOwnerGroups as _settleDrainedOwnerGroupsImpl, _claimDrainedOwnerGroups as _claimDrainedOwnerGroupsImpl, _sealOwnerTurn as _sealOwnerTurnImpl, _runOnOwnerChain as _runOnOwnerChainImpl, _admitExactOwnerRun as _admitExactOwnerRunImpl, _matchLiveSessionsOwnerRun as _matchLiveSessionsOwnerRunImpl, _matchLiveOwnerRun as _matchLiveOwnerRunImpl, _trimExactOwnerRuns as _trimExactOwnerRunsImpl } from './sessionAgentGroups.js'
@@ -2239,8 +2239,8 @@ export class SessionManager {
         turnKey: string
         traceId?: string
       }): Promise<void>
-    }, logicalTurnSignal?: AbortSignal, contextOverflowRetryInputs: string[] = [], automaticRetryState?: AutomaticRetryState, modelSwitchTransition?: AgentSession['_modelSwitchTransition'], grokExecutionDescriptor?: GrokExecutionDescriptor): Promise<void> {
-    return runOneTurnWithRetryImpl.call(this as unknown as TurnRunnerHost, session, userTextOrBlocks, onEvent, requestId, traceId, collabAgentPolicy, modelAuthority, clientMessageId, dispatchContext, queueLifecycle, logicalTurnSignal, contextOverflowRetryInputs, automaticRetryState, modelSwitchTransition, grokExecutionDescriptor)
+    }, logicalTurnSignal?: AbortSignal, contextOverflowRetryInputs: string[] = [], automaticRetryState?: AutomaticRetryState, modelSwitchTransition?: AgentSession['_modelSwitchTransition'], grokExecutionDescriptor?: GrokExecutionDescriptor, onZeroSubmitCancelled?: () => void): Promise<void> {
+    return runOneTurnWithRetryImpl.call(this as unknown as TurnRunnerHost, session, userTextOrBlocks, onEvent, requestId, traceId, collabAgentPolicy, modelAuthority, clientMessageId, dispatchContext, queueLifecycle, logicalTurnSignal, contextOverflowRetryInputs, automaticRetryState, modelSwitchTransition, grokExecutionDescriptor, onZeroSubmitCancelled)
   }
 
   private _transientRetryDelayMs(attempt: number): number {
@@ -2288,15 +2288,15 @@ export class SessionManager {
   // (auth 错误关键字分类已下沉 engine/ccbAdapter.ts —— 错误字符串是 CCB 底座私有
   //  知识;本层只消费 TurnSummary.errorKind === 'auth'。)
 
-  private _runOneTurn(session: AgentSession, userTextOrBlocks: string | Array<{ type: string; [key: string]: unknown }>, onEvent: (e: SessionStreamEvent) => void, requestId?: string, traceId?: string, collabAgentPolicy?: CollabAgentPolicy, assistantMessageId?: string, thinkingMessageId?: string, toolMessageIdFactory?: (blockId: string) => string, turnKey?: string, clientMessageId?: string, modelAuthority?: TurnModelAuthority, retryRuntimeEvents: DurableRuntimeEvent[] = [], retryAssistantSegments: SegmentRecord[] = [], retryThinkingSegments: SegmentRecord[] = [], retryTools: TurnToolEntry[] = [], retryStructuredBlocks: Array<Record<string, unknown>> = [], queueTurn = false, retryAuthErrors = true, retryPhantomErrors = true, retryTransientErrors = false, attemptOrdinal = 0, automaticRetryState?: AutomaticRetryState, modelSwitchTransition?: AgentSession['_modelSwitchTransition'], grokExecutionDescriptor?: GrokExecutionDescriptor): Promise<void> {
-    return _runOneTurnImpl.call(this as unknown as TurnRunnerHost, session, userTextOrBlocks, onEvent, requestId, traceId, collabAgentPolicy, assistantMessageId, thinkingMessageId, toolMessageIdFactory, turnKey, clientMessageId, modelAuthority, retryRuntimeEvents, retryAssistantSegments, retryThinkingSegments, retryTools, retryStructuredBlocks, queueTurn, retryAuthErrors, retryPhantomErrors, retryTransientErrors, attemptOrdinal, automaticRetryState, modelSwitchTransition, grokExecutionDescriptor)
+  private _runOneTurn(session: AgentSession, userTextOrBlocks: string | Array<{ type: string; [key: string]: unknown }>, onEvent: (e: SessionStreamEvent) => void, requestId?: string, traceId?: string, collabAgentPolicy?: CollabAgentPolicy, assistantMessageId?: string, thinkingMessageId?: string, toolMessageIdFactory?: (blockId: string) => string, turnKey?: string, clientMessageId?: string, modelAuthority?: TurnModelAuthority, retryRuntimeEvents: DurableRuntimeEvent[] = [], retryAssistantSegments: SegmentRecord[] = [], retryThinkingSegments: SegmentRecord[] = [], retryTools: TurnToolEntry[] = [], retryStructuredBlocks: Array<Record<string, unknown>> = [], queueTurn = false, retryAuthErrors = true, retryPhantomErrors = true, retryTransientErrors = false, attemptOrdinal = 0, automaticRetryState?: AutomaticRetryState, modelSwitchTransition?: AgentSession['_modelSwitchTransition'], grokExecutionDescriptor?: GrokExecutionDescriptor, attemptOutcome?: { terminalPersisted: boolean; terminalPromise?: Promise<void> }): Promise<void> {
+    return _runOneTurnImpl.call(this as unknown as TurnRunnerHost, session, userTextOrBlocks, onEvent, requestId, traceId, collabAgentPolicy, assistantMessageId, thinkingMessageId, toolMessageIdFactory, turnKey, clientMessageId, modelAuthority, retryRuntimeEvents, retryAssistantSegments, retryThinkingSegments, retryTools, retryStructuredBlocks, queueTurn, retryAuthErrors, retryPhantomErrors, retryTransientErrors, attemptOrdinal, automaticRetryState, modelSwitchTransition, grokExecutionDescriptor, attemptOutcome)
   }
 
   interrupt(sessionKey: string, reason: 'user' | 'system' = 'system'): boolean {
     const s = this.sessions.get(sessionKey)
     if (!s) return false
     const external = s._externalTurnAbort
-    if (external && !external.signal.aborted) external.abort()
+    if (external && !external.signal.aborted) external.abort(new LogicalTurnInterruptError(reason))
     const persistActiveTurn = s._persistActiveTurn
     if (persistActiveTurn) {
       const persistence = reason === 'user'
