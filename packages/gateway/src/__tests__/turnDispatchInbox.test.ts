@@ -1630,3 +1630,55 @@ test('OCV5-898 R2: selectBridgeReceiptSocket routes strictly to original socket 
     'skips cleanly when peer has no active sockets',
   )
 })
+
+test('OCV5-933 R1 B10: user_failure_code enforces closed finite enum on write and dirty-row read', async () => {
+  const {
+    ALLOWED_TURN_FAILURE_CODES,
+    extractTurnFailureCode,
+    sanitizeStoredTurnFailureCode,
+  } = await import('../turnFailureCodeExtractor.js')
+  const { getSessionsDb } = await import('@openclaude/storage')
+
+  assert.equal(ALLOWED_TURN_FAILURE_CODES.has('ENGINE_ERROR'), true)
+  assert.equal(ALLOWED_TURN_FAILURE_CODES.has('API_INTERNAL_SECRET_PROJECT'), false)
+  assert.equal(extractTurnFailureCode('API_INTERNAL_SECRET_PROJECT'), 'ENGINE_ERROR')
+  assert.equal(
+    extractTurnFailureCode({ message: 'API_INTERNAL_SECRET_PROJECT' }, { fallbackForCrash: true }),
+    'ENGINE_ERROR',
+  )
+  assert.equal(sanitizeStoredTurnFailureCode('API_INTERNAL_SECRET_PROJECT'), undefined)
+  assert.equal(sanitizeStoredTurnFailureCode('IDLE_RECOVERY_PENDING:5'), 'IDLE_RECOVERY_PENDING:5')
+
+  const k = {
+    userId: 'u1',
+    sessionId: 'sess-b10-enum',
+    clientMessageId: 'cm-b10-enum',
+    dispatchId: 'd-b10-enum',
+    attemptNo: 1,
+    payloadHash: 'h',
+  }
+  await insertQueuedTurnDispatch(k)
+  await recordTurnDispatchRunning({
+    ...k,
+    agentId: 'main',
+    turnIndex: 1,
+    turnKey: 'c'.repeat(64),
+    requestId: 'req-b10',
+    createdAt: 100,
+  })
+  const crashedRow = await inboxTerminal(k, 'crashed', 110, new Error('API_INTERNAL_SECRET_PROJECT'))
+  assert.equal(crashedRow?.userFailureCode, 'ENGINE_ERROR')
+  assert.equal(buildTurnDispatchStateResponse(crashedRow).userFailureCode, 'ENGINE_ERROR')
+
+  // Simulate a legacy dirty SQLite row carrying an unapproved prefixed string
+  const db = await getSessionsDb()
+  db.prepare(
+    'UPDATE turn_dispatch_inbox SET user_failure_code = ? WHERE dispatch_id = ? AND attempt_no = ?',
+  ).run('API_INTERNAL_SECRET_PROJECT', k.dispatchId, k.attemptNo)
+  const dirtyRow = await getTurnDispatchStateByDispatch(k.dispatchId, k.attemptNo)
+  assert.equal(dirtyRow?.userFailureCode, 'API_INTERNAL_SECRET_PROJECT')
+  const projectedState = buildTurnDispatchStateResponse(dirtyRow)
+  assert.equal('userFailureCode' in projectedState, false)
+  const projectedReceipt = buildTurnDispatchReceiptFrame(k, dirtyRow, 120)
+  assert.equal('userFailureCode' in projectedReceipt, false)
+})

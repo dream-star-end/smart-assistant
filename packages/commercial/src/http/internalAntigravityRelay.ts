@@ -1,6 +1,13 @@
 import type { Logger } from '../logging/logger.js'
 import { egressTraceFields } from './egressTrace.js'
-import { createPassiveRelayTiming } from './passiveRelayTiming.js'
+import {
+  accumulateAntigravityRecordedUsage,
+  antigravityRelayAllowedUpstreamModels,
+  canonicalizeAntigravityMeteredUpstream,
+  createPassiveRelayTiming,
+  isAntigravityOrchestratorAuxUpstream,
+  resolveAntigravityBillableTarget,
+} from './antigravityOrchestratorAllowlist.js'
 /**
  * Master/egress relay for the official Antigravity CLI (OCV5-415 P2).
  *
@@ -22,7 +29,6 @@ import { createPassiveRelayTiming } from './passiveRelayTiming.js'
  */
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { antigravitySwarmAllowedUpstreamModels } from '@openclaude/protocol'
 import { type Dispatcher, request } from 'undici'
 import {
   antigravityModelCoolingUntil,
@@ -50,13 +56,10 @@ import {
   resolveAntigravityRelayRoute,
 } from '../billing/antigravityRouteContext.js'
 import {
-  ANTIGRAVITY_MONITORING_REQUEST_TYPE,
   type AntigravityUsageTotals,
   antigravityUsageCost,
   antigravityUsageCostOrNull,
-  isAntigravityAuxUpstreamModel,
   refreshWaivedAntigravityUsage,
-  resolveAntigravityBillableTarget,
   settleLateAntigravityRelayUsage,
   sumAntigravityRelayUsage,
 } from '../billing/antigravitySettle.js'
@@ -452,72 +455,6 @@ export function _antigravityAuxInflightForTests(): ReadonlyMap<string, AuxInflig
   return auxInflight
 }
 
-function accumulateRecordedUsage(
-  prev: AntigravityUsageTotals,
-  row: Pick<
-    AntigravityUsageRow,
-    'routeModelId' | 'upstreamModel' | 'requestType' | 'statusCode' | 'promptTokens' | 'candidatesTokens' | 'thoughtsTokens' | 'cachedTokens'
-  >,
-): AntigravityUsageTotals {
-  const prompt = BigInt(row.promptTokens)
-  const candidates = BigInt(row.candidatesTokens)
-  const thoughts = BigInt(row.thoughtsTokens)
-  const cached = BigInt(row.cachedTokens)
-  const target = resolveAntigravityBillableTarget(row.routeModelId, row.upstreamModel)
-  if (target.bucket === 'aux') {
-    const a = prev.aux
-    const monitoringCalls =
-      (a?.monitoringCalls ?? 0) + (row.requestType === ANTIGRAVITY_MONITORING_REQUEST_TYPE ? 1 : 0)
-    return {
-      ...prev,
-      calls: prev.calls + 1,
-      aux: {
-        promptTokens: (a?.promptTokens ?? 0n) + prompt,
-        candidatesTokens: (a?.candidatesTokens ?? 0n) + candidates,
-        thoughtsTokens: (a?.thoughtsTokens ?? 0n) + thoughts,
-        cachedTokens: (a?.cachedTokens ?? 0n) + cached,
-        calls: (a?.calls ?? 0) + 1,
-        ...(monitoringCalls > 0 ? { monitoringCalls } : {}),
-      },
-    }
-  }
-  if (target.bucket === 'model') {
-    if (row.statusCode === 410) {
-      return {
-        ...prev,
-        calls: prev.calls + 1,
-        retiredExtraModels: {
-          ...prev.retiredExtraModels,
-          [target.modelId]: (prev.retiredExtraModels?.[target.modelId] ?? 0) + 1,
-        },
-      }
-    }
-    const existing = prev.extraModels?.[target.modelId]
-    return {
-      ...prev,
-      calls: prev.calls + 1,
-      extraModels: {
-        ...prev.extraModels,
-        [target.modelId]: {
-          promptTokens: (existing?.promptTokens ?? 0n) + prompt,
-          candidatesTokens: (existing?.candidatesTokens ?? 0n) + candidates,
-          thoughtsTokens: (existing?.thoughtsTokens ?? 0n) + thoughts,
-          cachedTokens: (existing?.cachedTokens ?? 0n) + cached,
-          calls: (existing?.calls ?? 0) + 1,
-        },
-      },
-    }
-  }
-  return {
-    ...prev,
-    promptTokens: prev.promptTokens + prompt,
-    candidatesTokens: prev.candidatesTokens + candidates,
-    thoughtsTokens: prev.thoughtsTokens + thoughts,
-    cachedTokens: prev.cachedTokens + cached,
-    calls: prev.calls + 1,
-  }
-}
-
 /** Resolves true once `res` drains, false if it closes (or already has) first. */
 function drainedOrClosed(res: ServerResponse): Promise<boolean> {
   if (res.destroyed || res.writableEnded) return Promise.resolve(false)
@@ -532,6 +469,79 @@ function drainedOrClosed(res: ServerResponse): Promise<boolean> {
     res.once('drain', onDrain)
     res.once('close', onClose)
   })
+}
+
+function resolveRoutePrimaryPricing(
+  route: AntigravityRelayRoute,
+  pricing: Pick<PricingCache, 'get'> | null | undefined,
+): ModelPricing | null {
+  if (route.pricingOverride) {
+    const frozen = parseBillingPricing({ v: 1, ...route.pricingOverride }, route.modelId)
+    if (frozen) return frozen
+  }
+  return pricing?.get(route.modelId) ?? null
+}
+
+function resolveRoutePricingLookup(
+  route: AntigravityRelayRoute,
+  pricing: Pick<PricingCache, 'get'> | null | undefined,
+): Pick<PricingCache, 'get'> | undefined {
+  const frozen = route.pricingOverride
+    ? parseBillingPricing({ v: 1, ...route.pricingOverride }, route.modelId)
+    : null
+  if (!frozen) return pricing ?? undefined
+  return {
+    get: (modelId: string) =>
+      modelId === route.modelId ? frozen : (pricing?.get(modelId) ?? null),
+  }
+}
+
+function defaultEstimateAntigravityCost(
+  route: AntigravityRelayRoute,
+  bodyBytes: number,
+  upstreamModel: string | undefined,
+  pricingCache: Pick<PricingCache, 'get'> | null | undefined,
+): bigint | null {
+  const pricing = resolveRoutePrimaryPricing(route, pricingCache)
+  if (pricing === null) return null
+  const lookup = resolveRoutePricingLookup(route, pricingCache)
+  const target = resolveAntigravityBillableTarget(route.modelId, upstreamModel)
+  const promptTokens = BigInt(Math.ceil(bodyBytes / 4))
+  const candidatesTokens = BigInt(RESERVED_OUTPUT_TOKENS)
+  if (target.bucket === 'aux') {
+    return antigravityUsageCost(
+      {
+        promptTokens: 0n,
+        candidatesTokens: 0n,
+        thoughtsTokens: 0n,
+        cachedTokens: 0n,
+        calls: 1,
+        aux: {
+          promptTokens,
+          candidatesTokens,
+          thoughtsTokens: 0n,
+          cachedTokens: 0n,
+          calls: 1,
+        },
+      },
+      pricing,
+      lookup,
+    )
+  }
+  if (target.bucket === 'model') {
+    const targetPricing = lookup?.get(target.modelId) ?? null
+    if (targetPricing === null) return null
+    return antigravityUsageCost(
+      { promptTokens, candidatesTokens, thoughtsTokens: 0n, cachedTokens: 0n, calls: 1 },
+      targetPricing,
+    )
+  }
+  // ~4 bytes per token of JSON body is generous for prompts (cached parts
+  // are billed lower, so this over-reserves).
+  return antigravityUsageCost(
+    { promptTokens, candidatesTokens, thoughtsTokens: 0n, cachedTokens: 0n, calls: 1 },
+    pricing,
+  )
 }
 
 export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): AntigravityRelayHandler {
@@ -553,32 +563,18 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
   const reportModelOutcome = deps.reportModelOutcome ?? reportAntigravityModelOutcome
   const modelCoolingUntil = deps.modelCoolingUntil ?? antigravityModelCoolingUntil
   const recordUsage = deps.recordUsage ?? recordAntigravityRelayUsage
-  const resolvePricingLookup = (
-    route: AntigravityRelayRoute,
-  ): Pick<PricingCache, 'get'> | undefined => {
-    const frozen = route.pricingOverride
-      ? parseBillingPricing({ v: 1, ...route.pricingOverride }, route.modelId)
-      : null
-    if (!frozen) return deps.pricing ?? undefined
-    return {
-      get: (modelId: string) =>
-        modelId === route.modelId ? frozen : (deps.pricing?.get(modelId) ?? null),
-    }
-  }
-  const resolvePrimaryPricing = (route: AntigravityRelayRoute): ModelPricing | null =>
-    resolvePricingLookup(route)?.get(route.modelId) ?? null
   const meteredCost =
     deps.meteredCost ??
     (async (route: AntigravityRelayRoute) => {
-      const pricing = resolvePrimaryPricing(route)
+      const pricing = resolveRoutePrimaryPricing(route, deps.pricing)
       if (pricing === null) return null
       const totals = await sumAntigravityRelayUsage(getPool(), route.requestId, route.userId)
-      return antigravityUsageCostOrNull(totals, pricing, resolvePricingLookup(route))
+      return antigravityUsageCostOrNull(totals, pricing, resolveRoutePricingLookup(route, deps.pricing))
     })
   const refreshWaived =
     deps.refreshWaived ??
     (async (route: AntigravityRelayRoute) => {
-      const lookup = resolvePricingLookup(route)
+      const lookup = resolveRoutePricingLookup(route, deps.pricing)
       if (!lookup) return
       await refreshWaivedAntigravityUsage({
         pool: getPool(),
@@ -590,7 +586,7 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
   const settleLateUsage =
     deps.settleLateUsage ??
     (async (route: AntigravityRelayRoute) => {
-      const lookup = resolvePricingLookup(route)
+      const lookup = resolveRoutePricingLookup(route, deps.pricing)
       if (!lookup) return
       await settleLateAntigravityRelayUsage({
         pool: getPool(),
@@ -602,72 +598,16 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
     })
   const estimateCost =
     deps.estimateCost ??
-    ((
-      route: AntigravityRelayRoute,
-      bodyBytes: number,
-      upstreamModel?: string,
-    ) => {
-      const target = resolveAntigravityBillableTarget(route.modelId, upstreamModel)
-      const pricing = resolvePrimaryPricing(route)
-      if (pricing === null) return null
-      const lookup = resolvePricingLookup(route)
-      const promptTokens = BigInt(Math.ceil(bodyBytes / 4))
-      const candidatesTokens = BigInt(RESERVED_OUTPUT_TOKENS)
-      if (target.bucket === 'aux') {
-        return antigravityUsageCost(
-          {
-            promptTokens: 0n,
-            candidatesTokens: 0n,
-            thoughtsTokens: 0n,
-            cachedTokens: 0n,
-            calls: 1,
-            aux: {
-              promptTokens,
-              candidatesTokens,
-              thoughtsTokens: 0n,
-              cachedTokens: 0n,
-              calls: 1,
-            },
-          },
-          pricing,
-          lookup,
-        )
-      }
-      if (target.bucket === 'model') {
-        const targetPricing = lookup?.get(target.modelId) ?? null
-        if (targetPricing === null) return null
-        return antigravityUsageCost(
-          {
-            promptTokens,
-            candidatesTokens,
-            thoughtsTokens: 0n,
-            cachedTokens: 0n,
-            calls: 1,
-          },
-          targetPricing,
-        )
-      }
-      // ~4 bytes per token of JSON body is generous for prompts (cached parts
-      // are billed lower, so this over-reserves).
-      return antigravityUsageCost(
-        {
-          promptTokens,
-          candidatesTokens,
-          thoughtsTokens: 0n,
-          cachedTokens: 0n,
-          calls: 1,
-        },
-        pricing,
-      )
-    })
+    ((route: AntigravityRelayRoute, bodyBytes: number, upstreamModel?: string) =>
+      defaultEstimateAntigravityCost(route, bodyBytes, upstreamModel, deps.pricing))
   const totalsCost =
     deps.totalsCost ??
     ((route: AntigravityRelayRoute, totals: AntigravityUsageTotals) => {
-      const pricing = resolvePrimaryPricing(route)
+      const pricing = resolveRoutePrimaryPricing(route, deps.pricing)
       if (pricing === null) {
         return totals.extraModels && Object.keys(totals.extraModels).length > 0 ? null : 0n
       }
-      return antigravityUsageCostOrNull(totals, pricing, resolvePricingLookup(route))
+      return antigravityUsageCostOrNull(totals, pricing, resolveRoutePricingLookup(route, deps.pricing))
     })
 
   return async (req, res, ctx) => {
@@ -748,6 +688,7 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
       }
     }
     let upstreamModel = ''
+    let meteredUpstream = ''
     let requestType: string | null = null
     let cooldownModelId = route.modelId
     let reservation: {
@@ -788,13 +729,14 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
       }
       upstreamModel = typeof payload.model === 'string' ? payload.model : ''
       requestType = typeof payload.requestType === 'string' ? payload.requestType : null
-      if (!antigravitySwarmAllowedUpstreamModels(route.modelId, route.allowedModelIds).includes(upstreamModel)) {
+      if (!antigravityRelayAllowedUpstreamModels(route.modelId, route.allowedModelIds).includes(upstreamModel)) {
         stage('model_rejected', { statusCode: 403 })
         error(res, 403, 'ANTIGRAVITY_MODEL_NOT_ALLOWED', requestId)
         return
       }
       if (requestType === 'custom_agent') stage('custom_agent_detected', { requestType })
-      const billableTarget = resolveAntigravityBillableTarget(route.modelId, upstreamModel)
+      meteredUpstream = canonicalizeAntigravityMeteredUpstream(route.modelId, upstreamModel)
+      const billableTarget = resolveAntigravityBillableTarget(route.modelId, meteredUpstream)
       if (billableTarget.bucket === 'model') {
         cooldownModelId = billableTarget.modelId
         const memberCooling = await modelCoolingUntil(route.accountId, billableTarget.modelId).catch(
@@ -815,7 +757,7 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
         error(res, 503, 'ANTIGRAVITY_METERING_UNAVAILABLE', requestId)
         return
       }
-      const estimate = estimateCost(route, body!.length, upstreamModel)
+      const estimate = estimateCost(route, body!.length, meteredUpstream)
       if (spent === null || estimate === null) {
         error(res, 503, 'ANTIGRAVITY_PRICING_UNAVAILABLE', requestId)
         return
@@ -932,7 +874,7 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
         outcome,
         outcome.kind === 'success' ? null : `antigravity_http_${status}`,
       ).catch(() => {})
-      if (generate && !isAntigravityAuxUpstreamModel(upstreamModel)) {
+      if (generate && !isAntigravityOrchestratorAuxUpstream(meteredUpstream)) {
         const modelOk = classified.kind === 'success'
         if (modelOk || classified.kind === 'upstream_error') {
           void reportModelOutcome(route.accountId, cooldownModelId, modelOk).catch(() => {})
@@ -985,7 +927,7 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
           userId: route.userId,
           accountId: route.accountId,
           routeModelId: route.modelId,
-          upstreamModel,
+          upstreamModel: meteredUpstream,
           requestType,
           statusCode: effectiveStatus,
           promptTokens: usage?.prompt ?? 0,
@@ -1004,7 +946,10 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
           }
         }
         if (reservation) {
-          reservation.slot.recorded = accumulateRecordedUsage(reservation.slot.recorded, row)
+          reservation.slot.recorded = accumulateAntigravityRecordedUsage(
+            reservation.slot.recorded,
+            row,
+          )
         }
         // A Stop may have settled the turn while this call was still streaming (OCV5-451);
         // or an orphaned worker finished streaming after success settle (OCV5-887).

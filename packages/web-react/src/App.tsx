@@ -217,6 +217,12 @@ import { useAppDeepLinks } from "./hooks/useAppDeepLinks";
 import { useAppNavigationActions } from "./hooks/useAppNavigationActions";
 import { useComposerSend } from "./hooks/useComposerSend";
 import { useSessionModelAndCollab } from "./hooks/useSessionModelAndCollab";
+import {
+  captureLandingSiteReferralFromUrl,
+  consumeSafeSsoReturnTo,
+  flushAuthedSiteReferral,
+  peekSafeSsoReturnTo,
+} from "./lib/siteReferralAndSsoReturn";
 
 import {
   IdentityRecoveryNotice, AccountSwitchNotice, AgentGate, AuthGate,
@@ -258,20 +264,11 @@ export function App() {
     boardTicketId, setBoardTicketId, boardTicketType, setBoardTicketType, view,
     setView, authMode, setAuthMode,
   } = useAppWorkspaceState();
-  // 主题的唯一权威源：useTheme 是「挂载读 localStorage」的单实例，经 props 下传给顶栏快捷开关
-  // 与设置中心「偏好·外观」分区，二者共享同一状态——杜绝多个 useTheme 实例各自镜像、互不同步。
   const { theme, setTheme, cycle } = useTheme();
-
-  // 公开配置（Turnstile bypass / site key）：登录页驱动 AuthGate 是否渲染真 widget。
   const [publicCfg, setPublicCfg] = useState<PublicConfig | null>(null);
-  // 经验分享入口（OCV5-577）跟随 feature_community_blog。publicCfg 只在登录页加载，已登录与首页深链时
-  // 单独取一次（见下方 effect），不改 publicCfg 的加载时机（image2 等判断依赖它已登录时为 null）。
   const [signedInCommunityBlog, setSignedInCommunityBlog] = useState<boolean | null>(null);
-  // null = 还不知道。只有明确 true 才探测 inflight-delegates；失败 / 缺字段保持 null，不发请求。
   const [delegateInflightSurface, setDelegateInflightSurface] = useState<boolean | null>(null);
   const [publicCfgRetryNonce, setPublicCfgRetryNonce] = useState(0);
-
-  // demo 展示消息（本地 fixture 流式回放用；非 demo 的消息权威在 WS service）。
   const [messages, setMessages] = useState<Message[]>([]);
   const demoModRef = useRef<typeof import("./lib/demo") | null>(null);
   const [busy, setBusy] = useState(false);
@@ -284,18 +281,12 @@ export function App() {
   }, [collapsed]);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [agent, setAgent] = useState(DEFAULT_AGENT);
-  // 已装智能体目录(agent 归属解析用):登录后拉一次,市场关闭时刷新;AgentPicker 打开时
-  // 自行拉最新,两者互不依赖。目录**必须**参与会话归属解析的依赖(见下方 effect 注释)。
   const [myAgents, setMyAgents] = useState<Agent[]>([DEFAULT_AGENT]);
   const [pickerOpen, setPickerOpen] = useState(false);
-  // 对话模型/默认思考深度:模型能力来自 GET /api/public/models；用户默认来自
-  // /api/me/preferences。两者同批 hydrate 后才决定初始值,避免迟到偏好覆盖人工选择。
   const [catalogModels, setModels] = useState<PublicModel[]>([]);
   const [catalogLockedModels, setLockedModels] = useState<LockedPublicModel[]>([]);
   const [subscribeOpenSignal, setSubscribeOpenSignal] = useState(0);
   const [modelId, setModelId] = useState<string | undefined>(undefined);
-  // 最近一次 preferences 快照(default_model 解析用):per-session 模型恢复的回落基准。
-  // 写入点 = models 装载批 + SettingsCenter onPreferencesChange;下方 resolver effect 消费。
   const [modelPrefs, setModelPrefs] = useState<PrefsView>({});
   const [preferenceEffort, setPreferenceEffort] = useState<PreferenceEffort | undefined>();
   const [modelsLoading, setModelsLoading] = useState(false);
@@ -474,14 +465,9 @@ export function App() {
   // 用户主动 Stop 的轮不做完成脉冲高亮：stopTurn 置位，sending 沿的 nudge effect 消费后清。
   const stoppedTurnRef = useRef(false);
 
-  // 本地会话消息存储（脚手架，仅 demo 路径用）：activeId → 消息数组。非 demo 走 WS + IndexedDB。
   const localStore = useRef<Map<string, Message[]>>(new Map());
-  // 会话列表域整体重置的稳定间接：useSessionList 在 useAuth 之后调用（需要 auth/user），
-  // clearAuth/登录成功的会话收尾经本 ref 回填（与 sockRef 同款 TDZ 规避）。
   const sessionsResetRef = useRef<() => void>(() => {});
-  // 鉴权状态机整体收口在 useAuth（access token 内存唯一权威源 / 启动静默续期 / 登录·注册·
-  // 找回密码 / 登出 / refreshMe）。chat 域收尾经回调注入 —— auth 域不反向依赖 chat 域；
-  // 回调在 hook 内经 ref 镜像读最新版本,此处传每渲染新闭包不影响其内部引用稳定性。
+  const registeredInSessionRef = useRef(false);
   const {
     auth,
     authRef: authSessionRef,
@@ -510,17 +496,14 @@ export function App() {
     demo,
     resetToken,
     initialUser: demo ? { id: "demo", displayName: "rqmn", roles: ["user"] } : null,
-    // auth 清空（静默刷新失败或主动登出）→ 清会话/消息/私有面板态,回首页。
-    // help 是公开内容：若 URL 明确携带案例/功能深链，静默续期发现未登录时仍应保留。
     onClearAuth: () => {
+      registeredInSessionRef.current = false;
       clearModelCatalog();
       teardownComposerDrafts(user?.id);
       resetComposerAttachmentCache();
-      // signPath 只在单一租户内唯一；鉴权身份退出/过期时必须丢弃内存图片字节，避免
-      // 同一 SPA 随后登录另一账号后以相同容器路径命中上一账号的 Blob。
       imageByteCache.clear();
       localStore.current.clear();
-      sessionsResetRef.current(); // 清列表/选中/已拉历史标记,允许下次登录重新自动选中
+      sessionsResetRef.current();
       setMessages([]);
       setChatError(null);
       setQuickAsk({ open: false, mounted: false, sending: false, seed: null });
@@ -540,12 +523,9 @@ export function App() {
       setTutorialTab(keepPublicTutorial ? parseTutorialTab(publicQuery) : null);
       setTutorialWork(keepPublicTutorial ? parseTutorialWork(publicQuery) : null);
       setTutorialStep(keepPublicTutorial ? parseTutorialStep(publicQuery) : null);
-      setView("home");
+      setView(peekSafeSsoReturnTo(window.location) ? "app" : "home");
     },
-    // 登出前清本 user 的 IndexedDB 命名空间（隐私，类比 P5 媒体缓存按 authKey 失效）。
     onLogout: () => void sockRef.current?.wipePersistence(),
-    // 续期明确失效（用着用着，或启动时本浏览器登录过）：直接给登录表单和
-    // 「登录已过期，请重新登录」。地址栏深链（含 /p/<项目>）留在 pending 里，登录后回到原页。
     onSessionExpired: () => {
       setAuthMode("login");
       setView("app");
@@ -561,20 +541,31 @@ export function App() {
       setOrgOpen(false);
       setTutorialOpen(false);
     },
-    // 启动静默续期成功 → 直接恢复工作区。
     onBootAuthed: () => {
       imageByteCache.clear();
+      if (consumeSafeSsoReturnTo(window.location)) return;
       setView("app");
     },
-    // 登录成功不预载会话：由 useChatSocket IndexedDB 注水（onHydrated）+ listSessions
-    // 合并 server canonical 列表填侧栏；selectSession 再按需拉取单会话历史。
     onLoginSuccess: () => {
+      const isNewRegistration = registeredInSessionRef.current;
+      registeredInSessionRef.current = false;
       clearModelCatalog();
       imageByteCache.clear();
       sessionsResetRef.current();
       setMessages([]);
+      if (isNewRegistration) void flushAuthedSiteReferral(authSessionRef.current, { stage: "signup" });
+      consumeSafeSsoReturnTo(window.location);
     },
   });
+
+  useEffect(() => {
+    if (demo) return;
+    captureLandingSiteReferralFromUrl(window.location);
+    if (peekSafeSsoReturnTo(window.location)) {
+      setAuthMode("login");
+      setView("app");
+    }
+  }, [demo, setAuthMode, setView]);
 
   // 仅 ?demo=1 动态加载演示模型/初始消息，普通线上首屏不打进 lib/demo.ts。
   useEffect(() => {
@@ -1954,8 +1945,15 @@ export function App() {
         <LazyBoundary fallback={<SplashFallback />}>
           <AuthGate
           onLogin={login}
-          onRegister={register}
-          onVerifyEmail={verifyEmail}
+          onRegister={async (input) => {
+            const res = await register(input);
+            registeredInSessionRef.current = true;
+            return res;
+          }}
+          onVerifyEmail={async (email, code) => {
+            registeredInSessionRef.current = true;
+            await verifyEmail(email, code);
+          }}
           onResendVerification={resendVerification}
           onRequestReset={requestReset}
           onConfirmReset={confirmReset}
@@ -2587,9 +2585,10 @@ export function App() {
             />
           )}
           <Composer
-            onSend={(text, media, replyTo) =>
-              backgroundTurn.guardSend(text, media, () => send(text, media, undefined, undefined, replyTo))
-            }
+            onSend={(text, media, replyTo) => {
+              if (!demo) void flushAuthedSiteReferral(authSessionRef.current, { stage: "active" });
+              return backgroundTurn.guardSend(text, media, () => send(text, media, undefined, undefined, replyTo));
+            }}
             busy={sending}
             stopping={activeSess?._recoveryStatus?.kind === "stopping"}
             onStop={stopTurn}

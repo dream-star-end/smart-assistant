@@ -1,11 +1,4 @@
-/**
- * User- and admin-facing HTTP handlers for the skill marketplace.
- *
- * Registered in http/router.ts. User routes use requireAuth (browser JWT);
- * admin routes use requireAdminVerifyDb. Install (P2.2) is deliberately a
- * browser-only interactive route — agent containers must NOT be able to call
- * it (enforced by router.ts's agent-bypass guard + no user JWT in containers).
- */
+/** User- and admin-facing HTTP handlers for the skill marketplace. */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
 
@@ -72,6 +65,10 @@ import { platformPresetAgentSlugs } from './platformPresets.js'
 import { isPlatformPresetPaused } from './seedPlatformAgents.js'
 import { prepareConnectorPublish } from './publishConnectorPipeline.js'
 import { PUBLISH_MAX_REQUEST_BYTES, prepareSkillPublish } from './publishSkillPipeline.js'
+import {
+  evaluateMarketplacePendingSla,
+  runMarketplaceAutoPrecheck,
+} from './marketplaceAutoPrecheck.js'
 import { scanSkillArtifact } from './skillScanner.js'
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,63}$/
@@ -84,12 +81,6 @@ function uid(user: { id: string }): number {
   return n
 }
 
-/**
- * 解析发布可见范围(企业版 P3.1,方案 §3)。
- *   - visibility='org' → 要求发布者是某 org 的 active 成员,listing.org_id = 其 org。
- *   - 缺省 / 'public' / 其它 → 公开(返回 null)。
- * AI 审核链对 org-private 与公开一视同仁(照常跑)。
- */
 async function resolvePublishOrgId(userId: number, visibility: unknown): Promise<string | null> {
   if (visibility !== 'org') return null
   const orgId = await resolveCallerOrgId(userId)
@@ -239,18 +230,13 @@ function humanMetaScanBlocked(res: ServerResponse, name: string, meta: HumanMeta
 }
 
 // ── POST /api/marketplace/publish ──────────────────────────────────────────
-// User publishes one of their own skills. Static scan gates it; high-severity
-// findings (secrets / internal infra / html / non-plain metadata) block.
 export async function handleMarketplacePublish(
   req: IncomingMessage,
   res: ServerResponse,
   deps: MarketplaceAuthDeps,
 ): Promise<void> {
   const user = await authActiveMarketplaceUser(req, deps)
-  // 发布是唯一携带 bundle 的入口,body 上限放大到 PUBLISH_MAX_REQUEST_BYTES
-  // (历史 bug:全局 64KB 默认让满额 bundle 在这里 413,能力被静默阉割)。
   const body = (await readJsonBody(req, PUBLISH_MAX_REQUEST_BYTES)) as Record<string, unknown>
-  // 内容校验/扫描/规范化全部走单一权威管线(与容器内部代理同源)。
   const prepared = prepareSkillPublish(body)
   if (!prepared.ok) {
     if (prepared.status === 400) throw new HttpError(400, prepared.code, prepared.message)
@@ -263,6 +249,18 @@ export async function handleMarketplacePublish(
   }
 
   const orgId = await resolvePublishOrgId(uid(user), body.visibility)
+  const precheck = runMarketplaceAutoPrecheck({
+    kind: 'skill',
+    name: prepared.name,
+    description: prepared.description,
+    tags: prepared.tags,
+    bodyText: prepared.rawSkillMd,
+    humanMeta: prepared.humanMeta,
+    riskFlags: prepared.riskFlags,
+    hasBundleScripts: Boolean(
+      prepared.rawBundle && Object.keys(prepared.rawBundle).some((p) => p.startsWith('scripts/')),
+    ),
+  })
   try {
     const { versionId } = await publishSkillVersion({
       slug: prepared.slug,
@@ -285,23 +283,26 @@ export async function handleMarketplacePublish(
       outcomeExamples: prepared.humanMeta.outcomeExamples,
       humanMd: prepared.humanMeta.humanMd,
     })
-    sendJson(res, 200, {
-      ok: true,
-      versionId,
-      status: 'pending',
-      // 含 scripts 危险模式的 warning flag —— 发布者与审核者看到同一份提示。
-      riskFlags: prepared.riskFlags,
-      note: '已提交,平台审核通过后才会上架并对其他用户可见。',
-    })
+    sendPendingMarketplaceReceipt(
+      res, versionId, prepared.riskFlags, precheck,
+      '已提交,平台审核通过后才会上架并对其他用户可见。',
+    )
   } catch (e) {
     throw mapMarketplaceError(e)
   }
 }
 
 // ── POST /api/marketplace/agent/publish ────────────────────────────────────
-// Publish an AGENT artifact. Strict allowlist manifest (no self-MCP / fixed
-// permissionMode / vetted toolsets / inline persona / approved skillDeps) +
-// persona static scan. Owner- and kind-locked, pending review like skills.
+
+function sendPendingMarketplaceReceipt(
+  res: ServerResponse,
+  versionId: string,
+  riskFlags: readonly unknown[],
+  precheck: unknown,
+  note: string,
+): void {
+  sendJson(res, 200, { ok: true, versionId, status: 'pending', riskFlags, precheck, note })
+}
 export async function handleMarketplaceAgentPublish(
   req: IncomingMessage,
   res: ServerResponse,
@@ -312,11 +313,6 @@ export async function handleMarketplaceAgentPublish(
   const slug = asStr(body.slug, 'slug', 64)
   if (!SLUG_RE.test(slug)) throw new HttpError(400, 'BAD_SLUG', 'slug 须为小写字母数字连字符(2-64)')
 
-  // Allowed models = current public model set. GPT-5.6 is a first-class v5
-  // runtime model, so marketplace agents may select it like any other public model.
-  // Fail-closed: if pricing isn't available we cannot enforce model∈public, so we
-  // refuse to publish rather than accept an unvalidated model (matches
-  // handleListPublicModels' 503). Pricing is initialized at startup in production.
   let publicModels: Array<{ id: string }>
   try {
     publicModels = deps.pricing?.listPublic() ?? []
@@ -325,16 +321,9 @@ export async function handleMarketplaceAgentPublish(
     throw new HttpError(503, 'PRICING_UNAVAILABLE', '模型目录暂不可用,请稍后重试')
   }
   const allowedModels = new Set(publicModels.map((m) => m.id))
-
-  // 人向商品层元数据(必填 category/useCases)先校验 → 400;它们是**发布级**元数据,
-  // 绝不进 agent manifest,故与 slug 一样在 validateAgentManifest 前从 manifestInput delete 掉,
-  // 否则严格 allowlist 会拒「未知字段」。
   const humanMeta = parseHumanMetaOr400(body)
 
   const manifestInput: Record<string, unknown> = { ...body }
-  // slug is the listing key, NOT a manifest field — remove the KEY (not just set
-  // undefined) so the strict allowlist validator doesn't reject it as "未知字段".
-  // category/useCases/outcomeExamples/humanMd/visibility 同理:发布级字段,不进 manifest。
   for (const k of ['slug', 'category', 'useCases', 'outcomeExamples', 'humanMd', 'visibility'])
     delete manifestInput[k]
   const result = validateAgentManifest(manifestInput, {
@@ -351,7 +340,6 @@ export async function handleMarketplaceAgentPublish(
   }
   const manifest = result.manifest
 
-  // persona goes through the same static scanner as a skill body (injection/secret/…)
   const scan = scanSkillArtifact({
     name: manifest.name,
     description: manifest.description,
@@ -365,11 +353,18 @@ export async function handleMarketplaceAgentPublish(
     })
     return
   }
-  // 人向商品页文案与 persona 同规则扫描,防注入/密钥进商品页。
   if (humanMetaScanBlocked(res, manifest.name, humanMeta)) return
 
   const orgId = await resolvePublishOrgId(uid(user), body.visibility)
-
+  const precheck = runMarketplaceAutoPrecheck({
+    kind: 'agent',
+    name: manifest.name,
+    description: manifest.description,
+    tags: manifest.tags,
+    bodyText: manifest.persona,
+    humanMeta,
+    riskFlags: scan.flags,
+  })
   const rawArtifact = canonicalizeAgentManifest(manifest)
   try {
     const { versionId } = await publishSkillVersion({
@@ -404,6 +399,7 @@ export async function handleMarketplaceAgentPublish(
       versionId,
       status: 'pending',
       riskFlags: scan.flags,
+      precheck,
       note: '已提交,平台审核通过后才会上架并对其他用户可见。',
     })
   } catch (e) {
@@ -412,8 +408,6 @@ export async function handleMarketplaceAgentPublish(
 }
 
 // ── POST /api/marketplace/connector/publish ────────────────────────────────
-// ConnectorSpec 与 publisher-proposed SecurityDecision 都是不可信输入。发布时编译只负责
-// 严格校验；真正可执行 contract 必须由 admin 在专用原子审核流中用“实际决定”重新编译并签名。
 export async function handleMarketplaceConnectorPublish(
   req: IncomingMessage,
   res: ServerResponse,
@@ -433,6 +427,15 @@ export async function handleMarketplaceConnectorPublish(
     return
   }
   const orgId = await resolvePublishOrgId(uid(user), body.visibility)
+  const precheck = runMarketplaceAutoPrecheck({
+    kind: 'connector',
+    name: prepared.name,
+    description: prepared.description,
+    tags: prepared.tags,
+    bodyText: prepared.rawArtifact,
+    humanMeta: prepared.humanMeta,
+    riskFlags: prepared.riskFlags,
+  })
   try {
     const { versionId } = await publishSkillVersion({
       slug: prepared.slug,
@@ -445,7 +448,6 @@ export async function handleMarketplaceConnectorPublish(
       rawArtifact: prepared.rawArtifact,
       manifest: {
         connector: true,
-        // 仅供 reviewer 起草，绝不是已批准事实；详情用户面只读签名 contract 投影。
         proposedSecurityDecision: prepared.proposedSecurityDecision,
       },
       kind: 'connector',
@@ -461,32 +463,22 @@ export async function handleMarketplaceConnectorPublish(
       outcomeExamples: prepared.humanMeta.outcomeExamples,
       humanMd: prepared.humanMeta.humanMd,
     })
-    sendJson(res, 200, {
-      ok: true,
-      versionId,
-      status: 'pending',
-      riskFlags: prepared.riskFlags,
-      note: '已提交 AI 自动审核；不确定或高风险项会转交管理员复核。',
-    })
+    sendPendingMarketplaceReceipt(
+      res, versionId, prepared.riskFlags, precheck,
+      '已提交 AI 自动审核；不确定或高风险项会转交管理员复核。',
+    )
   } catch (e) {
     throw mapMarketplaceError(e)
   }
 }
 
 // ── GET /api/marketplace/my-agents ─────────────────────────────────────────
-// Per-user agent list for the picker (B-positioning): the default 全能助手 plus
-// the user's installed marketplace agents. Master-assembled from installs+manifest
-// so the picker is correct immediately, independent of container sync timing.
-// Named under /api/marketplace/* (NOT /api/agents — that is the container-proxied
-// RCE-gated route) so it shares the browser-JWT, no-bridge-allowlist boundary.
 export async function handleMarketplaceMyAgents(
   req: IncomingMessage,
   res: ServerResponse,
   deps: MarketplaceAuthDeps,
 ): Promise<void> {
   const user = await authenticateCommercialUser(req, deps.jwtSecret)
-  // 预设(编程/办公/科研,current approved,evergreen)+ 用户已装;同 slug 预设优先
-  // (预设不 pin 版本,平台改版全员生效),与容器 sync 的合并规则一致。
   const presetSlugs = await platformPresetAgentSlugs()
   const [presets, installed] = await Promise.all([
     listPlatformPresetAgents(presetSlugs),
@@ -501,11 +493,7 @@ export async function handleMarketplaceMyAgents(
   ]
   const readiness = await getAgentCapabilityReadinessMany(
     uid(user),
-    candidates.map(({ agent, preset }) => ({
-      slug: agent.slug,
-      versionId: agent.versionId,
-      preset,
-    })),
+    candidates.map(({ agent, preset }) => ({ slug: agent.slug, versionId: agent.versionId, preset })),
   )
   const toRow = (
     a: { slug: string; version: string; rawManifest: string },
@@ -513,45 +501,25 @@ export async function handleMarketplaceMyAgents(
     capabilityReadiness: AgentCapabilityReadiness,
   ) => {
     let m: Record<string, unknown> = {}
-    try {
-      m = JSON.parse(a.rawManifest) as Record<string, unknown>
-    } catch {
-      /* corrupt manifest → minimal entry */
-    }
+    try { m = JSON.parse(a.rawManifest) as Record<string, unknown> } catch { /* ignore */ }
     return {
-      id: a.slug,
-      slug: a.slug,
+      id: a.slug, slug: a.slug,
       name: (m.displayName as string) || (m.name as string) || a.slug,
       description: (m.description as string) ?? '',
       avatarEmoji: (m.avatarEmoji as string) ?? null,
       model: (m.model as string) ?? null,
-      version: a.version,
-      installed: true,
-      capabilityReadiness,
+      version: a.version, installed: true, capabilityReadiness,
       ...(preset ? { preset: true } : {}),
     }
   }
-  const agents = candidates.map(({ agent, preset }, index) =>
-    toRow(agent, preset, readiness[index]!),
-  )
+  const agents = candidates.map(({ agent, preset }, index) => toRow(agent, preset, readiness[index]!))
   sendJson(res, 200, {
     agents: [
       {
-        id: 'main',
-        slug: 'main',
-        name: '全能助手',
+        id: 'main', slug: 'main', name: '全能助手',
         description: '通用全能智能体,内置工具齐全,可随时加装市场技能。',
-        avatarEmoji: '✨',
-        model: null,
-        version: null,
-        installed: true,
-        isDefault: true,
-        capabilityReadiness: {
-          installed: true,
-          ready: true,
-          requirements: [],
-          needsAuthorization: [],
-        },
+        avatarEmoji: '✨', model: null, version: null, installed: true, isDefault: true,
+        capabilityReadiness: { installed: true, ready: true, requirements: [], needsAuthorization: [] },
       },
       ...agents,
     ],
@@ -559,12 +527,6 @@ export async function handleMarketplaceMyAgents(
 }
 
 // ── POST /api/marketplace/install ──────────────────────────────────────────
-// Browser-only (the bridge allowlist excludes marketplace + containers have no
-// user JWT). The user has already seen the full SKILL.md + risk flags in the
-// confirm dialog. The version's approved/active/current validity is re-checked
-// inside the same transaction as the insert (no TOCTOU vs a concurrent
-// revoke/approve); the artifact is materialized container-side by the hub sync
-// (pull model), so no master-writes-volume.
 export async function handleMarketplaceInstall(
   req: IncomingMessage,
   res: ServerResponse,
@@ -715,6 +677,7 @@ export async function handleMarketplaceMyPublishes(
     publishes: publishes.map((row) => ({
       ...row,
       ...marketplaceArtifactCompatibility(row.kind, row.pluginType),
+      ...evaluateMarketplacePendingSla(row),
     })),
   })
 }
@@ -785,6 +748,17 @@ export async function handleMarketplaceDetail(
     throw new HttpError(404, 'NOT_FOUND', 'skill 不存在或未上架')
   // 平台预设标记(加法字段):前端据此显示「开箱即用」而非安装按钮。
   const preset = detail.kind === 'agent' && (await platformPresetAgentSlugs()).includes(slug)
+  const precheck = runMarketplaceAutoPrecheck({
+    kind: detail.kind,
+    name: detail.name,
+    description: detail.description,
+    tags: detail.tags,
+    bodyText: detail.rawSkillMd ?? '',
+    riskFlags: (detail.riskFlags ?? []) as Parameters<typeof runMarketplaceAutoPrecheck>[0]['riskFlags'],
+    hasBundleScripts:
+      detail.rawBundle !== null &&
+      Object.keys(detail.rawBundle).some((p) => p.startsWith('scripts/')),
+  })
   const publicDetail = {
     ...detail,
     ...marketplaceArtifactCompatibility(detail.kind, detail.pluginType),
@@ -797,6 +771,7 @@ export async function handleMarketplaceDetail(
   sendJson(res, 200, {
     detail: {
       ...publicDetail,
+      precheck,
       ...(preset ? { preset: true } : {}),
       ...(capabilityReadiness ? { capabilityReadiness } : {}),
     },
@@ -1012,7 +987,21 @@ export async function handleAdminMarketplacePending(
   deps: { jwtSecret: string | Uint8Array },
 ): Promise<void> {
   await requireAdminVerifyDb(req, deps.jwtSecret)
-  sendJson(res, 200, { pending: await listPendingVersions() })
+  const rows = await listPendingVersions()
+  sendJson(res, 200, {
+    pending: rows.map((row) => ({
+      ...row,
+      ...evaluateMarketplacePendingSla({ ...row, status: 'pending' }),
+      precheck: runMarketplaceAutoPrecheck({
+        kind: row.kind,
+        name: row.name,
+        description: row.description,
+        tags: row.tags,
+        bodyText: row.rawSkillMd ?? row.rawArtifact ?? '',
+        riskFlags: (row.riskFlags ?? []) as Parameters<typeof runMarketplaceAutoPrecheck>[0]['riskFlags'],
+      }),
+    })),
+  })
 }
 
 // ── GET /api/admin/marketplace/ai-reviews ──────────────────────────────────

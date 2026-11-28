@@ -10,18 +10,124 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
-import { type SiteEnvVarItem, sitesApi } from "../../lib/sitesApi";
+import { type SiteEnvVarItem, type SiteItem, sitesApi } from "../../lib/sitesApi";
 import type { AuthSession, UserSiteItem } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { Alert, Button, Skeleton } from "../ui";
 import { SiteAnalyticsTab } from "./SiteAnalyticsTab";
+import { SiteCronTab } from "./SiteCronTab";
 import { SiteDatabaseTab } from "./SiteDatabaseTab";
 import { SiteLiveEditModal } from "./SiteLiveEditModal";
+import { SiteLogsTab } from "./SiteLogsTab";
 import { SitePreviewThumb } from "./SitePreviewThumb";
 import { SiteSettingsTab } from "./SiteSettingsTab";
 import { SiteShareTab, roleLabel } from "./SiteShareTab";
 
-export type SiteDetailTab = "settings" | "share" | "analytics" | "database";
+export type SiteDetailTab =
+  | "settings"
+  | "share"
+  | "analytics"
+  | "database"
+  | "logs"
+  | "cron";
+
+const DETAIL_TABS: ReadonlyArray<{ id: SiteDetailTab; label: string }> = [
+  { id: "settings", label: "设置" },
+  { id: "share", label: "共享" },
+  { id: "analytics", label: "分析" },
+  { id: "database", label: "数据库" },
+  { id: "logs", label: "运行日志" },
+  { id: "cron", label: "定时任务" },
+];
+
+function resolveSiteHostDisplay(site: SiteItem | null, slug: string, baseDomain: string) {
+  const verifiedCustomDomain =
+    site?.customDomain && site.customDomainStatus === "verified" ? site.customDomain : null;
+  const activeHost = site
+    ? verifiedCustomDomain || `${site.slug}.${baseDomain}`
+    : `${slug}.${baseDomain}`;
+  const visitHref = verifiedCustomDomain
+    ? `https://${verifiedCustomDomain}`
+    : (site?.url ?? `https://${slug}.${baseDomain}`);
+  return { activeHost, visitHref };
+}
+
+type SiteDetailActivePanelProps = {
+  tab: SiteDetailTab;
+  auth: AuthSession;
+  site: SiteItem;
+  baseDomain: string;
+  envVars: SiteEnvVarItem[];
+  mutationsDisabled: boolean;
+  canEdit: boolean;
+  onSiteUpdated: (site: SiteItem) => void;
+  onSiteRenamed: (oldSlug: string, updated: SiteItem) => void;
+  onEnvVarsChange: (envVars: SiteEnvVarItem[]) => void;
+  onSiteDeleted: (slug: string) => void;
+  onCollaboratorCountChange: (count: number) => void;
+  onLeftSite: (slug: string) => void;
+};
+
+function SiteDetailActivePanel({
+  tab,
+  auth,
+  site,
+  baseDomain,
+  envVars,
+  mutationsDisabled,
+  canEdit,
+  onSiteUpdated,
+  onSiteRenamed,
+  onEnvVarsChange,
+  onSiteDeleted,
+  onCollaboratorCountChange,
+  onLeftSite,
+}: SiteDetailActivePanelProps) {
+  if (tab === "settings") {
+    return (
+      <SiteSettingsTab
+        auth={auth}
+        site={site}
+        baseDomain={baseDomain}
+        envVars={envVars}
+        readOnly={mutationsDisabled}
+        onSiteUpdated={onSiteUpdated}
+        onSiteRenamed={onSiteRenamed}
+        onEnvVarsChange={onEnvVarsChange}
+        onSiteDeleted={onSiteDeleted}
+      />
+    );
+  }
+  if (tab === "share") {
+    return (
+      <SiteShareTab
+        auth={auth}
+        site={site}
+        readOnly={mutationsDisabled}
+        onCollaboratorCountChange={onCollaboratorCountChange}
+        onLeftSite={onLeftSite}
+      />
+    );
+  }
+  if (tab === "analytics") return <SiteAnalyticsTab auth={auth} slug={site.slug} />;
+  if (tab === "database") return <SiteDatabaseTab auth={auth} slug={site.slug} />;
+  if (tab === "logs") return <SiteLogsTab auth={auth} slug={site.slug} />;
+  return <SiteCronTab auth={auth} slug={site.slug} readOnly={mutationsDisabled || !canEdit} />;
+}
+
+type SiteDetailViewProps = {
+  auth: AuthSession;
+  slug: string;
+  initialSite: SiteItem | null;
+  baseDomain: string;
+  onBack: () => void;
+  onEditSite: (site: UserSiteItem) => void;
+  onApplyLiveEdit?: (site: UserSiteItem, prompt: string) => void;
+  onSiteUpdated: (site: UserSiteItem) => void;
+  onSiteRenamed: (oldSlug: string, updated: UserSiteItem) => void;
+  onSiteDeleted: (slug: string) => void;
+  onLeftSite?: (slug: string) => void;
+};
 
 export function SiteDetailView({
   auth,
@@ -35,21 +141,9 @@ export function SiteDetailView({
   onSiteRenamed,
   onSiteDeleted,
   onLeftSite,
-}: {
-  auth: AuthSession;
-  slug: string;
-  initialSite: UserSiteItem | null;
-  baseDomain: string;
-  onBack: () => void;
-  onEditSite: (site: UserSiteItem) => void;
-  onApplyLiveEdit?: (site: UserSiteItem, prompt: string) => void;
-  onSiteUpdated: (site: UserSiteItem) => void;
-  onSiteRenamed: (oldSlug: string, updated: UserSiteItem) => void;
-  onSiteDeleted: (slug: string) => void;
-  onLeftSite?: (slug: string) => void;
-}) {
+}: SiteDetailViewProps) {
   const [tab, setTab] = useState<SiteDetailTab>("settings");
-  const [site, setSite] = useState<UserSiteItem | null>(initialSite);
+  const [site, setSite] = useState<SiteItem | null>(initialSite);
   const [envVars, setEnvVars] = useState<SiteEnvVarItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
@@ -88,12 +182,7 @@ export function SiteDetailView({
     };
   }, [auth, slug]);
 
-  const verifiedCustomDomain =
-    site?.customDomain && site.customDomainStatus === "verified" ? site.customDomain : null;
-  const activeHost = site ? verifiedCustomDomain || `${site.slug}.${baseDomain}` : `${slug}.${baseDomain}`;
-  const visitHref = verifiedCustomDomain
-    ? `https://${verifiedCustomDomain}`
-    : (site?.url ?? `https://${slug}.${baseDomain}`);
+  const { activeHost, visitHref } = resolveSiteHostDisplay(site, slug, baseDomain);
   const detailReady = Boolean(site && site.slug === slug);
   const mutationsDisabled = !detailReady || loading;
   const accessRole = site?.accessRole ?? "owner";
@@ -210,14 +299,7 @@ export function SiteDetailView({
             aria-label="站点详情标签页"
             className="oc-surface-recessed inline-flex w-fit flex-wrap items-center gap-1 rounded-full p-1"
           >
-            {(
-              [
-                { id: "settings", label: "设置" },
-                { id: "share", label: "共享" },
-                { id: "analytics", label: "分析" },
-                { id: "database", label: "数据库" },
-              ] as const
-            ).map((item) => {
+            {DETAIL_TABS.map((item) => {
               const selected = tab === item.id;
               return (
                 <button
@@ -239,45 +321,36 @@ export function SiteDetailView({
             })}
           </div>
 
-          {tab === "settings" && (
-            <SiteSettingsTab
-              auth={auth}
-              site={site}
-              baseDomain={baseDomain}
-              envVars={envVars}
-              readOnly={mutationsDisabled}
-              onSiteUpdated={(updated) => {
-                if (updated.slug !== slug) return;
-                setSite(updated);
-                onSiteUpdated(updated);
-              }}
-              onSiteRenamed={(oldSlug, updated) => {
-                if (oldSlug !== slug) return;
-                setSite(updated);
-                onSiteRenamed(oldSlug, updated);
-              }}
-              onEnvVarsChange={setEnvVars}
-              onSiteDeleted={onSiteDeleted}
-            />
-          )}
-          {tab === "share" && (
-            <SiteShareTab
-              auth={auth}
-              site={site}
-              readOnly={mutationsDisabled}
-              onCollaboratorCountChange={(count) => {
-                if (!site || site.collaboratorCount === count) return;
-                const next = { ...site, collaboratorCount: count };
-                setSite(next);
-                onSiteUpdated(next);
-              }}
-              onLeftSite={(leftSlug) => {
-                onLeftSite?.(leftSlug);
-              }}
-            />
-          )}
-          {tab === "analytics" && <SiteAnalyticsTab auth={auth} slug={site.slug} />}
-          {tab === "database" && <SiteDatabaseTab auth={auth} slug={site.slug} />}
+          <SiteDetailActivePanel
+            tab={tab}
+            auth={auth}
+            site={site}
+            baseDomain={baseDomain}
+            envVars={envVars}
+            mutationsDisabled={mutationsDisabled}
+            canEdit={canEdit}
+            onSiteUpdated={(updated) => {
+              if (updated.slug !== slug) return;
+              setSite(updated);
+              onSiteUpdated(updated);
+            }}
+            onSiteRenamed={(oldSlug, updated) => {
+              if (oldSlug !== slug) return;
+              setSite(updated);
+              onSiteRenamed(oldSlug, updated);
+            }}
+            onEnvVarsChange={setEnvVars}
+            onSiteDeleted={onSiteDeleted}
+            onCollaboratorCountChange={(count) => {
+              if (!site || site.collaboratorCount === count) return;
+              const next = { ...site, collaboratorCount: count };
+              setSite(next);
+              onSiteUpdated(next);
+            }}
+            onLeftSite={(leftSlug) => {
+              onLeftSite?.(leftSlug);
+            }}
+          />
 
           {liveEditOpen && canEdit && (
             <SiteLiveEditModal
