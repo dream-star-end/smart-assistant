@@ -8,6 +8,7 @@
  * stranded in `running` and forces the user to wait 1–2 minutes for the 60s
  * recovery sweep to synthesize a fake `SERVICE_RESTART`.
  */
+import type { GatewayEngineErrorEvent, GatewayTerminalErrorCode } from './ccbMessageParser.js'
 import type {
   DurableRuntimeEvent,
   SegmentRecord,
@@ -16,20 +17,33 @@ import type {
   TurnToolEntry,
 } from './engine/engineEvents.js'
 import { markCheckpointTurnOutcome } from './sessionCheckpointStore.js'
-import {
-  _tapeErrorCodeForGenericFailure,
-  _wireTerminalCodeForTape,
-  activeGoalAttribution,
-  persistServerAuthoredTurnOutcome,
-  scheduleSessionOutputAssetCollection,
-  SESSION_PERSIST_QUEUED_NOTICE,
-  takeDurableEventOrdinal,
-  type AgentSession,
-} from './sessionManager.js'
+import type { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
+import type { AgentSession } from './sessionTypes.js'
 import { log } from './sessionManagerLog.js'
-import { _asEngineErrorEvent, type TurnRunnerHost } from './sessionTurnRunner.js'
-import { createTurnUsageRecorder, mapTurnTerminalStatus } from './turnUsage.js'
+import type { TurnRunnerHost } from './sessionTurnRunner.js'
+import type { createTurnUsageRecorder, mapTurnTerminalStatus } from './turnUsage.js'
 import { getV3MasterSinkOrNull } from './v3MasterSink.js'
+
+/** Injected callbacks from the gateway turn layer so this module stays acyclic and leaf-scoped. */
+export interface TurnCancellationDeps {
+  tapeErrorCodeForGenericFailure: (detail: string | undefined) => string
+  wireTerminalCodeForTape: (errorCode: string | undefined) => GatewayTerminalErrorCode | undefined
+  activeGoalAttribution: (session: AgentSession) => { goalId?: string; goalStateRevision?: number }
+  persistServerAuthoredTurnOutcome: typeof persistServerAuthoredTurnOutcome
+  scheduleSessionOutputAssetCollection: (args: {
+    userId: string | undefined
+    chatProjectId: string | undefined
+    sessionId: string
+    assistantText: string
+    sessionKey: string
+    traceId?: string
+  }) => void
+  sessionPersistQueuedNotice: string
+  takeDurableEventOrdinal: (session: AgentSession) => number
+  asEngineErrorEvent: (event: GatewayEngineErrorEvent) => SessionStreamEvent
+  createTurnUsageRecorder: typeof createTurnUsageRecorder
+  mapTurnTerminalStatus: typeof mapTurnTerminalStatus
+}
 
 /** Typed logical-turn abort error carrying user vs system origin while remaining an AbortError. */
 export class LogicalTurnInterruptError extends Error {
@@ -142,6 +156,7 @@ export function resolveLogicalTurnCancellation(input: {
   preStartStopped: boolean
   hasDispatchContext: boolean
   persistsToMasterSink: boolean
+  tapeErrorCodeForGenericFailure: (detail: string | undefined) => string
 }): LogicalTurnCancellationResolution | null {
   if (input.preStartStopped) {
     if (!input.persistsToMasterSink && !input.hasDispatchContext) return null
@@ -167,7 +182,7 @@ export function resolveLogicalTurnCancellation(input: {
     abortReason instanceof Error && abortReason.message.trim().length > 0
       ? abortReason.message
       : '本轮已取消。'
-  return { status: 'crashed', reason: detail, errorCode: _tapeErrorCodeForGenericFailure(detail) }
+  return { status: 'crashed', reason: detail, errorCode: input.tapeErrorCodeForGenericFailure(detail) }
 }
 
 export interface PreInjectHistoryGuard {
@@ -209,6 +224,7 @@ export interface PersistLogicalTurnCancellationArgs {
     TurnRunnerHost,
     'drainPendingAgentGroups' | '_settleDrainedOwnerGroups' | '_trackPersistence'
   >
+  deps: TurnCancellationDeps
   session: AgentSession
   resolution: LogicalTurnCancellationResolution
   turnIndex: number
@@ -234,11 +250,12 @@ function buildCancellationRuntimeEvents(
   session: AgentSession,
   retryRuntimeEvents: readonly DurableRuntimeEvent[],
   resolution: LogicalTurnCancellationResolution,
+  takeOrdinal: (session: AgentSession) => number,
 ): DurableRuntimeEvent[] {
   const events: DurableRuntimeEvent[] = [
     ...retryRuntimeEvents.map((event) => structuredClone(event)),
     {
-      ordinal: takeDurableEventOrdinal(session),
+      ordinal: takeOrdinal(session),
       observedAt: Date.now(),
       source: 'gateway',
       payload: {
@@ -256,6 +273,7 @@ function buildCancellationRuntimeEvents(
 }
 
 function emitCancellationTerminalOutcome(input: {
+  deps: TurnCancellationDeps
   session: AgentSession
   resolution: LogicalTurnCancellationResolution
   turnIndex: number
@@ -266,42 +284,42 @@ function emitCancellationTerminalOutcome(input: {
   persistenceAcknowledged: boolean
   persistenceQueuedToOutbox: boolean
 }): void {
-  const { session, resolution, turnIndex, toolCount, requestId, traceId, onEvent } = input
-  createTurnUsageRecorder().record({
+  const { deps, session, resolution, turnIndex, toolCount, requestId, traceId, onEvent } = input
+  deps.createTurnUsageRecorder().record({
     agentId: session.agentId,
     sessionKey: session.sessionKey,
     turnIndex,
     usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, costUsd: 0, model: session.model },
     toolCalls: toolCount,
     durationMs: 0,
-    terminalStatus: mapTurnTerminalStatus({ persistStatus: resolution.status, errorCode: resolution.errorCode }),
+    terminalStatus: deps.mapTurnTerminalStatus({ persistStatus: resolution.status, errorCode: resolution.errorCode }),
     ...(requestId ? { requestId } : {}),
     ...(session._currentTurnTraceId ? { traceId: session._currentTurnTraceId } : {}),
   })
   if (input.persistenceAcknowledged) {
-    const wireCode = _wireTerminalCodeForTape(resolution.errorCode)
-    onEvent(_asEngineErrorEvent({ kind: 'error', error: resolution.reason, ...(wireCode ? { errorCode: wireCode } : {}) }))
+    const wireCode = deps.wireTerminalCodeForTape(resolution.errorCode)
+    onEvent(deps.asEngineErrorEvent({ kind: 'error', error: resolution.reason, ...(wireCode ? { errorCode: wireCode } : {}) }))
   } else if (input.persistenceQueuedToOutbox) {
     log.warn('pre-turn cancellation delivered in degraded persist-queued mode', {
       sessionKey: session.sessionKey,
       errorCode: resolution.errorCode,
       ...(traceId ? { traceId } : {}),
     })
-    onEvent(_asEngineErrorEvent({ kind: 'error', error: resolution.reason || SESSION_PERSIST_QUEUED_NOTICE, errorCode: 'session_persist_unavailable' }))
+    onEvent(deps.asEngineErrorEvent({ kind: 'error', error: resolution.reason || deps.sessionPersistQueuedNotice, errorCode: 'session_persist_unavailable' }))
   }
 }
 
 export async function persistLogicalTurnCancellation(
   args: PersistLogicalTurnCancellationArgs,
 ): Promise<void> {
-  const { host, session, resolution, turnIndex, turnKey, onEvent, requestId, traceId, clientMessageId, modelSwitchTransition } = args
+  const { host, deps, session, resolution, turnIndex, turnKey, onEvent, requestId, traceId, clientMessageId, modelSwitchTransition } = args
   markCheckpointTurnOutcome(session, 'failed')
   if (modelSwitchTransition && session._modelSwitchTransition === modelSwitchTransition) {
     modelSwitchTransition.state = 'prepared'
     modelSwitchTransition.summaryInjected = false
   }
   const partialAgentGroups = host.drainPendingAgentGroups(session, turnKey)
-  const runtimeEvents = buildCancellationRuntimeEvents(session, args.retryRuntimeEvents, resolution)
+  const runtimeEvents = buildCancellationRuntimeEvents(session, args.retryRuntimeEvents, resolution, deps.takeDurableEventOrdinal)
   const assistantSegments = cloneIndexedSegments(args.retryAssistantSegments)
   const assistantText = assistantSegments.map((segment) => segment.text).join('')
   const thinkingSegments = cloneIndexedSegments(args.retryThinkingSegments)
@@ -315,14 +333,14 @@ export async function persistLogicalTurnCancellation(
     session.turns = Math.max(session.turns, turnIndex)
     if (args.persistsToMasterSink) {
       if (assistantText.length > 0) {
-        scheduleSessionOutputAssetCollection({
+        deps.scheduleSessionOutputAssetCollection({
           userId: session.userId, chatProjectId: session.turnChatProjectId, sessionId: session.peerId,
           assistantText, sessionKey: session.sessionKey, ...(traceId ? { traceId } : {}),
         })
       }
-      const outcomePromise = persistServerAuthoredTurnOutcome({
+      const outcomePromise = deps.persistServerAuthoredTurnOutcome({
         sessionKey: session.sessionKey, peerId: session.peerId, agentId: session.agentId, userId: session.userId,
-        turnIndex, ...activeGoalAttribution(session), ...(clientMessageId ? { clientMessageId } : {}), turnKey,
+        turnIndex, ...deps.activeGoalAttribution(session), ...(clientMessageId ? { clientMessageId } : {}), turnKey,
         ...(session._currentDispatch ? { dispatch: session._currentDispatch } : {}),
         text: assistantText, ...(thinkingText.length > 0 ? { thinkingText } : {}),
         status: resolution.status, errorCode: resolution.errorCode, errorDetail: resolution.reason,
@@ -341,7 +359,7 @@ export async function persistLogicalTurnCancellation(
     }
   } finally {
     emitCancellationTerminalOutcome({
-      session, resolution, turnIndex, toolCount: tools.length, requestId, traceId, onEvent,
+      deps, session, resolution, turnIndex, toolCount: tools.length, requestId, traceId, onEvent,
       persistenceAcknowledged, persistenceQueuedToOutbox,
     })
   }
@@ -352,6 +370,7 @@ export interface RetryLoopCancelContext {
     TurnRunnerHost,
     '_takePreStartStop' | 'drainPendingAgentGroups' | '_settleDrainedOwnerGroups' | '_trackPersistence'
   >
+  deps: TurnCancellationDeps
   session: AgentSession
   logicalTurnSignal?: AbortSignal
   clientMessageId?: string
@@ -374,7 +393,7 @@ export async function handleRetryLoopCancellation(
   ctx: RetryLoopCancelContext,
   opts?: { checkPreStartFence?: boolean; zeroSubmit?: boolean },
 ): Promise<boolean> {
-  const { host, session, logicalTurnSignal, clientMessageId } = ctx
+  const { host, deps, session, logicalTurnSignal, clientMessageId } = ctx
   const takeFence = Boolean(opts?.checkPreStartFence || logicalTurnSignal?.aborted)
   const preStartStopped = Boolean(takeFence && clientMessageId && host._takePreStartStop(session.peerId, clientMessageId))
   if (!preStartStopped && !logicalTurnSignal?.aborted) return false
@@ -384,6 +403,7 @@ export async function handleRetryLoopCancellation(
     preStartStopped,
     hasDispatchContext: Boolean(session._currentDispatch),
     persistsToMasterSink: ctx.persistsToMasterSink,
+    tapeErrorCodeForGenericFailure: deps.tapeErrorCodeForGenericFailure,
   })
   if (!resolution) {
     if (logicalTurnSignal?.aborted) throwIfLogicalTurnCancelled(logicalTurnSignal)
@@ -391,7 +411,7 @@ export async function handleRetryLoopCancellation(
     return false
   }
   await persistLogicalTurnCancellation({
-    host, session, resolution, turnIndex: ctx.turnIndex, turnKey: ctx.turnKey, onEvent: ctx.onEvent,
+    host, deps, session, resolution, turnIndex: ctx.turnIndex, turnKey: ctx.turnKey, onEvent: ctx.onEvent,
     requestId: ctx.requestId, traceId: ctx.traceId, clientMessageId, modelSwitchTransition: ctx.modelSwitchTransition,
     retryRuntimeEvents: ctx.retryRuntimeEvents, retryAssistantSegments: ctx.retryAssistantSegments,
     retryThinkingSegments: ctx.retryThinkingSegments, retryTools: ctx.retryTools,

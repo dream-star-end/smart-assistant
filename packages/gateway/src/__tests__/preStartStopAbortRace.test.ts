@@ -25,9 +25,9 @@ import { MinimalPrivacyRunner } from './fixtures/minimalPrivacyRunner.js'
 
 const home = await mkdtemp(join(tmpdir(), 'oc-prestart-stop-race-'))
 process.env.OPENCLAUDE_HOME = home
-delete process.env.OC_RUNTIME_CHANNEL
-delete process.env.OPENCLAUDE_V3_MASTER_BASE_URL
-delete process.env.OPENCLAUDE_V3_CONTAINER_TOKEN
+Reflect.deleteProperty(process.env, 'OC_RUNTIME_CHANNEL')
+Reflect.deleteProperty(process.env, 'OPENCLAUDE_V3_MASTER_BASE_URL')
+Reflect.deleteProperty(process.env, 'OPENCLAUDE_V3_CONTAINER_TOKEN')
 
 const {
   insertQueuedTurnDispatch,
