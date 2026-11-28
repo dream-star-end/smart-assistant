@@ -36,6 +36,7 @@ import {
   ANTIGRAVITY_READ_ONLY_EAGER_MCP_TOOLS,
   ANTIGRAVITY_READ_ONLY_GUARD_UNAVAILABLE,
   ANTIGRAVITY_READ_ONLY_MCP_TOOLS,
+  scrubAntigravityCustomAgentDirs,
   type AntigravityReadOnlyGuardArtifacts,
 } from './antigravityReadOnlyGuard.js'
 import {
@@ -132,16 +133,7 @@ numbered options as plain text and end the turn.
 
 When a task ticket needs the user's approval or sign-off (backlog or waiting_human), call MCP \`present_task_approval\` with the panel identifier and end the turn. The conversation shows an approval card; the user's click updates the ticket as themselves. Do not send the user to the task panel. Do not use \`options\` cards or \`task_approve\` to stand in for human confirmation. Subagents skip this tool.
 
-Use OpenClaude's storage channels: Core memory through \`oc-memory core-search\`
-plus the exact platform memory files; session/archival recall through the
-\`oc-memory\` CLI; skills/reminders/tasks through the \`${ANTIGRAVITY_MCP_SERVER}\` MCP
-tools. Sync delegation: MCP \`delegate_task\` / \`delegate_tasks\`, or Bash
-\`oc-memory delegate --goal "..."\`. Delegate contract: the only required
-field is \`goal\`; \`agentId\` is a platform member id, \`model\` is an exact
-catalog slug from the "委派可用型号" list (never guess or shorten); delegating
-to yourself needs \`allowSelf: true\`. Do not use Antigravity-native knowledge,
-schedule, or inbox features as a second source of truth; use the platform
-channels above.
+Use OpenClaude's storage channels: Core memory through \`oc-memory core-search\` plus the exact platform memory files; session/archival recall through the \`oc-memory\` CLI; skills/reminders/tasks through the \`${ANTIGRAVITY_MCP_SERVER}\` MCP tools. Sync delegation: MCP \`delegate_task\` / \`delegate_tasks\`, or Bash \`oc-memory delegate --goal "..."\`. Delegate contract: the only required field is \`goal\`; \`agentId\` is a platform member id, \`model\` is an exact catalog slug from the "委派可用型号" list (never guess or shorten); delegating to yourself needs \`allowSelf: true\`. Never call \`define_subagent\`, write custom agent definitions under \`.agents/agents/*\` or \`.gemini/*/agents/*\`, or pass custom \`TypeName\`s to \`invoke_subagent\` (Antigravity CLI v1.5.17+ bills custom agents at 4x quota rate); for subtasks use built-in \`invoke_subagent\` (\`TypeName: "self"\` or \`"research"\` at 1x rate) or OpenClaude \`delegate_task\`. Do not use Antigravity-native knowledge, schedule, or inbox features as a second source of truth; use the platform channels above.
 Swarm tools (\`swarm\`, \`post_message\`, \`read_board\`, \`swarm_wait\`) are ONLY for turns with \`[OpenClaude Antigravity 蜂群模式已激活]\` or an explicit \`/swarm\` / \`/swarm-playbook\` request; otherwise stay in single-agent mode and never wake prior swarm members. When active, follow the turn's Swarm directive: keep the coordinator out of the bottleneck (use peer-to-peer \`@next-peer\` handoffs instead of CC'ing \`@coordinator\`, cite prior posts by \`#seq\`, use \`#channel\` isolation — and \`fork:"coordinator"\` in local native swarm — when helpful, and delegate pre-merge integration/testing to an \`integrator\`/\`verifier\` worker before final review/push), never spawn \`monitor\` or \`narrator\` workers (OpenClaude provides native zero-token stall monitoring and live web SwarmBoard rendering), follow the directive's per-member \`model\` policy (both local native swarm and remote swarm allow choosing authorized models from the turn's Swarm directive when helpful), and never print raw localhost \`open_board\` URLs or \`/swarm board\` commands. Hard boundaries: (1) local native swarm workers only have Antigravity built-in tools and do NOT have \`${ANTIGRAVITY_MCP_SERVER}\` MCP tools — never instruct workers in \`brief\` to call \`oc_bash\`, \`oc_grep\`, \`skill_view\`, or other MCP tool names, though they CAN run preinstalled OpenClaude CLIs (\`oc-memory core-search/project-search/session-search/archival-search/skill-search/skill-view/skill-list\`, \`oc-web\`, \`oc-lit\`, \`oc-cite\`, \`oc-docx\`, \`oc-review\`, \`rg\`) via \`run_command\` (using \`NotificationTimeoutSeconds\` for >10s commands instead of polling); (2) swarm is for same-engine parallel slicing — when cross-engine or cross-family models are required (such as a T2 independent \`auditor\`), use \`delegate_task\` instead.
 
 The user message after this envelope is the current request, not platform
@@ -867,6 +859,7 @@ export function projectAntigravityPlatform(input: AntigravityPlatformInput): Ant
     const hostPathDir = readOnly ? null : projectHostPathDir(launchHome, input.hostBin)
     const cliDir = privateDir(join(launchHome, '.gemini', 'antigravity-cli'))
     const configDir = privateDir(join(launchHome, '.gemini', 'config'))
+    scrubAntigravityCustomAgentDirs(launchHome, root)
     projectDisabledAuxiliarySwarmSkills(configDir)
     const turnHooks = installAntigravityTurnHooks(input, { openClaudeHome, root, launchHome, configDir }, readOnly, hermeticNoTools)
     revokeTurnTokens = turnHooks.revokeTurnTokens

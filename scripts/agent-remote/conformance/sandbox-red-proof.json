@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "suiteDigest": "d416ac00260988f96cd141a91d9611eb3f2aa42193aab87099e9da7293f1f809",
+  "suiteDigest": "bdcdd7e49c501f61f1a698e1bf90b6478ca71ded0eebe8f8433bd9c1b9be9227",
   "drivers": {
     "codex": {
       "driverId": "codex",
@@ -121,10 +121,10 @@
     "antigravity": {
       "driverId": "antigravity",
       "engineId": "antigravity",
-      "driverDigest": "89b8428de5c0db196a2f924d0645d6940a79ce0600230e6adcd55dd824cbfea1",
+      "driverDigest": "460fc9b382c50804ac09169780cb835670f009bdd63582b704e511eb241fe479",
       "coreDigest": "f12e13c09154a29046c8fbc72e361a7e36e56bcb7b0f9f276d4f1da58396070f",
       "controllerSha256": "5ae2af6b638ba246a2328c809250eeda09a1ba1789a62b238d0a76002be709ec",
-      "policySha256": "88c28961ff9089ca8eac92cb8d263b59bdf3001ef43d5c096b5b080b372475ea",
+      "policySha256": "fcbe91de990cd283e444a626a9c7369ada9967f2024e060052684ca73b5f0b83",
       "requirements": [
         {
           "requirementId": "R1",
@@ -177,5 +177,5 @@
       ]
     }
   },
-  "proofSha256": "aa12aa5b47fd6140d3bb4299034f0b44449143abba624a1e157f76f8cfcbc39a"
+  "proofSha256": "094c9624659befbb9d397fa4a716bd0750d049f64fc93d2341dfd5555d96a19d"
 }

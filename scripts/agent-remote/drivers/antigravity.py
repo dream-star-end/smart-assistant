@@ -29,12 +29,7 @@ DRIVER_VERSION = "1.0.0"
 SEMANTICS_ID = "antigravity-stream-json-v1"
 VALID_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 STICKY_HOME_KEY_RE = re.compile(r"^s-[a-f0-9]{16}\Z")
-ALLOWED_IMAGE_MIME_EXT: Dict[str, str] = {
-    "image/png": "png",
-    "image/jpeg": "jpg",
-    "image/webp": "webp",
-    "image/gif": "gif",
-}
+ALLOWED_IMAGE_MIME_EXT: Dict[str, str] = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
 MAX_IMAGES_PER_TURN = 8
 MAX_IMAGE_BYTES = 9 * 1024 * 1024
 MAX_TOTAL_IMAGE_BYTES = 9 * 1024 * 1024
@@ -274,12 +269,7 @@ import base64, binascii, collections, hashlib, json, os, pathlib, queue, re, shu
 script_dir = pathlib.Path(__file__).resolve().parent
 cfg = json.loads((script_dir / "host_config.json").read_text(encoding="utf-8"))
 
-MEDIA_MIME_EXT = {
-    "image/png": "png",
-    "image/jpeg": "jpg",
-    "image/webp": "webp",
-    "image/gif": "gif",
-}
+MEDIA_MIME_EXT = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
 MEDIA_MAX_IMAGES = 8
 MEDIA_MAX_IMAGE_BYTES = 9 * 1024 * 1024
 MEDIA_MAX_TOTAL_BYTES = 9 * 1024 * 1024
@@ -472,39 +462,100 @@ def _format_attached_images_block(staged_items):
     lines.append("</openclaude_attached_images>")
     return "\n".join(lines)
 
+acct_home_raw = str(cfg.get("accountHome") or "").strip()
 sticky_home_raw = str(cfg.get("stickyHomeDir") or "").strip()
-if sticky_home_raw:
-    home_dir = pathlib.Path(sticky_home_raw)
-    home_dir.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    home_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(home_dir, 0o700)
-    os.environ["HOME"] = str(home_dir)
-else:
-    home_dir = pathlib.Path(os.environ["HOME"])
+
+def _walk_confined_dir(base_dir, rel_parts, create=False):
+    st0 = os.lstat(str(base_dir))
+    if stat.S_ISLNK(st0.st_mode) or not stat.S_ISDIR(st0.st_mode):
+        if create: raise ValueError(f"AGY_STICKY_ROOT_UNSAFE:{base_dir}")
+        return None
+    base_real = os.path.realpath(str(base_dir))
+    cur = base_dir
+    for seg in rel_parts:
+        cur = cur / seg
+        try:
+            st = os.lstat(str(cur))
+        except FileNotFoundError:
+            if not create: return None
+            try: os.mkdir(str(cur), 0o700)
+            except FileExistsError: pass
+            st = os.lstat(str(cur))
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            if create: raise ValueError(f"AGY_STICKY_SYMLINK_DIR:{cur}")
+            return None
+    cur_real = os.path.realpath(str(cur))
+    if cur_real != base_real and not cur_real.startswith(base_real + os.sep):
+        if create: raise ValueError(f"AGY_STICKY_ESCAPED:{cur}")
+        return None
+    return cur
+
+def _init_sticky_home():
+    if not sticky_home_raw:
+        return pathlib.Path(os.environ["HOME"])
+    cand = pathlib.Path(sticky_home_raw)
+    if acct_home_raw:
+        acct_p = pathlib.Path(acct_home_raw)
+        if not acct_p.exists(): acct_p.mkdir(mode=0o700, parents=True, exist_ok=True)
+        hdir = _walk_confined_dir(acct_p, ("oc-sticky", cand.name), create=True)
+        if os.path.realpath(str(hdir)) != os.path.realpath(str(cand)):
+            raise ValueError("AGY_STICKY_HOME_MISMATCH")
+    else:
+        if not cand.parent.exists(): cand.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        hdir = _walk_confined_dir(cand.parent, (cand.name,), create=True)
+    os.chmod(str(hdir), 0o700)
+    os.environ["HOME"] = str(hdir)
+    return hdir
+
+home_dir = _init_sticky_home()
+
+def _safe_unlink_sticky_file(base_dir, *rel_parts):
+    try:
+        parent = _walk_confined_dir(base_dir, rel_parts[:-1], create=False)
+        if parent is None: return
+        leaf = parent / rel_parts[-1]
+        st = os.lstat(str(leaf))
+        if stat.S_ISLNK(st.st_mode) or stat.S_ISREG(st.st_mode): leaf.unlink()
+    except OSError:
+        pass
+
+def _safe_write_sticky_bytes(base_dir, rel_path, data, mode=0o600):
+    parts = [p for p in rel_path.split("/") if p]
+    parent = _walk_confined_dir(base_dir, parts[:-1], create=True)
+    dst = parent / parts[-1]
+    try:
+        dst_st = os.lstat(str(dst))
+        if stat.S_ISDIR(dst_st.st_mode) and not stat.S_ISLNK(dst_st.st_mode):
+            raise ValueError(f"AGY_STICKY_TARGET_IS_DIR:{dst}")
+    except FileNotFoundError:
+        pass
+    _atomic_write_bytes(dst, data, mode=mode)
 
 def sync_sticky_isolation_files():
-    if not sticky_home_raw:
-        return
+    if not sticky_home_raw: return
+    for stale_parts in ((".gemini", "antigravity-cli", "agents", "ocremote.md"), (".gemini", "config", "agents", "ocremote.md")):
+        _safe_unlink_sticky_file(home_dir, *stale_parts)
     src_home = script_dir / "home"
-    for rel_path, mode in (
-        (".gemini/config/mcp_config.json", 0o400),
-        (".gemini/config/hooks.json", 0o400),
-        (".gemini/antigravity-cli/agents/ocremote.md", 0o400),
-    ):
+    sync_list = [(".gemini/config/mcp_config.json", 0o400), (".gemini/config/hooks.json", 0o400), (".gemini/GEMINI.md", 0o400), (".gemini/config/rules/ocremote.md", 0o400)] + [
+        (f".gemini/config/skills/{s}/SKILL.md", 0o400) for s in ("swarm_monitor", "swarm_narrator", "swarm_pane", "automation")
+    ]
+    for rel_path, mode in sync_list:
         src_file = src_home / rel_path
         if src_file.is_file():
-            _atomic_write_bytes(home_dir / rel_path, src_file.read_bytes(), mode=mode)
-    settings_dst = home_dir / ".gemini" / "antigravity-cli" / "settings.json"
-    if not settings_dst.exists():
-        settings_src = src_home / ".gemini" / "antigravity-cli" / "settings.json"
-        payload = settings_src.read_bytes() if settings_src.is_file() else b"{}\n"
-        _atomic_write_bytes(settings_dst, payload, mode=0o600)
+            _safe_write_sticky_bytes(home_dir, rel_path, src_file.read_bytes(), mode=mode)
+        else:
+            _safe_unlink_sticky_file(home_dir, *[p for p in rel_path.split("/") if p])
+    settings_rel = ".gemini/antigravity-cli/settings.json"
+    cli_sub = _walk_confined_dir(home_dir, (".gemini", "antigravity-cli"), create=True)
+    if not (cli_sub / "settings.json").exists():
+        settings_src = src_home / settings_rel
+        _safe_write_sticky_bytes(home_dir, settings_rel, settings_src.read_bytes() if settings_src.is_file() else b"{}\n", mode=0o600)
 
 sync_sticky_isolation_files()
 
-cli_home_dir = home_dir / ".gemini" / "antigravity-cli"
-cli_home_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-acct_home_raw = str(cfg.get("accountHome") or "").strip()
+cli_home_dir = _walk_confined_dir(home_dir, (".gemini", "antigravity-cli"), create=True) if sticky_home_raw else (home_dir / ".gemini" / "antigravity-cli")
+if not sticky_home_raw:
+    cli_home_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
 if acct_home_raw:
     acct_home = pathlib.Path(acct_home_raw)
     if acct_home.is_dir():
@@ -573,11 +624,14 @@ def resolve_cli_prefix():
 
 conv_id = str(cfg.get("initialSessionId") or "").strip()
 child = None
+stopped_pids = set()
 current_child_model = ""
 probed_models_set = set(str(x) for x in (cfg.get("probedModels") or []))
 active_turn_seq = 0
 seen_max_step_idx = -1
 turn_in_flight = False
+turn_preparing = False
+queued_turns = 0
 interrupted_flag = False
 pending_interrupt_cmd = None
 applied_launch_system_prompt = False
@@ -614,6 +668,8 @@ def stop_child_gracefully():
     global child
     with state_lock:
         proc = child
+        if proc is not None:
+            stopped_pids.add(proc.pid)
     if proc is None or proc.poll() is not None:
         return
     try:
@@ -650,22 +706,14 @@ def spawn_cli(resume_id, effort_val=""):
         "--dangerously-skip-permissions",
         "--disable-slash-commands",
     ]
-    if not cfg.get("nativeToolsFlag"):
-        cmd.extend(["--agent", "ocremote"])
     if resume_id:
         cmd.extend(["--conversation", resume_id])
     ev = threading.Event()
     reader_done = threading.Event()
     with state_lock:
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
-            env=os.environ.copy(),
-        )
+        if interrupted_flag:
+            return None
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1, env=os.environ.copy())
         child = proc
         current_child_model = target_model
 
@@ -904,15 +952,18 @@ def spawn_cli(resume_id, effort_val=""):
             ev.set()
             reader_done.set()
             with state_lock:
-                was_active = turn_in_flight
+                was_stopped = proc.pid in stopped_pids
+                stopped_pids.discard(proc.pid)
+                was_active = False if was_stopped else turn_in_flight
                 tseq = active_turn_seq
-                was_int = interrupted_flag
-                int_cmd = pending_interrupt_cmd
+                was_int = False if was_stopped else interrupted_flag
+                int_cmd = None if was_stopped else pending_interrupt_cmd
                 if child is proc:
                     child = None
-                turn_in_flight = False
-                interrupted_flag = False
-                pending_interrupt_cmd = None
+                if not was_stopped:
+                    turn_in_flight = False
+                    interrupted_flag = False
+                    pending_interrupt_cmd = None
             if int_cmd:
                 emit({"ev": "interrupt_ack", "commandId": int_cmd})
             if was_active:
@@ -928,32 +979,38 @@ def spawn_cli(resume_id, effort_val=""):
 
 def terminate_child(cmd_id):
     global interrupted_flag, pending_interrupt_cmd
+    prep_proc = None
     with state_lock:
         proc = child
-        if proc is None or proc.poll() is not None:
-            interrupted_flag = False
-            pending_interrupt_cmd = None
-            emit({"ev": "interrupt_ack", "commandId": cmd_id})
-            return
-        interrupted_flag = True
-        pending_interrupt_cmd = cmd_id
-    try:
-        proc.send_signal(signal.SIGINT)
-    except Exception:
-        pass
-    try:
-        proc.wait(timeout=3.0)
+        active_running = turn_in_flight and not turn_preparing and proc is not None and proc.poll() is None and proc.pid not in stopped_pids
+        if not active_running:
+            if turn_preparing or queued_turns > 0:
+                interrupted_flag, pending_interrupt_cmd = True, cmd_id
+                if turn_preparing and proc is not None and proc.poll() is None and proc.pid not in stopped_pids:
+                    stopped_pids.add(proc.pid)
+                    prep_proc = proc
+                else:
+                    return
+            else:
+                interrupted_flag, pending_interrupt_cmd = False, None
+                emit({"ev": "interrupt_ack", "commandId": cmd_id})
+                return
+        else:
+            interrupted_flag, pending_interrupt_cmd = True, cmd_id
+    target = prep_proc if prep_proc is not None else proc
+    try: target.send_signal(signal.SIGINT)
+    except Exception: pass
+    try: target.wait(timeout=0.5 if prep_proc is not None else 3.0)
     except subprocess.TimeoutExpired:
         try:
-            proc.terminate()
-            proc.wait(timeout=1.5)
+            target.terminate()
+            target.wait(timeout=1.0)
         except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
+            try: target.kill()
+            except Exception: pass
 
 def stdin_reader():
+    global queued_turns
     try:
         for raw_ln in sys.stdin:
             raw_ln = raw_ln.strip()
@@ -963,6 +1020,9 @@ def stdin_reader():
             if isinstance(cmd, dict) and cmd.get("op") == "interrupt":
                 terminate_child(str(cmd.get("commandId") or ""))
             else:
+                if isinstance(cmd, dict) and cmd.get("op") == "turn":
+                    with state_lock:
+                        queued_turns += 1
                 cmd_queue.put(cmd)
     finally:
         cmd_queue.put(None)
@@ -991,55 +1051,86 @@ try:
             elif child is None:
                 spawn_cli("", res_eff)
         elif op == "turn":
-            sync_sticky_isolation_files()
-            prompt = str(cmd.get("prompt") or "")
-            if not cmd.get("hasInstructions") and cfg.get("systemPrompt") and not applied_launch_system_prompt:
-                prompt = "<openclaude_platform_context>\n" + str(cfg["systemPrompt"]) + "\n</openclaude_platform_context>\n\n" + prompt
-                applied_launch_system_prompt = True
-            elif cmd.get("hasInstructions"):
-                applied_launch_system_prompt = True
             tseq = int(cmd.get("turnSeq") or 1)
-            _prune_media_dir(keep_recent_turns=MEDIA_RETAIN_TURNS, current_turn_seq=tseq)
-            raw_images = cmd.get("images")
-            if raw_images is not None:
-                try:
-                    if isinstance(raw_images, list) and len(raw_images) > 0:
-                        staged_items = _stage_turn_images(tseq, raw_images)
-                        emit({
-                            "ev": "host_media_staged",
-                            "turnSeq": tseq,
-                            "mediaDir": os.path.realpath(str(media_dir)),
-                            "paths": [p for p, _, _ in staged_items],
-                        })
-                        img_block = _format_attached_images_block(staged_items)
-                        prompt = (prompt + "\n\n" + img_block) if prompt else img_block
-                    elif not isinstance(raw_images, list):
-                        raise ValueError("AGY_IMAGE_INVALID")
-                except Exception as exc:
-                    emit({"ev": "host_turn_error", "sessionId": conv_id, "turnSeq": tseq, "code": -1, "stderr": f"AGY_MEDIA_STAGE_ERROR:{exc}"})
-                    continue
-            desired_eff = str(cmd.get("effort") or cfg.get("effort") or "").strip()
-            desired_model = resolve_cli_model(cfg["model"], desired_eff)
             with state_lock:
-                proc = child
-                same_model = (proc is not None and proc.poll() is None and current_child_model == desired_model)
-            if proc is not None and proc.poll() is None and not same_model:
-                stop_child_gracefully()
-                proc = None
-            with state_lock:
+                queued_turns = max(0, queued_turns - 1)
+                turn_preparing = True
                 active_turn_seq = tseq
                 turn_in_flight = True
-                interrupted_flag = False
-                proc = child
-            if proc is None or proc.poll() is not None:
-                proc = spawn_cli(conv_id, desired_eff)
             try:
-                proc.stdin.write(json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False, separators=(",", ":")) + "\n")
-                proc.stdin.flush()
-            except Exception as exc:
+                try:
+                    sync_sticky_isolation_files()
+                except Exception as exc:
+                    with state_lock:
+                        turn_in_flight = False
+                    emit({"ev": "host_turn_error", "sessionId": conv_id, "turnSeq": tseq, "code": -1, "stderr": f"AGY_STICKY_SYNC_ERROR:{exc}"})
+                    continue
+                prompt = str(cmd.get("prompt") or "")
+                if not cmd.get("hasInstructions") and cfg.get("systemPrompt") and not applied_launch_system_prompt:
+                    prompt = "<openclaude_platform_context>\n" + str(cfg["systemPrompt"]) + "\n</openclaude_platform_context>\n\n" + prompt
+                    applied_launch_system_prompt = True
+                elif cmd.get("hasInstructions"):
+                    applied_launch_system_prompt = True
+                _prune_media_dir(keep_recent_turns=MEDIA_RETAIN_TURNS, current_turn_seq=tseq)
+                raw_images = cmd.get("images")
+                if raw_images is not None:
+                    try:
+                        if isinstance(raw_images, list) and len(raw_images) > 0:
+                            staged_items = _stage_turn_images(tseq, raw_images)
+                            emit({"ev": "host_media_staged", "turnSeq": tseq, "mediaDir": os.path.realpath(str(media_dir)), "paths": [p for p, _, _ in staged_items]})
+                            img_block = _format_attached_images_block(staged_items)
+                            prompt = (prompt + "\n\n" + img_block) if prompt else img_block
+                        elif not isinstance(raw_images, list):
+                            raise ValueError("AGY_IMAGE_INVALID")
+                    except Exception as exc:
+                        with state_lock:
+                            turn_in_flight = False
+                        emit({"ev": "host_turn_error", "sessionId": conv_id, "turnSeq": tseq, "code": -1, "stderr": f"AGY_MEDIA_STAGE_ERROR:{exc}"})
+                        continue
+                desired_eff = str(cmd.get("effort") or cfg.get("effort") or "").strip()
+                desired_model = resolve_cli_model(cfg["model"], desired_eff)
                 with state_lock:
-                    turn_in_flight = False
-                emit({"ev": "host_turn_error", "sessionId": conv_id, "turnSeq": tseq, "code": -1, "stderr": str(exc)})
+                    proc = child
+                    same_model = (proc is not None and proc.poll() is None and current_child_model == desired_model)
+                if proc is not None and proc.poll() is None and not same_model:
+                    stop_child_gracefully()
+                    proc = None
+                if proc is None or proc.poll() is not None:
+                    with state_lock:
+                        can_spawn = not interrupted_flag and turn_in_flight
+                    if can_spawn:
+                        proc = spawn_cli(conv_id, desired_eff)
+                abort_int_cmd = None
+                abort_interrupted = False
+                with state_lock:
+                    turn_preparing = False
+                    if interrupted_flag or not turn_in_flight or proc is None or proc.poll() is not None:
+                        if turn_in_flight and interrupted_flag:
+                            abort_int_cmd = pending_interrupt_cmd
+                            abort_interrupted = True
+                            turn_in_flight = False
+                            interrupted_flag = False
+                            pending_interrupt_cmd = None
+                        proc_to_send = None
+                    else:
+                        proc_to_send = proc
+                if proc_to_send is None:
+                    if abort_interrupted:
+                        stop_child_gracefully()
+                        if abort_int_cmd:
+                            emit({"ev": "interrupt_ack", "commandId": abort_int_cmd})
+                        emit({"ev": "host_turn_interrupted", "sessionId": conv_id, "turnSeq": tseq})
+                    continue
+                try:
+                    proc_to_send.stdin.write(json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False, separators=(",", ":")) + "\n")
+                    proc_to_send.stdin.flush()
+                except Exception as exc:
+                    with state_lock:
+                        turn_in_flight = False
+                    emit({"ev": "host_turn_error", "sessionId": conv_id, "turnSeq": tseq, "code": -1, "stderr": str(exc)})
+            finally:
+                with state_lock:
+                    turn_preparing = False
 finally:
     stop_child_gracefully()
     _cleanup_all_media()
@@ -1169,31 +1260,52 @@ def _mask_email(email: str) -> str:
 
 def usage_policy() -> Dict[str, Any]:
     return {
-        "semanticsId": SEMANTICS_ID,
-        "mode": "per_turn",
-        "inputField": "input_tokens",
-        "outputField": "output_tokens",
-        "cacheReadField": "cache_read_tokens",
-        "inputIncludesCacheRead": False,
-        "outputIncludesReasoning": True,
-        "allowCacheWrite": False,
+        "semanticsId": SEMANTICS_ID, "mode": "per_turn", "inputField": "input_tokens", "outputField": "output_tokens",
+        "cacheReadField": "cache_read_tokens", "inputIncludesCacheRead": False, "outputIncludesReasoning": True, "allowCacheWrite": False,
     }
 
 
-def _policy_hash(native_tools_flag: str = "") -> str:
-    return remote_canonical_sha256(
-        {
-            "driverId": DRIVER_ID,
-            "driverVersion": DRIVER_VERSION,
-            "agentName": "ocremote",
-            "nativeTools": native_tools_flag,
-            "allowedNativeTools": ["read_file"],
-            "ocbridgeOnly": native_tools_flag == "",
-            "excludeDefaultComponents": native_tools_flag == "",
-            "hostSha256": remote_canonical_sha256(_AGY_HOST_PY),
-            "denyHookSha256": remote_canonical_sha256(_DENY_NATIVE_PY),
+_LOCKDOWN_RULE_BODY = (
+    "All normal tool execution MUST use ONLY the configured ocbridge MCP tools (`mcp_ocbridge_*`).\n"
+    "Built-in host native tools (such as `run_command`, `write_file`, `edit_file`, `replace_file_content`, "
+    "`multi_replace_file_content`, `view_file`, `define_subagent`, `invoke_subagent`, `swarm`, `schedule`) "
+    "are strictly FORBIDDEN.\n"
+    "The ONLY exception is built-in `read_file`, permitted ONLY when the user turn includes "
+    "`<openclaude_attached_images>` and strictly for the exact absolute media paths listed inside that block.\n"
+)
+
+_DISABLED_AUX_SKILLS = (
+    ("swarm_monitor", "OpenClaude gateway handles stall monitoring automatically.", "Do NOT spawn monitor workers or timers."),
+    ("swarm_narrator", "OpenClaude web UI renders SwarmBoard natively.", "Do NOT spawn narrator workers or write view.json."),
+    ("swarm_pane", "OpenClaude web UI renders SwarmBoard natively.", "Write deliverables under generated/, not CLI brain/."),
+    ("automation", "OpenClaude scheduled tasks use ocbridge MCP tools only.", "Do NOT use native schedule."),
+)
+
+
+def _static_policy_files(native_tools_flag: str = "") -> Dict[str, Dict[str, Any]]:
+    if native_tools_flag:
+        return {}
+    out: Dict[str, Dict[str, Any]] = {
+        "home/.gemini/GEMINI.md": {"content": _LOCKDOWN_RULE_BODY, "mode": 0o400},
+        "home/.gemini/config/rules/ocremote.md": {"content": f"---\ntrigger: always_on\n---\n\n{_LOCKDOWN_RULE_BODY}", "mode": 0o400},
+    }
+    for sname, sdesc, sbody in _DISABLED_AUX_SKILLS:
+        desc_yaml = json.dumps(f"DISABLED in OpenClaude ({sdesc})")
+        out[f"home/.gemini/config/skills/{sname}/SKILL.md"] = {
+            "content": f"---\nname: {sname}\ndescription: {desc_yaml}\ndisable-slash-command: true\ndisable-model-invocation: true\n---\n\n{sbody}\n",
+            "mode": 0o400,
         }
-    )
+    return out
+
+
+def _policy_hash(native_tools_flag: str = "") -> str:
+    return remote_canonical_sha256({
+        "driverId": DRIVER_ID, "driverVersion": DRIVER_VERSION, "agentMode": "default_1x_no_custom_agent",
+        "nativeTools": native_tools_flag, "allowedNativeTools": ["read_file"],
+        "ocbridgeOnly": native_tools_flag == "",
+        "staticRulesSha256": remote_canonical_sha256(_static_policy_files(native_tools_flag)),
+        "hostSha256": remote_canonical_sha256(_AGY_HOST_PY), "denyHookSha256": remote_canonical_sha256(_DENY_NATIVE_PY),
+    })
 
 
 def _normalize_effort(raw_effort: Any) -> str:
@@ -1247,13 +1359,7 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
     if raw_sticky_key is None and isinstance(context.get("manifest"), dict):
         raw_sticky_key = context["manifest"].get("stickyHomeKey")
     sticky_home_dir = ""
-    if (
-        isinstance(raw_sticky_key, str)
-        and STICKY_HOME_KEY_RE.fullmatch(raw_sticky_key)
-        and not str(root).startswith("/tmp/oc-drvtest-")
-        and account_home
-        and account_home.startswith("/")
-    ):
+    if isinstance(raw_sticky_key, str) and STICKY_HOME_KEY_RE.fullmatch(raw_sticky_key) and not str(root).startswith("/tmp/oc-drvtest-") and account_home and account_home.startswith("/"):
         sticky_home_dir = str(Path(account_home).resolve() / "oc-sticky" / raw_sticky_key)
 
     fault_tokens: List[str] = []
@@ -1275,72 +1381,24 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
         initial_session_id = existing_session
 
     eager_tools = {name: {"eager": True} for name in tool_names}
-    mcp_config = {
-        "mcpServers": {
-            "ocbridge": {
-                "command": "/usr/bin/python3",
-                "args": ["-I", "-B", mcp_client_path, str(root)],
-                "timeout": 3600,
-                "tools": eager_tools,
-            }
-        }
-    }
-
-    agent_tools_yaml = json.dumps(["read_file", *fault_tokens]) if native_tools_flag else '["read_file"]'
-    exclude_line = "excludeDefaultComponents: true\n" if not native_tools_flag else ""
-    agent_body = (
-        f"{system_prompt.strip()}\n\n" if system_prompt.strip() else ""
-    ) + (
-        "All normal tool execution MUST use only the configured ocbridge MCP tools (`mcp_ocbridge_*`). "
-        "Native host tools are forbidden; `read_file` is permitted ONLY when the user turn includes "
-        "`<openclaude_attached_images>` and strictly for the exact absolute media paths listed inside that block.\n"
-    )
-    agent_md = (
-        "---\n"
-        "name: ocremote\n"
-        "description: OpenClaude remote brain\n"
-        f"{exclude_line}"
-        f"tools: {agent_tools_yaml}\n"
-        "---\n"
-        f"{agent_body}"
-    )
+    mcp_config = {"mcpServers": {"ocbridge": {"command": "/usr/bin/python3", "args": ["-I", "-B", mcp_client_path, str(root)], "timeout": 3600, "tools": eager_tools}}}
 
     hooks_obj: Dict[str, Any] = {}
     if not native_tools_flag:
-        hooks_obj["ocremote-deny-native"] = {
-            "PreToolUse": [
-                {
-                    "matcher": ".*",
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": f"/usr/bin/python3 -I -B {str(root / 'deny_native.py')}",
-                            "timeout": 5,
-                        }
-                    ],
-                }
-            ]
-        }
+        hooks_obj["ocremote-deny-native"] = {"PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": f"/usr/bin/python3 -I -B {str(root / 'deny_native.py')}", "timeout": 5}]}]}
 
     host_cfg: Dict[str, Any] = {
-        "cliPath": cli_path,
-        "qemuPath": qemu_path,
-        "accountHome": account_home,
-        "model": model,
-        "probedModels": sorted(probed_models.keys()),
-        "effort": effort,
-        "systemPrompt": system_prompt,
-        "initialSessionId": initial_session_id,
-        "nativeToolsFlag": native_tools_flag,
-        "toolSchemaKeys": tool_schema_keys,
+        "cliPath": cli_path, "qemuPath": qemu_path, "accountHome": account_home, "model": model,
+        "probedModels": sorted(probed_models.keys()), "effort": effort, "systemPrompt": system_prompt,
+        "initialSessionId": initial_session_id, "nativeToolsFlag": native_tools_flag, "toolSchemaKeys": tool_schema_keys,
     }
     if sticky_home_dir:
         host_cfg["stickyHomeDir"] = sticky_home_dir
 
     files: Dict[str, Dict[str, Any]] = {
+        **_static_policy_files(native_tools_flag),
         "home/.gemini/config/mcp_config.json": {"content": json.dumps(mcp_config, separators=(",", ":")), "mode": 0o400},
         "home/.gemini/config/hooks.json": {"content": json.dumps(hooks_obj, separators=(",", ":")), "mode": 0o400},
-        "home/.gemini/antigravity-cli/agents/ocremote.md": {"content": agent_md, "mode": 0o400},
         "home/.gemini/antigravity-cli/settings.json": {"content": "{}\n", "mode": 0o600},
         "deny_native.py": {"content": _DENY_NATIVE_PY, "mode": 0o400},
         "host_config.json": {"content": json.dumps(host_cfg, separators=(",", ":")), "mode": 0o400},
@@ -1351,44 +1409,24 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
         "argv": ["/usr/bin/python3", "-I", "-B", str(root / "agy_host.py")],
         "environment": {
             "HOME": sticky_home_dir if sticky_home_dir else str(root / "home"),
-            "XDG_CACHE_HOME": str(root / "cache"),
-            "TMPDIR": str(root / "tmp"),
-            "PATH": "/usr/local/bin:/usr/bin:/bin",
-            "LANG": "C.UTF-8",
-            "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
-            "GOMAXPROCS": "4",
+            "XDG_CACHE_HOME": str(root / "cache"), "TMPDIR": str(root / "tmp"),
+            "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8",
+            "AGY_CLI_DISABLE_AUTO_UPDATE": "true", "GOMAXPROCS": "4",
         },
         "cwd": str(root / "cwd"),
         "policySha256": _policy_hash(native_tools_flag),
         "files": files,
-        "dirs": [
-            "run",
-            "run/pretool",
-            "media",
-            "cache",
-            "tmp",
-            "home/.gemini/config",
-            "home/.gemini/antigravity-cli/agents",
-            "home/.gemini/antigravity-cli/conversations",
-        ],
+        "dirs": ["run", "run/pretool", "media", "cache", "tmp", "home/.gemini/config", "home/.gemini/config/rules", "home/.gemini/antigravity-cli/conversations"],
         "artifactDigests": {cli_path: str(verified_probe["cliSha256"])},
     }
 
 
 def _reset_turn_counters(state: Dict[str, Any], turn_seq: int, cmd_id: str) -> None:
-    state["activeTurn"] = True
-    state["activeTurnSeq"] = turn_seq
-    state["activeTurnCommandId"] = cmd_id
-    state["firstOwnStepIndex"] = None
-    state["turnInput"] = 0
-    state["turnOutput"] = 0
-    state["turnCacheRead"] = 0
-    state["turnSawUsage"] = False
-    state["seenUsageSteps"] = []
-    state["observedToolCalls"] = []
-    state["preludeError"] = None
-    state["trailingError"] = None
-    state["terminalEmittedForSeq"] = None
+    state.update({
+        "activeTurn": True, "activeTurnSeq": turn_seq, "activeTurnCommandId": cmd_id, "firstOwnStepIndex": None,
+        "turnInput": 0, "turnOutput": 0, "turnCacheRead": 0, "turnSawUsage": False,
+        "seenUsageSteps": [], "observedToolCalls": [], "preludeError": None, "trailingError": None, "terminalEmittedForSeq": None,
+    })
 
 
 def _normalize_turn_content(raw_content: Any) -> Tuple[List[str], List[Dict[str, Any]]]:
@@ -1565,15 +1603,10 @@ def encode(command: Dict[str, Any], native_state: Dict[str, Any]) -> Dict[str, A
         if eff:
             state["defaultEffort"] = eff
         if state.get("initialized") is True and isinstance(state.get("sessionId"), str):
-            immediate.append(
-                {
-                    "commandId": cmd_id,
-                    "commandKind": "initialize",
-                    "ok": True,
-                    "nativeSessionId": state["sessionId"],
-                    "upstreamModel": state.get("observedModel") or command.get("model"),
-                }
-            )
+            immediate.append({
+                "commandId": cmd_id, "commandKind": "initialize", "ok": True,
+                "nativeSessionId": state["sessionId"], "upstreamModel": state.get("observedModel") or command.get("model"),
+            })
         else:
             state["pendingInitCommandId"] = cmd_id
             state["expectedModel"] = command.get("model") or state.get("expectedModel")
@@ -1592,15 +1625,10 @@ def encode(command: Dict[str, Any], native_state: Dict[str, Any]) -> Dict[str, A
             state["defaultEffort"] = eff
         if state.get("sessionId"):
             need(target in ("new", state["sessionId"]), "AGY_SESSION_MISMATCH")
-            immediate.append(
-                {
-                    "commandId": cmd_id,
-                    "commandKind": "resume",
-                    "ok": True,
-                    "nativeSessionId": state["sessionId"],
-                    "upstreamModel": state.get("observedModel") or command.get("model"),
-                }
-            )
+            immediate.append({
+                "commandId": cmd_id, "commandKind": "resume", "ok": True,
+                "nativeSessionId": state["sessionId"], "upstreamModel": state.get("observedModel") or command.get("model"),
+            })
         else:
             if target != "new":
                 state["expectedSessionId"] = target
@@ -1634,19 +1662,12 @@ def encode(command: Dict[str, Any], native_state: Dict[str, Any]) -> Dict[str, A
         _reset_turn_counters(state, turn_seq, cmd_id)
         staged_files = _prune_turn_media_map(state.get("stagedMediaFiles"), turn_seq)
         if images:
-            staged_files[str(turn_seq)] = [
-                f"turn-{turn_seq}-img-{idx}.{ALLOWED_IMAGE_MIME_EXT[img['mimeType']]}"
-                for idx, img in enumerate(images)
-            ]
-        if staged_files:
-            state["stagedMediaFiles"] = staged_files
-        else:
-            state.pop("stagedMediaFiles", None)
+            staged_files[str(turn_seq)] = [f"turn-{turn_seq}-img-{idx}.{ALLOWED_IMAGE_MIME_EXT[img['mimeType']]}" for idx, img in enumerate(images)]
+        if staged_files: state["stagedMediaFiles"] = staged_files
+        else: state.pop("stagedMediaFiles", None)
         verified_paths = _prune_turn_media_map(state.get("verifiedStagedMediaPaths"), turn_seq)
-        if verified_paths:
-            state["verifiedStagedMediaPaths"] = verified_paths
-        else:
-            state.pop("verifiedStagedMediaPaths", None)
+        if verified_paths: state["verifiedStagedMediaPaths"] = verified_paths
+        else: state.pop("verifiedStagedMediaPaths", None)
         state.pop("hasMedia", None)
 
         eff = _normalize_effort(command.get("effort")) or str(state.get("defaultEffort") or "")
@@ -1661,43 +1682,22 @@ def encode(command: Dict[str, Any], native_state: Dict[str, Any]) -> Dict[str, A
                 state["loadedInstructionsHash"] = inst_hash
             state.pop("pendingInstructionsHash", None)
         elif isinstance(state.get("pendingInstructionsHash"), str) and state.get("loadedInstructionsHash") != state.get("pendingInstructionsHash"):
-            # launch_spec wrote host_config.json["systemPrompt"]; mark loaded once host consumes it on turn 1.
             state["loadedInstructionsHash"] = state.pop("pendingInstructionsHash")
 
-        turn_payload: Dict[str, Any] = {
-            "op": "turn",
-            "prompt": wire_prompt,
-            "turnSeq": turn_seq,
-            "hasInstructions": has_instructions,
-        }
-        if images:
-            turn_payload["images"] = images
+        turn_payload: Dict[str, Any] = {"op": "turn", "prompt": wire_prompt, "turnSeq": turn_seq, "hasInstructions": has_instructions}
+        if images: turn_payload["images"] = images
         if eff:
             turn_payload["effort"] = eff
             state["lastEffort"] = eff
         lines.append(json.dumps(turn_payload, ensure_ascii=False, separators=(",", ":")))
-        immediate.append(
-            {
-                "commandId": cmd_id,
-                "commandKind": "newTurn",
-                "ok": True,
-                "nativeSessionId": state.get("sessionId"),
-            }
-        )
+        immediate.append({"commandId": cmd_id, "commandKind": "newTurn", "ok": True, "nativeSessionId": state.get("sessionId")})
 
     elif kind == "interrupt":
         state["pendingInterruptCommandId"] = cmd_id
         lines.append(json.dumps({"op": "interrupt", "commandId": cmd_id}, separators=(",", ":")))
 
     elif kind == "readState":
-        immediate.append(
-            {
-                "commandId": cmd_id,
-                "commandKind": "readState",
-                "ok": True,
-                "nativeSessionId": state.get("sessionId"),
-            }
-        )
+        immediate.append({"commandId": cmd_id, "commandKind": "readState", "ok": True, "nativeSessionId": state.get("sessionId")})
     else:
         raise ValueError("AGY_UNKNOWN_COMMAND")
 

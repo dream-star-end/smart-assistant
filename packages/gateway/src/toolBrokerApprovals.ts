@@ -11,6 +11,10 @@ import type { FrameLinkLike, ToolBrokerWireFrame } from '@openclaude/protocol/ex
 import { evaluateActionPolicy, type AiReviewHook, type LoadedActionPolicy } from './actionPolicyEngine.js'
 import { evaluateShellForHook, resolveShellHookLintOptions, type GuardMode } from './agentEfficiencyGuard.js'
 import {
+  ANTIGRAVITY_CUSTOM_AGENT_FORBIDDEN,
+  evaluateAntigravityCustomAgentHookGuard,
+} from './engine/antigravityReadOnlyGuard.js'
+import {
   ContainerLinkToolBrokerHost,
   ToolBrokerPolicyError,
   extractActionPolicyTarget,
@@ -41,6 +45,7 @@ const SHELL_TOOL_NAMES: ReadonlySet<string> = new Set([
   'exec_command',
   'terminal',
 ])
+export { ANTIGRAVITY_CUSTOM_AGENT_FORBIDDEN }
 
 export interface ToolBrokerApprovalCardContext {
   readonly requestId: string
@@ -537,6 +542,15 @@ export class ToolBrokerApprovalCoordinator {
   }
 }
 
+export function checkAntigravityCustomAgentGuard(
+  effectiveName: string,
+  effectiveArgs: Readonly<Record<string, unknown>>,
+  input: Pick<HookEvaluateInput, 'engine' | 'target'>,
+): { readonly status: number; readonly body: HookEvaluateResult & { readonly ok: boolean } } | null {
+  const hit = evaluateAntigravityCustomAgentHookGuard(effectiveName, effectiveArgs, input)
+  return hit ? denyHookResponse(hit.code, hit.reason) : null
+}
+
 export async function evaluateHookShellAndPolicy(params: {
   readonly sessionKey: string
   readonly effectiveName: string
@@ -552,6 +566,8 @@ export async function evaluateHookShellAndPolicy(params: {
   | { readonly denied: null; readonly command?: string; readonly effMessage?: string; readonly policyEval: ActionPolicyEvaluation }
 > {
   const { sessionKey, effectiveName, effectiveArgs, input } = params
+  const customAgentDenied = checkAntigravityCustomAgentGuard(effectiveName, effectiveArgs, input)
+  if (customAgentDenied) return { denied: customAgentDenied }
   const shellTool = SHELL_TOOL_NAMES.has(effectiveName.toLowerCase())
   const command = input.command ?? (shellTool ? extractShellCommand(effectiveArgs) : undefined)
   let effMessage: string | undefined
