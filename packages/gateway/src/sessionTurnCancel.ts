@@ -28,15 +28,15 @@ import { getV3MasterSinkOrNull } from './v3MasterSink.js'
 export interface TurnCancellationDeps {
   tapeErrorCodeForGenericFailure: (detail: string | undefined) => string
   wireTerminalCodeForTape: (errorCode: string | undefined) => GatewayTerminalErrorCode | undefined
-  activeGoalAttribution: (session: AgentSession) => { goalId?: string; goalStateRevision?: number }
+  activeGoalAttribution: (session: AgentSession) => { goalId: string; goalStateRevision: number } | undefined
   persistServerAuthoredTurnOutcome: typeof persistServerAuthoredTurnOutcome
-  scheduleSessionOutputAssetCollection: (args: {
+  scheduleSessionOutputAssetCollection: (opts: {
     userId: string | undefined
-    chatProjectId: string | undefined
     sessionId: string
     assistantText: string
     sessionKey: string
     traceId?: string
+    chatProjectId?: string | null
   }) => void
   sessionPersistQueuedNotice: string
   takeDurableEventOrdinal: (session: AgentSession) => number
