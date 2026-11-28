@@ -169,11 +169,13 @@ function stampGatewayToolEffect(tool: TurnToolEntry): TurnToolEntry {
 function _asEngineErrorEvent(event: GatewayEngineErrorEvent): SessionStreamEvent {
   return event as unknown as SessionStreamEvent
 }
-const TURN_CANCELLATION_DEPS = {
-  tapeErrorCodeForGenericFailure: _tapeErrorCodeForGenericFailure, wireTerminalCodeForTape: _wireTerminalCodeForTape,
-  activeGoalAttribution, persistServerAuthoredTurnOutcome, scheduleSessionOutputAssetCollection,
-  sessionPersistQueuedNotice: SESSION_PERSIST_QUEUED_NOTICE, takeDurableEventOrdinal, asEngineErrorEvent: _asEngineErrorEvent,
-  createTurnUsageRecorder, mapTurnTerminalStatus,
+function getTurnCancellationDeps() {
+  return {
+    tapeErrorCodeForGenericFailure: _tapeErrorCodeForGenericFailure, wireTerminalCodeForTape: _wireTerminalCodeForTape,
+    activeGoalAttribution, persistServerAuthoredTurnOutcome, scheduleSessionOutputAssetCollection,
+    sessionPersistQueuedNotice: SESSION_PERSIST_QUEUED_NOTICE, takeDurableEventOrdinal, asEngineErrorEvent: _asEngineErrorEvent,
+    createTurnUsageRecorder, mapTurnTerminalStatus,
+  }
 }
 
 import { abortRetryLoopIfCancelled, type AttemptTerminalOutcome, canRetryAttemptErrorSummary, extractMemoryObservationText, isMatchingRejectedDispatch, LogicalTurnCancellationSettledError, LogicalTurnInterruptError, markAttemptTerminal, settleAttemptCatchOrCancel, waitForRetryDelay, waitRetryDelayOrCancel } from './sessionTurnCancel.js'
@@ -2784,7 +2786,7 @@ export async function runOneTurnWithRetry(
   const clearRetryStatus = (): void => onEvent({ kind: 'turn_status', status: null })
 
   const cancelCtx = {
-    host: this, deps: TURN_CANCELLATION_DEPS, session, logicalTurnSignal, clientMessageId, turnIndex: projectedTurnIndex, turnKey, onEvent,
+    host: this, deps: getTurnCancellationDeps(), session, logicalTurnSignal, clientMessageId, turnIndex: projectedTurnIndex, turnKey, onEvent,
     requestId, traceId, modelSwitchTransition, retryRuntimeEvents, retryAssistantSegments, retryThinkingSegments,
     retryTools, retryStructuredBlocks, persistsToMasterSink: MASTER_SINK_PERSIST_CHANNELS.has(session.channel), onZeroSubmitCancelled,
   }
