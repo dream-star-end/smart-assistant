@@ -540,6 +540,13 @@ describe("http/admin/governance (real createCommercialHandler router)", () => {
     assert.match(ghLog, new RegExp(`repos/openclaude/openclaude/statuses/${headSha}`));
 
     // 5. Steward P1 regression: crashed mid-'approving' docs MUST self-heal via HTTP GET/overview/decide/resume!
+    // Subtest 3 exercises real oc-governor.sh against real wall-clock time (no injected frozen `now`),
+    // so crash-recovery fixtures must compute createdAt/expiresAt/decidedAt relative to Date.now().
+    const realNowMs = Date.now();
+    const realNowIso = new Date(realNowMs).toISOString();
+    const realCreatedIso = new Date(realNowMs - 30 * 60_000).toISOString();
+    const realExpiresIso = new Date(realNowMs + 24 * 60 * 60_000).toISOString();
+
     // Case A: voucher ALREADY minted before crash -> GET heals to 'approved', POST /decide returns 409 without duplicate voucher, POST /resume reuses exact minted voucher!
     const mintedVoucherOut = (
       await execFileAsync(
@@ -562,8 +569,10 @@ describe("http/admin/governance (real createCommercialHandler router)", () => {
           status: "approving",
           version: 2,
           sha: headSha,
+          createdAt: realCreatedIso,
+          expiresAt: realExpiresIso,
           pendingArtifactId: mintedId,
-          decision: { action: "approve", decidedBy: "admin:3", decidedAt: NOW_ISO },
+          decision: { action: "approve", decidedBy: "admin:3", decidedAt: realNowIso },
         }),
       ),
       "utf8",
@@ -593,8 +602,10 @@ describe("http/admin/governance (real createCommercialHandler router)", () => {
           status: "approving",
           version: 2,
           sha: headSha,
+          createdAt: realCreatedIso,
+          expiresAt: realExpiresIso,
           pendingArtifactId: "bv-nevercreated000001",
-          decision: { action: "approve", decidedBy: "admin:3", decidedAt: NOW_ISO },
+          decision: { action: "approve", decidedBy: "admin:3", decidedAt: realNowIso },
         }),
       ),
       "utf8",
@@ -617,8 +628,10 @@ describe("http/admin/governance (real createCommercialHandler router)", () => {
           status: "approving",
           version: 2,
           sha: headSha,
+          createdAt: realCreatedIso,
+          expiresAt: realExpiresIso,
           pendingArtifactId: "bv-nevercreated000002",
-          decision: { action: "approve", decidedBy: "admin:3", decidedAt: NOW_ISO },
+          decision: { action: "approve", decidedBy: "admin:3", decidedAt: realNowIso },
         }),
       ),
       "utf8",
