@@ -332,10 +332,15 @@ export function proxyControlPlaneStreamingPost(args: {
 
   return new Promise<number>((resolveStatus) => {
     let settled = false
+    let upstreamRes: IncomingMessage | null = null
     const finish = (status: number) => {
       if (settled) return
       settled = true
+      clearTimeout(timeoutTimer)
       args.res.removeListener('close', onClientClose)
+      if (status === 499 && !upstreamReq.destroyed) {
+        upstreamReq.destroy()
+      }
       resolveStatus(status)
     }
 
@@ -355,20 +360,33 @@ export function proxyControlPlaneStreamingPost(args: {
           'x-oc-site-slug': args.slug,
         },
       },
-      (upRes) => pipeProxyUpstreamResponse(upRes, args.res, args.noIndex, finish),
+      (upRes) => {
+        upstreamRes = upRes
+        pipeProxyUpstreamResponse(upRes, args.res, args.noIndex, finish)
+      },
     )
 
     const onClientClose = () => {
       if (!args.res.writableEnded) {
+        upstreamRes?.destroy()
         upstreamReq.destroy()
         finish(499)
       }
     }
     args.res.once('close', onClientClose)
 
-    upstreamReq.setTimeout(timeoutMs, () => {
-      upstreamReq.destroy(new Error('upstream AI timeout'))
-    })
+    const timeoutTimer = setTimeout(() => {
+      const err = new Error('upstream AI timeout')
+      if (upstreamRes) {
+        upstreamRes.destroy(err)
+      } else {
+        handleProxyUpstreamError(args.res, err)
+      }
+      upstreamReq.destroy(err)
+      if (!args.res.writableEnded && !args.res.destroyed) args.res.destroy()
+      finish(502)
+    }, timeoutMs)
+    timeoutTimer.unref()
     upstreamReq.on('error', (err) => {
       handleProxyUpstreamError(args.res, err)
       finish(502)
@@ -455,6 +473,65 @@ async function triggerEdgeSiteCron(
   return JSON.parse(raw) as SiteCronInvokeResult
 }
 
+function executeSignedEdgeHttp(params: {
+  target: URL
+  method: SignedRequestArgs['method']
+  headers: Record<string, string>
+  body: Buffer
+  maxResBytes: number
+  reqTimeout: number
+}): Promise<{ status: number; rawBuf: Buffer }> {
+  const { target, method, headers, body, maxResBytes, reqTimeout } = params
+  const doReq = target.protocol === 'https:' ? httpsRequest : httpRequest
+  return new Promise<{ status: number; rawBuf: Buffer }>((resolve, reject) => {
+    let settled = false
+    let activeRes: IncomingMessage | null = null
+    const done = (fn: () => void) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      fn()
+    }
+    const abortWithError = (err: Error) => {
+      done(() => reject(err))
+      activeRes?.destroy()
+      req.destroy()
+    }
+    const req = doReq(
+      {
+        protocol: target.protocol,
+        hostname: target.hostname,
+        port: target.port || (target.protocol === 'https:' ? 443 : 80),
+        method,
+        path: target.pathname + target.search,
+        headers,
+      },
+      (res) => {
+        activeRes = res
+        const chunks: Buffer[] = []
+        let total = 0
+        res.on('data', (chunk: Buffer) => {
+          total += chunk.length
+          if (total > maxResBytes) {
+            abortWithError(new Error('edge response exceeded size limit'))
+            return
+          }
+          chunks.push(chunk)
+        })
+        res.on('end', () => {
+          done(() => resolve({ status: res.statusCode ?? 502, rawBuf: Buffer.concat(chunks) }))
+        })
+        res.on('error', (err) => done(() => reject(err)))
+      },
+    )
+    const timer = setTimeout(() => abortWithError(new Error('edge request timed out')), reqTimeout)
+    timer.unref()
+    req.on('error', (err) => done(() => reject(err)))
+    if (body.length > 0) req.write(body)
+    req.end()
+  })
+}
+
 export function createHttpSitesEdgeClient(opts: {
   baseUrl: string
   secret: string
@@ -485,51 +562,17 @@ export function createHttpSitesEdgeClient(opts: {
       headers['content-type'] = args.contentType
     }
 
-    const doReq = target.protocol === 'https:' ? httpsRequest : httpRequest
     const maxResBytes = args.maxResponseBytes ?? MAX_RESPONSE_BODY_BYTES
     const reqTimeout = args.requestTimeoutMs ?? timeoutMs
 
-    const { status, rawBuf } = await new Promise<{ status: number; rawBuf: Buffer }>(
-      (resolve, reject) => {
-        const req = doReq(
-          {
-            protocol: target.protocol,
-            hostname: target.hostname,
-            port: target.port || (target.protocol === 'https:' ? 443 : 80),
-            method: args.method,
-            path: target.pathname + target.search,
-            headers,
-          },
-          (res) => {
-            const chunks: Buffer[] = []
-            let total = 0
-            res.on('data', (chunk: Buffer) => {
-              total += chunk.length
-              if (total > maxResBytes) {
-                req.destroy(new Error('edge response exceeded size limit'))
-                return
-              }
-              chunks.push(chunk)
-            })
-            res.on('end', () => {
-              resolve({
-                status: res.statusCode ?? 502,
-                rawBuf: Buffer.concat(chunks),
-              })
-            })
-            res.on('error', (err) => reject(err))
-          },
-        )
-        req.setTimeout(reqTimeout, () => {
-          req.destroy(new Error('edge request timed out'))
-        })
-        req.on('error', (err) => reject(err))
-        if (args.body.length > 0) {
-          req.write(args.body)
-        }
-        req.end()
-      },
-    ).catch((err) => {
+    const { status, rawBuf } = await executeSignedEdgeHttp({
+      target,
+      method: args.method,
+      headers,
+      body: args.body,
+      maxResBytes,
+      reqTimeout,
+    }).catch((err) => {
       throw new SitesError(
         'EDGE_UNAVAILABLE',
         `站点边缘服务不可达: ${(err as Error).message}`,

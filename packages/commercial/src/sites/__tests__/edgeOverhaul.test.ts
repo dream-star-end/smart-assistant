@@ -8,7 +8,11 @@ import { after, before, describe, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { EdgeAnalyticsStore, isBotUserAgent } from '../edgeAnalytics.js'
-import { createHttpSitesEdgeClient, type SitesEdgeClient } from '../edgeClient.js'
+import {
+  createHttpSitesEdgeClient,
+  proxyControlPlaneStreamingPost,
+  type SitesEdgeClient,
+} from '../edgeClient.js'
 import { resetEdgeHealthCacheForTest } from '../edgeHealthAndDbBackup.js'
 import { EdgeLogsRing, redactLogMessage } from '../edgeLogsRing.js'
 import { EdgeRealtimeHub, REALTIME_MAX_WRITE_BUFFER_BYTES } from '../edgeRealtimeHub.js'
@@ -108,6 +112,7 @@ function openSseStream(opts: {
             if (rem <= 0) break
             await new Promise<void>((r) => {
               const t = setTimeout(r, Math.min(rem, 150))
+              t.unref()
               waiters.push(() => { clearTimeout(t); r() })
             })
           }
@@ -201,7 +206,12 @@ describe('edge overhaul: sandbox, SEO/SPA, cookies, SSE, logs, DB readonly+backu
           res.setHeader('Content-Type', 'text/event-stream; charset=utf-8')
           res.flushHeaders?.()
           res.write('data: {"delta":"part-1"}\n\n')
-          setTimeout(() => { res.write('data: {"delta":"part-2"}\n\ndata: [DONE]\n\n'); res.end() }, 60)
+          setTimeout(() => {
+            if (!res.writableEnded && !res.destroyed) {
+              res.write('data: {"delta":"part-2"}\n\ndata: [DONE]\n\n')
+              res.end()
+            }
+          }, 60).unref()
           return
         }
         res.statusCode = 200
@@ -237,9 +247,15 @@ describe('edge overhaul: sandbox, SEO/SPA, cookies, SSE, logs, DB readonly+backu
   })
 
   after(async () => {
-    await closeEdge?.()
-    await closeMockControl?.()
-    if (workDir) rmSync(workDir, { recursive: true, force: true })
+    try {
+      await closeEdge?.()
+    } finally {
+      try {
+        await closeMockControl?.()
+      } finally {
+        if (workDir) rmSync(workDir, { recursive: true, force: true })
+      }
+    }
   })
 
   test('bwrap 0.4.1 compat (no --clearenv), clean spawn env, userns data/ chmod 0777, concurrency 6/12, timeout tiers', async () => {
@@ -545,9 +561,12 @@ describe('edge overhaul: sandbox, SEO/SPA, cookies, SSE, logs, DB readonly+backu
     assert.deepEqual(summary.events?.[0], { name: 'cta_click', slot: 'hero', count: 2 })
 
     const anaStore = new EdgeAnalyticsStore(join(workDir, 'ana-unit'), EDGE_SECRET)
-    anaStore.recordHit({ slug: 's1', clientIp: '1.1.1.1', userAgent: 'Chrome', isPageView: false, path: '/api/boom', statusCode: 502, isApi: true })
-    assert.equal(anaStore.getSummary('s1', 1).totals.apiErrors, 1)
-    anaStore.close()
+    try {
+      anaStore.recordHit({ slug: 's1', clientIp: '1.1.1.1', userAgent: 'Chrome', isPageView: false, path: '/api/boom', statusCode: 502, isApi: true })
+      assert.equal(anaStore.getSummary('s1', 1).totals.apiErrors, 1)
+    } finally {
+      anaStore.close()
+    }
   })
 
   test('realtime hub /__oc_realtime/:room broadcasts SSE to room subscribers, sends heartbeats, enforces 16KB & client cap', async () => {
@@ -591,14 +610,17 @@ describe('edge overhaul: sandbox, SEO/SPA, cookies, SSE, logs, DB readonly+backu
     }
 
     const smallHub = new EdgeRealtimeHub({ maxClientsPerSite: 2, heartbeatMs: 60_000 })
-    const mkRes = () => ({ statusCode: 200, writableEnded: false, destroyed: false, setHeader() {}, flushHeaders() {}, write() { return true }, end() { this.writableEnded = true }, once() {}, removeListener() {} })
-    const fakeReq = { once() {}, removeListener() {} } as unknown as IncomingMessage
-    const [r1, r2, r3] = [mkRes(), mkRes(), mkRes()]
-    smallHub.subscribe({ slug: 'cap', room: 'r', req: fakeReq, res: r1 as unknown as ServerResponse })
-    smallHub.subscribe({ slug: 'cap', room: 'r', req: fakeReq, res: r2 as unknown as ServerResponse })
-    smallHub.subscribe({ slug: 'cap', room: 'r', req: fakeReq, res: r3 as unknown as ServerResponse })
-    assert.deepEqual([r1.statusCode, r2.statusCode, r3.statusCode], [200, 200, 429])
-    smallHub.close()
+    try {
+      const mkRes = () => ({ statusCode: 200, writableEnded: false, destroyed: false, setHeader() {}, flushHeaders() {}, write() { return true }, end() { this.writableEnded = true }, once() {}, removeListener() {} })
+      const fakeReq = { once() {}, removeListener() {} } as unknown as IncomingMessage
+      const [r1, r2, r3] = [mkRes(), mkRes(), mkRes()]
+      smallHub.subscribe({ slug: 'cap', room: 'r', req: fakeReq, res: r1 as unknown as ServerResponse })
+      smallHub.subscribe({ slug: 'cap', room: 'r', req: fakeReq, res: r2 as unknown as ServerResponse })
+      smallHub.subscribe({ slug: 'cap', room: 'r', req: fakeReq, res: r3 as unknown as ServerResponse })
+      assert.deepEqual([r1.statusCode, r2.statusCode, r3.statusCode], [200, 200, 429])
+    } finally {
+      smallHub.close()
+    }
   })
 
   test('same-origin OAuth /__oc_site_auth/login & Visitor AI proxy /__oc_site_ai/v1/chat/completions (JSON + SSE + Origin)', async () => {
@@ -660,11 +682,15 @@ describe('edge overhaul: sandbox, SEO/SPA, cookies, SSE, logs, DB readonly+backu
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer oc_site_visitor_tok_demo123' },
       body: JSON.stringify({ messages: [{ role: 'user', content: 'stream' }], stream: true }),
     })
-    assert.equal(sseAi.status, 200)
-    const fullSse = await sseAi.waitEnd()
-    assert.match(fullSse, /part-1/)
-    assert.match(fullSse, /part-2/)
-    assert.match(fullSse, /\[DONE\]/)
+    try {
+      assert.equal(sseAi.status, 200)
+      const fullSse = await sseAi.waitEnd()
+      assert.match(fullSse, /part-1/)
+      assert.match(fullSse, /part-2/)
+      assert.match(fullSse, /\[DONE\]/)
+    } finally {
+      sseAi.close()
+    }
 
     // Steward P1 verification: public /__oc_site_ai/v1/chat/completions slow-reader backpressure + recovery
     const waitUpstreamSettledOnBackpressure = async (): Promise<number> => {
@@ -735,11 +761,17 @@ describe('edge overhaul: sandbox, SEO/SPA, cookies, SSE, logs, DB readonly+backu
                 assert.match(tail, /data: \[DONE\]\n\n$/)
                 resolveSlow()
               } catch (err) {
+                slowRes.destroy()
+                slowReq.destroy()
                 rejectSlow(err)
               }
             })
             slowRes.resume()
-          })().catch(rejectSlow)
+          })().catch((err) => {
+            slowRes.destroy()
+            slowReq.destroy()
+            rejectSlow(err)
+          })
         },
       )
       slowReq.once('error', rejectSlow)
@@ -764,28 +796,33 @@ describe('edge overhaul: sandbox, SEO/SPA, cookies, SSE, logs, DB readonly+backu
         },
         (abortRes) => {
           ;(async () => {
-            assert.equal(abortRes.statusCode, 200)
-            abortRes.pause()
-            const deadline = Date.now() + 4_000
-            while (!backpressureState.pausedByBackpressure && Date.now() < deadline) {
-              await delay(15)
-            }
-            assert.equal(backpressureState.pausedByBackpressure, true)
-            assert.ok(backpressureState.emittedChunks < backpressureState.totalChunks)
-            abortRes.destroy()
-            abortReq.destroy()
+            try {
+              assert.equal(abortRes.statusCode, 200)
+              abortRes.pause()
+              const deadline = Date.now() + 4_000
+              while (!backpressureState.pausedByBackpressure && Date.now() < deadline) {
+                await delay(15)
+              }
+              assert.equal(backpressureState.pausedByBackpressure, true)
+              assert.ok(backpressureState.emittedChunks < backpressureState.totalChunks)
+              abortRes.destroy()
+              abortReq.destroy()
 
-            const abortDeadline = Date.now() + 2_000
-            while (!backpressureState.upstreamAborted && Date.now() < abortDeadline) {
-              await delay(15)
+              const abortDeadline = Date.now() + 2_000
+              while (!backpressureState.upstreamAborted && Date.now() < abortDeadline) {
+                await delay(15)
+              }
+              assert.equal(
+                backpressureState.upstreamAborted,
+                true,
+                'upstream control-plane response must cancel when browser disconnects mid-stream',
+              )
+              assert.equal(backpressureState.upstreamEnded, false)
+              resolveAbort()
+            } finally {
+              abortRes.destroy()
+              abortReq.destroy()
             }
-            assert.equal(
-              backpressureState.upstreamAborted,
-              true,
-              'upstream control-plane response must cancel when browser disconnects mid-stream',
-            )
-            assert.equal(backpressureState.upstreamEnded, false)
-            resolveAbort()
           })().catch(rejectAbort)
         },
       )
@@ -846,11 +883,15 @@ export default async function handler(ctx) {
     })
 
     const sse = await openSseStream({ port: edgePort, path: '/api/sse', host: 'fs-overhaul.congjianai.com' })
-    assert.equal(sse.status, 200)
-    const sseBody = await sse.waitEnd()
-    assert.match(sseBody, /event: tick/)
-    assert.match(sseBody, /"step":1/)
-    assert.match(sseBody, /"step":2/)
+    try {
+      assert.equal(sse.status, 200)
+      const sseBody = await sse.waitEnd()
+      assert.match(sseBody, /event: tick/)
+      assert.match(sseBody, /"step":1/)
+      assert.match(sseBody, /"step":2/)
+    } finally {
+      sse.close()
+    }
 
     const cookieRes = await edgeReq({ port: edgePort, path: '/api/cookies', host: 'fs-overhaul.congjianai.com' })
     const scList = Array.isArray(cookieRes.headers['set-cookie']) ? cookieRes.headers['set-cookie'] : cookieRes.headers['set-cookie'] ? [cookieRes.headers['set-cookie']] : []
@@ -1155,43 +1196,46 @@ export default async function(ctx) {
 
     // 4) Blocker #14: slow subscriber exceeding 256 KiB write buffer is disconnected without affecting fast sibling
     const hub = new EdgeRealtimeHub({ heartbeatMs: 40 })
-    const makeFakeRes = (initialLen = 0) => {
-      const written: string[] = []
-      return {
-        statusCode: 200,
-        writableEnded: false,
-        destroyed: false,
-        writableLength: initialLen,
-        written,
-        setHeader() {},
-        flushHeaders() {},
-        write(chunk: string) { written.push(chunk); return this.writableLength <= REALTIME_MAX_WRITE_BUFFER_BYTES },
-        end() { this.writableEnded = true },
-        destroy() { this.destroyed = true; this.writableEnded = true },
-        once() {},
-        removeListener() {},
+    try {
+      const makeFakeRes = (initialLen = 0) => {
+        const written: string[] = []
+        return {
+          statusCode: 200,
+          writableEnded: false,
+          destroyed: false,
+          writableLength: initialLen,
+          written,
+          setHeader() {},
+          flushHeaders() {},
+          write(chunk: string) { written.push(chunk); return this.writableLength <= REALTIME_MAX_WRITE_BUFFER_BYTES },
+          end() { this.writableEnded = true },
+          destroy() { this.destroyed = true; this.writableEnded = true },
+          once() {},
+          removeListener() {},
+        }
       }
+      const fakeReq = { once() {}, removeListener() {} } as unknown as IncomingMessage
+      const fastRes = makeFakeRes(0)
+      const slowRes = makeFakeRes(0)
+      hub.subscribe({ slug: 'slow-test', room: 'r1', req: fakeReq, res: fastRes as unknown as ServerResponse })
+      hub.subscribe({ slug: 'slow-test', room: 'r1', req: fakeReq, res: slowRes as unknown as ServerResponse })
+      assert.equal(hub.getClientCount('slow-test', 'r1'), 2)
+
+      slowRes.writableLength = REALTIME_MAX_WRITE_BUFFER_BYTES + 1
+      const bcast = hub.broadcast({ slug: 'slow-test', room: 'r1', event: 'msg', data: { ok: 1 } })
+      assert.equal(bcast.delivered, 1, 'only healthy subscriber receives broadcast')
+      assert.equal(slowRes.destroyed, true, 'slow subscriber must be destroyed')
+      assert.equal(fastRes.destroyed, false, 'fast sibling must stay connected')
+      assert.equal(hub.getClientCount('slow-test', 'r1'), 1)
+
+      // Slow subscriber caught by heartbeat as well
+      fastRes.writableLength = REALTIME_MAX_WRITE_BUFFER_BYTES + 10
+      await delay(90)
+      assert.equal(fastRes.destroyed, true, 'heartbeat must drop slow subscriber')
+      assert.equal(hub.getClientCount('slow-test', 'r1'), 0)
+    } finally {
+      hub.close()
     }
-    const fakeReq = { once() {}, removeListener() {} } as unknown as IncomingMessage
-    const fastRes = makeFakeRes(0)
-    const slowRes = makeFakeRes(0)
-    hub.subscribe({ slug: 'slow-test', room: 'r1', req: fakeReq, res: fastRes as unknown as ServerResponse })
-    hub.subscribe({ slug: 'slow-test', room: 'r1', req: fakeReq, res: slowRes as unknown as ServerResponse })
-    assert.equal(hub.getClientCount('slow-test', 'r1'), 2)
-
-    slowRes.writableLength = REALTIME_MAX_WRITE_BUFFER_BYTES + 1
-    const bcast = hub.broadcast({ slug: 'slow-test', room: 'r1', event: 'msg', data: { ok: 1 } })
-    assert.equal(bcast.delivered, 1, 'only healthy subscriber receives broadcast')
-    assert.equal(slowRes.destroyed, true, 'slow subscriber must be destroyed')
-    assert.equal(fastRes.destroyed, false, 'fast sibling must stay connected')
-    assert.equal(hub.getClientCount('slow-test', 'r1'), 1)
-
-    // Slow subscriber caught by heartbeat as well
-    fastRes.writableLength = REALTIME_MAX_WRITE_BUFFER_BYTES + 10
-    await delay(90)
-    assert.equal(fastRes.destroyed, true, 'heartbeat must drop slow subscriber')
-    assert.equal(hub.getClientCount('slow-test', 'r1'), 0)
-    hub.close()
   })
 
   test('R1 Blocker #18: unified SSE send(...) encoder produces byte-identical frames across Edge and ocSiteDev', async () => {
@@ -1271,9 +1315,82 @@ export default async function handler(ctx) {
         meta: { title: 'SSE Parity', visibility: 'public', passwordSalt: null, passwordHash: null, spaMode: true, hasServerApi: true },
       })
       const edgeSse = await openSseStream({ port: edgePort, path: '/api/ai/stream', host: 'sse-parity.congjianai.com' })
-      assert.equal(edgeSse.status, 200)
-      const edgeStreamText = await edgeSse.waitEnd()
-      assert.equal(edgeStreamText, devStreamText, 'Edge and ocSiteDev must emit byte-identical SSE frames')
+      try {
+        assert.equal(edgeSse.status, 200)
+        const edgeStreamText = await edgeSse.waitEnd()
+        assert.equal(edgeStreamText, devStreamText, 'Edge and ocSiteDev must emit byte-identical SSE frames')
+      } finally {
+        edgeSse.close()
+      }
+    }
+  })
+
+  test('edgeClient: partial SSE timeout and >1MiB response settle promptly and close sockets', async () => {
+    const stubUpstream = createServer((req, res) => {
+      req.resume()
+      if (req.url?.startsWith('/slow-partial-sse')) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
+        res.write('data: {"step":1}\n\n')
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(Buffer.alloc(1_200_000, 0x61))
+    })
+    let downstreamSrv: ReturnType<typeof createServer> | null = null
+    try {
+      await new Promise<void>((r) => stubUpstream.listen(0, '127.0.0.1', () => r()))
+      const upPort = (stubUpstream.address() as { port: number }).port
+
+      let proxyPromise!: Promise<number>
+      downstreamSrv = createServer((req, res) => {
+        req.resume()
+        proxyPromise = proxyControlPlaneStreamingPost({
+          targetUrl: `http://127.0.0.1:${upPort}/slow-partial-sse`,
+          authorization: 'Bearer test',
+          body: Buffer.from('{}'),
+          slug: 't-sse',
+          origin: 'https://t-sse.congjianai.com',
+          res,
+          timeoutMs: 40,
+        })
+      })
+      await new Promise<void>((r) => downstreamSrv!.listen(0, '127.0.0.1', () => r()))
+      const downPort = (downstreamSrv.address() as { port: number }).port
+
+      const t0 = Date.now()
+      const sseClient = await openSseStream({ port: downPort, path: '/ai', host: 't-sse.congjianai.com' })
+      try {
+        await sseClient.waitEnd(500)
+        const settledStatus = await Promise.race([
+          proxyPromise,
+          delay(500).then(() => -1),
+        ])
+        assert.equal(settledStatus, 502)
+        assert.ok(Date.now() - t0 < 500, 'partial SSE timeout must settle promptly')
+      } finally {
+        sseClient.close()
+      }
+
+      const oversizeClient = createHttpSitesEdgeClient({
+        baseUrl: `http://127.0.0.1:${upPort}`,
+        secret: EDGE_SECRET,
+        timeoutMs: 5_000,
+      })
+      const t1 = Date.now()
+      await assert.rejects(
+        () => oversizeClient.getSiteStatus({ slug: 'oversize' }),
+        (err: unknown) => err instanceof SitesError && err.code === 'EDGE_UNAVAILABLE' && /exceeded size limit/.test(err.message),
+      )
+      assert.ok(Date.now() - t1 < 500, 'oversize response must reject immediately without waiting for timeout')
+    } finally {
+      if (downstreamSrv?.listening) {
+        downstreamSrv.closeIdleConnections?.()
+        downstreamSrv.closeAllConnections?.()
+        await new Promise<void>((r) => downstreamSrv!.close(() => r()))
+      }
+      stubUpstream.closeIdleConnections?.()
+      stubUpstream.closeAllConnections?.()
+      await new Promise<void>((r) => stubUpstream.close(() => r()))
     }
   })
 })

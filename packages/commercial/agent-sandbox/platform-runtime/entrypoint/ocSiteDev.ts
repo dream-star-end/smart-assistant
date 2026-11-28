@@ -585,7 +585,7 @@ export async function createSiteDevServer(rawOpts: SiteDevOptions = {}): Promise
       const handlerFn = fn as (...a: unknown[]) => unknown
       const result = (await Promise.race([
         Promise.resolve(handlerFn.length >= 2 ? handlerFn(ctx.req, ctx) : handlerFn(ctx)),
-        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('API_TIMEOUT')), timeoutMs) }),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('API_TIMEOUT')), timeoutMs); timer.unref?.() }),
       ])) as Record<string, unknown> | undefined
       clearTimeout(timer)
 
@@ -751,10 +751,12 @@ export async function createSiteDevServer(rawOpts: SiteDevOptions = {}): Promise
       })
     }),
     close: async () => {
-      for (const clients of realtimeRooms.values()) for (const c of clients) { clearInterval(c.hb); try { c.res.end() } catch {} }
+      for (const clients of realtimeRooms.values()) for (const c of clients) { clearInterval(c.hb); try { c.res.end(); c.res.destroy?.() } catch {} }
       realtimeRooms.clear()
       if (cachedApi.bundlePath && existsSync(cachedApi.bundlePath)) { try { rmSync(cachedApi.bundlePath, { force: true }) } catch {} }
       try { db.close() } catch {}
+      if (!server.listening) return
+      server.closeIdleConnections?.(); server.closeAllConnections?.()
       await new Promise<void>((resolveClose) => server.close(() => resolveClose()))
     },
   }

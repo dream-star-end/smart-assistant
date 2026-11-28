@@ -501,6 +501,9 @@ export async function serveStaticFile(
     if (!res.headersSent) res.statusCode = 500
     res.destroy()
   })
+  res.once('close', () => {
+    if (!stream.destroyed) stream.destroy()
+  })
   stream.pipe(res)
 }
 

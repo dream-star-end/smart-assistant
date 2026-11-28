@@ -471,12 +471,12 @@ export class EdgeRealtimeHub {
     return disconnected
   }
 
-  disconnectSlug(slug: string): void {
+  disconnectSlug(slug: string, destroy = false): void {
     const siteRooms = this.roomsBySite.get(slug)
     if (!siteRooms) return
     for (const clients of [...siteRooms.values()]) {
       for (const client of [...clients]) {
-        this.dropClient(client, false)
+        this.dropClient(client, destroy)
       }
     }
     this.roomsBySite.delete(slug)
@@ -485,7 +485,7 @@ export class EdgeRealtimeHub {
 
   close(): void {
     for (const slug of [...this.roomsBySite.keys()]) {
-      this.disconnectSlug(slug)
+      this.disconnectSlug(slug, true)
     }
     this.postRates.clear()
   }
