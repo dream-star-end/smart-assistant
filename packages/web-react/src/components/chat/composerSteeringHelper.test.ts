@@ -1,6 +1,11 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createElement } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Composer } from "../Composer";
+import { ComposerStatusStrip } from "./ComposerSteeringBars";
+import * as steeringHelperModule from "./composerSteeringHelper";
 import {
-  COMPOSER_INFLIGHT_STEERING_HINT,
   COMPOSER_RECOVER_INTERRUPTED_LABEL,
   availableSlashCommands,
   captureInterruptedComposerPrompt,
@@ -10,9 +15,9 @@ import {
   mediaKindOf,
   mergeInterruptedPromptIntoDraft,
   peekInterruptedComposerPrompt,
+  readComposerSteeringView,
   recordComposerSubmittedPrompt,
   resetComposerSteeringStateForTests,
-  shouldShowInflightSteeringHint,
   shouldShowInterruptedRecoveryPill,
 } from "./composerSteeringHelper";
 
@@ -21,22 +26,87 @@ describe("composerSteeringHelper", () => {
     resetComposerSteeringStateForTests();
   });
 
-  it("displays in-flight steering hint only while turn is actively running and not stopping", () => {
-    expect(COMPOSER_INFLIGHT_STEERING_HINT).toBe(
-      "运行中可直接输入补充要求自动排队接续，无需点停止",
+  afterEach(() => {
+    cleanup();
+    sessionStorage.clear();
+  });
+
+  it("does not expose in-flight steering hint or render an empty status strip while turn is running", () => {
+    expect("COMPOSER_INFLIGHT_STEERING_HINT" in steeringHelperModule).toBe(false);
+    expect("shouldShowInflightSteeringHint" in steeringHelperModule).toBe(false);
+
+    const view = readComposerSteeringView({
+      draftKey: "sess-running",
+      busy: true,
+      stopping: false,
+      disabled: false,
+    });
+    expect(view).toEqual({
+      interruptedPrompt: null,
+      showInterruptedPill: false,
+    });
+    expect("showSteeringHint" in view).toBe(false);
+
+    const { container } = render(
+      createElement(ComposerStatusStrip, {
+        steering: view,
+        onRecoverInterrupted: () => {},
+        coarsePointer: false,
+        ghostRest: null,
+        busy: true,
+        onAcceptPrediction: () => {},
+        stopping: false,
+        attachFailed: false,
+        uploading: false,
+        draftVolatile: false,
+        valueLength: 0,
+      }),
     );
-    expect(shouldShowInflightSteeringHint({ busy: true, stopping: false, disabled: false })).toBe(
-      true,
+    expect(container.firstChild).toBeNull();
+    expect(screen.queryByTestId("composer-status-strip")).toBeNull();
+    expect(screen.queryByTestId("composer-inflight-steering-hint")).toBeNull();
+  });
+
+  it("keeps Composer status strip unmounted while busy without notices and preserves Stop recovery capsule", () => {
+    const onStop = vi.fn();
+    const { rerender } = render(
+      createElement(Composer, {
+        draftKey: "sess-stop-ui",
+        busy: true,
+        stopping: false,
+        onSend: () => {},
+        onStop,
+        lastUserText: "帮我重构登录鉴权模块",
+      }),
     );
-    expect(shouldShowInflightSteeringHint({ busy: false, stopping: false, disabled: false })).toBe(
-      false,
+
+    expect(screen.queryByTestId("composer-status-strip")).toBeNull();
+    expect(screen.queryByTestId("composer-inflight-steering-hint")).toBeNull();
+    expect(screen.queryByTestId("composer-recover-interrupted-pill")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "停止" }));
+    expect(onStop).toHaveBeenCalledTimes(1);
+
+    rerender(
+      createElement(Composer, {
+        draftKey: "sess-stop-ui",
+        busy: false,
+        stopping: false,
+        onSend: () => {},
+        onStop,
+        lastUserText: "帮我重构登录鉴权模块",
+      }),
     );
-    expect(shouldShowInflightSteeringHint({ busy: true, stopping: true, disabled: false })).toBe(
-      false,
-    );
-    expect(shouldShowInflightSteeringHint({ busy: true, stopping: false, disabled: true })).toBe(
-      false,
-    );
+
+    const strip = screen.getByTestId("composer-status-strip");
+    const pill = screen.getByTestId("composer-recover-interrupted-pill");
+    expect(strip).toContainElement(pill);
+    expect(pill).toHaveTextContent(COMPOSER_RECOVER_INTERRUPTED_LABEL);
+
+    fireEvent.click(pill);
+    expect(screen.getByLabelText("消息输入框")).toHaveValue("帮我重构登录鉴权模块");
+    expect(screen.queryByTestId("composer-recover-interrupted-pill")).toBeNull();
+    expect(screen.queryByTestId("composer-status-strip")).toBeNull();
   });
 
   it("captures interrupted prompt on Stop per session and merges cleanly into draft", () => {

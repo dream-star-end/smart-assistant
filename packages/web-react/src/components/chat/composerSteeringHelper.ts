@@ -1,20 +1,15 @@
 /**
- * Pure helpers & session-scoped steering / Stop-interrupt recovery state for
- * `Composer.tsx` (OCV5-933).
+ * Pure helpers & session-scoped Stop-interrupt recovery state for
+ * `Composer.tsx` (OCV5-933 / OCV5-943).
  *
- * 1. When a turn is running (`busy && !stopping`), guides users that follow-up
- *    inputs queue automatically without needing to click Stop.
- * 2. When a user explicitly clicks Stop to interrupt an active turn, records
- *    the interrupted turn's user requirement per session (`draftKey`) and
- *    exposes a one-click capsule ("带入上轮未完要求") to merge it cleanly into
- *    the current draft without losing prior context.
+ * When a user explicitly clicks Stop to interrupt an active turn, records
+ * the interrupted turn's user requirement per session (`draftKey`) and
+ * exposes a one-click capsule ("带入上轮未完要求") to merge it cleanly into
+ * the current draft without losing prior context.
  */
 import type { MediaRef } from "../../lib/chat/frames";
 import { clearDraft } from "../../lib/composerDraft";
 import { parseQuickAskSlashCommand } from "../../lib/quickAskSession";
-
-export const COMPOSER_INFLIGHT_STEERING_HINT =
-  "运行中可直接输入补充要求自动排队接续，无需点停止";
 
 export const COMPOSER_RECOVER_INTERRUPTED_LABEL = "带入上轮未完要求";
 
@@ -132,14 +127,6 @@ export function consumeInterruptedComposerPromptIntoDraft(
   };
 }
 
-export function shouldShowInflightSteeringHint(opts: {
-  busy?: boolean;
-  stopping?: boolean;
-  disabled?: boolean;
-}): boolean {
-  return Boolean(opts.busy && !opts.stopping && !opts.disabled);
-}
-
 export function shouldShowInterruptedRecoveryPill(opts: {
   busy?: boolean;
   stopping?: boolean;
@@ -152,7 +139,6 @@ export function shouldShowInterruptedRecoveryPill(opts: {
 
 export interface ComposerSteeringView {
   interruptedPrompt: string | null;
-  showSteeringHint: boolean;
   showInterruptedPill: boolean;
 }
 
@@ -165,7 +151,6 @@ export function readComposerSteeringView(opts: {
   const interruptedPrompt = peekInterruptedComposerPrompt(opts.draftKey);
   return {
     interruptedPrompt,
-    showSteeringHint: shouldShowInflightSteeringHint(opts),
     showInterruptedPill: shouldShowInterruptedRecoveryPill({
       ...opts,
       interruptedPrompt,
