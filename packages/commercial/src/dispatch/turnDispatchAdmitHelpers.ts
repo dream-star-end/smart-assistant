@@ -11,8 +11,19 @@ import {
   markContainerStopTainted,
 } from './containerStopFence.js'
 
-/** Pool 或事务内 client 都可作查询面(admit 走 client 与 append 同 tx;reconciler 走 pool)。 */
+/** Pool 或事务内 client 都可作查询面(admit 走 client 与 append 同 tx,或经 Pool 自动包显式事务;reconciler 走 pool)。 */
 export type Queryable = Pick<Pool | PoolClient, 'query'>
+
+export interface TransactionalPoolLike extends Queryable {
+  connect(): Promise<Queryable & { release: (err?: Error | boolean) => void }>
+}
+
+export function isTransactionalPool(q: Queryable): q is TransactionalPoolLike {
+  return (
+    typeof (q as { connect?: unknown }).connect === 'function'
+    && typeof (q as { release?: unknown }).release !== 'function'
+  )
+}
 
 export type DispatchStatus = 'admitted' | 'accepted' | 'rejecting' | 'terminal' | 'manual_reconcile'
 export type DispatchOutcome =

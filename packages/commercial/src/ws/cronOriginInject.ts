@@ -123,9 +123,8 @@ async function mapNonAdmittedCronOriginResult(
   if (admit.kind === "session_not_found" || admit.kind === "session_deleted") {
     return { kind: "gone" };
   }
-  if (admit.kind === "session_busy" || admit.kind === "already_owned") {
-    return { kind: "in_flight" };
-  }
+  if (admit.kind === "session_busy") return { kind: "in_flight" };
+  if (admit.kind === "already_owned") return { kind: "in_flight" };
   if (admit.kind === "deduplicated") return { kind: "injected" };
   if (admit.kind === "in_flight") {
     // accepted is the durable container receipt. rejecting is not success and

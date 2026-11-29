@@ -22,8 +22,10 @@ import {
   type Queryable,
   type RawDispatchRow,
   RetiringContainerAdmissionRetry,
+  type TransactionalPoolLike,
   type TurnDispatchRow,
   insertAdmittedDispatchRow,
+  isTransactionalPool,
   lockActiveContainerForDispatch,
   mapRow,
   takeoverExpiredDispatchRow,
@@ -36,6 +38,7 @@ export type {
   DispatchOutcome,
   DispatchStatus,
   Queryable,
+  TransactionalPoolLike,
   TurnDispatchRow,
 }
 
@@ -79,7 +82,7 @@ const DISPATCH_COLUMNS_QUALIFIED = DISPATCH_COLUMNS.split(',')
  *   manual_reconcile    → manual_hold
  */
 
-export async function admitDispatch(
+async function admitDispatchInTx(
   client: Queryable,
   input: AdmitDispatchInput,
 ): Promise<AdmitDispatchResult> {
@@ -136,6 +139,38 @@ export async function admitDispatch(
       throw new Error(`[turnDispatchStore] admit: unhandled status ${String(_exhaustive)}`)
     }
   }
+}
+
+export async function admitDispatchTx(
+  pool: TransactionalPoolLike,
+  input: AdmitDispatchInput,
+): Promise<AdmitDispatchResult> {
+  const txClient = await pool.connect()
+  let finished = false
+  try {
+    await txClient.query('BEGIN')
+    const result = await admitDispatchInTx(txClient, input)
+    await txClient.query(result.kind === 'retiring_container' ? 'ROLLBACK' : 'COMMIT')
+    finished = true
+    return result
+  } catch (err) {
+    if (!finished) {
+      await txClient.query('ROLLBACK').catch(() => undefined)
+    }
+    throw err
+  } finally {
+    txClient.release()
+  }
+}
+
+export async function admitDispatch(
+  client: Queryable,
+  input: AdmitDispatchInput,
+): Promise<AdmitDispatchResult> {
+  if (isTransactionalPool(client)) {
+    return admitDispatchTx(client, input)
+  }
+  return admitDispatchInTx(client, input)
 }
 
 // ─── 租约 epoch fence ───────────────────────────────────────────────────────

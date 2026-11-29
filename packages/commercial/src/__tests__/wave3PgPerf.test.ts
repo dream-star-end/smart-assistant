@@ -378,7 +378,10 @@ describe('Wave 3 PG perf, model projection, Auto-Dream, Law 2 & tutorial batchin
   })
 
   test('Auditor R1/R2 regressions: userChatBridge strips untrusted _masterHistoricalMessages on all JSON/binary entries and autoDream keeps UI/PATCH mode symmetric', () => {
-    const bridgeSrc = readFileSync(new URL('../ws/userChatBridge.ts', import.meta.url), 'utf8')
+    const bridgeSrc = [
+      readFileSync(new URL('../ws/userChatBridge.ts', import.meta.url), 'utf8'),
+      readFileSync(new URL('../ws/bridgeStopFenceGuard.ts', import.meta.url), 'utf8'),
+    ].join('\n')
     assert.match(
       bridgeSrc,
       /delete enriched\._masterHistoricalMessages;/,

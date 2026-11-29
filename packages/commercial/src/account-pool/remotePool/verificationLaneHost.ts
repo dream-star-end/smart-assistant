@@ -11,7 +11,7 @@ import {
 import { type RemoteReceiptV4, remoteCanonicalSha256 } from '@openclaude/protocol'
 import { createRemoteDriverTurnFinance } from '../../billing/remoteDriverTurnBilling.js'
 import { bindAuthorityTurnDispatch } from '../../billing/verificationSponsorship.js'
-import { admitDispatch, casToTerminal, heartbeatLease } from '../../dispatch/turnDispatchStore.js'
+import { admitDispatchTx, casToTerminal, heartbeatLease } from '../../dispatch/turnDispatchStore.js'
 import {
   type RemoteDriverVerificationCaseLane,
   verificationTurnRequestId,
@@ -297,7 +297,7 @@ export function createSubLaneOperations(ctx: {
 
     const turnKey = randomBytes(32).toString('hex')
     const dispatchId = randomUUID()
-    const admit = await admitDispatch(ctx.deps.pool, {
+    const admit = await admitDispatchTx(ctx.deps.pool, {
       dispatchId,
       userId: 3n,
       sessionId: lane.binding.sessionKey,
