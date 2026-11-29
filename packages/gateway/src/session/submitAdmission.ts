@@ -1,6 +1,7 @@
 /**
  * Submit-path admission gates, identity/compat verification, and replay-lifecycle hooks.
  */
+import { isServiceTier, sameRemoteExecutionBackend } from '@openclaude/protocol'
 import {
   IdentityAssetsError,
   getTurnDispatchByDispatchId,
@@ -13,7 +14,13 @@ import { log } from '../sessionManagerLog.js'
 import type { AgentSession } from '../sessionTypes.js'
 import { getV3MasterSinkOrNull } from '../v3MasterSink.js'
 import { assertPromptQueueExecutionAdmission } from './sessionUtils.js'
-import type { PromptQueueExecutionFence, SubmitOpts, SubmitReplayLifecycle } from './types.js'
+import type {
+  GetOrCreateOpts,
+  PromptQueueExecutionFence,
+  SubmitOpts,
+  SubmitReplayLifecycle,
+  TurnUserInput,
+} from './types.js'
 
 export function normalizeToolsetListForCompare(toolsets: unknown): string[] | undefined {
   if (!Array.isArray(toolsets) || toolsets.length === 0) return undefined
@@ -217,4 +224,55 @@ export function startReplayLifecycleSafely(
     log.warn('active-turn replay start hook failed', { sessionKey: session.sessionKey }, err)
   }
   return true
+}
+
+export function extractCurrentUserText(userTextOrBlocks: TurnUserInput): string {
+  if (typeof userTextOrBlocks === 'string') return userTextOrBlocks
+  return userTextOrBlocks
+    .filter((b) => b.type === 'text')
+    .map((b) => (typeof b.text === 'string' ? b.text : ''))
+    .join('\n')
+}
+
+export function shouldRefreshSessionIdentity(
+  session: AgentSession,
+  opts: SubmitOpts | undefined,
+): boolean {
+  if (!session._identityCreationOpts) return false
+  return !(
+    session._modelSwitchTransition?.state === 'preparing' &&
+    opts?.modelSwitchInternal === session._modelSwitchTransition.id
+  )
+}
+
+export function buildIdentityRefreshOpts(
+  session: AgentSession,
+  model: string | undefined,
+  opts: SubmitOpts | undefined,
+): GetOrCreateOpts {
+  return {
+    ...session._identityCreationOpts!,
+    ...(model ? { model } : {}),
+    modelSwitchId: opts?.modelSwitchId,
+    promptQueueExecutionFence: opts?.queueExecutionFence,
+  }
+}
+
+export function applySubmitTurnFlags(session: AgentSession, opts: SubmitOpts | undefined): void {
+  session._turnReadOnly = opts?.readOnly === true
+  session._turnInternalCompact = opts?._internalCompact === true
+  session._turnServiceTier = session._turnReadOnly
+    ? null
+    : isServiceTier(opts?.serviceTier)
+      ? opts.serviceTier
+      : null
+  session._antigravitySwarmCompaction = opts?.antigravitySwarmCompaction
+  if (
+    !sameRemoteExecutionBackend(
+      session.runner.executionBackend,
+      opts?.modelAuthority?.executionDescriptor.executionBackend,
+    )
+  ) {
+    throw new Error('CC5_BACKEND_SCOPE_CHANGED')
+  }
 }
