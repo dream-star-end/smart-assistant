@@ -198,16 +198,18 @@ async function reserveLogicalTurn(args: {
     legacySessionIds: legacyId && legacyId !== session.sessionKey ? [legacyId] : [],
   })
   const memoryObservationText = extractMemoryObservationText(userTextOrBlocks)
-  await deps
-    .beginMemoryTurnTracking({
-      sessionKey: session.sessionKey,
-      turnIndex: projectedTurnIndex,
-      agentId: session.agentId,
-      userText: memoryObservationText,
-    })
-    .catch((err) =>
-      log.warn('memory turn observation start failed', { sessionKey: session.sessionKey, turnIndex: projectedTurnIndex }, err),
-    )
+  if (!session._turnInternalCompact) {
+    await deps
+      .beginMemoryTurnTracking({
+        sessionKey: session.sessionKey,
+        turnIndex: projectedTurnIndex,
+        agentId: session.agentId,
+        userText: memoryObservationText,
+      })
+      .catch((err) =>
+        log.warn('memory turn observation start failed', { sessionKey: session.sessionKey, turnIndex: projectedTurnIndex }, err),
+      )
+  }
   session.turns = projectedTurnIndex - 1
   const turnKey = deriveLosslessTurnKey({
     sessionId: session.peerId,
@@ -507,7 +509,7 @@ export async function executeTurnWithRetryLoop(args: {
     retryRuntimeEvents: loop.retryRuntimeEvents, retryAssistantSegments: loop.retryAssistantSegments,
     retryThinkingSegments: loop.retryThinkingSegments, retryTools: loop.retryTools,
     retryStructuredBlocks: loop.retryStructuredBlocks,
-    persistsToMasterSink: MASTER_SINK_PERSIST_CHANNELS.has(session.channel),
+    persistsToMasterSink: !session._turnInternalCompact && MASTER_SINK_PERSIST_CHANNELS.has(session.channel),
     onZeroSubmitCancelled: args.onZeroSubmitCancelled,
   }
   try {

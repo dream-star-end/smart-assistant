@@ -53,9 +53,8 @@ import {
   isStaleSoftBoxReplaySnapshot,
   stripMarkdown,
 } from "../../lib/chat/render";
-import {
-  readUserError,
-} from "../../lib/chat/userErrorView";
+import { canRenderPrimaryAssistantMarkdown, normalizeLegacyVisibleFallback } from "../../lib/chat/sanitizeChatMessages";
+import { readUserError } from "../../lib/chat/userErrorView";
 // 从 lib 取(不是 settings/SubscriptionDialog):红卡在首屏同步渲染,静态引订阅弹窗会把弹窗 +
 // 支付入口一并钉进入口闭包(2026-09-17 first-screen-budget 超限修复)。
 import { lastKnownSubscriptionPaid } from "../../lib/subscribeIntent";
@@ -993,16 +992,11 @@ export function ProgressiveMarkdown({
 }
 
 // ═══════════════ assistant ═══════════════
-/**
- * OCV5-307: set by ProcessDisclosure around an error card the turn already
- * continued past. That failure is history, not the turn's outcome — its
- * retry / regenerate / switch-model / continue actions would start duplicate
- * work, so the card shows the error facts only.
- */
+/** OCV5-307: set by ProcessDisclosure around an error card the turn already continued past (history only). */
 export const RecoveredStepContext = createContext(false);
 
 export function AssistantCard({
-  msg,
+  msg: rawMsg,
   ctx,
   cb,
   tokenUsage,
@@ -1016,10 +1010,9 @@ export function AssistantCard({
   readOnly?: boolean;
 }) {
   const recoveredStep = useContext(RecoveredStepContext);
+  const msg = normalizeLegacyVisibleFallback(rawMsg);
   const live = isLive(msg, ctx);
   if (msg._hideUnpublishedFallback === true) return null;
-  // OCV5-645: waiting for the automatic recovery holds the error card, not the row — a partial
-  // answer the model already wrote stays visible; only a held row with nothing to show is skipped.
   const errorCardHeld = isErrorCardHeld(msg);
   const hasError = !!msg._errorCode;
   const legacySize = isLegacyRequestTooLargeDiagnostic(msg._errorCode, msg.text);
@@ -1174,7 +1167,7 @@ export function AssistantCard({
             - 用户主动停止同样走 bodyText：已经产生的部分回答必须可见，不能因为
               stopped/user_cancelled 就整段藏掉（费用和过程都是真实发生过的）。
             - 流式已起但正文尚空 → 本轮活动指示取代裸三点。 */}
-        {msg.text && !hasError && !isSyntheticEmptyNotice && !standaloneError ? (
+        {canRenderPrimaryAssistantMarkdown(msg, hasError, isSyntheticEmptyNotice, Boolean(standaloneError)) ? (
           <OptionsGroupProvider live={live}>
             {/* 流式光标由 Markdown(caret)内联注入到最后一个文本块末尾,不再落在正文下一行。 */}
             <ProgressiveMarkdown text={msg.text} live={live} caret={live} readOnly={readOnly} />

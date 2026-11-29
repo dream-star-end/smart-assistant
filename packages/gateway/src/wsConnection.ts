@@ -92,6 +92,7 @@ export interface WsConnectionHost {
   _getAgentsConfig: Gateway['_getAgentsConfig']
   _handleSessionRepoBind: Gateway['_handleSessionRepoBind']
   _handleSessionRepoUnbind: Gateway['_handleSessionRepoUnbind']
+  _handlePeerBrowserPresence?: Gateway['_handlePeerBrowserPresence']
   _interruptDelegationsForParent: Gateway['_interruptDelegationsForParent']
   _interruptRemoteSwarmForSession?: Gateway['_interruptRemoteSwarmForSession']
   _handleToolBrokerBridgeFrame?: Gateway['_handleToolBrokerBridgeFrame']
@@ -265,6 +266,15 @@ export function handleWsConnection(
         return
       }
 
+      const rawFrame = frame as Record<string, unknown>
+      if (rawFrame.type === 'inbound.bridge_browser_presence') {
+        if (!isFromBridge) return
+        const pid = typeof rawFrame.peerId === 'string' && rawFrame.peerId ? rawFrame.peerId : null
+        const pk = pid ? makePeerKey(this.getWsUserId(ws), 'webchat', pid) : null
+        this._handlePeerBrowserPresence?.(ws, pk, rawFrame.browserConnected === true)
+        return
+      }
+
       // Hello frame: client identifies its sessions so we can auto-resume.
       // We register the WS into clientsByPeer only for peers that have an
       // active session in the session manager (validated server-side).
@@ -273,17 +283,12 @@ export function handleWsConnection(
         // Phase 0.3: peers may carry `lastFrameSeq` — the highest frameSeq
         // this tab successfully processed before the disconnect. 0 = never
         // received one (first connect / localStorage wiped / legacy client).
-        const peers: Array<{
-          peerId: string
-          agentId: string
-          inFlight?: boolean
-          lastFrameSeq?: number
-          resumeActiveTurnCandidateMessageIds?: unknown
-          /** RFC-v5-durable-turn-dispatch §4 — 前端 _activeClientMessageId:该 tab
-           *  自认为仍在飞的那条 user 行 id。带上 → autoResume 走精确身份对账决策表;
-           *  缺失(legacy)→ 旧 inFlight 布尔行为。 */
-          inFlightClientMessageId?: string
-        }> = hello.peers || []
+        const rawPeers: AutoResumeFromHelloPeers = hello.peers || []
+        const peers: AutoResumeFromHelloPeers = rawPeers.map((p) => {
+          if (!p) return p
+          const rec = Boolean(isFromBridge && (hello.recoveryOnly === true || p.recoveryOnly === true))
+          return rec ? { ...p, recoveryOnly: true } : { ...p, recoveryOnly: false }
+        })
         // Phase 4 — 按 peerId 合并记录最近 hello 时间戳，bind 帧用 5s grace window 校验，
         // 绝不因共享 ContainerLink 拆发独立 peer hello 而覆盖其他 peer 的宽限窗 (OCV5-819 B6)。
         const peerIdSet = new Set<string>()
@@ -323,7 +328,7 @@ export function handleWsConnection(
             )
               continue
             const context = this._promptQueueContext(helloUserId, peer.peerId, queueAgentId)
-            this._registerPromptQueueClient(ws, context)
+            this._registerPromptQueueClient(ws, context, peer.recoveryOnly !== true)
             try {
               await this._promptQueueCoordinator.hello(context, ws)
             } catch (err) {
@@ -497,22 +502,16 @@ export function handleWsConnection(
         // 把 ws client 关联到这个 (channel, peer)
         const peerKey = makePeerKey(this.getWsUserId(ws), frame.channel, frame.peer.id)
         let set = this.clientsByPeer.get(peerKey)
-        if (!set) {
-          set = new Set()
-          this.clientsByPeer.set(peerKey, set)
-        }
+        if (!set) this.clientsByPeer.set(peerKey, (set = new Set()))
         if (!set.has(ws)) {
           set.add(ws)
           ws.once('close', () => {
             set?.delete(ws)
-            if (set?.size === 0) {
-              this.clientsByPeer.delete(peerKey)
-              // Browser/bridge disconnect is transport loss, not a user's
-              // permission decision. Keep pending authority + ring replay so
-              // a reconnect can answer the exact same request.
-            }
+            if (set?.size === 0) this.clientsByPeer.delete(peerKey)
+            this._handlePeerBrowserPresence?.(ws, peerKey, false)
           })
         }
+        this._handlePeerBrowserPresence?.(ws, peerKey, true)
         // ── durable inbox 准入(RFC-v5-durable-turn-dispatch §3.b)───────────
         // 有 descriptor(webchat-DM 已验签):INSERT queued;已有行 → 回执帧给
         // bridge,不执行;inserted → 走 dispatchInbound,finally 兜底 CAS rejected
@@ -801,6 +800,7 @@ export type AutoResumeFromHelloPeers = Array<{
     lastFrameSeq?: number
     resumeActiveTurnCandidateMessageIds?: unknown
     inFlightClientMessageId?: string
+    recoveryOnly?: boolean
   }>
 
 export async function autoResumeFromHello(
@@ -888,14 +888,12 @@ export async function autoResumeFromHello(
 
     const peerKey = makePeerKey(helloUserId, 'webchat', peerId)
     let set = this.clientsByPeer.get(peerKey)
-    if (!set) {
-      set = new Set()
-      this.clientsByPeer.set(peerKey, set)
-    }
+    if (!set) this.clientsByPeer.set(peerKey, (set = new Set()))
     if (!set.has(ws)) {
       set.add(ws)
       registeredPeerKeys.push(peerKey)
     }
+    this._handlePeerBrowserPresence?.(ws, peerKey, peer.recoveryOnly !== true)
     this.log.info('auto-resume re-registered WS', { peerKey, sessionKey })
     // lastFrameSeq=0 must not dump the ring (duplicate assistant bubbles).
     // A prepared model-switch is a single idempotent control frame, so catch
@@ -1285,6 +1283,7 @@ export async function autoResumeFromHello(
           set.delete(ws)
           if (set.size === 0) this.clientsByPeer.delete(peerKey)
         }
+        this._handlePeerBrowserPresence?.(ws, peerKey, false)
       }
     })
   }

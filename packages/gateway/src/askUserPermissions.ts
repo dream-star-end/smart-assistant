@@ -9,21 +9,13 @@
 import { randomBytes } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { resolve } from 'node:path'
-import {
-  getClientSession,
-  readArchivedMessages,
-  appendServerAuthoredMessageDurable,
-  patchServerAuthoredMessage,
-} from '@openclaude/storage'
+import { getClientSession, readArchivedMessages } from '@openclaude/storage'
 import {
   DETACHED_ASK_USER_TTL_MS,
   agentIdFromAskUserSessionKey,
   buildDetachedAskUserAnswerMessageId,
   buildDetachedAskUserAnsweredResult,
-  buildDetachedAskUserPersistMessage,
   buildDetachedAskUserPostedResult,
-  buildDetachedAskUserResolvedSinkPayload,
-  buildDetachedAskUserSinkPayload,
   buildDetachedAskUserSkippedResult,
   findDetachedAskUserCardInMessages,
   formatAskUserAnswerMessage,
@@ -40,20 +32,37 @@ import {
   resolveAskUserWaitMs,
   type AskUserWaiterAnswer,
 } from './askUserWaiter.js'
+import { fetchAskUserPermissionCard, getV3MasterSinkOrNull, readV3MasterSinkConfig } from './v3MasterSink.js'
+import { makePeerKey, sanitizeEngineAskUserQuestions, sanitizeAskUserQuestionUpdatedInput } from './server.js'
 import {
-  fetchAskUserPermissionCard,
-  getV3MasterSinkOrNull,
-  readV3MasterSinkConfig,
-} from './v3MasterSink.js'
+  _patchDetachedAskUserResolved,
+  _persistDetachedAskUserCard,
+  type PatchDetachedAskUserResolvedPending,
+  type PersistDetachedAskUserCardArgs,
+} from './askUserDetachedPersist.js'
 import {
-  makePeerKey,
-  sanitizeEngineAskUserQuestions,
-  sanitizeAskUserQuestionUpdatedInput,
-} from './server.js'
+  DISCONNECTED_ASK_USER_DETACH_MS,
+  __setDisconnectedAskUserDetachMsForTests,
+  cancelDisconnectedAskUserDetach,
+  cancelDisconnectedAskUserForSession,
+  notifyPeerBrowserPresence,
+  scheduleDisconnectedAskUserForPeer,
+} from './askUserDisconnectedDetach.js'
+export {
+  DISCONNECTED_ASK_USER_DETACH_MS,
+  __setDisconnectedAskUserDetachMsForTests,
+  _patchDetachedAskUserResolved,
+  _persistDetachedAskUserCard,
+  cancelDisconnectedAskUserForSession,
+  type PatchDetachedAskUserResolvedPending,
+  type PersistDetachedAskUserCardArgs,
+}
 import type { Gateway } from './server.js'
 
 export interface AskUserPermissionsHost {
   _askUserWaiters: Gateway['_askUserWaiters']
+  _disconnectedAskUserDetachMs?: number
+  clientsByPeer?: Gateway['clientsByPeer']
   _broadcastPermissionSettled: Gateway['_broadcastPermissionSettled']
   _compensateInWindowAskUserAnswer: Gateway['_compensateInWindowAskUserAnswer']
   _finishInWindowAskUserWait: Gateway['_finishInWindowAskUserWait']
@@ -109,9 +118,8 @@ export async function handlePermissionResponse(
   this: AskUserPermissionsHost,
   frame: HandlePermissionResponseFrame,
 ): Promise<void> {
-  // Consume pending first so we can use its authoritative channel/peer/sessionKey
-  // instead of trusting the client-supplied frame fields. For the not-found /
-  // dead-session branches we fall back to frame.* because we have nothing else.
+  // Consume pending first so we use its authoritative routing instead of client-supplied frame fields.
+  cancelDisconnectedAskUserDetach(this, frame.requestId)
   let pending = this._pendingPermissions.get(frame.requestId)
   if (pending) this._pendingPermissions.delete(frame.requestId)
   if (!pending) {
@@ -664,175 +672,6 @@ export async function _compensateInWindowAskUserAnswer(
   await this._submitDetachedAskUserAnswer(pending, answer.answerText, requestId, answerId)
 }
 
-export type PersistDetachedAskUserCardArgs = {
-    requestId: string
-    questions: Array<Record<string, unknown>>
-    sessionKey: string
-    userId: string
-    channel: string
-    peer: { id: string; kind: 'dm' | 'group' }
-    expiresAt: number
-    agentId: string
-  }
-
-export async function _persistDetachedAskUserCard(
-  this: AskUserPermissionsHost,
-  args: PersistDetachedAskUserCardArgs,
-): Promise<void> {
-  const msg = buildDetachedAskUserPersistMessage(args)
-  const sink = getV3MasterSinkOrNull()
-  if (sink) {
-    try {
-      const outcome = await sink.persistOrQueue(
-        buildDetachedAskUserSinkPayload({
-          requestId: args.requestId,
-          questions: args.questions,
-          sessionKey: args.sessionKey,
-          agentId: args.agentId,
-          sessionId: args.peer.id,
-          channel: args.channel,
-          peer: args.peer,
-          expiresAt: args.expiresAt,
-          ts: msg.ts,
-        }),
-      )
-      if (outcome.ok) {
-        this.log.info('detached ask_user persist acked via master sink', {
-          requestId: args.requestId,
-        })
-        return
-      }
-      if ('queued' in outcome && outcome.queued) {
-        this.log.error('detached ask_user persist queued for master-sink retry', {
-          requestId: args.requestId,
-          errorClass: outcome.errorClass,
-        })
-        return
-      }
-      this.log.error('detached ask_user persist dropped by master sink', {
-        requestId: args.requestId,
-        reason: 'droppedReason' in outcome ? outcome.droppedReason : 'dropped',
-      })
-    } catch (err) {
-      this.log.error(
-        'detached ask_user persist via master sink failed',
-        { requestId: args.requestId },
-        err as Error,
-      )
-    }
-    return
-  }
-  try {
-    const r = await appendServerAuthoredMessageDurable(args.peer.id, args.userId, msg)
-    if (r.applied || r.reason === 'already_exists') return
-    this.log.error('detached ask_user persist not applied', {
-      requestId: args.requestId,
-      reason: r.reason,
-      ...('error' in r ? { error: r.error } : {}),
-    })
-  } catch (err) {
-    this.log.error('detached ask_user persist failed', { requestId: args.requestId }, err as Error)
-  }
-}
-
-export type PatchDetachedAskUserResolvedPending = {
-    peer: { id: string; kind?: 'dm' | 'group' }
-    userId: string
-    sessionKey: string
-    channel?: string
-  }
-
-export async function _patchDetachedAskUserResolved(
-  this: AskUserPermissionsHost,
-  pending: PatchDetachedAskUserResolvedPending,
-  requestId: string,
-  patch: Record<string, unknown>,
-  userAnswer?: { id: string; text: string; ts?: number },
-): Promise<void> {
-  const behavior =
-    patch._behavior === 'allow' || patch._behavior === 'deny' ? patch._behavior : 'deny'
-  const settledReason =
-    patch._settledReason === 'remote' ||
-    patch._settledReason === 'already_settled' ||
-    patch._settledReason === 'disconnect' ||
-    patch._settledReason === 'timeout' ||
-    patch._settledReason === 'crashed' ||
-    patch._settledReason === 'user_stop'
-      ? patch._settledReason
-      : 'remote'
-  const answers =
-    patch._answers && typeof patch._answers === 'object' && !Array.isArray(patch._answers)
-      ? (patch._answers as Record<string, string>)
-      : undefined
-  const sink = getV3MasterSinkOrNull()
-  if (sink) {
-    try {
-      const outcome = await sink.persistOrQueue(
-        buildDetachedAskUserResolvedSinkPayload({
-          requestId,
-          agentId: agentIdFromAskUserSessionKey(pending.sessionKey),
-          sessionId: pending.peer.id,
-          sessionKey: pending.sessionKey,
-          behavior,
-          settledReason,
-          answers,
-          userAnswer,
-        }),
-      )
-      if (outcome.ok) {
-        this.log.info('detached ask_user resolved persist acked via master sink', { requestId })
-        return
-      }
-      if ('queued' in outcome && outcome.queued) {
-        this.log.error('detached ask_user resolved persist queued for master-sink retry', {
-          requestId,
-          errorClass: outcome.errorClass,
-        })
-        return
-      }
-      this.log.error('detached ask_user resolved persist dropped by master sink', {
-        requestId,
-        reason: 'droppedReason' in outcome ? outcome.droppedReason : 'dropped',
-      })
-    } catch (err) {
-      this.log.error(
-        'detached ask_user resolved persist via master sink failed',
-        { requestId },
-        err as Error,
-      )
-    }
-    return
-  }
-  try {
-    const r = await patchServerAuthoredMessage(pending.peer.id, pending.userId, requestId, patch)
-    if (!r.applied) {
-      this.log.error('detached ask_user tape patch not applied', {
-        requestId,
-        reason: r.reason,
-      })
-    }
-  } catch (err) {
-    this.log.error('detached ask_user tape patch failed', { requestId }, err as Error)
-  }
-  if (!userAnswer) return
-  try {
-    const r = await appendServerAuthoredMessageDurable(pending.peer.id, pending.userId, {
-      id: userAnswer.id,
-      role: 'user',
-      text: userAnswer.text,
-      ts: userAnswer.ts ?? Date.now(),
-    })
-    if (r.applied || r.reason === 'already_exists') return
-    this.log.error('detached ask_user answer persist not applied', {
-      requestId,
-      reason: r.reason,
-      ...('error' in r ? { error: r.error } : {}),
-    })
-  } catch (err) {
-    this.log.error('detached ask_user answer persist failed', { requestId }, err as Error)
-  }
-}
-
 export async function _loadDetachedAskUserCard(
   this: AskUserPermissionsHost,
   sessionId: string,
@@ -921,6 +760,7 @@ export function _forceDenyPendingPermission(
   reason: 'disconnect' | 'timeout' | 'crashed' | 'user_stop',
   denyMessage: string,
 ): boolean {
+  cancelDisconnectedAskUserDetach(this, requestId)
   const pending = this._pendingPermissions.get(requestId)
   if (!pending) return false
   this._pendingPermissions.delete(requestId)
@@ -987,6 +827,7 @@ export function _reapCrashedSessionPendingPermissions(
   this: AskUserPermissionsHost,
   sessionKey: string,
 ): void {
+  cancelDisconnectedAskUserForSession(this, sessionKey)
   const pendingToReap: string[] = []
   for (const [requestId, pending] of this._pendingPermissions) {
     if (isDetachedAskUserPending(pending)) continue
@@ -1051,7 +892,8 @@ export function _settlePendingPermissionsForStop(
 
 /** Auto-deny all pending permission requests associated with a peerKey (on disconnect) */
 export function _autoDenyPendingPermissions(this: AskUserPermissionsHost, peerKey: string): void {
-  // Snapshot requestIds first — the helper mutates _pendingPermissions.
+  // Snapshot requestIds first — _forceDenyPendingPermission mutates _pendingPermissions.
+  scheduleDisconnectedAskUserForPeer(this, peerKey)
   const requestIds: string[] = []
   for (const [requestId, pending] of this._pendingPermissions) {
     if (pending.detachedAskUser || pending.blockingUserInput) continue
@@ -1060,6 +902,15 @@ export function _autoDenyPendingPermissions(this: AskUserPermissionsHost, peerKe
   for (const requestId of requestIds) {
     this._forceDenyPendingPermission(requestId, 'disconnect', 'Client disconnected')
   }
+}
+
+export function _handlePeerBrowserPresence(
+  this: AskUserPermissionsHost,
+  ws: object,
+  peerKey: string | null,
+  browserConnected: boolean,
+): void {
+  notifyPeerBrowserPresence(this, ws, peerKey, browserConnected)
 }
 
 /** Periodic janitor: auto-deny permissions whose wait has exceeded the TTL.

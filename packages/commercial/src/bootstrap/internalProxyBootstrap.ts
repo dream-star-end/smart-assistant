@@ -296,6 +296,7 @@ import {
   makeTurnTapeStateHandler,
   type ServerAuthoredHandler,
 } from "../http/internalServerAuthored.js";
+import { persistPermissionAuthority, settlePermissionPromptFromRuntime } from "../dispatch/turnControlStore.js";
 import {
   SKILL_EMBED_PREFIX,
   makeSkillEmbedHandler,
@@ -576,6 +577,15 @@ export async function bootstrapInternalProxyAndListeners(
         getSessionPinMode,
         listEnabledAccountGroupsForModel: listEnabledGroupsForModel,
       });
+      const serverAuthoredStorage = {
+        appendServerAuthoredMessage,
+        appendServerAuthoredMessageForRequest,
+        appendServerAuthoredMessageDrainByUser,
+        drainDelegateCostForClientSession,
+        getClientSession,
+        readArchivedMessages,
+        patchServerAuthoredMessage,
+      };
       const serverAuthoredHandler: ServerAuthoredHandler = makeServerAuthoredHandler({
         identityRepo,
         losslessTurnTapeStorage: deps.losslessTurnTapeStorage,
@@ -583,15 +593,9 @@ export async function bootstrapInternalProxyAndListeners(
         applyTurnWaiver: (input) => applyTurnWaiver(getPool(), input),
         broadcastToUser: (uid, payload) => deps.bridgeBroadcastRef.current(uid, payload),
         onTapeFinalized: () => deps.tapeSchedulerKickRef.current(),
-        storage: {
-          appendServerAuthoredMessage,
-          appendServerAuthoredMessageForRequest,
-          appendServerAuthoredMessageDrainByUser,
-          drainDelegateCostForClientSession,
-          getClientSession,
-          readArchivedMessages,
-          patchServerAuthoredMessage,
-        },
+        persistPermissionAuthority: (input) => persistPermissionAuthority(getPool(), input),
+        settlePermissionPrompt: (input) => settlePermissionPromptFromRuntime(getPool(), input),
+        storage: serverAuthoredStorage,
         recordOversized: ({ userId, requestId, sessionId }) => {
           void recordProductFrictionEvent(
             {
@@ -1059,15 +1063,9 @@ export async function bootstrapInternalProxyAndListeners(
               identityRepo,
               verify: deskVerify,
               losslessTurnTapeStorage: deps.losslessTurnTapeStorage,
-              storage: {
-                appendServerAuthoredMessage,
-                appendServerAuthoredMessageForRequest,
-                appendServerAuthoredMessageDrainByUser,
-                drainDelegateCostForClientSession,
-                getClientSession,
-                readArchivedMessages,
-                patchServerAuthoredMessage,
-              },
+              persistPermissionAuthority: (input) => persistPermissionAuthority(getPool(), input),
+              settlePermissionPrompt: (input) => settlePermissionPromptFromRuntime(getPool(), input),
+              storage: serverAuthoredStorage,
             }),
             turnTape: makeTurnTapeStateHandler({
               identityRepo,

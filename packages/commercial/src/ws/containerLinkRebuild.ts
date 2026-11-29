@@ -63,10 +63,10 @@ export async function rebuildContainerLink(input: {
     })
     await opened
     if (signal.aborted) throw new Error('container link recovery stopped')
-    const peers = [...new Map(input.rows.map(row => [`${row.agentId}:${row.sessionId}`, { peerId: row.sessionId, agentId: row.agentId }])).values()]
+    const peers = [...new Map(input.rows.map(row => [`${row.agentId}:${row.sessionId}`, { peerId: row.sessionId, agentId: row.agentId, recoveryOnly: true }])).values()]
     // Gateway hello accepts eight peers per frame. Link prepares PG cursors.
     for (let offset = 0; offset < peers.length; offset += 8) {
-      await new Promise<void>((resolve, reject) => socket!.send(Buffer.from(JSON.stringify({ type: 'inbound.hello', peers: peers.slice(offset, offset + 8) })), {}, error => error ? reject(error) : resolve()))
+      await new Promise<void>((resolve, reject) => socket!.send(Buffer.from(JSON.stringify({ type: 'inbound.hello', recoveryOnly: true, peers: peers.slice(offset, offset + 8) })), {}, error => error ? reject(error) : resolve()))
     }
     return existed ? 'attached' : 'rebuilt'
   } catch (error) {

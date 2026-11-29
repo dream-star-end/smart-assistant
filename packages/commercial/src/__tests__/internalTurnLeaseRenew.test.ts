@@ -215,3 +215,47 @@ test('cron-origin dispatch with null agent_container_id heals container binding 
   assert.deepEqual(heal.params, [initial.lease.authorityTurnId, 42, 7])
   assert.equal(sql.at(-1)?.text, 'COMMIT')
 })
+test('reads model_security_epoch without FOR SHARE or FOR UPDATE row locks (OCV5-940)', async () => {
+  const signer = AuthoritySigner.createEphemeral()
+  const initial = mint(signer)
+  const now = ORIGINAL + 30 * 60_000
+  const db = fakePool()
+  const origConnect = db.pool.connect.bind(db.pool)
+  const poolWithReadOnlyEpochGuard = {
+    async connect() {
+      const client = await origConnect()
+      const origQuery = client.query.bind(client)
+      return {
+        async query(raw: unknown, params?: unknown[]) {
+          const text = (typeof raw === 'string' ? raw : (raw as { text: string }).text)
+            .replace(/\s+/g, ' ')
+            .trim()
+          if (/FROM model_security_epoch/i.test(text) && /\bFOR\s+(SHARE|UPDATE)\b/i.test(text)) {
+            throw new Error('permission denied for table model_security_epoch')
+          }
+          return origQuery(raw as string, params as unknown[])
+        },
+        release: () => client.release(),
+      } as unknown as PoolClient
+    },
+  } as unknown as Pool
+  const handler = makeTurnLeaseRenewHandler({
+    identityRepo,
+    pgPool: poolWithReadOnlyEpochGuard,
+    getSigner: () => signer,
+    now: () => now,
+  })
+  const req = new Req({ turnKey: TURN_KEY, lease: initial.bundle.lease })
+  const res = new Res()
+  await handler(req as unknown as IncomingMessage, res as unknown as ServerResponse, {
+    hostUuid: 'host-1',
+    boundIp: '172.30.0.7',
+  })
+  assert.equal(res.statusCode, 200)
+  const epochQuery = db.sql.find((q) => /FROM model_security_epoch/i.test(q.text))
+  assert.ok(epochQuery, 'must query model_security_epoch')
+  assert.doesNotMatch(epochQuery.text, /\bFOR\s+(SHARE|UPDATE)\b/i)
+  assert.equal(epochQuery.text, 'SELECT epoch::text AS epoch FROM model_security_epoch WHERE id')
+  const renewed = verifyTurnLease(res.json().lease, signer.publicKeyring(), now)
+  assert.equal(renewed.expiresAt, now + TURN_LEASE_TTL_MS)
+})

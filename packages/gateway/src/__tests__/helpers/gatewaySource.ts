@@ -25,6 +25,8 @@ const BASE_GATEWAY_SOURCE_FILES: readonly string[] = [
   'delegateSupervision.ts',
   'advisorHandlers.ts',
   'askUserPermissions.ts',
+  'askUserDetachedPersist.ts',
+  'askUserDisconnectedDetach.ts',
   'cronTaskWebhook.ts',
   'httpMiscHandlers.ts',
   'channelHandlers.ts',

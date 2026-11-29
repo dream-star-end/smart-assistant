@@ -19,10 +19,11 @@ import { isCc5ExecutionBackend, type Cc5ExecutionBackend, type PromptPrivacyPoli
  */
 import { isBoxApiModel } from '@openclaude/protocol'
 import { EventEmitter } from 'node:events'
-import { TURN_LEASE_RENEW_AFTER_MS, type GoalStateSnapshot, type JobTerminal, type ServiceTier } from '@openclaude/protocol'
+import type { GoalStateSnapshot, JobTerminal, ServiceTier } from '@openclaude/protocol'
 import type { OpenClaudeConfig } from '@openclaude/storage'
 import type { IntelligentUiApplied } from '../promptSlots.js'
 import { CcbMessageParser, type TurnResult } from '../ccbMessageParser.js'
+import { isCcbSlashCommandPrompt } from '../ccbNativeCompaction.js'
 import { CREDIT_EXHAUSTED_DETAIL, CreditBudgetGuard } from '../creditExhaustion.js'
 import type { ExecutionTarget } from '../remoteTarget.js'
 import {
@@ -51,8 +52,15 @@ import type {
 import { type EngineCreateOpts, registerEngine } from './registry.js'
 import { notifyClaimFenceOf } from '../engineNotifier.js'
 import { createLogger } from '../logger.js'
-import { refreshTurnModelAuthorityLease, RenewTurnLeaseError } from '../masterTurnLease.js'
+import { RenewTurnLeaseError, refreshTurnModelAuthorityLease } from '../masterTurnLease.js'
 import { notifyBoxUserStop } from './boxUserStopClient.js'
+import {
+  FENCED_TURN_LEASE_CODES,
+  FENCED_TURN_SHUTDOWN_GRACE_MS,
+  startCcbTurnLeaseRenewal,
+} from './ccbLeaseRenewal.js'
+
+export { FENCED_TURN_LEASE_CODES, FENCED_TURN_SHUTDOWN_GRACE_MS }
 
 const log = createLogger({ module: 'ccbAdapter' })
 
@@ -250,6 +258,7 @@ interface CcbTurnContext {
    */
   pendingPermissionRequestIds: Set<string>
   stopLeaseRenewal?: () => void
+  stopFencedShutdown?: () => void
   /** OCV5-92: master-admitted spendable budget → hard-stop mid-turn. */
   creditGuard: CreditBudgetGuard
   creditErrorEmitted: boolean
@@ -394,6 +403,7 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
     emitsToolInputDeltas: true,
     supportsNativeCompact: true,
     multimodalInput: 'native',
+    supportsDisconnectedAskUserDetach: true,
   }
 
   private readonly runner: SubprocessRunner
@@ -417,6 +427,8 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
   private _boxStopPending: Promise<void> | null = null
   /** InlinePush eligibility is revoked at interrupt / terminal persistence. */
   private _interrupting = false
+  /** True only after resuming a prior CCB session or submitting >=1 non-slash user turn. */
+  private _hasNativeHistory = false
   /**
    * A0/F3 owner attribution:Bash tool_use_id → 发起它的 turn 上下文。CCB bg bash 的
    * bash_output_tail 在后续 turn 期间仍持续 emit,若一律按 _routeTurn(最近一次
@@ -442,6 +454,7 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
     // must not move them off CCB.
     this.harness = opts.hermeticNoTools ? 'ccb' : resolveCcbHarness(opts.harness)
     this.authorityEngine = opts.authorityEngine ?? 'ccb'
+    this._hasNativeHistory = Boolean(opts.resumeSessionId || runnerOverride?.sessionId)
     this.runner = runnerOverride ?? new SubprocessRunner({ ...opts, harness: this.harness })
     // 常驻 stdout 路由(每 session 恰一个,替代旧 per-turn 'message' 闭包链)。
     // 'activity' 先于 parse emit —— 对位旧 handleMessage 里 timer.refresh() 在
@@ -484,6 +497,7 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
       const pinned = this.runner.pinBoxNativeHarness(params.modelAuthority.executionDescriptor)
       if (pinned === 'ccb') this.harness = 'ccb'
     }
+    const isSlashTurn = isCcbSlashCommandPrompt(params.input)
     const telemetry = new TelemetryChannel()
     let nativeCompactionSummary: string | undefined
     let nativeIdleReceipt: { opId: string; digest: string } | undefined
@@ -559,7 +573,9 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
         // parser.finish() 幂等 → onFinish 恰好一次。identity guard:只有当
         // activeTurn 仍指向本 turn 才清(防 stale end 误清后继 turn)。
         if (this._activeTurn === ctx) this._activeTurn = null
-        ctx.stopLeaseRenewal?.(); this.runner.revokeTurnBrokerHook?.()
+        ctx.stopLeaseRenewal?.(); ctx.stopFencedShutdown?.(); this.runner.revokeTurnBrokerHook?.()
+        if (result?.staleResumeId) this._hasNativeHistory = false
+        else if (result && !isSlashTurn) this._hasNativeHistory = true
         if (result?.isError && isBoxContinuationRejectedDetail(result.errorDetail)) {
           this._notifyBoxStop(ctx, 'continuation_rejected')
         }
@@ -624,34 +640,29 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
     }
     const submitted = this.runner
       .submit(params.input, params.requestId, params.modelAuthority, params.turnKey, params.traceId ?? null)
-      .then(() => {
-        if (this._routeTurn === ctx && !ctx.parser.finalized && !this._interrupting) {
-          if (this._activeTurn !== ctx) this._activeTurn?.stopLeaseRenewal?.()
-          this._activeTurn = ctx
-        }
-        if (params.modelAuthority && params.turnKey && this._activeTurn === ctx) {
-          ctx.stopLeaseRenewal = this._startLeaseRenewal(
-            ctx,
-            params.turnKey,
-            params.modelAuthority,
-          )
-        }
-      })
+      .then(() => this._activateSubmittedTurn(ctx, params, isSlashTurn))
     void submitted.catch(() => { if (this._activeTurn === ctx) this._activeTurn = null; if (this._routeTurn === ctx) this.runner.revokeTurnBrokerHook?.() })
     return {
       submitted,
       summary,
-      end: () => {
-        parser.finish()
-      },
+      end: () => parser.finish(),
       getPartialSnapshot: () => snapshotOf(parser),
       getPhantomSignals: () => toPhantomSignals(telemetry),
-      get finalized() {
-        return parser.finalized
-      },
-      get pendingToolCalls() {
-        return parser.pendingToolCalls
-      },
+      get finalized() { return parser.finalized },
+      get pendingToolCalls() { return parser.pendingToolCalls },
+    }
+  }
+
+  private _activateSubmittedTurn(ctx: CcbTurnContext, params: TurnParams, isSlashTurn: boolean): void {
+    if (!isSlashTurn && this._routeTurn === ctx && !this._interrupting) this._hasNativeHistory = true
+    if (this._routeTurn === ctx && !ctx.parser.finalized && !this._interrupting) {
+      if (this._activeTurn !== ctx) {
+        this._activeTurn?.stopLeaseRenewal?.(); this._activeTurn?.stopFencedShutdown?.()
+      }
+      this._activeTurn = ctx
+    }
+    if (params.modelAuthority && params.turnKey && this._activeTurn === ctx) {
+      ctx.stopLeaseRenewal = this._startLeaseRenewal(ctx, params.turnKey, params.modelAuthority)
     }
   }
 
@@ -660,51 +671,20 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
     turnKey: string,
     authority: TurnModelAuthority,
     refresh = refreshTurnModelAuthorityLease,
+    fencedShutdownGraceMs = FENCED_TURN_SHUTDOWN_GRACE_MS,
   ): () => void {
-    let stopped = false
-    let timer: NodeJS.Timeout | null = null
-    const controller = new AbortController()
-    const schedule = (delayMs: number): void => {
-      if (stopped) return
-      timer = setTimeout(() => void run(), delayMs)
-      timer.unref?.()
-    }
-    const run = async (): Promise<void> => {
-      if (stopped || this._activeTurn !== ctx) return
-      try {
-        const renewed = await refresh(turnKey, authority, {
-          signal: controller.signal,
-          onRetry: (err, failures) => {
-            if (failures === 1 || failures % 10 === 0) {
-              log.warn('rolling turn lease renewal failed; retrying', {
-                turnKey, failures, error: (err as Error).message,
-              })
-            }
-          },
-        })
-        if (stopped || this._activeTurn !== ctx) return
-        await this.runner.updateTurnLease(renewed.lease)
-        log.info('rolling turn lease renewed', { turnKey, expiresAt: renewed.expiresAt })
-        schedule(TURN_LEASE_RENEW_AFTER_MS)
-      } catch (err) {
-        if (stopped || this._activeTurn !== ctx) return
-        log.warn('rolling turn lease could not update live runner', {
-          turnKey, error: (err as Error).message,
-        })
-        // Revoked/finalized identities are never renewed again. A fallible
-        // subprocess update may retry; the shared owner already has its new
-        // lease, so a process restart cannot resurrect the initial ticket.
-        if (err instanceof RenewTurnLeaseError && !err.retryable) return
-        schedule(60_000)
-      }
-    }
-    schedule(TURN_LEASE_RENEW_AFTER_MS)
-    return () => {
-      stopped = true
-      controller.abort(new Error('turn lease renewal stopped'))
-      if (timer) clearTimeout(timer)
-      timer = null
-    }
+    return startCcbTurnLeaseRenewal({
+      ctx,
+      turnKey,
+      authority,
+      isActiveTurn: (candidate) => this._activeTurn === candidate,
+      runner: this.runner,
+      log,
+      refresh,
+      extractNonRetryableCode: (err) =>
+        err instanceof RenewTurnLeaseError && !err.retryable ? err.code : null,
+      fencedShutdownGraceMs,
+    })
   }
 
   /** A0/F3:登记 Bash tool_use_id → 本 turn ctx(LRU:重复/命中先删再插刷新位置,
@@ -839,7 +819,7 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
 
   interrupt(reason: 'user' | 'system' = 'system'): boolean {
     const active = this._activeTurn
-    active?.stopLeaseRenewal?.()
+    active?.stopLeaseRenewal?.(); active?.stopFencedShutdown?.()
     if (reason === 'user' && active) this._notifyBoxStop(active, 'user')
     this._interrupting = true
     if (this._activeTurn) this._activeTurn = null
@@ -847,8 +827,8 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
   }
 
   async shutdown(): Promise<void> {
-    this._activeTurn?.stopLeaseRenewal?.()
-    this._routeTurn?.stopLeaseRenewal?.()
+    this._activeTurn?.stopLeaseRenewal?.(); this._activeTurn?.stopFencedShutdown?.()
+    this._routeTurn?.stopLeaseRenewal?.(); this._routeTurn?.stopFencedShutdown?.()
     if (this._boxStopPending) {
       let timer: ReturnType<typeof setTimeout> | undefined
       try {
@@ -873,11 +853,17 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
     return this.runner.sessionId
   }
 
+  get hasNativeConversationHistory(): boolean {
+    return this._hasNativeHistory
+  }
+
   clearSessionId(): void {
+    this._hasNativeHistory = false
     this.runner.clearSessionId()
   }
 
   setResumeSessionId(sessionId: string): void {
+    this._hasNativeHistory = Boolean(sessionId)
     this.runner.setResumeSessionId(sessionId)
   }
 

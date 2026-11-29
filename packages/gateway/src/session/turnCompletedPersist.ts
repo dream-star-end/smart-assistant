@@ -36,7 +36,7 @@ function emitTurnLevelContextPressureIfNeeded(
   result: TurnSummary,
 ): void {
   const { session, modelAuthority, onEvent } = params
-  if (state.emittedTurnPressure || session.channel !== 'webchat') return
+  if (session._turnInternalCompact || state.emittedTurnPressure || session.channel !== 'webchat') return
   const turnCtxTokens =
     state.lastCallContextTokens > 0
       ? state.lastCallContextTokens
@@ -89,7 +89,7 @@ function persistFtsAndEmitMetrics(
   completedHasError: boolean,
 ): void {
   const { session, traceId } = params
-  if (session.channel !== 'auto-dream') {
+  if (!session._turnInternalCompact && session.channel !== 'auto-dream') {
     const sessId = session.sessionKey
     Promise.all([
       upsertSessionMeta({
@@ -198,11 +198,13 @@ function collectCompletedArtifacts(
       Date.now(),
     ),
   )
-  const completedAssistantText = deps.emptyCompletedTurnAssistantText({
-    status: persistedResultStatus,
-    errorCode: terminalOverride?.errorCode,
-    assistantText: completedAssistantRaw.text,
-  })
+  const completedAssistantText = session._turnInternalCompact
+    ? completedAssistantRaw.text
+    : deps.emptyCompletedTurnAssistantText({
+        status: persistedResultStatus,
+        errorCode: terminalOverride?.errorCode,
+        assistantText: completedAssistantRaw.text,
+      })
   const completedAssistant =
     completedAssistantText === completedAssistantRaw.text
       ? completedAssistantRaw
@@ -363,7 +365,11 @@ async function persistCompletedToMasterSink(
     artifacts.completedStructuredBlocks.length > 0 ||
     artifacts.completedRuntimeEvents.length > 0 ||
     artifacts.completedHasError
-  if (!MASTER_SINK_PERSIST_CHANNELS.has(session.channel) || !hasDurablePayload) {
+  if (
+    session._turnInternalCompact ||
+    !MASTER_SINK_PERSIST_CHANNELS.has(session.channel) ||
+    !hasDurablePayload
+  ) {
     return { persistenceAcknowledged: true, persistenceQueuedToOutbox: false }
   }
   scheduleSessionOutputAssetCollection({
@@ -429,7 +435,6 @@ export async function persistCompletedTurnResult(args: {
   session.totalOutputTokens += result.usage.outputTokens
   session.totalCacheReadTokens += result.usage.cacheReadTokens
   session.totalCacheCreationTokens += result.usage.cacheCreationTokens
-  session.currentAssistantBuf = artifacts.completedAssistant.text
   deps.recordTurnContextWatermarkForAutoCompact(session, {
     usedTokens:
       state.lastCallContextTokens > 0

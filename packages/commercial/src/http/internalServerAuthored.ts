@@ -95,6 +95,12 @@ import {
   sendInternalJsonOk as sendJsonOk,
 } from "./internalLosslessTurnTape.js";
 import {
+  applyDetachedPermissionPatches,
+  writeDetachedPermissionCards,
+  type PersistPermissionAuthorityFn,
+  type SettlePermissionPromptFn,
+} from "./internalServerAuthoredPermissions.js";
+import {
   ASK_USER_REQUEST_ID_RE,
   BodySchema,
   LOSSLESS_TURN_TAPE_WIRE_MAX_BODY_BYTES,
@@ -164,6 +170,9 @@ export interface ServerAuthoredHandlerDeps {
     sessionId: string | null;
     role: V3SinkPersistRole | undefined;
   }) => void;
+  /** Durable permission authority registration for HTTP-persisted detached AskUserQuestion cards (OCV5-940 P1-2). */
+  persistPermissionAuthority?: PersistPermissionAuthorityFn;
+  settlePermissionPrompt?: SettlePermissionPromptFn;
 }
 
 /** Same ctx shape as `AnthropicProxyHandler` — derived by listener wiring. */
@@ -817,124 +826,36 @@ export function makeServerAuthoredHandler(
     // id IS the gateway-generated requestId. That is the hydrate / full-sync
     // merge key. Unlike assistant/tool rows we do NOT derive srv-<session>-tN
     // ids here — those would collide with the in-flight turn tape.
-    const permissionCards = body.permissionCards ?? [];
-    const permissionCount = permissionCards.length;
-    const hasPermissionCards = permissionCount > 0;
-    const permissionResults: (StorageResult | null)[] = new Array(permissionCount).fill(null);
-    const permissionThrew: boolean[] = new Array(permissionCount).fill(false);
     const nowMs = deps.now ?? Date.now;
-    for (let i = 0; i < permissionCount; i++) {
-      const card = permissionCards[i]!;
-      const input = { questions: card.questions };
-      try {
-        permissionResults[i] = await deps.storage.appendServerAuthoredMessage(
-          body.sessionId,
-          userId,
-          {
-            id: card.requestId,
-            role: "permission",
-            text: "AskUserQuestion",
-            ts: card.ts ?? body.createdAt ?? nowMs(),
-            status: body.status,
-            requestId: card.requestId,
-            toolName: "AskUserQuestion",
-            inputJson: input,
-            inputPreview: JSON.stringify(input).slice(0, 400),
-            _resolved: false,
-            _detachedAskUser: true,
-            _askUserSessionKey: card.sessionKey,
-            _askUserExpiresAt: card.expiresAt,
-            _askUserUserId: userId,
-            _askUserChannel: card.channel ?? "webchat",
-            ...(card.peer ? { _askUserPeer: card.peer } : {}),
-            _source: "server",
-          },
-        );
-      } catch (err) {
-        permissionThrew[i] = true;
-        userLog.error("permission_card_storage_threw", {
-          sessionId: body.sessionId,
-          requestId: card.requestId,
-          err: err as Error,
-        });
-      }
-    }
-    for (let i = 0; i < permissionCount; i++) {
-      if (permissionThrew[i]) {
-        metric("error", "permission");
-        continue;
-      }
-      const r = permissionResults[i];
-      if (!r) {
-        metric("error", "permission");
-        continue;
-      }
-      if (r.applied) metric("ok", "permission");
-      else if (r.reason === "already_exists") metric("deduped", "permission");
-      else if (r.reason === "session_not_found")
-        metric("reject_session_missing", "permission");
-      else if (r.reason === "session_deleted")
-        metric("reject_session_deleted", "permission");
-      else if (r.reason === "oversized")
-        metric("reject_oversized", "permission");
-      else metric("error", "permission");
-    }
+    const numericUserId = BigInt(identity.userId);
+    const permissionCards = body.permissionCards ?? [];
+    const { hasPermissionCards, permissionResults, permissionThrew } =
+      await writeDetachedPermissionCards({
+        cards: permissionCards,
+        sessionId: body.sessionId,
+        userId,
+        numericUserId,
+        status: body.status,
+        createdAt: body.createdAt,
+        nowMs,
+        appendMessage: (sessId, uid, msg) =>
+          deps.storage.appendServerAuthoredMessage(sessId, uid, msg as ServerAuthoredMessageInput),
+        persistPermissionAuthority: deps.persistPermissionAuthority,
+        metric,
+        userLog,
+      });
 
-    // ── Patch previously persisted ask_user cards as resolved ──
-    const permissionPatches = body.permissionPatches ?? [];
-    const patchCount = permissionPatches.length;
-    const hasPermissionPatches = patchCount > 0;
-    const patchResults: (StorageResult | null)[] = new Array(patchCount).fill(null);
-    const patchThrew: boolean[] = new Array(patchCount).fill(false);
-    for (let i = 0; i < patchCount; i++) {
-      const patch = permissionPatches[i]!;
-      try {
-        if (!deps.storage.patchServerAuthoredMessage) {
-          throw new Error("patchServerAuthoredMessage is unavailable");
-        }
-        const r = await deps.storage.patchServerAuthoredMessage(
-          body.sessionId,
-          userId,
-          patch.requestId,
-          {
-            _resolved: true,
-            _behavior: patch.behavior,
-            _settledReason: patch.settledReason,
-            ...(patch.answers ? { _answers: patch.answers } : {}),
-          },
-        );
-        patchResults[i] = r.applied
-          ? { applied: true }
-          : {
-              applied: false,
-              reason: r.reason === "not_found" ? "session_not_found" : r.reason,
-            };
-      } catch (err) {
-        patchThrew[i] = true;
-        userLog.error("permission_patch_storage_threw", {
-          sessionId: body.sessionId,
-          requestId: patch.requestId,
-          err: err as Error,
-        });
-      }
-    }
-    for (let i = 0; i < patchCount; i++) {
-      if (patchThrew[i]) {
-        metric("error", "permission");
-        continue;
-      }
-      const r = patchResults[i];
-      if (!r) {
-        metric("error", "permission");
-        continue;
-      }
-      if (r.applied) metric("ok", "permission");
-      else if (r.reason === "session_not_found")
-        metric("reject_session_missing", "permission");
-      else if (r.reason === "session_deleted")
-        metric("reject_session_deleted", "permission");
-      else metric("error", "permission");
-    }
+    const { hasPermissionPatches, patchResults, patchThrew } =
+      await applyDetachedPermissionPatches({
+        patches: body.permissionPatches ?? [],
+        sessionId: body.sessionId,
+        userId,
+        numericUserId,
+        patchMessage: deps.storage.patchServerAuthoredMessage?.bind(deps.storage),
+        settlePermissionPrompt: deps.settlePermissionPrompt,
+        metric,
+        userLog,
+      });
 
     // ── Persist the user-answer row that accompanies an allow settlement ──
     const userAnswerMessages = body.userAnswerMessages ?? [];

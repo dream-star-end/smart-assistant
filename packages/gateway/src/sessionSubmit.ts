@@ -511,6 +511,7 @@ function shouldBeginIdleWait(session: AgentSession, opts: SubmitOpts | undefined
 
 function applySubmitTurnFlags(session: AgentSession, opts: SubmitOpts | undefined): void {
   session._turnReadOnly = opts?.readOnly === true
+  session._turnInternalCompact = opts?._internalCompact === true
   session._turnServiceTier = session._turnReadOnly ? null : (isServiceTier(opts?.serviceTier) ? opts.serviceTier : null)
   session._antigravitySwarmCompaction = opts?.antigravitySwarmCompaction
   if (!sameRemoteExecutionBackend(session.runner.executionBackend, opts?.modelAuthority?.executionDescriptor.executionBackend)) {
@@ -588,10 +589,11 @@ export async function submit(
     session.turnChatProjectId = Object.prototype.hasOwnProperty.call(opts ?? {}, 'turnChatProjectId') ? opts?.turnChatProjectId : undefined
     session.lastUsedAt = Date.now()
     session.toolUseIdToName.clear()
-    session.currentUserText = extractCurrentUserText(userTextOrBlocks)
+    const turnUserText = extractCurrentUserText(userTextOrBlocks)
+    if (!session._turnInternalCompact) session.currentUserText = turnUserText
     memoryTurnPolicy = session.parentSessionKey
       ? inheritMemoryTurnPolicy(await readMemoryTurnPolicy(session.parentSessionKey))
-      : classifyMemoryTurnPolicy(session.currentUserText, session.channel)
+      : classifyMemoryTurnPolicy(turnUserText, session.channel)
     memoryTurnPolicyLease = await startMemoryTurnPolicyLease({
       sessionKey: session.sessionKey, decision: memoryTurnPolicy, logicalTurnAbort,
       interrupt: () => session.runner.interrupt(),
@@ -602,7 +604,7 @@ export async function submit(
       memoryPolicy: memoryTurnPolicy, promptPrivacyFingerprint: (privacyRunner as PromptPrivacyRunner).promptPolicyFingerprint, identity: admission.context,
     })
     logicalTurnAbort.signal.addEventListener('abort', () => contextTurn?.rotate(), { once: true })
-    session.currentAssistantBuf = ''
+    if (!session._turnInternalCompact) session.currentAssistantBuf = ''
     session.runner.lastActivityAt = Date.now()
     if (session.turns === 0) {
       const legacyId = this._resumeMap.get(session.sessionKey)
