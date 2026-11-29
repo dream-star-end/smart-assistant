@@ -26,6 +26,11 @@ import type {
   ContextHygieneRunRecord,
   MemoryFileContent,
   PutMemoryFileResult,
+  CommunityTutorialCategory,
+  CommunityTutorialDraft,
+  SkillEvalsFile,
+  TutorialKind,
+  TutorialSnapshotDraft,
 } from "../types";
 import {
   callWithRefresh,
@@ -35,7 +40,9 @@ import {
   ApiError,
   jsonOrThrow,
   fetchWithExecutionGuard,
+  type RequestExecutionGuard,
 } from "./http";
+import { withCardBusinessApi } from "./cardBusinessLoader";
 
 export const memorySkillsLazyImpl = {
   // ── 容器内管理（记忆 / 定时任务 / 技能；经 commercial router 自动代理进用户容器） ──
@@ -616,4 +623,78 @@ export const memorySkillsLazyImpl = {
       ),
     ),
 
+  getSkillEvals: (a: AuthSession, name: string) =>
+    withCardBusinessApi(a, undefined, (client) => client.getSkillEvals(a, name)),
+  putSkillEvals: (a: AuthSession, name: string, evals: SkillEvalsFile) => {
+    const frozen = structuredClone(evals);
+    return withCardBusinessApi(a, undefined, (client) => client.putSkillEvals(a, name, frozen));
+  },
+  startSkillEvalRun: (a: AuthSession, name: string, body?: { mode?: "baseline" | "draft"; trainRunId?: string }) => {
+    const frozen = body ? { ...body } : undefined;
+    return withCardBusinessApi(a, undefined, (client) => client.startSkillEvalRun(a, name, frozen));
+  },
+  getSkillEvalRun: (a: AuthSession, runId: string) =>
+    withCardBusinessApi(a, undefined, (client) => client.getSkillEvalRun(a, runId)),
+  generateSkillEvals: (a: AuthSession, name: string) =>
+    withCardBusinessApi(a, undefined, (client) => client.generateSkillEvals(a, name)),
+  getSkillEvalGen: (a: AuthSession, runId: string) =>
+    withCardBusinessApi(a, undefined, (client) => client.getSkillEvalGen(a, runId)),
+  getReleaseJob: (a: AuthSession, id: string) =>
+    withCardBusinessApi(a, undefined, (client) => client.getReleaseJob(a, id)),
+  startSkillTrain: (a: AuthSession, name: string, body?: { focus?: string; autoEval?: boolean }) => {
+    const frozen = body ? { ...body } : undefined;
+    return withCardBusinessApi(a, undefined, (client) => client.startSkillTrain(a, name, frozen));
+  },
+  listSkillTrainRuns: (a: AuthSession) =>
+    withCardBusinessApi(a, undefined, (client) => client.listSkillTrainRuns(a)),
+  getSkillTrainRun: (a: AuthSession, runId: string) =>
+    withCardBusinessApi(a, undefined, (client) => client.getSkillTrainRun(a, runId)),
+  discardSkillTrainRun: (a: AuthSession, runId: string) =>
+    withCardBusinessApi(a, undefined, (client) => client.discardSkillTrainRun(a, runId)),
+  listSkillDrafts: (a: AuthSession, runId: string) =>
+    withCardBusinessApi(a, undefined, (client) => client.listSkillDrafts(a, runId)),
+  getSkillDraft: (a: AuthSession, runId: string, name: string) =>
+    withCardBusinessApi(a, undefined, (client) => client.getSkillDraft(a, runId, name)),
+  commentSkillDraft: (a: AuthSession, runId: string, name: string, comment: string) =>
+    withCardBusinessApi(a, undefined, (client) => client.commentSkillDraft(a, runId, name, comment)),
+  mergeSkillTrainRun: (a: AuthSession, runId: string, name?: string) =>
+    withCardBusinessApi(a, undefined, (client) => client.mergeSkillTrainRun(a, runId, name)),
+  listCommunityTutorials: (opts?: {
+    cursor?: string | null;
+    query?: string;
+    category?: CommunityTutorialCategory | null;
+    limit?: number;
+    kind?: TutorialKind | null;
+  }) => {
+    const frozen = opts ? { ...opts } : undefined;
+    return import("./cardBusinessApi").then((m) => m.cardBusinessApi.listCommunityTutorials(frozen));
+  },
+  getCommunityTutorial: (id: string) =>
+    import("./cardBusinessApi").then((m) => m.cardBusinessApi.getCommunityTutorial(id)),
+  submitCommunityTutorial: (a: AuthSession, draft: CommunityTutorialDraft, guard?: RequestExecutionGuard) => {
+    const frozen = { ...draft };
+    return withCardBusinessApi(a, guard, (client) => client.submitCommunityTutorial(a, frozen, guard));
+  },
+  submitTutorialSnapshot: (a: AuthSession, draft: TutorialSnapshotDraft) => {
+    const frozen = { ...draft, selectedArtifacts: draft.selectedArtifacts.map((item) => ({ ...item })) };
+    return withCardBusinessApi(a, undefined, (client) => client.submitTutorialSnapshot(a, frozen));
+  },
+  listMyCommunityTutorials: (a: AuthSession, cursor?: string | null) =>
+    withCardBusinessApi(a, undefined, (client) => client.listMyCommunityTutorials(a, cursor)),
+  precheckCommunityTutorial: (a: AuthSession, draft: CommunityTutorialDraft, guard?: RequestExecutionGuard) => {
+    const frozen = { ...draft };
+    return withCardBusinessApi(a, guard, (client) => client.precheckCommunityTutorial(a, frozen, guard));
+  },
+  getMyCommunityTutorial: (a: AuthSession, id: string, guard?: RequestExecutionGuard) =>
+    withCardBusinessApi(a, guard, (client) => client.getMyCommunityTutorial(a, id, guard)),
+  uploadTutorialImage: (a: AuthSession, file: Blob, guard?: RequestExecutionGuard) =>
+    withCardBusinessApi(a, guard, (client) => client.uploadTutorialImage(a, file, guard)),
+  fetchTutorialImage: async (a: AuthSession, sha256: string): Promise<Blob> =>
+    withCardBusinessApi(a, undefined, (client) => client.fetchTutorialImage(a, sha256)),
+  reviseCommunityTutorial: (a: AuthSession, id: string, draft: CommunityTutorialDraft) => {
+    const frozen = { ...draft };
+    return withCardBusinessApi(a, undefined, (client) => client.reviseCommunityTutorial(a, id, frozen));
+  },
+  withdrawCommunityTutorial: (a: AuthSession, id: string) =>
+    withCardBusinessApi(a, undefined, (client) => client.withdrawCommunityTutorial(a, id)),
 };
