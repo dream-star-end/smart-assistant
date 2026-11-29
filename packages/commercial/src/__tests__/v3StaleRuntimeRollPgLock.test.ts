@@ -33,7 +33,7 @@ import { useDedicatedTestDatabase } from "./helpers/db.js";
 const db = useDedicatedTestDatabase("openclaude_v3srr_test");
 
 const TEST_IMAGE = "openclaude/openclaude-runtime:srr-lock-test";
-const DESIRED_IMAGE_ID = "sha256:" + "d".repeat(64);
+const DESIRED_IMAGE_ID = `sha256:${"d".repeat(64)}`;
 const OLD_RELEASE = "rel-old-0001";
 const NEW_RELEASE = "rel-new-0002";
 const BOOT_HASH = "e".repeat(64);
@@ -184,7 +184,7 @@ describe("OCV5-944 real PostgreSQL Pool admission vs stale-roll row lock seriali
   test("1) admitDispatch(pool) holds FOR KEY SHARE across INSERT: concurrent stale-roll blocks on FOR UPDATE then skips racedWithActivity", async (t) => {
     if (!db.available) return t.skip("PostgreSQL unavailable");
     const realPool = getPool();
-    const dockerId = "cid-pg-lock-1-" + "a".repeat(50);
+    const dockerId = `cid-pg-lock-1-${"a".repeat(50)}`;
     const containerId = await seedStaleActiveDockerRow(dockerId);
     const stoppedIds: string[] = [];
 
@@ -264,7 +264,7 @@ describe("OCV5-944 real PostgreSQL Pool admission vs stale-roll row lock seriali
   test("2) stale-roll FOR UPDATE commits update_required=true first: concurrent admitDispatchTx(pool) blocks on FOR KEY SHARE, rolls back with retiring_container, and never starts worker", async (t) => {
     if (!db.available) return t.skip("PostgreSQL unavailable");
     const realPool = getPool();
-    const dockerId = "cid-pg-lock-2-" + "b".repeat(50);
+    const dockerId = `cid-pg-lock-2-${"b".repeat(50)}`;
     const containerId = await seedStaleActiveDockerRow(dockerId);
     const stoppedIds: string[] = [];
 
