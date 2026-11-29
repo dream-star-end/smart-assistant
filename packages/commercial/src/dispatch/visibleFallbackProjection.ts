@@ -90,47 +90,38 @@ export function buildTapelessVisibleSessionMessages(
   return next
 }
 
-export async function projectTapelessVisibleToSession(
+export type TapelessSessionSqlProjector = (
   client: { query: Pool['query'] },
+  sessionId: string,
+  userId: string,
+  nowMs: number,
+  transform: (rawMessagesJson: string) => Array<Record<string, unknown>> | null,
+) => Promise<void>
+
+export function parseAndAppendTapelessFallback(
+  rawMessagesJson: string,
   input: {
-    sessionId: string
-    userId: string
     dispatchId: string
     clientMessageId: string
     text: string
     nowMs: number
     errorCode?: VisibleFallbackErrorCode
   },
-): Promise<void> {
-  const session = await client.query<{ messages: string; next_seq: number | null }>(
-    `SELECT messages, next_seq FROM client_sessions
-      WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR UPDATE`,
-    [input.sessionId, input.userId],
-  )
-  const row = session.rows[0]
-  if (!row) return
+): Array<Record<string, unknown>> | null {
   let messages: Array<Record<string, unknown>> = []
   try {
-    const parsed = JSON.parse(row.messages)
+    const parsed = JSON.parse(rawMessagesJson)
     if (Array.isArray(parsed)) messages = parsed as Array<Record<string, unknown>>
+    else return null
   } catch {
-    return
+    return null
   }
-  const nextMessages = buildTapelessVisibleSessionMessages(messages, input)
-  if (!nextMessages) return
-  await client.query(
-    `UPDATE client_sessions
-        SET messages=$3, message_count=COALESCE(archived_count,0)+$4,
-            last_at=$5, updated_at=GREATEST(updated_at+1, $5),
-            history_revision=history_revision+1,
-            timeline_generation=timeline_generation+1
-      WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL`,
-    [input.sessionId, input.userId, JSON.stringify(nextMessages), nextMessages.length, input.nowMs],
-  )
+  return buildTapelessVisibleSessionMessages(messages, input)
 }
 
 export async function writeOrphanVisibleFallback(
   client: { query: Pool['query'] },
+  projectSessionSql: TapelessSessionSqlProjector,
   input: {
     dispatchId: string
     userId: string
@@ -158,15 +149,20 @@ export async function writeOrphanVisibleFallback(
       input.nowMs,
     ],
   )
-  await projectTapelessVisibleToSession(client, {
-    sessionId: input.sessionId,
-    userId: `c:${input.userId}`,
-    dispatchId: input.dispatchId,
-    clientMessageId: input.clientMessageId,
-    text: input.fallbackText,
-    nowMs: input.nowMs,
-    ...(input.fallbackErrorCode ? { errorCode: input.fallbackErrorCode } : {}),
-  })
+  await projectSessionSql(
+    client,
+    input.sessionId,
+    `c:${input.userId}`,
+    input.nowMs,
+    (rawJson) =>
+      parseAndAppendTapelessFallback(rawJson, {
+        dispatchId: input.dispatchId,
+        clientMessageId: input.clientMessageId,
+        text: input.fallbackText,
+        nowMs: input.nowMs,
+        ...(input.fallbackErrorCode ? { errorCode: input.fallbackErrorCode } : {}),
+      }),
+  )
 }
 
 export function emitClosedVisibleOrphanSideEffects(input: {
