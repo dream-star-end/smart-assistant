@@ -8,6 +8,7 @@ import { WebSocket, type RawData } from "ws";
 import { getDispatchByLogicalKey, type Queryable } from "../dispatch/turnDispatchStore.js";
 import { CONTAINER_ATTEST_FRAME_TYPE } from "./userChatBridgeTypes.js";
 import { renewContainerLinkLease } from "./containerLinkStore.js";
+import { extractContainerLinkFrameSession as extractFrameSessionScope, notifyDetachedContainerLinkPeers, registerContainerLinkHelloSessions, serializePreparedHelloFrame } from "./containerLinkBrowserPresence.js";
 
 export const CONTAINER_LINK_HELLO_PREPARE_TIMEOUT_MS = 5_000;
 export const CONTAINER_LINK_SEND_QUEUE_TIMEOUT_MS = 15_000;
@@ -32,23 +33,6 @@ type Stream = {
   wireSent?: boolean;
   boundAtMs?: number;
 };
-
-function extractFrameSessionScope(frame: Wire | null): string | null {
-  if (!frame) return null;
-  if (typeof frame.peer?.id === "string" && frame.peer.id) return frame.peer.id;
-  if (typeof frame.sessionId === "string" && frame.sessionId) return frame.sessionId;
-  if (typeof frame.owner?.clientSessionId === "string" && frame.owner.clientSessionId) {
-    return frame.owner.clientSessionId;
-  }
-  if (typeof frame.owner?.peer?.id === "string" && frame.owner.peer.id) return frame.owner.peer.id;
-  if (typeof frame.sessionKey === "string" && frame.sessionKey) {
-    const idx = frame.sessionKey.lastIndexOf(":");
-    return idx >= 0 && idx + 1 < frame.sessionKey.length
-      ? frame.sessionKey.slice(idx + 1)
-      : frame.sessionKey;
-  }
-  return null;
-}
 
 class ContainerLinkPrepareTimeoutError extends Error {
   readonly isPrepareTimeout = true;
@@ -100,6 +84,7 @@ export class ContainerLinkHandle extends EventEmitter {
   readonly socket: WebSocket;
   readonly streams = new Map<string, Stream>();
   readonly closedStreams = new Set<string>();
+  readonly subscribedPeers = new Set<string>();
   /** Sessions whose `inbound.hello` registration failed/timed out on this handle;
    * dependent session frames are blocked until a subsequent hello succeeds (OCV5-819 B4). */
   readonly failedHelloSessions = new Set<string>();
@@ -304,6 +289,7 @@ class ContainerLink implements ContainerLinkBrokerLinkLike {
       const session = frame.peer?.id;
       const cmid = frame.clientMessageId;
       if (typeof session === "string") {
+        if (!handle.recoveryOnly) handle.subscribedPeers.add(session);
         this.sessions.set(session, handle);
         if (typeof cmid === "string") {
           handle.noteStream(session, cmid);
@@ -313,9 +299,7 @@ class ContainerLink implements ContainerLinkBrokerLinkLike {
       const grantId = frame.__oc_prompt_queue_grant?.grantId;
       if (typeof grantId === "string") this.routes.set(`grant:${grantId}`, handle);
     } else if (frame?.type === "inbound.hello" && Array.isArray(frame.peers)) {
-      for (const peer of frame.peers) {
-        if (typeof peer?.peerId === "string" && !this.sessions.has(peer.peerId)) this.sessions.set(peer.peerId, handle);
-      }
+      registerContainerLinkHelloSessions(handle, this.sessions, frame);
     }
     const helloPeers = frame?.type === "inbound.hello" && Array.isArray(frame.peers) ? frame.peers : null;
     const frameSession = helloPeers === null ? extractFrameSessionScope(frame) : null;
@@ -437,7 +421,7 @@ class ContainerLink implements ContainerLinkBrokerLinkLike {
             doneOne(isolatedErr);
             return;
           }
-          const wireBuf = prepared ? Buffer.from(JSON.stringify(prepared)) : data;
+          const wireBuf = serializePreparedHelloFrame(handle, prepared, data, this.consumers);
           if (this.stopping || handle.disposed) {
             doneOne(new Error("container link closed"));
             return;
@@ -583,6 +567,7 @@ class ContainerLink implements ContainerLinkBrokerLinkLike {
   }
   detached(handle: ContainerLinkHandle): void {
     if (handle.hasOpenDispatches) this.registry.takeovers++;
+    notifyDetachedContainerLinkPeers(this.ws, this.stopping, this.consumers, handle.subscribedPeers);
     this.registry.report("detach", this);
     void this.tick();
   }
@@ -664,6 +649,8 @@ class ContainerLink implements ContainerLinkBrokerLinkLike {
     this.consumers.delete(handle);
     for (const [key, value] of this.routes) if (value === handle) this.routes.delete(key);
     for (const [key, value] of this.sessions) if (value === handle) this.sessions.delete(key);
+    notifyDetachedContainerLinkPeers(this.ws, this.stopping, this.consumers, handle.subscribedPeers);
+    handle.subscribedPeers.clear();
     handle.emit("close", 1000, Buffer.from("container link detached"));
     if (this.consumers.size === 0) this.stop();
   }

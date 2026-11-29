@@ -598,6 +598,8 @@ export function recordTurnContextWatermarkForAutoCompact(
     toolsBytes?: number
   },
 ): void {
+  if (session._turnInternalCompact === true) return
+  if (params.assistantText !== undefined) session.currentAssistantBuf = params.assistantText
   const userBytes = params.userText ? Buffer.byteLength(params.userText, 'utf8') : 0
   const assistantBytes = params.assistantText ? Buffer.byteLength(params.assistantText, 'utf8') : 0
   const delta = userBytes + assistantBytes + Math.max(0, Math.floor(params.toolsBytes ?? 0))
@@ -607,4 +609,21 @@ export function recordTurnContextWatermarkForAutoCompact(
     windowTokens: params.modelContextWindow,
     turnBytesDelta: delta,
   })
+}
+
+export function canRunLocalCcbNativeSlashCompact(
+  session: AgentSession,
+  isCcbEngine: boolean,
+  hasRemoteBackend: boolean,
+  opts: { forceCheckpointReset?: boolean; skipLock?: boolean },
+): boolean {
+  if (opts.forceCheckpointReset || opts.skipLock || !isCcbEngine || hasRemoteBackend) {
+    return false
+  }
+  if (session.runner.capabilities.supportsNativeCompact !== true) return false
+  const ccbHist = (session.runner as { hasNativeConversationHistory?: boolean })
+    .hasNativeConversationHistory
+  return typeof ccbHist === 'boolean'
+    ? ccbHist
+    : Boolean(session.ccbSessionId || session.runner.nativeSessionId)
 }

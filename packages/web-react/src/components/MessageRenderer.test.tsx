@@ -4548,3 +4548,93 @@ test("system callback user turn renders as lightweight divider without exposing 
   fireEvent.click(screen.getByTestId("system-callback-summary"));
   expect(screen.getByText(/ls-20261104T194918Z-7edb9cb07a72/)).toBeInTheDocument();
 });
+
+test("OCV5-940: webmx01t0vlaqnqkp 同用户轮先有 t18 无绑定空轮提示、后有 visible-fallback 中断卡时隐藏蓝框并渲染中文中断卡，单独空轮仍显示蓝框", () => {
+  const { rerender } = render(
+    <ResponseRatingProvider
+      value={{
+        ratings: new Map(),
+        submit: vi.fn(),
+        nudgeId: null,
+        sessionId: "webmx01t0vlaqnqkp",
+        getToken: () => "tok",
+      }}
+    >
+      <MessageList
+        sessionId="webmx01t0vlaqnqkp"
+        messages={[
+          mk("user", {
+            id: "m-mx0lwp28-39-6gxp",
+            text: "要宣传这个网站，请制作文案和介绍图片，将内容通过微博插件发布到微博上。",
+            ts: 1795882290737,
+            _source: "server",
+            _seq: 61,
+            _orderSeq: 35,
+          }),
+          mk("assistant", {
+            id: "srv-webmx01t0vlaqnqkp-main-t18",
+            text: "本轮未能产出可见回复，已结束，可重试或继续",
+            ts: 1795882301405,
+            _source: "server",
+            _turnTapeId: "7f022bcc4620984adba3b526114290356a3689c472400b40e909326c43344308",
+            _turnTapeComplete: true,
+            _seq: 63,
+            _orderSeq: 36,
+          }),
+          mk("assistant", {
+            id: "visible-fallback:c5bc6b8b-8de6-495b-a8fe-219bb68eb083",
+            text: "turn interrupted (visible fallback)",
+            ts: 1795903903961,
+            _source: "server",
+            _clientMessageId: "m-mx0lwp28-39-6gxp",
+          }),
+        ]}
+        sending={false}
+        cb={{}}
+        onRespondPermission={() => {}}
+      />
+    </ResponseRatingProvider>,
+  );
+
+  expect(screen.queryByTestId("empty-turn-notice")).toBeNull();
+  expect(screen.queryByText(/没有产生新内容/)).toBeNull();
+  expect(screen.queryByText(/turn interrupted \(visible fallback\)/i)).toBeNull();
+  const alert = screen.getByRole("alert");
+  expect(alert).toHaveTextContent("任务暂时中断");
+  expect(alert).toHaveTextContent("已有进度已保留。可以从断点继续；已完成的调用按实际用量计费。");
+  expect(screen.queryByTestId("assistant-actions")).toBeNull();
+
+  // 单独空轮提示（含同轮有工具调用）仍顶层展示蓝框，且 _emptyTurn 带 text 不重复渲染上方正文
+  rerender(
+    <ResponseRatingProvider
+      value={{
+        ratings: new Map(),
+        submit: vi.fn(),
+        nudgeId: null,
+        sessionId: "sess-standalone-empty",
+        getToken: () => "tok",
+      }}
+    >
+      <MessageList
+        sessionId="sess-standalone-empty"
+        messages={[
+          mk("user", { id: "u-empty", text: "跑个工具", status: "replied" }),
+          mk("tool", { id: "t-1", toolName: "Bash", _completed: true, _clientMessageId: "u-empty" }),
+          mk("assistant", {
+            id: "a-empty",
+            text: "这行空轮占位文案不应单独渲染",
+            _emptyTurn: true,
+            _clientMessageId: "u-empty",
+          }),
+        ]}
+        sending={false}
+        cb={{}}
+        onRespondPermission={() => {}}
+      />
+    </ResponseRatingProvider>,
+  );
+
+  expect(screen.getByTestId("empty-turn-notice")).toHaveTextContent("模型本轮没有产生新内容，可直接继续对话。");
+  expect(screen.queryByText("这行空轮占位文案不应单独渲染")).toBeNull();
+  expect(screen.queryByTestId("assistant-actions")).toBeNull();
+});

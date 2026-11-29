@@ -265,11 +265,8 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
     const isCodexAuthority = backend.authorityEngine === 'codex'
     const isAntigravityAuthority = backend.authorityEngine === 'antigravity'
     const needsServerReqId =
-      isCodexAuthority ||
-      isAntigravityAuthority ||
-      backend.authorityEngine === 'grok' ||
-      backend.authorityEngine === 'cursor' ||
-      backend.authorityEngine === 'zcode'
+      isCodexAuthority || isAntigravityAuthority ||
+      backend.authorityEngine === 'grok' || backend.authorityEngine === 'cursor' || backend.authorityEngine === 'zcode'
     this.capabilities = {
       billingMode: isCodexAuthority ? 'engine-reported' : 'proxy',
       supportsEffort: true,
@@ -285,6 +282,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
       emitsToolInputDeltas: false,
       supportsNativeCompact: false,
       multimodalInput: supportsVision ? 'native' : 'text-only',
+      supportsDisconnectedAskUserDetach: !needsServerReqId,
     }
   }
 

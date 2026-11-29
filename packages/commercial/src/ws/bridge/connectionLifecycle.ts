@@ -189,6 +189,14 @@ function clearTimersOnDetach(ctx: BridgeConnectionCtx): void {
 export function detachUserSide(ctx: BridgeConnectionCtx, triggerCause: BridgeCloseCause): void {
   if (ctx.userDetached) return;
   ctx.userDetached = true;
+  if (!ctx.linkHandle && ctx.containerWs.readyState === WebSocket.OPEN) {
+    ctx.containerWs.send(
+      JSON.stringify({ type: "inbound.bridge_browser_presence", browserConnected: false }),
+      (err) => {
+        if (err) return;
+      },
+    );
+  }
   ctx.linkHandle?.detach();
   for (const key of ctx.retainedOutboundPersistQueueKeys) {
     ctx.shared.outboundPersistQueues.release(key);

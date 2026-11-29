@@ -521,7 +521,7 @@ export async function prepareSubmitRunnerPayload(args: {
     })
     if (injected) runnerPayload = injected
   }
-  if (session.turns === 0 && session.currentUserText) {
+  if (!session._turnInternalCompact && session.turns === 0 && session.currentUserText) {
     const title = session.currentUserText.slice(0, 50).replace(/\s+/g, ' ').trim()
     if (title) session.title = title
   }

@@ -1658,3 +1658,72 @@ test("UserCard retires a rejected old source while retaining a genuinely current
   expect(go).toHaveBeenCalledTimes(1);
   expect(go).toHaveBeenCalledWith(msg);
 });
+
+describe("OCV5-940 存量 visible-fallback 归一化与 _emptyTurn 正文抑制", () => {
+  test("存量 visible-fallback 中断占位渲染为中文「任务暂时中断」卡片，无裸英文且不挂评价栏", () => {
+    render(
+      <ResponseRatingProvider
+        value={{
+          ratings: new Map(),
+          submit: vi.fn(),
+          nudgeId: null,
+          sessionId: "webmx01t0vlaqnqkp",
+          getToken: () => "tok",
+        }}
+      >
+        <AssistantCard
+          msg={{
+            id: "visible-fallback:c5bc6b8b-8de6-495b-a8fe-219bb68eb083",
+            role: "assistant",
+            text: "turn interrupted (visible fallback)",
+            ts: 1795903903961,
+            _source: "server",
+            _clientMessageId: "m-mx0lwp28-39-6gxp",
+          }}
+          ctx={{ isLast: true, sending: false, inActiveTurn: true, turnFinalAssistant: true }}
+          cb={{}}
+        />
+      </ResponseRatingProvider>,
+    );
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("任务暂时中断");
+    expect(alert).toHaveTextContent("已有进度已保留。可以从断点继续；已完成的调用按实际用量计费。");
+    expect(screen.queryByText(/turn interrupted \(visible fallback\)/i)).toBeNull();
+    expect(screen.queryByTestId("assistant-actions")).toBeNull();
+    expect(screen.queryByRole("button", { name: /有帮助|满意|点赞/ })).toBeNull();
+  });
+
+  test("存量 visible-fallback 完成占位归一化为蓝色空轮提示，且 _emptyTurn 携带 text 时不重复渲染上方正文", () => {
+    const { rerender } = render(
+      <AssistantCard
+        msg={{
+          id: "visible-fallback:completed-1",
+          role: "assistant",
+          text: "turn completed (visible fallback)",
+          ts: 100,
+        }}
+        ctx={{ isLast: true, sending: false, inActiveTurn: true, turnFinalAssistant: false }}
+        cb={{}}
+      />,
+    );
+    expect(screen.getByTestId("empty-turn-notice")).toHaveTextContent("模型本轮没有产生新内容，可直接继续对话。");
+    expect(screen.queryByText(/turn completed \(visible fallback\)/i)).toBeNull();
+
+    rerender(
+      <AssistantCard
+        msg={{
+          id: "empty-with-text",
+          role: "assistant",
+          text: "这段空轮内部文案不应在蓝框上方重复渲染",
+          ts: 200,
+          _emptyTurn: true,
+        }}
+        ctx={{ isLast: true, sending: false, inActiveTurn: true, turnFinalAssistant: false }}
+        cb={{}}
+      />,
+    );
+    expect(screen.getByTestId("empty-turn-notice")).toHaveTextContent("模型本轮没有产生新内容，可直接继续对话。");
+    expect(screen.queryByText("这段空轮内部文案不应在蓝框上方重复渲染")).toBeNull();
+    expect(screen.queryByTestId("assistant-actions")).toBeNull();
+  });
+});

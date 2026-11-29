@@ -132,7 +132,7 @@ async function persistPartialSnapshotPayload(args: {
   const { state, params, deps, status, reason, errorCode, waiveReason } = args
   const { session, turnKey, clientMessageId, requestId, traceId, prevTurns } = params
   const artifacts = collectPartialTurnArtifacts(state, params, deps, status, reason, errorCode)
-  if (!MASTER_SINK_PERSIST_CHANNELS.has(session.channel)) {
+  if (session._turnInternalCompact || !MASTER_SINK_PERSIST_CHANNELS.has(session.channel)) {
     return { persistenceAcknowledged: true, persistenceQueuedToOutbox: false }
   }
   const turnIndex = prevTurns + 1
@@ -209,7 +209,8 @@ export function persistTerminalSnapshotFlow(args: {
   state.terminalPersistenceClaim = 'partial'
   markAttemptTerminal(params.attemptOutcome)
   const promise = (async () => {
-    let persistenceAcknowledged = !MASTER_SINK_PERSIST_CHANNELS.has(params.session.channel)
+    let persistenceAcknowledged =
+      params.session._turnInternalCompact === true || !MASTER_SINK_PERSIST_CHANNELS.has(params.session.channel)
     let persistenceQueuedToOutbox = false
     state.detach()
     if (
