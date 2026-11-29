@@ -1,13 +1,14 @@
 /**
  * V5 Stale-Runtime Idle Rolling Upgrade — 存量旧版本用户容器在空闲窗口自动无感滚动升级(OCV5-944)。
  *
- * 两阶段受保护围栏交接:
+ * 全链路代际围栏协议:
  *   0. 预检与首轮排空(事务外):getV3ContainerStatus + computeSteadyStaleRuntime → requestRuntimeRecycleDrain(10s 双闸)。
  *   1. 受保护校验事务(保持 state='active'):tryAcquireUserLifecycleLock → FOR UPDATE 锁容器行读 host_uuid →
- *      独立新快照查 turn_dispatches → FOR SHARE 锁 deploy_state 核验稳态与软链 → 校验 <8s 窗口 → COMMIT(仍保持 active)。
- *   1.5. 慢提交代际重认(>=8s):若处于 8–10s 首轮双闸存活窗口,先等待首轮 10s TTL 自然到期再重发全新 drain + 二次校验;
- *      任一步 busy/failed 直接放弃,DB 全程保持 state='active',禁止暴露给 orphanReconcile 或并行 provision。
- *   2 & 3. 核验宿主路由可达 → cleanupV3ContainerDocker → 强制 inspect 确认已停止或 404 后,才收敛终态 state='vanished'。
+ *      独立新快照查 turn_dispatches → FOR SHARE 锁 deploy_state 核验稳态与软链 → 校验 <8s 预算 → COMMIT(保持 active)。
+ *   2. 停止前围栏裕度保证:启动 docker stop 前必须剩余 >=7s 双闸寿命(覆盖 5s stop 超时 + 2s 余量);不足(如 7.9s 慢提交
+ *      或 >=8s)则等首轮 10s 双闸自然到期后发起全新 drain + 二次受保护校验,busy/failed 直接退出并保持 state='active'。
+ *   3. 受围栏保护的停止与非强制删除(见 v3staleRuntimeRollStop.ts):stop 在途自动续期双闸;stop 失败或停止后仍 running 时
+ *      严禁 remove 并重判 busy;仅确认容器已停止(Running=false)后才以 force:false 删除并收敛 vanished。
  */
 
 import type { Pool, PoolClient } from "pg";
@@ -17,27 +18,37 @@ import { SYNTHETIC_EVAL_MANIFEST_LABEL } from "./syntheticEvalOverlay.js";
 import {
   computeRuntimeStale,
   deriveDesiredRuntime,
-  requestRuntimeRecycleDrain,
   type DesiredRuntime,
   type RuntimeStaleResult,
 } from "./v3ensureRunning.js";
 import type { IdleSweepLogger } from "./v3idleSweep.js";
 import {
-  cleanupV3ContainerDocker,
+  DRAIN_FENCE_TTL_MS,
+  queryDockerContainerDiagSnapshot,
+  runStaleRollDrainRequest,
+  STALE_ROLL_STOP_TIMEOUT_SEC,
+  stopDockerThenConvergeVanished,
+  type DockerContainerDiagSnapshot,
+  type DrainWindow,
+  type StaleRollCandidateRef,
+} from "./v3staleRuntimeRollStop.js";
+import {
   getV3ContainerStatus,
-  markV3ContainerVanished,
   readPlatformBundleOptionalFromEnv,
   tryAcquireUserLifecycleLock,
   type V3ContainerStatus,
   type V3SupervisorDeps,
 } from "./v3supervisor.js";
 
+export { DRAIN_FENCE_TTL_MS, queryDockerContainerDiagSnapshot, type DockerContainerDiagSnapshot };
+
 export const DEFAULT_STALE_RUNTIME_QUIET_MIN = 5;
 export const DRAIN_COMMIT_BUDGET_MS = 8_000;
-export const DRAIN_FENCE_TTL_MS = 10_000;
 export const DEFAULT_STALE_SCAN_PAGE_SIZE = 100;
 
-const STOP_TIMEOUT_SEC = 5;
+/** 启动 docker stop 前必须保有的最小双闸剩余寿命(5s stop + 2s 安全余量 = 7s,即已耗时 <=3s) */
+const MIN_STOP_FENCE_REMAINING_MS = STALE_ROLL_STOP_TIMEOUT_SEC * 1_000 + 2_000;
+const MAX_ELAPSED_BEFORE_STOP_MS = DRAIN_FENCE_TTL_MS - MIN_STOP_FENCE_REMAINING_MS;
 
 export interface StaleRollCursorState {
   afterId: number;
@@ -50,22 +61,9 @@ export interface SteadyDesiredRuntime extends DesiredRuntime {
   skillsDir?: string;
 }
 
-interface CandidateRow {
-  id: number;
-  userId: number;
-  containerInternalId: string;
-}
-
 interface DeploySteadySnapshot {
   stable: boolean;
   lockVersion: string | null;
-}
-
-export interface DockerContainerDiagSnapshot {
-  state: string;
-  lastWsActivity: Date | null;
-  containerInternalId: string | null;
-  openMigration: boolean;
 }
 
 export type StaleRollSkipReason =
@@ -189,7 +187,7 @@ async function selectQuietActiveCandidates(
   quietMin: number,
   scanLimit: number,
   afterId: number,
-): Promise<CandidateRow[]> {
+): Promise<StaleRollCandidateRef[]> {
   const r = await pool.query<{ id: string; user_id: string; container_internal_id: string }>(
     `SELECT c.id, c.container_internal_id, c.user_id
        FROM agent_containers c
@@ -224,44 +222,9 @@ async function selectQuietActiveCandidates(
   }));
 }
 
-export async function queryDockerContainerDiagSnapshot(
-  client: PoolClient,
-  containerId: number,
-): Promise<DockerContainerDiagSnapshot | null> {
-  const r = await client.query<{
-    state: string;
-    last_ws_activity: Date | null;
-    container_internal_id: string | null;
-    open_migration: boolean;
-  }>(
-    `SELECT c.state,
-            c.last_ws_activity,
-            c.container_internal_id,
-            EXISTS (
-              SELECT 1 FROM agent_migrations m
-               WHERE m.agent_container_id = c.id
-                 AND m.phase NOT IN ('committed', 'rolled_back')
-            ) AS open_migration
-       FROM agent_containers c
-      WHERE c.id = $1::bigint
-        AND c.runtime_channel = $2::text
-        AND c.runtime_kind = 'docker'`,
-    [String(containerId), getRuntimeChannel()],
-  );
-  if ((r.rowCount ?? 0) === 0 || !r.rows[0]) return null;
-  const rec = r.rows[0];
-  const openMig: unknown = rec.open_migration;
-  return {
-    state: rec.state,
-    lastWsActivity: rec.last_ws_activity,
-    containerInternalId: rec.container_internal_id ?? null,
-    openMigration: openMig === true || openMig === "t",
-  };
-}
-
 async function lockAndVerifyQuietCandidateRow(
   client: PoolClient,
-  row: CandidateRow,
+  row: StaleRollCandidateRef,
   quietMin: number,
 ): Promise<{ quiet: true; hostUuid: string | null } | { quiet: false }> {
   const lockedRow = await client.query<{ id: string; host_uuid: string | null }>(
@@ -300,7 +263,10 @@ async function lockAndVerifyQuietCandidateRow(
   return { quiet: true, hostUuid: lockedRow.rows[0]?.host_uuid ?? null };
 }
 
-async function classifyCandidateLockMiss(client: PoolClient, row: CandidateRow): Promise<StaleRollSkipReason> {
+async function classifyCandidateLockMiss(
+  client: PoolClient,
+  row: StaleRollCandidateRef,
+): Promise<StaleRollSkipReason> {
   try {
     const snap = await queryDockerContainerDiagSnapshot(client, row.id);
     if (!snap || snap.state !== "active" || snap.containerInternalId !== row.containerInternalId) {
@@ -312,30 +278,15 @@ async function classifyCandidateLockMiss(client: PoolClient, row: CandidateRow):
   }
 }
 
-async function runDrainRequest(
-  deps: V3SupervisorDeps,
-  status: V3ContainerStatus,
-): Promise<"accepted" | "busy" | "failed"> {
-  return deps.adminRuntimeRecycleDrain
-    ? deps.adminRuntimeRecycleDrain(status)
-    : requestRuntimeRecycleDrain(deps, status);
-}
-
 async function precheckAndDrainStaleCandidate(
   deps: V3SupervisorDeps,
-  row: CandidateRow,
+  row: StaleRollCandidateRef,
   desired: SteadyDesiredRuntime,
   now: () => number,
 ): Promise<
   | { kind: "not_stale" }
   | { kind: "skip"; reason: StaleRollSkipReason }
-  | {
-      kind: "drained";
-      status: V3ContainerStatus;
-      drainStartedAt: number;
-      drainCompletedAt: number;
-      staleReasons: string[];
-    }
+  | ({ kind: "drained"; status: V3ContainerStatus; staleReasons: string[] } & DrainWindow)
 > {
   const status = await getV3ContainerStatus(deps, row.userId);
   if (
@@ -350,7 +301,7 @@ async function precheckAndDrainStaleCandidate(
   if (!staleCheck.stale) return { kind: "not_stale" };
 
   const drainStartedAt = now();
-  const drained = await runDrainRequest(deps, status);
+  const drained = await runStaleRollDrainRequest(deps, status);
   const drainCompletedAt = now();
   if (drained === "busy") return { kind: "skip", reason: "skippedBusy" };
   if (drained !== "accepted" || drainCompletedAt - drainStartedAt >= DRAIN_COMMIT_BUDGET_MS) {
@@ -378,7 +329,7 @@ type ProtectedVerifyResult =
 
 async function verifyCandidateProtectedInTx(
   deps: V3SupervisorDeps,
-  row: CandidateRow,
+  row: StaleRollCandidateRef,
   expectedDesired: SteadyDesiredRuntime,
   expectedLockVersion: string | null,
   quietMin: number,
@@ -431,30 +382,35 @@ async function verifyCandidateProtectedInTx(
   }
 }
 
-async function reconfirmDrainAfterLateVerify(
+type FenceReadyResult =
+  | ({ kind: "ready"; hostUuid: string | null } & DrainWindow)
+  | { kind: "stop_batch" }
+  | { kind: "skip"; reason: StaleRollSkipReason };
+
+async function ensureStopWindowCoveredByFence(
   deps: V3SupervisorDeps,
-  row: CandidateRow,
+  row: StaleRollCandidateRef,
   status: V3ContainerStatus,
   expectedDesired: SteadyDesiredRuntime,
   expectedLockVersion: string | null,
   quietMin: number,
-  drainStartedAt: number,
-  drainCompletedAt: number,
+  initialWindow: DrainWindow,
   initialHostUuid: string | null,
   now: () => number,
   sleep: (ms: number) => Promise<void>,
   log: IdleSweepLogger | undefined,
-): Promise<ProtectedVerifyResult> {
-  if (now() - drainStartedAt < DRAIN_COMMIT_BUDGET_MS) {
-    return { kind: "verified", hostUuid: initialHostUuid };
+): Promise<FenceReadyResult> {
+  if (now() - initialWindow.drainStartedAt <= MAX_ELAPSED_BEFORE_STOP_MS) {
+    return { kind: "ready", hostUuid: initialHostUuid, ...initialWindow };
   }
-  const waitMs = drainCompletedAt + DRAIN_FENCE_TTL_MS + 1 - now();
+  const waitMs = initialWindow.drainCompletedAt + DRAIN_FENCE_TTL_MS + 1 - now();
   if (waitMs > 0) await sleep(Math.min(waitMs, DRAIN_FENCE_TTL_MS + 1));
 
   const reDrainStartedAt = now();
-  const redrained = await runDrainRequest(deps, status);
+  const redrained = await runStaleRollDrainRequest(deps, status);
+  const reDrainCompletedAt = now();
   if (redrained === "busy") return { kind: "skip", reason: "skippedBusy" };
-  if (redrained !== "accepted" || now() - reDrainStartedAt >= DRAIN_COMMIT_BUDGET_MS) {
+  if (redrained !== "accepted" || reDrainCompletedAt - reDrainStartedAt > MAX_ELAPSED_BEFORE_STOP_MS) {
     return { kind: "skip", reason: "skippedDrainFailed" };
   }
   const reverified = await verifyCandidateProtectedInTx(
@@ -468,154 +424,20 @@ async function reconfirmDrainAfterLateVerify(
     log,
   );
   if (reverified.kind !== "verified") return reverified;
-  if (now() - reDrainStartedAt >= DRAIN_COMMIT_BUDGET_MS) {
+  if (now() - reDrainStartedAt > MAX_ELAPSED_BEFORE_STOP_MS) {
     return { kind: "skip", reason: "skippedDrainFailed" };
   }
-  return reverified;
-}
-
-function resolveRoutableCleanupTarget(
-  deps: V3SupervisorDeps,
-  hostUuid: string | null,
-): { routable: true; isRemote: boolean } | { routable: false } {
-  const isMultiHost = typeof deps.selfHostId === "string" && deps.containerService !== undefined;
-  if (hostUuid === null && isMultiHost) return { routable: false };
-  const isRemote =
-    typeof hostUuid === "string"
-    && hostUuid !== ""
-    && typeof deps.selfHostId === "string"
-    && hostUuid !== deps.selfHostId;
-  if (isRemote && deps.containerService === undefined) return { routable: false };
-  return { routable: true, isRemote };
-}
-
-function isInspectNotFound(err: unknown): boolean {
-  if (typeof err !== "object" || err === null) return false;
-  const e = err as { statusCode?: unknown; httpStatus?: unknown };
-  return e.statusCode === 404 || e.httpStatus === 404;
-}
-
-async function isContainerConfirmedStoppedOrGone(
-  deps: V3SupervisorDeps,
-  cid: string,
-  hostUuid: string | null,
-): Promise<boolean> {
-  const target = resolveRoutableCleanupTarget(deps, hostUuid);
-  if (!target.routable) return false;
-  try {
-    const info = target.isRemote
-      ? await deps.containerService!.inspect(hostUuid!, cid)
-      : await deps.docker.getContainer(cid).inspect();
-    if ("State" in info && info.State) return info.State.Running === false;
-    if ("state" in info && typeof info.state === "object" && info.state !== null) {
-      return (info.state as { running?: unknown }).running === false;
-    }
-    return false;
-  } catch (err) {
-    return isInspectNotFound(err);
-  }
-}
-
-async function convergeRowVanishedAfterStop(
-  deps: V3SupervisorDeps,
-  row: CandidateRow,
-  log: IdleSweepLogger | undefined,
-): Promise<string | null> {
-  try {
-    const vanished = await markV3ContainerVanished(
-      deps.pool,
-      { id: row.id, container_internal_id: row.containerInternalId },
-      { requireNoOpenMigration: true },
-    );
-    if (vanished.hit) return null;
-    const checkClient = await deps.pool.connect();
-    try {
-      const snap = await queryDockerContainerDiagSnapshot(checkClient, row.id);
-      if (snap && snap.state === "active" && snap.containerInternalId === row.containerInternalId) {
-        return snap.openMigration
-          ? "open migration blocked vanish convergence after docker cleanup"
-          : "markV3ContainerVanished matched 0 rows while container row stayed active";
-      }
-      return null;
-    } finally {
-      checkClient.release();
-    }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    log?.warn?.("[v3/idleSweep] stale-runtime vanish convergence failed after stop", {
-      containerId: row.id,
-      err: msg,
-    });
-    return msg;
-  }
-}
-
-async function stopDockerThenConvergeVanished(
-  deps: V3SupervisorDeps,
-  row: CandidateRow,
-  hostUuid: string | null,
-  staleReasons: string[],
-  log: IdleSweepLogger | undefined,
-): Promise<CandidateOutcome> {
-  if (!resolveRoutableCleanupTarget(deps, hostUuid).routable) {
-    log?.warn?.("[v3/idleSweep] skipping stale-runtime roll: host_uuid unroutable or unknown in multi-host", {
-      containerId: row.id,
-      hostUuid,
-    });
-    return { kind: "skip", reason: "skippedGeneration" };
-  }
-
-  try {
-    await cleanupV3ContainerDocker(
-      deps,
-      { id: row.id, container_internal_id: row.containerInternalId },
-      STOP_TIMEOUT_SEC,
-      hostUuid,
-    );
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const stoppedOrGone = await isContainerConfirmedStoppedOrGone(deps, row.containerInternalId, hostUuid);
-    if (stoppedOrGone) {
-      await markV3ContainerVanished(
-        deps.pool,
-        { id: row.id, container_internal_id: row.containerInternalId },
-        { requireNoOpenMigration: true },
-      ).catch(() => undefined);
-    }
-    log?.warn?.("[v3/idleSweep] stale-runtime docker cleanup failed", {
-      containerId: row.id,
-      convergedVanished: stoppedOrGone,
-      err: msg,
-    });
-    return { kind: "vanished_cleanup_failed", error: msg };
-  }
-
-  const confirmedStopped = await isContainerConfirmedStoppedOrGone(deps, row.containerInternalId, hostUuid);
-  if (!confirmedStopped) {
-    log?.warn?.("[v3/idleSweep] docker cleanup returned without confirming container stopped; keeping active", {
-      containerId: row.id,
-      hostUuid,
-    });
-    return {
-      kind: "vanished_cleanup_failed",
-      error: "docker cleanup returned without confirming container stopped or gone",
-    };
-  }
-
-  const convergeErr = await convergeRowVanishedAfterStop(deps, row, log);
-  if (convergeErr !== null) return { kind: "vanished_cleanup_failed", error: convergeErr };
-
-  log?.info?.("[v3/idleSweep] recycled stale-runtime idle container", {
-    containerId: row.id,
-    userId: row.userId,
-    staleReasons,
-  });
-  return { kind: "swept" };
+  return {
+    kind: "ready",
+    hostUuid: reverified.hostUuid,
+    drainStartedAt: reDrainStartedAt,
+    drainCompletedAt: reDrainCompletedAt,
+  };
 }
 
 async function rollOneCandidate(
   deps: V3SupervisorDeps,
-  row: CandidateRow,
+  row: StaleRollCandidateRef,
   desired: SteadyDesiredRuntime,
   expectedLockVersion: string | null,
   quietMin: number,
@@ -638,23 +460,32 @@ async function rollOneCandidate(
   );
   if (firstVerify.kind !== "verified") return firstVerify;
 
-  const confirmed = await reconfirmDrainAfterLateVerify(
+  const fenced = await ensureStopWindowCoveredByFence(
     deps,
     row,
     drained.status,
     desired,
     expectedLockVersion,
     quietMin,
-    drained.drainStartedAt,
-    drained.drainCompletedAt,
+    { drainStartedAt: drained.drainStartedAt, drainCompletedAt: drained.drainCompletedAt },
     firstVerify.hostUuid,
     now,
     sleep,
     log,
   );
-  if (confirmed.kind !== "verified") return confirmed;
+  if (fenced.kind !== "ready") return fenced;
 
-  return stopDockerThenConvergeVanished(deps, row, confirmed.hostUuid, drained.staleReasons, log);
+  return stopDockerThenConvergeVanished(
+    deps,
+    row,
+    drained.status,
+    fenced.hostUuid,
+    { drainStartedAt: fenced.drainStartedAt, drainCompletedAt: fenced.drainCompletedAt },
+    drained.staleReasons,
+    now,
+    sleep,
+    log,
+  );
 }
 
 function recordRollSkip(summary: StaleRuntimeRollSummary, reason: StaleRollSkipReason): void {

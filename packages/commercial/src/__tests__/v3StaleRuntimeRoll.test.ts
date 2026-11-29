@@ -352,6 +352,7 @@ interface ContainerDockerSpec {
   labels?: Record<string, string>;
   skillsMountSource?: string;
   stopThrows?: boolean;
+  onStop?: () => Promise<void> | void;
   removeThrows?: boolean;
   createdSecAgo?: number;
 }
@@ -424,6 +425,7 @@ function makeMultiDocker(
       logs: async () => Buffer.alloc(0),
       stop: async () => {
         eventLog?.push(`docker-stop:${id}`);
+        await specs[id]?.onStop?.();
         if (specs[id]?.stopThrows) {
           const e = new Error(`stop failed: ${id}`) as Error & { statusCode: number };
           e.statusCode = 500;
@@ -432,8 +434,13 @@ function makeMultiDocker(
         runningState.set(id, false);
         stopped.push(id);
       },
-      remove: async () => {
+      remove: async (opts?: { force?: boolean }) => {
         eventLog?.push(`docker-remove:${id}`);
+        if ((runningState.get(id) ?? true) && opts?.force === false) {
+          const e = new Error(`cannot remove running container: ${id}`) as Error & { statusCode: number };
+          e.statusCode = 409;
+          throw e;
+        }
         if (specs[id]?.removeThrows) {
           const e = new Error(`remove failed: ${id}`) as Error & { statusCode: number };
           e.statusCode = 500;
@@ -999,5 +1006,77 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
     assert.equal(orphanRes.dockerOrphansRemoved, 0, "保持 active 后 orphanReconcile 不得误删本地存活容器");
     assert.equal(stopped.length, 0);
     assert.equal(removed.length, 0);
+  });
+
+  test("慢提交(7.9s)及慢 stop 失败跨过 10s 围栏后新回合进入:严禁强删仍运行容器,保持 active 且 swept=0", async () => {
+    // 场景 A:t=0 drain 成功 → t=7.9s COMMIT 返回(剩余围栏 <7s) → 必须先等 10s 到期重排空;若 t=9.5s 新回合进入则根本不发 stop/remove
+    const cidSlowCommit = makeDockerId(81);
+    const poolA = new StaleRollFakePool();
+    poolA.seedContainer({ id: 81, userId: 810, dockerId: cidSlowCommit, createdMinAgo: 300, lastWsMinAgo: 1 });
+    const hA = await createRealDrainCoordinatorHarness(8_000_000);
+    let stopCalledA = 0;
+    const dockerA = makeMultiDocker({
+      [cidSlowCommit]: {
+        labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH },
+        stopThrows: true,
+        onStop: () => { stopCalledA++; },
+      },
+    });
+    poolA.onAfterCommit = () => {
+      hA.advanceClock(7_900);
+      hA.setActiveTurns(1); // 10s 围栏到期瞬间新回合进入
+    };
+    const rA = await runIdleSweepTick(
+      {
+        docker: dockerA.docker,
+        pool: poolA as unknown as Pool,
+        image: TEST_IMAGE,
+        runtimeTuple: desiredTuple(),
+        adminRuntimeRecycleDrain: hA.drainAdapter,
+      },
+      { now: hA.getClock, sleep: hA.sleep, staleRollCursor: { afterId: 0 } },
+    );
+    assert.equal(stopCalledA, 0, "剩余双闸不足 7s 时不得直接发 docker stop");
+    assert.equal(dockerA.removed.length, 0, "严禁对在途新回合容器执行 remove");
+    assert.equal(rA.swept, 0);
+    assert.equal(rA.skippedBusy, 1);
+    assert.equal(poolA.rows[0]!.state, "active");
+
+    // 场景 B:stop 在 t=100ms 发起,但 daemon 卡顿 10.4s 后 stop 失败且期间新回合进入 → 严禁继续 force-remove,识别 busy 保持 active
+    const cidSlowStop = makeDockerId(82);
+    const poolB = new StaleRollFakePool();
+    poolB.seedContainer({ id: 82, userId: 820, dockerId: cidSlowStop, createdMinAgo: 300, lastWsMinAgo: 1 });
+    const hB = await createRealDrainCoordinatorHarness(9_000_000);
+    const dockerB = makeMultiDocker({
+      [cidSlowStop]: {
+        labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH },
+        stopThrows: true,
+        onStop: async () => {
+          hB.setActiveTurns(1);
+          await hB.sleep(10_400); // 跨过 10s 双闸窗口且新回合已进入
+        },
+      },
+    });
+    const depsB: V3SupervisorDeps = {
+      docker: dockerB.docker,
+      pool: poolB as unknown as Pool,
+      image: TEST_IMAGE,
+      runtimeTuple: desiredTuple(),
+      adminRuntimeRecycleDrain: hB.drainAdapter,
+    };
+    const rB = await runIdleSweepTick(depsB, {
+      now: hB.getClock,
+      sleep: hB.sleep,
+      staleRollCursor: { afterId: 0 },
+    });
+    assert.equal(dockerB.removed.length, 0, "stop 失败且容器仍运行时严禁执行 force-remove");
+    assert.equal(rB.swept, 0);
+    assert.equal(rB.skippedBusy, 1);
+    assert.equal(rB.errors.length, 0);
+    assert.equal(poolB.rows[0]!.state, "active");
+
+    const orphanB = await runOrphanReconcileTick(depsB, { safetyRaceWindowSec: 60 });
+    assert.equal(orphanB.dockerOrphansRemoved, 0);
+    assert.equal(dockerB.removed.length, 0);
   });
 });
