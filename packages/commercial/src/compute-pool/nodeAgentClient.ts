@@ -873,7 +873,7 @@ export async function putFile(
   target: NodeAgentTarget,
   remotePath: string,
   content: Buffer,
-  mode: number = 0o600,
+  mode = 0o600,
   ownerUid?: number,
   ownerGid?: number,
   opts?: { traceId?: string },

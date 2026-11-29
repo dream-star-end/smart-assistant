@@ -152,6 +152,7 @@ export interface ModelAuthorityContainerEnvInput {
   promptQueueEnabled: boolean;
   cc5Prepared: Cc5PreparedContainer | null;
   cc5KeyringAssignment: string | undefined;
+  legacyCc5TestEnabled?: boolean;
   selfhostEngineLocalTurns: string | undefined;
   advisorOpenEnginesRaw: string | undefined;
 }
@@ -167,9 +168,15 @@ export function appendModelAuthorityContainerEnv(
   );
   if (input.cc5Prepared) {
     env.push(
-      "OC_SELFHOST_CC5_T1555U_ENABLED=1",
-      `OC_SELFHOST_CC5_T1555U_TEST_UID=${input.uid}`,
+      "OC_SELFHOST_REMOTE_POOL_V4_ENABLED=1",
+      `OC_SELFHOST_REMOTE_POOL_V4_UID=${input.uid}`,
     );
+    if (input.legacyCc5TestEnabled) {
+      env.push(
+        "OC_SELFHOST_CC5_T1555U_ENABLED=1",
+        `OC_SELFHOST_CC5_T1555U_TEST_UID=${input.uid}`,
+      );
+    }
   }
   if (!input.promptQueueEnabled) {
     env.push(`OC_USER_ID=${String(input.uid)}`);

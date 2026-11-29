@@ -16,7 +16,7 @@ import {
   type RemotePendingToolRequest,
   type RemoteSecurityEvent,
 } from '@openclaude/protocol'
-import { REMOTE_V4_TOOL_INPUT_MAX_BYTES, validateCc5NativeToolInput } from '../cc5NativeTool.js'
+import { REMOTE_V4_TOOL_INPUT_MAX_BYTES, validateCc5NativeToolInput } from './toolCatalog.js'
 import { remotePoolNeed } from './types.js'
 
 export interface ObservedRemoteToolCall {

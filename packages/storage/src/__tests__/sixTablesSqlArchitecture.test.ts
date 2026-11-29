@@ -135,6 +135,9 @@ const WHITELIST = new Set<string>([
   // tenant session row + append a visible tapeless fallback + close the dispatch.
   // Splitting the session projection through a backend call would lose that fence.
   "packages/commercial/src/dispatch/turnDispatchReconciler.ts",
+  // OCV5-940: split of turnDispatchReconciler orphan visible-fallback projection; executes inside
+  // the exact same single atomic PG transaction under the dispatch + tenant session row lock.
+  "packages/commercial/src/dispatch/visibleFallbackProjection.ts",
   "scripts/v5-sessions-backfill-pg.ts",
   "scripts/v5-sessions-spill-archive.ts",
   "scripts/sessions-fix-oversized.ts",

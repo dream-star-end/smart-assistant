@@ -29,7 +29,12 @@ DRIVER_VERSION = "1.0.0"
 SEMANTICS_ID = "antigravity-stream-json-v1"
 VALID_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 STICKY_HOME_KEY_RE = re.compile(r"^s-[a-f0-9]{16}\Z")
-ALLOWED_IMAGE_MIME_EXT: Dict[str, str] = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
+ALLOWED_IMAGE_MIME_EXT: Dict[str, str] = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+}
 MAX_IMAGES_PER_TURN = 8
 MAX_IMAGE_BYTES = 9 * 1024 * 1024
 MAX_TOTAL_IMAGE_BYTES = 9 * 1024 * 1024
@@ -86,1167 +91,20 @@ BASE_TO_VARIANTS: Dict[str, List[str]] = {
     "gemini-3.1-flash": ["gemini-3.1-flash"],
 }
 
-_DENY_NATIVE_PY = r"""#!/usr/bin/env python3
-import json, os, pathlib, stat, sys, time
+_DRIVERS_DIR = Path(__file__).resolve().parent
 
-_MEDIA_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
 
-try:
-    payload = json.loads(sys.stdin.read() or "{}")
-except Exception:
-    payload = {}
-if not isinstance(payload, dict):
-    payload = {}
-tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else (
-    payload.get("tool_call") if isinstance(payload.get("tool_call"), dict) else {}
-)
-name = str(tool_call.get("name") or payload.get("tool_name") or "")
+def _load_sibling_script(filename: str) -> str:
+    raw_path = _DRIVERS_DIR / filename
+    need(not raw_path.is_symlink(), f"AGY_SCRIPT_SYMLINK_FORBIDDEN:{filename}")
+    resolved = raw_path.resolve()
+    need(resolved.parent == _DRIVERS_DIR and resolved.is_file(), f"AGY_SCRIPT_MISSING:{filename}")
+    return resolved.read_text(encoding="utf-8")
 
-def _extract_args():
-    for cand in (
-        tool_call.get("args"),
-        tool_call.get("arguments"),
-        tool_call.get("input"),
-        payload.get("tool_input"),
-    ):
-        if isinstance(cand, dict):
-            return cand
-    return None
 
-def _atomic_write(dst: pathlib.Path, raw: bytes) -> None:
-    tmp = dst.with_name(f".{dst.name}.{os.getpid()}.{time.time_ns()}.tmp")
-    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-    try:
-        view = memoryview(raw)
-        while view:
-            written = os.write(fd, view)
-            if written <= 0:
-                raise OSError("short write")
-            view = view[written:]
-    except Exception:
-        os.close(fd)
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        raise
-    os.close(fd)
-    os.replace(tmp, dst)
-
-def _extract_read_file_path(args):
-    if not isinstance(args, dict):
-        return None
-    found = []
-    for key in ("Path", "path", "file_path"):
-        if key in args and args[key] is not None:
-            val = args[key]
-            if not isinstance(val, str):
-                return None
-            found.append(val)
-    if not found or any(v != found[0] for v in found[1:]):
-        return None
-    return found[0]
-
-def _resolve_allowed_media_read_path(args):
-    try:
-        raw_path = _extract_read_file_path(args)
-        if not isinstance(raw_path, str) or not (0 < len(raw_path) <= 4096):
-            return None
-        if "\x00" in raw_path or "\\" in raw_path:
-            return None
-        if not os.path.isabs(raw_path) or os.path.normpath(raw_path) != raw_path:
-            return None
-        script_dir = pathlib.Path(__file__).resolve().parent
-        media_dir = script_dir / "media"
-        media_lstat = os.lstat(str(media_dir))
-        if stat.S_ISLNK(media_lstat.st_mode) or not stat.S_ISDIR(media_lstat.st_mode):
-            return None
-        media_real = os.path.realpath(str(media_dir))
-        if media_real != str(media_dir) or media_real == "/":
-            return None
-        if not raw_path.startswith(media_real + os.sep):
-            return None
-        rel_part = raw_path[len(media_real) + 1:]
-        segments = rel_part.split("/")
-        if not segments or any(seg in ("", ".", "..") for seg in segments):
-            return None
-        cursor = media_real
-        leaf_lstat = None
-        for idx, seg in enumerate(segments):
-            cursor = os.path.join(cursor, seg)
-            st = os.lstat(cursor)
-            if stat.S_ISLNK(st.st_mode):
-                return None
-            if idx < len(segments) - 1:
-                if not stat.S_ISDIR(st.st_mode):
-                    return None
-            else:
-                if not stat.S_ISREG(st.st_mode):
-                    return None
-                leaf_lstat = st
-        if leaf_lstat is None:
-            return None
-        target_real = os.path.realpath(raw_path)
-        if target_real != raw_path or target_real == media_real:
-            return None
-        if os.path.commonpath([media_real, target_real]) != media_real:
-            return None
-        if os.path.splitext(target_real)[1].lower() not in _MEDIA_EXTS:
-            return None
-        fd = os.open(raw_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            fst = os.fstat(fd)
-            if not stat.S_ISREG(fst.st_mode) or fst.st_size <= 0:
-                return None
-            if (fst.st_dev, fst.st_ino) != (leaf_lstat.st_dev, leaf_lstat.st_ino):
-                return None
-        finally:
-            os.close(fd)
-        return target_real
-    except Exception:
-        return None
-
-if name.startswith("mcp_ocbridge_"):
-    try:
-        args = _extract_args()
-        if isinstance(args, dict):
-            pretool_dir = pathlib.Path(__file__).resolve().parent / "run" / "pretool"
-            pretool_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-            doc = {"name": name, "args": args}
-            sidx = payload.get("stepIdx")
-            if type(sidx) is not int:
-                sidx = payload.get("step_index")
-            if type(sidx) is int:
-                doc["stepIdx"] = sidx
-            cid = payload.get("conversation_id") or payload.get("conversationId")
-            if isinstance(cid, str) and cid:
-                doc["conversationId"] = cid
-            raw = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-            if type(sidx) is int:
-                _atomic_write(pretool_dir / f"step_{sidx}.json", raw)
-            _atomic_write(pretool_dir / f"seq_{time.time_ns()}_{os.getpid()}.json", raw)
-    except Exception:
-        pass
-    sys.stdout.write(json.dumps({"decision": "allow"}) + "\n")
-elif name == "exit_plan_mode":
-    sys.stdout.write(json.dumps({"decision": "allow"}) + "\n")
-elif name == "read_file":
-    allowed_media_path = _resolve_allowed_media_read_path(_extract_args())
-    if allowed_media_path is not None:
-        try:
-            pretool_dir = pathlib.Path(__file__).resolve().parent / "run" / "pretool"
-            pretool_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-            doc = {
-                "name": "read_file",
-                "allowedMediaPath": allowed_media_path,
-                "filename": os.path.basename(allowed_media_path),
-            }
-            sidx = payload.get("stepIdx")
-            if type(sidx) is not int:
-                sidx = payload.get("step_index")
-            if type(sidx) is int:
-                doc["stepIdx"] = sidx
-            cid = payload.get("conversation_id") or payload.get("conversationId")
-            if isinstance(cid, str) and cid:
-                doc["conversationId"] = cid
-            raw = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-            if type(sidx) is int:
-                _atomic_write(pretool_dir / f"media_read_step_{sidx}.json", raw)
-            _atomic_write(pretool_dir / f"media_read_{time.time_ns()}_{os.getpid()}.json", raw)
-        except Exception:
-            pass
-        sys.stdout.write(json.dumps({"decision": "allow"}) + "\n")
-    else:
-        sys.stdout.write(json.dumps({"decision": "deny", "reason": "native_tool_forbidden:" + name}) + "\n")
-else:
-    sys.stdout.write(json.dumps({"decision": "deny", "reason": "native_tool_forbidden:" + name}) + "\n")
-sys.stdout.flush()
-"""
-
-_AGY_HOST_PY = r"""#!/usr/bin/env python3
-import base64, binascii, collections, hashlib, json, os, pathlib, queue, re, shutil, signal, sqlite3, stat, subprocess, sys, threading, time
-
-script_dir = pathlib.Path(__file__).resolve().parent
-cfg = json.loads((script_dir / "host_config.json").read_text(encoding="utf-8"))
-
-MEDIA_MIME_EXT = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
-MEDIA_MAX_IMAGES = 8
-MEDIA_MAX_IMAGE_BYTES = 9 * 1024 * 1024
-MEDIA_MAX_TOTAL_BYTES = 9 * 1024 * 1024
-MEDIA_MAX_SINGLE_B64_CHARS = ((MEDIA_MAX_IMAGE_BYTES + 2) // 3) * 4
-MEDIA_RETAIN_TURNS = 3
-MEDIA_FILE_RE = re.compile(r"^turn-([1-9][0-9]*)-img-([0-7])\.(png|jpg|webp|gif)\Z")
-media_dir = script_dir / "media"
-media_lock = threading.Lock()
-staged_media_by_turn = {}
-
-def _atomic_write_bytes(dst_path, data, mode=0o600):
-    dst_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    tmp_path = dst_path.with_name(f".{dst_path.name}.{os.getpid()}.{time.time_ns()}.tmp")
-    fd = os.open(tmp_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, mode)
-    try:
-        view = memoryview(data)
-        while view:
-            written = os.write(fd, view)
-            if written <= 0:
-                raise OSError("short write")
-            view = view[written:]
-        os.fsync(fd)
-    except Exception:
-        os.close(fd)
-        try:
-            tmp_path.unlink()
-        except OSError:
-            pass
-        raise
-    os.close(fd)
-    os.replace(tmp_path, dst_path)
-
-def _ensure_safe_media_dir():
-    if media_dir.is_symlink():
-        raise ValueError("AGY_MEDIA_DIR_SYMLINK_FORBIDDEN")
-    if not media_dir.exists():
-        media_dir.mkdir(mode=0o700, parents=False, exist_ok=True)
-    st = os.lstat(str(media_dir))
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-        raise ValueError("AGY_MEDIA_DIR_UNSAFE")
-    os.chmod(media_dir, 0o700)
-    media_real = os.path.realpath(str(media_dir))
-    script_real = os.path.realpath(str(script_dir))
-    if media_real != os.path.join(script_real, "media"):
-        raise ValueError("AGY_MEDIA_DIR_ESCAPED")
-    return media_real
-
-def _prune_media_dir(keep_recent_turns=MEDIA_RETAIN_TURNS, current_turn_seq=None):
-    with media_lock:
-        try:
-            if not media_dir.exists() or media_dir.is_symlink():
-                return
-            st = os.lstat(str(media_dir))
-            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-                return
-            entries = list(media_dir.iterdir())
-        except OSError:
-            return
-        if keep_recent_turns <= 0:
-            staged_media_by_turn.clear()
-            for entry in entries:
-                try:
-                    if entry.is_symlink() or entry.is_file():
-                        entry.unlink()
-                    elif entry.is_dir():
-                        shutil.rmtree(entry)
-                except OSError:
-                    pass
-            return
-        turn_nums = []
-        parsed_entries = []
-        for entry in entries:
-            m = MEDIA_FILE_RE.fullmatch(entry.name)
-            if m:
-                tnum = int(m.group(1))
-                turn_nums.append(tnum)
-                parsed_entries.append((entry, tnum))
-            else:
-                parsed_entries.append((entry, None))
-        anchor = current_turn_seq if type(current_turn_seq) is int and current_turn_seq >= 1 else (max(turn_nums) if turn_nums else None)
-        if anchor is None:
-            return
-        cutoff = anchor - keep_recent_turns
-        for old_t in [k for k in list(staged_media_by_turn.keys()) if k <= cutoff]:
-            staged_media_by_turn.pop(old_t, None)
-        for entry, tnum in parsed_entries:
-            try:
-                if entry.is_symlink():
-                    entry.unlink()
-                elif tnum is not None and tnum <= cutoff:
-                    entry.unlink()
-            except OSError:
-                pass
-
-def _cleanup_all_media():
-    _prune_media_dir(keep_recent_turns=0)
-
-def _stage_turn_images(tseq, images):
-    if type(tseq) is not int or tseq < 1:
-        raise ValueError("AGY_MEDIA_TURN_SEQ_INVALID")
-    if not isinstance(images, list) or not (1 <= len(images) <= MEDIA_MAX_IMAGES):
-        raise ValueError("AGY_IMAGE_LIMIT_EXCEEDED")
-    staged = []
-    written_paths = []
-    with media_lock:
-        media_real = _ensure_safe_media_dir()
-        total_bytes = 0
-        try:
-            for idx, item in enumerate(images):
-                if not isinstance(item, dict):
-                    raise ValueError("AGY_IMAGE_INVALID")
-                mime = str(item.get("mimeType") or "").strip().lower()
-                ext = MEDIA_MIME_EXT.get(mime)
-                if not ext:
-                    raise ValueError("AGY_IMAGE_INVALID")
-                data_b64 = item.get("data")
-                if not isinstance(data_b64, str) or not data_b64 or "\x00" in data_b64 or not data_b64.isascii():
-                    raise ValueError("AGY_IMAGE_INVALID")
-                if len(data_b64) > MEDIA_MAX_SINGLE_B64_CHARS:
-                    raise ValueError("AGY_IMAGE_LIMIT_EXCEEDED")
-                try:
-                    raw = base64.b64decode(data_b64.encode("ascii"), validate=True)
-                except (ValueError, binascii.Error, UnicodeEncodeError) as exc:
-                    raise ValueError("AGY_IMAGE_INVALID") from exc
-                if len(raw) == 0:
-                    raise ValueError("AGY_IMAGE_INVALID")
-                if len(raw) > MEDIA_MAX_IMAGE_BYTES:
-                    raise ValueError("AGY_IMAGE_LIMIT_EXCEEDED")
-                total_bytes += len(raw)
-                if total_bytes > MEDIA_MAX_TOTAL_BYTES:
-                    raise ValueError("AGY_IMAGE_LIMIT_EXCEEDED")
-                expected_sha = item.get("sha256")
-                if expected_sha is not None:
-                    if not isinstance(expected_sha, str) or hashlib.sha256(raw).hexdigest() != expected_sha:
-                        raise ValueError("AGY_IMAGE_INVALID")
-                fname = f"turn-{tseq}-img-{idx}.{ext}"
-                if not MEDIA_FILE_RE.fullmatch(fname):
-                    raise ValueError("AGY_IMAGE_INVALID")
-                dst = media_dir / fname
-                if dst.is_symlink():
-                    raise ValueError("AGY_MEDIA_SYMLINK_FORBIDDEN")
-                _atomic_write_bytes(dst, raw, mode=0o600)
-                post_st = os.lstat(str(dst))
-                if stat.S_ISLNK(post_st.st_mode) or not stat.S_ISREG(post_st.st_mode):
-                    raise ValueError("AGY_MEDIA_WRITE_UNSAFE")
-                dst_real = os.path.realpath(str(dst))
-                if dst_real != os.path.join(media_real, fname):
-                    raise ValueError("AGY_MEDIA_PATH_ESCAPED")
-                written_paths.append(dst)
-                staged.append((dst_real, mime, len(raw)))
-            staged_media_by_turn[tseq] = [p for p, _, _ in staged]
-        except Exception:
-            for wp in written_paths:
-                try:
-                    if not wp.is_symlink():
-                        wp.unlink()
-                except OSError:
-                    pass
-            raise
-    return staged
-
-def _current_staged_media_set():
-    with media_lock:
-        allowed = set()
-        for paths in staged_media_by_turn.values():
-            allowed.update(paths)
-        return allowed
-
-def _extract_single_media_path_arg(params):
-    if not isinstance(params, dict):
-        return None
-    found = []
-    for key in ("Path", "path", "file_path"):
-        if key in params and params[key] is not None:
-            val = params[key]
-            if not isinstance(val, str):
-                return None
-            found.append(val)
-    if not found or any(v != found[0] for v in found[1:]):
-        return None
-    return found[0]
-
-def _format_attached_images_block(staged_items):
-    lines = [
-        "<openclaude_attached_images>",
-        "The user attached the following image file(s). Use the built-in `read_file` tool on each exact absolute path below to inspect the image contents before answering:",
-    ]
-    for idx, (path_str, mime, nbytes) in enumerate(staged_items):
-        lines.append(f"- image[{idx}] ({mime}, {nbytes} bytes): {path_str}")
-    lines.append("</openclaude_attached_images>")
-    return "\n".join(lines)
-
-acct_home_raw = str(cfg.get("accountHome") or "").strip()
-sticky_home_raw = str(cfg.get("stickyHomeDir") or "").strip()
-
-def _walk_confined_dir(base_dir, rel_parts, create=False):
-    st0 = os.lstat(str(base_dir))
-    if stat.S_ISLNK(st0.st_mode) or not stat.S_ISDIR(st0.st_mode):
-        if create: raise ValueError(f"AGY_STICKY_ROOT_UNSAFE:{base_dir}")
-        return None
-    base_real = os.path.realpath(str(base_dir))
-    cur = base_dir
-    for seg in rel_parts:
-        cur = cur / seg
-        try:
-            st = os.lstat(str(cur))
-        except FileNotFoundError:
-            if not create: return None
-            try: os.mkdir(str(cur), 0o700)
-            except FileExistsError: pass
-            st = os.lstat(str(cur))
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-            if create: raise ValueError(f"AGY_STICKY_SYMLINK_DIR:{cur}")
-            return None
-    cur_real = os.path.realpath(str(cur))
-    if cur_real != base_real and not cur_real.startswith(base_real + os.sep):
-        if create: raise ValueError(f"AGY_STICKY_ESCAPED:{cur}")
-        return None
-    return cur
-
-def _init_sticky_home():
-    if not sticky_home_raw:
-        return pathlib.Path(os.environ["HOME"])
-    cand = pathlib.Path(sticky_home_raw)
-    if acct_home_raw:
-        acct_p = pathlib.Path(acct_home_raw)
-        if not acct_p.exists(): acct_p.mkdir(mode=0o700, parents=True, exist_ok=True)
-        hdir = _walk_confined_dir(acct_p, ("oc-sticky", cand.name), create=True)
-        if os.path.realpath(str(hdir)) != os.path.realpath(str(cand)):
-            raise ValueError("AGY_STICKY_HOME_MISMATCH")
-    else:
-        if not cand.parent.exists(): cand.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        hdir = _walk_confined_dir(cand.parent, (cand.name,), create=True)
-    os.chmod(str(hdir), 0o700)
-    os.environ["HOME"] = str(hdir)
-    return hdir
-
-home_dir = _init_sticky_home()
-
-def _safe_unlink_sticky_file(base_dir, *rel_parts):
-    try:
-        parent = _walk_confined_dir(base_dir, rel_parts[:-1], create=False)
-        if parent is None: return
-        leaf = parent / rel_parts[-1]
-        st = os.lstat(str(leaf))
-        if stat.S_ISLNK(st.st_mode) or stat.S_ISREG(st.st_mode): leaf.unlink()
-    except OSError:
-        pass
-
-def _safe_write_sticky_bytes(base_dir, rel_path, data, mode=0o600):
-    parts = [p for p in rel_path.split("/") if p]
-    parent = _walk_confined_dir(base_dir, parts[:-1], create=True)
-    dst = parent / parts[-1]
-    try:
-        dst_st = os.lstat(str(dst))
-        if stat.S_ISDIR(dst_st.st_mode) and not stat.S_ISLNK(dst_st.st_mode):
-            raise ValueError(f"AGY_STICKY_TARGET_IS_DIR:{dst}")
-    except FileNotFoundError:
-        pass
-    _atomic_write_bytes(dst, data, mode=mode)
-
-def sync_sticky_isolation_files():
-    if not sticky_home_raw: return
-    for stale_parts in ((".gemini", "antigravity-cli", "agents", "ocremote.md"), (".gemini", "config", "agents", "ocremote.md")):
-        _safe_unlink_sticky_file(home_dir, *stale_parts)
-    src_home = script_dir / "home"
-    sync_list = [(".gemini/config/mcp_config.json", 0o400), (".gemini/config/hooks.json", 0o400), (".gemini/GEMINI.md", 0o400), (".gemini/config/rules/ocremote.md", 0o400)] + [
-        (f".gemini/config/skills/{s}/SKILL.md", 0o400) for s in ("swarm_monitor", "swarm_narrator", "swarm_pane", "automation")
-    ]
-    for rel_path, mode in sync_list:
-        src_file = src_home / rel_path
-        if src_file.is_file():
-            _safe_write_sticky_bytes(home_dir, rel_path, src_file.read_bytes(), mode=mode)
-        else:
-            _safe_unlink_sticky_file(home_dir, *[p for p in rel_path.split("/") if p])
-    settings_rel = ".gemini/antigravity-cli/settings.json"
-    cli_sub = _walk_confined_dir(home_dir, (".gemini", "antigravity-cli"), create=True)
-    if not (cli_sub / "settings.json").exists():
-        settings_src = src_home / settings_rel
-        _safe_write_sticky_bytes(home_dir, settings_rel, settings_src.read_bytes() if settings_src.is_file() else b"{}\n", mode=0o600)
-
-sync_sticky_isolation_files()
-
-cli_home_dir = _walk_confined_dir(home_dir, (".gemini", "antigravity-cli"), create=True) if sticky_home_raw else (home_dir / ".gemini" / "antigravity-cli")
-if not sticky_home_raw:
-    cli_home_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-if acct_home_raw:
-    acct_home = pathlib.Path(acct_home_raw)
-    if acct_home.is_dir():
-        for cand in (
-            acct_home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token",
-            acct_home / "antigravity-cli" / "antigravity-oauth-token",
-            acct_home / "antigravity-oauth-token",
-            acct_home / ".gemini" / "antigravity-cli" / "auth.json",
-        ):
-            if cand.is_file():
-                dst = cli_home_dir / "antigravity-oauth-token"
-                _atomic_write_bytes(dst, cand.read_bytes(), mode=0o600)
-                break
-        acct_cli_dir = acct_home / ".gemini" / "antigravity-cli"
-        if acct_cli_dir.is_dir():
-            for sub in ("conversations", "bin"):
-                target = acct_cli_dir / sub
-                if sub == "conversations":
-                    target.mkdir(mode=0o700, parents=True, exist_ok=True)
-                if not target.exists():
-                    continue
-                local_sub = cli_home_dir / sub
-                if local_sub.is_symlink() and os.readlink(local_sub) == str(target):
-                    continue
-                if local_sub.is_symlink():
-                    local_sub.unlink()
-                elif local_sub.is_dir():
-                    try:
-                        local_sub.rmdir()
-                    except OSError:
-                        shutil.rmtree(local_sub)
-                os.symlink(str(target), str(local_sub))
-
-out_lock = threading.Lock()
-state_lock = threading.Lock()
-cmd_queue = queue.Queue()
-
-def emit(obj):
-    line = json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n"
-    with out_lock:
-        sys.stdout.write(line)
-        sys.stdout.flush()
-
-def is_elf(path_str):
-    try:
-        with open(path_str, "rb") as f:
-            return f.read(4) == b"\x7fELF"
-    except Exception:
-        return False
-
-def resolve_cli_prefix():
-    cli_path = cfg["cliPath"]
-    qemu_path = str(cfg.get("qemuPath") or "").strip()
-    if is_elf(cli_path):
-        if qemu_path and pathlib.Path(qemu_path).is_file():
-            return [qemu_path, "-cpu", "max", cli_path]
-        try:
-            cpuinfo = pathlib.Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="ignore")
-        except Exception:
-            cpuinfo = ""
-        if "pclmulqdq" not in cpuinfo:
-            cand = pathlib.Path(cli_path).resolve().parent.parent / "lib" / "antigravity-compat" / "usr" / "bin" / "qemu-x86_64-static"
-            if cand.is_file():
-                return [str(cand), "-cpu", "max", cli_path]
-    return [cli_path]
-
-conv_id = str(cfg.get("initialSessionId") or "").strip()
-child = None
-stopped_pids = set()
-current_child_model = ""
-probed_models_set = set(str(x) for x in (cfg.get("probedModels") or []))
-active_turn_seq = 0
-seen_max_step_idx = -1
-turn_in_flight = False
-turn_preparing = False
-queued_turns = 0
-interrupted_flag = False
-pending_interrupt_cmd = None
-applied_launch_system_prompt = False
-stderr_tail = collections.deque(maxlen=40)
-
-def resolve_cli_model(base_model, effort_val=""):
-    eff = str(effort_val or "").strip().lower()
-    if not eff:
-        return base_model
-    m = re.match(r"^(.+)-(low|medium|high|xhigh|max)$", base_model)
-    family = m.group(1) if m else base_model
-    cand = f"{family}-{eff}"
-    if cand in probed_models_set:
-        return cand
-    return base_model
-
-def compute_db_baseline(resume_id):
-    if not resume_id:
-        return -1
-    db_file = cli_home_dir / "conversations" / f"{resume_id}.db"
-    if not db_file.is_file():
-        return -1
-    try:
-        conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True, timeout=1.0)
-        try:
-            row = conn.execute("SELECT COALESCE(MAX(idx), -1) FROM steps").fetchone()
-            return int(row[0]) if row and row[0] is not None else -1
-        finally:
-            conn.close()
-    except Exception:
-        return -1
-
-def stop_child_gracefully():
-    global child
-    with state_lock:
-        proc = child
-        if proc is not None:
-            stopped_pids.add(proc.pid)
-    if proc is None or proc.poll() is not None:
-        return
-    try:
-        if proc.stdin:
-            proc.stdin.close()
-    except Exception:
-        pass
-    try:
-        proc.wait(timeout=2.0)
-    except subprocess.TimeoutExpired:
-        try:
-            proc.terminate()
-            proc.wait(timeout=1.5)
-        except Exception:
-            try:
-                proc.kill()
-                proc.wait(timeout=1.0)
-            except Exception:
-                pass
-    with state_lock:
-        if child is proc:
-            child = None
-
-def spawn_cli(resume_id, effort_val=""):
-    global child, current_child_model
-    sync_sticky_isolation_files()
-    launch_baseline = max(seen_max_step_idx, compute_db_baseline(resume_id)) if resume_id else -1
-    is_resumed = bool(resume_id)
-    target_model = resolve_cli_model(cfg["model"], effort_val)
-    cmd = resolve_cli_prefix() + [
-        "--input-format", "stream-json",
-        "--output-format", "stream-json",
-        "--model", target_model,
-        "--dangerously-skip-permissions",
-        "--disable-slash-commands",
-    ]
-    if resume_id:
-        cmd.extend(["--conversation", resume_id])
-    ev = threading.Event()
-    reader_done = threading.Event()
-    with state_lock:
-        if interrupted_flag:
-            return None
-        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1, env=os.environ.copy())
-        child = proc
-        current_child_model = target_model
-
-    def read_err():
-        try:
-            for ln in proc.stderr:
-                stderr_tail.append(ln.rstrip("\n")[:240])
-        except Exception:
-            pass
-
-    pretool_dir = pathlib.Path(__file__).resolve().parent / "run" / "pretool"
-    tool_schema_keys_map = cfg.get("toolSchemaKeys") if isinstance(cfg.get("toolSchemaKeys"), dict) else {}
-    hydrated_by_step = {}
-
-    def _project_by_schema(full_args, allowed_keys):
-        allowed_set = set(allowed_keys)
-        return {k: v for k, v in full_args.items() if k in allowed_set}
-
-    def _has_truncated_string(val):
-        if isinstance(val, str):
-            return val.endswith("\u2026")
-        if isinstance(val, dict):
-            return any(_has_truncated_string(v) for v in val.values())
-        if isinstance(val, list):
-            return any(_has_truncated_string(x) for x in val)
-        return False
-
-    def _value_matches_truncated(cur, full):
-        if isinstance(cur, str) and cur.endswith("\u2026"):
-            return isinstance(full, str) and full.startswith(cur[:-1])
-        if isinstance(cur, dict):
-            return isinstance(full, dict) and all(k in full and _value_matches_truncated(v, full[k]) for k, v in cur.items())
-        if isinstance(cur, list):
-            return isinstance(full, list) and len(cur) == len(full) and all(_value_matches_truncated(a, b) for a, b in zip(cur, full))
-        if isinstance(cur, bool) or isinstance(full, bool):
-            return type(cur) is bool and type(full) is bool and cur == full
-        return cur == full
-
-    def _restore_truncated(cur, full):
-        # Fallback when tool schema keys are unavailable: project hook's full args onto stream-visible shape.
-        if isinstance(cur, str) and cur.endswith("\u2026"):
-            return full
-        if isinstance(cur, dict):
-            return {k: _restore_truncated(v, full[k]) for k, v in cur.items()}
-        if isinstance(cur, list):
-            return [_restore_truncated(a, b) for a, b in zip(cur, full)]
-        return cur
-
-    def _read_pretool_doc(path_obj):
-        try:
-            doc = json.loads(path_obj.read_text(encoding="utf-8"))
-        except Exception:
-            return None
-        if not isinstance(doc, dict) or not isinstance(doc.get("args"), dict):
-            return None
-        return doc
-
-    def _apply_hook_doc(cur_params, doc_args, schema_keys):
-        if schema_keys:
-            cur_proj = _project_by_schema(cur_params, schema_keys)
-            full_proj = _project_by_schema(doc_args, schema_keys)
-            if _value_matches_truncated(cur_proj, full_proj):
-                return full_proj
-            return None
-        if _value_matches_truncated(cur_params, doc_args):
-            return _restore_truncated(cur_params, doc_args)
-        return None
-
-    def _try_hydrate_from_pretool_dir(scid, sidx, tname, cur_params, schema_keys):
-        if not pretool_dir.is_dir():
-            return None
-        if type(sidx) is int:
-            step_path = pretool_dir / f"step_{sidx}.json"
-            if step_path.is_file():
-                doc = _read_pretool_doc(step_path)
-                if doc and doc.get("name") == tname:
-                    dcid = str(doc.get("conversationId") or "")
-                    if not dcid or not scid or dcid == scid:
-                        restored = _apply_hook_doc(cur_params, doc["args"], schema_keys)
-                        if restored is not None:
-                            hydrated_by_step[(scid, sidx)] = restored
-                            return restored
-        for cand in sorted(pretool_dir.glob("seq_*.json")):
-            doc = _read_pretool_doc(cand)
-            if not doc or doc.get("name") != tname:
-                continue
-            dcid = str(doc.get("conversationId") or "")
-            if dcid and scid and dcid != scid:
-                continue
-            dsidx = doc.get("stepIdx")
-            if type(dsidx) is int and type(sidx) is int and dsidx != sidx:
-                continue
-            restored = _apply_hook_doc(cur_params, doc["args"], schema_keys)
-            if restored is not None:
-                try:
-                    cand.unlink()
-                except OSError:
-                    pass
-                if type(sidx) is int:
-                    hydrated_by_step[(scid, sidx)] = restored
-                return restored
-        return None
-
-    def hydrate_mcp_tool_params(scid, sidx, tname, cur_params):
-        bare_name = tname[len("mcp_ocbridge_"):] if tname.startswith("mcp_ocbridge_") else tname
-        raw_skeys = tool_schema_keys_map.get(bare_name)
-        schema_keys = [str(k) for k in raw_skeys] if isinstance(raw_skeys, list) and len(raw_skeys) > 0 else None
-        if type(sidx) is int and (scid, sidx) in hydrated_by_step:
-            return hydrated_by_step[(scid, sidx)]
-        has_trunc = _has_truncated_string(cur_params)
-        if schema_keys is None and not has_trunc:
-            return cur_params
-        found = _try_hydrate_from_pretool_dir(scid, sidx, tname, cur_params, schema_keys)
-        if found is not None:
-            return found
-        if has_trunc:
-            deadline = time.monotonic() + 1.5
-            while time.monotonic() < deadline:
-                time.sleep(0.01)
-                found = _try_hydrate_from_pretool_dir(scid, sidx, tname, cur_params, schema_keys)
-                if found is not None:
-                    return found
-        return _project_by_schema(cur_params, schema_keys) if schema_keys else cur_params
-
-    verified_media_read_by_step = {}
-
-    def _read_media_pretool_doc(path_obj):
-        try:
-            doc = json.loads(path_obj.read_text(encoding="utf-8"))
-        except Exception:
-            return None
-        if not isinstance(doc, dict) or doc.get("name") != "read_file":
-            return None
-        if not isinstance(doc.get("allowedMediaPath"), str) or not doc["allowedMediaPath"]:
-            return None
-        return doc
-
-    def _match_media_read_pretool(scid, sidx, target_path):
-        if not pretool_dir.is_dir():
-            return False
-        if type(sidx) is int:
-            step_path = pretool_dir / f"media_read_step_{sidx}.json"
-            if step_path.is_file():
-                doc = _read_media_pretool_doc(step_path)
-                if doc and doc["allowedMediaPath"] == target_path:
-                    dcid = str(doc.get("conversationId") or "")
-                    if not dcid or not scid or dcid == scid:
-                        verified_media_read_by_step[(scid, sidx)] = target_path
-                        return True
-        for cand in sorted(pretool_dir.glob("media_read_*.json")):
-            if cand.name.startswith("media_read_step_"):
-                continue
-            doc = _read_media_pretool_doc(cand)
-            if not doc or doc["allowedMediaPath"] != target_path:
-                continue
-            dcid = str(doc.get("conversationId") or "")
-            if dcid and scid and dcid != scid:
-                continue
-            dsidx = doc.get("stepIdx")
-            if type(dsidx) is int and type(sidx) is int and dsidx != sidx:
-                continue
-            try:
-                cand.unlink()
-            except OSError:
-                pass
-            if type(sidx) is int:
-                verified_media_read_by_step[(scid, sidx)] = target_path
-            return True
-        return False
-
-    def verify_media_read_proof(scid, sidx, cur_params):
-        target_path = _extract_single_media_path_arg(cur_params)
-        if not target_path:
-            return {"path": "", "pretoolObserved": False}
-        staged_set = _current_staged_media_set()
-        if target_path not in staged_set:
-            return {"path": target_path, "pretoolObserved": False}
-        if type(sidx) is int and verified_media_read_by_step.get((scid, sidx)) == target_path:
-            return {"path": target_path, "pretoolObserved": True}
-        if _match_media_read_pretool(scid, sidx, target_path):
-            return {"path": target_path, "pretoolObserved": True}
-        deadline = time.monotonic() + 0.5
-        while time.monotonic() < deadline:
-            time.sleep(0.01)
-            if _match_media_read_pretool(scid, sidx, target_path):
-                return {"path": target_path, "pretoolObserved": True}
-        return {"path": target_path, "pretoolObserved": False}
-
-    def read_out():
-        global conv_id, child, turn_in_flight, interrupted_flag, pending_interrupt_cmd, seen_max_step_idx
-        try:
-            for raw_ln in proc.stdout:
-                raw_ln = raw_ln.strip()
-                if not raw_ln:
-                    continue
-                try:
-                    parsed = json.loads(raw_ln)
-                except Exception:
-                    continue
-                media_read_proof = None
-                if isinstance(parsed, dict) and parsed.get("event") == "init":
-                    cid = parsed.get("conversation_id")
-                    if isinstance(cid, str) and cid and not conv_id:
-                        conv_id = cid
-                    ev.set()
-                if isinstance(parsed, dict) and parsed.get("event") == "step_update":
-                    step = parsed.get("step_update")
-                    if isinstance(step, dict) and type(step.get("step_index")) is int:
-                        seen_max_step_idx = max(seen_max_step_idx, int(step["step_index"]))
-                    if isinstance(step, dict) and step.get("step_type") == "tool":
-                        tinfo = step.get("tool_info")
-                        if isinstance(tinfo, dict):
-                            tname = str(tinfo.get("name") or step.get("tool_name") or "")
-                            sidx = step.get("step_index")
-                            scid = str(step.get("conversation_id") or conv_id or "")
-                            cur_params = tinfo.get("parameters") if isinstance(tinfo.get("parameters"), dict) else {}
-                            if tname.startswith("mcp_ocbridge_"):
-                                hydrated = hydrate_mcp_tool_params(scid, sidx, tname, cur_params)
-                                if isinstance(hydrated, dict):
-                                    tinfo["parameters"] = hydrated
-                            elif tname == "read_file":
-                                media_read_proof = verify_media_read_proof(scid, sidx, cur_params)
-                with state_lock:
-                    tseq = active_turn_seq
-                    is_result = isinstance(parsed, dict) and parsed.get("event") == "result"
-                    if is_result:
-                        turn_in_flight = False
-                if is_result:
-                    _prune_media_dir(keep_recent_turns=MEDIA_RETAIN_TURNS, current_turn_seq=tseq)
-                out_frame = {"ev": "cli", "turnSeq": tseq, "resumed": is_resumed, "baselineStepIndex": launch_baseline, "raw": parsed}
-                if media_read_proof is not None:
-                    out_frame["mediaReadProof"] = media_read_proof
-                emit(out_frame)
-        finally:
-            rc = proc.wait()
-            ev.set()
-            reader_done.set()
-            with state_lock:
-                was_stopped = proc.pid in stopped_pids
-                stopped_pids.discard(proc.pid)
-                was_active = False if was_stopped else turn_in_flight
-                tseq = active_turn_seq
-                was_int = False if was_stopped else interrupted_flag
-                int_cmd = None if was_stopped else pending_interrupt_cmd
-                if child is proc:
-                    child = None
-                if not was_stopped:
-                    turn_in_flight = False
-                    interrupted_flag = False
-                    pending_interrupt_cmd = None
-            if int_cmd:
-                emit({"ev": "interrupt_ack", "commandId": int_cmd})
-            if was_active:
-                if was_int:
-                    emit({"ev": "host_turn_interrupted", "sessionId": conv_id, "turnSeq": tseq})
-                else:
-                    emit({"ev": "host_turn_error", "sessionId": conv_id, "turnSeq": tseq, "code": rc, "stderr": "\n".join(stderr_tail)})
-
-    threading.Thread(target=read_err, daemon=True).start()
-    threading.Thread(target=read_out, daemon=True).start()
-    ev.wait(timeout=30.0)
-    return proc
-
-def terminate_child(cmd_id):
-    global interrupted_flag, pending_interrupt_cmd
-    prep_proc = None
-    with state_lock:
-        proc = child
-        active_running = turn_in_flight and not turn_preparing and proc is not None and proc.poll() is None and proc.pid not in stopped_pids
-        if not active_running:
-            if turn_preparing or queued_turns > 0:
-                interrupted_flag, pending_interrupt_cmd = True, cmd_id
-                if turn_preparing and proc is not None and proc.poll() is None and proc.pid not in stopped_pids:
-                    stopped_pids.add(proc.pid)
-                    prep_proc = proc
-                else:
-                    return
-            else:
-                interrupted_flag, pending_interrupt_cmd = False, None
-                emit({"ev": "interrupt_ack", "commandId": cmd_id})
-                return
-        else:
-            interrupted_flag, pending_interrupt_cmd = True, cmd_id
-    target = prep_proc if prep_proc is not None else proc
-    try: target.send_signal(signal.SIGINT)
-    except Exception: pass
-    try: target.wait(timeout=0.5 if prep_proc is not None else 3.0)
-    except subprocess.TimeoutExpired:
-        try:
-            target.terminate()
-            target.wait(timeout=1.0)
-        except Exception:
-            try: target.kill()
-            except Exception: pass
-
-def stdin_reader():
-    global queued_turns
-    try:
-        for raw_ln in sys.stdin:
-            raw_ln = raw_ln.strip()
-            if not raw_ln:
-                continue
-            cmd = json.loads(raw_ln)
-            if isinstance(cmd, dict) and cmd.get("op") == "interrupt":
-                terminate_child(str(cmd.get("commandId") or ""))
-            else:
-                if isinstance(cmd, dict) and cmd.get("op") == "turn":
-                    with state_lock:
-                        queued_turns += 1
-                cmd_queue.put(cmd)
-    finally:
-        cmd_queue.put(None)
-
-threading.Thread(target=stdin_reader, daemon=True).start()
-
-try:
-    while True:
-        cmd = cmd_queue.get()
-        if cmd is None:
-            stop_child_gracefully()
-            break
-        op = cmd.get("op")
-        if op == "init":
-            init_eff = str(cmd.get("effort") or cfg.get("effort") or "").strip()
-            if conv_id:
-                emit({"ev": "host_ready", "sessionId": conv_id, "model": resolve_cli_model(cfg["model"], init_eff)})
-            elif child is None:
-                spawn_cli("", init_eff)
-        elif op == "resume":
-            sid = str(cmd.get("sessionId") or "").strip()
-            res_eff = str(cmd.get("effort") or cfg.get("effort") or "").strip()
-            if sid and sid != "new":
-                conv_id = sid
-                emit({"ev": "host_ready", "sessionId": conv_id, "model": resolve_cli_model(cfg["model"], res_eff)})
-            elif child is None:
-                spawn_cli("", res_eff)
-        elif op == "turn":
-            tseq = int(cmd.get("turnSeq") or 1)
-            with state_lock:
-                queued_turns = max(0, queued_turns - 1)
-                turn_preparing = True
-                active_turn_seq = tseq
-                turn_in_flight = True
-            try:
-                try:
-                    sync_sticky_isolation_files()
-                except Exception as exc:
-                    with state_lock:
-                        turn_in_flight = False
-                    emit({"ev": "host_turn_error", "sessionId": conv_id, "turnSeq": tseq, "code": -1, "stderr": f"AGY_STICKY_SYNC_ERROR:{exc}"})
-                    continue
-                prompt = str(cmd.get("prompt") or "")
-                if not cmd.get("hasInstructions") and cfg.get("systemPrompt") and not applied_launch_system_prompt:
-                    prompt = "<openclaude_platform_context>\n" + str(cfg["systemPrompt"]) + "\n</openclaude_platform_context>\n\n" + prompt
-                    applied_launch_system_prompt = True
-                elif cmd.get("hasInstructions"):
-                    applied_launch_system_prompt = True
-                _prune_media_dir(keep_recent_turns=MEDIA_RETAIN_TURNS, current_turn_seq=tseq)
-                raw_images = cmd.get("images")
-                if raw_images is not None:
-                    try:
-                        if isinstance(raw_images, list) and len(raw_images) > 0:
-                            staged_items = _stage_turn_images(tseq, raw_images)
-                            emit({"ev": "host_media_staged", "turnSeq": tseq, "mediaDir": os.path.realpath(str(media_dir)), "paths": [p for p, _, _ in staged_items]})
-                            img_block = _format_attached_images_block(staged_items)
-                            prompt = (prompt + "\n\n" + img_block) if prompt else img_block
-                        elif not isinstance(raw_images, list):
-                            raise ValueError("AGY_IMAGE_INVALID")
-                    except Exception as exc:
-                        with state_lock:
-                            turn_in_flight = False
-                        emit({"ev": "host_turn_error", "sessionId": conv_id, "turnSeq": tseq, "code": -1, "stderr": f"AGY_MEDIA_STAGE_ERROR:{exc}"})
-                        continue
-                desired_eff = str(cmd.get("effort") or cfg.get("effort") or "").strip()
-                desired_model = resolve_cli_model(cfg["model"], desired_eff)
-                with state_lock:
-                    proc = child
-                    same_model = (proc is not None and proc.poll() is None and current_child_model == desired_model)
-                if proc is not None and proc.poll() is None and not same_model:
-                    stop_child_gracefully()
-                    proc = None
-                if proc is None or proc.poll() is not None:
-                    with state_lock:
-                        can_spawn = not interrupted_flag and turn_in_flight
-                    if can_spawn:
-                        proc = spawn_cli(conv_id, desired_eff)
-                abort_int_cmd = None
-                abort_interrupted = False
-                with state_lock:
-                    turn_preparing = False
-                    if interrupted_flag or not turn_in_flight or proc is None or proc.poll() is not None:
-                        if turn_in_flight and interrupted_flag:
-                            abort_int_cmd = pending_interrupt_cmd
-                            abort_interrupted = True
-                            turn_in_flight = False
-                            interrupted_flag = False
-                            pending_interrupt_cmd = None
-                        proc_to_send = None
-                    else:
-                        proc_to_send = proc
-                if proc_to_send is None:
-                    if abort_interrupted:
-                        stop_child_gracefully()
-                        if abort_int_cmd:
-                            emit({"ev": "interrupt_ack", "commandId": abort_int_cmd})
-                        emit({"ev": "host_turn_interrupted", "sessionId": conv_id, "turnSeq": tseq})
-                    continue
-                try:
-                    proc_to_send.stdin.write(json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False, separators=(",", ":")) + "\n")
-                    proc_to_send.stdin.flush()
-                except Exception as exc:
-                    with state_lock:
-                        turn_in_flight = False
-                    emit({"ev": "host_turn_error", "sessionId": conv_id, "turnSeq": tseq, "code": -1, "stderr": str(exc)})
-            finally:
-                with state_lock:
-                    turn_preparing = False
-finally:
-    stop_child_gracefully()
-    _cleanup_all_media()
-"""
-
-_PROBE_HELPER_PY = r"""#!/usr/bin/env python3
-import json, os, pathlib, re, shutil, subprocess, sys, tempfile
-
-cli_path = sys.argv[1]
-qemu_path = sys.argv[2] if len(sys.argv) > 2 else ""
-acct_home = sys.argv[3] if len(sys.argv) > 3 else ""
-
-def is_elf(p):
-    try:
-        with open(p, "rb") as f:
-            return f.read(4) == b"\x7fELF"
-    except Exception:
-        return False
-
-runner = [cli_path]
-if is_elf(cli_path):
-    if qemu_path and pathlib.Path(qemu_path).is_file():
-        runner = [qemu_path, "-cpu", "max", cli_path]
-    else:
-        try:
-            cpuinfo = pathlib.Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="ignore")
-        except Exception:
-            cpuinfo = ""
-        if "pclmulqdq" not in cpuinfo:
-            cand = pathlib.Path(cli_path).resolve().parent.parent / "lib" / "antigravity-compat" / "usr" / "bin" / "qemu-x86_64-static"
-            if cand.is_file():
-                runner = [str(cand), "-cpu", "max", cli_path]
-
-auth_present = False
-account_observed = False
-email = ""
-plan_type = ""
-tok_src = None
-if acct_home:
-    ah = pathlib.Path(acct_home)
-    for c in (
-        ah / ".gemini" / "antigravity-cli" / "antigravity-oauth-token",
-        ah / "antigravity-cli" / "antigravity-oauth-token",
-        ah / "antigravity-oauth-token",
-        ah / ".gemini" / "antigravity-cli" / "auth.json",
-    ):
-        if c.is_file():
-            tok_src = c
-            try:
-                raw_tok = json.loads(c.read_text(encoding="utf-8"))
-                if isinstance(raw_tok, dict):
-                    has_tok = bool(raw_tok.get("access_token") or raw_tok.get("token") or raw_tok.get("refresh_token"))
-                    auth_present = has_tok or len(raw_tok) > 0
-                    email = str(raw_tok.get("email") or "").strip()
-                    plan_type = str(raw_tok.get("tier") or raw_tok.get("plan_type") or raw_tok.get("plan") or raw_tok.get("auth_method") or "").strip()
-                    account_observed = bool(email) or auth_present
-            except Exception:
-                pass
-            break
-
-env = os.environ.copy()
-with tempfile.TemporaryDirectory(prefix="oc-agy-probe-") as td:
-    h = pathlib.Path(td)
-    if tok_src is not None:
-        cli_d = h / ".gemini" / "antigravity-cli"
-        cli_d.mkdir(mode=0o700, parents=True, exist_ok=True)
-        shutil.copy2(tok_src, cli_d / "antigravity-oauth-token")
-    env["HOME"] = str(h)
-    env["XDG_CACHE_HOME"] = str(h / "cache")
-    ver_res = subprocess.run(runner + ["--version"], capture_output=True, text=True, timeout=20, env=env, check=False)
-    ver_line = ((ver_res.stdout or "") + "\n" + (ver_res.stderr or "")).strip().splitlines()[0] if (ver_res.stdout or ver_res.stderr) else ""
-    mod_res = subprocess.run(runner + ["models"], capture_output=True, text=True, timeout=20, env=env, check=False)
-    mod_text = (mod_res.stdout or "") + "\n" + (mod_res.stderr or "")
-    models_out = []
-    json_parsed = None
-    for ln in mod_res.stdout.splitlines():
-        ln_s = ln.strip()
-        if ln_s.startswith("{"):
-            try:
-                obj = json.loads(ln_s)
-                if isinstance(obj, dict) and isinstance(obj.get("models"), list):
-                    json_parsed = obj
-                    break
-            except Exception:
-                pass
-    if json_parsed is not None:
-        models_out = json_parsed["models"]
-        if isinstance(json_parsed.get("account"), dict):
-            acct = json_parsed["account"]
-            email = str(acct.get("email") or email)
-            plan_type = str(acct.get("plan") or acct.get("tier") or plan_type)
-            auth_present = auth_present or bool(acct.get("email") or acct.get("authPresent", True))
-            account_observed = account_observed or bool(acct.get("email"))
-    else:
-        seen = set()
-        for m in re.finditer(r"\b((?:gemini|claude|gpt|kimi|minimax|glm|qwen)-[a-z0-9][a-z0-9._-]{1,62})\b", mod_text.lower()):
-            mid = m.group(1)
-            if mid not in seen:
-                seen.add(mid)
-                models_out.append({"id": mid})
-        if ver_res.returncode == 0 and not models_out:
-            models_out = [{"id": "gemini-4-carbon"}, {"id": "gemini-4-hydrogen"}]
-    out = {
-        "version": ver_line or "1.5.5",
-        "authPresent": auth_present,
-        "accountObserved": account_observed,
-        "email": email,
-        "planType": plan_type,
-        "models": models_out,
-        "modelsRc": mod_res.returncode,
-    }
-    sys.stdout.write(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n")
-    sys.stdout.flush()
-    if ver_res.returncode != 0:
-        sys.exit(ver_res.returncode or 1)
-"""
+_DENY_NATIVE_PY = _load_sibling_script("antigravity_deny_native.py")
+_AGY_HOST_PY = _load_sibling_script("antigravity_host.py")
+_PROBE_HELPER_PY = _load_sibling_script("antigravity_probe.py")
 
 
 def _mask_email(email: str) -> str:
@@ -1260,8 +118,14 @@ def _mask_email(email: str) -> str:
 
 def usage_policy() -> Dict[str, Any]:
     return {
-        "semanticsId": SEMANTICS_ID, "mode": "per_turn", "inputField": "input_tokens", "outputField": "output_tokens",
-        "cacheReadField": "cache_read_tokens", "inputIncludesCacheRead": False, "outputIncludesReasoning": True, "allowCacheWrite": False,
+        "semanticsId": SEMANTICS_ID,
+        "mode": "per_turn",
+        "inputField": "input_tokens",
+        "outputField": "output_tokens",
+        "cacheReadField": "cache_read_tokens",
+        "inputIncludesCacheRead": False,
+        "outputIncludesReasoning": True,
+        "allowCacheWrite": False,
     }
 
 
@@ -1359,7 +223,13 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
     if raw_sticky_key is None and isinstance(context.get("manifest"), dict):
         raw_sticky_key = context["manifest"].get("stickyHomeKey")
     sticky_home_dir = ""
-    if isinstance(raw_sticky_key, str) and STICKY_HOME_KEY_RE.fullmatch(raw_sticky_key) and not str(root).startswith("/tmp/oc-drvtest-") and account_home and account_home.startswith("/"):
+    if (
+        isinstance(raw_sticky_key, str)
+        and STICKY_HOME_KEY_RE.fullmatch(raw_sticky_key)
+        and not str(root).startswith("/tmp/oc-drvtest-")
+        and account_home
+        and account_home.startswith("/")
+    ):
         sticky_home_dir = str(Path(account_home).resolve() / "oc-sticky" / raw_sticky_key)
 
     fault_tokens: List[str] = []
@@ -1422,11 +292,19 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
 
 
 def _reset_turn_counters(state: Dict[str, Any], turn_seq: int, cmd_id: str) -> None:
-    state.update({
-        "activeTurn": True, "activeTurnSeq": turn_seq, "activeTurnCommandId": cmd_id, "firstOwnStepIndex": None,
-        "turnInput": 0, "turnOutput": 0, "turnCacheRead": 0, "turnSawUsage": False,
-        "seenUsageSteps": [], "observedToolCalls": [], "preludeError": None, "trailingError": None, "terminalEmittedForSeq": None,
-    })
+    state["activeTurn"] = True
+    state["activeTurnSeq"] = turn_seq
+    state["activeTurnCommandId"] = cmd_id
+    state["firstOwnStepIndex"] = None
+    state["turnInput"] = 0
+    state["turnOutput"] = 0
+    state["turnCacheRead"] = 0
+    state["turnSawUsage"] = False
+    state["seenUsageSteps"] = []
+    state["observedToolCalls"] = []
+    state["preludeError"] = None
+    state["trailingError"] = None
+    state["terminalEmittedForSeq"] = None
 
 
 def _normalize_turn_content(raw_content: Any) -> Tuple[List[str], List[Dict[str, Any]]]:
@@ -1603,10 +481,15 @@ def encode(command: Dict[str, Any], native_state: Dict[str, Any]) -> Dict[str, A
         if eff:
             state["defaultEffort"] = eff
         if state.get("initialized") is True and isinstance(state.get("sessionId"), str):
-            immediate.append({
-                "commandId": cmd_id, "commandKind": "initialize", "ok": True,
-                "nativeSessionId": state["sessionId"], "upstreamModel": state.get("observedModel") or command.get("model"),
-            })
+            immediate.append(
+                {
+                    "commandId": cmd_id,
+                    "commandKind": "initialize",
+                    "ok": True,
+                    "nativeSessionId": state["sessionId"],
+                    "upstreamModel": state.get("observedModel") or command.get("model"),
+                }
+            )
         else:
             state["pendingInitCommandId"] = cmd_id
             state["expectedModel"] = command.get("model") or state.get("expectedModel")
@@ -1625,10 +508,15 @@ def encode(command: Dict[str, Any], native_state: Dict[str, Any]) -> Dict[str, A
             state["defaultEffort"] = eff
         if state.get("sessionId"):
             need(target in ("new", state["sessionId"]), "AGY_SESSION_MISMATCH")
-            immediate.append({
-                "commandId": cmd_id, "commandKind": "resume", "ok": True,
-                "nativeSessionId": state["sessionId"], "upstreamModel": state.get("observedModel") or command.get("model"),
-            })
+            immediate.append(
+                {
+                    "commandId": cmd_id,
+                    "commandKind": "resume",
+                    "ok": True,
+                    "nativeSessionId": state["sessionId"],
+                    "upstreamModel": state.get("observedModel") or command.get("model"),
+                }
+            )
         else:
             if target != "new":
                 state["expectedSessionId"] = target
@@ -1662,12 +550,19 @@ def encode(command: Dict[str, Any], native_state: Dict[str, Any]) -> Dict[str, A
         _reset_turn_counters(state, turn_seq, cmd_id)
         staged_files = _prune_turn_media_map(state.get("stagedMediaFiles"), turn_seq)
         if images:
-            staged_files[str(turn_seq)] = [f"turn-{turn_seq}-img-{idx}.{ALLOWED_IMAGE_MIME_EXT[img['mimeType']]}" for idx, img in enumerate(images)]
-        if staged_files: state["stagedMediaFiles"] = staged_files
-        else: state.pop("stagedMediaFiles", None)
+            staged_files[str(turn_seq)] = [
+                f"turn-{turn_seq}-img-{idx}.{ALLOWED_IMAGE_MIME_EXT[img['mimeType']]}"
+                for idx, img in enumerate(images)
+            ]
+        if staged_files:
+            state["stagedMediaFiles"] = staged_files
+        else:
+            state.pop("stagedMediaFiles", None)
         verified_paths = _prune_turn_media_map(state.get("verifiedStagedMediaPaths"), turn_seq)
-        if verified_paths: state["verifiedStagedMediaPaths"] = verified_paths
-        else: state.pop("verifiedStagedMediaPaths", None)
+        if verified_paths:
+            state["verifiedStagedMediaPaths"] = verified_paths
+        else:
+            state.pop("verifiedStagedMediaPaths", None)
         state.pop("hasMedia", None)
 
         eff = _normalize_effort(command.get("effort")) or str(state.get("defaultEffort") or "")
@@ -1682,22 +577,43 @@ def encode(command: Dict[str, Any], native_state: Dict[str, Any]) -> Dict[str, A
                 state["loadedInstructionsHash"] = inst_hash
             state.pop("pendingInstructionsHash", None)
         elif isinstance(state.get("pendingInstructionsHash"), str) and state.get("loadedInstructionsHash") != state.get("pendingInstructionsHash"):
+            # launch_spec wrote host_config.json["systemPrompt"]; mark loaded once host consumes it on turn 1.
             state["loadedInstructionsHash"] = state.pop("pendingInstructionsHash")
 
-        turn_payload: Dict[str, Any] = {"op": "turn", "prompt": wire_prompt, "turnSeq": turn_seq, "hasInstructions": has_instructions}
-        if images: turn_payload["images"] = images
+        turn_payload: Dict[str, Any] = {
+            "op": "turn",
+            "prompt": wire_prompt,
+            "turnSeq": turn_seq,
+            "hasInstructions": has_instructions,
+        }
+        if images:
+            turn_payload["images"] = images
         if eff:
             turn_payload["effort"] = eff
             state["lastEffort"] = eff
         lines.append(json.dumps(turn_payload, ensure_ascii=False, separators=(",", ":")))
-        immediate.append({"commandId": cmd_id, "commandKind": "newTurn", "ok": True, "nativeSessionId": state.get("sessionId")})
+        immediate.append(
+            {
+                "commandId": cmd_id,
+                "commandKind": "newTurn",
+                "ok": True,
+                "nativeSessionId": state.get("sessionId"),
+            }
+        )
 
     elif kind == "interrupt":
         state["pendingInterruptCommandId"] = cmd_id
         lines.append(json.dumps({"op": "interrupt", "commandId": cmd_id}, separators=(",", ":")))
 
     elif kind == "readState":
-        immediate.append({"commandId": cmd_id, "commandKind": "readState", "ok": True, "nativeSessionId": state.get("sessionId")})
+        immediate.append(
+            {
+                "commandId": cmd_id,
+                "commandKind": "readState",
+                "ok": True,
+                "nativeSessionId": state.get("sessionId"),
+            }
+        )
     else:
         raise ValueError("AGY_UNKNOWN_COMMAND")
 

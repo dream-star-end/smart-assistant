@@ -144,7 +144,10 @@ export class GatewayToolBrokerRuntime {
     })
     this.spillStore = new ToolBrokerDiskSpillStore(this.walDir)
     this.spillOwners = new SpillOwnershipStore(this.walDir, this.clock)
-    this.bashJobs = new BrokerBashJobManager(this.clock)
+    this.bashJobs = new BrokerBashJobManager(this.clock, {
+      survivableStdioDir: join(this.walDir, 'bash-job-logs'),
+      envId: this.execEnvId,
+    })
     this.approvals = new ToolBrokerApprovalCoordinator({
       approvalBridge: opts.approvalBridge,
       detachedFallbackAfterMs,

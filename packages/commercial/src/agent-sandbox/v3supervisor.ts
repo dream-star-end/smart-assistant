@@ -8,7 +8,7 @@ import { createHmac } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import type { Pool, PoolClient } from "pg";
 import type { Cc5PreparedContainer } from "@openclaude/gateway/cc5-container-runtime";
-import { canUseCc5TestModel, serverFeatureContainerEnv } from "@openclaude/protocol";
+import { canUseCc5TestModel, canUseRemotePoolV4, serverFeatureContainerEnv } from "@openclaude/protocol";
 import { computeInboundNonce } from "../bridgeSecret.js";
 import { DEFAULT_V3_CODEX_CONTAINER_DIR } from "../codex-auth/constants.js";
 import { boxGptWebContainerEnv, isCursorCredentialMember } from "../cursor/access.js";
@@ -363,7 +363,8 @@ async function assembleMasterContainerEnv(opts: {
       env.push("LOSSLESS_TURN_TAPE_RUNTIME_BATCHING=1");
     }
   }
-  env.push(...buildCodexRelayContainerEnv(process.env));
+  const procEnv = process.env;
+  env.push(...buildCodexRelayContainerEnv(procEnv));
   const openAiApiKey = await selectOpenAiPlatformKey("core-memory-embed");
   appendCoreMemoryEmbeddingEnv(env, { openAiApiKey });
   appendMasterFeatureAndObservabilityEnv(env);
@@ -384,8 +385,9 @@ async function assembleMasterContainerEnv(opts: {
       promptQueueEnabled,
       cc5Prepared: opts.cc5Prepared,
       cc5KeyringAssignment: opts.cc5KeyringAssignment,
-      selfhostEngineLocalTurns: process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS,
-      advisorOpenEnginesRaw: process.env.OC_ADVISOR_OPEN_ENGINES,
+      legacyCc5TestEnabled: canUseCc5TestModel(opts.uid, procEnv),
+      selfhostEngineLocalTurns: procEnv.OC_SELFHOST_ENGINE_LOCAL_TURNS,
+      advisorOpenEnginesRaw: procEnv.OC_ADVISOR_OPEN_ENGINES,
     });
   }
   return env;
@@ -545,7 +547,7 @@ export async function provisionV3Container(
       uid,
       row.id,
       useRemote,
-      canUseCc5TestModel(uid, process.env),
+      canUseRemotePoolV4(uid, process.env),
     );
     cc5Prepared = cc5Bind.cc5Prepared;
 

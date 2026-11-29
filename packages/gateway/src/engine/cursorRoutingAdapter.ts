@@ -20,9 +20,9 @@ import type {
   TurnParams,
 } from './engineAdapter.js'
 import type { PartialSnapshot, PhantomSignals, TurnSummary } from './engineEvents.js'
-import type { EngineCreateOpts } from './registry.js'
+import { registerEngine, type EngineCreateOpts } from './registry.js'
+import { CursorAdapter } from './cursorNativeAdapter.js'
 import {
-  CursorAdapter,
   CURSOR_SAND_OFFICIAL_CC_RESUME_PREFIX,
   CURSOR_SAND_RESUME_PREFIX,
   cursorSandBoxCcResumeInnerId,
@@ -30,7 +30,7 @@ import {
   cursorSandResumeInnerId,
   CURSOR_SAND_BOX_CC_RESUME_PREFIX,
   isAnyCursorSandResumeId,
-} from './cursorAdapter.js'
+} from './cursorResumeId.js'
 import { CursorSandAdapter } from './cursorSandAdapter.js'
 import { CursorBoxCcAdapter } from './cursorBoxCcAdapter.js'
 import { cursorBoxCcEnabled, cursorBoxCcFromMaster, cursorBoxCcSelectionEligible, isBoxInteractiveCatalogModel } from './cursorBoxCc.js'
@@ -606,3 +606,5 @@ export class CursorRoutingAdapter extends EventEmitter implements EngineAdapter 
       : Promise.resolve({ ok: false, processAlive: this.inner.isRunning })
   }
 }
+
+registerEngine('cursor', (opts) => new CursorRoutingAdapter(opts))

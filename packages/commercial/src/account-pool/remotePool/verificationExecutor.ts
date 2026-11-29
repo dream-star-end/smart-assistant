@@ -109,7 +109,7 @@ async function executeDriverVerificationRunInner(
     driverId: run.driverId,
     expectedDriverDigest: run.driverDigest,
     expectedCoreDigest: run.coreDigest,
-    expectedSuiteDigest: run.suiteDigest,
+    expectedSuiteDigest: run.suiteDigest, expectedPolicySha256,
     proofPath: deps.fixtures?.redProofPath,
   })
 

@@ -136,6 +136,9 @@ async function runSpawnCaptured(
   readonly exitCode: number | null
   readonly signal: string | null
 }> {
+  if (opts.signal.aborted) {
+    throw new Error(String(opts.signal.reason ?? 'TOOL_CALL_CANCELLED'))
+  }
   return await new Promise((resolvePromise, rejectPromise) => {
     let settled = false
     const finish = (fn: () => void) => {
@@ -168,26 +171,35 @@ async function runSpawnCaptured(
       errBytes = appendCappedBytes(chunk, errChunks, errBytes)
       opts.onStderr?.(chunk.toString('utf8'))
     })
+    let timer: ReturnType<typeof setTimeout> | null = null
     const terminate = (reason: string) => {
+      if (settled) return
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+      opts.signal.removeEventListener('abort', onAbort)
       killJobGroup(child, 'SIGTERM')
       setTimeout(() => killJobGroup(child, 'SIGKILL'), 1500).unref()
       finish(() => rejectPromise(new Error(reason)))
     }
     const onAbort = () => terminate(String(opts.signal.reason ?? 'TOOL_CALL_CANCELLED'))
-    if (opts.signal.aborted) {
-      onAbort()
-      return
-    }
     opts.signal.addEventListener('abort', onAbort, { once: true })
-    const timer = setTimeout(() => terminate(`TOOL_CALL_TIMEOUT:${opts.timeoutMs}ms`), opts.timeoutMs)
+    timer = setTimeout(() => terminate(`TOOL_CALL_TIMEOUT:${opts.timeoutMs}ms`), opts.timeoutMs)
     timer.unref()
     child.on('error', (err) => {
-      clearTimeout(timer)
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
       opts.signal.removeEventListener('abort', onAbort)
       finish(() => rejectPromise(err))
     })
     child.on('close', (code, sig) => {
-      clearTimeout(timer)
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
       opts.signal.removeEventListener('abort', onAbort)
       finish(() =>
         resolvePromise({
@@ -292,6 +304,24 @@ function buildOcReadTool(deps: BrokerLocalToolsDeps): RegisteredToolDefinition {
   }
 }
 
+async function runBrokerRg(
+  argv: readonly string[],
+  deps: BrokerLocalToolsDeps,
+  ctx: ToolExecutionContext,
+): Promise<string | null> {
+  const res = await runSpawnCaptured('rg', argv, {
+    cwd: deps.resolveWorkspaceCwd(ctx),
+    env: scrubToolBrokerEnv(deps.baseToolEnv),
+    signal: ctx.signal,
+    timeoutMs: 60_000,
+  })
+  if (res.exitCode === 1) return null
+  if (res.exitCode !== 0) {
+    throw new Error((res.stderr || res.stdout || `rg exit=${res.exitCode ?? 'none'}`).trim())
+  }
+  return res.stdout.replace(/\s+$/, '')
+}
+
 function buildOcGrepTool(deps: BrokerLocalToolsDeps): RegisteredToolDefinition {
   return {
     canonicalName: 'oc_grep',
@@ -301,25 +331,13 @@ function buildOcGrepTool(deps: BrokerLocalToolsDeps): RegisteredToolDefinition {
       const pattern = typeof args.pattern === 'string' ? args.pattern : ''
       if (!pattern) throw new Error('oc_grep: pattern is required')
       const maxMatches = clampBrokerInt(args.max_matches, 80, 1, 200)
-      const workspaceCwd = deps.resolveWorkspaceCwd(ctx)
       const argv = ['--line-number', '--no-heading', '--color', 'never', '--max-count', String(maxMatches)]
       if (typeof args.glob === 'string' && args.glob.trim()) argv.push('--glob', args.glob.trim())
       argv.push('--', pattern)
-      if (typeof args.path === 'string' && args.path.trim()) {
-        const resolved = resolveBrokerWorkspacePath(args.path, workspaceCwd)
-        if (resolved) argv.push(resolved)
-      }
-      const res = await runSpawnCaptured('rg', argv, {
-        cwd: workspaceCwd,
-        env: scrubToolBrokerEnv(deps.baseToolEnv),
-        signal: ctx.signal,
-        timeoutMs: 60_000,
-      })
-      if (res.exitCode === 1) return 'no matches'
-      if (res.exitCode !== 0) {
-        throw new Error((res.stderr || res.stdout || `rg exit=${res.exitCode ?? 'none'}`).trim())
-      }
-      return res.stdout.replace(/\s+$/, '') || 'no matches'
+      const resolved = resolveBrokerWorkspacePath(args.path, deps.resolveWorkspaceCwd(ctx))
+      if (typeof args.path === 'string' && args.path.trim() && resolved) argv.push(resolved)
+      const stdout = await runBrokerRg(argv, deps, ctx)
+      return stdout || 'no matches'
     },
   }
 }
@@ -333,23 +351,12 @@ function buildOcGlobTool(deps: BrokerLocalToolsDeps): RegisteredToolDefinition {
       const pattern = typeof args.pattern === 'string' ? args.pattern.trim() : ''
       if (!pattern) throw new Error('oc_glob: pattern is required')
       const maxResults = clampBrokerInt(args.max_results, 200, 1, 500)
-      const workspaceCwd = deps.resolveWorkspaceCwd(ctx)
       const argv = ['--files', '--hidden', '--iglob', pattern, '--glob', '!.git/**', '--color', 'never']
-      if (typeof args.path === 'string' && args.path.trim()) {
-        const resolved = resolveBrokerWorkspacePath(args.path, workspaceCwd)
-        if (resolved) argv.push('--', resolved)
-      }
-      const res = await runSpawnCaptured('rg', argv, {
-        cwd: workspaceCwd,
-        env: scrubToolBrokerEnv(deps.baseToolEnv),
-        signal: ctx.signal,
-        timeoutMs: 60_000,
-      })
-      if (res.exitCode === 1) return 'no matches'
-      if (res.exitCode !== 0) {
-        throw new Error((res.stderr || res.stdout || `rg exit=${res.exitCode ?? 'none'}`).trim())
-      }
-      const lines = res.stdout.replace(/\s+$/, '').split('\n').filter(Boolean)
+      const resolved = resolveBrokerWorkspacePath(args.path, deps.resolveWorkspaceCwd(ctx))
+      if (typeof args.path === 'string' && args.path.trim() && resolved) argv.push('--', resolved)
+      const stdout = await runBrokerRg(argv, deps, ctx)
+      if (!stdout) return 'no matches'
+      const lines = stdout.split('\n').filter(Boolean)
       return lines.length > maxResults
         ? `${lines.slice(0, maxResults).join('\n')}\n[truncated]`
         : lines.join('\n') || 'no matches'

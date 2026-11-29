@@ -1,4 +1,6 @@
-import { nodeMemoryError, isRemoteResourceCode } from './remoteNodeMemory.js'
+import { nodeMemoryError, isRemoteResourceCode } from './execEnv/remoteNodeMemory.js'
+import { CC5_AUTHORITY_KEYRING_FILE, CC5_MOUNT } from './execEnv/remoteToolPrimitives.js'
+export { CC5_AUTHORITY_KEYRING_FILE, CC5_MOUNT } from './execEnv/remoteToolPrimitives.js'
 /** Task-only live-web transport. No CLI, provider credentials or remote shell here. */
 import { createHash } from 'node:crypto'
 import {
@@ -26,8 +28,6 @@ import {
 import type { TurnModelAuthority } from './subprocessSpawnConfig.js'
 import type { SpawnOpts } from './terminalBackend.js'
 
-export const CC5_MOUNT = '/run/oc/cc5-remote-t1555u'
-export const CC5_AUTHORITY_KEYRING_FILE = `${CC5_MOUNT}/authority-public.json`
 const LANE_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 /** One remote chat lane per operation: its binding and relay live in the supervisor's lane dir. */
 export function cc5LanePaths(operationId: string, mount = CC5_MOUNT): { binding: string; socket: string } {

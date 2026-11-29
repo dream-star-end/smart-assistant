@@ -44,6 +44,8 @@ const BASE_GATEWAY_SOURCE_FILES: readonly string[] = [
   'turnDispatch.ts',
   'promptQueueDispatch.ts',
   'delegateGuard.ts',
+  'delegateJobs.ts',
+  'delegateCapacityRuntime.ts',
   'skillTrainRuns.ts',
   'agentMessage.ts',
   'delegatePolicy.ts',

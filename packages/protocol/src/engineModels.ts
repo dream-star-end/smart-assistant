@@ -50,105 +50,90 @@ export type PlatformReasoningEffort = (typeof PLATFORM_REASONING_EFFORTS)[number
 export const AGENT_MODEL_AUTO = 'auto'
 
 /**
- * Codex engine 模型号 + 模型自身默认思考深度的单一权威。
- * 第一项仍是历史 Sol id,避免把数组下标当默认值。队长默认是
- * `DEFAULT_CODEX_ENGINE_MODEL`(gpt-6.2-astra),不靠本表顺序。
- *
- * GPT-6 Sol / Luna(2026-09-22,Codex CLI 0.155.1 `debug models` 可见,
- * slug `gpt-6-sol` / `gpt-6-luna`)。GPT-6.1 Sol(2026-09-30,Codex CLI 0.159.2
- * `debug models` 可见,slug `gpt-6.1-sol`,supported_in_api)。GPT-6.2 Sol /
- * Astra(2026-11-18,Codex CLI 0.170.0 `debug models` 及远端 `model/list` 可见,
- * slug `gpt-6.2-sol` / `gpt-6.2-astra`,supported_in_api)。官方 API 默认
- * 思考深度 Sol 为 medium、Astra 为 xhigh;CLI 报 low,平台仍显式送各自默认。
- * 1M 孪生沿用 0238 的 1.5× 长上下文契约,cliModel 指标准 id。GPT-5.6、GPT-6 Sol、
- * GPT-6.1 Sol 与 GPT-6 Astra 仍留在本表里供在途/历史会话解析(0288 / 0292 / 0346 下线 catalog)。
+ * Read-only archive of retired models retained for historical session opening,
+ * billing settlement, delegate admission, and legacy API compatibility (OCV5-928).
+ * Excluded from active selectable catalogs (`CODEX_ENGINE_MODELS` / `CURSOR_ENGINE_MODELS`).
  */
+export interface RetiredCodexModelCompatEntry {
+  readonly engine: 'codex'; readonly retired: true; readonly id: string; readonly displayName: string
+  readonly defaultReasoningEffort: PlatformReasoningEffort; readonly cliModel?: string; readonly longContext: boolean
+}
+export interface RetiredCursorModelCompatEntry {
+  readonly engine: 'cursor'; readonly retired: true; readonly id: string; readonly displayName: string
+  readonly upstreamModel: string; readonly family: CursorEngineFamilyId; readonly familyLabel: string
+  readonly effort: PlatformReasoningEffort | null; readonly fast: boolean
+}
+export interface RetiredCcbModelCompatEntry {
+  readonly engine: 'ccb'; readonly retired: true; readonly id: string; readonly displayName: string
+}
+export type RetiredModelCompatEntry =
+  | RetiredCodexModelCompatEntry | RetiredCursorModelCompatEntry | RetiredCcbModelCompatEntry
+
+const retiredCodex = <
+  const Id extends string, const E extends PlatformReasoningEffort,
+  const LC extends boolean, const Cli extends string | undefined = undefined,
+>(id: Id, displayName: string, defaultReasoningEffort: E, longContext: LC, cliModel?: Cli) =>
+  Object.freeze({ engine: 'codex' as const, retired: true as const, id, displayName, defaultReasoningEffort, longContext, ...(cliModel ? { cliModel } : {}) })
+
+const RETIRED_CODEX_COMPAT_MODELS = [
+  retiredCodex('gpt-5.6-sol', 'GPT-5.6-Sol', 'xhigh', false),
+  retiredCodex('gpt-5.6-terra', 'GPT-5.6-Terra', 'xhigh', false),
+  retiredCodex('gpt-5.6-luna', 'GPT-5.6-Luna', 'medium', false),
+  retiredCodex('gpt-5.6-sol-1m', 'GPT-5.6-Sol', 'xhigh', true, 'gpt-5.6-sol'),
+  retiredCodex('gpt-5.6-terra-1m', 'GPT-5.6-Terra', 'xhigh', true, 'gpt-5.6-terra'),
+  retiredCodex('gpt-5.6-luna-1m', 'GPT-5.6-Luna', 'medium', true, 'gpt-5.6-luna'),
+  retiredCodex('gpt-6-sol', 'GPT-6-Sol', 'medium', false),
+  retiredCodex('gpt-6-sol-1m', 'GPT-6-Sol', 'medium', true, 'gpt-6-sol'),
+] as const
+
+const RETIRED_CURSOR_GROK_45_HIGH = Object.freeze({
+  engine: 'cursor' as const, retired: true as const, id: 'cursor-grok-4.5-high' as const,
+  displayName: 'Grok 4.5 High', upstreamModel: 'cursor-grok-4.5-high',
+  family: 'grok-4.5' as const, familyLabel: 'Grok 4.5', effort: 'high' as const, fast: false,
+})
+const RETIRED_CURSOR_COMPAT_MODELS = [RETIRED_CURSOR_GROK_45_HIGH] as const
+
+export const RETIRED_MODEL_ENGINE_COMPAT_MAP = Object.freeze({
+  'gpt-5.6-sol': RETIRED_CODEX_COMPAT_MODELS[0], 'gpt-5.6-terra': RETIRED_CODEX_COMPAT_MODELS[1],
+  'gpt-5.6-luna': RETIRED_CODEX_COMPAT_MODELS[2], 'gpt-5.6-sol-1m': RETIRED_CODEX_COMPAT_MODELS[3],
+  'gpt-5.6-terra-1m': RETIRED_CODEX_COMPAT_MODELS[4], 'gpt-5.6-luna-1m': RETIRED_CODEX_COMPAT_MODELS[5],
+  'gpt-6-sol': RETIRED_CODEX_COMPAT_MODELS[6], 'gpt-6-sol-1m': RETIRED_CODEX_COMPAT_MODELS[7],
+  'cursor-grok-4.5-high': RETIRED_CURSOR_GROK_45_HIGH,
+  'cc5-remote-t1555u': Object.freeze({ engine: 'ccb' as const, retired: true as const, id: 'cc5-remote-t1555u' as const, displayName: 'CC5 Remote T1555U' }),
+} as const satisfies Readonly<Record<string, RetiredModelCompatEntry>>)
+
+export type RetiredModelCompatId = keyof typeof RETIRED_MODEL_ENGINE_COMPAT_MAP
+export function retiredModelCompatEntry(modelId: string | null | undefined): RetiredModelCompatEntry | undefined {
+  return typeof modelId === 'string' && Object.hasOwn(RETIRED_MODEL_ENGINE_COMPAT_MAP, modelId)
+    ? RETIRED_MODEL_ENGINE_COMPAT_MAP[modelId as RetiredModelCompatId]
+    : undefined
+}
+export function isRetiredCompatModel(modelId: string | null | undefined): modelId is RetiredModelCompatId {
+  return retiredModelCompatEntry(modelId) !== undefined
+}
+export function retiredModelEngine(modelId: string | null | undefined): RetiredModelCompatEntry['engine'] | undefined {
+  return retiredModelCompatEntry(modelId)?.engine
+}
+
+/** Active selectable Codex engine catalog. Retired GPT-5.6 & GPT-6 Sol live in `RETIRED_MODEL_ENGINE_COMPAT_MAP`. */
 export const CODEX_ENGINE_MODELS = [
-  { id: 'gpt-5.6-sol', displayName: 'GPT-5.6-Sol', defaultReasoningEffort: 'xhigh', longContext: false },
-  { id: 'gpt-5.6-terra', displayName: 'GPT-5.6-Terra', defaultReasoningEffort: 'xhigh', longContext: false },
-  { id: 'gpt-5.6-luna', displayName: 'GPT-5.6-Luna', defaultReasoningEffort: 'medium', longContext: false },
-  {
-    id: 'gpt-5.6-sol-1m',
-    displayName: 'GPT-5.6-Sol',
-    defaultReasoningEffort: 'xhigh',
-    cliModel: 'gpt-5.6-sol',
-    longContext: true,
-  },
-  {
-    id: 'gpt-5.6-terra-1m',
-    displayName: 'GPT-5.6-Terra',
-    defaultReasoningEffort: 'xhigh',
-    cliModel: 'gpt-5.6-terra',
-    longContext: true,
-  },
-  {
-    id: 'gpt-5.6-luna-1m',
-    displayName: 'GPT-5.6-Luna',
-    defaultReasoningEffort: 'medium',
-    cliModel: 'gpt-5.6-luna',
-    longContext: true,
-  },
   { id: 'gpt-6-astra', displayName: 'GPT-6-Astra', defaultReasoningEffort: 'xhigh', longContext: false },
-  {
-    id: 'gpt-6-astra-1m',
-    displayName: 'GPT-6-Astra',
-    defaultReasoningEffort: 'xhigh',
-    cliModel: 'gpt-6-astra',
-    longContext: true,
-  },
+  { id: 'gpt-6-astra-1m', displayName: 'GPT-6-Astra', defaultReasoningEffort: 'xhigh', cliModel: 'gpt-6-astra', longContext: true },
   { id: 'gpt-6.1-sol', displayName: 'GPT-6.1-Sol', defaultReasoningEffort: 'medium', longContext: false },
-  {
-    id: 'gpt-6.1-sol-1m',
-    displayName: 'GPT-6.1-Sol',
-    defaultReasoningEffort: 'medium',
-    cliModel: 'gpt-6.1-sol',
-    longContext: true,
-  },
-  { id: 'gpt-6-sol', displayName: 'GPT-6-Sol', defaultReasoningEffort: 'medium', longContext: false },
-  {
-    id: 'gpt-6-sol-1m',
-    displayName: 'GPT-6-Sol',
-    defaultReasoningEffort: 'medium',
-    cliModel: 'gpt-6-sol',
-    longContext: true,
-  },
+  { id: 'gpt-6.1-sol-1m', displayName: 'GPT-6.1-Sol', defaultReasoningEffort: 'medium', cliModel: 'gpt-6.1-sol', longContext: true },
   { id: 'gpt-6-luna', displayName: 'GPT-6-Luna', defaultReasoningEffort: 'medium', longContext: false },
-  {
-    id: 'gpt-6-luna-1m',
-    displayName: 'GPT-6-Luna',
-    defaultReasoningEffort: 'medium',
-    cliModel: 'gpt-6-luna',
-    longContext: true,
-  },
+  { id: 'gpt-6-luna-1m', displayName: 'GPT-6-Luna', defaultReasoningEffort: 'medium', cliModel: 'gpt-6-luna', longContext: true },
   { id: 'gpt-6.2-astra', displayName: 'GPT-6.2-Astra', defaultReasoningEffort: 'xhigh', longContext: false },
-  {
-    id: 'gpt-6.2-astra-1m',
-    displayName: 'GPT-6.2-Astra',
-    defaultReasoningEffort: 'xhigh',
-    cliModel: 'gpt-6.2-astra',
-    longContext: true,
-  },
+  { id: 'gpt-6.2-astra-1m', displayName: 'GPT-6.2-Astra', defaultReasoningEffort: 'xhigh', cliModel: 'gpt-6.2-astra', longContext: true },
   { id: 'gpt-6.2-sol', displayName: 'GPT-6.2-Sol', defaultReasoningEffort: 'medium', longContext: false },
-  {
-    id: 'gpt-6.2-sol-1m',
-    displayName: 'GPT-6.2-Sol',
-    defaultReasoningEffort: 'medium',
-    cliModel: 'gpt-6.2-sol',
-    longContext: true,
-  },
-] as const satisfies readonly {
-  id: string
-  displayName: string
-  defaultReasoningEffort: PlatformReasoningEffort
-  cliModel?: string
-  longContext?: boolean
-}[]
+  { id: 'gpt-6.2-sol-1m', displayName: 'GPT-6.2-Sol', defaultReasoningEffort: 'medium', cliModel: 'gpt-6.2-sol', longContext: true },
+] as const satisfies readonly { id: string; displayName: string; defaultReasoningEffort: PlatformReasoningEffort; cliModel?: string; longContext?: boolean }[]
 
-/** codex engine 承接的模型 id 全集(精确字面量,与 registry MODEL_ENGINE_MAP 同源)。 */
-export const CODEX_ENGINE_MODEL_IDS = CODEX_ENGINE_MODELS.map((m) => m.id)
-
-export type CodexEngineModelId = (typeof CODEX_ENGINE_MODELS)[number]['id']
-export type CodexEngineModel = (typeof CODEX_ENGINE_MODELS)[number]
+export const ACTIVE_CODEX_ENGINE_MODEL_IDS = CODEX_ENGINE_MODELS.map((m) => m.id)
+export const RETIRED_CODEX_ENGINE_MODEL_IDS = RETIRED_CODEX_COMPAT_MODELS.map((m) => m.id)
+export const CODEX_ENGINE_MODEL_IDS = [...ACTIVE_CODEX_ENGINE_MODEL_IDS, ...RETIRED_CODEX_ENGINE_MODEL_IDS] as const
+export type CodexEngineModelId = (typeof CODEX_ENGINE_MODEL_IDS)[number]
+export type CodexEngineModel = (typeof CODEX_ENGINE_MODELS)[number] | (typeof RETIRED_CODEX_COMPAT_MODELS)[number]
 
 /**
  * 标准/1M 上下文成对家族。`collapsedByDefault` 是选择器的展示语义:为 true 的家族默认
@@ -257,19 +242,20 @@ export function contextFamilyDefaultLong(_family: ContextTierFamilyId): boolean 
   return false
 }
 
-export function isCodexLongContextModel(modelId: string | null | undefined): boolean {
-  if (typeof modelId !== 'string') return false
-  return CODEX_ENGINE_MODELS.some((model) => model.id === modelId && model.longContext === true)
+function findCodexEngineModelCompat(modelId: string): CodexEngineModel | undefined {
+  return (
+    CODEX_ENGINE_MODELS.find((model) => model.id === modelId) ??
+    RETIRED_CODEX_COMPAT_MODELS.find((model) => model.id === modelId)
+  )
 }
-
+export function isCodexLongContextModel(modelId: string | null | undefined): boolean {
+  return typeof modelId === 'string' && findCodexEngineModelCompat(modelId)?.longContext === true
+}
 /** Canonical OpenClaude id → model name Codex CLI / app-server accepts. */
 export function codexTransportModelId(modelId: string | undefined): string | undefined {
   if (!modelId) return modelId
-  const row = CODEX_ENGINE_MODELS.find((model) => model.id === modelId)
-  if (row && 'cliModel' in row && typeof row.cliModel === 'string' && row.cliModel) {
-    return row.cliModel
-  }
-  return modelId
+  const row = findCodexEngineModelCompat(modelId)
+  return row && 'cliModel' in row && typeof row.cliModel === 'string' && row.cliModel ? row.cliModel : modelId
 }
 
 /** xAI 官方 Grok CLI 的编码产品型号。 */
@@ -1128,15 +1114,6 @@ export const CURSOR_ENGINE_MODELS = [
     effort: 'high',
     fast: false,
   },
-  {
-    id: 'cursor-grok-4.5-high',
-    displayName: 'Grok 4.5 High',
-    upstreamModel: 'cursor-grok-4.5-high',
-    family: 'grok-4.5',
-    familyLabel: 'Grok 4.5',
-    effort: 'high',
-    fast: false,
-  },
   // Claude Haiku 4.5 via Cursor Sand (probed live 2026-09-08 against
   // InferenceService: `claude-haiku-4-5` streams; the `-thinking-*` spellings
   // return ERROR_BAD_MODEL_NAME). Single tier, no thinking axis — same shape
@@ -1316,29 +1293,25 @@ export const CURSOR_ENGINE_MODELS = [
   },
 ] as const
 
-export const CURSOR_ENGINE_MODEL_IDS = CURSOR_ENGINE_MODELS.map((m) => m.id)
-export type CursorEngineModelId = (typeof CURSOR_ENGINE_MODELS)[number]['id']
-export type CursorEngineModel = (typeof CURSOR_ENGINE_MODELS)[number]
+export const ACTIVE_CURSOR_ENGINE_MODEL_IDS = CURSOR_ENGINE_MODELS.map((m) => m.id)
+export const RETIRED_CURSOR_ENGINE_MODEL_IDS = RETIRED_CURSOR_COMPAT_MODELS.map((m) => m.id)
+export const CURSOR_ENGINE_MODEL_IDS = [...ACTIVE_CURSOR_ENGINE_MODEL_IDS, ...RETIRED_CURSOR_ENGINE_MODEL_IDS] as const
+export type CursorEngineModelId = (typeof CURSOR_ENGINE_MODEL_IDS)[number]
+export type CursorEngineModel = (typeof CURSOR_ENGINE_MODELS)[number] | (typeof RETIRED_CURSOR_COMPAT_MODELS)[number]
 export const DEFAULT_CURSOR_ENGINE_MODEL: CursorEngineModelId = CURSOR_ENGINE_MODELS[0].id
+const ALL_CURSOR_COMPAT_MODELS: readonly CursorEngineModel[] = [...CURSOR_ENGINE_MODELS, ...RETIRED_CURSOR_COMPAT_MODELS]
 
 export function isCursorEngineModel(modelId: string | null | undefined): boolean {
-  return typeof modelId === 'string' &&
-    (CURSOR_ENGINE_MODEL_IDS as readonly string[]).includes(modelId)
+  return typeof modelId === 'string' && (CURSOR_ENGINE_MODEL_IDS as readonly string[]).includes(modelId)
 }
-
-/** How the Box runs a box-claude-* row. Every row is `interactive` (interactive
- * Claude Code + the oc-bridge mod); the box bridge refuses `p`. Undefined for
- * every other model. */
+/** How the Box runs a box-claude-* row (`interactive` only; undefined for other models). */
 export type BoxClaudeRunner = 'p' | 'interactive'
-
 export function boxClaudeRunner(modelId: string | null | undefined): BoxClaudeRunner | undefined {
   const model = cursorModelById(modelId)
   return model && 'runner' in model ? model.runner : undefined
 }
-
 export function cursorModelById(modelId: string | null | undefined): CursorEngineModel | undefined {
-  if (typeof modelId !== 'string') return undefined
-  return CURSOR_ENGINE_MODELS.find((model) => model.id === modelId)
+  return typeof modelId === 'string' ? ALL_CURSOR_COMPAT_MODELS.find((model) => model.id === modelId) : undefined
 }
 
 /**
@@ -1410,9 +1383,15 @@ export function publicCursorFamilyModelId(modelId: string): string {
   return `${model.family}${model.fast ? FAST_SUFFIX : ''}`
 }
 
+const ALL_CURSOR_EFFORT_FAMILIES: readonly CursorEngineFamilyId[] = Array.from(
+  new Set(
+    ALL_CURSOR_COMPAT_MODELS.filter((model) => model.effort !== null).map((model) => model.family),
+  ),
+)
+
 /** Human label for a family-level public id (`Fable 5.1`, `Grok 4.6 Fast`). */
 export function cursorFamilyPublicLabel(family: CursorEngineFamilyId, fast: boolean): string {
-  const row = CURSOR_ENGINE_MODELS.find((model) => model.family === family)
+  const row = ALL_CURSOR_COMPAT_MODELS.find((model) => model.family === family)
   const label = row?.familyLabel ?? family
   return fast ? `${label} Fast` : label
 }
@@ -1428,7 +1407,7 @@ export function parseCursorFamilyPublicId(
   if (typeof modelId !== 'string' || modelId.length === 0) return null
   const fast = modelId.endsWith(FAST_SUFFIX)
   const base = fast ? modelId.slice(0, -FAST_SUFFIX.length) : modelId
-  const family = CURSOR_EFFORT_FAMILIES.find((candidate) => candidate === base)
+  const family = ALL_CURSOR_EFFORT_FAMILIES.find((candidate) => candidate === base)
   if (!family) return null
   if (fast && !cursorFamilySupportsFast(family)) return null
   return { family, fast }
@@ -1607,14 +1586,14 @@ export function cursorFamilyDefaultFast(_family: CursorEngineFamilyId): boolean 
 }
 
 export function cursorFamilySupportsFast(family: CursorEngineFamilyId): boolean {
-  return CURSOR_ENGINE_MODELS.some((model) => model.family === family && model.fast)
+  return ALL_CURSOR_COMPAT_MODELS.some((model) => model.family === family && model.fast)
 }
 
 export function cursorFamilyEfforts(
   family: CursorEngineFamilyId,
 ): readonly PlatformReasoningEffort[] {
   const present = new Set(
-    CURSOR_ENGINE_MODELS.filter((model) => model.family === family && model.effort !== null).map(
+    ALL_CURSOR_COMPAT_MODELS.filter((model) => model.family === family && model.effort !== null).map(
       (model) => model.effort,
     ),
   )
@@ -1626,7 +1605,7 @@ export function findCursorEngineModel(
   effort: PlatformReasoningEffort | null,
   fast: boolean,
 ): CursorEngineModel | undefined {
-  return CURSOR_ENGINE_MODELS.find(
+  return ALL_CURSOR_COMPAT_MODELS.find(
     (model) => model.family === family && model.effort === effort && model.fast === fast,
   )
 }
@@ -1713,7 +1692,7 @@ export interface ModelReasoningPolicy {
  * 不走 inbound.message.effort,故 supported 保持空数组。
  */
 export function modelReasoningPolicy(modelId: string): ModelReasoningPolicy {
-  const codex = CODEX_ENGINE_MODELS.find((m) => m.id === modelId)
+  const codex = findCodexEngineModelCompat(modelId)
   if (codex) {
     return {
       supported: PLATFORM_REASONING_EFFORTS,

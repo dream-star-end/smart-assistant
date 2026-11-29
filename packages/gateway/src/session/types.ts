@@ -30,6 +30,11 @@ export interface PromptQueueExternalTurnReservation {
   turnKey: string
 }
 
+export interface ExternalTurnGuard {
+  signal: AbortSignal
+  finish: (outcome: 'completed' | 'errored') => void
+}
+
 export type ChatHistoryMessage = {
   id?: unknown
   role?: unknown

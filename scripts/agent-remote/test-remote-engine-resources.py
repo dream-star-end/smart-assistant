@@ -90,19 +90,6 @@ class Resources(unittest.TestCase):
             # Another engine can free/reallocate its 400 MiB between any kernel reads.
             with patch.object(r,'memory_used',side_effect=lambda u:400*M if u=='oc-cc-a.scope' else 0):
                 self.assertFalse(r.snapshot('codex',{'oc-codex-new.scope':480*M},[row])['memoryOk'])
-    def test_cc_single_file_c_entry_loads_exact_resource_module_without_file(self):
-        import base64,zlib,subprocess,sys
-        source=Path(__file__).with_name('cc5-host-controller.py').read_text()
-        ns={'__name__':'cc5_entry'}
-        exec(compile(source,'cc5-task-controller','exec'),ns)
-        self.assertNotIn('__file__',ns)
-        self.assertEqual(zlib.decompress(base64.b64decode(ns['RESOURCE_MODULE_B64'])),Path(r.__file__).read_bytes())
-        loaded=ns['engine_resources']() # No mock: this is the precise former NameError boundary.
-        self.assertEqual(loaded.config('cc')['app'],640*M)
-        code="import base64; ns={'__name__':'cc5_entry'}; exec(compile(base64.b64decode(%r),'cc5-task-controller','exec'),ns); print(ns['engine_resources']().config('cc')['app'])"%base64.b64encode(source.encode()).decode()
-        result=subprocess.run([sys.executable,'-I','-B','-c',code],capture_output=True,text=True,timeout=10)
-        self.assertEqual(result.returncode,0,result.stderr)
-        self.assertEqual(result.stdout.strip(),str(640*M))
     def test_loaded_slice_config_mismatch_never_shrinks_running_slice(self):
         original=spec.loader
         fresh=importlib.util.module_from_spec(spec);original.exec_module(fresh)

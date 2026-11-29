@@ -26,9 +26,9 @@
       "default": "./src/cc5Finance.ts"
     },
     "./cc5-container-runtime": {
-      "types": "./src/cc5ContainerRuntime.ts",
-      "openclaude-precompiled": "./dist/cc5ContainerRuntime.js",
-      "default": "./src/cc5ContainerRuntime.ts"
+      "types": "./src/remoteLaneRuntimeEntry.ts",
+      "openclaude-precompiled": "./dist/remoteLaneRuntimeEntry.js",
+      "default": "./src/remoteLaneRuntimeEntry.ts"
     },
     "./remote-pool": {
       "types": "./src/remotePool/index.ts",
