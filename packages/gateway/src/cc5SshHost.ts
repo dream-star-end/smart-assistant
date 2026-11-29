@@ -1,12 +1,24 @@
-import { nodeMemoryError } from './remoteNodeMemory.js'
+import { nodeMemoryError } from './execEnv/remoteNodeMemory.js'
 /** v5-dev host-only transport. SSH exec stdio; Claude's PTY is created by the original host/tmux. */
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { dirname, isAbsolute } from 'node:path'
-import { PassThrough } from 'node:stream'
-import type { Cc5InteractiveHostPort } from './cc5Relay.js'
+import { PassThrough, type Readable, type Writable } from 'node:stream'
+
+export interface Cc5InteractiveHostPort {
+  /** Must launch the pinned original host once; only its original READY resolves ready. */
+  start(): { stdin: Writable; stdout: Readable; ready: Promise<void> }
+  /** Production hosts take the lane's session profile (tool catalog + prompt) before their one launch. */
+  configure?(packet: Buffer): Promise<void>
+  /** Reattach to an already-launched live remote session without re-running one-shot launch. */
+  attach?(): { stdin: Writable; stdout: Readable; ready: Promise<void> }
+  /** Opens the session-independent tool-socket channel; must not carry session data. */
+  prepare?(): Promise<void>
+  /** Independent identity-checked remote stop and absence proof, including failed startup. */
+  stop(): Promise<{ remoteStopped: true }>
+}
 
 const MAX_BODY = 131072
 const MAX_FRAME = 262144

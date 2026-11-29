@@ -240,14 +240,8 @@ export {
   resolveTransientBreakerThreshold,
 } from './transientRetryCircuit.js'
 export type {
-  ChatHistoryMessage,
-  CronBridgeEvent,
-  ExactOwnerRunState,
-  GetOrCreateOpts,
-  PendingAgentGroupEntry,
-  PendingExternalExchange,
-  PreheatOutcome,
-  PromptQueueExecutionFence,
+  ChatHistoryMessage, CronBridgeEvent, ExactOwnerRunState, ExternalTurnGuard, GetOrCreateOpts,
+  PendingAgentGroupEntry, PendingExternalExchange, PreheatOutcome, PromptQueueExecutionFence,
   PromptQueueExternalTurnReservation,
   SubmitOpts,
   TailFoldItem,

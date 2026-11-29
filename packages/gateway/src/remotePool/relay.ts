@@ -1,15 +1,7 @@
 /**
  * Privileged master relay (`remote-driver-v4`) shared across all remote-pool drivers.
- *
- * Security & accounting invariants:
- * - Never executes model tools on master; gates every tool call through `RemoteObservationGate`
- *   and forwards authorized requests to the container tool host.
- * - Maintains a per-turn rolling `rawEvidenceDigest` (`advanceRawEvidenceDigest`) across
- *   `native_stdin`, `native_stdout`, and `fixed_mcp` raw bytes.
- * - Normalizes usage via driver's declarative `usagePolicy` into `RemoteReceiptV4`, rejecting
- *   missing usage on `success` (`REMOTE_MISSING_USAGE_SAMPLE`), cumulative counter drops, and
- *   conflicting duplicate terminals (`REMOTE_TERMINAL_CONFLICT`).
- * - Exposes `idle` (`!revoked && !starting && !active && servedSeq === outputSeq`) for R1 drain.
+ * Gates every tool call through `RemoteObservationGate` (never executes model tools on master),
+ * maintains per-turn `rawEvidenceDigest`, normalizes usage into `RemoteReceiptV4`, and exposes `idle`.
  */
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash, timingSafeEqual } from 'node:crypto'
@@ -39,8 +31,8 @@ import {
   type RemotePendingToolRequest,
   type RemoteReceiptV4,
 } from '@openclaude/protocol'
-import { REMOTE_V4_TOOL_RESULT_MAX_BYTES, assertCc5ToolResult, type Cc5ToolResult } from '../cc5NativeTool.js'
-import { isRemoteResourceCode, memoryRejection, nodeMemoryError } from '../remoteNodeMemory.js'
+import { REMOTE_V4_TOOL_RESULT_MAX_BYTES, assertCc5ToolResult, type Cc5ToolResult } from './toolCatalog.js'
+import { isRemoteResourceCode, memoryRejection, nodeMemoryError } from '../execEnv/remoteNodeMemory.js'
 import { DriverWorkerClient, type DriverWorkerInfo } from './driverWorkerClient.js'
 import { RemoteObservationGate } from './observationGate.js'
 import { readJsonLines } from './sshTransport.js'
@@ -1036,6 +1028,34 @@ export class RemotePoolRelay {
     })
   }
 
+  private ensureTurnObservation(
+    tools: Array<{ name?: string; inputSchema?: { type?: string } }>,
+    aliasSet: Set<string>,
+  ): RemoteObservationGate {
+    if (!this.observation) {
+      const mergedSchemas = new Map<string, Record<string, unknown>>()
+      for (const t of tools) {
+        if (t.name && t.inputSchema && typeof t.inputSchema === 'object' && !Array.isArray(t.inputSchema)) {
+          mergedSchemas.set(t.name, t.inputSchema as Record<string, unknown>)
+        }
+      }
+      for (const [alias, schema] of this.observationOptions?.toolInputSchemas ?? []) {
+        mergedSchemas.set(alias, schema)
+      }
+      const gateId = {
+        operationId: this.binding.operationId,
+        generation: this.binding.generation,
+        profileId: this.binding.profileId,
+        authEpoch: this.binding.authEpoch,
+      }
+      this.observation = new RemoteObservationGate(gateId, aliasSet, (r) => this.fence(r), {
+        ...this.observationOptions,
+        ...(mergedSchemas.size > 0 ? { toolInputSchemas: mergedSchemas } : {}),
+      })
+    }
+    return this.observation
+  }
+
   private async admitTurn(v: Record<string, unknown>): Promise<{
     ready: true
     seq: number
@@ -1116,35 +1136,8 @@ export class RemotePoolRelay {
     await this.financeTurn.beforeHostStart()
     remotePoolNeed(!this.revoked, 'REMOTE_REVOKED_DURING_ADMIT')
     this.record('admission', { authority: v.authority, lease: v.lease, turnKey: v.turnKey, catalogHash })
-
-    if (!this.observation) {
-      const mergedSchemas = new Map<string, Record<string, unknown>>()
-      for (const t of catalog.tools) {
-        if (t.name && t.inputSchema && typeof t.inputSchema === 'object' && !Array.isArray(t.inputSchema)) {
-          mergedSchemas.set(t.name, t.inputSchema as Record<string, unknown>)
-        }
-      }
-      if (this.observationOptions?.toolInputSchemas) {
-        for (const [alias, schema] of this.observationOptions.toolInputSchemas) {
-          mergedSchemas.set(alias, schema)
-        }
-      }
-      this.observation = new RemoteObservationGate(
-        {
-          operationId: this.binding.operationId,
-          generation: this.binding.generation,
-          profileId: this.binding.profileId,
-          authEpoch: this.binding.authEpoch,
-        },
-        aliasSet,
-        (reason) => this.fence(reason),
-        {
-          ...this.observationOptions,
-          ...(mergedSchemas.size > 0 ? { toolInputSchemas: mergedSchemas } : {}),
-        },
-      )
-    }
-    this.observation.beginTurn()
+    const observation = this.ensureTurnObservation(catalog.tools, aliasSet)
+    observation.beginTurn()
     this.armLeaseTimer(v.lease)
     try {
     if (!this.launched) {
@@ -1159,6 +1152,7 @@ export class RemotePoolRelay {
       }
       this.launched = true
       this.turnHostAttempted = true
+      this.localStopped = false
       try {
         await this.host.provision(catalog, instructions !== undefined ? { systemPrompt: instructions } : undefined)
       } catch (err) {
@@ -1188,15 +1182,12 @@ export class RemotePoolRelay {
       const preboundSessionId = this.spec.manifest.nativeSessionId
       if (preboundSessionId) {
         this.nativeSessionId = preboundSessionId
-        this.observation.bindSession(preboundSessionId)
+        observation.bindSession(preboundSessionId)
         this.countersBaseline = await this.bindSessionFinance(preboundSessionId, false)
       }
-
       const resumeReply = await this.dispatchCommand(
         {
-          kind: 'resume',
-          commandId: `resume-${this.epoch}`,
-          model: this.spec.manifest.model,
+          kind: 'resume', commandId: `resume-${this.epoch}`, model: this.spec.manifest.model,
           nativeSessionId: preboundSessionId ?? 'new',
           ...(instructions !== undefined ? { instructions } : {}),
         },
@@ -1211,7 +1202,7 @@ export class RemotePoolRelay {
       )
       if (!preboundSessionId) {
         this.nativeSessionId = resumeReply.nativeSessionId
-        this.observation.bindSession(this.nativeSessionId)
+        observation.bindSession(this.nativeSessionId)
         this.countersBaseline = await this.bindSessionFinance(this.nativeSessionId, true)
       }
       await this.onNativeSession(this.nativeSessionId!)
@@ -1220,6 +1211,7 @@ export class RemotePoolRelay {
     } else {
       remotePoolNeed(typeof this.nativeSessionId === 'string', 'REMOTE_WARM_LANE_WITHOUT_SESSION')
       this.countersBaseline = await this.bindSessionFinance(this.nativeSessionId, false)
+      this.localStopped = false
       const needsAppRelaunch = this.appRecycled || instructions !== this.launchedInstructions
       if (needsAppRelaunch) {
         if (!this.appRecycled) {

@@ -3,13 +3,13 @@
  * tests that assert "the session manager does X" read this instead of sessionManager.ts alone, so
  * moving code between these files keeps the guard meaningful. Add each new split-out module here.
  */
-import { readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const gatewaySrc = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
-export const SESSION_MANAGER_SOURCE_FILES: readonly string[] = [
+const BASE_SESSION_MANAGER_FILES: readonly string[] = [
   'sessionManager.ts',
   'sessionTurnRunner.ts',
   'sessionSubmit.ts',
@@ -19,6 +19,19 @@ export const SESSION_MANAGER_SOURCE_FILES: readonly string[] = [
   'sessionTypes.ts',
   'sessionTurnOutcome.ts',
 ]
+
+function resolveSessionManagerFiles(): string[] {
+  const sessionDir = join(gatewaySrc, 'session')
+  const extra = existsSync(sessionDir)
+    ? readdirSync(sessionDir)
+        .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && !f.endsWith('.d.ts'))
+        .sort()
+        .map((f) => `session/${f}`)
+    : []
+  return [...BASE_SESSION_MANAGER_FILES, ...extra]
+}
+
+export const SESSION_MANAGER_SOURCE_FILES: readonly string[] = resolveSessionManagerFiles()
 
 export function readSessionManagerSource(): string {
   return SESSION_MANAGER_SOURCE_FILES.map((f) => readFileSync(join(gatewaySrc, f), 'utf8')).join(

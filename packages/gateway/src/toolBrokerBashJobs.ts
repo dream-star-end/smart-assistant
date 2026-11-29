@@ -1,16 +1,26 @@
 /**
- * OCV5-915 P3-2 — Persistent BrokerBashJobManager (`rt-misc` rank 2).
+ * OCV5-915 / OCV5-928 — Persistent BrokerBashJobManager (`rt-misc` rank 2).
  *
- * Extracted from `toolBrokerSessionStore.ts` to keep session/credential storage focused
- * and enforce Steward S1: active running capacity (`MAX_BASH_ACTIVE_JOBS = 16`) is strictly
- * separated from bounded completed-result retention (`MAX_FINISHED_JOBS = 64`,
- * `FINISHED_JOB_TTL_MS = 10m`) so unqueried finished jobs never exhaust running capacity
- * or leak memory. Zero syncIo / process.env / emptyCatch / typeEscape.
+ * Thin delegation adapter over authoritative `@openclaude/storage` `ExecEnvJobRegistry`
+ * (`./execEnv/jobRegistry.js`), inheriting `startTimeTicks`-verified process-group
+ * signaling, survivable rotating stdio sinks for `managed_job` / `daemon_service`,
+ * bounded output buffers, and Steward S1/S6 capacity & turn-reap isolation.
+ * Zero syncIo / process.env / emptyCatch / typeEscape.
  */
-import { spawn, type ChildProcess } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { JobLifecycleClass } from '@openclaude/protocol'
 import { scrubToolBrokerEnv } from '@openclaude/protocol/exec-env'
+import {
+  ExecEnvJobRegistry,
+  sendVerifiedGroupSignal,
+  type ExecEnvJobClosedEvent,
+  type ExecEnvJobStartResult,
+  type ExecEnvJobStartedEvent,
+  type ExecEnvWaitJobResult,
+} from './execEnv/jobRegistry.js'
 
 export const MAX_BASH_ACTIVE_JOBS = 16
 export const MAX_FINISHED_JOBS = 64
@@ -23,18 +33,14 @@ const KILL_GRACE_MS = 1500
 export interface BrokerBashJobManagerOptions {
   readonly ephemeralIdleTtlMs?: number
   readonly ephemeralMaxLifetimeMs?: number
+  readonly survivableStdioDir?: string | null
+  readonly envId?: string
 }
 
 export interface BrokerBashResult {
   readonly kind:
-    | 'finished'
-    | 'running'
-    | 'killed'
-    | 'hard_timeout'
-    | 'not_found'
-    | 'busy'
-    | 'spawn_error'
-    | 'too_many_jobs'
+    | 'finished' | 'running' | 'killed' | 'hard_timeout'
+    | 'not_found' | 'busy' | 'spawn_error' | 'too_many_jobs'
   readonly jobId?: string
   readonly exitCode: number | null
   readonly signal: string | null
@@ -44,30 +50,6 @@ export interface BrokerBashResult {
   readonly truncated?: boolean
   readonly isError: boolean
   readonly text: string
-}
-
-interface ManagedBashJob {
-  readonly jobId: string
-  readonly sessionKey: string
-  readonly turnId?: string
-  readonly leaseId?: string
-  readonly child: ChildProcess
-  readonly cwd?: string
-  readonly lifecycleClass: JobLifecycleClass
-  readonly startedAtMs: number
-  lastActivityAtMs: number
-  readonly outChunks: Buffer[]
-  readonly errChunks: Buffer[]
-  outBytes: number
-  errBytes: number
-  truncated: boolean
-  exited: boolean
-  finishedAtMs: number | null
-  exitCode: number | null
-  signal: NodeJS.Signals | null
-  waiting: boolean
-  closeWaiters: Array<() => void>
-  detachAbortCleanup?: () => void
 }
 
 export interface BrokerBashExecuteInput {
@@ -87,19 +69,37 @@ export interface BrokerBashExecuteInput {
   readonly onStderr?: (chunk: string) => void
 }
 
-function appendCappedBuf(
-  chunk: Buffer,
-  arr: Buffer[],
-  cur: number,
-): { count: number; truncated: boolean } {
-  if (cur >= MAX_BASH_OUTPUT_BYTES) return { count: cur, truncated: true }
-  const room = MAX_BASH_OUTPUT_BYTES - cur
-  if (chunk.byteLength <= room) {
-    arr.push(chunk)
-    return { count: cur + chunk.byteLength, truncated: false }
-  }
-  arr.push(chunk.subarray(0, room))
-  return { count: MAX_BASH_OUTPUT_BYTES, truncated: true }
+interface BrokerJobMeta {
+  readonly jobId: string
+  readonly sessionKey: string
+  readonly turnId?: string
+  readonly leaseId?: string
+  readonly registryLeaseId: string
+  readonly cwd?: string
+  readonly lifecycleClass: JobLifecycleClass
+  readonly startedAtMs: number
+  lastActivityAtMs: number
+  pgid?: number
+  startTimeTicks: number | null
+  exited: boolean
+  reaped: boolean
+  finishedAtMs: number | null
+  waiting: boolean
+  closeWaiters: Array<() => void>
+  detachAbortCleanup?: () => void
+  streamDone?: Promise<void>
+}
+
+interface OutputSnapshot {
+  readonly exitCode: number | null
+  readonly signal: string | null
+  readonly stdout: string
+  readonly stderr: string
+  readonly truncated: boolean
+}
+
+const KILLED_FALLBACK_SNAP: OutputSnapshot = {
+  exitCode: null, signal: 'SIGKILL', stdout: '', stderr: '', truncated: false,
 }
 
 export function killJobGroup(child: ChildProcess, sig: NodeJS.Signals): void {
@@ -118,19 +118,30 @@ export function killJobGroup(child: ChildProcess, sig: NodeJS.Signals): void {
   }
 }
 
-function formatSections(
-  header: string,
-  stdout: string,
-  stderr: string,
-  footer?: string,
-): string {
+function formatSections(header: string, stdout: string, stderr: string, footer?: string): string {
   const out = stdout.replace(/\s+$/, '')
   const err = stderr.replace(/\s+$/, '')
   return `${header}${out ? `\n${out}` : ''}${err ? `\n--- stderr ---\n${err}` : ''}${footer ? `\n---\n${footer}` : ''}`
 }
 
-function waitJobEvent(
-  job: ManagedBashJob,
+function simpleErrorResult(
+  kind: 'not_found' | 'busy' | 'spawn_error' | 'too_many_jobs',
+  text: string,
+  extra?: { readonly jobId?: string; readonly elapsedMs?: number },
+): BrokerBashResult {
+  return {
+    kind,
+    ...(extra?.jobId ? { jobId: extra.jobId } : {}),
+    exitCode: null,
+    signal: null,
+    elapsedMs: extra?.elapsedMs ?? 0,
+    isError: true,
+    text,
+  }
+}
+
+function waitJobMetaEvent(
+  meta: BrokerJobMeta,
   timeoutMs: number,
   signal: AbortSignal,
 ): Promise<'exited' | 'timeout' | 'aborted'> {
@@ -142,21 +153,15 @@ function waitJobEvent(
       settled = true
       if (timer) clearTimeout(timer)
       signal.removeEventListener('abort', onAbort)
-      const idx = job.closeWaiters.indexOf(onClose)
-      if (idx >= 0) job.closeWaiters.splice(idx, 1)
+      const idx = meta.closeWaiters.indexOf(onClose)
+      if (idx >= 0) meta.closeWaiters.splice(idx, 1)
       resolveWait(kind)
     }
     const onClose = () => done('exited')
     const onAbort = () => done('aborted')
-    if (job.exited) {
-      done('exited')
-      return
-    }
-    if (signal.aborted) {
-      done('aborted')
-      return
-    }
-    job.closeWaiters.push(onClose)
+    if (meta.exited || meta.reaped) return done('exited')
+    if (signal.aborted) return done('aborted')
+    meta.closeWaiters.push(onClose)
     signal.addEventListener('abort', onAbort, { once: true })
     timer = setTimeout(() => done('timeout'), timeoutMs)
     timer.unref()
@@ -164,7 +169,8 @@ function waitJobEvent(
 }
 
 export class BrokerBashJobManager {
-  private readonly jobs = new Map<string, ManagedBashJob>()
+  readonly registry: ExecEnvJobRegistry
+  private readonly jobs = new Map<string, BrokerJobMeta>()
   private readonly ephemeralIdleTtlMs: number
   private readonly ephemeralMaxLifetimeMs: number
   private nextSeq = 0
@@ -172,58 +178,108 @@ export class BrokerBashJobManager {
   constructor(private readonly clock: () => number, opts?: BrokerBashJobManagerOptions) {
     this.ephemeralIdleTtlMs = Math.max(1, Math.floor(opts?.ephemeralIdleTtlMs ?? EPHEMERAL_IDLE_TTL_MS))
     this.ephemeralMaxLifetimeMs = Math.max(1, Math.floor(opts?.ephemeralMaxLifetimeMs ?? EPHEMERAL_MAX_LIFETIME_MS))
+    const survivableStdioDir =
+      opts?.survivableStdioDir !== undefined
+        ? opts.survivableStdioDir
+        : join(tmpdir(), `oc-broker-bash-${process.pid}`)
+    this.registry = new ExecEnvJobRegistry({
+      maxOutputBytes: MAX_BASH_OUTPUT_BYTES,
+      killGraceMs: KILL_GRACE_MS,
+      clock: this.clock,
+      envId: opts?.envId ?? 'tool-broker-runtime',
+      survivableStdioDir,
+      onJobStarted: (ev) => this.handleJobStarted(ev),
+      onJobClosed: (ev) => this.handleJobClosed(ev),
+    })
+  }
+
+  private handleJobStarted(ev: ExecEnvJobStartedEvent): void {
+    const meta = this.jobs.get(ev.jobId)
+    if (!meta) return
+    meta.pgid = ev.pgid
+    meta.startTimeTicks = ev.startTimeTicks
+  }
+
+  private handleJobClosed(ev: ExecEnvJobClosedEvent): void {
+    const meta = this.jobs.get(ev.jobId)
+    if (!meta || meta.exited) return
+    meta.exited = true
+    meta.finishedAtMs = Math.floor(this.clock())
+    meta.detachAbortCleanup?.()
+    meta.detachAbortCleanup = undefined
+    for (const wake of meta.closeWaiters.splice(0, meta.closeWaiters.length)) wake()
+    this.pruneFinishedJobs(meta.finishedAtMs)
   }
 
   activeRunningCount(): number {
     this.reapExpiredEphemeralJobs()
     let count = 0
-    for (const job of this.jobs.values()) {
-      if (!job.exited) count += 1
+    for (const meta of this.jobs.values()) {
+      if (!meta.exited && !meta.reaped) count += 1
     }
     return count
   }
 
-  reapExpiredEphemeralJobs(nowMs = Math.floor(this.clock())): number {
+  private reapMatching(predicate: (meta: BrokerJobMeta) => boolean): number {
     let reaped = 0
-    for (const [id, job] of [...this.jobs]) {
-      if (job.exited || job.lifecycleClass !== 'ephemeral_turn') continue
-      const idleExpired = !job.waiting && nowMs - job.lastActivityAtMs >= this.ephemeralIdleTtlMs
-      const lifetimeExpired = nowMs - job.startedAtMs >= this.ephemeralMaxLifetimeMs
-      if (idleExpired || lifetimeExpired) {
-        this.forceReapJob(id, job)
-        reaped += 1
-      }
+    for (const [id, meta] of [...this.jobs]) {
+      if (!predicate(meta)) continue
+      this.forceReapJob(id, meta)
+      reaped += 1
     }
     return reaped
   }
 
-  private forceReapJob(id: string, job: ManagedBashJob): void {
-    job.detachAbortCleanup?.()
-    job.detachAbortCleanup = undefined
+  reapExpiredEphemeralJobs(nowMs = Math.floor(this.clock())): number {
+    return this.reapMatching(
+      (m) =>
+        !m.exited &&
+        !m.reaped &&
+        m.lifecycleClass === 'ephemeral_turn' &&
+        ((!m.waiting && nowMs - m.lastActivityAtMs >= this.ephemeralIdleTtlMs) ||
+          nowMs - m.startedAtMs >= this.ephemeralMaxLifetimeMs),
+    )
+  }
+
+  private forceReapJob(id: string, meta: BrokerJobMeta): void {
+    meta.detachAbortCleanup?.()
+    meta.detachAbortCleanup = undefined
+    meta.reaped = true
     this.jobs.delete(id)
-    if (!job.exited) killJobGroup(job.child, 'SIGKILL')
+    for (const wake of meta.closeWaiters.splice(0, meta.closeWaiters.length)) wake()
+    if (meta.exited) {
+      this.registry.pruneJob(id)
+      return
+    }
+    if (meta.pgid && meta.pgid > 0) sendVerifiedGroupSignal(meta.pgid, null, meta.startTimeTicks, 'SIGKILL')
+    void this.registry
+      .killJob(id, 'SIGKILL')
+      .then(() => {
+        this.registry.pruneJob(id)
+      })
+      .catch((err) => {
+        void err
+      })
   }
 
   pruneFinishedJobs(nowMs = Math.floor(this.clock())): number {
     let pruned = 0
-    const finished: ManagedBashJob[] = []
-    for (const [id, job] of [...this.jobs]) {
-      if (!job.exited) continue
-      const finishedAt = job.finishedAtMs ?? job.startedAtMs
-      if (nowMs - finishedAt >= FINISHED_JOB_TTL_MS) {
+    const finished: BrokerJobMeta[] = []
+    for (const [id, meta] of [...this.jobs]) {
+      if (!meta.exited) continue
+      if (nowMs - (meta.finishedAtMs ?? meta.startedAtMs) >= FINISHED_JOB_TTL_MS) {
         this.jobs.delete(id)
+        this.registry.pruneJob(id)
         pruned += 1
       } else {
-        finished.push(job)
+        finished.push(meta)
       }
     }
     if (finished.length > MAX_FINISHED_JOBS) {
-      finished.sort(
-        (a, b) => (a.finishedAtMs ?? a.startedAtMs) - (b.finishedAtMs ?? b.startedAtMs),
-      )
-      const excess = finished.length - MAX_FINISHED_JOBS
-      for (let i = 0; i < excess; i += 1) {
-        this.jobs.delete(finished[i]!.jobId)
+      finished.sort((a, b) => (a.finishedAtMs ?? a.startedAtMs) - (b.finishedAtMs ?? b.startedAtMs))
+      for (const victim of finished.slice(0, finished.length - MAX_FINISHED_JOBS)) {
+        this.jobs.delete(victim.jobId)
+        this.registry.pruneJob(victim.jobId)
         pruned += 1
       }
     }
@@ -241,150 +297,108 @@ export class BrokerBashJobManager {
         signal: input.signal,
       })
     }
-    return this.startAndWait({
-      sessionKey: input.sessionKey,
-      turnId: input.turnId,
-      leaseId: input.leaseId,
-      command: input.command ?? '',
-      cwd: input.cwd,
-      timeoutMs: input.timeoutMs,
-      killOnTimeout: input.killOnTimeout,
-      lifecycleClass: input.lifecycleClass,
-      env: input.env,
-      signal: input.signal,
-      onStdout: input.onStdout,
-      onStderr: input.onStderr,
-    })
+    return this.startAndWait(input)
   }
 
-  private async startAndWait(input: {
-    readonly sessionKey: string
-    readonly turnId?: string
-    readonly leaseId?: string
-    readonly command: string
-    readonly cwd?: string
-    readonly timeoutMs: number
-    readonly killOnTimeout: boolean
-    readonly lifecycleClass: JobLifecycleClass
-    readonly env: Record<string, string>
-    readonly signal: AbortSignal
-    readonly onStdout?: (chunk: string) => void
-    readonly onStderr?: (chunk: string) => void
-  }): Promise<BrokerBashResult> {
+  private async startAndWait(input: BrokerBashExecuteInput): Promise<BrokerBashResult> {
     this.reapExpiredEphemeralJobs()
     this.pruneFinishedJobs()
     if (this.activeRunningCount() >= MAX_BASH_ACTIVE_JOBS) {
-      return {
-        kind: 'too_many_jobs',
-        exitCode: null,
-        signal: null,
-        elapsedMs: 0,
-        isError: true,
-        text: `oc_bash: active job limit reached (${MAX_BASH_ACTIVE_JOBS})`,
-      }
+      return simpleErrorResult('too_many_jobs', `oc_bash: active job limit reached (${MAX_BASH_ACTIVE_JOBS})`)
     }
     const startedAtMs = Math.floor(this.clock())
-    const scrubbedEnv = scrubToolBrokerEnv(input.env)
-    if (input.lifecycleClass !== 'ephemeral_turn') {
-      Reflect.deleteProperty(scrubbedEnv, 'OPENCLAUDE_TURN_REAP_TAG')
-      scrubbedEnv.OPENCLAUDE_LIFECYCLE_CLASS = input.lifecycleClass
-    }
-    let child: ChildProcess
-    try {
-      child = spawn('/bin/bash', ['-lc', input.command], {
-        cwd: input.cwd,
-        env: scrubbedEnv,
-        detached: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      })
-    } catch (err) {
-      return {
-        kind: 'spawn_error',
-        exitCode: null,
-        signal: null,
-        elapsedMs: 0,
-        isError: true,
-        text: `oc_bash: 启动失败: ${err instanceof Error ? err.message : String(err)}`,
-      }
-    }
-    const job = this.registerSpawnedJob(child, input, startedAtMs)
-    return this.waitForJob(job, input.timeoutMs, input.killOnTimeout, input.signal)
-  }
-
-  private registerSpawnedJob(
-    child: ChildProcess,
-    input: {
-      readonly sessionKey: string
-      readonly turnId?: string
-      readonly leaseId?: string
-      readonly cwd?: string
-      readonly lifecycleClass: JobLifecycleClass
-      readonly signal: AbortSignal
-      readonly onStdout?: (chunk: string) => void
-      readonly onStderr?: (chunk: string) => void
-    },
-    startedAtMs: number,
-  ): ManagedBashJob {
-    this.nextSeq += 1
-    const jobId = `ocb_${this.nextSeq}_${randomBytes(3).toString('hex')}`
-    const job: ManagedBashJob = {
-      jobId,
+    const meta: BrokerJobMeta = {
+      jobId: `ocb_${++this.nextSeq}_${randomBytes(3).toString('hex')}`,
       sessionKey: input.sessionKey,
       turnId: input.turnId,
       leaseId: input.leaseId,
-      child,
+      registryLeaseId: input.leaseId ?? input.sessionKey,
       cwd: input.cwd,
       lifecycleClass: input.lifecycleClass,
       startedAtMs,
       lastActivityAtMs: startedAtMs,
-      outChunks: [],
-      errChunks: [],
-      outBytes: 0,
-      errBytes: 0,
-      truncated: false,
+      startTimeTicks: null,
       exited: false,
+      reaped: false,
       finishedAtMs: null,
-      exitCode: null,
-      signal: null,
       waiting: false,
       closeWaiters: [],
     }
-    this.jobs.set(jobId, job)
-    if (job.lifecycleClass === 'ephemeral_turn') {
-      const onSignalAbort = () => {
-        if (!job.waiting && !job.exited) this.forceReapJob(jobId, job)
+    this.jobs.set(meta.jobId, meta)
+    if (meta.lifecycleClass === 'ephemeral_turn') {
+      const onAbort = () => {
+        if (!meta.waiting && !meta.exited && !meta.reaped) this.forceReapJob(meta.jobId, meta)
       }
-      input.signal.addEventListener('abort', onSignalAbort, { once: true })
-      job.detachAbortCleanup = () => input.signal.removeEventListener('abort', onSignalAbort)
+      input.signal.addEventListener('abort', onAbort, { once: true })
+      meta.detachAbortCleanup = () => input.signal.removeEventListener('abort', onAbort)
     }
-    child.stdout?.on('data', (chunk: Buffer) => {
-      job.lastActivityAtMs = Math.floor(this.clock())
-      const n = appendCappedBuf(chunk, job.outChunks, job.outBytes)
-      job.outBytes = n.count
-      if (n.truncated) job.truncated = true
-      input.onStdout?.(chunk.toString('utf8'))
-    })
-    child.stderr?.on('data', (chunk: Buffer) => {
-      job.lastActivityAtMs = Math.floor(this.clock())
-      const n = appendCappedBuf(chunk, job.errChunks, job.errBytes)
-      job.errBytes = n.count
-      if (n.truncated) job.truncated = true
-      input.onStderr?.(chunk.toString('utf8'))
-    })
-    const markClosed = (code: number | null, sig: NodeJS.Signals | null) => {
-      if (job.exited) return
-      job.exited = true
-      job.exitCode = code
-      job.signal = sig
-      job.finishedAtMs = Math.floor(this.clock())
-      job.detachAbortCleanup?.()
-      job.detachAbortCleanup = undefined
-      for (const wake of job.closeWaiters.splice(0, job.closeWaiters.length)) wake()
-      this.pruneFinishedJobs(job.finishedAtMs)
+
+    const command = input.command ?? ''
+    let started: ExecEnvJobStartResult
+    try {
+      started = await this.registry.startJob({
+        jobId: meta.jobId,
+        leaseId: meta.registryLeaseId,
+        sessionKey: input.sessionKey,
+        lifecycleClass: input.lifecycleClass,
+        label: command.slice(0, 120),
+        command: ['/bin/bash', '-lc', command],
+        cwd: input.cwd,
+        env: scrubToolBrokerEnv(input.env),
+        maxLifetimeMs: input.lifecycleClass === 'ephemeral_turn' ? this.ephemeralMaxLifetimeMs : undefined,
+      })
+    } catch (err) {
+      meta.detachAbortCleanup?.()
+      meta.detachAbortCleanup = undefined
+      this.jobs.delete(meta.jobId)
+      return simpleErrorResult('spawn_error', `oc_bash: 启动失败: ${err instanceof Error ? err.message : String(err)}`)
     }
-    child.on('error', () => markClosed(null, null))
-    child.on('close', (code, sig) => markClosed(code, sig))
-    return job
+
+    if (meta.reaped || this.jobs.get(meta.jobId) !== meta) {
+      this.forceReapJob(meta.jobId, meta)
+      return this.formatResult('killed', meta, { ...started, signal: started.signal ?? 'SIGKILL' })
+    }
+    if (input.onStdout || input.onStderr) {
+      meta.streamDone = this.pumpOutputCallbacks(meta, input.onStdout, input.onStderr)
+    }
+    if (started.status !== 'running') {
+      meta.exited = true
+      meta.finishedAtMs ??= Math.floor(this.clock())
+      meta.detachAbortCleanup?.()
+      meta.detachAbortCleanup = undefined
+      await this.finishAndPrune(meta)
+      if (started.status === 'failed' && started.spawnError) {
+        return simpleErrorResult('spawn_error', `oc_bash: 启动失败: ${started.spawnError}`)
+      }
+      return this.formatResult('finished', meta, started)
+    }
+    return this.waitForJob(meta, input.timeoutMs, input.killOnTimeout, input.signal)
+  }
+
+  private async pumpOutputCallbacks(
+    meta: BrokerJobMeta,
+    onStdout?: (chunk: string) => void,
+    onStderr?: (chunk: string) => void,
+  ): Promise<void> {
+    try {
+      for await (const delta of this.registry.streamOutput(meta.jobId)) {
+        meta.lastActivityAtMs = Math.floor(this.clock())
+        if (delta.stream === 'stdout') onStdout?.(delta.chunk)
+        else onStderr?.(delta.chunk)
+      }
+    } catch (err) {
+      void err
+    }
+  }
+
+  private async finishAndPrune(meta: BrokerJobMeta): Promise<void> {
+    if (meta.streamDone) {
+      await meta.streamDone.catch((err) => {
+        void err
+      })
+    }
+    this.jobs.delete(meta.jobId)
+    this.registry.pruneJob(meta.jobId)
   }
 
   private async continueJob(input: {
@@ -397,243 +411,163 @@ export class BrokerBashJobManager {
   }): Promise<BrokerBashResult> {
     this.reapExpiredEphemeralJobs()
     this.pruneFinishedJobs()
-    const job = this.jobs.get(input.jobId)
-    if (!job || job.sessionKey !== input.sessionKey) {
-      return {
-        kind: 'not_found',
-        jobId: input.jobId,
-        exitCode: null,
-        signal: null,
-        elapsedMs: 0,
-        isError: true,
-        text: `oc_bash: 未找到任务 job_id=${input.jobId}`,
-      }
+    const meta = this.jobs.get(input.jobId)
+    if (!meta || meta.reaped || meta.sessionKey !== input.sessionKey) {
+      return simpleErrorResult('not_found', `oc_bash: 未找到任务 job_id=${input.jobId}`, { jobId: input.jobId })
     }
-    job.lastActivityAtMs = Math.floor(this.clock())
-    if (input.action === 'status') return this.snapshotJob(job)
-    if (input.action === 'kill') return this.killJob(job)
-    if (job.waiting) {
-      return {
-        kind: 'busy',
-        jobId: job.jobId,
-        exitCode: null,
-        signal: null,
-        elapsedMs: Math.max(0, Math.floor(this.clock()) - job.startedAtMs),
-        isError: true,
-        text: `oc_bash: 任务 job_id=${job.jobId} 正在等待中`,
-      }
+    meta.lastActivityAtMs = Math.floor(this.clock())
+    if (input.action === 'status') return this.snapshotJob(meta)
+    if (input.action === 'kill') return this.killJob(meta)
+    if (meta.waiting) {
+      return simpleErrorResult('busy', `oc_bash: 任务 job_id=${meta.jobId} 正在等待中`, {
+        jobId: meta.jobId,
+        elapsedMs: Math.max(0, Math.floor(this.clock()) - meta.startedAtMs),
+      })
     }
-    return this.waitForJob(job, input.timeoutMs, input.killOnTimeout, input.signal)
+    return this.waitForJob(meta, input.timeoutMs, input.killOnTimeout, input.signal)
   }
 
   private async waitForJob(
-    job: ManagedBashJob,
+    meta: BrokerJobMeta,
     timeoutMs: number,
     killOnTimeout: boolean,
     signal: AbortSignal,
   ): Promise<BrokerBashResult> {
-    if (job.exited) return this.collectFinished(job)
-    job.waiting = true
+    if (meta.reaped) return this.formatResult('killed', meta, KILLED_FALLBACK_SNAP)
+    if (meta.exited) return this.collectFinished(meta)
+    meta.waiting = true
     try {
-      const outcome = await waitJobEvent(job, timeoutMs, signal)
-      if (outcome === 'exited' || job.exited) return this.collectFinished(job)
+      const outcome = await waitJobMetaEvent(meta, timeoutMs, signal)
+      if (meta.reaped) return this.formatResult('killed', meta, KILLED_FALLBACK_SNAP)
+      if (outcome === 'exited' || meta.exited) return this.collectFinished(meta)
       if (outcome === 'aborted') {
-        return job.lifecycleClass === 'ephemeral_turn'
-          ? this.killJob(job)
-          : this.snapshotJob(job)
+        return meta.lifecycleClass === 'ephemeral_turn' ? await this.killJob(meta) : await this.snapshotJob(meta)
       }
-      if (killOnTimeout) {
-        return await this.hardTimeoutJob(job, timeoutMs)
-      }
-      return this.snapshotJob(job)
+      return killOnTimeout ? await this.hardTimeoutJob(meta, timeoutMs) : await this.snapshotJob(meta)
     } finally {
-      job.waiting = false
+      meta.waiting = false
     }
   }
 
-  private async hardTimeoutJob(job: ManagedBashJob, timeoutMs: number): Promise<BrokerBashResult> {
-    await this.terminateProcessGroup(job)
-    this.jobs.delete(job.jobId)
-    const elapsedMs = Math.max(0, Math.floor(this.clock()) - job.startedAtMs)
-    const bits = [
-      `exit=${job.exitCode ?? 'none'}`,
-      ...(job.signal ? [`signal=${job.signal}`] : []),
-      `timed out after ${timeoutMs}ms`,
-      ...(job.truncated ? ['truncated'] : []),
-    ]
+  private async readRegistrySnapshot(meta: BrokerJobMeta, action: 'status' | 'kill'): Promise<ExecEnvWaitJobResult | null> {
+    try {
+      return await this.registry.waitJob(meta.jobId, {
+        leaseId: meta.registryLeaseId,
+        action,
+        stdoutCursor: 0,
+        stderrCursor: 0,
+      })
+    } catch (err) {
+      void err
+      return null
+    }
+  }
+
+  private async hardTimeoutJob(meta: BrokerJobMeta, timeoutMs: number): Promise<BrokerBashResult> {
+    const res = await this.readRegistrySnapshot(meta, 'kill')
+    await this.finishAndPrune(meta)
+    return this.formatResult('hard_timeout', meta, res ?? KILLED_FALLBACK_SNAP, timeoutMs)
+  }
+
+  private async snapshotJob(meta: BrokerJobMeta): Promise<BrokerBashResult> {
+    if (meta.exited) return this.collectFinished(meta)
+    const res = await this.readRegistrySnapshot(meta, 'status')
+    if (!res) return this.formatResult('killed', meta, KILLED_FALLBACK_SNAP)
+    if (res.status !== 'running') {
+      meta.exited = true
+      await this.finishAndPrune(meta)
+      return this.formatResult('finished', meta, res)
+    }
+    return this.formatResult('running', meta, res)
+  }
+
+  private async collectFinished(meta: BrokerJobMeta): Promise<BrokerBashResult> {
+    const res = await this.readRegistrySnapshot(meta, 'status')
+    await this.finishAndPrune(meta)
+    return res ? this.formatResult('finished', meta, res) : this.formatResult('killed', meta, KILLED_FALLBACK_SNAP)
+  }
+
+  private async killJob(meta: BrokerJobMeta): Promise<BrokerBashResult> {
+    const res = await this.readRegistrySnapshot(meta, 'kill')
+    await this.finishAndPrune(meta)
+    return this.formatResult('killed', meta, res ?? KILLED_FALLBACK_SNAP)
+  }
+
+  private formatResult(
+    kind: 'finished' | 'running' | 'killed' | 'hard_timeout',
+    meta: BrokerJobMeta,
+    snap: OutputSnapshot,
+    timeoutMs?: number,
+  ): BrokerBashResult {
+    const elapsedMs = Math.max(0, Math.floor(this.clock()) - meta.startedAtMs)
+    const exitBits = [`exit=${snap.exitCode ?? 'none'}`, ...(snap.signal ? [`signal=${snap.signal}`] : [])]
+    const trunc = snap.truncated ? ['truncated'] : []
+    const header =
+      kind === 'running'
+        ? [
+            'status=running',
+            `job_id=${meta.jobId}`,
+            `elapsed_ms=${elapsedMs}`,
+            ...(meta.lifecycleClass !== 'ephemeral_turn' ? [`lifecycle_class=${meta.lifecycleClass}`] : []),
+            ...trunc,
+          ].join(' ')
+        : kind === 'killed'
+          ? ['status=killed', `job_id=${meta.jobId}`, ...exitBits, `elapsed_ms=${elapsedMs}`, ...trunc].join(' ')
+          : kind === 'hard_timeout'
+            ? [...exitBits, `timed out after ${timeoutMs ?? 0}ms`, ...trunc].join(' ')
+            : [...exitBits, ...trunc].join(' ')
+    const footer =
+      kind === 'running'
+        ? `[oc_bash] 命令仍在运行（进度已保留，未强杀）。\n继续等待: oc_bash({"job_id":"${meta.jobId}","timeout_ms":600000})\n查看状态: oc_bash({"job_id":"${meta.jobId}","action":"status"})\n终止进程: oc_bash({"job_id":"${meta.jobId}","action":"kill"})`
+        : undefined
     return {
-      kind: 'hard_timeout',
-      jobId: job.jobId,
-      exitCode: job.exitCode,
-      signal: job.signal,
+      kind,
+      jobId: meta.jobId,
+      exitCode: kind === 'running' ? null : snap.exitCode,
+      signal: kind === 'running' ? null : snap.signal,
       elapsedMs,
-      cwd: job.cwd,
-      lifecycleClass: job.lifecycleClass,
-      truncated: job.truncated,
-      isError: true,
-      text: formatSections(
-        bits.join(' '),
-        Buffer.concat(job.outChunks).toString('utf8'),
-        Buffer.concat(job.errChunks).toString('utf8'),
-      ),
+      cwd: meta.cwd,
+      lifecycleClass: meta.lifecycleClass,
+      truncated: snap.truncated,
+      isError: kind === 'hard_timeout' || (kind === 'finished' && (snap.exitCode !== 0 || snap.signal !== null)),
+      text: formatSections(header, snap.stdout, snap.stderr, footer),
     }
-  }
-
-  private snapshotJob(job: ManagedBashJob): BrokerBashResult {
-    if (job.exited) return this.collectFinished(job)
-    const elapsedMs = Math.max(0, Math.floor(this.clock()) - job.startedAtMs)
-    const bits = [
-      'status=running',
-      `job_id=${job.jobId}`,
-      `elapsed_ms=${elapsedMs}`,
-      ...(job.lifecycleClass !== 'ephemeral_turn' ? [`lifecycle_class=${job.lifecycleClass}`] : []),
-      ...(job.truncated ? ['truncated'] : []),
-    ]
-    const footer = `[oc_bash] 命令仍在运行（进度已保留，未强杀）。\n继续等待: oc_bash({"job_id":"${job.jobId}","timeout_ms":600000})\n查看状态: oc_bash({"job_id":"${job.jobId}","action":"status"})\n终止进程: oc_bash({"job_id":"${job.jobId}","action":"kill"})`
-    return {
-      kind: 'running',
-      jobId: job.jobId,
-      exitCode: null,
-      signal: null,
-      elapsedMs,
-      cwd: job.cwd,
-      lifecycleClass: job.lifecycleClass,
-      truncated: job.truncated,
-      isError: false,
-      text: formatSections(
-        bits.join(' '),
-        Buffer.concat(job.outChunks).toString('utf8'),
-        Buffer.concat(job.errChunks).toString('utf8'),
-        footer,
-      ),
-    }
-  }
-
-  private collectFinished(job: ManagedBashJob): BrokerBashResult {
-    this.jobs.delete(job.jobId)
-    const elapsedMs = Math.max(0, Math.floor(this.clock()) - job.startedAtMs)
-    const bits = [
-      `exit=${job.exitCode ?? 'none'}`,
-      ...(job.signal ? [`signal=${job.signal}`] : []),
-      ...(job.truncated ? ['truncated'] : []),
-    ]
-    return {
-      kind: 'finished',
-      jobId: job.jobId,
-      exitCode: job.exitCode,
-      signal: job.signal,
-      elapsedMs,
-      cwd: job.cwd,
-      lifecycleClass: job.lifecycleClass,
-      truncated: job.truncated,
-      isError: job.exitCode !== 0 || job.signal !== null,
-      text: formatSections(
-        bits.join(' '),
-        Buffer.concat(job.outChunks).toString('utf8'),
-        Buffer.concat(job.errChunks).toString('utf8'),
-      ),
-    }
-  }
-
-  private async killJob(job: ManagedBashJob): Promise<BrokerBashResult> {
-    await this.terminateProcessGroup(job)
-    this.jobs.delete(job.jobId)
-    const elapsedMs = Math.max(0, Math.floor(this.clock()) - job.startedAtMs)
-    const bits = [
-      'status=killed',
-      `job_id=${job.jobId}`,
-      `exit=${job.exitCode ?? 'none'}`,
-      ...(job.signal ? [`signal=${job.signal}`] : []),
-      `elapsed_ms=${elapsedMs}`,
-      ...(job.truncated ? ['truncated'] : []),
-    ]
-    return {
-      kind: 'killed',
-      jobId: job.jobId,
-      exitCode: job.exitCode,
-      signal: job.signal,
-      elapsedMs,
-      cwd: job.cwd,
-      lifecycleClass: job.lifecycleClass,
-      truncated: job.truncated,
-      isError: false,
-      text: formatSections(
-        bits.join(' '),
-        Buffer.concat(job.outChunks).toString('utf8'),
-        Buffer.concat(job.errChunks).toString('utf8'),
-      ),
-    }
-  }
-
-  private async terminateProcessGroup(job: ManagedBashJob): Promise<void> {
-    if (job.exited) return
-    killJobGroup(job.child, 'SIGTERM')
-    await new Promise<void>((resolveStop) => {
-      let settled = false
-      const done = () => {
-        if (!settled) {
-          settled = true
-          clearTimeout(killTimer)
-          clearTimeout(hardTimer)
-          resolveStop()
-        }
-      }
-      if (job.exited) {
-        done()
-        return
-      }
-      job.closeWaiters.push(done)
-      const killTimer = setTimeout(() => {
-        if (!job.exited) killJobGroup(job.child, 'SIGKILL')
-      }, KILL_GRACE_MS)
-      const hardTimer = setTimeout(done, KILL_GRACE_MS + 1000)
-      killTimer.unref()
-      hardTimer.unref()
-    })
   }
 
   listActiveEphemeralTurnIds(sessionKey: string): string[] {
     const turnIds = new Set<string>()
-    for (const job of this.jobs.values()) {
-      if (!job.exited && job.sessionKey === sessionKey && job.lifecycleClass === 'ephemeral_turn' && job.turnId) {
-        turnIds.add(job.turnId)
+    for (const meta of this.jobs.values()) {
+      if (!meta.exited && !meta.reaped && meta.sessionKey === sessionKey && meta.lifecycleClass === 'ephemeral_turn' && meta.turnId) {
+        turnIds.add(meta.turnId)
       }
     }
     return [...turnIds]
   }
 
   reapTurn(sessionKey: string, turnId: string): number {
-    let reaped = 0
-    for (const [id, job] of [...this.jobs]) {
-      if (job.sessionKey !== sessionKey || job.turnId !== turnId) continue
-      if (job.lifecycleClass !== 'ephemeral_turn') continue
-      this.forceReapJob(id, job)
-      reaped += 1
-    }
-    return reaped
+    return this.reapMatching(
+      (m) => m.sessionKey === sessionKey && m.turnId === turnId && m.lifecycleClass === 'ephemeral_turn',
+    )
   }
 
   reapLease(leaseId: string): number {
-    let reaped = 0
-    for (const [id, job] of [...this.jobs]) {
-      if (job.leaseId !== leaseId || job.lifecycleClass !== 'ephemeral_turn') continue
-      this.forceReapJob(id, job)
-      reaped += 1
-    }
-    return reaped
+    return this.reapMatching((m) => m.leaseId === leaseId && m.lifecycleClass === 'ephemeral_turn')
   }
 
   reapSession(sessionKey: string, opts?: { readonly includeSurvivors?: boolean }): void {
-    for (const [id, job] of [...this.jobs]) {
-      if (job.sessionKey !== sessionKey) continue
-      if (!opts?.includeSurvivors && job.lifecycleClass !== 'ephemeral_turn') continue
-      this.forceReapJob(id, job)
-    }
+    this.reapMatching(
+      (m) => m.sessionKey === sessionKey && (opts?.includeSurvivors === true || m.lifecycleClass === 'ephemeral_turn'),
+    )
   }
 
   disposeAll(): void {
-    for (const [id, job] of [...this.jobs]) {
-      this.forceReapJob(id, job)
+    for (const meta of this.jobs.values()) {
+      meta.detachAbortCleanup?.()
+      meta.detachAbortCleanup = undefined
+      meta.reaped = true
+      for (const wake of meta.closeWaiters.splice(0, meta.closeWaiters.length)) wake()
     }
+    this.jobs.clear()
+    this.registry.shutdownSync()
   }
 }

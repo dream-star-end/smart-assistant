@@ -41,9 +41,8 @@ import {
   createRemoteLaneRuntime,
 } from '@openclaude/gateway/cc5-container-runtime'
 import {
-  CC5_TEST_UID_ENV,
   type Cc5PolicyEnvironment,
-  canUseCc5TestModel,
+  hasAuthorizedRemotePoolV4Env,
 } from '@openclaude/protocol'
 import {
   recordRemoteLaneState,
@@ -795,7 +794,7 @@ export async function startRemoteRelayDaemon(): Promise<void> {
 
   // B6: Distinguish intentionally-disabled feature from enabled-but-broken runtime init.
   const policyEnv = process.env as Cc5PolicyEnvironment
-  const cc5FeatureEnabled = canUseCc5TestModel(policyEnv[CC5_TEST_UID_ENV], policyEnv)
+  const cc5FeatureEnabled = hasAuthorizedRemotePoolV4Env(policyEnv)
   let runtime: RemoteRelayRuntimeLike | undefined
   let runtimeState: RemoteRelayRuntimeState
 

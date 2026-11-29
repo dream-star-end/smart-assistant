@@ -160,7 +160,10 @@ export async function shutdownReplacedSession(args: {
       existing._replacing = false
       throw err
     }
-    if (identityRefreshSession) throw err
+    if (identityRefreshSession) {
+      existing._replacing = false
+      throw err
+    }
     log.warn(
       'session-replacement shutdown failed',
       {

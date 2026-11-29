@@ -30,8 +30,7 @@ import {
   type ToolResultEnvelope,
 } from '@openclaude/protocol'
 import type { LoadedActionPolicy } from '../actionPolicyEngine.js'
-import type { Cc5ToolResult } from '../cc5NativeTool.js'
-import type { Cc5ToolHost } from '../cc5ToolHost.js'
+import type { Cc5ToolHost, Cc5ToolResult } from './toolCatalog.js'
 import type { PermissionRequest } from '../engine/engineEvents.js'
 import {
   ExecEnvLeaseManager,

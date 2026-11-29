@@ -53,6 +53,7 @@ export interface VerifySandboxRedProofInput {
   readonly expectedDriverDigest: string
   readonly expectedCoreDigest: string
   readonly expectedSuiteDigest: string
+  readonly expectedPolicySha256?: string
   readonly proofPath?: string
 }
 
@@ -62,6 +63,18 @@ export interface VerifiedSandboxRedProof {
   readonly suiteDigest: string
   readonly proofSha256: string
   readonly driverEntry: SandboxRedDriverProof
+}
+
+function assertDriverEntryPolicySha256(
+  driverEntry: SandboxRedDriverProof,
+  expectedPolicySha256: string | undefined,
+): void {
+  need(
+    typeof driverEntry.policySha256 === 'string' &&
+      /^[a-f0-9]{64}$/.test(driverEntry.policySha256) &&
+      (expectedPolicySha256 === undefined || driverEntry.policySha256 === expectedPolicySha256),
+    'REMOTE_SANDBOX_RED_PROOF_INVALID',
+  )
 }
 
 export function verifySandboxRedProofForDriver(
@@ -102,9 +115,7 @@ export function verifySandboxRedProofForDriver(
   )
 
   const expectedSha = remoteCanonicalSha256({
-    schemaVersion: parsed.schemaVersion,
-    suiteDigest: parsed.suiteDigest,
-    drivers: parsed.drivers,
+    schemaVersion: parsed.schemaVersion, suiteDigest: parsed.suiteDigest, drivers: parsed.drivers,
   })
   need(expectedSha === parsed.proofSha256, 'REMOTE_SANDBOX_RED_PROOF_INVALID')
 
@@ -115,6 +126,7 @@ export function verifySandboxRedProofForDriver(
     'REMOTE_SANDBOX_RED_PROOF_INVALID',
   )
   const driverEntry = driverRaw as SandboxRedDriverProof
+  assertDriverEntryPolicySha256(driverEntry, input.expectedPolicySha256)
   need(
     driverEntry.driverId === input.driverId &&
       driverEntry.driverDigest === input.expectedDriverDigest &&

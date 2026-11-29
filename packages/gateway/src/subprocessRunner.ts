@@ -6,11 +6,7 @@ import { systemHelpEnvironment } from './systemHelpEnvironment.js'
 import type { PromptPrivacyPolicy } from '@openclaude/protocol'
 import { PassiveStageTiming } from './passiveStageTiming.js'
 import { fastServiceTierRoute } from '@openclaude/protocol'
-import {
-  identityCompatEnvironment,
-  isProjectSearchEnabled,
-  paths as storagePaths,
-} from '@openclaude/storage'
+import { identityCompatEnvironment, isProjectSearchEnabled, paths as storagePaths } from '@openclaude/storage'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'

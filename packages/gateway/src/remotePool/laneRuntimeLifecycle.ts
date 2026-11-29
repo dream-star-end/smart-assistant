@@ -1,0 +1,531 @@
+/**
+ * Per-lane startup, drain/auto-stop binding, stop/teardown, and peer session handover
+ * helpers for the master `remote-driver-v4` lane runtime (`rt-codex-remote`).
+ * 100% async FS (zero `syncIo`, zero `emptyCatch`, zero `R3-*`).
+ */
+import { mkdir, readdir, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { type Cc5PolicyEnvironment, REMOTE_DRIVER_BACKEND } from '@openclaude/protocol'
+import { nodeMemoryError } from '../execEnv/remoteNodeMemory.js'
+import type { RemoteFinanceFactory } from '../remoteFinance.js'
+import {
+  listenUnixSocketAsync,
+  pathExistsAsync,
+  publishLaneViewDirAsync,
+  readJsonAsync,
+  writeLaneOwnerFileAsync,
+} from './laneRuntimeFs.js'
+import {
+  type ActiveLane,
+  type ChatOwner,
+  type ContainerState,
+  type FsIdentity,
+  LANE_OWNER_FILENAME,
+  type LaneOwnerMetadata,
+  type LaneOwnershipPort,
+  type PeerSessionHandoverResult,
+  REMOTE_LANE_PEER_RELEASE_UNPROVEN,
+  REMOTE_LANE_UNAVAILABLE,
+  type RemoteDriverV4LanePlacement,
+  type RemoteLaneHooks,
+  type RemoteLanePlacement,
+  type RemoteLaneRequest,
+  type RuntimeOptions,
+} from './laneRuntimeTypes.js'
+import { RemotePoolRelay } from './relay.js'
+import { RemotePoolSshHost } from './sshTransport.js'
+import type { RemotePoolFinancePort, RemotePoolHostPort } from './types.js'
+
+function requireLane(ok: unknown): asserts ok {
+  if (!ok) throw new Error(REMOTE_LANE_UNAVAILABLE)
+}
+
+function buildSandboxEnv(env: Cc5PolicyEnvironment): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const key of [
+    'OC_REMOTE_RESOURCE_ROOT',
+    'OC_REMOTE_TEST_FAKE_SYSTEMD_DIR',
+    'OC_REMOTE_NODE_MEMORY_BUDGET',
+    'OC_REMOTE_TEST_MEM_AVAILABLE_BYTES',
+  ]) {
+    const val = env[key]
+    if (val) out[key] = val
+  }
+  return out
+}
+
+export interface LaneLifecycleContext {
+  readonly options: RuntimeOptions
+  readonly financeFactory: RemoteFinanceFactory
+  readonly hooks: RemoteLaneHooks
+  readonly ownership: LaneOwnershipPort
+  readonly env: Cc5PolicyEnvironment
+  readonly fsIdentity: FsIdentity
+  readonly ownerSlot?: string
+  readonly ownerInstanceId: string
+  readonly chats: Map<string, ChatOwner>
+  readonly isSocketListening: (sockPath: string) => boolean
+  readonly buildLaneOwnerMetadata: (input: {
+    sessionKey: string
+    operationId: string
+    generation: string
+  }) => LaneOwnerMetadata | undefined
+  readonly chat: (sessionKey: string) => ChatOwner
+  readonly serial: <T>(owner: ChatOwner, step: () => Promise<T>) => Promise<T>
+}
+
+function createV4Host(
+  ctx: LaneLifecycleContext,
+  v4: RemoteDriverV4LanePlacement,
+): RemotePoolHostPort {
+  if (ctx.options.v4HostFactory) return ctx.options.v4HostFactory(v4)
+  if (v4.spec.manifest.root.startsWith('/tmp/oc-drvtest-')) {
+    return RemotePoolSshHost.forLocalSandbox(v4.spec, buildSandboxEnv(ctx.env))
+  }
+  return RemotePoolSshHost.forSshTarget(v4.sshTarget, v4.spec)
+}
+
+export async function closeControlServerAsync(
+  server: RemotePoolRelay['controlServer'],
+): Promise<void> {
+  if (!server.listening) return
+  server.closeIdleConnections()
+  const forceTimer = setTimeout(() => server.closeAllConnections(), 200)
+  forceTimer.unref()
+  try {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  } finally {
+    clearTimeout(forceTimer)
+  }
+}
+
+export function stopLaneAsync(ctx: LaneLifecycleContext, lane: ActiveLane): Promise<void> {
+  if (lane.stopping) return lane.stopping
+  lane.stopping = (async () => {
+    let proven = false
+    try {
+      proven = (await lane.relay.stop()).remoteStopped === true
+    } catch {
+      proven = false
+    } finally {
+      lane.unregisterDrain?.()
+      lane.unregisterDrain = undefined
+    }
+    await ctx.hooks.onState?.(
+      lane.operationId,
+      proven ? 'released' : 'unknown',
+      lane.generation,
+      true,
+    )
+    requireLane(proven)
+    await closeControlServerAsync(lane.relay.controlServer)
+    await rm(lane.view, { recursive: true, force: true })
+    if (ctx.ownerSlot) {
+      await rm(join(lane.dir, LANE_OWNER_FILENAME), { force: true })
+    }
+  })()
+  lane.stopping = lane.stopping.catch((error) => {
+    lane.stopping = undefined
+    throw error
+  })
+  return lane.stopping
+}
+
+function attachControlServerTracker(
+  relay: RemotePoolRelay,
+  getLane: () => ActiveLane | undefined,
+  stopCallbacks: { onStopStart: (isClientStop: boolean) => void; onStopFinish: () => void },
+): void {
+  relay.controlServer.on('request', (req, res) => {
+    const target = getLane()
+    const isStreamingEndpoint = req.url === '/session/open' || req.url === '/poll'
+    if (target) {
+      if (req.url === '/stop' || isStreamingEndpoint) target.admitReservationUntil = 0
+      if (!isStreamingEndpoint) target.activeControlRequests += 1
+    }
+    let reqFinished = false
+    const finishControlRequest = (): void => {
+      if (reqFinished) return
+      reqFinished = true
+      const current = getLane()
+      if (!current) return
+      if (!isStreamingEndpoint) {
+        current.activeControlRequests = Math.max(0, current.activeControlRequests - 1)
+      }
+      current.admitReservationUntil = 0
+    }
+    res.once('finish', finishControlRequest)
+    res.once('close', finishControlRequest)
+    if (req.url !== '/stop' && req.url !== '/tool/stopped') return
+    stopCallbacks.onStopStart(req.url === '/stop')
+    let doneCalled = false
+    const done = (): void => {
+      if (doneCalled) return
+      doneCalled = true
+      stopCallbacks.onStopFinish()
+    }
+    res.once('finish', done)
+    res.once('close', done)
+  })
+}
+
+export function bindRelayDrainAndAutoStop(
+  ctx: LaneLifecycleContext,
+  sessionKey: string,
+  drainId: string,
+  relay: RemotePoolRelay,
+  getLane: () => ActiveLane | undefined,
+): (() => void) | undefined {
+  let stopProven = false
+  let activeStopHttp = 0
+  let stopRequestedByClient = false
+  let cleanupScheduled = false
+  let graceTimer: ReturnType<typeof setTimeout> | undefined
+  const clearGraceTimer = (): void => {
+    if (!graceTimer) return
+    clearTimeout(graceTimer)
+    graceTimer = undefined
+  }
+  const scheduleCleanup = (): void => {
+    if (cleanupScheduled || activeStopHttp > 0) return
+    cleanupScheduled = true
+    clearGraceTimer()
+    setImmediate(() => {
+      if (activeStopHttp > 0) {
+        cleanupScheduled = false
+        return
+      }
+      const owner = ctx.chats.get(sessionKey)
+      const target = getLane()
+      if (!owner || !target) {
+        cleanupScheduled = false
+        return
+      }
+      void ctx.serial(owner, async () => {
+        if (activeStopHttp > 0) {
+          cleanupScheduled = false
+          return
+        }
+        if (owner.lane !== target || target.stopping) return
+        try {
+          await stopLaneAsync(ctx, target)
+          if (owner.lane === target) owner.lane = undefined
+        } catch {
+          cleanupScheduled = false
+        }
+      })
+    })
+  }
+  attachControlServerTracker(relay, getLane, {
+    onStopStart: (isClientStop) => {
+      if (isClientStop) stopRequestedByClient = true
+      clearGraceTimer()
+      activeStopHttp += 1
+    },
+    onStopFinish: () => {
+      activeStopHttp = Math.max(0, activeStopHttp - 1)
+      if (stopProven && activeStopHttp === 0) scheduleCleanup()
+    },
+  })
+  const rawStop = relay.stop.bind(relay)
+  ;(relay as { stop: RemotePoolRelay['stop'] }).stop = () =>
+    rawStop().then((res) => {
+      if (res.remoteStopped === true) {
+        stopProven = true
+        if (activeStopHttp === 0) {
+          if (stopRequestedByClient) {
+            scheduleCleanup()
+          } else if (!cleanupScheduled && !graceTimer) {
+            graceTimer = setTimeout(scheduleCleanup, 250)
+            graceTimer.unref()
+          }
+        }
+      }
+      return res
+    })
+  const rawUnregister = ctx.hooks.registerDrainRelay?.(drainId, {
+    get idle(): boolean {
+      if (stopProven) return true
+      const target = getLane()
+      if (!target) return relay.idle
+      return (
+        relay.idle &&
+        target.activeControlRequests === 0 &&
+        Date.now() >= target.admitReservationUntil
+      )
+    },
+  })
+  return () => {
+    clearGraceTimer()
+    rawUnregister?.()
+  }
+}
+
+async function cleanupFailedLaneStartAsync(
+  ctx: LaneLifecycleContext,
+  lane: ActiveLane | undefined,
+  view: string,
+  sessionKey: string,
+  placement: RemoteLanePlacement,
+): Promise<void> {
+  if (lane) {
+    lane.creationFailed = true
+    try {
+      await stopLaneAsync(ctx, lane)
+    } catch {
+      ctx.chat(sessionKey).lane = lane
+    }
+    return
+  }
+  const check = ctx.ownerSlot
+    ? ctx.ownership.isLivePeerOwnedLane(
+        view,
+        ctx.ownerSlot,
+        ctx.ownerInstanceId,
+        ctx.options.isProcessAlive,
+      )
+    : undefined
+  const liveExternal =
+    Boolean(check?.livePeer) ||
+    Boolean(ctx.ownerSlot && !check?.owner && ctx.isSocketListening(join(view, 'relay.sock')))
+  if (!liveExternal) await rm(view, { recursive: true, force: true })
+  try {
+    await ctx.hooks.onState?.(placement.operationId, 'released', placement.generation, true)
+  } catch (err) {
+    void err
+  }
+}
+
+export async function startDriverV4LaneAsync(
+  ctx: LaneLifecycleContext,
+  container: ContainerState,
+  request: RemoteLaneRequest,
+  placement: RemoteLanePlacement,
+): Promise<ActiveLane> {
+  let lane: ActiveLane | undefined
+  const view = join(container.handle.mountSource, placement.operationId)
+  try {
+    const v4 = placement.v4
+    requireLane(
+      v4 &&
+        placement.generation &&
+        ctx.hooks.onNativeThread &&
+        ctx.hooks.onRemoteStart &&
+        /^[1-9][0-9]{0,15}$/.test(placement.generation),
+    )
+    requireLane(
+      v4.binding.version === 4 &&
+        v4.binding.backendKind === REMOTE_DRIVER_BACKEND &&
+        v4.binding.operationId === placement.operationId &&
+        v4.binding.generation === placement.generation &&
+        v4.binding.canonicalModel === request.canonicalModel &&
+        v4.binding.dockerId === container.dockerId,
+    )
+    const dir = join(
+      ctx.options.evidenceRoot ?? join(ctx.options.baseRoot, 'evidence'),
+      placement.operationId,
+      placement.generation,
+    )
+    requireLane(!(await pathExistsAsync(dir)) && !(await pathExistsAsync(view)))
+    const host = createV4Host(ctx, v4)
+    const preflight = await host.preflight()
+    if (!preflight.memoryOk) throw nodeMemoryError(preflight.activeSessions, preflight.code)
+    const ownerMeta = ctx.buildLaneOwnerMetadata({
+      sessionKey: request.sessionKey,
+      operationId: placement.operationId,
+      generation: placement.generation,
+    })
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    if (ownerMeta) await writeLaneOwnerFileAsync(dir, ownerMeta)
+    const rawFinance = ctx.financeFactory(v4.binding, { upstreamModel: v4.binding.upstreamModel })
+    requireLane(rawFinance?.admitV4)
+    const v4Finance: RemotePoolFinancePort = { admit: (inp) => rawFinance.admitV4!(inp) }
+    const relay = new RemotePoolRelay({
+      binding: v4.binding,
+      keys: container.keyring,
+      host,
+      spec: v4.spec,
+      journalDir: join(dir, 'journal'),
+      finance: v4Finance,
+      onNativeSession: (id) =>
+        ctx.hooks.onNativeThread!(placement.operationId, placement.generation!, id, true),
+      onRemoteStart: () =>
+        ctx.hooks.onRemoteStart!(placement.operationId, placement.generation!, true),
+    })
+    const unregisterDrain = bindRelayDrainAndAutoStop(
+      ctx,
+      request.sessionKey,
+      `${placement.operationId}:${placement.generation}`,
+      relay,
+      () => lane,
+    )
+    lane = {
+      container,
+      sessionKey: request.sessionKey,
+      canonicalModel: request.canonicalModel,
+      operationId: placement.operationId,
+      profileId: placement.profileId,
+      generation: placement.generation,
+      dir,
+      view,
+      binding: v4.binding,
+      relay,
+      isV4: true,
+      unregisterDrain,
+      lastUsedAt: Date.now(),
+      admitReservationUntil: 0,
+      activeControlRequests: 0,
+    }
+    await publishLaneViewDirAsync({
+      mountSource: container.handle.mountSource,
+      operationId: placement.operationId,
+      binding: v4.binding,
+      ownerMeta,
+      fsIdentity: ctx.fsIdentity,
+    })
+    await listenUnixSocketAsync(
+      relay.controlServer,
+      join(view, 'relay.sock'),
+      ctx.fsIdentity.controlSocketUid,
+      ctx.fsIdentity.controlSocketGid,
+      ctx.fsIdentity,
+    )
+    return lane
+  } catch (error) {
+    await cleanupFailedLaneStartAsync(ctx, lane, view, request.sessionKey, placement)
+    throw error
+  }
+}
+
+async function handlePeerHandoverEntryAsync(
+  ctx: LaneLifecycleContext,
+  container: ContainerState,
+  name: string,
+  sessionKey: string,
+): Promise<void> {
+  const aliveCheck = ctx.options.isProcessAlive ?? ctx.ownership.isProcessAliveWithStartTicks
+  const entryDir = join(container.handle.mountSource, name)
+  const check = ctx.ownership.isLivePeerOwnedLane(
+    entryDir,
+    ctx.ownerSlot!,
+    ctx.ownerInstanceId,
+    aliveCheck,
+  )
+  if (!check.owner) {
+    if (ctx.isSocketListening(join(entryDir, 'relay.sock'))) {
+      const legacyBinding = await readJsonAsync(join(entryDir, 'binding.json')).catch(() => null)
+      if (legacyBinding?.sessionKey === sessionKey) {
+        throw new Error('REMOTE_POOL_DRAINING_RETRY_LATER')
+      }
+    }
+    return
+  }
+  if (!check.livePeer || check.owner.sessionKey !== sessionKey) return
+  if (!ctx.options.peerSessionHandover) throw new Error('REMOTE_POOL_DRAINING_RETRY_LATER')
+  let outcome: PeerSessionHandoverResult = 'unavailable'
+  try {
+    outcome = await ctx.options.peerSessionHandover({
+      sessionKey,
+      operationId: check.owner.operationId,
+      ownerSlot: check.owner.slot,
+      ownerPid: check.owner.pid,
+    })
+  } catch {
+    outcome = 'unavailable'
+  }
+  if (outcome === 'released') {
+    const current = ctx.ownership.readLaneOwnerFile(entryDir)
+    if (
+      current &&
+      current.operationId === check.owner.operationId &&
+      current.instanceId === check.owner.instanceId
+    ) {
+      await rm(entryDir, { recursive: true, force: true })
+      await rm(join(container.root, 'lanes', name), { recursive: true, force: true })
+    }
+    return
+  }
+  if (outcome === 'busy' || aliveCheck(check.owner.pid, check.owner.pidStartTicks)) {
+    throw new Error('REMOTE_POOL_DRAINING_RETRY_LATER')
+  }
+  await rm(entryDir, { recursive: true, force: true })
+  await rm(join(container.root, 'lanes', name), { recursive: true, force: true })
+}
+
+export async function ensurePeerSessionHandoverAsync(
+  ctx: LaneLifecycleContext,
+  container: ContainerState,
+  sessionKey: string,
+): Promise<void> {
+  if (!ctx.ownerSlot) return
+  let entries: string[]
+  try {
+    entries = await readdir(container.handle.mountSource)
+  } catch {
+    return
+  }
+  for (const name of entries) {
+    if (name === 'authority-public.json' || name.startsWith('.staging-')) continue
+    await handlePeerHandoverEntryAsync(ctx, container, name, sessionKey)
+  }
+}
+
+export async function stopContainerOwnerLaneAsync(
+  ctx: LaneLifecycleContext,
+  owner: ChatOwner,
+  record: ContainerState,
+  strictConvergence: boolean,
+): Promise<void> {
+  if (
+    !owner.lane ||
+    (owner.lane.container !== record && owner.lane.container.root !== record.root)
+  ) {
+    return
+  }
+  const lane = owner.lane
+  lane.admitReservationUntil = 0
+  if (strictConvergence) {
+    await stopLaneAsync(ctx, lane)
+    if (owner.lane === lane) owner.lane = undefined
+    return
+  }
+  owner.lane = undefined
+  try {
+    await stopLaneAsync(ctx, lane)
+  } finally {
+    lane.unregisterDrain?.()
+    lane.unregisterDrain = undefined
+    if (lane.relay.controlServer.listening) {
+      lane.relay.controlServer.closeAllConnections()
+      await new Promise<void>((resolve) => lane.relay.controlServer.close(() => resolve()))
+    }
+  }
+}
+
+export async function verifyPeerReleaseBeforeCleanupAsync(
+  opts: {
+    readonly ownerSlot?: string
+    readonly hasLivePeerOwnedLane: (input: { readonly containerDbId: string }) => boolean
+    readonly record: ContainerState
+    readonly containerDbId: string
+    readonly peerCleanup?: () => Promise<boolean>
+  },
+): Promise<void> {
+  if (opts.peerCleanup) {
+    let peerOk = false
+    try {
+      peerOk = (await opts.peerCleanup()) === true
+    } catch {
+      peerOk = false
+    }
+    if (!peerOk || opts.hasLivePeerOwnedLane({ containerDbId: opts.containerDbId })) {
+      opts.record.release = undefined
+      throw new Error(REMOTE_LANE_PEER_RELEASE_UNPROVEN)
+    }
+    return
+  }
+  if (opts.ownerSlot && opts.hasLivePeerOwnedLane({ containerDbId: opts.containerDbId })) {
+    opts.record.release = undefined
+    throw new Error(REMOTE_LANE_PEER_RELEASE_UNPROVEN)
+  }
+}

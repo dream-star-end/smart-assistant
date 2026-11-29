@@ -133,8 +133,8 @@ test(
       for (const entry of readdirSync(gatewaySrcDir)) {
         const from = join(gatewaySrcDir, entry)
         const to = join(sandboxGatewaySrc, entry)
-        if (entry === 'cc5ToolHost.ts') {
-          cpSync(from, to)
+        if (entry === 'cc5ToolHost.ts' || entry === 'execEnv') {
+          cpSync(from, to, { recursive: true })
         } else {
           symlinkSync(from, to)
         }

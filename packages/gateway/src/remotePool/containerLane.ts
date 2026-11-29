@@ -1,10 +1,6 @@
 /**
- * Container half of one `remote-driver-v4` lane:
- * - Owns the real container `Cc5ToolHost` (never runs tools on master or remote node),
- * - Runs a container-side `RemoteObservationGate` over relayed `RemoteSecurityEvent`s so the
- *   container independently verifies `toolCallObserved` before executing any local tool,
- * - Manages per-turn admission, rolling lease renewal, undispatched `/abandon`, mid-turn
- *   `interrupt`, and dual-proof `/stop` + `/tool/stopped` teardown.
+ * Container half of one `remote-driver-v4` lane: owns container `Cc5ToolHost`, verifies
+ * `toolCallObserved` via `RemoteObservationGate`, and manages admission, leases, and dual-proof stop.
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
@@ -13,6 +9,7 @@ import { dirname, join } from 'node:path'
 import {
   TURN_LEASE_RENEW_AFTER_MS,
   assertLeaseMatchesAuthority,
+  parseAuthorityKeyring,
   parseRemoteDriverExecutionBackend,
   remoteCanonicalSha256,
   sameRemoteExecutionBackend,
@@ -30,23 +27,26 @@ import {
   type RemoteSecurityEvent,
 } from '@openclaude/protocol'
 import type { ToolBrokerTransport } from '@openclaude/protocol/exec-env'
-import { CC5_MOUNT, readCc5AuthorityKeyring } from '../cc5BridgePort.js'
 import type { Cc5FinanceTerminalOutcome } from '../cc5Finance.js'
-import { privateDir, syncDir } from '../cc5FixedTool.js'
 import {
+  CC5_AUTHORITY_KEYRING_FILE,
+  CC5_MOUNT,
+  Cc5ToolHost,
+  REMOTE_V4_PROMPT_MAX_BYTES,
   REMOTE_V4_TOOL_INPUT_MAX_BYTES,
   REMOTE_V4_TOOL_RESULT_MAX_BYTES,
-  validateCc5NativeToolInput,
-  type Cc5ToolResult,
-} from '../cc5NativeTool.js'
-import {
-  REMOTE_V4_PROMPT_MAX_BYTES,
   cc5RemotePrompt,
   compileCc5ToolCatalog,
+  isLaneBindingPath,
+  privateDirAsync,
+  syncDirAsync,
+  toHostSessionUuid,
+  validateCc5NativeToolInput,
   type Cc5HostProfile,
   type Cc5ToolCatalog,
-} from '../cc5ToolCatalog.js'
-import { Cc5ToolHost } from '../cc5ToolHost.js'
+  type Cc5ToolResult,
+} from './toolCatalog.js'
+export { toHostSessionUuid } from './toolCatalog.js'
 import type { OpenClaudeConfig } from '@openclaude/storage'
 import type { TurnParams } from '../engine/engineAdapter.js'
 import type { PermissionRequest } from '../engine/engineEvents.js'
@@ -62,7 +62,7 @@ import {
 } from '../masterTurnLease.js'
 import { promptPrivacyFingerprint } from '../promptPrivacyPolicy.js'
 import type { IntelligentUiApplied } from '../promptSlots.js'
-import { isRemoteResourceCode, nodeMemoryError } from '../remoteNodeMemory.js'
+import { isRemoteResourceCode, nodeMemoryError } from '../execEnv/remoteNodeMemory.js'
 import { lookupRemoteSwarmMcpContext } from '../remoteSwarmRuntime.js'
 import { SubprocessRunner } from '../subprocessRunner.js'
 import { RemoteObservationGate } from './observationGate.js'
@@ -173,15 +173,6 @@ function pause(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms).unref())
 }
 
-export function toHostSessionUuid(operationId: string, nativeSessionId: string): string {
-  if (LANE_UUID_RE.test(nativeSessionId)) {
-    return nativeSessionId.toLowerCase()
-  }
-  const hex = createHash('sha256').update(`${operationId}:${nativeSessionId}`, 'utf8').digest('hex')
-  const variantNibble = ((Number.parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16)
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${variantNibble}${hex.slice(17, 20)}-${hex.slice(20, 32)}`
-}
-
 export function remotePoolMount(): string {
   const value = process.env.OC_REMOTE_POOL_MOUNT
   return value?.startsWith('/') && !value.includes('..') ? value.replace(/\/+$/, '') : CC5_MOUNT
@@ -192,41 +183,42 @@ export function remotePoolLanePaths(
   mount = remotePoolMount(),
 ): { binding: string; socket: string } {
   remotePoolNeed(LANE_UUID_RE.test(operationId), 'REMOTE_BINDING_PATH_INVALID')
-  return {
-    binding: `${mount}/${operationId}/binding.json`,
-    socket: `${mount}/${operationId}/relay.sock`,
-  }
+  return { binding: `${mount}/${operationId}/binding.json`, socket: `${mount}/${operationId}/relay.sock` }
 }
 
-function isLaneBindingPath(path: string, mount: string): boolean {
-  const escaped = mount.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const match = new RegExp(`^${escaped}/([a-f0-9-]{36})/binding\\.json$`, 'i').exec(path)
-  return match !== null && LANE_UUID_RE.test(match[1]!)
-}
-
-function readSupervisorBinding(path: string, mount: string): unknown {
-  remotePoolNeed(isLaneBindingPath(path, mount), 'REMOTE_BINDING_PATH_INVALID')
+function readSupervisorRootJson(path: string, maxSize: number, errCode: string): unknown {
   const dir = lstatSync(dirname(path))
-  remotePoolNeed(dir.isDirectory() && dir.uid === 0 && (dir.mode & 0o027) === 0, 'REMOTE_BINDING_PATH_INVALID')
+  remotePoolNeed(dir.isDirectory() && dir.uid === 0 && (dir.mode & 0o027) === 0, errCode)
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const meta = fstatSync(fd)
     const link = lstatSync(path)
     remotePoolNeed(
-      meta.isFile() &&
-        !link.isSymbolicLink() &&
-        meta.ino === link.ino &&
-        meta.dev === link.dev &&
-        meta.uid === 0 &&
-        meta.nlink === 1 &&
-        (meta.mode & 0o027) === 0 &&
-        meta.size > 0 &&
-        meta.size <= 8192,
-      'REMOTE_BINDING_PATH_INVALID',
+      meta.isFile() && !link.isSymbolicLink() && meta.ino === link.ino && meta.dev === link.dev &&
+        meta.uid === 0 && meta.nlink === 1 && (meta.mode & 0o027) === 0 &&
+        meta.size > 0 && meta.size <= maxSize,
+      errCode,
     )
     return JSON.parse(readFileSync(fd, 'utf8'))
   } finally {
     closeSync(fd)
+  }
+}
+
+function readSupervisorBinding(path: string, mount: string): unknown {
+  remotePoolNeed(isLaneBindingPath(path, mount), 'REMOTE_BINDING_PATH_INVALID')
+  return readSupervisorRootJson(path, 8192, 'REMOTE_BINDING_PATH_INVALID')
+}
+
+function readRemotePoolAuthorityKeyring(): AuthorityKeyring {
+  try {
+    const value = readSupervisorRootJson(CC5_AUTHORITY_KEYRING_FILE, 16384, 'CC5_BRIDGE_AUTHORITY_KEYS_INVALID') as { version: number; keyring: string }
+    remotePoolNeed(value.version === 1 && typeof value.keyring === 'string', 'CC5_BRIDGE_AUTHORITY_KEYS_INVALID')
+    const keys = parseAuthorityKeyring(value.keyring)
+    remotePoolNeed(keys.size > 0, 'CC5_BRIDGE_AUTHORITY_KEYS_INVALID')
+    return keys
+  } catch {
+    throw new Error('CC5_BRIDGE_AUTHORITY_KEYS_INVALID')
   }
 }
 
@@ -738,7 +730,7 @@ export class RemoteContainerLane {
     this.laneOptions = laneOptions
     this.binding = binding
     this.backend = remotePoolBackendOf(binding)
-    this.keyring = laneOptions.keyring ?? readCc5AuthorityKeyring()
+    this.keyring = laneOptions.keyring ?? readRemotePoolAuthorityKeyring()
     this.executionRoot = laneOptions.executionRoot ?? DEFAULT_EXECUTION_ROOT
     this.socketPath = laneOptions.socketPath ?? (laneOptions.call ? undefined : remotePoolLanePaths(binding.operationId).socket)
     this.client = new RemotePoolRelayClient(
@@ -816,6 +808,7 @@ export class RemoteContainerLane {
   async recycleForConfigChange(): Promise<void> {
     this.configEpoch += 1
     await this.recycleInternal(false)
+    await this.resetToolsInternal()
   }
 
   private async recycleInternal(allowPreAdmitTurn = false): Promise<void> {
@@ -980,11 +973,11 @@ export class RemoteContainerLane {
   ): Promise<Cc5ToolCatalog> {
     return (this.toolsInit ??= (async () => {
       const swarmMcpKeyAtBuild = this.currentRemoteSwarmMcpKey()
-      privateDir(this.executionRoot)
+      await privateDirAsync(this.executionRoot)
       const lifecycleId = randomUUID()
       const root = join(this.executionRoot, `remotev4-${this.binding.driverId}-${lifecycleId}`)
-      privateDir(root)
-      syncDir(this.executionRoot)
+      await privateDirAsync(root)
+      await syncDirAsync(this.executionRoot)
       const context = await this.buildPlatformContext(supportsVision, frozenPolicy, false)
       this.cleanupContext = context.cleanup
       this.resolvedPlatformPrompt = context.platformPrompt ?? ''
@@ -1280,43 +1273,7 @@ export class RemoteContainerLane {
         remotePoolNeed(this.remoteAppStoppedProven, 'REMOTE_APP_STOP_UNPROVEN')
       }
 
-      const parsedCatalog = JSON.parse(catalog.json) as {
-        tools: Array<{ name: string; description?: string; inputSchema: Record<string, unknown> }>
-      }
-      const wireTools = parsedCatalog.tools.map((t) => ({
-        name: t.name,
-        description: typeof t.description === 'string' ? t.description : t.name,
-        inputSchema: t.inputSchema,
-      }))
-      const basePrompt = this.laneOptions.platformPrompt ?? this.resolvedPlatformPrompt
-      const instructions = cc5RemotePrompt(
-        basePrompt,
-        catalog,
-        this.resolvedPromptCwd ?? this.opts.agentBaseDir,
-        REMOTE_V4_PROMPT_MAX_BYTES,
-      )
-
-      this.admitted = {
-        authority: turn.authority,
-        lease: turn.lease.leaseEnvelope,
-        turnKey: turn.turnKey,
-        authorityTurnId: turn.authorityTurnId,
-        acceptedLeases: [turn.lease.leaseEnvelope],
-      }
-
-      this.remoteAdmissionAttempted = true
-      this.remoteAppStoppedProven = false
-      const admittedReply = await this.client.admit({
-        authority: turn.authority,
-        lease: turn.lease.leaseEnvelope,
-        turnKey: turn.turnKey,
-        catalog: { tools: wireTools },
-        instructions,
-      })
-      this.appliedPromptPolicyFingerprint = this.lastBuiltFingerprint
-      this.appliedPromptIntelligentUi = this.lastBuiltIntelligentUi
-      this.promptRefreshRequired = false
-
+      const { admittedReply, instructions } = await this.admitTurnOnRelay(turn, catalog)
       turn.nativeSessionId = admittedReply.nativeSessionId
       this.boundNativeSessionId = admittedReply.nativeSessionId
       this.observation.bindSession(admittedReply.nativeSessionId)
@@ -1362,6 +1319,41 @@ export class RemoteContainerLane {
       }
       releaseMutex()
     }
+  }
+
+  private async admitTurnOnRelay(
+    turn: ActiveLaneTurn,
+    catalog: Cc5ToolCatalog,
+  ): Promise<{ admittedReply: Awaited<ReturnType<RemotePoolRelayClient['admit']>>; instructions: string }> {
+    const parsed = JSON.parse(catalog.json) as {
+      tools: Array<{ name: string; description?: string; inputSchema: Record<string, unknown> }>
+    }
+    const wireTools = parsed.tools.map((t) => ({
+      name: t.name, description: typeof t.description === 'string' ? t.description : t.name, inputSchema: t.inputSchema,
+    }))
+    const basePrompt = this.laneOptions.platformPrompt ?? this.resolvedPlatformPrompt
+    const promptCwd = this.resolvedPromptCwd ?? this.opts.agentBaseDir
+    const instructions = cc5RemotePrompt(basePrompt, catalog, promptCwd, REMOTE_V4_PROMPT_MAX_BYTES)
+    const lease = turn.lease.leaseEnvelope
+    this.admitted = {
+      authority: turn.authority, lease, turnKey: turn.turnKey,
+      authorityTurnId: turn.authorityTurnId, acceptedLeases: [lease],
+    }
+    this.remoteAdmissionAttempted = true
+    this.remoteAppStoppedProven = false
+    let admittedReply: Awaited<ReturnType<RemotePoolRelayClient['admit']>>
+    try {
+      admittedReply = await this.client.admit({
+        authority: turn.authority, lease, turnKey: turn.turnKey, catalog: { tools: wireTools }, instructions,
+      })
+    } catch (err) {
+      this.fence(err instanceof Error ? err.message : 'REMOTE_ADMIT_FAILED')
+      throw err
+    }
+    this.appliedPromptPolicyFingerprint = this.lastBuiltFingerprint
+    this.appliedPromptIntelligentUi = this.lastBuiltIntelligentUi
+    this.promptRefreshRequired = false
+    return { admittedReply, instructions }
   }
 
   private async runActiveTurnLoops(
@@ -1746,13 +1738,14 @@ export class RemoteContainerLane {
       } catch (err) {
         localErr = err
       }
+      let toolStoppedAcked = false
       if (!localErr) {
-        await this.proveLocalStop(
+        toolStoppedAcked = await this.proveLocalStop(
           this.admitted ?? { authorityTurnId: '', turnKey: '' },
           stopping,
         )
       }
-      await stopping
+      await (toolStoppedAcked ? stopping.catch(() => this.client.stop()) : stopping)
       this.laneStopCompleted = true
       this.remoteAppStoppedProven = true
       this.appliedPromptPolicyFingerprint = undefined
@@ -1768,28 +1761,16 @@ export class RemoteContainerLane {
   private async proveLocalStop(
     admitted: { authorityTurnId: string; turnKey: string },
     stopping: Promise<void>,
-  ): Promise<void> {
+  ): Promise<boolean> {
     let settled = false
-    void stopping.then(
-      () => {
-        settled = true
-      },
-      () => {
-        settled = true
-      },
-    )
+    void stopping.then(() => { settled = true }, () => { settled = true })
     const payload = admitted.authorityTurnId
       ? admitted
       : { authorityTurnId: undefined as unknown as string, turnKey: undefined as unknown as string }
     for (let attempt = 0; attempt < 200 && !settled; attempt++) {
-      try {
-        await this.client.toolStopped(payload)
-        return
-      } catch {
-        /* wait until relay marks revoked = true */
-      }
+      try { await this.client.toolStopped(payload); return true } catch { /* wait until revoked */ }
       await pause(10)
     }
-    await this.client.toolStopped(payload).catch(() => {})
+    return this.client.toolStopped(payload).then(() => true, () => false)
   }
 }

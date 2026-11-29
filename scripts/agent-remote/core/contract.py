@@ -159,6 +159,20 @@ def load_registry(
             and set(entry["roles"]) <= ALLOWED_ROLES,
             "REMOTE_REGISTRY_ENTRY_INVALID",
         )
+        helper_modules = entry.get("helperModules")
+        if helper_modules is not None:
+            need(
+                isinstance(helper_modules, list)
+                and 1 <= len(helper_modules) <= 16
+                and all(
+                    isinstance(h, str)
+                    and re.fullmatch(r"drivers/[a-z0-9_]+\.py", h) is not None
+                    and h != module_rel
+                    for h in helper_modules
+                )
+                and len(set(helper_modules)) == len(helper_modules),
+                "REMOTE_REGISTRY_ENTRY_INVALID",
+            )
         for num_field in (
             "sliceMemoryMiB",
             "sliceTasksMax",
@@ -172,6 +186,45 @@ def load_registry(
             need(type(val) is int and val > 0, "REMOTE_REGISTRY_RESOURCE_INVALID")
         validated[driver_id] = dict(entry)
     return validated
+
+
+def compute_driver_digest(
+    meta: Dict[str, Any],
+    root: Path,
+    *,
+    require_owner_uid: Optional[int] = None,
+) -> Tuple[str, bytes]:
+    drivers_dir = (root / "drivers").resolve()
+    module_rel = str(meta["module"])
+    mod_path = (root / module_rel).resolve()
+    need(mod_path.parent == drivers_dir, "REMOTE_DRIVER_PATH_ESCAPED")
+    source_bytes = _read_regular_file(
+        mod_path,
+        1024 * 1024,
+        require_owner_uid=require_owner_uid,
+    )
+    entry_sha = hashlib.sha256(source_bytes).hexdigest()
+    raw_helpers = meta.get("helperModules")
+    if not raw_helpers:
+        return entry_sha, source_bytes
+    listing: Dict[str, str] = {module_rel: entry_sha}
+    for helper_rel in sorted(set(str(h) for h in raw_helpers)):
+        helper_path = (root / helper_rel).resolve()
+        need(helper_path.parent == drivers_dir, "REMOTE_DRIVER_PATH_ESCAPED")
+        helper_bytes = _read_regular_file(
+            helper_path,
+            1024 * 1024,
+            require_owner_uid=require_owner_uid,
+        )
+        listing[helper_rel] = hashlib.sha256(helper_bytes).hexdigest()
+    bundle_digest = remote_canonical_sha256(
+        {
+            "version": PROTOCOL_VERSION,
+            "driverId": str(meta["driverId"]),
+            "driverFiles": listing,
+        }
+    )
+    return bundle_digest, source_bytes
 
 
 def load_driver(
@@ -199,12 +252,8 @@ def load_driver(
         root = agent_remote_root().resolve()
     mod_path = (root / meta["module"]).resolve()
     need(mod_path.parent == (root / "drivers").resolve(), "REMOTE_DRIVER_PATH_ESCAPED")
-    source_bytes = _read_regular_file(
-        mod_path,
-        1024 * 1024,
-        require_owner_uid=os.getuid() if str(mod_path).startswith("/tmp/oc-drvtest-") else None,
-    )
-    digest = hashlib.sha256(source_bytes).hexdigest()
+    req_uid = os.getuid() if str(mod_path).startswith("/tmp/oc-drvtest-") else None
+    digest, source_bytes = compute_driver_digest(meta, root, require_owner_uid=req_uid)
     if expected_digest is not None:
         need(digest == expected_digest, "REMOTE_DRIVER_OR_CORE_DIGEST_MISMATCH")
     mod = types.ModuleType(f"oc_remote_driver_{driver_id}")

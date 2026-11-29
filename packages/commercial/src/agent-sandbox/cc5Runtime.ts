@@ -8,11 +8,11 @@ import {
 } from '@openclaude/gateway/cc5-container-runtime'
 import type { RemoteFinanceFactory } from '@openclaude/gateway/remote-finance'
 import {
-  CC5_TEST_UID_ENV,
   type Cc5PolicyEnvironment,
   type RemoteExecutionBackend,
   type RequiredTurnCapabilities,
-  canUseCc5TestModel,
+  canUseRemotePoolV4,
+  hasAuthorizedRemotePoolV4Env,
   isRemoteBackendAuthority,
 } from '@openclaude/protocol'
 import {
@@ -185,8 +185,7 @@ export function createMasterCc5Runtime(
     evidenceRoot?: string
   } = {},
 ): RemoteLaneRuntimePort | undefined {
-  const uid = input.env[CC5_TEST_UID_ENV]
-  if (!input.selfhost || !input.authorityReady || !canUseCc5TestModel(uid, input.env))
+  if (!input.selfhost || !input.authorityReady || !hasAuthorizedRemotePoolV4Env(input.env))
     return undefined
 
   const reportRejected = (error: unknown): undefined => {
@@ -339,7 +338,7 @@ export async function selectMasterCc5Backend(
     !selfhost ||
     !runtime ||
     !isSupportedRemoteEngine ||
-    !canUseCc5TestModel(String(input.uid), env)
+    !canUseRemotePoolV4(String(input.uid), env)
   ) {
     throw new Error('REMOTE_LANE_UNAVAILABLE')
   }
