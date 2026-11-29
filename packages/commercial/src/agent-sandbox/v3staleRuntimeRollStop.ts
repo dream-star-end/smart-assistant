@@ -177,12 +177,6 @@ export async function stopDockerThenConvergeVanished(
     }
 
     const warnFn = log?.warn ? (m: string, meta: Record<string, unknown>) => log.warn!(m, meta) : undefined;
-    if (stopError !== null) {
-      const convErr = await convergeRowVanishedAfterStop(deps, row, warnFn);
-      if (convErr === null) clearContainerStopTaint(row.id);
-      return { kind: "vanished_cleanup_failed", error: stopError };
-    }
-
     try {
       await removeConfirmedStoppedContainer(deps, row, hostUuid, target.isRemote, postStop);
     } catch (err) {
@@ -192,12 +186,15 @@ export async function stopDockerThenConvergeVanished(
         const convErr = await convergeRowVanishedAfterStop(deps, row, warnFn);
         if (convErr === null) clearContainerStopTaint(row.id);
       }
-      return { kind: "vanished_cleanup_failed", error: msg };
+      return { kind: "vanished_cleanup_failed", error: stopError ?? msg };
     }
 
     const convergeErr = await convergeRowVanishedAfterStop(deps, row, warnFn);
-    if (convergeErr !== null) return { kind: "vanished_cleanup_failed", error: convergeErr };
+    if (convergeErr !== null) return { kind: "vanished_cleanup_failed", error: stopError ?? convergeErr };
     clearContainerStopTaint(row.id);
+    if (stopError !== null) {
+      return { kind: "vanished_cleanup_failed", error: stopError };
+    }
 
     log?.info?.("[v3/idleSweep] recycled stale-runtime idle container", {
       containerId: row.id,

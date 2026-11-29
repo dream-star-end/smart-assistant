@@ -201,6 +201,71 @@ export async function queryDockerContainerDiagSnapshot(
   };
 }
 
+const CONFIRMED_STOPPED_LIFECYCLE_STATES: ReadonlySet<string> = new Set([
+  "created",
+  "exited",
+  "dead",
+]);
+
+const NON_STOPPED_LIFECYCLE_STATES: ReadonlySet<string> = new Set([
+  "running",
+  "paused",
+  "restarting",
+  "removing",
+]);
+
+function classifyContainerLifecycleStatus(rawStatus: string): InspectedStopState {
+  const normalized = rawStatus.trim().toLowerCase();
+  if (CONFIRMED_STOPPED_LIFECYCLE_STATES.has(normalized)) return "stopped";
+  if (NON_STOPPED_LIFECYCLE_STATES.has(normalized)) return "running";
+  return "unknown";
+}
+
+function hasActiveLifecycleFlag(
+  running: unknown,
+  paused: unknown,
+  restarting: unknown,
+): boolean {
+  return running === true || paused === true || restarting === true;
+}
+
+function classifyDockerInspectState(stateObj: {
+  Running?: unknown;
+  Paused?: unknown;
+  Restarting?: unknown;
+  Status?: unknown;
+}): InspectedStopState {
+  if (hasActiveLifecycleFlag(stateObj.Running, stateObj.Paused, stateObj.Restarting)) {
+    return "running";
+  }
+  if (typeof stateObj.Status === "string") {
+    return classifyContainerLifecycleStatus(stateObj.Status);
+  }
+  return stateObj.Running === false ? "stopped" : "unknown";
+}
+
+function classifyRemoteInspectState(raw: unknown): InspectedStopState {
+  if (typeof raw === "string") {
+    return classifyContainerLifecycleStatus(raw);
+  }
+  if (typeof raw === "object" && raw !== null) {
+    const obj = raw as {
+      running?: unknown;
+      paused?: unknown;
+      restarting?: unknown;
+      status?: unknown;
+    };
+    if (hasActiveLifecycleFlag(obj.running, obj.paused, obj.restarting)) {
+      return "running";
+    }
+    if (typeof obj.status === "string") {
+      return classifyContainerLifecycleStatus(obj.status);
+    }
+    return obj.running === false ? "stopped" : "unknown";
+  }
+  return "unknown";
+}
+
 export async function inspectContainerStopState(
   deps: V3SupervisorDeps,
   cid: string,
@@ -213,14 +278,10 @@ export async function inspectContainerStopState(
       ? await deps.containerService!.inspect(hostUuid!, cid)
       : await deps.docker.getContainer(cid).inspect();
     if ("State" in info && info.State) {
-      return info.State.Running === false ? "stopped" : "running";
+      return classifyDockerInspectState(info.State);
     }
     if ("state" in info) {
-      const raw = (info as { state?: unknown }).state;
-      if (typeof raw === "string") return raw === "running" ? "running" : "stopped";
-      if (typeof raw === "object" && raw !== null) {
-        return (raw as { running?: unknown }).running === false ? "stopped" : "running";
-      }
+      return classifyRemoteInspectState((info as { state?: unknown }).state);
     }
     return "unknown";
   } catch (err) {

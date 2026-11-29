@@ -2164,4 +2164,136 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
     assert.equal(pool98.rows.find((x) => x.id === 98)!.state, "vanished");
     assert.equal(isContainerStopFenced(98), false);
   });
+
+  test("Steward 回归 #6:远端/本机退休容器 stop 失败且 inspect 呈 paused/restarting/removing/未知态时严禁 vanished、清围栏或创建替代容器", async () => {
+    const REMOTE_HOST_UUID = "22222222-2222-4222-8222-222222222222";
+    const nonTerminatedStates = ["paused", "restarting", "removing", "unexpected_state"] as const;
+
+    for (let idx = 0; idx < nonTerminatedStates.length; idx++) {
+      _resetContainerStopFenceForTest();
+      const postStopRemoteState = nonTerminatedStates[idx]!;
+      const cidRemote = makeDockerId(190 + idx);
+      const containerId = 190 + idx;
+      const userId = 1900 + idx;
+
+      const poolRemote = new StaleRollFakePool();
+      poolRemote.seedContainer({
+        id: containerId,
+        userId,
+        dockerId: cidRemote,
+        hostUuid: REMOTE_HOST_UUID,
+        createdMinAgo: 300,
+        lastWsMinAgo: 1,
+      });
+
+      let currentRemoteState = "running";
+      let stopThrowsRemote = true;
+      const removeCalls: Array<{ id: string; force?: boolean }> = [];
+      const createdReplacements: string[] = [];
+      const dockerFallback = makeMultiDocker({});
+      const hRemote = await createRealContainerGatewayHarness(50_000_000 + idx * 100_000);
+
+      const depsRemote: V3SupervisorDeps = {
+        docker: dockerFallback.docker,
+        pool: poolRemote as unknown as Pool,
+        image: TEST_IMAGE,
+        selfHostId: TEST_HOST_UUID,
+        runtimeTuple: desiredTuple(),
+        adminRuntimeRecycleDrain: hRemote.drainAdapter,
+        containerService: {
+          inspect: async (_hostId: string, cid: string) => ({
+            id: cid,
+            state: currentRemoteState as "running",
+            startedAt: "2026-11-30T00:00:00Z",
+            finishedAt: null,
+            exitCode: null,
+            oomKilled: false,
+            boundIp: "172.30.0.99",
+            image: TEST_IMAGE,
+            imageId: DESIRED_IMAGE_ID,
+            labels: {
+              [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME,
+              [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH,
+            },
+          }),
+          stop: async () => {
+            if (stopThrowsRemote) {
+              currentRemoteState = postStopRemoteState;
+              const err = new Error(`remote stop failed into ${postStopRemoteState}`) as Error & { statusCode: number };
+              err.statusCode = 500;
+              throw err;
+            }
+            currentRemoteState = "exited";
+          },
+          remove: async (_hostId: string, cid: string, opts?: { force?: boolean }) => {
+            removeCalls.push({ id: cid, force: opts?.force });
+            currentRemoteState = "gone_404";
+          },
+          createAndStart: async () => {
+            const freshId = makeDockerId(290 + idx);
+            createdReplacements.push(freshId);
+            return { containerInternalId: freshId };
+          },
+          ensureVolume: async () => {},
+          inspectVolume: async () => ({ exists: true }),
+          removeVolume: async () => {},
+        } as unknown as V3SupervisorDeps["containerService"],
+      };
+
+      const tick1 = await runIdleSweepTick(depsRemote, {
+        now: hRemote.getClock,
+        sleep: hRemote.sleep,
+        staleRollCursor: { afterId: 0 },
+      });
+      assert.equal(tick1.swept, 0, `${postStopRemoteState}: 未证实终止严禁计为 swept`);
+      assert.equal(tick1.errors.length, 1, `${postStopRemoteState}: 必须记录清理错误`);
+      assert.equal(removeCalls.length, 0, `${postStopRemoteState}: 未停稳严禁调用 remove`);
+      assert.equal(poolRemote.rows[0]!.state, "active", `${postStopRemoteState}: DB 行必须保持 active`);
+      assert.equal(poolRemote.rows[0]!.update_required, true, `${postStopRemoteState}: update_required 必须保持 true`);
+      assert.equal(isContainerStopTainted(containerId), true, `${postStopRemoteState}: 停止围栏必须保持置位`);
+
+      const passResidual = await runStaleRuntimeRollPass(depsRemote, {
+        quietMin: 5,
+        remainingBudget: 5,
+        cursor: { afterId: 0 },
+        now: hRemote.getClock,
+      });
+      assert.equal(passResidual.swept, 0, `${postStopRemoteState}: 残留恢复轮严禁将非终止态收敛 vanished`);
+      assert.equal(removeCalls.length, 0);
+      assert.equal(poolRemote.rows[0]!.state, "active");
+      assert.equal(poolRemote.rows[0]!.update_required, true);
+      assert.equal(isContainerStopTainted(containerId), true);
+
+      const ensureRemote = makeV3EnsureRunning(depsRemote, {
+        probeHealthz: async () => true,
+        probeWsUpgrade: async () => true,
+        sleep: async () => {},
+        now: hRemote.getClock,
+        runtimeChannelForTest: "v5",
+        requestRuntimeRecycleDrain: async (_d, st) =>
+          hRemote.drainAdapter(st, { mode: "retire", ownerToken: "ensure-retire" }),
+      });
+      await assert.rejects(ensureRemote(BigInt(userId)), (err: unknown) => {
+        assert.equal((err as { reason?: string }).reason, "starting");
+        return true;
+      });
+      assert.equal(createdReplacements.length, 0, `${postStopRemoteState}: 严禁在旧容器停稳前创建替代容器`);
+      assert.equal(dockerFallback.provisionedIds.length, 0);
+      assert.equal(poolRemote.rows[0]!.state, "active");
+      assert.equal(isContainerStopTainted(containerId), true);
+
+      stopThrowsRemote = false;
+      currentRemoteState = "exited";
+      const passConverged = await runStaleRuntimeRollPass(depsRemote, {
+        quietMin: 5,
+        remainingBudget: 5,
+        cursor: { afterId: 0 },
+        now: hRemote.getClock,
+      });
+      assert.equal(passConverged.swept, 1, `${postStopRemoteState}->exited: 确证终止后正常收敛`);
+      assert.deepEqual(removeCalls, [{ id: cidRemote, force: false }]);
+      assert.equal(poolRemote.rows[0]!.state, "vanished");
+      assert.equal(isContainerStopFenced(containerId), false);
+    }
+  });
 });
