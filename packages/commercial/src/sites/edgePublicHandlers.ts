@@ -250,6 +250,7 @@ async function readApiBodyWithTimeout(
     abortController.abort()
     req.destroy(new Error('REQUEST_BODY_TIMEOUT'))
   }, 10_000)
+  uploadTimer.unref()
   try {
     return await readBodyLimited(req, 2 * 1024 * 1024)
   } finally {

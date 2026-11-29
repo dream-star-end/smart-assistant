@@ -1320,6 +1320,9 @@ export function createSitesEdgeServer(opts: SitesEdgeServerOptions): {
       clearInterval(sweepTimer)
       realtimeHub.close()
       analytics.close()
+      if (!server.listening) return
+      server.closeIdleConnections?.()
+      server.closeAllConnections?.()
       await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()))
       })

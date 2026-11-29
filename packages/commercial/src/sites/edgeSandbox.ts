@@ -664,9 +664,7 @@ async function executeTrustedOutboundFetch(
           }
           finish(() => rejectPromise(new Error('FETCH_ABORTED')))
         }
-        const absTimer = setTimeout(() => {
-          req.destroy(new Error('FETCH_TIMEOUT'))
-        }, hopTimeoutMs)
+        const absTimer = setTimeout(() => req.destroy(new Error('FETCH_TIMEOUT')), hopTimeoutMs).unref()
         opts.signal.addEventListener('abort', onParentAbort, { once: true })
 
         const req = mod(
@@ -910,6 +908,7 @@ function executeControlPlaneAiChat(args: ControlPlaneAiChatArgs): void {
   const remainingMs = Math.max(200, args.deadlineMs - Date.now())
   const mod = target.protocol === 'https:' ? httpsRequest : httpRequest
   let finished = false
+  let upResRef: IncomingMessage | null = null
   const finish = () => {
     if (finished) return
     finished = true
@@ -918,11 +917,14 @@ function executeControlPlaneAiChat(args: ControlPlaneAiChatArgs): void {
   }
   const onAbort = () => {
     req.destroy(new Error('AI_ABORTED'))
+    upResRef?.destroy()
     finish()
   }
   const timer = setTimeout(() => {
     req.destroy(new Error('AI_TIMEOUT'))
+    upResRef?.destroy()
   }, remainingMs)
+  timer.unref()
   args.signal.addEventListener('abort', onAbort, { once: true })
 
   const req = mod(
@@ -943,6 +945,7 @@ function executeControlPlaneAiChat(args: ControlPlaneAiChatArgs): void {
       signal: args.signal,
     },
     (res) => {
+      upResRef = res
       const status = res.statusCode ?? 502
       const ct = String(res.headers['content-type'] ?? '').toLowerCase()
       if (args.wantStream && status >= 200 && status < 300 && ct.includes('text/event-stream')) {
@@ -1044,6 +1047,54 @@ function killSandboxChildTree(child: ReturnType<typeof spawn>, cgDir: string | n
   }
 }
 
+function waitStreamEndOnce(stream: NodeJS.ReadableStream | null | undefined): Promise<void> {
+  if (!stream) return Promise.resolve()
+  const s = stream as NodeJS.EventEmitter & { readableEnded?: boolean; destroyed?: boolean }
+  if (s.readableEnded || s.destroyed) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      s.removeListener('end', done)
+      s.removeListener('close', done)
+      s.removeListener('error', done)
+      resolve()
+    }
+    s.once('end', done)
+    s.once('close', done)
+    s.once('error', done)
+  })
+}
+
+async function drainAndReleaseSandboxChild(
+  child: ReturnType<typeof spawn>,
+  ipcStream: NodeJS.ReadableStream | undefined,
+  stdioDrainPromise: Promise<unknown>,
+  flushStdio: () => void,
+): Promise<void> {
+  for (const s of [child.stdin, ipcStream]) {
+    if (!s) continue
+    const streamObj = s as NodeJS.EventEmitter & { destroy?: () => void }
+    streamObj.removeAllListeners('data')
+    streamObj.on('error', () => {})
+    try { streamObj.destroy?.() } catch (err) { void err }
+  }
+  child.unref()
+  await Promise.race([
+    stdioDrainPromise,
+    new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, 100)
+      t.unref()
+    }),
+  ])
+  flushStdio()
+  for (const s of [child.stdout, child.stderr]) {
+    if (!s) continue
+    const streamObj = s as NodeJS.EventEmitter & { destroy?: () => void }
+    streamObj.removeAllListeners('data')
+    streamObj.on('error', () => {})
+    try { streamObj.destroy?.() } catch (err) { void err }
+  }
+}
+
 export async function runInSiteSandbox(opts: {
   slug: string
   mode: SandboxRunMode
@@ -1118,121 +1169,131 @@ export async function runInSiteSandbox(opts: {
     child.stdin?.on('error', () => {
       /* ignore EPIPE when child exits */
     })
+    const stdioDrainPromise = Promise.all([
+      waitStreamEndOnce(child.stdout),
+      waitStreamEndOnce(child.stderr),
+    ])
 
     const killTree = () => killSandboxChildTree(child, cgDir)
     const ipcStream = child.stdio[3] as NodeJS.ReadableStream | undefined
     if (!ipcStream) {
       killTree()
+      await drainAndReleaseSandboxChild(child, undefined, stdioDrainPromise, () => stdioCollector.flush())
       throw new Error('SANDBOX_IPC_MISSING')
     }
 
-    return await new Promise((resolvePromise, rejectPromise) => {
-      let settled = false
-      let rssTimer: ReturnType<typeof setInterval> | null = null
-      let timeoutTimer: ReturnType<typeof setTimeout> | null = null
+    try {
+      return await new Promise((resolvePromise, rejectPromise) => {
+        let settled = false
+        let rssTimer: ReturnType<typeof setInterval> | null = null
+        let timeoutTimer: ReturnType<typeof setTimeout> | null = null
 
-      const cleanupRun = () => {
-        if (timeoutTimer) clearTimeout(timeoutTimer)
-        if (rssTimer) clearInterval(rssTimer)
-        if (opts.signal && onAbort) opts.signal.removeEventListener('abort', onAbort)
-        runFetchAbort.abort()
-        stdioCollector.flush()
-        killTree()
-      }
-
-      const finishResolve = (val: unknown) => {
-        if (settled) return
-        settled = true
-        cleanupRun()
-        resolvePromise(val as never)
-      }
-
-      const finishReject = (err: Error) => {
-        if (settled) return
-        settled = true
-        cleanupRun()
-        const sseFallback = ipcSession.getActiveSseFallback()
-        if (sseFallback) {
-          resolvePromise(sseFallback)
-          return
+        const cleanupRun = () => {
+          if (timeoutTimer) clearTimeout(timeoutTimer)
+          if (rssTimer) clearInterval(rssTimer)
+          if (opts.signal && onAbort) opts.signal.removeEventListener('abort', onAbort)
+          runFetchAbort.abort()
+          killTree()
         }
-        rejectPromise(err)
-      }
 
-      const scheduleTimeout = (ms: number) => {
-        if (timeoutTimer) clearTimeout(timeoutTimer)
-        timeoutTimer = setTimeout(() => {
-          finishReject(new Error(opts.mode === 'api' ? 'API_TIMEOUT' : 'DB_TIMEOUT'))
-        }, Math.max(50, ms))
-      }
-
-      const sendToChild = (frame: Record<string, unknown>) => {
-        if (!settled && !runFetchAbort.signal.aborted && child.stdin && !child.stdin.destroyed) {
-          writeLengthFrame(child.stdin, frame)
-        }
-      }
-
-      const ipcSession = createSandboxIpcSession({
-        slug: opts.slug,
-        mode: opts.mode,
-        startedAt,
-        initialDeadlineMs: startedAt + opts.timeoutMs,
-        maxFrameBytes,
-        maxResponseBytes: opts.maxResponseBytes,
-        allowPrivateFetch: Boolean(opts.allowPrivateFetch),
-        controlPlaneOrigin: opts.controlPlaneOrigin,
-        siteOrigin: opts.siteOrigin,
-        sseCallbacks: opts.sseCallbacks,
-        fetchAbortSignal: runFetchAbort.signal,
-        isSettled: () => settled,
-        scheduleTimeout,
-        sendToChild,
-        finishResolve,
-        finishReject,
-        executeFetch: executeTrustedOutboundFetch,
-        executeAiChat: executeControlPlaneAiChat,
-      })
-
-      const onAbort = () => finishReject(new Error('API_ABORTED'))
-      if (opts.signal) {
-        if (opts.signal.aborted) {
-          onAbort()
-          return
-        }
-        opts.signal.addEventListener('abort', onAbort, { once: true })
-      }
-
-      scheduleTimeout(opts.timeoutMs)
-
-      if (child.pid) {
-        const rootPid = child.pid
-        rssTimer = setInterval(() => {
+        const finishResolve = (val: unknown) => {
           if (settled) return
-          const { rssBytes, procCount } = measureProcessTreeUsage(rootPid)
-          if (rssBytes > SANDBOX_MAX_RSS_BYTES || procCount > SANDBOX_MAX_PIDS) {
-            finishReject(new Error('SANDBOX_OOM'))
-          }
-        }, 120)
-        rssTimer.unref()
-      }
+          settled = true
+          cleanupRun()
+          resolvePromise(val as never)
+        }
 
-      ipcStream.on('data', (chunk: Buffer) => ipcSession.onData(chunk))
-      ipcStream.on('error', (err) => finishReject(err instanceof Error ? err : new Error(String(err))))
-      child.once('error', (err) => finishReject(err instanceof Error ? err : new Error(String(err))))
-      child.once('close', (code) => {
-        if (!settled) {
-          finishReject(
-            new Error(`Sandbox exited unexpectedly (${code}): ${stdioCollector.getStderrText().slice(0, 200)}`),
-          )
+        const finishReject = (err: Error) => {
+          if (settled) return
+          settled = true
+          cleanupRun()
+          const sseFallback = ipcSession.getActiveSseFallback()
+          if (sseFallback) {
+            resolvePromise(sseFallback)
+            return
+          }
+          rejectPromise(err)
+        }
+
+        const scheduleTimeout = (ms: number) => {
+          if (timeoutTimer) clearTimeout(timeoutTimer)
+          timeoutTimer = setTimeout(() => {
+            finishReject(new Error(opts.mode === 'api' ? 'API_TIMEOUT' : 'DB_TIMEOUT'))
+          }, Math.max(50, ms))
+          timeoutTimer.unref()
+        }
+
+        const sendToChild = (frame: Record<string, unknown>) => {
+          if (!settled && !runFetchAbort.signal.aborted && child.stdin && !child.stdin.destroyed) {
+            writeLengthFrame(child.stdin, frame)
+          }
+        }
+
+        const ipcSession = createSandboxIpcSession({
+          slug: opts.slug,
+          mode: opts.mode,
+          startedAt,
+          initialDeadlineMs: startedAt + opts.timeoutMs,
+          maxFrameBytes,
+          maxResponseBytes: opts.maxResponseBytes,
+          allowPrivateFetch: Boolean(opts.allowPrivateFetch),
+          controlPlaneOrigin: opts.controlPlaneOrigin,
+          siteOrigin: opts.siteOrigin,
+          sseCallbacks: opts.sseCallbacks,
+          fetchAbortSignal: runFetchAbort.signal,
+          isSettled: () => settled,
+          scheduleTimeout,
+          sendToChild,
+          finishResolve,
+          finishReject,
+          executeFetch: executeTrustedOutboundFetch,
+          executeAiChat: executeControlPlaneAiChat,
+        })
+
+        const onAbort = () => finishReject(new Error('API_ABORTED'))
+        if (opts.signal) {
+          if (opts.signal.aborted) {
+            onAbort()
+            return
+          }
+          opts.signal.addEventListener('abort', onAbort, { once: true })
+        }
+
+        scheduleTimeout(opts.timeoutMs)
+
+        if (child.pid) {
+          const rootPid = child.pid
+          rssTimer = setInterval(() => {
+            if (settled) return
+            const { rssBytes, procCount } = measureProcessTreeUsage(rootPid)
+            if (rssBytes > SANDBOX_MAX_RSS_BYTES || procCount > SANDBOX_MAX_PIDS) {
+              finishReject(new Error('SANDBOX_OOM'))
+            }
+          }, 120)
+          rssTimer.unref()
+        }
+
+        ipcStream.on('data', (chunk: Buffer) => ipcSession.onData(chunk))
+        ipcStream.on('error', (err) => finishReject(err instanceof Error ? err : new Error(String(err))))
+        child.once('error', (err) => finishReject(err instanceof Error ? err : new Error(String(err))))
+        child.once('close', (code) => {
+          if (!settled) {
+            stdioCollector.flush()
+            finishReject(
+              new Error(`Sandbox exited unexpectedly (${code}): ${stdioCollector.getStderrText().slice(0, 200)}`),
+            )
+          }
+        })
+
+        try {
+          writeLengthFrame(child.stdin!, { mode: opts.mode, ...opts.initPayload })
+        } catch (err) {
+          finishReject(err instanceof Error ? err : new Error(String(err)))
         }
       })
-
-      try {
-        writeLengthFrame(child.stdin!, { mode: opts.mode, ...opts.initPayload })
-      } catch (err) {
-        finishReject(err instanceof Error ? err : new Error(String(err)))
-      }
-    })
+    } finally {
+      await drainAndReleaseSandboxChild(child, ipcStream, stdioDrainPromise, () => stdioCollector.flush())
+    }
   } finally {
     await teardownSandboxCgroup(cgDir)
     if (isWriteDataMode && opts.siteDataDir) {
