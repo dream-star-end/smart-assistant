@@ -598,6 +598,8 @@ export function recordTurnContextWatermarkForAutoCompact(
     toolsBytes?: number
   },
 ): void {
+  if (session._turnInternalCompact === true) return
+  if (params.assistantText !== undefined) session.currentAssistantBuf = params.assistantText
   const userBytes = params.userText ? Buffer.byteLength(params.userText, 'utf8') : 0
   const assistantBytes = params.assistantText ? Buffer.byteLength(params.assistantText, 'utf8') : 0
   const delta = userBytes + assistantBytes + Math.max(0, Math.floor(params.toolsBytes ?? 0))
@@ -607,4 +609,68 @@ export function recordTurnContextWatermarkForAutoCompact(
     windowTokens: params.modelContextWindow,
     turnBytesDelta: delta,
   })
+}
+
+export function canRunLocalCcbNativeSlashCompact(
+  session: AgentSession,
+  isCcbEngine: boolean,
+  hasRemoteBackend: boolean,
+  opts: { forceCheckpointReset?: boolean; skipLock?: boolean },
+): boolean {
+  if (opts.forceCheckpointReset || opts.skipLock || !isCcbEngine || hasRemoteBackend) {
+    return false
+  }
+  if (session.runner.capabilities.supportsNativeCompact !== true) return false
+  const ccbHist = (session.runner as { hasNativeConversationHistory?: boolean })
+    .hasNativeConversationHistory
+  return typeof ccbHist === 'boolean'
+    ? ccbHist
+    : Boolean(session.ccbSessionId || session.runner.nativeSessionId)
+}
+
+export function prepareTurnUserTextForSubmit(
+  session: AgentSession,
+  userTextOrBlocks: HistoricalTurnInput,
+): string {
+  const turnUserText =
+    typeof userTextOrBlocks === 'string'
+      ? userTextOrBlocks
+      : userTextOrBlocks
+          .filter((b) => b.type === 'text')
+          .map((b) => (typeof b.text === 'string' ? b.text : ''))
+          .join('\n')
+  if (!session._turnInternalCompact) {
+    session.currentUserText = turnUserText
+    session.currentAssistantBuf = ''
+  }
+  return turnUserText
+}
+
+export function maybeAutoNameSessionFromFirstTurn(session: AgentSession): void {
+  if (session._turnInternalCompact || session.turns !== 0 || !session.currentUserText) return
+  const title = session.currentUserText.slice(0, 50).replace(/\s+/g, ' ').trim()
+  if (title) session.title = title
+}
+
+export function shouldEmitTurnContextPressure(
+  session: AgentSession,
+  emittedTurnPressure: boolean,
+): boolean {
+  return !session._turnInternalCompact && !emittedTurnPressure && session.channel === 'webchat'
+}
+
+export function resolveCompletedTurnAssistantOutput<TSeg>(
+  raw: { text: string; segments: TSeg },
+  isInternalCompact: boolean,
+  resolveNonEmpty: (assistantText: string) => string,
+): { text: string; segments: TSeg } {
+  if (isInternalCompact) return raw
+  const nextText = resolveNonEmpty(raw.text)
+  return nextText === raw.text ? raw : { text: nextText, segments: raw.segments }
+}
+
+export function extractMemoryObservationText(userTextOrBlocks: HistoricalTurnInput): string {
+  return typeof userTextOrBlocks === 'string'
+    ? userTextOrBlocks
+    : userTextOrBlocks.flatMap((b) => (typeof b.text === 'string' ? [b.text] : [])).join('\n')
 }

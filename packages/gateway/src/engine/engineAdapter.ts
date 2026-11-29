@@ -75,6 +75,9 @@ export interface EngineCapabilities {
    *  'text-only' = 仅纯文本 prompt,图片等二进制 block 会被替换为占位文本
    *  (见各 adapter 的 promptText/promptOf)。 */
   multimodalInput: 'native' | 'text-only'
+  /** Whether a blocking AskUserQuestion control_request can be safely denied on WS
+   *  disconnect and upgraded to a durable 24h detached AskUser card (OCV5-940). */
+  supportsDisconnectedAskUserDetach?: boolean
 }
 
 /**
@@ -252,6 +255,8 @@ export interface EngineAdapter extends EventEmitter {
   // ── resume ──
   /** 底座原生可续传 id(CCB session_id / codex thread_id);未知为 null。 */
   readonly nativeSessionId: string | null
+  /** True only when this adapter already holds resumable/completed native conversation turns. */
+  readonly hasNativeConversationHistory?: boolean
   /** Optional transport-level discriminator for engines that multiplex more
    * than one incompatible native transcript format behind the same engine id.
    * SessionManager uses it before deciding that a mapped id suppresses

@@ -285,6 +285,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
       emitsToolInputDeltas: false,
       supportsNativeCompact: false,
       multimodalInput: supportsVision ? 'native' : 'text-only',
+      supportsDisconnectedAskUserDetach: !needsServerReqId,
     }
   }
 

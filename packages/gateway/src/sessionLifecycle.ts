@@ -31,7 +31,7 @@ import {
   savePendingCheckpoint,
   unmarkSessionCompacting,
 } from './sessionCheckpointStore.js'
-import { clearSessionAutoCompactState } from './sessionAutoCompact.js'
+import { canRunLocalCcbNativeSlashCompact, clearSessionAutoCompactState } from './sessionAutoCompact.js'
 import { runPeriodicBgCommandSweep } from './sessionBgCommands.js'
 import {
   abandonAllIdle,
@@ -1236,15 +1236,8 @@ export async function compactSession(
         typeof runnerAny.restartForConfigChange === 'function')
     const hasRemoteBackend = Boolean(runnerAny.executionBackend?.kind)
 
-    // 1. Local CCB native `/compact` (strictly local CCB with declared native compact support;
-    //    never CursorSand or remote CCB lacking billing/modelAuthority identity).
-    const isLocalCcbNativeSlash =
-      !opts.forceCheckpointReset &&
-      !opts.skipLock &&
-      engine === 'ccb' &&
-      session.runner.capabilities.supportsNativeCompact === true &&
-      !hasRemoteBackend
-    if (isLocalCcbNativeSlash) {
+    // 1. Local CCB native `/compact` only when CCB already holds native conversation history.
+    if (canRunLocalCcbNativeSlashCompact(session, engine === 'ccb', hasRemoteBackend, opts)) {
       const beforeTokens = session.totalInputTokens > 0 ? session.totalInputTokens : undefined
       session._lastNativeCompactionSummary = undefined
       let sawCompactedCompletion = false

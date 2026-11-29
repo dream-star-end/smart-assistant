@@ -12,15 +12,12 @@ import {
   Copy,
   Hash,
   Info,
-  ListTodo,
   RotateCcw,
-  Sparkles,
   MessageSquare,
   MoreHorizontal,
   Pencil,
   Quote,
   Square,
-  Target,
   Type,
   Volume2,
   Wallet,
@@ -32,7 +29,6 @@ import { createContext, memo, useContext, useEffect, useId, useRef, useState } f
 import type { BlankProbeReport as TimelineBlankReport } from "../../lib/chat/timelineBlankProbe";
 import type { ChatMessage } from "../../lib/chat/model";
 import {
-  formatDurationSeconds,
   insufficientCreditsCopy,
   isSilentTurnErrorCode,
   isSystemCallbackUserTurn,
@@ -54,8 +50,11 @@ import {
   stripMarkdown,
 } from "../../lib/chat/render";
 import {
-  readUserError,
-} from "../../lib/chat/userErrorView";
+  EMPTY_COMPLETED_TURN_NOTICE,
+  canRenderPrimaryAssistantMarkdown,
+  normalizeLegacyVisibleFallback,
+} from "../../lib/chat/sanitizeChatMessages";
+import { readUserError } from "../../lib/chat/userErrorView";
 // 从 lib 取(不是 settings/SubscriptionDialog):红卡在首屏同步渲染,静态引订阅弹窗会把弹窗 +
 // 支付入口一并钉进入口闭包(2026-09-17 first-screen-budget 超限修复)。
 import { lastKnownSubscriptionPaid } from "../../lib/subscribeIntent";
@@ -84,17 +83,12 @@ import { formatDate } from "../ui/TimeAgo";
 import type { ErrorNoticeActionsInput } from "./errorNoticeActions";
 import { ErrorNotice } from "./lazyTurnErrorNotice";
 import { agentDisplayName } from "./agentNames";
-import { DelegateProcessListLazy } from "./lazyTimelineCards";
 import { Media } from "./media";
 import { useProcessStep } from "./processStep";
 import { StepMetaBadge } from "./stepDuration";
 import { ResponseRatingCard } from "./ResponseRating";
 import { TurnActivity, type TurnActivityInfo } from "./TurnActivity";
-import {
-  delegateTokenUsage,
-  TokenUsageBadge,
-  type DisplayTokenUsage,
-} from "./tokenUsage";
+import type { DisplayTokenUsage } from "./tokenUsage";
 
 /** 渲染上下文。turnActivity=当前活跃会话本轮活动快照（流式空正文分支的阶段反馈源）。*/
 export type RenderCtx = {
@@ -1002,7 +996,7 @@ export function ProgressiveMarkdown({
 export const RecoveredStepContext = createContext(false);
 
 export function AssistantCard({
-  msg,
+  msg: rawMsg,
   ctx,
   cb,
   tokenUsage,
@@ -1016,10 +1010,9 @@ export function AssistantCard({
   readOnly?: boolean;
 }) {
   const recoveredStep = useContext(RecoveredStepContext);
+  const msg = normalizeLegacyVisibleFallback(rawMsg);
   const live = isLive(msg, ctx);
   if (msg._hideUnpublishedFallback === true) return null;
-  // OCV5-645: waiting for the automatic recovery holds the error card, not the row — a partial
-  // answer the model already wrote stays visible; only a held row with nothing to show is skipped.
   const errorCardHeld = isErrorCardHeld(msg);
   const hasError = !!msg._errorCode;
   const legacySize = isLegacyRequestTooLargeDiagnostic(msg._errorCode, msg.text);
@@ -1040,7 +1033,7 @@ export function AssistantCard({
   // 没有错误码、只带 userError 的终态行(服务端「自动重试已停止」卡):正文换成同样的人话提示。
   const standaloneError = hasError ? undefined : readUserError(msg._userError);
   const isSyntheticEmptyNotice =
-    !hasError && (msg.text ?? "").trim() === "本轮未能产出可见回复，已结束，可重试或继续";
+    !hasError && (msg.text ?? "").trim() === EMPTY_COMPLETED_TURN_NOTICE;
 
   // ── 红卡重试 CTA 硬门(任务④)────────────────────────────────────────────────────
   // 语义(retryable/cta)从 protocol taxonomy 派生,不在组件里手写码判断。
@@ -1174,7 +1167,7 @@ export function AssistantCard({
             - 用户主动停止同样走 bodyText：已经产生的部分回答必须可见，不能因为
               stopped/user_cancelled 就整段藏掉（费用和过程都是真实发生过的）。
             - 流式已起但正文尚空 → 本轮活动指示取代裸三点。 */}
-        {msg.text && !hasError && !isSyntheticEmptyNotice && !standaloneError ? (
+        {canRenderPrimaryAssistantMarkdown(msg, hasError, isSyntheticEmptyNotice, Boolean(standaloneError)) ? (
           <OptionsGroupProvider live={live}>
             {/* 流式光标由 Markdown(caret)内联注入到最后一个文本块末尾,不再落在正文下一行。 */}
             <ProgressiveMarkdown text={msg.text} live={live} caret={live} readOnly={readOnly} />
@@ -1306,7 +1299,7 @@ export function AssistantCard({
         {(() => {
           // OCV5-390: copy / more sit with the rating — once per turn, on its final answer. Text the
           // model wrote before a tool, or before the error the turn ended on, carries no action row.
-          const showActions = !live && !hasError && !standaloneError && !!msg.text && !isSyntheticEmptyNotice &&
+          const showActions = !live && !hasError && !standaloneError && !!msg.text && !isSyntheticEmptyNotice && !msg._emptyTurn &&
             (ctx.turnFinalAssistant ?? ctx.isLast ?? true);
           // OCV5-459: a user-stop row whose text went into the steps keeps copy / more like any
           // finished message; copy takes the turn's last text (_stopCopyText, view-only).
@@ -1320,7 +1313,7 @@ export function AssistantCard({
           // 中间文本回复不各自带评价(boss 07-11)。流式中 / 团队编排未终态时不出;历史各轮末条各自可评。
           // 未登录/demo 由卡内 Context 兜底隐藏。
           const showRating =
-            !live && !hasError && !standaloneError && !!msg.text && !isSyntheticEmptyNotice && !isEmptyNoReply &&
+            !live && !hasError && !standaloneError && !!msg.text && !isSyntheticEmptyNotice && !msg._emptyTurn && !isEmptyNoReply &&
             !!ctx.turnFinalAssistant && !(ctx.sending && ctx.inActiveTurn);
           // P5b：完成态（非流式、本轮已收笔）、非只读、所在轮末条回答，且 App 给了入口才进菜单。
           const showProjectSave =
@@ -1523,194 +1516,6 @@ export const ThinkingCard = memo(
     a.sig === b.sig &&
     a.tokenUsage?.totalTokens === b.tokenUsage?.totalTokens,
 );
-
-// ═══════════════ plan ═══════════════
-const STEP_DOT: Record<string, string> = {
-  completed: "bg-success",
-  inProgress: "oc-alive-dot bg-accent",
-  pending: "bg-faint",
-};
-// 不外包 memo:只收 {msg} + reducer 就地 mutate → 默认浅比较永不重渲(plan 步骤流式更新会丢)。
-// 重渲由上层 MessageRenderer 的 messageSignature memo 把关。
-export function PlanCard({
-  msg,
-  tokenUsage,
-}: {
-  msg: ChatMessage;
-  tokenUsage?: DisplayTokenUsage;
-}) {
-  const steps = (msg.steps ?? []).filter(
-    (s): s is { step: string; status: "pending" | "inProgress" | "completed" } =>
-      !!s && typeof s === "object" && typeof s.step === "string" && typeof s.status === "string",
-  );
-  return (
-    <div className="oc-surface-card overflow-hidden rounded-xl animate-in">
-      <div className="flex items-center gap-2.5 border-b border-border/70 px-3.5 py-2.5">
-        <span className="oc-icon-badge oc-icon-badge-accent flex size-6 shrink-0 items-center justify-center rounded-sm">
-          <ListTodo size={13} strokeWidth={1.75} />
-        </span>
-        <span
-          className="min-w-0 flex-1 truncate text-body font-semibold text-fg"
-          title={msg.text || "执行计划"}
-        >
-          {msg.text || "执行计划"}
-        </span>
-        <StepMetaBadge ids={[msg.id]} tokenUsage={tokenUsage} />
-        {msg._partial && <Badge tone="accent">编制中</Badge>}
-      </div>
-      <div className="px-3.5 py-2.5">
-        {msg.explanation && (
-          <p className="mb-2 text-body leading-relaxed text-muted">{msg.explanation}</p>
-        )}
-        <ol className="space-y-1.5">
-          {steps.map((s, i) => (
-            <li key={i} className="flex items-start gap-2.5 text-section text-fg">
-              <span className={cn("mt-[7px] size-2 shrink-0 rounded-full", STEP_DOT[s.status] ?? "bg-faint")} />
-              <span className={cn("leading-relaxed", s.status === "completed" && "text-muted line-through")}>
-                {s.step}
-              </span>
-            </li>
-          ))}
-        </ol>
-      </div>
-    </div>
-  );
-}
-
-// Engine diagnostic record. Platform controls and authoritative budgets
-// live in the goal dialog opened from the composer "+" menu; this row simply
-// makes native goal updates visible and updates in place through its stable block id.
-export function GoalCard({ msg }: { msg: ChatMessage }) {
-  const status = msg.cleared ? "已清除" : msg.goalStatus || "已同步";
-  return (
-    <div className="oc-surface-card rounded-xl px-3.5 py-3 animate-in">
-      <div className="flex items-center gap-2.5">
-        <span className="oc-icon-badge oc-icon-badge-accent flex size-6 shrink-0 items-center justify-center rounded-sm">
-          <Target size={13} strokeWidth={1.75} />
-        </span>
-        <span className="text-body font-semibold text-fg">{msg.text || "会话目标"}</span>
-        <Badge tone={msg.cleared ? "neutral" : "accent"}>{status}</Badge>
-      </div>
-      {!msg.cleared && (
-        <p className="mt-2 text-caption text-muted tabular-nums">
-          Token {groupDigits(String(msg.tokensUsed ?? 0))}{msg.tokenBudget == null ? "" : ` / ${groupDigits(String(msg.tokenBudget))}`}
-          {/* 用时走人类可读格式(1260s → 21 分钟),不再裸秒数。 */}
-          {typeof msg.timeUsedSeconds === "number" && formatDurationSeconds(msg.timeUsedSeconds)
-            ? ` · ${formatDurationSeconds(msg.timeUsedSeconds)}`
-            : ""}
-        </p>
-      )}
-    </div>
-  );
-}
-
-const DELEGATE_SUMMARY_STEP = 64 * 1024;
-
-function DelegateSummaryPlainText({ text, className }: { text: string; className?: string }) {
-  const [visibleChars, setVisibleChars] = useState(DELEGATE_SUMMARY_STEP);
-  return (
-    <div className={className}>
-      <div className="whitespace-pre-wrap break-words">{text.slice(0, visibleChars)}</div>
-      {visibleChars < text.length && (
-        <button
-          type="button"
-          onClick={() => setVisibleChars((value) => value + DELEGATE_SUMMARY_STEP)}
-          className="oc-btn-tactile mt-2 rounded-full bg-hover px-2.5 py-1 text-caption text-muted hover:text-fg [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
-        >
-          继续显示完整结果
-        </button>
-      )}
-    </div>
-  );
-}
-
-// ═══════════════ delegate-progress（委派进度兜底卡） ═══════════════
-// 不外包 memo(同 PlanCard:就地 mutate + {msg} 会永不重渲)。可折叠:进行中默认展开(看实时进度)、
-// 完成默认折叠(收成一行摘要),与 AgentGroupCard 同款头部 chevron 交互;用户点击后本地锁定。
-export function DelegateProgressCard({ msg }: { msg: ChatMessage }) {
-  const entries = (msg.entries ?? []).filter((e) => e.phase !== "start" && e.phase !== "done");
-  const children = msg.childBlocks ?? [];
-  const done = !!msg._completed;
-  const [userCollapsed, setUserCollapsed] = useState<boolean | null>(null);
-  const [visibleEntries, setVisibleEntries] = useState(100);
-  const collapsed = userCollapsed ?? done;
-  const tokenUsage = delegateTokenUsage(msg);
-  return (
-    <div className="oc-surface-card overflow-hidden rounded-xl animate-in">
-      <button
-        type="button"
-        onClick={() => setUserCollapsed(!collapsed)}
-        aria-expanded={!collapsed}
-        className="flex min-h-10 w-full items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-hover/60 [@media(hover:none)]:min-h-11"
-      >
-        <span className="oc-icon-badge oc-icon-badge-accent flex size-6 shrink-0 items-center justify-center rounded-sm">
-          <Sparkles size={13} strokeWidth={1.75} />
-        </span>
-        <span className="min-w-0 truncate text-body font-semibold text-fg">{msg.text || "委派子任务"}</span>
-        <span className="ml-auto flex items-center gap-2">
-          <TokenUsageBadge usage={tokenUsage} label="子 Agent 合计" />
-          {done ? (
-            <Badge tone={msg.cancelled ? "neutral" : msg._isError ? "danger" : "success"}>{msg.cancelled ? "已取消" : msg._isError ? "失败" : "完成"}</Badge>
-          ) : (
-            <Badge tone="accent">进行中</Badge>
-          )}
-          <ChevronRight
-            size={15}
-            strokeWidth={1.75}
-            className={cn("text-faint transition-transform duration-200 ease-[var(--ease-spring)]", !collapsed && "rotate-90")}
-          />
-        </span>
-      </button>
-      {!collapsed && children.length > 0 && (
-        <div className="border-t border-border/70">
-          <DelegateProcessListLazy childBlocks={children} />
-        </div>
-      )}
-      {!collapsed && entries.length > 0 && (
-        <ul className="oc-surface-recessed border-t border-border/70 px-3.5 py-2 text-meta text-muted">
-          {entries.slice(0, visibleEntries).map((e, i) => (
-            <li key={i} className="whitespace-pre-wrap break-words">
-              <span className="text-faint">[{e.phase}]</span> {e.text}
-            </li>
-          ))}
-          {visibleEntries < entries.length && (
-            <li>
-              <button
-                type="button"
-                onClick={() => setVisibleEntries((value) => value + 100)}
-                className="oc-btn-tactile mx-auto mt-2 block rounded-full bg-hover px-3 py-1 text-caption font-medium text-muted hover:text-fg [@media(hover:none)]:min-h-11"
-              >
-                继续加载委派记录（还有 {entries.length - visibleEntries} 条）
-              </button>
-            </li>
-          )}
-        </ul>
-      )}
-      {!collapsed && done && msg.summary && (
-        <DelegateSummaryPlainText
-          text={msg.summary}
-          className="border-t border-border/70 px-3.5 py-2 text-meta text-muted"
-        />
-      )}
-      {/* 折叠态展示结果摘要（完成后）——与 AgentGroupCard 折叠页脚一致;图标跟终态语义
-          (失败 → 红 X,不再对着「失败」徽记画绿勾)。 */}
-      {collapsed && done && msg.summary && (
-        <div className="flex items-start gap-1.5 border-t border-border/70 bg-bg/35 px-3.5 py-2 text-meta text-muted">
-          {msg.cancelled ? (
-            <X size={13} strokeWidth={2} className="mt-0.5 shrink-0 text-muted" data-testid="delegate-summary-icon" />
-          ) : msg._isError ? (
-            <X size={13} strokeWidth={2} className="mt-0.5 shrink-0 text-danger" data-testid="delegate-summary-icon" />
-          ) : (
-            <Check size={13} strokeWidth={2} className="mt-0.5 shrink-0 text-success" data-testid="delegate-summary-icon" />
-          )}
-          <span className="line-clamp-2">
-            {msg.summary.slice(0, 500)}{msg.summary.length > 500 ? "…" : ""}
-          </span>
-        </div>
-      )}
-    </div>
-  );
-}
 
 function contextRebuiltDividerLabel(msg: ChatMessage): string | null {
   const text = msg.text ?? "";

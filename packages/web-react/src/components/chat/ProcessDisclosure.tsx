@@ -3,6 +3,7 @@ import { ChevronDown, Pencil } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { type ChatMessage, isRetryingTurnStatus } from "../../lib/chat/model";
 import { isErrorCardHeldWithAnswer } from "../../lib/chat/render";
+import { isSyntheticEmptyTurnNotice } from "../../lib/chat/sanitizeChatMessages";
 import { agentDisplayName } from "./agentNames";
 import { STATUS } from "../../lib/ui/statusTone";
 import { StatusPill } from "../ui";
@@ -108,13 +109,7 @@ function LazyPhaseTimelineStrip(props: {
  * has no trustworthy elapsed time.
  */
 
-const WORK_ROLES = new Set<ChatMessage["role"]>([
-  "tool",
-  "thinking",
-  "plan",
-  "agent-group",
-  "delegate-progress",
-]);
+const WORK_ROLES = new Set<ChatMessage["role"]>(["tool", "thinking", "plan", "agent-group", "delegate-progress"]);
 
 const INTERACTIVE_TOOL_RE =
   /ask_user|request_user_input|present_options|present_task_approval|exit_plan_mode|exitplanmode|^swarmboard$/i;
@@ -608,7 +603,12 @@ export function isProcessMessage(
   /** The turn did more work after this row (caller-computed). Only used for errored assistants. */
   continued = false,
 ): boolean {
-  if (message._turnStatusRecord || message._genPlaceholder || message._turnTapeProcess) {
+  if (
+    message._turnStatusRecord ||
+    message._genPlaceholder ||
+    message._turnTapeProcess ||
+    isSyntheticEmptyTurnNotice(message)
+  ) {
     return false;
   }
   // OCV5-307: an error only keeps a row on the top level when it is the turn's

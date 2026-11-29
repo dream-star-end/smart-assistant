@@ -3704,4 +3704,54 @@ describe("internalServerAuthored handler — detached ask_user permissionCards",
     assert.ok(userRow);
     assert.equal(userRow!.id, "ask-ans-sess12345abcdefghijkl");
   });
+
+  test("OCV5-940 P1-2: permissionCards register durable permission authority and permissionPatches settle it", async () => {
+    const rec = recStore();
+    const m = captureMetricRich();
+    const card = permCard();
+    const persistedAuthorities: Array<Record<string, unknown>> = [];
+    const settledPrompts: Array<Record<string, unknown>> = [];
+    const h = makeServerAuthoredHandler({
+      identityRepo: makeRepoFor(VALID_TOKEN, VALID_HOST, VALID_IP),
+      storage: rec.storage,
+      metric: m.metric,
+      persistPermissionAuthority: async (input) => {
+        persistedAuthorities.push(input as unknown as Record<string, unknown>);
+        return "inserted";
+      },
+      settlePermissionPrompt: async (input) => {
+        settledPrompts.push(input as unknown as Record<string, unknown>);
+        return true;
+      },
+    });
+
+    const { res: postRes, rec: postRec } = makeRes();
+    await h(authed(JSON.stringify({
+      sessionId: "sess12345", agentId: "main", turnIndex: 0, status: "completed",
+      text: "",
+      permissionCards: [card],
+    })), postRes, CTX);
+    assert.equal(postRec.status, 200);
+    assert.equal(persistedAuthorities.length, 1);
+    assert.equal(persistedAuthorities[0]!.requestId, card.requestId);
+    assert.equal(persistedAuthorities[0]!.sessionId, "sess12345");
+    assert.equal(persistedAuthorities[0]!.userId, 42n);
+    assert.equal(persistedAuthorities[0]!.toolName, "AskUserQuestion");
+
+    const { res: patchRes, rec: patchRec } = makeRes();
+    await h(authed(JSON.stringify({
+      sessionId: "sess12345", agentId: "main", turnIndex: 0, status: "completed",
+      text: "",
+      permissionPatches: [{
+        requestId: card.requestId,
+        behavior: "allow",
+        settledReason: "remote",
+        answers: { "Which editor?": "Vim" },
+      }],
+    })), patchRes, CTX);
+    assert.equal(patchRec.status, 200);
+    assert.equal(settledPrompts.length, 1);
+    assert.equal(settledPrompts[0]!.requestId, card.requestId);
+    assert.equal(settledPrompts[0]!.behavior, "allow");
+  });
 });
