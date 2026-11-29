@@ -161,6 +161,13 @@ class MockThreeLayerPgPool implements PgTransactionPool {
           txState = null
           return { rows: [], rowCount: 0 }
         }
+        if (
+          trimmed.startsWith('SAVEPOINT ') ||
+          trimmed.startsWith('RELEASE SAVEPOINT ') ||
+          trimmed.startsWith('ROLLBACK TO SAVEPOINT ')
+        ) {
+          return { rows: [], rowCount: 0 }
+        }
         return this.execOn(txState ?? this.state, sql, params) as PgQueryResult<R>
       },
       release: () => {
