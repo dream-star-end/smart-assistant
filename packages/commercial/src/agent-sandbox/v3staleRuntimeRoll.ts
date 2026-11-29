@@ -9,8 +9,8 @@
  *      持久化 `update_required = true` 代际标记 → COMMIT + 置内存 `tainted`。
  *   2. Phase 2 `retire`(事务外,发 `docker stop` 前必经确认):携带同 ownerToken 调 `x-openclaude-drain-mode: retire`,
  *      将容器网关入口、`SessionManager`(含 Cron `sessions.submit`)、`DelegateJobStore` 永久闩死(`MAX_SAFE_INTEGER`):
- *        - 若明确返 HTTP 409/503(未闩死且尚未发 stop):持锁回退 `update_required = false` + 清 taint;
- *        - 若网络超时/未知传输错误:保留 `update_required = true` 与 taint,不盲发 stop,交后续收敛;
+ *        - 提交后的 `update_required = true` 严格单调不可逆(防迟到 actor 覆盖已接管的恢复状态):若返 409/503 或网络超时/截断,
+ *          绝不盲发 stop,保留 `update_required = true` 与 taint 交后续残留恢复路径收敛;
  *        - 唯有收到 `200 { ok: true, retired: true }`:才发起 `docker stop`,仅确认 `stopped`/`gone` 后
  *          `force: false` 删除并收敛 `vanished`。
  */
@@ -30,7 +30,6 @@ import {
 import type { IdleSweepLogger } from "./v3idleSweep.js";
 import { resolveRoutableCleanupTarget } from "./v3retireCleanup.js";
 import {
-  clearCandidateRetiringFlagSafely,
   DRAIN_FENCE_TTL_MS,
   queryDockerContainerDiagSnapshot,
   runStaleRollPrepareRequest,
@@ -565,14 +564,9 @@ async function rollOneCandidate(
 
   const retired = await runStaleRollRetireRequest(deps, status, ownerToken);
   if (retired.kind === "busy") {
-    await clearCandidateRetiringFlagSafely(deps, row, log);
     return { kind: "skip", reason: "skippedBusy" };
   }
-  if (retired.kind === "explicit_unretired") {
-    await clearCandidateRetiringFlagSafely(deps, row, log);
-    return { kind: "skip", reason: "skippedDrainFailed" };
-  }
-  if (retired.kind === "uncertain_failed") {
+  if (retired.kind !== "retired") {
     return { kind: "skip", reason: "skippedDrainFailed" };
   }
 

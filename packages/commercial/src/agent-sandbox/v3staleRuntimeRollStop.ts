@@ -12,7 +12,6 @@ import {
   clearContainerStopTaint,
   markContainerStopTainted,
 } from "../dispatch/containerStopFence.js";
-import { getRuntimeChannel } from "../runtimeChannel.js";
 import {
   requestRuntimeRecycleDrain,
   type RuntimeRecycleDrainResponseMeta,
@@ -28,10 +27,9 @@ import {
   stopContainerNonForce,
   type DockerContainerDiagSnapshot,
 } from "./v3retireCleanup.js";
-import {
-  tryAcquireUserLifecycleLock,
-  type V3ContainerStatus,
-  type V3SupervisorDeps,
+import type {
+  V3ContainerStatus,
+  V3SupervisorDeps,
 } from "./v3supervisor.js";
 
 /** 容器网关 RuntimeRecycleDrainCoordinator Phase 1 prepare 窗口 TTL(ms) */
@@ -136,46 +134,6 @@ export async function runStaleRollRetireRequest(
     return { kind: "explicit_unretired", httpStatus: meta.httpStatus };
   }
   return { kind: "uncertain_failed" };
-}
-
-export async function clearCandidateRetiringFlagSafely(
-  deps: V3SupervisorDeps,
-  row: StaleRollCandidateRef,
-  log: IdleSweepLogger | undefined,
-): Promise<void> {
-  const client = await deps.pool.connect();
-  let txOpen = false;
-  try {
-    await client.query("BEGIN");
-    txOpen = true;
-    if (!(await tryAcquireUserLifecycleLock(client, row.userId))) {
-      await client.query("ROLLBACK");
-      txOpen = false;
-      return;
-    }
-    await client.query(
-      `UPDATE agent_containers
-          SET update_required = false,
-              updated_at = NOW()
-        WHERE id = $1::bigint
-          AND runtime_channel = $2::text
-          AND runtime_kind = 'docker'
-          AND state = 'active'
-          AND container_internal_id = $3::text`,
-      [String(row.id), getRuntimeChannel(), row.containerInternalId],
-    );
-    await client.query("COMMIT");
-    txOpen = false;
-    clearContainerStopTaint(row.id);
-  } catch (err) {
-    if (txOpen) await client.query("ROLLBACK").catch(() => undefined);
-    log?.warn?.("[v3/idleSweep] failed to rollback update_required after unretired response", {
-      containerId: row.id,
-      err: err instanceof Error ? err.message : String(err),
-    });
-  } finally {
-    client.release();
-  }
 }
 
 export async function stopDockerThenConvergeVanished(

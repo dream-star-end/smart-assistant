@@ -1208,7 +1208,7 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
     assert.equal(r2.swept, 1);
     assert.equal(pool2.rows[0]!.state, "vanished");
 
-    // 3) Phase 2 retire 收到明确 409(active_turn) 或 503(drain_fence_expired) → 尚未发 stop,安全回退 update_required=false + 清 taint
+    // 3) Phase 2 retire 收到明确 409(active_turn) 或 503(drain_fence_expired) → 尚未发 stop,严格单调保留 update_required=true 与 taint,后续残留恢复收敛
     for (const [commitDelayMs, activeCount, expectedKey] of [
       [9_000, 1, "skippedBusy"],
       [12_500, 0, "skippedDrainFailed"],
@@ -1223,6 +1223,7 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
       poolU.onAfterCommit = () => {
         hU.advanceClock(commitDelayMs);
         hU.setActiveTurns(activeCount);
+        poolU.onAfterCommit = undefined;
       };
       const depsU: V3SupervisorDeps = {
         docker: dockerU.docker,
@@ -1240,11 +1241,22 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
       assert.equal(rU[expectedKey], 1);
       assert.equal(dockerU.stopped.length, 0, "未确认 retired 前严禁发出 docker stop");
       assert.equal(poolU.rows[0]!.state, "active");
-      assert.equal(poolU.rows[0]!.update_required, false, "明确未闩死 retired 时必须回退 update_required=false");
-      assert.equal(isContainerStopFenced(33), false);
+      assert.equal(poolU.rows[0]!.update_required, true, "提交后的退役标记严格单调不可逆,绝不回退为 false");
+      assert.equal(isContainerStopTainted(33), true);
 
       const orphanRes = await runOrphanReconcileTick(depsU, { safetyRaceWindowSec: 60 });
       assert.equal(orphanRes.dockerOrphansRemoved, 0);
+
+      hU.setActiveTurns(0);
+      hU.advanceClock(15_000);
+      const rURecover = await runIdleSweepTick(depsU, {
+        now: hU.getClock,
+        sleep: hU.sleep,
+        staleRollCursor: { afterId: 0 },
+      });
+      assert.equal(rURecover.swept, 1);
+      assert.equal(poolU.rows[0]!.state, "vanished");
+      assert.equal(isContainerStopFenced(33), false);
     }
 
     // 4) Phase 2 retire 遇到未知网络超时(httpStatus===undefined) → 保留 update_required=true 与 taint,本次绝不盲发 docker stop,下一轮恢复收敛
@@ -2053,5 +2065,103 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
     } finally {
       await new Promise<void>((resolve) => truncServer.close(() => resolve()));
     }
+  });
+
+  test("Steward 回归 #5:Actor A 迟到 retire 503 与 Actor B 恢复接管交错时 update_required=true 严格单调,绝不解封已 retired 容器", async () => {
+    const cidInterleave = makeDockerId(98);
+    const pool98 = new StaleRollFakePool();
+    pool98.seedContainer({
+      id: 98,
+      userId: 980,
+      dockerId: cidInterleave,
+      hostUuid: TEST_HOST_UUID,
+      createdMinAgo: 300,
+      lastWsMinAgo: 1,
+    });
+    const specs98: Record<string, ContainerDockerSpec> = {
+      [cidInterleave]: {
+        labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH },
+        stopThrows: true,
+        keepRunningAfterStop: true,
+      },
+    };
+    const docker98 = makeMultiDocker(specs98);
+    const h98 = await createRealContainerGatewayHarness(40_000_000);
+    pool98.onAfterCommit = () => {
+      h98.advanceClock(12_500);
+      pool98.onAfterCommit = undefined;
+    };
+
+    let notifyActorAPaused!: () => void;
+    const actorAPausedOn503 = new Promise<void>((r) => { notifyActorAPaused = r; });
+    let releaseActorA!: () => void;
+    const actorAResumeGate = new Promise<void>((r) => { releaseActorA = r; });
+    let interceptedActorARetire503 = false;
+
+    const deps98: V3SupervisorDeps = {
+      docker: docker98.docker,
+      pool: pool98 as unknown as Pool,
+      image: TEST_IMAGE,
+      selfHostId: TEST_HOST_UUID,
+      runtimeTuple: desiredTuple(),
+      adminRuntimeRecycleDrain: async (status, opts) => {
+        const res = await h98.drainAdapter(status, opts);
+        if (!interceptedActorARetire503 && opts?.mode === "retire" && res === "failed") {
+          interceptedActorARetire503 = true;
+          notifyActorAPaused();
+          await actorAResumeGate;
+        }
+        return res;
+      },
+    };
+
+    const actorAPromise = runIdleSweepTick(deps98, {
+      now: h98.getClock,
+      sleep: h98.sleep,
+      staleRollCursor: { afterId: 0 },
+    });
+    await actorAPausedOn503;
+
+    const passB = await runStaleRuntimeRollPass(deps98, {
+      quietMin: 5,
+      remainingBudget: 5,
+      cursor: { afterId: 0 },
+      now: h98.getClock,
+    });
+    assert.equal(passB.swept, 0);
+    assert.equal(passB.errors.length, 1);
+
+    releaseActorA();
+    const rA = await actorAPromise;
+    assert.equal(rA.swept, 0);
+    assert.equal(rA.skippedDrainFailed, 1);
+
+    const probeAfterInterleave = await h98.attemptCoordinator({ ownerToken: "probe-normal" });
+    assert.equal(probeAfterInterleave.ok, false);
+    if (!probeAfterInterleave.ok) assert.equal(probeAfterInterleave.reason, "drain_in_progress");
+    assert.equal(pool98.rows[0]!.update_required, true, "迟到 Actor A 绝不得清除 Actor B 已接管的 update_required=true");
+    assert.equal(isContainerStopTainted(98), true, "迟到 Actor A 绝不得清除内存停止围栏");
+
+    const ensureRunning98 = makeV3EnsureRunning(deps98, {
+      probeHealthz: async () => true,
+      probeWsUpgrade: async () => true,
+      sleep: async () => {},
+      now: h98.getClock,
+      runtimeChannelForTest: "v5",
+      requestRuntimeRecycleDrain: async (_d, st) =>
+        h98.drainAdapter(st, { mode: "retire", ownerToken: "ensure-retire" }),
+    });
+    await assert.rejects(ensureRunning98(980n), (err: unknown) => {
+      assert.equal((err as { reason?: string }).reason, "starting");
+      return true;
+    });
+
+    specs98[cidInterleave]!.stopThrows = false;
+    specs98[cidInterleave]!.keepRunningAfterStop = false;
+    const epFresh = await ensureRunning98(980n);
+    assert.equal(epFresh.coldStart, true);
+    assert.notEqual(epFresh.containerId, 98);
+    assert.equal(pool98.rows.find((x) => x.id === 98)!.state, "vanished");
+    assert.equal(isContainerStopFenced(98), false);
   });
 });

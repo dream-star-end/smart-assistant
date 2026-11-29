@@ -323,8 +323,11 @@ async function precheckRetiringRowUnderLifecycleLock(
     await client.query("COMMIT");
     txOpen = false;
     if (!snap) return "proceed";
-    if (snap.state !== "active" || snap.containerInternalId !== (status.dockerContainerId || null)) {
+    if (snap.state !== "active") {
       clearContainerStopTaint(status.containerId);
+      return "already_vanished";
+    }
+    if (snap.containerInternalId !== (status.dockerContainerId || null)) {
       return "already_vanished";
     }
     return snap.openMigration ? "migration_blocked" : "proceed";
