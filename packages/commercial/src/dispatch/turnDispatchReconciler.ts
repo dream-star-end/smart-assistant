@@ -786,7 +786,7 @@ async function finalizeOrphanDispatch(input: {
       )
     }
     if (input.projectFallback) {
-      await writeOrphanVisibleFallback(client, {
+      await writeOrphanVisibleFallback(client, projectTapelessVisibleSessionSql, {
         dispatchId: input.row.dispatch_id,
         userId: input.row.user_id,
         sessionId: input.row.session_id,
@@ -1732,6 +1732,33 @@ export interface StartTurnDispatchReconcilerOptions extends TurnDispatchReconcil
   intervalMs?: number
   runOnStart?: boolean
   onError?: (err: unknown) => void
+}
+
+async function projectTapelessVisibleSessionSql(
+  client: { query: Pool['query'] },
+  sessionId: string,
+  userId: string,
+  nowMs: number,
+  transform: (rawMessagesJson: string) => Array<Record<string, unknown>> | null,
+): Promise<void> {
+  const session = await client.query<{ messages: string; next_seq: number | null }>(
+    `SELECT messages, next_seq FROM client_sessions
+      WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR UPDATE`,
+    [sessionId, userId],
+  )
+  const row = session.rows[0]
+  if (!row) return
+  const nextMessages = transform(row.messages)
+  if (!nextMessages) return
+  await client.query(
+    `UPDATE client_sessions
+        SET messages=$3, message_count=COALESCE(archived_count,0)+$4,
+            last_at=$5, updated_at=GREATEST(updated_at+1, $5),
+            history_revision=history_revision+1,
+            timeline_generation=timeline_generation+1
+      WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL`,
+    [sessionId, userId, JSON.stringify(nextMessages), nextMessages.length, nowMs],
+  )
 }
 
 function defaultOnError(err: unknown): void {
