@@ -57,7 +57,8 @@ async function recoveryFixture(): Promise<Client> {
   await client.query(`CREATE TEMP TABLE client_sessions(id text PRIMARY KEY,user_id text,deleted_at timestamptz);
     CREATE TEMP TABLE compute_hosts(id uuid,name text);
     CREATE TEMP TABLE agent_containers(id bigint PRIMARY KEY,user_id bigint,state text,runtime_channel text,
-      runtime_kind text NOT NULL DEFAULT 'docker',bound_ip inet,port int,host_uuid uuid,container_internal_id text);
+      runtime_kind text NOT NULL DEFAULT 'docker',bound_ip inet,port int,host_uuid uuid,container_internal_id text,
+      update_required boolean NOT NULL DEFAULT false);
     CREATE TEMP TABLE turn_dispatches(dispatch_id uuid PRIMARY KEY,user_id bigint,session_id text,client_message_id text,
       agent_id text,model text,request_hash text,billing_request_id text,attempt_no int,status text,outcome text,
       failure_code text,conflict_reason text,resolution text,resolved_at timestamptz,client_notified boolean,
@@ -86,7 +87,7 @@ async function recoveryFixture(): Promise<Client> {
       dispatch_attempt_no int,terminal_outcome text,container_receipt_at timestamptz,
       created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now());
     INSERT INTO client_sessions VALUES ('restored','c:42',NULL);
-    INSERT INTO agent_containers VALUES (7,42,'active','v5','docker','127.0.0.1',0,NULL,'existing-container');
+    INSERT INTO agent_containers(id,user_id,state,runtime_channel,runtime_kind,bound_ip,port,host_uuid,container_internal_id) VALUES (7,42,'active','v5','docker','127.0.0.1',0,NULL,'existing-container');
     INSERT INTO turn_dispatches(dispatch_id,user_id,session_id,client_message_id,agent_id,attempt_no,status,
       lease_epoch,lease_until,agent_container_id) VALUES ('${restoredDispatch}',42,'restored','turn','main',1,'accepted',2,NOW()-interval '1 minute',7);`);
   installFixturePool(client);

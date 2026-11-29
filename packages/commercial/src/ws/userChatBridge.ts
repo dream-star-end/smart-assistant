@@ -28,6 +28,7 @@ import { inboundSessionKey, observeUserContentReview } from '@openclaude/gateway
 import { applyTeamLeaderForwarding, resolveBridgeTeamLeaderModel } from "./teamModeForwarding.js";
 import { CROSS_POOL_CHECKPOINT_FIELD, extractCrossPoolCheckpointGeneration, parseAndHandleMigrationInstallReceipt, resolveRemotePoolBackendAndSeal, tryMarkLegacyColdInstallFromReceipt, type LocalFallbackCommittedHandle, type PendingMigrationInstallRecord, type PreparedLocalFallbackTransport, type RemotePoolSealDeps, type SealExecLike } from "./userChatBridgeRemotePoolSeal.js";
 import { createLocalFallbackWireTracker, prepareBridgeLocalFallbackTransport, type FallbackWireOutcomeHandler } from "./userChatBridgeLocalFallbackTransport.js";
+import { abortStopFencedBridgeTurn, closeWsWithCodeSafely, extractMasterFrameContentFields, handleRetiringContainerBridgeAdmit, sendMappedNonAdmittedError, shouldBlockStopFencedInboundForward, stripBinaryServerSidecars, tryPeekInboundMessageFrame } from "./bridgeStopFenceGuard.js";
 /**
  * V3 Phase 2 Task 2E — 用户 WS ↔ 容器 WS 桥接。
  *
@@ -4478,30 +4479,14 @@ export function createUserChatBridge(deps: UserChatBridgeDeps): UserChatBridgeHa
       // persistUserRow=false(prompt-queue lane)整块跳过:queue 协调器已建 user 行 + turn 权威,
       // 此处再走 admit/persist 会造成 turn_dispatches 与 queue lifecycle 双权威(权威源分裂)。
       if (persistUserRow && clientMessageId !== null && (useDispatchAdmission || deps.persistMasterUserMessage)) {
-        const content = frameObj.content && typeof frameObj.content === "object"
-          ? frameObj.content as {
-              text?: unknown;
-              displayText?: unknown;
-              media?: unknown;
-              imageEdit?: unknown;
-              replyTo?: unknown;
-            }
-          : {};
-        const rawMedia = Array.isArray(content.media) ? content.media : [];
-        const persistedMedia = rawMedia.filter((item) =>
-          !item || typeof item !== "object" || (item as { hidden?: unknown }).hidden !== true);
-        const modelText = typeof frameObj.content === "string"
-          ? frameObj.content
-          : typeof content.text === "string"
-            ? content.text
-            : "";
-        const displayText = typeof content.displayText === "string"
-          ? content.displayText
-          : modelText;
-        const rawImageEdit = content.imageEdit && typeof content.imageEdit === "object" &&
-          !Array.isArray(content.imageEdit)
-          ? content.imageEdit as Record<string, unknown>
-          : undefined;
+        if (abortStopFencedBridgeTurn({
+          containerId, desktop: endpoint.desktop, isTurnFrame: true, isBrowserIngress: false,
+          userWs, serverRestartCode: CLOSE_BRIDGE.SERVER_RESTART,
+          rejectPromptQueue: () => onReject?.("SERVER_RESTART"),
+          terminalizePretracked: () => { if (pretrackedEnrichment) terminalizeEnrichmentDispatch(pretrackedEnrichment, "bridge_closed_during_admission"); },
+          cleanupContainerClose: () => cleanup("container_close", true),
+        })) return null;
+        const { rawMedia, persistedMedia, modelText, displayText, rawImageEdit } = extractMasterFrameContentFields(frameObj);
         const slashSwarmMatched = Boolean(parseSwarmSlashCommand(modelText)?.matched);
         // Preserve tri-state swarmMode across recovery lineage:
         // - current message `/swarm` always activates swarm (`true`);
@@ -4729,25 +4714,19 @@ export function createUserChatBridge(deps: UserChatBridgeDeps): UserChatBridgeHa
               // error; the existing owner/recovery path remains authoritative.
               sendAdmissionAck();
               return null;
+            case "retiring_container":
+              handleRetiringContainerBridgeAdmit({
+                containerId: admit.containerId,
+                userWs,
+                serverRestartCode: CLOSE_BRIDGE.SERVER_RESTART,
+                onReject,
+                cleanupContainerClose: () => cleanup("container_close", true),
+              });
+              return null;
             case "previously_failed":
-              sendErrorFrame(
-                userWs, "TURN_PREVIOUSLY_FAILED",
-                "this message previously failed; resend to retry",
-                { peerId, clientMessageId },
-              );
-              return null;
             case "manual_hold":
-              sendErrorFrame(
-                userWs, "TURN_MANUAL_HOLD", "正在人工核对，请稍后",
-                { peerId, clientMessageId },
-              );
-              return null;
             case "immutable_conflict":
-              sendErrorFrame(
-                userWs, "TURN_IMMUTABLE_CONFLICT",
-                "message content changed for the same id",
-                { peerId, clientMessageId },
-              );
+              sendMappedNonAdmittedError(userWs, admit.kind, peerId, clientMessageId);
               return null;
             case "recovery_conflict":
               turnLog?.info("user-chat-bridge: recovery skipped after atomic lineage check", {
@@ -5124,12 +5103,15 @@ export function createUserChatBridge(deps: UserChatBridgeDeps): UserChatBridgeHa
         cleanup("frame_too_big", true);
         return;
       }
-      // ── attestation 门(方案 §7 步 4)────────────────────────────────────────
-      // 未 attest 前**缓冲**用户帧 —— 三个选项里只有这个是对的:
-      //   - 放行 → 容器可能是旧的(不认 envelope,按 baked 判定跑)= 判定源分裂;
-      //   - 丢弃 → 用户的第一条消息静默消失;
-      //   - 缓冲 → attest 到达即原样重放(容器 open 后立刻 attest,实际延迟 ~ms)。
-      // 有界(maxBufferedBytes)+ 有超时(attestTimeoutMs)—— 缓冲不是无限等待。
+      const identityFrame = tryPeekInboundMessageFrame(data, isBinary);
+      if (abortStopFencedBridgeTurn({
+        containerId, desktop: endpoint.desktop, isTurnFrame: ingress !== "browser" || identityFrame !== null,
+        isBrowserIngress: ingress === "browser", userWs, serverRestartCode: CLOSE_BRIDGE.SERVER_RESTART,
+        rejectPromptQueue: () => rejectPromptQueueDispatch("SERVER_RESTART"),
+        terminalizePretracked: () => { if (pretrackedEnrichment) terminalizeEnrichmentDispatch(pretrackedEnrichment, "bridge_closed_during_admission"); },
+        cleanupContainerClose: () => cleanup("container_close", true),
+      })) return;
+      // ── attestation 门(方案 §7 步 4):未 attest 前有界缓冲用户帧,attest 到达即原样重放 ──
       if (authorityOn && attestState !== "ok") {
         if (attestState === "failed") return; // 连接已判死(close 在飞),丢弃
         if (attestQueuedBytes + len > maxBufferedBytes) {
@@ -5212,18 +5194,9 @@ export function createUserChatBridge(deps: UserChatBridgeDeps): UserChatBridgeHa
       let turnLogForFrame: Logger | null = null;
       // Even old gateways must never receive a browser-authored help sidecar.
       // Preserve the binary transport bit and leave non-JSON blobs unchanged.
-      if (isBinary) {
-        try {
-          const bytes = typeof data === 'string' ? Buffer.from(data) : Array.isArray(data) ? Buffer.concat(data) : Buffer.isBuffer(data) ? data : Buffer.from(data);
-          const parsed: unknown = JSON.parse(bytes.toString('utf8'));
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            const p = parsed as Record<string, unknown>;
-            const sH = Object.prototype.hasOwnProperty.call(p, SYSTEM_HELP_BOOTSTRAP_FIELD);
-            const sM = Object.prototype.hasOwnProperty.call(p, '_masterHistoricalMessages'); const sC = Object.prototype.hasOwnProperty.call(p, CROSS_POOL_CHECKPOINT_FIELD);
-            if (sH || sM || sC) { if (sH) takeSystemHelpBootstrap(p); if (sM) Reflect.deleteProperty(p, '_masterHistoricalMessages'); if (sC) Reflect.deleteProperty(p, CROSS_POOL_CHECKPOINT_FIELD); passthroughData = Buffer.from(JSON.stringify(p), 'utf8'); passthroughLen = passthroughData.byteLength; }
-          }
-        } catch { /* ordinary binary payloads retain their original transport */ }
-      }
+      const strippedBin = stripBinaryServerSidecars(data, isBinary, len);
+      passthroughData = strippedBin.data;
+      passthroughLen = strippedBin.len;
       if (!isBinary) {
         let frameStr: string | null = null;
         if (typeof data === "string") frameStr = data;
@@ -6119,6 +6092,13 @@ export function createUserChatBridge(deps: UserChatBridgeDeps): UserChatBridgeHa
               }
             }
             // turn 在飞起点:用户已发消息在等响应,心跳在 turn 期间不得 reap(见 MAX_TURN_GRACE_MS 硬上限)。
+            if (abortStopFencedBridgeTurn({
+              containerId, desktop: endpoint.desktop, isTurnFrame: true, isBrowserIngress: ingress === "browser",
+              userWs, serverRestartCode: CLOSE_BRIDGE.SERVER_RESTART,
+              rejectPromptQueue: () => rejectPromptQueueDispatch("SERVER_RESTART"),
+              terminalizePretracked: () => { if (pretrackedEnrichment) terminalizeEnrichmentDispatch(pretrackedEnrichment, "bridge_closed_during_admission"); },
+              cleanupContainerClose: () => cleanup("container_close", true),
+            })) return;
             turnActiveUntil = Date.now() + MAX_TURN_GRACE_MS;
           }
         }
@@ -6576,7 +6556,7 @@ export function createUserChatBridge(deps: UserChatBridgeDeps): UserChatBridgeHa
               dropMinted();
               return;
             }
-            await forwardPreparedFrame(Buffer.from(encoded, 'utf8'), false, len, dispatchRecord);
+            if (!(await forwardPreparedFrame(Buffer.from(encoded, 'utf8'), false, len, dispatchRecord))) dropMinted();
           } catch (err) {
             logCapture?.error('user-chat-bridge: Antigravity admission threw', { err });
             failDispatchPreForward(dispatchRecord, 'antigravity_admission_failed');
@@ -7921,15 +7901,6 @@ export function createUserChatBridge(deps: UserChatBridgeDeps): UserChatBridgeHa
       // the queued frame. The synchronous continuation still reserves G7 before
       // its first async model/slot operation. A later message on the same peer
       // cannot overtake an earlier slow readiness read.
-      let identityFrame: Record<string, unknown> | null = null;
-      if (!isBinary) {
-        try {
-          const parsed: unknown = JSON.parse((Array.isArray(data) ? Buffer.concat(data) : data instanceof ArrayBuffer ? Buffer.from(data) : data).toString());
-          if (parsed && typeof parsed === "object" && (parsed as { type?: unknown }).type === "inbound.message") {
-            identityFrame = parsed as Record<string, unknown>;
-          }
-        } catch { /* Malformed frames keep the existing validation path. */ }
-      }
       const requestedAgentId = typeof identityFrame?.agentId === "string" ? identityFrame.agentId : null;
       const needsIdentity = requestedAgentId !== null && agentModelResolverHandle?.isIdentityRegistered(requestedAgentId) === true;
       const identity = inboundTurnIdentityFromParsed(identityFrame);
@@ -8024,6 +7995,11 @@ export function createUserChatBridge(deps: UserChatBridgeDeps): UserChatBridgeHa
     ): boolean {
       if (cleaned) {
         failDispatchPreForward(dispatchRecord, "bridge_cleaned_before_physical_forward");
+        return false;
+      }
+      if (shouldBlockStopFencedInboundForward(containerId, endpoint.desktop, dispatchRecord, data, isBinary)) {
+        closeWsWithCodeSafely(userWs, CLOSE_BRIDGE.SERVER_RESTART, "runtime_recycle");
+        cleanup("container_close", true);
         return false;
       }
       if (markActivity && containerId !== undefined && hasBrowserActivity(userDetached, userWs.readyState)) {

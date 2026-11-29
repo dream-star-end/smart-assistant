@@ -7,7 +7,43 @@ import {
   resolveCcbBaselineMounts,
   type V3RuntimeTuple,
 } from "../agent-sandbox/index.js";
+import { markContainerStopTainted } from "../dispatch/containerStopFence.js";
 import { rootLogger } from "../logging/logger.js";
+import { getRuntimeChannel } from "../runtimeChannel.js";
+
+export async function hydrateDurableRetiringContainers(
+  pool: { query: <T>(sql: string, params?: unknown[]) => Promise<{ rows: T[] }> },
+  log: {
+    info?: (msg: string, meta?: Record<string, unknown>) => void;
+    warn?: (msg: string, meta?: Record<string, unknown>) => void;
+  } = rootLogger,
+): Promise<number> {
+  try {
+    const r = await pool.query<{ id: string }>(
+      `SELECT id::text AS id
+         FROM agent_containers
+        WHERE state = 'active'
+          AND runtime_channel = $1::text
+          AND runtime_kind = 'docker'
+          AND update_required = true`,
+      [getRuntimeChannel()],
+    );
+    for (const row of r.rows) {
+      markContainerStopTainted(Number.parseInt(row.id, 10));
+    }
+    if (r.rows.length > 0) {
+      log.info?.("[commercial] hydrated durable retiring container stop fences", {
+        count: r.rows.length,
+      });
+    }
+    return r.rows.length;
+  } catch (err) {
+    log.warn?.("[commercial] durable retiring container fence hydration failed", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return 0;
+  }
+}
 
 function isOptionalFlagEnabled(raw: string | undefined): boolean {
   const normalized = raw?.trim().toLowerCase();

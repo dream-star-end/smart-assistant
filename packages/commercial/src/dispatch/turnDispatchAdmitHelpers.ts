@@ -5,6 +5,11 @@
  * SQL strings intentionally use literal column lists (zero template interpolation) for SAST compliance.
  */
 import type { Pool, PoolClient } from 'pg'
+import {
+  clearContainerStopTaint,
+  isContainerStopFenced,
+  markContainerStopTainted,
+} from './containerStopFence.js'
 
 /** Pool 或事务内 client 都可作查询面(admit 走 client 与 append 同 tx;reconciler 走 pool)。 */
 export type Queryable = Pick<Pool | PoolClient, 'query'>
@@ -161,38 +166,66 @@ export type AdmitDispatchResult =
   | { kind: 'previously_failed'; dispatch: TurnDispatchRow }
   | { kind: 'manual_hold'; dispatch: TurnDispatchRow }
   | { kind: 'immutable_conflict'; dispatch: TurnDispatchRow }
+  | { kind: 'retiring_container'; containerId: number }
+
+export class RetiringContainerAdmissionRetry extends Error {
+  constructor(readonly containerId: number) {
+    super('retiring_container')
+    this.name = 'RetiringContainerAdmissionRetry'
+  }
+}
+
+export type LockedContainerForDispatch =
+  | { kind: 'ready'; id: number | null; vanishedDocker: boolean }
+  | { kind: 'retiring'; containerId: number }
 
 /**
- * 锁定并核验目标 Docker 容器行是否仍处于 active 状态(OCV5-944 P1-1):
+ * 锁定并核验目标 Docker 容器行是否处于可受理 active 代际(OCV5-944):
  *   - desktop 虚拟容器绝不清空绑定 ID(避免失效 desktop 回落到同用户 Docker 容器);
- *   - docker 容器若仍 active:持有 FOR KEY SHARE 行锁直到当前受理事务提交,迫使并发回收事务等待;
- *   - docker 容器若已翻为 vanished:返回 `{ id: null, vanishedDocker: true }`,解绑旧容器以按 uid 寻址新一代容器。
+ *   - docker 容器若仍 active 且 update_required=false 且未置停止围栏:持有 FOR KEY SHARE 行锁直到事务提交;
+ *   - docker 容器若 active 但 update_required=true(跨 Master 持久退役代际)或处于停止围栏:拒绝受理并返回 retiring;
+ *   - docker 容器若已翻为 vanished:清除残留 taint 并返回 `{ kind: 'ready', id: null, vanishedDocker: true }`。
  */
 export async function lockActiveContainerForDispatch(
   client: Queryable,
   agentContainerId: number | null | undefined,
   runtimeKind: string | null | undefined,
-): Promise<{ id: number | null; vanishedDocker: boolean }> {
+): Promise<LockedContainerForDispatch> {
   if (agentContainerId == null || !Number.isInteger(agentContainerId) || agentContainerId <= 0) {
-    return { id: agentContainerId ?? null, vanishedDocker: false }
+    return { kind: 'ready', id: agentContainerId ?? null, vanishedDocker: false }
   }
   if (runtimeKind === 'desktop') {
-    return { id: agentContainerId, vanishedDocker: false }
+    return { kind: 'ready', id: agentContainerId, vanishedDocker: false }
   }
-  const r = await client.query<{ state: string; runtime_kind: string }>(
-    `SELECT state, runtime_kind FROM agent_containers
+  const r = await client.query<{
+    state: string
+    runtime_kind: string
+    update_required?: boolean
+  }>(
+    `SELECT state, runtime_kind, update_required FROM agent_containers
       WHERE id = $1::bigint AND runtime_kind IS NOT NULL
       FOR KEY SHARE`,
     [String(agentContainerId)],
   )
   if (r.rows.length === 0) {
-    return { id: agentContainerId, vanishedDocker: false }
+    if (isContainerStopFenced(agentContainerId)) {
+      return { kind: 'retiring', containerId: agentContainerId }
+    }
+    return { kind: 'ready', id: agentContainerId, vanishedDocker: false }
   }
   const rec = r.rows[0]!
-  if (rec.runtime_kind === 'docker' && rec.state !== 'active') {
-    return { id: null, vanishedDocker: true }
+  if (rec.runtime_kind === 'docker') {
+    if (rec.state !== 'active') {
+      clearContainerStopTaint(agentContainerId)
+      return { kind: 'ready', id: null, vanishedDocker: true }
+    }
+    const updReq: unknown = rec.update_required
+    if (updReq === true || updReq === 't' || isContainerStopFenced(agentContainerId)) {
+      markContainerStopTainted(agentContainerId)
+      return { kind: 'retiring', containerId: agentContainerId }
+    }
   }
-  return { id: agentContainerId, vanishedDocker: false }
+  return { kind: 'ready', id: agentContainerId, vanishedDocker: false }
 }
 
 export async function insertAdmittedDispatchRow(
@@ -243,7 +276,7 @@ export async function takeoverExpiredDispatchRow(
   input: AdmitDispatchInput,
   leaseUntil: Date,
   nowDate: Date,
-  checkedContainer: { id: number | null; vanishedDocker: boolean },
+  checkedContainer: { kind: 'ready'; id: number | null; vanishedDocker: boolean },
 ): Promise<AdmitDispatchResult> {
   const effectiveKind = input.runtimeKind ?? row.runtimeKind
   const priorCheck =
@@ -252,8 +285,15 @@ export async function takeoverExpiredDispatchRow(
     row.agentContainerId !== input.agentContainerId
       ? await lockActiveContainerForDispatch(client, row.agentContainerId, effectiveKind)
       : checkedContainer
+  if (priorCheck.kind === 'retiring') {
+    if (checkedContainer.id == null || checkedContainer.id === priorCheck.containerId) {
+      return { kind: 'retiring_container', containerId: priorCheck.containerId }
+    }
+  }
   const clearVanishedPrior =
-    effectiveKind !== 'desktop' && (checkedContainer.vanishedDocker || priorCheck.vanishedDocker)
+    effectiveKind !== 'desktop' &&
+    (checkedContainer.vanishedDocker ||
+      (priorCheck.kind === 'ready' ? priorCheck.vanishedDocker : true))
   const sql = clearVanishedPrior
     ? `UPDATE turn_dispatches
           SET owner_id = $2, lease_epoch = lease_epoch + 1, lease_until = $3,

@@ -194,7 +194,7 @@ import { type TurnRunnerHost, _runOneTurn as _runOneTurnImpl, runOneTurnWithRetr
 import { type SessionSubmitHost, submit as submitImpl, _getOrCreateExclusive as _getOrCreateExclusiveImpl, getOrCreate as getOrCreateImpl, finishIdleUnderLock as finishIdleUnderLockImpl, recordExternalTurn as recordExternalTurnImpl, beginExternalTurn as beginExternalTurnImpl, _resumeIdFor as _resumeIdForImpl, _resolveDurableResumeId as _resolveDurableResumeIdImpl } from './sessionSubmit.js'
 import { type SessionTailHost, _persistTailBatch as _persistTailBatchImpl, _dispatchPostTerminalRuntimeEvent as _dispatchPostTerminalRuntimeEventImpl, _foldPostTerminalTail as _foldPostTerminalTailImpl, _drainTailFolding as _drainTailFoldingImpl, _drainTailPersistQueue as _drainTailPersistQueueImpl, _buildTailCapMarker as _buildTailCapMarkerImpl, _scheduleTailPersistWorker as _scheduleTailPersistWorkerImpl, _chainTailPersist as _chainTailPersistImpl, _trackPersistence as _trackPersistenceImpl, _warnMissingPostTerminalOwner as _warnMissingPostTerminalOwnerImpl } from './sessionTail.js'
 import { type SessionAgentGroupsHost, deliverLateDelegateAgentGroup as deliverLateDelegateAgentGroupImpl, bufferPendingAgentGroup as bufferPendingAgentGroupImpl, drainPendingAgentGroups as drainPendingAgentGroupsImpl, _settleDrainedOwnerGroups as _settleDrainedOwnerGroupsImpl, _claimDrainedOwnerGroups as _claimDrainedOwnerGroupsImpl, _sealOwnerTurn as _sealOwnerTurnImpl, _runOnOwnerChain as _runOnOwnerChainImpl, _admitExactOwnerRun as _admitExactOwnerRunImpl, _matchLiveSessionsOwnerRun as _matchLiveSessionsOwnerRunImpl, _matchLiveOwnerRun as _matchLiveOwnerRunImpl, _trimExactOwnerRuns as _trimExactOwnerRunsImpl } from './sessionAgentGroups.js'
-import { type SessionLifecycleHost, type EvictionPassResult, preheatRunner as preheatRunnerImpl, recyclePeerForRepoChange as recyclePeerForRepoChangeImpl, recyclePeerForRepoUnbind as recyclePeerForRepoUnbindImpl, runEvictionPass as runEvictionPassImpl, startEvictionLoop as startEvictionLoopImpl, shutdownAll as shutdownAllImpl, destroySession as destroySessionImpl, retireKeepResume as retireKeepResumeImpl, scheduleIdleDrain as scheduleIdleDrainImpl, applyIdleResetIfRequested as applyIdleResetIfRequestedImpl, _ccbJsonlExists as _ccbJsonlExistsImpl, _cursorWorkspacePath as _cursorWorkspacePathImpl, setExecutionTarget as setExecutionTargetImpl, prepareModelSwitch as prepareModelSwitchImpl, armRuntimeRecycleDrain as armRuntimeRecycleDrainImpl } from './sessionLifecycle.js'
+import { type SessionLifecycleHost, type EvictionPassResult, preheatRunner as preheatRunnerImpl, recyclePeerForRepoChange as recyclePeerForRepoChangeImpl, recyclePeerForRepoUnbind as recyclePeerForRepoUnbindImpl, runEvictionPass as runEvictionPassImpl, startEvictionLoop as startEvictionLoopImpl, shutdownAll as shutdownAllImpl, destroySession as destroySessionImpl, retireKeepResume as retireKeepResumeImpl, scheduleIdleDrain as scheduleIdleDrainImpl, applyIdleResetIfRequested as applyIdleResetIfRequestedImpl, _ccbJsonlExists as _ccbJsonlExistsImpl, _cursorWorkspacePath as _cursorWorkspacePathImpl, setExecutionTarget as setExecutionTargetImpl, prepareModelSwitch as prepareModelSwitchImpl, armRuntimeRecycleDrain as armRuntimeRecycleDrainImpl, retireRuntimeRecycleDrain as retireRuntimeRecycleDrainImpl } from './sessionLifecycle.js'
 // Moved to ./sessionTypes.js (FINDINGS §7.6, OCV5-480); re-exported for existing importers.
 export type { AgentSession } from './sessionTypes.js'
 import type { AgentSession } from './sessionTypes.js'
@@ -1157,7 +1157,7 @@ export function nextUserGoal(
 }
 
 export class SessionManager {
-  private sessions = new Map<string, AgentSession>()
+  sessions = new Map<string, AgentSession>()
   /** OCV5-180 B1 — `${ownerTurnKey}\0${runId}` → exact-owner logical-run
    *  状态(buffer / drain-seal / late 共用)。同内容唯一、异内容冲突可见;
    *  inflight 不是 durable。有界 LRU 只淘汰已完成(acked/queued/session_deleted);
@@ -1180,9 +1180,9 @@ export class SessionManager {
    * preprocessing. The token lets that one queue dispatch adopt/replace its
    * own session while every legacy or second dispatch fails closed. */
   private _promptQueueDispatchFences = new Map<string, symbol>()
-  /** Shared gate for every submit path during a host-controlled image recycle. */
-  private _runtimeRecycleDrainUntil = 0
-  private _runtimeRecycleDrainTimer: ReturnType<typeof setTimeout> | null = null
+  _runtimeRecycleDrainUntil = 0
+  _runtimeRecycleDrainTimer: ReturnType<typeof setTimeout> | null = null
+  _runtimeRecycleRetired = false
   private maxIdleMsCron = 30 * 60 * 1000 // 30 min for cron/task sessions
   private maxIdleMsChat = 2 * 60 * 60 * 1000 // 2 hours for webchat sessions (resume-map persists for reconnect)
   // A1 post-terminal tail 折叠参数(默认值即生产值;private 供单测按小值/短窗覆盖,
@@ -1396,12 +1396,6 @@ export class SessionManager {
     return recyclePeerForRepoChangeImpl.call(this as unknown as SessionLifecycleHost, sessionId, newSnapshot)
   }
 
-  /**
-   * Phase 5:repo unbind(用户 DELETE selection / link revoke)时 recycle 该 session。
-   * 调用前 caller(server.ts _handleSessionRepoUnbind)必须先 _repoWorkspace.unbind
-   * (短锁内删 states[sessionId]),保证排队 submit 启动时 getRepoSnapshot 返 null。
-   * 总是无条件 shutdown(若 isRunning):因为 unbind 后 addDir 必须切回 agentBaseDir。
-   */
   recyclePeerForRepoUnbind(sessionId: string): Promise<void> {
     return recyclePeerForRepoUnbindImpl.call(this as unknown as SessionLifecycleHost, sessionId)
   }
@@ -1414,7 +1408,10 @@ export class SessionManager {
   private set resumeMapPath(path: string) { this.resumeStore.path = path }
   constructor(public config: OpenClaudeConfig) { this._loadResumeMap() }
 
+  isRuntimeRecycleRetired(): boolean { return this._runtimeRecycleRetired }
+
   isRuntimeRecycleDraining(now = Date.now()): boolean {
+    if (this._runtimeRecycleRetired) return true
     if (this._runtimeRecycleDrainUntil <= now) {
       this.releaseRuntimeRecycleDrain()
       return false
@@ -1426,16 +1423,7 @@ export class SessionManager {
     session._plannedTeardown = 'service_restart'
   }
 
-  /** Deploy/container recycle/SIGTERM → SERVICE_RESTART. Real crash stays RUNNER_CRASHED.
-   *
-   * `crashed === false` is the runner's own verdict that *we* asked for this
-   * exit (`SubprocessRunner.shutdown()` set `shuttingDown` before the process
-   * died — credential switch, effort/model swap, session replacement, goal
-   * change, preheat deadline …). Even when the grace window expired and the
-   * process had to be SIGKILLed, that is a platform recycle, not a crash.
-   * Reporting it as RUNNER_CRASHED made master's automatic recovery respawn
-   * the runner, hit the same recycle within ~1s, and loop until the 10-retry
-   * budget was exhausted (INC 2026-09-04 webmtmoostmzw8pdg). */
+  /** Deploy/container recycle/SIGTERM or intentional shutdown → SERVICE_RESTART; real crash stays RUNNER_CRASHED. */
   private shouldClassifyExitAsServiceRestart(
     session: AgentSession,
     info?: { signal: string | null; crashed?: boolean },
@@ -1446,21 +1434,18 @@ export class SessionManager {
     return info?.signal === 'SIGTERM'
   }
 
-  /**
-   * Arm the common submit gate, then synchronously inspect accepted turns.
-   * A later submit sees the gate; an earlier submit has already incremented
-   * `_activeTurnCount` before its first await.
-   */
   armRuntimeRecycleDrain(ttlMs: number): { accepted: boolean; activeTurns: number } {
-    return armRuntimeRecycleDrainImpl.call(this as unknown as SessionLifecycleHost, ttlMs)
+    return armRuntimeRecycleDrainImpl.call(this, ttlMs)
+  }
+
+  retireRuntimeRecycleDrain(): { accepted: boolean; activeTurns: number } {
+    return retireRuntimeRecycleDrainImpl.call(this)
   }
 
   releaseRuntimeRecycleDrain(): void {
+    if (this._runtimeRecycleDrainTimer) { clearTimeout(this._runtimeRecycleDrainTimer); this._runtimeRecycleDrainTimer = null }
+    if (this._runtimeRecycleRetired) { this._runtimeRecycleDrainUntil = Number.MAX_SAFE_INTEGER; return }
     this._runtimeRecycleDrainUntil = 0
-    if (this._runtimeRecycleDrainTimer) {
-      clearTimeout(this._runtimeRecycleDrainTimer)
-      this._runtimeRecycleDrainTimer = null
-    }
   }
 
   /** Update config reference (e.g. after OAuth token refresh) and propagate to all runners */

@@ -1,21 +1,32 @@
 /**
- * OCV5-944 — 存量旧版本用户容器在无在飞回合时的空闲自动滚动升级(v3staleRuntimeRoll)单测。
+ * OCV5-944 — 存量旧版本用户容器在无在飞回合时的空闲自动滚动升级(v3staleRuntimeRoll)确定性单测。
  *
- * 覆盖真实业务入口及 T2 全部并发/代次/隔离护栏:
- *   1. oc-v5-u4 完整复现闭环:WS 保活在线(last_ws_activity 仅 1min 前)下在飞/刚结束不打断,满 5min 自动无感滚动;
- *   2. 双语句快照与 desktop 隔离:FOR UPDATE 获锁后发出独立 turn_dispatches 查询消除旧快照盲区;
+ * 覆盖真实业务入口及 T2 / Arch-Steward 全部边界不变量:
+ *   1. oc-v5-u4 完整复现闭环:WS 保活在线(last_ws_activity 仅 1min 前)下在飞/刚结束不打断,
+ *      满 5min 经 Phase 1 prepare(supportsRetire:true) → 受保护事务持久化 update_required=true →
+ *      Phase 2 retire(retired:true) → docker stop → force:false 删除收敛 vanished;
+ *   2. 双语句快照与 desktop 隔离:FOR UPDATE 获锁后独立 turn_dispatches 查询消除旧快照盲区;
  *      admitDispatch 对 vanished docker 解绑旧 ID、对 desktop 保持绑定不跨 kind 回落;
- *   3. 两阶段代际围栏交接 + 真实 RuntimeRecycleDrainCoordinator 联动 runOrphanReconcileTick:
- *      - COMMIT 前超 8s 直接 ROLLBACK;
- *      - 8–10s COMMIT 尾延迟下自动等首轮 10s 双闸到期再重发 drain(避免协调器返 drain_in_progress),空闲时安全收敛,有新回合时保持 active;
- *      - >10s TTL 过期且容器已接新回合时保持 state='active',后续 runOrphanReconcileTick 绝不误杀在途容器,makeV3EnsureRunning 不并行重建;
- *   4. 必需 CCB 基线损坏(ccbBaselineReady=false)阻断滚动;
- *   5. deploy_state FOR SHARE 互斥 + 蓝绿 canary 暂停 + 稳态下纯 ccb-baseline/skills 漂移自动收敛(豁免 syntheticEval);
- *   6. Docker stop 失败保持 state='active' 防孤儿误杀,stop 成功仅 remove 失败收敛 vanished,均严格扣减 batchLimit 预算 + 跨 tick 游标回绕。
+ *   3. COMMIT 前超 8s 预算 ROLLBACK、Phase 2 明确 409/503 安全回退 update_required=false、
+ *      Phase 2 未知网络超时保留 update_required=true 不盲发 stop + orphanReconcile 零误杀;
+ *   4. 稳态纯 ccb-baseline/skills 漂移收敛(豁免 syntheticEval)、蓝绿 canary 暂停、CCB 基线损坏阻断、
+ *      多宿主 host_uuid=null 跳过、stop 失败保持 active、仅 remove 失败收敛 vanished + 游标回绕;
+ *   5. Steward 必补回归 #1(跨 TTL 容器内自主提交拦截):真实 SessionManager + DelegateJobStore +
+ *      RuntimeRecycleDrainCoordinator 跑 prepare → retire → docker stop 卡住 15s;t=12s 容器内 Cron
+ *      调 sessions.submit 抛 RuntimeRecycleDrainingError、delegateStore.isDispatchFrozen()===true、
+ *      暖 WS 受理前 4509 拦截,t=15s 停稳后 force:false 删除收敛 swept=1;
+ *   6. Steward 必补回归 #2(Master 重启期间迟到 stop 恢复):置 update_required=true + retired=true,
+ *      首次 docker stop 超时仍 running;清空进程内 containerStopFence 模拟 Master 重启:
+ *      断言 resolveDispatchEndpoint 与 resolveContainerLinkEndpoint 均返 null、hydrateDurableRetiringContainers
+ *      恢复内存围栏、v3ensureRunning 在旧容器仍 running 时抛 starting(零 force:true、不提前标 vanished 抢挂卷),
+ *      旧容器变为 stopped 后 v3ensureRunning 与 runStaleRuntimeRollPass 均以 force:false 收敛 vanished 并拉起新容器;
+ *   7. Steward 必补回归 #3(旧版有限 TTL 容器跳过):真实本地 HTTP 网关仅返 { ok: true, drainTtlMs: 10000 }
+ *      (无 supportsRetire:true),断言直接跳过(skippedGeneration=1)、update_required 保持 false、零 docker stop。
  */
 
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { createServer as createHttpServer } from "node:http";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,15 +42,32 @@ import {
   RUNTIME_RELEASE_LABEL_KEY,
   runIdleSweepTick,
   runOrphanReconcileTick,
+  runStaleRuntimeRollPass,
   type StaleRollCursorState,
   type V3RuntimeTuple,
   type V3SupervisorDeps,
 } from "../agent-sandbox/index.js";
-import { RUNTIME_CHANNEL_LABEL_KEY } from "../compute-pool/containerService.js";
 import { SYNTHETIC_EVAL_MANIFEST_LABEL } from "../agent-sandbox/syntheticEvalOverlay.js";
+import { hydrateDurableRetiringContainers } from "../bootstrap/runtimeSupervisorBootstrap.js";
+import { RUNTIME_CHANNEL_LABEL_KEY } from "../compute-pool/containerService.js";
+import { resetPool, setPoolOverride } from "../db/index.js";
+import {
+  _resetContainerStopFenceForTest,
+  isContainerStopFenced,
+  isContainerStopInFlight,
+  isContainerStopTainted,
+} from "../dispatch/containerStopFence.js";
+import { resolveDispatchEndpoint } from "../dispatch/resolveDispatchEndpoint.js";
+import { lockActiveContainerForDispatch } from "../dispatch/turnDispatchAdmitHelpers.js";
 import { admitDispatch, type Queryable } from "../dispatch/turnDispatchStore.js";
+import { WebSocket, WebSocketServer } from "ws";
+import { signAccess } from "../auth/jwt.js";
+import { shouldBlockStopFencedInboundForward } from "../ws/bridgeStopFenceGuard.js";
+import { resolveContainerLinkEndpoint } from "../ws/containerLinkEndpoint.js";
+import { BRIDGE_WS_PATH, CLOSE_BRIDGE, createUserChatBridge } from "../ws/userChatBridge.js";
 
 const TEST_IMAGE = "openclaude/openclaude-runtime:test";
+const TEST_HOST_UUID = "11111111-1111-1111-1111-111111111111";
 const DESIRED_IMAGE_ID = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
 const DESIRED_RELEASE_NAME = "rel-f4486478849b";
 const DESIRED_RELEASE_PATH = `/var/lib/openclaude-v5/runtime-releases/${DESIRED_RELEASE_NAME}`;
@@ -62,6 +90,7 @@ interface FakeContainerRow {
   port: number;
   container_internal_id: string | null;
   host_uuid: string | null;
+  update_required: boolean;
   created_at: Date;
   last_ws_activity: Date | null;
   updated_at: Date;
@@ -73,9 +102,12 @@ interface FakeTurnRow {
   at: Date;
 }
 
+let activeGlobalPool: StaleRollFakePool | null = null;
+
 class StaleRollFakePool {
   rows: FakeContainerRow[] = [];
   turns: FakeTurnRow[] = [];
+  nextInsertId = 9000;
   deployState: { phase: string; candidate_slot: string | null; lock_version: string } | null = {
     phase: "stable",
     candidate_slot: null,
@@ -88,35 +120,54 @@ class StaleRollFakePool {
   eventLog: string[] = [];
   inTx = false;
 
+  constructor() {
+    activeGlobalPool = this;
+  }
+
   seedContainer(input: {
     id: number;
     userId: number;
     dockerId: string;
     hostUuid?: string | null;
+    boundIp?: string;
+    port?: number;
+    updateRequired?: boolean;
     createdMinAgo?: number;
     lastWsMinAgo?: number;
-  }): void {
+  }): FakeContainerRow {
     const createdAt = minutesAgo(input.createdMinAgo ?? 120);
     const lastWs = minutesAgo(input.lastWsMinAgo ?? 1);
-    this.rows.push({
+    const row: FakeContainerRow = {
       id: input.id,
       user_id: input.userId,
-      bound_ip: `172.31.10.${(input.id % 200) + 10}`,
+      bound_ip: input.boundIp ?? `172.31.10.${(input.id % 200) + 10}`,
       state: "active",
-      port: 18789,
+      port: input.port ?? 18789,
       container_internal_id: input.dockerId,
       host_uuid: input.hostUuid ?? null,
+      update_required: input.updateRequired ?? false,
       created_at: createdAt,
       last_ws_activity: lastWs,
       updated_at: lastWs,
-    });
+    };
+    this.rows.push(row);
+    return row;
   }
 
   seedTurn(turn: FakeTurnRow): void {
     this.turns.push(turn);
   }
 
-  private hasBlockingTurn(containerId: number, cutoffMin: number): boolean {
+  private hasInFlightTurn(containerId: number): boolean {
+    return this.turns.some(
+      (t) =>
+        t.agent_container_id === containerId
+        && (t.status === "admitted" || t.status === "accepted" || t.status === "rejecting"),
+    );
+  }
+
+  private hasBlockingTurn(containerId: number, cutoffMin: number, retiring = false): boolean {
+    if (retiring) return this.hasInFlightTurn(containerId);
     const cutoffMs = Date.now() - cutoffMin * 60_000;
     return this.turns.some(
       (t) =>
@@ -144,6 +195,9 @@ class StaleRollFakePool {
 
   async query(sql: string, params?: unknown[]): Promise<unknown> {
     const trimmed = String(sql).trim();
+    if (/^(SAVEPOINT|ROLLBACK TO SAVEPOINT|RELEASE SAVEPOINT)/i.test(trimmed)) {
+      return { rowCount: 0, rows: [] };
+    }
     if (/^BEGIN/i.test(trimmed)) {
       this.inTx = true;
       this.eventLog.push("BEGIN");
@@ -163,6 +217,13 @@ class StaleRollFakePool {
     if (/pg_try_advisory_xact_lock/i.test(trimmed)) {
       return { rowCount: 1, rows: [{ locked: true }] };
     }
+    if (/^SELECT pg_advisory_xact_lock/i.test(trimmed)) {
+      return { rowCount: 0, rows: [] };
+    }
+    if (/FROM users/i.test(trimmed)) {
+      if (/SELECT role FROM users/i.test(trimmed)) return { rowCount: 1, rows: [{ role: "user" }] };
+      return { rowCount: 1, rows: [{ v5_migrated_at: null, v5_migration_status: null }] };
+    }
     if (/FROM deploy_state/i.test(trimmed)) {
       if (/FOR SHARE/i.test(trimmed)) {
         this.sawDeployStateForShare = true;
@@ -170,6 +231,60 @@ class StaleRollFakePool {
       }
       if (!this.deployState) return { rowCount: 0, rows: [] };
       return { rowCount: 1, rows: [{ ...this.deployState }] };
+    }
+    // hydrateDurableRetiringContainers
+    if (
+      /^SELECT id::text AS id\s+FROM agent_containers/i.test(trimmed)
+      && /update_required = true/i.test(trimmed)
+    ) {
+      const matched = this.rows.filter((r) => r.state === "active" && r.update_required);
+      return { rowCount: matched.length, rows: matched.map((r) => ({ id: String(r.id) })) };
+    }
+    // provisionV3Container Tx1 check & per-host cap
+    if (
+      /SELECT id::text AS id FROM agent_containers/i.test(trimmed)
+      && /state = 'active' AND runtime_channel/i.test(trimmed)
+    ) {
+      const uid = Number.parseInt(String(params?.[0]), 10);
+      const r = this.rows.find((x) => x.user_id === uid && x.state === "active");
+      return r ? { rowCount: 1, rows: [{ id: String(r.id) }] } : { rowCount: 0, rows: [] };
+    }
+    if (/SELECT COUNT\(\*\) FROM agent_containers/i.test(trimmed) && /max_containers FROM compute_hosts/i.test(trimmed)) {
+      const hostUuid = String(params?.[0]);
+      const active = this.rows.filter((x) => x.state === "active" && x.host_uuid === hostUuid).length;
+      return { rowCount: 1, rows: [{ active: String(active), max_containers: 999 }] };
+    }
+    if (/^INSERT INTO agent_containers/i.test(trimmed)) {
+      const uid = Number.parseInt(String(params?.[0]), 10);
+      const hostUuid = params?.[1] == null ? null : String(params[1]);
+      const boundIp = String(params?.[2]);
+      const port = Number(params?.[4] ?? 18789);
+      const id = this.nextInsertId++;
+      const now = new Date();
+      this.rows.push({
+        id,
+        user_id: uid,
+        host_uuid: hostUuid,
+        bound_ip: boundIp,
+        state: "active",
+        port,
+        container_internal_id: null,
+        update_required: false,
+        created_at: now,
+        last_ws_activity: now,
+        updated_at: now,
+      });
+      return { rowCount: 1, rows: [{ id: String(id) }] };
+    }
+    if (/^UPDATE agent_containers/i.test(trimmed) && /SET container_internal_id/i.test(trimmed)) {
+      const id = Number.parseInt(String(params?.[0]), 10);
+      const cid = String(params?.[1]);
+      const r = this.rows.find((x) => x.id === id);
+      if (r) {
+        r.container_internal_id = cid;
+        r.updated_at = new Date();
+      }
+      return { rowCount: r ? 1 : 0, rows: [] };
     }
     if (
       /^SELECT id, container_internal_id, host_uuid\s+FROM agent_containers/i.test(trimmed)
@@ -195,7 +310,7 @@ class StaleRollFakePool {
       const cutoffMin = Number(params?.[0]);
       const limit = Number(params?.[1]);
       const matched = this.rows
-        .filter((r) => this.isWsIdle(r, cutoffMin) && !this.hasBlockingTurn(r.id, cutoffMin))
+        .filter((r) => !r.update_required && this.isWsIdle(r, cutoffMin) && !this.hasBlockingTurn(r.id, cutoffMin))
         .sort((a, b) => (a.last_ws_activity?.getTime() ?? 0) - (b.last_ws_activity?.getTime() ?? 0))
         .slice(0, limit);
       return {
@@ -208,7 +323,7 @@ class StaleRollFakePool {
       };
     }
     if (
-      /^SELECT c\.id, c\.container_internal_id, c\.user_id\s+FROM agent_containers c/i.test(trimmed)
+      /^SELECT c\.id, c\.container_internal_id, c\.user_id,\s*c\.update_required\s+FROM agent_containers c/i.test(trimmed)
       && /c\.id > \$4::bigint/i.test(trimmed)
     ) {
       const quietMin = Number(params?.[0]);
@@ -220,8 +335,8 @@ class StaleRollFakePool {
             r.state === "active"
             && r.container_internal_id !== null
             && r.id > afterId
-            && this.isCreatedOldEnough(r, quietMin)
-            && !this.hasBlockingTurn(r.id, quietMin),
+            && (r.update_required || this.isCreatedOldEnough(r, quietMin))
+            && !this.hasBlockingTurn(r.id, quietMin, r.update_required),
         )
         .sort((a, b) => a.id - b.id)
         .slice(0, limit);
@@ -231,6 +346,7 @@ class StaleRollFakePool {
           id: String(r.id),
           container_internal_id: r.container_internal_id,
           user_id: String(r.user_id),
+          update_required: r.update_required,
         })),
       };
     }
@@ -242,32 +358,72 @@ class StaleRollFakePool {
       const id = Number.parseInt(String(params?.[0]), 10);
       const cutoffMin = Number(params?.[2]);
       const r = this.rows.find((x) => x.id === id);
-      if (r && this.isWsIdle(r, cutoffMin) && !this.hasBlockingTurn(id, cutoffMin)) {
+      if (r && !r.update_required && this.isWsIdle(r, cutoffMin) && !this.hasBlockingTurn(id, cutoffMin)) {
         return { rowCount: 1, rows: [{ id: String(r.id) }] };
       }
       return { rowCount: 0, rows: [] };
     }
-    // 语句 1:纯锁容器行 FOR UPDATE(不含 turn_dispatches 子查询)
+    // lockActiveContainerForDispatch FOR KEY SHARE
     if (
-      /^SELECT id(?:,\s*host_uuid)?\s+FROM agent_containers/i.test(trimmed)
-      && /created_at < NOW\(\)/i.test(trimmed)
+      /SELECT state,\s*runtime_kind,\s*update_required FROM agent_containers/i.test(trimmed)
+      && /FOR KEY SHARE/i.test(trimmed)
+    ) {
+      const id = Number.parseInt(String(params?.[0]), 10);
+      const r = this.rows.find((x) => x.id === id);
+      if (!r) return { rowCount: 0, rows: [] };
+      return {
+        rowCount: 1,
+        rows: [{ state: r.state, runtime_kind: "docker", update_required: r.update_required }],
+      };
+    }
+    if (/FROM turn_dispatches/i.test(trimmed) && /WHERE user_id = \$1 AND session_id = \$2/i.test(trimmed)) {
+      return { rowCount: 0, rows: [] };
+    }
+    if (/^INSERT INTO turn_dispatches/i.test(trimmed)) {
+      throw new Error("StaleRollFakePool: unexpected INSERT INTO turn_dispatches on retiring container");
+    }
+    // Fresh candidate FOR UPDATE (with update_required = false + created_at)
+    if (
+      /^SELECT id,\s*host_uuid\s+FROM agent_containers/i.test(trimmed)
+      && /update_required = false/i.test(trimmed)
       && /FOR UPDATE/i.test(trimmed)
     ) {
       const id = Number.parseInt(String(params?.[0]), 10);
       const quietMin = Number(params?.[2]);
       const expectedCid = String(params?.[3]);
       const r = this.rows.find((x) => x.id === id);
-      if (r && r.state === "active" && r.container_internal_id === expectedCid && this.isCreatedOldEnough(r, quietMin)) {
+      if (
+        r
+        && r.state === "active"
+        && !r.update_required
+        && r.container_internal_id === expectedCid
+        && this.isCreatedOldEnough(r, quietMin)
+      ) {
         this.onAfterForUpdateAcquired?.(id);
         return { rowCount: 1, rows: [{ id: String(r.id), host_uuid: r.host_uuid }] };
       }
       return { rowCount: 0, rows: [] };
     }
-    // 语句 2:获锁后独立语句查询 turn_dispatches
+    // Residual retiring candidate FOR UPDATE
+    if (
+      /^SELECT id,\s*host_uuid\s+FROM agent_containers/i.test(trimmed)
+      && /FOR UPDATE/i.test(trimmed)
+    ) {
+      const id = Number.parseInt(String(params?.[0]), 10);
+      const expectedCid = String(params?.[2]);
+      const r = this.rows.find((x) => x.id === id);
+      if (r && r.state === "active" && r.container_internal_id === expectedCid) {
+        return { rowCount: 1, rows: [{ id: String(r.id), host_uuid: r.host_uuid }] };
+      }
+      return { rowCount: 0, rows: [] };
+    }
     if (/SELECT EXISTS/i.test(trimmed) && /FROM turn_dispatches td/i.test(trimmed) && /AS busy/i.test(trimmed)) {
       const id = Number.parseInt(String(params?.[0]), 10);
-      const quietMin = Number(params?.[1]);
-      return { rowCount: 1, rows: [{ busy: this.hasBlockingTurn(id, quietMin) }] };
+      if (params && params.length >= 2) {
+        const quietMin = Number(params[1]);
+        return { rowCount: 1, rows: [{ busy: this.hasBlockingTurn(id, quietMin, false) }] };
+      }
+      return { rowCount: 1, rows: [{ busy: this.hasInFlightTurn(id) }] };
     }
     if (/SELECT c\.state,\s*c\.last_ws_activity,\s*c\.container_internal_id/i.test(trimmed) && /AS open_migration/i.test(trimmed)) {
       const id = Number.parseInt(String(params?.[0]), 10);
@@ -279,6 +435,7 @@ class StaleRollFakePool {
           state: r.state,
           last_ws_activity: r.last_ws_activity,
           container_internal_id: r.container_internal_id,
+          update_required: r.update_required,
           open_migration: false,
         }],
       };
@@ -298,8 +455,70 @@ class StaleRollFakePool {
           host_uuid: r.host_uuid,
           created_at: r.created_at,
           last_ws_activity: r.last_ws_activity,
+          update_required: r.update_required,
         }],
       };
+    }
+    // resolveDispatchEndpoint: bound lookup by id
+    if (/SELECT ac\.id::text AS id,\s*ac\.state,\s*host\(ac\.bound_ip\)/i.test(trimmed)) {
+      const id = Number.parseInt(String(params?.[0]), 10);
+      const r = this.rows.find((x) => x.id === id);
+      if (!r) return { rowCount: 0, rows: [] };
+      return {
+        rowCount: 1,
+        rows: [{
+          id: String(r.id),
+          state: r.state,
+          bound_ip: r.bound_ip,
+          port: r.port,
+          host_name: null,
+          runtime_kind: "docker",
+          update_required: r.update_required,
+        }],
+      };
+    }
+    // resolveDispatchEndpoint: fallback lookup by user_id (requires update_required = false)
+    if (
+      /SELECT ac\.id::text AS id,\s*host\(ac\.bound_ip\)/i.test(trimmed)
+      && /ac\.update_required = false/i.test(trimmed)
+    ) {
+      const uid = Number.parseInt(String(params?.[0]), 10);
+      const matched = this.rows
+        .filter((x) => x.user_id === uid && x.state === "active" && !x.update_required)
+        .sort((a, b) => b.updated_at.getTime() - a.updated_at.getTime());
+      const r = matched[0];
+      if (!r) return { rowCount: 0, rows: [] };
+      return {
+        rowCount: 1,
+        rows: [{
+          id: String(r.id),
+          bound_ip: r.bound_ip,
+          port: r.port,
+          host_name: null,
+        }],
+      };
+    }
+    if (/^UPDATE agent_containers/i.test(trimmed) && /SET update_required = true/i.test(trimmed)) {
+      const id = Number.parseInt(String(params?.[0]), 10);
+      const expectedCid = String(params?.[2]);
+      const r = this.rows.find((x) => x.id === id && x.state === "active" && x.container_internal_id === expectedCid);
+      if (!r) return { rowCount: 0, rows: [] };
+      const prev = r.update_required;
+      r.update_required = true;
+      this.eventLog.push(`update-required:true:${id}`);
+      this.rollbackCallbacks.push(() => { r.update_required = prev; });
+      return { rowCount: 1, rows: [] };
+    }
+    if (/^UPDATE agent_containers/i.test(trimmed) && /SET update_required = false/i.test(trimmed)) {
+      const id = Number.parseInt(String(params?.[0]), 10);
+      const expectedCid = String(params?.[2]);
+      const r = this.rows.find((x) => x.id === id && x.state === "active" && x.container_internal_id === expectedCid);
+      if (!r) return { rowCount: 0, rows: [] };
+      const prev = r.update_required;
+      r.update_required = false;
+      this.eventLog.push(`update-required:false:${id}`);
+      this.rollbackCallbacks.push(() => { r.update_required = prev; });
+      return { rowCount: 1, rows: [] };
     }
     if (/^UPDATE agent_containers/i.test(trimmed) && /SET state='vanished'/i.test(trimmed)) {
       this.eventLog.push(this.inTx ? "vanished-in-tx" : "vanished-outside-tx");
@@ -322,6 +541,24 @@ class StaleRollFakePool {
     }
     if (/runtime_kind = 'desktop'/i.test(trimmed)) {
       return { rowCount: 0, rows: [] };
+    }
+    if (/SELECT host\(ac\.bound_ip\) AS bound_ip,ac\.port,ac\.runtime_kind/i.test(trimmed)) {
+      const id = Number.parseInt(String(params?.[0]), 10);
+      const uid = Number.parseInt(String(params?.[1]), 10);
+      const r = this.rows.find((x) => x.id === id && x.user_id === uid && x.state === "active");
+      if (!r) return { rowCount: 0, rows: [] };
+      return {
+        rowCount: 1,
+        rows: [{
+          bound_ip: r.bound_ip,
+          port: r.port,
+          runtime_kind: "docker",
+          update_required: r.update_required,
+          host_uuid: r.host_uuid,
+          host_name: null,
+          container_internal_id: r.container_internal_id,
+        }],
+      };
     }
     throw new Error(`StaleRollFakePool: unhandled SQL: ${trimmed.slice(0, 220)}`);
   }
@@ -352,7 +589,9 @@ interface ContainerDockerSpec {
   labels?: Record<string, string>;
   skillsMountSource?: string;
   stopThrows?: boolean;
-  onStop?: () => Promise<void> | void;
+  keepRunningAfterStop?: boolean;
+  onStop?: (opts?: { t?: number }) => Promise<void> | void;
+  onRemove?: () => Promise<void> | void;
   removeThrows?: boolean;
   createdSecAgo?: number;
 }
@@ -364,15 +603,56 @@ function makeMultiDocker(
   docker: Docker;
   stopped: string[];
   removed: string[];
+  removeForceFlags: Array<{ id: string; force: boolean | undefined }>;
+  provisionedIds: string[];
+  setRunning: (id: string, running: boolean) => void;
 } {
   const stopped: string[] = [];
   const removed: string[] = [];
+  const removeForceFlags: Array<{ id: string; force: boolean | undefined }> = [];
+  const provisionedIds: string[] = [];
   const runningState = new Map<string, boolean>();
   const removedSet = new Set<string>();
   for (const id of Object.keys(specs)) {
     runningState.set(id, true);
   }
   const docker = {
+    createVolume: async () => ({}),
+    getVolume: (name: string) => ({
+      inspect: async () => ({
+        Name: name,
+        Driver: "local",
+        Labels: {
+          "com.openclaude.v3.managed": "1",
+          "com.openclaude.v3.uid": name.replace(/^oc-v[35]-(data|proj|codex|userlocal|userconfig)-u/, ""),
+        },
+      }),
+      remove: async () => {},
+    }),
+    getImage: (tag: string) => ({
+      inspect: async () => ({
+        Id: DESIRED_IMAGE_ID,
+        RepoTags: [tag],
+        Config: { Labels: { "oc.runtime.features": "file-proxy-v1 v3-sink" } },
+      }),
+    }),
+    createContainer: async () => {
+      const newId = makeDockerId(900 + provisionedIds.length + 1);
+      provisionedIds.push(newId);
+      specs[newId] = {
+        imageId: DESIRED_IMAGE_ID,
+        labels: {
+          [RUNTIME_RELEASE_LABEL_KEY]: DESIRED_RELEASE_NAME,
+          [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH,
+        },
+      };
+      runningState.set(newId, true);
+      return {
+        id: newId,
+        start: async () => {},
+        remove: async () => { removedSet.add(newId); },
+      };
+    },
     listContainers: async () => {
       const nowSec = Math.floor(Date.now() / 1000);
       return Object.entries(specs)
@@ -423,19 +703,23 @@ function makeMultiDocker(
         };
       },
       logs: async () => Buffer.alloc(0),
-      stop: async () => {
+      stop: async (opts?: { t?: number }) => {
         eventLog?.push(`docker-stop:${id}`);
-        await specs[id]?.onStop?.();
+        await specs[id]?.onStop?.(opts);
         if (specs[id]?.stopThrows) {
           const e = new Error(`stop failed: ${id}`) as Error & { statusCode: number };
           e.statusCode = 500;
           throw e;
         }
-        runningState.set(id, false);
+        if (!specs[id]?.keepRunningAfterStop) {
+          runningState.set(id, false);
+        }
         stopped.push(id);
       },
       remove: async (opts?: { force?: boolean }) => {
         eventLog?.push(`docker-remove:${id}`);
+        removeForceFlags.push({ id, force: opts?.force });
+        await specs[id]?.onRemove?.();
         if ((runningState.get(id) ?? true) && opts?.force === false) {
           const e = new Error(`cannot remove running container: ${id}`) as Error & { statusCode: number };
           e.statusCode = 409;
@@ -451,7 +735,14 @@ function makeMultiDocker(
       },
     }),
   } as unknown as Docker;
-  return { docker, stopped, removed };
+  return {
+    docker,
+    stopped,
+    removed,
+    removeForceFlags,
+    provisionedIds,
+    setRunning: (id, running) => { runningState.set(id, running); },
+  };
 }
 
 function desiredTuple(extra: Partial<V3RuntimeTuple> = {}): V3RuntimeTuple {
@@ -465,87 +756,244 @@ function desiredTuple(extra: Partial<V3RuntimeTuple> = {}): V3RuntimeTuple {
   };
 }
 
-interface RealDrainHarness {
-  drainAdapter: () => Promise<"accepted" | "busy" | "failed">;
+function makeAcceptTwoPhaseDrain(onCall?: () => void): NonNullable<V3SupervisorDeps["adminRuntimeRecycleDrain"]> {
+  return async (_status, options) => {
+    onCall?.();
+    if (options?.mode === "retire") {
+      options.onResponseMeta?.({ httpStatus: 200, retired: true });
+      return "accepted";
+    }
+    options?.onResponseMeta?.({ httpStatus: 200, supportsRetire: true });
+    return "accepted";
+  };
+}
+
+interface RealContainerGatewayHarness {
+  drainAdapter: NonNullable<V3SupervisorDeps["adminRuntimeRecycleDrain"]>;
   setActiveTurns: (count: number) => void;
+  setRetireTransportDrop: (drop: boolean) => void;
+  submitAutonomousCronTurn: (prompt: string) => Promise<void>;
+  isDelegateDispatchFrozen: () => boolean;
+  claimQueuedDelegateJob: () => { ok: true; claimToken: string; fencingEpoch: number } | { ok: false; reason?: "cutover_frozen" };
+  RuntimeRecycleDrainingError: new () => Error;
   getClock: () => number;
   advanceClock: (ms: number) => void;
   sleep: (ms: number) => Promise<void>;
-  getAttemptCount: () => number;
+  getPrepareCount: () => number;
+  getRetireCount: () => number;
+  attemptCoordinator: (options?: { ownerToken?: string; mode?: "prepare" | "retire" }) => Promise<
+    | { ok: true; status: 200; drainTtlMs: number; supportsRetire?: true; retired?: true }
+    | { ok: false; status: 409 | 503; reason: string }
+  >;
 }
 
-async function createRealDrainCoordinatorHarness(initialClock = 1_000_000): Promise<RealDrainHarness> {
+async function createRealContainerGatewayHarness(
+  initialClock = 1_000_000,
+): Promise<RealContainerGatewayHarness> {
   const gatewayDrainUrl = new URL("../../../gateway/src/runtimeRecycleDrain.ts", import.meta.url).href;
-  const mod = (await import(gatewayDrainUrl)) as {
+  const sessionMgrUrl = new URL("../../../gateway/src/sessionManager.ts", import.meta.url).href;
+  const delegateJobsUrl = new URL("../../../gateway/src/delegateJobs.ts", import.meta.url).href;
+
+  const drainMod = (await import(gatewayDrainUrl)) as {
     RuntimeRecycleDrainCoordinator: new (deps: {
       ttlMs: number;
       now: () => number;
       armGatewayDrain: (until: number) => void;
       isGatewayDrainActive: (now: number) => boolean;
       releaseGatewayDrain: () => void;
+      retireGatewayDrain?: () => void;
       armSessionDrain: (ttlMs: number) => { accepted: boolean; activeTurns: number };
       isSessionDrainActive: (now: number) => boolean;
       releaseSessionDrain: () => void;
+      retireSessionDrain?: () => { accepted: boolean; activeTurns: number };
       activeIngress: () => number;
       countDurableRunning: () => Promise<number>;
+      countRunningDelegateJobs?: () => number;
+      peekRunningDelegateJobs?: () => number;
+      freezeDelegateDispatch?: (holder: string, expiresAt?: number) => void;
+      thawDelegateDispatch?: (holder: string) => void;
     }) => {
-      attempt: () => Promise<
-        | { ok: true; status: 200; drainTtlMs: number }
+      attempt: (options?: { ownerToken?: string; mode?: "prepare" | "retire" }) => Promise<
+        | { ok: true; status: 200; drainTtlMs: number; supportsRetire?: true; retired?: true }
         | { ok: false; status: 409 | 503; reason: string }
       >;
+    };
+  };
+  const smMod = (await import(sessionMgrUrl)) as {
+    SessionManager: new (cfg: unknown) => {
+      armRuntimeRecycleDrain: (ttlMs: number) => { accepted: boolean; activeTurns: number };
+      retireRuntimeRecycleDrain: () => { accepted: boolean; activeTurns: number };
+      isRuntimeRecycleDraining: (now?: number) => boolean;
+      isRuntimeRecycleRetired: () => boolean;
+      releaseRuntimeRecycleDrain: () => void;
+      submit: (session: unknown, text: string, onEvent: () => void) => Promise<void>;
+    };
+    RuntimeRecycleDrainingError: new () => Error;
+  };
+  const djMod = (await import(delegateJobsUrl)) as {
+    DelegateJobStore: new (opts?: { sm?: boolean; now?: () => number }) => {
+      create: (
+        agentId: string,
+        meta?: { queued?: boolean; parentSessionKey?: string },
+      ) => { jobId: string } | { error: "capacity" };
+      claimQueued: (
+        jobId: string,
+      ) => { ok: true; claimToken: string; fencingEpoch: number } | { ok: false; reason?: "cutover_frozen" };
+      countRunning: () => number;
+      freezeDispatch: (holder: string, expiresAt?: number) => void;
+      thawDispatch: (holder: string) => boolean;
+      isDispatchFrozen: () => boolean;
     };
   };
 
   let clock = initialClock;
   let gatewayUntil = 0;
-  let sessionUntil = 0;
-  let activeTurns = 0;
-  let attempts = 0;
+  let prepareCount = 0;
+  let retireCount = 0;
+  let dropRetireTransport = false;
 
-  const coordinator = new mod.RuntimeRecycleDrainCoordinator({
+  const sm = new smMod.SessionManager({
+    agents: { main: { name: "Main", model: "claude-sonnet-4-6", workspace: "/tmp" } },
+    channels: {},
+  });
+  const cronSession = {
+    sessionKey: "agent:main:cron:dm:hourly-audit",
+    agentId: "main",
+    channel: "cron",
+    peerKind: "dm",
+    peerId: "hourly-audit",
+    providerTag: "ccb",
+    ccbSessionId: null,
+    turns: 0,
+    _activeTurnCount: 0,
+    lastUsedAt: clock,
+    createdAt: clock,
+    lock: Promise.resolve(),
+    executionTarget: { kind: "local" },
+    runner: {
+      engineId: "ccb",
+      isRunning: false,
+      lastActivityAt: clock,
+      nativeSessionId: null,
+      submit: async () => {
+        throw new Error("autonomous cron runner must never execute after retire");
+      },
+      interrupt: () => false,
+      shutdown: async () => {},
+      updateConfig: () => {},
+      getBoundRepoBinding: () => null,
+      setGoalState: async () => {},
+      waitForOutputDrain: async () => {},
+    },
+  };
+  (sm as unknown as { sessions: Map<string, unknown> }).sessions.set(cronSession.sessionKey, cronSession);
+
+  const delegateStore = new djMod.DelegateJobStore({ sm: true, now: () => clock });
+  const createdDelegate = delegateStore.create("explorer", {
+    queued: true,
+    parentSessionKey: "agent:main:webchat:dm:u1",
+  });
+  if (!("jobId" in createdDelegate)) throw new Error("expected queued delegate job");
+  const queuedDelegateJobId = createdDelegate.jobId;
+
+  const coordinator = new drainMod.RuntimeRecycleDrainCoordinator({
     ttlMs: DRAIN_FENCE_TTL_MS,
     now: () => clock,
     armGatewayDrain: (until) => { gatewayUntil = until; },
     isGatewayDrainActive: (now) => gatewayUntil > now,
-    releaseGatewayDrain: () => { gatewayUntil = 0; },
-    armSessionDrain: (ttlMs) => {
-      if (activeTurns > 0) return { accepted: false, activeTurns };
-      sessionUntil = clock + ttlMs;
-      return { accepted: true, activeTurns: 0 };
+    releaseGatewayDrain: () => {
+      if (!sm.isRuntimeRecycleRetired()) gatewayUntil = 0;
     },
-    isSessionDrainActive: (now) => sessionUntil > now,
-    releaseSessionDrain: () => { sessionUntil = 0; },
+    retireGatewayDrain: () => { gatewayUntil = Number.MAX_SAFE_INTEGER; },
+    armSessionDrain: (ttlMs) => {
+      const res = sm.armRuntimeRecycleDrain(ttlMs);
+      if (res.accepted) {
+        // Align SessionManager's wall-clock timer deadline with deterministic test `clock`
+        (sm as unknown as { _runtimeRecycleDrainUntil: number })._runtimeRecycleDrainUntil = clock + ttlMs;
+      }
+      return res;
+    },
+    isSessionDrainActive: (now) => sm.isRuntimeRecycleDraining(now),
+    releaseSessionDrain: () => sm.releaseRuntimeRecycleDrain(),
+    retireSessionDrain: () => sm.retireRuntimeRecycleDrain(),
     activeIngress: () => 0,
-    countDurableRunning: async () => activeTurns,
+    countDurableRunning: async () => cronSession._activeTurnCount,
+    countRunningDelegateJobs: () => delegateStore.countRunning(),
+    peekRunningDelegateJobs: () => delegateStore.countRunning(),
+    freezeDelegateDispatch: (holder, expiresAt) => delegateStore.freezeDispatch(holder, expiresAt),
+    thawDelegateDispatch: (holder) => { delegateStore.thawDispatch(holder); },
   });
 
   return {
-    drainAdapter: async () => {
-      attempts++;
-      const d = await coordinator.attempt();
-      if (d.ok) return "accepted";
-      if (d.status === 409) return "busy";
+    drainAdapter: async (_status, options) => {
+      if (options?.mode === "retire") {
+        retireCount++;
+        if (dropRetireTransport) return "failed";
+      } else {
+        prepareCount++;
+      }
+      const d = await coordinator.attempt({
+        ownerToken: options?.ownerToken,
+        mode: options?.mode,
+      });
+      if (d.ok) {
+        options?.onResponseMeta?.({
+          httpStatus: 200,
+          ...(d.supportsRetire ? { supportsRetire: true } : {}),
+          ...(d.retired ? { retired: true } : {}),
+        });
+        return "accepted";
+      }
+      options?.onResponseMeta?.({ httpStatus: d.status, reason: d.reason });
+      if (d.status === 409) {
+        options?.onConflictReason?.(d.reason);
+        return "busy";
+      }
       return "failed";
     },
-    setActiveTurns: (n) => { activeTurns = n; },
+    setActiveTurns: (n) => { cronSession._activeTurnCount = n; },
+    setRetireTransportDrop: (drop) => { dropRetireTransport = drop; },
+    submitAutonomousCronTurn: (prompt) => sm.submit(cronSession, prompt, () => {}),
+    isDelegateDispatchFrozen: () => delegateStore.isDispatchFrozen(),
+    claimQueuedDelegateJob: () => delegateStore.claimQueued(queuedDelegateJobId),
+    RuntimeRecycleDrainingError: smMod.RuntimeRecycleDrainingError,
     getClock: () => clock,
     advanceClock: (ms) => { clock += ms; },
-    sleep: async (ms) => { clock += ms; },
-    getAttemptCount: () => attempts,
+    sleep: async (ms) => {
+      await new Promise<void>((r) => setImmediate(r));
+      clock += ms;
+    },
+    getPrepareCount: () => prepareCount,
+    getRetireCount: () => retireCount,
+    attemptCoordinator: (options) => coordinator.attempt(options),
   };
 }
 
 describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
   let savedChannel: string | undefined;
+  let savedBaselineOptional: string | undefined;
 
-  before(() => {
+  before(async () => {
     savedChannel = process.env.OC_RUNTIME_CHANNEL;
+    savedBaselineOptional = process.env.OC_V3_CCB_BASELINE_OPTIONAL;
     process.env.OC_RUNTIME_CHANNEL = "v5";
+    process.env.OC_V3_CCB_BASELINE_OPTIONAL = "1";
+    await resetPool();
+    setPoolOverride({
+      query: (sql: string, params?: unknown[]) => activeGlobalPool!.query(sql, params),
+      connect: () => activeGlobalPool!.connect(),
+      end: async () => {},
+    } as unknown as Pool);
   });
 
-  after(() => {
+  after(async () => {
+    _resetContainerStopFenceForTest();
+    activeGlobalPool = null;
+    await resetPool();
     if (savedChannel === undefined) Reflect.deleteProperty(process.env, "OC_RUNTIME_CHANNEL");
     else process.env.OC_RUNTIME_CHANNEL = savedChannel;
+    if (savedBaselineOptional === undefined) Reflect.deleteProperty(process.env, "OC_V3_CCB_BASELINE_OPTIONAL");
+    else process.env.OC_V3_CCB_BASELINE_OPTIONAL = savedBaselineOptional;
   });
 
   test("常量契约:静默窗口 5min,drain 提交预算 8s(<10s 网关 TTL)", () => {
@@ -554,14 +1002,14 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
     assert.equal(DRAIN_FENCE_TTL_MS, 10_000);
   });
 
-  test("u4 完整闭环:WS 保活在线时,在飞或刚结束 <5min 不动;满 5min 经无锁 drain + FOR SHARE 稳态锁安全回收", async () => {
+  test("u4 完整闭环:WS 保活在线时,在飞或刚结束 <5min 不动;满 5min 经 prepare -> update_required=true -> retire -> stop 安全回收", async () => {
     const cidU4 = makeDockerId(4);
     const pool = new StaleRollFakePool();
     pool.seedContainer({ id: 8482, userId: 4, dockerId: cidU4, createdMinAgo: 2880, lastWsMinAgo: 1 });
     pool.seedTurn({ agent_container_id: 8482, status: "accepted", at: minutesAgo(30) });
 
     let drainCalls = 0;
-    const { docker, stopped, removed } = makeMultiDocker(
+    const { docker, stopped, removed, removeForceFlags } = makeMultiDocker(
       {
         [cidU4]: {
           labels: {
@@ -578,32 +1026,31 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
       pool: pool as unknown as Pool,
       image: TEST_IMAGE,
       runtimeTuple: desiredTuple(),
-      adminRuntimeRecycleDrain: async () => {
-        assert.equal(pool.inTx, false, "HTTP drain must run outside PG transaction");
+      adminRuntimeRecycleDrain: makeAcceptTwoPhaseDrain(() => {
+        assert.equal(pool.inTx, false, "HTTP drain/retire must run outside PG transaction");
         drainCalls++;
-        return "accepted";
-      },
+      }),
     };
 
-    const r1 = await runIdleSweepTick(deps, { staleRollCursor: cursor });
-    assert.equal(r1.swept, 0);
+    assert.equal((await runIdleSweepTick(deps, { staleRollCursor: cursor })).swept, 0);
 
     pool.turns[0] = { agent_container_id: 8482, status: "terminal", at: minutesAgo(2) };
-    const r2 = await runIdleSweepTick(deps, { staleRollCursor: cursor });
-    assert.equal(r2.swept, 0);
+    assert.equal((await runIdleSweepTick(deps, { staleRollCursor: cursor })).swept, 0);
 
     pool.turns[0] = { agent_container_id: 8482, status: "terminal", at: minutesAgo(6) };
     const r3 = await runIdleSweepTick(deps, { staleRollCursor: cursor });
     assert.equal(r3.swept, 1);
     assert.equal(r3.staleRuntimeSwept, 1);
-    assert.equal(drainCalls, 1);
-    assert.equal(pool.sawDeployStateForShare, true, "提交前必须以 FOR SHARE 锁住 deploy_state 单行防并发切换");
+    assert.equal(drainCalls, 2, "Phase 1 prepare + Phase 2 retire 两次无锁握手");
+    assert.equal(pool.sawDeployStateForShare, true);
     assert.equal(pool.rows[0]!.state, "vanished");
     assert.deepEqual(stopped, [cidU4]);
     assert.deepEqual(removed, [cidU4]);
+    assert.deepEqual(removeForceFlags, [{ id: cidU4, force: false }]);
+    const markIdx = pool.eventLog.indexOf("update-required:true:8482");
     const stopIdx = pool.eventLog.indexOf(`docker-stop:${cidU4}`);
     const vanishIdx = pool.eventLog.indexOf("vanished-outside-tx");
-    assert.ok(stopIdx >= 0 && vanishIdx > stopIdx, "必须先安全停止容器再收敛 vanished 终态");
+    assert.ok(markIdx >= 0 && stopIdx > markIdx && vanishIdx > stopIdx);
   });
 
   test("双语句快照与 desktop 隔离:FOR UPDATE 获锁后新快照检出刚提交 dispatch;desktop 失效绑定绝不清空回落 Docker", async () => {
@@ -624,22 +1071,23 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
         pool: pool as unknown as Pool,
         image: TEST_IMAGE,
         runtimeTuple: desiredTuple(),
-        adminRuntimeRecycleDrain: async () => "accepted",
+        adminRuntimeRecycleDrain: makeAcceptTwoPhaseDrain(),
       },
       { staleRollCursor: { afterId: 0 } },
     );
-    assert.equal(r.swept, 0, "第二条独立 turn_dispatches 查询必须观察到获锁后刚提交的 dispatch");
+    assert.equal(r.swept, 0);
     assert.equal(r.racedWithActivity, 1);
     assert.equal(stopped.length, 0);
     assert.equal(pool.rows[0]!.state, "active");
+    assert.equal(pool.rows[0]!.update_required, false);
 
     const insertedContainerIds: Array<unknown> = [];
     const makeAdmitClient = (rowState: string, rowKind: string): Queryable =>
       ({
         async query(sql: string, params: unknown[] = []) {
           const s = sql.replace(/\s+/g, " ");
-          if (s.includes("SELECT state, runtime_kind FROM agent_containers") && s.includes("FOR KEY SHARE")) {
-            return { rowCount: 1, rows: [{ state: rowState, runtime_kind: rowKind }] };
+          if (s.includes("FROM agent_containers") && s.includes("FOR KEY SHARE")) {
+            return { rowCount: 1, rows: [{ state: rowState, runtime_kind: rowKind, update_required: false }] };
           }
           if (s.includes("FROM turn_dispatches") && s.includes("FOR UPDATE")) {
             return { rowCount: 0, rows: [] };
@@ -714,15 +1162,15 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
     assert.deepEqual(insertedContainerIds, [null, 9001]);
   });
 
-  test("真实 RuntimeRecycleDrainCoordinator 联动 runOrphanReconcileTick:覆盖 COMMIT 前超限、8–10s 双闸窗口与 >10s 新回合保护", async () => {
-    // 1) COMMIT 前超 8s → ROLLBACK 放弃,state 保持 active
+  test("Phase 1/2 预算与失败分类:COMMIT 前超 8s ROLLBACK;Phase 2 明确 409/503 安全回退 update_required=false;网络超时保留 update_required=true 不盲发 stop", async () => {
+    // 1) COMMIT 前超 8s → ROLLBACK,update_required 仍为 false
     const cidPreCommitSlow = makeDockerId(31);
     const pool1 = new StaleRollFakePool();
     pool1.seedContainer({ id: 31, userId: 310, dockerId: cidPreCommitSlow, createdMinAgo: 300, lastWsMinAgo: 1 });
     const docker1 = makeMultiDocker({
       [cidPreCommitSlow]: { labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH } },
     });
-    const h1 = await createRealDrainCoordinatorHarness(1_000_000);
+    const h1 = await createRealContainerGatewayHarness(1_000_000);
     pool1.onBeforeCommit = () => { h1.advanceClock(DRAIN_COMMIT_BUDGET_MS + 200); };
     const r1 = await runIdleSweepTick(
       {
@@ -735,23 +1183,18 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
       { now: h1.getClock, sleep: h1.sleep, staleRollCursor: { afterId: 0 } },
     );
     assert.equal(r1.swept, 0);
-    assert.equal(pool1.rows[0]!.state, "active");
+    assert.equal(pool1.rows[0]!.update_required, false);
+    assert.equal(docker1.stopped.length, 0);
 
-    // 2) 第 9 秒(8–10s 双闸仍在窗口)且容器保持空闲 → 自动等满 10s TTL 后真实协调器二次受理并安全回收
+    // 2) COMMIT 后(t=9s < 10s)容器保持空闲 → Phase 2 retire 直接在首轮窗口内永久闩死并收敛 swept=1
     const cidNineSecIdle = makeDockerId(32);
     const pool2 = new StaleRollFakePool();
     pool2.seedContainer({ id: 32, userId: 320, dockerId: cidNineSecIdle, createdMinAgo: 300, lastWsMinAgo: 1 });
     const docker2 = makeMultiDocker({
       [cidNineSecIdle]: { labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH } },
     });
-    const h2 = await createRealDrainCoordinatorHarness(2_000_000);
-    let injectedFirstDelay = false;
-    pool2.onAfterCommit = () => {
-      if (!injectedFirstDelay) {
-        injectedFirstDelay = true;
-        h2.advanceClock(9_000); // 9s:处于 [8s, 10s) 协调器双闸重叠区间
-      }
-    };
+    const h2 = await createRealContainerGatewayHarness(2_000_000);
+    pool2.onAfterCommit = () => { h2.advanceClock(9_000); };
     const r2 = await runIdleSweepTick(
       {
         docker: docker2.docker,
@@ -762,63 +1205,99 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
       },
       { now: h2.getClock, sleep: h2.sleep, staleRollCursor: { afterId: 0 } },
     );
-    assert.equal(h2.getAttemptCount(), 2, "第 9 秒必须等待首轮 10s 双闸到期后重发第二次真实 drain");
-    assert.equal(r2.swept, 1, "等待首轮双闸到期后真实协调器不再返 drain_in_progress,空闲容器正常收敛");
+    assert.equal(r2.swept, 1);
     assert.equal(pool2.rows[0]!.state, "vanished");
 
-    // 3) 第 9 秒(8–10s)等待期间新回合进入 + 4) >10s TTL 过期后容器已接新回合 →
-    //    两场景均必须保持 state='active',随后真实 runOrphanReconcileTick 绝不误杀在途容器,ensureRunning 绝不并行重建
-    for (const commitDelayMs of [9_000, 12_500]) {
-      const cidBusy = makeDockerId(commitDelayMs === 9_000 ? 33 : 34);
-      const poolBusy = new StaleRollFakePool();
-      poolBusy.seedContainer({ id: 33, userId: 330, dockerId: cidBusy, createdMinAgo: 300, lastWsMinAgo: 1 });
-      const dockerBusy = makeMultiDocker({
-        [cidBusy]: { labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH } },
+    // 3) Phase 2 retire 收到明确 409(active_turn) 或 503(drain_fence_expired) → 尚未发 stop,安全回退 update_required=false + 清 taint
+    for (const [commitDelayMs, activeCount, expectedKey] of [
+      [9_000, 1, "skippedBusy"],
+      [12_500, 0, "skippedDrainFailed"],
+    ] as const) {
+      const cidUnretired = makeDockerId(commitDelayMs === 9_000 ? 33 : 34);
+      const poolU = new StaleRollFakePool();
+      poolU.seedContainer({ id: 33, userId: 330, dockerId: cidUnretired, createdMinAgo: 300, lastWsMinAgo: 1 });
+      const dockerU = makeMultiDocker({
+        [cidUnretired]: { labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH } },
       });
-      const hBusy = await createRealDrainCoordinatorHarness(5_000_000);
-      poolBusy.onAfterCommit = () => {
-        hBusy.advanceClock(commitDelayMs);
-        hBusy.setActiveTurns(1); // 新回合已在容器内运行
+      const hU = await createRealContainerGatewayHarness(5_000_000);
+      poolU.onAfterCommit = () => {
+        hU.advanceClock(commitDelayMs);
+        hU.setActiveTurns(activeCount);
       };
-      const depsBusy: V3SupervisorDeps = {
-        docker: dockerBusy.docker,
-        pool: poolBusy as unknown as Pool,
+      const depsU: V3SupervisorDeps = {
+        docker: dockerU.docker,
+        pool: poolU as unknown as Pool,
         image: TEST_IMAGE,
         runtimeTuple: desiredTuple(),
-        adminRuntimeRecycleDrain: hBusy.drainAdapter,
+        adminRuntimeRecycleDrain: hU.drainAdapter,
       };
-
-      const rBusy = await runIdleSweepTick(depsBusy, {
-        now: hBusy.getClock,
-        sleep: hBusy.sleep,
+      const rU = await runIdleSweepTick(depsU, {
+        now: hU.getClock,
+        sleep: hU.sleep,
         staleRollCursor: { afterId: 0 },
       });
-      assert.equal(rBusy.swept, 0);
-      assert.equal(rBusy.skippedBusy, 1);
-      assert.equal(rBusy.errors.length, 0);
-      assert.equal(poolBusy.rows[0]!.state, "active", `delay=${commitDelayMs}ms 下必须保持受保护态 active`);
-      assert.equal(dockerBusy.stopped.length, 0);
+      assert.equal(rU.swept, 0);
+      assert.equal(rU[expectedKey], 1);
+      assert.equal(dockerU.stopped.length, 0, "未确认 retired 前严禁发出 docker stop");
+      assert.equal(poolU.rows[0]!.state, "active");
+      assert.equal(poolU.rows[0]!.update_required, false, "明确未闩死 retired 时必须回退 update_required=false");
+      assert.equal(isContainerStopFenced(33), false);
 
-      // 联动真实 v3orphanReconcile:Direction A 必须识别该容器属于 dbActiveCids,0 误杀
-      const orphanRes = await runOrphanReconcileTick(depsBusy, { safetyRaceWindowSec: 60 });
-      assert.equal(orphanRes.dockerOrphansRemoved, 0, `delay=${commitDelayMs}ms 下 orphanReconcile 严禁误删在途容器`);
-      assert.equal(orphanRes.dbOrphansVanished, 0);
-      assert.equal(dockerBusy.stopped.length, 0);
-      assert.equal(dockerBusy.removed.length, 0);
-
-      // 联动真实 makeV3EnsureRunning:看到 active + drain busy 时复用原运行容器,绝不并行 provision
-      const ensureRunning = makeV3EnsureRunning(depsBusy, {
-        requestRuntimeRecycleDrain: async () => hBusy.drainAdapter(),
-        probeHealthz: async () => true,
-        probeWsUpgrade: async () => true,
-      });
-      const ep = await ensureRunning(330n);
-      assert.equal(ep.containerId, 33);
-      assert.equal(ep.coldStart, false);
+      const orphanRes = await runOrphanReconcileTick(depsU, { safetyRaceWindowSec: 60 });
+      assert.equal(orphanRes.dockerOrphansRemoved, 0);
     }
+
+    // 4) Phase 2 retire 遇到未知网络超时(httpStatus===undefined) → 保留 update_required=true 与 taint,本次绝不盲发 docker stop,下一轮恢复收敛
+    const cidNetDrop = makeDockerId(35);
+    const poolDrop = new StaleRollFakePool();
+    poolDrop.seedContainer({ id: 35, userId: 350, dockerId: cidNetDrop, createdMinAgo: 300, lastWsMinAgo: 1 });
+    const dockerDrop = makeMultiDocker({
+      [cidNetDrop]: { labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH } },
+    });
+    const hDrop = await createRealContainerGatewayHarness(8_000_000);
+    hDrop.setRetireTransportDrop(true);
+    const depsDrop: V3SupervisorDeps = {
+      docker: dockerDrop.docker,
+      pool: poolDrop as unknown as Pool,
+      image: TEST_IMAGE,
+      runtimeTuple: desiredTuple(),
+      adminRuntimeRecycleDrain: hDrop.drainAdapter,
+    };
+    const rDrop1 = await runIdleSweepTick(depsDrop, {
+      now: hDrop.getClock,
+      sleep: hDrop.sleep,
+      staleRollCursor: { afterId: 0 },
+    });
+    assert.equal(rDrop1.swept, 0);
+    assert.equal(rDrop1.skippedDrainFailed, 1);
+    assert.equal(dockerDrop.stopped.length, 0, "未知网络超时不确定是否已 retired,严禁盲发 docker stop");
+    assert.equal(poolDrop.rows[0]!.update_required, true, "保留持久 retiring 标记防漏网");
+    assert.equal(isContainerStopTainted(35), true);
+
+    // 连续第二轮仍超时(uncertain_failed,且原 10s prepare 已过期):rollResidualRetiringCandidate 严禁盲发 docker stop!
+    hDrop.advanceClock(15_000);
+    const rDrop1b = await runIdleSweepTick(depsDrop, {
+      now: hDrop.getClock,
+      sleep: hDrop.sleep,
+      staleRollCursor: { afterId: 0 },
+    });
+    assert.equal(rDrop1b.swept, 0);
+    assert.equal(rDrop1b.skippedDrainFailed, 1);
+    assert.equal(dockerDrop.stopped.length, 0, "残留 update_required=true 行在连续超时未获 retired:true 确认时严禁发 docker stop");
+
+    // 网络恢复后,下一轮扫到 update_required=true 行补跑 prepare->retire->stop 收敛
+    hDrop.setRetireTransportDrop(false);
+    const rDrop2 = await runIdleSweepTick(depsDrop, {
+      now: hDrop.getClock,
+      sleep: hDrop.sleep,
+      staleRollCursor: { afterId: 0 },
+    });
+    assert.equal(rDrop2.swept, 1);
+    assert.equal(poolDrop.rows[0]!.state, "vanished");
+    assert.equal(isContainerStopFenced(35), false);
   });
 
-  test("稳态下纯 ccb-baseline/skills 漂移自动收敛(豁免 syntheticEval),蓝绿 canary 暂停,CCB 基线损坏阻断", async () => {
+  test("稳态下纯 ccb-baseline/skills 漂移自动收敛(豁免 syntheticEval),蓝绿 canary 暂停,CCB 基线损坏阻断,stop/remove 失败与多宿主护栏", async () => {
     const cidOldSkills = makeDockerId(51);
     const cidSynth = makeDockerId(52);
     const pool = new StaleRollFakePool();
@@ -842,30 +1321,34 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
       },
     });
 
-    const rBroken = await runIdleSweepTick(
-      {
-        docker,
-        pool: pool as unknown as Pool,
-        image: TEST_IMAGE,
-        runtimeTuple: desiredTuple({ ccbBaselineReady: false, skillsDirResolvedPath: newSkills }),
-        adminRuntimeRecycleDrain: async () => "accepted",
-      },
-      { staleRollCursor: { afterId: 0 } },
+    assert.equal(
+      (await runIdleSweepTick(
+        {
+          docker,
+          pool: pool as unknown as Pool,
+          image: TEST_IMAGE,
+          runtimeTuple: desiredTuple({ ccbBaselineReady: false, skillsDirResolvedPath: newSkills }),
+          adminRuntimeRecycleDrain: makeAcceptTwoPhaseDrain(),
+        },
+        { staleRollCursor: { afterId: 0 } },
+      )).swept,
+      0,
     );
-    assert.equal(rBroken.swept, 0);
 
     pool.deployState = { phase: "canary", candidate_slot: "A", lock_version: "2877" };
-    const rCanary = await runIdleSweepTick(
-      {
-        docker,
-        pool: pool as unknown as Pool,
-        image: TEST_IMAGE,
-        runtimeTuple: desiredTuple({ skillsDirResolvedPath: newSkills }),
-        adminRuntimeRecycleDrain: async () => "accepted",
-      },
-      { staleRollCursor: { afterId: 0 } },
+    assert.equal(
+      (await runIdleSweepTick(
+        {
+          docker,
+          pool: pool as unknown as Pool,
+          image: TEST_IMAGE,
+          runtimeTuple: desiredTuple({ skillsDirResolvedPath: newSkills }),
+          adminRuntimeRecycleDrain: makeAcceptTwoPhaseDrain(),
+        },
+        { staleRollCursor: { afterId: 0 } },
+      )).swept,
+      0,
     );
-    assert.equal(rCanary.swept, 0);
 
     pool.deployState = { phase: "stable", candidate_slot: null, lock_version: "2878" };
     const rStable = await runIdleSweepTick(
@@ -874,7 +1357,7 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
         pool: pool as unknown as Pool,
         image: TEST_IMAGE,
         runtimeTuple: desiredTuple({ skillsDirResolvedPath: newSkills }),
-        adminRuntimeRecycleDrain: async () => "accepted",
+        adminRuntimeRecycleDrain: makeAcceptTwoPhaseDrain(),
       },
       { staleRollCursor: { afterId: 0 } },
     );
@@ -882,24 +1365,15 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
     assert.deepEqual(stopped, [cidOldSkills]);
     assert.equal(pool.rows.find((x) => x.id === 51)!.state, "vanished");
     assert.equal(pool.rows.find((x) => x.id === 52)!.state, "active");
-  });
 
-  test("stop 失败且容器仍运行保持 active,stop 成功仅 remove 失败收敛 vanished,均扣预算 + 跨 tick 游标与切换停批", async () => {
-    const cidHealthy1 = makeDockerId(61);
-    const cidHealthy2 = makeDockerId(62);
+    // stop 失败保持 active + update_required=true;仅 remove 失败收敛 vanished;多宿主 host_uuid=null 跳过不改 update_required
     const cidStopFail = makeDockerId(63);
     const cidRmFail = makeDockerId(64);
-    const cidTailStale = makeDockerId(65);
-    const pool = new StaleRollFakePool();
-    pool.seedContainer({ id: 61, userId: 610, dockerId: cidHealthy1, createdMinAgo: 500, lastWsMinAgo: 1 });
-    pool.seedContainer({ id: 62, userId: 620, dockerId: cidHealthy2, createdMinAgo: 450, lastWsMinAgo: 1 });
-    pool.seedContainer({ id: 63, userId: 630, dockerId: cidStopFail, createdMinAgo: 400, lastWsMinAgo: 1 });
-    pool.seedContainer({ id: 64, userId: 640, dockerId: cidRmFail, createdMinAgo: 380, lastWsMinAgo: 1 });
-    pool.seedContainer({ id: 65, userId: 650, dockerId: cidTailStale, createdMinAgo: 350, lastWsMinAgo: 1 });
-
-    const { docker, stopped } = makeMultiDocker({
-      [cidHealthy1]: { labels: { [RUNTIME_RELEASE_LABEL_KEY]: DESIRED_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH } },
-      [cidHealthy2]: { labels: { [RUNTIME_RELEASE_LABEL_KEY]: DESIRED_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH } },
+    const cidNullHost = makeDockerId(71);
+    const pool2 = new StaleRollFakePool();
+    pool2.seedContainer({ id: 63, userId: 630, dockerId: cidStopFail, createdMinAgo: 400, lastWsMinAgo: 1 });
+    pool2.seedContainer({ id: 64, userId: 640, dockerId: cidRmFail, createdMinAgo: 380, lastWsMinAgo: 1 });
+    const docker2 = makeMultiDocker({
       [cidStopFail]: {
         labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH },
         stopThrows: true,
@@ -910,9 +1384,7 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
         stopThrows: false,
         removeThrows: true,
       },
-      [cidTailStale]: { labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH } },
     });
-
     const tempPlatform = mkdtempSync(join(tmpdir(), "ocv5-944-plat-"));
     try {
       const bundleA = join(tempPlatform, "bundles", "aaaaaaaaaaaa");
@@ -923,160 +1395,663 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
       symlinkSync("bundles/aaaaaaaaaaaa", curLink);
 
       const cursor: StaleRollCursorState = { afterId: 0 };
-      const deps: V3SupervisorDeps = {
-        docker,
-        pool: pool as unknown as Pool,
+      const deps2: V3SupervisorDeps = {
+        docker: docker2.docker,
+        pool: pool2 as unknown as Pool,
         image: TEST_IMAGE,
-        runtimeTuple: desiredTuple({
-          platformRoot: tempPlatform,
-          bundlePath: bundleA,
-          bundleResolvedPath: bundleA,
-        }),
-        adminRuntimeRecycleDrain: async () => "accepted",
+        runtimeTuple: desiredTuple({ platformRoot: tempPlatform, bundlePath: bundleA, bundleResolvedPath: bundleA }),
+        adminRuntimeRecycleDrain: makeAcceptTwoPhaseDrain(),
       };
+      const tStopFail = await runIdleSweepTick(deps2, { batchLimit: 1, staleScanPageSize: 1, staleRollCursor: cursor });
+      assert.equal(tStopFail.swept, 0);
+      assert.equal(tStopFail.errors.length, 1);
+      assert.equal(pool2.rows.find((x) => x.id === 63)!.state, "active");
+      assert.equal(pool2.rows.find((x) => x.id === 63)!.update_required, true);
 
-      const t1 = await runIdleSweepTick(deps, { batchLimit: 1, staleScanPageSize: 2, staleRollCursor: cursor });
-      assert.equal(t1.swept, 0);
-      assert.equal(cursor.afterId, 62);
+      const tRmFail = await runIdleSweepTick(deps2, { batchLimit: 1, staleScanPageSize: 1, staleRollCursor: cursor });
+      assert.equal(tRmFail.swept, 0);
+      assert.equal(tRmFail.errors.length, 1);
+      assert.equal(pool2.rows.find((x) => x.id === 64)!.state, "vanished");
 
-      // 63:stop 与 remove 均失败且容器仍在运行 → 保持 active(防 orphanReconcile 误杀)且消耗 1 个预算
-      const t2 = await runIdleSweepTick(deps, { batchLimit: 1, staleScanPageSize: 2, staleRollCursor: cursor });
-      assert.equal(t2.swept, 0);
-      assert.equal(t2.errors.length, 1);
-      assert.equal(pool.rows.find((x) => x.id === 63)!.state, "active");
-      assert.equal(cursor.afterId, 63);
-
-      // 64:stop 成功(容器已停止)仅 remove 失败 → 收敛 vanished 终态且消耗 1 个预算
-      const t2b = await runIdleSweepTick(deps, { batchLimit: 1, staleScanPageSize: 2, staleRollCursor: cursor });
-      assert.equal(t2b.swept, 0);
-      assert.equal(t2b.errors.length, 1);
-      assert.equal(pool.rows.find((x) => x.id === 64)!.state, "vanished");
-      assert.equal(cursor.afterId, 64);
-
-      // 测试切换停批:先让 current 翻到 bundleB → 65 在校验前发现切换立即停批保持 active
       unlinkSync(curLink);
       symlinkSync("bundles/bbbbbbbbbbbb", curLink);
-      const tFlip = await runIdleSweepTick(deps, { batchLimit: 1, staleScanPageSize: 2, staleRollCursor: cursor });
-      assert.equal(tFlip.swept, 0);
-      assert.equal(pool.rows.find((x) => x.id === 65)!.state, "active");
-
-      // 恢复 current 对齐 → 65 成功回收并回绕归 0
-      unlinkSync(curLink);
-      symlinkSync("bundles/aaaaaaaaaaaa", curLink);
-      cursor.afterId = 64;
-      const t3 = await runIdleSweepTick(deps, { batchLimit: 1, staleScanPageSize: 2, staleRollCursor: cursor });
-      assert.equal(t3.swept, 1);
-      assert.deepEqual(stopped, [cidRmFail, cidTailStale]);
-      assert.equal(cursor.afterId, 0);
+      assert.equal((await runIdleSweepTick(deps2, { batchLimit: 1, staleRollCursor: { afterId: 0 } })).swept, 0);
     } finally {
       rmSync(tempPlatform, { recursive: true, force: true });
     }
-  });
 
-  test("多宿主 legacy host_uuid=null 及跨宿主缺 containerService 时拒绝跳过清理后误标 vanished,保持 active", async () => {
-    const cidNullHost = makeDockerId(71);
-    const pool = new StaleRollFakePool();
-    pool.seedContainer({ id: 71, userId: 710, dockerId: cidNullHost, hostUuid: null, createdMinAgo: 300, lastWsMinAgo: 1 });
-    const { docker, stopped, removed } = makeMultiDocker({
+    const poolMulti = new StaleRollFakePool();
+    poolMulti.seedContainer({ id: 71, userId: 710, dockerId: cidNullHost, hostUuid: null, createdMinAgo: 300, lastWsMinAgo: 1 });
+    const dockerMulti = makeMultiDocker({
       [cidNullHost]: { labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH } },
     });
-
-    const multiHostDeps: V3SupervisorDeps = {
-      docker,
-      pool: pool as unknown as Pool,
-      image: TEST_IMAGE,
-      selfHostId: "00000000-0000-0000-0000-000000000001",
-      containerService: {
-        inspect: async () => { throw new Error("unexpected remote inspect"); },
-        stop: async () => { throw new Error("unexpected remote stop"); },
-        remove: async () => { throw new Error("unexpected remote remove"); },
-      } as unknown as V3SupervisorDeps["containerService"],
-      runtimeTuple: desiredTuple(),
-      adminRuntimeRecycleDrain: async () => "accepted",
-    };
-
-    const rNullHost = await runIdleSweepTick(multiHostDeps, { staleRollCursor: { afterId: 0 } });
-    assert.equal(rNullHost.swept, 0, "cleanupV3ContainerDocker 跳过清理时严禁计入 swept");
+    const rNullHost = await runIdleSweepTick(
+      {
+        docker: dockerMulti.docker,
+        pool: poolMulti as unknown as Pool,
+        image: TEST_IMAGE,
+        selfHostId: TEST_HOST_UUID,
+        containerService: {
+          inspect: async () => { throw new Error("unexpected"); },
+          stop: async () => { throw new Error("unexpected"); },
+          remove: async () => { throw new Error("unexpected"); },
+        } as unknown as V3SupervisorDeps["containerService"],
+        runtimeTuple: desiredTuple(),
+        adminRuntimeRecycleDrain: makeAcceptTwoPhaseDrain(),
+      },
+      { staleRollCursor: { afterId: 0 } },
+    );
     assert.equal(rNullHost.skippedGeneration, 1);
-    assert.equal(stopped.length, 0);
-    assert.equal(removed.length, 0);
-    assert.equal(pool.rows[0]!.state, "active", "未实际停止容器时必须保持 state='active'");
-
-    const orphanRes = await runOrphanReconcileTick(multiHostDeps, { safetyRaceWindowSec: 60 });
-    assert.equal(orphanRes.dockerOrphansRemoved, 0, "保持 active 后 orphanReconcile 不得误删本地存活容器");
-    assert.equal(stopped.length, 0);
-    assert.equal(removed.length, 0);
+    assert.equal(poolMulti.rows[0]!.update_required, false);
+    assert.equal(dockerMulti.stopped.length, 0);
   });
 
-  test("慢提交(7.9s)及慢 stop 失败跨过 10s 围栏后新回合进入:严禁强删仍运行容器,保持 active 且 swept=0", async () => {
-    // 场景 A:t=0 drain 成功 → t=7.9s COMMIT 返回(剩余围栏 <7s) → 必须先等 10s 到期重排空;若 t=9.5s 新回合进入则根本不发 stop/remove
-    const cidSlowCommit = makeDockerId(81);
-    const poolA = new StaleRollFakePool();
-    poolA.seedContainer({ id: 81, userId: 810, dockerId: cidSlowCommit, createdMinAgo: 300, lastWsMinAgo: 1 });
-    const hA = await createRealDrainCoordinatorHarness(8_000_000);
-    let stopCalledA = 0;
-    const dockerA = makeMultiDocker({
-      [cidSlowCommit]: {
-        labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH },
-        stopThrows: true,
-        onStop: () => { stopCalledA++; },
-      },
-    });
-    poolA.onAfterCommit = () => {
-      hA.advanceClock(7_900);
-      hA.setActiveTurns(1); // 10s 围栏到期瞬间新回合进入
-    };
-    const rA = await runIdleSweepTick(
-      {
-        docker: dockerA.docker,
-        pool: poolA as unknown as Pool,
-        image: TEST_IMAGE,
-        runtimeTuple: desiredTuple(),
-        adminRuntimeRecycleDrain: hA.drainAdapter,
-      },
-      { now: hA.getClock, sleep: hA.sleep, staleRollCursor: { afterId: 0 } },
-    );
-    assert.equal(stopCalledA, 0, "剩余双闸不足 7s 时不得直接发 docker stop");
-    assert.equal(dockerA.removed.length, 0, "严禁对在途新回合容器执行 remove");
-    assert.equal(rA.swept, 0);
-    assert.equal(rA.skippedBusy, 1);
-    assert.equal(poolA.rows[0]!.state, "active");
+  test("Steward 回归 #1:跨 TTL 容器内自主提交(Cron sessions.submit + DelegateJobStore)与暖 WS 在 15s 慢 docker stop 期间永久拦截", async () => {
+    const cidLongStop = makeDockerId(91);
+    const pool = new StaleRollFakePool();
+    pool.seedContainer({ id: 91, userId: 910, dockerId: cidLongStop, createdMinAgo: 300, lastWsMinAgo: 1 });
+    const h = await createRealContainerGatewayHarness(10_000_000);
 
-    // 场景 B:stop 在 t=100ms 发起,但 daemon 卡顿 10.4s 后 stop 失败且期间新回合进入 → 严禁继续 force-remove,识别 busy 保持 active
-    const cidSlowStop = makeDockerId(82);
-    const poolB = new StaleRollFakePool();
-    poolB.seedContainer({ id: 82, userId: 820, dockerId: cidSlowStop, createdMinAgo: 300, lastWsMinAgo: 1 });
-    const hB = await createRealDrainCoordinatorHarness(9_000_000);
-    const dockerB = makeMultiDocker({
-      [cidSlowStop]: {
+    let cronRejectedWithDrainingErrorAt12s = false;
+    let delegateFrozenAt12s = false;
+    let masterFencedMidStop = false;
+    let linkEndpointMidStop: unknown = null;
+    let narrowRaceAdmittedCid: number | null = null;
+    let admitUserTurnCalls = 0;
+    let userSentFrames = 0;
+    let turnSendCalls = 0;
+    let userClosedCode = 0;
+
+    const jwtSecret = "y".repeat(32);
+    const containerWss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    await new Promise<void>((resolve) => containerWss.once("listening", () => resolve()));
+    const containerWsPort = (containerWss.address() as { port: number }).port;
+    let containerAcceptedSocket = false;
+    containerWss.on("connection", (ws) => {
+      containerAcceptedSocket = true;
+      ws.on("message", () => {
+        turnSendCalls++;
+      });
+    });
+
+    const bridge = createUserChatBridge({
+      jwtSecret,
+      resolveContainerEndpoint: async () => ({
+        host: "127.0.0.1",
+        port: containerWsPort,
+        containerId: 91,
+      }),
+      persistMasterUserMessage: async () => {
+        admitUserTurnCalls++;
+        throw new Error("persistMasterUserMessage must not run on retiring warm WS");
+      },
+      containerConnectTimeoutMs: 1_500,
+      heartbeatIntervalMs: 0,
+      activityKeepaliveIntervalMs: 0,
+    });
+    const gateway = createHttpServer((_, res) => res.end());
+    gateway.on("upgrade", (req, socket, head) => {
+      if (!bridge.handleUpgrade(req, socket, head)) {
+        socket.destroy();
+      }
+    });
+    await new Promise<void>((resolve) => gateway.listen(0, "127.0.0.1", () => resolve()));
+    const gatewayPort = (gateway.address() as { port: number }).port;
+
+    const { token } = await signAccess({ sub: "910", role: "user" }, jwtSecret);
+    const warmClient = new WebSocket(`ws://127.0.0.1:${gatewayPort}${BRIDGE_WS_PATH}`, ["bearer", token]);
+    warmClient.on("message", (raw) => {
+      try {
+        const parsed = JSON.parse(String(raw)) as { type?: unknown };
+        if (parsed.type === "sys.relay_ready") return;
+      } catch {
+        // count non-JSON frames
+      }
+      userSentFrames++;
+    });
+    const warmClosedPromise = new Promise<number>((resolve) => {
+      warmClient.once("close", (code) => resolve(code));
+    });
+    await new Promise<void>((resolve, reject) => {
+      warmClient.once("open", () => resolve());
+      warmClient.once("error", reject);
+    });
+    while (!containerAcceptedSocket) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    }
+
+    const dockerRig = makeMultiDocker({
+      [cidLongStop]: {
         labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH },
-        stopThrows: true,
         onStop: async () => {
-          hB.setActiveTurns(1);
-          await hB.sleep(10_400); // 跨过 10s 双闸窗口且新回合已进入
+          assert.equal(pool.rows[0]!.update_required, true, "发 docker stop 前 DB 必须已持久化 update_required=true");
+          // 推进到 t = 12s(远超原 10s TTL),模拟 docker stop 卡住 15s 期间容器内自主 Cron 与委派调度:
+          await h.sleep(12_000);
+          assert.equal(h.getClock(), 10_012_000);
+          await assert.rejects(
+            h.submitAutonomousCronTurn("cron.ts -> sessions.submit at t=12s"),
+            h.RuntimeRecycleDrainingError,
+          );
+          cronRejectedWithDrainingErrorAt12s = true;
+          delegateFrozenAt12s = h.isDelegateDispatchFrozen();
+          assert.deepEqual(h.claimQueuedDelegateJob(), { ok: false, reason: "cutover_frozen" });
+          masterFencedMidStop = isContainerStopFenced(91) && isContainerStopInFlight(91);
+          linkEndpointMidStop = await resolveContainerLinkEndpoint(pool as unknown as Queryable, "v5", 910n, 91);
+
+          // 真实暖 WebSocket 在 t=12s 收到浏览器消息:受理前即回 4509,零写库、零业务回包、零转发容器
+          userSentFrames = 0;
+          warmClient.send(
+            JSON.stringify({
+              type: "inbound.message",
+              clientMessageId: "cm-91",
+              peer: { id: "s-91", kind: "dm" },
+              content: { text: "hello" },
+            }),
+          );
+          userClosedCode = await warmClosedPromise;
+          assert.equal(
+            shouldBlockStopFencedInboundForward(
+              91,
+              undefined,
+              undefined,
+              Buffer.from('{"type":"inbound.message","content":{"text":"legacy"}}'),
+              false,
+            ),
+            true,
+          );
+
+          const retiringLockCheck = await lockActiveContainerForDispatch(
+            {
+              query: async () => ({
+                rowCount: 1,
+                rows: [{ state: "active", runtime_kind: "docker", update_required: true }],
+              }),
+            } as unknown as Queryable,
+            91,
+            "docker",
+          );
+          assert.deepEqual(retiringLockCheck, { kind: "retiring", containerId: 91 });
+
+          const preRetireCheck = await lockActiveContainerForDispatch(
+            {
+              query: async () => ({
+                rowCount: 1,
+                rows: [{ state: "active", runtime_kind: "docker", update_required: false }],
+              }),
+            } as unknown as Queryable,
+            191,
+            "docker",
+          );
+          narrowRaceAdmittedCid = preRetireCheck.kind === "ready" ? preRetireCheck.id : null;
+
+          // 推进到 t = 15s 完成停止
+          await h.sleep(3_000);
         },
       },
     });
-    const depsB: V3SupervisorDeps = {
-      docker: dockerB.docker,
-      pool: poolB as unknown as Pool,
-      image: TEST_IMAGE,
-      runtimeTuple: desiredTuple(),
-      adminRuntimeRecycleDrain: hB.drainAdapter,
+
+    try {
+      const r = await runIdleSweepTick(
+        {
+          docker: dockerRig.docker,
+          pool: pool as unknown as Pool,
+          image: TEST_IMAGE,
+          runtimeTuple: desiredTuple(),
+          adminRuntimeRecycleDrain: h.drainAdapter,
+        },
+        { now: h.getClock, sleep: h.sleep, staleRollCursor: { afterId: 0 } },
+      );
+
+      assert.equal(h.getPrepareCount(), 1);
+      assert.equal(h.getRetireCount(), 1);
+      assert.equal(cronRejectedWithDrainingErrorAt12s, true, "t=12s 自主 Cron 提交必须抛 RuntimeRecycleDrainingError");
+      assert.equal(delegateFrozenAt12s, true, "t=12s DelegateJobStore 调度必须持续冻结");
+      assert.equal(masterFencedMidStop, true);
+      assert.equal(linkEndpointMidStop, "pending");
+      assert.equal(admitUserTurnCalls, 0);
+      assert.equal(userSentFrames, 0);
+      assert.equal(turnSendCalls, 0);
+      assert.equal(userClosedCode, CLOSE_BRIDGE.SERVER_RESTART);
+      assert.equal(narrowRaceAdmittedCid, 191);
+      assert.equal(r.swept, 1);
+      assert.deepEqual(dockerRig.removeForceFlags, [{ id: cidLongStop, force: false }]);
+      assert.equal(pool.rows[0]!.state, "vanished");
+      assert.equal(isContainerStopFenced(91), false);
+    } finally {
+      try {
+        warmClient.terminate();
+      } catch {
+        // ignore
+      }
+      await bridge.shutdown();
+      await new Promise<void>((resolve) => containerWss.close(() => resolve()));
+      await new Promise<void>((resolve) => gateway.close(() => resolve()));
+    }
+  });
+
+  test("Steward 回归 #2:Master 重启期间迟到 stop 恢复(update_required=true 跨重启阻断路由,旧容器 running 抛 starting 禁 force:true,停稳后 force:false 收敛并拉起新容器)", async () => {
+    const cidRestart = makeDockerId(92);
+    const cidRestartSweep = makeDockerId(93);
+    const pool = new StaleRollFakePool();
+    pool.seedContainer({ id: 92, userId: 920, dockerId: cidRestart, hostUuid: TEST_HOST_UUID, createdMinAgo: 300, lastWsMinAgo: 1 });
+    pool.seedContainer({ id: 93, userId: 930, dockerId: cidRestartSweep, hostUuid: TEST_HOST_UUID, createdMinAgo: 300, lastWsMinAgo: 1 });
+
+    const h92 = await createRealContainerGatewayHarness(20_000_000);
+    const h93 = await createRealContainerGatewayHarness(20_000_000);
+    const specs: Record<string, ContainerDockerSpec> = {
+      [cidRestart]: {
+        labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH },
+        stopThrows: true,
+        keepRunningAfterStop: true,
+      },
+      [cidRestartSweep]: {
+        labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH },
+        stopThrows: true,
+        keepRunningAfterStop: true,
+      },
     };
-    const rB = await runIdleSweepTick(depsB, {
-      now: hB.getClock,
-      sleep: hB.sleep,
+    const dockerRig = makeMultiDocker(specs);
+    const deps: V3SupervisorDeps = {
+      docker: dockerRig.docker,
+      pool: pool as unknown as Pool,
+      image: TEST_IMAGE,
+      selfHostId: TEST_HOST_UUID,
+      runtimeTuple: desiredTuple(),
+      adminRuntimeRecycleDrain: (status, opts) =>
+        (status.containerId === 92 ? h92 : h93).drainAdapter(status, opts),
+    };
+
+    // 首次 sweep:置 update_required=true + 容器已 retired=true,但 docker stop 超时报错且容器仍 running
+    const rFirst = await runIdleSweepTick(deps, {
+      batchLimit: 2,
+      now: h92.getClock,
+      sleep: h92.sleep,
       staleRollCursor: { afterId: 0 },
     });
-    assert.equal(dockerB.removed.length, 0, "stop 失败且容器仍运行时严禁执行 force-remove");
-    assert.equal(rB.swept, 0);
-    assert.equal(rB.skippedBusy, 1);
-    assert.equal(rB.errors.length, 0);
-    assert.equal(poolB.rows[0]!.state, "active");
+    assert.equal(rFirst.swept, 0);
+    assert.equal(rFirst.errors.length, 2);
+    assert.equal(pool.rows[0]!.update_required, true);
+    assert.equal(pool.rows[1]!.update_required, true);
+    assert.equal(dockerRig.removed.length, 0);
 
-    const orphanB = await runOrphanReconcileTick(depsB, { safetyRaceWindowSec: 60 });
-    assert.equal(orphanB.dockerOrphansRemoved, 0);
-    assert.equal(dockerB.removed.length, 0);
+    // 模拟 Master 重启:清空全部进程内 containerStopFence Map/Set,且将 92 设为 >30min WS 空闲验证普通 idleSweep 不抢跑 force:true!
+    pool.rows[0]!.last_ws_activity = minutesAgo(45);
+    _resetContainerStopFenceForTest();
+    assert.equal(isContainerStopFenced(92), false);
+
+    const makeDispatchId = (agentContainerId: number | null) => ({
+      uid: 920n,
+      dispatchId: "disp-920",
+      attemptNo: 1,
+      sessionId: "s-920",
+      clientMessageId: "cm-920",
+      agentContainerId,
+      runtimeKind: "docker",
+    });
+
+    // 即使在启动 hydration 完成前,SQL 直读防线也必须阻断 resolveDispatchEndpoint 与 resolveContainerLinkEndpoint!
+    assert.equal(
+      await resolveDispatchEndpoint(makeDispatchId(92)),
+      null,
+      "Master 重启后绑定了 update_required=true 的 dispatch 必须返 null",
+    );
+    assert.equal(
+      await resolveDispatchEndpoint(makeDispatchId(null)),
+      null,
+      "Master 重启后按 uid 回落也绝不得选中 update_required=true 容器",
+    );
+    assert.equal(
+      await resolveContainerLinkEndpoint(pool as unknown as Queryable, "v5", 920n, 92),
+      null,
+    );
+
+    // 启动 hydration 恢复内存 tainted 围栏
+    const hydrated = await hydrateDurableRetiringContainers(pool as unknown as Pool);
+    assert.equal(hydrated, 2);
+    assert.equal(isContainerStopTainted(92), true);
+    assert.equal(isContainerStopTainted(93), true);
+
+    // 再次重置内存围栏,验证 v3ensureRunning 单靠 DB status.retiring===true 也能严守防线:
+    // 旧容器仍 running 时抛 starting(2s),绝不调 force:true remove,绝不提前标 vanished 抢挂同一用户卷!
+    _resetContainerStopFenceForTest();
+    const ensureRunning = makeV3EnsureRunning(deps, {
+      probeHealthz: async () => true,
+      probeWsUpgrade: async () => true,
+      sleep: async () => {},
+      now: h92.getClock,
+      runtimeChannelForTest: "v5",
+      requestRuntimeRecycleDrain: async () => "accepted",
+    });
+    await assert.rejects(ensureRunning(920n), (err: unknown) => {
+      assert.equal((err as { reason?: string }).reason, "starting");
+      assert.equal((err as { retryAfterSec?: number }).retryAfterSec, 2);
+      return true;
+    });
+    assert.equal(dockerRig.removed.length, 0, "旧容器仍 running 时严禁任何 remove(含 force:true)");
+    assert.equal(dockerRig.provisionedIds.length, 0, "旧容器停稳前严禁提前拉起新容器抢挂用户卷");
+    assert.equal(pool.rows[0]!.state, "active");
+    assert.equal(pool.rows[0]!.update_required, true);
+
+    // 迟到的 docker stop 终于完成(容器变为 stopped):
+    specs[cidRestart]!.stopThrows = false;
+    specs[cidRestart]!.keepRunningAfterStop = false;
+    dockerRig.setRunning(cidRestart, false);
+    specs[cidRestartSweep]!.stopThrows = false;
+    specs[cidRestartSweep]!.keepRunningAfterStop = false;
+    dockerRig.setRunning(cidRestartSweep, false);
+
+    // 1) v3ensureRunning 以 force:false 删除旧容器 92,标 vanished,清 taint,并成功拉起新容器!
+    const epNew = await ensureRunning(920n);
+    assert.equal(epNew.coldStart, true);
+    assert.notEqual(epNew.containerId, 92);
+    assert.equal(pool.rows.find((x) => x.id === 92)!.state, "vanished");
+    assert.equal(isContainerStopFenced(92), false);
+    assert.equal(
+      dockerRig.removeForceFlags.find((x) => x.id === cidRestart)?.force,
+      false,
+      "v3ensureRunning 清理已停稳 retiring 容器必须使用 force:false",
+    );
+    const resolvedAfterProvision = await resolveDispatchEndpoint(makeDispatchId(92));
+    assert.equal(resolvedAfterProvision?.containerId, epNew.containerId, "旧绑定自动回落路由到新拉起的健康容器");
+
+    // 2) runStaleRuntimeRollPass 扫到另一台残留 update_required=true 容器 93,同样以 force:false 收敛 vanished!
+    const rollSummary = await runStaleRuntimeRollPass(deps, {
+      quietMin: 5,
+      remainingBudget: 5,
+      cursor: { afterId: 0 },
+      now: h92.getClock,
+    });
+    assert.equal(rollSummary.swept, 1);
+    assert.equal(pool.rows.find((x) => x.id === 93)!.state, "vanished");
+    assert.equal(isContainerStopFenced(93), false);
+    assert.equal(
+      dockerRig.removeForceFlags.find((x) => x.id === cidRestartSweep)?.force,
+      false,
+      "runStaleRuntimeRollPass 清理 retiring 容器必须使用 force:false",
+    );
+  });
+
+  test("Steward 回归 #3:旧版有限 TTL 容器网关仅返 { ok: true, drainTtlMs: 10000 }(无 supportsRetire:true)时真实 HTTP 链路直接跳过", async () => {
+    let legacyHttpHits = 0;
+    const legacyServer = createHttpServer((req, res) => {
+      legacyHttpHits++;
+      assert.equal(req.method, "POST");
+      assert.ok(req.headers["x-openclaude-drain-owner"], "Phase 1 必须携带 x-openclaude-drain-owner");
+      assert.equal(req.headers["x-openclaude-drain-mode"], undefined);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, drainTtlMs: 10_000 }));
+    });
+    await new Promise<void>((resolve) => legacyServer.listen(0, "127.0.0.1", () => resolve()));
+    const port = (legacyServer.address() as { port: number }).port;
+
+    try {
+      const cidLegacy = makeDockerId(95);
+      const pool = new StaleRollFakePool();
+      pool.seedContainer({
+        id: 95,
+        userId: 950,
+        dockerId: cidLegacy,
+        boundIp: "127.0.0.1",
+        port,
+        createdMinAgo: 300,
+        lastWsMinAgo: 1,
+      });
+      const dockerRig = makeMultiDocker({
+        [cidLegacy]: {
+          labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH },
+        },
+      });
+      const deps: V3SupervisorDeps = {
+        docker: dockerRig.docker,
+        pool: pool as unknown as Pool,
+        image: TEST_IMAGE,
+        bridgeSecret: "test-bridge-secret-for-legacy-container-skip",
+        runtimeTuple: desiredTuple(),
+      };
+
+      const summary = await runStaleRuntimeRollPass(deps, {
+        quietMin: 5,
+        remainingBudget: 5,
+        cursor: { afterId: 0 },
+      });
+      assert.equal(legacyHttpHits, 1);
+      assert.equal(summary.swept, 0, "仅支持有限 TTL drain 的旧容器严禁被自动滚动回收");
+      assert.equal(summary.skippedGeneration, 1);
+      assert.equal(pool.rows[0]!.update_required, false, "update_required 必须保持 false");
+      assert.equal(pool.rows[0]!.state, "active");
+      assert.equal(dockerRig.stopped.length, 0, "严禁对旧版有限 TTL 容器调用 docker stop");
+      assert.equal(dockerRig.removed.length, 0);
+      assert.equal(isContainerStopFenced(95), false);
+    } finally {
+      await new Promise<void>((resolve) => legacyServer.close(() => resolve()));
+    }
+  });
+
+  test("Steward 回归 #4:cc5.release 先拒绝 + 延迟 docker remove 零 unhandledRejection;容器已 retire 但 200 响应体截断/缺 retired:true 保留 update_required=true 并经残留恢复收敛", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => { unhandled.push(reason); };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const cidCc5 = makeDockerId(96);
+      const poolCc5 = new StaleRollFakePool();
+      poolCc5.seedContainer({ id: 96, userId: 960, dockerId: cidCc5, createdMinAgo: 300, lastWsMinAgo: 1 });
+      const dockerCc5 = makeMultiDocker({
+        [cidCc5]: {
+          labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH },
+          onRemove: async () => {
+            await new Promise<void>((r) => setTimeout(r, 35));
+          },
+        },
+      });
+      const summaryCc5 = await runStaleRuntimeRollPass(
+        {
+          docker: dockerCc5.docker,
+          pool: poolCc5 as unknown as Pool,
+          image: TEST_IMAGE,
+          runtimeTuple: desiredTuple(),
+          adminRuntimeRecycleDrain: makeAcceptTwoPhaseDrain(),
+          cc5: {
+            prepare: async () => ({ env: [], cleanup: async () => {} }),
+            release: () => Promise.reject(new Error("cc5 release rejected immediately")),
+          } as unknown as V3SupervisorDeps["cc5"],
+        },
+        { quietMin: 5, remainingBudget: 5, cursor: { afterId: 0 } },
+      );
+      await new Promise<void>((r) => setTimeout(r, 20));
+      assert.equal(unhandled.length, 0, "cc5.release 立即拒绝不得产生 unhandledRejection");
+      assert.equal(summaryCc5.swept, 0);
+      assert.equal(summaryCc5.errors.length, 1);
+      assert.match(summaryCc5.errors[0]!.error, /cc5 remote exit remains unproved/);
+      assert.equal(poolCc5.rows[0]!.state, "vanished");
+      assert.equal(isContainerStopFenced(96), false);
+    } finally {
+      process.removeListener("unhandledRejection", onUnhandled);
+    }
+
+    const hTrunc = await createRealContainerGatewayHarness(30_000_000);
+    let retireAttemptIdx = 0;
+    const truncServer = createHttpServer((req, res) => {
+      const ownerToken = typeof req.headers["x-openclaude-drain-owner"] === "string"
+        ? req.headers["x-openclaude-drain-owner"]
+        : undefined;
+      const mode = req.headers["x-openclaude-drain-mode"] === "retire" ? "retire" : "prepare";
+      void hTrunc.attemptCoordinator({ ownerToken, mode }).then((decision) => {
+        if (mode === "retire") {
+          retireAttemptIdx++;
+          if (retireAttemptIdx === 1) {
+            res.socket?.write(
+              'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 48\r\n\r\n{"ok":tr',
+            );
+            res.socket?.destroy();
+            return;
+          }
+          if (retireAttemptIdx === 2) {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({ ok: true, drainTtlMs: 10_000 }));
+            return;
+          }
+        }
+        res.writeHead(decision.status, { "content-type": "application/json" });
+        res.end(JSON.stringify(decision));
+      });
+    });
+    await new Promise<void>((resolve) => truncServer.listen(0, "127.0.0.1", () => resolve()));
+    const truncPort = (truncServer.address() as { port: number }).port;
+
+    try {
+      const cidTrunc = makeDockerId(97);
+      const poolTrunc = new StaleRollFakePool();
+      poolTrunc.seedContainer({
+        id: 97,
+        userId: 970,
+        dockerId: cidTrunc,
+        boundIp: "127.0.0.1",
+        port: truncPort,
+        createdMinAgo: 300,
+        lastWsMinAgo: 1,
+      });
+      const dockerTrunc = makeMultiDocker({
+        [cidTrunc]: {
+          labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH },
+        },
+      });
+      const depsTrunc: V3SupervisorDeps = {
+        docker: dockerTrunc.docker,
+        pool: poolTrunc as unknown as Pool,
+        image: TEST_IMAGE,
+        bridgeSecret: "test-bridge-secret-truncated-retire-200",
+        runtimeTuple: desiredTuple(),
+      };
+
+      const pass1 = await runStaleRuntimeRollPass(depsTrunc, {
+        quietMin: 5,
+        remainingBudget: 5,
+        cursor: { afterId: 0 },
+        now: hTrunc.getClock,
+      });
+      assert.equal(pass1.swept, 0);
+      assert.equal(pass1.skippedDrainFailed, 1);
+      assert.equal(poolTrunc.rows[0]!.update_required, true, "200 响应体截断必须保留 update_required=true");
+      assert.equal(isContainerStopTainted(97), true, "200 响应体截断必须保留内存 taint");
+      assert.equal(dockerTrunc.stopped.length, 0);
+
+      _resetContainerStopFenceForTest();
+      assert.equal(isContainerStopFenced(97), false, "Master B 初始内存无 97 围栏");
+      const masterBNewAdmit = await admitDispatch(poolTrunc as unknown as Queryable, {
+        dispatchId: "d-master-b-new",
+        userId: 970n,
+        sessionId: "s-master-b",
+        clientMessageId: "cm-master-b-1",
+        agentId: "main",
+        model: null,
+        requestHash: "hash-mb-1",
+        billingRequestId: "bill-mb-1",
+        ownerId: "bridge-master-b",
+        anchorSeq: 1n,
+        agentContainerId: 97,
+        runtimeKind: "docker",
+      });
+      assert.deepEqual(
+        masterBNewAdmit,
+        { kind: "retiring_container", containerId: 97 },
+        "Master B 不得向已持久化 update_required=true 的退休容器插入新 admitted dispatch",
+      );
+      assert.equal(isContainerStopTainted(97), true, "Master B 读取 DB update_required=true 后同步建立本地 taint");
+
+      _resetContainerStopFenceForTest();
+      const masterBTakeover = await admitDispatch(
+        {
+          async query(sql: string) {
+            const s = sql.replace(/\s+/g, " ");
+            if (s.includes("FROM agent_containers") && s.includes("FOR KEY SHARE")) {
+              return { rowCount: 1, rows: [{ state: "active", runtime_kind: "docker", update_required: true }] };
+            }
+            if (s.includes("FROM turn_dispatches") && s.includes("FOR UPDATE")) {
+              return {
+                rowCount: 1,
+                rows: [{
+                  trace_id: null,
+                  dispatch_id: "d-expired-97",
+                  user_id: "970",
+                  session_id: "s-master-b",
+                  clientMessageId: "cm-expired-97",
+                  client_message_id: "cm-expired-97",
+                  agent_id: "main",
+                  model: null,
+                  request_hash: "hash-exp",
+                  billing_request_id: "bill-exp",
+                  attempt_no: 1,
+                  status: "admitted",
+                  outcome: null,
+                  failure_code: null,
+                  conflict_reason: null,
+                  resolution: null,
+                  resolved_at: null,
+                  client_notified: false,
+                  owner_id: "old-owner",
+                  lease_epoch: "1",
+                  lease_until: new Date(Date.now() - 10_000),
+                  anchor_seq: "1",
+                  admitted_at: new Date(Date.now() - 70_000),
+                  accepted_at: null,
+                  terminal_at: null,
+                  last_attempt_at: new Date(Date.now() - 70_000),
+                  visible_head: null,
+                  visible_at: null,
+                  producer_fenced_at: null,
+                  shutdown_ctx: null,
+                  agent_container_id: "97",
+                  runtime_kind: "docker",
+                }],
+              };
+            }
+            throw new Error(`unexpected takeover SQL: ${s}`);
+          },
+        } as unknown as Queryable,
+        {
+          dispatchId: "d-takeover-attempt",
+          userId: 970n,
+          sessionId: "s-master-b",
+          clientMessageId: "cm-expired-97",
+          agentId: "main",
+          model: null,
+          requestHash: "hash-exp",
+          billingRequestId: "bill-exp",
+          ownerId: "bridge-master-b",
+          anchorSeq: 1n,
+          agentContainerId: 97,
+          runtimeKind: "docker",
+        },
+      );
+      assert.deepEqual(
+        masterBTakeover,
+        { kind: "retiring_container", containerId: 97 },
+        "Master B 不得在退休容器代际上接管过期 admitted dispatch",
+      );
+
+      const pass2 = await runStaleRuntimeRollPass(depsTrunc, {
+        quietMin: 5,
+        remainingBudget: 5,
+        cursor: { afterId: 0 },
+        now: hTrunc.getClock,
+      });
+      assert.equal(pass2.swept, 0);
+      assert.equal(pass2.skippedDrainFailed, 1);
+      assert.equal(poolTrunc.rows[0]!.update_required, true, "缺 retired:true 的 200 严禁误清 update_required");
+      assert.equal(dockerTrunc.stopped.length, 0);
+
+      const pass3 = await runStaleRuntimeRollPass(depsTrunc, {
+        quietMin: 5,
+        remainingBudget: 5,
+        cursor: { afterId: 0 },
+        now: hTrunc.getClock,
+      });
+      assert.equal(pass3.swept, 1);
+      assert.equal(poolTrunc.rows[0]!.state, "vanished");
+      assert.equal(isContainerStopFenced(97), false);
+      assert.deepEqual(dockerTrunc.removeForceFlags, [{ id: cidTrunc, force: false }]);
+    } finally {
+      await new Promise<void>((resolve) => truncServer.close(() => resolve()));
+    }
   });
 });

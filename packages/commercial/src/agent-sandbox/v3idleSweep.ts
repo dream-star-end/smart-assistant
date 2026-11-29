@@ -244,6 +244,7 @@ export async function selectStaleRows(
       WHERE state = 'active'
         AND c.runtime_channel = $3::text
         AND c.runtime_kind = 'docker'
+        AND c.update_required = false
         AND last_ws_activity IS NOT NULL
         AND last_ws_activity < NOW() - ($1::int * interval '1 minute')
         AND NOT EXISTS (
@@ -287,6 +288,7 @@ async function stillIdleLocked(
         AND runtime_channel = $2::text
         AND runtime_kind = 'docker'
         AND state = 'active'
+        AND update_required = false
         AND last_ws_activity IS NOT NULL
         AND last_ws_activity < NOW() - ($3::int * interval '1 minute')
         AND ${recentTurnPredicate("agent_containers.id", "$3")}

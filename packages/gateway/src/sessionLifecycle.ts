@@ -85,6 +85,7 @@ export interface SessionLifecycleHost {
   _resumeMapWrite: SessionManager['_resumeMapWrite']
   _runtimeRecycleDrainTimer: SessionManager['_runtimeRecycleDrainTimer']
   _runtimeRecycleDrainUntil: SessionManager['_runtimeRecycleDrainUntil']
+  _runtimeRecycleRetired?: SessionManager['_runtimeRecycleRetired']
   _saveResumeMap: SessionManager['_saveResumeMap']
   _sessionIdToKey: SessionManager['_sessionIdToKey']
   awaitPendingPersistence: SessionManager['awaitPendingPersistence']
@@ -1499,45 +1500,40 @@ export async function compactSession(
   }
 }
 
-/**
- * Arm the common submit gate, then synchronously inspect accepted turns.
- * A later submit sees the gate; an earlier submit has already incremented
- * `_activeTurnCount` before its first await.
- */
-export function armRuntimeRecycleDrain(
-  this: SessionLifecycleHost,
-  ttlMs: number,
-): { accepted: boolean; activeTurns: number } {
-  const boundedTtlMs = Number.isFinite(ttlMs)
-    ? Math.min(30_000, Math.max(1_000, Math.floor(ttlMs)))
-    : 10_000
-  this._runtimeRecycleDrainUntil = Date.now() + boundedTtlMs
-  if (this._runtimeRecycleDrainTimer) clearTimeout(this._runtimeRecycleDrainTimer)
-  this._runtimeRecycleDrainTimer = setTimeout(() => this.releaseRuntimeRecycleDrain(), boundedTtlMs)
-  this._runtimeRecycleDrainTimer.unref?.()
-
+type RuntimeRecycleDrainReceiver = { sessions: Map<string, AgentSession>; _runtimeRecycleDrainUntil: number; _runtimeRecycleDrainTimer: ReturnType<typeof setTimeout> | null; _runtimeRecycleRetired?: boolean; releaseRuntimeRecycleDrain(): void }
+function countHostActiveTurns(host: Pick<RuntimeRecycleDrainReceiver, 'sessions'>): number {
   let activeTurns = 0
-  for (const session of this.sessions.values()) {
-    activeTurns += Math.max(0, session._activeTurnCount ?? 0)
-    activeTurns += Math.max(0, session._activeClientTurnCount ?? 0)
-    activeTurns += Math.max(0, session._idleInternalTurns ?? 0)
+  for (const s of host.sessions.values()) activeTurns += Math.max(0, s._activeTurnCount ?? 0) + Math.max(0, s._activeClientTurnCount ?? 0) + Math.max(0, s._idleInternalTurns ?? 0)
+  return activeTurns
+}
+
+export function armRuntimeRecycleDrain(this: RuntimeRecycleDrainReceiver, ttlMs: number): { accepted: boolean; activeTurns: number } {
+  if (this._runtimeRecycleRetired) {
+    const activeTurns = countHostActiveTurns(this)
+    return { accepted: activeTurns === 0, activeTurns }
   }
+  const bounded = Number.isFinite(ttlMs) ? Math.min(30_000, Math.max(1_000, Math.floor(ttlMs))) : 10_000
+  this._runtimeRecycleDrainUntil = Date.now() + bounded
+  if (this._runtimeRecycleDrainTimer) clearTimeout(this._runtimeRecycleDrainTimer)
+  this._runtimeRecycleDrainTimer = setTimeout(() => this.releaseRuntimeRecycleDrain(), bounded)
+  this._runtimeRecycleDrainTimer.unref?.()
+  const activeTurns = countHostActiveTurns(this)
   if (activeTurns > 0) this.releaseRuntimeRecycleDrain()
   return { accepted: activeTurns === 0, activeTurns }
 }
 
+export function retireRuntimeRecycleDrain(this: RuntimeRecycleDrainReceiver): { accepted: boolean; activeTurns: number } {
+  const activeTurns = countHostActiveTurns(this)
+  if (activeTurns > 0 && !this._runtimeRecycleRetired) return { accepted: false, activeTurns }
+  if (this._runtimeRecycleDrainTimer) { clearTimeout(this._runtimeRecycleDrainTimer); this._runtimeRecycleDrainTimer = null }
+  this._runtimeRecycleRetired = true
+  this._runtimeRecycleDrainUntil = Number.MAX_SAFE_INTEGER
+  return { accepted: true, activeTurns: 0 }
+}
 
-/**
- * OCV5-755: compact an idle Box session shortly before its 1h prompt cache
- * expires, while the summary request can still read the cached prefix. Only
- * the newest source counts; any submit in between cancels the timer. Best
- * effort: a gateway restart drops it (nothing is durable before it fires).
- */
-function armIdlePreExpiry(
-  host: SessionLifecycleHost,
-  session: AgentSession,
-  source: { sessionId: string; turnKey: string },
-): void {
+
+/** OCV5-755: compact idle Box session before its 1h prompt cache expires; best-effort across restart. */
+function armIdlePreExpiry(host: SessionLifecycleHost, session: AgentSession, source: { sessionId: string; turnKey: string }): void {
   cancelIdlePreExpiry(session)
   const delay = boxIdlePreExpiryMs(paths.home)
   if (delay <= 0) return

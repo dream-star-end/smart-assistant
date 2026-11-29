@@ -52,7 +52,13 @@ import {
   type V3RuntimeTuple,
   type V3SupervisorDeps,
 } from "../agent-sandbox/index.js";
-import { logCcbBaselineStatus, resolveCcbBaselineReadinessForTuple } from "./ccbBaselineBootstrap.js";
+import {
+  hydrateDurableRetiringContainers,
+  logCcbBaselineStatus,
+  resolveCcbBaselineReadinessForTuple,
+} from "./ccbBaselineBootstrap.js";
+export { hydrateDurableRetiringContainers };
+import { isContainerStopFenced } from "../dispatch/containerStopFence.js";
 import { V3_CONTAINER_PORT } from "../agent-sandbox/v3supervisor.js";
 import { makeWorkspacePreparation } from "../agent-sandbox/workspacePreparation.js";
 import { scopeFromAuthz, type makeLoadUserModelAuthz } from "../auth/userModelAuthz.js";
@@ -608,6 +614,7 @@ export function assembleV3SupervisorCore(deps: {
   });
 
   logCcbBaselineStatus(baselineDir, resolved, optionalFlagOn);
+  void hydrateDurableRetiringContainers(v3Deps.pool);
 
   return { v3Docker, v3Deps, cc5Runtime, legacyRetirementGate };
 }
@@ -753,13 +760,13 @@ export function buildContainerHelpersAndPreview(deps: {
                FROM agent_containers ac
                LEFT JOIN compute_hosts ch ON ch.id = ac.host_uuid
               WHERE ac.user_id = $1 AND ac.state = 'active' AND ac.runtime_channel = $2
-                AND ac.runtime_kind = 'docker'
+                AND ac.runtime_kind = 'docker' AND ac.update_required = false
                 AND ac.bound_ip IS NOT NULL AND ac.port IS NOT NULL
               ORDER BY ac.updated_at DESC LIMIT 1`,
             [uid.toString(), getRuntimeChannel()],
           );
           const row = r.rows[0];
-          if (!row || !row.bound_ip || row.port === null) return null;
+          if (!row || !row.bound_ip || row.port === null || isContainerStopFenced(Number(row.id))) return null;
           const isRemoteHost = row.host_name !== null && row.host_name !== "self";
           return {
             host: row.bound_ip,

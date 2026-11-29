@@ -1,9 +1,14 @@
 /**
- * Planned v5 runtime recycle drain.
+ * Planned v5 runtime recycle drain & two-phase permanent retire latch.
  *
- * The host may replace a stale runtime only after both in-memory admission
- * gates are armed and the durable inbox proves that no model turn is still in
- * `running`. A non-200 result always means "defer recycle" to the supervisor.
+ * Phase 1 (`prepare`, default): arms bounded TTL admission gates and verifies no
+ * active ingress, session turn, durable inbox turn, or running delegate job exists.
+ * Responds `{ ok: true, drainTtlMs, supportsRetire: true }` when `ownerToken` is set.
+ *
+ * Phase 2 (`retire`, `mode === 'retire'`): once Master has persisted `update_required = true`
+ * for the container generation, the matching `ownerToken` latches gateway ingress,
+ * `SessionManager` autonomous/direct submits (Cron, external turns), and `DelegateJobStore`
+ * dispatch permanently (`Number.MAX_SAFE_INTEGER`) before Master issues irreversible `docker stop`.
  */
 
 export interface RuntimeRecycleDrainDeps {
@@ -12,9 +17,11 @@ export interface RuntimeRecycleDrainDeps {
   armGatewayDrain: (until: number) => void
   isGatewayDrainActive: (now: number) => boolean
   releaseGatewayDrain: () => void
+  retireGatewayDrain?: () => void
   armSessionDrain: (ttlMs: number) => { accepted: boolean; activeTurns: number }
   isSessionDrainActive: (now: number) => boolean
   releaseSessionDrain: () => void
+  retireSessionDrain?: () => { accepted: boolean; activeTurns: number }
   activeIngress: () => number
   countDurableRunning: () => Promise<number>
   /**
@@ -30,15 +37,29 @@ export interface RuntimeRecycleDrainDeps {
   /**
    * Generation-owned freeze of `claimQueued`. Flag-off omits both freeze/thaw.
    * Pass `expiresAt` (absolute ms) so an accepted drain cannot freeze dispatch
-   * forever if recycle never happens. Omit on the pending freeze; 200 attaches
-   * expiry ≥ the dual-gate window.
+   * forever if recycle never happens; Phase 2 `retire` passes `Number.MAX_SAFE_INTEGER`.
    */
   freezeDelegateDispatch?: (holder: string, expiresAt?: number) => void
   thawDelegateDispatch?: (holder: string) => void
 }
 
+export type RuntimeRecycleDrainMode = 'prepare' | 'retire'
+
+export interface RuntimeRecycleDrainAttemptOptions {
+  ownerToken?: string
+  mode?: RuntimeRecycleDrainMode
+}
+
 export type RuntimeRecycleDrainDecision =
-  | { ok: true; status: 200; drainTtlMs: number; freezeHolder?: string }
+  | {
+      ok: true
+      status: 200
+      drainTtlMs: number
+      freezeHolder?: string
+      supportsRetire?: true
+      retired?: true
+      renewed?: boolean
+    }
   | {
       ok: false
       status: 409 | 503
@@ -52,6 +73,12 @@ export type RuntimeRecycleDrainDecision =
       durableRunning?: number
       runningDelegateJobs?: number
     }
+
+function normalizeOwnerToken(raw: string | undefined): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  return trimmed.length > 0 && trimmed.length <= 128 ? trimmed : undefined
+}
 
 export async function attemptRuntimeRecycleDrain(
   deps: RuntimeRecycleDrainDeps,
@@ -71,8 +98,6 @@ export async function attemptRuntimeRecycleDrain(
   }
 
   try {
-    // Freeze claimQueued before any await so a queued job cannot promote during
-    // durable / delegate count continuations (TOCTOU). Flag-off omits freeze.
     if (holder) deps.freezeDelegateDispatch!(holder)
 
     deps.armGatewayDrain(deps.now() + deps.ttlMs)
@@ -104,7 +129,6 @@ export async function attemptRuntimeRecycleDrain(
       }
     }
 
-    // No await after this point. Peek is the ACK-time snapshot.
     if (deps.peekRunningDelegateJobs) {
       runningDelegateJobs = deps.peekRunningDelegateJobs()
     }
@@ -128,9 +152,6 @@ export async function attemptRuntimeRecycleDrain(
       return fail({ ok: false, status: 503, reason: 'drain_fence_expired' })
     }
 
-    // Pending freeze has no TTL (TOCTOU). Accepted freeze expires with, or
-    // slightly after, the dual gates so a lost 200 cannot deadlock dispatch,
-    // and cannot thaw before the gates and admit a new running job.
     if (holder) deps.freezeDelegateDispatch!(holder, finalNow + deps.ttlMs)
 
     return {
@@ -146,27 +167,190 @@ export async function attemptRuntimeRecycleDrain(
   }
 }
 
-/**
- * Serializes the host handshake for one gateway process.
- *
- * A failed overlapping request must never release the scalar gates retained
- * by an earlier successful request. While an evaluation is pending, or while
- * its accepted dual fence is still active, later callers get a fail-closed
- * busy response without touching either gate.
- */
+interface CoordinatorEntry {
+  state: 'pending' | 'accepted' | 'retired'
+  freezeHolder?: string
+  ownerToken?: string
+}
+
 export class RuntimeRecycleDrainCoordinator {
-  private current: { state: 'pending' | 'accepted'; freezeHolder?: string } | null = null
+  private current: CoordinatorEntry | null = null
 
   constructor(private readonly deps: RuntimeRecycleDrainDeps) {}
 
-  attempt(): Promise<RuntimeRecycleDrainDecision> {
+  private clearAcceptedEntry(entry: CoordinatorEntry): void {
+    if (entry.freezeHolder) this.deps.thawDelegateDispatch?.(entry.freezeHolder)
+    this.deps.releaseGatewayDrain()
+    this.deps.releaseSessionDrain()
+    if (this.current === entry) this.current = null
+  }
+
+  private renewAcceptedFence(entry: CoordinatorEntry, now: number): RuntimeRecycleDrainDecision {
+    this.deps.armGatewayDrain(now + this.deps.ttlMs)
+    const sessionDrain = this.deps.armSessionDrain(this.deps.ttlMs)
+    const activeIngress = this.deps.activeIngress()
+    const runningDelegateJobs = this.deps.peekRunningDelegateJobs
+      ? this.deps.peekRunningDelegateJobs()
+      : 0
+    if (!sessionDrain.accepted || activeIngress > 0 || runningDelegateJobs > 0) {
+      this.clearAcceptedEntry(entry)
+      return {
+        ok: false,
+        status: 409,
+        reason: 'active_turn',
+        activeIngress,
+        activeTurns: sessionDrain.activeTurns,
+        ...(this.deps.peekRunningDelegateJobs
+          ? { runningDelegateJobs, durableRunning: runningDelegateJobs }
+          : {}),
+      }
+    }
+
+    const finalNow = this.deps.now()
+    if (!this.deps.isGatewayDrainActive(finalNow) || !this.deps.isSessionDrainActive(finalNow)) {
+      this.clearAcceptedEntry(entry)
+      return { ok: false, status: 503, reason: 'drain_fence_expired' }
+    }
+    if (entry.freezeHolder) {
+      this.deps.freezeDelegateDispatch?.(entry.freezeHolder, finalNow + this.deps.ttlMs)
+    }
+    return {
+      ok: true,
+      status: 200,
+      drainTtlMs: this.deps.ttlMs,
+      ...(entry.freezeHolder ? { freezeHolder: entry.freezeHolder } : {}),
+      supportsRetire: true,
+      renewed: true,
+    }
+  }
+
+  private latchPermanentRetireFence(
+    current: CoordinatorEntry,
+    now: number,
+  ): RuntimeRecycleDrainDecision {
+    const activeIngress = this.deps.activeIngress()
+    const runningDelegateJobs = this.deps.peekRunningDelegateJobs
+      ? this.deps.peekRunningDelegateJobs()
+      : 0
+    if (activeIngress > 0 || runningDelegateJobs > 0) {
+      this.clearAcceptedEntry(current)
+      return {
+        ok: false,
+        status: 409,
+        reason: 'active_turn',
+        activeIngress,
+        activeTurns: 0,
+        ...(this.deps.peekRunningDelegateJobs
+          ? { runningDelegateJobs, durableRunning: runningDelegateJobs }
+          : {}),
+      }
+    }
+
+    const sessionRetire = this.deps.retireSessionDrain
+      ? this.deps.retireSessionDrain()
+      : this.deps.armSessionDrain(Number.MAX_SAFE_INTEGER)
+    if (!sessionRetire.accepted) {
+      this.clearAcceptedEntry(current)
+      return {
+        ok: false,
+        status: 409,
+        reason: 'active_turn',
+        activeIngress,
+        activeTurns: sessionRetire.activeTurns,
+      }
+    }
+
+    if (this.deps.retireGatewayDrain) {
+      this.deps.retireGatewayDrain()
+    } else {
+      this.deps.armGatewayDrain(Number.MAX_SAFE_INTEGER)
+    }
+    if (this.deps.freezeDelegateDispatch) {
+      const holder = current.freezeHolder ?? `drain:${now}`
+      current.freezeHolder = holder
+      this.deps.freezeDelegateDispatch(holder, Number.MAX_SAFE_INTEGER)
+    }
+    current.state = 'retired'
+    return {
+      ok: true,
+      status: 200,
+      drainTtlMs: 0,
+      ...(current.freezeHolder ? { freezeHolder: current.freezeHolder } : {}),
+      retired: true,
+    }
+  }
+
+  private retireAcceptedFence(
+    ownerToken: string | undefined,
+    now: number,
+  ): RuntimeRecycleDrainDecision {
+    const current = this.current
+    if (current === null) {
+      return { ok: false, status: 503, reason: 'drain_fence_expired' }
+    }
+    if (current.state === 'retired') {
+      return {
+        ok: true,
+        status: 200,
+        drainTtlMs: 0,
+        ...(current.freezeHolder ? { freezeHolder: current.freezeHolder } : {}),
+        retired: true,
+      }
+    }
+    if (current.state === 'pending') {
+      return { ok: false, status: 409, reason: 'drain_in_progress' }
+    }
+    const fenceStillActive =
+      this.deps.isGatewayDrainActive(now) && this.deps.isSessionDrainActive(now)
+    if (
+      ownerToken === undefined ||
+      current.ownerToken === undefined ||
+      current.ownerToken !== ownerToken
+    ) {
+      if (fenceStillActive) {
+        return { ok: false, status: 409, reason: 'drain_in_progress' }
+      }
+      if (current.freezeHolder) this.deps.thawDelegateDispatch?.(current.freezeHolder)
+      this.current = null
+      return { ok: false, status: 503, reason: 'drain_fence_expired' }
+    }
+    if (!fenceStillActive) {
+      this.clearAcceptedEntry(current)
+      return { ok: false, status: 503, reason: 'drain_fence_expired' }
+    }
+    return this.latchPermanentRetireFence(current, now)
+  }
+
+  attempt(options?: RuntimeRecycleDrainAttemptOptions): Promise<RuntimeRecycleDrainDecision> {
+    const ownerToken = normalizeOwnerToken(options?.ownerToken)
+    const mode: RuntimeRecycleDrainMode = options?.mode === 'retire' ? 'retire' : 'prepare'
+    const now = this.deps.now()
+
+    if (mode === 'retire') {
+      return Promise.resolve(this.retireAcceptedFence(ownerToken, now))
+    }
+
     const current = this.current
     if (current !== null) {
-      const now = this.deps.now()
+      if (current.state === 'retired') {
+        return Promise.resolve({
+          ok: false,
+          status: 409,
+          reason: 'drain_in_progress',
+        })
+      }
       const fenceStillActive =
         current.state === 'accepted' &&
         this.deps.isGatewayDrainActive(now) &&
         this.deps.isSessionDrainActive(now)
+      if (
+        fenceStillActive &&
+        ownerToken !== undefined &&
+        current.ownerToken !== undefined &&
+        current.ownerToken === ownerToken
+      ) {
+        return Promise.resolve(this.renewAcceptedFence(current, now))
+      }
       if (current.state === 'pending' || fenceStillActive) {
         return Promise.resolve({
           ok: false,
@@ -178,13 +362,16 @@ export class RuntimeRecycleDrainCoordinator {
       this.current = null
     }
 
-    const entry: { state: 'pending' | 'accepted'; freezeHolder?: string } = { state: 'pending' }
+    const entry: CoordinatorEntry = { state: 'pending', ...(ownerToken ? { ownerToken } : {}) }
     this.current = entry
     return attemptRuntimeRecycleDrain(this.deps).then(
       (decision) => {
         if (decision.ok) {
           entry.state = 'accepted'
           entry.freezeHolder = decision.freezeHolder
+          if (ownerToken !== undefined) {
+            return { ...decision, supportsRetire: true }
+          }
         } else if (this.current === entry) {
           this.current = null
         }

@@ -21,6 +21,7 @@ import {
   type DispatchStatus,
   type Queryable,
   type RawDispatchRow,
+  RetiringContainerAdmissionRetry,
   type TurnDispatchRow,
   insertAdmittedDispatchRow,
   lockActiveContainerForDispatch,
@@ -28,6 +29,7 @@ import {
   takeoverExpiredDispatchRow,
 } from './turnDispatchAdmitHelpers.js'
 
+export { RetiringContainerAdmissionRetry }
 export type {
   AdmitDispatchInput,
   AdmitDispatchResult,
@@ -99,6 +101,9 @@ export async function admitDispatch(
   )
 
   if (existing.rows.length === 0) {
+    if (checkedContainer.kind === 'retiring') {
+      return { kind: 'retiring_container', containerId: checkedContainer.containerId }
+    }
     return insertAdmittedDispatchRow(client, input, leaseUntil, nowDate, checkedContainer.id)
   }
 
@@ -111,6 +116,9 @@ export async function admitDispatch(
     case 'admitted': {
       const leaseActive = row.leaseUntil !== null && row.leaseUntil.getTime() > now
       if (leaseActive) return { kind: 'already_owned', dispatch: row }
+      if (checkedContainer.kind === 'retiring') {
+        return { kind: 'retiring_container', containerId: checkedContainer.containerId }
+      }
       return takeoverExpiredDispatchRow(client, row, input, leaseUntil, nowDate, checkedContainer)
     }
     case 'accepted':

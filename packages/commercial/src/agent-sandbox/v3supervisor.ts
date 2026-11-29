@@ -50,6 +50,7 @@ import { readDockerRuntimeInspection, readWireRuntimeInspection, type RuntimeIns
  */
 
 import { removeContainerSavingLogs } from "../compute-pool/containerLogArchive.js";
+import { clearContainerStopTaint } from "../dispatch/containerStopFence.js";
 import type Docker from "dockerode";
 import { randomBytes, createHash, createHmac } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
@@ -1168,10 +1169,15 @@ export interface V3SupervisorDeps {
    * containerFileProxy 探测到 CONTAINER_OUTDATED → 503(等同 file proxy 未启用)。
    */
   bridgeSecret?: string;
-  /** Admin-only v5 drain seam. Production leaves this unset and uses the
-   * authenticated host→container handshake; tests may inject the decision. */
+  /** Admin-only v5 drain seam; tests may inject the decision. */
   adminRuntimeRecycleDrain?: (
     status: V3ContainerStatus,
+    options?: {
+      ownerToken?: string;
+      mode?: "prepare" | "retire";
+      onResponseMeta?: (meta: { httpStatus?: number; supportsRetire?: boolean; retired?: boolean; reason?: string }) => void;
+      onConflictReason?: (reason?: string) => void;
+    },
   ) => Promise<"accepted" | "busy" | "failed">;
   /**
    * 模型执行权威(docs/V5_MODEL_AUTHORITY_PLAN.md §2/§7 步 4)。
@@ -1355,6 +1361,7 @@ export interface V3ContainerStatus {
    * 视作 stale(fail toward converge,plan 要求;但多机 + release 已由 provision 硬门拒,不实际发生)。
    */
   labels?: Record<string, string>;
+  retiring?: boolean;
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -2313,7 +2320,7 @@ async function retryCreateOnce(
  * state='active',vanished 行天然被忽略;IP / user-slot 随 partial-unique 立即释放)。
  */
 /** Revoke now, retain unknown on failure; never block existing Docker cleanup from running. */
-function beginCc5Release(deps: V3SupervisorDeps, rowId: number, dockerId?: string): Promise<void> {
+export function beginCc5Release(deps: V3SupervisorDeps, rowId: number, dockerId?: string): Promise<void> {
   let release: Promise<void>;
   try { release = deps.cc5?.release(String(rowId), dockerId || undefined) ?? Promise.resolve(); }
   catch { release = Promise.reject(new Error("CC5_REMOTE_EXIT_UNPROVED")); }
@@ -4000,13 +4007,7 @@ export async function stopAndRemoveV3Container(
   const vanished = await markV3ContainerVanished(deps.pool, containerRow, options);
   const rowFound = vanished.hit;
   if (!rowFound) {
-    // rowCount=0 的三种成因统一不进 docker 清理:
-    //   (a) requireNoOpenMigration 守卫拦截(并发 migration ledger 行);
-    //   (b) 行已不存在(罕见 race);
-    //   (c) 跨 channel —— 该 id 属对方 channel(UPDATE 的 runtime_channel 过滤未命中)。
-    // 三种情况都绝不能用 caller 提供的 container_internal_id 去 docker rm(c 会误删对方容器,
-    // a/b 无主可清)。docker↔DB 残骸对账交由 channel-aware 的 orphanReconcile 单点权威兜底。
-    // (a) 是正常守卫路径不告警;(b)/(c) 是 destructive 函数拿到 0 行的"意外",记一条诊断。
+    // rowCount=0(migration 守卫拦截 / 行已删 / 跨 channel)均不进 docker 清理,残骸对账交由 orphanReconcile。
     const hasIdleGuard = typeof options?.requireIdleCutoffMin === "number"
       && Number.isFinite(options.requireIdleCutoffMin);
     if (options?.requireNoOpenMigration !== true && !hasIdleGuard) {
@@ -4020,6 +4021,7 @@ export async function stopAndRemoveV3Container(
     return false;
   }
   await cleanupV3ContainerDocker(deps, containerRow, timeoutSec, vanished.hostUuid);
+  clearContainerStopTaint(containerRow.id);
   return true;
 }
 
@@ -4091,6 +4093,45 @@ export async function markV3ContainerActivity(
  * 当前 schema 不允许 `pending_apply`(0001-0070 未引入),先保留 `state='active'`;P1
  * 加状态时 reader 同步扩展(`findOpenByUser` 内部已 verbatim 写,届时只改本处一行)。
  */
+async function inspectActiveContainerRuntime(
+  deps: V3SupervisorDeps,
+  hostUuid: string | null,
+  cid: string,
+  useRemote: boolean,
+): Promise<{
+  state: V3ContainerStatus["state"];
+  runtimeInspection?: RuntimeInspection;
+  image?: string;
+  imageId?: string;
+  labels?: Record<string, string>;
+}> {
+  try {
+    if (useRemote) {
+      const info = await deps.containerService!.inspect(hostUuid!, cid);
+      const rinfo = info as { image?: unknown; imageId?: unknown; labels?: unknown };
+      return {
+        state: info.state === "running" ? "running" : "stopped",
+        runtimeInspection: readWireRuntimeInspection(info.runtimeInspection, info.id, cid),
+        image: typeof rinfo.image === "string" ? rinfo.image : undefined,
+        imageId: typeof rinfo.imageId === "string" ? rinfo.imageId : undefined,
+        labels: rinfo.labels && typeof rinfo.labels === "object" ? (rinfo.labels as Record<string, string>) : undefined,
+      };
+    }
+    const info = await deps.docker.getContainer(cid).inspect();
+    const rawLabels = (info.Config as { Labels?: unknown } | undefined)?.Labels;
+    return {
+      state: info.State && info.State.Running ? "running" : "stopped",
+      runtimeInspection: readDockerRuntimeInspection(info, cid),
+      image: info.Config?.Image,
+      imageId: typeof (info as { Image?: unknown }).Image === "string" ? (info as { Image: string }).Image : undefined,
+      labels: rawLabels && typeof rawLabels === "object" ? (rawLabels as Record<string, string>) : undefined,
+    };
+  } catch (err) {
+    if (isNotFound(err)) return { state: "missing" };
+    throw wrapDockerError(err);
+  }
+}
+
 export async function getV3ContainerStatus(
   deps: V3SupervisorDeps,
   uid: number,
@@ -4107,15 +4148,10 @@ export async function getV3ContainerStatus(
     host_uuid: string | null;
     created_at: Date;
     last_ws_activity: Date | null;
+    update_required?: boolean;
   }>(
-    // host(bound_ip): PG INET 类型 ::text 会带 /32 netmask(e.g. 172.30.227.97/32),
-    // 这串拼进 ws://host:port/ws 会让 dns lookup 直接 fail,readiness probe 永远 false,
-    // ensureRunning 路径表现为 4503 reason="starting" 死循环。host(inet) 只取地址本体,
-    // 与 IPv4/IPv6 都兼容,与 provision 路径 INSERT 时传入的 JS string 一致。
-    // P1a 隔离:按 runtime_channel 过滤 —— v3 实例只见 v3 容器、v5 只见 v5,
-    // 防换 (user_id,runtime_channel) 复合唯一后 v3/v5 互相捞到对方的 active 行。
     `SELECT id, user_id, host(bound_ip) AS bound_ip, port, container_internal_id, host_uuid,
-            created_at, last_ws_activity
+            created_at, last_ws_activity, update_required
        FROM agent_containers
       WHERE user_id = $1::bigint AND state='active' AND runtime_channel = $2::text
         AND runtime_kind = 'docker'
@@ -4129,20 +4165,8 @@ export async function getV3ContainerStatus(
   );
   if (r.rowCount === 0) return null;
   const row = r.rows[0]!;
+  const retiring = row.update_required === true;
   if (!row.container_internal_id) {
-    // 行被外部 SELECT 看到 = Tx1 已 COMMIT;但 container_internal_id IS NULL。
-    //
-    // **前提(单一 singleflight 统一后,index.ts sharedEnsureRunning 汇聚全部 provision 入口)**:
-    // 本进程有在途 provision 时,并发观察者一律 join 同一 in-flight promise,不会走到这里独立
-    // 观察 cid=NULL 行。所以能观察到 active+cid=NULL ⟺ **本进程无在途 provision** ⟺ 该行是
-    // **崩溃/重启残留的孤儿**(Tx1 提交后进程异常 / migration 前旧数据 / 远端 createAndStart
-    // 返回空 cid[v1.0.8 已被 RemoteContractViolation 守门])。→ 按 grace 二分自愈:
-    //   · young(age<grace)→ 'provisioning':孤儿的**有界自愈等待**。ensureRunning 短重试
-    //     (不 stopAndRemove);重试几轮 age 过 grace → 转 'missing' → 走下方自愈。上界 = grace,
-    //     不引入慢愈退化。**同时**是纵深防御:万一未来出现 singleflight 覆盖不到的路径观察到
-    //     真·在途行,'provisioning' 等待也不会误销毁它。
-    //   · old(age>=grace)→ 'missing':真孤儿,ensureRunning stopAndRemove(对 NULL cid 提前
-    //     return,只翻 vanished 不动 docker)+ re-provision 自愈。
     const ageMs = Date.now() - new Date(row.created_at).getTime();
     return {
       containerId: Number.parseInt(row.id, 10),
@@ -4153,6 +4177,7 @@ export async function getV3ContainerStatus(
       state: ageMs < PROVISION_INFLIGHT_GRACE_MS ? "provisioning" : "missing",
       hostId: row.host_uuid,
       lastWsActivity: row.last_ws_activity,
+      ...(retiring ? { retiring: true } : {}),
     };
   }
 
@@ -4161,65 +4186,21 @@ export async function getV3ContainerStatus(
     && typeof deps.selfHostId === "string"
     && row.host_uuid !== deps.selfHostId
     && deps.containerService !== undefined;
-
-  let runtimeInspection: RuntimeInspection | undefined;
-  let state: V3ContainerStatus["state"];
-  let image: string | undefined;
-  let imageId: string | undefined;
-  let labels: Record<string, string> | undefined;
-  try {
-    if (useRemote) {
-      const info = await deps.containerService!.inspect(row.host_uuid!, row.container_internal_id);
-      runtimeInspection = readWireRuntimeInspection(info.runtimeInspection, info.id, row.container_internal_id);
-      state = info.state === "running" ? "running" : "stopped";
-      // remote inspect:image(tag)/imageId/labels 均待 node-agent 契约扩展。ContainerInspect
-      // 类型已在 containerService.ts 加可选 imageId/labels,但远端 backend 未回传前为 undefined
-      // (desired imageId 非空 → runtimeStale 保守不判 imageId stale;desired release/bootHash 非空
-      //  + labels 缺失 → 判 stale,但多机 + release 已被 provision 硬门拒,不实际发生)。
-      const rinfo = info as { image?: unknown; imageId?: unknown; labels?: unknown };
-      image = typeof rinfo.image === "string" ? rinfo.image : undefined;
-      imageId = typeof rinfo.imageId === "string" ? rinfo.imageId : undefined;
-      labels = (rinfo.labels && typeof rinfo.labels === "object")
-        ? (rinfo.labels as Record<string, string>)
-        : undefined;
-    } else {
-      const info = await deps.docker.getContainer(row.container_internal_id).inspect();
-      runtimeInspection = readDockerRuntimeInspection(info, row.container_internal_id);
-      const running = Boolean(info.State && info.State.Running);
-      state = running ? "running" : "stopped";
-      // Config.Image = 创建容器时的镜像名:tag(非 resolved sha),desired imageId 缺省时按 tag 回落比对。
-      image = info.Config?.Image;
-      // Image(顶层)= 容器实际跑的 immutable image ID(= 镜像 config digest);runtimeStale 首选。
-      imageId = typeof (info as { Image?: unknown }).Image === "string"
-        ? (info as { Image: string }).Image
-        : undefined;
-      // Config.Labels = 容器 labels,含 4 个 runtime label(image_id/release/bundle_rev/boot_hash)。
-      const rawLabels = (info.Config as { Labels?: unknown } | undefined)?.Labels;
-      labels = (rawLabels && typeof rawLabels === "object")
-        ? (rawLabels as Record<string, string>)
-        : undefined;
-    }
-  } catch (err) {
-    if (isNotFound(err)) {
-      state = "missing";
-    } else {
-      throw wrapDockerError(err);
-    }
-  }
-
+  const inspected = await inspectActiveContainerRuntime(deps, row.host_uuid, row.container_internal_id, useRemote);
   return {
     containerId: Number.parseInt(row.id, 10),
     userId: Number.parseInt(row.user_id, 10),
     boundIp: row.bound_ip,
     port: row.port ?? V3_CONTAINER_PORT,
     dockerContainerId: row.container_internal_id,
-    state,
+    state: inspected.state,
     hostId: row.host_uuid,
     lastWsActivity: row.last_ws_activity,
-    ...(runtimeInspection ? { runtimeInspection } : {}),
-    ...(image ? { image } : {}),
-    ...(imageId ? { imageId } : {}),
-    ...(labels ? { labels } : {}),
+    ...(retiring ? { retiring: true } : {}),
+    ...(inspected.runtimeInspection ? { runtimeInspection: inspected.runtimeInspection } : {}),
+    ...(inspected.image ? { image: inspected.image } : {}),
+    ...(inspected.imageId ? { imageId: inspected.imageId } : {}),
+    ...(inspected.labels ? { labels: inspected.labels } : {}),
   };
 }
 

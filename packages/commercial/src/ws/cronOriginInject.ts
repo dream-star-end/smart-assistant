@@ -7,6 +7,7 @@ import {
   assessDispatchBilling,
   type BillingAssessment,
 } from "../dispatch/turnDispatchReconciler.js";
+import { markContainerStopTainted } from "../dispatch/containerStopFence.js";
 import { casToTerminal, type TurnDispatchRow } from "../dispatch/turnDispatchStore.js";
 import type { Logger } from "../logging/logger.js";
 import type {
@@ -103,6 +104,47 @@ export async function isCronOriginPreviouslyFailedSafeToBumpEpoch(opts: {
     });
     return false;
   }
+}
+
+type CronOriginAdmitResult = Awaited<ReturnType<NonNullable<UserChatBridgeDeps["admitUserTurn"]>>>;
+
+async function mapNonAdmittedCronOriginResult(
+  admit: Exclude<CronOriginAdmitResult, { kind: "admitted" }>,
+  opts: {
+    pgPool?: UserChatBridgeDeps["pgPool"];
+    assessBilling?: (dispatchId: string) => Promise<BillingAssessment>;
+    log?: Logger;
+  },
+): Promise<CronOriginInjectResult> {
+  if (admit.kind === "retiring_container") {
+    markContainerStopTainted(admit.containerId);
+    return { kind: "no_transport" };
+  }
+  if (admit.kind === "session_not_found" || admit.kind === "session_deleted") {
+    return { kind: "gone" };
+  }
+  if (admit.kind === "session_busy" || admit.kind === "already_owned") {
+    return { kind: "in_flight" };
+  }
+  if (admit.kind === "deduplicated") return { kind: "injected" };
+  if (admit.kind === "in_flight") {
+    // accepted is the durable container receipt. rejecting is not success and
+    // must stay retryable; never ACK from the Master admission lease alone.
+    return admit.dispatch.status === "accepted" ? { kind: "injected" } : { kind: "in_flight" };
+  }
+  if (admit.kind === "previously_failed") {
+    const safeToBump = await isCronOriginPreviouslyFailedSafeToBumpEpoch({
+      dispatch: admit.dispatch,
+      pgPool: opts.pgPool,
+      assessBilling: opts.assessBilling,
+      log: opts.log,
+    });
+    return {
+      kind: "failed",
+      reason: safeToBump ? CRON_ORIGIN_PREVIOUSLY_FAILED_UNEXECUTED_REASON : "previously_failed",
+    };
+  }
+  return { kind: "failed", reason: admit.kind };
 }
 
 /** Shared origin-session inject path used by the bridge and unit tests. */
@@ -205,40 +247,8 @@ export async function executeCronOriginInject(opts: {
     });
     return { kind: "failed", reason: "admit_threw" };
   }
-  if (admit.kind === "session_not_found" || admit.kind === "session_deleted") {
-    return { kind: "gone" };
-  }
-  if (admit.kind === "session_busy") return { kind: "in_flight" };
-  if (admit.kind === "previously_failed") {
-    const safeToBump = await isCronOriginPreviouslyFailedSafeToBumpEpoch({
-      dispatch: admit.dispatch,
-      pgPool,
-      assessBilling: opts.assessBilling,
-      log,
-    });
-    return {
-      kind: "failed",
-      reason: safeToBump
-        ? CRON_ORIGIN_PREVIOUSLY_FAILED_UNEXECUTED_REASON
-        : "previously_failed",
-    };
-  }
-  if (
-    admit.kind === "append_error" ||
-    admit.kind === "recovery_conflict" ||
-    admit.kind === "manual_hold" ||
-    admit.kind === "immutable_conflict"
-  ) {
-    return { kind: "failed", reason: admit.kind };
-  }
-  if (admit.kind === "deduplicated") return { kind: "injected" };
-  if (admit.kind === "already_owned") return { kind: "in_flight" };
-  if (admit.kind === "in_flight") {
-    // accepted is the durable container receipt. rejecting is not success and
-    // must stay retryable; never ACK from the Master admission lease alone.
-    return admit.dispatch.status === "accepted"
-      ? { kind: "injected" }
-      : { kind: "in_flight" };
+  if (admit.kind !== "admitted") {
+    return mapNonAdmittedCronOriginResult(admit, opts);
   }
   const d = admit.dispatch;
   if (typeof d.ownerId !== "string" || d.ownerId.length === 0) {

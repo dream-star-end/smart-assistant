@@ -257,6 +257,7 @@ import {
   casToManualReconcile,
   casToTerminal,
   getDispatch,
+  RetiringContainerAdmissionRetry,
 } from "../dispatch/turnDispatchStore.js";
 import {
   bindRecoveryJobDispatch,
@@ -1888,7 +1889,8 @@ export interface AdmitUserTurnInput {
 }
 
 export type AdmitUserTurnResult =
-  | (AdmitDispatchResult & { workspaceMode: SessionWorkspaceMode })
+  | (Exclude<AdmitDispatchResult, { kind: "retiring_container" }> & { workspaceMode: SessionWorkspaceMode })
+  | { kind: "retiring_container"; containerId: number }
   | { kind: "session_not_found" }
   | { kind: "session_deleted" }
   | { kind: "session_busy" }
@@ -1922,19 +1924,13 @@ export interface TurnTapeStateResult {
 }
 
 export interface DispatchAdmissionBackend {
-  /** 单事务:幂等 append user 行 → 取 _seq → UPSERT dispatch 冲突表裁定(RFC §2.1)。 */
   admitUserTurn(input: AdmitUserTurnInput): Promise<AdmitUserTurnResult>;
-  /** Rolling-upgrade compensator: reconstruct finalized recoverable tapes
-   * that committed before the scheduler-owning Master published their job. */
   reconcileAutomaticRecoveryJobs(userId: bigint, limit?: number): Promise<number>;
   recoverInterruptedAdmission(dispatchId: string): Promise<boolean>;
-  /** Read the server-persisted cwd policy for lanes whose user row was
-   * materialized before this bridge invocation (for example prompt queue). */
   getClientSessionWorkspaceMode(
     sessionId: string,
     sessionUserId: string,
   ): Promise<SessionWorkspaceMode | null>;
-  /** 容器 boot recovery 用:按 dispatch 身份查 tape 三态(none/partial/finalized)+ 精确 status。 */
   getTurnTapeStateByDispatch(
     userId: string,
     dispatchId: string,
@@ -8849,6 +8845,11 @@ async function loadAdmissionRestartSource(q: Pool | PoolClient,
   return hydrateRecoverySourceUser(q, row.sessionId, `c:${row.userId}`, source)
 }
 
+function mapAdmitUserTurnTxError(error: unknown): AdmitUserTurnResult {
+  if (error instanceof RecoveryJobAdmissionConflict) return { kind: "recovery_conflict", reason: error.reason };
+  if (error instanceof RetiringContainerAdmissionRetry) return { kind: "retiring_container", containerId: error.containerId };
+  throw error;
+}
 
 export function createPgSessionsBackend(
   pool: Pool,
@@ -9284,15 +9285,11 @@ export function createPgSessionsBackend(
         if (!appended.applied) {
           if (appended.reason === "session_not_found") return { kind: "session_not_found" };
           if (appended.reason === "session_deleted") return { kind: "session_deleted" };
-          // already_exists = 幂等重发,继续 admit(dispatch 通常已存在→dedup/failed);
-          // malformed/oversized = 拒轮。
           if (appended.reason !== "already_exists") {
             return { kind: "append_error", reason: appended.reason ?? "unknown" };
           }
         }
-        // 2) anchor_seq = 该 user 行的 _seq(会话顺序键;不在热尾巴时 null)。
         const anchorSeq = typeof appended.seq === "number" ? BigInt(appended.seq) : null;
-        // 3) UPSERT dispatch + 冲突表裁定(同一 tx,受理即拥有 I1)。
         const dispatch = await admitDispatch(client, {
           dispatchId: input.dispatchId,
           userId: input.uid,
@@ -9310,6 +9307,9 @@ export function createPgSessionsBackend(
           ...(input.runtimeKind !== undefined ? { runtimeKind: input.runtimeKind } : {}),
           ...(input.traceId !== undefined ? { traceId: input.traceId } : {}),
         });
+        if (dispatch.kind === "retiring_container") {
+          throw new RetiringContainerAdmissionRetry(dispatch.containerId);
+        }
         if (dispatch.kind === "admitted" && !dispatch.takeover && !appended.applied && message._admissionRestartRequest !== undefined) {
           await attachAdmissionRestartSnapshot(client, input.sessionId, input.sessionUserId, message);
         }
@@ -9363,10 +9363,7 @@ export function createPgSessionsBackend(
         return { ...dispatch, workspaceMode: appended.workspaceMode };
         });
       } catch (error) {
-        if (error instanceof RecoveryJobAdmissionConflict) {
-          return { kind: "recovery_conflict", reason: error.reason };
-        }
-        throw error;
+        return mapAdmitUserTurnTxError(error);
       }
     },
 

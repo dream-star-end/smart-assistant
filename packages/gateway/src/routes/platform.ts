@@ -142,11 +142,17 @@ export const PLATFORM_ROUTES: readonly HttpRoute<PlatformRoutesIo>[] = [
           },
           isGatewayDrainActive: (now) => io._runtimeRecycleDrainUntil > now,
           releaseGatewayDrain: () => {
-            io._runtimeRecycleDrainUntil = 0
+            if (!io.sessions.isRuntimeRecycleRetired()) {
+              io._runtimeRecycleDrainUntil = 0
+            }
+          },
+          retireGatewayDrain: () => {
+            io._runtimeRecycleDrainUntil = Number.MAX_SAFE_INTEGER
           },
           armSessionDrain: (ttl) => io.sessions.armRuntimeRecycleDrain(ttl),
           isSessionDrainActive: (now) => io.sessions.isRuntimeRecycleDraining(now),
           releaseSessionDrain: () => io.sessions.releaseRuntimeRecycleDrain(),
+          retireSessionDrain: () => io.sessions.retireRuntimeRecycleDrain(),
           activeIngress: () => io._runtimeRecycleIngressActive,
           countDurableRunning: () => countRuntimeRecycleUnsafeTurnDispatches(),
           ...(isDelegateCutoverEffective()
@@ -164,23 +170,49 @@ export const PLATFORM_ROUTES: readonly HttpRoute<PlatformRoutesIo>[] = [
         })
         io._runtimeRecycleDrainCoordinator = coordinator
       }
-      void coordinator.attempt().then(
-        (decision) => {
-          if (decision.ok) {
-            io.sendJson(res, 200, { ok: true, drainTtlMs: decision.drainTtlMs })
-            return
-          }
-          io.sendJson(res, decision.status, decision)
-        },
-        (err) => {
-          // Unexpected callback failure is still fail-closed: never leave a
-          // half-armed drain or let the supervisor interpret it as accepted.
-          io._runtimeRecycleDrainUntil = 0
-          io.sessions.releaseRuntimeRecycleDrain()
-          io.log.error('runtime recycle drain evaluation failed', undefined, err as Error)
-          io.sendJson(res, 503, { ok: false, reason: 'drain_state_unavailable' })
-        },
-      )
+      const rawHeaderOwner = req.headers['x-openclaude-drain-owner']
+      const rawOwner =
+        typeof rawHeaderOwner === 'string'
+          ? rawHeaderOwner.trim()
+          : (url.searchParams.get('owner')?.trim() ?? '')
+      const ownerToken = rawOwner.length > 0 && rawOwner.length <= 128 ? rawOwner : undefined
+      const rawHeaderMode = req.headers['x-openclaude-drain-mode']
+      const rawMode =
+        typeof rawHeaderMode === 'string'
+          ? rawHeaderMode.trim()
+          : (url.searchParams.get('mode')?.trim() ?? '')
+      const mode = rawMode === 'retire' ? ('retire' as const) : undefined
+      void coordinator
+        .attempt(
+          ownerToken || mode
+            ? { ...(ownerToken ? { ownerToken } : {}), ...(mode ? { mode } : {}) }
+            : undefined,
+        )
+        .then(
+          (decision) => {
+            if (decision.ok) {
+              io.sendJson(res, 200, {
+                ok: true,
+                drainTtlMs: decision.drainTtlMs,
+                ...(decision.supportsRetire ? { supportsRetire: true } : {}),
+                ...(decision.retired ? { retired: true } : {}),
+                ...(decision.renewed ? { renewed: true } : {}),
+              })
+              return
+            }
+            io.sendJson(res, decision.status, decision)
+          },
+          (err) => {
+            // Unexpected callback failure is still fail-closed: never leave a
+            // half-armed drain, and NEVER clear an already-retired container latch.
+            if (!io.sessions.isRuntimeRecycleRetired()) {
+              io._runtimeRecycleDrainUntil = 0
+              io.sessions.releaseRuntimeRecycleDrain()
+            }
+            io.log.error('runtime recycle drain evaluation failed', undefined, err as Error)
+            io.sendJson(res, 503, { ok: false, reason: 'drain_state_unavailable' })
+          },
+        )
       return true
     },
   ),
