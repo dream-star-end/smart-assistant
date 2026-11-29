@@ -120,11 +120,15 @@ import type {
 } from './sessionManager.js'
 import type { TurnUserInput } from './session/types.js'
 import {
+  applySubmitTurnFlags,
+  buildIdentityRefreshOpts,
   checkSubmitCommercialAndBillingGuards,
+  extractCurrentUserText,
   isDispatchCancelledBeforeStart,
   normalizeToolsetListForCompare,
   resolveModelSwitchAdmission,
   sameToolsetsForCompare,
+  shouldRefreshSessionIdentity,
   startReplayLifecycleSafely,
   validateRuntimeIdentityAdmission,
   validateSubmitQueueAdmission,
@@ -475,23 +479,6 @@ async function syncRunnerConfigBeforeTurn(args: {
   }
 }
 
-function extractCurrentUserText(userTextOrBlocks: TurnUserInput): string {
-  if (typeof userTextOrBlocks === 'string') return userTextOrBlocks
-  return userTextOrBlocks
-    .filter((b) => b.type === 'text')
-    .map((b) => (typeof b.text === 'string' ? b.text : ''))
-    .join('\n')
-}
-
-function shouldRefreshSessionIdentity(session: AgentSession, opts: SubmitOpts | undefined): boolean {
-  if (!session._identityCreationOpts) return false
-  return !(session._modelSwitchTransition?.state === 'preparing' && opts?.modelSwitchInternal === session._modelSwitchTransition.id)
-}
-
-function buildIdentityRefreshOpts(session: AgentSession, model: string | undefined, opts: SubmitOpts | undefined): GetOrCreateOpts {
-  return { ...session._identityCreationOpts!, ...(model ? { model } : {}), modelSwitchId: opts?.modelSwitchId, promptQueueExecutionFence: opts?.queueExecutionFence }
-}
-
 function assertSessionSubmitReady(host: SessionSubmitHost, session: AgentSession, opts: SubmitOpts | undefined): void {
   if (host.isRuntimeRecycleDraining()) throw new RuntimeRecycleDrainingError()
   if (!opts?._internalCompact && isSessionCompacting(session.sessionKey)) {
@@ -507,16 +494,6 @@ function shouldBeginIdleWait(session: AgentSession, opts: SubmitOpts | undefined
       Boolean(session._idleRunning) ||
       Boolean(currentIdleSource(paths.home, session.sessionKey)))
   )
-}
-
-function applySubmitTurnFlags(session: AgentSession, opts: SubmitOpts | undefined): void {
-  session._turnReadOnly = opts?.readOnly === true
-  session._turnInternalCompact = opts?._internalCompact === true
-  session._turnServiceTier = session._turnReadOnly ? null : (isServiceTier(opts?.serviceTier) ? opts.serviceTier : null)
-  session._antigravitySwarmCompaction = opts?.antigravitySwarmCompaction
-  if (!sameRemoteExecutionBackend(session.runner.executionBackend, opts?.modelAuthority?.executionDescriptor.executionBackend)) {
-    throw new Error('CC5_BACKEND_SCOPE_CHANGED')
-  }
 }
 
 export async function submit(
