@@ -41,20 +41,25 @@ import {
 import {
   DEFAULT_PLATFORM_ROOT,
   DEFAULT_RUNTIME_RELEASES_ROOT,
-  DEFAULT_V3_CCB_BASELINE_DIR,
   createSyntheticEvalOverlayRuntime,
   createUserMediaResolver,
   makePrewarmContainer,
   makeUidSingleflight,
   makeV3EnsureRunning,
   readSyntheticEvalReleaseSourceCommit,
-  resolveCcbBaselineMounts,
   resolvePlatformBundleMount,
   resolveRuntimeReleaseMount,
   type UserMediaLocation,
   type V3RuntimeTuple,
   type V3SupervisorDeps,
 } from "../agent-sandbox/index.js";
+import {
+  hydrateDurableRetiringContainers,
+  logCcbBaselineStatus,
+  resolveCcbBaselineReadinessForTuple,
+} from "./ccbBaselineBootstrap.js";
+export { hydrateDurableRetiringContainers };
+import { isContainerStopFenced } from "../dispatch/containerStopFence.js";
 import { V3_CONTAINER_PORT } from "../agent-sandbox/v3supervisor.js";
 import { makeWorkspacePreparation } from "../agent-sandbox/workspacePreparation.js";
 import { scopeFromAuthz, type makeLoadUserModelAuthz } from "../auth/userModelAuthz.js";
@@ -534,6 +539,11 @@ export function assembleV3SupervisorCore(deps: {
     runtimeTuple = t;
   }
 
+  const { baselineDir, resolved, optionalFlagOn } = resolveCcbBaselineReadinessForTuple(
+    deps.env,
+    runtimeTuple,
+  );
+
   const isSelfhostV5 =
     getRuntimeChannel() === "v5" &&
     deps.flavorIdentity.status === "ok" &&
@@ -645,31 +655,8 @@ export function assembleV3SupervisorCore(deps: {
     selfHostId: deps.selfHostUuid ?? null,
   });
 
-  const baselineDir = deps.env.OC_V3_CCB_BASELINE_DIR?.trim() || DEFAULT_V3_CCB_BASELINE_DIR;
-  const resolved = resolveCcbBaselineMounts(baselineDir);
-  const optional = deps.env.OC_V3_CCB_BASELINE_OPTIONAL?.trim().toLowerCase();
-  const optionalFlagOn = optional === "1" || optional === "true" || optional === "yes";
-  if (resolved) {
-    // eslint-disable-next-line no-console
-    console.log("[commercial] v3 ccb baseline ready", {
-      baselineDir,
-      claudeMd: resolved.claudeMdHostPath,
-      skillsDir: resolved.skillsDirHostPath,
-      optional: optionalFlagOn,
-    });
-  } else if (optionalFlagOn) {
-    // eslint-disable-next-line no-console
-    console.warn(
-      "[commercial] v3 ccb baseline missing (OPTIONAL=1) — new containers will spawn WITHOUT platform guardrails",
-      { baselineDir },
-    );
-  } else {
-    // eslint-disable-next-line no-console
-    console.error(
-      "[commercial] v3 ccb baseline MISSING — next provisionV3Container will FAIL (fail-closed). Fix baseline rsync or set OC_V3_CCB_BASELINE_OPTIONAL=1 for dev only.",
-      { baselineDir },
-    );
-  }
+  logCcbBaselineStatus(baselineDir, resolved, optionalFlagOn);
+  void hydrateDurableRetiringContainers(v3Deps.pool);
 
   return { v3Docker, v3Deps, cc5Runtime, legacyRetirementGate };
 }
@@ -846,13 +833,13 @@ export function buildContainerHelpersAndPreview(deps: {
                FROM agent_containers ac
                LEFT JOIN compute_hosts ch ON ch.id = ac.host_uuid
               WHERE ac.user_id = $1 AND ac.state = 'active' AND ac.runtime_channel = $2
-                AND ac.runtime_kind = 'docker'
+                AND ac.runtime_kind = 'docker' AND ac.update_required = false
                 AND ac.bound_ip IS NOT NULL AND ac.port IS NOT NULL
               ORDER BY ac.updated_at DESC LIMIT 1`,
             [uid.toString(), getRuntimeChannel()],
           );
           const row = r.rows[0];
-          if (!row || !row.bound_ip || row.port === null) return null;
+          if (!row || !row.bound_ip || row.port === null || isContainerStopFenced(Number(row.id))) return null;
           const isRemoteHost = row.host_name !== null && row.host_name !== "self";
           return {
             host: row.bound_ip,

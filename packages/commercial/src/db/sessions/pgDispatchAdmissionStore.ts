@@ -8,6 +8,7 @@ import { validateAndPrepareRecoveryMessage } from "./pgDispatchRecoveryValidator
 import { CLOCK_MS_SQL, withTx } from "./sqlHelpers.js";
 import {
   RecoveryJobAdmissionConflict,
+  RetiringContainerAdmissionRetry,
   type AdmitUserTurnInput,
   type AdmitUserTurnResult,
   type DispatchAdmissionBackend,
@@ -242,7 +243,7 @@ function buildAdmitDispatchArgs(
 async function bindAndSettleRecoveryJobAfterAdmit(
   client: PoolClient,
   input: AdmitUserTurnInput,
-  dispatch: AdmitDispatchResult,
+  dispatch: Exclude<AdmitDispatchResult, { kind: "retiring_container" }>,
   deps: PgSessionsDeps,
 ): Promise<void> {
   const job = input.recoveryJob!;
@@ -323,6 +324,9 @@ async function admitUserTurnInTx(
     client,
     buildAdmitDispatchArgs(input, anchorSeq),
   );
+  if (dispatch.kind === "retiring_container") {
+    throw new RetiringContainerAdmissionRetry(dispatch.containerId);
+  }
   if (
     dispatch.kind === "admitted" &&
     !dispatch.takeover &&
@@ -349,6 +353,9 @@ async function admitUserTurnImpl(
   } catch (error) {
     if (error instanceof RecoveryJobAdmissionConflict) {
       return { kind: "recovery_conflict", reason: error.reason };
+    }
+    if (error instanceof RetiringContainerAdmissionRetry) {
+      return { kind: "retiring_container", containerId: error.containerId };
     }
     throw error;
   }

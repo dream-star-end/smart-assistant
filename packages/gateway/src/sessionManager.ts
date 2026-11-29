@@ -186,7 +186,7 @@ export { isNativeEngineTransientContinuationSafe } from './sessionTurnRunner.js'
 import { type SessionSubmitHost, submit as submitImpl, _getOrCreateExclusive as _getOrCreateExclusiveImpl, getOrCreate as getOrCreateImpl, finishIdleUnderLock as finishIdleUnderLockImpl, recordExternalTurn as recordExternalTurnImpl, beginExternalTurn as beginExternalTurnImpl, _resumeIdFor as _resumeIdForImpl, _resolveDurableResumeId as _resolveDurableResumeIdImpl } from './sessionSubmit.js'
 import { type SessionTailHost, _persistTailBatch as _persistTailBatchImpl, _dispatchPostTerminalRuntimeEvent as _dispatchPostTerminalRuntimeEventImpl, _foldPostTerminalTail as _foldPostTerminalTailImpl, _drainTailFolding as _drainTailFoldingImpl, _drainTailPersistQueue as _drainTailPersistQueueImpl, _buildTailCapMarker as _buildTailCapMarkerImpl, _scheduleTailPersistWorker as _scheduleTailPersistWorkerImpl, _chainTailPersist as _chainTailPersistImpl, _trackPersistence as _trackPersistenceImpl, _warnMissingPostTerminalOwner as _warnMissingPostTerminalOwnerImpl } from './sessionTail.js'
 import { type SessionAgentGroupsHost, deliverLateDelegateAgentGroup as deliverLateDelegateAgentGroupImpl, bufferPendingAgentGroup as bufferPendingAgentGroupImpl, drainPendingAgentGroups as drainPendingAgentGroupsImpl, _settleDrainedOwnerGroups as _settleDrainedOwnerGroupsImpl, _claimDrainedOwnerGroups as _claimDrainedOwnerGroupsImpl, _sealOwnerTurn as _sealOwnerTurnImpl, _runOnOwnerChain as _runOnOwnerChainImpl, _admitExactOwnerRun as _admitExactOwnerRunImpl, _matchLiveSessionsOwnerRun as _matchLiveSessionsOwnerRunImpl, _matchLiveOwnerRun as _matchLiveOwnerRunImpl, _trimExactOwnerRuns as _trimExactOwnerRunsImpl } from './sessionAgentGroups.js'
-import { type SessionLifecycleHost, type EvictionPassResult, preheatRunner as preheatRunnerImpl, recyclePeerForRepoChange as recyclePeerForRepoChangeImpl, recyclePeerForRepoUnbind as recyclePeerForRepoUnbindImpl, runEvictionPass as runEvictionPassImpl, startEvictionLoop as startEvictionLoopImpl, shutdownAll as shutdownAllImpl, destroySession as destroySessionImpl, retireKeepResume as retireKeepResumeImpl, scheduleIdleDrain as scheduleIdleDrainImpl, applyIdleResetIfRequested as applyIdleResetIfRequestedImpl, _ccbJsonlExists as _ccbJsonlExistsImpl, _cursorWorkspacePath as _cursorWorkspacePathImpl, setExecutionTarget as setExecutionTargetImpl, prepareModelSwitch as prepareModelSwitchImpl, armRuntimeRecycleDrain as armRuntimeRecycleDrainImpl } from './sessionLifecycle.js'
+import { type SessionLifecycleHost, type EvictionPassResult, preheatRunner as preheatRunnerImpl, recyclePeerForRepoChange as recyclePeerForRepoChangeImpl, recyclePeerForRepoUnbind as recyclePeerForRepoUnbindImpl, runEvictionPass as runEvictionPassImpl, startEvictionLoop as startEvictionLoopImpl, shutdownAll as shutdownAllImpl, destroySession as destroySessionImpl, retireKeepResume as retireKeepResumeImpl, scheduleIdleDrain as scheduleIdleDrainImpl, applyIdleResetIfRequested as applyIdleResetIfRequestedImpl, _ccbJsonlExists as _ccbJsonlExistsImpl, _cursorWorkspacePath as _cursorWorkspacePathImpl, setExecutionTarget as setExecutionTargetImpl, prepareModelSwitch as prepareModelSwitchImpl } from './sessionLifecycle.js'
 import type { AgentSession } from './sessionTypes.js'
 import { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
 import { buildHistoricalContextPromptWithRenderer } from './session/historyContext.js'
@@ -201,15 +201,11 @@ import {
   recordRecentTerminal,
 } from './session/sessionUtils.js'
 import {
-  adoptPreStartStopFence,
-  applySessionUserGoalAction,
-  awaitBoundedOutputDrainWithTimeout,
-  beginSessionPromptQueueFence,
-  consumePreStartStopFence,
-  getOrCreateTailOwnerBudget,
-  recordPreStartStopFence,
-  resolveAntigravitySwarmTargetForManager,
-  syncSessionGoalState,
+  adoptPreStartStopFence, applySessionUserGoalAction, armHostRuntimeRecycleDrain,
+  awaitBoundedOutputDrainWithTimeout, beginSessionPromptQueueFence, consumePreStartStopFence,
+  getOrCreateTailOwnerBudget, isHostRuntimeRecycleDraining, recordPreStartStopFence,
+  releaseHostRuntimeRecycleDrain, resolveAntigravitySwarmTargetForManager,
+  retireHostRuntimeRecycleDrain, syncSessionGoalState,
 } from './session/managerHelpers.js'
 import type {
   ExactOwnerRunRecord,
@@ -450,15 +446,16 @@ export async function persistInterruptedPromptQueueTurn(args: {
 }
 
 export class SessionManager {
-  private sessions = new Map<string, AgentSession>()
+  sessions = new Map<string, AgentSession>()
   private _exactOwnerRuns = new Map<string, ExactOwnerRunRecord>()
   private _sessionCreateGates = new Map<string, Promise<void>>()
   private _promptQueueExecutions = new WeakSet<AgentSession>()
   private _promptQueueExecutionKeys = new Set<string>()
   private _preStartStops = new Map<string, PreStartStopEntry>()
   private _promptQueueDispatchFences = new Map<string, symbol>()
-  private _runtimeRecycleDrainUntil = 0
-  private _runtimeRecycleDrainTimer: ReturnType<typeof setTimeout> | null = null
+  _runtimeRecycleDrainUntil = 0
+  _runtimeRecycleDrainTimer: ReturnType<typeof setTimeout> | null = null
+  _runtimeRecycleRetired = false
   private maxIdleMsCron = 30 * 60 * 1000
   private maxIdleMsChat = 2 * 60 * 60 * 1000
   private _tailFoldMinIntervalMs = 5000
@@ -518,15 +515,9 @@ export class SessionManager {
     this.resumeStore.path = path
   }
 
-  resolveAntigravitySwarmTarget(sessionId: string): {
-    sessionKey: string
-    brainDir?: string
-    conversationId?: string
-  } | null {
+  resolveAntigravitySwarmTarget(sessionId: string): { sessionKey: string; brainDir?: string; conversationId?: string } | null {
     return resolveAntigravitySwarmTargetForManager(sessionId, {
-      sessionIdToKey: this._sessionIdToKey,
-      sessions: this.sessions,
-      resumeMap: this._resumeMap,
+      sessionIdToKey: this._sessionIdToKey, sessions: this.sessions, resumeMap: this._resumeMap,
     })
   }
 
@@ -534,11 +525,7 @@ export class SessionManager {
     this._getRepoSnapshot = fn
   }
 
-  applyUserGoalAction(
-    sessionKey: string,
-    action: 'set' | 'pause' | 'resume' | 'clear',
-    objective: string | undefined,
-  ): Promise<'applied' | 'noop' | 'rejected'> {
+  applyUserGoalAction(sessionKey: string, action: 'set' | 'pause' | 'resume' | 'clear', objective: string | undefined): Promise<'applied' | 'noop' | 'rejected'> {
     return applySessionUserGoalAction(this.sessions.get(sessionKey), action, objective)
   }
 
@@ -555,12 +542,12 @@ export class SessionManager {
     return recyclePeerForRepoUnbindImpl.call(this as unknown as SessionLifecycleHost, sessionId)
   }
 
+  isRuntimeRecycleRetired(): boolean {
+    return this._runtimeRecycleRetired
+  }
+
   isRuntimeRecycleDraining(now = Date.now()): boolean {
-    if (this._runtimeRecycleDrainUntil <= now) {
-      this.releaseRuntimeRecycleDrain()
-      return false
-    }
-    return true
+    return isHostRuntimeRecycleDraining(this, now)
   }
 
   private markPlannedServiceRestart(session: AgentSession): void {
@@ -578,15 +565,15 @@ export class SessionManager {
   }
 
   armRuntimeRecycleDrain(ttlMs: number): { accepted: boolean; activeTurns: number } {
-    return armRuntimeRecycleDrainImpl.call(this as unknown as SessionLifecycleHost, ttlMs)
+    return armHostRuntimeRecycleDrain(this, ttlMs)
+  }
+
+  retireRuntimeRecycleDrain(): { accepted: boolean; activeTurns: number } {
+    return retireHostRuntimeRecycleDrain(this)
   }
 
   releaseRuntimeRecycleDrain(): void {
-    this._runtimeRecycleDrainUntil = 0
-    if (this._runtimeRecycleDrainTimer) {
-      clearTimeout(this._runtimeRecycleDrainTimer)
-      this._runtimeRecycleDrainTimer = null
-    }
+    releaseHostRuntimeRecycleDrain(this)
   }
 
   updateConfig(config: OpenClaudeConfig): void {

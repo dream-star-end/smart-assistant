@@ -11,6 +11,7 @@ import type { Cc5PreparedContainer } from "@openclaude/gateway/cc5-container-run
 import { canUseCc5TestModel, canUseRemotePoolV4, serverFeatureContainerEnv } from "@openclaude/protocol";
 import { computeInboundNonce } from "../bridgeSecret.js";
 import { DEFAULT_V3_CODEX_CONTAINER_DIR } from "../codex-auth/constants.js";
+import { clearContainerStopTaint } from "../dispatch/containerStopFence.js";
 import { boxGptWebContainerEnv, isCursorCredentialMember } from "../cursor/access.js";
 import {
   buildCodexRelayLocalBaseUrl,
@@ -49,6 +50,7 @@ import {
   markV3ContainerActivity,
 } from "./v3supervisor/dockerLifecycle.js";
 import {
+  beginCc5Release,
   commitProvisionTx2,
   compensateProvisionFailure,
   createAndStartProvisionedContainer,
@@ -143,7 +145,7 @@ export {
   V3_INTERNAL_PROXY_URL, V3_MANAGED_LABEL_KEY, V3_NETWORK_NAME, V3_PROJECTS_MOUNT, V3_SUBNET_CIDR,
   V3_UID_LABEL_KEY, V3_USER_CONFIG_MOUNT, V3_USER_LOCAL_MOUNT, V3_VOLUME_MOUNT, V3_VOLUME_ROLES,
   V5_CURSOR_AUTH_RO_MOUNT, acquireHostCapLock, acquireUserLifecycleLock, advisorOpenEnginesEnv,
-  gatewayIpFromV3Cidr, getV3ContainerStatus, lookupContainerUserRole, markV3ContainerActivity,
+  beginCc5Release, gatewayIpFromV3Cidr, getV3ContainerStatus, lookupContainerUserRole, markV3ContainerActivity,
   ocGatewayIpForChannel, ocInternalProxyPortForChannel, preheatV3Image, removeV3Volume,
   resolveUserTimeZoneEnv, resolveV5LocalCcbTransportEnv, tryAcquireUserLifecycleLock,
   v3CodexVolumeNameFor, v3ContainerNameFor, v3ProjectsVolumeNameFor, v3UserConfigVolumeNameFor,
@@ -740,5 +742,6 @@ export async function stopAndRemoveV3Container(
     return false;
   }
   await cleanupV3ContainerDocker(deps, containerRow, timeoutSec, vanished.hostUuid);
+  clearContainerStopTaint(containerRow.id);
   return true;
 }

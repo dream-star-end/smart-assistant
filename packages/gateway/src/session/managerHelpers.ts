@@ -252,3 +252,84 @@ export function consumePreStartStopFence(
   map.delete(key)
   return fence.expiresAt > Date.now()
 }
+
+export interface RuntimeRecycleDrainHostState {
+  sessions: Map<string, AgentSession>
+  _runtimeRecycleDrainUntil: number
+  _runtimeRecycleDrainTimer: ReturnType<typeof setTimeout> | null
+  _runtimeRecycleRetired?: boolean
+}
+
+function countActiveSessionTurns(sessions: Iterable<AgentSession>): number {
+  let activeTurns = 0
+  for (const session of sessions) {
+    activeTurns += Math.max(0, session._activeTurnCount ?? 0)
+    activeTurns += Math.max(0, session._activeClientTurnCount ?? 0)
+    activeTurns += Math.max(0, session._idleInternalTurns ?? 0)
+  }
+  return activeTurns
+}
+
+export function releaseHostRuntimeRecycleDrain(host: RuntimeRecycleDrainHostState): void {
+  if (host._runtimeRecycleDrainTimer) {
+    clearTimeout(host._runtimeRecycleDrainTimer)
+    host._runtimeRecycleDrainTimer = null
+  }
+  if (host._runtimeRecycleRetired) {
+    host._runtimeRecycleDrainUntil = Number.MAX_SAFE_INTEGER
+    return
+  }
+  host._runtimeRecycleDrainUntil = 0
+}
+
+export function isHostRuntimeRecycleDraining(
+  host: RuntimeRecycleDrainHostState,
+  now = Date.now(),
+): boolean {
+  if (host._runtimeRecycleRetired) return true
+  if (host._runtimeRecycleDrainUntil <= now) {
+    releaseHostRuntimeRecycleDrain(host)
+    return false
+  }
+  return true
+}
+
+export function armHostRuntimeRecycleDrain(
+  host: RuntimeRecycleDrainHostState,
+  ttlMs: number,
+): { accepted: boolean; activeTurns: number } {
+  if (host._runtimeRecycleRetired) {
+    const activeTurns = countActiveSessionTurns(host.sessions.values())
+    return { accepted: activeTurns === 0, activeTurns }
+  }
+  const boundedTtlMs = Number.isFinite(ttlMs)
+    ? Math.min(30_000, Math.max(1_000, Math.floor(ttlMs)))
+    : 10_000
+  host._runtimeRecycleDrainUntil = Date.now() + boundedTtlMs
+  if (host._runtimeRecycleDrainTimer) clearTimeout(host._runtimeRecycleDrainTimer)
+  host._runtimeRecycleDrainTimer = setTimeout(
+    () => releaseHostRuntimeRecycleDrain(host),
+    boundedTtlMs,
+  )
+  host._runtimeRecycleDrainTimer.unref?.()
+
+  const activeTurns = countActiveSessionTurns(host.sessions.values())
+  if (activeTurns > 0) releaseHostRuntimeRecycleDrain(host)
+  return { accepted: activeTurns === 0, activeTurns }
+}
+
+export function retireHostRuntimeRecycleDrain(
+  host: RuntimeRecycleDrainHostState,
+): { accepted: boolean; activeTurns: number } {
+  const activeTurns = countActiveSessionTurns(host.sessions.values())
+  if (activeTurns > 0 && !host._runtimeRecycleRetired) {
+    return { accepted: false, activeTurns }
+  }
+  if (host._runtimeRecycleDrainTimer) {
+    clearTimeout(host._runtimeRecycleDrainTimer)
+    host._runtimeRecycleDrainTimer = null
+  }
+  host._runtimeRecycleRetired = true
+  host._runtimeRecycleDrainUntil = Number.MAX_SAFE_INTEGER
+  return { accepted: true, activeTurns: 0 }
+}

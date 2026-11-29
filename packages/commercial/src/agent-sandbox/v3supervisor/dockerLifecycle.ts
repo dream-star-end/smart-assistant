@@ -267,9 +267,10 @@ export async function getV3ContainerStatus(
     host_uuid: string | null
     created_at: Date
     last_ws_activity: Date | null
+    update_required?: boolean
   }>(
     `SELECT id, user_id, host(bound_ip) AS bound_ip, port, container_internal_id, host_uuid,
-            created_at, last_ws_activity
+            created_at, last_ws_activity, update_required
        FROM agent_containers
       WHERE user_id = $1::bigint AND state='active' AND runtime_channel = $2::text
         AND runtime_kind = 'docker'
@@ -283,6 +284,7 @@ export async function getV3ContainerStatus(
   )
   if (r.rowCount === 0) return null
   const row = r.rows[0]!
+  const retiring = row.update_required === true
   if (!row.container_internal_id) {
     const ageMs = Date.now() - new Date(row.created_at).getTime()
     return {
@@ -294,6 +296,7 @@ export async function getV3ContainerStatus(
       state: ageMs < PROVISION_INFLIGHT_GRACE_MS ? "provisioning" : "missing",
       hostId: row.host_uuid,
       lastWsActivity: row.last_ws_activity,
+      ...(retiring ? { retiring: true } : {}),
     }
   }
 
@@ -311,6 +314,7 @@ export async function getV3ContainerStatus(
     state: inspected.state,
     hostId: row.host_uuid,
     lastWsActivity: row.last_ws_activity,
+    ...(retiring ? { retiring: true } : {}),
     ...(inspected.runtimeInspection ? { runtimeInspection: inspected.runtimeInspection } : {}),
     ...(inspected.image ? { image: inspected.image } : {}),
     ...(inspected.imageId ? { imageId: inspected.imageId } : {}),

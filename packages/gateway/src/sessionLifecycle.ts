@@ -60,6 +60,7 @@ import {
 import { isTempSessionKey, resolveEnginePreheatDeadlineMs } from './sessionManager.js'
 import type { SessionManager, AgentSession, PreheatOutcome, PromptQueueExecutionFence } from './sessionManager.js'
 import { exportSessionCapsuleOnSafeBoundary } from './sessionAuthorityHook.js'
+import { armHostRuntimeRecycleDrain, retireHostRuntimeRecycleDrain } from './session/managerHelpers.js'
 
 export interface SessionLifecycleHost {
   authorityStateRuntime?: SessionManager['authorityStateRuntime']
@@ -85,6 +86,7 @@ export interface SessionLifecycleHost {
   _resumeMapWrite: SessionManager['_resumeMapWrite']
   _runtimeRecycleDrainTimer: SessionManager['_runtimeRecycleDrainTimer']
   _runtimeRecycleDrainUntil: SessionManager['_runtimeRecycleDrainUntil']
+  _runtimeRecycleRetired?: SessionManager['_runtimeRecycleRetired']
   _saveResumeMap: SessionManager['_saveResumeMap']
   _sessionIdToKey: SessionManager['_sessionIdToKey']
   awaitPendingPersistence: SessionManager['awaitPendingPersistence']
@@ -1492,31 +1494,17 @@ export async function compactSession(
   }
 }
 
-/**
- * Arm the common submit gate, then synchronously inspect accepted turns.
- * A later submit sees the gate; an earlier submit has already incremented
- * `_activeTurnCount` before its first await.
- */
 export function armRuntimeRecycleDrain(
   this: SessionLifecycleHost,
   ttlMs: number,
 ): { accepted: boolean; activeTurns: number } {
-  const boundedTtlMs = Number.isFinite(ttlMs)
-    ? Math.min(30_000, Math.max(1_000, Math.floor(ttlMs)))
-    : 10_000
-  this._runtimeRecycleDrainUntil = Date.now() + boundedTtlMs
-  if (this._runtimeRecycleDrainTimer) clearTimeout(this._runtimeRecycleDrainTimer)
-  this._runtimeRecycleDrainTimer = setTimeout(() => this.releaseRuntimeRecycleDrain(), boundedTtlMs)
-  this._runtimeRecycleDrainTimer.unref?.()
+  return armHostRuntimeRecycleDrain(this, ttlMs)
+}
 
-  let activeTurns = 0
-  for (const session of this.sessions.values()) {
-    activeTurns += Math.max(0, session._activeTurnCount ?? 0)
-    activeTurns += Math.max(0, session._activeClientTurnCount ?? 0)
-    activeTurns += Math.max(0, session._idleInternalTurns ?? 0)
-  }
-  if (activeTurns > 0) this.releaseRuntimeRecycleDrain()
-  return { accepted: activeTurns === 0, activeTurns }
+export function retireRuntimeRecycleDrain(
+  this: SessionLifecycleHost,
+): { accepted: boolean; activeTurns: number } {
+  return retireHostRuntimeRecycleDrain(this)
 }
 
 

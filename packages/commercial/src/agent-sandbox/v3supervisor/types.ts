@@ -161,6 +161,17 @@ export interface V3SupervisorDeps {
   bridgeSecret?: string;
   adminRuntimeRecycleDrain?: (
     status: V3ContainerStatus,
+    options?: {
+      ownerToken?: string;
+      mode?: "prepare" | "retire";
+      onResponseMeta?: (meta: {
+        httpStatus?: number;
+        supportsRetire?: boolean;
+        retired?: boolean;
+        reason?: string;
+      }) => void;
+      onConflictReason?: (reason?: string) => void;
+    },
   ) => Promise<"accepted" | "busy" | "failed">;
   modelAuthority?: {
     keyringEnvAssignment: string | (() => string);
@@ -205,6 +216,7 @@ export interface V3ContainerStatus {
   image?: string;
   imageId?: string;
   labels?: Record<string, string>;
+  retiring?: boolean;
 }
 
 export interface V3VolumeBundle {

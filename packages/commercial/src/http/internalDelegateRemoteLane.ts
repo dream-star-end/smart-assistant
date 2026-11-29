@@ -55,7 +55,7 @@ import {
   verifyAndBindParentTurnFromEvidence,
 } from '../billing/openTurnAttribution.js'
 import { bindAuthorityTurnDispatch } from '../billing/verificationSponsorship.js'
-import { admitDispatch } from '../dispatch/turnDispatchStore.js'
+import { admitDispatchTx } from '../dispatch/turnDispatchStore.js'
 import type { assertFlavorIdentity } from '../flavor/assertFlavor.js'
 import { getRuntimeChannel } from '../runtimeChannel.js'
 import type { AuthoritySigner } from '../ws/authoritySigner.js'
@@ -594,7 +594,7 @@ export function makeDelegateRemoteLaneHandler(
 
       let admittedDispatch: { dispatchId: string; ownerId: string; leaseEpoch: number; attemptNo: number } | null = null
       try {
-        const admit = await admitDispatch(deps.pool, {
+        const admit = await admitDispatchTx(deps.pool, {
           dispatchId,
           userId: BigInt(identity.userId),
           sessionId: sessionKey,

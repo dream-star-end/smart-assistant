@@ -1,4 +1,8 @@
 import { randomUUID } from "node:crypto";
+import {
+  isContainerStopFenced,
+  markContainerStopTainted,
+} from "../../dispatch/containerStopFence.js";
 import { WebSocket } from "ws";
 import {
   AUTOMATIC_TURN_RETRY_MAX,
@@ -28,6 +32,7 @@ import {
   terminalizeEnrichmentDispatch,
   trackEnrichmentDispatch,
 } from "./connectionDispatch.js";
+import { CLOSE_BRIDGE } from "./constants.js";
 import type {
   AdmittedDispatch,
   BridgeConnectionCtx,
@@ -35,6 +40,7 @@ import type {
 } from "./types.js";
 import {
   _isAuthorizedRecoveryNativeReset,
+  closeWsSafely,
   ensureRequestIdServerSide,
   sendJsonSafely,
   sendSessionDeletedFrame,
@@ -463,8 +469,16 @@ function handleNonAdmittedDispatchResult(args: {
   clientMessageId: string;
   recoveryJob: ClaimedRecoveryJob | undefined;
   turnLog: Logger | null;
+  onReject?: (code: string) => void;
 }): void {
   const { ctx, admit, frameObj, peerId, clientMessageId, turnLog } = args;
+  if (admit.kind === "retiring_container") {
+    markContainerStopTainted(admit.containerId);
+    args.onReject?.("SERVER_RESTART");
+    closeWsSafely(ctx.userWs, CLOSE_BRIDGE.SERVER_RESTART, "runtime_recycle");
+    ctx.cleanup("container_close", true);
+    return;
+  }
   const mapped = NON_ADMITTED_ERROR_MAP[admit.kind];
   if (mapped) {
     sendErrorFrame(ctx.userWs, mapped[0], mapped[1], { peerId, clientMessageId });
@@ -661,7 +675,7 @@ async function admitDurableUserTurn(args: {
   }
   handleNonAdmittedDispatchResult({
     ctx, admit, frameObj, recovery: args.recovery, peerId, clientMessageId,
-    recoveryJob: args.recoveryJob, turnLog: args.turnLog,
+    recoveryJob: args.recoveryJob, turnLog: args.turnLog, onReject: args.onReject,
   });
   return { ok: false, admittedState: null, workspaceMode };
 }
@@ -685,6 +699,16 @@ export async function admitOrPersistUserMessage(args: {
   admittedState: EnrichmentDispatchState | null;
   workspaceMode: SessionWorkspaceMode | null;
 }> {
+  if (
+    args.ctx.containerId !== undefined &&
+    args.ctx.endpoint?.desktop === undefined &&
+    isContainerStopFenced(args.ctx.containerId)
+  ) {
+    args.onReject?.("SERVER_RESTART");
+    closeWsSafely(args.ctx.userWs, CLOSE_BRIDGE.SERVER_RESTART, "runtime_recycle");
+    args.ctx.cleanup("container_close", true);
+    return { ok: false, admittedState: null, workspaceMode: null };
+  }
   const message = buildMasterUserMessage(
     args.frameObj,
     args.clientMessageId,
