@@ -1,6 +1,5 @@
 import { cn } from "../../lib/utils";
 import {
-  COMPOSER_INFLIGHT_STEERING_HINT,
   COMPOSER_RECOVER_INTERRUPTED_LABEL,
   type ComposerSteeringView,
 } from "./composerSteeringHelper";
@@ -14,30 +13,18 @@ function ComposerSteeringPills({
   steering,
   onRecoverInterrupted,
 }: ComposerSteeringPillsProps) {
+  if (!steering.showInterruptedPill) return null;
   return (
-    <>
-      {steering.showInterruptedPill && (
-        <button
-          type="button"
-          data-product-control
-          data-testid="composer-recover-interrupted-pill"
-          title={steering.interruptedPrompt ?? undefined}
-          onClick={onRecoverInterrupted}
-          className="oc-btn-tactile oc-btn-secondary-craft oc-spring-press inline-flex min-h-7 shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-caption font-medium text-accent [@media(hover:none)]:min-h-10"
-        >
-          {COMPOSER_RECOVER_INTERRUPTED_LABEL}
-        </button>
-      )}
-      {steering.showSteeringHint && (
-        <output
-          data-testid="composer-inflight-steering-hint"
-          className="text-caption text-muted"
-          aria-live="polite"
-        >
-          {COMPOSER_INFLIGHT_STEERING_HINT}
-        </output>
-      )}
-    </>
+    <button
+      type="button"
+      data-product-control
+      data-testid="composer-recover-interrupted-pill"
+      title={steering.interruptedPrompt ?? undefined}
+      onClick={onRecoverInterrupted}
+      className="oc-btn-tactile oc-btn-secondary-craft oc-spring-press inline-flex min-h-7 shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-caption font-medium text-accent [@media(hover:none)]:min-h-10"
+    >
+      {COMPOSER_RECOVER_INTERRUPTED_LABEL}
+    </button>
   );
 }
 
@@ -127,7 +114,6 @@ export function ComposerStatusStrip({
   if (
     !showTouchPrediction &&
     !steering.showInterruptedPill &&
-    !steering.showSteeringHint &&
     !hasRuntimeStatus
   ) {
     return null;
