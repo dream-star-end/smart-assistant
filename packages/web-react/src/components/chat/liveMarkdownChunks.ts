@@ -117,7 +117,7 @@ export function splitLiveMarkdown(text: string, minChars = LIVE_CHUNK_MIN_CHARS)
     }
     const fm = FENCE_OPEN.exec(line);
     if (fence) {
-      if (fm && fm[1].startsWith(fence) && line.trim() === fm[1]) fence = null;
+      if (fm?.[1].startsWith(fence) && line.trim() === fm[1]) fence = null;
     } else if (!inMath && fm) {
       fence = fm[1];
     } else if (blank) {
