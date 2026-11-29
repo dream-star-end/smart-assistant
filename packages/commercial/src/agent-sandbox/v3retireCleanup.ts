@@ -17,6 +17,11 @@ import { removeCodexContainerAuthDir } from "../codex-auth/codexAuthFile.js";
 import { DEFAULT_V3_CODEX_CONTAINER_DIR } from "../codex-auth/constants.js";
 import { removeContainerSavingLogs } from "../compute-pool/containerLogArchive.js";
 import {
+  readTunnelHttpResponse,
+  readTunnelStatusLineOnly,
+  type TunnelReadableSocket,
+} from "../compute-pool/tunnelHttpFraming.js";
+import {
   acquireContainerStopInFlight,
   clearContainerStopTaint,
   isContainerStopInFlight,
@@ -67,16 +72,42 @@ export function parseDrainResponseJson(
   }
 }
 
-export function extractDrainMetaFromHttpPayload(
-  raw: string,
-  httpStatus: number | null,
-): RuntimeRecycleDrainResponseMeta | undefined {
-  const bodyIdx = raw.indexOf("\r\n\r\n");
-  if (bodyIdx < 0) return httpStatus !== null ? { httpStatus, truncated: true } : undefined;
-  return (
-    parseDrainResponseJson(raw.slice(bodyIdx + 4), httpStatus ?? undefined)
-    ?? (httpStatus !== null ? { httpStatus, truncated: true } : undefined)
+const DRAIN_TUNNEL_MAX_BYTES = 16 * 1024;
+
+export async function readRemoteRuntimeRecycleDrainStatus(
+  socket: TunnelReadableSocket,
+  timeoutMs: number,
+  options: {
+    onResponseMeta?: (meta: RuntimeRecycleDrainResponseMeta) => void;
+    onConflictReason?: (reason?: string) => void;
+  },
+): Promise<number | null> {
+  const wantsBody = Boolean(options.onResponseMeta || options.onConflictReason);
+  if (!wantsBody) {
+    return readTunnelStatusLineOnly(socket, timeoutMs, DRAIN_TUNNEL_MAX_BYTES);
+  }
+  const resp = await readTunnelHttpResponse(
+    socket,
+    timeoutMs,
+    DRAIN_TUNNEL_MAX_BYTES,
+    (head) => Boolean(options.onResponseMeta || head.statusCode === 409),
   );
+  if (!resp) return null;
+  const { head, body } = resp;
+  if (!options.onResponseMeta && head.statusCode !== 409) {
+    return head.statusCode;
+  }
+  const meta: RuntimeRecycleDrainResponseMeta =
+    body !== null
+      ? (parseDrainResponseJson(body.toString("utf8"), head.statusCode)
+          ?? { httpStatus: head.statusCode, truncated: true })
+      : { httpStatus: head.statusCode, truncated: true };
+  options.onResponseMeta?.(meta);
+  if (head.statusCode === 409) options.onConflictReason?.(meta.reason);
+  if (head.statusCode === 200 && options.onResponseMeta && meta.truncated) {
+    return null;
+  }
+  return head.statusCode;
 }
 
 export function buildDrainRequestHeaders(

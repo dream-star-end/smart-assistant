@@ -19,8 +19,8 @@ import { SupervisorError, type SupervisorErrorCode } from "./types.js";
 import {
   buildDrainRequestHeaders,
   convergeRetiringContainerNonForce,
-  extractDrainMetaFromHttpPayload,
   parseDrainResponseJson,
+  readRemoteRuntimeRecycleDrainStatus,
   type RuntimeRecycleDrainResponseMeta,
 } from "./v3retireCleanup.js";
 export type { RuntimeRecycleDrainResponseMeta };
@@ -115,68 +115,6 @@ export interface RuntimeRecycleDrainRequestOptions {
   dialTunnel?: (options: TunnelDialOptions) => ReturnType<typeof dialTunnelSocket>;
 }
 
-function readRuntimeRecycleStatus(
-  socket: NodeJS.EventEmitter & { destroy(): void },
-  timeoutMs: number,
-  options: Pick<RuntimeRecycleDrainRequestOptions, "onConflictReason" | "onResponseMeta">,
-): Promise<number | null> {
-  const wantsBody = Boolean(options.onResponseMeta || options.onConflictReason);
-  return new Promise((resolve) => {
-    let buf = "";
-    let settled = false;
-    let bodyTimer: NodeJS.Timeout | null = null;
-    let parsedStatus: number | null = null;
-    const done = (status: number | null): void => {
-      if (settled) return;
-      settled = true;
-      socket.removeListener("data", onData);
-      socket.removeListener("error", onError);
-      socket.removeListener("close", onClose);
-      clearTimeout(timer);
-      if (bodyTimer) clearTimeout(bodyTimer);
-      if (status !== null && wantsBody) {
-        const meta = extractDrainMetaFromHttpPayload(buf, status) ?? { httpStatus: status, truncated: true };
-        options.onResponseMeta?.(meta);
-        if (status === 409) options.onConflictReason?.(meta.reason);
-        if (status === 200 && options.onResponseMeta && meta.truncated) {
-          resolve(null);
-          return;
-        }
-      }
-      resolve(status);
-    };
-    const onData = (chunk: Buffer): void => {
-      buf += chunk.toString("utf8");
-      if (buf.length > 16 * 1024) {
-        done(parsedStatus);
-        return;
-      }
-      if (parsedStatus === null) {
-        const newline = buf.indexOf("\r\n");
-        if (newline < 0) return;
-        const match = /^HTTP\/\d\.\d (\d{3}) /.exec(buf.slice(0, newline));
-        parsedStatus = match ? Number.parseInt(match[1]!, 10) : null;
-        if (!options.onResponseMeta && (parsedStatus !== 409 || !options.onConflictReason)) {
-          done(parsedStatus);
-          return;
-        }
-        bodyTimer = setTimeout(() => done(parsedStatus), Math.min(80, timeoutMs));
-        bodyTimer.unref?.();
-      }
-      const bodyIdx = buf.indexOf("\r\n\r\n");
-      if (bodyIdx >= 0 && parseDrainResponseJson(buf.slice(bodyIdx + 4), parsedStatus ?? undefined) !== undefined) {
-        done(parsedStatus);
-      }
-    };
-    const onError = (): void => done(parsedStatus);
-    const onClose = (): void => done(parsedStatus);
-    const timer = setTimeout(() => done(parsedStatus), timeoutMs);
-    socket.on("data", onData);
-    socket.on("error", onError);
-    socket.on("close", onClose);
-  });
-}
-
 async function requestRemoteRuntimeRecycleDrain(
   bridgeSecret: string,
   status: V3ContainerStatus,
@@ -208,7 +146,7 @@ async function requestRemoteRuntimeRecycleDrain(
         );
       }),
     ]);
-    const code = await readRuntimeRecycleStatus(socket, timeoutMs, options);
+    const code = await readRemoteRuntimeRecycleDrainStatus(socket, timeoutMs, options);
     if (code === 200) return "accepted";
     if (code === 409) return "busy";
     return "failed";

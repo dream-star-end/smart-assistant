@@ -27,7 +27,7 @@ import { describe, test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createConnection, type AddressInfo } from "node:net";
 import type Docker from "dockerode";
 import type { Pool, PoolClient } from "pg";
 
@@ -621,6 +621,135 @@ test("remote runtime drain 的总预算覆盖悬停的 tunnel 建连", async () 
   assert.equal(result, "failed");
   assert.ok(Date.now() - startedAt < 250, "hung TLS dial must not consume its independent 10s timeout");
   assert.ok(psk.every((byte) => byte === 0), "timed-out node-agent PSK must be cleared");
+});
+
+test("remote runtime drain/retire 经 node-agent tunnel 正确解码真实 ServerResponse chunked 分片(>80ms body 延迟)并对截断 chunked/CL fail-closed", async () => {
+  const captureRealChunkedWireBytes = async (
+    code: number,
+    payload: Record<string, unknown>,
+  ): Promise<Buffer> => {
+    const srv = createServer((_req, res) => {
+      res.writeHead(code, { "content-type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify(payload));
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const port = (srv.address() as AddressInfo).port;
+    try {
+      return await new Promise<Buffer>((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        const sock = createConnection({ host: "127.0.0.1", port }, () => {
+          sock.write("POST /internal/v3/runtime-recycle-drain HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        });
+        sock.on("data", (c) => chunks.push(c));
+        sock.on("end", () => resolve(Buffer.concat(chunks)));
+        sock.on("error", reject);
+      });
+    } finally {
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+  };
+
+  const rawPrepareWire = await captureRealChunkedWireBytes(200, {
+    ok: true,
+    drainTtlMs: 10_000,
+    supportsRetire: true,
+  });
+  const rawRetireWire = await captureRealChunkedWireBytes(200, {
+    ok: true,
+    drainTtlMs: 0,
+    retired: true,
+  });
+  assert.match(rawPrepareWire.toString("utf8"), /transfer-encoding:\s*chunked/i);
+  assert.match(rawRetireWire.toString("utf8"), /transfer-encoding:\s*chunked/i);
+
+  const pool = new FakePool();
+  const { docker } = makeDocker();
+  const deps = makeDeps(docker, pool as unknown as Pool, { bridgeSecret: "chunked-secret" });
+  const status = {
+    containerId: 80,
+    userId: 12,
+    boundIp: "172.31.0.12",
+    port: V3_CONTAINER_PORT,
+    dockerContainerId: "docker-remote-80",
+    state: "running",
+    hostId: "55555555-5555-5555-5555-555555555555",
+    lastWsActivity: null,
+  } satisfies V3ContainerStatus;
+  const resolveTarget = async () => ({
+    hostId: status.hostId,
+    host: "remote.example",
+    agentPort: 9443,
+    expectedFingerprint: "dd".repeat(32),
+    psk: Buffer.from("abcd", "hex"),
+    requireFingerprint: true,
+  });
+
+  let prepMeta: { httpStatus?: number; supportsRetire?: boolean; truncated?: true } | undefined;
+  const prepRes = await requestRuntimeRecycleDrain(deps, status, 1_500, {
+    ownerToken: "owner-chunked-80",
+    mode: "prepare",
+    onResponseMeta: (m) => { prepMeta = m; },
+    resolveTarget,
+    dialTunnel: async () => {
+      const sock = new EventEmitter() as EventEmitter & { destroy(): void };
+      sock.destroy = () => {};
+      const sep = rawPrepareWire.indexOf("\r\n\r\n") + 4;
+      const headAndFirstByte = rawPrepareWire.subarray(0, sep + 3);
+      const restBody = rawPrepareWire.subarray(sep + 3);
+      setTimeout(() => sock.emit("data", headAndFirstByte), 5);
+      setTimeout(() => {
+        sock.emit("data", restBody.subarray(0, 10));
+        sock.emit("data", restBody.subarray(10));
+      }, 115);
+      return sock as never;
+    },
+  });
+  assert.equal(prepRes, "accepted");
+  assert.deepEqual(prepMeta, { httpStatus: 200, supportsRetire: true });
+
+  let retireMeta: { httpStatus?: number; retired?: boolean; truncated?: true } | undefined;
+  const retireRes = await requestRuntimeRecycleDrain(deps, status, 1_500, {
+    ownerToken: "owner-chunked-80",
+    mode: "retire",
+    onResponseMeta: (m) => { retireMeta = m; },
+    resolveTarget,
+    dialTunnel: async () => {
+      const sock = new EventEmitter() as EventEmitter & { destroy(): void };
+      sock.destroy = () => {};
+      setTimeout(() => {
+        for (let off = 0; off < rawRetireWire.length; off += 11) {
+          sock.emit("data", rawRetireWire.subarray(off, off + 11));
+        }
+      }, 5);
+      return sock as never;
+    },
+  });
+  assert.equal(retireRes, "accepted");
+  assert.deepEqual(retireMeta, { httpStatus: 200, retired: true });
+
+  for (const truncatedWire of [
+    rawRetireWire.subarray(0, rawRetireWire.length - 5),
+    Buffer.from('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 40\r\n\r\n{"ok":true,"retired":tr'),
+  ]) {
+    let truncMeta: { httpStatus?: number; truncated?: true; retired?: boolean } | undefined;
+    const truncRes = await requestRuntimeRecycleDrain(deps, status, 500, {
+      ownerToken: "owner-chunked-80",
+      mode: "retire",
+      onResponseMeta: (m) => { truncMeta = m; },
+      resolveTarget,
+      dialTunnel: async () => {
+        const sock = new EventEmitter() as EventEmitter & { destroy(): void };
+        sock.destroy = () => {};
+        setTimeout(() => {
+          sock.emit("data", truncatedWire);
+          sock.emit("close");
+        }, 5);
+        return sock as never;
+      },
+    });
+    assert.equal(truncRes, "failed");
+    assert.deepEqual(truncMeta, { httpStatus: 200, truncated: true });
+  }
 });
 
 describe("makeV3EnsureRunning", () => {
