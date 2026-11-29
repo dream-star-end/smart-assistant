@@ -10,20 +10,32 @@
 // 与真实 finalize 并发时二次执行 no-op。owner_id = 持有 bridge 的连接 id;lease_epoch 每次
 // takeover ++,消费侧(heartbeat)严格比对 epoch —— 老 owner 的心跳打在旧 epoch 上必 no-op。
 
-import type { Pool, PoolClient } from 'pg'
+import type { PoolClient } from 'pg'
 
 import { g8TurnEndCheckpointInput, runG8ReplayCheckpoint } from '@openclaude/protocol'
 
-/** Pool 或事务内 client 都可作查询面(admit 走 client 与 append 同 tx;reconciler 走 pool)。 */
-export type Queryable = Pick<Pool | PoolClient, 'query'>
+import {
+  type AdmitDispatchInput,
+  type AdmitDispatchResult,
+  type DispatchOutcome,
+  type DispatchStatus,
+  type Queryable,
+  type RawDispatchRow,
+  type TurnDispatchRow,
+  insertAdmittedDispatchRow,
+  lockActiveContainerForDispatch,
+  mapRow,
+  takeoverExpiredDispatchRow,
+} from './turnDispatchAdmitHelpers.js'
 
-export type DispatchStatus = 'admitted' | 'accepted' | 'rejecting' | 'terminal' | 'manual_reconcile'
-export type DispatchOutcome =
-  | 'completed'
-  | 'interrupted'
-  | 'crashed'
-  | 'executed_error'
-  | 'not_accepted'
+export type {
+  AdmitDispatchInput,
+  AdmitDispatchResult,
+  DispatchOutcome,
+  DispatchStatus,
+  Queryable,
+  TurnDispatchRow,
+}
 
 /** 默认租约 TTL:bridge attach 期间按此续心跳(reconciler 另加 5min age 门才动过期租约)。 */
 export const DISPATCH_LEASE_TTL_MS = 90_000
@@ -33,40 +45,6 @@ export const DISPATCH_LEASE_HEARTBEAT_MS = 30_000
 export const DISPATCH_REJECT_MIN_AGE_MS = 300_000
 /** open 行超龄告警门(RFC §2:open>7d 告警,永不 GC)。 */
 export const DISPATCH_OPEN_ALERT_AGE_MS = 7 * 24 * 3_600_000
-
-export interface TurnDispatchRow {
-  traceId: string | null
-  dispatchId: string
-  userId: bigint
-  sessionId: string
-  clientMessageId: string
-  agentId: string
-  model: string | null
-  requestHash: string
-  billingRequestId: string
-  attemptNo: number
-  status: DispatchStatus
-  outcome: DispatchOutcome | null
-  failureCode: string | null
-  conflictReason: string | null
-  resolution: string | null
-  resolvedAt: Date | null
-  clientNotified: boolean
-  ownerId: string | null
-  leaseEpoch: number
-  leaseUntil: Date | null
-  anchorSeq: bigint | null
-  admittedAt: Date
-  acceptedAt: Date | null
-  terminalAt: Date | null
-  lastAttemptAt: Date | null
-  visibleHead?: unknown | null
-  visibleAt?: number | null
-  producerFencedAt?: Date | null
-  shutdownCtx?: unknown | null
-  agentContainerId?: number | null
-  runtimeKind?: string | null
-}
 
 // Shared dispatch identities include the nullable canonical trace (0323).
 const DISPATCH_COLUMNS = `
@@ -82,117 +60,7 @@ const DISPATCH_COLUMNS_QUALIFIED = DISPATCH_COLUMNS.split(',')
   .map((c) => `d.${c.trim()}`)
   .join(', ')
 
-interface RawDispatchRow {
-  trace_id: string | null
-  dispatch_id: string
-  user_id: string
-  session_id: string
-  client_message_id: string
-  agent_id: string
-  model: string | null
-  request_hash: string
-  billing_request_id: string
-  attempt_no: number
-  status: DispatchStatus
-  outcome: DispatchOutcome | null
-  failure_code: string | null
-  conflict_reason: string | null
-  resolution: string | null
-  resolved_at: Date | null
-  client_notified: boolean
-  owner_id: string | null
-  lease_epoch: string
-  lease_until: Date | null
-  anchor_seq: string | null
-  admitted_at: Date
-  accepted_at: Date | null
-  terminal_at: Date | null
-  last_attempt_at: Date | null
-  visible_head: unknown | null
-  visible_at: string | null
-  producer_fenced_at: Date | null
-  shutdown_ctx: unknown | null
-  agent_container_id: string | null
-  runtime_kind: string | null
-}
-
-function mapRow(r: RawDispatchRow): TurnDispatchRow {
-  return {
-    traceId: r.trace_id ?? null,
-    dispatchId: r.dispatch_id,
-    userId: BigInt(r.user_id),
-    sessionId: r.session_id,
-    clientMessageId: r.client_message_id,
-    agentId: r.agent_id,
-    model: r.model,
-    requestHash: r.request_hash,
-    billingRequestId: r.billing_request_id,
-    attemptNo: r.attempt_no,
-    status: r.status,
-    outcome: r.outcome,
-    failureCode: r.failure_code,
-    conflictReason: r.conflict_reason,
-    resolution: r.resolution,
-    resolvedAt: r.resolved_at,
-    clientNotified: r.client_notified,
-    ownerId: r.owner_id,
-    leaseEpoch: Number(r.lease_epoch),
-    leaseUntil: r.lease_until,
-    anchorSeq: r.anchor_seq === null ? null : BigInt(r.anchor_seq),
-    admittedAt: r.admitted_at,
-    acceptedAt: r.accepted_at,
-    terminalAt: r.terminal_at,
-    lastAttemptAt: r.last_attempt_at,
-    visibleHead: r.visible_head ?? null,
-    visibleAt: r.visible_at === null || r.visible_at === undefined ? null : Number(r.visible_at),
-    producerFencedAt: r.producer_fenced_at ?? null,
-    shutdownCtx: r.shutdown_ctx ?? null,
-    agentContainerId: r.agent_container_id === null || r.agent_container_id === undefined
-      ? null
-      : Number(r.agent_container_id),
-    runtimeKind: r.runtime_kind ?? null,
-  }
-}
-
 // ─── 受理冲突表(RFC §2.1)──────────────────────────────────────────────────
-
-export interface AdmitDispatchInput {
-  /** 新行才用的 dispatch_id(fresh uuid)。 */
-  dispatchId: string
-  userId: bigint
-  sessionId: string
-  clientMessageId: string
-  agentId: string
-  model: string | null
-  /** sha256(text + sorted media refs)。 */
-  requestHash: string
-  /** 新行才铸的稳定 billing request id(接管复用旧值,永不重铸)。 */
-  billingRequestId: string
-  /** 本 bridge 连接 id(lease owner)。 */
-  ownerId: string
-  /** 受理事务内该 user 行的 _seq(projection 排序键)。 */
-  anchorSeq: bigint | null
-  leaseTtlMs?: number
-  now?: number
-  agentContainerId?: number | null
-  runtimeKind?: string | null
-  /** Master canonical traceId of this frame. Written on insert; a takeover moves the row to
-   *  the new owner's trace (that attempt's egress traffic carries it). */
-  traceId?: string | null
-}
-
-/**
- * 受理结果 kind(RFC §2.1)。bridge 按 kind 决定帧响应,只有 'admitted' 才继续开 IIFE。
- * 'admitted' 覆盖两种:全新受理 与 lease 过期后同 attempt 接管(billingRequestId 复用旧值)。
- */
-export type AdmitDispatchResult =
-  | { kind: 'admitted'; dispatch: TurnDispatchRow; takeover: boolean }
-  | { kind: 'already_owned'; dispatch: TurnDispatchRow }
-  | { kind: 'in_flight'; dispatch: TurnDispatchRow }
-  | { kind: 'deduplicated'; dispatch: TurnDispatchRow }
-  | { kind: 'previously_failed'; dispatch: TurnDispatchRow }
-  | { kind: 'manual_hold'; dispatch: TurnDispatchRow }
-  | { kind: 'immutable_conflict'; dispatch: TurnDispatchRow }
 
 /**
  * 受理事务的 dispatch UPSERT + 冲突表裁定。**必须**在已 append user 行的同一 tx 内调用
@@ -208,6 +76,7 @@ export type AdmitDispatchResult =
  *   terminal∧其它 outcome → previously_failed(前端重试铸新 clientMessageId)
  *   manual_reconcile    → manual_hold
  */
+
 export async function admitDispatch(
   client: Queryable,
   input: AdmitDispatchInput,
@@ -216,6 +85,11 @@ export async function admitDispatch(
   const leaseTtlMs = input.leaseTtlMs ?? DISPATCH_LEASE_TTL_MS
   const leaseUntil = new Date(now + leaseTtlMs)
   const nowDate = new Date(now)
+  const checkedContainer = await lockActiveContainerForDispatch(
+    client,
+    input.agentContainerId,
+    input.runtimeKind,
+  )
 
   const existing = await client.query<RawDispatchRow>(
     `SELECT ${DISPATCH_COLUMNS} FROM turn_dispatches
@@ -225,37 +99,10 @@ export async function admitDispatch(
   )
 
   if (existing.rows.length === 0) {
-    const inserted = await client.query<RawDispatchRow>(
-      `INSERT INTO turn_dispatches
-         (dispatch_id, user_id, session_id, client_message_id, agent_id, model,
-          request_hash, billing_request_id, attempt_no, status,
-          owner_id, lease_epoch, lease_until, anchor_seq, admitted_at, last_attempt_at,
-          agent_container_id, runtime_kind, trace_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,1,'admitted',$9,1,$10,$11,$12,$12,$13,$14,$15)
-       RETURNING ${DISPATCH_COLUMNS}`,
-      [
-        input.dispatchId,
-        input.userId.toString(),
-        input.sessionId,
-        input.clientMessageId,
-        input.agentId,
-        input.model,
-        input.requestHash,
-        input.billingRequestId,
-        input.ownerId,
-        leaseUntil,
-        input.anchorSeq === null ? null : input.anchorSeq.toString(),
-        nowDate,
-        input.agentContainerId ?? null,
-        input.runtimeKind ?? null,
-        input.traceId ?? null,
-      ],
-    )
-    return { kind: 'admitted', dispatch: mapRow(inserted.rows[0]!), takeover: false }
+    return insertAdmittedDispatchRow(client, input, leaseUntil, nowDate, checkedContainer.id)
   }
 
   const row = mapRow(existing.rows[0]!)
-
   if (row.requestHash !== input.requestHash) {
     return { kind: 'immutable_conflict', dispatch: row }
   }
@@ -264,32 +111,7 @@ export async function admitDispatch(
     case 'admitted': {
       const leaseActive = row.leaseUntil !== null && row.leaseUntil.getTime() > now
       if (leaseActive) return { kind: 'already_owned', dispatch: row }
-      // lease 过期 → 接管:epoch++,换 owner,续 lease;复用 billing_request_id/attempt_no。
-      const taken = await client.query<RawDispatchRow>(
-        `UPDATE turn_dispatches
-            SET owner_id = $2, lease_epoch = lease_epoch + 1, lease_until = $3,
-                last_attempt_at = $4, trace_id = COALESCE($6, trace_id),
-                agent_container_id = COALESCE($7, agent_container_id),
-                runtime_kind = COALESCE($8, runtime_kind)
-          WHERE dispatch_id = $1 AND lease_epoch = $5 AND status = 'admitted'
-          RETURNING ${DISPATCH_COLUMNS}`,
-        [
-          row.dispatchId,
-          input.ownerId,
-          leaseUntil,
-          nowDate,
-          String(row.leaseEpoch),
-          input.traceId ?? null,
-          input.agentContainerId ?? null,
-          input.runtimeKind ?? null,
-        ],
-      )
-      if (taken.rows.length === 0) {
-        // 并发接管输了(别的 bridge 先 epoch++)→ 当作已被占用,回 busy。
-        const reread = await getDispatch(client, row.dispatchId)
-        return { kind: 'already_owned', dispatch: reread ?? row }
-      }
-      return { kind: 'admitted', dispatch: mapRow(taken.rows[0]!), takeover: true }
+      return takeoverExpiredDispatchRow(client, row, input, leaseUntil, nowDate, checkedContainer)
     }
     case 'accepted':
     case 'rejecting':

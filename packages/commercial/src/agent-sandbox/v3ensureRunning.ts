@@ -439,23 +439,23 @@ export function buildReadinessOpts(opts: EnsureRunningOptions): WaitContainerRea
 /**
  * runtimeStale 判定结果。stale=是否需要回收;reasons 供日志(泛化自旧 stale-image)。
  */
-interface RuntimeStaleResult {
+export interface RuntimeStaleResult {
   stale: boolean;
   reasons: string[];
 }
 
 /**
- * desired runtime 三元组(makeV3EnsureRunning 闭包 setup 时从 deps.runtimeTuple 一次性算出)。
+ * desired runtime 三元组(makeV3EnsureRunning 闭包 setup 或 idleSweep tick 时从 deps.runtimeTuple 派生)。
  * 纯字符串派生,无 IO —— bootHash/imageId 直取,release 取 releasePath 的 basename。
  * 昂贵的 bundle 全量校验在 index.ts 启动期做,这里只消费其结果。
  */
-interface DesiredRuntime {
+export interface DesiredRuntime {
   imageId?: string;
   release?: string;
   bootHash?: string;
 }
 
-function deriveDesiredRuntime(deps: V3SupervisorDeps): DesiredRuntime {
+export function deriveDesiredRuntime(deps: V3SupervisorDeps): DesiredRuntime {
   // M1 v3 channel stale 污染根治:runtime tuple 是 v5-only 热生效机制。**非 v5 实际 channel**
   // (OC_RUNTIME_CHANNEL != v5,含 v3 休眠路径)一律忽略 imageId/release/bootHash,退回旧语义纯
   // tag imageStale(computeRuntimeStale 见 desired 三字段全空 → tag 回落)。
@@ -485,7 +485,7 @@ function deriveDesiredRuntime(deps: V3SupervisorDeps): DesiredRuntime {
  *
  * desired 三字段全空(v3 常态 / 未配 tuple)→ 退化为纯 tag imageStale,行为逐字节同旧。
  */
-function computeRuntimeStale(
+export function computeRuntimeStale(
   status: V3ContainerStatus,
   deps: V3SupervisorDeps,
   desired: DesiredRuntime,

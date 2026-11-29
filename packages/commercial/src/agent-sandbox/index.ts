@@ -109,8 +109,12 @@ export {
   makeV3EnsureRunning,
   ENSURE_RUNNING_DEFAULTS,
   classifyRuntimeArtifactFailure,
+  deriveDesiredRuntime,
+  computeRuntimeStale,
   type EnsureRunningOptions,
   type RuntimeArtifactFailureClass,
+  type DesiredRuntime,
+  type RuntimeStaleResult,
 } from "./v3ensureRunning.js";
 
 // V3 Phase 3E — readiness probe(HTTP /healthz + WS upgrade)
@@ -126,7 +130,7 @@ export {
   type WaitContainerReadyOptions,
 } from "./v3readiness.js";
 
-// V3 Phase 3F — idle 30min sweep(ephemeral 单轨)
+// V3 Phase 3F — idle 30min sweep(ephemeral 单轨) + V5 stale-runtime idle rolling upgrade
 export {
   startIdleSweepScheduler,
   runIdleSweepTick,
@@ -140,6 +144,16 @@ export {
   type StartIdleSweepSchedulerOptions,
   type IdleSweepScheduler,
 } from "./v3idleSweep.js";
+export {
+  DEFAULT_STALE_RUNTIME_QUIET_MIN,
+  DRAIN_COMMIT_BUDGET_MS,
+  DEFAULT_STALE_SCAN_PAGE_SIZE,
+  resolveReadyDesiredRuntime,
+  runStaleRuntimeRollPass,
+  type StaleRollCursorState,
+  type StaleRuntimeRollSummary,
+  type StaleRollSkipReason,
+} from "./v3staleRuntimeRoll.js";
 
 // V3 Phase 3G — volume GC(banned 7d / no-login 90d)
 export {
