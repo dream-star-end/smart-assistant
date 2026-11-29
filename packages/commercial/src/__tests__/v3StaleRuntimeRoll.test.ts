@@ -404,7 +404,7 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
   });
 
   after(() => {
-    if (savedChannel === undefined) delete process.env.OC_RUNTIME_CHANNEL;
+    if (savedChannel === undefined) Reflect.deleteProperty(process.env, "OC_RUNTIME_CHANNEL");
     else process.env.OC_RUNTIME_CHANNEL = savedChannel;
   });
 
