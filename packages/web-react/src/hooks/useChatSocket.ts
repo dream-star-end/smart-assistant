@@ -8,7 +8,7 @@ import { isLiveUnitsPage } from "../lib/chat/liveUnitsHydrate";
 import { isPermanentJournalError } from "../lib/chat/pure";
 import { ChatSocket, type ChatSnapshot, type DispatchStatus } from "../lib/chat/socket";
 import { DeferredPayloadQueue } from "../lib/chat/deferredPayloadQueue";
-import { parseTapeRecordPayload, type TapePayloadExpectation } from "../lib/chat/tapePayload";
+import type { TapePayloadExpectation } from "../lib/chat/tapePayload";
 import type { InboundMessage, MediaJobWire, RepoBindErrorWire, RepoStatusWire } from "../lib/chat/frames";
 import { SessionStore, type StoredSession } from "../lib/persist";
 import { EMPTY_SESSION_TITLE } from "../lib/sessionTitle";
@@ -999,9 +999,7 @@ export function useChatSocket(opts: {
     },
     [socket],
   );
-  // Successfully verified immutable payloads stay resident for the page
-  // lifetime. Virtualization controls DOM cost, not whether content survives a
-  // scroll; refresh/logout/account switch is the cache boundary.
+  // Verified immutable payloads stay resident for the page lifetime; refresh/logout clears cache.
   const deferredPayloadQueueRef = useRef<DeferredPayloadQueue<ChatMessage[]> | null>(null);
   if (!deferredPayloadQueueRef.current) {
     deferredPayloadQueueRef.current = new DeferredPayloadQueue<ChatMessage[]>(2);
@@ -1022,6 +1020,7 @@ export function useChatSocket(opts: {
       const cacheKey = tapePayloadCacheKey(userId, sessId, tapeId, recordOrdinal, expected);
       return deferredPayloadQueueRef.current!.request(cacheKey, async (queueSignal) => {
         const payload = await api.getTapeRecordPayload(a, sessId, tapeId, recordOrdinal, queueSignal);
+        const { parseTapeRecordPayload } = await import("../lib/chat/tapePayload");
         const records = await parseTapeRecordPayload(payload, expected, queueSignal);
         if (queueSignal.aborted || authRef.current !== a || a.snapshot().epoch !== epoch) {
           throw new DOMException("auth identity changed", "AbortError");
@@ -1114,6 +1113,7 @@ export function useChatSocket(opts: {
       const cacheKey = userPayloadCacheKey(userId, sessId, messageId, expected);
       return deferredPayloadQueueRef.current!.request(cacheKey, async (queueSignal) => {
         const payload = await api.getUserMessagePayload(a, sessId, messageId, queueSignal);
+        const { parseTapeRecordPayload } = await import("../lib/chat/tapePayload");
         const records = await parseTapeRecordPayload(payload, expected, queueSignal);
         if (queueSignal.aborted || authRef.current !== a || a.snapshot().epoch !== epoch) {
           throw new DOMException("auth identity changed", "AbortError");

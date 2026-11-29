@@ -287,7 +287,7 @@ describe("PhaseTimelineSummary integration in ProcessDisclosure", () => {
     expect(firstDuration.className).not.toContain("flex-col");
     expect(firstDuration.className).toContain("whitespace-nowrap");
     expect(firstDuration.className).toContain("tabular-nums");
-    expect(firstDuration).toHaveTextContent("6.6s");
+    expect(firstDuration).toHaveTextContent("执行 6.6 秒等待 26 秒");
     expect(firstDuration.getAttribute("title")).toContain("工具执行 6.6 秒");
     expect(firstDuration.getAttribute("title")).toContain("此前生成与等待 26 秒");
 

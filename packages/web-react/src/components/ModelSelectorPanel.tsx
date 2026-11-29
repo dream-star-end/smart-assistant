@@ -438,14 +438,11 @@ export function ModelSelectorPanel({
     if (id) rememberAndSelect(id)
   }
 
-  const selectContext = async (
-    spec: ContextTierFamily,
-    members: PublicModel[],
-    next?: { longContext?: boolean },
-  ) => {
+  const selectContext = async (spec: ContextTierFamily, members: PublicModel[], next?: { longContext?: boolean }) => {
     const id = resolveContextPickerSelection(members, spec, selectedId, next)
     if (!id || id === selectedId) return
     if (longContextCostConfirmationRequired(selectedId, id)) {
+      onOpenChange(false)
       const confirmed = await confirmLongContext({
         title: LONG_CONTEXT_CONFIRM_TITLE,
         body: <LongContextCostWarning />,

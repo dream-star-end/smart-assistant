@@ -129,8 +129,8 @@ test("OCV5-367: process steps show elapsed time instead of token totals", { time
         assert.deepEqual(rows.map((r) => r.duration), ["9.0 秒", "1.3 秒", "执行 0.9 秒等待 20 秒", "执行 2 分 05 秒等待 1 分 03 秒", "<0.1 秒"]);
         const shared = rows.find((r) => r.text.includes("pwd"));
         assert.match(shared.title, /本步耗时 1\.3 秒.*所在模型调用共 205,000 token/);
-        // 折叠的步骤组摘要给出这一组合计用时。
-        const groupDurations = await page.getByTestId("process-group-duration").allTextContents();
+        // 折叠的步骤组摘要（单组平铺时收口到外层外壳摘要 process-meta）给出这一组合计用时。
+        const groupDurations = await page.locator("[data-testid='process-group-duration'], [data-testid='process-meta']").allTextContents();
         assert.ok(groupDurations.length > 0, "collapsed group summary shows a total");
         assert.deepEqual(errors, []);
       } finally { await context.close(); }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -11,8 +11,15 @@ const deploy = () => readFileSync(path.join(root, "scripts/deploy-v5-selfhost.sh
 const lib = () => readFileSync(path.join(root, "scripts/v5-selfhost-master-release-lib.sh"), "utf8");
 const hotcfg = () => readFileSync(path.join(root, "scripts/v5-runtime-release-lib.sh"), "utf8");
 const survivor = () => readFileSync(path.join(root, "scripts/v5-selfhost-cutover-survivor.sh"), "utf8");
-const pg = () =>
-  readFileSync(path.join(root, "packages/commercial/src/db/pgSessionsBackend.ts"), "utf8");
+const pgSessionsDir = path.join(root, "packages/commercial/src/db/sessions");
+const pgFiles = () => [
+  path.join(root, "packages/commercial/src/db/pgSessionsBackend.ts"),
+  ...readdirSync(pgSessionsDir)
+    .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
+    .sort()
+    .map((name) => path.join(pgSessionsDir, name)),
+];
+const pg = () => pgFiles().map((file) => readFileSync(file, "utf8")).join("\n");
 
 describe("v5 selfhost cutover survivor / saga contract", () => {
   test("this-cutover forensics is the backup dest, not stale worktree-current", () => {
@@ -54,24 +61,30 @@ describe("v5 selfhost cutover survivor / saga contract", () => {
   });
 
   test("unified timeline stamp chain is parseable by esbuild", () => {
+    const files = pgFiles();
+    assert.ok(files.length > 1, "expected pgSessionsBackend facade plus sessions/*.ts submodules");
     const src = pg();
     assert.match(
       src,
-      /_timelineUnitKey: timelineTapeKey\(header\.tapeId, head\.ordinal, logicalIndex, record\.id\),\n    \}\)\)\.map\(\(record\) => \{/,
+      /_timelineUnitKey: timelineTapeKey\(header\.tapeId, head\.ordinal, logicalIndex, record\.id\),/,
     );
+    assert.match(src, /return stampTapeLifecycle\(decorated,/);
     const result = spawnSync(
       process.execPath,
       [
         "-e",
         `const {transformSync}=require(${JSON.stringify(path.join(root, "node_modules/esbuild"))});
          const {readFileSync}=require("fs");
-         transformSync(readFileSync(${JSON.stringify(path.join(root, "packages/commercial/src/db/pgSessionsBackend.ts"))},"utf8"),{loader:"ts",format:"esm",target:"es2022"});
-         console.log("transform-ok");`,
+         const files=${JSON.stringify(files)};
+         for (const file of files) {
+           transformSync(readFileSync(file,"utf8"),{loader:"ts",format:"esm",target:"es2022",sourcefile:file});
+         }
+         console.log("transform-ok:" + files.length);`,
       ],
       { encoding: "utf8", cwd: root },
     );
     assert.equal(result.status, 0, result.stderr + result.stdout);
-    assert.match(`${result.stdout}`, /transform-ok/);
+    assert.match(`${result.stdout}`, /transform-ok:\d+/);
   });
 
   // 2026-09-07:两班列车 `cutover smoke: egress-health 失败` 根因 —— 旧槽 service 与 .socket

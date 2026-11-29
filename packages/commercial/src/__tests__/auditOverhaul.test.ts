@@ -228,7 +228,10 @@ describe("writeAdminAuditBestEffort — mode 政策执行点", () => {
 
 describe("auditRetention — 政策注册表与 sweeper", () => {
   test("production registration runs the daily sweeper once on boot", () => {
-    const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
+    const source = [
+      readFileSync(new URL("../index.ts", import.meta.url), "utf8"),
+      readFileSync(new URL("../bootstrap/opsSchedulersBootstrap.ts", import.meta.url), "utf8"),
+    ].join("\n");
     assert.match(
       source,
       /startAuditRetentionSweeper\(\s*\{\s*runOnStart:\s*true\s*\}\s*\)/,
