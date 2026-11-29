@@ -5,10 +5,13 @@
  *   1. oc-v5-u4 完整复现闭环:WS 保活在线(last_ws_activity 仅 1min 前)下在飞/刚结束不打断,满 5min 自动无感滚动;
  *   2. 双语句快照与 desktop 隔离:FOR UPDATE 获锁后发出独立 turn_dispatches 查询消除旧快照盲区;
  *      admitDispatch 对 vanished docker 解绑旧 ID、对 desktop 保持绑定不跨 kind 回落;
- *   3. drain 期限双重守卫:COMMIT 前超 8s 直接 ROLLBACK;极端 COMMIT 返回晚于 8s 时 stop 前重发 drain,若 busy 则跳过 docker stop;
+ *   3. 两阶段代际围栏交接 + 真实 RuntimeRecycleDrainCoordinator 联动 runOrphanReconcileTick:
+ *      - COMMIT 前超 8s 直接 ROLLBACK;
+ *      - 8–10s COMMIT 尾延迟下自动等首轮 10s 双闸到期再重发 drain(避免协调器返 drain_in_progress),空闲时安全收敛,有新回合时保持 active;
+ *      - >10s TTL 过期且容器已接新回合时保持 state='active',后续 runOrphanReconcileTick 绝不误杀在途容器,makeV3EnsureRunning 不并行重建;
  *   4. 必需 CCB 基线损坏(ccbBaselineReady=false)阻断滚动;
  *   5. deploy_state FOR SHARE 互斥 + 蓝绿 canary 暂停 + 稳态下纯 ccb-baseline/skills 漂移自动收敛(豁免 syntheticEval);
- *   6. vanished 清理失败仍严格扣减 batchLimit 预算 + 跨 tick 游标翻页并自动回绕。
+ *   6. Docker stop 失败保持 state='active' 防孤儿误杀,stop 成功仅 remove 失败收敛 vanished,均严格扣减 batchLimit 预算 + 跨 tick 游标回绕。
  */
 
 import { after, before, describe, test } from "node:test";
@@ -22,13 +25,17 @@ import type { Pool, PoolClient } from "pg";
 import {
   DEFAULT_STALE_RUNTIME_QUIET_MIN,
   DRAIN_COMMIT_BUDGET_MS,
+  DRAIN_FENCE_TTL_MS,
+  makeV3EnsureRunning,
   RUNTIME_BOOT_HASH_LABEL_KEY,
   RUNTIME_RELEASE_LABEL_KEY,
   runIdleSweepTick,
+  runOrphanReconcileTick,
   type StaleRollCursorState,
   type V3RuntimeTuple,
   type V3SupervisorDeps,
 } from "../agent-sandbox/index.js";
+import { RUNTIME_CHANNEL_LABEL_KEY } from "../compute-pool/containerService.js";
 import { SYNTHETIC_EVAL_MANIFEST_LABEL } from "../agent-sandbox/syntheticEvalOverlay.js";
 import { admitDispatch, type Queryable } from "../dispatch/turnDispatchStore.js";
 
@@ -74,7 +81,7 @@ class StaleRollFakePool {
     lock_version: "2876",
   };
   onAfterForUpdateAcquired?: (containerId: number) => void;
-  onBeforeVanishUpdate?: () => void;
+  onBeforeCommit?: () => void;
   onAfterCommit?: () => void;
   sawDeployStateForShare = false;
   eventLog: string[] = [];
@@ -154,9 +161,29 @@ class StaleRollFakePool {
       return { rowCount: 1, rows: [{ locked: true }] };
     }
     if (/FROM deploy_state/i.test(trimmed)) {
-      if (/FOR SHARE/i.test(trimmed)) this.sawDeployStateForShare = true;
+      if (/FOR SHARE/i.test(trimmed)) {
+        this.sawDeployStateForShare = true;
+        this.onBeforeCommit?.();
+      }
       if (!this.deployState) return { rowCount: 0, rows: [] };
       return { rowCount: 1, rows: [{ ...this.deployState }] };
+    }
+    if (
+      /^SELECT id, container_internal_id, host_uuid\s+FROM agent_containers/i.test(trimmed)
+    ) {
+      const limit = Number(params?.[0] ?? 200);
+      const matched = this.rows
+        .filter((r) => r.state === "active")
+        .sort((a, b) => a.id - b.id)
+        .slice(0, limit);
+      return {
+        rowCount: matched.length,
+        rows: matched.map((r) => ({
+          id: String(r.id),
+          container_internal_id: r.container_internal_id,
+          host_uuid: null,
+        })),
+      };
     }
     if (
       /^SELECT id, container_internal_id, user_id\s+FROM agent_containers/i.test(trimmed)
@@ -219,7 +246,7 @@ class StaleRollFakePool {
     }
     // 语句 1:纯锁容器行 FOR UPDATE(不含 turn_dispatches 子查询)
     if (
-      /^SELECT id\s+FROM agent_containers/i.test(trimmed)
+      /^SELECT id(?:,\s*host_uuid)?\s+FROM agent_containers/i.test(trimmed)
       && /created_at < NOW\(\)/i.test(trimmed)
       && /FOR UPDATE/i.test(trimmed)
     ) {
@@ -228,9 +255,8 @@ class StaleRollFakePool {
       const expectedCid = String(params?.[3]);
       const r = this.rows.find((x) => x.id === id);
       if (r && r.state === "active" && r.container_internal_id === expectedCid && this.isCreatedOldEnough(r, quietMin)) {
-        // 模拟等 FOR KEY SHARE 释放后刚刚可见的新提交 turn_dispatches
         this.onAfterForUpdateAcquired?.(id);
-        return { rowCount: 1, rows: [{ id: String(r.id) }] };
+        return { rowCount: 1, rows: [{ id: String(r.id), host_uuid: null }] };
       }
       return { rowCount: 0, rows: [] };
     }
@@ -240,7 +266,7 @@ class StaleRollFakePool {
       const quietMin = Number(params?.[1]);
       return { rowCount: 1, rows: [{ busy: this.hasBlockingTurn(id, quietMin) }] };
     }
-    if (/SELECT c\.state,\s*c\.container_internal_id/i.test(trimmed) && /AS open_migration/i.test(trimmed)) {
+    if (/SELECT c\.state,\s*c\.last_ws_activity,\s*c\.container_internal_id/i.test(trimmed) && /AS open_migration/i.test(trimmed)) {
       const id = Number.parseInt(String(params?.[0]), 10);
       const r = this.rows.find((x) => x.id === id);
       if (!r) return { rowCount: 0, rows: [] };
@@ -248,6 +274,7 @@ class StaleRollFakePool {
         rowCount: 1,
         rows: [{
           state: r.state,
+          last_ws_activity: r.last_ws_activity,
           container_internal_id: r.container_internal_id,
           open_migration: false,
         }],
@@ -272,7 +299,6 @@ class StaleRollFakePool {
       };
     }
     if (/^UPDATE agent_containers/i.test(trimmed) && /SET state='vanished'/i.test(trimmed)) {
-      this.onBeforeVanishUpdate?.();
       this.eventLog.push(this.inTx ? "vanished-in-tx" : "vanished-outside-tx");
       const id = Number.parseInt(String(params?.[0]), 10);
       const expectedCid = (params?.[2] as string | null) ?? null;
@@ -284,6 +310,12 @@ class StaleRollFakePool {
       r.state = "vanished";
       this.rollbackCallbacks.push(() => { r.state = prevState; });
       return { rowCount: 1, rows: [{ host_uuid: null }] };
+    }
+    if (/^UPDATE agent_containers/i.test(trimmed) && /last_ws_activity\s*=\s*NOW\(\)/i.test(trimmed)) {
+      return { rowCount: 1, rows: [] };
+    }
+    if (/\b(?:FROM|JOIN)\s+agent_migrations\b/i.test(trimmed)) {
+      return { rowCount: 0, rows: [] };
     }
     if (/runtime_kind = 'desktop'/i.test(trimmed)) {
       return { rowCount: 0, rows: [] };
@@ -318,6 +350,7 @@ interface ContainerDockerSpec {
   skillsMountSource?: string;
   stopThrows?: boolean;
   removeThrows?: boolean;
+  createdSecAgo?: number;
 }
 
 function makeMultiDocker(
@@ -330,15 +363,35 @@ function makeMultiDocker(
 } {
   const stopped: string[] = [];
   const removed: string[] = [];
+  const runningState = new Map<string, boolean>();
+  const removedSet = new Set<string>();
+  for (const id of Object.keys(specs)) {
+    runningState.set(id, true);
+  }
   const docker = {
+    listContainers: async () => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      return Object.entries(specs)
+        .filter(([id]) => !removedSet.has(id))
+        .map(([id, spec]) => ({
+          Id: id,
+          Created: nowSec - (spec.createdSecAgo ?? 7_200),
+          Labels: {
+            "com.openclaude.v3.managed": "1",
+            [RUNTIME_CHANNEL_LABEL_KEY]: "v5",
+            ...(spec.labels ?? {}),
+          },
+        }));
+    },
     getContainer: (id: string) => ({
       inspect: async () => {
         const spec = specs[id];
-        if (!spec) {
+        if (!spec || removedSet.has(id)) {
           const e = new Error(`not found: ${id}`) as Error & { statusCode: number };
           e.statusCode = 404;
           throw e;
         }
+        const isRunning = runningState.get(id) ?? true;
         const mounts = spec.skillsMountSource
           ? [{
               Type: "bind",
@@ -351,16 +404,21 @@ function makeMultiDocker(
         return {
           Id: id,
           Image: spec.imageId ?? DESIRED_IMAGE_ID,
-          State: { Running: true, Status: "running" },
+          State: { Running: isRunning, Status: isRunning ? "running" : "exited" },
           Config: {
             User: "1000:1000",
             Image: TEST_IMAGE,
-            Labels: spec.labels ?? {},
+            Labels: {
+              "com.openclaude.v3.managed": "1",
+              [RUNTIME_CHANNEL_LABEL_KEY]: "v5",
+              ...(spec.labels ?? {}),
+            },
           },
           HostConfig: { Tmpfs: {} },
           Mounts: mounts,
         };
       },
+      logs: async () => Buffer.alloc(0),
       stop: async () => {
         eventLog?.push(`docker-stop:${id}`);
         if (specs[id]?.stopThrows) {
@@ -368,6 +426,7 @@ function makeMultiDocker(
           e.statusCode = 500;
           throw e;
         }
+        runningState.set(id, false);
         stopped.push(id);
       },
       remove: async () => {
@@ -377,6 +436,7 @@ function makeMultiDocker(
           e.statusCode = 500;
           throw e;
         }
+        removedSet.add(id);
         removed.push(id);
       },
     }),
@@ -392,6 +452,76 @@ function desiredTuple(extra: Partial<V3RuntimeTuple> = {}): V3RuntimeTuple {
     bootHash: DESIRED_BOOT_HASH,
     ccbBaselineReady: true,
     ...extra,
+  };
+}
+
+interface RealDrainHarness {
+  drainAdapter: () => Promise<"accepted" | "busy" | "failed">;
+  setActiveTurns: (count: number) => void;
+  getClock: () => number;
+  advanceClock: (ms: number) => void;
+  sleep: (ms: number) => Promise<void>;
+  getAttemptCount: () => number;
+}
+
+async function createRealDrainCoordinatorHarness(initialClock = 1_000_000): Promise<RealDrainHarness> {
+  const gatewayDrainUrl = new URL("../../../gateway/src/runtimeRecycleDrain.ts", import.meta.url).href;
+  const mod = (await import(gatewayDrainUrl)) as {
+    RuntimeRecycleDrainCoordinator: new (deps: {
+      ttlMs: number;
+      now: () => number;
+      armGatewayDrain: (until: number) => void;
+      isGatewayDrainActive: (now: number) => boolean;
+      releaseGatewayDrain: () => void;
+      armSessionDrain: (ttlMs: number) => { accepted: boolean; activeTurns: number };
+      isSessionDrainActive: (now: number) => boolean;
+      releaseSessionDrain: () => void;
+      activeIngress: () => number;
+      countDurableRunning: () => Promise<number>;
+    }) => {
+      attempt: () => Promise<
+        | { ok: true; status: 200; drainTtlMs: number }
+        | { ok: false; status: 409 | 503; reason: string }
+      >;
+    };
+  };
+
+  let clock = initialClock;
+  let gatewayUntil = 0;
+  let sessionUntil = 0;
+  let activeTurns = 0;
+  let attempts = 0;
+
+  const coordinator = new mod.RuntimeRecycleDrainCoordinator({
+    ttlMs: DRAIN_FENCE_TTL_MS,
+    now: () => clock,
+    armGatewayDrain: (until) => { gatewayUntil = until; },
+    isGatewayDrainActive: (now) => gatewayUntil > now,
+    releaseGatewayDrain: () => { gatewayUntil = 0; },
+    armSessionDrain: (ttlMs) => {
+      if (activeTurns > 0) return { accepted: false, activeTurns };
+      sessionUntil = clock + ttlMs;
+      return { accepted: true, activeTurns: 0 };
+    },
+    isSessionDrainActive: (now) => sessionUntil > now,
+    releaseSessionDrain: () => { sessionUntil = 0; },
+    activeIngress: () => 0,
+    countDurableRunning: async () => activeTurns,
+  });
+
+  return {
+    drainAdapter: async () => {
+      attempts++;
+      const d = await coordinator.attempt();
+      if (d.ok) return "accepted";
+      if (d.status === 409) return "busy";
+      return "failed";
+    },
+    setActiveTurns: (n) => { activeTurns = n; },
+    getClock: () => clock,
+    advanceClock: (ms) => { clock += ms; },
+    sleep: async (ms) => { clock += ms; },
+    getAttemptCount: () => attempts,
   };
 }
 
@@ -411,6 +541,7 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
   test("常量契约:静默窗口 5min,drain 提交预算 8s(<10s 网关 TTL)", () => {
     assert.equal(DEFAULT_STALE_RUNTIME_QUIET_MIN, 5);
     assert.equal(DRAIN_COMMIT_BUDGET_MS, 8_000);
+    assert.equal(DRAIN_FENCE_TTL_MS, 10_000);
   });
 
   test("u4 完整闭环:WS 保活在线时,在飞或刚结束 <5min 不动;满 5min 经无锁 drain + FOR SHARE 稳态锁安全回收", async () => {
@@ -460,6 +591,9 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
     assert.equal(pool.rows[0]!.state, "vanished");
     assert.deepEqual(stopped, [cidU4]);
     assert.deepEqual(removed, [cidU4]);
+    const stopIdx = pool.eventLog.indexOf(`docker-stop:${cidU4}`);
+    const vanishIdx = pool.eventLog.indexOf("vanished-outside-tx");
+    assert.ok(stopIdx >= 0 && vanishIdx > stopIdx, "必须先安全停止容器再收敛 vanished 终态");
   });
 
   test("双语句快照与 desktop 隔离:FOR UPDATE 获锁后新快照检出刚提交 dispatch;desktop 失效绑定绝不清空回落 Docker", async () => {
@@ -470,7 +604,6 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
       [cidRace]: { labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH } },
     });
 
-    // 模拟 FOR UPDATE 等完 FOR KEY SHARE 刚拿到锁的那一刻,新 turn_dispatches 才变为已提交可见
     pool.onAfterForUpdateAcquired = (cid) => {
       pool.seedTurn({ agent_container_id: cid, status: "admitted", at: new Date() });
     };
@@ -490,7 +623,6 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
     assert.equal(stopped.length, 0);
     assert.equal(pool.rows[0]!.state, "active");
 
-    // 验证 admitDispatch:docker vanished 清为 null,而 desktop 即使非 active 也保留原绑定 ID(不误回落 Docker)
     const insertedContainerIds: Array<unknown> = [];
     const makeAdmitClient = (rowState: string, rowKind: string): Queryable =>
       ({
@@ -572,57 +704,108 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
     assert.deepEqual(insertedContainerIds, [null, 9001]);
   });
 
-  test("drain 期限双重守卫:COMMIT 前超 8s 直接 ROLLBACK;极端 COMMIT 返回超 8s 且重发 drain busy 时跳过 docker stop", async () => {
+  test("真实 RuntimeRecycleDrainCoordinator 联动 runOrphanReconcileTick:覆盖 COMMIT 前超限、8–10s 双闸窗口与 >10s 新回合保护", async () => {
+    // 1) COMMIT 前超 8s → ROLLBACK 放弃,state 保持 active
     const cidPreCommitSlow = makeDockerId(31);
-    const cidPostCommitSlow = makeDockerId(32);
-    const pool = new StaleRollFakePool();
-    pool.seedContainer({ id: 31, userId: 310, dockerId: cidPreCommitSlow, createdMinAgo: 300, lastWsMinAgo: 1 });
-
-    const { docker, stopped } = makeMultiDocker({
+    const pool1 = new StaleRollFakePool();
+    pool1.seedContainer({ id: 31, userId: 310, dockerId: cidPreCommitSlow, createdMinAgo: 300, lastWsMinAgo: 1 });
+    const docker1 = makeMultiDocker({
       [cidPreCommitSlow]: { labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH } },
-      [cidPostCommitSlow]: { labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH } },
     });
-
-    // 1) COMMIT 前超 8s → ROLLBACK 撤销 vanished
-    let clock1 = 1_000_000;
-    pool.onBeforeVanishUpdate = () => { clock1 += DRAIN_COMMIT_BUDGET_MS + 200; };
+    const h1 = await createRealDrainCoordinatorHarness(1_000_000);
+    pool1.onBeforeCommit = () => { h1.advanceClock(DRAIN_COMMIT_BUDGET_MS + 200); };
     const r1 = await runIdleSweepTick(
       {
-        docker,
-        pool: pool as unknown as Pool,
+        docker: docker1.docker,
+        pool: pool1 as unknown as Pool,
         image: TEST_IMAGE,
         runtimeTuple: desiredTuple(),
-        adminRuntimeRecycleDrain: async () => "accepted",
+        adminRuntimeRecycleDrain: h1.drainAdapter,
       },
-      { now: () => clock1, staleRollCursor: { afterId: 0 } },
+      { now: h1.getClock, sleep: h1.sleep, staleRollCursor: { afterId: 0 } },
     );
     assert.equal(r1.swept, 0);
-    assert.equal(pool.rows[0]!.state, "active");
+    assert.equal(pool1.rows[0]!.state, "active");
 
-    // 2) COMMIT 尾延迟跨过 8s 窗口,stop 前自动重发 drain 发现容器已接新活(busy)→ 跳过 docker stop 保活在途任务
-    pool.onBeforeVanishUpdate = undefined;
-    pool.rows = [];
-    pool.seedContainer({ id: 32, userId: 320, dockerId: cidPostCommitSlow, createdMinAgo: 300, lastWsMinAgo: 1 });
-    let clock2 = 2_000_000;
-    pool.onAfterCommit = () => { clock2 += DRAIN_COMMIT_BUDGET_MS + 1_500; };
-    let drainCallNo = 0;
+    // 2) 第 9 秒(8–10s 双闸仍在窗口)且容器保持空闲 → 自动等满 10s TTL 后真实协调器二次受理并安全回收
+    const cidNineSecIdle = makeDockerId(32);
+    const pool2 = new StaleRollFakePool();
+    pool2.seedContainer({ id: 32, userId: 320, dockerId: cidNineSecIdle, createdMinAgo: 300, lastWsMinAgo: 1 });
+    const docker2 = makeMultiDocker({
+      [cidNineSecIdle]: { labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH } },
+    });
+    const h2 = await createRealDrainCoordinatorHarness(2_000_000);
+    let injectedFirstDelay = false;
+    pool2.onAfterCommit = () => {
+      if (!injectedFirstDelay) {
+        injectedFirstDelay = true;
+        h2.advanceClock(9_000); // 9s:处于 [8s, 10s) 协调器双闸重叠区间
+      }
+    };
     const r2 = await runIdleSweepTick(
       {
-        docker,
-        pool: pool as unknown as Pool,
+        docker: docker2.docker,
+        pool: pool2 as unknown as Pool,
         image: TEST_IMAGE,
         runtimeTuple: desiredTuple(),
-        adminRuntimeRecycleDrain: async () => {
-          drainCallNo++;
-          return drainCallNo === 1 ? "accepted" : "busy";
-        },
+        adminRuntimeRecycleDrain: h2.drainAdapter,
       },
-      { now: () => clock2, staleRollCursor: { afterId: 0 } },
+      { now: h2.getClock, sleep: h2.sleep, staleRollCursor: { afterId: 0 } },
     );
-    assert.equal(drainCallNo, 2, "COMMIT 超时后必须在 docker stop 前重发 drain 复核");
-    assert.equal(r2.swept, 0);
-    assert.equal(r2.errors.length, 1);
-    assert.equal(stopped.length, 0, "重发 drain 返回 busy 时严禁强杀容器");
+    assert.equal(h2.getAttemptCount(), 2, "第 9 秒必须等待首轮 10s 双闸到期后重发第二次真实 drain");
+    assert.equal(r2.swept, 1, "等待首轮双闸到期后真实协调器不再返 drain_in_progress,空闲容器正常收敛");
+    assert.equal(pool2.rows[0]!.state, "vanished");
+
+    // 3) 第 9 秒(8–10s)等待期间新回合进入 + 4) >10s TTL 过期后容器已接新回合 →
+    //    两场景均必须保持 state='active',随后真实 runOrphanReconcileTick 绝不误杀在途容器,ensureRunning 绝不并行重建
+    for (const commitDelayMs of [9_000, 12_500]) {
+      const cidBusy = makeDockerId(commitDelayMs === 9_000 ? 33 : 34);
+      const poolBusy = new StaleRollFakePool();
+      poolBusy.seedContainer({ id: 33, userId: 330, dockerId: cidBusy, createdMinAgo: 300, lastWsMinAgo: 1 });
+      const dockerBusy = makeMultiDocker({
+        [cidBusy]: { labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH } },
+      });
+      const hBusy = await createRealDrainCoordinatorHarness(5_000_000);
+      poolBusy.onAfterCommit = () => {
+        hBusy.advanceClock(commitDelayMs);
+        hBusy.setActiveTurns(1); // 新回合已在容器内运行
+      };
+      const depsBusy: V3SupervisorDeps = {
+        docker: dockerBusy.docker,
+        pool: poolBusy as unknown as Pool,
+        image: TEST_IMAGE,
+        runtimeTuple: desiredTuple(),
+        adminRuntimeRecycleDrain: hBusy.drainAdapter,
+      };
+
+      const rBusy = await runIdleSweepTick(depsBusy, {
+        now: hBusy.getClock,
+        sleep: hBusy.sleep,
+        staleRollCursor: { afterId: 0 },
+      });
+      assert.equal(rBusy.swept, 0);
+      assert.equal(rBusy.skippedBusy, 1);
+      assert.equal(rBusy.errors.length, 0);
+      assert.equal(poolBusy.rows[0]!.state, "active", `delay=${commitDelayMs}ms 下必须保持受保护态 active`);
+      assert.equal(dockerBusy.stopped.length, 0);
+
+      // 联动真实 v3orphanReconcile:Direction A 必须识别该容器属于 dbActiveCids,0 误杀
+      const orphanRes = await runOrphanReconcileTick(depsBusy, { safetyRaceWindowSec: 60 });
+      assert.equal(orphanRes.dockerOrphansRemoved, 0, `delay=${commitDelayMs}ms 下 orphanReconcile 严禁误删在途容器`);
+      assert.equal(orphanRes.dbOrphansVanished, 0);
+      assert.equal(dockerBusy.stopped.length, 0);
+      assert.equal(dockerBusy.removed.length, 0);
+
+      // 联动真实 makeV3EnsureRunning:看到 active + drain busy 时复用原运行容器,绝不并行 provision
+      const ensureRunning = makeV3EnsureRunning(depsBusy, {
+        requestRuntimeRecycleDrain: async () => hBusy.drainAdapter(),
+        probeHealthz: async () => true,
+        probeWsUpgrade: async () => true,
+      });
+      const ep = await ensureRunning(330n);
+      assert.equal(ep.containerId, 33);
+      assert.equal(ep.coldStart, false);
+    }
   });
 
   test("稳态下纯 ccb-baseline/skills 漂移自动收敛(豁免 syntheticEval),蓝绿 canary 暂停,CCB 基线损坏阻断", async () => {
@@ -649,7 +832,6 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
       },
     });
 
-    // 1) 基线损坏阻断
     const rBroken = await runIdleSweepTick(
       {
         docker,
@@ -662,7 +844,6 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
     );
     assert.equal(rBroken.swept, 0);
 
-    // 2) 蓝绿 canary 暂停(防双槽 skills 路径乒乓)
     pool.deployState = { phase: "canary", candidate_slot: "A", lock_version: "2877" };
     const rCanary = await runIdleSweepTick(
       {
@@ -676,7 +857,6 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
     );
     assert.equal(rCanary.swept, 0);
 
-    // 3) 全量切流进入 stable 稳态 → 纯 skills 漂移容器自动收敛,syntheticEval 容器豁免
     pool.deployState = { phase: "stable", candidate_slot: null, lock_version: "2878" };
     const rStable = await runIdleSweepTick(
       {
@@ -694,23 +874,30 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
     assert.equal(pool.rows.find((x) => x.id === 52)!.state, "active");
   });
 
-  test("批次中途 current 软链翻转立即停批,且 vanished 失败扣预算 + 跨 tick 游标翻页回绕", async () => {
+  test("stop 失败且容器仍运行保持 active,stop 成功仅 remove 失败收敛 vanished,均扣预算 + 跨 tick 游标与切换停批", async () => {
     const cidHealthy1 = makeDockerId(61);
     const cidHealthy2 = makeDockerId(62);
-    const cidFailClean = makeDockerId(63);
-    const cidTailStale = makeDockerId(64);
+    const cidStopFail = makeDockerId(63);
+    const cidRmFail = makeDockerId(64);
+    const cidTailStale = makeDockerId(65);
     const pool = new StaleRollFakePool();
     pool.seedContainer({ id: 61, userId: 610, dockerId: cidHealthy1, createdMinAgo: 500, lastWsMinAgo: 1 });
     pool.seedContainer({ id: 62, userId: 620, dockerId: cidHealthy2, createdMinAgo: 450, lastWsMinAgo: 1 });
-    pool.seedContainer({ id: 63, userId: 630, dockerId: cidFailClean, createdMinAgo: 400, lastWsMinAgo: 1 });
-    pool.seedContainer({ id: 64, userId: 640, dockerId: cidTailStale, createdMinAgo: 350, lastWsMinAgo: 1 });
+    pool.seedContainer({ id: 63, userId: 630, dockerId: cidStopFail, createdMinAgo: 400, lastWsMinAgo: 1 });
+    pool.seedContainer({ id: 64, userId: 640, dockerId: cidRmFail, createdMinAgo: 380, lastWsMinAgo: 1 });
+    pool.seedContainer({ id: 65, userId: 650, dockerId: cidTailStale, createdMinAgo: 350, lastWsMinAgo: 1 });
 
     const { docker, stopped } = makeMultiDocker({
       [cidHealthy1]: { labels: { [RUNTIME_RELEASE_LABEL_KEY]: DESIRED_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH } },
       [cidHealthy2]: { labels: { [RUNTIME_RELEASE_LABEL_KEY]: DESIRED_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH } },
-      [cidFailClean]: {
+      [cidStopFail]: {
         labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH },
         stopThrows: true,
+        removeThrows: true,
+      },
+      [cidRmFail]: {
+        labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH },
+        stopThrows: false,
         removeThrows: true,
       },
       [cidTailStale]: { labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH } },
@@ -742,27 +929,34 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
       assert.equal(t1.swept, 0);
       assert.equal(cursor.afterId, 62);
 
+      // 63:stop 与 remove 均失败且容器仍在运行 → 保持 active(防 orphanReconcile 误杀)且消耗 1 个预算
       const t2 = await runIdleSweepTick(deps, { batchLimit: 1, staleScanPageSize: 2, staleRollCursor: cursor });
       assert.equal(t2.swept, 0);
       assert.equal(t2.errors.length, 1);
-      assert.equal(pool.rows.find((x) => x.id === 63)!.state, "vanished");
-      assert.equal(pool.rows.find((x) => x.id === 64)!.state, "active");
+      assert.equal(pool.rows.find((x) => x.id === 63)!.state, "active");
       assert.equal(cursor.afterId, 63);
 
-      // 测试切换停批:先让 current 翻到 bundleB → 64 在提交前核验发现切换立即 ROLLBACK
+      // 64:stop 成功(容器已停止)仅 remove 失败 → 收敛 vanished 终态且消耗 1 个预算
+      const t2b = await runIdleSweepTick(deps, { batchLimit: 1, staleScanPageSize: 2, staleRollCursor: cursor });
+      assert.equal(t2b.swept, 0);
+      assert.equal(t2b.errors.length, 1);
+      assert.equal(pool.rows.find((x) => x.id === 64)!.state, "vanished");
+      assert.equal(cursor.afterId, 64);
+
+      // 测试切换停批:先让 current 翻到 bundleB → 65 在校验前发现切换立即停批保持 active
       unlinkSync(curLink);
       symlinkSync("bundles/bbbbbbbbbbbb", curLink);
       const tFlip = await runIdleSweepTick(deps, { batchLimit: 1, staleScanPageSize: 2, staleRollCursor: cursor });
       assert.equal(tFlip.swept, 0);
-      assert.equal(pool.rows.find((x) => x.id === 64)!.state, "active");
+      assert.equal(pool.rows.find((x) => x.id === 65)!.state, "active");
 
-      // 恢复 current 对齐 → 64 成功回收并回绕归 0
+      // 恢复 current 对齐 → 65 成功回收并回绕归 0
       unlinkSync(curLink);
       symlinkSync("bundles/aaaaaaaaaaaa", curLink);
-      cursor.afterId = 63;
+      cursor.afterId = 64;
       const t3 = await runIdleSweepTick(deps, { batchLimit: 1, staleScanPageSize: 2, staleRollCursor: cursor });
       assert.equal(t3.swept, 1);
-      assert.deepEqual(stopped, [cidTailStale]);
+      assert.deepEqual(stopped, [cidRmFail, cidTailStale]);
       assert.equal(cursor.afterId, 0);
     } finally {
       rmSync(tempPlatform, { recursive: true, force: true });

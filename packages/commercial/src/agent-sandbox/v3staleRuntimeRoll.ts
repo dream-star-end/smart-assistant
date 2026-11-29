@@ -1,20 +1,22 @@
 /**
  * V5 Stale-Runtime Idle Rolling Upgrade — 存量旧版本用户容器在空闲窗口自动无感滚动升级。
  *
- * 收敛闭环(挂入每 60s 的 runIdleSweepTick,共享剩余 batchLimit 破坏性预算):
- *   1. 配置与稳态门:仅 v5 channel + 有效 runtimeTuple + 必需 CCB 基线就绪(ccbBaselineReady !== false)
- *      + 平台 bundle 非激活切换中间态 + deploy_state 处于 stable 非灰度稳态时启用。
- *   2. 跨 tick 游标扫描:按 `c.id > afterId ORDER BY c.id ASC` 推进并到尾自动回绕,防前排长连健康容器饿死后排。
- *   3. 事务外预检与排空(避免持 PG 行锁跨网做 HTTP I/O):
- *        getV3ContainerStatus + computeSteadyStaleRuntime(含稳定态下 ccb_baseline_skills 漂移检查,豁免 syntheticEval)
- *        → 记录 drainStartedAt → requestRuntimeRecycleDrain(网关封门 10s TTL)。
- *   4. 持锁双语句快照重验与互斥提交:
- *        BEGIN → tryAcquireUserLifecycleLock(nowait)
- *        → 语句 1: FOR UPDATE 独占锁住 agent_containers 行(等待在途 FOR KEY SHARE 受理事务提交)
- *        → 语句 2(全新 READ COMMITTED 快照): 重查 turn_dispatches 确保无刚提交的 admitted/近期回合
- *        → 语句 3: FOR SHARE 锁住 deploy_state 单行核验 phase='stable' 且 lock_version 未跳变,同时重验 current 软链
- *        → 校验 drain 有效期(<8s) → markV3ContainerVanished → COMMIT 前复查时间 → COMMIT(扣减批次预算)
- *        → 若极端提交尾延迟跨过 8s 窗口,cleanup 前重发一次 drain 确认非 busy 后再执行 docker stop+remove。
+ * 两阶段代际围栏交接(OCV5-944):
+ *   阶段 0(事务外预检与排空):
+ *     getV3ContainerStatus + computeSteadyStaleRuntime(含稳态下 ccb-baseline/skills 漂移检查,豁免 syntheticEval)
+ *     → 记录 drainStartedAt → requestRuntimeRecycleDrain(网关封门 10s TTL) → 记录 drainCompletedAt。
+ *   阶段 1(受保护态双语句校验事务,保持 agent_containers.state = 'active'):
+ *     BEGIN → tryAcquireUserLifecycleLock(nowait)
+ *     → 语句 1: FOR UPDATE 独占锁住 agent_containers 行(等待在途 FOR KEY SHARE 受理事务提交)并读取 host_uuid
+ *     → 语句 2(全新 READ COMMITTED 快照): 重查 turn_dispatches 确保无刚提交的 admitted/近期回合
+ *     → 语句 3: FOR SHARE 锁住 deploy_state 单行核验 phase='stable' 且 lock_version 未跳变,同时重验 current 软链
+ *     → 校验 drain 有效期(<8s) → COMMIT(此时 state 仍保持 'active',v3orphanReconcile 与 provision 共同识别为受保护运行态)。
+ *   阶段 1.5(COMMIT 尾延迟跨过 8s 窗口时的代际重认):
+ *     若 8–10s 内仍在首轮协调器双闸窗口,先等待首轮 10s TTL 自然到期(避免真实协调器返 drain_in_progress),
+ *     随后发起全新 drain + 二次受保护校验;任一步返回 busy/failed 或新回合到达时直接放弃,DB 全程保持 state='active'。
+ *   阶段 2 & 3(安全停止后收敛终态):
+ *     在已确认排空窗口内执行 cleanupV3ContainerDocker(stop + remove);仅当容器确认已停止或不存在后才将 DB 行
+ *     收敛为 state='vanished'(若 docker stop 自身失败且容器仍在运行则保留 state='active' 防孤儿误杀)。
  */
 
 import type { Pool, PoolClient } from "pg";
@@ -45,10 +47,13 @@ import {
 /** 旧版本容器在最近一次回合结束(且容器存活)满多少分钟后允许后台无感滚动升级 */
 export const DEFAULT_STALE_RUNTIME_QUIET_MIN = 5;
 
-/** 网关 runtime-recycle-drain 封门 10s TTL 下的提交安全上限(预留 2s 安全裕度) */
+/** 网关 runtime-recycle-drain 封门 10s TTL 下的校验与启动停止安全上限(预留 2s 安全裕度) */
 export const DRAIN_COMMIT_BUDGET_MS = 8_000;
 
-/** 单次候选扫描页大小(跨 tick 游标翻页,实际破坏性 vanish 严格受 remainingBudget 限制) */
+/** 容器网关 RuntimeRecycleDrainCoordinator 单次受理双闸 TTL(ms) */
+export const DRAIN_FENCE_TTL_MS = 10_000;
+
+/** 单次候选扫描页大小(跨 tick 游标翻页,实际破坏性回收严格受 remainingBudget 限制) */
 export const DEFAULT_STALE_SCAN_PAGE_SIZE = 100;
 
 const STOP_TIMEOUT_SEC = 5;
@@ -58,6 +63,10 @@ export interface StaleRollCursorState {
 }
 
 const defaultCursorState: StaleRollCursorState = { afterId: 0 };
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export interface SteadyDesiredRuntime extends DesiredRuntime {
   skillsDir?: string;
@@ -72,6 +81,13 @@ interface CandidateRow {
 interface DeploySteadySnapshot {
   stable: boolean;
   lockVersion: string | null;
+}
+
+export interface DockerContainerDiagSnapshot {
+  state: string;
+  lastWsActivity: Date | null;
+  containerInternalId: string | null;
+  openMigration: boolean;
 }
 
 export type StaleRollSkipReason =
@@ -154,10 +170,6 @@ export function resolveReadyDesiredRuntime(deps: V3SupervisorDeps): SteadyDesire
   return { ...base, ...(skillsDir ? { skillsDir } : {}) };
 }
 
-/**
- * 稳态下的完整 stale 判定:复用前台三元组判定,并在单槽 stable 稳态下追加检查只读 ccb-baseline/skills
- * 挂载源漂移(豁免 syntheticEval 容器)。前台 v3ensureRunning 不调本扩展,故双槽灰度期间绝无路径乒乓。
- */
 function computeSteadyStaleRuntime(
   status: V3ContainerStatus,
   deps: V3SupervisorDeps,
@@ -262,9 +274,47 @@ async function selectQuietActiveCandidates(
 }
 
 /**
+ * 共享容器行与未完成迁移快照查询(供 v3idleSweep 与 v3staleRuntimeRoll 锁未命中分类复用)。
+ */
+export async function queryDockerContainerDiagSnapshot(
+  client: PoolClient,
+  containerId: number,
+): Promise<DockerContainerDiagSnapshot | null> {
+  const r = await client.query<{
+    state: string;
+    last_ws_activity: Date | null;
+    container_internal_id: string | null;
+    open_migration: boolean;
+  }>(
+    `SELECT c.state,
+            c.last_ws_activity,
+            c.container_internal_id,
+            EXISTS (
+              SELECT 1 FROM agent_migrations m
+               WHERE m.agent_container_id = c.id
+                 AND m.phase NOT IN ('committed', 'rolled_back')
+            ) AS open_migration
+       FROM agent_containers c
+      WHERE c.id = $1::bigint
+        AND c.runtime_channel = $2::text
+        AND c.runtime_kind = 'docker'`,
+    [String(containerId), getRuntimeChannel()],
+  );
+  if ((r.rowCount ?? 0) === 0 || !r.rows[0]) return null;
+  const rec = r.rows[0];
+  const openMig: unknown = rec.open_migration;
+  return {
+    state: rec.state,
+    lastWsActivity: rec.last_ws_activity,
+    containerInternalId: rec.container_internal_id ?? null,
+    openMigration: openMig === true || openMig === "t",
+  };
+}
+
+/**
  * 双语句重验(OCV5-944 R2 P1-1):
  *   1) 先执行纯 `agent_containers ... FOR UPDATE` 获取容器行独占锁(等待任何持有 FOR KEY SHARE
- *      的并发 admitDispatch 事务提交);
+ *      的并发 admitDispatch 事务提交)并读取 host_uuid;
  *   2) 拿到行锁后发出独立第二条 SQL 查询 `turn_dispatches`,在 READ COMMITTED 下使用获锁后的全新
  *      语句快照观察刚刚提交的 admitted 回合,彻底消除单语句旧子查询快照盲区。
  */
@@ -272,9 +322,9 @@ async function lockAndVerifyQuietCandidateRow(
   client: PoolClient,
   row: CandidateRow,
   quietMin: number,
-): Promise<boolean> {
-  const lockedRow = await client.query<{ id: string }>(
-    `SELECT id
+): Promise<{ quiet: true; hostUuid: string | null } | { quiet: false }> {
+  const lockedRow = await client.query<{ id: string; host_uuid: string | null }>(
+    `SELECT id, host_uuid
        FROM agent_containers
       WHERE id = $1::bigint
         AND runtime_channel = $2::text
@@ -290,7 +340,7 @@ async function lockAndVerifyQuietCandidateRow(
       FOR UPDATE`,
     [String(row.id), getRuntimeChannel(), quietMin, row.containerInternalId],
   );
-  if ((lockedRow.rowCount ?? 0) === 0) return false;
+  if ((lockedRow.rowCount ?? 0) === 0) return { quiet: false };
 
   const turnCheck = await client.query<{ busy: boolean }>(
     `SELECT EXISTS (
@@ -305,7 +355,8 @@ async function lockAndVerifyQuietCandidateRow(
     [String(row.id), quietMin],
   );
   const busy: unknown = turnCheck.rows[0]?.busy;
-  return busy !== true && busy !== "t";
+  if (busy === true || busy === "t") return { quiet: false };
+  return { quiet: true, hostUuid: lockedRow.rows[0]?.host_uuid ?? null };
 }
 
 async function classifyCandidateLockMiss(
@@ -313,32 +364,11 @@ async function classifyCandidateLockMiss(
   row: CandidateRow,
 ): Promise<StaleRollSkipReason> {
   try {
-    const r = await client.query<{
-      state: string;
-      container_internal_id: string | null;
-      open_migration: boolean;
-    }>(
-      `SELECT c.state,
-              c.container_internal_id,
-              EXISTS (
-                SELECT 1 FROM agent_migrations m
-                 WHERE m.agent_container_id = c.id
-                   AND m.phase NOT IN ('committed', 'rolled_back')
-              ) AS open_migration
-         FROM agent_containers c
-        WHERE c.id = $1::bigint
-          AND c.runtime_channel = $2::text
-          AND c.runtime_kind = 'docker'`,
-      [String(row.id), getRuntimeChannel()],
-    );
-    if ((r.rowCount ?? 0) === 0) return "skippedGeneration";
-    const rec = r.rows[0]!;
-    if (rec.state !== "active" || rec.container_internal_id !== row.containerInternalId) {
+    const snap = await queryDockerContainerDiagSnapshot(client, row.id);
+    if (!snap || snap.state !== "active" || snap.containerInternalId !== row.containerInternalId) {
       return "skippedGeneration";
     }
-    const openMig: unknown = rec.open_migration;
-    if (openMig === true || openMig === "t") return "racedWithMigration";
-    return "racedWithActivity";
+    return snap.openMigration ? "racedWithMigration" : "racedWithActivity";
   } catch {
     return "racedWithMigration";
   }
@@ -365,6 +395,7 @@ async function precheckAndDrainStaleCandidate(
       kind: "drained";
       status: V3ContainerStatus;
       drainStartedAt: number;
+      drainCompletedAt: number;
       staleReasons: string[];
     }
 > {
@@ -383,12 +414,19 @@ async function precheckAndDrainStaleCandidate(
   }
   const drainStartedAt = now();
   const drained = await runDrainRequest(deps, status);
+  const drainCompletedAt = now();
   if (drained === "busy") return { kind: "skip", reason: "skippedBusy" };
   if (drained !== "accepted") return { kind: "skip", reason: "skippedDrainFailed" };
-  if (now() - drainStartedAt >= DRAIN_COMMIT_BUDGET_MS) {
+  if (drainCompletedAt - drainStartedAt >= DRAIN_COMMIT_BUDGET_MS) {
     return { kind: "skip", reason: "skippedDrainFailed" };
   }
-  return { kind: "drained", status, drainStartedAt, staleReasons: staleCheck.reasons };
+  return {
+    kind: "drained",
+    status,
+    drainStartedAt,
+    drainCompletedAt,
+    staleReasons: staleCheck.reasons,
+  };
 }
 
 async function verifyGenerationLockedForShare(
@@ -397,7 +435,6 @@ async function verifyGenerationLockedForShare(
   expectedDesired: SteadyDesiredRuntime,
   expectedLockVersion: string | null,
 ): Promise<boolean> {
-  // 先对 deploy_state 单行加 FOR SHARE 共享锁直到本容器事务 COMMIT,使并发 casDeployState 切换串行等待
   const steady = await readDeploySteadyState(client, true);
   if (!steady.stable || steady.lockVersion !== expectedLockVersion) {
     return false;
@@ -424,7 +461,16 @@ async function safeRollbackOnFailure(
   }
 }
 
-async function commitVanishedWithinDrainWindow(
+type ProtectedVerifyResult =
+  | { kind: "verified"; hostUuid: string | null }
+  | { kind: "stop_batch" }
+  | { kind: "skip"; reason: StaleRollSkipReason };
+
+/**
+ * 阶段 1:在持锁事务内核验静默与发布代次,但【不】提前将 state 翻为 vanished,
+ * 确保在确认排空并完成安全停止前,v3orphanReconcile 与 provision 始终识别其受保护状态。
+ */
+async function verifyCandidateProtectedInTx(
   deps: V3SupervisorDeps,
   row: CandidateRow,
   expectedDesired: SteadyDesiredRuntime,
@@ -433,11 +479,7 @@ async function commitVanishedWithinDrainWindow(
   drainStartedAt: number,
   now: () => number,
   log: IdleSweepLogger | undefined,
-): Promise<
-  | { kind: "committed"; hostUuid: string | null }
-  | { kind: "stop_batch" }
-  | { kind: "skip"; reason: StaleRollSkipReason }
-> {
+): Promise<ProtectedVerifyResult> {
   const client = await deps.pool.connect();
   let txOpen = false;
   try {
@@ -449,8 +491,8 @@ async function commitVanishedWithinDrainWindow(
       txOpen = false;
       return { kind: "skip", reason: "skippedLocked" };
     }
-    const quiet = await lockAndVerifyQuietCandidateRow(client, row, quietMin);
-    if (!quiet) {
+    const quietRes = await lockAndVerifyQuietCandidateRow(client, row, quietMin);
+    if (!quietRes.quiet) {
       const reason = await classifyCandidateLockMiss(client, row);
       await client.query("COMMIT");
       txOpen = false;
@@ -472,25 +514,9 @@ async function commitVanishedWithinDrainWindow(
       txOpen = false;
       return { kind: "skip", reason: "skippedDrainFailed" };
     }
-    const vanished = await markV3ContainerVanished(
-      client,
-      { id: row.id, container_internal_id: row.containerInternalId },
-      { requireNoOpenMigration: true },
-    );
-    if (!vanished.hit) {
-      const reason = await classifyCandidateLockMiss(client, row);
-      await client.query("COMMIT");
-      txOpen = false;
-      return { kind: "skip", reason };
-    }
-    if (now() - drainStartedAt >= DRAIN_COMMIT_BUDGET_MS) {
-      await client.query("ROLLBACK");
-      txOpen = false;
-      return { kind: "skip", reason: "skippedDrainFailed" };
-    }
     await client.query("COMMIT");
     txOpen = false;
-    return { kind: "committed", hostUuid: vanished.hostUuid };
+    return { kind: "verified", hostUuid: quietRes.hostUuid };
   } catch (err) {
     if (txOpen) {
       await safeRollbackOnFailure(client, row.id, log);
@@ -501,67 +527,163 @@ async function commitVanishedWithinDrainWindow(
   }
 }
 
-async function ensureDrainFreshBeforeStop(
-  deps: V3SupervisorDeps,
-  status: V3ContainerStatus,
-  drainStartedAt: number,
-  now: () => number,
-): Promise<string | null> {
-  if (now() - drainStartedAt < DRAIN_COMMIT_BUDGET_MS) return null;
-  // 极端 COMMIT 尾延迟跨过 8s 安全窗口:stop 前重发一次 drain 确认容器未在过期瞬间接新活
-  const redrained = await runDrainRequest(deps, status);
-  if (redrained === "accepted") return null;
-  return `drain expired during commit and re-drain returned ${redrained}; skipped docker stop to protect active work`;
-}
-
-async function rollOneCandidate(
+/**
+ * 阶段 1.5:若阶段 1 COMMIT 返回跨过 8s 安全预算:
+ *   - 若仍在首轮 10s 双闸存活期内(8–10s),等待首轮 TTL 自然释放后再发全新 drain,避免触发协调器 drain_in_progress;
+ *   - 全新 drain 或二次受保护校验未通过时立即放弃(DB 仍为 state='active',不暴露给 orphanReconcile)。
+ */
+async function reconfirmDrainAfterLateVerify(
   deps: V3SupervisorDeps,
   row: CandidateRow,
-  desired: SteadyDesiredRuntime,
+  status: V3ContainerStatus,
+  expectedDesired: SteadyDesiredRuntime,
   expectedLockVersion: string | null,
   quietMin: number,
+  drainStartedAt: number,
+  drainCompletedAt: number,
+  initialHostUuid: string | null,
   now: () => number,
+  sleep: (ms: number) => Promise<void>,
   log: IdleSweepLogger | undefined,
-): Promise<CandidateOutcome> {
-  const drained = await precheckAndDrainStaleCandidate(deps, row, desired, now);
-  if (drained.kind !== "drained") return drained;
-
-  const txOutcome = await commitVanishedWithinDrainWindow(
+): Promise<ProtectedVerifyResult> {
+  if (now() - drainStartedAt < DRAIN_COMMIT_BUDGET_MS) {
+    return { kind: "verified", hostUuid: initialHostUuid };
+  }
+  const firstFenceExpiresAt = drainCompletedAt + DRAIN_FENCE_TTL_MS + 1;
+  const waitMs = firstFenceExpiresAt - now();
+  if (waitMs > 0) {
+    await sleep(Math.min(waitMs, DRAIN_FENCE_TTL_MS + 1));
+  }
+  const reDrainStartedAt = now();
+  const redrained = await runDrainRequest(deps, status);
+  if (redrained === "busy") {
+    log?.info?.("[v3/idleSweep] deferred stale-runtime roll after late verify: container busy", {
+      containerId: row.id,
+    });
+    return { kind: "skip", reason: "skippedBusy" };
+  }
+  if (redrained !== "accepted" || now() - reDrainStartedAt >= DRAIN_COMMIT_BUDGET_MS) {
+    log?.warn?.("[v3/idleSweep] deferred stale-runtime roll after late verify: re-drain unproved", {
+      containerId: row.id,
+      redrained,
+    });
+    return { kind: "skip", reason: "skippedDrainFailed" };
+  }
+  const reverified = await verifyCandidateProtectedInTx(
     deps,
     row,
-    desired,
+    expectedDesired,
     expectedLockVersion,
     quietMin,
-    drained.drainStartedAt,
+    reDrainStartedAt,
     now,
     log,
   );
-  if (txOutcome.kind !== "committed") return txOutcome;
-
-  const lateGuardErr = await ensureDrainFreshBeforeStop(
-    deps,
-    drained.status,
-    drained.drainStartedAt,
-    now,
-  );
-  if (lateGuardErr !== null) {
-    log?.warn?.("[v3/idleSweep] skipped docker stop after late commit drain expiry", {
-      containerId: row.id,
-      reason: lateGuardErr,
-    });
-    return { kind: "vanished_cleanup_failed", error: lateGuardErr };
+  if (reverified.kind !== "verified") return reverified;
+  if (now() - reDrainStartedAt >= DRAIN_COMMIT_BUDGET_MS) {
+    return { kind: "skip", reason: "skippedDrainFailed" };
   }
+  return reverified;
+}
 
+function isInspectNotFound(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const e = err as { statusCode?: unknown; httpStatus?: unknown };
+  return e.statusCode === 404 || e.httpStatus === 404;
+}
+
+async function isContainerConfirmedStoppedOrGone(
+  deps: V3SupervisorDeps,
+  cid: string,
+  hostUuid: string | null,
+): Promise<boolean> {
+  const isRemote =
+    typeof hostUuid === "string"
+    && hostUuid !== ""
+    && typeof deps.selfHostId === "string"
+    && hostUuid !== deps.selfHostId;
+  if (isRemote && !deps.containerService) return false;
+  try {
+    const info = isRemote
+      ? await deps.containerService!.inspect(hostUuid!, cid)
+      : await deps.docker.getContainer(cid).inspect();
+    if ("State" in info && info.State) {
+      return info.State.Running === false;
+    }
+    if ("state" in info && typeof info.state === "object" && info.state !== null) {
+      const st = info.state as { running?: unknown };
+      return st.running === false;
+    }
+    return false;
+  } catch (err) {
+    return isInspectNotFound(err);
+  }
+}
+
+/**
+ * 阶段 2 & 3:在 state='active' 保护围栏下执行 Docker stop+remove,确认停止后再收敛终态 vanished。
+ */
+async function stopDockerThenConvergeVanished(
+  deps: V3SupervisorDeps,
+  row: CandidateRow,
+  hostUuid: string | null,
+  staleReasons: string[],
+  log: IdleSweepLogger | undefined,
+): Promise<CandidateOutcome> {
   try {
     await cleanupV3ContainerDocker(
       deps,
       { id: row.id, container_internal_id: row.containerInternalId },
       STOP_TIMEOUT_SEC,
-      txOutcome.hostUuid,
+      hostUuid,
     );
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    log?.warn?.("[v3/idleSweep] stale-runtime stopAndRemove failed after vanish commit", {
+    const stoppedOrGone = await isContainerConfirmedStoppedOrGone(
+      deps,
+      row.containerInternalId,
+      hostUuid,
+    );
+    if (stoppedOrGone) {
+      await markV3ContainerVanished(
+        deps.pool,
+        { id: row.id, container_internal_id: row.containerInternalId },
+        { requireNoOpenMigration: true },
+      ).catch(() => undefined);
+    }
+    log?.warn?.("[v3/idleSweep] stale-runtime docker cleanup failed", {
+      containerId: row.id,
+      convergedVanished: stoppedOrGone,
+      err: msg,
+    });
+    return { kind: "vanished_cleanup_failed", error: msg };
+  }
+
+  try {
+    const vanished = await markV3ContainerVanished(
+      deps.pool,
+      { id: row.id, container_internal_id: row.containerInternalId },
+      { requireNoOpenMigration: true },
+    );
+    if (!vanished.hit) {
+      const checkClient = await deps.pool.connect();
+      try {
+        const snap = await queryDockerContainerDiagSnapshot(checkClient, row.id);
+        if (snap && snap.state === "active" && snap.containerInternalId === row.containerInternalId) {
+          return {
+            kind: "vanished_cleanup_failed",
+            error: snap.openMigration
+              ? "open migration blocked vanish convergence after docker cleanup"
+              : "markV3ContainerVanished matched 0 rows while container row stayed active",
+          };
+        }
+      } finally {
+        checkClient.release();
+      }
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    log?.warn?.("[v3/idleSweep] stale-runtime vanish convergence failed after stop", {
       containerId: row.id,
       err: msg,
     });
@@ -571,9 +693,59 @@ async function rollOneCandidate(
   log?.info?.("[v3/idleSweep] recycled stale-runtime idle container", {
     containerId: row.id,
     userId: row.userId,
-    staleReasons: drained.staleReasons,
+    staleReasons,
   });
   return { kind: "swept" };
+}
+
+async function rollOneCandidate(
+  deps: V3SupervisorDeps,
+  row: CandidateRow,
+  desired: SteadyDesiredRuntime,
+  expectedLockVersion: string | null,
+  quietMin: number,
+  now: () => number,
+  sleep: (ms: number) => Promise<void>,
+  log: IdleSweepLogger | undefined,
+): Promise<CandidateOutcome> {
+  const drained = await precheckAndDrainStaleCandidate(deps, row, desired, now);
+  if (drained.kind !== "drained") return drained;
+
+  const firstVerify = await verifyCandidateProtectedInTx(
+    deps,
+    row,
+    desired,
+    expectedLockVersion,
+    quietMin,
+    drained.drainStartedAt,
+    now,
+    log,
+  );
+  if (firstVerify.kind !== "verified") return firstVerify;
+
+  const confirmed = await reconfirmDrainAfterLateVerify(
+    deps,
+    row,
+    drained.status,
+    desired,
+    expectedLockVersion,
+    quietMin,
+    drained.drainStartedAt,
+    drained.drainCompletedAt,
+    firstVerify.hostUuid,
+    now,
+    sleep,
+    log,
+  );
+  if (confirmed.kind !== "verified") return confirmed;
+
+  return stopDockerThenConvergeVanished(
+    deps,
+    row,
+    confirmed.hostUuid,
+    drained.staleReasons,
+    log,
+  );
 }
 
 function recordRollSkip(summary: StaleRuntimeRollSummary, reason: StaleRollSkipReason): void {
@@ -593,6 +765,7 @@ export interface RunStaleRuntimeRollOptions {
   scanPageSize?: number;
   cursor?: StaleRollCursorState;
   now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
   logger?: IdleSweepLogger;
 }
 
@@ -609,9 +782,10 @@ export async function runStaleRuntimeRollPass(
 
   const cursor = options.cursor ?? defaultCursorState;
   const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? defaultSleep;
   const scanLimit = Math.max(1, options.scanPageSize ?? DEFAULT_STALE_SCAN_PAGE_SIZE);
 
-  let startedFromZero = cursor.afterId <= 0;
+  const startedFromZero = cursor.afterId <= 0;
   let candidates = await selectQuietActiveCandidates(
     deps.pool,
     options.quietMin,
@@ -620,7 +794,6 @@ export async function runStaleRuntimeRollPass(
   );
   if (candidates.length === 0 && !startedFromZero) {
     cursor.afterId = 0;
-    startedFromZero = true;
     candidates = await selectQuietActiveCandidates(deps.pool, options.quietMin, scanLimit, 0);
   }
 
@@ -640,6 +813,7 @@ export async function runStaleRuntimeRollPass(
         steady.lockVersion,
         options.quietMin,
         now,
+        sleep,
         options.logger,
       );
       if (outcome.kind === "not_stale") continue;
@@ -670,10 +844,6 @@ export async function runStaleRuntimeRollPass(
     }
   }
 
-  if (stoppedEarly || candidates.length >= scanLimit) {
-    cursor.afterId = lastVisitedId;
-  } else {
-    cursor.afterId = 0;
-  }
+  cursor.afterId = stoppedEarly || candidates.length >= scanLimit ? lastVisitedId : 0;
   return summary;
 }

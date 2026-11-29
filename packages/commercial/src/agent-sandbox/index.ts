@@ -147,6 +147,7 @@ export {
 export {
   DEFAULT_STALE_RUNTIME_QUIET_MIN,
   DRAIN_COMMIT_BUDGET_MS,
+  DRAIN_FENCE_TTL_MS,
   DEFAULT_STALE_SCAN_PAGE_SIZE,
   resolveReadyDesiredRuntime,
   runStaleRuntimeRollPass,

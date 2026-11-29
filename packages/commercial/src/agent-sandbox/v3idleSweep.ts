@@ -61,6 +61,7 @@ import { getRuntimeChannel } from "../runtimeChannel.js";
 import { requestRuntimeRecycleDrain } from "./v3ensureRunning.js";
 import {
   DEFAULT_STALE_RUNTIME_QUIET_MIN,
+  queryDockerContainerDiagSnapshot,
   runStaleRuntimeRollPass,
   type StaleRollCursorState,
   type StaleRuntimeRollSummary,
@@ -134,6 +135,8 @@ export interface IdleSweepTickOptions {
   staleRollCursor?: StaleRollCursorState;
   /** 可选:时钟注入(供 drain TTL 超时保护单测) */
   now?: () => number;
+  /** 可选:异步等待注入(供 8–10s 双闸窗口到期重验单测) */
+  sleep?: (ms: number) => Promise<void>;
   /** 单 tick 处理上限,默认 100 */
   batchLimit?: number;
   /** logger,缺省静默 */
@@ -330,40 +333,15 @@ async function classifyStopMiss(
 ): Promise<RowSkipReason> {
   try {
     // 仍持行锁:同一 client 上读到的就是此刻确定答案,不必再走 deps.pool。
-    const r = await client.query<{
-      state: string;
-      last_ws_activity: Date | null;
-      container_internal_id: string | null;
-      open_migration: boolean;
-    }>(
-      `SELECT c.state,
-              c.last_ws_activity,
-              c.container_internal_id,
-              EXISTS (
-                SELECT 1 FROM agent_migrations m
-                 WHERE m.agent_container_id = c.id
-                   AND m.phase NOT IN ('committed', 'rolled_back')
-              ) AS open_migration
-         FROM agent_containers c
-        WHERE c.id = $1::bigint
-          AND c.runtime_channel = $2::text
-          AND c.runtime_kind = 'docker'`,
-      [String(row.id), getRuntimeChannel()],
-    );
-    if ((r.rowCount ?? 0) === 0) return "skippedGeneration";
-    const rec = r.rows[0]!;
-    if (rec.state !== "active") return "skippedGeneration";
-    const cidNow = rec.container_internal_id ?? null;
-    const cidExpect = row.container_internal_id ?? null;
-    if (cidNow !== cidExpect) return "skippedGeneration";
+    const snap = await queryDockerContainerDiagSnapshot(client, row.id);
+    if (!snap || snap.state !== "active") return "skippedGeneration";
+    if (snap.containerInternalId !== (row.container_internal_id ?? null)) return "skippedGeneration";
     const cutoff = Date.now() - idleCutoffMin * 60_000;
-    const activityMs = rec.last_ws_activity == null
+    const activityMs = snap.lastWsActivity == null
       ? null
-      : new Date(rec.last_ws_activity).getTime();
+      : new Date(snap.lastWsActivity).getTime();
     if (activityMs == null || activityMs >= cutoff) return "racedWithActivity";
-    const openMig: unknown = rec.open_migration;
-    if (openMig === true || openMig === "t") return "racedWithMigration";
-    return "skippedGeneration";
+    return snap.openMigration ? "racedWithMigration" : "skippedGeneration";
   } catch {
     return "racedWithMigration";
   }
@@ -568,6 +546,7 @@ export async function runIdleSweepTick(
       ...(options.staleScanPageSize !== undefined ? { scanPageSize: options.staleScanPageSize } : {}),
       ...(options.staleRollCursor !== undefined ? { cursor: options.staleRollCursor } : {}),
       ...(options.now !== undefined ? { now: options.now } : {}),
+      ...(options.sleep !== undefined ? { sleep: options.sleep } : {}),
       logger: log,
     });
     mergeStaleRollSummary(acc, roll);
