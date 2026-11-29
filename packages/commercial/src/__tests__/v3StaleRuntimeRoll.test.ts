@@ -61,6 +61,7 @@ interface FakeContainerRow {
   state: "active" | "vanished";
   port: number;
   container_internal_id: string | null;
+  host_uuid: string | null;
   created_at: Date;
   last_ws_activity: Date | null;
   updated_at: Date;
@@ -91,6 +92,7 @@ class StaleRollFakePool {
     id: number;
     userId: number;
     dockerId: string;
+    hostUuid?: string | null;
     createdMinAgo?: number;
     lastWsMinAgo?: number;
   }): void {
@@ -103,6 +105,7 @@ class StaleRollFakePool {
       state: "active",
       port: 18789,
       container_internal_id: input.dockerId,
+      host_uuid: input.hostUuid ?? null,
       created_at: createdAt,
       last_ws_activity: lastWs,
       updated_at: lastWs,
@@ -181,7 +184,7 @@ class StaleRollFakePool {
         rows: matched.map((r) => ({
           id: String(r.id),
           container_internal_id: r.container_internal_id,
-          host_uuid: null,
+          host_uuid: r.host_uuid,
         })),
       };
     }
@@ -256,7 +259,7 @@ class StaleRollFakePool {
       const r = this.rows.find((x) => x.id === id);
       if (r && r.state === "active" && r.container_internal_id === expectedCid && this.isCreatedOldEnough(r, quietMin)) {
         this.onAfterForUpdateAcquired?.(id);
-        return { rowCount: 1, rows: [{ id: String(r.id), host_uuid: null }] };
+        return { rowCount: 1, rows: [{ id: String(r.id), host_uuid: r.host_uuid }] };
       }
       return { rowCount: 0, rows: [] };
     }
@@ -292,7 +295,7 @@ class StaleRollFakePool {
           bound_ip: r.bound_ip,
           port: r.port,
           container_internal_id: r.container_internal_id,
-          host_uuid: null,
+          host_uuid: r.host_uuid,
           created_at: r.created_at,
           last_ws_activity: r.last_ws_activity,
         }],
@@ -309,7 +312,7 @@ class StaleRollFakePool {
       const prevState = r.state;
       r.state = "vanished";
       this.rollbackCallbacks.push(() => { r.state = prevState; });
-      return { rowCount: 1, rows: [{ host_uuid: null }] };
+      return { rowCount: 1, rows: [{ host_uuid: r.host_uuid }] };
     }
     if (/^UPDATE agent_containers/i.test(trimmed) && /last_ws_activity\s*=\s*NOW\(\)/i.test(trimmed)) {
       return { rowCount: 1, rows: [] };
@@ -961,5 +964,40 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
     } finally {
       rmSync(tempPlatform, { recursive: true, force: true });
     }
+  });
+
+  test("多宿主 legacy host_uuid=null 及跨宿主缺 containerService 时拒绝跳过清理后误标 vanished,保持 active", async () => {
+    const cidNullHost = makeDockerId(71);
+    const pool = new StaleRollFakePool();
+    pool.seedContainer({ id: 71, userId: 710, dockerId: cidNullHost, hostUuid: null, createdMinAgo: 300, lastWsMinAgo: 1 });
+    const { docker, stopped, removed } = makeMultiDocker({
+      [cidNullHost]: { labels: { [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME, [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH } },
+    });
+
+    const multiHostDeps: V3SupervisorDeps = {
+      docker,
+      pool: pool as unknown as Pool,
+      image: TEST_IMAGE,
+      selfHostId: "00000000-0000-0000-0000-000000000001",
+      containerService: {
+        inspect: async () => { throw new Error("unexpected remote inspect"); },
+        stop: async () => { throw new Error("unexpected remote stop"); },
+        remove: async () => { throw new Error("unexpected remote remove"); },
+      } as unknown as V3SupervisorDeps["containerService"],
+      runtimeTuple: desiredTuple(),
+      adminRuntimeRecycleDrain: async () => "accepted",
+    };
+
+    const rNullHost = await runIdleSweepTick(multiHostDeps, { staleRollCursor: { afterId: 0 } });
+    assert.equal(rNullHost.swept, 0, "cleanupV3ContainerDocker 跳过清理时严禁计入 swept");
+    assert.equal(rNullHost.skippedGeneration, 1);
+    assert.equal(stopped.length, 0);
+    assert.equal(removed.length, 0);
+    assert.equal(pool.rows[0]!.state, "active", "未实际停止容器时必须保持 state='active'");
+
+    const orphanRes = await runOrphanReconcileTick(multiHostDeps, { safetyRaceWindowSec: 60 });
+    assert.equal(orphanRes.dockerOrphansRemoved, 0, "保持 active 后 orphanReconcile 不得误删本地存活容器");
+    assert.equal(stopped.length, 0);
+    assert.equal(removed.length, 0);
   });
 });
