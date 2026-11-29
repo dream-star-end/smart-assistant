@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -68,5 +68,36 @@ describe("DropdownMenu short-viewport height cap (OCV5-778)", () => {
       "max-h-[min(80dvh,var(--radix-dropdown-menu-content-available-height))]",
     );
     expect(menu.className).toContain("overflow-hidden");
+  });
+
+  it("portals DropdownMenuSubContent outside DropdownMenuContent DOM box so parent overflow cannot clip or scroll-pollute it (OCV5-942)", () => {
+    const onSelect = vi.fn();
+
+    render(
+      <DropdownMenu open>
+        <DropdownMenuTrigger asChild>
+          <button type="button">更多</button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent data-testid="main-menu">
+          <DropdownMenuItem>新建会话</DropdownMenuItem>
+          <DropdownMenuSub open>
+            <DropdownMenuSubTrigger>移动到项目</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent data-testid="sub-menu">
+              <DropdownMenuItem onSelect={onSelect}>外协采购</DropdownMenuItem>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+
+    const mainMenu = screen.getByTestId("main-menu");
+    const subMenu = screen.getByTestId("sub-menu");
+
+    expect(document.body.contains(mainMenu)).toBe(true);
+    expect(document.body.contains(subMenu)).toBe(true);
+    expect(mainMenu.contains(subMenu)).toBe(false);
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "外协采购" }));
+    expect(onSelect).toHaveBeenCalledTimes(1);
   });
 });
