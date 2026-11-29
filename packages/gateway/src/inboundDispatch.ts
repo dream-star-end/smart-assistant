@@ -110,10 +110,11 @@ import {
 import { buildImageAttachmentHint } from './imageAttachmentHint.js'
 import { buildRemoteInboundTurnPayload } from './remotePool/remoteInboundMultimodal.js'
 import { isAutoDreamSuccessfulTurn } from './autoDream.js'
+import { _isBlockingUserInputTool, _permissionRequestExpiresAt } from './pendingPermissionSnapshot.js'
 import {
-  _isBlockingUserInputTool,
-  _permissionRequestExpiresAt,
-} from './pendingPermissionSnapshot.js'
+  scheduleDisconnectedAskUserDetach,
+  settleInboundTurnEndPermissions,
+} from './askUserDisconnectedDetach.js'
 import { buildContextObservationFrame } from './contextObservationFrames.js'
 import { V3_WECHAT_OUTBOUND_ADAPTER_ID, V3_QQBOT_OUTBOUND_ADAPTER_ID, liveSessionReuseSkipReason, readLiveRunnerModel, resolveLocalExecutionIfEnforced, localExecutionOverride, collectAvailableMcpToolNames, _buildSafeCodexRouteOverride, _buildSafeGrokRouteOverride, _buildSafeZcodeRouteOverride, _buildSafeAntigravityRouteOverride, makePeerKey, _buildTurnTraceContext, _inheritOutboundRouting, _buildEngineErrorFrame, _buildTurnStatusFrame, _earlyRejectErrorFrames, _buildContextRebuiltFrame, isUploadMimeAllowed, uploadExtForMime } from './server.js'
 import { ALLOWED_INBOUND_MODELS } from './delegatePolicy.js'
@@ -144,6 +145,7 @@ export interface InboundDispatchHost {
   _seenIdempotencyKeys: Gateway['_seenIdempotencyKeys']
   _sendAdapterOutboundMessage: Gateway['_sendAdapterOutboundMessage']
   _sendStampedSessionFrame: Gateway['_sendStampedSessionFrame']
+  _settlePendingPermissionsForStop?: Gateway['_settlePendingPermissionsForStop']
   _shuttingDown: Gateway['_shuttingDown']
   _skillShadowReporter: Gateway['_skillShadowReporter']
   _syntheticTurnBarriers: Gateway['_syntheticTurnBarriers']
@@ -2199,25 +2201,15 @@ export async function dispatchInbound(
               toolUseID: e.request.toolUseId,
             })
           } else {
-            // Register regardless of current websocket presence. A brief mobile
-            // suspend or Master restart must not be interpreted as a denial; the
-            // stamped ring replays this exact request after reconnect.
+            // Register regardless of WS presence; disconnected AskUserQuestion arms grace detach.
             this._pendingPermissions.set(e.request.requestId, {
-              sessionKey,
-              toolName: e.request.toolName,
-              input: e.request.input,
-              toolUseId: e.request.toolUseId,
-              ...(isClientMessageId(out.clientMessageId)
-                ? { clientMessageId: out.clientMessageId }
-                : {}),
-              peerKey,
-              userId: dispatchUserId,
-              channel: frame.channel,
-              peer: frame.peer,
-              expiresAt: permissionExpiresAt,
-              ...(blockingUserInput ? { blockingUserInput: true } : {}),
+              sessionKey, toolName: e.request.toolName, input: e.request.input, toolUseId: e.request.toolUseId,
+              ...(isClientMessageId(out.clientMessageId) ? { clientMessageId: out.clientMessageId } : {}),
+              peerKey, userId: dispatchUserId, channel: frame.channel, peer: frame.peer,
+              expiresAt: permissionExpiresAt, ...(blockingUserInput ? { blockingUserInput: true } : {}),
             })
             this._sendStampedSessionFrame(sessionKey, peerKey, permFrame)
+            scheduleDisconnectedAskUserDetach(this, e.request.requestId)
           }
         } else if (e.kind === 'task_notification') {
           void this.handleCcbLocalAgentNotification(session, {
@@ -2540,9 +2532,8 @@ export async function dispatchInbound(
                   replayTerminalizedUnhandledError = true
                 },
                 onEnd: () => {
-                  this._recordRingEvictions(
-                    this._outboundRing.endActiveTurn(sessionKey, safeClientMessageId),
-                  )
+                  settleInboundTurnEndPermissions(this, session.runner.waitingForUserInput, sessionKey, safeClientMessageId)
+                  this._recordRingEvictions(this._outboundRing.endActiveTurn(sessionKey, safeClientMessageId))
                 },
               },
             }

@@ -19,6 +19,7 @@ import {
   type ContainerLinkSnapshot,
 } from "./containerLink.js";
 import { containerLinkEnabled, hasBrowserActivity } from "./containerLinkPolicy.js";
+import { notifyLegacyBridgeBrowserDisconnected } from "./containerLinkBrowserPresence.js";
 import {checkModelSwitchFrame,promptQueueDispositionForCode,_recoveryRefusalAction,shouldRejectCodexTurnForG7} from './modelSwitchCostGuard.js';
 export {_recoveryRefusalAction,shouldRejectCodexTurnForG7} from './modelSwitchCostGuard.js';
 import type { ModelSwitchCostService } from '../billing/modelSwitchCost.js';
@@ -10171,18 +10172,11 @@ export function createUserChatBridge(deps: UserChatBridgeDeps): UserChatBridgeHa
       })();
     }
 
-    /**
-     * 立即让出 user 侧资源(registry 配额、uidToUserWs、user-side timer)。
-     *
-     * idempotent — drain 进入时跑一次,finalCleanup 也无脑跑(no-op)。
-     *
-     * **重要**:对非 client_close 路径(heartbeat timeout / force)且 userWs 还活着,
-     * 强 terminate;否则 socket 漂在那 60s+ 不释放系统资源(Codex 审计 BLOCKER)。
-     * client_close 路径 userWs 已经 close,不重复 terminate。
-     */
+    /** 立即让出 user 侧资源(idempotent;非 client_close 路径且 userWs 还活着则强 terminate)。 */
     function detachUserSide(triggerCause: BridgeCloseCause): void {
       if (userDetached) return;
       userDetached = true;
+      notifyLegacyBridgeBrowserDisconnected(linkHandle, containerWs, lastHelloPeerIds);
       linkHandle?.detach();
       for (const key of retainedOutboundPersistQueueKeys) {
         outboundPersistQueues.release(key);

@@ -130,6 +130,8 @@ export interface AgentSession {
   _turnCreditBudgetFen?: bigint
   /** Set and cleared only while owning session.lock. */
   _turnReadOnly?: boolean
+  /** True while executing an internal `/compact` maintenance turn (never persisted to user tape). */
+  _turnInternalCompact?: boolean
   /** Set and cleared only while owning session.lock. */
   _turnServiceTier?: ServiceTier | null
   /** Set and cleared only while owning session.lock (OCV5-882). */

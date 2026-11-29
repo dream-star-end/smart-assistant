@@ -71,8 +71,6 @@ import { prefetchMarkdownImpl } from "./Markdown";
 import {
   AssistantCard,
   type CardCallbacks,
-  DelegateProgressCard,
-  PlanCard,
   SystemCard,
   ThinkingCard,
   TurnStatusCard,
@@ -81,9 +79,13 @@ import {
 import { TimelineEagerMediaContext } from "./chat/timelineEager";
 import {
   AgentGroupCard,
+  DelegateProgressCard,
+  ExactTapeRecordDisclosure,
   GeneratingPlaceholderCard,
   PermissionCard,
   PermissionPromptHost,
+  PlanCard,
+  RuntimeEventCard,
   TeamPanel,
 } from "./chat/lazyTimelineCards";
 import {
@@ -107,7 +109,7 @@ import {
   TaskApprovalGroupSlot,
   coalesceTaskApprovalGroups,
 } from "./tool/taskApprovalCoalesce";
-import { Alert, IconButton, Input, Spinner, StatusPill } from "./ui";
+import { Alert, IconButton, Input, Spinner } from "./ui";
 import { cn } from "../lib/utils";
 import {
   findMatches,
@@ -371,107 +373,8 @@ const MessageRendererInner = memo(
     a.onRespondPermission === b.onRespondPermission,
 );
 
-const RUNTIME_TEXT_STEP = 32 * 1024;
-
 function TapeBackedCard({ children }: { children: ReactNode }) {
   return <div className="space-y-1">{children}</div>;
-}
-
-/** Readable cards retain their pre-direct-timeline UX, while the immutable
- * source remains reachable byte-for-byte instead of being replaced by the
- * formatted view. Serialization and mounting happen only after the click. */
-function ExactTapeRecordDisclosure({
-  messages,
-  label,
-}: {
-  messages: ChatMessage[];
-  label: string;
-}) {
-  const exactMessages = messages.filter((message) => !!message._turnTapeId);
-  const [open, setOpen] = useState(false);
-  const [visibleChars, setVisibleChars] = useState(RUNTIME_TEXT_STEP);
-  if (exactMessages.length === 0) return null;
-
-  const raw = exactMessages.length === 1
-    ? exactMessages[0]._eventHistory ?? exactMessages[0]
-    : exactMessages.map((message) => message._eventHistory ?? message);
-  const serialized = open ? JSON.stringify(raw, null, 2) ?? String(raw) : "";
-
-  return (
-    <div className="px-1">
-      <button
-        type="button"
-        onClick={() => setOpen((value) => !value)}
-        aria-expanded={open}
-        className="text-caption text-faint hover:text-muted [@media(hover:none)]:inline-flex [@media(hover:none)]:min-h-11 [@media(hover:none)]:items-center"
-      >
-        {open ? `收起原始${label}记录` : `查看原始${label}记录`}
-      </button>
-      {open && (
-        <div className="oc-surface-recessed mt-1 rounded-lg border border-border/70 px-3 py-2">
-          <pre className="max-h-[32rem] overflow-auto whitespace-pre-wrap break-words font-mono text-caption leading-relaxed text-muted">
-            {serialized.slice(0, visibleChars)}
-          </pre>
-          {visibleChars < serialized.length && (
-            <button
-              type="button"
-              onClick={() => setVisibleChars((value) => value + RUNTIME_TEXT_STEP)}
-              className="oc-btn-tactile mt-2 rounded-full bg-hover px-2.5 py-1 text-caption text-muted hover:text-fg [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
-            >
-              继续显示原始记录
-            </button>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** Every persisted runtime event remains inspectable. The JSON body is
- * progressively mounted so a multi-megabyte event never blocks a frame. */
-function RuntimeEventCard({ message }: { message: ChatMessage }) {
-  const raw = message._runtimeEvent ?? message;
-  const event = raw && typeof raw === "object" && !Array.isArray(raw)
-    ? raw as Record<string, unknown>
-    : {};
-  const eventLabel = [event.type, event.subtype].filter((part) => typeof part === "string").join(" · ");
-  const label = eventLabel || (message.role === "runtime-event"
-    ? "运行事件"
-    : `原始 Agent 记录 · ${message.role || "unknown"}`);
-  const [open, setOpen] = useState(false);
-  const [visibleChars, setVisibleChars] = useState(RUNTIME_TEXT_STEP);
-  const serialized = open ? JSON.stringify(raw, null, 2) : "";
-  return (
-    <div className="oc-surface-card overflow-hidden rounded-xl animate-in">
-      <button
-        type="button"
-        onClick={() => setOpen((value) => !value)}
-        aria-expanded={open}
-        className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-meta transition-colors hover:bg-hover/70 [@media(hover:none)]:min-h-11"
-      >
-        <StatusPill tone="idle" size="sm" decorative />
-        <span className="min-w-0 flex-1 truncate text-muted">{label}</span>
-        {message._runtimeSource && <span className="shrink-0 text-caption text-faint">{message._runtimeSource}</span>}
-        <span className="text-caption text-faint">{open ? "收起" : "查看原始记录"}</span>
-      </button>
-      {open && (
-        <div className="oc-surface-recessed border-t border-border/70 px-3.5 py-2.5">
-          <pre className="max-h-[32rem] overflow-auto whitespace-pre-wrap break-words font-mono text-caption leading-relaxed text-muted">
-            {serialized.slice(0, visibleChars)}
-          </pre>
-          {visibleChars < serialized.length && (
-            <button
-              type="button"
-              onClick={() => setVisibleChars((value) => value + RUNTIME_TEXT_STEP)}
-              className="oc-btn-tactile mt-2 rounded-full bg-hover px-2.5 py-1 text-caption text-muted hover:text-fg [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
-            >
-              继续显示原始记录
-            </button>
-          )}
-        </div>
-      )}
-    </div>
-  );
 }
 
 /** 延迟记录读取失败后的静默重试间隔(OCV5-421)。用尽才显示「点击重试」。 */

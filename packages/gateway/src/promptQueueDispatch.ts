@@ -9,6 +9,7 @@
 import { PROMPT_QUEUE_DISPATCH_CANCEL_TYPE, type PromptQueueDispatchRequest, type PromptQueueDispatchCancel, type PromptQueueSessionContext } from './promptQueueCoordinator.js'
 import { WebSocket } from 'ws'
 import { makePeerKey } from './server.js'
+import { notifyPeerBrowserPresence } from './askUserDisconnectedDetach.js'
 import type { Gateway } from './server.js'
 
 export interface PromptQueueDispatchHost {
@@ -33,7 +34,7 @@ export function _promptQueueContext(this: PromptQueueDispatchHost, userId: strin
   }
 }
 
-export function _registerPromptQueueClient(this: PromptQueueDispatchHost, ws: WebSocket, context: PromptQueueSessionContext): void {
+export function _registerPromptQueueClient(this: PromptQueueDispatchHost, ws: WebSocket, context: PromptQueueSessionContext, browserConnected = true): void {
   let registered = this._promptQueueClientSessions.get(ws)
   if (!registered) {
     registered = new Set()
@@ -55,12 +56,15 @@ export function _registerPromptQueueClient(this: PromptQueueDispatchHost, ws: We
     set = new Set()
     this.clientsByPeer.set(peerKey, set)
   }
-  if (set.has(ws)) return
-  set.add(ws)
-  ws.once('close', () => {
-    set?.delete(ws)
-    if (set?.size === 0) this.clientsByPeer.delete(peerKey)
-  })
+  if (!set.has(ws)) {
+    set.add(ws)
+    ws.once('close', () => {
+      set?.delete(ws)
+      if (set?.size === 0) this.clientsByPeer.delete(peerKey)
+      notifyPeerBrowserPresence(this, ws, peerKey, false)
+    })
+  }
+  notifyPeerBrowserPresence(this, ws, peerKey, browserConnected)
 }
 
 /** If commercial preparation already reserved a slot/precheck/journal but

@@ -1,5 +1,72 @@
 import type { ChatMessage } from "./model";
 
+export const EMPTY_COMPLETED_TURN_NOTICE = "本轮未能产出可见回复，已结束，可重试或继续";
+
+export function isLegacyVisibleFallbackPlaceholder(
+  message: Pick<ChatMessage, "id" | "role" | "text"> | null | undefined,
+): boolean {
+  if (
+    !message ||
+    message.role !== "assistant" ||
+    typeof message.id !== "string" ||
+    !message.id.startsWith("visible-fallback:")
+  ) {
+    return false;
+  }
+  const trimmed = (message.text ?? "").trim();
+  return (
+    trimmed === "turn interrupted (visible fallback)" ||
+    trimmed === "turn completed (visible fallback)"
+  );
+}
+
+export function isSyntheticEmptyTurnNotice(
+  message:
+    | Pick<ChatMessage, "role" | "text" | "_errorCode" | "_emptyTurn" | "_turnStatusRecord" | "_userError">
+    | null
+    | undefined,
+): boolean {
+  if (
+    !message ||
+    message.role !== "assistant" ||
+    !!message._errorCode ||
+    message._turnStatusRecord === true ||
+    !!message._userError
+  ) {
+    return false;
+  }
+  return message._emptyTurn === true || (message.text ?? "").trim() === EMPTY_COMPLETED_TURN_NOTICE;
+}
+
+export function canRenderPrimaryAssistantMarkdown(
+  msg: Pick<ChatMessage, "text" | "_emptyTurn">,
+  hasError: boolean,
+  isSyntheticEmptyNotice: boolean,
+  hasStandaloneError: boolean,
+): msg is Pick<ChatMessage, "text" | "_emptyTurn"> & { text: string } {
+  return Boolean(
+    msg.text && !hasError && !isSyntheticEmptyNotice && !hasStandaloneError && !msg._emptyTurn,
+  );
+}
+
+export function normalizeLegacyVisibleFallback(message: ChatMessage): ChatMessage {
+  if (
+    message.role !== "assistant" ||
+    typeof message.id !== "string" ||
+    !message.id.startsWith("visible-fallback:")
+  ) {
+    return message;
+  }
+  const trimmed = (message.text ?? "").trim();
+  if (trimmed === "turn interrupted (visible fallback)") {
+    return { ...message, text: "", _errorCode: message._errorCode || "TURN_LIMIT" };
+  }
+  if (trimmed === "turn completed (visible fallback)") {
+    return { ...message, text: EMPTY_COMPLETED_TURN_NOTICE };
+  }
+  return message;
+}
+
 const VALID_ROLES: ReadonlySet<ChatMessage["role"]> = new Set([
   "user",
   "assistant",
@@ -93,7 +160,7 @@ export function sanitizeChatMessages(
       if (!nestedFieldsRenderable(raw)) {
         return asCorruptPlaceholder(sessionId, index, raw, "malformed");
       }
-      return raw;
+      return normalizeLegacyVisibleFallback(raw);
     }
     if (raw && typeof raw === "object" && typeof (raw as { id?: unknown }).id === "string"
       && ((raw as { id: string }).id.length > 0)) {
@@ -102,12 +169,16 @@ export function sanitizeChatMessages(
         return asCorruptPlaceholder(sessionId, index, raw, "malformed");
       }
       if (typeof message.ts !== "number" || !Number.isFinite(message.ts)) {
-        return { ...message, ts: 0 };
+        const normalized = { ...message, ts: 0 };
+        if (!nestedFieldsRenderable(normalized)) {
+          return asCorruptPlaceholder(sessionId, index, raw, "malformed");
+        }
+        return normalizeLegacyVisibleFallback(normalized);
       }
       if (!nestedFieldsRenderable(message)) {
         return asCorruptPlaceholder(sessionId, index, raw, "malformed");
       }
-      return message;
+      return normalizeLegacyVisibleFallback(message);
     }
     const reason = raw && typeof raw === "object" && (typeof (raw as { id?: unknown }).id !== "string"
       || (raw as { id: string }).id.length === 0)

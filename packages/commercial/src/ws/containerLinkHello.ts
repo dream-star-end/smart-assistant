@@ -1,7 +1,15 @@
 import { inboundSessionKey } from "@openclaude/gateway";
 import type { Queryable } from "../dispatch/turnDispatchStore.js";
 
-type Peer = { peerId: string; agentId: string; lastFrameSeq: number; resumeActiveTurnCandidateMessageIds?: string[] };
+export type PreparedHelloPeer = {
+  peerId: string;
+  agentId: string;
+  lastFrameSeq: number;
+  resumeActiveTurnCandidateMessageIds?: string[];
+  recoveryOnly?: boolean;
+};
+
+type Peer = PreparedHelloPeer;
 
 /** Extract unique `(peerId, sessionKey)` targets referenced by an `inbound.hello` frame. */
 export function extractHelloPeerTargets(peers: unknown[]): { sessionIds: string[]; sessionKeys: string[] } {
@@ -23,7 +31,10 @@ export class ContainerLinkHello {
   private readonly registered = new Set<string>();
   constructor(private readonly pool: Queryable, private readonly uid: bigint, private readonly containerId: number) {}
 
-  async prepare(peers: unknown[]): Promise<{ type: "inbound.hello"; peers: Peer[] }> {
+  async prepare(
+    peers: unknown[],
+    isRecoveryOnlyPeer?: (peerId: string) => boolean,
+  ): Promise<{ type: "inbound.hello"; peers: Peer[] }> {
     const result: Peer[] = [];
     for (const value of peers) {
       if (!value || typeof value !== "object") continue;
@@ -31,7 +42,12 @@ export class ContainerLinkHello {
       if (typeof raw.peerId !== "string" || !raw.peerId) continue;
       const agentId = typeof raw.agentId === "string" && raw.agentId ? raw.agentId : "main";
       const sessionKey = inboundSessionKey({ agentId, channel: "webchat", peer: { id: raw.peerId, kind: "dm" } });
-      const peer: Peer = { peerId: raw.peerId, agentId, lastFrameSeq: -1 };
+      const peer: Peer = {
+        peerId: raw.peerId,
+        agentId,
+        lastFrameSeq: -1,
+        ...(isRecoveryOnlyPeer?.(raw.peerId) === true ? { recoveryOnly: true } : {}),
+      };
       if (!this.registered.has(sessionKey)) {
         const replay = await readContainerLinkReplay(this.pool, this.uid, this.containerId, raw.peerId, sessionKey);
         peer.lastFrameSeq = replay.afterSeq;

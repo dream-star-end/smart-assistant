@@ -1,7 +1,9 @@
+import { normalizeTurnErrorCode } from "@openclaude/protocol/browser";
+import { hasVisibleAssistantContent } from "../../lib/assistantVisibleContent";
 import type { ChatMessage } from "../../lib/chat/model";
 import { collectRecoveredTurnStatusRecordIds } from "../../lib/chat/manualTaskContinuation";
 import { returnStrayRowsToOwnerTurn } from "../../lib/chat/order";
-import { isRecoveryControlUserTurn } from "../../lib/chat/pure";
+import { isRecoveryControlUserTurn, isSilentTurnErrorCode } from "../../lib/chat/pure";
 import {
   collectAutomaticRecoveredSourceIds,
   recoveryFailureIsPresentedBelow,
@@ -15,10 +17,15 @@ import {
   isRedundantRuntimeEnvelope,
   isTurnStatusSuppressedByTape,
 } from "../../lib/chat/render";
-import { sanitizeChatMessages } from "../../lib/chat/sanitizeChatMessages";
+import {
+  isSyntheticEmptyTurnNotice,
+  sanitizeChatMessages,
+} from "../../lib/chat/sanitizeChatMessages";
+import { readUserError } from "../../lib/chat/userErrorView";
 import {
   projectVisibleAssistantRows,
   splitStoppedNarration,
+  turnLineageRoot,
   turnRecoveryParents,
 } from "./turnSegment";
 
@@ -39,19 +46,52 @@ function quickTextStamp(text: string | null | undefined): string {
  * unrelated re-renders (scroll paint window, find cursor steps, disclosure toggles,
  * turn-activity timer ticks).
  */
+function fingerprintFlagsPart(m: ChatMessage): string {
+  return [
+    m.status ?? "",
+    m.toolUseId ?? "",
+    m._completed ? 1 : 0,
+    m._errorCode ?? "",
+    m._emptyTurn ? 1 : 0,
+    m._errorHeldForRecovery ? 1 : 0,
+    m._errorCardSnapshot?.disposition ?? "",
+    m._resolved ? 1 : 0,
+    m._behavior ?? "",
+    m._turnStatusRecord ? 1 : 0,
+  ].join("|");
+}
+
+function fingerprintTailPart(m: ChatMessage): string {
+  return [
+    m._recoveryOfClientMessageId ?? "",
+    m._automaticRecovery ? 1 : 0,
+    m._clientMessageId ?? "",
+    m._timelineUnitKey ?? "",
+    m._payloadDeferred ? 1 : 0,
+    m._timelineAuxiliary ?? "",
+    m._turnTapeProcess ? 1 : 0,
+    m.entries?.length ?? 0,
+    m.childBlocks?.length ?? 0,
+    m.completedAt ?? 0,
+    m.ts ?? 0,
+    m.usage?.costCredits ?? "",
+    m.usage?.waived ? 1 : 0,
+    m.usage?.traceId ?? "",
+    m._callUsage?.usage?.totalTokens ?? "",
+  ].join("|");
+}
+
+function fingerprintSingleMessage(m: ChatMessage): string {
+  return `${m.id}|${m.role}|${quickTextStamp(m.text)}|${quickTextStamp(m.output)}|${quickTextStamp(m.partialJson)}|${quickTextStamp(m.summary)}|${fingerprintFlagsPart(m)}|${fingerprintTailPart(m)}`;
+}
+
 export function timelineMessagesFingerprint(messages: readonly ChatMessage[]): string {
   const len = messages.length;
   if (len === 0) return "0";
   const parts: string[] = [String(len)];
   for (let i = 0; i < len; i += 1) {
     const m = messages[i];
-    if (!m) {
-      parts.push("null");
-      continue;
-    }
-    parts.push(
-      `${m.id}|${m.role}|${m.status ?? ""}|${m.toolUseId ?? ""}|${quickTextStamp(m.text)}|${quickTextStamp(m.output)}|${quickTextStamp(m.partialJson)}|${quickTextStamp(m.summary)}|${m._completed ? 1 : 0}|${m._errorCode ?? ""}|${m._errorHeldForRecovery ? 1 : 0}|${m._errorCardSnapshot?.disposition ?? ""}|${m._resolved ? 1 : 0}|${m._behavior ?? ""}|${m._turnStatusRecord ? 1 : 0}|${m._recoveryOfClientMessageId ?? ""}|${m._automaticRecovery ? 1 : 0}|${m._clientMessageId ?? ""}|${m._timelineUnitKey ?? ""}|${m._payloadDeferred ? 1 : 0}|${m._timelineAuxiliary ?? ""}|${m._turnTapeProcess ? 1 : 0}|${m.entries?.length ?? 0}|${m.childBlocks?.length ?? 0}|${m.completedAt ?? 0}|${m.ts ?? 0}|${m.usage?.costCredits ?? ""}|${m.usage?.waived ? 1 : 0}|${m.usage?.traceId ?? ""}|${m._callUsage?.usage?.totalTokens ?? ""}`,
-    );
+    parts.push(m ? fingerprintSingleMessage(m) : "null");
   }
   return parts.join("\u0002");
 }
@@ -62,6 +102,108 @@ export type TimelineProjection = {
   turnLineageParents: Map<string, string>;
   failureIsPresentedBelow: (message: ChatMessage) => boolean;
 };
+
+function isDisplayedAssistantErrorRow(message: ChatMessage): boolean {
+  if (typeof message._errorCode !== "string" || message._errorCode.length === 0) return false;
+  if (isErrorCardHeld(message)) return false;
+  const normalized = normalizeTurnErrorCode(message._errorCode);
+  if (normalized === "stopped" || normalized === "user_cancelled") return true;
+  const disposition = message._errorCardSnapshot?.disposition;
+  const isSilent =
+    disposition === "silent" || (disposition !== "card" && isSilentTurnErrorCode(normalized));
+  if (!isSilent) return true;
+  return Boolean(message._recoverySkippedNotice || (message.text ?? "").trim());
+}
+
+function isSubstantiveTurnOutcomeRow(message: ChatMessage): boolean {
+  if (message._hideUnpublishedFallback === true) return false;
+  if (message._turnStatusRecord === true) return true;
+  if (message.role !== "assistant" || isSyntheticEmptyTurnNotice(message)) return false;
+  if (typeof message._errorCode === "string" && message._errorCode.length > 0) {
+    return isDisplayedAssistantErrorRow(message);
+  }
+  if (readUserError(message._userError) !== undefined) return true;
+  if (message._payloadDeferred === true || Boolean(message._truncated)) return true;
+  return typeof message.text === "string" && hasVisibleAssistantContent(message.text);
+}
+
+function suppressRedundantEmptyTurnNotices(
+  messages: ChatMessage[],
+  parents: ReadonlyMap<string, string>,
+): ChatMessage[] {
+  if (!messages.some(isSyntheticEmptyTurnNotice)) return messages;
+  const rootOf = turnLineageRoot(messages, parents);
+  let segment = "head";
+  const ownerKeys = messages.map((message) => {
+    if (message.role === "user") {
+      segment = rootOf(message.id);
+      return segment;
+    }
+    const explicit =
+      (typeof message._turnOwnerId === "string" && message._turnOwnerId) ||
+      (typeof message._clientMessageId === "string" && message._clientMessageId) ||
+      (typeof message._emptyTurnTargetMsgId === "string" && message._emptyTurnTargetMsgId) ||
+      undefined;
+    return explicit ? rootOf(explicit) : segment;
+  });
+  const turnsWithSubstantiveOutcome = new Set<string>();
+  for (let i = 0; i < messages.length; i += 1) {
+    if (isSubstantiveTurnOutcomeRow(messages[i]!)) {
+      turnsWithSubstantiveOutcome.add(ownerKeys[i]!);
+    }
+  }
+  if (turnsWithSubstantiveOutcome.size === 0) return messages;
+  const filtered = messages.filter(
+    (message, index) =>
+      !(isSyntheticEmptyTurnNotice(message) && turnsWithSubstantiveOutcome.has(ownerKeys[index]!)),
+  );
+  return filtered.length === messages.length ? messages : filtered;
+}
+
+function isSuppressedRecoveredErrorRow(
+  m: ChatMessage,
+  recoveredSourceIds: ReadonlySet<string>,
+  manuallyContinuedSourceIds: ReadonlySet<string>,
+): boolean {
+  if (m.role !== "assistant" || !m._errorCode || typeof m._clientMessageId !== "string") {
+    return false;
+  }
+  if (!recoveredSourceIds.has(m._clientMessageId) || isErrorCardHeldWithAnswer(m)) return false;
+  return (
+    m._errorCardSnapshot?.disposition !== "card" ||
+    manuallyContinuedSourceIds.has(m._clientMessageId)
+  );
+}
+
+function isRenderableProjectedRow(
+  m: ChatMessage,
+  opts: {
+    recoveredSourceIds: ReadonlySet<string>;
+    manuallyContinuedSourceIds: ReadonlySet<string>;
+    recoveredStatusRecordIds: ReadonlySet<string>;
+    resolvedDispatchTurnIds: Set<string>;
+    statusRecordTurnIds: Set<string>;
+  },
+): boolean {
+  if ((m as ChatMessage & { _historyProjection?: unknown })._historyProjection) return false;
+  if (typeof m.id !== "string" || m.id.startsWith("projection-") || m.id.startsWith("oc-dispatch-err:")) {
+    return false;
+  }
+  if (m._turnTapeProcess === true || m._timelineAuxiliary !== undefined || m.role === "runtime-event") {
+    return false;
+  }
+  if (isRecoveryControlUserTurn(m)) return false;
+  if (isSuppressedRecoveredErrorRow(m, opts.recoveredSourceIds, opts.manuallyContinuedSourceIds)) {
+    return false;
+  }
+  if (isErrorCardHeld(m) && !isErrorCardHeldWithAnswer(m)) return false;
+  return (
+    !isRedundantRuntimeEnvelope(m) &&
+    !opts.recoveredStatusRecordIds.has(m.id) &&
+    !isTurnStatusSuppressedByTape(m, opts.resolvedDispatchTurnIds) &&
+    !isErrorCardSupersededByTurnStatus(m, opts.statusRecordTurnIds)
+  );
+}
 
 /**
  * Pure sanitization, recovery-lineage resolution, and renderable-row projection
@@ -109,33 +251,19 @@ export function projectTimelineMessages(
       : message,
   );
   const turnLineageParents = turnRecoveryParents(safeMessages);
+  const filterOpts = {
+    recoveredSourceIds,
+    manuallyContinuedSourceIds,
+    recoveredStatusRecordIds,
+    resolvedDispatchTurnIds,
+    statusRecordTurnIds,
+  };
   const renderableMessages = projectVisibleAssistantRows(
     splitStoppedNarration(
       returnStrayRowsToOwnerTurn(
-        continuationViewMessages.filter(
-          (m) =>
-            !(m as ChatMessage & { _historyProjection?: unknown })._historyProjection &&
-            typeof m.id === "string" &&
-            !m.id.startsWith("projection-") &&
-            !m.id.startsWith("oc-dispatch-err:") &&
-            m._turnTapeProcess !== true &&
-            m._timelineAuxiliary === undefined &&
-            m.role !== "runtime-event" &&
-            !isRecoveryControlUserTurn(m) &&
-            !(
-              m.role === "assistant" &&
-              !!m._errorCode &&
-              typeof m._clientMessageId === "string" &&
-              recoveredSourceIds.has(m._clientMessageId) &&
-              (m._errorCardSnapshot?.disposition !== "card" ||
-                manuallyContinuedSourceIds.has(m._clientMessageId)) &&
-              !isErrorCardHeldWithAnswer(m)
-            ) &&
-            !(isErrorCardHeld(m) && !isErrorCardHeldWithAnswer(m)) &&
-            !isRedundantRuntimeEnvelope(m) &&
-            !recoveredStatusRecordIds.has(m.id) &&
-            !isTurnStatusSuppressedByTape(m, resolvedDispatchTurnIds) &&
-            !isErrorCardSupersededByTurnStatus(m, statusRecordTurnIds),
+        suppressRedundantEmptyTurnNotices(
+          continuationViewMessages.filter((m) => isRenderableProjectedRow(m, filterOpts)),
+          turnLineageParents,
         ),
       ),
     ),

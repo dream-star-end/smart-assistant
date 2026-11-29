@@ -16,6 +16,10 @@ import { hasVisibleAssistantContent } from "../../lib/assistantVisibleContent";
 import type { ChatMessage } from "../../lib/chat/model";
 import { registerStoppedNarrationSource } from "../../lib/chat/stoppedNarrationSource";
 import { errorPresentation, isCollapsedAnchorTerminalEvidence } from "../../lib/chat/render";
+import {
+  isLegacyVisibleFallbackPlaceholder,
+  isSyntheticEmptyTurnNotice,
+} from "../../lib/chat/sanitizeChatMessages";
 
 /** 当前活跃段的起始下标(最后一条 user 消息的下一条;无 user 消息 → 0)。 */
 export function currentTurnStartIndex(messages: readonly ChatMessage[]): number {
@@ -165,6 +169,8 @@ export function turnFinalAssistantFlags(messages: ChatMessage[],
     typeof m.text === "string" &&
     hasVisibleAssistantContent(m.text) &&
     !m._errorCode &&
+    !isSyntheticEmptyTurnNotice(m) &&
+    !isLegacyVisibleFallbackPlaceholder(m) &&
     // Process control 显式排除:它是终态存在证据，不是末条 assistant 正文，
     // 绝不挂评分卡。其正文尚未展开;展开后由真 tape 展开行(独立行)承接末条评分。
     !m._turnTapeProcess;
@@ -261,6 +267,26 @@ function clearStoppedNarrationFinals(messages: readonly ChatMessage[], flags: bo
  * `_stopCopyText` = the turn's last text before the Stop (the stamped narration, or on the device that
  * pressed Stop, where the stop arrives as its own row, the last assistant text before it).
  */
+function findLastPriorAssistantCopyText(
+  messages: readonly ChatMessage[],
+  start: number,
+  stopIndex: number,
+): string {
+  for (let j = stopIndex - 1; j >= start; j--) {
+    const row = messages[j];
+    if (
+      row?.role === "assistant" &&
+      !row._errorCode &&
+      !isSyntheticEmptyTurnNotice(row) &&
+      !isLegacyVisibleFallbackPlaceholder(row) &&
+      (row.text ?? "").trim()
+    ) {
+      return row.text ?? "";
+    }
+  }
+  return "";
+}
+
 export function splitStoppedNarration(messages: ChatMessage[]): ChatMessage[] {
   const moved = new Map<number, ChatMessage[]>();
   const replaced = new Map<number, ChatMessage>();
@@ -282,7 +308,6 @@ export function splitStoppedNarration(messages: ChatMessage[]): ChatMessage[] {
       ...rest
     } = m;
     replaced.set(i, { ...rest, text: narration });
-    // The stop came after the turn's last step; processTimeBounds reads this row as the shell's end.
     const stoppedAt = Math.max(...messages.slice(i, end).map((row) =>
       typeof row?.ts === "number" && Number.isFinite(row.ts) ? row.ts : 0));
     const stop: ChatMessage = {
@@ -297,20 +322,12 @@ export function splitStoppedNarration(messages: ChatMessage[]): ChatMessage[] {
     const at = end - 1;
     moved.set(at, [...(moved.get(at) ?? []), stop]);
   }
-  // Live shape: the stop is its own row with no partial answer; copy takes the turn's last text.
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
     if (m?.role !== "assistant" || !isUserStopCode(m._errorCode) || replaced.has(i)) continue;
     if (errorPresentation(m._errorCode, m.text, m._errorDetail, m.usage?.waived === true).bodyText) continue;
     const [start] = arraySegment(messages, i);
-    let copy = "";
-    for (let j = i - 1; j >= start; j--) {
-      const row = messages[j];
-      if (row?.role === "assistant" && !row._errorCode && (row.text ?? "").trim()) {
-        copy = row.text ?? "";
-        break;
-      }
-    }
+    const copy = findLastPriorAssistantCopyText(messages, start, i);
     if (copy) replaced.set(i, { ...m, _stopCopyText: copy });
   }
   if (replaced.size === 0) return messages;

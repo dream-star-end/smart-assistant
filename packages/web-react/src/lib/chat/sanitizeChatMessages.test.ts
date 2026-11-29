@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { sanitizeChatMessages } from "./sanitizeChatMessages";
+import { EMPTY_COMPLETED_TURN_NOTICE, sanitizeChatMessages } from "./sanitizeChatMessages";
 
 describe("sanitizeChatMessages", () => {
   test("missing id becomes a stable placeholder and neighbors stay intact", () => {
@@ -34,5 +34,51 @@ describe("sanitizeChatMessages", () => {
     expect(out[1]?.text).not.toMatch(/id|数据结构/i);
     expect(out[2]?.id).toBe("ok-2");
     expect(out[2]?.text).toBe("after");
+  });
+
+  test("normalizes legacy visible-fallback interrupted and completed placeholders", () => {
+    const out = sanitizeChatMessages([
+      {
+        id: "visible-fallback:c5bc6b8b-8de6-495b-a8fe-219bb68eb083",
+        role: "assistant",
+        text: "turn interrupted (visible fallback)",
+        ts: 1795903903961,
+        _clientMessageId: "m-mx0lwp28-39-6gxp",
+      },
+      {
+        id: "visible-fallback:done-uuid",
+        role: "assistant",
+        text: "turn completed (visible fallback)",
+      },
+      {
+        id: "visible-fallback:partial-uuid",
+        role: "assistant",
+        text: "已保留的部分文本",
+        _errorCode: "LIVENESS_TIMEOUT",
+        ts: 3,
+      },
+    ], "webmx01t0vlaqnqkp");
+
+    expect(out).toHaveLength(3);
+    expect(out[0]).toMatchObject({
+      id: "visible-fallback:c5bc6b8b-8de6-495b-a8fe-219bb68eb083",
+      role: "assistant",
+      text: "",
+      _errorCode: "TURN_LIMIT",
+      _clientMessageId: "m-mx0lwp28-39-6gxp",
+    });
+    expect(out[1]).toMatchObject({
+      id: "visible-fallback:done-uuid",
+      role: "assistant",
+      text: EMPTY_COMPLETED_TURN_NOTICE,
+      ts: 0,
+    });
+    expect(out[1]?._errorCode).toBeUndefined();
+    expect(out[2]).toMatchObject({
+      id: "visible-fallback:partial-uuid",
+      role: "assistant",
+      text: "已保留的部分文本",
+      _errorCode: "LIVENESS_TIMEOUT",
+    });
   });
 });
