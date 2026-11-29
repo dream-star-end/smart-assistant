@@ -208,7 +208,8 @@ import { type DelegateCallbacksHost, _dispatchDelegateNotify as _dispatchDelegat
 import { type DelegateSupervisionHost, _ensureDelegateInflightSurface as _ensureDelegateInflightSurfaceImpl, _projectDelegateInflightFromJob as _projectDelegateInflightFromJobImpl, _forgetDelegateInflight as _forgetDelegateInflightImpl, _dropDelegateInflightSurface as _dropDelegateInflightSurfaceImpl, _touchDelegateInflightSurface as _touchDelegateInflightSurfaceImpl, _armDelegateReconcileFollowup as _armDelegateReconcileFollowupImpl, _armDelegateReaper as _armDelegateReaperImpl, _delegateRunnerIdle as _delegateRunnerIdleImpl, _delegateChildAlive as _delegateChildAliveImpl, _forgetEvictedDelegateResumes as _forgetEvictedDelegateResumesImpl, _completeDelegateResumeClaim as _completeDelegateResumeClaimImpl, _persistAndCloseDelegateJobs as _persistAndCloseDelegateJobsImpl } from './delegateSupervision.js'
 import { type DelegateRuntimeHost, type DelegateTaskResult, _isDelegateHttpPath as _isDelegateHttpPathImpl, _hasValidDelegateContext as _hasValidDelegateContextImpl, _ensureDelegateJobStore as _ensureDelegateJobStoreImpl, _resolveDelegateParentEngine as _resolveDelegateParentEngineImpl, _resolveDelegateProgressTarget as _resolveDelegateProgressTargetImpl, _resolveDelegateParent as _resolveDelegateParentImpl, _markDelegateAncestorActivity as _markDelegateAncestorActivityImpl, handleDelegateTask as handleDelegateTaskImpl, _delegateResultToHttp as _delegateResultToHttpImpl, handleDelegateWait as handleDelegateWaitImpl, _runDelegateTask as _runDelegateTaskImpl, _runDelegateTaskCore as _runDelegateTaskCoreImpl, _runTaskboardDelegate as _runTaskboardDelegateImpl, _readDelegateMemoryPressure as _readDelegateMemoryPressureImpl, _tryReserveDelegateSlot as _tryReserveDelegateSlotImpl, _releaseDelegateSlot as _releaseDelegateSlotImpl, _waitForDelegateCapacity as _waitForDelegateCapacityImpl, _releasePreadmittedDelegateCapacity as _releasePreadmittedDelegateCapacityImpl, _admitDelegateCreate as _admitDelegateCreateImpl, _applyDelegateCapacityReject as _applyDelegateCapacityRejectImpl } from './delegateRuntime.js'
 import { type AdvisorHandlersHost, advisorConsultStore as advisorConsultStoreImpl, _ensureConsultBillingProjection as _ensureConsultBillingProjectionImpl, advisorConfigStore as advisorConfigStoreImpl, _projectAdvisorConsultSettled as _projectAdvisorConsultSettledImpl, _adviceFromConsult as _adviceFromConsultImpl, _advisorSessionKey as _advisorSessionKeyImpl, _closeStaleConsult as _closeStaleConsultImpl, _presentConsultBody as _presentConsultBodyImpl, _presentExistingConsult as _presentExistingConsultImpl, _freezeAdvisorTurn as _freezeAdvisorTurnImpl, _invocationFromLiveConsultTool as _invocationFromLiveConsultToolImpl, handleConsultAdvisor as handleConsultAdvisorImpl, _loadConsultHistoryTape as _loadConsultHistoryTapeImpl, _resolveAdvisorConsultExecution as _resolveAdvisorConsultExecutionImpl, _spawnCcbAdvisorConsult as _spawnCcbAdvisorConsultImpl, _advisorConsultRouteOverride as _advisorConsultRouteOverrideImpl, _spawnAdvisorConsult as _spawnAdvisorConsultImpl } from './advisorHandlers.js'
-import { type AskUserPermissionsHost, handlePermissionResponse as handlePermissionResponseImpl, _broadcastPermissionSettled as _broadcastPermissionSettledImpl, handleEngineAskUser as handleEngineAskUserImpl, _finishInWindowAskUserWait as _finishInWindowAskUserWaitImpl, _compensateInWindowAskUserAnswer as _compensateInWindowAskUserAnswerImpl, _persistDetachedAskUserCard as _persistDetachedAskUserCardImpl, _patchDetachedAskUserResolved as _patchDetachedAskUserResolvedImpl, _loadDetachedAskUserCard as _loadDetachedAskUserCardImpl, _hydrateDetachedAskUserPending as _hydrateDetachedAskUserPendingImpl, _submitDetachedAskUserAnswer as _submitDetachedAskUserAnswerImpl, _forceDenyPendingPermission as _forceDenyPendingPermissionImpl, _reapCrashedSessionPendingPermissions as _reapCrashedSessionPendingPermissionsImpl, _settlePendingPermissionsForStop as _settlePendingPermissionsForStopImpl, _autoDenyPendingPermissions as _autoDenyPendingPermissionsImpl, _sweepStalePendingPermissions as _sweepStalePendingPermissionsImpl } from './askUserPermissions.js'
+import { type AskUserPermissionsHost, DISCONNECTED_ASK_USER_DETACH_MS, __setDisconnectedAskUserDetachMsForTests, cancelDisconnectedAskUserForSession, handlePermissionResponse as handlePermissionResponseImpl, _broadcastPermissionSettled as _broadcastPermissionSettledImpl, handleEngineAskUser as handleEngineAskUserImpl, _finishInWindowAskUserWait as _finishInWindowAskUserWaitImpl, _compensateInWindowAskUserAnswer as _compensateInWindowAskUserAnswerImpl, _persistDetachedAskUserCard as _persistDetachedAskUserCardImpl, _patchDetachedAskUserResolved as _patchDetachedAskUserResolvedImpl, _loadDetachedAskUserCard as _loadDetachedAskUserCardImpl, _hydrateDetachedAskUserPending as _hydrateDetachedAskUserPendingImpl, _submitDetachedAskUserAnswer as _submitDetachedAskUserAnswerImpl, _forceDenyPendingPermission as _forceDenyPendingPermissionImpl, _reapCrashedSessionPendingPermissions as _reapCrashedSessionPendingPermissionsImpl, _settlePendingPermissionsForStop as _settlePendingPermissionsForStopImpl, _autoDenyPendingPermissions as _autoDenyPendingPermissionsImpl, _handlePeerBrowserPresence as _handlePeerBrowserPresenceImpl, _sweepStalePendingPermissions as _sweepStalePendingPermissionsImpl } from './askUserPermissions.js'
+export { DISCONNECTED_ASK_USER_DETACH_MS, __setDisconnectedAskUserDetachMsForTests }
 import { type CronTaskWebhookHost, _drainFlagOffCronOriginNotifies as _drainFlagOffCronOriginNotifiesImpl, _handleWebhook as _handleWebhookImpl, _handleTasksApi as _handleTasksApiImpl, _handleTaskItem as _handleTaskItemImpl, _triggerTask as _triggerTaskImpl, injectCronOriginFromTerminal as injectCronOriginFromTerminalImpl, injectCronOriginSession as injectCronOriginSessionImpl, cronProjectPorts as cronProjectPortsImpl, stampCronProject as stampCronProjectImpl, handleCronChannels as handleCronChannelsImpl, handleCronApi as handleCronApiImpl, handleCronItem as handleCronItemImpl } from './cronTaskWebhook.js'
 import { type HttpMiscHandlersHost, _resolveMediaDirs as _resolveMediaDirsImpl, _sendMediaResolveError as _sendMediaResolveErrorImpl, handleApiFile as handleApiFileImpl, handleMediaGet as handleMediaGetImpl, handleUpload as handleUploadImpl, handleCollaborationConfig as handleCollaborationConfigImpl, handleSearch as handleSearchImpl, handleOAuthStart as handleOAuthStartImpl, handleOAuthCallback as handleOAuthCallbackImpl, refreshClaudeOAuthIfNeeded as refreshClaudeOAuthIfNeededImpl } from './httpMiscHandlers.js'
 import { handleChunkedUpload as handleChunkedUploadImpl } from './httpUploadChunks.js'
@@ -843,6 +844,7 @@ export class Gateway {
       this.log.info('prompt queue coordinator enabled', { baseUrl: promptQueueConfig.baseUrl })
     }
     this.sessions.onSessionDestroyed = (sessionKey) => {
+      cancelDisconnectedAskUserForSession(this, sessionKey)
       try { this._outboundRing.clear(sessionKey); outboundRingSizeBytes.value = this._outboundRing.totalBytes() } catch {}
       clearCcbLocalAgentPendingForSession(sessionKey)
       void this._remoteSwarmRuntime?.shutdownSession(sessionKey).catch(() => {})
@@ -2799,8 +2801,8 @@ export class Gateway {
     return _promptQueueContextImpl.call(this as unknown as PromptQueueDispatchHost, userId, peerId, agentId)
   }
 
-  private _registerPromptQueueClient(ws: WebSocket, context: PromptQueueSessionContext): void {
-    _registerPromptQueueClientImpl.call(this as unknown as PromptQueueDispatchHost, ws, context)
+  private _registerPromptQueueClient(ws: WebSocket, context: PromptQueueSessionContext, browserConnected?: boolean): void {
+    _registerPromptQueueClientImpl.call(this as unknown as PromptQueueDispatchHost, ws, context, browserConnected)
   }
 
   /** If commercial preparation already reserved a slot/precheck/journal but
@@ -2871,12 +2873,12 @@ export class Gateway {
     return _compensateInWindowAskUserAnswerImpl.call(this as unknown as AskUserPermissionsHost, pending, requestId, answer)
   }
 
-  private _persistDetachedAskUserCard(args: PersistDetachedAskUserCardArgs): Promise<void> {
-    return _persistDetachedAskUserCardImpl.call(this as unknown as AskUserPermissionsHost, args)
+  private _persistDetachedAskUserCard(args: PersistDetachedAskUserCardArgs): Promise<boolean> {
+    return _persistDetachedAskUserCardImpl.call({ log: this.log }, args)
   }
 
   private _patchDetachedAskUserResolved(pending: PatchDetachedAskUserResolvedPending, requestId: string, patch: Record<string, unknown>, userAnswer?: { id: string; text: string; ts?: number }): Promise<void> {
-    return _patchDetachedAskUserResolvedImpl.call(this as unknown as AskUserPermissionsHost, pending, requestId, patch, userAnswer)
+    return _patchDetachedAskUserResolvedImpl.call({ log: this.log }, pending, requestId, patch, userAnswer)
   }
 
   private _loadDetachedAskUserCard(sessionId: string, userId: string, requestId: string): Promise<Record<string, unknown> | null> {
@@ -2905,6 +2907,10 @@ export class Gateway {
 
   private _autoDenyPendingPermissions(peerKey: string): void {
     _autoDenyPendingPermissionsImpl.call(this as unknown as AskUserPermissionsHost, peerKey)
+  }
+
+  private _handlePeerBrowserPresence(ws: object, peerKey: string | null, browserConnected: boolean): void {
+    _handlePeerBrowserPresenceImpl.call(this as unknown as AskUserPermissionsHost, ws, peerKey, browserConnected)
   }
 
   private _sweepStalePendingPermissions(): void {

@@ -115,7 +115,53 @@ describe("turnFinalAssistantFlags(评价行轮末条判定)", () => {
       mk("tool", { _completed: true }),
       mk("agent-group", { text: "委派", _delegate: true }),
     ];
+    // 整轮无正文(只工具/委派)→ 无末条标记(无可评内容)
     expect(finals(msgs)).toEqual([]);
+  });
+
+  test("OCV5-940: 合成空轮提示、_emptyTurn 与裸英文 visible-fallback 占位绝不抢占 turnFinalAssistant", () => {
+    expect(
+      finals([
+        mk("user", { id: "u1", text: "提问" }),
+        mk("assistant", { id: "a1", text: "真正回答", _clientMessageId: "u1", _orderSeq: 2 }),
+        mk("assistant", {
+          id: "srv-t18",
+          text: "本轮未能产出可见回复，已结束，可重试或继续",
+          _clientMessageId: "u1",
+          _orderSeq: 3,
+        }),
+        mk("assistant", {
+          id: "empty-local",
+          text: "本地空轮说明",
+          _emptyTurn: true,
+          _clientMessageId: "u1",
+          _orderSeq: 4,
+        }),
+        mk("assistant", {
+          id: "visible-fallback:c5bc6b8b",
+          text: "turn interrupted (visible fallback)",
+          _clientMessageId: "u1",
+          _orderSeq: 5,
+        }),
+      ]),
+    ).toEqual([1]);
+
+    expect(
+      finals([
+        mk("user", { id: "u2", text: "仅空轮或中断兜底" }),
+        mk("assistant", { id: "srv-t18", text: "本轮未能产出可见回复，已结束，可重试或继续" }),
+        mk("assistant", {
+          id: "visible-fallback:c5bc6b8b",
+          text: "turn interrupted (visible fallback)",
+          _clientMessageId: "u2",
+        }),
+        mk("assistant", {
+          id: "visible-fallback:done",
+          text: "turn completed (visible fallback)",
+          _clientMessageId: "u2",
+        }),
+      ]),
+    ).toEqual([]);
   });
 });
 

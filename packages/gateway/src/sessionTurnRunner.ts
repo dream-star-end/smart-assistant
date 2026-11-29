@@ -44,7 +44,7 @@ import type {
 import { eventBus, createEvent } from './eventBus.js'
 import { contextCompactionsTotal, contextRebuildsTotal } from './metrics.js'
 import { markCheckpointTurnOutcome } from './sessionCheckpointStore.js'
-import { hasCompactableSessionHistory, isSafeUniversalOverflowSummary, isUniversalOverflowError, recordTurnContextWatermarkForAutoCompact, SafeUniversalOverflowRetryError, tryUniversalOverflowAutoCompact } from './sessionAutoCompact.js'
+import { extractMemoryObservationText, hasCompactableSessionHistory, isSafeUniversalOverflowSummary, isUniversalOverflowError, recordTurnContextWatermarkForAutoCompact, resolveCompletedTurnAssistantOutput, SafeUniversalOverflowRetryError, shouldEmitTurnContextPressure, tryUniversalOverflowAutoCompact } from './sessionAutoCompact.js'
 import type { SessionLifecycleHost } from './sessionLifecycle.js'
 import { beginMemoryTurnTracking } from './memoryTurnObserver.js'
 import {
@@ -455,6 +455,7 @@ export async function _runOneTurn(
   grokExecutionDescriptor?: GrokExecutionDescriptor,
 ): Promise<void> {
   const { runner } = session
+  const isInternalCompact = session._turnInternalCompact === true
   // B7: Fail-closed default — only flipped to 'completed' when a real non-error completed terminal settles.
   markCheckpointTurnOutcome(session, 'failed')
   const turnStartTime = Date.now()
@@ -1073,7 +1074,7 @@ export async function _runOneTurn(
       }
       terminalPersistenceClaim = 'partial'
       partialPersistencePromise = (async () => {
-        let persistenceAcknowledged = !MASTER_SINK_PERSIST_CHANNELS.has(session.channel)
+        let persistenceAcknowledged = isInternalCompact || !MASTER_SINK_PERSIST_CHANNELS.has(session.channel)
         let persistenceQueuedToOutbox = false
         detach()
         if (modelSwitchTransition && session._modelSwitchTransition === modelSwitchTransition) {
@@ -1133,7 +1134,7 @@ export async function _runOneTurn(
           )
         }
         try {
-          if (MASTER_SINK_PERSIST_CHANNELS.has(session.channel)) {
+          if (!isInternalCompact && MASTER_SINK_PERSIST_CHANNELS.has(session.channel)) {
             const turnIndex = prevTurns + 1
             session.turns = Math.max(session.turns, turnIndex)
             scheduleSessionOutputAssetCollection({
@@ -1897,15 +1898,16 @@ export async function _runOneTurn(
             Date.now(),
           ),
         )
-        const completedAssistantText = emptyCompletedTurnAssistantText({
-          status: persistedResultStatus,
-          errorCode: terminalOverride?.errorCode,
-          assistantText: completedAssistantRaw.text,
-        })
-        const completedAssistant =
-          completedAssistantText === completedAssistantRaw.text
-            ? completedAssistantRaw
-            : { text: completedAssistantText, segments: completedAssistantRaw.segments }
+        const completedAssistant = resolveCompletedTurnAssistantOutput(
+          completedAssistantRaw,
+          isInternalCompact,
+          (assistantText) =>
+            emptyCompletedTurnAssistantText({
+              status: persistedResultStatus,
+              errorCode: terminalOverride?.errorCode,
+              assistantText,
+            }),
+        )
         const completedThinking = combineRetryAssistantOutput(
           retryThinkingSegments,
           result.thinkingText,
@@ -1944,7 +1946,6 @@ export async function _runOneTurn(
         session.totalOutputTokens += result.usage.outputTokens
         session.totalCacheReadTokens += result.usage.cacheReadTokens
         session.totalCacheCreationTokens += result.usage.cacheCreationTokens
-        session.currentAssistantBuf = completedAssistant.text
         recordTurnContextWatermarkForAutoCompact(session, {
           usedTokens: lastCallContextTokens > 0 ? lastCallContextTokens : result.usage.inputTokens + result.usage.cacheReadTokens + result.usage.cacheCreationTokens,
           modelContextWindow: modelAuthority?.executionDescriptor.contextWindow,
@@ -1954,7 +1955,7 @@ export async function _runOneTurn(
         })
         // OCV5-840: Emit turn-level context pressure telemetry with real tokens & breakdown
         // when the engine did not already emit one during this turn.
-        if (!emittedTurnPressure && session.channel === 'webchat') {
+        if (shouldEmitTurnContextPressure(session, emittedTurnPressure)) {
           const turnCtxTokens =
             lastCallContextTokens > 0
               ? lastCallContextTokens
@@ -2011,7 +2012,7 @@ export async function _runOneTurn(
         // and across provider switches, while ccbSessionId rotates and
         // would split one logical session's history into multiple rows
         // — also breaking getMaxTurnIdx() lookup on resume.
-        if (session.channel !== 'auto-dream') {
+        if (!isInternalCompact && session.channel !== 'auto-dream') {
           const sessId = session.sessionKey
           Promise.all([
             upsertSessionMeta({
@@ -2109,6 +2110,7 @@ export async function _runOneTurn(
             (result.errorKind === 'auth' ? 'auth_error' : undefined)
         }
         if (
+          !isInternalCompact &&
           MASTER_SINK_PERSIST_CHANNELS.has(session.channel) &&
           (completedHasAssistant ||
             completedHasThinking ||
@@ -2130,20 +2132,7 @@ export async function _runOneTurn(
             sessionKey: session.sessionKey,
             ...(traceId ? { traceId } : {}),
           })
-          // Phase 0.4 P1-3 (tightened): use `session.userId` directly when
-          // we have it — this lets `appendServerAuthoredMessageDurable`
-          // route `session_not_found` into the outbox instead of silently
-          // dropping when the client's debounced PUT hasn't landed yet.
-          // Fall back to `getClientSession` lookup for legacy code paths
-          // that didn't carry userId (cron pre-warm, old webchat calls).
-          //
-          // thinkingText is forwarded too (Phase 0.4 thinking durability):
-          // server-wins overwrite path was discarding the streaming-only
-          // thinking buffer; persisting it as `_source: 'server'` keeps it
-          // through merge-preserving-server-authored & through phantom
-          // dedupe. Threshold extended to "thinking-only" turns (Sonnet
-          // 4.6 adaptive thinking that runs out of tokens before producing
-          // assistant text) so those don't disappear either.
+          // Forward session.userId directly (routing session_not_found into outbox) and preserve thinkingText.
           // E6 — 用四态 Outcome 版本以识别 'queued'(queued_to_outbox):
           // 布尔层语义不变(acked|skipped→true),queued 走下方降级终态旁路。
           const persistenceOutcome = persistServerAuthoredTurnOutcome({
@@ -2645,32 +2634,20 @@ export async function runOneTurnWithRetry(
   // Retry attempts within this loop SHARE these ids: a user turn that
   // gets retried for phantom/auth/transient errors is still one logical
   // assistant message from the user's perspective.
+  const isInternalCompact = session._turnInternalCompact === true
   const legacyId = this._resumeMap.get(session.sessionKey)
   const projectedTurnIndex = await reserveTurnIndex(session.sessionKey, {
     minimumLastTurn: session.turns,
     legacySessionIds: legacyId && legacyId !== session.sessionKey ? [legacyId] : [],
   })
-  const memoryObservationText =
-    typeof userTextOrBlocks === 'string'
-      ? userTextOrBlocks
-      : userTextOrBlocks
-          .flatMap((block) => (typeof block.text === 'string' ? [block.text] : []))
-          .join('\n')
-  await beginMemoryTurnTracking({
-    sessionKey: session.sessionKey,
-    turnIndex: projectedTurnIndex,
-    agentId: session.agentId,
-    userText: memoryObservationText,
-  }).catch((err) =>
-    log.warn(
-      'memory turn observation start failed',
-      {
-        sessionKey: session.sessionKey,
-        turnIndex: projectedTurnIndex,
-      },
-      err,
-    ),
-  )
+  if (!isInternalCompact) {
+    await beginMemoryTurnTracking({
+      sessionKey: session.sessionKey,
+      turnIndex: projectedTurnIndex,
+      agentId: session.agentId,
+      userText: extractMemoryObservationText(userTextOrBlocks),
+    }).catch((err) => log.warn('memory turn observation start failed', { sessionKey: session.sessionKey, turnIndex: projectedTurnIndex }, err))
+  }
   // CcbMessageParser increments this reference on a real result. Seed it to
   // the slot immediately before the reservation so the result lands exactly
   // on projectedTurnIndex; partial/crash persistence uses the same slot.

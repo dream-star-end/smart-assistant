@@ -90,6 +90,10 @@ interface Canned {
   orphanFrameReverify?: Date | null
   /** 锁内 first_visible 重验返回的 turn_traces 行(扫描时没有的存活证据)。 */
   orphanFirstVisibleReverify?: Raw[]
+  /** Tapeless visible-fallback live frames (`client_session_live_frames` payload). */
+  liveStreamFrames?: Array<Record<string, unknown> | string>
+  /** Tapeless visible-fallback target `client_sessions.messages` JSON rows. */
+  clientSessionMessages?: Array<Record<string, unknown>>
 }
 
 function makeFakePool(canned: Canned) {
@@ -147,6 +151,19 @@ function makeFakePool(canned: Canned) {
     if (s.includes('-- orphanFinalizeFirstVisibleReverify')) {
       const traces = canned.orphanFirstVisibleReverify ?? []
       return { rows: traces, rowCount: traces.length }
+    }
+    if (s.includes('SELECT f.payload FROM client_session_live_streams')) {
+      const rows = (canned.liveStreamFrames ?? []).map((frame) => ({
+        payload: Buffer.from(typeof frame === 'string' ? frame : JSON.stringify(frame), 'utf8'),
+      }))
+      return { rows, rowCount: rows.length }
+    }
+    if (s.includes('SELECT messages, next_seq FROM client_sessions')) {
+      if (!canned.clientSessionMessages) return { rows: [], rowCount: 0 }
+      return {
+        rows: [{ messages: JSON.stringify(canned.clientSessionMessages), next_seq: 1 }],
+        rowCount: 1,
+      }
     }
     // 行锁读(getDispatchForUpdate):返回锁定的 terminal 行,重验通过。
     if (s.includes('FROM turn_dispatches') && s.includes('FOR UPDATE')) {
@@ -2004,6 +2021,194 @@ describe('closeVisibleOrphans (rev2 B4)', () => {
     assert.ok(pool.writes.includes('COMMIT'))
     assert.ok(pool.writes.some((sql) => sql.includes('producer_fenced_at')))
     assert.ok(pool.writes.some((sql) => sql.includes("status = 'terminal'")))
+  })
+
+  // ── OCV5-940: intentional removal of bare English 'turn interrupted/completed (visible fallback)'
+  // in favor of structured _errorCode ('TURN_LIMIT' / 'LIVENESS_TIMEOUT') or EMPTY_COMPLETED_TURN_NOTICE,
+  // plus same-user-turn redundant empty-turn notice deduplication. ──────────
+
+  test('OCV5-940 ① fence_hard_cap zero-frame writes _errorCode TURN_LIMIT + empty text and deduplicates same-turn empty notices', async () => {
+    _resetVisibleOrphanScanOffset()
+    const hardCapAgeMs = 6 * 60 * 60_000
+    const pool = makeFakePool({
+      visibleOrphans: [
+        orphanRow({
+          dispatch_id: 'd-hardcap-1',
+          session_id: 'sess-vis',
+          client_message_id: 'cm-vis',
+          tape_id: null,
+          tape_part_count: null,
+          tape_parts_rows: '0',
+          last_frame_at: null,
+          first_visible_at: new Date(nowMs - hardCapAgeMs + 30_000),
+          admitted_at: new Date(nowMs - hardCapAgeMs),
+          accepted_at: new Date(nowMs - hardCapAgeMs),
+          container_running: false,
+        }),
+      ],
+      liveStreamFrames: [],
+      clientSessionMessages: [
+        { id: 'cm-prev', role: 'user', text: 'earlier turn' },
+        {
+          id: 'srv-prev-empty',
+          role: 'assistant',
+          text: '本轮未能产出可见回复，已结束，可重试或继续',
+          _clientMessageId: 'cm-prev',
+        },
+        { id: 'cm-vis', role: 'user', text: '要宣传这个网站，请制作文案和介绍图片' },
+        // Unanchored internal /compact empty notice row within the same user turn (like srv-...-t18)
+        {
+          id: 'srv-sess-vis-main-t18',
+          role: 'assistant',
+          text: '本轮未能产出可见回复，已结束，可重试或继续',
+          _source: 'server',
+        },
+        // Anchored client-side _emptyTurn placeholder for the same clientMessageId
+        {
+          id: 'local-empty-cm-vis',
+          role: 'assistant',
+          text: '',
+          _emptyTurn: true,
+          _clientMessageId: 'cm-vis',
+        },
+        { id: 'cm-next', role: 'user', text: 'next user turn' },
+        {
+          id: 'srv-next-empty',
+          role: 'assistant',
+          text: '本轮未能产出可见回复，已结束，可重试或继续',
+        },
+      ],
+    })
+    const counts = await runReconcileTick({
+      pool: pool as unknown as Pool,
+      container: noContainer,
+      now: () => nowMs,
+      listCarrierDeadDispatchIds: async () => [],
+    })
+    assert.equal(counts.visibleOrphans, 1)
+    assert.ok(pool.writes.includes('COMMIT'))
+
+    const headIdx = pool.writes.findIndex((sql) => sql.includes('SET visible_head=$2::jsonb'))
+    assert.ok(headIdx >= 0, 'must update turn_dispatches.visible_head')
+    const headJson = JSON.parse(String(pool.writeParams[headIdx]![1])) as Record<string, unknown>
+    assert.equal(headJson.text, '')
+    assert.equal(headJson.errorCode, 'TURN_LIMIT')
+    assert.equal(headJson.messageId, 'visible-fallback:d-hardcap-1')
+
+    const sessIdx = pool.writes.findIndex((sql) => sql.includes('UPDATE client_sessions SET messages=$3'))
+    assert.ok(sessIdx >= 0, 'must update client_sessions.messages')
+    const updatedMessages = JSON.parse(String(pool.writeParams[sessIdx]![2])) as Array<
+      Record<string, unknown>
+    >
+    assert.equal(pool.writeParams[sessIdx]![3], updatedMessages.length)
+    assert.deepEqual(
+      updatedMessages.map((m) => m.id),
+      ['cm-prev', 'srv-prev-empty', 'cm-vis', 'cm-next', 'srv-next-empty', 'visible-fallback:d-hardcap-1'],
+      'same-turn empty notices (both unanchored t18 and matching _clientMessageId) removed while sibling turns kept',
+    )
+    const fallbackMsg = updatedMessages.at(-1)!
+    assert.equal(fallbackMsg.id, 'visible-fallback:d-hardcap-1')
+    assert.equal(fallbackMsg.text, '')
+    assert.equal(fallbackMsg._errorCode, 'TURN_LIMIT')
+    assert.equal(fallbackMsg._clientMessageId, 'cm-vis')
+    assert.ok(
+      !JSON.stringify(updatedMessages).includes('turn interrupted (visible fallback)'),
+      'bare English interrupted fallback text intentionally removed in OCV5-940',
+    )
+  })
+
+  test('OCV5-940 ② interrupted tapeless with partial live text preserves aggregated text + _errorCode LIVENESS_TIMEOUT', async () => {
+    _resetVisibleOrphanScanOffset()
+    const pool = makeFakePool({
+      visibleOrphans: [
+        orphanRow({
+          dispatch_id: 'd-partial-1',
+          session_id: 'sess-vis',
+          client_message_id: 'cm-vis',
+          tape_id: null,
+          tape_part_count: null,
+          tape_parts_rows: '0',
+          last_frame_at: new Date(nowMs - 20 * 60_000),
+          first_visible_at: null,
+          admitted_at: new Date(nowMs - 25 * 60_000),
+          accepted_at: new Date(nowMs - 25 * 60_000),
+          container_running: false,
+        }),
+      ],
+      liveStreamFrames: [
+        { type: 'outbound.message', text: '已为您生成宣传文案初稿：' },
+        { type: 'outbound.message', blocks: [{ kind: 'text', text: '\n1. 核心卖点提炼' }] },
+      ],
+      clientSessionMessages: [{ id: 'cm-vis', role: 'user', text: '生成文案' }],
+    })
+    const counts = await runReconcileTick({
+      pool: pool as unknown as Pool,
+      container: noContainer,
+      now: () => nowMs,
+      listCarrierDeadDispatchIds: async () => [],
+    })
+    assert.equal(counts.visibleOrphans, 1)
+
+    const headIdx = pool.writes.findIndex((sql) => sql.includes('SET visible_head=$2::jsonb'))
+    const headJson = JSON.parse(String(pool.writeParams[headIdx]![1])) as Record<string, unknown>
+    assert.equal(headJson.text, '已为您生成宣传文案初稿：\n1. 核心卖点提炼')
+    assert.equal(headJson.errorCode, 'LIVENESS_TIMEOUT')
+
+    const sessIdx = pool.writes.findIndex((sql) => sql.includes('UPDATE client_sessions SET messages=$3'))
+    const updatedMessages = JSON.parse(String(pool.writeParams[sessIdx]![2])) as Array<
+      Record<string, unknown>
+    >
+    const fallbackMsg = updatedMessages.find((m) => m.id === 'visible-fallback:d-partial-1')
+    assert.ok(fallbackMsg)
+    assert.equal(fallbackMsg.text, '已为您生成宣传文案初稿：\n1. 核心卖点提炼')
+    assert.equal(fallbackMsg._errorCode, 'LIVENESS_TIMEOUT')
+  })
+
+  test('OCV5-940 ③ completed tapeless zero-frame writes Chinese EMPTY_COMPLETED_TURN_NOTICE without _errorCode', async () => {
+    _resetVisibleOrphanScanOffset()
+    const pool = makeFakePool({
+      visibleOrphans: [
+        orphanRow({
+          dispatch_id: 'd-comp-empty-1',
+          session_id: 'sess-vis',
+          client_message_id: 'cm-vis',
+          tape_id: null,
+          tape_visible_at: String(nowMs - 60_000),
+          tape_part_count: null,
+          tape_parts_rows: '0',
+          last_frame_at: null,
+          first_visible_at: null,
+          container_running: false,
+        }),
+      ],
+      liveStreamFrames: [],
+      clientSessionMessages: [{ id: 'cm-vis', role: 'user', text: 'hi' }],
+    })
+    const counts = await runReconcileTick({
+      pool: pool as unknown as Pool,
+      container: noContainer,
+      now: () => nowMs,
+      listCarrierDeadDispatchIds: async () => [],
+    })
+    assert.equal(counts.visibleOrphans, 1)
+
+    const headIdx = pool.writes.findIndex((sql) => sql.includes('SET visible_head=$2::jsonb'))
+    const headJson = JSON.parse(String(pool.writeParams[headIdx]![1])) as Record<string, unknown>
+    assert.equal(headJson.text, '本轮未能产出可见回复，已结束，可重试或继续')
+    assert.equal(headJson.errorCode, undefined)
+
+    const sessIdx = pool.writes.findIndex((sql) => sql.includes('UPDATE client_sessions SET messages=$3'))
+    const updatedMessages = JSON.parse(String(pool.writeParams[sessIdx]![2])) as Array<
+      Record<string, unknown>
+    >
+    const fallbackMsg = updatedMessages.find((m) => m.id === 'visible-fallback:d-comp-empty-1')
+    assert.ok(fallbackMsg)
+    assert.equal(fallbackMsg.text, '本轮未能产出可见回复，已结束，可重试或继续')
+    assert.equal(fallbackMsg._errorCode, undefined)
+    assert.ok(
+      !JSON.stringify(updatedMessages).includes('turn completed (visible fallback)'),
+      'bare English completed fallback text intentionally removed in OCV5-940',
+    )
   })
 })
 

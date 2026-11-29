@@ -293,7 +293,7 @@ export function makeTurnLeaseRenewHandler(deps: TurnLeaseRenewHandlerDeps): Turn
       }
 
       const epoch = await client.query<{ epoch: string }>(
-        'SELECT epoch::text AS epoch FROM model_security_epoch WHERE id FOR SHARE',
+        'SELECT epoch::text AS epoch FROM model_security_epoch WHERE id',
       )
       if (!epoch.rowCount || BigInt(epoch.rows[0]!.epoch) !== BigInt(lease.securityEpoch)) {
         await client.query('ROLLBACK')

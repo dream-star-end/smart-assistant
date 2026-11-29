@@ -55,6 +55,12 @@ import {
 } from './turnDispatchStore.js'
 import { pauseRecoveryJobsForRefusedDispatches } from './turnRecoveryStore.js'
 import {
+  type VisibleFallbackErrorCode,
+  emitClosedVisibleOrphanSideEffects,
+  resolveVisibleOrphanFallback,
+  writeOrphanVisibleFallback,
+} from './visibleFallbackProjection.js'
+import {
   HARD_CAP_AGE_MS,
   type TraceFirstVisibleRow,
   classifyVisibleOrphan,
@@ -661,52 +667,6 @@ async function aggregateDispatchLiveText(
   return chunks.join('')
 }
 
-async function projectTapelessVisibleToSession(
-  client: { query: import('pg').Pool['query'] },
-  input: {
-    sessionId: string
-    userId: string
-    dispatchId: string
-    clientMessageId: string
-    text: string
-    nowMs: number
-  },
-): Promise<void> {
-  const session = await client.query<{ messages: string; next_seq: number | null }>(
-    `SELECT messages, next_seq FROM client_sessions
-      WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR UPDATE`,
-    [input.sessionId, input.userId],
-  )
-  const row = session.rows[0]
-  if (!row) return
-  let messages: Array<Record<string, unknown>> = []
-  try {
-    const parsed = JSON.parse(row.messages)
-    if (Array.isArray(parsed)) messages = parsed as Array<Record<string, unknown>>
-  } catch {
-    return
-  }
-  const id = `visible-fallback:${input.dispatchId}`
-  if (messages.some((message) => message.id === id)) return
-  messages.push({
-    id,
-    role: 'assistant',
-    text: input.text,
-    ts: input.nowMs,
-    _source: 'server',
-    _clientMessageId: input.clientMessageId,
-  })
-  await client.query(
-    `UPDATE client_sessions
-        SET messages=$3, message_count=COALESCE(archived_count,0)+$4,
-            last_at=$5, updated_at=GREATEST(updated_at+1, $5),
-            history_revision=history_revision+1,
-            timeline_generation=timeline_generation+1
-      WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL`,
-    [input.sessionId, input.userId, JSON.stringify(messages), messages.length, input.nowMs],
-  )
-}
-
 /**
  * INC-20260831-VISIBLE-ORPHAN-FALSE-KILL follow-up: the scan's kill premise
  * (zero frames / no first_visible / frame quiet clock) can go stale between
@@ -735,6 +695,7 @@ async function finalizeOrphanDispatch(input: {
   fence: boolean
   projectFallback: boolean
   fallbackText: string
+  fallbackErrorCode?: VisibleFallbackErrorCode
   /** Scan-time evidence snapshot for the in-lock comparison. */
   scanLastFrameAtMs: number | null
   scanFirstVisibleAtMs: number | null
@@ -825,28 +786,13 @@ async function finalizeOrphanDispatch(input: {
       )
     }
     if (input.projectFallback) {
-      await client.query(
-        `UPDATE turn_dispatches
-            SET visible_head=$2::jsonb, visible_at=COALESCE(visible_at,$3)
-          WHERE dispatch_id=$1::uuid`,
-        [
-          input.row.dispatch_id,
-          JSON.stringify({
-            role: 'assistant',
-            text: input.fallbackText,
-            ts: input.nowMs,
-            messageId: `visible-fallback:${input.row.dispatch_id}`,
-            clientMessageId: input.row.client_message_id,
-          }),
-          input.nowMs,
-        ],
-      )
-      await projectTapelessVisibleToSession(client, {
-        sessionId: input.row.session_id,
-        userId: `c:${input.row.user_id}`,
+      await writeOrphanVisibleFallback(client, projectTapelessVisibleSessionSql, {
         dispatchId: input.row.dispatch_id,
+        userId: input.row.user_id,
+        sessionId: input.row.session_id,
         clientMessageId: input.row.client_message_id,
-        text: input.fallbackText,
+        fallbackText: input.fallbackText,
+        fallbackErrorCode: input.fallbackErrorCode,
         nowMs: input.nowMs,
       })
     }
@@ -1207,11 +1153,11 @@ async function closeVisibleOrphans(
     const aggregated = projectFallback
       ? await aggregateDispatchLiveText(deps.pool, row.dispatch_id)
       : ''
-    const text =
-      aggregated ||
-      (outcome === 'completed'
-        ? 'turn completed (visible fallback)'
-        : 'turn interrupted (visible fallback)')
+    const { fallbackText, fallbackErrorCode } = resolveVisibleOrphanFallback({
+      outcome,
+      action,
+      aggregated,
+    })
     const ok = await finalizeOrphanDispatch({
       deps,
       row,
@@ -1219,7 +1165,8 @@ async function closeVisibleOrphans(
       nowMs,
       fence: shouldFenceProducer(action),
       projectFallback,
-      fallbackText: text,
+      fallbackText,
+      fallbackErrorCode,
       scanLastFrameAtMs,
       scanFirstVisibleAtMs,
     })
@@ -1234,33 +1181,17 @@ async function closeVisibleOrphans(
       { to: 'terminal', outcome: ok.terminal.outcome, via: 'visible_orphan', action },
       'info',
     )
-    if (projectFallback === true) {
-      const reason = /^[a-z0-9_]{1,48}$/.test(action) ? action : undefined
-      const write = deps.recordFriction ?? recordProductFrictionEvent
-      void Promise.resolve(
-        write({
-          correlation: row.dispatch_id,
-          userId: BigInt(row.user_id),
-          surface: 'chat',
-          stage: 'visible_fallback',
-          code: outcome,
-          outcome: 'failed',
-          path: 'reconciler',
-          reason,
-          sessionId: row.session_id,
-        }),
-      ).catch(() => undefined)
-    }
-    try {
-      deps.nudgeClient?.(
-        BigInt(row.user_id),
-        row.session_id,
-        row.client_message_id,
-        outcome === 'completed' ? 'turn_completed' : 'interrupted',
-      )
-    } catch {
-      /* best-effort */
-    }
+    emitClosedVisibleOrphanSideEffects({
+      dispatchId: row.dispatch_id,
+      userId: row.user_id,
+      sessionId: row.session_id,
+      clientMessageId: row.client_message_id,
+      outcome,
+      action,
+      projectFallback,
+      writeFriction: deps.recordFriction ?? recordProductFrictionEvent,
+      nudgeClient: deps.nudgeClient,
+    })
   }
   return { closed, skippedLive, staleEvidence }
 }
@@ -1801,6 +1732,33 @@ export interface StartTurnDispatchReconcilerOptions extends TurnDispatchReconcil
   intervalMs?: number
   runOnStart?: boolean
   onError?: (err: unknown) => void
+}
+
+async function projectTapelessVisibleSessionSql(
+  client: { query: Pool['query'] },
+  sessionId: string,
+  userId: string,
+  nowMs: number,
+  transform: (rawMessagesJson: string) => Array<Record<string, unknown>> | null,
+): Promise<void> {
+  const session = await client.query<{ messages: string; next_seq: number | null }>(
+    `SELECT messages, next_seq FROM client_sessions
+      WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR UPDATE`,
+    [sessionId, userId],
+  )
+  const row = session.rows[0]
+  if (!row) return
+  const nextMessages = transform(row.messages)
+  if (!nextMessages) return
+  await client.query(
+    `UPDATE client_sessions
+        SET messages=$3, message_count=COALESCE(archived_count,0)+$4,
+            last_at=$5, updated_at=GREATEST(updated_at+1, $5),
+            history_revision=history_revision+1,
+            timeline_generation=timeline_generation+1
+      WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL`,
+    [sessionId, userId, JSON.stringify(nextMessages), nextMessages.length, nowMs],
+  )
 }
 
 function defaultOnError(err: unknown): void {

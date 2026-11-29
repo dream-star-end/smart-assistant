@@ -146,7 +146,7 @@ import {
 } from './sessionManager.js'
 import { ackPendingCheckpointIfTurnSucceeded, applyPendingCheckpointToSession, beginCheckpointTurnOutcome, isSessionCompacting, peekPendingCheckpoint, resetUnackedCheckpointSessionFlags, resolveMigrationAwareStoredResume, type PersistedCheckpointRecord } from './sessionCheckpointStore.js'
 import { notifyAuthorityCheckpointAck, prepareSessionAuthorityBeforeCreate } from './sessionAuthorityHook.js'
-import { beginTurnOverflowContext, clearTurnOverflowContext, getTurnActiveCheckpointGeneration, maybeAutoCompactBeforeTurn } from './sessionAutoCompact.js'
+import { beginTurnOverflowContext, clearTurnOverflowContext, getTurnActiveCheckpointGeneration, maybeAutoCompactBeforeTurn, maybeAutoNameSessionFromFirstTurn, prepareTurnUserTextForSubmit } from './sessionAutoCompact.js'
 import type {
   SessionManager,
   PromptQueueExternalTurnReservation,
@@ -654,7 +654,7 @@ export async function submit(
       currentIdleSource(paths.home, session.sessionKey)
     )) closeIdleWait = beginIdleWait(session, onEvent)
     await prev
-    session._turnReadOnly = opts?.readOnly === true
+    session._turnReadOnly = opts?.readOnly === true; session._turnInternalCompact = opts?._internalCompact === true
     session._turnServiceTier = session._turnReadOnly ? null : (isServiceTier(opts?.serviceTier) ? opts.serviceTier : null); session._antigravitySwarmCompaction = opts?.antigravitySwarmCompaction
     if (!sameRemoteExecutionBackend(session.runner.executionBackend, opts?.modelAuthority?.executionDescriptor.executionBackend)) {
       throw new Error('CC5_BACKEND_SCOPE_CHANGED')
@@ -935,17 +935,11 @@ export async function submit(
     session.lastUsedAt = Date.now()
     // Clear tool use mappings from previous turn to prevent unbounded growth
     session.toolUseIdToName.clear()
-    // Reset per-turn accumulators for FTS5 indexing
-    session.currentUserText =
-      typeof userTextOrBlocks === 'string'
-        ? userTextOrBlocks
-        : userTextOrBlocks
-            .filter((b) => b.type === 'text')
-            .map((b) => (b as any).text ?? '')
-            .join('\n')
+    // Reset per-turn accumulators for FTS5 indexing (preserve user/assistant buffers on internal /compact)
+    const turnUserText = prepareTurnUserTextForSubmit(session, userTextOrBlocks)
     memoryTurnPolicy = session.parentSessionKey
       ? inheritMemoryTurnPolicy(await readMemoryTurnPolicy(session.parentSessionKey))
-      : classifyMemoryTurnPolicy(session.currentUserText, session.channel)
+      : classifyMemoryTurnPolicy(turnUserText, session.channel)
     // Write before any model submission. A stale allow from a prior turn must
     // never survive an I/O failure into this turn, so failure aborts before
     // the runner sees input.
@@ -972,7 +966,6 @@ export async function submit(
       identity: admission.context,
     })
     logicalTurnAbort.signal.addEventListener('abort', () => contextTurn?.rotate(), { once: true })
-    session.currentAssistantBuf = ''
     // Reset activity baseline so idle timeout measures from turn start, not last stdout
     session.runner.lastActivityAt = Date.now()
     // Resume the per-session turn counter from the FTS index on the first
@@ -1340,11 +1333,8 @@ export async function submit(
         log.warn('historical context injection failed', { sessionKey: session.sessionKey }, err)
       }
     }
-    // Auto-name session from first user turn
-    if (session.turns === 0 && session.currentUserText) {
-      const title = session.currentUserText.slice(0, 50).replace(/\s+/g, ' ').trim()
-      if (title) session.title = title
-    }
+    // Auto-name session from first user turn (never from internal /compact maintenance)
+    maybeAutoNameSessionFromFirstTurn(session)
     // Liveness-based timeout with state-aware thresholds.
     // `lastActivityAt` is refreshed on EVERY stdout chunk (subprocessRunner
     // handleStdout:505) — this includes CCB's _oc_telemetry side-channel
@@ -1562,7 +1552,7 @@ export async function submit(
         session._currentTurnIndex = undefined
         session._currentDispatch = undefined
         session._turnCreditBudgetFen = undefined
-        session._turnReadOnly = undefined
+        session._turnReadOnly = undefined; session._turnInternalCompact = undefined
         session._turnServiceTier = undefined; session._antigravitySwarmCompaction = undefined
         if (queueTurn) {
           this._promptQueueExecutions.delete(session)
