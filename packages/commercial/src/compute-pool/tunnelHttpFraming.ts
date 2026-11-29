@@ -26,6 +26,23 @@ function toBufferChunk(chunk: Buffer | string): Buffer {
   return Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
 }
 
+function detachSocketListeners(
+  socket: TunnelReadableSocket,
+  handlers: {
+    onData: (chunk: Buffer | string) => void;
+    onErr: () => void;
+    onClose: () => void;
+    onEnd?: () => void;
+  },
+  timer: NodeJS.Timeout,
+): void {
+  socket.removeListener("data", handlers.onData);
+  socket.removeListener("error", handlers.onErr);
+  socket.removeListener("close", handlers.onClose);
+  if (handlers.onEnd) socket.removeListener("end", handlers.onEnd);
+  clearTimeout(timer);
+}
+
 /** Parse `"HTTP/1.1 200 OK\r\nHeader: val"` into status + lowercase header map. */
 function parseHttpResponseHeadText(text: string): Omit<TunnelResponseHead, "leftover"> | null {
   const lines = text.split("\r\n");
@@ -59,16 +76,10 @@ export function readTunnelStatusLineOnly(
   return new Promise((resolve) => {
     let buf = "";
     let settled = false;
-    const cleanup = (): void => {
-      try { socket.removeListener("data", onData); } catch { /* */ }
-      try { socket.removeListener("error", onErr); } catch { /* */ }
-      try { socket.removeListener("close", onClose); } catch { /* */ }
-      clearTimeout(timer);
-    };
     const finish = (code: number | null): void => {
       if (settled) return;
       settled = true;
-      cleanup();
+      detachSocketListeners(socket, { onData, onErr, onClose }, timer);
       resolve(code);
     };
     const timer = setTimeout(() => finish(null), timeoutMs);
@@ -101,17 +112,10 @@ export function readResponseHead(
     const chunks: Buffer[] = [];
     let total = 0;
     let settled = false;
-
-    const cleanup = (): void => {
-      try { socket.removeListener("data", onData); } catch { /* */ }
-      try { socket.removeListener("error", onErr); } catch { /* */ }
-      try { socket.removeListener("close", onClose); } catch { /* */ }
-      clearTimeout(timer);
-    };
     const finish = (v: TunnelResponseHead | null): void => {
       if (settled) return;
       settled = true;
-      cleanup();
+      detachSocketListeners(socket, { onData, onErr, onClose }, timer);
       resolve(v);
     };
     const timer = setTimeout(() => finish(null), timeoutMs);
@@ -133,7 +137,6 @@ export function readResponseHead(
       const parsed = parseHttpResponseHeadText(headPart);
       finish(parsed === null ? null : { ...parsed, leftover });
     };
-
     socket.on("data", onData);
     socket.on("error", onErr);
     socket.on("close", onClose);
@@ -164,16 +167,10 @@ export function readBodyByContentLength(
       return;
     }
     let settled = false;
-    const cleanup = (): void => {
-      try { socket.removeListener("data", onData); } catch { /* */ }
-      try { socket.removeListener("error", onErr); } catch { /* */ }
-      try { socket.removeListener("close", onClose); } catch { /* */ }
-      clearTimeout(timer);
-    };
     const finish = (v: Buffer | null): void => {
       if (settled) return;
       settled = true;
-      cleanup();
+      detachSocketListeners(socket, { onData, onErr, onClose }, timer);
       resolve(v);
     };
     const timer = setTimeout(() => finish(null), timeoutMs);
@@ -281,16 +278,10 @@ export function readBodyChunked(
       dataRemaining: 0,
     };
     let settled = false;
-    const cleanup = (): void => {
-      try { socket.removeListener("data", onData); } catch { /* */ }
-      try { socket.removeListener("error", onErr); } catch { /* */ }
-      try { socket.removeListener("close", onClose); } catch { /* */ }
-      clearTimeout(timer);
-    };
     const finish = (v: Buffer | null): void => {
       if (settled) return;
       settled = true;
-      cleanup();
+      detachSocketListeners(socket, { onData, onErr, onClose }, timer);
       resolve(v);
     };
     const timer = setTimeout(() => finish(null), timeoutMs);
@@ -329,17 +320,10 @@ export function readBodyCapped(
     }
     const parts: Buffer[] = initial.length > 0 ? [initial] : [];
     let settled = false;
-    const cleanup = (): void => {
-      try { socket.removeListener("data", onData); } catch { /* */ }
-      try { socket.removeListener("error", onErr); } catch { /* */ }
-      try { socket.removeListener("end", onEnd); } catch { /* */ }
-      try { socket.removeListener("close", onClose); } catch { /* */ }
-      clearTimeout(timer);
-    };
     const finish = (v: Buffer | null): void => {
       if (settled) return;
       settled = true;
-      cleanup();
+      detachSocketListeners(socket, { onData, onErr, onClose, onEnd }, timer);
       resolve(v);
     };
     const timer = setTimeout(() => finish(null), timeoutMs);
@@ -477,17 +461,10 @@ export function readTunnelHttpResponse(
     let bodyState: SinglePassBodyState | null = null;
     let settled = false;
 
-    const cleanup = (): void => {
-      try { socket.removeListener("data", onData); } catch { /* */ }
-      try { socket.removeListener("error", onErr); } catch { /* */ }
-      try { socket.removeListener("end", onEnd); } catch { /* */ }
-      try { socket.removeListener("close", onClose); } catch { /* */ }
-      clearTimeout(timer);
-    };
     const finish = (v: TunnelCompleteHttpResponse | null): void => {
       if (settled) return;
       settled = true;
-      cleanup();
+      detachSocketListeners(socket, { onData, onErr, onClose, onEnd }, timer);
       resolve(v);
     };
     const timer = setTimeout(
