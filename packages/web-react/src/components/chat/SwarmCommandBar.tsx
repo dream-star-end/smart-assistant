@@ -14,12 +14,14 @@ import { apiErrorMessage } from "../../lib/api";
 import {
   type SwarmSteerSuccess,
   type SwarmTerminateSuccess,
+  type SwarmWakeDelivery,
   requestSwarmTerminate,
   sendSwarmSteer,
 } from "../../lib/api/wave4Api";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import {
+  Badge,
   Button,
   DropdownMenu,
   DropdownMenuContent,
@@ -67,9 +69,140 @@ export type SwarmCommandBarProps = {
   selectedMember?: string | null;
   selectedChannel?: string | null;
   active: boolean;
+  swarmMode?: boolean;
+  stopRequestedMembers?: ReadonlySet<string>;
+  onMemberStopRequested?: (memberName: string) => void;
   onFollowUpToComposer?: () => void;
-  onOptimisticSteer?: (post: SwarmBoardPost) => void;
+  onSwitchToSoloFollowUp?: () => void;
+  onOptimisticSteer?: (post: SwarmBoardPost, wakeDelivery?: SwarmWakeDelivery) => void;
 };
+
+type SwarmTargetOption = { value: string; label: string; isCoordinator: boolean; killed: boolean };
+
+function buildSwarmTargetOptions(members: readonly SwarmMemberSnapshot[]): SwarmTargetOption[] {
+  const out: SwarmTargetOption[] = [];
+  const seen = new Set<string>();
+  const push = (value: string, label: string, isCoordinator: boolean, killed: boolean) => {
+    const key = value.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ value, label, isCoordinator, killed });
+  };
+  const coord = members.find((m) => m.role === "coordinator" || m.name.toLowerCase() === "coordinator");
+  push(coord?.name ?? "coordinator", `@${coord?.name ?? "coordinator"} (协调者)`, true, false);
+  for (const m of members) {
+    if (m.status === "killed") continue;
+    push(m.name, `@${m.name}`, m.role === "coordinator" || m.name.toLowerCase() === "coordinator", false);
+  }
+  push("all", "@all (全体广播)", true, false);
+  return out;
+}
+
+function SwarmReadonlyArchiveBar({
+  swarmMode,
+  onSwitchToSoloFollowUp,
+  onFollowUpToComposer,
+}: {
+  swarmMode: boolean;
+  onSwitchToSoloFollowUp?: () => void;
+  onFollowUpToComposer?: () => void;
+}) {
+  return (
+    <div
+      className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface/80 px-3.5 py-2.5"
+      data-testid="swarm-command-bar"
+      data-swarm-readonly="true"
+    >
+      <span className="inline-flex min-w-0 items-center gap-1.5 text-caption text-muted">
+        <Lock size={12} aria-hidden className="shrink-0 text-faint" />
+        <span className="truncate">本次蜂群协作已结束，讨论板为只读归档</span>
+      </span>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {swarmMode && onSwitchToSoloFollowUp && (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            data-testid="swarm-readonly-solo-followup-btn"
+            onClick={onSwitchToSoloFollowUp}
+            className="oc-spring-press min-h-11 shrink-0 text-muted hover:text-fg sm:min-h-8"
+          >
+            切回单兵继续追问
+          </Button>
+        )}
+        {onFollowUpToComposer && (
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            data-testid="swarm-readonly-followup-btn"
+            onClick={onFollowUpToComposer}
+            className="oc-spring-press min-h-11 shrink-0 sm:min-h-8"
+          >
+            <Quote size={12} aria-hidden />
+            引用到主输入框继续追问
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function SwarmTerminateConfirmStrip({
+  target,
+  killReason,
+  killing,
+  canDispatch,
+  onChangeReason,
+  onCancel,
+  onConfirm,
+}: {
+  target: string;
+  killReason: string;
+  killing: boolean;
+  canDispatch: boolean;
+  onChangeReason: (reason: string) => void;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <div
+      data-testid="swarm-terminate-confirm"
+      className="mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-warning-soft px-3 py-2"
+    >
+      <span className="inline-flex items-center gap-1.5 text-caption font-semibold text-warning">
+        <ShieldAlert size={13} aria-hidden />
+        确认停止 @{target}？
+      </span>
+      <input
+        type="text"
+        value={killReason}
+        onChange={(e) => onChangeReason(e.target.value)}
+        placeholder="可选：填写停止原因"
+        aria-label="停止原因"
+        data-testid="swarm-terminate-reason"
+        className="oc-field-control h-9 min-w-0 flex-1 rounded-lg border border-border-control bg-surface px-2.5 text-base text-fg outline-none placeholder:text-faint focus:border-accent md:h-8 md:text-sm"
+      />
+      <div className="flex shrink-0 items-center gap-1.5">
+        <Button type="button" size="sm" variant="ghost" disabled={killing} onClick={onCancel} className="min-h-11 sm:min-h-8">
+          取消
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="danger"
+          disabled={killing || !canDispatch}
+          data-testid="swarm-terminate-confirm-btn"
+          onClick={onConfirm}
+          className="min-h-11 sm:min-h-8"
+        >
+          {killing ? <Spinner size={11} /> : <OctagonX size={12} aria-hidden />}
+          确认停止
+        </Button>
+      </div>
+    </div>
+  );
+}
 
 export function SwarmCommandBar({
   sessionId,
@@ -78,30 +211,15 @@ export function SwarmCommandBar({
   selectedMember,
   selectedChannel,
   active,
+  swarmMode = false,
+  stopRequestedMembers,
+  onMemberStopRequested,
   onFollowUpToComposer,
+  onSwitchToSoloFollowUp,
   onOptimisticSteer,
 }: SwarmCommandBarProps) {
   const toast = useToast();
-
-  const targetOptions = useMemo(() => {
-    const out: Array<{ value: string; label: string; isCoordinator: boolean; killed: boolean }> = [];
-    const seen = new Set<string>();
-    const push = (value: string, label: string, isCoordinator: boolean, killed: boolean) => {
-      const key = value.toLowerCase();
-      if (seen.has(key)) return;
-      seen.add(key);
-      out.push({ value, label, isCoordinator, killed });
-    };
-
-    const coord = members.find((m) => m.role === "coordinator" || m.name.toLowerCase() === "coordinator");
-    push(coord?.name ?? "coordinator", `@${coord?.name ?? "coordinator"} (协调者)`, true, false);
-    for (const m of members) {
-      if (m.status === "killed") continue;
-      push(m.name, `@${m.name}`, m.role === "coordinator" || m.name.toLowerCase() === "coordinator", false);
-    }
-    push("all", "@all (全体广播)", true, false);
-    return out;
-  }, [members]);
+  const targetOptions = useMemo(() => buildSwarmTargetOptions(members), [members]);
 
   const [target, setTarget] = useState<string>("coordinator");
   const [message, setMessage] = useState("");
@@ -131,29 +249,11 @@ export function SwarmCommandBar({
   // 终态收敛为只读归档提示条，严禁渲染发送框或危险停止按钮
   if (!active) {
     return (
-      <div
-        className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface/80 px-3.5 py-2.5"
-        data-testid="swarm-command-bar"
-        data-swarm-readonly="true"
-      >
-        <span className="inline-flex min-w-0 items-center gap-1.5 text-caption text-muted">
-          <Lock size={12} aria-hidden className="shrink-0 text-faint" />
-          <span className="truncate">本次蜂群协作已结束，讨论板为只读归档</span>
-        </span>
-        {onFollowUpToComposer && (
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            data-testid="swarm-readonly-followup-btn"
-            onClick={onFollowUpToComposer}
-            className="oc-spring-press min-h-11 shrink-0 sm:min-h-8"
-          >
-            <Quote size={12} aria-hidden />
-            引用到主输入框继续追问
-          </Button>
-        )}
-      </div>
+      <SwarmReadonlyArchiveBar
+        swarmMode={swarmMode}
+        onSwitchToSoloFollowUp={onSwitchToSoloFollowUp}
+        onFollowUpToComposer={onFollowUpToComposer}
+      />
     );
   }
 
@@ -174,14 +274,17 @@ export function SwarmCommandBar({
         channel: selectedChannel || "main",
       });
       setMessage("");
-      onOptimisticSteer?.({
-        seq: res.seq,
-        agent: res.agent || "user",
-        text: res.text || `[steer] @${res.target} ${trimmed}`,
-        channel: res.channel || selectedChannel || "main",
-        time: res.time || new Date().toISOString(),
-        mentions: res.mentions?.length ? res.mentions : [res.target],
-      });
+      onOptimisticSteer?.(
+        {
+          seq: res.seq,
+          agent: res.agent || "user",
+          text: res.text || `[steer] @${res.target} ${trimmed}`,
+          channel: res.channel || selectedChannel || "main",
+          time: res.time || new Date().toISOString(),
+          mentions: res.mentions?.length ? res.mentions : [res.target],
+        },
+        res.wakeDelivery,
+      );
       const feedback = formatSwarmSteerToast(res);
       toast(feedback.message, feedback.tone);
     } catch (err: unknown) {
@@ -201,6 +304,9 @@ export function SwarmCommandBar({
       });
       setConfirmKill(false);
       setKillReason("");
+      if (res.status === "requested") {
+        onMemberStopRequested?.(target);
+      }
       const feedback = formatSwarmTerminateToast(res);
       toast(feedback.message, feedback.tone);
     } catch (err: unknown) {
@@ -224,51 +330,18 @@ export function SwarmCommandBar({
     >
       {/* 二次确认停止成员 */}
       {confirmKill && canTerminateTarget && (
-        <div
-          data-testid="swarm-terminate-confirm"
-          className="mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-warning-soft px-3 py-2"
-        >
-          <span className="inline-flex items-center gap-1.5 text-caption font-semibold text-warning">
-            <ShieldAlert size={13} aria-hidden />
-            确认停止 @{target}？
-          </span>
-          <input
-            type="text"
-            value={killReason}
-            onChange={(e) => setKillReason(e.target.value)}
-            placeholder="可选：填写停止原因"
-            aria-label="停止原因"
-            data-testid="swarm-terminate-reason"
-            className="oc-field-control h-9 min-w-0 flex-1 rounded-lg border border-border-control bg-surface px-2.5 text-base text-fg outline-none placeholder:text-faint focus:border-accent md:h-8 md:text-sm"
-          />
-          <div className="flex shrink-0 items-center gap-1.5">
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              disabled={killing}
-              onClick={() => {
-                setConfirmKill(false);
-                setKillReason("");
-              }}
-              className="min-h-11 sm:min-h-8"
-            >
-              取消
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="danger"
-              disabled={killing || !canDispatch}
-              data-testid="swarm-terminate-confirm-btn"
-              onClick={() => void handleConfirmTerminate()}
-              className="min-h-11 sm:min-h-8"
-            >
-              {killing ? <Spinner size={11} /> : <OctagonX size={12} aria-hidden />}
-              确认停止
-            </Button>
-          </div>
-        </div>
+        <SwarmTerminateConfirmStrip
+          target={target}
+          killReason={killReason}
+          killing={killing}
+          canDispatch={canDispatch}
+          onChangeReason={setKillReason}
+          onCancel={() => {
+            setConfirmKill(false);
+            setKillReason("");
+          }}
+          onConfirm={() => void handleConfirmTerminate()}
+        />
       )}
 
       {/* 主操控输入行：768px 窄屏自然换行，lg+ 单行排布 */}
@@ -335,22 +408,29 @@ export function SwarmCommandBar({
           </Button>
 
           {canTerminateTarget && (
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              disabled={!canDispatch || killing}
-              data-testid="swarm-terminate-trigger"
-              onClick={() => setConfirmKill((v) => !v)}
-              title={`停止 @${target}`}
-              className={cn(
-                "oc-spring-press min-h-11 min-w-11 text-danger sm:min-h-9 sm:min-w-0 md:h-8",
-                confirmKill && "ring-2 ring-ring",
+            <>
+              {stopRequestedMembers?.has(target.toLowerCase()) && (
+                <Badge tone="warning" size="sm" data-testid="swarm-terminate-pending-badge">
+                  请求停止中
+                </Badge>
               )}
-            >
-              <AlertTriangle size={12} aria-hidden />
-              停止该成员
-            </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={!canDispatch || killing}
+                data-testid="swarm-terminate-trigger"
+                onClick={() => setConfirmKill((v) => !v)}
+                title={`停止 @${target}`}
+                className={cn(
+                  "oc-spring-press min-h-11 min-w-11 text-danger sm:min-h-9 sm:min-w-0 md:h-8",
+                  confirmKill && "ring-2 ring-ring",
+                )}
+              >
+                <AlertTriangle size={12} aria-hidden />
+                {stopRequestedMembers?.has(target.toLowerCase()) ? "再次请求停止" : "停止该成员"}
+              </Button>
+            </>
           )}
         </div>
       </div>

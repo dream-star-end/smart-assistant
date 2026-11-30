@@ -19,6 +19,8 @@ import {
 import { tryEnqueueOfflineItem } from "./controlAndOfflineQueue";
 import type { SocketCtx } from "./types";
 
+export { claimQueuedMessageForSteer, sendQueuedMessageNow } from "./steerDispatchOwnership";
+
 export type SendMessageParams = {
   switchAuthorization?: SwitchAuthorization;
   sessId: string;
@@ -99,6 +101,7 @@ export function dispatchInboundPayload(
   sess: ChatSession,
   userMsg: ChatMessage,
   payload: InboundMessage,
+  opts?: { localTabOrigin?: boolean },
 ): void {
   tryEnqueueOfflineItem(ctx, {
     sessId: sess.id,
@@ -106,6 +109,7 @@ export function dispatchInboundPayload(
     msgId: userMsg.id,
     enqueuedAt: payload.ts,
     state: "queued",
+    ...(opts?.localTabOrigin ? { localTabOrigin: true } : {}),
   });
   userMsg.status = "queued";
   ctx.scheduleNotify();
@@ -245,7 +249,7 @@ export async function sendUserMessageFlow(
   payload.clientMessageId = userMsg.id;
   payload.idempotencyKey = messageAttemptIdempotencyKey(userMsg.id, 0);
   ensureGenPlaceholderRow(sess, p.imageEdit, false, userMsg.id);
-  dispatchInboundPayload(ctx, sess, userMsg, payload);
+  dispatchInboundPayload(ctx, sess, userMsg, payload, { localTabOrigin: true });
   return true;
 }
 
@@ -398,7 +402,7 @@ export async function retryUserMessageFlow(
   applyRetryIdentityAndIdempotency(sess, userMsg, payload, terminal, nextId);
   userMsg.status = "sending";
   ensureGenPlaceholderRow(sess, replay.imageEdit, true, userMsg.id);
-  dispatchInboundPayload(ctx, sess, userMsg, payload);
+  dispatchInboundPayload(ctx, sess, userMsg, payload, { localTabOrigin: terminal });
 }
 
 export function editQueuedMessageInSession(
@@ -409,9 +413,17 @@ export function editQueuedMessageInSession(
   const sess = ctx.sessions.get(sessId);
   if (!sess) return undefined;
   const user = sess.messages.find((message) => message.role === "user" && message.id === msgId);
-  if (!user || user.status !== "queued") return undefined;
+  if (!user || user.status !== "queued" || user._steerClaimed) return undefined;
+  const queuedItem = ctx.offlineQueue.find(
+    (item) => item.sessId === sessId && item.msgId === msgId,
+  );
+  if (queuedItem && queuedItem.state !== "queued") return undefined;
   const text = user._modelText || user.text || "";
-  ctx.clearPendingDispatch(sessId, msgId);
+  if (!ctx.clearPendingDispatch(sessId, msgId, { terminal: true })) {
+    void ctx.deps.deletePendingDispatch?.(sessId, msgId, { terminal: true })?.catch((err) => {
+      void err;
+    });
+  }
   sess.messages = sess.messages.filter((message) => message.id !== msgId);
   const stillQueued = ctx.offlineQueue.some(
     (item) => item.sessId === sessId && item.state === "queued",
@@ -420,20 +432,4 @@ export function editQueuedMessageInSession(
   ctx.deps.persistSession?.(sessId);
   ctx.scheduleNotify();
   return text;
-}
-
-export function sendQueuedMessageNow(ctx: SocketCtx, sessId: string, msgId: string): void {
-  const sess = ctx.sessions.get(sessId);
-  if (!sess) return;
-  const queued = ctx.offlineQueue.some(
-    (item) => item.sessId === sessId && item.msgId === msgId && item.state === "queued",
-  );
-  const user = sess.messages.find((message) => message.role === "user" && message.id === msgId);
-  if (!queued || !user || user.status !== "queued") return;
-  if (sess._sendingInFlight && sess._activeClientMessageId !== msgId) {
-    ctx.stopTurn(sessId);
-  }
-  sess._dispatchPaused = false;
-  ctx.scheduleNotify();
-  ctx.kickDispatchPump();
 }

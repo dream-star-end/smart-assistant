@@ -2,10 +2,14 @@ import type { ReactNode } from "react";
 import { Composer } from "../Composer";
 import { ComposerProjectPill } from "../ComposerProjectPill";
 import { ModelSelector } from "../ModelSelector";
-import { Alert, Button } from "../ui";
+import { Alert, Button, useToast } from "../ui";
 import { QueuedSendListLazy } from "./lazyTimelineCards";
 import type { AppChatViewportProps } from "./AppChatViewport";
 import { type BannerKind, collapsedBannersLabel, resolveBanners } from "../../lib/bannerStack";
+import {
+  canSteerQueuedMessageToSwarm,
+  isDefiniteSteerRejectionError,
+} from "../../lib/chat/socket/pureHelpers";
 import { accountDraftKey, NEW_COMPOSER_DRAFT_KEY } from "../../lib/composerDraft";
 
 function computeBannerKinds(props: AppChatViewportProps): BannerKind[] {
@@ -20,6 +24,9 @@ function computeBannerKinds(props: AppChatViewportProps): BannerKind[] {
 function AppChatSecondaryBanners(props: {
   demo: boolean;
   gated: boolean;
+  activeId: string | undefined;
+  authRef: AppChatViewportProps["authRef"];
+  swarmRunning: boolean;
   creditsDepleted: boolean;
   bannersExpanded: boolean;
   bannerCanCollapse: boolean;
@@ -29,7 +36,9 @@ function AppChatSecondaryBanners(props: {
   onOpenTopUp: () => void;
   queuedOutgoing: AppChatViewportProps["queuedOutgoing"];
   cardCallbacks: AppChatViewportProps["cardCallbacks"];
+  chat: AppChatViewportProps["chat"];
 }) {
+  const toast = useToast();
   const showCollapseToggle = props.hiddenCount > 0 || (props.bannersExpanded && props.bannerCanCollapse);
   return (
     <>
@@ -58,9 +67,48 @@ function AppChatSecondaryBanners(props: {
       {!props.demo && !props.gated && props.queuedOutgoing.length > 0 && (
         <QueuedSendListLazy
           messages={props.queuedOutgoing}
+          swarmActive={props.swarmRunning}
           onEdit={(message) => props.cardCallbacks.onEditQueued?.(message)}
           onDelete={(message) => props.cardCallbacks.onDeleteQueued?.(message)}
           onSendNow={(message) => props.cardCallbacks.onSendQueuedNow?.(message)}
+          onSteerToSwarm={
+            props.activeId
+              ? async (message) => {
+                  const sid = props.activeId;
+                  if (!sid || !canSteerQueuedMessageToSwarm(message)) return;
+                  const claim = props.chat.claimQueuedSteer(sid, message.id);
+                  if (!claim) {
+                    toast("该排队消息已进入发送流程或状态已变更，未重复转投", "info");
+                    return;
+                  }
+                  if (!(await claim.ensureDurable())) {
+                    toast("本地队列状态保存失败，未发起转投（原消息已保留）", "error");
+                    return;
+                  }
+                  try {
+                    const { sendSwarmSteer } = await import("../../lib/api/wave4Api");
+                    const res = await sendSwarmSteer(props.authRef.current, sid, {
+                      target: "coordinator",
+                      message: claim.text,
+                      idempotencyKey: claim.idempotencyKey,
+                    });
+                    claim.commit();
+                    toast(
+                      res.wakeDelivery === "board_only_unwoken"
+                        ? `已转投讨论板（#${res.seq}），待成员下次读板可见`
+                        : `已投递至当前蜂群（#${res.seq}）`,
+                      "success",
+                    );
+                  } catch (err) {
+                    const restored = claim.release({
+                      definitelyNotDelivered: isDefiniteSteerRejectionError(err),
+                    });
+                    const base = err instanceof Error && err.message ? err.message : "投递至蜂群失败";
+                    toast(restored ? `${base}（已保留在待发送队列）` : base, "error");
+                  }
+                }
+              : undefined
+          }
         />
       )}
     </>
@@ -117,6 +165,9 @@ function AppChatBannerStack(props: AppChatViewportProps & { onOpenTopUp: () => v
       <AppChatSecondaryBanners
         demo={demo}
         gated={gated}
+        activeId={props.activeId}
+        authRef={props.authRef}
+        swarmRunning={props.swarmRunning}
         creditsDepleted={creditsDepleted}
         bannersExpanded={bannersExpanded}
         bannerCanCollapse={bannerCanCollapse}
@@ -126,6 +177,7 @@ function AppChatBannerStack(props: AppChatViewportProps & { onOpenTopUp: () => v
         onOpenTopUp={props.onOpenTopUp}
         queuedOutgoing={props.queuedOutgoing}
         cardCallbacks={props.cardCallbacks}
+        chat={props.chat}
       />
     </>
   );
@@ -271,6 +323,7 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
         swarmSupported={props.swarmSupported}
         swarmMode={props.swarmMode}
         onToggleSwarmMode={() => props.toggleSwarmMode({ persistDefault: false })}
+        onDisableSwarmMode={() => props.setSwarmMode(false)}
         prefill={props.composerPrefill}
         lastUserText={props.lastUserText}
         prediction={props.inputPrediction}

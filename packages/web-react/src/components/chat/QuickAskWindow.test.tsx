@@ -99,6 +99,7 @@ function useBoundChatSocket(socket: ChatSocket): UseChatSocket {
     continueInterruptedTurn: (p) => socket.continueInterruptedTurn(p),
     editQueuedMessage: (id, msgId) => socket.editQueuedMessage(id, msgId),
     discardQueuedMessage: (id, msgId) => socket.discardQueuedMessage(id, msgId),
+    claimQueuedSteer: (id, msgId) => socket.claimQueuedSteer(id, msgId),
     sendQueuedNow: (id, msgId) => socket.sendQueuedNow(id, msgId),
     setActiveSession: (id) => socket.setActiveSession(id),
     setGoalState: (id, goal) => socket.setGoalState(id, goal),

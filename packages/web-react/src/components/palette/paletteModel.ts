@@ -75,6 +75,7 @@ export type PaletteActionId =
   | "toggle-theme"
   | "toggle-pane"
   | "toggle-swarm"
+  | "open-swarm-board"
   | "open-goal"
   | "switch-agent"
   | "find-in-session"
@@ -95,6 +96,7 @@ const WORKSPACE_ACTION_IDS: ReadonlySet<PaletteActionId> = new Set([
   "toggle-theme",
   "toggle-pane",
   "toggle-swarm",
+  "open-swarm-board",
   "open-goal",
   "switch-agent",
   "find-in-session",
@@ -791,7 +793,34 @@ export function paletteLiveLabel(item: Extract<PaletteItem, { kind: "session" }>
   });
 }
 
-/** Actions available right now, before query filtering (new-project label carries the query). */
+function appendSwarmAndContextActions(
+  out: PaletteAction[],
+  opts: Parameters<typeof paletteActions>[0],
+): void {
+  if (opts.canCompactSession) {
+    out.push({ id: "compact-session", label: "压缩当前会话上下文", keywords: "compact /compact 压缩 瘦身 上下文 清理 减负", hint: "/compact" });
+  }
+  if (opts.canOpenContextHealth) {
+    out.push({ id: "context-health", label: "查看上下文健康", keywords: "context /context health 上下文 体检 水位 成分", hint: "/context" });
+  }
+  if (opts.canTogglePane) {
+    out.push({ id: "toggle-pane", label: "切换工作台面板", keywords: "workbench pane panel 工作台 面板 文件 预览 产出", hint: "工作台" });
+  }
+  if (opts.canToggleSwarm) {
+    out.push({
+      id: "toggle-swarm",
+      label: opts.swarmModeActive ? "关闭蜂群协作模式（切回单兵）" : "开启蜂群协作模式",
+      keywords: "swarm mode toggle 蜂群 多代理 协作 单兵 模式 开关",
+      hint: opts.swarmModeActive ? "当前：蜂群" : "当前：单兵",
+    });
+  }
+  if (opts.canOpenSwarmBoard) {
+    out.push({ id: "open-swarm-board", label: "打开蜂群协作看板", keywords: "swarm board 蜂群 看板 讨论板 抽屉", hint: "蜂群看板" });
+  }
+  if (opts.canOpenGoal) {
+    out.push({ id: "open-goal", label: "创建长期目标", keywords: "goal 目标 长期任务 自动推进 规划", hint: "长期目标" });
+  }
+}
 export function paletteActions(opts: {
   query: string;
   currentProject: Pick<ChatProject, "id" | "name"> | null;
@@ -806,6 +835,8 @@ export function paletteActions(opts: {
   canToggleTheme?: boolean;
   canTogglePane?: boolean;
   canToggleSwarm?: boolean;
+  swarmModeActive?: boolean;
+  canOpenSwarmBoard?: boolean;
   canOpenGoal?: boolean;
   canSwitchAgent?: boolean;
   canFindInSession?: boolean;
@@ -876,100 +907,26 @@ export function paletteActions(opts: {
     );
   }
   if (opts.canOpenQuickAsk) {
-    out.push({
-      id: "open-quick-ask",
-      label: "打开快问小窗",
-      keywords: "quick ask 快问 支线 小窗 速问",
-      hint: "支线快问",
-    });
+    out.push({ id: "open-quick-ask", label: "打开快问小窗", keywords: "quick ask 快问 支线 小窗 速问", hint: "支线快问" });
   }
-  if (opts.canCompactSession) {
-    out.push({
-      id: "compact-session",
-      label: "压缩当前会话上下文",
-      keywords: "compact /compact 压缩 瘦身 上下文 清理 减负",
-      hint: "/compact",
-    });
-  }
-  if (opts.canOpenContextHealth) {
-    out.push({
-      id: "context-health",
-      label: "查看上下文健康",
-      keywords: "context /context health 上下文 体检 水位 成分",
-      hint: "/context",
-    });
-  }
-  if (opts.canTogglePane) {
-    out.push({
-      id: "toggle-pane",
-      label: "切换工作台面板",
-      keywords: "workbench pane panel 工作台 面板 文件 预览 产出",
-      hint: "工作台",
-    });
-  }
-  if (opts.canToggleSwarm) {
-    out.push({
-      id: "toggle-swarm",
-      label: "打开蜂群协作看板",
-      keywords: "swarm board 蜂群 多代理 协作 看板",
-      hint: "蜂群协作",
-    });
-  }
-  if (opts.canOpenGoal) {
-    out.push({
-      id: "open-goal",
-      label: "创建长期目标",
-      keywords: "goal 目标 长期任务 自动推进 规划",
-      hint: "长期目标",
-    });
-  }
+  appendSwarmAndContextActions(out, opts);
   if (opts.canSwitchAgent) {
-    out.push({
-      id: "switch-agent",
-      label: "切换智能体",
-      keywords: "agent switch 智能体 助手 角色",
-      hint: "@",
-    });
+    out.push({ id: "switch-agent", label: "切换智能体", keywords: "agent switch 智能体 助手 角色", hint: "@" });
   }
   if (opts.canFindInSession) {
-    out.push({
-      id: "find-in-session",
-      label: "会话内查找",
-      keywords: "find search ctrl+f cmd+f 查找 搜索 消息",
-      hint: "⌘F",
-    });
+    out.push({ id: "find-in-session", label: "会话内查找", keywords: "find search ctrl+f cmd+f 查找 搜索 消息", hint: "⌘F" });
   }
   if (opts.canShareSession) {
-    out.push({
-      id: "share-session",
-      label: "分享会话",
-      keywords: "share session link 分享 链接 公开",
-      hint: "分享",
-    });
+    out.push({ id: "share-session", label: "分享会话", keywords: "share session link 分享 链接 公开", hint: "分享" });
   }
   if (opts.canOpenInbox) {
-    out.push({
-      id: "open-inbox",
-      label: "打开站内信",
-      keywords: "inbox notification message 站内信 通知 消息",
-      hint: "通知",
-    });
+    out.push({ id: "open-inbox", label: "打开站内信", keywords: "inbox notification message 站内信 通知 消息", hint: "通知" });
   }
   if (opts.canToggleTheme) {
-    out.push({
-      id: "toggle-theme",
-      label: "切换明暗主题",
-      keywords: "theme dark light 主题 深色 浅色 夜间 外观",
-      hint: "外观",
-    });
+    out.push({ id: "toggle-theme", label: "切换明暗主题", keywords: "theme dark light 主题 深色 浅色 夜间 外观", hint: "外观" });
   }
   if (opts.canOpenSettings) {
-    out.push({
-      id: "open-settings",
-      label: "打开设置",
-      keywords: "settings preferences 设置 偏好 账号 快捷键 模型",
-      hint: "偏好设置",
-    });
+    out.push({ id: "open-settings", label: "打开设置", keywords: "settings preferences 设置 偏好 账号 快捷键 模型", hint: "偏好设置" });
   }
   out.push({ id: "new-project", label: q ? `新建项目「${q}」` : "新建项目…", keywords: "new project" });
   return out;

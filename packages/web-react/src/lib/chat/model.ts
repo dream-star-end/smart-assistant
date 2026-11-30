@@ -298,6 +298,9 @@ export type ChatMessage = {
   _continuationOfTurnKey?: string;
   // ── user ──
   status?: UserMsgStatus;
+  /** Browser-only lock (`_steerClaimed`) & persisted idempotency key (`_steerPendingKey`, OCV5-945 B11). */
+  _steerClaimed?: boolean;
+  _steerPendingKey?: string;
   /** Admission is master queueing; accepted is confirmed container delivery. */
   _deliveryState?: "admitted" | "accepted";
   /** 用户自己点停止取消的待发消息(OCV5-421):仍可重发,但显示中性「发送已取消」而不是红色「发送失败」。 */
@@ -312,8 +315,7 @@ export type ChatMessage = {
   _replyTo?: MessageReplyQuote;
   /** 首发时的路由快照；重试旧消息时不能被后续 turn 的选择覆盖。*/
   _routing?: ChatRoutingSnapshot;
-  /** Stable logical-send attempt. Reconnect/offline replay keeps the current
-   * value; only an explicit user click on Retry increments it. */
+  /** Stable logical-send attempt; only an explicit user click on Retry increments it. */
   _sendAttempt?: number;
   _isAutoRetry?: boolean;
   /** auto-continue 的确定性 idempotencyKey（dedup ack 对账）。*/
@@ -329,14 +331,12 @@ export type ChatMessage = {
   _automaticRecoveryRootClientMessageId?: string;
   _automaticRecoveryAttempt?: number;
   _automaticRecoveryMax?: number;
-  /** Client-local one-shot fence for the source turn. Server rejection must
-   * not make a full-session sync schedule the same automatic recovery again. */
+  /** Client-local one-shot fence preventing duplicate automatic recovery on full sync. */
   _automaticRecoveryAttempted?: boolean;
 
   // ── assistant / 通用 ──
   usage?: MsgUsage;
-  /** Exact model call that produced this card/message. Display-only; billing
-   * continues to use the turn-level `usage` field. */
+  /** Exact model call that produced this card/message (display-only; billing uses `usage`). */
   _callUsage?: CallTokenUsageSnapshot;
   /** OCV5-840: structured detail for a `sys.context_compacted` receipt row. */
   _contextCompaction?: SessionContextCompactionDetail;
@@ -497,8 +497,7 @@ export type ChatMessage = {
   _turnTapeProcessExpanded?: boolean;
   /** 已加载记录所属的过程控制键。 */
   _turnTapeProcessLoadedFrom?: string;
-  /** 一次 immutable cursor 请求的轻量客户端渲染页身份。仅用于把真实记录切成
-   *  可虚拟化小块；不折叠内容、不替代内容，也不是服务端投影。 */
+  /** 一次 immutable cursor 请求的轻量客户端渲染页身份（仅用于虚拟化切块，非服务端投影）。 */
   _turnTapeProcessPageKey?: string;
   /** 下一页物理 ordinal；null=已读完。 */
   _turnTapeProcessCursor?: number | null;
@@ -813,9 +812,9 @@ export type ChatSession = {
      * protocol offset guard so replay overlap never inflates the estimate. */
     _partialJsonByBlock?: Record<string, string>;
   };
-  /** User Stop preserves ordinary queued prompts but prevents any implicit
-   * drain.  A later explicit send/retry resumes the FIFO. */
+  /** User Stop preserves queued prompts until explicit send/retry; `_dispatchPauseEpoch` fences late steer callbacks. */
   _dispatchPaused?: boolean;
+  _dispatchPauseEpoch?: number;
   /** Persistent fence for automatic continuation/recovery lineages stopped by
    * the user.  Server history sync must not erase this browser-owned intent. */
   _cancelledAutomaticRecoveryIds?: Record<string, true>;

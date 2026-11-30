@@ -517,6 +517,7 @@ export function App() {
   const swarmRunning = Boolean(
     swarmUi.latestSwarm && (swarmUi.latestSwarm.phase === "starting" || swarmUi.latestSwarm.phase === "running"),
   );
+  const exitSwarmMode = useCallback(() => setSwarmMode(false), [setSwarmMode]);
   swarmStateRef.current = { swarmMode, swarmRunning, disableSwarm: () => setSwarmMode(false, { persistDefault: false }) };
 
   useEffect(() => {
@@ -612,7 +613,8 @@ export function App() {
     loadExactUserMessage: navActions.loadExactUserMessage,
     messageFeedbackTriggerRef: overlays.messageFeedbackTriggerRef, newSession, openBlog,
     openManage: navActions.openManage, openPane: pane.openPane, openSettings: navActions.openSettings,
-    onOpenSwarmBoard: swarmUi.openBoard, regenerate: navActions.regenerate, send: composerSend.send,
+    onOpenSwarmBoard: swarmUi.openBoard, swarmMode, onExitSwarmMode: demo ? undefined : exitSwarmMode,
+    regenerate: navActions.regenerate, send: composerSend.send,
     sendImplicitRatingRef, sending, setBoardOpen, setBoardTicketId, setBusy, setChatError,
     setCollapsed: overlays.setCollapsed, setComposerPrefill: overlays.setComposerPrefill,
     setMessageFeedback: overlays.setMessageFeedback, setMessageReplyTarget: overlays.setMessageReplyTarget,
@@ -797,14 +799,7 @@ export function App() {
           <Sidebar {...sidebarProps} onCollapse={() => overlays.setCollapsed(true)} />
         </div>
       )}
-      <Sheet
-        open={overlays.mobileNavOpen && !isMdViewport}
-        onOpenChange={overlays.setMobileNavOpen}
-        side="left"
-        srTitle="会话导航"
-        className="w-[268px] max-w-[82vw] md:hidden"
-        overlayClassName="md:hidden"
-      >
+      <Sheet open={overlays.mobileNavOpen && !isMdViewport} onOpenChange={overlays.setMobileNavOpen} side="left" srTitle="会话导航" className="w-[268px] max-w-[82vw] md:hidden" overlayClassName="md:hidden">
         <Sidebar {...sidebarProps} onCollapse={() => overlays.setMobileNavOpen(false)} collapseLabel="关闭导航" width={undefined} onResizeStart={undefined} resizing={false} />
       </Sheet>
       <main className="@container flex min-h-0 min-w-0 flex-1 flex-col">
@@ -856,7 +851,7 @@ export function App() {
           onContextHealthOpenChange: setContextHealthOpen, overlays, projectOverlays, modelCollab,
           chatProjects, sessionList, navActions, palette,
           chatGptProxyEnabled: featureProbes.chatGptProxyEnabled, gated, openSites, swarmUi,
-          handleCompactSession,
+          swarmSupported, swarmMode, toggleSwarmMode: () => toggleSwarmMode(), handleCompactSession,
         })}
       />
       <AppWorkspaceOverlays
@@ -873,7 +868,7 @@ export function App() {
         setSessions={setSessions} setActiveId={setActiveId} setBoardOpen={setBoardOpen}
         setProjectHome={setProjectHome} imageAnnotationSource={overlays.imageAnnotationSource}
         setImageAnnotationSource={overlays.setImageAnnotationSource}
-        submitImageEdit={composerSend.submitImageEdit} swarmUi={swarmUi}
+        submitImageEdit={composerSend.submitImageEdit} swarmUi={swarmUi} swarmMode={swarmMode} onExitSwarmMode={demo ? undefined : exitSwarmMode}
         stopTurn={cardActions.stopTurn} containerPreviewUrl={overlays.containerPreviewUrl}
         setContainerPreviewUrl={overlays.setContainerPreviewUrl}
       />

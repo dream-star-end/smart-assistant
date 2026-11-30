@@ -635,6 +635,8 @@ export type AppWorkspaceOverlaysProps = {
   setImageAnnotationSource: React.Dispatch<React.SetStateAction<ImageAnnotationSource | null>>;
   submitImageEdit: (payload: ImageEditSubmit) => Promise<void>;
   swarmUi: ReturnType<typeof useSwarmBoard>;
+  swarmMode?: boolean;
+  onExitSwarmMode?: () => void;
   stopTurn: () => void;
   containerPreviewUrl: string | null;
   setContainerPreviewUrl: React.Dispatch<React.SetStateAction<string | null>>;
@@ -712,6 +714,8 @@ export function AppWorkspaceOverlays(props: AppWorkspaceOverlaysProps) {
           initialFocusChannel={swarmUi.boardFocus.channel}
           initialFocusSeq={swarmUi.boardFocus.seq}
           syncStale={Boolean(activeSess?._swarmSyncStale)}
+          swarmMode={props.swarmMode}
+          onExitSwarmMode={props.onExitSwarmMode}
           onStopSwarm={props.wsSending ? props.stopTurn : undefined}
           onQuoteToComposer={props.appendToComposer}
         />

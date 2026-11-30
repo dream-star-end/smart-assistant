@@ -295,6 +295,87 @@ export type ModelSelectorExtrasProps = {
   onSelectSwarmMode?: (enabled: boolean) => void
 }
 
+function computeExtrasSpeedSummary(opts: {
+  showCursorFast: boolean
+  selectedCursor: ModelSelectorExtrasProps['selectedCursor']
+  showGrokFast: boolean
+  selectedId: string | undefined
+  showServiceTiers: boolean
+  effectiveServiceTier: ModelSelectorExtrasProps['effectiveServiceTier']
+  fastTierMult: number
+  ultraTierMult: number
+}): string | null {
+  if (opts.showCursorFast && opts.selectedCursor) return opts.selectedCursor.fast ? 'Fast' : '标准'
+  if (opts.showGrokFast) return grokBuildFastSelected(opts.selectedId) ? 'Fast' : '标准'
+  if (!opts.showServiceTiers) return null
+  if (opts.effectiveServiceTier === 'ultrafast') return `Ultrafast (${opts.ultraTierMult}×)`
+  if (opts.effectiveServiceTier === 'fast') return `Fast (${opts.fastTierMult}×)`
+  return '标准'
+}
+
+function SwarmCollaborationExtrasSection({
+  compact,
+  showSwarmMode,
+  showSwarmUnsupportedHint,
+  swarmMode,
+  swarmRunning,
+  onSelectSwarmMode,
+}: {
+  compact: boolean
+  showSwarmMode: boolean
+  showSwarmUnsupportedHint: boolean
+  swarmMode: boolean
+  swarmRunning: boolean
+  onSelectSwarmMode?: (enabled: boolean) => void
+}) {
+  if (showSwarmMode && onSelectSwarmMode) {
+    return (
+      <div data-testid="model-picker-swarm-section">
+        <SectionHeading title="协作模式" summary={swarmMode ? '蜂群' : '单兵'} summaryAccent={swarmMode} compact={compact} />
+        {!compact && (
+          <p data-testid="model-picker-swarm-tiering-hint" className="px-1 pb-1.5 text-caption leading-relaxed text-muted">
+            多智能体并行拆解与讨论板；主控重推理统筹，侦察/校验自动分层轻量快模省配额，按各成员档位实扣。
+          </p>
+        )}
+        <div role="group" aria-label="协作模式" className="oc-surface-recessed flex flex-wrap gap-1 rounded-md p-1">
+          <SegmentPill data-swarm-mode="solo" active={!swarmMode} onClick={() => onSelectSwarmMode(false)}>
+            <span>单兵</span>
+          </SegmentPill>
+          <SegmentPill
+            data-swarm-mode="swarm"
+            active={swarmMode}
+            title="主控重推理统筹，侦察/校验自动分层轻量快模省配额"
+            onClick={() => onSelectSwarmMode(true)}
+          >
+            <AtelierIcon name="swarm" size={13} className="shrink-0" />
+            <span>蜂群</span>
+          </SegmentPill>
+        </div>
+        {compact && swarmMode && (
+          <p data-testid="model-picker-swarm-tiering-hint" className="mt-1.5 px-1 text-caption leading-relaxed text-muted">
+            主控重推理统筹，侦察/校验分层轻量快模省配额，按各成员档位实扣。
+          </p>
+        )}
+        {swarmRunning && (
+          <p data-testid="model-picker-swarm-running-hint" className="mt-1.5 px-1 text-caption leading-relaxed text-muted">
+            当前蜂群运行中；切回单兵将在下一条消息生效，不影响看板查看。
+          </p>
+        )}
+      </div>
+    )
+  }
+  if (!showSwarmUnsupportedHint) return null
+  return (
+    <div
+      data-testid="model-picker-swarm-hint"
+      className="flex items-start gap-2 rounded-lg border border-border/70 bg-surface/70 px-2.5 py-2 text-caption text-muted"
+    >
+      <AtelierIcon name="swarm" size={13} className="mt-0.5 shrink-0 text-accent/80" />
+      <span className="leading-relaxed">当前模型不支持蜂群；切至带蜂群星轨徽标的模型即可启用蜂群协作。</span>
+    </div>
+  )
+}
+
 /**
  * 模型执行参数区块（速度档位 / 上下文 / 思考档位 + 当前档位倍率摘要）。
  * 统一承载手机 BottomSheet 底部参数坞、平板/桌面双栏右栏与矮屏 2-Tab 参数页，
@@ -354,16 +435,16 @@ export function ModelSelectorExtras({
       })
     : undefined
 
-  const speedSummary = (() => {
-    if (showCursorFast && selectedCursor) return selectedCursor.fast ? 'Fast' : '标准'
-    if (showGrokFast) return grokBuildFastSelected(selectedId) ? 'Fast' : '标准'
-    if (showServiceTiers) {
-      if (effectiveServiceTier === 'ultrafast') return `Ultrafast (${ultraTierMult}×)`
-      if (effectiveServiceTier === 'fast') return `Fast (${fastTierMult}×)`
-      return '标准'
-    }
-    return null
-  })()
+  const speedSummary = computeExtrasSpeedSummary({
+    showCursorFast,
+    selectedCursor,
+    showGrokFast,
+    selectedId,
+    showServiceTiers,
+    effectiveServiceTier,
+    fastTierMult,
+    ultraTierMult,
+  })
 
   const activeCostLabel = modelCostLabel(selected, effectiveMultiplier)
   const selectedFamily = detectModelFamily(`${selectedId ?? ''} ${label}`)
@@ -607,60 +688,14 @@ export function ModelSelectorExtras({
           </div>
         )}
 
-        {showSwarmMode && onSelectSwarmMode ? (
-          <div data-testid="model-picker-swarm-section">
-            <SectionHeading
-              title="协作模式"
-              summary={swarmMode ? '蜂群' : '单兵'}
-              summaryAccent={swarmMode}
-              compact={compact}
-            />
-            {layout === 'column' && (
-              <p className="px-1 pb-1.5 text-caption text-muted">
-                多智能体并行拆解与讨论板，按各成员实际用量计费。
-              </p>
-            )}
-            <div
-              role="group"
-              aria-label="协作模式"
-              className="oc-surface-recessed flex flex-wrap gap-1 rounded-md p-1"
-            >
-              <SegmentPill
-                data-swarm-mode="solo"
-                active={!swarmMode}
-                onClick={() => onSelectSwarmMode(false)}
-              >
-                <span>单兵</span>
-              </SegmentPill>
-              <SegmentPill
-                data-swarm-mode="swarm"
-                active={swarmMode}
-                onClick={() => onSelectSwarmMode(true)}
-              >
-                <AtelierIcon name="swarm" size={13} className="shrink-0" />
-                <span>蜂群</span>
-              </SegmentPill>
-            </div>
-            {swarmRunning && (
-              <p
-                data-testid="model-picker-swarm-running-hint"
-                className="mt-1.5 px-1 text-caption leading-relaxed text-muted"
-              >
-                当前蜂群运行中；切回单兵将在下一条消息生效，不影响看板查看。
-              </p>
-            )}
-          </div>
-        ) : showSwarmUnsupportedHint ? (
-          <div
-            data-testid="model-picker-swarm-hint"
-            className="flex items-start gap-2 rounded-lg border border-border/70 bg-surface/70 px-2.5 py-2 text-caption text-muted"
-          >
-            <AtelierIcon name="swarm" size={13} className="mt-0.5 shrink-0 text-accent/80" />
-            <span className="leading-relaxed">
-              当前模型不支持蜂群；切至带蜂群星轨徽标的模型即可启用蜂群协作。
-            </span>
-          </div>
-        ) : null}
+        <SwarmCollaborationExtrasSection
+          compact={compact}
+          showSwarmMode={showSwarmMode}
+          showSwarmUnsupportedHint={showSwarmUnsupportedHint}
+          swarmMode={swarmMode}
+          swarmRunning={swarmRunning}
+          onSelectSwarmMode={onSelectSwarmMode}
+        />
 
         {showCursorEffort && selectedCursor && (
           <div>
