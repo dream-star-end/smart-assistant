@@ -1,5 +1,6 @@
 import { WebSocket, type RawData } from "ws";
 import { isClientMessageId } from "@openclaude/protocol";
+import { isContainerStopFenced } from "../../dispatch/containerStopFence.js";
 import {
   forwardRecoveryUnderRootFence,
   pauseRecoveryForRefusal,
@@ -352,6 +353,30 @@ function tryPeekInboundMessageForIdentity(
   return null;
 }
 
+function abortTurnIfContainerStopFenced(
+  ctx: BridgeConnectionCtx,
+  ingress: TurnIngress,
+  pretrackedEnrichment: EnrichmentDispatchState | undefined,
+  callbacks: TurnControlCallbacks,
+): boolean {
+  if (
+    ctx.containerId === undefined ||
+    ctx.endpoint?.desktop !== undefined ||
+    !isContainerStopFenced(ctx.containerId)
+  ) {
+    return false;
+  }
+  if (ingress !== "browser") {
+    callbacks.rejectPromptQueueDispatch("SERVER_RESTART");
+  }
+  if (pretrackedEnrichment) {
+    terminalizeEnrichmentDispatch(ctx, pretrackedEnrichment, "bridge_closed_during_admission");
+  }
+  closeWsSafely(ctx.userWs, CLOSE_BRIDGE.SERVER_RESTART, "runtime_recycle");
+  ctx.cleanup("container_close", true);
+  return true;
+}
+
 function runIdentitySerializedPreparation(args: {
   ctx: BridgeConnectionCtx;
   len: number;
@@ -456,6 +481,13 @@ export function executeAdmittedTurn(
     ctx.cleanup("frame_too_big", true);
     return;
   }
+  const identityFrame = tryPeekInboundMessageForIdentity(data, isBinary);
+  if (
+    (ingress !== "browser" || identityFrame !== null) &&
+    abortTurnIfContainerStopFenced(ctx, ingress, pretrackedEnrichment, callbacks)
+  ) {
+    return;
+  }
   if (ctx.authorityOn && ctx.attestState !== "ok") {
     if (ctx.attestState === "failed") return;
     if (ctx.attestQueuedBytes + len > ctx.shared.config.maxBufferedBytes) {
@@ -475,6 +507,7 @@ export function executeAdmittedTurn(
     });
     if (res.kind === "stop") return;
     if (res.kind === "inbound_message") {
+      if (abortTurnIfContainerStopFenced(ctx, ingress, pretrackedEnrichment, callbacks)) return;
       dispatchClassifiedInboundTurn({
         ctx, cls: res.classification, ingress, dispatchRequest, recoveryJob, pretrackedEnrichment, callbacks,
       });
@@ -486,7 +519,6 @@ export function executeAdmittedTurn(
       else void passthroughForward;
     }
   };
-  const identityFrame = tryPeekInboundMessageForIdentity(data, isBinary);
   const requestedAgentId = typeof identityFrame?.agentId === "string" ? identityFrame.agentId : null;
   const needsIdentity =
     requestedAgentId !== null && ctx.agentModelResolverHandle?.isIdentityRegistered(requestedAgentId) === true;

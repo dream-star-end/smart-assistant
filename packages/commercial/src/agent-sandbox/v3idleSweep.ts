@@ -60,6 +60,13 @@ import { getRuntimeChannel } from "../runtimeChannel.js";
 
 import { requestRuntimeRecycleDrain } from "./v3ensureRunning.js";
 import {
+  DEFAULT_STALE_RUNTIME_QUIET_MIN,
+  queryDockerContainerDiagSnapshot,
+  runStaleRuntimeRollPass,
+  type StaleRollCursorState,
+  type StaleRuntimeRollSummary,
+} from "./v3staleRuntimeRoll.js";
+import {
   cleanupV3ContainerDocker,
   getV3ContainerStatus,
   markV3ContainerVanished,
@@ -120,6 +127,16 @@ export interface IdleSweepLogger {
 export interface IdleSweepTickOptions {
   /** idle 阈值(分钟),默认 30 */
   idleCutoffMin?: number;
+  /** 存量旧 runtime 容器在无在飞 turn 后静默多少分钟允许滚动升级,默认 5 */
+  staleRuntimeQuietMin?: number;
+  /** 可选:存量旧容器跨 tick 扫描页大小(默认 100) */
+  staleScanPageSize?: number;
+  /** 可选:显式跨 tick 游标状态(默认使用进程内共享游标) */
+  staleRollCursor?: StaleRollCursorState;
+  /** 可选:时钟注入(供 drain TTL 超时保护单测) */
+  now?: () => number;
+  /** 可选:异步等待注入(供 8–10s 双闸窗口到期重验单测) */
+  sleep?: (ms: number) => Promise<void>;
   /** 单 tick 处理上限,默认 100 */
   batchLimit?: number;
   /** logger,缺省静默 */
@@ -129,8 +146,12 @@ export interface IdleSweepTickOptions {
 export interface IdleSweepTickResult {
   /** 本次 tick 扫到多少 stale 行 */
   scanned: number;
-  /** 成功 stopAndRemove 的行数 */
+  /** 成功 stopAndRemove 的行数(含常规 idle 与 staleRuntimeSwept) */
   swept: number;
+  /** 命中旧 runtime 且满足回合静默条件而进入回收评估的容器数 */
+  staleRuntimeScanned: number;
+  /** 因旧 runtime 在空闲窗口无感滚动回收成功的容器数 */
+  staleRuntimeSwept: number;
   /**
    * SELECT-then-UPDATE 之间被并发 INSERT migration ledger 抢占的行数。
    * `markV3ContainerVanished({ requireNoOpenMigration: true })` hit=false 时累加,
@@ -223,6 +244,7 @@ export async function selectStaleRows(
       WHERE state = 'active'
         AND c.runtime_channel = $3::text
         AND c.runtime_kind = 'docker'
+        AND c.update_required = false
         AND last_ws_activity IS NOT NULL
         AND last_ws_activity < NOW() - ($1::int * interval '1 minute')
         AND NOT EXISTS (
@@ -266,6 +288,7 @@ async function stillIdleLocked(
         AND runtime_channel = $2::text
         AND runtime_kind = 'docker'
         AND state = 'active'
+        AND update_required = false
         AND last_ws_activity IS NOT NULL
         AND last_ws_activity < NOW() - ($3::int * interval '1 minute')
         AND ${recentTurnPredicate("agent_containers.id", "$3")}
@@ -312,40 +335,15 @@ async function classifyStopMiss(
 ): Promise<RowSkipReason> {
   try {
     // 仍持行锁:同一 client 上读到的就是此刻确定答案,不必再走 deps.pool。
-    const r = await client.query<{
-      state: string;
-      last_ws_activity: Date | null;
-      container_internal_id: string | null;
-      open_migration: boolean;
-    }>(
-      `SELECT c.state,
-              c.last_ws_activity,
-              c.container_internal_id,
-              EXISTS (
-                SELECT 1 FROM agent_migrations m
-                 WHERE m.agent_container_id = c.id
-                   AND m.phase NOT IN ('committed', 'rolled_back')
-              ) AS open_migration
-         FROM agent_containers c
-        WHERE c.id = $1::bigint
-          AND c.runtime_channel = $2::text
-          AND c.runtime_kind = 'docker'`,
-      [String(row.id), getRuntimeChannel()],
-    );
-    if ((r.rowCount ?? 0) === 0) return "skippedGeneration";
-    const rec = r.rows[0]!;
-    if (rec.state !== "active") return "skippedGeneration";
-    const cidNow = rec.container_internal_id ?? null;
-    const cidExpect = row.container_internal_id ?? null;
-    if (cidNow !== cidExpect) return "skippedGeneration";
+    const snap = await queryDockerContainerDiagSnapshot(client, row.id);
+    if (!snap || snap.state !== "active") return "skippedGeneration";
+    if (snap.containerInternalId !== (row.container_internal_id ?? null)) return "skippedGeneration";
     const cutoff = Date.now() - idleCutoffMin * 60_000;
-    const activityMs = rec.last_ws_activity == null
+    const activityMs = snap.lastWsActivity == null
       ? null
-      : new Date(rec.last_ws_activity).getTime();
+      : new Date(snap.lastWsActivity).getTime();
     if (activityMs == null || activityMs >= cutoff) return "racedWithActivity";
-    const openMig: unknown = rec.open_migration;
-    if (openMig === true || openMig === "t") return "racedWithMigration";
-    return "skippedGeneration";
+    return snap.openMigration ? "racedWithMigration" : "skippedGeneration";
   } catch {
     return "racedWithMigration";
   }
@@ -436,8 +434,66 @@ async function sweepOneRow(
 // 单次 tick:scan + stop+remove
 // ───────────────────────────────────────────────────────────────────────
 
+interface SweepAccumulator {
+  scanned: number;
+  swept: number;
+  staleRuntimeScanned: number;
+  staleRuntimeSwept: number;
+  racedWithMigration: number;
+  racedWithActivity: number;
+  skippedLocked: number;
+  skippedBusy: number;
+  skippedDrainFailed: number;
+  skippedGeneration: number;
+  errors: IdleSweepTickResult["errors"];
+}
+
+function recordSkipReason(acc: SweepAccumulator, reason: RowSkipReason): void {
+  switch (reason) {
+    case "racedWithMigration": acc.racedWithMigration++; break;
+    case "racedWithActivity": acc.racedWithActivity++; break;
+    case "skippedLocked": acc.skippedLocked++; break;
+    case "skippedBusy": acc.skippedBusy++; break;
+    case "skippedDrainFailed": acc.skippedDrainFailed++; break;
+    case "skippedGeneration": acc.skippedGeneration++; break;
+  }
+}
+
+function mergeStaleRollSummary(acc: SweepAccumulator, roll: StaleRuntimeRollSummary): void {
+  acc.scanned += roll.scanned;
+  acc.swept += roll.swept;
+  acc.staleRuntimeScanned += roll.scanned;
+  acc.staleRuntimeSwept += roll.swept;
+  acc.racedWithMigration += roll.racedWithMigration;
+  acc.racedWithActivity += roll.racedWithActivity;
+  acc.skippedLocked += roll.skippedLocked;
+  acc.skippedBusy += roll.skippedBusy;
+  acc.skippedDrainFailed += roll.skippedDrainFailed;
+  acc.skippedGeneration += roll.skippedGeneration;
+  acc.errors.push(...roll.errors);
+}
+
+function finalizeIdleSweepTickResult(
+  acc: SweepAccumulator,
+  startedAt: number,
+  log: IdleSweepLogger | undefined,
+): IdleSweepTickResult {
+  const durationMs = Date.now() - startedAt;
+  const skipped =
+    acc.racedWithMigration + acc.racedWithActivity + acc.skippedLocked
+    + acc.skippedBusy + acc.skippedDrainFailed + acc.skippedGeneration;
+  if (acc.scanned > 0 || acc.errors.length > 0 || skipped > 0) {
+    log?.info?.("[v3/idleSweep] tick done", {
+      ...acc,
+      errors: acc.errors.length,
+      durationMs,
+    });
+  }
+  return { ...acc, durationMs };
+}
+
 /**
- * 跑一轮 idle sweep:scan + 对每个 stale 行调 stopAndRemove。
+ * 跑一轮 idle sweep:scan + 对每个 stale 行调 stopAndRemove,并滚动回收空闲旧 runtime 容器。
  *
  * 单行失败:catch 后塞 errors[],继续下一行(不抛,不影响 scheduler)。
  * SELECT 失败:throw(scheduler 把它记 error 后排下一次)。
@@ -447,18 +503,10 @@ export async function runIdleSweepTick(
   options: IdleSweepTickOptions = {},
 ): Promise<IdleSweepTickResult> {
   const idleCutoffMin = options.idleCutoffMin ?? DEFAULT_IDLE_CUTOFF_MIN;
+  const staleRuntimeQuietMin = options.staleRuntimeQuietMin ?? DEFAULT_STALE_RUNTIME_QUIET_MIN;
   const batchLimit = options.batchLimit ?? DEFAULT_SWEEP_BATCH_LIMIT;
   const log = options.logger;
-
   const startedAt = Date.now();
-  const errors: IdleSweepTickResult["errors"] = [];
-  let swept = 0;
-  let racedWithMigration = 0;
-  let racedWithActivity = 0;
-  let skippedLocked = 0;
-  let skippedBusy = 0;
-  let skippedDrainFailed = 0;
-  let skippedGeneration = 0;
 
   const stale = await selectStaleRows(deps.pool, idleCutoffMin, batchLimit);
   log?.debug?.("[v3/idleSweep] scan", {
@@ -467,28 +515,47 @@ export async function runIdleSweepTick(
     batchLimit,
   });
 
+  const acc: SweepAccumulator = {
+    scanned: stale.length,
+    swept: 0,
+    staleRuntimeScanned: 0,
+    staleRuntimeSwept: 0,
+    racedWithMigration: 0,
+    racedWithActivity: 0,
+    skippedLocked: 0,
+    skippedBusy: 0,
+    skippedDrainFailed: 0,
+    skippedGeneration: 0,
+    errors: [],
+  };
+
   for (const row of stale) {
     try {
       const outcome = await sweepOneRow(deps, row, idleCutoffMin, log);
-      if (outcome.kind === "swept") {
-        swept++;
-        continue;
-      }
-      switch (outcome.reason) {
-        case "racedWithMigration": racedWithMigration++; break;
-        case "racedWithActivity": racedWithActivity++; break;
-        case "skippedLocked": skippedLocked++; break;
-        case "skippedBusy": skippedBusy++; break;
-        case "skippedDrainFailed": skippedDrainFailed++; break;
-        case "skippedGeneration": skippedGeneration++; break;
-      }
+      if (outcome.kind === "swept") acc.swept++;
+      else recordSkipReason(acc, outcome.reason);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      errors.push({ containerId: row.id, error: msg });
-      log?.warn?.("[v3/idleSweep] stopAndRemove failed", {
-        containerId: row.id, err: msg,
-      });
+      acc.errors.push({ containerId: row.id, error: msg });
+      log?.warn?.("[v3/idleSweep] stopAndRemove failed", { containerId: row.id, err: msg });
     }
+  }
+
+  try {
+    const roll = await runStaleRuntimeRollPass(deps, {
+      quietMin: staleRuntimeQuietMin,
+      remainingBudget: Math.max(0, batchLimit - acc.swept - acc.errors.length),
+      ...(options.staleScanPageSize !== undefined ? { scanPageSize: options.staleScanPageSize } : {}),
+      ...(options.staleRollCursor !== undefined ? { cursor: options.staleRollCursor } : {}),
+      ...(options.now !== undefined ? { now: options.now } : {}),
+      ...(options.sleep !== undefined ? { sleep: options.sleep } : {}),
+      logger: log,
+    });
+    mergeStaleRollSummary(acc, roll);
+  } catch (err) {
+    log?.warn?.("[v3/idleSweep] stale-runtime roll pass failed", {
+      err: err instanceof Error ? err.message : String(err),
+    });
   }
 
   try {
@@ -497,36 +564,7 @@ export async function runIdleSweepTick(
     log?.warn?.("[v3/idleSweep] desktop offline tick failed", { err: (err as Error)?.message });
   }
 
-  const durationMs = Date.now() - startedAt;
-  const skipped =
-    racedWithMigration + racedWithActivity + skippedLocked
-    + skippedBusy + skippedDrainFailed + skippedGeneration;
-  if (stale.length > 0 || errors.length > 0 || skipped > 0) {
-    log?.info?.("[v3/idleSweep] tick done", {
-      scanned: stale.length,
-      swept,
-      racedWithMigration,
-      racedWithActivity,
-      skippedLocked,
-      skippedBusy,
-      skippedDrainFailed,
-      skippedGeneration,
-      errors: errors.length,
-      durationMs,
-    });
-  }
-  return {
-    scanned: stale.length,
-    swept,
-    racedWithMigration,
-    racedWithActivity,
-    skippedLocked,
-    skippedBusy,
-    skippedDrainFailed,
-    skippedGeneration,
-    errors,
-    durationMs,
-  };
+  return finalizeIdleSweepTickResult(acc, startedAt, log);
 }
 
 /**

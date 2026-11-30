@@ -290,7 +290,15 @@ async function sealAndForwardAntigravityFrame(args: {
     args.dropMinted();
     return;
   }
-  await lane.forwardPreparedFrame(Buffer.from(encoded, "utf8"), false, len, dispatchRecord);
+  const forwardedOk = await lane.forwardPreparedFrame(
+    Buffer.from(encoded, "utf8"),
+    false,
+    len,
+    dispatchRecord,
+  );
+  if (!forwardedOk) {
+    args.dropMinted();
+  }
 }
 
 export async function executeAntigravityTurnLane(args: AntigravityLaneArgs): Promise<void> {

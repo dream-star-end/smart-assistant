@@ -1,11 +1,13 @@
 import * as assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
+import { DelegateJobStore } from '../delegateJobs.js'
 import {
   RuntimeRecycleDrainCoordinator,
   type RuntimeRecycleDrainDeps,
   attemptRuntimeRecycleDrain,
 } from '../runtimeRecycleDrain.js'
+import { RuntimeRecycleDrainingError, SessionManager, type AgentSession } from '../sessionManager.js'
 
 function harness(overrides: Partial<RuntimeRecycleDrainDeps> = {}) {
   let now = 1_000
@@ -269,6 +271,66 @@ describe('planned runtime recycle drain', () => {
     assert.equal(h.state().sessionReleases, 1)
   })
 
+  test('同 ownerToken 到期前原子续租保持双闸无空隙延续;异 owner 仍返 drain_in_progress', async () => {
+    const freezes: Array<{ holder: string; expiresAt?: number }> = []
+    const h = harness({
+      freezeDelegateDispatch: (holder, expiresAt) => {
+        freezes.push({ holder, expiresAt })
+      },
+      thawDelegateDispatch: () => {},
+    })
+    const coordinator = new RuntimeRecycleDrainCoordinator(h.deps)
+
+    const initial = await coordinator.attempt({ ownerToken: 'roll:8482:gen1' })
+    assert.equal(initial.ok, true)
+    if (initial.ok) assert.equal(initial.supportsRetire, true)
+    assert.equal(h.deps.isGatewayDrainActive(9_999), true)
+
+    h.setNow(4_000)
+    assert.deepEqual(await coordinator.attempt({ ownerToken: 'roll:8482:other' }), {
+      ok: false,
+      status: 409,
+      reason: 'drain_in_progress',
+    })
+    assert.deepEqual(await coordinator.attempt(), {
+      ok: false,
+      status: 409,
+      reason: 'drain_in_progress',
+    })
+
+    const renewed = await coordinator.attempt({ ownerToken: 'roll:8482:gen1' })
+    assert.equal(renewed.ok, true)
+    if (renewed.ok) assert.equal(renewed.renewed, true)
+    assert.equal(h.deps.isGatewayDrainActive(10_500), true, '原 10s 到期点后双闸仍连续有效')
+    assert.equal(h.deps.isSessionDrainActive(13_999), true)
+    assert.equal(freezes.at(-1)?.expiresAt, 14_000)
+
+    // 若续租瞬间同步 peek 发现 delegate job 已在运行,必须 fail-closed 409 并释放双闸与 freeze
+    let runningDelegates = 1
+    let thawedHolder: string | undefined
+    const hBusy = harness({
+      peekRunningDelegateJobs: () => runningDelegates,
+      freezeDelegateDispatch: () => {},
+      thawDelegateDispatch: (holder) => {
+        thawedHolder = holder
+      },
+    })
+    runningDelegates = 0
+    const coordinatorBusy = new RuntimeRecycleDrainCoordinator(hBusy.deps)
+    assert.equal((await coordinatorBusy.attempt({ ownerToken: 'roll:8482:gen2' })).ok, true)
+    hBusy.setNow(5_000)
+    runningDelegates = 2
+    const busyRenew = await coordinatorBusy.attempt({ ownerToken: 'roll:8482:gen2' })
+    assert.equal(busyRenew.ok, false)
+    if (!busyRenew.ok) {
+      assert.equal(busyRenew.status, 409)
+      assert.equal(busyRenew.reason, 'active_turn')
+      assert.equal(busyRenew.runningDelegateJobs, 2)
+    }
+    assert.equal(thawedHolder, 'drain:1000')
+    assert.equal(hBusy.state().gatewayUntil, 0)
+  })
+
   test('200 attaches holder expiry at ACK now + ttlMs; pending freeze has none', async () => {
     const calls: Array<{ holder: string; expiresAt?: number }> = []
     const h = harness({
@@ -285,5 +347,144 @@ describe('planned runtime recycle drain', () => {
     assert.equal(calls[0]?.expiresAt, undefined)
     assert.equal(calls[1]?.holder, 'drain:1000')
     assert.equal(calls[1]?.expiresAt, 11_000)
+  })
+
+  test('二阶段永久 retire 闩锁:跨越 10s TTL 后真实 SessionManager(Cron submit/externalTurn)与 DelegateJobStore 持续永久拦截,release 不解除', async () => {
+    let clock = 50_000
+    let gatewayUntil = 0
+    const sm = new SessionManager({
+      agents: { main: { name: 'Main', model: 'claude-sonnet-4-6', workspace: '/tmp' } },
+      channels: {},
+    } as never)
+    const cronSession = {
+      sessionKey: 'agent:main:cron:dm:daily-job',
+      agentId: 'main',
+      channel: 'cron',
+      peerKind: 'dm',
+      peerId: 'daily-job',
+      providerTag: 'ccb',
+      ccbSessionId: null,
+      turns: 0,
+      lastUsedAt: clock,
+      createdAt: clock,
+      lock: Promise.resolve(),
+      executionTarget: { kind: 'local' },
+      runner: {
+        engineId: 'ccb',
+        isRunning: false,
+        lastActivityAt: clock,
+        nativeSessionId: null,
+        submit: async () => {
+          throw new Error('runner.submit must never execute after retire')
+        },
+        interrupt: () => false,
+        shutdown: async () => {},
+        updateConfig: () => {},
+        getBoundRepoBinding: () => null,
+        setGoalState: async () => {},
+        waitForOutputDrain: async () => {},
+      },
+    } as unknown as AgentSession
+    ;(sm as unknown as { sessions: Map<string, AgentSession> }).sessions.set(
+      cronSession.sessionKey,
+      cronSession,
+    )
+
+    const delegateStore = new DelegateJobStore({ sm: true, now: () => clock })
+    const created = delegateStore.create('explorer', {
+      queued: true,
+      parentSessionKey: 'agent:main:webchat:dm:u1',
+    })
+    assert.equal('jobId' in created, true)
+    if (!('jobId' in created)) throw new Error('expected queued delegate jobId')
+    assert.equal(delegateStore.isDispatchFrozen(), false)
+
+    const coordinator = new RuntimeRecycleDrainCoordinator({
+      ttlMs: 10_000,
+      now: () => clock,
+      armGatewayDrain: (until) => {
+        gatewayUntil = until
+      },
+      isGatewayDrainActive: (now) => gatewayUntil > now,
+      releaseGatewayDrain: () => {
+        if (!sm.isRuntimeRecycleRetired()) gatewayUntil = 0
+      },
+      retireGatewayDrain: () => {
+        gatewayUntil = Number.MAX_SAFE_INTEGER
+      },
+      armSessionDrain: (ttl) => sm.armRuntimeRecycleDrain(ttl),
+      isSessionDrainActive: (now) => sm.isRuntimeRecycleDraining(now),
+      releaseSessionDrain: () => sm.releaseRuntimeRecycleDrain(),
+      retireSessionDrain: () => sm.retireRuntimeRecycleDrain(),
+      activeIngress: () => 0,
+      countDurableRunning: async () => 0,
+      countRunningDelegateJobs: () => delegateStore.countRunning(),
+      peekRunningDelegateJobs: () => delegateStore.countRunning(),
+      freezeDelegateDispatch: (holder, expiresAt) => delegateStore.freezeDispatch(holder, expiresAt),
+      thawDelegateDispatch: (holder) => {
+        delegateStore.thawDispatch(holder)
+      },
+    })
+
+    // Phase 1 prepare
+    const prepared = await coordinator.attempt({ ownerToken: 'stale-roll:944:gen-a' })
+    assert.deepEqual(prepared, {
+      ok: true,
+      status: 200,
+      drainTtlMs: 10_000,
+      freezeHolder: 'drain:50000',
+      supportsRetire: true,
+    })
+
+    // 异 owner 尝试 retire 被 409 拒绝且不释放 prepare 围栏
+    assert.deepEqual(
+      await coordinator.attempt({ ownerToken: 'stale-roll:944:wrong', mode: 'retire' }),
+      { ok: false, status: 409, reason: 'drain_in_progress' },
+    )
+
+    // Phase 2 retire 永久闩死
+    const retired = await coordinator.attempt({ ownerToken: 'stale-roll:944:gen-a', mode: 'retire' })
+    assert.deepEqual(retired, {
+      ok: true,
+      status: 200,
+      drainTtlMs: 0,
+      freezeHolder: 'drain:50000',
+      retired: true,
+    })
+    assert.equal(sm.isRuntimeRecycleRetired(), true)
+    assert.equal(gatewayUntil, Number.MAX_SAFE_INTEGER)
+
+    // 推进到 t = 12s(远超原 10s TTL),模拟 docker stop 慢停在途 15s 期间的 t = 12s:
+    clock += 12_000
+    sm.releaseRuntimeRecycleDrain() // 即使定时或异常回调触发 release 也必须是 no-op!
+    assert.equal(sm.isRuntimeRecycleDraining(Date.now() + 3_600_000), true)
+    assert.equal(delegateStore.isDispatchFrozen(), true)
+    assert.deepEqual(delegateStore.claimQueued(created.jobId), {
+      ok: false,
+      reason: 'cutover_frozen',
+    })
+
+    await assert.rejects(
+      sm.submit(cronSession, 'autonomous cron tick at t=12s', () => {}),
+      RuntimeRecycleDrainingError,
+    )
+    await assert.rejects(sm.beginExternalTurn(cronSession), RuntimeRecycleDrainingError)
+
+    // Master 重启或重试幂等补发 retire 仍返 200 retired:true;新 prepare 返 409 drain_in_progress
+    assert.deepEqual(
+      await coordinator.attempt({ ownerToken: 'restarted-master-token', mode: 'retire' }),
+      {
+        ok: true,
+        status: 200,
+        drainTtlMs: 0,
+        freezeHolder: 'drain:50000',
+        retired: true,
+      },
+    )
+    assert.deepEqual(await coordinator.attempt({ ownerToken: 'restarted-master-token' }), {
+      ok: false,
+      status: 409,
+      reason: 'drain_in_progress',
+    })
   })
 })

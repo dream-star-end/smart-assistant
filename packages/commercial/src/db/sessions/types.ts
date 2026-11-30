@@ -178,7 +178,10 @@ export interface AdmitUserTurnInput {
 }
 
 export type AdmitUserTurnResult =
-  | (AdmitDispatchResult & { workspaceMode: SessionWorkspaceMode })
+  | (Exclude<AdmitDispatchResult, { kind: "retiring_container" }> & {
+      workspaceMode: SessionWorkspaceMode;
+    })
+  | { kind: "retiring_container"; containerId: number }
   | { kind: "session_not_found" }
   | { kind: "session_deleted" }
   | { kind: "session_busy" }
@@ -189,6 +192,13 @@ export class RecoveryJobAdmissionConflict extends Error {
   constructor(readonly reason: string) {
     super(reason);
     this.name = "RecoveryJobAdmissionConflict";
+  }
+}
+
+export class RetiringContainerAdmissionRetry extends Error {
+  constructor(readonly containerId: number) {
+    super("retiring_container");
+    this.name = "RetiringContainerAdmissionRetry";
   }
 }
 

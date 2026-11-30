@@ -1,5 +1,6 @@
 import { WebSocket, type RawData } from "ws";
 import { closePendingZcodeAudits, zcodeCleanupTerminal } from "../../billing/zcodeExternalAudit.js";
+import { isContainerStopFenced } from "../../dispatch/containerStopFence.js";
 import { hasBrowserActivity } from "../containerLinkPolicy.js";
 import { registerBridgeTransport } from "../containerLinkTransport.js";
 import { fetchActiveSelectionsForRebind } from "../sessionRepoBindBridge.js";
@@ -101,6 +102,23 @@ export function sendToContainer(
   }
 }
 
+function isInboundMessageFrame(data: RawData, isBinary: boolean): boolean {
+  if (isBinary) return false;
+  try {
+    const raw = Array.isArray(data)
+      ? Buffer.concat(data)
+      : data instanceof ArrayBuffer
+        ? Buffer.from(data)
+        : data;
+    const parsed: unknown = JSON.parse(raw.toString());
+    return Boolean(
+      parsed && typeof parsed === "object" && (parsed as { type?: unknown }).type === "inbound.message",
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function forwardInboundFrame(
   ctx: BridgeConnectionCtx,
   data: RawData,
@@ -111,6 +129,16 @@ export function forwardInboundFrame(
 ): boolean {
   if (ctx.cleaned) {
     failDispatchPreForward(ctx, dispatchRecord, "bridge_cleaned_before_physical_forward");
+    return false;
+  }
+  if (
+    ctx.containerId !== undefined &&
+    ctx.endpoint?.desktop === undefined &&
+    isContainerStopFenced(ctx.containerId) &&
+    (dispatchRecord !== undefined || isInboundMessageFrame(data, isBinary))
+  ) {
+    closeWsSafely(ctx.userWs, CLOSE_BRIDGE.SERVER_RESTART, "runtime_recycle");
+    cleanup(ctx, "container_close", true);
     return false;
   }
   const markActivity = ctx.shared.deps.markContainerActivity;
