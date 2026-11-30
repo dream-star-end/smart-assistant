@@ -8,8 +8,14 @@ name: V5 selfhost web-react
 on:
   pull_request:
     branches: [feat/v5-selfhost]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
   push:
     branches: [feat/v5-selfhost]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
   workflow_dispatch:
 
 permissions:
