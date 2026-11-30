@@ -14,7 +14,7 @@ import type {
   TutorialEvalSpec,
   TutorialEvalSpecDraft,
 } from "../types";
-import { bearerHeaders, callWithRefresh, jsonOrThrow } from "../api";
+import { bearerHeaders, callWithRefresh, jsonOrThrow } from "./http";
 
 /**
  * admin 域 API(所有 `/api/admin/*` 路径)—— 从 api.ts 按域拆出的第一刀。

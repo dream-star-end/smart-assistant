@@ -1,10 +1,10 @@
 /**
- * Route B interactive browser runner for ChatGPT Web Pro (box-gpt-6-astra-pro, OCV5-551).
+ * Route B interactive browser runner facade for ChatGPT Web Pro (box-gpt-6-astra-pro, OCV5-551 / OCV5-928).
  *
- * Uses the same Box exec channel, FIFO stdin, write execs, stop exec, and Route B
- * stream-json stdout framing as cursorBoxCcInteractive.ts, while running
- * box-gpt-web-mod/host.mjs + chatgptWebCore.mjs on the Box against the persistent
- * real Google Chrome profile (/home/box/.chatgpt-pro-<profile>) on DISPLAY=:1.
+ * Lightweight guard/slot/codec surface imported by Gateway adapters; heavy Web automation
+ * core loading (`box-gpt-web-mod/{chatgptWebCore.mjs,host.mjs}`) is decoupled behind an
+ * on-demand lazy plugin boundary (`loadCursorBoxGptWebPlugin()` -> `./cursorBoxGptWebCorePlugin.js`)
+ * and cached lazy bundle resolution (`loadBoxGptWebMod`).
  *
  * Node built-ins only: the bridge is spawned as plain node.
  */
@@ -21,15 +21,9 @@ import {
   boxGptWebModel,
   isBoxGptWebCatalogModel,
 } from './cursorBoxCcExec.js'
+import type { CursorBoxGptWebCorePlugin } from './cursorBoxGptWebCorePlugin.js'
 
-const SAFE_FLAG = new Set([
-  '--model',
-  '--resume',
-  '--session-id',
-  '--profile',
-  '--cdp-port',
-  '--proxy',
-])
+const SAFE_FLAG = new Set(['--model', '--resume', '--session-id', '--profile', '--cdp-port', '--proxy'])
 const BOX_CC_PATH =
   '/home/box/.local/bin:/home/box/.npm-global/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 const MAX_EXEC_STRING = 120 * 1024
@@ -43,42 +37,7 @@ export const BOX_GPT_WEB_BUSY_CODE = 'BOX_GPT_WEB_BUSY'
 export const BOX_GPT_WEB_BUSY_MESSAGE =
   'Pro 通道忙：当前已有 gpt-6-astra-pro 对话正在执行，一次只能运行一个 Pro 对话，请等待当前对话完成后再试。'
 
-let activeBoxGptWebTurnOwner: string | null = null
-
-/**
- * The master writes OC_BOX_GPT_WEB_ALLOWED=1|0 into every container from its allowlist
- * (OC_BOX_GPT_WEB_ALLOWED_UIDS, OCV5-575); that flag is authoritative. A container created by an older
- * master has no flag and keeps the original owner rule (uid 3); the master and the egress still check
- * the uid themselves before any turn or Box exec endpoint is handed out.
- */
-export function isBoxGptWebAllowedContainerUser(env: NodeJS.ProcessEnv = {}): boolean {
-  const flag = env.OC_BOX_GPT_WEB_ALLOWED
-  if (flag !== undefined) return flag === '1'
-  const raw = env.OC_USER_ID?.trim()
-  if (!raw) {
-    return !env.OC_CONTAINER_ID
-  }
-  return raw === BOX_GPT_WEB_OWNER_UID_STR
-}
-
-export function tryAcquireBoxGptWebTurnSlot(ownerId: string): boolean {
-  if (!ownerId) return false
-  if (activeBoxGptWebTurnOwner !== null && activeBoxGptWebTurnOwner !== ownerId) {
-    return false
-  }
-  activeBoxGptWebTurnOwner = ownerId
-  return true
-}
-
-export function releaseBoxGptWebTurnSlot(ownerId?: string): void {
-  if (ownerId === undefined || activeBoxGptWebTurnOwner === ownerId) {
-    activeBoxGptWebTurnOwner = null
-  }
-}
-
-export function currentBoxGptWebTurnSlotOwner(): string | null {
-  return activeBoxGptWebTurnOwner
-}
+export type { CursorBoxGptWebCorePlugin }
 
 export interface BoxGptWebMod {
   chatgptWebCoreMjs: string
@@ -86,11 +45,76 @@ export interface BoxGptWebMod {
   sha256: string
 }
 
+export type BoxGptWebModLoader = (root: string) => BoxGptWebMod
+
+let activeBoxGptWebTurnOwner: string | null = null
+let lazyPluginPromise: Promise<CursorBoxGptWebCorePlugin> | null = null
+let lazyPluginInstance: CursorBoxGptWebCorePlugin | null = null
+let customModLoader: BoxGptWebModLoader | null = null
+const lazyModCache = new Map<string, BoxGptWebMod>()
+
+/** Authoritative container allowlist check (OC_BOX_GPT_WEB_ALLOWED=1|0; falls back to uid 3). */
+export function isBoxGptWebAllowedContainerUser(env: NodeJS.ProcessEnv = {}): boolean {
+  const flag = env.OC_BOX_GPT_WEB_ALLOWED
+  if (flag !== undefined) return flag === '1'
+  const raw = env.OC_USER_ID?.trim()
+  if (!raw) return !env.OC_CONTAINER_ID
+  return raw === BOX_GPT_WEB_OWNER_UID_STR
+}
+
+export function tryAcquireBoxGptWebTurnSlot(ownerId: string): boolean {
+  if (!ownerId) return false
+  if (activeBoxGptWebTurnOwner !== null && activeBoxGptWebTurnOwner !== ownerId) return false
+  activeBoxGptWebTurnOwner = ownerId
+  return true
+}
+
+export function releaseBoxGptWebTurnSlot(ownerId?: string): void {
+  if (ownerId === undefined || activeBoxGptWebTurnOwner === ownerId) activeBoxGptWebTurnOwner = null
+}
+
+export function currentBoxGptWebTurnSlotOwner(): string | null {
+  return activeBoxGptWebTurnOwner
+}
+
 export function boxGptWebModRoot(): string {
   return resolve(fileURLToPath(import.meta.url), '..', '..', '..', 'box-gpt-web-mod')
 }
 
-export function loadBoxGptWebMod(root: string = boxGptWebModRoot()): BoxGptWebMod {
+/** On-demand lazy loader for the heavy Web automation core plugin (dynamic import, cached). */
+export function loadCursorBoxGptWebPlugin(): Promise<CursorBoxGptWebCorePlugin> {
+  if (!lazyPluginPromise) {
+    lazyPluginPromise = import('./cursorBoxGptWebCorePlugin.js').then((mod) => {
+      lazyPluginInstance = mod.createCursorBoxGptWebCorePlugin()
+      return lazyPluginInstance
+    })
+    lazyPluginPromise.catch((err) => {
+      void err
+      lazyPluginPromise = null
+      lazyPluginInstance = null
+    })
+  }
+  return lazyPluginPromise
+}
+
+export function isCursorBoxGptWebPluginLoaded(): boolean {
+  return lazyPluginInstance !== null
+}
+
+export function registerBoxGptWebModLoader(loader: BoxGptWebModLoader | null): void {
+  customModLoader = loader
+  lazyModCache.clear()
+}
+
+export function resetCursorBoxGptWebPluginCache(): void {
+  lazyPluginInstance?.clearCache()
+  lazyPluginPromise = null
+  lazyPluginInstance = null
+  customModLoader = null
+  lazyModCache.clear()
+}
+
+function readBoxGptWebModFromDisk(root: string): BoxGptWebMod {
   const coreBuf = readFileSync(join(root, 'chatgptWebCore.mjs'))
   const hostBuf = readFileSync(join(root, 'host.mjs'))
   const h = createHash('sha256')
@@ -105,13 +129,21 @@ export function loadBoxGptWebMod(root: string = boxGptWebModRoot()): BoxGptWebMo
   }
 }
 
+/** Lazy cached synchronous bundle loader for plain-node bridge & existing sync callers. */
+export function loadBoxGptWebMod(root: string = boxGptWebModRoot()): BoxGptWebMod {
+  const key = resolve(root)
+  const cached = lazyModCache.get(key)
+  if (cached) return cached
+  const loaded = customModLoader ? customModLoader(key) : readBoxGptWebModFromDisk(key)
+  lazyModCache.set(key, loaded)
+  return loaded
+}
+
 export function isBoxGptWebModelArgv(argv: readonly string[]): boolean {
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--model') {
       const val = argv[i + 1]
-      if (isBoxGptWebCatalogModel(val) || boxGptWebModel(val) !== undefined) {
-        return true
-      }
+      if (isBoxGptWebCatalogModel(val) || boxGptWebModel(val) !== undefined) return true
     }
   }
   return false
@@ -133,16 +165,11 @@ export function remoteInteractiveGptWebArgs(argv: readonly string[]): string[] {
     }
     i++
   }
-  if (!sawModel) {
-    out.unshift('--model', 'gpt-6-astra-pro')
-  }
+  if (!sawModel) out.unshift('--model', 'gpt-6-astra-pro')
   return out
 }
 
-/**
- * Validates that an optional local proxy URL for the Box Chrome profile binds strictly to
- * loopback (127.0.0.1 / localhost) and never touches kl-mirror's 18991 / 19095 ports.
- */
+/** Validates that an optional local proxy URL binds strictly to loopback and skips forbidden ports. */
 export function validateBoxGptWebLoopbackProxy(proxyUrl: string | undefined | null): string | null {
   if (!proxyUrl) return null
   const raw = proxyUrl.trim()
@@ -150,7 +177,8 @@ export function validateBoxGptWebLoopbackProxy(proxyUrl: string | undefined | nu
   let parsed: URL
   try {
     parsed = new URL(raw)
-  } catch {
+  } catch (err) {
+    void err
     throw new Error(`BOX_GPT_WEB_PROXY_INVALID_URL: ${raw}`)
   }
   if (!['http:', 'https:', 'socks5:', 'socks5h:'].includes(parsed.protocol)) {
@@ -170,11 +198,6 @@ export function validateBoxGptWebLoopbackProxy(proxyUrl: string | undefined | nu
   return `${parsed.protocol}//${parsed.hostname}:${port}`
 }
 
-/**
- * Returns the default trusted upload roots on the gateway (`~/.openclaude/uploads`
- * or `$OPENCLAUDE_HOME/uploads`), matching `paths.uploadsDir` in `@openclaude/storage`
- * using Node built-ins only so `cursorBoxCcBridge` can run as plain `node`.
- */
 export function defaultTrustedUploadRoots(env: NodeJS.ProcessEnv = {}): string[] {
   const ocHome = env.OPENCLAUDE_HOME ?? join(homedir(), '.openclaude')
   return [join(ocHome, 'uploads')]
@@ -207,33 +230,34 @@ export interface MaterializedGptWebOutputArtifact {
   isImage: boolean
 }
 
-const MIME_EXT_MAP: Record<string, string> = {
-  'text/html': '.html',
-  'text/plain': '.txt',
-  'text/markdown': '.md',
-  'text/csv': '.csv',
-  'application/json': '.json',
-  'application/pdf': '.pdf',
-  'image/png': '.png',
-  'image/jpeg': '.jpg',
-  'image/gif': '.gif',
-  'image/webp': '.webp',
-  'image/svg+xml': '.svg',
+const MIME_EXTENSIONS = new Map<string, string>([
+  ['text/html', '.html'], ['text/plain', '.txt'], ['text/markdown', '.md'],
+  ['text/csv', '.csv'], ['application/json', '.json'], ['application/pdf', '.pdf'],
+  ['image/png', '.png'], ['image/jpeg', '.jpg'], ['image/gif', '.gif'],
+  ['image/webp', '.webp'], ['image/svg+xml', '.svg'],
+])
+
+function parseJsonObjectLine(line: string): Record<string, unknown> | null {
+  const trimmed = line.trim()
+  if (!trimmed.startsWith('{')) return null
+  try {
+    const parsed = JSON.parse(trimmed) as unknown
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null
+  } catch (err) {
+    void err
+    return null
+  }
 }
 
 function sanitizeOutputFilename(rawName: string | undefined, mimeType?: string): string {
   const base = basename(String(rawName || 'output')).replace(/[^a-zA-Z0-9._-]/g, '_')
   const cleaned = base.replace(/\.{2,}/g, '_').replace(/^[._-]+/, '') || 'output'
   const existingExt = extname(cleaned)
-  if (existingExt && /^\.[a-zA-Z0-9]{1,10}$/.test(existingExt)) {
-    return cleaned.slice(0, 120)
-  }
-  const normalizedMime = String(mimeType || '')
-    .split(';')[0]
-    ?.trim()
-    .toLowerCase()
-  const fallbackExt = (normalizedMime && MIME_EXT_MAP[normalizedMime]) || '.bin'
-  return `${cleaned.slice(0, 110)}${fallbackExt}`
+  if (existingExt && /^\.[a-zA-Z0-9]{1,10}$/.test(existingExt)) return cleaned.slice(0, 120)
+  const normalizedMime = String(mimeType || '').split(';')[0]?.trim().toLowerCase() ?? ''
+  return `${cleaned.slice(0, 110)}${MIME_EXTENSIONS.get(normalizedMime) ?? '.bin'}`
 }
 
 function rewriteTextWithMaterializedArtifacts(
@@ -243,164 +267,131 @@ function rewriteTextWithMaterializedArtifacts(
   if (!artifacts.length) return text
   let out = text
   for (const art of artifacts) {
-    if (art.sandboxUrl) {
-      out = out.split(art.sandboxUrl).join(art.mediaUrl)
-    }
-    if (art.sandboxPath) {
-      out = out.split(`sandbox:${art.sandboxPath}`).join(art.mediaUrl)
-    }
+    if (art.sandboxUrl) out = out.split(art.sandboxUrl).join(art.mediaUrl)
+    if (art.sandboxPath) out = out.split(`sandbox:${art.sandboxPath}`).join(art.mediaUrl)
     out = out.split(`sandbox:/mnt/data/${art.name}`).join(art.mediaUrl)
   }
-
-  const missingDeliverables = artifacts.filter(
-    (art) => !out.includes(art.containerGeneratedPath),
-  )
-  if (missingDeliverables.length > 0) {
-    const lines: string[] = ['', '', '---', '**已取回 Pro 生成的文件（可直接点击下载）：**']
-    for (const art of missingDeliverables) {
-      if (art.isImage && !out.includes(`(${art.mediaUrl})`)) {
-        lines.push(`![${art.name}](${art.mediaUrl})`)
-      }
-      lines.push(`- [${art.name}](${art.mediaUrl}) (\`${art.containerGeneratedPath}\`)`)
-    }
-    out = `${out.trimEnd()}\n${lines.join('\n')}`
+  const missing = artifacts.filter((art) => !out.includes(art.containerGeneratedPath))
+  if (missing.length === 0) return out
+  const lines: string[] = ['', '', '---', '**已取回 Pro 生成的文件（可直接点击下载）：**']
+  for (const art of missing) {
+    if (art.isImage && !out.includes(`(${art.mediaUrl})`)) lines.push(`![${art.name}](${art.mediaUrl})`)
+    lines.push(`- [${art.name}](${art.mediaUrl}) (\`${art.containerGeneratedPath}\`)`)
   }
-  return out
+  return `${out.trimEnd()}\n${lines.join('\n')}`
 }
 
-/**
- * Intercepts a Route B stdout JSON line from `host.mjs`, materializes any `outputAttachments`
- * into both `~/.openclaude/uploads/<sha256>.<ext>` (served by `/api/media/<sha256>.<ext>`) and
- * `~/.openclaude/generated/<safeName>` (collected by `collectSessionOutputAssets` into the
- * Personal Edition Outputs panel), and rewrites `sandbox:/...` links in `text_delta`,
- * `assistant`, and `result` frames.
- */
-export function materializeGptWebOutputAttachmentsInStdoutLine(
-  line: string,
-  opts?: {
-    env?: NodeJS.ProcessEnv
-    uploadsDir?: string
-    generatedDir?: string
-  },
-): string {
-  if (!line || !line.includes('"outputAttachments"')) return line
-  const trimmed = line.trim()
-  if (!trimmed.startsWith('{')) return line
-  let parsed: Record<string, any>
-  try {
-    parsed = JSON.parse(trimmed) as Record<string, any>
-  } catch {
-    return line
-  }
-  if (!parsed || typeof parsed !== 'object') return line
-  const rawList = parsed.outputAttachments
-  parsed.outputAttachments = undefined
-  if (!Array.isArray(rawList) || rawList.length === 0) {
-    return JSON.stringify(parsed)
-  }
-
-  const uploadsDir =
-    opts?.uploadsDir ?? defaultTrustedUploadRoots(opts?.env)[0] ?? join(homedir(), '.openclaude', 'uploads')
-  const generatedDir = opts?.generatedDir ?? defaultGeneratedOutputDir(opts?.env)
-
-  try {
-    mkdirSync(uploadsDir, { recursive: true, mode: 0o700 })
-    mkdirSync(generatedDir, { recursive: true, mode: 0o700 })
-  } catch {}
-
-  const materialized: MaterializedGptWebOutputArtifact[] = []
-  for (const item of rawList as GptWebOutputAttachmentPayload[]) {
-    if (!item || typeof item.base64 !== 'string' || !item.base64) continue
-    let buf: Buffer
+function writeMaterializedArtifactFile(
+  item: GptWebOutputAttachmentPayload,
+  uploadsDir: string,
+  generatedDir: string,
+): MaterializedGptWebOutputArtifact | null {
+  if (!item || typeof item.base64 !== 'string' || !item.base64) return null
+  const buf = Buffer.from(item.base64, 'base64')
+  if (buf.byteLength === 0) return null
+  const safeName = sanitizeOutputFilename(item.name, item.mimeType)
+  const ext = extname(safeName).toLowerCase() || '.bin'
+  const casFilename = `${createHash('sha256').update(buf).digest('hex')}${ext}`
+  const genPath = join(generatedDir, safeName)
+  for (const target of [join(uploadsDir, casFilename), genPath]) {
     try {
-      buf = Buffer.from(item.base64, 'base64')
-    } catch {
-      continue
+      writeFileSync(target, buf, { mode: 0o600 })
+    } catch (err) {
+      void err
     }
-    if (buf.byteLength === 0) continue
-
-    const safeName = sanitizeOutputFilename(item.name, item.mimeType)
-    const ext = extname(safeName).toLowerCase() || '.bin'
-    const digest = createHash('sha256').update(buf).digest('hex')
-    const casFilename = `${digest}${ext}`
-    const casPath = join(uploadsDir, casFilename)
-    const genPath = join(generatedDir, safeName)
-
-    try {
-      writeFileSync(casPath, buf, { mode: 0o600 })
-    } catch {}
-    try {
-      writeFileSync(genPath, buf, { mode: 0o600 })
-    } catch {}
-
-    const isImage =
-      /^image\//i.test(String(item.mimeType || '')) ||
-      /\.(png|jpe?g|gif|webp|svg)$/i.test(safeName)
-
-    materialized.push({
-      name: safeName,
-      ...(item.sandboxUrl ? { sandboxUrl: item.sandboxUrl } : {}),
-      ...(item.sandboxPath ? { sandboxPath: item.sandboxPath } : {}),
-      ...(item.fileId ? { fileId: item.fileId } : {}),
-      ...(item.mimeType ? { mimeType: item.mimeType } : {}),
-      mediaUrl: `/api/media/${casFilename}`,
-      generatedPath: genPath,
-      containerGeneratedPath: `/home/agent/.openclaude/generated/${safeName}`,
-      isImage,
-    })
   }
-
-  if (materialized.length === 0) {
-    return JSON.stringify(parsed)
+  const isImage =
+    /^image\//i.test(String(item.mimeType || '')) || /\.(png|jpe?g|gif|webp|svg)$/i.test(safeName)
+  return {
+    name: safeName,
+    ...(item.sandboxUrl ? { sandboxUrl: item.sandboxUrl } : {}),
+    ...(item.sandboxPath ? { sandboxPath: item.sandboxPath } : {}),
+    ...(item.fileId ? { fileId: item.fileId } : {}),
+    ...(item.mimeType ? { mimeType: item.mimeType } : {}),
+    mediaUrl: `/api/media/${casFilename}`,
+    generatedPath: genPath,
+    containerGeneratedPath: `/home/agent/.openclaude/generated/${safeName}`,
+    isImage,
   }
+}
 
+function rewriteStdoutFrameWithArtifacts(
+  parsed: Record<string, unknown>,
+  materialized: readonly MaterializedGptWebOutputArtifact[],
+): void {
+  const event = parsed.event as Record<string, unknown> | undefined
+  const delta = event?.delta as Record<string, unknown> | undefined
   if (
     parsed.type === 'stream_event' &&
-    parsed.event?.type === 'content_block_delta' &&
-    parsed.event?.delta?.type === 'text_delta' &&
-    typeof parsed.event.delta.text === 'string'
+    event?.type === 'content_block_delta' &&
+    delta?.type === 'text_delta' &&
+    typeof delta.text === 'string'
   ) {
-    parsed.event.delta.text = rewriteTextWithMaterializedArtifacts(
-      parsed.event.delta.text,
-      materialized,
-    )
-  } else if (parsed.type === 'assistant' && Array.isArray(parsed.message?.content)) {
-    for (const block of parsed.message.content) {
+    delta.text = rewriteTextWithMaterializedArtifacts(delta.text, materialized)
+    return
+  }
+  const msg = parsed.message as Record<string, unknown> | undefined
+  if (parsed.type === 'assistant' && Array.isArray(msg?.content)) {
+    for (const block of msg.content as Array<Record<string, unknown>>) {
       if (block && block.type === 'text' && typeof block.text === 'string') {
         block.text = rewriteTextWithMaterializedArtifacts(block.text, materialized)
       }
     }
-  } else if (parsed.type === 'result' && typeof parsed.result === 'string') {
+    return
+  }
+  if (parsed.type === 'result' && typeof parsed.result === 'string') {
     parsed.result = rewriteTextWithMaterializedArtifacts(parsed.result, materialized)
   }
+}
 
+/** Materializes `outputAttachments` on Route B stdout JSON lines and rewrites sandbox links. */
+export function materializeGptWebOutputAttachmentsInStdoutLine(
+  line: string,
+  opts?: { env?: NodeJS.ProcessEnv; uploadsDir?: string; generatedDir?: string },
+): string {
+  if (!line || !line.includes('"outputAttachments"')) return line
+  const parsed = parseJsonObjectLine(line)
+  if (!parsed) return line
+  const rawList = parsed.outputAttachments
+  parsed.outputAttachments = undefined
+  if (!Array.isArray(rawList) || rawList.length === 0) return JSON.stringify(parsed)
+
+  const uploadsDir =
+    opts?.uploadsDir ?? defaultTrustedUploadRoots(opts?.env)[0] ?? join(homedir(), '.openclaude', 'uploads')
+  const generatedDir = opts?.generatedDir ?? defaultGeneratedOutputDir(opts?.env)
+  try {
+    mkdirSync(uploadsDir, { recursive: true, mode: 0o700 })
+    mkdirSync(generatedDir, { recursive: true, mode: 0o700 })
+  } catch (err) {
+    void err
+  }
+
+  const materialized: MaterializedGptWebOutputArtifact[] = []
+  for (const item of rawList as GptWebOutputAttachmentPayload[]) {
+    const art = writeMaterializedArtifactFile(item, uploadsDir, generatedDir)
+    if (art) materialized.push(art)
+  }
+  if (materialized.length > 0) rewriteStdoutFrameWithArtifacts(parsed, materialized)
   return JSON.stringify(parsed)
 }
 
-function resolveTrustedUploadFile(
-  filePath: string,
-  allowedUploadRoots: readonly string[],
-): string | null {
+function resolveTrustedUploadFile(filePath: string, allowedUploadRoots: readonly string[]): string | null {
   if (!filePath || allowedUploadRoots.length === 0) return null
   let real: string
   try {
     real = realpathSync(filePath)
-  } catch {
+  } catch (err) {
+    void err
     return null
   }
   for (const rootDir of allowedUploadRoots) {
     if (!rootDir) continue
-    let rootReal: string
     try {
-      rootReal = realpathSync(rootDir)
-    } catch {
-      continue
-    }
-    const prefix = rootReal.endsWith(sep) ? rootReal : `${rootReal}${sep}`
-    if (real.startsWith(prefix)) {
-      try {
-        if (statSync(real).isFile()) return real
-      } catch {}
+      const rootReal = realpathSync(rootDir)
+      const prefix = rootReal.endsWith(sep) ? rootReal : `${rootReal}${sep}`
+      if (real.startsWith(prefix) && statSync(real).isFile()) return real
+    } catch (err) {
+      void err
     }
   }
   return null
@@ -412,73 +403,48 @@ const INBOUND_IMAGE_HINT_BLOCK_RE =
 const INBOUND_UNPARSED_DOC_BLOCK_RE =
   /\n*---\n用户还附带了以下文档\(已保存到服务器本地,gateway 没能预解析 ——\n可能因为格式不支持、解析失败或解析超时\):\n((?:- `\/[^`\r\n]+` \([^\r\n]*?原名: [^\r\n]+\)\r?\n?)+)\n可以用 Read 工具读取文档内容\(对纯文本、CSV、源码、PDF 等都有效\n—— 大 PDF 即便预解析超时,Read 也可能能拿到部分文本\)。\n若是 \.doc 老格式 Word 二进制,Read 会看到乱码 —— 礼貌地请用户转存为 \.docx 重传。/g
 
-/**
- * Scans a Route B user JSON line for local gateway attachment paths (from `inboundDispatch`
- * `buildImageAttachmentHint` / unparsed file hints or `files` array), verifies that every path
- * resolves inside `allowedUploadRoots` (`paths.uploadsDir`), and embeds their bytes
- * as `inlineAttachments` so `host.mjs` on the Box can materialize and upload them to ChatGPT Web.
- */
-export function inlineGptWebAttachmentsInUserLine(
-  line: string,
-  opts?: { allowedUploadRoots?: readonly string[]; env?: NodeJS.ProcessEnv },
-): string {
-  const trimmed = line.trim()
-  if (!trimmed.startsWith('{')) return line
-  let parsed: Record<string, any>
-  try {
-    parsed = JSON.parse(trimmed) as Record<string, any>
-  } catch {
-    return line
-  }
-  if (!parsed || typeof parsed !== 'object' || (parsed.type && parsed.type !== 'user')) {
-    return line
-  }
-  const allowedRoots = opts?.allowedUploadRoots ?? defaultTrustedUploadRoots(opts?.env)
-  const msg = parsed.message ?? parsed
-  const content = msg?.content ?? parsed.prompt ?? ''
+const BULLET_PATH_RE = /^-\s+`(\/[^`\r\n]+)`\s+\([^\r\n]*?原名:\s*([^\r\n]+)\)\s*$/gm
+
+function collectTrustedFilesFromUserFrame(
+  parsed: Record<string, unknown>,
+  content: unknown,
+  allowedRoots: readonly string[],
+): { textContent: string; verifiedFiles: string[] } {
   const verifiedFiles: string[] = []
-
-  const addIfTrusted = (fp: string): boolean => {
+  const addIfTrusted = (fp: string) => {
     const resolved = resolveTrustedUploadFile(fp, allowedRoots)
-    if (!resolved) return false
-    if (!verifiedFiles.includes(resolved)) {
-      verifiedFiles.push(resolved)
-    }
-    return true
+    if (resolved && !verifiedFiles.includes(resolved)) verifiedFiles.push(resolved)
   }
-
   if (Array.isArray(parsed.files)) {
     for (const fp of parsed.files) {
       if (typeof fp === 'string') addIfTrusted(fp)
     }
   }
-
   let textContent = ''
   if (typeof content === 'string') {
     textContent = content
   } else if (Array.isArray(content)) {
-    for (const block of content) {
-      if (block && typeof block === 'object') {
-        if (block.type === 'text' && typeof block.text === 'string') {
-          textContent += `${block.text}\n`
-        } else if (
-          (block.type === 'image' || block.type === 'file') &&
-          typeof block.path === 'string'
-        ) {
-          addIfTrusted(block.path)
-        }
+    for (const block of content as Array<Record<string, unknown>>) {
+      if (!block || typeof block !== 'object') continue
+      if (block.type === 'text' && typeof block.text === 'string') textContent += `${block.text}\n`
+      else if ((block.type === 'image' || block.type === 'file') && typeof block.path === 'string') {
+        addIfTrusted(block.path)
       }
     }
   }
+  return { textContent, verifiedFiles }
+}
 
-  const bulletRe = /^-\s+`(\/[^`\r\n]+)`\s+\([^\r\n]*?原名:\s*([^\r\n]+)\)\s*$/gm
+function stripHintAttachmentBlocks(
+  textContent: string,
+  allowedRoots: readonly string[],
+  verifiedFiles: string[],
+): string {
   const processBlock = (fullMatch: string, bulletSection: string) => {
     const blockPaths: string[] = []
-    bulletRe.lastIndex = 0
-    let m = bulletRe.exec(bulletSection)
-    while (m !== null) {
+    BULLET_PATH_RE.lastIndex = 0
+    for (let m = BULLET_PATH_RE.exec(bulletSection); m !== null; m = BULLET_PATH_RE.exec(bulletSection)) {
       if (m[1]) blockPaths.push(m[1])
-      m = bulletRe.exec(bulletSection)
     }
     if (blockPaths.length === 0) return fullMatch
     const resolvedBlock: string[] = []
@@ -488,65 +454,52 @@ export function inlineGptWebAttachmentsInUserLine(
       resolvedBlock.push(resolved)
     }
     for (const rp of resolvedBlock) {
-      if (!verifiedFiles.includes(rp)) {
-        verifiedFiles.push(rp)
-      }
+      if (!verifiedFiles.includes(rp)) verifiedFiles.push(rp)
     }
     return ''
   }
+  return textContent
+    .replace(INBOUND_IMAGE_HINT_BLOCK_RE, processBlock)
+    .replace(INBOUND_UNPARSED_DOC_BLOCK_RE, processBlock)
+}
 
-  let cleanedText = textContent.replace(INBOUND_IMAGE_HINT_BLOCK_RE, processBlock)
-  cleanedText = cleanedText.replace(INBOUND_UNPARSED_DOC_BLOCK_RE, processBlock)
-
+/** Scans a Route B user JSON line for trusted local attachment paths and embeds base64 payloads. */
+export function inlineGptWebAttachmentsInUserLine(
+  line: string,
+  opts?: { allowedUploadRoots?: readonly string[]; env?: NodeJS.ProcessEnv },
+): string {
+  const parsed = parseJsonObjectLine(line)
+  if (!parsed || (parsed.type && parsed.type !== 'user')) return line
+  const allowedRoots = opts?.allowedUploadRoots ?? defaultTrustedUploadRoots(opts?.env)
+  const msg = (parsed.message && typeof parsed.message === 'object' ? parsed.message : parsed) as Record<string, unknown>
+  const content = msg.content ?? parsed.prompt ?? ''
+  const { textContent, verifiedFiles } = collectTrustedFilesFromUserFrame(parsed, content, allowedRoots)
+  const cleanedText = stripHintAttachmentBlocks(textContent, allowedRoots, verifiedFiles)
   if (verifiedFiles.length === 0) return line
 
   const inlineAttachments: Array<{ name: string; base64: string }> = []
   for (const fp of verifiedFiles) {
     try {
-      const buf = readFileSync(fp)
-      inlineAttachments.push({
-        name: basename(fp),
-        base64: buf.toString('base64'),
-      })
-    } catch {}
+      inlineAttachments.push({ name: basename(fp), base64: readFileSync(fp).toString('base64') })
+    } catch (err) {
+      void err
+    }
   }
-
   if (inlineAttachments.length === 0) return line
-  if (typeof msg?.content === 'string') {
-    msg.content = cleanedText.trim() || '请分析上传的附件。'
-  } else if (typeof parsed.prompt === 'string') {
-    parsed.prompt = cleanedText.trim() || '请分析上传的附件。'
-  }
+  if (typeof msg.content === 'string') msg.content = cleanedText.trim() || '请分析上传的附件。'
+  else if (typeof parsed.prompt === 'string') parsed.prompt = cleanedText.trim() || '请分析上传的附件。'
   parsed.inlineAttachments = inlineAttachments
   return JSON.stringify(parsed)
 }
 
-/**
- * Ensures a Route B user JSON line carries a stable `ocTurnId` across mid-turn
- * bridge reconnects so `host.mjs` can distinguish a reconnect of the same turn
- * from a subsequent user turn with identical text, and optionally records
- * `ocDeliveredText` (the exact prefix of `text_delta` characters actually
- * delivered to the gateway stdout before the stream broke).
- */
-export function stampGptWebTurnIdInUserLine(
-  line: string,
-  opts?: { deliveredText?: string },
-): string {
-  if (!line || !line.trim().startsWith('{')) return line
+/** Ensures a Route B user JSON line carries a stable `ocTurnId` and optional `ocDeliveredText`. */
+export function stampGptWebTurnIdInUserLine(line: string, opts?: { deliveredText?: string }): string {
+  const parsed = parseJsonObjectLine(line)
+  if (!parsed || (parsed.type && parsed.type !== 'user')) return line
   const hasTrailingNewline = line.endsWith('\n')
-  let parsed: Record<string, any>
-  try {
-    parsed = JSON.parse(line.trim()) as Record<string, any>
-  } catch {
-    return line
-  }
-  if (!parsed || typeof parsed !== 'object') return line
-  if (parsed.type && parsed.type !== 'user') return line
-  const hasTurnId = typeof parsed.ocTurnId === 'string' && Boolean(parsed.ocTurnId.trim())
+  const rawTurnId = typeof parsed.ocTurnId === 'string' ? parsed.ocTurnId.trim() : ''
   const nextDelivered = opts?.deliveredText
-  if (hasTurnId && (nextDelivered === undefined || parsed.ocDeliveredText === nextDelivered)) {
-    return line
-  }
+  if (rawTurnId && (nextDelivered === undefined || parsed.ocDeliveredText === nextDelivered)) return line
   const { type: rawType, ocDeliveredText: prevDelivered, ...rest } = parsed
   const resolvedDelivered =
     typeof nextDelivered === 'string'
@@ -554,10 +507,10 @@ export function stampGptWebTurnIdInUserLine(
       : typeof prevDelivered === 'string'
         ? prevDelivered
         : ''
-  const ordered: Record<string, any> = {
+  const ordered: Record<string, unknown> = {
     ...(rawType ? { type: rawType } : {}),
     ...rest,
-    ocTurnId: hasTurnId ? parsed.ocTurnId.trim() : randomUUID(),
+    ocTurnId: rawTurnId || randomUUID(),
     ...(resolvedDelivered.length > 0 ? { ocDeliveredText: resolvedDelivered } : {}),
   }
   return `${JSON.stringify(ordered)}${hasTrailingNewline ? '\n' : ''}`
@@ -602,9 +555,7 @@ export function boxGptWebInteractiveLaunchExec(
   profile = 'default',
   env: NodeJS.ProcessEnv = {},
 ): BoxCcExecRequest {
-  if (!isBoxGptWebAllowedContainerUser(env)) {
-    throw new Error('BOX_GPT_WEB_FORBIDDEN_USER')
-  }
+  if (!isBoxGptWebAllowedContainerUser(env)) throw new Error('BOX_GPT_WEB_FORBIDDEN_USER')
   if (profile !== 'default' && !BOX_LOGIN_NAME.test(profile)) {
     throw new Error('BOX_INTERACTIVE_PROFILE_INVALID')
   }
@@ -615,9 +566,7 @@ export function boxGptWebInteractiveLaunchExec(
     LANG: 'C.UTF-8',
     DISPLAY: env.OC_BOX_GPT_WEB_DISPLAY || ':1',
     OC_BOX_GPT_WEB_PROFILE: profile,
-    ...(env.OC_BOX_GPT_WEB_CDP_PORT
-      ? { OC_BOX_GPT_WEB_CDP_PORT: env.OC_BOX_GPT_WEB_CDP_PORT }
-      : {}),
+    ...(env.OC_BOX_GPT_WEB_CDP_PORT ? { OC_BOX_GPT_WEB_CDP_PORT: env.OC_BOX_GPT_WEB_CDP_PORT } : {}),
     ...(env.OC_BOX_GPT_WEB_MAX_TIMEOUT_MS
       ? { OC_BOX_GPT_WEB_MAX_TIMEOUT_MS: env.OC_BOX_GPT_WEB_MAX_TIMEOUT_MS }
       : {}),
@@ -630,9 +579,7 @@ export function boxGptWebInteractiveLaunchExec(
     ...(validatedProxy ? { OC_BOX_GPT_WEB_PROXY: validatedProxy } : {}),
   }
   for (const value of Object.values(environment)) {
-    if (Buffer.byteLength(value) > MAX_EXEC_STRING) {
-      throw new Error('BOX_INTERACTIVE_MOD_TOO_LARGE')
-    }
+    if (Buffer.byteLength(value) > MAX_EXEC_STRING) throw new Error('BOX_INTERACTIVE_MOD_TOO_LARGE')
   }
   return {
     command: 'sh',
@@ -640,4 +587,19 @@ export function boxGptWebInteractiveLaunchExec(
     cwd: control.cwd,
     environment,
   }
+}
+
+/** Async launch builder that loads `box-gpt-web-mod` lazily through the dynamic plugin boundary. */
+export async function boxGptWebInteractiveLaunchExecAsync(
+  control: BoxCcControl,
+  remoteArgs: readonly string[],
+  opts?: {
+    readonly mod?: BoxGptWebMod
+    readonly modRoot?: string
+    readonly profile?: string
+    readonly env?: NodeJS.ProcessEnv
+  },
+): Promise<BoxCcExecRequest> {
+  const mod = opts?.mod ?? (await (await loadCursorBoxGptWebPlugin()).loadModAsync(opts?.modRoot))
+  return boxGptWebInteractiveLaunchExec(control, remoteArgs, mod, opts?.profile, opts?.env)
 }

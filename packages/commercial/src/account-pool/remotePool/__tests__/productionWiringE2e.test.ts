@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { describe, it } from 'node:test'
+import { before, describe, it } from 'node:test'
 import type { Pool } from 'pg'
 import {
   MODEL_AUTHORITY_FIELD,
@@ -11,55 +11,50 @@ import {
   type LogicalModelCapability,
   type RemoteProbeSnapshot,
 } from '@openclaude/protocol'
-import {
-  assertFreshCc5Session,
-  cc5SessionBackend,
-} from '../../../../../gateway/src/cc5SessionBackend.js'
-import { AntigravityAdapter } from '../../../../../gateway/src/engine/antigravityAdapter.js'
-import {
-  ExecEnvLeaseManager,
-  ToolBrokerServer,
-} from '../../../../../gateway/src/execEnv/index.js'
-import {
-  AuthorityRejected,
-  ModelAuthorityConsumer,
-} from '../../../../../gateway/src/modelAuthority.js'
-import { remotePoolBackendOf } from '../../../../../gateway/src/remotePool/types.js'
-import { remoteV4ResumeId } from '../../../../../gateway/src/remotePool/resumeId.js'
-import { AuthoritySigner } from '../../../ws/authoritySigner.js'
-import { resolveRemotePoolBackendAndSeal } from '../../../ws/userChatBridgeRemotePoolSeal.js'
-import {
-  CAPABILITY_SCHEMA_VERSION,
-  ModelCatalogSnapshot,
-  type ModelCatalogEntry,
-  type ModelCatalogPricing,
+import type {
+  ModelCatalogEntry,
+  ModelCatalogPricing,
+  ModelCatalogSnapshot as ModelCatalogSnapshotType,
 } from '../../../billing/modelCatalog.js'
-import {
-  CODEX_REMOTE_BILLING_RECOVERY_VERSION,
-  REMOTE_DRIVER_V4_BILLING_RECOVERY_VERSION,
-  REMOTE_NATIVE_BILLING_RECOVERY_VERSION,
-} from '../../../billing/remoteNativeBillingIdentity.js'
-import {
-  PgLogicalModelBindingStore,
-  PgSessionAuthorityStateStore,
-  type PgQueryResult,
-  type PgQueryable,
-  type PgTransactionClient,
-  type PgTransactionPool,
+import type {
+  PgQueryResult,
+  PgQueryable,
+  PgTransactionClient,
+  PgTransactionPool,
 } from '../../../db/threeLayerStateStore.js'
-import { buildSelfhostCrossPoolBridgeHooks } from '../../../bootstrap/chatBridgeBootstrap.js'
-import { computeProbeFingerprintTs } from '../driftCoordinator.js'
-import {
-  LEGACY_BILLING_RECOVERY_VERSIONS,
-  createLegacyBillingReadOnlyShell,
-  evaluateLegacyRetirementReadiness,
-} from '../legacyRetirement.js'
-import { placeRemoteDriverLane, recordRemoteDriverLaneState } from '../placement.js'
-import { loadRemoteDriverRegistry } from '../registry.js'
-import {
-  createSelfhostCrossPoolFallbackSelector,
-  createSelfhostReturnToRemoteGrantResolver,
-} from '../selfhostCrossPoolSelector.js'
+
+// Loaded sequentially in `before()` to avoid Node 20 ESM `ModuleJob._link()` exponential
+// promise fan-out across large diamond re-export graphs (`chatBridgeBootstrap` + `modelCatalog`
+// + `antigravityAdapter`) under `tsx --test` in CI (`OCV5-946`).
+let assertFreshCc5Session: typeof import('../../../../../gateway/src/cc5SessionBackend.js').assertFreshCc5Session
+let cc5SessionBackend: typeof import('../../../../../gateway/src/cc5SessionBackend.js').cc5SessionBackend
+let AntigravityAdapter: typeof import('../../../../../gateway/src/engine/antigravityAdapter.js').AntigravityAdapter
+let ExecEnvLeaseManager: typeof import('../../../../../gateway/src/execEnv/index.js').ExecEnvLeaseManager
+let ToolBrokerServer: typeof import('../../../../../gateway/src/execEnv/index.js').ToolBrokerServer
+let AuthorityRejected: typeof import('../../../../../gateway/src/modelAuthority.js').AuthorityRejected
+let ModelAuthorityConsumer: typeof import('../../../../../gateway/src/modelAuthority.js').ModelAuthorityConsumer
+let remotePoolBackendOf: typeof import('../../../../../gateway/src/remotePool/types.js').remotePoolBackendOf
+let remoteV4ResumeId: typeof import('../../../../../gateway/src/remotePool/resumeId.js').remoteV4ResumeId
+type AuthoritySigner = import('../../../ws/authoritySigner.js').AuthoritySigner
+let AuthoritySigner: typeof import('../../../ws/authoritySigner.js').AuthoritySigner
+let resolveRemotePoolBackendAndSeal: typeof import('../../../ws/userChatBridgeRemotePoolSeal.js').resolveRemotePoolBackendAndSeal
+let CAPABILITY_SCHEMA_VERSION: typeof import('../../../billing/modelCatalog.js').CAPABILITY_SCHEMA_VERSION
+let ModelCatalogSnapshot: typeof import('../../../billing/modelCatalog.js').ModelCatalogSnapshot
+let CODEX_REMOTE_BILLING_RECOVERY_VERSION: typeof import('../../../billing/remoteNativeBillingIdentity.js').CODEX_REMOTE_BILLING_RECOVERY_VERSION
+let REMOTE_DRIVER_V4_BILLING_RECOVERY_VERSION: typeof import('../../../billing/remoteNativeBillingIdentity.js').REMOTE_DRIVER_V4_BILLING_RECOVERY_VERSION
+let REMOTE_NATIVE_BILLING_RECOVERY_VERSION: typeof import('../../../billing/remoteNativeBillingIdentity.js').REMOTE_NATIVE_BILLING_RECOVERY_VERSION
+let PgLogicalModelBindingStore: typeof import('../../../db/threeLayerStateStore.js').PgLogicalModelBindingStore
+let PgSessionAuthorityStateStore: typeof import('../../../db/threeLayerStateStore.js').PgSessionAuthorityStateStore
+let buildSelfhostCrossPoolBridgeHooks: typeof import('../../../bootstrap/chatBridgeBootstrap.js').buildSelfhostCrossPoolBridgeHooks
+let computeProbeFingerprintTs: typeof import('../driftCoordinator.js').computeProbeFingerprintTs
+let LEGACY_BILLING_RECOVERY_VERSIONS: typeof import('../legacyRetirement.js').LEGACY_BILLING_RECOVERY_VERSIONS
+let createLegacyBillingReadOnlyShell: typeof import('../legacyRetirement.js').createLegacyBillingReadOnlyShell
+let evaluateLegacyRetirementReadiness: typeof import('../legacyRetirement.js').evaluateLegacyRetirementReadiness
+let placeRemoteDriverLane: typeof import('../placement.js').placeRemoteDriverLane
+let recordRemoteDriverLaneState: typeof import('../placement.js').recordRemoteDriverLaneState
+let loadRemoteDriverRegistry: typeof import('../registry.js').loadRemoteDriverRegistry
+let createSelfhostCrossPoolFallbackSelector: typeof import('../selfhostCrossPoolSelector.js').createSelfhostCrossPoolFallbackSelector
+let createSelfhostReturnToRemoteGrantResolver: typeof import('../selfhostCrossPoolSelector.js').createSelfhostReturnToRemoteGrantResolver
 
 interface MockPgState {
   pointers: Map<string, Record<string, unknown>>
@@ -140,31 +135,53 @@ class MockThreeLayerPgPool implements PgTransactionPool {
 
   async connect(): Promise<PgTransactionClient> {
     let txState: MockPgState | null = null
+    const savepoints = new Map<string, MockPgState>()
     return {
       query: async <R extends Record<string, unknown> = Record<string, unknown>>(
         sql: string,
         params: unknown[] = [],
       ): Promise<PgQueryResult<R>> => {
-        const trimmed = sql.trim().toUpperCase()
-        if (trimmed === 'BEGIN') {
+        const normalized = sql.replace(/\s+/g, ' ').trim()
+        const upper = normalized.toUpperCase()
+        if (upper === 'BEGIN') {
           txState = clonePgState(this.state)
+          savepoints.clear()
           return { rows: [], rowCount: 0 }
         }
-        if (trimmed === 'COMMIT') {
+        if (upper === 'COMMIT') {
           if (txState) {
             this.state = txState
             txState = null
           }
+          savepoints.clear()
           return { rows: [], rowCount: 0 }
         }
-        if (trimmed === 'ROLLBACK') {
+        if (upper === 'ROLLBACK') {
           txState = null
+          savepoints.clear()
+          return { rows: [], rowCount: 0 }
+        }
+        if (upper.startsWith('SAVEPOINT ')) {
+          const sp = upper.slice('SAVEPOINT '.length).trim()
+          if (txState) savepoints.set(sp, clonePgState(txState))
+          return { rows: [], rowCount: 0 }
+        }
+        if (upper.startsWith('RELEASE SAVEPOINT ')) {
+          const sp = upper.slice('RELEASE SAVEPOINT '.length).trim()
+          savepoints.delete(sp)
+          return { rows: [], rowCount: 0 }
+        }
+        if (upper.startsWith('ROLLBACK TO SAVEPOINT ')) {
+          const sp = upper.slice('ROLLBACK TO SAVEPOINT '.length).trim()
+          const snap = savepoints.get(sp)
+          if (snap) txState = clonePgState(snap)
           return { rows: [], rowCount: 0 }
         }
         return this.execOn(txState ?? this.state, sql, params) as PgQueryResult<R>
       },
       release: () => {
         txState = null
+        savepoints.clear()
       },
     }
   }
@@ -595,7 +612,7 @@ class MockThreeLayerPgPool implements PgTransactionPool {
   }
 }
 
-function makeCatalogSnapshot(entries: readonly ModelCatalogEntry[]): ModelCatalogSnapshot {
+function makeCatalogSnapshot(entries: readonly ModelCatalogEntry[]): ModelCatalogSnapshotType {
   const pricing = new Map<string, ModelCatalogPricing>()
   for (const e of entries) {
     pricing.set(e.modelId, {
@@ -698,6 +715,51 @@ function matchesLegacyJournalRow(
 }
 
 describe('OCV5-890 B01/B05/B14 production wiring end-to-end verification', () => {
+  before(async () => {
+    ;({ assertFreshCc5Session, cc5SessionBackend } = await import(
+      '../../../../../gateway/src/cc5SessionBackend.js'
+    ))
+    ;({ AntigravityAdapter } = await import(
+      '../../../../../gateway/src/engine/antigravityAdapter.js'
+    ))
+    ;({ ExecEnvLeaseManager, ToolBrokerServer } = await import(
+      '../../../../../gateway/src/execEnv/index.js'
+    ))
+    ;({ AuthorityRejected, ModelAuthorityConsumer } = await import(
+      '../../../../../gateway/src/modelAuthority.js'
+    ))
+    ;({ remotePoolBackendOf } = await import('../../../../../gateway/src/remotePool/types.js'))
+    ;({ remoteV4ResumeId } = await import('../../../../../gateway/src/remotePool/resumeId.js'))
+    ;({ AuthoritySigner } = await import('../../../ws/authoritySigner.js'))
+    ;({ resolveRemotePoolBackendAndSeal } = await import(
+      '../../../ws/userChatBridgeRemotePoolSeal.js'
+    ))
+    ;({ CAPABILITY_SCHEMA_VERSION, ModelCatalogSnapshot } = await import(
+      '../../../billing/modelCatalog.js'
+    ))
+    ;({
+      CODEX_REMOTE_BILLING_RECOVERY_VERSION,
+      REMOTE_DRIVER_V4_BILLING_RECOVERY_VERSION,
+      REMOTE_NATIVE_BILLING_RECOVERY_VERSION,
+    } = await import('../../../billing/remoteNativeBillingIdentity.js'))
+    ;({ PgLogicalModelBindingStore, PgSessionAuthorityStateStore } = await import(
+      '../../../db/threeLayerStateStore.js'
+    ))
+    ;({ buildSelfhostCrossPoolBridgeHooks } = await import(
+      '../../../bootstrap/chatBridgeBootstrap.js'
+    ))
+    ;({ computeProbeFingerprintTs } = await import('../driftCoordinator.js'))
+    ;({
+      LEGACY_BILLING_RECOVERY_VERSIONS,
+      createLegacyBillingReadOnlyShell,
+      evaluateLegacyRetirementReadiness,
+    } = await import('../legacyRetirement.js'))
+    ;({ placeRemoteDriverLane, recordRemoteDriverLaneState } = await import('../placement.js'))
+    ;({ loadRemoteDriverRegistry } = await import('../registry.js'))
+    ;({ createSelfhostCrossPoolFallbackSelector, createSelfhostReturnToRemoteGrantResolver } =
+      await import('../selfhostCrossPoolSelector.js'))
+  })
+
   it('B01 positive 3-turn loop via real resolveRemotePoolBackendAndSeal + placeRemoteDriverLane: Turn 1 remote -> Turn 2 fallback + Turn 2b local reuse (no epoch bump) -> Turn 3 remote recovery with live running lane & honest continuityTier', async () => {
     const pgPool = new MockThreeLayerPgPool()
     const authorityStore = new PgSessionAuthorityStateStore(pgPool)
@@ -1588,6 +1650,28 @@ describe('OCV5-890 B01/B05/B14 production wiring end-to-end verification', () =>
     // 4) B06-R2 real combination:
     //    `released` remote binding (operationId=opId) + `inflight` billing journal referencing ONLY operationId
     //    (NO sessionKey in ctx, NO operationId on session_engine_pointers!) + 0 healthy remote profiles + eligible local CCB!
+    await bindingStore.upsertPoolBinding({
+      logicalModelId: 'claude-opus-4-6',
+      poolKind: 'remote_pool',
+      driverId: 'cc',
+      canonicalModelId: 'claude-opus-4-6-remote',
+      priority: 1,
+      capabilities: {
+        logicalModel: 'claude-opus-4-6',
+        upstreamModelId: 'claude-opus-4-6',
+        supportsVision: true,
+        supportedEfforts: ['low', 'medium', 'high'],
+        defaultEffort: 'medium',
+        supportedServiceTiers: ['standard'],
+        supportsReadOnly: true,
+        supportsConsultTurn: true,
+        supportsHermeticNoTools: true,
+        supportsSwarm: true,
+        supportsAdaptiveThinking: true,
+        contextWindow: 200_000,
+      },
+      enabled: true,
+    })
     pgPool.state.pendingJournals.push({
       userId: String(uid),
       version: REMOTE_DRIVER_V4_BILLING_RECOVERY_VERSION,

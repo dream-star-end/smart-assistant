@@ -12,8 +12,9 @@ import { type DurableCodexBilling, ADVISOR_AGENT_ID } from '@openclaude/protocol
 import {
   CONSULT_INVOCATION_HEADER,
   DELEGATE_CONTEXT_HEADER,
-  hashConsultTurnToken,
+  encodeStoredConsultReceipt,
   inspectConsultTurnToken,
+  matchesStoredConsultReceipt,
 } from './delegateContext.js'
 import type { AgentSession } from './sessionManager.js'
 import { type AgentDef, paths, listTurnTapeRecords } from '@openclaude/storage'
@@ -435,10 +436,9 @@ export async function handleConsultAdvisor(
     ) {
       return this.sendError(res, 401, 'advisor consult requires an immutable turn token')
     }
-    const presentedReceipt = hashConsultTurnToken(String(token))
     const storedReceipt =
       typeof existing.tokenReceipt === 'string' ? existing.tokenReceipt.trim() : ''
-    const receiptMatches = storedReceipt.length > 0 && storedReceipt === presentedReceipt
+    const receiptMatches = matchesStoredConsultReceipt(storedReceipt, String(token), inspected)
     // HMAC-ok: live process may present a same-user row. If a receipt was
     // recorded, it must still be the exact original token hash (no remint).
     // HMAC-fail: only the exact stored receipt recovers; no-receipt rows 401.
@@ -589,7 +589,7 @@ export async function handleConsultAdvisor(
       jobId: null,
       billingRequestId: null,
       state: 'accepted',
-      tokenReceipt: hashConsultTurnToken(String(token)),
+      tokenReceipt: encodeStoredConsultReceipt(String(token), inspected),
     })
     recordedConsultId = inserted.record.consultId
     if (inserted.reused) {

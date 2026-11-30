@@ -1,26 +1,17 @@
 import { CheckCircle2, Globe, Lock, PauseCircle, Plus, Trash2 } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
-import { type SiteEnvVarItem, sitesApi } from "../../lib/sitesApi";
-import type { AuthSession, UserSiteItem, UserSiteVisibility } from "../../lib/types";
+import { type SiteEnvVarItem, type SiteItem, sitesApi } from "../../lib/sitesApi";
+import type { AuthSession, UserSiteVisibility } from "../../lib/types";
 import {
-  Alert,
   Button,
-  Field,
   IconButton,
   Input,
-  Modal,
-  Select,
   Switch,
   useConfirm,
   useToast,
 } from "../ui";
-
-const VISIBILITY_OPTIONS: { value: UserSiteVisibility; label: string }[] = [
-  { value: "public", label: "所有人可访问" },
-  { value: "password", label: "仅口令保护访问" },
-  { value: "disabled", label: "暂停访问（下线）" },
-];
+import { SiteSettingsDialogs, SiteSsoAndSeoSection } from "./SiteSsoAndSeoSection";
 
 export function sharingLabel(v: UserSiteVisibility): string {
   if (v === "public") return "所有人可访问";
@@ -40,12 +31,12 @@ export function SiteSettingsTab({
   onSiteDeleted,
 }: {
   auth: AuthSession;
-  site: UserSiteItem;
+  site: SiteItem;
   baseDomain: string;
   envVars: SiteEnvVarItem[];
   readOnly?: boolean;
-  onSiteUpdated: (site: UserSiteItem) => void;
-  onSiteRenamed: (oldSlug: string, updated: UserSiteItem) => void;
+  onSiteUpdated: (site: SiteItem) => void;
+  onSiteRenamed: (oldSlug: string, updated: SiteItem) => void;
   onEnvVarsChange: (envVars: SiteEnvVarItem[]) => void;
   onSiteDeleted: (slug: string) => void;
 }) {
@@ -565,6 +556,15 @@ export function SiteSettingsTab({
         </div>
       </section>
 
+      <SiteSsoAndSeoSection
+        auth={auth}
+        site={site}
+        baseDomain={baseDomain}
+        readOnly={readOnly}
+        canEditBasic={canEditBasic}
+        onSiteUpdated={onSiteUpdated}
+      />
+
       {isOwner ? (
         <section className="oc-surface-card space-y-4 rounded-2xl p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -584,204 +584,204 @@ export function SiteSettingsTab({
             </Button>
           </div>
 
-        {envVars.length === 0 && !addingEnv ? (
-          <p className="oc-surface-recessed rounded-xl px-4 py-6 text-center text-body text-muted">
-            暂无环境变量 — 点击右上角「添加变量」配置站点所需的参数或 API 密钥。
-          </p>
-        ) : (
-          <div className="space-y-2.5">
-            <div className="hidden grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_56px_40px] items-center gap-3 px-2 text-caption font-medium text-faint sm:grid">
-              <span>键</span>
-              <span>值</span>
-              <span className="text-center">机密</span>
-              <span className="sr-only">操作</span>
-            </div>
+          {envVars.length === 0 && !addingEnv ? (
+            <p className="oc-surface-recessed rounded-xl px-4 py-6 text-center text-body text-muted">
+              暂无环境变量 — 点击右上角「添加变量」配置站点所需的参数或 API 密钥。
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              <div className="hidden grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_56px_40px] items-center gap-3 px-2 text-caption font-medium text-faint sm:grid">
+                <span>键</span>
+                <span>值</span>
+                <span className="text-center">机密</span>
+                <span className="sr-only">操作</span>
+              </div>
 
-            {envVars.map((envVar) => {
-              const busy = envBusyKey === envVar.key;
-              const isReplacing = replacingKey === envVar.key;
-              return (
-                <div
-                  key={envVar.key}
-                  className="oc-surface-recessed grid grid-cols-1 items-center gap-3 rounded-xl p-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_56px_40px]"
-                >
-                  <Input
-                    value={envVar.key}
-                    readOnly
-                    disabled
-                    aria-label={`环境变量名 ${envVar.key}`}
-                    className="font-mono text-body"
-                  />
+              {envVars.map((envVar) => {
+                const busy = envBusyKey === envVar.key;
+                const isReplacing = replacingKey === envVar.key;
+                return (
+                  <div
+                    key={envVar.key}
+                    className="oc-surface-recessed grid grid-cols-1 items-center gap-3 rounded-xl p-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_56px_40px]"
+                  >
+                    <Input
+                      value={envVar.key}
+                      readOnly
+                      disabled
+                      aria-label={`环境变量名 ${envVar.key}`}
+                      className="font-mono text-body"
+                    />
 
-                  <div className="flex items-center gap-2">
-                    {envVar.isSecret ? (
-                      isReplacing ? (
-                        <>
-                          <Input
-                            type="password"
-                            value={replaceValue}
-                            placeholder="输入新的密钥值…"
-                            aria-label={`${envVar.key} 新密钥`}
-                            onChange={(e) => setReplaceValue(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" && replaceValue) {
-                                e.preventDefault();
-                                void saveEnvVar(envVar.key, replaceValue, true);
-                              }
-                            }}
-                          />
+                    <div className="flex items-center gap-2">
+                      {envVar.isSecret ? (
+                        isReplacing ? (
+                          <>
+                            <Input
+                              type="password"
+                              value={replaceValue}
+                              placeholder="输入新的密钥值…"
+                              aria-label={`${envVar.key} 新密钥`}
+                              onChange={(e) => setReplaceValue(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" && replaceValue) {
+                                  e.preventDefault();
+                                  void saveEnvVar(envVar.key, replaceValue, true);
+                                }
+                              }}
+                            />
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              disabled={busy || !replaceValue}
+                              onClick={() => void saveEnvVar(envVar.key, replaceValue, true)}
+                            >
+                              保存
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => {
+                                setReplacingKey(null);
+                                setReplaceValue("");
+                              }}
+                            >
+                              取消
+                            </Button>
+                          </>
+                        ) : (
                           <Button
+                            variant="secondary"
                             size="sm"
-                            variant="primary"
-                            disabled={busy || !replaceValue}
-                            onClick={() => void saveEnvVar(envVar.key, replaceValue, true)}
-                          >
-                            保存
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
+                            className="rounded-full"
+                            disabled={readOnly || busy}
                             onClick={() => {
-                              setReplacingKey(null);
+                              setReplacingKey(envVar.key);
                               setReplaceValue("");
                             }}
                           >
-                            取消
+                            替换密钥
                           </Button>
-                        </>
+                        )
                       ) : (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        className="rounded-full"
-                        disabled={readOnly || busy}
-                        onClick={() => {
-                          setReplacingKey(envVar.key);
-                          setReplaceValue("");
-                        }}
-                      >
-                        替换密钥
-                      </Button>
-                    )
-                  ) : (
-                    <Input
-                      value={plainEdits[envVar.key] ?? envVar.value ?? ""}
-                      disabled={readOnly || busy}
-                        aria-label={`${envVar.key} 值`}
-                        onChange={(e) =>
-                          setPlainEdits((prev) => ({ ...prev, [envVar.key]: e.target.value }))
-                        }
-                        onBlur={() => {
-                          const nextVal = plainEdits[envVar.key] ?? "";
-                          if (nextVal !== (envVar.value ?? "")) {
-                            void saveEnvVar(envVar.key, nextVal, false);
+                        <Input
+                          value={plainEdits[envVar.key] ?? envVar.value ?? ""}
+                          disabled={readOnly || busy}
+                          aria-label={`${envVar.key} 值`}
+                          onChange={(e) =>
+                            setPlainEdits((prev) => ({ ...prev, [envVar.key]: e.target.value }))
                           }
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
+                          onBlur={() => {
                             const nextVal = plainEdits[envVar.key] ?? "";
                             if (nextVal !== (envVar.value ?? "")) {
                               void saveEnvVar(envVar.key, nextVal, false);
                             }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              const nextVal = plainEdits[envVar.key] ?? "";
+                              if (nextVal !== (envVar.value ?? "")) {
+                                void saveEnvVar(envVar.key, nextVal, false);
+                              }
+                            }
+                          }}
+                        />
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 sm:justify-center">
+                      <span className="text-caption text-muted sm:hidden">机密</span>
+                      <Switch
+                        checked={envVar.isSecret}
+                        disabled={readOnly || busy || envVar.isSecret}
+                        aria-label={`${envVar.key} 设为机密`}
+                        onCheckedChange={(checked) => {
+                          if (checked && !envVar.isSecret) {
+                            void saveEnvVar(
+                              envVar.key,
+                              plainEdits[envVar.key] ?? envVar.value ?? "",
+                              true,
+                            );
                           }
                         }}
                       />
-                    )}
-                  </div>
+                    </div>
 
+                    <div className="flex justify-end sm:justify-center">
+                      <IconButton
+                        variant="ghost"
+                        size="sm"
+                        disabled={readOnly || busy}
+                        aria-label={`删除环境变量 ${envVar.key}`}
+                        onClick={() => void removeEnvVar(envVar.key, envVar.isSecret)}
+                      >
+                        <Trash2 size={15} className="text-muted" aria-hidden="true" />
+                      </IconButton>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {addingEnv && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (newEnvKey.trim()) {
+                      void saveEnvVar(newEnvKey.trim(), newEnvVal, newEnvSecret);
+                    }
+                  }}
+                  className="oc-surface-card grid grid-cols-1 items-center gap-3 rounded-xl p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_56px_auto]"
+                >
+                  <Input
+                    value={newEnvKey}
+                    placeholder="DEEPSEEK_API_KEY"
+                    aria-label="新环境变量名"
+                    className="font-mono text-body"
+                    onChange={(e) => setNewEnvKey(e.target.value)}
+                  />
+                  <Input
+                    type={newEnvSecret ? "password" : "text"}
+                    value={newEnvVal}
+                    placeholder="输入变量值…"
+                    aria-label="新环境变量值"
+                    onChange={(e) => setNewEnvVal(e.target.value)}
+                  />
                   <div className="flex items-center justify-between gap-2 sm:justify-center">
                     <span className="text-caption text-muted sm:hidden">机密</span>
                     <Switch
-                      checked={envVar.isSecret}
-                      disabled={readOnly || busy || envVar.isSecret}
-                      aria-label={`${envVar.key} 设为机密`}
-                      onCheckedChange={(checked) => {
-                        if (checked && !envVar.isSecret) {
-                          void saveEnvVar(
-                            envVar.key,
-                            plainEdits[envVar.key] ?? envVar.value ?? "",
-                            true,
-                          );
-                        }
-                      }}
+                      checked={newEnvSecret}
+                      aria-label="新变量设为机密"
+                      onCheckedChange={setNewEnvSecret}
                     />
                   </div>
-
-                  <div className="flex justify-end sm:justify-center">
-                    <IconButton
-                      variant="ghost"
+                  <div className="flex items-center justify-end gap-1.5">
+                    <Button
+                      type="submit"
                       size="sm"
-                      disabled={readOnly || busy}
-                      aria-label={`删除环境变量 ${envVar.key}`}
-                      onClick={() => void removeEnvVar(envVar.key, envVar.isSecret)}
+                      variant="primary"
+                      disabled={envBusyKey !== null || !newEnvKey.trim()}
                     >
-                      <Trash2 size={15} className="text-muted" aria-hidden="true" />
-                    </IconButton>
+                      保存
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setAddingEnv(false);
+                        setNewEnvKey("");
+                        setNewEnvVal("");
+                      }}
+                    >
+                      取消
+                    </Button>
                   </div>
-                </div>
-              );
-            })}
-
-            {addingEnv && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (newEnvKey.trim()) {
-                    void saveEnvVar(newEnvKey.trim(), newEnvVal, newEnvSecret);
-                  }
-                }}
-                className="oc-surface-card grid grid-cols-1 items-center gap-3 rounded-xl p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_56px_auto]"
-              >
-                <Input
-                  value={newEnvKey}
-                  placeholder="DEEPSEEK_API_KEY"
-                  aria-label="新环境变量名"
-                  className="font-mono text-body"
-                  onChange={(e) => setNewEnvKey(e.target.value)}
-                />
-                <Input
-                  type={newEnvSecret ? "password" : "text"}
-                  value={newEnvVal}
-                  placeholder="输入变量值…"
-                  aria-label="新环境变量值"
-                  onChange={(e) => setNewEnvVal(e.target.value)}
-                />
-                <div className="flex items-center justify-between gap-2 sm:justify-center">
-                  <span className="text-caption text-muted sm:hidden">机密</span>
-                  <Switch
-                    checked={newEnvSecret}
-                    aria-label="新变量设为机密"
-                    onCheckedChange={setNewEnvSecret}
-                  />
-                </div>
-                <div className="flex items-center justify-end gap-1.5">
-                  <Button
-                    type="submit"
-                    size="sm"
-                    variant="primary"
-                    disabled={envBusyKey !== null || !newEnvKey.trim()}
-                  >
-                    保存
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => {
-                      setAddingEnv(false);
-                      setNewEnvKey("");
-                      setNewEnvVal("");
-                    }}
-                  >
-                    取消
-                  </Button>
-                </div>
-              </form>
-            )}
-          </div>
-        )}
-      </section>
+                </form>
+              )}
+            </div>
+          )}
+        </section>
       ) : (
         <section className="oc-surface-card space-y-2 rounded-2xl p-5">
           <h3 className="text-section font-semibold text-fg">环境变量</h3>
@@ -812,138 +812,36 @@ export function SiteSettingsTab({
         </section>
       )}
 
-      <Modal
-        open={renameOpen}
-        onOpenChange={(next) => !next && setRenameOpen(false)}
-        title="更改站点 URL"
-        size="sm"
-      >
-        <form onSubmit={(e) => void submitRename(e)} className="space-y-4">
-          {renameErr && <Alert tone="danger">{renameErr}</Alert>}
-          <Field
-            label="新的子域名前缀"
-            hint={`完整访问地址：https://${slugDraft.trim().toLowerCase() || site.slug}.${baseDomain}。重命名会同步保留 SQLite 数据和环境变量。`}
-          >
-            <Input
-              value={slugDraft}
-              onChange={(e) => setSlugDraft(e.target.value)}
-              placeholder="my-awesome-site"
-              className="font-mono"
-            />
-          </Field>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="ghost" onClick={() => setRenameOpen(false)}>
-              取消
-            </Button>
-            <Button type="submit" variant="primary" disabled={renaming || !slugDraft.trim()}>
-              {renaming ? "更改中…" : "确认更改"}
-            </Button>
-          </div>
-        </form>
-      </Modal>
-
-      <Modal
-        open={domainOpen}
-        onOpenChange={(next) => !next && setDomainOpen(false)}
-        title="自定义域名"
-        size="sm"
-      >
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void saveCustomDomain(domainDraft.trim() || null);
-          }}
-          className="space-y-4"
-        >
-          {domainErr && <Alert tone="danger">{domainErr}</Alert>}
-          <Field
-            label="域名"
-            hint={`请在你的域名 DNS 服务商中添加一条 CNAME 记录指向 ${primaryHost}。`}
-          >
-            <Input
-              value={domainDraft}
-              onChange={(e) => setDomainDraft(e.target.value)}
-              placeholder="app.example.com"
-              className="font-mono"
-            />
-          </Field>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            {site.customDomain ? (
-              <Button
-                type="button"
-                variant="ghost"
-                disabled={savingDomain}
-                onClick={() => void saveCustomDomain(null)}
-                className="text-danger"
-              >
-                移除绑定
-              </Button>
-            ) : (
-              <span />
-            )}
-            <div className="flex gap-2">
-              <Button type="button" variant="ghost" onClick={() => setDomainOpen(false)}>
-                取消
-              </Button>
-              <Button type="submit" variant="primary" disabled={savingDomain}>
-                {savingDomain ? "保存中…" : "保存"}
-              </Button>
-            </div>
-          </div>
-        </form>
-      </Modal>
-
-      <Modal
-        open={shareOpen}
-        onOpenChange={(next) => !next && setShareOpen(false)}
-        title="共享设置"
-        size="sm"
-      >
-        <form onSubmit={(e) => void submitShare(e)} className="space-y-4">
-          {shareErr && <Alert tone="danger">{shareErr}</Alert>}
-          <Field label="访问权限">
-            <Select
-              value={shareVisibility}
-              onValueChange={(v) => setShareVisibility(v as UserSiteVisibility)}
-              options={VISIBILITY_OPTIONS}
-            />
-          </Field>
-          {shareVisibility === "password" && (
-            <Field
-              label="访问口令（4–128 位）"
-              hint={site.visibility === "password" ? "留空则保留当前访问口令" : undefined}
-            >
-              <Input
-                type="password"
-                value={sharePassword}
-                onChange={(e) => setSharePassword(e.target.value)}
-                placeholder={
-                  site.visibility === "password" ? "留空保持原口令不变" : "输入 4–128 位访问口令"
-                }
-              />
-            </Field>
-          )}
-          <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2.5">
-            <div>
-              <p className="text-body font-medium text-fg">SPA 单页应用路由</p>
-              <p className="text-caption text-muted">未匹配静态文件时回退到 index.html</p>
-            </div>
-            <Switch
-              checked={shareSpaMode}
-              onCheckedChange={setShareSpaMode}
-              aria-label="启用 SPA 单页应用路由"
-            />
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="ghost" onClick={() => setShareOpen(false)}>
-              取消
-            </Button>
-            <Button type="submit" variant="primary" disabled={savingShare}>
-              {savingShare ? "保存中…" : "保存"}
-            </Button>
-          </div>
-        </form>
-      </Modal>
+      <SiteSettingsDialogs
+        site={site}
+        primaryHost={primaryHost}
+        baseDomain={baseDomain}
+        renameOpen={renameOpen}
+        onCloseRename={() => setRenameOpen(false)}
+        slugDraft={slugDraft}
+        onSlugDraftChange={setSlugDraft}
+        renaming={renaming}
+        renameErr={renameErr}
+        onSubmitRename={(e) => void submitRename(e)}
+        domainOpen={domainOpen}
+        onCloseDomain={() => setDomainOpen(false)}
+        domainDraft={domainDraft}
+        onDomainDraftChange={setDomainDraft}
+        savingDomain={savingDomain}
+        domainErr={domainErr}
+        onSaveCustomDomain={(val) => void saveCustomDomain(val)}
+        shareOpen={shareOpen}
+        onCloseShare={() => setShareOpen(false)}
+        shareVisibility={shareVisibility}
+        onShareVisibilityChange={setShareVisibility}
+        sharePassword={sharePassword}
+        onSharePasswordChange={setSharePassword}
+        shareSpaMode={shareSpaMode}
+        onShareSpaModeChange={setShareSpaMode}
+        savingShare={savingShare}
+        shareErr={shareErr}
+        onSubmitShare={(e) => void submitShare(e)}
+      />
 
       {confirmDialogEl}
     </div>

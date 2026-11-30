@@ -32,12 +32,15 @@ import {
   PendingHookEvaluationTracker, ToolBrokerApprovalCoordinator, ToolBrokerBridgeRegistry,
   checkHookSessionPolicyList, computeMcpEffectiveTimeout, denyHookResponse, evaluateHookShellAndPolicy,
   isSpilledBlobRefOutput, mapMcpResultHttpStatus, readAuthorizedSpillSlice,
-  type GatewayToolBrokerRuntimeOptions, type HookEvaluateInput, type HookEvaluateResult,
-  type McpExecuteInput, type McpExecuteResult, type SpillReadInput, type SpillReadResult,
+  type GatewayToolBrokerRuntimeOptions as BaseGatewayToolBrokerRuntimeOptions, type HookEvaluateInput,
+  type HookEvaluateResult, type McpExecuteInput, type McpExecuteResult, type SpillReadInput, type SpillReadResult,
   type ToolBrokerApprovalBridge, type ToolBrokerApprovalCardContext, type ToolBrokerPermissionResponseInput,
 } from './toolBrokerApprovals.js'
 import { BrokerBashJobManager } from './toolBrokerBashJobs.js'
-import { registerDefaultBrokerLocalTools } from './toolBrokerLocalTools.js'
+import {
+  ActiveTurnKeepaliveRegistry, DEFAULT_TURN_KEEPALIVE_INTERVAL_MS,
+  buildDefaultBrokerToolEnv, buildScrubbedSessionToolEnv, registerDefaultBrokerLocalTools,
+} from './toolBrokerLocalTools.js'
 import {
   SessionLeaseStore, SpillOwnershipStore, TOOL_BROKER_APPROVAL_REQUEST_PREFIX,
   TOOL_BROKER_HOOK_TOKEN_PREFIX, TOOL_BROKER_MCP_TOKEN_PREFIX, TurnScopedTokenStore,
@@ -46,12 +49,17 @@ import {
   type TurnScopedBrokerTokenClaims, type TurnTokenRevokedEvent,
 } from './toolBrokerSessionStore.js'
 
+export interface GatewayToolBrokerRuntimeOptions extends BaseGatewayToolBrokerRuntimeOptions {
+  readonly turnKeepaliveIntervalMs?: number
+}
+
 export {
-  TOOL_BROKER_APPROVAL_REQUEST_PREFIX, TOOL_BROKER_HOOK_TOKEN_PREFIX, TOOL_BROKER_MCP_TOKEN_PREFIX,
-  parseToolBrokerApprovalDecision, scrubToolBrokerEnv,
+  DEFAULT_TURN_KEEPALIVE_INTERVAL_MS, TOOL_BROKER_APPROVAL_REQUEST_PREFIX,
+  TOOL_BROKER_HOOK_TOKEN_PREFIX, TOOL_BROKER_MCP_TOKEN_PREFIX,
+  buildScrubbedSessionToolEnv, parseToolBrokerApprovalDecision, scrubToolBrokerEnv,
 }
 export type {
-  GatewayToolBrokerRuntimeOptions, HookEvaluateInput, HookEvaluateResult, McpExecuteInput, McpExecuteResult,
+  HookEvaluateInput, HookEvaluateResult, McpExecuteInput, McpExecuteResult,
   SpillReadInput, SpillReadResult, ToolBrokerApprovalBridge, ToolBrokerApprovalCardContext,
   ToolBrokerPermissionResponseInput, TurnScopedBrokerTokenClaims,
 }
@@ -97,6 +105,7 @@ export class GatewayToolBrokerRuntime {
   private readonly approvals: ToolBrokerApprovalCoordinator
   private readonly bridgeRegistry: ToolBrokerBridgeRegistry
   private readonly pendingHooks = new PendingHookEvaluationTracker()
+  private readonly turnKeepalives: ActiveTurnKeepaliveRegistry
   private readonly activeCallWorkspaceCwd = new Map<string, string>()
   private unregisterAntigravityHook: (() => void) | null = null
   private unregisterEfficiencyHook: (() => void) | null = null
@@ -119,11 +128,8 @@ export class GatewayToolBrokerRuntime {
       1,
       Math.floor(opts.detachedFallbackAfterMs ?? TOOL_BROKER_DEFAULT_DETACHED_FALLBACK_MS),
     )
-    this.baseToolEnv = opts.baseToolEnv ?? {
-      HOME: homeDir,
-      PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-      LANG: 'C.UTF-8',
-    }
+    this.baseToolEnv = opts.baseToolEnv ?? buildDefaultBrokerToolEnv(homeDir)
+    this.turnKeepalives = new ActiveTurnKeepaliveRegistry(opts.turnKeepaliveIntervalMs)
     this.turnTokens = new TurnScopedTokenStore({
       secret: randomBytes(32),
       clock: this.clock,
@@ -138,7 +144,10 @@ export class GatewayToolBrokerRuntime {
     })
     this.spillStore = new ToolBrokerDiskSpillStore(this.walDir)
     this.spillOwners = new SpillOwnershipStore(this.walDir, this.clock)
-    this.bashJobs = new BrokerBashJobManager(this.clock)
+    this.bashJobs = new BrokerBashJobManager(this.clock, {
+      survivableStdioDir: join(this.walDir, 'bash-job-logs'),
+      envId: this.execEnvId,
+    })
     this.approvals = new ToolBrokerApprovalCoordinator({
       approvalBridge: opts.approvalBridge,
       detachedFallbackAfterMs,
@@ -204,43 +213,32 @@ export class GatewayToolBrokerRuntime {
     return loadActionPolicy(this.actionPolicyPath ? { policyPath: this.actionPolicyPath } : undefined)
   }
 
+  get activeTurnKeepaliveCount(): number { return this.turnKeepalives.activeCount }
+
   registerAsAntigravityHookProvider(): () => void {
     this.unregisterAntigravityHook?.()
     this.unregisterAntigravityHook = registerAntigravityBrokerHookProvider(
       (req): AntigravityBrokerHookBinding => {
         const scope = this.turnTokens.allocateTurnScope(req.sessionKey)
         const base = {
-          sessionKey: req.sessionKey,
-          mode: req.mode,
-          turnEpoch: scope.turnEpoch,
-          turnId: scope.turnId,
-          workspaceCwd: req.workspaceCwd,
+          sessionKey: req.sessionKey, mode: req.mode, turnEpoch: scope.turnEpoch,
+          turnId: scope.turnId, workspaceCwd: req.workspaceCwd,
         }
         const hook = this.issueTurnHookToken(base)
         const mcp = req.mode === 'hermetic_no_tools' ? null : this.issueTurnMcpToken(base)
+        const renew = () => this.renewActiveTurnToken(hook.claims.tokenId) !== null
+        const stopKeepalive = this.turnKeepalives.start(req.sessionKey, scope.turnId, renew)
         return {
-          brokerUrl: `http://127.0.0.1:${req.gatewayPort}`,
-          hookToken: hook.token,
+          brokerUrl: `http://127.0.0.1:${req.gatewayPort}`, hookToken: hook.token,
           ...(mcp ? { mcpToken: mcp.token } : {}),
-          leaseId: hook.lease.leaseId,
-          turnId: scope.turnId,
-          credDir: this.credDir,
-          mode: hook.claims.mode,
-          trackCredFile: (p: string) => {
-            hook.trackCredFile(p)
-            mcp?.trackCredFile(p)
-          },
-          revoke: () => {
-            hook.revoke()
-            mcp?.revoke()
-          },
+          leaseId: hook.lease.leaseId, turnId: scope.turnId, credDir: this.credDir, mode: hook.claims.mode,
+          trackCredFile: (p: string) => { hook.trackCredFile(p); mcp?.trackCredFile(p) },
+          renew,
+          revoke: () => { stopKeepalive(); hook.revoke(); mcp?.revoke() },
         }
       },
     )
-    return () => {
-      this.unregisterAntigravityHook?.()
-      this.unregisterAntigravityHook = null
-    }
+    return () => { this.unregisterAntigravityHook?.(); this.unregisterAntigravityHook = null }
   }
 
   registerAsEfficiencyHookProvider(): () => void {
@@ -248,16 +246,8 @@ export class GatewayToolBrokerRuntime {
     const resolvedCredRoot = resolve(this.credDir)
     this.unregisterEfficiencyHook = registerEfficiencyBrokerHookProvider(
       async (req): Promise<EfficiencyBrokerHookBinding> => {
-        const mode: ExecutionPolicyMode = req.hermeticNoTools
-          ? 'hermetic_no_tools'
-          : req.readOnly
-            ? 'read_only'
-            : 'normal'
-        const issued = this.issueTurnHookToken({
-          sessionKey: req.sessionKey,
-          mode,
-          workspaceCwd: req.workspaceCwd,
-        })
+        const mode: ExecutionPolicyMode = req.hermeticNoTools ? 'hermetic_no_tools' : req.readOnly ? 'read_only' : 'normal'
+        const issued = this.issueTurnHookToken({ sessionKey: req.sessionKey, mode, workspaceCwd: req.workspaceCwd })
         let hookTokenFile = join(this.credDir, `${issued.claims.tokenId}.tok`)
         if (req.tokenFilePath) {
           const candidate = resolve(req.tokenFilePath)
@@ -271,13 +261,16 @@ export class GatewayToolBrokerRuntime {
           throw err
         }
         issued.trackCredFile(hookTokenFile)
-        return { brokerUrl: `http://127.0.0.1:${req.gatewayPort}`, hookTokenFile, revoke: () => issued.revoke() }
+        const stopKeepalive = this.turnKeepalives.start(
+          req.sessionKey, issued.claims.turnId, () => this.renewActiveTurnToken(issued.claims.tokenId) !== null,
+        )
+        return {
+          brokerUrl: `http://127.0.0.1:${req.gatewayPort}`, hookTokenFile,
+          revoke: () => { stopKeepalive(); issued.revoke() },
+        }
       },
     )
-    return () => {
-      this.unregisterEfficiencyHook?.()
-      this.unregisterEfficiencyHook = null
-    }
+    return () => { this.unregisterEfficiencyHook?.(); this.unregisterEfficiencyHook = null }
   }
 
   registerAsRemoteLaneBrokerProvider(): () => void {
@@ -381,14 +374,8 @@ export class GatewayToolBrokerRuntime {
       input.mode ?? 'normal',
     )
     const issued = this.turnTokens.issue({
-      kind,
-      sessionKey: input.sessionKey,
-      lease,
-      mode: effectiveMode,
-      turnEpoch: input.turnEpoch,
-      turnId: input.turnId,
-      ttlMs: input.ttlMs,
-      workspaceCwd: resolvedCwd,
+      kind, sessionKey: input.sessionKey, lease, mode: effectiveMode,
+      turnEpoch: input.turnEpoch, turnId: input.turnId, ttlMs: input.ttlMs, workspaceCwd: resolvedCwd,
     })
     return { ...issued, lease }
   }
@@ -646,6 +633,7 @@ export class GatewayToolBrokerRuntime {
   }
 
   private handleTurnTokenRevoked(scope: TurnTokenRevokedEvent): void {
+    if (scope.turnFullyRevoked) this.turnKeepalives.stop(scope.sessionKey, scope.turnId)
     const grantScope = scope.turnFullyRevoked ? undefined : scope.tokenId
     const reason = 'TOOL_BROKER_TURN_TOKEN_REVOKED'
     if (scope.turnFullyRevoked || scope.kind === 'hook') {
@@ -775,6 +763,7 @@ export class GatewayToolBrokerRuntime {
   }
 
   dispose(): void {
+    this.turnKeepalives.disposeAll()
     this.unregisterAntigravityHook?.()
     this.unregisterAntigravityHook = null
     this.unregisterEfficiencyHook?.()

@@ -16,23 +16,29 @@ const CODE_ROOT = fileURLToPath(new URL('../../../../../', import.meta.url))
 const UUID_RE = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 
 export const V4_VERIFICATION_WORKER_DIST = 'packages/gateway/dist/remotePool/verificationWorker.js'
-const PINNED_V4_RUNTIME_FILES = [
+const REMOTE_POOL_DIST_BASES = [
+  'verificationWorkerHost', 'relay', 'sshTransport', 'driverWorkerClient',
+  'remoteEngineAdapter', 'containerLane', 'observationGate', 'resumeId', 'toolCatalog', 'types',
+] as const
+const EXEC_ENV_DIST_BASES = [
+  'remoteToolHost', 'remoteToolCatalog', 'remoteToolPrimitives', 'remoteNodeMemory', 'remoteResumeId',
+] as const
+export const PINNED_V4_RUNTIME_FILES: readonly string[] = [
   V4_VERIFICATION_WORKER_DIST,
-  'packages/gateway/dist/remotePool/verificationWorkerHost.js',
-  'packages/gateway/dist/remotePool/relay.js',
-  'packages/gateway/dist/remotePool/sshTransport.js',
-  'packages/gateway/dist/remotePool/driverWorkerClient.js',
-  'packages/gateway/dist/remotePool/remoteEngineAdapter.js',
-  'packages/gateway/dist/remotePool/containerLane.js',
-  'packages/gateway/dist/remotePool/observationGate.js',
-  'packages/gateway/dist/remotePool/resumeId.js',
-  'packages/gateway/dist/remotePool/types.js',
+  ...REMOTE_POOL_DIST_BASES.map((m) => `packages/gateway/dist/remotePool/${m}.js`),
+  ...EXEC_ENV_DIST_BASES.map((m) => `packages/gateway/dist/execEnv/${m}.js`),
   'packages/gateway/dist/cc5ToolHost.js',
   'packages/gateway/dist/codexCommissioningWire.js',
   'scripts/agent-remote/cc5-toolhost-supervisor.py',
   'scripts/ocv5-289/box_keeper.py',
   'claude-code-best/dist/cli-node.js',
-] as const
+]
+
+export interface ProveVerificationRuntimeDeps {
+  readonly runDocker?: (args: string[], maxBuffer?: number) => Promise<string>
+  readonly codeRoot?: string
+  readonly requireRootMountOwner?: boolean
+}
 
 function need(condition: unknown, code = 'REMOTE_VERIFICATION_RUNTIME_INVALID'): asserts condition {
   if (!condition) throw new Error(code)
@@ -51,8 +57,12 @@ export interface VerificationRuntimeProof {
 
 export async function proveVerificationRuntime(
   dockerId: string,
+  deps: ProveVerificationRuntimeDeps = {},
 ): Promise<VerificationRuntimeProof> {
-  const inspectRaw = await runDocker(['inspect', dockerId])
+  const execDocker = deps.runDocker ?? runDocker
+  const codeRoot = deps.codeRoot ?? CODE_ROOT
+  const requireRootMountOwner = deps.requireRootMountOwner ?? true
+  const inspectRaw = await execDocker(['inspect', dockerId])
   const info = (JSON.parse(inspectRaw) as Array<Record<string, any>>)[0]
   need(
     info?.Id === dockerId &&
@@ -69,12 +79,14 @@ export async function proveVerificationRuntime(
     typeof mount.Source === 'string' && realpathSync(mount.Source) === mount.Source,
     'REMOTE_VERIFICATION_RUNTIME_MOUNT',
   )
-  for (let p = mount.Source as string; p !== '/'; p = join(p, '..')) {
-    const st = lstatSync(p)
-    need(
-      st.isDirectory() && !st.isSymbolicLink() && st.uid === 0 && (st.mode & 0o022) === 0,
-      'REMOTE_VERIFICATION_RUNTIME_OWNER',
-    )
+  if (requireRootMountOwner) {
+    for (let p = mount.Source as string; p !== '/'; p = join(p, '..')) {
+      const st = lstatSync(p)
+      need(
+        st.isDirectory() && !st.isSymbolicLink() && st.uid === 0 && (st.mode & 0o022) === 0,
+        'REMOTE_VERIFICATION_RUNTIME_OWNER',
+      )
+    }
   }
 
   const manifestRaw = readFileSync(join(mount.Source, 'MANIFEST.json'))
@@ -90,14 +102,14 @@ export async function proveVerificationRuntime(
       const source = name.replace('/dist/', '/src/').replace(/\.js$/, '.ts')
       if (name !== 'claude-code-best/dist/cli-node.js') {
         need(
-          evidenceHash(readFileSync(join(CODE_ROOT, source))) ===
+          evidenceHash(readFileSync(join(codeRoot, source))) ===
             evidenceHash(readFileSync(join(mount.Source, source))),
           'REMOTE_VERIFICATION_RUNTIME_REBUILD_REQUIRED',
         )
       }
     } else {
       need(
-        evidenceHash(readFileSync(join(CODE_ROOT, name))) === actual,
+        evidenceHash(readFileSync(join(codeRoot, name))) === actual,
         'REMOTE_VERIFICATION_RUNTIME_REBUILD_REQUIRED',
       )
     }
@@ -107,7 +119,7 @@ export async function proveVerificationRuntime(
   const pyScript =
     'import hashlib,json,pathlib,sys; files=json.loads(sys.argv[1]); ' +
     "print(json.dumps({p:hashlib.sha256((pathlib.Path('/opt/openclaude')/p).read_bytes()).hexdigest() for p in files}))"
-  const actualRaw = await runDocker([
+  const actualRaw = await execDocker([
     'exec',
     '--user',
     '1000',

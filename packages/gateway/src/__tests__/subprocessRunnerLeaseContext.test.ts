@@ -4,7 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { SubprocessRunner } from '../subprocessRunner.js'
-import { DELEGATE_CONTEXT_TTL_MS, verifyDelegateContextToken } from '../delegateContext.js'
+import {
+  DELEGATE_CONTEXT_TTL_MS,
+  hashConsultTurnToken,
+  inspectConsultTurnToken,
+  resolveConsultTokenReceipt,
+  verifyDelegateContextToken,
+} from '../delegateContext.js'
 
 test('successful same-turn lease renewal rolls the caller token beyond 24h without changing identity', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'oc-lease-caller-'))
@@ -40,7 +46,7 @@ test('successful same-turn lease renewal rolls the caller token beyond 24h witho
   }
 })
 
-test('rolling lease renewal preserves the immutable advisor receipt token', async () => {
+test('rolling lease renewal rolls v2 advisor token past 24h while preserving immutable turn receipt and traceId', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'oc-lease-advisor-'))
   const originalNow = Date.now
   let now = 1_780_000_000_000
@@ -56,11 +62,19 @@ test('rolling lease renewal preserves the immutable advisor receipt token', asyn
     internals.delegateContextFile = join(dir, 'delegate-context')
     runner.setConsultTurn({ turnKey: 'b'.repeat(64), turnIndex: 7, configVersion: 'config-v1' })
     internals.refreshDelegateContext('a'.repeat(32))
-    const original = readFileSync(internals.delegateContextFile, 'utf8')
-    now += 30 * 60_000
+    const original = readFileSync(internals.delegateContextFile, 'utf8').trim()
+    const originalReceipt = hashConsultTurnToken(original)
+    now += 24 * 60 * 60_000
+    assert.equal(verifyDelegateContextToken(original, now), null)
     await runner.updateTurnLease('renewed')
-    assert.equal(readFileSync(internals.delegateContextFile, 'utf8'), original)
-    assert.equal(verifyDelegateContextToken(original, now)?.v, 2)
+    const renewedRaw = readFileSync(internals.delegateContextFile, 'utf8').trim()
+    const inspected = inspectConsultTurnToken(renewedRaw, now)!
+    assert.equal(inspected.hmacOk, true)
+    assert.equal(inspected.claims.v, 2)
+    assert.equal(inspected.claims.exp, now + DELEGATE_CONTEXT_TTL_MS)
+    assert.equal(inspected.claims.traceId, 'a'.repeat(32))
+    assert.equal(inspected.claims.turnKey, 'b'.repeat(64))
+    assert.equal(resolveConsultTokenReceipt(renewedRaw, inspected), originalReceipt)
   } finally {
     Date.now = originalNow
     rmSync(dir, { recursive: true, force: true })

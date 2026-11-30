@@ -94,6 +94,11 @@
       "authorityEngine": "antigravity",
       "driverVersion": "1.0.0",
       "module": "drivers/antigravity.py",
+      "helperModules": [
+        "drivers/antigravity_deny_native.py",
+        "drivers/antigravity_host.py",
+        "drivers/antigravity_probe.py"
+      ],
       "runnerMode": "stream-json-stdio",
       "slice": "oc-antigravity.slice",
       "sliceMemoryMiB": 4096,

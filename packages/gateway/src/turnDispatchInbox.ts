@@ -1,21 +1,10 @@
-import { canonicalUserFailureCode } from '@openclaude/protocol'
+import {
+  extractTurnFailureCode,
+  readStagedDispatchFailureCode,
+  sanitizeStoredTurnFailureCode,
+} from './turnFailureCodeExtractor.js'
 /**
- * turnDispatchInbox(容器侧)—— durable turn dispatch 的执行准入 + 去重权威封装。
- *
- * 方案:docs/rfcs/RFC-v5-durable-turn-dispatch.md §3 / §4 / §7。三块职责:
- *
- *   1. DispatchAuthorityConsumer —— 验签 master 铸的 `__oc_dispatch` 票据,断言
- *      身份/连接/帧体 hash,产出 descriptor 挂 WeakMap(信任模型与 modelAuthority 同构)。
- *   2. 状态机封装 —— queued → running → sink_staged → terminal;异常出口 CAS rejected。
- *      单一权威落在 storage turn_dispatch_inbox;本文件只知道"哪些 fromState 合法"。
- *   3. boot recovery —— 开放新 ingress 前单飞跑完(§3):queued→rejected;running→
- *      recovery_pending→①本地 retry queue 有同 dispatch→sink_staged;②master 三态查询;
- *      none→确定性 synthetic crashed tape。严禁用"内存空/超时"推断 negative proof。
- *
- * 与 model authority 的边界:两张票据共用同一 Ed25519 keyring / 同一 canonical 编码
- * (protocol),但 kind 域隔离('dispatch-authority' vs 'model_authority')。dispatch
- * 不需要 replay cache —— **durable inbox 本身就是 at-most-once 去重权威**(I2),重复
- * 帧只会读到现有行,不会二次执行。
+ * turnDispatchInbox(容器侧)—— durable turn dispatch 准入、状态机与恢复权威(RFC §3/§4/§7)。
  */
 
 import {
@@ -409,27 +398,45 @@ export function inboxRunning(input: {
 export function inboxSinkStaged(
   key: LogicalKey,
   now?: number,
+  failureInput?: unknown,
 ): Promise<TurnDispatchInboxRow | null> {
+  const userFailureCode = extractTurnFailureCode(failureInput)
   return casTurnDispatchState({
     ...key,
     fromStates: ['running', 'recovery_pending'],
     toState: 'sink_staged',
     ...(now !== undefined ? { now } : {}),
+    ...(userFailureCode ? { userFailureCode } : {}),
   })
 }
 
-/** sink_staged/running → terminal(master ACK)。 */
-export function inboxTerminal(
+/** sink_staged/running → terminal(master ACK; crashed/failed 自动回填归一化 user_failure_code)。 */
+export async function inboxTerminal(
   key: LogicalKey,
   outcome: TurnDispatchInboxOutcome,
   now?: number,
+  failureInput?: unknown,
 ): Promise<TurnDispatchInboxRow | null> {
+  let userFailureCode =
+    failureInput !== undefined
+      ? extractTurnFailureCode(failureInput, { fallbackForCrash: outcome === 'crashed' })
+      : undefined
+  if (!userFailureCode && outcome === 'crashed') {
+    const existing = await getTurnDispatchByLogicalKey(key.userId, key.sessionId, key.clientMessageId)
+    if (!sanitizeStoredTurnFailureCode(existing?.userFailureCode)) {
+      const staged = existing
+        ? await readStagedDispatchFailureCode(existing.dispatchId, existing.attemptNo)
+        : undefined
+      userFailureCode = staged ?? 'RUNNER_CRASHED'
+    }
+  }
   return casTurnDispatchState({
     ...key,
     fromStates: ['sink_staged', 'running', 'recovery_pending'],
     toState: 'terminal',
     outcome,
     ...(now !== undefined ? { now } : {}),
+    ...(userFailureCode ? { userFailureCode } : {}),
   })
 }
 
@@ -437,33 +444,32 @@ export function inboxTerminal(
 export function inboxSinkStageFailed(
   key: LogicalKey,
   now?: number,
+  failureInput?: unknown,
 ): Promise<TurnDispatchInboxRow | null> {
+  const userFailureCode = extractTurnFailureCode(failureInput) ?? 'SINK_STAGE_FAILED'
   return casTurnDispatchState({
     ...key,
     fromStates: ['running', 'sink_staged', 'recovery_pending'],
     toState: 'sink_stage_failed',
+    userFailureCode,
     ...(now !== undefined ? { now } : {}),
   })
 }
 
-/**
- * 异常出口:queued → rejected(not_accepted)。
- * INSERT queued 成功后任何 enqueue/beginClientTurn 异常必须走这里(不留给 boot);
- * boot recovery 对残留 queued 也用它收敛。
- */
+/** 异常出口:queued → rejected(not_accepted)。 */
 export function inboxReject(
   key: LogicalKey,
   now?: number,
-  userFailureCode?: string,
+  userFailureCode?: unknown,
 ): Promise<TurnDispatchInboxRow | null> {
-  const canonical = canonicalUserFailureCode(userFailureCode)
+  const normalized = extractTurnFailureCode(userFailureCode)
   return casTurnDispatchState({
     ...key,
     fromStates: ['queued'],
     toState: 'rejected',
     outcome: 'not_accepted',
     ...(now !== undefined ? { now } : {}),
-    ...(canonical ? { userFailureCode: canonical } : {}),
+    ...(normalized ? { userFailureCode: normalized } : {}),
   })
 }
 
@@ -566,21 +572,33 @@ async function withRowByDispatch<T>(
 }
 
 /** sink stageDurable 成功(running → sink_staged),dispatchId 键。 */
-export function inboxSinkStagedByDispatch(
+export async function inboxSinkStagedByDispatch(
   dispatchId: string,
   attemptNo: number,
+  failureInput?: unknown,
 ): Promise<TurnDispatchInboxRow | null> {
-  return withRowByDispatch(dispatchId, attemptNo, (key) => inboxSinkStaged(key))
+  const hinted =
+    failureInput !== undefined
+      ? failureInput
+      : await readStagedDispatchFailureCode(dispatchId, attemptNo)
+  return withRowByDispatch(dispatchId, attemptNo, (key) => inboxSinkStaged(key, undefined, hinted))
 }
 
 /** master ACK(→ terminal),dispatchId 键。 */
-export function inboxTerminalByDispatch(
+export async function inboxTerminalByDispatch(
   dispatchId: string,
   attemptNo: number,
   status: 'completed' | 'interrupted' | 'crashed',
+  failureInput?: unknown,
 ): Promise<TurnDispatchInboxRow | null> {
+  const hinted =
+    failureInput !== undefined
+      ? failureInput
+      : status === 'crashed'
+        ? await readStagedDispatchFailureCode(dispatchId, attemptNo)
+        : undefined
   return withRowByDispatch(dispatchId, attemptNo, (key) =>
-    inboxTerminal(key, outcomeFromTapeStatus(status)),
+    inboxTerminal(key, outcomeFromTapeStatus(status), undefined, hinted),
   )
 }
 
@@ -588,28 +606,22 @@ export function inboxTerminalByDispatch(
 export function inboxSinkStageFailedByDispatch(
   dispatchId: string,
   attemptNo: number,
+  failureInput?: unknown,
 ): Promise<TurnDispatchInboxRow | null> {
-  return withRowByDispatch(dispatchId, attemptNo, (key) => inboxSinkStageFailed(key))
+  return withRowByDispatch(dispatchId, attemptNo, (key) =>
+    inboxSinkStageFailed(key, undefined, failureInput),
+  )
 }
 
-/**
- * M-R1-1(R3)— master ACK 落 inbox terminal 的**去重安全**收口。sink 同步(onAck)/ 延迟(onDispatchAck)
- * 两条回调共用,返回「终态是否确认」:确认 → 调用方删 durable entry;未确认 → **保留 entry** 退避重试。
- *
- * 铁律:CAS 返回 null **绝不**当成功删 entry。null 有两类:
- *   - 行已是目标 terminal(同 outcome,别人/上一轮先落)→ 幂等成功 true;
- *   - 行缺失 / 仍 queued / recovery_pending 外的非 from-state / sink_stage_failed / rejected / 异 outcome
- *     → false,保留 entry(否则「文件已删、行永停非终态」= sink_staged 永不收敛)。
- * 写抛异常由调用方 catch 归 false(同样保留 + 依赖周期 recovery)。
- */
+/** master ACK 落 inbox terminal 的去重安全收口(确认后调用方才删 durable entry)。 */
 export async function resolveInboxTerminalAck(
   dispatchId: string,
   attemptNo: number,
   status: 'completed' | 'interrupted' | 'crashed',
+  failureInput?: unknown,
 ): Promise<boolean> {
-  const applied = await inboxTerminalByDispatch(dispatchId, attemptNo, status)
+  const applied = await inboxTerminalByDispatch(dispatchId, attemptNo, status, failureInput)
   if (applied) return true
-  // CAS 落空:回读行判幂等(唯一允许 true 的 null 分支)。
   const current = await getTurnDispatchByDispatchId(dispatchId, attemptNo)
   return current?.state === 'terminal' && current.outcome === outcomeFromTapeStatus(status)
 }
@@ -863,7 +875,7 @@ export async function runDurableDispatchAdmission(input: {
     input.sendReceipt(admitted.row)
     await input.dispatch()
   } catch (error) {
-    dispatchFailureCode = canonicalUserFailureCode(error instanceof Error ? error.message : undefined)
+    dispatchFailureCode = extractTurnFailureCode(error)
     throw error
   } finally {
     try {
@@ -1007,7 +1019,8 @@ async function recoverOneRow(
 
   // ① 本地 retry queue 有同 dispatch/attempt entry → tape 已 stage,补 sink_staged。
   if (await deps.retryQueueHasDispatch(row.dispatchId, row.attemptNo)) {
-    if (await inboxSinkStaged(key, now())) stats.sinkStaged++
+    const stagedCode = await readStagedDispatchFailureCode(row.dispatchId, row.attemptNo)
+    if (await inboxSinkStaged(key, now(), stagedCode)) stats.sinkStaged++
     return
   }
 
@@ -1015,29 +1028,21 @@ async function recoverOneRow(
   const result = await deps.queryMasterTapeState(row.dispatchId, row.attemptNo)
   const state = result.state
   if (state === 'finalized') {
-    // master 已收全 tape(内容不丢)→ 本地直接终态。M1:按 master 返回的精确 tapeStatus
-    // 映射 outcome(completed/interrupted/crashed);旧 master 不带 status → 保守 completed。
-    // 只收敛本地去重态,不覆盖 master 侧已 materialize 的内容。
     const outcome = outcomeFromTapeStatus(result.tapeStatus ?? 'completed')
     if (await inboxTerminal(key, outcome, now())) stats.terminal++
     return
   }
   if (state === 'partial') {
-    // 部分 part 已上传但未 finalize:不生成异 hash tape(会与残留 part 冲突)→ manual。
-    if (await inboxSinkStageFailed(key, now())) stats.sinkStageFailed++
+    if (await inboxSinkStageFailed(key, now(), 'SINK_STAGE_FAILED')) stats.sinkStageFailed++
     deps.onManualReconcile?.(row, 'partial_tape_on_boot')
     return
   }
   if (state === 'unreachable') {
-    // 保持 recovery_pending 重试,禁止推断(fail-closed I2)。
     stats.recoveryPending++
     return
   }
 
   if (result.dispatchLeaseActive !== false && result.gatewayShutdownEvidence !== true) {
-    // none + 活 lease:master 仍可能有一个刚受理/刚 accepted 的执行方,不能把
-    // "尚无 tape"当作进程已死。缺字段同样 fail-closed(滚动期间老 master)。
-    // 有停机证据时允许合成:accepted 租约本就不续,lease_until 残留不能挡 SERVICE_RESTART。
     stats.recoveryPending++
     if (result.dispatchLeaseActive === true) stats.leaseDeferred++
     return
@@ -1046,14 +1051,14 @@ async function recoverOneRow(
   // none:master 无任何 part → 构造确定性 synthetic crashed tape → stage → sink_staged。
   try {
     await deps.stageSyntheticCrashedTape(row)
-    if (await inboxSinkStaged(key, now())) stats.sinkStaged++
+    if (await inboxSinkStaged(key, now(), 'SERVICE_RESTART')) stats.sinkStaged++
   } catch (err) {
     log.error(
       'turn dispatch boot recovery: synthetic crashed tape stage failed',
       { dispatchId: row.dispatchId },
       err,
     )
-    if (await inboxSinkStageFailed(key, now())) stats.sinkStageFailed++
+    if (await inboxSinkStageFailed(key, now(), err)) stats.sinkStageFailed++
     deps.onManualReconcile?.(row, 'synthetic_stage_failed')
   }
 }
@@ -1063,24 +1068,13 @@ async function recoverOneRow(
 // ---------------------------------------------------------------------------
 
 export interface RejectIfAbsentResult {
-  /** 本次是否新插了 rejected 墓碑(false = 已有行 / dispatch_id 撞了别的逻辑键)。 */
   inserted: boolean
   state: TurnDispatchInboxState | null
   outcome: TurnDispatchInboxOutcome | null
   userFailureCode?: string
-  /** MINOR ①:逻辑键不存在但 (dispatch_id, attempt_no) 撞了**别的**逻辑键(master 契约破坏)。
-   *  为 true 时 inserted=false 且 state/outcome=null —— 调用方据此明确判"未插墓碑因身份冲突",
-   *  绝不误当作"已落 negative proof"。 */
   conflict: boolean
 }
 
-/**
- * reject-if-absent(§3 端点 / reconciler rejecting 分支):有行返状态;无行插 rejected。
- * payloadHash 无从由 master 提供(它没有帧体)→ 用逻辑键即可;墓碑的 payload_hash 记空占位。
- *
- * MINOR ①:storage 层现在在 dispatch_id 撞别的逻辑键时返回 { inserted:false, row:null, conflict:true }
- * (不再谎报 inserted:true);这里把 conflict 透传出去供端点/reconciler 明确分流。
- */
 export async function rejectTurnDispatchIfAbsent(input: {
   userId: string
   sessionId: string
@@ -1098,7 +1092,7 @@ export async function rejectTurnDispatchIfAbsent(input: {
     payloadHash: '',
     ...(input.now !== undefined ? { now: input.now } : {}),
   })
-  const canonical = canonicalUserFailureCode(res.row?.userFailureCode)
+  const canonical = sanitizeStoredTurnFailureCode(res.row?.userFailureCode)
   return {
     inserted: res.inserted,
     state: res.row?.state ?? null,
@@ -1129,17 +1123,9 @@ export interface TurnDispatchStateResponse {
   outcome: TurnDispatchInboxOutcome | null
   dispatchId: string | null
   attemptNo: number | null
-  /** Present only for an attachment-total rejection. Omitted otherwise so old clients stay compatible. */
   userFailureCode?: string
 }
 
-/**
- * B4(R3)— GET /internal/v3/turn-dispatch-state 的响应形状**单一权威**(纯函数,可断言)。
- * 行缺失(row===null)= 容器 durable inbox 无该 dispatch 的**权威 negative signal** → `state:'absent'`
- * (不是 `null`!)。master 侧 containerDispatchClient 据 'absent' 对 accepted 行走 manual_reconcile
- * (行消失 = 财务/执行归宿歧义);若回 `null`,client parseStateBody 解析失败误当 error 无限重试,
- * accepted 孤儿永不收敛。`found` 仍保留(true=行在)供调用方双保险。
- */
 export function buildTurnDispatchStateResponse(
   row: TurnDispatchInboxRow | null,
 ): TurnDispatchStateResponse {
@@ -1150,14 +1136,10 @@ export function buildTurnDispatchStateResponse(
     dispatchId: row?.dispatchId ?? null,
     attemptNo: row?.attemptNo ?? null,
   }
-  const canonical = canonicalUserFailureCode(row?.userFailureCode)
+  const canonical = sanitizeStoredTurnFailureCode(row?.userFailureCode)
   if (canonical) body.userFailureCode = canonical
   return body
 }
-
-// ---------------------------------------------------------------------------
-// turn_dispatch_receipt 控制帧(§3.b)—— bridge 据此 CAS accepted 放下 lease
-// ---------------------------------------------------------------------------
 
 export interface TurnDispatchReceiptFrame {
   type: 'outbound.control.turn_dispatch_receipt'
@@ -1174,18 +1156,12 @@ export interface TurnDispatchReceiptFrame {
 
 const RECEIPT_TURN_KEY_RE = /^[0-9a-f]{64}$/
 
-/**
- * B2:构造 turn_dispatch_receipt 控制帧。**首次受理(INSERT queued fsync 成功)后立即回发**,
- * bridge 收到 state='queued' 即 CAS dispatch accepted 并放下 lease;重复帧及 running 回执回发现有行状态
- * (并在已派生合法 64-hex turnKey 时附带回传,供 master 为全引擎绑定 turn_dispatches.turn_key)。
- * 纯函数(ts 由调用方注入)→ 可断言帧形状,尤其"首次受理即 state=queued"。
- */
 export function buildTurnDispatchReceiptFrame(
   ctx: Pick<DispatchTurnContext, 'dispatchId' | 'attemptNo' | 'sessionId' | 'clientMessageId'>,
   row: (Pick<TurnDispatchInboxRow, 'state' | 'outcome' | 'userFailureCode'> & { turnKey?: string | null }) | null | undefined,
   ts: number,
 ): TurnDispatchReceiptFrame {
-  const canonical = canonicalUserFailureCode(row?.userFailureCode)
+  const canonical = sanitizeStoredTurnFailureCode(row?.userFailureCode)
   const turnKey = typeof row?.turnKey === 'string' && RECEIPT_TURN_KEY_RE.test(row.turnKey) ? row.turnKey : undefined
   return {
     type: 'outbound.control.turn_dispatch_receipt',

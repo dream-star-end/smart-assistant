@@ -1,20 +1,13 @@
 @import "tailwindcss";
 @import "@fontsource-variable/inter";
-
-/* ── Design tokens exposed to Tailwind (utilities like bg-bg, text-fg…) ── */
 @theme {
-  /* 中文回退:苹果 / Windows 照旧先命中 PingFang / 雅黑;鸿蒙、小米、安卓和 Linux 没有这两款时
-     依次落到 HarmonyOS Sans / MiSans / 思源黑体(商业重度用户在鸿蒙浏览器上,UI-SPEC §1.0)。
-     不引入网络中文字体(体积太大);Inter 仍排第一,只负责拉丁字母和数字。 */
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
     "PingFang SC", "Microsoft YaHei", "HarmonyOS Sans SC", "MiSans", "Noto Sans SC",
     "Source Han Sans SC", sans-serif;
   --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
-
   --color-bg: var(--bg);
   --color-surface: var(--surface);
   --color-sidebar: var(--sidebar);
-  /* 侧栏选中项「浮起卡片」：浅色=白卡 + 发丝描边阴影；深色=半透白面 + 内描边（SIDEBAR-R1）。 */
   --color-sidebar-active: var(--sidebar-active);
   --shadow-sidebar-active: var(--sidebar-active-shadow);
   --shadow-sidebar-btn: var(--sidebar-btn-shadow);
@@ -33,52 +26,24 @@
   --color-bubble: var(--bubble);
   --color-danger: var(--danger);
   --color-danger-soft: var(--danger-soft);
-  /* 压在 bg-danger 填充块上的前景(Button danger 等)。暗色 --danger 为前景用途调亮过,
-     白字只有 3.07:1,故明暗各配一档,与 --accent-fg / --primary-fg 同族(shell 审计 S-03)。 */
   --color-danger-fg: var(--danger-fg);
   --color-success: var(--success);
   --color-success-soft: var(--success-soft);
-  /* 压在 bg-success 填充块上的前景（iui/状态按钮等）。暗色 --success(#42c282) 配白字仅 ~2.3:1，配深底 #141416 达 8.4:1（OCV5-838）。 */
   --color-success-fg: var(--success-fg);
   --color-warning: var(--warning);
   --color-warning-soft: var(--warning-soft);
-  /* 压在 bg-warning / bg-status-attention 填充块上的前景（如 StatusPill 问号圆点）。
-     暗色 --warning(#e0a03a) 配白字仅 2.27:1，配近黑 #15151c 达 8.01:1（OCV5-817）。 */
   --color-warning-fg: var(--warning-fg);
   --color-info: var(--info);
   --color-info-soft: var(--info-soft);
-  /* Gemini/M3 expressive accent layer (tonal strong + on-accent foreground) */
   --color-accent-strong: var(--accent-strong);
   --color-accent-fg: var(--accent-fg);
-  /* 品牌色(logo/「从」字方块/营销品牌时刻)。刻意**不**走 :root/.dark 双主题变量:
-     它是品牌标识而非语义色,深浅主题下都是同一个绿;压在品牌绿上的深墨同理。
-     发光 shadow 单列 --shadow-brand-glow(BrandMark glow 态专用)。 */
   --color-brand: #c7ff64;
   --color-brand-fg: #0a0b09;
   --shadow-brand-glow: 0 0 30px rgba(199, 255, 100, 0.16);
-  /* interaction tokens */
   --color-ring: var(--ring);
-  /* code surface (CodeBlock background) — tokenised, no longer hard-coded */
   --color-code: var(--code);
-  /* 控件边界(输入框/下拉/可点边框)。--border 是分隔线用色,在 --bg 上只有
-     1.16:1,当控件边界时输入框几乎看不见 —— 两种用途必须分开取色。 */
   --color-border-control: var(--border-control);
-  /* 骨架屏底色。原先复用 --hover(浅色 4% 墨),合成后对白底仅 ≈1.05:1,
-     等于骨架本身是隐形的。 */
   --color-skeleton: var(--skeleton);
-
-  /* ── 排版语义档位 ────────────────────────────────────────────────────
-     管理中心/市场这类紧凑工作面的字号唯一权威。存在的理由:全前端曾有
-     1551 处 `text-[Npx]` 任意值、30 个不同字号,其中 10–13.5px 之间挤了 8 档
-     (10/10.5/11/11.5/12/12.5/13/13.5)——半像素差异形不成层次,只制造不一致。
-     这里收敛为 5 档 + 1 个受限档,每档靠"字号 + 使用语义"区分,字重由使用处按
-     语义配(不进 scale,避免组合爆炸)。
-
-     ⚠️ 刻意**不**重定义 Tailwind 原厂的 text-xs/sm/base/lg:`ui/Input.tsx` 的
-     `text-base md:text-sm` 是防 iOS 聚焦缩放的专门设计(iOS Safari 在输入框
-     字号 <16px 时放大整页且不回弹)。把 text-base 改小会让全站输入框同时失守,
-     正是 CronPanel 手抄 `text-[13px]` 已经造成过的那个 bug。新增语义名是唯一
-     安全的收敛路径。 */
   --text-title: 15px;
   --text-title--line-height: 1.4;
   --text-section: 13.5px;
@@ -89,15 +54,8 @@
   --text-meta--line-height: 1.5;
   --text-caption: 11px;
   --text-caption--line-height: 1.45;
-  /* 受限档:仅角标/序号等确无空间处。10px 与 10.5px 的存量任意值统一收编到本档
-     (半像素差异不构成层次,只会制造不一致);新代码仍不得新增,优先用 caption。
-     ⚠️ 刻意不把 text-lg 重定义为 16px(designTokens.test 也禁止)—— Tailwind v4 默认主题的 text-lg(18px)已有 11 处
-     真实标题用法(admin PageHeader / MediaTaskCenter / MissionReplay / MemoryPanel),
-     在这里覆盖成 16px 会把这些页面标题全部悄悄缩小。text-[16px] 存量保持任意值,
-     待单独定名(如 --text-lead)后再收敛。 */
   --text-micro: 10px;
   --text-micro--line-height: 1.4;
-
   --radius-xl2: 28px;
   --radius-2xl: 22px;
   --radius-xl: 22px;
@@ -106,13 +64,9 @@
   --radius-sm: 9px;
   --radius-xs: 6px;
   --radius-full: 999px;
-
   --shadow-soft: var(--shadow-soft-val);
   --shadow-pop: var(--shadow-pop-val);
   --shadow-float: var(--shadow-float-val);
-
-  /* Motion — Material 3 "emphasized" easings give Gemini-grade momentum;
-     spring is the ChatGPT-style settle already used by .animate-in. */
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --ease-emphasized: cubic-bezier(0.2, 0, 0, 1);
   --ease-emphasized-decel: cubic-bezier(0.05, 0.7, 0.1, 1);
@@ -120,9 +74,6 @@
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* 状态色别名的工具类(bg-status-running / text-status-failed …,UI-SPEC §4.1 / §4.3)。
-   用 inline:工具类直接引用 var(--status-*),在使用处求值 —— 营销页这类局部换肤容器里
-   也取到容器自己的状态色,不会继承根上已经算好的值。 */
 @theme inline {
   --color-status-running: var(--status-running);
   --color-status-attention: var(--status-attention);
@@ -131,8 +82,6 @@
   --color-status-idle: var(--status-idle);
 }
 
-/* ── Light (default) — Warm-Neutral: airy warm-paper canvas, deep ink primary,
-   warm terracotta interactive accent (all pairs WCAG AA ≥4.5:1) ── */
 :root {
   color-scheme: light;
   --bg: #faf9f6;
@@ -152,9 +101,8 @@
   --border-control: #87837b;
   --fg: #18181b;
   --muted: #5c5a54;
-  /* 语义色一律按「前景优先」定档:每个值都满足 vs surface / bg / sidebar ≥4.5 且 vs 自身 -soft 徽章底 ≥4.5。 */
-  --faint: #6a6760; /* 暖灰 AA 校准: vs surface 5.64 / bg 5.36 / sidebar 5.03 / hover@sidebar 4.66 */
-  --accent: #a5421c; /* 暖陶土 AA 校准(#C2562D 族压深): vs surface 6.14 / bg 5.84 / soft@surface 5.48 / soft@sidebar 4.91 */
+  --faint: #6a6760;
+  --accent: #a5421c;
   --accent-soft: #a5421c14;
   --accent-strong: #8d3716;
   --accent-fg: #ffffff;
@@ -172,24 +120,18 @@
   --warning-fg: #ffffff;
   --info: #1358c7;
   --info-soft: #1358c714;
-  /* 焦点环取实色 ≥3:1(WCAG 非文本对比)。 */
   --ring: #a5421c;
   --skeleton: #e6e4dd;
   --code: #f6f5f0;
-  /* brand moments only — grad-cta endpoints kept dark enough for white text ≥4.5:1 */
   --aurora: linear-gradient(135deg, #f3d5c5 0%, #f2e2cc 45%, #e7d5c9 100%);
   --grad-cta: linear-gradient(120deg, #b54b24 0%, #983c1a 100%);
-  /* 进行中状态字流光(.oc-live-status-shine):写字面值避免继承污染深色容器。 */
   --shine-base: #5c5a54;
   --shine-peak: #b5b0a6;
-  /* 状态语义别名(UI-SPEC §4.3,lib/ui/statusTone.ts)。 */
   --status-running: var(--accent);
   --status-attention: var(--warning);
   --status-done: var(--success);
   --status-failed: var(--danger);
   --status-idle: var(--faint);
-  /* 集中 11 档语义 z-index 层级阶梯（OCV5-847 / docs/UI_DESIGN_SYSTEM.md）：
-     明确区分页内浮层与 Radix Portal 菜单，确保 Portal 菜单严格高于全屏查看器/弹窗/抽屉。 */
   --z-base: 0;
   --z-sticky: 10;
   --z-sidebar: 20;
@@ -203,8 +145,6 @@
   --z-toast: 100;
 }
 
-/* ── Dark — Warm-Neutral: deep charcoal-ink canvas, elevated warm slate,
-   luminous terracotta accent (all pairs WCAG AA ≥4.5:1) ── */
 .dark {
   color-scheme: dark;
   --bg: #141416;
@@ -224,7 +164,7 @@
   --border-control: #75726c;
   --fg: #f2f0ec;
   --muted: #9e9b95;
-  --faint: #918e88; /* 暖灰 AA 校准: vs elevated 4.85 / surface 5.26 / hover@surface 4.52 */
+  --faint: #918e88;
   --shine-base: var(--faint);
   --shine-peak: var(--fg);
   --accent: #df7e59;
@@ -259,966 +199,155 @@
 
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
-/* #root 用动态视口高(dvh):移动端 100vh 含浏览器工具栏区,会比可视视口高 → 整页可下滑
-   露出输入框下方空白。100dvh = 当前可视高度;100vh 作不支持 dvh 时的回退(同属性后者覆盖,
-   末个有效值生效)。iOS Safari 截图/地址栏/键盘显隐时 100dvh 与 visual viewport
-   offset 仍会短暂抖动,React 侧用 visualViewport 写入 CSS var 作最终权威。 */
-/* 顶部 toast 轨道的顶距(components/ui/Toast.tsx `top-[var(--oc-toast-top)]`)。
-   有顶栏时由顶栏实测下沿写入(Toast.tsx useToastAnchor):手机顶栏会折成两行,固定值会压住第二行
-   (UI-SPEC §1.1 C6)。这里是没有顶栏登记时的默认值 = 原来的 4rem 顶距 + 轨道原有的
-   header-safe-t 内边距(0.625rem + 安全区),位置与改动前一致。原先 Toast.tsx 写死 top-16,
-   与头部高度两处各写各的(shell 审计 S-20),不要再去 Toast.tsx 里改 top-*。 */
 :root { --oc-toast-top: calc(4.625rem + env(safe-area-inset-top, 0px)); }
-#root {
-  position: fixed;
-  top: var(--oc-visual-offset-top, 0px);
-  right: 0;
-  bottom: auto;
-  left: 0;
-  width: 100%;
-  height: 100vh;
-  height: 100dvh;
-  height: var(--oc-visual-height, 100dvh);
-  overflow: hidden;
-}
-body {
-  background: var(--bg);
-  color: var(--fg);
-  font-family: var(--font-sans);
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
-  font-synthesis-weight: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  /* #root 已 position: fixed; overflow: hidden; 此处仅禁橡皮筋回弹，避免 body overflow:hidden 触发全站布局告警。 */
-  overscroll-behavior: none;
-}
-
+#root { position: fixed; top: var(--oc-visual-offset-top, 0px); right: 0; bottom: auto; left: 0; width: 100%; height: 100vh; height: 100dvh; height: var(--oc-visual-height, 100dvh); overflow: hidden; }
+body { background: var(--bg); color: var(--fg); font-family: var(--font-sans); font-feature-settings: "cv02", "cv03", "cv04", "cv11"; font-synthesis-weight: none; text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; overscroll-behavior: none; }
 * { scrollbar-color: color-mix(in srgb, var(--fg) 18%, transparent) transparent; }
 *::-webkit-scrollbar { width: 7px; height: 7px; }
-*::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--fg) 16%, transparent);
-  border-radius: 999px;
-  border: 1.5px solid transparent;
-  background-clip: padding-box;
-}
+*::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--fg) 16%, transparent); border-radius: 999px; border: 1.5px solid transparent; background-clip: padding-box; }
 *::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--fg) 28%, transparent); }
 *::-webkit-scrollbar-track { background: transparent; }
-
 @layer components {
-  /* DropdownMenuContent 默认高度上限:老 WebView 回退 vh,现代浏览器走 min(80dvh, radix 可用高);
-     置于 @layer components 使调用方任何 @layer utilities 的 max-h-* 仍能无冲突覆盖。 */
-  .oc-dropdown-max-h {
-    max-height: min(80vh, var(--radix-dropdown-menu-content-available-height));
-    max-height: min(80dvh, var(--radix-dropdown-menu-content-available-height));
-  }
-
-  /* ── Clarvy Atelier — Tactile Editorial Craftsmanship 材质系统 (OCV5-822) ──
-     所有材质全部基于语义 token + color-mix 构建，明暗双主题与局部换肤容器天然兼容。
-     全部置于 @layer components，使组件调用处的 @layer utilities 可无冲突覆盖。 */
-
-  /* 1. 精雕卡片面：发丝描边 + 顶部 1px 内高光 + 接触/环境双层景深 */
-  .oc-surface-card {
-    background-color: var(--surface);
-    border: 1px solid color-mix(in srgb, var(--fg) 9%, transparent);
-    box-shadow:
-      0 1px 2px color-mix(in srgb, var(--fg) 4.5%, transparent),
-      0 4px 14px -4px color-mix(in srgb, var(--fg) 5.5%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.82);
-  }
-  .dark .oc-surface-card {
-    border-color: color-mix(in srgb, var(--fg) 10%, transparent);
-    box-shadow:
-      0 1px 2px rgba(0, 0, 0, 0.36),
-      0 6px 20px -6px rgba(0, 0, 0, 0.48),
-      inset 0 1px 0 color-mix(in srgb, var(--fg) 8%, transparent);
-  }
-
-  /* 2. 交互卡片悬停质感：微抬升 -1px + 暖陶土微光描边 + 景深柔和加深 */
-  .oc-surface-card-hover {
-    transition:
-      transform 180ms var(--ease-spring),
-      border-color 180ms var(--ease-standard),
-      box-shadow 200ms var(--ease-standard),
-      background-color 150ms var(--ease-standard);
-  }
+  .oc-dropdown-max-h { max-height: min(80vh, var(--radix-dropdown-menu-content-available-height)); max-height: min(80dvh, var(--radix-dropdown-menu-content-available-height)); }
+  .oc-surface-card { background-color: var(--surface); border: 1px solid color-mix(in srgb, var(--fg) 9%, transparent); box-shadow: 0 1px 2px color-mix(in srgb, var(--fg) 4.5%, transparent), 0 4px 14px -4px color-mix(in srgb, var(--fg) 5.5%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.82); }
+  .dark .oc-surface-card { border-color: color-mix(in srgb, var(--fg) 10%, transparent); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.36), 0 6px 20px -6px rgba(0, 0, 0, 0.48), inset 0 1px 0 color-mix(in srgb, var(--fg) 8%, transparent); }
+  .oc-surface-card-hover { transition: transform 180ms var(--ease-spring), border-color 180ms var(--ease-standard), box-shadow 200ms var(--ease-standard), background-color 150ms var(--ease-standard); }
   @media (hover: hover) {
-    .oc-surface-card-hover:hover {
-      transform: translateY(-1px);
-      border-color: color-mix(in srgb, var(--accent) 30%, var(--border-strong));
-      box-shadow:
-        0 2px 6px color-mix(in srgb, var(--fg) 6%, transparent),
-        0 10px 26px -6px color-mix(in srgb, var(--accent) 10%, color-mix(in srgb, var(--fg) 9%, transparent)),
-        inset 0 1px 0 rgba(255, 255, 255, 0.9);
-    }
-    .dark .oc-surface-card-hover:hover {
-      border-color: color-mix(in srgb, var(--accent) 36%, var(--border-strong));
-      box-shadow:
-        0 3px 8px rgba(0, 0, 0, 0.45),
-        0 14px 32px -8px rgba(0, 0, 0, 0.62),
-        0 0 0 1px color-mix(in srgb, var(--accent) 14%, transparent),
-        inset 0 1px 0 rgba(255, 255, 255, 0.09);
-    }
+    .oc-surface-card-hover:hover { transform: translateY(-1px); border-color: color-mix(in srgb, var(--accent) 30%, var(--border-strong)); box-shadow: 0 2px 6px color-mix(in srgb, var(--fg) 6%, transparent), 0 10px 26px -6px color-mix(in srgb, var(--accent) 10%, color-mix(in srgb, var(--fg) 9%, transparent)), inset 0 1px 0 rgba(255, 255, 255, 0.9); }
+    .dark .oc-surface-card-hover:hover { border-color: color-mix(in srgb, var(--accent) 36%, var(--border-strong)); box-shadow: 0 3px 8px rgba(0, 0, 0, 0.45), 0 14px 32px -8px rgba(0, 0, 0, 0.62), 0 0 0 1px color-mix(in srgb, var(--accent) 14%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.09); }
   }
-  .oc-surface-card-hover:active {
-    transform: translateY(0) scale(0.994);
-  }
-
-  /* 3. 磨砂玻璃浮层：半透表面 + 高饱和背景虚化 + 发丝高光边框 */
-  .oc-surface-glass {
-    background-color: color-mix(in srgb, var(--surface) 80%, transparent);
-    -webkit-backdrop-filter: blur(14px) saturate(1.4);
-    backdrop-filter: blur(14px) saturate(1.4);
-    border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
-    box-shadow:
-      0 2px 8px color-mix(in srgb, var(--fg) 5%, transparent),
-      0 12px 32px -8px color-mix(in srgb, var(--fg) 9%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.72);
-  }
-  .dark .oc-surface-glass {
-    background-color: color-mix(in srgb, var(--elevated) 78%, transparent);
-    border-color: color-mix(in srgb, var(--fg) 12%, transparent);
-    box-shadow:
-      0 4px 12px rgba(0, 0, 0, 0.42),
-      0 16px 38px -8px rgba(0, 0, 0, 0.56),
-      inset 0 1px 0 rgba(255, 255, 255, 0.085);
-  }
-
-  /* 4. 微凹槽容器：分段控件轨道、搜索底槽、代码块顶栏、数据井 */
-  .oc-surface-recessed {
-    background-color: color-mix(in srgb, var(--fg) 4%, var(--bg));
-    border: 1px solid color-mix(in srgb, var(--fg) 7.5%, transparent);
-    box-shadow:
-      inset 0 1px 2px color-mix(in srgb, var(--fg) 6%, transparent),
-      0 1px 0 rgba(255, 255, 255, 0.65);
-  }
-  .dark .oc-surface-recessed {
-    background-color: color-mix(in srgb, var(--bg) 62%, var(--surface));
-    border-color: color-mix(in srgb, var(--fg) 8%, transparent);
-    box-shadow:
-      inset 0 1px 3px rgba(0, 0, 0, 0.44),
-      0 1px 0 rgba(255, 255, 255, 0.04);
-  }
-
-  /* 5. 雕塑感浮层面板：Popover / Dropdown / Modal / Sheet 专用 */
-  .oc-surface-popover {
-    background-color: var(--elevated);
-    border: 1px solid color-mix(in srgb, var(--fg) 11%, transparent);
-    box-shadow:
-      var(--shadow-pop),
-      inset 0 1px 0 rgba(255, 255, 255, 0.78);
-  }
-  .dark .oc-surface-popover {
-    border-color: color-mix(in srgb, var(--fg) 13%, transparent);
-    box-shadow:
-      var(--shadow-pop),
-      inset 0 1px 0 color-mix(in srgb, var(--fg) 8%, transparent);
-  }
-
-  /* 6. 精致圆角方形图标徽章容器：光学居中 + 轻柔染色底 + 1px 内环高光 */
-  .oc-icon-badge {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    border-radius: var(--radius-sm);
-    background-color: color-mix(in srgb, var(--fg) 5.5%, var(--surface));
-    color: var(--muted);
-    box-shadow:
-      inset 0 0 0 1px color-mix(in srgb, var(--fg) 9%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.7),
-      0 1px 2px color-mix(in srgb, var(--fg) 4%, transparent);
-  }
-  .dark .oc-icon-badge {
-    background-color: color-mix(in srgb, var(--fg) 7%, var(--surface));
-    box-shadow:
-      inset 0 0 0 1px color-mix(in srgb, var(--fg) 11%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.07);
-  }
-  .oc-icon-badge-accent {
-    background-color: color-mix(in srgb, var(--accent) 11%, var(--surface));
-    color: var(--accent);
-    box-shadow:
-      inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.5),
-      0 1px 2px color-mix(in srgb, var(--accent) 8%, transparent);
-  }
-  .dark .oc-icon-badge-accent {
-    background-color: color-mix(in srgb, var(--accent) 16%, var(--surface));
-    box-shadow:
-      inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  }
-  .oc-icon-badge-success {
-    background-color: color-mix(in srgb, var(--success) 11%, var(--surface));
-    color: var(--success);
-    box-shadow:
-      inset 0 0 0 1px color-mix(in srgb, var(--success) 22%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.5),
-      0 1px 2px color-mix(in srgb, var(--success) 8%, transparent);
-  }
-  .dark .oc-icon-badge-success {
-    background-color: color-mix(in srgb, var(--success) 16%, var(--surface));
-    box-shadow:
-      inset 0 0 0 1px color-mix(in srgb, var(--success) 28%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  }
-  .oc-icon-badge-warning {
-    background-color: color-mix(in srgb, var(--warning) 11%, var(--surface));
-    color: var(--warning);
-    box-shadow:
-      inset 0 0 0 1px color-mix(in srgb, var(--warning) 24%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.5),
-      0 1px 2px color-mix(in srgb, var(--warning) 8%, transparent);
-  }
-  .dark .oc-icon-badge-warning {
-    background-color: color-mix(in srgb, var(--warning) 16%, var(--surface));
-    box-shadow:
-      inset 0 0 0 1px color-mix(in srgb, var(--warning) 28%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  }
-  .oc-icon-badge-danger {
-    background-color: color-mix(in srgb, var(--danger) 11%, var(--surface));
-    color: var(--danger);
-    box-shadow:
-      inset 0 0 0 1px color-mix(in srgb, var(--danger) 24%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.5),
-      0 1px 2px color-mix(in srgb, var(--danger) 8%, transparent);
-  }
-  .dark .oc-icon-badge-danger {
-    background-color: color-mix(in srgb, var(--danger) 16%, var(--surface));
-    box-shadow:
-      inset 0 0 0 1px color-mix(in srgb, var(--danger) 28%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  }
-  .oc-icon-badge-info {
-    background-color: color-mix(in srgb, var(--info) 11%, var(--surface));
-    color: var(--info);
-    box-shadow:
-      inset 0 0 0 1px color-mix(in srgb, var(--info) 22%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.5),
-      0 1px 2px color-mix(in srgb, var(--info) 8%, transparent);
-  }
-  .dark .oc-icon-badge-info {
-    background-color: color-mix(in srgb, var(--info) 16%, var(--surface));
-    box-shadow:
-      inset 0 0 0 1px color-mix(in srgb, var(--info) 28%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  }
-
-  /* 7. 实体雕塑感快捷键键帽 */
-  .oc-kbd {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 1.4em;
-    padding: 0.08rem 0.38rem;
-    border-radius: var(--radius-xs);
-    font-family: var(--font-mono);
-    font-size: 11px;
-    font-weight: 550;
-    line-height: 1.35;
-    letter-spacing: -0.01em;
-    color: var(--muted);
-    background: linear-gradient(
-      180deg,
-      var(--surface) 0%,
-      color-mix(in srgb, var(--fg) 3.5%, var(--surface)) 100%
-    );
-    border: 1px solid color-mix(in srgb, var(--fg) 14%, transparent);
-    box-shadow:
-      0 1px 0 color-mix(in srgb, var(--fg) 14%, transparent),
-      0 1.5px 2px color-mix(in srgb, var(--fg) 6%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.85);
-  }
-  .dark .oc-kbd {
-    background: linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--fg) 8%, var(--elevated)) 0%,
-      var(--elevated) 100%
-    );
-    border-color: color-mix(in srgb, var(--fg) 16%, transparent);
-    box-shadow:
-      0 1px 0 rgba(0, 0, 0, 0.65),
-      0 2px 4px rgba(0, 0, 0, 0.35),
-      inset 0 1px 0 rgba(255, 255, 255, 0.1);
-  }
-
-  /* 8. 触感按钮工艺：弹性回弹 + 顶部高光 + 克制微渐变光泽 */
-  .oc-btn-tactile {
-    transition:
-      transform 140ms var(--ease-spring),
-      background-color 150ms var(--ease-standard),
-      border-color 150ms var(--ease-standard),
-      box-shadow 180ms var(--ease-standard),
-      color 150ms var(--ease-standard),
-      opacity 150ms var(--ease-standard);
-  }
-  .oc-btn-tactile:active:not(:disabled):not([aria-disabled="true"]) {
-    transform: scale(0.975);
-  }
-
-  .oc-btn-primary-craft {
-    background-image: linear-gradient(
-      180deg,
-      color-mix(in srgb, #ffffff 10%, var(--primary)) 0%,
-      var(--primary) 100%
-    );
-    box-shadow:
-      0 1px 2px color-mix(in srgb, var(--primary) 26%, transparent),
-      0 3px 8px -2px color-mix(in srgb, var(--primary) 20%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.18),
-      inset 0 0 0 1px color-mix(in srgb, var(--primary) 92%, transparent);
-  }
+  .oc-surface-card-hover:active { transform: translateY(0) scale(0.994); }
+  .oc-surface-glass { background-color: color-mix(in srgb, var(--surface) 80%, transparent); -webkit-backdrop-filter: blur(14px) saturate(1.4); backdrop-filter: blur(14px) saturate(1.4); border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent); box-shadow: 0 2px 8px color-mix(in srgb, var(--fg) 5%, transparent), 0 12px 32px -8px color-mix(in srgb, var(--fg) 9%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.72); }
+  .dark .oc-surface-glass { background-color: color-mix(in srgb, var(--elevated) 78%, transparent); border-color: color-mix(in srgb, var(--fg) 12%, transparent); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.42), 0 16px 38px -8px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.085); }
+  .oc-surface-recessed { background-color: color-mix(in srgb, var(--fg) 4%, var(--bg)); border: 1px solid color-mix(in srgb, var(--fg) 7.5%, transparent); box-shadow: inset 0 1px 2px color-mix(in srgb, var(--fg) 6%, transparent), 0 1px 0 rgba(255, 255, 255, 0.65); }
+  .dark .oc-surface-recessed { background-color: color-mix(in srgb, var(--bg) 62%, var(--surface)); border-color: color-mix(in srgb, var(--fg) 8%, transparent); box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.44), 0 1px 0 rgba(255, 255, 255, 0.04); }
+  .oc-surface-popover { background-color: var(--elevated); border: 1px solid color-mix(in srgb, var(--fg) 11%, transparent); box-shadow: var(--shadow-pop), inset 0 1px 0 rgba(255, 255, 255, 0.78); }
+  .dark .oc-surface-popover { border-color: color-mix(in srgb, var(--fg) 13%, transparent); box-shadow: var(--shadow-pop), inset 0 1px 0 color-mix(in srgb, var(--fg) 8%, transparent); }
+  .oc-icon-badge { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; border-radius: var(--radius-sm); background-color: color-mix(in srgb, var(--fg) 5.5%, var(--surface)); color: var(--muted); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 9%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 1px 2px color-mix(in srgb, var(--fg) 4%, transparent); }
+  .dark .oc-icon-badge { background-color: color-mix(in srgb, var(--fg) 7%, var(--surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 11%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.07); }
+  .oc-icon-badge-accent { --_ib: var(--accent); }
+  .oc-icon-badge-success { --_ib: var(--success); }
+  .oc-icon-badge-warning { --_ib: var(--warning); --_ib-a: 24%; }
+  .oc-icon-badge-danger { --_ib: var(--danger); --_ib-a: 24%; }
+  .oc-icon-badge-info { --_ib: var(--info); }
+  .oc-icon-badge-accent, .oc-icon-badge-success, .oc-icon-badge-warning, .oc-icon-badge-danger, .oc-icon-badge-info { background-color: color-mix(in srgb, var(--_ib) 11%, var(--surface)); color: var(--_ib); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--_ib) var(--_ib-a, 22%), transparent), inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 1px 2px color-mix(in srgb, var(--_ib) 8%, transparent); }
+  .dark :is(.oc-icon-badge-accent, .oc-icon-badge-success, .oc-icon-badge-warning, .oc-icon-badge-danger, .oc-icon-badge-info) { background-color: color-mix(in srgb, var(--_ib) 16%, var(--surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--_ib) 28%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.08); }
+  .oc-kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 1.4em; padding: 0.08rem 0.38rem; border-radius: var(--radius-xs); font-family: var(--font-mono); font-size: 11px; font-weight: 550; line-height: 1.35; letter-spacing: -0.01em; color: var(--muted); background: linear-gradient( 180deg, var(--surface) 0%, color-mix(in srgb, var(--fg) 3.5%, var(--surface)) 100% ); border: 1px solid color-mix(in srgb, var(--fg) 14%, transparent); box-shadow: 0 1px 0 color-mix(in srgb, var(--fg) 14%, transparent), 0 1.5px 2px color-mix(in srgb, var(--fg) 6%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.85); }
+  .dark .oc-kbd { background: linear-gradient( 180deg, color-mix(in srgb, var(--fg) 8%, var(--elevated)) 0%, var(--elevated) 100% ); border-color: color-mix(in srgb, var(--fg) 16%, transparent); box-shadow: 0 1px 0 rgba(0, 0, 0, 0.65), 0 2px 4px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.1); }
+  .oc-btn-tactile { transition: transform 140ms var(--ease-spring), background-color 150ms var(--ease-standard), border-color 150ms var(--ease-standard), box-shadow 180ms var(--ease-standard), color 150ms var(--ease-standard), opacity 150ms var(--ease-standard); }
+  .oc-btn-tactile:active:not(:disabled):not([aria-disabled="true"]) { transform: scale(0.975); }
+  .oc-btn-primary-craft { background-image: linear-gradient( 180deg, color-mix(in srgb, #ffffff 10%, var(--primary)) 0%, var(--primary) 100% ); box-shadow: 0 1px 2px color-mix(in srgb, var(--primary) 26%, transparent), 0 3px 8px -2px color-mix(in srgb, var(--primary) 20%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 0 0 1px color-mix(in srgb, var(--primary) 92%, transparent); }
   @media (hover: hover) {
-    .oc-btn-primary-craft:hover:not(:disabled) {
-      background-image: linear-gradient(
-        180deg,
-        color-mix(in srgb, #ffffff 16%, var(--primary)) 0%,
-        color-mix(in srgb, #ffffff 6%, var(--primary)) 100%
-      );
-      box-shadow:
-        0 2px 4px color-mix(in srgb, var(--primary) 28%, transparent),
-        0 6px 14px -3px color-mix(in srgb, var(--primary) 24%, transparent),
-        inset 0 1px 0 rgba(255, 255, 255, 0.24),
-        inset 0 0 0 1px color-mix(in srgb, var(--primary) 95%, transparent);
-    }
+    .oc-btn-primary-craft:hover:not(:disabled) { background-image: linear-gradient( 180deg, color-mix(in srgb, #ffffff 16%, var(--primary)) 0%, color-mix(in srgb, #ffffff 6%, var(--primary)) 100% ); box-shadow: 0 2px 4px color-mix(in srgb, var(--primary) 28%, transparent), 0 6px 14px -3px color-mix(in srgb, var(--primary) 24%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.24), inset 0 0 0 1px color-mix(in srgb, var(--primary) 95%, transparent); }
   }
-  .dark .oc-btn-primary-craft {
-    background-image: linear-gradient(
-      180deg,
-      color-mix(in srgb, #ffffff 18%, var(--primary)) 0%,
-      var(--primary) 100%
-    );
-    box-shadow:
-      0 1px 2px rgba(0, 0, 0, 0.42),
-      0 4px 12px -2px rgba(0, 0, 0, 0.5),
-      inset 0 1px 0 color-mix(in srgb, #ffffff 45%, var(--primary));
-  }
+  .dark .oc-btn-primary-craft { background-image: linear-gradient( 180deg, color-mix(in srgb, #ffffff 18%, var(--primary)) 0%, var(--primary) 100% ); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.42), 0 4px 12px -2px rgba(0, 0, 0, 0.5), inset 0 1px 0 color-mix(in srgb, #ffffff 45%, var(--primary)); }
   @media (hover: hover) {
-    .dark .oc-btn-primary-craft:hover:not(:disabled) {
-      background-image: linear-gradient(
-        180deg,
-        color-mix(in srgb, #ffffff 28%, var(--primary)) 0%,
-        color-mix(in srgb, #ffffff 10%, var(--primary)) 100%
-      );
-      box-shadow:
-        0 2px 6px rgba(0, 0, 0, 0.48),
-        0 6px 16px -3px rgba(0, 0, 0, 0.55),
-        inset 0 1px 0 color-mix(in srgb, #ffffff 60%, var(--primary));
-    }
+    .dark .oc-btn-primary-craft:hover:not(:disabled) { background-image: linear-gradient( 180deg, color-mix(in srgb, #ffffff 28%, var(--primary)) 0%, color-mix(in srgb, #ffffff 10%, var(--primary)) 100% ); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.48), 0 6px 16px -3px rgba(0, 0, 0, 0.55), inset 0 1px 0 color-mix(in srgb, #ffffff 60%, var(--primary)); }
   }
-
-  .oc-btn-accent-craft {
-    background-image: linear-gradient(
-      180deg,
-      color-mix(in srgb, #ffffff 12%, var(--accent)) 0%,
-      var(--accent) 100%
-    );
-    box-shadow:
-      0 1px 2px color-mix(in srgb, var(--accent) 30%, transparent),
-      0 4px 12px -2px color-mix(in srgb, var(--accent) 28%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.24),
-      inset 0 0 0 1px color-mix(in srgb, var(--accent-strong) 45%, transparent);
-  }
+  .oc-btn-accent-craft { background-image: linear-gradient( 180deg, color-mix(in srgb, #ffffff 12%, var(--accent)) 0%, var(--accent) 100% ); box-shadow: 0 1px 2px color-mix(in srgb, var(--accent) 30%, transparent), 0 4px 12px -2px color-mix(in srgb, var(--accent) 28%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.24), inset 0 0 0 1px color-mix(in srgb, var(--accent-strong) 45%, transparent); }
   @media (hover: hover) {
-    .oc-btn-accent-craft:hover:not(:disabled) {
-      background-image: linear-gradient(
-        180deg,
-        color-mix(in srgb, #ffffff 10%, var(--accent-strong)) 0%,
-        var(--accent-strong) 100%
-      );
-      box-shadow:
-        0 2px 5px color-mix(in srgb, var(--accent) 34%, transparent),
-        0 8px 18px -4px color-mix(in srgb, var(--accent) 32%, transparent),
-        inset 0 1px 0 rgba(255, 255, 255, 0.28),
-        inset 0 0 0 1px color-mix(in srgb, var(--accent-strong) 60%, transparent);
-    }
+    .oc-btn-accent-craft:hover:not(:disabled) { background-image: linear-gradient( 180deg, color-mix(in srgb, #ffffff 10%, var(--accent-strong)) 0%, var(--accent-strong) 100% ); box-shadow: 0 2px 5px color-mix(in srgb, var(--accent) 34%, transparent), 0 8px 18px -4px color-mix(in srgb, var(--accent) 32%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.28), inset 0 0 0 1px color-mix(in srgb, var(--accent-strong) 60%, transparent); }
   }
-
-  .oc-btn-secondary-craft {
-    background-image: linear-gradient(
-      180deg,
-      var(--surface) 0%,
-      color-mix(in srgb, var(--fg) 2.2%, var(--surface)) 100%
-    );
-    border: 1px solid color-mix(in srgb, var(--fg) 13%, transparent);
-    box-shadow:
-      0 1px 1.5px color-mix(in srgb, var(--fg) 5.5%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.88);
-  }
+  .oc-btn-secondary-craft { background-image: linear-gradient( 180deg, var(--surface) 0%, color-mix(in srgb, var(--fg) 2.2%, var(--surface)) 100% ); border: 1px solid color-mix(in srgb, var(--fg) 13%, transparent); box-shadow: 0 1px 1.5px color-mix(in srgb, var(--fg) 5.5%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.88); }
   @media (hover: hover) {
-    .oc-btn-secondary-craft:hover:not(:disabled) {
-      border-color: color-mix(in srgb, var(--fg) 21%, transparent);
-      background-image: linear-gradient(
-        180deg,
-        var(--surface) 0%,
-        color-mix(in srgb, var(--fg) 4%, var(--surface)) 100%
-      );
-      box-shadow:
-        0 1.5px 3px color-mix(in srgb, var(--fg) 8%, transparent),
-        inset 0 1px 0 rgba(255, 255, 255, 0.92);
-    }
+    .oc-btn-secondary-craft:hover:not(:disabled) { border-color: color-mix(in srgb, var(--fg) 21%, transparent); background-image: linear-gradient( 180deg, var(--surface) 0%, color-mix(in srgb, var(--fg) 4%, var(--surface)) 100% ); box-shadow: 0 1.5px 3px color-mix(in srgb, var(--fg) 8%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.92); }
   }
-  .dark .oc-btn-secondary-craft {
-    background-image: linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--fg) 5%, var(--elevated)) 0%,
-      var(--elevated) 100%
-    );
-    border-color: color-mix(in srgb, var(--fg) 14%, transparent);
-    box-shadow:
-      0 1px 2px rgba(0, 0, 0, 0.36),
-      inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  }
+  .dark .oc-btn-secondary-craft { background-image: linear-gradient( 180deg, color-mix(in srgb, var(--fg) 5%, var(--elevated)) 0%, var(--elevated) 100% ); border-color: color-mix(in srgb, var(--fg) 14%, transparent); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.08); }
   @media (hover: hover) {
-    .dark .oc-btn-secondary-craft:hover:not(:disabled) {
-      border-color: color-mix(in srgb, var(--fg) 22%, transparent);
-      background-image: linear-gradient(
-        180deg,
-        color-mix(in srgb, var(--fg) 9%, var(--elevated)) 0%,
-        color-mix(in srgb, var(--fg) 4%, var(--elevated)) 100%
-      );
-      box-shadow:
-        0 2px 5px rgba(0, 0, 0, 0.45),
-        inset 0 1px 0 rgba(255, 255, 255, 0.12);
-    }
+    .dark .oc-btn-secondary-craft:hover:not(:disabled) { border-color: color-mix(in srgb, var(--fg) 22%, transparent); background-image: linear-gradient( 180deg, color-mix(in srgb, var(--fg) 9%, var(--elevated)) 0%, color-mix(in srgb, var(--fg) 4%, var(--elevated)) 100% ); box-shadow: 0 2px 5px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.12); }
   }
-
-  .oc-btn-danger-craft {
-    background-image: linear-gradient(
-      180deg,
-      color-mix(in srgb, #ffffff 10%, var(--danger)) 0%,
-      var(--danger) 100%
-    );
-    box-shadow:
-      0 1px 2px color-mix(in srgb, var(--danger) 30%, transparent),
-      0 3px 10px -2px color-mix(in srgb, var(--danger) 24%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.22);
-  }
+  .oc-btn-danger-craft { background-image: linear-gradient( 180deg, color-mix(in srgb, #ffffff 10%, var(--danger)) 0%, var(--danger) 100% ); box-shadow: 0 1px 2px color-mix(in srgb, var(--danger) 30%, transparent), 0 3px 10px -2px color-mix(in srgb, var(--danger) 24%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.22); }
   @media (hover: hover) {
-    .oc-btn-danger-craft:hover:not(:disabled) {
-      filter: brightness(1.06);
-      box-shadow:
-        0 2px 5px color-mix(in srgb, var(--danger) 34%, transparent),
-        0 6px 16px -3px color-mix(in srgb, var(--danger) 28%, transparent),
-        inset 0 1px 0 rgba(255, 255, 255, 0.26);
-    }
+    .oc-btn-danger-craft:hover:not(:disabled) { filter: brightness(1.06); box-shadow: 0 2px 5px color-mix(in srgb, var(--danger) 34%, transparent), 0 6px 16px -3px color-mix(in srgb, var(--danger) 28%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.26); }
   }
-
-  /* 9. 高级悬浮提示框：高对比浮面 + 发丝内高光 + 弹簧入场 */
-  .oc-tooltip-card {
-    background-image: linear-gradient(
-      180deg,
-      color-mix(in srgb, #ffffff 8%, var(--primary)) 0%,
-      var(--primary) 100%
-    );
-    background-color: var(--primary);
-    color: var(--primary-fg);
-    border: 1px solid color-mix(in srgb, var(--primary-fg) 10%, transparent);
-    box-shadow:
-      0 4px 14px color-mix(in srgb, var(--fg) 18%, transparent),
-      0 1px 3px color-mix(in srgb, var(--fg) 12%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.14);
-  }
-  .dark .oc-tooltip-card {
-    background-image: linear-gradient(
-      180deg,
-      #ffffff 0%,
-      var(--primary) 100%
-    );
-    border-color: rgba(255, 255, 255, 0.4);
-    box-shadow:
-      0 6px 20px rgba(0, 0, 0, 0.52),
-      0 1px 3px rgba(0, 0, 0, 0.36),
-      inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  }
-
-  /* 10. 编辑风提示/通知卡基底：细腻边框 + 轻柔层次底衬 + 语义左装饰线 */
-  .oc-callout {
-    position: relative;
-    background-color: var(--surface);
-    border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
-    box-shadow:
-      inset 3px 0 0 color-mix(in srgb, var(--fg) 26%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.72),
-      0 1px 2px color-mix(in srgb, var(--fg) 3.5%, transparent);
-  }
-  .dark .oc-callout {
-    box-shadow:
-      inset 3px 0 0 color-mix(in srgb, var(--fg) 30%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.06),
-      0 2px 6px rgba(0, 0, 0, 0.28);
-  }
-  .oc-callout-info {
-    background-color: color-mix(in srgb, var(--info) 6%, var(--surface));
-    border-color: color-mix(in srgb, var(--info) 24%, transparent);
-    box-shadow:
-      inset 3px 0 0 var(--info),
-      inset 0 1px 0 rgba(255, 255, 255, 0.65),
-      0 1px 2px color-mix(in srgb, var(--info) 6%, transparent);
-  }
-  .dark .oc-callout-info {
-    background-color: color-mix(in srgb, var(--info) 9%, var(--surface));
-    border-color: color-mix(in srgb, var(--info) 28%, transparent);
-    box-shadow:
-      inset 3px 0 0 var(--info),
-      inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  }
-  .oc-callout-success {
-    background-color: color-mix(in srgb, var(--success) 6%, var(--surface));
-    border-color: color-mix(in srgb, var(--success) 24%, transparent);
-    box-shadow:
-      inset 3px 0 0 var(--success),
-      inset 0 1px 0 rgba(255, 255, 255, 0.65),
-      0 1px 2px color-mix(in srgb, var(--success) 6%, transparent);
-  }
-  .dark .oc-callout-success {
-    background-color: color-mix(in srgb, var(--success) 9%, var(--surface));
-    border-color: color-mix(in srgb, var(--success) 28%, transparent);
-    box-shadow:
-      inset 3px 0 0 var(--success),
-      inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  }
-  .oc-callout-warning {
-    background-color: color-mix(in srgb, var(--warning) 6.5%, var(--surface));
-    border-color: color-mix(in srgb, var(--warning) 26%, transparent);
-    box-shadow:
-      inset 3px 0 0 var(--warning),
-      inset 0 1px 0 rgba(255, 255, 255, 0.65),
-      0 1px 2px color-mix(in srgb, var(--warning) 6%, transparent);
-  }
-  .dark .oc-callout-warning {
-    background-color: color-mix(in srgb, var(--warning) 9.5%, var(--surface));
-    border-color: color-mix(in srgb, var(--warning) 30%, transparent);
-    box-shadow:
-      inset 3px 0 0 var(--warning),
-      inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  }
-  .oc-callout-danger {
-    background-color: color-mix(in srgb, var(--danger) 6%, var(--surface));
-    border-color: color-mix(in srgb, var(--danger) 26%, transparent);
-    box-shadow:
-      inset 3px 0 0 var(--danger),
-      inset 0 1px 0 rgba(255, 255, 255, 0.65),
-      0 1px 2px color-mix(in srgb, var(--danger) 6%, transparent);
-  }
-  .dark .oc-callout-danger {
-    background-color: color-mix(in srgb, var(--danger) 10%, var(--surface));
-    border-color: color-mix(in srgb, var(--danger) 30%, transparent);
-    box-shadow:
-      inset 3px 0 0 var(--danger),
-      inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  }
-
-  /* 11. 悬浮输入坞质感：双层景深 + 顶部发丝高光 + focus-within 柔暖陶土光晕 */
-  .oc-composer-dock {
-    background-color: var(--surface);
-    border: 1px solid color-mix(in srgb, var(--fg) 11%, transparent);
-    box-shadow:
-      0 2px 6px color-mix(in srgb, var(--fg) 4.5%, transparent),
-      0 12px 32px -10px color-mix(in srgb, var(--fg) 9%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.88);
-    transition:
-      border-color 180ms var(--ease-standard),
-      box-shadow 220ms var(--ease-standard),
-      background-color 160ms var(--ease-standard);
-  }
-  .oc-composer-dock:focus-within {
-    border-color: color-mix(in srgb, var(--accent) 46%, var(--border-strong));
-    box-shadow:
-      0 0 0 3px color-mix(in srgb, var(--accent) 13%, transparent),
-      0 4px 16px -4px color-mix(in srgb, var(--accent) 14%, transparent),
-      0 14px 36px -10px color-mix(in srgb, var(--fg) 10%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.92);
-  }
-  .dark .oc-composer-dock {
-    background-color: color-mix(in srgb, var(--elevated) 88%, var(--surface));
-    border-color: color-mix(in srgb, var(--fg) 12%, transparent);
-    box-shadow:
-      0 4px 12px rgba(0, 0, 0, 0.42),
-      0 16px 40px -10px rgba(0, 0, 0, 0.58),
-      inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  }
-  .dark .oc-composer-dock:focus-within {
-    border-color: color-mix(in srgb, var(--accent) 52%, var(--border-strong));
-    box-shadow:
-      0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent),
-      0 6px 20px -4px color-mix(in srgb, var(--accent) 16%, transparent),
-      0 18px 44px -10px rgba(0, 0, 0, 0.65),
-      inset 0 1px 0 rgba(255, 255, 255, 0.1);
-  }
-  .oc-composer-dock[data-swarm="true"] {
-    border-color: color-mix(in srgb, var(--accent) 36%, var(--border-strong));
-    box-shadow:
-      0 0 0 1.5px color-mix(in srgb, var(--accent) 10%, transparent),
-      0 4px 18px -6px color-mix(in srgb, var(--accent) 15%, transparent),
-      var(--shadow-soft);
-  }
-  .dark .oc-composer-dock[data-swarm="true"] {
-    border-color: color-mix(in srgb, var(--accent) 42%, var(--border-strong));
-    box-shadow:
-      0 0 0 1.5px color-mix(in srgb, var(--accent) 14%, transparent),
-      0 6px 22px -6px color-mix(in srgb, var(--accent) 20%, transparent),
-      var(--shadow-soft);
-  }
-
-  /* OCV5-843 / OCV5-872: 选中模型胶囊（蜂群激活态）—— 明暗双主题柔光暖陶土边框 + 轻渐变 + 克制投影，
-     区别于 teamEngineActive 实心锁定态，保持可点击切换质感。 */
-  .oc-model-trigger-swarm[data-swarm-active="true"] {
-    border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
-    background: linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--accent) 10%, var(--surface)) 0%,
-      color-mix(in srgb, var(--accent) 4%, var(--surface)) 100%
-    );
-    box-shadow:
-      0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent),
-      0 2px 10px -3px color-mix(in srgb, var(--accent) 22%, transparent),
-      inset 0 1px 0 color-mix(in srgb, var(--surface) 70%, transparent);
-  }
-  .oc-model-trigger-swarm[data-swarm-active="true"]:hover:not(:disabled) {
-    border-color: color-mix(in srgb, var(--accent) 56%, var(--border));
-    background: linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--accent) 13%, var(--surface)) 0%,
-      color-mix(in srgb, var(--accent) 6%, var(--surface)) 100%
-    );
-  }
-  .dark .oc-model-trigger-swarm[data-swarm-active="true"] {
-    border-color: color-mix(in srgb, var(--accent) 48%, transparent);
-    background: linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--accent) 18%, var(--surface)) 0%,
-      color-mix(in srgb, var(--accent) 8%, var(--surface)) 100%
-    );
-    box-shadow:
-      0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent),
-      0 3px 14px -3px color-mix(in srgb, var(--accent) 28%, transparent),
-      inset 0 1px 0 color-mix(in srgb, var(--fg) 8%, transparent);
-  }
-  .dark .oc-model-trigger-swarm[data-swarm-active="true"]:hover:not(:disabled) {
-    border-color: color-mix(in srgb, var(--accent) 60%, transparent);
-    background: linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--accent) 22%, var(--surface)) 0%,
-      color-mix(in srgb, var(--accent) 11%, var(--surface)) 100%
-    );
-  }
-
-  /* 12. IDE 级代码块外壳：精致边框 + 微凹顶栏 + 圆角裁切 + 柔和投影 */
-  .oc-code-shell {
-    background-color: var(--code);
-    border: 1px solid color-mix(in srgb, var(--fg) 9.5%, transparent);
-    border-radius: var(--radius-lg);
-    overflow: hidden;
-    box-shadow:
-      0 1px 2px color-mix(in srgb, var(--fg) 4%, transparent),
-      0 4px 14px -6px color-mix(in srgb, var(--fg) 6%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.6);
-  }
-  .dark .oc-code-shell {
-    border-color: color-mix(in srgb, var(--fg) 10%, transparent);
-    box-shadow:
-      0 2px 6px rgba(0, 0, 0, 0.36),
-      0 8px 24px -8px rgba(0, 0, 0, 0.5),
-      inset 0 1px 0 rgba(255, 255, 255, 0.055);
-  }
-  .oc-code-shell-header {
-    background-color: color-mix(in srgb, var(--fg) 3.5%, var(--code));
-    border-bottom: 1px solid color-mix(in srgb, var(--fg) 8%, transparent);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
-  }
-  .dark .oc-code-shell-header {
-    background-color: color-mix(in srgb, var(--fg) 4.5%, var(--code));
-    border-bottom-color: color-mix(in srgb, var(--fg) 9%, transparent);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
-  }
-
-  /* ── 基础原语质感辅类 (components/ui/** 共享) ── */
-
-  /* 表单控件触感底面 */
-  .oc-field-control {
-    background-color: var(--surface);
-    box-shadow:
-      inset 0 1px 2px color-mix(in srgb, var(--fg) 4.5%, transparent),
-      0 1px 0 rgba(255, 255, 255, 0.65);
-    transition:
-      border-color 150ms var(--ease-standard),
-      box-shadow 180ms var(--ease-standard),
-      background-color 150ms var(--ease-standard);
-  }
-  .oc-field-control:focus {
-    border-color: var(--accent);
-    box-shadow:
-      0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent),
-      inset 0 1px 1px color-mix(in srgb, var(--fg) 3%, transparent);
-  }
-  .oc-field-control[aria-invalid="true"] {
-    border-color: var(--danger);
-  }
-  .oc-field-control[aria-invalid="true"]:focus {
-    border-color: var(--danger);
-    box-shadow:
-      0 0 0 3px color-mix(in srgb, var(--danger) 15%, transparent),
-      inset 0 1px 1px color-mix(in srgb, var(--fg) 3%, transparent);
-  }
-  .dark .oc-field-control {
-    background-color: color-mix(in srgb, var(--bg) 42%, var(--surface));
-    box-shadow:
-      inset 0 1px 2.5px rgba(0, 0, 0, 0.4),
-      0 1px 0 rgba(255, 255, 255, 0.04);
-  }
-  .dark .oc-field-control:focus {
-    background-color: color-mix(in srgb, var(--bg) 28%, var(--surface));
-    box-shadow:
-      0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent),
-      inset 0 1px 2px rgba(0, 0, 0, 0.3);
-  }
-
-  /* 发丝内描边胶囊徽章 */
-  .oc-badge-craft {
-    box-shadow:
-      inset 0 0 0 1px color-mix(in srgb, currentColor 18%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.35);
-  }
-  .dark .oc-badge-craft {
-    box-shadow:
-      inset 0 0 0 1px color-mix(in srgb, currentColor 24%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  }
-
-  /* 浮起白/亮卡分段滑块 */
-  .oc-segmented-thumb {
-    background-color: var(--surface);
-    box-shadow:
-      0 1px 2px color-mix(in srgb, var(--fg) 9%, transparent),
-      0 2px 6px -1px color-mix(in srgb, var(--fg) 6%, transparent),
-      inset 0 0 0 1px color-mix(in srgb, var(--fg) 7%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.88);
-  }
-  .dark .oc-segmented-thumb {
-    background-color: var(--elevated);
-    box-shadow:
-      0 1px 3px rgba(0, 0, 0, 0.45),
-      inset 0 0 0 1px color-mix(in srgb, var(--fg) 12%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.09);
-  }
-
-  /* 精雕开关滑块阴影 */
-  .oc-switch-thumb {
-    box-shadow:
-      0 1px 2.5px rgba(0, 0, 0, 0.24),
-      0 0 0 0.5px rgba(0, 0, 0, 0.06),
-      inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  }
-
-  /* 进度条光泽填充 */
-  .oc-progress-fill {
-    background-image: linear-gradient(
-      180deg,
-      rgba(255, 255, 255, 0.22) 0%,
-      transparent 55%,
-      rgba(0, 0, 0, 0.08) 100%
-    );
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
-  }
-
-  /* 不确定进度条：横向丝滑暖陶土流光条，取代僵硬 animate-pulse（reduced-motion 下静态居中显示） */
-  .oc-indeterminate-bar {
-    position: relative;
-    overflow: hidden;
-    background-color: color-mix(in srgb, var(--accent) 16%, transparent);
-  }
-  .oc-indeterminate-bar::after {
-    content: "";
-    position: absolute;
-    inset-block: 0;
-    left: 0;
-    width: 42%;
-    border-radius: inherit;
-    background: linear-gradient(
-      90deg,
-      transparent 0%,
-      color-mix(in srgb, var(--accent) 85%, transparent) 30%,
-      var(--accent) 55%,
-      color-mix(in srgb, var(--accent) 85%, transparent) 78%,
-      transparent 100%
-    );
-    transform: translateX(68%);
-    pointer-events: none;
-  }
-
-  /* Toast 精致层叠卡 */
-  .oc-toast-card {
-    box-shadow:
-      var(--shadow-pop),
-      inset 0 1px 0 rgba(255, 255, 255, 0.72);
-  }
-  .dark .oc-toast-card {
-    box-shadow:
-      var(--shadow-pop),
-      inset 0 1px 0 rgba(255, 255, 255, 0.09);
-  }
-
-  /* 精雕开关轨道微凹槽 */
-  .oc-switch-track {
-    box-shadow: inset 0 1px 2px color-mix(in srgb, var(--fg) 14%, transparent);
-  }
-  .oc-switch-track[data-state="checked"] {
-    box-shadow:
-      inset 0 1px 2px rgba(0, 0, 0, 0.16),
-      0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent);
-  }
-
-  /* 精雕复选框触感盒 */
-  .oc-checkbox-box {
-    box-shadow:
-      inset 0 1px 1.5px color-mix(in srgb, var(--fg) 6%, transparent),
-      0 1px 0 rgba(255, 255, 255, 0.7);
-  }
-  .dark .oc-checkbox-box {
-    box-shadow:
-      inset 0 1px 2px rgba(0, 0, 0, 0.35),
-      0 1px 0 rgba(255, 255, 255, 0.05);
-  }
-  .oc-checkbox-box:checked,
-  .oc-checkbox-box:indeterminate {
-    box-shadow:
-      0 1px 2px color-mix(in srgb, var(--accent) 32%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.24);
-  }
-
-  /* 头像微内描边光泽 */
-  .oc-avatar-ring {
-    box-shadow:
-      inset 0 0 0 1px color-mix(in srgb, var(--fg) 10%, transparent),
-      0 1px 2px color-mix(in srgb, var(--fg) 6%, transparent);
-  }
-  .dark .oc-avatar-ring {
-    box-shadow:
-      inset 0 0 0 1px rgba(255, 255, 255, 0.12),
-      0 1px 3px rgba(0, 0, 0, 0.36);
-  }
-
-  /* 悬停微弹性图标按钮 */
-  .oc-icon-btn-tactile {
-    transition:
-      transform 140ms var(--ease-spring),
-      background-color 150ms var(--ease-standard),
-      border-color 150ms var(--ease-standard),
-      color 150ms var(--ease-standard),
-      box-shadow 160ms var(--ease-standard);
-  }
-  .oc-icon-btn-tactile:active:not(:disabled) {
-    transform: scale(0.93);
-  }
-
-  /* ── 全局呼吸感与微动态交互引擎 (OCV5-836) ── */
-  .oc-alive-dot {
-    position: relative;
-    display: inline-block;
-    border-radius: 999px;
-    background-color: var(--accent);
-  }
-  .oc-alive-dot::after {
-    content: "";
-    position: absolute;
-    inset: -2px;
-    border-radius: inherit;
-    background: inherit;
-    opacity: 0;
-    pointer-events: none;
-  }
-
-  .oc-shimmer-sheen {
-    position: relative;
-    overflow: hidden;
-    --oc-sheen-a: 7%;
-  }
+  .oc-tooltip-card { background-image: linear-gradient( 180deg, color-mix(in srgb, #ffffff 8%, var(--primary)) 0%, var(--primary) 100% ); background-color: var(--primary); color: var(--primary-fg); border: 1px solid color-mix(in srgb, var(--primary-fg) 10%, transparent); box-shadow: 0 4px 14px color-mix(in srgb, var(--fg) 18%, transparent), 0 1px 3px color-mix(in srgb, var(--fg) 12%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.14); }
+  .dark .oc-tooltip-card { background-image: linear-gradient( 180deg, #ffffff 0%, var(--primary) 100% ); border-color: rgba(255, 255, 255, 0.4); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.52), 0 1px 3px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.9); }
+  .oc-callout { position: relative; background-color: var(--surface); border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent); box-shadow: inset 3px 0 0 color-mix(in srgb, var(--fg) 26%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 1px 2px color-mix(in srgb, var(--fg) 3.5%, transparent); }
+  .dark .oc-callout { box-shadow: inset 3px 0 0 color-mix(in srgb, var(--fg) 30%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 2px 6px rgba(0, 0, 0, 0.28); }
+  .oc-callout-info { --_co: var(--info); --_co-bg: 6%; --_co-bd: 24%; --_co-dbg: 9%; --_co-dbd: 28%; }
+  .oc-callout-success { --_co: var(--success); --_co-bg: 6%; --_co-bd: 24%; --_co-dbg: 9%; --_co-dbd: 28%; }
+  .oc-callout-warning { --_co: var(--warning); --_co-bg: 6.5%; --_co-bd: 26%; --_co-dbg: 9.5%; --_co-dbd: 30%; }
+  .oc-callout-danger { --_co: var(--danger); --_co-bg: 6%; --_co-bd: 26%; --_co-dbg: 10%; --_co-dbd: 30%; }
+  .oc-callout-info, .oc-callout-success, .oc-callout-warning, .oc-callout-danger { background-color: color-mix(in srgb, var(--_co) var(--_co-bg), var(--surface)); border-color: color-mix(in srgb, var(--_co) var(--_co-bd), transparent); box-shadow: inset 3px 0 0 var(--_co), inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 1px 2px color-mix(in srgb, var(--_co) 6%, transparent); }
+  .dark :is(.oc-callout-info, .oc-callout-success, .oc-callout-warning, .oc-callout-danger) { background-color: color-mix(in srgb, var(--_co) var(--_co-dbg), var(--surface)); border-color: color-mix(in srgb, var(--_co) var(--_co-dbd), transparent); box-shadow: inset 3px 0 0 var(--_co), inset 0 1px 0 rgba(255, 255, 255, 0.06); }
+  .oc-composer-dock { background-color: var(--surface); border: 1px solid color-mix(in srgb, var(--fg) 11%, transparent); box-shadow: 0 2px 6px color-mix(in srgb, var(--fg) 4.5%, transparent), 0 12px 32px -10px color-mix(in srgb, var(--fg) 9%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.88); transition: border-color 180ms var(--ease-standard), box-shadow 220ms var(--ease-standard), background-color 160ms var(--ease-standard); }
+  .oc-composer-dock:focus-within { border-color: color-mix(in srgb, var(--accent) 46%, var(--border-strong)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 13%, transparent), 0 4px 16px -4px color-mix(in srgb, var(--accent) 14%, transparent), 0 14px 36px -10px color-mix(in srgb, var(--fg) 10%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.92); }
+  .dark .oc-composer-dock { background-color: color-mix(in srgb, var(--elevated) 88%, var(--surface)); border-color: color-mix(in srgb, var(--fg) 12%, transparent); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.42), 0 16px 40px -10px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.08); }
+  .dark .oc-composer-dock:focus-within { border-color: color-mix(in srgb, var(--accent) 52%, var(--border-strong)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent), 0 6px 20px -4px color-mix(in srgb, var(--accent) 16%, transparent), 0 18px 44px -10px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.1); }
+  .oc-composer-dock[data-swarm="true"] { border-color: color-mix(in srgb, var(--accent) 36%, var(--border-strong)); box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 10%, transparent), 0 4px 18px -6px color-mix(in srgb, var(--accent) 15%, transparent), var(--shadow-soft); }
+  .dark .oc-composer-dock[data-swarm="true"] { border-color: color-mix(in srgb, var(--accent) 42%, var(--border-strong)); box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 14%, transparent), 0 6px 22px -6px color-mix(in srgb, var(--accent) 20%, transparent), var(--shadow-soft); }
+  .oc-model-trigger-swarm[data-swarm-active="true"] { border-color: color-mix(in srgb, var(--accent) 42%, var(--border)); background: linear-gradient( 135deg, color-mix(in srgb, var(--accent) 10%, var(--surface)) 0%, color-mix(in srgb, var(--accent) 4%, var(--surface)) 100% ); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent), 0 2px 10px -3px color-mix(in srgb, var(--accent) 22%, transparent), inset 0 1px 0 color-mix(in srgb, var(--surface) 70%, transparent); }
+  .oc-model-trigger-swarm[data-swarm-active="true"]:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 56%, var(--border)); background: linear-gradient( 135deg, color-mix(in srgb, var(--accent) 13%, var(--surface)) 0%, color-mix(in srgb, var(--accent) 6%, var(--surface)) 100% ); }
+  .dark .oc-model-trigger-swarm[data-swarm-active="true"] { border-color: color-mix(in srgb, var(--accent) 48%, transparent); background: linear-gradient( 135deg, color-mix(in srgb, var(--accent) 18%, var(--surface)) 0%, color-mix(in srgb, var(--accent) 8%, var(--surface)) 100% ); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent), 0 3px 14px -3px color-mix(in srgb, var(--accent) 28%, transparent), inset 0 1px 0 color-mix(in srgb, var(--fg) 8%, transparent); }
+  .dark .oc-model-trigger-swarm[data-swarm-active="true"]:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 60%, transparent); background: linear-gradient( 135deg, color-mix(in srgb, var(--accent) 22%, var(--surface)) 0%, color-mix(in srgb, var(--accent) 11%, var(--surface)) 100% ); }
+  .oc-code-shell { background-color: var(--code); border: 1px solid color-mix(in srgb, var(--fg) 9.5%, transparent); border-radius: var(--radius-lg); overflow: hidden; box-shadow: 0 1px 2px color-mix(in srgb, var(--fg) 4%, transparent), 0 4px 14px -6px color-mix(in srgb, var(--fg) 6%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.6); }
+  .dark .oc-code-shell { border-color: color-mix(in srgb, var(--fg) 10%, transparent); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.36), 0 8px 24px -8px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.055); }
+  .oc-code-shell-header { background-color: color-mix(in srgb, var(--fg) 3.5%, var(--code)); border-bottom: 1px solid color-mix(in srgb, var(--fg) 8%, transparent); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45); }
+  .dark .oc-code-shell-header { background-color: color-mix(in srgb, var(--fg) 4.5%, var(--code)); border-bottom-color: color-mix(in srgb, var(--fg) 9%, transparent); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045); }
+  .oc-field-control { background-color: var(--surface); box-shadow: inset 0 1px 2px color-mix(in srgb, var(--fg) 4.5%, transparent), 0 1px 0 rgba(255, 255, 255, 0.65); transition: border-color 150ms var(--ease-standard), box-shadow 180ms var(--ease-standard), background-color 150ms var(--ease-standard); }
+  .oc-field-control:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent), inset 0 1px 1px color-mix(in srgb, var(--fg) 3%, transparent); }
+  .oc-field-control[aria-invalid="true"] { border-color: var(--danger); }
+  .oc-field-control[aria-invalid="true"]:focus { border-color: var(--danger); box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 15%, transparent), inset 0 1px 1px color-mix(in srgb, var(--fg) 3%, transparent); }
+  .dark .oc-field-control { background-color: color-mix(in srgb, var(--bg) 42%, var(--surface)); box-shadow: inset 0 1px 2.5px rgba(0, 0, 0, 0.4), 0 1px 0 rgba(255, 255, 255, 0.04); }
+  .dark .oc-field-control:focus { background-color: color-mix(in srgb, var(--bg) 28%, var(--surface)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent), inset 0 1px 2px rgba(0, 0, 0, 0.3); }
+  .oc-badge-craft { box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 18%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.35); }
+  .dark .oc-badge-craft { box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 24%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.06); }
+  .oc-segmented-thumb { background-color: var(--surface); box-shadow: 0 1px 2px color-mix(in srgb, var(--fg) 9%, transparent), 0 2px 6px -1px color-mix(in srgb, var(--fg) 6%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--fg) 7%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.88); }
+  .dark .oc-segmented-thumb { background-color: var(--elevated); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45), inset 0 0 0 1px color-mix(in srgb, var(--fg) 12%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.09); }
+  .oc-switch-thumb { box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.24), 0 0 0 0.5px rgba(0, 0, 0, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.9); }
+  .oc-progress-fill { background-image: linear-gradient( 180deg, rgba(255, 255, 255, 0.22) 0%, transparent 55%, rgba(0, 0, 0, 0.08) 100% ); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25); }
+  .oc-indeterminate-bar { position: relative; overflow: hidden; background-color: color-mix(in srgb, var(--accent) 16%, transparent); }
+  .oc-indeterminate-bar::after { content: ""; position: absolute; inset-block: 0; left: 0; width: 42%; border-radius: inherit; background: linear-gradient( 90deg, transparent 0%, color-mix(in srgb, var(--accent) 85%, transparent) 30%, var(--accent) 55%, color-mix(in srgb, var(--accent) 85%, transparent) 78%, transparent 100% ); transform: translateX(68%); pointer-events: none; }
+  .oc-toast-card { box-shadow: var(--shadow-pop), inset 0 1px 0 rgba(255, 255, 255, 0.72); }
+  .dark .oc-toast-card { box-shadow: var(--shadow-pop), inset 0 1px 0 rgba(255, 255, 255, 0.09); }
+  .oc-switch-track { box-shadow: inset 0 1px 2px color-mix(in srgb, var(--fg) 14%, transparent); }
+  .oc-switch-track[data-state="checked"] { box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.16), 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent); }
+  .oc-checkbox-box { box-shadow: inset 0 1px 1.5px color-mix(in srgb, var(--fg) 6%, transparent), 0 1px 0 rgba(255, 255, 255, 0.7); }
+  .dark .oc-checkbox-box { box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35), 0 1px 0 rgba(255, 255, 255, 0.05); }
+  .oc-checkbox-box:checked, .oc-checkbox-box:indeterminate { box-shadow: 0 1px 2px color-mix(in srgb, var(--accent) 32%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.24); }
+  .oc-avatar-ring { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 10%, transparent), 0 1px 2px color-mix(in srgb, var(--fg) 6%, transparent); }
+  .dark .oc-avatar-ring { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12), 0 1px 3px rgba(0, 0, 0, 0.36); }
+  .oc-icon-btn-tactile { transition: transform 140ms var(--ease-spring), background-color 150ms var(--ease-standard), border-color 150ms var(--ease-standard), color 150ms var(--ease-standard), box-shadow 160ms var(--ease-standard); }
+  .oc-icon-btn-tactile:active:not(:disabled) { transform: scale(0.93); }
+  .oc-alive-dot { position: relative; display: inline-block; border-radius: 999px; background-color: var(--accent); }
+  .oc-alive-dot::after { content: ""; position: absolute; inset: -2px; border-radius: inherit; background: inherit; opacity: 0; pointer-events: none; }
+  .oc-shimmer-sheen { position: relative; overflow: hidden; --oc-sheen-a: 7%; }
   .dark .oc-shimmer-sheen { --oc-sheen-a: 11%; }
-  .oc-shimmer-sheen::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    transform: translateX(-125%) skewX(-18deg);
-    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--fg) var(--oc-sheen-a), transparent), transparent);
-    opacity: 0;
-    pointer-events: none;
-  }
-
-  .oc-spring-press {
-    transition: transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1), background-color 150ms var(--ease-standard), border-color 150ms var(--ease-standard), box-shadow 180ms var(--ease-standard), color 150ms var(--ease-standard);
-  }
+  .oc-shimmer-sheen::after { content: ""; position: absolute; inset: 0; transform: translateX(-125%) skewX(-18deg); background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--fg) var(--oc-sheen-a), transparent), transparent); opacity: 0; pointer-events: none; }
+  .oc-spring-press { transition: transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1), background-color 150ms var(--ease-standard), border-color 150ms var(--ease-standard), box-shadow 180ms var(--ease-standard), color 150ms var(--ease-standard); }
   .oc-spring-press:active:not(:disabled):not([aria-disabled="true"]) { transform: scale(0.965); }
-
-  .oc-hover-lift {
-    transition: transform 220ms var(--ease-spring), box-shadow 220ms var(--ease-standard), border-color 180ms var(--ease-standard);
-  }
+  .oc-hover-lift { transition: transform 220ms var(--ease-spring), box-shadow 220ms var(--ease-standard), border-color 180ms var(--ease-standard); }
   @media (hover: hover) {
-    .oc-hover-lift:hover {
-      transform: translateY(-1.5px);
-      box-shadow: var(--shadow-float), 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent);
-    }
+    .oc-hover-lift:hover { transform: translateY(-1.5px); box-shadow: var(--shadow-float), 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent); }
   }
-
   .oc-icon-nudge svg { transition: transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1); }
   @media (hover: hover) {
     .oc-icon-nudge:hover svg { transform: translateY(-1.5px) scale(1.06); }
   }
-
   @media (prefers-reduced-motion: no-preference) {
     .oc-breathe-aura { animation: oc-breathe-aura 3.6s ease-in-out infinite; }
     .oc-alive-dot::after { animation: oc-alive-ripple 2.1s cubic-bezier(0.16, 1, 0.3, 1) infinite; }
     .oc-float-gentle { animation: oc-float-gentle 6s ease-in-out infinite; }
     .oc-stagger-in { animation: oc-stagger-up 240ms var(--ease-spring) both; animation-delay: calc(var(--stagger-i, 0) * 24ms); }
     .oc-theme-icon-swap { animation: oc-theme-spin-in 260ms cubic-bezier(0.34, 1.56, 0.64, 1) both; }
-    .oc-composer-dock:focus-within {
-      --oc-dock-r: 3px;
-      --oc-dock-a: 13%;
-      --oc-dock-b: 20%;
-      animation: oc-dock-breathe 3.6s ease-in-out infinite;
-    }
+    .oc-composer-dock:focus-within { --oc-dock-r: 3px; --oc-dock-a: 13%; --oc-dock-b: 20%; animation: oc-dock-breathe 3.6s ease-in-out infinite; }
     @media (hover: hover) {
       .oc-shimmer-sheen:hover::after { animation: oc-sheen-sweep 760ms var(--ease-emphasized-decel) 1; }
     }
-    .oc-shimmer-sheen[data-active="true"]::after,
-    .oc-shimmer-sheen[data-swarm-active="true"]::after,
-    .oc-shimmer-sheen[aria-pressed="true"]::after { animation: oc-sheen-sweep 1.2s var(--ease-emphasized-decel) 1; }
-    .oc-indeterminate-bar::after {
-      transform: translateX(-105%);
-      animation: oc-indeterminate-slide 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-    }
+    .oc-shimmer-sheen[data-active="true"]::after, .oc-shimmer-sheen[data-swarm-active="true"]::after, .oc-shimmer-sheen[aria-pressed="true"]::after { animation: oc-sheen-sweep 1.2s var(--ease-emphasized-decel) 1; }
+    .oc-indeterminate-bar::after { transform: translateX(-105%); animation: oc-indeterminate-slide 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
   }
-
   @media (prefers-reduced-motion: reduce) {
-    .oc-surface-card-hover:hover,
-    .oc-surface-card-hover:active,
-    .oc-btn-tactile:active:not(:disabled):not([aria-disabled="true"]),
-    .oc-icon-btn-tactile:active:not(:disabled),
-    .oc-spring-press:active:not(:disabled):not([aria-disabled="true"]),
-    .oc-hover-lift:hover,
-    .oc-icon-nudge:hover svg {
-      transform: none;
-    }
+    .oc-surface-card-hover:hover, .oc-surface-card-hover:active, .oc-btn-tactile:active:not(:disabled):not([aria-disabled="true"]), .oc-icon-btn-tactile:active:not(:disabled), .oc-spring-press:active:not(:disabled):not([aria-disabled="true"]), .oc-hover-lift:hover, .oc-icon-nudge:hover svg { transform: none; }
   }
 }
-
 @media (prefers-reduced-motion: no-preference) {
   @keyframes oc-breathe-aura {
     0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 18%, transparent), 0 4px 16px -4px color-mix(in srgb, var(--accent) 12%, transparent); }
     50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 11%, transparent), 0 8px 26px -4px color-mix(in srgb, var(--accent) 22%, transparent); }
   }
-  @keyframes oc-alive-ripple {
-    0% { transform: scale(0.95); opacity: 0.55; }
-    75%, 100% { transform: scale(2.35); opacity: 0; }
-  }
-  @keyframes oc-sheen-sweep {
-    0% { transform: translateX(-125%) skewX(-18deg); opacity: 0; }
-    20% { opacity: 1; }
-    80% { opacity: 0.9; }
-    100% { transform: translateX(135%) skewX(-18deg); opacity: 0; }
-  }
+  @keyframes oc-alive-ripple { 0% { transform: scale(0.95); opacity: 0.55; } 75%, 100% { transform: scale(2.35); opacity: 0; } }
+  @keyframes oc-sheen-sweep { 0% { transform: translateX(-125%) skewX(-18deg); opacity: 0; } 20% { opacity: 1; } 80% { opacity: 0.9; } 100% { transform: translateX(135%) skewX(-18deg); opacity: 0; } }
   @keyframes oc-stagger-up { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
   @keyframes oc-theme-spin-in { from { opacity: 0.45; transform: rotate(-42deg) scale(0.76); } to { opacity: 1; transform: none; } }
   @keyframes oc-float-gentle { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
@@ -1227,49 +356,23 @@ body {
     50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) var(--oc-dock-b), transparent), 0 10px 28px -4px color-mix(in srgb, var(--accent) var(--oc-dock-b), transparent), var(--shadow-float); }
   }
 }
-
 @layer utilities {
   .no-scrollbar::-webkit-scrollbar { display: none; }
   .no-scrollbar { scrollbar-width: none; }
-  /* 侧栏会话列表上下边缘柔和淡出：滚动内容滑入顶部操作区 / 底栏时不再被一刀切断（SIDEBAR-R1）。 */
-  .sidebar-scroll-fade {
-    mask-image: linear-gradient(to bottom, transparent 0, #000 8px, #000 calc(100% - 16px), transparent 100%);
-  }
-  .chat-scroll-area { overflow-anchor: none; /* single-writer: disable browser scroll anchoring */ }
-  /* 委派过程卡内 scroller 也单一写手，禁止 overflow-anchor 改 scrollTop。 */
+  .sidebar-scroll-fade { mask-image: linear-gradient(to bottom, transparent 0, #000 8px, #000 calc(100% - 16px), transparent 100%); }
+  .chat-scroll-area { overflow-anchor: none; }
   .delegate-process-scroller { overflow-anchor: none; }
-  /* 卡内子卡不得走时间线的 content-visibility:auto（否则重复 200px 估高首滑跳）。 */
   .delegate-process-child { content-visibility: visible; }
-  /* Timeline rows stay motion-stable: entrance animation would flash when a
-     tail window expands or live→tape reconciles in place. */
   .chat-virtual-item .animate-in { animation: none; }
-  /* Skip layout/paint for off-screen cards. `auto` remembers last measured height.
-     200px is closer to typical tool/thinking cards than 120px, cutting the
-     reveal-time layout jump on a fully expanded transcript. Do not add
-     `contain: content` here: tool menus and popovers overflow the row. */
-  .chat-timeline-row {
-    content-visibility: auto;
-    contain-intrinsic-size: auto 200px;
-  }
-
-  .chat-anchor-restoring .chat-timeline-row {
-    content-visibility: visible;
-  }
-  /* Growing / current-turn rows must not be skipped: content-visibility:auto
-     keeps last-remembered 200px while streaming, which blanks in-viewport cards
-     until a scroll relevancy update. Paint window already unmounts far rows. */
-  .chat-timeline-row-live {
-    content-visibility: visible;
-  }
-  /* ── iOS 安全区(刘海/灵动岛/Home 指示条 + 横屏侧刘海),配合 index.html viewport-fit=cover。
-     无安全区的设备(安卓/桌面)env() 回退 0px,零影响。各类按"叠加在原内边距之上"用 calc。── */
+  .chat-timeline-row { content-visibility: auto; contain-intrinsic-size: auto 200px; }
+  .chat-anchor-restoring .chat-timeline-row { content-visibility: visible; }
+  .chat-timeline-row-live { content-visibility: visible; }
   .safe-px { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
-  .header-safe-t { padding-top: calc(0.625rem + env(safe-area-inset-top, 0px)); } /* 叠 py-2.5 顶部 */
-  .composer-safe-b { padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px)); } /* 叠原 pb-3 */
+  .header-safe-t { padding-top: calc(0.625rem + env(safe-area-inset-top, 0px)); }
+  .composer-safe-b { padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px)); }
   .landing-safe-t { padding-top: env(safe-area-inset-top, 0px); }
-  .sidebar-head-safe-t { padding-top: calc(0.625rem + var(--oc-sheet-safe-t, env(safe-area-inset-top, 0px))); } /* 叠 pt-2.5 顶部；Sheet 内自动避免双倍安全区 */
-  .sidebar-foot-safe-b { padding-bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px)); } /* 叠 p-2 底部 */
-  /* Toast 不透明底衬 + 语义轻染色（OCV5-817）：--elevated 实底防透底重影，线性渐变叠 --*-soft 精确满足 WCAG AA。 */
+  .sidebar-head-safe-t { padding-top: calc(0.625rem + var(--oc-sheet-safe-t, env(safe-area-inset-top, 0px))); }
+  .sidebar-foot-safe-b { padding-bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px)); }
   .oc-toast-success { background-color: var(--elevated); background-image: linear-gradient(var(--success-soft), var(--success-soft)); }
   .oc-toast-error { background-color: var(--elevated); background-image: linear-gradient(var(--danger-soft), var(--danger-soft)); }
   .oc-toast-info { background-color: var(--elevated); background-image: linear-gradient(var(--info-soft), var(--info-soft)); }
@@ -1280,59 +383,34 @@ body {
   .oc-sheet-out-right { animation: oc-sheet-out-right 180ms var(--ease-emphasized-accel) both; }
   .oc-sheet-in-bottom { animation: oc-sheet-in-bottom 240ms var(--ease-emphasized-decel) both; }
   .oc-sheet-out-bottom { animation: oc-sheet-out-bottom 180ms var(--ease-emphasized-accel) both; }
-  /* 落地页成果预览:条形从 0 生长到目标宽(width 由行内 style 指定,动画只做 scaleX)。 */
-  .chart-bar-grow {
-    transform-origin: left center;
-    animation: bar-grow 0.5s cubic-bezier(0.22, 1, 0.36, 1) backwards;
-  }
+  .chart-bar-grow { transform-origin: left center; animation: bar-grow 0.5s cubic-bezier(0.22, 1, 0.36, 1) backwards; }
   .animate-fade { animation: fade-in 0.4s ease; }
-  /* brand gradient surfaces — pastel aurora for decorative glows, grad-cta for marketing CTAs */
-  .bg-aurora { background-image: var(--aurora); }
   .bg-grad-cta { background-image: var(--grad-cta); }
 }
-
-/* Tailwind v4 @utility：支持 data-[state=open/closed]: 等变体前缀，且全部动画严格包在 prefers-reduced-motion: no-preference 内（OCV5-838）。 */
 @utility animate-pop {
-  @media (prefers-reduced-motion: no-preference) {
-    animation: oc-pop-in 0.14s var(--ease-spring) both;
-  }
+  @media (prefers-reduced-motion: no-preference) { animation: oc-pop-in 0.14s var(--ease-spring) both; }
 }
 @utility oc-dialog-in {
-  @media (prefers-reduced-motion: no-preference) {
-    animation: oc-dialog-in 210ms var(--ease-spring) both;
-  }
+  @media (prefers-reduced-motion: no-preference) { animation: oc-dialog-in 210ms var(--ease-spring) both; }
 }
 @utility oc-dialog-out {
-  @media (prefers-reduced-motion: no-preference) {
-    animation: oc-dialog-out 150ms var(--ease-emphasized-accel) both;
-  }
+  @media (prefers-reduced-motion: no-preference) { animation: oc-dialog-out 150ms var(--ease-emphasized-accel) both; }
 }
 @utility oc-backdrop-in {
-  @media (prefers-reduced-motion: no-preference) {
-    animation: fade-in 180ms var(--ease-standard) both;
-  }
+  @media (prefers-reduced-motion: no-preference) { animation: fade-in 180ms var(--ease-standard) both; }
 }
 @utility oc-backdrop-out {
-  @media (prefers-reduced-motion: no-preference) {
-    animation: oc-fade-out 150ms var(--ease-standard) both;
-  }
+  @media (prefers-reduced-motion: no-preference) { animation: oc-fade-out 150ms var(--ease-standard) both; }
 }
 @utility oc-pop-out {
-  @media (prefers-reduced-motion: no-preference) {
-    animation: oc-pop-out 120ms var(--ease-emphasized-accel) both;
-  }
+  @media (prefers-reduced-motion: no-preference) { animation: oc-pop-out 120ms var(--ease-emphasized-accel) both; }
 }
 @utility oc-check-pop {
-  @media (prefers-reduced-motion: no-preference) {
-    animation: oc-check-pop 220ms var(--ease-spring) both;
-  }
+  @media (prefers-reduced-motion: no-preference) { animation: oc-check-pop 220ms var(--ease-spring) both; }
 }
 @utility oc-toast-out {
-  @media (prefers-reduced-motion: no-preference) {
-    animation: oc-toast-out 160ms var(--ease-emphasized-accel) both;
-  }
+  @media (prefers-reduced-motion: no-preference) { animation: oc-toast-out 160ms var(--ease-emphasized-accel) both; }
 }
-
 @keyframes fade-up { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @keyframes oc-pop-in { from { opacity: 0; transform: scale(0.97) translateY(-4px); } to { opacity: 1; transform: none; } }
 @keyframes oc-sheet-in-left { from { transform: translateX(-100%); } to { transform: translateX(0); } }
@@ -1343,404 +421,109 @@ body {
 @keyframes oc-sheet-out-bottom { from { transform: translateY(0); } to { transform: translateY(100%); } }
 @keyframes bar-grow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
-/* 流式暖陶土呼吸光标：告别 step-end 硬闪，reduced-motion 下静态柔光显示（OCV5-838）。 */
-.caret-blink {
-  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 45%, transparent);
-}
+.caret-blink { box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 45%, transparent); }
 @media (prefers-reduced-motion: no-preference) {
   .caret-blink { animation: oc-caret-breathe 1.15s ease-in-out infinite; }
-  @keyframes oc-caret-breathe {
-    0%, 100% {
-      opacity: 1;
-      box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 45%, transparent);
-    }
-    50% {
-      opacity: 0.24;
-      box-shadow: 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
-    }
-  }
-  @keyframes oc-dialog-in {
-    from { opacity: 0; transform: scale(0.965) translateY(4px); }
-    to { opacity: 1; transform: none; }
-  }
-  @keyframes oc-dialog-out {
-    from { opacity: 1; transform: none; }
-    to { opacity: 0; transform: scale(0.965) translateY(2px); }
-  }
-  @keyframes oc-fade-out {
-    from { opacity: 1; }
-    to { opacity: 0; }
-  }
-  @keyframes oc-pop-out {
-    from { opacity: 1; transform: none; }
-    to { opacity: 0; transform: scale(0.96) translateY(-2px); }
-  }
-  @keyframes oc-check-pop {
-    0% { opacity: 0.4; transform: scale(0.55) rotate(-18deg); }
-    65% { opacity: 1; transform: scale(1.08) rotate(3deg); }
-    100% { opacity: 1; transform: scale(1) rotate(0deg); }
-  }
-  @keyframes oc-toast-out {
-    from { opacity: 1; transform: translateY(0) scale(1); }
-    to { opacity: 0; transform: translateY(-6px) scale(0.97); }
-  }
-  @keyframes oc-indeterminate-slide {
-    0% { transform: translateX(-105%) scaleX(0.85); }
-    50% { transform: translateX(75%) scaleX(1.15); }
-    100% { transform: translateX(250%) scaleX(0.85); }
-  }
+  @keyframes oc-caret-breathe { 0%, 100% { opacity: 1; box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 45%, transparent); } 50% { opacity: 0.24; box-shadow: 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent); } }
+  @keyframes oc-dialog-in { from { opacity: 0; transform: scale(0.965) translateY(4px); } to { opacity: 1; transform: none; } }
+  @keyframes oc-dialog-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: scale(0.965) translateY(2px); } }
+  @keyframes oc-fade-out { from { opacity: 1; } to { opacity: 0; } }
+  @keyframes oc-pop-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: scale(0.96) translateY(-2px); } }
+  @keyframes oc-check-pop { 0% { opacity: 0.4; transform: scale(0.55) rotate(-18deg); } 65% { opacity: 1; transform: scale(1.08) rotate(3deg); } 100% { opacity: 1; transform: scale(1) rotate(0deg); } }
+  @keyframes oc-toast-out { from { opacity: 1; transform: translateY(0) scale(1); } to { opacity: 0; transform: translateY(-6px) scale(0.97); } }
+  @keyframes oc-indeterminate-slide { 0% { transform: translateX(-105%) scaleX(0.85); } 50% { transform: translateX(75%) scaleX(1.15); } 100% { transform: translateX(250%) scaleX(0.85); } }
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 .spin { animation: spin 0.9s linear infinite; }
-
-/* ── 图片加载骨架:使用 --skeleton 语义底色（浅色清晰可辨）+ 轻扫光 shimmer。
-   prefers-reduced-motion 下由全局规则把动画时长压到 0.01ms。 ── */
 .oc-img-skeleton { position: relative; overflow: hidden; background: var(--skeleton); }
-.oc-img-skeleton::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  transform: translateX(-100%);
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.08), transparent);
-  animation: oc-shimmer 1.4s ease-in-out infinite;
-}
+.oc-img-skeleton::after { content: ""; position: absolute; inset: 0; transform: translateX(-100%); background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.08), transparent); animation: oc-shimmer 1.4s ease-in-out infinite; }
 @keyframes oc-shimmer { 100% { transform: translateX(100%); } }
-
-/* 进行中的状态字流光(OCV5-311 / OCV5-312)。一轮里只有一处在扫:处理过程里「正在干活」的那一段摘要行
-   (「运行 3 条命令」「思考」…,就在最新进展处);过程折叠时改由外壳标题的动作短语承担;过程外独立的思考卡
-   标题照旧。过程文字整体取 --faint,agent 回复正文(--fg)因此更突出。
-   - 颜色走 --shine-base / --shine-peak(按主题定义,见 :root / .dark):
-     深色主题 = --faint 底、--fg 光带,灰字上扫过一道亮白,最淡一刻也是 --faint(≥4.5:1);
-     浅色主题 = --muted 底(≈7.6:1)、浅灰光带(≈2.4:1),深灰字上掠过一道浅光。白底上「灰→黑」的
-     加深几乎看不出在动(用户反馈),「深→浅」的提亮才读得出流动;光带只在每个字上停留一瞬,
-     其余时间字色比其他过程行(--faint)更实,「哪一行在干活」也更醒目;
-   - 宽而柔的光带从左往右扫一遍(缓入缓出)后停顿,2.4s 一轮,像呼吸而不是进度条;
-   - 减少动态效果:整段不生效,文字保持原色;不支持 background-clip:text 的浏览器(@supports)同样保持原色,
-     不会出现「透明字没被裁出来」的空白;Windows 高对比(forced-colors):回落系统文字色;
-   - 选中文字时恢复实色,避免透明字配选区看不见。 */
 @media (prefers-reduced-motion: no-preference) {
-@supports ((background-clip: text) or (-webkit-background-clip: text)) {
-  .oc-live-status-shine {
-    background-image: linear-gradient(
-      100deg,
-      var(--shine-base) 0%,
-      var(--shine-base) 34%,
-      var(--shine-peak) 50%,
-      var(--shine-base) 66%,
-      var(--shine-base) 100%
-    );
-    background-size: 250% 100%;
-    background-position: 115% 0;
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
-    color: transparent;
-    animation: oc-live-status-sweep 2.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+  @supports ((background-clip: text) or (-webkit-background-clip: text)) {
+    .oc-live-status-shine { background-image: linear-gradient( 100deg, var(--shine-base) 0%, var(--shine-base) 34%, var(--shine-peak) 50%, var(--shine-base) 66%, var(--shine-base) 100% ); background-size: 250% 100%; background-position: 115% 0; -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; color: transparent; animation: oc-live-status-sweep 2.4s cubic-bezier(0.45, 0, 0.55, 1) infinite; }
+    .oc-live-status-shine::selection { -webkit-text-fill-color: var(--fg); color: var(--fg); }
   }
-  .oc-live-status-shine::selection {
-    -webkit-text-fill-color: var(--fg);
-    color: var(--fg);
-  }
-}
 }
 @media (forced-colors: active) {
-  .oc-live-status-shine {
-    background: none;
-    -webkit-text-fill-color: CanvasText;
-    color: CanvasText;
-    animation: none;
-  }
+  .oc-live-status-shine { background: none; -webkit-text-fill-color: CanvasText; color: CanvasText; animation: none; }
 }
-/* 生成中三点(OCV5-307):6px 小点依次轻跃,颜色跟随当前文字色的 45%(明暗主题自适应)。
-   reduced-motion 下静止为三颗半透明点,不闪烁。 */
 .oc-dots { display: inline-flex; align-items: center; gap: 4px; height: 1em; }
-.oc-dots > span {
-  width: 6px; height: 6px; border-radius: 999px;
-  background: color-mix(in srgb, currentColor 45%, transparent);
-}
+.oc-dots > span { width: 6px; height: 6px; border-radius: 999px; background: color-mix(in srgb, currentColor 45%, transparent); }
 @media (prefers-reduced-motion: no-preference) {
   .oc-dots > span { animation: oc-dot-wave 1.2s var(--ease-standard) infinite; }
   .oc-dots > span:nth-child(2) { animation-delay: 0.15s; }
   .oc-dots > span:nth-child(3) { animation-delay: 0.3s; }
 }
-@keyframes oc-dot-wave {
-  0%, 60%, 100% { transform: translateY(0); opacity: 0.55; }
-  30% { transform: translateY(-3px); opacity: 1; }
-}
-/* 背景宽 250%、光带占渐变 34%–66%:位置 ≥110% / ≤-10% 时光带完全在字外。两端取 115% / -15%,
-   起点与停顿都是纯 --faint,循环接缝不跳。 */
-@keyframes oc-live-status-sweep {
-  0% { background-position: 115% 0; }
-  70%, 100% { background-position: -15% 0; }
-}
-
-/* ── 处理过程时间轴(OCV5-310) ─────────────────────────────────────────────
-   竖线穿过每一步 24px 圆形节点的中心(left 12px);上下各收 14px,底部淡出,不顶到外壳边缘。
-   节点自带 bg-bg 实底,把竖线「截断」在节点处。颜色全部取语义 token,明暗主题自适应。 */
-.oc-rail::before {
-  content: "";
-  position: absolute;
-  left: 11.5px;
-  top: 14px;
-  bottom: 14px;
-  width: 1px;
-  background: linear-gradient(to bottom, var(--border-strong), var(--border) 80%, transparent);
-  pointer-events: none;
-}
-/* 外壳运行中标志:一圈淡色轨道 + 一段 accent 弧光慢转,中心点轻微呼吸。 */
-.oc-orbit::before {
-  content: "";
-  position: absolute;
-  inset: 2px;
-  border-radius: 999px;
-  border: 1.5px solid color-mix(in srgb, var(--accent) 18%, transparent);
-}
-.oc-orbit::after {
-  content: "";
-  position: absolute;
-  inset: 2px;
-  border-radius: 999px;
-  border: 1.5px solid transparent;
-  border-top-color: var(--accent);
-  border-right-color: color-mix(in srgb, var(--accent) 45%, transparent);
-}
-/* 运行中的步骤节点:accent 细环 + 向外扩散的柔光,一眼看出「这一步正在跑」。 */
-.oc-step-node-live { background: color-mix(in srgb, var(--accent) 8%, var(--bg)); }
+@keyframes oc-dot-wave { 0%, 60%, 100% { transform: translateY(0); opacity: 0.55; } 30% { transform: translateY(-3px); opacity: 1; } }
+@keyframes oc-live-status-sweep { 0% { background-position: 115% 0; } 70%, 100% { background-position: -15% 0; } }
+.oc-rail::before { content: ""; position: absolute; left: 11.5px; top: 14px; bottom: 14px; width: 1px; background: linear-gradient(to bottom, var(--border-strong), var(--border) 80%, transparent); pointer-events: none; }
+.oc-orbit::before { content: ""; position: absolute; inset: 2px; border-radius: 999px; border: 1.5px solid color-mix(in srgb, var(--accent) 18%, transparent); }
+.oc-orbit::after { content: ""; position: absolute; inset: 2px; border-radius: 999px; border: 1.5px solid transparent; border-top-color: var(--accent); border-right-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 @media (prefers-reduced-motion: no-preference) {
   .oc-orbit::after { animation: spin 1.1s linear infinite; }
   .oc-orbit-core { animation: oc-breathe 1.8s var(--ease-standard) infinite; }
-  /* StatusPill 的「进行中」圆点(状态表 breathe),与过程外壳的呼吸点同一节奏。 */
   .oc-status-breathe { animation: oc-breathe 1.8s var(--ease-standard) infinite; }
-  .oc-step-node-live { animation: oc-node-halo 1.8s var(--ease-standard) infinite; }
   .oc-step-enter { animation: oc-step-in 0.36s var(--ease-spring) both; }
   .oc-reveal { animation: oc-reveal 0.24s var(--ease-emphasized-decel) both; }
   .oc-swap-in:not(.oc-live-status-shine) { animation: fade-in 0.28s ease both; }
 }
-@keyframes oc-breathe {
-  0%, 100% { transform: scale(0.8); opacity: 0.7; }
-  50% { transform: scale(1); opacity: 1; }
-}
-@keyframes oc-node-halo {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 32%, transparent); }
-  70%, 100% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 0%, transparent); }
-}
-@keyframes oc-step-in {
-  from { opacity: 0; transform: translateY(5px); }
-  to { opacity: 1; transform: none; }
-}
-@keyframes oc-reveal {
-  from { opacity: 0; transform: translateY(-3px); }
-  to { opacity: 1; transform: none; }
-}
-
-/* ── 生成占位卡(GeneratingPlaceholderCard)的粒子场景色。刻意明暗主题一致:
-   粒子发光基面贴 image viewer 黑底质感 —— 浅色主题下也必须是深色,淡蓝粒子才
-   可见,因此不走会随主题翻转的 surface token,固化在 styles.css 单一权威处。
-   -base 是 canvas 基面(reduced-motion 下换 -pulse 的柔和脉冲)。 ── */
-.gen-placeholder-canvas {
-  background: radial-gradient(120% 120% at 50% 30%, #12151d 0%, #0a0c11 100%);
-}
-.gen-placeholder-pulse {
-  background: radial-gradient(60% 60% at 50% 50%, rgba(190, 210, 255, 0.1), transparent);
-}
-
-/* ── 桌面光标:Tailwind v4 preflight 删除了 v3 的 `button,[role=button]{cursor:pointer}`
-   默认(v4 breaking change),导致全站桌面按钮/可点元素显示的是箭头光标(非手型),鼠标用户
-   会觉得"点不动"。这里用单条权威规则恢复 v3 行为。放进 @layer base 且用 :where() 归零特异性
-   → 任何显式 cursor-* 工具类(cursor-zoom-in / cursor-crosshair / cursor-ns-resize 等)都能
-   正常覆盖它;禁用态(:disabled / aria-disabled)不加手型,交给各自的 disabled:cursor-* 决定。 ── */
+@keyframes oc-breathe { 0%, 100% { transform: scale(0.8); opacity: 0.7; } 50% { transform: scale(1); opacity: 1; } }
+@keyframes oc-step-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+@keyframes oc-reveal { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
+.gen-placeholder-canvas { background: radial-gradient(120% 120% at 50% 30%, #12151d 0%, #0a0c11 100%); }
+.gen-placeholder-pulse { background: radial-gradient(60% 60% at 50% 50%, rgba(190, 210, 255, 0.1), transparent); }
 @layer base {
-  :where(button:not(:disabled), [role="button"]:not([aria-disabled="true"]), summary, label[for]) {
-    cursor: pointer;
-  }
-  /* ── placeholder 对比度(a11y 走查 t-762 shell#5):Tailwind v4 preflight 把 ::placeholder 定成
-     `color-mix(currentColor 50%, transparent)`,在白底上只有 3.4:1(#8a8a8d)。ui/Input 走
-     `placeholder:text-faint` 不受影响,但各模块手写的 <input>/<textarea>(taskboard 描述框、
-     评论框等)全都掉回 preflight。这里在 base 层把全站 placeholder 收敛到 --faint(浅 5.8 / 深 5.9),
-     工具类 placeholder:* 仍在 utilities 层,照旧能覆盖。 ── */
-  ::placeholder {
-    color: var(--faint);
-    opacity: 1;
-  }
-  ::selection {
-    background: color-mix(in srgb, var(--accent) 22%, transparent);
-    color: var(--fg);
-  }
-  .dark ::selection {
-    background: color-mix(in srgb, var(--accent) 30%, transparent);
-  }
+  :where(button:not(:disabled), [role="button"]:not([aria-disabled="true"]), summary, label[for]) { cursor: pointer; }
+  ::placeholder { color: var(--faint); opacity: 1; }
+  ::selection { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--fg); }
+  .dark ::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); }
 }
-
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
-
-/* ── 登录后新会话欢迎页(EmptyState):跟随明暗主题的柔光 + 渐变问候 ── */
-.oc-home-glow {
-  background:
-    radial-gradient(closest-side at 38% 55%, color-mix(in srgb, var(--accent) 16%, transparent), transparent),
-    radial-gradient(closest-side at 64% 45%, color-mix(in srgb, var(--info, var(--accent)) 12%, transparent), transparent);
-  filter: blur(12px);
-}
-.oc-home-title {
-  color: var(--fg);
-}
+.oc-home-glow { background: radial-gradient(closest-side at 38% 55%, color-mix(in srgb, var(--accent) 16%, transparent), transparent), radial-gradient(closest-side at 64% 45%, color-mix(in srgb, var(--info, var(--accent)) 12%, transparent), transparent); filter: blur(12px); }
+.oc-home-title { color: var(--fg); }
 @supports ((background-clip: text) or (-webkit-background-clip: text)) {
-  .oc-home-title {
-    background: linear-gradient(100deg, var(--fg) 25%, color-mix(in srgb, var(--accent) 75%, var(--fg)) 100%);
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-  }
+  .oc-home-title { background: linear-gradient(100deg, var(--fg) 25%, color-mix(in srgb, var(--accent) 75%, var(--fg)) 100%); -webkit-background-clip: text; background-clip: text; color: transparent; }
 }
 @media (forced-colors: active) {
   .oc-home-title { background: none; color: CanvasText; }
 }
-
-/* ── 案例展厅卡片微交互（供历史深链组件复用） ── */
-.tut-card {
-  transition: border-color 0.25s var(--ease-standard), box-shadow 0.25s var(--ease-standard), transform 0.25s var(--ease-standard);
-}
-.tut-card:hover {
-  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
-  box-shadow: var(--shadow-soft);
-  transform: translateY(-1px);
-}
+.tut-card { transition: border-color 0.25s var(--ease-standard), box-shadow 0.25s var(--ease-standard), transform 0.25s var(--ease-standard); }
+.tut-card:hover { border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); box-shadow: var(--shadow-soft); transform: translateY(-1px); }
 @media (prefers-reduced-motion: reduce) {
   .tut-card:hover { transform: none; }
 }
-
-/* ── 管理中心(OCV5-344 第 3 轮 → OCV5-362 第 5 轮) ─────────────────────────────
-   第 5 轮删掉了这里的独立外壳语言(把 --radius-* 压到 10/8px、自定义投影与暗色底、染色侧栏、
-   iOS 方角分段、强制去掉 shadow-soft):运营「和 v5 个人版的整体样式很割裂」。外壳与圆角 / 阴影
-   全部回到 app 的 token;这里只剩上下文行的滚动发丝线、行内取值选择器与分组列表的几条规则。 */
-/* 上下文行下沿:内容滚离顶部才出现发丝线(Notion 式)—— 否则滚上去的搜索框看起来像被
-   「作用范围」行切掉了上半(运营 10-09 11:54 截图)。 */
 .oc-manage-toolbar { border-bottom: 1px solid transparent; transition: border-color 120ms var(--ease-standard); }
 .oc-manage-toolbar[data-scrolled] { border-bottom-color: var(--color-border); }
-
-/* 作用范围 / 面板筛选下拉:安静的填充小控件(表单里的字段保持原输入框样式)。 */
-.oc-manage-panel select:not(form select):not(.oc-inline-select select) {
-  height: 32px;
-  border-color: transparent;
-  background-color: var(--hover);
-  padding-left: 10px;
-  font-size: 13px;
-}
+.oc-manage-panel select:not(form select):not(.oc-inline-select select) { height: 32px; border-color: transparent; background-color: var(--hover); padding-left: 10px; font-size: 13px; }
 .oc-manage-panel select:not(form select):not(.oc-inline-select select):hover { background-color: var(--active); }
-/* 行内取值选择器(InlineSelect):「值 ⌄」,透明底、按内容取宽,悬停/按下才给极淡底。
-   与窄屏作用范围同一语法;桌面 32px / 13px,窄屏 44px / 16px(<16px 会让 iOS 聚焦放大)。 */
-/* 作用范围(第 4 轮)桌面也是同一种行内值,不再是 224px 的灰色填充小框 —— 与分区内的
-   「全能助手 ⌄」同一语法;窄屏的 44px / 16px 规则见下方媒体查询。 */
-.oc-manage-scope select,
-.oc-inline-select select {
-  field-sizing: content;
-  height: 32px;
-  max-width: 100%;
-  border-color: transparent;
-  background-color: transparent;
-  box-shadow: none;
-  padding-left: 6px;
-  padding-right: 22px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--fg);
-  text-overflow: ellipsis;
-}
-.oc-manage-scope select:hover,
-.oc-inline-select select:hover { background-color: var(--hover); }
-.oc-manage-scope select:active,
-.oc-inline-select select:active { background-color: var(--active); }
-.oc-manage-scope select + svg,
-.oc-inline-select select + svg { right: 4px; width: 14px; height: 14px; }
+.oc-manage-scope select, .oc-inline-select select { field-sizing: content; height: 32px; max-width: 100%; border-color: transparent; background-color: transparent; box-shadow: none; padding-left: 6px; padding-right: 22px; font-size: 13px; font-weight: 500; color: var(--fg); text-overflow: ellipsis; }
+.oc-manage-scope select:hover, .oc-inline-select select:hover { background-color: var(--hover); }
+.oc-manage-scope select:active, .oc-inline-select select:active { background-color: var(--active); }
+.oc-manage-scope select + svg, .oc-inline-select select + svg { right: 4px; width: 14px; height: 14px; }
 @media (max-width: 767.98px) {
-  .oc-inline-select select { height: 44px; font-size: 16px; }
+  .oc-inline-select select, .oc-manage-scope select { height: 44px; font-size: 16px; }
+  .oc-manage-scope select { padding-right: 24px; }
+  .oc-manage-scope select + svg { right: 6px; }
 }
-/* 窄屏作用范围:不是框,是一行「作用范围 全部项目 ⌄」—— 值用正文色 16px/500(<16px 会让
-   iOS 聚焦时整页放大),按内容取宽,透明底,只在按下/悬停给极淡底;高度 44px 保触控靶。 */
-@media (max-width: 767.98px) {
-  .oc-manage-scope select {
-    field-sizing: content;
-    height: 44px;
-    max-width: 100%;
-    border-color: transparent;
-    background-color: transparent;
-    padding-left: 6px;
-    padding-right: 24px;
-    font-size: 16px;
-    font-weight: 500;
-    color: var(--fg);
-    text-overflow: ellipsis;
-  }
-  .oc-manage-scope select:hover { background-color: var(--hover); }
-  .oc-manage-scope select:active { background-color: var(--active); }
-  .oc-manage-scope select + svg { right: 6px; width: 14px; height: 14px; }
-}
-
-/* 分组列表:行间发丝线(行自身无边框,展开内容共享同一条线);行悬停给极淡底。 */
 .oc-list > .oc-list-row + .oc-list-row { border-top: 1px solid var(--color-border); }
 .oc-list-row[data-interactive]:hover { background: var(--hover); }
-/* 元信息行:每一项前都带一个 14px 宽的「·」,整行左移 14px 再用 clip-path 裁掉左缘 14px ——
-   于是任何一行(含折行后的第二行)行首的分隔点都被裁掉,只剩项与项之间的点。 */
-.oc-meta {
-  column-gap: 0;
-  margin-left: -14px;
-  clip-path: inset(-4px -4px -4px 14px);
-  font-variant-numeric: tabular-nums;
-}
-/* 分隔点绝对定位在每项左侧的 14px 内距里:不受子项自身 flex gap 影响,所有行左缘与标题对齐。 */
-.oc-meta > * {
-  position: relative;
-  padding-left: 14px;
-}
-.oc-meta > *::before {
-  position: absolute;
-  left: 0;
-  width: 14px;
-  color: var(--faint);
-  text-align: center;
-  content: "·";
-}
-/* 相邻的安静徽章(不在 MetaLine 里时)之间插「·」。徽章自身是 gap-1.5 的 flex,伪元素也吃这 6px,
-   所以分隔点右侧不再加外边距;左侧间距由外层容器的 gap 提供。 */
-.oc-qbadge + .oc-qbadge::before {
-  color: var(--faint);
-  content: "·";
-}
+.oc-meta { column-gap: 0; margin-left: -14px; clip-path: inset(-4px -4px -4px 14px); font-variant-numeric: tabular-nums; }
+.oc-meta > * { position: relative; padding-left: 14px; }
+.oc-meta > *::before { position: absolute; left: 0; width: 14px; color: var(--faint); text-align: center; content: "·"; }
+.oc-qbadge + .oc-qbadge::before { color: var(--faint); content: "·"; }
 .oc-qbadge-dot > svg { display: none; }
-
-/* 切换分区:内容 140ms 淡入 + 4px 上移;减少动效时不动。 */
 @media (prefers-reduced-motion: no-preference) {
-  @keyframes oc-manage-in {
-    from { opacity: 0; transform: translateY(4px); }
-    to { opacity: 1; transform: none; }
-  }
+  @keyframes oc-manage-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
   .oc-manage-page { animation: oc-manage-in 140ms var(--ease-standard) both; }
 }
-
-/* ── 高成本 turn 完成后的一次性「评分引导」脉冲(方案 a)：极轻光环,**无布局位移**
-   (只动 box-shadow / border-radius),仅在用户未表达减少动效偏好时播放,播 2 次即止。
-   --accent 随明暗主题自适应(见 :root / .dark 的 accent token);color-mix 保证光环柔和不刺眼。
-   放进 prefers-reduced-motion:no-preference → reduce 偏好下整块不生效(评分行恒静止)。 ── */
 @media (prefers-reduced-motion: no-preference) {
-  @keyframes oc-rating-nudge {
-    0%, 100% { box-shadow: none; }
-    50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent, #a5421c) 18%, transparent); }
-  }
-  .oc-rating-nudge {
-    border-radius: 9999px;
-    animation: oc-rating-nudge 1.4s ease-in-out 2;
-  }
-  /* 侧栏「运行中」细线环匀速旋转。reduce 偏好下本块不生效 → 静止缺口环（形状仍与实心点可辨）。 */
-  @keyframes oc-session-running {
-    to { transform: rotate(360deg); }
-  }
-  .oc-session-running {
-    animation: oc-session-running 0.9s linear infinite;
-  }
+  @keyframes oc-rating-nudge { 0%, 100% { box-shadow: none; } 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent, #a5421c) 18%, transparent); } }
+  .oc-rating-nudge { border-radius: 9999px; animation: oc-rating-nudge 1.4s ease-in-out 2; }
+  @keyframes oc-session-running { to { transform: rotate(360deg); } }
+  .oc-session-running { animation: oc-session-running 0.9s linear infinite; }
 }
-
-/* ── Markdown prose (assistant body) — Clarvy Atelier Editorial Typography ── */
 .prose { font-size: 15.5px; line-height: 1.72; color: var(--fg); word-break: break-word; text-wrap: pretty; }
 .prose > :first-child { margin-top: 0; }
 .prose > :last-child { margin-bottom: 0; }
@@ -1750,60 +533,21 @@ body {
 .prose ol { list-style: decimal; }
 .prose li { margin: 4.5px 0; }
 .prose li::marker { color: color-mix(in srgb, var(--accent) 55%, var(--faint)); }
-/* 标题:上距大于下距,让标题贴住它统领的段落;h1/h2 收紧字距,读起来更"排过版"。 */
 .prose h1, .prose h2, .prose h3, .prose h4 { font-weight: 650; line-height: 1.32; margin: 28px 0 10px; letter-spacing: -0.015em; color: var(--fg); text-wrap: balance; }
 .prose h1 { font-size: 1.45em; letter-spacing: -0.024em; }
 .prose h2 { font-size: 1.24em; letter-spacing: -0.018em; padding-bottom: 6px; border-bottom: 1px solid color-mix(in srgb, var(--fg) 7%, transparent); }
 .prose h3 { font-size: 1.1em; letter-spacing: -0.012em; }
 .prose h4 { font-size: 1em; }
-.prose a {
-  color: var(--accent);
-  text-decoration: none;
-  border-bottom: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
-  border-radius: 2px 2px 0 0;
-  transition: border-color 150ms var(--ease-standard), background-color 150ms var(--ease-standard), color 150ms var(--ease-standard);
-}
-.prose a:hover {
-  border-bottom-color: var(--accent);
-  background-color: color-mix(in srgb, var(--accent) 8%, transparent);
-}
+.prose a { color: var(--accent); text-decoration: none; border-bottom: 1px solid color-mix(in srgb, var(--accent) 36%, transparent); border-radius: 2px 2px 0 0; transition: border-color 150ms var(--ease-standard), background-color 150ms var(--ease-standard), color 150ms var(--ease-standard); }
+.prose a:hover { border-bottom-color: var(--accent); background-color: color-mix(in srgb, var(--accent) 8%, transparent); }
 .prose strong { font-weight: 650; }
-/* 引用:编辑风暖陶土细竖线 + 轻柔暖纸底衬,更有呼吸感与层次。 */
-.prose blockquote {
-  margin: 0 0 16px;
-  padding: 9px 14px 9px 15px;
-  border-left: 2.5px solid color-mix(in srgb, var(--accent) 55%, var(--border-strong));
-  border-radius: 0 10px 10px 0;
-  background: color-mix(in srgb, var(--fg) 2.5%, transparent);
-  color: var(--muted);
-}
+.prose blockquote { margin: 0 0 16px; padding: 9px 14px 9px 15px; border-left: 2.5px solid color-mix(in srgb, var(--accent) 55%, var(--border-strong)); border-radius: 0 10px 10px 0; background: color-mix(in srgb, var(--fg) 2.5%, transparent); color: var(--muted); }
 .prose blockquote > :last-child { margin-bottom: 0; }
-.prose hr {
-  border: none;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, var(--border-strong) 18%, var(--border-strong) 82%, transparent);
-  margin: 28px 0;
-}
-/* 表格:外圈精雕圆角细框 + 柔影 + 只留横向分隔线 + 悬停微暖底,表头小一号、降为 muted,
-   数字等宽对齐。整表仍在 .markdown-table-region 内横滑(不撑宽时间线)。 */
+.prose hr { border: none; height: 1px; background: linear-gradient(90deg, transparent, var(--border-strong) 18%, var(--border-strong) 82%, transparent); margin: 28px 0; }
 .prose .markdown-table-wrap { margin: 4px 0 18px; }
 .prose .markdown-table-hint { margin: 0 0 6px; font-size: 11px; color: var(--faint); }
-.prose .markdown-table-region {
-  overflow-x: auto;
-  border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
-  border-radius: 12px;
-  background: var(--surface);
-  box-shadow:
-    0 1px 2px color-mix(in srgb, var(--fg) 4%, transparent),
-    0 4px 12px -4px color-mix(in srgb, var(--fg) 5%, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, 0.72);
-  outline: none;
-}
-.dark .prose .markdown-table-region {
-  box-shadow:
-    0 1px 3px rgba(0, 0, 0, 0.36),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
-}
+.prose .markdown-table-region { overflow-x: auto; border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent); border-radius: 12px; background: var(--surface); box-shadow: 0 1px 2px color-mix(in srgb, var(--fg) 4%, transparent), 0 4px 12px -4px color-mix(in srgb, var(--fg) 5%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.72); outline: none; }
+.dark .prose .markdown-table-region { box-shadow: 0 1px 3px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.06); }
 .prose .markdown-table-region:focus-visible { box-shadow: 0 0 0 2px var(--ring); }
 .prose table { width: 100%; border-collapse: separate; border-spacing: 0; margin: 0; font-size: 14.5px; font-variant-numeric: tabular-nums; }
 .prose th, .prose td { border: 0; border-bottom: 1px solid var(--border); padding: 9px 14px; text-align: left; vertical-align: top; }
@@ -1812,77 +556,13 @@ body {
   .prose tbody tr:hover > td { background: color-mix(in srgb, var(--fg) 2.6%, transparent); }
 }
 .prose tr:last-child > td { border-bottom: 0; }
-.prose th {
-  background: color-mix(in srgb, var(--fg) 3.2%, var(--surface));
-  font-size: 12.5px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  color: var(--muted);
-}
-.prose :not(pre) > code {
-  font-family: var(--font-mono);
-  font-size: 0.855em;
-  background: color-mix(in srgb, var(--fg) 5.5%, var(--surface));
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--fg) 8.5%, transparent),
-    0 1px 0 color-mix(in srgb, var(--fg) 3%, transparent);
-  padding: 0.14em 0.42em;
-  border-radius: 6px;
-  white-space: break-spaces;
-}
+.prose th { background: color-mix(in srgb, var(--fg) 3.2%, var(--surface)); font-size: 12.5px; font-weight: 600; letter-spacing: 0.01em; color: var(--muted); }
+.prose :not(pre) > code { font-family: var(--font-mono); font-size: 0.855em; background: color-mix(in srgb, var(--fg) 5.5%, var(--surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 8.5%, transparent), 0 1px 0 color-mix(in srgb, var(--fg) 3%, transparent); padding: 0.14em 0.42em; border-radius: 6px; white-space: break-spaces; }
 .prose pre { margin: 0 0 16px; }
-/* KaTeX 行间(显示)公式:KaTeX 默认 white-space:nowrap 且不做横向滚动,长公式(如泰勒
-   多项式展开)会撑破移动端视口宽度 → 整页出现横向滚动条。让公式在自身块内横向滚动,块宽
-   仍受容器约束,页面不再横滑。行内公式过长时由聊天区 overflow-x:hidden 兜底裁剪。
-   scope 到 .prose(katex-display 只出现在助手正文);padding-block 给极端 accent/大定界符
-   墨迹留余量,避免被 overflow-y:hidden 裁掉。 */
 .prose .katex-display { overflow-x: auto; overflow-y: hidden; padding-block: 0.08em; }
-
-/* 模型选择器窄屏 sheet(OCV5-245):未分层普通规则,才能盖过 Sheet 原语的 max-h-[85dvh]
-   工具类,并保留不支持 dvh 的 WebView 的 vh 回退。overflow 交给内部单一滚动容器,
-   避免原语 overflow-y-auto 与列表再叠一层滚动。 */
-.model-picker-sheet {
-  max-height: 85vh;
-  max-height: min(85dvh, calc(100% - env(safe-area-inset-bottom, 0px)));
-}
-.model-picker-sheet-scroll {
-  overscroll-behavior: contain;
-}
-
-/* Center dialogs share one visual-viewport/safe-area positioning contract. Keep the existing
-   translateY(-50%) on each Radix content node. Declaration order is deliberate: vh is the old
-   WebView fallback, dvh handles modern browser chrome, and App's measured visualViewport px vars
-   are authoritative for iOS keyboard pan because Radix portals live outside fixed #root. */
-.oc-center-dialog {
-  --oc-center-safe-top: max(0.5rem, env(safe-area-inset-top));
-  --oc-center-safe-bottom: max(0.5rem, env(safe-area-inset-bottom));
-  /* 调用方期望高度上限。默认 85dvh;想要更高(如接近全屏的会话查看器)就覆盖这个变量,
-     **不要**去写 max-h-* 工具类 —— 本规则是未分层的普通 CSS,层叠上打得过 @layer utilities
-     里的任何工具类,写了也会被这里压掉(2026-07-26 实测:admin SessionViewerModal 的
-     max-h-[56rem] + h-[calc(100dvh-2rem)] 被压成 85dvh,矮了约 13dvh)。
-     语义是**取小**:调用方要多高都不能超出当前可视区,这条兜底始终生效。
-     默认值**必须**沿用 --oc-visual-height-85(App.tsx 在 visualViewport 变化时按可视高 ×0.85
-     动态写入,iOS 键盘弹起时靠它收缩);写死 85dvh 会让键盘弹起后弹层不再跟随,
-     那正是这套 visualViewport 契约要解决的问题。 */
-  --oc-center-max-h: var(--oc-visual-height-85, 85dvh);
-  top: calc(var(--oc-center-safe-top) + (100vh - var(--oc-center-safe-top) - var(--oc-center-safe-bottom)) / 2);
-  max-height: min(85vh, calc(100vh - var(--oc-center-safe-top) - var(--oc-center-safe-bottom)));
-  top: calc(var(--oc-center-safe-top) + (100dvh - var(--oc-center-safe-top) - var(--oc-center-safe-bottom)) / 2);
-  max-height: min(var(--oc-center-max-h), calc(100dvh - var(--oc-center-safe-top) - var(--oc-center-safe-bottom)));
-  top: calc(var(--oc-visual-offset-top, 0px) + var(--oc-center-safe-top) + (var(--oc-visual-height, 100dvh) - var(--oc-center-safe-top) - var(--oc-center-safe-bottom)) / 2);
-  max-height: min(var(--oc-center-max-h), calc(var(--oc-visual-height, 100dvh) - var(--oc-center-safe-top) - var(--oc-center-safe-bottom)));
-}
-
-/* highlight.js bridged to our tokens
-   浅色四组色值按 a11y 走查(t-762 shell#2)重定:代码块底 --code #fbfbfd、白底、diff 行的
-   danger/success-soft 叠底(实测 #f8ebed / #e8f0ed)以及 surface-2 灰底(#ececef)上都 ≥4.8:1
-   (留 0.3 余量:soft 叠底随语义 token 走,token 再动一次不至于立刻掉回 4.4)。
-   原值 string/title 绿 #1fa463 只有 2.8–3.2、number 橙 #c2761b 3.1–3.6、keyword 紫 #a655c9 3.8–4.4、
-   attr 蓝 #3b6fd4 4.1–4.8。
-   深色档:每组浅色选择器**必须逐个**在 .dark 下覆盖 —— 此前 .dark 只覆盖了每组的前两三个
-   (literal / section / attribute / addition、symbol / bullet / link / deletion 都漏了),浅色值一旦压深,
-   深色代码块里这些 token 就掉到 3.4–3.8(复扫 messages-timeline-rich / tools-bodies 实测)。
-   深色四个值在 --code #0a0a0e 与 elevated #1c1c25 上均 ≥7:1。 */
+.model-picker-sheet { max-height: 85vh; max-height: min(85dvh, calc(100% - env(safe-area-inset-bottom, 0px))); }
+.model-picker-sheet-scroll { overscroll-behavior: contain; }
+.oc-center-dialog { --oc-center-safe-top: max(0.5rem, env(safe-area-inset-top)); --oc-center-safe-bottom: max(0.5rem, env(safe-area-inset-bottom)); --oc-center-max-h: var(--oc-visual-height-85, 85dvh); top: calc(var(--oc-center-safe-top) + (100vh - var(--oc-center-safe-top) - var(--oc-center-safe-bottom)) / 2); max-height: min(85vh, calc(100vh - var(--oc-center-safe-top) - var(--oc-center-safe-bottom))); top: calc(var(--oc-center-safe-top) + (100dvh - var(--oc-center-safe-top) - var(--oc-center-safe-bottom)) / 2); max-height: min(var(--oc-center-max-h), calc(100dvh - var(--oc-center-safe-top) - var(--oc-center-safe-bottom))); top: calc(var(--oc-visual-offset-top, 0px) + var(--oc-center-safe-top) + (var(--oc-visual-height, 100dvh) - var(--oc-center-safe-top) - var(--oc-center-safe-bottom)) / 2); max-height: min(var(--oc-center-max-h), calc(var(--oc-visual-height, 100dvh) - var(--oc-center-safe-top) - var(--oc-center-safe-bottom))); }
 .hljs { color: var(--fg); background: transparent; }
 .hljs-comment, .hljs-quote { color: var(--faint); font-style: italic; }
 .hljs-keyword, .hljs-selector-tag, .hljs-built_in, .hljs-name, .hljs-tag { color: #963dbb; }
@@ -1893,97 +573,23 @@ body {
 .dark .hljs-number, .dark .hljs-symbol, .dark .hljs-bullet, .dark .hljs-meta, .dark .hljs-link, .dark .hljs-deletion { color: #e0a45e; }
 .hljs-function, .hljs-variable, .hljs-attr { color: #2d60c8; }
 .dark .hljs-function, .dark .hljs-attr, .dark .hljs-variable { color: #82aaff; }
-
-/* 本设备「大」字号：只放大助手/用户正文，不改工具卡。 */
-[data-font-size="large"] [data-testid="message-text"],
-[data-font-size="large"] .prose { font-size: 17px; }
-
-/* ── htmlpreview 无缝嵌入(OCV5-361 G361f):没有标题栏,高度随内容;操作行桌面悬停出现、触屏常显 ── */
-.oc-embed-frame {
-  position: relative;
-  border-radius: 16px;
-  overflow: hidden;
-  transition: height 0.2s ease;
-}
-.oc-embed-bar {
-  margin-top: 4px;
-  min-height: 28px;
-}
-.oc-embed-actions {
-  opacity: 0;
-  transition: opacity 0.15s ease;
-}
-.oc-embed:hover .oc-embed-actions,
-.oc-embed:focus-within .oc-embed-actions {
-  opacity: 1;
-}
+[data-font-size="large"] [data-testid="message-text"], [data-font-size="large"] .prose { font-size: 17px; }
+.oc-embed-frame { position: relative; border-radius: 16px; overflow: hidden; transition: height 0.2s ease; }
+.oc-embed-bar { margin-top: 4px; min-height: 28px; }
+.oc-embed-actions { opacity: 0; transition: opacity 0.15s ease; }
+.oc-embed:hover .oc-embed-actions, .oc-embed:focus-within .oc-embed-actions { opacity: 1; }
 @media (hover: none) {
-  .oc-embed-actions {
-    opacity: 1;
-  }
+  .oc-embed-actions { opacity: 1; }
 }
-.oc-embed-skeleton {
-  display: flex;
-  height: 220px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 16px;
-  background: linear-gradient(
-    100deg,
-    var(--color-hover) 30%,
-    color-mix(in srgb, var(--color-hover) 35%, transparent) 50%,
-    var(--color-hover) 70%
-  );
-  background-size: 300% 100%;
-  animation: oc-embed-shimmer 1.6s ease-in-out infinite;
-}
-.oc-embed-skeleton-label {
-  font-size: 12px;
-  color: var(--color-faint);
-}
-@keyframes oc-embed-shimmer {
-  from {
-    background-position: 100% 0;
-  }
-  to {
-    background-position: 0 0;
-  }
-}
-.oc-embed-touch {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  padding-bottom: 18px;
-  border: 0;
-  background: linear-gradient(to bottom, transparent 60%, color-mix(in srgb, var(--color-bg) 55%, transparent));
-  color: var(--color-fg);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-}
-.oc-embed-blocked {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 16px;
-  border: 1px dashed var(--color-border);
-  border-radius: 14px;
-  color: var(--color-muted);
-  font-size: 13px;
-}
+.oc-embed-skeleton { display: flex; height: 220px; align-items: center; justify-content: center; border-radius: 16px; background: linear-gradient( 100deg, var(--color-hover) 30%, color-mix(in srgb, var(--color-hover) 35%, transparent) 50%, var(--color-hover) 70% ); background-size: 300% 100%; animation: oc-embed-shimmer 1.6s ease-in-out infinite; }
+.oc-embed-skeleton-label { font-size: 12px; color: var(--color-faint); }
+@keyframes oc-embed-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+.oc-embed-touch { position: absolute; inset: 0; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 18px; border: 0; background: linear-gradient(to bottom, transparent 60%, color-mix(in srgb, var(--color-bg) 55%, transparent)); color: var(--color-fg); font-size: 13px; font-weight: 500; cursor: pointer; }
+.oc-embed-blocked { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 16px; border: 1px dashed var(--color-border); border-radius: 14px; color: var(--color-muted); font-size: 13px; }
 @media (prefers-reduced-motion: reduce) {
-  .oc-embed-skeleton {
-    animation: none;
-  }
-  .oc-embed-frame {
-    transition: none;
-  }
+  .oc-embed-skeleton { animation: none; }
+  .oc-embed-frame { transition: none; }
 }
-
-/* ── 经验分享（OCV5-577）：阅读版式与卡片。颜色全部走 token，亮暗自动跟随。 ───────────── */
 .blog-chip { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: var(--hover); color: var(--muted); white-space: nowrap; }
 .blog-chip-accent { background: var(--accent-soft); color: var(--accent); }
 .blog-chip-ok { background: var(--success-soft); color: var(--success); }

@@ -1,13 +1,4 @@
-/**
- * Container → master privacy-safe tool-call reporter.
- *
- * Gateway already emits `tool.called` for metrics. This module adds a
- * commercial-only, non-blocking telemetry path: every call contributes only to
- * bounded aggregate counters, while failures also produce a privacy-safe row so
- * operators can inspect repeated failures and improve tool adapters/UI.
- * The Codex child process never receives the commercial master token; the
- * long-lived gateway process sends reports using its own env.
- */
+/** Container → master privacy-safe tool-call reporter + bounded local diagnostic ring. */
 
 import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -55,16 +46,10 @@ const QUEUE_OVERFLOW_WARN_INTERVAL_MS = 60_000
 const FAILURE_QUEUE_PREFIX = 'failure-'
 const ROLLUP_QUEUE_PREFIX = 'rollup-'
 const TURN_QUEUE_PREFIX = 'turn-'
+const DIAGNOSTIC_RING_SUBDIR = 'diagnostics'
+const DIAGNOSTIC_FILE_PREFIX = 'diag-'
+export const MAX_LOCAL_DIAGNOSTIC_RING_ENTRIES = 50
 
-/**
- * 遥测显式开关 env(与 master 侧 internalToolFailureAudit 路由门控同名,双端一致)。
- *
- * 为什么不能只靠 OPENCLAUDE_V3_MASTER_BASE_URL/OPENCLAUDE_V3_CONTAINER_TOKEN 存在性:
- * 这俩是商业容器的必备 env(server-authored sink 等也依赖),存在性门控等于事实恒开、
- * 无法关停;且这套代码将来合回 v3 生产分支时会静默对现网用户开启明文遥测。
- * 本开关由 master 进程 env 显式设置,supervisor(v3supervisor.ts)仅在 master 设了
- * 才透传进容器 —— 不设即全链关停,隐私默认安全。
- */
 export const TOOL_FAILURE_AUDIT_ENV = 'OC_TOOL_FAILURE_AUDIT'
 
 export function isToolFailureAuditEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -554,36 +539,23 @@ function v3Projection(payload: ToolFailureReportPayloadV4): ToolFailureReportPay
 
 function v2Projection(payload: ToolFailureReportPayloadV3): ToolFailureReportPayloadV2 {
   const mapped = projectClassToLegacy(payload.errorClass)
-  const errorClass =
-    mapped === 'not_executable'
-      ? 'permission_denied'
-      : mapped === 'process_exit' || mapped === 'edit_conflict'
-        ? 'other'
-        : mapped
+  const errorClass = mapped === 'not_executable' ? 'permission_denied'
+    : mapped === 'process_exit' || mapped === 'edit_conflict' ? 'other' : mapped
   return {
-    schemaVersion: 2,
-    eventId: payload.eventId,
-    sessionKey: payload.sessionKey,
-    agentId: payload.agentId,
-    turnIndex: payload.turnIndex,
-    toolName: payload.toolName,
-    durationMs: payload.durationMs,
+    schemaVersion: 2, eventId: payload.eventId, sessionKey: payload.sessionKey,
+    agentId: payload.agentId, turnIndex: payload.turnIndex, toolName: payload.toolName,
+    durationMs: payload.durationMs, errorClass, timestamp: payload.timestamp,
     ...(payload.inputHash !== undefined ? { inputHash: payload.inputHash } : {}),
     ...(payload.outputHash !== undefined ? { outputHash: payload.outputHash } : {}),
-    errorClass,
-    timestamp: payload.timestamp,
   }
 }
 
 export function projectRollupToLegacy(payload: ToolCallRollupPayload): ToolCallRollupPayload {
   return {
     ...payload,
-    counts: payload.counts.map((count) => ({
-      ...count,
-      errorClass:
-        count.outcome === 'failure'
-          ? projectClassToLegacy(count.errorClass as ToolFailureErrorClass)
-          : count.errorClass,
+    counts: payload.counts.map((c) => ({
+      ...c,
+      errorClass: c.outcome === 'failure' ? projectClassToLegacy(c.errorClass as ToolFailureErrorClass) : c.errorClass,
     })),
   }
 }
@@ -618,28 +590,13 @@ function initialFailurePayload(payload: ToolFailureReportPayload): ToolFailureRe
 }
 
 function retryableStatus(status: number, rollup = false): boolean {
-  return (
-    status === 408 ||
-    status === 409 ||
-    status === 429 ||
-    status >= 500 ||
-    (rollup && (status === 404 || status === 405))
-  )
+  return status === 408 || status === 409 || status === 429 || status >= 500 || (rollup && (status === 404 || status === 405))
 }
 
-async function postReport(
-  path: string,
-  payload: unknown,
-  cfg: ToolFailureReportConfig,
-  fetchImpl: FetchLike,
-  signal: AbortSignal,
-): Promise<Response> {
+async function postReport(path: string, payload: unknown, cfg: ToolFailureReportConfig, fetchImpl: FetchLike, signal: AbortSignal): Promise<Response> {
   return fetchImpl(`${cfg.masterBaseUrl}${path}`, {
     method: 'POST',
-    headers: {
-      authorization: `Bearer ${cfg.containerToken}`,
-      'content-type': 'application/json',
-    },
+    headers: { authorization: `Bearer ${cfg.containerToken}`, 'content-type': 'application/json' },
     body: JSON.stringify(payload),
     signal,
   })
@@ -659,57 +616,25 @@ export async function sendToolFailureReport(
     if (res.ok) return
     const v5 = asV5(payload)
     if (v5 && res.status === 400 && advertisedToolAuditSchema(res) < 5) {
-      if (!schemaFallbackWarned) {
-        schemaFallbackWarned = true
-        log.warn('tool failure audit master lacks current schema; falling back')
-      }
+      if (!schemaFallbackWarned) { schemaFallbackWarned = true; log.warn('tool failure audit master lacks current schema; falling back') }
       outgoing = v4Projection(v5)
       res = await postReport(TOOL_FAILURE_AUDIT_PATH, outgoing, cfg, fetchImpl, controller.signal)
       if (res.ok) return
     }
-    if (
-      (outgoing.schemaVersion === 4 || outgoing.schemaVersion === 3) &&
-      res.status === 400 &&
-      advertisedToolAuditSchema(res) < outgoing.schemaVersion
-    ) {
-      if (!schemaFallbackWarned) {
-        schemaFallbackWarned = true
-        log.warn('tool failure audit master lacks current schema; falling back')
-      }
-      const fallback = outgoing.schemaVersion === 4
-        ? v3Projection(outgoing as ToolFailureReportPayloadV4)
-        : v2Projection(outgoing as ToolFailureReportPayloadV3)
-      res = await postReport(
-        TOOL_FAILURE_AUDIT_PATH,
-        fallback,
-        cfg,
-        fetchImpl,
-        controller.signal,
-      )
+    if ((outgoing.schemaVersion === 4 || outgoing.schemaVersion === 3) && res.status === 400 && advertisedToolAuditSchema(res) < outgoing.schemaVersion) {
+      if (!schemaFallbackWarned) { schemaFallbackWarned = true; log.warn('tool failure audit master lacks current schema; falling back') }
+      const fallback = outgoing.schemaVersion === 4 ? v3Projection(outgoing as ToolFailureReportPayloadV4) : v2Projection(outgoing as ToolFailureReportPayloadV3)
+      res = await postReport(TOOL_FAILURE_AUDIT_PATH, fallback, cfg, fetchImpl, controller.signal)
       if (res.ok) return
-      if (
-        outgoing.schemaVersion === 4 && res.status === 400
-        && advertisedToolAuditSchema(res) < fallback.schemaVersion
-      ) {
-        res = await postReport(
-          TOOL_FAILURE_AUDIT_PATH,
-          fallback.schemaVersion === 3 ? v2Projection(fallback) : fallback,
-          cfg,
-          fetchImpl,
-          controller.signal,
-        )
+      if (outgoing.schemaVersion === 4 && res.status === 400 && advertisedToolAuditSchema(res) < fallback.schemaVersion) {
+        res = await postReport(TOOL_FAILURE_AUDIT_PATH, fallback.schemaVersion === 3 ? v2Projection(fallback) : fallback, cfg, fetchImpl, controller.signal)
         if (res.ok) return
       }
     }
-    throw new ToolFailureReportError(
-      `tool failure audit returned HTTP ${res.status}`,
-      retryableStatus(res.status),
-      res.status,
-    )
+    throw new ToolFailureReportError(`tool failure audit returned HTTP ${res.status}`, retryableStatus(res.status), res.status)
   } catch (err) {
     if (err instanceof ToolFailureReportError) throw err
-    const message = err instanceof Error ? err.message : String(err)
-    throw new ToolFailureReportError(message, true)
+    throw new ToolFailureReportError(err instanceof Error ? err.message : String(err), true)
   } finally {
     clearTimeout(timer)
   }
@@ -841,7 +766,115 @@ export interface ToolFailureReporter {
   pendingCount(): Promise<number>
 }
 
-export function makeToolFailureReporter(deps: {
+export interface LocalToolFailureDiagnosticRecord {
+  schemaVersion: 1
+  eventId: string
+  recordedAt: number
+  timestamp: number
+  sessionKey: string
+  agentId: string
+  turnIndex: number
+  toolName: string
+  durationMs: number
+  errorClass: ToolFailureErrorClass
+  failureKind: ToolFailureKind
+  errorMsg: string
+  redactedReason?: RedactedReason
+  exitCode?: number
+  terminationReason?: ToolTerminationReason
+  traceId?: string
+  inputHash?: string
+  outputHash?: string
+}
+
+async function writeDiagnosticRingEntry(
+  diagDir: string,
+  payload: ToolFailureReportPayloadV5,
+  maxEntries: number,
+  nowMs: number,
+): Promise<LocalToolFailureDiagnosticRecord> {
+  await mkdir(diagDir, { recursive: true })
+  const maxCap = Math.max(1, Math.trunc(maxEntries))
+  const existing = (await readdir(diagDir))
+    .filter((f) => f.startsWith(DIAGNOSTIC_FILE_PREFIX) && f.endsWith('.json'))
+    .sort()
+  if (existing.length >= maxCap) {
+    const stale = existing.slice(0, existing.length - maxCap + 1)
+    await Promise.all(stale.map((f) => unlink(join(diagDir, f)).catch(() => {})))
+  }
+  const record: LocalToolFailureDiagnosticRecord = {
+    schemaVersion: 1,
+    eventId: payload.eventId,
+    recordedAt: nowMs,
+    timestamp: payload.timestamp,
+    sessionKey: payload.sessionKey,
+    agentId: payload.agentId,
+    turnIndex: payload.turnIndex,
+    toolName: payload.toolName,
+    durationMs: payload.durationMs,
+    errorClass: payload.errorClass,
+    failureKind: payload.failureKind,
+    errorMsg: payload.errorMsg,
+    ...(payload.redactedReason ? { redactedReason: payload.redactedReason } : {}),
+    ...(payload.exitCode !== undefined ? { exitCode: payload.exitCode } : {}),
+    ...(payload.terminationReason ? { terminationReason: payload.terminationReason } : {}),
+    ...(payload.traceId ? { traceId: payload.traceId } : {}),
+    ...(payload.inputHash ? { inputHash: payload.inputHash } : {}),
+    ...(payload.outputHash ? { outputHash: payload.outputHash } : {}),
+  }
+  const fname = `${DIAGNOSTIC_FILE_PREFIX}${String(Math.max(0, Math.trunc(nowMs))).padStart(13, '0')}-${randomBytes(6).toString('hex')}.json`
+  const target = join(diagDir, fname)
+  const tmp = `${target}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
+  const fh = await open(tmp, 'w')
+  try {
+    await fh.writeFile(JSON.stringify(record), 'utf8')
+    await fh.sync()
+  } finally {
+    await fh.close()
+  }
+  await rename(tmp, target)
+  return record
+}
+
+export async function recordLocalToolFailureDiagnostic(
+  ev: ToolCalledEvent,
+  opts?: { queueDir?: string; maxEntries?: number; now?: () => number },
+): Promise<LocalToolFailureDiagnosticRecord | null> {
+  const payload = buildToolFailureReportPayload(ev)
+  if (!payload) return null
+  const baseDir = opts?.queueDir ?? defaultToolFailureQueueDir()
+  return writeDiagnosticRingEntry(
+    join(baseDir, DIAGNOSTIC_RING_SUBDIR),
+    payload,
+    opts?.maxEntries ?? MAX_LOCAL_DIAGNOSTIC_RING_ENTRIES,
+    (opts?.now ?? Date.now)(),
+  )
+}
+
+export async function readLocalToolFailureDiagnostics(
+  queueDir = defaultToolFailureQueueDir(),
+): Promise<LocalToolFailureDiagnosticRecord[]> {
+  const diagDir = join(queueDir, DIAGNOSTIC_RING_SUBDIR)
+  let files: string[]
+  try {
+    files = (await readdir(diagDir))
+      .filter((f) => f.startsWith(DIAGNOSTIC_FILE_PREFIX) && f.endsWith('.json'))
+      .sort()
+  } catch {
+    return []
+  }
+  const out: LocalToolFailureDiagnosticRecord[] = []
+  for (const f of files) {
+    try {
+      out.push(JSON.parse(await readFile(join(diagDir, f), 'utf8')) as LocalToolFailureDiagnosticRecord)
+    } catch (err) {
+      void err
+    }
+  }
+  return out
+}
+
+interface MakeToolFailureReporterDeps {
   config: ToolFailureReportConfig
   queueDir?: string
   turnQueueDir?: string
@@ -852,32 +885,53 @@ export function makeToolFailureReporter(deps: {
   rollupIntervalMs?: number
   maxQueueEntries?: number
   maxRollupQueueEntries?: number
+  maxDiagnosticEntries?: number
   maxRollupDimensions?: number
   maxRollupCount?: number
   reporterRunId?: string
-}): ToolFailureReporter {
+}
+
+function resolveToolFailureReporterOptions(deps: MakeToolFailureReporterDeps) {
   const dir = deps.queueDir ?? defaultToolFailureQueueDir()
-  // Keep the new queue outside the directory scanned by rolling-back runtimes.
-  // Old reporters ignore the subdirectory, so they cannot misclassify and
-  // delete turn observations they do not understand.
-  const turnDir = deps.turnQueueDir ?? join(dir, 'turn-observation')
-  const now = deps.now ?? (() => Date.now())
-  const bus = deps.eventBus ?? eventBus
-  const drainIntervalMs = deps.drainIntervalMs ?? DRAIN_INTERVAL_MS
-  const rollupIntervalMs = deps.rollupIntervalMs ?? ROLLUP_INTERVAL_MS
-  const maxQueueEntries = deps.maxQueueEntries ?? MAX_QUEUE_ENTRIES
-  const maxRollupQueueEntries = deps.maxRollupQueueEntries ?? MAX_QUEUE_ENTRIES
-  const maxRollupDimensions = Math.max(
-    1,
-    Math.trunc(
-      Math.min(MAX_ROLLUP_DIMENSIONS, deps.maxRollupDimensions ?? MAX_ROLLUP_DIMENSIONS),
+  return {
+    dir,
+    turnDir: deps.turnQueueDir ?? join(dir, 'turn-observation'),
+    diagDir: join(dir, DIAGNOSTIC_RING_SUBDIR),
+    now: deps.now ?? (() => Date.now()),
+    bus: deps.eventBus ?? eventBus,
+    drainIntervalMs: deps.drainIntervalMs ?? DRAIN_INTERVAL_MS,
+    rollupIntervalMs: deps.rollupIntervalMs ?? ROLLUP_INTERVAL_MS,
+    maxQueueEntries: deps.maxQueueEntries ?? MAX_QUEUE_ENTRIES,
+    maxRollupQueueEntries: deps.maxRollupQueueEntries ?? MAX_QUEUE_ENTRIES,
+    maxDiagnosticEntries: deps.maxDiagnosticEntries ?? MAX_LOCAL_DIAGNOSTIC_RING_ENTRIES,
+    maxRollupDimensions: Math.max(
+      1,
+      Math.trunc(Math.min(MAX_ROLLUP_DIMENSIONS, deps.maxRollupDimensions ?? MAX_ROLLUP_DIMENSIONS)),
     ),
-  )
-  const maxRollupCount = Math.max(
-    1,
-    Math.trunc(Math.min(MAX_ROLLUP_COUNT, deps.maxRollupCount ?? MAX_ROLLUP_COUNT)),
-  )
-  const reporterRunId = deps.reporterRunId ?? randomBytes(16).toString('hex')
+    maxRollupCount: Math.max(
+      1,
+      Math.trunc(Math.min(MAX_ROLLUP_COUNT, deps.maxRollupCount ?? MAX_ROLLUP_COUNT)),
+    ),
+    reporterRunId: deps.reporterRunId ?? randomBytes(16).toString('hex'),
+  }
+}
+
+export function makeToolFailureReporter(deps: MakeToolFailureReporterDeps): ToolFailureReporter {
+  const {
+    dir,
+    turnDir,
+    diagDir,
+    now,
+    bus,
+    drainIntervalMs,
+    rollupIntervalMs,
+    maxQueueEntries,
+    maxRollupQueueEntries,
+    maxDiagnosticEntries,
+    maxRollupDimensions,
+    maxRollupCount,
+    reporterRunId,
+  } = resolveToolFailureReporterOptions(deps)
   let drainTimer: ReturnType<typeof setInterval> | null = null
   let rollupTimer: ReturnType<typeof setInterval> | null = null
   let drainKickTimer: ReturnType<typeof setTimeout> | null = null
@@ -885,7 +939,6 @@ export function makeToolFailureReporter(deps: {
   let pendingKick = false
   let started = false
   let shutdownPromise: Promise<void> | null = null
-  // enqueue 串行链:事件突发时并发 readdir 会各自看到旧计数,上限被击穿;串行化保证准确。
   let enqueueChain: Promise<void> = Promise.resolve()
   let rollupFlushChain: Promise<void> = Promise.resolve()
   let lastOverflowWarnAt = 0
@@ -897,6 +950,7 @@ export function makeToolFailureReporter(deps: {
     await Promise.all([
       mkdir(dir, { recursive: true }),
       mkdir(turnDir, { recursive: true }),
+      mkdir(diagDir, { recursive: true }),
     ])
   }
 
@@ -925,21 +979,9 @@ export function makeToolFailureReporter(deps: {
     await rename(tmp, filepath)
   }
 
-  /**
-   * 重试元数据(attempts/lastError*)的就地回写。**必须**用 'r+'(要求文件仍存在),
-   * 不能走 atomicWriteJson:rename 覆盖会把 send 期间刚被队列上限 unlink 的条目
-   * 重建"复活",击穿上限。'r+' 下条目已被丢弃 → ENOENT,返回 false 由调用方按
-   * dropped 处理;open 成功后即使再被 unlink,写的也只是孤儿 inode,无害。
-   * 代价:非原子写,进程崩溃恰在写中 → JSON 残缺 → 下轮 drain 按 unreadable 丢弃
-   * (已有该路径 + warn 日志)—— 对失败遥测队列可接受。
-   */
   async function updateEntryInPlace(filepath: string, data: unknown): Promise<boolean> {
     let fh: Awaited<ReturnType<typeof open>>
-    try {
-      fh = await open(filepath, 'r+')
-    } catch {
-      return false
-    }
+    try { fh = await open(filepath, 'r+') } catch { return false }
     try {
       const buf = Buffer.from(JSON.stringify(data), 'utf8')
       await fh.truncate(0)
@@ -956,8 +998,6 @@ export function makeToolFailureReporter(deps: {
     payload: ToolFailureReportPayload | ToolCallRollupPayload | TurnObservationPayload,
   ): Promise<void> {
     await ensureDir()
-    // 条数上限:超限先丢最旧(文件名前缀是毫秒时间戳,字典序≈时间序),再写新条目;
-    // warn 限频,避免 master 长期不可达 + 工具失败风暴时日志刷屏。
     const cap = kind === 'rollup' ? maxRollupQueueEntries : maxQueueEntries
     const targetDir = queueDirFor(kind)
     const existing = (await readdir(targetDir))
@@ -969,18 +1009,13 @@ export function makeToolFailureReporter(deps: {
       if (now() - lastOverflowWarnAt >= QUEUE_OVERFLOW_WARN_INTERVAL_MS) {
         lastOverflowWarnAt = now()
         log.warn('tool failure queue over capacity: dropped oldest entries', {
-          dropped: overflow.length,
-          max: cap,
-          kind,
+          dropped: overflow.length, max: cap, kind,
         })
       }
     }
     await atomicWriteJson(join(targetDir, filename(kind)), {
       schemaVersion: kind === 'rollup' ? 2 : 1,
-      kind,
-      payload,
-      firstSeenAt: now(),
-      attempts: 0,
+      kind, payload, firstSeenAt: now(), attempts: 0,
     } satisfies ToolReportQueueEntry)
     scheduleKick()
   }
@@ -988,72 +1023,32 @@ export function makeToolFailureReporter(deps: {
   function rollupCountOf(ev: ToolCalledEvent): ToolCallRollupCount {
     const agentId = safeString(ev.agentId, 'unknown', 128)
     const toolName = safeString(ev.toolName, 'unknown', 128)
+    const dur = Math.max(0, Math.trunc(ev.durationMs))
     if (!ev.isError) {
-      return {
-        agentId,
-        toolName,
-        outcome: 'success',
-        errorClass: 'none',
-        failureKind: 'none',
-        count: 1,
-        totalDurationMs: Math.max(0, Math.trunc(ev.durationMs)),
-        maxDurationMs: Math.max(0, Math.trunc(ev.durationMs)),
-      }
+      return { agentId, toolName, outcome: 'success', errorClass: 'none', failureKind: 'none', count: 1, totalDurationMs: dur, maxDurationMs: dur }
     }
-    const failure = classifyToolFailure({
-      outputPreview: ev.outputPreview,
-      exitCode: ev.exitCode,
-      terminationReason: ev.terminationReason,
-    })
-    return {
-      agentId,
-      toolName,
-      outcome: 'failure',
-      errorClass: failure.errorClass,
-      failureKind: failure.failureKind,
-      count: 1,
-      totalDurationMs: Math.max(0, Math.trunc(ev.durationMs)),
-      maxDurationMs: Math.max(0, Math.trunc(ev.durationMs)),
-    }
+    const failure = classifyToolFailure({ outputPreview: ev.outputPreview, exitCode: ev.exitCode, terminationReason: ev.terminationReason })
+    return { agentId, toolName, outcome: 'failure', errorClass: failure.errorClass, failureKind: failure.failureKind, count: 1, totalDurationMs: dur, maxDurationMs: dur }
   }
 
   function addRollupCount(count: ToolCallRollupCount): void {
-    const key = JSON.stringify([
-      count.agentId,
-      count.toolName,
-      count.outcome,
-      count.errorClass,
-      count.failureKind,
-    ])
+    const key = JSON.stringify([count.agentId, count.toolName, count.outcome, count.errorClass, count.failureKind])
     const existing = rollupCounts.get(key)
     if (existing) {
       existing.count += count.count
       existing.totalDurationMs += count.totalDurationMs
       existing.maxDurationMs = Math.max(existing.maxDurationMs, count.maxDurationMs)
-    }
-    else rollupCounts.set(key, { ...count })
+    } else rollupCounts.set(key, { ...count })
   }
 
   function splitRollupCounts(counts: ToolCallRollupCount[]): ToolCallRollupCount[][] {
     if (counts.length === 0) return [[]]
-    const batches: Array<{
-      counts: ToolCallRollupCount[]
-      dimensions: Set<string>
-    }> = []
+    const batches: Array<{ counts: ToolCallRollupCount[]; dimensions: Set<string> }> = []
     for (const count of counts) {
-      const dimension = JSON.stringify([
-        count.agentId,
-        count.toolName,
-        count.outcome,
-        count.errorClass,
-        count.failureKind,
-      ])
+      const dimension = JSON.stringify([count.agentId, count.toolName, count.outcome, count.errorClass, count.failureKind])
       let remaining = count.count
       while (remaining > 0) {
-        let target = batches.find(
-          (batch) =>
-            batch.counts.length < maxRollupDimensions && !batch.dimensions.has(dimension),
-        )
+        let target = batches.find((b) => b.counts.length < maxRollupDimensions && !b.dimensions.has(dimension))
         if (!target) {
           target = { counts: [], dimensions: new Set() }
           batches.push(target)
@@ -1082,15 +1077,16 @@ export function makeToolFailureReporter(deps: {
     })
   }
 
-  function enqueueFailure(payload: ToolFailureReportPayload): void {
+  function enqueueFailure(payload: ToolFailureReportPayloadV5): void {
     enqueueChain = enqueueChain
-      .then(() => enqueue('failure', payload))
+      .then(async () => {
+        await writeDiagnosticRingEntry(diagDir, payload, maxDiagnosticEntries, now()).catch((err) => {
+          log.warn('failed to write local tool diagnostic ring', { eventId: payload.eventId }, err)
+        })
+        await enqueue('failure', payload)
+      })
       .catch((err) => {
-        log.warn(
-          'failed to enqueue tool failure report',
-          { eventId: payload.eventId, toolName: payload.toolName },
-          err,
-        )
+        log.warn('failed to enqueue tool failure report', { eventId: payload.eventId, toolName: payload.toolName }, err)
       })
   }
 

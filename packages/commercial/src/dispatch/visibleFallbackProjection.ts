@@ -1,10 +1,118 @@
 import type { Pool } from 'pg'
-import type { VisibleOrphanAction } from './visibleOrphan.js'
+import type { TraceFirstVisibleRow, VisibleOrphanAction } from './visibleOrphan.js'
 
 /** Canonical empty-completed-turn notice (aligned with gateway EMPTY_COMPLETED_TURN_NOTICE). */
 export const EMPTY_COMPLETED_TURN_NOTICE = '本轮未能产出可见回复，已结束，可重试或继续'
 
 export type VisibleFallbackErrorCode = 'LIVENESS_TIMEOUT' | 'TURN_LIMIT'
+
+export async function aggregateDispatchLiveText(
+  pool: Pool,
+  dispatchId: string,
+): Promise<string> {
+  const frames = await pool.query<{ payload: Buffer }>(
+    `SELECT f.payload
+       FROM client_session_live_streams s
+       JOIN client_session_live_frames f ON f.stream_key=s.stream_key
+      WHERE s.dispatch_id=$1::uuid
+      ORDER BY f.created_at`,
+    [dispatchId],
+  )
+  const chunks: string[] = []
+  for (const row of frames.rows) {
+    try {
+      const parsed = JSON.parse(row.payload.toString('utf8')) as {
+        type?: string
+        blocks?: Array<{ kind?: string; text?: string }>
+        text?: string
+      }
+      if (parsed.type && parsed.type !== 'outbound.message') continue
+      if (typeof parsed.text === 'string' && parsed.text) chunks.push(parsed.text)
+      for (const block of parsed.blocks ?? []) {
+        if (block.kind === 'text' && typeof block.text === 'string') chunks.push(block.text)
+      }
+    } catch (err) {
+      void err
+    }
+  }
+  return chunks.join('')
+}
+
+/**
+ * OCV5-57 r3 W2 / r5 W1: one prefetch per tick instead of a correlated subquery
+ * per open dispatch; NULL-dispatch arm filters this page's (user_id, session_id, admitted_at)
+ * pairs in SQL via exact suffix (equality / right(), no LIKE, no LIMIT).
+ */
+export async function prefetchFirstVisibleTraces(
+  pool: Pool,
+  dispatches: ReadonlyArray<{
+    dispatch_id: string
+    user_id: string
+    session_id: string
+    admitted_at: Date
+  }>,
+): Promise<TraceFirstVisibleRow[] | null> {
+  if (dispatches.length === 0) return []
+  const dispatchIds = [...new Set(dispatches.map((d) => d.dispatch_id))]
+  const pairByKey = new Map<string, { userId: string; sessionId: string; admittedAt: Date }>()
+  for (const d of dispatches) {
+    const key = `${d.user_id}\t${d.session_id}`
+    const prev = pairByKey.get(key)
+    if (!prev || d.admitted_at < prev.admittedAt) {
+      pairByKey.set(key, { userId: d.user_id, sessionId: d.session_id, admittedAt: d.admitted_at })
+    }
+  }
+  const pairs = [...pairByKey.values()]
+  const userIds = pairs.map((p) => p.userId)
+  const sessionIds = pairs.map((p) => p.sessionId)
+  const admittedAts = pairs.map((p) => p.admittedAt)
+  try {
+    const result = await pool.query<{
+      dispatch_id: string | null
+      user_id: string
+      session_key: string
+      first_visible_at: Date | null
+    }>(
+      `SELECT -- firstVisiblePrefetch
+              tr.dispatch_id::text AS dispatch_id,
+              tr.user_id::text AS user_id,
+              tr.session_key,
+              tr.first_visible_at
+         FROM turn_traces tr
+        WHERE tr.first_visible_at IS NOT NULL
+          AND tr.dispatch_id = ANY($1::uuid[])
+        UNION ALL
+        SELECT tr.dispatch_id::text,
+               tr.user_id::text,
+               tr.session_key,
+               tr.first_visible_at
+          FROM turn_traces tr
+         WHERE tr.first_visible_at IS NOT NULL
+           AND tr.dispatch_id IS NULL
+           AND EXISTS (
+             SELECT 1
+               FROM unnest($2::bigint[], $3::text[], $4::timestamptz[])
+                 AS cand(user_id, session_id, admitted_at)
+              WHERE tr.user_id = cand.user_id
+                AND (
+                  tr.session_key = cand.session_id
+                  OR right(tr.session_key, char_length(cand.session_id) + 1)
+                     = ':' || cand.session_id
+                )
+                AND tr.first_visible_at >= cand.admitted_at
+           )`,
+      [dispatchIds, userIds, sessionIds, admittedAts],
+    )
+    return result.rows.map((row) => ({
+      dispatchId: row.dispatch_id,
+      userId: row.user_id,
+      sessionKey: row.session_key,
+      firstVisibleAtMs: row.first_visible_at ? row.first_visible_at.getTime() : null,
+    }))
+  } catch {
+    return null
+  }
+}
 
 export function resolveVisibleOrphanFallback(input: {
   outcome: 'completed' | 'interrupted'

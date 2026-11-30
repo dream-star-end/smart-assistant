@@ -13,28 +13,17 @@
  */
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { realpathSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  SCHEMA_FILTERED_HASH_GOLDEN_VECTORS,
-  computeEffectiveModelCapabilities,
-  computeSchemaFilteredArgsSha256,
-  computeStickyHomeKey,
-  computeToolIdempotencyKey,
-  isExecutionPolicyMonotonicTightening,
-  remoteCanonicalSha256,
-  validateToolCallEnvelope,
-  validateTurnReceiptV5,
-  type CredentialLeaseHandle,
-  type EngineStateCapsuleRef,
-  type ExecutionPolicyEnvelope,
-  type LogicalModelCapability,
-  type NormalizedUsageCounters,
-  type PlacementDescriptor,
-  type PlacementMigrationRecord,
-  type SessionEnginePointer,
-  type ToolCallEnvelope,
-  type TurnReceiptV5,
+  SCHEMA_FILTERED_HASH_GOLDEN_VECTORS, computeEffectiveModelCapabilities, computeSchemaFilteredArgsSha256,
+  computeStickyHomeKey, computeToolIdempotencyKey, isExecutionPolicyMonotonicTightening, remoteCanonicalSha256,
+  validateToolCallEnvelope, validateTurnReceiptV5,
+  type CredentialLeaseHandle, type EngineStateCapsuleRef, type ExecutionPolicyEnvelope,
+  type LogicalModelCapability, type NormalizedUsageCounters, type PlacementDescriptor,
+  type PlacementMigrationRecord, type SessionEnginePointer, type ToolCallEnvelope, type TurnReceiptV5,
 } from '@openclaude/protocol'
 import type { EngineAdapter, EngineTurnRun, TurnParams } from '../../../packages/gateway/src/engine/engineAdapter.js'
 import type { EngineEvent, PartialSnapshot, PhantomSignals, TurnSummary } from '../../../packages/gateway/src/engine/engineEvents.js'
@@ -702,8 +691,8 @@ async function runThreePhaseCancelAndBillingDimension(): Promise<DualPoolParityD
     async stopRemote() { return { remoteStopped: true } },
   }
 
-  const localDriver = new LocalPoolDriver({ adapter: localAdapter, manifest: localManifest, clock: () => FIXED_CLOCK_MS, onAdmitJournal: (_r, a) => { localAdmits.push(a.admissionId) }, onAbandonJournal: (id) => { localAbandons.push(id) }, onSettleReceipt: (receipt, info) => { localSettlements.push({ receipt, info }) } })
-  const remoteDriver = new RemotePoolV5Driver({ bridge: remoteBridge, manifest: remoteManifest, clock: () => FIXED_CLOCK_MS, onAdmitJournal: (_r, a) => { remoteAdmits.push(a.admissionId) }, onAbandonJournal: (id) => { remoteAbandons.push(id) }, onSettleReceipt: (receipt, info) => { remoteSettlements.push({ receipt, info }) } })
+  const localDriver = new LocalPoolDriver({ adapter: localAdapter, manifest: localManifest, clock: () => FIXED_CLOCK_MS, allowEphemeralSettlementOutboxForTests: true, onAdmitJournal: (_r, a) => { localAdmits.push(a.admissionId) }, onAbandonJournal: (id) => { localAbandons.push(id) }, onSettleReceipt: (receipt, info) => { localSettlements.push({ receipt, info }) } })
+  const remoteDriver = new RemotePoolV5Driver({ bridge: remoteBridge, manifest: remoteManifest, clock: () => FIXED_CLOCK_MS, allowEphemeralSettlementOutboxForTests: true, onAdmitJournal: (_r, a) => { remoteAdmits.push(a.admissionId) }, onAbandonJournal: (id) => { remoteAbandons.push(id) }, onSettleReceipt: (receipt, info) => { remoteSettlements.push({ receipt, info }) } })
 
   // Slice 1: Queued before admit (0 admits, 0 charges)
   const queueAbort = new AbortController()
@@ -933,7 +922,8 @@ async function runHotSwapAndFencingR10Dimension(): Promise<{ readonly result: Du
     async stopLane() { await jobRegistry.reapByClass(leaseId, ['ephemeral_turn'], { reason: 'completed' }); return { stopped: true, reachable: true, dualProofVerified: true } },
     async prewarm(args) { return { ready: true, prewarmedKey: args.stickyHomeKey } },
   }
-  const coordinator = new MigrationCoordinator({ authorityStore, capsuleStore: capsulePort, execEnv: execEnvPort, credentialLeases: credentialPort, drivers: driverPort, now: () => FIXED_CLOCK_MS })
+  const reconciliationWalDir = mkdtempSync(join(tmpdir(), 'ocv5-parity-reconcile-'))
+  const coordinator = new MigrationCoordinator({ authorityStore, capsuleStore: capsulePort, execEnv: execEnvPort, credentialLeases: credentialPort, drivers: driverPort, reconciliationWalDir, now: () => FIXED_CLOCK_MS })
 
   try {
     const managedJob = await jobRegistry.startJob({ jobId: 'job-parity-managed-01', leaseId, sessionKey, lifecycleClass: 'managed_job', label: 'build-step', command: [process.execPath, '-e', 'process.stdout.write("MANAGED_START\\n"); setTimeout(() => { process.stdout.write("MANAGED_DONE\\n"); process.exit(0); }, 250);'], yieldAfterMs: 30 })
@@ -1003,6 +993,7 @@ async function runHotSwapAndFencingR10Dimension(): Promise<{ readonly result: Du
     staleLocalClient.close()
     brokerHost.dispose()
     await jobRegistry.disposeAll()
+    rmSync(reconciliationWalDir, { recursive: true, force: true })
   }
 }
 

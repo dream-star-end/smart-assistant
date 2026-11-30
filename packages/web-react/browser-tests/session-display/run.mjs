@@ -25,8 +25,8 @@ const { chromium } = require('playwright-core')
 
 const here = dirname(fileURLToPath(import.meta.url))
 const HONEST =
-  /思考中|正在思考|处理过程|工具中|执行操作|处理时间较长|后台运行中|深度思考中|正在生成内容/
-const STALE_ENGINE = /正在启动引擎/
+  /思考中|正在思考|处理过程|工具中|执行操作|处理时间较长|后台运行中|正在后台处理中|深度思考中|正在生成内容/
+const STALE_ENGINE = /正在启动引擎|正在准备中/
 // The mock gateway stamps admission with host time. Share its epoch so that
 // replayed thinking cannot sort before the user after a fixed calendar date.
 const CLOCK_ORIGIN = new Date()
@@ -448,9 +448,12 @@ async function runR9(browser, gateway) {
     }
     await assertContent(page, gateway, text)
     const label = await surfaceText(page)
-    // A just-admitted turn still says 正在启动引擎. That copy is fresh, not the stale timer #1198 removed.
-    assert.doesNotMatch(label, /正在启动引擎\s*\(\d{3,}/)
-    assert.match(label, /正在启动引擎|思考中|正在思考|处理时间较长|后台运行中|工具中|执行操作/)
+    // A just-admitted turn still says 正在准备中 (legacy: 正在启动引擎). That copy is fresh, not the stale timer #1198 removed.
+    assert.doesNotMatch(label, /(?:正在启动引擎|正在准备中)\s*\(\d{3,}/)
+    assert.match(
+      label,
+      /正在启动引擎|正在准备中|思考中|正在思考|处理时间较长|后台运行中|正在后台处理中|工具中|执行操作/,
+    )
     if (gateway.inboundMessages.length !== 1) {
       throw new Error(
         await diagnose(
@@ -460,13 +463,14 @@ async function runR9(browser, gateway) {
         ),
       )
     }
-    const banner = page.getByTestId('background-turn-banner')
+    assert.equal(await page.getByTestId('background-turn-banner').count(), 0)
+    const billingNote = page.locator('[data-testid="queued-send-billing-note"]', {
+      hasText: '本轮结束后自动发出，另行计费',
+    })
     try {
-      await banner
-        .getByText('本轮仍在运行。现在发送的消息会等本轮结束后再发出，另行计费。')
-        .waitFor({ timeout: 5_000 })
+      await billingNote.waitFor({ timeout: 5_000 })
     } catch (error) {
-      throw new Error(await diagnose(page, gateway, `B4a banner missing: ${error}`))
+      throw new Error(await diagnose(page, gateway, `queued billing note missing: ${error}`))
     }
     gateway.credits = { settled: '1520', requests: 3 }
     gateway.parkThinking('R9_BACKGROUND_THINKING')
@@ -474,11 +478,12 @@ async function runR9(browser, gateway) {
     await page.clock.fastForward(10)
     await setVisibility(page, 'visible')
     await page.clock.fastForward(8_000)
-    await banner.getByText('本轮已扣 1,520 积分，仍在运行。现在发送的消息会等本轮结束后再发出，另行计费。')
+    await page
+      .locator('[data-testid="process-round-credits"]', { hasText: '1,520 积分' })
       .waitFor({ timeout: 5_000 })
     assert.ok(gateway.snapshotReads.length > 0, 'credits must come from the authoritative HTTP snapshot')
     assert.equal(gateway.inboundMessages.length, 1)
-    return '通过（叠发不丢、原回合仍在、后台运行横幅与实扣积分）'
+    return '通过（叠发不丢、原回合仍在、排队计费说明与过程实扣积分）'
   } finally {
     await context.close()
   }

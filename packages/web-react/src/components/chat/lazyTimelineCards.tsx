@@ -38,11 +38,12 @@ type PinnedGoalModule = typeof import('./PinnedGoalBar')
 type PinnedGoalProps = ComponentProps<PinnedGoalModule['PinnedGoalBar']>
 type QueuedSendModule = typeof import('./QueuedSendList')
 type QueuedSendProps = ComponentProps<QueuedSendModule['QueuedSendList']>
-type SecondaryCardsModule = typeof import('./SecondaryTimelineCards')
-type PlanCardProps = ComponentProps<SecondaryCardsModule['PlanCard']>
-type DelegateProgressCardProps = ComponentProps<SecondaryCardsModule['DelegateProgressCard']>
-type ExactTapeRecordDisclosureProps = ComponentProps<SecondaryCardsModule['ExactTapeRecordDisclosure']>
-type RuntimeEventCardProps = ComponentProps<SecondaryCardsModule['RuntimeEventCard']>
+type TapeRecordCardsModule = typeof import('./messageRenderer/TapeRecordCards')
+type DeferredTapeRecordCardProps = ComponentProps<TapeRecordCardsModule['DeferredTapeRecordCard']>
+type ExactTapeRecordDisclosureProps = ComponentProps<
+  TapeRecordCardsModule['ExactTapeRecordDisclosure']
+>
+type RuntimeEventCardProps = ComponentProps<TapeRecordCardsModule['RuntimeEventCard']>
 export type PermissionCardLoader = () => Promise<PermissionCardModule>
 
 const defaultPermissionCardLoader: PermissionCardLoader = () => import('./PermissionCard')
@@ -62,9 +63,6 @@ let pendingPlaceholder: Promise<GeneratingPlaceholderModule> | null = null
 
 let loadedPermission: PermissionCardModule | null = null
 let pendingPermission: Promise<PermissionCardModule> | null = null
-
-let loadedSecondaryCards: SecondaryCardsModule | null = null
-let pendingSecondaryCards: Promise<SecondaryCardsModule> | null = null
 
 function makeLazyPermissionCard() {
   return lazy(() => {
@@ -198,22 +196,6 @@ export function preloadPermissionCard(): Promise<PermissionCardModule> {
   return pendingPermission
 }
 
-export function preloadSecondaryTimelineCards(): Promise<SecondaryCardsModule> {
-  if (!pendingSecondaryCards) {
-    pendingSecondaryCards = import('./SecondaryTimelineCards').then(
-      (module) => {
-        loadedSecondaryCards = module
-        return module
-      },
-      (error: unknown) => {
-        pendingSecondaryCards = null
-        throw error
-      },
-    )
-  }
-  return pendingSecondaryCards
-}
-
 export function preloadTimelineCards(): Promise<unknown> {
   return Promise.all([
     preloadAgentGroupCard(),
@@ -221,7 +203,7 @@ export function preloadTimelineCards(): Promise<unknown> {
     preloadTeamPanel(),
     preloadGeneratingPlaceholderCard(),
     preloadPermissionCard(),
-    preloadSecondaryTimelineCards(),
+    preloadTapeRecordCards(),
   ])
 }
 
@@ -306,17 +288,6 @@ let LazyAgentGroupCard = makeLazyAgentGroupCard()
 let LazyDelegateProcessList = makeLazyDelegateProcessList()
 let LazyTeamPanel = makeLazyTeamPanel()
 let LazyGeneratingPlaceholderCard = makeLazyGeneratingPlaceholderCard()
-
-function lazySecondaryCard<
-  K extends 'PlanCard' | 'DelegateProgressCard' | 'ExactTapeRecordDisclosure' | 'RuntimeEventCard',
->(key: K) {
-  return lazy(() => preloadSecondaryTimelineCards().then((module) => ({ default: module[key] })))
-}
-
-let LazyPlanCard = lazySecondaryCard('PlanCard')
-let LazyDelegateProgressCard = lazySecondaryCard('DelegateProgressCard')
-let LazyExactTapeRecordDisclosure = lazySecondaryCard('ExactTapeRecordDisclosure')
-let LazyRuntimeEventCard = lazySecondaryCard('RuntimeEventCard')
 
 class InlineTimelineErrorBoundary extends Component<
   { label: string; compact?: boolean; onRebuild?: () => void; renderChildren: () => ReactNode },
@@ -540,6 +511,25 @@ const LazyPinnedGoalBar = createRetryableLazy(() =>
 const LazyQueuedSendList = createRetryableLazy(() =>
   import('./QueuedSendList').then((m) => ({ default: m.QueuedSendList })),
 )
+const LazyDeferredTapeRecordCard = createRetryableLazy(() =>
+  import('./messageRenderer/TapeRecordCards').then((m) => ({ default: m.DeferredTapeRecordCard })),
+)
+const LazyExactTapeRecordDisclosure = createRetryableLazy(() =>
+  import('./messageRenderer/TapeRecordCards').then((m) => ({
+    default: m.ExactTapeRecordDisclosure,
+  })),
+)
+const LazyRuntimeEventCard = createRetryableLazy(() =>
+  import('./messageRenderer/TapeRecordCards').then((m) => ({ default: m.RuntimeEventCard })),
+)
+
+export function preloadTapeRecordCards(): Promise<unknown> {
+  return Promise.all([
+    LazyDeferredTapeRecordCard.preload(),
+    LazyExactTapeRecordDisclosure.preload(),
+    LazyRuntimeEventCard.preload(),
+  ])
+}
 
 class SwarmLazyErrorBoundary extends Component<
   { onRebuild: () => void; renderChildren: () => ReactNode },
@@ -692,34 +682,20 @@ export function QueuedSendListLazy(props: QueuedSendProps) {
   )
 }
 
-export function PlanCard(props: PlanCardProps) {
-  if (loadedSecondaryCards) return <loadedSecondaryCards.PlanCard {...props} />
+export function DeferredTapeRecordCard(props: DeferredTapeRecordCardProps) {
   return (
     <InlineTimelineErrorBoundary
-      label="计划卡片加载失败"
-      onRebuild={() => { if (!loadedSecondaryCards) LazyPlanCard = lazySecondaryCard('PlanCard') }}
+      compact
+      label="完整记录加载失败"
       renderChildren={() => (
-        <Suspense fallback={<div className="py-1 text-caption text-faint">加载中…</div>}>
-          <LazyPlanCard {...props} />
-        </Suspense>
-      )}
-    />
-  )
-}
-
-export function DelegateProgressCard(props: Omit<DelegateProgressCardProps, 'ProcessList'>) {
-  if (loadedSecondaryCards) {
-    return <loadedSecondaryCards.DelegateProgressCard {...props} ProcessList={DelegateProcessListLazy} />
-  }
-  return (
-    <InlineTimelineErrorBoundary
-      label="委派卡片加载失败"
-      onRebuild={() => {
-        if (!loadedSecondaryCards) LazyDelegateProgressCard = lazySecondaryCard('DelegateProgressCard')
-      }}
-      renderChildren={() => (
-        <Suspense fallback={<div className="py-1 text-caption text-faint">加载中…</div>}>
-          <LazyDelegateProgressCard {...props} ProcessList={DelegateProcessListLazy} />
+        <Suspense
+          fallback={
+            <div className="rounded-lg border border-dashed border-border bg-surface px-3.5 py-3 text-caption text-muted">
+              <span>{props.message._userPayloadDeferred ? '正在加载完整消息…' : '正在加载内容…'}</span>
+            </div>
+          }
+        >
+          <LazyDeferredTapeRecordCard {...props} />
         </Suspense>
       )}
     />
@@ -727,16 +703,11 @@ export function DelegateProgressCard(props: Omit<DelegateProgressCardProps, 'Pro
 }
 
 export function ExactTapeRecordDisclosure(props: ExactTapeRecordDisclosureProps) {
-  if (loadedSecondaryCards) return <loadedSecondaryCards.ExactTapeRecordDisclosure {...props} />
+  if (!props.messages.some((message) => !!message._turnTapeId)) return null
   return (
     <InlineTimelineErrorBoundary
       compact
-      label="原始记录加载失败"
-      onRebuild={() => {
-        if (!loadedSecondaryCards) {
-          LazyExactTapeRecordDisclosure = lazySecondaryCard('ExactTapeRecordDisclosure')
-        }
-      }}
+      label="原始记录视图加载失败"
       renderChildren={() => (
         <Suspense fallback={null}>
           <LazyExactTapeRecordDisclosure {...props} />
@@ -747,13 +718,10 @@ export function ExactTapeRecordDisclosure(props: ExactTapeRecordDisclosureProps)
 }
 
 export function RuntimeEventCard(props: RuntimeEventCardProps) {
-  if (loadedSecondaryCards) return <loadedSecondaryCards.RuntimeEventCard {...props} />
   return (
     <InlineTimelineErrorBoundary
-      label="原始事件加载失败"
-      onRebuild={() => {
-        if (!loadedSecondaryCards) LazyRuntimeEventCard = lazySecondaryCard('RuntimeEventCard')
-      }}
+      compact
+      label="运行事件卡片加载失败"
       renderChildren={() => (
         <Suspense fallback={null}>
           <LazyRuntimeEventCard {...props} />

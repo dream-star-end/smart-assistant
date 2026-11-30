@@ -12,7 +12,7 @@ import { lstatSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { validateRemoteProbeSnapshot } from '@openclaude/protocol'
 import type { RemoteCcTarget } from '../cc5SshHost.js'
-import { type RemoteResourceCode, isRemoteResourceCode } from '../remoteNodeMemory.js'
+import { type RemoteResourceCode, isRemoteResourceCode } from '../execEnv/remoteNodeMemory.js'
 import {
   type RemotePoolHostPort,
   type RemotePoolLaneSpec,

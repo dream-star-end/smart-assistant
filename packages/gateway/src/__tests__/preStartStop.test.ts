@@ -791,4 +791,77 @@ describe('handleStop preStart blocking-turn interrupt (OCV5-923)', () => {
     release()
     await dB
   })
+
+  it('Steward R1-B2: persist_only Stop settles older turn permissions synchronously before await interruptRemoteSwarm and never denies successor turn permissions created during remote await', async () => {
+    const B = 'm-r1b2-queued'
+    const persistA = () => Promise.resolve()
+    const liveMain: MockLiveSession = { sessionKey: MAIN_SESSION_KEY, _persistActiveTurn: persistA }
+    const { gateway } = makeBlockingGateway([liveMain])
+
+    const { _settlePendingPermissionsForStop } = await import('../askUserPermissions.js')
+    const deniedIds: string[] = []
+    gateway._pendingPermissions = new Map([
+      ['perm-old-turn-a', { sessionKey: MAIN_SESSION_KEY, peerKey: PEER_ID }],
+    ])
+    gateway._forceDenyPendingPermission = (requestId: string) => {
+      if (!gateway._pendingPermissions.has(requestId)) return false
+      gateway._pendingPermissions.delete(requestId)
+      deniedIds.push(requestId)
+      return true
+    }
+    gateway._settlePendingPermissionsForStop = _settlePendingPermissionsForStop.bind(gateway)
+
+    let releaseDispatch!: () => void
+    gateway.dispatchInbound = () =>
+      new Promise<void>((resolve) => {
+        releaseDispatch = resolve
+      })
+
+    let resolveRemoteSwarm!: (val: boolean) => void
+    let swarmStarted!: () => void
+    const swarmEntered = new Promise<void>((resolve) => {
+      swarmStarted = resolve
+    })
+    gateway._interruptRemoteSwarmForSession = () => {
+      swarmStarted()
+      return new Promise<boolean>((resolve) => {
+        resolveRemoteSwarm = resolve
+      })
+    }
+
+    const dB = gateway._dispatchAdmittedClientTurn(msgFor(B))
+    const stopPromise = gateway.handleStop({
+      type: 'inbound.control.stop',
+      channel: 'webchat',
+      peer: PEER,
+      clientMessageId: B,
+    })
+
+    await swarmEntered
+    assert.deepEqual(
+      deniedIds,
+      ['perm-old-turn-a'],
+      'old turn A permission must already be settled synchronously before remote swarm await suspends',
+    )
+
+    // Successor turn creates a new pending permission while interruptRemoteSwarm is suspended!
+    gateway._pendingPermissions.set('perm-successor-turn-c', {
+      sessionKey: MAIN_SESSION_KEY,
+      peerKey: PEER_ID,
+      clientMessageId: 'm-successor-c',
+    })
+
+    resolveRemoteSwarm(true)
+    const ok = await stopPromise
+    assert.equal(ok, true)
+    assert.equal(
+      gateway._pendingPermissions.has('perm-successor-turn-c'),
+      true,
+      'successor turn permission created during remote swarm await must remain pending',
+    )
+    assert.deepEqual(deniedIds, ['perm-old-turn-a'])
+
+    releaseDispatch()
+    await dB
+  })
 })

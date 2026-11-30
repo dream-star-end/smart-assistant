@@ -91,6 +91,7 @@ test("full App goal save auto-start (desktop/mobile, failure, retry, busy)", { t
         assert.equal(await page.getByTestId("user-row").count(), 0);
         await page.getByRole("button", { name: "设置并开始", exact: true }).click();
         await page.getByRole("dialog").waitFor({ state: "hidden" });
+        await page.getByTestId("queued-send-row").waitFor();
         assert.equal(await page.getByTestId("queued-send-row").count(), 1);
         assert.match(await page.getByTestId("queued-send-row").textContent(), /目标自动开工验证/);
         assert.equal(await page.getByTestId("queued-send-row").locator("p").textContent(), "目标自动开工验证");

@@ -71,14 +71,19 @@ import { BoxLoginSignalTap, runBoxCcBridge } from '../engine/cursorBoxCcBridge.j
 import {
   BOX_GPT_WEB_BUSY_MESSAGE,
   boxGptWebInteractiveLaunchExec,
+  boxGptWebInteractiveLaunchExecAsync,
   currentBoxGptWebTurnSlotOwner,
   inlineGptWebAttachmentsInUserLine,
   isBoxGptWebAllowedContainerUser,
   isBoxGptWebModelArgv,
+  isCursorBoxGptWebPluginLoaded,
   loadBoxGptWebMod,
+  loadCursorBoxGptWebPlugin,
   materializeGptWebOutputAttachmentsInStdoutLine,
+  registerBoxGptWebModLoader,
   releaseBoxGptWebTurnSlot,
   remoteInteractiveGptWebArgs,
+  resetCursorBoxGptWebPluginCache,
   stampGptWebTurnIdInUserLine,
   tryAcquireBoxGptWebTurnSlot,
   validateBoxGptWebLoopbackProxy,
@@ -2231,5 +2236,51 @@ describe('Box ChatGPT Web citation markers (OCV5-584)', () => {
     restored.citations.restoreState(saved)
     restored.citations.addSources(ab)
     assert.equal(restored.consumeIncrementalFinalText(`${more}${O}cite${S}turn0search1${C}`, { finalFlush: true }), '后文[2](https://b.example/)')
+  })
+})
+
+describe('OCV5-928: cursorBoxGptWeb on-demand lazy plugin boundary', () => {
+  it('loads heavy Web automation core plugin lazily on demand, caches bundle loads, and builds async launch exec', async () => {
+    resetCursorBoxGptWebPluginCache()
+    assert.equal(isCursorBoxGptWebPluginLoaded(), false)
+
+    let loaderCalls = 0
+    registerBoxGptWebModLoader(() => {
+      loaderCalls += 1
+      return { chatgptWebCoreMjs: '// core', hostMjs: '// host', sha256: 'deadbeef' }
+    })
+    try {
+      const m1 = loadBoxGptWebMod('/tmp/fake-gpt-web-root')
+      const m2 = loadBoxGptWebMod('/tmp/fake-gpt-web-root')
+      assert.equal(loaderCalls, 1)
+      assert.strictEqual(m1, m2)
+      assert.equal(isCursorBoxGptWebPluginLoaded(), false)
+    } finally {
+      registerBoxGptWebModLoader(null)
+    }
+
+    const plugin = await loadCursorBoxGptWebPlugin()
+    assert.equal(isCursorBoxGptWebPluginLoaded(), true)
+    const asyncMod = await plugin.loadModAsync()
+    const syncMod = loadBoxGptWebMod()
+    assert.equal(asyncMod.sha256, syncMod.sha256)
+    assert.equal(asyncMod.chatgptWebCoreMjs, syncMod.chatgptWebCoreMjs)
+
+    const control: BoxCcControl = {
+      execUrl: 'http://127.0.0.1:9999/exec',
+      execToken: 'tok-exec',
+      networkToken: 'tok-net',
+      remoteClaude: '/home/box/.local/bin/claude',
+      fifo: '/tmp/test-lazy.fifo',
+      cwd: '/tmp',
+      accountId: 'selfhost-master',
+    }
+    const execReq = await boxGptWebInteractiveLaunchExecAsync(control, ['--model', 'gpt-6-astra-pro'], {
+      env: { OC_BOX_GPT_WEB_ALLOWED: '1' },
+    })
+    assert.equal(execReq.command, 'sh')
+    assert.equal(execReq.environment.OC_BOX_GPT_WEB_MOD_SHA256, asyncMod.sha256)
+    resetCursorBoxGptWebPluginCache()
+    assert.equal(isCursorBoxGptWebPluginLoaded(), false)
   })
 })

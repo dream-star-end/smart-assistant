@@ -31,6 +31,7 @@ interface RecoveryProofFixtures {
   proveLocal?: typeof proveRemoteLaneContainerStopped
   proveRemote?: (spec: RecoverySpec) => Promise<void | { noHostEffect: boolean }>
   proveRemoteV4?: (spec: DriverRecoverySpec) => Promise<{ remoteStopped: true; noHostEffect?: boolean }>
+  spawnLegacyCodexSsh?: ConstructorParameters<typeof CodexSshHost>[2]
 }
 /** A responsive Docker daemon and complete immutable ID, not a name, establish local process absence. */
 export async function proveRemoteLaneContainerStopped(dockerId: string): Promise<void> {
@@ -127,7 +128,7 @@ export async function reconcileRemoteLane(pool: Pool, operationId: string, gener
   else if (row.engine === 'codex') {
     need(spec.codex && spec.codex.manifest.operationId === operationId && spec.codex.manifest.generation === generation
       && spec.codex.manifest.runId === spec.runId && spec.codex.manifest.root === spec.taskRoot)
-    noHostEffect = (await new CodexSshHost(spec.target,spec.codex!,undefined,true).stop()).noHostEffect === true
+    noHostEffect = (await new CodexSshHost(spec.target,spec.codex!,fixtures.spawnLegacyCodexSsh,true).stop()).noHostEffect === true
   } else {
     need(row.engine === 'cc' && !spec.codex)
     await new Cc5SshHost({ target:spec.target,taskRoot:spec.taskRoot,operationId,runId:spec.runId,

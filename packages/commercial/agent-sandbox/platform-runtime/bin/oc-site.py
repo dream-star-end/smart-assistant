@@ -30,9 +30,9 @@ SITE_BUNDLE_MAGIC_V2 = b"OCSB2\n"
 MAX_FILES = 500
 MAX_SINGLE_FILE_BYTES = 10 * 1024 * 1024
 MAX_TOTAL_BYTES = 25 * 1024 * 1024
-SKIP_DIRS = {".git", "node_modules", "__pycache__"}
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".oc-site-dev"}
 STATE_FILE_NAME = ".oc-site-state.json"
-SKIP_FILES = {".DS_Store", STATE_FILE_NAME}
+SKIP_FILES = {".DS_Store", STATE_FILE_NAME, ".oc-site-dev"}
 
 
 class SiteCliError(Exception):
@@ -100,25 +100,28 @@ def call(
         raise SiteCliError("MASTER_UNAVAILABLE", f"cannot reach platform: {reason}", True) from None
 
 
-def call_raw(
-    method: str,
-    path: str,
-    *,
-    timeout: int = 90,
-) -> tuple[bytes, dict[str, str]]:
+def _ext():
+    ep = str(SELF_ROOT / "entrypoint")
+    if ep not in sys.path:
+        sys.path.insert(0, ep)
+    import oc_site_ext
+    return oc_site_ext
+
+
+def call_raw(method: str, path: str, *, timeout: int = 90, accept: str = "application/x-oc-site-bundle, application/json", max_bytes: int | None = None, sink=None) -> tuple[bytes, dict[str, str]]:
     base, token = auth()
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Accept": "application/x-oc-site-bundle, application/json",
-    }
+    limit = MAX_TOTAL_BYTES + 4 * 1024 * 1024 if max_bytes is None else max_bytes
+    headers = {"Authorization": f"Bearer {token}", "Accept": accept}
     req = request.Request(f"{base}/internal/v3/sites{path}", method=method, headers=headers)
     opener = request.build_opener(request.ProxyHandler({}))
     try:
         with opener.open(req, timeout=timeout) as resp:
-            data = resp.read(MAX_TOTAL_BYTES + 4 * 1024 * 1024 + 1)
-            if len(data) > MAX_TOTAL_BYTES + 4 * 1024 * 1024:
-                raise SiteCliError("INVALID_BUNDLE", "downloaded site bundle exceeds size limit")
             resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+            if sink is not None:
+                return _ext().stream_response_to_sink(resp, sink, limit, SiteCliError), resp_headers
+            data = resp.read(limit + 1)
+            if len(data) > limit:
+                raise SiteCliError("INVALID_BUNDLE", "downloaded site bundle exceeds size limit")
             return data, resp_headers
     except error.HTTPError as exc:
         body = exc.read().decode("utf-8", "replace")[:4000]
@@ -166,17 +169,7 @@ def unpack_bundle(gzipped: bytes) -> list[tuple[str, bytes]]:
         rel = entry.get("path")
         size = entry.get("size")
         sha = entry.get("sha256")
-        if (
-            not isinstance(rel, str)
-            or not rel
-            or rel.startswith("/")
-            or rel.endswith("/")
-            or "\\" in rel
-            or not isinstance(size, int)
-            or size < 0
-            or size > MAX_SINGLE_FILE_BYTES
-            or not isinstance(sha, str)
-        ):
+        if not isinstance(rel, str) or not rel or rel.startswith("/") or rel.endswith("/") or "\\" in rel or not isinstance(size, int) or size < 0 or size > MAX_SINGLE_FILE_BYTES or not isinstance(sha, str):
             raise SiteCliError("INVALID_BUNDLE", "invalid manifest entry fields")
         segs = rel.split("/")
         if any(s in ("", ".", "..") for s in segs) or rel in seen:
@@ -209,7 +202,9 @@ def read_api_file(api_raw: str) -> tuple[bytes, Path]:
     return data, api_path.resolve()
 
 
-def collect_bundle(target_raw: str, api_raw: str | None = None) -> tuple[bytes, int, int]:
+def collect_bundle(target_raw: str, api_raw: str | None = None, *, no_api: bool = False, source_dir: str | None = None) -> tuple[bytes, int, int]:
+    if no_api and api_raw:
+        raise SiteCliError("INVALID_INPUT", "--api and --no-api cannot be combined")
     target = Path(target_raw).expanduser()
     if not target.exists():
         raise SiteCliError("INVALID_INPUT", f"path does not exist: {target}")
@@ -223,9 +218,10 @@ def collect_bundle(target_raw: str, api_raw: str | None = None) -> tuple[bytes, 
     if api_raw:
         explicit_api_data, explicit_api_real = read_api_file(api_raw)
     server_rel = "__oc_server/api.mjs"
-    api_sources: list[tuple[str, bytes]] = []
-    if explicit_api_data is not None:
-        api_sources.append(("--api", explicit_api_data))
+    reserved_api_files = ("server/api.mjs", "api/index.mjs", "server/api.ts", "api/index.ts", "server/api.js", "api/index.js")
+    api_sources: list[tuple[str, Path, bytes]] = []
+    if explicit_api_data is not None and explicit_api_real is not None:
+        api_sources.append(("--api", explicit_api_real, explicit_api_data))
 
     if target.is_file():
         if explicit_api_real is not None and target.resolve() == explicit_api_real:
@@ -263,23 +259,20 @@ def collect_bundle(target_raw: str, api_raw: str | None = None) -> tuple[bytes, 
                 if full_f.is_symlink():
                     print(f"[oc-site] skipped symlink file: {rel}", file=sys.stderr)
                     continue
-                if not full_f.is_file():
-                    continue
-                if explicit_api_real is not None and full_f.resolve() == explicit_api_real:
+                if not full_f.is_file() or (explicit_api_real is not None and full_f.resolve() == explicit_api_real):
                     continue
                 if (rel_lower == "__oc_server" or rel_lower.startswith("__oc_server/")) and rel != server_rel:
                     raise SiteCliError("INVALID_BUNDLE", f"reserved server path is invalid: {rel}")
-                if rel in (server_rel, "server/api.mjs", "api/index.mjs"):
+                if rel in (server_rel, *reserved_api_files):
+                    if no_api:
+                        continue
                     data = full_f.read_bytes()
                     if len(data) > MAX_SINGLE_FILE_BYTES:
                         raise SiteCliError("INVALID_BUNDLE", f"api handler exceeds 10 MiB: {rel}")
-                    api_sources.append((rel, data))
+                    api_sources.append((rel, full_f.resolve(), data))
                     continue
-                if rel_lower in (server_rel, "server/api.mjs", "api/index.mjs"):
-                    raise SiteCliError(
-                        "INVALID_BUNDLE",
-                        f"reserved server handler path casing is ambiguous ({rel}); rename to exact {rel_lower} or a non-reserved static path",
-                    )
+                if rel_lower in (server_rel, *reserved_api_files):
+                    raise SiteCliError("INVALID_BUNDLE", f"reserved server handler path casing is ambiguous ({rel}); rename to exact {rel_lower} or a non-reserved static path")
                 data = full_f.read_bytes()
                 if len(data) > MAX_SINGLE_FILE_BYTES:
                     raise SiteCliError("INVALID_BUNDLE", f"file exceeds 10 MiB: {rel}")
@@ -292,11 +285,19 @@ def collect_bundle(target_raw: str, api_raw: str | None = None) -> tuple[bytes, 
     else:
         raise SiteCliError("INVALID_INPUT", f"unsupported path type: {target}")
 
+    if target.is_dir() and not no_api and not api_sources:
+        parent_api = _ext().discover_parent_api_source(target.resolve(), source_dir, reserved_api_files, SiteCliError, MAX_SINGLE_FILE_BYTES)
+        if parent_api is not None:
+            api_sources.append(parent_api)
+
     if len(api_sources) > 1:
-        labels = ", ".join(lbl for lbl, _ in api_sources)
+        labels = ", ".join(lbl for lbl, _, _ in api_sources)
         raise SiteCliError("INVALID_BUNDLE", f"conflicting server api handler sources: {labels}")
 
-    server_data = api_sources[0][1] if api_sources else None
+    server_data = None
+    if api_sources:
+        _, api_path_obj, raw_api_bytes = api_sources[0]
+        server_data = _ext().bundle_api_source(api_path_obj, raw_api_bytes, SiteCliError, MAX_SINGLE_FILE_BYTES)
     if server_data is not None:
         total_bytes += len(server_data)
         if total_bytes > MAX_TOTAL_BYTES:
@@ -370,7 +371,7 @@ def write_site_state(target_dir: Path, payload: dict) -> None:
 
 def cmd_publish(ns: argparse.Namespace) -> int:
     target_path = Path(ns.path).expanduser()
-    gzipped, _, _ = collect_bundle(ns.path, ns.api)
+    gzipped, _, _ = collect_bundle(ns.path, ns.api, no_api=bool(getattr(ns, "no_api", False)), source_dir=getattr(ns, "source_dir", None))
     meta: dict = {}
     if ns.slug:
         meta["slug"] = ns.slug
@@ -383,9 +384,7 @@ def cmd_publish(ns: argparse.Namespace) -> int:
     if ns.spa is not None:
         meta["spaMode"] = ns.spa
     existing_state = read_site_state(target_path)
-    has_explicit_base = (
-        ns.base_site_id is not None or ns.base_rev is not None or ns.base_sha is not None
-    )
+    has_explicit_base = ns.base_site_id is not None or ns.base_rev is not None or ns.base_sha is not None
     if ns.force:
         meta["forceOverwrite"] = True
     if ns.base_site_id is not None:
@@ -394,12 +393,7 @@ def cmd_publish(ns: argparse.Namespace) -> int:
         meta["expectedBaseRevision"] = ns.base_rev
     if ns.base_sha is not None:
         meta["expectedBaseContentSha256"] = ns.base_sha
-    if (
-        not has_explicit_base
-        and existing_state is not None
-        and ns.slug
-        and existing_state.get("slug") == ns.slug
-    ):
+    if not has_explicit_base and existing_state is not None and ns.slug and existing_state.get("slug") == ns.slug:
         if isinstance(existing_state.get("siteId"), str) and existing_state["siteId"].strip():
             meta["expectedSiteId"] = existing_state["siteId"].strip()
         if not ns.force:
@@ -407,35 +401,15 @@ def cmd_publish(ns: argparse.Namespace) -> int:
                 meta["expectedBaseRevision"] = existing_state["edgeRevision"]
             if isinstance(existing_state.get("contentSha256"), str) and len(existing_state["contentSha256"]) == 64:
                 meta["expectedBaseContentSha256"] = existing_state["contentSha256"]
-    origin_session = (
-        os.environ.get("OPENCLAUDE_SESSION_KEY") or os.environ.get("OC_SESSION_KEY") or ""
-    ).strip()
-    if origin_session:
-        meta["originSessionId"] = origin_session[:200]
-    meta_b64 = base64.urlsafe_b64encode(
-        json.dumps(meta, ensure_ascii=False).encode("utf-8")
-    ).decode("ascii").rstrip("=")
-    res = call(
-        "POST",
-        "/publish",
-        raw_body=gzipped,
-        extra_headers={
-            "Content-Type": "application/x-oc-site-bundle",
-            "x-oc-site-meta": meta_b64,
-        },
-        timeout=90,
-    )
+    headers = _ext().build_publish_headers(target_path, ns, meta)
+    res = call("POST", "/publish", raw_body=gzipped, extra_headers=headers, timeout=90)
     site_obj = res.get("site") if isinstance(res, dict) else None
     if isinstance(site_obj, dict) and target_path.is_dir():
-        write_site_state(
-            target_path.resolve(),
-            {
-                "siteId": site_obj.get("id"),
-                "slug": site_obj.get("slug"),
-                "edgeRevision": site_obj.get("edgeRevision"),
-                "contentSha256": site_obj.get("contentSha256"),
-            },
-        )
+        write_site_state(target_path.resolve(), {"siteId": site_obj.get("id"), "slug": site_obj.get("slug"), "edgeRevision": site_obj.get("edgeRevision"), "contentSha256": site_obj.get("contentSha256")})
+    if isinstance(site_obj, dict) and site_obj.get("hasServerApi") and not getattr(ns, "no_probe", False):
+        probe = _ext().run_post_publish_probe(call, str(site_obj.get("slug") or ""), SiteCliError, gateway_url=auth()[0], site_url=str(site_obj.get("url") or ""))
+        if probe and not probe.get("skipped"):
+            res["probe"] = probe
     print(json.dumps({"ok": True, **res}, ensure_ascii=False))
     return 0
 
@@ -543,6 +517,10 @@ def cmd_update(ns: argparse.Namespace) -> int:
         patch["password"] = ns.password
     if ns.spa is not None:
         patch["spaMode"] = ns.spa
+    if getattr(ns, "allow_indexing", None) is not None:
+        patch["allowIndexing"] = bool(ns.allow_indexing)
+    if getattr(ns, "source_dir", None) is not None:
+        patch["sourceDir"] = ns.source_dir
     if ns.clear_custom_domain:
         patch["customDomain"] = None
     elif ns.custom_domain is not None:
@@ -636,31 +614,36 @@ def cmd_delete(ns: argparse.Namespace) -> int:
     return 0
 
 
+def _add_bool_pair(p: argparse.ArgumentParser, pos: str, neg: str, dest: str, h_pos: str, h_neg: str) -> None:
+    g = p.add_mutually_exclusive_group()
+    g.add_argument(pos, dest=dest, action="store_const", const=True, help=h_pos)
+    g.add_argument(neg, dest=dest, action="store_const", const=False, help=h_neg)
+    p.set_defaults(**{dest: None})
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="oc-site",
-        description="Publish and manage persistent fullstack websites under *.congjianai.com",
-    )
+    parser = argparse.ArgumentParser(prog="oc-site", description="Publish and manage persistent fullstack websites under *.congjianai.com")
     subparsers = parser.add_subparsers(dest="command")
 
     p_pub = subparsers.add_parser("publish", help="Publish a directory (e.g. dist/) or single HTML file")
     p_pub.add_argument("path", help="Directory containing index.html or a single .html file")
     p_pub.add_argument("--slug", help="Subdomain slug (<slug>.congjianai.com); omit to auto-generate")
     p_pub.add_argument("--title", help="Display title shown in Sites Workspace")
-    p_pub.add_argument("--api", help="Optional ES/CJS .mjs file handling /api/* routes (packed securely as __oc_server/api.mjs)")
+    p_pub.add_argument("--api", help="Optional .mjs/.ts/.js file handling /api/* routes (auto-bundled to __oc_server/api.mjs)")
+    p_pub.add_argument("--no-api", dest="no_api", action="store_true", help="Publish static assets only; skip auto-discovered server API handlers")
     p_pub.add_argument("--visibility", choices=("public", "password", "disabled"), help="Site visibility")
     p_pub.add_argument("--password", help="Access password when visibility=password (4-128 chars)")
+    p_pub.add_argument("--source-dir", dest="source_dir", help="Project source directory recorded alongside published dist")
+    p_pub.add_argument("--bind-origin", dest="bind_origin", action="store_true", help="Bind current session as origin_session_id (explicit opt-in on updates)")
+    p_pub.add_argument("--no-probe", dest="no_probe", action="store_true", help="Skip post-publish API health probe")
     p_pub.add_argument("--base-site-id", dest="base_site_id", help="Optimistic concurrency expected siteId (update-only)")
     p_pub.add_argument("--base-rev", dest="base_rev", type=int, help="Optimistic concurrency expected base edgeRevision")
     p_pub.add_argument("--base-sha", dest="base_sha", help="Optimistic concurrency expected base contentSha256")
     p_pub.add_argument("--force", action="store_true", help="Owner-only: bypass base revision check and force overwrite remote site")
-    spa_g = p_pub.add_mutually_exclusive_group()
-    spa_g.add_argument("--spa", dest="spa", action="store_const", const=True, help="Enable SPA fallback to index.html")
-    spa_g.add_argument("--no-spa", dest="spa", action="store_const", const=False, help="Disable SPA fallback")
-    p_pub.set_defaults(spa=None)
+    _add_bool_pair(p_pub, "--spa", "--no-spa", "spa", "Enable SPA fallback to index.html", "Disable SPA fallback")
+    _add_bool_pair(p_pub, "--allow-indexing", "--no-indexing", "allow_indexing", "Allow search indexing", "Set X-Robots-Tag noindex and Disallow robots.txt")
 
     subparsers.add_parser("list", help="List your published sites")
-
     p_info = subparsers.add_parser("info", help="Show site metadata by slug")
     p_info.add_argument("slug", help="Site subdomain slug")
 
@@ -674,13 +657,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_upd.add_argument("--title", help="New site title")
     p_upd.add_argument("--visibility", choices=("public", "password", "disabled"), help="Site visibility")
     p_upd.add_argument("--password", help="New access password (4-128 chars)")
+    p_upd.add_argument("--source-dir", dest="source_dir", help="Update recorded project source directory")
     dom_g = p_upd.add_mutually_exclusive_group()
     dom_g.add_argument("--custom-domain", dest="custom_domain", help="Bind an external custom domain")
     dom_g.add_argument("--clear-custom-domain", dest="clear_custom_domain", action="store_true", help="Unbind custom domain")
-    upd_spa = p_upd.add_mutually_exclusive_group()
-    upd_spa.add_argument("--spa", dest="spa", action="store_const", const=True, help="Enable SPA fallback")
-    upd_spa.add_argument("--no-spa", dest="spa", action="store_const", const=False, help="Disable SPA fallback")
-    p_upd.set_defaults(spa=None)
+    _add_bool_pair(p_upd, "--spa", "--no-spa", "spa", "Enable SPA fallback", "Disable SPA fallback")
+    _add_bool_pair(p_upd, "--allow-indexing", "--no-indexing", "allow_indexing", "Allow search indexing", "Disable search indexing")
 
     p_ren = subparsers.add_parser("rename", help="Rename site subdomain slug safely (preserves DB and env)")
     p_ren.add_argument("slug", help="Current site subdomain slug")
@@ -720,8 +702,37 @@ def build_parser() -> argparse.ArgumentParser:
     p_del = subparsers.add_parser("delete", help="Delete a published site permanently")
     p_del.add_argument("slug", help="Site subdomain slug")
 
-    return parser
+    p_dev = subparsers.add_parser("dev", help="Start local fullstack simulator on http://127.0.0.1:8787")
+    p_dev.add_argument("path", nargs="?", default=".", help="Directory or single HTML file (default: .)")
+    p_dev.add_argument("--port", type=int, default=8787, help="Local port (default: 8787)")
+    p_dev.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    p_dev.add_argument("--api", help="Optional backend handler path")
+    p_dev.add_argument("--no-spa", dest="no_spa", action="store_true", help="Disable SPA fallback")
+    p_dev.add_argument("--no-indexing", dest="no_indexing", action="store_true", help="Simulate noindex/robots disallow")
 
+    p_logs = subparsers.add_parser("logs", help="Fetch server sandbox stdout/stderr and error logs")
+    p_logs.add_argument("slug", help="Site subdomain slug")
+    p_logs.add_argument("--limit", type=int, default=100, help="Max log lines (default: 100)")
+    p_logs.add_argument("--level", choices=("all", "error"), default="all", help="Log level filter")
+
+    p_bak = subparsers.add_parser("db-backup", help="Download a consistent SQLite backup snapshot")
+    p_bak.add_argument("slug", help="Site subdomain slug")
+    p_bak.add_argument("--out", help="Output file path (default: ./<slug>-backup.sqlite)")
+
+    p_cron = subparsers.add_parser("cron", help="Manage scheduled HTTP cron jobs for a site")
+    cron_actions = p_cron.add_subparsers(dest="cron_action")
+    for c_act, c_help in (("list", "List cron jobs"), ("upsert", "Create/update a cron job"), ("delete", "Delete a cron job"), ("run", "Trigger a cron job")):
+        cp = cron_actions.add_parser(c_act, help=c_help)
+        cp.add_argument("slug", help="Site subdomain slug")
+        if c_act == "upsert":
+            cp.add_argument("--id", help="Existing job ID")
+            cp.add_argument("--name", required=True, help="Job name")
+            cp.add_argument("--expr", required=True, help="5-field cron expression")
+            cp.add_argument("--path", required=True, help="Target /api/__cron/... path")
+            cp.add_argument("--disabled", action="store_true", help="Create/update disabled")
+        elif c_act in ("delete", "run"):
+            cp.add_argument("job_id", help="Cron job ID")
+    return parser
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
@@ -730,34 +741,29 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 0
     try:
-        if ns.command == "publish":
-            return cmd_publish(ns)
-        if ns.command == "list":
-            return cmd_list(ns)
-        if ns.command == "info":
-            return cmd_info(ns)
-        if ns.command == "pull":
-            return cmd_pull(ns)
-        if ns.command == "update":
-            return cmd_update(ns)
-        if ns.command == "rename":
-            return cmd_rename(ns)
-        if ns.command == "verify-domain":
-            return cmd_verify_domain(ns)
-        if ns.command == "env-list":
-            return cmd_env_list(ns)
-        if ns.command == "env-set":
-            return cmd_env_set(ns)
-        if ns.command == "env-unset":
-            return cmd_env_unset(ns)
-        if ns.command == "analytics":
-            return cmd_analytics(ns)
-        if ns.command == "db-inspect":
-            return cmd_db_inspect(ns)
-        if ns.command == "db-sql":
-            return cmd_db_sql(ns)
-        if ns.command == "delete":
-            return cmd_delete(ns)
+        dispatch = {
+            "publish": cmd_publish, "list": cmd_list, "info": cmd_info, "pull": cmd_pull,
+            "update": cmd_update, "rename": cmd_rename, "verify-domain": cmd_verify_domain,
+            "env-list": cmd_env_list, "env-set": cmd_env_set, "env-unset": cmd_env_unset,
+            "analytics": cmd_analytics, "db-inspect": cmd_db_inspect, "db-sql": cmd_db_sql, "delete": cmd_delete,
+        }
+        fn = dispatch.get(ns.command)
+        if fn:
+            return fn(ns)
+        if ns.command == "dev":
+            return _ext().run_dev_command(SELF_ROOT, ns)
+        if ns.command in ("logs", "db-backup", "cron"):
+            ext = _ext()
+            if ns.command == "logs":
+                out = ext.run_logs_command(call, ns)
+            elif ns.command == "db-backup":
+                out = ext.run_db_backup_command(call_raw, ns, SiteCliError)
+            else:
+                if not ns.cron_action:
+                    raise SiteCliError("INVALID_INPUT", "usage: oc-site cron <list|upsert|delete|run> <slug> ...")
+                out = ext.run_cron_command(call, ns, SiteCliError)
+            print(json.dumps({"ok": True, **out}, ensure_ascii=False))
+            return 0
         parser.print_help()
         return 2
     except SiteCliError as exc:

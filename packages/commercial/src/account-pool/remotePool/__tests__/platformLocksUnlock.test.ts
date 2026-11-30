@@ -111,8 +111,14 @@ function makeMockPlacementPool(args: {
         normalized === 'BEGIN' ||
         normalized === 'COMMIT' ||
         normalized === 'ROLLBACK' ||
+        normalized.startsWith('SAVEPOINT ') ||
+        normalized.startsWith('RELEASE SAVEPOINT ') ||
+        normalized.startsWith('ROLLBACK TO SAVEPOINT ') ||
         normalized.startsWith('SELECT pg_advisory_xact_lock')
       ) {
+        return { rows: [], rowCount: 0 }
+      }
+      if (normalized.includes('FROM model_logical_pool_bindings')) {
         return { rows: [], rowCount: 0 }
       }
       if (normalized.includes("FROM remote_agent_bindings WHERE uid = $1 AND session_key = $2 AND state <> 'released'")) {

@@ -80,7 +80,7 @@ export function Timeline(props: {
       </div>
       <div className="st-trk">
         <span className="st-trk-lab">
-          <i style={{ background: '#f5f4ed' }} />
+          <i style={{ background: 'var(--st-stage-fg)' }} />
           画面
         </span>
         <div className="st-lane">

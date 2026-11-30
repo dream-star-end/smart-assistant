@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import {
+  ACTIVE_CODEX_ENGINE_MODEL_IDS,
+  ACTIVE_CURSOR_ENGINE_MODEL_IDS,
+  ANTIGRAVITY_ENGINE_MODELS,
+  ANTIGRAVITY_ENGINE_MODEL_IDS,
+  CODEX_ENGINE_MODELS,
   CODEX_ENGINE_MODEL_IDS,
   COLLAPSED_CONTEXT_FAMILY_GROUP_LABEL,
   CONTEXT_TIER_FAMILIES,
@@ -12,8 +17,15 @@ import {
   CURSOR_ENGINE_ID_PREFIX,
   CURSOR_ENGINE_MODELS,
   CURSOR_ENGINE_MODEL_IDS,
+  RETIRED_CODEX_ENGINE_MODEL_IDS,
+  RETIRED_CURSOR_ENGINE_MODEL_IDS,
+  RETIRED_MODEL_ENGINE_COMPAT_MAP,
+  isRetiredCompatModel,
+  retiredModelCompatEntry,
+  retiredModelEngine,
   cursorFamilyHasEffortAxis,
   cursorFamilyPublicLabel,
+  cursorModelById,
   cursorModelIdFromPublic,
   isClassifierSideQuery,
   parseCursorFamilyPublicId,
@@ -45,9 +57,11 @@ import {
   codexTransportModelId,
   zcodeTransportModelId,
   GROK_ENGINE_MODELS,
+  GROK_ENGINE_MODEL_IDS,
+  ZCODE_ENGINE_MODELS,
   ZCODE_ENGINE_MODEL_IDS,
   ZCODE_HOSTED_PERMISSION_MODE,
-  ANTIGRAVITY_ENGINE_MODEL_IDS,
+  ZCODE_TRANSPORT_CANONICAL_IDS,
   antigravityAllowedUpstreamModels,
   antigravityCanonicalModelForUpstream,
   antigravityCliModelId,
@@ -58,20 +72,12 @@ import {
 } from '../engineModels.js'
 
 describe('GPT-5.6 / GPT-6 engine model authority', () => {
-  test('exactly the GPT-5.6 series plus GPT-6.2 Astra/6.2 Sol/6 Astra/6.1 Sol/Sol/Luna are Codex models; GPT-5.5 is retired', () => {
-    assert.deepEqual(CODEX_ENGINE_MODEL_IDS, [
-      'gpt-5.6-sol',
-      'gpt-5.6-terra',
-      'gpt-5.6-luna',
-      'gpt-5.6-sol-1m',
-      'gpt-5.6-terra-1m',
-      'gpt-5.6-luna-1m',
+  test('active CODEX_ENGINE_MODELS excludes retired GPT-5.6 & GPT-6 Sol while RETIRED_MODEL_ENGINE_COMPAT_MAP preserves historical compat', () => {
+    assert.deepEqual(ACTIVE_CODEX_ENGINE_MODEL_IDS, [
       'gpt-6-astra',
       'gpt-6-astra-1m',
       'gpt-6.1-sol',
       'gpt-6.1-sol-1m',
-      'gpt-6-sol',
-      'gpt-6-sol-1m',
       'gpt-6-luna',
       'gpt-6-luna-1m',
       'gpt-6.2-astra',
@@ -79,6 +85,33 @@ describe('GPT-5.6 / GPT-6 engine model authority', () => {
       'gpt-6.2-sol',
       'gpt-6.2-sol-1m',
     ])
+    assert.deepEqual(RETIRED_CODEX_ENGINE_MODEL_IDS, [
+      'gpt-5.6-sol',
+      'gpt-5.6-terra',
+      'gpt-5.6-luna',
+      'gpt-5.6-sol-1m',
+      'gpt-5.6-terra-1m',
+      'gpt-5.6-luna-1m',
+      'gpt-6-sol',
+      'gpt-6-sol-1m',
+    ])
+    assert.deepEqual(CODEX_ENGINE_MODEL_IDS, [
+      ...ACTIVE_CODEX_ENGINE_MODEL_IDS,
+      ...RETIRED_CODEX_ENGINE_MODEL_IDS,
+    ])
+    assert.equal(Object.isFrozen(RETIRED_MODEL_ENGINE_COMPAT_MAP), true)
+    assert.equal(isRetiredCompatModel('gpt-5.6-sol'), true)
+    assert.equal(isRetiredCompatModel('gpt-6-sol'), true)
+    assert.equal(isRetiredCompatModel('cursor-grok-4.5-high'), true)
+    assert.equal(isRetiredCompatModel('cc5-remote-t1555u'), true)
+    assert.equal(isRetiredCompatModel('gpt-6.2-astra'), false)
+    assert.equal(retiredModelEngine('gpt-5.6-sol'), 'codex')
+    assert.equal(retiredModelEngine('cursor-grok-4.5-high'), 'cursor')
+    assert.equal(retiredModelEngine('cc5-remote-t1555u'), 'ccb')
+    assert.equal(retiredModelCompatEntry('gpt-6-sol-1m')?.retired, true)
+    for (const id of RETIRED_CODEX_ENGINE_MODEL_IDS) {
+      assert.equal(CODEX_ENGINE_MODELS.some((m) => (m.id as string) === id), false, `retired ${id} must not be in active CODEX_ENGINE_MODELS`)
+    }
     assert.equal(DEFAULT_CODEX_ENGINE_MODEL, 'gpt-6.2-astra')
     assert.equal(isCodexLongContextModel('gpt-6-astra'), false)
     assert.equal(isCodexLongContextModel('gpt-6-astra-1m'), true)
@@ -209,8 +242,14 @@ describe('Grok Build engine model authority', () => {
 
 describe('Cursor engine model authority', () => {
   test('pins CLI families with effort/fast metadata and excludes GPT/Codex entries', () => {
-    // 72 + 8 grok-4.7 (2026-09-22) + 3 box Claude (2026-09-23) + box Claude Haiku 5.5 (2026-10-08) + box GPT-6 Astra Pro (2026-10-21)
-    assert.equal(CURSOR_ENGINE_MODELS.length, 85) // cc5 is a backend of existing Sonnet, not a model row
+    // 74 active cursor models (retired cursor-grok-4.5-high archived in RETIRED_MODEL_ENGINE_COMPAT_MAP)
+    assert.equal(CURSOR_ENGINE_MODELS.length, 74)
+    assert.equal(ACTIVE_CURSOR_ENGINE_MODEL_IDS.length, 74)
+    assert.deepEqual(RETIRED_CURSOR_ENGINE_MODEL_IDS, ['cursor-grok-4.5-high'])
+    assert.equal(CURSOR_ENGINE_MODEL_IDS.length, 75)
+    assert.equal(CURSOR_ENGINE_MODELS.some((m) => (m.id as string) === 'cursor-grok-4.5-high'), false)
+    assert.equal(isCursorEngineModel('cursor-grok-4.5-high'), true)
+    assert.equal(cursorModelById('cursor-grok-4.5-high')?.family, 'grok-4.5')
     assert.equal(CURSOR_ENGINE_MODELS[0].id, 'cursor-auto')
     assert.deepEqual(
       CURSOR_ENGINE_MODELS.find((m) => m.id === 'cursor-grok-4.6-high'),
@@ -352,9 +391,9 @@ describe('Cursor engine model authority', () => {
   })
 
   test('family-level public ids drop the effort suffix but keep the fast axis', () => {
-    // Every family that carries an effort axis is family-addressable; auto / composer are not.
+    // Every active family that carries an effort axis is family-addressable; retired grok-4.5 is archived.
     assert.deepEqual([...CURSOR_EFFORT_FAMILIES].sort(), [
-      'fable-5', 'fable-5.1', 'gemini-3.8-flash', 'gpt-5.6-luna-sand', 'grok-4.5', 'grok-4.6', 'grok-4.7', 'opus-4.8', 'opus-5', 'sonnet-5',
+      'fable-5', 'fable-5.1', 'gemini-3.8-flash', 'gpt-5.6-luna-sand', 'grok-4.6', 'grok-4.7', 'opus-4.8', 'opus-5', 'sonnet-5',
     ])
     assert.equal(cursorFamilyHasEffortAxis('fable-5.1'), true)
     assert.equal(cursorFamilyHasEffortAxis('auto'), false)
@@ -827,5 +866,58 @@ describe('OCV5-879: Antigravity swarm upstream reverse-mapping and allowlist uni
     assert.ok(orchUnion.includes('gemini-flash-worker-agy'))
     assert.ok(orchUnion.includes('gemini-4-neon-xhigh'))
     assert.equal(orchUnion.includes('gemini-pro-orchestrator-neon'), false)
+  })
+})
+
+function findDuplicateIds(ids: readonly string[]): string[] {
+  const seen = new Set<string>()
+  const duplicates: string[] = []
+  for (const id of ids) {
+    if (seen.has(id)) duplicates.push(id)
+    else seen.add(id)
+  }
+  return duplicates
+}
+
+describe('OCV5-928: global model ID uniqueness across all exported engine model lists', () => {
+  test('every exported model list and ID array has zero duplicate IDs, and engine canonical IDs are globally disjoint', () => {
+    const namedLists: Array<[string, readonly string[]]> = [
+      ['CURSOR_ENGINE_MODEL_IDS', CURSOR_ENGINE_MODEL_IDS],
+      ['CURSOR_ENGINE_MODELS', CURSOR_ENGINE_MODELS.map((m) => m.id)],
+      ['CODEX_ENGINE_MODEL_IDS', CODEX_ENGINE_MODEL_IDS],
+      ['CODEX_ENGINE_MODELS', CODEX_ENGINE_MODELS.map((m) => m.id)],
+      ['GROK_ENGINE_MODEL_IDS', GROK_ENGINE_MODEL_IDS],
+      ['GROK_ENGINE_MODELS', GROK_ENGINE_MODELS.map((m) => m.id)],
+      ['ZCODE_ENGINE_MODEL_IDS', ZCODE_ENGINE_MODEL_IDS],
+      ['ZCODE_ENGINE_MODELS', ZCODE_ENGINE_MODELS.map((m) => m.id)],
+      ['ZCODE_TRANSPORT_CANONICAL_IDS', ZCODE_TRANSPORT_CANONICAL_IDS],
+      ['ANTIGRAVITY_ENGINE_MODEL_IDS', ANTIGRAVITY_ENGINE_MODEL_IDS],
+      ['ANTIGRAVITY_ENGINE_MODELS', ANTIGRAVITY_ENGINE_MODELS.map((m) => m.id)],
+      ['CONTEXT_TIER_FAMILIES.family', CONTEXT_TIER_FAMILIES.map((f) => f.family)],
+      ['CONTEXT_TIER_FAMILIES.standardId', CONTEXT_TIER_FAMILIES.map((f) => f.standardId)],
+      ['CONTEXT_TIER_FAMILIES.longId', CONTEXT_TIER_FAMILIES.map((f) => f.longId)],
+    ]
+    for (const [label, ids] of namedLists) {
+      assert.deepEqual(findDuplicateIds(ids), [], `${label} must not contain duplicate IDs`)
+    }
+
+    assert.equal(
+      CURSOR_ENGINE_MODELS.filter((m) => m.family === 'opus-4.8').length,
+      10,
+      'cursor-opus-4.8-* must declare exactly 10 effort/fast variants without duplicates',
+    )
+
+    const allEngineIds = [
+      ...CODEX_ENGINE_MODEL_IDS,
+      ...GROK_ENGINE_MODEL_IDS,
+      ...ZCODE_ENGINE_MODEL_IDS,
+      ...ANTIGRAVITY_ENGINE_MODEL_IDS,
+      ...CURSOR_ENGINE_MODEL_IDS,
+    ]
+    assert.deepEqual(
+      findDuplicateIds(allEngineIds),
+      [],
+      'canonical model IDs must be globally unique across all engines',
+    )
   })
 })

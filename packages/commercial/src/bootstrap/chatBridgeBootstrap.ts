@@ -19,6 +19,7 @@ import {
   expireGrokRouteContext,
   expireGrokRouteContextByLease,
 } from "../account-pool/groups.js";
+import { renewCodexRouteContext } from "../account-pool/codexRouteRenewal.js";
 import { activePoolWhere } from "../account-pool/poolCandidates.js";
 import {
   ContainerStaleBindingError,
@@ -585,9 +586,8 @@ export function createCommercialUserChatBridge(deps: {
       : undefined,
     codexBinding: deps.codexBinding,
     createCodexRoute: deps.createCommercialCodexRoute,
-    expireCodexRoute: async (token) => {
-      await Promise.all([expireCodexRouteContext(token), expireGrokRouteContext(token)]);
-    },
+    renewCodexRoute: async (token) => { await renewCodexRouteContext(token); },
+    expireCodexRoute: async (token) => { await Promise.all([expireCodexRouteContext(token), expireGrokRouteContext(token)]); },
     mintZcodeRoute: ({ containerId, userId, requestId, modelId }) =>
       mintZcodeRelayRoute({
         containerId,

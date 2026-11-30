@@ -41,6 +41,14 @@ export type DelegateContextClaimsV2 = Omit<DelegateContextClaimsV1, 'v'> & {
   turnIndex: number
   collabMode: 'solo' | 'advisor' | 'team'
   configVersion: string
+  /** Immutable SHA-256 hex receipt of the turn's initial v2 consult token across mid-turn renewals. */
+  receipt?: string
+}
+
+const CONSULT_RECEIPT_RE = /^[0-9a-f]{64}$/
+
+export function isValidConsultReceipt(value: unknown): value is string {
+  return typeof value === 'string' && CONSULT_RECEIPT_RE.test(value)
 }
 
 export type DelegateContextClaims = DelegateContextClaimsV1 | DelegateContextClaimsV2
@@ -112,11 +120,15 @@ export function issueConsultTurnToken(input: {
   turnIndex: number
   collabMode: 'solo' | 'advisor' | 'team'
   configVersion: string
+  receipt?: string
   now?: number
   ttlMs?: number
 }): string {
   const now = input.now ?? Date.now()
   const ttlMs = input.ttlMs ?? DELEGATE_CONTEXT_TTL_MS
+  if (input.receipt !== undefined && !isValidConsultReceipt(input.receipt)) {
+    throw new Error('invalid consult turn receipt')
+  }
   const claims: DelegateContextClaimsV2 = {
     v: 2,
     agentId: input.agentId.trim(),
@@ -130,6 +142,7 @@ export function issueConsultTurnToken(input: {
     turnIndex: Math.max(1, Math.floor(input.turnIndex)),
     collabMode: input.collabMode,
     configVersion: input.configVersion.trim(),
+    ...(input.receipt ? { receipt: input.receipt } : {}),
   }
   if (!claims.agentId || !claims.sessionKey || !claims.turnKey || !claims.configVersion) {
     throw new Error('consult turn token requires agentId, sessionKey, turnKey, configVersion')
@@ -138,14 +151,14 @@ export function issueConsultTurnToken(input: {
   return `${payload}.${signPayload(payload)}`
 }
 
-/** Advisor turns get an immutable v2 token. Other turns keep the v1 delegate token. */
+/** Advisor turns get an immutable v2 token (preserving `receipt` across renewals). Other turns keep the v1 delegate token. */
 export function issueParentCallerToken(input: {
   agentId: string
   sessionKey: string
   depth: number
   /** Canonical parent turn, signed with the caller identity; absent for legacy/bootstrap. */
   traceId?: string
-  consultTurn?: { turnKey: string; turnIndex: number; configVersion: string } | null
+  consultTurn?: { turnKey: string; turnIndex: number; configVersion: string; receipt?: string } | null
 }): string {
   const consult = input.consultTurn
   if (consult?.turnKey && consult.configVersion) {
@@ -158,6 +171,7 @@ export function issueParentCallerToken(input: {
       turnIndex: consult.turnIndex,
       collabMode: 'advisor',
       configVersion: consult.configVersion,
+      ...(consult.receipt ? { receipt: consult.receipt } : {}),
     })
   }
   return issueDelegateContextToken({
@@ -176,6 +190,60 @@ export function hashConsultTurnToken(token: string): string {
   return createHash('sha256').update(token, 'utf8').digest('hex')
 }
 
+export function resolveConsultTokenReceipt(
+  rawToken: string,
+  inspected?: { readonly claims: DelegateContextClaimsV2; readonly hmacOk: boolean } | null,
+): string {
+  if (inspected?.hmacOk === true && isValidConsultReceipt(inspected.claims.receipt)) {
+    return inspected.claims.receipt
+  }
+  return hashConsultTurnToken(rawToken)
+}
+
+export function encodeStoredConsultReceipt(
+  rawToken: string,
+  inspected?: { readonly claims: DelegateContextClaimsV2; readonly hmacOk: boolean } | null,
+): string {
+  const rawHash = hashConsultTurnToken(rawToken)
+  if (
+    inspected?.hmacOk === true &&
+    isValidConsultReceipt(inspected.claims.receipt) &&
+    inspected.claims.receipt !== rawHash
+  ) {
+    return `${rawHash}:${inspected.claims.receipt}`
+  }
+  return rawHash
+}
+
+export function matchesStoredConsultReceipt(
+  storedReceipt: string,
+  rawToken: string,
+  inspected: { readonly claims: DelegateContextClaimsV2; readonly hmacOk: boolean },
+): boolean {
+  const trimmed = storedReceipt.trim()
+  if (!trimmed) return false
+  const parts = trimmed.split(':')
+  if (parts.length > 2) return false
+  const [exactRawHash = '', originTurnReceipt] = parts
+  if (!isValidConsultReceipt(exactRawHash)) return false
+  if (originTurnReceipt !== undefined && !isValidConsultReceipt(originTurnReceipt)) return false
+  const presentedRawHash = hashConsultTurnToken(rawToken)
+  if (presentedRawHash === exactRawHash) return true
+  if (!inspected.hmacOk) return false
+  const turnAnchor = originTurnReceipt ?? exactRawHash
+  const presentedAnchor = isValidConsultReceipt(inspected.claims.receipt) ? inspected.claims.receipt : presentedRawHash
+  return presentedAnchor === turnAnchor
+}
+
+function hasValidConsultFields(parsed: DelegateContextClaimsV2): boolean {
+  if (typeof parsed.turnKey !== 'string' || !parsed.turnKey.trim()) return false
+  if (typeof parsed.turnIndex !== 'number' || !Number.isFinite(parsed.turnIndex)) return false
+  if (parsed.collabMode !== 'solo' && parsed.collabMode !== 'advisor' && parsed.collabMode !== 'team') return false
+  if (typeof parsed.configVersion !== 'string' || !parsed.configVersion.trim()) return false
+  if (parsed.receipt !== undefined && !isValidConsultReceipt(parsed.receipt)) return false
+  return true
+}
+
 function parseConsultTurnPayload(raw: string): DelegateContextClaimsV2 | null {
   const token = String(raw ?? '').trim()
   const dot = token.lastIndexOf('.')
@@ -190,13 +258,7 @@ function parseConsultTurnPayload(raw: string): DelegateContextClaimsV2 | null {
     if (typeof parsed.sessionKey !== 'string' || !parsed.sessionKey.trim()) return null
     if (typeof parsed.depth !== 'number' || !Number.isFinite(parsed.depth) || parsed.depth < 0) return null
     if (typeof parsed.exp !== 'number') return null
-    if (typeof parsed.turnKey !== 'string' || !parsed.turnKey.trim()) return null
-    if (typeof parsed.turnIndex !== 'number' || !Number.isFinite(parsed.turnIndex)) return null
-    if (parsed.collabMode !== 'solo' && parsed.collabMode !== 'advisor' && parsed.collabMode !== 'team') {
-      return null
-    }
-    if (typeof parsed.configVersion !== 'string' || !parsed.configVersion.trim()) return null
-    return parsed
+    return hasValidConsultFields(parsed) ? parsed : null
   } catch {
     return null
   }
@@ -255,14 +317,7 @@ export function verifyDelegateContextToken(
       return null
     }
     if (typeof parsed.exp !== 'number' || parsed.exp <= now) return null
-    if (parsed.v === 2) {
-      if (typeof parsed.turnKey !== 'string' || !parsed.turnKey.trim()) return null
-      if (typeof parsed.turnIndex !== 'number' || !Number.isFinite(parsed.turnIndex)) return null
-      if (parsed.collabMode !== 'solo' && parsed.collabMode !== 'advisor' && parsed.collabMode !== 'team') {
-        return null
-      }
-      if (typeof parsed.configVersion !== 'string' || !parsed.configVersion.trim()) return null
-    }
+    if (parsed.v === 2 && !hasValidConsultFields(parsed)) return null
     claims = parsed
   } catch {
     return null

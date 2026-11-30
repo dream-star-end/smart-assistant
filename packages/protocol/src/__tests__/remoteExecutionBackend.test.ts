@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { generateKeyPairSync, sign } from 'node:crypto'
-import { parseRemoteExecutionBackend, isRemoteBackendAuthority } from '../remoteExecutionBackend.js'
+import {
+  parseRemoteExecutionBackend,
+  isRemoteBackendAuthority,
+  isRetiredLegacyRemoteBackend,
+} from '../remoteExecutionBackend.js'
 import { authoritySigningInput, encodeAuthorityEnvelope, verifyAuthority } from '../modelAuthority.js'
 
 const backend = { kind: 'codex-app-server-v1', version: 1, operationId: '11111111-1111-4111-8111-111111111111',
@@ -25,4 +29,25 @@ test('signed Codex backend round trips; signing cannot bless engine confusion', 
   const envelope = (value: any) => encodeAuthorityEnvelope(value, sign(null, authoritySigningInput(value), privateKey))
   assert.deepEqual(verifyAuthority(envelope(payload), keys, now).executionBackend, backend)
   assert.throws(() => verifyAuthority(envelope({ ...payload, engine: 'ccb' }), keys, now))
+})
+test('retired legacy v1 tracks remain read-only parseable while classified as retired', () => {
+  const parsed = parseRemoteExecutionBackend(backend)
+  assert.equal(isRetiredLegacyRemoteBackend(parsed), true)
+  assert.equal(isRetiredLegacyRemoteBackend(undefined), false)
+  assert.equal(
+    isRetiredLegacyRemoteBackend({
+      kind: 'remote-driver-v4',
+      version: 4,
+      driverId: 'codex',
+      driverVersion: '1.0.0',
+      engineId: 'codex',
+      authorityEngine: 'codex',
+      sessionKey: backend.sessionKey,
+      operationId: backend.operationId,
+      generation: '1',
+      profileId: 'pro',
+      authEpoch: 'epoch-1',
+    }),
+    false,
+  )
 })

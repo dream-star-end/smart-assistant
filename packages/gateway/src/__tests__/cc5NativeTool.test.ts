@@ -11,8 +11,8 @@ test('Python and Node hash the exact nested Unicode tool input identically regar
     replace_all: false, new_string: '新行\n😀' }
   validateCc5NativeToolInput('mcp__ocbridge__ExecuteExtraTool', args)
   const child = spawnSync('python3', ['-I', '-B', '-c',
-    'import sys,json,hashlib,importlib.util\nspec=importlib.util.spec_from_file_location("m",sys.argv[1]);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)\nprint(hashlib.sha256(m.canonical(json.load(sys.stdin))).hexdigest())',
-    new URL('../../../../scripts/agent-remote/cc5-fixed-mcp.py', import.meta.url).pathname],
+    'import sys,json,hashlib,importlib.util\nspec=importlib.util.spec_from_file_location("m",sys.argv[1]);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)\nprint(hashlib.sha256(m.remote_canonical_bytes(json.load(sys.stdin))).hexdigest())',
+    new URL('../../../../scripts/agent-remote/core/canonical.py', import.meta.url).pathname],
   { input: JSON.stringify(args), encoding: 'utf8', timeout: 3000 })
   assert.equal(child.status, 0)
   assert.equal(cc5ToolInputSha256(args), child.stdout.trim())
@@ -40,22 +40,30 @@ test('any catalog alias with a bounded JSON object is admitted; the tool schema 
   ] as const) assert.throws(() => validateCc5NativeToolInput(name, args, REMOTE_V4_TOOL_INPUT_MAX_BYTES), /CC5_NATIVE_TOOL_INPUT_INVALID/)
 })
 
-test('legacy 128 KiB result bound stays compatible with immutable cc5-fixed-mcp.py while v4 preserves 200 KiB text/images', () => {
+test('legacy 128 KiB result bound stays compatible while v4 core/mcp_client.py preserves 200 KiB text/images', () => {
   const bigText = { content: [{ type: 'text', text: '新行\n😀"\\'.repeat(24000) }], isError: false }
   const legacyBounded = boundCc5ToolResult(bigText)
   assert.ok(cc5ToolResultBytes(legacyBounded) <= CC5_TOOL_RESULT_MAX_BYTES)
   assertCc5ToolResult(legacyBounded)
   const reqArgs = { file_path: '/tmp/a' }
   const inputHash = cc5ToolInputSha256(reqArgs)
-  const compatValue = {
-    version: 2,
-    ok: true,
-    runId: 'run-compat-1',
+  const body = {
     operationId: 'op-compat-1',
+    runId: 'run-compat-1',
+    generation: '1',
+    profileId: 'default',
+    authEpoch: 'epoch-1',
+    nativeSessionId: 'sess-compat-1',
+    callId: 'toolu-compat-1',
     rpcId: 1,
-    toolUseId: 'toolu-compat-1',
-    name: 'mcp__ocbridge__Read',
-    inputSha256: inputHash,
+    server: 'ocbridge',
+    name: 'Read',
+    argsHash: inputHash,
+  }
+  const compatValue = {
+    version: 4,
+    ok: true,
+    ...body,
     result: legacyBounded,
   }
   const compatCheck = spawnSync(
@@ -64,18 +72,11 @@ test('legacy 128 KiB result bound stays compatible with immutable cc5-fixed-mcp.
       '-I',
       '-B',
       '-c',
-      'import sys,json,importlib.util\nspec=importlib.util.spec_from_file_location("m",sys.argv[1]);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)\np=json.load(sys.stdin)\nprint(json.dumps(m.validate_response(p["value"],p["config"],p["ident"],p["tool_id"],p["name"],p["input_hash"])))',
-      new URL('../../../../scripts/agent-remote/cc5-fixed-mcp.py', import.meta.url).pathname,
+      'import sys,json,importlib.util\nspec=importlib.util.spec_from_file_location("m",sys.argv[1]);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)\np=json.load(sys.stdin)\nprint(json.dumps(m.validate_wire_response(p["value"],p["body"])))',
+      new URL('../../../../scripts/agent-remote/core/mcp_client.py', import.meta.url).pathname,
     ],
     {
-      input: JSON.stringify({
-        value: compatValue,
-        config: { runId: compatValue.runId, operationId: compatValue.operationId },
-        ident: compatValue.rpcId,
-        tool_id: compatValue.toolUseId,
-        name: compatValue.name,
-        input_hash: inputHash,
-      }),
+      input: JSON.stringify({ value: compatValue, body }),
       encoding: 'utf8',
       timeout: 3000,
     },

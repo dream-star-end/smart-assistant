@@ -8,7 +8,7 @@ export function createPassiveRelayTiming(
 ) {
   const captured = Object.freeze({ ...identity })
   const seen = new Set<string>()
-  return (stage: string, fields?: { statusCode: number }) => {
+  return (stage: string, fields?: { statusCode?: number; requestType?: string }) => {
     if (seen.has(stage)) return
     seen.add(stage)
     try {

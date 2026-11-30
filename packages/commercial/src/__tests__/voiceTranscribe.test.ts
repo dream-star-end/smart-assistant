@@ -530,7 +530,10 @@ describe("voiceTranscribe websocket", () => {
   });
 });
 
-const indexSource = readFileSync(resolve(import.meta.dirname, "..", "index.ts"), "utf-8");
+const indexSource = [
+  readFileSync(resolve(import.meta.dirname, "..", "index.ts"), "utf-8"),
+  readFileSync(resolve(import.meta.dirname, "..", "bootstrap", "imChannelsBootstrap.ts"), "utf-8"),
+].join("\n");
 
 test("voice handler resolves the openai pool key per session", () => {
   assert.match(

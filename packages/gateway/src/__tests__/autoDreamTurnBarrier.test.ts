@@ -29,7 +29,7 @@ test('commercial foreground turns hold the shared memory barrier until submit fi
   assert.ok(modelRun > acquired, 'barrier must cover the native model/tool turn')
   assert.match(
     submit,
-    /acquireSharedBarrier\(\{\s*totalBudgetMs: 60_000,\s*perAttemptMs: 5_000,\s*retryDelayMs: 100,/,
+    /acquireSharedBarrier\(\{\s*totalBudgetMs: 60_000,\s*perAttemptMs: 5_000,\s*retryDelayMs: 100,?\s*\}/,
     'foreground turns retry lock contention within a bounded one-minute budget',
   )
   assert.ok(released > modelRun, 'barrier must remain held through model/tool completion')

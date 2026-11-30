@@ -26,24 +26,11 @@ export type SiteAccessRole = 'owner' | 'editor' | 'viewer'
 export type SiteCollaboratorRole = 'editor' | 'viewer'
 
 export type SitesErrorCode =
-  | 'SITES_DISABLED'
-  | 'INVALID_SLUG'
-  | 'RESERVED_SLUG'
-  | 'SLUG_TAKEN'
-  | 'SITE_NOT_FOUND'
-  | 'FORBIDDEN'
-  | 'INVITE_INVALID'
-  | 'USER_NOT_FOUND'
-  | 'QUOTA_EXCEEDED'
-  | 'INVALID_BUNDLE'
-  | 'PASSWORD_REQUIRED'
-  | 'INVALID_INPUT'
-  | 'EDGE_UNAVAILABLE'
-  | 'STALE_REVISION'
-  | 'SLUG_BUSY'
-  | 'DOMAIN_TAKEN'
-  | 'API_TIMEOUT'
-  | 'INTERNAL'
+  | 'SITES_DISABLED' | 'INVALID_SLUG' | 'RESERVED_SLUG' | 'SLUG_TAKEN' | 'SITE_NOT_FOUND'
+  | 'FORBIDDEN' | 'INVITE_INVALID' | 'USER_NOT_FOUND' | 'QUOTA_EXCEEDED' | 'INVALID_BUNDLE'
+  | 'PASSWORD_REQUIRED' | 'INVALID_INPUT' | 'EDGE_UNAVAILABLE' | 'STALE_REVISION'
+  | 'SLUG_BUSY' | 'DOMAIN_TAKEN' | 'API_TIMEOUT' | 'SITE_DB_NOT_FOUND'
+  | 'RATE_LIMITED' | 'VISITOR_AI_UPSTREAM_UNAVAILABLE' | 'INTERNAL'
 
 export class SitesError extends Error {
   constructor(
@@ -103,15 +90,8 @@ const IPV4_LITERAL_RE = /^\d+(?:\.\d+){3}$/
 const DISALLOWED_CUSTOM_DOMAIN_TLDS = new Set(['local', 'localhost', 'internal', 'arpa', 'invalid', 'test'])
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/
 const BLOCKED_ENV_KEYS = new Set([
-  'PATH',
-  'HOME',
-  'NODE_OPTIONS',
-  'NODE_PATH',
-  'LD_PRELOAD',
-  'LD_LIBRARY_PATH',
-  'UV_THREADPOOL_SIZE',
-  'OC_SITES_EDGE_SECRET',
-  'DATABASE_URL',
+  'PATH', 'HOME', 'NODE_OPTIONS', 'NODE_PATH', 'LD_PRELOAD',
+  'LD_LIBRARY_PATH', 'UV_THREADPOOL_SIZE', 'OC_SITES_EDGE_SECRET', 'DATABASE_URL',
 ])
 
 export function validateCustomDomain(raw: string, baseDomain: string): string {
@@ -168,7 +148,7 @@ export function validateEnvVarKey(raw: string): string {
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional ASCII control-char path sanitization
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
-const IGNORED_SEGMENT_NAMES = new Set(['.git', 'node_modules', '__pycache__', '.DS_Store', '.oc-site-state.json'])
+const IGNORED_SEGMENT_NAMES = new Set(['.git', 'node_modules', '__pycache__', '.DS_Store', '.oc-site-state.json', '.oc-site-dev'])
 export const RESERVED_SERVER_API_ALIAS_PATHS: ReadonlySet<string> = new Set([
   'server/api.mjs',
   'api/index.mjs',
@@ -494,6 +474,10 @@ function derivePreviewTokenKey(secret: string): Buffer {
   return createHmac('sha256', secret).update('oc-site-preview-token-v2').digest()
 }
 
+export function siteHmacSha256Hex(key: string | Buffer, data: string): string {
+  return createHmac('sha256', key).update(data, 'utf8').digest('hex')
+}
+
 export function signSitePreviewToken(args: {
   secret: string
   kind: SitePreviewTokenKind
@@ -516,9 +500,7 @@ export function signSitePreviewToken(args: {
     expSec: Math.trunc(args.expSec),
   }
   const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
-  const sig = createHmac('sha256', derivePreviewTokenKey(args.secret))
-    .update(payloadB64)
-    .digest('hex')
+  const sig = siteHmacSha256Hex(derivePreviewTokenKey(args.secret), payloadB64)
   return `${payloadB64}.${sig}`
 }
 
@@ -599,6 +581,7 @@ export interface EdgeMetaEnvelope {
   passwordSalt: string | null
   passwordHash: string | null
   spaMode: boolean
+  allowIndexing?: boolean
   customDomain?: string | null
   hasServerApi?: boolean
   envDigest?: string
@@ -640,6 +623,45 @@ export function signEdgeHeaders(args: {
     'x-oc-sites-sha256': bodySha256,
     'x-oc-sites-meta': metaB64,
     'x-oc-sites-signature': signature,
+  }
+}
+
+function parseSafeIntMin(val: unknown, min: number): number | undefined {
+  return typeof val === 'number' && Number.isSafeInteger(val) && val >= min ? val : undefined
+}
+
+function assignEdgeMetaOptionals(meta: EdgeMetaEnvelope, parsed: Record<string, unknown>): void {
+  if (typeof parsed.siteId === 'string' && parsed.siteId) meta.siteId = parsed.siteId
+  if (typeof parsed.allowIndexing === 'boolean') meta.allowIndexing = parsed.allowIndexing
+  if (parsed.customDomain === null || typeof parsed.customDomain === 'string') {
+    meta.customDomain = parsed.customDomain
+  }
+  if (typeof parsed.hasServerApi === 'boolean') meta.hasServerApi = parsed.hasServerApi
+  if (typeof parsed.envDigest === 'string') meta.envDigest = parsed.envDigest
+  if (typeof parsed.contentSha256 === 'string') meta.contentSha256 = parsed.contentSha256
+  const previewAclVersion = parseSafeIntMin(parsed.previewAclVersion, 1)
+  if (previewAclVersion !== undefined) meta.previewAclVersion = previewAclVersion
+  const expectedBaseRevision = parseSafeIntMin(parsed.expectedBaseRevision, 0)
+  if (expectedBaseRevision !== undefined) meta.expectedBaseRevision = expectedBaseRevision
+}
+
+function parseEdgeMetaEnvelope(metaB64: string): EdgeMetaEnvelope {
+  try {
+    const parsed = JSON.parse(Buffer.from(metaB64, 'base64url').toString('utf8')) as Record<string, unknown>
+    const meta: EdgeMetaEnvelope = {
+      title: typeof parsed.title === 'string' ? parsed.title : '',
+      visibility: parseSiteVisibility(parsed.visibility, 'public'),
+      passwordSalt: typeof parsed.passwordSalt === 'string' ? parsed.passwordSalt : null,
+      passwordHash: typeof parsed.passwordHash === 'string' ? parsed.passwordHash : null,
+      spaMode: parsed.spaMode !== false,
+    }
+    assignEdgeMetaOptionals(meta, parsed)
+    if (meta.visibility === 'password' && (!meta.passwordSalt || !meta.passwordHash)) {
+      throw new Error('missing password hash')
+    }
+    return meta
+  } catch {
+    throw new SitesError('INVALID_INPUT', 'invalid edge meta envelope', 400)
   }
 }
 
@@ -687,44 +709,7 @@ export function verifyEdgeHeaders(args: {
     throw new SitesError('INVALID_INPUT', 'edge signature mismatch', 401)
   }
 
-  let meta: EdgeMetaEnvelope | null = null
-  if (metaB64.length > 0) {
-    try {
-      const parsed = JSON.parse(Buffer.from(metaB64, 'base64url').toString('utf8')) as Record<string, unknown>
-      const visibility = parseSiteVisibility(parsed.visibility, 'public')
-      meta = {
-        ...(typeof parsed.siteId === 'string' && parsed.siteId ? { siteId: parsed.siteId } : {}),
-        title: typeof parsed.title === 'string' ? parsed.title : '',
-        visibility,
-        passwordSalt: typeof parsed.passwordSalt === 'string' ? parsed.passwordSalt : null,
-        passwordHash: typeof parsed.passwordHash === 'string' ? parsed.passwordHash : null,
-        spaMode: parsed.spaMode !== false,
-        ...(parsed.customDomain === null
-          ? { customDomain: null }
-          : typeof parsed.customDomain === 'string'
-            ? { customDomain: parsed.customDomain }
-            : {}),
-        ...(typeof parsed.hasServerApi === 'boolean' ? { hasServerApi: parsed.hasServerApi } : {}),
-        ...(typeof parsed.envDigest === 'string' ? { envDigest: parsed.envDigest } : {}),
-        ...(typeof parsed.contentSha256 === 'string' ? { contentSha256: parsed.contentSha256 } : {}),
-        ...(typeof parsed.previewAclVersion === 'number' &&
-        Number.isSafeInteger(parsed.previewAclVersion) &&
-        parsed.previewAclVersion >= 1
-          ? { previewAclVersion: parsed.previewAclVersion }
-          : {}),
-        ...(typeof parsed.expectedBaseRevision === 'number' &&
-        Number.isSafeInteger(parsed.expectedBaseRevision) &&
-        parsed.expectedBaseRevision >= 0
-          ? { expectedBaseRevision: parsed.expectedBaseRevision }
-          : {}),
-      }
-      if (meta.visibility === 'password' && (!meta.passwordSalt || !meta.passwordHash)) {
-        throw new Error('missing password hash')
-      }
-    } catch {
-      throw new SitesError('INVALID_INPUT', 'invalid edge meta envelope', 400)
-    }
-  }
+  const meta = metaB64.length > 0 ? parseEdgeMetaEnvelope(metaB64) : null
   return { revision, nonce, bodySha256: actualSha, meta }
 }
 
@@ -744,6 +729,8 @@ export interface UserSiteRow {
   passwordSalt: string | null
   passwordHash: string | null
   spaMode: boolean
+  allowIndexing?: boolean
+  sourceDir?: string | null
   customDomain: string | null
   customDomainVerified: boolean
   customDomainToken: string | null
@@ -783,6 +770,8 @@ export interface UserSiteDto {
   title: string
   visibility: SiteVisibility
   spaMode: boolean
+  allowIndexing?: boolean
+  sourceDir?: string | null
   fileCount: number
   sizeBytes: number
   contentSha256: string
@@ -845,6 +834,8 @@ export interface SiteAnalyticsPoint {
   uniqueVisitors: number
   requests: number
   pageViews: number
+  botRequests?: number
+  apiErrors?: number
 }
 
 export interface SiteAnalyticsResponse {
@@ -853,8 +844,20 @@ export interface SiteAnalyticsResponse {
     uniqueVisitors: number
     requests: number
     pageViews: number
+    botRequests?: number
+    apiErrors?: number
+    eventCount?: number
   }
   series: SiteAnalyticsPoint[]
+  topPaths?: Array<{ path: string; count: number }>
+  topReferers?: Array<{ referer: string; count: number }>
+  events?: Array<{ name: string; slot?: string; count: number }>
+  attribution?: {
+    clicks: number
+    signups: number
+    activeUsers: number
+    bySlot: Array<{ slot: string; clicks: number; signups: number; activeUsers?: number }>
+  }
 }
 
 export interface SiteDbTableSummary {
@@ -885,6 +888,8 @@ export interface SiteDbQueryResponse {
   rows: Array<Record<string, unknown>>
   changes: number
   lastInsertRowid: number | string | null
+  rowCount?: number
+  durationMs?: number
   truncated?: boolean
 }
 
@@ -906,28 +911,16 @@ export function toUserSiteDto(row: UserSiteRow, baseDomain: string): UserSiteDto
       ? customDomainTxtValueFor(row.id, row.customDomainToken)
       : null
   return {
-    id: row.id,
-    slug: row.slug,
-    url: `https://${row.slug}.${baseDomain}`,
-    accessRole,
-    ownerEmail: row.ownerEmail ?? null,
-    ownerDisplayName: row.ownerDisplayName ?? null,
-    collaboratorCount: row.collaboratorCount ?? 0,
-    customDomain: row.customDomain,
-    customDomainStatus,
-    customDomainTxtName: txtName,
-    customDomainTxtValue: txtVal,
-    originSessionId: isOwner ? row.originSessionId : null,
-    hasServerApi: row.hasServerApi,
-    title: row.title,
-    visibility: row.visibility,
-    spaMode: row.spaMode,
-    fileCount: row.fileCount,
-    sizeBytes: row.sizeBytes,
-    contentSha256: row.contentSha256,
-    edgeRevision: row.edgeRevision,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-    lastPublishedAt: row.lastPublishedAt.toISOString(),
+    id: row.id, slug: row.slug, url: `https://${row.slug}.${baseDomain}`, accessRole,
+    ownerEmail: row.ownerEmail ?? null, ownerDisplayName: row.ownerDisplayName ?? null,
+    collaboratorCount: row.collaboratorCount ?? 0, customDomain: row.customDomain,
+    customDomainStatus, customDomainTxtName: txtName, customDomainTxtValue: txtVal,
+    originSessionId: isOwner ? row.originSessionId : null, hasServerApi: row.hasServerApi,
+    title: row.title, visibility: row.visibility, spaMode: row.spaMode,
+    allowIndexing: row.visibility === 'public' ? row.allowIndexing !== false : false,
+    sourceDir: isOwner ? (row.sourceDir ?? null) : null,
+    fileCount: row.fileCount, sizeBytes: row.sizeBytes, contentSha256: row.contentSha256,
+    edgeRevision: row.edgeRevision, createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(), lastPublishedAt: row.lastPublishedAt.toISOString(),
   }
 }

@@ -9,6 +9,23 @@ export interface BrowserSubscribedConsumerLike {
   readonly subscribedPeers: Set<string>;
 }
 
+export function extractContainerLinkFrameSession(frame: Record<string, any> | null): string | null {
+  if (!frame) return null;
+  if (typeof frame.peer?.id === "string" && frame.peer.id) return frame.peer.id;
+  if (typeof frame.sessionId === "string" && frame.sessionId) return frame.sessionId;
+  if (typeof frame.owner?.clientSessionId === "string" && frame.owner.clientSessionId) {
+    return frame.owner.clientSessionId;
+  }
+  if (typeof frame.owner?.peer?.id === "string" && frame.owner.peer.id) return frame.owner.peer.id;
+  if (typeof frame.sessionKey === "string" && frame.sessionKey) {
+    const idx = frame.sessionKey.lastIndexOf(":");
+    return idx >= 0 && idx + 1 < frame.sessionKey.length
+      ? frame.sessionKey.slice(idx + 1)
+      : frame.sessionKey;
+  }
+  return null;
+}
+
 export function hasLiveBrowserConsumerForPeer(
   consumers: Iterable<BrowserSubscribedConsumerLike>,
   peerId: string,
@@ -83,25 +100,4 @@ export function notifyDetachedContainerLinkPeers(
       },
     );
   }
-}
-
-export function notifyLegacyBridgeBrowserDisconnected(
-  linkHandle: unknown,
-  containerWs: WebSocket,
-  helloPeers?: ReadonlySet<string> | null,
-): void {
-  if (
-    linkHandle ||
-    !helloPeers ||
-    helloPeers.size === 0 ||
-    containerWs.readyState !== WebSocket.OPEN
-  ) {
-    return;
-  }
-  containerWs.send(
-    JSON.stringify({ type: "inbound.bridge_browser_presence", browserConnected: false }),
-    (err) => {
-      if (err) return;
-    },
-  );
 }

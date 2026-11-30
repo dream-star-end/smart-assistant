@@ -1,14 +1,11 @@
 /**
- * Turn-scoped & lifecycle-governed job manager for Antigravity `oc_bash` (OCV5-789 / OCV5-908 P2-1).
+ * Turn-scoped & lifecycle-governed standalone fallback job manager for `oc_bash`
+ * (OCV5-789 / OCV5-908 / OCV5-928).
  *
- * Powered by Layer 3 `ExecEnvJobRegistry` + `BoundedDeltaStreamBuffer` (`@openclaude/storage`):
- * - `ephemeral_turn` (default): turn-scoped command subject to `idleJobTtlMs` & `maxJobLifetimeMs`,
- *   reaped on turn handoff (`reapTurnJobs`) and graceful MCP disconnect (`shutdown({ preserveSurvivors: true })`).
- * - `managed_job`: survives brain switches and graceful MCP disconnects with MCP-independent
- *   file-backed stdio sinks (zero SIGPIPE/EPIPE); bounded by `maxJobLifetimeMs` (enforced by
- *   Gateway sweeper after disconnect) and bounded closed-result retention (W03).
- * - `daemon_service`: long-lived dev/preview service surviving brain switches & graceful MCP
- *   disconnects with MCP-independent stdio sinks and no max-lifetime expiration.
+ * Thin lifecycle/snapshot wrapper over Layer 3 `ExecEnvJobRegistry` (`@openclaude/storage`):
+ * - `ephemeral_turn`: turn-scoped, subject to idle/max-lifetime TTL & reaped on turn handoff/disconnect.
+ * - `managed_job` / `daemon_service`: survive brain switches & graceful MCP disconnect via
+ *   MCP-independent file-backed stdio sinks and verified `/proc` process-group identity.
  */
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -33,58 +30,26 @@ import {
   type VerifyProcessGroupOps,
 } from '@openclaude/storage'
 import {
-  CLOSE_DRAIN_SAFETY_MS,
-  DeltaStreamBuffer,
-  KILL_GRACE_MS,
-  OC_BASH_HEAD_BYTES,
-  OC_BASH_IDLE_JOB_TTL_MS,
-  OC_BASH_MAX_ACTIVE_JOBS,
-  OC_BASH_MAX_JOB_LIFETIME_MS,
-  OC_BASH_MAX_OUTPUT_BYTES,
-  OC_BASH_SNAPSHOT_PREVIEW_MAX_CHARS,
-  OC_BASH_TAIL_BYTES,
-  OC_BASH_TOMBSTONE_MAX,
-  isJobLifecycleClass,
-  killChildProcessGroup,
-  makeCommandPreview,
-  sanitizeEnvRecord,
-  sanitizeOcBashCommandPreview,
-  type JobTerminationReason,
-  type JobTombstone,
-  type JobTombstoneReason,
-  type OcBashAction,
-  type OcBashCallOutcome,
-  type OcBashJobManagerOptions,
-  type OcBashJobSnapshot,
+  CLOSE_DRAIN_SAFETY_MS, DeltaStreamBuffer, KILL_GRACE_MS, OC_BASH_HEAD_BYTES,
+  OC_BASH_IDLE_JOB_TTL_MS, OC_BASH_MAX_ACTIVE_JOBS, OC_BASH_MAX_JOB_LIFETIME_MS,
+  OC_BASH_MAX_OUTPUT_BYTES, OC_BASH_SNAPSHOT_PREVIEW_MAX_CHARS, OC_BASH_TAIL_BYTES,
+  OC_BASH_TOMBSTONE_MAX, isJobLifecycleClass, killChildProcessGroup, makeCommandPreview,
+  sanitizeEnvRecord, sanitizeOcBashCommandPreview,
+  type JobTerminationReason, type JobTombstone, type JobTombstoneReason, type OcBashAction,
+  type OcBashCallOutcome, type OcBashJobManagerOptions, type OcBashJobSnapshot,
 } from './ocBashTypes.js'
 
 export {
-  CLOSE_DRAIN_SAFETY_MS,
-  DeltaStreamBuffer,
-  KILL_GRACE_MS,
-  OC_BASH_HEAD_BYTES,
-  OC_BASH_IDLE_JOB_TTL_MS,
-  OC_BASH_MAX_ACTIVE_JOBS,
-  OC_BASH_MAX_JOB_LIFETIME_MS,
-  OC_BASH_MAX_OUTPUT_BYTES,
-  OC_BASH_SNAPSHOT_PREVIEW_MAX_CHARS,
-  OC_BASH_TAIL_BYTES,
-  OC_BASH_TOMBSTONE_MAX,
-  isJobLifecycleClass,
-  killChildProcessGroup,
-  leadingContinuationUtf8Count,
-  parseProcStatStartTimeTicks,
-  sanitizeOcBashCommandPreview,
-  trailingIncompleteUtf8Count,
+  CLOSE_DRAIN_SAFETY_MS, DeltaStreamBuffer, KILL_GRACE_MS, OC_BASH_HEAD_BYTES,
+  OC_BASH_IDLE_JOB_TTL_MS, OC_BASH_MAX_ACTIVE_JOBS, OC_BASH_MAX_JOB_LIFETIME_MS,
+  OC_BASH_MAX_OUTPUT_BYTES, OC_BASH_SNAPSHOT_PREVIEW_MAX_CHARS, OC_BASH_TAIL_BYTES,
+  OC_BASH_TOMBSTONE_MAX, isJobLifecycleClass, killChildProcessGroup,
+  leadingContinuationUtf8Count, parseProcStatStartTimeTicks,
+  sanitizeOcBashCommandPreview, trailingIncompleteUtf8Count,
 }
 export type {
-  JobTerminationReason,
-  JobTombstone,
-  JobTombstoneReason,
-  OcBashAction,
-  OcBashCallOutcome,
-  OcBashJobManagerOptions,
-  OcBashJobSnapshot,
+  JobTerminationReason, JobTombstone, JobTombstoneReason, OcBashAction,
+  OcBashCallOutcome, OcBashJobManagerOptions, OcBashJobSnapshot,
 }
 
 const DAEMON_SNAPSHOT_HORIZON_MS = 365 * 24 * 60 * 60_000
@@ -93,7 +58,8 @@ function readLocalLinuxProcStat(pid: number): ParsedProcStat | null {
   if (process.platform !== 'linux' || !Number.isInteger(pid) || pid <= 1) return null
   try {
     return parseProcStatFull(readFileSync(`/proc/${pid}/stat`, 'utf8'))
-  } catch {
+  } catch (err) {
+    void err
     return null
   }
 }
@@ -108,7 +74,8 @@ function listLocalLinuxProcPids(): number[] {
       if (Number.isSafeInteger(pid) && pid > 1) pids.push(pid)
     }
     return pids
-  } catch {
+  } catch (err) {
+    void err
     return []
   }
 }
@@ -118,6 +85,7 @@ const LOCAL_PROC_OPS: VerifyProcessGroupOps = {
   listProcPids: listLocalLinuxProcPids,
 }
 registerDefaultSyncProcOps(LOCAL_PROC_OPS)
+
 export function readProcStartTimeTicks(pid: number): number | null {
   return readLocalLinuxProcStat(pid)?.startTimeTicks ?? null
 }
@@ -125,10 +93,7 @@ export function readProcStartTimeTicks(pid: number): number | null {
 export function resolveOcBashRegistryDir(env: NodeJS.ProcessEnv = process.env): string {
   const explicit = env.OC_BASH_REGISTRY_DIR?.trim()
   if (explicit) return explicit
-  const base =
-    env.OPENCLAUDE_STATE_DIR?.trim() ||
-    env.OPENCLAUDE_RUNTIME_DIR?.trim() ||
-    '/home/agent/.openclaude'
+  const base = env.OPENCLAUDE_STATE_DIR?.trim() || env.OPENCLAUDE_RUNTIME_DIR?.trim() || '/home/agent/.openclaude'
   return join(base, 'run', 'oc-bash-jobs')
 }
 
@@ -136,22 +101,13 @@ export function resolveOcBashSessionIdentity(
   env: NodeJS.ProcessEnv = process.env,
   overrideSessionKey?: string,
 ): { sessionKey: string; sessionId: string } {
-  const sessionKey = (
-    overrideSessionKey ??
-    env.OC_SESSION_KEY ??
-    env.OPENCLAUDE_SESSION_KEY ??
-    ''
-  ).trim()
+  const sessionKey = (overrideSessionKey ?? env.OC_SESSION_KEY ?? env.OPENCLAUDE_SESSION_KEY ?? '').trim()
   if (!sessionKey) return { sessionKey: '', sessionId: '' }
   const lastColon = sessionKey.lastIndexOf(':')
-  const sessionId = lastColon >= 0 ? sessionKey.slice(lastColon + 1) : sessionKey
-  return { sessionKey, sessionId }
+  return { sessionKey, sessionId: lastColon >= 0 ? sessionKey.slice(lastColon + 1) : sessionKey }
 }
 
-/**
- * Returns true if any live non-zombie process still belongs to verified process group `pgid`
- * with `starttime >= minStartTicks` (fails closed when `minStartTicks === null` or PID reused).
- */
+/** Returns true if any live non-zombie process belongs to verified pgrp with starttime >= minStartTicks. */
 export function hasAliveVerifiedGroupMembers(pgid: number, minStartTicks: number | null): boolean {
   if (process.platform !== 'linux' || !Number.isInteger(pgid) || pgid <= 1 || minStartTicks === null) {
     return false
@@ -202,6 +158,16 @@ interface LingeringProcessGroup {
   readonly stderrLogPath?: string
 }
 
+interface RegistryResultFields {
+  readonly exitCode: number | null
+  readonly signal: string | null
+  readonly stdout: string
+  readonly stderr: string
+  readonly truncated: boolean
+  readonly durationMs: number
+  readonly terminationCause?: string
+}
+
 function unlinkSafe(filePath: string | null | undefined): void {
   if (!filePath) return
   try {
@@ -215,6 +181,29 @@ function unlinkRotatingLogPair(basePath: string | null | undefined): void {
   if (!basePath) return
   unlinkSafe(basePath)
   unlinkSafe(`${basePath}.1`)
+}
+
+function formatSummaryLine(
+  jobId: string,
+  startedAt: number,
+  now: number,
+  lifecycleClass: JobLifecycleClass,
+  preview: string,
+  lingering = false,
+): string {
+  const elapsedSec = Math.max(0, Math.round((now - startedAt) / 1000))
+  const classSuffix = lifecycleClass === 'ephemeral_turn' ? '' : ` [${lifecycleClass}]`
+  return `- ${jobId} (${elapsedSec}s)${classSuffix}${lingering ? ' [lingering]' : ''}: ${preview}`
+}
+
+function toOutcomePayload(res: RegistryResultFields) {
+  return {
+    exitCode: res.exitCode,
+    signal: res.signal as NodeJS.Signals | null,
+    stdout: res.stdout,
+    stderr: res.stderr,
+    truncated: res.truncated,
+  }
 }
 
 export class OcBashJobManager {
@@ -233,7 +222,6 @@ export class OcBashJobManager {
   private seq = 0
   private readonly jobs = new Map<string, ManagedBashJobMeta>()
   private readonly tombstones = new Map<string, JobTombstone>()
-  /** B07: Tracks lingering sub-children in the same pgrp after the shell leader exits. */
   private readonly lingeringGroups = new Map<string, LingeringProcessGroup>()
   private readonly trackedSnapshotClass = new Map<string, JobLifecycleClass>()
   private isShutdown = false
@@ -261,8 +249,6 @@ export class OcBashJobManager {
       maxTombstones: OC_BASH_TOMBSTONE_MAX,
       defaultEnv: sanitizeEnvRecord(this.env),
       envId: opts.envId ?? `oc-bash-${process.pid}`,
-      // F04: Pass explicit `null` when registryDir is disabled so managed_job/daemon_service
-      // fail closed instead of falling back to an MCP-dependent pipe.
       survivableStdioDir: this.registryDir ? join(this.registryDir, 'logs') : null,
       verifyProcessGroupOps: LOCAL_PROC_OPS,
       ...(opts.maxLogFileBytes !== undefined ? { maxLogFileBytes: opts.maxLogFileBytes } : {}),
@@ -280,9 +266,7 @@ export class OcBashJobManager {
     if (ev.stdoutLogPath) meta.stdoutLogPath = ev.stdoutLogPath
     if (ev.stderrLogPath) meta.stderrLogPath = ev.stderrLogPath
     if (ev.pgid && ev.pgid > 0) {
-      if (meta.lifecycleClass === 'ephemeral_turn') {
-        this.trackProcessGroup?.(ev.pgid)
-      }
+      if (meta.lifecycleClass === 'ephemeral_turn') this.trackProcessGroup?.(ev.pgid)
       this.writeJobSnapshot(meta)
     }
   }
@@ -294,9 +278,7 @@ export class OcBashJobManager {
     meta.exitCode = ev.exitCode
     meta.signal = ev.signal as NodeJS.Signals | null
     if (ev.spawnError !== undefined) meta.spawnError = ev.spawnError
-    if (ev.terminationCause === 'max_lifetime') {
-      meta.terminationReason ??= 'max_lifetime'
-    }
+    if (ev.terminationCause === 'max_lifetime') meta.terminationReason ??= 'max_lifetime'
 
     const groupStillRunning =
       !ev.killRequested &&
@@ -304,14 +286,9 @@ export class OcBashJobManager {
       hasAliveVerifiedGroupMembers(ev.pgid!, ev.startTimeTicks)
 
     if (!groupStillRunning) {
-      if (meta.pgid && meta.pgid > 0) {
-        this.untrackProcessGroup?.(meta.pgid)
-      }
+      if (meta.pgid && meta.pgid > 0) this.untrackProcessGroup?.(meta.pgid)
       this.removeJobSnapshot(meta)
     } else if (ev.pgid && ev.pgid > 1) {
-      // B07: Shell leader exited while verified descendants in the same process group are still alive.
-      // Retain ownership in `lingeringGroups` so turn reap / disconnect / disposeAll reaps ephemeral
-      // descendants cleanly while Gateway retains snapshot visibility.
       this.lingeringGroups.set(meta.id, {
         jobId: meta.id,
         pgid: ev.pgid,
@@ -332,28 +309,21 @@ export class OcBashJobManager {
       if (meta.terminationReason === 'idle_timeout' || meta.terminationReason === 'max_lifetime') {
         this.recordTombstone(meta, meta.terminationReason)
       } else {
-        // W03: Running managed/daemon jobs are exempt from idle kill, but once a yielded job has
-        // naturally EXITED, bound unread result retention by `idleJobTtlMs` so closed buffers do not leak.
-        this.armIdleTimer(meta, /* forClosedResult */ true)
+        this.armIdleTimer(meta, true)
       }
     }
   }
 
   private writeJobSnapshot(meta: ManagedBashJobMeta): void {
-    if (!this.registryDir || meta.closed || this.isShutdown) return
-    const pid = meta.pid
-    if (!pid || pid <= 1) return
-    if (meta.startTimeTicks === null) {
-      meta.startTimeTicks = readProcStartTimeTicks(pid)
-    }
-    const now = Date.now()
+    if (!this.registryDir || meta.closed || this.isShutdown || !meta.pid || meta.pid <= 1) return
+    meta.startTimeTicks ??= readProcStartTimeTicks(meta.pid)
     const { sessionKey, sessionId } = resolveOcBashSessionIdentity(this.env, this.sessionKeyOverride)
     const id = `${process.pid}-${meta.id}`
     const snapshot: OcBashJobSnapshot = {
       id,
       jobId: meta.id,
-      pid,
-      pgid: pid,
+      pid: meta.pid,
+      pgid: meta.pid,
       ownerPid: process.pid,
       startTimeTicks: meta.startTimeTicks,
       sessionKey,
@@ -361,7 +331,7 @@ export class OcBashJobManager {
       commandPreview: meta.snapshotPreview,
       cwd: meta.cwd,
       startedAt: meta.startedAt,
-      updatedAt: now,
+      updatedAt: Date.now(),
       maxLifetimeAt: meta.maxLifetimeAt,
       lifecycleClass: meta.lifecycleClass,
       leaseId: this.leaseId,
@@ -376,15 +346,15 @@ export class OcBashJobManager {
       renameSync(tmpPath, targetPath)
       meta.snapshotPath = targetPath
       this.trackedSnapshotClass.set(targetPath, meta.lifecycleClass)
-    } catch {
+    } catch (err) {
+      void err
       unlinkSafe(tmpPath)
     }
   }
 
   private removeJobSnapshot(meta: ManagedBashJobMeta): void {
     const filePath =
-      meta.snapshotPath ??
-      (this.registryDir ? join(this.registryDir, `${process.pid}-${meta.id}.json`) : null)
+      meta.snapshotPath ?? (this.registryDir ? join(this.registryDir, `${process.pid}-${meta.id}.json`) : null)
     meta.snapshotPath = null
     if (!filePath) return
     this.trackedSnapshotClass.delete(filePath)
@@ -393,32 +363,30 @@ export class OcBashJobManager {
 
   cleanupSnapshotsSync(opts?: { preserveSurvivors?: boolean }): void {
     const preserve = opts?.preserveSurvivors === true
-    // A03: Never unlink snapshots belonging to still-live lingering groups whose stop is unconfirmed.
     const protectedSnapshots = new Set<string>()
     for (const group of this.lingeringGroups.values()) {
       if (group.snapshotPath) protectedSnapshots.add(group.snapshotPath)
     }
     for (const [filePath, lifecycleClass] of [...this.trackedSnapshotClass.entries()]) {
-      if (preserve && lifecycleClass !== 'ephemeral_turn') continue
-      if (protectedSnapshots.has(filePath)) continue
+      if ((preserve && lifecycleClass !== 'ephemeral_turn') || protectedSnapshots.has(filePath)) continue
       unlinkSafe(filePath)
       this.trackedSnapshotClass.delete(filePath)
     }
   }
 
-  /**
-   * F06: Prune lingering process groups that have naturally exited (cleaning up their snapshot
-   * and canonical rotating log files) while retaining slot reservation for groups still alive.
-   */
+  private cleanupLingeringEntry(jobId: string, group: LingeringProcessGroup): void {
+    this.untrackProcessGroup?.(group.pgid)
+    unlinkSafe(group.snapshotPath)
+    unlinkRotatingLogPair(group.stdoutLogPath)
+    unlinkRotatingLogPair(group.stderrLogPath)
+    if (group.snapshotPath) this.trackedSnapshotClass.delete(group.snapshotPath)
+    this.lingeringGroups.delete(jobId)
+  }
+
   private refreshLingeringGroups(): void {
     for (const [jobId, group] of [...this.lingeringGroups.entries()]) {
       if (!hasAliveVerifiedGroupMembers(group.pgid, group.startTimeTicks)) {
-        this.untrackProcessGroup?.(group.pgid)
-        unlinkSafe(group.snapshotPath)
-        unlinkRotatingLogPair(group.stdoutLogPath)
-        unlinkRotatingLogPair(group.stderrLogPath)
-        if (group.snapshotPath) this.trackedSnapshotClass.delete(group.snapshotPath)
-        this.lingeringGroups.delete(jobId)
+        this.cleanupLingeringEntry(jobId, group)
       }
     }
   }
@@ -429,7 +397,6 @@ export class OcBashJobManager {
     for (const job of this.jobs.values()) {
       if (!job.closed) count += 1
     }
-    // F06: Count verified live lingering process groups against the concurrency cap.
     for (const group of this.lingeringGroups.values()) {
       const meta = this.jobs.get(group.jobId)
       if (!meta || meta.closed) count += 1
@@ -442,17 +409,13 @@ export class OcBashJobManager {
     const now = Date.now()
     const lines: string[] = []
     for (const job of this.jobs.values()) {
-      if (job.closed) continue
-      const elapsedSec = Math.max(0, Math.round((now - job.startedAt) / 1000))
-      const classSuffix = job.lifecycleClass === 'ephemeral_turn' ? '' : ` [${job.lifecycleClass}]`
-      lines.push(`- ${job.id} (${elapsedSec}s)${classSuffix}: ${job.commandPreview}`)
+      if (!job.closed) lines.push(formatSummaryLine(job.id, job.startedAt, now, job.lifecycleClass, job.commandPreview))
     }
     for (const group of this.lingeringGroups.values()) {
       const meta = this.jobs.get(group.jobId)
-      if (meta && !meta.closed) continue
-      const elapsedSec = Math.max(0, Math.round((now - group.startedAt) / 1000))
-      const classSuffix = group.lifecycleClass === 'ephemeral_turn' ? '' : ` [${group.lifecycleClass}]`
-      lines.push(`- ${group.jobId} (${elapsedSec}s)${classSuffix} [lingering]: ${group.commandPreview}`)
+      if (!meta || meta.closed) {
+        lines.push(formatSummaryLine(group.jobId, group.startedAt, now, group.lifecycleClass, group.commandPreview, true))
+      }
     }
     return lines
   }
@@ -464,46 +427,28 @@ export class OcBashJobManager {
   private reapLingeringGroupsSync(preserveSurvivors: boolean): string[] {
     const reaped: string[] = []
     for (const [jobId, group] of [...this.lingeringGroups.entries()]) {
-      if (preserveSurvivors && group.lifecycleClass !== 'ephemeral_turn') {
-        continue
-      }
+      if (preserveSurvivors && group.lifecycleClass !== 'ephemeral_turn') continue
       const wasAlive = hasAliveVerifiedGroupMembers(group.pgid, group.startTimeTicks)
       const signaled = wasAlive
         ? sendVerifiedGroupSignal(group.pgid, null, group.startTimeTicks, 'SIGKILL', LOCAL_PROC_OPS)
         : false
-      // A03: Separate "stop requested" from "stop confirmed". Only count as reaped and delete the
-      // last recovery snapshot & rotating logs once verified group membership is confirmed empty.
-      const stillAlive = hasAliveVerifiedGroupMembers(group.pgid, group.startTimeTicks)
-      if (!stillAlive) {
-        if (wasAlive && signaled) {
-          reaped.push(jobId)
-        }
-        this.untrackProcessGroup?.(group.pgid)
-        unlinkSafe(group.snapshotPath)
-        unlinkRotatingLogPair(group.stdoutLogPath)
-        unlinkRotatingLogPair(group.stderrLogPath)
-        if (group.snapshotPath) this.trackedSnapshotClass.delete(group.snapshotPath)
-        this.lingeringGroups.delete(jobId)
+      if (!hasAliveVerifiedGroupMembers(group.pgid, group.startTimeTicks)) {
+        if (wasAlive && signaled) reaped.push(jobId)
+        this.cleanupLingeringEntry(jobId, group)
       }
     }
     return reaped
   }
 
-  /**
-   * Reap only `ephemeral_turn` jobs (and lingering ephemeral groups), provably preserving
-   * `managed_job` and `daemon_service` jobs and their disk snapshots.
-   */
+  /** Reap only `ephemeral_turn` jobs and lingering ephemeral groups, preserving survivors & snapshots. */
   async reapTurnJobs(): Promise<ExecEnvReapStopProof> {
     const proof = await this.registry.reapByClass(this.leaseId, ['ephemeral_turn'])
     for (const jobId of proof.reapedJobIds) {
       const meta = this.jobs.get(jobId)
-      if (meta) {
-        this.recordTombstone(meta, 'killed')
-      } else {
-        this.registry.pruneJob(jobId)
-      }
+      if (meta) this.recordTombstone(meta, 'killed')
+      else this.registry.pruneJob(jobId)
     }
-    const lingeringReaped = this.reapLingeringGroupsSync(/* preserveSurvivors */ true)
+    const lingeringReaped = this.reapLingeringGroupsSync(true)
     if (lingeringReaped.length === 0) return proof
     return {
       ...proof,
@@ -516,30 +461,25 @@ export class OcBashJobManager {
     const res = await this.registry.markEnvMigratedTombstones(this.leaseId, reason)
     for (const jobId of res.tombstonedJobIds) {
       const meta = this.jobs.get(jobId)
-      if (meta) {
-        this.clearIdleTimer(meta)
-        this.removeJobSnapshot(meta)
-        if (meta.pgid) {
-          this.untrackProcessGroup?.(meta.pgid)
-        }
-        this.jobs.delete(jobId)
-      }
+      if (!meta) continue
+      this.clearIdleTimer(meta)
+      this.removeJobSnapshot(meta)
+      if (meta.pgid) this.untrackProcessGroup?.(meta.pgid)
+      this.jobs.delete(jobId)
     }
-    this.reapLingeringGroupsSync(/* preserveSurvivors */ false)
+    this.reapLingeringGroupsSync(false)
     return res
   }
 
   private clearIdleTimer(meta: ManagedBashJobMeta): void {
-    if (meta.idleTimer) {
-      clearTimeout(meta.idleTimer)
-      meta.idleTimer = null
-    }
+    if (!meta.idleTimer) return
+    clearTimeout(meta.idleTimer)
+    meta.idleTimer = null
   }
 
   private armIdleTimer(meta: ManagedBashJobMeta, forClosedResult = false): void {
     this.clearIdleTimer(meta)
-    if (this.isShutdown) return
-    if (!forClosedResult && meta.lifecycleClass !== 'ephemeral_turn') return
+    if (this.isShutdown || (!forClosedResult && meta.lifecycleClass !== 'ephemeral_turn')) return
     meta.idleTimer = setTimeout(() => {
       meta.idleTimer = null
       if (meta.waiterInFlight || this.isShutdown) return
@@ -549,7 +489,9 @@ export class OcBashJobManager {
       }
       if (meta.lifecycleClass !== 'ephemeral_turn') return
       meta.terminationReason ??= 'idle_timeout'
-      void this.registry.killJob(meta.id, 'SIGTERM').catch(() => {})
+      void this.registry.killJob(meta.id, 'SIGTERM').catch((err) => {
+        void err
+      })
     }, this.idleJobTtlMs)
     meta.idleTimer.unref()
   }
@@ -557,14 +499,11 @@ export class OcBashJobManager {
   private recordTombstone(meta: ManagedBashJobMeta, reason: JobTombstoneReason): void {
     this.clearIdleTimer(meta)
     const hasLingering = this.lingeringGroups.has(meta.id)
-    if (!hasLingering) {
-      this.removeJobSnapshot(meta)
-    }
+    if (!hasLingering) this.removeJobSnapshot(meta)
     this.jobs.delete(meta.id)
-    // F06: Preserve canonical rotating logs while lingering descendants in the same process group are alive.
     this.registry.pruneJob(meta.id, { preserveLogs: hasLingering })
     if (!meta.yielded) return
-    if (this.tombstones.has(meta.id)) this.tombstones.delete(meta.id)
+    this.tombstones.delete(meta.id)
     this.tombstones.set(meta.id, {
       jobId: meta.id,
       exitCode: meta.exitCode,
@@ -587,15 +526,9 @@ export class OcBashJobManager {
     killOnTimeout?: boolean
     lifecycleClass?: JobLifecycleClass
   }): Promise<OcBashCallOutcome> {
-    if (this.isShutdown) {
-      return { kind: 'spawn_error', error: 'oc_bash 正在关闭，拒绝启动新命令' }
-    }
+    if (this.isShutdown) return { kind: 'spawn_error', error: 'oc_bash 正在关闭，拒绝启动新命令' }
     if (this.activeRunningCount() >= this.maxActiveJobs) {
-      return {
-        kind: 'too_many_jobs',
-        maxActiveJobs: this.maxActiveJobs,
-        active: this.listActiveJobsSummary(),
-      }
+      return { kind: 'too_many_jobs', maxActiveJobs: this.maxActiveJobs, active: this.listActiveJobsSummary() }
     }
 
     const jobId = `ocb_${++this.seq}`
@@ -610,9 +543,7 @@ export class OcBashJobManager {
       cwd: spec.cwd ?? process.cwd(),
       startedAt,
       maxLifetimeAt:
-        lifecycleClass === 'daemon_service'
-          ? startedAt + DAEMON_SNAPSHOT_HORIZON_MS
-          : startedAt + this.maxJobLifetimeMs,
+        lifecycleClass === 'daemon_service' ? startedAt + DAEMON_SNAPSHOT_HORIZON_MS : startedAt + this.maxJobLifetimeMs,
       pid: undefined,
       pgid: undefined,
       startTimeTicks: null,
@@ -639,10 +570,7 @@ export class OcBashJobManager {
         label: meta.commandPreview,
         command: ['/bin/bash', '-lc', spec.command],
         cwd: spec.cwd,
-        env: {
-          ...sanitizeEnvRecord(this.env),
-          OC_BASH_TIMEOUT_MS: String(spec.timeoutMs),
-        },
+        env: { ...sanitizeEnvRecord(this.env), OC_BASH_TIMEOUT_MS: String(spec.timeoutMs) },
         yieldAfterMs: spec.timeoutMs,
         killOnTimeout: spec.killOnTimeout,
         maxLifetimeMs: lifecycleClass === 'daemon_service' ? undefined : this.maxJobLifetimeMs,
@@ -651,15 +579,10 @@ export class OcBashJobManager {
       this.clearIdleTimer(meta)
       this.removeJobSnapshot(meta)
       this.jobs.delete(jobId)
-      return {
-        kind: 'spawn_error',
-        error: err instanceof Error ? err.message : String(err),
-      }
+      return { kind: 'spawn_error', error: err instanceof Error ? err.message : String(err) }
     }
 
-    if (res.status !== 'running') {
-      return this.formatFinishedStartOutcome(meta, res, spec.timeoutMs)
-    }
+    if (res.status !== 'running') return this.formatFinishedStartOutcome(meta, res, spec.timeoutMs)
 
     meta.yielded = true
     meta.waiterInFlight = false
@@ -686,45 +609,17 @@ export class OcBashJobManager {
     meta.waiterInFlight = false
     this.clearIdleTimer(meta)
     this.jobs.delete(meta.id)
-    // F06: Preserve canonical rotating logs while lingering descendants in the same process group are alive.
     this.registry.pruneJob(meta.id, { preserveLogs: this.lingeringGroups.has(meta.id) })
     if (res.status === 'failed' && res.spawnError && meta.terminationReason === null) {
       return { kind: 'spawn_error', error: res.spawnError }
     }
     if (res.terminationCause === 'yield_timeout') {
-      return {
-        kind: 'hard_timeout',
-        timeoutMs,
-        exitCode: res.exitCode,
-        signal: res.signal as NodeJS.Signals | null,
-        stdout: res.stdout,
-        stderr: res.stderr,
-        truncated: res.truncated,
-      }
+      return { kind: 'hard_timeout', timeoutMs, ...toOutcomePayload(res) }
     }
     if (res.terminationCause === 'max_lifetime' || meta.terminationReason === 'max_lifetime') {
-      return {
-        kind: 'terminated',
-        jobId: meta.id,
-        reason: 'max_lifetime',
-        exitCode: res.exitCode,
-        signal: res.signal as NodeJS.Signals | null,
-        stdout: res.stdout,
-        stderr: res.stderr,
-        truncated: res.truncated,
-        elapsedMs: res.durationMs,
-      }
+      return { kind: 'terminated', jobId: meta.id, reason: 'max_lifetime', elapsedMs: res.durationMs, ...toOutcomePayload(res) }
     }
-    return {
-      kind: 'finished',
-      jobId: meta.id,
-      exitCode: res.exitCode,
-      signal: res.signal as NodeJS.Signals | null,
-      stdout: res.stdout,
-      stderr: res.stderr,
-      truncated: res.truncated,
-      elapsedMs: res.durationMs,
-    }
+    return { kind: 'finished', jobId: meta.id, elapsedMs: res.durationMs, ...toOutcomePayload(res) }
   }
 
   async continueJob(spec: {
@@ -737,7 +632,6 @@ export class OcBashJobManager {
     if (!meta) return await this.resolveMissingJobOutcome(spec.jobId)
     if (meta.waiterInFlight) return { kind: 'busy', jobId: spec.jobId }
 
-    // W02: Serialize ALL cursor-consuming / terminal-collecting operations under `waiterInFlight`.
     this.clearIdleTimer(meta)
     meta.waiterInFlight = true
     try {
@@ -747,20 +641,38 @@ export class OcBashJobManager {
     }
   }
 
+  private async waitWithCursors(
+    meta: ManagedBashJobMeta,
+    action: OcBashAction,
+    opts?: { timeoutMs?: number; stdoutCursor?: number; stderrCursor?: number },
+  ) {
+    return await this.registry.waitJob(meta.id, {
+      leaseId: this.leaseId,
+      action,
+      ...(opts?.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+      stdoutCursor: opts?.stdoutCursor ?? meta.stdoutCursor,
+      stderrCursor: opts?.stderrCursor ?? meta.stderrCursor,
+    })
+  }
+
+  private toMigratedTombstoneOutcome(jobId: string, durationMs: number, preview: string): OcBashCallOutcome {
+    return {
+      kind: 'tombstone',
+      tombstone: {
+        jobId,
+        exitCode: null,
+        signal: null,
+        reason: 'env_migrated',
+        elapsedMs: durationMs,
+        commandPreview: preview,
+      },
+    }
+  }
+
   private async resolveMissingJobOutcome(jobId: string): Promise<OcBashCallOutcome> {
     if (this.registry.hasMigratedTombstone(jobId)) {
       const migrated = await this.registry.waitJob(jobId, { leaseId: this.leaseId, action: 'status' })
-      return {
-        kind: 'tombstone',
-        tombstone: {
-          jobId,
-          exitCode: null,
-          signal: null,
-          reason: 'env_migrated',
-          elapsedMs: migrated.durationMs,
-          commandPreview: migrated.tombstoneReason ?? 'env_migrated',
-        },
-      }
+      return this.toMigratedTombstoneOutcome(jobId, migrated.durationMs, migrated.tombstoneReason ?? 'env_migrated')
     }
     const tombstone = this.tombstones.get(jobId)
     return tombstone ? { kind: 'tombstone', tombstone } : { kind: 'not_found', jobId }
@@ -770,85 +682,39 @@ export class OcBashJobManager {
     meta: ManagedBashJobMeta,
     spec: { jobId: string; action: OcBashAction; timeoutMs: number; killOnTimeout?: boolean },
   ): Promise<OcBashCallOutcome> {
-    if (
-      !meta.closed &&
-      (meta.terminationReason === 'idle_timeout' || meta.terminationReason === 'max_lifetime')
-    ) {
+    if (!meta.closed && (meta.terminationReason === 'idle_timeout' || meta.terminationReason === 'max_lifetime')) {
       const reason = meta.terminationReason
-      const res = await this.registry.waitJob(spec.jobId, {
-        leaseId: this.leaseId,
-        action: 'wait',
-        stdoutCursor: meta.stdoutCursor,
-        stderrCursor: meta.stderrCursor,
-      })
+      const res = await this.waitWithCursors(meta, 'wait')
       this.recordTombstone(meta, reason)
-      return {
-        kind: 'terminated',
-        jobId: meta.id,
-        reason,
-        exitCode: res.exitCode,
-        signal: res.signal as NodeJS.Signals | null,
-        stdout: res.stdout,
-        stderr: res.stderr,
-        truncated: res.truncated,
-        elapsedMs: res.durationMs,
-      }
+      return { kind: 'terminated', jobId: meta.id, reason, elapsedMs: res.durationMs, ...toOutcomePayload(res) }
     }
-
     if (spec.action === 'kill') {
       meta.terminationReason ??= 'killed'
-      const res = await this.registry.waitJob(spec.jobId, {
-        leaseId: this.leaseId,
-        action: 'kill',
-        stdoutCursor: meta.stdoutCursor,
-        stderrCursor: meta.stderrCursor,
-      })
+      const res = await this.waitWithCursors(meta, 'kill')
       this.recordTombstone(meta, 'killed')
-      return {
-        kind: 'killed',
-        jobId: meta.id,
-        exitCode: res.exitCode,
-        signal: res.signal as NodeJS.Signals | null,
-        stdout: res.stdout,
-        stderr: res.stderr,
-        truncated: res.truncated,
-        elapsedMs: res.durationMs,
-      }
+      return { kind: 'killed', jobId: meta.id, elapsedMs: res.durationMs, ...toOutcomePayload(res) }
     }
+    if (meta.closed) return this.finalizeCollectedResult(meta, await this.waitWithCursors(meta, 'status'))
 
-    if (meta.closed) return await this.collectClosedJob(meta)
-
-    const startStdoutCursor = meta.stdoutCursor
-    const startStderrCursor = meta.stderrCursor
-    const res = await this.registry.waitJob(spec.jobId, {
-      leaseId: this.leaseId,
-      action: spec.action,
+    const startOut = meta.stdoutCursor
+    const startErr = meta.stderrCursor
+    const res = await this.waitWithCursors(meta, spec.action, {
       ...(spec.action === 'wait' ? { timeoutMs: spec.timeoutMs } : {}),
-      stdoutCursor: startStdoutCursor,
-      stderrCursor: startStderrCursor,
+      stdoutCursor: startOut,
+      stderrCursor: startErr,
     })
     if (res.status === 'terminated_env_migrated') {
-      return this.toEnvMigratedOutcome(meta, res.durationMs, res.tombstoneReason)
+      this.clearIdleTimer(meta)
+      this.removeJobSnapshot(meta)
+      this.jobs.delete(meta.id)
+      return this.toMigratedTombstoneOutcome(meta.id, res.durationMs, res.tombstoneReason ?? meta.commandPreview)
     }
     if (res.status !== 'running') return this.finalizeCollectedResult(meta, res)
     if (spec.action === 'wait' && spec.killOnTimeout) {
       meta.terminationReason = 'hard_timeout'
-      const killed = await this.registry.waitJob(spec.jobId, {
-        leaseId: this.leaseId,
-        action: 'kill',
-        stdoutCursor: startStdoutCursor,
-        stderrCursor: startStderrCursor,
-      })
+      const killed = await this.waitWithCursors(meta, 'kill', { stdoutCursor: startOut, stderrCursor: startErr })
       this.recordTombstone(meta, 'killed')
-      return {
-        kind: 'hard_timeout',
-        timeoutMs: spec.timeoutMs,
-        exitCode: killed.exitCode,
-        signal: killed.signal as NodeJS.Signals | null,
-        stdout: killed.stdout,
-        stderr: killed.stderr,
-        truncated: killed.truncated,
-      }
+      return { kind: 'hard_timeout', timeoutMs: spec.timeoutMs, ...toOutcomePayload(killed) }
     }
 
     meta.stdoutCursor = res.nextStdoutCursor
@@ -866,117 +732,38 @@ export class OcBashJobManager {
     }
   }
 
-  private toEnvMigratedOutcome(
-    meta: ManagedBashJobMeta,
-    durationMs: number,
-    reason?: string,
-  ): OcBashCallOutcome {
+  private finalizeCollectedResult(meta: ManagedBashJobMeta, res: RegistryResultFields): OcBashCallOutcome {
     this.clearIdleTimer(meta)
-    this.removeJobSnapshot(meta)
-    this.jobs.delete(meta.id)
-    return {
-      kind: 'tombstone',
-      tombstone: {
-        jobId: meta.id,
-        exitCode: null,
-        signal: null,
-        reason: 'env_migrated',
-        elapsedMs: durationMs,
-        commandPreview: reason ?? meta.commandPreview,
-      },
-    }
-  }
-
-  private async collectClosedJob(meta: ManagedBashJobMeta): Promise<OcBashCallOutcome> {
-    const res = await this.registry.waitJob(meta.id, {
-      leaseId: this.leaseId,
-      action: 'status',
-      stdoutCursor: meta.stdoutCursor,
-      stderrCursor: meta.stderrCursor,
-    })
-    return this.finalizeCollectedResult(meta, res)
-  }
-
-  private finalizeCollectedResult(
-    meta: ManagedBashJobMeta,
-    res: {
-      exitCode: number | null
-      signal: string | null
-      stdout: string
-      stderr: string
-      truncated: boolean
-      durationMs: number
-      terminationCause?: string
-    },
-  ): OcBashCallOutcome {
-    this.clearIdleTimer(meta)
-    const reason =
-      meta.terminationReason ??
-      (res.terminationCause === 'max_lifetime' ? 'max_lifetime' : null)
+    const reason = meta.terminationReason ?? (res.terminationCause === 'max_lifetime' ? 'max_lifetime' : null)
     if (reason === 'idle_timeout' || reason === 'max_lifetime') {
       this.recordTombstone(meta, reason)
-      return {
-        kind: 'terminated',
-        jobId: meta.id,
-        reason,
-        exitCode: res.exitCode,
-        signal: res.signal as NodeJS.Signals | null,
-        stdout: res.stdout,
-        stderr: res.stderr,
-        truncated: res.truncated,
-        elapsedMs: res.durationMs,
-      }
+      return { kind: 'terminated', jobId: meta.id, reason, elapsedMs: res.durationMs, ...toOutcomePayload(res) }
     }
     this.recordTombstone(meta, 'collected')
-    return {
-      kind: 'finished',
-      jobId: meta.id,
-      exitCode: res.exitCode,
-      signal: res.signal as NodeJS.Signals | null,
-      stdout: res.stdout,
-      stderr: res.stderr,
-      truncated: res.truncated,
-      elapsedMs: res.durationMs,
-    }
+    return { kind: 'finished', jobId: meta.id, elapsedMs: res.durationMs, ...toOutcomePayload(res) }
   }
 
   disposeAll(): void {
     this.shutdown({ preserveSurvivors: false })
   }
 
-  /**
-   * Shutdown this job manager using verified process-group signals (W04).
-   * - `preserveSurvivors: false` (default, e.g. `disposeAll` / test teardown): reaps every
-   *   active job and lingering group and removes all snapshots.
-   * - `preserveSurvivors: true` (MCP stdin disconnect / graceful brain switch): reaps only
-   *   `ephemeral_turn` jobs & lingering ephemeral groups while leaving `managed_job` and
-   *   `daemon_service` process groups (with intact file-backed stdio) and snapshots alive.
-   */
+  /** Shutdown using verified process-group signals; preserves survivors & snapshots when `preserveSurvivors` is true. */
   shutdown(opts?: { preserveSurvivors?: boolean }): ExecEnvShutdownResult {
     const preserve = opts?.preserveSurvivors === true
     this.isShutdown = true
-
     const result = this.registry.shutdownSync(
       preserve ? { preserveClasses: ['managed_job', 'daemon_service'] } : undefined,
     )
     const lingeringReaped = this.reapLingeringGroupsSync(preserve)
-
     for (const meta of this.jobs.values()) {
       this.clearIdleTimer(meta)
-      if (meta.pgid && (!preserve || meta.lifecycleClass === 'ephemeral_turn')) {
-        this.untrackProcessGroup?.(meta.pgid)
-      }
       if (!preserve || meta.lifecycleClass === 'ephemeral_turn') {
-        if (!this.lingeringGroups.has(meta.id)) {
-          this.removeJobSnapshot(meta)
-        }
+        if (meta.pgid) this.untrackProcessGroup?.(meta.pgid)
+        if (!this.lingeringGroups.has(meta.id)) this.removeJobSnapshot(meta)
       }
     }
     this.jobs.clear()
     this.cleanupSnapshotsSync({ preserveSurvivors: preserve })
-    return {
-      reapedJobIds: [...result.reapedJobIds, ...lingeringReaped],
-      preservedJobIds: result.preservedJobIds,
-    }
+    return { reapedJobIds: [...result.reapedJobIds, ...lingeringReaped], preservedJobIds: result.preservedJobIds }
   }
 }

@@ -39,7 +39,7 @@ import {
   useState,
 } from 'react'
 import type { Theme } from '../hooks/useTheme'
-import { AGENTS } from '../lib/agents'
+import { AGENTS } from '../lib/landingAgents'
 import { api } from '../lib/api'
 import { BRAND } from '../lib/brand'
 import { filedIcp } from '../lib/legal'

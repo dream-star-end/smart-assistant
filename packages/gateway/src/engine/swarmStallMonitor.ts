@@ -36,6 +36,7 @@ import {
   isCoordinatorDonePost,
   isMemberEffectivelyWaiting,
   isMonitorPost,
+  isProgressUpdatePost,
   isSwarmAuxiliaryRole,
   isSwarmMonitorAgentName,
   mentionMatchesWorker,
@@ -51,6 +52,38 @@ import {
 
 import { classifyWork, findPeerHandoffs } from './swarmStallBoard.js'
 
+function hasIncompleteMemberEvidence(liveCoreMembers: readonly SwarmMemberSnapshot[]): boolean {
+  return liveCoreMembers.some(
+    (m) =>
+      m.livenessEvidencePartial === true ||
+      (m.livenessEvidencePartial === undefined && m.telemetryPartial === true),
+  )
+}
+
+function buildFailedWorkerAlert(
+  liveWorkers: readonly SwarmMemberSnapshot[],
+  idleMins: number,
+  idleMs: number,
+  attempt: number,
+  effectiveHeadSeq: number,
+): Omit<SwarmStallAlert, 'generation'> | null {
+  const failedWorker = liveWorkers.find((w) => w.failed === true)
+  if (!failedWorker) return null
+  const safeName = sanitizeQuotedText(failedWorker.name, 64, 'worker')
+  const errSummary = sanitizeQuotedText(failedWorker.lastError, 120, '执行出错')
+  const cited = failedWorker.lastPostSeq ? [failedWorker.lastPostSeq] : []
+  return {
+    target: 'coordinator',
+    channel: 'main',
+    reason: 'member_failed',
+    message: `@coordinator [stall] 成员 \`${safeName}\` 执行异常（${errSummary}），全员已静默 ${idleMins} 分钟，请检查是否需要重试、切换模型或回收。`,
+    attempt,
+    idleMs,
+    headSeq: effectiveHeadSeq,
+    citedSeqs: cited,
+  }
+}
+
 export {
   DEFAULT_SWARM_STALL_DIAGNOSTIC_THROTTLE_MS,
   DEFAULT_SWARM_STALL_EXHAUSTED_GRACE_MS,
@@ -60,6 +93,7 @@ export {
   DEFAULT_SWARM_WORKING_STALL_THRESHOLD_MS,
   GATEWAY_STALL_MONITOR_AGENT,
   isMemberEffectivelyWaiting,
+  isProgressUpdatePost,
   isSwarmAuxiliaryRole,
   isSwarmMonitorAgentName,
   type SwarmStallAlert,
@@ -107,6 +141,7 @@ export class SwarmStallMonitor {
   private prevAlertAt = 0
   private exhaustedEmitted = false
   private lastWorkingMembers: readonly string[] = []
+  private lastIncompleteEvidence = false
   private readonly repingedMentions = new Map<string, number>()
   private lastDiagnosticKind: SwarmStallDiagnosticKind | null = null
   private lastDiagnosticAt = 0
@@ -129,9 +164,14 @@ export class SwarmStallMonitor {
     )
   }
 
-  /** True iff the active stage has exhausted all stall alerts and zero core members are working. */
+  /** True iff the active stage has exhausted all stall alerts, zero core members are working, and transcript evidence is complete. */
   isStallSuppressedAllParked(): boolean {
-    return !this.stageDone && this.alertCount >= this.maxAlerts && this.lastWorkingMembers.length === 0
+    return (
+      !this.stageDone &&
+      !this.lastIncompleteEvidence &&
+      this.alertCount >= this.maxAlerts &&
+      this.lastWorkingMembers.length === 0
+    )
   }
 
   /** Clear all state on turn end, user stop, or swarm teardown. */
@@ -145,6 +185,7 @@ export class SwarmStallMonitor {
     this.lastActivityKey = null
     this.lastQuietSince = 0
     this.lastWorkingMembers = []
+    this.lastIncompleteEvidence = false
     this.lastDiagnosticKind = null
     this.lastDiagnosticAt = 0
     this.clearAlertState()
@@ -235,27 +276,11 @@ export class SwarmStallMonitor {
       (m) => m.status !== 'killed' && !isSwarmAuxiliaryRole(m.role),
     )
     const liveWorkers = liveCoreMembers.filter((m) => m.role !== 'coordinator')
-    if (liveWorkers.length === 0) {
-      this.lastBusinessKey = null
-      this.lastActivityKey = null
-      this.lastQuietSince = now
-      this.lastWorkingMembers = []
-      this.clearAlertState()
-      this.emitDiagnostic(now, {
-        kind: 'skipped_no_workers',
-        swarmId: snap.swarmId,
-        phase: snap.phase,
-        headSeq: 0,
-        idleMs: 0,
-        alertCount: 0,
-        workingMembers: [],
-        waitingMembers: liveCoreMembers.map((m) => m.name),
-      })
-      return null
-    }
+    if (liveWorkers.length === 0) return this.handleNoLiveWorkers(snap, liveCoreMembers, now)
 
     const { workingMembers, waitingMembers } = classifyWork(liveCoreMembers)
     this.lastWorkingMembers = workingMembers
+    this.lastIncompleteEvidence = hasIncompleteMemberEvidence(liveCoreMembers)
 
     let newestDoneSeq = this.lastDoneSeq
     for (const post of nonMonitorPosts) {
@@ -477,7 +502,12 @@ export class SwarmStallMonitor {
     workingMembers: readonly string[],
     waitingMembers: readonly string[],
   ): null {
-    if (workingMembers.length === 0 && now - this.lastAlertAt >= this.exhaustedGraceMs && !this.exhaustedEmitted) {
+    if (
+      workingMembers.length === 0 &&
+      !this.lastIncompleteEvidence &&
+      now - this.lastAlertAt >= this.exhaustedGraceMs &&
+      !this.exhaustedEmitted
+    ) {
       this.exhaustedEmitted = true
       this.emitDiagnostic(
         now,
@@ -524,6 +554,30 @@ export class SwarmStallMonitor {
     return null
   }
 
+  private handleNoLiveWorkers(
+    snap: SwarmSnapshot,
+    liveCoreMembers: readonly SwarmMemberSnapshot[],
+    now: number,
+  ): null {
+    this.lastBusinessKey = null
+    this.lastActivityKey = null
+    this.lastQuietSince = now
+    this.lastWorkingMembers = []
+    this.lastIncompleteEvidence = false
+    this.clearAlertState()
+    this.emitDiagnostic(now, {
+      kind: 'skipped_no_workers',
+      swarmId: snap.swarmId,
+      phase: snap.phase,
+      headSeq: 0,
+      idleMs: 0,
+      alertCount: 0,
+      workingMembers: [],
+      waitingMembers: liveCoreMembers.map((m) => m.name),
+    })
+    return null
+  }
+
   private diagnoseStall(input: {
     snap: SwarmSnapshot
     liveCoreMembers: readonly SwarmMemberSnapshot[]
@@ -563,22 +617,8 @@ export class SwarmStallMonitor {
 
     // 1. Failed worker needs coordinator intervention (never @ the failed worker itself,
     //    and strip `@` from error text so no bystander member or `@all` is ever woken).
-    const failedWorker = liveWorkers.find((w) => w.failed === true)
-    if (failedWorker) {
-      const safeName = sanitizeQuotedText(failedWorker.name, 64, 'worker')
-      const errSummary = sanitizeQuotedText(failedWorker.lastError, 120, '执行出错')
-      const cited = failedWorker.lastPostSeq ? [failedWorker.lastPostSeq] : []
-      return {
-        target: 'coordinator',
-        channel: 'main',
-        reason: 'member_failed',
-        message: `@coordinator [stall] 成员 \`${safeName}\` 执行异常（${errSummary}），全员已静默 ${idleMins} 分钟，请检查是否需要重试、切换模型或回收。`,
-        attempt,
-        idleMs,
-        headSeq: effectiveHeadSeq,
-        citedSeqs: cited,
-      }
-    }
+    const failedAlert = buildFailedWorkerAlert(liveWorkers, idleMins, idleMs, attempt, effectiveHeadSeq)
+    if (failedAlert) return failedAlert
 
     // A parked coordinator is not the recipient of a peer handoff. A direct
     // request to that coordinator, however, needs follow-through even if read.
@@ -604,6 +644,7 @@ export class SwarmStallMonitor {
     const coordLastReadSeq = Math.max(0, boardHeadSeq - (coordinator?.unreadCount ?? boardHeadSeq))
     const unclaimedPosts = coordinatorRequests.length > 0 ? coordinatorRequests : outstanding.filter((post) =>
       !peerHandoffs?.coveredSeqs.has(post.seq) &&
+      !(post.mentions.length === 0 && isProgressUpdatePost(post)) &&
       (post.seq > coordLastReadSeq || !postHasLiveCoreRecipient(post, liveCoreMembers)),
     )
     if (unclaimedPosts.length > 0) {

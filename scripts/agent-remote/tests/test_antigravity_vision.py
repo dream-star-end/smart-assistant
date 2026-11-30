@@ -871,11 +871,11 @@ class AntigravityVisionPolicyHashTests(unittest.TestCase):
             {
                 "driverId": "antigravity",
                 "driverVersion": mod.DRIVER_VERSION,
-                "agentName": "ocremote",
+                "agentMode": "default_1x_no_custom_agent",
                 "nativeTools": "",
                 "allowedNativeTools": ["read_file"],
                 "ocbridgeOnly": True,
-                "excludeDefaultComponents": True,
+                "staticRulesSha256": remote_canonical_sha256(mod._static_policy_files("")),
                 "hostSha256": remote_canonical_sha256(mod._AGY_HOST_PY),
                 "denyHookSha256": remote_canonical_sha256(mod._DENY_NATIVE_PY),
             }
@@ -898,11 +898,14 @@ class AntigravityVisionPolicyHashTests(unittest.TestCase):
                 root,
             )
             self.assertEqual(spec["policySha256"], expected_policy)
-            agent_md = spec["files"]["home/.gemini/antigravity-cli/agents/ocremote.md"]["content"]
-            self.assertIn('tools: ["read_file"]', agent_md)
-            self.assertIn("excludeDefaultComponents: true", agent_md)
-            self.assertIn("<openclaude_attached_images>", agent_md)
-            self.assertIn("mcp_ocbridge_*", agent_md)
+            self.assertNotIn("home/.gemini/antigravity-cli/agents/ocremote.md", spec["files"])
+            rules_md = spec["files"]["home/.gemini/config/rules/ocremote.md"]["content"]
+            gemini_md = spec["files"]["home/.gemini/GEMINI.md"]["content"]
+            self.assertIn("trigger: always_on", rules_md)
+            self.assertIn("<openclaude_attached_images>", rules_md)
+            self.assertIn("mcp_ocbridge_*", rules_md)
+            self.assertIn("<openclaude_attached_images>", gemini_md)
+            self.assertIn("mcp_ocbridge_*", gemini_md)
             if Path("/usr/local/bin/antigravity").is_file():
                 _materialize_spec(root, spec)
                 cli_chk = subprocess.run(
@@ -913,7 +916,7 @@ class AntigravityVisionPolicyHashTests(unittest.TestCase):
                     timeout=10,
                     check=True,
                 )
-                self.assertIn("ocremote", cli_chk.stdout)
+                self.assertNotIn("ocremote", cli_chk.stdout)
             self.assertEqual(
                 remote_canonical_sha256(spec["files"]["deny_native.py"]["content"]),
                 remote_canonical_sha256(mod._DENY_NATIVE_PY),

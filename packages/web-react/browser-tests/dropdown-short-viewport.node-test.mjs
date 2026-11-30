@@ -302,5 +302,93 @@ test(
         await context.close();
       }
     });
+
+    await t.test(
+      "desktop 1280x800: DropdownMenuSubContent portals outside parent menu, hits target via elementFromPoint, and avoids spurious parent scrollbar (OCV5-942)",
+      async () => {
+        const context = await browser.newContext({
+          viewport: { width: 1280, height: 800 },
+          deviceScaleFactor: 2,
+        });
+        const page = await context.newPage();
+        const errors = [];
+        page.on("pageerror", (e) => errors.push(e.message));
+        try {
+          await page.goto(url);
+          await page.getByTestId("submenu-trigger-root").click();
+          await page.getByTestId("submenu-trigger").waitFor();
+          await page.getByTestId("submenu-trigger").click();
+          await page.getByRole("menuitem", { name: "项目分组 1", exact: true }).waitFor();
+          await page.waitForTimeout(150);
+          await saveShot(page, "desktop-submenu-portal");
+
+          const geom = await page.evaluate(() => {
+            const menus = [...document.querySelectorAll("[role='menu']")];
+            if (menus.length !== 2) {
+              return { menuCount: menus.length };
+            }
+            const mainEl = menus[0];
+            const subEl = menus[1];
+            const items = [...subEl.querySelectorAll("[role='menuitem']")];
+            const itemEl = items.find((el) => el.textContent?.trim() === "项目分组 1") ?? null;
+            const mainRect = mainEl.getBoundingClientRect();
+            const subRect = subEl.getBoundingClientRect();
+            if (!itemEl) {
+              return {
+                menuCount: menus.length,
+                parentContainsSub: mainEl.contains(subEl),
+                mainClientHeight: mainEl.clientHeight,
+                mainScrollHeight: mainEl.scrollHeight,
+                mainRight: mainRect.right,
+                subLeft: subRect.left,
+                foundItem: false,
+              };
+            }
+            const itemRect = itemEl.getBoundingClientRect();
+            const cx = itemRect.left + itemRect.width / 2;
+            const cy = itemRect.top + itemRect.height / 2;
+            const hitEl = document.elementFromPoint(cx, cy);
+            return {
+              menuCount: menus.length,
+              parentContainsSub: mainEl.contains(subEl),
+              mainClientHeight: mainEl.clientHeight,
+              mainScrollHeight: mainEl.scrollHeight,
+              mainRight: mainRect.right,
+              subLeft: subRect.left,
+              foundItem: true,
+              cx,
+              cy,
+              hasHit: hitEl !== null,
+              itemContainsHit: hitEl !== null && itemEl.contains(hitEl),
+              hitTag: hitEl ? hitEl.tagName.toLowerCase() : null,
+            };
+          });
+
+          assert.equal(geom.menuCount, 2, "both parent menu and submenu are mounted");
+          assert.equal(geom.parentContainsSub, false, "submenu portals outside parent menu DOM box");
+          assert.ok(
+            geom.mainScrollHeight <= geom.mainClientHeight + 1,
+            `parent 1-item menu has no spurious vertical scrollbar (${geom.mainScrollHeight} <= ${geom.mainClientHeight} + 1)`,
+          );
+          assert.equal(geom.foundItem, true, "submenu item「项目分组 1」is present");
+          assert.ok(
+            geom.subLeft >= geom.mainRight - 4,
+            `submenu opens to the right of parent menu (${geom.subLeft} >= ${geom.mainRight} - 4)`,
+          );
+          assert.equal(geom.hasHit, true, `elementFromPoint(${geom.cx}, ${geom.cy}) returned a non-null element`);
+          assert.equal(
+            geom.itemContainsHit,
+            true,
+            `elementFromPoint(${geom.cx}, ${geom.cy}) hits submenu item instead of clipped backdrop (got ${geom.hitTag})`,
+          );
+
+          await page.mouse.click(geom.cx, geom.cy);
+          assert.equal(await page.getByTestId("last-action").textContent(), "move:group-1");
+          assert.deepEqual(errors, []);
+        } finally {
+          await context.close();
+        }
+      },
+    );
   },
 );

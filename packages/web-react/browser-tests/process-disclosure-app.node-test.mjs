@@ -365,7 +365,7 @@ test("OCV5-265 App E2E: real WebSocket fixture, not a disconnected preview", { t
       await desktop.page.getByTestId("process-detail-toggle").first().click();
       assert.equal(await desktop.page.getByText("summarize-stock.mjs").count(), 0);
       await desktop.page.getByTestId("process-step-row").filter({ hasText: "运行命令" }).getByRole("button").first().click();
-      await desktop.page.getByText("summarize-stock.mjs").waitFor();
+      await desktop.page.getByTestId("process-step-tech").locator("pre").getByText("summarize-stock.mjs").waitFor();
       await desktop.page.getByTestId("process-toggle").first().focus();
       await desktop.page.keyboard.press("Enter");
       await desktop.page.waitForFunction(() => document.querySelector("[data-testid=process-toggle]")?.getAttribute("aria-expanded") === "false");
@@ -373,7 +373,8 @@ test("OCV5-265 App E2E: real WebSocket fixture, not a disconnected preview", { t
       await desktop.page.keyboard.press("Space");
       await desktop.page.waitForFunction(() => document.querySelector("[data-testid=process-toggle]")?.getAttribute("aria-expanded") === "true");
 
-      await desktop.page.getByRole("button", { name: "会话内查找" }).click();
+      await desktop.page.getByTestId("header-overflow-trigger").click();
+      await desktop.page.getByTestId("overflow-find-item").click();
       await desktop.page.getByLabel("在会话中查找").fill("可售口径");
       await desktop.page.keyboard.press("Enter");
       await desktop.page.waitForFunction(() => {
@@ -677,14 +678,12 @@ test("OCV5-265 App E2E: real WebSocket fixture, not a disconnected preview", { t
       await desktop.page.screenshot({ path: join(shots, "ocv5-265-live-flow-final.png") });
 
       await desktop.page.getByText("待你确认").click();
-      await desktop.page.getByText("发布前确认目标").waitFor();
-      assert.equal(await desktop.page.getByText("发布前确认目标").evaluate((el) => el.closest("[data-testid=process-disclosure]")), null);
-      const attentionGoal = desktop.page.getByTestId("pinned-goal");
-      assert.equal(await attentionGoal.count(), 1, "current goal has a unique dock");
-      await attentionGoal.getByRole("button").filter({ hasText: "发布前确认目标" }).waitFor();
-      assert.equal(await attentionGoal.getByRole("button").textContent(), "进行中发布前确认目标0");
-      assert.equal(await desktop.page.getByRole("button", { name: "查看原始目标记录" }).count(), 0, "current goal is not a completed raw diagnostic");
       await desktop.page.getByText("还差你的确认").waitFor();
+      // OCV5-846 (f26bb6d8e): PinnedGoalBar intentionally retired (returns null);
+      // active goal record is neither duplicated in pinned-goal nor leaked into process-disclosure.
+      assert.equal(await desktop.page.getByTestId("pinned-goal").count(), 0);
+      assert.equal(await desktop.page.getByText("发布前确认目标").count(), 0);
+      assert.equal(await desktop.page.getByRole("button", { name: "查看原始目标记录" }).count(), 0, "current goal is not a completed raw diagnostic");
       assert.equal(await desktop.page.getByText("先按北仓和南仓核对可售口径").count(), 0, "expansion does not leak across sessions");
       assert.equal(await desktop.page.getByText("node scripts/check-available.mjs").count(), 0);
       const attentionProcess = desktop.page.getByTestId("process-disclosure");
@@ -717,7 +716,7 @@ test("OCV5-265 App E2E: real WebSocket fixture, not a disconnected preview", { t
       assert.ok((await failedOutput.textContent()).split("\n").includes("南仓对账没有通过，看板先不发布。"));
       await desktop.page.getByText("任务待你确认").waitFor();
       await desktop.page.getByText("冻结库存要不要单独列在看板上？").waitFor();
-      await desktop.page.getByRole("button", { name: "打开提问" }).waitFor();
+      await desktop.page.getByRole("button", { name: "回答", exact: true }).waitFor();
       await desktop.page.screenshot({ path: join(shots, "ocv5-265-e2e-attention.png") });
       const deniesBefore = preview.stats.permissionResponses.length;
       await desktop.page.getByRole("button", { name: "拒绝" }).click();

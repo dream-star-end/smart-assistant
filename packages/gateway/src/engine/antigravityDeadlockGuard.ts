@@ -8,10 +8,15 @@
  */
 import type { ChildProcess } from 'node:child_process'
 import { readFile, writeFile } from 'node:fs/promises'
-import { SWARM_BOARD_TOOL_NAME, type SwarmPhase, type SwarmSnapshot } from '@openclaude/protocol'
+import {
+  isParsedProcAlive,
+  parseProcStatFull,
+  SWARM_BOARD_TOOL_NAME,
+  type SwarmPhase,
+  type SwarmSnapshot,
+} from '@openclaude/protocol'
 import type { AntigravityRouteRenewResult } from '../delegateAntigravityRoute.js'
 import {
-  mergeProcessTreeSnapshots,
   snapshotDescendantProcessGroupsAsync,
   type ProcessTreeSnapshot,
 } from '../processGroupShutdown.js'
@@ -27,6 +32,7 @@ import {
   formatSwarmWorkingDetail,
 } from './antigravitySwarmFormat.js'
 import type { AntigravitySwarmWatcher } from './antigravitySwarmWatcher.js'
+import type { SwarmWakeDeliveryStatus, SwarmWakeTargetHandler } from './nativeSwarmWake.js'
 import { GATEWAY_STALL_MONITOR_AGENT, type SwarmStallAlert } from './swarmStallTypes.js'
 
 export const ANTIGRAVITY_SWARM_DEADLOCKED_DETAIL =
@@ -70,16 +76,108 @@ export function reapClosedTurnLingeringProcessGroup(
   proc: ChildProcess | null,
   snapshot?: ProcessTreeSnapshot | null,
   opts?: { termGraceMs?: number; killGraceMs?: number; turnReapTag?: string },
-): void {
-  if (!proc) return
-  if (!opts?.turnReapTag && !hasAnyTrackedProcessGroupAlive(proc.pid, snapshot)) return
-  void reapLingeringCliProcessGroup(proc, () => true, {
+): Promise<boolean> {
+  if (!proc) return Promise.resolve(true)
+  if (!opts?.turnReapTag && !hasAnyTrackedProcessGroupAlive(proc.pid, snapshot)) {
+    return Promise.resolve(true)
+  }
+  return reapLingeringCliProcessGroup(proc, () => true, {
     naturalExitGraceMs: 0,
     termGraceMs: opts?.termGraceMs ?? 300,
     killGraceMs: opts?.killGraceMs ?? 300,
     snapshot,
     ...(opts?.turnReapTag ? { treeOpts: { turnReapTag: opts.turnReapTag } } : {}),
   })
+}
+
+export interface SeedProcessIdentityDeps {
+  platform?: NodeJS.Platform
+  readStat?: (pid: number) => Promise<string | null>
+  readEnviron?: (pid: number) => Promise<string | null>
+}
+
+function isChildProcessUnreaped(proc: Pick<ChildProcess, 'exitCode' | 'signalCode'>): boolean {
+  return proc.exitCode === null && proc.signalCode === null
+}
+
+function rawEnvironMatchesTurnTag(rawEnviron: string | null, turnReapTag: string): boolean {
+  if (!rawEnviron) return false
+  return rawEnviron.split('\0').includes(`OPENCLAUDE_TURN_REAP_TAG=${turnReapTag}`)
+}
+
+async function verifyTurnTagUnchangedDuringProbe(
+  proc: Pick<ChildProcess, 'exitCode' | 'signalCode'>,
+  pid: number,
+  expectedStartTicks: number,
+  turnReapTag: string,
+  readStat: (pid: number) => Promise<string | null>,
+  readEnviron: (pid: number) => Promise<string | null>,
+): Promise<boolean> {
+  const envRaw = await readEnviron(pid)
+  if (!isChildProcessUnreaped(proc) || !rawEnvironMatchesTurnTag(envRaw, turnReapTag)) return false
+  const statAfterRaw = await readStat(pid)
+  const statAfter = statAfterRaw ? parseProcStatFull(statAfterRaw) : null
+  return (
+    isChildProcessUnreaped(proc) &&
+    isParsedProcAlive(statAfter) &&
+    statAfter.startTimeTicks === expectedStartTicks
+  )
+}
+
+export async function probeSpawnedTurnProcessIdentity(
+  proc: Pick<ChildProcess, 'pid' | 'exitCode' | 'signalCode'>,
+  turnReapTag: string | undefined,
+  deps?: SeedProcessIdentityDeps,
+): Promise<ProcessTreeSnapshot | null> {
+  const pid = proc.pid
+  const platform = deps?.platform ?? process.platform
+  if (platform !== 'linux' || typeof pid !== 'number' || pid <= 1 || !isChildProcessUnreaped(proc)) {
+    return null
+  }
+  const readStat = deps?.readStat ?? ((p: number) => readFile(`/proc/${p}/stat`, 'utf8').catch(() => null))
+  const readEnviron = deps?.readEnviron ?? ((p: number) => readFile(`/proc/${p}/environ`, 'utf8').catch(() => null))
+
+  const statBeforeRaw = await readStat(pid)
+  const statBefore = statBeforeRaw ? parseProcStatFull(statBeforeRaw) : null
+  if (!isChildProcessUnreaped(proc) || !isParsedProcAlive(statBefore) || statBefore.pgrp !== pid) {
+    return null
+  }
+  if (
+    turnReapTag &&
+    !(await verifyTurnTagUnchangedDuringProbe(proc, pid, statBefore.startTimeTicks, turnReapTag, readStat, readEnviron))
+  ) {
+    return null
+  }
+  const tagFields = turnReapTag ? { turnReapTag } : {}
+  return {
+    rootPid: pid,
+    rootIdentity: {
+      pgid: pid,
+      minStartTicks: statBefore.startTimeTicks,
+      memberStartTicks: [[pid, statBefore.startTimeTicks]],
+      ...(turnReapTag ? { turnReapTag, provenByTurnTag: true } : {}),
+    },
+    rootAlive: true,
+    ...tagFields,
+    descendantPgids: [],
+    descendantGroups: [],
+    descendantPids: [],
+  }
+}
+
+export function seedSpawnedTurnProcessIdentity(
+  proc: ChildProcess,
+  turnReapTag: string | undefined,
+  onSeeded: (snap: ProcessTreeSnapshot) => void,
+  deps?: SeedProcessIdentityDeps,
+): void {
+  void probeSpawnedTurnProcessIdentity(proc, turnReapTag, deps)
+    .then((snap) => {
+      if (snap && isChildProcessUnreaped(proc)) onSeeded(snap)
+    })
+    .catch((err) => {
+      void err
+    })
 }
 
 export async function captureProcessTreeSnapshotAsync(
@@ -89,11 +187,10 @@ export async function captureProcessTreeSnapshotAsync(
 ): Promise<ProcessTreeSnapshot | null> {
   const pid = proc?.pid
   if (typeof pid !== 'number' || pid <= 1) return prevSnapshot
-  const fresh = await snapshotDescendantProcessGroupsAsync(
-    pid,
-    turnReapTag ? { turnReapTag } : undefined,
-  )
-  return mergeProcessTreeSnapshots(prevSnapshot, fresh)
+  return snapshotDescendantProcessGroupsAsync(pid, {
+    prevSnapshot,
+    ...(turnReapTag ? { turnReapTag } : {}),
+  })
 }
 
 export async function awaitPendingTurnSettlement(state: {
@@ -165,6 +262,34 @@ export interface SwarmDirectiveInjectResult {
   readonly seq?: number
   readonly code?: string
   readonly error?: string
+  readonly wakeDelivery?: SwarmWakeDeliveryStatus
+  readonly wakeDetail?: string
+}
+
+interface SwarmStallAlertLog {
+  info: (msg: string, fields?: Record<string, unknown>) => void
+  warn: (msg: string, fields?: Record<string, unknown>) => void
+}
+
+function logSwarmStallAlertSuccess(
+  args: { sessionKey: string; conversationId: string; alert: SwarmStallAlert; log: SwarmStallAlertLog },
+  res: SwarmDirectiveInjectResult,
+): void {
+  const fields: Record<string, unknown> = {
+    sessionKey: args.sessionKey,
+    conversationId: args.conversationId,
+    target: args.alert.target,
+    reason: args.alert.reason,
+    attempt: args.alert.attempt,
+    idleMs: args.alert.idleMs,
+    seq: res.seq,
+    ...(res.wakeDelivery ? { wakeDelivery: res.wakeDelivery } : {}),
+    ...(res.wakeDetail ? { wakeDetail: res.wakeDetail } : {}),
+  }
+  args.log.info('antigravity_swarm_stall_alert', fields)
+  if (res.wakeDelivery === 'board_only_unwoken') {
+    args.log.warn('antigravity_swarm_stall_unwoken', fields)
+  }
 }
 
 export function dispatchAntigravitySwarmStallAlert(args: {
@@ -174,6 +299,7 @@ export function dispatchAntigravitySwarmStallAlert(args: {
   alert: SwarmStallAlert
   isAborted: () => boolean
   getWatcher: () => AntigravitySwarmWatcher | null
+  wakeTarget?: SwarmWakeTargetHandler
   injectDirective: (input: {
     brainDir: string
     conversationId: string
@@ -183,13 +309,17 @@ export function dispatchAntigravitySwarmStallAlert(args: {
     sender: string
     controlKind: 'stall'
     shouldAbort: () => boolean
+    wakeTarget?: SwarmWakeTargetHandler
   }) => Promise<SwarmDirectiveInjectResult>
-  log: {
-    info: (msg: string, fields?: Record<string, unknown>) => void
-    warn: (msg: string, fields?: Record<string, unknown>) => void
-  }
+  log: SwarmStallAlertLog
 }): void {
   if (args.isAborted()) return
+  const guardedWakeTarget: SwarmWakeTargetHandler | undefined = args.wakeTarget
+    ? (wakeCtx) =>
+        args.isAborted()
+          ? { status: 'board_only_unwoken', detail: 'stall_alert_aborted' }
+          : args.wakeTarget!(wakeCtx)
+    : undefined
   void args
     .injectDirective({
       brainDir: args.brainDir,
@@ -200,19 +330,12 @@ export function dispatchAntigravitySwarmStallAlert(args: {
       sender: GATEWAY_STALL_MONITOR_AGENT,
       controlKind: 'stall',
       shouldAbort: args.isAborted,
+      ...(guardedWakeTarget ? { wakeTarget: guardedWakeTarget } : {}),
     })
     .then((res) => {
       if (args.isAborted()) return
       if (res.ok) {
-        args.log.info('antigravity_swarm_stall_alert', {
-          sessionKey: args.sessionKey,
-          conversationId: args.conversationId,
-          target: args.alert.target,
-          reason: args.alert.reason,
-          attempt: args.alert.attempt,
-          idleMs: args.alert.idleMs,
-          seq: res.seq,
-        })
+        logSwarmStallAlertSuccess(args, res)
         args.getWatcher()?.kick()
       } else if (res.code !== 'ABORTED') {
         args.getWatcher()?.rollbackStallAlert(args.alert)

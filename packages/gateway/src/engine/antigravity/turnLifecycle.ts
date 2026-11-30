@@ -1,0 +1,585 @@
+/**
+ * Child process spawning, swarm watcher orchestration, keepalive heartbeat,
+ * deadlock reclamation, and shutdown lifecycle for AntigravityAdapter (OCV5-928).
+ */
+import { spawn, type ChildProcessByStdio } from 'node:child_process'
+import type { Readable, Writable } from 'node:stream'
+import { mergeSwarmSnapshots, type SwarmPhase, type SwarmSnapshot } from '@openclaude/protocol'
+import { createLogger } from '../../logger.js'
+import {
+  detachChildStdio,
+  killProcessGroup,
+  killProcessTreeAsync,
+  shutdownTimeoutMs,
+  waitForCloseWithin,
+} from '../../processGroupShutdown.js'
+import type { AntigravityRouteRenewResult } from '../../delegateAntigravityRoute.js'
+import type { injectSwarmDirective } from '../../swarmCommand.js'
+import { cleanupAntigravityLaunch } from '../antigravityPlatform.js'
+import { writeAntigravityPromptState } from '../antigravityPromptState.js'
+import {
+  AntigravitySwarmWatcher,
+  formatSwarmWorkingDetail,
+  settleSwarmSnapshotTerminal,
+} from '../antigravitySwarmWatcher.js'
+import {
+  cleanupKilledNativeSwarmWorktrees,
+  releaseSwarmSlotAfterBoundedReap,
+} from '../antigravitySwarmConcurrency.js'
+import {
+  ANTIGRAVITY_SWARM_DEADLOCKED_DETAIL,
+  advanceAntigravityRouteHeartbeatCounters,
+  awaitPendingTurnSettlement,
+  buildAntigravitySwarmTerminalToolEntry,
+  captureProcessTreeSnapshotAsync,
+  dispatchAntigravitySwarmStallAlert,
+  probeAntigravityRouteHeartbeat,
+  reapClosedTurnLingeringProcessGroup,
+  reapDeadlockedSwarmProcess,
+  scheduleAbnormalExitProcessTreeReap,
+  seedSpawnedTurnProcessIdentity,
+} from '../antigravityDeadlockGuard.js'
+import {
+  createNativeAntigravityWakeHandler,
+  registerActiveNativeSwarmWakeHandler,
+} from '../nativeSwarmWake.js'
+import { tickAntigravityTurnCredentialKeepalive } from '../antigravityTurnCredentials.js'
+import {
+  AUTH_PROMPT_RE,
+  CONVERSATION_ID_RE,
+  KEEPALIVE_INTERVAL_MS,
+  SHUTDOWN_FINAL_DRAIN_DEFAULT_MS,
+  SHUTDOWN_GRACE_DEFAULT_MS,
+  STDERR_MAX_CHARS,
+  type TurnContext,
+} from './types.js'
+import {
+  finishAntigravityError,
+  finishAntigravityTurn,
+  handleAntigravityLine,
+  settleAntigravityResult,
+  type AntigravityStreamHost,
+} from './streamProtocol.js'
+
+const log = createLogger({ module: 'antigravityAdapter' })
+
+export interface AntigravityLifecycleHost extends AntigravityStreamHost {
+  getActive(): TurnContext | null
+  clearActiveIf(ctx: TurnContext): void
+  getDrain(): Promise<void>
+  markActivity(): void
+  injectSwarmDirective: typeof injectSwarmDirective
+  renewRouteLease: (routeToken: string) => Promise<AntigravityRouteRenewResult>
+}
+
+function clearSwarmWake(ctx: TurnContext): void {
+  ctx.unregisterSwarmWake?.()
+  ctx.unregisterSwarmWake = null
+}
+
+export function stopSwarmWatcher(ctx: TurnContext): void {
+  clearSwarmWake(ctx)
+  if (!ctx.swarmWatcher) return
+  ctx.swarmWatcher.stop()
+  ctx.swarmWatcher = null
+}
+
+function swarmBlockIdFor(ctx: TurnContext, swarmId: string): string {
+  if (!ctx.swarmBlockId) {
+    ctx.swarmBlockId = `agy-swarm-${swarmId.slice(0, 8)}-t${ctx.params.sessionTotals.turns}`
+  }
+  return ctx.swarmBlockId
+}
+
+export function emitSwarmSnapshot(
+  ctx: TurnContext,
+  snapshot: SwarmSnapshot,
+  host: AntigravityLifecycleHost,
+): void {
+  if (ctx.terminal || ctx.abandoned) return
+  ctx.lastEmittedSwarmSnapshot =
+    ctx.swarmWatcher?.latestSnapshot() ??
+    mergeSwarmSnapshots(ctx.lastEmittedSwarmSnapshot, snapshot) ??
+    structuredClone(snapshot)
+  host.markActivity()
+  const blockId = swarmBlockIdFor(ctx, snapshot.swarmId)
+  if (ctx.swarmEventOrdinal === undefined) {
+    ctx.swarmEventOrdinal = ctx.params.nextDurableEventOrdinal?.()
+  }
+  ctx.params.onEvent({ kind: 'block', block: { kind: 'swarm_snapshot', blockId, snapshot } })
+  if (snapshot.phase === 'running' || snapshot.phase === 'starting') {
+    ctx.params.onEvent({
+      kind: 'turn_status',
+      status: { status: 'working', detail: formatSwarmWorkingDetail(snapshot) },
+    })
+  }
+}
+
+export function ensureSwarmWatcher(
+  ctx: TurnContext,
+  conversationId: string,
+  host: AntigravityLifecycleHost,
+): void {
+  if (ctx.params.readOnly === true || ctx.swarmWatcher || ctx.terminal || ctx.abandoned || !ctx.projection) return
+  if (!CONVERSATION_ID_RE.test(conversationId)) return
+  const brainDir = ctx.projection.sessionBrainDir
+  const watcherHooks = host.getTimingHooks()?.swarmWatcher
+  const wakeHandler = createNativeAntigravityWakeHandler({
+    isInactive: () => ctx.terminal || ctx.abandoned || ctx.interrupted || ctx.sawResult || ctx.procClosed || !ctx.proc,
+    overrideWake: host.getTimingHooks()?.nativeSwarmWake,
+  })
+  clearSwarmWake(ctx)
+  ctx.unregisterSwarmWake = registerActiveNativeSwarmWakeHandler(brainDir, conversationId, wakeHandler)
+  const watcher = new AntigravitySwarmWatcher({
+    brainDir,
+    conversationId,
+    ...(watcherHooks?.pollMs !== undefined ? { pollMs: watcherHooks.pollMs } : {}),
+    ...(watcherHooks?.now ? { now: watcherHooks.now } : {}),
+    seedBaselineOnStart: Boolean(ctx.requestedConversationId || ctx.resumedLaunch),
+    onSnapshot: (snapshot) => emitSwarmSnapshot(ctx, snapshot, host),
+    stallMonitor: {
+      ...watcherHooks?.stallMonitor,
+      onDiagnostic: (diag) => {
+        watcherHooks?.stallMonitor?.onDiagnostic?.(diag)
+        log.info('antigravity_swarm_stall_diagnostic', {
+          sessionKey: host.sessionKey, conversationId, kind: diag.kind, phase: diag.phase,
+          headSeq: diag.headSeq, idleMs: diag.idleMs, alertCount: diag.alertCount,
+          workingMembers: diag.workingMembers, waitingMembers: diag.waitingMembers,
+          ...(diag.reason ? { reason: diag.reason } : {}),
+          ...(diag.target ? { target: diag.target } : {}),
+          ...(diag.detail ? { detail: diag.detail } : {}),
+        })
+      },
+    },
+    onStallExhausted: (ev) => {
+      if (ctx.terminal || ctx.abandoned || ctx.interrupted) return
+      void terminateDeadlockedAntigravitySwarm(ctx, {
+        reason: ev.reason, swarmId: ev.swarmId, idleMs: ev.idleMs,
+        alertCount: ev.alertCount, headSeq: ev.headSeq, waitingMembers: ev.waitingMembers,
+      }, host)
+    },
+    onStallDetected: (alert) => {
+      dispatchAntigravitySwarmStallAlert({
+        brainDir, conversationId, sessionKey: host.sessionKey, alert,
+        isAborted: () => ctx.terminal || ctx.abandoned || ctx.interrupted || ctx.procClosed,
+        getWatcher: () => ctx.swarmWatcher,
+        wakeTarget: wakeHandler,
+        injectDirective: host.injectSwarmDirective,
+        log,
+      })
+    },
+  })
+  ctx.swarmWatcher = watcher
+  watcher.start()
+}
+
+export function commitTerminalSwarmBoard(
+  ctx: TurnContext,
+  phase: SwarmPhase,
+  opts: { emitEvent: boolean; readDisk: boolean },
+): void {
+  if (ctx.swarmCommitted) {
+    stopSwarmWatcher(ctx)
+    return
+  }
+  clearSwarmWake(ctx)
+  const watcher = ctx.swarmWatcher
+  ctx.swarmWatcher = null
+  let finalSwarm: SwarmSnapshot | null = null
+  if (opts.readDisk && watcher) {
+    finalSwarm = watcher.stopAndReadFinal(phase)
+    ctx.workerUsageDelta = watcher.turnWorkerUsageDelta()
+  } else {
+    if (watcher) ctx.workerUsageDelta = watcher.turnWorkerUsageDelta()
+    watcher?.stop()
+    const hadActivity = (watcher?.hasTurnActivity() ?? false) || ctx.lastEmittedSwarmSnapshot !== null
+    const base = ctx.lastEmittedSwarmSnapshot ?? (hadActivity ? watcher?.latestSnapshot() ?? null : null)
+    if (hadActivity && base) finalSwarm = settleSwarmSnapshotTerminal(base, phase)
+  }
+  if (!finalSwarm) return
+  ctx.swarmCommitted = true
+  ctx.lastEmittedSwarmSnapshot = structuredClone(finalSwarm)
+  const swarmBlockId = swarmBlockIdFor(ctx, finalSwarm.swarmId)
+  if (opts.emitEvent) {
+    ctx.params.onEvent({
+      kind: 'block',
+      block: { kind: 'swarm_snapshot', blockId: swarmBlockId, snapshot: finalSwarm },
+    })
+  }
+  ctx.tools.set(
+    swarmBlockId,
+    buildAntigravitySwarmTerminalToolEntry({
+      swarmBlockId,
+      finalSwarm,
+      phase,
+      turnStartedAt: ctx.startedAt,
+      eventOrdinal: ctx.swarmEventOrdinal ?? ctx.params.nextDurableEventOrdinal?.(),
+    }),
+  )
+}
+
+export function stopAntigravityKeepalive(ctx: TurnContext): void {
+  if (!ctx.keepalive) return
+  clearInterval(ctx.keepalive)
+  ctx.keepalive = null
+}
+
+function tickRouteHeartbeat(ctx: TurnContext, host: AntigravityLifecycleHost): void {
+  const renewIntervalMs = host.getTimingHooks()?.routeRenewMs ?? 60_000
+  tickAntigravityTurnCredentialKeepalive(ctx, host.getTimingHooks()?.routeRenewMs)
+  if (
+    ctx.interrupted || ctx.procClosed || !ctx.routeToken || ctx.routeRenewBusy ||
+    Date.now() - ctx.routeRenewAt < renewIntervalMs
+  ) {
+    return
+  }
+  ctx.routeRenewAt = Date.now()
+  ctx.routeRenewBusy = true
+  void probeAntigravityRouteHeartbeat(ctx.routeToken, host.renewRouteLease, host.getTimingHooks()?.renewRoute)
+    .then((outcome) => {
+      if (host.getActive() !== ctx || ctx.terminal || ctx.abandoned || ctx.interrupted) return
+      const { degraded, fastKillReason } = advanceAntigravityRouteHeartbeatCounters(
+        ctx, outcome, Boolean(ctx.swarmWatcher?.isStallSuppressedAllParked()),
+      )
+      if (degraded) {
+        log.warn('antigravity route heartbeat unavailable', {
+          sessionKey: host.sessionKey, traceId: ctx.params.traceId, outcome,
+          revokedCount: ctx.routeRenewRevokedCount, failureCount: ctx.routeRenewFailureCount,
+        })
+      }
+      if (fastKillReason) {
+        void terminateDeadlockedAntigravitySwarm(ctx, {
+          reason: fastKillReason,
+          swarmId: ctx.conversationId ?? ctx.requestedConversationId ?? undefined,
+          revokedCount: ctx.routeRenewRevokedCount,
+          failureCount: ctx.routeRenewFailureCount,
+        }, host)
+      }
+    })
+    .finally(() => { ctx.routeRenewBusy = false })
+}
+
+export function ensureAntigravityKeepalive(ctx: TurnContext, host: AntigravityLifecycleHost): void {
+  if (ctx.keepalive) return
+  ctx.keepalive = setInterval(() => {
+    if (host.getActive() !== ctx || ctx.terminal || ctx.abandoned || !ctx.proc || ctx.proc.exitCode !== null) {
+      stopAntigravityKeepalive(ctx)
+      return
+    }
+    if (!ctx.swarmWatcher?.isStallSuppressedAllParked()) host.markActivity()
+    tickRouteHeartbeat(ctx, host)
+  }, host.getTimingHooks()?.keepaliveMs ?? KEEPALIVE_INTERVAL_MS)
+  ctx.keepalive.unref()
+}
+
+export function cleanupAntigravityTurnLaunch(
+  ctx: TurnContext,
+  sessionKey: string,
+  opts?: { persistSummaryCache?: boolean },
+): Promise<void> {
+  stopSwarmWatcher(ctx)
+  const release = ctx.releaseSwarmSlot
+  ctx.releaseSwarmSlot = null
+  let reapDone: Promise<boolean> = Promise.resolve(true)
+  if (release) {
+    reapDone = releaseSwarmSlotAfterBoundedReap(ctx.proc, () => ctx.procClosed, release, {
+      naturalExitGraceMs: 0, snapshot: ctx.processTreeSnapshot, treeOpts: { turnReapTag: ctx.turnReapTag },
+    })
+  } else if (ctx.procClosed) {
+    reapDone = reapClosedTurnLingeringProcessGroup(ctx.proc, ctx.processTreeSnapshot, { turnReapTag: ctx.turnReapTag })
+  }
+  const finalizeReap = reapDone.then((reapedOk) => {
+    if (!reapedOk) {
+      log.warn('antigravity_process_tree_reap_incomplete', { sessionKey, turnReapTag: ctx.turnReapTag })
+    }
+  })
+  ctx.toolBackfiller?.dispose()
+  ctx.toolBackfiller = null
+  ctx.releaseRelayTrace?.()
+  ctx.releaseRelayTrace = null
+  const projection = ctx.projection
+  if (!projection) return finalizeReap
+  ctx.projection = null
+  if (ctx.params.readOnly !== true) {
+    cleanupKilledNativeSwarmWorktrees(
+      projection.sessionBrainDir,
+      ctx.conversationId ?? ctx.requestedConversationId,
+      ctx.workspaceCwd,
+    )
+  }
+  projection.revokeTurnTokens?.()
+  cleanupAntigravityLaunch(projection, opts)
+  return finalizeReap
+}
+
+function maybePersistPromptState(ctx: TurnContext, sessionKey: string, persistSummaryCache: boolean): void {
+  if (
+    !persistSummaryCache || ctx.elidedPlatformContext || ctx.conversationId === null ||
+    ctx.promptInputsKey === null || ctx.nativeBinding?.baseline === null ||
+    ctx.nativeBinding?.baseline === undefined || !ctx.projection
+  ) return
+  try {
+    writeAntigravityPromptState(ctx.projection.root, {
+      v: 1,
+      sessionKey,
+      conversationId: ctx.conversationId,
+      inputsKey: ctx.promptInputsKey,
+      ...(ctx.promptSlotHashes ? { slotHashes: ctx.promptSlotHashes } : {}),
+      injectedAfterBaseline: ctx.nativeBinding.baseline,
+      updatedAt: Date.now(),
+    })
+  } catch (err) {
+    // Best-effort cache state must never block launch cleanup or drain resolution.
+    void err
+  }
+}
+
+async function closeAntigravityTurn(
+  ctx: TurnContext,
+  code: number | null,
+  signal: string | null,
+  tail: string,
+  host: AntigravityLifecycleHost,
+): Promise<void> {
+  stopAntigravityKeepalive(ctx)
+  ctx.procClosed = true
+  ctx.exitCode = code
+  try {
+    if (ctx.abandoned) return
+    if (tail.trim()) handleAntigravityLine(ctx, tail.trim(), host)
+    if (ctx.pendingResult) await settleAntigravityResult(ctx, host)
+    await awaitPendingTurnSettlement(ctx)
+    if (!ctx.terminal && !ctx.settling) {
+      const detail = ctx.errorDetail || ctx.stderr.trim() || `antigravity exited with code ${String(code)}`
+      finishAntigravityError(ctx, detail, host)
+    }
+  } catch {
+    if (!ctx.abandoned) {
+      finishAntigravityError(ctx, 'ANTIGRAVITY_DELIVERY_FAILED: terminal delivery could not be verified', host)
+    }
+  } finally {
+    const persistSummaryCache =
+      ctx.params.readOnly !== true &&
+      ctx.deliveredSuccess && code === 0 && !ctx.interrupted && !ctx.abandoned && ctx.errorDetail === null
+    maybePersistPromptState(ctx, host.sessionKey, persistSummaryCache)
+    await cleanupAntigravityTurnLaunch(ctx, host.sessionKey, { persistSummaryCache })
+    ctx.resolveDrain?.()
+    ctx.resolveDrain = null
+    host.emitAdapterEvent('exit', { code, signal, crashed: !ctx.interrupted && code !== 0 })
+    host.clearActiveIf(ctx)
+  }
+}
+
+export function spawnAntigravityChild(
+  ctx: TurnContext,
+  spec: { bin: string; args: string[]; env: NodeJS.ProcessEnv; cwd: string; line: string },
+  host: AntigravityLifecycleHost,
+): void {
+  ctx.inputBytes = Buffer.byteLength(spec.line, 'utf8')
+  ctx.timing.once('spawn_requested')
+  ctx.resumedLaunch = spec.args.includes('--conversation')
+  const proc = spawn(spec.bin, spec.args, {
+    cwd: spec.cwd,
+    env: spec.env,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    detached: true,
+  })
+  ctx.timing.once('spawned')
+  ctx.proc = proc
+  seedSpawnedTurnProcessIdentity(proc, ctx.turnReapTag, (s) => { if (!ctx.processTreeSnapshot) ctx.processTreeSnapshot = s })
+  host.emitAdapterEvent('spawn', { resumed: spec.args.includes('--conversation'), argv: [...spec.args] })
+  ensureAntigravityKeepalive(ctx, host)
+  proc.stdin.on('error', (err) => { void err })
+  proc.stdin.write(spec.line)
+
+  let stdoutBuffer = ''
+  proc.stdout.setEncoding('utf8')
+  proc.stdout.on('data', (chunk: string) => {
+    if (ctx.abandoned) return
+    if (chunk.length > 0) ctx.timing.once('first_stdout')
+    host.markActivity()
+    stdoutBuffer += chunk
+    for (;;) {
+      const newline = stdoutBuffer.indexOf('\n')
+      if (newline < 0) break
+      const text = stdoutBuffer.slice(0, newline).trim()
+      stdoutBuffer = stdoutBuffer.slice(newline + 1)
+      if (text) handleAntigravityLine(ctx, text, host)
+    }
+  })
+  proc.stderr.setEncoding('utf8')
+  proc.stderr.on('data', (chunk: string) => {
+    if (ctx.abandoned) return
+    if (ctx.stderr.length < STDERR_MAX_CHARS) ctx.stderr += chunk.slice(0, STDERR_MAX_CHARS - ctx.stderr.length)
+    if (!ctx.terminal && AUTH_PROMPT_RE.test(ctx.stderr)) {
+      ctx.errorDetail = 'ANTIGRAVITY_AUTH_REQUIRED: CLI fell back to interactive Google sign-in'
+      void killProcessTreeAsync(proc, 'SIGKILL', { snapshot: ctx.processTreeSnapshot, turnReapTag: ctx.turnReapTag })
+        .then((s) => { ctx.processTreeSnapshot = s })
+    }
+  })
+  proc.once('error', (err) => {
+    stopAntigravityKeepalive(ctx)
+    void cleanupAntigravityTurnLaunch(ctx, host.sessionKey)
+    if (ctx.abandoned) return
+    if (!ctx.terminal) finishAntigravityError(ctx, String(err), host)
+    host.emitAdapterEvent('error', err)
+  })
+  proc.once('exit', (code, signal) => {
+    if (code === 0 && signal === null && !ctx.interrupted && !ctx.deadlockTerminating) return
+    const hooks = host.getTimingHooks()
+    scheduleAbnormalExitProcessTreeReap({
+      proc, isClosed: () => ctx.procClosed, getSnapshot: () => ctx.processTreeSnapshot,
+      setSnapshot: (s) => { ctx.processTreeSnapshot = s }, getReapPromise: () => ctx.deadlockReapDone,
+      setReapPromise: (p) => { ctx.deadlockReapDone = p }, turnReapTag: ctx.turnReapTag,
+      termGraceMs: hooks?.deadlockTermGraceMs, killGraceMs: hooks?.deadlockKillGraceMs,
+    })
+  })
+  proc.once('close', (code, signal) => { void closeAntigravityTurn(ctx, code, signal, stdoutBuffer, host) })
+}
+
+export async function terminateDeadlockedAntigravitySwarm(
+  ctx: TurnContext,
+  meta: Record<string, unknown>,
+  host: AntigravityLifecycleHost,
+): Promise<void> {
+  if (ctx.deadlockTerminating || ctx.terminal || ctx.abandoned || ctx.interrupted) return
+  ctx.deadlockTerminating = true
+  log.warn('antigravity_swarm_deadlock_terminate', {
+    sessionKey: host.sessionKey, traceId: ctx.params.traceId,
+    conversationId: ctx.conversationId ?? ctx.requestedConversationId, ...meta,
+  })
+  stopAntigravityKeepalive(ctx)
+  if (ctx.resultTimer) { clearTimeout(ctx.resultTimer); ctx.resultTimer = null }
+  ctx.pendingResult = null
+  ctx.deliveredSuccess = false
+  ctx.errorDetail = ANTIGRAVITY_SWARM_DEADLOCKED_DETAIL
+  commitTerminalSwarmBoard(ctx, 'error', { emitEvent: true, readDisk: true })
+  let resolveReap!: () => void
+  ctx.deadlockReapDone = new Promise<void>((r) => { resolveReap = r })
+  try {
+    const hooks = host.getTimingHooks()
+    await reapDeadlockedSwarmProcess(
+      ctx.proc, () => ctx.procClosed, ctx.processTreeSnapshot, (s) => { ctx.processTreeSnapshot = s },
+      { termGraceMs: hooks?.deadlockTermGraceMs, killGraceMs: hooks?.deadlockKillGraceMs, turnReapTag: ctx.turnReapTag },
+    )
+  } finally {
+    resolveReap()
+  }
+  if (!ctx.terminal && !ctx.abandoned) abandonAntigravityTurn(ctx, ctx.proc, ctx.errorDetail, host)
+}
+
+export function forceEndAntigravityTurn(ctx: TurnContext, _host: AntigravityLifecycleHost): void {
+  stopAntigravityKeepalive(ctx)
+  commitTerminalSwarmBoard(ctx, ctx.interrupted ? 'interrupted' : 'error', { emitEvent: false, readDisk: false })
+  const release = ctx.releaseSwarmSlot
+  ctx.releaseSwarmSlot = null
+  const treeOpts = { turnReapTag: ctx.turnReapTag }
+  if (ctx.terminal) {
+    void releaseSwarmSlotAfterBoundedReap(ctx.proc, () => ctx.procClosed, release, {
+      naturalExitGraceMs: 150, snapshot: ctx.processTreeSnapshot, treeOpts,
+    })
+    return
+  }
+  ctx.deliveredSuccess = false
+  ctx.terminal = true
+  if (ctx.proc && !ctx.procClosed) {
+    void killProcessTreeAsync(ctx.proc, 'SIGTERM', { snapshot: ctx.processTreeSnapshot, turnReapTag: ctx.turnReapTag })
+      .then((s) => { ctx.processTreeSnapshot = s })
+  }
+  void releaseSwarmSlotAfterBoundedReap(ctx.proc, () => ctx.procClosed, release, {
+    naturalExitGraceMs: 0, snapshot: ctx.processTreeSnapshot, treeOpts,
+  })
+  ctx.resolveSummary(null)
+}
+
+export function interruptAntigravityTurn(
+  ctx: TurnContext | null,
+  reason: 'user' | 'system',
+  host: AntigravityLifecycleHost,
+): boolean {
+  if (!ctx || ctx.terminal || ctx.abandoned) return false
+  if (!ctx.proc) {
+    ctx.interruptReason ??= reason
+    ctx.interrupted = true
+    void cleanupAntigravityTurnLaunch(ctx, host.sessionKey)
+    finishAntigravityTurn(ctx, 0, host)
+    ctx.resolveDrain?.()
+    ctx.resolveDrain = null
+    host.clearActiveIf(ctx)
+    return true
+  }
+  if ((ctx.proc.killed || ctx.interruptSignaled) && !ctx.procClosed) return false
+  ctx.interruptReason ??= reason
+  ctx.interrupted = true
+  ctx.interruptSignaled = true
+  clearSwarmWake(ctx)
+  if (!ctx.procClosed) {
+    const proc = ctx.proc
+    ctx.interruptSnapDone = captureProcessTreeSnapshotAsync(proc, ctx.processTreeSnapshot, ctx.turnReapTag)
+      .then((snap) => {
+        ctx.processTreeSnapshot = snap
+        if (!ctx.procClosed) killProcessGroup(proc, 'SIGINT')
+      })
+      .catch((err) => { void err })
+  }
+  return true
+}
+
+export async function shutdownAntigravityTurn(
+  ctx: TurnContext | null,
+  host: AntigravityLifecycleHost,
+): Promise<void> {
+  if (!ctx) return
+  if (ctx.procClosed) {
+    await host.getDrain()
+    return
+  }
+  const grace = shutdownTimeoutMs('OPENCLAUDE_ANTIGRAVITY_SHUTDOWN_GRACE_MS', SHUTDOWN_GRACE_DEFAULT_MS)
+  const barrier = host.getDrain()
+  let proc = ctx.proc
+  if (!proc) {
+    if (await waitForCloseWithin(barrier, grace)) return
+    proc = ctx.proc
+    if (!proc) {
+      abandonAntigravityTurn(ctx, null, 'antigravity never started', host)
+      return
+    }
+  }
+  ctx.deliveredSuccess = false
+  const preTermSnap = await captureProcessTreeSnapshotAsync(proc, ctx.processTreeSnapshot, ctx.turnReapTag)
+  const snapBeforeTerm = await killProcessTreeAsync(proc, 'SIGTERM', { snapshot: preTermSnap, turnReapTag: ctx.turnReapTag })
+  ctx.processTreeSnapshot = snapBeforeTerm
+  let closed = await waitForCloseWithin(barrier, grace)
+  if (!closed) {
+    const merged = await captureProcessTreeSnapshotAsync(proc, snapBeforeTerm, ctx.turnReapTag)
+    ctx.processTreeSnapshot = await killProcessTreeAsync(proc, 'SIGKILL', { snapshot: merged, turnReapTag: ctx.turnReapTag })
+    closed = await waitForCloseWithin(
+      barrier,
+      shutdownTimeoutMs('OPENCLAUDE_ANTIGRAVITY_SHUTDOWN_FINAL_DRAIN_MS', SHUTDOWN_FINAL_DRAIN_DEFAULT_MS),
+    )
+  }
+  if (closed) return
+  log.error('antigravity stdout never closed after process-group SIGKILL', { sessionKey: host.sessionKey, pid: proc.pid })
+  abandonAntigravityTurn(ctx, proc, 'antigravity did not exit after SIGKILL', host)
+}
+
+export function abandonAntigravityTurn(
+  ctx: TurnContext,
+  proc: ChildProcessByStdio<Writable, Readable, Readable> | null,
+  detail: string,
+  host: AntigravityLifecycleHost,
+): void {
+  stopAntigravityKeepalive(ctx)
+  ctx.deliveredSuccess = false
+  ctx.abandoned = true
+  commitTerminalSwarmBoard(ctx, ctx.interrupted ? 'interrupted' : 'error', { emitEvent: !ctx.terminal, readDisk: false })
+  void cleanupAntigravityTurnLaunch(ctx, host.sessionKey)
+  if (proc) detachChildStdio(proc)
+  if (!ctx.terminal) finishAntigravityError(ctx, detail, host)
+  ctx.resolveDrain?.()
+  ctx.resolveDrain = null
+  host.clearActiveIf(ctx)
+  if (proc) {
+    try { proc.unref() } catch (err) { void err }
+  }
+}

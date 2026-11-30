@@ -1,0 +1,389 @@
+import type { ComponentProps, ComponentType } from "react";
+import type { CursorContextTier, MessageReplyQuote, ServiceTier } from "@openclaude/protocol/browser";
+import type { AgentGate } from "../AgentGate";
+import type { IdentityRecoveryNotice } from "../AccountSwitchNotice";
+import { ChatHeader } from "../ChatHeader";
+import { LazyBoundary } from "../ChunkErrorBoundary";
+import { EmptyState, greetingName } from "../EmptyState";
+import type { ChatError, ErrorBanner } from "../ErrorBanner";
+import type { MessageList, MessageListArchive } from "../MessageRenderer";
+import type { LockedSelectInfo } from "../ModelSelector";
+import type { UpdateBanner } from "../UpdateBanner";
+import type { RepoStatusBanner } from "../github/RepoStatusBanner";
+import { Alert } from "../ui";
+import { createRetryableLazy } from "../ui/retryableLazy";
+import { AppChatComposerSection } from "./AppChatComposerSection";
+import type { CardCallbacks } from "./cards";
+import { MessageListSkeleton } from "./HistorySkeleton";
+import type { PinnedHudStack } from "./PinnedHudStack";
+import type { ResponseRatingProvider } from "./ResponseRating";
+import type { TurnCostReminder } from "./TurnCostReminder";
+import type { ComposerPrefillState, QuickAskState } from "../../hooks/useCentersOverlayState";
+import type { UseChatSocket } from "../../hooks/useChatSocket";
+import type { useSessionInputPrediction } from "../../hooks/useContextGovernance";
+import type { useInflightDelegates } from "../../hooks/useInflightDelegates";
+import type { useLocalComposerPrefs } from "../../hooks/useLocalComposerPrefs";
+import type { useRepoBinding } from "../../hooks/useRepoBinding";
+import type { useSessionBackgroundTasks } from "../../hooks/useSessionBackgroundTasks";
+import type { SubscriptionSummary } from "../../hooks/useSubscriptionSummary";
+import type { useSwarmBoard } from "../../hooks/useSwarmUi";
+import type { Agent } from "../../lib/agents";
+import type { MediaRef } from "../../lib/chat/frames";
+import type { ChatMessage, ChatSession } from "../../lib/chat/model";
+import type { ConnBanner } from "../../lib/chat/pure";
+import type { CollabMode, CollabUiState } from "../../lib/collaborationConfig";
+import type { PreferenceEffort } from "../../lib/modelPreferences";
+import type { SettingsDestinationSection } from "../../lib/productCapabilities";
+import type {
+  AuthSession,
+  ChatProject,
+  LockedPublicModel,
+  Message,
+  PublicModel,
+  Session,
+  ToolCard,
+  User,
+} from "../../lib/types";
+
+const AppChatLiveTimelineLazy = createRetryableLazy(() =>
+  import("./AppChatLiveTimeline").then((m) => ({ default: m.AppChatLiveTimeline })),
+);
+
+export function preloadChatLiveTimeline(): void {
+  void import("./AppChatLiveTimeline").catch(() => {});
+}
+
+export type DemoMessageStreamProps = {
+  messages: Message[];
+  busy: boolean;
+  streamText: string;
+  toolCards: ToolCard[];
+  onRegenerate: () => void;
+};
+
+export type AppChatLazyViews = {
+  IdentityRecoveryNotice: ComponentType<ComponentProps<typeof IdentityRecoveryNotice>>;
+  RepoStatusBanner: ComponentType<ComponentProps<typeof RepoStatusBanner>>;
+  AgentGate: ComponentType<ComponentProps<typeof AgentGate>>;
+  PinnedHudStack: ComponentType<ComponentProps<typeof PinnedHudStack>>;
+  ErrorBanner: ComponentType<ComponentProps<typeof ErrorBanner>>;
+  UpdateBanner: ComponentType<ComponentProps<typeof UpdateBanner>>;
+  TurnCostReminder: ComponentType<ComponentProps<typeof TurnCostReminder>>;
+  DemoMessageStream: ComponentType<DemoMessageStreamProps>;
+};
+
+export type AppChatViewportProps = {
+  views: AppChatLazyViews;
+  demo: boolean;
+  auth: AuthSession | null;
+  authRef: React.RefObject<AuthSession>;
+  authRecoveryAvailable: boolean;
+  retryBoot: () => void;
+  user: User | null;
+  agent: Agent;
+  sessions: Session[];
+  activeId: string | undefined;
+  activeSess: ChatSession | undefined;
+  projects: ChatProject[];
+  draftProjectId: string | null;
+  setDraftProject: (projectId: string | null) => void;
+  openProject: (projectId: string) => void;
+  models: PublicModel[];
+  lockedModels: LockedPublicModel[];
+  modelId: string | undefined;
+  modelsLoading: boolean;
+  modelSwitchPreparing: boolean;
+  selectModel: (id: string) => void;
+  handleLockedSelect: (info: LockedSelectInfo) => void;
+  cancelModelSwitch: () => void;
+  teamMode: boolean;
+  setTeamMode: (enabled: boolean) => void;
+  teamLeaderActive: boolean;
+  teamLeaderModelId: string | undefined;
+  collabMode: CollabMode;
+  collabUi: CollabUiState;
+  setCollabMode: (mode: CollabMode) => void;
+  effortSupported: PreferenceEffort[];
+  effortActive: PreferenceEffort | null;
+  setSessionEffort: (e: PreferenceEffort | null) => void;
+  contextTier: CursorContextTier;
+  setContextTier: (t: CursorContextTier) => void;
+  serviceTier: ServiceTier | null;
+  setServiceTier: (t: ServiceTier | null) => void;
+  swarmSupported: boolean;
+  swarmMode: boolean;
+  swarmRunning: boolean;
+  setSwarmMode: (next: boolean, opts?: { persistDefault?: boolean }) => void;
+  toggleSwarmMode: (opts?: { persistDefault?: boolean }) => void;
+  swarmUi: ReturnType<typeof useSwarmBoard>;
+  collapsed: boolean;
+  setCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
+  handleNew: () => void;
+  setMobileNavOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setFindOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setShareOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  quickAsk: QuickAskState;
+  setQuickAsk: React.Dispatch<React.SetStateAction<QuickAskState>>;
+  quickAskSeedRef: React.MutableRefObject<number>;
+  paneAvailable: boolean;
+  paneShown: boolean;
+  togglePane: () => void;
+  unreadCount: number;
+  subscriptionSummary: SubscriptionSummary | null;
+  openSettings: (section?: SettingsDestinationSection) => void;
+  setSubscribeOpenSignal: React.Dispatch<React.SetStateAction<number>>;
+  repo: ReturnType<typeof useRepoBinding>;
+  openRepo: () => void;
+  gated: boolean;
+  gatePhase: ComponentProps<typeof AgentGate>["phase"];
+  onGateOpen: () => void;
+  onGateCheck: () => void;
+  loadingHistory: boolean;
+  historySurface: "skeleton" | "error" | "empty" | "messages";
+  slowHistory: boolean;
+  historyError: { message: string; token: number } | null;
+  historyLoading: boolean;
+  retryHistory: (id: string) => void;
+  showEmpty: boolean;
+  messages: Message[];
+  busy: boolean;
+  streamText: string;
+  toolCards: ToolCard[];
+  regenerate: () => void;
+  ratingCtx: ComponentProps<typeof ResponseRatingProvider>["value"];
+  cachedHistoryBannerVisible: boolean;
+  wsMessages: ChatMessage[];
+  wsSending: boolean;
+  sending: boolean;
+  timelineMessages: ChatMessage[];
+  queuedOutgoing: ChatMessage[];
+  hasToolTimelineMessage: boolean;
+  transientNotice: { text: string; ts: number } | null;
+  messageListArchive: MessageListArchive | undefined;
+  cardCallbacks: CardCallbacks;
+  onRespondPermission: ComponentProps<typeof MessageList>["onRespondPermission"];
+  chat: UseChatSocket;
+  bindChatScroll: (node: HTMLDivElement | null) => void;
+  chatScrollParent: HTMLDivElement | null;
+  onChatScroll: () => void;
+  markUserChatScroll: (event?: { type: string; key?: string }) => void;
+  beginDirectUserChatScroll: () => void;
+  endDirectUserChatScroll: () => void;
+  stickToBottomRef: ComponentProps<typeof MessageList>["followBottomRef"];
+  messageListFind: { onClose: () => void } | undefined;
+  inflightDelegates: ReturnType<typeof useInflightDelegates>;
+  bgTasks: ReturnType<typeof useSessionBackgroundTasks>;
+  stopTurn: () => void;
+  chatError: ChatError | null;
+  setChatError: React.Dispatch<React.SetStateAction<ChatError | null>>;
+  connBanner: ConnBanner | null;
+  canRetryConnect: boolean;
+  isMdViewport: boolean;
+  updateBannerVisible: boolean;
+  bannersExpanded: boolean;
+  setBannersExpanded: React.Dispatch<React.SetStateAction<boolean>>;
+  guardAndSend: (text: string, media?: MediaRef[], replyTo?: MessageReplyQuote) => void;
+  retryErrorSend: (retryText: string) => void;
+  uploadMedia: (file: File) => Promise<MediaRef>;
+  composerPrefill: ComposerPrefillState | null;
+  setComposerPrefill: React.Dispatch<React.SetStateAction<{ text: string; nonce: number } | null>>;
+  lastUserText: string | undefined;
+  inputPrediction: ReturnType<typeof useSessionInputPrediction>;
+  composerReplyTo: MessageReplyQuote | null;
+  setMessageReplyTarget: React.Dispatch<React.SetStateAction<{ sessionId: string; quote: MessageReplyQuote } | null>>;
+  setSessionGoal: (input: {
+    objective: string;
+    tokenBudget: number | null;
+    creditBudget: string | null;
+    expectedStateRevision: number;
+  }) => Promise<void>;
+  transitionSessionGoal: (action: "pause" | "resume" | "complete" | "clear") => Promise<void>;
+  composerPrefs: ReturnType<typeof useLocalComposerPrefs>;
+  goalOpenNonce: number;
+  setGoalOpenNonce: React.Dispatch<React.SetStateAction<number>>;
+  handleCompactSession: (instructions?: string) => Promise<void>;
+  setContextHealthOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  modelPickerOpen: boolean;
+  setModelPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
+};
+
+function AppChatTimeline(props: AppChatViewportProps & { onOpenTopUp: () => void }) {
+  const { views, gated, loadingHistory, historySurface, activeId, retryHistory, historyError } = props;
+  if (gated) {
+    return (
+      <LazyBoundary fallback={<div className="flex flex-1 items-center justify-center p-8 text-meta text-faint">加载中…</div>}>
+        <views.AgentGate phase={props.gatePhase} onOpen={props.onGateOpen} onRetry={props.onGateCheck} onTopUp={props.onOpenTopUp} />
+      </LazyBoundary>
+    );
+  }
+  if (loadingHistory || historySurface === "skeleton") {
+    return <MessageListSkeleton slow={props.slowHistory} onRetry={activeId ? () => retryHistory(activeId) : undefined} />;
+  }
+  if (historySurface === "error") {
+    return (
+      <div className="mx-auto flex max-w-3xl flex-col gap-3 px-5 py-12" data-testid="session-history-error">
+        <Alert
+          tone="danger"
+          title="会话加载失败"
+          action={
+            activeId ? (
+              <button type="button" className="rounded-full bg-hover px-3 py-1.5 text-xs text-fg [@media(hover:none)]:min-h-11" onClick={() => retryHistory(activeId)}>
+                重试
+              </button>
+            ) : undefined
+          }
+        >
+          {historyError?.message || "加载失败，请重试。不会把已有会话显示成空白欢迎页。"}
+        </Alert>
+      </div>
+    );
+  }
+  if (props.showEmpty || historySurface === "empty") {
+    return (
+      <EmptyState
+        agent={props.agent}
+        userName={props.demo ? undefined : greetingName(props.user)}
+        onPrefill={(text) => props.setComposerPrefill({ text, nonce: Date.now() })}
+        onChangeAgent={() => props.setPickerOpen(true)}
+        onOpenGoal={props.demo ? undefined : () => props.setGoalOpenNonce(Date.now())}
+      />
+    );
+  }
+  if (props.demo) {
+    return (
+      <LazyBoundary fallback={null}>
+        <views.DemoMessageStream
+          messages={props.messages}
+          busy={props.busy}
+          streamText={props.streamText}
+          toolCards={props.toolCards}
+          onRegenerate={props.regenerate}
+        />
+      </LazyBoundary>
+    );
+  }
+  return (
+    <LazyBoundary fallback={<MessageListSkeleton slow={false} />}>
+      <AppChatLiveTimelineLazy
+        demo={props.demo}
+        activeId={activeId}
+        activeSess={props.activeSess}
+        teamLeaderActive={props.teamLeaderActive}
+        agentName={props.agent.name}
+        chatVersion={props.chat.version}
+        dispatchStatus={props.chat.dispatchStatus}
+        transport={props.chat.status.cls}
+        ratingCtx={props.ratingCtx}
+        cachedHistoryBannerVisible={props.cachedHistoryBannerVisible}
+        historyError={historyError}
+        historyLoading={props.historyLoading}
+        retryHistory={retryHistory}
+        wsMessages={props.wsMessages}
+        wsSending={props.wsSending}
+        transientNotice={props.transientNotice}
+        messageListArchive={props.messageListArchive}
+        cardCallbacks={props.cardCallbacks}
+        onRespondPermission={props.onRespondPermission}
+        chatScrollParent={props.chatScrollParent}
+        stickToBottomRef={props.stickToBottomRef}
+        messageListFind={props.messageListFind}
+      />
+    </LazyBoundary>
+  );
+}
+
+function AppChatHeaderBar(props: AppChatViewportProps & { onOpenTopUp: () => void }) {
+  const { demo, activeId, activeSess, agent, sessions, projects } = props;
+  const activeProjectId = sessions.find((s) => s.id === activeId)?.projectId;
+  const activeProject = activeProjectId ? projects.find((p) => p.id === activeProjectId) : undefined;
+  const isMainAgent = agent.id === "main";
+  return (
+    <>
+      <h1 className="sr-only">{activeSess?.title || "新对话"}</h1>
+      <ChatHeader
+        agent={agent}
+        sessionTitle={activeSess?.title}
+        onAgentClick={() => props.setPickerOpen(true)}
+        projectBreadcrumb={activeProject ? { chatName: activeProject.name } : null}
+        onOpenProjectScope={() => {
+          if (activeProjectId) props.openProject(activeProjectId);
+        }}
+        models={props.models}
+        lockedModels={props.lockedModels}
+        teamModeActive={!demo && props.teamMode && isMainAgent}
+        teamLeaderModelId={props.teamLeaderModelId}
+        onDisableTeamMode={() => props.setTeamMode(false)}
+        advisorModeActive={!demo && props.collabMode === "advisor" && isMainAgent}
+        advisorModelLabel={props.collabMode === "advisor" && isMainAgent ? props.collabUi.advisorModel : undefined}
+        onDisableAdvisorMode={() => props.setCollabMode("solo")}
+        sidebarCollapsed={props.collapsed}
+        onExpandSidebar={() => props.setCollapsed(false)}
+        onNew={props.handleNew}
+        onOpenMobileNav={() => props.setMobileNavOpen(true)}
+        onOpenFind={demo ? undefined : () => props.setFindOpen(true)}
+        onShare={demo ? undefined : () => props.setShareOpen(true)}
+        onToggleQuickAsk={props.gated ? undefined : () => props.setQuickAsk((s) => ({ ...s, open: !s.open, mounted: true }))}
+        quickAskOpen={props.quickAsk.open}
+        quickAskSending={props.quickAsk.sending}
+        onTogglePane={props.paneAvailable && !demo ? props.togglePane : undefined}
+        paneOpen={props.paneShown}
+        sessionUnreadCount={props.unreadCount}
+        subscriptionSummary={demo ? null : props.subscriptionSummary}
+        onOpenSubscription={demo ? undefined : props.onOpenTopUp}
+      />
+    </>
+  );
+}
+
+export function AppChatViewport(props: AppChatViewportProps) {
+  const { views, demo, auth, repo } = props;
+  const onOpenTopUp = () => {
+    props.openSettings("account");
+    props.setSubscribeOpenSignal((n) => n + 1);
+  };
+  return (
+    <>
+      <AppChatHeaderBar {...props} onOpenTopUp={onOpenTopUp} />
+      {!demo && auth && props.authRecoveryAvailable && (
+        <LazyBoundary fallback={null}>
+          <views.IdentityRecoveryNotice onRetry={props.retryBoot} />
+        </LazyBoundary>
+      )}
+      {!demo && repo.showBanner && repo.selection?.selected && (
+        <views.RepoStatusBanner
+          selection={repo.selection}
+          progressPct={repo.progressPct}
+          onDismiss={repo.dismissBanner}
+          onRetry={() => {
+            const sel = repo.selection;
+            if (sel?.selected) void repo.confirm(sel.owner, sel.repo, sel.branch);
+          }}
+        />
+      )}
+      <div
+        ref={props.bindChatScroll}
+        onScroll={props.onChatScroll}
+        onWheel={props.markUserChatScroll}
+        onTouchStart={props.beginDirectUserChatScroll}
+        onTouchMove={props.beginDirectUserChatScroll}
+        onTouchEnd={props.endDirectUserChatScroll}
+        onTouchCancel={props.endDirectUserChatScroll}
+        onPointerDown={props.beginDirectUserChatScroll}
+        onPointerUp={props.endDirectUserChatScroll}
+        onPointerCancel={(event) => {
+          if (event.pointerType !== "touch") props.endDirectUserChatScroll();
+        }}
+        onLostPointerCapture={(event) => {
+          if (event.pointerType !== "touch") props.endDirectUserChatScroll();
+        }}
+        onKeyDown={props.markUserChatScroll}
+        className="chat-scroll-area min-h-0 flex-1 overflow-y-auto overflow-x-hidden"
+        data-font-size={props.composerPrefs.fontSize}
+      >
+        <AppChatTimeline {...props} onOpenTopUp={onOpenTopUp} />
+      </div>
+      <AppChatComposerSection {...props} onOpenTopUp={onOpenTopUp} />
+    </>
+  );
+}

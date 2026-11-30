@@ -183,6 +183,11 @@ function SessionDisplay() {
                   detached: session ? isTurnDetached(session) : false,
                   progressHint: session?._turnProgressHint,
                   turnStatus: session?._turnStatus ?? null,
+                  settledCredits:
+                    session?._sendingInFlight &&
+                    session?._turnCredits?.clientMessageId === session?._activeClientMessageId
+                      ? session?._turnCredits?.settled
+                      : undefined,
                   agentName: '助手',
                 }
               : null

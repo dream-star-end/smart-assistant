@@ -8,8 +8,107 @@
  * write a terminal state. */
 
 import { spawnSync as spawnSyncDefault } from 'node:child_process'
-import { readdir, readFile } from 'node:fs/promises'
 import type { Readable } from 'node:stream'
+import { parseProcStatFull } from '@openclaude/protocol'
+import {
+  buildLiveProcView,
+  buildProcGraphFromEntries,
+  buildVerifyContextFromProcView,
+  collectTrackedPgids,
+  createProcProtectionGuard,
+  hasUnverifiedTrackedMember,
+  isTrackedGroupVerifiedAlive,
+  LIFECYCLE_CLASS_ENV,
+  matchesTurnReapEnviron,
+  mergeGroupMemberTicks,
+  parseNumericProcEntry,
+  parseProcStat,
+  readLinuxProcFilesAsync,
+  snapshotDescendantProcessGroups,
+  snapshotDescendantProcessGroupsAsync,
+  TURN_REAP_TAG_ENV,
+  walkDescendantProcessGraph,
+  type GroupVerifyContext,
+  type ProcessTreeOpts,
+  type ProcessTreeSnapshot,
+  type TrackedProcessGroupIdentity,
+} from './engine/processTreeSnapshot.js'
+
+export {
+  LIFECYCLE_CLASS_ENV,
+  parseProcStat,
+  snapshotDescendantProcessGroups,
+  snapshotDescendantProcessGroupsAsync,
+  TURN_REAP_TAG_ENV,
+  type ProcessTreeOpts,
+  type ProcessTreeSnapshot,
+  type TrackedProcessGroupIdentity,
+}
+
+function mergeSnapshotRootState(
+  a: ProcessTreeSnapshot,
+  b: ProcessTreeSnapshot,
+): { rootIdentity: TrackedProcessGroupIdentity | null; rootAlive: boolean } {
+  const aRoot = a.rootIdentity ?? null
+  const bRoot = b.rootIdentity ?? null
+  if (aRoot?.minStartTicks == null) {
+    return { rootIdentity: bRoot ?? aRoot, rootAlive: Boolean(b.rootAlive) }
+  }
+  const sameRoot = bRoot?.minStartTicks != null && aRoot.minStartTicks === bRoot.minStartTicks
+  return {
+    rootIdentity: sameRoot ? mergeGroupMemberTicks(aRoot, bRoot ?? undefined) : aRoot,
+    rootAlive: Boolean(sameRoot && b.rootAlive),
+  }
+}
+
+function mergeSnapshotDescendantGroupsStatic(
+  prevGroups: readonly TrackedProcessGroupIdentity[],
+  freshGroups: readonly TrackedProcessGroupIdentity[],
+  rootAlive: boolean,
+): TrackedProcessGroupIdentity[] {
+  const freshByPgid = new Map<number, TrackedProcessGroupIdentity>()
+  for (const g of freshGroups) freshByPgid.set(g.pgid, g)
+  const merged = new Map<number, TrackedProcessGroupIdentity>()
+  const prevSeen = new Set<number>()
+  for (const prevGroup of prevGroups) {
+    prevSeen.add(prevGroup.pgid)
+    const matchingFresh = freshByPgid.get(prevGroup.pgid)
+    if (matchingFresh && matchingFresh.minStartTicks === prevGroup.minStartTicks) {
+      merged.set(prevGroup.pgid, mergeGroupMemberTicks(prevGroup, matchingFresh))
+    }
+  }
+  for (const freshGroup of freshGroups) {
+    if (!prevSeen.has(freshGroup.pgid) && (rootAlive || freshGroup.provenByTurnTag)) {
+      merged.set(freshGroup.pgid, freshGroup)
+    }
+  }
+  return [...merged.values()]
+}
+
+export function mergeProcessTreeSnapshots(
+  a: ProcessTreeSnapshot | null | undefined,
+  b: ProcessTreeSnapshot | null | undefined,
+): ProcessTreeSnapshot | null {
+  if (!a || !b) return b ?? a ?? null
+  const rootPid = b.rootPid > 0 ? b.rootPid : a.rootPid
+  const turnReapTag = b.turnReapTag ?? a.turnReapTag
+  const { rootIdentity, rootAlive } = mergeSnapshotRootState(a, b)
+  const descendantGroups = mergeSnapshotDescendantGroupsStatic(
+    a.descendantGroups ?? [],
+    b.descendantGroups ?? [],
+    rootAlive,
+  )
+  return {
+    rootPid,
+    rootIdentity,
+    rootAlive,
+    ...(turnReapTag ? { turnReapTag } : {}),
+    ...(b.scanIncomplete ? { scanIncomplete: true } : {}),
+    descendantPgids: descendantGroups.map((g) => g.pgid),
+    descendantGroups,
+    descendantPids: [...new Set<number>([...a.descendantPids, ...b.descendantPids])],
+  }
+}
 
 type SignalTarget = {
   pid?: number | undefined
@@ -26,376 +125,153 @@ export type KillProcessGroupOpts = {
   ) => unknown
 }
 
-export interface ProcessTreeSnapshot {
-  readonly rootPid: number
-  /** Distinct escaped descendant PGIDs (excluding rootPid, PID <= 1, and gateway's own PGID). */
-  readonly descendantPgids: readonly number[]
-  /** Descendant PIDs (excluding rootPid, PID <= 1, gateway/parent PIDs, and detached oc-memory-mcp children). */
-  readonly descendantPids: readonly number[]
-}
-
-export interface ProcessTreeOpts {
-  platform?: NodeJS.Platform
-  selfPid?: number
-  selfPpid?: number
-  selfPgid?: number
-  /** Per-turn ownership tag (`OPENCLAUDE_TURN_REAP_TAG`) so orphaned escaped-PGID workers remain discoverable after rootPid exits. */
-  turnReapTag?: string
-  readProcDir?: () => string[]
-  readProcStat?: (pid: number) => string | null
-  readProcCmdline?: (pid: number) => string | null
-  readProcEnviron?: (pid: number) => string | null
-}
-
 export type KillProcessTreeOpts = KillProcessGroupOpts &
   ProcessTreeOpts & {
     /** Pre-captured descendant snapshot taken BEFORE sending SIGTERM. */
     snapshot?: ProcessTreeSnapshot | null
   }
 
-interface ParsedProcStat {
-  readonly pid: number
-  readonly comm: string
-  readonly ppid: number
-  readonly pgid: number
-}
-
-/**
- * Parse Linux `/proc/<pid>/stat`, safely handling comm names that contain spaces
- * or `)` by locating the LAST `)` before splitting state/ppid/pgrp.
- */
-export function parseProcStat(pid: number, raw: string | null | undefined): ParsedProcStat | null {
-  if (!raw) return null
-  const lparen = raw.indexOf('(')
-  const rparen = raw.lastIndexOf(')')
-  if (lparen < 0 || rparen <= lparen) return null
-  const comm = raw.slice(lparen + 1, rparen)
-  const rest = raw.slice(rparen + 1).trim().split(/\s+/)
-  if (rest.length < 3) return null
-  const ppid = Number.parseInt(rest[1]!, 10)
-  const pgid = Number.parseInt(rest[2]!, 10)
-  if (!Number.isFinite(ppid) || ppid < 0 || !Number.isFinite(pgid) || pgid <= 0) return null
-  return { pid, comm, ppid, pgid }
-}
-
-function isOcMemoryMcpProcess(comm: string, cmdline: string | null): boolean {
-  const commLower = comm.trim().toLowerCase()
-  if (commLower === 'oc-memory-mcp' || commLower.startsWith('oc-memory-mcp')) return true
-  if (!cmdline) return false
-  const parts = cmdline.split('\0').filter(Boolean)
-  for (let i = 0; i < Math.min(parts.length, 4); i += 1) {
-    const part = parts[i]!.toLowerCase()
-    if (/(?:^|[/\\])oc-memory-mcp(?:\.[cm]?js)?$/.test(part)) return true
+function buildSyncVerifyContextForKill(
+  opts: KillProcessTreeOpts | undefined,
+  snapshot: ProcessTreeSnapshot,
+): GroupVerifyContext {
+  const expectedTag = opts?.turnReapTag ?? snapshot.turnReapTag
+  if (!opts?.readProcStat) return { reader: null, expectedTag, scanDegraded: true }
+  const readStatFn = opts.readProcStat
+  const readDirFn = opts.readProcDir
+  const readEnvFn = opts.readProcEnviron
+  let dirReadFailed = !readDirFn
+  let rawEntries: string[] = []
+  if (readDirFn) {
+    try {
+      rawEntries = readDirFn()
+      if (rawEntries.length === 0) dirReadFailed = true
+    } catch (err) {
+      void err
+      dirReadFailed = true
+    }
   }
-  return (
-    parts.length === 1 &&
-    /(?:^|[\s/\\])oc-memory-mcp(?:\.[cm]?js)?(?=$|\s)/.test(parts[0]!.toLowerCase())
-  )
-}
-
-function parseNumericProcEntry(entry: string): number | null {
-  if (!/^\d+$/.test(entry)) return null
-  const pid = Number.parseInt(entry, 10)
-  return Number.isSafeInteger(pid) && pid > 1 ? pid : null
-}
-
-function buildProcGraphFromEntries(
-  entries: readonly string[],
-  readStat: (pid: number) => string | null,
-): { statsByPid: Map<number, ParsedProcStat>; childrenByPpid: Map<number, number[]> } {
-  const statsByPid = new Map<number, ParsedProcStat>()
-  const childrenByPpid = new Map<number, number[]>()
-  for (const entry of entries) {
-    const pid = parseNumericProcEntry(entry)
-    if (pid === null) continue
-    const parsed = parseProcStat(pid, readStat(pid))
-    if (!parsed) continue
-    statsByPid.set(pid, parsed)
-    const siblings = childrenByPpid.get(parsed.ppid)
-    if (siblings) siblings.push(pid)
-    else childrenByPpid.set(parsed.ppid, [pid])
+  const dirPids = rawEntries.map(parseNumericProcEntry).filter((x): x is number => x !== null)
+  const unreadablePids = new Set<number>()
+  for (const pid of dirPids) {
+    const raw = readStatFn(pid)
+    if (!raw || !parseProcStatFull(raw)) unreadablePids.add(pid)
   }
-  return { statsByPid, childrenByPpid }
-}
-
-function createProcProtectionGuard(
-  selfPid: number,
-  selfPpid: number,
-  selfPgid: number | undefined,
-): {
-  isProtectedPid: (pid: number) => boolean
-  isProtectedPgid: (pgid: number) => boolean
-} {
   return {
-    isProtectedPid: (pid: number) => pid <= 1 || pid === selfPid || pid === selfPpid,
-    isProtectedPgid: (pgid: number) =>
-      pgid <= 1 || pgid === selfPid || pgid === selfPpid || (selfPgid !== undefined && pgid === selfPgid),
+    reader: {
+      readProcStat: (pid) => {
+        const raw = readStatFn(pid)
+        return raw ? parseProcStatFull(raw) : null
+      },
+      listProcPids: () => dirPids,
+    },
+    expectedTag,
+    ...(unreadablePids.size > 0 ? { unreadablePids } : {}),
+    ...(dirReadFailed ? { scanDegraded: true } : {}),
+    ...(readEnvFn && expectedTag
+      ? { checkPidTurnTag: (pid: number) => matchesTurnReapEnviron(readEnvFn(pid), expectedTag) }
+      : {}),
   }
 }
 
-export const TURN_REAP_TAG_ENV = 'OPENCLAUDE_TURN_REAP_TAG'
-export const LIFECYCLE_CLASS_ENV = 'OPENCLAUDE_LIFECYCLE_CLASS'
-
-function hasSurvivableLifecycleEnviron(rawEnviron: string | null): boolean {
-  if (!rawEnviron) return false
-  for (const entry of rawEnviron.split('\0')) {
-    if (
-      entry === `${LIFECYCLE_CLASS_ENV}=managed_job` ||
-      entry === `${LIFECYCLE_CLASS_ENV}=daemon_service`
-    ) {
-      return true
-    }
+function resolveKillSelfPgid(
+  platform: NodeJS.Platform,
+  selfPid: number,
+  opts: KillProcessTreeOpts | undefined,
+): number | undefined {
+  if (opts?.selfPgid !== undefined) return opts.selfPgid
+  if (platform === 'linux' && opts?.readProcStat) {
+    return parseProcStat(selfPid, opts.readProcStat(selfPid))?.pgid
   }
-  return false
+  return undefined
 }
 
-function matchesTurnReapEnviron(rawEnviron: string | null, turnReapTag: string | undefined): boolean {
-  if (!rawEnviron || !turnReapTag) return false
-  if (hasSurvivableLifecycleEnviron(rawEnviron)) return false
-  const expected = `${TURN_REAP_TAG_ENV}=${turnReapTag}`
-  return rawEnviron.split('\0').includes(expected)
+function resolveKillSnapshot(pid: number | undefined, opts: KillProcessTreeOpts | undefined): ProcessTreeSnapshot {
+  if (opts?.snapshot) return opts.snapshot
+  if (typeof pid === 'number' && pid > 1) return snapshotDescendantProcessGroups(pid, opts)
+  return { rootPid: pid ?? 0, descendantPgids: [], descendantGroups: [], descendantPids: [] }
 }
 
-function enqueueDescendantChildren(input: {
-  curPid: number
-  rootPid: number
-  rootPgid: number
-  curIsMemoryMcp: boolean
-  children: readonly number[]
-  statsByPid: ReadonlyMap<number, ParsedProcStat>
-  readEnviron: (pid: number) => string | null
-  visited: Set<number>
-  descendantPids: number[]
-  descendantPgidSet: Set<number>
-  queue: number[]
-  isProtectedPid: (pid: number) => boolean
+function signalVerifiedDescendantGroups(input: {
+  groups: readonly TrackedProcessGroupIdentity[]
+  rootPid: number | undefined
+  platform: NodeJS.Platform
+  verifyCtx: GroupVerifyContext
   isProtectedPgid: (pgid: number) => boolean
-}): void {
-  for (const childPid of input.children) {
-    const childStat = input.statsByPid.get(childPid)
-    if (!childStat || input.visited.has(childPid) || input.isProtectedPid(childPid)) continue
-    if (input.curIsMemoryMcp && childStat.pgid !== input.rootPgid) continue
-    if (childStat.pgid !== input.rootPgid && hasSurvivableLifecycleEnviron(input.readEnviron(childPid))) {
+  groupKill: (pid: number, signal?: NodeJS.Signals | number) => boolean
+  signal: NodeJS.Signals
+}): TrackedProcessGroupIdentity[] {
+  if (input.platform === 'win32') return []
+  const surviving: TrackedProcessGroupIdentity[] = []
+  for (const group of input.groups) {
+    if (group.pgid === input.rootPid || input.isProtectedPgid(group.pgid)) continue
+    const verifiedAlive = input.platform !== 'linux' || isTrackedGroupVerifiedAlive(group, input.verifyCtx)
+    if (!verifiedAlive) {
+      if (input.platform === 'linux' && hasUnverifiedTrackedMember(group, input.verifyCtx)) {
+        surviving.push(group)
+      }
       continue
     }
-    input.visited.add(childPid)
-    input.descendantPids.push(childPid)
-    if (childStat.pgid !== input.rootPid && childStat.pgid !== input.rootPgid && !input.isProtectedPgid(childStat.pgid)) {
-      input.descendantPgidSet.add(childStat.pgid)
+    surviving.push(group)
+    try {
+      input.groupKill(-group.pgid, input.signal)
+    } catch (err) {
+      void err
     }
-    input.queue.push(childPid)
   }
+  return surviving
 }
 
-function seedTurnTaggedOrphanRoots(input: {
-  rootPid: number
-  rootPgid: number
-  turnReapTag: string | undefined
-  statsByPid: ReadonlyMap<number, ParsedProcStat>
-  readCmdline: (pid: number) => string | null
-  readEnviron: (pid: number) => string | null
-  visited: Set<number>
-  descendantPids: number[]
-  descendantPgidSet: Set<number>
-  queue: number[]
-  isProtectedPid: (pid: number) => boolean
-  isProtectedPgid: (pgid: number) => boolean
-}): void {
-  if (!input.turnReapTag) return
-  for (const stat of input.statsByPid.values()) {
-    if (input.visited.has(stat.pid) || input.isProtectedPid(stat.pid)) continue
-    const parentStat = input.statsByPid.get(stat.ppid)
-    if (
-      parentStat &&
-      stat.pgid !== input.rootPgid &&
-      isOcMemoryMcpProcess(parentStat.comm, input.readCmdline(parentStat.pid))
-    ) {
-      continue
-    }
-    if (!matchesTurnReapEnviron(input.readEnviron(stat.pid), input.turnReapTag)) continue
-    input.visited.add(stat.pid)
-    input.descendantPids.push(stat.pid)
-    if (stat.pgid !== input.rootPid && stat.pgid !== input.rootPgid && !input.isProtectedPgid(stat.pgid)) {
-      input.descendantPgidSet.add(stat.pgid)
-    }
-    input.queue.push(stat.pid)
-  }
-}
-
-function walkDescendantProcessGraph(input: {
-  rootPid: number
-  turnReapTag?: string
-  statsByPid: ReadonlyMap<number, ParsedProcStat>
-  childrenByPpid: ReadonlyMap<number, readonly number[]>
-  readCmdline: (pid: number) => string | null
-  readEnviron: (pid: number) => string | null
+function executeVerifiedKillWithContext(input: {
+  proc: SignalTarget
+  signal: NodeJS.Signals
+  opts: KillProcessTreeOpts | undefined
+  snapshot: ProcessTreeSnapshot
+  platform: NodeJS.Platform
   selfPid: number
   selfPpid: number
   selfPgid: number | undefined
+  verifyCtx: GroupVerifyContext
+  requireVerifiedRoot: boolean
 }): ProcessTreeSnapshot {
-  const { rootPid, turnReapTag, statsByPid, childrenByPpid, readCmdline, readEnviron, selfPid, selfPpid, selfPgid } = input
-  const empty: ProcessTreeSnapshot = { rootPid, descendantPgids: [], descendantPids: [] }
-  const { isProtectedPid, isProtectedPgid } = createProcProtectionGuard(selfPid, selfPpid, selfPgid)
+  const pid = input.proc.pid
+  const groupKill = input.opts?.kill ?? process.kill.bind(process)
+  const { isProtectedPgid } = createProcProtectionGuard(input.selfPid, input.selfPpid, input.selfPgid)
+  const rootVerifiedForSignal =
+    !input.requireVerifiedRoot || isTrackedGroupVerifiedAlive(input.snapshot.rootIdentity, input.verifyCtx)
+  const rootRetainedUnverified =
+    !rootVerifiedForSignal &&
+    input.platform === 'linux' &&
+    Boolean(input.snapshot.rootAlive && hasUnverifiedTrackedMember(input.snapshot.rootIdentity, input.verifyCtx))
 
-  const rootPgid = statsByPid.get(rootPid)?.pgid ?? rootPid
-  if (isProtectedPid(rootPid) || isProtectedPgid(rootPid) || isProtectedPgid(rootPgid)) return empty
-
-  const visited = new Set<number>([rootPid])
-  const queue: number[] = [rootPid]
-  const descendantPids: number[] = []
-  const descendantPgidSet = new Set<number>()
-
-  for (const stat of statsByPid.values()) {
-    if (stat.pgid === rootPid && !visited.has(stat.pid) && !isProtectedPid(stat.pid)) {
-      visited.add(stat.pid)
-      descendantPids.push(stat.pid)
-      queue.push(stat.pid)
-    }
+  if ((typeof pid !== 'number' || !isProtectedPgid(pid)) && rootVerifiedForSignal) {
+    killProcessGroup(input.proc, input.signal, input.opts)
   }
-  seedTurnTaggedOrphanRoots({
-    rootPid,
-    rootPgid,
-    turnReapTag,
-    statsByPid,
-    readCmdline,
-    readEnviron,
-    visited,
-    descendantPids,
-    descendantPgidSet,
-    queue,
-    isProtectedPid,
+
+  const survivingGroups = signalVerifiedDescendantGroups({
+    groups: input.snapshot.descendantGroups ?? [],
+    rootPid: pid,
+    platform: input.platform,
+    verifyCtx: input.verifyCtx,
     isProtectedPgid,
+    groupKill,
+    signal: input.signal,
   })
-
-  for (let head = 0; head < queue.length; head += 1) {
-    const curPid = queue[head]!
-    const curStat = statsByPid.get(curPid)
-    const curIsMemoryMcp =
-      curPid !== rootPid && curStat !== undefined && isOcMemoryMcpProcess(curStat.comm, readCmdline(curPid))
-    enqueueDescendantChildren({
-      curPid,
-      rootPid,
-      rootPgid,
-      curIsMemoryMcp,
-      children: childrenByPpid.get(curPid) ?? [],
-      statsByPid,
-      readEnviron,
-      visited,
-      descendantPids,
-      descendantPgidSet,
-      queue,
-      isProtectedPid,
-      isProtectedPgid,
-    })
-  }
-
-  return { rootPid, descendantPgids: [...descendantPgidSet], descendantPids }
-}
-
-/**
- * Synchronous process-tree snapshot over injected `/proc` readers (used by deterministic
- * unit fixtures and pre-captured snapshots). Production `/proc` I/O uses
- * `snapshotDescendantProcessGroupsAsync` to avoid blocking the Node event loop.
- */
-export function snapshotDescendantProcessGroups(
-  rootPid: number,
-  opts?: ProcessTreeOpts,
-): ProcessTreeSnapshot {
-  const empty: ProcessTreeSnapshot = { rootPid, descendantPgids: [], descendantPids: [] }
-  if (!Number.isInteger(rootPid) || rootPid <= 1 || !opts?.readProcDir) return empty
-  const readStat = opts.readProcStat ?? (() => null)
-  const readCmdline = opts.readProcCmdline ?? (() => null)
-  const readEnviron = opts.readProcEnviron ?? (() => null)
-  const selfPid = opts.selfPid ?? process.pid
-  const selfPpid = opts.selfPpid ?? process.ppid
-  const { statsByPid, childrenByPpid } = buildProcGraphFromEntries(opts.readProcDir(), readStat)
-  const selfPgid = opts.selfPgid ?? statsByPid.get(selfPid)?.pgid ?? parseProcStat(selfPid, readStat(selfPid))?.pgid
-  return walkDescendantProcessGraph({
-    rootPid,
-    turnReapTag: opts.turnReapTag,
-    statsByPid,
-    childrenByPpid,
-    readCmdline,
-    readEnviron,
-    selfPid,
-    selfPpid,
-    selfPgid,
-  })
-}
-
-/**
- * Non-blocking async Linux `/proc` snapshot of all descendant PIDs & escaped PGIDs
- * of `rootPid` (plus any orphaned turn-tagged workers) while preserving survivable jobs.
- */
-export async function snapshotDescendantProcessGroupsAsync(
-  rootPid: number,
-  opts?: ProcessTreeOpts,
-): Promise<ProcessTreeSnapshot> {
-  if (opts?.readProcDir) return snapshotDescendantProcessGroups(rootPid, opts)
-  const empty: ProcessTreeSnapshot = { rootPid, descendantPgids: [], descendantPids: [] }
-  const platform = opts?.platform ?? process.platform
-  if (platform !== 'linux' || !Number.isInteger(rootPid) || rootPid <= 1) return empty
-
-  const entries = await readdir('/proc').catch(() => [] as string[])
-  if (entries.length === 0) return empty
-  const pids: number[] = []
-  for (const entry of entries) {
-    const pid = parseNumericProcEntry(entry)
-    if (pid !== null) pids.push(pid)
-  }
-
-  const statTexts = new Map<number, string>()
-  const cmdlineTexts = new Map<number, string>()
-  const environTexts = new Map<number, string>()
-  const needEnviron = Boolean(opts?.turnReapTag)
-  await Promise.all(
-    pids.map(async (pid) => {
-      const statRaw = await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => null)
-      if (!statRaw) return
-      statTexts.set(pid, statRaw)
-      const cmdRaw = await readFile(`/proc/${pid}/cmdline`, 'utf8').catch(() => null)
-      if (cmdRaw !== null) cmdlineTexts.set(pid, cmdRaw)
-      if (needEnviron) {
-        const envRaw = await readFile(`/proc/${pid}/environ`, 'utf8').catch(() => null)
-        if (envRaw !== null) environTexts.set(pid, envRaw)
-      }
-    }),
-  )
-
-  const selfPid = opts?.selfPid ?? process.pid
-  const selfPpid = opts?.selfPpid ?? process.ppid
-  const { statsByPid, childrenByPpid } = buildProcGraphFromEntries(
-    entries,
-    (pid) => statTexts.get(pid) ?? null,
-  )
-  const selfPgid = opts?.selfPgid ?? statsByPid.get(selfPid)?.pgid
-  return walkDescendantProcessGraph({
-    rootPid,
-    turnReapTag: opts?.turnReapTag,
-    statsByPid,
-    childrenByPpid,
-    readCmdline: (pid) => cmdlineTexts.get(pid) ?? null,
-    readEnviron: opts?.readProcEnviron ?? ((pid) => environTexts.get(pid) ?? null),
-    selfPid,
-    selfPpid,
-    selfPgid,
-  })
-}
-
-export function mergeProcessTreeSnapshots(
-  a: ProcessTreeSnapshot | null | undefined,
-  b: ProcessTreeSnapshot | null | undefined,
-): ProcessTreeSnapshot | null {
-  if (!a && !b) return null
-  if (!a) return b!
-  if (!b) return a
-  const rootPid = b.rootPid > 0 ? b.rootPid : a.rootPid
-  const pgids = new Set<number>([...a.descendantPgids, ...b.descendantPgids])
-  const pids = new Set<number>([...a.descendantPids, ...b.descendantPids])
+  const { scanIncomplete: _prevInc, ...snapBase } = input.snapshot
+  const nextIncomplete =
+    input.platform === 'linux' &&
+    Boolean(
+      input.verifyCtx.scanDegraded ||
+        (input.verifyCtx.expectedTag && (input.verifyCtx.unreadablePids?.size ?? 0) > 0),
+    )
   return {
-    rootPid,
-    descendantPgids: [...pgids],
-    descendantPids: [...pids],
+    ...snapBase,
+    rootAlive: input.requireVerifiedRoot
+      ? rootVerifiedForSignal || rootRetainedUnverified
+      : input.snapshot.rootAlive,
+    ...(nextIncomplete ? { scanIncomplete: true } : {}),
+    descendantGroups: survivingGroups,
+    descendantPgids: survivingGroups.map((g) => g.pgid),
   }
 }
 
@@ -406,43 +282,104 @@ export function killProcessTree(
 ): ProcessTreeSnapshot {
   const pid = proc.pid
   const platform = opts?.platform ?? process.platform
-  const groupKill = opts?.kill ?? process.kill.bind(process)
   const selfPid = opts?.selfPid ?? process.pid
   const selfPpid = opts?.selfPpid ?? process.ppid
-  const selfPgid =
-    opts?.selfPgid ??
-    (platform === 'linux' && typeof selfPid === 'number' && opts?.readProcStat
-      ? parseProcStat(selfPid, opts.readProcStat(selfPid))?.pgid
-      : undefined)
+  const selfPgid = resolveKillSelfPgid(platform, selfPid, opts)
+  const snapshot = resolveKillSnapshot(pid, opts)
+  const verifyCtx = platform === 'linux' ? buildSyncVerifyContextForKill(opts, snapshot) : { reader: null }
+  const requireVerifiedRoot = platform === 'linux' && Boolean(opts?.snapshot || opts?.readProcStat)
+  return executeVerifiedKillWithContext({
+    proc,
+    signal,
+    opts,
+    snapshot,
+    platform,
+    selfPid,
+    selfPpid,
+    selfPgid,
+    verifyCtx,
+    requireVerifiedRoot,
+  })
+}
 
-  const snapshot =
-    opts?.snapshot ??
-    (typeof pid === 'number' && pid > 1
-      ? snapshotDescendantProcessGroups(pid, opts)
-      : { rootPid: pid ?? 0, descendantPgids: [], descendantPids: [] })
-
-  const isProtectedTarget = (id: number): boolean =>
-    id <= 1 ||
-    id === selfPid ||
-    id === selfPpid ||
-    (selfPgid !== undefined && id === selfPgid)
-
-  if (typeof pid !== 'number' || !isProtectedTarget(pid)) {
-    killProcessGroup(proc, signal, opts)
+/**
+ * Async Linux-safe process-tree signal sender that ALWAYS re-reads live `/proc`
+ * identity right before sending `SIGTERM` / `SIGKILL`, never trusting stale views.
+ */
+export async function killProcessTreeAsync(
+  proc: SignalTarget,
+  signal: NodeJS.Signals,
+  opts?: KillProcessTreeOpts,
+): Promise<ProcessTreeSnapshot> {
+  const platform = opts?.platform ?? process.platform
+  if (opts?.readProcStat || platform !== 'linux') {
+    const refreshed =
+      typeof proc.pid === 'number' && proc.pid > 1 && opts?.readProcDir
+        ? snapshotDescendantProcessGroups(proc.pid, { ...opts, prevSnapshot: opts.snapshot })
+        : opts?.snapshot
+    return killProcessTree(proc, signal, { ...opts, snapshot: refreshed })
   }
-
-  if (platform !== 'win32') {
-    for (const pgid of snapshot.descendantPgids) {
-      if (pgid === pid || isProtectedTarget(pgid)) continue
-      try {
-        groupKill(-pgid, signal)
-      } catch (err) {
-        void err
-      }
-    }
-  }
-
-  return snapshot
+  const pid = proc.pid
+  const expectedTag = opts?.turnReapTag ?? opts?.snapshot?.turnReapTag
+  const needEnviron = Boolean(expectedTag)
+  const trackedPgids = collectTrackedPgids(pid, opts?.snapshot)
+  const { entries, statTexts, cmdlineTexts, environTexts, unreadablePids, scanDegraded } =
+    await readLinuxProcFilesAsync(needEnviron, trackedPgids)
+  const selfPid = opts?.selfPid ?? process.pid
+  const selfPpid = opts?.selfPpid ?? process.ppid
+  const { statsByPid, childrenByPpid, verifiedStatsByPid } = buildProcGraphFromEntries(
+    entries,
+    (p) => statTexts.get(p) ?? null,
+    unreadablePids,
+  )
+  const selfPgid = opts?.selfPgid ?? statsByPid.get(selfPid)?.pgid
+  const baseSnapshot =
+    typeof pid === 'number' && pid > 1 && entries.length > 0 && !scanDegraded
+      ? walkDescendantProcessGraph({
+          rootPid: pid,
+          turnReapTag: expectedTag,
+          prevSnapshot: opts?.snapshot,
+          statsByPid,
+          childrenByPpid,
+          verifiedStatsByPid,
+          unreadablePids,
+          scanDegraded,
+          readCmdline: (p) => cmdlineTexts.get(p) ?? null,
+          readEnviron: (p) => environTexts.get(p) ?? null,
+          environAvailable: needEnviron,
+          selfPid,
+          selfPpid,
+          selfPgid,
+        })
+      : (opts?.snapshot ?? {
+          rootPid: pid ?? 0,
+          ...(expectedTag ? { turnReapTag: expectedTag } : {}),
+          descendantPgids: [],
+          descendantGroups: [],
+          descendantPids: [],
+        })
+  const liveProcView = buildLiveProcView(
+    statsByPid,
+    verifiedStatsByPid,
+    (p) => environTexts.get(p) ?? null,
+    expectedTag,
+    needEnviron,
+    unreadablePids,
+    scanDegraded || entries.length === 0,
+  )
+  const verifyCtx = buildVerifyContextFromProcView(liveProcView, expectedTag)
+  return executeVerifiedKillWithContext({
+    proc,
+    signal,
+    opts,
+    snapshot: baseSnapshot,
+    platform,
+    selfPid,
+    selfPpid,
+    selfPgid,
+    verifyCtx,
+    requireVerifiedRoot: true,
+  })
 }
 
 export function shutdownTimeoutMs(name: string, fallback: number): number {

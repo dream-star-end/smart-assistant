@@ -137,4 +137,14 @@ describe("splitLiveMarkdown (OCV5-421)", () => {
     expect(hasStatefulBlock("> ```options\n> {}\n> ```")).toBe(true);
     expect(hasStatefulBlock("- 选项：\n\n    ```options\n    {}\n    ```")).toBe(true);
   });
+
+  test("never cuts inside <details> … </details> across blank-separated paragraphs, and treats <details> as stateful", () => {
+    const details = `<details> <summary>核验证据</summary>\n\n${para(1)}\n\n${para(2)}\n\n${para(3)}\n</details>`;
+    const text = `${para(0)}\n\n${details}\n\n${para(4)}\n\n${para(5)}`;
+    const parts = splitLiveMarkdown(text, 200);
+    expect(parts.join("")).toBe(text);
+    expect(parts.some((p) => p.includes("<details>") && p.includes("</details>"))).toBe(true);
+    expect(hasStatefulBlock(details)).toBe(true);
+    expect(hasStatefulBlock("<details>这些显示是啥")).toBe(false);
+  });
 });
