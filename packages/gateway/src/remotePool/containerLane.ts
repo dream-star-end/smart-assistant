@@ -69,7 +69,7 @@ import { RemoteObservationGate } from './observationGate.js'
 import {
   createDefaultLaneBroker,
   invokeExternalBrokerTransport,
-  isAllowedInReadOnlyTurn,
+  isAllowedInReadOnlyTurn, isEffectiveSwarmReadOnlyTurn,
   resolveSelfhostRemoteLaneBroker,
   type ExternalCapabilityTokenSupplier,
   type RemoteLaneToolBroker,
@@ -1512,7 +1512,7 @@ export class RemoteContainerLane {
       'REMOTE_TOOLHOST_CLOSED',
     )
 
-    if (turn.readOnly && !isAllowedInReadOnlyTurn(clientToolName, req.arguments)) {
+    if (isEffectiveSwarmReadOnlyTurn(turn.readOnly, this.opts.sessionKey) && !isAllowedInReadOnlyTurn(clientToolName, req.arguments, { sessionKey: this.opts.sessionKey })) {
       const result: Cc5ToolResult = {
         content: [{ type: 'text', text: `Tool ${clientToolName} is disabled in read-only mode.` }],
         isError: true,
@@ -1581,7 +1581,7 @@ export class RemoteContainerLane {
               authorityTurnId: admitted.authorityTurnId,
               turnKey: admitted.turnKey,
               nativeSessionUuid: toHostSessionUuid(this.binding.operationId, req.nativeSessionId),
-              readOnly: turn.readOnly,
+              readOnly: isEffectiveSwarmReadOnlyTurn(turn.readOnly, this.opts.sessionKey),
             })
           : await host!.execute(clientToolName, req.arguments, {
               nativeSessionId: toHostSessionUuid(this.binding.operationId, req.nativeSessionId),

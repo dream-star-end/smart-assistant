@@ -19,13 +19,26 @@ import type { AgentDef, AgentsConfig } from '@openclaude/storage'
 import { listClientSessions } from '@openclaude/storage'
 import type { GatewayStreamEvent } from './ccbMessageParser.js'
 import { normalizeSwarmToolName } from './engine/antigravitySwarmWatcher.js'
+import { resolveSlashPlaybookPolicy } from './engine/swarmPlaybookExpand.js'
 import { checkToken } from './auth.js'
 import { probeEnvFacts } from './envProbe.js'
+import { acquireDelegateRemoteLane, releaseDelegateRemoteLaneSession } from './delegateRemoteLane.js'
+import type { RemoteSwarmWarmSessionProof } from './remoteSwarm/types.js'
 import {
-  acquireDelegateRemoteLane,
-  releaseDelegateRemoteLaneSession,
-} from './delegateRemoteLane.js'
+  type ActiveLaneScopeStore,
+  type WorkerTurnMetricsAccumulator,
+  acquireContinuableOrRotatedWorkerLane,
+  canEnforceReadOnlyWorkerSession,
+  capWorkerToolsets,
+  countActiveLaneScopes,
+  finalizeWorkerTurnLease,
+  handleWorkerSubmitEvent,
+  isWorkerTurnAcceptedAndContinuable,
+  releaseTrackedWorkerSessionScopes,
+  removeActiveLaneScope,
+} from './remoteSwarmWorkerLane.js'
 import {
+  REMOTE_SWARM_RECOVERY_FAILED,
   RemoteSwarmRuntime,
   type RemoteSwarmWorkerExecutor,
   type RemoteSwarmWorkerTurnInput,
@@ -36,6 +49,7 @@ import {
   setDefaultRemoteSwarmRuntimeFactory,
 } from './remoteSwarmRuntime.js'
 import type { SessionManager } from './sessionManager.js'
+import { getSwarmPlaybook } from './swarmCommand.js'
 import { isEngineLocalTurnExempt } from './modelAuthority.js'
 import { resolveGuardMode } from './agentEfficiencyGuard.js'
 import {
@@ -45,7 +59,7 @@ import {
   type ToolBrokerApprovalCardContext,
 } from './toolBrokerRuntime.js'
 
-export { REMOTE_SWARM_LOCAL_PREFIX, setDefaultRemoteSwarmRuntimeFactory, GatewayToolBrokerRuntime }
+export { REMOTE_SWARM_LOCAL_PREFIX, REMOTE_SWARM_RECOVERY_FAILED, setDefaultRemoteSwarmRuntimeFactory, GatewayToolBrokerRuntime }
 export type {
   RemoteSwarmRuntime,
   GatewayToolBrokerRuntimeOptions,
@@ -86,17 +100,7 @@ function isLoopbackAddress(addr: string | undefined): boolean {
   return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1'
 }
 
-/** Intersect optional toolset ceilings so a worker can NEVER exceed its coordinator's toolset scope. */
-export function capWorkerToolsets(
-  parentAgentToolsets: readonly string[] | undefined,
-  sessionAllowedToolsets: readonly string[] | undefined,
-): string[] | undefined {
-  if (parentAgentToolsets === undefined && sessionAllowedToolsets === undefined) return undefined
-  if (parentAgentToolsets === undefined) return [...sessionAllowedToolsets!]
-  if (sessionAllowedToolsets === undefined) return [...parentAgentToolsets]
-  const allowedSet = new Set(sessionAllowedToolsets)
-  return parentAgentToolsets.filter((t) => allowedSet.has(t))
-}
+export { capWorkerToolsets }
 
 export async function handleRemoteSwarmLocal(input: {
   method: string
@@ -171,47 +175,88 @@ export async function handleRemoteSwarmLocal(input: {
   }
 }
 
+
+function buildWorkerUsageAttribution(
+  workerName: string,
+  parent: { peerId?: string | null; _currentTurnKey?: string | null } | undefined,
+): {
+  mode: 'delegate'
+  delegateAgentId: string
+  parentSessionId?: string
+  parentTurnKey?: string
+} {
+  return {
+    mode: 'delegate',
+    delegateAgentId: `swarm:${workerName}`,
+    ...(parent?.peerId ? { parentSessionId: parent.peerId } : {}),
+    ...(parent?._currentTurnKey ? { parentTurnKey: parent._currentTurnKey } : {}),
+  }
+}
+
+function buildCompletedWorkerTurnResult(input: {
+  acc: WorkerTurnMetricsAccumulator
+  keepWarm: boolean
+  effectiveSessionKey: string
+  canonicalModel: string
+  readOnly: boolean | undefined
+  workspaceCwd: string
+  operationId: string
+  generation: string | undefined
+}): RemoteSwarmWorkerTurnResult {
+  const { acc, keepWarm } = input
+  const warmProof: RemoteSwarmWarmSessionProof | null = keepWarm
+    ? {
+        sessionKey: input.effectiveSessionKey,
+        model: input.canonicalModel,
+        readOnly: Boolean(input.readOnly),
+        workspaceCwd: input.workspaceCwd,
+        operationId: input.operationId,
+        generation: input.generation,
+      }
+    : null
+  return {
+    text: acc.output,
+    ...(acc.turnError ? { error: acc.turnError } : {}),
+    warmSession: warmProof,
+    inputTokens: acc.inputTokens,
+    outputTokens: acc.outputTokens,
+    ...(acc.cacheReadTokens > 0 ? { cacheReadTokens: acc.cacheReadTokens } : {}),
+    ...(acc.thinkingTokens > 0 ? { thinkingTokens: acc.thinkingTokens } : {}),
+  }
+}
+
 export function createGatewayRemoteSwarmExecutor(deps: {
   sessions: SessionManager
   resolveAgent: (agentId: string) => Promise<AgentDef | null> | AgentDef | null
   log: { warn: (msg: string, fields?: Record<string, unknown>) => void }
 }): RemoteSwarmWorkerExecutor {
-  /** Maps active worker sessionKey -> exact Master lane scope for generation-safe release. */
-  const activeLaneScopes = new Map<string, { operationId: string; generation?: string }>()
+  /** Maps worker sessionKey -> all unreleased Master `(operationId, generation)` scopes. */
+  const activeLaneScopes: ActiveLaneScopeStore = new Map()
 
   return {
+    getActiveLaneScopeCount: () => countActiveLaneScopes(activeLaneScopes),
     async runWorkerTurn(input: RemoteSwarmWorkerTurnInput): Promise<RemoteSwarmWorkerTurnResult> {
       let emittedErrorTelemetry = false
       const reportErrorTelemetry = (errMsg: string): void => {
         if (emittedErrorTelemetry || !errMsg) return
         emittedErrorTelemetry = true
-        input.onTelemetry({
-          type: 'ERROR',
-          status: 'ERROR',
-          error: errMsg,
-        })
+        input.onTelemetry({ type: 'ERROR', status: 'ERROR', error: errMsg })
       }
       const failEarly = (errMsg: string): RemoteSwarmWorkerTurnResult => {
         reportErrorTelemetry(errMsg)
-        return { text: '', error: errMsg }
+        return { text: '', error: errMsg, warmSession: null }
       }
 
-      if (input.signal.aborted) {
-        return failEarly('aborted before start')
-      }
-
+      if (input.signal.aborted) return failEarly('aborted before start')
       const parent = deps.sessions.getByKey(input.coordinatorSessionKey)
       const effectiveAgentId = (parent?.agentId ?? input.parentAgentId ?? '').trim()
-      if (!effectiveAgentId) {
-        return failEarly('missing parent agent identity for swarm worker')
-      }
-
+      if (!effectiveAgentId) return failEarly('missing parent agent identity for swarm worker')
       const parentAgent = await deps.resolveAgent(effectiveAgentId)
-      if (!parentAgent) {
-        return failEarly(`parent agent not found: ${effectiveAgentId}`)
-      }
-      const cappedToolsets = capWorkerToolsets(parentAgent.toolsets, input.allowedToolsets)
-      // Fail closed on empty intersection BEFORE acquiring a lane: `SubprocessRunner` treats `[]` as unfiltered (B5).
+      if (!parentAgent) return failEarly(`parent agent not found: ${effectiveAgentId}`)
+
+      const cappedToolsets = capWorkerToolsets(parentAgent.toolsets, input.allowedToolsets, {
+        readOnly: input.readOnly,
+      })
       if (
         (parentAgent.toolsets !== undefined || input.allowedToolsets !== undefined) &&
         cappedToolsets !== undefined &&
@@ -219,30 +264,18 @@ export function createGatewayRemoteSwarmExecutor(deps: {
       ) {
         return failEarly('worker toolset intersection with parent coordinator is empty')
       }
-      if (input.signal.aborted) {
-        return failEarly('aborted during agent resolution')
-      }
+      if (input.signal.aborted) return failEarly('aborted during agent resolution')
 
-      const acquired = await acquireDelegateRemoteLane({
-        sessionKey: input.workerSessionKey,
-        model: input.model,
-        agentId: effectiveAgentId,
-        delegateAgentId: `swarm:${input.workerName}`,
-        ...(parent?._currentTurnKey ? { parentTurnKey: parent._currentTurnKey } : {}),
-        ...(parent?.peerId ? { parentSessionId: parent.peerId } : {}),
-        log: deps.log,
+      const laneRes = await acquireContinuableOrRotatedWorkerLane({
+        sessions: deps.sessions, input, effectiveAgentId, parent, activeLaneScopes, acquireLane: acquireDelegateRemoteLane, log: deps.log,
       })
-      if (!acquired.ok) {
-        return failEarly(`远端蜂群成员车道申请失败（${acquired.code}）: ${acquired.reason}`)
-      }
-      const lease = acquired.lease
-      activeLaneScopes.set(input.workerSessionKey, {
-        operationId: lease.operationId,
-        generation: lease.generation,
-      })
+      if (!laneRes.ok) return failEarly(laneRes.error)
+      const { lease, sessionKey: effectiveSessionKey, prompt: effectivePrompt } = laneRes
       if (input.signal.aborted) {
-        await lease.release({ outcome: 'interrupted', releaseLane: true })
-        activeLaneScopes.delete(input.workerSessionKey)
+        const rel = await lease.release({ outcome: 'interrupted', releaseLane: true })
+        if (rel.released || rel.state === 'mismatch' || rel.state === 'not_found') {
+          removeActiveLaneScope(activeLaneScopes, effectiveSessionKey, { operationId: lease.operationId, generation: lease.generation })
+        }
         return failEarly('aborted during lane acquisition')
       }
 
@@ -251,22 +284,22 @@ export function createGatewayRemoteSwarmExecutor(deps: {
         model: lease.canonicalModel,
         ...(cappedToolsets !== undefined ? { toolsets: cappedToolsets } : {}),
       }
-      const coordSlug = createHash('sha256')
-        .update(input.coordinatorSessionKey, 'utf8')
+      const sessionSlug = createHash('sha256')
+        .update(`${input.coordinatorSessionKey}\n${effectiveSessionKey}`, 'utf8')
         .digest('hex')
-        .slice(0, 12)
-      const workerPeerId = `${coordSlug}_${input.workerName.replace(/[^A-Za-z0-9_-]/g, '_')}_r${input.workerTurnSeq}_${input.workerTurnNonce}`
-
-      let output = ''
-      let turnError: string | undefined
-      let inputTokens = 0
-      let outputTokens = 0
-      let cacheReadTokens = 0
-      let thinkingTokens = 0
+        .slice(0, 16)
+      const workerPeerId = `rsw_${sessionSlug}_${input.workerName.replace(/[^A-Za-z0-9_-]/g, '_')}`
+      const acc: WorkerTurnMetricsAccumulator = {
+        output: '', inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, thinkingTokens: 0,
+      }
+      const hadPreExistingSession = Boolean(deps.sessions.getByKey(effectiveSessionKey))
+      let turnsBeforeSubmit = 0
+      let submitAttempted = false
+      let submitResolvedCleanly = false
 
       try {
         const session = await deps.sessions.getOrCreate({
-          sessionKey: input.workerSessionKey,
+          sessionKey: effectiveSessionKey,
           agent: workerAgent,
           model: lease.canonicalModel,
           executionAuthority: {
@@ -284,78 +317,28 @@ export function createGatewayRemoteSwarmExecutor(deps: {
           parentSessionKey: input.coordinatorSessionKey,
           title: `[swarm:${input.workerName}]`,
           delegationDepth: 1,
-          usageAttribution: {
-            mode: 'delegate',
-            delegateAgentId: `swarm:${input.workerName}`,
-            ...(parent?.peerId ? { parentSessionId: parent.peerId } : {}),
-            ...(parent?._currentTurnKey ? { parentTurnKey: parent._currentTurnKey } : {}),
-          },
+          usageAttribution: buildWorkerUsageAttribution(input.workerName, parent),
         })
+        turnsBeforeSubmit = typeof session.turns === 'number' ? session.turns : 0
 
-        // Re-check abort AFTER async getOrCreate and BEFORE registering listener / submitting (IMPORTANT 7).
-        if (input.signal.aborted) {
-          turnError = 'aborted before submit'
-          reportErrorTelemetry(turnError)
+        if (input.readOnly && !canEnforceReadOnlyWorkerSession(session)) {
+          acc.turnError = 'SWARM_READ_ONLY_ISOLATION_UNSUPPORTED: worker runner cannot enforce hard read-only isolation'
+          reportErrorTelemetry(acc.turnError)
+        } else if (input.signal.aborted) {
+          acc.turnError = 'aborted before submit'
+          reportErrorTelemetry(acc.turnError)
         } else {
+          ;(session.runner as { setReadOnly?: (ro: boolean) => void }).setReadOnly?.(Boolean(input.readOnly))
           const onAbort = () => {
-            try {
-              session.runner.interrupt?.('user')
-            } catch {
-              /* ignore */
-            }
+            try { session.runner.interrupt?.('user') } catch (err) { void err }
           }
           input.signal.addEventListener('abort', onAbort, { once: true })
-
           try {
+            submitAttempted = true
             await deps.sessions.submit(
               session,
-              input.prompt,
-              (ev) => {
-                if (ev.kind === 'block' && ev.block.kind === 'text') {
-                  output += ev.block.text
-                } else if (ev.kind === 'block' && ev.block.kind === 'tool_use') {
-                  input.onTelemetry({
-                    type: 'TOOL_CALL',
-                    status: 'ACTIVE',
-                    toolName: normalizeSwarmToolName(ev.block.toolName),
-                    toolArgs:
-                      ev.block.inputJson && typeof ev.block.inputJson === 'object'
-                        ? (ev.block.inputJson as Record<string, unknown>)
-                        : {},
-                  })
-                } else if (ev.kind === 'usage') {
-                  const inTok = ev.usage.inputTokens ?? 0
-                  const outTok = ev.usage.outputTokens ?? 0
-                  const cacheReadTok = ev.usage.cacheReadTokens ?? 0
-                  const extraUsage = ev.usage as {
-                    thinkingTokens?: unknown
-                    thoughtsTokens?: unknown
-                  }
-                  const thinkingTok =
-                    typeof extraUsage.thinkingTokens === 'number' &&
-                    Number.isFinite(extraUsage.thinkingTokens)
-                      ? Math.max(0, Math.floor(extraUsage.thinkingTokens))
-                      : typeof extraUsage.thoughtsTokens === 'number' &&
-                          Number.isFinite(extraUsage.thoughtsTokens)
-                        ? Math.max(0, Math.floor(extraUsage.thoughtsTokens))
-                        : 0
-                  inputTokens += inTok
-                  outputTokens += outTok
-                  cacheReadTokens += cacheReadTok
-                  thinkingTokens += thinkingTok
-                  input.onTelemetry({
-                    type: 'PLANNER_RESPONSE',
-                    status: 'DONE',
-                    inputTokens: inTok,
-                    outputTokens: outTok,
-                    ...(cacheReadTok > 0 ? { cacheReadTokens: cacheReadTok } : {}),
-                    ...(thinkingTok > 0 ? { thinkingTokens: thinkingTok } : {}),
-                  })
-                } else if (ev.kind === 'error') {
-                  turnError = ev.error
-                  reportErrorTelemetry(ev.error)
-                }
-              },
+              effectivePrompt,
+              (ev) => handleWorkerSubmitEvent(ev, acc, input, reportErrorTelemetry),
               input.effort,
               lease.canonicalModel,
               lease.billingRequestId,
@@ -363,63 +346,61 @@ export function createGatewayRemoteSwarmExecutor(deps: {
               undefined,
               {
                 modelAuthority: lease.turnModelAuthority,
+                ...(input.readOnly ? { readOnly: true } : {}),
               },
             )
+            submitResolvedCleanly = true
           } finally {
             input.signal.removeEventListener('abort', onAbort)
           }
         }
       } catch (err) {
-        turnError = turnError ?? (err instanceof Error ? err.message : String(err))
-        reportErrorTelemetry(turnError)
-      } finally {
-        const rel = await lease.release({
-          outcome: input.signal.aborted
-            ? 'interrupted'
-            : turnError
-              ? 'executed_error'
-              : 'completed',
-          releaseLane: true,
-        })
-        // Retain unconfirmed release scope so subsequent cleanup/retry can still release it (I2).
-        if (rel.released || rel.state === 'mismatch' || rel.state === 'not_found') {
-          activeLaneScopes.delete(input.workerSessionKey)
-        }
-        await deps.sessions.destroySession(input.workerSessionKey).catch(() => {})
+        acc.turnError = acc.turnError ?? (err instanceof Error ? err.message : String(err))
+        reportErrorTelemetry(acc.turnError)
       }
 
-      if (turnError) {
-        reportErrorTelemetry(turnError)
-      }
+      const keepWarm = isWorkerTurnAcceptedAndContinuable({
+        submitResolvedCleanly, aborted: input.signal.aborted, acc,
+        sessions: deps.sessions, effectiveSessionKey, turnsBeforeSubmit,
+      })
+      await finalizeWorkerTurnLease({
+        lease,
+        sessions: deps.sessions,
+        activeLaneScopes,
+        workerSessionKey: effectiveSessionKey,
+        keepWarm,
+        aborted: input.signal.aborted,
+        submitAttempted,
+        shouldDestroySessionOnRelease: !hadPreExistingSession || Boolean(acc.sawExecutionActivity),
+        turnError: acc.turnError,
+      })
 
-      return {
-        text: output,
-        ...(turnError ? { error: turnError } : {}),
-        inputTokens,
-        outputTokens,
-        ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
-        ...(thinkingTokens > 0 ? { thinkingTokens } : {}),
-      }
+      if (acc.turnError) reportErrorTelemetry(acc.turnError)
+      return buildCompletedWorkerTurnResult({
+        acc,
+        keepWarm,
+        effectiveSessionKey,
+        canonicalModel: lease.canonicalModel,
+        readOnly: input.readOnly,
+        workspaceCwd: input.workspaceCwd,
+        operationId: lease.operationId,
+        generation: lease.generation,
+      })
     },
 
-    async releaseWorkerSession(
-      workerSessionKey: string,
-    ): Promise<{ released: boolean; state: string }> {
-      const scope = activeLaneScopes.get(workerSessionKey)
-      await deps.sessions.destroySession(workerSessionKey).catch(() => {})
-      if (!scope) {
-        return { released: true, state: 'not_found' }
-      }
-      const rel = await releaseDelegateRemoteLaneSession({
-        sessionKey: workerSessionKey,
-        operationId: scope.operationId,
-        generation: scope.generation,
-        log: deps.log,
+    releaseWorkerSession(workerSessionKey: string): Promise<{ released: boolean; state: string }> {
+      return releaseTrackedWorkerSessionScopes({
+        workerSessionKey,
+        sessions: deps.sessions,
+        activeLaneScopes,
+        releaseRemoteScope: (scope) =>
+          releaseDelegateRemoteLaneSession({
+            sessionKey: workerSessionKey,
+            operationId: scope.operationId,
+            generation: scope.generation,
+            log: deps.log,
+          }),
       })
-      if (rel.released || rel.state === 'mismatch' || rel.state === 'not_found') {
-        activeLaneScopes.delete(workerSessionKey)
-      }
-      return rel
     },
   }
 }
@@ -560,6 +541,7 @@ export async function prepareRemoteSwarmInboundTurn(input: {
   isRemoteAntigravity: boolean
   effectiveModel?: string
   swarmRequested: boolean
+  rawUserText?: string
   effort?: string
   workspaceCwd: string
   parentAgentId: string
@@ -568,6 +550,21 @@ export async function prepareRemoteSwarmInboundTurn(input: {
 }): Promise<RemoteSwarmRuntime | null> {
   if (input.isRemoteAntigravity && input.effectiveModel && input.swarmRequested) {
     const rt = input.ensureRuntime()
+    const playbookPolicy = input.rawUserText
+      ? resolveSlashPlaybookPolicy(input.rawUserText, getSwarmPlaybook)
+      : null
+    if (!playbookPolicy) {
+      const hydrated = rt.hydrateSessionFromDiskStrict({
+        sessionKey: input.sessionKey,
+        workspaceCwd: input.workspaceCwd,
+        model: input.effectiveModel,
+        parentAgentId: input.parentAgentId,
+      })
+      if (hydrated.status === 'failed') {
+        disableRemoteSwarmCoordinatorMcp(input.sessionKey)
+        throw new Error(`${REMOTE_SWARM_RECOVERY_FAILED}: ${hydrated.error}`)
+      }
+    }
     rt.registerSession({
       sessionKey: input.sessionKey,
       model: input.effectiveModel,
@@ -575,7 +572,11 @@ export async function prepareRemoteSwarmInboundTurn(input: {
       workspaceCwd: input.workspaceCwd,
       parentAgentId: input.parentAgentId,
       allowedToolsets: input.allowedToolsets,
+      ...(playbookPolicy ? { playbookPolicy } : {}),
     })
+    if (playbookPolicy) {
+      await rt.tightenPlaybookPolicyRoster(input.sessionKey)
+    }
     rt.recordCoordinatorTelemetry(input.sessionKey, {
       type: 'USER_INPUT',
       status: 'DONE',

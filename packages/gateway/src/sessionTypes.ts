@@ -136,6 +136,8 @@ export interface AgentSession {
   _turnServiceTier?: ServiceTier | null
   /** Set and cleared only while owning session.lock (OCV5-882). */
   _antigravitySwarmCompaction?: import('./engine/antigravitySwarmDirective.js').AntigravitySwarmCompactionContext
+  /** Durable local swarm playbook identity required across follow-up turns & cold recovery (OCV5-945 R11). */
+  _localSwarmPlaybookId?: string
   /** Active turn's fail-safe tape finalizer. The outer liveness watchdog uses
    * this instead of emitting an unpersisted error and abandoning the parser. */
   _persistActiveTurn?: (

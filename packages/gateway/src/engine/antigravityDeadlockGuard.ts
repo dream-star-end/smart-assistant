@@ -18,13 +18,16 @@ import {
 import type { AntigravityRouteRenewResult } from '../delegateAntigravityRoute.js'
 import {
   snapshotDescendantProcessGroupsAsync,
+  type KillProcessTreeOpts,
   type ProcessTreeSnapshot,
 } from '../processGroupShutdown.js'
 import type { EngineBillingEvent, EngineExternalBillingEvent, TurnToolEntry } from './engineEvents.js'
 import {
   buildAntigravityDurableBillingEvent,
+  ensureDefaultMaxOldSpaceSize,
   hasAnyTrackedProcessGroupAlive,
   probeRouteLease,
+  reapCliProcessGroupWithDeadline,
   reapLingeringCliProcessGroup,
 } from './antigravitySwarmConcurrency.js'
 import {
@@ -75,18 +78,36 @@ export function advanceAntigravityRouteHeartbeatCounters(
 export function reapClosedTurnLingeringProcessGroup(
   proc: ChildProcess | null,
   snapshot?: ProcessTreeSnapshot | null,
-  opts?: { termGraceMs?: number; killGraceMs?: number; turnReapTag?: string },
+  opts?: {
+    naturalExitGraceMs?: number
+    termGraceMs?: number
+    killGraceMs?: number
+    maxWaitMs?: number
+    turnReapTag?: string
+    treeOpts?: KillProcessTreeOpts
+    isClosed?: () => boolean
+  },
 ): Promise<boolean> {
   if (!proc) return Promise.resolve(true)
-  if (!opts?.turnReapTag && !hasAnyTrackedProcessGroupAlive(proc.pid, snapshot)) {
+  const isClosed = opts?.isClosed ?? (() => true)
+  const effectiveTag = opts?.turnReapTag ?? opts?.treeOpts?.turnReapTag
+  if (isClosed() && !effectiveTag && !hasAnyTrackedProcessGroupAlive(proc.pid, snapshot)) {
     return Promise.resolve(true)
   }
-  return reapLingeringCliProcessGroup(proc, () => true, {
-    naturalExitGraceMs: 0,
-    termGraceMs: opts?.termGraceMs ?? 300,
-    killGraceMs: opts?.killGraceMs ?? 300,
+  const naturalGrace = Math.max(0, opts?.naturalExitGraceMs ?? 0)
+  const termGrace = opts?.termGraceMs ?? 300
+  const killGrace = opts?.killGraceMs ?? 300
+  const budgetMs = opts?.maxWaitMs ?? Math.min(5_000, naturalGrace + 3 * (termGrace + killGrace) + 400)
+  const combinedTreeOpts: KillProcessTreeOpts | undefined =
+    opts?.treeOpts || effectiveTag
+      ? { ...opts?.treeOpts, ...(effectiveTag ? { turnReapTag: effectiveTag } : {}) }
+      : undefined
+  return reapCliProcessGroupWithDeadline(proc, isClosed, budgetMs, {
+    naturalExitGraceMs: naturalGrace,
+    termGraceMs: termGrace,
+    killGraceMs: killGrace,
     snapshot,
-    ...(opts?.turnReapTag ? { treeOpts: { turnReapTag: opts.turnReapTag } } : {}),
+    ...(combinedTreeOpts ? { treeOpts: combinedTreeOpts } : {}),
   })
 }
 
@@ -193,15 +214,33 @@ export async function captureProcessTreeSnapshotAsync(
   })
 }
 
-export async function awaitPendingTurnSettlement(state: {
-  settling: boolean
-  settlingDone: Promise<void> | null
-  interruptSnapDone?: Promise<void> | null
-  deadlockReapDone: Promise<void> | null
-}): Promise<void> {
-  if (state.interruptSnapDone) await state.interruptSnapDone
+function awaitWithBoundedCeiling(promise: Promise<void>, ceilingMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      resolve()
+    }, Math.max(20, ceilingMs))
+    promise.then(
+      () => { if (!settled) { settled = true; clearTimeout(timer); resolve() } },
+      () => { if (!settled) { settled = true; clearTimeout(timer); resolve() } },
+    )
+  })
+}
+
+export async function awaitPendingTurnSettlement(
+  state: {
+    settling: boolean
+    settlingDone: Promise<void> | null
+    interruptSnapDone?: Promise<void> | null
+    deadlockReapDone: Promise<void> | null
+  },
+  auxiliaryCeilingMs = 5_000,
+): Promise<void> {
+  if (state.interruptSnapDone) await awaitWithBoundedCeiling(state.interruptSnapDone, auxiliaryCeilingMs)
   if (state.settling && state.settlingDone) await state.settlingDone
-  if (state.deadlockReapDone) await state.deadlockReapDone
+  if (state.deadlockReapDone) await awaitWithBoundedCeiling(state.deadlockReapDone, auxiliaryCeilingMs)
 }
 
 export function scheduleAbnormalExitProcessTreeReap(args: {
@@ -492,5 +531,8 @@ export async function applyRemoteSwarmMcpEnvToProfile(args: {
       void err
     }
   }
-  return mergedEnv
+  return {
+    ...mergedEnv,
+    NODE_OPTIONS: ensureDefaultMaxOldSpaceSize(mergedEnv.NODE_OPTIONS),
+  }
 }

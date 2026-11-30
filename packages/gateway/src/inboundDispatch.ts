@@ -468,7 +468,9 @@ export async function dispatchInbound(
           : undefined
       const leaderSubmitOpts = finalizeStage.buildLeaderSubmitOptions({
         host: this, frame: extFrame, agent, session, sessionKey, turnOpts, teamMode: swarmCtx.teamMode,
-        turnReadOnly: advisorRes.advisorTurnAllowed && detectAdvisorNoWrite(rawUserText),
+        turnReadOnly:
+          (advisorRes.advisorTurnAllowed && detectAdvisorNoWrite(rawUserText)) ||
+          swarmPayload.remoteCoordinatorReadOnly === true,
         masterHistoricalMessages, antigravitySwarmCompactionCtx: swarmPayload.antigravitySwarmCompactionCtx,
         chatProjectId: chatWorkspace.chatProjectId, turnAuthority, grokExecutionDescriptor,
         dispatchContext, promptQueueLifecycle, promptQueueExecutionFence,

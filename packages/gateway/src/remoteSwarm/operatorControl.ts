@@ -2,12 +2,11 @@
  * Interrupt, 3-phase kill, operator kill/steer, session shutdown, and MCP tool
  * dispatch for RemoteSwarmRuntime.
  */
+import type { BoardPostRecord, RosterMemberRecord } from '../remoteSwarmLocks.js'
 import {
-  type BoardPostRecord,
-  type RosterMemberRecord,
-  readRosterStrict,
-} from '../remoteSwarmLocks.js'
-import { removeWorkerGitWorktree } from '../remoteSwarmReconcile.js'
+  normalizeRemoteSwarmAddArgsForWorkspace,
+  removeWorkerGitWorktree,
+} from '../remoteSwarmReconcile.js'
 import {
   type RemoteSwarmToolHost,
   executePostMessageTool,
@@ -17,12 +16,17 @@ import {
   executeSwarmModelAction,
   executeSwarmModelsAction,
   executeSwarmStatusAction,
+  inferMemberRole,
 } from '../remoteSwarmTools.js'
 import { executeSwarmWaitTool } from './boardWaiters.js'
-import type {
-  KillMemberResult,
-  RemoteSwarmOpsHost,
-  SwarmSessionState,
+import { drainWorkerPendingReleases } from './workerScheduler.js'
+import {
+  isReadOnlySwarmRole,
+  isSwarmMemberEffectiveReadOnly,
+  type KillMemberResult,
+  type RemoteSwarmOpsHost,
+  type SwarmSessionState,
+  type WorkerRuntimeState,
 } from './types.js'
 
 function unblockSessionWaiters(state: SwarmSessionState, reason: string): number {
@@ -60,6 +64,7 @@ export async function interruptSessionWorkersOp(
     const wasActive = rt.running || rt.pendingWake || rt.abortController !== null
     rt.pendingWake = false
     host.deleteMcpContext(rt.workerSessionKey)
+    if (rt.warmSessionKey) host.deleteMcpContext(rt.warmSessionKey)
     if (wasActive) {
       abortedWorkers.push(rt.name)
       abortedSet.add(rt.name)
@@ -76,12 +81,15 @@ export async function interruptSessionWorkersOp(
   }
   await Promise.allSettled(activeWaits)
 
-  const executor = host.getExecutor()
   const releases: Promise<unknown>[] = []
   for (const rt of state.workers.values()) {
     host.deleteMcpContext(rt.workerSessionKey)
-    if (executor && (abortedSet.has(rt.name) || rt.turnSeq > 0)) {
-      releases.push(executor.releaseWorkerSession(rt.workerSessionKey).catch((err) => { void err }))
+    if (rt.warmSessionKey) host.deleteMcpContext(rt.warmSessionKey)
+    rt.warmSessionKey = ''
+    rt.warmModel = ''
+    rt.warmSession = null
+    if (abortedSet.has(rt.name) || rt.turnSeq > 0 || rt.pendingReleaseSessionKeys.size > 0) {
+      releases.push(drainWorkerPendingReleases(host, rt, { forceAttemptCurrent: true }))
     }
   }
   await Promise.allSettled(releases)
@@ -140,10 +148,13 @@ export async function executeOperatorKillOp(
       kind: 'control',
       control: {
         kind: 'kill',
+        action: 'kill',
         target: targetName.trim().toLowerCase(),
+        targets: confirmed ? res.killed : res.unconfirmed,
         killed: res.killed,
         ...(res.unconfirmed.length > 0 ? { unconfirmed: res.unconfirmed } : {}),
         state: confirmed ? 'confirmed' : 'pending',
+        status: confirmed ? 'confirmed' : 'pending',
         reason,
       },
       text: confirmed
@@ -160,6 +171,7 @@ export async function executeOperatorSteerOp(
   targetName: string,
   directive: string,
   channel = 'main',
+  requestId?: string,
 ): Promise<BoardPostRecord> {
   const state = host.sessions.get(sessionKey.trim())
   if (!state) throw new Error('REMOTE_SWARM_SESSION_NOT_REGISTERED')
@@ -169,10 +181,52 @@ export async function executeOperatorSteerOp(
     agent: 'operator',
     channel,
     kind: 'control',
-    control: { kind: 'steer', target: cleanTarget },
+    control: { kind: 'steer', action: 'steer', status: 'confirmed', target: cleanTarget },
     text: `@${cleanTarget} ${directive.trim()}`,
+    ...(requestId ? { requestId } : {}),
   })
   return post!
+}
+
+const pendingKillCleanupWorkers = new WeakSet<WorkerRuntimeState>()
+
+function isWorkerActiveForKill(rt: WorkerRuntimeState): boolean {
+  return (
+    rt.running ||
+    rt.inExecutorTurn ||
+    rt.pendingWake ||
+    rt.runPromise !== null ||
+    rt.abortController !== null
+  )
+}
+
+function hasPendingKillCleanup(state: SwarmSessionState, name: string): boolean {
+  const rt = state.workers.get(name)
+  if (!rt) return false
+  return (
+    pendingKillCleanupWorkers.has(rt) ||
+    isWorkerActiveForKill(rt) ||
+    rt.pendingReleaseSessionKeys.size > 0 ||
+    Boolean(rt.warmSessionKey) ||
+    rt.warmSession !== null
+  )
+}
+
+function captureAndRevokeKilledWorkerSessionKeys(
+  host: RemoteSwarmOpsHost,
+  rt: WorkerRuntimeState,
+): void {
+  if (rt.workerSessionKey) {
+    rt.pendingReleaseSessionKeys.add(rt.workerSessionKey)
+    host.deleteMcpContext(rt.workerSessionKey)
+  }
+  if (rt.warmSessionKey) {
+    rt.pendingReleaseSessionKeys.add(rt.warmSessionKey)
+    host.deleteMcpContext(rt.warmSessionKey)
+  }
+  rt.warmSessionKey = ''
+  rt.warmModel = ''
+  rt.warmSession = null
 }
 
 type KillPhase1Result =
@@ -212,12 +266,14 @@ async function markMembersKilledPhase1(
     const toKill: Array<{ name: string; workspace?: RosterMemberRecord['workspace'] }> = []
     for (const name of matchedNames) {
       const rec = roster.members[name]!
-      if (rec.killed) {
+      if (rec.killed && !hasPendingKillCleanup(state, name)) {
         alreadyKilled.push(name)
         continue
       }
       rec.killed = true
       rec.phase = 'KILLED'
+      const rt = state.workers.get(name)
+      if (rt) pendingKillCleanupWorkers.add(rt)
       toKill.push({ name, workspace: rec.workspace ? { ...rec.workspace } : undefined })
     }
     return { notFound: false, alreadyKilled, toKill }
@@ -233,7 +289,7 @@ async function stopSingleKilledMember(
   const rt = state.workers.get(name)
   if (!rt) return true
   let stopConfirmed = true
-  host.deleteMcpContext(rt.workerSessionKey)
+  captureAndRevokeKilledWorkerSessionKeys(host, rt)
   rt.pendingWake = false
   rt.abortController?.abort(new Error('SWARM_MEMBER_KILLED'))
   if (rt.runPromise) {
@@ -244,16 +300,12 @@ async function stopSingleKilledMember(
     ])
     if (!settled) stopConfirmed = false
   }
-  const executor = host.getExecutor()
-  if (executor) {
-    try {
-      const rel = await executor.releaseWorkerSession(rt.workerSessionKey)
-      if (rel && rel.released === false && rel.state !== 'not_found') stopConfirmed = false
-    } catch (err) {
-      void err
-      stopConfirmed = false
-    }
+  captureAndRevokeKilledWorkerSessionKeys(host, rt)
+  if (rt.running || rt.inExecutorTurn || rt.runPromise !== null) {
+    stopConfirmed = false
   }
+  const releasedAll = await drainWorkerPendingReleases(host, rt, { forceAttemptCurrent: true })
+  if (!releasedAll || rt.pendingReleaseSessionKeys.size > 0) stopConfirmed = false
   return stopConfirmed
 }
 
@@ -277,8 +329,10 @@ export async function killMemberInternalOp(
   const waitMs = Math.max(50, opts?.stopWaitTimeoutMs ?? 5_000)
 
   for (const { name, workspace } of phase1.toKill) {
+    const rt = state.workers.get(name)
     const stopConfirmed = await stopSingleKilledMember(host, state, name, waitMs)
     if (!stopConfirmed) {
+      if (rt) pendingKillCleanupWorkers.add(rt)
       unconfirmed.push(name)
       continue
     }
@@ -291,6 +345,7 @@ export async function killMemberInternalOp(
       })
       if (wtRes.preservedDirtyPath) preservedDirtyWorktrees.push(wtRes.preservedDirtyPath)
     }
+    if (rt) pendingKillCleanupWorkers.delete(rt)
     killed.push(name)
   }
 
@@ -314,6 +369,117 @@ export async function killMemberInternalOp(
   }
 }
 
+async function handleModelSwitchAction(
+  host: RemoteSwarmOpsHost,
+  toolHost: RemoteSwarmToolHost,
+  state: SwarmSessionState,
+  caller: string,
+  args: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const preTarget =
+    typeof args.name === 'string' && args.name.trim() ? args.name.trim().toLowerCase() : caller
+  const preRt = preTarget !== 'coordinator' ? state.workers.get(preTarget) : undefined
+  if (preRt?.running && !preRt.inExecutorTurn && preRt.runPromise) {
+    await Promise.race([
+      preRt.runPromise.catch((err) => { void err }),
+      new Promise<void>((r) => setTimeout(r, 250).unref?.()),
+    ])
+  }
+  const res = await executeSwarmModelAction(toolHost, caller, args)
+  const targetName = typeof res.name === 'string' ? res.name : ''
+  const nextModel = typeof res.model === 'string' ? res.model : ''
+  const rt = targetName && targetName !== 'coordinator' ? state.workers.get(targetName) : undefined
+  if (rt?.warmSessionKey && rt.warmModel && rt.warmModel !== nextModel) {
+    const oldKey = rt.warmSessionKey
+    rt.pendingReleaseSessionKeys.add(oldKey)
+    rt.warmSessionKey = ''
+    rt.warmModel = ''
+    rt.warmSession = null
+    host.deleteMcpContext(oldKey)
+    await drainWorkerPendingReleases(host, rt)
+  }
+  return res
+}
+
+function isForcedReadOnlyAddPrecheck(
+  args: Record<string, unknown>,
+  callerReadOnly: boolean,
+  state: SwarmSessionState,
+): boolean {
+  if (callerReadOnly || args.read_only === true || args.readOnly === true) return true
+  if (isReadOnlySwarmRole(typeof args.role === 'string' ? args.role : undefined)) return true
+  if (state.playbookPolicy?.allWorkersReadOnly === true) return true
+  const baseName = typeof args.name === 'string' ? args.name.trim().toLowerCase() : ''
+  if (baseName && isReadOnlySwarmRole(inferMemberRole(baseName))) return true
+  const roles = state.playbookPolicy?.readOnlyRoles ?? []
+  return Boolean(
+    baseName &&
+      roles.some(
+        (r) => baseName === r || (baseName.startsWith(`${r}-`) && /^\d+$/.test(baseName.slice(r.length + 1))),
+      ),
+  )
+}
+
+async function handleSwarmTitleAction(
+  host: RemoteSwarmOpsHost,
+  state: SwarmSessionState,
+  caller: string,
+  args: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  if (caller !== 'coordinator') throw new Error('SWARM_TITLE_COORDINATOR_ONLY')
+  const title = typeof args.title === 'string' ? args.title.trim().slice(0, 120) : ''
+  if (!title) throw new Error('SWARM_TITLE_REQUIRED')
+  await host.mutateRoster(state, (roster) => { roster.title = title })
+  return { ok: true, title }
+}
+
+async function handleSwarmAddAction(
+  host: RemoteSwarmOpsHost,
+  toolHost: RemoteSwarmToolHost,
+  state: SwarmSessionState,
+  caller: string,
+  callerReadOnly: boolean,
+  args: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const forceRo = isForcedReadOnlyAddPrecheck(args, callerReadOnly, state)
+  const effectiveArgs = forceRo ? { ...args, read_only: true, workspace: 'inherit' } : args
+  const normalized = normalizeRemoteSwarmAddArgsForWorkspace(
+    state.workspaceCwd,
+    state.location.swarmId,
+    effectiveArgs,
+    { warn: host.logWarn },
+  )
+  const addRes = await executeSwarmAddAction(toolHost, caller, normalized.args)
+  return normalized.fellBackFromShare ? { ...addRes, workspace_fallback: 'inherit' } : addRes
+}
+
+async function handleSwarmKillAction(
+  host: RemoteSwarmOpsHost,
+  state: SwarmSessionState,
+  caller: string,
+  args: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const target = typeof args.name === 'string' ? args.name.trim().toLowerCase() : ''
+  if (!target) throw new Error('SWARM_MEMBER_NAME_REQUIRED')
+  const res = await host.killMemberInternal(state, target, 'tool_kill', { caller })
+  if (res.notFound) throw new Error(`SWARM_MEMBER_NOT_FOUND:${target}`)
+  return {
+    ok: true,
+    killed: res.killed,
+    already_killed: res.alreadyKilled,
+    ...(res.preservedDirtyWorktrees.length > 0
+      ? { preserved_dirty_worktrees: res.preservedDirtyWorktrees }
+      : {}),
+  }
+}
+
+function assertReadOnlyCallerAllowedAction(callerReadOnly: boolean, action: string): void {
+  if (!callerReadOnly) return
+  if (action !== 'status' && action !== 'models' && action !== 'channel') {
+    throw new Error(`SWARM_READ_ONLY_FORBIDDEN:${action}`)
+  }
+}
+
 async function executeSwarmAction(
   host: RemoteSwarmOpsHost,
   toolHost: RemoteSwarmToolHost,
@@ -322,32 +488,26 @@ async function executeSwarmAction(
   args: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
   const action = typeof args.action === 'string' ? args.action.trim().toLowerCase() : ''
-  if (action === 'title') {
-    if (caller !== 'coordinator') throw new Error('SWARM_TITLE_COORDINATOR_ONLY')
-    const title = typeof args.title === 'string' ? args.title.trim().slice(0, 120) : ''
-    if (!title) throw new Error('SWARM_TITLE_REQUIRED')
-    await host.mutateRoster(state, (roster) => { roster.title = title })
-    return { ok: true, title }
-  }
+  const callerRoster = caller !== 'coordinator' ? await host.readRoster(state) : null
+  const callerReadOnly =
+    caller !== 'coordinator' &&
+    isSwarmMemberEffectiveReadOnly(
+      caller,
+      callerRoster?.members[caller],
+      state.playbookPolicy ?? callerRoster?.playbook_policy,
+    )
+  assertReadOnlyCallerAllowedAction(callerReadOnly, action)
+  if (action === 'title') return handleSwarmTitleAction(host, state, caller, args)
   if (action === 'status') return executeSwarmStatusAction(toolHost)
   if (action === 'models') return executeSwarmModelsAction(toolHost)
-  if (action === 'channel') return executeSwarmChannelAction(toolHost, caller, args)
-  if (action === 'add') return executeSwarmAddAction(toolHost, caller, args)
-  if (action === 'model') return executeSwarmModelAction(toolHost, caller, args)
-  if (action === 'kill') {
-    const target = typeof args.name === 'string' ? args.name.trim().toLowerCase() : ''
-    if (!target) throw new Error('SWARM_MEMBER_NAME_REQUIRED')
-    const res = await host.killMemberInternal(state, target, 'tool_kill', { caller })
-    if (res.notFound) throw new Error(`SWARM_MEMBER_NOT_FOUND:${target}`)
-    return {
-      ok: true,
-      killed: res.killed,
-      already_killed: res.alreadyKilled,
-      ...(res.preservedDirtyWorktrees.length > 0
-        ? { preserved_dirty_worktrees: res.preservedDirtyWorktrees }
-        : {}),
-    }
+  if (action === 'channel') {
+    const op = typeof args.op === 'string' ? args.op.trim().toLowerCase() : 'list'
+    if (callerReadOnly && op !== 'list') throw new Error(`SWARM_READ_ONLY_FORBIDDEN:channel:${op}`)
+    return executeSwarmChannelAction(toolHost, caller, args)
   }
+  if (action === 'add') return handleSwarmAddAction(host, toolHost, state, caller, callerReadOnly, args)
+  if (action === 'model') return handleModelSwitchAction(host, toolHost, state, caller, args)
+  if (action === 'kill') return handleSwarmKillAction(host, state, caller, args)
   throw new Error(`SWARM_ACTION_UNSUPPORTED:${action}`)
 }
 
@@ -377,6 +537,7 @@ export async function handleToolCallOp(
     effort: state.effort,
     allowedModels: state.allowedModels,
     workspaceCwd: state.workspaceCwd,
+    playbookPolicy: state.playbookPolicy,
     isWorkerRunning: (name) => Boolean(state.workers.get(name)?.running),
     getInterruptGeneration: () => state.interruptGeneration,
     isSessionStopped: (expectedGen) =>
@@ -412,22 +573,18 @@ async function stopAllWorkersForShutdown(
     }
   }
   await Promise.allSettled(activeWaits)
-  const executor = host.getExecutor()
   const releases: Promise<unknown>[] = []
   for (const rt of state.workers.values()) {
     host.deleteMcpContext(rt.workerSessionKey)
-    if (executor) {
-      releases.push(
-        executor.releaseWorkerSession(rt.workerSessionKey)
-          .then((rel) => {
-            if (rel && rel.released === false && rel.state !== 'not_found') unconfirmed.add(rt.name)
-          })
-          .catch((err) => {
-            void err
-            unconfirmed.add(rt.name)
-          }),
-      )
-    }
+    if (rt.warmSessionKey) host.deleteMcpContext(rt.warmSessionKey)
+    rt.warmSessionKey = ''
+    rt.warmModel = ''
+    rt.warmSession = null
+    releases.push(
+      drainWorkerPendingReleases(host, rt, { forceAttemptCurrent: rt.turnSeq > 0 }).then((ok) => {
+        if (!ok) unconfirmed.add(rt.name)
+      }),
+    )
   }
   await Promise.allSettled(releases)
   return unconfirmed
@@ -448,7 +605,7 @@ export async function shutdownSessionOp(
   const unconfirmed = await stopAllWorkersForShutdown(host, state)
   const preservedDirtyWorktrees: string[] = []
   try {
-    const roster = readRosterStrict(state.location)
+    const roster = host.rosterCache.read(state.location)
     for (const [memberName, rec] of Object.entries(roster?.members ?? {})) {
       if (!rec.workspace?.path || rec.workspace.mode === 'inherit') continue
       if (unconfirmed.has(memberName) || state.workers.get(memberName)?.running) {
@@ -465,6 +622,8 @@ export async function shutdownSessionOp(
   } catch (err) {
     void err
   }
+  host.rosterCache.invalidate(state.location.swarmDir)
+  host.boardCache.invalidate(state.location.swarmDir)
   host.sessions.delete(cleanKey)
   return { preservedDirtyWorktrees }
 }

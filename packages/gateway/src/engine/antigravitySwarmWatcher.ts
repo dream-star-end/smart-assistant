@@ -25,14 +25,18 @@ import {
 import {
   SwarmStallMonitor, type SwarmStallAlert, type SwarmStallExhaustion, type SwarmStallMonitorOptions,
 } from './swarmStallMonitor.js'
-import { parseMemberTranscriptTail } from './antigravity/swarmTranscriptParser.js'
+import {
+  MemberTranscriptTailCache, isGhostForkedSwarmRoster, isGhostForkedSwarmRosterAsync,
+} from './swarmWatcherCache.js'
+import { parseMemberTranscriptTail, type TranscriptSummary } from './antigravity/swarmTranscriptParser.js'
 import {
   readAntigravitySwarmSnapshot, readAntigravitySwarmSnapshotAsync, snapshotFingerprint,
   structuralFingerprint, swarmActivationFingerprint, trackedSignaturesAdvanced,
 } from './antigravity/swarmSnapshotReader.js'
 
 export {
-  IncrementalTranscriptTelemetryCache, extractStepTelemetry, getSwarmRealRootResolveCount,
+  IncrementalTranscriptTelemetryCache, MemberTranscriptTailCache, extractStepTelemetry,
+  getSwarmRealRootResolveCount, isGhostForkedSwarmRoster, isGhostForkedSwarmRosterAsync,
   resetSwarmRealRootCache, type MemberTelemetrySnapshot, normalizeSwarmToolName,
   parseMemberTranscriptTail, readAntigravitySwarmSnapshot, buildDurableSwarmBoardInput,
   compactSwarmSnapshotForPersistence, formatSwarmWorkingDetail, settleSwarmSnapshotTerminal,
@@ -111,6 +115,7 @@ export class AntigravitySwarmWatcher {
   private trackedMemberConvIds: string[] = []
   private nonCoordinatorConvIds = new Set<string>()
   private readonly telemetryCache: IncrementalTranscriptTelemetryCache
+  private readonly tailCache = new MemberTranscriptTailCache<TranscriptSummary>()
   private lastSnapshot: SwarmSnapshot | null = null
   private emittedInTurn = false
   private turnActive = false
@@ -220,6 +225,19 @@ export class AntigravitySwarmWatcher {
     this.stallMonitor?.rollbackAlert(alert)
   }
 
+  /** Record whether a dispatched stall alert woke a target or landed on an unwoken native board. */
+  recordStallAlertDelivery(
+    alert: SwarmStallAlert,
+    status: 'woken' | 'board_only_unwoken' | 'not_applicable',
+  ): void {
+    this.stallMonitor?.recordAlertWakeOutcome(alert, status, this.now())
+  }
+
+  /** Diagnostic statistics for the `(dev, ino, size, mtimeMs)` transcript tail cache. */
+  tailCacheStats(): { hits: number; misses: number; entries: number } {
+    return this.tailCache.stats()
+  }
+
   /** True iff this active swarm is stuck in `suppressed_max_alerts` with zero working core members. */
   isStallSuppressedAllParked(): boolean {
     if (this.stopped || !this.turnActive || !this.stallMonitor) return false
@@ -283,7 +301,9 @@ export class AntigravitySwarmWatcher {
     this.nonCoordinatorConvIds = new Set(
       uniq.filter((id) => id.toLowerCase() !== this.conversationId.toLowerCase()),
     )
-    this.telemetryCache.prune(new Set(uniq))
+    const activeSet = new Set(uniq)
+    this.telemetryCache.prune(activeSet)
+    this.tailCache.prune(activeSet)
   }
 
   private captureBaseline(): void {
@@ -299,6 +319,7 @@ export class AntigravitySwarmWatcher {
       revision: 0,
       now: this.now(),
       outMemberConvIds: memberConvIds,
+      tailCache: this.tailCache,
     })
     if (!snap) return
     this.setTrackedMembers(memberConvIds)
@@ -512,6 +533,7 @@ export class AntigravitySwarmWatcher {
       phase,
       revision,
       now,
+      tailCache: this.tailCache,
       ...(extra?.startedAt !== undefined ? { startedAt: extra.startedAt } : {}),
       ...(extra?.outMemberConvIds ? { outMemberConvIds: extra.outMemberConvIds } : {}),
       ...(extra?.withTelemetry ? { telemetryCache: this.telemetryCache } : {}),
