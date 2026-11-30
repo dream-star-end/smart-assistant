@@ -51,6 +51,10 @@ export * from './serverFeatures.js'
 
 export { measureLogWrite, takeLogWriteTimingSnapshot } from './logWriteTiming.js'
 export {
+  extractSwarmSteerIdempotencyKey,
+  normalizeSwarmIdempotencyKey,
+} from './swarmIdempotency.js'
+export {
   DELEGATE_ALLOWED_MODEL_FAMILIES,
   SCIENTIFIC_AUDIT_STRONG_POOL_LABEL,
   resolveCanonicalModelFamily,
