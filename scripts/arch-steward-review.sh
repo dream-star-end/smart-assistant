@@ -20,12 +20,13 @@
 # Usage:
 #   scripts/arch-steward-review.sh --author-model <slug> [--steward-model <slug>]
 #     [--base <ref>] [--head <ref>] [--out <path.json>] [--root <repo>]
+#     [--prior-receipt <auto|path|none>] [--max-rounds <1|2>]
 #     [--channel auto|codex|agy|command] [--publish-github-status] [--github-repo <owner/repo>]
 #     [--dry-run] [--print-prompt] [--unsafe-test-skip-owner]
 #
 # Exit: 0 approved (or low-risk fast pass / --dry-run / --print-prompt),
-#       1 cross-family violation or Steward VETO (non-overridable),
-#       2 CLI / git / channel error.
+#       1 cross-family violation, 1+1 round cap exceeded, or Steward VETO (non-overridable),
+#       2 CLI / git / channel / prior-receipt error.
 set -euo pipefail
 
 die() { echo "✗ [arch-steward-review] $*" >&2; exit 2; }
@@ -42,6 +43,8 @@ author_model="${OC_AUTHOR_MODEL:-}"
 steward_model="${OC_STEWARD_MODEL:-}"
 out_path=""
 hmac_key_file=""
+prior_receipt="auto"
+max_rounds="2"
 channel="auto"
 dry_run=0
 print_prompt=0
@@ -58,6 +61,8 @@ while [[ $# -gt 0 ]]; do
     --steward-model) steward_model="${2:-}"; shift 2 ;;
     --out) out_path="${2:-}"; shift 2 ;;
     --hmac-key-file) hmac_key_file="${2:-}"; shift 2 ;;
+    --prior-receipt) prior_receipt="${2:-}"; shift 2 ;;
+    --max-rounds) max_rounds="${2:-}"; shift 2 ;;
     --channel) channel="${2:-}"; shift 2 ;;
     --publish-github-status) publish_gh=1; shift ;;
     --github-repo) gh_repo="${2:-}"; shift 2 ;;
@@ -87,8 +92,10 @@ case "$channel" in
   *) die "非法 --channel: $channel（允许 auto|codex|agy|command）" ;;
 esac
 
-AUDIT_SCRIPT="$SCRIPT_DIR/check-cross-family-audit.ts"
+AUDIT_SCRIPT="$DEFAULT_ROOT/scripts/check-cross-family-audit.ts"
 [[ -f "$AUDIT_SCRIPT" ]] || die "缺少 $AUDIT_SCRIPT"
+INCREMENTAL_SCRIPT="$DEFAULT_ROOT/scripts/lib/archStewardIncremental.ts"
+[[ -f "$INCREMENTAL_SCRIPT" ]] || die "缺少 $INCREMENTAL_SCRIPT"
 
 TSX_CMD=()
 if [[ -f "$DEFAULT_ROOT/node_modules/tsx/dist/cli.mjs" ]]; then
@@ -168,6 +175,54 @@ if [[ -z "$out_path" ]]; then
   fi
 fi
 
+# 1b. Fast exit BEFORE round check if zero structural risk triggers fired (zero overhead on low-risk edits)
+if [[ "$dry_run" == 0 && "$print_prompt" == 0 && "$requires_steward" == "0" ]]; then
+  echo "[arch-steward-review] LOW-RISK FAST PASS: 0/6 structural risk triggers fired for ${base_sha:0:12}..${head_sha:0:12}; skipping LLM review."
+  exit 0
+fi
+
+effective_hmac_key_file="$hmac_key_file"
+if [[ -z "$effective_hmac_key_file" && -z "${OC_STEWARD_HMAC_KEY:-}" ]]; then
+  host_hmac_match="$(node -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const canon = (p) => { try { return fs.realpathSync(p); } catch (e) { if (e && e.code === "ENOENT") return path.resolve(p); throw e; } };
+    const outDir = canon(path.dirname(path.resolve(process.argv[1])));
+    const govRoot = canon(path.resolve(process.argv[2]));
+    const rel = path.relative(govRoot, outDir);
+    const inside = rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+    process.stdout.write(inside ? path.join(govRoot, "control", ".hmac-key") : "");
+  ' "$out_path" "$GOV_ROOT")"
+  if [[ -n "$host_hmac_match" && ( -e "$host_hmac_match" || -L "$host_hmac_match" ) ]]; then
+    effective_hmac_key_file="$host_hmac_match"
+  fi
+fi
+
+# 1c. Native 1+1 hard cap & prior-receipt incremental scope freeze (OCV5-949)
+prep_args=(
+  prepare
+  --root "$root"
+  --base-sha "$base_sha"
+  --head-sha "$head_sha"
+  --out-path "$out_path"
+  --prior-receipt "$prior_receipt"
+  --max-rounds "$max_rounds"
+)
+if [[ -n "$effective_hmac_key_file" ]]; then
+  prep_args+=(--hmac-key-file "$effective_hmac_key_file")
+fi
+if [[ "$unsafe_test_skip_owner" == 1 || "${OC_STEWARD_UNSAFE_TEST_SKIP_OWNER:-0}" == 1 ]]; then
+  prep_args+=(--unsafe-test-skip-owner)
+fi
+if [[ "$dry_run" == 1 || "$print_prompt" == 1 ]]; then
+  prep_args+=(--read-only)
+fi
+
+incr_json="$(run_tsx "$INCREMENTAL_SCRIPT" "${prep_args[@]}")" || exit $?
+round_index="$(node -e 'console.log(JSON.parse(process.argv[1]).roundIndex || 1)' "$incr_json")"
+prior_head_sha="$(node -e 'console.log(JSON.parse(process.argv[1]).priorHeadSha || "")' "$incr_json")"
+incremental_section="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).incrementalPromptSection || "")' "$incr_json")"
+
 # 2. Build standardized 4-dimension Architecture Steward prompt
 prompt="$(cat <<EOF
 你是 OpenClaude V5 的「跨家族架构看护员（Architecture Steward）」。
@@ -176,6 +231,7 @@ prompt="$(cat <<EOF
 审查元数据：
 - 仓库提交范围：\`git diff ${base_sha}..${head_sha}\`（${diff_stat:-stat unavailable}）
 - 精确绑定提交：\`headSha=${head_sha}\` / \`baseSha=${base_sha}\`
+- 审查轮次：Round ${round_index} / ${max_rounds}${prior_head_sha:+（增量复核上轮 ${prior_head_sha:0:12}）}
 - 开发模型 / 家族：\`${author_model}\`（\`${author_family}\`）
 - 看护员模型 / 家族：\`${steward_model}\`（\`${steward_family}\`）
 - 机械触发的结构风险规则：
@@ -185,7 +241,7 @@ ${hits_markdown}
 1. \`godClassAppend\`（上帝类局部追加）：是否把新功能/新状态/新分支硬塞进 \`arch/append-magnets.json\` Top-20 追加磁铁或巨型文件，而非通过 Strangler Fig 抽离到独立子模块？
 2. \`wheelReinvention\`（重复造轮子）：是否重新实现了 \`@openclaude/kernel\` 或既有公共工具，或引入了 >=12 行复制粘贴克隆块？
 3. \`boundaryIntegrity\`（分层/子域边界破损）：是否破坏 \`arch/modules.json\` 的单向分层 / 进程作用域 / 模块内子域边界，或破坏 \`arch/gate-couplings.json\` 门耦合，或越权触碰 T2 核心路径（gateway/protocol/storage/billing/migrations/deploy）而未守恒不变量？
-4. \`complexityDrift\`（无谓复杂度膨胀）：是否引入 >100 行或 \`CC_direct > 20\` 的复杂函数、深层嵌套、或可避免的状态/分支膨胀？
+4. \`complexityDrift\`（无谓复杂度膨胀）：是否引入 >100 行或 \`CC_direct > 20\` 的复杂函数、深层嵌套、或可避免的状态/分支膨胀？${incremental_section}
 
 硬性裁决规则：
 - 存在任意 P0/P1 真实架构阻断项时，必须输出 \`"verdict": "veto"\` 并在 \`blockers\` 中列出具体 \`location\`、\`reason\` 与 \`remediation\`。
@@ -263,13 +319,7 @@ if [[ "$dry_run" == 1 ]]; then
   exit 0
 fi
 
-# 4. Fast exit if zero structural risk triggers fired (zero overhead on low-risk edits)
-if [[ "$requires_steward" == "0" ]]; then
-  echo "[arch-steward-review] LOW-RISK FAST PASS: 0/6 structural risk triggers fired for ${base_sha:0:12}..${head_sha:0:12}; skipping LLM review."
-  exit 0
-fi
-
-# 5. Select cross-family execution channel
+# 4. Select cross-family execution channel
 effective_channel="$channel"
 if [[ "$effective_channel" == "auto" ]]; then
   if [[ -n "${OC_STEWARD_REVIEW_CMD:-}" ]]; then
@@ -358,23 +408,6 @@ node -e '
 ' "$tmp_raw" "$head_sha" "$base_sha" "$author_model" "$author_family" "$steward_model" "$steward_family" "$triggers_json" "$job_id" "$session_key" "$now_iso" "$effective_channel" "$invoked_cmd" > "$tmp_unsigned"
 
 mkdir -p "$(dirname "$out_path")"
-effective_hmac_key_file="$hmac_key_file"
-if [[ -z "$effective_hmac_key_file" && -z "${OC_STEWARD_HMAC_KEY:-}" ]]; then
-  host_hmac_match="$(node -e '
-    const fs = require("node:fs");
-    const path = require("node:path");
-    const canon = (p) => { try { return fs.realpathSync(p); } catch (e) { if (e && e.code === "ENOENT") return path.resolve(p); throw e; } };
-    const outDir = canon(path.dirname(path.resolve(process.argv[1])));
-    const govRoot = canon(path.resolve(process.argv[2]));
-    const rel = path.relative(govRoot, outDir);
-    const inside = rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-    process.stdout.write(inside ? path.join(govRoot, "control", ".hmac-key") : "");
-  ' "$out_path" "$GOV_ROOT")"
-  if [[ -n "$host_hmac_match" && ( -e "$host_hmac_match" || -L "$host_hmac_match" ) ]]; then
-    effective_hmac_key_file="$host_hmac_match"
-  fi
-fi
-
 hmac_args=()
 if [[ -n "$effective_hmac_key_file" ]]; then
   hmac_args+=(--hmac-key-file "$effective_hmac_key_file")
