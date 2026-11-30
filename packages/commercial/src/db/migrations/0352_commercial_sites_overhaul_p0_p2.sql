@@ -1,5 +1,7 @@
 -- order-dependency: 0345_commercial_user_site_collaborators
--- compat: purely additive columns on user_sites and new tables user_site_cron_jobs / user_site_referrals / user_site_sso_codes; pre-0356 binaries ignore them and rollback leaves them inert.
+-- compat: purely additive columns on user_sites and new tables user_site_cron_jobs / user_site_referrals / user_site_sso_codes with openclaude_app DML/sequence grants; pre-0352 binaries ignore them and rollback leaves them inert.
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '60s';
 
 DO $$
 BEGIN
@@ -14,7 +16,7 @@ BEGIN
   END IF;
 END $$;
 
--- compat: purely additive nullable column source_dir on user_sites; pre-0356 binaries ignore it and rollback leaves it inert.
+-- compat: purely additive nullable column source_dir on user_sites; pre-0352 binaries ignore it and rollback leaves it inert.
 DO $$
 BEGIN
   IF NOT EXISTS (
@@ -66,7 +68,7 @@ CREATE TABLE IF NOT EXISTS user_site_referrals (
 CREATE INDEX IF NOT EXISTS idx_user_site_referrals_site_created
   ON user_site_referrals (site_id, created_at DESC);
 
--- compat: unique partial index on newly created table user_site_referrals; pre-0356 binaries never access this table.
+-- compat: unique partial index on newly created table user_site_referrals; pre-0352 binaries never access this table.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_user_site_referrals_user_dedup
   ON user_site_referrals (site_id, event_type, referred_user_id)
   WHERE referred_user_id IS NOT NULL;
@@ -83,3 +85,15 @@ CREATE TABLE IF NOT EXISTS user_site_sso_codes (
 
 CREATE INDEX IF NOT EXISTS idx_user_site_sso_codes_expires
   ON user_site_sso_codes (expires_at ASC);
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openclaude_app') THEN
+    GRANT SELECT, INSERT, UPDATE, DELETE
+      ON TABLE user_site_cron_jobs, user_site_referrals, user_site_sso_codes
+      TO openclaude_app;
+    GRANT USAGE, SELECT
+      ON SEQUENCE user_site_referrals_id_seq
+      TO openclaude_app;
+  END IF;
+END $$;
