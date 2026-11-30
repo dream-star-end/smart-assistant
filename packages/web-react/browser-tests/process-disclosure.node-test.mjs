@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
@@ -18,15 +19,19 @@ const { chromium } = require("playwright-core");
 const here = dirname(fileURLToPath(import.meta.url));
 const shots = process.env.OC_PROCESS_SHOT_DIR || "/home/agent/.openclaude/generated";
 
-test("OCV5-265 process disclosure: real MessageList, production CSS, red/green entry", { timeout: 300000 }, async () => {
-  mkdirSync(shots, { recursive: true });
-  const out = join(tmpdir(), `oc-process-disclosure-${process.pid}`);
-  mkdirSync(out, { recursive: true });
-  const bundle = await build({
+async function createHarnessServer({ out, esbuildPlugins = [], vitePlugins = [] }) {
+  const esmDir = join(out, "esm");
+  const cssDir = join(out, "css");
+  mkdirSync(esmDir, { recursive: true });
+  mkdirSync(cssDir, { recursive: true });
+  await build({
     entryPoints: [join(here, "process-disclosure-harness.tsx")],
     bundle: true,
-    write: false,
-    format: "iife",
+    splitting: true,
+    format: "esm",
+    outdir: esmDir,
+    entryNames: "app",
+    chunkNames: "chunks/[name]-[hash]",
     jsx: "automatic",
     loader: { ".css": "empty" },
     alias: { "node:crypto": join(here, "stubs/node-crypto.js") },
@@ -34,15 +39,16 @@ test("OCV5-265 process disclosure: real MessageList, production CSS, red/green e
       "process.env.NODE_ENV": '"production"',
       "import.meta.env.MODE": '"production"',
     },
+    plugins: esbuildPlugins,
     logLevel: "silent",
   });
   await viteBuild({
     root: join(here, ".."),
     configFile: false,
     logLevel: "silent",
-    plugins: [tailwindcss()],
+    plugins: [...vitePlugins, tailwindcss()],
     build: {
-      outDir: out,
+      outDir: cssDir,
       emptyOutDir: true,
       cssCodeSplit: false,
       rollupOptions: {
@@ -51,11 +57,58 @@ test("OCV5-265 process disclosure: real MessageList, production CSS, red/green e
       },
     },
   });
-  const css = readFileSync(join(out, readdirSync(out).find((name) => name.endsWith(".css"))), "utf8");
+  const css = readFileSync(join(cssDir, readdirSync(cssDir).find((name) => name.endsWith(".css"))), "utf8");
+  const esmRoot = resolve(esmDir);
+  const server = createServer((req, res) => {
+    const parsed = new URL(req.url || "/", "http://127.0.0.1");
+    if (parsed.pathname === "/" || parsed.pathname === "/index.html") {
+      const dark = parsed.searchParams.get("theme") === "dark";
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(
+        `<!doctype html><html${dark ? ' class="dark"' : ""}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/styles.css"></head><body><div id="root"></div><script type="module" src="/app.js"></script></body></html>`,
+      );
+      return;
+    }
+    if (parsed.pathname === "/styles.css") {
+      res.setHeader("Content-Type", "text/css; charset=utf-8");
+      res.end(css);
+      return;
+    }
+    const target = resolve(esmRoot, parsed.pathname.replace(/^\/+/, ""));
+    if (!target.startsWith(`${esmRoot}/`) && target !== esmRoot) {
+      res.statusCode = 403;
+      res.end("forbidden");
+      return;
+    }
+    try {
+      const body = readFileSync(target);
+      res.setHeader("Content-Type", target.endsWith(".js") ? "text/javascript; charset=utf-8" : "application/octet-stream");
+      res.end(body);
+    } catch {
+      res.statusCode = 404;
+      res.end("not found");
+    }
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const { port } = server.address();
+  return {
+    css,
+    url: `http://127.0.0.1:${port}/`,
+    async close() {
+      await new Promise((done) => server.close(done));
+      rmSync(out, { recursive: true, force: true });
+    },
+  };
+}
+
+test("OCV5-265 process disclosure: real MessageList, production CSS, red/green entry", { timeout: 300000 }, async () => {
+  mkdirSync(shots, { recursive: true });
+  const out = join(tmpdir(), `oc-process-disclosure-${process.pid}`);
+  const harness = await createHarnessServer({ out });
   const browser = await chromium.launch({
     executablePath: resolveBrowserExecutable(),
     headless: true,
-    args: ["--no-sandbox"],
+    args: ["--no-sandbox", "--disable-dev-shm-usage"],
   });
   try {
     async function open(width, touch) {
@@ -69,8 +122,7 @@ test("OCV5-265 process disclosure: real MessageList, production CSS, red/green e
       const page = await context.newPage();
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
-      await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style><div id="root"></div>`);
-      await page.addScriptTag({ content: bundle.outputFiles[0].text });
+      await page.goto(harness.url, { waitUntil: "domcontentloaded" });
       await page.getByTestId("process-harness").waitFor();
       return { context, page, errors };
     }
@@ -444,13 +496,13 @@ test("OCV5-265 process disclosure: real MessageList, production CSS, red/green e
     }
   } finally {
     await browser.close();
+    await harness.close();
   }
 });
 
 test("completed goal diagnostics stay folded, exact raw survives and current dock is unique", { timeout: 300000 }, async (t) => {
   mkdirSync(shots, { recursive: true });
   const out = join(tmpdir(), "oc-goal-diagnostic-" + process.pid);
-  mkdirSync(out, { recursive: true });
   const negative = process.env.OC_GOAL_DIAGNOSTIC_NEGATIVE === "1";
   const rendererFamily = MODULE_FAMILIES.messageRenderer();
   const currentSource = readModuleFamilySource(rendererFamily.entryFile, rendererFamily.extraDirsOrFiles);
@@ -466,13 +518,9 @@ test("completed goal diagnostics stay folded, exact raw survives and current doc
   assert.notEqual(currentBranch.trim(), historicalBranch.trim(), "negative control must restore the real historical branch");
   const bundledSource = negative ? currentSource.replace(goalBranch, historicalBranch) : currentSource;
   const sourceSha = createHash("sha256").update(bundledSource).digest("hex");
-  const bundle = await build({
-    entryPoints: [join(here, "process-disclosure-harness.tsx")],
-    bundle: true, write: false, format: "iife", jsx: "automatic",
-    loader: { ".css": "empty" },
-    alias: { "node:crypto": join(here, "stubs/node-crypto.js") },
-    define: { "process.env.NODE_ENV": '"production"', "import.meta.env.MODE": '"production"' },
-    plugins: negative
+  const harness = await createHarnessServer({
+    out,
+    esbuildPlugins: negative
       ? [
           createSourceMutationPlugin({
             name: "goal-diagnostic-exact-source",
@@ -488,16 +536,9 @@ test("completed goal diagnostics stay folded, exact raw survives and current doc
           }),
         ]
       : [],
-    logLevel: "silent",
   });
-  await viteBuild({
-    root: join(here, ".."), configFile: false, logLevel: "silent", plugins: [tailwindcss()],
-    build: { outDir: out, emptyOutDir: true, cssCodeSplit: false,
-      rollupOptions: { input: join(here, "preview-styles.ts"), output: { assetFileNames: "styles[extname]" } } },
-  });
-  const css = readFileSync(join(out, readdirSync(out).find((name) => name.endsWith(".css"))), "utf8");
   const browser = await chromium.launch({
-    executablePath: resolveBrowserExecutable(), headless: true, args: ["--no-sandbox"],
+    executablePath: resolveBrowserExecutable(), headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"],
   });
   try {
     for (const width of [1280, 390]) {
@@ -512,8 +553,7 @@ test("completed goal diagnostics stay folded, exact raw survives and current doc
         page.on("pageerror", (error) => errors.push(error.message));
         const activate = async (locator) => width === 390 ? locator.tap() : locator.click();
         try {
-          await page.setContent('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>' + css + '</style><div id="root"></div>');
-          await page.addScriptTag({ content: bundle.outputFiles[0].text });
+          await page.goto(harness.url, { waitUntil: "domcontentloaded" });
           await page.getByTestId("process-harness").waitFor();
           await page.evaluate(() => window.__processPage.setScene("goals"));
           await page.waitForFunction(() => document.querySelector("[data-testid=process-harness]")?.getAttribute("data-scene") === "goals");
@@ -571,6 +611,7 @@ test("completed goal diagnostics stay folded, exact raw survives and current doc
     }
   } finally {
     await browser.close();
+    await harness.close();
   }
 });
 
@@ -583,12 +624,6 @@ test("live status is single and readable in both themes and accessibility media"
       readModuleFamilySource(join(here, "../src/components/chat/cards.tsx"), [join(here, "../src/components/chat/cards")]),
     ].join("\n"))
     .digest("hex");
-  const bundle = await build({
-    entryPoints: [join(here, "process-disclosure-harness.tsx")], bundle: true, write: false,
-    format: "iife", jsx: "automatic", loader: { ".css": "empty" },
-    alias: { "node:crypto": join(here, "stubs/node-crypto.js") },
-    define: { "process.env.NODE_ENV": '"production"', "import.meta.env.MODE": '"production"' }, logLevel: "silent",
-  });
   const out = join(tmpdir(), `oc-status-readability-${process.pid}`);
   const red = process.env.OC_STATUS_SHINE_RED === "1";
   let reverted = 0;
@@ -602,14 +637,10 @@ test("live status is single and readable in both themes and accessibility media"
       return code.replace(selector, ".oc-swap-in");
     },
   };
-  await viteBuild({
-    root: join(here, ".."), configFile: false, logLevel: "silent", plugins: [redPlugin, tailwindcss()],
-    build: { outDir: out, emptyOutDir: true, cssCodeSplit: false,
-      rollupOptions: { input: join(here, "preview-styles.ts"), output: { assetFileNames: "styles[extname]" } } },
-  });
+  const harness = await createHarnessServer({ out, vitePlugins: [redPlugin] });
   assert.equal(reverted, red ? 1 : 0, "only the requested CSS input is reverted");
-  const css = readFileSync(join(out, readdirSync(out).find((name) => name.endsWith(".css"))), "utf8");
-  const browser = await chromium.launch({ executablePath: resolveBrowserExecutable(), headless: true, args: ["--no-sandbox"] });
+  const css = harness.css;
+  const browser = await chromium.launch({ executablePath: resolveBrowserExecutable(), headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
   const reports = [];
   try {
     for (const theme of ["light", "dark"]) for (const mode of ["normal", "reduce", "forced"]) {
@@ -620,9 +651,7 @@ test("live status is single and readable in both themes and accessibility media"
         try {
           const page = await context.newPage();
           page.on("pageerror", (error) => errors.push(error.message));
-          await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style><div id="root"></div>`);
-          await page.evaluate((theme) => document.documentElement.classList.toggle("dark", theme === "dark"), theme);
-          await page.addScriptTag({ content: bundle.outputFiles[0].text });
+          await page.goto(`${harness.url}?theme=${theme}`, { waitUntil: "domcontentloaded" });
           await page.getByTestId("process-harness").waitFor();
           await page.evaluate(() => window.__processPage.setScene("parallel"));
           const shell = page.getByTestId("process-disclosure");
@@ -706,6 +735,7 @@ test("live status is single and readable in both themes and accessibility media"
     }
   } finally {
     await browser.close();
+    await harness.close();
     console.log("STATUS_READABILITY", JSON.stringify(reports));
   }
   assert.equal(reports.length, 6, "all six real theme/media combinations executed");

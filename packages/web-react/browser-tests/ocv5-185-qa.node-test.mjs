@@ -585,18 +585,18 @@ test("OCV5-185 real dual Chromium permission QA", { timeout: 360_000 }, async (t
     }
   }
 
-  /** Native click: Radix dialog sets aria-hidden on the dock, so getByRole misses it. */
-  async function clickDockNamed(page, name) {
-    await page.getByTestId("pending-permission-dock").waitFor({ state: "attached" });
-    const info = await page.evaluate((label) => {
-      const buttons = [...document.querySelectorAll("[data-testid=pending-permission-dock] button")];
-      const names = buttons.map((b) => (b.textContent || "").trim());
-      const btn = buttons.find((b) => (b.textContent || "").trim() === label);
-      if (!btn) return { ok: false, names };
+  /** Native click: Radix dialog sets aria-hidden on background cards, so getByRole misses them. */
+  async function clickCardPrimaryButton(page, requestId) {
+    const selector = `[data-testid=permission-card][data-permission-request="${requestId}"] button`;
+    await page.locator(selector).first().waitFor({ state: "attached" });
+    const info = await page.evaluate((sel) => {
+      const btn = document.querySelector(sel);
+      if (!btn) return { ok: false, text: "" };
+      const text = (btn.textContent || "").trim();
       btn.click();
-      return { ok: true, names };
-    }, name);
-    assert.ok(info.ok, `dock button "${name}" not found: ${JSON.stringify(info.names)}`);
+      return { ok: true, text };
+    }, selector);
+    assert.ok(info.ok, `inline permission-card button not found for "${requestId}"`);
   }
 
   async function waitActive(page, requestId) {
@@ -609,24 +609,8 @@ test("OCV5-185 real dual Chromium permission QA", { timeout: 360_000 }, async (t
   async function switchHostTo(page, requestId) {
     const current = (await page.getByTestId("qa-active-modal").textContent()) || "";
     if (current === requestId) return;
-    await page.getByTestId("pending-permission-dock").waitFor({ state: "attached" });
-    const n = await page.locator("[data-testid=pending-permission-dock] button").count();
-    for (let i = 0; i < n; i++) {
-      await page.evaluate((idx) => {
-        document.querySelectorAll("[data-testid=pending-permission-dock] button")[idx]?.click();
-      }, i);
-      try {
-        await page.waitForFunction((id) => {
-          const el = document.querySelector("[data-testid=qa-active-modal]");
-          return (el?.textContent || "") === id;
-        }, requestId, { timeout: 2500 });
-        return;
-      } catch {
-        /* try the next dock entry */
-      }
-    }
-    const after = (await page.getByTestId("qa-active-modal").textContent()) || "";
-    throw new Error(`failed to switch Host to ${requestId}, active=${after}`);
+    await clickCardPrimaryButton(page, requestId);
+    await waitActive(page, requestId);
   }
 
   try {
@@ -912,11 +896,11 @@ test("OCV5-185 real dual Chromium permission QA", { timeout: 360_000 }, async (t
       try {
         page = await openPage(ctx, `user=${USER_A}&sess=${SESS}&agent=main&live=1`);
         await page.evaluate(() => window.__qa.loadSession());
-        await page.getByTestId("pending-permission-dock").waitFor();
         await page.waitForFunction(() => {
           const cards = JSON.parse(document.querySelector("[data-testid=qa-cards]").textContent || "[]");
           return cards.some((c) => c.requestId === "req-one") && cards.some((c) => c.requestId === "req-two");
         });
+        assert.equal(await page.getByTestId("pending-permission-dock").count(), 0, "OCV5-846 retired sticky pending-permission-dock");
         await page.getByRole("dialog").waitFor({ state: "visible" });
         assert.equal(await page.getByRole("dialog").count(), 1, "two pending must auto-open exactly one visible dialog");
         const slot = (await page.getByTestId("qa-active-modal").textContent()) || "";
@@ -931,24 +915,24 @@ test("OCV5-185 real dual Chromium permission QA", { timeout: 360_000 }, async (t
           await closeVisibleDialog();
         }
         await page.waitForFunction(() => document.querySelectorAll("[role=dialog]").length === 0);
-        const dock = page.locator("[data-testid=pending-permission-dock] button");
-        assert.equal(await dock.count(), 2, "dock must expose both pending requests");
+        const cards = page.locator("[data-testid=permission-card]");
+        assert.equal(await cards.count(), 2, "timeline must expose both pending permission cards");
         const respondBefore = store.responses.length;
-        await dock.nth(0).click({ force: true });
+        await cards.nth(0).getByRole("button", { name: "审批", exact: true }).click();
         await page.getByRole("dialog").waitFor({ state: "visible" });
-        assert.equal(await page.getByRole("dialog").count(), 1, "dock[0] must show exactly one visible dialog");
+        assert.equal(await page.getByRole("dialog").count(), 1, "card[0] must show exactly one visible dialog");
         const id0 = (await page.getByTestId("qa-active-modal").textContent()) || "";
-        assert.ok(id0 === "req-one" || id0 === "req-two", `dock[0] must open a real request, got ${id0}`);
+        assert.ok(id0 === "req-one" || id0 === "req-two", `card[0] must open a real request, got ${id0}`);
         await closeVisibleDialog();
         for (let i = 0; i < 3 && (await page.getByRole("dialog").count()) > 0; i++) {
           await closeVisibleDialog();
         }
         await page.waitForFunction(() => document.querySelectorAll("[role=dialog]").length === 0);
-        await dock.nth(1).click({ force: true });
+        await cards.nth(1).getByRole("button", { name: "审批", exact: true }).click();
         await page.getByRole("dialog").waitFor({ state: "visible" });
-        assert.equal(await page.getByRole("dialog").count(), 1, "dock[1] must show exactly one visible dialog");
+        assert.equal(await page.getByRole("dialog").count(), 1, "card[1] must show exactly one visible dialog");
         const id1 = (await page.getByTestId("qa-active-modal").textContent()) || "";
-        assert.notEqual(id1, id0, `dock[1] must open the other request (id0=${id0} id1=${id1})`);
+        assert.notEqual(id1, id0, `card[1] must open the other request (id0=${id0} id1=${id1})`);
         assert.ok(id1 === "req-one" || id1 === "req-two");
         assert.equal(store.responses.length, respondBefore, "close/reopen must not send permission_response");
         await shot(page, "t5-dock-sequential");
@@ -1319,7 +1303,7 @@ test("OCV5-185 real dual Chromium permission QA", { timeout: 360_000 }, async (t
         truncatePreview: true,
         inputPreview: "长问B…",
         inputJson: { questions: [{ question: qB, options: [{ label: "是B" }, { label: "否B" }] }] },
-        createdAt: nowMs() - 2000,
+        createdAt: nowMs() - 1000,
       }));
       store.prompts.set("req-c", prompt({
         requestId: "req-c",
@@ -1328,7 +1312,7 @@ test("OCV5-185 real dual Chromium permission QA", { timeout: 360_000 }, async (t
         truncatePreview: true,
         inputPreview: "计划C…",
         inputJson: { plan: planC },
-        createdAt: nowMs() - 1000,
+        createdAt: nowMs() - 2000,
       }));
       const ctx = await browser.newContext();
       let page;
@@ -1341,37 +1325,41 @@ test("OCV5-185 real dual Chromium permission QA", { timeout: 360_000 }, async (t
             && cards.some((c) => c.requestId === "req-b" && c.truncated === true)
             && cards.some((c) => c.requestId === "req-c" && c.truncated === true);
         });
-        await page.getByTestId("pending-permission-dock").waitFor({ state: "attached" });
+        assert.equal(await page.getByTestId("pending-permission-dock").count(), 0, "OCV5-846 retired sticky pending-permission-dock");
         await page.waitForFunction(() => {
-          const names = [...document.querySelectorAll("[data-testid=pending-permission-dock] button")].map((b) =>
-            (b.textContent || "").trim(),
+          const ids = [...document.querySelectorAll("[data-testid=permission-card]")].map((el) =>
+            el.getAttribute("data-permission-request"),
           );
-          return names.includes("打开提问") && names.includes("打开审批") && names.includes("打开计划");
+          return ids.includes("req-a") && ids.includes("req-b") && ids.includes("req-c");
         });
         await page.getByTestId("permission-input-loading").first().waitFor();
         assert.equal(await page.getByRole("button", { name: "按此计划执行" }).count(), 0);
         assert.equal(await page.getByRole("button", { name: "提交" }).count(), 0);
-        await clickDockNamed(page, "打开提问");
-        await waitActive(page, "req-b");
+        // Host auto-selects newest pending truncated Ask B while lookup is held.
+        await page.locator('[data-testid="permission-modal-host"][data-permission-request="req-b"]').waitFor({ state: "attached" });
         await page.getByTestId("permission-modal-host").getByTestId("permission-input-loading").waitFor();
         assert.equal(await page.getByRole("button", { name: "提交" }).count(), 0, "Ask B must not submit while lookup is held");
         assert.equal(await page.getByRole("dialog").getByRole("button", { name: "允许" }).count(), 0);
-        await clickDockNamed(page, "打开审批");
+        await clickCardPrimaryButton(page, "req-a");
         await waitActive(page, "req-a");
         await page.getByRole("dialog").waitFor({ state: "visible" });
         assert.equal(await page.getByRole("dialog").count(), 1);
         assert.ok((await page.getByRole("dialog").getByRole("button", { name: "允许" }).count()) >= 1, "complete short A can show allow");
-        await clickDockNamed(page, "打开提问");
-        await waitActive(page, "req-b");
+        await page.getByRole("dialog").getByRole("button", { name: "关闭" }).click();
+        await page.locator('[data-testid="permission-modal-host"][data-permission-request="req-b"]').waitFor({ state: "attached" });
         await page.getByTestId("permission-modal-host").getByTestId("permission-input-loading").waitFor();
         assert.equal(await page.getByRole("button", { name: "提交" }).count(), 0);
         flushLookups(["req-c"]);
         await new Promise((r) => setTimeout(r, 400));
-        assert.equal((await page.getByTestId("qa-active-modal").textContent()) || "", "req-b");
+        assert.equal(
+          await page.getByTestId("permission-modal-host").getAttribute("data-permission-request"),
+          "req-b",
+        );
         assert.equal(await page.getByRole("button", { name: "提交" }).count(), 0, "late Plan C fetch must not unlock Ask B");
         assert.equal(await page.getByRole("button", { name: "按此计划执行" }).count(), 0);
         const hostBefore = await page.getByTestId("permission-modal-host").innerText();
         assert.equal(hostBefore.includes("计划C-UNIQUE"), false, "Host viewing B must not show C plan body");
+        store.holdLookup = false;
         flushLookups(["req-b"]);
         await page.getByRole("dialog").waitFor({ state: "visible" });
         await page.getByRole("radio", { name: /是B/ }).waitFor();
@@ -1445,8 +1433,8 @@ test("OCV5-185 real dual Chromium permission QA", { timeout: 360_000 }, async (t
         await page.evaluate(() => window.__qa.loadSession());
         await page.getByRole("dialog").waitFor({ state: "visible" });
         assert.equal(await page.getByRole("dialog").count(), 1);
-        await page.getByTestId("pending-permission-dock").waitFor({ state: "attached" });
-        assert.equal(await page.locator("[data-testid=pending-permission-dock] button").count(), 2);
+        assert.equal(await page.getByTestId("pending-permission-dock").count(), 0, "OCV5-846 retired sticky pending-permission-dock");
+        assert.equal(await page.locator("[data-testid=permission-card]").count(), 2);
         const firstActive = (await page.getByTestId("qa-active-modal").textContent()) || "";
         assert.ok(firstActive === "req-q1" || firstActive === "req-q2", `auto-open must be q1 or q2, got ${firstActive}`);
         const other = firstActive === "req-q1" ? "req-q2" : "req-q1";
