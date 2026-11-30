@@ -8,10 +8,9 @@ import { reconcileRemoteLane } from '../account-pool/remoteLaneRecovery.js'
 import { enforceModelAuthority } from '../http/proxy/modelAuthorityGate.js'
 import { parseCapabilityProfile } from '../billing/modelCatalog.js'
 import { projectCodexRemoteCapabilities } from '../account-pool/codexRemoteProfile.js'
-import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 import { Pool } from 'pg'
-import { PassThrough } from 'node:stream'
-import { createRemoteLaneRuntime } from '@openclaude/gateway/cc5-container-runtime'
+import { createRemoteLaneRuntime, type RemoteDriverV4LanePlacement } from '@openclaude/gateway/cc5-container-runtime'
 import { setPoolOverride, closePool } from '../db/index.js'
 import { runMigrations } from '../db/migrate.js'
 import { resetAndMigrateBefore } from './helpers/db.js'
@@ -20,6 +19,7 @@ import { createRemoteNativeTurnFinance, recoverRemoteNativeTurnBilling } from '.
 import { ModelCatalogSnapshot, type ModelCatalogCache, type ModelCatalogEntry } from '../billing/modelCatalog.js'
 import { createLogger } from '../logging/logger.js'
 import { authoritySigningInput, encodeAuthorityEnvelope, encodeTurnLeaseEnvelope, turnLeaseSigningInput,
+  REMOTE_DRIVER_BACKEND, REMOTE_DRIVER_PROTOCOL_VERSION, remoteCanonicalSha256,
   type ModelAuthorityPayload, type TurnLease } from '@openclaude/protocol'
 import { buildCodexReceipt, codexBackend, zeroNativeTokens, type CodexRemoteBinding } from '@openclaude/gateway/remote-finance'
 
@@ -445,21 +445,104 @@ test('complete migration chain preserves old users/Muse writes and records exact
 
 
 test('R1 PG prepare failure then same-chat retry frees exactly one slot; unknown proof keeps it occupied', {skip: process.getuid?.() !== 0}, async () => {
+  const hex64 = '1'.repeat(64)
   for (const unproven of [false,true]) {
     const root=mkdtempSync('/tmp/rl-')
     const sessionKey=`agent:main:webchat:dm:r1prepare${unproven}`
     let failPrepare=true,failStop=unproven
     const runtime=createRemoteLaneRuntime({selfhost:true,
       env:{OC_SELFHOST_CC5_T1555U_ENABLED:'1',OC_SELFHOST_CC5_T1555U_TEST_UID:uid},
-      financeFactory:()=>({admit:async()=>{throw new Error('must not start model')}}),
-      hooks:{place:request=>{
+      financeFactory:()=>({
+        admit:async()=>{throw new Error('must not start model')},
+        admitV4:async()=>{throw new Error('must not start model')},
+      }),
+      hooks:{place:async request=>{
         if (request.engine === 'antigravity') throw new Error('REMOTE_LANE_UNAVAILABLE')
-        return placeRemoteLane({...request, engine: request.engine},{pool,packet:async()=>Buffer.from('fixture')})
+        const placed = await placeRemoteLane({...request, engine: request.engine},{pool,packet:async()=>Buffer.from('fixture')})
+        const manifest = Object.freeze({
+          version: REMOTE_DRIVER_PROTOCOL_VERSION,
+          root: placed.taskRoot,
+          driverId: 'cc',
+          engineId: 'ccb',
+          operationId: placed.operationId,
+          runId: placed.runId,
+          generation: placed.generation,
+          profileId: placed.profileId,
+          authEpoch: 'epoch1',
+          model: placed.target.upstreamModel,
+          driverDigest: hex64,
+          coreDigest: hex64,
+          nativeSessionId: null,
+          maxConcurrentLanes: 5,
+        })
+        const v4: RemoteDriverV4LanePlacement = {
+          binding: Object.freeze({
+            version: REMOTE_DRIVER_PROTOCOL_VERSION,
+            backendKind: REMOTE_DRIVER_BACKEND,
+            operationId: placed.operationId,
+            runId: placed.runId,
+            uid: String(request.uid),
+            containerDbId: request.containerDbId,
+            dockerId: request.dockerId,
+            sessionKey: request.sessionKey,
+            canonicalModel: request.canonicalModel,
+            upstreamModel: placed.target.upstreamModel,
+            driverId: 'cc',
+            engineId: 'ccb',
+            authorityEngine: 'ccb',
+            driverVersion: '1.0.0',
+            driverDigest: hex64,
+            coreDigest: hex64,
+            probeFingerprint: hex64,
+            manifestSha256: remoteCanonicalSha256(manifest),
+            generation: placed.generation,
+            profileId: placed.profileId,
+            authEpoch: 'epoch1',
+            capability: randomBytes(32).toString('hex'),
+            expiresAt: Date.now() + 600_000,
+          }),
+          sshTarget: placed.target,
+          spec: {
+            controllerPath: '/opt/openclaude/remote-driver/controller.py',
+            controllerSha256: '0'.repeat(64),
+            manifest,
+            driverContext: {},
+            verifiedProbe: Object.freeze({
+              schemaVersion: REMOTE_DRIVER_PROTOCOL_VERSION,
+              engineId: 'ccb',
+              driverId: 'cc',
+              driverVersion: '1.0.0',
+              source: 'cc:probe',
+              freshness: 'cli-observed' as const,
+              authPresent: true,
+              accountObserved: true,
+              cliVersion: '1.0.0',
+              cliSha256: hex64,
+              models: Object.freeze([{
+                upstreamModelId: placed.target.upstreamModel,
+                displayName: placed.target.upstreamModel,
+                supportedEfforts: ['medium', 'high'],
+                defaultEffort: 'high',
+                supportsAdaptiveThinking: true,
+                supportsVision: true,
+              }]),
+              rawResponseSha256: hex64,
+              observedAt: '2026-11-28T00:00:00.000Z',
+            }),
+          },
+        }
+        return { ...placed, v4 }
       },
-        onState:(op,state,generation)=>recordRemoteLaneState(op,state,pool,generation)},
-      configuration:()=>({baseRoot:join(root,'r'),controllerPath:'/unused',hostFactory:()=>({
-        prepareTask:async()=>{if(failPrepare)throw new Error('transient preparation failure')},
-        start:()=>({stdin:new PassThrough(),stdout:new PassThrough(),ready:Promise.resolve()}),
+        onState:async (op,state,generation)=>{
+          if (failPrepare && state === 'running') throw new Error('transient preparation failure')
+          return recordRemoteLaneState(op,state,pool,generation)
+        },
+        onNativeThread:async()=>{},
+        onRemoteStart:async()=>{}},
+      configuration:()=>({baseRoot:join(root,'r'),controllerPath:'/unused',v4HostFactory:()=>({
+        preflight:async()=>({memoryOk:true,activeSessions:0}),
+        provision:async()=>{},
+        open:()=>{throw new Error('must not open remote process')},
         stop:async()=>{if(failStop)throw new Error('stop unproven');return {remoteStopped:true as const}},
       })}),
     })!
