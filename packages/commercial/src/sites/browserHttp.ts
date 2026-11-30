@@ -1,8 +1,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
-import { authenticateActiveCommercialUser } from '../http/activeUserAuth.js'
 import { requireAuth } from '../http/auth.js'
 import type { RequestContext } from '../http/handlers.js'
+import {
+  authenticateSitesWriteUser,
+  parseSitesBrowserPatchBody,
+  tryDispatchSitesOverhaulBrowserRoute,
+  tryDispatchSitesPublicAndOauthRoute,
+} from '../http/sitesPublicAndOauthRoutes.js'
 import { HttpError, readJsonBody, sendJson } from '../http/util.js'
 import type { SitesService } from './service.js'
 import { SitesError } from './types.js'
@@ -104,18 +109,18 @@ export async function dispatchSitesBrowserRoute(
   deps: SitesBrowserDeps,
 ): Promise<void> {
   const method = req.method ?? 'GET'
-  const isWriteMethod = method !== 'GET' && method !== 'HEAD'
-  const user = isWriteMethod
-    ? await authenticateActiveCommercialUser(req, deps.jwtSecret, {
-        pool: deps.v3Supervisor?.pool,
-        verifyActiveAccount: deps.verifyActiveAccount,
-        skipDbActiveCheck: deps.skipDbActiveCheck,
-      })
-    : await requireAuth(req, deps.jwtSecret)
-  const userId = parsePositiveUserId(user.id)
-
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'x.invalid'}`)
   const pathname = url.pathname
+
+  if (await tryDispatchSitesPublicAndOauthRoute(req, res, url, deps)) {
+    return
+  }
+
+  const isWriteMethod = method !== 'GET' && method !== 'HEAD'
+  const user = isWriteMethod
+    ? await authenticateSitesWriteUser(req, deps)
+    : await requireAuth(req, deps.jwtSecret)
+  const userId = parsePositiveUserId(user.id)
 
   if (!deps.sites) {
     if (method === 'GET' && pathname === '/api/sites') {
@@ -390,6 +395,10 @@ export async function dispatchSitesBrowserRoute(
       return
     }
 
+    if (await tryDispatchSitesOverhaulBrowserRoute(req, res, userId, url, deps.sites)) {
+      return
+    }
+
     const match = /^\/api\/sites\/([^/]+)$/.exec(pathname)
     if (!match) {
       throw new HttpError(404, 'NOT_FOUND', 'site route not found')
@@ -403,37 +412,8 @@ export async function dispatchSitesBrowserRoute(
       return
     }
     if (method === 'PATCH') {
-      const patch = await readJsonObject(req)
-      if (patch.title !== undefined && typeof patch.title !== 'string') {
-        throw new HttpError(400, 'INVALID_INPUT', 'title must be a string')
-      }
-      if (patch.visibility !== undefined && typeof patch.visibility !== 'string') {
-        throw new HttpError(400, 'INVALID_INPUT', 'visibility must be a string')
-      }
-      if (patch.password !== undefined && typeof patch.password !== 'string') {
-        throw new HttpError(400, 'INVALID_INPUT', 'password must be a string')
-      }
-      if (patch.spaMode !== undefined && typeof patch.spaMode !== 'boolean') {
-        throw new HttpError(400, 'INVALID_INPUT', 'spaMode must be boolean')
-      }
-      if (
-        patch.customDomain !== undefined &&
-        patch.customDomain !== null &&
-        typeof patch.customDomain !== 'string'
-      ) {
-        throw new HttpError(400, 'INVALID_INPUT', 'customDomain must be string or null')
-      }
-      const site = await deps.sites.updateSite(userId, slug, {
-        ...(patch.title !== undefined ? { title: patch.title } : {}),
-        ...(patch.visibility !== undefined
-          ? { visibility: patch.visibility as 'public' | 'password' | 'disabled' }
-          : {}),
-        ...(patch.password !== undefined ? { password: patch.password } : {}),
-        ...(patch.spaMode !== undefined ? { spaMode: patch.spaMode } : {}),
-        ...(patch.customDomain !== undefined
-          ? { customDomain: patch.customDomain as string | null }
-          : {}),
-      })
+      const patch = parseSitesBrowserPatchBody(await readJsonObject(req))
+      const site = await deps.sites.updateSite(userId, slug, patch)
       sendJson(res, 200, { site })
       return
     }

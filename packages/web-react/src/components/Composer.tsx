@@ -28,7 +28,6 @@ import { apiErrorMessage } from "../lib/api";
 import { appUpdate } from "../lib/appUpdate";
 import { BRAND } from "../lib/brand";
 import { clearDraft, readDraft, draftExceedsStorage } from "../lib/composerDraft";
-import { parseQuickAskSlashCommand } from "../lib/quickAskSession";
 import { completionFor, type InputPrediction } from "../lib/inputCompletion";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
 import { useImageEditActions } from "./chat/imageEditActions";
@@ -40,6 +39,20 @@ import type { SessionContextPressureState } from "../lib/chat/model";
 import type { RepoSelection } from "../lib/types";
 import { cn } from "../lib/utils";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
+import { ComposerStatusStrip } from "./chat/ComposerSteeringBars";
+import {
+  availableSlashCommands,
+  captureInterruptedComposerPrompt,
+  clipboardFiles,
+  consumeInterruptedComposerPromptIntoDraft,
+  finiteAttachmentBytes,
+  isImeComposing,
+  isVoiceRecordingSupported,
+  mediaKindOf,
+  readComposerSteeringView,
+  recordComposerSubmittedPrompt,
+  tryRunLocalComposerSlashCommand,
+} from "./chat/composerSteeringHelper";
 import { preloadSwarmViews, SwarmPlaybookPopoverLazy } from "./chat/lazyTimelineCards";
 import { RepoPill } from "./github/RepoPill";
 import { IconButton, iconButtonVariants, useToast } from "./ui";
@@ -66,16 +79,8 @@ export type Attach = {
   sentBytes?: number;
 };
 
-// 附件件数上限:与后端 gateway 帧准入共用 protocol 单一权威常量,消除历史上前端 8 / 后端 5
-// 的漂移(用户挂 6-8 个上传成功却被后端拒)。
 const MAX_ATTACH = MAX_ATTACHMENTS_PER_MESSAGE;
 
-function finiteAttachmentBytes(size: number): number {
-  return Number.isFinite(size) && size > 0 ? size : 0;
-}
-
-// 输入预测的浅色字浮层:有预测时才加载,不进首屏包(OCV5-375)。只是提示,加载失败(发版后的
-// 旧标签页取不到旧 chunk)就不显示,不走 ChunkErrorBoundary 的整页「刷新」接管。
 const NoPrediction: typeof import("./ComposerPrediction").default = () => null;
 const GoalDialog=lazy(()=>import('./GoalDialog').then(module=>({default:module.GoalDialog})));
 const AttachChip = lazy(() => import("./ComposerAttachChip").then((module) => ({ default: module.AttachChip })));
@@ -83,70 +88,9 @@ const ComposerPrediction = lazy(() => import("./ComposerPrediction").catch(() =>
 const ComposerImageLightbox = lazy(() => import("./ComposerImageLightbox"));
 const ComposerVoiceController = lazy(() => import("./ComposerVoiceController"));
 
-function isVoiceRecordingSupported(): boolean {
-  if (
-    typeof window === "undefined" ||
-    !navigator.mediaDevices?.getUserMedia ||
-    typeof window.MediaRecorder === "undefined" ||
-    typeof window.WebSocket === "undefined"
-  ) {
-    return false;
-  }
-  const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
-  return candidates.some((t) => {
-    try {
-      return MediaRecorder.isTypeSupported(t);
-    } catch {
-      return false;
-    }
-  });
-}
-
 // 已经盖进输入框的预填(按对象认,跨卸载重挂保留;见预填 effect)。
 export type ComposerPrefill = { text: string; nonce: number; mode?: "replace" | "append" };
 const appliedPrefills = new WeakSet<ComposerPrefill>();
-
-type SlashCommandDef = {
-  cmd: string;
-  label: string;
-  desc: string;
-};
-
-function isImeComposing(e: { nativeEvent: { isComposing?: boolean }; keyCode: number }, composing: boolean): boolean {
-  return composing || Boolean(e.nativeEvent.isComposing) || e.keyCode === 229;
-}
-
-function availableSlashCommands(opts: {
-  hasQuickAsk: boolean;
-  swarmSupported: boolean;
-  hasCompact: boolean;
-  hasContextHealth: boolean;
-}): SlashCommandDef[] {
-  const list: SlashCommandDef[] = [];
-  if (opts.hasCompact) {
-    list.push({ cmd: "/compact", label: "/compact", desc: "整理当前会话较早对话，完整记录仍保留" });
-  }
-  if (opts.hasContextHealth) {
-    list.push({ cmd: "/context", label: "/context", desc: "查看当前对话空间使用情况" });
-  }
-  if (opts.hasQuickAsk) {
-    list.push(
-      { cmd: "/btw", label: "/btw", desc: "在支线快问小窗快速提问，不打断主线" },
-      { cmd: "/ask", label: "/ask", desc: "同 /btw，打开支线快问小窗" },
-    );
-  }
-  if (opts.swarmSupported) {
-    list.push({ cmd: "/swarm", label: "/swarm", desc: "以蜂群多智能体协作执行本轮" });
-  }
-  return list;
-}
-
-function mediaKindOf(mime: string): MediaRef["kind"] {
-  if (mime.startsWith("image/")) return "image";
-  if (mime.startsWith("audio/")) return "audio";
-  if (mime.startsWith("video/")) return "video";
-  return "file";
-}
 
 type OwnedAttach = Attach & { owner: AttachOwner };
 const attachmentCache = new Map<string, OwnedAttach[]>();
@@ -171,15 +115,6 @@ export function resetComposerAttachmentCache(): void {
   }
   attachmentCache.clear();
   attachEpoch += 1;
-}
-
-function clipboardFiles(data: DataTransfer): File[] {
-  const fromItems = Array.from(data.items ?? [])
-    .filter((item) => item.kind === "file")
-    .map((item) => item.getAsFile())
-    .filter((file): file is File => file != null);
-  if (fromItems.length > 0) return fromItems;
-  return Array.from(data.files ?? []);
 }
 
 /** 时间假进度的预期时长;超过后不再假装「快好了」,切成不确定态(C-09)。 */
@@ -632,6 +567,19 @@ export function Composer({
   );
 
   const submitOwnerKey = draftKey ?? "__default__";
+  const [, bumpSteeringTick] = useState(0);
+  const steering = readComposerSteeringView({ draftKey, busy, stopping, disabled });
+  const recordSubmittedSteering = (key: string | undefined, submittedText: string) => {
+    recordComposerSubmittedPrompt(key, submittedText, { queuedWhileBusy: Boolean(busy) });
+    bumpSteeringTick((n) => n + 1);
+  };
+  const handleRecoverInterrupted = () => {
+    const res = consumeInterruptedComposerPromptIntoDraft(draftKey, value);
+    if (!res.consumed) return;
+    setValue(res.mergedDraft);
+    bumpSteeringTick((n) => n + 1);
+    requestAnimationFrame(() => ref.current?.focus());
+  };
   const submittingKeysRef = useRef<Set<string>>(new Set());
   const [submittingKeys, setSubmittingKeys] = useState<ReadonlySet<string>>(() => new Set());
   const submitting = submittingKeys.has(submitOwnerKey);
@@ -668,21 +616,13 @@ export function Composer({
     const typed = value.trim().length > 0 || doneMedia.length > 0;
     if (!typed && !sendPrediction) return;
     const text = typed ? value.trim() : (sendablePrediction ?? "").trim();
-    const qa = typed && onQuickAskCommand ? parseQuickAskSlashCommand(text) : null;
-    if (qa?.matched) { if (attachments.length > 0) { toast("快问小窗暂不支持携带附件，请先移除附件", "info"); return; } setValue(""); if (draftKey) clearDraft(draftKey); onQuickAskCommand?.(qa.question); return; }
-    if (typed && onCompactCommand && /^\/compact(?:\s+[\s\S]*)?$/i.test(text)) {
-      const instructions = text.replace(/^\/compact\s*/i, "").trim();
-      setValue("");
-      if (draftKey) clearDraft(draftKey);
-      onCompactCommand(instructions || undefined);
-      return;
-    }
-    if (typed && onOpenContextHealth && /^\/context\s*$/i.test(text)) {
-      setValue("");
-      if (draftKey) clearDraft(draftKey);
-      onOpenContextHealth();
-      return;
-    }
+    const slashHandled = tryRunLocalComposerSlashCommand({
+      typed, text, hasAttachments: attachments.length > 0, draftKey,
+      clearInput: () => setValue(""),
+      onAttachmentBlocked: () => toast("快问小窗暂不支持携带附件，请先移除附件", "info"),
+      onQuickAskCommand, onCompactCommand, onOpenContextHealth,
+    });
+    if (slashHandled) return;
     const snapshot = latestSubmitRef.current;
     submittingKeysRef.current.add(ownerKey);
     const resetSubmit = () => {
@@ -697,10 +637,9 @@ export function Composer({
     const finish = (sent: unknown) => {
       resetSubmit();
       if (sent === false) return;
+      recordSubmittedSteering(snapshot.draftKey, text);
       onAccepted?.();
       if (latestSubmitRef.current.draftKey !== snapshot.draftKey) {
-        // A successful first send may promote the empty composer to its new
-        // session. Clear only the submitted owner's unchanged stored draft.
         const k = snapshot.draftKey;
         if (k && readDraft(k) === snapshot.value) clearDraft(k);
         if (k && attachmentCache.get(k) === snapshot.attachments) {
@@ -1073,58 +1012,19 @@ export function Composer({
           </div>
         )}
         {/* 输入区上方轻提示条：承接触屏「填入建议」、停止/上传状态、超长草稿与字数，确保 375px 底栏发送键永不溢出。 */}
-        {((coarsePointer && ghostRest && !busy) ||
-          stopping ||
-          attachFailed ||
-          uploading ||
-          draftVolatile ||
-          value.length > 2000) && (
-          <div
-            data-testid="composer-status-strip"
-            className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b border-border/40 px-3.5 py-1.5 text-caption"
-          >
-            {coarsePointer && ghostRest && !busy && (
-              <button
-                type="button"
-                data-product-control
-                data-testid="composer-accept-prediction-touch"
-                onClick={acceptPrediction}
-                className="oc-btn-tactile oc-btn-secondary-craft oc-spring-press inline-flex min-h-10 shrink-0 items-center rounded-full px-3 text-caption font-medium text-accent [@media(hover:none)]:min-h-11"
-              >
-                填入建议
-              </button>
-            )}
-            {stopping && (
-              <output
-                data-testid="composer-stopping-status"
-                className="inline-flex items-center gap-1 text-caption text-muted"
-                aria-live="polite"
-              >
-                正在停止…
-              </output>
-            )}
-            {(attachFailed || uploading) && (
-              <output
-                data-testid="composer-send-blocked-reason"
-                className={cn("text-caption", attachFailed ? "text-danger" : "text-faint")}
-              >
-                {attachFailed ? "有附件上传失败" : "附件上传中…"}
-              </output>
-            )}
-            {draftVolatile && (
-              <output
-                data-testid="composer-draft-volatile"
-                className="text-caption text-warning"
-                title="草稿超过本地保存上限，只保留在内存中；刷新或关闭页面后不再恢复"
-              >
-                草稿过长，刷新后不保留
-              </output>
-            )}
-            {value.length > 2000 && (
-              <span className="ml-auto shrink-0 text-caption text-faint tabular-nums">{value.length} 字</span>
-            )}
-          </div>
-        )}
+        <ComposerStatusStrip
+          steering={steering}
+          onRecoverInterrupted={handleRecoverInterrupted}
+          coarsePointer={coarsePointer}
+          ghostRest={ghostRest}
+          busy={busy}
+          onAcceptPrediction={acceptPrediction}
+          stopping={stopping}
+          attachFailed={attachFailed}
+          uploading={uploading}
+          draftVolatile={draftVolatile}
+          valueLength={value.length}
+        />
         {/* 两行式布局(C-01/C-14):第一行 textarea 通栏,第二行工具行(左=附件/「+」/仓库,右=状态/语音/发送)。
             此前 4 个 44px 按钮与 textarea 同排:390px 下正文只剩约 138px、每行 8 个字;桌面多行草稿时
             按钮贴底、正文左侧空出一列。桌面也统一两行,附件区/引用块与正文左沿对齐。 */}
@@ -1440,7 +1340,11 @@ export function Composer({
                 }
                 onClick={() => {
                   if (busy) {
-                    if (!stopping) onStop?.();
+                    if (!stopping) {
+                      captureInterruptedComposerPrompt(draftKey, lastUserText);
+                      bumpSteeringTick((n) => n + 1);
+                      onStop?.();
+                    }
                     return;
                   }
                   submit(true);

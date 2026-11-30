@@ -14,7 +14,7 @@ function isRemoteChatModel(model: string): boolean {
   return model.endsWith('-remote') || boxClaudeRunner(model) === 'interactive'
 }
 import { isCc5ResumeId, parseCc5ResumeId } from './engine/cc5ResumeId.js'
-import { isRemoteV4ResumeId, parseRemoteV4ResumeId } from './remotePool/resumeId.js'
+import { isRemoteV4ResumeId, parseRemoteV4ResumeId } from './execEnv/remoteResumeId.js'
 
 const VALID_CONTINUITY_TIERS = new Set([
   'hot_native',

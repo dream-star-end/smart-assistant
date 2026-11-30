@@ -40,6 +40,7 @@ import { normalizeInlineUiFences } from "../lib/uiFence";
 import { useIntelligentUiEnabled } from "../lib/intelligentUi";
 import type { MarkdownProps } from "./Markdown";
 import { normalizeMathDelimiters, unclosedDisplayMathStart } from "./mathDelimiters";
+import { MarkdownDetails, MarkdownSummary, prepareDetailsMarkdown, rehypeBareBreaks, rehypeDetails } from "./chat/markdownDetails";
 import {
   cachedCodeLanguage,
   detectCodeLanguageLater,
@@ -360,21 +361,6 @@ function rehypeLiveCaret() {
   };
 }
 
-/** 模型常在表格单元格里写 `<br>` 换行;未启用 rehype-raw 时它会按字面显示。只把**独立的**
- *  `<br>` / `<br/>` raw 节点换成真正的 br 元素,其它原始 HTML 仍按文本转义(OCV5-421)。 */
-function rehypeBareBreaks() {
-  const walk = (node: HastNode): void => {
-    node.children?.forEach((child, i) => {
-      if (child.type === "raw" && /^<br\s*\/?>$/i.test((child.value ?? "").trim())) {
-        node.children![i] = { type: "element", tagName: "br", properties: {}, children: [] };
-      } else {
-        walk(child);
-      }
-    });
-  };
-  return (tree: HastNode) => walk(tree);
-}
-
 const TUTORIAL_IMAGE_SRC_RE = /^tutorial-blob:([a-f0-9]{64})$/;
 
 /** 默认 urlTransform 会清掉未知协议;经验分享只为图片放行 `tutorial-blob:`。 */
@@ -393,6 +379,156 @@ function hasMarkdownImage(children: ReactNode): boolean {
 const REMARK_PLUGINS = [remarkGfm, remarkMath];
 const REHYPE_KATEX_OPTIONS = { strict: false, throwOnError: false, errorColor: "var(--danger)" } as const;
 
+function buildMediaComponents({
+  tutorialImage,
+  signMedia,
+  blockImages,
+  readOnly,
+}: Pick<MarkdownProps, "tutorialImage" | "signMedia" | "blockImages" | "readOnly">): Partial<Components> {
+  if (tutorialImage) {
+    return {
+      img: ({ node: _node, ...props }) => {
+        const src = typeof props.src === "string" ? props.src : "";
+        const sha = TUTORIAL_IMAGE_SRC_RE.exec(src)?.[1];
+        if (!sha) return <span className="text-faint">[{props.alt || "不支持的图片来源"}]</span>;
+        return tutorialImage(sha, { alt: props.alt ?? "", title: props.title });
+      },
+    };
+  }
+  if (!signMedia && !blockImages) return {};
+  return {
+    img: ({ node: _node, ...props }) => {
+      const src = typeof props.src === "string" ? props.src : "";
+      if (blockImages) return <span className="text-faint">[{props.alt || "图片已隐藏"}]</span>;
+      if (readOnly && /^(?:https?:)?\/\//i.test(src)) {
+        return (
+          <ZoomableImage
+            src={src}
+            alt={props.alt ?? ""}
+            title={props.title}
+            imgClassName="max-w-full rounded-lg border border-border"
+            referrerPolicy="no-referrer"
+            loading="lazy"
+            readOnly
+          />
+        );
+      }
+      if (readOnly && !src.startsWith("/api/inbox-assets/")) {
+        return <span className="text-faint">[{props.alt || "不支持的图片来源"}]</span>;
+      }
+      return <SignedImg {...props} readOnly={readOnly} />;
+    },
+    video: ({ node: _node, ...props }) => <SignedVideo {...props} />,
+    audio: ({ node: _node, ...props }) => <SignedAudio {...props} />,
+    filecard: ({ src, filename }: { src?: string; filename?: string }) =>
+      !readOnly && typeof src === "string" && /\/\.openclaude\/generated\/[^?#]+\.html?$/i.test(src) ? (
+        <HtmlFileEmbed src={src} filename={filename} />
+      ) : (
+        <SignedFileCard src={src} filename={filename} />
+      ),
+  } as Partial<Components>;
+}
+
+function prepareMarkdownRenderSource(
+  children: MarkdownProps["children"],
+  {
+    live,
+    tutorialImage,
+    iuiEnabled,
+    readOnly,
+  }: Pick<MarkdownProps, "live" | "tutorialImage" | "readOnly"> & { iuiEnabled: boolean },
+): { rendered: string; token: string | null; heldMath: number } {
+  if (typeof children !== "string") return { rendered: String(children ?? ""), token: null, heldMath: -1 };
+  const heldMath = live ? unclosedDisplayMathStart(children) : -1;
+  const trimmed = heldMath >= 0 ? children.slice(0, heldMath) : children;
+  const fenced = tutorialImage
+    ? trimmed
+    : iuiEnabled
+      ? normalizeInlineUiFences(trimmed)
+      : uiFencesToMarkdown(trimmed, !!live, { systemActionReferences: readOnly ? "plain" : "preserve" });
+  const prepared = prepareDetailsMarkdown(normalizeMathDelimiters(fenced), !!live);
+  return { rendered: prepared.markdown, token: prepared.token, heldMath };
+}
+
+function createCodeComponent({
+  tutorialImage,
+  readOnly,
+  getLive,
+}: Pick<MarkdownProps, "tutorialImage" | "readOnly"> & { getLive: () => boolean | undefined }): Components["code"] {
+  return function MarkdownCode({ className, children, node: _node, ...props }) {
+    const label = /language-(\S+)/.exec(className || "")?.[1];
+    const lang = label?.toLowerCase();
+    const isBlock = className?.includes("language-") || String(children).includes("\n");
+    const liveNow = getLive();
+    if (isBlock && tutorialImage) {
+      return (
+        <CodeBlock language={label} live={liveNow} lineCount={countLines(children)}>
+          <span className={className} {...props}>{children}</span>
+        </CodeBlock>
+      );
+    }
+    if (isBlock) {
+      const raw = nodeText(children).replace(/\n$/, "");
+      if (lang === "mermaid") return <MermaidBlock code={raw} />;
+      if (lang === "chart") return <ChartBlock code={raw} />;
+      if (lang === "ui") {
+        if (isNextBlockCode(raw, !!liveNow)) return null;
+        return (
+          <LazyBoundary fallback={IUI_LAZY_FALLBACK}>
+            <LazyIuiBlock code={raw} live={liveNow} readOnly={readOnly} />
+          </LazyBoundary>
+        );
+      }
+      if (lang === "options") return <OptionsBlock code={raw} readOnly={readOnly} />;
+      if (!readOnly && (lang === "html" || lang === "htmlpreview")) return <HtmlPreview code={raw} live={liveNow} />;
+      return (
+        <CodeBlock language={label} live={liveNow} lineCount={countLines(children)}>
+          <span className={className} {...props}>{children}</span>
+        </CodeBlock>
+      );
+    }
+    return <code className={className} {...props}>{children}</code>;
+  };
+}
+
+function createAnchorComponent({ signMedia, readOnly }: Pick<MarkdownProps, "signMedia" | "readOnly">): Components["a"] {
+  return function MarkdownAnchor({ children, href, node: _node, ...props }) {
+    const containerLocal = typeof href === "string" && isContainerPreviewUrl(href);
+    const artifactPath = signMedia && !readOnly ? artifactDownloadPath(href) : null;
+    if (artifactPath) {
+      const filename = artifactPath.split("/").pop();
+      if (hasMarkdownImage(children)) {
+        return <span className="inline-flex max-w-full flex-col items-start gap-1">{children}<SignedFileCard src={artifactPath} filename={filename} label={`下载 ${filename}`} /></span>;
+      }
+      return <SignedFileCard src={artifactPath} filename={filename} label={children} />;
+    }
+    if (readOnly && hasMarkdownImage(children)) {
+      return (
+        <span className="inline-flex max-w-full flex-col items-start gap-1">
+          {children}
+          {containerLocal ? (
+            <a {...props} href={href} data-container-local-preview="true" data-product-feature={PRODUCT_CAPABILITIES.containerPreview.id} title="在容器内安全预览" className="text-xs">
+              打开关联链接 · 容器预览
+            </a>
+          ) : (
+            <a {...props} href={href} target="_blank" rel="noreferrer" className="text-xs">打开关联链接</a>
+          )}
+        </span>
+      );
+    }
+    if (containerLocal) {
+      return (
+        <a {...props} href={href} data-container-local-preview="true" data-product-feature={PRODUCT_CAPABILITIES.containerPreview.id} title="在容器内安全预览">
+          {children}
+          <span className="ml-1 inline-flex rounded-full bg-accent-soft px-1.5 py-0.5 align-middle text-micro font-medium text-accent">容器预览</span>
+        </a>
+      );
+    }
+    if (typeof href === "string" && href.startsWith("#")) return <a {...props} href={href}>{children}</a>;
+    return <a {...props} href={href} target="_blank" rel="noreferrer">{children}</a>;
+  };
+}
+
 export default function MarkdownImpl({
   children,
   signMedia,
@@ -404,11 +540,11 @@ export default function MarkdownImpl({
   bare,
   tutorialImage,
 }: MarkdownProps) {
-  // `live` 只被 HtmlPreview 读:走 ref 而不进 useMemo 依赖,否则流式结束(live→false)那一次
-  // 重建 components 就把所有富块(OptionsBlock 的点选、HtmlPreview 的 iframe)整个重挂载。
   const liveRef = useRef(live);
   liveRef.current = live;
-  // 大块无标注代码的语言在渲染外分片探测(OCV5-422,lib/codeLanguageDetect);探测完重渲一次上色。
+  const getLive = useCallback(() => liveRef.current, []);
+  const detailsTokenRef = useRef<string | null>(null);
+  const getDetailsToken = useCallback(() => detailsTokenRef.current, []);
   const [, setDetectedCount] = useState(0);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -417,7 +553,6 @@ export default function MarkdownImpl({
       mountedRef.current = false;
     };
   }, []);
-  // 本实例自己记住探测结论:全局缓存即使把它逐出,重渲时也不会再次进入「待探测」而循环。
   const detectedRef = useRef(new Map<string, string | null>());
   const onPendingDetect = useCallback((text: string) => {
     void detectCodeLanguageLater(text).then((language) => {
@@ -429,209 +564,39 @@ export default function MarkdownImpl({
   const prefetchDetect = useCallback((text: string) => {
     void detectCodeLanguageLater(text);
   }, []);
-  // Intelligent UI 开关:关闭(或服务端总开关关闭)时把 ```ui 围栏整段换成等价 Markdown 再渲染。
   const iuiEnabled = useIntelligentUiEnabled();
-  // components 里的渲染器是「组件类型」:每次渲染都造新函数 = React 视为新类型 → 富块子树
-  // 逐次卸载重挂(t-839 OG-02 实证:流式结束 caret 翻转,options 点选凭空消失)。按真正影响
-  // 渲染分支的 props 记忆化;`caret` 只影响 rehype 插件,不进这里。
   const components = useMemo<Components>(
     () => ({
-          pre: ({ children }) => <>{children}</>,
-          table: ({ node: _node, ...props }) => <MarkdownTable {...props} />,
-          ...(tutorialImage
-            ? {
-                img: ({ node: _node, ...props }) => {
-                  const src = typeof props.src === "string" ? props.src : "";
-                  const sha = TUTORIAL_IMAGE_SRC_RE.exec(src)?.[1];
-                  if (!sha) return <span className="text-faint">[{props.alt || "不支持的图片来源"}]</span>;
-                  return tutorialImage(sha, { alt: props.alt ?? "", title: props.title });
-                },
-              }
-            : signMedia || blockImages
-            ? {
-                img: ({ node: _node, ...props }) => {
-                  const src = typeof props.src === "string" ? props.src : "";
-                  if (blockImages) {
-                    return <span className="text-faint">[{props.alt || "图片已隐藏"}]</span>;
-                  }
-                  if (readOnly && /^(?:https?:)?\/\//i.test(src)) {
-                    return (
-                      <ZoomableImage
-                        src={src}
-                        alt={props.alt ?? ""}
-                        title={props.title}
-                        imgClassName="max-w-full rounded-lg border border-border"
-                        referrerPolicy="no-referrer"
-                        loading="lazy"
-                        readOnly
-                      />
-                    );
-                  }
-                  if (readOnly && !src.startsWith("/api/inbox-assets/")) {
-                    return <span className="text-faint">[{props.alt || "不支持的图片来源"}]</span>;
-                  }
-                  return <SignedImg {...props} readOnly={readOnly} />;
-                },
-                video: ({ node: _node, ...props }) => <SignedVideo {...props} />,
-                audio: ({ node: _node, ...props }) => <SignedAudio {...props} />,
-                // 自定义 filecard 元素(rehypeEmbedMedia 产出)→ 可下载文件卡。
-                // 生成目录里的 .html:自包含的直接无缝嵌入(下面仍有下载卡);只读场景只给下载卡。
-                filecard: ({ src, filename }: { src?: string; filename?: string }) =>
-                  !readOnly && typeof src === "string" && /\/\.openclaude\/generated\/[^?#]+\.html?$/i.test(src) ? (
-                    <HtmlFileEmbed src={src} filename={filename} />
-                  ) : (
-                    <SignedFileCard src={src} filename={filename} />
-                  ),
-              }
-            : {}),
-          code({ className, children, node: _node, ...props }) {
-            // \S+ 保留 c++ / c# / objective-c 原名作标签;富块分派按小写比较(```UI / ```Mermaid)。
-            const label = /language-(\S+)/.exec(className || "")?.[1];
-            const lang = label?.toLowerCase();
-            const isBlock = className?.includes("language-") || String(children).includes("\n");
-            // 经验分享(tutorialImage)是用户投稿:富块(ui 画廊/媒体、options、html 预览、mermaid、chart)
-            // 都可能加载外部资源,一律按普通代码块显示,只有 tutorial-blob 图片会被加载。
-            if (isBlock && tutorialImage) {
-              return (
-                <CodeBlock language={label} live={liveRef.current} lineCount={countLines(children)}>
-                  <span className={className} {...props}>
-                    {children}
-                  </span>
-                </CodeBlock>
-              );
-            }
-            if (isBlock) {
-              // 富块:mermaid 流程图 / html 沙盒预览(取原文,绕开 highlight 的 span 包裹)。
-              if (lang === "mermaid") return <MermaidBlock code={nodeText(children).replace(/\n$/, "")} />;
-              if (lang === "chart") return <ChartBlock code={nodeText(children).replace(/\n$/, "")} />;
-              // Intelligent UI(OCV5-361):```ui 块 → 按需懒加载原生组件。输入预测块提前短路不触发下载。
-              if (lang === "ui") {
-                const rawCode = nodeText(children).replace(/\n$/, "");
-                if (isNextBlockCode(rawCode, !!liveRef.current)) return null;
-                return (
-                  <LazyBoundary fallback={IUI_LAZY_FALLBACK}>
-                    <LazyIuiBlock code={rawCode} live={liveRef.current} readOnly={readOnly} />
-                  </LazyBoundary>
-                );
-              }
-              if (lang === "options")
-                return <OptionsBlock code={nodeText(children).replace(/\n$/, "")} readOnly={readOnly} />;
-              if (!readOnly && (lang === "html" || lang === "htmlpreview"))
-                return <HtmlPreview code={nodeText(children).replace(/\n$/, "")} live={liveRef.current} />;
-              return (
-                <CodeBlock language={label} live={liveRef.current} lineCount={countLines(children)}>
-                  <span className={className} {...props}>
-                    {children}
-                  </span>
-                </CodeBlock>
-              );
-            }
-            return (
-              <code className={className} {...props}>
-                {children}
-              </code>
-            );
-          },
-          a: ({ children, href, node: _node, ...props }) => {
-            const containerLocal = typeof href === "string" && isContainerPreviewUrl(href);
-            const artifactPath = signMedia && !readOnly ? artifactDownloadPath(href) : null;
-            if (artifactPath) {
-              const filename = artifactPath.split("/").pop();
-              // Linked thumbnails keep their viewer; downloading is a sibling action, never nested controls.
-              if (hasMarkdownImage(children)) {
-                return <span className="inline-flex max-w-full flex-col items-start gap-1">{children}<SignedFileCard src={artifactPath} filename={filename} label={`下载 ${filename}`} /></span>;
-              }
-              return <SignedFileCard src={artifactPath} filename={filename} label={children} />;
-            }
-            // 只读站内信中的链接图片把灯箱与原链接拆成两个同级动作，避免格式包装下仍出现
-            // <a><button /></a> 非法嵌套和一次点击双重导航，同时不丢原链接功能。
-            if (readOnly && hasMarkdownImage(children)) {
-              return (
-                <span className="inline-flex max-w-full flex-col items-start gap-1">
-                  {children}
-                  {containerLocal ? (
-                    <a
-                      {...props}
-                      href={href}
-                      data-container-local-preview="true"
-                      data-product-feature={PRODUCT_CAPABILITIES.containerPreview.id}
-                      title="在容器内安全预览"
-                      className="text-xs"
-                    >
-                      打开关联链接 · 容器预览
-                    </a>
-                  ) : (
-                    <a {...props} href={href} target="_blank" rel="noreferrer" className="text-xs">
-                      打开关联链接
-                    </a>
-                  )}
-                </span>
-              );
-            }
-            if (containerLocal) {
-              return (
-                <a
-                  {...props}
-                  href={href}
-                  data-container-local-preview="true"
-                  data-product-feature={PRODUCT_CAPABILITIES.containerPreview.id}
-                  title="在容器内安全预览"
-                >
-                  {children}
-                  <span className="ml-1 inline-flex rounded-full bg-accent-soft px-1.5 py-0.5 align-middle text-micro font-medium text-accent">
-                    容器预览
-                  </span>
-                </a>
-              );
-            }
-            // 页内锚点(GFM 脚注 #user-content-fn-1 / 返回 ↩)在当前页跳转,不开新标签页。
-            if (typeof href === "string" && href.startsWith("#")) {
-              return (
-                <a {...props} href={href}>
-                  {children}
-                </a>
-              );
-            }
-            return (
-              <a {...props} href={href} target="_blank" rel="noreferrer">
-                {children}
-              </a>
-            );
-          },
+      pre: ({ children }) => <>{children}</>,
+      table: ({ node: _node, ...props }) => <MarkdownTable {...props} />,
+      details: ({ node: _node, ...props }) => <MarkdownDetails {...props} />,
+      summary: ({ node: _node, ...props }) => <MarkdownSummary {...props} />,
+      ...buildMediaComponents({ tutorialImage, signMedia, blockImages, readOnly }),
+      code: createCodeComponent({ tutorialImage, readOnly, getLive }),
+      a: createAnchorComponent({ signMedia, readOnly }),
     }),
-    [signMedia, blockImages, readOnly, tutorialImage],
+    [signMedia, blockImages, readOnly, tutorialImage, getLive],
   );
-  const skipRichHighlight: SkipRichHighlightMode = tutorialImage
-    ? false
-    : readOnly
-      ? "non-html"
-      : "all";
+  const skipRichHighlight: SkipRichHighlightMode = tutorialImage ? false : readOnly ? "non-html" : "all";
   const rehypePlugins = useMemo(
     () => [
       rehypeBareBreaks,
-      // detect=false 时没标语言的块不做同步语言探测（大文件预览防卡死，见 MarkdownProps.autoDetectCode）。
+      [rehypeDetails, { getToken: getDetailsToken }],
       [rehypeHighlightShared, {
         detect: autoDetectCode,
         onPendingDetect,
         knownLanguage,
-        // 只在流式尾段预取(项目文件预览等主动关探测的场景不探测)。
         prefetchDetect: live && !autoDetectCode ? prefetchDetect : undefined,
         skipRichBlocks: skipRichHighlight,
       }],
-      // 数学公式：$..$ / $$..$$ → KaTeX 渲染(remarkMath 解析 + rehypeKatex 出 HTML)。
-      // errorColor 跟随主题 token(KaTeX 默认 #cc0000 在暗色底上对比度不足)。
       [rehypeKatex, REHYPE_KATEX_OPTIONS],
-      // 仅在 signMedia(助手正文)启用：把媒体路径行内码转成可签名媒体节点。
       ...(signMedia && !readOnly ? [rehypeEmbedMedia] : []),
-      // 流式光标内联到最后一个文本块末尾(最后执行,看到的是最终树)。
       ...(caret ? [rehypeLiveCaret] : []),
     ] as ComponentProps<typeof ReactMarkdown>["rehypePlugins"],
-    [autoDetectCode, onPendingDetect, knownLanguage, live, prefetchDetect, skipRichHighlight, signMedia, readOnly, caret],
+    [autoDetectCode, getDetailsToken, onPendingDetect, knownLanguage, live, prefetchDetect, skipRichHighlight, signMedia, readOnly, caret],
   );
-  let source = typeof children === "string" ? children : "";
-  // 流式中未闭合的 $$:截掉半截公式,块后给一行静默占位(OCV5-421)。
-  const heldMath = live && typeof children === "string" ? unclosedDisplayMathStart(children) : -1;
-  if (heldMath >= 0) source = source.slice(0, heldMath);
+  const prepared = prepareMarkdownRenderSource(children, { live, tutorialImage, iuiEnabled, readOnly });
+  detailsTokenRef.current = prepared.token;
   const body = (
     <>
       <ReactMarkdown
@@ -640,18 +605,9 @@ export default function MarkdownImpl({
         components={components}
         urlTransform={tutorialImage ? tutorialUrlTransform : undefined}
       >
-        {typeof children === "string"
-          ? normalizeMathDelimiters(
-              // 经验分享原样渲染:不把 ui 围栏改写成组件或 Markdown(下面的 code 渲染器按代码块显示)。
-              tutorialImage
-                ? source
-                : iuiEnabled
-                  ? normalizeInlineUiFences(source)
-                  : uiFencesToMarkdown(source, !!live, { systemActionReferences: readOnly ? "plain" : "preserve" }),
-            )
-          : children}
+        {typeof children === "string" ? prepared.rendered : children}
       </ReactMarkdown>
-      {heldMath >= 0 && (
+      {prepared.heldMath >= 0 && (
         <p className="text-meta text-faint" data-math-pending="true">
           公式生成中…
         </p>

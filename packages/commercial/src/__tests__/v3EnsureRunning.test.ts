@@ -27,7 +27,7 @@ import { describe, test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createConnection, type AddressInfo } from "node:net";
 import type Docker from "dockerode";
 import type { Pool, PoolClient } from "pg";
 
@@ -38,6 +38,12 @@ import {
   requestRuntimeRecycleDrain,
 } from "../agent-sandbox/v3ensureRunning.js";
 import { ContainerUnreadyError } from "../ws/userChatBridge.js";
+import {
+  _resetContainerStopFenceForTest,
+  acquireContainerStopInFlight,
+  isContainerStopFenced,
+  markContainerStopTainted,
+} from "../dispatch/containerStopFence.js";
 import {
   V3_CONTAINER_PORT,
   type V3SupervisorDeps,
@@ -64,6 +70,7 @@ type FakeRow = {
   state: "active" | "vanished";
   port: number;
   container_internal_id: string | null;
+  update_required?: boolean;
   last_ws_activity: Date | null;
   created_at: Date;
   updated_at: Date;
@@ -161,6 +168,22 @@ class FakePool {
     if (/^ROLLBACK/i.test(trimmed)) return { rowCount: 0, rows: [] };
     // codex round 1 FAIL #2/#3 修复 — provision 在 BEGIN 后取双锁
     if (/^SELECT pg_advisory_xact_lock/i.test(trimmed)) return { rowCount: 0, rows: [] };
+    if (/pg_try_advisory_xact_lock/i.test(trimmed)) return { rowCount: 1, rows: [{ locked: true }] };
+    if (/SELECT c\.state,\s*c\.last_ws_activity,\s*c\.container_internal_id/i.test(trimmed)) {
+      const id = Number.parseInt(String(params![0]), 10);
+      const r = this.rows.find((x) => x.id === id);
+      if (!r) return { rowCount: 0, rows: [] };
+      return {
+        rowCount: 1,
+        rows: [{
+          state: r.state,
+          last_ws_activity: r.last_ws_activity,
+          container_internal_id: r.container_internal_id,
+          update_required: r.update_required ?? false,
+          open_migration: false,
+        }],
+      };
+    }
     // v3→v5 迁移门控读 users(channelState.getChannelState),走全局 pool 转发进来。
     if (/SELECT v5_migrated_at, v5_migration_status\s+FROM users/i.test(trimmed)) {
       const uid = String(params![0]);
@@ -252,6 +275,7 @@ class FakePool {
           // getV3ContainerStatus 的 cid=NULL 分支按 created_at 二分 provisioning/missing。
           // 缺此列 → new Date(undefined) → NaN age → 恒 missing(旧测试的隐性 bug)。
           created_at: r.created_at,
+          update_required: r.update_required ?? false,
         }],
       };
     }
@@ -333,6 +357,8 @@ after(async () => {
 type DockerBehavior = {
   /** docker.getContainer(id).inspect() 行为:running/stopped/missing */
   inspectState?: "running" | "stopped" | "missing";
+  /** true 时 stop() 调用后 inspect 仍返回 running(模拟慢停止/挂起 SIGTERM) */
+  keepRunningAfterStop?: boolean;
   /** 运行容器的 Config.Image(默认匹配 deps.image → 不触发镜像回收)。 */
   containerImage?: string;
   /** 第 N 个 createContainer 抛(模拟 image missing) */
@@ -368,6 +394,8 @@ function makeDocker(behavior: DockerBehavior = {}): { docker: Docker; captured: 
     stopped: 0,
     removed: 0,
   };
+  const stoppedIds = new Set<string>();
+  const lastRemoveForce: Array<boolean | undefined> = [];
   const docker = {
     createVolume: async () => ({}),
     getVolume: (name: string) => ({
@@ -416,16 +444,20 @@ function makeDocker(behavior: DockerBehavior = {}): { docker: Docker; captured: 
     getContainer: (_id: string) => ({
       inspect: async () => {
         if (behavior.inspectState === "missing") throw httpError(404, "no such");
+        const isStopped = behavior.inspectState === "stopped" || stoppedIds.has(_id);
         return {
           Id: _id,
-          State: { Running: behavior.inspectState !== "stopped", Status: behavior.inspectState ?? "running" },
+          State: { Running: !isStopped, Status: isStopped ? "exited" : (behavior.inspectState ?? "running") },
           Config: { Image: behavior.containerImage ?? "openclaude/openclaude-runtime:test" },
         };
       },
+      logs: async () => Buffer.alloc(0),
       stop: async () => {
         captured.stopped++;
+        if (!behavior.keepRunningAfterStop) stoppedIds.add(_id);
       },
-      remove: async () => {
+      remove: async (opts?: { force?: boolean }) => {
+        lastRemoveForce.push(opts?.force);
         captured.removed++;
       },
     }),
@@ -589,6 +621,138 @@ test("remote runtime drain 的总预算覆盖悬停的 tunnel 建连", async () 
   assert.equal(result, "failed");
   assert.ok(Date.now() - startedAt < 250, "hung TLS dial must not consume its independent 10s timeout");
   assert.ok(psk.every((byte) => byte === 0), "timed-out node-agent PSK must be cleared");
+});
+
+test("remote runtime drain/retire 经 node-agent tunnel 正确解码真实 ServerResponse chunked 分片(>80ms body 延迟)并对截断 chunked/CL fail-closed", async () => {
+  const captureRealChunkedWireBytes = async (
+    code: number,
+    payload: Record<string, unknown>,
+  ): Promise<Buffer> => {
+    const srv = createServer((_req, res) => {
+      res.writeHead(code, { "content-type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify(payload));
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const port = (srv.address() as AddressInfo).port;
+    try {
+      return await new Promise<Buffer>((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        const sock = createConnection({ host: "127.0.0.1", port }, () => {
+          sock.write("POST /internal/v3/runtime-recycle-drain HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        });
+        sock.on("data", (c) => chunks.push(c));
+        sock.on("end", () => resolve(Buffer.concat(chunks)));
+        sock.on("error", reject);
+      });
+    } finally {
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+  };
+
+  const rawPrepareWire = await captureRealChunkedWireBytes(200, {
+    ok: true,
+    drainTtlMs: 10_000,
+    supportsRetire: true,
+  });
+  const rawRetireWire = await captureRealChunkedWireBytes(200, {
+    ok: true,
+    drainTtlMs: 0,
+    retired: true,
+  });
+  assert.match(rawPrepareWire.toString("utf8"), /transfer-encoding:\s*chunked/i);
+  assert.match(rawRetireWire.toString("utf8"), /transfer-encoding:\s*chunked/i);
+
+  const pool = new FakePool();
+  const { docker } = makeDocker();
+  const deps = makeDeps(docker, pool as unknown as Pool, { bridgeSecret: "chunked-secret" });
+  const status = {
+    containerId: 80,
+    userId: 12,
+    boundIp: "172.31.0.12",
+    port: V3_CONTAINER_PORT,
+    dockerContainerId: "docker-remote-80",
+    state: "running",
+    hostId: "55555555-5555-5555-5555-555555555555",
+    lastWsActivity: null,
+  } satisfies V3ContainerStatus;
+  const resolveTarget = async () => ({
+    hostId: status.hostId,
+    host: "remote.example",
+    agentPort: 9443,
+    expectedFingerprint: "dd".repeat(32),
+    psk: Buffer.from("abcd", "hex"),
+    requireFingerprint: true,
+  });
+
+  // 1) 远端 prepare:真实 chunked 响应按多段分片投递,且头与尾 chunk 间隔 110ms(>旧 80ms 截止) → 成功解析 supportsRetire:true
+  let prepMeta: { httpStatus?: number; supportsRetire?: boolean; truncated?: true } | undefined;
+  const prepRes = await requestRuntimeRecycleDrain(deps, status, 1_500, {
+    ownerToken: "owner-chunked-80",
+    mode: "prepare",
+    onResponseMeta: (m) => { prepMeta = m; },
+    resolveTarget,
+    dialTunnel: async () => {
+      const sock = new EventEmitter() as EventEmitter & { destroy(): void };
+      sock.destroy = () => {};
+      const sep = rawPrepareWire.indexOf("\r\n\r\n") + 4;
+      const headAndFirstByte = rawPrepareWire.subarray(0, sep + 3);
+      const restBody = rawPrepareWire.subarray(sep + 3);
+      setTimeout(() => sock.emit("data", headAndFirstByte), 5);
+      setTimeout(() => {
+        sock.emit("data", restBody.subarray(0, 10));
+        sock.emit("data", restBody.subarray(10));
+      }, 115);
+      return sock as never;
+    },
+  });
+  assert.equal(prepRes, "accepted");
+  assert.deepEqual(prepMeta, { httpStatus: 200, supportsRetire: true });
+
+  // 2) 远端 retire:真实 chunked 响应逐段分片(不关连接,模拟 keep-alive 隧道) → 读到 0\r\n\r\n 立即确认 retired:true
+  let retireMeta: { httpStatus?: number; retired?: boolean; truncated?: true } | undefined;
+  const retireRes = await requestRuntimeRecycleDrain(deps, status, 1_500, {
+    ownerToken: "owner-chunked-80",
+    mode: "retire",
+    onResponseMeta: (m) => { retireMeta = m; },
+    resolveTarget,
+    dialTunnel: async () => {
+      const sock = new EventEmitter() as EventEmitter & { destroy(): void };
+      sock.destroy = () => {};
+      setTimeout(() => {
+        for (let off = 0; off < rawRetireWire.length; off += 11) {
+          sock.emit("data", rawRetireWire.subarray(off, off + 11));
+        }
+      }, 5);
+      return sock as never;
+    },
+  });
+  assert.equal(retireRes, "accepted");
+  assert.deepEqual(retireMeta, { httpStatus: 200, retired: true });
+
+  // 3) 截断 chunked 200(缺少终止块 0\r\n\r\n 即 close)与截断 Content-Length 200 → 均返回 failed 且 meta.truncated===true
+  for (const truncatedWire of [
+    rawRetireWire.subarray(0, rawRetireWire.length - 5),
+    Buffer.from('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 40\r\n\r\n{"ok":true,"retired":tr'),
+  ]) {
+    let truncMeta: { httpStatus?: number; truncated?: true; retired?: boolean } | undefined;
+    const truncRes = await requestRuntimeRecycleDrain(deps, status, 500, {
+      ownerToken: "owner-chunked-80",
+      mode: "retire",
+      onResponseMeta: (m) => { truncMeta = m; },
+      resolveTarget,
+      dialTunnel: async () => {
+        const sock = new EventEmitter() as EventEmitter & { destroy(): void };
+        sock.destroy = () => {};
+        setTimeout(() => {
+          sock.emit("data", truncatedWire);
+          sock.emit("close");
+        }, 5);
+        return sock as never;
+      },
+    });
+    assert.equal(truncRes, "failed");
+    assert.deepEqual(truncMeta, { httpStatus: 200, truncated: true });
+  }
 });
 
 describe("makeV3EnsureRunning", () => {
@@ -1234,5 +1398,95 @@ describe("makeV3EnsureRunning", () => {
       assert.strictEqual(out.httpProbeMs, ENSURE_RUNNING_DEFAULTS.HEALTHZ_PROBE_MS);
       assert.strictEqual(out.wsProbeMs, ENSURE_RUNNING_DEFAULTS.WS_PROBE_MS);
     });
+  });
+
+  test("OCV5-944 两态停止围栏:inFlight 抛 starting(2s);tainted 在 drain failed/accepted 下自动 stopAndRemove 重建并清 taint(不卡死)", async () => {
+    let prevOptional: string | undefined;
+    prevOptional = process.env.OC_V3_CCB_BASELINE_OPTIONAL;
+    process.env.OC_V3_CCB_BASELINE_OPTIONAL = "1";
+    try {
+      const pool = new FakePool();
+      const seeded = pool.preInsertActive(944, "172.31.9.44", "dockerid-tainted-944");
+      const { docker, captured } = makeDocker({ inspectState: "running" });
+      let drainReply: "accepted" | "busy" | "failed" = "failed";
+      const ensureRunning = makeV3EnsureRunning(makeDeps(docker, pool as unknown as Pool), {
+        probeHealthz: async () => true,
+        probeWsUpgrade: async () => true,
+        sleep: noSleep,
+        now: fixedNow,
+        runtimeChannelForTest: "v5",
+        requestRuntimeRecycleDrain: async () => drainReply,
+      });
+
+      // 1) stop 正在在途执行:抛 starting(2s) 供前端短重试
+      const releaseInFlight = acquireContainerStopInFlight(seeded.id, "roll:944:1");
+      markContainerStopTainted(seeded.id);
+      await assert.rejects(ensureRunning(944n), (err) => {
+        assert.ok(err instanceof ContainerUnreadyError);
+        assert.equal(err.reason, "starting");
+        assert.equal(err.retryAfterSec, 2);
+        return true;
+      });
+      releaseInFlight();
+      assert.equal(isContainerStopFenced(seeded.id), true, "释放 inFlight 后 tainted 仍生效");
+
+      // 2) 若容器确实仍有活跃回合(busy),绝不强杀也绝不复用已污染容器 → 抛 starting(2s)
+      drainReply = "busy";
+      await assert.rejects(ensureRunning(944n), (err) => {
+        assert.ok(err instanceof ContainerUnreadyError);
+        assert.equal(err.reason, "starting");
+        return true;
+      });
+      assert.equal(captured.stopped, 0);
+
+      // 3) Master 重启后内存围栏清空,仅凭 DB update_required=true:
+      //    a) 未确认 retired(drain failed)时对 running 容器严禁补发 docker stop,抛 starting(2s)
+      _resetContainerStopFenceForTest();
+      seeded.update_required = true;
+      const slowBehavior: DockerBehavior = { inspectState: "running", keepRunningAfterStop: true };
+      const slowDocker = makeDocker(slowBehavior);
+      let slowDrainReply: "accepted" | "busy" | "failed" = "failed";
+      const ensureSlow = makeV3EnsureRunning(makeDeps(slowDocker.docker, pool as unknown as Pool), {
+        probeHealthz: async () => true,
+        probeWsUpgrade: async () => true,
+        sleep: noSleep,
+        now: fixedNow,
+        runtimeChannelForTest: "v5",
+        requestRuntimeRecycleDrain: async () => slowDrainReply,
+      });
+      await assert.rejects(ensureSlow(944n), (err) => {
+        assert.ok(err instanceof ContainerUnreadyError);
+        assert.equal(err.reason, "starting");
+        return true;
+      });
+      assert.equal(slowDocker.captured.stopped, 0, "running 容器未确认 retired 时严禁盲发 docker stop");
+
+      //    b) 已确认 retired(accepted)但旧容器慢停仍 running 时,严禁 force-remove 或提前标 vanished 抢挂用户卷
+      slowDrainReply = "accepted";
+      await assert.rejects(ensureSlow(944n), (err) => {
+        assert.ok(err instanceof ContainerUnreadyError);
+        assert.equal(err.reason, "starting");
+        return true;
+      });
+      assert.equal(slowDocker.captured.stopped, 1);
+      assert.equal(slowDocker.captured.removed, 0, "旧容器仍 running 时严禁 force-remove");
+      assert.equal(slowDocker.captured.containersCreated, 0, "旧容器停稳前严禁提前拉起新容器抢挂用户卷");
+      assert.equal(seeded.state, "active", "旧容器仍 running 时严禁提前标 vanished");
+
+      // 4) 旧容器停稳(stopped)后:免 HTTP 握手直接非强制删除(force:false) + 标 vanished + 清 taint + 拉起新容器
+      slowDrainReply = "failed";
+      slowBehavior.inspectState = "stopped";
+      slowBehavior.keepRunningAfterStop = false;
+      const ep = await ensureSlow(944n);
+      assert.equal(ep.coldStart, true, "retiring 容器严禁走 warm 复用,停稳后必须重建");
+      assert.notEqual(ep.containerId, seeded.id);
+      assert.equal(seeded.state, "vanished");
+      assert.ok(slowDocker.captured.removed >= 1);
+      assert.equal(isContainerStopFenced(seeded.id), false, "收敛完成后必须清除 tainted 围栏");
+    } finally {
+      _resetContainerStopFenceForTest();
+      if (prevOptional === undefined) Reflect.deleteProperty(process.env, "OC_V3_CCB_BASELINE_OPTIONAL");
+      else process.env.OC_V3_CCB_BASELINE_OPTIONAL = prevOptional;
+    }
   });
 });

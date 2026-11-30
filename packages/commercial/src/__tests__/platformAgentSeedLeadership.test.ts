@@ -2,13 +2,13 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8')
+const leaderBundleSource = readFileSync(new URL('../bootstrap/leaderBundleBootstrap.ts', import.meta.url), 'utf8')
 const bootstrapSource = readFileSync(new URL('../bootstrap/internalProxyBootstrap.ts', import.meta.url), 'utf8')
 
 test('V5 platform preset seed follows leadership acquire instead of standby startup', () => {
   assert.match(
-    source,
-    /onAcquire: async \(\) => \{\s*await leaderBundle\.start\(\);\s*await seedPlatformAgentsForLeadership\(\);/,
+    leaderBundleSource,
+    /onAcquire: async \(\) => \{\s*await leaderBundle\.start\(\);\s*await args\.getSeedPlatformAgentsForLeadership\(\)\(\);/,
     'dual-master acquire must await the idempotent platform preset seed',
   )
   assert.match(
@@ -17,13 +17,13 @@ test('V5 platform preset seed follows leadership acquire instead of standby star
     'only V5 should install the marketplace preset seeder',
   )
   assert.match(
-    source,
-    /else if \(controlPlaneEnabled\) \{\s*await leaderBundle\.start\(\);\s*await seedPlatformAgentsForLeadership\(\);/,
+    leaderBundleSource,
+    /else if \(args\.controlPlaneEnabled\) \{\s*await args\.leaderBundle\.start\(\);\s*await args\.seedPlatformAgentsForLeadership\(\);/,
     'the legacy single-leader path must preserve leader-only seed semantics',
   )
 
   assert.equal(
-    source.match(/await seedPlatformAgentsForLeadership\(\);/g)?.length,
+    leaderBundleSource.match(/await args\.(?:getSeedPlatformAgentsForLeadership\(\)\(\)|seedPlatformAgentsForLeadership\(\));/g)?.length,
     2,
     'the seeder may run only from dual-master acquire or the single-leader path',
   )

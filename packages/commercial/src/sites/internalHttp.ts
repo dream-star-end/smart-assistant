@@ -15,6 +15,7 @@ import {
 } from '../http/util.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
 import type { SitesService } from './service.js'
+import type { SiteLogsLevelFilter } from './siteOverhaulTypes.js'
 import { SitesError, type SiteVisibility } from './types.js'
 
 export interface SitesInternalDeps {
@@ -71,6 +72,285 @@ async function readJsonObject(req: IncomingMessage): Promise<Record<string, unkn
     throw new SitesError('INVALID_INPUT', '请求体必须是 JSON 对象', 400)
   }
   return raw as Record<string, unknown>
+}
+
+function headerFirst(val: string | string[] | undefined): string | undefined {
+  if (typeof val === 'string') return val.trim() || undefined
+  if (Array.isArray(val) && typeof val[0] === 'string') return val[0].trim() || undefined
+  return undefined
+}
+
+function decodeInternalSeg(raw: string): string {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    throw new SitesError('INVALID_SLUG', 'invalid path segment encoding', 400)
+  }
+}
+
+function parseBoolFlag(raw: unknown): boolean | undefined {
+  if (typeof raw === 'boolean') return raw
+  if (typeof raw === 'string') {
+    const lower = raw.trim().toLowerCase()
+    if (lower === '1' || lower === 'true') return true
+    if (lower === '0' || lower === 'false') return false
+  }
+  return undefined
+}
+
+function pickMetaOrQueryStr(
+  meta: Record<string, unknown>,
+  url: URL,
+  key: string,
+): string | undefined {
+  return typeof meta[key] === 'string' ? (meta[key] as string) : (url.searchParams.get(key) ?? undefined)
+}
+
+function parseSourceDirMeta(
+  req: IncomingMessage,
+  url: URL,
+  meta: Record<string, unknown>,
+): string | null | undefined {
+  const hdr = headerFirst(req.headers['x-oc-site-source-dir'])
+  if (hdr !== undefined) return hdr
+  if (meta.sourceDir === null || typeof meta.sourceDir === 'string') return meta.sourceDir
+  return url.searchParams.get('sourceDir') ?? undefined
+}
+
+function parsePublishMetaExtras(
+  req: IncomingMessage,
+  url: URL,
+  meta: Record<string, unknown>,
+  slugOverride?: string,
+) {
+  const slug = slugOverride ?? pickMetaOrQueryStr(meta, url, 'slug')
+  const title = pickMetaOrQueryStr(meta, url, 'title')
+  const visibilityRaw = meta.visibility ?? url.searchParams.get('visibility') ?? undefined
+  const password = pickMetaOrQueryStr(meta, url, 'password')
+  const spaMode =
+    typeof meta.spaMode === 'boolean'
+      ? meta.spaMode
+      : url.searchParams.has('spa')
+        ? url.searchParams.get('spa') !== '0'
+        : undefined
+  const rawOrigin = typeof meta.originSessionId === 'string' ? meta.originSessionId.trim() : ''
+  const originSessionId = rawOrigin ? rawOrigin.slice(0, 200) : null
+  const sourceDir = parseSourceDirMeta(req, url, meta)
+  const bindOriginSession =
+    parseBoolFlag(headerFirst(req.headers['x-oc-site-bind-origin'])) ??
+    parseBoolFlag(meta.bindOriginSession) ??
+    parseBoolFlag(url.searchParams.get('bindOrigin')) ??
+    false
+  const allowIndexing =
+    parseBoolFlag(headerFirst(req.headers['x-oc-site-allow-indexing'])) ??
+    parseBoolFlag(meta.allowIndexing) ??
+    parseBoolFlag(url.searchParams.get('allowIndexing'))
+  return {
+    slug,
+    title,
+    visibility: visibilityRaw as SiteVisibility | undefined,
+    password,
+    spaMode,
+    originSessionId,
+    sourceDir,
+    bindOriginSession,
+    allowIndexing,
+  }
+}
+
+function parseExpectedSiteId(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== 'string') throw new SitesError('INVALID_INPUT', 'expectedSiteId 格式不合法', 400)
+  const trimmed = raw.trim()
+  if (trimmed.length < 8 || trimmed.length > 64) {
+    throw new SitesError('INVALID_INPUT', 'expectedSiteId 格式不合法', 400)
+  }
+  return trimmed
+}
+
+function parseExpectedBaseRevision(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null) return undefined
+  const parsedRev = Number(raw)
+  if (!Number.isSafeInteger(parsedRev) || parsedRev < 1) {
+    throw new SitesError('INVALID_INPUT', 'expectedBaseRevision 必须是正整数', 400)
+  }
+  return parsedRev
+}
+
+function parseExpectedSha256(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== 'string' || !/^[a-f0-9]{64}$/.test(raw)) {
+    throw new SitesError('INVALID_INPUT', 'expectedBaseContentSha256 必须是 64 位小写十六进制 SHA-256', 400)
+  }
+  return raw
+}
+
+function parsePublishConcurrencyMeta(meta: Record<string, unknown>) {
+  const expectedSiteId = parseExpectedSiteId(meta.expectedSiteId)
+  const expectedBaseRevision = parseExpectedBaseRevision(meta.expectedBaseRevision)
+  const expectedBaseContentSha256 = parseExpectedSha256(meta.expectedBaseContentSha256)
+  if (meta.forceOverwrite !== undefined && meta.forceOverwrite !== null && typeof meta.forceOverwrite !== 'boolean') {
+    throw new SitesError('INVALID_INPUT', 'forceOverwrite 必须是布尔值', 400)
+  }
+  return {
+    ...(expectedSiteId !== undefined ? { expectedSiteId } : {}),
+    ...(expectedBaseRevision !== undefined ? { expectedBaseRevision } : {}),
+    ...(expectedBaseContentSha256 !== undefined ? { expectedBaseContentSha256 } : {}),
+    ...(meta.forceOverwrite === true ? { forceOverwrite: true } : {}),
+  }
+}
+
+async function handleInternalPublish(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  userId: number,
+  sites: SitesService,
+  slugOverride?: string,
+): Promise<void> {
+  const meta = parseMetaHeader(req.headers['x-oc-site-meta'])
+  const body = await readBoundedBuffer(req, sites.maxSiteBytes + 4 * 1024 * 1024)
+  const extras = parsePublishMetaExtras(req, url, meta, slugOverride)
+  const concurrency = parsePublishConcurrencyMeta(meta)
+  const site = await sites.publishSite(userId, {
+    ...extras,
+    ...concurrency,
+    gzippedBundle: body,
+  })
+  sendJson(res, 200, { site })
+}
+
+async function handleInternalCronRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  userId: number,
+  slug: string,
+  sites: SitesService,
+): Promise<void> {
+  const method = req.method ?? 'GET'
+  if (method === 'GET') {
+    sendJson(res, 200, { jobs: await sites.listCronJobs(userId, slug) })
+    return
+  }
+  if (method === 'POST') {
+    const body = await readJsonObject(req)
+    sendJson(
+      res,
+      200,
+      await sites.upsertCronJob(userId, slug, {
+        ...(typeof body.id === 'string' ? { id: body.id } : {}),
+        name: typeof body.name === 'string' ? body.name : '',
+        cronExpr: typeof body.cronExpr === 'string' ? body.cronExpr : '',
+        path: typeof body.path === 'string' ? body.path : '',
+        ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+      }),
+    )
+    return
+  }
+  throw new HttpError(405, 'METHOD_NOT_ALLOWED', `method ${method} not allowed`)
+}
+
+async function tryDispatchInternalOpsRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  sub: string,
+  url: URL,
+  userId: number,
+  sites: SitesService,
+): Promise<boolean> {
+  const method = req.method ?? 'GET'
+  const putSlugMatch = /^\/([^/]+)$/.exec(sub)
+  if (method === 'PUT' && putSlugMatch) {
+    await handleInternalPublish(req, res, url, userId, sites, decodeInternalSeg(putSlugMatch[1]!))
+    return true
+  }
+  const logsMatch = /^\/([^/]+)\/logs$/.exec(sub)
+  if (method === 'GET' && logsMatch) {
+    const limitRaw = Number.parseInt(url.searchParams.get('limit') ?? '100', 10)
+    const level: SiteLogsLevelFilter = url.searchParams.get('level') === 'error' ? 'error' : 'all'
+    const logs = await sites.getSiteLogs(userId, decodeInternalSeg(logsMatch[1]!), {
+      limit: Number.isFinite(limitRaw) ? limitRaw : 100,
+      level,
+    })
+    sendJson(res, 200, { logs })
+    return true
+  }
+  const backupMatch = /^\/([^/]+)\/db\/backup$/.exec(sub)
+  if (method === 'GET' && backupMatch) {
+    const { buffer, filename } = await sites.downloadDbBackup(userId, decodeInternalSeg(backupMatch[1]!))
+    res.statusCode = 200
+    res.setHeader('Content-Type', 'application/x-sqlite3')
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`)
+    res.setHeader('Cache-Control', 'no-store')
+    res.setHeader('Content-Length', String(buffer.length))
+    res.end(buffer)
+    return true
+  }
+  const probeMatch = /^\/([^/]+)\/probe-api$/.exec(sub)
+  if (method === 'POST' && probeMatch) {
+    sendJson(res, 200, await sites.probeSiteApi(userId, decodeInternalSeg(probeMatch[1]!)))
+    return true
+  }
+  return false
+}
+
+async function tryDispatchInternalCronAndAttrRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  sub: string,
+  url: URL,
+  userId: number,
+  sites: SitesService,
+): Promise<boolean> {
+  const method = req.method ?? 'GET'
+  const cronRunMatch = /^\/([^/]+)\/cron\/([^/]+)\/run$/.exec(sub)
+  if (method === 'POST' && cronRunMatch) {
+    sendJson(
+      res,
+      200,
+      await sites.runCronJobNow(userId, decodeInternalSeg(cronRunMatch[1]!), decodeInternalSeg(cronRunMatch[2]!)),
+    )
+    return true
+  }
+  const cronDelMatch = /^\/([^/]+)\/cron\/([^/]+)$/.exec(sub)
+  if (method === 'DELETE' && cronDelMatch) {
+    sendJson(
+      res,
+      200,
+      await sites.deleteCronJob(userId, decodeInternalSeg(cronDelMatch[1]!), decodeInternalSeg(cronDelMatch[2]!)),
+    )
+    return true
+  }
+  const cronMatch = /^\/([^/]+)\/cron$/.exec(sub)
+  if (cronMatch) {
+    await handleInternalCronRoute(req, res, userId, decodeInternalSeg(cronMatch[1]!), sites)
+    return true
+  }
+  const attrMatch = /^\/([^/]+)\/attribution$/.exec(sub)
+  if (method === 'GET' && attrMatch) {
+    const daysRaw = Number.parseInt(url.searchParams.get('days') ?? '30', 10)
+    sendJson(res, 200, {
+      attribution: await sites.getAttribution(
+        userId,
+        decodeInternalSeg(attrMatch[1]!),
+        Number.isFinite(daysRaw) ? daysRaw : 30,
+      ),
+    })
+    return true
+  }
+  return false
+}
+
+async function tryDispatchInternalOverhaulRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  sub: string,
+  url: URL,
+  userId: number,
+  sites: SitesService,
+): Promise<boolean> {
+  if (await tryDispatchInternalOpsRoute(req, res, sub, url, userId, sites)) return true
+  return tryDispatchInternalCronAndAttrRoute(req, res, sub, url, userId, sites)
 }
 
 export function makeSitesInternalHandler(deps: SitesInternalDeps): SitesInternalHandler {
@@ -141,87 +421,7 @@ export function makeSitesInternalHandler(deps: SitesInternalDeps): SitesInternal
       }
 
       if (method === 'POST' && sub === '/publish') {
-        const meta = parseMetaHeader(req.headers['x-oc-site-meta'])
-        const body = await readBoundedBuffer(req, deps.sites.maxSiteBytes + 4 * 1024 * 1024)
-        const slug =
-          typeof meta.slug === 'string' ? meta.slug : (url.searchParams.get('slug') ?? undefined)
-        const title =
-          typeof meta.title === 'string' ? meta.title : (url.searchParams.get('title') ?? undefined)
-        const visibilityRaw = meta.visibility ?? url.searchParams.get('visibility') ?? undefined
-        const password =
-          typeof meta.password === 'string'
-            ? meta.password
-            : (url.searchParams.get('password') ?? undefined)
-        const spaMode =
-          typeof meta.spaMode === 'boolean'
-            ? meta.spaMode
-            : url.searchParams.has('spa')
-              ? url.searchParams.get('spa') !== '0'
-              : undefined
-        const originSessionId =
-          typeof meta.originSessionId === 'string' && meta.originSessionId.trim()
-            ? meta.originSessionId.trim().slice(0, 200)
-            : null
-
-        let expectedSiteId: string | undefined
-        if (meta.expectedSiteId !== undefined && meta.expectedSiteId !== null) {
-          if (
-            typeof meta.expectedSiteId !== 'string' ||
-            meta.expectedSiteId.trim().length < 8 ||
-            meta.expectedSiteId.trim().length > 64
-          ) {
-            throw new SitesError('INVALID_INPUT', 'expectedSiteId 格式不合法', 400)
-          }
-          expectedSiteId = meta.expectedSiteId.trim()
-        }
-        let expectedBaseRevision: number | undefined
-        if (meta.expectedBaseRevision !== undefined && meta.expectedBaseRevision !== null) {
-          const parsedRev = Number(meta.expectedBaseRevision)
-          if (!Number.isSafeInteger(parsedRev) || parsedRev < 1) {
-            throw new SitesError('INVALID_INPUT', 'expectedBaseRevision 必须是正整数', 400)
-          }
-          expectedBaseRevision = parsedRev
-        }
-        let expectedBaseContentSha256: string | undefined
-        if (
-          meta.expectedBaseContentSha256 !== undefined &&
-          meta.expectedBaseContentSha256 !== null
-        ) {
-          if (
-            typeof meta.expectedBaseContentSha256 !== 'string' ||
-            !/^[a-f0-9]{64}$/.test(meta.expectedBaseContentSha256)
-          ) {
-            throw new SitesError(
-              'INVALID_INPUT',
-              'expectedBaseContentSha256 必须是 64 位小写十六进制 SHA-256',
-              400,
-            )
-          }
-          expectedBaseContentSha256 = meta.expectedBaseContentSha256
-        }
-        if (
-          meta.forceOverwrite !== undefined &&
-          meta.forceOverwrite !== null &&
-          typeof meta.forceOverwrite !== 'boolean'
-        ) {
-          throw new SitesError('INVALID_INPUT', 'forceOverwrite 必须是布尔值', 400)
-        }
-        const forceOverwrite = meta.forceOverwrite === true
-
-        const site = await deps.sites.publishSite(userId, {
-          slug,
-          title,
-          visibility: visibilityRaw as SiteVisibility | undefined,
-          password,
-          spaMode,
-          originSessionId,
-          ...(expectedSiteId !== undefined ? { expectedSiteId } : {}),
-          ...(expectedBaseRevision !== undefined ? { expectedBaseRevision } : {}),
-          ...(expectedBaseContentSha256 !== undefined ? { expectedBaseContentSha256 } : {}),
-          ...(forceOverwrite ? { forceOverwrite: true } : {}),
-          gzippedBundle: body,
-        })
-        sendJson(res, 200, { site })
+        await handleInternalPublish(req, res, url, userId, deps.sites)
         return
       }
 
@@ -230,6 +430,12 @@ export function makeSitesInternalHandler(deps: SitesInternalDeps): SitesInternal
         const patch = await readJsonObject(req)
         if (patch.spaMode !== undefined && typeof patch.spaMode !== 'boolean') {
           throw new SitesError('INVALID_INPUT', 'spaMode 必须是布尔值', 400)
+        }
+        if (patch.allowIndexing !== undefined && typeof patch.allowIndexing !== 'boolean') {
+          throw new SitesError('INVALID_INPUT', 'allowIndexing 必须是布尔值', 400)
+        }
+        if (patch.sourceDir !== undefined && patch.sourceDir !== null && typeof patch.sourceDir !== 'string') {
+          throw new SitesError('INVALID_INPUT', 'sourceDir 必须是字符串或 null', 400)
         }
         if (
           patch.customDomain !== undefined &&
@@ -245,6 +451,8 @@ export function makeSitesInternalHandler(deps: SitesInternalDeps): SitesInternal
             : {}),
           ...(patch.password !== undefined ? { password: String(patch.password) } : {}),
           ...(patch.spaMode !== undefined ? { spaMode: patch.spaMode as boolean } : {}),
+          ...(patch.allowIndexing !== undefined ? { allowIndexing: patch.allowIndexing as boolean } : {}),
+          ...(patch.sourceDir !== undefined ? { sourceDir: patch.sourceDir as string | null } : {}),
           ...(patch.customDomain !== undefined
             ? { customDomain: patch.customDomain as string | null }
             : {}),
@@ -341,6 +549,10 @@ export function makeSitesInternalHandler(deps: SitesInternalDeps): SitesInternal
       if (method === 'DELETE' && sub === '/item') {
         const slug = url.searchParams.get('slug') ?? ''
         sendJson(res, 200, await deps.sites.deleteSite(userId, slug))
+        return
+      }
+
+      if (await tryDispatchInternalOverhaulRoute(req, res, sub, url, userId, deps.sites)) {
         return
       }
 

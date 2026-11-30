@@ -1,4 +1,4 @@
-import { request as httpRequest } from 'node:http'
+import { type IncomingMessage, type ServerResponse, request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import {
   type EdgeMetaEnvelope,
@@ -11,6 +11,12 @@ import {
   SitesError,
   signEdgeHeaders,
 } from './types.js'
+import type {
+  EdgeHealthzResponse,
+  EnhancedSiteAnalyticsResponse,
+  SiteCronInvokeResult,
+  SiteLogsResponse,
+} from './edgeSharedTypes.js'
 
 export interface EdgeSiteStatusMeta {
   siteId?: string | null
@@ -19,6 +25,7 @@ export interface EdgeSiteStatusMeta {
   passwordSalt: string | null
   passwordHash: string | null
   spaMode: boolean
+  allowIndexing?: boolean
   customDomain: string | null
   hasServerApi: boolean
   envDigest?: string
@@ -95,7 +102,7 @@ export interface SitesEdgeClient {
     siteId?: string
     expectedRevision?: number
     days?: number
-  }): Promise<SiteAnalyticsResponse>
+  }): Promise<EnhancedSiteAnalyticsResponse & SiteAnalyticsResponse>
   inspectDb(args: {
     slug: string
     siteId?: string
@@ -109,13 +116,37 @@ export interface SitesEdgeClient {
     expectedRevision?: number
     sql: string
     params?: unknown[]
-  }): Promise<SiteDbQueryResponse>
+    readOnly?: boolean
+    limit?: number
+  }): Promise<SiteDbQueryResponse & { rowCount?: number; durationMs?: number }>
   getSiteStatus(args: { slug: string; siteId?: string }): Promise<EdgeSiteStatus>
+  getHealthz?(args?: { probe?: boolean }): Promise<EdgeHealthzResponse>
+  getSiteLogs?(args: {
+    slug: string
+    siteId?: string
+    expectedRevision?: number
+    limit?: number
+    level?: 'all' | 'error' | 'warn' | 'info'
+  }): Promise<SiteLogsResponse>
+  downloadDbBackup?(args: {
+    slug: string
+    siteId?: string
+    expectedRevision?: number
+  }): Promise<Buffer>
+  invokeSiteCron?(args: {
+    slug: string
+    siteId?: string
+    expectedRevision?: number
+    path: string
+    jobId?: string
+  }): Promise<SiteCronInvokeResult>
 }
 
 const EDGE_REQUEST_TIMEOUT_MS = 30_000
+const EDGE_CRON_REQUEST_TIMEOUT_MS = 65_000
 const MAX_RESPONSE_BODY_BYTES = 1024 * 1024
 const MAX_BUNDLE_RESPONSE_BYTES = 32 * 1024 * 1024
+const MAX_DB_BACKUP_RESPONSE_BYTES = 64 * 1024 * 1024
 
 function makeIdentityMeta(args: { siteId?: string; expectedRevision?: number; envDigest?: string }): EdgeMetaEnvelope | undefined {
   if (!args.siteId && args.expectedRevision === undefined && args.envDigest === undefined) {
@@ -133,6 +164,374 @@ function makeIdentityMeta(args: { siteId?: string; expectedRevision?: number; en
   }
 }
 
+interface SignedRequestArgs {
+  prefix?: string
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+  subPath: string
+  query?: string
+  revision: number
+  body: Buffer
+  contentType?: string
+  meta?: EdgeMetaEnvelope
+  maxResponseBytes?: number
+  requestTimeoutMs?: number
+}
+
+type SendSignedTextFn = (args: SignedRequestArgs) => Promise<string>
+type SendSignedBufferFn = (args: SignedRequestArgs) => Promise<Buffer>
+
+const CONFLICT_ERROR_MAP: Readonly<
+  Record<string, { code: 'DOMAIN_TAKEN' | 'SLUG_TAKEN' | 'SLUG_BUSY'; fallback: string; retryable: boolean }>
+> = {
+  DOMAIN_TAKEN: { code: 'DOMAIN_TAKEN', fallback: '该自定义域名已被占用', retryable: false },
+  SLUG_TAKEN: { code: 'SLUG_TAKEN', fallback: '该子域名已被占用', retryable: false },
+  SLUG_BUSY: { code: 'SLUG_BUSY', fallback: '站点请求繁忙', retryable: true },
+}
+
+function parseEdgeErrorBody(rawBuf: Buffer): { code: string; message: string } {
+  try {
+    const parsed = JSON.parse(rawBuf.toString('utf8')) as { error?: { code?: string; message?: string } }
+    return { code: parsed.error?.code ?? '', message: parsed.error?.message ?? '' }
+  } catch (err) {
+    void err
+    return { code: '', message: '' }
+  }
+}
+
+function throwEdgeHttpError(status: number, rawBuf: Buffer): never {
+  const { code: parsedCode, message: parsedMsg } = parseEdgeErrorBody(rawBuf)
+  if (status === 409) {
+    const conflict = CONFLICT_ERROR_MAP[parsedCode]
+    if (conflict) {
+      throw new SitesError(conflict.code, parsedMsg || conflict.fallback, 409, conflict.retryable)
+    }
+    throw new SitesError('STALE_REVISION', parsedMsg || '站点存在更晚的发布版本，请刷新后重试', 409, false)
+  }
+  if (status === 429) {
+    throw new SitesError('SLUG_BUSY', parsedMsg || '站点请求繁忙，请稍后重试', 429, true)
+  }
+  if (status >= 400 && status < 500) {
+    const mappedCode =
+      parsedCode === 'SITE_NOT_FOUND' || parsedCode === 'SITE_DB_NOT_FOUND'
+        ? 'SITE_NOT_FOUND'
+        : 'INVALID_INPUT'
+    throw new SitesError(mappedCode, parsedMsg || `边缘节点拒绝请求 (HTTP ${status})`, status, false)
+  }
+  throw new SitesError('EDGE_UNAVAILABLE', parsedMsg || `站点边缘节点异常 (HTTP ${status})`, 502, true)
+}
+
+function writeProxyResponseHeaders(
+  res: ServerResponse,
+  upRes: IncomingMessage,
+  noIndex?: boolean,
+): number {
+  const status = upRes.statusCode ?? 502
+  const ct = String(upRes.headers['content-type'] ?? 'application/json; charset=utf-8')
+  const isSse = ct.toLowerCase().includes('text/event-stream')
+  res.statusCode = status
+  res.setHeader('Content-Type', ct)
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
+  if (noIndex) res.setHeader('X-Robots-Tag', 'noindex, nofollow')
+  if (isSse) {
+    res.setHeader('Cache-Control', 'no-cache, no-transform')
+    res.setHeader('Connection', 'keep-alive')
+    res.setHeader('X-Accel-Buffering', 'no')
+    res.flushHeaders?.()
+  } else {
+    res.setHeader('Cache-Control', 'no-store')
+  }
+  return status
+}
+
+function pipeProxyUpstreamResponse(
+  upRes: IncomingMessage,
+  res: ServerResponse,
+  noIndex: boolean | undefined,
+  finish: (status: number) => void,
+): void {
+  const status = writeProxyResponseHeaders(res, upRes, noIndex)
+  if (res.writableEnded || res.destroyed) {
+    upRes.destroy()
+    finish(499)
+    return
+  }
+
+  let waitingDrain = false
+  const onDrain = () => {
+    waitingDrain = false
+    if (!upRes.destroyed) upRes.resume()
+  }
+  const cleanup = () => {
+    res.removeListener('drain', onDrain)
+    res.removeListener('close', onDownstreamClose)
+    res.removeListener('error', onDownstreamClose)
+  }
+  const onDownstreamClose = () => {
+    cleanup()
+    if (!res.writableEnded) {
+      upRes.destroy()
+      finish(499)
+    }
+  }
+  res.once('close', onDownstreamClose)
+  res.once('error', onDownstreamClose)
+
+  upRes.on('data', (chunk: Buffer) => {
+    if (res.writableEnded || res.destroyed) {
+      upRes.destroy()
+      return
+    }
+    if (!res.write(chunk) && !waitingDrain && !res.writableEnded && !res.destroyed) {
+      waitingDrain = true
+      upRes.pause()
+      res.once('drain', onDrain)
+    }
+  })
+  upRes.once('end', () => {
+    cleanup()
+    if (!res.writableEnded && !res.destroyed) res.end()
+    finish(status)
+  })
+  upRes.once('error', () => {
+    cleanup()
+    if (!res.writableEnded && !res.destroyed) res.destroy()
+    finish(502)
+  })
+}
+
+function handleProxyUpstreamError(res: ServerResponse, err: Error): void {
+  if (!res.headersSent && !res.writableEnded) {
+    res.statusCode = 502
+    res.setHeader('Content-Type', 'application/json; charset=utf-8')
+    res.setHeader('Cache-Control', 'no-store')
+    res.end(
+      JSON.stringify({
+        error: { code: 'EDGE_UNAVAILABLE', message: `AI 代理请求失败: ${err.message}` },
+      }),
+    )
+  } else if (!res.writableEnded) {
+    res.end()
+  }
+}
+
+export function proxyControlPlaneStreamingPost(args: {
+  targetUrl: string
+  authorization: string
+  body: Buffer
+  accept?: string
+  slug: string
+  origin: string
+  res: ServerResponse
+  noIndex?: boolean
+  timeoutMs?: number
+}): Promise<number> {
+  const target = new URL(args.targetUrl)
+  const doReq = target.protocol === 'https:' ? httpsRequest : httpRequest
+  const timeoutMs = args.timeoutMs ?? 60_000
+
+  return new Promise<number>((resolveStatus) => {
+    let settled = false
+    let upstreamRes: IncomingMessage | null = null
+    const finish = (status: number) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timeoutTimer)
+      args.res.removeListener('close', onClientClose)
+      if (status === 499 && !upstreamReq.destroyed) {
+        upstreamReq.destroy()
+      }
+      resolveStatus(status)
+    }
+
+    const upstreamReq = doReq(
+      {
+        protocol: target.protocol,
+        hostname: target.hostname,
+        port: target.port || (target.protocol === 'https:' ? 443 : 80),
+        method: 'POST',
+        path: target.pathname + target.search,
+        headers: {
+          authorization: args.authorization,
+          origin: args.origin,
+          'content-type': 'application/json; charset=utf-8',
+          'content-length': String(args.body.length),
+          accept: args.accept || 'text/event-stream, application/json',
+          'x-oc-site-slug': args.slug,
+        },
+      },
+      (upRes) => {
+        upstreamRes = upRes
+        pipeProxyUpstreamResponse(upRes, args.res, args.noIndex, finish)
+      },
+    )
+
+    const onClientClose = () => {
+      if (!args.res.writableEnded) {
+        upstreamRes?.destroy()
+        upstreamReq.destroy()
+        finish(499)
+      }
+    }
+    args.res.once('close', onClientClose)
+
+    const timeoutTimer = setTimeout(() => {
+      const err = new Error('upstream AI timeout')
+      if (upstreamRes) {
+        upstreamRes.destroy(err)
+      } else {
+        handleProxyUpstreamError(args.res, err)
+      }
+      upstreamReq.destroy(err)
+      if (!args.res.writableEnded && !args.res.destroyed) args.res.destroy()
+      finish(502)
+    }, timeoutMs)
+    timeoutTimer.unref()
+    upstreamReq.on('error', (err) => {
+      handleProxyUpstreamError(args.res, err)
+      finish(502)
+    })
+    upstreamReq.write(args.body)
+    upstreamReq.end()
+  })
+}
+
+async function probeEdgeHealthz(
+  sendSigned: SendSignedTextFn,
+  args?: { probe?: boolean },
+): Promise<EdgeHealthzResponse> {
+  const raw = await sendSigned({
+    method: 'GET',
+    subPath: '/healthz',
+    ...(args?.probe ? { query: 'probe=1' } : {}),
+    revision: 1,
+    body: Buffer.alloc(0),
+  })
+  return JSON.parse(raw) as EdgeHealthzResponse
+}
+
+async function fetchEdgeSiteLogs(
+  sendSigned: SendSignedTextFn,
+  args: {
+    slug: string
+    siteId?: string
+    expectedRevision?: number
+    limit?: number
+    level?: 'all' | 'error' | 'warn' | 'info'
+  },
+): Promise<SiteLogsResponse> {
+  const params = new URLSearchParams()
+  params.set('limit', String(Math.max(1, Math.min(200, Math.trunc(args.limit || 100)))))
+  params.set('level', args.level ?? 'all')
+  const raw = await sendSigned({
+    method: 'GET',
+    subPath: `/sites/${encodeURIComponent(args.slug)}/logs`,
+    query: params.toString(),
+    revision: 1,
+    body: Buffer.alloc(0),
+    meta: makeIdentityMeta({ siteId: args.siteId, expectedRevision: args.expectedRevision }),
+  })
+  return JSON.parse(raw) as SiteLogsResponse
+}
+
+async function fetchEdgeDbBackup(
+  sendSignedBuffer: SendSignedBufferFn,
+  args: { slug: string; siteId?: string; expectedRevision?: number },
+): Promise<Buffer> {
+  return sendSignedBuffer({
+    method: 'GET',
+    subPath: `/sites/${encodeURIComponent(args.slug)}/db/backup`,
+    revision: 1,
+    body: Buffer.alloc(0),
+    meta: makeIdentityMeta({ siteId: args.siteId, expectedRevision: args.expectedRevision }),
+    maxResponseBytes: MAX_DB_BACKUP_RESPONSE_BYTES,
+  })
+}
+
+async function triggerEdgeSiteCron(
+  sendSigned: SendSignedTextFn,
+  args: { slug: string; siteId?: string; expectedRevision?: number; path: string; jobId?: string },
+): Promise<SiteCronInvokeResult> {
+  const body = Buffer.from(
+    JSON.stringify({
+      siteId: args.siteId,
+      expectedRevision: args.expectedRevision,
+      path: args.path,
+      ...(args.jobId ? { jobId: args.jobId } : {}),
+    }),
+    'utf8',
+  )
+  const raw = await sendSigned({
+    method: 'POST',
+    subPath: `/sites/${encodeURIComponent(args.slug)}/invoke-cron`,
+    revision: 1,
+    body,
+    contentType: 'application/json; charset=utf-8',
+    meta: makeIdentityMeta({ siteId: args.siteId, expectedRevision: args.expectedRevision }),
+    requestTimeoutMs: EDGE_CRON_REQUEST_TIMEOUT_MS,
+  })
+  return JSON.parse(raw) as SiteCronInvokeResult
+}
+
+function executeSignedEdgeHttp(params: {
+  target: URL
+  method: SignedRequestArgs['method']
+  headers: Record<string, string>
+  body: Buffer
+  maxResBytes: number
+  reqTimeout: number
+}): Promise<{ status: number; rawBuf: Buffer }> {
+  const { target, method, headers, body, maxResBytes, reqTimeout } = params
+  const doReq = target.protocol === 'https:' ? httpsRequest : httpRequest
+  return new Promise<{ status: number; rawBuf: Buffer }>((resolve, reject) => {
+    let settled = false
+    let activeRes: IncomingMessage | null = null
+    const done = (fn: () => void) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      fn()
+    }
+    const abortWithError = (err: Error) => {
+      done(() => reject(err))
+      activeRes?.destroy()
+      req.destroy()
+    }
+    const req = doReq(
+      {
+        protocol: target.protocol,
+        hostname: target.hostname,
+        port: target.port || (target.protocol === 'https:' ? 443 : 80),
+        method,
+        path: target.pathname + target.search,
+        headers,
+      },
+      (res) => {
+        activeRes = res
+        const chunks: Buffer[] = []
+        let total = 0
+        res.on('data', (chunk: Buffer) => {
+          total += chunk.length
+          if (total > maxResBytes) {
+            abortWithError(new Error('edge response exceeded size limit'))
+            return
+          }
+          chunks.push(chunk)
+        })
+        res.on('end', () => {
+          done(() => resolve({ status: res.statusCode ?? 502, rawBuf: Buffer.concat(chunks) }))
+        })
+        res.on('error', (err) => done(() => reject(err)))
+      },
+    )
+    const timer = setTimeout(() => abortWithError(new Error('edge request timed out')), reqTimeout)
+    timer.unref()
+    req.on('error', (err) => done(() => reject(err)))
+    if (body.length > 0) req.write(body)
+    req.end()
+  })
+}
+
 export function createHttpSitesEdgeClient(opts: {
   baseUrl: string
   secret: string
@@ -142,17 +541,7 @@ export function createHttpSitesEdgeClient(opts: {
   const basePath = baseUrl.pathname.replace(/\/+$/, '')
   const timeoutMs = opts.timeoutMs ?? EDGE_REQUEST_TIMEOUT_MS
 
-  async function sendSignedBuffer(args: {
-    prefix?: string
-    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
-    subPath: string
-    query?: string
-    revision: number
-    body: Buffer
-    contentType?: string
-    meta?: EdgeMetaEnvelope
-    maxResponseBytes?: number
-  }): Promise<Buffer> {
+  async function sendSignedBuffer(args: SignedRequestArgs): Promise<Buffer> {
     const prefix = args.prefix ?? SITE_EDGE_PREFIX
     const pathname = `${basePath}${prefix}${args.subPath}`
     const target = new URL(`${pathname}${args.query ? `?${args.query}` : ''}`, baseUrl)
@@ -173,50 +562,17 @@ export function createHttpSitesEdgeClient(opts: {
       headers['content-type'] = args.contentType
     }
 
-    const doReq = target.protocol === 'https:' ? httpsRequest : httpRequest
     const maxResBytes = args.maxResponseBytes ?? MAX_RESPONSE_BODY_BYTES
+    const reqTimeout = args.requestTimeoutMs ?? timeoutMs
 
-    const { status, rawBuf } = await new Promise<{ status: number; rawBuf: Buffer }>(
-      (resolve, reject) => {
-        const req = doReq(
-          {
-            protocol: target.protocol,
-            hostname: target.hostname,
-            port: target.port || (target.protocol === 'https:' ? 443 : 80),
-            method: args.method,
-            path: target.pathname + target.search,
-            headers,
-          },
-          (res) => {
-            const chunks: Buffer[] = []
-            let total = 0
-            res.on('data', (chunk: Buffer) => {
-              total += chunk.length
-              if (total > maxResBytes) {
-                req.destroy(new Error('edge response exceeded size limit'))
-                return
-              }
-              chunks.push(chunk)
-            })
-            res.on('end', () => {
-              resolve({
-                status: res.statusCode ?? 502,
-                rawBuf: Buffer.concat(chunks),
-              })
-            })
-            res.on('error', (err) => reject(err))
-          },
-        )
-        req.setTimeout(timeoutMs, () => {
-          req.destroy(new Error('edge request timed out'))
-        })
-        req.on('error', (err) => reject(err))
-        if (args.body.length > 0) {
-          req.write(args.body)
-        }
-        req.end()
-      },
-    ).catch((err) => {
+    const { status, rawBuf } = await executeSignedEdgeHttp({
+      target,
+      method: args.method,
+      headers,
+      body: args.body,
+      maxResBytes,
+      reqTimeout,
+    }).catch((err) => {
       throw new SitesError(
         'EDGE_UNAVAILABLE',
         `站点边缘服务不可达: ${(err as Error).message}`,
@@ -226,63 +582,10 @@ export function createHttpSitesEdgeClient(opts: {
     })
 
     if (status >= 200 && status < 300) return rawBuf
-
-    const rawBody = rawBuf.toString('utf8')
-    let parsedCode = ''
-    let parsedMsg = ''
-    try {
-      const parsed = JSON.parse(rawBody) as { error?: { code?: string; message?: string } }
-      parsedCode = parsed.error?.code ?? ''
-      parsedMsg = parsed.error?.message ?? ''
-    } catch {
-      /* ignore non-JSON body */
-    }
-    if (status === 409) {
-      if (parsedCode === 'DOMAIN_TAKEN') {
-        throw new SitesError('DOMAIN_TAKEN', parsedMsg || '该自定义域名已被占用', 409, false)
-      }
-      if (parsedCode === 'SLUG_TAKEN') {
-        throw new SitesError('SLUG_TAKEN', parsedMsg || '该子域名已被占用', 409, false)
-      }
-      if (parsedCode === 'SLUG_BUSY') {
-        throw new SitesError('SLUG_BUSY', parsedMsg || '站点请求繁忙', 409, true)
-      }
-      throw new SitesError(
-        'STALE_REVISION',
-        parsedMsg || '站点存在更晚的发布版本，请刷新后重试',
-        409,
-        false,
-      )
-    }
-    if (status === 429) {
-      throw new SitesError('SLUG_BUSY', parsedMsg || '站点请求繁忙，请稍后重试', 429, true)
-    }
-    if (status >= 400 && status < 500) {
-      throw new SitesError(
-        parsedCode === 'SITE_NOT_FOUND' ? 'SITE_NOT_FOUND' : 'INVALID_INPUT',
-        parsedMsg || `边缘节点拒绝请求 (HTTP ${status})`,
-        status,
-        false,
-      )
-    }
-    throw new SitesError(
-      'EDGE_UNAVAILABLE',
-      parsedMsg || `站点边缘节点异常 (HTTP ${status})`,
-      502,
-      true,
-    )
+    throwEdgeHttpError(status, rawBuf)
   }
 
-  async function sendSigned(args: {
-    prefix?: string
-    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
-    subPath: string
-    query?: string
-    revision: number
-    body: Buffer
-    contentType?: string
-    meta?: EdgeMetaEnvelope
-  }): Promise<string> {
+  async function sendSigned(args: SignedRequestArgs): Promise<string> {
     return (await sendSignedBuffer(args)).toString('utf8')
   }
 
@@ -377,7 +680,7 @@ export function createHttpSitesEdgeClient(opts: {
         body: Buffer.alloc(0),
         meta: makeIdentityMeta({ siteId, expectedRevision }),
       })
-      return JSON.parse(raw) as SiteAnalyticsResponse
+      return JSON.parse(raw) as EnhancedSiteAnalyticsResponse
     },
     async inspectDb({ slug, siteId, expectedRevision, table, limit = 100 }) {
       const params = new URLSearchParams()
@@ -393,8 +696,11 @@ export function createHttpSitesEdgeClient(opts: {
       })
       return JSON.parse(raw) as SiteDbInspectResponse
     },
-    async executeDbSql({ slug, siteId, expectedRevision, sql, params = [] }) {
-      const body = Buffer.from(JSON.stringify({ siteId, expectedRevision, sql, params }), 'utf8')
+    async executeDbSql({ slug, siteId, expectedRevision, sql, params = [], readOnly, limit }) {
+      const payload: Record<string, unknown> = { siteId, expectedRevision, sql, params }
+      if (readOnly !== undefined) payload.readOnly = Boolean(readOnly)
+      if (limit !== undefined) payload.limit = limit
+      const body = Buffer.from(JSON.stringify(payload), 'utf8')
       const raw = await sendSigned({
         method: 'POST',
         subPath: `/sites/${encodeURIComponent(slug)}/db/sql`,
@@ -403,7 +709,7 @@ export function createHttpSitesEdgeClient(opts: {
         contentType: 'application/json; charset=utf-8',
         meta: makeIdentityMeta({ siteId, expectedRevision }),
       })
-      return JSON.parse(raw) as SiteDbQueryResponse
+      return JSON.parse(raw) as SiteDbQueryResponse & { rowCount?: number; durationMs?: number }
     },
     async getSiteStatus({ slug, siteId }) {
       const raw = await sendSigned({
@@ -426,5 +732,9 @@ export function createHttpSitesEdgeClient(opts: {
         ...(parsed.meta && typeof parsed.meta === 'object' ? { meta: parsed.meta } : {}),
       }
     },
+    getHealthz: (args) => probeEdgeHealthz(sendSigned, args),
+    getSiteLogs: (args) => fetchEdgeSiteLogs(sendSigned, args),
+    downloadDbBackup: (args) => fetchEdgeDbBackup(sendSignedBuffer, args),
+    invokeSiteCron: (args) => triggerEdgeSiteCron(sendSigned, args),
   }
 }

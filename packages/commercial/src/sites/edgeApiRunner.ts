@@ -1,9 +1,14 @@
 import { basename, dirname, join } from 'node:path'
 import {
-  SANDBOX_DEFAULT_API_TIMEOUT_MS,
   SANDBOX_MAX_OUTPUT_BYTES,
+  type SandboxApiResult,
   runInSiteSandbox,
 } from './edgeSandbox.js'
+import {
+  type EdgeSandboxLogSink,
+  type EdgeSseStreamCallbacks,
+  resolveRouteDefaultTimeoutMs,
+} from './edgeSharedTypes.js'
 import { SitesError } from './types.js'
 
 export interface SiteApiInvocationRequest {
@@ -23,18 +28,24 @@ export interface SiteApiInvocationRequest {
   allowPrivateFetchForTest?: boolean
   signal?: AbortSignal
   preAdmitted?: boolean
+  controlPlaneOrigin?: string
+  siteOrigin?: string
+  sseCallbacks?: EdgeSseStreamCallbacks
+  onLog?: EdgeSandboxLogSink
 }
 
 export interface SiteApiInvocationResponse {
   status: number
   headers: Record<string, string>
+  setCookies?: string[]
   body: Buffer
+  streamed?: boolean
 }
 
 export async function runSiteApiWorker(
   req: SiteApiInvocationRequest,
 ): Promise<SiteApiInvocationResponse> {
-  const timeoutMs = req.timeoutMs ?? SANDBOX_DEFAULT_API_TIMEOUT_MS
+  const timeoutMs = resolveRouteDefaultTimeoutMs(req.pathname, req.timeoutMs)
   const maxResponseBytes = req.maxResponseBytes ?? SANDBOX_MAX_OUTPUT_BYTES
   const slug = req.slug?.trim() || 'site'
   const serverDir = dirname(req.entryFilePath)
@@ -52,6 +63,10 @@ export async function runSiteApiWorker(
       allowPrivateFetch: Boolean(req.allowPrivateFetchForTest),
       signal: req.signal,
       preAdmitted: Boolean(req.preAdmitted),
+      controlPlaneOrigin: req.controlPlaneOrigin,
+      siteOrigin: req.siteOrigin,
+      sseCallbacks: req.sseCallbacks,
+      onLog: req.onLog,
       initPayload: {
         slug,
         entryBasename,
@@ -65,7 +80,7 @@ export async function runSiteApiWorker(
         env: req.env,
         maxResponseBytes,
       },
-    })) as SiteApiInvocationResponse
+    })) as SandboxApiResult
     return out
   } catch (err) {
     if (err instanceof SitesError) {

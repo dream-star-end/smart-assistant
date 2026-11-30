@@ -66,7 +66,7 @@ function VoiceCard(props: {
           <Mic size={18} />
         </span>
         <div style={{ minWidth: 0, flex: 1 }}>
-          <div style={{ fontWeight: 650, color: props.narrator ? '#f5f4ed' : undefined }}>
+          <div style={{ fontWeight: 650, color: props.narrator ? 'var(--st-stage-fg)' : undefined }}>
             {asset.name}
           </div>
           <div

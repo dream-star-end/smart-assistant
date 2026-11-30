@@ -22,7 +22,16 @@ import {
   type ProcessTreeOpts,
 } from '../processGroupShutdown.js'
 import { reapLingeringCliProcessGroup } from '../engine/antigravitySwarmConcurrency.js'
-import { advanceAntigravityRouteHeartbeatCounters } from '../engine/antigravityDeadlockGuard.js'
+import {
+  advanceAntigravityRouteHeartbeatCounters,
+  dispatchAntigravitySwarmStallAlert,
+} from '../engine/antigravityDeadlockGuard.js'
+import {
+  activeNativeSwarmWakeHandlerCountForTests,
+  clearActiveNativeSwarmWakeHandlersForTests,
+  lookupActiveNativeSwarmWakeHandler,
+  registerActiveNativeSwarmWakeHandler,
+} from '../engine/nativeSwarmWake.js'
 import { parseMemberTranscriptTail, readAntigravitySwarmSnapshot } from '../engine/antigravitySwarmWatcher.js'
 import { SwarmStallMonitor, type SwarmStallExhaustion } from '../engine/swarmStallMonitor.js'
 import { AntigravityAdapter, _internals } from '../engine/antigravityAdapter.js'
@@ -100,17 +109,19 @@ describe('OCV5-923 Linux descendant process-tree snapshot & kill', () => {
     //         ├─ 8200 (node, pgid 8200)                <-- managed_job (detached!) -> MUST SURVIVE
     //         │  └─ 8201 (worker, pgid 8200)           <-- managed_job child -> MUST SURVIVE
     //         └─ 8300 (python3, pgid 8300)             <-- daemon_service (detached!) -> MUST SURVIVE
+    const statLine = (pid: number, comm: string, ppid: number, pgid: number, startTicks = 1000) =>
+      `${pid} (${comm}) S ${ppid} ${pgid} ${pgid} 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 ${startTicks}`
     const procTable: Record<number, { stat: string; cmdline: string }> = {
-      500: { stat: '500 (node) S 1 500 500 0 -1', cmdline: 'node\0gateway.js' },
-      8050: { stat: '8050 (antigravity) S 500 8050 8050 0 -1', cmdline: '/usr/local/bin/antigravity' },
-      9816: { stat: '9816 (python3 (build audio)) S 8050 9816 8050 0 -1', cmdline: 'python3\0build_audio.py' },
-      9850: { stat: '9850 (python3) S 9816 9816 8050 0 -1', cmdline: 'python3\0-c\0from multiprocessing.spawn import spawn_main' },
-      9900: { stat: '9900 (ffmpeg) S 9850 9900 8050 0 -1', cmdline: 'ffmpeg\0-i\0in.wav' },
-      8100: { stat: '8100 (node) S 8050 8050 8050 0 -1', cmdline: 'node\0/run/oc/oc-memory-mcp.cjs\0--stdio' },
-      8101: { stat: '8101 (sh) S 8100 8050 8050 0 -1', cmdline: 'sh\0-c\0sleep 60' },
-      8200: { stat: '8200 (node) S 8100 8200 8200 0 -1', cmdline: 'node\0managed-job.js' },
-      8201: { stat: '8201 (worker) S 8200 8200 8200 0 -1', cmdline: 'node\0worker.js' },
-      8300: { stat: '8300 (python3) S 8100 8300 8300 0 -1', cmdline: 'python3\0daemon.py' },
+      500: { stat: statLine(500, 'node', 1, 500, 100), cmdline: 'node\0gateway.js' },
+      8050: { stat: statLine(8050, 'antigravity', 500, 8050, 1000), cmdline: '/usr/local/bin/antigravity' },
+      9816: { stat: statLine(9816, 'python3 (build audio)', 8050, 9816, 1010), cmdline: 'python3\0build_audio.py' },
+      9850: { stat: statLine(9850, 'python3', 9816, 9816, 1015), cmdline: 'python3\0-c\0from multiprocessing.spawn import spawn_main' },
+      9900: { stat: statLine(9900, 'ffmpeg', 9850, 9900, 1020), cmdline: 'ffmpeg\0-i\0in.wav' },
+      8100: { stat: statLine(8100, 'node', 8050, 8050, 1005), cmdline: 'node\0/run/oc/oc-memory-mcp.cjs\0--stdio' },
+      8101: { stat: statLine(8101, 'sh', 8100, 8050, 1008), cmdline: 'sh\0-c\0sleep 60' },
+      8200: { stat: statLine(8200, 'node', 8100, 8200, 1012), cmdline: 'node\0managed-job.js' },
+      8201: { stat: statLine(8201, 'worker', 8200, 8200, 1014), cmdline: 'node\0worker.js' },
+      8300: { stat: statLine(8300, 'python3', 8100, 8300, 1016), cmdline: 'python3\0daemon.py' },
     }
     const baseOpts: ProcessTreeOpts = {
       platform: 'linux',
@@ -158,9 +169,9 @@ describe('OCV5-923 Linux descendant process-tree snapshot & kill', () => {
     )
 
     // Now simulate 8050 exiting and 9816 reparenting to PID 1 before SIGKILL:
-    // reusing `captured` snapshot MUST still SIGKILL -9816 and -9900!
-    delete procTable[8050]
-    procTable[9816] = { stat: '9816 (python3 (build audio)) S 1 9816 8050 0 -1', cmdline: 'python3\0build_audio.py' }
+    // reusing `captured` snapshot MUST still SIGKILL -8050 (8100/8101 alive), -9816, and -9900!
+    Reflect.deleteProperty(procTable, 8050)
+    procTable[9816] = { stat: statLine(9816, 'python3 (build audio)', 1, 9816, 1010), cmdline: 'python3\0build_audio.py' }
     signals.length = 0
     killProcessTree(procStub, 'SIGKILL', {
       ...baseOpts,
@@ -709,7 +720,10 @@ process.stdin.on('data', (c) => {
       adapter.on('error', () => {})
       adapter.setAntigravityRoute(ROUTE)
 
-      const startedAt = Date.now()
+      let spawnedAt = Date.now()
+      adapter.once('spawn', () => {
+        spawnedAt = Date.now()
+      })
       const run = adapter.submitTurn({
         input: 'exit 1 while child holds stderr',
         requestId: '1'.repeat(32),
@@ -721,7 +735,7 @@ process.stdin.on('data', (c) => {
       const summary = await run.summary
       await adapter.waitForOutputDrain()
 
-      assert.ok(Date.now() - startedAt < 5_000, 'close must unblock via bounded exit-time reap')
+      assert.ok(Date.now() - spawnedAt < 5_000, 'close must unblock via bounded exit-time reap')
       assert.equal(summary?.isError, true)
       assert.match(summary?.errorDetail ?? '', /ANTIGRAVITY_ROUTE_EXPIRED/)
       assert.equal(existsSync(childPidFile), true)
@@ -855,7 +869,7 @@ process.stdin.on('data', (c) => {
         path.join(coordLogs, 'transcript.jsonl'),
         `${JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'swarm_wait', args: { since: 1 } }] })}\n`,
       )
-      const mixedTranscript = [
+      const mixedTranscript = `${[
         JSON.stringify({
           step_index: 0,
           type: 'PLANNER_RESPONSE',
@@ -867,7 +881,7 @@ process.stdin.on('data', (c) => {
         }),
         // Only swarm_wait emitted a GENERIC DONE result; run_command (2nd call) has NOT completed yet!
         JSON.stringify({ step_index: 1, type: 'GENERIC', status: 'DONE', content: 'Waiting...' }),
-      ].join('\n') + '\n'
+      ].join('\n')}\n`
       await writeFile(path.join(workerLogs, 'transcript.jsonl'), mixedTranscript)
 
       const parsed = parseMemberTranscriptTail(mixedTranscript)
@@ -914,7 +928,7 @@ process.stdin.on('data', (c) => {
 
       // R2-B5 Case ①: When run_command has explicitly completed (DONE) and ONLY swarm_wait remains pending,
       // worker IS parked on board and MUST trigger stall_exhausted after 30m dead silence!
-      const runDoneWaitPendingTranscript = [
+      const runDoneWaitPendingTranscript = `${[
         JSON.stringify({
           step_index: 0,
           type: 'PLANNER_RESPONSE',
@@ -932,7 +946,7 @@ process.stdin.on('data', (c) => {
           status: 'DONE',
           content: 'ok',
         }),
-      ].join('\n') + '\n'
+      ].join('\n')}\n`
       await writeFile(path.join(workerLogs, 'transcript.jsonl'), runDoneWaitPendingTranscript)
       const snapOnlyWait = readAntigravitySwarmSnapshot({
         brainDir,
@@ -957,7 +971,7 @@ process.stdin.on('data', (c) => {
 
       // R2-B5 Case ②: When swarm_wait emits a single-step ERROR while sibling run_command is STILL running,
       // worker MUST stay working/waitingOnBoard=false and NEVER trigger stall_exhausted at 30m!
-      const waitErrorCmdRunningTranscript = [
+      const waitErrorCmdRunningTranscript = `${[
         JSON.stringify({
           step_index: 0,
           type: 'PLANNER_RESPONSE',
@@ -975,7 +989,7 @@ process.stdin.on('data', (c) => {
           status: 'ERROR',
           error: 'swarm_wait rejected',
         }),
-      ].join('\n') + '\n'
+      ].join('\n')}\n`
       await writeFile(path.join(workerLogs, 'transcript.jsonl'), waitErrorCmdRunningTranscript)
       const snapWaitErr = readAntigravitySwarmSnapshot({
         brainDir,
@@ -1001,7 +1015,7 @@ process.stdin.on('data', (c) => {
       // R2 P1-1: [run_command(A, id=tc-a), run_command(B, id=tc-b), swarm_wait(C, id=tc-c)] where
       // later sibling B completes FIRST (with both id & tool_name) + emits duplicate DONE + anonymous GENERIC DONE!
       // A is still unfinished, so B's single ID-bound completion MUST NOT cancel both A and B!
-      const outOfOrderSameNameTranscript = [
+      const outOfOrderSameNameTranscript = `${[
         JSON.stringify({
           step_index: 0,
           type: 'PLANNER_RESPONSE',
@@ -1035,7 +1049,7 @@ process.stdin.on('data', (c) => {
           status: 'DONE',
           content: 'Waiting...',
         }),
-      ].join('\n') + '\n'
+      ].join('\n')}\n`
       await writeFile(path.join(workerLogs, 'transcript.jsonl'), outOfOrderSameNameTranscript)
       const snapP11 = readAntigravitySwarmSnapshot({
         brainDir,
@@ -1106,7 +1120,7 @@ process.stdin.on('data', (c) => {
       }
 
       // Positive control (c): both A (tc-a) and B (tc-b) have attributable completions -> normal waiting convergence
-      const bothDoneTranscript = [
+      const bothDoneTranscript = `${[
         JSON.stringify({
           step_index: 0,
           type: 'PLANNER_RESPONSE',
@@ -1119,7 +1133,7 @@ process.stdin.on('data', (c) => {
         }),
         JSON.stringify({ step_index: 1, type: 'TOOL_RESULT', tool_call_id: 'tc-b', tool_name: 'run_command', status: 'DONE', content: 'b ok' }),
         JSON.stringify({ step_index: 2, type: 'TOOL_RESULT', tool_call_id: 'tc-a', tool_name: 'run_command', status: 'DONE', content: 'a ok' }),
-      ].join('\n') + '\n'
+      ].join('\n')}\n`
       await writeFile(path.join(workerLogs, 'transcript.jsonl'), bothDoneTranscript)
       const snapBothDone = readAntigravitySwarmSnapshot({
         brainDir,
@@ -1269,6 +1283,1012 @@ process.stdin.on('end', () => {
       if (managedPid > 1) {
         try { process.kill(-managedPid, 'SIGKILL') } catch { /* already dead */ }
       }
+      if (saved.OC_ANTIGRAVITY_CLI_BIN === undefined) Reflect.deleteProperty(process.env, 'OC_ANTIGRAVITY_CLI_BIN')
+      else process.env.OC_ANTIGRAVITY_CLI_BIN = saved.OC_ANTIGRAVITY_CLI_BIN
+      if (saved.OPENCLAUDE_HOME === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_HOME')
+      else process.env.OPENCLAUDE_HOME = saved.OPENCLAUDE_HOME
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('Steward R1-B1: PGID reuse, recycled rootPid children, and pre-first-kill /proc races never signal another turn process group', async () => {
+    const { killProcessTreeAsync, mergeProcessTreeSnapshots } = await import('../processGroupShutdown.js')
+    const statLine = (pid: number, comm: string, ppid: number, pgid: number, startTicks: number) =>
+      `${pid} (${comm}) S ${ppid} ${pgid} ${pgid} 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 ${startTicks}`
+    const procTable: Record<number, { stat: string; cmdline: string; environ: string }> = {
+      500: { stat: statLine(500, 'node', 1, 500, 100), cmdline: 'node\0gateway.js', environ: '' },
+      8050: {
+        stat: statLine(8050, 'antigravity', 500, 8050, 1000),
+        cmdline: 'antigravity',
+        environ: 'OPENCLAUDE_TURN_REAP_TAG=turn-alpha\0',
+      },
+      9816: {
+        stat: statLine(9816, 'python3', 8050, 9816, 1010),
+        cmdline: 'python3\0worker.py',
+        environ: 'OPENCLAUDE_TURN_REAP_TAG=turn-alpha\0',
+      },
+      9900: {
+        stat: statLine(9900, 'ffmpeg', 9816, 9900, 1020),
+        cmdline: 'ffmpeg',
+        environ: 'OPENCLAUDE_TURN_REAP_TAG=turn-alpha\0',
+      },
+    }
+    const opts: ProcessTreeOpts = {
+      platform: 'linux',
+      selfPid: 500,
+      selfPpid: 1,
+      selfPgid: 500,
+      turnReapTag: 'turn-alpha',
+      readProcDir: () => Object.keys(procTable),
+      readProcStat: (pid) => procTable[pid]?.stat ?? null,
+      readProcCmdline: (pid) => procTable[pid]?.cmdline ?? null,
+      readProcEnviron: (pid) => procTable[pid]?.environ ?? null,
+    }
+    const procStub = {
+      pid: 8050,
+      kill: () => true,
+    }
+    const preTerm = snapshotDescendantProcessGroups(8050, opts)
+
+    // Point 2: Snapshot captured at T=0 when 9816 had startTicks=1010, then BEFORE the VERY FIRST
+    // killProcessTree / killProcessTreeAsync call, 9816 exits and its PGID is recycled (startTicks=6000).
+    // Live /proc re-verification before signaling MUST skip -9816 on the first kill!
+    procTable[9816] = {
+      stat: statLine(9816, 'recycled-before-first-kill', 1, 9816, 6000),
+      cmdline: 'python3\0unrelated.py',
+      environ: 'OPENCLAUDE_TURN_REAP_TAG=turn-gamma\0',
+    }
+    const raceSignals: Array<{ target: number; signal: NodeJS.Signals | number | undefined }> = []
+    await killProcessTreeAsync(procStub, 'SIGTERM', {
+      ...opts,
+      snapshot: preTerm,
+      kill: (pid, sig) => {
+        raceSignals.push({ target: pid, signal: sig })
+        return true
+      },
+    })
+    assert.deepEqual(
+      raceSignals,
+      [
+        { target: -8050, signal: 'SIGTERM' },
+        { target: -9900, signal: 'SIGTERM' },
+      ],
+      'first kill after snapshot must re-read live /proc and skip PGID -9816 recycled before first signal',
+    )
+
+    // Restore 9816 to original turn-alpha identity for normal SIGTERM -> refresh -> SIGKILL flow
+    procTable[9816] = {
+      stat: statLine(9816, 'python3', 8050, 9816, 1010),
+      cmdline: 'python3\0worker.py',
+      environ: 'OPENCLAUDE_TURN_REAP_TAG=turn-alpha\0',
+    }
+    const termSignals: Array<{ target: number; signal: NodeJS.Signals | number | undefined }> = []
+    const afterTerm = killProcessTree(procStub, 'SIGTERM', {
+      ...opts,
+      snapshot: preTerm,
+      kill: (pid, sig) => {
+        termSignals.push({ target: pid, signal: sig })
+        return true
+      },
+    })
+    assert.deepEqual(termSignals, [
+      { target: -8050, signal: 'SIGTERM' },
+      { target: -9816, signal: 'SIGTERM' },
+      { target: -9900, signal: 'SIGTERM' },
+    ])
+
+    // Snapshot without live /proc reader MUST fail closed on Linux (0 signals)
+    const staleSignals: number[] = []
+    killProcessTree(procStub, 'SIGKILL', {
+      platform: 'linux',
+      selfPid: 500,
+      selfPpid: 1,
+      selfPgid: 500,
+      snapshot: afterTerm,
+      turnReapTag: 'turn-alpha',
+      kill: (pid) => {
+        staleSignals.push(pid)
+        return true
+      },
+    })
+    assert.deepEqual(staleSignals, [], 'historical snapshot without live /proc reader must fail closed')
+
+    // Point 1: Simulate OS recycling root PGID 8050 (startTicks=5000) which spawns a brand-new child
+    // group 9200 (ppid=8050, pgid=9200, startTicks=5010, turn-beta), AND recycling descendant PGID 9816
+    // (leaderless recycled group: child 9817 in pgid 9816), while 9900 from turn-alpha remains alive.
+    procTable[8050] = {
+      stat: statLine(8050, 'other-turn-agy', 500, 8050, 5000),
+      cmdline: 'antigravity',
+      environ: 'OPENCLAUDE_TURN_REAP_TAG=turn-beta\0',
+    }
+    procTable[9200] = {
+      stat: statLine(9200, 'other-turn-child', 8050, 9200, 5010),
+      cmdline: 'python3\0new_root_child.py',
+      environ: 'OPENCLAUDE_TURN_REAP_TAG=turn-beta\0',
+    }
+    Reflect.deleteProperty(procTable, 9816)
+    procTable[9817] = {
+      stat: statLine(9817, 'other-turn-worker', 1, 9816, 5020),
+      cmdline: 'python3\0other.py',
+      environ: 'OPENCLAUDE_TURN_REAP_TAG=turn-beta\0',
+    }
+    procTable[9900] = {
+      stat: statLine(9900, 'ffmpeg', 1, 9900, 1020),
+      cmdline: 'ffmpeg',
+      environ: 'OPENCLAUDE_TURN_REAP_TAG=turn-alpha\0',
+    }
+
+    const refreshedWithPrev = snapshotDescendantProcessGroups(8050, { ...opts, prevSnapshot: afterTerm })
+    assert.equal(refreshedWithPrev.rootAlive, false, 'prevSnapshot refresh must detect recycled rootPid 8050')
+    assert.deepEqual(
+      refreshedWithPrev.descendantPgids,
+      [9900],
+      'prevSnapshot refresh must NOT walk children (9200) of recycled rootPid 8050',
+    )
+
+    const freshBeforeKill = snapshotDescendantProcessGroups(8050, opts)
+    assert.equal(
+      freshBeforeKill.rootAlive,
+      false,
+      'unanchored first scan with turnReapTag must reject recycled rootPid 8050 lacking turn-alpha tag',
+    )
+    assert.deepEqual(
+      freshBeforeKill.descendantPgids,
+      [9900],
+      'unanchored first scan must NOT walk children (9200) of recycled rootPid 8050',
+    )
+    const merged = mergeProcessTreeSnapshots(afterTerm, freshBeforeKill)
+    assert.equal(merged?.rootAlive, false, 'recycled root PGID 8050 must be marked not alive for turn-alpha')
+    assert.deepEqual(
+      merged?.descendantPgids,
+      [9900],
+      'mergeProcessTreeSnapshots must prune recycled 9816 AND reject untagged child 9200 of dead root',
+    )
+
+    const killSignals: Array<{ target: number; signal: NodeJS.Signals | number | undefined }> = []
+    killProcessTree(procStub, 'SIGKILL', {
+      ...opts,
+      snapshot: merged,
+      kill: (pid, sig) => {
+        killSignals.push({ target: pid, signal: sig })
+        return true
+      },
+    })
+    assert.deepEqual(
+      killSignals,
+      [{ target: -9900, signal: 'SIGKILL' }],
+      'must signal ONLY verified surviving turn-alpha PGID -9900 and NEVER recycled -8050, -9200, or -9816',
+    )
+
+    // Empty-snapshot post-exit cleanup when 9900 is gone and 8050 + 9200 belong to turn-beta -> 0 signals
+    Reflect.deleteProperty(procTable, 9900)
+    const zeroSignals: number[] = []
+    await killProcessTreeAsync(procStub, 'SIGTERM', {
+      ...opts,
+      snapshot: null,
+      kill: (pid) => {
+        zeroSignals.push(pid)
+        return true
+      },
+    })
+    assert.deepEqual(
+      zeroSignals,
+      [],
+      'empty-snapshot cleanup after rootPid recycling with child PGID 9200 must send zero signals to new turn',
+    )
+
+    // Async spawn identity seed race: if PID 8050 exits and is recycled by turn-beta BEFORE async /proc
+    // reads complete, probeSpawnedTurnProcessIdentity MUST reject the recycled process and return null!
+    const { probeSpawnedTurnProcessIdentity } = await import('../engine/antigravityDeadlockGuard.js')
+    const mockProc = { pid: 8050, exitCode: null as number | null, signalCode: null as NodeJS.Signals | null }
+    const raceSeed = await probeSpawnedTurnProcessIdentity(mockProc, 'turn-alpha', {
+      platform: 'linux',
+      readStat: async (pid) => procTable[pid]?.stat ?? null,
+      readEnviron: async (pid) => procTable[pid]?.environ ?? null,
+    })
+    assert.equal(raceSeed, null, 'spawn seed must reject PID 8050 whose environ belongs to turn-beta')
+
+    // Even if environ matched initially, if proc exits mid-probe (exitCode becomes 1), seed returns null
+    procTable[8050] = {
+      stat: statLine(8050, 'antigravity', 500, 8050, 1000),
+      cmdline: 'antigravity',
+      environ: 'OPENCLAUDE_TURN_REAP_TAG=turn-alpha\0',
+    }
+    const exitedMidProbe = await probeSpawnedTurnProcessIdentity(mockProc, 'turn-alpha', {
+      platform: 'linux',
+      readStat: async (pid) => procTable[pid]?.stat ?? null,
+      readEnviron: async (pid) => {
+        mockProc.exitCode = 1
+        return procTable[pid]?.environ ?? null
+      },
+    })
+    assert.equal(exitedMidProbe, null, 'spawn seed must abort if ChildProcess exits before probe completes')
+  })
+
+  test('Steward R1-B3: clean CLI exit with turnReapTag re-scans /proc across newly forked SIGTERM orphans, preserves managed_job, and holds swarm slot across timeout until drained', async () => {
+    const {
+      acquireLocalAntigravitySwarmSlot,
+      getLocalSwarmConcurrencyStateForTests,
+      releaseSwarmSlotAfterBoundedReap,
+      setLocalSwarmConcurrencyLimitForTests,
+    } = await import('../engine/antigravitySwarmConcurrency.js')
+    const statLine = (pid: number, comm: string, ppid: number, pgid: number, startTicks: number) =>
+      `${pid} (${comm}) S ${ppid} ${pgid} ${pgid} 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 ${startTicks}`
+    const procTable: Record<number, { stat: string; cmdline: string; environ: string }> = {
+      500: { stat: statLine(500, 'node', 1, 500, 100), cmdline: 'node\0gateway.js', environ: '' },
+      // Root CLI 8050 has ALREADY exited cleanly (not in procTable), snapshot is null!
+      9400: {
+        stat: statLine(9400, 'python3', 1, 9400, 2100),
+        cmdline: 'python3\0orphan.py',
+        environ: 'OPENCLAUDE_TURN_REAP_TAG=turn-clean-0\0',
+      },
+      9500: {
+        stat: statLine(9500, 'node', 1, 9500, 2110),
+        cmdline: 'node\0managed.js',
+        environ: 'OPENCLAUDE_TURN_REAP_TAG=turn-clean-0\0OPENCLAUDE_LIFECYCLE_CLASS=managed_job\0',
+      },
+    }
+    let scanCount = 0
+    const timeline: string[] = []
+    let ephemeralSurvivorsAtRelease = -1
+
+    const fakeProc = {
+      pid: 8050,
+      kill: () => false,
+      once: () => fakeProc,
+      removeListener: () => fakeProc,
+    } as never
+
+    const reapedClean = await releaseSwarmSlotAfterBoundedReap(
+      fakeProc,
+      () => true,
+      () => {
+        ephemeralSurvivorsAtRelease = Object.entries(procTable).filter(
+          ([, v]) =>
+            v.environ.includes('OPENCLAUDE_TURN_REAP_TAG=turn-clean-0') &&
+            !v.environ.includes('OPENCLAUDE_LIFECYCLE_CLASS=managed_job'),
+        ).length
+        timeline.push('slot_released')
+      },
+      {
+        naturalExitGraceMs: 0,
+        termGraceMs: 30,
+        killGraceMs: 30,
+        snapshot: null,
+        treeOpts: {
+          platform: 'linux',
+          selfPid: 500,
+          selfPpid: 1,
+          selfPgid: 500,
+          turnReapTag: 'turn-clean-0',
+          readProcDir: () => {
+            scanCount += 1
+            return Object.keys(procTable)
+          },
+          readProcStat: (pid) => procTable[pid]?.stat ?? null,
+          readProcCmdline: (pid) => procTable[pid]?.cmdline ?? null,
+          readProcEnviron: (pid) => procTable[pid]?.environ ?? null,
+          kill: (target, sig) => {
+            const pgid = Math.abs(target)
+            if (sig === 0) {
+              const hasMember = Object.keys(procTable).some((k) => Number(k) === pgid)
+              if (!hasMember) {
+                throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
+              }
+              return true
+            }
+            timeline.push(`signal:${target}:${String(sig)}`)
+            // Point 3: On SIGTERM to -9400, 9400 exits cleanly during termGraceMs BUT forks a new
+            // detached orphan group 9450 carrying turn-clean-0 that ignores SIGTERM until SIGKILL!
+            if (sig === 'SIGTERM' && pgid === 9400) {
+              Reflect.deleteProperty(procTable, 9400)
+              procTable[9450] = {
+                stat: statLine(9450, 'python3', 1, 9450, 2150),
+                cmdline: 'python3\0late_fork.py',
+                environ: 'OPENCLAUDE_TURN_REAP_TAG=turn-clean-0\0',
+              }
+            }
+            if (sig === 'SIGKILL' && pgid === 9450) {
+              Reflect.deleteProperty(procTable, 9450)
+            }
+            return true
+          },
+        },
+      },
+    )
+
+    assert.equal(reapedClean, true, 'bounded reap must return true when all turn-tagged orphans are reaped')
+    assert.ok(scanCount >= 2, 'must re-scan /proc after SIGTERM wait to catch newly forked turn-tagged orphan 9450')
+    assert.equal(ephemeralSurvivorsAtRelease, 0, 'zero turn-clean-0 ephemeral orphans may remain when slot releases')
+    assert.deepEqual(
+      timeline,
+      ['signal:-9400:SIGTERM', 'signal:-9450:SIGTERM', 'signal:-9450:SIGKILL', 'slot_released'],
+      'both initial orphan -9400 and SIGTERM-forked orphan -9450 must be reaped BEFORE slot_released',
+    )
+    assert.ok(procTable[9500], 'survivable managed_job must remain alive')
+
+    // Unkillable survivor must return false, invoke onTimeout, AND keep holding the FIFO swarm slot
+    // (blocking queued turn from starting early) until background drain confirms 9499 exited!
+    setLocalSwarmConcurrencyLimitForTests(1)
+    try {
+      const slot1 = acquireLocalAntigravitySwarmSlot()
+      assert.equal(slot1.waited, false)
+      const release1 = await slot1.promise
+      const slot2 = acquireLocalAntigravitySwarmSlot()
+      assert.equal(slot2.waited, true)
+      let slot2Granted = false
+      const slot2Done = slot2.promise.then((rel) => {
+        slot2Granted = true
+        return rel
+      })
+
+      procTable[9499] = {
+        stat: statLine(9499, 'unkillable-d-state', 1, 9499, 2200),
+        cmdline: 'dd',
+        environ: 'OPENCLAUDE_TURN_REAP_TAG=turn-stuck\0',
+      }
+      let backgroundSigkillCount = 0
+      let failStat9499 = false
+      let transientNullObserved = false
+      let timedOutCount = 0
+      const stuckOutcome = await releaseSwarmSlotAfterBoundedReap(fakeProc, () => true, release1, {
+        naturalExitGraceMs: 0,
+        termGraceMs: 20,
+        killGraceMs: 20,
+        backgroundRetryIntervalMs: 20,
+        passivePollIntervalMs: 20,
+        maxBackgroundAttempts: 1,
+        onTimeout: () => {
+          timedOutCount += 1
+        },
+        treeOpts: {
+          platform: 'linux',
+          selfPid: 500,
+          selfPpid: 1,
+          selfPgid: 500,
+          turnReapTag: 'turn-stuck',
+          readProcDir: () => Object.keys(procTable),
+          readProcStat: (pid) => {
+            if (pid === 9499 && failStat9499) {
+              transientNullObserved = true
+              return null
+            }
+            return procTable[pid]?.stat ?? null
+          },
+          readProcCmdline: (pid) => procTable[pid]?.cmdline ?? null,
+          readProcEnviron: (pid) => procTable[pid]?.environ ?? null,
+          kill: (target, sig) => {
+            const pgid = Math.abs(target)
+            if (sig === 0 && !procTable[pgid]) {
+              throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
+            }
+            if (sig === 'SIGKILL' && pgid === 9499 && timedOutCount > 0) {
+              backgroundSigkillCount += 1
+            }
+            return true
+          },
+        },
+      })
+      assert.equal(stuckOutcome, false, 'unkillable survivor must return false on bounded reap timeout')
+      assert.equal(timedOutCount, 1, 'onTimeout callback must fire exactly once')
+      assert.equal(slot2Granted, false, 'queued swarm turn MUST NOT be granted slot while residual process 9499 is still alive')
+      assert.equal(getLocalSwarmConcurrencyStateForTests().active, 1)
+
+      // Wait until the single background SIGKILL budget (maxBackgroundAttempts=1) is exhausted while 9499 stays alive,
+      // then inject a transient stat read failure (readProcStat(9499) -> null while 9499 remains in procTable) and
+      // verify the FIFO slot stays held and NO unverified SIGKILL is sent!
+      const keepLoopAlive = setInterval(() => {}, 20)
+      try {
+        await waitUntil(() => backgroundSigkillCount >= 1, 1_000)
+        assert.equal(slot2Granted, false, 'slot must remain held even after maxBackgroundAttempts=1 SIGKILL budget is exhausted')
+
+        failStat9499 = true
+        await waitUntil(() => transientNullObserved, 1_000)
+        await new Promise((r) => setTimeout(r, 35))
+        assert.equal(slot2Granted, false, 'transient readProcStat(9499)===null while 9499 is still in /proc MUST NOT release slot')
+        assert.equal(getLocalSwarmConcurrencyStateForTests().active, 1)
+        failStat9499 = false
+
+        // Now 9499 finally exits cleanly; passive drain check confirms exit and releases slot1 exactly once!
+        Reflect.deleteProperty(procTable, 9499)
+        const release2 = await slot2Done
+        assert.equal(slot2Granted, true, 'passive drain monitor must release slot once 9499 exits after maxBackgroundAttempts')
+        assert.equal(backgroundSigkillCount, 1, 'must stop sending SIGKILL after maxBackgroundAttempts=1')
+        release2()
+      } finally {
+        clearInterval(keepLoopAlive)
+      }
+      assert.equal(getLocalSwarmConcurrencyStateForTests().active, 0)
+
+      // Initial directory-enumeration failure (readProcDir throwing EMFILE / returning []) on a clean root exit
+      // where snapshot started null and an unregistered turn-tagged orphan (9488) is alive:
+      // MUST NOT treat descendantPgids=[] as drained or release the FIFO slot prematurely!
+      const enumSlot1 = acquireLocalAntigravitySwarmSlot()
+      assert.equal(enumSlot1.waited, false)
+      const enumRelease1 = await enumSlot1.promise
+      let enumReleaseCount = 0
+      const trackedEnumRelease1 = () => {
+        enumReleaseCount += 1
+        enumRelease1()
+      }
+      const enumSlot2 = acquireLocalAntigravitySwarmSlot()
+      assert.equal(enumSlot2.waited, true)
+      let enumSlot2Granted = false
+      const enumSlot2Done = enumSlot2.promise.then((rel) => {
+        enumSlot2Granted = true
+        return rel
+      })
+
+      procTable[9488] = {
+        stat: statLine(9488, 'orphan-behind-emfile', 1, 9488, 2300),
+        cmdline: 'python3 worker.py',
+        environ: 'OPENCLAUDE_TURN_REAP_TAG=turn-enum-fail\0',
+      }
+      let enumMode: 'throw' | 'empty' | 'ok' = 'throw'
+      let emptyDirObserved = false
+      let orphanDiscovered9488 = false
+      const enumOutcome = await releaseSwarmSlotAfterBoundedReap(fakeProc, () => true, trackedEnumRelease1, {
+        naturalExitGraceMs: 0,
+        termGraceMs: 20,
+        killGraceMs: 20,
+        backgroundRetryIntervalMs: 20,
+        passivePollIntervalMs: 20,
+        maxBackgroundAttempts: 3,
+        snapshot: null,
+        treeOpts: {
+          platform: 'linux',
+          selfPid: 500,
+          selfPpid: 1,
+          selfPgid: 500,
+          turnReapTag: 'turn-enum-fail',
+          readProcDir: () => {
+            if (enumMode === 'throw') throw Object.assign(new Error('EMFILE'), { code: 'EMFILE' })
+            if (enumMode === 'empty') {
+              emptyDirObserved = true
+              return []
+            }
+            return Object.keys(procTable)
+          },
+          readProcStat: (pid) => procTable[pid]?.stat ?? null,
+          readProcCmdline: (pid) => procTable[pid]?.cmdline ?? null,
+          readProcEnviron: (pid) => procTable[pid]?.environ ?? null,
+          kill: (target, sig) => {
+            const pgid = Math.abs(target)
+            if (sig === 0 && !procTable[pgid]) {
+              throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
+            }
+            if (pgid === 9488 && sig === 'SIGKILL') {
+              orphanDiscovered9488 = true
+            }
+            return true
+          },
+        },
+      })
+      assert.equal(enumOutcome, false, 'directory enumeration failure MUST mark scanIncomplete and defer slot release')
+      assert.equal(enumReleaseCount, 0, 'release() MUST NOT fire while initial /proc enumeration failed')
+      assert.equal(enumSlot2Granted, false, 'FIFO slot2 MUST stay blocked during initial EMFILE enumeration failure')
+
+      const keepEnumLoopAlive = setInterval(() => {}, 20)
+      try {
+        enumMode = 'empty'
+        await waitUntil(() => emptyDirObserved, 1_000)
+        await new Promise((r) => setTimeout(r, 35))
+        assert.equal(enumReleaseCount, 0, 'empty readProcDir() result MUST also preserve scanIncomplete and hold slot')
+        assert.equal(enumSlot2Granted, false)
+
+        // Recover /proc directory enumeration while 9488 is still alive: discovers 9488 and still holds slot until 9488 exits!
+        enumMode = 'ok'
+        await waitUntil(() => orphanDiscovered9488, 1_000)
+        assert.equal(enumSlot2Granted, false, 'slot MUST remain held after /proc recovers while newly discovered 9488 is alive')
+
+        Reflect.deleteProperty(procTable, 9488)
+        const enumRelease2 = await enumSlot2Done
+        assert.equal(enumSlot2Granted, true, 'FIFO slot2 grants once 9488 exits after /proc recovery')
+        assert.equal(enumReleaseCount, 1, 'release() MUST fire exactly once')
+        enumRelease2()
+      } finally {
+        clearInterval(keepEnumLoopAlive)
+      }
+      assert.equal(getLocalSwarmConcurrencyStateForTests().active, 0)
+    } finally {
+      setLocalSwarmConcurrencyLimitForTests(null)
+    }
+  })
+
+  test('Steward R1-B4: direct and planner transcript events share turn-wide call-ID reduction across planner boundaries', async () => {
+    const brainDir = await mkdtemp(path.join(tmpdir(), 'oc-r1-b4-direct-'))
+    try {
+      const convId = '55555555-6666-4777-8888-999999999999'
+      const workerId = 'dddddddd-eeee-4fff-8000-222222222222'
+      const swarmDir = path.join(brainDir, convId, '.system_generated', 'swarm')
+      const coordLogs = path.join(brainDir, convId, '.system_generated', 'logs')
+      const workerLogs = path.join(brainDir, workerId, '.system_generated', 'logs')
+      await mkdir(swarmDir, { recursive: true })
+      await mkdir(coordLogs, { recursive: true })
+      await mkdir(workerLogs, { recursive: true })
+      await writeFile(
+        path.join(swarmDir, 'members.json'),
+        JSON.stringify({
+          title: 'B4 Direct Transcript Swarm',
+          members: {
+            coordinator: { conversation_id: convId, role: 'coordinator', phase: 'RUNNING', wake_mode: 'mentions', last_read_seq: 1, killed: false },
+            'worker-a': { conversation_id: workerId, role: 'worker', phase: 'RUNNING', wake_mode: 'mentions', last_read_seq: 1, killed: false },
+          },
+        }),
+      )
+      await writeFile(
+        path.join(swarmDir, 'board.jsonl'),
+        `${JSON.stringify({ seq: 1, agent: 'coordinator', channel: 'main', text: '@worker-a inspect file' })}\n`,
+      )
+      await writeFile(
+        path.join(coordLogs, 'transcript.jsonl'),
+        `${JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'swarm_wait', args: { since: 1 } }] })}\n`,
+      )
+
+      // (1) Completed call: Read ACTIVE (call-1) -> Read DONE (call-1) -> swarm_wait ACTIVE (call-2)
+      const completedDirect = `${[
+        JSON.stringify({ step_index: 0, type: 'TOOL_CALL', tool_call_id: 'call-1', tool_name: 'Read', status: 'ACTIVE', args: { Path: '/a.ts' } }),
+        JSON.stringify({ step_index: 1, type: 'TOOL_RESULT', tool_call_id: 'call-1', tool_name: 'Read', status: 'DONE', content: 'ok' }),
+        JSON.stringify({ step_index: 2, type: 'TOOL_CALL', tool_call_id: 'call-2', tool_name: 'swarm_wait', status: 'ACTIVE', args: { since: 1 } }),
+      ].join('\n')}\n`
+      await writeFile(path.join(workerLogs, 'transcript.jsonl'), completedDirect)
+      const snapCompleted = readAntigravitySwarmSnapshot({
+        brainDir,
+        conversationId: convId,
+        phase: 'running',
+        revision: 1,
+        now: 1_000,
+      })
+      assert.ok(snapCompleted)
+      const wCompleted = snapCompleted.members.find((m) => m.name === 'worker-a')
+      assert.equal(wCompleted?.status, 'waiting', 'completed Read ACTIVE -> DONE followed by swarm_wait must mark worker waiting')
+      assert.equal(wCompleted?.waitingOnBoard, true)
+      const exhCompleted: SwarmStallExhaustion[] = []
+      const monCompleted = new SwarmStallMonitor({ onStallExhausted: (e) => exhCompleted.push(e) })
+      assert.equal(monCompleted.evaluate(snapCompleted, 0), null)
+      assert.ok(monCompleted.evaluate(snapCompleted, 180_000))
+      assert.ok(monCompleted.evaluate(snapCompleted, 720_000))
+      assert.ok(monCompleted.evaluate(snapCompleted, 1_260_000))
+      assert.equal(monCompleted.evaluate(snapCompleted, 1_800_000), null)
+      assert.equal(exhCompleted.length, 1, 'all-parked swarm after Read DONE must fire stall_exhausted')
+
+      // (2) Point 4: Cross-planner ID completion: Read(call-1) ACTIVE -> PLANNER_RESPONSE [swarm_wait] -> Read(call-1) DONE
+      const crossPlannerCompleted = `${[
+        JSON.stringify({ step_index: 0, type: 'TOOL_CALL', tool_call_id: 'call-1', tool_name: 'Read', status: 'ACTIVE', args: { Path: '/cross.ts' } }),
+        JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'swarm_wait', args: { since: 1 } }] }),
+        JSON.stringify({ step_index: 2, type: 'TOOL_RESULT', tool_call_id: 'call-1', tool_name: 'Read', status: 'DONE', content: 'ok' }),
+      ].join('\n')}\n`
+      const parsedCrossDone = parseMemberTranscriptTail(crossPlannerCompleted)
+      assert.equal(parsedCrossDone.status, 'waiting', 'Read(call-1) DONE after PLANNER_RESPONSE must retire call-1 across planner boundary')
+      assert.equal(parsedCrossDone.waitingOnBoard, true)
+
+      // (3) Duplicate terminal across planner while sibling call-2 from before planner is still running:
+      const crossPlannerSiblingRunning = `${[
+        JSON.stringify({ step_index: 0, type: 'TOOL_CALL', tool_call_id: 'call-1', tool_name: 'Read', status: 'ACTIVE', args: { Path: '/a.ts' } }),
+        JSON.stringify({ step_index: 1, type: 'TOOL_CALL', tool_call_id: 'call-2', tool_name: 'Read', status: 'ACTIVE', args: { Path: '/b.ts' } }),
+        JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'swarm_wait', args: { since: 1 } }] }),
+        JSON.stringify({ step_index: 3, type: 'TOOL_RESULT', tool_call_id: 'call-1', tool_name: 'Read', status: 'DONE', content: 'a' }),
+        JSON.stringify({ step_index: 4, type: 'TOOL_RESULT', tool_call_id: 'call-1', tool_name: 'Read', status: 'DONE', content: 'a dup' }),
+      ].join('\n')}\n`
+      await writeFile(path.join(workerLogs, 'transcript.jsonl'), crossPlannerSiblingRunning)
+      const snapSibling = readAntigravitySwarmSnapshot({
+        brainDir,
+        conversationId: convId,
+        phase: 'running',
+        revision: 2,
+        now: 1_000,
+      })
+      assert.ok(snapSibling)
+      const wSibling = snapSibling.members.find((m) => m.name === 'worker-a')
+      assert.equal(wSibling?.status, 'working', 'sibling Read call-2 across planner boundary is still running despite duplicate DONE on call-1')
+      assert.equal(wSibling?.waitingOnBoard, false)
+
+      // (4) Unmatchable parallel un-ID'd direct Read calls: preserve active status
+      const unIdParallel = `${[
+        JSON.stringify({ step_index: 0, type: 'TOOL_CALL', tool_name: 'Read', status: 'ACTIVE', args: { Path: '/1.ts' } }),
+        JSON.stringify({ step_index: 1, type: 'TOOL_CALL', tool_name: 'Read', status: 'ACTIVE', args: { Path: '/2.ts' } }),
+        JSON.stringify({ step_index: 2, type: 'TOOL_RESULT', tool_name: 'Read', status: 'DONE', content: 'one done' }),
+        JSON.stringify({ step_index: 3, type: 'TOOL_CALL', tool_name: 'swarm_wait', status: 'ACTIVE', args: { since: 1 } }),
+      ].join('\n')}\n`
+      const parsedUnId = parseMemberTranscriptTail(unIdParallel)
+      assert.equal(parsedUnId.status, 'working', 'unmatchable parallel un-ID direct calls must remain working')
+      assert.equal(parsedUnId.waitingOnBoard, false)
+
+      // (5) Earlier PLANNER_RESPONSE with ID'd call (no direct ACTIVE step):
+      // remains working across subsequent PLANNER_RESPONSE [swarm_wait] until matching ID DONE arrives!
+      const plannerOnlyStartStillRunning = `${[
+        JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ id: 'call-plan-1', name: 'run_command', args: { CommandLine: 'npm test' } }] }),
+        JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'swarm_wait', args: { since: 1 } }] }),
+      ].join('\n')}\n`
+      const parsedPlanRunning = parseMemberTranscriptTail(plannerOnlyStartStillRunning)
+      assert.equal(parsedPlanRunning.status, 'working', 'ID-keyed earlier planner call without DONE must remain working across later planner')
+      assert.equal(parsedPlanRunning.waitingOnBoard, false)
+
+      const plannerOnlyStartThenDone = `${[
+        JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ id: 'call-plan-1', name: 'run_command', args: { CommandLine: 'npm test' } }] }),
+        JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'swarm_wait', args: { since: 1 } }] }),
+        JSON.stringify({ step_index: 2, type: 'TOOL_RESULT', tool_call_id: 'call-plan-1', tool_name: 'run_command', status: 'DONE', content: '0' }),
+      ].join('\n')}\n`
+      const parsedPlanDone = parseMemberTranscriptTail(plannerOnlyStartThenDone)
+      assert.equal(parsedPlanDone.status, 'waiting', 'once call-plan-1 DONE arrives, member parks on swarm_wait')
+      assert.equal(parsedPlanDone.waitingOnBoard, true)
+
+      // (6) Planner Read(id='a') + un-ID'd Read ACTIVE + DONE(id='a') MUST NOT resurrect when
+      // a subsequent PLANNER_RESPONSE [swarm_wait] is appended!
+      const mixedIdPlannerUnIdDirectDone = `${[
+        JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ id: 'a', name: 'Read', args: { Path: '/m.ts' } }] }),
+        JSON.stringify({ step_index: 1, type: 'TOOL_CALL', tool_name: 'Read', status: 'ACTIVE', args: { Path: '/m.ts' } }),
+        JSON.stringify({ step_index: 2, type: 'TOOL_RESULT', tool_call_id: 'a', tool_name: 'Read', status: 'DONE', content: 'ok' }),
+        JSON.stringify({ step_index: 3, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'swarm_wait', args: { since: 1 } }] }),
+      ].join('\n')}\n`
+      const parsedNoResurrect = parseMemberTranscriptTail(mixedIdPlannerUnIdDirectDone)
+      assert.equal(parsedNoResurrect.status, 'waiting', 'completed planner(id=a) + un-ID ACTIVE + DONE(a) must NOT resurrect after next planner')
+      assert.equal(parsedNoResurrect.waitingOnBoard, true)
+
+      // (7) Same-batch parallel Read(id='a', /A.ts) + Read(no-ID, /B.ts), followed by un-ID Read ACTIVE(/B.ts)
+      // and DONE(id='a'): /B.ts MUST stay working BOTH before AND after appending PLANNER_RESPONSE [swarm_wait]!
+      const dualReadBeforeNextPlanner = [
+        JSON.stringify({
+          step_index: 0,
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          tool_calls: [
+            { id: 'a', name: 'Read', args: { Path: '/A.ts' } },
+            { name: 'Read', args: { Path: '/B.ts' } },
+          ],
+        }),
+        JSON.stringify({ step_index: 1, type: 'TOOL_CALL', tool_name: 'Read', status: 'ACTIVE', args: { Path: '/B.ts' } }),
+        JSON.stringify({ step_index: 2, type: 'TOOL_RESULT', tool_call_id: 'a', tool_name: 'Read', status: 'DONE', content: 'A done' }),
+      ]
+      const parsedBeforePlanner = parseMemberTranscriptTail(`${dualReadBeforeNextPlanner.join('\n')}\n`)
+      assert.equal(parsedBeforePlanner.status, 'working', 'unfinished parallel Read(/B.ts) must be working before next planner')
+      assert.equal(parsedBeforePlanner.waitingOnBoard, false)
+
+      const parsedAfterPlanner = parseMemberTranscriptTail(
+        `${[
+          ...dualReadBeforeNextPlanner,
+          JSON.stringify({ step_index: 3, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'swarm_wait', args: { since: 1 } }] }),
+        ].join('\n')}\n`,
+      )
+      assert.equal(parsedAfterPlanner.status, 'working', 'unfinished parallel Read(/B.ts) MUST remain working after swarm_wait planner is appended')
+      assert.equal(parsedAfterPlanner.waitingOnBoard, false)
+
+      // (8) Mixed [run_command (no ID), swarm_wait (with call ID)] + 1 anonymous GENERIC DONE:
+      // 3-step verification:
+      //   1. anonymous GENERIC DONE -> stays working
+      //   2. swarm_wait's own TOOL_RESULT DONE arrives -> STILL working (must NOT re-credit anonymous DONE to run_command!)
+      //   3. run_command's attributable TOOL_RESULT DONE arrives -> transitions to waiting
+      const idSwarmWaitGenericBase = [
+        JSON.stringify({
+          step_index: 0,
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          tool_calls: [
+            { name: 'run_command', args: { CommandLine: 'python3 build.py' } },
+            { id: 'sw-call-1', name: 'swarm_wait', args: { since: 1 } },
+          ],
+        }),
+        JSON.stringify({ step_index: 1, type: 'GENERIC', status: 'DONE', content: 'Waiting...' }),
+      ]
+      const parsedIdSwarmWaitRunning = parseMemberTranscriptTail(`${idSwarmWaitGenericBase.join('\n')}\n`)
+      assert.equal(parsedIdSwarmWaitRunning.status, 'working', 'swarm_wait with call ID + 1 anonymous GENERIC DONE must NOT retire run_command')
+      assert.equal(parsedIdSwarmWaitRunning.waitingOnBoard, false)
+
+      const idSwarmWaitPlusSwDone = [
+        ...idSwarmWaitGenericBase,
+        JSON.stringify({ step_index: 2, type: 'TOOL_RESULT', tool_call_id: 'sw-call-1', tool_name: 'swarm_wait', status: 'DONE', content: 'Waiting...' }),
+      ]
+      const parsedIdSwarmWaitAfterSwDone = parseMemberTranscriptTail(`${idSwarmWaitPlusSwDone.join('\n')}\n`)
+      assert.equal(
+        parsedIdSwarmWaitAfterSwDone.status,
+        'working',
+        'swarm_wait TOOL_RESULT DONE after anonymous GENERIC DONE must NOT re-credit anonymous DONE to run_command',
+      )
+      assert.equal(parsedIdSwarmWaitAfterSwDone.waitingOnBoard, false)
+
+      const parsedIdSwarmWaitAfterCmdDone = parseMemberTranscriptTail(
+        `${[
+          ...idSwarmWaitPlusSwDone,
+          JSON.stringify({ step_index: 3, type: 'TOOL_RESULT', tool_name: 'run_command', status: 'DONE', content: '0' }),
+        ].join('\n')}\n`,
+      )
+      assert.equal(parsedIdSwarmWaitAfterCmdDone.status, 'waiting', 'attributable run_command DONE allows member to park on swarm_wait')
+      assert.equal(parsedIdSwarmWaitAfterCmdDone.waitingOnBoard, true)
+
+      // (9) Mixed [run_command (no ID), swarm_wait (no ID)] + direct TOOL_CALL ACTIVE(swarm_wait) + 1 anonymous GENERIC DONE:
+      // 3-step verification:
+      //   1. anonymous GENERIC DONE -> stays working
+      //   2. swarm_wait's own TOOL_RESULT DONE arrives -> STILL working
+      //   3. run_command's attributable TOOL_RESULT DONE arrives -> transitions to waiting
+      const activeSwarmWaitGenericBase = [
+        JSON.stringify({
+          step_index: 0,
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          tool_calls: [
+            { name: 'run_command', args: { CommandLine: 'python3 build.py' } },
+            { name: 'swarm_wait', args: { since: 1 } },
+          ],
+        }),
+        JSON.stringify({ step_index: 1, type: 'TOOL_CALL', tool_name: 'swarm_wait', status: 'ACTIVE', args: { since: 1 } }),
+        JSON.stringify({ step_index: 2, type: 'GENERIC', status: 'DONE', content: 'Waiting...' }),
+      ]
+      const parsedActiveSwarmWaitRunning = parseMemberTranscriptTail(`${activeSwarmWaitGenericBase.join('\n')}\n`)
+      assert.equal(parsedActiveSwarmWaitRunning.status, 'working', 'direct ACTIVE on swarm_wait + 1 anonymous GENERIC DONE must NOT retire run_command')
+      assert.equal(parsedActiveSwarmWaitRunning.waitingOnBoard, false)
+
+      const activeSwarmWaitPlusSwDone = [
+        ...activeSwarmWaitGenericBase,
+        JSON.stringify({ step_index: 3, type: 'TOOL_RESULT', tool_name: 'swarm_wait', status: 'DONE', content: 'Waiting...' }),
+      ]
+      const parsedActiveSwarmWaitAfterSwDone = parseMemberTranscriptTail(`${activeSwarmWaitPlusSwDone.join('\n')}\n`)
+      assert.equal(
+        parsedActiveSwarmWaitAfterSwDone.status,
+        'working',
+        'swarm_wait TOOL_RESULT DONE after anonymous GENERIC DONE must keep activeSwarmWait variant working',
+      )
+      assert.equal(parsedActiveSwarmWaitAfterSwDone.waitingOnBoard, false)
+
+      const parsedActiveSwarmWaitAfterCmdDone = parseMemberTranscriptTail(
+        `${[
+          ...activeSwarmWaitPlusSwDone,
+          JSON.stringify({ step_index: 4, type: 'TOOL_RESULT', tool_name: 'run_command', status: 'DONE', content: '0' }),
+        ].join('\n')}\n`,
+      )
+      assert.equal(parsedActiveSwarmWaitAfterCmdDone.status, 'waiting', 'attributable run_command DONE transitions activeSwarmWait variant to waiting')
+      assert.equal(parsedActiveSwarmWaitAfterCmdDone.waitingOnBoard, true)
+    } finally {
+      await rm(brainDir, { recursive: true, force: true })
+    }
+  })
+
+  test('OCV5-932: dispatchAntigravitySwarmStallAlert logs wakeDelivery + antigravity_swarm_stall_unwoken and aborts wake on turn cancel', async () => {
+    const infoLogs: Array<{ msg: string; fields?: Record<string, unknown> }> = []
+    const warnLogs: Array<{ msg: string; fields?: Record<string, unknown> }> = []
+    const logSpy = {
+      info: (msg: string, fields?: Record<string, unknown>) => infoLogs.push({ msg, fields }),
+      warn: (msg: string, fields?: Record<string, unknown>) => warnLogs.push({ msg, fields }),
+    }
+    const baseAlert = {
+      target: 'coordinator',
+      channel: 'main',
+      reason: 'idle_waiting' as const,
+      message: '@coordinator [stall] please check',
+      attempt: 1,
+      generation: 1,
+      idleMs: 180_000,
+      headSeq: 1,
+      citedSeqs: [1],
+    }
+
+    // 1) board_only_unwoken emits BOTH antigravity_swarm_stall_alert and antigravity_swarm_stall_unwoken
+    let kickCount = 0
+    dispatchAntigravitySwarmStallAlert({
+      brainDir: '/tmp/b',
+      conversationId: '11111111-2222-4333-8444-555555555555',
+      sessionKey: 'sess-1',
+      alert: baseAlert,
+      isAborted: () => false,
+      getWatcher: () => ({ kick: () => { kickCount += 1 }, rollbackStallAlert: () => {} }) as never,
+      wakeTarget: () => ({ status: 'board_only_unwoken', detail: 'native_cli_stdin_queued_until_result' }),
+      injectDirective: async (input) => {
+        const outcome = await input.wakeTarget?.({
+          target: input.target,
+          seq: 2,
+          channel: input.channel,
+          text: input.message,
+          controlKind: input.controlKind,
+        })
+        return { ok: true, seq: 2, wakeDelivery: outcome?.status, wakeDetail: outcome?.detail }
+      },
+      log: logSpy,
+    })
+    await waitUntil(() => kickCount === 1, 500)
+    assert.equal(infoLogs.length, 1)
+    assert.equal(infoLogs[0]?.msg, 'antigravity_swarm_stall_alert')
+    assert.equal(infoLogs[0]?.fields?.wakeDelivery, 'board_only_unwoken')
+    assert.equal(infoLogs[0]?.fields?.wakeDetail, 'native_cli_stdin_queued_until_result')
+    assert.equal(warnLogs.length, 1)
+    assert.equal(warnLogs[0]?.msg, 'antigravity_swarm_stall_unwoken')
+    assert.equal(warnLogs[0]?.fields?.wakeDetail, 'native_cli_stdin_queued_until_result')
+
+    // 2) woken emits ONLY antigravity_swarm_stall_alert (no unwoken warning)
+    infoLogs.length = 0
+    warnLogs.length = 0
+    dispatchAntigravitySwarmStallAlert({
+      brainDir: '/tmp/b',
+      conversationId: '11111111-2222-4333-8444-555555555555',
+      sessionKey: 'sess-1',
+      alert: baseAlert,
+      isAborted: () => false,
+      getWatcher: () => ({ kick: () => { kickCount += 1 }, rollbackStallAlert: () => {} }) as never,
+      wakeTarget: () => ({ status: 'woken', detail: 'live_transport' }),
+      injectDirective: async (input) => {
+        const outcome = await input.wakeTarget?.({
+          target: input.target,
+          seq: 3,
+          channel: input.channel,
+          text: input.message,
+          controlKind: input.controlKind,
+        })
+        return { ok: true, seq: 3, wakeDelivery: outcome?.status, wakeDetail: outcome?.detail }
+      },
+      log: logSpy,
+    })
+    await waitUntil(() => kickCount === 2, 500)
+    assert.equal(infoLogs[0]?.fields?.wakeDelivery, 'woken')
+    assert.equal(warnLogs.length, 0)
+
+    // 3) Abort flipping true mid-flight suppresses underlying wakeTarget call
+    let aborted = false
+    let underlyingWakeCalled = false
+    let wakeOutcomeStatus: string | undefined
+    dispatchAntigravitySwarmStallAlert({
+      brainDir: '/tmp/b',
+      conversationId: '11111111-2222-4333-8444-555555555555',
+      sessionKey: 'sess-1',
+      alert: baseAlert,
+      isAborted: () => aborted,
+      getWatcher: () => null,
+      wakeTarget: () => {
+        underlyingWakeCalled = true
+        return { status: 'woken', detail: 'should_not_fire' }
+      },
+      injectDirective: async (input) => {
+        aborted = true
+        const outcome = await input.wakeTarget?.({
+          target: input.target,
+          seq: 4,
+          channel: input.channel,
+          text: input.message,
+          controlKind: input.controlKind,
+        })
+        wakeOutcomeStatus = outcome?.detail
+        return { ok: true, seq: 4, wakeDelivery: outcome?.status, wakeDetail: outcome?.detail }
+      },
+      log: logSpy,
+    })
+    await waitUntil(() => wakeOutcomeStatus !== undefined, 500)
+    assert.equal(underlyingWakeCalled, false, 'aborted turn must suppress underlying wakeTarget')
+    assert.equal(wakeOutcomeStatus, 'stall_alert_aborted')
+  })
+
+  test('OCV5-932: AntigravityAdapter registers live honest wake handler, aborts after interrupt/close, and leaves zero registry leaks', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'oc-agy-wake-lifecycle-'))
+    const readyFile = path.join(dir, 'ready')
+    const saved = {
+      OC_ANTIGRAVITY_CLI_BIN: process.env.OC_ANTIGRAVITY_CLI_BIN,
+      OPENCLAUDE_HOME: process.env.OPENCLAUDE_HOME,
+    }
+    clearActiveNativeSwarmWakeHandlersForTests()
+    try {
+      const convId = '77777777-8888-4999-8aaa-bbbbbbbbbbbb'
+      const fakeCli = path.join(dir, 'fake-wake-lifecycle.cjs')
+      await writeFile(
+        fakeCli,
+        `#!${process.execPath}
+const fs = require('node:fs')
+const path = require('node:path')
+process.on('SIGINT', () => process.exit(0))
+process.stdin.setEncoding('utf8')
+let buf = ''
+let started = false
+process.stdin.on('data', (c) => {
+  buf += c
+  if (started || !buf.includes('\\n')) return
+  started = true
+  const brain = path.join(process.env.HOME, '.gemini', 'antigravity-cli', 'brain')
+  const swarmDir = path.join(brain, '${convId}', '.system_generated', 'swarm')
+  fs.mkdirSync(swarmDir, { recursive: true })
+  fs.writeFileSync(path.join(swarmDir, 'members.json'), JSON.stringify({
+    title: 'Wake Lifecycle Swarm',
+    members: {
+      coordinator: { conversation_id: '${convId}', role: 'coordinator', killed: false },
+      'worker-a': { conversation_id: 'eeeeeeee-ffff-4000-8111-222222222222', role: 'worker', killed: false },
+    },
+  }))
+  fs.writeFileSync(path.join(swarmDir, 'board.jsonl'), '')
+  process.stdout.write(JSON.stringify({ event: 'init', conversation_id: '${convId}' }) + '\\n')
+  fs.writeFileSync(${JSON.stringify(readyFile)}, '1')
+  setInterval(() => {}, 1000)
+})
+`,
+      )
+      await chmod(fakeCli, 0o755)
+      process.env.OC_ANTIGRAVITY_CLI_BIN = fakeCli
+      process.env.OPENCLAUDE_HOME = path.join(dir, 'oc-home')
+
+      const adapter = new AntigravityAdapter({
+        sessionKey: 'agent:main:webchat:dm:agy-wake-lifecycle',
+        agentId: 'main',
+        agentBaseDir: dir,
+        config: makeConfig(),
+        model: 'antigravity-gemini-3.8-flash',
+        effortLevel: 'high',
+      } as EngineCreateOpts)
+      adapter.on('error', () => {})
+      adapter.setAntigravityRoute(ROUTE)
+
+      const run = adapter.submitTurn({
+        input: 'run wake lifecycle test',
+        requestId: '9'.repeat(32),
+        onEvent: () => {},
+        sessionTotals: { totalCostUSD: 0, turns: 0 },
+        toolUseIdToName: new Map(),
+      })
+      await run.submitted
+      assert.equal(await waitUntil(() => existsSync(readyFile), 3_000), true)
+
+      const target = adapter.getActiveSwarmTarget()
+      assert.ok(target)
+      assert.equal(
+        await waitUntil(() => lookupActiveNativeSwarmWakeHandler(target.brainDir, target.conversationId) !== null, 2_000),
+        true,
+        'active turn must register live native wake handler on watcher start',
+      )
+      assert.equal(activeNativeSwarmWakeHandlerCountForTests(), 1)
+
+      const liveHandler = lookupActiveNativeSwarmWakeHandler(target.brainDir, target.conversationId)!
+      const coordOutcome = await liveHandler({
+        target: 'coordinator',
+        seq: 1,
+        channel: 'main',
+        text: '@coordinator check',
+        controlKind: 'steer',
+        targetConversationId: convId,
+      })
+      assert.deepEqual(coordOutcome, {
+        status: 'board_only_unwoken',
+        detail: 'native_cli_stdin_queued_until_result',
+      })
+
+      const workerOutcome = await liveHandler({
+        target: 'worker-a',
+        seq: 2,
+        channel: 'main',
+        text: '@worker-a check',
+        controlKind: 'steer',
+        targetConversationId: 'eeeeeeee-ffff-4000-8111-222222222222',
+      })
+      assert.deepEqual(workerOutcome, {
+        status: 'board_only_unwoken',
+        detail: 'native_worker_no_external_wake_channel',
+      })
+
+      // Interrupt immediately unregisters AND flips captured liveHandler to inactive no-op!
+      assert.equal(adapter.interrupt('user'), true)
+      assert.equal(activeNativeSwarmWakeHandlerCountForTests(), 0, 'interrupt must immediately unregister wake handler')
+      const postInterruptOutcome = await liveHandler({
+        target: 'coordinator',
+        seq: 3,
+        channel: 'main',
+        text: '@coordinator late',
+        controlKind: 'steer',
+      })
+      assert.deepEqual(postInterruptOutcome, {
+        status: 'board_only_unwoken',
+        detail: 'native_swarm_turn_inactive',
+      })
+
+      await run.summary
+      await adapter.waitForOutputDrain()
+      assert.equal(activeNativeSwarmWakeHandlerCountForTests(), 0, 'zero registry leaks after drain')
+
+      // Token isolation check: newer turn registration survives older unregister closure
+      const u1 = registerActiveNativeSwarmWakeHandler(target.brainDir, convId, () => ({ status: 'board_only_unwoken', detail: 'old' }))
+      const u2 = registerActiveNativeSwarmWakeHandler(target.brainDir, convId, () => ({ status: 'woken', detail: 'new' }))
+      u1()
+      const current = lookupActiveNativeSwarmWakeHandler(target.brainDir, convId)
+      assert.ok(current)
+      assert.deepEqual(await current({ target: 'coordinator', seq: 1, channel: 'main', text: 'hi', controlKind: 'steer' }), {
+        status: 'woken',
+        detail: 'new',
+      })
+      u2()
+      assert.equal(activeNativeSwarmWakeHandlerCountForTests(), 0)
+    } finally {
+      _internals.setTimingTestHooks(null)
+      clearActiveNativeSwarmWakeHandlersForTests()
       if (saved.OC_ANTIGRAVITY_CLI_BIN === undefined) Reflect.deleteProperty(process.env, 'OC_ANTIGRAVITY_CLI_BIN')
       else process.env.OC_ANTIGRAVITY_CLI_BIN = saved.OC_ANTIGRAVITY_CLI_BIN
       if (saved.OPENCLAUDE_HOME === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_HOME')

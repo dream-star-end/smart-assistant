@@ -12,9 +12,6 @@ export const StepTimingContext = createContext<ReadonlyMap<string, StepTiming> |
 /** Steps shorter than this keep their duration out of sight until hovered (UI-SPEC §5 UI-3). */
 const QUIET_STEP_MS = 10_000
 
-const compactDuration = (s: string) =>
-  s.replace(/\.0 秒$/, 's').replace(/ 秒/g, 's').replace(/ 分 /g, 'm').replace(/ 小时 /g, 'h').replace(/ 分$/, 'm')
-
 function useTicker(enabled: boolean): number {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -69,17 +66,17 @@ export function StepMetaBadge({
     <span
       data-testid="step-duration"
       data-step-running={running ? 'true' : 'false'}
-      className={`inline-flex shrink-0 items-center whitespace-nowrap text-caption font-medium tabular-nums text-faint ${ms < QUIET_STEP_MS ? 'opacity-0 transition-opacity group-hover/step:opacity-100 group-focus-visible/step:opacity-100' : ''}`}
+      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-caption font-medium tabular-nums text-faint ${ms < QUIET_STEP_MS ? 'opacity-0 transition-opacity group-hover/step:opacity-100 group-focus-visible/step:opacity-100' : ''}`}
       title={title}
       aria-label={title}
     >
       {split ? (
         <>
-          {compactDuration(execText)}
-          <span className="hidden sm:inline">{` · 等${compactDuration(waitText)}`}</span>
+          <span>{`执行 ${execText}`}</span>
+          <span>{`等待 ${waitText}`}</span>
         </>
       ) : (
-        compactDuration(text)
+        text
       )}
     </span>
   )

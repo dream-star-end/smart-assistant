@@ -1,0 +1,304 @@
+import type { ReactNode } from "react";
+import { Composer } from "../Composer";
+import { ComposerProjectPill } from "../ComposerProjectPill";
+import { ModelSelector } from "../ModelSelector";
+import { Alert, Button } from "../ui";
+import { QueuedSendListLazy } from "./lazyTimelineCards";
+import type { AppChatViewportProps } from "./AppChatViewport";
+import { type BannerKind, collapsedBannersLabel, resolveBanners } from "../../lib/bannerStack";
+import { accountDraftKey, NEW_COMPOSER_DRAFT_KEY } from "../../lib/composerDraft";
+
+function computeBannerKinds(props: AppChatViewportProps): BannerKind[] {
+  const kinds: BannerKind[] = [];
+  if (props.chatError) kinds.push("error");
+  if (!props.gated && props.connBanner && props.isMdViewport) kinds.push("connection");
+  if (!props.demo && props.updateBannerVisible) kinds.push("update");
+  if (!props.demo && !props.gated && props.activeSess?._turnCostReminderCredits) kinds.push("cost");
+  return kinds;
+}
+
+function AppChatSecondaryBanners(props: {
+  demo: boolean;
+  gated: boolean;
+  creditsDepleted: boolean;
+  bannersExpanded: boolean;
+  bannerCanCollapse: boolean;
+  hiddenCount: number;
+  totalCount: number;
+  setBannersExpanded: React.Dispatch<React.SetStateAction<boolean>>;
+  onOpenTopUp: () => void;
+  queuedOutgoing: AppChatViewportProps["queuedOutgoing"];
+  cardCallbacks: AppChatViewportProps["cardCallbacks"];
+}) {
+  const showCollapseToggle = props.hiddenCount > 0 || (props.bannersExpanded && props.bannerCanCollapse);
+  return (
+    <>
+      {showCollapseToggle && (
+        <div className="mx-auto mb-2 max-w-3xl px-4">
+          <Alert tone="info" density="compact" live="off" data-testid={props.bannersExpanded ? "banner-stack-expanded" : "banner-stack-collapsed"}>
+            <div className="flex items-center justify-between gap-3">
+              <span>{props.bannersExpanded ? `已展开全部 ${props.totalCount} 条提示` : collapsedBannersLabel(props.hiddenCount)}</span>
+              <Button size="sm" variant="ghost" className="-my-1.5 -mr-1.5 shrink-0" aria-expanded={props.bannersExpanded} onClick={() => props.setBannersExpanded((v) => !v)}>
+                {props.bannersExpanded ? "收起" : "展开"}
+              </Button>
+            </div>
+          </Alert>
+        </div>
+      )}
+      {props.creditsDepleted && (
+        <div className="mx-auto mb-2 max-w-3xl px-4">
+          <Alert tone="danger" density="compact" data-testid="credits-depleted-banner">
+            <div className="flex items-center justify-between gap-3">
+              <span>积分余额已耗尽，充值后可继续对话。</span>
+              <Button size="sm" variant="secondary" className="-my-1 shrink-0" onClick={props.onOpenTopUp}>去充值</Button>
+            </div>
+          </Alert>
+        </div>
+      )}
+      {!props.demo && !props.gated && props.queuedOutgoing.length > 0 && (
+        <QueuedSendListLazy
+          messages={props.queuedOutgoing}
+          onEdit={(message) => props.cardCallbacks.onEditQueued?.(message)}
+          onDelete={(message) => props.cardCallbacks.onDeleteQueued?.(message)}
+          onSendNow={(message) => props.cardCallbacks.onSendQueuedNow?.(message)}
+        />
+      )}
+    </>
+  );
+}
+
+function AppChatBannerStack(props: AppChatViewportProps & { onOpenTopUp: () => void }) {
+  const { views, demo, gated, chatError, connBanner, bannersExpanded, setBannersExpanded, user } = props;
+  const activeBannerKinds = computeBannerKinds(props);
+  const bannerCanCollapse = activeBannerKinds.length > 2;
+  const bannerStack = resolveBanners(activeBannerKinds, bannersExpanded && bannerCanCollapse);
+  const showBanner = (kind: BannerKind) => bannerStack.visible.includes(kind);
+  const creditsDepleted =
+    !demo && !gated && user?.credits != null && Number.isFinite(Number(user.credits)) && Number(user.credits) <= 0;
+  const costReminder = props.activeSess?._turnCostReminderCredits;
+
+  return (
+    <>
+      {showBanner("error") && chatError && (
+        <views.ErrorBanner
+          error={chatError}
+          onRetry={() => {
+            if (!props.activeId) return;
+            const t = chatError.retryText;
+            props.setChatError(null);
+            if (t.trim()) props.retryErrorSend(t);
+          }}
+          onDismiss={() => props.setChatError(null)}
+          onSwitchModel={demo ? undefined : () => props.setModelPickerOpen(true)}
+        />
+      )}
+      {showBanner("connection") && connBanner && (
+        <div className="mx-auto mb-2 max-w-3xl px-4">
+          <Alert
+            tone={connBanner.tone}
+            action={
+              props.canRetryConnect ? (
+                <Button size="sm" variant="secondary" onClick={() => props.chat.retryConnectNow()}>
+                  立即重连
+                </Button>
+              ) : undefined
+            }
+          >
+            {connBanner.text}
+          </Alert>
+        </div>
+      )}
+      {showBanner("update") && <views.UpdateBanner />}
+      {showBanner("cost") && costReminder && (
+        <div className="mx-auto mb-2 max-w-3xl px-4">
+          <views.TurnCostReminder credits={costReminder} />
+        </div>
+      )}
+      <AppChatSecondaryBanners
+        demo={demo}
+        gated={gated}
+        creditsDepleted={creditsDepleted}
+        bannersExpanded={bannersExpanded}
+        bannerCanCollapse={bannerCanCollapse}
+        hiddenCount={bannerStack.hidden.length}
+        totalCount={activeBannerKinds.length}
+        setBannersExpanded={setBannersExpanded}
+        onOpenTopUp={props.onOpenTopUp}
+        queuedOutgoing={props.queuedOutgoing}
+        cardCallbacks={props.cardCallbacks}
+      />
+    </>
+  );
+}
+
+function AppChatPinnedHud(props: AppChatViewportProps) {
+  const { views, demo, gated, activeId, activeSess, chat, wsSending, inflightDelegates, bgTasks, swarmUi } = props;
+  if (demo || gated) return null;
+  const showHud =
+    wsSending ||
+    inflightDelegates.items.length > 0 ||
+    bgTasks.hasAny ||
+    Boolean(swarmUi.latestSwarm) ||
+    props.hasToolTimelineMessage;
+  return (
+    <>
+      {showHud && (
+        <views.PinnedHudStack
+          key={activeId ?? "none"}
+          timelineMessages={props.timelineMessages}
+          chatVersion={chat.version}
+          wsSending={wsSending}
+          tokenUsage={activeSess?._liveTurnUsage?.usage}
+          delegateItems={inflightDelegates.items}
+          onDismissDelegate={inflightDelegates.dismiss}
+          onCancelDelegate={inflightDelegates.cancel}
+          onStopTurn={wsSending ? props.stopTurn : undefined}
+          latestSwarm={swarmUi.latestSwarm}
+          latestSwarmCardId={swarmUi.latestCard?.messageId}
+          latestSwarmBlockId={swarmUi.latestCard?.blockId}
+          onOpenSwarmBoard={swarmUi.openBoard}
+          museJobs={bgTasks.museJobs}
+          mediaJobs={bgTasks.mediaJobs}
+          bgCommands={bgTasks.bgCommands}
+          sessionCrons={bgTasks.sessionCrons}
+          onCancelMuseJob={bgTasks.cancelMuseJob}
+          onDismissMuseJob={bgTasks.dismissMuseJob}
+          onCancelMediaJob={bgTasks.cancelMediaJob}
+          onCancelBgCommand={bgTasks.cancelBgCommand}
+          onToggleSessionCron={bgTasks.toggleSessionCron}
+          onDeleteSessionCron={bgTasks.deleteSessionCron}
+        />
+      )}
+      <div id="pending-approval-bar-slot" className="mx-auto mb-2 max-w-3xl px-4 empty:mb-0 empty:hidden" />
+    </>
+  );
+}
+
+function AppChatModelSelectorSlot(props: AppChatViewportProps) {
+  const { demo } = props;
+  return (
+    <ModelSelector
+      placement="composer"
+      models={props.models}
+      lockedModels={props.lockedModels}
+      selectedId={props.modelId}
+      onSelect={props.selectModel}
+      onLockedSelect={demo ? undefined : props.handleLockedSelect}
+      loading={(props.modelsLoading && props.models.length === 0) || props.modelSwitchPreparing}
+      onCancelSwitch={props.modelSwitchPreparing ? props.cancelModelSwitch : undefined}
+      teamEngineActive={!demo && props.teamMode && props.agent.id === "main"}
+      teamLeaderModelId={props.teamLeaderModelId}
+      effortSupported={props.effortSupported}
+      effortActive={props.effortActive}
+      onSelectEffort={demo ? undefined : props.setSessionEffort}
+      contextTier={props.contextTier}
+      onSelectContextTier={demo ? undefined : props.setContextTier}
+      serviceTier={props.serviceTier}
+      onSelectServiceTier={demo ? undefined : props.setServiceTier}
+      swarmSupported={props.swarmSupported}
+      swarmMode={props.swarmMode}
+      swarmRunning={props.swarmRunning}
+      onSelectSwarmMode={demo ? undefined : props.setSwarmMode}
+      open={props.modelPickerOpen}
+      onOpenChange={props.setModelPickerOpen}
+    />
+  );
+}
+
+function buildMobileConnBanner(props: AppChatViewportProps): ReactNode {
+  if (props.gated || !props.connBanner || props.isMdViewport) return undefined;
+  return (
+    <div className="mb-2">
+      <Alert
+        tone={props.connBanner.tone}
+        action={
+          props.canRetryConnect ? (
+            <Button size="sm" variant="secondary" onClick={() => props.chat.retryConnectNow()}>
+              立即重连
+            </Button>
+          ) : undefined
+        }
+      >
+        {props.connBanner.text}
+      </Alert>
+    </div>
+  );
+}
+
+function buildComposerHandlers(props: AppChatViewportProps) {
+  const { demo, gated, activeId } = props;
+  const hasRealSession = !demo && !gated && Boolean(activeId);
+  return {
+    onUpload: demo ? undefined : props.uploadMedia,
+    getVoiceToken: demo ? undefined : () => props.authRef.current.snapshot().token,
+    onOpenRepo: demo ? undefined : props.openRepo,
+    onSetGoal: demo ? undefined : props.setSessionGoal,
+    onGoalAction: demo ? undefined : props.transitionSessionGoal,
+    onQuickAskCommand: gated
+      ? undefined
+      : (q: string) =>
+          props.setQuickAsk((s) => ({
+            ...s,
+            open: true,
+            mounted: true,
+            seed: { text: q, nonce: ++props.quickAskSeedRef.current },
+          })),
+    onCompactCommand: hasRealSession ? (ins?: string) => void props.handleCompactSession(ins) : undefined,
+    onOpenContextHealth: hasRealSession ? () => props.setContextHealthOpen(true) : undefined,
+    onStartNewSession: demo ? undefined : props.handleNew,
+  };
+}
+
+export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTopUp: () => void }) {
+  const { demo, gated, activeId, activeSess, chat } = props;
+  const hideProjectPill =
+    activeId && !props.sessions.some((x) => x.id === activeId && x.messageCount === 0 && !x.projectId);
+  const handlers = buildComposerHandlers(props);
+
+  return (
+    <div className="shrink-0 composer-safe-b">
+      <AppChatPinnedHud {...props} />
+      <AppChatBannerStack {...props} />
+      <Composer
+        onSend={props.guardAndSend}
+        busy={props.sending}
+        stopping={activeSess?._recoveryStatus?.kind === "stopping"}
+        onStop={props.stopTurn}
+        disabled={gated}
+        environmentPreparing={!demo && chat.provisioning}
+        banner={buildMobileConnBanner(props)}
+        placeholder={props.swarmMode ? undefined : `和「${props.agent.name}」对话…`}
+        swarmSupported={props.swarmSupported}
+        swarmMode={props.swarmMode}
+        onToggleSwarmMode={() => props.toggleSwarmMode({ persistDefault: false })}
+        prefill={props.composerPrefill}
+        lastUserText={props.lastUserText}
+        prediction={props.inputPrediction}
+        draftKey={accountDraftKey(activeId ?? NEW_COMPOSER_DRAFT_KEY, props.user?.id)}
+        replyTo={props.composerReplyTo}
+        onCancelReply={() => props.setMessageReplyTarget(null)}
+        repoSelection={demo ? null : props.repo.selection}
+        goal={activeSess?.goalState}
+        sendKey={props.composerPrefs.sendKey}
+        fontSize={props.composerPrefs.fontSize}
+        goalOpenRequest={props.goalOpenNonce}
+        contextPressure={demo ? null : (activeSess?._contextPressure ?? null)}
+        contextCompactBusy={Boolean(activeSess?._compactingManual || activeSess?._turnStatus === "compacting")}
+        hasActiveSession={Boolean(activeId && !demo)}
+        {...handlers}
+        modelSlot={<AppChatModelSelectorSlot {...props} />}
+        projectSlot={
+          hideProjectPill ? undefined : (
+            <ComposerProjectPill
+              projects={props.projects}
+              projectId={props.draftProjectId}
+              editable
+              onPick={props.setDraftProject}
+              onOpen={props.openProject}
+            />
+          )
+        }
+      />
+    </div>
+  );
+}

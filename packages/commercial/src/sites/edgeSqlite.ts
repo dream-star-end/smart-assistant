@@ -1,22 +1,38 @@
-import { existsSync, mkdirSync, statSync } from 'node:fs'
+import { mkdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   SANDBOX_DEFAULT_DB_TIMEOUT_MS,
+  assertReadOnlySiteSql,
   assertSafeSiteSql,
   cleanupSiteDataExtras,
   resolveBetterSqliteModulePath,
   runInSiteSandbox,
 } from './edgeSandbox.js'
+import type { EnhancedSiteDbQueryResponse } from './edgeSharedTypes.js'
 import type { SiteDbInspectResponse, SiteDbQueryResponse } from './types.js'
 import { SitesError } from './types.js'
 
 const MAX_INSPECT_LIMIT = 200
 const MAX_DB_IPC_OUTPUT_BYTES = 1024 * 1024
 
-export { assertSafeSiteSql, cleanupSiteDataExtras, resolveBetterSqliteModulePath }
+export {
+  assertReadOnlySiteSql,
+  assertSafeSiteSql,
+  cleanupSiteDataExtras,
+  resolveBetterSqliteModulePath,
+}
 
 export function siteDbPathOf(siteDir: string): string {
   return join(siteDir, 'data', 'site.db')
+}
+
+async function getFileSizeIfExists(filePath: string): Promise<number | null> {
+  try {
+    return (await stat(filePath)).size
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+    throw err
+  }
 }
 
 export async function inspectSiteDatabase(
@@ -27,7 +43,8 @@ export async function inspectSiteDatabase(
 ): Promise<SiteDbInspectResponse> {
   const siteDataDir = join(siteDir, 'data')
   const dbPath = siteDbPathOf(siteDir)
-  if (!existsSync(dbPath)) {
+  const sizeBytes = await getFileSizeIfExists(dbPath)
+  if (sizeBytes === null) {
     return {
       connected: true,
       hasDatabaseFile: false,
@@ -40,7 +57,6 @@ export async function inspectSiteDatabase(
     }
   }
   const limit = Math.max(1, Math.min(MAX_INSPECT_LIMIT, Math.trunc(requestedLimit || 100)))
-  const sizeBytes = statSync(dbPath).size
   try {
     const out = await runInSiteSandbox({
       slug,
@@ -70,23 +86,51 @@ export async function executeSiteSql(
   sql: string,
   params: unknown[] = [],
   slug = 'site',
-): Promise<SiteDbQueryResponse> {
-  assertSafeSiteSql(sql)
+  opts?: { readOnly?: boolean; limit?: number },
+): Promise<EnhancedSiteDbQueryResponse> {
+  const readOnly = Boolean(opts?.readOnly)
+  if (readOnly) {
+    assertReadOnlySiteSql(sql)
+  } else {
+    assertSafeSiteSql(sql)
+  }
   const siteDataDir = join(siteDir, 'data')
-  mkdirSync(siteDataDir, { recursive: true })
+  const dbPath = siteDbPathOf(siteDir)
+  if (readOnly && (await getFileSizeIfExists(dbPath)) === null) {
+    throw new SitesError('SITE_NOT_FOUND', '站点尚未创建数据库文件', 404)
+  }
+  if (!readOnly) {
+    await mkdir(siteDataDir, { recursive: true })
+  }
+  const startedAt = Date.now()
   try {
-    const out = await runInSiteSandbox({
+    const out = (await runInSiteSandbox({
       slug,
       mode: 'db-sql',
       siteDataDir,
+      readOnlyDb: readOnly,
       timeoutMs: SANDBOX_DEFAULT_DB_TIMEOUT_MS,
       maxResponseBytes: MAX_DB_IPC_OUTPUT_BYTES,
       initPayload: {
         sql,
         params,
+        readOnly,
+        ...(typeof opts?.limit === 'number' && Number.isFinite(opts.limit)
+          ? { limit: Math.max(1, Math.min(500, Math.trunc(opts.limit))) }
+          : {}),
       },
-    })
-    return out as SiteDbQueryResponse
+    })) as SiteDbQueryResponse & { rowCount?: number }
+    const durationMs = Math.max(0, Date.now() - startedAt)
+    const rows = Array.isArray(out.rows) ? out.rows : []
+    return {
+      columns: Array.isArray(out.columns) ? out.columns : [],
+      rows,
+      rowCount: typeof out.rowCount === 'number' ? out.rowCount : rows.length,
+      changes: Number(out.changes || 0),
+      lastInsertRowid: out.lastInsertRowid ?? null,
+      truncated: Boolean(out.truncated),
+      durationMs,
+    }
   } catch (err) {
     if (err instanceof SitesError) throw err
     const msg = (err as Error)?.message || 'SQLite 执行失败'

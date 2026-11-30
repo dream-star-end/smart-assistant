@@ -28,7 +28,30 @@ env:
   ONNXRUNTIME_NODE_INSTALL_CUDA: skip
 
 jobs:
+  # OCV5-949: Full git-diff docs-only scope check (no GitHub 3,000-file paths-ignore truncation; fail-closed -> run=true).
+  scope:
+    name: selfhost-tests-scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check full git diff for non-doc changes
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash .github/scripts/ci-docs-only-scope.sh
+
   gateway:
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run != 'false') }}
     name: selfhost-gateway (${{ matrix.kind }} ${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.timeout }}
@@ -139,6 +162,8 @@ jobs:
             bash -c 'set -e; cd "$1"; test "$(id -u)" = 1000; .github/scripts/gateway-test-shard.sh ${{ matrix.kind }} ${{ matrix.shard }}' -- "$runtime_tree"
 
   v5-ops:
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run != 'false') }}
     name: selfhost-v5-ops
     # Release deadline proofs use the GNU process-group semantics of v5-dev.
     runs-on: ubuntu-24.04
@@ -193,6 +218,8 @@ jobs:
 
   # OCV5-847 (P0-4 / Wave 2): 补齐已在 feat/v5-selfhost 实测 100% 绿灯的包单测与 Go 构建。
   storage:
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run != 'false') }}
     name: selfhost-storage
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -213,6 +240,8 @@ jobs:
         run: npm run test:storage
 
   protocol:
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run != 'false') }}
     name: selfhost-protocol
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -233,6 +262,8 @@ jobs:
         run: npm run test:protocol
 
   channels:
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run != 'false') }}
     name: selfhost-channels
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -253,6 +284,8 @@ jobs:
         run: npm run test:channels
 
   mcp-memory:
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run != 'false') }}
     name: selfhost-mcp-memory
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -276,6 +309,8 @@ jobs:
         run: npm run test:mcp-memory
 
   node-agent-go:
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run != 'false') }}
     name: selfhost-node-agent-go
     runs-on: ubuntu-latest
     timeout-minutes: 10

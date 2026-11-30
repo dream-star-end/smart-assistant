@@ -32,6 +32,7 @@ import {
   ANTIGRAVITY_READ_ONLY_NATIVE_TOOLS,
   _readOnlyGuardInternals,
   installAntigravityReadOnlyGuard,
+  scrubAntigravityCustomAgentDirs,
 } from '../antigravityReadOnlyGuard.js'
 import { AntigravityAdapter } from '../antigravityAdapter.js'
 import type { EngineCreateOpts } from '../registry.js'
@@ -656,5 +657,61 @@ test('W6: readOnly projection fails closed and removes newly created readonly-tu
       new RegExp(ANTIGRAVITY_READ_ONLY_GUARD_UNAVAILABLE),
     )
     assert.deepEqual(existsSync(roRoot) ? readdirSync(roRoot) : [], [], 'no leaked dir when owner record missing')
+  })
+})
+
+test('OCV5-936: scrubAntigravityCustomAgentDirs and projectAntigravityPlatform clean residual custom agent dirs without following symlinks', async () => {
+  await withIsolatedHome(async (dir) => {
+    const root = antigravityRoot()
+    const sharedCliAgents = join(root, 'home', '.gemini', 'antigravity-cli', 'agents')
+    const sharedCfgAgents = join(root, 'home', '.gemini', 'config', 'agents')
+    const nonGeminiRootAgents = join(root, 'agents')
+    mkdirSync(sharedCliAgents, { recursive: true, mode: 0o700 })
+    mkdirSync(sharedCfgAgents, { recursive: true, mode: 0o700 })
+    mkdirSync(nonGeminiRootAgents, { recursive: true, mode: 0o700 })
+    writeFileSync(join(sharedCliAgents, 'ocremote.md'), '# stale shared cli agent\n')
+    writeFileSync(join(sharedCfgAgents, 'legacy.md'), '# stale shared config agent\n')
+    writeFileSync(join(nonGeminiRootAgents, 'unrelated.md'), 'keep-outside-gemini\n')
+
+    const proj = projectAntigravityPlatform(makePlatformInput({ claudeCodePath: dir }))
+    try {
+      assert.equal(existsSync(sharedCliAgents), false, 'shared antigravity-cli/agents must be scrubbed on projection')
+      assert.equal(existsSync(sharedCfgAgents), false, 'shared config/agents must be scrubbed on projection')
+      assert.equal(readFileSync(join(nonGeminiRootAgents, 'unrelated.md'), 'utf8'), 'keep-outside-gemini\n')
+      assert.equal(existsSync(join(proj.launchHome, '.gemini', 'config', 'agents')), false)
+      assert.equal(existsSync(join(proj.launchHome, '.gemini', 'antigravity-cli', 'agents')), false)
+
+      // Seed residual custom agents + symlinked agents dir inside sticky launchHome and verify scrub safety
+      const launchCfgAgents = join(proj.launchHome, '.gemini', 'config', 'agents')
+      const outsideTarget = join(dir, 'outside-protected-dir')
+      mkdirSync(launchCfgAgents, { recursive: true, mode: 0o700 })
+      writeFileSync(join(launchCfgAgents, 'custom.md'), '# custom 4x agent\n')
+      mkdirSync(outsideTarget, { recursive: true, mode: 0o700 })
+      writeFileSync(join(outsideTarget, 'keep.md'), 'do-not-delete\n')
+      const launchCliAgents = join(proj.launchHome, '.gemini', 'antigravity-cli', 'agents')
+      const { symlinkSync } = await import('node:fs')
+      symlinkSync(outsideTarget, launchCliAgents)
+
+      scrubAntigravityCustomAgentDirs(proj.launchHome)
+      assert.equal(existsSync(launchCfgAgents), false, 'launchHome .gemini/config/agents must be removed')
+      assert.equal(existsSync(launchCliAgents), false, 'symlinked .gemini/antigravity-cli/agents must be unlinked')
+      assert.equal(readFileSync(join(outsideTarget, 'keep.md'), 'utf8'), 'do-not-delete\n')
+
+      // Symlinked intermediate parent (.gemini/config -> outsideParent) must NEVER be traversed to delete outsideParent/agents!
+      const outsideParent = join(dir, 'outside-parent-cfg')
+      mkdirSync(join(outsideParent, 'agents'), { recursive: true, mode: 0o700 })
+      writeFileSync(join(outsideParent, 'agents', 'keep-parent.md'), 'parent-protected\n')
+      const symParentRoot = join(dir, 'sym-parent-root')
+      mkdirSync(join(symParentRoot, 'home', '.gemini'), { recursive: true, mode: 0o700 })
+      symlinkSync(outsideParent, join(symParentRoot, 'home', '.gemini', 'config'))
+      scrubAntigravityCustomAgentDirs(symParentRoot, symParentRoot)
+      assert.equal(
+        readFileSync(join(outsideParent, 'agents', 'keep-parent.md'), 'utf8'),
+        'parent-protected\n',
+        'must never delete agents/ through a symlinked intermediate parent dir',
+      )
+    } finally {
+      cleanupAntigravityLaunch(proj)
+    }
   })
 })

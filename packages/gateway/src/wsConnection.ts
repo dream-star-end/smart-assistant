@@ -1354,9 +1354,9 @@ async function interruptFallbackPeerSessions(host: WsConnectionHost, suffix: str
     if (!live.sessionKey.endsWith(suffix)) continue
     const fallbackSelf = host.sessions.interrupt(live.sessionKey, 'user')
     cancelBrokerIfInterrupted(host, live.sessionKey, fallbackSelf)
+    settlePermissionsIfInterrupted(host, live.sessionKey, fallbackSelf)
     const fallbackDelegates = host._interruptDelegationsForParent(live.sessionKey)
     const fallbackSwarm = await interruptRemoteSwarmForSession(host, live.sessionKey, 'user_stop')
-    settlePermissionsIfInterrupted(host, live.sessionKey, fallbackSelf)
     ok = fallbackSelf || fallbackDelegates || fallbackSwarm || ok
   }
   return ok
@@ -1387,10 +1387,10 @@ export async function handleStop(
       const selfInterrupted = this.sessions.interruptClientTurn(live.sessionKey, clientMessageId)
       if (!selfInterrupted) continue
       cancelBrokerIfInterrupted(this, live.sessionKey, true)
+      this._settlePendingPermissionsForStop(live.sessionKey, clientMessageId)
       const delegateInterrupted = this._interruptDelegationsForParent(live.sessionKey)
       const swarmInterrupted = await interruptRemoteSwarmForSession(this, live.sessionKey, 'user_stop')
       const ok = selfInterrupted || delegateInterrupted || swarmInterrupted
-      this._settlePendingPermissionsForStop(live.sessionKey, clientMessageId)
       this.log.info('interrupt', { sessionKey: live.sessionKey, clientMessageId, ok })
       return ok
     }
@@ -1405,9 +1405,9 @@ export async function handleStop(
         if (!live.sessionKey.endsWith(suffix)) continue
         const selfInterrupted = this.sessions.interrupt(live.sessionKey, 'user')
         cancelBrokerIfInterrupted(this, live.sessionKey, selfInterrupted)
+        settlePermissionsIfInterrupted(this, live.sessionKey, selfInterrupted)
         const delegateInterrupted = this._interruptDelegationsForParent(live.sessionKey)
         const swarmInterrupted = await interruptRemoteSwarmForSession(this, live.sessionKey, 'user_stop')
-        settlePermissionsIfInterrupted(this, live.sessionKey, selfInterrupted)
         interrupted = selfInterrupted || delegateInterrupted || swarmInterrupted || interrupted
       }
       if (interrupted) {
@@ -1427,9 +1427,9 @@ export async function handleStop(
   }
   const selfInterrupted = this.sessions.interrupt(sessionKey, 'user')
   cancelBrokerIfInterrupted(this, sessionKey, selfInterrupted)
+  settlePermissionsIfInterrupted(this, sessionKey, selfInterrupted)
   const delegateInterrupted = this._interruptDelegationsForParent(sessionKey)
   const swarmInterrupted = await interruptRemoteSwarmForSession(this, sessionKey, 'user_stop')
-  settlePermissionsIfInterrupted(this, sessionKey, selfInterrupted)
   let ok = selfInterrupted || delegateInterrupted || swarmInterrupted
   if (!ok && frame.agentId) {
     ok = (await interruptFallbackPeerSessions(this, suffix)) || ok

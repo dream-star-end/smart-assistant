@@ -79,7 +79,10 @@ test('registered canonical management edits only the actual local manual, not ma
       failSave=status; await editor.fill('不能保存'+status); await page.getByRole('button',{name:'保存本地手册',exact:true}).click();
       await page.getByRole('alert').filter({hasText:'保存被拒绝'}).waitFor(); assert.equal(local,next);
       await page.getByRole('button',{name:'本实例运行手册',exact:true}).click();
+      await page.getByRole('button',{name:'放弃并收起',exact:true}).click();
+      await editor.waitFor({state:'detached'});
       await page.getByRole('button',{name:'本实例运行手册',exact:true}).click(); await editor.waitFor();
+      assert.equal(await editor.inputValue(),next);
     }
     unavailable=true; failSave=0; await open('?unavailable');
     await page.getByRole('combobox',{name:'选择智能体'}).selectOption('personal-butler');

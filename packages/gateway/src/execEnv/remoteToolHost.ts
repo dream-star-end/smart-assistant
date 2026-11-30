@@ -1,0 +1,396 @@
+/**
+ * UID-local tool-only MCP client. Fixed entry point, no model or credential transport.
+ * Lives in `rt-exec-env` (rank 0) with zero `syncIo`, zero `R3-env`, and zero subdomain crossings.
+ */
+import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
+import { constants } from 'node:fs'
+import { open, rename } from 'node:fs/promises'
+import { join } from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
+import { fileURLToPath } from 'node:url'
+import type { Cc5HostProfile, Cc5HostTool } from './remoteToolCatalog.js'
+import {
+  CC5_TOOL_RESULT_MAX_BYTES,
+  type Cc5ToolResult,
+  assertCc5ToolResult,
+  boundCc5ToolResult,
+} from './remoteToolPrimitives.js'
+
+const TOOL_NAME = /^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/
+const INIT_TIMEOUT_MS = 90000
+/** tools/list and large image/file tool results can exceed 2 MiB; match v4 line bound. */
+const MAX_LINE_BYTES = 24 * 1024 * 1024
+const CALL_TIMEOUT_MS = 11 * 60 * 1000
+
+/**
+ * Builds the child tool-host environment from an explicit caller-supplied `source`.
+ * Strips `NODE_OPTIONS` so ambient preload hooks cannot rewrite the child runtime.
+ */
+export function buildToolHostChildEnv(source: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8' }
+  for (const [key, value] of Object.entries(source)) {
+    if (value !== undefined && key !== 'NODE_OPTIONS') env[key] = value
+  }
+  const explicitBashDefault = env.BASH_DEFAULT_TIMEOUT_MS?.trim()
+  return {
+    ...env,
+    BASH_DEFAULT_TIMEOUT_MS:
+      explicitBashDefault && explicitBashDefault.length > 0 ? explicitBashDefault : '600000',
+    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+  }
+}
+
+export interface RemoteToolHostOptions {
+  readonly maxInputBytes?: number
+  readonly maxResultBytes?: number
+  readonly supervisorPath?: string
+}
+
+async function writeHostProfileAsync(profilePath: string, profile: Cc5HostProfile): Promise<void> {
+  const body = JSON.stringify({
+    version: 1,
+    cwd: profile.cwd,
+    mcpConfigPath: profile.mcpConfigPath,
+    settingsPath: profile.settingsPath,
+    disallowedTools: profile.disallowedTools,
+  })
+  const tmpPath = `${profilePath}.tmp`
+  const fh = await open(
+    tmpPath,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+    0o600,
+  )
+  try {
+    await fh.writeFile(body)
+  } finally {
+    await fh.close()
+  }
+  await rename(tmpPath, profilePath)
+}
+
+function buildEffectiveEnv(
+  environment: NodeJS.ProcessEnv | undefined,
+  options: RemoteToolHostOptions | undefined,
+): NodeJS.ProcessEnv {
+  const base = environment ?? {}
+  if (options?.maxInputBytes === undefined && options?.maxResultBytes === undefined) {
+    return buildToolHostChildEnv(base)
+  }
+  return buildToolHostChildEnv({
+    ...base,
+    ...(options.maxInputBytes !== undefined
+      ? { OC_CC5_TOOL_INPUT_MAX_BYTES: String(options.maxInputBytes) }
+      : {}),
+    ...(options.maxResultBytes !== undefined
+      ? { OC_CC5_TOOL_RESULT_MAX_BYTES: String(options.maxResultBytes) }
+      : {}),
+  })
+}
+
+function parseValidatedHostTools(tools: unknown): Cc5HostTool[] {
+  if (!Array.isArray(tools) || tools.length < 1 || tools.length > 128) {
+    throw new Error('CC5_TOOLHOST_PROFILE_INVALID')
+  }
+  const names = new Set<string>()
+  return tools.map((value) => {
+    const tool =
+      value && typeof value === 'object' ? (value as Record<string, unknown>) : undefined
+    const inputSchema = tool?.inputSchema
+    const valid =
+      Boolean(tool) &&
+      typeof tool!.name === 'string' &&
+      TOOL_NAME.test(tool!.name) &&
+      !names.has(tool!.name) &&
+      typeof tool!.description === 'string' &&
+      Boolean(inputSchema) &&
+      typeof inputSchema === 'object' &&
+      !Array.isArray(inputSchema) &&
+      (inputSchema as Record<string, unknown>).type === 'object'
+    if (!valid) throw new Error('CC5_TOOLHOST_PROFILE_INVALID')
+    names.add(tool!.name as string)
+    return {
+      name: tool!.name as string,
+      description: tool!.description as string,
+      inputSchema: inputSchema as Record<string, unknown>,
+    }
+  })
+}
+
+async function verifyStoppedProofFileAsync(
+  root: string,
+  lifecycleId: string,
+  supervisorPid: number | undefined,
+): Promise<void> {
+  const fh = await open(
+    join(root, 'stopped.json'),
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  )
+  try {
+    const st = await fh.stat()
+    const validMeta =
+      st.isFile() &&
+      st.uid === process.getuid?.() &&
+      st.nlink === 1 &&
+      (st.mode & 0o077) === 0 &&
+      st.size <= 4096
+    if (!validMeta) throw new Error('CC5_TOOLHOST_STOP_UNKNOWN')
+    const proof = JSON.parse(await fh.readFile('utf8')) as Record<string, unknown>
+    const validProof =
+      proof.version === 1 &&
+      proof.lifecycleId === lifecycleId &&
+      proof.supervisorPid === supervisorPid &&
+      proof.localStopped === true
+    if (!validProof) throw new Error('CC5_TOOLHOST_STOP_UNKNOWN')
+  } finally {
+    await fh.close()
+  }
+}
+
+export class RemoteToolHost {
+  private child?: ChildProcessWithoutNullStreams
+  private exited?: Promise<{ code: number | null; signal: NodeJS.Signals | null }>
+  private pending?: {
+    id: number
+    resolve: (value: Record<string, unknown>) => void
+    reject: (error: Error) => void
+  }
+  private sequence = 0
+  private closing = false
+  private closePromise?: Promise<void>
+  private readonly ready: Promise<void>
+  private toolList?: Cc5HostTool[]
+  private readonly maxResultBytes: number
+
+  constructor(
+    private readonly root: string,
+    private readonly lifecycleId: string,
+    profile: Cc5HostProfile,
+    private readonly onPermission?: (
+      request: Record<string, unknown>,
+    ) => Promise<Record<string, unknown>>,
+    environment?: NodeJS.ProcessEnv,
+    options?: RemoteToolHostOptions,
+  ) {
+    this.maxResultBytes = options?.maxResultBytes ?? CC5_TOOL_RESULT_MAX_BYTES
+    this.ready = this.startAndLoad(profile, environment, options)
+    void this.ready.catch(() => this.fail())
+  }
+
+  private async startAndLoad(
+    profile: Cc5HostProfile,
+    environment: NodeJS.ProcessEnv | undefined,
+    options: RemoteToolHostOptions | undefined,
+  ): Promise<void> {
+    const supervisor =
+      options?.supervisorPath ??
+      fileURLToPath(
+        new URL('../../../../scripts/agent-remote/cc5-toolhost-supervisor.py', import.meta.url),
+      )
+    const profilePath = join(this.root, 'host-profile.json')
+    await writeHostProfileAsync(profilePath, profile)
+    if (this.closing) throw new Error('CC5_TOOLHOST_STOPPED_DURING_EXECUTION')
+    const child = spawn(
+      '/usr/bin/python3',
+      [
+        '-I',
+        '-B',
+        supervisor,
+        process.execPath,
+        join(this.root, 'stopped.json'),
+        this.lifecycleId,
+        profilePath,
+      ],
+      {
+        env: buildEffectiveEnv(environment, options),
+        detached: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      },
+    )
+    this.child = child
+    this.exited = new Promise((resolve) =>
+      child.once('exit', (code, signal) => resolve({ code, signal })),
+    )
+    this.attachChildStreams(child)
+    await this.load(child)
+  }
+
+  private attachChildStreams(child: ChildProcessWithoutNullStreams): void {
+    child.stderr.resume()
+    const decoder = new StringDecoder('utf8')
+    let buffer = ''
+    child.stdout.on('data', (chunk: Buffer) => {
+      try {
+        buffer += decoder.write(chunk)
+        if (Buffer.byteLength(buffer) > MAX_LINE_BYTES) throw new Error('limit')
+        let index: number
+        while ((index = buffer.indexOf('\n')) >= 0) {
+          const line = buffer.slice(0, index)
+          buffer = buffer.slice(index + 1)
+          this.handleStdoutRow(JSON.parse(line) as Record<string, unknown>)
+        }
+      } catch {
+        this.fail()
+      }
+    })
+    child.once('error', () => this.fail())
+    child.once('exit', () => {
+      if (!this.closing) this.fail()
+    })
+    child.stdin.on('error', () => this.fail())
+  }
+
+  private handleStdoutRow(row: Record<string, unknown>): void {
+    if (row.id === undefined) return
+    if (typeof row.method === 'string') {
+      this.answer(row)
+      return
+    }
+    if (row.jsonrpc !== '2.0' || row.id !== this.pending?.id) throw new Error('correlation')
+    const pending = this.pending!
+    this.pending = undefined
+    if (row.error !== undefined) {
+      pending.reject(new Error('CC5_TOOLHOST_REQUEST_REJECTED'))
+    } else if (!row.result || typeof row.result !== 'object' || Array.isArray(row.result)) {
+      pending.reject(new Error('CC5_TOOLHOST_RESPONSE_INVALID'))
+    } else {
+      pending.resolve(row.result as Record<string, unknown>)
+    }
+  }
+
+  private async load(child: ChildProcessWithoutNullStreams): Promise<void> {
+    await this.request(
+      'initialize',
+      {
+        protocolVersion: '2025-06-18',
+        capabilities: {},
+        clientInfo: { name: 'cc5-uid-local', version: '2' },
+      },
+      INIT_TIMEOUT_MS,
+    )
+    child.stdin.write(
+      `${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`,
+    )
+    const result = await this.request('tools/list', {}, INIT_TIMEOUT_MS)
+    this.toolList = parseValidatedHostTools(result.tools)
+  }
+
+  private answer(row: Record<string, unknown>): void {
+    const id = row.id
+    const child = this.child
+    const valid =
+      Boolean(child) &&
+      row.jsonrpc === '2.0' &&
+      row.method === 'openclaude/can_use_tool' &&
+      Boolean(this.pending) &&
+      this.toolList !== undefined &&
+      (typeof id === 'string' || typeof id === 'number') &&
+      Boolean(row.params) &&
+      typeof row.params === 'object' &&
+      Boolean(this.onPermission)
+    if (!valid) throw new Error('correlation')
+    const write = (value: Record<string, unknown>): void => {
+      if (!this.closing) {
+        child!.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, ...value })}\n`)
+      }
+    }
+    this.onPermission!(row.params as Record<string, unknown>).then(
+      (result) => write({ result }),
+      () => write({ error: { code: -32000, message: 'permission request not answered' } }),
+    )
+  }
+
+  private fail(): void {
+    this.pending?.reject(new Error('CC5_TOOLHOST_EXECUTION_UNKNOWN'))
+    this.pending = undefined
+    if (!this.closing) void this.close().catch((err) => void err)
+  }
+
+  private request(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs: number,
+  ): Promise<Record<string, unknown>> {
+    const child = this.child
+    if (this.closing || this.pending || !child) {
+      return Promise.reject(new Error('CC5_TOOLHOST_CLOSED_OR_BUSY'))
+    }
+    return new Promise((resolve, reject) => {
+      const id = ++this.sequence
+      const timer = setTimeout(() => this.fail(), timeoutMs)
+      this.pending = {
+        id,
+        resolve: (value) => {
+          clearTimeout(timer)
+          resolve(value)
+        },
+        reject: (error) => {
+          clearTimeout(timer)
+          reject(error)
+        },
+      }
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+    })
+  }
+
+  async tools(): Promise<Cc5HostTool[]> {
+    await this.ready
+    return structuredClone(this.toolList!)
+  }
+
+  async execute(
+    name: string,
+    args: unknown,
+    identity: { nativeSessionId: string; turnKey: string; toolUseId: string },
+  ): Promise<Cc5ToolResult> {
+    await this.ready
+    const value = await this.request(
+      'tools/call',
+      {
+        name,
+        arguments: args,
+        _meta: {
+          'claudecode/toolUseId': identity.toolUseId,
+          'openclaude/nativeSessionId': identity.nativeSessionId,
+          'openclaude/turnKey': identity.turnKey,
+        },
+      },
+      CALL_TIMEOUT_MS,
+    )
+    const result = boundCc5ToolResult(
+      { content: value.content, isError: value.isError === true },
+      this.maxResultBytes,
+    )
+    assertCc5ToolResult(result, this.maxResultBytes)
+    return structuredClone(result)
+  }
+
+  close(): Promise<void> {
+    if (this.closePromise) return this.closePromise
+    this.closing = true
+    this.pending?.reject(new Error('CC5_TOOLHOST_STOPPED_DURING_EXECUTION'))
+    this.pending = undefined
+    this.closePromise = (async () => {
+      if (!this.child) {
+        await this.ready.catch((err) => void err)
+      }
+      const child = this.child
+      if (!child || !this.exited) return
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const status = await Promise.race([
+        this.exited,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('CC5_TOOLHOST_STOP_UNKNOWN')), 4000)
+        }),
+      ]).finally(() => clearTimeout(timer))
+      if (status.code !== 0 || status.signal) throw new Error('CC5_TOOLHOST_STOP_UNKNOWN')
+      await verifyStoppedProofFileAsync(this.root, this.lifecycleId, child.pid)
+    })().catch((error) => {
+      this.closePromise = undefined
+      throw error
+    })
+    return this.closePromise
+  }
+}

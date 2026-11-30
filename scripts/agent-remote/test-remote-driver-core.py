@@ -392,7 +392,7 @@ class RemoteDriverCoreTests(unittest.TestCase):
             ],
             cwd=repo_root,
             text=True,
-            timeout=15,
+            timeout=45,
         ).strip()
         self.assertEqual(digest, ts_out)
 

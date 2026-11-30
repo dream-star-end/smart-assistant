@@ -6,11 +6,7 @@ import { systemHelpEnvironment } from './systemHelpEnvironment.js'
 import type { PromptPrivacyPolicy } from '@openclaude/protocol'
 import { PassiveStageTiming } from './passiveStageTiming.js'
 import { fastServiceTierRoute } from '@openclaude/protocol'
-import {
-  identityCompatEnvironment,
-  isProjectSearchEnabled,
-  paths as storagePaths,
-} from '@openclaude/storage'
+import { identityCompatEnvironment, isProjectSearchEnabled, paths as storagePaths } from '@openclaude/storage'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -43,7 +39,7 @@ import { resolveMcpMemoryLaunch } from './mcpMemoryEntry.js'
 import type { ExecutionTarget } from './remoteTarget.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
 import { type SpawnOpts, type TerminalBackend, createBackend } from './terminalBackend.js'
-import { issueConsultTurnToken, issueDelegateContextToken } from './delegateContext.js'
+import { hashConsultTurnToken, issueConsultTurnToken, issueDelegateContextToken } from './delegateContext.js'
 import {
   CCB_ADVISOR_HERMETIC_ENV,
 } from './advisorMode.js'
@@ -1443,7 +1439,6 @@ export class SubprocessRunner extends EventEmitter {
     if (!this.proc) await this.start()
     turnTiming.once('process_available')
     if (!this.proc) throw new Error('failed to start agent subprocess')
-    this.delegateContextTraceId = turnTraceId
     if (!this.opts.cc5BridgePort) { this.refreshDelegateContext(turnTraceId); await this.refreshTurnBrokerHook() }
     const envUpdateLine = envUpdateVars
       ? _buildUpdateEnvStdinLine({
@@ -2120,14 +2115,14 @@ export class SubprocessRunner extends EventEmitter {
   private async refreshTurnBrokerHook(): Promise<void> {
     if (this.brokerHookTurnFresh) { this.brokerHookTurnFresh = false; return }
     const brokerRequired = isEfficiencyBrokerHookRequired(); if (!brokerRequired && !this.brokerHookSlotPath) return
+    const prevRevoke = this.revokeBrokerHook; this.revokeBrokerHook = null; this.brokerHookTurnFresh = false
     let next: Awaited<ReturnType<typeof resolveActiveEfficiencyBrokerHook>> = null
     try {
-      this.revokeTurnBrokerHook()
       next = await resolveActiveEfficiencyBrokerHook({ protocol: 'ccb', sessionKey: this.opts.sessionKey, gatewayPort: this.opts.config.gateway.port, readOnly: this.readOnlyTurn, hermeticNoTools: Boolean(this.opts.hermeticNoTools), workspaceCwd: this.lastWorkspaceCwd ?? this.opts.agentBaseDir, ...(this.brokerHookSlotPath ? { tokenFilePath: this.brokerHookSlotPath } : {}) })
       if (brokerRequired && !next) throw new Error('missing selfhost broker hook binding')
-      this.revokeBrokerHook = next?.revoke ?? null
+      prevRevoke?.(); this.revokeBrokerHook = next?.revoke ?? null
       if (next && this.sessionDir && next.hookTokenFile !== this.brokerHookSlotPath) { this.brokerHookSlotPath = next.hookTokenFile; atomicWriteJsonFile(resolve(this.sessionDir, 'settings.json'), buildCcbSessionSettings(buildCcbEfficiencySettings(undefined, undefined, { brokerApprovalActive: true, brokerHook: next })), 0o600) }
-    } catch (err) { next?.revoke(); this.revokeTurnBrokerHook(); if (brokerRequired) throw new Error(`TOOL_BROKER_HOOK_SETUP_FAILED: ${err instanceof Error ? err.message : String(err)}`) }
+    } catch (err) { next?.revoke(); prevRevoke?.(); this.revokeTurnBrokerHook(); if (brokerRequired) throw new Error(`TOOL_BROKER_HOOK_SETUP_FAILED: ${err instanceof Error ? err.message : String(err)}`) }
   }
   revokeTurnBrokerHook(): void { this.revokeBrokerHook?.(); this.revokeBrokerHook = null; this.brokerHookTurnFresh = false }
 
@@ -2229,10 +2224,13 @@ export class SubprocessRunner extends EventEmitter {
     this.readOnlyTurn = readOnly
   }
 
+  private consultTurnReceipt: string | undefined
+
   setConsultTurn(
     binding: { turnKey: string; turnIndex: number; configVersion: string } | undefined,
   ): void {
     const prev = this.consultTurnBinding?.turnKey
+    if (prev !== binding?.turnKey) this.consultTurnReceipt = undefined
     this.consultTurnBinding = binding
     if (binding && prev && prev !== binding.turnKey && this.proc) {
       this.pendingConsultRespawn = true
@@ -2240,15 +2238,12 @@ export class SubprocessRunner extends EventEmitter {
   }
 
   private refreshRollingDelegateContext(): void {
-    // Advisor invocations persist the exact v2 token hash as their receipt.
-    // Reminting that token would break replay/result retrieval. Its separate
-    // renewal protocol must preserve those receipts; ordinary v1 delegates
-    // can safely roll their same-turn caller identity now.
-    if (!this.consultTurnBinding) this.refreshDelegateContext(this.delegateContextTraceId)
+    this.refreshDelegateContext(this.delegateContextTraceId)
   }
 
-  /** Refresh caller binding at the actual turn boundary, not process spawn. */
+  /** Refresh caller binding at turn boundary or mid-turn lease renewal while preserving consult receipt. */
   private refreshDelegateContext(traceId?: string): void {
+    this.delegateContextTraceId = traceId
     if (!this.delegateContextFile) return
     const consult = this.consultTurnBinding
     const token = consult
@@ -2261,6 +2256,7 @@ export class SubprocessRunner extends EventEmitter {
           turnIndex: consult.turnIndex,
           collabMode: 'advisor',
           configVersion: consult.configVersion,
+          ...(this.consultTurnReceipt ? { receipt: this.consultTurnReceipt } : {}),
         })
       : issueDelegateContextToken({
           agentId: this.opts.agentId,
@@ -2268,6 +2264,7 @@ export class SubprocessRunner extends EventEmitter {
           depth: this.opts.delegationDepth ?? 0,
           traceId,
         })
+    if (consult && !this.consultTurnReceipt) this.consultTurnReceipt = hashConsultTurnToken(token)
     writeFileSync(this.delegateContextFile, `${token}\n`, { mode: 0o600 })
   }
 

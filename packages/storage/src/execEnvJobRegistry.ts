@@ -233,7 +233,7 @@ export class ExecEnvJobRegistry implements ProcessJobSeam {
     const [cmd, ...args] = spec.command
     const spawnEnv: Record<string, string> = { ...this.defaultEnv, ...(spec.env ?? {}) }
     if (spec.lifecycleClass !== 'ephemeral_turn') {
-      delete spawnEnv.OPENCLAUDE_TURN_REAP_TAG
+      Reflect.deleteProperty(spawnEnv, 'OPENCLAUDE_TURN_REAP_TAG')
       spawnEnv.OPENCLAUDE_LIFECYCLE_CLASS = spec.lifecycleClass
     }
     const childStdio: ['ignore', 'pipe' | Writable, 'pipe' | Duplex] = sink

@@ -111,9 +111,9 @@ async function tryInterruptProvenOlderBlockingTurn(
   if (!blockingSelf) return { interrupted: false }
   const runningCmid = older.kind === 'cmid' ? older.runningCmid : undefined
   host._cancelToolBrokerSession?.(blockingLive.sessionKey, 'user_stop')
+  host._settlePendingPermissionsForStop(blockingLive.sessionKey, runningCmid)
   const blockingDelegates = host._interruptDelegationsForParent(blockingLive.sessionKey)
   const blockingSwarm = await deps.interruptRemoteSwarm(host, blockingLive.sessionKey, 'user_stop')
-  host._settlePendingPermissionsForStop(blockingLive.sessionKey, runningCmid)
   return {
     interrupted: blockingSelf || blockingDelegates || blockingSwarm,
     blockingClientMessageId: runningCmid,

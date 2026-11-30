@@ -73,6 +73,7 @@ test(
       disallowedTools: [],
     }, undefined, credentialFreeCiEnv(home))
     try {
+      const tools = await host.tools()
       const profilePath = join(root, 'host-profile.json')
       assert.equal(statSync(profilePath).mode & 0o777, 0o600)
       assert.deepEqual(JSON.parse(readFileSync(profilePath, 'utf8')), {
@@ -82,8 +83,6 @@ test(
         settingsPath: null,
         disallowedTools: [],
       })
-
-      const tools = await host.tools()
       const names = tools.map((tool) => tool.name)
       assert.ok(tools.length >= 1 && tools.length <= 128)
       assert.equal(new Set(names).size, names.length)
@@ -310,10 +309,11 @@ test('R1 real supervisor late proof permits close retry but never another tool e
     cwd, mcpConfigPath: null, settingsPath: null, disallowedTools: [],
   }, undefined, { PATH: process.env.PATH, HOME: home, CLAUDE_CONFIG_DIR: join(home, '.claude') })
   // Fault injection targets only this fixture's real supervisor, not a close() wrapper.
-  const child = (host as unknown as { child: import('node:child_process').ChildProcess }).child
+  let child: import('node:child_process').ChildProcess | undefined
   const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
   try {
     await host.tools()
+    child = (host as unknown as { child: import('node:child_process').ChildProcess }).child
     child.kill('SIGSTOP'); await pause(50)
     await assert.rejects(host.close(), /CC5_TOOLHOST_STOP_UNKNOWN/)
     child.kill('SIGCONT')
@@ -327,7 +327,7 @@ test('R1 real supervisor late proof permits close retry but never another tool e
     await assert.rejects(host.execute('Write', { file_path: join(cwd, 'forbidden'), content: 'late' }, identity('late')), /CLOSED/)
     assert.deepEqual(await import('node:fs').then(fs => fs.readdirSync(cwd)), [])
   } finally {
-    child.kill('SIGCONT')
+    child?.kill('SIGCONT')
     await host.close().catch(() => {})
     rmSync(root, { recursive: true, force: true })
   }

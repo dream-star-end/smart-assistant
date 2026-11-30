@@ -29,7 +29,7 @@ export const TOOL_BROKER_HOOK_TOKEN_PREFIX = 'octh1'
 export const TOOL_BROKER_MCP_TOKEN_PREFIX = 'octm1'
 export const TOOL_BROKER_APPROVAL_REQUEST_PREFIX = 'ask-user:tb:'
 export const DEFAULT_TURN_TOKEN_TTL_MS = 15 * 60_000
-export const MAX_ACTIVE_TURN_LIFETIME_MS = 12 * 60 * 60_000
+export const MAX_ACTIVE_TURN_LIFETIME_MS = Number.MAX_SAFE_INTEGER
 const LEASE_AUTO_RENEW_THRESHOLD_MS = 5 * 60_000
 const MAX_REVOKED_TOKEN_IDS = 20_000
 const POLICY_MODE_RANK: Readonly<Record<ExecutionPolicyMode, number>> = Object.freeze({
@@ -308,11 +308,9 @@ function maybeAutoRenewActiveLease(
   now: number,
   leaseManager: ExecEnvLeaseManager,
 ): ExecEnvLeaseRecord {
-  const desiredExpiry = Math.min(nextSlidingMs, now + lease.ttlMs)
   const nearExpiry = now >= lease.expiresAtMs - LEASE_AUTO_RENEW_THRESHOLD_MS && nextSlidingMs > lease.expiresAtMs
-  if (!nearExpiry && desiredExpiry <= lease.expiresAtMs) return lease
-  const extendMs = Math.max(1, desiredExpiry - lease.expiresAtMs)
-  return leaseManager.renewLease(lease.leaseId, extendMs)
+  if (!nearExpiry && nextSlidingMs <= lease.expiresAtMs) return lease
+  return leaseManager.renewLease(lease.leaseId, Math.max(1, Math.ceil(nextSlidingMs - lease.expiresAtMs)))
 }
 
 export interface TurnTokenRevokedEvent {
@@ -426,43 +424,46 @@ export class TurnScopedTokenStore {
     }
   }
 
+  private slideTurnSiblings(entry: ActiveTurnTokenEntry, flooredNow: number, nextSlidingMs: number): number {
+    entry.slidingExpiresAtMs = nextSlidingMs
+    let maxSlidingMs = nextSlidingMs
+    for (const s of this.activeTokens.values()) {
+      if (s === entry || this.revokedTokenIds.has(s.tokenId)) continue
+      if (s.sessionKey !== entry.sessionKey || s.turnId !== entry.turnId || s.leaseId !== entry.leaseId || s.brainGen !== entry.brainGen) continue
+      s.slidingExpiresAtMs = Math.max(s.slidingExpiresAtMs, flooredNow + s.ttlMs, nextSlidingMs)
+      if (s.slidingExpiresAtMs > maxSlidingMs) maxSlidingMs = s.slidingExpiresAtMs
+    }
+    return maxSlidingMs
+  }
+
   renewActiveTurn(tokenId: string, leaseManager?: ExecEnvLeaseManager): number | null {
     if (this.revokedTokenIds.has(tokenId)) return null
     const entry = this.activeTokens.get(tokenId)
     if (!entry) return null
-    const now = Math.floor(this.clock())
-    const absoluteCapMs = entry.issuedAtMs + MAX_ACTIVE_TURN_LIFETIME_MS
-    if (now > entry.slidingExpiresAtMs || now > absoluteCapMs) return null
-    const nextSlidingMs = Math.min(absoluteCapMs, now + entry.ttlMs)
+    const now = this.clock()
+    if (now > entry.slidingExpiresAtMs) return null
+    const flooredNow = Math.floor(now)
+    const nextSlidingMs = flooredNow + entry.ttlMs
     if (leaseManager) {
       const lease = leaseManager.getLease(entry.leaseId)
       if (!lease || lease.state !== 'active' || lease.sessionKey !== entry.sessionKey) return null
       if (entry.brainGen < lease.brainGen || now > lease.expiresAtMs) return null
-      maybeAutoRenewActiveLease(lease, nextSlidingMs, now, leaseManager)
+      const maxSlidingMs = this.slideTurnSiblings(entry, flooredNow, nextSlidingMs)
+      maybeAutoRenewActiveLease(lease, maxSlidingMs, flooredNow, leaseManager)
+      return entry.slidingExpiresAtMs
     }
-    entry.slidingExpiresAtMs = nextSlidingMs
+    this.slideTurnSiblings(entry, flooredNow, nextSlidingMs)
     return entry.slidingExpiresAtMs
   }
 
-  verify(
-    token: string,
-    expectedKind: 'hook' | 'mcp',
-    leaseManager: ExecEnvLeaseManager,
-  ): TurnScopedBrokerTokenClaims {
+  verify(token: string, expectedKind: 'hook' | 'mcp', leaseManager: ExecEnvLeaseManager): TurnScopedBrokerTokenClaims {
     const claims = decodeAndVerifyTurnToken(token, expectedKind, this.secret)
     const entry = this.activeTokens.get(claims.tokenId)
-    if (
-      this.revokedTokenIds.has(claims.tokenId) ||
-      !entry ||
-      entry.sessionKey !== claims.sessionKey ||
-      entry.leaseId !== claims.leaseId ||
-      entry.brainGen !== claims.brainGen
-    ) {
+    if (this.revokedTokenIds.has(claims.tokenId) || !entry || entry.sessionKey !== claims.sessionKey || entry.leaseId !== claims.leaseId || entry.brainGen !== claims.brainGen) {
       throw new ToolBrokerPolicyError('TOOL_BROKER_TURN_TOKEN_REVOKED', 'Turn token revoked')
     }
     const now = this.clock()
-    const absoluteCapMs = entry.issuedAtMs + MAX_ACTIVE_TURN_LIFETIME_MS
-    if (now > entry.slidingExpiresAtMs || now > absoluteCapMs) {
+    if (now > entry.slidingExpiresAtMs) {
       throw new ToolBrokerPolicyError('TOOL_BROKER_TURN_TOKEN_EXPIRED', 'Turn token expired')
     }
     const lease = leaseManager.getLease(claims.leaseId)
@@ -470,17 +471,14 @@ export class TurnScopedTokenStore {
       throw new ToolBrokerPolicyError('EXEC_LEASE_CLOSED', 'Session lease inactive or mismatched')
     }
     if (claims.brainGen < lease.brainGen) {
-      throw new ToolBrokerPolicyError(
-        'EXEC_FENCING_TOKEN_STALE',
-        `Turn token brainGen (${claims.brainGen}) < active (${lease.brainGen})`,
-      )
+      throw new ToolBrokerPolicyError('EXEC_FENCING_TOKEN_STALE', `Turn token brainGen (${claims.brainGen}) < active (${lease.brainGen})`)
     }
     if (now > lease.expiresAtMs) {
       throw new ToolBrokerPolicyError('EXEC_LEASE_EXPIRED', `Lease ${claims.leaseId} expired`)
     }
-    const nextSlidingMs = Math.min(absoluteCapMs, Math.floor(now) + entry.ttlMs)
-    maybeAutoRenewActiveLease(lease, nextSlidingMs, Math.floor(now), leaseManager)
-    entry.slidingExpiresAtMs = nextSlidingMs
+    const flooredNow = Math.floor(now)
+    const maxSlidingMs = this.slideTurnSiblings(entry, flooredNow, flooredNow + entry.ttlMs)
+    maybeAutoRenewActiveLease(lease, maxSlidingMs, flooredNow, leaseManager)
     return Object.freeze({ ...claims, expiresAtMs: entry.slidingExpiresAtMs })
   }
 
@@ -488,15 +486,13 @@ export class TurnScopedTokenStore {
     grantId: string,
     expected: { readonly sessionKey: string; readonly turnId: string; readonly leaseId: string },
     leaseManager: ExecEnvLeaseManager,
-  ):
-    | { readonly ok: true; readonly mode: ExecutionPolicyMode }
-    | { readonly ok: false; readonly code: string; readonly message: string } {
+  ): { readonly ok: true; readonly mode: ExecutionPolicyMode } | { readonly ok: false; readonly code: string; readonly message: string } {
     const entry = this.activeTokens.get(grantId)
     if (this.revokedTokenIds.has(grantId) || !entry || entry.sessionKey !== expected.sessionKey || entry.turnId !== expected.turnId || entry.leaseId !== expected.leaseId) {
       return { ok: false, code: 'TOOL_BROKER_TURN_TOKEN_REVOKED', message: 'Turn token revoked before execution' }
     }
     const now = this.clock()
-    if (now > entry.slidingExpiresAtMs || now > entry.issuedAtMs + MAX_ACTIVE_TURN_LIFETIME_MS) {
+    if (now > entry.slidingExpiresAtMs) {
       return { ok: false, code: 'TOOL_BROKER_TURN_TOKEN_EXPIRED', message: 'Turn token expired before execution' }
     }
     const lease = leaseManager.getLease(entry.leaseId)
@@ -661,7 +657,7 @@ export class SessionLeaseStore {
       const existing = this.deps.leaseManager.getLease(existingId)
       if (existing) {
         nextBrainGen = Math.max(nextBrainGen, existing.brainGen + 1)
-        const reused = this.tryReuseActiveLease(sessionKey, existing, now, validatedPolicy)
+        const reused = this.tryReuseActiveLease(sessionKey, existing, now, opts?.ttlMs, validatedPolicy)
         if (reused) return reused
         this.fenceAndCloseOldLease(existing)
       }
@@ -678,14 +674,21 @@ export class SessionLeaseStore {
     sessionKey: string,
     existing: ExecEnvLeaseRecord,
     now: number,
+    requestedTtlMs?: number,
     validatedPolicy?: ExecutionPolicyEnvelope,
   ): ExecEnvLeaseRecord | null {
     if (existing.state !== 'active' || now > existing.expiresAtMs) return null
+    const targetTtlMs = Math.max(1, Math.floor(requestedTtlMs ?? existing.ttlMs))
+    const requiredExpiresAtMs = Math.floor(now) + targetTtlMs
     let active = existing
-    if (now > existing.expiresAtMs - 60_000) {
-      try { active = this.deps.leaseManager.renewLease(existing.leaseId) } catch (err) {
+    if (existing.expiresAtMs < requiredExpiresAtMs || now > existing.expiresAtMs - 60_000) {
+      const extendMs = Math.max(1, Math.ceil(requiredExpiresAtMs - existing.expiresAtMs))
+      try { active = this.deps.leaseManager.renewLease(existing.leaseId, extendMs) } catch (err) {
         void err
-        if (this.deps.clock() > existing.expiresAtMs) return null
+        return null
+      }
+      if (active.state !== 'active' || active.expiresAtMs < requiredExpiresAtMs || this.deps.clock() > active.expiresAtMs) {
+        return null
       }
     }
     if (validatedPolicy) {

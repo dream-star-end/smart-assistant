@@ -14,7 +14,26 @@ import { isAntigravityModelForUi } from "../components/chat/swarmDetect";
 import { sessionTitleFromText } from "../lib/sessionTitle";
 import type { Message, Session } from "../lib/types";
 import { findRewriteTarget } from "../lib/implicitFeedback";
-import { prepareAdvisorSend, saveInitialCollaboration, persistRecoveredAdvisor } from "../lib/collaborationSend";
+async function runPrepareAdvisorSend(
+  input: Parameters<typeof import("../lib/collaborationSend").prepareAdvisorSend>[0],
+) {
+  if (input.original.mode !== "advisor") return { state: input.original, recoveredAdvisor: false };
+  const mod = await import("../lib/collaborationSend").catch(() => null);
+  return mod ? mod.prepareAdvisorSend(input) : { state: input.original, recoveredAdvisor: false };
+}
+
+async function runSaveInitialCollaboration(
+  ...args: Parameters<typeof import("../lib/collaborationSend").saveInitialCollaboration>
+) {
+  const { saveInitialCollaboration } = await import("../lib/collaborationSend");
+  return saveInitialCollaboration(...args);
+}
+
+function runPersistRecoveredAdvisor(
+  input: Parameters<typeof import("../lib/collaborationSend").persistRecoveredAdvisor>[0],
+): void {
+  void import("../lib/collaborationSend").then((m) => m.persistRecoveredAdvisor(input), () => {});
+}
 import { writeSessionEffort } from "../lib/sessionEffort";
 import { writeContextTier } from "../lib/sessionContextTier";
 import { writeSessionServiceTier } from "../lib/sessionServiceTier";
@@ -34,6 +53,22 @@ import type { ChatError } from "../components/ErrorBanner";
 import type { ImageAnnotationSource } from "../components/ImageAnnotationEditor";
 import type { UseChatSocket } from "./useChatSocket";
 import type { ToastFn } from "../components/ui/Toast";
+
+function persistFirstTurnSwarmMode(opts: {
+  sessionId: string;
+  effectiveSwarmMode: boolean;
+  originalSessionId: string | undefined;
+  materializedDraft: boolean;
+  slashSwarmMatched: boolean;
+  modelIsAntigravity: boolean;
+}): void {
+  const isFirstTurnForSession = !opts.originalSessionId || opts.materializedDraft;
+  if (opts.effectiveSwarmMode && (isFirstTurnForSession || opts.slashSwarmMatched)) {
+    writeSessionSwarmMode(opts.sessionId, true);
+  } else if (isFirstTurnForSession && opts.modelIsAntigravity && !opts.effectiveSwarmMode) {
+    writeSessionSwarmMode(opts.sessionId, false);
+  }
+}
 
 export type ComposerSendInput = {
   activeId: string | undefined;
@@ -231,7 +266,7 @@ export function useComposerSend({
         (!target || target.sessionId === recoverySelection) &&
         recoveryIdentityIsCurrent();
       if (!originalSessionId) stopPreparing();
-      const recovery = await prepareAdvisorSend({
+      const recovery = await runPrepareAdvisorSend({
         agentId: agent.id, original: collabUi, auth, sessionId: originalSessionId,
         parentEngine: models.find((row) => row.id === modelId)?.engine ?? collabUi.parentEngine,
         isCurrent: recoveryIdentityIsCurrent,
@@ -272,7 +307,7 @@ export function useComposerSend({
               const ensured = await sockRef.current?.ensureServerSession(sessionId, agent.id, sessionTitle);
               if (!recoveryIdentityIsCurrent()) return false;
               if (!ensured) throw new Error("会话尚未创建成功，请检查网络后重试");
-              const doc = await saveInitialCollaboration(auth, sessionId, latestCollab, collabAsDefault, recoveryIdentity!);
+              const doc = await runSaveInitialCollaboration(auth, sessionId, latestCollab, collabAsDefault, recoveryIdentity!);
               if (!doc || !recoveryIdentityIsCurrent()) return false;
               if (recoveryIsCurrent()) applyCollabDoc(doc);
               latestCollab = docToUiState(doc);
@@ -409,15 +444,13 @@ export function useComposerSend({
         ...(effectiveTurnTier ? { serviceTier: effectiveTurnTier } : {}),
       });
       if(sent===false || !recoveryIdentityIsCurrent())return false;
-      if (effectiveSwarmMode && (!originalSessionId || Boolean(slashSwarm?.matched))) {
-        writeSessionSwarmMode(sessionId, true);
-      }
+      persistFirstTurnSwarmMode({ sessionId, effectiveSwarmMode, originalSessionId, materializedDraft, slashSwarmMatched: Boolean(slashSwarm?.matched), modelIsAntigravity });
       // Fee confirmation keeps ownership of the draft until the send is accepted.
       if (createdSession && recoveryIsCurrent()) {
         promoteDraftCollab(sessionId, latestCollab, false);
         setActiveId(sessionId);
       }
-      if (recoveredAdvisor && auth) void persistRecoveredAdvisor({
+      if (recoveredAdvisor && auth) runPersistRecoveredAdvisor({
         auth, sessionId, rev: latestCollab.rev, isCurrent: recoveryIsCurrent,
         ensureSession: (recoverySession) => sockRef.current?.ensureServerSession(recoverySession, agent.id, sessionTitle),
       });

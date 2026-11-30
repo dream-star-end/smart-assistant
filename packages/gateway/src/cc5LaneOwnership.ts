@@ -8,13 +8,15 @@
  */
 import { randomBytes } from 'node:crypto'
 import {
-  constants,
+  type Stats,
   closeSync,
+  constants,
   fchmodSync,
   fsyncSync,
   lstatSync,
   openSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -48,6 +50,43 @@ function syncDirectory(path: string): void {
   }
 }
 
+function tryReadUtf8Sync(path: string): string | null {
+  try {
+    return readFileSync(path, 'utf8')
+  } catch {
+    return null
+  }
+}
+
+function tryLstatSync(path: string): { stats: Stats | null; code?: string } {
+  try {
+    return { stats: lstatSync(path) }
+  } catch (error) {
+    return { stats: null, code: (error as NodeJS.ErrnoException | undefined)?.code }
+  }
+}
+
+function tryReaddirSync(path: string): string[] {
+  try {
+    return readdirSync(path)
+  } catch {
+    return []
+  }
+}
+
+function tryReadJsonObjectSync(path: string): Record<string, unknown> | null {
+  const raw = tryReadUtf8Sync(path)
+  if (raw === null) return null
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null
+  } catch {
+    return null
+  }
+}
+
 /**
  * Reads field 22 (`starttime` in clock ticks) from Linux `/proc/<pid>/stat` to guard against
  * PID wrap-around. Returns `null` on non-Linux platforms or if the process does not exist.
@@ -55,20 +94,14 @@ function syncDirectory(path: string): void {
 export function readProcessStartTicks(pid: number): string | null {
   if (process.platform !== 'linux') return null
   if (!Number.isInteger(pid) || pid <= 0) return null
-  try {
-    const raw = readFileSync(`/proc/${pid}/stat`, 'utf8')
-    const closeParen = raw.lastIndexOf(')')
-    if (closeParen === -1) return null
-    const rest = raw.slice(closeParen + 1).trimStart()
-    if (!rest) return null
-    const fields = rest.split(/\s+/)
-    // Field 3 (`state`) is index 0 after `)`; field 22 (`starttime`) is index 19.
-    const startTicks = fields[19]
-    if (!startTicks || !/^\d+$/.test(startTicks)) return null
-    return startTicks
-  } catch {
-    return null
-  }
+  const raw = tryReadUtf8Sync(`/proc/${pid}/stat`)
+  if (raw === null) return null
+  const closeParen = raw.lastIndexOf(')')
+  if (closeParen === -1) return null
+  const rest = raw.slice(closeParen + 1).trimStart()
+  if (!rest) return null
+  const startTicks = rest.split(/\s+/)[19]
+  return startTicks && /^\d+$/.test(startTicks) ? startTicks : null
 }
 
 /**
@@ -87,28 +120,35 @@ export function isProcessAliveWithStartTicks(
     if (code !== 'EPERM') return false
   }
   if (expectedStartTicks !== null && expectedStartTicks !== '') {
-    const currentTicks = readProcessStartTicks(pid)
-    return currentTicks === expectedStartTicks
+    return readProcessStartTicks(pid) === expectedStartTicks
   }
   return true
 }
 
+function lineMatchesLiveUnixSocket(
+  line: string,
+  sockPath: string,
+  canonicalPath: string | null,
+): boolean {
+  const match =
+    /^\S+\s+\S+\s+\S+\s+([0-9a-fA-F]+)\s+[0-9a-fA-F]+\s+([0-9a-fA-F]+)\s+\d+\s+(.+)$/.exec(line)
+  if (!match) return false
+  const entryPath = match[3]!.trimEnd()
+  if (entryPath !== sockPath && (canonicalPath === null || entryPath !== canonicalPath)) {
+    return false
+  }
+  const flags = Number.parseInt(match[1]!, 16)
+  const state = match[2]!.toUpperCase()
+  return (flags & 0x10000) !== 0 || state === '03'
+}
+
 /**
  * Zero-side-effect AF_UNIX listening probe for legacy lane directories that predate `owner.json`.
- *
- * Returns `false` only when `sockPath` is missing / not a socket or Linux `/proc/net/unix` proves
- * no live listening or connected endpoint owns the path. Fails safe (`true`) when socket liveness
- * cannot be disproved so live legacy lanes are never deleted during dual-slot adoption.
  */
 export function isUnixSocketListening(sockPath: string): boolean {
-  try {
-    const st = lstatSync(sockPath)
-    if (!st.isSocket()) return false
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | undefined)?.code
-    if (code === 'ENOENT' || code === 'ENOTDIR') return false
-    return true
-  }
+  const { stats, code } = tryLstatSync(sockPath)
+  if (!stats) return !(code === 'ENOENT' || code === 'ENOTDIR')
+  if (!stats.isSocket()) return false
   if (process.platform !== 'linux') return true
   let canonicalPath: string | null = null
   try {
@@ -116,30 +156,14 @@ export function isUnixSocketListening(sockPath: string): boolean {
   } catch {
     canonicalPath = null
   }
-  try {
-    const raw = readFileSync('/proc/net/unix', 'utf8')
-    const lines = raw.split('\n')
-    for (let i = 1; i < lines.length; i += 1) {
-      const line = lines[i]
-      if (!line) continue
-      const match =
-        /^\S+\s+\S+\s+\S+\s+([0-9a-fA-F]+)\s+[0-9a-fA-F]+\s+([0-9a-fA-F]+)\s+\d+\s+(.+)$/.exec(line)
-      if (!match) continue
-      const flags = Number.parseInt(match[1]!, 16)
-      const state = match[2]!.toUpperCase()
-      const entryPath = match[3]!.trimEnd()
-      if (entryPath !== sockPath && (canonicalPath === null || entryPath !== canonicalPath)) {
-        continue
-      }
-      // 0x10000 = SO_ACCEPTCON (listening), state 03 = SS_CONNECTED (active stream endpoint).
-      if ((flags & 0x10000) !== 0 || state === '03') {
-        return true
-      }
-    }
-    return false
-  } catch {
-    return true
+  const raw = tryReadUtf8Sync('/proc/net/unix')
+  if (raw === null) return true
+  const lines = raw.split('\n')
+  for (let i = 1; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (line && lineMatchesLiveUnixSocket(line, sockPath, canonicalPath)) return true
   }
+  return false
 }
 
 /**
@@ -161,47 +185,46 @@ export function writeLaneOwnerFile(dir: string, meta: LaneOwnerMetadata): void {
     fchmodSync(fd, 0o600)
     writeFileSync(fd, JSON.stringify(meta))
     fsyncSync(fd)
-    closeSync(fd)
+    const closed = fd
     fd = undefined
+    closeSync(closed)
     renameSync(tmpPath, target)
     syncDirectory(dir)
   } catch (error) {
     if (fd !== undefined) {
       try {
         closeSync(fd)
-      } catch {
-        // Ignore secondary close error.
+      } catch (closeErr) {
+        void closeErr
       }
     }
     try {
       rmSync(tmpPath, { force: true })
-    } catch {
-      // Ignore secondary cleanup error.
+    } catch (rmErr) {
+      void rmErr
     }
     throw error
   }
 }
 
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0
+}
+
 function isValidLaneOwnerMetadata(value: unknown): value is LaneOwnerMetadata {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const record = value as Record<string, unknown>
+  const ticksOk = record.pidStartTicks === null || isNonEmptyString(record.pidStartTicks)
+  const pidOk = typeof record.pid === 'number' && Number.isInteger(record.pid) && record.pid > 0
   return (
     record.version === 1 &&
-    typeof record.slot === 'string' &&
-    record.slot.length > 0 &&
-    typeof record.instanceId === 'string' &&
-    record.instanceId.length > 0 &&
-    typeof record.pid === 'number' &&
-    Number.isInteger(record.pid) &&
-    record.pid > 0 &&
-    (record.pidStartTicks === null ||
-      (typeof record.pidStartTicks === 'string' && record.pidStartTicks.length > 0)) &&
-    typeof record.sessionKey === 'string' &&
-    record.sessionKey.length > 0 &&
-    typeof record.operationId === 'string' &&
-    record.operationId.length > 0 &&
-    typeof record.generation === 'string' &&
-    record.generation.length > 0 &&
+    isNonEmptyString(record.slot) &&
+    isNonEmptyString(record.instanceId) &&
+    pidOk &&
+    ticksOk &&
+    isNonEmptyString(record.sessionKey) &&
+    isNonEmptyString(record.operationId) &&
+    isNonEmptyString(record.generation) &&
     typeof record.createdAt === 'number' &&
     Number.isFinite(record.createdAt)
   )
@@ -212,14 +235,10 @@ function isValidLaneOwnerMetadata(value: unknown): value is LaneOwnerMetadata {
  */
 export function readLaneOwnerFile(dir: string): LaneOwnerMetadata | null {
   const path = join(dir, LANE_OWNER_FILENAME)
-  try {
-    const st = lstatSync(path)
-    if (!st.isFile() || st.isSymbolicLink()) return null
-    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
-    return isValidLaneOwnerMetadata(parsed) ? parsed : null
-  } catch {
-    return null
-  }
+  const { stats } = tryLstatSync(path)
+  if (!stats || !stats.isFile() || stats.isSymbolicLink()) return null
+  const parsed = tryReadJsonObjectSync(path)
+  return isValidLaneOwnerMetadata(parsed) ? parsed : null
 }
 
 /**
@@ -237,6 +256,107 @@ export function isLivePeerOwnedLane(
   if (owner.slot === selfSlot && owner.instanceId === selfInstanceId) {
     return { livePeer: false, owner }
   }
-  const alive = isProcessAlive(owner.pid, owner.pidStartTicks)
-  return { livePeer: alive, owner }
+  return { livePeer: isProcessAlive(owner.pid, owner.pidStartTicks), owner }
+}
+
+function collectPeerScanMounts(input: {
+  baseRoot: string
+  uid: string
+  ownerUid: number
+  knownMounts: ReadonlyMap<string, string>
+}): Map<string, string> {
+  const mounts = new Map<string, string>()
+  for (const [mountSource, containerDbId] of input.knownMounts) {
+    if (tryLstatSync(mountSource).stats) mounts.set(mountSource, containerDbId)
+  }
+  for (const entry of tryReaddirSync(input.baseRoot)) {
+    if (!/^[a-f0-9]{24}$/.test(entry)) continue
+    const root = join(input.baseRoot, entry)
+    const { stats } = tryLstatSync(root)
+    if (!stats || !stats.isDirectory() || stats.isSymbolicLink() || stats.uid !== input.ownerUid) {
+      continue
+    }
+    if (tryLstatSync(join(root, 'released.json')).stats) continue
+    const prepared = tryReadJsonObjectSync(join(root, 'prepared.json'))
+    if (!prepared || String(prepared.uid) !== input.uid) continue
+    const mountSource = join(root, 'view')
+    if (!tryLstatSync(mountSource).stats) continue
+    mounts.set(mountSource, String(prepared.containerDbId))
+  }
+  return mounts
+}
+
+function entryHasLivePeer(input: {
+  entryDir: string
+  name: string
+  ownerSlot: string
+  ownerInstanceId: string
+  aliveCheck: ProcessAliveChecker
+  socketCheck: SocketListeningChecker
+  filter?: { readonly sessionKey?: string; readonly operationId?: string }
+}): boolean {
+  const check = isLivePeerOwnedLane(
+    input.entryDir,
+    input.ownerSlot,
+    input.ownerInstanceId,
+    input.aliveCheck,
+  )
+  if (check.livePeer && check.owner) {
+    if (input.filter?.operationId && check.owner.operationId !== input.filter.operationId) return false
+    if (input.filter?.sessionKey && check.owner.sessionKey !== input.filter.sessionKey) return false
+    return true
+  }
+  if (!check.owner && input.socketCheck(join(input.entryDir, 'relay.sock'))) {
+    if (input.filter?.operationId && input.name !== input.filter.operationId) return false
+    if (input.filter?.sessionKey) {
+      const legacyBinding = tryReadJsonObjectSync(join(input.entryDir, 'binding.json'))
+      if (!legacyBinding || legacyBinding.sessionKey !== input.filter.sessionKey) return false
+    }
+    return true
+  }
+  return false
+}
+
+/**
+ * Synchronously scans adopted containers and `baseRoot` for any live peer-owned lane.
+ * Shared with `remotePool/laneRuntime.ts` via DI to keep zero sync I/O in `remotePool/`.
+ */
+export function scanLivePeerOwnedLanesSync(input: {
+  baseRoot: string
+  uid: string
+  ownerUid: number
+  ownerSlot: string
+  ownerInstanceId: string
+  knownMounts: ReadonlyMap<string, string>
+  isProcessAlive?: ProcessAliveChecker
+  isSocketListening?: SocketListeningChecker
+  filter?: {
+    readonly containerDbId?: string
+    readonly sessionKey?: string
+    readonly operationId?: string
+  }
+}): boolean {
+  const aliveCheck = input.isProcessAlive ?? isProcessAliveWithStartTicks
+  const socketCheck = input.isSocketListening ?? isUnixSocketListening
+  const mounts = collectPeerScanMounts(input)
+  for (const [mountSource, containerDbId] of mounts) {
+    if (input.filter?.containerDbId && input.filter.containerDbId !== containerDbId) continue
+    for (const name of tryReaddirSync(mountSource)) {
+      if (name === 'authority-public.json' || name.startsWith('.staging-')) continue
+      if (
+        entryHasLivePeer({
+          entryDir: join(mountSource, name),
+          name,
+          ownerSlot: input.ownerSlot,
+          ownerInstanceId: input.ownerInstanceId,
+          aliveCheck,
+          socketCheck,
+          filter: input.filter,
+        })
+      ) {
+        return true
+      }
+    }
+  }
+  return false
 }

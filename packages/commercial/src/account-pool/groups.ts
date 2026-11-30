@@ -654,7 +654,7 @@ export async function resolveCodexRouteContext(args: {
   try {
     const apiKey = decryptToBuffer(row.api_key_enc, row.api_key_nonce, key);
     await query(
-      `UPDATE codex_route_contexts SET last_used_at = NOW() WHERE token_hash = $1`,
+      `UPDATE codex_route_contexts SET last_used_at = NOW(), expires_at = GREATEST(expires_at, NOW() + INTERVAL '2 hours') WHERE token_hash = $1`,
       [tokenHash],
       args.runner,
     );

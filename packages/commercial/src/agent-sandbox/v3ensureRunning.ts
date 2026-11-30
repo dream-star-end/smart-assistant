@@ -1,39 +1,29 @@
 /**
- * V3 Phase 3D — userChatBridge ↔ v3 supervisor 接入层。
+ * V3 Phase 3D — userChatBridge ↔ v3 supervisor 接入层(见 docs/v3/02-DEVELOPMENT-PLAN.md §9.3 Task 3D)。
  *
- * 见 docs/v3/02-DEVELOPMENT-PLAN.md §9.3 Task 3D。
- *
- * 单 host 单进程,**不做 ACK 屏障**(R6.11 P1+ 才上)。语义是简单的:
- *
- *   bridge(uid) ────▶ ensureRunning(uid)
- *                      │
- *                      ├─ 1. status = getV3ContainerStatus(uid)
- *                      ├─ 2. if status == null  → provisionV3Container(uid)
- *                      ├─ 2a-bis. if status.state == 'provisioning'(young cid=NULL,saga 中段在途)
- *                      │         → 短重试等待(绝不 stopAndRemove,否则销毁并发在途容器)
- *                      ├─ 2. if status.state == 'stopped'/'missing' → stopAndRemove + provision
- *                      │     (v1.0.117:stopped 与 missing 合并走 reprovision —— 原 MVP 行为
- *                      │      "stopped 抛 ContainerUnreadyError 等 3F idle sweep" 实测会让用户在
- *                      │      docker exit / SIGKILL 等场景死循环重连几分钟;现统一直接清旧 row 重 provision)
- *                      ├─ 3. await waitHealthz(boundIp, port)  (默认 10s 超时,200ms 间隔)
- *                      └─ 4. return { host: boundIp, port }
- *
- * 抛 `ContainerUnreadyError(retryAfterSec, reason)` → bridge close 4503,前端按 retryAfter 重试。
- * 任何其他 error → bridge 兜底 close 1011 + 不外泄根因。
- *
- * 不在本文件管:
- *   - readiness probe 的 WebSocket upgrade 探活 → 3E 单独加(MVP 先用 HTTP /healthz 即可)
- *   - idle sweep / orphan reconcile → 3F / 3H
- *   - volume GC → 3G
- *   - resource cap MAX_RUNNING_CONTAINERS → 3I
- *
- * uid 类型转换:bridge 给 bigint(JWT sub 解析得来),supervisor 用 number。
- * MVP 单库 < 2^53 个用户(实际 ≪ 1k),Number(uid) 不会丢精度;但仍然显式 guard。
+ *   bridge(uid) → status = getV3ContainerStatus(uid)
+ *     - null → provisionV3Container(uid)
+ *     - 'provisioning'(young cid=NULL) → 短重试等待(不误销毁在途容器)
+ *     - 'stopped'/'missing' → stopAndRemove + provision
+ *     - 'running' → waitContainerReady(boundIp, port) → { host, port }
+ *   抛 ContainerUnreadyError(retryAfterSec, reason) → bridge close 4503;其它错 → 1011。
  */
 
 import { RUNTIME_RECYCLE_DRAIN_PATH } from "@openclaude/protocol";
+import {
+  isContainerStopInFlight,
+  isContainerStopTainted,
+} from "../dispatch/containerStopFence.js";
 import { ContainerUnreadyError } from "../ws/userChatBridge.js";
 import { SupervisorError, type SupervisorErrorCode } from "./types.js";
+import {
+  buildDrainRequestHeaders,
+  convergeRetiringContainerNonForce,
+  parseDrainResponseJson,
+  readRemoteRuntimeRecycleDrainStatus,
+  type RuntimeRecycleDrainResponseMeta,
+} from "./v3retireCleanup.js";
+export type { RuntimeRecycleDrainResponseMeta };
 import {
   getV3ContainerStatus,
   markV3ContainerActivity,
@@ -76,7 +66,6 @@ import { isV5Channel } from "../runtimeChannel.js";
 import { randomUUID } from "node:crypto";
 import { basename as pathBasename } from "node:path";
 import { request as httpRequest } from "node:http";
-import { computeInboundNonce } from "../bridgeSecret.js";
 import {
   RUNTIME_RELEASE_LABEL_KEY,
   RUNTIME_BOOT_HASH_LABEL_KEY,
@@ -85,69 +74,16 @@ import {
 
 /** 前端 retry-after 提示秒数(provision 中)。冷启平均 5-8s,5s 比较合理。 */
 const RETRY_AFTER_PROVISIONING_SEC = 5;
-
-/**
- * v1.0.7 — 远端 docker run 抛宿主级冲突("Address already in use" 等)时,
- * 把该 host 标 60s cooldown,下次用户 5s 重连时 nodeScheduler 跳过它。
- *
- * 60s 是经验值:
- *   - 大多数 IPAM/iptables 残留瞬态故障 60s 内自然清,过短会立刻又撞
- *   - 太长会压沉一台 host(集群只 3 台时尤其明显);60s 给两次重连机会
- */
 const TRANSIENT_HOST_FAULT_COOLDOWN_MS = 60_000;
-
-/**
- * V3 Phase 3I — host 容器达 MAX_RUNNING_CONTAINERS 的前端重试秒数。
- * 比 provision 慢,因为得等其他用户 idle sweep / GC 释放;但太长 UX 差。
- * 10s 与冷启动峰值一档,前端可平滑显示"系统繁忙"。
- */
 const RETRY_AFTER_HOST_FULL_SEC = 10;
-
-/**
- * Codex round 1 FAIL #4 修复 —— ImageNotFound 是配置/部署级故障,不是临时性
- * "再试 5s 就好了"的状态,容器 image tag 不存在时所有重试都会撞同一面墙。
- *
- * 选 300s(5min):足够长,前端会切到"系统配置异常,请联系管理员"叙事;同时
- * 不锁死,运维 docker pull 修好后 5min 内自动恢复。比"零重试 close 4500"温和,
- * 也比 5s 风暴友好得多。
- *
- * reason='image_missing' 让前端展示 distinct UX(不与一般 'provisioning' 重叠)。
- */
 const RETRY_AFTER_IMAGE_MISSING_SEC = 300;
-
-/**
- * Codex R2 修复 —— CcbBaselineMissing 也是部署级故障(rsync 漏了 baseline 或
- * 权限被改),不是"再试 5s 就好"的瞬态。走与 ImageNotFound 同等的长重试,
- * 避免前端每 5s 风暴重试放大运维噪声。运维补好 baseline 后 5min 内自恢复。
- *
- * reason='baseline_missing' 让前端/运维 dashboard 看见 distinct 信号。
- */
 const RETRY_AFTER_BASELINE_MISSING_SEC = 300;
-/**
- * V5 runtime tuple **部署级坏产物**(PlatformBundleInvalid / RuntimeReleaseInvalid /
- * RuntimePlacementInvalid)—— 与 CcbBaselineMissing 同为部署级故障(bundle/release 结构坏、
- * 或 release 误配到远端 host 的多机 placement 硬门),不是"再试 5s 就好"的瞬态。走同等长重试避免
- * 前端每 5s 风暴放大运维噪声;运维修好产物后 5min 内自恢复。
- *
- * R2-M5:**current 激活中间态**已从本类拆出(见 RuntimeActivationInProgress → 5s 短重试不告警)——
- * 它是激活 saga 的正常秒级窗口,不该吃 300s 长退避 + critical 告警。
- */
 const RETRY_AFTER_RUNTIME_ARTIFACT_INVALID_SEC = 300;
-// 已迁移到 v5:短重试;客户端应据 reason="migrated_to_v5" 重取(命中路由 cookie)导向 v5。
 const RETRY_AFTER_MIGRATED_V5_SEC = 3;
 
-/**
- * R2-M5:v5 runtime tuple 相关 provision 失败码 → 重试/告警**分级**的单一权威(便于单测,免搭 harness)。
- * 返回 null = 非本类(交回 catch-all / 其它专用块处理)。
- *   - RuntimeActivationInProgress:current 激活中间态(秒级 saga 窗口)→ 5s 短重试 + **不告警**
- *     (与 provisioning 同级)。运维无需介入,激活 saga 收尾后自然通过。
- *   - PlatformBundleInvalid / RuntimeReleaseInvalid / RuntimePlacementInvalid:部署级坏产物 /
- *     多机 placement 硬门 → 300s 长重试 + **critical 告警**(运维修产物后自恢复)。
- */
 export interface RuntimeArtifactFailureClass {
   retryAfterSec: number;
   reason: string;
-  /** true → 发 critical 告警(部署级);false → 瞬态激活窗口,provisioning 同级不告警。 */
   critical: boolean;
 }
 export function classifyRuntimeArtifactFailure(
@@ -171,109 +107,70 @@ const V5_RECYCLE_DRAIN_TIMEOUT_MS = 1_500;
 export type RuntimeRecycleDrainResult = "accepted" | "busy" | "failed";
 
 export interface RuntimeRecycleDrainRequestOptions {
+  ownerToken?: string;
+  mode?: "prepare" | "retire";
+  onResponseMeta?: (meta: RuntimeRecycleDrainResponseMeta) => void;
+  onConflictReason?: (reason?: string) => void;
   resolveTarget?: (hostId: string) => Promise<NodeAgentTarget>;
   dialTunnel?: (options: TunnelDialOptions) => ReturnType<typeof dialTunnelSocket>;
 }
 
-function readRuntimeRecycleStatus(
-  socket: NodeJS.EventEmitter & { destroy(): void },
+async function requestRemoteRuntimeRecycleDrain(
+  bridgeSecret: string,
+  status: V3ContainerStatus,
   timeoutMs: number,
-): Promise<number | null> {
-  return new Promise((resolve) => {
-    let buf = "";
-    let settled = false;
-    const done = (status: number | null): void => {
-      if (settled) return;
-      settled = true;
-      socket.removeListener("data", onData);
-      socket.removeListener("error", onError);
-      socket.removeListener("close", onClose);
-      clearTimeout(timer);
-      resolve(status);
-    };
-    const onData = (chunk: Buffer): void => {
-      buf += chunk.toString("utf8");
-      const newline = buf.indexOf("\r\n");
-      if (newline < 0) {
-        if (buf.length > 16 * 1024) done(null);
-        return;
-      }
-      const match = /^HTTP\/\d\.\d (\d{3}) /.exec(buf.slice(0, newline));
-      done(match ? Number.parseInt(match[1]!, 10) : null);
-    };
-    const onError = (): void => done(null);
-    const onClose = (): void => done(null);
-    const timer = setTimeout(() => done(null), timeoutMs);
-    socket.on("data", onData);
-    socket.on("error", onError);
-    socket.on("close", onClose);
-  });
+  options: RuntimeRecycleDrainRequestOptions,
+): Promise<RuntimeRecycleDrainResult> {
+  const resolveTarget = options.resolveTarget ?? defaultResolveBridgeTunnelTarget;
+  const dialTunnel = options.dialTunnel ?? dialTunnelSocket;
+  let target: NodeAgentTarget | null = null;
+  let socket: Awaited<ReturnType<typeof dialTunnelSocket>> | null = null;
+  let pendingDial: ReturnType<typeof dialTunnelSocket> | null = null;
+  let connectTimer: NodeJS.Timeout | null = null;
+  try {
+    target = await resolveTarget(status.hostId as string);
+    pendingDial = dialTunnel({
+      target,
+      method: "POST",
+      containerInternalId: status.dockerContainerId,
+      pathAndQuery: `/internal/v3/runtime-recycle-drain?port=${V3_CONTAINER_PORT}`,
+      headers: buildDrainRequestHeaders(bridgeSecret, status.containerId, options.ownerToken, options.mode),
+      connectTimeoutMs: timeoutMs,
+    });
+    socket = await Promise.race([
+      pendingDial,
+      new Promise<never>((_, reject) => {
+        connectTimer = setTimeout(
+          () => reject(new Error("runtime recycle tunnel connect timeout")),
+          timeoutMs,
+        );
+      }),
+    ]);
+    const code = await readRemoteRuntimeRecycleDrainStatus(socket, timeoutMs, options);
+    if (code === 200) return "accepted";
+    if (code === 409) return "busy";
+    return "failed";
+  } catch {
+    if (!socket && pendingDial) {
+      void pendingDial.then(
+        (lateSocket) => { try { lateSocket.destroy(); } catch { /* */ } },
+        () => {},
+      );
+    }
+    return "failed";
+  } finally {
+    if (connectTimer) clearTimeout(connectTimer);
+    try { socket?.destroy(); } catch { /* */ }
+    try { target?.psk?.fill(0); } catch { /* */ }
+  }
 }
 
-/** Authenticated v5 host→container turn-drain handshake. */
-export async function requestRuntimeRecycleDrain(
-  deps: V3SupervisorDeps,
+function requestLocalRuntimeRecycleDrain(
+  bridgeSecret: string,
   status: V3ContainerStatus,
-  timeoutMs = V5_RECYCLE_DRAIN_TIMEOUT_MS,
-  options: RuntimeRecycleDrainRequestOptions = {},
+  timeoutMs: number,
+  options: RuntimeRecycleDrainRequestOptions,
 ): Promise<RuntimeRecycleDrainResult> {
-  const bridgeSecret = deps.bridgeSecret;
-  if (!bridgeSecret) return "failed";
-
-  if (isRemoteHost(status.hostId, deps.selfHostId)) {
-    const resolveTarget = options.resolveTarget ?? defaultResolveBridgeTunnelTarget;
-    const dialTunnel = options.dialTunnel ?? dialTunnelSocket;
-    let target: NodeAgentTarget | null = null;
-    let socket: Awaited<ReturnType<typeof dialTunnelSocket>> | null = null;
-    let pendingDial: ReturnType<typeof dialTunnelSocket> | null = null;
-    let connectTimer: NodeJS.Timeout | null = null;
-    try {
-      target = await resolveTarget(status.hostId as string);
-      pendingDial = dialTunnel({
-        target,
-        method: "POST",
-        containerInternalId: status.dockerContainerId,
-        pathAndQuery: `/internal/v3/runtime-recycle-drain?port=${V3_CONTAINER_PORT}`,
-        headers: {
-          "x-openclaude-container-id": String(status.containerId),
-          "x-openclaude-inbound-nonce": computeInboundNonce(
-            bridgeSecret,
-            status.containerId,
-          ),
-          "content-length": "0",
-        },
-        connectTimeoutMs: timeoutMs,
-      });
-      socket = await Promise.race([
-        pendingDial,
-        new Promise<never>((_, reject) => {
-          connectTimer = setTimeout(
-            () => reject(new Error("runtime recycle tunnel connect timeout")),
-            timeoutMs,
-          );
-        }),
-      ]);
-      const code = await readRuntimeRecycleStatus(socket, timeoutMs);
-      if (code === 200) return "accepted";
-      if (code === 409) return "busy";
-      return "failed";
-    } catch {
-      // dialTunnelSocket 的底层 TLS 目前有独立上限。外层预算先返回 warm reuse；
-      // 若迟到 socket 最终建立，立即销毁，绝不让超时握手悬挂或被后续复用。
-      if (!socket && pendingDial) {
-        void pendingDial.then(
-          (lateSocket) => { try { lateSocket.destroy(); } catch { /* */ } },
-          () => {},
-        );
-      }
-      return "failed";
-    } finally {
-      if (connectTimer) clearTimeout(connectTimer);
-      try { socket?.destroy(); } catch { /* */ }
-      try { target?.psk?.fill(0); } catch { /* */ }
-    }
-  }
-
   return new Promise((resolve) => {
     let settled = false;
     const finish = (result: RuntimeRecycleDrainResult): void => {
@@ -286,24 +183,64 @@ export async function requestRuntimeRecycleDrain(
       port: status.port,
       path: RUNTIME_RECYCLE_DRAIN_PATH,
       method: "POST",
-      headers: {
-        "x-openclaude-container-id": String(status.containerId),
-        "x-openclaude-inbound-nonce": computeInboundNonce(
-          bridgeSecret,
-          status.containerId,
-        ),
-        "content-length": "0",
-      },
+      headers: buildDrainRequestHeaders(bridgeSecret, status.containerId, options.ownerToken, options.mode),
     }, (res) => {
+      const code = res.statusCode ?? 0;
+      const wantsBody = Boolean(options.onResponseMeta || (code === 409 && options.onConflictReason));
+      if (wantsBody) {
+        let rawBody = "";
+        let streamFailed = false;
+        const failTruncated = (): void => {
+          if (streamFailed) return;
+          streamFailed = true;
+          options.onResponseMeta?.({ httpStatus: code, truncated: true });
+          if (code === 409) options.onConflictReason?.(undefined);
+          finish(code === 409 ? "busy" : "failed");
+        };
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => {
+          if (rawBody.length < 4096) rawBody += chunk;
+        });
+        res.on("error", failTruncated);
+        res.on("aborted", failTruncated);
+        res.on("end", () => {
+          if (streamFailed) return;
+          if (!res.complete) {
+            failTruncated();
+            return;
+          }
+          const meta = parseDrainResponseJson(rawBody, code) ?? { httpStatus: code, truncated: true };
+          options.onResponseMeta?.(meta);
+          if (code === 409) options.onConflictReason?.(meta.reason);
+          if (code === 200 && (!options.onResponseMeta || !meta.truncated)) finish("accepted");
+          else if (code === 409) finish("busy");
+          else finish("failed");
+        });
+        return;
+      }
       res.resume();
-      if (res.statusCode === 200) finish("accepted");
-      else if (res.statusCode === 409) finish("busy");
+      if (code === 200) finish("accepted");
+      else if (code === 409) finish("busy");
       else finish("failed");
     });
     req.setTimeout(timeoutMs, () => req.destroy(new Error("runtime recycle drain timeout")));
     req.once("error", () => finish("failed"));
     req.end();
   });
+}
+
+/** Authenticated v5 host→container turn-drain handshake. */
+export async function requestRuntimeRecycleDrain(
+  deps: V3SupervisorDeps,
+  status: V3ContainerStatus,
+  timeoutMs = V5_RECYCLE_DRAIN_TIMEOUT_MS,
+  options: RuntimeRecycleDrainRequestOptions = {},
+): Promise<RuntimeRecycleDrainResult> {
+  const bridgeSecret = deps.bridgeSecret;
+  if (!bridgeSecret) return "failed";
+  return isRemoteHost(status.hostId, deps.selfHostId)
+    ? requestRemoteRuntimeRecycleDrain(bridgeSecret, status, timeoutMs, options)
+    : requestLocalRuntimeRecycleDrain(bridgeSecret, status, timeoutMs, options);
 }
 
 /**
@@ -439,23 +376,23 @@ export function buildReadinessOpts(opts: EnsureRunningOptions): WaitContainerRea
 /**
  * runtimeStale 判定结果。stale=是否需要回收;reasons 供日志(泛化自旧 stale-image)。
  */
-interface RuntimeStaleResult {
+export interface RuntimeStaleResult {
   stale: boolean;
   reasons: string[];
 }
 
 /**
- * desired runtime 三元组(makeV3EnsureRunning 闭包 setup 时从 deps.runtimeTuple 一次性算出)。
+ * desired runtime 三元组(makeV3EnsureRunning 闭包 setup 或 idleSweep tick 时从 deps.runtimeTuple 派生)。
  * 纯字符串派生,无 IO —— bootHash/imageId 直取,release 取 releasePath 的 basename。
  * 昂贵的 bundle 全量校验在 index.ts 启动期做,这里只消费其结果。
  */
-interface DesiredRuntime {
+export interface DesiredRuntime {
   imageId?: string;
   release?: string;
   bootHash?: string;
 }
 
-function deriveDesiredRuntime(deps: V3SupervisorDeps): DesiredRuntime {
+export function deriveDesiredRuntime(deps: V3SupervisorDeps): DesiredRuntime {
   // M1 v3 channel stale 污染根治:runtime tuple 是 v5-only 热生效机制。**非 v5 实际 channel**
   // (OC_RUNTIME_CHANNEL != v5,含 v3 休眠路径)一律忽略 imageId/release/bootHash,退回旧语义纯
   // tag imageStale(computeRuntimeStale 见 desired 三字段全空 → tag 回落)。
@@ -485,7 +422,7 @@ function deriveDesiredRuntime(deps: V3SupervisorDeps): DesiredRuntime {
  *
  * desired 三字段全空(v3 常态 / 未配 tuple)→ 退化为纯 tag imageStale,行为逐字节同旧。
  */
-function computeRuntimeStale(
+export function computeRuntimeStale(
   status: V3ContainerStatus,
   deps: V3SupervisorDeps,
   desired: DesiredRuntime,
@@ -563,6 +500,101 @@ function bundleRevOfStatus(status: V3ContainerStatus): string | undefined {
  *     等 idleSweep 清,实测会让用户在 docker exit / SIGKILL 等场景下卡几分钟。现在统一
  *     直接清旧 row 重 provision,体感冷启 5-8s,且当前 deps.image 重建保证滚动升级生效。
  */
+/** INV-3 (R6.11 §13.3): 用户有未结束的 agent_migrations 行时禁止走 reuse/provision,短窗口重试。 */
+async function assertNoOpenMigrationForUser(uidBig: bigint, pool: V3SupervisorDeps["pool"]): Promise<void> {
+  let openMig: OpenMigrationSummary | null;
+  try {
+    openMig = await findOpenByUser(uidBig, pool as unknown as QueryRunner);
+  } catch {
+    throw new ContainerUnreadyError(RETRY_AFTER_PROVISIONING_SEC, "supervisor_error");
+  }
+  if (openMig !== null) {
+    throw new ContainerUnreadyError(2, "migration_in_progress");
+  }
+}
+
+async function resolveNonForcedStaleDrain(
+  deps: V3SupervisorDeps,
+  status: V3ContainerStatus,
+  uid: number,
+  staleReasons: string[],
+  drainRuntime: typeof requestRuntimeRecycleDrain,
+): Promise<boolean> {
+  const drainResult = await drainRuntime(deps, status);
+  if (drainResult === "accepted") return true;
+  console.warn("[v3ensureRunning] stale-image recycle deferred", {
+    uid,
+    reason: drainResult === "busy" ? "active_turn" : "drain_failed",
+    staleReasons,
+  });
+  return false;
+}
+
+async function checkRetiringDrainGateForEnsure(
+  deps: V3SupervisorDeps,
+  status: V3ContainerStatus,
+  ownerToken: string,
+  customDrainHook: EnsureRunningOptions["requestRuntimeRecycleDrain"],
+): Promise<"confirmed_retired" | "busy" | "unconfirmed"> {
+  if (customDrainHook) {
+    const res = await customDrainHook(deps, status);
+    if (res === "busy") return "busy";
+    return res === "accepted" ? "confirmed_retired" : "unconfirmed";
+  }
+  let meta: RuntimeRecycleDrainResponseMeta | undefined;
+  const retireRes = await requestRuntimeRecycleDrain(deps, status, undefined, {
+    ownerToken,
+    mode: "retire",
+    onResponseMeta: (m) => { meta = m; },
+  });
+  if (retireRes === "accepted") {
+    return !meta?.truncated && meta?.retired === true ? "confirmed_retired" : "unconfirmed";
+  }
+  if (retireRes === "busy") return "busy";
+  if (meta?.truncated || meta?.httpStatus !== 503) return "unconfirmed";
+
+  let prepMeta: RuntimeRecycleDrainResponseMeta | undefined;
+  const prepRes = await requestRuntimeRecycleDrain(deps, status, undefined, {
+    ownerToken,
+    mode: "prepare",
+    onResponseMeta: (m) => { prepMeta = m; },
+  });
+  if (prepRes === "busy") return "busy";
+  if (prepRes !== "accepted" || prepMeta?.truncated || !prepMeta?.supportsRetire) return "unconfirmed";
+
+  let secondMeta: RuntimeRecycleDrainResponseMeta | undefined;
+  const secondRetire = await requestRuntimeRecycleDrain(deps, status, undefined, {
+    ownerToken,
+    mode: "retire",
+    onResponseMeta: (m) => { secondMeta = m; },
+  });
+  if (secondRetire === "busy") return "busy";
+  return secondRetire === "accepted" && !secondMeta?.truncated && secondMeta?.retired === true
+    ? "confirmed_retired"
+    : "unconfirmed";
+}
+
+async function convergeRetiringStatusOrThrow(
+  deps: V3SupervisorDeps,
+  status: V3ContainerStatus,
+  customDrainHook: EnsureRunningOptions["requestRuntimeRecycleDrain"],
+): Promise<void> {
+  let outcome: Awaited<ReturnType<typeof convergeRetiringContainerNonForce>>;
+  try {
+    outcome = await convergeRetiringContainerNonForce(deps, status, (ownerToken) =>
+      checkRetiringDrainGateForEnsure(deps, status, ownerToken, customDrainHook),
+    );
+  } catch {
+    throw new ContainerUnreadyError(RETRY_AFTER_PROVISIONING_SEC, "supervisor_error");
+  }
+  if (outcome === "migration_blocked") {
+    throw new ContainerUnreadyError(2, "migration_in_progress");
+  }
+  if (outcome !== "converged" && outcome !== "already_vanished") {
+    throw new ContainerUnreadyError(2, "starting");
+  }
+}
+
 export function makeV3EnsureRunning(
   deps: V3SupervisorDeps,
   options: EnsureRunningOptions = {},
@@ -570,21 +602,9 @@ export function makeV3EnsureRunning(
   host: string;
   port: number;
   containerId: number;
-  /**
-   * 本次 ensureRunning 是否走了 provision 分支。
-   * - true:容器在本次调用中被 provision(冷启)
-   * - false:命中 status='running',直接复用
-   *
-   * 注意:这是"本次调用"语义,**不是**"用户是否经历过冷启"。
-   * 例如 provision 成功但 readiness 超时 → 4503 → 用户重连 → 本次 ensure 命中 running
-   * 这种情况下 coldStart=false,但用户实际经历了冷启(漏标 trade-off,见
-   * admin/metrics.ts wsBridgeTtft help 文档)。
-   */
+  /** 本次调用是否走了 provision 冷启分支(非用户全链路体感冷启;见 wsBridgeTtft 文档)。 */
   coldStart: boolean;
-  /**
-   * 容器实际跑的 platform bundle rev(label `bundle_rev`;见 bundleRevOfStatus)。
-   * bridge 阶段 B 用它按 rev 读 seed 声明推导计费模型;缺失 → flag 开启时 fail-closed 拒帧。
-   */
+  /** 容器实际运行的 platform bundle rev(label `bundle_rev`);阶段 B 用于推导计费模型。 */
   bundleRev?: string;
   tunnel?: { hostId: string; containerInternalId: string; nodeAgent: NodeAgentTarget };
 }> {
@@ -606,54 +626,34 @@ export function makeV3EnsureRunning(
     bundleRev?: string;
     tunnel?: { hostId: string; containerInternalId: string; nodeAgent: NodeAgentTarget };
   }> {
-    // metrics:成功 return 时 observe;throw 路径不计(避免拉偏 latency 分布)。
     const ensureStartedAt = Date.now();
-    // bigint → number,显式 guard(>2^53 不会发生,MVP 用户量 < 1k,但守住)
     if (uidBig <= 0n || uidBig > BigInt(Number.MAX_SAFE_INTEGER)) {
       throw new ContainerUnreadyError(60, "invalid_uid");
     }
     const uid = Number(uidBig);
+    await assertNoOpenMigrationForUser(uidBig, deps.pool);
 
-    // 0) INV-3 (R6.11 §13.3) — open-migration reader gate。
-    //    用户上有未结束的 agent_migrations ledger 行 → 任何 reuse 探活 / cold-start
-    //    fallback 都不准进 docker / scheduler;直接 ContainerUnreadyError
-    //    reason='migration_in_progress' retryAfterSec=2(迁移是短窗口)。
-    //
-    //    放在 uid range guard 之后:guard 防 `<=0n` / 超 MAX_SAFE_INTEGER 的非法 uid,
-    //    findOpenByUser 拼参数前先过完 guard。
-    //    放在 getV3ContainerStatus 之前:防 reuse 路径 + provision 路径双重绕开。
-    //
-    //    失败语义:findOpenByUser 抛(DB 不可达 / 临时故障)→ supervisor_error,
-    //    与下方 getV3ContainerStatus catch 同语义,前端按 RETRY_AFTER_PROVISIONING_SEC 重试。
-    //
-    //    INV-4 在 getV3ContainerStatus SELECT 里加 NOT EXISTS 是配套保险 — 单独防"误把
-    //    被迁移行当 reuse 候选";不是 race-safe 的完整 guard(若 INV-3 之后 status race 变 null,
-    //    仍会落到 scheduler/provision 路径)。真闸门只有 INV-3,详见 v3supervisor.ts:getV3ContainerStatus。
-    let openMig: OpenMigrationSummary | null;
-    try {
-      openMig = await findOpenByUser(uidBig, deps.pool as unknown as QueryRunner);
-    } catch {
-      throw new ContainerUnreadyError(RETRY_AFTER_PROVISIONING_SEC, "supervisor_error");
-    }
-    if (openMig !== null) {
-      throw new ContainerUnreadyError(2, "migration_in_progress");
-    }
-
-    // 1) 当前态
+    // 1) 当前态(若在途后台滚动正在停止该容器,短重试等待其收敛 vanished 后重建)
     let status: V3ContainerStatus | null;
     try {
       status = await getV3ContainerStatus(deps, uid);
     } catch {
-      // DB 错 / docker daemon 不可达 — caller 可重试;不暴露根因
       throw new ContainerUnreadyError(RETRY_AFTER_PROVISIONING_SEC, "supervisor_error");
     }
+    if (status && isContainerStopInFlight(status.containerId)) {
+      throw new ContainerUnreadyError(2, "starting");
+    }
+    if (
+      status
+      && status.state !== "provisioning"
+      && (status.retiring === true || isContainerStopTainted(status.containerId))
+    ) {
+      await convergeRetiringStatusOrThrow(deps, status, options.requestRuntimeRecycleDrain);
+      status = null;
+    }
 
-    // runtime 滚动回收(泛化自旧 imageStale,plan §1.4):运行中容器 image_id / release /
-    // boot_hash 任一 != desired → 视作过期,不复用,落到下方 (2b) stopAndRemove + 用 deps.image +
-    // 当前 tuple 重建。根治"存量长活容器一直跑旧镜像/旧源码/旧 entrypoint-seed,要等 idle 回收
-    // 或 crash 才换新版"的问题。desired 三元组全空(v3 常态)→ 退化为旧 tag imageStale,行为同旧。
-    // v5 只以 turn-drain 结果决定是否回收:WS 最近有活动不等于正在跑 turn,不能让长连
-    // 用户永久停在旧 runtime；drain 的 ingress/session/durable 三闸会保护真实在途工作。
+    // runtime 滚动回收(plan §1.4):image_id / release / boot_hash 任一 != desired 视作过期,
+    // v5 经 drain 三闸确认无在途工作后落 (2b) stopAndRemove + 新版重建。
     const runtimeStale = status
       ? computeRuntimeStale(status, deps, desiredRuntime)
       : { stale: false, reasons: [] as string[] };
@@ -670,8 +670,6 @@ export function makeV3EnsureRunning(
         runtimeStale.reasons.push(`synthetic_eval ${overlayState.reason}`);
       }
     }
-    // 变量名保留 recycleStaleImage + 日志保留 "stale-image" 字样(兼容既有 grep / 告警规则);
-    // 新增 staleReasons 字段承载泛化后的具体原因(image_id/release/boot_hash)。
     let recycleStaleImage = runtimeStale.stale;
     if (runtimeStale.stale && applyV5StalePolicy) {
       const force = options.forceStaleImageRecycle
@@ -690,15 +688,13 @@ export function makeV3EnsureRunning(
           );
         }
       } else if (!force && status) {
-        const drainResult = await drainRuntime(deps, status);
-        if (drainResult !== "accepted") {
-          recycleStaleImage = false;
-          console.warn("[v3ensureRunning] stale-image recycle deferred", {
-            uid,
-            reason: drainResult === "busy" ? "active_turn" : "drain_failed",
-            staleReasons: runtimeStale.reasons,
-          });
-        }
+        recycleStaleImage = await resolveNonForcedStaleDrain(
+          deps,
+          status,
+          uid,
+          runtimeStale.reasons,
+          drainRuntime,
+        );
       } else if (force) {
         console.warn("[v3ensureRunning] forced stale-image recycle may terminate active work", {
           uid,
@@ -748,39 +744,12 @@ export function makeV3EnsureRunning(
       };
     }
 
-    // 2a-bis) provisioning —— active + cid=NULL 且 age<grace。**根治前提**:本进程所有 provision
-    //   入口(WS / media-signed / cronWake / prewarm)已汇入唯一 makeUidSingleflight(index.ts
-    //   sharedEnsureRunning),有在途 provision 时并发观察者一律 join 同一 promise、不会走到这里。
-    //   故落到本分支 ⟺ 无在途 provision ⟺ 该行是崩溃/重启残留的**孤儿**(见 getV3ContainerStatus
-    //   二分注释)。→ **短重试等待**(不 stopAndRemove):孤儿的有界自愈缓冲,重试几轮 age 过
-    //   grace → 转 'missing' → 落下方 2b stopAndRemove + 重建自愈(上界 = grace ≈ 15s,不慢愈退化)。
-    //   同时是纵深防御:万一未来出现 singleflight 覆盖不到的路径观察到真·在途行,等待也不误销毁。
+    // 2a-bis) provisioning(active + cid=NULL 且 age<grace):短重试等待,有界自愈缓冲不误销毁。
     if (status && status.state === "provisioning") {
       throw new ContainerUnreadyError(RETRY_AFTER_PROVISIONING_SEC, "provisioning");
     }
 
-    // 2b) stopped / missing —— DB row 仍 'active' 但容器不 Running:
-    //       - stopped: docker exited(典型场景:gateway 进程被 SIGKILL 时容器一起被
-    //         tear down / OOM kill / docker daemon restart / 容器内 OpenClaude 自杀)
-    //       - missing: docker inspect 404(容器被外力删了)
-    //     两态无差别处理:stopAndRemoveV3Container 把 row 翻 vanished + best-effort
-    //     docker stop+remove(stop 对 stopped 容器拿 304 / not-modified 吞掉,对
-    //     missing 容器吞 404),然后 fall through 到 (3) provision 用当前 deps.image
-    //     重建。这样保证滚动升级时旧镜像容器自然被替换成新版,且消除"stopped 永远等
-    //     idleSweep"的死锁(原 MVP 行为 — boss 2026-05-09 实测被卡几分钟才靠手动
-    //     docker start 救活)。用户多等一次冷启 (~5-8s) 但能立刻可用,而非 3s 死循环
-    //     重连等到 idleSweep。
-    //
-    //     User named volumes(主数据 / projects volume / codex auth volume 等)由
-    //     stopAndRemove **不删**,provision 复用 — 数据不丢。IP 立即被 vanished
-    //     释放,新 provision 能拿到同 host 上的新 slot(advisory lock + uniq_ac_user_id_active
-    //     防止并发 ensureRunning 留两条 active 行)。
-    //
-    //     注:cid=NULL 的 young 行(age<15s)现由上方 2a-bis 'provisioning' 分支处理
-    //     (saga 中段合法在途,等待而非销毁);只有 old(age>=15s)cid=NULL 孤儿归 'missing'
-    //     落本分支,由 stopAndRemove(对 NULL cid 提前 return,只翻 vanished 不动 docker)+ 重建自愈。
-    // imageStale(running 但镜像过期)也走这里:stopAndRemove 对 running 容器先 stop 再 remove,
-    // 然后 fall through 到 (3) 用 deps.image 重建 → 滚动升级抵达存量长活容器。
+    // 2b) stopped / missing / recycleStaleImage:翻 vanished + stop/remove(保留用户数据卷)后落 (3) 新版重建。
     if (status && (status.state === "stopped" || status.state === "missing" || recycleStaleImage)) {
       try {
         await stopAndRemoveV3Container(deps, {
@@ -792,16 +761,7 @@ export function makeV3EnsureRunning(
       }
     }
 
-    // 3) provision 新容器(无 active 行 OR 刚清掉 missing 行)
-    // B.4:注入了 containerService → 走 scheduler 挑 host + 分 IP;否则走单机 MVP(randomIp)
-    //
-    // P1b v5 local-only 硬门:v5 channel **跳过多机 schedulePlacement**。
-    //   原因(根因级,非缝补):schedulePlacement→pickBoundIp 把 self-host CIDR 硬编码成
-    //   172.30.0.0/24(v3 网段),且从全 host 池挑 host。v5 走它会拿到 172.30.x 的 boundIp +
-    //   bridgeCidr=172.30 → 与 v3 网段碰撞、且与 v5 容器实际所在的 openclaude-v5-net(172.31/16)
-    //   不一致。v5 是单机本地实例:placement 留 undefined → provisionV3Container 落 !useRemote
-    //   本地分支,用 channel-aware 的 defaultPickRandomIp(172.31)+ ocGatewayIpForChannel(172.31.0.1),
-    //   与 v3 物理隔离。provisionV3Container 内另有 useRemote+v5 的 fail-closed 兜底(纵深防御)。
+    // 3) provision 新容器(v5 单机本地实例跳过多机 schedulePlacement,避免落入 v3 172.30/24 网段)
     let placement: SchedulePlacement | undefined;
     if (deps.containerService && !isV5Channel()) {
       try {
@@ -817,7 +777,7 @@ export function makeV3EnsureRunning(
       }
     }
 
-    let provisioned;
+    let provisioned: Awaited<ReturnType<typeof provisionV3Container>>;
     try {
       provisioned = await provisionV3Container(
         deps,
@@ -827,21 +787,12 @@ export function makeV3EnsureRunning(
         placement?.bridgeCidr,
       );
     } catch (err) {
-      // 单 host 达 per-host max_containers — 正常调度压力,不告警。
-      // 观测口径已由 provisionV3Container 内 log.info("v3 per-host cap hit", ...) 承担;
-      // "全集群无可用 host"语义在上面 NodePoolUnavailableError 分支处理(同 reason 翻译,
-      // 不在此处兜底)。前端按 10s retryAfter 长重试,下次 pickHost 自然换台。
+      // 单 host 达 per-host max_containers:正常调度压力,前端按 10s retryAfter 重试换台。
       if (err instanceof SupervisorError && err.code === "HostFull") {
         throw new ContainerUnreadyError(RETRY_AFTER_HOST_FULL_SEC, "host_full");
       }
-      // Codex round 1 FAIL #4 fix:ImageNotFound 是部署级故障 — 5s 重试只会风暴
+      // ImageNotFound:部署级故障,按 host+image+hour 去重告警并隔离 host 触发异步重分发。
       if (err instanceof SupervisorError && err.code === "ImageNotFound") {
-        // 2026-04-26 enrich:加 host_id/host_name/image,dedup 升级到
-        //   image_missing:<host>:<image>:<hour-bucket> —— 原 hour-only dedup 太粗,
-        //   同小时内 host A + host B 都缺镜像只会发 1 条,丢第 2 host 信号。
-        //
-        // host_name 查 DB 是 best-effort:catch 路径不是热路径,1 次额外查可接受;
-        // 失败也不能改变控制流(否则把 ImageNotFound 变成别的异常)。
         const hostId = placement?.hostId ?? "unknown-host";
         let hostName: string = hostId;
         if (placement?.hostId) {
@@ -943,11 +894,7 @@ export function makeV3EnsureRunning(
         });
         throw new ContainerUnreadyError(RETRY_AFTER_BASELINE_MISSING_SEC, "baseline_missing");
       }
-      // m1 / R2-M5 — V5 runtime tuple 相关失败经 classifyRuntimeArtifactFailure **单一权威**分级:
-      //   - 部署级坏产物(PlatformBundleInvalid / RuntimeReleaseInvalid / RuntimePlacementInvalid)
-      //     → critical 告警 + 300s 长重试(运维修产物后自恢复)。
-      //   - current 激活中间态(RuntimeActivationInProgress)→ **不告警** + 5s 短重试(与 provisioning
-      //     同级);它是激活 saga 的正常秒级窗口,不该吃长退避 + critical。
+      // V5 runtime tuple 产物分级:部署级坏产物告警+300s 长退避;激活中间态不告警+5s 短重试。
       const artifactClass =
         err instanceof SupervisorError ? classifyRuntimeArtifactFailure(err.code) : null;
       if (artifactClass) {
@@ -969,7 +916,6 @@ export function makeV3EnsureRunning(
             errMsg: (err as SupervisorError).message,
           });
         } else {
-          // 瞬态激活窗口:provisioning 同级日志,不告警(避免激活 saga 的秒级窗口刷 critical 噪声)。
           // eslint-disable-next-line no-console
           console.warn("[v3ensureRunning] platform activation in progress — short retry (no alert)", {
             uid,
@@ -979,25 +925,12 @@ export function makeV3EnsureRunning(
         }
         throw new ContainerUnreadyError(artifactClass.retryAfterSec, artifactClass.reason);
       }
-      // v3→v5 迁移门控:该用户已迁移到 v5(migrated)或迁移进行中(migrating),v3 拒建容器。
-      // 不告警、不当"provisioning"重试(那会让用户在 stale v3 路径上死循环重试);给独立
-      // reason,路由层/前端据此把用户导向 v5(正常路径下路由 cookie 已先一步导走,此为兜底)。
       if (err instanceof SupervisorError && err.code === "MigratedToV5") {
         throw new ContainerUnreadyError(RETRY_AFTER_MIGRATED_V5_SEC, "migrated_to_v5");
       }
-      // NameConflict(同 uid 并发 provision)/ IP 池满 都让前端短重试 — 不告警。
-      // 2026-04-25 v1.0.2:之前这里完全吞错,uid=28 12 分钟死循环里 0 条 stack 可查,
-      // 排障只能瞎猜。补 console.warn 落 /var/log/openclaude.log,行为不变,只加观测。
-      // v1.0.7:加 host_uuid / bound_ip 字段,排障时能直接定位是哪台 host 出问题。
       const errCode =
         err instanceof SupervisorError ? err.code : (err as { code?: string } | null)?.code;
       const errMsg = err instanceof Error ? err.message : String(err);
-      // v1.0.7:TransientHostFault(远端 docker run "Address already in use" 类) →
-      // 把 host 标 cooldown,下次 5s 重连 nodeScheduler 自然换台。
-      // 单进程内存即可,不持久化(重启自然清,失败 host 会被自然探测重新进 cooldown)。
-      // v1.0.8:扩到 RemoteContractViolation(node-agent 协议违约 — 同 host
-      // 60s 内必然继续撞)。VOL_CREATE_FAIL 由 wrapDockerError 已归为
-      // TransientHostFault,无需在此重复列出。
       if (
         err instanceof SupervisorError &&
         (err.code === "TransientHostFault" || err.code === "RemoteContractViolation") &&

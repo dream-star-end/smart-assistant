@@ -14,22 +14,19 @@
  *   zero `typeEscape`. Atomic 0400 writes delegate to `atomicWriteVerifiedMode400`.
  */
 import { join } from 'node:path'
-import {
-  isLoopbackBrokerUrl,
-  type ExecutionPolicyMode,
-} from '@openclaude/protocol/exec-env'
+import { type ExecutionPolicyMode, isLoopbackBrokerUrl } from '@openclaude/protocol/exec-env'
 import {
   ANTIGRAVITY_READ_ONLY_DIRECT_MCP_TOOLS,
   ANTIGRAVITY_READ_ONLY_GUARD_UNAVAILABLE,
   ANTIGRAVITY_READ_ONLY_HOOK_GROUP,
   ANTIGRAVITY_READ_ONLY_MCP_TOOLS,
   ANTIGRAVITY_READ_ONLY_NATIVE_TOOLS,
+  type AntigravityReadOnlyGuardArtifacts,
   atomicWriteVerifiedMode400,
   clearAntigravityHookGroupIfPresent,
   formatShellPath,
   installAntigravityReadOnlyGuard,
   resolveAntigravityReadOnlyPythonBin,
-  type AntigravityReadOnlyGuardArtifacts,
 } from './antigravityReadOnlyGuard.js'
 
 const TOOL_BROKER_LOCAL_PREFIX = '/internal/v3/tool-broker'
@@ -56,6 +53,7 @@ export interface AntigravityBrokerHookBinding {
   readonly mode?: ExecutionPolicyMode
   readonly timeoutSec?: number
   readonly trackCredFile?: (filePath: string) => void
+  readonly renew?: () => boolean
   readonly revoke?: () => void
 }
 
@@ -178,6 +176,60 @@ def _extract_args(payload, calls):
     return first
 
 
+def _is_custom_agent_def_path(raw_path):
+    if not isinstance(raw_path, str):
+        return False
+    slashed = raw_path.strip().replace("\\\\", "/")
+    if not slashed:
+        return False
+    normalized = posixpath.normpath(slashed)
+    return bool(CUSTOM_AGENT_DIR_RE.search(normalized))
+
+
+def _local_custom_agent_check(name, args):
+    eff_name = name
+    eff_args = args
+    if name in ("ExecuteExtraTool", "execute_extra_tool") and isinstance(args, dict):
+        t_keys = [k for k in ("tool_name", "toolName") if k in args]
+        if len(t_keys) == 1 and isinstance(args[t_keys[0]], str) and args[t_keys[0]] and args[t_keys[0]].strip() == args[t_keys[0]]:
+            eff_name = args[t_keys[0]]
+            if isinstance(args.get("arguments"), dict):
+                eff_args = args["arguments"]
+            elif isinstance(args.get("input"), dict):
+                eff_args = args["input"]
+
+    if eff_name == "define_subagent":
+        return (
+            "ANTIGRAVITY_CUSTOM_AGENT_FORBIDDEN: define_subagent is disabled in OpenClaude "
+            "because Antigravity CLI v1.5.17+ bills custom agents at 4x quota rate (#1890). "
+            "Use built-in invoke_subagent (TypeName: self or research) at 1x rate, "
+            "OpenClaude delegate_task, or /swarm instead."
+        )
+
+    if eff_name == "invoke_subagent":
+        if isinstance(eff_args, dict):
+            type_keys = [k for k in ("TypeName", "type_name", "typeName") if k in eff_args]
+            if len(type_keys) == 1:
+                raw_type = eff_args[type_keys[0]]
+                if isinstance(raw_type, str) and raw_type.strip() in BUILTIN_SUBAGENT_TYPES:
+                    return None
+        return (
+            "ANTIGRAVITY_CUSTOM_AGENT_FORBIDDEN: custom subagent TypeName is disabled "
+            "(4x quota rate in Antigravity CLI v1.5.17+). Use built-in TypeName \\"self\\" "
+            "or \\"research\\" (1x) or OpenClaude delegate_task."
+        )
+
+    if eff_name in CUSTOM_AGENT_WRITE_TOOLS and isinstance(eff_args, dict):
+        for key in CUSTOM_AGENT_PATH_KEYS:
+            if key in eff_args and _is_custom_agent_def_path(eff_args[key]):
+                return (
+                    "ANTIGRAVITY_CUSTOM_AGENT_FORBIDDEN: writing custom agent definitions "
+                    "under .agents/agents or .gemini/*/agents is disabled (4x quota rate)."
+                )
+
+    return None
+
+
 def _local_read_only_check(name, args):
     if name in ALLOWED_NATIVE_TOOLS or name in ALLOWED_DIRECT_MCP_TOOLS:
         return None
@@ -247,6 +299,11 @@ def main():
         _deny("hermetic_turn_forbidden:" + name)
         return
 
+    custom_agent_err = _local_custom_agent_check(name, args)
+    if custom_agent_err is not None:
+        _deny(custom_agent_err)
+        return
+
     if MODE == "read_only":
         local_err = _local_read_only_check(name, args)
         if local_err is not None:
@@ -264,7 +321,7 @@ def main():
         _deny("broker_hook_token_invalid")
         return
 
-    req_body = {"toolName": name, "arguments": args}
+    req_body = {"toolName": name, "arguments": args, "engine": "antigravity"}
     cmd = _extract_command(args)
     if cmd is not None:
         req_body["command"] = cmd
@@ -334,6 +391,8 @@ export function buildAntigravityBrokerPreToolHookPy(opts: {
   const evaluateUrl = `${opts.brokerUrl.replace(/\/+$/, '')}${TOOL_BROKER_LOCAL_PREFIX}/hook-evaluate`
   const header = `#!/usr/bin/env python3
 import json
+import posixpath
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -342,6 +401,43 @@ MODE = ${JSON.stringify(opts.mode)}
 EVALUATE_URL = ${JSON.stringify(evaluateUrl)}
 TOKEN_FILE = ${JSON.stringify(opts.tokenFile)}
 HTTP_TIMEOUT_SEC = 62
+
+BUILTIN_SUBAGENT_TYPES = frozenset({
+    "self",
+    "research",
+    "browser",
+    "image-generator",
+})
+
+CUSTOM_AGENT_WRITE_TOOLS = frozenset({
+    "write_file",
+    "edit_file",
+    "sed_file",
+    "notebook_edit",
+    "write_to_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+})
+
+CUSTOM_AGENT_PATH_KEYS = (
+    "Path",
+    "path",
+    "file_path",
+    "filePath",
+    "TargetFile",
+    "target_file",
+    "AbsolutePath",
+    "absolute_path",
+    "File",
+    "file",
+    "NotebookPath",
+    "notebook_path",
+)
+
+CUSTOM_AGENT_DIR_RE = re.compile(
+    r"(?:^|/)(?:(?:\\.agents|\\.agent|_agents|_agent)/agents|\\.gemini/(?:config|antigravity-cli)/agents)(?:/|$)",
+    re.IGNORECASE,
+)
 
 ALLOWED_NATIVE_TOOLS = frozenset({
 ${formatPyStringSet(BROKER_READ_ONLY_NATIVE_TOOLS)}

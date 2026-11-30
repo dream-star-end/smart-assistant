@@ -45,6 +45,7 @@ export interface RemoteDriverRegistryEntry {
   readonly authorityEngine: RemoteDriverAuthorityEngine
   readonly driverVersion: string
   readonly module: string
+  readonly helperModules: readonly string[]
   readonly runnerMode: string
   readonly slice: string
   readonly sliceMemoryMiB: number
@@ -100,6 +101,49 @@ export function computeRemoteCoreDigest(coreDir = join(defaultAgentRemoteRoot(),
   })
 }
 
+export function computeRemoteDriverDigest(
+  agentRoot: string,
+  entry: {
+    readonly driverId: string
+    readonly module: string
+    readonly helperModules?: readonly string[]
+  },
+): { readonly driverPath: string; readonly driverDigest: string } {
+  const driversDir = resolve(agentRoot, 'drivers')
+  const driverPath = resolve(agentRoot, entry.module)
+  need(dirname(driverPath) === driversDir, 'REMOTE_DRIVER_PATH_ESCAPED')
+  const entrySha = fileSha256Regular(driverPath, 1024 * 1024)
+  const helpers = entry.helperModules ?? []
+  if (helpers.length === 0) {
+    return { driverPath, driverDigest: entrySha }
+  }
+  const listing: Record<string, string> = { [entry.module]: entrySha }
+  for (const helperRel of [...new Set(helpers)].sort()) {
+    const helperPath = resolve(agentRoot, helperRel)
+    need(dirname(helperPath) === driversDir, 'REMOTE_DRIVER_PATH_ESCAPED')
+    listing[helperRel] = fileSha256Regular(helperPath, 1024 * 1024)
+  }
+  const driverDigest = remoteCanonicalSha256({
+    version: REMOTE_DRIVER_PROTOCOL_VERSION,
+    driverId: entry.driverId,
+    driverFiles: listing,
+  })
+  return { driverPath, driverDigest }
+}
+
+function parseHelperModules(rawHelpers: unknown, moduleRel: string): string[] {
+  if (rawHelpers === undefined) return []
+  need(
+    Array.isArray(rawHelpers) &&
+      rawHelpers.length >= 1 &&
+      rawHelpers.length <= 16 &&
+      rawHelpers.every((h) => typeof h === 'string' && MODULE_REL_RE.test(h) && h !== moduleRel) &&
+      new Set(rawHelpers).size === rawHelpers.length,
+    'REMOTE_REGISTRY_ENTRY_INVALID',
+  )
+  return [...(rawHelpers as string[])]
+}
+
 export function loadRemoteDriverRegistry(
   registryPath = defaultRemoteDriverRegistryPath(),
 ): ReadonlyMap<string, RemoteDriverRegistryEntry> {
@@ -127,53 +171,40 @@ export function loadRemoteDriverRegistry(
   need(keys.length >= 1 && keys.length <= 32)
 
   const out = new Map<string, RemoteDriverRegistryEntry>()
-  const driversDir = resolve(agentRoot, 'drivers')
   for (const key of keys) {
     const raw = driversRaw[key]
     need(raw && typeof raw === 'object' && !Array.isArray(raw), 'REMOTE_REGISTRY_ENTRY_INVALID')
     const e = raw as Record<string, unknown>
     need(
       e.driverId === key &&
-        typeof e.driverId === 'string' &&
-        ENGINE_ID_RE.test(e.driverId) &&
-        typeof e.engineId === 'string' &&
-        ENGINE_ID_RE.test(e.engineId) &&
-        typeof e.authorityEngine === 'string' &&
-        AUTHORITY_ENGINES.has(e.authorityEngine as RemoteDriverAuthorityEngine) &&
-        typeof e.driverVersion === 'string' &&
-        e.driverVersion.length > 0 &&
-        e.driverVersion.length <= 64 &&
-        typeof e.module === 'string' &&
-        MODULE_REL_RE.test(e.module) &&
-        typeof e.runnerMode === 'string' &&
-        e.runnerMode.length > 0 &&
-        typeof e.slice === 'string' &&
-        SLICE_RE.test(e.slice) &&
-        Array.isArray(e.roles) &&
-        e.roles.every((r) => typeof r === 'string' && ALLOWED_ROLES.has(r)),
+        typeof e.driverId === 'string' && ENGINE_ID_RE.test(e.driverId) &&
+        typeof e.engineId === 'string' && ENGINE_ID_RE.test(e.engineId) &&
+        typeof e.authorityEngine === 'string' && AUTHORITY_ENGINES.has(e.authorityEngine as RemoteDriverAuthorityEngine) &&
+        typeof e.driverVersion === 'string' && e.driverVersion.length > 0 && e.driverVersion.length <= 64 &&
+        typeof e.module === 'string' && MODULE_REL_RE.test(e.module) &&
+        typeof e.runnerMode === 'string' && e.runnerMode.length > 0 &&
+        typeof e.slice === 'string' && SLICE_RE.test(e.slice) &&
+        Array.isArray(e.roles) && e.roles.every((r) => typeof r === 'string' && ALLOWED_ROLES.has(r)),
       'REMOTE_REGISTRY_ENTRY_INVALID',
     )
     for (const numField of [
-      'sliceMemoryMiB',
-      'sliceTasksMax',
-      'appMemoryMiB',
-      'socketMemoryMiB',
-      'probeMemoryMiB',
-      'headroomMiB',
-      'profileMaxLanes',
+      'sliceMemoryMiB', 'sliceTasksMax', 'appMemoryMiB', 'socketMemoryMiB',
+      'probeMemoryMiB', 'headroomMiB', 'profileMaxLanes',
     ] as const) {
       const val = e[numField]
       need(typeof val === 'number' && Number.isSafeInteger(val) && val > 0, 'REMOTE_REGISTRY_RESOURCE_INVALID')
     }
-    const driverPath = resolve(agentRoot, e.module)
-    need(dirname(driverPath) === driversDir, 'REMOTE_DRIVER_PATH_ESCAPED')
-    const driverDigest = fileSha256Regular(driverPath, 1024 * 1024)
+    const helperModules = parseHelperModules(e.helperModules, e.module as string)
+    const { driverPath, driverDigest } = computeRemoteDriverDigest(agentRoot, {
+      driverId: e.driverId as string, module: e.module as string, helperModules,
+    })
     out.set(e.driverId, Object.freeze({
       driverId: e.driverId,
       engineId: e.engineId,
       authorityEngine: e.authorityEngine as RemoteDriverAuthorityEngine,
       driverVersion: e.driverVersion,
       module: e.module,
+      helperModules: Object.freeze(helperModules),
       runnerMode: e.runnerMode,
       slice: e.slice,
       sliceMemoryMiB: e.sliceMemoryMiB as number,

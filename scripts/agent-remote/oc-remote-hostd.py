@@ -288,7 +288,7 @@ def codex_execution_snapshot(codex_home, exe_path, models):
                 raise ValueError('CODEX_SNAPSHOT_UNAVAILABLE')
             native_sha = digest.hexdigest()
         finally: os.close(fd)
-        controller_sha = hashlib.sha256(read(pathlib.Path(__file__).resolve().with_name('codex-host-controller.py'), 256 * 1024)).hexdigest()
+        controller_sha = hashlib.sha256(read(pathlib.Path(__file__).resolve().parent / 'drivers' / 'codex.py', 256 * 1024)).hexdigest()
         return {'version': 1, 'modelList': [m['native'] for m in models], 'modelCatalog': {'models': selected},
                 'cliSha256': cli_sha, 'nativeSha256': native_sha, 'controllerSha256': controller_sha}, None
     except (OSError, ValueError, KeyError, TypeError):

@@ -1,4 +1,9 @@
-/** Versioned remote execution identity. Legacy CC and Codex v1 wire bytes remain unchanged. */
+/**
+ * Versioned remote execution identity.
+ * Legacy `cc5-interactive-v1` and `codex-app-server-v1` tracks are retired for new execution
+ * (OCV5-928), but their wire parsers remain read-only compatible for historical DB rows and
+ * billing journal recovery.
+ */
 import { type Cc5ExecutionBackend, isCc5BackendAuthority, parseCc5ExecutionBackend } from './cc5Backend.js'
 import {
   REMOTE_DRIVER_BACKEND,
@@ -12,7 +17,9 @@ import {
 
 export { REMOTE_DRIVER_CHILD_SESSION_KEY_RE, isRemoteDriverChildSessionKey }
 
+/** @deprecated Retired legacy track (OCV5-928). Retained for historical read-only deserialization. */
 export const CODEX_REMOTE_BACKEND = 'codex-app-server-v1' as const
+/** @deprecated Retired legacy track (OCV5-928). Retained for historical read-only deserialization. */
 export interface CodexExecutionBackend {
   readonly kind: typeof CODEX_REMOTE_BACKEND
   readonly version: 1
@@ -26,6 +33,13 @@ export type RemoteExecutionBackend =
   | Cc5ExecutionBackend
   | CodexExecutionBackend
   | RemoteDriverExecutionBackend
+
+/** Returns true when a deserialized executionBackend belongs to a retired legacy v1 track. */
+export function isRetiredLegacyRemoteBackend(
+  backend: RemoteExecutionBackend | undefined,
+): boolean {
+  return backend !== undefined && backend.kind !== REMOTE_DRIVER_BACKEND
+}
 
 export function parseCodexExecutionBackend(raw: unknown): CodexExecutionBackend {
   const b = raw as CodexExecutionBackend

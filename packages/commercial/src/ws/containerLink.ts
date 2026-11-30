@@ -8,11 +8,7 @@ import { WebSocket, type RawData } from "ws";
 import { getDispatchByLogicalKey, type Queryable } from "../dispatch/turnDispatchStore.js";
 import { CONTAINER_ATTEST_FRAME_TYPE } from "./userChatBridgeTypes.js";
 import { renewContainerLinkLease } from "./containerLinkStore.js";
-import {
-  notifyDetachedContainerLinkPeers,
-  registerContainerLinkHelloSessions,
-  serializePreparedHelloFrame,
-} from "./containerLinkBrowserPresence.js";
+import { extractContainerLinkFrameSession as extractFrameSessionScope, notifyDetachedContainerLinkPeers, registerContainerLinkHelloSessions, serializePreparedHelloFrame } from "./containerLinkBrowserPresence.js";
 
 export const CONTAINER_LINK_HELLO_PREPARE_TIMEOUT_MS = 5_000;
 export const CONTAINER_LINK_SEND_QUEUE_TIMEOUT_MS = 15_000;
@@ -37,23 +33,6 @@ type Stream = {
   wireSent?: boolean;
   boundAtMs?: number;
 };
-
-function extractFrameSessionScope(frame: Wire | null): string | null {
-  if (!frame) return null;
-  if (typeof frame.peer?.id === "string" && frame.peer.id) return frame.peer.id;
-  if (typeof frame.sessionId === "string" && frame.sessionId) return frame.sessionId;
-  if (typeof frame.owner?.clientSessionId === "string" && frame.owner.clientSessionId) {
-    return frame.owner.clientSessionId;
-  }
-  if (typeof frame.owner?.peer?.id === "string" && frame.owner.peer.id) return frame.owner.peer.id;
-  if (typeof frame.sessionKey === "string" && frame.sessionKey) {
-    const idx = frame.sessionKey.lastIndexOf(":");
-    return idx >= 0 && idx + 1 < frame.sessionKey.length
-      ? frame.sessionKey.slice(idx + 1)
-      : frame.sessionKey;
-  }
-  return null;
-}
 
 class ContainerLinkPrepareTimeoutError extends Error {
   readonly isPrepareTimeout = true;

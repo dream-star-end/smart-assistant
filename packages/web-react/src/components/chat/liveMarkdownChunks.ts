@@ -25,17 +25,21 @@ export const LIVE_CHUNK_MIN_CHARS = 1200;
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
 const NOT_A_FRESH_BLOCK = /^(?:\s|[-*+](?:\s|$)|\d{1,9}[.)](?:\s|$)|\||>|\[[^\]]*\]:|\$\$|\\\[)/;
 const DEFINITIONS = /^ {0,3}\[[^\]\n]+\]:/m;
-/** Stateful rich fences (user choices, iframes): must never be remounted by a re-partition. Matched
- * anywhere (inside quotes, list items, any indent) on purpose: a false positive only keeps chunks. */
-const STATEFUL_FENCE = /(?:`{3,}|~{3,})\s*(?:options|ui|html|htmlpreview)\b/i;
+/** Stateful rich blocks (user choices, iframes, collapsible details): must never be remounted by a
+ * re-partition. Matched anywhere (inside quotes, list items, any indent) on purpose: a false positive
+ * only keeps chunks. */
+const DET_HEAD = "<details(?:\\s[^<>]*)?>(?:[ \\t]*(?:\\r?\\n|$)|[ \\t]*<summary\\b)";
+const STATEFUL_BLOCK = new RegExp(`(?:\`{3,}|~{3,})\\s*(?:options|ui|html|htmlpreview)\\b|(?:^|\\n)[ \\t>]*${DET_HEAD}`, "i");
+const DETAILS_OPEN = new RegExp(`^(?: {0,3}(?:>[ \\t]?)*)? {0,3}${DET_HEAD}`, "i");
+const DETAILS_CLOSE = /<\/details\s*>/gi;
 
 export function hasMarkdownDefinitions(text: string): boolean {
   return DEFINITIONS.test(text);
 }
 
-/** Whether `text` holds a stateful rich block (option card, Intelligent UI, HTML preview). */
+/** Whether `text` holds a stateful rich block (option card, Intelligent UI, HTML preview, `<details>`). */
 export function hasStatefulBlock(text: string): boolean {
-  return STATEFUL_FENCE.test(text);
+  return STATEFUL_BLOCK.test(text);
 }
 
 /**
@@ -43,74 +47,86 @@ export function hasStatefulBlock(text: string): boolean {
  * paragraph (`tick` = length of the open backtick run, 0 = none). Returns the text outside code
  * and the run still open at the end of the line.
  */
-function outsideInlineCode(line: string, tick: number): { bare: string; tick: number } {
+function outsideInlineCode(line: string, tick: number): [string, number] {
   let bare = "";
   let i = 0;
   while (i < line.length) {
     if (line[i] !== "`") {
-      if (tick === 0) bare += line[i];
+      if (!tick) bare += line[i];
       i++;
       continue;
     }
     let j = i;
     while (j < line.length && line[j] === "`") j++;
     const run = j - i;
-    if (tick === 0) tick = run;
+    if (!tick) tick = run;
     else if (run === tick) tick = 0;
     i = j;
   }
-  return { bare, tick };
+  return [bare, tick];
 }
 
-type MathState = { dollar: boolean; bracket: boolean };
+// [dollarMath, bracketMath, detailsDepth]
+type BlockState = [boolean, boolean, number];
+const count = (s: string, re: RegExp) => s.match(re)?.length ?? 0;
 
-function stepMath(state: MathState, bare: string): void {
-  if ((bare.match(/\$\$/g) ?? []).length % 2 === 1) state.dollar = !state.dollar;
-  if (state.dollar) return;
-  const opens = (bare.match(/\\\[/g) ?? []).length;
-  const closes = (bare.match(/\\\]/g) ?? []).length;
-  if (!state.bracket && opens > closes) state.bracket = true;
-  else if (state.bracket && closes > 0 && closes >= opens) state.bracket = false;
+function stepBlockState(s: BlockState, bare: string): void {
+  if (count(bare, /\$\$/g) & 1) s[0] = !s[0];
+  if (!s[0]) {
+    const o = count(bare, /\\\[/g);
+    const c = count(bare, /\\\]/g);
+    if (!s[1] && o > c) s[1] = true;
+    else if (s[1] && c > 0 && c >= o) s[1] = false;
+  }
+  if (!s[0] && !s[1]) {
+    if (DETAILS_OPEN.test(bare)) s[2] += 1;
+    const dc = count(bare, DETAILS_CLOSE);
+    if (dc) s[2] = Math.max(0, s[2] - dc);
+  }
+}
+
+function canCutBefore(
+  inBlock: boolean,
+  line: string,
+  prevBlank: boolean,
+  sawContent: boolean,
+): boolean {
+  return !inBlock && prevBlank && sawContent && line.trim() !== "" && !NOT_A_FRESH_BLOCK.test(line);
 }
 
 export function splitLiveMarkdown(text: string, minChars = LIVE_CHUNK_MIN_CHARS): string[] {
   const out: string[] = [];
   let chunkStart = 0;
   let fence: string | null = null;
-  // Display math is tracked under two readings of the same text: one that skips inline code
-  // (a backtick run may open a code span that continues over later lines) and one that ignores
-  // code spans entirely. A cut needs both to say "outside math": whenever the readings disagree
-  // (unpaired backtick, `$$` inside code) we just don't cut there — never a wrong cut.
-  const withCode: MathState = { dollar: false, bracket: false };
-  const raw: MathState = { dollar: false, bracket: false };
-  const inMath = () => withCode.dollar || withCode.bracket || raw.dollar || raw.bracket;
+  const wc: BlockState = [false, false, 0];
+  const rw: BlockState = [false, false, 0];
   let pos = 0;
   let prevBlank = false;
   let sawContent = false;
   let codeTick = 0;
   while (pos < text.length) {
     const nl = text.indexOf("\n", pos);
-    if (nl < 0) break; // last (possibly partial) line: never a cut point
+    if (nl < 0) break;
     const line = text.slice(pos, nl);
     const blank = line.trim() === "";
-    // Cut decision uses the state *before* this line: a fence opener may start a chunk.
-    if (!fence && !inMath() && !blank && prevBlank && sawContent
-      && !NOT_A_FRESH_BLOCK.test(line) && pos - chunkStart >= minChars) {
+    const inMath = wc[0] || wc[1] || rw[0] || rw[1];
+    const inBlock = Boolean(fence || inMath || wc[2] || rw[2]);
+    if (pos - chunkStart >= minChars && canCutBefore(inBlock, line, prevBlank, sawContent)) {
       out.push(text.slice(chunkStart, pos));
       chunkStart = pos;
     }
+    const fm = FENCE_OPEN.exec(line);
     if (fence) {
-      const m = FENCE_OPEN.exec(line);
-      if (m && m[1][0] === fence[0] && m[1].length >= fence.length && line.trim() === m[1]) fence = null;
-    } else if (!inMath() && FENCE_OPEN.test(line)) {
-      fence = FENCE_OPEN.exec(line)![1];
+      if (fm?.[1].startsWith(fence) && line.trim() === fm[1]) fence = null;
+    } else if (!inMath && fm) {
+      fence = fm[1];
     } else if (blank) {
-      codeTick = 0; // a code span never crosses a paragraph
+      codeTick = 0;
     } else {
-      const scanned = outsideInlineCode(line, codeTick);
-      codeTick = scanned.tick;
-      stepMath(withCode, scanned.bare);
-      stepMath(raw, line);
+      let bare: string;
+      [bare, codeTick] = outsideInlineCode(line, codeTick);
+      stepBlockState(wc, bare);
+      stepBlockState(rw, line);
     }
     if (!blank) sawContent = true;
     prevBlank = blank;

@@ -18,7 +18,7 @@ import {
   type RemoteReceiptV4,
   type TurnLease,
 } from '@openclaude/protocol'
-import { createRemoteLaneRuntime } from '../cc5ContainerRuntime.js'
+import { createRemoteLaneRuntime } from '../remoteLaneRuntimeEntry.js'
 import type { EngineEvent } from '../engine/engineEvents.js'
 import { resolveEngineRemoteContextBuilder } from '../engine/registry.js'
 import {

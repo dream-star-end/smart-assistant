@@ -254,7 +254,7 @@ describe('cgroupMemoryWorkingSet (OCV5-923)', () => {
   it('delegate 85% memory gate allows 95% raw with 30% inactive_file (65% working set) and still blocks 95% anon memory', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'oc-ws-gate-'))
     const origRatioEnv = process.env.OPENCLAUDE_DELEGATE_MEMORY_PRESSURE_RATIO
-    delete process.env.OPENCLAUDE_DELEGATE_MEMORY_PRESSURE_RATIO
+    Reflect.deleteProperty(process.env, 'OPENCLAUDE_DELEGATE_MEMORY_PRESSURE_RATIO')
     try {
       const v2CurrentPath = join(dir, 'memory.current')
       const v2MaxPath = join(dir, 'memory.max')
@@ -297,7 +297,7 @@ describe('cgroupMemoryWorkingSet (OCV5-923)', () => {
         '95% anon working set MUST still trigger 85% delegate gate',
       )
     } finally {
-      if (origRatioEnv === undefined) delete process.env.OPENCLAUDE_DELEGATE_MEMORY_PRESSURE_RATIO
+      if (origRatioEnv === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_DELEGATE_MEMORY_PRESSURE_RATIO')
       else process.env.OPENCLAUDE_DELEGATE_MEMORY_PRESSURE_RATIO = origRatioEnv
       await rm(dir, { recursive: true, force: true })
     }

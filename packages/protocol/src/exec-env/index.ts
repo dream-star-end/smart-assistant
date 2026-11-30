@@ -10,6 +10,7 @@ export {
   JOB_LIFECYCLE_CLASSES,
   SANDBOX_RED_CONTROL_IDS,
   TOOL_CALL_ATTESTATION_KINDS,
+  defaultCapabilitiesForHostKind,
 } from './contracts.js'
 
 export type {
@@ -78,3 +79,12 @@ export type {
   ToolBrokerRebindAck,
   ToolBrokerWireFrame,
 } from './brokerChannel.js'
+
+export {
+  isParsedProcAlive,
+  parseProcStatFull,
+  parseProcStatStartTimeTicks,
+  verifyProcGroupByStartTicks,
+} from './procGroupIdentity.js'
+
+export type { ParsedProcStat, ProcGroupVerifyReader } from './procGroupIdentity.js'

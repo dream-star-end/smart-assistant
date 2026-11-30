@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Content-addressed `remote-driver-v4` node bundle installer (`OCV5-749`).
+"""Content-addressed pure `remote-driver-v4` node bundle installer (`OCV5-749` / `OCV5-928`).
 
-Installs `/opt/openclaude/remote-driver/<controllerSha256>/{core,drivers}` additively alongside
-any existing v1/v3 bundles (`cc5-interactive-v1`, `codex-app-server-v1`) without modifying
-existing bundles, active `/home/box/.oc-remote-resources` records, or existing
-`/home/box/.ssh/authorized_keys` entries.
+Installs `/opt/openclaude/remote-driver/<controllerSha256>/{core,drivers}` with all v4 core
+modules, `drivers/registry.json`, production drivers (`cc`, `codex`, `antigravity`), and every
+declared split driver helper module (`helperModules`, e.g. Antigravity's three sibling helpers).
 """
 from __future__ import annotations
 
@@ -15,25 +14,154 @@ import json
 import os
 from pathlib import Path
 import shlex
-import shutil
 import stat
 import subprocess
 import sys
-from typing import Any, Dict, List
+import tempfile
+from typing import Any, Dict, List, Optional
 
 AGENT_REMOTE_DIR = Path(__file__).resolve().parent
 if str(AGENT_REMOTE_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_REMOTE_DIR))
 
-from core.contract import compute_core_digest, file_sha256, load_registry  # noqa: E402
+from core.contract import compute_core_digest, compute_driver_digest, file_sha256, load_registry  # noqa: E402
 
 KEY_COMMENT = "oc-rpool-v4"
 PRODUCTION_DRIVERS = ("cc", "codex", "antigravity")
+ALLOWED_SSH_KEY_TYPES = frozenset({
+    "ssh-ed25519",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "ssh-rsa",
+    "sk-ssh-ed25519@openssh.com",
+    "sk-ecdsa-sha2-nistp256@openssh.com",
+})
 
 
-def build_bundle_payload(ssh_user: str, source_ips: List[str], ssh_port: int) -> Dict[str, Any]:
-    core_dir = AGENT_REMOTE_DIR / "core"
-    drivers_dir = AGENT_REMOTE_DIR / "drivers"
+def normalize_managed_ssh_public_key(raw_pubkey: str) -> str:
+    if "\n" in raw_pubkey or "\r" in raw_pubkey or "\x00" in raw_pubkey:
+        raise ValueError("Invalid control character in SSH public key")
+    tokens = raw_pubkey.strip().split()
+    if len(tokens) < 2:
+        raise ValueError("SSH public key must contain '<type> <base64>'")
+    key_type, key_b64 = tokens[0], tokens[1]
+    if key_type not in ALLOWED_SSH_KEY_TYPES:
+        raise ValueError(f"Unsupported SSH public key type: {key_type}")
+    decoded = base64.b64decode(key_b64, validate=True)
+    if len(decoded) < 16:
+        raise ValueError("Decoded SSH public key blob is too short")
+    return f"{key_type} {key_b64} {KEY_COMMENT}"
+
+
+def is_managed_v4_authorized_key_line(line: str) -> bool:
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return False
+    if stripped.endswith(f" {KEY_COMMENT}"):
+        return True
+    return 'command="/usr/bin/python3 -I -B /opt/openclaude/remote-driver/' in stripped
+
+
+def build_updated_authorized_keys(existing_lines: List[str], guard_py: str, raw_pubkey: str) -> tuple[List[str], int]:
+    canonical_pub = normalize_managed_ssh_public_key(raw_pubkey)
+    preserved = [ln for ln in existing_lines if not is_managed_v4_authorized_key_line(ln)]
+    forced_line = (
+        f'command="/usr/bin/python3 -I -B {guard_py}",'
+        f"no-pty,no-agent-forwarding,no-port-forwarding,no-X11-forwarding,no-user-rc {canonical_pub}"
+    )
+    return [*preserved, forced_line], len(preserved)
+
+
+def install_authorized_key_pinned(
+    user_home: Path,
+    target_uid: int,
+    target_gid: int,
+    guard_py: str,
+    raw_pubkey: str,
+) -> int:
+    canonical_pub = normalize_managed_ssh_public_key(raw_pubkey)
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    home_fd = os.open(str(user_home), dir_flags)
+    try:
+        hst = os.fstat(home_fd)
+        if not stat.S_ISDIR(hst.st_mode) or hst.st_uid not in (target_uid, 0):
+            raise RuntimeError(f"Untrusted user home directory owner/mode for uid={target_uid}: {user_home}")
+        try:
+            os.mkdir(".ssh", 0o700, dir_fd=home_fd)
+        except FileExistsError:
+            pass
+        ssh_fd = os.open(".ssh", dir_flags, dir_fd=home_fd)
+        try:
+            sst = os.fstat(ssh_fd)
+            if not stat.S_ISDIR(sst.st_mode) or sst.st_uid != target_uid:
+                raise RuntimeError("Refusing foreign or non-directory .ssh")
+            os.fchmod(ssh_fd, 0o700)
+            existing_lines: List[str] = []
+            try:
+                ak_fd = os.open("authorized_keys", os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=ssh_fd)
+            except FileNotFoundError:
+                ak_fd = -1
+            if ak_fd >= 0:
+                try:
+                    ast = os.fstat(ak_fd)
+                    if not stat.S_ISREG(ast.st_mode) or ast.st_uid != target_uid or ast.st_nlink != 1:
+                        raise RuntimeError("Refusing unsafe existing authorized_keys")
+                    with os.fdopen(ak_fd, "rb") as ak_f:
+                        existing_lines = ak_f.read().decode("utf-8").splitlines()
+                except Exception:
+                    try:
+                        os.close(ak_fd)
+                    except OSError:
+                        pass
+                    raise
+            new_lines, preserved_count = build_updated_authorized_keys(existing_lines, guard_py, canonical_pub)
+            tmp_name = f".authorized_keys.{os.getpid()}.{base64.urlsafe_b64encode(os.urandom(6)).decode('ascii')}.tmp"
+            wflags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+            tfd = os.open(tmp_name, wflags, 0o600, dir_fd=ssh_fd)
+            try:
+                os.fchmod(tfd, 0o600)
+                with os.fdopen(tfd, "wb") as tf:
+                    tf.write(("\n".join(new_lines) + "\n").encode("utf-8"))
+                    tf.flush()
+                    os.fsync(tf.fileno())
+                os.replace(tmp_name, "authorized_keys", src_dir_fd=ssh_fd, dst_dir_fd=ssh_fd)
+                try:
+                    os.fsync(ssh_fd)
+                except OSError:
+                    pass
+            except Exception:
+                try:
+                    os.unlink(tmp_name, dir_fd=ssh_fd)
+                except OSError:
+                    pass
+                raise
+            return preserved_count
+        finally:
+            os.close(ssh_fd)
+    finally:
+        os.close(home_fd)
+
+
+def _read_regular_bundle_file(path: Path, expected_parent: Path, label: str) -> bytes:
+    if path.is_symlink():
+        raise RuntimeError(f"Symlink forbidden for {label}: {path}")
+    resolved = path.resolve()
+    if resolved.parent != expected_parent.resolve() or not resolved.is_file():
+        raise RuntimeError(f"Missing required bundle file for {label}: {path}")
+    return resolved.read_bytes()
+
+
+def build_bundle_payload(
+    ssh_user: str,
+    source_ips: List[str],
+    ssh_port: int,
+    *,
+    agent_remote_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    src_root = (agent_remote_dir or AGENT_REMOTE_DIR).resolve()
+    core_dir = src_root / "core"
+    drivers_dir = src_root / "drivers"
     controller_path = core_dir / "controller.py"
     controller_sha = file_sha256(controller_path)
     core_digest = compute_core_digest(core_dir)
@@ -55,12 +183,29 @@ def build_bundle_payload(ssh_user: str, source_ips: List[str], ssh_port: int) ->
                 "b64": base64.b64encode(py_file.read_bytes()).decode("ascii"),
                 "mode": 0o755,
             }
+    driver_digests: Dict[str, str] = {}
     for drv_name in PRODUCTION_DRIVERS:
-        drv_file = drivers_dir / f"{drv_name}.py"
-        files_b64[f"drivers/{drv_file.name}"] = {
-            "b64": base64.b64encode(drv_file.read_bytes()).decode("ascii"),
+        meta = prod_drivers[drv_name]
+        module_rel = str(meta["module"])
+        drv_file = src_root / module_rel
+        drv_bytes = _read_regular_bundle_file(drv_file, drivers_dir, f"driver:{drv_name}")
+        files_b64[module_rel] = {
+            "b64": base64.b64encode(drv_bytes).decode("ascii"),
             "mode": 0o755,
         }
+        raw_helpers = meta.get("helperModules") or []
+        for helper_rel in sorted(set(str(h) for h in raw_helpers)):
+            helper_file = src_root / helper_rel
+            helper_bytes = _read_regular_bundle_file(
+                helper_file, drivers_dir, f"driver-helper:{drv_name}:{helper_rel}"
+            )
+            files_b64[helper_rel] = {
+                "b64": base64.b64encode(helper_bytes).decode("ascii"),
+                "mode": 0o644,
+            }
+        digest, _ = compute_driver_digest(meta, src_root)
+        driver_digests[drv_name] = digest
+
     files_b64["drivers/registry.json"] = {
         "b64": base64.b64encode(prod_registry_bytes).decode("ascii"),
         "mode": 0o644,
@@ -69,10 +214,57 @@ def build_bundle_payload(ssh_user: str, source_ips: List[str], ssh_port: int) ->
     return {
         "controllerSha256": controller_sha,
         "coreDigest": core_digest,
+        "driverDigests": driver_digests,
         "sshUser": ssh_user,
         "sourceIps": source_ips,
         "sshPort": ssh_port,
         "files": files_b64,
+    }
+
+
+def install_bundle_locally(payload: Dict[str, Any], base_root: Path) -> Dict[str, Any]:
+    """Install a content-addressed v4 bundle into an isolated local directory (empty-dir verification)."""
+    ctrl_sha = str(payload["controllerSha256"])
+    bundle_root = base_root.resolve() / ctrl_sha
+    for p in (base_root.resolve(), bundle_root, bundle_root / "core", bundle_root / "drivers"):
+        p.mkdir(mode=0o755, parents=True, exist_ok=True)
+        os.chmod(p, 0o755)
+    for rel, spec in sorted(payload["files"].items()):
+        dst = bundle_root / rel
+        raw = base64.b64decode(spec["b64"], validate=True)
+        fd, tmp_s = tempfile.mkstemp(prefix="." + dst.name + ".", dir=str(dst.parent))
+        try:
+            os.fchmod(fd, int(spec["mode"]))
+            with os.fdopen(fd, "wb") as f:
+                f.write(raw)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_s, dst)
+        finally:
+            if os.path.exists(tmp_s):
+                os.unlink(tmp_s)
+    actual_ctrl_sha = file_sha256(bundle_root / "core" / "controller.py")
+    if actual_ctrl_sha != ctrl_sha:
+        raise RuntimeError(f"Controller sha mismatch: {actual_ctrl_sha} != {ctrl_sha}")
+    guard_cfg = {
+        "version": 4,
+        "user": payload["sshUser"],
+        "sourceIps": payload["sourceIps"],
+        "sshPort": int(payload["sshPort"]),
+        "rootPrefix": f"/home/{payload['sshUser']}/oc-remotedrv-",
+        "controllers": [{"path": str(bundle_root / "core" / "controller.py"), "sha256": ctrl_sha}],
+    }
+    guard_path = bundle_root / "core" / "guard.json"
+    guard_path.write_text(json.dumps(guard_cfg, indent=2) + "\n", encoding="utf-8")
+    os.chmod(guard_path, 0o644)
+    return {
+        "ok": True,
+        "bundleRoot": str(bundle_root),
+        "controllerPath": str(bundle_root / "core" / "controller.py"),
+        "registryPath": str(bundle_root / "drivers" / "registry.json"),
+        "guardPath": str(bundle_root / "core" / "guard.py"),
+        "coreDigest": compute_core_digest(bundle_root / "core"),
+        "driverDigests": dict(payload["driverDigests"]),
     }
 
 
@@ -92,18 +284,7 @@ def ensure_host_exec_keydir(key_dir: Path, key_id: str) -> Dict[str, str]:
     master_pub = exec_dir / "v4_master_id_ed25519.pub"
     if not master_priv.exists():
         subprocess.run(
-            [
-                "/usr/bin/ssh-keygen",
-                "-q",
-                "-t",
-                "ed25519",
-                "-N",
-                "",
-                "-C",
-                KEY_COMMENT,
-                "-f",
-                str(master_priv),
-            ],
+            ["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", KEY_COMMENT, "-f", str(master_priv)],
             check=True,
         )
     os.chown(master_priv, 0, 0)
@@ -112,9 +293,8 @@ def ensure_host_exec_keydir(key_dir: Path, key_id: str) -> Dict[str, str]:
     os.chmod(master_pub, 0o644)
 
     priv_bytes = master_priv.read_bytes()
-    pub_text = " ".join(master_pub.read_text(encoding="utf-8").strip().split()[:2]) + f" {KEY_COMMENT}"
+    pub_text = normalize_managed_ssh_public_key(master_pub.read_text(encoding="utf-8"))
 
-    # Separate regular files (`st_nlink == 1`) per driverId as required by `sshTransport.ts`.
     for drv in PRODUCTION_DRIVERS:
         dst = exec_dir / f"v4_{drv}_id_ed25519"
         tmp = exec_dir / f".v4_{drv}_id_ed25519.tmp"
@@ -185,7 +365,6 @@ for rel, spec in sorted(files.items()):
 actual_ctrl_sha = hashlib.sha256((bundle_root / "core/controller.py").read_bytes()).hexdigest()
 assert actual_ctrl_sha == ctrl_sha, f"Controller sha mismatch: {actual_ctrl_sha} != {ctrl_sha}"
 
-# Discover up to 7 older v4 controllers for drain/stop compatibility.
 controllers = [{"path": str(bundle_root / "core/controller.py"), "sha256": ctrl_sha}]
 for sibling in sorted(base_root.iterdir(), reverse=True):
     if sibling.name == ctrl_sha or not sibling.is_dir() or len(sibling.name) != 64:
@@ -220,7 +399,6 @@ finally:
     if os.path.exists(tmp_g):
         os.unlink(tmp_g)
 
-# Verify strict guard.py ownership/mode/nlink invariants on core/ and drivers/.
 for bdir in (bundle_root / "core", bundle_root / "drivers"):
     bst = bdir.lstat()
     assert stat.S_ISDIR(bst.st_mode) and bst.st_uid == 0 and not (bst.st_mode & 0o022)
@@ -232,32 +410,129 @@ for bdir in (bundle_root / "core", bundle_root / "drivers"):
         cst = child.lstat()
         assert stat.S_ISREG(cst.st_mode) and cst.st_uid == 0 and cst.st_nlink == 1 and not (cst.st_mode & 0o022), f"Unsafe child {child}"
 
-# Additive authorized_keys update: preserve ALL non-oc-rpool-v4 lines verbatim.
-ssh_dir = user_home / ".ssh"
-ssh_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-os.chown(ssh_dir, pw.pw_uid, pw.pw_gid)
-os.chmod(ssh_dir, 0o700)
-ak_path = ssh_dir / "authorized_keys"
-existing_lines = ak_path.read_text(encoding="utf-8").splitlines() if ak_path.exists() else []
-preserved = [ln for ln in existing_lines if not ln.strip().endswith(" oc-rpool-v4")]
 guard_py = str(bundle_root / "core/guard.py")
-forced_line = (
-    f'command="/usr/bin/python3 -I -B {guard_py}",'
-    f"no-pty,no-agent-forwarding,no-port-forwarding,no-X11-forwarding,no-user-rc {pubkey_line}"
-)
-new_lines = [*preserved, forced_line]
-fd, tmp_ak = tempfile.mkstemp(prefix=".authorized_keys.", dir=str(ssh_dir))
-try:
-    os.fchmod(fd, 0o600)
-    os.fchown(fd, pw.pw_uid, pw.pw_gid)
-    with os.fdopen(fd, "wb") as f:
-        f.write(("\n".join(new_lines) + "\n").encode("utf-8"))
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp_ak, ak_path)
-finally:
-    if os.path.exists(tmp_ak):
-        os.unlink(tmp_ak)
+ALLOWED_KEY_TYPES = {
+    "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+    "ssh-rsa", "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com",
+}
+if "\n" in pubkey_line or "\r" in pubkey_line or "\x00" in pubkey_line:
+    raise RuntimeError("Invalid control character in publicKey")
+pub_parts = pubkey_line.strip().split()
+if len(pub_parts) < 2 or pub_parts[0] not in ALLOWED_KEY_TYPES:
+    raise RuntimeError("Unsupported or malformed SSH public key")
+if len(base64.b64decode(pub_parts[1], validate=True)) < 16:
+    raise RuntimeError("SSH public key material too short")
+canonical_pub = f"{pub_parts[0]} {pub_parts[1]} oc-rpool-v4"
+
+def _update_user_authorized_keys_unprivileged():
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    home_fd = os.open(str(user_home), dir_flags)
+    try:
+        hst = os.fstat(home_fd)
+        if not stat.S_ISDIR(hst.st_mode) or hst.st_uid not in (pw.pw_uid, 0):
+            raise RuntimeError("Untrusted user_home owner or mode")
+        try:
+            os.mkdir(".ssh", 0o700, dir_fd=home_fd)
+        except FileExistsError:
+            pass
+        ssh_fd = os.open(".ssh", dir_flags, dir_fd=home_fd)
+        try:
+            sst = os.fstat(ssh_fd)
+            if not stat.S_ISDIR(sst.st_mode) or sst.st_uid != pw.pw_uid:
+                raise RuntimeError("Refusing foreign or non-directory .ssh")
+            os.fchmod(ssh_fd, 0o700)
+            existing_lines = []
+            try:
+                ak_fd = os.open("authorized_keys", os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=ssh_fd)
+            except FileNotFoundError:
+                ak_fd = -1
+            if ak_fd >= 0:
+                try:
+                    ast = os.fstat(ak_fd)
+                    if not stat.S_ISREG(ast.st_mode) or ast.st_uid != pw.pw_uid or ast.st_nlink != 1:
+                        raise RuntimeError("Refusing unsafe existing authorized_keys")
+                    with os.fdopen(ak_fd, "rb") as ak_f:
+                        existing_lines = ak_f.read().decode("utf-8").splitlines()
+                except Exception:
+                    try:
+                        os.close(ak_fd)
+                    except OSError:
+                        pass
+                    raise
+            preserved = [
+                ln for ln in existing_lines
+                if not (
+                    ln.strip().endswith(" oc-rpool-v4")
+                    or 'command="/usr/bin/python3 -I -B /opt/openclaude/remote-driver/' in ln.strip()
+                )
+            ]
+            forced_line = (
+                f'command="/usr/bin/python3 -I -B {guard_py}",'
+                f"no-pty,no-agent-forwarding,no-port-forwarding,no-X11-forwarding,no-user-rc {canonical_pub}"
+            )
+            new_lines = [*preserved, forced_line]
+            tmp_name = f".authorized_keys.{os.getpid()}.{base64.urlsafe_b64encode(os.urandom(6)).decode('ascii')}.tmp"
+            wflags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+            tfd = os.open(tmp_name, wflags, 0o600, dir_fd=ssh_fd)
+            try:
+                os.fchmod(tfd, 0o600)
+                with os.fdopen(tfd, "wb") as tf:
+                    tf.write(("\n".join(new_lines) + "\n").encode("utf-8"))
+                    tf.flush()
+                    os.fsync(tf.fileno())
+                os.replace(tmp_name, "authorized_keys", src_dir_fd=ssh_fd, dst_dir_fd=ssh_fd)
+                try:
+                    os.fsync(ssh_fd)
+                except OSError:
+                    pass
+            except Exception:
+                try:
+                    os.unlink(tmp_name, dir_fd=ssh_fd)
+                except OSError:
+                    pass
+                raise
+            return len(preserved)
+        finally:
+            os.close(ssh_fd)
+    finally:
+        os.close(home_fd)
+
+if pw.pw_uid != 0:
+    r_pipe, w_pipe = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r_pipe)
+        try:
+            os.setgroups([])
+            os.setresgid(pw.pw_gid, pw.pw_gid, pw.pw_gid)
+            os.setresuid(pw.pw_uid, pw.pw_uid, pw.pw_uid)
+            os.umask(0o077)
+            cnt = _update_user_authorized_keys_unprivileged()
+            os.write(w_pipe, json.dumps({"ok": True, "preserved": cnt}).encode("utf-8"))
+            os.close(w_pipe)
+            os._exit(0)
+        except Exception as exc:
+            try:
+                os.write(w_pipe, json.dumps({"ok": False, "error": str(exc)}).encode("utf-8"))
+                os.close(w_pipe)
+            except OSError:
+                pass
+            os._exit(1)
+    os.close(w_pipe)
+    child_msg = b""
+    while True:
+        chunk = os.read(r_pipe, 4096)
+        if not chunk:
+            break
+        child_msg += chunk
+    os.close(r_pipe)
+    _, wstatus = os.waitpid(pid, 0)
+    parsed_child = json.loads(child_msg.decode("utf-8")) if child_msg else {"ok": False, "error": "empty child status"}
+    if not os.WIFEXITED(wstatus) or os.WEXITSTATUS(wstatus) != 0 or not parsed_child.get("ok"):
+        raise RuntimeError(f"Unprivileged authorized_keys update failed: {parsed_child.get('error')}")
+    preserved_count = int(parsed_child["preserved"])
+else:
+    preserved_count = _update_user_authorized_keys_unprivileged()
 
 host_ed25519_pub = pathlib.Path("/etc/ssh/ssh_host_ed25519_key.pub").read_text(encoding="utf-8").strip()
 print(json.dumps({
@@ -265,7 +540,7 @@ print(json.dumps({
     "bundleRoot": str(bundle_root),
     "controllerPath": str(bundle_root / "core/controller.py"),
     "guardPath": guard_py,
-    "preservedAuthorizedKeyLines": len(preserved),
+    "preservedAuthorizedKeyLines": preserved_count,
     "hostEd25519Pub": " ".join(host_ed25519_pub.split()[:2]),
 }))
 """
@@ -275,11 +550,7 @@ def update_known_hosts(known_hosts_path: Path, host: str, port: int, host_ed2551
     host_entry_prefix = f"[{host}]:{port}" if port != 22 else host
     new_line = f"{host_entry_prefix} {host_ed25519_pub}"
     existing = known_hosts_path.read_text(encoding="utf-8").splitlines() if known_hosts_path.exists() else []
-    kept = [
-        ln
-        for ln in existing
-        if ln.strip() and not ln.startswith(f"{host_entry_prefix} ")
-    ]
+    kept = [ln for ln in existing if ln.strip() and not ln.startswith(f"{host_entry_prefix} ")]
     kept.append(new_line)
     tmp = known_hosts_path.parent / ".known_hosts.tmp"
     if tmp.exists():
@@ -295,8 +566,8 @@ def update_known_hosts(known_hosts_path: Path, host: str, port: int, host_ed2551
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Install additive remote-driver-v4 bundle onto a remote node.")
-    parser.add_argument("--host", required=True, help="Target node SSH host/IP")
+    parser = argparse.ArgumentParser(description="Install pure remote-driver-v4 bundle onto a remote node or local dir.")
+    parser.add_argument("--host", default="", help="Target node SSH host/IP (required unless --local-root)")
     parser.add_argument("--port", type=int, default=22)
     parser.add_argument("--ssh-user", default="box")
     parser.add_argument("--source-ip", action="append", default=[], help="Allowed master client IP(s)")
@@ -304,16 +575,23 @@ def main() -> int:
     parser.add_argument("--key-id", default="rpoolv4")
     parser.add_argument("--public-key", default="", help="Explicit SSH public key if not preparing host keys locally")
     parser.add_argument("--prepare-host-keys", action="store_true", help="Create/verify root-owned v4 SSH keys locally")
-    parser.add_argument(
-        "--admin-ssh",
-        required=True,
-        help="Shell command prefix that executes root python3 on target node (e.g. 'ssh -i ... root@host')",
-    )
-    parser.add_argument("--use-sudo", action="store_true", help="Run remote installer via `sudo -n /usr/bin/python3 -I -B -`")
-    parser.add_argument("--verify-engine", default="", help="Optional engineId (cc|codex) to preflight over v4 SSH guard")
+    parser.add_argument("--admin-ssh", default="", help="Shell command prefix for root python3 on target node")
+    parser.add_argument("--use-sudo", action="store_true", help="Run remote installer via sudo -n /usr/bin/python3 -I -B -")
+    parser.add_argument("--verify-engine", default="", help="Optional engineId (cc|codex|antigravity) to preflight")
+    parser.add_argument("--local-root", default="", help="Install content-addressed bundle into a local empty directory")
     args = parser.parse_args()
 
     source_ips = args.source_ip or ["38.55.252.217"]
+    payload = build_bundle_payload(args.ssh_user, source_ips, args.port)
+
+    if args.local_root:
+        local_res = install_bundle_locally(payload, Path(args.local_root))
+        print(json.dumps(local_res, indent=2))
+        return 0
+
+    if not args.host or not args.admin_ssh:
+        raise RuntimeError("--host and --admin-ssh are required unless --local-root is specified")
+
     key_info: Dict[str, str] = {}
     if args.prepare_host_keys:
         key_info = ensure_host_exec_keydir(Path(args.key_dir), args.key_id)
@@ -321,21 +599,12 @@ def main() -> int:
     else:
         if not args.public_key:
             raise RuntimeError("Either --prepare-host-keys or --public-key is required")
-        pubkey = args.public_key.strip()
-
-    payload = build_bundle_payload(args.ssh_user, source_ips, args.port)
+        pubkey = normalize_managed_ssh_public_key(args.public_key)
     payload["publicKey"] = pubkey
 
     remote_py = "sudo -n /usr/bin/python3 -I -B -c" if args.use_sudo else "/usr/bin/python3 -I -B -c"
     full_cmd = [*shlex.split(args.admin_ssh), f"{remote_py} {shlex.quote(REMOTE_INSTALL_SCRIPT)}"]
-    proc = subprocess.run(
-        full_cmd,
-        input=json.dumps(payload),
-        text=True,
-        capture_output=True,
-        timeout=60,
-        check=False,
-    )
+    proc = subprocess.run(full_cmd, input=json.dumps(payload), text=True, capture_output=True, timeout=60, check=False)
     if proc.returncode != 0:
         sys.stderr.write(f"Remote install failed (rc={proc.returncode}):\n{proc.stderr}\n{proc.stdout}\n")
         return proc.returncode
@@ -343,12 +612,7 @@ def main() -> int:
     remote_res = json.loads(proc.stdout.strip().splitlines()[-1])
     host_fp = ""
     if args.prepare_host_keys:
-        host_fp = update_known_hosts(
-            Path(key_info["knownHostsPath"]),
-            args.host,
-            args.port,
-            remote_res["hostEd25519Pub"],
-        )
+        host_fp = update_known_hosts(Path(key_info["knownHostsPath"]), args.host, args.port, remote_res["hostEd25519Pub"])
 
     preflight_res = None
     if args.verify_engine and args.prepare_host_keys:
@@ -358,64 +622,30 @@ def main() -> int:
         ctrl_path = remote_res["controllerPath"]
         task_root = f"/home/{args.ssh_user}/oc-remotedrv-preflight-{drv}-installcheck0001"
         q = lambda s: "'" + s.replace("'", "'\\''") + "'"
-        remote_cmd = " ".join(
-            q(x)
-            for x in ["/usr/bin/python3", "-I", "-B", ctrl_path, "preflight", task_root]
-        )
+        remote_cmd = " ".join(q(x) for x in ["/usr/bin/python3", "-I", "-B", ctrl_path, "preflight", task_root])
         ssh_cmd = [
-            "/usr/bin/ssh",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "IdentitiesOnly=yes",
-            "-o",
-            "StrictHostKeyChecking=yes",
-            "-o",
-            f"UserKnownHostsFile={kh_path}",
-            "-o",
-            "ControlMaster=no",
-            "-o",
-            "ControlPath=none",
-            "-T",
-            "-p",
-            str(args.port),
-            "-i",
-            str(key_path),
-            f"{args.ssh_user}@{args.host}",
-            remote_cmd,
+            "/usr/bin/ssh", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
+            "-o", f"UserKnownHostsFile={kh_path}", "-o", "ControlMaster=no", "-o", "ControlPath=none",
+            "-T", "-p", str(args.port), "-i", str(key_path), f"{args.ssh_user}@{args.host}", remote_cmd,
         ]
-        pf = subprocess.run(
-            ssh_cmd,
-            input=json.dumps({"engineId": drv}) + "\n",
-            text=True,
-            capture_output=True,
-            timeout=30,
-            check=False,
-        )
+        pf = subprocess.run(ssh_cmd, input=json.dumps({"engineId": drv}) + "\n", text=True, capture_output=True, timeout=30, check=False)
         if pf.returncode != 0:
             sys.stderr.write(f"v4 SSH guard preflight failed (rc={pf.returncode}): {pf.stderr} {pf.stdout}\n")
             return 5
         preflight_res = json.loads(pf.stdout.strip())
 
     reg = load_registry()
-    print(
-        json.dumps(
-            {
-                "ok": True,
-                "host": args.host,
-                "controllerSha256": payload["controllerSha256"],
-                "coreDigest": payload["coreDigest"],
-                "driverDigests": {
-                    k: file_sha256(AGENT_REMOTE_DIR / reg[k]["module"]) for k in PRODUCTION_DRIVERS
-                },
-                "hostKeyFp": host_fp,
-                "keyInfo": key_info,
-                "remote": remote_res,
-                "preflight": preflight_res,
-            },
-            indent=2,
-        )
-    )
+    print(json.dumps({
+        "ok": True,
+        "host": args.host,
+        "controllerSha256": payload["controllerSha256"],
+        "coreDigest": payload["coreDigest"],
+        "driverDigests": {k: compute_driver_digest(reg[k], AGENT_REMOTE_DIR)[0] for k in PRODUCTION_DRIVERS},
+        "hostKeyFp": host_fp,
+        "keyInfo": key_info,
+        "remote": remote_res,
+        "preflight": preflight_res,
+    }, indent=2))
     return 0
 
 

@@ -24,7 +24,95 @@ export function resolveEffectiveGatewayPort(
   return Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535 ? parsed : configPort
 }
 
-export async function gatewayCmd(_opts: { dev?: boolean }): Promise<void> {
+export interface GatewayCmdOptions {
+  dev?: boolean
+  webDir?: string
+}
+
+export interface GatewayStaticOptions {
+  webRoot: string | undefined
+  staticMode: 'vanilla' | 'spa'
+  webAssetsPool: string | undefined
+  webRootReason: string
+  webRootOverlay: boolean
+}
+
+/**
+ * Resolve static web asset mounting for gateway startup (OCV5-928):
+ * - Explicit `opts.webDir` / `OC_WEB_DIR` always wins.
+ * - V5 headless containers (`OPENCLAUDE_V3_CONTAINER_TOKEN` / `OPENCLAUDE_V3_MASTER_BASE_URL` /
+ *   `OC_GATEWAY_HEADLESS=1`) skip static web mounting by default.
+ * - V5 master (`OC_RUNTIME_CHANNEL=v5`) serves `packages/web-react/dist` (or overlay) in `spa` mode.
+ * - Legacy `packages/web/public` is only bound when `OC_LEGACY_WEB_STATIC === '1'`.
+ */
+export function resolveGatewayStaticOptions(
+  opts: Pick<GatewayCmdOptions, 'webDir'>,
+  env: Readonly<Record<string, string | undefined>>,
+  here: string,
+): GatewayStaticOptions {
+  const isV5Channel = (env.OC_RUNTIME_CHANNEL?.trim() || 'v3') === 'v5'
+  const staticMode: 'vanilla' | 'spa' = isV5Channel ? 'spa' : 'vanilla'
+  const explicitWebDir = opts.webDir?.trim() || env.OC_WEB_DIR?.trim() || ''
+  if (explicitWebDir) {
+    return {
+      webRoot: resolve(explicitWebDir),
+      staticMode,
+      webAssetsPool: isV5Channel ? resolveV5WebAssetsPool(env.OC_V5_WEB_ASSETS_POOL) : undefined,
+      webRootReason: 'explicit webDir',
+      webRootOverlay: false,
+    }
+  }
+
+  const isContainerHeadless = Boolean(
+    env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim() ||
+      env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim() ||
+      env.OC_GATEWAY_HEADLESS === '1',
+  )
+  if (isContainerHeadless) {
+    return {
+      webRoot: undefined,
+      staticMode,
+      webAssetsPool: undefined,
+      webRootReason: 'headless container (no static mount)',
+      webRootOverlay: false,
+    }
+  }
+
+  if (isV5Channel) {
+    const decision = resolveV5WebRoot({
+      releaseDist: resolve(here, '../../../web-react/dist'),
+      releaseRoot: resolve(here, '../../../..'),
+      overlayRoot: env.OC_V5_WEB_OVERLAY_ROOT,
+    })
+    return {
+      webRoot: decision.webRoot,
+      staticMode: 'spa',
+      webAssetsPool: resolveV5WebAssetsPool(env.OC_V5_WEB_ASSETS_POOL),
+      webRootReason: decision.reason,
+      webRootOverlay: decision.overlay,
+    }
+  }
+
+  if (env.OC_LEGACY_WEB_STATIC === '1') {
+    return {
+      webRoot: resolve(here, '../../../web/public'),
+      staticMode: 'vanilla',
+      webAssetsPool: undefined,
+      webRootReason: 'OC_LEGACY_WEB_STATIC=1',
+      webRootOverlay: false,
+    }
+  }
+
+  return {
+    webRoot: undefined,
+    staticMode: 'vanilla',
+    webAssetsPool: undefined,
+    webRootReason: 'disabled (legacy packages/web decoupled; pass --web-dir or OC_LEGACY_WEB_STATIC=1)',
+    webRootOverlay: false,
+  }
+}
+
+export async function gatewayCmd(opts: GatewayCmdOptions = {}): Promise<void> {
   let gw: Gateway | null = null
   let emergencyActive = false
 
@@ -116,34 +204,21 @@ export async function gatewayCmd(_opts: { dev?: boolean }): Promise<void> {
   }
   const agentsConfig = await readAgentsConfig()
   const here = fileURLToPath(new URL('.', import.meta.url))
-  // 静态前端按 runtime channel 分流(底层权威 = OC_RUNTIME_CHANNEL,与 commercial
-  // getRuntimeChannel() 同源;此处只做"服务哪套产物 + 用哪种缓存语义"的纯路径决策,
-  // 不引入 cli→commercial 结构耦合。fail-closed 的 v3|v5 校验在同进程的 commercial 侧)。
-  //   - v5(Aurora): packages/web-react/dist(Vite bundler 产物)+ 'spa' 缓存模式。
-  //   - 其它(默认 v3/personal): packages/web/public(vanilla)+ 'vanilla' 模式,行为不变。
-  //   - v5 且配了 OC_V5_WEB_OVERLAY_ROOT:若本 release 有 P0-Web overlay 指针则 serve 指针
-  //     (OCV5-489,前端热切换不重启 master);否则同上用 release dist。
-  //   - v5 且配了 OC_V5_WEB_ASSETS_POOL(绝对路径):/assets/* 在 webRoot 未命中时回落资产池
-  //     (OCV5-632,发版后旧标签页的懒加载 chunk 不再 404);未配置 = 行为不变。
-  const isV5Channel = (process.env.OC_RUNTIME_CHANNEL?.trim() || 'v3') === 'v5'
-  let webRoot = isV5Channel
-    ? resolve(here, '../../../web-react/dist')
-    : resolve(here, '../../../web/public')
-  let webAssetsPool: string | undefined
   // 静态与商业端口 env 决策共用这一次读取。
   const v5WebEnv = process.env
-  if (isV5Channel) {
-    const decision = resolveV5WebRoot({
-      releaseDist: webRoot,
-      releaseRoot: resolve(here, '../../../..'),
-      overlayRoot: v5WebEnv.OC_V5_WEB_OVERLAY_ROOT,
-    })
-    webRoot = decision.webRoot
-    log.info(`gateway: web root ${decision.overlay ? 'overlay' : 'release'} (${decision.reason})`)
-    webAssetsPool = resolveV5WebAssetsPool(v5WebEnv.OC_V5_WEB_ASSETS_POOL)
+  const {
+    webRoot,
+    staticMode,
+    webAssetsPool,
+    webRootReason,
+    webRootOverlay,
+  } = resolveGatewayStaticOptions(opts, v5WebEnv, here)
+  if (webRoot) {
+    log.info(`gateway: web root ${webRootOverlay ? 'overlay' : 'release'} (${webRootReason})`)
     if (webAssetsPool) log.info(`gateway: /assets fallback pool ${webAssetsPool}`)
+  } else {
+    log.info(`gateway: static web disabled (${webRootReason})`)
   }
-  const staticMode: 'vanilla' | 'spa' = isV5Channel ? 'spa' : 'vanilla'
 
   const channelFactories: Array<(deps: { config: OpenClaudeConfig }) => ChannelAdapter> = []
 

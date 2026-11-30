@@ -34,7 +34,7 @@ async function revealCompletedTool(page) {
   for (const toggle of await page.getByTestId('process-toggle').all()) {
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
   }
-  await page.getByTestId('process-detail-toggle').first().waitFor();
+  await page.locator('[data-testid="process-detail-toggle"], [data-testid="process-details"]').first().waitFor();
   for (const toggle of await page.getByTestId('process-detail-toggle').all()) {
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
   }

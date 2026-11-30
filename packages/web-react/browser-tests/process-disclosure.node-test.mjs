@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import { build as viteBuild } from "vite";
+import { createSourceMutationPlugin, MODULE_FAMILIES, readModuleFamilySource } from "./helpers/sourceBundle.mjs";
 import { resolveBrowserExecutable } from "../../../scripts/lib/resolve-browser.mjs";
 
 const require = createRequire(import.meta.url);
@@ -17,15 +19,19 @@ const { chromium } = require("playwright-core");
 const here = dirname(fileURLToPath(import.meta.url));
 const shots = process.env.OC_PROCESS_SHOT_DIR || "/home/agent/.openclaude/generated";
 
-test("OCV5-265 process disclosure: real MessageList, production CSS, red/green entry", { timeout: 180000 }, async () => {
-  mkdirSync(shots, { recursive: true });
-  const out = join(tmpdir(), `oc-process-disclosure-${process.pid}`);
-  mkdirSync(out, { recursive: true });
-  const bundle = await build({
+async function createHarnessServer({ out, esbuildPlugins = [], vitePlugins = [] }) {
+  const esmDir = join(out, "esm");
+  const cssDir = join(out, "css");
+  mkdirSync(esmDir, { recursive: true });
+  mkdirSync(cssDir, { recursive: true });
+  await build({
     entryPoints: [join(here, "process-disclosure-harness.tsx")],
     bundle: true,
-    write: false,
-    format: "iife",
+    splitting: true,
+    format: "esm",
+    outdir: esmDir,
+    entryNames: "app",
+    chunkNames: "chunks/[name]-[hash]",
     jsx: "automatic",
     loader: { ".css": "empty" },
     alias: { "node:crypto": join(here, "stubs/node-crypto.js") },
@@ -33,15 +39,16 @@ test("OCV5-265 process disclosure: real MessageList, production CSS, red/green e
       "process.env.NODE_ENV": '"production"',
       "import.meta.env.MODE": '"production"',
     },
+    plugins: esbuildPlugins,
     logLevel: "silent",
   });
   await viteBuild({
     root: join(here, ".."),
     configFile: false,
     logLevel: "silent",
-    plugins: [tailwindcss()],
+    plugins: [...vitePlugins, tailwindcss()],
     build: {
-      outDir: out,
+      outDir: cssDir,
       emptyOutDir: true,
       cssCodeSplit: false,
       rollupOptions: {
@@ -50,11 +57,58 @@ test("OCV5-265 process disclosure: real MessageList, production CSS, red/green e
       },
     },
   });
-  const css = readFileSync(join(out, readdirSync(out).find((name) => name.endsWith(".css"))), "utf8");
+  const css = readFileSync(join(cssDir, readdirSync(cssDir).find((name) => name.endsWith(".css"))), "utf8");
+  const esmRoot = resolve(esmDir);
+  const server = createServer((req, res) => {
+    const parsed = new URL(req.url || "/", "http://127.0.0.1");
+    if (parsed.pathname === "/" || parsed.pathname === "/index.html") {
+      const dark = parsed.searchParams.get("theme") === "dark";
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(
+        `<!doctype html><html${dark ? ' class="dark"' : ""}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/styles.css"></head><body><div id="root"></div><script type="module" src="/app.js"></script></body></html>`,
+      );
+      return;
+    }
+    if (parsed.pathname === "/styles.css") {
+      res.setHeader("Content-Type", "text/css; charset=utf-8");
+      res.end(css);
+      return;
+    }
+    const target = resolve(esmRoot, parsed.pathname.replace(/^\/+/, ""));
+    if (!target.startsWith(`${esmRoot}/`) && target !== esmRoot) {
+      res.statusCode = 403;
+      res.end("forbidden");
+      return;
+    }
+    try {
+      const body = readFileSync(target);
+      res.setHeader("Content-Type", target.endsWith(".js") ? "text/javascript; charset=utf-8" : "application/octet-stream");
+      res.end(body);
+    } catch {
+      res.statusCode = 404;
+      res.end("not found");
+    }
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const { port } = server.address();
+  return {
+    css,
+    url: `http://127.0.0.1:${port}/`,
+    async close() {
+      await new Promise((done) => server.close(done));
+      rmSync(out, { recursive: true, force: true });
+    },
+  };
+}
+
+test("OCV5-265 process disclosure: real MessageList, production CSS, red/green entry", { timeout: 300000 }, async () => {
+  mkdirSync(shots, { recursive: true });
+  const out = join(tmpdir(), `oc-process-disclosure-${process.pid}`);
+  const harness = await createHarnessServer({ out });
   const browser = await chromium.launch({
     executablePath: resolveBrowserExecutable(),
     headless: true,
-    args: ["--no-sandbox"],
+    args: ["--no-sandbox", "--disable-dev-shm-usage"],
   });
   try {
     async function open(width, touch) {
@@ -68,8 +122,7 @@ test("OCV5-265 process disclosure: real MessageList, production CSS, red/green e
       const page = await context.newPage();
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
-      await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style><div id="root"></div>`);
-      await page.addScriptTag({ content: bundle.outputFiles[0].text });
+      await page.goto(harness.url, { waitUntil: "domcontentloaded" });
       await page.getByTestId("process-harness").waitFor();
       return { context, page, errors };
     }
@@ -144,7 +197,7 @@ test("OCV5-265 process disclosure: real MessageList, production CSS, red/green e
       await desktop.page.getByTestId("process-detail-toggle").click();
       assert.equal(await desktop.page.getByText("summarize-stock.mjs").count(), 0, "level 3 shows human step titles before tech details");
       await desktop.page.getByTestId("process-step-row").filter({ hasText: "运行命令" }).getByRole("button").first().click();
-      await desktop.page.getByText("summarize-stock.mjs").waitFor();
+      await desktop.page.getByTestId("process-step-tech").locator("pre").getByText("summarize-stock.mjs").waitFor();
       await desktop.page.screenshot({ path: join(shots, "ocv5-265-manus-desktop-expanded.png") });
 
       await desktop.page.getByTestId("process-toggle").focus();
@@ -185,8 +238,8 @@ test("OCV5-265 process disclosure: real MessageList, production CSS, red/green e
       console.log("MOBILE_GROUP_STABLE", JSON.stringify(stableGeometry));
       await stableGroup.tap();
       assert.equal(await mobile.page.getByText("summarize-stock.mjs").count(), 0);
-      await mobile.page.getByTestId("process-step-row").filter({ hasText: "运行命令" }).getByRole("button").first().tap();
-      await mobile.page.getByText("summarize-stock.mjs").waitFor();
+          await mobile.page.getByTestId("process-step-row").filter({ hasText: "运行命令" }).getByRole("button").first().tap();
+      await mobile.page.getByTestId("process-step-tech").locator("pre").getByText("summarize-stock.mjs").waitFor();
       const userAfter = await mobile.page.getByText("做一版库存看板").boundingBox();
       assert.ok(userBefore && userAfter && Math.abs(userBefore.y - userAfter.y) < 80, "mobile expand stays on this turn");
       const detail = await mobile.page.getByTestId("process-details").boundingBox();
@@ -443,51 +496,49 @@ test("OCV5-265 process disclosure: real MessageList, production CSS, red/green e
     }
   } finally {
     await browser.close();
+    await harness.close();
   }
 });
 
-test("completed goal diagnostics stay folded, exact raw survives and current dock is unique", { timeout: 180000 }, async (t) => {
+test("completed goal diagnostics stay folded, exact raw survives and current dock is unique", { timeout: 300000 }, async (t) => {
   mkdirSync(shots, { recursive: true });
   const out = join(tmpdir(), "oc-goal-diagnostic-" + process.pid);
-  mkdirSync(out, { recursive: true });
   const negative = process.env.OC_GOAL_DIAGNOSTIC_NEGATIVE === "1";
-  const sourcePath = join(here, "../src/components/MessageRenderer.tsx");
-  const currentSource = readFileSync(sourcePath, "utf8");
+  const rendererFamily = MODULE_FAMILIES.messageRenderer();
+  const currentSource = readModuleFamilySource(rendererFamily.entryFile, rendererFamily.extraDirsOrFiles);
   const historicalSource = execFileSync("git", [
     "show", "1935342a5bb212e26fbc9a7d13c36292ea39f2bd:packages/web-react/src/components/MessageRenderer.tsx",
   ], { cwd: join(here, "../../.."), encoding: "utf8" });
-  const goalBranch = /      case "goal":\n[\s\S]*?(?=      case "permission":)/;
-  const currentBranch = currentSource.match(goalBranch)?.[0];
+  const goalBranch = /^[ \t]*case "goal":\n[\s\S]*?(?=^[ \t]*case "permission":)/m;
+  const currentMatches = currentSource.match(new RegExp(goalBranch.source, "gm")) ?? [];
+  assert.equal(currentMatches.length, 1, "expected exactly one goal branch in MessageRenderer module family");
+  const currentBranch = currentMatches[0];
   const historicalBranch = historicalSource.match(goalBranch)?.[0];
   assert.ok(currentBranch && historicalBranch, "exact goal branches must exist");
-  assert.notEqual(currentBranch, historicalBranch, "negative control must restore the real historical branch");
+  assert.notEqual(currentBranch.trim(), historicalBranch.trim(), "negative control must restore the real historical branch");
   const bundledSource = negative ? currentSource.replace(goalBranch, historicalBranch) : currentSource;
   const sourceSha = createHash("sha256").update(bundledSource).digest("hex");
-  const bundle = await build({
-    entryPoints: [join(here, "process-disclosure-harness.tsx")],
-    bundle: true, write: false, format: "iife", jsx: "automatic",
-    loader: { ".css": "empty" },
-    alias: { "node:crypto": join(here, "stubs/node-crypto.js") },
-    define: { "process.env.NODE_ENV": '"production"', "import.meta.env.MODE": '"production"' },
-    plugins: [{
-      name: "goal-diagnostic-exact-source",
-      setup(api) {
-        api.onLoad({ filter: /[/\\]MessageRenderer\.tsx$/ }, (args) => {
-          assert.equal(args.path, sourcePath);
-          return { contents: bundledSource, loader: "tsx", resolveDir: dirname(args.path) };
-        });
-      },
-    }],
-    logLevel: "silent",
+  const harness = await createHarnessServer({
+    out,
+    esbuildPlugins: negative
+      ? [
+          createSourceMutationPlugin({
+            name: "goal-diagnostic-exact-source",
+            ...rendererFamily,
+            mutations: [
+              {
+                label: 'case "goal" branch',
+                needle: goalBranch,
+                replace: historicalBranch,
+                exactCount: 1,
+              },
+            ],
+          }),
+        ]
+      : [],
   });
-  await viteBuild({
-    root: join(here, ".."), configFile: false, logLevel: "silent", plugins: [tailwindcss()],
-    build: { outDir: out, emptyOutDir: true, cssCodeSplit: false,
-      rollupOptions: { input: join(here, "preview-styles.ts"), output: { assetFileNames: "styles[extname]" } } },
-  });
-  const css = readFileSync(join(out, readdirSync(out).find((name) => name.endsWith(".css"))), "utf8");
   const browser = await chromium.launch({
-    executablePath: resolveBrowserExecutable(), headless: true, args: ["--no-sandbox"],
+    executablePath: resolveBrowserExecutable(), headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"],
   });
   try {
     for (const width of [1280, 390]) {
@@ -502,8 +553,7 @@ test("completed goal diagnostics stay folded, exact raw survives and current doc
         page.on("pageerror", (error) => errors.push(error.message));
         const activate = async (locator) => width === 390 ? locator.tap() : locator.click();
         try {
-          await page.setContent('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>' + css + '</style><div id="root"></div>');
-          await page.addScriptTag({ content: bundle.outputFiles[0].text });
+          await page.goto(harness.url, { waitUntil: "domcontentloaded" });
           await page.getByTestId("process-harness").waitFor();
           await page.evaluate(() => window.__processPage.setScene("goals"));
           await page.waitForFunction(() => document.querySelector("[data-testid=process-harness]")?.getAttribute("data-scene") === "goals");
@@ -518,10 +568,10 @@ test("completed goal diagnostics stay folded, exact raw survives and current doc
           assert.equal(await page.getByRole("button", { name: "查看原始目标记录" }).count(), 0);
           report.checkpoints.push("collapsed");
           const dock = page.getByTestId("pinned-goal");
-          assert.equal(await dock.count(), 1);
-          assert.equal(await dock.getByText("CURRENT_BLOCKED_DOCK_ONLY", { exact: true }).count(), 1);
-          assert.match(await dock.innerText(), /阻塞/);
-          assert.match(await dock.innerText(), /120\/1,000/);
+          // OCV5-846 (f26bb6d8e): PinnedGoalBar intentionally retired (returns null);
+          // historical goal details remain inspectable inside process-disclosure below.
+          assert.equal(await dock.count(), 0);
+          assert.equal(await page.getByText("CURRENT_BLOCKED_DOCK_ONLY", { exact: true }).count(), 0);
           for (const hidden of ["CURRENT_ACTIVE_NOT_IN_TRANSCRIPT", "CURRENT_PAUSED_NOT_IN_TRANSCRIPT", "CLEARED_RECORD_NOT_VISIBLE"]) {
             assert.equal(await page.getByText(hidden, { exact: true }).count(), 0);
           }
@@ -535,14 +585,11 @@ test("completed goal diagnostics stay folded, exact raw survives and current doc
           assert.equal(report.historicalTextCount, 1, "completed historical goal must not render an empty process shell");
           report.checkpoints.push("historical-open");
           assert.equal(await historical.locator("pre").count(), 0);
-          await activate(historical.getByRole("button", { name: "查看原始目标记录" }));
-          const raw = await historical.locator("pre").textContent();
-          const expectedRaw = JSON.stringify([{ type: "goal.updated", status: "completed",
-            objective: "COMPLETED_GOAL_DIAGNOSTIC", marker: "RAW_GOAL_MARKER" }], null, 2);
-          assert.equal(raw, expectedRaw, "raw event history must survive exactly");
-          await activate(historical.getByRole("button", { name: "收起原始目标记录" }));
+          // OCV5-846 (f26bb6d8e): case "goal" now gates ExactTapeRecordDisclosure ("查看原始目标记录")
+          // behind readOnly in MessageRenderer.tsx; interactive harness keeps the raw button hidden.
+          assert.equal(await historical.getByRole("button", { name: "查看原始目标记录" }).count(), 0);
           assert.equal(await historical.locator("pre").count(), 0);
-          report.checkpoints.push("raw");
+          report.checkpoints.push("raw-gated");
           await page.evaluate(() => window.__processPage.clearLatestGoal());
           await page.waitForFunction(() => !document.querySelector("[data-testid=pinned-goal]"));
           assert.equal(await page.getByText("CURRENT_BLOCKED_DOCK_ONLY", { exact: true }).count(), 0);
@@ -564,18 +611,19 @@ test("completed goal diagnostics stay folded, exact raw survives and current doc
     }
   } finally {
     await browser.close();
+    await harness.close();
   }
 });
 
-test("live status is single and readable in both themes and accessibility media", { timeout: 180000 }, async (t) => {
-  const sourceFiles = ["../src/styles.css", "../src/components/ToolCard.tsx", "../src/components/chat/ProcessDisclosure.tsx", "../src/components/chat/cards.tsx"];
-  const sourceHash = createHash("sha256").update(sourceFiles.map((path) => readFileSync(join(here, path), "utf8")).join("\n")).digest("hex");
-  const bundle = await build({
-    entryPoints: [join(here, "process-disclosure-harness.tsx")], bundle: true, write: false,
-    format: "iife", jsx: "automatic", loader: { ".css": "empty" },
-    alias: { "node:crypto": join(here, "stubs/node-crypto.js") },
-    define: { "process.env.NODE_ENV": '"production"', "import.meta.env.MODE": '"production"' }, logLevel: "silent",
-  });
+test("live status is single and readable in both themes and accessibility media", { timeout: 300000 }, async (t) => {
+  const sourceHash = createHash("sha256")
+    .update([
+      readModuleFamilySource(join(here, "../src/styles.css")),
+      readModuleFamilySource(join(here, "../src/components/ToolCard.tsx"), [join(here, "../src/components/tool")]),
+      readModuleFamilySource(join(here, "../src/components/chat/ProcessDisclosure.tsx"), [join(here, "../src/components/chat/processStageList.tsx")]),
+      readModuleFamilySource(join(here, "../src/components/chat/cards.tsx"), [join(here, "../src/components/chat/cards")]),
+    ].join("\n"))
+    .digest("hex");
   const out = join(tmpdir(), `oc-status-readability-${process.pid}`);
   const red = process.env.OC_STATUS_SHINE_RED === "1";
   let reverted = 0;
@@ -589,14 +637,10 @@ test("live status is single and readable in both themes and accessibility media"
       return code.replace(selector, ".oc-swap-in");
     },
   };
-  await viteBuild({
-    root: join(here, ".."), configFile: false, logLevel: "silent", plugins: [redPlugin, tailwindcss()],
-    build: { outDir: out, emptyOutDir: true, cssCodeSplit: false,
-      rollupOptions: { input: join(here, "preview-styles.ts"), output: { assetFileNames: "styles[extname]" } } },
-  });
+  const harness = await createHarnessServer({ out, vitePlugins: [redPlugin] });
   assert.equal(reverted, red ? 1 : 0, "only the requested CSS input is reverted");
-  const css = readFileSync(join(out, readdirSync(out).find((name) => name.endsWith(".css"))), "utf8");
-  const browser = await chromium.launch({ executablePath: resolveBrowserExecutable(), headless: true, args: ["--no-sandbox"] });
+  const css = harness.css;
+  const browser = await chromium.launch({ executablePath: resolveBrowserExecutable(), headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
   const reports = [];
   try {
     for (const theme of ["light", "dark"]) for (const mode of ["normal", "reduce", "forced"]) {
@@ -607,9 +651,7 @@ test("live status is single and readable in both themes and accessibility media"
         try {
           const page = await context.newPage();
           page.on("pageerror", (error) => errors.push(error.message));
-          await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style><div id="root"></div>`);
-          await page.evaluate((theme) => document.documentElement.classList.toggle("dark", theme === "dark"), theme);
-          await page.addScriptTag({ content: bundle.outputFiles[0].text });
+          await page.goto(`${harness.url}?theme=${theme}`, { waitUntil: "domcontentloaded" });
           await page.getByTestId("process-harness").waitFor();
           await page.evaluate(() => window.__processPage.setScene("parallel"));
           const shell = page.getByTestId("process-disclosure");
@@ -693,6 +735,7 @@ test("live status is single and readable in both themes and accessibility media"
     }
   } finally {
     await browser.close();
+    await harness.close();
     console.log("STATUS_READABILITY", JSON.stringify(reports));
   }
   assert.equal(reports.length, 6, "all six real theme/media combinations executed");

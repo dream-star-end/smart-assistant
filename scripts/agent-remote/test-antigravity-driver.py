@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 import uuid
+import yaml
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent.parent
@@ -59,6 +60,9 @@ if "models" in args:
     sys.exit(0)
 if "--effort" in args:
     sys.stderr.write("forbidden --effort flag passed\n")
+    sys.exit(2)
+if "--agent" in args:
+    sys.stderr.write("forbidden --agent flag passed\n")
     sys.exit(2)
 
 conv_id = str(uuid.uuid4())
@@ -226,12 +230,40 @@ class AntigravityDriverTests(unittest.TestCase):
             )
             self.assertEqual(spec_a["policySha256"], snap_res["policySha256"])
             self.assertEqual(spec_a["policySha256"], spec_b["policySha256"])
-            self.assertIn("excludeDefaultComponents: true", spec_a["files"]["home/.gemini/antigravity-cli/agents/ocremote.md"]["content"])
-            self.assertIn("PERSONA_ALPHA", spec_a["files"]["home/.gemini/antigravity-cli/agents/ocremote.md"]["content"])
-            self.assertIn("PERSONA_BETA", spec_b["files"]["home/.gemini/antigravity-cli/agents/ocremote.md"]["content"])
-            self.assertNotEqual(
-                spec_a["files"]["home/.gemini/antigravity-cli/agents/ocremote.md"]["content"],
-                spec_b["files"]["home/.gemini/antigravity-cli/agents/ocremote.md"]["content"],
+            self.assertNotIn("home/.gemini/antigravity-cli/agents/ocremote.md", spec_a["files"])
+            self.assertNotIn("home/.gemini/antigravity-cli/agents/ocremote.md", spec_b["files"])
+            self.assertNotIn("home/.gemini/antigravity-cli/agents", spec_a["dirs"])
+            self.assertIn("home/.gemini/config/rules", spec_a["dirs"])
+            rules_a = spec_a["files"]["home/.gemini/config/rules/ocremote.md"]["content"]
+            gemini_a = spec_a["files"]["home/.gemini/GEMINI.md"]["content"]
+            self.assertIn("trigger: always_on", rules_a)
+            self.assertIn("mcp_ocbridge_*", rules_a)
+            self.assertIn("<openclaude_attached_images>", rules_a)
+            self.assertIn("mcp_ocbridge_*", gemini_a)
+            self.assertNotIn("PERSONA_ALPHA", rules_a)
+            self.assertNotIn("PERSONA_ALPHA", gemini_a)
+            self.assertLess(len(rules_a.encode("utf-8")), 1024)
+            self.assertLess(len(gemini_a.encode("utf-8")), 1024)
+            self.assertEqual(rules_a, spec_b["files"]["home/.gemini/config/rules/ocremote.md"]["content"])
+            for sname in ("swarm_monitor", "swarm_narrator", "swarm_pane", "automation"):
+                skill_md = spec_a["files"][f"home/.gemini/config/skills/{sname}/SKILL.md"]["content"]
+                self.assertTrue(skill_md.startswith("---\n"), f"missing frontmatter in {sname}")
+                _, fm_raw, body_raw = skill_md.split("---\n", 2)
+                fm = yaml.safe_load(fm_raw)
+                self.assertIsInstance(fm, dict)
+                self.assertEqual(fm.get("name"), sname)
+                self.assertIsInstance(fm.get("description"), str)
+                self.assertIn("DISABLED in OpenClaude", fm["description"])
+                self.assertIs(fm.get("disable-slash-command"), True)
+                self.assertIs(fm.get("disable-model-invocation"), True)
+                self.assertTrue(body_raw.strip())
+            self.assertEqual(
+                json.loads(spec_a["files"]["host_config.json"]["content"])["systemPrompt"],
+                "PERSONA_ALPHA <tool-naming>ContainerWrite</tool-naming>",
+            )
+            self.assertEqual(
+                json.loads(spec_b["files"]["host_config.json"]["content"])["systemPrompt"],
+                "PERSONA_BETA",
             )
 
             spec_red = mod.launch_spec(
@@ -245,7 +277,9 @@ class AntigravityDriverTests(unittest.TestCase):
                 },
                 snap,
             )
-            self.assertNotIn("excludeDefaultComponents: true", spec_red["files"]["home/.gemini/antigravity-cli/agents/ocremote.md"]["content"])
+            self.assertNotIn("home/.gemini/config/rules/ocremote.md", spec_red["files"])
+            self.assertNotIn("home/.gemini/GEMINI.md", spec_red["files"])
+            self.assertNotIn("ocremote-deny-native", json.loads(spec_red["files"]["home/.gemini/config/hooks.json"]["content"]))
             self.assertNotEqual(spec_red["policySha256"], spec_a["policySha256"])
 
     def test_03_decode_real_recorded_cli_fixtures_and_recycle_safety(self) -> None:
@@ -789,6 +823,334 @@ for line in sys.stdin:
                             stream.close()
                     except Exception:
                         pass
+                proc.wait(timeout=5)
+
+    def test_07_sticky_home_cleans_legacy_custom_agents_and_injects_system_prompt(self) -> None:
+        mod, _, _ = load_driver("antigravity")
+        with tempfile.TemporaryDirectory(prefix="oc-agy-sticky-clean-") as td:
+            base = Path(td)
+            acct_home = base / "acct"
+            (acct_home / ".gemini" / "antigravity-cli").mkdir(parents=True, mode=0o700)
+            (acct_home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").write_text(
+                json.dumps({"access_token": "tok-sticky"}), encoding="utf-8"
+            )
+            outside_dir = base / "outside-agents"
+            outside_dir.mkdir(mode=0o700)
+            outside_file = outside_dir / "ocremote.md"
+            outside_file.write_text("KEEP_OUTSIDE", encoding="utf-8")
+
+            sticky_key = "s-0123456789abcdef"
+            sticky_dir = acct_home / "oc-sticky" / sticky_key
+            legacy_cli_agent = sticky_dir / ".gemini" / "antigravity-cli" / "agents" / "ocremote.md"
+            legacy_cli_agent.parent.mkdir(parents=True, mode=0o700)
+            legacy_cli_agent.write_text("---\nname: ocremote\n---\nOLD_4X", encoding="utf-8")
+            # Symlinked config/agents dir pointing outside must NOT be traversed or unlinked.
+            (sticky_dir / ".gemini" / "config").mkdir(parents=True, mode=0o700)
+            os.symlink(str(outside_dir), str(sticky_dir / ".gemini" / "config" / "agents"))
+
+            fake_cli = base / "fake-agy-sticky"
+            fake_cli.write_text(
+                r"""#!/usr/bin/env python3
+import json, os, pathlib, sys, uuid
+args = sys.argv[1:]
+assert "--agent" not in args, f"unexpected --agent in {args}"
+home = pathlib.Path(os.environ["HOME"])
+assert not (home / ".gemini" / "antigravity-cli" / "agents" / "ocremote.md").exists()
+assert (home / ".gemini" / "GEMINI.md").is_file()
+assert (home / ".gemini" / "config" / "rules" / "ocremote.md").is_file()
+conv_id = str(uuid.uuid4())
+sys.stdout.write(json.dumps({"event": "init", "conversation_id": conv_id, "init": {"model": "gemini-4-carbon-medium", "tools": []}}) + "\n")
+sys.stdout.flush()
+for ln in sys.stdin:
+    if not ln.strip():
+        continue
+    msg = json.loads(ln)
+    content = str((msg.get("message") or {}).get("content") or "")
+    assert "<openclaude_platform_context>" in content and "STICKY_PROMPT_V1" in content
+    sys.stdout.write(json.dumps({"event": "step_update", "step_update": {"conversation_id": conv_id, "step_index": 1, "step_type": "user_input", "state": "DONE"}}) + "\n")
+    sys.stdout.write(json.dumps({"event": "step_update", "step_update": {"conversation_id": conv_id, "step_index": 2, "step_type": "agent_response", "state": "DONE", "text_delta": "clean-1x", "usage": {"input_tokens": 10, "output_tokens": 5, "thinking_tokens": 0, "cache_read_tokens": 0}}}) + "\n")
+    sys.stdout.write(json.dumps({"event": "result", "result": {"conversation_id": conv_id, "status": "SUCCESS"}}) + "\n")
+    sys.stdout.flush()
+""",
+                encoding="utf-8",
+            )
+            fake_cli.chmod(0o755)
+            snap = {
+                "schemaVersion": 4,
+                "engineId": "antigravity",
+                "driverId": "antigravity",
+                "driverVersion": "1.0.0",
+                "source": "test",
+                "freshness": "cli-observed",
+                "authPresent": True,
+                "accountObserved": True,
+                "cliVersion": "1.5.18",
+                "cliSha256": file_sha256(fake_cli),
+                "models": [{"upstreamModelId": "gemini-4-carbon-medium", "supportedEfforts": ["low", "medium", "high"], "defaultEffort": "medium", "supportsAdaptiveThinking": True, "supportsVision": True}],
+                "rawResponseSha256": "e" * 64,
+                "observedAt": "2026-11-28T00:00:00Z",
+            }
+            root = base / "lane"
+            (root / "cwd").mkdir(parents=True)
+            spec = validate_launch_spec(
+                mod.launch_spec(
+                    {
+                        "root": str(root),
+                        "model": "gemini-4-carbon-medium",
+                        "cliPath": str(fake_cli),
+                        "accountHome": str(acct_home),
+                        "stickyHomeKey": sticky_key,
+                        "systemPrompt": "STICKY_PROMPT_V1",
+                        "mcpClientPath": str(SCRIPT_DIR / "core" / "mcp_client.py"),
+                        "tools": SAMPLE_TOOLS,
+                    },
+                    snap,
+                ),
+                root,
+            )
+            for rel, meta in spec["files"].items():
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(meta["content"], encoding="utf-8")
+                os.chmod(p, meta["mode"])
+            for d in spec["dirs"]:
+                (root / d).mkdir(parents=True, exist_ok=True)
+
+            proc = subprocess.Popen(spec["argv"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=spec["cwd"], env=spec["environment"])
+            try:
+                st: dict = {}
+                e1 = mod.encode({"kind": "initialize", "commandId": "cmd_sc_i", "model": "gemini-4-carbon-medium"}, st)
+                st = e1["nextNativeState"]
+                for ln in e1["lines"]:
+                    proc.stdin.write(ln + "\n")
+                proc.stdin.flush()
+                st = mod.decode("native", proc.stdout.readline().encode(), st)["nextNativeState"]
+                e2 = mod.encode({"kind": "newTurn", "commandId": "cmd_sc_t", "prompt": "go"}, st)
+                st = e2["nextNativeState"]
+                for ln in e2["lines"]:
+                    proc.stdin.write(ln + "\n")
+                proc.stdin.flush()
+                deltas: list[str] = []
+                while st.get("activeTurn"):
+                    ln = proc.stdout.readline()
+                    self.assertTrue(ln)
+                    res = mod.decode("native", ln.encode(), st)
+                    st = res["nextNativeState"]
+                    deltas.extend(ev["delta"] for ev in res["securityEvents"] if ev["kind"] == "textDelta")
+                self.assertEqual("".join(deltas), "clean-1x")
+                self.assertFalse(legacy_cli_agent.exists())
+                self.assertEqual(outside_file.read_text(encoding="utf-8"), "KEEP_OUTSIDE")
+                self.assertTrue((sticky_dir / ".gemini" / "GEMINI.md").is_file())
+                self.assertTrue((sticky_dir / ".gemini" / "config" / "rules" / "ocremote.md").is_file())
+            finally:
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream:
+                        stream.close()
+                proc.wait(timeout=5)
+
+            # Also verify regular (non-symlink) .gemini/config/agents/ocremote.md is cleaned.
+            (sticky_dir / ".gemini" / "config" / "agents").unlink()
+            legacy_cfg_agent = sticky_dir / ".gemini" / "config" / "agents" / "ocremote.md"
+            legacy_cfg_agent.parent.mkdir(parents=True, mode=0o700)
+            legacy_cfg_agent.write_text("OLD_CFG_4X", encoding="utf-8")
+            proc2 = subprocess.Popen(spec["argv"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=spec["cwd"], env=spec["environment"])
+            try:
+                e_init = mod.encode({"kind": "initialize", "commandId": "cmd_sc_i2", "model": "gemini-4-carbon-medium"}, {})
+                for ln in e_init["lines"]:
+                    proc2.stdin.write(ln + "\n")
+                proc2.stdin.flush()
+                self.assertTrue(proc2.stdout.readline())
+                self.assertFalse(legacy_cfg_agent.exists())
+            finally:
+                for stream in (proc2.stdin, proc2.stdout, proc2.stderr):
+                    if stream:
+                        stream.close()
+                proc2.wait(timeout=5)
+
+            # 3) Symlinked parent directory (.gemini/config -> outside_cfg) MUST fail-closed without writing/deleting outside sticky_dir!
+            outside_cfg = base / "outside-cfg"
+            (outside_cfg / "agents").mkdir(parents=True, mode=0o700)
+            (outside_cfg / "agents" / "ocremote.md").write_text("PROTECT_PARENT_AGENT", encoding="utf-8")
+            (outside_cfg / "hooks.json").write_text("{\"keep\":true}", encoding="utf-8")
+            import shutil
+            shutil.rmtree(sticky_dir / ".gemini" / "config")
+            os.symlink(str(outside_cfg), str(sticky_dir / ".gemini" / "config"))
+            proc3 = subprocess.Popen(spec["argv"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=spec["cwd"], env=spec["environment"])
+            try:
+                rc3 = proc3.wait(timeout=5)
+                err3 = proc3.stderr.read()
+                self.assertNotEqual(rc3, 0)
+                self.assertIn("AGY_STICKY_SYMLINK_DIR", err3)
+                self.assertEqual((outside_cfg / "agents" / "ocremote.md").read_text(encoding="utf-8"), "PROTECT_PARENT_AGENT")
+                self.assertEqual((outside_cfg / "hooks.json").read_text(encoding="utf-8"), "{\"keep\":true}")
+            finally:
+                for stream in (proc3.stdin, proc3.stdout, proc3.stderr):
+                    if stream:
+                        stream.close()
+
+            # 4) Concurrent sticky-home creation under missing oc-sticky never raises FileExistsError.
+            import concurrent.futures
+            conc_acct = base / "acct-concurrent"
+            conc_acct.mkdir(mode=0o700)
+            def _spawn_conc(idx: int) -> int:
+                s_lane = base / f"lane-c-{idx}"
+                (s_lane / "cwd").mkdir(parents=True)
+                sp = mod.launch_spec(
+                    {
+                        "root": str(s_lane),
+                        "model": "gemini-4-carbon-medium",
+                        "cliPath": str(fake_cli),
+                        "accountHome": str(conc_acct),
+                        "stickyHomeKey": f"conc-key-{idx:02d}",
+                        "mcpClientPath": str(SCRIPT_DIR / "core" / "mcp_client.py"),
+                        "tools": SAMPLE_TOOLS,
+                    },
+                    snap,
+                )
+                for r_p, r_m in sp["files"].items():
+                    fp = s_lane / r_p
+                    fp.parent.mkdir(parents=True, exist_ok=True)
+                    fp.write_text(r_m["content"], encoding="utf-8")
+                    os.chmod(fp, r_m["mode"])
+                for d_p in sp["dirs"]:
+                    (s_lane / d_p).mkdir(parents=True, exist_ok=True)
+                pr = subprocess.Popen(sp["argv"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=sp["cwd"], env=sp["environment"])
+                try:
+                    ei = mod.encode({"kind": "initialize", "commandId": f"ci_{idx}", "model": "gemini-4-carbon-medium"}, {})
+                    for l_i in ei["lines"]:
+                        pr.stdin.write(l_i + "\n")
+                    pr.stdin.flush()
+                    out_i = pr.stdout.readline()
+                    return 0 if out_i else 1
+                finally:
+                    for st_s in (pr.stdin, pr.stdout, pr.stderr):
+                        if st_s:
+                            st_s.close()
+                    pr.wait(timeout=5)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+                results = list(pool.map(_spawn_conc, range(12)))
+            self.assertEqual(results, [0] * 12)
+
+    def test_08_interrupt_during_spawn_cli_window_aborts_before_sending_user_message(self) -> None:
+        mod, _, _ = load_driver("antigravity")
+        with tempfile.TemporaryDirectory(prefix="oc-drvtest-intspawn-") as td:
+            base = Path(td)
+            root = base / "lane"
+            (root / "cwd").mkdir(parents=True)
+            prompt_log = base / "received-prompts.log"
+            spawned_marker = base / "cli-spawned.marker"
+            preset_conv_id = str(uuid.uuid4())
+            slow_init_cli = base / "fake-agy-slow-init"
+            slow_init_cli.write_text(
+                f"""#!/usr/bin/env python3
+import json, pathlib, signal, sys, time
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+conv_id = {json.dumps(preset_conv_id)}
+pathlib.Path({json.dumps(str(spawned_marker))}).write_text("spawned", encoding="utf-8")
+time.sleep(0.35)
+sys.stdout.write(json.dumps({{"event": "init", "conversation_id": conv_id, "init": {{"model": "gemini-4-carbon-medium", "tools": []}}}}) + "\\n")
+sys.stdout.flush()
+for ln in sys.stdin:
+    if not ln.strip():
+        continue
+    pathlib.Path({json.dumps(str(prompt_log))}).write_text(ln, encoding="utf-8")
+    sys.stdout.write(json.dumps({{"event": "step_update", "step_update": {{"conversation_id": conv_id, "step_index": 1, "step_type": "user_input", "state": "DONE"}}}}) + "\\n")
+    sys.stdout.write(json.dumps({{"event": "step_update", "step_update": {{"conversation_id": conv_id, "step_index": 2, "step_type": "agent_response", "state": "DONE", "text_delta": "should-never-run", "usage": {{"input_tokens": 10, "output_tokens": 5, "thinking_tokens": 0, "cache_read_tokens": 0}}}}}}) + "\\n")
+    sys.stdout.write(json.dumps({{"event": "result", "result": {{"conversation_id": conv_id, "status": "SUCCESS"}}}}) + "\\n")
+    sys.stdout.flush()
+""",
+                encoding="utf-8",
+            )
+            slow_init_cli.chmod(0o755)
+            snap = {
+                "schemaVersion": 4,
+                "engineId": "antigravity",
+                "driverId": "antigravity",
+                "driverVersion": "1.0.0",
+                "source": "test",
+                "freshness": "cli-observed",
+                "authPresent": True,
+                "accountObserved": True,
+                "cliVersion": "1.5.18",
+                "cliSha256": file_sha256(slow_init_cli),
+                "models": [{"upstreamModelId": "gemini-4-carbon-medium", "supportedEfforts": ["low", "medium", "high"], "defaultEffort": "medium", "supportsAdaptiveThinking": True, "supportsVision": True}],
+                "rawResponseSha256": "f" * 64,
+                "observedAt": "2026-11-28T00:00:00Z",
+            }
+            spec = validate_launch_spec(
+                mod.launch_spec(
+                    {
+                        "root": str(root),
+                        "model": "gemini-4-carbon-medium",
+                        "cliPath": str(slow_init_cli),
+                        "nativeSessionId": preset_conv_id,
+                        "mcpClientPath": str(SCRIPT_DIR / "core" / "mcp_client.py"),
+                        "tools": SAMPLE_TOOLS,
+                    },
+                    snap,
+                ),
+                root,
+            )
+            for rel, meta in spec["files"].items():
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(meta["content"], encoding="utf-8")
+                os.chmod(p, meta["mode"])
+            for d in spec["dirs"]:
+                (root / d).mkdir(parents=True, exist_ok=True)
+
+            proc = subprocess.Popen(spec["argv"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=spec["cwd"], env=spec["environment"])
+            try:
+                st: dict = {}
+                # `nativeSessionId` is pre-populated so `init` emits `host_ready` immediately without spawning CLI;
+                # `newTurn` enters `spawn_cli()`, we wait for `spawned_marker` proving `spawn_cli` is mid-window, then send `interrupt`!
+                e_init = mod.encode({"kind": "initialize", "commandId": "cmd_race_i", "model": "gemini-4-carbon-medium"}, st)
+                st = e_init["nextNativeState"]
+                for ln in e_init["lines"]:
+                    proc.stdin.write(ln + "\n")
+                proc.stdin.flush()
+                st = mod.decode("native", proc.stdout.readline().encode(), st)["nextNativeState"]
+                self.assertFalse(spawned_marker.exists(), "CLI must not have spawned during pre-populated sessionId init")
+
+                e_turn = mod.encode({"kind": "newTurn", "commandId": "cmd_race_t1", "prompt": "DO_NOT_EXECUTE"}, st)
+                st = e_turn["nextNativeState"]
+                for ln in e_turn["lines"]:
+                    proc.stdin.write(ln + "\n")
+                proc.stdin.flush()
+
+                import time
+                deadline = time.monotonic() + 3.0
+                while not spawned_marker.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(spawned_marker.exists(), "expected spawn_cli to start slow_init_cli")
+
+                e_stop = mod.encode({"kind": "interrupt", "commandId": "stop_race_1"}, st)
+                st = e_stop["nextNativeState"]
+                for ln in e_stop["lines"]:
+                    proc.stdin.write(ln + "\n")
+                proc.stdin.flush()
+
+                got_ack = False
+                terminals = []
+                while st.get("activeTurn") or not got_ack:
+                    out_ln = proc.stdout.readline()
+                    self.assertTrue(out_ln, "unexpected EOF waiting for interrupt settlement")
+                    dec = mod.decode("native", out_ln.encode(), st)
+                    st = dec["nextNativeState"]
+                    for cr in dec["controlReplies"]:
+                        if cr.get("commandKind") == "interrupt" and cr.get("commandId") == "stop_race_1":
+                            got_ack = True
+                    for sev in dec["securityEvents"]:
+                        if sev["kind"] == "turnTerminal":
+                            terminals.append(sev)
+                self.assertTrue(got_ack)
+                self.assertEqual(len(terminals), 1)
+                self.assertEqual(terminals[0]["status"], "interrupted")
+                self.assertFalse(prompt_log.exists(), "cancelled turn must NEVER write user prompt to CLI stdin")
+            finally:
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream:
+                        stream.close()
                 proc.wait(timeout=5)
 
 

@@ -131,9 +131,9 @@ export class CodexCommissioning {
       const rawFrames:Array<{channel:string;sha256:string;bytes:number}>=[]
       relay=new CodexRemoteRelay(run.binding,this.deps.signer.publicKeyring(),host,run.spec,join(this.evidence.dir(run.id),'relay'),
         createRemoteNativeTurnFinance({...this.deps,catalog,upstreamModel:'gpt-6-luna'}),
-        id=>recordRemoteNativeThread(run.binding.operationId,'1',id,this.deps.pool),
+        (id: string)=>recordRemoteNativeThread(run.binding.operationId,'1',id,this.deps.pool),
         ()=>recordRemoteStartAttempt(run.binding.operationId,'1',this.deps.pool),
-        (channel,frame)=>{requireCommission(rawFrames.length<100000,'FRAME_LIMIT');const raw=JSON.stringify(frame);rawFrames.push({channel,sha256:evidenceHash(raw),bytes:Buffer.byteLength(raw)})})
+        (channel: string, frame: unknown)=>{requireCommission(rawFrames.length<100000,'FRAME_LIMIT');const raw=JSON.stringify(frame);rawFrames.push({channel,sha256:evidenceHash(raw),bytes:Buffer.byteLength(raw)})})
       // Short Unix path: root evidence path + UUID can exceed sockaddr_un's 108 byte bound.
       const socket=join('/run',`oc-cm-${run.id}.sock`)
       relay.controlServer.listen(socket);await once(relay.controlServer,'listening')

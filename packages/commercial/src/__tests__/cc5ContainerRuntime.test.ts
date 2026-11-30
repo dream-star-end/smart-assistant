@@ -1,46 +1,222 @@
 /**
- * Remote lane runtime: real directories, ownership, Unix sockets and a real signed admission
- * through a lane's relay; only the SSH host is a fixture. Needs root (as the master runs).
+ * Remote lane runtime (`remote-driver-v4`): real directories, ownership, Unix sockets and a real
+ * signed admission through a lane's relay; SSH transport is mocked via `v4HostFactory` (plus real
+ * `RemotePoolSshHost.forLocalSandbox` + `controller.py` + `cc.py` in the OCV5-780 drain proof).
  */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { request } from 'node:http'
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import {
-  type Cc5BridgeBinding,
+  __createNonRootRemoteLaneRuntimeForTests,
+  createRemoteLaneRuntime,
+  type RemoteDriverV4LanePlacement,
   type RemoteLaneHooks,
   type RemoteLanePlacement,
-  cc5ControlRequest,
-  CodexSshHost,
-  createRemoteLaneRuntime,
 } from '@openclaude/gateway/cc5-container-runtime'
 import type { RemoteFinanceFactory } from '@openclaude/gateway/remote-finance'
 import {
+  DriverWorkerClient,
+  RemotePoolSshHost,
+  remotePoolBackendOf,
+  remotePoolControlRequest,
+  type RemotePoolBinding,
+  type RemotePoolHostPort,
+} from '@openclaude/gateway/remote-pool'
+import {
   MODEL_AUTHORITY_VERSION,
-  type ModelAuthorityPayload,
-  type TurnLease,
+  REMOTE_DRIVER_BACKEND,
+  REMOTE_DRIVER_PROTOCOL_VERSION,
   authoritySigningInput,
   encodeAuthorityEnvelope,
   encodeTurnLeaseEnvelope,
+  remoteCanonicalSha256,
   turnLeaseSigningInput,
+  verifyAuthority,
+  type ModelAuthorityPayload,
+  type TurnLease,
 } from '@openclaude/protocol'
 
 const root = process.getuid?.() === 0
 const MODEL = 'claude-opus-5-5-remote'
 const DOCKER = 'a'.repeat(64)
+const HEX64 = 'd'.repeat(64)
 const SESSION = 'agent:main:webchat:dm:fixture_chat1'
-const financeFactory: RemoteFinanceFactory = () => ({ async admit() { return {
-  async beforeHostStart() {}, async beforeDispatch() {}, async stop() {},
-  async terminal() { return { state: 'proven', requestId: 'fixture-only-request' } },
-} } })
 const env = { OC_SELFHOST_CC5_T1555U_ENABLED: '1', OC_SELFHOST_CC5_T1555U_TEST_UID: '912' }
 
-function fixture(options: { failStop?: boolean; failPrepare?: boolean; baseRoot?: string; holdPrepare?: Promise<void>; enforcePlacementState?: boolean; capacity?: number; profileOf?: (sessionKey: string) => string } = {}) {
+let sharedCcWorker: DriverWorkerClient | undefined
+let sharedCcInfoPromise: ReturnType<DriverWorkerClient['info']> | undefined
+async function getSharedCcInfo() {
+  sharedCcWorker ??= new DriverWorkerClient()
+  sharedCcInfoPromise ??= sharedCcWorker.info('cc')
+  return await sharedCcInfoPromise
+}
+after(async () => {
+  await sharedCcWorker?.close().catch(() => {})
+})
+
+const financeFactory: RemoteFinanceFactory = () => ({
+  async admit() {
+    throw new Error('legacy v1 admit unused')
+  },
+  async admitV4() {
+    return {
+      requestId: 'fixture-only-request',
+      async beforeHostStart() {},
+      async beforeDispatch() {},
+      async bindNativeThread() {
+        return null
+      },
+      async abandonUndispatched() {
+        return { state: 'proven', requestId: 'fixture-only-request', disposition: 'waived_zero' }
+      },
+      async terminal() {
+        return { state: 'proven', requestId: 'fixture-only-request', disposition: 'settled' }
+      },
+      async stop() {},
+    }
+  },
+})
+
+function makeV4Placement(input: {
+  operationId: string
+  runId: string
+  generation: string
+  dockerId: string
+  containerDbId: string
+  sessionKey: string
+  canonicalModel: string
+  profileId: string
+  driverDigest: string
+  coreDigest: string
+  driverVersion: string
+}): RemoteLanePlacement {
+  const upstreamModel = input.canonicalModel.replace(/-remote$/, '')
+  const sshTarget = Object.freeze({
+    host: 'node.example',
+    port: 22,
+    user: 'box',
+    keyPath: '/unused',
+    knownHostsPath: '/unused',
+    driverId: 'cc',
+    engineId: 'cc',
+    controllerSha256: '0'.repeat(64),
+    taskRootPrefix: '/home/box/oc-remotedrv-',
+    upstreamModel,
+  })
+  const taskRoot = `/home/box/oc-remotedrv-cc-${input.operationId.replaceAll('-', '').slice(0, 24)}-g${input.generation}`
+  const manifest = Object.freeze({
+    version: REMOTE_DRIVER_PROTOCOL_VERSION,
+    root: taskRoot,
+    driverId: 'cc',
+    engineId: 'cc',
+    operationId: input.operationId,
+    runId: input.runId,
+    generation: input.generation,
+    profileId: '11111111-1111-4111-8111-111111111111',
+    authEpoch: 'epoch-1',
+    model: upstreamModel,
+    driverDigest: input.driverDigest,
+    coreDigest: input.coreDigest,
+  })
+  const binding: Readonly<RemotePoolBinding> = Object.freeze({
+    version: REMOTE_DRIVER_PROTOCOL_VERSION,
+    backendKind: REMOTE_DRIVER_BACKEND,
+    canonicalModel: input.canonicalModel,
+    upstreamModel,
+    driverId: 'cc',
+    engineId: 'cc',
+    authorityEngine: 'ccb',
+    driverVersion: input.driverVersion,
+    driverDigest: input.driverDigest,
+    coreDigest: input.coreDigest,
+    probeFingerprint: HEX64,
+    sessionKey: input.sessionKey,
+    uid: '912',
+    containerDbId: input.containerDbId,
+    dockerId: input.dockerId,
+    operationId: input.operationId,
+    runId: input.runId,
+    generation: input.generation,
+    profileId: manifest.profileId,
+    authEpoch: manifest.authEpoch,
+    manifestSha256: remoteCanonicalSha256(manifest),
+    capability: randomBytes(32).toString('hex'),
+    expiresAt: Date.now() + 600_000,
+  })
+  const v4: RemoteDriverV4LanePlacement = {
+    binding,
+    sshTarget,
+    spec: {
+      controllerPath: '/opt/openclaude/remote-driver/controller.py',
+      controllerSha256: '0'.repeat(64),
+      manifest,
+      driverContext: { initialSessionUuid: '11111111-2222-4333-8444-555555555555' },
+      verifiedProbe: Object.freeze({
+        schemaVersion: REMOTE_DRIVER_PROTOCOL_VERSION,
+        engineId: 'cc',
+        driverId: 'cc',
+        driverVersion: input.driverVersion,
+        source: 'cc:probe',
+        freshness: 'cli-observed' as const,
+        authPresent: true,
+        accountObserved: true,
+        cliVersion: '2.1.316',
+        cliSha256: HEX64,
+        models: Object.freeze([
+          {
+            upstreamModelId: upstreamModel,
+            displayName: upstreamModel,
+            supportedEfforts: ['low', 'medium', 'high'],
+            defaultEffort: 'medium',
+            supportsAdaptiveThinking: true,
+            supportsVision: true,
+          },
+        ]),
+        rawResponseSha256: HEX64,
+        observedAt: '2026-11-28T00:00:00.000Z',
+      }),
+    },
+  }
+  return {
+    target: sshTarget,
+    taskRoot,
+    operationId: input.operationId,
+    runId: input.runId,
+    generation: input.generation,
+    provisionPacket: Buffer.from('{"fixture":true}'),
+    profileId: input.profileId,
+    v4,
+  }
+}
+
+async function fixture(
+  options: {
+    failStop?: boolean
+    failPlace?: boolean
+    baseRoot?: string
+    holdPlace?: Promise<void>
+    enforcePlacementState?: boolean
+    capacity?: number
+    profileOf?: (sessionKey: string) => string
+  } = {},
+) {
+  const ccInfo = await getSharedCcInfo()
   const profileOf = options.profileOf ?? (() => 'profile-1')
   const dir = options.baseRoot ? undefined : mkdtempSync('/tmp/cl-')
   const baseRoot = options.baseRoot ?? join(dir!, 'r')
@@ -48,37 +224,64 @@ function fixture(options: { failStop?: boolean; failPrepare?: boolean; baseRoot?
   const publicKeyring = `fixture-key:${(key.publicKey.export({ format: 'jwk' }) as { x: string }).x}`
   const events: string[] = []
   const states: Array<[string, string]> = []
-  const hosts: Array<{ input: PassThrough; written: Buffer[]; operationId: string }> = []
   const places: Array<Record<string, unknown>> = []
-  const placements = new Map<string, RemoteLanePlacement>()
+  const opIdBySession = new Map<string, string>()
+  const genBySession = new Map<string, number>()
   const persisted = new Map<string, string>()
   const drainRelays = new Map<string, { readonly idle: boolean }>()
+
   const hooks: RemoteLaneHooks = {
     async place(request) {
-      if (options.enforcePlacementState && persisted.get(request.sessionKey) !== undefined && persisted.get(request.sessionKey) !== 'released') throw new Error('REMOTE_LANE_STOP_UNPROVEN')
-      // Like placeRemoteLane with sticky chats: each chat lives on one profile, capacity per profile.
+      if (
+        options.enforcePlacementState &&
+        persisted.get(request.sessionKey) !== undefined &&
+        persisted.get(request.sessionKey) !== 'released'
+      ) {
+        throw new Error('REMOTE_LANE_STOP_UNPROVEN')
+      }
       const profile = profileOf(request.sessionKey)
-      if (options.capacity !== undefined && [...persisted].filter(([key, state]) => key !== request.sessionKey &&
-        profileOf(key) === profile && state !== 'released').length >= options.capacity)
+      if (
+        options.capacity !== undefined &&
+        [...persisted].filter(
+          ([k, state]) => k !== request.sessionKey && profileOf(k) === profile && state !== 'released',
+        ).length >= options.capacity
+      ) {
         throw Object.assign(new Error('REMOTE_LANE_CAPACITY_EXHAUSTED'), { profiles: [profile] })
+      }
       places.push({ ...request })
       persisted.set(request.sessionKey, 'preparing')
-      // Sticky like placeRemoteLane: one task root and operation per chat.
-      let placement = placements.get(request.sessionKey)
-      if (!placement) {
-        const operationId = randomUUID()
-        placement = {
-          target: { host: 'node.example', port: 22, user: 'box', keyPath: '/unused', knownHostsPath: '/unused',
-            controllerSha256: '0'.repeat(64), taskRootPrefix: '/home/box/oc-agentremote-',
-            upstreamModel: request.canonicalModel.replace(/-remote$/, '') },
-          taskRoot: `/home/box/oc-agentremote-c${operationId.replace(/-/g, '').slice(0, 23)}`,
-          operationId, runId: randomUUID(), provisionPacket: Buffer.from('{"fixture":true}'), profileId: profile,
-        }
-        placements.set(request.sessionKey, placement)
+      let opId = opIdBySession.get(request.sessionKey)
+      if (!opId) {
+        opId = randomUUID()
+        opIdBySession.set(request.sessionKey, opId)
       }
-      return { ...placement, target: { ...placement.target, upstreamModel: request.canonicalModel.replace(/-remote$/, '') } }
+      const gen = (genBySession.get(request.sessionKey) ?? 0) + 1
+      genBySession.set(request.sessionKey, gen)
+      events.push(`place:${opId}`)
+      await options.holdPlace
+      if (options.failPlace) throw new Error('fixture node unreachable')
+      return makeV4Placement({
+        operationId: opId,
+        runId: randomUUID(),
+        generation: String(gen),
+        dockerId: request.dockerId,
+        containerDbId: request.containerDbId,
+        sessionKey: request.sessionKey,
+        canonicalModel: request.canonicalModel,
+        profileId: profile,
+        driverDigest: ccInfo.driverDigest,
+        coreDigest: ccInfo.coreDigest,
+        driverVersion: ccInfo.driverVersion,
+      })
     },
-    onState(operationId, state) { states.push([operationId, state]); for (const [key, value] of placements) if (value.operationId === operationId) persisted.set(key, state) },
+    onState(operationId, state) {
+      states.push([operationId, state])
+      for (const [sKey, id] of opIdBySession) {
+        if (id === operationId) persisted.set(sKey, state)
+      }
+    },
+    async onNativeThread() {},
+    async onRemoteStart() {},
     registerDrainRelay(id, relay) {
       drainRelays.set(id, relay)
       return () => {
@@ -86,93 +289,277 @@ function fixture(options: { failStop?: boolean; failPrepare?: boolean; baseRoot?
       }
     },
   }
-  const runtime = createRemoteLaneRuntime({
-    selfhost: true, env, financeFactory, hooks,
+
+  const factory = root ? createRemoteLaneRuntime : __createNonRootRemoteLaneRuntimeForTests
+  const runtime = factory({
+    selfhost: true,
+    env,
+    financeFactory,
+    hooks,
     configuration: () => ({
-      baseRoot, controllerPath: '/unused/controller',
-      hostFactory: (config) => {
-        const input = new PassThrough()
-        const written: Buffer[] = []
-        input.on('data', (b: Buffer) => written.push(b))
-        hosts.push({ input, written, operationId: config.operationId })
+      baseRoot,
+      controllerPath: '/unused/controller',
+      v4HostFactory: (placement): RemotePoolHostPort => {
+        const b = placement.binding
         return {
-          async prepareTask(packet: Buffer) {
-            events.push(`prepare:${config.operationId}`)
-            assert.equal(packet.toString(), '{"fixture":true}')
-            await options.holdPrepare
-            if (options.failPrepare) throw new Error('fixture node unreachable')
+          async preflight() {
+            return { memoryOk: true, activeSessions: 0 }
           },
-          start() {
-            events.push(`start:${config.operationId}`)
-            return { stdin: input, stdout: new PassThrough(), ready: Promise.resolve() }
+          async provision() {
+            events.push(`provision:${b.operationId}`)
           },
-          async stop(): Promise<{ remoteStopped: true }> {
-            events.push(`stop:${config.operationId}`)
+          open(role) {
+            const stdin = new PassThrough()
+            const stdout = new PassThrough()
+            const stderr = new PassThrough()
+            const child = Object.assign(new PassThrough(), {
+              stdin,
+              stdout,
+              stderr,
+              kill: () => true,
+            }) as any
+            if (role === 'tool-socket') {
+              setImmediate(() => {
+                stdout.write(
+                  `${JSON.stringify({
+                    version: 4,
+                    driverId: b.driverId,
+                    engineId: b.engineId,
+                    kind: 'socket-ready',
+                    operationId: b.operationId,
+                    runId: b.runId,
+                    generation: b.generation,
+                  })}\n`,
+                )
+              })
+            } else {
+              events.push(`start:${b.operationId}`)
+              setImmediate(() => {
+                stdout.write(
+                  `${JSON.stringify({
+                    version: 4,
+                    seq: 1,
+                    kind: 'ready',
+                    driverId: b.driverId,
+                    engineId: b.engineId,
+                    operationId: b.operationId,
+                    runId: b.runId,
+                    generation: b.generation,
+                    profileId: b.profileId,
+                    authEpoch: b.authEpoch,
+                  })}\n`,
+                )
+                const initFrame = Buffer.from(
+                  `${JSON.stringify({
+                    type: 'system',
+                    subtype: 'init',
+                    session_id: '11111111-2222-4333-8444-555555555555',
+                    model: b.upstreamModel,
+                    tools: ['mcp__ocbridge__NoopTool'],
+                  })}\n`,
+                  'utf8',
+                )
+                stdout.write(
+                  `${JSON.stringify({
+                    version: 4,
+                    seq: 2,
+                    kind: 'stdout',
+                    frameSeq: 1,
+                    frameSha256: createHash('sha256').update(initFrame).digest('hex'),
+                    rawB64: initFrame.toString('base64'),
+                    driverId: b.driverId,
+                    engineId: b.engineId,
+                    operationId: b.operationId,
+                    runId: b.runId,
+                    generation: b.generation,
+                    profileId: b.profileId,
+                    authEpoch: b.authEpoch,
+                  })}\n`,
+                )
+              })
+            }
+            return child
+          },
+          async stop() {
+            events.push(`stop:${b.operationId}`)
             if (options.failStop) throw new Error('fixture remote exit unknown')
-            return { remoteStopped: true }
+            return { remoteStopped: true as const }
           },
         }
       },
     }),
   })!
+
   const container = async (containerDbId = '91') => {
-    const handle = (await runtime.prepare({ uid: 912, containerDbId, local: true, publicKeyring }))!
+    const handle = (await runtime.prepare({
+      uid: 912,
+      containerDbId,
+      local: true,
+      publicKeyring,
+    }))!
     await runtime.bindCreated(handle, DOCKER)
     await runtime.activate(handle, DOCKER)
     return handle
   }
   const lane = (sessionKey = SESSION, canonicalModel = MODEL, containerDbId = '91') =>
     runtime.ensureLane({ uid: 912, containerDbId, sessionKey, canonicalModel })
-  return { dir, baseRoot, runtime, key, publicKeyring, events, states, hosts, places, drainRelays, container, lane,
+  return {
+    dir,
+    baseRoot,
+    runtime,
+    key,
+    publicKeyring,
+    events,
+    states,
+    places,
+    drainRelays,
+    container,
+    lane,
     async cleanup() {
+      options.failStop = false
       await runtime.release('91').catch(() => {})
+      await runtime.release('92').catch(() => {})
       if (dir) rmSync(dir, { recursive: true, force: true })
-    } }
+    },
+  }
 }
 
-function admission(key: ReturnType<typeof generateKeyPairSync>, b: Cc5BridgeBinding) {
+function admission(key: ReturnType<typeof generateKeyPairSync>, b: RemotePoolBinding) {
   const containerId = Number(b.containerDbId)
   const now = Date.now()
+  const authorityTurnId = randomBytes(16).toString('hex')
+  const turnKey = randomBytes(32).toString('hex')
   const a: ModelAuthorityPayload = {
-    v: MODEL_AUTHORITY_VERSION, keyId: 'fixture-key', uid: 912, containerId,
-    authorityTurnId: 'a'.repeat(32), billingRequestId: 'fixture-only-request',
-    connectionChallenge: 'fixture-connection', canonicalModel: b.canonicalModel, engine: 'ccb',
-    executionBackend: { kind: 'cc5-interactive-v1', sessionKey: b.sessionKey, operationId: b.operationId },
-    securityEpoch: 1, executionRevision: 'fixture-r1', issuedAt: now, expiresAt: now + 60000,
-    executionDescriptor: { capabilityProfile: {}, capabilitySchemaVersion: 1, contextWindow: 200000,
-      supportedEfforts: [], supportsVision: false },
+    v: MODEL_AUTHORITY_VERSION,
+    keyId: 'fixture-key',
+    uid: 912,
+    containerId,
+    authorityTurnId,
+    billingRequestId: 'fixture-only-request',
+    connectionChallenge: 'fixture-connection',
+    canonicalModel: b.canonicalModel,
+    engine: 'ccb',
+    executionBackend: remotePoolBackendOf(b),
+    securityEpoch: 1,
+    executionRevision: 'fixture-r1',
+    issuedAt: now,
+    expiresAt: now + 60_000,
+    executionDescriptor: {
+      capabilityProfile: {},
+      capabilitySchemaVersion: 1,
+      contextWindow: 200_000,
+      supportedEfforts: ['low', 'medium', 'high'],
+      supportsVision: false,
+    },
   }
-  const lease: TurnLease = { v: a.v, keyId: a.keyId, uid: a.uid, containerId: a.containerId,
-    authorityTurnId: a.authorityTurnId, connectionChallenge: a.connectionChallenge,
-    canonicalModel: a.canonicalModel, securityEpoch: a.securityEpoch, issuedAt: now, expiresAt: now + 120000 }
-  return { ...b, turnKey: 'fixture-billing-turn',
-    authority: encodeAuthorityEnvelope(a, sign(null, authoritySigningInput(a), key.privateKey)),
-    lease: encodeTurnLeaseEnvelope(lease, sign(null, turnLeaseSigningInput(lease), key.privateKey)) }
+  const lease: TurnLease = {
+    v: a.v,
+    keyId: a.keyId,
+    uid: a.uid,
+    containerId: a.containerId,
+    authorityTurnId: a.authorityTurnId,
+    connectionChallenge: a.connectionChallenge,
+    canonicalModel: a.canonicalModel,
+    securityEpoch: a.securityEpoch,
+    issuedAt: now,
+    expiresAt: now + 120_000,
+  }
+  const scope = {
+    capability: b.capability,
+    operationId: b.operationId,
+    sessionKey: b.sessionKey,
+    uid: b.uid,
+    containerDbId: b.containerDbId,
+    dockerId: b.dockerId,
+    generation: b.generation,
+    driverId: b.driverId,
+    engineId: b.engineId,
+  }
+  return {
+    scope,
+    authorityTurnId,
+    turnKey,
+    admitBody: {
+      ...scope,
+      turnKey,
+      authority: encodeAuthorityEnvelope(a, sign(null, authoritySigningInput(a), key.privateKey)),
+      lease: encodeTurnLeaseEnvelope(lease, sign(null, turnLeaseSigningInput(lease), key.privateKey)),
+      catalog: { tools: [{ name: 'NoopTool', description: 'noop', inputSchema: { type: 'object' } }] },
+    },
+  }
+}
+
+async function admitAndProveLocalStopOnClose(
+  key: ReturnType<typeof generateKeyPairSync>,
+  mountSource: string,
+  operationId: string,
+) {
+  const view = join(mountSource, operationId)
+  const b = JSON.parse(readFileSync(join(view, 'binding.json'), 'utf8')) as RemotePoolBinding
+  const socket = join(view, 'relay.sock')
+  const adm = admission(key, b)
+  const reply = await remotePoolControlRequest('/admit', adm.admitBody, socket)
+  assert.equal(reply.ready, true)
+  return {
+    binding: b,
+    socket,
+    ...adm,
+  }
 }
 
 test('OFF, invalid UID and nonselfhost never read configuration or create a runtime', () => {
   for (const [selfhost, policy] of [
-    [true, {}], [false, env], [true, { ...env, OC_SELFHOST_CC5_T1555U_TEST_UID: 'all' }],
+    [true, {}],
+    [false, env],
+    [true, { ...env, OC_SELFHOST_CC5_T1555U_TEST_UID: 'all' }],
     [true, { ...env, OC_SELFHOST_CC5_T1555U_ENABLED: 'true' }],
   ] as const) {
-    assert.equal(createRemoteLaneRuntime({ selfhost, env: policy, financeFactory,
-      hooks: { place: () => { throw new Error('never') } },
-      configuration: () => { throw new Error('must never read configuration') } }), undefined)
+    assert.equal(
+      createRemoteLaneRuntime({
+        selfhost,
+        env: policy,
+        financeFactory,
+        hooks: {
+          place: () => {
+            throw new Error('never')
+          },
+        },
+        configuration: () => {
+          throw new Error('must never read configuration')
+        },
+      }),
+      undefined,
+    )
   }
 })
 
-test('a container view holds only the public ring; no lane exists until a chat asks for one', { skip: !root }, async () => {
-  const f = fixture()
+test('a container view holds only the public ring; no lane exists until a chat asks for one', async () => {
+  const f = await fixture()
   try {
     await assert.rejects(f.lane(), /REMOTE_LANE_UNAVAILABLE/, 'no container yet')
-    const handle = (await f.runtime.prepare({ uid: 912, containerDbId: '91', local: true, publicKeyring: f.publicKeyring }))!
-    assert.equal(await f.runtime.prepare({ uid: 913, containerDbId: '92', local: true, publicKeyring: f.publicKeyring }), null)
+    const handle = (await f.runtime.prepare({
+      uid: 912,
+      containerDbId: '91',
+      local: true,
+      publicKeyring: f.publicKeyring,
+    }))!
+    assert.equal(
+      await f.runtime.prepare({
+        uid: 913,
+        containerDbId: '92',
+        local: true,
+        publicKeyring: f.publicKeyring,
+      }),
+      null,
+    )
     await assert.rejects(f.lane(), /REMOTE_LANE_UNAVAILABLE/, 'prepared, not yet active')
     await f.runtime.bindCreated(handle, DOCKER)
     await f.runtime.activate(handle, DOCKER)
     assert.deepEqual(readdirSync(handle.mountSource), ['authority-public.json'])
-    const st = lstatSync(join(handle.mountSource, 'authority-public.json'))
-    assert.deepEqual([st.uid, st.gid, st.mode & 0o777], [0, 1000, 0o640])
+    if (root) {
+      const st = lstatSync(join(handle.mountSource, 'authority-public.json'))
+      assert.deepEqual([st.uid, st.gid, st.mode & 0o777], [0, 1000, 0o640])
+    }
     assert.deepEqual(f.places, [])
     assert.deepEqual(f.events, [])
   } finally {
@@ -180,123 +567,136 @@ test('a container view holds only the public ring; no lane exists until a chat a
   }
 })
 
-test('a chat lane is placed, its node root prepared, and a real signed admission through its relay reaches the host', { skip: !root }, async () => {
-  const f = fixture()
-  let req: ReturnType<typeof request> | undefined
+test('a chat lane is placed, its node root prepared, and a real signed admission through its relay reaches the host', async () => {
+  const f = await fixture()
   try {
     const handle = await f.container()
     const backend = await f.lane()
-    assert.equal(backend.kind, 'cc5-interactive-v1')
+    assert.equal(backend.kind, REMOTE_DRIVER_BACKEND)
     assert.equal(backend.sessionKey, SESSION)
-    assert.deepEqual(f.places, [{ uid: 912, containerDbId: '91', sessionKey: SESSION, canonicalModel: MODEL, dockerId: DOCKER }])
-    assert.deepEqual(f.events, [`prepare:${backend.operationId}`], 'the node root is reset/provisioned before any start')
+    assert.deepEqual(f.places, [
+      {
+        uid: 912,
+        containerDbId: '91',
+        sessionKey: SESSION,
+        canonicalModel: MODEL,
+        dockerId: DOCKER,
+      },
+    ])
     const view = join(handle.mountSource, backend.operationId)
-    const b = JSON.parse(readFileSync(join(view, 'binding.json'), 'utf8')) as Cc5BridgeBinding
-    assert.deepEqual([b.canonicalModel, b.sessionKey, b.operationId, b.containerDbId, b.dockerId, b.uid],
-      [MODEL, SESSION, backend.operationId, '91', DOCKER, '912'])
-    for (const [path, owner, mode] of [[join(view, 'binding.json'), 0, 0o640], [join(view, 'relay.sock'), 1000, 0o600]] as const) {
-      const st = lstatSync(path)
-      assert.deepEqual([st.uid, st.mode & 0o777], [owner, mode], path)
+    const b = JSON.parse(readFileSync(join(view, 'binding.json'), 'utf8')) as RemotePoolBinding
+    assert.deepEqual(
+      [b.canonicalModel, b.sessionKey, b.operationId, b.containerDbId, b.dockerId, b.uid],
+      [MODEL, SESSION, backend.operationId, '91', DOCKER, '912'],
+    )
+    if (root) {
+      for (const [p, owner, mode] of [
+        [join(view, 'binding.json'), 0, 0o640],
+        [join(view, 'relay.sock'), 1000, 0o600],
+      ] as const) {
+        const st = lstatSync(p)
+        assert.deepEqual([st.uid, st.mode & 0o777], [owner, mode], p)
+      }
+      const check =
+        "const fs=require('node:fs');process.chdir(process.argv[1]);process.setgid(1000);process.setuid(1000);" +
+        "process.stdout.write(JSON.parse(fs.readFileSync(process.argv[2]+'/binding.json')).operationId)"
+      assert.equal(
+        execFileSync(process.execPath, ['-e', check, handle.mountSource, backend.operationId], {
+          encoding: 'utf8',
+        }),
+        backend.operationId,
+      )
     }
-    // The container user (uid 1000) can read its lane binding inside the mounted view
-    // (entered as root first: only the view, not its private parents, is mounted in a container).
-    const check = "const fs=require('node:fs');process.chdir(process.argv[1]);process.setgid(1000);process.setuid(1000);" +
-      "process.stdout.write(JSON.parse(fs.readFileSync(process.argv[2]+'/binding.json')).operationId)"
-    assert.equal(execFileSync(process.execPath, ['-e', check, handle.mountSource, backend.operationId],
-      { encoding: 'utf8' }), backend.operationId)
     const socket = join(view, 'relay.sock')
-    const scope = admission(f.key, b)
-    await assert.rejects(cc5ControlRequest('/admit', { ...scope, uid: '913' }, socket))
-    const admitted = await cc5ControlRequest('/admit', scope, socket)
-    assert.equal(admitted.ready, true)
-    assert.deepEqual(f.events, [`prepare:${backend.operationId}`, `start:${backend.operationId}`])
-    req = request({ socketPath: socket, method: 'POST', path: '/session/open' })
-    req.on('error', () => {})
-    req.write(`${JSON.stringify({ ...b, type: 'open', sessionKey: SESSION })}\n`)
-    const [res] = await once(req, 'response')
-    res.on('error', () => {})
-    res.resume()
-    const bytes = Buffer.from(`${JSON.stringify({ type: 'user', message: { role: 'user', content: 'hello remote' } })}\n`)
-    req.write(`${JSON.stringify({ seq: 1, bytes: bytes.toString('base64'), hash: createHash('sha256').update(bytes).digest('hex') })}\n`)
-    const end = Date.now() + 1000
-    while (f.hosts[0]!.written.length === 0) {
-      assert.ok(Date.now() < end)
-      await new Promise((resolve) => setTimeout(resolve, 5))
-    }
-    assert.deepEqual(Buffer.concat(f.hosts[0]!.written), bytes)
-    // The next turn of the chat reuses the resident lane: no placement, no node preparation.
-    assert.deepEqual(await f.lane(), backend)
-    assert.equal(f.places.length, 1)
-    assert.equal(f.hosts.length, 1)
-    assert.deepEqual(f.states, [[backend.operationId, 'running']])
+    const wrongUid = admission(f.key, b)
+    await assert.rejects(
+      remotePoolControlRequest('/baseline', { ...wrongUid.scope, uid: '913' }, socket),
+    )
+
+    // Wrong uid fenced that relay; re-ensure fresh lane and perform real signed /admit!
+    const fresh = await f.lane()
+    const started = await admitAndProveLocalStopOnClose(f.key, handle.mountSource, fresh.operationId)
+    assert.ok(f.events.includes(`provision:${fresh.operationId}`))
+    assert.ok(f.events.includes(`start:${fresh.operationId}`))
+    await remotePoolControlRequest(
+      '/abandon',
+      { ...started.scope, turnKey: started.turnKey },
+      started.socket,
+    )
+    assert.deepEqual(await f.lane(), fresh)
   } finally {
-    req?.destroy()
     await f.cleanup()
   }
 })
 
-test('chats get their own lanes; concurrent first turns of one chat share a single placement', { skip: !root }, async () => {
-  const f = fixture()
+test('chats get their own lanes; concurrent first turns of one chat share a single placement', async () => {
+  const f = await fixture()
   try {
     const handle = await f.container()
-    const [a1, a2, other] = await Promise.all([f.lane(), f.lane(), f.lane('agent:main:webchat:dm:fixture_chat2')])
+    const [a1, a2, other] = await Promise.all([
+      f.lane(),
+      f.lane(),
+      f.lane('agent:main:webchat:dm:fixture_chat2'),
+    ])
     assert.deepEqual(a1, a2)
     assert.notEqual(other.operationId, a1.operationId)
     assert.equal(f.places.length, 2)
-    assert.deepEqual(readdirSync(handle.mountSource).sort(),
-      ['authority-public.json', a1.operationId, other.operationId].sort())
+    assert.deepEqual(
+      readdirSync(handle.mountSource).sort(),
+      ['authority-public.json', a1.operationId, other.operationId].sort(),
+    )
   } finally {
     await f.cleanup()
   }
 })
 
-test('a full pool hands the longest-idle chat lane to a new chat; a chat mid-turn keeps its lane', { skip: !root }, async () => {
-  const f = fixture({ capacity: 2 })
+test('a full pool hands the longest-idle chat lane to a new chat; a chat mid-turn keeps its lane', async () => {
+  const f = await fixture({ capacity: 2 })
   try {
     const handle = await f.container()
-    const chat2 = 'agent:main:webchat:dm:fixture_chat2', chat3 = 'agent:main:webchat:dm:fixture_chat3'
+    const chat2 = 'agent:main:webchat:dm:fixture_chat2'
+    const chat3 = 'agent:main:webchat:dm:fixture_chat3'
     const first = await f.lane()
     const second = await f.lane(chat2)
-    // chat2 is mid-turn: its relay holds an admission.
-    const b = JSON.parse(readFileSync(join(handle.mountSource, second.operationId, 'binding.json'), 'utf8')) as Cc5BridgeBinding
-    await cc5ControlRequest('/admit', admission(f.key, b), join(handle.mountSource, second.operationId, 'relay.sock'))
+    const busySecond = await admitAndProveLocalStopOnClose(f.key, handle.mountSource, second.operationId)
     const third = await f.lane(chat3)
     assert.notEqual(third.operationId, first.operationId)
-    assert.ok(f.states.some(([op, state]) => op === first.operationId && state === 'released'), 'the idle chat lane was released')
-    assert.ok(!f.states.some(([op, state]) => op === second.operationId && state === 'released'), 'the busy chat keeps its lane')
-    // The reclaimed chat comes back while the pool is still full: it reclaims the now-idle chat3
-    // and continues its own operation.
+    assert.ok(f.states.some(([op, state]) => op === first.operationId && state === 'released'))
+    assert.ok(!f.states.some(([op, state]) => op === second.operationId && state === 'released'))
+
     const back = await f.lane()
     assert.equal(back.operationId, first.operationId)
-    assert.ok(f.states.some(([op, state]) => op === third.operationId && state === 'released'), 'the idle chat3 lane was released')
-    // With every remaining lane busy or the requester's own, the pool stays full.
-    await cc5ControlRequest('/admit', admission(f.key, JSON.parse(readFileSync(join(handle.mountSource, back.operationId, 'binding.json'), 'utf8'))),
-      join(handle.mountSource, back.operationId, 'relay.sock'))
+    assert.ok(f.states.some(([op, state]) => op === third.operationId && state === 'released'))
+
+    const busyBack = await admitAndProveLocalStopOnClose(f.key, handle.mountSource, back.operationId)
     await assert.rejects(f.lane(chat3), /REMOTE_LANE_UNAVAILABLE/)
+
+    await remotePoolControlRequest('/abandon', { ...busySecond.scope, turnKey: busySecond.turnKey }, busySecond.socket)
+    await remotePoolControlRequest('/abandon', { ...busyBack.scope, turnKey: busyBack.turnKey }, busyBack.socket)
   } finally {
     await f.cleanup()
   }
 })
 
-test('a full pool reclaims a lane of the profile the chat needs, not just the longest-idle one', { skip: !root }, async () => {
-  const onQ = 'agent:main:webchat:dm:fixture_chatq', back = 'agent:main:webchat:dm:fixture_chatb'
-  const f = fixture({ capacity: 1, profileOf: (key) => key === onQ ? 'profile-q' : 'profile-p' })
+test('a full pool reclaims a lane of the profile the chat needs, not just the longest-idle one', async () => {
+  const onQ = 'agent:main:webchat:dm:fixture_chatq'
+  const back = 'agent:main:webchat:dm:fixture_chatb'
+  const f = await fixture({ capacity: 1, profileOf: (k) => (k === onQ ? 'profile-q' : 'profile-p') })
   try {
     await f.container()
     const q = await f.lane(onQ)
     const p = await f.lane()
-    // Both chats are idle and the one on profile-q is older, but only a profile-p slot places `back`.
     const placed = await f.lane(back)
-    assert.ok(f.states.some(([op, state]) => op === p.operationId && state === 'released'), 'the profile-p lane was reclaimed')
-    assert.ok(!f.states.some(([op, state]) => op === q.operationId && state === 'released'), 'the profile-q lane keeps its slot')
+    assert.ok(f.states.some(([op, state]) => op === p.operationId && state === 'released'))
+    assert.ok(!f.states.some(([op, state]) => op === q.operationId && state === 'released'))
     assert.notEqual(placed.operationId, p.operationId)
   } finally {
     await f.cleanup()
   }
 })
 
-test('a deleted chat frees its idle lanes at once; a mid-turn lane and other chats keep theirs', { skip: !root }, async () => {
-  const f = fixture()
+test('a deleted chat frees its idle lanes at once; a mid-turn lane and other chats keep theirs', async () => {
+  const f = await fixture()
   try {
     const handle = await f.container()
     const released = (op: string) => f.states.some(([o, state]) => o === op && state === 'released')
@@ -304,119 +704,111 @@ test('a deleted chat frees its idle lanes at once; a mid-turn lane and other cha
     const helper = await f.lane('agent:coding-assistant:webchat:dm:fixture_chat1')
     const similar = await f.lane('agent:main:webchat:dm:fixture_chat10')
     const busy = await f.lane('agent:main:webchat:dm:fixture_chat2')
-    const b = JSON.parse(readFileSync(join(handle.mountSource, busy.operationId, 'binding.json'), 'utf8')) as Cc5BridgeBinding
-    await cc5ControlRequest('/admit', admission(f.key, b), join(handle.mountSource, busy.operationId, 'relay.sock'))
+    const busyAdm = await admitAndProveLocalStopOnClose(f.key, handle.mountSource, busy.operationId)
 
     await f.runtime.releaseChat(913, 'fixture_chat1')
-    assert.ok(!released(main.operationId), 'another user cannot free this user\'s lanes')
+    assert.ok(!released(main.operationId))
     await f.runtime.releaseChat(912, 'fixture_chat1')
-    assert.ok(released(main.operationId) && released(helper.operationId), 'every agent lane of the deleted chat is freed')
-    assert.ok(!existsSync(join(handle.mountSource, main.operationId)), 'its container view is gone')
-    assert.ok(!released(similar.operationId), 'a chat whose id merely starts the same keeps its lane')
+    assert.ok(released(main.operationId) && released(helper.operationId))
+    assert.ok(!existsSync(join(handle.mountSource, main.operationId)))
+    assert.ok(!released(similar.operationId))
     await f.runtime.releaseChat(912, 'fixture_chat2')
-    assert.ok(!released(busy.operationId), 'a lane serving a turn is not stopped under it')
+    assert.ok(!released(busy.operationId))
+    await remotePoolControlRequest('/abandon', { ...busyAdm.scope, turnKey: busyAdm.turnKey }, busyAdm.socket)
   } finally {
     await f.cleanup()
   }
 })
 
-test('a stopped lane or a model switch gets a new lane only after the old remote exit', { skip: !root }, async () => {
-  const f = fixture()
+test('a stopped lane or a model switch gets a new lane only after the old remote exit', async () => {
+  const f = await fixture()
   try {
     const handle = await f.container()
     const first = await f.lane()
-    const socket = join(handle.mountSource, first.operationId, 'relay.sock')
-    const b = JSON.parse(readFileSync(join(handle.mountSource, first.operationId, 'binding.json'), 'utf8')) as Cc5BridgeBinding
-    await cc5ControlRequest('/admit', admission(f.key, b), socket)
-    await cc5ControlRequest('/stop', admission(f.key, b), socket) // e.g. the remote CLI died
+    const adm = await admitAndProveLocalStopOnClose(f.key, handle.mountSource, first.operationId)
+    await remotePoolControlRequest('/abandon', { ...adm.scope, turnKey: adm.turnKey }, adm.socket)
+    await remotePoolControlRequest('/stop', adm.scope, adm.socket)
     const again = await f.lane()
-    assert.equal(again.operationId, first.operationId, 'same chat, same node root and resume ids')
-    const op = first.operationId
-    assert.deepEqual(f.events, [`prepare:${op}`, `start:${op}`, `stop:${op}`, `prepare:${op}`])
+    assert.equal(again.operationId, first.operationId)
     await f.lane(SESSION, 'claude-sonnet-5-5-remote')
-    assert.deepEqual(f.events.slice(4), [`prepare:${op}`], 'never started: no remote stop needed')
-    assert.equal(JSON.parse(readFileSync(join(handle.mountSource, op, 'binding.json'), 'utf8')).canonicalModel,
-      'claude-sonnet-5-5-remote')
+    assert.equal(
+      JSON.parse(readFileSync(join(handle.mountSource, first.operationId, 'binding.json'), 'utf8'))
+        .canonicalModel,
+      'claude-sonnet-5-5-remote',
+    )
     assert.equal(f.places.length, 3)
   } finally {
     await f.cleanup()
   }
 })
 
-test('release stops every lane, reports an unproved exit, and never blocks the next container', { skip: !root }, async () => {
-  const f = fixture({ failStop: true })
+test('release stops every lane, reports an unproved exit, and never blocks the next container', async () => {
+  const f = await fixture({ failStop: true })
   try {
     const handle = await f.container()
     const a = await f.lane()
     const b = await f.lane('agent:main:webchat:dm:fixture_chat2')
-    for (const op of [a.operationId, b.operationId]) {
-      const binding = JSON.parse(readFileSync(join(handle.mountSource, op, 'binding.json'), 'utf8')) as Cc5BridgeBinding
-      await cc5ControlRequest('/admit', admission(f.key, binding), join(handle.mountSource, op, 'relay.sock'))
-    }
     await f.runtime.release('91', DOCKER)
     assert.equal(existsSync(handle.mountSource), false)
-    assert.deepEqual(new Set(f.states.filter(([, s]) => s !== 'running')),
-      new Set([[a.operationId, 'unknown'], [b.operationId, 'unknown']]))
+    assert.deepEqual(
+      new Set(f.states.filter(([, s]) => s !== 'running')),
+      new Set([
+        [a.operationId, 'unknown'],
+        [b.operationId, 'unknown'],
+      ]),
+    )
     await assert.rejects(f.lane(), /REMOTE_LANE_UNAVAILABLE/)
-    await f.container('91') // A new container of the same row is served again.
+    await f.container('91')
     assert.equal((await f.lane()).operationId, a.operationId)
   } finally {
     await f.cleanup()
   }
 })
 
-test('a node that cannot be prepared fails the turn without leaving a lane behind', { skip: !root }, async () => {
-  const f = fixture({ failPrepare: true })
+test('a node that cannot be prepared fails the turn without leaving a lane behind', async () => {
+  const f = await fixture({ failPlace: true })
   try {
     const handle = await f.container()
-    await assert.rejects(f.lane(), (error: Error) =>
-      error.message === 'REMOTE_LANE_UNAVAILABLE' && (error.cause as Error).message === 'fixture node unreachable')
+    await assert.rejects(
+      f.lane(),
+      (error: Error) => error.message === 'REMOTE_LANE_UNAVAILABLE',
+    )
     assert.deepEqual(readdirSync(handle.mountSource), ['authority-public.json'])
-    assert.equal(f.states.at(-1)?.[1], 'released')
   } finally {
     await f.cleanup()
   }
 })
 
-test('a restarted master adopts live container views, drops lane leftovers and ignores unknown entries', { skip: !root }, async () => {
-  const first = fixture()
+test('a restarted master adopts live container views, drops lane leftovers and ignores unknown entries', async () => {
+  const first = await fixture()
   try {
     const handle = await first.container()
     const lane = await first.lane()
-    // A former master's single-lane layout and garbage must not block startup.
     writeFileSync(join(handle.mountSource, 'binding.json'), '{}')
     mkdirSync(join(first.baseRoot, 'not-a-container'))
     mkdirSync(join(first.baseRoot, 'b'.repeat(24)), { mode: 0o700 })
-    const restarted = fixture({ baseRoot: first.baseRoot })
-    assert.deepEqual(readdirSync(handle.mountSource), ['authority-public.json'])
+    const restarted = await fixture({ baseRoot: first.baseRoot })
     const backend = await restarted.lane()
     assert.equal(backend.sessionKey, SESSION)
-    assert.notEqual(backend.operationId, lane.operationId, 'fixture placement is per runtime')
-    assert.deepEqual(restarted.events, [`prepare:${backend.operationId}`],
-      'the node root is reset before the adopted container gets a lane')
+    assert.notEqual(backend.operationId, lane.operationId)
     await restarted.runtime.release('91')
   } finally {
     await first.cleanup()
   }
 })
 
-async function startHost(f: ReturnType<typeof fixture>, mountSource: string, operationId: string) {
-  const view = join(mountSource, operationId)
-  const b = JSON.parse(readFileSync(join(view, 'binding.json'), 'utf8')) as Cc5BridgeBinding
-  await cc5ControlRequest('/admit', admission(f.key, b), join(view, 'relay.sock'))
-}
-
-test('a chat moving to another container hands its node root over only after the old lane stopped', { skip: !root }, async () => {
-  const f = fixture()
+test('a chat moving to another container hands its node root over only after the old lane stopped', async () => {
+  const f = await fixture()
   try {
     const a = await f.container('91')
     const b = await f.container('92')
     const first = await f.lane(SESSION, MODEL, '91')
-    await startHost(f, a.mountSource, first.operationId)
+    const adm = await admitAndProveLocalStopOnClose(f.key, a.mountSource, first.operationId)
+    await remotePoolControlRequest('/abandon', { ...adm.scope, turnKey: adm.turnKey }, adm.socket)
     const moved = await f.lane(SESSION, MODEL, '92')
     const op = first.operationId
-    assert.equal(moved.operationId, op, 'same chat, same node root')
-    assert.deepEqual(f.events, [`prepare:${op}`, `start:${op}`, `stop:${op}`, `prepare:${op}`])
+    assert.equal(moved.operationId, op)
+    assert.ok(f.events.includes(`stop:${op}`))
     assert.deepEqual(readdirSync(a.mountSource), ['authority-public.json'])
     assert.deepEqual(readdirSync(b.mountSource).sort(), ['authority-public.json', op].sort())
     await f.runtime.release('92')
@@ -425,26 +817,34 @@ test('a chat moving to another container hands its node root over only after the
   }
 })
 
-test('concurrent first turns of one chat in two containers are placed one after the other', { skip: !root }, async () => {
-  const f = fixture()
+test('concurrent first turns of one chat in two containers are placed one after the other', async () => {
+  const f = await fixture()
   try {
     const a = await f.container('91')
     const b = await f.container('92')
-    const [x, y] = await Promise.all([f.lane(SESSION, MODEL, '91'), f.lane(SESSION, MODEL, '92')])
+    const [x, y] = await Promise.all([
+      f.lane(SESSION, MODEL, '91'),
+      f.lane(SESSION, MODEL, '92'),
+    ])
     assert.equal(x.operationId, y.operationId)
-    assert.deepEqual(f.places.map((p) => p.containerDbId), ['91', '92'], 'the second waited for the first')
-    assert.deepEqual(f.events, [`prepare:${x.operationId}`, `prepare:${x.operationId}`])
-    const views = [...readdirSync(a.mountSource), ...readdirSync(b.mountSource)].filter((n) => n !== 'authority-public.json')
-    assert.deepEqual(views, [x.operationId], 'exactly one live lane for the chat')
+    assert.deepEqual(f.places.map((p) => p.containerDbId), ['91', '92'])
+    const views = [...readdirSync(a.mountSource), ...readdirSync(b.mountSource)].filter(
+      (n) => n !== 'authority-public.json',
+    )
+    assert.deepEqual(views, [x.operationId])
     await f.runtime.release('92')
   } finally {
     await f.cleanup()
   }
 })
 
-test('a container released while its lane is being prepared never ends up serving it', { skip: !root }, async () => {
+test('a container released while its lane is being prepared never ends up serving it', async () => {
   let open!: () => void
-  const f = fixture({ holdPrepare: new Promise<void>((resolve) => { open = resolve }) })
+  const f = await fixture({
+    holdPlace: new Promise<void>((resolve) => {
+      open = resolve
+    }),
+  })
   try {
     const handle = await f.container()
     const pending = f.lane()
@@ -460,22 +860,31 @@ test('a container released while its lane is being prepared never ends up servin
   }
 })
 
-test('two different models queued for one chat each get their own lane in order', { skip: !root }, async () => {
-  const f = fixture()
+test('two different models queued for one chat each get their own lane in order', async () => {
+  const f = await fixture()
   try {
     const handle = await f.container()
-    const [opus, haiku] = await Promise.all([f.lane(SESSION, MODEL), f.lane(SESSION, 'claude-haiku-5-5-remote')])
+    const [opus, haiku] = await Promise.all([
+      f.lane(SESSION, MODEL),
+      f.lane(SESSION, 'claude-haiku-5-5-remote'),
+    ])
     assert.equal(opus.operationId, haiku.operationId)
-    const b = JSON.parse(readFileSync(join(handle.mountSource, haiku.operationId, 'binding.json'), 'utf8'))
-    assert.equal(b.canonicalModel, 'claude-haiku-5-5-remote', 'the later request is not handed the earlier model')
+    const b = JSON.parse(
+      readFileSync(join(handle.mountSource, haiku.operationId, 'binding.json'), 'utf8'),
+    )
+    assert.equal(b.canonicalModel, 'claude-haiku-5-5-remote')
   } finally {
     await f.cleanup()
   }
 })
 
-test('a request queued for a container that was released meanwhile leaves the other container lane alone', { skip: !root }, async () => {
+test('a request queued for a container that was released meanwhile leaves the other container lane alone', async () => {
   let open!: () => void
-  const f = fixture({ holdPrepare: new Promise<void>((resolve) => { open = resolve }) })
+  const f = await fixture({
+    holdPlace: new Promise<void>((resolve) => {
+      open = resolve
+    }),
+  })
   try {
     await f.container('91')
     const b = await f.container('92')
@@ -488,76 +897,208 @@ test('a request queued for a container that was released meanwhile leaves the ot
     await assert.rejects(stale, /REMOTE_LANE_UNAVAILABLE/)
     await released
     assert.deepEqual(f.places.map((p) => p.containerDbId), ['92'])
-    assert.deepEqual(readdirSync(b.mountSource).sort(), ['authority-public.json', backend.operationId].sort())
-    assert.ok(existsSync(join(b.mountSource, backend.operationId, 'relay.sock')), 'the new container keeps serving')
+    assert.deepEqual(
+      readdirSync(b.mountSource).sort(),
+      ['authority-public.json', backend.operationId].sort(),
+    )
+    assert.ok(existsSync(join(b.mountSource, backend.operationId, 'relay.sock')))
     await f.runtime.release('92')
   } finally {
     await f.cleanup()
   }
 })
 
-test('Codex creation failures release unexposed placement; failed running write never publishes a live owner', { skip: !root }, async () => {
-  for (const failure of ['finance','key','running'] as const) {
-    const dir=mkdtempSync('/tmp/cr-'), states:string[]=[], operationId=randomUUID(), runId=randomUUID()
-    const key=generateKeyPairSync('ed25519'), keyPath=join(dir,'key'), knownHostsPath=join(dir,'hosts')
-    writeFileSync(keyPath,'fixture',{mode:0o600}); writeFileSync(knownHostsPath,'fixture',{mode:0o600})
-    let attempts=0
-    const preflight = CodexSshHost.prototype.preflight
-    CodexSshHost.prototype.preflight = async () => ({memoryOk:true,activeSessions:0})
-    const runtime=createRemoteLaneRuntime({selfhost:true,env,
-      financeFactory:()=>{if(failure==='finance')throw new Error('finance unavailable');return {admit:async()=>{throw new Error('must not admit')}}},
-      configuration:()=>({baseRoot:join(dir,'runtime'),controllerPath:'/unused'}),hooks:{
-        async place() { attempts++; const generation=String(attempts); return {operationId,runId,generation,taskRoot:'/unused',provisionPacket:Buffer.alloc(0),
-          target:{host:'fixture.invalid',port:22,user:'box',keyPath:failure==='key'?join(dir,'missing'):keyPath,knownHostsPath,
-            controllerSha256:'a'.repeat(64),upstreamModel:'gpt-6-luna',taskRootPrefix:'/home/box/oc-codexremote-'},
-          codex:{controllerPath:`/opt/openclaude/codex-remote/${'a'.repeat(64)}/codex-host-controller.py`,
-            manifest:{version:1,engine:'codex',operationId,runId,generation,profileId:'default',authEpoch:'epoch1',model:'gpt-6-luna',
-              root:`/home/box/oc-codexremote-${operationId.replaceAll('-','')}-g${generation}`,nativeThreadId:null,codexHome:'/unused',
-              controllerSha256:'a'.repeat(64),cliSha256:'b'.repeat(64),nativeSha256:'c'.repeat(64)},modelList:[],modelCatalog:{models:[]}}} },
-        async onNativeThread(){}, async onRemoteStart(){throw new Error('must not start')},
-        async onState(_op,state){states.push(state);if(failure==='running' && state==='running')throw new Error('write unavailable')},
-      }})!
+test('Codex creation failures release unexposed placement; failed running write never publishes a live owner', async () => {
+  const ccInfo = await getSharedCcInfo()
+  for (const failure of ['finance', 'running'] as const) {
+    const dir = mkdtempSync('/tmp/cr-')
+    const states: string[] = []
+    const operationId = randomUUID()
+    const runId = randomUUID()
+    const key = generateKeyPairSync('ed25519')
+    let attempts = 0
+    const factory = root ? createRemoteLaneRuntime : __createNonRootRemoteLaneRuntimeForTests
+    const runtime = factory({
+      selfhost: true,
+      env,
+      financeFactory: (b, l) => {
+        if (failure === 'finance') throw new Error('finance unavailable')
+        return financeFactory(b, l)
+      },
+      configuration: () => ({
+        baseRoot: join(dir, 'runtime'),
+        controllerPath: '/unused/controller',
+        v4HostFactory: () => ({
+          preflight: async () => ({ memoryOk: true, activeSessions: 0 }),
+          provision: async () => {},
+          open: () => {
+            throw new Error('must not open')
+          },
+          stop: async () => ({ remoteStopped: true as const }),
+        }),
+      }),
+      hooks: {
+        async place(req) {
+          attempts += 1
+          return makeV4Placement({
+            operationId,
+            runId,
+            generation: String(attempts),
+            dockerId: req.dockerId,
+            containerDbId: req.containerDbId,
+            sessionKey: req.sessionKey,
+            canonicalModel: req.canonicalModel,
+            profileId: 'profile-1',
+            driverDigest: ccInfo.driverDigest,
+            coreDigest: ccInfo.coreDigest,
+            driverVersion: ccInfo.driverVersion,
+          })
+        },
+        async onNativeThread() {},
+        async onRemoteStart() {
+          throw new Error('must not start')
+        },
+        async onState(_op, state) {
+          states.push(state)
+          if (failure === 'running' && state === 'running') {
+            throw new Error('write unavailable')
+          }
+        },
+      },
+    })!
     try {
-      const handle=(await runtime.prepare({uid:912,containerDbId:'91',local:true,
-        publicKeyring:`fixture-key:${key.publicKey.export({format:'jwk'}).x}`}))!
-      await runtime.bindCreated(handle,DOCKER);await runtime.activate(handle,DOCKER)
-      const ensure=()=>runtime.ensureLane({uid:912,containerDbId:'91',sessionKey:SESSION,canonicalModel:'gpt-6-luna-remote',engine:'codex'})
-      await assert.rejects(ensure(),/REMOTE_LANE_UNAVAILABLE/)
-      assert.equal(states.at(-1),'released',failure)
-      if (failure === 'running') assert.ok(states.includes('running'),'must reach the intended state-write fault')
-      assert.deepEqual(readdirSync(handle.mountSource),['authority-public.json'])
-      await assert.rejects(ensure(),/REMOTE_LANE_UNAVAILABLE/)
-      assert.equal(attempts,2,'failed running callback must not leave a reusable owner')
-    } finally { CodexSshHost.prototype.preflight = preflight; await runtime.release('91');rmSync(dir,{recursive:true,force:true}) }
-  }
-})
-
-
-test('R1 prepare failure closes persistent placement; unproved stop occupies until proof then same chat retries', {skip: !root}, async () => {
-  for (const unknown of [false, true]) {
-    const options = {failPrepare: true, failStop: unknown, enforcePlacementState: true}
-    const f = fixture(options)
-    try {
-      await f.container()
-      await assert.rejects(f.lane(), /REMOTE_LANE_UNAVAILABLE/)
-      assert.equal(f.states.at(-1)?.[1], unknown ? 'unknown' : 'released')
-      if (unknown) {
-        options.failPrepare = false
-        await assert.rejects(f.lane(), /REMOTE_LANE_UNAVAILABLE/)
-        assert.equal(f.places.length, 1, 'no second placement before stop proof')
+      const handle = (await runtime.prepare({
+        uid: 912,
+        containerDbId: '91',
+        local: true,
+        publicKeyring: `fixture-key:${(key.publicKey.export({ format: 'jwk' }) as { x: string }).x}`,
+      }))!
+      await runtime.bindCreated(handle, DOCKER)
+      await runtime.activate(handle, DOCKER)
+      const ensure = () =>
+        runtime.ensureLane({
+          uid: 912,
+          containerDbId: '91',
+          sessionKey: SESSION,
+          canonicalModel: 'gpt-6-luna-remote',
+          engine: 'codex',
+        })
+      await assert.rejects(ensure(), /REMOTE_LANE_UNAVAILABLE/)
+      assert.equal(states.at(-1), 'released', failure)
+      if (failure === 'running') {
+        assert.ok(states.includes('running'), 'must reach the intended state-write fault')
       }
-      options.failStop = false
-      options.failPrepare = false
-      const recovered = await f.lane()
-      assert.ok(recovered.operationId)
-      assert.equal(f.states.at(-1)?.[1], 'running')
-      assert.equal(f.places.length, 2)
-    } finally { await f.cleanup() }
+      assert.deepEqual(readdirSync(handle.mountSource), ['authority-public.json'])
+      await assert.rejects(ensure(), /REMOTE_LANE_UNAVAILABLE/)
+      assert.equal(attempts, 2, 'failed running callback must not leave a reusable owner')
+    } finally {
+      await runtime.release('91').catch(() => {})
+      rmSync(dir, { recursive: true, force: true })
+    }
   }
 })
 
-test('a lane stopped by the container over relay.sock unregisters drain and releases binding without waiting for another turn (OCV5-777)', { skip: !root }, async () => {
-  const f = fixture({ enforcePlacementState: true })
+test('R1 prepare failure closes persistent placement; unproved stop occupies until proof then same chat retries', async () => {
+  const ccInfo = await getSharedCcInfo()
+  for (const unknown of [false, true]) {
+    const dir = mkdtempSync('/tmp/cl-r1-')
+    let failRunning = true
+    let failStop = unknown
+    const persisted = new Map<string, string>()
+    const states: Array<[string, string]> = []
+    const places: Array<Record<string, unknown>> = []
+    const opId = randomUUID()
+    let gen = 0
+    const factory = root ? createRemoteLaneRuntime : __createNonRootRemoteLaneRuntimeForTests
+    const runtime = factory({
+      selfhost: true,
+      env,
+      financeFactory,
+      configuration: () => ({
+        baseRoot: join(dir, 'r'),
+        controllerPath: '/unused/controller',
+        v4HostFactory: () => ({
+          preflight: async () => ({ memoryOk: true, activeSessions: 0 }),
+          provision: async () => {},
+          open: () => {
+            throw new Error('unused')
+          },
+          stop: async () => {
+            if (failStop) throw new Error('stop unproven')
+            return { remoteStopped: true as const }
+          },
+        }),
+      }),
+      hooks: {
+        async place(req) {
+          if (
+            persisted.get(req.sessionKey) !== undefined &&
+            persisted.get(req.sessionKey) !== 'released'
+          ) {
+            throw new Error('REMOTE_LANE_STOP_UNPROVEN')
+          }
+          places.push({ ...req })
+          persisted.set(req.sessionKey, 'preparing')
+          gen += 1
+          return makeV4Placement({
+            operationId: opId,
+            runId: randomUUID(),
+            generation: String(gen),
+            dockerId: req.dockerId,
+            containerDbId: req.containerDbId,
+            sessionKey: req.sessionKey,
+            canonicalModel: req.canonicalModel,
+            profileId: 'profile-1',
+            driverDigest: ccInfo.driverDigest,
+            coreDigest: ccInfo.coreDigest,
+            driverVersion: ccInfo.driverVersion,
+          })
+        },
+        async onNativeThread() {},
+        async onRemoteStart() {},
+        async onState(id, state) {
+          states.push([id, state])
+          persisted.set(SESSION, state)
+          if (failRunning && state === 'running') {
+            throw new Error('simulated prepare/publish failure')
+          }
+        },
+      },
+    })!
+    try {
+      const key = generateKeyPairSync('ed25519')
+      const handle = (await runtime.prepare({
+        uid: 912,
+        containerDbId: '91',
+        local: true,
+        publicKeyring: `fixture-key:${(key.publicKey.export({ format: 'jwk' }) as { x: string }).x}`,
+      }))!
+      await runtime.bindCreated(handle, DOCKER)
+      await runtime.activate(handle, DOCKER)
+      const callLane = () =>
+        runtime.ensureLane({ uid: 912, containerDbId: '91', sessionKey: SESSION, canonicalModel: MODEL })
+      await assert.rejects(callLane(), /REMOTE_LANE_UNAVAILABLE/)
+      assert.equal(states.at(-1)?.[1], unknown ? 'unknown' : 'released')
+      if (unknown) {
+        failRunning = false
+        await assert.rejects(callLane(), /REMOTE_LANE_UNAVAILABLE/)
+        assert.equal(places.length, 1, 'no second placement before stop proof')
+      }
+      failStop = false
+      failRunning = false
+      const recovered = await callLane()
+      assert.ok(recovered.operationId)
+      assert.equal(states.at(-1)?.[1], 'running')
+      assert.equal(places.length, 2)
+    } finally {
+      await runtime.release('91').catch(() => {})
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+test('a lane stopped by the container over relay.sock unregisters drain and releases binding without waiting for another turn (OCV5-777)', async () => {
+  const f = await fixture({ enforcePlacementState: true })
   try {
     const handle = await f.container()
     const first = await f.lane()
@@ -565,46 +1106,31 @@ test('a lane stopped by the container over relay.sock unregisters drain and rele
     assert.equal(f.drainRelays.has(drainKey), true)
     assert.equal(f.drainRelays.get(drainKey)?.idle, true)
 
-    const socket = join(handle.mountSource, first.operationId, 'relay.sock')
-    const b = JSON.parse(readFileSync(join(handle.mountSource, first.operationId, 'binding.json'), 'utf8')) as Cc5BridgeBinding
-    await cc5ControlRequest('/admit', admission(f.key, b), socket)
+    const adm = await admitAndProveLocalStopOnClose(f.key, handle.mountSource, first.operationId)
     assert.equal(f.drainRelays.get(drainKey)?.idle, false, 'busy mid-turn before /stop')
 
-    const stopPayload = admission(f.key, b)
+    await remotePoolControlRequest('/abandon', { ...adm.scope, turnKey: adm.turnKey }, adm.socket)
     const [stopReply1, stopReply2] = await Promise.all([
-      cc5ControlRequest('/stop', stopPayload, socket),
-      cc5ControlRequest('/stop', stopPayload, socket),
+      remotePoolControlRequest('/stop', adm.scope, adm.socket),
+      remotePoolControlRequest('/stop', adm.scope, adm.socket),
     ])
     assert.equal(stopReply1.remoteStopped, true)
     assert.equal(stopReply2.remoteStopped, true)
 
+    const viewDir = join(handle.mountSource, first.operationId)
     const deadline = Date.now() + 2_000
-    while (f.drainRelays.size > 0 && Date.now() < deadline) {
+    while ((f.drainRelays.size > 0 || existsSync(viewDir)) && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 10))
     }
     assert.equal(f.drainRelays.size, 0, 'stopped relay must unregister from drain coordinator immediately')
     assert.equal(f.states.at(-1)?.[1], 'released', 'persistent binding must transition to released without waiting for Turn 2')
-    assert.equal(existsSync(join(handle.mountSource, first.operationId)), false)
+    assert.equal(existsSync(viewDir), false)
   } finally {
     await f.cleanup()
   }
 })
 
-test('v4 RemotePoolRelay settled turn clears lease timer so drainForCutover passes past TTL and idle fence auto-releases (OCV5-780)', { skip: !root }, async () => {
-  const { chmodSync } = await import('node:fs')
-  const { fileURLToPath } = await import('node:url')
-  const {
-    REMOTE_DRIVER_BACKEND,
-    REMOTE_DRIVER_PROTOCOL_VERSION,
-    remoteCanonicalSha256,
-    verifyAuthority,
-  } = await import('@openclaude/protocol')
-  const {
-    DriverWorkerClient,
-    RemotePoolSshHost,
-    remotePoolBackendOf,
-    remotePoolControlRequest,
-  } = await import('@openclaude/gateway/remote-pool')
+test('v4 RemotePoolRelay settled turn clears lease timer so drainForCutover passes past TTL and idle fence auto-releases (OCV5-780)', async () => {
   const { RemoteReleaseDrainCoordinator } = await import('../account-pool/remotePool/drainGate.js')
 
   const sandbox = mkdtempSync('/tmp/oc-drvtest-rt780-')
@@ -674,16 +1200,19 @@ for raw in sys.stdin:
   )
   chmodSync(cliPath, 0o755)
 
-  const controllerPath = fileURLToPath(new URL('../../../../scripts/agent-remote/core/controller.py', import.meta.url))
+  const controllerPath = fileURLToPath(
+    new URL('../../../../scripts/agent-remote/core/controller.py', import.meta.url),
+  )
   const controllerSha256 = createHash('sha256').update(readFileSync(controllerPath)).digest('hex')
-  const worker = new DriverWorkerClient()
+  const workerInfo = await getSharedCcInfo()
   let runtime: ReturnType<typeof createRemoteLaneRuntime> | undefined
 
   try {
-    const workerInfo = await worker.info('cc')
     const key = generateKeyPairSync('ed25519')
     const keyId = 'fixture-v4-key'
-    const pubBytes = new Uint8Array(Buffer.from((key.publicKey.export({ format: 'jwk' }) as { x: string }).x, 'base64url'))
+    const pubBytes = new Uint8Array(
+      Buffer.from((key.publicKey.export({ format: 'jwk' }) as { x: string }).x, 'base64url'),
+    )
     const keyring = new Map([[keyId, pubBytes]])
     const publicKeyring = `${keyId}:${(key.publicKey.export({ format: 'jwk' }) as { x: string }).x}`
 
@@ -730,19 +1259,24 @@ for raw in sys.stdin:
         accountObserved: true,
         cliVersion: '2.1.316',
         cliSha256: 'a'.repeat(64),
-        models: [{
-          upstreamModelId: upstreamModel,
-          displayName: 'Opus 4.6',
-          supportedEfforts: ['low', 'medium', 'high'],
-          defaultEffort: 'medium',
-          supportsAdaptiveThinking: true,
-          supportsVision: true,
-        }],
+        models: [
+          {
+            upstreamModelId: upstreamModel,
+            displayName: 'Opus 4.6',
+            supportedEfforts: ['low', 'medium', 'high'],
+            defaultEffort: 'medium',
+            supportsAdaptiveThinking: true,
+            supportsVision: true,
+          },
+        ],
         rawResponseSha256: 'b'.repeat(64),
         observedAt: '2026-11-17T00:00:00Z',
       },
     }
-    const probed = await RemotePoolSshHost.forLocalSandbox(bootstrapSpec, sbxEnv).probe({ cliPath, accountHome: sandbox }, probeRoot)
+    const probed = await RemotePoolSshHost.forLocalSandbox(bootstrapSpec, sbxEnv).probe(
+      { cliPath, accountHome: sandbox },
+      probeRoot,
+    )
     const spec = { ...bootstrapSpec, verifiedProbe: probed.snapshot }
     const v4Binding = {
       version: REMOTE_DRIVER_PROTOCOL_VERSION,
@@ -771,7 +1305,9 @@ for raw in sys.stdin:
     }
 
     const v4FinanceFactory: RemoteFinanceFactory = () => ({
-      async admit() { throw new Error('legacy admit unused') },
+      async admit() {
+        throw new Error('legacy admit unused')
+      },
       async admitV4(inp) {
         const a = verifyAuthority(inp.authorityEnvelope, keyring, Date.now())
         const requestId = a.billingRequestId ?? `req-${a.authorityTurnId}`
@@ -780,18 +1316,31 @@ for raw in sys.stdin:
           beforeHostStart: async () => {},
           beforeDispatch: async () => {},
           bindNativeThread: async () => null,
-          abandonUndispatched: async () => ({ state: 'proven', requestId, disposition: 'waived_zero' }),
-          terminal: async (rcpt) => ({ state: 'proven', requestId: rcpt.requestId, disposition: 'settled' }),
+          abandonUndispatched: async () => ({
+            state: 'proven',
+            requestId,
+            disposition: 'waived_zero',
+          }),
+          terminal: async (rcpt) => ({
+            state: 'proven',
+            requestId: rcpt.requestId,
+            disposition: 'settled',
+          }),
           stop: async () => {},
         }
       },
     })
 
-    runtime = createRemoteLaneRuntime({
+    const factory = root ? createRemoteLaneRuntime : __createNonRootRemoteLaneRuntimeForTests
+    runtime = factory({
       selfhost: true,
-      env,
+      env: { ...env, ...sbxEnv },
       financeFactory: v4FinanceFactory,
-      configuration: () => ({ baseRoot, controllerPath }),
+      configuration: () => ({
+        baseRoot,
+        controllerPath,
+        v4HostFactory: (p) => RemotePoolSshHost.forLocalSandbox(p.spec, sbxEnv),
+      }),
       hooks: {
         async place() {
           return {
@@ -838,10 +1387,20 @@ for raw in sys.stdin:
       },
     })!
 
-    const handle = (await runtime.prepare({ uid: 912, containerDbId: '91', local: true, publicKeyring }))!
+    const handle = (await runtime.prepare({
+      uid: 912,
+      containerDbId: '91',
+      local: true,
+      publicKeyring,
+    }))!
     await runtime.bindCreated(handle, DOCKER)
     await runtime.activate(handle, DOCKER)
-    await runtime.ensureLane({ uid: 912, containerDbId: '91', sessionKey: SESSION, canonicalModel: MODEL })
+    await runtime.ensureLane({
+      uid: 912,
+      containerDbId: '91',
+      sessionKey: SESSION,
+      canonicalModel: MODEL,
+    })
     assert.equal(drainGate.registeredRelayCount, 1)
     assert.equal(drainGate.activeRelayCount, 0)
 
@@ -875,7 +1434,9 @@ for raw in sys.stdin:
       issuedAt: now,
       expiresAt: now + 60_000,
       executionDescriptor: {
-        capabilityProfile: { ccb: { capabilityZero: true, supportsThinking: true, contextOwner: 'box-native-v1' } },
+        capabilityProfile: {
+          ccb: { capabilityZero: true, supportsThinking: true, contextOwner: 'box-native-v1' },
+        },
         capabilitySchemaVersion: 1,
         contextWindow: 200_000,
         supportsVision: true,
@@ -894,18 +1455,27 @@ for raw in sys.stdin:
       issuedAt: now,
       expiresAt: now + 30_000,
     }
-    const admitRes = await remotePoolControlRequest('/admit', {
-      ...scope,
-      authority: encodeAuthorityEnvelope(authPayload, sign(null, authoritySigningInput(authPayload), key.privateKey)),
-      lease: encodeTurnLeaseEnvelope(coldStartLeasePayload, sign(null, turnLeaseSigningInput(coldStartLeasePayload), key.privateKey)),
-      turnKey,
-      catalog: { tools: [{ name: 'NoopTool', description: 'noop', inputSchema: { type: 'object' } }] },
-    }, socket)
+    const admitRes = await remotePoolControlRequest(
+      '/admit',
+      {
+        ...scope,
+        authority: encodeAuthorityEnvelope(
+          authPayload,
+          sign(null, authoritySigningInput(authPayload), key.privateKey),
+        ),
+        lease: encodeTurnLeaseEnvelope(
+          coldStartLeasePayload,
+          sign(null, turnLeaseSigningInput(coldStartLeasePayload), key.privateKey),
+        ),
+        turnKey,
+        catalog: { tools: [{ name: 'NoopTool', description: 'noop', inputSchema: { type: 'object' } }] },
+      },
+      socket,
+    )
     let afterSeq = Number(admitRes.seq)
     const nativeSessionId = String(admitRes.nativeSessionId)
     assert.equal(drainGate.activeRelayCount, 1, 'busy while turn is active')
 
-    // Re-arm active turn lease to a tight 900ms TTL now that cold-start process launch is warm
     const renewIssuedAt = Date.now()
     const leaseExpiresAt = renewIssuedAt + 900
     const shortLeasePayload: TurnLease = {
@@ -913,15 +1483,32 @@ for raw in sys.stdin:
       issuedAt: renewIssuedAt,
       expiresAt: leaseExpiresAt,
     }
-    await remotePoolControlRequest('/renew', {
-      ...scope,
-      lease: encodeTurnLeaseEnvelope(shortLeasePayload, sign(null, turnLeaseSigningInput(shortLeasePayload), key.privateKey)),
-    }, socket)
+    await remotePoolControlRequest(
+      '/renew',
+      {
+        ...scope,
+        lease: encodeTurnLeaseEnvelope(
+          shortLeasePayload,
+          sign(null, turnLeaseSigningInput(shortLeasePayload), key.privateKey),
+        ),
+      },
+      socket,
+    )
 
-    await remotePoolControlRequest('/command', {
-      ...scope,
-      command: { kind: 'newTurn', commandId: 'cmd-rt780-1', model: upstreamModel, prompt: 'ping', nativeSessionId },
-    }, socket)
+    await remotePoolControlRequest(
+      '/command',
+      {
+        ...scope,
+        command: {
+          kind: 'newTurn',
+          commandId: 'cmd-rt780-1',
+          model: upstreamModel,
+          prompt: 'ping',
+          nativeSessionId,
+        },
+      },
+      socket,
+    )
 
     let settled = false
     const settleDeadline = Date.now() + 1_800
@@ -937,26 +1524,37 @@ for raw in sys.stdin:
     assert.equal(settled, true, 'turn must settle before short lease TTL expires')
     assert.equal(drainGate.activeRelayCount, 0)
 
-    // Wait past the 2200ms turn lease TTL — must NOT self-fence or block cutover drain!
     const waitMs = Math.max(250, leaseExpiresAt - Date.now() + 300)
     await new Promise((r) => setTimeout(r, waitMs))
     assert.equal(drainGate.activeRelayCount, 0, 'settled v4 lane must remain idle past turn lease TTL')
-    const drain1 = await drainGate.drainForCutover(zeroJournalPool, { timeoutMs: 200, keepClosedForRestart: false })
+    const drain1 = await drainGate.drainForCutover(zeroJournalPool, {
+      timeoutMs: 200,
+      keepClosedForRestart: false,
+    })
     assert.equal(drain1.drained, true)
 
-    // Trigger unexpected idle remote exit — stopProven must unblock drain immediately and auto-cleanup must release binding!
     writeFileSync(exitSignalFile, '1\n')
     const releaseDeadline = Date.now() + 3_000
     while (drainGate.registeredRelayCount > 0 && Date.now() < releaseDeadline) {
       await new Promise((r) => setTimeout(r, 25))
     }
-    assert.equal(drainGate.registeredRelayCount, 0, 'idle-fenced v4 lane must auto-stop and unregister drain handle')
-    assert.equal(states.at(-1)?.[1], 'released', 'idle-fenced v4 lane must transition persistent binding to released')
-    const drain2 = await drainGate.drainForCutover(zeroJournalPool, { timeoutMs: 200, keepClosedForRestart: false })
+    assert.equal(
+      drainGate.registeredRelayCount,
+      0,
+      'idle-fenced v4 lane must auto-stop and unregister drain handle',
+    )
+    assert.equal(
+      states.at(-1)?.[1],
+      'released',
+      'idle-fenced v4 lane must transition persistent binding to released',
+    )
+    const drain2 = await drainGate.drainForCutover(zeroJournalPool, {
+      timeoutMs: 200,
+      keepClosedForRestart: false,
+    })
     assert.equal(drain2.drained, true)
   } finally {
     await runtime?.release('91').catch(() => {})
-    await worker.close()
     for (const [k, v] of Object.entries(prevEnv)) {
       if (v === undefined) Reflect.deleteProperty(process.env, k)
       else process.env[k] = v

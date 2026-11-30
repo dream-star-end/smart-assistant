@@ -11,11 +11,12 @@ import {
   AssistantCard,
   type CardCallbacks,
   COPY_FAILED_TOAST,
+  DelegateProgressCard,
+  GoalCard,
   type RenderCtx,
   ThinkingCard,
   UserCard,
 } from "./cards";
-import { DelegateProgressCard, GoalCard } from "./SecondaryTimelineCards";
 import { prefetchMarkdownImpl } from "../Markdown";
 import { loadBeforeAll } from "../../test/moduleLoad";
 import { preloadToolBody } from "../tool/lazyToolBody";

@@ -39,4 +39,8 @@ export interface V3RuntimeTuple {
   platformRoot?: string;
   /** releases 根(默认 DEFAULT_RUNTIME_RELEASES_ROOT);release realpath 必在其下。 */
   releasesRoot?: string;
+  /** 启动期校验结果:必需的 CCB 基线是否可用(false 表示重建必抛 CcbBaselineMissing,禁止后台滚动回收)。 */
+  ccbBaselineReady?: boolean;
+  /** 启动期解析:CCB 平台基线 skills 目录 realpath(仅在 deploy_state=stable 稳态后台滚动中比对)。 */
+  skillsDirResolvedPath?: string;
 }

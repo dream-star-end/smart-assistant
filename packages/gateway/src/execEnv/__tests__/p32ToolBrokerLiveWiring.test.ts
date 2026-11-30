@@ -36,7 +36,10 @@ import {
   scrubToolBrokerEnv,
   type ToolBrokerApprovalBridge,
 } from '../../toolBrokerRuntime.js'
-import { isGatewayToolBrokerSelfhostEnabled } from '../../remoteSwarmLocal.js'
+import {
+  createGatewayToolBrokerRuntime,
+  isGatewayToolBrokerSelfhostEnabled,
+} from '../../remoteSwarmLocal.js'
 import { Gateway } from '../../server.js'
 import { handlePermissionResponse, type AskUserPermissionsHost } from '../../askUserPermissions.js'
 import {
@@ -3419,6 +3422,263 @@ test('R2 P1-4: handleStop(M1) revokes ONLY M1 turn tokens/jobs/waiters synchrono
     assert.equal(hookEval.body.decision, 'allow')
   } finally {
     runtime.dispose()
+    await rm(workDir, { recursive: true, force: true })
+  }
+})
+
+test('OCV5-930: Antigravity broker PreToolUse honors default warn mode and never blocks native swarm rg/grep or pipe filters even in deny mode', async () => {
+  const workDir = await mkdtemp(join(tmpdir(), 'oc-p32-930-'))
+  const origGuard = process.env.OPENCLAUDE_EFFICIENCY_GUARD
+  Reflect.deleteProperty(process.env, 'OPENCLAUDE_EFFICIENCY_GUARD')
+  const warnRuntime = createGatewayToolBrokerRuntime({ homeDir: workDir })
+  const denyRuntime = createGatewayToolBrokerRuntime({
+    homeDir: join(workDir, 'deny'),
+    shellHookGuardMode: 'deny',
+  })
+  const warnSrv = await startPreAuthBrokerServer(warnRuntime)
+  const denySrv = await startPreAuthBrokerServer(denyRuntime)
+  try {
+    const sess = 'agent:main:webchat:dm:p32-ocv5-930'
+    const launchWarn = join(workDir, 'launch-warn')
+    const cfgWarn = join(launchWarn, '.gemini', 'config')
+    await mkdir(cfgWarn, { recursive: true })
+    const warnTok = warnRuntime.issueTurnHookToken({ sessionKey: sess, mode: 'normal' })
+    const warnHook = installAntigravityBrokerHook({
+      launchHome: launchWarn,
+      configDir: cfgWarn,
+      mode: 'normal',
+      brokerUrl: warnSrv.baseUrl,
+      hookToken: warnTok.token,
+    })
+
+    const runPy = async (pythonBin: string, scriptPath: string, payload: Record<string, unknown>) => {
+      const res = await runCmd(pythonBin, ['-I', '-B', scriptPath], { input: JSON.stringify(payload) })
+      assert.equal(res.code, 0, `hook stderr=${res.stderr}`)
+      return JSON.parse(res.stdout.trim()) as { decision: string; reason?: string }
+    }
+
+    // 1. Default runtime (OPENCLAUDE_EFFICIENCY_GUARD unset -> warn): never denies efficiency hints, still denies destructive ActionPolicy
+    const swarmGrepCmd =
+      'grep -rn "pgSessionsBackend" /home/agent/.openclaude/workspace/wt-b1-cs1/packages/commercial/src/__tests__/ | head -n 60 && rg "HYDRATE" packages/gateway/src/ || true'
+    assert.equal(
+      (await runPy(warnHook.pythonBin, warnHook.guardScriptPath, {
+        tool_name: 'run_command',
+        tool_input: { CommandLine: swarmGrepCmd },
+      })).decision,
+      'allow',
+    )
+    assert.equal(
+      (await runPy(warnHook.pythonBin, warnHook.guardScriptPath, {
+        tool_name: 'run_command',
+        tool_input: { CommandLine: 'cat packages/gateway/src/server.ts' },
+      })).decision,
+      'allow',
+    )
+    const destructiveRes = await runPy(warnHook.pythonBin, warnHook.guardScriptPath, {
+      tool_name: 'run_command',
+      tool_input: { CommandLine: 'rm -rf /' },
+    })
+    assert.equal(destructiveRes.decision, 'deny')
+
+    // 2. Explicit deny mode: Antigravity run_command rg/grep & pipe filters stay allowed; cat points at read_file; sleep >= 60 stays denied
+    const launchDeny = join(workDir, 'launch-deny')
+    const cfgDeny = join(launchDeny, '.gemini', 'config')
+    await mkdir(cfgDeny, { recursive: true })
+    const denyTok = denyRuntime.issueTurnHookToken({ sessionKey: sess, mode: 'normal' })
+    const denyHook = installAntigravityBrokerHook({
+      launchHome: launchDeny,
+      configDir: cfgDeny,
+      mode: 'normal',
+      brokerUrl: denySrv.baseUrl,
+      hookToken: denyTok.token,
+    })
+    assert.equal(
+      (await runPy(denyHook.pythonBin, denyHook.guardScriptPath, {
+        tool_name: 'run_command',
+        tool_input: { CommandLine: swarmGrepCmd },
+      })).decision,
+      'allow',
+    )
+    assert.equal(
+      (await runPy(denyHook.pythonBin, denyHook.guardScriptPath, {
+        tool_name: 'run_command',
+        tool_input: { CommandLine: 'git diff --name-only | grep packages/gateway/src/server.ts' },
+      })).decision,
+      'allow',
+    )
+    const denyCat = await runPy(denyHook.pythonBin, denyHook.guardScriptPath, {
+      tool_name: 'run_command',
+      tool_input: { CommandLine: 'cat packages/gateway/src/server.ts' },
+    })
+    assert.equal(denyCat.decision, 'deny')
+    assert.match(String(denyCat.reason ?? ''), /read_file/)
+    assert.equal(String(denyCat.reason ?? '').includes('Read/Grep/Glob'), false)
+
+    const denySleep = await runPy(denyHook.pythonBin, denyHook.guardScriptPath, {
+      tool_name: 'run_command',
+      tool_input: { CommandLine: 'sleep 120' },
+    })
+    assert.equal(denySleep.decision, 'deny')
+  } finally {
+    if (origGuard === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_EFFICIENCY_GUARD')
+    else process.env.OPENCLAUDE_EFFICIENCY_GUARD = origGuard
+    warnRuntime.dispose()
+    denyRuntime.dispose()
+    await warnSrv.close()
+    await denySrv.close()
+    await rm(workDir, { recursive: true, force: true })
+  }
+})
+
+test('OCV5-936: PreToolUse Python guard and ToolBroker /hook-evaluate block define_subagent, custom invoke_subagent, and custom agent file writes while allowing 1x built-in subagents', async () => {
+  const workDir = await mkdtemp(join(tmpdir(), 'oc-p32-936-'))
+  const runtime = createGatewayToolBrokerRuntime({ homeDir: workDir })
+  const srv = await startPreAuthBrokerServer(runtime)
+  try {
+    const sess = 'agent:main:webchat:dm:p32-ocv5-936'
+    const launchNormal = join(workDir, 'launch-normal')
+    const cfgNormal = join(launchNormal, '.gemini', 'config')
+    await mkdir(cfgNormal, { recursive: true })
+    const hookTok = runtime.issueTurnHookToken({ sessionKey: sess, mode: 'normal' })
+    const normalHook = installAntigravityBrokerHook({
+      launchHome: launchNormal,
+      configDir: cfgNormal,
+      mode: 'normal',
+      brokerUrl: srv.baseUrl,
+      hookToken: hookTok.token,
+    })
+
+    // Also install an offline/unreachable-broker hook to verify Python local guard intercepts BEFORE reading token/network
+    const launchOffline = join(workDir, 'launch-offline')
+    const cfgOffline = join(launchOffline, '.gemini', 'config')
+    await mkdir(cfgOffline, { recursive: true })
+    const offlineHook = installAntigravityBrokerHook({
+      launchHome: launchOffline,
+      configDir: cfgOffline,
+      mode: 'read_only',
+      brokerUrl: 'http://127.0.0.1:1',
+      hookToken: 'octh1.offline.unused',
+    })
+    await rm(offlineHook.hookTokenFile, { force: true })
+
+    const runPy = async (hook: typeof normalHook, payload: Record<string, unknown>) => {
+      const res = await runCmd(hook.pythonBin, ['-I', '-B', hook.guardScriptPath], {
+        input: JSON.stringify(payload),
+      })
+      assert.equal(res.code, 0, `hook stderr=${res.stderr}`)
+      return JSON.parse(res.stdout.trim()) as { decision: string; reason?: string }
+    }
+
+    // 1. define_subagent is blocked locally (both normal and offline read_only) and via /hook-evaluate
+    for (const hook of [normalHook, offlineHook]) {
+      const denyDefine = await runPy(hook, {
+        toolCall: { name: 'define_subagent', args: { Name: 'helper', Prompt: 'hi' } },
+      })
+      assert.equal(denyDefine.decision, 'deny')
+      assert.match(String(denyDefine.reason ?? ''), /^ANTIGRAVITY_CUSTOM_AGENT_FORBIDDEN: define_subagent is disabled/)
+    }
+    const evalDefine = await runtime.handleHookEvaluate(hookTok.token, {
+      toolName: 'define_subagent',
+      arguments: { Name: 'helper' },
+      engine: 'antigravity',
+    })
+    assert.equal(evalDefine.body.decision, 'deny')
+    assert.equal(evalDefine.body.code, 'ANTIGRAVITY_CUSTOM_AGENT_FORBIDDEN')
+
+    // 2. Built-in 1x invoke_subagent types ("self", "research", "browser", "image-generator") are allowed on normal turns
+    for (const builtinType of ['self', 'research', 'browser', 'image-generator', '  self  ']) {
+      const allowPy = await runPy(normalHook, {
+        toolCall: { name: 'invoke_subagent', args: { TypeName: builtinType, Prompt: 'check' } },
+      })
+      assert.deepEqual(allowPy, { decision: 'allow' }, `expected allow for built-in ${builtinType}`)
+
+      const allowEval = await runtime.handleHookEvaluate(hookTok.token, {
+        toolName: 'invoke_subagent',
+        arguments: { TypeName: builtinType, Prompt: 'check' },
+        engine: 'antigravity',
+      })
+      assert.equal(allowEval.body.decision, 'allow', `expected broker allow for built-in ${builtinType}`)
+    }
+    // Snake/camel TypeName aliases work for built-ins too
+    assert.deepEqual(
+      await runPy(normalHook, { toolCall: { name: 'invoke_subagent', args: { type_name: 'research' } } }),
+      { decision: 'allow' },
+    )
+    // Read-only mode still blocks even built-in invoke_subagent via read-only allowlist
+    const roBuiltin = await runPy(offlineHook, {
+      toolCall: { name: 'invoke_subagent', args: { TypeName: 'self' } },
+    })
+    assert.equal(roBuiltin.decision, 'deny')
+    assert.equal(roBuiltin.reason, 'readonly_turn_forbidden:invoke_subagent')
+
+    // 3. Custom, missing, non-string, or dual-key smuggled invoke_subagent TypeNames are denied with 4x message
+    const badSubagentArgs: Array<Record<string, unknown>> = [
+      { TypeName: 'my-agent' },
+      { TypeName: 'ocremote' },
+      { TypeName: 'SELF' },
+      { TypeName: '' },
+      { TypeName: 42 },
+      {},
+      { TypeName: 'self', type_name: 'my-agent' },
+    ]
+    for (const args of badSubagentArgs) {
+      const denyPy = await runPy(normalHook, { toolCall: { name: 'invoke_subagent', args } })
+      assert.equal(denyPy.decision, 'deny', `expected py deny for ${JSON.stringify(args)}`)
+      assert.match(String(denyPy.reason ?? ''), /^ANTIGRAVITY_CUSTOM_AGENT_FORBIDDEN: custom subagent TypeName is disabled/)
+
+      const denyEval = await runtime.handleHookEvaluate(hookTok.token, {
+        toolName: 'invoke_subagent',
+        arguments: args,
+        engine: 'antigravity',
+      })
+      assert.equal(denyEval.body.decision, 'deny', `expected broker deny for ${JSON.stringify(args)}`)
+      assert.equal(denyEval.body.code, 'ANTIGRAVITY_CUSTOM_AGENT_FORBIDDEN')
+    }
+
+    // 4. Writing custom agent definitions under .agents/agents or .gemini/*/agents is denied across write/edit tools & traversal paths
+    const forbiddenWriteCases: Array<{ tool: string; args: Record<string, unknown> }> = [
+      { tool: 'write_file', args: { Path: '.agents/agents/x.md', Content: '# x' } },
+      { tool: 'edit_file', args: { Path: '/workspace/proj/.agent/agents/helper.md', Target: 'a', Replacement: 'b' } },
+      { tool: 'write_to_file', args: { TargetFile: '_agents/agents/foo.md', CodeContent: 'x' } },
+      { tool: 'replace_file_content', args: { target_file: './_agent/sub/../agents/bar.md' } },
+      { tool: 'multi_replace_file_content', args: { file_path: '/home/agent/.GEMINI/config/skills/../agents/evil.md' } },
+      { tool: 'write_file', args: { path: '~/.gemini/antigravity-cli/agents/ocremote.md', Content: 'x' } },
+      { tool: 'sed_file', args: { Path: '.agents/agents/sed-agent.md', Command: 's/a/b/' } },
+      { tool: 'sed_file', args: { AbsolutePath: '/workspace/.gemini/config/agents/sed2.md', Command: 's/a/b/' } },
+      { tool: 'notebook_edit', args: { NotebookPath: '.agent/agents/nb-agent.md' } },
+    ]
+    for (const { tool, args } of forbiddenWriteCases) {
+      for (const hook of [normalHook, offlineHook]) {
+        const denyPy = await runPy(hook, { toolCall: { name: tool, args } })
+        assert.equal(denyPy.decision, 'deny', `expected py deny for ${tool} ${JSON.stringify(args)}`)
+        assert.match(
+          String(denyPy.reason ?? ''),
+          /^ANTIGRAVITY_CUSTOM_AGENT_FORBIDDEN: writing custom agent definitions/,
+        )
+      }
+      const denyEval = await runtime.handleHookEvaluate(hookTok.token, {
+        toolName: tool,
+        arguments: args,
+        engine: 'antigravity',
+      })
+      assert.equal(denyEval.body.decision, 'deny', `expected broker deny for ${tool} ${JSON.stringify(args)}`)
+      assert.equal(denyEval.body.code, 'ANTIGRAVITY_CUSTOM_AGENT_FORBIDDEN')
+    }
+
+    // 5. Benign writes outside custom agent dirs remain allowed on normal turns
+    for (const safePath of [
+      join(workDir, 'README.md'),
+      join(workDir, '.agents', 'skills', 'demo', 'SKILL.md'),
+      join(workDir, 'src', 'agents', 'index.ts'),
+    ]) {
+      const allowSafe = await runPy(normalHook, {
+        toolCall: { name: 'write_file', args: { Path: safePath, Content: 'ok' } },
+      })
+      assert.deepEqual(allowSafe, { decision: 'allow' }, `expected allow for ${safePath}`)
+    }
+  } finally {
+    runtime.dispose()
+    await srv.close()
     await rm(workDir, { recursive: true, force: true })
   }
 })

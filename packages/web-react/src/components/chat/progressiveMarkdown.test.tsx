@@ -2,7 +2,7 @@
 // screen — a stateful block (option card) keeps its exact DOM node while the text grows, when a
 // footnote definition arrives, and when streaming ends.
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, test } from "vitest";
 import { loadBeforeAll } from "../../test/moduleLoad";
 import { prefetchMarkdownImpl } from "../Markdown";
@@ -56,5 +56,23 @@ describe("ProgressiveMarkdown chunked live render (OCV5-421)", () => {
     rerender(<ProgressiveMarkdown text={text} live caret />);
     rerender(<ProgressiveMarkdown text={text} live={false} caret={false} />);
     expect(await screen.findByRole("button", { name: /正式/ })).toBe(before);
+  });
+
+  test("<details> drawer expanded during streaming keeps its DOM node and open state through stream end and footnotes", async () => {
+    const details = `<details> <summary>技术细节</summary>\n\n${para(1)}\n\n${para(2)}\n</details>`;
+    const head = `${"x".repeat(1250)}\n\n${details}\n\n`;
+    const { rerender } = render(<ProgressiveMarkdown text={head} live caret />);
+    const summaryText = await screen.findByText("技术细节");
+    const summary = summaryText.closest("summary")!;
+    const drawer = summary.closest("details")!;
+    fireEvent.click(summary);
+    expect(drawer).toHaveAttribute("open");
+
+    const text = `${head}${para(3)}\n\n结论[^1]。\n\n[^1]: 来源\n`;
+    rerender(<ProgressiveMarkdown text={text} live caret />);
+    rerender(<ProgressiveMarkdown text={text} live={false} caret={false} />);
+    const afterDrawer = (await screen.findByText("技术细节")).closest("details")!;
+    expect(afterDrawer).toBe(drawer);
+    expect(afterDrawer).toHaveAttribute("open");
   });
 });

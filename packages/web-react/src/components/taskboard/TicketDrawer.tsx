@@ -916,20 +916,12 @@ export function TicketDrawer({
                   {current.title}
                 </h2>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge tone="neutral" size="sm">
-                    {TICKET_TYPE_LABEL[current.type]}
-                  </Badge>
-                  <Badge tone={TICKET_PRIORITY_TONE[current.priority]} size="sm">
-                    {current.priority}
-                  </Badge>
-                  <Badge tone={drawerStatusTone(current.status)} size="sm">
-                    {TICKET_STATUS_LABEL[current.status]}
-                  </Badge>
-                  {stageName && (
-                    <Badge tone="info" size="sm">
-                      {stageName}
-                    </Badge>
-                  )}
+                  <Badge tone="neutral" size="sm">{TICKET_TYPE_LABEL[current.type]}</Badge>
+                  <span className="sr-only"> · </span>
+                  <Badge tone={TICKET_PRIORITY_TONE[current.priority]} size="sm">{current.priority}</Badge>
+                  <span className="sr-only"> · </span>
+                  <Badge tone={drawerStatusTone(current.status)} size="sm">{TICKET_STATUS_LABEL[current.status]}</Badge>
+                  {stageName && (<><span className="sr-only"> · </span><Badge tone="info" size="sm">{stageName}</Badge></>)}
                 </div>
                 {(assigneeLabel(current.assignee) || current.approvedBy) && (
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-caption text-muted">
