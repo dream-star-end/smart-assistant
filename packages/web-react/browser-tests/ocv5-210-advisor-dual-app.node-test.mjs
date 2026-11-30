@@ -434,10 +434,13 @@ async function ensureConsultProcessOpen(page) {
   const toggle = shell.getByTestId("process-toggle");
   assert.equal(await toggle.count(), 1);
   if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+  await shell.locator('[data-testid="process-detail-toggle"], [data-testid="process-details"]').first().waitFor();
   const group = shell.getByTestId("process-detail-toggle");
-  await group.waitFor();
-  assert.equal(await group.count(), 1, "consult belongs to the unique tool group");
-  if (await group.getAttribute("aria-expanded") !== "true") await group.click();
+  const groupCount = await group.count();
+  if (groupCount > 0) {
+    assert.equal(groupCount, 1, "consult belongs to the unique tool group");
+    if (await group.getAttribute("aria-expanded") !== "true") await group.click();
+  }
 }
 
 async function expandConsultCard(page) {

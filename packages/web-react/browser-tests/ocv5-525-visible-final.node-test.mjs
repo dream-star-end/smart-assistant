@@ -76,12 +76,9 @@ test("OCV5-525: completed summary stays visible when the last assistant is only 
         await page.getByText(summary, { exact: true }).waitFor();
         assert.equal(await page.getByTestId("assistant-row").count(), 1);
         // First open of the lazy share dialog must retain the Markdown download on both layouts.
-        if (width === 390) {
-          await page.locator('button[data-product-control][aria-label="更多操作"]').click();
-          await page.getByRole("menuitem", { name: "分享", exact: true }).click();
-        } else {
-          await page.getByRole("button", { name: "分享会话", exact: true }).click();
-        }
+        // OCV5-843/846: share entry lives inside ChatHeader's overflow menu on desktop and mobile.
+        await page.getByTestId("header-overflow-trigger").click();
+        await page.getByTestId("overflow-share-item").click();
         const exportButton = page.getByRole("button", { name: "导出 Markdown", exact: true });
         await exportButton.waitFor({ state: "visible" });
         await exportButton.evaluate((button) => {

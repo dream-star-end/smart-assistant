@@ -217,18 +217,43 @@ export function useRowMeasureAndSpanAnchorLayoutEffect(params: RowMeasureAndSpan
       lastPaintSpanRef.current.start !== paintStart || lastPaintSpanRef.current.end !== paintEnd;
     lastPaintSpanRef.current = { start: paintStart, end: paintEnd };
     const follow = followBottomRefBox.current;
-    if (
-      spanChanged &&
-      follow &&
-      follow.current !== true &&
-      !viewportPreserveLockRef.current &&
-      !findPinRef.current &&
-      lastViewportAnchorRef.current &&
-      typeof follow.correctTo === "function"
-    ) {
-      correctToVisibleVirtualRowAnchor(el, lastViewportAnchorRef.current, follow.correctTo);
+    let raf1 = 0;
+    let raf2 = 0;
+    if (spanChanged && follow && !viewportPreserveLockRef.current && !findPinRef.current) {
+      if (follow.current === true) {
+        follow.scrollToBottom?.(el);
+        // Content-visibility rows can resolve from intrinsic placeholder height to
+        // measured height across the first paint frame with zero net list height delta
+        // vs the prior span, so ResizeObserver may not fire; re-snap once post-paint.
+        if (typeof requestAnimationFrame === "function") {
+          const resnap = () => {
+            const currentFollow = followBottomRefBox.current;
+            if (
+              currentFollow?.current === true &&
+              !viewportPreserveLockRef.current &&
+              !findPinRef.current
+            ) {
+              currentFollow.scrollToBottom?.(el);
+            }
+          };
+          raf1 = requestAnimationFrame(() => {
+            raf1 = 0;
+            resnap();
+            raf2 = requestAnimationFrame(() => {
+              raf2 = 0;
+              resnap();
+            });
+          });
+        }
+      } else if (lastViewportAnchorRef.current && typeof follow.correctTo === "function") {
+        correctToVisibleVirtualRowAnchor(el, lastViewportAnchorRef.current, follow.correctTo);
+      }
     }
     lastViewportAnchorRef.current = captureVisibleVirtualRowAnchor(el);
+    return () => {
+      if (raf1) cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
   }, [
     paintStart, paintEnd, scrollParent, windowVersion, sessionId, visibleItemsLength,
     listRootRef, rowHeightCacheRef, lastPaintSpanRef, followBottomRefBox,
