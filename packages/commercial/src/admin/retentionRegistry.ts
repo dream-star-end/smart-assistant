@@ -68,6 +68,8 @@ export const BESPOKE_SWEEPER_TABLES: Readonly<Record<string, string>> = {
   // OCV5-591: a write deletes its own hold on settle; holds left by a crashed writer expire and are
   // removed by the studio GC tick.
   studio_quota_holds: "StudioBlobStore.gc (media-studio/blobs.ts)",
+  // OCV5-895 / 0352: short-lived PKCE/SSO exchange codes deleted on consume and expired rows swept on write.
+  user_site_sso_codes: "siteOverhaulRepo write-triggered gc + consume-on-use (sites/siteOverhaulRepo.ts)",
 };
 
 /**
@@ -317,6 +319,8 @@ export const DURABLE_TABLES: readonly string[] = [
   "user_site_env_vars",
   "user_site_collaborators",
   "user_site_invites",
+  "user_site_cron_jobs",
+  "user_site_referrals",
   // OCV5-890 / OCV5-907 / OCV5-913 (0350/0354): three-layer authoritative live state, admin pool bindings,
   // and authoritative migration decisions (`session_placement_migrations` must stay readable across restarts
   // for `migrationCoordinator.ts` pending credential/ExecEnv reconciliation until durable ack proof exists;

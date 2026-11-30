@@ -68,6 +68,7 @@ const expectedSuffix = [
         '0349_commercial_context_eval_observability',
         '0350_commercial_three_layer_pool_unification',
         '0351_commercial_turn_dispatches_active_user_turn_key_unique',
+        '0352_commercial_sites_overhaul_p0_p2',
       ]),
 ].sort()
 const url = process.env.TEST_DATABASE_URL
