@@ -97,37 +97,48 @@ jobs:
           INCIDENT_LEDGER_BASE_REF: ${{ steps.base.outputs.ref }}
         run: npx tsx scripts/check-incident-ledger-superset.ts
 
-      # OCV5-847 (P0-4 / Blocker 3): 补齐已在 Aurora 稳定运行的秒级快门；全部直调 A 类 CODEOWNERS 保护脚本，
-      # 不经未锁定的 package.json npm run 间接跳转，杜绝篡改脚本映射绕过。
-      - name: Scheduler wiring lint
-        run: npx tsx scripts/check-schedulers.ts
-
-      - name: Agent containers SQL state-filter lint
-        run: npx tsx packages/commercial/scripts/lint-agent-containers-sql.ts
-
-      - name: No silent test retries (enforced)
+      # OCV5-847 (P0-4 / Blocker 3) + OCV5-949: 全部直调 A 类 CODEOWNERS 保护脚本（零 package.json 间接跳转），
+      # 在 4-core runner 上分 2 批有界并发执行 11 项无状态快门，既守恒 check-release-gate-parity 词法直调契约又压缩墙钟耗时。
+      - name: Stateless governance fast gates (bounded parallel, direct A0 scripts)
         env:
           OC_TEST_RETRY_ENFORCE: '1'
-        run: npx tsx scripts/check-v5-test-retries.ts
+        run: |
+          set -euo pipefail
+          LOG_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/gov-fast-XXXXXX")"
+          trap 'rm -rf "$LOG_DIR"' EXIT
+          wait_wave() {
+            local failed=0 entry pid label rc
+            for entry in "$@"; do
+              pid="${entry%%:*}"
+              label="${entry#*:}"
+              rc=0
+              wait "$pid" || rc=$?
+              if [ "$rc" -ne 0 ]; then
+                echo "::error::[gov-fast] ${label} failed (exit=${rc})"
+                cat "$LOG_DIR/${label}.log" >&2 || true
+                failed=1
+              else
+                echo "  ✓ [gov-fast] ${label}"
+              fi
+            done
+            return "$failed"
+          }
+          WAVE1=()
+          npx --no-install tsx scripts/check-schedulers.ts >"$LOG_DIR/schedulers.log" 2>&1 & WAVE1+=("$!:schedulers")
+          npx --no-install tsx packages/commercial/scripts/lint-agent-containers-sql.ts >"$LOG_DIR/agent-containers-sql.log" 2>&1 & WAVE1+=("$!:agent-containers-sql")
+          npx --no-install tsx scripts/check-v5-test-retries.ts >"$LOG_DIR/test-retries.log" 2>&1 & WAVE1+=("$!:test-retries")
+          npx --no-install tsx scripts/check-integ-tiers.ts >"$LOG_DIR/integ-tiers.log" 2>&1 & WAVE1+=("$!:integ-tiers")
+          npx --no-install tsx scripts/check-v5-e2e-selectors.ts >"$LOG_DIR/e2e-selectors.log" 2>&1 & WAVE1+=("$!:e2e-selectors")
+          npx --no-install tsx scripts/check-docs-links.ts >"$LOG_DIR/docs-links.log" 2>&1 & WAVE1+=("$!:docs-links")
+          wait_wave "${WAVE1[@]}"
 
-      - name: Integration test tiers manifest drift gate
-        run: npx tsx scripts/check-integ-tiers.ts
-
-      - name: E2E selectors existence gate
-        run: npx tsx scripts/check-v5-e2e-selectors.ts
-
-      # OCV5-847 (P0-3 / P0-4 / P0-7 / Blocker 3 & 4): 新增 V5 治理秒级快门与跨基线单调防篡改校验。
-      - name: Governance docs links gate
-        run: npx tsx scripts/check-docs-links.ts
-
-      - name: UI static hard gates (single-writer scroll, z-index, zero-learning copy, reduced-motion)
-        run: npx tsx scripts/check-ui-hard-gates.ts
-
-      - name: No silent weak-model downgrade gate
-        run: npx tsx scripts/check-no-silent-model-downgrade.ts
-
-      - name: Multi-tenant V5 route sync gate
-        run: npx tsx scripts/check-v5-route-sync.ts
+          WAVE2=()
+          npx --no-install tsx scripts/check-ui-hard-gates.ts >"$LOG_DIR/ui-hard-gates.log" 2>&1 & WAVE2+=("$!:ui-hard-gates")
+          npx --no-install tsx scripts/check-no-silent-model-downgrade.ts >"$LOG_DIR/no-weak-downgrade.log" 2>&1 & WAVE2+=("$!:no-weak-downgrade")
+          npx --no-install tsx scripts/check-v5-route-sync.ts >"$LOG_DIR/v5-route-sync.log" 2>&1 & WAVE2+=("$!:v5-route-sync")
+          npx --no-install tsx scripts/check-feature-flags-ttl.ts --fail-on-expired >"$LOG_DIR/feature-flags-ttl.log" 2>&1 & WAVE2+=("$!:feature-flags-ttl")
+          npx --no-install tsx scripts/check-context-static.ts --skip-sub-evals >"$LOG_DIR/context-static.log" 2>&1 & WAVE2+=("$!:context-static")
+          wait_wave "${WAVE2[@]}"
 
       - name: Monotonic governance baselines ratchet
         run: npx tsx scripts/check-monotonic-baselines.ts --base "${{ steps.base.outputs.ref }}"
@@ -184,13 +195,7 @@ jobs:
             npx tsx scripts/check-changelog-guard.ts --base "$BASE_REF"
           fi
 
-      - name: Feature flags TTL registry gate (strict expired enforcement)
-        run: npx tsx scripts/check-feature-flags-ttl.ts --fail-on-expired
-
-      - name: Context static launch-budget gate
-        run: npx tsx scripts/check-context-static.ts --skip-sub-evals
-
-      # OCV5-904 / OCV5-905 / OCV5-906 / OCV5-903: A0/A1 单调分离裁判、AI 坏味/复杂度/克隆/SAST 棘轮、债务 TTL 与跨家族看护员硬门。
+      # OCV5-904 / OCV5-905 / OCV5-906 / OCV5-903 / OCV5-949: A0/A1 单调分离裁判、4 项重型静态棘轮有界并发、债务 TTL 与跨家族看护员硬门。
       # B2: PR 显式绑定真实 PR head SHA（绝不绑定合成 merge SHA），与 push/宿主机共享同一份提交外可信审批通道，零永久降级。
       - name: A0 / A1 monotonic guardrail separation referee
         env:
@@ -207,17 +212,33 @@ jobs:
             npx tsx scripts/check-a0-monotonic.ts --base "$BASE_REF" --head HEAD --github-repo "$GITHUB_REPOSITORY"
           fi
 
-      - name: AI code smells zero-net-increase ratchet
-        run: npx tsx scripts/check-ai-smells-ratchet.ts --enforce --base "${{ steps.base.outputs.ref }}"
-
-      - name: Function complexity ratchet (100L / CC 20 / nesting 5)
-        run: npx tsx scripts/check-complexity-ratchet.ts --enforce --base "${{ steps.base.outputs.ref }}"
-
-      - name: Incremental 12-line cross-file clones ratchet
-        run: npx tsx scripts/check-clones-ratchet.ts --enforce --changed-only --base "${{ steps.base.outputs.ref }}"
-
-      - name: Deterministic SAST & secret leak gate
-        run: npx tsx scripts/check-security-sast.ts --enforce --base "${{ steps.base.outputs.ref }}"
+      - name: Code quality & security ratchets (4-way parallel, direct A0 scripts)
+        env:
+          BASE_REF: ${{ steps.base.outputs.ref }}
+        run: |
+          set -euo pipefail
+          LOG_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/ratchets-XXXXXX")"
+          trap 'rm -rf "$LOG_DIR"' EXIT
+          PIDS=()
+          npx --no-install tsx scripts/check-ai-smells-ratchet.ts --enforce --base "$BASE_REF" >"$LOG_DIR/ai-smells.log" 2>&1 & PIDS+=("$!:ai-smells")
+          npx --no-install tsx scripts/check-complexity-ratchet.ts --enforce --base "$BASE_REF" >"$LOG_DIR/complexity.log" 2>&1 & PIDS+=("$!:complexity")
+          npx --no-install tsx scripts/check-clones-ratchet.ts --enforce --changed-only --base "$BASE_REF" >"$LOG_DIR/clones.log" 2>&1 & PIDS+=("$!:clones")
+          npx --no-install tsx scripts/check-security-sast.ts --enforce --base "$BASE_REF" >"$LOG_DIR/security-sast.log" 2>&1 & PIDS+=("$!:security-sast")
+          failed=0
+          for entry in "${PIDS[@]}"; do
+            pid="${entry%%:*}"
+            label="${entry#*:}"
+            rc=0
+            wait "$pid" || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::[ratchets] ${label} failed (exit=${rc})"
+              cat "$LOG_DIR/${label}.log" >&2 || true
+              failed=1
+            else
+              echo "  ✓ [ratchets] ${label}"
+            fi
+          done
+          exit "$failed"
 
       - name: Debt TTL decay ratchet & Debt-First feature freeze
         env:
