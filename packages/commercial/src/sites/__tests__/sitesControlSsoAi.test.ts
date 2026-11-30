@@ -473,7 +473,7 @@ function createFakeBillingPool(getUserCredits: () => bigint) {
 describe('Slice 2: Control-Plane Overhaul, Hardened SSO, Real Visitor AI Proxy, Cron & Attribution', () => {
   test('0356 SQL migration adds user_site_sso_codes, NOT NULL site_id & dedup index on user_site_referrals without destructive DDL', () => {
     const sql = readFileSync(MIGRATION_0356, 'utf8')
-    assert.match(sql, /^--\s*order-dependency:\s*0349_user_site_collaborators/m)
+    assert.match(sql, /^--\s*order-dependency:\s*(?:0349_user_site_collaborators|0345_commercial_user_site_collaborators)/m)
     assert.match(sql, /CREATE TABLE IF NOT EXISTS user_site_cron_jobs/i)
     assert.match(sql, /CREATE TABLE IF NOT EXISTS user_site_referrals/i)
     assert.match(sql, /site_id UUID NOT NULL REFERENCES user_sites\(id\) ON DELETE CASCADE/i)
