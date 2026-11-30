@@ -3637,7 +3637,7 @@ build_release() {
   assert_clean_source_tree
   # 远端建到 staging;任一步失败 → 清 staging + return 1(半成品不落 rel-*)
   ssh "$KL_HOST" "mkdir -p '$staging'" || { echo "✗ mkdir staging 失败" >&2; return 1; }
-  if ! git -C "$REPO_ROOT" archive --format=tar "$full_sha" | ssh "$KL_HOST" "tar -x -C '$staging'"; then
+  if ! git -c tar.umask=0022 -C "$REPO_ROOT" archive --format=tar "$full_sha" | ssh "$KL_HOST" "( umask 022 && tar --no-same-permissions --no-same-owner -x -C '$staging' )"; then
     echo "✗ git archive/解包失败" >&2; ssh "$KL_HOST" "rm -rf '$staging'" 2>/dev/null; return 1; fi
   flavor_tmpd="$(mktemp -d)"
   if ! write_flavor_manifest "$flavor_tmpd" commercial "$full_sha"; then
@@ -3951,7 +3951,7 @@ build_release() {
 
   _run_box_prep() {
     [[ "$need_box_cand" == 1 ]] || return 0
-    if ! git -C "$REPO_ROOT" archive --format=tar "$full_sha" | tar -x -C "$box_cand"; then
+    if ! git -c tar.umask=0022 -C "$REPO_ROOT" archive --format=tar "$full_sha" | ( umask 022 && tar --no-same-permissions --no-same-owner -x -C "$box_cand" ); then
       echo "✗ box success recovery: git archive $full_sha failed" >&2
       return 1
     fi
@@ -6444,10 +6444,10 @@ build_runtime_release() {
   nonce="$(openssl rand -hex 8)"
   raw="$OC_HOTCFG_RELEASES_ROOT/.raw-$nonce"; staging="$OC_HOTCFG_RELEASES_ROOT/.staging-$nonce"
   # 源钉死:git archive full_sha → raw → rsync --exclude-from(与 build-image.sh 同 excludes 权威)→ staging
-  git -C "$REPO_ROOT" archive --format=tar "$full_sha" | ssh "$KL_HOST" "set -Eeuo pipefail
+  git -c tar.umask=0022 -C "$REPO_ROOT" archive --format=tar "$full_sha" | ssh "$KL_HOST" "set -Eeuo pipefail
     mkdir -p '$OC_HOTCFG_RELEASES_ROOT'
     rm -rf '$raw' '$staging'; mkdir -p '$raw' '$staging'
-    tar -x -C '$raw'
+    ( umask 022 && tar --no-same-permissions --no-same-owner -x -C '$raw' )
     test -f '$raw/$excl' || { echo 'FATAL: 缺 runtime-src-excludes.txt(agent B 未就位?): $excl' >&2; exit 1; }
     rsync -a --exclude-from='$raw/$excl' '$raw/' '$staging/'
     rm -rf '$raw'" || { echo "✗ release 源钉死/prune 失败" >&2; ssh "$KL_HOST" "rm -rf '$raw' '$staging'" 2>/dev/null; return 1; }
