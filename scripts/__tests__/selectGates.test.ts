@@ -18,6 +18,7 @@ import {
   selectGates,
 } from "../select-gates.ts";
 import { gateCommand, runFast } from "../run-v5-fast.ts";
+import { CORE_GOVERNANCE_GATES } from "../run-governance-fast.ts";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -246,9 +247,21 @@ describe("selectGates mapping edges", () => {
     const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as {
       scripts: Record<string, string>;
     };
+    assert.equal(
+      pkg.scripts["check:governance:fast"],
+      "tsx scripts/run-governance-fast.ts",
+      "check:governance:fast must delegate to parallel run-governance-fast.ts",
+    );
+    const ctxFastGate = CORE_GOVERNANCE_GATES.find(
+      (g) => g.script === "scripts/check-context-static.ts",
+    );
     assert.ok(
-      pkg.scripts["check:governance:fast"]?.includes("tsx scripts/check-context-static.ts --skip-sub-evals"),
-      "check:governance:fast must include fast check-context-static --skip-sub-evals",
+      ctxFastGate?.args.includes("--skip-sub-evals"),
+      "CORE_GOVERNANCE_GATES must schedule scripts/check-context-static.ts with --skip-sub-evals",
+    );
+    assert.ok(
+      ids(["scripts/run-governance-fast.ts"]).includes("check:governance:fast"),
+      "editing scripts/run-governance-fast.ts must trigger check:governance:fast",
     );
   });
 
@@ -355,6 +368,7 @@ describe("check:v5:fast 不得削弱 CI", () => {
       scripts: Record<string, string>;
     };
     assert.match(pkg.scripts["test:v5:ops"], /selectGates\.test\.ts/);
+    assert.match(pkg.scripts["test:v5:ops"], /runGovernanceFast\.test\.ts/);
     assert.match(pkg.scripts["test:v5:ops"], /huggingfaceTransformersStub\.test\.ts/);
   });
 });
