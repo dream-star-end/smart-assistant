@@ -23,7 +23,30 @@ env:
   ONNXRUNTIME_NODE_INSTALL_CUDA: skip
 
 jobs:
+  # OCV5-949: Full git-diff docs-only scope check (no GitHub 3,000-file paths-ignore truncation; fail-closed -> run=true).
+  scope:
+    name: selfhost-web-react-scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check full git diff for non-doc changes
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash .github/scripts/ci-docs-only-scope.sh
+
   web-react:
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run != 'false') }}
     name: selfhost-web-react
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -48,6 +71,8 @@ jobs:
         run: npx tsc -p packages/web-react/tsconfig.browser-tests.json --noEmit
 
   web-react-browser:
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run != 'false') }}
     # 与 v5-ci 的 web-react-browser 同一命令与同样的 runner 准备(CJK 字体 + 产物目录)。OCV5-355 清绿后加入:
     # 首次托管失败里 OCV5-265 正文高度断言就是缺 CJK 字体按回退字形排版造成的。
     name: selfhost-web-react-browser
