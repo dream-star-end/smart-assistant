@@ -25,12 +25,20 @@ export async function selectJourneyModel(page, id, { requireCollapsed = false, t
   if (await item.getAttribute("aria-disabled") === "true" || await item.getAttribute("data-locked") !== null) {
     throw new Error(`${id} is not selectable`);
   }
-  const label = (await item.locator(".truncate").textContent())?.trim();
-  if (!label) throw new Error(`${id} has no visible label`);
+  const visibleLabel = (await item.locator(".truncate").textContent())?.trim();
+  if (!visibleLabel) throw new Error(`${id} has no visible label`);
+  // ModelNameWithTags splits trailing suffixes like "(1M)" out of `.truncate` into badges
+  // while preserving the raw catalog display_name in `title` and `.sr-only`.
+  const titleLabel = (await item.getAttribute("title"))?.trim();
+  const srOnly = item.locator(".sr-only");
+  const srLabel = !titleLabel && await srOnly.count()
+    ? (await srOnly.first().textContent())?.trim()
+    : "";
+  const label = titleLabel || srLabel || visibleLabel;
   await item.click();
-  await page.waitForFunction((label) => document.querySelector('[aria-label="选择对话模型"]')?.textContent?.includes(label), label, { timeout, polling: 50 }).catch(async () => {
+  await page.waitForFunction((expected) => document.querySelector('[aria-label="选择对话模型"]')?.textContent?.includes(expected), visibleLabel, { timeout, polling: 50 }).catch(async () => {
     const actual = await trigger.textContent();
-    throw new Error(`Model trigger did not settle: id=${id}, expected=${label}, actual=${actual}`);
+    throw new Error(`Model trigger did not settle: id=${id}, expected=${visibleLabel}, actual=${actual}`);
   });
   return label;
 }
