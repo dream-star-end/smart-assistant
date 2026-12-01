@@ -282,6 +282,7 @@ export interface ExistingVetoInfo {
   receiptDigest: string
   authorFamily: string
   stewardFamily: string
+  reviewChainId?: string
 }
 
 export interface ReviewChainEntry {

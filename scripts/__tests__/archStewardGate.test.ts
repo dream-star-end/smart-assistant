@@ -94,7 +94,10 @@ function makeUnsignedReceipt(
     verdict: 'approve',
     triggers: ['APPEND_MAGNET_GROWTH'],
     dimensions: {
-      godClassAppend: { status: 'pass', notes: 'Extracted helper instead of appending to god file.' },
+      godClassAppend: {
+        status: 'pass',
+        notes: 'Extracted helper instead of appending to god file.',
+      },
       wheelReinvention: { status: 'pass', notes: 'Reused @openclaude/kernel utilities.' },
       boundaryIntegrity: { status: 'pass', notes: 'Respects arch/modules.json DAG.' },
       complexityDrift: { status: 'pass', notes: 'All functions <= 100 lines and CC_direct <= 20.' },
@@ -193,7 +196,10 @@ function initTempGitRepo(): {
     'packages/commercial/src/ws/userChatBridge.ts',
     `${Array.from({ length: 40 }, (_, i) => `export const line${i} = ${i}`).join('\n')}\n`,
   )
-  write('scripts/check-sample-gate.ts', 'export const target = "packages/web-react/src/components/Widget.tsx"\n')
+  write(
+    'scripts/check-sample-gate.ts',
+    'export const target = "packages/web-react/src/components/Widget.tsx"\n',
+  )
   commit('chore(v5): seed baseline repo')
 
   return { dir, git, write, commit }
@@ -289,12 +295,27 @@ describe('evaluateStructuralRisk: all 6 deterministic trigger rules & low-risk f
   test('FAST PASS: low-risk single-module non-magnet change triggers 0/6 rules', () => {
     const diff: DiffSummary = {
       files: [
-        { path: 'packages/web-react/src/components/SmallChip.tsx', status: 'modified', added: 24, deleted: 6 },
-        { path: 'packages/web-react/src/components/SmallChip.test.tsx', status: 'modified', added: 600, deleted: 0 },
+        {
+          path: 'packages/web-react/src/components/SmallChip.tsx',
+          status: 'modified',
+          added: 24,
+          deleted: 6,
+        },
+        {
+          path: 'packages/web-react/src/components/SmallChip.test.tsx',
+          status: 'modified',
+          added: 600,
+          deleted: 0,
+        },
         { path: 'docs/NOTES.md', status: 'added', added: 500, deleted: 0 },
       ],
       changedFunctions: [
-        { file: 'packages/web-react/src/components/SmallChip.tsx', name: 'SmallChip', lines: 35, ccDirect: 4 },
+        {
+          file: 'packages/web-react/src/components/SmallChip.tsx',
+          name: 'SmallChip',
+          lines: 35,
+          ccDirect: 4,
+        },
       ],
     }
     const report = evaluateStructuralRisk(diff, baseOpts)
@@ -306,7 +327,12 @@ describe('evaluateStructuralRisk: all 6 deterministic trigger rules & low-risk f
     const grow = evaluateStructuralRisk(
       {
         files: [
-          { path: 'packages/commercial/src/ws/userChatBridge.ts', status: 'modified', added: 15, deleted: 5 },
+          {
+            path: 'packages/commercial/src/ws/userChatBridge.ts',
+            status: 'modified',
+            added: 15,
+            deleted: 5,
+          },
         ],
       },
       baseOpts,
@@ -317,7 +343,12 @@ describe('evaluateStructuralRisk: all 6 deterministic trigger rules & low-risk f
     const netZeroEdit = evaluateStructuralRisk(
       {
         files: [
-          { path: 'packages/commercial/src/ws/userChatBridge.ts', status: 'modified', added: 8, deleted: 8 },
+          {
+            path: 'packages/commercial/src/ws/userChatBridge.ts',
+            status: 'modified',
+            added: 8,
+            deleted: 8,
+          },
         ],
       },
       baseOpts,
@@ -328,7 +359,12 @@ describe('evaluateStructuralRisk: all 6 deterministic trigger rules & low-risk f
     const shrink = evaluateStructuralRisk(
       {
         files: [
-          { path: 'packages/commercial/src/ws/userChatBridge.ts', status: 'modified', added: 10, deleted: 45 },
+          {
+            path: 'packages/commercial/src/ws/userChatBridge.ts',
+            status: 'modified',
+            added: 10,
+            deleted: 45,
+          },
         ],
       },
       baseOpts,
@@ -340,7 +376,12 @@ describe('evaluateStructuralRisk: all 6 deterministic trigger rules & low-risk f
     const deleted = evaluateStructuralRisk(
       {
         files: [
-          { path: 'packages/commercial/src/ws/userChatBridge.ts', status: 'deleted', added: 0, deleted: 200 },
+          {
+            path: 'packages/commercial/src/ws/userChatBridge.ts',
+            status: 'deleted',
+            added: 0,
+            deleted: 200,
+          },
         ],
       },
       baseOpts,
@@ -352,7 +393,12 @@ describe('evaluateStructuralRisk: all 6 deterministic trigger rules & low-risk f
     const at400 = evaluateStructuralRisk(
       {
         files: [
-          { path: 'packages/web-react/src/components/NewCard.tsx', status: 'added', added: 400, deleted: 0 },
+          {
+            path: 'packages/web-react/src/components/NewCard.tsx',
+            status: 'added',
+            added: 400,
+            deleted: 0,
+          },
         ],
       },
       baseOpts,
@@ -362,7 +408,12 @@ describe('evaluateStructuralRisk: all 6 deterministic trigger rules & low-risk f
     const at401 = evaluateStructuralRisk(
       {
         files: [
-          { path: 'packages/web-react/src/components/NewCard.tsx', status: 'added', added: 421, deleted: 20 },
+          {
+            path: 'packages/web-react/src/components/NewCard.tsx',
+            status: 'added',
+            added: 421,
+            deleted: 20,
+          },
         ],
       },
       baseOpts,
@@ -376,8 +427,18 @@ describe('evaluateStructuralRisk: all 6 deterministic trigger rules & low-risk f
     const twoModules = evaluateStructuralRisk(
       {
         files: [
-          { path: 'packages/web-react/src/components/Header.tsx', status: 'modified', added: 5, deleted: 2 },
-          { path: 'packages/web-react/src/hooks/useTheme.ts', status: 'modified', added: 4, deleted: 1 },
+          {
+            path: 'packages/web-react/src/components/Header.tsx',
+            status: 'modified',
+            added: 5,
+            deleted: 2,
+          },
+          {
+            path: 'packages/web-react/src/hooks/useTheme.ts',
+            status: 'modified',
+            added: 4,
+            deleted: 1,
+          },
         ],
       },
       baseOpts,
@@ -390,8 +451,22 @@ describe('evaluateStructuralRisk: all 6 deterministic trigger rules & low-risk f
   test('Rule 4 (FUNCTION_COMPLEXITY_THRESHOLD): triggers on >100 lines or CC_direct > 20 (including real TS AST analysis)', () => {
     const okFn = evaluateStructuralRisk(
       {
-        files: [{ path: 'packages/web-react/src/components/Ok.tsx', status: 'modified', added: 10, deleted: 0 }],
-        changedFunctions: [{ file: 'packages/web-react/src/components/Ok.tsx', name: 'Ok', lines: 100, ccDirect: 20 }],
+        files: [
+          {
+            path: 'packages/web-react/src/components/Ok.tsx',
+            status: 'modified',
+            added: 10,
+            deleted: 0,
+          },
+        ],
+        changedFunctions: [
+          {
+            file: 'packages/web-react/src/components/Ok.tsx',
+            name: 'Ok',
+            lines: 100,
+            ccDirect: 20,
+          },
+        ],
       },
       baseOpts,
     )
@@ -399,15 +474,32 @@ describe('evaluateStructuralRisk: all 6 deterministic trigger rules & low-risk f
 
     const longFn = evaluateStructuralRisk(
       {
-        files: [{ path: 'packages/web-react/src/components/Long.tsx', status: 'modified', added: 10, deleted: 0 }],
-        changedFunctions: [{ file: 'packages/web-react/src/components/Long.tsx', name: 'Long', lines: 101, ccDirect: 3 }],
+        files: [
+          {
+            path: 'packages/web-react/src/components/Long.tsx',
+            status: 'modified',
+            added: 10,
+            deleted: 0,
+          },
+        ],
+        changedFunctions: [
+          {
+            file: 'packages/web-react/src/components/Long.tsx',
+            name: 'Long',
+            lines: 101,
+            ccDirect: 3,
+          },
+        ],
       },
       baseOpts,
     )
     assert.deepEqual(longFn.triggers, ['FUNCTION_COMPLEXITY_THRESHOLD'])
 
     // Real TS AST measurement: verify nested closures do NOT inflate outer CC_direct, while direct branches do
-    const directBranches = Array.from({ length: 21 }, (_, i) => `  if (x === ${i}) sum += ${i};`).join('\n')
+    const directBranches = Array.from(
+      { length: 21 },
+      (_, i) => `  if (x === ${i}) sum += ${i};`,
+    ).join('\n')
     const src = `
 export function highCc(x: number): number {
   let sum = 0;
@@ -420,15 +512,28 @@ export function outerWithNestedClosures(items: number[]): number {
   return mapped.length > 0 ? mapped[0]! : 0;
 }
 `
-    const metrics = analyzeChangedFunctionsInSource('packages/web-react/src/components/Calc.ts', src)
+    const metrics = analyzeChangedFunctionsInSource(
+      'packages/web-react/src/components/Calc.ts',
+      src,
+    )
     const high = metrics.find((m) => m.name === 'highCc')
     const outer = metrics.find((m) => m.name === 'outerWithNestedClosures')
     assert.ok(high && high.ccDirect === 22, `expected highCc CC_direct=22, got ${high?.ccDirect}`)
-    assert.ok(outer && outer.ccDirect === 2, `expected outer CC_direct=2 (excluding nested arrow), got ${outer?.ccDirect}`)
+    assert.ok(
+      outer && outer.ccDirect === 2,
+      `expected outer CC_direct=2 (excluding nested arrow), got ${outer?.ccDirect}`,
+    )
 
     const ccReport = evaluateStructuralRisk(
       {
-        files: [{ path: 'packages/web-react/src/components/Calc.ts', status: 'added', added: 35, deleted: 0 }],
+        files: [
+          {
+            path: 'packages/web-react/src/components/Calc.ts',
+            status: 'added',
+            added: 35,
+            deleted: 0,
+          },
+        ],
         changedFunctions: metrics,
       },
       baseOpts,
@@ -447,7 +552,14 @@ export function outerWithNestedClosures(items: number[]): number {
 
     const deleteTarget = evaluateStructuralRisk(
       {
-        files: [{ path: 'packages/web-react/src/components/Button.tsx', status: 'deleted', added: 0, deleted: 50 }],
+        files: [
+          {
+            path: 'packages/web-react/src/components/Button.tsx',
+            status: 'deleted',
+            added: 0,
+            deleted: 50,
+          },
+        ],
       },
       baseOpts,
     )
@@ -456,7 +568,9 @@ export function outerWithNestedClosures(items: number[]): number {
     const newCoupling = evaluateStructuralRisk(
       {
         files: [{ path: 'scripts/new-gate.ts', status: 'added', added: 20, deleted: 0 }],
-        newGateCouplings: [{ gate: 'scripts/new-gate.ts', path: 'packages/web-react/src/components/SmallChip.tsx' }],
+        newGateCouplings: [
+          { gate: 'scripts/new-gate.ts', path: 'packages/web-react/src/components/SmallChip.tsx' },
+        ],
       },
       baseOpts,
     )
@@ -470,15 +584,28 @@ export function outerWithNestedClosures(items: number[]): number {
       (_, i) => `  const step${i} = computeValue(input, ${i}) + ${i * 3};`,
     ).join('\n')
     const fileMap = new Map<string, string>([
-      ['packages/web-react/src/components/Alpha.ts', `export function a(input: number) {\n${duplicatedBlock}\n  return step13;\n}\n`],
-      ['packages/web-react/src/components/Beta.ts', `export function b(input: number) {\n${duplicatedBlock}\n  return step13;\n}\n`],
+      [
+        'packages/web-react/src/components/Alpha.ts',
+        `export function a(input: number) {\n${duplicatedBlock}\n  return step13;\n}\n`,
+      ],
+      [
+        'packages/web-react/src/components/Beta.ts',
+        `export function b(input: number) {\n${duplicatedBlock}\n  return step13;\n}\n`,
+      ],
     ])
     const clones = detect12LineClones(fileMap)
     assert.ok(clones.length >= 1, 'expected 12-line clone alert across Alpha.ts and Beta.ts')
 
     const cloneReport = evaluateStructuralRisk(
       {
-        files: [{ path: 'packages/web-react/src/components/Alpha.ts', status: 'added', added: 20, deleted: 0 }],
+        files: [
+          {
+            path: 'packages/web-react/src/components/Alpha.ts',
+            status: 'added',
+            added: 20,
+            deleted: 0,
+          },
+        ],
         cloneAlerts: clones,
       },
       baseOpts,
@@ -498,12 +625,24 @@ export function outerWithNestedClosures(items: number[]): number {
         { files: [{ path: t2Path, status: 'modified', added: 5, deleted: 0 }] },
         baseOpts,
       )
-      assert.ok(r.triggers.includes('CLONE_OR_T2_CORE_PATH'), `expected T2 core trigger for ${t2Path}`)
+      assert.ok(
+        r.triggers.includes('CLONE_OR_T2_CORE_PATH'),
+        `expected T2 core trigger for ${t2Path}`,
+      )
     }
 
     // Test-only edit inside gateway does NOT trigger T2 core path
     const testOnly = evaluateStructuralRisk(
-      { files: [{ path: 'packages/gateway/src/__tests__/foo.test.ts', status: 'modified', added: 20, deleted: 0 }] },
+      {
+        files: [
+          {
+            path: 'packages/gateway/src/__tests__/foo.test.ts',
+            status: 'modified',
+            added: 20,
+            deleted: 0,
+          },
+        ],
+      },
       baseOpts,
     )
     assert.equal(testOnly.requiresSteward, false)
@@ -584,7 +723,8 @@ describe('verifyArchStewardReceipt: cryptographic integrity, cross-family & non-
             dimension: 'godClassAppend',
             severity: 'P0',
             location: 'packages/commercial/src/ws/userChatBridge.ts:412',
-            reason: 'Appended 85 lines directly into Top-20 god file instead of extracting sub-module.',
+            reason:
+              'Appended 85 lines directly into Top-20 god file instead of extracting sub-module.',
           },
         ],
         override: { approvedBy: 'dev-lead', reason: 'urgent hotfix', force: true },
@@ -592,7 +732,10 @@ describe('verifyArchStewardReceipt: cryptographic integrity, cross-family & non-
         forceApprove: true,
       }),
     )
-    const rVeto = verifyArchStewardReceipt(vetoWithOverrides, { headSha: SHA_HEAD, requiredTriggers })
+    const rVeto = verifyArchStewardReceipt(vetoWithOverrides, {
+      headSha: SHA_HEAD,
+      requiredTriggers,
+    })
     assert.equal(rVeto.ok, false)
     assert.ok(rVeto.violations.some((v) => v.code === 'STEWARD-HARD-VETO'))
 
@@ -610,7 +753,10 @@ describe('verifyArchStewardReceipt: cryptographic integrity, cross-family & non-
         ],
       }),
     )
-    const rBlockers = verifyArchStewardReceipt(approveWithBlockers, { headSha: SHA_HEAD, requiredTriggers })
+    const rBlockers = verifyArchStewardReceipt(approveWithBlockers, {
+      headSha: SHA_HEAD,
+      requiredTriggers,
+    })
     assert.equal(rBlockers.ok, false)
     assert.ok(rBlockers.violations.some((v) => v.code === 'STEWARD-HARD-VETO'))
 
@@ -626,7 +772,10 @@ describe('verifyArchStewardReceipt: cryptographic integrity, cross-family & non-
         },
       }),
     )
-    const rDimVeto = verifyArchStewardReceipt(approveWithVetoDim, { headSha: SHA_HEAD, requiredTriggers })
+    const rDimVeto = verifyArchStewardReceipt(approveWithVetoDim, {
+      headSha: SHA_HEAD,
+      requiredTriggers,
+    })
     assert.equal(rDimVeto.ok, false)
     assert.ok(rDimVeto.violations.some((v) => v.code === 'STEWARD-HARD-VETO'))
   })
@@ -662,7 +811,9 @@ describe('verifyArchStewardReceipt: cryptographic integrity, cross-family & non-
   })
 
   test('RED: rejects receipt missing coverage for a triggered structural risk rule', () => {
-    const partial = signArchStewardReceipt(makeUnsignedReceipt({ triggers: ['APPEND_MAGNET_GROWTH'] }))
+    const partial = signArchStewardReceipt(
+      makeUnsignedReceipt({ triggers: ['APPEND_MAGNET_GROWTH'] }),
+    )
     const res = verifyArchStewardReceipt(partial, {
       headSha: SHA_HEAD,
       requiredTriggers: ['APPEND_MAGNET_GROWTH', 'MULTI_MODULE_SPAN'],
@@ -747,7 +898,10 @@ describe('Gate engine & CLI end-to-end: check-cross-family-audit.ts --enforce-co
         triggers: ['APPEND_MAGNET_GROWTH'],
       }),
     )
-    writeFileSync(path.join(receiptDir, `${highRiskSha}.json`), JSON.stringify(staleReceipt, null, 2))
+    writeFileSync(
+      path.join(receiptDir, `${highRiskSha}.json`),
+      JSON.stringify(staleReceipt, null, 2),
+    )
     const gStale = runStewardGate({
       root: repo.dir,
       mode: 'enforce-commit',
@@ -779,7 +933,10 @@ describe('Gate engine & CLI end-to-end: check-cross-family-audit.ts --enforce-co
         override: { force: true, lead: 'bypass' },
       }),
     )
-    writeFileSync(path.join(receiptDir, `${highRiskSha}.json`), JSON.stringify(vetoReceipt, null, 2))
+    writeFileSync(
+      path.join(receiptDir, `${highRiskSha}.json`),
+      JSON.stringify(vetoReceipt, null, 2),
+    )
     const rVetoCli = runAuditCli(
       [
         '--enforce-commit',
@@ -806,7 +963,10 @@ describe('Gate engine & CLI end-to-end: check-cross-family-audit.ts --enforce-co
         triggers: ['APPEND_MAGNET_GROWTH'],
       }),
     )
-    writeFileSync(path.join(receiptDir, `${highRiskSha}.json`), JSON.stringify(validReceipt, null, 2))
+    writeFileSync(
+      path.join(receiptDir, `${highRiskSha}.json`),
+      JSON.stringify(validReceipt, null, 2),
+    )
     const rPassCli = runAuditCli([
       '--enforce-commit',
       '--unsafe-test-skip-owner',
@@ -819,13 +979,20 @@ describe('Gate engine & CLI end-to-end: check-cross-family-audit.ts --enforce-co
       '--receipt-dir',
       receiptDir,
     ])
-    assert.equal(rPassCli.status, 0, `expected exit 0 with valid receipt, stderr=${rPassCli.stderr}`)
+    assert.equal(
+      rPassCli.status,
+      0,
+      `expected exit 0 with valid receipt, stderr=${rPassCli.stderr}`,
+    )
     assert.match(rPassCli.stdout, /\[arch-steward\] ok \(enforce-commit\):/)
 
     // 5b. Trust boundary checks: unsigned in-repo .github/steward-receipts/ file, symlink, and world-writable file MUST ALL FAIL!
     const inRepoDir = path.join(repo.dir, '.github/steward-receipts')
     mkdirSync(inRepoDir, { recursive: true })
-    writeFileSync(path.join(inRepoDir, `${highRiskSha}.json`), JSON.stringify(validReceipt, null, 2))
+    writeFileSync(
+      path.join(inRepoDir, `${highRiskSha}.json`),
+      JSON.stringify(validReceipt, null, 2),
+    )
     const gInRepo = runStewardGate({
       root: repo.dir,
       mode: 'enforce-commit',
@@ -833,7 +1000,11 @@ describe('Gate engine & CLI end-to-end: check-cross-family-audit.ts --enforce-co
       headRef: highRiskSha,
       requireRootOwner: false,
     })
-    assert.equal(gInRepo.exitCode, 1, 'unsigned in-repo .github/steward-receipts/ MUST NOT be trusted in production')
+    assert.equal(
+      gInRepo.exitCode,
+      1,
+      'unsigned in-repo .github/steward-receipts/ MUST NOT be trusted in production',
+    )
 
     const gInRepoExplicit = runStewardGate({
       root: repo.dir,
@@ -1014,7 +1185,11 @@ describe('Gate engine & CLI end-to-end: check-cross-family-audit.ts --enforce-co
       '--receipt',
       dryOut,
     ])
-    assert.equal(rDryEnforce.status, 1, `dry-run receipt MUST be hard-rejected (exit 1), got stdout=${rDryEnforce.stdout}`)
+    assert.equal(
+      rDryEnforce.status,
+      1,
+      `dry-run receipt MUST be hard-rejected (exit 1), got stdout=${rDryEnforce.stdout}`,
+    )
     assert.match(rDryEnforce.stderr, /STEWARD-DRY-RUN-REJECTED/)
 
     // 4b. Placeholder jobId / example / mock in a forged production-schema receipt MUST ALSO BE REJECTED!
@@ -1075,6 +1250,8 @@ describe('Gate engine & CLI end-to-end: check-cross-family-audit.ts --enforce-co
         'gpt-6.2-sol',
         '--channel',
         'command',
+        '--review-chain',
+        'test:gate-b3-approve',
         '--out',
         approveOut,
         '--publish-github-status',
@@ -1092,7 +1269,11 @@ describe('Gate engine & CLI end-to-end: check-cross-family-audit.ts --enforce-co
         },
       },
     )
-    assert.equal(rRealApprove.status, 0, `real APPROVE failed: stdout=${rRealApprove.stdout} stderr=${rRealApprove.stderr}`)
+    assert.equal(
+      rRealApprove.status,
+      0,
+      `real APPROVE failed: stdout=${rRealApprove.stdout} stderr=${rRealApprove.stderr}`,
+    )
     const realDoc = JSON.parse(readFileSync(approveOut, 'utf8'))
     assert.equal(realDoc.schemaVersion, ARCH_STEWARD_RECEIPT_SCHEMA_VERSION)
     assert.equal(realDoc.dryRun, undefined)
@@ -1139,6 +1320,8 @@ describe('Gate engine & CLI end-to-end: check-cross-family-audit.ts --enforce-co
         'gpt-6.2-sol',
         '--channel',
         'command',
+        '--review-chain',
+        'test:gate-b3-veto',
         '--out',
         vetoOut,
         '--publish-github-status',
@@ -1158,7 +1341,11 @@ describe('Gate engine & CLI end-to-end: check-cross-family-audit.ts --enforce-co
     )
     assert.equal(rRealVeto.status, 1, 'real VETO MUST exit 1')
     assert.match(rRealVeto.stderr, /STEWARD-HARD-VETO/)
-    assert.equal(existsSync(ghLog), true, 'real VETO with --publish-github-status MUST publish failure/veto status to supersede any prior approve')
+    assert.equal(
+      existsSync(ghLog),
+      true,
+      'real VETO with --publish-github-status MUST publish failure/veto status to supersede any prior approve',
+    )
     const vetoGhLog = readFileSync(ghLog, 'utf8')
     assert.match(vetoGhLog, /state=failure/)
     assert.match(vetoGhLog, /context=oc-v5\/arch-steward/)
@@ -1179,7 +1366,11 @@ describe('Gate engine & CLI end-to-end: check-cross-family-audit.ts --enforce-co
       rootFileIntegrity: true,
     })
     assert.equal(plainRes.ok, true)
-    assert.equal(plainRes.hmacVerified, false, 'plain sha256 receipt must report hmacVerified=false')
+    assert.equal(
+      plainRes.hmacVerified,
+      false,
+      'plain sha256 receipt must report hmacVerified=false',
+    )
     assert.equal(plainRes.rootFileIntegrity, true)
     assert.equal(plainRes.integrityMode, 'root-file-sha256')
 
@@ -1202,12 +1393,14 @@ describe('Gate engine & CLI end-to-end: check-cross-family-audit.ts --enforce-co
     const headSha = repo.commit('feat(v5): core gateway change verified via GitHub status')
     const shortSha = headSha.slice(0, 12)
 
-    const makeMockFetch = (statuses: unknown[]): FetchLike => async () => ({
-      ok: true,
-      status: 200,
-      headers: { get: () => null },
-      json: async () => statuses,
-    })
+    const makeMockFetch =
+      (statuses: unknown[]): FetchLike =>
+      async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => statuses,
+      })
 
     // 1. Valid trusted cross-family status -> PASS
     const gOk = await runStewardGateAsync({
@@ -1278,7 +1471,8 @@ describe('Gate engine & CLI end-to-end: check-cross-family-audit.ts --enforce-co
         id: 54,
         context: 'oc-v5/arch-steward',
         state: 'success',
-        description: 'verdict=approve sha=aaaaaaaaaaaa author=openai-gpt steward=google-gemini digest=sha256:0123456789abcdef',
+        description:
+          'verdict=approve sha=aaaaaaaaaaaa author=openai-gpt steward=google-gemini digest=sha256:0123456789abcdef',
         creator: { login: 'dream-star-end' },
       },
     ]) {
@@ -1307,7 +1501,10 @@ describe('Gate engine & CLI end-to-end: check-cross-family-audit.ts --enforce-co
         triggers: ['CLONE_OR_T2_CORE_PATH'],
       }),
     )
-    writeFileSync(path.join(localReceiptDir, `${headSha}.json`), JSON.stringify(localApprove, null, 2))
+    writeFileSync(
+      path.join(localReceiptDir, `${headSha}.json`),
+      JSON.stringify(localApprove, null, 2),
+    )
 
     const gVetoSupersedes = await runStewardGateAsync({
       root: repo.dir,
@@ -1340,7 +1537,11 @@ describe('Gate engine & CLI end-to-end: check-cross-family-audit.ts --enforce-co
         ]),
       },
     })
-    assert.equal(gVetoSupersedes.ok, false, 'GitHub failure/veto MUST supersede both approve status and local approve receipt')
+    assert.equal(
+      gVetoSupersedes.ok,
+      false,
+      'GitHub failure/veto MUST supersede both approve status and local approve receipt',
+    )
     assert.equal(gVetoSupersedes.exitCode, 1)
     assert.equal(gVetoSupersedes.githubStatus?.verdict, 'veto')
 
@@ -1522,7 +1723,11 @@ describe('Host .hmac-key single-source resolution & arch-steward-review.sh parit
       requireHmac: nonRootEaccesState.requireHmac,
       rootFileIntegrity: true,
     })
-    assert.equal(verDown.ok, false, 'non-root EACCES on host .hmac-key MUST reject local plain sha256 receipt')
+    assert.equal(
+      verDown.ok,
+      false,
+      'non-root EACCES on host .hmac-key MUST reject local plain sha256 receipt',
+    )
     assert.ok(verDown.violations.some((v) => v.code === 'STEWARD-RECEIPT-DIGEST-MISMATCH'))
 
     // 5. Loose permissions (0644) -> throws fail-closed
@@ -1560,7 +1765,10 @@ describe('Host .hmac-key single-source resolution & arch-steward-review.sh parit
         triggers: ['CLONE_OR_T2_CORE_PATH'],
       }),
     )
-    writeFileSync(path.join(hostReceiptDir, `${headSha}.json`), JSON.stringify(plainHostReceipt, null, 2))
+    writeFileSync(
+      path.join(hostReceiptDir, `${headSha}.json`),
+      JSON.stringify(plainHostReceipt, null, 2),
+    )
     writeFileSync(hostReceiptFile, JSON.stringify(plainHostReceipt, null, 2))
 
     // Without override: host .hmac-key rejects plain sha256 receipt with exact STEWARD-RECEIPT-DIGEST-MISMATCH
@@ -1586,7 +1794,11 @@ describe('Host .hmac-key single-source resolution & arch-steward-review.sh parit
       ],
       { cwd: ROOT, env: { ...cleanB2Env, OC_GOVERNOR_ROOT: tmp }, encoding: 'utf8' },
     )
-    assert.equal(rHostPlain.status, 1, 'host default dir with .hmac-key MUST reject plain sha256 receipt')
+    assert.equal(
+      rHostPlain.status,
+      1,
+      'host default dir with .hmac-key MUST reject plain sha256 receipt',
+    )
     assert.match(`${rHostPlain.stdout}\n${rHostPlain.stderr}`, /STEWARD-RECEIPT-DIGEST-MISMATCH/)
 
     // Direct --receipt pointing into host governor root MUST ALSO enforce host .hmac-key (zero plain-sha256 downgrade!)
@@ -1609,7 +1821,11 @@ describe('Host .hmac-key single-source resolution & arch-steward-review.sh parit
       ],
       { cwd: ROOT, env: { ...cleanB2Env, OC_GOVERNOR_ROOT: tmp }, encoding: 'utf8' },
     )
-    assert.equal(rDirectHost.status, 1, '--receipt inside host governor root MUST enforce host .hmac-key')
+    assert.equal(
+      rDirectHost.status,
+      1,
+      '--receipt inside host governor root MUST enforce host .hmac-key',
+    )
     assert.match(`${rDirectHost.stdout}\n${rDirectHost.stderr}`, /STEWARD-RECEIPT-DIGEST-MISMATCH/)
 
     // Parent-directory symlink alias pointing into host governor root MUST ALSO resolve via realpath & enforce host .hmac-key!
@@ -1635,7 +1851,11 @@ describe('Host .hmac-key single-source resolution & arch-steward-review.sh parit
       ],
       { cwd: ROOT, env: { ...cleanB2Env, OC_GOVERNOR_ROOT: tmp }, encoding: 'utf8' },
     )
-    assert.equal(rAliasHost.status, 1, 'parent-directory symlink alias into host governor root MUST enforce host .hmac-key')
+    assert.equal(
+      rAliasHost.status,
+      1,
+      'parent-directory symlink alias into host governor root MUST enforce host .hmac-key',
+    )
     assert.match(`${rAliasHost.stdout}\n${rAliasHost.stderr}`, /STEWARD-RECEIPT-DIGEST-MISMATCH/)
 
     // With empty --receipt-dir override AND Steward-Receipt trailer pointing to host file:
@@ -1659,7 +1879,11 @@ describe('Host .hmac-key single-source resolution & arch-steward-review.sh parit
       ],
       { cwd: ROOT, env: { ...cleanB2Env, OC_GOVERNOR_ROOT: tmp }, encoding: 'utf8' },
     )
-    assert.equal(rEmptyDir.status, 1, 'empty --receipt-dir override MUST NOT fall back to host dir or commit trailer')
+    assert.equal(
+      rEmptyDir.status,
+      1,
+      'empty --receipt-dir override MUST NOT fall back to host dir or commit trailer',
+    )
     assert.match(`${rEmptyDir.stdout}\n${rEmptyDir.stderr}`, /STEWARD-RECEIPT-MISSING/)
 
     // With empty OC_STEWARD_RECEIPT_DIR override AND commit trailer: also MUST NOT fall back!
@@ -1684,7 +1908,11 @@ describe('Host .hmac-key single-source resolution & arch-steward-review.sh parit
         encoding: 'utf8',
       },
     )
-    assert.equal(rEmptyEnvDir.status, 1, 'empty OC_STEWARD_RECEIPT_DIR MUST NOT fall back to host dir or commit trailer')
+    assert.equal(
+      rEmptyEnvDir.status,
+      1,
+      'empty OC_STEWARD_RECEIPT_DIR MUST NOT fall back to host dir or commit trailer',
+    )
     assert.match(`${rEmptyEnvDir.stdout}\n${rEmptyEnvDir.stderr}`, /STEWARD-RECEIPT-MISSING/)
   })
 
@@ -1718,7 +1946,13 @@ describe('Host .hmac-key single-source resolution & arch-steward-review.sh parit
     const fakeCmd = `node -e 'process.stdout.write(process.argv[1])' '${approvePayload}'`
     const baseEnv = Object.fromEntries(
       Object.entries(process.env).filter(
-        ([k]) => k !== 'OC_STEWARD_HMAC_KEY' && k !== 'OC_STEWARD_RECEIPT_DIR',
+        ([k]) =>
+          k !== 'OC_STEWARD_HMAC_KEY' &&
+          k !== 'OC_STEWARD_RECEIPT_DIR' &&
+          k !== 'OC_STEWARD_REVIEW_CHAIN' &&
+          k !== 'OC_STEWARD_PR_NUMBER' &&
+          k !== 'GITHUB_REF' &&
+          k !== 'GITHUB_HEAD_REF',
       ),
     )
     const cleanEnv: NodeJS.ProcessEnv = {
@@ -1743,6 +1977,8 @@ describe('Host .hmac-key single-source resolution & arch-steward-review.sh parit
         'gpt-6.2-astra',
         '--channel',
         'command',
+        '--review-chain',
+        'test:gate-b1-hmac',
         '--unsafe-test-skip-owner',
       ],
       { env: cleanEnv, encoding: 'utf8' },
@@ -1828,11 +2064,17 @@ describe('Host .hmac-key single-source resolution & arch-steward-review.sh parit
         'gpt-6.2-astra',
         '--channel',
         'command',
+        '--review-chain',
+        'test:gate-b1-alias',
         '--unsafe-test-skip-owner',
       ],
       { env: { ...cleanEnv, OC_STEWARD_RECEIPT_DIR: hostAlias }, encoding: 'utf8' },
     )
-    assert.equal(rAliasWrap.status, 0, `alias wrapper failed: ${rAliasWrap.stdout}\n${rAliasWrap.stderr}`)
+    assert.equal(
+      rAliasWrap.status,
+      0,
+      `alias wrapper failed: ${rAliasWrap.stdout}\n${rAliasWrap.stderr}`,
+    )
     const aliasDoc = JSON.parse(readFileSync(producedPath, 'utf8'))
     assert.match(String(aliasDoc.receiptDigest ?? ''), /^hmac-sha256:[0-9a-f]{64}$/)
     const rAliasVerify = spawnSync(
@@ -1852,7 +2094,11 @@ describe('Host .hmac-key single-source resolution & arch-steward-review.sh parit
       ],
       { cwd: ROOT, env: { ...cleanEnv, OC_STEWARD_RECEIPT_DIR: hostAlias }, encoding: 'utf8' },
     )
-    assert.equal(rAliasVerify.status, 0, `alias verify failed: ${rAliasVerify.stdout}\n${rAliasVerify.stderr}`)
+    assert.equal(
+      rAliasVerify.status,
+      0,
+      `alias verify failed: ${rAliasVerify.stdout}\n${rAliasVerify.stderr}`,
+    )
 
     // Parity 3: OC_STEWARD_RECEIPT_DIR outside host governor root -> wrapper & verifier agree on sha256 (no host key leak)
     const extReceiptDir = mkdtempSync(path.join(tmpdir(), 'steward-b1-ext-'))
@@ -1873,11 +2119,17 @@ describe('Host .hmac-key single-source resolution & arch-steward-review.sh parit
         'gpt-6.2-astra',
         '--channel',
         'command',
+        '--review-chain',
+        'test:gate-b1-ext',
         '--unsafe-test-skip-owner',
       ],
       { env: { ...cleanEnv, OC_STEWARD_RECEIPT_DIR: extReceiptDir }, encoding: 'utf8' },
     )
-    assert.equal(rExtWrap.status, 0, `external wrapper failed: ${rExtWrap.stdout}\n${rExtWrap.stderr}`)
+    assert.equal(
+      rExtWrap.status,
+      0,
+      `external wrapper failed: ${rExtWrap.stdout}\n${rExtWrap.stderr}`,
+    )
     const extDoc = JSON.parse(readFileSync(path.join(extReceiptDir, `${headSha}.json`), 'utf8'))
     assert.match(String(extDoc.receiptDigest ?? ''), /^sha256:[0-9a-f]{64}$/)
     const rExtVerify = spawnSync(
@@ -1897,6 +2149,10 @@ describe('Host .hmac-key single-source resolution & arch-steward-review.sh parit
       ],
       { cwd: ROOT, env: { ...cleanEnv, OC_STEWARD_RECEIPT_DIR: extReceiptDir }, encoding: 'utf8' },
     )
-    assert.equal(rExtVerify.status, 0, `external verify failed: ${rExtVerify.stdout}\n${rExtVerify.stderr}`)
+    assert.equal(
+      rExtVerify.status,
+      0,
+      `external verify failed: ${rExtVerify.stdout}\n${rExtVerify.stderr}`,
+    )
   })
 })

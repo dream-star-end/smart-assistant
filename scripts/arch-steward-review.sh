@@ -131,17 +131,59 @@ resolve_github_repo_slug() {
   fi
 }
 
+validate_export_out_path() {
+  local dst="$1"
+  local auth_dir="$2"
+  local allow_same_src="${3:-}"
+  [[ -n "$dst" ]] || { printf 'skip'; return 0; }
+  node -e '
+    const fs = require("node:fs"), path = require("node:path");
+    const resolveReal = (raw) => {
+      const abs = path.resolve(raw);
+      const tail = [];
+      let cur = abs;
+      while (true) {
+        try { return path.join(fs.realpathSync(cur), ...tail.reverse()); } catch (e) {
+          if (!e || (e.code !== "ENOENT" && e.code !== "ENOTDIR")) throw e;
+          const parent = path.dirname(cur);
+          if (parent === cur) return abs;
+          tail.push(path.basename(cur));
+          cur = parent;
+        }
+      }
+    };
+    const isInside = (rootDir, target) => {
+      const rel = path.relative(rootDir, target);
+      return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+    };
+    const [dstRaw, authDirRaw, allowSrcRaw] = process.argv.slice(1);
+    const dstAbs = path.resolve(dstRaw);
+    const authReal = resolveReal(authDirRaw);
+    const dstParentReal = path.join(resolveReal(path.dirname(dstAbs)), path.basename(dstAbs));
+    const dstTargetReal = resolveReal(dstAbs);
+    if (allowSrcRaw) {
+      const srcReal = resolveReal(allowSrcRaw);
+      if (dstTargetReal === srcReal && dstParentReal === srcReal) {
+        process.stdout.write("same");
+        process.exit(0);
+      }
+    }
+    if (isInside(authReal, dstParentReal) || isInside(authReal, dstTargetReal)) {
+      console.error(`export/dry-run --out path (${dstAbs}) must stay outside authoritative receipt directory (${authReal})`);
+      process.exit(1);
+    }
+    process.stdout.write("ok");
+  ' "$dst" "$auth_dir" "$allow_same_src"
+}
+
 copy_export_receipt() {
   local src="$1"
   local dst="$2"
+  local auth_dir="$3"
   [[ -n "$dst" ]] || return 0
-  local same=""
-  same="$(node -e '
-    const fs = require("node:fs"), path = require("node:path");
-    const canon = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
-    process.stdout.write(canon(process.argv[1]) === canon(process.argv[2]) ? "1" : "0");
-  ' "$src" "$dst")"
-  if [[ "$same" == "1" ]]; then return 0; fi
+  local mode=""
+  mode="$(validate_export_out_path "$dst" "$auth_dir" "$src")" || die "非法 --out 导出目标: $dst"
+  if [[ "$mode" == "same" ]]; then return 0; fi
   mkdir -p "$(dirname "$dst")"
   local tmp_copy="${dst}.tmp.$$"
   cp "$src" "$tmp_copy"
@@ -169,14 +211,33 @@ extract_codex_session_id() {
   local events_file="$1"
   node -e '
     const fs = require("node:fs");
+    const SESSION_EVENTS = new Set([
+      "thread.started",
+      "thread.resumed",
+      "session.started",
+      "session.resumed",
+      "session_meta",
+    ]);
+    const ids = new Set();
     const lines = fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/);
     for (const line of lines) {
       if (!line.trim()) continue;
       let ev;
       try { ev = JSON.parse(line); } catch { continue; }
-      const id = ev?.thread_id || ev?.session_id || ev?.thread?.id || ev?.payload?.session_id || ev?.payload?.id;
-      if (typeof id === "string" && id.trim()) { process.stdout.write(id.trim()); break; }
+      const evType = typeof ev?.type === "string" ? ev.type.trim() : "";
+      if (!SESSION_EVENTS.has(evType)) continue;
+      const raw =
+        ev?.thread_id ||
+        ev?.session_id ||
+        ev?.thread?.id ||
+        (evType === "session_meta" ? (ev?.payload?.session_id || ev?.payload?.id) : "");
+      if (typeof raw === "string" && raw.trim()) ids.add(raw.trim());
     }
+    if (ids.size > 1) {
+      console.error(`conflicting codex session IDs in event stream: ${[...ids].join(", ")}`);
+      process.exit(1);
+    }
+    if (ids.size === 1) process.stdout.write([...ids][0]);
   ' "$events_file"
 }
 
@@ -190,7 +251,7 @@ author_family="$(node -e 'console.log(JSON.parse(process.argv[1]).authorFamily)'
 steward_model="$(node -e 'console.log(JSON.parse(process.argv[1]).stewardModel)' "$risk_json")"
 steward_family="$(node -e 'console.log(JSON.parse(process.argv[1]).stewardFamily)' "$risk_json")"
 head_sha="$(node -e 'console.log(JSON.parse(process.argv[1]).headSha)' "$risk_json")"
-base_sha="$(node -e 'console.log(JSON.parse(process.argv[1]).baseSha)' "$risk_json")"
+base_sha="$(node -e 'const d = JSON.parse(process.argv[1]); console.log(d.diffBaseSha || d.baseSha)' "$risk_json")"
 requires_steward="$(node -e 'console.log(JSON.parse(process.argv[1]).risk.requiresSteward ? "1" : "0")' "$risk_json")"
 triggers_csv="$(node -e 'console.log(JSON.parse(process.argv[1]).risk.triggers.join(", "))' "$risk_json")"
 triggers_json="$(node -e 'console.log(JSON.stringify(JSON.parse(process.argv[1]).risk.triggers))' "$risk_json")"
@@ -212,6 +273,14 @@ diff_stat="$(git -C "$root" diff --shortstat "${base_sha}..${head_sha}" 2>/dev/n
 auth_receipt_dir="${OC_STEWARD_RECEIPT_DIR:-$DEFAULT_HOST_RECEIPT_DIR}"
 auth_receipt_path="${auth_receipt_dir}/${head_sha}.json"
 export_out_path="$out_path"
+
+# Pre-validate --out path boundary before any lock, model call, or dry-run write
+if [[ "$dry_run" == 1 ]]; then
+  dry_out_check="${export_out_path:-${TMPDIR:-/tmp}/arch-steward-dry-run-${head_sha:0:12}.json}"
+  validate_export_out_path "$dry_out_check" "$auth_receipt_dir" "" >/dev/null || die "干跑 --out 禁止写入权威回执目录: $dry_out_check"
+elif [[ "$print_prompt" == 0 && -n "$export_out_path" ]]; then
+  validate_export_out_path "$export_out_path" "$auth_receipt_dir" "$auth_receipt_path" >/dev/null || die "生产导出 --out 禁止指向权威回执目录内的其他文件: $export_out_path"
+fi
 
 # 1b. Fast exit BEFORE locking/round check if zero structural risk triggers fired
 if [[ "$dry_run" == 0 && "$print_prompt" == 0 && "$requires_steward" == "0" ]]; then
@@ -250,21 +319,19 @@ fi
 
 # 1c. Hierarchical exclusive lock (chain -> sha) for production runs (B2)
 if [[ "$dry_run" == 0 && "$print_prompt" == 0 ]]; then
-  lock_args=(lock-keys --root "$root" --head-sha "$head_sha" --head-ref "$head_ref" --receipt-dir "$auth_receipt_dir")
+  command -v flock >/dev/null 2>&1 || die "生产签发需要 flock 排他锁工具，但当前 PATH 中未找到 flock"
+  lock_args=(lock-keys --root "$root" --head-sha "$head_sha" --head-ref "$head_ref" --receipt-dir "$auth_receipt_dir" --require-chain)
   [[ -n "$review_chain" ]] && lock_args+=(--review-chain "$review_chain")
   lock_json="$(run_tsx "$INCREMENTAL_SCRIPT" "${lock_args[@]}")" || exit $?
   locks_dir="$(node -e 'console.log(JSON.parse(process.argv[1]).locksDir || "")' "$lock_json")"
   chain_lock_file="$(node -e 'console.log(JSON.parse(process.argv[1]).chainLockFile || "")' "$lock_json")"
   sha_lock_file="$(node -e 'console.log(JSON.parse(process.argv[1]).shaLockFile || "")' "$lock_json")"
+  [[ -n "$chain_lock_file" && -n "$sha_lock_file" ]] || die "未能解析完整的链锁与 SHA 锁路径"
   mkdir -p "$locks_dir"
-  if command -v flock >/dev/null 2>&1; then
-    if [[ -n "$chain_lock_file" ]]; then
-      exec 8>"$chain_lock_file"
-      flock -x 8
-    fi
-    exec 9>"$sha_lock_file"
-    flock -x 9
-  fi
+  exec 8>"$chain_lock_file" || die "无法打开链锁文件: $chain_lock_file"
+  flock -x 8 || die "获取链锁失败: $chain_lock_file"
+  exec 9>"$sha_lock_file" || die "无法打开 SHA 锁文件: $sha_lock_file"
+  flock -x 9 || die "获取 SHA 锁失败: $sha_lock_file"
 fi
 
 # 1d. Native 1+1 hard cap, review-chain state, same-SHA veto & same-session verification (OCV5-949)
@@ -299,17 +366,37 @@ prior_head_sha="$(node -e 'console.log(JSON.parse(process.argv[1]).priorHeadSha 
 resume_session_id="$(node -e 'console.log(JSON.parse(process.argv[1]).resumeSessionId || "")' "$incr_json")"
 incremental_section="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).incrementalPromptSection || "")' "$incr_json")"
 
-# B5: Existing verified same-SHA veto blocks LLM re-invocation, but allows idempotent GH failure republish
+# B5: Existing verified same-SHA veto blocks LLM re-invocation, heals chain index inside lock, publishes GH failure before optional --out export
 if [[ "$already_vetoed" == "1" ]]; then
   existing_veto_path="$(node -e 'console.log(JSON.parse(process.argv[1]).existingVeto.receiptPath)' "$incr_json")"
   existing_veto_digest="$(node -e 'console.log(JSON.parse(process.argv[1]).existingVeto.receiptDigest)' "$incr_json")"
   existing_veto_af="$(node -e 'console.log(JSON.parse(process.argv[1]).existingVeto.authorFamily)' "$incr_json")"
   existing_veto_sf="$(node -e 'console.log(JSON.parse(process.argv[1]).existingVeto.stewardFamily)' "$incr_json")"
+  existing_veto_chain="$(node -e 'console.log(JSON.parse(process.argv[1]).existingVeto.reviewChainId || "")' "$incr_json")"
+  heal_chain="${review_chain_resolved:-$existing_veto_chain}"
+  if [[ -n "$heal_chain" ]]; then
+    heal_hmac_args=()
+    [[ -n "$effective_hmac_key_file" ]] && heal_hmac_args+=(--hmac-key-file "$effective_hmac_key_file")
+    if [[ "$unsafe_test_skip_owner" == 1 || "${OC_STEWARD_UNSAFE_TEST_SKIP_OWNER:-0}" == 1 ]]; then
+      heal_hmac_args+=(--unsafe-test-skip-owner)
+    fi
+    run_tsx "$INCREMENTAL_SCRIPT" record-chain \
+      --root "$root" \
+      --receipt-dir "$auth_receipt_dir" \
+      --review-chain "$heal_chain" \
+      --receipt-path "$existing_veto_path" \
+      "${heal_hmac_args[@]}"
+  fi
   echo "✗ [arch-steward-review] STEWARD-HARD-VETO: commit ${head_sha:0:12} already has a verified local veto receipt (${existing_veto_path}); resolve blockers in a new commit" >&2
-  copy_export_receipt "$existing_veto_path" "$export_out_path"
   if [[ "$publish_gh" == 1 ]]; then
     publish_github_steward_status "failure" "veto" "$head_sha" "$existing_veto_af" "$existing_veto_sf" "$existing_veto_digest"
   fi
+  copy_export_receipt "$existing_veto_path" "$export_out_path" "$auth_receipt_dir"
+  exit 1
+fi
+
+if [[ "$dry_run" == 0 && "$print_prompt" == 0 && "$round_index" -gt 1 && ( -z "$prior_head_sha" || -z "$resume_session_id" ) ]]; then
+  echo "✗ [arch-steward-review] STEWARD-SESSION-UNRESUMABLE: round ${round_index} requires both priorHeadSha and resumableSessionId; escalate for human adjudication" >&2
   exit 1
 fi
 
@@ -479,9 +566,12 @@ case "$effective_channel" in
         echo "✗ [arch-steward-review] STEWARD-SESSION-RESUME-FAILED: codex failed to resume session ${resume_session_id}; escalate for human adjudication" >&2
         exit 1
       fi
-      resumed_tid="$(extract_codex_session_id "$tmp_events")"
-      if [[ -n "$resumed_tid" && "$resumed_tid" != "$resume_session_id" ]]; then
-        echo "✗ [arch-steward-review] STEWARD-SESSION-RESUME-MISMATCH: expected codex session ${resume_session_id}, got ${resumed_tid}; escalate for human adjudication" >&2
+      if ! resumed_tid="$(extract_codex_session_id "$tmp_events")"; then
+        echo "✗ [arch-steward-review] STEWARD-SESSION-RESUME-MISMATCH: conflicting codex session events while resuming ${resume_session_id}; escalate for human adjudication" >&2
+        exit 1
+      fi
+      if [[ -z "$resumed_tid" || "$resumed_tid" != "$resume_session_id" ]]; then
+        echo "✗ [arch-steward-review] STEWARD-SESSION-RESUME-MISMATCH: expected explicit codex session ${resume_session_id}, got ${resumed_tid:-empty}; escalate for human adjudication" >&2
         exit 1
       fi
       captured_session_id="$resume_session_id"
@@ -491,7 +581,10 @@ case "$effective_channel" in
     else
       invoked_cmd="codex exec --json -s read-only -m $steward_model"
       (cd "$root" && printf '%s\n' "$prompt" | codex exec --json -s read-only -m "$steward_model" -o "$tmp_raw" - > "$tmp_events")
-      captured_session_id="$(extract_codex_session_id "$tmp_events")"
+      if ! captured_session_id="$(extract_codex_session_id "$tmp_events")"; then
+        echo "✗ [arch-steward-review] STEWARD-SESSION-MISMATCH: conflicting codex session events during Round 1" >&2
+        exit 1
+      fi
       if [[ -n "$captured_session_id" ]]; then
         session_key="codex:${captured_session_id}"
       fi
@@ -532,6 +625,29 @@ node -e '
   if (parsed.verdict !== "approve" && parsed.verdict !== "veto") {
     throw new Error(`steward verdict must be "approve" or "veto", got ${JSON.stringify(parsed.verdict)}`);
   }
+  const VALID_DIMS = new Set(["godClassAppend", "wheelReinvention", "boundaryIntegrity", "complexityDrift"]);
+  const dimsObj = parsed.dimensions && typeof parsed.dimensions === "object" ? parsed.dimensions : {};
+  const hasVetoDim = [...VALID_DIMS].some((k) => dimsObj[k]?.status === "veto");
+  const blockers = Array.isArray(parsed.blockers) ? parsed.blockers : null;
+  if (blockers === null) {
+    throw new Error("steward output blockers must be an array");
+  }
+  if (parsed.verdict === "veto" || hasVetoDim) {
+    if (blockers.length === 0) {
+      throw new Error("steward veto verdict requires at least one structured blocker (non-empty blockers array)");
+    }
+    for (const [idx, b] of blockers.entries()) {
+      if (
+        !b || typeof b !== "object" ||
+        !VALID_DIMS.has(b.dimension) ||
+        (b.severity !== "P0" && b.severity !== "P1") ||
+        typeof b.location !== "string" || !b.location.trim() ||
+        typeof b.reason !== "string" || !b.reason.trim()
+      ) {
+        throw new Error(`steward blocker[${idx}] is missing valid dimension/severity/location/reason`);
+      }
+    }
+  }
   const usageEvidence = {
     jobId,
     sessionKey,
@@ -556,7 +672,7 @@ node -e '
     verdict: parsed.verdict,
     triggers: JSON.parse(triggersJson),
     dimensions: parsed.dimensions,
-    blockers: Array.isArray(parsed.blockers) ? parsed.blockers : [],
+    blockers,
     usageEvidence
   };
   process.stdout.write(JSON.stringify(receipt, null, 2));
@@ -585,6 +701,7 @@ run_tsx "$AUDIT_SCRIPT" "${enforce_args[@]}" || enforce_rc=$?
 receipt_meta="$(node -e 'const d = JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); console.log([String(d.verdict || "veto"), String(d.receiptDigest || "")].join("\t"));' "$tmp_signed")"
 IFS=$'\t' read -r receipt_verdict receipt_digest <<<"$receipt_meta"
 
+installed_auth=0
 if [[ "$enforce_rc" == 0 || "$receipt_verdict" == "veto" ]]; then
   run_tsx "$INCREMENTAL_SCRIPT" assert-can-install \
     --root "$root" \
@@ -594,6 +711,7 @@ if [[ "$enforce_rc" == 0 || "$receipt_verdict" == "veto" ]]; then
     "${hmac_args[@]}" || exit 1
   mv -f "$tmp_signed" "$auth_receipt_path"
   tmp_signed=""
+  installed_auth=1
   echo "[arch-steward-review] Production receipt written: $auth_receipt_path"
   if [[ -n "$review_chain_resolved" ]]; then
     run_tsx "$INCREMENTAL_SCRIPT" record-chain \
@@ -603,7 +721,6 @@ if [[ "$enforce_rc" == 0 || "$receipt_verdict" == "veto" ]]; then
       --receipt-path "$auth_receipt_path" \
       "${hmac_args[@]}"
   fi
-  copy_export_receipt "$auth_receipt_path" "$export_out_path"
 fi
 
 if [[ "$publish_gh" == 1 ]]; then
@@ -612,6 +729,10 @@ if [[ "$publish_gh" == 1 ]]; then
   else
     publish_github_steward_status "failure" "veto" "$head_sha" "$author_family" "$steward_family" "$receipt_digest"
   fi
+fi
+
+if [[ "$installed_auth" == 1 ]]; then
+  copy_export_receipt "$auth_receipt_path" "$export_out_path" "$auth_receipt_dir"
 fi
 
 exit "$enforce_rc"

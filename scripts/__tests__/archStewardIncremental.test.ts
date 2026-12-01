@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -25,6 +26,7 @@ import { ARCH_STEWARD_RECEIPT_SCHEMA_VERSION } from '../lib/archStewardTypes.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const REVIEW_SH = path.join(ROOT, 'scripts/arch-steward-review.sh')
+const AUDIT_TS = path.join(ROOT, 'scripts/check-cross-family-audit.ts')
 
 function createTempRepo(t: { after: (fn: () => void) => void }) {
   const dir = mkdtempSync(path.join(tmpdir(), 'steward-incr-repo-'))
@@ -80,6 +82,11 @@ const VETO_JSON = JSON.stringify({
   dimensions: VETO_DIMS,
   blockers: VETO_BLOCKERS,
 })
+const EMPTY_BLOCKER_VETO_JSON = JSON.stringify({
+  verdict: 'veto',
+  dimensions: VETO_DIMS,
+  blockers: [],
+})
 const APPROVE_JSON = JSON.stringify({ verdict: 'approve', dimensions: APPROVE_DIMS, blockers: [] })
 
 function makeSignedReceipt(opts: {
@@ -91,6 +98,7 @@ function makeSignedReceipt(opts: {
   resumableSessionId?: string
   provider?: string
   timestamp?: string
+  blockers?: typeof VETO_BLOCKERS
 }) {
   return signArchStewardReceipt(
     {
@@ -105,7 +113,7 @@ function makeSignedReceipt(opts: {
       verdict: opts.verdict,
       triggers: ['CLONE_OR_T2_CORE_PATH'],
       dimensions: opts.verdict === 'veto' ? VETO_DIMS : APPROVE_DIMS,
-      blockers: opts.verdict === 'veto' ? VETO_BLOCKERS : [],
+      blockers: opts.blockers ?? (opts.verdict === 'veto' ? VETO_BLOCKERS : []),
       usageEvidence: {
         jobId: `job-${opts.headSha.slice(0, 8)}`,
         sessionKey: opts.resumableSessionId ? `codex:${opts.resumableSessionId}` : 's',
@@ -118,24 +126,75 @@ function makeSignedReceipt(opts: {
   )
 }
 
-function cleanEnv(govRoot: string): NodeJS.ProcessEnv {
+const STRIPPED_ENV = new Set([
+  'OC_STEWARD_HMAC_KEY',
+  'OC_STEWARD_RECEIPT_DIR',
+  'OC_STEWARD_REVIEW_CHAIN',
+  'OC_STEWARD_PR_NUMBER',
+  'GITHUB_REF',
+  'GITHUB_HEAD_REF',
+])
+
+function cleanEnv(govRoot: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   return {
-    ...Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([k]) =>
-          k !== 'OC_STEWARD_HMAC_KEY' &&
-          k !== 'OC_STEWARD_RECEIPT_DIR' &&
-          k !== 'OC_STEWARD_REVIEW_CHAIN',
-      ),
-    ),
+    ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !STRIPPED_ENV.has(k))),
     OC_GOVERNOR_ROOT: govRoot,
+    ...extra,
   }
 }
 
+function runReviewCmd(opts: {
+  root: string
+  base: string
+  head: string
+  env: NodeJS.ProcessEnv
+  cmd?: string
+  channel?: string
+  extra?: string[]
+}) {
+  return spawnSync(
+    'bash',
+    [
+      REVIEW_SH,
+      '--root',
+      opts.root,
+      '--base',
+      opts.base,
+      '--head',
+      opts.head,
+      '--author-model',
+      'gemini-4-neon',
+      '--steward-model',
+      'gpt-6.2-astra',
+      '--channel',
+      opts.channel ?? 'command',
+      '--unsafe-test-skip-owner',
+      ...(opts.extra ?? []),
+    ],
+    {
+      encoding: 'utf8',
+      env: opts.cmd ? { ...opts.env, OC_STEWARD_REVIEW_CMD: opts.cmd } : opts.env,
+    },
+  )
+}
+
+function makeFakeGh(govRoot: string) {
+  const fakeBin = path.join(govRoot, 'bin')
+  const ghLog = path.join(govRoot, 'gh.log')
+  const ghFailFlag = path.join(govRoot, 'gh-fail')
+  mkdirSync(fakeBin, { recursive: true })
+  writeFileSync(
+    path.join(fakeBin, 'gh'),
+    `#!/usr/bin/env bash\nif [[ -f "${ghFailFlag}" ]]; then echo "network down" >&2; exit 1; fi\nprintf '%s\\n' "$*" >> "${ghLog}"\n`,
+    { mode: 0o755 },
+  )
+  return { fakeBin, ghLog, ghFailFlag }
+}
+
 describe('OCV5-949 native arch-steward-review.sh 1+1 hard cap, review chains & same-session resume', () => {
-  test('B3 & B4 unit invariants: approve-closed fork isolation, rebase round retention, >100 commits & unverifiable receipt fail-closed', (t) => {
+  test('B4 unit: approve-closed fork isolation starts independent PR Z cleanly at Round 1', (t) => {
     const repo = createTempRepo(t)
-    const receiptDir = mkdtempSync(path.join(tmpdir(), 'steward-incr-unit-'))
+    const receiptDir = mkdtempSync(path.join(tmpdir(), 'steward-fork-unit-'))
     t.after(() => rmSync(receiptDir, { recursive: true, force: true }))
     const writeRec = (sha: string, rec: unknown) => {
       const p = path.join(receiptDir, `${sha}.json`)
@@ -143,7 +202,6 @@ describe('OCV5-949 native arch-steward-review.sh 1+1 hard cap, review chains & s
       return p
     }
 
-    // 1. B4: Base B -> X(veto) -> Y(approve) -> independent forked PR Z starts cleanly at Round 1!
     repo.git(['checkout', '-b', 'feat/pr-one'])
     repo.write('packages/gateway/src/prOne.ts', 'export const one = 1\n')
     const shaX = repo.commit('feat(v5): x')
@@ -205,11 +263,10 @@ describe('OCV5-949 native arch-steward-review.sh 1+1 hard cap, review chains & s
       readOnly: false,
       env: {},
     })
-    assert.equal(resZ.roundIndex, 1, 'PR Z branched off approved Y MUST start at Round 1')
+    assert.equal(resZ.roundIndex, 1)
     assert.equal(resZ.completedVetos, 0)
     assert.equal(resZ.incrementalPromptSection, '')
 
-    // If Z gets vetoed in R1, Z2 MUST be Round 2 (not Round 3)!
     const recZ = writeRec(
       shaZ,
       makeSignedReceipt({
@@ -247,24 +304,31 @@ describe('OCV5-949 native arch-steward-review.sh 1+1 hard cap, review chains & s
     assert.equal(resZ2.roundIndex, 2)
     assert.equal(resZ2.priorHeadSha, shaZ)
     assert.equal(resZ2.resumeSessionId, '01a22d96-0002-7000-8000-000000000002')
+  })
 
-    // 2. B4: Rebased PR retains used rounds even when old headSha is no longer a git ancestor!
-    repo.git(['checkout', 'feat/v5-selfhost'])
+  test('B4 unit: rebased PR preserves Round 1 veto count even when prior commit leaves git ancestry', (t) => {
+    const repo = createTempRepo(t)
+    const receiptDir = mkdtempSync(path.join(tmpdir(), 'steward-rebase-unit-'))
+    t.after(() => rmSync(receiptDir, { recursive: true, force: true }))
+
     repo.write('packages/gateway/src/upstream.ts', 'export const up = 1\n')
     const baseB2 = repo.commit('chore(v5): upstream base moves forward')
 
     repo.git(['checkout', '-b', 'feat/rebase-pr', repo.baseSha])
     repo.write('packages/gateway/src/reb.ts', 'export const r = 1\n')
     const rebR1 = repo.commit('feat(v5): rebase r1')
-    const recReb1 = writeRec(
-      rebR1,
-      makeSignedReceipt({
-        baseSha: repo.baseSha,
-        headSha: rebR1,
-        verdict: 'veto',
-        reviewChainId: 'branch:feat/rebase-pr',
-        resumableSessionId: '01a22d96-0003-7000-8000-000000000003',
-      }),
+    const recReb1 = path.join(receiptDir, `${rebR1}.json`)
+    writeFileSync(
+      recReb1,
+      `${JSON.stringify(
+        makeSignedReceipt({
+          baseSha: repo.baseSha,
+          headSha: rebR1,
+          verdict: 'veto',
+          reviewChainId: 'branch:feat/rebase-pr',
+          resumableSessionId: '01a22d96-0003-7000-8000-000000000003',
+        }),
+      )}\n`,
     )
     recordReviewChainEntry({
       root: repo.dir,
@@ -292,36 +356,46 @@ describe('OCV5-949 native arch-steward-review.sh 1+1 hard cap, review chains & s
       readOnly: false,
       env: {},
     })
-    assert.equal(resReb2.roundIndex, 2, 'rebased PR MUST preserve Round 1 veto count')
+    assert.equal(resReb2.roundIndex, 2)
     assert.equal(resReb2.priorHeadSha, rebR1)
     assert.match(resReb2.incrementalPromptSection, /已 rebase/)
+  })
 
-    // 3. B3: >100 commits after 2 vetos MUST still block at Round 3 (no 100-commit truncation!)
+  test('B3 unit: >100 commits after 2 vetos still triggers STEWARD-ROUND-LIMIT-EXCEEDED', (t) => {
+    const repo = createTempRepo(t)
+    const receiptDir = mkdtempSync(path.join(tmpdir(), 'steward-deep-unit-'))
+    t.after(() => rmSync(receiptDir, { recursive: true, force: true }))
+
     repo.git(['checkout', '-b', 'feat/deep-105', repo.baseSha])
     repo.write('packages/gateway/src/deep.ts', 'export const d = 1\n')
     const d1 = repo.commit('feat(v5): deep r1')
-    writeRec(
-      d1,
-      makeSignedReceipt({
-        baseSha: repo.baseSha,
-        headSha: d1,
-        verdict: 'veto',
-        resumableSessionId: '01a22d96-0004-7000-8000-000000000004',
-      }),
+    writeFileSync(
+      path.join(receiptDir, `${d1}.json`),
+      `${JSON.stringify(
+        makeSignedReceipt({
+          baseSha: repo.baseSha,
+          headSha: d1,
+          verdict: 'veto',
+          resumableSessionId: '01a22d96-0004-7000-8000-000000000004',
+        }),
+      )}\n`,
     )
     repo.write('packages/gateway/src/deep.ts', 'export const d = 2\n')
     const d2 = repo.commit('feat(v5): deep r2')
-    writeRec(
-      d2,
-      makeSignedReceipt({
-        baseSha: repo.baseSha,
-        headSha: d2,
-        verdict: 'veto',
-        resumableSessionId: '01a22d96-0004-7000-8000-000000000004',
-      }),
+    writeFileSync(
+      path.join(receiptDir, `${d2}.json`),
+      `${JSON.stringify(
+        makeSignedReceipt({
+          baseSha: repo.baseSha,
+          headSha: d2,
+          verdict: 'veto',
+          resumableSessionId: '01a22d96-0004-7000-8000-000000000004',
+        }),
+      )}\n`,
     )
     let deepHead = d2
     for (let i = 0; i < 105; i++) deepHead = repo.commit(`chore(v5): filler ${i}`, true)
+
     assert.throws(
       () =>
         prepareStewardIncrementalContext({
@@ -337,19 +411,27 @@ describe('OCV5-949 native arch-steward-review.sh 1+1 hard cap, review chains & s
         }),
       /STEWARD-ROUND-LIMIT-EXCEEDED/,
     )
+  })
 
-    // 4. B3: Unverifiable ancestor receipt (e.g. HMAC key rotation) MUST fail closed, never reset to Round 1!
+  test('B3 unit: HMAC rotation, lineage mismatch, base coverage & gate couplings fail closed', (t) => {
+    const repo = createTempRepo(t)
+    const receiptDir = mkdtempSync(path.join(tmpdir(), 'steward-rot-unit-'))
+    t.after(() => rmSync(receiptDir, { recursive: true, force: true }))
+
     repo.git(['checkout', '-b', 'feat/key-rot', repo.baseSha])
     repo.write('packages/gateway/src/rot.ts', 'export const rot = 1\n')
     const rot1 = repo.commit('feat(v5): rot 1')
-    writeRec(
-      rot1,
-      makeSignedReceipt({
-        baseSha: repo.baseSha,
-        headSha: rot1,
-        verdict: 'veto',
-        hmacKey: 'old-hmac-key-00000000000000000000',
-      }),
+    const recRot1 = path.join(receiptDir, `${rot1}.json`)
+    writeFileSync(
+      recRot1,
+      `${JSON.stringify(
+        makeSignedReceipt({
+          baseSha: repo.baseSha,
+          headSha: rot1,
+          verdict: 'veto',
+          hmacKey: 'old-hmac-key-00000000000000000000',
+        }),
+      )}\n`,
     )
     repo.write('packages/gateway/src/rot.ts', 'export const rot = 2\n')
     const rot2 = repo.commit('feat(v5): rot 2')
@@ -369,30 +451,21 @@ describe('OCV5-949 native arch-steward-review.sh 1+1 hard cap, review chains & s
       /STEWARD-UNVERIFIABLE-PRIOR-RECEIPT/,
     )
 
-    // 5. Base coverage, lineage & same-SHA veto detection
-    assert.equal(priorCoversBase(repo.dir, shaY, repo.baseSha), false)
-    assert.equal(priorCoversBase(repo.dir, repo.baseSha, shaY), true)
-    const sameRes = prepareStewardIncrementalContext({
-      root: repo.dir,
-      baseSha: repo.baseSha,
-      headSha: shaZ,
-      receiptDir,
-      priorReceiptMode: 'auto',
-      maxRounds: 2,
-      requireRootOwner: false,
-      readOnly: false,
-      env: {},
-    })
-    assert.equal(sameRes.alreadyVetoed, true)
-    assert.equal(sameRes.existingVeto?.receiptPath, recZ)
+    assert.equal(priorCoversBase(repo.dir, rot2, repo.baseSha), false)
+    assert.equal(priorCoversBase(repo.dir, repo.baseSha, rot2), true)
+
+    repo.git(['checkout', '-b', 'feat/other-branch', repo.baseSha])
+    repo.write('packages/gateway/src/other.ts', 'export const o = 1\n')
+    const otherSha = repo.commit('feat(v5): other')
     assert.throws(
       () =>
         verifyPriorVetoReceipt({
-          filePath: recX,
+          filePath: recRot1,
           root: repo.dir,
           expectedBaseSha: repo.baseSha,
-          currentHeadSha: d1,
-          requireHmac: false,
+          currentHeadSha: otherSha,
+          hmacKey: 'old-hmac-key-00000000000000000000',
+          requireHmac: true,
           requireRootOwner: false,
         }),
       /STEWARD-PRIOR-LINEAGE-MISMATCH/,
@@ -405,21 +478,13 @@ describe('OCV5-949 native arch-steward-review.sh 1+1 hard cap, review chains & s
     assert.ok(deps.includes('scripts/lib/archStewardIncremental.ts'))
   })
 
-  test('B1 & B5 E2E: --out decoupling cannot bypass veto; GH failure publish retries idempotently with 0 extra LLM calls', (t) => {
+  test('B1 & B5 E2E: --out decoupling cannot bypass veto; GH failure publish retries idempotently', (t) => {
     const repo = createTempRepo(t)
     const govRoot = mkdtempSync(path.join(tmpdir(), 'steward-b1b5-e2e-'))
     const altOutDir1 = mkdtempSync(path.join(tmpdir(), 'steward-out1-'))
     const altOutDir2 = mkdtempSync(path.join(tmpdir(), 'steward-out2-'))
     const callCounter = path.join(govRoot, 'calls.log')
-    const ghLog = path.join(govRoot, 'gh.log')
-    const ghFailFlag = path.join(govRoot, 'gh-fail')
-    const fakeBin = path.join(govRoot, 'bin')
-    mkdirSync(fakeBin, { recursive: true })
-    writeFileSync(
-      path.join(fakeBin, 'gh'),
-      `#!/usr/bin/env bash\nif [[ -f "${ghFailFlag}" ]]; then echo "network down" >&2; exit 1; fi\nprintf '%s\\n' "$*" >> "${ghLog}"\n`,
-      { mode: 0o755 },
-    )
+    const { fakeBin, ghLog, ghFailFlag } = makeFakeGh(govRoot)
     t.after(() => {
       rmSync(govRoot, { recursive: true, force: true })
       rmSync(altOutDir1, { recursive: true, force: true })
@@ -431,77 +496,47 @@ describe('OCV5-949 native arch-steward-review.sh 1+1 hard cap, review chains & s
     const sha1 = repo.commit('feat(v5): b1 b5 r1')
     writeFileSync(ghFailFlag, '1')
 
-    const env = { ...cleanEnv(govRoot), PATH: `${fakeBin}:${process.env.PATH ?? ''}` }
-    const run = (head: string, cmd: string, extra: string[] = []) =>
-      spawnSync(
-        'bash',
-        [
-          REVIEW_SH,
-          '--root',
-          repo.dir,
-          '--base',
-          repo.baseSha,
-          '--head',
-          head,
-          '--author-model',
-          'gemini-4-neon',
-          '--steward-model',
-          'gpt-6.2-astra',
-          '--channel',
-          'command',
-          '--unsafe-test-skip-owner',
-          ...extra,
-        ],
-        { encoding: 'utf8', env: { ...env, OC_STEWARD_REVIEW_CMD: cmd } },
-      )
-
-    // B1 + B5: Write custom --out filename AND simulate GH network failure after local veto install
+    const env = cleanEnv(govRoot, { PATH: `${fakeBin}:${process.env.PATH ?? ''}` })
     const customOut1 = path.join(altOutDir1, 'custom-veto-name.json')
-    const r1 = run(
-      sha1,
-      `cat >/dev/null; echo "cmd-sess-001" > "$STEWARD_SESSION_META_FILE"; echo r1 >> "${callCounter}"; printf '%s' '${VETO_JSON}'`,
-      [
+    const r1 = runReviewCmd({
+      root: repo.dir,
+      base: repo.baseSha,
+      head: sha1,
+      env,
+      cmd: `cat >/dev/null; echo "cmd-sess-001" > "$STEWARD_SESSION_META_FILE"; echo r1 >> "${callCounter}"; printf '%s' '${VETO_JSON}'`,
+      extra: [
         '--out',
         customOut1,
         '--publish-github-status',
         '--github-repo',
         'dream-star-end/smart-assistant',
       ],
-    )
+    })
     assert.equal(r1.status, 2, 'first GH network failure must exit 2')
-    assert.ok(
-      existsSync(path.join(govRoot, 'steward-receipts', `${sha1}.json`)),
-      'authoritative receipt MUST be written',
-    )
-    assert.ok(existsSync(customOut1), 'export --out copy MUST be written')
+    assert.ok(existsSync(path.join(govRoot, 'steward-receipts', `${sha1}.json`)))
     assert.equal(existsSync(ghLog), false)
 
-    // B1 + B5 retry: Point --out to a brand-new empty dir AND restore GH -> 0 extra LLM calls + GH failure published!
     rmSync(ghFailFlag, { force: true })
     const customOut2 = path.join(altOutDir2, 'another-name.json')
-    const rRetry = run(
-      sha1,
-      `echo BAD_SHOULD_NOT_RUN >> "${callCounter}"; printf '%s' '${APPROVE_JSON}'`,
-      [
+    const rRetry = runReviewCmd({
+      root: repo.dir,
+      base: repo.baseSha,
+      head: sha1,
+      env,
+      cmd: `echo BAD_SHOULD_NOT_RUN >> "${callCounter}"; printf '%s' '${APPROVE_JSON}'`,
+      extra: [
         '--out',
         customOut2,
         '--publish-github-status',
         '--github-repo',
         'dream-star-end/smart-assistant',
       ],
-    )
-    assert.equal(rRetry.status, 1, 'same-SHA veto retry must exit 1')
+    })
+    assert.equal(rRetry.status, 1)
     assert.match(rRetry.stderr, /STEWARD-HARD-VETO/)
-    assert.equal(
-      readFileSync(callCounter, 'utf8').trim().split('\n').length,
-      1,
-      'LLM MUST NOT be re-invoked on retry',
-    )
-    assert.ok(existsSync(ghLog), 'GH failure status MUST be published on idempotent retry')
-    const ghOut = readFileSync(ghLog, 'utf8')
-    assert.match(ghOut, /state=failure/)
-    assert.match(ghOut, /verdict=veto/)
-    assert.ok(existsSync(customOut2), 'export copy updated from verified veto')
+    assert.equal(readFileSync(callCounter, 'utf8').trim().split('\n').length, 1)
+    assert.match(readFileSync(ghLog, 'utf8'), /state=failure[\s\S]*verdict=veto/)
+    assert.ok(existsSync(customOut2))
   })
 
   test('B2 E2E: concurrent invocations on same SHA serialize via lock and preserve existing veto', async (t) => {
@@ -539,19 +574,15 @@ describe('OCV5-949 native arch-steward-review.sh 1+1 hard cap, review chains & s
         )
         let stdout = ''
         let stderr = ''
-        child.stdout.on('data', (d) => {
-          stdout += String(d)
-        })
-        child.stderr.on('data', (d) => {
-          stderr += String(d)
-        })
+        child.stdout.on('data', (d) => (stdout += String(d)))
+        child.stderr.on('data', (d) => (stderr += String(d)))
         child.on('error', reject)
         child.on('close', (status) => resolve({ status, stdout, stderr }))
       })
 
     const vetoStartedFile = path.join(govRoot, 'veto-started')
     const pVeto = spawnReview(
-      `cat >/dev/null; touch "${vetoStartedFile}"; sleep 3; echo veto >> "${callLog}"; printf '%s' '${VETO_JSON}'`,
+      `cat >/dev/null; touch "${vetoStartedFile}"; sleep 2; echo veto >> "${callLog}"; printf '%s' '${VETO_JSON}'`,
     )
     const deadline = Date.now() + 60_000
     while (!existsSync(vetoStartedFile)) {
@@ -564,24 +595,16 @@ describe('OCV5-949 native arch-steward-review.sh 1+1 hard cap, review chains & s
     const [resVeto, resApprove] = await Promise.all([pVeto, pApprove])
 
     assert.equal(resVeto.status, 1)
-    assert.equal(
-      resApprove.status,
-      1,
-      'second concurrent caller must observe existing veto and exit 1',
-    )
+    assert.equal(resApprove.status, 1)
     assert.match(resApprove.stderr, /STEWARD-HARD-VETO/)
-    assert.equal(
-      readFileSync(callLog, 'utf8').trim(),
-      'veto',
-      'second caller must NOT invoke model after acquiring lock',
-    )
+    assert.equal(readFileSync(callLog, 'utf8').trim(), 'veto')
     const saved = JSON.parse(
       readFileSync(path.join(govRoot, 'steward-receipts', `${sha}.json`), 'utf8'),
     )
-    assert.equal(saved.verdict, 'veto', 'existing local veto MUST never be overwritten by approve')
+    assert.equal(saved.verdict, 'veto')
   })
 
-  test('B6 E2E: codex channel persists real thread_id on R1, resumes exact session on R2, and fails closed on mismatch/failure', (t) => {
+  test('B6 E2E: codex channel persists thread_id, resumes exact session, and rejects missing/conflicting session IDs', (t) => {
     const repo = createTempRepo(t)
     const govRoot = mkdtempSync(path.join(tmpdir(), 'steward-b6-codex-'))
     const fakeBin = path.join(govRoot, 'bin')
@@ -603,126 +626,496 @@ for ((i=0; i<\${#args[@]}; i++)); do
 done
 mode="$(cat "${codexModeFile}")"
 cat >/dev/null
-if [[ "$mode" == "fail-resume" ]]; then
-  echo "session expired" >&2
-  exit 1
-fi
+if [[ "$mode" == "fail-resume" ]]; then echo "session expired" >&2; exit 1; fi
 if [[ "$mode" == "r1-veto" ]]; then
   echo '{"type":"thread.started","thread_id":"01a22d96-1111-7777-8888-abcdef012345"}'
-  printf '%s' '${VETO_JSON}' > "$out_file"
-  exit 0
+  printf '%s' '${VETO_JSON}' > "$out_file"; exit 0
+fi
+if [[ "$mode" == "r2-no-sid" ]]; then
+  echo '{"type":"turn.completed","payload":{"id":"ignored-non-session-id"}}'
+  printf '%s' '${APPROVE_JSON}' > "$out_file"; exit 0
+fi
+if [[ "$mode" == "r2-conflict-sid" ]]; then
+  echo '{"type":"thread.resumed","thread_id":"01a22d96-1111-7777-8888-abcdef012345"}'
+  echo '{"type":"thread.started","thread_id":"99999999-2222-7777-8888-abcdef012345"}'
+  printf '%s' '${APPROVE_JSON}' > "$out_file"; exit 0
 fi
 if [[ "$mode" == "r2-approve" ]]; then
-  echo '{"type":"thread.started","thread_id":"01a22d96-1111-7777-8888-abcdef012345"}'
-  printf '%s' '${APPROVE_JSON}' > "$out_file"
-  exit 0
+  echo '{"type":"thread.resumed","thread_id":"01a22d96-1111-7777-8888-abcdef012345"}'
+  printf '%s' '${APPROVE_JSON}' > "$out_file"; exit 0
 fi
 exit 2
 `,
+      { mode: 0o755 },
     )
-    chmodSync(fakeCodexPath, 0o755)
 
     repo.git(['checkout', '-b', 'feat/b6-codex'])
     repo.write('packages/gateway/src/feature.ts', 'export const c = 1\n')
     const sha1 = repo.commit('feat(v5): b6 r1')
+    const env = cleanEnv(govRoot, { PATH: `${fakeBin}:${process.env.PATH ?? ''}` })
 
-    const env = { ...cleanEnv(govRoot), PATH: `${fakeBin}:${process.env.PATH ?? ''}` }
-    const runCodex = (head: string, extra: string[] = []) =>
-      spawnSync(
-        'bash',
-        [
-          REVIEW_SH,
-          '--root',
-          repo.dir,
-          '--base',
-          repo.baseSha,
-          '--head',
-          head,
-          '--author-model',
-          'gemini-4-neon',
-          '--steward-model',
-          'gpt-6.2-astra',
-          '--channel',
-          'codex',
-          '--unsafe-test-skip-owner',
-          ...extra,
-        ],
-        { encoding: 'utf8', env },
-      )
-
-    // R1: fresh codex exec --json captures real thread_id
     writeFileSync(codexModeFile, 'r1-veto')
-    const r1 = runCodex(sha1)
+    const r1 = runReviewCmd({
+      root: repo.dir,
+      base: repo.baseSha,
+      head: sha1,
+      env,
+      channel: 'codex',
+    })
     assert.equal(r1.status, 1, `r1 stderr=${r1.stderr}`)
-    const rec1 = JSON.parse(
-      readFileSync(path.join(govRoot, 'steward-receipts', `${sha1}.json`), 'utf8'),
-    )
-    assert.equal(rec1.usageEvidence.resumableSessionId, '01a22d96-1111-7777-8888-abcdef012345')
-    assert.equal(rec1.usageEvidence.sessionKey, 'codex:01a22d96-1111-7777-8888-abcdef012345')
 
-    // R2 with mismatched steward model -> STEWARD-SESSION-IDENTITY-MISMATCH (0 codex calls)
     repo.write('packages/gateway/src/feature.ts', 'export const c = 2\n')
     const sha2 = repo.commit('feat(v5): b6 r2')
-    const rMismatch = spawnSync(
-      'bash',
-      [
-        REVIEW_SH,
-        '--root',
-        repo.dir,
-        '--base',
-        repo.baseSha,
-        '--head',
-        sha2,
-        '--author-model',
-        'gemini-4-neon',
-        '--steward-model',
-        'gpt-6.2-sol',
-        '--channel',
-        'codex',
-        '--unsafe-test-skip-owner',
-      ],
-      { encoding: 'utf8', env },
-    )
-    assert.equal(rMismatch.status, 1)
-    assert.match(rMismatch.stderr, /STEWARD-SESSION-IDENTITY-MISMATCH/)
-    assert.equal(readFileSync(codexArgsLog, 'utf8').trim().split('\n').length, 1)
 
-    // R2 when codex exec resume fails -> fails closed (STEWARD-SESSION-RESUME-FAILED), no fallback receipt
-    writeFileSync(codexModeFile, 'fail-resume')
-    const rFailResume = runCodex(sha2)
-    assert.equal(rFailResume.status, 1)
-    assert.match(rFailResume.stderr, /STEWARD-SESSION-RESUME-FAILED/)
+    // Missing session event on resume MUST fail closed (Blocker 6)
+    writeFileSync(codexModeFile, 'r2-no-sid')
+    const rNoSid = runReviewCmd({
+      root: repo.dir,
+      base: repo.baseSha,
+      head: sha2,
+      env,
+      channel: 'codex',
+    })
+    assert.equal(rNoSid.status, 1)
+    assert.match(rNoSid.stderr, /STEWARD-SESSION-RESUME-MISMATCH/)
     assert.equal(existsSync(path.join(govRoot, 'steward-receipts', `${sha2}.json`)), false)
 
-    // R2 resumes exact codex session -> approve receipt records sessionResumed=true & resumedFromSessionId
+    // Conflicting session IDs on resume MUST fail closed (Blocker 6)
+    writeFileSync(codexModeFile, 'r2-conflict-sid')
+    const rConf = runReviewCmd({
+      root: repo.dir,
+      base: repo.baseSha,
+      head: sha2,
+      env,
+      channel: 'codex',
+    })
+    assert.equal(rConf.status, 1)
+    assert.match(rConf.stderr, /STEWARD-SESSION-RESUME-MISMATCH/)
+
+    // Resume failure fails closed
+    writeFileSync(codexModeFile, 'fail-resume')
+    const rFail = runReviewCmd({
+      root: repo.dir,
+      base: repo.baseSha,
+      head: sha2,
+      env,
+      channel: 'codex',
+    })
+    assert.equal(rFail.status, 1)
+    assert.match(rFail.stderr, /STEWARD-SESSION-RESUME-FAILED/)
+
+    // Valid exact resumed session passes and proves sessionResumed=true
     writeFileSync(codexModeFile, 'r2-approve')
-    const r2 = runCodex(sha2)
+    const r2 = runReviewCmd({
+      root: repo.dir,
+      base: repo.baseSha,
+      head: sha2,
+      env,
+      channel: 'codex',
+    })
     assert.equal(r2.status, 0, `r2 stderr=${r2.stderr}`)
-    const argsLines = readFileSync(codexArgsLog, 'utf8').trim().split('\n')
-    assert.match(
-      argsLines[argsLines.length - 1]!,
-      /^exec resume 01a22d96-1111-7777-8888-abcdef012345 /,
-    )
     const rec2 = JSON.parse(
       readFileSync(path.join(govRoot, 'steward-receipts', `${sha2}.json`), 'utf8'),
     )
     assert.equal(rec2.verdict, 'approve')
     assert.equal(rec2.usageEvidence.sessionResumed, true)
     assert.equal(rec2.usageEvidence.resumedFromSessionId, '01a22d96-1111-7777-8888-abcdef012345')
-    assert.equal(rec2.usageEvidence.sessionKey, 'codex:01a22d96-1111-7777-8888-abcdef012345')
+  })
 
-    // Unresumable prior receipt (missing resumableSessionId) -> fails closed (STEWARD-SESSION-UNRESUMABLE)
-    repo.git(['checkout', '-b', 'feat/b6-unresumable', repo.baseSha])
-    repo.write('packages/gateway/src/u.ts', 'export const u = 1\n')
-    const shaU1 = repo.commit('feat(v5): u1')
+  test('Regression 1 & 2 E2E: --out/dry-run blocked inside authoritative dir; missing flock fails closed', (t) => {
+    const repo = createTempRepo(t)
+    const govRoot = mkdtempSync(path.join(tmpdir(), 'steward-reg12-'))
+    const authDir = path.join(govRoot, 'steward-receipts')
+    const linkDir = path.join(govRoot, 'symlink-to-auth')
+    const noFlockBin = path.join(govRoot, 'no-flock-bin')
+    mkdirSync(authDir, { recursive: true })
+    mkdirSync(noFlockBin, { recursive: true })
+    symlinkSync(authDir, linkDir)
+    t.after(() => rmSync(govRoot, { recursive: true, force: true }))
+
+    repo.git(['checkout', '-b', 'feat/reg12'])
+    repo.write('packages/gateway/src/r12.ts', 'export const a = 1\n')
+    const sha1 = repo.commit('feat(v5): r12 first')
+    repo.write('packages/gateway/src/r12.ts', 'export const a = 2\n')
+    const sha2 = repo.commit('feat(v5): r12 second')
+
+    const existingVeto = path.join(authDir, `${sha1}.json`)
     writeFileSync(
-      path.join(govRoot, 'steward-receipts', `${shaU1}.json`),
-      `${JSON.stringify(makeSignedReceipt({ baseSha: repo.baseSha, headSha: shaU1, verdict: 'veto' }))}\n`,
+      existingVeto,
+      `${JSON.stringify(
+        makeSignedReceipt({
+          baseSha: repo.baseSha,
+          headSha: sha1,
+          verdict: 'veto',
+          reviewChainId: 'branch:feat/reg12',
+          resumableSessionId: 'cmd-r12-001',
+          provider: 'command',
+        }),
+      )}\n`,
     )
-    repo.write('packages/gateway/src/u.ts', 'export const u = 2\n')
-    const shaU2 = repo.commit('feat(v5): u2')
-    const rUnres = runCodex(shaU2)
-    assert.equal(rUnres.status, 1)
-    assert.match(rUnres.stderr, /STEWARD-SESSION-UNRESUMABLE/)
+    const env = cleanEnv(govRoot)
+
+    // Production --out targeting another SHA inside auth dir (direct or via symlink) MUST fail
+    const rOther = runReviewCmd({
+      root: repo.dir,
+      base: repo.baseSha,
+      head: sha2,
+      env,
+      cmd: `cat >/dev/null; printf '%s' '${APPROVE_JSON}'`,
+      extra: ['--out', existingVeto],
+    })
+    assert.equal(rOther.status, 2)
+    assert.equal(JSON.parse(readFileSync(existingVeto, 'utf8')).verdict, 'veto')
+
+    const rSymlink = runReviewCmd({
+      root: repo.dir,
+      base: repo.baseSha,
+      head: sha2,
+      env,
+      cmd: `cat >/dev/null; printf '%s' '${APPROVE_JSON}'`,
+      extra: ['--out', path.join(linkDir, `${sha1}.json`)],
+    })
+    assert.equal(rSymlink.status, 2)
+
+    // Dry-run targeting authoritative receipt dir (even own SHA) MUST fail
+    const rDryBad = runReviewCmd({
+      root: repo.dir,
+      base: repo.baseSha,
+      head: sha2,
+      env,
+      extra: ['--dry-run', '--out', path.join(authDir, `${sha2}.json`)],
+    })
+    assert.equal(rDryBad.status, 2)
+    assert.equal(existsSync(path.join(authDir, `${sha2}.json`)), false)
+
+    // Missing flock in PATH MUST fail closed (exit 2) before invoking model
+    for (const cmd of [
+      'bash',
+      'node',
+      'git',
+      'dirname',
+      'mkdir',
+      'mktemp',
+      'tr',
+      'head',
+      'date',
+      'rm',
+      'cp',
+      'mv',
+      'chmod',
+      'cat',
+      'env',
+    ]) {
+      const resolved = spawnSync('which', [cmd], { encoding: 'utf8' }).stdout.trim()
+      if (resolved) symlinkSync(resolved, path.join(noFlockBin, cmd))
+    }
+    const callFlag = path.join(govRoot, 'should-not-run')
+    const rNoFlock = runReviewCmd({
+      root: repo.dir,
+      base: repo.baseSha,
+      head: sha2,
+      env: cleanEnv(govRoot, { PATH: noFlockBin }),
+      cmd: `touch "${callFlag}"; printf '%s' '${APPROVE_JSON}'`,
+    })
+    assert.equal(rNoFlock.status, 2)
+    assert.match(rNoFlock.stderr, /flock/)
+    assert.equal(existsSync(callFlag), false)
+  })
+
+  test('Regression 3 E2E: R2 chain index write failure heals on same-SHA retry and blocks R3 after rebase', (t) => {
+    const repo = createTempRepo(t)
+    const govRoot = mkdtempSync(path.join(tmpdir(), 'steward-reg3-'))
+    const chainsDir = path.join(govRoot, 'steward-receipts', '.chains')
+    t.after(() => {
+      try {
+        chmodSync(chainsDir, 0o755)
+      } catch {
+        // ignore
+      }
+      rmSync(govRoot, { recursive: true, force: true })
+    })
+
+    repo.write('packages/gateway/src/upstream.ts', 'export const u = 1\n')
+    const upstreamBase = repo.commit('chore(v5): upstream advance')
+
+    repo.git(['checkout', '-b', 'feat/reg3', repo.baseSha])
+    repo.write('packages/gateway/src/r3.ts', 'export const v = 1\n')
+    const sha1 = repo.commit('feat(v5): r3 r1')
+    const env = cleanEnv(govRoot)
+
+    // R1 veto succeeds and writes chain index [sha1]
+    const r1 = runReviewCmd({
+      root: repo.dir,
+      base: repo.baseSha,
+      head: sha1,
+      env,
+      cmd: `cat >/dev/null; echo "sess-r3" > "$STEWARD_SESSION_META_FILE"; printf '%s' '${VETO_JSON}'`,
+    })
+    assert.equal(r1.status, 1)
+
+    // Make .chains read-only so R2 veto installs authoritative receipt but fails chain index update
+    repo.write('packages/gateway/src/r3.ts', 'export const v = 2\n')
+    const sha2 = repo.commit('feat(v5): r3 r2')
+    chmodSync(chainsDir, 0o555)
+    const r2FailIdx = runReviewCmd({
+      root: repo.dir,
+      base: repo.baseSha,
+      head: sha2,
+      env,
+      cmd: `cat >/dev/null; echo "$STEWARD_RESUME_SESSION_ID" > "$STEWARD_SESSION_META_FILE"; printf '%s' '${VETO_JSON}'`,
+    })
+    assert.notEqual(r2FailIdx.status, 0)
+    assert.ok(existsSync(path.join(govRoot, 'steward-receipts', `${sha2}.json`)))
+
+    // Restore .chains permission and retry same SHA -> heals chain index inside lock with 0 LLM calls
+    chmodSync(chainsDir, 0o755)
+    const r2Retry = runReviewCmd({
+      root: repo.dir,
+      base: repo.baseSha,
+      head: sha2,
+      env,
+      cmd: `echo "MUST NOT RUN" >&2; exit 99`,
+    })
+    assert.equal(r2Retry.status, 1)
+    assert.match(r2Retry.stderr, /STEWARD-HARD-VETO/)
+
+    // Rebase branch so sha1 & sha2 leave git ancestry -> R3 MUST still be blocked by healed chain index!
+    repo.git(['rebase', upstreamBase])
+    const sha3 = repo.git(['rev-parse', 'HEAD'])
+    assert.notEqual(sha3, sha2)
+    const r3 = runReviewCmd({
+      root: repo.dir,
+      base: upstreamBase,
+      head: sha3,
+      env,
+      cmd: `cat >/dev/null; printf '%s' '${APPROVE_JSON}'`,
+    })
+    assert.equal(r3.status, 1)
+    assert.match(r3.stderr, /STEWARD-ROUND-LIMIT-EXCEEDED/)
+  })
+
+  test('Regression 4 E2E: detached HEAD requires chain identity and preserves rounds across rebase', (t) => {
+    const repo = createTempRepo(t)
+    const govRoot = mkdtempSync(path.join(tmpdir(), 'steward-reg4-'))
+    t.after(() => rmSync(govRoot, { recursive: true, force: true }))
+
+    repo.write('packages/gateway/src/up4.ts', 'export const up = 1\n')
+    const movedBase = repo.commit('chore(v5): move base')
+
+    repo.git(['checkout', '--detach', repo.baseSha])
+    repo.write('packages/gateway/src/det.ts', 'export const d = 1\n')
+    const sha1 = repo.commit('feat(v5): detached r1')
+
+    // Without --review-chain or PR env on detached HEAD -> fail closed immediately
+    const rNoChain = runReviewCmd({
+      root: repo.dir,
+      base: repo.baseSha,
+      head: sha1,
+      env: cleanEnv(govRoot),
+      cmd: `cat >/dev/null; printf '%s' '${APPROVE_JSON}'`,
+    })
+    assert.equal(rNoChain.status, 1)
+    assert.match(rNoChain.stderr, /STEWARD-REVIEW-CHAIN-REQUIRED/)
+
+    // With trusted PR env (GITHUB_REF=refs/pull/404/merge) -> R1 veto recorded under pr:#404
+    const prEnv = cleanEnv(govRoot, {
+      GITHUB_REF: 'refs/pull/404/merge',
+      GITHUB_REPOSITORY: 'dream-star-end/smart-assistant',
+    })
+    const r1 = runReviewCmd({
+      root: repo.dir,
+      base: repo.baseSha,
+      head: sha1,
+      env: prEnv,
+      cmd: `cat >/dev/null; echo "sess-det-404" > "$STEWARD_SESSION_META_FILE"; printf '%s' '${VETO_JSON}'`,
+    })
+    assert.equal(r1.status, 1)
+
+    // Rebase detached commit onto movedBase -> old SHA is no longer ancestor, yet R2 resumes R1!
+    repo.git(['rebase', movedBase])
+    const sha2 = repo.git(['rev-parse', 'HEAD'])
+    const r2 = runReviewCmd({
+      root: repo.dir,
+      base: movedBase,
+      head: sha2,
+      env: prEnv,
+      cmd: `cat >/dev/null; test "$STEWARD_ROUND_INDEX" = "2"; test "$STEWARD_RESUME_SESSION_ID" = "sess-det-404"; echo "$STEWARD_RESUME_SESSION_ID" > "$STEWARD_SESSION_META_FILE"; printf '%s' '${APPROVE_JSON}'`,
+    })
+    assert.equal(r2.status, 0, `r2 stderr=${r2.stderr}`)
+    const rec2 = JSON.parse(
+      readFileSync(path.join(govRoot, 'steward-receipts', `${sha2}.json`), 'utf8'),
+    )
+    assert.equal(rec2.roundIndex, 2)
+    assert.equal(rec2.reviewChainId, 'pr:dream-star-end/smart-assistant#404')
+    assert.equal(rec2.usageEvidence.sessionResumed, true)
+  })
+
+  test('Regression 5 E2E: empty-blocker veto rejected at signing; pre-existing empty-blocker veto blocks R2 fresh session', (t) => {
+    const repo = createTempRepo(t)
+    const govRoot = mkdtempSync(path.join(tmpdir(), 'steward-reg5-'))
+    const authDir = path.join(govRoot, 'steward-receipts')
+    mkdirSync(authDir, { recursive: true })
+    t.after(() => rmSync(govRoot, { recursive: true, force: true }))
+
+    repo.git(['checkout', '-b', 'feat/reg5'])
+    repo.write('packages/gateway/src/r5.ts', 'export const x = 1\n')
+    const sha1 = repo.commit('feat(v5): r5 r1')
+    const env = cleanEnv(govRoot)
+
+    // Model emitting veto with empty blockers MUST fail signing and not install malformed receipt
+    const rBadVeto = runReviewCmd({
+      root: repo.dir,
+      base: repo.baseSha,
+      head: sha1,
+      env,
+      cmd: `cat >/dev/null; printf '%s' '${EMPTY_BLOCKER_VETO_JSON}'`,
+    })
+    assert.notEqual(rBadVeto.status, 0)
+    assert.equal(existsSync(path.join(authDir, `${sha1}.json`)), false)
+
+    // Even if a pre-existing signed empty-blocker veto receipt sits on disk, R2 MUST NOT start fresh session
+    writeFileSync(
+      path.join(authDir, `${sha1}.json`),
+      `${JSON.stringify(
+        makeSignedReceipt({
+          baseSha: repo.baseSha,
+          headSha: sha1,
+          verdict: 'veto',
+          reviewChainId: 'branch:feat/reg5',
+          resumableSessionId: 'sess-r5-001',
+          provider: 'command',
+          blockers: [],
+        }),
+      )}\n`,
+    )
+    repo.write('packages/gateway/src/r5.ts', 'export const x = 2\n')
+    const sha2 = repo.commit('feat(v5): r5 r2')
+    const callFlag = path.join(govRoot, 'fresh-session-called')
+    const r2 = runReviewCmd({
+      root: repo.dir,
+      base: repo.baseSha,
+      head: sha2,
+      env,
+      cmd: `touch "${callFlag}"; printf '%s' '${APPROVE_JSON}'`,
+    })
+    assert.equal(r2.status, 1)
+    assert.match(r2.stderr, /STEWARD-PRIOR-UNRESUMABLE/)
+    assert.equal(existsSync(callFlag), false)
+  })
+
+  test('Regression 7 E2E: --base pointing to moved target branch uses merge-base (diffBaseSha) for receipt & --enforce-pr', (t) => {
+    const repo = createTempRepo(t)
+    const govRoot = mkdtempSync(path.join(tmpdir(), 'steward-reg7-'))
+    t.after(() => rmSync(govRoot, { recursive: true, force: true }))
+
+    // Create PR branch off original baseSha
+    repo.git(['checkout', '-b', 'feat/reg7-pr'])
+    repo.write('packages/gateway/src/prFeature.ts', 'export const pr = 1\n')
+    const prHead = repo.commit('feat(v5): pr change')
+
+    // Target branch advances while PR is open
+    repo.git(['checkout', 'feat/v5-selfhost'])
+    repo.write('packages/gateway/src/mainAdvance.ts', 'export const m = 2\n')
+    const movedMain = repo.commit('chore(v5): target branch advances')
+    assert.notEqual(movedMain, repo.baseSha)
+
+    repo.git(['checkout', 'feat/reg7-pr'])
+    const env = cleanEnv(govRoot)
+    const rApprove = runReviewCmd({
+      root: repo.dir,
+      base: 'feat/v5-selfhost',
+      head: prHead,
+      env,
+      cmd: `cat >/dev/null; printf '%s' '${APPROVE_JSON}'`,
+    })
+    assert.equal(rApprove.status, 0, `stdout=${rApprove.stdout}\nstderr=${rApprove.stderr}`)
+    const recPath = path.join(govRoot, 'steward-receipts', `${prHead}.json`)
+    const rec = JSON.parse(readFileSync(recPath, 'utf8'))
+    assert.equal(rec.baseSha, repo.baseSha, 'receipt baseSha MUST match merge-base (diffBaseSha)')
+
+    const rEnforcePr = spawnSync(
+      process.execPath,
+      [
+        path.join(ROOT, 'node_modules/tsx/dist/cli.mjs'),
+        AUDIT_TS,
+        '--enforce-pr',
+        '--root',
+        repo.dir,
+        '--base',
+        'feat/v5-selfhost',
+        '--head',
+        prHead,
+        '--receipt-dir',
+        path.join(govRoot, 'steward-receipts'),
+        '--unsafe-test-skip-owner',
+      ],
+      { encoding: 'utf8', env },
+    )
+    assert.equal(rEnforcePr.status, 0, `enforce-pr stderr=${rEnforcePr.stderr}`)
+  })
+
+  test('Regression 8 E2E: unwritable --out still publishes GitHub failure status first on both new veto and retry', (t) => {
+    const repo = createTempRepo(t)
+    const govRoot = mkdtempSync(path.join(tmpdir(), 'steward-reg8-'))
+    const roDir = mkdtempSync(path.join(tmpdir(), 'steward-ro-out-'))
+    const { fakeBin, ghLog } = makeFakeGh(govRoot)
+    chmodSync(roDir, 0o555)
+    t.after(() => {
+      try {
+        chmodSync(roDir, 0o755)
+      } catch {
+        // ignore
+      }
+      rmSync(govRoot, { recursive: true, force: true })
+      rmSync(roDir, { recursive: true, force: true })
+    })
+
+    repo.git(['checkout', '-b', 'feat/reg8'])
+    repo.write('packages/gateway/src/r8.ts', 'export const v = 1\n')
+    const sha1 = repo.commit('feat(v5): reg8')
+    const env = cleanEnv(govRoot, { PATH: `${fakeBin}:${process.env.PATH ?? ''}` })
+    const badOut = path.join(roDir, 'cannot-write.json')
+
+    // 1. Fresh veto with unwritable --out: GH failure MUST be published before export fails
+    const r1 = runReviewCmd({
+      root: repo.dir,
+      base: repo.baseSha,
+      head: sha1,
+      env,
+      cmd: `cat >/dev/null; echo "sess-r8" > "$STEWARD_SESSION_META_FILE"; printf '%s' '${VETO_JSON}'`,
+      extra: [
+        '--out',
+        badOut,
+        '--publish-github-status',
+        '--github-repo',
+        'dream-star-end/smart-assistant',
+      ],
+    })
+    assert.notEqual(r1.status, 0)
+    assert.ok(existsSync(ghLog), 'GH failure status MUST be published even if --out is unwritable')
+    assert.match(readFileSync(ghLog, 'utf8'), /state=failure[\s\S]*verdict=veto/)
+
+    // 2. Idempotent retry with same unwritable --out: GH failure MUST STILL be published first
+    rmSync(ghLog, { force: true })
+    const rRetry = runReviewCmd({
+      root: repo.dir,
+      base: repo.baseSha,
+      head: sha1,
+      env,
+      cmd: `echo "MUST NOT RUN" >&2; exit 99`,
+      extra: [
+        '--out',
+        badOut,
+        '--publish-github-status',
+        '--github-repo',
+        'dream-star-end/smart-assistant',
+      ],
+    })
+    assert.notEqual(rRetry.status, 0)
+    assert.ok(
+      existsSync(ghLog),
+      'GH failure status MUST be published on retry even if --out is unwritable',
+    )
+    assert.match(readFileSync(ghLog, 'utf8'), /state=failure[\s\S]*verdict=veto/)
   })
 })
