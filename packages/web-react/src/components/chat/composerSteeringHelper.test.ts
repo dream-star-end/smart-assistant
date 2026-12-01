@@ -206,6 +206,11 @@ describe("composerSteeringHelper", () => {
       hasCompact: true,
       hasContextHealth: true,
     }).map((c) => c.cmd);
-    expect(cmds).toEqual(["/compact", "/context", "/btw", "/ask", "/swarm"]);
+    expect(cmds).toEqual(["/compact", "/context", "/btw", "/ask", "/swarm", "/swarm-playbook"]);
+
+    const draft = "/swarm-playbook scientific-deep-audit [请填写待深审论文/代码路径]\n角色编排：@coordinator";
+    const range = steeringHelperModule.findPlaybookPlaceholderRange(draft);
+    expect(range).not.toBeNull();
+    expect(draft.slice(range![0], range![1])).toBe("[请填写待深审论文/代码路径]");
   });
 });

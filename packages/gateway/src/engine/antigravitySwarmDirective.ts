@@ -15,10 +15,21 @@ import {
   parseSwarmSlashCommand,
 } from '@openclaude/protocol'
 import { antigravityRoot, antigravitySessionBrainDir } from './antigravityPlatform.js'
+import { syncLocalAntigravitySwarmPlaybookPolicy } from './antigravitySwarmPlaybookGuard.js'
+import {
+  replaceSlashBodyInFinalText,
+  resolveSlashPlaybookPolicy,
+  resolveSlashPlaybookPrompt,
+  type TrustedSwarmPlaybookPolicy,
+} from './swarmPlaybookExpand.js'
 import {
   extractRouteAllowedRemoteSwarmModels,
   filterAvailableRemoteSwarmModels,
   formatAvailableRemoteSwarmModelsHint,
+  getSwarmPlaybook,
+  isClonedCoordinatorMismatch,
+  isForkedWorkerGhostSwarm,
+  listSwarmPlaybooks,
   lookupRemoteSwarmRuntimeForSession,
   remoteSwarmLocationForSession,
 } from '../remoteSwarmRuntime.js'
@@ -135,6 +146,7 @@ export interface AntigravitySwarmCompactionContext {
   readonly availableLocalSwarmModels?: readonly string[]
   readonly availableRemoteSwarmModels?: readonly string[]
   readonly liveMonitorNames?: readonly string[]
+  readonly playbookPolicy?: TrustedSwarmPlaybookPolicy
 }
 
 export type AntigravitySwarmTurnInput =
@@ -225,6 +237,7 @@ export function listLiveAntigravitySwarmMonitors(opts: {
       'swarm',
       'members.json',
     ])
+    if (isClonedCoordinatorMismatch(convId, roster)) return []
   }
   const members = roster?.members
   if (!members || typeof members !== 'object' || Array.isArray(members)) return []
@@ -274,6 +287,7 @@ export function hasLiveCoreAntigravitySwarmWorkers(opts: {
       'swarm',
       'members.json',
     ])
+    if (isClonedCoordinatorMismatch(convId, roster)) return false
   }
   const members = roster?.members
   if (!members || typeof members !== 'object' || Array.isArray(members)) return false
@@ -309,7 +323,8 @@ export function hasHistoricalAntigravitySwarm(opts: {
   const convId = opts.conversationId?.trim()
   if (!convId || !CONVERSATION_ID_RE.test(convId)) return false
   const brainDir = antigravitySessionBrainDir(opts.antigravityRootDir ?? antigravityRoot(), opts.sessionKey)
-  return isRegularFileNoSymlink(brainDir, [convId, '.system_generated', 'swarm', 'members.json'])
+  const roster = readBoundedRegularJsonNoSymlink(brainDir, [convId, '.system_generated', 'swarm', 'members.json'])
+  return roster !== null && !isClonedCoordinatorMismatch(convId, roster)
 }
 
 export interface AntigravitySwarmTurnDirectiveResult {
@@ -319,6 +334,42 @@ export interface AntigravitySwarmTurnDirectiveResult {
   readonly viaToggle: boolean
   readonly isResumedCompact?: boolean
   readonly appliedDirectivePrefix?: string
+}
+
+function buildSwarmModelRuleLines(opts: {
+  isRemoteAntigravity: boolean
+  availableLocalSwarmModels?: readonly string[]
+  availableRemoteSwarmModels?: readonly string[]
+}): { modelRuleLine: string; resumedModelRule: string } {
+  if (opts.isRemoteAntigravity) {
+    const hasAllowlist = Array.isArray(opts.availableRemoteSwarmModels)
+    const hint = formatAvailableRemoteSwarmModelsHint(opts.availableRemoteSwarmModels)
+    const modelRuleLine = hint
+      ? `2. **按成员模型选择（默认快慢分层）**：Coordinator 须按职责快慢分层省配额——为只读侦察（\`scout\`/\`explorer\`）与集成快验（\`verifier\`/\`integrator\`）默认显式指定放行列表中的轻量快档，仅核心复杂写手（\`author\`）用重推理高档（或留空 \`model\` 继承当前会话模型；杜绝全员旗舰重模烧穿配额）。可在 \`swarm{action:"add", model:"..."}\` 指定或对 \`waiting\` 成员用 \`swarm{action:"model", name:"...", model:"..."}\` 切换（亦可用 \`swarm{action:"models"}\` 查询）。仅可使用本次已放行的远端 Antigravity 模型：${hint}（未在白名单内、非远端或跨引擎模型会被运行时拒绝；系统按各成员实际模型独立计费与配额隔离）。`
+      : hasAllowlist
+        ? '2. **按成员模型选择**：本轮未放行额外远端蜂群成员模型，招募成员时请留空 `model` 继承当前会话模型（切勿指定未放行、非远端或跨引擎模型）。'
+        : '2. **按成员模型选择（默认快慢分层）**：Coordinator 须为只读侦察（`scout`/`explorer`）与集成快验（`verifier`/`integrator`）优先显式指定轻量快档，仅核心复杂写手用重推理档位（或留空 `model` 继承当前会话模型，杜绝全员旗舰重模空转）；可先用 `swarm{action:"models"}` 查看本次可用远端 Antigravity 模型，再在 `swarm{action:"add", model:"..."}` 中指定（或对 `waiting` 成员用 `swarm{action:"model", name:"...", model:"..."}` 切换；仅限已放行的远端 Antigravity 模型，不支持非远端或跨引擎模型，系统按各成员实际模型独立计费与配额隔离）。'
+    const resumedModelRule = hint
+      ? `快慢分层选模（\`scout\`/\`verifier\`/\`integrator\` 默认显式指定快档，仅核心写手用重档，限已放行的远端 Antigravity 模型：${hint}；勿选列表外模型）`
+      : hasAllowlist
+        ? '招募成员留空 `model` 继承主模型'
+        : '招募成员默认快慢分层选模（轻探索/快验选已放行的远端 Antigravity 快档，核心写手用重档或继承主模型）'
+    return { modelRuleLine, resumedModelRule }
+  }
+
+  const hasAllowlist = Array.isArray(opts.availableLocalSwarmModels)
+  const hint = formatAvailableLocalSwarmModelsHint(opts.availableLocalSwarmModels)
+  const modelRuleLine = hint
+    ? `2. **按成员模型选择（显式分层 · 防全员重模）**：Coordinator **必须按职责默认快慢分层**——为只读侦察（\`scout\`/\`explorer\`）和集成快验（\`verifier\`/\`integrator\`）**默认显式指定**放行列表中的轻量快档（如 \`gemini-4-hydrogen-medium\` / \`low\` 或当前家族 \`medium\`/\`low\`），**仅核心复杂写手（\`author\`）用 \`high\`/\`xhigh\`**（或留空 \`model\` 继承高档主模型；杜绝全员旗舰重模烧穿配额，绝不黑盒降级）。可在 \`swarm{action:"add", model:"..."}\` 中指定或对 \`waiting\` 成员用 \`swarm{action:"model", name:"...", model:"..."}\` 切换。仅可使用本次已放行的 Antigravity 自带模型：${hint}（即使 \`swarm{action:"models"}\` 显示其他未授权或旧版模型也请勿选用，中继会按白名单拒放；不支持外部非 Antigravity 模型，系统按各成员实际模型独立计费）。`
+    : hasAllowlist
+      ? '2. **按成员模型选择**：本轮绑定账号未放行额外蜂群成员模型，招募成员时请留空 `model` 继承当前会话模型（切勿指定未放行或外部模型）。'
+      : '2. **按成员模型选择（显式分层 · 防全员重模）**：Coordinator 必须按职责默认快慢分层——为只读侦察（`scout`/`explorer`）与集成快验（`verifier`/`integrator`）默认显式指定轻量快档（如 `gemini-4-hydrogen-medium`/`low` 或当前家族 `medium`），仅核心复杂写手用 `high`/`xhigh`（杜绝全员旗舰重模烧穿配额）；可先用 `swarm{action:"models"}` 查看 Antigravity 自带可用模型，再在 `swarm{action:"add", model:"..."}` 中指定（或对 `waiting` 成员用 `swarm{action:"model", name:"...", model:"..."}` 切换；仅限平台已放行的 Antigravity 自带模型，不支持外部模型，系统按实际模型独立计费）。'
+  const resumedModelRule = hint
+    ? `快慢分层选模（\`scout\`/\`verifier\`/\`integrator\` 默认显式选快档如 \`hydrogen-medium\`/\`low\` 或家族 \`medium\`，仅复杂写手用 \`high\`/\`xhigh\`，限已放行的 Antigravity 自带模型：${hint}；勿选列表外模型）`
+    : hasAllowlist
+      ? '招募成员留空 `model` 继承主模型'
+      : '默认快慢分层选模（`scout`/`verifier`/`integrator` 显式选已放行的 Antigravity 自带快档，复杂写手用高档）'
+  return { modelRuleLine, resumedModelRule }
 }
 
 function buildAntigravitySwarmOnDirective(opts: {
@@ -339,41 +390,10 @@ function buildAntigravitySwarmOnDirective(opts: {
     liveMonitors.length > 0
       ? `   - 检测到历史蜂群仍有残留原生辅助成员（${liveMonitors.map((n) => `\`${n}\``).join('、')}），请优先调用 \`swarm{action:"kill", name:"..."}\` 将其回收，避免后台定时空转消耗上下文。`
       : null
-  const hasExplicitLocalAllowlist =
-    !opts.isRemoteAntigravity && Array.isArray(opts.availableLocalSwarmModels)
-  const localModelsHint = opts.isRemoteAntigravity
-    ? null
-    : formatAvailableLocalSwarmModelsHint(opts.availableLocalSwarmModels)
-  const hasExplicitRemoteAllowlist =
-    opts.isRemoteAntigravity && Array.isArray(opts.availableRemoteSwarmModels)
-  const remoteModelsHint = opts.isRemoteAntigravity
-    ? formatAvailableRemoteSwarmModelsHint(opts.availableRemoteSwarmModels)
-    : null
-  const modelRuleLine = opts.isRemoteAntigravity
-    ? remoteModelsHint
-      ? `2. **按成员模型选择**：默认留空 \`model\` 继承当前会话模型；如需按分工或用户要求为特定成员指定不同模型，可在 \`swarm{action:"add", model:"..."}\` 中指定（或对 \`waiting\` 成员用 \`swarm{action:"model", name:"...", model:"..."}\` 切换，亦可用 \`swarm{action:"models"}\` 查询）。仅可使用本次已放行的远端 Antigravity 模型：${remoteModelsHint}（未在白名单内、非远端或跨引擎模型会被运行时拒绝；系统按各成员实际模型独立计费与配额隔离）。`
-      : hasExplicitRemoteAllowlist
-        ? '2. **按成员模型选择**：本轮未放行额外远端蜂群成员模型，招募成员时请留空 `model` 继承当前会话模型（切勿指定未放行、非远端或跨引擎模型）。'
-        : '2. **按成员模型选择**：默认留空 `model` 继承当前会话模型；如需按分工或用户要求为特定成员指定不同模型，可先用 `swarm{action:"models"}` 查看本次可用远端 Antigravity 模型，再在 `swarm{action:"add", model:"..."}` 中指定（或对 `waiting` 成员用 `swarm{action:"model", name:"...", model:"..."}` 切换；仅限已放行的远端 Antigravity 模型，不支持非远端或跨引擎模型，系统按各成员实际模型独立计费与配额隔离）。'
-    : localModelsHint
-      ? `2. **按成员模型选择（显式分层）**：默认留空 \`model\` 继承当前会话模型；如需按分工显式异构提速（例如轻量调研/整理/快验选更快档位如 \`low\`/\`medium\` 或 \`hydrogen\`，核心攻坚/深度分析用重推理档位如 \`high\`/\`xhigh\`）或按用户要求指定不同模型，可在 \`swarm{action:"add", model:"..."}\` 中指定（或对 \`waiting\` 成员用 \`swarm{action:"model", name:"...", model:"..."}\` 切换；绝不黑盒降级）。仅可使用本次已放行的 Antigravity 自带模型：${localModelsHint}（即使 \`swarm{action:"models"}\` 显示其他未授权或旧版模型也请勿选用，中继会按白名单拒放；不支持外部非 Antigravity 模型，系统按各成员实际模型独立计费）。`
-      : hasExplicitLocalAllowlist
-        ? '2. **按成员模型选择**：本轮绑定账号未放行额外蜂群成员模型，招募成员时请留空 `model` 继承当前会话模型（切勿指定未放行或外部模型）。'
-        : '2. **按成员模型选择（显式分层）**：默认留空 `model` 继承当前会话模型；如需按分工显式异构选模（轻量探索/整理可选快档，重推理攻坚用高档）或按用户要求指定不同模型，可先用 `swarm{action:"models"}` 查看 Antigravity 自带可用模型，再在 `swarm{action:"add", model:"..."}` 中指定（或对 `waiting` 成员用 `swarm{action:"model", name:"...", model:"..."}` 切换；仅限平台已放行的 Antigravity 自带模型，不支持外部模型，系统按实际模型独立计费）。'
-  const resumedModelRule = opts.isRemoteAntigravity
-    ? remoteModelsHint
-      ? `招募成员默认留空 \`model\` 继承主模型，也可按需指定已放行的远端 Antigravity 模型（${remoteModelsHint}；勿选列表外模型）`
-      : hasExplicitRemoteAllowlist
-        ? '招募成员留空 `model` 继承主模型'
-        : '招募成员默认留空 `model` 继承主模型，也可按需指定已放行的远端 Antigravity 模型'
-    : localModelsHint
-      ? `招募成员默认留空 \`model\` 继承主模型，也可按分工显式指定已放行的 Antigravity 自带模型（${localModelsHint}；勿选列表外模型）`
-      : hasExplicitLocalAllowlist
-        ? '招募成员留空 `model` 继承主模型'
-        : '招募成员默认留空 `model` 继承主模型，也可按需指定已放行的 Antigravity 自带模型'
+  const { modelRuleLine, resumedModelRule } = buildSwarmModelRuleLines(opts)
   const resumedLocalWorkerBoundary = opts.isRemoteAntigravity
     ? ''
-    : '；原生 worker 无 MCP 工具（`brief` 勿要求调 MCP，但可在 `run_command` 直调 `oc-memory`/`oc-web`/`oc-lit`/`oc-cite`/`oc-docx`/`oc-review`/`rg` 等 CLI）'
+    : '；本地 `swarm` 无 `channel` 子命令；原生 worker 无 MCP 工具（`fork:"coordinator"` 时须在 `brief` 提醒勿调 `oc_bash`/`oc_grep`/`skill_view`，改在 `run_command` 调 `oc-memory`/`rg` 等 CLI，>10s 必传 `NotificationTimeoutSeconds` 禁 `sleep`）'
 
   // Remote Antigravity runs via containerLane.ts and cannot inspect remote CLI
   // internal 512k compaction (`step_type=23`), so remote swarm-ON turns always
@@ -381,7 +401,7 @@ function buildAntigravitySwarmOnDirective(opts: {
   if (opts.hasHistoricalSwarm && !opts.isRemoteAntigravity) {
     return [
       ANTIGRAVITY_SWARM_ACTIVE_MARKER,
-      `${ANTIGRAVITY_SWARM_RESUMED_PREFIX}去中心化减负：上下游 P2P 直接 \`@下一环\` 交接（禁把 \`@coordinator\` 当 CC，仅终态/阻塞才唤醒），引历史贴写 \`#seq\`，热上下文可 \`fork:"coordinator"\`，多写手收口可派 \`integrator\` 预合并自检；同任务可复用既有蜂群，多写手并行改码传 \`workspace:"share"\` 划清文件所有权，**同任务收口或切换无关新任务前均须先合入所有 \`share\`/\`branch\` 改动**再 \`swarm{action:"kill"}\`；${resumedModelRule}${resumedLocalWorkerBoundary}；**严禁招募 \`monitor\` / \`monitor-N\` 与 \`narrator\` / \`narrator-N\`**；收口前先 \`kill\` 已完工且不再需要的 worker，再发不带 \`@all\` 的 \`[done] <总结>\`（**严禁 \`@all [done]\`**），切勿输出本地 \`open_board\` 链接。`,
+      `${ANTIGRAVITY_SWARM_RESUMED_PREFIX}单问/截图解释/\`<3\` 文件微改动直答禁强拉 worker；去中心化 P2P 直接 \`@下一环\` 交接（禁把 \`@coordinator\` 当 CC），非 \`brief\` 贴严格 \`≤1,500\` 字（长文落文件传路径+\`#seq\`），多写手传 \`workspace:"share"\` 可派 \`integrator\` 预合并，**同任务收口或切换无关新任务前均须先合入所有 \`share\`/\`branch\` 改动**再 \`swarm{action:"kill"}\`；${resumedModelRule}${resumedLocalWorkerBoundary}；**严禁招募 \`monitor\` / \`monitor-N\` 与 \`narrator\` / \`narrator-N\`**；收口前先 \`kill\` 已完工 worker，再发不带 \`@all\` 的 \`[done] <总结>\`（**严禁 \`@all [done]\`**），禁输出 \`open_board\` 链接。`,
       ...(legacyMonitorCleanupLine ? [legacyMonitorCleanupLine] : []),
       '',
     ].join('\n')
@@ -391,11 +411,13 @@ function buildAntigravitySwarmOnDirective(opts: {
     ANTIGRAVITY_SWARM_ACTIVE_MARKER,
     swarmToolsIntro,
     opts.isRemoteAntigravity
-      ? '1. **去中心化编排与工具边界**：若任务可拆分为 2 个及以上可并行推进的独立子方向（简单/强串行任务或无正文的 `/swarm` 直接回复或给出拆分建议，不必强行招募），协调者不做重活/单点路由——开局仅做最小边界切分与契约约定即用 `swarm{action:"title", title:"..."}` 命名并发车，用 `swarm{action:"add", name:"...", brief:"..."}` 招募精简、职责不重叠的成员，随后 `swarm_wait{since:...}` 等终态或阻塞汇报并用 `read_board` 审阅。注意：① **P2P 交接防瓶颈**：`@name` 是唤醒门铃而非抄送（CC），在 `brief` 中明确下游交接链（如 `scout -> author <-> verifier/integrator`），要求成员直接 `@下一环` 完成交接与返修，**仅在最终 `[done]` 交付、需要拍板或遇无法自解阻塞时才 `@coordinator`**；② **分层自治与降噪**：远端 worker 每次以全新独立会话启动，须靠自包含 `brief` 与历史贴号 `#seq` 传递上下文（严禁整段复制粘贴转述），成员 >4 或多模块时用 `swarm{action:"channel", op:"create"}` 开独立 `#channel` 消化过程讨论（`main` 只留跨区决策与终态），允许主 worker 按需自主 `swarm{action:"add"}` 拉 helper 并自行整合回收；③ 蜂群内 `verifier` 仅做功能自测/交叉核验（T0/T1 无需配，不替代 T2 跨家族独立 `auditor`；需跨引擎/跨家族审计时用 `delegate_task`）；④ **严禁招募 `monitor` / `monitor-N` 与 `narrator` / `narrator-N`**（OpenClaude 网关已内置零推理停滞检测与网页端实时 SwarmBoard 渲染）。'
-      : '1. **自包含编排与工具边界**：若任务可拆分为 2 个及以上可并行推进的独立子方向（简单/强串行任务或无正文的 `/swarm` 直接回复或给出拆分建议，不必强行招募），协调者不做重活/单点路由——开局仅做最小边界切分与契约约定即用 `swarm{action:"title", title:"..."}` 命名并发车，用 `swarm{action:"add", name:"...", brief:"..."}` 招募精简、职责不重叠的成员，随后 `swarm_wait{since:...}` 等终态或阻塞汇报并用 `read_board` 审阅。注意：① **P2P 交接与分层自治（防协调者瓶颈）**：`@name` 是唤醒门铃而非抄送（CC），在 `brief` 中明确下游交接链（如 `scout -> author <-> verifier/integrator`），要求成员直接 `@下一环` 完成交接与返修，**仅在最终 `[done]` 交付、需要拍板或遇无法自解阻塞时才 `@coordinator`**；跨成员引用历史汇报一律写贴号 `#seq`（严禁复制粘贴全文转述），需继承协调者已读热上下文时传 `fork:"coordinator"`，成员 >4 或多模块时用 `swarm{action:"channel", op:"create"}` 开独立 `#channel` 消化过程讨论（`main` 只留跨区决策与终态），允许主 worker 自主 `swarm{action:"add"}` 拉 helper 并自行整合回收；② **本地原生 worker 工具边界**：原生蜂群 worker **仅有 Antigravity 内置工具、不含 `openclaude-memory` MCP 工具**（写 `brief` 时勿要求调 `oc_bash` / `oc_grep` / `skill_view` 等 MCP 工具名），但**可直接在 `run_command` 中调用容器预装 OpenClaude CLI**（`oc-memory core-search/project-search/session-search/archival-search/skill-search/skill-view/skill-list`、`oc-web`、`oc-lit`、`oc-cite`、`oc-docx`、`oc-review`、`oc-stylecheck`、`oc-figcheck`、`rg`），耗时 >10s 的命令配合 `NotificationTimeoutSeconds` 等系统异步唤醒（禁 `manage_task` 轮询），尽量由 worker 自主完成查询与长测，无需回传协调者代跑；③ 蜂群内 `verifier` 仅做功能自测/交叉核验（T0/T1 无需配，不替代 T2 跨家族独立 `auditor`；需跨引擎/跨家族审计时请改用 `delegate_task`）；④ **严禁招募 `monitor` / `monitor-N` 与 `narrator` / `narrator-N` 成员**（OpenClaude 网关已接管零推理停滞检测与网页端 SwarmBoard 实时渲染）。',
+      ? '1. **去中心化编排与工具边界**：**粘滞开关轻量自动单兵直答**——当用户仅提出单一问答、截图/报错解释、强串行小步操作或涉及 `<3` 个文件的微改动（误带蜂群开关）时，请**直接单兵作答并完成修改，严禁强拉子成员空转**；仅当若任务可拆分为 2 个及以上可并行推进的独立子方向（无正文的 `/swarm` 直接给出拆分建议）时，协调者不做重活/单点路由——开局仅做最小边界切分与契约约定即用 `swarm{action:"title", title:"..."}` 命名并发车，用 `swarm{action:"add", name:"...", brief:"..."}` 招募精简、职责不重叠的成员，随后 `swarm_wait{since:...}` 等终态或阻塞汇报并用 `read_board` 审阅。注意：① **P2P 交接与讨论贴 ≤1,500 字红线**：`@name` 是唤醒门铃而非抄送（CC），在 `brief` 中明确下游交接链（如 `scout -> author <-> verifier/integrator`），要求成员直接 `@下一环` 完成交接与返修，**仅在最终 `[done]` 交付、需要拍板或遇无法自解阻塞时才 `@coordinator`**；除 `brief` 外所有非 `brief` 讨论贴**严格 `≤1,500` 字**（长报告写文件传路径 + `#seq` 引用，禁整段复制转述，远端可用 `read_board{seqs:[...]}` 按贴号直读）；② **分层自治与降噪**：远端 worker 每次以全新独立会话启动，须靠自包含 `brief` 与历史贴号 `#seq` 传递上下文，成员 >4 或多模块时用 `swarm{action:"channel", op:"create"}` 开独立 `#channel` 消化过程讨论（`main` 只留跨区决策与终态），允许主 worker 按需自主 `swarm{action:"add"}` 拉 helper 并自行整合回收；③ 蜂群内 `verifier` 仅做功能自测/交叉核验（T0/T1 无需配，不替代 T2 跨家族独立 `auditor`；需跨引擎/跨家族审计时用 `delegate_task`）；④ **严禁招募 `monitor` / `monitor-N` 与 `narrator` / `narrator-N`**（OpenClaude 网关已内置零推理停滞检测与网页端实时 SwarmBoard 渲染）。'
+      : '1. **自包含编排与工具边界**：**粘滞开关轻量自动单兵直答**——当用户仅提出单一问答、截图/报错解释、强串行小步操作或涉及 `<3` 个文件的微改动（误带蜂群开关）时，请**直接单兵作答并完成修改，严禁强行调用 `swarm{action:"add"}` 拉子成员空转**；仅当若任务可拆分为 2 个及以上可并行推进的独立子方向（无正文的 `/swarm` 直接给出拆分建议）时，协调者不做重活/单点路由——开局仅做最小边界切分与契约约定即用 `swarm{action:"title", title:"..."}` 命名并发车，用 `swarm{action:"add", name:"...", brief:"..."}` 招募精简、职责不重叠的成员，随后 `swarm_wait{since:...}` 等终态或阻塞汇报并用 `read_board` 审阅。注意：① **P2P 交接、讨论贴 ≤1,500 字与本地无 `channel` 边界**：`@name` 是唤醒门铃而非抄送（CC），在 `brief` 中明确下游交接链（如 `scout -> author <-> verifier/integrator`），要求成员直接 `@下一环` 完成交接与返修，**仅在最终 `[done]` 交付、需要拍板或遇无法自解阻塞时才 `@coordinator`**；除开局 `brief` 外所有非 `brief` 讨论贴**严格 `≤1,500` 字**（长报告写工作区/产物文件传路径 + 贴号 `#seq` 引用，严禁复制粘贴全文转述）；本地原生 `swarm` 工具仅支持 `status|models|add|model|kill|title`（**严禁调用本地不支持的 `swarm{action:"channel"}`**，多模块讨论按角色前缀与 `#seq` 隔离），允许主 worker 自主 `swarm{action:"add"}` 拉 helper 并自行整合回收；② **本地原生 worker 工具与 `fork:"coordinator"` 硬边界**：原生蜂群 worker **仅有 Antigravity 内置工具、不含 `openclaude-memory` MCP 工具**——若传 `fork:"coordinator"` 继承协调者热上下文，**必须在 `brief` 中显式警告该 worker 仅有原生工具，严禁调用继承历史里的 `oc_bash` / `oc_grep` / `skill_view` 等 MCP 工具名**，检索与平台能力直接在 `run_command` 调容器预装 CLI（`oc-memory core-search/project-search/session-search/archival-search/skill-search/skill-view/skill-list`、`oc-web`、`oc-lit`、`oc-cite`、`oc-docx`、`oc-review`、`oc-stylecheck`、`oc-figcheck`、`rg`），且 worker 执行预计 **>10s 的 `run_command` 必须显式传 `NotificationTimeoutSeconds`** 等系统异步唤醒（**严禁 `sleep` 循环或 `manage_task` 轮询**）；③ 蜂群内 `verifier` 仅做功能自测/交叉核验（T0/T1 无需配，不替代 T2 跨家族独立 `auditor`；需跨引擎/跨家族审计时请改用 `delegate_task`）；④ **严禁招募 `monitor` / `monitor-N` 与 `narrator` / `narrator-N` 成员**（OpenClaude 网关已接管零推理停滞检测与网页端 SwarmBoard 实时渲染）。',
     ...(legacyMonitorCleanupLine ? [legacyMonitorCleanupLine] : []),
     modelRuleLine,
-    '3. **生命周期边界（仅限本轮蜂群开启时）**：同任务续聊可复用既有蜂群；若切换到全新无关任务，确认旧成员无未合入改动后再 `swarm{action:"kill"}` 回收旧 worker（或开独立频道隔离）并更新 `title`。后续若关闭蜂群开关，不得再自动复用旧蜂群。',
+    opts.isRemoteAntigravity
+      ? '3. **生命周期边界（仅限本轮蜂群开启时）**：同任务续聊可复用既有蜂群；若切换到全新无关任务，确认旧成员无未合入改动后再 `swarm{action:"kill"}` 回收旧 worker（或开独立频道隔离）并更新 `title`。后续若关闭蜂群开关，不得再自动复用旧蜂群。'
+      : '3. **生命周期边界（仅限本轮蜂群开启时）**：同任务续聊可复用既有蜂群；若切换到全新无关任务，确认旧成员无未合入改动后再 `swarm{action:"kill"}` 回收旧 worker 并更新 `title`。后续若关闭蜂群开关，不得再自动复用旧蜂群。',
     '4. **Git 仓库并行写手与防丢合入**：`workspace:"share"` 仅用于零交集文件切片的并行写码，须在 `brief` 中划分清晰文件所有权（只读调研/校验成员保留默认 `inherit`）；worker 禁止自行 `git push`。多写手完工时，可指派专职 `integrator` / `verifier` worker 在独立工作区先完成各分支预合并、冲突消解与目标单测/类型自检，再交由 coordinator 终审并合入所有 `share`/`branch` 改动到主工作区再 `kill`，最后按项目规范统一 commit/push（避免协调者单线程串行消化全部 diff 与测试）。',
     '5. OpenClaude 网页端会实时原生渲染蜂群看板，**切勿**在回复中输出本地 `open_board` 链接或终端 `/swarm board` 命令。',
     '6. 所有成员收口后，先调用 `swarm{action:"kill"}` 清理已完工且不再需要的 worker（避免残留空挂），再在讨论板发一行不带 `@all` 的 `[done] <总结>`（**严禁使用 `@all [done]`**，避免无谓唤醒休眠成员），最后向用户交付清晰、完整的最终汇总（含各独立 worktree 的合入确认结果）。',
@@ -427,12 +449,18 @@ export function applyAntigravitySwarmTurnDirective(opts: {
 
   if (swarmRequested) {
     let nextText = opts.finalText
-    if (viaSlash && opts.rawUserText && nextText.endsWith(opts.rawUserText)) {
-      const prefixPart = nextText.slice(0, nextText.length - opts.rawUserText.length)
+    if (viaSlash && opts.rawUserText) {
+      const playbookPrompt = resolveSlashPlaybookPrompt(
+        opts.rawUserText,
+        listSwarmPlaybooks(),
+        getSwarmPlaybook,
+        { isRemoteAntigravity: opts.isRemoteAntigravity },
+      )
       const taskBody =
-        slashSwarm?.task ||
-        '请先了解当前工作区与上下文，并告知我可以如何拆分为并行蜂群任务。'
-      nextText = `${prefixPart}${taskBody}`
+        playbookPrompt ??
+        (slashSwarm?.task ||
+          '请先了解当前工作区与上下文，并告知我可以如何拆分为并行蜂群任务。')
+      nextText = replaceSlashBodyInFinalText(nextText, opts.rawUserText, taskBody)
     }
     const swarmDirective = buildAntigravitySwarmOnDirective({
       isRemoteAntigravity: opts.isRemoteAntigravity,
@@ -634,10 +662,38 @@ const EFFICIENCY_GUARD_CLOSE = '\n</oc-efficiency-guard>\n\n'
   return input
 }
 
-/**
- * Cohesive inbound helper used by `inboundDispatch.ts` to compute the turn's
- * Antigravity swarm directive and compaction-reconciliation metadata in one call.
- */
+async function resolveNonGhostBoundConversationId(opts: {
+  isAntigravityTurn: boolean
+  isRemoteAntigravity: boolean
+  sessionKey: string
+  boundSwarmConversationId?: string
+  antigravityRootDir?: string
+}): Promise<string | undefined> {
+  if (!opts.isAntigravityTurn || opts.isRemoteAntigravity || !opts.boundSwarmConversationId) {
+    return opts.boundSwarmConversationId
+  }
+  const brainDir = antigravitySessionBrainDir(opts.antigravityRootDir ?? antigravityRoot(), opts.sessionKey)
+  return (await isForkedWorkerGhostSwarm(brainDir, opts.boundSwarmConversationId))
+    ? undefined
+    : opts.boundSwarmConversationId
+}
+
+async function resolveLocalSwarmPlaybookPolicyForTurn(opts: {
+  isAntigravityTurn: boolean; isRemoteAntigravity: boolean; swarmRequested: boolean
+  rawUserText: string; sessionKey: string; antigravityRootDir?: string; expectedPlaybookId?: string
+}): Promise<TrustedSwarmPlaybookPolicy | null> {
+  if (!opts.isAntigravityTurn || opts.isRemoteAntigravity) return null
+  const rootDir = opts.antigravityRootDir ?? antigravityRoot()
+  const sessionBrainDir = antigravitySessionBrainDir(rootDir, opts.sessionKey)
+  const resolvedPolicy = opts.swarmRequested && opts.rawUserText
+    ? resolveSlashPlaybookPolicy(opts.rawUserText, getSwarmPlaybook)
+    : null
+  return syncLocalAntigravitySwarmPlaybookPolicy({
+    rootDir, sessionBrainDir, swarmRequested: opts.swarmRequested, resolvedPolicy,
+    expectedPlaybookId: opts.expectedPlaybookId,
+  })
+}
+
 export async function prepareAntigravitySwarmInboundDirective(opts: {
   finalText: string
   rawUserText: string
@@ -649,6 +705,7 @@ export async function prepareAntigravitySwarmInboundDirective(opts: {
   boundSwarmConversationId?: string
   antigravityRootDir?: string
   remoteSwarmRootBase?: string
+  expectedPlaybookId?: string
   routeAllowedModelsRaw: unknown
   loadLocalCatalogModels: () => Promise<readonly { modelId: string; engine: string; available: boolean }[]>
 }): Promise<{
@@ -675,44 +732,32 @@ export async function prepareAntigravitySwarmInboundDirective(opts: {
       availableRemoteSwarmModels = routeAllowed
     } else {
       try {
-        availableRemoteSwarmModels = filterAvailableRemoteSwarmModels(
-          await opts.loadLocalCatalogModels(),
-        )
+        availableRemoteSwarmModels = filterAvailableRemoteSwarmModels(await opts.loadLocalCatalogModels())
       } catch {
         // Fail closed on missing/unreadable catalog: restrict to signed primary model only (W1).
         availableRemoteSwarmModels = []
       }
     }
-    lookupRemoteSwarmRuntimeForSession(opts.sessionKey)?.setSessionAllowedModels(
-      opts.sessionKey,
-      availableRemoteSwarmModels,
-    )
+    lookupRemoteSwarmRuntimeForSession(opts.sessionKey)?.setSessionAllowedModels(opts.sessionKey, availableRemoteSwarmModels)
+  }
+  const localPlaybookPolicy = await resolveLocalSwarmPlaybookPolicyForTurn(opts)
+  const effectiveBoundConvId = await resolveNonGhostBoundConversationId(opts)
+  const dirCheckOpts = {
+    sessionKey: opts.sessionKey,
+    isRemote: opts.isRemoteAntigravity,
+    conversationId: effectiveBoundConvId,
+    ...(opts.antigravityRootDir ? { antigravityRootDir: opts.antigravityRootDir } : {}),
+    ...(opts.remoteSwarmRootBase ? { remoteSwarmRootBase: opts.remoteSwarmRootBase } : {}),
   }
   const liveMonitorNames =
-    opts.isAntigravityTurn && opts.swarmRequested
-      ? listLiveAntigravitySwarmMonitors({
-          sessionKey: opts.sessionKey,
-          isRemote: opts.isRemoteAntigravity,
-          conversationId: opts.boundSwarmConversationId,
-          ...(opts.antigravityRootDir ? { antigravityRootDir: opts.antigravityRootDir } : {}),
-          ...(opts.remoteSwarmRootBase ? { remoteSwarmRootBase: opts.remoteSwarmRootBase } : {}),
-        })
-      : []
+    opts.isAntigravityTurn && opts.swarmRequested ? listLiveAntigravitySwarmMonitors(dirCheckOpts) : []
   const result = applyAntigravitySwarmTurnDirective({
     finalText: opts.finalText,
     rawUserText: opts.rawUserText,
     isAntigravityTurn: opts.isAntigravityTurn,
     isRemoteAntigravity: opts.isRemoteAntigravity,
     swarmMode: opts.swarmMode,
-    hasHistoricalSwarm: opts.isAntigravityTurn
-      ? hasHistoricalAntigravitySwarm({
-          sessionKey: opts.sessionKey,
-          isRemote: opts.isRemoteAntigravity,
-          conversationId: opts.boundSwarmConversationId,
-          ...(opts.antigravityRootDir ? { antigravityRootDir: opts.antigravityRootDir } : {}),
-          ...(opts.remoteSwarmRootBase ? { remoteSwarmRootBase: opts.remoteSwarmRootBase } : {}),
-        })
-      : false,
+    hasHistoricalSwarm: opts.isAntigravityTurn ? hasHistoricalAntigravitySwarm(dirCheckOpts) : false,
     liveMonitorNames,
     ...(availableLocalSwarmModels !== undefined ? { availableLocalSwarmModels } : {}),
     ...(availableRemoteSwarmModels !== undefined ? { availableRemoteSwarmModels } : {}),
@@ -736,6 +781,7 @@ export async function prepareAntigravitySwarmInboundDirective(opts: {
           ...(availableLocalSwarmModels !== undefined ? { availableLocalSwarmModels } : {}),
           ...(availableRemoteSwarmModels !== undefined ? { availableRemoteSwarmModels } : {}),
           ...(liveMonitorNames.length > 0 ? { liveMonitorNames } : {}),
+          ...(localPlaybookPolicy ? { playbookPolicy: localPlaybookPolicy } : {}),
         }
       : undefined
   return { result, compactionCtx }

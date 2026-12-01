@@ -7,39 +7,27 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { appendFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
+import type { SwarmMemoryGateOptions } from './cgroupMemoryGuard.js'
 import { antigravityRoot } from './engine/antigravityPlatform.js'
+import type { TrustedSwarmPlaybookPolicy } from './engine/swarmPlaybookExpand.js'
+import { createLogger } from './logger.js'
+import { RemoteSwarmBoardCache, RemoteSwarmRosterCache } from './remoteSwarmCache.js'
 import {
-  type BoardPostRecord,
-  type RemoteSwarmLocation,
-  type RosterChannelRecord,
-  type RosterFile,
-  type RosterMemberRecord,
-  assertSafeSwarmDir,
-  atomicWriteJson,
-  ensurePrivateDir,
-  readBoardPostsFromDisk,
-  readOrInitRosterStrict,
-  readRosterStrict,
-  withAsyncSwarmFileLock,
+  type BoardPostRecord, type RemoteSwarmLocation, type RosterChannelRecord,
+  type RosterFile, type RosterMemberRecord, atomicWriteJson, ensurePrivateDir,
+  readOrInitRosterStrict, withAsyncSwarmFileLock,
 } from './remoteSwarmLocks.js'
 import { reconcileRemoteSwarmOnBoot } from './remoteSwarmReconcile.js'
+import { DEFAULT_READ_BOARD_MAX_BYTES, MAX_READ_BOARD_MAX_BYTES, MAX_SWARM_POST_CHARS } from './remoteSwarmTools.js'
 import {
-  DEFAULT_READ_BOARD_MAX_BYTES,
-  MAX_READ_BOARD_MAX_BYTES,
-  MAX_SWARM_POST_CHARS,
-} from './remoteSwarmTools.js'
-import {
-  extractRouteAllowedRemoteSwarmModels,
-  filterAvailableRemoteSwarmModels,
-  formatAvailableRemoteSwarmModelsHint,
-  formatRemoteSwarmModelsResponse,
-  resolveRemoteSwarmMemberModel,
+  extractRouteAllowedRemoteSwarmModels, filterAvailableRemoteSwarmModels,
+  formatAvailableRemoteSwarmModelsHint, formatRemoteSwarmModelsResponse, resolveRemoteSwarmMemberModel,
 } from './remoteSwarmModelPolicy.js'
 import {
-  DEFAULT_CALLER_TOKEN_TTL_MS,
-  DEFAULT_MAX_PARALLEL_WORKERS,
-  DEFAULT_WAIT_TIMEOUT_MS,
-  deterministicSwarmUuid,
+  DEFAULT_CALLER_TOKEN_TTL_MS, DEFAULT_MAX_PARALLEL_WORKERS, DEFAULT_WAIT_TIMEOUT_MS,
+  deterministicSwarmUuid, hydrateRosterPlaybookPolicy, isMemberForcedReadOnlyByPolicy,
+  isPolicyAllWorkersReadOnly, isPolicyCoordinatorReadOnly, serializeRosterPlaybookPolicy,
+  isSwarmMemberEffectiveReadOnly,
   remoteSwarmLocationForSession,
   type KillMemberResult,
   type RemoteSwarmMcpContext,
@@ -57,7 +45,12 @@ import {
   onExternalBoardWriteOp,
   postGatewayStallAlertOp,
 } from './remoteSwarm/boardWaiters.js'
-import { scheduleWorkerRunOp } from './remoteSwarm/workerScheduler.js'
+import { drainWorkerPendingReleases, scheduleWorkerRunOp } from './remoteSwarm/workerScheduler.js'
+import { POLICY_TIGHTENED_READ_ONLY_ABORT } from './remoteSwarm/workerPolicyTightenRecovery.js'
+import {
+  registerTrustedSwarmLeaseScopeResolver,
+  type TrustedSwarmLeaseMemberScope,
+} from './remotePool/swarmReadOnlyLeasePolicy.js'
 import {
   executeOperatorKillOp,
   executeOperatorSteerOp,
@@ -79,6 +72,7 @@ export type {
   RosterFile,
   RosterMemberRecord,
 }
+export const REMOTE_SWARM_RECOVERY_FAILED = 'REMOTE_SWARM_RECOVERY_FAILED'
 export {
   DEFAULT_MAX_PARALLEL_WORKERS,
   DEFAULT_READ_BOARD_MAX_BYTES,
@@ -134,6 +128,14 @@ export function lookupRemoteSwarmRuntimeForSession(
   return activeRuntimeBySession.get(sessionKey.trim())
 }
 
+registerTrustedSwarmLeaseScopeResolver((sessionKey) => {
+  const ctx = activeMcpContexts.get(sessionKey.trim())
+  if (!ctx) return null
+  const runtime = activeRuntimeBySession.get(ctx.coordinatorSessionKey)
+  if (!runtime) return null
+  return runtime.resolveTrustedMemberLeaseScope(ctx.coordinatorSessionKey, ctx.memberName, ctx.callerToken)
+})
+
 function decodeCallerTokenPayload(
   payloadB64: string,
   expectedSession: string,
@@ -155,8 +157,11 @@ function decodeCallerTokenPayload(
   return tokSession === expectedSession && tokMember === expectedMember
 }
 
+const runtimeLog = createLogger({ module: 'remoteSwarmRuntime' })
+
 function isCallerTokenLiveInState(
   state: SwarmSessionState | undefined,
+  rosterCache: RemoteSwarmRosterCache,
   cleanSession: string,
   cleanMember: string,
   token: string,
@@ -169,14 +174,17 @@ function isCallerTokenLiveInState(
   if (!rt || !rt.running) return false
   let roster: RosterFile | null = null
   try {
-    roster = readRosterStrict(state.location)
+    roster = rosterCache.read(state.location)
   } catch (err) {
     void err
     return false
   }
   const memberRec = roster?.members[cleanMember]
   if (!memberRec || memberRec.killed) return false
-  return activeMcpContexts.get(rt.workerSessionKey)?.callerToken === token
+  return (
+    activeMcpContexts.get(rt.workerSessionKey)?.callerToken === token ||
+    (Boolean(rt.warmSessionKey) && activeMcpContexts.get(rt.warmSessionKey)?.callerToken === token)
+  )
 }
 
 export class RemoteSwarmRuntime {
@@ -184,6 +192,10 @@ export class RemoteSwarmRuntime {
   private readonly maxParallelWorkers: number
   private readonly rootBase: string
   private readonly hmacSecret: Buffer
+  private readonly rosterCache = new RemoteSwarmRosterCache()
+  private readonly boardCache = new RemoteSwarmBoardCache()
+  private readonly memoryGateOpts?: SwarmMemoryGateOptions
+  private readonly logWarn: (msg: string, fields?: Record<string, unknown>) => void
   private activeWorkerSlots = 0
   private readonly slotQueue: Array<() => void> = []
   private executor?: RemoteSwarmWorkerExecutor
@@ -193,6 +205,8 @@ export class RemoteSwarmRuntime {
     maxParallelWorkers?: number
     executor?: RemoteSwarmWorkerExecutor
     hmacSecret?: Buffer
+    memoryGate?: SwarmMemoryGateOptions
+    log?: { warn?: (msg: string, fields?: Record<string, unknown>) => void }
   }) {
     this.rootBase = opts?.rootBase ?? antigravityRoot()
     const envRaw = (process.env.OC_REMOTE_SWARM_MAX_WORKERS ?? '').trim().toLowerCase()
@@ -212,6 +226,23 @@ export class RemoteSwarmRuntime {
         : Number.POSITIVE_INFINITY
     this.executor = opts?.executor
     this.hmacSecret = opts?.hmacSecret ?? randomBytes(32)
+    this.memoryGateOpts = opts?.memoryGate
+    this.logWarn = (msg, fields) => {
+      opts?.log?.warn?.(msg, fields)
+      runtimeLog.warn(msg, fields)
+    }
+  }
+
+  cacheStats(): {
+    roster: ReturnType<RemoteSwarmRosterCache['stats']>
+    board: ReturnType<RemoteSwarmBoardCache['stats']>
+    briefIndexSize?: (swarmDir: string) => number
+  } {
+    return {
+      roster: this.rosterCache.stats(),
+      board: this.boardCache.stats(),
+      briefIndexSize: (dir: string) => this.boardCache.briefIndexSize(dir),
+    }
   }
 
   private opsHost(): RemoteSwarmOpsHost {
@@ -219,6 +250,10 @@ export class RemoteSwarmRuntime {
       sessions: this.sessions,
       maxParallelWorkers: this.maxParallelWorkers,
       slotQueue: this.slotQueue,
+      rosterCache: this.rosterCache,
+      boardCache: this.boardCache,
+      memoryGateOpts: this.memoryGateOpts,
+      logWarn: this.logWarn,
       getActiveWorkerSlots: () => this.activeWorkerSlots,
       setActiveWorkerSlots: (n) => { this.activeWorkerSlots = n },
       getExecutor: () => this.executor,
@@ -237,8 +272,9 @@ export class RemoteSwarmRuntime {
       appendBoardPost: (state, input) => this.appendBoardPost(state, input),
       notifyAfterBoardPost: (state, post, preloaded, gen) =>
         this.notifyAfterBoardPost(state, post, preloaded, gen),
-      scheduleWorkerRun: (state, name, gen) => this.scheduleWorkerRun(state, name, gen),
-      checkIdleWaiters: (state) => checkIdleWaitersOp(state),
+      scheduleWorkerRun: (state, name, gen, triggerSeq) =>
+        this.scheduleWorkerRun(state, name, gen, triggerSeq),
+      checkIdleWaiters: (state) => checkIdleWaitersOp(this.opsHost(), state),
       killMemberInternal: (state, target, reason, opts) =>
         this.killMemberInternal(state, target, reason, opts),
     }
@@ -277,11 +313,120 @@ export class RemoteSwarmRuntime {
     const cleanSession = expectedSessionKey.trim()
     const cleanMember = expectedMemberName.trim().toLowerCase()
     if (!decodeCallerTokenPayload(parts[1], cleanSession, cleanMember, now)) return false
-    return isCallerTokenLiveInState(this.sessions.get(cleanSession), cleanSession, cleanMember, token)
+    return isCallerTokenLiveInState(
+      this.sessions.get(cleanSession),
+      this.rosterCache,
+      cleanSession,
+      cleanMember,
+      token,
+    )
   }
 
   setExecutor(executor: RemoteSwarmWorkerExecutor): void {
     this.executor = executor
+  }
+
+  resolveTrustedMemberLeaseScope(
+    coordinatorSessionKey: string,
+    memberName: string,
+    callerToken: string,
+  ): TrustedSwarmLeaseMemberScope | null {
+    const cleanSession = coordinatorSessionKey.trim()
+    const cleanMember = memberName.trim().toLowerCase()
+    if (!this.verifyCallerToken(callerToken, cleanSession, cleanMember)) return null
+    const state = this.sessions.get(cleanSession)
+    if (!state || state.shuttingDown) return null
+    let roster: RosterFile | null = null
+    let rosterReadFailed = false
+    try {
+      roster = this.rosterCache.read(state.location)
+    } catch (err) {
+      void err
+      rosterReadFailed = true
+    }
+    const policy = state.playbookPolicy ?? roster?.playbook_policy
+    const playbookAllWorkersReadOnly = rosterReadFailed || isPolicyAllWorkersReadOnly(policy)
+    if (cleanMember === 'coordinator') {
+      return {
+        coordinatorSessionKey: cleanSession,
+        memberName: 'coordinator',
+        role: 'coordinator',
+        memberReadOnly:
+          rosterReadFailed || isSwarmMemberEffectiveReadOnly('coordinator', roster?.members.coordinator, policy),
+        playbookAllWorkersReadOnly: playbookAllWorkersReadOnly || isPolicyCoordinatorReadOnly(policy),
+      }
+    }
+    if (rosterReadFailed) return null
+    const rec = roster?.members[cleanMember]
+    if (!rec || rec.killed) return null
+    return {
+      coordinatorSessionKey: cleanSession,
+      memberName: cleanMember,
+      role: rec.role,
+      memberReadOnly: isSwarmMemberEffectiveReadOnly(cleanMember, rec, policy),
+      playbookAllWorkersReadOnly,
+    }
+  }
+
+  private isolateExistingWorkersForPolicyTightening(state: SwarmSessionState): void {
+    if (!state.playbookPolicy) return
+    const host = this.opsHost()
+    for (const [workerName, rt] of state.workers.entries()) {
+      if (!isMemberForcedReadOnlyByPolicy(workerName, state.playbookPolicy)) continue
+      const warmIncompatible =
+        (rt.warmSession !== null && !rt.warmSession.readOnly) ||
+        (Boolean(rt.warmSessionKey) && !rt.warmSessionKey.includes('_ro_'))
+      if (warmIncompatible) {
+        if (rt.warmSessionKey) {
+          rt.pendingReleaseSessionKeys.add(rt.warmSessionKey)
+          activeMcpContexts.delete(rt.warmSessionKey)
+        }
+        rt.warmSession = null
+        rt.warmSessionKey = ''
+        rt.warmModel = ''
+        void drainWorkerPendingReleases(host, rt)
+      }
+      if (rt.running && !rt.activeTurnReadOnly) {
+        activeMcpContexts.delete(rt.workerSessionKey)
+        rt.pendingWake = true
+        rt.abortController?.abort(new Error(POLICY_TIGHTENED_READ_ONLY_ABORT))
+      }
+    }
+  }
+
+  isCoordinatorReadOnly(sessionKey: string): boolean {
+    const clean = sessionKey.trim()
+    const state = this.sessions.get(clean)
+    let roster: RosterFile | null = null
+    try {
+      roster = this.rosterCache.read(state?.location ?? this.locationFor(clean))
+    } catch (err) {
+      void err
+      return true
+    }
+    return isSwarmMemberEffectiveReadOnly('coordinator', roster?.members.coordinator, state?.playbookPolicy ?? roster?.playbook_policy)
+  }
+
+  async tightenPlaybookPolicyRoster(sessionKey: string): Promise<void> {
+    const state = this.sessions.get(sessionKey.trim())
+    if (!state || state.shuttingDown || !state.playbookPolicy) return
+    this.isolateExistingWorkersForPolicyTightening(state)
+    let existing: RosterFile | null = null
+    try { existing = this.rosterCache.read(state.location) } catch { existing = null }
+    const hasPolicyConstraint =
+      isPolicyCoordinatorReadOnly(state.playbookPolicy) ||
+      isPolicyAllWorkersReadOnly(state.playbookPolicy) ||
+      state.playbookPolicy.readOnlyRoles.length > 0
+    if (!existing && !hasPolicyConstraint) return
+    await this.mutateRoster(state, (roster) => {
+      if (isPolicyCoordinatorReadOnly(state.playbookPolicy) && roster.members.coordinator) {
+        roster.members.coordinator.read_only = true
+      }
+      for (const [name, member] of Object.entries(roster.members)) {
+        if (name === 'coordinator' || member.killed) continue
+        if (isMemberForcedReadOnlyByPolicy(name, state.playbookPolicy)) member.read_only = true
+      }
+    })
   }
 
   locationFor(sessionKey: string): RemoteSwarmLocation {
@@ -297,6 +442,7 @@ export class RemoteSwarmRuntime {
     workspaceCwd: string
     parentAgentId?: string
     allowedToolsets?: readonly string[]
+    playbookPolicy?: TrustedSwarmPlaybookPolicy
   }): SwarmSessionState {
     const key = input.sessionKey.trim()
     const inferredAgent = /^agent:([A-Za-z0-9_-]{1,64}):/.exec(key)?.[1] ?? 'main'
@@ -312,6 +458,7 @@ export class RemoteSwarmRuntime {
         workspaceCwd: input.workspaceCwd,
         parentAgentId,
         allowedToolsets: input.allowedToolsets ? [...input.allowedToolsets] : undefined,
+        ...(input.playbookPolicy ? { playbookPolicy: input.playbookPolicy } : {}),
         workers: new Map(),
         waiters: new Set(),
         recentWakeReceipts: new Map(),
@@ -328,7 +475,12 @@ export class RemoteSwarmRuntime {
       if (input.workspaceCwd) state.workspaceCwd = input.workspaceCwd
       if (input.parentAgentId) state.parentAgentId = parentAgentId
       if (input.allowedToolsets !== undefined) state.allowedToolsets = [...input.allowedToolsets]
+      if (input.playbookPolicy !== undefined) state.playbookPolicy = input.playbookPolicy
       state.shuttingDown = false
+    }
+    if (state.playbookPolicy) {
+      this.isolateExistingWorkersForPolicyTightening(state)
+      void this.tightenPlaybookPolicyRoster(key).catch((err) => { void err })
     }
     const existingCtx = activeMcpContexts.get(key)
     const reuseExisting =
@@ -346,58 +498,54 @@ export class RemoteSwarmRuntime {
     return state
   }
 
-  hydrateSessionFromDisk(input: {
+  hydrateSessionFromDiskStrict(input: {
     sessionKey: string
     workspaceCwd?: string
     model?: string
     parentAgentId?: string
-  }): SwarmSessionState | null {
+  }): { status: 'fresh' } | { status: 'hydrated'; state: SwarmSessionState } | { status: 'failed'; error: string } {
     const key = input.sessionKey.trim()
-    if (!key) return null
+    if (!key) return { status: 'fresh' }
     const existing = this.sessions.get(key)
     if (existing && !existing.shuttingDown) {
       activeRuntimeBySession.set(key, this)
-      return existing
+      return { status: 'hydrated', state: existing }
     }
     const location = this.locationFor(key)
     let roster: RosterFile | null = null
     try {
-      assertSafeSwarmDir(location)
-      roster = readRosterStrict(location)
+      roster = this.rosterCache.read(location)
     } catch (err) {
-      void err
-      return null
+      return { status: 'failed', error: err instanceof Error ? err.message : String(err) }
     }
-    if (!roster) return null
+    if (!roster) return { status: 'fresh' }
     const inferredAgent = /^agent:([A-Za-z0-9_-]{1,64}):/.exec(key)?.[1] ?? 'main'
     const parentAgentId = (input.parentAgentId ?? inferredAgent).trim() || 'main'
     const resolvedModel =
       input.model?.trim() || roster.members.coordinator?.model?.trim() || 'antigravity-gemini-4-neon-remote'
     const resolvedCwd = input.workspaceCwd?.trim() || roster.workspace_cwd?.trim() || process.cwd()
     let headSeq = 0
-    try {
-      headSeq = readBoardPostsFromDisk(location.swarmDir).reduce((m, p) => Math.max(m, p.seq), 0)
-    } catch (err) {
-      void err
-      headSeq = 0
-    }
+    try { headSeq = this.boardCache.sync(location.swarmDir).headSeq } catch (err) { void err }
+    const hydratedPolicy = hydrateRosterPlaybookPolicy(roster.playbook_policy)
     const state: SwarmSessionState = {
-      sessionKey: key,
-      location,
-      model: resolvedModel,
-      workspaceCwd: resolvedCwd,
-      parentAgentId,
-      workers: new Map(),
-      waiters: new Set(),
-      recentWakeReceipts: new Map(),
-      shuttingDown: false,
-      interruptGeneration: 0,
-      boardSeqKnown: headSeq,
-      coordinatorStepCounter: 0,
+      sessionKey: key, location, model: resolvedModel, workspaceCwd: resolvedCwd, parentAgentId,
+      ...(hydratedPolicy ? { playbookPolicy: hydratedPolicy } : {}),
+      workers: new Map(), waiters: new Set(), recentWakeReceipts: new Map(),
+      shuttingDown: false, interruptGeneration: 0, boardSeqKnown: headSeq, coordinatorStepCounter: 0,
     }
     this.sessions.set(key, state)
     activeRuntimeBySession.set(key, this)
-    return state
+    return { status: 'hydrated', state }
+  }
+
+  hydrateSessionFromDisk(input: {
+    sessionKey: string
+    workspaceCwd?: string
+    model?: string
+    parentAgentId?: string
+  }): SwarmSessionState | null {
+    const res = this.hydrateSessionFromDiskStrict(input)
+    return res.status === 'hydrated' ? res.state : null
   }
 
   setSessionAllowedModels(
@@ -427,7 +575,7 @@ export class RemoteSwarmRuntime {
   ): Promise<T> {
     const persist = opts?.persist !== false
     return withAsyncSwarmFileLock(state.location, '.roster.lock', () => {
-      const { roster } = readOrInitRosterStrict(state.location, {
+      const { roster, initialized } = readOrInitRosterStrict(state.location, {
         model: state.model,
         sessionKey: state.sessionKey,
         workspaceCwd: state.workspaceCwd,
@@ -437,13 +585,32 @@ export class RemoteSwarmRuntime {
         roster.runtime = 'remote'
         roster.session_key = state.sessionKey
         if (state.workspaceCwd) roster.workspace_cwd = state.workspaceCwd
+        if (state.playbookPolicy) {
+          roster.playbook_policy = serializeRosterPlaybookPolicy(state.playbookPolicy)
+          if (isPolicyCoordinatorReadOnly(state.playbookPolicy) && roster.members.coordinator) {
+            roster.members.coordinator.read_only = true
+          }
+          for (const [name, member] of Object.entries(roster.members)) {
+            if (name === 'coordinator' || member.killed) continue
+            if (isMemberForcedReadOnlyByPolicy(name, state.playbookPolicy)) member.read_only = true
+          }
+        }
         atomicWriteJson(join(state.location.swarmDir, 'members.json'), roster)
+        this.rosterCache.recordWritten(state.location, roster)
+      } else if (initialized) {
+        this.rosterCache.recordWritten(state.location, roster)
       }
       return result
     })
   }
 
-  private readRoster(state: SwarmSessionState): Promise<RosterFile> {
+  private async readRoster(state: SwarmSessionState): Promise<RosterFile> {
+    const cached = this.rosterCache.read(state.location, {
+      defaultModel: state.model,
+      sessionKey: state.sessionKey,
+      workspaceCwd: state.workspaceCwd,
+    })
+    if (cached) return cached
     return this.mutateRoster(state, (roster) => roster, { persist: false })
   }
 
@@ -505,7 +672,9 @@ export class RemoteSwarmRuntime {
       channel?: string
       kind?: string
       control?: Record<string, unknown>
+      requestId?: string
       expectedGeneration?: number
+      onRecordedOffset?: (byteOffset: number) => void
     },
   ): Promise<BoardPostRecord | null> {
     return appendBoardPostOp(this.opsHost(), state, input)
@@ -540,14 +709,15 @@ export class RemoteSwarmRuntime {
     targetName: string,
     directive: string,
     channel = 'main',
+    requestId?: string,
   ): Promise<BoardPostRecord> {
-    return executeOperatorSteerOp(this.opsHost(), sessionKey, targetName, directive, channel)
+    return executeOperatorSteerOp(this.opsHost(), sessionKey, targetName, directive, channel, requestId)
   }
 
   postGatewayStallAlert(
     sessionKey: string,
     alert: { target: string; channel?: string; message: string; reason?: string; attempt?: number },
-  ): BoardPostRecord | null {
+  ): Promise<BoardPostRecord | null> {
     return postGatewayStallAlertOp(this.opsHost(), sessionKey, alert)
   }
 
@@ -571,8 +741,9 @@ export class RemoteSwarmRuntime {
     state: SwarmSessionState,
     workerName: string,
     expectedGeneration?: number,
+    triggerSeq?: number,
   ): boolean {
-    return scheduleWorkerRunOp(this.opsHost(), state, workerName, expectedGeneration)
+    return scheduleWorkerRunOp(this.opsHost(), state, workerName, expectedGeneration, triggerSeq)
   }
 
   private killMemberInternal(
@@ -610,3 +781,6 @@ export class RemoteSwarmRuntime {
     return { preservedDirtyWorktrees }
   }
 }
+
+export { getSwarmPlaybook, listSwarmPlaybooks } from './swarmCommand.js'
+export { isClonedCoordinatorMismatch, isForkedWorkerGhostSwarm } from './swarmDirDiscovery.js'

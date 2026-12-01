@@ -253,5 +253,32 @@ describe("paletteModel 模糊搜索与强模型显式标注", () => {
       actions,
     });
     expect(agentFiltered.flatMap((g) => g.items).map((i) => i.key)).toEqual(["agent:coder"]);
+
+    // toggle-swarm 真正切换蜂群模式，open-swarm-board 独立打开蜂群看板抽屉
+    const swarmActionsOff = paletteActions({
+      query: "",
+      currentProject: null,
+      canNewInProject: false,
+      canMoveSession: false,
+      canOpenHome: false,
+      canOpenBoard: false,
+      canToggleSwarm: true,
+      swarmModeActive: false,
+      canOpenSwarmBoard: true,
+    });
+    expect(swarmActionsOff.find((a) => a.id === "toggle-swarm")?.label).toBe("开启蜂群协作模式");
+    expect(swarmActionsOff.find((a) => a.id === "open-swarm-board")?.label).toBe("打开蜂群协作看板");
+
+    const swarmActionsOn = paletteActions({
+      query: "",
+      currentProject: null,
+      canNewInProject: false,
+      canMoveSession: false,
+      canOpenHome: false,
+      canOpenBoard: false,
+      canToggleSwarm: true,
+      swarmModeActive: true,
+    });
+    expect(swarmActionsOn.find((a) => a.id === "toggle-swarm")?.label).toBe("关闭蜂群协作模式（切回单兵）");
   });
 });

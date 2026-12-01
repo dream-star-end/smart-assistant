@@ -212,6 +212,12 @@ export type PreExecuteAuthorizer = (input: {
   readonly brainGen?: number
 }) => { readonly ok: true } | { readonly ok: false; readonly errorCode: string; readonly errorMessage: string }
 
+export type ReadOnlyLeaseToolAuthorizer = (
+  leaseId: string,
+  canonicalName: string,
+  args?: Readonly<Record<string, unknown>>,
+) => boolean
+
 export interface ToolBrokerServerOptions {
   readonly channelKind?: ExecEnvChannelKind
   readonly leaseManager?: ExecEnvLeaseManager
@@ -219,6 +225,7 @@ export interface ToolBrokerServerOptions {
   readonly capabilityAuthority?: ScopedCapabilityTokenAuthority
   readonly requireCapabilityToken?: boolean
   readonly authorizeBeforeExecute?: PreExecuteAuthorizer
+  readonly isReadOnlyLeaseToolAllowed?: ReadOnlyLeaseToolAuthorizer
   readonly defaultPolicy?: ExecutionPolicyEnvelope
   readonly loadedActionPolicy?: LoadedActionPolicy
   readonly actionPolicyLoader?: () => LoadedActionPolicy
@@ -473,6 +480,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
   private readonly capabilityAuthority?: ScopedCapabilityTokenAuthority
   private readonly requireCapabilityToken: boolean
   private readonly authorizeBeforeExecute?: PreExecuteAuthorizer
+  private readonly isReadOnlyLeaseToolAllowed?: ReadOnlyLeaseToolAuthorizer
   private readonly defaultPolicy?: ExecutionPolicyEnvelope
   private readonly loadedActionPolicy: LoadedActionPolicy
   private readonly actionPolicyLoader?: () => LoadedActionPolicy
@@ -494,10 +502,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
   private readonly policies = new Map<string, ExecutionPolicyEnvelope>()
   private readonly wal = new Map<string, WalEntry>()
   private readonly inFlight = new Map<string, InFlightCall>()
-  private readonly fallbackSpillStore = new Map<
-    string,
-    { bytes: Uint8Array; mimeType: string; sha256: string; byteLength: number }
-  >()
+  private readonly fallbackSpillStore = new Map<string, { bytes: Uint8Array; mimeType: string; sha256: string; byteLength: number }>()
   private readonly semaphore: AsyncSemaphore
   private peakConcurrency = 0
 
@@ -508,6 +513,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
     this.capabilityAuthority = opts.capabilityAuthority
     this.requireCapabilityToken = opts.requireCapabilityToken ?? Boolean(opts.capabilityAuthority)
     this.authorizeBeforeExecute = opts.authorizeBeforeExecute
+    this.isReadOnlyLeaseToolAllowed = opts.isReadOnlyLeaseToolAllowed
     this.defaultPolicy = opts.defaultPolicy
       ? validateExecutionPolicyEnvelope(opts.defaultPolicy)
       : undefined
@@ -955,7 +961,11 @@ export class ToolBrokerServer implements ToolBrokerTransport {
     if (policy.deniedTools?.includes(call.canonicalName)) {
       return { errorCode: 'EXEC_POLICY_TOOL_DENIED', errorMessage: `Tool "${call.canonicalName}" is explicitly denied by execution policy` }
     }
-    if (policy.mode === 'read_only' && !isReadOnlyAllowedCanonicalTool(call.canonicalName, call.arguments)) {
+    if (
+      policy.mode === 'read_only' &&
+      !isReadOnlyAllowedCanonicalTool(call.canonicalName, call.arguments) &&
+      !this.isReadOnlyLeaseToolAllowed?.(call.leaseId, call.canonicalName, call.arguments)
+    ) {
       return { errorCode: 'EXEC_POLICY_READ_ONLY_DENIED', errorMessage: `Tool "${call.canonicalName}" is forbidden in read_only execution mode` }
     }
     if (policy.allowedTools.length > 0 && !policy.allowedTools.includes(call.canonicalName)) {
@@ -1008,26 +1018,15 @@ export class ToolBrokerServer implements ToolBrokerTransport {
 
     const toolDef = this.tools.get(call.canonicalName)
     if (!toolDef) {
-      return makeResult({
-        status: 'error',
-        errorCode: 'TOOL_NOT_REGISTERED',
-        errorMessage: `Unknown canonical tool "${call.canonicalName}"`,
-      })
+      return makeResult({ status: 'error', errorCode: 'TOOL_NOT_REGISTERED', errorMessage: `Unknown canonical tool "${call.canonicalName}"` })
     }
 
     // ── Gate 3: Schema-Filtered Observation Hash verification (R11 / OCV5-800) ───────────
     let expectedArgsSha256: string
     try {
-      expectedArgsSha256 = computeSchemaFilteredArgsSha256(
-        call.arguments,
-        toolDef.inputSchema ?? null,
-      )
+      expectedArgsSha256 = computeSchemaFilteredArgsSha256(call.arguments, toolDef.inputSchema ?? null)
     } catch (err) {
-      return makeResult({
-        status: 'denied',
-        errorCode: 'TOOL_ARGS_SCHEMA_HASH_MISMATCH',
-        errorMessage: err instanceof Error ? err.message : String(err),
-      })
+      return makeResult({ status: 'denied', errorCode: 'TOOL_ARGS_SCHEMA_HASH_MISMATCH', errorMessage: err instanceof Error ? err.message : String(err) })
     }
 
     const providedArgsSha256 = call.argsSchemaSha256 ?? call.argsSha256
@@ -1036,11 +1035,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
       call.argsSha256 !== expectedArgsSha256 ||
       call.attestation.argsSha256 !== expectedArgsSha256
     ) {
-      return makeResult({
-        status: 'denied',
-        errorCode: 'TOOL_ARGS_SCHEMA_HASH_MISMATCH',
-        errorMessage: `Schema-filtered argument digest mismatch for tool "${call.canonicalName}"`,
-      })
+      return makeResult({ status: 'denied', errorCode: 'TOOL_ARGS_SCHEMA_HASH_MISMATCH', errorMessage: `Schema-filtered argument digest mismatch for tool "${call.canonicalName}"` })
     }
 
     // ── Gate 4..7: Register cancellable inFlight BEFORE Gate 4 approval (B08 composite key) ──

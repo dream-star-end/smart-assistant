@@ -3,11 +3,11 @@
  *
  * 按需经 React.lazy 懒加载，不进首屏主包：
  *   - 基于 Radix Popover 实现自动碰撞避让与 Portal 浮层，彻底告别窄屏裁切与溢出；
- *   - 提供 4 套与 `packages/gateway/src/swarmCommand.ts` 100% 对齐的预设剧本；
+ *   - 提供 7 套与 `packages/gateway/src/swarmCommand.ts` 100% 对齐的预设剧本；
  *   - 支持非受控与受控开合（<640px 移动端由 ComposerPlusMenu 触发打开）。
  */
 import * as RP from "@radix-ui/react-popover";
-import { BookOpenCheck, ChevronDown, Code2, FilePenLine, FlaskConical, Layers, Scale, X } from "lucide-react";
+import { BookOpenCheck, ChevronDown, Code2, FilePenLine, FlaskConical, Layers, Microscope, Scale, X } from "lucide-react";
 import { type CSSProperties, type RefObject, useState } from "react";
 import {
   SWARM_PLAYBOOK_PRESETS,
@@ -45,6 +45,8 @@ function presetIcon(id: SwarmPlaybookPreset["id"]) {
       return <FilePenLine size={14} strokeWidth={1.85} aria-hidden />;
     case "research-controlled-exp-loop":
       return <FlaskConical size={14} strokeWidth={1.85} aria-hidden />;
+    case "scientific-deep-audit":
+      return <Microscope size={14} strokeWidth={1.85} aria-hidden />;
   }
 }
 

@@ -126,6 +126,29 @@ export function applySwarmSnapshotBlock(
   return "applied";
 }
 
+const MAX_INTERRUPTED_ACTIVITY_CHARS = 48;
+
+export function formatInterruptedActivity(activity?: string): string {
+  const trimmed = activity?.trim() ?? "";
+  if (
+    !trimmed ||
+    trimmed === "待命" ||
+    trimmed === "已暂停" ||
+    trimmed === "已中断" ||
+    trimmed === "等待讨论板消息" ||
+    trimmed === "等待 @提及" ||
+    trimmed === "等待成员汇报"
+  ) {
+    return "已中断";
+  }
+  if (trimmed.startsWith("已中断")) return trimmed;
+  const capped =
+    trimmed.length > MAX_INTERRUPTED_ACTIVITY_CHARS
+      ? `${trimmed.slice(0, MAX_INTERRUPTED_ACTIVITY_CHARS - 1)}…`
+      : trimmed;
+  return `已中断（停于：${capped}）`;
+}
+
 export function finalizeSwarmMessageOnTurnEnd(
   m: ChatMessage,
   interrupted: boolean,
@@ -146,10 +169,14 @@ export function finalizeSwarmMessageOnTurnEnd(
     phase: nextPhase,
     revision: m._swarmSnapshot.revision + 1,
     updatedAt: Date.now(),
-    members: m._swarmSnapshot.members.map((member) => ({
-      ...member,
-      status: member.status === "killed" ? "killed" : "waiting",
-    })),
+    members: m._swarmSnapshot.members.map((member) => {
+      if (member.status === "killed") return { ...member, status: "killed" };
+      return {
+        ...member,
+        status: "waiting",
+        ...(interrupted ? { activity: formatInterruptedActivity(member.activity) } : {}),
+      };
+    }),
   };
   m._swarmSnapshot = settled;
   m.inputJson = {

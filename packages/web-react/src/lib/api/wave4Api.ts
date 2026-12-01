@@ -494,6 +494,7 @@ export interface SwarmSteerSuccess {
   text: string;
   mentions: string[];
   time: string;
+  deduplicated?: boolean;
   wakeDelivery?: SwarmWakeDelivery;
   wakeDetail?: string;
 }
@@ -507,6 +508,7 @@ export interface SwarmTerminateSuccess {
   alreadyKilled: boolean;
   noticeSeq?: number;
   time: string;
+  deduplicated?: boolean;
   wakeDelivery?: SwarmWakeDelivery;
   wakeDetail?: string;
 }
@@ -514,7 +516,7 @@ export interface SwarmTerminateSuccess {
 export async function sendSwarmSteer(
   auth: AuthSession,
   sessionId: string,
-  input: { target: string; message: string; channel?: string },
+  input: { target: string; message: string; channel?: string; idempotencyKey?: string },
 ): Promise<SwarmSteerSuccess> {
   return jsonOrThrow<SwarmSteerSuccess>(
     callWithRefresh(auth, (t) =>
@@ -524,12 +526,14 @@ export async function sendSwarmSteer(
         headers: {
           ...bearerHeaders(t),
           "content-type": "application/json",
+          ...(input.idempotencyKey ? { "Idempotency-Key": input.idempotencyKey } : {}),
         },
         body: JSON.stringify({
           action: "steer",
           target: input.target,
           message: input.message,
           ...(input.channel ? { channel: input.channel } : {}),
+          ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
         }),
       }),
     ),
@@ -566,7 +570,8 @@ export type SwarmPlaybookId =
   | "arch-deep-audit"
   | "multi-option-review"
   | "research-write-review-revise"
-  | "research-controlled-exp-loop";
+  | "research-controlled-exp-loop"
+  | "scientific-deep-audit";
 
 export interface SwarmPlaybookPreset {
   id: SwarmPlaybookId;
@@ -640,10 +645,26 @@ export const SWARM_PLAYBOOK_PRESETS: readonly SwarmPlaybookPreset[] = Object.fre
     defaultTaskHint: "请填写实验目标、锁定评测脚本路径、基线指标与核心假设",
     guardrailSummary: "严禁改动锁定评测与测试集，每轮单变量改动须经独立守护员复现核验",
   },
+  {
+    id: "scientific-deep-audit",
+    title: "科研深度审计（四层正交+反例法庭）",
+    category: "research",
+    categoryLabel: "科研深审",
+    summary: "净室确定性验证、物理/公式代码/影响面正交切片、跨家族强模盲审与机器反例法庭闭环。",
+    roles: [
+      "coordinator",
+      "cleanroom-verifier",
+      "physics-slice-auditor",
+      "math-code-parity-auditor",
+      "impact-regression-guard",
+    ],
+    defaultTaskHint: "请填写待深审论文/代码路径、核心公式范围与放行基线",
+    guardrailSummary: "全体审计员严格只读，零反例不立项，必过跨家族盲审与 oc-review --scientific-gate",
+  },
 ]);
 
 export function buildSwarmPlaybookDraft(preset: SwarmPlaybookPreset, existingText = ""): string {
-  const cleaned = existingText.replace(/^\/swarm(?:-playbook\s+\S+)?\s*/i, "").trim();
+  const cleaned = existingText.replace(/^\/swarm(?:-playbook(?:\s+\S+)?)?\s*/i, "").trim();
   const taskLine = cleaned || `[${preset.defaultTaskHint}]`;
   return [
     `/swarm-playbook ${preset.id} ${taskLine}`,

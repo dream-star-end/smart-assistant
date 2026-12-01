@@ -2,7 +2,7 @@
  * SwarmMemberProfileBar — Collapsible member telemetry & error dossier strip
  * rendered at the top of SwarmBoardDrawer's feed when a member is focused.
  */
-import type { SwarmMemberSnapshot } from "@openclaude/protocol/browser";
+import type { SwarmMemberSnapshot, SwarmPhase } from "@openclaude/protocol/browser";
 import {
   Activity,
   AlertTriangle,
@@ -25,23 +25,28 @@ import {
   humanizeSwarmModel,
   memberInitial,
   swarmMemberStyle,
+  swarmMemberVisualState,
   swarmRoleLabel,
-  swarmStatusLabel,
   swarmWorkspaceBadge,
 } from "./swarmUtils";
 
 export const SwarmMemberProfileBar = memo(function SwarmMemberProfileBar({
   member,
   activeSwarm,
+  phase,
+  stopRequested = false,
   onJumpSeq,
 }: {
   member: SwarmMemberSnapshot;
   activeSwarm: boolean;
+  phase?: SwarmPhase;
+  stopRequested?: boolean;
   onJumpSeq?: (seq: number) => void;
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const style = swarmMemberStyle(member.name, member.role);
-  const working = member.status === "working" && activeSwarm;
+  const effectivePhase: SwarmPhase = phase ?? (activeSwarm ? "running" : "completed");
+  const visual = swarmMemberVisualState(member, effectivePhase, stopRequested);
   const modelText = humanizeSwarmModel(member.model);
   const wsBadge = swarmWorkspaceBadge(member.workspace);
   const elapsedText = formatTelemetryDuration(member.elapsedMs);
@@ -65,14 +70,6 @@ export const SwarmMemberProfileBar = memo(function SwarmMemberProfileBar({
       ? member.thinkingTokens
       : 0;
 
-  const statusTone = member.failed
-    ? "danger"
-    : working
-      ? "accent"
-      : member.status === "killed"
-        ? "neutral"
-        : "success";
-
   return (
     <div
       data-testid="swarm-member-profile-bar"
@@ -91,8 +88,8 @@ export const SwarmMemberProfileBar = memo(function SwarmMemberProfileBar({
         <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-micro text-muted">
           {swarmRoleLabel(member.role)}
         </span>
-        <Badge tone={statusTone} size="sm" className="shrink-0">
-          {member.failed ? "异常" : swarmStatusLabel(member.status)}
+        <Badge tone={visual.badgeTone} size="sm" className="shrink-0">
+          {visual.statusLabel}
         </Badge>
         {modelText && (
           <span className="hidden min-w-0 items-center gap-1 truncate text-caption text-muted sm:inline-flex">

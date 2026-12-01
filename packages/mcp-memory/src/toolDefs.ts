@@ -880,6 +880,14 @@ export const REMOTE_SWARM_TOOLS = [
           enum: ['inherit', 'share', 'branch'],
           description: 'Workspace isolation mode for `add` (`share` / `branch` creates a git worktree).',
         },
+        read_only: {
+          type: 'boolean',
+          description: 'Spawn worker in strict read-only mode (forces `workspace: "inherit"` and blocks write/shell tools at the execution boundary).',
+        },
+        readOnly: {
+          type: 'boolean',
+          description: 'Alias for `read_only`.',
+        },
         model: { type: 'string', description: 'Optional model override (leave unset to inherit).' },
         n: { type: 'number', description: 'Optional homogeneous worker count (1-8) for `add`.' },
         tasks: {
@@ -905,17 +913,13 @@ export const REMOTE_SWARM_TOOLS = [
   },
   {
     name: 'post_message',
-    description: [
+    description:
       'Post a message to the shared Swarm message board. Use `@<name>` to wake a specific worker, `@all` to wake all active workers, or `@#<channel>` for channel broadcasts.',
-    ].join('\n'),
     inputSchema: {
       type: 'object',
       properties: {
         text: { type: 'string', description: 'Message content to post.' },
-        channel: {
-          type: 'string',
-          description: 'Optional existing channel name (defaults to `main`, or the worker\'s primary subscribed channel).',
-        },
+        channel: { type: 'string', description: 'Optional existing channel name (defaults to `main`, or the worker\'s primary subscribed channel).' },
       },
       required: ['text'],
     },
@@ -923,17 +927,15 @@ export const REMOTE_SWARM_TOOLS = [
   {
     name: 'read_board',
     description:
-      'Read messages from the shared Swarm message board, optionally filtering by `since` post id, `channel`, `limit`, or UTF-8 `max_bytes`.',
+      'Read messages from the shared Swarm message board by `since` cursor or exact `seqs` post IDs (up to 50, bounded to 32KB without advancing `last_read_seq`).',
     inputSchema: {
       type: 'object',
       properties: {
         since: { type: 'number', description: 'Only return posts with id > since.' },
+        seqs: { type: 'array', items: { type: 'number' }, maxItems: 50, description: 'Optional specific positive post seq IDs (up to 50) to fetch directly without advancing last_read_seq.' },
         channel: { type: 'string', description: 'Optional channel name filter (`*` for all channels).' },
         limit: { type: 'number', description: 'Maximum number of recent posts to return (default 50, max 200).' },
-        max_bytes: {
-          type: 'number',
-          description: 'Maximum UTF-8 byte budget for returned posts (default 32768, max 131072).',
-        },
+        max_bytes: { type: 'number', description: 'Maximum UTF-8 byte budget for returned posts (default 32768, max 131072).' },
       },
     },
   },
@@ -945,15 +947,9 @@ export const REMOTE_SWARM_TOOLS = [
       type: 'object',
       properties: {
         since: { type: 'number', description: 'Last seen board post id (default 0).' },
-        mentions_only: {
-          type: 'boolean',
-          description: 'Wake only on messages mentioning you (`@name`/`@all`/`@#channel`, default true). Pass false to wake on any post in subscribed channels.',
-        },
+        mentions_only: { type: 'boolean', description: 'Wake only on messages mentioning you (`@name`/`@all`/`@#channel`, default true). Pass false to wake on any post in subscribed channels.' },
         channel: { type: 'string', description: 'Optional channel name filter.' },
-        timeout_seconds: {
-          type: 'number',
-          description: 'Maximum seconds to wait (default 240, max 300).',
-        },
+        timeout_seconds: { type: 'number', description: 'Maximum seconds to wait (default 240, max 300).' },
       },
     },
   },

@@ -5,13 +5,20 @@
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { extractSwarmMentions } from '@openclaude/protocol'
+import type { SwarmMemoryGateOptions } from '../cgroupMemoryGuard.js'
 import { antigravityRoot } from '../engine/antigravityPlatform.js'
 import { GATEWAY_STALL_MONITOR_AGENT } from '../engine/swarmStallMonitor.js'
+import {
+  enforceCanonicalPlaybookPolicyFloor,
+  type TrustedSwarmPlaybookPolicy,
+} from '../engine/swarmPlaybookExpand.js'
+import type { RemoteSwarmBoardCache, RemoteSwarmRosterCache } from '../remoteSwarmCache.js'
 import type {
   BoardPostRecord,
   RemoteSwarmLocation,
   RosterFile,
   RosterMemberRecord,
+  RosterPlaybookPolicyRecord,
 } from '../remoteSwarmLocks.js'
 
 export const DEFAULT_MAX_PARALLEL_WORKERS = 0
@@ -26,6 +33,15 @@ export interface RemoteSwarmMcpContext {
   readonly callerToken: string
 }
 
+export interface RemoteSwarmWarmSessionProof {
+  readonly sessionKey: string
+  readonly model: string
+  readonly readOnly: boolean
+  readonly workspaceCwd: string
+  readonly operationId?: string
+  readonly generation?: string
+}
+
 export interface RemoteSwarmWorkerTurnInput {
   readonly coordinatorSessionKey: string
   readonly workerSessionKey: string
@@ -35,6 +51,10 @@ export interface RemoteSwarmWorkerTurnInput {
   readonly workerConversationId: string
   readonly parentAgentId: string
   readonly allowedToolsets?: readonly string[]
+  readonly readOnly?: boolean
+  readonly expectedWarmSession?: RemoteSwarmWarmSessionProof | null
+  readonly coldFallbackPrompt?: () => string
+  readonly allocateRotatedSession?: () => { workerSessionKey: string; callerToken: string }
   readonly callerToken: string
   readonly model: string
   readonly effort?: string
@@ -59,6 +79,7 @@ export interface RemoteSwarmTelemetryEvent {
 export interface RemoteSwarmWorkerTurnResult {
   readonly text: string
   readonly error?: string
+  readonly warmSession?: RemoteSwarmWarmSessionProof | null
   readonly inputTokens?: number
   readonly outputTokens?: number
   readonly cacheReadTokens?: number
@@ -70,12 +91,15 @@ export interface RemoteSwarmWorkerExecutor {
   releaseWorkerSession(
     workerSessionKey: string,
   ): Promise<{ released: boolean; state: string } | undefined> | Promise<void>
+  getActiveLaneScopeCount?: () => number
 }
 
 export interface WaiterResult {
   woke: boolean
   posts: BoardPostRecord[]
   headSeq: number
+  nextSince?: number
+  hasMore?: boolean
   reason: string
 }
 
@@ -85,16 +109,27 @@ export interface WaiterEntry {
   readonly mentionsOnly: boolean
   readonly channel?: string
   readonly resolve: (result: WaiterResult) => void
+  readonly reject: (err: unknown) => void
   readonly timer: NodeJS.Timeout
 }
 
 export interface WorkerRuntimeState {
   readonly name: string
   readonly sessionSlug: string
+  readonly pendingReleaseSessionKeys: Set<string>
   workerSessionKey: string
+  warmSessionKey: string
+  warmModel: string
+  warmSession: RemoteSwarmWarmSessionProof | null
+  activeTurnReadOnly: boolean
+  sessionEpoch: number
   turnSeq: number
+  lastConsumedSeq: number
+  lastOwnPostSeq: number
   running: boolean
+  inExecutorTurn: boolean
   pendingWake: boolean
+  pendingWakeSeq: number
   runGeneration: number
   abortController: AbortController | null
   runPromise: Promise<void> | null
@@ -111,6 +146,7 @@ export interface SwarmSessionState {
   workspaceCwd: string
   parentAgentId: string
   allowedToolsets?: readonly string[]
+  playbookPolicy?: TrustedSwarmPlaybookPolicy
   readonly workers: Map<string, WorkerRuntimeState>
   readonly waiters: Set<WaiterEntry>
   readonly recentWakeReceipts: Map<number, readonly string[]>
@@ -132,6 +168,10 @@ export interface RemoteSwarmOpsHost {
   readonly sessions: Map<string, SwarmSessionState>
   readonly maxParallelWorkers: number
   readonly slotQueue: Array<() => void>
+  readonly rosterCache: RemoteSwarmRosterCache
+  readonly boardCache: RemoteSwarmBoardCache
+  readonly memoryGateOpts?: SwarmMemoryGateOptions
+  readonly logWarn: (msg: string, fields?: Record<string, unknown>) => void
   getActiveWorkerSlots: () => number
   setActiveWorkerSlots: (n: number) => void
   getExecutor: () => RemoteSwarmWorkerExecutor | undefined
@@ -161,7 +201,9 @@ export interface RemoteSwarmOpsHost {
       channel?: string
       kind?: string
       control?: Record<string, unknown>
+      requestId?: string
       expectedGeneration?: number
+      onRecordedOffset?: (byteOffset: number) => void
     },
   ) => Promise<BoardPostRecord | null>
   notifyAfterBoardPost: (
@@ -174,6 +216,7 @@ export interface RemoteSwarmOpsHost {
     state: SwarmSessionState,
     workerName: string,
     expectedGeneration?: number,
+    triggerSeq?: number,
   ) => boolean
   checkIdleWaiters: (state: SwarmSessionState) => void
   killMemberInternal: (
@@ -219,14 +262,109 @@ export function trustedStallAlertTarget(post: BoardPostRecord): string | null {
   return null
 }
 
+export function isPolicyCoordinatorReadOnly(
+  policy: TrustedSwarmPlaybookPolicy | RosterPlaybookPolicyRecord | undefined,
+): boolean {
+  if (!policy) return false
+  if ('allWorkersReadOnly' in policy) {
+    return policy.coordinatorReadOnly === true
+  }
+  return policy.coordinator_read_only === true
+}
+
+export function isPolicyAllWorkersReadOnly(
+  policy: TrustedSwarmPlaybookPolicy | RosterPlaybookPolicyRecord | undefined,
+): boolean {
+  if (!policy) return false
+  if ('allWorkersReadOnly' in policy) {
+    return policy.allWorkersReadOnly === true || policy.readOnly === true
+  }
+  return policy.all_workers_read_only === true
+}
+
+export function serializeRosterPlaybookPolicy(
+  policy: TrustedSwarmPlaybookPolicy,
+): RosterPlaybookPolicyRecord {
+  return {
+    id: policy.playbookId,
+    ...(isPolicyCoordinatorReadOnly(policy) ? { coordinator_read_only: true } : {}),
+    ...(isPolicyAllWorkersReadOnly(policy) ? { all_workers_read_only: true } : {}),
+    ...(policy.readOnlyRoles.length > 0 ? { read_only_roles: [...policy.readOnlyRoles] } : {}),
+  }
+}
+
+export function hydrateRosterPlaybookPolicy(
+  raw: RosterPlaybookPolicyRecord | undefined,
+): TrustedSwarmPlaybookPolicy | undefined {
+  if (!raw) return undefined
+  const parsed: TrustedSwarmPlaybookPolicy = {
+    playbookId: raw.id,
+    ...(raw.coordinator_read_only === true ? { coordinatorReadOnly: true } : {}),
+    allWorkersReadOnly: raw.all_workers_read_only === true,
+    readOnlyRoles: raw.read_only_roles ?? [],
+  }
+  return (
+    enforceCanonicalPlaybookPolicyFloor(parsed) ?? {
+      playbookId: raw.id,
+      coordinatorReadOnly: true,
+      allWorkersReadOnly: true,
+      readOnlyRoles: raw.read_only_roles ?? [],
+    }
+  )
+}
+
+export function isMemberForcedReadOnlyByPolicy(
+  memberName: string,
+  policy: TrustedSwarmPlaybookPolicy | RosterPlaybookPolicyRecord | undefined,
+): boolean {
+  const lower = memberName.trim().toLowerCase()
+  if (!lower || lower === 'coordinator' || !policy) return false
+  if (isPolicyAllWorkersReadOnly(policy)) return true
+  const roles = 'readOnlyRoles' in policy ? policy.readOnlyRoles : (policy.read_only_roles ?? [])
+  for (const rawRole of roles) {
+    const r = rawRole.trim().toLowerCase()
+    if (!r) continue
+    if (lower === r) return true
+    if (lower.startsWith(`${r}-`) && /^\d+$/.test(lower.slice(r.length + 1))) return true
+  }
+  return false
+}
+
+export function isReadOnlySwarmRole(role: string | undefined): boolean {
+  const r = typeof role === 'string' ? role.trim().toLowerCase() : ''
+  return r === 'verifier' || r === 'narrator' || r === 'monitor'
+}
+
+export function isSwarmMemberEffectiveReadOnly(
+  memberName: string,
+  member: Pick<RosterMemberRecord, 'read_only' | 'role'> | undefined,
+  policy: TrustedSwarmPlaybookPolicy | RosterPlaybookPolicyRecord | undefined,
+): boolean {
+  if (memberName.trim().toLowerCase() === 'coordinator') {
+    return Boolean(member?.read_only) || isPolicyCoordinatorReadOnly(policy)
+  }
+  return (
+    Boolean(member?.read_only) ||
+    isReadOnlySwarmRole(member?.role) ||
+    isPolicyCoordinatorReadOnly(policy) ||
+    isMemberForcedReadOnlyByPolicy(memberName, policy)
+  )
+}
+
 export function memberMatchesMention(
   memberName: string,
   mention: string,
   memberChannels: string[],
   postChannel: string,
+  opts?: { exactMemberOnly?: boolean },
 ): boolean {
   const m = mention.toLowerCase()
   const lower = memberName.toLowerCase()
+  if (opts?.exactMemberOnly) {
+    void memberChannels
+    void postChannel
+    return Boolean(m) && m !== 'all' && !m.startsWith('#') && m === lower
+  }
   if (m === 'all' || m === lower) return true
   if (lower.startsWith(`${m}-`) && /^\d+$/.test(lower.slice(m.length + 1))) return true
   if (m.startsWith('#')) {
@@ -243,6 +381,21 @@ export function isAbortInterruptReason(signal: AbortSignal): boolean {
   return msg.startsWith('SWARM_INTERRUPTED:')
 }
 
+export function isBriefPostRecord(post: Pick<BoardPostRecord, 'kind'>): boolean {
+  return post.kind?.trim().toLowerCase() === 'brief'
+}
+
+/**
+ * B09 / R2-08: For `kind === "brief"` task-assignment posts, ONLY the first `@recipient` is an
+ * actionable mention target AND matches ONLY by exact case-insensitive member name (never shard prefix).
+ */
+export function extractEffectiveBoardMentions(
+  post: Pick<BoardPostRecord, 'text' | 'kind'>,
+): string[] {
+  const all = extractSwarmMentions(post.text)
+  return isBriefPostRecord(post) ? all.slice(0, 1) : all
+}
+
 export function isPostRelevantForWorker(
   post: BoardPostRecord,
   workerName: string,
@@ -252,10 +405,16 @@ export function isPostRelevantForWorker(
   const stallTarget = trustedStallAlertTarget(post)
   if (stallTarget !== null) return stallTarget === workerName.toLowerCase()
   const channels = member.channels ?? ['main']
-  const mentions = extractSwarmMentions(post.text)
-  if (mentions.some((m) => memberMatchesMention(workerName, m, channels, post.channel))) {
+  const isBrief = isBriefPostRecord(post)
+  const mentions = extractEffectiveBoardMentions(post)
+  if (
+    mentions.some((m) =>
+      memberMatchesMention(workerName, m, channels, post.channel, { exactMemberOnly: isBrief }),
+    )
+  ) {
     return true
   }
+  if (isBrief) return false
   return member.wake_mode === 'all' && (post.channel === 'main' || channels.includes(post.channel))
 }
 

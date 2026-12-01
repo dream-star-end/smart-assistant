@@ -23,9 +23,10 @@ import {
   settleSwarmSnapshotTerminal,
 } from '../antigravitySwarmWatcher.js'
 import {
-  cleanupKilledNativeSwarmWorktrees,
-  releaseSwarmSlotAfterBoundedReap,
-} from '../antigravitySwarmConcurrency.js'
+  cleanupKilledNativeSwarmWorktreesAsync,
+  reconcileAndCleanupNativeSwarmOnTurnEndAsync,
+} from '../antigravitySwarmAsyncCleanup.js'
+import { releaseSwarmSlotAfterBoundedReap } from '../antigravitySwarmConcurrency.js'
 import {
   ANTIGRAVITY_SWARM_DEADLOCKED_DETAIL,
   advanceAntigravityRouteHeartbeatCounters,
@@ -51,6 +52,7 @@ import {
   SHUTDOWN_FINAL_DRAIN_DEFAULT_MS,
   SHUTDOWN_GRACE_DEFAULT_MS,
   STDERR_MAX_CHARS,
+  type AntigravityTimingTestHooks,
   type TurnContext,
 } from './types.js'
 import {
@@ -101,7 +103,7 @@ export function emitSwarmSnapshot(
     ctx.swarmWatcher?.latestSnapshot() ??
     mergeSwarmSnapshots(ctx.lastEmittedSwarmSnapshot, snapshot) ??
     structuredClone(snapshot)
-  host.markActivity()
+  if (!ctx.swarmWatcher?.isStallSuppressedAllParked()) host.markActivity()
   const blockId = swarmBlockIdFor(ctx, snapshot.swarmId)
   if (ctx.swarmEventOrdinal === undefined) {
     ctx.swarmEventOrdinal = ctx.params.nextDurableEventOrdinal?.()
@@ -141,7 +143,8 @@ export function ensureSwarmWatcher(
       ...watcherHooks?.stallMonitor,
       onDiagnostic: (diag) => {
         watcherHooks?.stallMonitor?.onDiagnostic?.(diag)
-        log.info('antigravity_swarm_stall_diagnostic', {
+        const logFn = diag.kind === 'skipped_working' ? log.debug : log.info
+        logFn('antigravity_swarm_stall_diagnostic', {
           sessionKey: host.sessionKey, conversationId, kind: diag.kind, phase: diag.phase,
           headSeq: diag.headSeq, idleMs: diag.idleMs, alertCount: diag.alertCount,
           workingMembers: diag.workingMembers, waitingMembers: diag.waitingMembers,
@@ -163,7 +166,11 @@ export function ensureSwarmWatcher(
         brainDir, conversationId, sessionKey: host.sessionKey, alert,
         isAborted: () => ctx.terminal || ctx.abandoned || ctx.interrupted || ctx.procClosed,
         getWatcher: () => ctx.swarmWatcher,
-        wakeTarget: wakeHandler,
+        wakeTarget: async (wakeCtx) => {
+          const outcome = await wakeHandler(wakeCtx)
+          ctx.swarmWatcher?.recordStallAlertDelivery(alert, outcome.status)
+          return outcome
+        },
         injectDirective: host.injectSwarmDirective,
         log,
       })
@@ -171,6 +178,35 @@ export function ensureSwarmWatcher(
   })
   ctx.swarmWatcher = watcher
   watcher.start()
+}
+
+function resolveTerminalFinalSwarm(
+  ctx: TurnContext,
+  watcher: AntigravitySwarmWatcher | null,
+  phase: SwarmPhase,
+  readDisk: boolean,
+): SwarmSnapshot | null {
+  if (readDisk && watcher) {
+    const snap = watcher.stopAndReadFinal(phase)
+    ctx.workerUsageDelta = watcher.turnWorkerUsageDelta()
+    return snap
+  }
+  if (watcher) ctx.workerUsageDelta = watcher.turnWorkerUsageDelta()
+  watcher?.stop()
+  const hadActivity = (watcher?.hasTurnActivity() ?? false) || ctx.lastEmittedSwarmSnapshot !== null
+  const base = ctx.lastEmittedSwarmSnapshot ?? (hadActivity ? watcher?.latestSnapshot() ?? null : null)
+  return hadActivity && base ? settleSwarmSnapshotTerminal(base, phase) : null
+}
+
+function maybeAttachTurnEndSwarmCleanup(
+  ctx: TurnContext,
+  finalSwarm: SwarmSnapshot,
+  readDisk: boolean,
+): void {
+  if (!readDisk || ctx.params.readOnly === true) return
+  if (ctx.turnEndSwarmCleanup && ctx.turnEndSwarmCleanup.preservedDirtyWorktrees.length > 0) {
+    finalSwarm.preservedDirtyWorktrees = [...ctx.turnEndSwarmCleanup.preservedDirtyWorktrees]
+  }
 }
 
 export function commitTerminalSwarmBoard(
@@ -185,18 +221,9 @@ export function commitTerminalSwarmBoard(
   clearSwarmWake(ctx)
   const watcher = ctx.swarmWatcher
   ctx.swarmWatcher = null
-  let finalSwarm: SwarmSnapshot | null = null
-  if (opts.readDisk && watcher) {
-    finalSwarm = watcher.stopAndReadFinal(phase)
-    ctx.workerUsageDelta = watcher.turnWorkerUsageDelta()
-  } else {
-    if (watcher) ctx.workerUsageDelta = watcher.turnWorkerUsageDelta()
-    watcher?.stop()
-    const hadActivity = (watcher?.hasTurnActivity() ?? false) || ctx.lastEmittedSwarmSnapshot !== null
-    const base = ctx.lastEmittedSwarmSnapshot ?? (hadActivity ? watcher?.latestSnapshot() ?? null : null)
-    if (hadActivity && base) finalSwarm = settleSwarmSnapshotTerminal(base, phase)
-  }
+  const finalSwarm = resolveTerminalFinalSwarm(ctx, watcher, phase, opts.readDisk)
   if (!finalSwarm) return
+  maybeAttachTurnEndSwarmCleanup(ctx, finalSwarm, opts.readDisk)
   ctx.swarmCommitted = true
   ctx.lastEmittedSwarmSnapshot = structuredClone(finalSwarm)
   const swarmBlockId = swarmBlockIdFor(ctx, finalSwarm.swarmId)
@@ -272,44 +299,104 @@ export function ensureAntigravityKeepalive(ctx: TurnContext, host: AntigravityLi
   ctx.keepalive.unref()
 }
 
+export function reapAntigravityTurnProcessGroupBounded(
+  ctx: TurnContext,
+  hooks: AntigravityTimingTestHooks | null,
+  opts?: { naturalExitGraceMs?: number },
+): Promise<boolean> {
+  const release = ctx.releaseSwarmSlot
+  ctx.releaseSwarmSlot = null
+  const treeOpts = {
+    ...hooks?.reapTreeOpts,
+    ...(ctx.turnReapTag ? { turnReapTag: ctx.turnReapTag } : {}),
+  }
+  const settlementBudgetMs = hooks?.reapSettlementBudgetMs ?? 4_500
+  if (ctx.procClosed) ctx.reapAttemptedAfterClose = true
+  if (release) {
+    return releaseSwarmSlotAfterBoundedReap(ctx.proc, () => ctx.procClosed, release, {
+      naturalExitGraceMs: opts?.naturalExitGraceMs ?? 0,
+      termGraceMs: hooks?.reapTermGraceMs ?? 800,
+      killGraceMs: hooks?.reapKillGraceMs ?? 400,
+      initialReapBudgetMs: settlementBudgetMs,
+      ...(hooks?.maxDeferredSlotReleaseMs !== undefined
+        ? { maxDeferredReleaseMs: hooks.maxDeferredSlotReleaseMs }
+        : {}),
+      ...(hooks?.onForcedSwarmSlotRelease
+        ? { onForcedRelease: hooks.onForcedSwarmSlotRelease }
+        : {}),
+      snapshot: ctx.processTreeSnapshot,
+      treeOpts,
+    })
+  }
+  if (!ctx.proc) return Promise.resolve(!ctx.abandoned)
+  if (ctx.abandoned) return Promise.resolve(false)
+  return reapClosedTurnLingeringProcessGroup(ctx.proc, ctx.processTreeSnapshot, {
+    naturalExitGraceMs: opts?.naturalExitGraceMs ?? 0,
+    termGraceMs: hooks?.reapTermGraceMs ?? 300,
+    killGraceMs: hooks?.reapKillGraceMs ?? 300,
+    maxWaitMs: settlementBudgetMs,
+    turnReapTag: ctx.turnReapTag,
+    treeOpts,
+    isClosed: () => ctx.procClosed,
+  })
+}
+
 export function cleanupAntigravityTurnLaunch(
   ctx: TurnContext,
   sessionKey: string,
-  opts?: { persistSummaryCache?: boolean },
+  opts?: { persistSummaryCache?: boolean; timingHooks?: AntigravityTimingTestHooks | null },
 ): Promise<void> {
   stopSwarmWatcher(ctx)
-  const release = ctx.releaseSwarmSlot
-  ctx.releaseSwarmSlot = null
-  let reapDone: Promise<boolean> = Promise.resolve(true)
-  if (release) {
-    reapDone = releaseSwarmSlotAfterBoundedReap(ctx.proc, () => ctx.procClosed, release, {
-      naturalExitGraceMs: 0, snapshot: ctx.processTreeSnapshot, treeOpts: { turnReapTag: ctx.turnReapTag },
-    })
-  } else if (ctx.procClosed) {
-    reapDone = reapClosedTurnLingeringProcessGroup(ctx.proc, ctx.processTreeSnapshot, { turnReapTag: ctx.turnReapTag })
+  const hooks = opts?.timingHooks ?? null
+  let reapDone: Promise<boolean>
+  if (
+    !ctx.releaseSwarmSlot &&
+    ctx.reapConfirmed !== undefined &&
+    (ctx.reapAttemptedAfterClose || ctx.reapConfirmed === false)
+  ) {
+    reapDone = Promise.resolve(!ctx.abandoned && ctx.reapConfirmed)
+  } else {
+    reapDone = reapAntigravityTurnProcessGroupBounded(ctx, hooks, { naturalExitGraceMs: 0 })
   }
-  const finalizeReap = reapDone.then((reapedOk) => {
-    if (!reapedOk) {
-      log.warn('antigravity_process_tree_reap_incomplete', { sessionKey, turnReapTag: ctx.turnReapTag })
-    }
-  })
   ctx.toolBackfiller?.dispose()
   ctx.toolBackfiller = null
   ctx.releaseRelayTrace?.()
   ctx.releaseRelayTrace = null
   const projection = ctx.projection
-  if (!projection) return finalizeReap
   ctx.projection = null
-  if (ctx.params.readOnly !== true) {
-    cleanupKilledNativeSwarmWorktrees(
-      projection.sessionBrainDir,
-      ctx.conversationId ?? ctx.requestedConversationId,
-      ctx.workspaceCwd,
-    )
-  }
-  projection.revokeTurnTokens?.()
-  cleanupAntigravityLaunch(projection, opts)
-  return finalizeReap
+  projection?.revokeTurnTokens?.()
+  const convId = ctx.conversationId ?? ctx.requestedConversationId
+  const swarmCommitted = ctx.swarmCommitted
+  const workspaceCwd = ctx.workspaceCwd
+  const readOnly = ctx.params.readOnly === true
+  return reapDone
+    .catch(() => false)
+    .then(async (reapedOk) => {
+      if (!reapedOk) {
+        log.warn('antigravity_process_tree_reap_incomplete', { sessionKey, turnReapTag: ctx.turnReapTag })
+      }
+      if (!projection) return
+      const canSweepWorktrees =
+        reapedOk === true && (!ctx.proc || ctx.procClosed) && !ctx.abandoned && !readOnly
+      if (canSweepWorktrees && !ctx.turnEndSwarmCleanup?.allowRemoveApplied) {
+        ctx.reapConfirmed = true
+        const asyncOpts = {
+          allowRemove: true,
+          totalBudgetMs: hooks?.turnEndCleanupBudgetMs,
+          gitBin: hooks?.gitBin,
+        }
+        if (swarmCommitted) {
+          await reconcileAndCleanupNativeSwarmOnTurnEndAsync(
+            projection.sessionBrainDir, convId, workspaceCwd, asyncOpts,
+          )
+        } else {
+          await cleanupKilledNativeSwarmWorktreesAsync(
+            projection.sessionBrainDir, convId, workspaceCwd, asyncOpts,
+          )
+        }
+      }
+      cleanupAntigravityLaunch(projection, opts)
+    })
 }
 
 function maybePersistPromptState(ctx: TurnContext, sessionKey: string, persistSummaryCache: boolean): void {
@@ -348,7 +435,7 @@ async function closeAntigravityTurn(
     if (ctx.abandoned) return
     if (tail.trim()) handleAntigravityLine(ctx, tail.trim(), host)
     if (ctx.pendingResult) await settleAntigravityResult(ctx, host)
-    await awaitPendingTurnSettlement(ctx)
+    await awaitPendingTurnSettlement(ctx, host.getTimingHooks()?.reapSettlementBudgetMs ?? 5_000)
     if (!ctx.terminal && !ctx.settling) {
       const detail = ctx.errorDetail || ctx.stderr.trim() || `antigravity exited with code ${String(code)}`
       finishAntigravityError(ctx, detail, host)
@@ -362,7 +449,10 @@ async function closeAntigravityTurn(
       ctx.params.readOnly !== true &&
       ctx.deliveredSuccess && code === 0 && !ctx.interrupted && !ctx.abandoned && ctx.errorDetail === null
     maybePersistPromptState(ctx, host.sessionKey, persistSummaryCache)
-    await cleanupAntigravityTurnLaunch(ctx, host.sessionKey, { persistSummaryCache })
+    await cleanupAntigravityTurnLaunch(ctx, host.sessionKey, {
+      persistSummaryCache,
+      timingHooks: host.getTimingHooks(),
+    })
     ctx.resolveDrain?.()
     ctx.resolveDrain = null
     host.emitAdapterEvent('exit', { code, signal, crashed: !ctx.interrupted && code !== 0 })
@@ -419,7 +509,7 @@ export function spawnAntigravityChild(
   })
   proc.once('error', (err) => {
     stopAntigravityKeepalive(ctx)
-    void cleanupAntigravityTurnLaunch(ctx, host.sessionKey)
+    void cleanupAntigravityTurnLaunch(ctx, host.sessionKey, { timingHooks: host.getTimingHooks() })
     if (ctx.abandoned) return
     if (!ctx.terminal) finishAntigravityError(ctx, String(err), host)
     host.emitAdapterEvent('error', err)
@@ -468,27 +558,23 @@ export async function terminateDeadlockedAntigravitySwarm(
   if (!ctx.terminal && !ctx.abandoned) abandonAntigravityTurn(ctx, ctx.proc, ctx.errorDetail, host)
 }
 
-export function forceEndAntigravityTurn(ctx: TurnContext, _host: AntigravityLifecycleHost): void {
+export function forceEndAntigravityTurn(ctx: TurnContext, host: AntigravityLifecycleHost): void {
   stopAntigravityKeepalive(ctx)
   commitTerminalSwarmBoard(ctx, ctx.interrupted ? 'interrupted' : 'error', { emitEvent: false, readDisk: false })
-  const release = ctx.releaseSwarmSlot
-  ctx.releaseSwarmSlot = null
-  const treeOpts = { turnReapTag: ctx.turnReapTag }
+  const hooks = host.getTimingHooks()
   if (ctx.terminal) {
-    void releaseSwarmSlotAfterBoundedReap(ctx.proc, () => ctx.procClosed, release, {
-      naturalExitGraceMs: 150, snapshot: ctx.processTreeSnapshot, treeOpts,
-    })
+    if (ctx.releaseSwarmSlot) {
+      void reapAntigravityTurnProcessGroupBounded(ctx, hooks, { naturalExitGraceMs: 150 })
+    }
     return
   }
   ctx.deliveredSuccess = false
   ctx.terminal = true
   if (ctx.proc && !ctx.procClosed) {
-    void killProcessTreeAsync(ctx.proc, 'SIGTERM', { snapshot: ctx.processTreeSnapshot, turnReapTag: ctx.turnReapTag })
+    void killProcessTreeAsync(ctx.proc, 'SIGTERM', { ...hooks?.reapTreeOpts, snapshot: ctx.processTreeSnapshot, turnReapTag: ctx.turnReapTag })
       .then((s) => { ctx.processTreeSnapshot = s })
   }
-  void releaseSwarmSlotAfterBoundedReap(ctx.proc, () => ctx.procClosed, release, {
-    naturalExitGraceMs: 0, snapshot: ctx.processTreeSnapshot, treeOpts,
-  })
+  void reapAntigravityTurnProcessGroupBounded(ctx, hooks, { naturalExitGraceMs: 0 })
   ctx.resolveSummary(null)
 }
 
@@ -501,7 +587,7 @@ export function interruptAntigravityTurn(
   if (!ctx.proc) {
     ctx.interruptReason ??= reason
     ctx.interrupted = true
-    void cleanupAntigravityTurnLaunch(ctx, host.sessionKey)
+    void cleanupAntigravityTurnLaunch(ctx, host.sessionKey, { timingHooks: host.getTimingHooks() })
     finishAntigravityTurn(ctx, 0, host)
     ctx.resolveDrain?.()
     ctx.resolveDrain = null
@@ -573,7 +659,7 @@ export function abandonAntigravityTurn(
   ctx.deliveredSuccess = false
   ctx.abandoned = true
   commitTerminalSwarmBoard(ctx, ctx.interrupted ? 'interrupted' : 'error', { emitEvent: !ctx.terminal, readDisk: false })
-  void cleanupAntigravityTurnLaunch(ctx, host.sessionKey)
+  void cleanupAntigravityTurnLaunch(ctx, host.sessionKey, { timingHooks: host.getTimingHooks() })
   if (proc) detachChildStdio(proc)
   if (!ctx.terminal) finishAntigravityError(ctx, detail, host)
   ctx.resolveDrain?.()

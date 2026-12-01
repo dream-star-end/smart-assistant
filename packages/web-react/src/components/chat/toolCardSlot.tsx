@@ -33,6 +33,8 @@ export function ToolCardSlot({ message, tokenUsage }: ToolCardProps) {
         cardId={(message as ChatMessage).id}
         blockId={(message as ChatMessage).blockId}
         onOpenBoard={toolActions.onOpenSwarmBoard}
+        swarmMode={toolActions.swarmMode}
+        onExitSwarmMode={toolActions.onExitSwarmMode}
       />
     );
   }

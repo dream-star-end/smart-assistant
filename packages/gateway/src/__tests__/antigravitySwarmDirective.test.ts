@@ -317,7 +317,7 @@ test('OCV5-852 P0-3/P2-2: dual @monitor/@narrator ban, @all [done] prohibition, 
     assert.ok(resumed.text.includes('@all [done]'))
     assert.ok(resumed.text.length < fresh.text.length * 0.6, 'resumed swarm directive must be significantly deduplicated')
 
-    // 2. /swarm-playbook slash command activates swarm mode cleanly
+    // 2. /swarm-playbook slash command activates swarm mode and expands matching playbook SOP
     const viaPlaybook = applyAntigravitySwarmTurnDirective({
       finalText: '/swarm-playbook arch-audit 检查权限边界',
       rawUserText: '/swarm-playbook arch-audit 检查权限边界',
@@ -328,7 +328,8 @@ test('OCV5-852 P0-3/P2-2: dual @monitor/@narrator ban, @all [done] prohibition, 
     })
     assert.equal(viaPlaybook.mode, 'on')
     assert.equal(viaPlaybook.viaSlash, true)
-    assert.ok(viaPlaybook.text.includes('arch-audit 检查权限边界'))
+    assert.ok(viaPlaybook.text.includes('【Swarm 剧本：架构深度体检 (arch-deep-audit)】'))
+    assert.ok(viaPlaybook.text.includes('目标任务：检查权限边界'))
     assert.ok(!viaPlaybook.text.includes('/swarm-playbook'))
 
     // 3. listLiveAntigravitySwarmMonitors detects both monitor and narrator legacy members
@@ -1268,12 +1269,16 @@ test('OCV5-894: decentralized swarm directives enforce P2P handoff, #seq citatio
   assert.ok(localFresh.text.includes('唤醒门铃而非抄送（CC）'))
   assert.ok(localFresh.text.includes('#seq'))
   assert.ok(localFresh.text.includes('fork:"coordinator"'))
-  assert.ok(localFresh.text.includes('#channel'))
+  assert.ok(localFresh.text.includes('status|models|add|model|kill|title'))
+  assert.ok(!localFresh.text.includes('op:"create"'), 'local native swarm must NOT instruct unsupported channel op:create')
   assert.ok(localFresh.text.includes('integrator'))
   assert.ok(localFresh.text.includes('oc-memory'))
   assert.ok(localFresh.text.includes('skill-search'))
   assert.ok(localFresh.text.includes('NotificationTimeoutSeconds'))
   assert.ok(localFresh.text.includes('显式分层'))
+  assert.ok(localFresh.text.includes('≤1,500'))
+  assert.ok(localFresh.text.includes('<3'))
+  assert.ok(localFresh.text.includes('gemini-4-hydrogen-medium'))
 
   const localResumed = applyAntigravitySwarmTurnDirective({
     finalText: '继续下一阶段',
@@ -1288,6 +1293,8 @@ test('OCV5-894: decentralized swarm directives enforce P2P handoff, #seq citatio
   assert.ok(localResumed.text.includes('#seq'))
   assert.ok(localResumed.text.includes('integrator'))
   assert.ok(localResumed.text.includes('oc-memory'))
+  assert.ok(localResumed.text.includes('≤1,500'))
+  assert.ok(localResumed.text.includes('<3'))
   assert.ok(
     localResumed.text.length < localFresh.text.length * 0.6,
     `resumed directive (${localResumed.text.length}) must stay < 60% of fresh (${localFresh.text.length})`,
@@ -1304,13 +1311,129 @@ test('OCV5-894: decentralized swarm directives enforce P2P handoff, #seq citatio
   assert.ok(remoteFresh.text.includes('若任务可拆分为 2 个及以上'))
   assert.ok(remoteFresh.text.includes('P2P 交接'))
   assert.ok(remoteFresh.text.includes('#seq'))
+  assert.ok(remoteFresh.text.includes('#channel'))
   assert.ok(remoteFresh.text.includes('自包含 `brief`'))
   assert.ok(!remoteFresh.text.includes('fork:"coordinator"'), 'remote swarm must not promise unsupported context fork')
   assert.ok(remoteFresh.text.includes('integrator'))
+  assert.ok(remoteFresh.text.includes('≤1,500'))
 
   assert.ok(ANTIGRAVITY_PREAMBLE.includes('peer-to-peer'))
   assert.ok(ANTIGRAVITY_PREAMBLE.includes('#seq'))
   assert.ok(ANTIGRAVITY_PREAMBLE.includes('integrator'))
   assert.ok(ANTIGRAVITY_PREAMBLE.includes('oc-memory'))
   assert.ok(ANTIGRAVITY_PREAMBLE.includes('NotificationTimeoutSeconds'))
+  assert.ok(ANTIGRAVITY_PREAMBLE.includes('status|models|add|model|kill|title'))
+  assert.ok(ANTIGRAVITY_PREAMBLE.includes('<= 1,500'))
+  assert.ok(ANTIGRAVITY_PREAMBLE.includes('<3'))
+})
+
+test('OCV5-945: /swarm-playbook expands all 7 backend playbooks end-to-end (incl. scientific-deep-audit & attachments) and adapts local vs remote #channel', async () => {
+  const { listSwarmPlaybooks } = await import('../swarmCommand.js')
+  const templates = listSwarmPlaybooks()
+  assert.equal(templates.length, 7)
+
+  for (const tpl of templates) {
+    const rawCmd = `/swarm-playbook ${tpl.id} 执行专项验证任务`
+    const localExpanded = applyAntigravitySwarmTurnDirective({
+      finalText: rawCmd,
+      rawUserText: rawCmd,
+      isAntigravityTurn: true,
+      isRemoteAntigravity: false,
+      swarmMode: false,
+      hasHistoricalSwarm: false,
+    })
+    assert.equal(localExpanded.mode, 'on')
+    assert.ok(localExpanded.text.includes(`【Swarm 剧本：${tpl.title} (${tpl.id})】`))
+    assert.ok(localExpanded.text.includes('目标任务：执行专项验证任务'))
+    assert.ok(localExpanded.text.includes('角色编排：'))
+    assert.ok(localExpanded.text.includes('执行流程：'))
+    assert.ok(localExpanded.text.includes('严禁调用本地不支持的 `swarm{action:"channel"}`'))
+    assert.ok(!localExpanded.text.includes('\n频道规划：\n'))
+
+    const remoteExpanded = applyAntigravitySwarmTurnDirective({
+      finalText: rawCmd,
+      rawUserText: rawCmd,
+      isAntigravityTurn: true,
+      isRemoteAntigravity: true,
+      swarmMode: false,
+      hasHistoricalSwarm: false,
+    })
+    assert.equal(remoteExpanded.mode, 'on')
+    assert.ok(remoteExpanded.text.includes(`【Swarm 剧本：${tpl.title} (${tpl.id})】`))
+    assert.ok(remoteExpanded.text.includes('频道规划（远端蜂群可用'))
+    assert.ok(remoteExpanded.text.includes('- #main:'))
+    assert.ok(!remoteExpanded.text.includes('fork:"coordinator"'))
+  }
+
+  // Attachment-bearing turn (`rawUserText\n\n---\n...`) expands scientific-deep-audit while preserving attachment block
+  const rawWithDoc = '/swarm-playbook scientific-deep-audit 审查本文量纲与仿真代码等价性'
+  const finalWithDoc = `${rawWithDoc}\n\n---\n**用户上传的文档**:\`manuscript.docx\`\n_预解析正文片段_`
+  const sciWithDoc = applyAntigravitySwarmTurnDirective({
+    finalText: finalWithDoc,
+    rawUserText: rawWithDoc,
+    isAntigravityTurn: true,
+    isRemoteAntigravity: false,
+    swarmMode: true,
+    hasHistoricalSwarm: false,
+  })
+  assert.ok(sciWithDoc.text.includes('【Swarm 剧本：零硬伤科研深审（四层正交+反例法庭） (scientific-deep-audit)】'))
+  assert.ok(sciWithDoc.text.includes('cleanroom-verifier'))
+  assert.ok(sciWithDoc.text.includes('**用户上传的文档**:`manuscript.docx`'))
+
+  // fork:"coordinator" ghost swarm directory does NOT trigger false historical swarm detection
+  const root = await mkdtemp(path.join(tmpdir(), 'oc-swarm-945-ghost-dir-'))
+  try {
+    const sessionKey = 'agent:main:webchat:dm:ghost-filter-945'
+    const brainDir = antigravitySessionBrainDir(root, sessionKey)
+    const coordConv = 'aaaaaaaa-1111-4111-8111-111111111111'
+    const workerGhostConv = 'bbbbbbbb-2222-4222-8222-222222222222'
+    await mkdir(path.join(brainDir, coordConv, '.system_generated', 'swarm'), { recursive: true })
+    await mkdir(path.join(brainDir, workerGhostConv, '.system_generated', 'swarm'), { recursive: true })
+    await writeFile(
+      path.join(brainDir, coordConv, '.system_generated', 'swarm', 'members.json'),
+      JSON.stringify({
+        swarm_id: coordConv,
+        title: 'Parent Swarm',
+        members: {
+          coordinator: { conversation_id: coordConv, role: 'coordinator', killed: false },
+          'forked-worker': { conversation_id: workerGhostConv, role: 'worker', killed: false },
+        },
+      }),
+    )
+    await writeFile(
+      path.join(brainDir, workerGhostConv, '.system_generated', 'swarm', 'members.json'),
+      JSON.stringify({
+        swarm_id: workerGhostConv,
+        title: 'Cloned Ghost Swarm',
+        members: {
+          coordinator: { conversation_id: coordConv, role: 'coordinator', killed: false },
+          monitor: { role: 'monitor', killed: false },
+        },
+      }),
+    )
+    assert.equal(
+      hasHistoricalAntigravitySwarm({ sessionKey, isRemote: false, conversationId: coordConv, antigravityRootDir: root }),
+      true,
+    )
+    assert.equal(
+      hasHistoricalAntigravitySwarm({
+        sessionKey,
+        isRemote: false,
+        conversationId: workerGhostConv,
+        antigravityRootDir: root,
+      }),
+      false,
+    )
+    assert.deepEqual(
+      listLiveAntigravitySwarmMonitors({
+        sessionKey,
+        isRemote: false,
+        conversationId: workerGhostConv,
+        antigravityRootDir: root,
+      }),
+      [],
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

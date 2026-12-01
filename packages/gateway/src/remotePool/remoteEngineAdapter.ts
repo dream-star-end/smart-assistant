@@ -499,17 +499,13 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
             swarmWatcher?.rollbackStallAlert(alert)
             return
           }
-          try {
-            const posted = runtime.postGatewayStallAlert(sessionKeyForSwarm, alert)
-            if (posted) {
-              swarmWatcher?.kick()
-            } else {
-              swarmWatcher?.rollbackStallAlert(alert)
-            }
-          } catch {
-            // Roll back alert budget on `.board.lock` contention so transient lock busy never wastes 1/3 quota.
-            swarmWatcher?.rollbackStallAlert(alert)
-          }
+          void runtime.postGatewayStallAlert(sessionKeyForSwarm, alert).then(
+            (posted) => {
+              if (!posted) swarmWatcher?.rollbackStallAlert(alert)
+              else if (!finalized && !userCancelled && interruptReason === null) swarmWatcher?.kick()
+            },
+            () => swarmWatcher?.rollbackStallAlert(alert),
+          )
         },
       })
       swarmWatcher.start()

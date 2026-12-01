@@ -15,9 +15,15 @@ import {
   restoreRejectedNoticeMetadata,
   validRecoveryRejectedNotices,
 } from "../socketRecoveryHelpers";
-import { normalizeRetiredRouting } from "./pureHelpers";
+import {
+  exactUserReplayPayload,
+  messageAttemptIdempotencyKey,
+  normalizeRetiredRouting,
+  routingWireFields,
+} from "./pureHelpers";
 import {
   RECOVERY_DECISION_GRACE_MS,
+  type OfflineItem,
   type PendingRecoveryErrorEntry,
   type SocketCtx,
 } from "./types";
@@ -66,11 +72,12 @@ function stripExpandedAndPaintTransientFields(messages: ChatMessage[]): ChatMess
       return clean;
     });
   }
-  if (result.some((message) => message._firstTextPaintProbe !== undefined)) {
+  if (result.some((message) => message._firstTextPaintProbe !== undefined || message._steerClaimed !== undefined)) {
     result = result.map((message) => {
-      if (message._firstTextPaintProbe === undefined) return message;
-      const { _firstTextPaintProbe: _probe, ...clean } = message;
+      if (message._firstTextPaintProbe === undefined && message._steerClaimed === undefined) return message;
+      const { _firstTextPaintProbe: _probe, _steerClaimed: _claimed, ...clean } = message;
       void _probe;
+      void _claimed;
       return clean;
     });
   }
@@ -154,6 +161,62 @@ export function buildStoredSessionPostDecisionFields(
   };
 }
 
+function nonEmptySteerKey(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function collectStoredSteerKeys(
+  stored: StoredSession,
+  storedRows: readonly ChatMessage[],
+): Map<string, string> {
+  const settledIds = new Set(
+    Array.isArray(stored._settledDispatchMsgIds) ? stored._settledDispatchMsgIds : [],
+  );
+  const byMsgId = new Map<string, string>();
+  for (const row of storedRows) {
+    if (row && settledIds.has(row.id)) continue;
+    const key = row?.role === "user" && isClientMessageId(row.id) ? nonEmptySteerKey(row._steerPendingKey) : undefined;
+    if (key) byMsgId.set(row.id, key);
+  }
+  const pendingList = Array.isArray(stored._pendingDispatches) ? stored._pendingDispatches : [];
+  for (const item of pendingList) {
+    if (item && settledIds.has(item.msgId)) continue;
+    const key = item && isClientMessageId(item.msgId) ? nonEmptySteerKey(item._steerPendingKey) : undefined;
+    if (key) byMsgId.set(item.msgId, key);
+  }
+  return byMsgId;
+}
+
+function mergeStoredSteerKeysIntoExisting(
+  ctx: SocketCtx,
+  existing: ChatSession,
+  steerKeysByMsgId: ReadonlyMap<string, string>,
+): boolean {
+  if (steerKeysByMsgId.size === 0) return false;
+  let changed = false;
+  for (const row of existing.messages) {
+    const sk = steerKeysByMsgId.get(row.id);
+    if (row.role === "user" && sk && row._steerPendingKey !== sk) {
+      row._steerPendingKey = sk;
+      changed = true;
+    }
+  }
+  for (const item of ctx.offlineQueue) {
+    const sk = steerKeysByMsgId.get(item.msgId);
+    if (item.sessId === existing.id && sk && item._steerPendingKey !== sk) {
+      item._steerPendingKey = sk;
+      changed = true;
+    }
+  }
+  if (!existing._dispatchPaused) {
+    existing._dispatchPaused = true;
+    changed = true;
+  }
+  return changed;
+}
+
 function mergeStoredIntoExistingSession(
   ctx: SocketCtx,
   existing: ChatSession,
@@ -189,6 +252,9 @@ function mergeStoredIntoExistingSession(
       row._automaticRecoveryAttempted = true;
       changed = true;
     }
+  }
+  if (mergeStoredSteerKeysIntoExisting(ctx, existing, collectStoredSteerKeys(stored, storedRows))) {
+    changed = true;
   }
   const hydratedControls = hydrateStoredControls(
     existing,
@@ -366,6 +432,96 @@ export function restoreDeferredTerminalErrorFromStored(
   });
 }
 
+function reconstructSteerPendingOfflineItem(
+  sess: ChatSession,
+  user: ChatMessage,
+  steerPendingKey: string,
+): OfflineItem {
+  const replay = exactUserReplayPayload(user);
+  const routing = normalizeRetiredRouting(user._routing ?? sess._lastRouting);
+  const attempt =
+    typeof user._sendAttempt === "number" && Number.isSafeInteger(user._sendAttempt) && user._sendAttempt >= 0
+      ? user._sendAttempt
+      : 0;
+  const ts = Number.isFinite(user.ts) ? user.ts : Date.now();
+  return {
+    sessId: sess.id,
+    msgId: user.id,
+    enqueuedAt: ts,
+    state: "queued",
+    _steerPendingKey: steerPendingKey,
+    payload: {
+      type: "inbound.message",
+      idempotencyKey: messageAttemptIdempotencyKey(user.id, attempt),
+      clientMessageId: user.id,
+      channel: "webchat",
+      peer: { id: sess.id, kind: "dm" },
+      agentId: sess.agentId || "main",
+      content: {
+        text: replay.text,
+        ...(replay.displayText !== undefined ? { displayText: replay.displayText } : {}),
+        ...(replay.media ? { media: replay.media } : {}),
+        ...(replay.imageEdit ? { imageEdit: replay.imageEdit } : {}),
+        ...(replay.replyTo ? { replyTo: replay.replyTo } : {}),
+      },
+      ...(replay.replyTo ? { replyToId: replay.replyTo.messageId } : {}),
+      ...routingWireFields(routing, true),
+      ts,
+    },
+  };
+}
+
+function enqueueStoredPendingForSession(
+  ctx: SocketCtx,
+  s: ChatSession,
+  storedPending: readonly StoredPendingDispatch[],
+  settledMsgIds: ReadonlySet<string>,
+): { hasSteerPending: boolean; prunedSettledSteer: boolean } {
+  const enqueuedIds = new Set<string>();
+  let hasSteerPending = false;
+  let prunedSettledSteer = false;
+  if (settledMsgIds.size > 0) {
+    const beforeLen = s.messages.length;
+    s.messages = s.messages.filter(
+      (m) => !(m.role === "user" && settledMsgIds.has(m.id) && Boolean(nonEmptySteerKey(m._steerPendingKey))),
+    );
+    prunedSettledSteer = s.messages.length !== beforeLen;
+  }
+  for (const pending of storedPending) {
+    if (settledMsgIds.has(pending.msgId)) continue;
+    const user = s.messages.find((message) => message.role === "user" && message.id === pending.msgId);
+    const steerPendingKey =
+      nonEmptySteerKey(pending._steerPendingKey) ?? nonEmptySteerKey(user?._steerPendingKey);
+    if (steerPendingKey) hasSteerPending = true;
+    ctx.offlineQueue.push({
+      sessId: s.id,
+      payload: pending.payload,
+      msgId: pending.msgId,
+      enqueuedAt: Number.isFinite(pending.enqueuedAt) ? pending.enqueuedAt : pending.payload.ts,
+      state: "queued",
+      ...(steerPendingKey ? { _steerPendingKey: steerPendingKey } : {}),
+    });
+    enqueuedIds.add(pending.msgId);
+    if (user) {
+      user.status = "queued";
+      if (steerPendingKey) user._steerPendingKey = steerPendingKey;
+    }
+  }
+  for (const user of s.messages) {
+    if (settledMsgIds.has(user.id)) continue;
+    const steerKey =
+      user.role === "user" && user.status === "queued" && isClientMessageId(user.id) && !enqueuedIds.has(user.id)
+        ? nonEmptySteerKey(user._steerPendingKey)
+        : undefined;
+    if (!steerKey) continue;
+    user._steerPendingKey = steerKey;
+    hasSteerPending = true;
+    ctx.offlineQueue.push(reconstructSteerPendingOfflineItem(s, user, steerKey));
+    enqueuedIds.add(user.id);
+  }
+  return { hasSteerPending, prunedSettledSteer };
+}
+
 export function loadStoredSessionIntoSocket(ctx: SocketCtx, stored: StoredSession): void {
   if (!stored?.id) return;
   const existing = ctx.sessions.get(stored.id);
@@ -381,23 +537,16 @@ export function loadStoredSessionIntoSocket(ctx: SocketCtx, stored: StoredSessio
   });
   s.messages = sanitizeStoredMessagesOnLoad(stored.messages);
   const storedPending = extractValidStoredDispatches(stored);
+  const settledIds = new Set(Array.isArray(stored._settledDispatchMsgIds) ? stored._settledDispatchMsgIds : []);
   const restoredExactInFlight =
     storedPending.length === 0 &&
     stored._sendingInFlight === true &&
     isClientMessageId(stored._activeClientMessageId);
   applyStoredCursorsAndInFlight(s, stored, restoredExactInFlight);
   applyStoredFencesAndRouting(s, stored);
-  for (const pending of storedPending) {
-    ctx.offlineQueue.push({
-      sessId: stored.id,
-      payload: pending.payload,
-      msgId: pending.msgId,
-      enqueuedAt: Number.isFinite(pending.enqueuedAt) ? pending.enqueuedAt : pending.payload.ts,
-      state: "queued",
-    });
-    const user = s.messages.find((message) => message.role === "user" && message.id === pending.msgId);
-    if (user) user.status = "queued";
-  }
+  const { hasSteerPending, prunedSettledSteer } = enqueueStoredPendingForSession(ctx, s, storedPending, settledIds);
+  if (hasSteerPending) s._dispatchPaused = true;
+  else if (prunedSettledSteer && storedPending.length === 0) s._dispatchPaused = false;
   ctx.offlineQueue.sort((a, b) => a.enqueuedAt - b.enqueuedAt);
   rebuildIndexes(s);
   normalizeDelegateCards(s);
@@ -414,7 +563,7 @@ export function loadStoredSessionIntoSocket(ctx: SocketCtx, stored: StoredSessio
   hydrateStoredControls(s, stored._pendingControls, isSettledPermissionRequestId, (item) =>
     ctx.enqueueControl(item, true),
   );
-  if (repairedStoredOrder) ctx.deps.persistSession?.(stored.id);
+  if (repairedStoredOrder) void ctx.deps.persistSession?.(stored.id);
   if (restoredExactInFlight) ctx.armSnapshotWatchdog();
   if (storedPending.length > 0 && !s._dispatchPaused) ctx.kickDispatchPump();
   ctx.scheduleNotify();
@@ -434,10 +583,18 @@ export function removeSessionState(ctx: SocketCtx, sessId: string): void {
   ctx.serverSessionEnsured.delete(sessId);
   ctx.serverSessionInflight.delete(sessId);
   ctx.dispatchSlots.delete(sessId);
+  for (const [claimKey, claimed] of ctx.claimedSteerDispatches.entries()) {
+    if (claimed.sessId === sessId) {
+      ctx.claimedSteerDispatches.delete(claimKey);
+      void ctx.deps.deletePendingDispatch?.(sessId, claimed.msgId, { terminal: true }).catch((err) => {
+        void err;
+      });
+    }
+  }
   const removed = ctx.offlineQueue.filter((item) => item.sessId === sessId);
   ctx.offlineQueue = ctx.offlineQueue.filter((item) => item.sessId !== sessId);
   for (const item of removed) {
-    void ctx.deps.deletePendingDispatch?.(sessId, item.msgId).catch((err) => {
+    void ctx.deps.deletePendingDispatch?.(sessId, item.msgId, { terminal: true }).catch((err) => {
       void err;
     });
   }
@@ -485,6 +642,7 @@ export function resetAllSessionsState(ctx: SocketCtx): void {
   ctx.serverSessionEnsured.clear();
   ctx.serverSessionInflight.clear();
   ctx.dispatchSlots.clear();
+  ctx.claimedSteerDispatches.clear();
   ctx.offlineQueue = [];
   ctx.controlQueue = [];
   ctx.pendingRepoBind.clear();

@@ -8228,7 +8228,11 @@ describe("ChatSocket safeWsSend backpressure (§2) + offline enqueue (§10)", ()
       peer: { id: "s1", kind: "dm" },
       clientMessageId: user.id,
     }) });
-    expect(deletePendingDispatch).toHaveBeenCalledWith("s1", user.id);
+    expect(deletePendingDispatch).toHaveBeenCalledWith(
+      "s1",
+      user.id,
+      expect.objectContaining({ attempt: 0, idempotencyKey: `web:${user.id}:0` }),
+    );
     expect(user.status).toBe("sent");
     expect(sock.sessions.get("s1")?._sendingInFlight).toBe(true);
   });
