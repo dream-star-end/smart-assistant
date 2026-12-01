@@ -10717,6 +10717,196 @@ describe("ChatSocket 4509 fast first reconnect & anti-storm backoff (OCV5-854)",
     });
     sock.stop();
   });
+
+  test("cutover-fence 拒帧(CUTOVER_FENCING_RETRY_LATER) + 4509：0 红卡、0 遥测上报，600ms 重连后按原 clientMessageId 静默重发恰好 1 次", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+    const reportProblemCard = vi.fn();
+    const reportClientError = vi.fn();
+    const sock = makeSocket({ reportProblemCard, reportClientError });
+    sock.setGateReady(true);
+    const ws1 = FakeWS.instances.at(-1)!;
+    ws1.open();
+
+    sock.ensureSession("s-cutover-fence", "main");
+    await sock.sendMessage({ sessId: "s-cutover-fence", agentId: "main", text: "hi across cutover" });
+    await vi.waitFor(() =>
+      expect(ws1.sent.some((raw) => JSON.parse(raw).type === "inbound.message")).toBe(true),
+    );
+    const firstMsg = ws1.sent.map((raw) => JSON.parse(raw)).find((f) => f.type === "inbound.message");
+    expect(firstMsg).toBeTruthy();
+
+    // 旧槽命中 cutover-fence：先发 CUTOVER_FENCING_RETRY_LATER 帧，再紧跟 close(4509)
+    ws1.onmessage?.({
+      data: JSON.stringify({
+        type: "error",
+        code: "CUTOVER_FENCING_RETRY_LATER",
+        message: "master cutover fencing; retry on new slot",
+        retryable: true,
+        peer: { id: "s-cutover-fence", kind: "dm" },
+        clientMessageId: firstMsg.clientMessageId,
+      }),
+    });
+    ws1.close(4509, "server_restart");
+
+    // 600ms 内自动重连到新槽并收到 sys.relay_ready
+    vi.advanceTimersByTime(601);
+    expect(FakeWS.instances.length).toBe(2);
+    const ws2 = FakeWS.instances.at(-1)!;
+    ws2.open();
+
+    await vi.waitFor(() => {
+      const msgs = ws2.sent
+        .map((raw) => JSON.parse(raw))
+        .filter((f) => f.type === "inbound.message");
+      expect(msgs).toHaveLength(1);
+      expect(msgs[0].clientMessageId).toBe(firstMsg.clientMessageId);
+      expect(msgs[0].idempotencyKey).toBe(firstMsg.idempotencyKey);
+    });
+
+    // 旧连接未重复发送，且会话内 0 红卡、0 问题卡上报、0 client error 上报
+    expect(
+      ws1.sent.map((raw) => JSON.parse(raw)).filter((f) => f.type === "inbound.message"),
+    ).toHaveLength(1);
+    const session = sock.sessions.get("s-cutover-fence")!;
+    expect(session.messages.filter((m) => m._errorCode)).toHaveLength(0);
+    expect(session.messages.find((m) => m.id === firstMsg.clientMessageId)?.status).not.toBe("error");
+    expect(reportProblemCard).not.toHaveBeenCalled();
+    expect(reportClientError).not.toHaveBeenCalled();
+    sock.stop();
+  });
+
+  test("cutover-fence 滚动升级兼容：旧槽发 SESSION_PERSIST_UNAVAILABLE + 'cutover fencing' 文案同样 0 红卡静默重发到 ws2", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+    const reportProblemCard = vi.fn();
+    const reportClientError = vi.fn();
+    const sock = makeSocket({ reportProblemCard, reportClientError });
+    sock.setGateReady(true);
+    const ws1 = FakeWS.instances.at(-1)!;
+    ws1.open();
+
+    sock.ensureSession("s-cutover-rolling", "main");
+    await sock.sendMessage({ sessId: "s-cutover-rolling", agentId: "main", text: "rolling upgrade msg" });
+    await vi.waitFor(() =>
+      expect(ws1.sent.some((raw) => JSON.parse(raw).type === "inbound.message")).toBe(true),
+    );
+    const firstMsg = ws1.sent.map((raw) => JSON.parse(raw)).find((f) => f.type === "inbound.message");
+
+    ws1.onmessage?.({
+      data: JSON.stringify({
+        type: "error",
+        code: "SESSION_PERSIST_UNAVAILABLE",
+        message: "master cutover fencing; retry on new slot",
+        peer: { id: "s-cutover-rolling", kind: "dm" },
+        clientMessageId: firstMsg.clientMessageId,
+      }),
+    });
+    ws1.close(4509, "server_restart");
+
+    vi.advanceTimersByTime(601);
+    expect(FakeWS.instances.length).toBe(2);
+    const ws2 = FakeWS.instances.at(-1)!;
+    ws2.open();
+
+    await vi.waitFor(() => {
+      const msgs = ws2.sent
+        .map((raw) => JSON.parse(raw))
+        .filter((f) => f.type === "inbound.message");
+      expect(msgs).toHaveLength(1);
+      expect(msgs[0].clientMessageId).toBe(firstMsg.clientMessageId);
+      expect(msgs[0].idempotencyKey).toBe(firstMsg.idempotencyKey);
+    });
+
+    const session = sock.sessions.get("s-cutover-rolling")!;
+    expect(session.messages.filter((m) => m._errorCode)).toHaveLength(0);
+    expect(session.messages.find((m) => m.id === firstMsg.clientMessageId)?.status).not.toBe("error");
+    expect(reportProblemCard).not.toHaveBeenCalled();
+    expect(reportClientError).not.toHaveBeenCalled();
+    sock.stop();
+  });
+
+  test("对照负例：真实存储不可用 SESSION_PERSIST_UNAVAILABLE 仍按既有逻辑画红卡并上报，不被 cutover-fence 误吞", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+    const reportProblemCard = vi.fn();
+    const sock = makeSocket({ reportProblemCard });
+    sock.setGateReady(true);
+    const ws1 = FakeWS.instances.at(-1)!;
+    ws1.open();
+
+    sock.ensureSession("s-persist-fail", "main");
+    await sock.sendMessage({ sessId: "s-persist-fail", agentId: "main", text: "real db failure" });
+    await vi.waitFor(() =>
+      expect(ws1.sent.some((raw) => JSON.parse(raw).type === "inbound.message")).toBe(true),
+    );
+    const firstMsg = ws1.sent.map((raw) => JSON.parse(raw)).find((f) => f.type === "inbound.message");
+
+    ws1.onmessage?.({
+      data: JSON.stringify({
+        type: "error",
+        code: "SESSION_PERSIST_UNAVAILABLE",
+        message: "user message could not be durably admitted; retry safely",
+        peer: { id: "s-persist-fail", kind: "dm" },
+        clientMessageId: firstMsg.clientMessageId,
+      }),
+    });
+
+    const session = sock.sessions.get("s-persist-fail")!;
+    const errCards = session.messages.filter((m) => m._errorCode === "session_persist_unavailable");
+    expect(errCards).toHaveLength(1);
+    expect(session.messages.find((m) => m.id === firstMsg.clientMessageId)?.status).toBe("error");
+    expect(session._sendingInFlight).toBe(false);
+    expect(sock.offlineQueue.some((item) => item.msgId === firstMsg.clientMessageId)).toBe(false);
+    expect(reportProblemCard).toHaveBeenCalledTimes(1);
+    expect(reportProblemCard).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: "s-persist-fail",
+        code: "session_persist_unavailable",
+        presentation: "red",
+        path: "immediate",
+      }),
+    );
+    sock.stop();
+  });
+
+  test("cutover-fence 极端边界：消息不在 offlineQueue 时不出红卡且释放 _sendingInFlight 与 dispatchSlots，不卡死会话", () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+    const reportProblemCard = vi.fn();
+    const reportClientError = vi.fn();
+    const sock = makeSocket({ reportProblemCard, reportClientError });
+    sock.setGateReady(true);
+    const ws1 = FakeWS.instances.at(-1)!;
+    ws1.open();
+
+    const session = sock.ensureSession("s-cutover-unqueued", "main");
+    addMessage(session, "user", "already dequeued", { id: "u-unqueued", status: "sent" });
+    session._sendingInFlight = true;
+    session._activeClientMessageId = "u-unqueued";
+    sock.dispatchSlots.set("s-cutover-unqueued", "u-unqueued");
+
+    ws1.onmessage?.({
+      data: JSON.stringify({
+        type: "outbound.error",
+        channel: "webchat",
+        sessionKey: "agent:main:webchat:dm:s-cutover-unqueued",
+        peer: { id: "s-cutover-unqueued", kind: "dm" },
+        code: "CUTOVER_FENCING_RETRY_LATER",
+        message: "master cutover fencing; retry on new slot",
+        clientMessageId: "u-unqueued",
+        isFinal: true,
+      }),
+    });
+
+    expect(session.messages.filter((m) => m._errorCode)).toHaveLength(0);
+    expect(session._sendingInFlight).toBe(false);
+    expect(session._activeClientMessageId).toBeUndefined();
+    expect(sock.dispatchSlots.has("s-cutover-unqueued")).toBe(false);
+    expect(reportProblemCard).not.toHaveBeenCalled();
+    expect(reportClientError).not.toHaveBeenCalled();
+    sock.stop();
+  });
 });
 
 // ═══════════════ §7 auto-continue 确定性 idempotencyKey（dedup 对账）═══════════════

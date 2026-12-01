@@ -22,6 +22,7 @@ import {
 import {
   friendlyBridgeErrorMessage,
   isBridgeAuthControlError,
+  isCutoverFencingBridgeError,
   isSilentTurnErrorCode,
   normalizeBridgeErrorCode,
   problemCardPresentation,
@@ -331,7 +332,11 @@ function emitTurnErrorTelemetry(
   reportMessage: string | undefined,
   effects: FrameEffects,
 ): void {
-  if (reportMessage !== undefined && !REPORT_EXEMPT_TURN_ERR_CODES.has(normalized)) {
+  if (
+    reportMessage !== undefined &&
+    !REPORT_EXEMPT_TURN_ERR_CODES.has(normalized) &&
+    !isCutoverFencingBridgeError(normalized, reportMessage)
+  ) {
     effects.reportTurnError?.({
       code: normalized,
       message: `${normalized}: ${reportMessage}`,
@@ -405,6 +410,7 @@ export function applyOutboundError(
   frame: OutboundErrorWire,
   effects: FrameEffects = {},
 ): void {
+  if (isCutoverFencingBridgeError(frame.code, frame.message)) return;
   if (shouldSuppressStaleOutboundError(sess, frame)) return;
   if (typeof frame.frameSeq === "number" && frame.frameSeq > 0) {
     if (!acceptFrameSeq(sess, frame)) return;
@@ -440,6 +446,7 @@ export function applyLegacyBridgeError(
     effects.onAuthControlError?.();
     return;
   }
+  if (isCutoverFencingBridgeError(frame.code, frame.message)) return;
   const normalized = normalizeBridgeErrorCode(frame.code);
   const userError = readUserError(frame.userError);
   dispatchTerminalErrorPaint(

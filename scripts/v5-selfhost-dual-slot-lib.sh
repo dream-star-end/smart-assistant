@@ -22,6 +22,7 @@
 __OC_SELFHOST_DUAL_SLOT_LIB_LOADED=1
 
 _SELFHOST_DS_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_SELFHOST_DS_LIB_FILE="${_SELFHOST_DS_LIB_DIR}/$(basename "${BASH_SOURCE[0]}")"
 if [[ -f "${_SELFHOST_DS_LIB_DIR}/v5-selfhost-remote-relay-lib.sh" ]]; then
   # shellcheck source=scripts/v5-selfhost-remote-relay-lib.sh
   source "${_SELFHOST_DS_LIB_DIR}/v5-selfhost-remote-relay-lib.sh"
@@ -40,6 +41,7 @@ SELFHOST_GRACEFUL_DRAIN_MAX_SEC="${SELFHOST_GRACEFUL_DRAIN_MAX_SEC:-600}"
 SELFHOST_OLD_SLOT_WARM_SEC="${SELFHOST_OLD_SLOT_WARM_SEC:-300}"
 V5_WARM_STANDBY_STATE_FILE="${OC_SELFHOST_WARM_STANDBY_STATE_FILE:-/var/lib/openclaude-v5-selfhost/warm-standby-slot.json}"
 V5_WARM_STOP_PID_FILE="${OC_SELFHOST_WARM_STOP_PID_FILE:-/run/openclaude-v5-selfhost/warm-standby-stop.pid}"
+V5_WARM_STOP_UNIT="${OC_SELFHOST_WARM_STOP_UNIT:-openclaude-v5-selfhost-warm-stop}"
 SELFHOST_LAST_FRONTDOOR_SLOT=""
 SELFHOST_LAST_GRACEFUL_DRAIN_OUTCOME=""
 
@@ -472,7 +474,9 @@ selfhost_psql_ro() {
   if declare -F psql_as_postgres >/dev/null 2>&1; then
     psql_as_postgres -d "dbname=${PG_DB:-openclaude_v5_selfhost} connect_timeout=5" -qAt "$@"
   else
-    su - postgres -c "psql -X -v ON_ERROR_STOP=1 -qAt -d $(printf '%q' "${PG_DB:-openclaude_v5_selfhost}")"
+    local _args="" _a
+    for _a in "$@"; do _args+=" $(printf '%q' "$_a")"; done
+    su - postgres -c "psql -X -v ON_ERROR_STOP=1 -qAt -d $(printf '%q' "${PG_DB:-openclaude_v5_selfhost}")${_args}"
   fi
 }
 
@@ -1188,9 +1192,11 @@ selfhost_old_slot_warm_sec() {
   printf '%s' "$v"
 }
 
-# P1: Poll @OLD in-flight turns without kicking 4509.
-# - 0 in-flight turns -> returns 0 immediately (0s, zero drain-ws call).
-# - In-flight turns drain naturally within max_wait_sec -> returns 0 (zero drain-ws call).
+# P1 (OCV5-957 / OCV5-966): Poll @OLD in-flight turns without kicking 4509 while turns are active.
+# - 0 in-flight turns + 0 activeBrowserWs -> returns 0 immediately (0s, zero drain-ws call).
+# - 0 in-flight turns + activeBrowserWs > 0 -> immediately migrates idle browser WS via POST /internal/v5/drain-ws (4509)
+#   so idle clients do not linger on the fenced old slot (fail-closed rc=79 if drain-ws fails).
+# - In-flight turns > 0 -> waits gracefully without sending 4509 until turns reach 0, then migrates any remaining idle WS.
 # - Exceeds max_wait_sec with residual turns/streams -> triggers fallback POST /internal/v5/drain-ws (4509)
 #   and waits for post-fallback drain confirmation (returns 79 if drain-ws fails, 1 if still un-drained).
 selfhost_graceful_drain_old_slot() { # <old_slot> [new_slot] [max_wait_sec]
@@ -1202,12 +1208,30 @@ selfhost_graceful_drain_old_slot() { # <old_slot> [new_slot] [max_wait_sec]
   while :; do
     polls=$((polls + 1))
     if selfhost_probe_old_slot_drained_once "$slot" "$new_slot"; then
+      local outcome="natural_zero"
+      (( polls == 1 )) && outcome="immediate_zero"
+      local idle_ws="${SELFHOST_DRAIN_PROBE_ACTIVE_WS:-0}"
+      [[ "$idle_ws" =~ ^[0-9]+$ ]] || idle_ws=0
+      if (( idle_ws > 0 )); then
+        local idle_drain_resp idle_drain_code idle_drain_body
+        idle_drain_resp="$(selfhost_priv_control_call "$slot" POST /internal/v5/drain-ws || printf '000\n')"
+        idle_drain_code="${idle_drain_resp%%$'\n'*}"
+        if [[ "$idle_drain_resp" == *$'\n'* ]]; then idle_drain_body="${idle_drain_resp#*$'\n'}"; else idle_drain_body=""; fi
+        if [[ "$idle_drain_code" != "200" || -z "$idle_drain_body" ]] \
+           || ! printf '%s\n' "$idle_drain_body" | jq -e '.ok == true' >/dev/null 2>&1; then
+          SELFHOST_LAST_GRACEFUL_DRAIN_OUTCOME="drain_ws_failed"
+          selfhost_ds_log "  ✗ master-dual-slot: 旧槽 ${slot} 已无在飞回合, 但通过 4509 迁移 ${idle_ws} 条空闲浏览器 WS 失败 (code=${idle_drain_code} body=${idle_drain_body:0:120})"
+          return 79
+        fi
+        SELFHOST_LAST_GRACEFUL_DRAIN_OUTCOME="$outcome"
+        selfhost_ds_log "  ✓ master-dual-slot: 旧槽 ${slot} 已无在飞回合 (${outcome}, elapsed=$((SECONDS - started))s, polls=${polls}), 已通过 4509 迁移 ${idle_ws} 条空闲 WS 到新槽 (${idle_drain_body:0:120})"
+        return 0
+      fi
+      SELFHOST_LAST_GRACEFUL_DRAIN_OUTCOME="$outcome"
       if (( polls == 1 )); then
-        SELFHOST_LAST_GRACEFUL_DRAIN_OUTCOME="immediate_zero"
-        selfhost_ds_log "  ✓ master-dual-slot: 旧槽 ${slot} 无在飞回合/流 (activeBrowserWs=${SELFHOST_DRAIN_PROBE_ACTIVE_WS}), 0s 跳过 4509 强踢"
+        selfhost_ds_log "  ✓ master-dual-slot: 旧槽 ${slot} 无在飞回合/流 (activeBrowserWs=0), 0s 跳过 4509 强踢"
       else
-        SELFHOST_LAST_GRACEFUL_DRAIN_OUTCOME="natural_zero"
-        selfhost_ds_log "  ✓ master-dual-slot: 旧槽 ${slot} 在飞回合已自然归零 (elapsed=$((SECONDS - started))s, polls=${polls}, 未发 4509 强踢)"
+        selfhost_ds_log "  ✓ master-dual-slot: 旧槽 ${slot} 在飞回合已自然归零 (elapsed=$((SECONDS - started))s, polls=${polls}, activeBrowserWs=0, 未发 4509 强踢)"
       fi
       return 0
     fi
@@ -1224,7 +1248,7 @@ selfhost_graceful_drain_old_slot() { # <old_slot> [new_slot] [max_wait_sec]
   local drain_resp drain_code drain_body
   drain_resp="$(selfhost_priv_control_call "$slot" POST /internal/v5/drain-ws || printf '000\n')"
   drain_code="${drain_resp%%$'\n'*}"
-  drain_body="${drain_resp#*$'\n'}"
+  if [[ "$drain_resp" == *$'\n'* ]]; then drain_body="${drain_resp#*$'\n'}"; else drain_body=""; fi
   if [[ "$drain_code" != "200" || -z "$drain_body" ]] \
      || ! printf '%s\n' "$drain_body" | jq -e '.ok == true' >/dev/null 2>&1; then
     SELFHOST_LAST_GRACEFUL_DRAIN_OUTCOME="drain_ws_failed"
@@ -1242,14 +1266,41 @@ selfhost_graceful_drain_old_slot() { # <old_slot> [new_slot] [max_wait_sec]
   return 1
 }
 
+selfhost_warm_stop_systemd_available() {
+  case "${OC_SELFHOST_WARM_STOP_BACKEND:-auto}" in
+    systemd) command -v systemd-run >/dev/null 2>&1 ;;
+    setsid|subshell) return 1 ;;
+    *)
+      [[ -d /run/systemd/system && "${EUID:-$(id -u)}" == "0" ]] \
+        && command -v systemd-run >/dev/null 2>&1
+      ;;
+  esac
+}
+
 selfhost_warm_standby_cancel() {
   local pid_file="${V5_WARM_STOP_PID_FILE}" state_file="${V5_WARM_STANDBY_STATE_FILE}"
-  local bg_pid="" _tok=""
+  local unit_base="${V5_WARM_STOP_UNIT:-openclaude-v5-selfhost-warm-stop}"
+  unit_base="${unit_base%.timer}"
+  unit_base="${unit_base%.service}"
+  local first_col="" _tok="" stopped_unit=""
   if [[ -r "$pid_file" ]]; then
-    read -r bg_pid _tok <"$pid_file" || true
-    if [[ "$bg_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$bg_pid" 2>/dev/null; then
-      kill -TERM "$bg_pid" 2>/dev/null || true
+    read -r first_col _tok <"$pid_file" || true
+    if [[ "$first_col" == systemd-timer:* ]]; then
+      local u="${first_col#systemd-timer:}"
+      u="${u%.timer}"
+      u="${u%.service}"
+      if [[ -n "$u" ]]; then
+        systemctl stop "${u}.timer" "${u}.service" >/dev/null 2>&1 || true
+        systemctl reset-failed "${u}.timer" "${u}.service" >/dev/null 2>&1 || true
+        stopped_unit="$u"
+      fi
+    elif [[ "$first_col" =~ ^[1-9][0-9]*$ ]] && kill -0 "$first_col" 2>/dev/null; then
+      kill -TERM -- "-$first_col" 2>/dev/null || kill -TERM "$first_col" 2>/dev/null || true
     fi
+  fi
+  if [[ -z "${OC_SELFHOST_WARM_STOP_SPAWN_CMD:-}" && "$stopped_unit" != "$unit_base" ]] && selfhost_warm_stop_systemd_available; then
+    systemctl stop "${unit_base}.timer" "${unit_base}.service" >/dev/null 2>&1 || true
+    systemctl reset-failed "${unit_base}.timer" "${unit_base}.service" >/dev/null 2>&1 || true
   fi
   rm -f -- "$pid_file" "$state_file" 2>/dev/null || true
 }
@@ -1282,6 +1333,7 @@ selfhost_warm_standby_stop_if_matching() { # <expected_slot> <expected_token>
     fi
   fi
 
+  selfhost_ds_log "  master-dual-slot: 热备窗口到期, 停止旧槽 ${expected_slot} (${st_unit}, token=${expected_token})"
   selfhost_priv_control_call "$expected_slot" POST /internal/v5/drain-ws >/dev/null 2>&1 || true
   systemctl stop "$st_unit" >/dev/null 2>&1 || true
 
@@ -1298,8 +1350,12 @@ selfhost_warm_standby_schedule_stop() { # <old_slot> <new_slot> <old_rel> <warm_
   selfhost_valid_slot "$old_slot" && selfhost_valid_slot "$new_slot" || return 1
   [[ "$warm_sec" =~ ^[1-9][0-9]*$ ]] || return 1
 
-  local old_unit token started_at expires_epoch json pid_dir
+  local old_unit token started_at expires_epoch json pid_dir unit_base lib_path
   old_unit="$(selfhost_master_slot_unit "$old_slot")" || return 1
+  unit_base="${V5_WARM_STOP_UNIT:-openclaude-v5-selfhost-warm-stop}"
+  unit_base="${unit_base%.timer}"
+  unit_base="${unit_base%.service}"
+  lib_path="${_SELFHOST_DS_LIB_FILE:-${_SELFHOST_DS_LIB_DIR}/v5-selfhost-dual-slot-lib.sh}"
   selfhost_warm_standby_cancel
 
   token="warm-${old_slot}-$(date +%s)-$$-${RANDOM}"
@@ -1325,15 +1381,63 @@ selfhost_warm_standby_schedule_stop() { # <old_slot> <new_slot> <old_rel> <warm_
     return 0
   fi
 
-  (
-    _warm_sleep_pid=""
-    trap '[[ -n "$_warm_sleep_pid" ]] && kill "$_warm_sleep_pid" 2>/dev/null || true; exit 0' TERM INT
-    sleep "$warm_sec" &
-    _warm_sleep_pid=$!
-    wait "$_warm_sleep_pid" 2>/dev/null || exit 0
-    selfhost_warm_standby_stop_if_matching "$old_slot" "$token"
-  ) </dev/null >/dev/null 2>&1 &
-  local bg_pid=$!
+  # OCV5-966: Schedule via independent systemd transient timer so the delayed stop
+  # survives caller cgroup teardown (e.g. oc-v5-lease-train-*.service KillMode=mixed/SendSIGKILL=yes).
+  if selfhost_warm_stop_systemd_available; then
+    if ! systemd-run --quiet --collect \
+      --unit="${unit_base}" \
+      --description="OpenClaude v5 selfhost warm-standby delayed stop (slot ${old_slot}, ${warm_sec}s)" \
+      --on-active="${warm_sec}s" \
+      --timer-property=AccuracySec=1s \
+      --property=Type=oneshot \
+      --property=KillMode=control-group \
+      --property=TimeoutStopSec=30 \
+      --setenv=PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+      --setenv=OC_SELFHOST_WARM_STANDBY_STATE_FILE="${V5_WARM_STANDBY_STATE_FILE}" \
+      --setenv=OC_SELFHOST_WARM_STOP_PID_FILE="${V5_WARM_STOP_PID_FILE}" \
+      --setenv=OC_SELFHOST_WARM_STOP_UNIT="${unit_base}" \
+      --setenv=OC_FRONTDOOR_CONTROL_SOCKET="${V5_FRONTDOOR_CONTROL_SOCKET}" \
+      --setenv=OC_FRONTDOOR_STATE_FILE="${V5_FRONTDOOR_STATE_FILE}" \
+      --setenv=V5_MASTER_SLOT_TPL="${V5_MASTER_SLOT_TPL}" \
+      --setenv=OC_SELFHOST_SLOT_A_PRIV_PORT="${OC_SELFHOST_SLOT_A_PRIV_PORT:-18896}" \
+      --setenv=OC_SELFHOST_SLOT_B_PRIV_PORT="${OC_SELFHOST_SLOT_B_PRIV_PORT:-18897}" \
+      --setenv=PG_DB="${PG_DB:-openclaude_v5_selfhost}" \
+      --setenv=V5_ENV="${V5_ENV:-/etc/openclaude/commercial-v5-selfhost.env}" \
+      /usr/bin/bash -c 'set -euo pipefail; source "$1"; selfhost_warm_standby_stop_if_matching "$2" "$3"' _ \
+      "${lib_path}" "${old_slot}" "${token}"; then
+      selfhost_ds_log "  ⚠ master-dual-slot: systemd-run 调度热备延迟停槽 (${unit_base}.timer) 失败"
+      rm -f -- "$V5_WARM_STANDBY_STATE_FILE" "$V5_WARM_STOP_PID_FILE" 2>/dev/null || true
+      return 1
+    fi
+    printf 'systemd-timer:%s %s\n' "${unit_base}.timer" "$token" >"$V5_WARM_STOP_PID_FILE" 2>/dev/null || true
+    return 0
+  fi
+
+  # Non-systemd fallback (unit tests / container environments): detach via setsid.
+  local bg_pid
+  if command -v setsid >/dev/null 2>&1; then
+    setsid bash -c '
+      set -euo pipefail
+      _warm_sleep_pid=""
+      trap '\''[[ -n "$_warm_sleep_pid" ]] && kill "$_warm_sleep_pid" 2>/dev/null || true; exit 0'\'' TERM INT
+      sleep "$2" &
+      _warm_sleep_pid=$!
+      wait "$_warm_sleep_pid" 2>/dev/null || exit 0
+      source "$1"
+      selfhost_warm_standby_stop_if_matching "$3" "$4"
+    ' _ "${lib_path}" "$warm_sec" "$old_slot" "$token" </dev/null >/dev/null 2>&1 &
+    bg_pid=$!
+  else
+    (
+      _warm_sleep_pid=""
+      trap '[[ -n "$_warm_sleep_pid" ]] && kill "$_warm_sleep_pid" 2>/dev/null || true; exit 0' TERM INT
+      sleep "$warm_sec" &
+      _warm_sleep_pid=$!
+      wait "$_warm_sleep_pid" 2>/dev/null || exit 0
+      selfhost_warm_standby_stop_if_matching "$old_slot" "$token"
+    ) </dev/null >/dev/null 2>&1 &
+    bg_pid=$!
+  fi
   disown "$bg_pid" 2>/dev/null || true
   printf '%s %s\n' "$bg_pid" "$token" >"$V5_WARM_STOP_PID_FILE" 2>/dev/null || true
   return 0

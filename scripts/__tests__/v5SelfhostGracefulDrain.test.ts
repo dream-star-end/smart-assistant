@@ -144,7 +144,7 @@ function buildDualSlotHarnessPrelude(tmp: string): string {
 }
 
 describe("P1 graceful drain & warm standby (v5-selfhost-dual-slot-lib.sh)", () => {
-  test("zero in-flight turns skips POST /internal/v5/drain-ws (4509) in 0s and keeps old slot warm", () => {
+  test("zero in-flight turns and 0 activeBrowserWs skips POST /internal/v5/drain-ws (4509) in 0s and keeps old slot warm", () => {
     const tmp = mkdtempSync(join(tmpdir(), "oc-graceful-zero-"));
     try {
       const script = `
@@ -163,7 +163,7 @@ describe("P1 graceful drain & warm standby (v5-selfhost-dual-slot-lib.sh)", () =
             printf '200\\n{"ok":true,"slot":"%s","fencing":%s}\\n' "$slot" "$en"; return 0
           fi
           if [[ "$path" == "/internal/v5/cutover-readiness" ]]; then
-            printf '200\\n{"ok":true,"slot":"%s","role":"leader","vipOwner":true,"fencing":true,"containerLinkEnabled":true,"activeBrowserWs":2,"nonSurvivableInFlight":0}\\n' "$slot"
+            printf '200\\n{"ok":true,"slot":"%s","role":"leader","vipOwner":true,"fencing":true,"containerLinkEnabled":true,"activeBrowserWs":0,"nonSurvivableInFlight":0}\\n' "$slot"
             return 0
           fi
           printf '200\\n{"ok":true,"slot":"%s","closedCount":0}\\n' "$slot"
@@ -179,7 +179,11 @@ describe("P1 graceful drain & warm standby (v5-selfhost-dual-slot-lib.sh)", () =
       assert.equal(res.status, 0, `stderr=${res.stderr}\nstdout=${res.stdout}`);
       assert.match(res.stdout, /OUTCOME=immediate_zero/);
       const trace = readFileSync(join(tmp, "flip.trace"), "utf8");
-      assert.equal(trace.includes("/internal/v5/drain-ws"), false, "must NOT send 4509 drain-ws when 0 in-flight");
+      assert.equal(
+        trace.includes("/internal/v5/drain-ws"),
+        false,
+        "must NOT send 4509 drain-ws when 0 in-flight and 0 activeBrowserWs",
+      );
       assert.equal(
         trace.includes("SYSTEMCTL:stop openclaude-v5-selfhost@A.service"),
         false,
@@ -200,7 +204,105 @@ describe("P1 graceful drain & warm standby (v5-selfhost-dual-slot-lib.sh)", () =
     }
   });
 
-  test("active in-flight turns drain naturally within grace window without sending 4509", () => {
+  test("zero in-flight turns with idle activeBrowserWs > 0 immediately migrates WS via POST /internal/v5/drain-ws (4509) and keeps old slot warm", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "oc-graceful-zero-idle-ws-"));
+    try {
+      const script = `
+        ${buildDualSlotHarnessPrelude(tmp)}
+        export SELFHOST_GRACEFUL_DRAIN=1
+        export SELFHOST_GRACEFUL_DRAIN_MAX_SEC=60
+        export SELFHOST_OLD_SLOT_WARM_SEC=300
+        mock_warm_spawn() { printf 'WARM_SPAWN:%s:%s:%s\\n' "$1" "$3" "$4" >>"$TMP/flip.trace"; }
+        export OC_SELFHOST_WARM_STOP_SPAWN_CMD=mock_warm_spawn
+
+        mock_priv() {
+          local slot="$1" method="$2" path="$3" body="\${4:-}"
+          printf 'PRIV:%s:%s:%s\\n' "$slot" "$method" "$path" >>"$TMP/flip.trace"
+          if [[ "$path" == "/internal/v5/cutover-fence" ]]; then
+            local en; en="$(printf '%s' "$body" | jq -r '.enabled')"
+            printf '200\\n{"ok":true,"slot":"%s","fencing":%s}\\n' "$slot" "$en"; return 0
+          fi
+          if [[ "$path" == "/internal/v5/cutover-readiness" ]]; then
+            printf '200\\n{"ok":true,"slot":"%s","role":"leader","vipOwner":true,"fencing":true,"containerLinkEnabled":true,"activeBrowserWs":2,"nonSurvivableInFlight":0}\\n' "$slot"
+            return 0
+          fi
+          if [[ "$path" == "/internal/v5/drain-ws" ]]; then
+            printf '200\\n{"ok":true,"slot":"%s","closedCount":2}\\n' "$slot"; return 0
+          fi
+          printf '200\\n{"ok":true,"slot":"%s"}\\n' "$slot"
+        }
+        export OC_SELFHOST_PRIV_CONTROL_CMD=mock_priv
+
+        selfhost_master_dual_slot_flip "$TMP/rel-new"
+        printf 'OUTCOME=%s\\n' "$SELFHOST_LAST_GRACEFUL_DRAIN_OUTCOME"
+      `;
+      const res = runBash(script);
+      assert.equal(res.status, 0, `stderr=${res.stderr}\nstdout=${res.stdout}`);
+      assert.match(res.stdout, /OUTCOME=immediate_zero/);
+      const trace = readFileSync(join(tmp, "flip.trace"), "utf8");
+      const drainCalls = trace.split("\n").filter((l) => l === "PRIV:A:POST:/internal/v5/drain-ws");
+      assert.equal(drainCalls.length, 1, "must immediately migrate idle WS via drain-ws exactly once");
+      assert.equal(
+        trace.includes("SYSTEMCTL:stop openclaude-v5-selfhost@A.service"),
+        false,
+        "old slot A must stay warm after migrating idle WS",
+      );
+      assert.match(trace, /WARM_SPAWN:A:300:openclaude-v5-selfhost@A\.service/);
+      const gateLog = readFileSync(join(tmp, "gate.log"), "utf8");
+      assert.match(gateLog, /已无在飞回合.*4509 迁移 2 条空闲 WS/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("zero in-flight turns with idle activeBrowserWs > 0 fails closed (rc=79) if POST /internal/v5/drain-ws fails", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "oc-graceful-idle-ws-fail-"));
+    try {
+      const script = `
+        ${buildDualSlotHarnessPrelude(tmp)}
+        export SELFHOST_GRACEFUL_DRAIN=1
+        export SELFHOST_GRACEFUL_DRAIN_MAX_SEC=10
+        export SELFHOST_OLD_SLOT_WARM_SEC=300
+        mock_priv() {
+          local slot="$1" method="$2" path="$3" body="\${4:-}"
+          printf 'PRIV:%s:%s:%s\\n' "$slot" "$method" "$path" >>"$TMP/flip.trace"
+          if [[ "$path" == "/internal/v5/cutover-fence" ]]; then
+            local en; en="$(printf '%s' "$body" | jq -r '.enabled')"
+            printf '200\\n{"ok":true,"slot":"%s","fencing":%s}\\n' "$slot" "$en"; return 0
+          fi
+          if [[ "$path" == "/internal/v5/cutover-readiness" ]]; then
+            printf '200\\n{"ok":true,"slot":"%s","role":"leader","vipOwner":true,"fencing":true,"containerLinkEnabled":true,"activeBrowserWs":3,"nonSurvivableInFlight":0}\\n' "$slot"
+            return 0
+          fi
+          if [[ "$path" == "/internal/v5/drain-ws" ]]; then
+            printf '500\\n{"ok":false,"error":"boom"}\\n'; return 0
+          fi
+          printf '200\\n{"ok":true,"slot":"%s"}\\n' "$slot"
+        }
+        export OC_SELFHOST_PRIV_CONTROL_CMD=mock_priv
+
+        rc=0
+        selfhost_master_dual_slot_flip "$TMP/rel-new" || rc=$?
+        printf 'RC=%d\\nOUTCOME=%s\\n' "$rc" "$SELFHOST_LAST_GRACEFUL_DRAIN_OUTCOME"
+      `;
+      const res = runBash(script);
+      assert.equal(res.status, 0, `stderr=${res.stderr}\nstdout=${res.stdout}`);
+      assert.match(res.stdout, /RC=79/);
+      assert.match(res.stdout, /OUTCOME=drain_ws_failed/);
+      const trace = readFileSync(join(tmp, "flip.trace"), "utf8");
+      assert.equal(
+        trace.includes("SYSTEMCTL:stop openclaude-v5-selfhost@A.service"),
+        false,
+        "must not stop old slot A on drain-ws failure",
+      );
+      const lock = JSON.parse(readFileSync(join(tmp, "recovery-lock.json"), "utf8")) as { reason: string };
+      assert.equal(lock.reason, "drain_ws_failed");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("active in-flight turns drain naturally within grace window without sending 4509 when activeBrowserWs == 0", () => {
     const tmp = mkdtempSync(join(tmpdir(), "oc-graceful-natural-"));
     try {
       const script = `
@@ -243,8 +345,70 @@ describe("P1 graceful drain & warm standby (v5-selfhost-dual-slot-lib.sh)", () =
       assert.match(res.stdout, /OUTCOME=natural_zero/);
       assert.match(res.stdout, /POLLS=4/);
       const trace = readFileSync(join(tmp, "flip.trace"), "utf8");
-      assert.equal(trace.includes("/internal/v5/drain-ws"), false, "must NOT kick 4509 when turns drain naturally");
+      assert.equal(trace.includes("/internal/v5/drain-ws"), false, "must NOT kick 4509 when turns drain naturally and activeBrowserWs == 0");
       assert.match(trace, /SYSTEMCTL:stop openclaude-v5-selfhost@A\.service/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("active in-flight turns wait without 4509, then migrate remaining idle activeBrowserWs > 0 once in-flight reaches 0", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "oc-graceful-natural-idle-ws-"));
+    try {
+      const script = `
+        ${buildDualSlotHarnessPrelude(tmp)}
+        export SELFHOST_GRACEFUL_DRAIN=1
+        export SELFHOST_GRACEFUL_DRAIN_MAX_SEC=10
+        export SELFHOST_OLD_SLOT_WARM_SEC=300
+        mock_warm_spawn() { printf 'WARM_SPAWN:%s:%s:%s\\n' "$1" "$3" "$4" >>"$TMP/flip.trace"; }
+        export OC_SELFHOST_WARM_STOP_SPAWN_CMD=mock_warm_spawn
+        printf '0\\n' >"$TMP/drain-polls"
+
+        mock_priv() {
+          local slot="$1" method="$2" path="$3" body="\${4:-}"
+          printf 'PRIV:%s:%s:%s\\n' "$slot" "$method" "$path" >>"$TMP/flip.trace"
+          if [[ "$path" == "/internal/v5/cutover-fence" ]]; then
+            local en; en="$(printf '%s' "$body" | jq -r '.enabled')"
+            printf '200\\n{"ok":true,"slot":"%s","fencing":%s}\\n' "$slot" "$en"; return 0
+          fi
+          if [[ "$path" == "/internal/v5/cutover-readiness" ]]; then
+            if [[ "$slot" == "A" && "$(cat "$TMP/fd-slot")" == "B" ]]; then
+              local c=$(( $(cat "$TMP/drain-polls") + 1 ))
+              printf '%s\\n' "$c" >"$TMP/drain-polls"
+              if (( c <= 2 )); then
+                printf 'POLL_INFLIGHT:%d\\n' "$c" >>"$TMP/flip.trace"
+                printf '200\\n{"ok":true,"slot":"A","role":"standby","vipOwner":false,"fencing":true,"containerLinkEnabled":true,"activeBrowserWs":2,"nonSurvivableInFlight":1}\\n'
+                return 0
+              fi
+              printf 'POLL_ZERO:%d\\n' "$c" >>"$TMP/flip.trace"
+              printf '200\\n{"ok":true,"slot":"A","role":"standby","vipOwner":false,"fencing":true,"containerLinkEnabled":true,"activeBrowserWs":2,"nonSurvivableInFlight":0}\\n'
+              return 0
+            fi
+            printf '200\\n{"ok":true,"slot":"%s","role":"leader","vipOwner":true,"fencing":true,"containerLinkEnabled":true,"nonSurvivableInFlight":0}\\n' "$slot"
+            return 0
+          fi
+          if [[ "$path" == "/internal/v5/drain-ws" ]]; then
+            printf '200\\n{"ok":true,"slot":"%s","closedCount":2}\\n' "$slot"; return 0
+          fi
+          printf '200\\n{"ok":true,"slot":"%s"}\\n' "$slot"
+        }
+        export OC_SELFHOST_PRIV_CONTROL_CMD=mock_priv
+
+        selfhost_master_dual_slot_flip "$TMP/rel-new"
+        printf 'OUTCOME=%s\\nPOLLS=%s\\n' "$SELFHOST_LAST_GRACEFUL_DRAIN_OUTCOME" "$(cat "$TMP/drain-polls")"
+      `;
+      const res = runBash(script);
+      assert.equal(res.status, 0, `stderr=${res.stderr}\nstdout=${res.stdout}`);
+      assert.match(res.stdout, /OUTCOME=natural_zero/);
+      assert.match(res.stdout, /POLLS=3/);
+      const lines = readFileSync(join(tmp, "flip.trace"), "utf8").split("\n");
+      const idxZero = lines.indexOf("POLL_ZERO:3");
+      const idxDrain = lines.indexOf("PRIV:A:POST:/internal/v5/drain-ws");
+      const drainCount = lines.filter((l) => l === "PRIV:A:POST:/internal/v5/drain-ws").length;
+      assert.ok(idxZero >= 0, "expected POLL_ZERO:3 in trace");
+      assert.ok(idxDrain > idxZero, "drain-ws must ONLY fire AFTER in-flight reaches 0");
+      assert.equal(drainCount, 1, "drain-ws must fire exactly once");
+      assert.match(lines.join("\n"), /WARM_SPAWN:A:300:openclaude-v5-selfhost@A\.service/);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -405,6 +569,92 @@ describe("P1 graceful drain & warm standby (v5-selfhost-dual-slot-lib.sh)", () =
       const trace = readFileSync(join(tmp, "flip.trace"), "utf8");
       assert.match(trace, /PRIV:A:POST:\/internal\/v5\/drain-ws/);
       assert.match(trace, /SYSTEMCTL:stop openclaude-v5-selfhost@A\.service/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("warm-standby schedule/cancel uses independent systemd-run transient timer and cancels via systemctl", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "oc-warm-systemd-"));
+    try {
+      const script = `
+        ${buildDualSlotHarnessPrelude(tmp)}
+        unset OC_SELFHOST_WARM_STOP_SPAWN_CMD
+        export OC_SELFHOST_WARM_STOP_BACKEND=systemd
+        export V5_WARM_STOP_UNIT="openclaude-v5-selfhost-warm-stop-test"
+
+        mkdir -p "$TMP/fakebin"
+        cat >"$TMP/fakebin/systemd-run" <<'EOF'
+#!/usr/bin/env bash
+printf 'SYSTEMD_RUN:%s\n' "$*" >>"$TMP/flip.trace"
+if [[ "\${MOCK_SYSTEMD_RUN_FAIL:-0}" == "1" ]]; then
+  exit 1
+fi
+exit 0
+EOF
+        chmod +x "$TMP/fakebin/systemd-run"
+        export PATH="$TMP/fakebin:$PATH"
+
+        selfhost_warm_standby_schedule_stop A B "$TMP/rel-old" 300
+        pid_marker="$(cat "$V5_WARM_STOP_PID_FILE")"
+        tok="$(jq -r '.token' "$V5_WARM_STANDBY_STATE_FILE")"
+        [[ "$pid_marker" == "systemd-timer:openclaude-v5-selfhost-warm-stop-test.timer $tok" ]]
+
+        selfhost_warm_standby_cancel
+        [[ ! -e "$V5_WARM_STOP_PID_FILE" && ! -e "$V5_WARM_STANDBY_STATE_FILE" ]]
+
+        # Failure path: systemd-run fails -> returns non-zero and cleans up state files
+        rc=0
+        MOCK_SYSTEMD_RUN_FAIL=1 selfhost_warm_standby_schedule_stop A B "$TMP/rel-old" 300 || rc=$?
+        [[ "$rc" != "0" && ! -e "$V5_WARM_STOP_PID_FILE" && ! -e "$V5_WARM_STANDBY_STATE_FILE" ]]
+        printf 'WARM_SYSTEMD_OK\\n'
+      `;
+      const res = runBash(script);
+      assert.equal(res.status, 0, `stderr=${res.stderr}\nstdout=${res.stdout}`);
+      assert.match(res.stdout, /WARM_SYSTEMD_OK/);
+      const trace = readFileSync(join(tmp, "flip.trace"), "utf8");
+      assert.match(
+        trace,
+        /SYSTEMD_RUN:.*--collect.*--unit=openclaude-v5-selfhost-warm-stop-test.*--on-active=300s.*--timer-property=AccuracySec=1s/,
+      );
+      assert.match(
+        trace,
+        /SYSTEMCTL:stop openclaude-v5-selfhost-warm-stop-test\.timer openclaude-v5-selfhost-warm-stop-test\.service/,
+      );
+      assert.match(
+        trace,
+        /SYSTEMCTL:reset-failed openclaude-v5-selfhost-warm-stop-test\.timer openclaude-v5-selfhost-warm-stop-test\.service/,
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("warm-standby schedule/cancel falls back cleanly to detached setsid process when systemd is unavailable", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "oc-warm-setsid-"));
+    try {
+      const script = `
+        ${buildDualSlotHarnessPrelude(tmp)}
+        unset OC_SELFHOST_WARM_STOP_SPAWN_CMD
+        export OC_SELFHOST_WARM_STOP_BACKEND=setsid
+
+        selfhost_warm_standby_schedule_stop A B "$TMP/rel-old" 30
+        read -r bg_pid tok <"$V5_WARM_STOP_PID_FILE"
+        [[ "$bg_pid" =~ ^[1-9][0-9]*$ ]]
+        kill -0 "$bg_pid"
+
+        selfhost_warm_standby_cancel
+        [[ ! -e "$V5_WARM_STOP_PID_FILE" && ! -e "$V5_WARM_STANDBY_STATE_FILE" ]]
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+          kill -0 "$bg_pid" 2>/dev/null || break
+          sleep 0.05
+        done
+        ! kill -0 "$bg_pid" 2>/dev/null
+        printf 'WARM_SETSID_OK\\n'
+      `;
+      const res = runBash(script);
+      assert.equal(res.status, 0, `stderr=${res.stderr}\nstdout=${res.stdout}`);
+      assert.match(res.stdout, /WARM_SETSID_OK/);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

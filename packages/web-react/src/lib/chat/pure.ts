@@ -869,6 +869,29 @@ export function isBridgeAuthControlError(code: unknown): boolean {
   return normalizeBridgeErrorCode(code) === "unauthorized";
 }
 
+const CUTOVER_FENCING_BRIDGE_ERROR_CODES: ReadonlySet<string> = new Set([
+  "cutover_fencing_retry_later",
+  "cutover_fencing",
+  "server_restart",
+]);
+
+/**
+ * 切流围栏（cutover-fence）瞬态拒帧判定：旧槽进入 cutover-fence 后拒绝新回合并紧随
+ * close(4509, "server_restart") 引导客户端静默重连到新槽幂等重发。
+ * - 新线缆契约码：`CUTOVER_FENCING_RETRY_LATER`（及同语义 `cutover_fencing` / `server_restart`）；
+ * - 滚动升级兼容：旧槽曾用 `SESSION_PERSIST_UNAVAILABLE` + 含 `"cutover fencing"` 的 message；
+ * - 严格不误杀真实存储故障：普通 `SESSION_PERSIST_UNAVAILABLE` 必须返回 false。
+ */
+export function isCutoverFencingBridgeError(code?: string, message?: string): boolean {
+  const normalized = normalizeBridgeErrorCode(code);
+  if (CUTOVER_FENCING_BRIDGE_ERROR_CODES.has(normalized)) return true;
+  return (
+    normalized === "session_persist_unavailable" &&
+    typeof message === "string" &&
+    /cutover\s+fencing/i.test(message)
+  );
+}
+
 /**
  * 用户向错误正文表 —— **key 集合与 protocol TURN_ERROR_TAXONOMY 对齐**(契约测试 turnErrorTaxonomy
  * .contract 锁死每码有正文,防漂移)。标题在 render.ts ERROR_LABELS(同表另一权威,同源同 key)。
@@ -958,6 +981,7 @@ export const BRIDGE_ERROR_FALLBACK = "系统暂时不可用，请稍后重试。
 
 export function friendlyBridgeErrorMessage(code: unknown, message?: string): string {
   const n = normalizeBridgeErrorCode(code);
+  if (isCutoverFencingBridgeError(n, message)) return CLOSE_REASON_LABELS.server_restart;
   // 服务端 message 白名单透传(任务①):仅当该码 allowPublicServerMessage===true 且 message 过
   // 展示守卫(≤200 字符、非 JSON/堆栈形态)→ 直显服务端原因(如 container_outdated 的具体指路、
   // image_upstream_rejected 的审核说明);否则一律回按码文案,绝不把裸技术串抛给用户。
@@ -1004,12 +1028,19 @@ export const REPORT_EXEMPT_TURN_ERR_CODES: ReadonlySet<string> = REPORT_EXEMPT_T
  * waived 或 taxonomy.expected===true → yellow（warning 卡）；否则 red（danger 卡）。
  */
 export function problemCardPresentation(code: string, waived: boolean): "red" | "yellow" {
-  if (waived || turnErrorSemantics(normalizeTurnErrorCode(code)).expected === true) return "yellow";
+  const normalized = normalizeTurnErrorCode(code);
+  if (
+    waived ||
+    turnErrorSemantics(normalized).expected === true ||
+    CUTOVER_FENCING_BRIDGE_ERROR_CODES.has(normalized)
+  ) {
+    return "yellow";
+  }
   return "red";
 }
 
 /**
- * 这些终态不是故障卡。点停、计划内重启、容器回收一律不出错误卡。
+ * 这些终态不是故障卡。点停、计划内重启、容器回收、切流围栏一律不出错误卡。
  * 已恢复成功和旧错误重放由调用方丢弃，不在这里画第二张。
  */
 export const SILENT_TURN_ERROR_CODES: ReadonlySet<string> = new Set([
@@ -1017,6 +1048,9 @@ export const SILENT_TURN_ERROR_CODES: ReadonlySet<string> = new Set([
   "user_cancelled",
   "service_restart",
   "codex_container_recycled",
+  "cutover_fencing_retry_later",
+  "cutover_fencing",
+  "server_restart",
 ]);
 
 export function isSilentTurnErrorCode(code: unknown): boolean {
