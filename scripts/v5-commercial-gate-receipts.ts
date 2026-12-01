@@ -4,7 +4,6 @@ import { execFileSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import {
   BASE_REF,
-  DEFAULT_REPOSITORY,
   loadPolicyInputs,
   makeReceipt,
   resolveTreeSha,
@@ -49,8 +48,15 @@ try {
   } else {
     assert.ok(mode === 'verify' || mode === 'fetch', 'mode must be issue|verify|fetch')
     assert.equal(process.env.OC_V5_CI_GATE_RECEIPTS, '1')
-    const repo = process.env.OC_V5_CI_GATE_RECEIPT_REPO || DEFAULT_REPOSITORY
-    const receipt = verifyReceipt(root, repo, sha, extra!)
+    const data = loadPolicyInputs(root)
+    if (process.env.OC_V5_CI_GATE_RECEIPT_REPO) {
+      assert.equal(
+        process.env.OC_V5_CI_GATE_RECEIPT_REPO,
+        data.repository,
+        'env repository override cannot deviate from pinned policy repository',
+      )
+    }
+    const receipt = verifyReceipt(root, data.repository, sha, extra!)
     process.stdout.write(`${JSON.stringify(receipt)}\n`)
   }
 } catch {

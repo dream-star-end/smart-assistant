@@ -62,8 +62,13 @@ while IFS= read -r p; do
     continue
   fi
   tested="$(tr -d '[:space:]' <"$work/a/tree" 2>/dev/null)"
+  coverage="$(tr -d '[:space:]' <"$work/a/coverage" 2>/dev/null || true)"
   if [[ "$tested" == "$tree" ]]; then
-    emit true "pull_request 运行 $rid(head ${p:0:12})全绿,且其被测 tree 与本 commit 的 tree 相同"
+    if [[ "$coverage" != "full" ]]; then
+      echo "  · 父 ${p:0:12}:运行 $rid 为裁剪 PR 运行(coverage=${coverage:-missing}),push 不复用、必须全量执行"
+      continue
+    fi
+    emit true "pull_request 运行 $rid(head ${p:0:12})全绿(coverage=full),且其被测 tree 与本 commit 的 tree 相同"
   fi
   echo "  · 父 ${p:0:12}:运行 $rid 被测 tree=${tested:-?} ≠ 本 commit tree=$tree(base 在运行后变过)"
 done <<<"$parents"

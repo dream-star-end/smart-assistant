@@ -6,7 +6,6 @@
   "gates": [
     { "id": "lossless-anchor-contract", "script": "scripts/check-v5-lossless-anchor-contract.ts" },
     { "id": "visible-orphan-liveness", "script": "scripts/check-v5-visible-orphan-liveness.ts" },
-    { "id": "cursor-sand-inference", "script": "scripts/check-v5-cursor-sand-inference.ts" },
     { "id": "ccb-mcp-availability", "script": "scripts/check-v5-ccb-mcp-availability.ts" },
     { "id": "delegate-billing-requestid", "script": "scripts/check-v5-delegate-billing-requestid.ts" },
     { "id": "callback-payload-hash", "script": "scripts/check-v5-callback-payload-hash.mjs" },

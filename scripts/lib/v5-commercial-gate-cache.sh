@@ -285,11 +285,11 @@ commercial_gate_cache_prepare() { # <exact-sha> <work-tmpdir> <remote-node-ver>
   [[ -n "${REPO_ROOT:-}" && -n "$tmpdir" && -d "$tmpdir" ]] || return 0
   # OCV5-962: Optional CI OIDC SLSA signed gate receipt fast-path (default OFF = 0; opt-in = 1).
   # Fail-closed: any timeout, signature error, policy drift or fork mismatch falls back to local.
+  # Target repository is locked to deploy/v5/commercial-gate-receipt-policy.json (no env redirect).
   if [[ "${OC_V5_CI_GATE_RECEIPTS:-0}" == 1 && "${OC_V5_FORCE_LOCAL_GATES:-0}" != 1 ]]; then
     if [[ -f "$REPO_ROOT/scripts/v5-commercial-gate-receipts.ts" ]] \
       && ci_receipt="$(cd "$REPO_ROOT" && TMPDIR="$tmpdir" \
           OC_V5_CI_GATE_RECEIPTS=1 \
-          OC_V5_CI_GATE_RECEIPT_REPO="${OC_V5_CI_GATE_RECEIPT_REPO:-dream-star-end/smart-assistant}" \
           timeout -k 2s 90s node --import tsx scripts/v5-commercial-gate-receipts.ts verify "$REPO_ROOT" "$sha" "$tmpdir")" \
       && ci_ids="$(jq -er '.gates | select(type=="array" and length > 0) | .[]' <<< "$ci_receipt" 2>/dev/null)" \
       && ci_run="$(jq -er '"\(.runId)/\(.runAttempt)"' <<< "$ci_receipt" 2>/dev/null)"; then
@@ -599,22 +599,328 @@ finally:
 PY
 }
 
-# OCV5-962: List up to <limit> (default 6) recent complete historical web-dist release
+# OCV5-962 (B4): Record trusted web dist provenance (webDistSourceCommit + full-tree
+# webDistTreeSha256) inside <staging>/packages/web-react/.web-dist-provenance.json.
+# Written before publish_strong_release so it is sealed into .complete.artifactSha256.
+commercial_record_web_dist_provenance() { # <staging> <web_source_sha> [origin]
+  local staging="$1" web_sha="$2" origin="${3:-built}"
+  [[ -n "$staging" && "$web_sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+  ssh "$KL_HOST" python3 - "$staging" "$web_sha" "$origin" <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+
+staging, web_sha, origin = sys.argv[1:4]
+web_dir = Path(staging) / "packages" / "web-react"
+dist_dir = web_dir / "dist"
+if not dist_dir.is_dir() or dist_dir.is_symlink():
+    raise SystemExit("missing dist directory")
+
+def hash_dist_tree(root: Path) -> str:
+    entries = []
+    has_index = False
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames.sort()
+        filenames.sort()
+        dp = Path(dirpath)
+        for d in dirnames:
+            if (dp / d).is_symlink():
+                raise SystemExit(f"symlink directory in dist rejected: {dp / d}")
+        for fn in filenames:
+            fp = dp / fn
+            st = fp.lstat()
+            if not stat.S_ISREG(st.st_mode):
+                raise SystemExit(f"non-regular file in dist rejected: {fp}")
+            rel = fp.relative_to(root).as_posix()
+            if rel == "index.html":
+                has_index = True
+            fh = hashlib.sha256()
+            with open(fp, "rb") as handle:
+                while chunk := handle.read(1048576):
+                    fh.update(chunk)
+            entries.append((rel, format(stat.S_IMODE(st.st_mode), "o"), st.st_size, fh.hexdigest()))
+    if not has_index or not entries:
+        raise SystemExit("dist missing index.html or empty")
+    entries.sort(key=lambda r: r[0])
+    h = hashlib.sha256()
+    for rel, mode, size, digest in entries:
+        h.update(f"{rel}\0{mode}\0{size}\0{digest}\n".encode("utf-8"))
+    return h.hexdigest()
+
+tree_sha = hash_dist_tree(dist_dir)
+doc = {
+    "schema": "oc.v5.commercial.web-dist-provenance/1",
+    "webDistSourceCommit": web_sha,
+    "webDistTreeSha256": tree_sha,
+    "viteTaskboardEnabled": "0",
+    "origin": origin,
+}
+raw = (json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+fd, tmp_name = tempfile.mkstemp(prefix=".web-dist-prov.tmp-", dir=str(web_dir))
+try:
+    with os.fdopen(fd, "wb") as out:
+        out.write(raw)
+        out.flush()
+        os.fsync(out.fileno())
+    os.chmod(tmp_name, 0o644)
+    os.replace(tmp_name, web_dir / ".web-dist-provenance.json")
+except BaseException:
+    try:
+        os.unlink(tmp_name)
+    except OSError:
+        pass
+    raise
+PY
+}
+
+# OCV5-962 (B4): Non-`--with-dist` inheritance propagates the donor's TRUE webDistSourceCommit
+# and webDistTreeSha256 (after verifying live dist bytes), NEVER substituting the new release's
+# sourceCommit. If donor lacks valid provenance, strips any provenance file so future scans miss.
+commercial_propagate_inherited_web_dist_provenance() { # <cur-release> <staging>
+  local cur="$1" staging="$2"
+  [[ -n "$cur" && -n "$staging" ]] || return 0
+  ssh "$KL_HOST" python3 - "$cur" "$staging" <<'PY' || true
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import tempfile
+
+cur, staging = sys.argv[1:3]
+src_prov = Path(cur) / "packages" / "web-react" / ".web-dist-provenance.json"
+dst_web = Path(staging) / "packages" / "web-react"
+dst_dist = dst_web / "dist"
+dst_prov = dst_web / ".web-dist-provenance.json"
+
+def drop_dst_prov() -> None:
+    try:
+        if dst_prov.exists() or dst_prov.is_symlink():
+            dst_prov.unlink()
+    except OSError:
+        pass
+
+if src_prov.is_symlink() or not src_prov.is_file() or not dst_dist.is_dir() or dst_dist.is_symlink():
+    drop_dst_prov()
+    raise SystemExit(0)
+
+try:
+    doc = json.loads(src_prov.read_text(encoding="utf-8"))
+except Exception:
+    drop_dst_prov()
+    raise SystemExit(0)
+
+sha40 = re.compile(r"^[0-9a-f]{40}$")
+sha64 = re.compile(r"^[0-9a-f]{64}$")
+if (
+    not isinstance(doc, dict)
+    or doc.get("schema") != "oc.v5.commercial.web-dist-provenance/1"
+    or doc.get("viteTaskboardEnabled") != "0"
+    or not isinstance(doc.get("webDistSourceCommit"), str)
+    or not sha40.fullmatch(doc["webDistSourceCommit"])
+    or not isinstance(doc.get("webDistTreeSha256"), str)
+    or not sha64.fullmatch(doc["webDistTreeSha256"])
+):
+    drop_dst_prov()
+    raise SystemExit(0)
+
+entries = []
+has_index = False
+for dirpath, dirnames, filenames in os.walk(dst_dist, followlinks=False):
+    dirnames.sort()
+    filenames.sort()
+    dp = Path(dirpath)
+    for d in dirnames:
+        if (dp / d).is_symlink():
+            drop_dst_prov()
+            raise SystemExit(0)
+    for fn in filenames:
+        fp = dp / fn
+        st = fp.lstat()
+        if not stat.S_ISREG(st.st_mode):
+            drop_dst_prov()
+            raise SystemExit(0)
+        rel = fp.relative_to(dst_dist).as_posix()
+        if rel == "index.html":
+            has_index = True
+        fh = hashlib.sha256()
+        with open(fp, "rb") as handle:
+            while chunk := handle.read(1048576):
+                fh.update(chunk)
+        entries.append((rel, format(stat.S_IMODE(st.st_mode), "o"), st.st_size, fh.hexdigest()))
+
+if not has_index or not entries:
+    drop_dst_prov()
+    raise SystemExit(0)
+
+entries.sort(key=lambda r: r[0])
+h = hashlib.sha256()
+for rel, mode, size, digest in entries:
+    h.update(f"{rel}\0{mode}\0{size}\0{digest}\n".encode("utf-8"))
+if h.hexdigest() != doc["webDistTreeSha256"]:
+    drop_dst_prov()
+    raise SystemExit(0)
+
+out_doc = {
+    "schema": "oc.v5.commercial.web-dist-provenance/1",
+    "webDistSourceCommit": doc["webDistSourceCommit"],
+    "webDistTreeSha256": doc["webDistTreeSha256"],
+    "viteTaskboardEnabled": "0",
+    "origin": "inherited",
+}
+raw = (json.dumps(out_doc, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+fd, tmp_name = tempfile.mkstemp(prefix=".web-dist-prov.tmp-", dir=str(dst_web))
+try:
+    with os.fdopen(fd, "wb") as out:
+        out.write(raw)
+        out.flush()
+        os.fsync(out.fileno())
+    os.chmod(tmp_name, 0o644)
+    os.replace(tmp_name, dst_prov)
+except BaseException:
+    try:
+        os.unlink(tmp_name)
+    except OSError:
+        pass
+    raise
+PY
+}
+
+# OCV5-962 (B4): Verify donor's full-tree web dist SHA-256 against its .web-dist-provenance.json,
+# cp -al into staging, re-verify actual copied bytes, and write staging provenance preserving
+# the donor's true webDistSourceCommit + webDistTreeSha256.
+commercial_verify_and_copy_web_dist() { # <donor> <staging> <expected_web_sha>
+  local donor="$1" staging="$2" expected_sha="$3"
+  [[ -n "$donor" && -n "$staging" && "$expected_sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+  ssh "$KL_HOST" python3 - "$donor" "$staging" "$expected_sha" <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+donor, staging, expected_sha = sys.argv[1:4]
+donor_web = Path(donor) / "packages" / "web-react"
+donor_dist = donor_web / "dist"
+donor_prov = donor_web / ".web-dist-provenance.json"
+staging_web = Path(staging) / "packages" / "web-react"
+staging_dist = staging_web / "dist"
+staging_prov = staging_web / ".web-dist-provenance.json"
+
+sha64 = re.compile(r"^[0-9a-f]{64}$")
+if donor_prov.is_symlink() or not donor_prov.is_file() or donor_dist.is_symlink() or not donor_dist.is_dir():
+    raise SystemExit("donor missing trusted web dist provenance or dist dir")
+
+doc = json.loads(donor_prov.read_text(encoding="utf-8"))
+if (
+    not isinstance(doc, dict)
+    or doc.get("schema") != "oc.v5.commercial.web-dist-provenance/1"
+    or doc.get("viteTaskboardEnabled") != "0"
+    or doc.get("webDistSourceCommit") != expected_sha
+    or not isinstance(doc.get("webDistTreeSha256"), str)
+    or not sha64.fullmatch(doc["webDistTreeSha256"])
+):
+    raise SystemExit("donor web dist provenance schema/commit/digest invalid")
+want_tree = doc["webDistTreeSha256"]
+
+def hash_dist_tree(root: Path) -> str:
+    entries = []
+    has_index = False
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames.sort()
+        filenames.sort()
+        dp = Path(dirpath)
+        for d in dirnames:
+            if (dp / d).is_symlink():
+                raise SystemExit(f"symlink dir in dist rejected: {dp / d}")
+        for fn in filenames:
+            fp = dp / fn
+            st = fp.lstat()
+            if not stat.S_ISREG(st.st_mode):
+                raise SystemExit(f"non-regular file in dist rejected: {fp}")
+            rel = fp.relative_to(root).as_posix()
+            if rel == "index.html":
+                has_index = True
+            fh = hashlib.sha256()
+            with open(fp, "rb") as handle:
+                while chunk := handle.read(1048576):
+                    fh.update(chunk)
+            entries.append((rel, format(stat.S_IMODE(st.st_mode), "o"), st.st_size, fh.hexdigest()))
+    if not has_index or not entries:
+        raise SystemExit("dist missing index.html or empty")
+    entries.sort(key=lambda r: r[0])
+    h = hashlib.sha256()
+    for rel, mode, size, digest in entries:
+        h.update(f"{rel}\0{mode}\0{size}\0{digest}\n".encode("utf-8"))
+    return h.hexdigest()
+
+if hash_dist_tree(donor_dist) != want_tree:
+    raise SystemExit("donor dist full-tree digest mismatch")
+
+staging_web.mkdir(parents=True, exist_ok=True)
+if staging_dist.exists() or staging_dist.is_symlink():
+    shutil.rmtree(staging_dist)
+cp_rc = subprocess.run(["cp", "-al", str(donor_dist), str(staging_dist)], check=False).returncode
+if cp_rc != 0:
+    raise SystemExit("cp -al dist failed")
+
+if hash_dist_tree(staging_dist) != want_tree:
+    shutil.rmtree(staging_dist, ignore_errors=True)
+    raise SystemExit("copied staging dist full-tree digest mismatch")
+
+out_doc = {
+    "schema": "oc.v5.commercial.web-dist-provenance/1",
+    "webDistSourceCommit": expected_sha,
+    "webDistTreeSha256": want_tree,
+    "viteTaskboardEnabled": "0",
+    "origin": "reused",
+}
+raw = (json.dumps(out_doc, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+fd, tmp_name = tempfile.mkstemp(prefix=".web-dist-prov.tmp-", dir=str(staging_web))
+try:
+    with os.fdopen(fd, "wb") as out:
+        out.write(raw)
+        out.flush()
+        os.fsync(out.fileno())
+    os.chmod(tmp_name, 0o644)
+    os.replace(tmp_name, staging_prov)
+except BaseException:
+    try:
+        os.unlink(tmp_name)
+    except OSError:
+        pass
+    raise
+PY
+}
+
+# OCV5-962 (B4): List up to <limit> (default 6) recent complete historical web-dist release
 # donors (sorted by mtime desc) under <releases_root>, excluding <exclude_cur>.
-# Emits "<release_dir>\t<sourceCommit>" per line; skips symlinks and incomplete dirs.
+# Requires BOTH .complete AND trusted .web-dist-provenance.json (never trusts .complete.sourceCommit
+# as web dist provenance). Emits "<release_dir>\t<webDistSourceCommit>" per line.
 commercial_list_web_dist_fallback_donors() { # <releases_root> <exclude_cur> <limit>
   local releases_root="$1" exclude_cur="${2:-}" limit="${3:-6}"
   [[ -n "$releases_root" ]] || return 0
   ssh "$KL_HOST" python3 - "$releases_root" "$exclude_cur" "$limit" <<'PY' 2>/dev/null || true
 import json
-import os
 from pathlib import Path
 import re
 import sys
 
 root_raw, exclude_cur, limit_raw = sys.argv[1:4]
 limit = max(1, int(limit_raw)) if limit_raw.isdigit() else 6
-sha_re = re.compile(r"^[0-9a-f]{40}$")
+sha40 = re.compile(r"^[0-9a-f]{40}$")
+sha64 = re.compile(r"^[0-9a-f]{64}$")
 root = Path(root_raw)
 if not root.is_dir() or root.is_symlink():
     raise SystemExit(0)
@@ -627,44 +933,106 @@ try:
         if exclude_cur and str(entry) == exclude_cur:
             continue
         marker = entry / ".complete"
+        prov = entry / "packages" / "web-react" / ".web-dist-provenance.json"
         index_html = entry / "packages" / "web-react" / "dist" / "index.html"
         if marker.is_symlink() or not marker.is_file():
+            continue
+        if prov.is_symlink() or not prov.is_file():
             continue
         if index_html.is_symlink() or not index_html.is_file():
             continue
         try:
-            doc = json.loads(marker.read_text(encoding="utf-8"))
+            pdoc = json.loads(prov.read_text(encoding="utf-8"))
         except Exception:
             continue
-        src = doc.get("sourceCommit") if isinstance(doc, dict) else None
-        if not isinstance(src, str) or not sha_re.fullmatch(src):
+        if (
+            not isinstance(pdoc, dict)
+            or pdoc.get("schema") != "oc.v5.commercial.web-dist-provenance/1"
+            or pdoc.get("viteTaskboardEnabled") != "0"
+            or not isinstance(pdoc.get("webDistSourceCommit"), str)
+            or not sha40.fullmatch(pdoc["webDistSourceCommit"])
+            or not isinstance(pdoc.get("webDistTreeSha256"), str)
+            or not sha64.fullmatch(pdoc["webDistTreeSha256"])
+        ):
             continue
         try:
             mt = entry.stat().st_mtime_ns
         except OSError:
             continue
-        cands.append((mt, entry.name, str(entry), src))
+        cands.append((mt, entry.name, str(entry), pdoc["webDistSourceCommit"]))
 except OSError:
     raise SystemExit(0)
 
 cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
-for _mt, _name, full_path, src in cands[:limit]:
-    sys.stdout.write(f"{full_path}\t{src}\n")
+for _mt, _name, full_path, web_src in cands[:limit]:
+    sys.stdout.write(f"{full_path}\t{web_src}\n")
 PY
 }
 
-# OCV5-962: List up to <limit> (default 6) recent historical runtime releases (sorted by
-# mtime desc) under <hotcfg_root>, excluding <exclude_prev>, whose MANIFEST.json has
-# .inputDigest == <want_digest>. Skips symlinks and dirs missing MANIFEST.json.
-commercial_list_runtime_fallback_donors() { # <hotcfg_root> <exclude_prev> <limit> <want_digest>
-  local hotcfg_root="$1" exclude_prev="${2:-}" limit="${3:-6}" want_digest="$4"
-  [[ -n "$hotcfg_root" && "$want_digest" =~ ^[0-9a-f]{64}$ ]] || return 0
-  ssh "$KL_HOST" python3 - "$hotcfg_root" "$exclude_prev" "$limit" "$want_digest" <<'PY' 2>/dev/null || true
+# OCV5-962 (B6): Resolve the remote host Bun version using the exact same selector order as
+# scripts/v5-runtime-release-lib.sh:oc_hotcfg_build_ccb_dist (OC_BUN_BIN -> ~/.bun/bin/bun -> PATH).
+commercial_resolve_remote_host_bun_version() {
+  ssh "$KL_HOST" bash -s -- "${OC_BUN_BIN:-}" <<'REMOTE' 2>/dev/null
+set -euo pipefail
+bun="$1"
+if [ -z "$bun" ]; then
+  if [ -x "$HOME/.bun/bin/bun" ]; then bun="$HOME/.bun/bin/bun"; else bun="$(command -v bun || true)"; fi
+fi
+[ -n "$bun" ] && [ -x "$bun" ] || exit 1
+ver="$("$bun" --version 2>/dev/null | tr -d '\r\n')"
+[ -n "$ver" ] || exit 1
+printf '%s\n' "$ver"
+REMOTE
+}
+
+# OCV5-962 (B6): Bind host Bun version into runtime inputDigest v4 algorithm.
+RUNTIME_INPUT_DIGEST_V4_ALG="v4-rsync-excludes-bun"
+commercial_runtime_digest_with_bun() { # <base_v3_digest> <bun_ver>
+  local base="$1" bun_ver="$2"
+  [[ "$base" =~ ^[0-9a-f]{64}$ && -n "$bun_ver" ]] || return 1
+  printf 'alg:%s\nbase:%s\nbun:%s\n' "$RUNTIME_INPUT_DIGEST_V4_ALG" "$base" "$bun_ver" \
+    | sha256sum | awk '{print $1}'
+}
+
+commercial_record_runtime_input_digest() { # <release-dir> <base-digest> <image-id> <source-sha> [bun-ver]
+  local rel="$1" base_digest="$2" image_id="$3" sha="$4" bun_ver="${5:-}" v4_digest
+  [[ -n "$bun_ver" ]] || bun_ver="$(ssh "$KL_HOST" "jq -er '.bunVersion | select(type==\"string\" and length>0)' '$rel/MANIFEST.json'" 2>/dev/null)" || return 1
+  v4_digest="$(commercial_runtime_digest_with_bun "$base_digest" "$bun_ver")" || return 1
+  ssh "$KL_HOST" bash -s -- "$rel" "$v4_digest" "$image_id" "$sha" "$bun_ver" "$RUNTIME_INPUT_DIGEST_V4_ALG" <<'REMOTE'
+set -Eeuo pipefail
+rel="$1"; digest="$2"; image_id="$3"; sha="$4"; bun="$5"; alg="$6"
+test -f "$rel/MANIFEST.json"
+tmp="${rel}/MANIFEST.json.input.$$"
+jq --arg d "$digest" --arg img "$image_id" --arg sha "$sha" --arg bun "$bun" --arg alg "$alg" '
+  .inputDigest = $d | .inputDigestAlg = $alg
+  | .inputDigestProvenance = {imageId:$img, sourceCommit:$sha, bunVersion:$bun, alg:$alg, reused:false}
+' "$rel/MANIFEST.json" >"$tmp"
+mv -f -- "$tmp" "$rel/MANIFEST.json"
+REMOTE
+}
+
+# OCV5-962 (B5): Full runtime donor verification — full manifest content+mode hash check
+# plus finalize-equivalent MCP CJS and CC5 bridge closure checks.
+commercial_verify_runtime_donor_full() { # <release-dir>
+  local cand="$1"
+  hotcfg_rmt oc_hotcfg_verify_manifest_full "$cand" || return 1
+  hotcfg_rmt oc_hotcfg_assert_runtime_mcp_cjs "$cand" || return 1
+  hotcfg_rmt oc_hotcfg_assert_runtime_cc5_bridge "$cand" || return 1
+  return 0
+}
+
+# OCV5-962 (B5/B6): List up to <limit> (default 6) recent historical runtime releases (sorted by
+# mtime desc) under <hotcfg_root>, excluding <exclude_prev>, whose MANIFEST.json matches
+# v4-rsync-excludes-bun inputDigest AND exact host bunVersion.
+commercial_list_runtime_fallback_donors() { # <hotcfg_root> <exclude_prev> <limit> <want_digest> <want_bun_ver>
+  local hotcfg_root="$1" exclude_prev="${2:-}" limit="${3:-6}" want_digest="$4" want_bun_ver="$5"
+  [[ -n "$hotcfg_root" && "$want_digest" =~ ^[0-9a-f]{64}$ && -n "$want_bun_ver" ]] || return 0
+  ssh "$KL_HOST" python3 - "$hotcfg_root" "$exclude_prev" "$limit" "$want_digest" "$want_bun_ver" <<'PY' 2>/dev/null || true
 import json
 from pathlib import Path
 import sys
 
-root_raw, exclude_prev, limit_raw, want = sys.argv[1:5]
+root_raw, exclude_prev, limit_raw, want_digest, want_bun = sys.argv[1:6]
 limit = max(1, int(limit_raw)) if limit_raw.isdigit() else 6
 root = Path(root_raw)
 if not root.is_dir() or root.is_symlink():
@@ -694,7 +1062,15 @@ for _mt, _name, entry, mf in cands[:limit]:
         doc = json.loads(mf.read_text(encoding="utf-8"))
     except Exception:
         continue
-    if isinstance(doc, dict) and doc.get("inputDigest") == want:
+    prov = doc.get("inputDigestProvenance") if isinstance(doc, dict) else None
+    if (
+        isinstance(doc, dict)
+        and doc.get("inputDigestAlg") == "v4-rsync-excludes-bun"
+        and doc.get("inputDigest") == want_digest
+        and doc.get("bunVersion") == want_bun
+        and isinstance(prov, dict)
+        and prov.get("bunVersion") == want_bun
+    ):
         sys.stdout.write(f"{entry}\n")
 PY
 }

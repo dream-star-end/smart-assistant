@@ -25,6 +25,7 @@ export interface PolicyGate {
 }
 
 export interface PolicyInputs {
+  repository: string
   policySha256: string
   workflowSha256: string
   gates: string[]
@@ -97,6 +98,7 @@ export function loadPolicyInputs(root: string): PolicyInputs {
     gateScripts[entry.id] = entry.script
   }
   return {
+    repository: policy.repository,
     policySha256: hash(POLICY),
     workflowSha256: hash(WORKFLOW),
     gates,
@@ -130,6 +132,7 @@ export function makeReceipt(
   outcomes: Record<string, { outcome: string; conclusion: string }>,
 ): Receipt {
   validIdentity(i)
+  assert.equal(i.repository, data.repository, 'receipt repository must match policy repository')
   for (const id of data.gates) {
     assert.deepEqual(
       outcomes[`gate_${id.replaceAll('-', '_')}`],
@@ -301,6 +304,7 @@ export function verifyReceipt(
   const treeSha = opts.treeSha ?? resolveTreeSha(root, headSha)
   assert.match(treeSha, SHA)
   const data = loadPolicyInputs(root)
+  assert.equal(repository, data.repository, 'target repository must match pinned policy repository')
   const api = (apiPath: string) =>
     JSON.parse(gh(['api', '--hostname', 'github.com', apiPath]).toString('utf8'))
   const prefix = `repos/${repository}/actions`

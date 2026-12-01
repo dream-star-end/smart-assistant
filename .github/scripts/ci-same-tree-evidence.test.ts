@@ -14,13 +14,20 @@ const TREE = '1'.repeat(40)
 const OTHER = '2'.repeat(40)
 
 // 假 gh:`gh api <url> [--jq expr]` 按 URL 返回 fixture JSON(--jq 交给真 jq);
-// `gh run download <id> -R r -n ci-tested-tree -D dir` 按 artifacts[id] 写 dir/tree。FAKE_GH_FAIL=1 → 一律失败。
-function fixture(responses: Record<string, unknown>, artifacts: Record<string, string> = {}, extraEnv: Record<string, string> = {}) {
+// `gh run download <id> -R r -n ci-tested-tree -D dir` 按 artifacts[id] 写 dir/tree(+ 可选 dir/coverage)。FAKE_GH_FAIL=1 → 一律失败。
+type ArtifactFixture = string | { tree: string; coverage?: string | null }
+function fixture(responses: Record<string, unknown>, artifacts: Record<string, ArtifactFixture> = {}, extraEnv: Record<string, string> = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'same-tree-'))
   const bin = path.join(dir, 'bin')
   spawnSync('mkdir', ['-p', bin])
+  const normalizedArtifacts = Object.fromEntries(
+    Object.entries(artifacts).map(([k, v]) => [
+      k,
+      typeof v === 'string' ? { tree: v, coverage: 'full' } : v,
+    ]),
+  )
   writeFileSync(path.join(dir, 'responses.json'), JSON.stringify(responses))
-  writeFileSync(path.join(dir, 'artifacts.json'), JSON.stringify(artifacts))
+  writeFileSync(path.join(dir, 'artifacts.json'), JSON.stringify(normalizedArtifacts))
   writeFileSync(
     path.join(bin, 'gh'),
     `#!/usr/bin/env bash
@@ -30,9 +37,12 @@ if [[ "$1" == run && "$2" == download ]]; then
   shift 3
   while [[ $# -gt 0 ]]; do case "$1" in -D) dest="$2"; shift 2;; -n) name="$2"; shift 2;; *) shift;; esac; done
   [[ "$name" == ci-tested-tree ]] || exit 1
-  tree="$(jq -r --arg r "$rid" '.[$r] // empty' "${dir}/artifacts.json")"
+  tree="$(jq -r --arg r "$rid" '.[$r].tree // empty' "${dir}/artifacts.json")"
   [[ -n "$tree" ]] || exit 1
-  mkdir -p "$dest"; printf '%s\\n' "$tree" > "$dest/tree"; exit 0
+  cov="$(jq -r --arg r "$rid" '.[$r].coverage // empty' "${dir}/artifacts.json")"
+  mkdir -p "$dest"; printf '%s\\n' "$tree" > "$dest/tree"
+  if [[ -n "$cov" ]]; then printf '%s\\n' "$cov" > "$dest/coverage"; fi
+  exit 0
 fi
 url="$2"; jqexpr=""
 [[ "\${3:-}" == "--jq" ]] && jqexpr="$4"
@@ -145,6 +155,25 @@ test('same tree but no pull_request run at all (direct push) → skip=false', ()
     assert.equal(fx.output(), 'skip=false\n')
   } finally {
     fx.cleanup()
+  }
+})
+
+test('filtered PR run or missing coverage artifact must NOT skip push CI (OCV5-962 B1)', () => {
+  for (const cov of ['filtered', null, 'partial']) {
+    const fx = fixture(
+      {
+        ...mergeOf([P1, P2], { [P1]: OTHER, [P2]: TREE }),
+        ...runs(P2, [{ status: 'completed', conclusion: 'success', created_at: '2026-10-08T02:00:00Z', id: 12 }]),
+      },
+      { '12': { tree: TREE, coverage: cov } },
+    )
+    try {
+      const r = fx.run()
+      assert.equal(r.status, 0, r.stderr)
+      assert.equal(fx.output(), 'skip=false\n', `coverage=${String(cov)} must not skip push`)
+    } finally {
+      fx.cleanup()
+    }
   }
 })
 

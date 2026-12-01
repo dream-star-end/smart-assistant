@@ -17,42 +17,84 @@ const V3_ONLY_SHARED_EXEMPT = new Set(['imagePromote', 'lifecycle', 'wechatBroke
 // against older releases; must not grow silently.
 const LEGACY_ROLLBACK_COMPAT = new Set(['incidentSnapshot', 'mediaGeneration'])
 
-function collectTrackedSchedulers(files: { name: string; content: string }[]): Map<string, Set<string>> {
-  const found = new Map<string, Set<string>>()
-  const visit = (node: ts.Node): void => {
-    if (ts.isCallExpression(node)) {
-      const expr = node.expression
-      const isTrackCall =
-        (ts.isIdentifier(expr) && expr.text === 'trackScheduler') ||
-        (ts.isPropertyAccessExpression(expr) && expr.name.text === 'trackScheduler')
-      if (
-        isTrackCall &&
-        node.arguments.length >= 2 &&
-        ts.isStringLiteralLike(node.arguments[0]!) &&
-        ts.isStringLiteralLike(node.arguments[1]!)
-      ) {
-        const name = node.arguments[0]!.text
-        const domain = node.arguments[1]!.text
-        let domains = found.get(name)
-        if (!domains) {
-          domains = new Set<string>()
-          found.set(name, domains)
-        }
-        domains.add(domain)
-      }
-    }
-    ts.forEachChild(node, visit)
+function resolveStringConst(
+  node: ts.Expression,
+  consts: Map<string, string>,
+): string | null {
+  if (ts.isStringLiteralLike(node)) return node.text
+  if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isParenthesizedExpression(node)) {
+    return resolveStringConst(node.expression, consts)
   }
+  if (ts.isIdentifier(node)) {
+    return consts.get(node.text) ?? null
+  }
+  return null
+}
+
+function collectTrackedSchedulers(files: { name: string; content: string }[]): {
+  found: Map<string, Set<string>>
+  unresolvedCalls: string[]
+} {
+  const found = new Map<string, Set<string>>()
+  const unresolvedCalls: string[] = []
+
   for (const file of files) {
     const sf = ts.createSourceFile(file.name, file.content, ts.ScriptTarget.Latest, true)
+    const fileConsts = new Map<string, string>()
+
+    const collectConsts = (node: ts.Node): void => {
+      if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.initializer &&
+        ts.isStringLiteralLike(node.initializer)
+      ) {
+        const list = node.parent
+        if (ts.isVariableDeclarationList(list) && (list.flags & ts.NodeFlags.Const) !== 0) {
+          fileConsts.set(node.name.text, node.initializer.text)
+        }
+      }
+      ts.forEachChild(node, collectConsts)
+    }
+    collectConsts(sf)
+
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node)) {
+        const expr = node.expression
+        const isTrackCall =
+          (ts.isIdentifier(expr) && expr.text === 'trackScheduler') ||
+          (ts.isPropertyAccessExpression(expr) && expr.name.text === 'trackScheduler')
+        if (isTrackCall) {
+          const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1
+          const name =
+            node.arguments.length >= 1
+              ? resolveStringConst(node.arguments[0]!, fileConsts)
+              : null
+          const domain =
+            node.arguments.length >= 2
+              ? resolveStringConst(node.arguments[1]!, fileConsts)
+              : null
+          if (!name || !domain) {
+            unresolvedCalls.push(`${file.name}:${line} ${node.getText(sf).slice(0, 80)}`)
+          } else {
+            let domains = found.get(name)
+            if (!domains) {
+              domains = new Set<string>()
+              found.set(name, domains)
+            }
+            domains.add(domain)
+          }
+        }
+      }
+      ts.forEachChild(node, visit)
+    }
     visit(sf)
   }
-  return found
+  return { found, unresolvedCalls }
 }
 
 function extractSmokeAllowlist(deploySource: string): Set<string> {
-  const m =
-    /^\s*allowed="([^"]+)"\r?\n\s*allowed="\$allowed ([^"]+)"/m.exec(deploySource)
+  const m = /^\s*allowed="([^"]+)"\r?\n\s*allowed="\$allowed ([^"]+)"/m.exec(deploySource)
   assert.ok(m, 'failed to locate smoke() scheduler allowlist in scripts/deploy-v5.sh')
   const items = `${m[1]} ${m[2]}`.trim().split(/\s+/).filter(Boolean)
   assert.ok(items.length > 0, 'smoke() scheduler allowlist must not be empty')
@@ -88,7 +130,7 @@ function checkAllowlistContract(
   }
 }
 
-test('every trackScheduler() in commercial index.ts + bootstrap/*.ts matches deploy-v5.sh smoke() allowlist (OCV5-962)', () => {
+test('every trackScheduler() in commercial index.ts + bootstrap/*.ts is statically resolved and matches deploy-v5.sh smoke() allowlist (OCV5-962)', () => {
   const bootstrapDir = join(COMMERCIAL_SRC, 'bootstrap')
   const bootstrapFiles = readdirSync(bootstrapDir)
     .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && !f.endsWith('.integ.test.ts'))
@@ -99,7 +141,12 @@ test('every trackScheduler() in commercial index.ts + bootstrap/*.ts matches dep
     ...bootstrapFiles,
   ]
 
-  const tracked = collectTrackedSchedulers(sources)
+  const { found: tracked, unresolvedCalls } = collectTrackedSchedulers(sources)
+  assert.deepEqual(
+    unresolvedCalls,
+    [],
+    `trackScheduler() calls with non-literal/unresolvable name or domain must fail loud: ${unresolvedCalls.join('; ')}`,
+  )
   assert.ok(tracked.size >= 40, `expected >= 40 tracked schedulers, found ${tracked.size}`)
 
   const allowed = extractSmokeAllowlist(readFileSync(DEPLOY_SH, 'utf8'))
@@ -122,18 +169,27 @@ test('every trackScheduler() in commercial index.ts + bootstrap/*.ts matches dep
   )
 })
 
-test('allowlist checker catches unregistered v5-owned schedulers and domain drift (red case)', () => {
+test('allowlist checker catches unregistered v5 schedulers, domain drift, and non-literal dynamic calls (OCV5-962 W2)', () => {
   const allowed = extractSmokeAllowlist(readFileSync(DEPLOY_SH, 'utf8'))
-  const synthetic = collectTrackedSchedulers([
+  const { found, unresolvedCalls } = collectTrackedSchedulers([
     {
       name: 'bootstrap/newBootstrap.ts',
       content: `
+        const CONST_SCHED = "constRegisteredJob";
+        const dynName = getDynamicName();
         trackScheduler("brandNewV5Poller", "v5-owned", startBrandNewV5Poller());
         trackScheduler("lifecycle", "v5-owned", startLifecycle());
+        trackScheduler(CONST_SCHED, "v5-owned", startConst());
+        trackScheduler(dynName, "v5-owned", startDyn());
       `,
     },
   ])
-  const result = checkAllowlistContract(synthetic, allowed)
-  assert.deepEqual(result.missingInAllowlist, ['brandNewV5Poller(v5-owned)'])
+  assert.equal(unresolvedCalls.length, 1, 'dynamic non-constant trackScheduler call must be flagged')
+  assert.match(unresolvedCalls[0]!, /trackScheduler\(dynName/)
+  const result = checkAllowlistContract(found, allowed)
+  assert.deepEqual(result.missingInAllowlist, [
+    'brandNewV5Poller(v5-owned)',
+    'constRegisteredJob(v5-owned)',
+  ])
   assert.deepEqual(result.invalidExemptDomain, ['lifecycle(v5-owned)'])
 })

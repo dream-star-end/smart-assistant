@@ -341,7 +341,8 @@ test -z "$COMMERCIAL_CI_RECEIPT_SHA"
   assert.match(failRes.stderr, /fallback to local cache\/gates/)
 })
 
-test('policy, workflow, local gate cache scopes, and deploy-v5.sh stay strictly aligned', () => {
+test('policy, workflow, local gate cache scopes, and deploy-v5.sh stay strictly aligned', (t) => {
+  const dir = fixture(t)
   const policyDoc = JSON.parse(read(POLICY)) as { schema: string; gates: { id: string; script: string }[] }
   assert.equal(policyDoc.schema, POLICY_SCHEMA)
 
@@ -350,8 +351,16 @@ test('policy, workflow, local gate cache scopes, and deploy-v5.sh stay strictly 
   for (const g of policyDoc.gates) {
     assert.ok(cachePy.includes(`"${g.id}":`), `policy gate ${g.id} missing from GATE_SCOPES`)
   }
-  // Host/DB/box gates must never enter CI receipt policy
+  // W1: production verifier locks target repository to pinned policy.repository
+  const { gh: ghOther, calls: callsOther } = mockGithub()
+  assert.throws(() =>
+    verifyReceipt(ROOT, 'other-org/other-repo', headSha, dir, { gh: ghOther, treeSha }),
+  )
+  assert.equal(callsOther.length, 0, 'mismatched repository must fail before any gh API call')
+
+  // Host/DB/box/root-gated proofs must never enter CI receipt policy (OCV5-962 B3)
   for (const localOnly of [
+    'cursor-sand-inference',
     'queued-consumer',
     'master-incident-proofs',
     'box-success-recovery',
@@ -362,7 +371,17 @@ test('policy, workflow, local gate cache scopes, and deploy-v5.sh stay strictly 
     'grok-cli-compatibility',
     'box-longtask',
   ]) {
-    assert.ok(!data.gates.includes(localOnly), `DB/box gate must remain local: ${localOnly}`)
+    assert.ok(!data.gates.includes(localOnly), `root/DB/box gate must remain local: ${localOnly}`)
+  }
+
+  // Every script in CI receipt policy must have zero root-skip guards (non-root runner parity)
+  for (const g of policyDoc.gates) {
+    const scriptSrc = read(g.script)
+    assert.doesNotMatch(
+      scriptSrc,
+      /\bprocess\.get(?:e)?uid\b/,
+      `policy gate ${g.id} (${g.script}) must not contain UID/root-skip branches`,
+    )
   }
 
   // Workflow permission isolation and step parity

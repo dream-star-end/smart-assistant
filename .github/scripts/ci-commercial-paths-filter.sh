@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
-# OCV5-962: Pure git-diff path filter for commercial .github/workflows/v5-ci.yml.
-# - On push / workflow_dispatch or any unverifiable/empty/shared-root diff, fails closed
+# OCV5-962: Fail-closed pure git-diff path filter for commercial .github/workflows/v5-ci.yml.
+# - On push / workflow_dispatch or any unverifiable/empty/unknown diff, fails closed
 #   by emitting `true` for every area.
 # - On pull_request, inspects both `PR_BASE_SHA...PR_HEAD_SHA` and (when checked out on
 #   GitHub's synthetic PR merge commit) `HEAD^1..HEAD`, using `--no-renames -z` so renames
 #   out of code cannot bypass filters and no GitHub 3,000-file API truncation occurs.
+# - Strict allowlist: ONLY explicitly verified harmless paths may leave all areas `false`.
+#   Any unknown code/config/root file (e.g. bunfig.toml, package.json, tsconfig*.json)
+#   falls through to `*` -> all areas `true`.
 set -euo pipefail
 
 AREAS=(
   gateway
   storage
   web_react
+  incidents
   protocol
   channels
   commercial_integ
@@ -59,50 +63,77 @@ is_hex40() {
 classify_path() {
   local f="$1"
   case "$f" in
-    package.json|package-lock.json|bun.lock|tsconfig.json|tsconfig.*.json|\
+    # 1. Explicit shared root / CI orchestration inputs -> always full run
+    package.json|package-lock.json|bun.lock|bunfig.toml|tsconfig.json|tsconfig.*.json|\
     .github/workflows/v5-ci.yml|.github/scripts/ci-commercial-paths-filter.sh|\
-    .github/scripts/run-parallel.sh|scripts/test-mutex.sh)
+    .github/scripts/ci-same-tree-evidence.sh|.github/scripts/run-parallel.sh|\
+    scripts/test-mutex.sh)
       set_all_true
       return 0
       ;;
+
+    # 2. Explicit harmless / non-v5-CI paths (all filtered areas remain false;
+    #    typecheck, lint, v5-ops, commercial-unit still run unconditionally)
+    docs/*|README.md|CHANGELOG.md|LICENSE|AGENTS.md|.gitignore|.editorconfig|\
+    .claude/*|.github/CODEOWNERS|.github/ISSUE_TEMPLATE/*|\
+    .github/PULL_REQUEST_TEMPLATE*|.github/pull_request_template*|\
+    evals/*|packages/web/*|apps/windows/*)
+      return 0
+      ;;
+
+    # 3. Scoped package & runtime dependency graph (transitive dependents included)
     packages/protocol/*)
       AREA_VAL[protocol]=true
       AREA_VAL[storage]=true
       AREA_VAL[gateway]=true
       AREA_VAL[channels]=true
       AREA_VAL[web_react]=true
+      AREA_VAL[incidents]=true
       AREA_VAL[browser]=true
       AREA_VAL[commercial_integ]=true
       ;;
     packages/kernel/*)
       AREA_VAL[protocol]=true
       AREA_VAL[gateway]=true
+      AREA_VAL[incidents]=true
       AREA_VAL[commercial_integ]=true
       ;;
     packages/storage/*)
       AREA_VAL[storage]=true
       AREA_VAL[gateway]=true
       AREA_VAL[channels]=true
+      AREA_VAL[incidents]=true
       AREA_VAL[commercial_integ]=true
       ;;
     packages/mcp-memory/*)
       AREA_VAL[storage]=true
       AREA_VAL[gateway]=true
+      AREA_VAL[incidents]=true
+      AREA_VAL[commercial_integ]=true
       ;;
     packages/plugin-sdk/*)
       AREA_VAL[gateway]=true
       AREA_VAL[channels]=true
+      AREA_VAL[commercial_integ]=true
       ;;
     packages/gateway/*|claude-code-best/*)
       AREA_VAL[gateway]=true
+      AREA_VAL[incidents]=true
       AREA_VAL[commercial_integ]=true
       ;;
     packages/channels/*)
       AREA_VAL[channels]=true
+      AREA_VAL[incidents]=true
+      AREA_VAL[commercial_integ]=true
+      ;;
+    packages/cli/*)
+      # gateway tests directly execute packages/cli/scripts/run-container-gateway.sh
+      AREA_VAL[gateway]=true
       AREA_VAL[commercial_integ]=true
       ;;
     packages/web-react/*|e2e/*)
       AREA_VAL[web_react]=true
+      AREA_VAL[incidents]=true
       AREA_VAL[browser]=true
       ;;
     packages/commercial/node-agent/*)
@@ -110,6 +141,19 @@ classify_path() {
       ;;
     packages/commercial/*)
       AREA_VAL[commercial_integ]=true
+      AREA_VAL[incidents]=true
+      ;;
+
+    # 4. Scripts / ops / deploy / CI manifests with explicit dependencies
+    scripts/agent-remote/*|scripts/ocv5-289/*)
+      # gateway remotePoolCore.test.ts reads scripts/agent-remote/core/controller.py
+      AREA_VAL[gateway]=true
+      AREA_VAL[commercial_integ]=true
+      AREA_VAL[incidents]=true
+      ;;
+    scripts/deploy-v5.sh|scripts/v5-selfhost-master-release-lib.sh)
+      # check-v5-ccb-mcp-availability.ts & incident regressions read deploy scripts
+      AREA_VAL[incidents]=true
       ;;
     .github/integ-tiers/*|.github/scripts/commercial-integ-gate.sh|\
     .github/scripts/integ-shard-budget.ts|scripts/check-integ-tiers.ts)
@@ -121,14 +165,29 @@ classify_path() {
     scripts/lib/resolve-browser.mjs)
       AREA_VAL[browser]=true
       ;;
-    scripts/check-v5-incident-regressions.ts|scripts/check-incident-ledger-superset.ts|\
-    scripts/check-v5-e2e-selectors.ts|scripts/check-v5-tutorials.ts|\
-    scripts/check-v5-cursor-sand-inference.ts|scripts/check-v5-ccb-mcp-availability.ts|\
-    scripts/check-v5-cron-submit-boundary.ts|scripts/__tests__/cronSubmitBoundaryGate.test.ts|\
-    scripts/check-v5-session-unavailable-rootfix.ts|scripts/check-v5-taskboard-commercial-gate.ts|\
-    scripts/check-v5-delegate-billing-requestid.ts|scripts/check-v5-codex-chatgpt-ws.ts|\
-    scripts/check-v5-advisor-1m-dup-picker.ts|*incidents.json|*tutorial-sync-history.jsonl)
+    scripts/check-v5-e2e-selectors.ts|scripts/check-v5-tutorials.ts|*tutorial-sync-history.jsonl)
       AREA_VAL[web_react]=true
+      ;;
+    scripts/check-v5-*.ts|scripts/check-incident-ledger-superset.ts|\
+    scripts/__tests__/cronSubmitBoundaryGate.test.ts|*incidents.json)
+      AREA_VAL[incidents]=true
+      ;;
+    scripts/__tests__/*|scripts/deploy-v5-selfhost.sh|scripts/v5-*|scripts/lib/*|\
+    scripts/check-*.ts|scripts/select-gates.ts|scripts/run-v5-fast.ts|\
+    scripts/promote-selfhost-to-aurora.ts|deploy/*|.github/known-failures/*|\
+    .github/workflows/v5-commercial-gate-receipts.yml|\
+    .github/workflows/v5-selfhost-*.yml|.github/workflows/v5-integ-nightly.yml|\
+    .github/workflows/v5-windows-desktop.yml|.github/scripts/*.test.*|\
+    .github/scripts/ci-classify.mjs|.github/scripts/check-known-failures-policy.mjs|\
+    .github/scripts/diff-known-failures.sh|.github/scripts/commercial-unit-gate.sh)
+      # Covered by always-run typecheck / lint / v5-ops / commercial-unit
+      return 0
+      ;;
+
+    # 5. Fail-closed default: any unrecognized file/config triggers ALL areas
+    *)
+      set_all_true
+      return 0
       ;;
   esac
 }
@@ -200,5 +259,5 @@ if [[ "$is_merge_checkout" -eq 1 ]]; then
   fi
 fi
 
-echo "[ci-paths-filter] PR diff (${pr_count} file(s)): gateway=${AREA_VAL[gateway]} storage=${AREA_VAL[storage]} web_react=${AREA_VAL[web_react]} protocol=${AREA_VAL[protocol]} channels=${AREA_VAL[channels]} commercial_integ=${AREA_VAL[commercial_integ]} node_agent_go=${AREA_VAL[node_agent_go]} browser=${AREA_VAL[browser]}" >&2
+echo "[ci-paths-filter] PR diff (${pr_count} file(s)): gateway=${AREA_VAL[gateway]} storage=${AREA_VAL[storage]} web_react=${AREA_VAL[web_react]} incidents=${AREA_VAL[incidents]} protocol=${AREA_VAL[protocol]} channels=${AREA_VAL[channels]} commercial_integ=${AREA_VAL[commercial_integ]} node_agent_go=${AREA_VAL[node_agent_go]} browser=${AREA_VAL[browser]}" >&2
 emit_current

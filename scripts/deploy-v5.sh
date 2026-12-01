@@ -3545,31 +3545,33 @@ try_reuse_web_dist() { # <staging> <current-release> <full-sha>
   paths="$(resolve_web_dist_reuse_paths "$full_sha")" || return 1
   [[ -n "$paths" ]] || { echo "  · dist 复用拒绝:web 输入面路径为空" >&2; return 1; }
   if ssh "$KL_HOST" "test -f '$cur/.complete' && test -d '$cur/packages/web-react/dist' && test -f '$cur/packages/web-react/dist/index.html'" \
-    && old_sha="$(ssh "$KL_HOST" "jq -er '.sourceCommit | select(type==\"string\" and test(\"^[0-9a-f]{40}$\"))' '$cur/.complete'")" \
+    && old_sha="$(ssh "$KL_HOST" "jq -er 'select(.schema==\"oc.v5.commercial.web-dist-provenance/1\" and .viteTaskboardEnabled==\"0\") | .webDistSourceCommit | select(type==\"string\" and test(\"^[0-9a-f]{40}$\"))' '$cur/packages/web-react/.web-dist-provenance.json'" 2>/dev/null)" \
     && git -C "$REPO_ROOT" cat-file -e "${old_sha}^{commit}" 2>/dev/null; then
     if git -C "$REPO_ROOT" diff-tree --quiet -r "$old_sha" "$full_sha" -- $paths; then
-      matched="$cur"; cand_sha="$old_sha"
+      if commercial_verify_and_copy_web_dist "$cur" "$staging" "$old_sha"; then
+        matched="$cur"; cand_sha="$old_sha"
+      else
+        echo "  · dist 复用拒绝:当前 release dist 全树摘要校验失败 → 尝试扫描最近历史 release" >&2
+      fi
     else
       echo "  · dist 复用拒绝:web workspace 闭包/lock/构建配置相对 $old_sha 有差异 → 尝试扫描最近历史 release" >&2
     fi
   else
-    echo "  · dist 复用拒绝:当前 release .complete/dist 不完整或 sourceCommit 不可达 → 尝试扫描最近历史 release" >&2
+    echo "  · dist 复用拒绝:当前 release .complete/dist 不完整或缺少可信 webDistSourceCommit → 尝试扫描最近历史 release" >&2
   fi
   if [[ -z "$matched" ]]; then
     while IFS=$'\t' read -r cand old_sha; do
       [[ -n "$cand" && "$old_sha" =~ ^[0-9a-f]{40}$ ]] || continue
       git -C "$REPO_ROOT" cat-file -e "${old_sha}^{commit}" 2>/dev/null || continue
       git -C "$REPO_ROOT" diff-tree --quiet -r "$old_sha" "$full_sha" -- $paths || continue
+      commercial_verify_and_copy_web_dist "$cand" "$staging" "$old_sha" || continue
       matched="$cand"; cand_sha="$old_sha"; break
     done < <(commercial_list_web_dist_fallback_donors "$RELEASES_ROOT" "$cur" "${RELEASES_KEEP:-6}")
   fi
   [[ -n "$matched" ]] || return 1
-  if ! ssh "$KL_HOST" "set -e; mkdir -p '$staging/packages/web-react'; rm -rf '$staging/packages/web-react/dist'; cp -al '$matched/packages/web-react/dist' '$staging/packages/web-react/dist'; test -f '$staging/packages/web-react/dist/index.html'"; then
-    echo "  · dist 复用拒绝:cp -al 失败,回退全量构建" >&2; return 1
-  fi
   DIST_REUSE_FROM="$matched"; DIST_REUSE_OLD_SHA="$cand_sha"
   DIST_REUSE_PATHS="$(printf '%s' "$paths" | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
-  echo "  · web dist 复用自 $matched (sourceCommit=$cand_sha; 比对路径: $DIST_REUSE_PATHS; VITE_TASKBOARD_ENABLED=0 硬编码未另比 env)" >&2
+  echo "  · web dist 复用自 $matched (webDistSourceCommit=$cand_sha; 比对路径: $DIST_REUSE_PATHS; VITE_TASKBOARD_ENABLED=0 硬编码未另比 env)" >&2
   return 0
 }
 
@@ -3800,6 +3802,7 @@ build_release() {
       _build_cleanup 1
       return 1
     fi
+    commercial_propagate_inherited_web_dist_provenance "$cur" "$staging"
   fi
 
   local proof_parallel="${OC_V5_BUILD_GATES_PARALLEL:-1}"
@@ -3818,9 +3821,9 @@ build_release() {
   _run_lane_web_build() {
     if [[ "$web_needs_build" == 1 ]]; then
       if ! ssh "$KL_HOST" "set -e; cd '$staging' && VITE_TASKBOARD_ENABLED=0 npm run build --workspace packages/web-react >/dev/null 2>&1"; then
-        echo "✗ staging web official build 失败" >&2
-        return 1
+        echo "✗ staging web official build 失败" >&2; return 1
       fi
+      commercial_record_web_dist_provenance "$staging" "$full_sha" built || { echo "✗ staging web dist provenance 记录失败" >&2; return 1; }
       commercial_save_remote_frontend_buildinfo "$staging"
     fi
   }
@@ -6345,40 +6348,32 @@ compute_runtime_input_digest() { # <full-sha> <image-id>
     | sha256sum | awk '{print $1}'
 }
 
-record_runtime_input_digest() { # <release-dir> <digest> <image-id> <source-sha>
-  local rel="$1" digest="$2" image_id="$3" sha="$4"
-  ssh "$KL_HOST" bash -s -- "$rel" "$digest" "$image_id" "$sha" <<'REMOTE'
-set -Eeuo pipefail
-rel="$1"; digest="$2"; image_id="$3"; sha="$4"
-test -f "$rel/MANIFEST.json"
-tmp="${rel}/MANIFEST.json.input.$$"
-jq --arg d "$digest" --arg img "$image_id" --arg sha "$sha" '
-  .inputDigest = $d
-  | .inputDigestProvenance = {imageId:$img, sourceCommit:$sha, reused:false}
-' "$rel/MANIFEST.json" >"$tmp"
-mv -f -- "$tmp" "$rel/MANIFEST.json"
-REMOTE
+record_runtime_input_digest() { # <release-dir> <base-digest> <image-id> <source-sha> [bun-ver]
+  commercial_record_runtime_input_digest "$@"
 }
 
+# OCV5-962 (B5/B6): upgrades prior oc_hotcfg_verify_manifest_sampled check to full manifest+MCP+CC5 & host Bun binding.
 try_reuse_runtime_release() { # <full-sha> <image-id> <prev-release>
-  local sha="$1" image_id="$2" prev="$3" digest old_digest cand="" matched=""
+  local sha="$1" image_id="$2" prev="$3" base_digest bun_ver digest prev_ok cand="" matched=""
   [[ "${OC_V5_RUNTIME_REUSE:-1}" == 1 ]] || { echo "  · OC_V5_RUNTIME_REUSE=0 → 跳过 runtime 复用,全量 docker npm ci + bun build" >&2; return 1; }
   [[ -n "$prev" && "$prev" == "$OC_HOTCFG_RELEASES_ROOT"/rel-* ]] || { echo "  · runtime 复用拒绝:当前 OC_RUNTIME_RELEASE 缺失/非法" >&2; return 1; }
-  digest="$(compute_runtime_input_digest "$sha" "$image_id")" || { echo "  · runtime 复用拒绝:无法计算输入 digest(取证失败→全量构建)" >&2; return 1; }
-  old_digest="$(ssh "$KL_HOST" "jq -er '.inputDigest | select(type==\"string\" and test(\"^[0-9a-f]{64}$\"))' '$prev/MANIFEST.json'" 2>/dev/null || true)"
-  if [[ "$digest" == "$old_digest" ]] && hotcfg_rmt oc_hotcfg_verify_manifest_sampled "$prev" 64; then
+  bun_ver="$(commercial_resolve_remote_host_bun_version)" || { echo "  · runtime 复用拒绝:无法解析远端宿主 Bun 版本 → 全量构建" >&2; return 1; }
+  base_digest="$(compute_runtime_input_digest "$sha" "$image_id")" || { echo "  · runtime 复用拒绝:无法计算输入 digest(取证失败→全量构建)" >&2; return 1; }
+  digest="$(commercial_runtime_digest_with_bun "$base_digest" "$bun_ver")" || return 1
+  prev_ok="$(ssh "$KL_HOST" "jq -er --arg d '$digest' --arg b '$bun_ver' --arg alg '$RUNTIME_INPUT_DIGEST_V4_ALG' 'select(.inputDigestAlg==\$alg and .inputDigest==\$d and .bunVersion==\$b and .inputDigestProvenance.bunVersion==\$b) | \"ok\"' '$prev/MANIFEST.json'" 2>/dev/null || true)"
+  if [[ "$prev_ok" == "ok" ]] && commercial_verify_runtime_donor_full "$prev"; then
     matched="$prev"
   else
-    echo "  · runtime 复用:当前 release 未命中(old=${old_digest:-<none>} new=$digest) → 扫描最近历史 release" >&2
+    echo "  · runtime 复用:当前 release 未命中(bun=$bun_ver digest=$digest) → 扫描最近历史 release" >&2
     while IFS= read -r cand; do
       [[ -n "$cand" && "$cand" == "$OC_HOTCFG_RELEASES_ROOT"/rel-* ]] || continue
-      hotcfg_rmt oc_hotcfg_verify_manifest_sampled "$cand" 64 || continue
+      commercial_verify_runtime_donor_full "$cand" || continue
       matched="$cand"; break
-    done < <(commercial_list_runtime_fallback_donors "$OC_HOTCFG_RELEASES_ROOT" "$prev" "${RELEASES_KEEP:-6}" "$digest")
+    done < <(commercial_list_runtime_fallback_donors "$OC_HOTCFG_RELEASES_ROOT" "$prev" "${RELEASES_KEEP:-6}" "$digest" "$bun_ver")
   fi
-  [[ -n "$matched" ]] || { echo "  · runtime 复用拒绝:未找到匹配 inputDigest=$digest 的完整历史 release → 全量构建" >&2; return 1; }
+  [[ -n "$matched" ]] || { echo "  · runtime 复用拒绝:未找到匹配 inputDigest=$digest(bun=$bun_ver) 的完整历史 release → 全量构建" >&2; return 1; }
   BUILT_RUNTIME_RELEASE="$matched"
-  echo "  · runtime release 复用自 $matched (inputDigest=$digest image=$image_id source=$sha; 对齐 finalize 的 digest 短路,跳过 archive/npm ci/bun build)" >&2
+  echo "  · runtime release 复用自 $matched (inputDigest=$digest bun=$bun_ver image=$image_id source=$sha)" >&2
   return 0
 }
 

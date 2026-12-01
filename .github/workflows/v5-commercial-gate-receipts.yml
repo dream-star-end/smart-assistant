@@ -59,8 +59,6 @@ jobs:
         run: npx --no-install tsx scripts/check-v5-lossless-anchor-contract.ts
       - id: gate_visible_orphan_liveness
         run: npx --no-install tsx scripts/check-v5-visible-orphan-liveness.ts
-      - id: gate_cursor_sand_inference
-        run: npx --no-install tsx scripts/check-v5-cursor-sand-inference.ts
       - id: gate_ccb_mcp_availability
         run: npx --no-install tsx scripts/check-v5-ccb-mcp-availability.ts
       - id: gate_delegate_billing_requestid
