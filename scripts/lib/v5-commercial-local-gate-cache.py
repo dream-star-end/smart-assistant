@@ -81,6 +81,7 @@ GATE_BUN_KEY = {
     "codex-late-stop-closure": "codex",
 }
 TOP_DOC_EXCLUDES = frozenset({"docs", "evals", "e2e"})
+EXCLUDED_SCRIPT_PREFIX = "scripts/v5-e2e-"
 REGULAR_MODES = frozenset({"100644", "100755"})
 ALLOWED_TREE_OR_REG_MODES = frozenset({"040000", "100644", "100755"})
 CCB_WEB_EXTRA_PATHS = (
@@ -256,13 +257,18 @@ def compute_scope_digests(
         if path.startswith("packages/") and "/" not in path.removeprefix("packages/")
     }
 
-    # Any git symlink (120000) or submodule (160000) outside excluded doc trees or
-    # packages/web-react/* could cross a narrowed scope boundary; fail closed to full_items.
+    # Any git symlink (120000) or submodule (160000) outside excluded doc trees,
+    # scripts/v5-e2e-*, or packages/web-react/* could cross a narrowed scope boundary;
+    # fail closed to full_items.
     has_backend_nonregular = not all_utf8_ok
     if not has_backend_nonregular:
         for path, (mode, _otype, _oid) in all_entries.items():
             top_seg = path.split("/", 1)[0]
-            if top_seg in TOP_DOC_EXCLUDES or path.startswith("packages/web-react/"):
+            if (
+                top_seg in TOP_DOC_EXCLUDES
+                or path.startswith("packages/web-react/")
+                or path.startswith(EXCLUDED_SCRIPT_PREFIX)
+            ):
                 continue
             if mode not in ALLOWED_TREE_OR_REG_MODES:
                 has_backend_nonregular = True
@@ -337,6 +343,19 @@ def compute_scope_digests(
     base_items: list[str] = []
     for name, (mode, otype, oid) in sorted(top_entries.items()):
         if name == "packages" or name in TOP_DOC_EXCLUDES:
+            continue
+        if name == "scripts" and (mode, otype) == ("040000", "tree"):
+            # OCV5-962: Expand scripts/ direct children and exclude live browser canary
+            # scripts/v5-e2e-* so E2E edits do not bust all 21 backend/gateway/storage gates.
+            script_children = sorted(
+                (path.removeprefix("scripts/"), val)
+                for path, val in all_entries.items()
+                if path.startswith("scripts/")
+                and "/" not in path.removeprefix("scripts/")
+                and not path.startswith(EXCLUDED_SCRIPT_PREFIX)
+            )
+            for child_name, (cmode, cotype, coid) in script_children:
+                base_items.append(f"scripts:{child_name}={cmode}:{cotype}:{coid}")
             continue
         base_items.append(f"top:{name}={mode}:{otype}:{oid}")
 

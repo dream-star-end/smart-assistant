@@ -1,0 +1,624 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { parse as parseYaml } from 'yaml'
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..')
+const FILTER_SCRIPT = join(ROOT, '.github/scripts/ci-commercial-paths-filter.sh')
+const WORKFLOW_PATH = join(ROOT, '.github/workflows/v5-ci.yml')
+const DEPLOY_SH = join(ROOT, 'scripts/deploy-v5.sh')
+
+const ALL_AREAS = [
+  'gateway',
+  'storage',
+  'web_react',
+  'incidents',
+  'protocol',
+  'channels',
+  'commercial_integ',
+  'node_agent_go',
+  'browser',
+] as const
+
+type AreaName = (typeof ALL_AREAS)[number]
+type AreaMap = Record<AreaName, boolean>
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', ['-C', cwd, ...args], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    },
+  }).trim()
+}
+
+function writeRel(repo: string, rel: string, body: string): void {
+  const full = join(repo, rel)
+  mkdirSync(dirname(full), { recursive: true })
+  writeFileSync(full, body, 'utf8')
+}
+
+function initRepo(t: { after: (fn: () => void) => void }): { repo: string; baseSha: string } {
+  const repo = mkdtempSync(join(tmpdir(), 'oc-ci-paths-filter-'))
+  t.after(() => rmSync(repo, { recursive: true, force: true }))
+  git(repo, 'init', '-b', 'main')
+  writeRel(repo, 'package.json', '{"name":"test"}\n')
+  writeRel(repo, 'docs/README.md', 'base\n')
+  writeRel(repo, 'packages/web-react/src/App.tsx', 'export const App = 1\n')
+  writeRel(repo, 'packages/commercial/node-agent/main.go', 'package main\n')
+  writeRel(repo, 'packages/protocol/src/frames.ts', 'export const x = 1\n')
+  writeRel(repo, 'scripts/agent-remote/core/controller.py', 'x = 1\n')
+  writeRel(repo, 'packages/cli/scripts/run-container-gateway.sh', '#!/bin/bash\n')
+  writeRel(repo, 'packages/gateway/src/engine/cursorSandRelay.ts', 'export const r = 1\n')
+  writeRel(repo, 'packages/commercial/src/ws/userChatBridge.ts', 'export const b = 1\n')
+  writeRel(repo, 'bunfig.toml', '[test]\n')
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-m', 'base')
+  return { repo, baseSha: git(repo, 'rev-parse', 'HEAD') }
+}
+
+function runFilter(repo: string, env: Record<string, string>): AreaMap {
+  const res = spawnSync('bash', [FILTER_SCRIPT], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH ?? '/usr/bin:/bin', ...env },
+  })
+  assert.equal(res.status, 0, res.stderr)
+  const out: Partial<AreaMap> = {}
+  for (const line of res.stdout.trim().split('\n')) {
+    if (!line) continue
+    const [k, v] = line.split('=')
+    assert.ok(v === 'true' || v === 'false', `unexpected output line: ${line}`)
+    out[k as AreaName] = v === 'true'
+  }
+  for (const area of ALL_AREAS) {
+    assert.equal(typeof out[area], 'boolean', `missing area output: ${area}`)
+  }
+  return out as AreaMap
+}
+
+function expectAreas(actual: AreaMap, trues: AreaName[], label: string): void {
+  const want = new Set(trues)
+  for (const area of ALL_AREAS) {
+    assert.equal(
+      actual[area],
+      want.has(area),
+      `${label} -> area ${area}: expected ${want.has(area)} got ${actual[area]}`,
+    )
+  }
+}
+
+/**
+ * Minimal faithful GitHub Actions `if:` expression evaluator for workflow-level testing.
+ * Handles implicit `success()` wrapping when `always()`/`failure()`/`cancelled()` is absent.
+ */
+function evalGhaExpr(
+  rawIf: string | undefined,
+  ctx: {
+    scope: 'job' | 'step'
+    eventName: string
+    cancelled?: boolean
+    matrixName?: string
+    needs: Record<string, { result: string; outputs?: Record<string, string> }>
+    jobNeeds?: string[]
+    priorStepFailed?: boolean
+  },
+): boolean {
+  const needsList = ctx.jobNeeds ?? Object.keys(ctx.needs)
+  const upstreamOk =
+    ctx.scope === 'job'
+      ? needsList.every((n) => {
+          const r = ctx.needs[n]?.result ?? 'success'
+          return r === 'success' || r === 'skipped'
+        })
+      : !ctx.priorStepFailed
+  const upstreamFailed =
+    ctx.scope === 'job'
+      ? needsList.some((n) => ctx.needs[n]?.result === 'failure')
+      : Boolean(ctx.priorStepFailed)
+  if (!rawIf) return !ctx.cancelled && upstreamOk
+
+  let expr = rawIf.trim()
+  if (expr.startsWith('${{') && expr.endsWith('}}')) {
+    expr = expr.slice(3, -2).trim()
+  }
+  const hasStatusFn = /\b(always|failure|cancelled|success)\s*\(\)/.test(expr)
+  if (!hasStatusFn) {
+    expr = `(${!ctx.cancelled && upstreamOk}) && (${expr})`
+  }
+  const jsExpr = expr
+    .replace(/\balways\(\)/g, 'true')
+    .replace(/\bcancelled\(\)/g, String(Boolean(ctx.cancelled)))
+    .replace(/\bfailure\(\)/g, String(upstreamFailed))
+    .replace(/\bsuccess\(\)/g, String(!ctx.cancelled && upstreamOk))
+    .replace(/\bgithub\.event_name\b/g, JSON.stringify(ctx.eventName))
+    .replace(/\bmatrix\.name\b/g, JSON.stringify(ctx.matrixName ?? ''))
+    .replace(/\bneeds\.([a-zA-Z0-9_-]+)\.result\b/g, (_, j: string) =>
+      JSON.stringify(ctx.needs[j]?.result ?? ''),
+    )
+    .replace(/\bneeds\.([a-zA-Z0-9_-]+)\.outputs\.([a-zA-Z0-9_-]+)\b/g, (_, j: string, k: string) =>
+      JSON.stringify(ctx.needs[j]?.outputs?.[k] ?? ''),
+    )
+  return Boolean(new Function(`return (${jsExpr});`)())
+}
+
+test('push, workflow_dispatch, and unverifiable PR SHAs fail closed with all areas true', (t) => {
+  const { repo, baseSha } = initRepo(t)
+  expectAreas(runFilter(repo, { EVENT: 'push', PR_BASE_SHA: '', PR_HEAD_SHA: '' }), [...ALL_AREAS], 'push')
+  expectAreas(runFilter(repo, { EVENT: 'workflow_dispatch' }), [...ALL_AREAS], 'workflow_dispatch')
+  expectAreas(
+    runFilter(repo, { EVENT: 'pull_request', PR_BASE_SHA: baseSha, PR_HEAD_SHA: '0'.repeat(40) }),
+    [...ALL_AREAS],
+    'bad head sha',
+  )
+})
+
+test('PR diffs cover all real cross-package dependencies and unknown root configs fail closed (OCV5-962 B2)', (t) => {
+  const { repo, baseSha } = initRepo(t)
+
+  const commitChange = (rel: string, body: string): string => {
+    git(repo, 'checkout', '-B', 'pr-branch', baseSha)
+    writeRel(repo, rel, body)
+    git(repo, 'add', '-A')
+    git(repo, 'commit', '-m', `touch ${rel}`)
+    return git(repo, 'rev-parse', 'HEAD')
+  }
+
+  // 1. Docs-only PR skips all 9 filtered areas
+  const docsHead = commitChange('docs/README.md', 'updated\n')
+  expectAreas(
+    runFilter(repo, { EVENT: 'pull_request', PR_BASE_SHA: baseSha, PR_HEAD_SHA: docsHead }),
+    [],
+    'docs-only',
+  )
+
+  // 2. Audit counterexample 1: scripts/agent-remote/core/controller.py MUST trigger gateway + storage + integ + incidents
+  const agentRemoteHead = commitChange('scripts/agent-remote/core/controller.py', 'x = 2\n')
+  expectAreas(
+    runFilter(repo, { EVENT: 'pull_request', PR_BASE_SHA: baseSha, PR_HEAD_SHA: agentRemoteHead }),
+    ['gateway', 'storage', 'commercial_integ', 'incidents'],
+    'scripts/agent-remote/core/controller.py',
+  )
+
+  // 3. Audit counterexample 2: packages/cli/scripts/run-container-gateway.sh MUST trigger gateway + integ
+  const cliScriptHead = commitChange('packages/cli/scripts/run-container-gateway.sh', '#!/bin/bash\necho 2\n')
+  expectAreas(
+    runFilter(repo, { EVENT: 'pull_request', PR_BASE_SHA: baseSha, PR_HEAD_SHA: cliScriptHead }),
+    ['gateway', 'commercial_integ'],
+    'packages/cli/scripts/run-container-gateway.sh',
+  )
+
+  // 4. Audit counterexample 3: packages/gateway/src/engine/cursorSandRelay.ts MUST trigger gateway + integ + incidents
+  const gatewayRelayHead = commitChange('packages/gateway/src/engine/cursorSandRelay.ts', 'export const r = 2\n')
+  expectAreas(
+    runFilter(repo, { EVENT: 'pull_request', PR_BASE_SHA: baseSha, PR_HEAD_SHA: gatewayRelayHead }),
+    ['gateway', 'commercial_integ', 'incidents'],
+    'packages/gateway/src/engine/cursorSandRelay.ts',
+  )
+
+  // 5. Audit counterexample 4: packages/commercial/src/ws/userChatBridge.ts MUST trigger commercial_integ + incidents + gateway + storage
+  //    (gateway imports commercial proxy modules; storage sixTablesSqlArchitecture scans commercial SQL)
+  const bridgeHead = commitChange('packages/commercial/src/ws/userChatBridge.ts', 'export const b = 2\n')
+  expectAreas(
+    runFilter(repo, { EVENT: 'pull_request', PR_BASE_SHA: baseSha, PR_HEAD_SHA: bridgeHead }),
+    ['commercial_integ', 'incidents', 'gateway', 'storage'],
+    'packages/commercial/src/ws/userChatBridge.ts',
+  )
+
+  // 5b. R2 audit B2 real production files: scripts/lib/advisorNoWriteProof.ts,
+  //     scripts/__tests__/preparationLaneCoverage.test.ts, agent-sandbox/build-image.sh,
+  //     deploy/v5-selfhost/runtime-build.env must NEVER be blanket-exempted!
+  for (const proofFile of [
+    'scripts/lib/advisorNoWriteProof.ts',
+    'scripts/__tests__/preparationLaneCoverage.test.ts',
+  ]) {
+    const head = commitChange(proofFile, '// modified proof\n')
+    const areas = runFilter(repo, { EVENT: 'pull_request', PR_BASE_SHA: baseSha, PR_HEAD_SHA: head })
+    assert.equal(areas.incidents, true, `${proofFile} MUST schedule incidents gate`)
+    expectAreas(areas, [...ALL_AREAS], proofFile)
+  }
+  const sandboxBuildHead = commitChange('packages/commercial/agent-sandbox/build-image.sh', '#!/bin/bash\necho v2\n')
+  expectAreas(
+    runFilter(repo, { EVENT: 'pull_request', PR_BASE_SHA: baseSha, PR_HEAD_SHA: sandboxBuildHead }),
+    ['gateway', 'commercial_integ', 'incidents'],
+    'packages/commercial/agent-sandbox/build-image.sh',
+  )
+  const runtimeEnvHead = commitChange('deploy/v5-selfhost/runtime-build.env', 'OC_INCLUDE_ZCODE=1\n')
+  expectAreas(
+    runFilter(repo, { EVENT: 'pull_request', PR_BASE_SHA: baseSha, PR_HEAD_SHA: runtimeEnvHead }),
+    ['gateway', 'incidents'],
+    'deploy/v5-selfhost/runtime-build.env',
+  )
+
+  // 6. Audit counterexample 5: bunfig.toml (and any unknown root file) MUST fail closed to ALL areas true
+  for (const unknownRoot of ['bunfig.toml', 'vitest.workspace.ts', 'unknown-top/file.ts', 'package.json']) {
+    const head = commitChange(unknownRoot, '# changed\n')
+    expectAreas(
+      runFilter(repo, { EVENT: 'pull_request', PR_BASE_SHA: baseSha, PR_HEAD_SHA: head }),
+      [...ALL_AREAS],
+      unknownRoot,
+    )
+  }
+
+  // 7. Web-react PR enables web_react + incidents + browser
+  const webHead = commitChange('packages/web-react/src/App.tsx', 'export const App = 2\n')
+  expectAreas(
+    runFilter(repo, { EVENT: 'pull_request', PR_BASE_SHA: baseSha, PR_HEAD_SHA: webHead }),
+    ['web_react', 'incidents', 'browser'],
+    'web-react',
+  )
+
+  // 8. Pure Go node-agent PR enables node_agent_go only
+  const goHead = commitChange('packages/commercial/node-agent/main.go', 'package main\n// v2\n')
+  expectAreas(
+    runFilter(repo, { EVENT: 'pull_request', PR_BASE_SHA: baseSha, PR_HEAD_SHA: goHead }),
+    ['node_agent_go'],
+    'node-agent-go',
+  )
+})
+
+test('v5-ci.yml workflow-level resilience: changes failure, missing outputs, and cross-package incidents (OCV5-962 B1/B2)', () => {
+  const doc = parseYaml(readFileSync(WORKFLOW_PATH, 'utf8')) as {
+    jobs: Record<
+      string,
+      {
+        name?: string
+        if?: string
+        needs?: string[] | string
+        strategy?: { matrix?: { include?: { name: string }[] } }
+        steps?: { name?: string; if?: string; run?: string }[]
+      }
+    >
+  }
+  const jobs = doc.jobs
+  const needsOf = (k: string): string[] => {
+    const raw = jobs[k]?.needs
+    return Array.isArray(raw) ? raw : raw ? [raw] : []
+  }
+
+  // Verify all 6 required check names exist verbatim
+  const suiteNames = (jobs.suite?.strategy?.matrix?.include ?? []).map((item) => item.name)
+  for (const req of ['typecheck', 'gateway', 'storage', 'web-react']) {
+    assert.ok(suiteNames.includes(req), `required suite check missing: ${req}`)
+  }
+  assert.equal(jobs['v5-ops']?.name, 'v5-ops')
+  assert.equal(jobs['commercial-unit']?.name, 'commercial-unit (known-failures diff gate)')
+
+  const suiteSteps = jobs.suite!.steps!
+  const stepByPrefix = (prefix: string) => {
+    const s = suiteSteps.find((st) => (st.name ?? '').startsWith(prefix))
+    assert.ok(s, `missing suite step starting with ${prefix}`)
+    return s
+  }
+  const skipStep = stepByPrefix('Skip notice')
+  const checkoutStep = stepByPrefix('Checkout')
+  const runMainStep = stepByPrefix('Run ${{ matrix.name }}')
+  const incidentsOnlyStep = stepByPrefix('Run cross-package incidents gate')
+
+  // Scenario A: `changes` job FAILS on PR -> ALL required checks (and non-required jobs) MUST run in FULL!
+  const failedChangesNeeds = {
+    'same-tree': { result: 'skipped', outputs: {} },
+    changes: { result: 'failure', outputs: {} },
+    'ci-queue-sentinel': { result: 'success', outputs: {} },
+    'integ-budget': { result: 'success', outputs: {} },
+  }
+  assert.equal(
+    evalGhaExpr(jobs.suite?.if, {
+      scope: 'job',
+      eventName: 'pull_request',
+      needs: failedChangesNeeds,
+      jobNeeds: needsOf('suite'),
+    }),
+    true,
+    'suite MUST still run when changes job fails',
+  )
+  for (const matrixName of ['typecheck', 'lint', 'gateway', 'storage', 'web-react']) {
+    assert.equal(
+      evalGhaExpr(skipStep.if, { scope: 'step', eventName: 'pull_request', matrixName, needs: failedChangesNeeds }),
+      false,
+      `${matrixName}: skip notice must NOT run when changes fails`,
+    )
+    assert.equal(
+      evalGhaExpr(checkoutStep.if, { scope: 'step', eventName: 'pull_request', matrixName, needs: failedChangesNeeds }),
+      true,
+      `${matrixName}: checkout must run when changes fails`,
+    )
+    assert.equal(
+      evalGhaExpr(runMainStep.if, { scope: 'step', eventName: 'pull_request', matrixName, needs: failedChangesNeeds }),
+      true,
+      `${matrixName}: main run step must execute when changes fails`,
+    )
+  }
+  for (const jobKey of ['v5-ops', 'commercial-unit', 'protocol', 'channels', 'web-react-browser', 'node-agent-go', 'integ-budget', 'commercial-integ']) {
+    assert.equal(
+      evalGhaExpr(jobs[jobKey]?.if, {
+        scope: 'job',
+        eventName: 'pull_request',
+        needs: failedChangesNeeds,
+        jobNeeds: needsOf(jobKey),
+      }),
+      true,
+      `${jobKey} must fail closed and run when changes fails`,
+    )
+  }
+
+  // Scenario B: `changes` succeeds with MISSING / empty outputs -> ALL suites MUST run in FULL (never silently skip!)
+  const missingOutputsNeeds = {
+    'same-tree': { result: 'skipped', outputs: {} },
+    changes: { result: 'success', outputs: {} },
+    'ci-queue-sentinel': { result: 'success', outputs: {} },
+    'integ-budget': { result: 'success', outputs: {} },
+  }
+  for (const matrixName of ['typecheck', 'gateway', 'storage', 'web-react']) {
+    assert.equal(
+      evalGhaExpr(skipStep.if, { scope: 'step', eventName: 'pull_request', matrixName, needs: missingOutputsNeeds }),
+      false,
+      `${matrixName}: empty changes output must NOT skip`,
+    )
+    assert.equal(
+      evalGhaExpr(runMainStep.if, { scope: 'step', eventName: 'pull_request', matrixName, needs: missingOutputsNeeds }),
+      true,
+      `${matrixName}: empty changes output must run full suite`,
+    )
+  }
+
+  // Scenario C: Commercial-only PR (web_react='false', incidents='true', commercial_integ='true')
+  const commOnlyNeeds = {
+    'same-tree': { result: 'skipped', outputs: {} },
+    changes: {
+      result: 'success',
+      outputs: {
+        gateway: 'false',
+        storage: 'false',
+        web_react: 'false',
+        incidents: 'true',
+        protocol: 'false',
+        channels: 'false',
+        commercial_integ: 'true',
+        node_agent_go: 'false',
+        browser: 'false',
+      },
+    },
+    'ci-queue-sentinel': { result: 'success', outputs: {} },
+    'integ-budget': { result: 'success', outputs: {} },
+  }
+  // web-react skips vitest/build but STILL runs cross-package check:v5:incidents!
+  assert.equal(
+    evalGhaExpr(skipStep.if, { scope: 'step', eventName: 'pull_request', matrixName: 'web-react', needs: commOnlyNeeds }),
+    false,
+  )
+  assert.equal(
+    evalGhaExpr(checkoutStep.if, { scope: 'step', eventName: 'pull_request', matrixName: 'web-react', needs: commOnlyNeeds }),
+    true,
+  )
+  assert.equal(
+    evalGhaExpr(incidentsOnlyStep.if, { scope: 'step', eventName: 'pull_request', matrixName: 'web-react', needs: commOnlyNeeds }),
+    true,
+    'commercial-only PR must still execute cross-package check:v5:incidents inside required web-react check',
+  )
+  assert.equal(
+    evalGhaExpr(runMainStep.if, { scope: 'step', eventName: 'pull_request', matrixName: 'web-react', needs: commOnlyNeeds }),
+    false,
+    'commercial-only PR skips heavy web-react vitest/build',
+  )
+  // gateway & storage skip steps cleanly while job concludes success
+  assert.equal(
+    evalGhaExpr(skipStep.if, { scope: 'step', eventName: 'pull_request', matrixName: 'gateway', needs: commOnlyNeeds }),
+    true,
+  )
+  assert.equal(
+    evalGhaExpr(runMainStep.if, { scope: 'step', eventName: 'pull_request', matrixName: 'gateway', needs: commOnlyNeeds }),
+    false,
+  )
+  // non-required untouched jobs skip; commercial-integ runs
+  assert.equal(
+    evalGhaExpr(jobs['web-react-browser']?.if, {
+      scope: 'job',
+      eventName: 'pull_request',
+      needs: commOnlyNeeds,
+      jobNeeds: needsOf('web-react-browser'),
+    }),
+    false,
+  )
+  assert.equal(
+    evalGhaExpr(jobs['commercial-integ']?.if, {
+      scope: 'job',
+      eventName: 'pull_request',
+      needs: commOnlyNeeds,
+      jobNeeds: needsOf('commercial-integ'),
+    }),
+    true,
+  )
+})
+
+test('deploy-v5.sh assert_ci_green_for_source_commit rejects same-tree filtered PR evidence for pending/failing push and accepts full bound evidence (OCV5-962 B1)', (t) => {
+  const { repo, baseSha } = initRepo(t)
+  // Create a PR commit and a second commit with the EXACT same git tree (simulating a fast-forward/merge commit)
+  writeRel(repo, 'packages/commercial/src/ws/userChatBridge.ts', 'export const b = 99\n')
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-m', 'pr head')
+  const prHeadSha = git(repo, 'rev-parse', 'HEAD')
+  const sameTree = git(repo, 'rev-parse', `${prHeadSha}^{tree}`)
+  const mergeSha = git(repo, 'commit-tree', sameTree, '-p', baseSha, '-p', prHeadSha, '-m', 'merge pr')
+  git(repo, 'update-ref', 'HEAD', mergeSha)
+
+  const requiredChecks = [
+    'typecheck',
+    'gateway',
+    'storage',
+    'web-react',
+    'commercial-unit (known-failures diff gate)',
+    'v5-ops',
+  ]
+
+  const runDeployGate = (scenario: {
+    targetChecks: Array<{ name: string; status: string; conclusion: string | null }>
+    prChecks: Array<{ name: string; status: string; conclusion: string | null }>
+    prRun: { id: number; status: string; conclusion: string; run_attempt: number }
+    prRunJobs: Array<{ name: string; status: string; conclusion: string | null }>
+    artifact: { tree: string; coverage: string; run_id?: string; run_attempt?: string } | null
+  }) => {
+    const fxDir = mkdtempSync(join(tmpdir(), 'oc-deploy-same-tree-'))
+    t.after(() => rmSync(fxDir, { recursive: true, force: true }))
+    const fakeBin = join(fxDir, 'bin')
+    mkdirSync(fakeBin, { recursive: true })
+
+    const responses: Record<string, unknown> = {
+      'repos/{owner}/{repo}/branches/feat%2Fv5-aurora-rewrite/protection/required_status_checks': {
+        contexts: requiredChecks,
+      },
+      [`repos/{owner}/{repo}/commits/${mergeSha}/check-runs`]: {
+        check_runs: scenario.targetChecks,
+      },
+      [`repos/{owner}/{repo}/commits/${prHeadSha}/check-runs`]: {
+        check_runs: scenario.prChecks,
+      },
+      [`repos/{owner}/{repo}/actions/workflows/v5-ci.yml/runs?head_sha=${prHeadSha}&event=pull_request&per_page=50`]: {
+        workflow_runs: [{ ...scenario.prRun, created_at: '2026-12-01T10:00:00Z' }],
+      },
+      [`repos/{owner}/{repo}/actions/runs/${scenario.prRun.id}/attempts/${scenario.prRun.run_attempt}/jobs`]: {
+        jobs: scenario.prRunJobs,
+      },
+    }
+    writeFileSync(join(fxDir, 'responses.json'), JSON.stringify(responses), 'utf8')
+    writeFileSync(join(fxDir, 'artifact.json'), JSON.stringify(scenario.artifact), 'utf8')
+    writeFileSync(
+      join(fakeBin, 'gh'),
+      `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == run && "$2" == download ]]; then
+  rid="$3"; dest=""; name=""
+  shift 3
+  while [[ $# -gt 0 ]]; do case "$1" in -D) dest="$2"; shift 2;; -n) name="$2"; shift 2;; -R) shift 2;; *) shift;; esac; done
+  [[ "$name" == ci-tested-tree ]] || exit 1
+  [[ "$(jq -r 'type' '${fxDir}/artifact.json')" == object ]] || exit 1
+  mkdir -p "$dest"
+  jq -r '.tree // empty' '${fxDir}/artifact.json' > "$dest/tree"
+  jq -r '.coverage // empty' '${fxDir}/artifact.json' > "$dest/coverage"
+  rid_val="$(jq -r '.run_id // empty' '${fxDir}/artifact.json')"
+  att_val="$(jq -r '.run_attempt // empty' '${fxDir}/artifact.json')"
+  [[ -z "$rid_val" ]] || printf '%s\\n' "$rid_val" > "$dest/run_id"
+  [[ -z "$att_val" ]] || printf '%s\\n' "$att_val" > "$dest/run_attempt"
+  exit 0
+fi
+[[ "$1" == api ]] || exit 1
+shift
+url=""; jqexpr=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --paginate) shift ;;
+    --jq) jqexpr="$2"; shift 2 ;;
+    *) url="$1"; shift ;;
+  esac
+done
+body="$(jq -c --arg u "$url" '.[$u] // empty' '${fxDir}/responses.json')"
+[[ -n "$body" ]] || exit 1
+if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" <<<"$body"; else printf '%s\\n' "$body"; fi
+`,
+      'utf8',
+    )
+    chmodSync(join(fakeBin, 'gh'), 0o755)
+
+    return spawnSync(
+      'bash',
+      [
+        '-euo',
+        'pipefail',
+        '-c',
+        `
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${DEPLOY_SH}'
+REPO_ROOT='${repo}'
+CI_PROTECTED_BRANCH='feat/v5-aurora-rewrite'
+OC_V5_CI_GREEN_POLL_SECONDS=0
+OC_V5_CI_GH_RETRIES=1
+ALLOW_UNVERIFIED_CI=0
+clear_gate_waiver() { return 0; }
+assert_ci_green_for_source_commit '${mergeSha}'
+`,
+      ],
+      {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${fakeBin}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+          ALLOW_ANY_BRANCH: '1',
+        },
+      },
+    )
+  }
+
+  const allSixGreen = requiredChecks.map((name) => ({ name, status: 'completed', conclusion: 'success' }))
+  const pushPending = requiredChecks.map((name, i) => ({
+    name,
+    status: i === 0 ? 'in_progress' : 'completed',
+    conclusion: i === 0 ? null : 'success',
+  }))
+  const pushFailed = requiredChecks.map((name, i) => ({
+    name,
+    status: 'completed',
+    conclusion: i === 0 ? 'failure' : 'success',
+  }))
+  const pushSkipped = requiredChecks.map((name) => ({ name, status: 'completed', conclusion: 'skipped' }))
+
+  // Negative 1: Same-tree PR has 6 green checks + coverage=filtered, push is pending -> MUST REJECT!
+  const filteredPending = runDeployGate({
+    targetChecks: pushPending,
+    prChecks: allSixGreen,
+    prRun: { id: 101, status: 'completed', conclusion: 'success', run_attempt: 1 },
+    prRunJobs: allSixGreen,
+    artifact: { tree: sameTree, coverage: 'filtered', run_id: '101', run_attempt: '1' },
+  })
+  assert.notEqual(filteredPending.status, 0, 'filtered PR evidence must NEVER greenlight a pending push')
+  assert.match(filteredPending.stderr, /coverage=filtered|CI 绿门未通过/)
+
+  // Negative 2: Same-tree PR has 6 green checks + coverage=filtered, push has a failure -> MUST REJECT!
+  const filteredFailure = runDeployGate({
+    targetChecks: pushFailed,
+    prChecks: allSixGreen,
+    prRun: { id: 102, status: 'completed', conclusion: 'success', run_attempt: 1 },
+    prRunJobs: allSixGreen,
+    artifact: { tree: sameTree, coverage: 'filtered', run_id: '102', run_attempt: '1' },
+  })
+  assert.notEqual(filteredFailure.status, 0, 'filtered PR evidence must NEVER greenlight a failing push')
+  assert.match(filteredFailure.stderr, /coverage=filtered|CI 绿门未通过/)
+
+  // Negative 3: PR has coverage=full, but run attempt's own jobs are missing a required check (only old commit check-runs were green) -> MUST REJECT!
+  const unboundJobs = runDeployGate({
+    targetChecks: pushSkipped,
+    prChecks: allSixGreen,
+    prRun: { id: 103, status: 'completed', conclusion: 'success', run_attempt: 2 },
+    prRunJobs: allSixGreen.slice(0, 5),
+    artifact: { tree: sameTree, coverage: 'full', run_id: '103', run_attempt: '2' },
+  })
+  assert.notEqual(unboundJobs.status, 0, 'same-tree PR run missing a required job on the attested attempt must reject')
+
+  // Negative 4: PR has coverage=full + all jobs, but artifact run_attempt mismatches latest attempt -> MUST REJECT!
+  const staleAttemptArtifact = runDeployGate({
+    targetChecks: pushSkipped,
+    prChecks: allSixGreen,
+    prRun: { id: 104, status: 'completed', conclusion: 'success', run_attempt: 2 },
+    prRunJobs: allSixGreen,
+    artifact: { tree: sameTree, coverage: 'full', run_id: '104', run_attempt: '1' },
+  })
+  assert.notEqual(staleAttemptArtifact.status, 0, 'stale run_attempt artifact must reject')
+
+  // Positive: Same-tree PR has latest completed/success run with matching tree + coverage=full + bound run/attempt + all 6 required jobs green -> MUST ACCEPT!
+  const fullEvidence = runDeployGate({
+    targetChecks: pushSkipped,
+    prChecks: allSixGreen,
+    prRun: { id: 105, status: 'completed', conclusion: 'success', run_attempt: 1 },
+    prRunJobs: allSixGreen,
+    artifact: { tree: sameTree, coverage: 'full', run_id: '105', run_attempt: '1' },
+  })
+  assert.equal(fullEvidence.status, 0, `real full same-tree evidence must accept: ${fullEvidence.stderr}`)
+  assert.match(fullEvidence.stdout, /same-tree 复用 CI 证据/)
+})
