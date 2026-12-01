@@ -33,6 +33,11 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import {
+  type LowRiskGateLocalResult,
+  checkLowRiskLocalVetos,
+  resolveLowRiskOnlineAsync,
+} from './lib/archStewardChain.js'
+import {
   ARCH_STEWARD_DRY_RUN_SCHEMA_VERSION,
   ARCH_STEWARD_RECEIPT_SCHEMA_VERSION,
   type ArchStewardReceipt,
@@ -53,6 +58,7 @@ import {
   signArchStewardReceipt,
   verifyArchStewardReceipt,
 } from './lib/archStewardContract.js'
+import { checkOpenPriorVetosForLowRisk } from './lib/archStewardIncremental.js'
 import { resolveStewardGateOnlineAsync } from './lib/commitRangeCarryOver.js'
 import {
   type FetchLike,
@@ -119,6 +125,7 @@ export interface StewardGateRunOptions {
   requireHmac?: boolean
   requireRootOwner?: boolean
   allowUntrustedRepoReceipt?: boolean
+  skipReceiptCheck?: boolean
   env?: Readonly<Record<string, string | undefined>>
   github?: {
     repo?: string
@@ -142,15 +149,7 @@ export interface StewardGateRunResult {
   githubStatus?: GithubStewardStatusResult
 }
 
-function runLocalStewardCheck(opts: StewardGateRunOptions): {
-  headSha: string
-  baseSha: string
-  risk: StructuralRiskReport
-  receiptLookup?: ReceiptLookupResult
-  receiptVerification?: StewardReceiptVerificationResult
-  passed: boolean
-  hasHardVeto: boolean
-} {
+function runLocalStewardCheck(opts: StewardGateRunOptions): LowRiskGateLocalResult {
   const env = opts.env ?? process.env
   const gitDir = opts.gitDir ?? (env.GIT_DIR?.trim() || undefined)
   const headSha = resolveGitSha(opts.root, opts.headRef ?? 'HEAD', gitDir)
@@ -171,7 +170,18 @@ function runLocalStewardCheck(opts: StewardGateRunOptions): {
   const risk = evaluateStructuralRisk(diffSummary, { root: opts.root })
 
   if (!risk.requiresSteward) {
-    return { headSha, baseSha, risk, passed: true, hasHardVeto: false }
+    return checkLowRiskLocalVetos({
+      ...opts,
+      headSha,
+      baseSha,
+      risk,
+      gitDir,
+      env,
+      checkOpenPriorVetos: checkOpenPriorVetosForLowRisk,
+    })
+  }
+  if (opts.skipReceiptCheck) {
+    return { headSha, baseSha, risk, passed: false, hasHardVeto: false }
   }
 
   const commitMessage = readCommitMessage(opts.root, headSha, gitDir)
@@ -204,22 +214,22 @@ function runLocalStewardCheck(opts: StewardGateRunOptions): {
   const hasHardVeto = Boolean(
     receiptVerification?.violations.some((v) => v.code === 'STEWARD-HARD-VETO'),
   )
-  return { headSha, baseSha, risk, receiptLookup, receiptVerification, passed, hasHardVeto }
+  return {
+    headSha,
+    baseSha,
+    risk,
+    receiptLookup,
+    receiptVerification,
+    passed,
+    hasHardVeto,
+    hasSameShaLocalApprove: passed,
+    hasSameShaLocalVeto: hasHardVeto,
+  }
 }
 
 /** Synchronous Architecture Steward check (host/explicit receipt verification). */
 export function runStewardGate(opts: StewardGateRunOptions): StewardGateRunResult {
   const local = runLocalStewardCheck(opts)
-  if (!local.risk.requiresSteward) {
-    return {
-      ok: true,
-      exitCode: 0,
-      mode: opts.mode,
-      headSha: local.headSha,
-      baseSha: local.baseSha,
-      risk: local.risk,
-    }
-  }
   const exitCode: 0 | 1 = local.passed || opts.mode === 'check-only' ? 0 : 1
   return {
     ok: local.passed,
@@ -245,7 +255,49 @@ export async function runStewardGateAsync(
   const local = runLocalStewardCheck(opts)
   const base = { mode: opts.mode, headSha: local.headSha, baseSha: local.baseSha, risk: local.risk }
   const failExit: 0 | 1 = opts.mode === 'check-only' ? 0 : 1
-  if (!local.risk.requiresSteward) return { ...base, ok: true, exitCode: 0 }
+  const env = opts.env ?? process.env
+  const gitDir = opts.gitDir ?? (env.GIT_DIR?.trim() || undefined)
+  const ghRepo = opts.github?.repo?.trim()
+  const ghToken = opts.github?.token?.trim()
+  const githubCfg =
+    ghRepo && ghToken
+      ? {
+          repo: ghRepo,
+          token: ghToken,
+          trustedPublishers: opts.github?.trustedPublishers,
+          apiBaseUrl: opts.github?.apiBaseUrl,
+          expectedBaseRef: opts.github?.expectedBaseRef,
+          fetchImpl: opts.github?.fetchImpl,
+        }
+      : undefined
+
+  if (!local.risk.requiresSteward) {
+    if (local.hasSameShaLocalVeto) {
+      return {
+        ...base,
+        ok: false,
+        exitCode: failExit,
+        receiptLookup: local.receiptLookup,
+        receiptVerification: local.receiptVerification,
+      }
+    }
+    if (githubCfg) {
+      return resolveLowRiskOnlineAsync({
+        root: opts.root,
+        mode: opts.mode,
+        local,
+        gitDir,
+        github: githubCfg,
+      })
+    }
+    return {
+      ...base,
+      ok: local.passed,
+      exitCode: local.passed ? 0 : failExit,
+      receiptLookup: local.receiptLookup,
+      receiptVerification: local.receiptVerification,
+    }
+  }
   if (local.hasHardVeto) {
     return {
       ...base,
@@ -256,11 +308,7 @@ export async function runStewardGateAsync(
     }
   }
 
-  const env = opts.env ?? process.env
-  const gitDir = opts.gitDir ?? (env.GIT_DIR?.trim() || undefined)
   const requireHmac = opts.requireHmac ?? env.OC_STEWARD_REQUIRE_HMAC === '1'
-  const ghRepo = opts.github?.repo?.trim()
-  const ghToken = opts.github?.token?.trim()
   return resolveStewardGateOnlineAsync({
     root: opts.root,
     mode: opts.mode,
@@ -278,17 +326,7 @@ export async function runStewardGateAsync(
     passed: local.passed,
     receiptLookup: local.receiptLookup,
     receiptVerification: local.receiptVerification,
-    github:
-      ghRepo && ghToken
-        ? {
-            repo: ghRepo,
-            token: ghToken,
-            trustedPublishers: opts.github?.trustedPublishers,
-            apiBaseUrl: opts.github?.apiBaseUrl,
-            expectedBaseRef: opts.github?.expectedBaseRef,
-            fetchImpl: opts.github?.fetchImpl,
-          }
-        : undefined,
+    github: githubCfg,
   })
 }
 
@@ -500,6 +538,7 @@ async function main(argv: string[]): Promise<number> {
         baseRef,
         headRef,
         requireRootOwner: false,
+        skipReceiptCheck: true,
       })
       const requestedBaseSha = baseRef ? resolveGitSha(root, baseRef) : gate.baseSha
       console.log(
@@ -631,7 +670,7 @@ async function main(argv: string[]): Promise<number> {
         return result.exitCode
       }
 
-      if (!result.risk.requiresSteward) {
+      if (!result.risk.requiresSteward && result.ok) {
         console.log(formatStructuralRiskReport(result.risk))
         return 0
       }

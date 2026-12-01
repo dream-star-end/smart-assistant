@@ -206,6 +206,171 @@ copy_export_receipt() {
   ' "$src" "$dst"
 }
 
+held_lock_fds=()
+
+release_steward_locks() {
+  local fd=""
+  if [[ "${#held_lock_fds[@]}" -gt 0 ]]; then
+    for fd in "${held_lock_fds[@]}"; do
+      [[ -n "$fd" ]] && eval "exec ${fd}>&-" 2>/dev/null || true
+    done
+  fi
+  held_lock_fds=()
+}
+
+acquire_locks_for_files() {
+  local locks_dir="$1"
+  local sha_lock_file="$2"
+  shift 2
+  local -a chain_files=("$@")
+  release_steward_locks
+  mkdir -p "$locks_dir"
+  local lock_fd=10 lf=""
+  if [[ "${#chain_files[@]}" -gt 0 ]]; then
+    for lf in "${chain_files[@]}"; do
+      eval "exec ${lock_fd}>\"\$lf\"" || die "无法打开链锁文件: $lf"
+      flock -x "$lock_fd" || die "获取链锁失败: $lf"
+      held_lock_fds+=("$lock_fd")
+      lock_fd=$((lock_fd + 1))
+    done
+    held_lock_sig="$(printf '%s\n' "${chain_files[@]}")"
+  else
+    held_lock_sig=""
+  fi
+  exec 9>"$sha_lock_file" || die "无法打开 SHA 锁文件: $sha_lock_file"
+  flock -x 9 || die "获取 SHA 锁失败: $sha_lock_file"
+  held_lock_fds+=(9)
+}
+
+acquire_and_prepare_steward() {
+  local require_chain_flag="$1"
+  local -a prep_args=(
+    prepare
+    --root "$root"
+    --base-sha "$base_sha"
+    --head-sha "$head_sha"
+    --head-ref "$head_ref"
+    --receipt-dir "$auth_receipt_dir"
+    --prior-receipt "$prior_receipt"
+    --max-rounds "$max_rounds"
+    --triggers-json "$triggers_json"
+    --steward-model "$steward_model"
+    --steward-family "$steward_family"
+    --channel "$effective_channel"
+    "${hmac_args[@]}"
+  )
+  [[ -n "$export_out_path" ]] && prep_args+=(--out-path "$export_out_path")
+  [[ -n "$review_chain" ]] && prep_args+=(--review-chain "$review_chain")
+  [[ "$require_chain_flag" == "0" ]] && prep_args+=(--allow-no-chain-if-clean)
+  if [[ "$dry_run" == 1 || "$print_prompt" == 1 ]]; then
+    prep_args+=(--read-only)
+    incr_json="$(run_tsx "$INCREMENTAL_SCRIPT" "${prep_args[@]}")" || exit $?
+    return 0
+  fi
+
+  command -v flock >/dev/null 2>&1 || die "生产签发需要 flock 排他锁工具，但当前 PATH 中未找到 flock"
+  local -a lock_args=(lock-keys --root "$root" --head-sha "$head_sha" --head-ref "$head_ref" --receipt-dir "$auth_receipt_dir" "${hmac_args[@]}")
+  [[ "$require_chain_flag" == "1" ]] && lock_args+=(--require-chain)
+  [[ -n "$review_chain" ]] && lock_args+=(--review-chain "$review_chain")
+  local lock_json="" locks_dir="" sha_lock_file=""
+  lock_json="$(run_tsx "$INCREMENTAL_SCRIPT" "${lock_args[@]}")" || exit $?
+  locks_dir="$(node -e 'console.log(JSON.parse(process.argv[1]).locksDir || "")' "$lock_json")"
+  sha_lock_file="$(node -e 'console.log(JSON.parse(process.argv[1]).shaLockFile || "")' "$lock_json")"
+  local -a chain_lock_files=()
+  mapfile -t chain_lock_files < <(node -e 'for (const f of JSON.parse(process.argv[1]).chainLockFiles || []) console.log(f)' "$lock_json")
+  [[ -n "$sha_lock_file" ]] || die "未能解析 SHA 锁路径"
+  if [[ "$require_chain_flag" == "1" && "${#chain_lock_files[@]}" -eq 0 ]]; then
+    die "未能解析完整的链锁路径"
+  fi
+
+  local attempt=0 prep_sig=""
+  held_lock_sig=""
+  for attempt in 1 2 3 4 5 6; do
+    acquire_locks_for_files "$locks_dir" "$sha_lock_file" "${chain_lock_files[@]}"
+    incr_json="$(run_tsx "$INCREMENTAL_SCRIPT" "${prep_args[@]}")" || exit $?
+    mapfile -t chain_lock_files < <(node -e 'for (const f of JSON.parse(process.argv[1]).chainLockFiles || []) console.log(f)' "$incr_json")
+    if [[ "${#chain_lock_files[@]}" -gt 0 ]]; then
+      prep_sig="$(printf '%s\n' "${chain_lock_files[@]}")"
+    else
+      prep_sig=""
+    fi
+    if [[ "$prep_sig" == "$held_lock_sig" ]]; then
+      return 0
+    fi
+  done
+  release_steward_locks
+  die "获取规范审查链排他锁在 6 次重试后仍未收敛"
+}
+
+heal_chain_index() {
+  local target_chain="$1"
+  local receipt_file="$2"
+  [[ -n "$target_chain" ]] || return 0
+  run_tsx "$INCREMENTAL_SCRIPT" record-chain \
+    --root "$root" \
+    --receipt-dir "$auth_receipt_dir" \
+    --review-chain "$target_chain" \
+    --alias-chains-json "$review_chain_aliases_json" \
+    --receipt-path "$receipt_file" \
+    "${hmac_args[@]}"
+}
+
+run_enforce_pr_json() {
+  local receipt_file="$1"
+  local -a args=(--enforce-pr --root "$root" --base "$base_sha" --head "$head_sha" --receipt-dir "$auth_receipt_dir" --json "${hmac_args[@]}")
+  [[ -n "$receipt_file" ]] && args+=(--receipt "$receipt_file")
+  [[ -n "$gh_repo" ]] && args+=(--github-repo "$gh_repo")
+  enforce_json=""
+  enforce_rc=0
+  enforce_json="$(run_tsx "$AUDIT_SCRIPT" "${args[@]}")" || enforce_rc=$?
+}
+
+classify_enforce_pr_result() {
+  local rc="$1"
+  local verdict="$2"
+  local raw_json="$3"
+  node -e '
+    const rc = Number(process.argv[1]);
+    const verdict = process.argv[2] || "";
+    const raw = process.argv[3] || "";
+    let parsed = null;
+    try { parsed = JSON.parse(raw); } catch {}
+    if (!parsed || typeof parsed !== "object") {
+      console.log(`reject\tenforce-pr returned non-JSON output (rc=${rc})`);
+      process.exit(0);
+    }
+    const violations = Array.isArray(parsed.receiptVerification?.violations)
+      ? parsed.receiptVerification.violations
+      : [];
+    const lookupErr = typeof parsed.receiptLookup?.error === "string" ? parsed.receiptLookup.error : "";
+    const ghBad = Boolean(
+      parsed.githubStatus &&
+      (parsed.githubStatus.verdict === "veto" || parsed.githubStatus.incomplete || parsed.githubStatus.invalid)
+    );
+    const summaryParts = [];
+    if (lookupErr) summaryParts.push(lookupErr);
+    for (const v of violations) summaryParts.push(`${v.code}: ${v.message}`);
+    if (ghBad && !lookupErr) summaryParts.push(`github: ${parsed.githubStatus.reason || "veto/invalid"}`);
+    const summary = summaryParts.join("; ").replace(/[\r\n\t]+/g, " ");
+    if (rc === 0 && parsed.ok === true && verdict === "approve" && !ghBad) {
+      console.log(`approve\t${summary}`);
+      process.exit(0);
+    }
+    const pureHardVeto =
+      rc === 1 &&
+      verdict === "veto" &&
+      !lookupErr &&
+      !ghBad &&
+      violations.length > 0 &&
+      violations.every((v) => v && v.code === "STEWARD-HARD-VETO");
+    if (pureHardVeto) {
+      console.log(`veto\t${summary}`);
+      process.exit(0);
+    }
+    console.log(`reject\t${summary || `enforce-pr rejected receipt (rc=${rc})`}`);
+  ' "$rc" "$verdict" "$raw_json"
+}
+
 publish_github_steward_status() {
   local state="$1" verdict="$2" sha="$3" a_fam="$4" s_fam="$5" digest_full="$6"
   local resolved_repo=""
@@ -306,12 +471,6 @@ elif [[ "$print_prompt" == 0 && -n "$export_out_path" ]]; then
   validate_export_out_path "$export_out_path" "$auth_receipt_dir" "$auth_receipt_path" >/dev/null || die "生产导出 --out 禁止指向权威回执目录内的其他文件: $export_out_path"
 fi
 
-# 1b. Fast exit BEFORE locking/round check if zero structural risk triggers fired
-if [[ "$dry_run" == 0 && "$print_prompt" == 0 && "$requires_steward" == "0" ]]; then
-  echo "[arch-steward-review] LOW-RISK FAST PASS: 0/6 structural risk triggers fired for ${base_sha:0:12}..${head_sha:0:12}; skipping LLM review."
-  exit 0
-fi
-
 # Resolve effective channel before prepare so Round 2 can verify provider identity
 effective_channel="$channel"
 if [[ "$effective_channel" == "auto" ]]; then
@@ -341,61 +500,43 @@ if [[ -z "$effective_hmac_key_file" && -z "${OC_STEWARD_HMAC_KEY:-}" ]]; then
   fi
 fi
 
-# 1c. Hierarchical exclusive lock (sorted chain locks -> sha) for production runs (B2)
-if [[ "$dry_run" == 0 && "$print_prompt" == 0 ]]; then
-  command -v flock >/dev/null 2>&1 || die "生产签发需要 flock 排他锁工具，但当前 PATH 中未找到 flock"
-  lock_args=(lock-keys --root "$root" --head-sha "$head_sha" --head-ref "$head_ref" --receipt-dir "$auth_receipt_dir" --require-chain)
-  [[ -n "$review_chain" ]] && lock_args+=(--review-chain "$review_chain")
-  lock_json="$(run_tsx "$INCREMENTAL_SCRIPT" "${lock_args[@]}")" || exit $?
-  locks_dir="$(node -e 'console.log(JSON.parse(process.argv[1]).locksDir || "")' "$lock_json")"
-  sha_lock_file="$(node -e 'console.log(JSON.parse(process.argv[1]).shaLockFile || "")' "$lock_json")"
-  mapfile -t chain_lock_files < <(node -e 'for (const f of JSON.parse(process.argv[1]).chainLockFiles || []) console.log(f)' "$lock_json")
-  [[ "${#chain_lock_files[@]}" -gt 0 && -n "$sha_lock_file" ]] || die "未能解析完整的链锁与 SHA 锁路径"
-  mkdir -p "$locks_dir"
-  lock_fd=10
-  for lf in "${chain_lock_files[@]}"; do
-    eval "exec ${lock_fd}>\"\$lf\"" || die "无法打开链锁文件: $lf"
-    flock -x "$lock_fd" || die "获取链锁失败: $lf"
-    lock_fd=$((lock_fd + 1))
-  done
-  exec 9>"$sha_lock_file" || die "无法打开 SHA 锁文件: $sha_lock_file"
-  flock -x 9 || die "获取 SHA 锁失败: $sha_lock_file"
-fi
-
-# 1d. Native 1+1 hard cap, review-chain state, same-SHA veto/approve reuse & same-session verification (OCV5-949)
-prep_args=(
-  prepare
-  --root "$root"
-  --base-sha "$base_sha"
-  --head-sha "$head_sha"
-  --head-ref "$head_ref"
-  --receipt-dir "$auth_receipt_dir"
-  --prior-receipt "$prior_receipt"
-  --max-rounds "$max_rounds"
-  --triggers-json "$triggers_json"
-  --steward-model "$steward_model"
-  --steward-family "$steward_family"
-  --channel "$effective_channel"
-)
-[[ -n "$export_out_path" ]] && prep_args+=(--out-path "$export_out_path")
-[[ -n "$review_chain" ]] && prep_args+=(--review-chain "$review_chain")
-[[ -n "$effective_hmac_key_file" ]] && prep_args+=(--hmac-key-file "$effective_hmac_key_file")
+hmac_args=()
+[[ -n "$effective_hmac_key_file" ]] && hmac_args+=(--hmac-key-file "$effective_hmac_key_file")
 if [[ "$unsafe_test_skip_owner" == 1 || "${OC_STEWARD_UNSAFE_TEST_SKIP_OWNER:-0}" == 1 ]]; then
-  prep_args+=(--unsafe-test-skip-owner)
-fi
-if [[ "$dry_run" == 1 || "$print_prompt" == 1 ]]; then
-  prep_args+=(--read-only)
+  hmac_args+=(--unsafe-test-skip-owner)
 fi
 
-incr_json="$(run_tsx "$INCREMENTAL_SCRIPT" "${prep_args[@]}")" || exit $?
+# 1c/1d. Canonical expanded chain + SHA exclusive lock (fixed-point loop) + native 1+1 prepare (OCV5-949)
+incr_json=""
+acquire_and_prepare_steward "$requires_steward"
 already_vetoed="$(node -e 'console.log(JSON.parse(process.argv[1]).alreadyVetoed ? "1" : "0")' "$incr_json")"
 already_approved="$(node -e 'console.log(JSON.parse(process.argv[1]).alreadyApproved ? "1" : "0")' "$incr_json")"
+fast_pass="$(node -e 'console.log(JSON.parse(process.argv[1]).fastPass ? "1" : "0")' "$incr_json")"
 round_index="$(node -e 'console.log(JSON.parse(process.argv[1]).roundIndex || 1)' "$incr_json")"
 review_chain_resolved="$(node -e 'console.log(JSON.parse(process.argv[1]).reviewChainId || "")' "$incr_json")"
 review_chain_aliases_json="$(node -e 'console.log(JSON.stringify(JSON.parse(process.argv[1]).reviewChainAliases || []))' "$incr_json")"
 prior_head_sha="$(node -e 'console.log(JSON.parse(process.argv[1]).priorHeadSha || "")' "$incr_json")"
 resume_session_id="$(node -e 'console.log(JSON.parse(process.argv[1]).resumeSessionId || "")' "$incr_json")"
 incremental_section="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).incrementalPromptSection || "")' "$incr_json")"
+effective_triggers_json="$(node -e 'console.log(JSON.stringify(JSON.parse(process.argv[1]).effectiveTriggers || []))' "$incr_json")"
+if [[ "$requires_steward" == "0" && "$effective_triggers_json" != "[]" ]]; then
+  triggers_json="$effective_triggers_json"
+  triggers_csv="$(node -e 'console.log(JSON.parse(process.argv[1]).join(", "))' "$triggers_json")"
+fi
+
+# 1e. Zero-trigger fast exit ONLY after verifying 0 same-SHA/chain/ancestor/GitHub open vetos (Blocker 1)
+if [[ "$dry_run" == 0 && "$print_prompt" == 0 && "$fast_pass" == "1" ]]; then
+  if [[ -n "${GITHUB_TOKEN:-${GH_TOKEN:-}}" ]]; then
+    run_enforce_pr_json ""
+    if [[ "$enforce_rc" != 0 ]]; then
+      IFS=$'\t' read -r _fast_dec _fast_sum <<<"$(classify_enforce_pr_result "$enforce_rc" "approve" "$enforce_json")"
+      echo "✗ [arch-steward-review] zero-trigger fast pass blocked by PR gate: ${_fast_sum:-rc=${enforce_rc}}" >&2
+      exit "$enforce_rc"
+    fi
+  fi
+  echo "[arch-steward-review] LOW-RISK FAST PASS: 0/6 structural risk triggers fired and 0 open vetos for ${base_sha:0:12}..${head_sha:0:12}; skipping LLM review."
+  exit 0
+fi
 
 # B5: Existing verified same-SHA veto blocks LLM re-invocation, heals chain index inside lock, publishes GH failure before optional --out export
 if [[ "$already_vetoed" == "1" ]]; then
@@ -406,22 +547,9 @@ if [[ "$already_vetoed" == "1" ]]; then
   existing_veto_chain="$(node -e 'console.log(JSON.parse(process.argv[1]).existingVeto.reviewChainId || "")' "$incr_json")"
   heal_chain="${review_chain_resolved:-$existing_veto_chain}"
   heal_rc=0
-  if [[ -n "$heal_chain" ]]; then
-    heal_hmac_args=()
-    [[ -n "$effective_hmac_key_file" ]] && heal_hmac_args+=(--hmac-key-file "$effective_hmac_key_file")
-    if [[ "$unsafe_test_skip_owner" == 1 || "${OC_STEWARD_UNSAFE_TEST_SKIP_OWNER:-0}" == 1 ]]; then
-      heal_hmac_args+=(--unsafe-test-skip-owner)
-    fi
-    run_tsx "$INCREMENTAL_SCRIPT" record-chain \
-      --root "$root" \
-      --receipt-dir "$auth_receipt_dir" \
-      --review-chain "$heal_chain" \
-      --alias-chains-json "$review_chain_aliases_json" \
-      --receipt-path "$existing_veto_path" \
-      "${heal_hmac_args[@]}" || heal_rc=$?
-    if [[ "$heal_rc" != 0 ]]; then
-      echo "⚠ [arch-steward-review] 重试修复链索引失败 (rc=${heal_rc})，继续确保发布 GitHub failure 状态" >&2
-    fi
+  heal_chain_index "$heal_chain" "$existing_veto_path" || heal_rc=$?
+  if [[ "$heal_rc" != 0 ]]; then
+    echo "⚠ [arch-steward-review] 重试修复链索引失败 (rc=${heal_rc})，继续确保发布 GitHub failure 状态" >&2
   fi
   echo "✗ [arch-steward-review] STEWARD-HARD-VETO: commit ${head_sha:0:12} already has a verified local veto receipt (${existing_veto_path}); resolve blockers in a new commit" >&2
   retry_gh_rc=0
@@ -433,33 +561,27 @@ if [[ "$already_vetoed" == "1" ]]; then
   exit 1
 fi
 
-# Idempotent same-SHA approve retry: reuse verified matching approve without re-invoking model
+# Idempotent same-SHA approve retry: skip model call, but STILL run full --enforce-pr check before publishing success (Blocker 4)
 if [[ "$already_approved" == "1" ]]; then
   existing_approve_path="$(node -e 'console.log(JSON.parse(process.argv[1]).existingApprove.receiptPath)' "$incr_json")"
   existing_approve_digest="$(node -e 'console.log(JSON.parse(process.argv[1]).existingApprove.receiptDigest)' "$incr_json")"
   existing_approve_af="$(node -e 'console.log(JSON.parse(process.argv[1]).existingApprove.authorFamily)' "$incr_json")"
   existing_approve_sf="$(node -e 'console.log(JSON.parse(process.argv[1]).existingApprove.stewardFamily)' "$incr_json")"
   existing_approve_chain="$(node -e 'console.log(JSON.parse(process.argv[1]).existingApprove.reviewChainId || "")' "$incr_json")"
+  run_enforce_pr_json "$existing_approve_path"
+  IFS=$'\t' read -r reuse_decision reuse_summary <<<"$(classify_enforce_pr_result "$enforce_rc" "approve" "$enforce_json")"
+  if [[ "$reuse_decision" != "approve" ]]; then
+    echo "✗ [arch-steward-review] Reused local approve receipt rejected by --enforce-pr: ${reuse_summary:-rc=${enforce_rc}}" >&2
+    if [[ "$enforce_rc" != 0 ]]; then exit "$enforce_rc"; fi
+    exit 1
+  fi
   heal_chain="${review_chain_resolved:-$existing_approve_chain}"
   heal_rc=0
   retry_gh_rc=0
   retry_export_rc=0
-  if [[ -n "$heal_chain" ]]; then
-    heal_hmac_args=()
-    [[ -n "$effective_hmac_key_file" ]] && heal_hmac_args+=(--hmac-key-file "$effective_hmac_key_file")
-    if [[ "$unsafe_test_skip_owner" == 1 || "${OC_STEWARD_UNSAFE_TEST_SKIP_OWNER:-0}" == 1 ]]; then
-      heal_hmac_args+=(--unsafe-test-skip-owner)
-    fi
-    run_tsx "$INCREMENTAL_SCRIPT" record-chain \
-      --root "$root" \
-      --receipt-dir "$auth_receipt_dir" \
-      --review-chain "$heal_chain" \
-      --alias-chains-json "$review_chain_aliases_json" \
-      --receipt-path "$existing_approve_path" \
-      "${heal_hmac_args[@]}" || heal_rc=$?
-    if [[ "$heal_rc" != 0 ]]; then
-      echo "⚠ [arch-steward-review] 重试修复批准链索引失败 (rc=${heal_rc})" >&2
-    fi
+  heal_chain_index "$heal_chain" "$existing_approve_path" || heal_rc=$?
+  if [[ "$heal_rc" != 0 ]]; then
+    echo "⚠ [arch-steward-review] 重试修复批准链索引失败 (rc=${heal_rc})" >&2
   fi
   echo "[arch-steward-review] Reusing verified same-SHA approve receipt (no model call): ${existing_approve_path}"
   if [[ "$publish_gh" == 1 && "$heal_rc" == 0 ]]; then
@@ -533,7 +655,7 @@ if [[ "$dry_run" == 1 ]]; then
   now_iso="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
   mkdir -p "$(dirname "$dry_out")"
   node -e '
-    const fs = require("node:fs");
+    const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
     const [outFile, headSha, baseSha, authorModel, authorFamily, stewardModel, stewardFamily, triggersJson, nowIso] = process.argv.slice(1);
     const preview = {
       schemaVersion: "oc.v5.arch-steward-dry-run/1",
@@ -557,7 +679,21 @@ if [[ "$dry_run" == 1 ]]; then
         command: "scripts/arch-steward-review.sh --dry-run"
       }
     };
-    fs.writeFileSync(outFile, `${JSON.stringify(preview, null, 2)}\n`, "utf8");
+    const dir = path.dirname(outFile);
+    fs.mkdirSync(dir, { recursive: true });
+    const tmp = path.join(dir, `.${path.basename(outFile)}.tmp.${process.pid}.${crypto.randomBytes(6).toString("hex")}`);
+    const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o644);
+    try {
+      fs.writeFileSync(fd, `${JSON.stringify(preview, null, 2)}\n`, "utf8");
+    } finally {
+      fs.closeSync(fd);
+    }
+    try {
+      fs.renameSync(tmp, outFile);
+    } catch (err) {
+      try { fs.unlinkSync(tmp); } catch {}
+      throw err;
+    }
   ' "$dry_out" "$head_sha" "$base_sha" "$author_model" "$author_family" "$steward_model" "$steward_family" "$triggers_json" "$now_iso"
 
   echo "[arch-steward-review] DRY-RUN preview written (NON-PRODUCTION; rejected by --enforce-commit):"
@@ -759,30 +895,25 @@ node -e '
   > "$tmp_unsigned"
 
 mkdir -p "$auth_receipt_dir"
-hmac_args=()
-[[ -n "$effective_hmac_key_file" ]] && hmac_args+=(--hmac-key-file "$effective_hmac_key_file")
-if [[ "$unsafe_test_skip_owner" == 1 || "${OC_STEWARD_UNSAFE_TEST_SKIP_OWNER:-0}" == 1 ]]; then
-  hmac_args+=(--unsafe-test-skip-owner)
-fi
-
 tmp_signed="${auth_receipt_path}.tmp.$$"
 run_tsx "$AUDIT_SCRIPT" --sign-receipt "$tmp_unsigned" --out "$tmp_signed" "${hmac_args[@]}"
 chmod 0644 "$tmp_signed" 2>/dev/null || true
 
-# 6. Mechanically enforce receipt BEFORE installing; enforce veto-wins inside lock; update chain index; copy --out
-# Use --enforce-pr so stacked R1 veto -> R2 fix commit on a PR branch is verified on exact headSha (matching PR CI)
-# while still failing closed on same-SHA local host veto, schema/trigger/cross-family/HMAC errors.
-enforce_args=(--enforce-pr --root "$root" --base "$base_sha" --head "$head_sha" --receipt "$tmp_signed" --receipt-dir "$auth_receipt_dir" "${hmac_args[@]}")
-enforce_rc=0
-run_tsx "$AUDIT_SCRIPT" "${enforce_args[@]}" || enforce_rc=$?
+# 6. Mechanically enforce receipt BEFORE installing; install veto ONLY on pure valid HARD-VETO (Blocker 6)
+run_enforce_pr_json "$tmp_signed"
 receipt_meta="$(node -e 'const d = JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); console.log([String(d.verdict || "veto"), String(d.receiptDigest || "")].join("\t"));' "$tmp_signed")"
 IFS=$'\t' read -r receipt_verdict receipt_digest <<<"$receipt_meta"
+IFS=$'\t' read -r install_decision enforce_summary <<<"$(classify_enforce_pr_result "$enforce_rc" "$receipt_verdict" "$enforce_json")"
+
+if [[ -n "$enforce_summary" && "$install_decision" != "approve" ]]; then
+  echo "✗ [arch-steward-review] ${enforce_summary}" >&2
+fi
 
 installed_auth=0
 chain_rc=0
 gh_rc=0
 export_rc=0
-if [[ "$enforce_rc" == 0 || "$receipt_verdict" == "veto" ]]; then
+if [[ "$install_decision" == "approve" || "$install_decision" == "veto" ]]; then
   run_tsx "$INCREMENTAL_SCRIPT" assert-can-install \
     --root "$root" \
     --head-sha "$head_sha" \
@@ -793,24 +924,18 @@ if [[ "$enforce_rc" == 0 || "$receipt_verdict" == "veto" ]]; then
   tmp_signed=""
   installed_auth=1
   echo "[arch-steward-review] Production receipt written: $auth_receipt_path"
-  if [[ -n "$review_chain_resolved" ]]; then
-    run_tsx "$INCREMENTAL_SCRIPT" record-chain \
-      --root "$root" \
-      --receipt-dir "$auth_receipt_dir" \
-      --review-chain "$review_chain_resolved" \
-      --alias-chains-json "$review_chain_aliases_json" \
-      --receipt-path "$auth_receipt_path" \
-      "${hmac_args[@]}" || chain_rc=$?
-    if [[ "$chain_rc" != 0 ]]; then
-      echo "⚠ [arch-steward-review] 链索引写入失败 (rc=${chain_rc})" >&2
-    fi
+  heal_chain_index "$review_chain_resolved" "$auth_receipt_path" || chain_rc=$?
+  if [[ "$chain_rc" != 0 ]]; then
+    echo "⚠ [arch-steward-review] 链索引写入失败 (rc=${chain_rc})" >&2
   fi
+else
+  echo "✗ [arch-steward-review] Refusing to install invalid receipt (verdict=${receipt_verdict}, rc=${enforce_rc}); existing authoritative state preserved for retry" >&2
 fi
 
-if [[ "$publish_gh" == 1 ]]; then
-  if [[ "$enforce_rc" == 0 && "$receipt_verdict" == "approve" && "$chain_rc" == 0 ]]; then
+if [[ "$publish_gh" == 1 && "$installed_auth" == 1 ]]; then
+  if [[ "$install_decision" == "approve" && "$chain_rc" == 0 ]]; then
     publish_github_steward_status "success" "approve" "$head_sha" "$author_family" "$steward_family" "$receipt_digest" || gh_rc=$?
-  elif [[ "$enforce_rc" != 0 || "$receipt_verdict" == "veto" ]]; then
+  elif [[ "$install_decision" == "veto" ]]; then
     publish_github_steward_status "failure" "veto" "$head_sha" "$author_family" "$steward_family" "$receipt_digest" || gh_rc=$?
   fi
 fi
@@ -821,6 +946,7 @@ fi
 
 if [[ "$gh_rc" != 0 ]]; then exit "$gh_rc"; fi
 if [[ "$enforce_rc" != 0 ]]; then exit "$enforce_rc"; fi
+if [[ "$install_decision" != "approve" ]]; then exit 1; fi
 if [[ "$chain_rc" != 0 ]]; then exit "$chain_rc"; fi
 if [[ "$export_rc" != 0 ]]; then exit "$export_rc"; fi
 exit 0

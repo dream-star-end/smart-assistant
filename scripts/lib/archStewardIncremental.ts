@@ -14,7 +14,9 @@ import {
   assertChainIdentityConsistent,
   computeLockPaths,
   expandChainIds,
+  findOpenAncestorVetos,
   findOpenChainVetos,
+  mergeUniqueVetos,
   priorCoversBase,
   resolveReviewChainId,
   resolveReviewChainIds,
@@ -22,7 +24,6 @@ import {
   uniqueStrings,
   writeSingleChainIndex,
 } from './archStewardChain.js'
-import { runGit } from './archStewardGitDiff.js'
 import {
   PLACEHOLDER_ID_RE,
   findStewardReceiptForCommit,
@@ -46,12 +47,7 @@ import {
 import { isAncestorOf } from './lineage.js'
 import { normalizeModelSlug } from './modelFamilyClassifier.js'
 
-export {
-  computeLockPaths,
-  priorCoversBase,
-  resolveReviewChainId,
-  resolveReviewChainIds,
-}
+export { computeLockPaths, priorCoversBase, resolveReviewChainId, resolveReviewChainIds }
 export type {
   ExistingApproveInfo,
   ExistingVetoInfo,
@@ -160,7 +156,10 @@ export function recordReviewChainEntry(opts: {
     baseSha: verified.receipt.baseSha.toLowerCase(),
     recordedAt: verified.receipt.usageEvidence.timestamp,
   }
-  const allIds = uniqueStrings([opts.chainId, ...(opts.aliases ?? [])])
+  const primaryPrId = opts.chainId.startsWith('pr:') ? opts.chainId : undefined
+  const allIds = uniqueStrings([opts.chainId, ...(opts.aliases ?? [])]).filter(
+    (id) => !primaryPrId || !id.startsWith('pr:') || id === primaryPrId,
+  )
   for (const id of allIds) {
     writeSingleChainIndex({
       receiptDir: opts.receiptDir,
@@ -188,13 +187,18 @@ export function findExistingSameShaVeto(
         `STEWARD-HARD-VETO: existing receipt at ${filePath} failed integrity check (${(err as Error).message})`,
       )
     }
-    if (verified.receipt.headSha.toLowerCase() === headLower && verified.receipt.verdict === 'veto') {
+    if (
+      verified.receipt.headSha.toLowerCase() === headLower &&
+      verified.receipt.verdict === 'veto'
+    ) {
       return {
         receiptPath: verified.path,
         receiptDigest: verified.receipt.receiptDigest,
         authorFamily: verified.receipt.authorFamily,
         stewardFamily: verified.receipt.stewardFamily,
-        ...(verified.receipt.reviewChainId ? { reviewChainId: verified.receipt.reviewChainId } : {}),
+        ...(verified.receipt.reviewChainId
+          ? { reviewChainId: verified.receipt.reviewChainId }
+          : {}),
       }
     }
   }
@@ -220,7 +224,8 @@ export function findExistingSameShaApprove(
     hmacKey: ctx.hmacKey,
     allowUntrustedRepoReceipt: false,
   })
-  if (!lookup.found || lookup.error || !lookup.raw || typeof lookup.raw !== 'object') return undefined
+  if (!lookup.found || lookup.error || !lookup.raw || typeof lookup.raw !== 'object')
+    return undefined
   const raw = lookup.raw as Record<string, unknown>
   if (!isReceiptShape(raw) || raw.dryRun === true || raw.verdict !== 'approve') return undefined
   const ver = verifyArchStewardReceipt(raw, {
@@ -259,7 +264,9 @@ export function verifyPriorVetoReceipt(
     throw new Error('prior receipt headSha matches current headSha (fix must be in a new commit)')
   }
   if (receipt.verdict !== 'veto' || receipt.blockers.length === 0) {
-    throw new Error(`prior receipt must have verdict="veto" and non-empty blockers: ${verified.path}`)
+    throw new Error(
+      `prior receipt must have verdict="veto" and non-empty blockers: ${verified.path}`,
+    )
   }
   if (!priorCoversBase(opts.root, receipt.baseSha, opts.expectedBaseSha)) {
     throw new Error(
@@ -279,85 +286,6 @@ export function verifyPriorVetoReceipt(
   return verified
 }
 
-function parseRevListParents(
-  root: string,
-  baseLower: string,
-  headLower: string,
-): Map<string, string[]> {
-  let revOutput: string
-  try {
-    revOutput = runGit(root, ['rev-list', '--parents', `${baseLower}..${headLower}`]).trim()
-  } catch (err) {
-    throw new Error(
-      `STEWARD-HISTORY-INCOMPLETE: failed to inspect complete ancestry ${baseLower.slice(0, 12)}..${headLower.slice(0, 12)}: ${(err as Error).message.split('\n')[0]}`,
-    )
-  }
-  const parentMap = new Map<string, string[]>()
-  if (!revOutput) return parentMap
-  for (const line of revOutput.split('\n')) {
-    const parts = line.trim().toLowerCase().split(/\s+/).filter(Boolean)
-    if (parts.length > 0 && SHA40_RE.test(parts[0]!)) parentMap.set(parts[0]!, parts.slice(1))
-  }
-  return parentMap
-}
-
-function readAncestorReceipt(ctx: ChainScanCtx, sha: string, filePath: string): VerifiedPriorReceipt {
-  let verified: VerifiedPriorReceipt
-  try {
-    verified = readVerifiedReceiptFile(filePath, ctx)
-  } catch (err) {
-    throw new Error(
-      `STEWARD-UNVERIFIABLE-PRIOR-RECEIPT: ancestor ${sha.slice(0, 12)} receipt failed verification (${(err as Error).message})`,
-    )
-  }
-  if (verified.receipt.headSha.toLowerCase() !== sha) {
-    throw new Error(
-      `STEWARD-UNVERIFIABLE-PRIOR-RECEIPT: receipt filename ${sha.slice(0, 12)}.json mismatches embedded headSha`,
-    )
-  }
-  return verified
-}
-
-function findOpenAncestorVetos(ctx: ChainScanCtx): VerifiedPriorReceipt[] {
-  const baseLower = ctx.baseSha.toLowerCase()
-  const headLower = ctx.headSha.toLowerCase()
-  const parentMap = parseRevListParents(ctx.root, baseLower, headLower)
-  if (parentMap.size === 0 || !fs.existsSync(ctx.receiptDir)) return []
-  const queue: string[] = [...(parentMap.get(headLower) ?? [])]
-  const visited = new Set<string>([headLower, baseLower])
-  const openVetos: VerifiedPriorReceipt[] = []
-  while (queue.length > 0) {
-    const sha = queue.shift()!
-    if (visited.has(sha) || !parentMap.has(sha)) continue
-    visited.add(sha)
-    const filePath = path.join(ctx.receiptDir, `${sha}.json`)
-    if (fs.existsSync(filePath)) {
-      const verified = readAncestorReceipt(ctx, sha, filePath)
-      if (priorCoversBase(ctx.root, verified.receipt.baseSha, baseLower)) {
-        if (verified.receipt.verdict === 'approve') continue
-        openVetos.push(verified)
-      }
-    }
-    queue.push(...(parentMap.get(sha) ?? []))
-  }
-  return openVetos
-}
-
-function mergeUniqueVetos(groups: VerifiedPriorReceipt[][]): VerifiedPriorReceipt[] {
-  const merged: VerifiedPriorReceipt[] = []
-  const seen = new Set<string>()
-  for (const list of groups) {
-    for (const item of list) {
-      const key = item.receipt.receiptDigest || `sha:${item.receipt.headSha.toLowerCase()}`
-      if (!seen.has(key)) {
-        seen.add(key)
-        merged.push(item)
-      }
-    }
-  }
-  return merged
-}
-
 function verifyResumablePriorSession(opts: {
   prior: VerifiedPriorReceipt
   stewardModel?: string
@@ -370,7 +298,9 @@ function verifyResumablePriorSession(opts: {
   const validSid = rawSid.length > 0 && !PLACEHOLDER_ID_RE.test(rawSid)
   if (opts.readOnly) return validSid ? rawSid : undefined
   const failId = (field: string, cur: string, prev: string): never => {
-    throw new Error(`STEWARD-SESSION-IDENTITY-MISMATCH: Round 2 ${field} ${cur} !== Round 1 ${prev}`)
+    throw new Error(
+      `STEWARD-SESSION-IDENTITY-MISMATCH: Round 2 ${field} ${cur} !== Round 1 ${prev}`,
+    )
   }
   if (
     opts.stewardModel &&
@@ -381,7 +311,11 @@ function verifyResumablePriorSession(opts: {
   if (opts.stewardFamily && receipt.stewardFamily !== opts.stewardFamily) {
     failId('stewardFamily', opts.stewardFamily, receipt.stewardFamily)
   }
-  if (opts.channel && receipt.usageEvidence.provider && receipt.usageEvidence.provider !== opts.channel) {
+  if (
+    opts.channel &&
+    receipt.usageEvidence.provider &&
+    receipt.usageEvidence.provider !== opts.channel
+  ) {
     failId('channel', opts.channel, receipt.usageEvidence.provider)
   }
   if (!validSid) {
@@ -407,7 +341,11 @@ export function buildIncrementalPromptSection(opts: {
   const names = tryGitTrim(opts.root, ['diff', '--name-status', diffRange])
   const incrStat = tryGitTrim(opts.root, ['diff', '--shortstat', diffRange]) || '0 files changed'
   const incrFilesText = names
-    ? names.split('\n').slice(0, 60).map((l) => `- ${l}`).join('\n')
+    ? names
+        .split('\n')
+        .slice(0, 60)
+        .map((l) => `- ${l}`)
+        .join('\n')
     : '- (本轮相对上轮无文件差异)'
   const blockerLines = receipt.blockers.map((b, idx) => {
     const rem = b.remediation ? ` | 修复建议：${b.remediation}` : ''
@@ -438,8 +376,13 @@ function checkSameShaShortcut(
   vCtx: ChainVerifyCtx,
   receiptDir: string,
   resolved: ChainIdResolution,
+  activeChainIds: readonly string[],
 ): PrepareStewardIncrementalResult | undefined {
   if (opts.readOnly) return undefined
+  const chainLockFiles = computeLockPaths(receiptDir, opts.headSha, activeChainIds).chainLockFiles
+  const writeAliases = activeChainIds.filter(
+    (id) => id !== resolved.primary && (!id.startsWith('pr:') || id === resolved.prId),
+  )
   const existingVeto = findExistingSameShaVeto({
     ...vCtx,
     headSha: opts.headSha,
@@ -452,7 +395,8 @@ function checkSameShaShortcut(
       completedVetos: 1,
       maxRounds: opts.maxRounds,
       reviewChainId: resolved.primary ?? existingVeto.reviewChainId,
-      reviewChainAliases: resolved.aliases,
+      reviewChainAliases: writeAliases,
+      chainLockFiles,
       alreadyVetoed: true,
       existingVeto,
       alreadyApproved: false,
@@ -472,7 +416,8 @@ function checkSameShaShortcut(
     completedVetos: 0,
     maxRounds: opts.maxRounds,
     reviewChainId: resolved.primary ?? existingApprove.reviewChainId,
-    reviewChainAliases: resolved.aliases,
+    reviewChainAliases: writeAliases,
+    chainLockFiles,
     alreadyVetoed: false,
     alreadyApproved: true,
     existingApprove,
@@ -480,13 +425,85 @@ function checkSameShaShortcut(
   }
 }
 
+export function checkOpenPriorVetosForLowRisk(opts: {
+  root: string
+  baseSha: string
+  headSha: string
+  headRef?: string
+  receiptDirs: readonly string[]
+  hmacKey?: string
+  requireHmac: boolean
+  requireRootOwner: boolean
+  env?: NodeJS.ProcessEnv
+}): {
+  blocked: boolean
+  vetoed: boolean
+  vetoReceipt?: VerifiedPriorReceipt
+  error?: string
+} {
+  for (const rawDir of opts.receiptDirs) {
+    const receiptDir = path.resolve(rawDir)
+    if (!fs.existsSync(receiptDir)) continue
+    const scanCtx: ChainScanCtx = {
+      root: opts.root,
+      baseSha: opts.baseSha,
+      headSha: opts.headSha,
+      receiptDir,
+      hmacKey: opts.hmacKey,
+      requireHmac: opts.requireHmac,
+      requireRootOwner: opts.requireRootOwner,
+    }
+    try {
+      const resolved = resolveReviewChainIds({
+        root: opts.root,
+        headSha: opts.headSha,
+        headRef: opts.headRef,
+        env: opts.env,
+      })
+      const seedIds = uniqueStrings([resolved.primary, ...resolved.aliases])
+      const activeChainIds = seedIds.length > 0 ? expandChainIds(scanCtx, seedIds) : []
+      const chainVetos = findOpenChainVetos(scanCtx, activeChainIds, readVerifiedReceiptFile)
+      assertChainIdentityConsistent({
+        ctx: scanCtx,
+        allChainIds: activeChainIds,
+        openVetos: chainVetos,
+        currentPrId: resolved.prId,
+        currentBranchId: resolved.branchId,
+        explicitId: resolved.explicitId,
+      })
+      const merged = mergeUniqueVetos([
+        chainVetos,
+        findOpenAncestorVetos(scanCtx, readVerifiedReceiptFile),
+      ])
+      if (merged.length > 0) {
+        const vetoReceipt = merged[0]!
+        return {
+          blocked: true,
+          vetoed: true,
+          vetoReceipt,
+          error: `STEWARD-HARD-VETO: unclosed prior veto on ${vetoReceipt.receipt.headSha.slice(0, 12)} blocks zero-trigger fast pass; complete follow-up Steward approval`,
+        }
+      }
+    } catch (err) {
+      return { blocked: true, vetoed: false, error: (err as Error).message }
+    }
+  }
+  return { blocked: false, vetoed: false }
+}
+
 function resolvePriorAndRound(opts: {
   prep: PrepareStewardIncrementalOptions
   scanCtx: ChainScanCtx
-  reviewChainId?: string
+  resolved: ChainIdResolution
   activeChainIds: readonly string[]
-}): { roundIndex: number; completedVetos: number; prior?: VerifiedPriorReceipt } {
-  const { prep, scanCtx, reviewChainId, activeChainIds } = opts
+}): {
+  roundIndex: number
+  completedVetos: number
+  prior?: VerifiedPriorReceipt
+  hasExplicitPrior: boolean
+} {
+  const { prep, scanCtx, resolved, activeChainIds } = opts
+  const reviewChainId = resolved.primary
   const mode = prep.priorReceiptMode.trim()
   const explicitPrior =
     mode && mode !== 'auto' && mode !== 'none'
@@ -500,10 +517,17 @@ function resolvePriorAndRound(opts: {
         })
       : undefined
   const chainVetos = findOpenChainVetos(scanCtx, activeChainIds, readVerifiedReceiptFile)
-  assertChainIdentityConsistent(activeChainIds, chainVetos)
+  assertChainIdentityConsistent({
+    ctx: scanCtx,
+    allChainIds: activeChainIds,
+    openVetos: chainVetos,
+    currentPrId: resolved.prId,
+    currentBranchId: resolved.branchId,
+    explicitId: resolved.explicitId,
+  })
   const mergedVetos = mergeUniqueVetos([
     chainVetos,
-    findOpenAncestorVetos(scanCtx),
+    findOpenAncestorVetos(scanCtx, readVerifiedReceiptFile),
     explicitPrior ? [explicitPrior] : [],
   ])
   const completedVetos = mergedVetos.length
@@ -519,7 +543,8 @@ function resolvePriorAndRound(opts: {
     )
   }
   const detectedPrior = mergedVetos.find(
-    (v) => v.receipt.blockers.length > 0 && priorCoversBase(prep.root, v.receipt.baseSha, prep.baseSha),
+    (v) =>
+      v.receipt.blockers.length > 0 && priorCoversBase(prep.root, v.receipt.baseSha, prep.baseSha),
   )
   const prior = explicitPrior ?? (mode === 'none' ? undefined : detectedPrior)
   if (!prep.readOnly && roundIndex > 1 && !prior) {
@@ -527,13 +552,17 @@ function resolvePriorAndRound(opts: {
       `STEWARD-PRIOR-UNRESUMABLE: round ${roundIndex} has ${completedVetos} open veto(s) (${mergedVetos[0]?.receipt.headSha.slice(0, 12) ?? 'unknown'}) without an actionable prior receipt (non-empty blockers covering base); retain veto and escalate for human adjudication`,
     )
   }
-  return { roundIndex, completedVetos, prior }
+  return { roundIndex, completedVetos, prior, hasExplicitPrior: Boolean(explicitPrior) }
 }
 
 export function prepareStewardIncrementalContext(
   opts: PrepareStewardIncrementalOptions,
 ): PrepareStewardIncrementalResult {
-  if (!Number.isInteger(opts.maxRounds) || opts.maxRounds < 1 || opts.maxRounds > DEFAULT_MAX_STEWARD_ROUNDS) {
+  if (
+    !Number.isInteger(opts.maxRounds) ||
+    opts.maxRounds < 1 ||
+    opts.maxRounds > DEFAULT_MAX_STEWARD_ROUNDS
+  ) {
     throw new Error(`--max-rounds must be 1..${DEFAULT_MAX_STEWARD_ROUNDS} (got ${opts.maxRounds})`)
   }
   const receiptDir = path.resolve(opts.receiptDir)
@@ -545,34 +574,65 @@ export function prepareStewardIncrementalContext(
     env: opts.env,
   })
   const vCtx = resolveVerifyCtx({ ...opts, receiptDir })
-  const shortcut = checkSameShaShortcut(opts, vCtx, receiptDir, resolved)
+  const scanCtx: ChainScanCtx = {
+    ...vCtx,
+    baseSha: opts.baseSha,
+    headSha: opts.headSha,
+    receiptDir,
+  }
+  const seedIds = uniqueStrings([resolved.primary, ...resolved.aliases])
+  const activeChainIds = seedIds.length > 0 ? expandChainIds(scanCtx, seedIds) : []
+  const shortcut = checkSameShaShortcut(opts, vCtx, receiptDir, resolved, activeChainIds)
   if (shortcut) return shortcut
-  if (!opts.readOnly && !resolved.primary) throw new Error(CHAIN_REQUIRED_ERR)
 
-  const scanCtx: ChainScanCtx = { ...vCtx, baseSha: opts.baseSha, headSha: opts.headSha, receiptDir }
-  const activeChainIds = expandChainIds(
-    scanCtx,
-    uniqueStrings([resolved.primary, ...resolved.aliases]),
+  const chainLockFiles = computeLockPaths(receiptDir, opts.headSha, activeChainIds).chainLockFiles
+  const reviewChainAliases = activeChainIds.filter(
+    (id) => id !== resolved.primary && (!id.startsWith('pr:') || id === resolved.prId),
   )
-  const reviewChainAliases = activeChainIds.filter((id) => id !== resolved.primary)
-  const { roundIndex, completedVetos, prior } = resolvePriorAndRound({
+  const { roundIndex, completedVetos, prior, hasExplicitPrior } = resolvePriorAndRound({
     prep: opts,
     scanCtx,
-    reviewChainId: resolved.primary,
+    resolved,
     activeChainIds,
   })
+  if (opts.allowNoChainIfClean && !opts.readOnly && completedVetos === 0 && !hasExplicitPrior) {
+    return {
+      roundIndex: 1,
+      completedVetos: 0,
+      maxRounds: opts.maxRounds,
+      reviewChainId: resolved.primary,
+      reviewChainAliases,
+      chainLockFiles,
+      alreadyVetoed: false,
+      alreadyApproved: false,
+      fastPass: true,
+      effectiveTriggers: [],
+      incrementalPromptSection: '',
+    }
+  }
+  if (!opts.readOnly && !resolved.primary) throw new Error(CHAIN_REQUIRED_ERR)
+
   const resumeSessionId = prior ? verifyResumablePriorSession({ ...opts, prior }) : undefined
   const incrementalPromptSection = prior
     ? buildIncrementalPromptSection({ ...opts, roundIndex, prior })
     : ''
+  const effectiveTriggers =
+    opts.requiredTriggers && opts.requiredTriggers.length > 0
+      ? [...opts.requiredTriggers]
+      : prior?.receipt.triggers?.length
+        ? [...prior.receipt.triggers]
+        : []
   return {
     roundIndex,
     completedVetos,
     maxRounds: opts.maxRounds,
     reviewChainId: resolved.primary,
     reviewChainAliases,
+    chainLockFiles,
     alreadyVetoed: false,
     alreadyApproved: false,
+    fastPass: false,
+    effectiveTriggers,
     priorReceiptPath: prior?.path,
     priorHeadSha: prior?.receipt.headSha,
     resumeSessionId,
@@ -580,7 +640,12 @@ export function prepareStewardIncrementalContext(
   }
 }
 
-const BOOL_FLAGS = new Set(['read-only', 'unsafe-test-skip-owner', 'require-chain'])
+const BOOL_FLAGS = new Set([
+  'read-only',
+  'unsafe-test-skip-owner',
+  'require-chain',
+  'allow-no-chain-if-clean',
+])
 
 function parseFlags(argv: string[]): Record<string, string | boolean> {
   const flags: Record<string, string | boolean> = {}
@@ -615,7 +680,9 @@ function runCli(argv: string[]): number {
   const opt = (k: string) => (typeof flags[k] === 'string' ? (flags[k] as string) : undefined)
   const requireRootOwner = flags['unsafe-test-skip-owner'] !== true
   const receiptDir =
-    opt('receipt-dir') || process.env.OC_STEWARD_RECEIPT_DIR?.trim() || DEFAULT_HOST_STEWARD_RECEIPT_DIR
+    opt('receipt-dir') ||
+    process.env.OC_STEWARD_RECEIPT_DIR?.trim() ||
+    DEFAULT_HOST_STEWARD_RECEIPT_DIR
   const baseOpts = {
     root: str('root'),
     receiptDir,
@@ -624,6 +691,7 @@ function runCli(argv: string[]): number {
   }
 
   if (sub === 'lock-keys') {
+    const vCtx = resolveVerifyCtx(baseOpts)
     const resolved = resolveReviewChainIds({
       root: baseOpts.root,
       headSha: str('head-sha'),
@@ -631,13 +699,22 @@ function runCli(argv: string[]): number {
       explicitChainId: opt('review-chain'),
     })
     if (flags['require-chain'] === true && !resolved.primary) throw new Error(CHAIN_REQUIRED_ERR)
-    const locks = computeLockPaths(
-      receiptDir,
-      str('head-sha'),
-      uniqueStrings([resolved.primary, ...resolved.aliases]),
-    )
+    const seedIds = uniqueStrings([resolved.primary, ...resolved.aliases])
+    const expandedIds =
+      seedIds.length > 0
+        ? expandChainIds(
+            { ...vCtx, baseSha: '0'.repeat(40), headSha: str('head-sha'), receiptDir },
+            seedIds,
+          )
+        : []
+    const locks = computeLockPaths(receiptDir, str('head-sha'), expandedIds)
     process.stdout.write(
-      `${JSON.stringify({ reviewChainId: resolved.primary ?? '', reviewChainAliases: resolved.aliases, ...locks })}\n`,
+      `${JSON.stringify({
+        reviewChainId: resolved.primary ?? '',
+        reviewChainAliases: expandedIds.filter((id) => id !== resolved.primary),
+        expandedChainIds: expandedIds,
+        ...locks,
+      })}\n`,
     )
     return 0
   }
@@ -676,6 +753,7 @@ function runCli(argv: string[]): number {
       stewardFamily: opt('steward-family'),
       channel: opt('channel'),
       readOnly: flags['read-only'] === true,
+      allowNoChainIfClean: flags['allow-no-chain-if-clean'] === true,
     })
     process.stdout.write(`${JSON.stringify(res)}\n`)
     return 0

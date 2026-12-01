@@ -313,6 +313,7 @@ export interface PrepareStewardIncrementalOptions {
   hmacKeyFile?: string
   requireRootOwner: boolean
   readOnly: boolean
+  allowNoChainIfClean?: boolean
   env?: NodeJS.ProcessEnv
 }
 
@@ -322,10 +323,13 @@ export interface PrepareStewardIncrementalResult {
   maxRounds: number
   reviewChainId?: string
   reviewChainAliases?: string[]
+  chainLockFiles?: string[]
   alreadyVetoed: boolean
   existingVeto?: ExistingVetoInfo
   alreadyApproved?: boolean
   existingApprove?: ExistingApproveInfo
+  fastPass?: boolean
+  effectiveTriggers?: StructuralRiskTriggerCode[]
   priorReceiptPath?: string
   priorHeadSha?: string
   resumeSessionId?: string

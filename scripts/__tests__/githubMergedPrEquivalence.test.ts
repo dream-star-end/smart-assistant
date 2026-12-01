@@ -278,6 +278,8 @@ describe('B1: A0 & CODEOWNERS self-protection for trust-core, deploy, permission
     'scripts/check-cross-family-audit.ts',
     'scripts/arch-steward-review.sh',
     'scripts/lib/archStewardReceipt.ts',
+    'scripts/lib/archStewardChain.ts',
+    'scripts/lib/archStewardIncremental.ts',
     'scripts/check-architecture.ts',
     'scripts/check-ui-hard-gates.ts',
     'scripts/harness-gate/oc-governor.sh',
@@ -320,7 +322,12 @@ describe('B1: A0 & CODEOWNERS self-protection for trust-core, deploy, permission
     const seededBase = repo.commit('chore(v5): seed real policy and protected paths')
 
     for (const rel of criticalProtectedPaths) {
-      repo.write(rel, rel.endsWith('.json') ? '{"schemaVersion":1,"a0Categories":[],"a1MonotonicSurfaces":{}}\n' : 'export const v = 2\n')
+      repo.write(
+        rel,
+        rel.endsWith('.json')
+          ? '{"schemaVersion":1,"a0Categories":[],"a1MonotonicSurfaces":{}}\n'
+          : 'export const v = 2\n',
+      )
       const head = repo.commit(`chore(v5): solo edit ${rel}`)
       const res = runCheckA0Monotonic({
         root: repo.dir,
@@ -1363,6 +1370,8 @@ describe('B7: Host release train (v5-selfhost-governance-gates.sh) trusted refer
       'scripts/lib/archStewardContract.ts',
       'scripts/lib/archStewardGitDiff.ts',
       'scripts/lib/archStewardReceipt.ts',
+      'scripts/lib/archStewardChain.ts',
+      'scripts/lib/archStewardIncremental.ts',
       'scripts/lib/archStewardTypes.ts',
       'scripts/lib/commitRangeCarryOver.ts',
       'scripts/lib/githubApprovalParsers.ts',
@@ -1370,6 +1379,7 @@ describe('B7: Host release train (v5-selfhost-governance-gates.sh) trusted refer
       'scripts/lib/githubTrustedApproval.ts',
       'scripts/lib/gitRangeInspect.ts',
       'scripts/lib/globMatch.ts',
+      'scripts/lib/lineage.ts',
       'scripts/lib/modelFamilyClassifier.ts',
       'scripts/lib/runtimeImagePin.ts',
     ]
