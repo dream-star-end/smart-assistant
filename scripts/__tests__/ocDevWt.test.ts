@@ -1,0 +1,454 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { test } from 'node:test'
+
+const REPO_ROOT = resolve(import.meta.dirname, '../..')
+const SCRIPT_PATH = join(REPO_ROOT, 'scripts/oc-dev-wt.sh')
+
+interface WtListEntry {
+  name: string
+  slug: string
+  path: string
+  branch: string
+  head: string
+  dirty: boolean
+  mtime: number
+  lastModified: string
+  exists: boolean
+  locked: boolean
+  prunable: boolean
+}
+
+function git(cwd: string, args: string[], extraEnv: NodeJS.ProcessEnv = {}): string {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test Bot',
+      GIT_AUTHOR_EMAIL: 'bot@example.com',
+      GIT_COMMITTER_NAME: 'Test Bot',
+      GIT_COMMITTER_EMAIL: 'bot@example.com',
+      ...extraEnv,
+    },
+  }).trim()
+}
+
+function backdateTree(rootPath: string, daysAgo: number): void {
+  const targetDate = new Date(Date.now() - daysAgo * 86_400_000)
+  const visit = (p: string) => {
+    const lst = lstatSync(p)
+    if (lst.isSymbolicLink()) return
+    if (lst.isDirectory()) {
+      for (const entry of readdirSync(p)) {
+        if (entry === 'node_modules') continue
+        visit(join(p, entry))
+      }
+    }
+    utimesSync(p, targetDate, targetDate)
+  }
+  visit(rootPath)
+}
+
+function createIsolatedHarness(t: test.TestContext) {
+  const sandbox = mkdtempSync(join(tmpdir(), 'oc-dev-wt-test-'))
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }))
+
+  const upstreamDir = join(sandbox, 'upstream-repo')
+  const wtRoot = join(sandbox, 'workspace')
+  const bareDir = join(wtRoot, '.git-bare/smart-assistant.git')
+  const globalGitConfig = join(sandbox, 'gitconfig.global')
+  const donorDir = join(sandbox, 'donor-release')
+  const donorNmDir = join(donorDir, 'node_modules')
+
+  mkdirSync(upstreamDir, { recursive: true })
+  mkdirSync(join(donorNmDir, 'fake-pkg'), { recursive: true })
+  mkdirSync(join(donorDir, 'packages/protocol/dist-types'), { recursive: true })
+  writeFileSync(join(donorNmDir, 'fake-pkg/index.js'), 'module.exports = 42\n')
+  writeFileSync(join(donorDir, 'tsconfig.tsbuildinfo'), '{"version":"root-warm-cache"}\n')
+  writeFileSync(
+    join(donorDir, 'packages/protocol/tsconfig.tsbuildinfo'),
+    '{"version":"pkg-warm-cache"}\n',
+  )
+  chmodSync(join(donorDir, 'tsconfig.tsbuildinfo'), 0o444)
+
+  git(upstreamDir, ['init', '-b', 'feat/v5-selfhost'], { GIT_CONFIG_GLOBAL: globalGitConfig })
+  writeFileSync(join(upstreamDir, 'README.md'), '# OpenClaude V5 Selfhost\n')
+  mkdirSync(join(upstreamDir, 'packages/protocol'), { recursive: true })
+  writeFileSync(join(upstreamDir, 'packages/protocol/index.ts'), 'export const v = 1\n')
+  git(upstreamDir, ['add', '.'], { GIT_CONFIG_GLOBAL: globalGitConfig })
+  git(upstreamDir, ['commit', '-m', 'chore(v5): initial selfhost commit'], {
+    GIT_CONFIG_GLOBAL: globalGitConfig,
+  })
+  const initialSha = git(upstreamDir, ['rev-parse', 'HEAD'], {
+    GIT_CONFIG_GLOBAL: globalGitConfig,
+  })
+
+  // Also create protected commercial branch in upstream to verify commercial branch isolation/guards
+  git(upstreamDir, ['branch', 'feat/v5-aurora-rewrite', initialSha], {
+    GIT_CONFIG_GLOBAL: globalGitConfig,
+  })
+
+  const run = (args: string[], envOverrides: NodeJS.ProcessEnv = {}, cwd = sandbox) => {
+    const t0 = Date.now()
+    const res = spawnSync('bash', [SCRIPT_PATH, ...args], {
+      cwd,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        HOME: sandbox,
+        GIT_CONFIG_GLOBAL: globalGitConfig,
+        OC_DEV_WT_ROOT: wtRoot,
+        OC_DEV_WT_BARE_DIR: bareDir,
+        OC_DEV_WT_UPSTREAM: upstreamDir,
+        ...envOverrides,
+      },
+      timeout: 15_000,
+    })
+    return {
+      status: res.status ?? 1,
+      stdout: res.stdout ?? '',
+      stderr: res.stderr ?? '',
+      elapsedMs: Date.now() - t0,
+    }
+  }
+
+  return {
+    sandbox,
+    upstreamDir,
+    wtRoot,
+    bareDir,
+    globalGitConfig,
+    donorDir,
+    donorNmDir,
+    initialSha,
+    run,
+  }
+}
+
+test('oc-dev-wt.sh exists and has 0755 executable permissions', () => {
+  const st = statSync(SCRIPT_PATH)
+  assert.ok((st.mode & 0o111) !== 0, 'scripts/oc-dev-wt.sh must be executable')
+})
+
+test('init + idempotent safe.directory + sync fast-forward & non-ff rejection', (t) => {
+  const h = createIsolatedHarness(t)
+
+  const init1 = h.run(['init', '--upstream', h.upstreamDir])
+  assert.equal(init1.status, 0, init1.stderr)
+  assert.ok(existsSync(join(h.bareDir, 'HEAD')), 'bare repository HEAD must exist')
+  assert.equal(
+    git(h.bareDir, ['rev-parse', '--is-bare-repository'], {
+      GIT_CONFIG_GLOBAL: h.globalGitConfig,
+    }),
+    'true',
+  )
+
+  // Local commercial head ref must never be materialized in bare pool
+  const auroraHeadCheck = spawnSync(
+    'git',
+    ['-C', h.bareDir, 'show-ref', '--verify', 'refs/heads/feat/v5-aurora-rewrite'],
+    { env: { ...process.env, GIT_CONFIG_GLOBAL: h.globalGitConfig } },
+  )
+  assert.notEqual(auroraHeadCheck.status, 0)
+
+  // Re-run init + list + sync to verify global safe.directory '*' is strictly idempotent
+  const init2 = h.run(['init'])
+  assert.equal(init2.status, 0, init2.stderr)
+  const listEmpty = h.run(['list', '--json'])
+  assert.equal(listEmpty.status, 0, listEmpty.stderr)
+  assert.deepEqual(JSON.parse(listEmpty.stdout), [])
+
+  const safeDirs = execFileSync(
+    'git',
+    ['config', '--file', h.globalGitConfig, '--get-all', 'safe.directory'],
+    { encoding: 'utf8' },
+  )
+    .trim()
+    .split('\n')
+    .filter(Boolean)
+  assert.deepEqual(safeDirs, ['*'], 'safe.directory * must be added once and never duplicated')
+
+  // Advance upstream feat/v5-selfhost and verify fast-forward sync
+  writeFileSync(join(h.upstreamDir, 'README.md'), '# OpenClaude V5 Selfhost v2\n')
+  git(h.upstreamDir, ['add', 'README.md'], { GIT_CONFIG_GLOBAL: h.globalGitConfig })
+  git(h.upstreamDir, ['commit', '-m', 'feat(v5): second selfhost commit'], {
+    GIT_CONFIG_GLOBAL: h.globalGitConfig,
+  })
+  const secondSha = git(h.upstreamDir, ['rev-parse', 'HEAD'], {
+    GIT_CONFIG_GLOBAL: h.globalGitConfig,
+  })
+
+  const syncRes = h.run(['sync', '--branch', 'feat/v5-selfhost'])
+  assert.equal(syncRes.status, 0, syncRes.stderr)
+  const bareSelfhostSha = git(h.bareDir, ['rev-parse', 'refs/heads/feat/v5-selfhost'], {
+    GIT_CONFIG_GLOBAL: h.globalGitConfig,
+  })
+  assert.equal(bareSelfhostSha, secondSha)
+
+  // Rewrite upstream history non-fast-forward and verify sync rejects it
+  git(h.upstreamDir, ['reset', '--hard', h.initialSha], { GIT_CONFIG_GLOBAL: h.globalGitConfig })
+  writeFileSync(join(h.upstreamDir, 'diverged.txt'), 'non-ff rewrite\n')
+  git(h.upstreamDir, ['add', 'diverged.txt'], { GIT_CONFIG_GLOBAL: h.globalGitConfig })
+  git(h.upstreamDir, ['commit', '-m', 'chore(v5): diverged history'], {
+    GIT_CONFIG_GLOBAL: h.globalGitConfig,
+  })
+
+  const nonFfSync = h.run(['sync', '--branch', 'feat/v5-selfhost'])
+  assert.notEqual(nonFfSync.status, 0, 'non-fast-forward upstream rewrite must fail sync')
+})
+
+test('create (<3s), node_modules symlink, seed-tsc, duplicate & path traversal guards, and list --json', (t) => {
+  const h = createIsolatedHarness(t)
+  assert.equal(h.run(['init']).status, 0)
+
+  // Path traversal attempts must fail closed
+  for (const badName of ['../escape', 'foo/bar', '..', '.', 'wt-..', '-flag', 'a\\b']) {
+    const bad = h.run(['create', badName])
+    assert.notEqual(bad.status, 0, `expected create ${badName} to fail`)
+  }
+
+  // Zero-copy fast worktree creation with node_modules linking + seed-tsc warm cache
+  const chownLog = join(h.sandbox, 'chown.log')
+  const created = h.run(
+    ['create', 'alpha', '--link-node-modules', h.donorNmDir, '--seed-tsc', h.donorDir],
+    {
+      OC_DEV_WT_SIMULATE_ROOT: '1',
+      OC_DEV_WT_CHOWN_LOG: chownLog,
+    },
+  )
+  assert.equal(created.status, 0, created.stderr)
+  assert.ok(
+    created.elapsedMs < 3_000,
+    `expected worktree creation < 3000ms, took ${created.elapsedMs}ms`,
+  )
+
+  const alphaPath = join(h.wtRoot, 'wt-alpha')
+  assert.ok(existsSync(alphaPath), 'wt-alpha directory must be created')
+
+  // Verify root permission fix hook recorded 1000:1000 ownership normalization
+  const chownEntries = readFileSync(chownLog, 'utf8')
+  assert.match(chownEntries, /1000:1000\t.*wt-alpha/)
+
+  // Verify node_modules symlink points to donor node_modules
+  const nmStat = lstatSync(join(alphaPath, 'node_modules'))
+  assert.ok(nmStat.isSymbolicLink(), 'node_modules in worktree must be a symlink')
+  assert.equal(realpathSync(join(alphaPath, 'node_modules')), realpathSync(h.donorNmDir))
+
+  // Verify .tsbuildinfo caches were seeded & made writable while donor stays untouched
+  const rootBuildInfo = join(alphaPath, 'tsconfig.tsbuildinfo')
+  const pkgBuildInfo = join(alphaPath, 'packages/protocol/tsconfig.tsbuildinfo')
+  assert.equal(readFileSync(rootBuildInfo, 'utf8'), '{"version":"root-warm-cache"}\n')
+  assert.equal(readFileSync(pkgBuildInfo, 'utf8'), '{"version":"pkg-warm-cache"}\n')
+  assert.ok((statSync(rootBuildInfo).mode & 0o200) !== 0, 'seeded tsbuildinfo must be writable')
+  assert.ok(existsSync(join(h.donorDir, 'tsconfig.tsbuildinfo')), 'donor file must remain intact')
+
+  // Duplicate name creation must fail without clobbering existing worktree
+  const dup = h.run(['create', 'alpha'])
+  assert.notEqual(dup.status, 0)
+  assert.match(dup.stderr, /重名冲突|已存在/)
+
+  // Standalone seed-tsc subcommand on second worktree
+  const betaCreate = h.run(['create', 'beta', '--branch', 'feat/custom-beta'])
+  assert.equal(betaCreate.status, 0, betaCreate.stderr)
+  const betaPath = join(h.wtRoot, 'wt-beta')
+  const seedCmd = h.run(['seed-tsc', betaPath, '--donor', h.donorDir])
+  assert.equal(seedCmd.status, 0, seedCmd.stderr)
+  assert.ok(existsSync(join(betaPath, 'packages/protocol/tsconfig.tsbuildinfo')))
+
+  // Make beta dirty and verify list --json reports accurate state for both alpha (clean) and beta (dirty)
+  writeFileSync(join(betaPath, 'untracked-note.txt'), 'wip\n')
+
+  const listRes = h.run(['list', '--json'])
+  assert.equal(listRes.status, 0, listRes.stderr)
+  const items = JSON.parse(listRes.stdout) as WtListEntry[]
+  assert.equal(items.length, 2)
+
+  const alphaEntry = items.find((item) => item.name === 'wt-alpha')
+  const betaEntry = items.find((item) => item.name === 'wt-beta')
+  assert.ok(alphaEntry, 'wt-alpha must appear in list --json')
+  assert.ok(betaEntry, 'wt-beta must appear in list --json')
+
+  assert.equal(alphaEntry.branch, 'feat/alpha')
+  assert.equal(alphaEntry.head, h.initialSha)
+  assert.equal(
+    alphaEntry.dirty,
+    false,
+    'symlinked node_modules + seeded tsbuildinfo must stay clean',
+  )
+  assert.ok(alphaEntry.mtime > 0)
+  assert.match(alphaEntry.lastModified, /^\d{4}-\d{2}-\d{2}T/)
+
+  assert.equal(betaEntry.branch, 'feat/custom-beta')
+  assert.equal(betaEntry.dirty, true, 'untracked file must mark worktree dirty')
+})
+
+test('clean protects dirty worktree by default, cleans with --force, and supports --delete-branch without harming donor', (t) => {
+  const h = createIsolatedHarness(t)
+  assert.equal(h.run(['init']).status, 0)
+
+  // Path traversal in clean must fail closed
+  const badClean = h.run(['clean', '../upstream-repo', '--force'])
+  assert.notEqual(badClean.status, 0)
+  assert.ok(existsSync(h.upstreamDir), 'upstream must never be touched')
+
+  // Clean worktree deletion + --delete-branch
+  assert.equal(h.run(['create', 'clean-me', '--link-node-modules', h.donorNmDir]).status, 0)
+  const cleanMePath = join(h.wtRoot, 'wt-clean-me')
+  assert.ok(existsSync(cleanMePath))
+
+  const cleanOk = h.run(['clean', 'clean-me', '--delete-branch'])
+  assert.equal(cleanOk.status, 0, cleanOk.stderr)
+  assert.ok(!existsSync(cleanMePath), 'clean worktree directory must be removed')
+
+  const brCheck = spawnSync(
+    'git',
+    ['-C', h.bareDir, 'show-ref', '--verify', 'refs/heads/feat/clean-me'],
+    { env: { ...process.env, GIT_CONFIG_GLOBAL: h.globalGitConfig } },
+  )
+  assert.notEqual(brCheck.status, 0, '--delete-branch must delete feature branch')
+  assert.ok(
+    existsSync(join(h.donorNmDir, 'fake-pkg/index.js')),
+    'donor node_modules contents must never be deleted',
+  )
+
+  // Dirty worktree must be protected until --force is passed
+  assert.equal(h.run(['create', 'dirty-me', '--link-node-modules', h.donorNmDir]).status, 0)
+  const dirtyMePath = join(h.wtRoot, 'wt-dirty-me')
+  writeFileSync(join(dirtyMePath, 'README.md'), 'uncommitted local edit\n')
+
+  const cleanRefused = h.run(['clean', 'dirty-me'])
+  assert.notEqual(cleanRefused.status, 0, 'dirty worktree must not be deleted without --force')
+  assert.match(cleanRefused.stderr, /拒绝删除脏工作树/)
+  assert.ok(existsSync(dirtyMePath), 'dirty worktree must remain intact after refusal')
+
+  const cleanForced = h.run(['clean', 'dirty-me', '--force', '--delete-branch'])
+  assert.equal(cleanForced.status, 0, cleanForced.stderr)
+  assert.ok(!existsSync(dirtyMePath), 'dirty worktree must be removed when --force is passed')
+  assert.ok(
+    existsSync(join(h.donorNmDir, 'fake-pkg/index.js')),
+    'donor node_modules must remain intact after --force clean',
+  )
+})
+
+test('prune protects dirty/recent/unmerged trees, cleans expired clean trees & zombies, and --dry-run has zero side effects', (t) => {
+  const h = createIsolatedHarness(t)
+  assert.equal(h.run(['init']).status, 0)
+
+  // 1. Recent clean tree (0 days old) -> MUST KEEP
+  assert.equal(h.run(['create', 'recent-clean', '--link-node-modules', h.donorNmDir]).status, 0)
+  const recentCleanPath = join(h.wtRoot, 'wt-recent-clean')
+
+  // 2. Old dirty tree (12 days old, uncommitted file) -> MUST KEEP
+  assert.equal(h.run(['create', 'old-dirty', '--link-node-modules', h.donorNmDir]).status, 0)
+  const oldDirtyPath = join(h.wtRoot, 'wt-old-dirty')
+  writeFileSync(join(oldDirtyPath, 'wip.ts'), 'export const dirty = true\n')
+  backdateTree(oldDirtyPath, 12)
+
+  // 3. Old clean but unmerged tree (12 days old, local commit ahead of base) -> MUST KEEP
+  assert.equal(h.run(['create', 'old-unmerged']).status, 0)
+  const oldUnmergedPath = join(h.wtRoot, 'wt-old-unmerged')
+  writeFileSync(join(oldUnmergedPath, 'feature.ts'), 'export const unmerged = 1\n')
+  git(oldUnmergedPath, ['add', 'feature.ts'], { GIT_CONFIG_GLOBAL: h.globalGitConfig })
+  git(oldUnmergedPath, ['commit', '-m', 'feat(v5): local unmerged work'], {
+    GIT_CONFIG_GLOBAL: h.globalGitConfig,
+  })
+  backdateTree(oldUnmergedPath, 12)
+
+  // 4. Old clean merged tree (12 days old, clean & merged) -> MUST PRUNE
+  assert.equal(h.run(['create', 'old-clean', '--link-node-modules', h.donorNmDir]).status, 0)
+  const oldCleanPath = join(h.wtRoot, 'wt-old-clean')
+  backdateTree(oldCleanPath, 12)
+
+  // 5. Broken orphan zombie directory (unregistered broken .git pointer, 12 days old) -> MUST PRUNE
+  const orphanPath = join(h.wtRoot, 'wt-orphan-zombie')
+  mkdirSync(orphanPath, { recursive: true })
+  writeFileSync(join(orphanPath, '.git'), 'gitdir: /nonexistent/bare/worktrees/wt-orphan-zombie\n')
+  backdateTree(orphanPath, 12)
+
+  // Phase A: --dry-run must produce zero side effects
+  const dryRun = h.run(['prune', '--older-than-days', '7', '--dry-run'])
+  assert.equal(dryRun.status, 0, dryRun.stderr)
+  assert.match(dryRun.stdout, /\[dry-run\] would prune expired clean worktree: wt-old-clean/)
+  assert.match(dryRun.stdout, /skip wt-recent-clean: active recently/)
+  assert.match(dryRun.stdout, /skip wt-old-dirty: dirty worktree/)
+  assert.match(dryRun.stdout, /skip wt-old-unmerged: contains unmerged commits/)
+  assert.ok(existsSync(oldCleanPath), '--dry-run must NOT delete wt-old-clean')
+  assert.ok(existsSync(orphanPath), '--dry-run must NOT delete wt-orphan-zombie')
+
+  // Phase B: Real prune cleans expired clean + orphan while preserving protected trees
+  const realPrune = h.run(['prune', '--older-than-days', '7'])
+  assert.equal(realPrune.status, 0, realPrune.stderr)
+  assert.ok(!existsSync(oldCleanPath), 'expired clean worktree must be pruned')
+  assert.ok(!existsSync(orphanPath), 'expired broken orphan worktree must be pruned')
+
+  assert.ok(existsSync(recentCleanPath), 'recent clean worktree must be preserved')
+  assert.ok(existsSync(oldDirtyPath), 'expired dirty worktree must be preserved')
+  assert.ok(existsSync(oldUnmergedPath), 'expired unmerged worktree must be preserved')
+  assert.ok(
+    existsSync(join(h.donorNmDir, 'fake-pkg/index.js')),
+    'donor node_modules must remain intact after prune',
+  )
+})
+
+test('commercial branch hard guards & protected live directory guards block forbidden operations', (t) => {
+  const h = createIsolatedHarness(t)
+  assert.equal(h.run(['init']).status, 0)
+
+  const syncAurora = h.run(['sync', '--branch', 'feat/v5-aurora-rewrite'])
+  assert.equal(syncAurora.status, 3)
+  assert.match(syncAurora.stderr, /商业分支防护拦截/)
+
+  const createAuroraBranch = h.run(['create', 'sneaky', '--branch', 'feat/v5-aurora-rewrite'])
+  assert.equal(createAuroraBranch.status, 3)
+  assert.match(createAuroraBranch.stderr, /商业分支防护拦截/)
+
+  const createAuroraBase = h.run(['create', 'sneaky2', '--base', 'origin/feat/v5-aurora-rewrite'])
+  assert.equal(createAuroraBase.status, 3)
+  assert.match(createAuroraBase.stderr, /商业分支防护拦截/)
+
+  const createAuroraSlug = h.run(['create', 'v5-aurora-rewrite'])
+  assert.equal(createAuroraSlug.status, 3)
+  assert.match(createAuroraSlug.stderr, /商业分支防护拦截/)
+
+  const createCommercialPrefix = h.run(['create', 'comm', '--branch', 'commercial/billing'])
+  assert.equal(createCommercialPrefix.status, 3)
+  assert.match(createCommercialPrefix.stderr, /商业分支防护拦截/)
+
+  const createSelfhostTrunk = h.run(['create', 'trunk-checkout', '--branch', 'feat/v5-selfhost'])
+  assert.equal(createSelfhostTrunk.status, 3)
+  assert.match(createSelfhostTrunk.stderr, /主干分支/)
+
+  const cleanReservedLive = h.run(['clean', 'openclaude-v5-selfhost-live', '--force'])
+  assert.equal(cleanReservedLive.status, 3)
+
+  const seedProtectedLive = h.run([
+    'seed-tsc',
+    '/opt/openclaude/openclaude-v5-selfhost-live',
+    '--donor',
+    h.donorDir,
+  ])
+  assert.equal(seedProtectedLive.status, 3)
+  assert.match(seedProtectedLive.stderr, /安全边界拦截/)
+
+  const badRootDeletion = h.run(['clean', 'alpha'], {
+    OC_DEV_WT_ROOT: '/opt/openclaude/openclaude-v5-selfhost-live',
+  })
+  assert.notEqual(badRootDeletion.status, 0)
+})
