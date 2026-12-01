@@ -401,7 +401,7 @@ function TouchActionRow({
       </IconButton>
       <div
         className={cn(
-          "flex items-center gap-0.5 rounded-lg opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:hover)]:oc-surface-glass [@media(hover:hover)]:p-0.5",
+          "flex items-center gap-0.5 rounded-md opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:hover)]:border [@media(hover:hover)]:border-border/75 [@media(hover:hover)]:bg-surface/95 [@media(hover:hover)]:p-0.5",
           open ? "[@media(hover:none)]:opacity-100" : "[@media(hover:none)]:hidden",
         )}
       >
@@ -821,7 +821,7 @@ export function UserCard({
     <div className="group flex min-w-0 flex-col items-end pt-3 animate-in" data-testid="user-row">
       <div className="relative flex min-w-0 max-w-[78%] flex-col items-end">
         <div
-          className="min-w-0 max-w-full whitespace-pre-wrap break-words rounded-2xl rounded-br-sm border border-border/75 bg-bubble px-4 py-2.5 text-title leading-relaxed text-fg shadow-soft [overflow-wrap:anywhere]"
+          className="min-w-0 max-w-full whitespace-pre-wrap break-words rounded-xl rounded-br-xs border border-border/75 bg-bubble px-4 py-2.5 text-title leading-relaxed text-fg [overflow-wrap:anywhere]"
           data-testid="message-text"
         >
           {msg._replyTo && (
@@ -1465,7 +1465,7 @@ export const ThinkingCard = memo(
       );
     }
     return (
-      <div className="oc-surface-card overflow-hidden rounded-xl animate-in">
+      <div className="oc-surface-card overflow-hidden rounded-lg animate-in">
         {/* 折叠开关暴露展开态(aria-expanded,与 DelegateProgressCard / RuntimeEventCard 一致);
             触屏下头部加高到 44px 触控靶。 */}
         <button
@@ -1537,7 +1537,7 @@ export function PlanCard({
       !!s && typeof s === "object" && typeof s.step === "string" && typeof s.status === "string",
   );
   return (
-    <div className="oc-surface-card overflow-hidden rounded-xl animate-in">
+    <div className="oc-surface-card overflow-hidden rounded-lg animate-in">
       <div className="flex items-center gap-2.5 border-b border-border/70 px-3.5 py-2.5">
         <span className="oc-icon-badge oc-icon-badge-accent flex size-6 shrink-0 items-center justify-center rounded-sm">
           <ListTodo size={13} strokeWidth={1.75} />
@@ -1576,7 +1576,7 @@ export function PlanCard({
 export function GoalCard({ msg }: { msg: ChatMessage }) {
   const status = msg.cleared ? "已清除" : msg.goalStatus || "已同步";
   return (
-    <div className="oc-surface-card rounded-xl px-3.5 py-3 animate-in">
+    <div className="oc-surface-card rounded-lg px-3.5 py-3 animate-in">
       <div className="flex items-center gap-2.5">
         <span className="oc-icon-badge oc-icon-badge-accent flex size-6 shrink-0 items-center justify-center rounded-sm">
           <Target size={13} strokeWidth={1.75} />
@@ -1629,7 +1629,7 @@ export function DelegateProgressCard({ msg }: { msg: ChatMessage }) {
   const collapsed = userCollapsed ?? done;
   const tokenUsage = delegateTokenUsage(msg);
   return (
-    <div className="oc-surface-card overflow-hidden rounded-xl animate-in">
+    <div className="oc-surface-card overflow-hidden rounded-lg animate-in">
       <button
         type="button"
         onClick={() => setUserCollapsed(!collapsed)}

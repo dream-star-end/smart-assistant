@@ -30,7 +30,7 @@ export function AgentAvatar({
     <span
       {...a11y}
       className={cn(
-        'oc-shimmer-sheen relative flex shrink-0 select-none items-center justify-center overflow-hidden bg-gradient-to-br leading-none text-white ring-1 ring-inset ring-white/25 shadow-xs transition-transform duration-200 ease-spring before:pointer-events-none before:absolute before:inset-0 before:bg-gradient-to-b before:from-white/20 before:via-transparent before:to-black/15',
+        'relative flex shrink-0 select-none items-center justify-center overflow-hidden bg-gradient-to-br leading-none text-white ring-1 ring-inset ring-white/20 transition-transform duration-150 ease-standard',
         grad,
         className,
       )}

@@ -125,8 +125,8 @@ OpenClaude V5（从简 AI / Clarvy）不是「炫技 AI Demo」，而是科研�
 
 ## 7. 演进路线（Track A 分波）
 
-- **Wave A0（已完成）**：建立本宪章并对齐 `docs/UI_DESIGN_SYSTEM.md`。
-- **Wave A1（本批同步落地）**：全局圆角收紧、浅/暗 3 阶文字与 4 阶深炭墨表面升级、哑光按钮脱油、暗色 Tooltip 跳白修复、中文字重修复、去输入聚焦呼吸光圈与欢迎光球/渐变字、拆出 `src/styles/prose.css` 并补齐 `designTokens.test.ts` 机械回归断言。
-- **Wave A2**：壳层减法与欢迎页重塑（配合已落地的 `OCV5-958` 去冗余蜂群胶囊）。
-- **Wave A3**：对话阅读流、过程流单脊线收敛、`iui.css` 收编主 Token 与右栏 Workbench / Studio 降噪。
+- **Wave A0（已完成，`OCV5-959`）**：建立本宪章并对齐 `docs/UI_DESIGN_SYSTEM.md`。
+- **Wave A1（已完成，`OCV5-959`）**：全局圆角收紧、浅/暗 3 阶文字与 4 阶深炭墨表面升级、哑光按钮脱油、暗色 Tooltip 跳白修复、中文字重修复、去输入聚焦呼吸光圈与欢迎光球/渐变字、拆出 `src/styles/prose.css` 并补齐 `designTokens.test.ts` 机械回归断言。
+- **Wave A2（已完成，`OCV5-967`，配合 `OCV5-958`）**：壳层减法与欢迎页/启动页重塑（清零 `.oc-home-glow`/`oc-float-gentle`/`oc-shimmer-sheen`/彩虹模板起步卡，顶栏/侧栏/输入坞去多余投影、双层描边与内部分割线，品牌与头像去塑料高光）。
+- **Wave A3（已完成，`OCV5-967`）**：对话阅读流气泡与卡片圆角收紧、代码块顶栏去套盒、过程流展开工具步收敛为单脊线凹槽、右栏 Workbench 降噪，以及 `iui.css` 与 `phaseTimeline.css` 脱油和离散字重统一。
 - **Wave A4**：L1 静态反 Slop 锁零门禁 + L4 像素基线 + L6 真实 VLM 审美评委闭环。

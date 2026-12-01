@@ -305,7 +305,7 @@ function StepHeader({ message }: { message: ToolLike }) {
   const summary = formatStepSummary(display.name, display.input, rawSummary);
   const status = resolveToolStatus(display);
   return (
-    <div className="flex shrink-0 items-center gap-3 border-b border-border bg-gradient-to-b from-hover/35 to-transparent px-4 py-3">
+    <div className="flex shrink-0 items-center gap-3 border-b border-border bg-bg/40 px-4 py-3">
       <span className={cn("oc-icon-badge size-8 shrink-0 rounded-md", toneTileClass(meta.tone))}>
         <Icon size={15} strokeWidth={1.75} />
       </span>
@@ -362,7 +362,7 @@ function StepDetail({
   const message = hydrated.message;
   return (
     <>
-      <div className="oc-surface-glass flex shrink-0 items-center gap-1.5 border-b border-border px-2.5 py-1.5" data-testid="pane-stepper">
+      <div className="flex shrink-0 items-center gap-1.5 border-b border-border bg-bg/92 px-2.5 py-1.5 backdrop-blur-sm" data-testid="pane-stepper">
         <button type="button" className={navButtonClass} onClick={onBack} data-testid="pane-step-back">
           <ChevronLeft size={14} aria-hidden />
           返回{backLabel}
@@ -371,7 +371,7 @@ function StepDetail({
         {following ? (
           <span
             data-testid="pane-following"
-            className="oc-badge-craft oc-breathe-aura inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-2.5 py-0.5 text-caption font-medium text-accent"
+            className="inline-flex items-center gap-1.5 rounded-full border border-accent/25 bg-accent-soft px-2.5 py-0.5 text-caption font-medium text-accent"
           >
             <StatusPill status="running" decorative className="oc-alive-dot" />
             跟随中
@@ -440,7 +440,7 @@ function PlanView({ todos }: { todos: TodoItem[] }) {
   const pct = todos.length > 0 ? Math.round((done / todos.length) * 100) : 0;
   return (
     <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3.5" data-testid="pane-plan">
-      <div className="oc-surface-card rounded-xl p-3.5">
+      <div className="oc-surface-card rounded-lg p-3.5">
         <div className="mb-2 flex items-center justify-between gap-2 text-meta">
           <span className="font-medium text-fg">已完成 {done} / {todos.length}</span>
           <span className="font-mono text-caption font-semibold tabular-nums text-accent">{pct}%</span>
@@ -452,7 +452,7 @@ function PlanView({ todos }: { todos: TodoItem[] }) {
           />
         </div>
       </div>
-      <ol className="oc-surface-card divide-y divide-border/60 overflow-hidden rounded-xl">
+      <ol className="oc-surface-card divide-y divide-border/60 overflow-hidden rounded-lg">
         {todos.map((t, i) => {
           const isDone = t.status === "completed";
           const active = t.status === "in_progress";

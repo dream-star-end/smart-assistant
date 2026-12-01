@@ -572,3 +572,30 @@ describe("Wave A1 去 AI 味视觉工艺契约（OCV5-959 / docs/DESIGN.md）", 
     expect(DRIFT_METRICS.rawColor(proseCss)).toBe(0);
   });
 });
+
+describe("Wave A2/A3 壳层与对话流/IUI 去 AI 味契约（OCV5-967 / docs/DESIGN.md）", () => {
+  it("欢迎页与启动页不残留发光光球、漂浮、扫光与非运行呼吸光晕", () => {
+    const srcRoot = dirname(STYLESHEET);
+    for (const rel of ["components/EmptyState.tsx", "components/BootSplash.tsx"]) {
+      const src = readFileSync(resolve(srcRoot, rel), "utf8");
+      expect(src).not.toMatch(/oc-home-glow/);
+      expect(src).not.toMatch(/oc-float-gentle/);
+      expect(src).not.toMatch(/oc-shimmer-sheen/);
+      expect(src).not.toMatch(/oc-breathe-aura/);
+    }
+    expect(CSS).not.toMatch(/\.oc-home-glow\b/);
+  });
+
+  it("iui.css 与 phaseTimeline.css 清除塑料按钮渐变、卡片光晕及导致中文塌陷的非离散字重", () => {
+    const srcRoot = dirname(STYLESHEET);
+    const iuiCss = stripComments(readFileSync(resolve(srcRoot, "components/iui/iui.css"), "utf8"));
+    expect(iuiCss).not.toMatch(/\.oc-iui-btn(?:\.is-primary)?(?::hover:not\(:disabled\))?\s*\{[^}]*linear-gradient/);
+    expect(iuiCss).not.toMatch(/radial-gradient\(/);
+    expect(iuiCss).not.toMatch(/font-weight:\s*(?:450|550|650|680|720)\b/);
+
+    const phaseCss = stripComments(
+      readFileSync(resolve(srcRoot, "components/chat/phaseTimeline.css"), "utf8"),
+    );
+    expect(phaseCss).not.toMatch(/font-weight:\s*(?:450|550|650|680|720)\b/);
+  });
+});

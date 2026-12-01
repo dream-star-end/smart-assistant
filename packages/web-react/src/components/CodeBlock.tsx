@@ -80,11 +80,11 @@ export function CodeBlock({
   return (
     // overflow-clip(而非 hidden)不建立滚动容器,表头才能 sticky 在聊天滚动区顶部:长代码块
     // 展开后滚到中段,「复制 / 换行」仍在手边。
-    <div className="oc-code-shell my-4 overflow-clip rounded-xl">
-      {/* IDE 级精致顶栏:微凹底槽 + 语言微胶囊 + 触感动作按钮。 */}
+    <div className="oc-code-shell my-4 overflow-clip rounded-lg">
+      {/* IDE 级极简顶栏:单层微凹底槽 + 无框语言标识 + 触感动作按钮。 */}
       <div className="oc-code-shell-header sticky top-0 z-[1] flex items-center justify-between gap-2 px-3 py-1.5 backdrop-blur-sm">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="inline-flex min-w-0 items-center gap-1.5 rounded-md border border-border/70 bg-surface/80 px-2 py-0.5 font-mono text-caption font-medium tracking-wide text-muted">
+          <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-caption font-medium tracking-wide text-muted">
             <LangIcon size={12} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-faint" />
             <span className="truncate">{language || "code"}</span>
           </span>

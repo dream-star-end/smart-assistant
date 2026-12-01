@@ -67,7 +67,7 @@
   font-size: var(--text-caption);
   font-variant-numeric: tabular-nums;
   line-height: 1;
-  font-weight: 450;
+  font-weight: 400;
   white-space: nowrap;
   cursor: pointer;
   outline: none;
@@ -95,7 +95,7 @@
 .oc-phase-crumb[aria-pressed="true"] {
   background: color-mix(in srgb, var(--accent-soft) 80%, transparent);
   color: var(--accent);
-  font-weight: 550;
+  font-weight: 600;
 }
 
 /* Codex 风格无框微标签项（24px 紧凑高度，平时纯文字零视觉负担）。 */
@@ -113,7 +113,7 @@
   font-size: var(--text-caption);
   font-variant-numeric: tabular-nums;
   line-height: 1;
-  font-weight: 450;
+  font-weight: 400;
   white-space: nowrap;
   cursor: pointer;
   outline: none;
@@ -143,7 +143,7 @@
 .oc-phase-pill[aria-pressed="true"] {
   background: color-mix(in srgb, var(--accent-soft) 80%, transparent);
   color: var(--accent);
-  font-weight: 550;
+  font-weight: 600;
 }
 
 .oc-phase-active-dot {

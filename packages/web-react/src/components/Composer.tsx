@@ -1161,7 +1161,7 @@ export function Composer({
             )}
           </div>
           <div
-            className="mt-1 flex min-w-0 items-center gap-1 border-t border-border/50 pt-1.5 sm:mt-1.5 sm:pt-2"
+            className="mt-1 flex min-w-0 items-center gap-1 pt-1 sm:mt-1.5 sm:pt-1.5"
             data-testid="composer-tool-row"
           >
             {/* file input 用 sr-only(视觉隐藏但非 display:none)+ tabindex=-1,配合工具条
@@ -1355,7 +1355,7 @@ export function Composer({
                         : "oc-btn-primary-craft text-primary-fg"
                       : swarmMode
                         ? "border border-accent/25 bg-accent-soft/75 text-accent/70"
-                        : "oc-surface-recessed border border-border/80 text-muted",
+                        : "bg-hover/85 text-faint",
                 )}
               >
                 {stopping || submitting ? (

@@ -46,3 +46,12 @@ test("a splash that appears long after boot counts from its own mount", () => {
   act(() => { vi.advanceTimersByTime(4100); });
   expect(screen.getByTestId("boot-slow-hint")).toBeInTheDocument();
 });
+
+test("OCV5-967: BootSplash 不渲染发光光球、漂浮动画、呼吸光晕或扫光", () => {
+  start = Date.now();
+  const { container } = render(<BootSplash />);
+  expect(container.querySelector(".oc-home-glow")).toBeNull();
+  expect(container.querySelector(".oc-float-gentle")).toBeNull();
+  expect(container.querySelector(".oc-breathe-aura")).toBeNull();
+  expect(container.querySelector(".oc-shimmer-sheen")).toBeNull();
+});

@@ -451,10 +451,11 @@ describe("ChatHeader 顶栏精简（无全宽版本通栏、无未分类推荐�
 });
 
 describe("OCV5-831 ChatHeader 顶栏遮挡层与手机模型名去括号", () => {
-  it("顶栏具备高不透明度磨砂遮挡与轻阴影以消除下方残影裁切", () => {
+  it("顶栏具备高不透明度磨砂遮挡与 1px 发丝底线（OCV5-967 去除冗余外阴影）", () => {
     const { container } = renderHeader();
     const header = container.querySelector("header");
-    expect(header).toHaveClass("bg-bg/95", "backdrop-blur-md", "border-b", "border-border/80", "shadow-xs");
+    expect(header).toHaveClass("bg-bg/95", "backdrop-blur-md", "border-b", "border-border/80");
+    expect(header).not.toHaveClass("shadow-xs");
   });
 
   it("compactMobileModelLabel 去除末尾括号平台后缀并保留核心名，纯括号文案兜底返回原串", () => {

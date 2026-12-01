@@ -124,3 +124,16 @@ describe('EmptyState 问候(OCV5-342)', () => {
     expect(greetingName(null)).toBeUndefined()
   })
 })
+
+describe('EmptyState 去 AI 味视觉契约（OCV5-967 / Wave A2）', () => {
+  it('不渲染发光光球、漂浮/呼吸光晕、扫光或彩虹多色图标卡', () => {
+    const { container } = render(
+      <EmptyState agent={AGENT} userName="Alice" onPrefill={() => {}} onChangeAgent={() => {}} />,
+    )
+    expect(container.querySelector('.oc-home-glow')).toBeNull()
+    expect(container.querySelector('.oc-float-gentle')).toBeNull()
+    expect(container.querySelector('.oc-breathe-aura')).toBeNull()
+    expect(container.querySelector('.oc-shimmer-sheen')).toBeNull()
+    expect(container.querySelector('.oc-icon-badge-info, .oc-icon-badge-warning, .oc-icon-badge-success')).toBeNull()
+  })
+})

@@ -1104,7 +1104,7 @@ export const Sidebar = memo(function Sidebar({
         {/* 主操作：干练克制的 Codex/Linear 比例，去厚重白砖阴影；有智能体选择时右侧细线切出下拉。 */}
         <div
           data-sidebar-new
-          className="group/new oc-btn-tactile oc-spring-press mb-2 flex h-9 w-full items-stretch rounded-sm border border-border/80 bg-surface/90 text-section shadow-2xs transition-colors duration-150 ease-standard hover:border-border-strong hover:bg-surface [@media(hover:none)]:h-[46px] max-sm:h-[46px]"
+          className="group/new oc-btn-tactile mb-2 flex h-9 w-full items-stretch rounded-sm border border-border/80 bg-surface text-section transition-colors duration-150 ease-standard hover:border-border-strong [@media(hover:none)]:h-[46px] max-sm:h-[46px]"
         >
           <button
             type="button"
