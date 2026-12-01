@@ -237,6 +237,16 @@ export function readPlatformBundleOptionalFromEnv(): boolean {
   return process.env.OC_PLATFORM_BUNDLE_OPTIONAL?.trim() === "1";
 }
 
+export function readRuntimeSymlinkMountFromEnv(
+  sourceEnv: NodeJS.ProcessEnv,
+): boolean | undefined {
+  const raw = sourceEnv.OC_RUNTIME_SYMLINK_MOUNT?.trim().toLowerCase();
+  if (!raw) return undefined;
+  if (raw === "1" || raw === "true" || raw === "yes" || raw === "on") return true;
+  if (raw === "0" || raw === "false" || raw === "no" || raw === "off") return false;
+  return undefined;
+}
+
 function readV3ImageGuardMode(): V3ImageGuardMode {
   return parseV3ImageGuardMode(process.env.OC_V3_IMAGE_GUARD);
 }
@@ -500,6 +510,30 @@ async function allocateBoundIpAndInsertRow(
   );
 }
 
+async function resolveAndApplyRuntimeTupleForProvision(
+  tuple: V3SupervisorDeps["runtimeTuple"],
+  uid: number,
+  hasSyntheticEvalOverlay: boolean,
+  env: string[],
+  sourceEnv: NodeJS.ProcessEnv,
+) {
+  const tupleState = await resolveV5RuntimeTupleMountsAndLabels(
+    HOST_SYNC_FS,
+    tuple,
+    uid,
+    readPlatformBundleOptionalFromEnv(),
+    readRuntimeSymlinkMountFromEnv(sourceEnv),
+  );
+  appendPlatformTupleAndOverlayEnv(env, {
+    injectPlatformEnv: tupleState.injectPlatformEnv,
+    injectedBundleRev: tupleState.injectedBundleRev,
+    hasSyntheticEvalOverlay,
+    injectReleaseEnv: tupleState.injectReleaseEnv,
+    injectRuntimeSymlinkEnv: tupleState.injectRuntimeSymlinkEnv,
+  });
+  return tupleState;
+}
+
 export async function provisionV3Container(
   deps: V3SupervisorDeps,
   uid: number,
@@ -543,13 +577,14 @@ export async function provisionV3Container(
       : null;
 
   try {
+    const procEnv = process.env;
     const volumeNames = await ensureProvisionVolumes(deps, uid, useRemote, hostId);
     const cc5Bind = await prepareCc5ContainerBinding(
       deps,
       uid,
       row.id,
       useRemote,
-      canUseRemotePoolV4(uid, process.env),
+      canUseRemotePoolV4(uid, procEnv),
     );
     cc5Prepared = cc5Bind.cc5Prepared;
 
@@ -582,19 +617,14 @@ export async function provisionV3Container(
         overlayBaselineHostPath: syntheticEvalOverlay?.baselineHostPath,
       },
     );
-    const tupleState = resolveV5RuntimeTupleMountsAndLabels(
-      HOST_SYNC_FS,
+    const tupleState = await resolveAndApplyRuntimeTupleForProvision(
       deps.runtimeTuple,
       uid,
-      readPlatformBundleOptionalFromEnv(),
+      Boolean(syntheticEvalOverlay),
+      env,
+      procEnv,
     );
     appliedBundleRev = tupleState.appliedBundleRev;
-    appendPlatformTupleAndOverlayEnv(env, {
-      injectPlatformEnv: tupleState.injectPlatformEnv,
-      injectedBundleRev: tupleState.injectedBundleRev,
-      hasSyntheticEvalOverlay: Boolean(syntheticEvalOverlay),
-      injectReleaseEnv: tupleState.injectReleaseEnv,
-    });
 
     const sshUserRunDir = useRemote ? null : await ensureSshUserRunDir(uid);
     const cursorAuthMount = resolveCursorMountFromEnv(uid, useRemote);

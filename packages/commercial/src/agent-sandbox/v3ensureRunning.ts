@@ -71,6 +71,10 @@ import {
   RUNTIME_BOOT_HASH_LABEL_KEY,
   RUNTIME_BUNDLE_REV_LABEL_KEY,
 } from "./platformBundle.js";
+import {
+  RUNTIME_MOUNT_MODE_LABEL_KEY,
+  RUNTIME_MOUNT_MODE_SYMLINK,
+} from "./runtimeSymlinkMount.js";
 
 /** 前端 retry-after 提示秒数(provision 中)。冷启平均 5-8s,5s 比较合理。 */
 const RETRY_AFTER_PROVISIONING_SEC = 5;
@@ -446,7 +450,12 @@ export function computeRuntimeStale(
   }
 
   // (b) release label staleness(desired 非空才评估)
-  if (desired.release) {
+  // P1 (OCV5-957): 软链挂载容器(`mount_mode=symlink`)挂只读父目录并经 `runtime-current` 原子解析新版本,
+  // 仅 release 变更无需杀掉运行中容器(imageId / bootHash 变更仍正常触发滚动升级);
+  // 传统直接 bind-mount 容器(无此 label)100% 保持原 releaseStale 回收语义。
+  const isSymlinkReleaseMount =
+    status.labels?.[RUNTIME_MOUNT_MODE_LABEL_KEY] === RUNTIME_MOUNT_MODE_SYMLINK;
+  if (desired.release && !isSymlinkReleaseMount) {
     const cur = status.labels?.[RUNTIME_RELEASE_LABEL_KEY];
     if (cur !== desired.release) {
       reasons.push(`release ${cur ?? "<missing>"} != ${desired.release}`);
