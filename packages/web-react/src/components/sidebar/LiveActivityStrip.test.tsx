@@ -215,4 +215,36 @@ describe("LiveActivityStrip", () => {
     fireEvent.click(screen.getByTestId("pending-decision-goto"));
     expect(onSelect).toHaveBeenCalledWith("s-app");
   });
+
+  it("runState=idle 且非发送中的会话即使命中 swarmSessionIds 也不展示假「协作中」活态条；权威运行中叠加 swarm 展示「协作中」", () => {
+    const idleSession = makeSession({ id: "s-stale", title: "已结束的蜂群会话", runState: "idle", lastOutcome: "completed" });
+    const { rerender } = render(
+      <ToastProvider>
+        <SidebarLiveActivityStrip
+          sessions={[idleSession]}
+          activeId="s-other"
+          isSending={() => false}
+          swarmSessionIds={new Set(["s-stale"])}
+          onSelect={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+    expect(screen.queryByTestId("sidebar-live-strip")).toBeNull();
+
+    const runningSession = makeSession({ id: "s-active", title: "进行中的蜂群会话", runState: "running" });
+    rerender(
+      <ToastProvider>
+        <SidebarLiveActivityStrip
+          sessions={[idleSession, runningSession]}
+          activeId="s-other"
+          isSending={() => false}
+          swarmSessionIds={new Set(["s-stale", "s-active"])}
+          onSelect={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+    expect(screen.getByTestId("sidebar-live-strip")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "协作中 · 进行中的蜂群会话" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /已结束的蜂群会话/ })).toBeNull();
+  });
 });

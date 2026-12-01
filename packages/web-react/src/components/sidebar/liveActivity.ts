@@ -3,7 +3,7 @@
  *
  * 将非归档会话按优先级收敛为三类活态桶（单会话仅落最高优先级桶，不重复出现）：
  *   1. needs_you   待我拍板（waiting approval / pending permission / waiting answer）
- *   2. running     后台运行中（本 tab isSending / runState=running / swarm 协作中）
+ *   2. running     后台运行中（权威运行态：本 tab isSending 或 runState=running 且无本 tab 终态；若同时有活跃蜂群则标注「协作中」）
  *   3. unread_done 刚完成未读（非错误终态且未读）
  */
 import {
@@ -126,11 +126,11 @@ export function collectLiveActivity(input: CollectLiveActivityInput): LiveActivi
     if (s.archived) continue;
     const projectName = s.projectId ? (projectById.get(s.projectId) ?? null) : null;
     const needsYou = input.sessionNeedsYou?.(s.id) ?? null;
-    const isSwarm = Boolean(input.swarmSessionIds?.has(s.id));
-    const running = isSwarm || isSidebarSessionRunning(s, {
+    const running = isSidebarSessionRunning(s, {
       isSending: input.isSending,
       liveTerminal: input.liveTerminal,
     });
+    const isSwarm = running && Boolean(input.swarmSessionIds?.has(s.id));
 
     if (needsYou) {
       byBucket.needs_you.push({

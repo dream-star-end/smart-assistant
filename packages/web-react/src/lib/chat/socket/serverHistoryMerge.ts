@@ -2,10 +2,12 @@ import { supportsAutomaticTurnRecovery } from "@openclaude/protocol/browser";
 import {
   applyServerIncremental,
   detectServerTerminalTurns,
+  isUnresolvedPermissionPrompt,
   mergeArchivedHistory,
   mergeFullServerWins,
   reconcileLateDelegateAgentGroups,
   reconcileTimelineBashTailAuxiliaries,
+  turnOwnerId,
   type ServerTurnTerminal,
 } from "../../persist";
 import { reconcileOrphanControlPending } from "../controlReceipts";
@@ -65,12 +67,59 @@ function mergeUnifiedTimelineUnits(
   return [...byUnit.values()];
 }
 
+function validOrderSeq(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function validPositiveTs(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function hasLocalTabActiveDispatch(
+  ctx: SocketCtx,
+  sessId: string,
+  cmid: string | undefined,
+): boolean {
+  if (typeof cmid !== "string" || cmid.length === 0) return false;
+  return (
+    ctx.dispatchSlots.get(sessId) === cmid ||
+    ctx.offlineQueue.some((item) => item.sessId === sessId && item.msgId === cmid)
+  );
+}
+
 function claimOpenDispatchOnSync(
+  ctx: SocketCtx,
   s: ChatSession,
   msgs: ChatMessage[],
   openDispatch: ServerMessagesArchive["openDispatch"],
 ): void {
-  if (!openDispatch?.clientMessageId || s._sendingInFlight) return;
+  if (!openDispatch?.clientMessageId) return;
+  if (s._sendingInFlight) {
+    if (s._activeClientMessageId === openDispatch.clientMessageId) return;
+    if (hasLocalTabActiveDispatch(ctx, s.id, s._activeClientMessageId)) return;
+    const staleCmid = s._activeClientMessageId;
+    if (typeof staleCmid === "string" && staleCmid.length > 0) {
+      const staleUser = s.messages.find(
+        (m) => m.role === "user" && (m.id === staleCmid || m._clientMessageId === staleCmid),
+      );
+      if (staleUser && staleUser.status === "sending") {
+        staleUser.status = "sent";
+      }
+      ctx.finishDispatch(s.id, staleCmid);
+    }
+    s._activeClientMessageId = openDispatch.clientMessageId;
+    s._activeAgentId = s._activeAgentId || s.agentId;
+    s._streamingAssistant = null;
+    s._streamingThinking = null;
+    const userRow = msgs.find((m) => m.role === "user" && m.id === openDispatch.clientMessageId);
+    s._turnStartedAt =
+      validPositiveTs(userRow?.ts)
+        ? userRow.ts
+        : validPositiveTs(openDispatch.acceptedAt)
+          ? openDispatch.acceptedAt
+          : Date.now();
+    return;
+  }
   s._sendingInFlight = true;
   s._activeClientMessageId = openDispatch.clientMessageId;
   s._activeAgentId = s._activeAgentId || s.agentId;
@@ -79,6 +128,140 @@ function claimOpenDispatchOnSync(
     s._turnStartedAt =
       typeof userRow?.ts === "number" && Number.isFinite(userRow.ts) ? userRow.ts : Date.now();
   }
+}
+
+/**
+ * 识别被服务端最新历史证明已过期的 `_sendingInFlight`（OCV5-969）：
+ * 当服务端返回全量历史（含 100 单元截断尾页）且 `openDispatch` 为空，本地 `_activeClientMessageId`
+ * 既非本 tab 仍在途的待发/待受理消息、也未被 stop settlement 持有，而服务端历史中已经存在更晚的
+ * 耐久非活跃轮（`_orderSeq` 更大或 `ts` 更晚）时，说明缓存里的 `_sendingInFlight` 已陈旧过期，
+ * 必须收敛，不能继续作为活跃轮 owner 把更晚的终态轮倒挂到旧用户消息前面。
+ */
+function detectStaleInFlightClientMessageId(
+  ctx: SocketCtx,
+  s: ChatSession,
+  msgs: ChatMessage[],
+  full: boolean,
+  archive: ServerMessagesArchive | undefined,
+  terminalTurns: Map<string, ServerTurnTerminal>,
+): string | undefined {
+  if (!full || !s._sendingInFlight || archive?.openDispatch?.clientMessageId) return undefined;
+  const sendingCmid = s._activeClientMessageId;
+  if (typeof sendingCmid !== "string" || sendingCmid.length === 0) return undefined;
+  if (terminalTurns.has(sendingCmid)) return undefined;
+  if (hasLocalTabActiveDispatch(ctx, s.id, sendingCmid)) return undefined;
+  if (s._stopSettlement?.clientMessageId === sendingCmid) return undefined;
+
+  const activeUserRow =
+    msgs.find((m) => m.role === "user" && (m.id === sendingCmid || m._clientMessageId === sendingCmid)) ??
+    s.messages.find((m) => m.role === "user" && (m.id === sendingCmid || m._clientMessageId === sendingCmid));
+  const activeOrderSeq = validOrderSeq(activeUserRow?._orderSeq) ? activeUserRow._orderSeq : null;
+  const activeTs = validPositiveTs(activeUserRow?.ts)
+    ? activeUserRow.ts
+    : validPositiveTs(s._turnStartedAt)
+      ? s._turnStartedAt
+      : null;
+
+  const hasNewerDurableTurn = msgs.some((m) => {
+    if (!m) return false;
+    const rowOwner = turnOwnerId(m);
+    if (m.id === sendingCmid || rowOwner === sendingCmid) return false;
+    const durable =
+      m._source === "server" ||
+      validOrderSeq(m._orderSeq) ||
+      m._timelineRecord === true ||
+      typeof m._turnTapeId === "string";
+    if (!durable) return false;
+    const isTurnRow =
+      m.role === "user" ||
+      m.role === "assistant" ||
+      m.role === "thinking" ||
+      m.role === "tool" ||
+      (typeof rowOwner === "string" && terminalTurns.has(rowOwner));
+    if (!isTurnRow) return false;
+    if (activeOrderSeq !== null && validOrderSeq(m._orderSeq)) {
+      return m._orderSeq > activeOrderSeq;
+    }
+    if (activeTs !== null && validPositiveTs(m.ts)) {
+      return m.ts > activeTs;
+    }
+    return false;
+  });
+
+  return hasNewerDurableTurn ? sendingCmid : undefined;
+}
+
+/**
+ * 服务端统一时间轴返回截断尾页（`timelineHasMore: true`）时，清理已被截断窗口抛在远古、
+ * 既无 `_orderSeq` / `_timelineRecord`、又非当前活跃/排队/失败重试/未决权限的本地残片，
+ * 避免远古缓存残片悬浮或被拼到最新尾页末尾（用户向上翻页时将由服务端权威历史精确加载）。
+ */
+function prunePreWindowLocalFragments(
+  ctx: SocketCtx,
+  s: ChatSession,
+  authoritativeMessages: ChatMessage[],
+  activeClientMessageId: string | undefined,
+): ChatMessage[] {
+  if (s.messages.length === 0 || authoritativeMessages.length === 0) return s.messages;
+  const authoritativeIds = new Set<string>();
+  let earliestAuthoritativeTs: number | null = null;
+  for (const m of authoritativeMessages) {
+    if (!m) continue;
+    if (m.id) authoritativeIds.add(m.id);
+    const durable =
+      m._timelineRecord === true || m._source === "server" || validOrderSeq(m._orderSeq);
+    if (durable && validPositiveTs(m.ts)) {
+      if (earliestAuthoritativeTs === null || m.ts < earliestAuthoritativeTs) {
+        earliestAuthoritativeTs = m.ts;
+      }
+    }
+  }
+  if (earliestAuthoritativeTs === null) return s.messages;
+
+  const prunedUserIds = new Set<string>();
+  for (const m of s.messages) {
+    if (!m || m.role !== "user") continue;
+    if (m.id && authoritativeIds.has(m.id)) continue;
+    if (m._timelineRecord === true || m._source === "server" || validOrderSeq(m._orderSeq)) continue;
+    if (
+      typeof activeClientMessageId === "string" &&
+      (m.id === activeClientMessageId || m._clientMessageId === activeClientMessageId)
+    ) {
+      continue;
+    }
+    if (hasLocalTabActiveDispatch(ctx, s.id, m.id)) continue;
+    if (m.status === "error" || m.status === "queued") continue;
+    if (validPositiveTs(m.ts) && m.ts < earliestAuthoritativeTs) {
+      if (m.id) prunedUserIds.add(m.id);
+    }
+  }
+
+  let changed = false;
+  const next = s.messages.filter((m) => {
+    if (!m) return false;
+    if (m.id && authoritativeIds.has(m.id)) return true;
+    if (m._timelineRecord === true || m._source === "server" || validOrderSeq(m._orderSeq)) {
+      return true;
+    }
+    if (m.role === "user") {
+      const drop = Boolean(m.id && prunedUserIds.has(m.id));
+      if (drop) changed = true;
+      return !drop;
+    }
+    if (isUnresolvedPermissionPrompt(m)) return true;
+    const owner = turnOwnerId(m);
+    if (typeof activeClientMessageId === "string" && owner === activeClientMessageId) return true;
+    if (hasLocalTabActiveDispatch(ctx, s.id, owner)) return true;
+    const ownedByPrunedUser = typeof owner === "string" && prunedUserIds.has(owner);
+    const olderThanWindow = validPositiveTs(m.ts) && m.ts < earliestAuthoritativeTs;
+    if (ownedByPrunedUser || olderThanWindow) {
+      changed = true;
+      return false;
+    }
+    return true;
+  });
+
+  return changed ? next : s.messages;
 }
 
 function applyTimelineCursorWatermarks(
@@ -131,6 +314,7 @@ function applyTimelineAndSeqWatermarks(
 }
 
 function mergePreparedServerMessages(
+  ctx: SocketCtx,
   s: ChatSession,
   authoritativeMessages: ChatMessage[],
   rawMsgs: ChatMessage[],
@@ -142,11 +326,19 @@ function mergePreparedServerMessages(
     hasVersion: boolean;
     adoptingUnifiedTimeline: boolean;
     timelineGenerationChanged: boolean;
+    staleInFlightCmid?: string;
+    truncatedUnifiedTail: boolean;
   },
 ): boolean {
   const sendingCmid = s._sendingInFlight ? s._activeClientMessageId : undefined;
-  const activeClientMessageId =
-    sendingCmid && terminalTurns.has(sendingCmid) ? undefined : sendingCmid;
+  const settlingSendingCmid = Boolean(
+    sendingCmid && (terminalTurns.has(sendingCmid) || flags.staleInFlightCmid === sendingCmid),
+  );
+  const activeClientMessageId = settlingSendingCmid ? undefined : sendingCmid;
+  const localMessages =
+    full && flags.truncatedUnifiedTail
+      ? prunePreWindowLocalFragments(ctx, s, authoritativeMessages, activeClientMessageId)
+      : s.messages;
   const unpublishedCompleted =
     typeof archive?.completedClientMessageId === "string" &&
     rawMsgs.some(
@@ -160,18 +352,18 @@ function mergePreparedServerMessages(
     flags.timelineGenerationChanged ||
     (full && archive?.invalidateHistoryCache === true);
   s.messages = full
-    ? mergeFullServerWins(authoritativeMessages, s.messages, archivedThroughSeq, completedCmid, {
+    ? mergeFullServerWins(authoritativeMessages, localMessages, archivedThroughSeq, completedCmid, {
         deletionAuthority: flags.hasVersion,
         activeClientMessageId,
         invalidateHistoryCache,
         adoptUnifiedTimeline: flags.adoptingUnifiedTimeline,
       })
-    : applyServerIncremental(s.messages, authoritativeMessages, completedCmid, {
+    : applyServerIncremental(localMessages, authoritativeMessages, completedCmid, {
         activeClientMessageId,
       });
   s.messages = reconcileTimelineBashTailAuxiliaries(s.messages);
   s.messages = reconcileLateDelegateAgentGroups(s.messages);
-  return Boolean(sendingCmid && terminalTurns.has(sendingCmid));
+  return settlingSendingCmid;
 }
 
 function refreshIndexesAfterServerMerge(
@@ -181,6 +373,7 @@ function refreshIndexesAfterServerMerge(
   openDispatch: ServerMessagesArchive["openDispatch"],
 ): void {
   const preserveStreaming =
+    !settlingActiveTurn &&
     Boolean(s._sendingInFlight) &&
     typeof s._activeClientMessageId === "string" &&
     !msgs.some(
@@ -230,14 +423,26 @@ export function mergeServerHistoryPreliminary(
   let msgs = applyRejectedNoticeMetadata(s, filtered);
   msgs = carryLegacySizeRequestReferences(msgs, s.messages);
   if (typeof archive?.modelId === "string" && archive.modelId) s._selectedModelId = archive.modelId;
-  claimOpenDispatchOnSync(s, msgs, archive?.openDispatch);
+  claimOpenDispatchOnSync(ctx, s, msgs, archive?.openDispatch);
 
   const terminalTurns = detectServerTerminalTurns(msgs);
+  const staleInFlightCmid = detectStaleInFlightClientMessageId(
+    ctx,
+    s,
+    msgs,
+    full,
+    archive,
+    terminalTurns,
+  );
   const timelineGenerationChanged =
     hasTimelineGeneration &&
     s._timelineGeneration !== undefined &&
     incomingTimelineGen !== s._timelineGeneration;
   const adoptingUnifiedTimeline = hasTimelineGeneration && s._timelineGeneration === undefined;
+  const hadOlderPages = (s._historyPageSerial ?? 0) > 0 && !timelineGenerationChanged;
+  const truncatedUnifiedTail =
+    hasTimelineGeneration &&
+    (hadOlderPages ? s._timelineHasMore === true : archive?.timelineHasMore === true);
   const authoritativeMessages =
     hasTimelineGeneration && !timelineGenerationChanged
       ? mergeUnifiedTimelineUnits(s.messages, msgs)
@@ -248,6 +453,7 @@ export function mergeServerHistoryPreliminary(
       : 0;
 
   const settlingActiveTurn = mergePreparedServerMessages(
+    ctx,
     s,
     authoritativeMessages,
     msgs,
@@ -255,7 +461,13 @@ export function mergeServerHistoryPreliminary(
     archivedThroughSeq,
     archive,
     terminalTurns,
-    { hasVersion, adoptingUnifiedTimeline, timelineGenerationChanged },
+    {
+      hasVersion,
+      adoptingUnifiedTimeline,
+      timelineGenerationChanged,
+      staleInFlightCmid,
+      truncatedUnifiedTail,
+    },
   );
   applyTimelineAndSeqWatermarks(
     s,
@@ -266,6 +478,16 @@ export function mergeServerHistoryPreliminary(
     timelineGenerationChanged,
   );
   refreshIndexesAfterServerMerge(s, msgs, settlingActiveTurn, archive?.openDispatch);
+  if (staleInFlightCmid && s._sendingInFlight && s._activeClientMessageId === staleInFlightCmid) {
+    const staleUser = s.messages.find(
+      (m) => m.role === "user" && (m.id === staleInFlightCmid || m._clientMessageId === staleInFlightCmid),
+    );
+    if (staleUser && staleUser.status === "sending") {
+      staleUser.status = "sent";
+    }
+    ctx.clearSendingState(s);
+    ctx.finishDispatch(s.id, staleInFlightCmid);
+  }
   return { session: s, acceptedMsgs: msgs, terminalTurns };
 }
 

@@ -553,11 +553,11 @@ export function App() {
     sessionId: !demo && activeId ? activeId : null, enabled: !demo && gate.access && !!activeId,
     auth, liveMediaJobs, refreshTrigger: bgTasksRefreshTrigger,
   });
+  const { liveTerminal } = useLiveTerminals({ demo, chat, sessions, applySessionTerminal: sessionList.applySessionTerminal });
   const swarmSessionIds = useTrackedSwarmSessionIds({
     demo, activeId, latestSwarm: swarmUi.latestSwarm, sessions,
-    getMessages: chat.getMessages, isSending: chat.isSending, version: chat.metaVersion ?? chat.version,
+    getMessages: chat.getMessages, isSending: chat.isSending, liveTerminal, version: chat.metaVersion ?? chat.version,
   });
-  const { liveTerminal } = useLiveTerminals({ demo, chat, sessions, applySessionTerminal: sessionList.applySessionTerminal });
   const sessionNeedsYou = useSessionNeedsYou({ demo, chat, sessions });
   const unreadSessions = useUnreadSessions({
     sessions, activeId: activeId ?? null, userId: user?.id ?? null, auth: demo ? null : auth,

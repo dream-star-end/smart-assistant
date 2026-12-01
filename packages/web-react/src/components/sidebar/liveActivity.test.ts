@@ -48,7 +48,7 @@ describe("liveActivity 纯聚合模型", () => {
       makeSession({ id: "s-unread-new", title: "新未读", updatedAt: "2026-11-20T02:00:00.000Z", lastOutcome: "completed" }),
       makeSession({ id: "s-err-unread", title: "报错未读不算完成", updatedAt: "2026-11-20T05:00:00.000Z", lastOutcome: "crashed" }),
       makeSession({ id: "s-run-old", title: "运行旧", updatedAt: "2026-11-20T03:00:00.000Z", runState: "running" }),
-      makeSession({ id: "s-swarm", title: "蜂群协作", updatedAt: "2026-11-20T04:00:00.000Z", projectId: "p1" }),
+      makeSession({ id: "s-swarm", title: "蜂群协作", updatedAt: "2026-11-20T04:00:00.000Z", projectId: "p1", runState: "running" }),
       makeSession({ id: "s-answer", title: "待回复", updatedAt: "2026-11-20T06:00:00.000Z", runState: "running" }),
       makeSession({ id: "s-approval-old", title: "待拍板旧", updatedAt: "2026-11-20T04:00:00.000Z", runState: "running" }),
       makeSession({ id: "s-approval-new", title: "待拍板新", updatedAt: "2026-11-20T05:00:00.000Z" }),
@@ -104,5 +104,51 @@ describe("liveActivity 纯聚合模型", () => {
     expect(resolveEffectiveLiveFilter(summary, "running")).toBe("running");
     expect(resolveEffectiveLiveFilter(summary, "needs_you")).toBe("all");
     expect(filterLiveActivityItems(summary, "needs_you").map((i) => i.session.id)).toEqual(["s1"]);
+  });
+
+  it("已结束会话（runState=idle 且 isSending=false，或存在 liveTerminal）即使在 swarmSessionIds 中也不得进入 running 桶或挂 isSwarm", () => {
+    const summary = collectLiveActivity({
+      sessions: [
+        makeSession({ id: "s-stale-idle", title: "已结束残留蜂群", runState: "idle", lastOutcome: "completed" }),
+        makeSession({ id: "s-stale-terminal", title: "本 tab 已终态残留蜂群", runState: "running" }),
+        makeSession({ id: "s-idle-needs-you", title: "已结束待回复残留蜂群", runState: "idle" }),
+      ],
+      isSending: () => false,
+      liveTerminal: (id) =>
+        id === "s-stale-terminal" ? { lastOutcome: "completed", lastErrorCode: null } : undefined,
+      sessionNeedsYou: (id) => (id === "s-idle-needs-you" ? "answer" : null),
+      swarmSessionIds: new Set(["s-stale-idle", "s-stale-terminal", "s-idle-needs-you"]),
+    });
+
+    expect(summary.counts.running).toBe(0);
+    expect(summary.byBucket.running).toEqual([]);
+    expect(summary.byBucket.needs_you).toHaveLength(1);
+    expect(summary.byBucket.needs_you[0]!.session.id).toBe("s-idle-needs-you");
+    expect(summary.byBucket.needs_you[0]!.isSwarm).toBeUndefined();
+  });
+
+  it("权威运行态（runState=running 或 isSending=true）叠加 swarmSessionIds 时正确进入 running 桶并显示「协作中」", () => {
+    const summary = collectLiveActivity({
+      sessions: [
+        makeSession({ id: "s-server-run", title: "服务端运行中蜂群", runState: "running", updatedAt: "2026-11-20T05:00:00.000Z" }),
+        makeSession({ id: "s-sending-run", title: "本地发送中蜂群", runState: "idle", updatedAt: "2026-11-20T04:00:00.000Z" }),
+        makeSession({ id: "s-plain-run", title: "普通运行中", runState: "running", updatedAt: "2026-11-20T03:00:00.000Z" }),
+      ],
+      isSending: (id) => id === "s-sending-run",
+      swarmSessionIds: new Set(["s-server-run", "s-sending-run"]),
+    });
+
+    expect(summary.counts.running).toBe(3);
+    expect(summary.byBucket.running.map((i) => i.session.id)).toEqual([
+      "s-server-run",
+      "s-sending-run",
+      "s-plain-run",
+    ]);
+    expect(summary.byBucket.running[0]!.isSwarm).toBe(true);
+    expect(summary.byBucket.running[1]!.isSwarm).toBe(true);
+    expect(summary.byBucket.running[2]!.isSwarm).toBeUndefined();
+    expect(liveActivityItemLabel(summary.byBucket.running[0]!)).toBe("协作中");
+    expect(liveActivityItemLabel(summary.byBucket.running[1]!)).toBe("协作中");
+    expect(liveActivityItemLabel(summary.byBucket.running[2]!)).toBe("运行中");
   });
 });
