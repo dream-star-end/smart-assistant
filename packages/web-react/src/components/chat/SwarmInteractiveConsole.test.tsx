@@ -262,8 +262,8 @@ describe("SwarmBoardDrawer · 遥测展示与交互式指挥操控台", () => {
   });
 });
 
-describe("Composer · 蜂群外显胶囊与 7 套剧本模板快选弹层", () => {
-  it("提供 7 套预设剧本（含 scientific-deep-audit），点击填充后自动聚焦并选中 [请填写...] 占位符，开启时外显 SwarmModePill 支持一键退出", async () => {
+describe("Composer · 7 套剧本模板快选弹层（不重复渲染左上角蜂群胶囊）", () => {
+  it("提供 7 套预设剧本（含 scientific-deep-audit），点击填充后自动聚焦并选中 [请填写...] 占位符，开启蜂群模式时不再在左上角重复显示 SwarmModePill", async () => {
     expect(SWARM_PLAYBOOK_PRESETS).toHaveLength(7);
     expect(SWARM_PLAYBOOK_PRESETS.some((p) => p.id === "scientific-deep-audit")).toBe(true);
     expect(buildSwarmPlaybookDraft(SWARM_PLAYBOOK_PRESETS[0]!, "实现登录页")).toContain(
@@ -271,7 +271,6 @@ describe("Composer · 蜂群外显胶囊与 7 套剧本模板快选弹层", () =
     );
 
     const onToggleSwarmMode = vi.fn();
-    const onDisableSwarmMode = vi.fn();
     const { rerender } = render(
       <TooltipProvider>
         <ToastProvider>
@@ -280,13 +279,13 @@ describe("Composer · 蜂群外显胶囊与 7 套剧本模板快选弹层", () =
             swarmSupported
             swarmMode={false}
             onToggleSwarmMode={onToggleSwarmMode}
-            onDisableSwarmMode={onDisableSwarmMode}
           />
         </ToastProvider>
       </TooltipProvider>,
     );
 
     expect(screen.queryByTestId("swarm-mode-pill")).toBeNull();
+    expect(screen.queryByTestId("composer-context-bar")).toBeNull();
 
     const plusBtn = screen.getByRole("button", { name: "更多选项" });
     fireEvent.pointerDown(plusBtn, { button: 0, pointerType: "mouse" });
@@ -312,7 +311,7 @@ describe("Composer · 蜂群外显胶囊与 7 套剧本模板快选弹层", () =
     const selectedSlice = input.value.slice(input.selectionStart, input.selectionEnd);
     expect(selectedSlice).toBe("[请填写待深审论文/代码路径、核心公式范围与放行基线]");
 
-    // swarmMode 开启后清晰外显「蜂群编排 · 异构多Agent ×」且点击 × 一键退出蜂群模式
+    // swarmMode 开启后由底栏模型选择器承担蜂群状态外显，输入框左上角不再重复渲染蜂群胶囊或空上下文条
     rerender(
       <TooltipProvider>
         <ToastProvider>
@@ -321,16 +320,12 @@ describe("Composer · 蜂群外显胶囊与 7 套剧本模板快选弹层", () =
             swarmSupported
             swarmMode
             onToggleSwarmMode={onToggleSwarmMode}
-            onDisableSwarmMode={onDisableSwarmMode}
           />
         </ToastProvider>
       </TooltipProvider>,
     );
-    const pill = screen.getByTestId("swarm-mode-pill");
-    expect(pill).toHaveTextContent("蜂群编排 · 异构多Agent");
-    expect(pill).toHaveAttribute("title", "主控重推理 + 子成员按各自模型档位独立实扣积分");
-    fireEvent.click(screen.getByTestId("swarm-mode-pill-close"));
-    expect(onDisableSwarmMode).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("swarm-mode-pill")).toBeNull();
+    expect(screen.queryByTestId("composer-context-bar")).toBeNull();
 
     // OCV5-861 回归：chunk 预热后二次打开剧本弹层，即便触发器收到 focusin 也不得误关弹层。
     fireEvent.pointerDown(plusBtn, { button: 0, pointerType: "mouse" });

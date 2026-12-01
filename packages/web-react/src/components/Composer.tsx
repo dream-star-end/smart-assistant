@@ -55,7 +55,6 @@ import {
   tryRunLocalComposerSlashCommand,
 } from "./chat/composerSteeringHelper";
 import { preloadSwarmViews, SwarmPlaybookPopoverLazy } from "./chat/lazyTimelineCards";
-import { SwarmModePill } from "./ui/SwarmModePill";
 import { RepoPill } from "./github/RepoPill";
 import { IconButton, iconButtonVariants, useToast } from "./ui";
 
@@ -198,7 +197,6 @@ export function Composer({
   swarmSupported = false,
   swarmMode = false,
   onToggleSwarmMode,
-  onDisableSwarmMode,
   contextPressure,
   contextCompactBusy = false,
   hasActiveSession = false,
@@ -257,11 +255,10 @@ export function Composer({
    *  省略或 null = 关闭(设置里关掉、demo)。onQuickAskCommand 拦截 `/btw`、`/ask` 到同屏快问小窗。 */
   prediction?: InputPrediction | null;
   onQuickAskCommand?: (question: string) => void;
-  /** Antigravity native swarm mode pill (only visible when an Antigravity model is selected). */
+  /** Antigravity native swarm mode state (bottom model selector renders the active badge/switch). */
   swarmSupported?: boolean;
   swarmMode?: boolean;
   onToggleSwarmMode?: () => void;
-  onDisableSwarmMode?: () => void;
   /** OCV5-840: 实时上下文窗口水位与治理入口（零重依赖，点击按需加载 ContextHealthPopover）。 */
   contextPressure?: SessionContextPressureState | null;
   contextCompactBusy?: boolean;
@@ -962,8 +959,8 @@ export function Composer({
             </IconButton>
           </div>
         )}
-        {/* 按需微上下文条：仅当存在项目、已绑定 GitHub 仓库或开启蜂群编排时显现（empty:hidden 零空占位）。 */}
-        {(hasBoundRepo || projectSlot || (swarmSupported && swarmMode && (onDisableSwarmMode || onToggleSwarmMode))) && (
+        {/* 按需微上下文条：仅当存在项目或已绑定 GitHub 仓库时显现（empty:hidden 零空占位）。 */}
+        {(hasBoundRepo || projectSlot) && (
           <div data-testid="composer-context-bar" className="flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5 empty:hidden">
             {projectSlot && (
               <span className="inline-flex min-w-0 max-w-full items-center empty:hidden" data-testid="composer-project-slot">{projectSlot}</span>
@@ -972,9 +969,6 @@ export function Composer({
               <span className="inline-flex min-w-0 max-w-full items-center" data-testid="composer-repo-slot">
                 <RepoPill selection={repoSelection ?? null} onClick={onOpenRepo} compact />
               </span>
-            )}
-            {swarmSupported && swarmMode && (onDisableSwarmMode || onToggleSwarmMode) && (
-              <SwarmModePill disabled={disabled} onDisable={() => (onDisableSwarmMode ?? onToggleSwarmMode)?.()} />
             )}
           </div>
         )}

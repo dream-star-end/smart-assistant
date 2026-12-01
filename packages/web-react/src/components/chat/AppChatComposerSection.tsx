@@ -323,7 +323,6 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
         swarmSupported={props.swarmSupported}
         swarmMode={props.swarmMode}
         onToggleSwarmMode={() => props.toggleSwarmMode({ persistDefault: false })}
-        onDisableSwarmMode={() => props.setSwarmMode(false)}
         prefill={props.composerPrefill}
         lastUserText={props.lastUserText}
         prediction={props.inputPrediction}

@@ -452,6 +452,8 @@ describe("OCV5-831 Composer 蜂群占位符单行化与视觉重心", () => {
     rerender(<Composer onSend={() => {}} swarmSupported swarmMode onToggleSwarmMode={vi.fn()} />);
     expect(shell).toHaveAttribute("data-swarm", "true");
     expect(screen.queryByTestId("composer-swarm-toggle")).toBeNull();
+    expect(screen.queryByTestId("swarm-mode-pill")).toBeNull();
+    expect(screen.queryByTestId("composer-context-bar")).toBeNull();
     expect(screen.getByRole("button", { name: "发送" })).toHaveClass(
       "oc-btn-accent-craft",
       "text-accent-fg",
