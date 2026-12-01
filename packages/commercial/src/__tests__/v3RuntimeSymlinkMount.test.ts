@@ -45,7 +45,7 @@ const REAL_FS: SyncHostFsPort = {
 const ORIG_CHANNEL = process.env.OC_RUNTIME_CHANNEL;
 
 afterEach(() => {
-  if (ORIG_CHANNEL === undefined) delete process.env.OC_RUNTIME_CHANNEL;
+  if (ORIG_CHANNEL === undefined) Reflect.deleteProperty(process.env, "OC_RUNTIME_CHANNEL");
   else process.env.OC_RUNTIME_CHANNEL = ORIG_CHANNEL;
 });
 

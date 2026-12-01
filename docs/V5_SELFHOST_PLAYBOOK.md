@@ -153,6 +153,20 @@
 
 > 原 52 道门清单、A0/A1 单调裁判、4 棘轮、跨家族看护员与债务 TTL 衰减脚本仍保留在仓库中作为按需工具（CI 中已降为非阻断 advisory，列车侧可通过 `V5_SELFHOST_FULL_GOVERNANCE_GATES=1` 显式开启）。
 
+### 6.1 P1 发布快车道、零中断切流与极速开发底座（OCV5-957）
+
+1. **Fast / Full 双车道自动分流（`scripts/lib/v5-selfhost-lane-policy.sh`）**：
+   - **Full Lane 触发路径**：`migrations/**`（含 `packages/*/migrations/**`）、`packages/protocol/**`、`package-lock.json`、`bun.lock`、`claude-code-best/package.json`、`runtime-image-pin.json`、`deploy/**`；其余约 85% 日常功能 / UI / Bug / 脚本改动自动走 **Fast Lane**（支持 `--lane auto|fast|full` 或 `OC_V5_SELFHOST_LANE` 覆盖，商业分支 `feat/v5-aurora-rewrite` 硬锁、破坏性 DDL 硬拦截、密钥 SAST、日成本熔断无条件生效）。
+   - **Fast Lane**：`v5-lease-worker.sh` 跳过前置 15 分钟 GitHub Actions 阻塞（改为 Post-push 异步巡检），合流防抖缩短至 `V5_TRAIN_FAST_DEBOUNCE_SEC=15s`；`deploy-v5-selfhost.sh` 保持 3 道秒级硬门（SAST + 破坏性 DDL / 迁移零缺口 + 前端/核心构建与 donor 复用），切流后跳过 3.5 分钟外部 LLM 金丝雀 C3，改为本地确定性验收（`/healthz` + `oc-build` + 15s 进程存活 0 5xx，失败 0.1s 自动秒退旧槽）。
+   - **Full Lane**：保留前置 CI 绿灯校验与 45s 防抖，默认开启签名门禁回执消费（`V5_SELFHOST_GATE_RECEIPT_CONSUME=1`，由 `.github/workflows/v5-selfhost-gate-receipts.yml` 签发，未命中安全降级本地执行，绝不静默跳过）。
+2. **受控直通收口（`scripts/oc-selfhost-land.sh`）**：
+   - 一键完成工作区洁净检查、商业分支硬拦截、`fetch` + 严格 `--ff-only` 校验、车道自动判定、本地 `run-governance-fast.ts` + 触碰面快检、`--ff-only` 推送到 `origin/feat/v5-selfhost` 并自动联动 `scripts/oc-lease.sh register --resource deploy:selfhost --mode ride --sha <sha> --lane <lane>`（支持 `--dry-run`、`--ticket OCV5-xxx`、`--no-ride`）。
+3. **切流零中断底座（优雅排空 + 旧槽保热 + 容器 Runtime 原子软链）**：
+   - **网关双槽优雅排空**（`scripts/v5-selfhost-dual-slot-lib.sh`）：默认开启 `SELFHOST_GRACEFUL_DRAIN=1`、`SELFHOST_GRACEFUL_DRAIN_MAX_SEC=600`、`SELFHOST_OLD_SLOT_WARM_SEC=300`；切流后旧槽保持 `cutover-fence` 拒接新流量、轮询真实在飞 turn 等待自然归零（无在飞 0s 跳过 4509，仅超宽限期才发 `POST /internal/v5/drain-ws` 兜底）；排空后旧槽热备保热 5 分钟支持 0.1s 快速回切，下次发车自动安全回收或同版复用（设 `SELFHOST_GRACEFUL_DRAIN=0` 可回退传统立即踢连行为）。
+   - **容器 Runtime 原子软链**（`scripts/v5-runtime-release-lib.sh` + `packages/commercial/src/agent-sandbox/runtimeSymlinkMount.ts`）：`v5_runtime_atomic_switch_symlink` 通过同目录临时软链 + `mv -Tf` 原子更新 `runtime-current -> rel-*`（启用 `OC_RUNTIME_SYMLINK_MOUNT=1` 时，`oc_hotcfg_activate_saga` 自动原子切链并在失败时回滚，容器挂载只读父目录 `/run/oc/runtime-releases:ro`，纯 release 更新不再强杀运行中容器，向后兼容旧直接 bind-mount）。
+4. **宿主机/容器极速工作树工具（`scripts/oc-dev-wt.sh`）**：
+   - 基于共享持久卷裸仓对象池 `.git-bare/smart-assistant.git`，支持 `init` / `sync` / `create`（`<3s` 零拷贝建树 + `node_modules` 软链 + `--seed-tsc` 暖态播种 + 宿主机 root 自动 `chown 1000:1000`）/ `list [--json]` / `clean`（默认脏树保护）/ `prune`（仅清扫过期干净僵尸树）/ `seed-tsc`，硬拦截商业分支与 live/donor 保护目录。
+
 ---
 
 ## 7. 「Agent 自主拍板 vs 必经人工拍板」L4 权威决策边界表
@@ -198,6 +212,10 @@ git config core.hooksPath .githooks
 
 # 发布门与 CI 双向守恒
 npx tsx scripts/check-release-gate-parity.ts
+
+# P1 极速工作树与受控直通收口（OCV5-957）
+scripts/oc-dev-wt.sh create wt-<ticket> --branch feat/<slug> --seed-tsc
+scripts/oc-selfhost-land.sh --ticket OCV5-xxx [--lane auto|fast|full] [--dry-run]
 
 # 核心包单测与构建
 npm run test:web-react && npm run build:web-react

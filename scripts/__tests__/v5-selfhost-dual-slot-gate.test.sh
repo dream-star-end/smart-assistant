@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # OCV5-854: Comprehensive red/green tests covering B02, B03, B04, B05, B11, B12, B13, N01.
 set -Eeuo pipefail
+# Legacy immediate drain-ws + stop path regression (P1 graceful drain & warm standby covered by v5SelfhostGracefulDrain.test.ts).
+export SELFHOST_GRACEFUL_DRAIN="${SELFHOST_GRACEFUL_DRAIN:-0}"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TMP="$(mktemp -d)"

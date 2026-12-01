@@ -1658,8 +1658,12 @@ oc_hotcfg_activate_saga() {
     current_done=1 # Attempted, including rename-then-error.
     if ! oc_hotcfg_flip_current "$flip_rev" "$platform_root"; then _hotcfg_saga_failed current; return $?; fi
   fi
-  # 4.5) 可选: 原子翻转 runtime-current 软链(OC_RUNTIME_SYMLINK_MOUNT=1 时启用)
-  if [ "${OC_RUNTIME_SYMLINK_MOUNT:-0}" = "1" ] && [ -n "$release" ]; then
+  # 4.5) 可选: 原子翻转 runtime-current 软链(shell 或 env 文件启用 OC_RUNTIME_SYMLINK_MOUNT=1 时生效)
+  local runtime_symlink_mount="${OC_RUNTIME_SYMLINK_MOUNT:-}"
+  if [ -z "$runtime_symlink_mount" ] && [ -f "$env_file" ]; then
+    runtime_symlink_mount="$(oc_hotcfg_env_get "$env_file" OC_RUNTIME_SYMLINK_MOUNT 2>/dev/null || true)"
+  fi
+  if [ "${runtime_symlink_mount:-0}" = "1" ] && [ -n "$release" ]; then
     _hotcfg_policy_owner || return 86
     runtime_current_done=1
     if ! v5_runtime_atomic_switch_symlink "$OC_HOTCFG_RELEASES_ROOT" "$release"; then

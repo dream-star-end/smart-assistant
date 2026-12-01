@@ -758,6 +758,7 @@ describe('4. Fast Lane deterministic smoke (skips external LLM canary) & Full La
     const port = addr.port
 
     const deploySrc = readFileSync(DEPLOY_SCRIPT, 'utf8')
+    const lanePolicySrc = readFileSync(LANE_POLICY_LIB, 'utf8')
     const masterSrc = readFileSync(
       join(REPO_ROOT, 'scripts/v5-selfhost-master-release-lib.sh'),
       'utf8',
@@ -776,7 +777,7 @@ describe('4. Fast Lane deterministic smoke (skips external LLM canary) & Full La
       'egress_describe_topology() { echo slotA; }',
       'user_contract_gate() { echo "EXTERNAL_CANARY_CALLED"; return 0; }',
       extractBashFn(masterSrc, 'dist_oc_build'),
-      extractBashFn(deploySrc, 'fast_lane_deterministic_smoke_gate'),
+      extractBashFn(lanePolicySrc, 'fast_lane_deterministic_smoke_gate'),
       extractBashFn(deploySrc, 'cutover_smoke_against_release'),
     ].join('\n')
 

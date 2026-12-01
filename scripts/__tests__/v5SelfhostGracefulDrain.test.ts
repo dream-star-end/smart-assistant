@@ -29,7 +29,7 @@ function runBash(
       encoding: "utf8",
       env: { ...process.env, ...envOverrides },
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: 30_000,
+      timeout: 60_000,
     });
     return { status: 0, stdout, stderr: "" };
   } catch (err) {

@@ -1438,10 +1438,7 @@ build_master_release() {
   fi
   mlog "  发布门 TMPDIR=$MASTER_GATE_TMPDIR(tsx 缓存只属于本次构建,门跑完即删)"
   master_gate_receipt_prepare "$staging" "$full_sha"
-  local lane_gov_full="${V5_SELFHOST_FULL_GOVERNANCE_GATES:-}"
-  if [[ -z "$lane_gov_full" ]]; then
-    if [[ "${OC_V5_SELFHOST_LANE:-}" == "full" ]]; then lane_gov_full=1; else lane_gov_full=0; fi
-  fi
+  local lane_gov_full="${V5_SELFHOST_FULL_GOVERNANCE_GATES:-$([[ "${OC_V5_SELFHOST_LANE:-}" == full ]] && echo 1 || echo 0)}"
   V5_SELFHOST_FULL_GOVERNANCE_GATES="$lane_gov_full" master_run_governance_fast_gates "$staging" "$full_sha" || { cleanup_master_staging; die "pinned Wave 1/2 governance fast gates 失败(live 未改)"; }
   # P3: C/D share up to three load-budgeted slots; Box/ccb-mcp stay isolated.
   # Keep literal commands in these nested functions: parity/incident gates inspect this body.
@@ -1647,10 +1644,7 @@ build_master_release() {
     printf '%s %s %s\n' "$MASTER_FRONTEND_MODE" "$MASTER_FRONTEND_ELAPSED_S" "$MASTER_FRONTEND_TSC_S" >"$MASTER_GATE_TMPDIR/frontend.result"
   }
 
-  local job job_id job_fn gate_id full_gates="${V5_SELFHOST_FULL_GOVERNANCE_GATES:-}"
-  if [[ -z "$full_gates" ]]; then
-    if [[ "${OC_V5_SELFHOST_LANE:-}" == "full" ]]; then full_gates=1; else full_gates=0; fi
-  fi
+  local job job_id job_fn gate_id full_gates="${V5_SELFHOST_FULL_GOVERNANCE_GATES:-$([[ "${OC_V5_SELFHOST_LANE:-}" == full ]] && echo 1 || echo 0)}"
   if [[ "$full_gates" != 1 ]]; then
     mlog "  · [fast-lane/release-slim] lane=${OC_V5_SELFHOST_LANE:-fast}：保持 3 道秒级硬门（密钥 SAST + 破坏性 DDL / 迁移零缺口 + 前端/核心构建与 donor 制品复用），跳过 17 项历史 proof/架构并行门与 7 项 Box/Incident 串行门（设 OC_V5_SELFHOST_LANE=full 或 V5_SELFHOST_FULL_GOVERNANCE_GATES=1 启用全量门）"
   else
@@ -1896,25 +1890,13 @@ build_master_release() {
 
 cmd_build_master_only() {
   log "══ v5 selfhost --build-master-only(只建不切) ══"
-  [[ "$REPO_ROOT" == /opt/openclaude/openclaude-v5-selfhost ]] \
-    || die "必须在 /opt/openclaude/openclaude-v5-selfhost 内执行"
-  require_cmd git
-  require_cmd npm
-  require_cmd jq
-  require_cmd python3
-  require_cmd tar
-  require_cmd find
-  require_cmd sha256sum
+  [[ "$REPO_ROOT" == /opt/openclaude/openclaude-v5-selfhost ]] || die "必须在 /opt/openclaude/openclaude-v5-selfhost 内执行"
+  local cmd; for cmd in git npm jq python3 tar find sha256sum; do require_cmd "$cmd"; done
   build_master_release
   [[ -n "$BUILT_MASTER_RELEASE" ]] || die "build_master_release 未设置 BUILT_MASTER_RELEASE"
-  if [[ "${DRY:-0}" == 1 ]]; then
-    log "✓ dry-run 结束(未落盘): $BUILT_MASTER_RELEASE"
-    return 0
-  fi
+  if [[ "${DRY:-0}" == 1 ]]; then log "✓ dry-run 结束(未落盘): $BUILT_MASTER_RELEASE"; return 0; fi
   [[ -f "$BUILT_MASTER_RELEASE/.complete" ]] || die "缺 .complete: $BUILT_MASTER_RELEASE"
-  log "  path=$BUILT_MASTER_RELEASE"
-  log "  sourceCommit=$(jq -er '.sourceCommit' "$BUILT_MASTER_RELEASE/.complete")"
-  log "  depsMode=$MASTER_DEPS_MODE elapsed=${MASTER_DEPS_ELAPSED_S}s frontend=${MASTER_FRONTEND_ELAPSED_S}s"
+  log "  path=$BUILT_MASTER_RELEASE sourceCommit=$(jq -er '.sourceCommit' "$BUILT_MASTER_RELEASE/.complete") depsMode=$MASTER_DEPS_MODE elapsed=${MASTER_DEPS_ELAPSED_S}s frontend=${MASTER_FRONTEND_ELAPSED_S}s"
   log "✓ build-master-only 完成(未改 unit / 未切 symlink / 未重启)"
 }
 
