@@ -35,7 +35,13 @@ V5_MIGRATION_STATE_FILE="${OC_SELFHOST_MIGRATION_STATE_FILE:-/var/lib/openclaude
 V5_DUAL_SLOT_RECOVERY_LOCK="${OC_SELFHOST_DUAL_SLOT_RECOVERY_LOCK:-/var/lib/openclaude-v5-selfhost/dual-slot-recovery-required.json}"
 V5_SLOT_LINK_PREFIX="${V5_SLOT_LINK_PREFIX:-/opt/openclaude/openclaude-v5-selfhost-slot}"
 V5_SLOT_DRAIN_SOCK_PREFIX="${V5_SLOT_DRAIN_SOCK_PREFIX:-/run/openclaude-v5-selfhost/remote-v4-drain}"
+SELFHOST_GRACEFUL_DRAIN="${SELFHOST_GRACEFUL_DRAIN:-1}"
+SELFHOST_GRACEFUL_DRAIN_MAX_SEC="${SELFHOST_GRACEFUL_DRAIN_MAX_SEC:-600}"
+SELFHOST_OLD_SLOT_WARM_SEC="${SELFHOST_OLD_SLOT_WARM_SEC:-300}"
+V5_WARM_STANDBY_STATE_FILE="${OC_SELFHOST_WARM_STANDBY_STATE_FILE:-/var/lib/openclaude-v5-selfhost/warm-standby-slot.json}"
+V5_WARM_STOP_PID_FILE="${OC_SELFHOST_WARM_STOP_PID_FILE:-/run/openclaude-v5-selfhost/warm-standby-stop.pid}"
 SELFHOST_LAST_FRONTDOOR_SLOT=""
+SELFHOST_LAST_GRACEFUL_DRAIN_OUTCOME=""
 
 selfhost_ds_log() {
   if declare -F cutover_clog >/dev/null 2>&1; then
@@ -1077,6 +1083,62 @@ selfhost_wait_slot_leader_vip() { # <slot> [timeout_ms]
   done
 }
 
+# B04 + B7: Single-shot probe of @OLD in-flight state (mem cutover-readiness + PG blocking).
+# Returns 0 iff BOTH nonSurvivableInFlight == 0 (or 404) AND PG blocking == 0.
+selfhost_probe_old_slot_drained_once() { # <old_slot> [new_slot]
+  local slot="$1" new_slot="${2:-}" raw code body inflight ws_cnt blocking_now
+  SELFHOST_DRAIN_PROBE_CODE="000"
+  SELFHOST_DRAIN_PROBE_MEM_OK=0
+  SELFHOST_DRAIN_PROBE_INFLIGHT="?"
+  SELFHOST_DRAIN_PROBE_ACTIVE_WS=0
+  SELFHOST_DRAIN_PROBE_PG_BLOCKING="?"
+
+  raw="$(selfhost_priv_control_call "$slot" GET /internal/v5/cutover-readiness || printf '000\n')"
+  code="${raw%%$'\n'*}"
+  if [[ "$raw" == *$'\n'* ]]; then body="${raw#*$'\n'}"; else body=""; fi
+  SELFHOST_DRAIN_PROBE_CODE="$code"
+
+  if [[ "$code" == "404" ]]; then
+    SELFHOST_DRAIN_PROBE_MEM_OK=1
+    SELFHOST_DRAIN_PROBE_INFLIGHT=0
+  elif [[ "$code" == "200" && -n "$body" ]] \
+       && printf '%s\n' "$body" | jq -e '.ok == true and (.nonSurvivableInFlight | type == "number")' >/dev/null 2>&1; then
+    inflight="$(printf '%s\n' "$body" | jq -r '.nonSurvivableInFlight | floor')"
+    ws_cnt="$(printf '%s\n' "$body" | jq -r 'if (.activeBrowserWs | type) == "number" then (.activeBrowserWs | floor) else 0 end')"
+    SELFHOST_DRAIN_PROBE_INFLIGHT="$inflight"
+    SELFHOST_DRAIN_PROBE_ACTIVE_WS="$ws_cnt"
+    if (( inflight == 0 )); then
+      SELFHOST_DRAIN_PROBE_MEM_OK=1
+    fi
+  fi
+
+  if (( SELFHOST_DRAIN_PROBE_MEM_OK != 1 )); then
+    return 1
+  fi
+  if [[ "${ALLOW_INFLIGHT:-0}" == 1 ]]; then
+    SELFHOST_DRAIN_PROBE_PG_BLOCKING=0
+    return 0
+  fi
+  if selfhost_eval_pg_blocking_once; then
+    blocking_now="$SELFHOST_PG_BLOCKING_STRICT"
+    if (( SELFHOST_PG_VERIFIED_SURV > 0 || SELFHOST_PG_VERIFIED_REMOTE_V4_SURV > 0 )); then
+      local fresh_old=""
+      [[ "$code" == "200" ]] && fresh_old="$body"
+      selfhost_verify_survivable_gates "$slot" "$new_slot" "$fresh_old" || true
+      if (( SELFHOST_SURV_GATES_LOCAL_OK != 1 )); then
+        blocking_now=$(( blocking_now + SELFHOST_PG_VERIFIED_SURV + SELFHOST_PG_VERIFIED_REMOTE_V4_SURV ))
+      elif (( SELFHOST_PG_VERIFIED_REMOTE_V4_SURV > 0 && SELFHOST_SURV_GATES_REMOTE_V4_OK != 1 )); then
+        blocking_now=$(( blocking_now + SELFHOST_PG_VERIFIED_REMOTE_V4_SURV ))
+      fi
+    fi
+    SELFHOST_DRAIN_PROBE_PG_BLOCKING="$blocking_now"
+    if (( blocking_now == 0 )); then
+      return 0
+    fi
+  fi
+  return 1
+}
+
 # B04 + B7: After frontdoor switches away from old_slot and drain-ws succeeds, wait
 # for BOTH old_slot nonSurvivableInFlight == 0 AND PG blocking counts == 0.
 # Whenever ANY survivable local or remote-v4 items exist, unconditionally re-verify
@@ -1085,53 +1147,285 @@ selfhost_wait_slot_leader_vip() { # <slot> [timeout_ms]
 selfhost_wait_old_slot_drained() { # <old_slot> [new_slot] [timeout_s]
   local slot="$1" new_slot="${2:-}" timeout_s="${3:-}"
   [[ -n "$timeout_s" ]] || timeout_s="${OC_SELFHOST_OLD_SLOT_DRAIN_TIMEOUT_SEC:-60}"
-  local started=$SECONDS deadline=$((SECONDS + timeout_s)) raw code body inflight mem_ok=0
+  local started=$SECONDS deadline=$((SECONDS + timeout_s))
   while :; do
-    mem_ok=0
-    raw="$(selfhost_priv_control_call "$slot" GET /internal/v5/cutover-readiness || printf '000\n')"
-    code="${raw%%$'\n'*}"
-    if [[ "$raw" == *$'\n'* ]]; then body="${raw#*$'\n'}"; else body=""; fi
-    if [[ "$code" == "404" ]]; then
-      mem_ok=1
-    elif [[ "$code" == "200" && -n "$body" ]] \
-         && printf '%s\n' "$body" | jq -e '.ok == true and (.nonSurvivableInFlight | type == "number")' >/dev/null 2>&1; then
-      inflight="$(printf '%s\n' "$body" | jq -r '.nonSurvivableInFlight | floor')"
-      if (( inflight == 0 )); then
-        mem_ok=1
-      else
-        selfhost_ds_log "  master-dual-slot: 等待旧槽 ${slot} 在途流完成 (nonSurvivableInFlight=${inflight}, elapsed=$((SECONDS - started))s)"
-      fi
+    if selfhost_probe_old_slot_drained_once "$slot" "$new_slot"; then
+      return 0
     fi
-
-    if (( mem_ok == 1 )); then
-      if [[ "${ALLOW_INFLIGHT:-0}" == 1 ]]; then
-        return 0
+    if (( SELFHOST_DRAIN_PROBE_MEM_OK != 1 )); then
+      if [[ "$SELFHOST_DRAIN_PROBE_INFLIGHT" != "?" ]]; then
+        selfhost_ds_log "  master-dual-slot: 等待旧槽 ${slot} 在途流完成 (nonSurvivableInFlight=${SELFHOST_DRAIN_PROBE_INFLIGHT}, elapsed=$((SECONDS - started))s)"
       fi
-      if selfhost_eval_pg_blocking_once; then
-        local blocking_now="$SELFHOST_PG_BLOCKING_STRICT"
-        if (( SELFHOST_PG_VERIFIED_SURV > 0 || SELFHOST_PG_VERIFIED_REMOTE_V4_SURV > 0 )); then
-          local fresh_old=""
-          [[ "$code" == "200" ]] && fresh_old="$body"
-          selfhost_verify_survivable_gates "$slot" "$new_slot" "$fresh_old" || true
-          if (( SELFHOST_SURV_GATES_LOCAL_OK != 1 )); then
-            blocking_now=$(( blocking_now + SELFHOST_PG_VERIFIED_SURV + SELFHOST_PG_VERIFIED_REMOTE_V4_SURV ))
-          elif (( SELFHOST_PG_VERIFIED_REMOTE_V4_SURV > 0 && SELFHOST_SURV_GATES_REMOTE_V4_OK != 1 )); then
-            blocking_now=$(( blocking_now + SELFHOST_PG_VERIFIED_REMOTE_V4_SURV ))
-          fi
-        fi
-        if (( blocking_now == 0 )); then
-          return 0
-        fi
-      fi
+    else
       selfhost_ds_log "  master-dual-slot: 等待停槽前 PG 阻断项归零 (${SELFHOST_PG_SUMMARY} local_ok=${SELFHOST_SURV_GATES_LOCAL_OK} v4_ok=${SELFHOST_SURV_GATES_REMOTE_V4_OK}, elapsed=$((SECONDS - started))s)"
     fi
 
     if (( SECONDS >= deadline )); then
-      selfhost_ds_log "  ✗ 旧槽 ${slot} 在 ${timeout_s}s 内未排空 (mem_ok=${mem_ok} pg_blocking=${SELFHOST_PG_BLOCKING:-?} pg_strict=${SELFHOST_PG_BLOCKING_STRICT:-?} local_ok=${SELFHOST_SURV_GATES_LOCAL_OK} v4_ok=${SELFHOST_SURV_GATES_REMOTE_V4_OK} code=${code})"
+      selfhost_ds_log "  ✗ 旧槽 ${slot} 在 ${timeout_s}s 内未排空 (mem_ok=${SELFHOST_DRAIN_PROBE_MEM_OK} pg_blocking=${SELFHOST_PG_BLOCKING:-?} pg_strict=${SELFHOST_PG_BLOCKING_STRICT:-?} local_ok=${SELFHOST_SURV_GATES_LOCAL_OK} v4_ok=${SELFHOST_SURV_GATES_REMOTE_V4_OK} code=${SELFHOST_DRAIN_PROBE_CODE})"
       return 1
     fi
     sleep "${OC_SELFHOST_DRAIN_POLL_SEC:-0.5}"
   done
+}
+
+# P1 (OCV5-957): Graceful drain & warm-standby helpers.
+selfhost_graceful_drain_enabled() {
+  case "${SELFHOST_GRACEFUL_DRAIN:-1}" in
+    0|false|FALSE|no|NO|off|OFF) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+selfhost_graceful_drain_max_sec() {
+  local v="${SELFHOST_GRACEFUL_DRAIN_MAX_SEC:-600}"
+  [[ "$v" =~ ^[0-9]+$ ]] || v=600
+  printf '%s' "$v"
+}
+
+selfhost_old_slot_warm_sec() {
+  local v="${SELFHOST_OLD_SLOT_WARM_SEC:-300}"
+  [[ "$v" =~ ^[0-9]+$ ]] || v=300
+  printf '%s' "$v"
+}
+
+# P1: Poll @OLD in-flight turns without kicking 4509.
+# - 0 in-flight turns -> returns 0 immediately (0s, zero drain-ws call).
+# - In-flight turns drain naturally within max_wait_sec -> returns 0 (zero drain-ws call).
+# - Exceeds max_wait_sec with residual turns/streams -> triggers fallback POST /internal/v5/drain-ws (4509)
+#   and waits for post-fallback drain confirmation (returns 79 if drain-ws fails, 1 if still un-drained).
+selfhost_graceful_drain_old_slot() { # <old_slot> [new_slot] [max_wait_sec]
+  local slot="$1" new_slot="${2:-}" max_wait="${3:-$(selfhost_graceful_drain_max_sec)}"
+  [[ "$max_wait" =~ ^[0-9]+$ ]] || max_wait=600
+  SELFHOST_LAST_GRACEFUL_DRAIN_OUTCOME=""
+
+  local started=$SECONDS deadline=$((SECONDS + max_wait)) polls=0
+  while :; do
+    polls=$((polls + 1))
+    if selfhost_probe_old_slot_drained_once "$slot" "$new_slot"; then
+      if (( polls == 1 )); then
+        SELFHOST_LAST_GRACEFUL_DRAIN_OUTCOME="immediate_zero"
+        selfhost_ds_log "  ✓ master-dual-slot: 旧槽 ${slot} 无在飞回合/流 (activeBrowserWs=${SELFHOST_DRAIN_PROBE_ACTIVE_WS}), 0s 跳过 4509 强踢"
+      else
+        SELFHOST_LAST_GRACEFUL_DRAIN_OUTCOME="natural_zero"
+        selfhost_ds_log "  ✓ master-dual-slot: 旧槽 ${slot} 在飞回合已自然归零 (elapsed=$((SECONDS - started))s, polls=${polls}, 未发 4509 强踢)"
+      fi
+      return 0
+    fi
+
+    if (( SECONDS >= deadline )); then
+      break
+    fi
+
+    selfhost_ds_log "  master-dual-slot: 优雅等待旧槽 ${slot} 在飞回合自然完成 (inflight=${SELFHOST_DRAIN_PROBE_INFLIGHT}, pg_blocking=${SELFHOST_DRAIN_PROBE_PG_BLOCKING}, ws=${SELFHOST_DRAIN_PROBE_ACTIVE_WS}, elapsed=$((SECONDS - started))s/${max_wait}s)"
+    sleep "${OC_SELFHOST_DRAIN_POLL_SEC:-0.5}"
+  done
+
+  selfhost_ds_log "  ⚠ master-dual-slot: 旧槽 ${slot} 优雅排空宽限期 (${max_wait}s) 超时仍有残留 (mem_ok=${SELFHOST_DRAIN_PROBE_MEM_OK} inflight=${SELFHOST_DRAIN_PROBE_INFLIGHT} pg_blocking=${SELFHOST_DRAIN_PROBE_PG_BLOCKING}), 触发 POST /internal/v5/drain-ws (4509) 兜底"
+  local drain_resp drain_code drain_body
+  drain_resp="$(selfhost_priv_control_call "$slot" POST /internal/v5/drain-ws || printf '000\n')"
+  drain_code="${drain_resp%%$'\n'*}"
+  drain_body="${drain_resp#*$'\n'}"
+  if [[ "$drain_code" != "200" || -z "$drain_body" ]] \
+     || ! printf '%s\n' "$drain_body" | jq -e '.ok == true' >/dev/null 2>&1; then
+    SELFHOST_LAST_GRACEFUL_DRAIN_OUTCOME="drain_ws_failed"
+    selfhost_ds_log "  ✗ master-dual-slot: 旧槽 ${slot} 兜底 drain-ws(4509) 失败 (code=${drain_code} body=${drain_body:0:120})"
+    return 79
+  fi
+  selfhost_ds_log "  master-dual-slot: 旧槽 ${slot} 兜底 drain-ws(4509) ok ${drain_body:0:120}"
+
+  local post_timeout="${OC_SELFHOST_POST_FALLBACK_DRAIN_TIMEOUT_SEC:-${OC_SELFHOST_OLD_SLOT_DRAIN_TIMEOUT_SEC:-60}}"
+  if selfhost_wait_old_slot_drained "$slot" "$new_slot" "$post_timeout"; then
+    SELFHOST_LAST_GRACEFUL_DRAIN_OUTCOME="fallback_4509"
+    return 0
+  fi
+  SELFHOST_LAST_GRACEFUL_DRAIN_OUTCOME="timeout"
+  return 1
+}
+
+selfhost_warm_standby_cancel() {
+  local pid_file="${V5_WARM_STOP_PID_FILE}" state_file="${V5_WARM_STANDBY_STATE_FILE}"
+  local bg_pid="" _tok=""
+  if [[ -r "$pid_file" ]]; then
+    read -r bg_pid _tok <"$pid_file" || true
+    if [[ "$bg_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$bg_pid" 2>/dev/null; then
+      kill -TERM "$bg_pid" 2>/dev/null || true
+    fi
+  fi
+  rm -f -- "$pid_file" "$state_file" 2>/dev/null || true
+}
+
+# Idempotent delayed-stop executor: stops expected_slot ONLY if warm token still matches
+# AND expected_slot is NOT the live frontdoor or deploy_state active slot.
+selfhost_warm_standby_stop_if_matching() { # <expected_slot> <expected_token>
+  local expected_slot="$1" expected_token="$2"
+  local state_file="${V5_WARM_STANDBY_STATE_FILE}" pid_file="${V5_WARM_STOP_PID_FILE}"
+  [[ -r "$state_file" ]] || return 0
+
+  local st_slot st_token st_unit cur_fd ds_row ds_slot
+  st_slot="$(jq -r '.slot // empty' "$state_file" 2>/dev/null || true)"
+  st_token="$(jq -r '.token // empty' "$state_file" 2>/dev/null || true)"
+  st_unit="$(jq -r '.unit // empty' "$state_file" 2>/dev/null || true)"
+  if [[ "$st_slot" != "$expected_slot" || "$st_token" != "$expected_token" || -z "$st_unit" ]]; then
+    return 0
+  fi
+
+  cur_fd="$(selfhost_frontdoor_read_slot 2>/dev/null || true)"
+  if [[ "$cur_fd" == "$expected_slot" ]]; then
+    selfhost_ds_log "  · warm-standby stop 跳过: 槽 ${expected_slot} 当前已是 frontdoor 活槽"
+    return 0
+  fi
+  if ds_row="$(selfhost_deploy_state_read 2>/dev/null || true)" && [[ -n "$ds_row" ]]; then
+    IFS='|' read -r ds_slot _ <<<"$ds_row"
+    if [[ "$ds_slot" == "$expected_slot" ]]; then
+      selfhost_ds_log "  · warm-standby stop 跳过: 槽 ${expected_slot} 当前已是 deploy_state 活槽"
+      return 0
+    fi
+  fi
+
+  selfhost_priv_control_call "$expected_slot" POST /internal/v5/drain-ws >/dev/null 2>&1 || true
+  systemctl stop "$st_unit" >/dev/null 2>&1 || true
+
+  local post_token
+  post_token="$(jq -r '.token // empty' "$state_file" 2>/dev/null || true)"
+  if [[ "$post_token" == "$expected_token" ]]; then
+    rm -f -- "$state_file" "$pid_file" 2>/dev/null || true
+  fi
+  return 0
+}
+
+selfhost_warm_standby_schedule_stop() { # <old_slot> <new_slot> <old_rel> <warm_sec>
+  local old_slot="$1" new_slot="$2" old_rel="$3" warm_sec="$4"
+  selfhost_valid_slot "$old_slot" && selfhost_valid_slot "$new_slot" || return 1
+  [[ "$warm_sec" =~ ^[1-9][0-9]*$ ]] || return 1
+
+  local old_unit token started_at expires_epoch json pid_dir
+  old_unit="$(selfhost_master_slot_unit "$old_slot")" || return 1
+  selfhost_warm_standby_cancel
+
+  token="warm-${old_slot}-$(date +%s)-$$-${RANDOM}"
+  started_at="$(date -u +%FT%TZ)"
+  expires_epoch=$(( $(date +%s) + warm_sec ))
+  json="$(jq -cn \
+    --arg slot "$old_slot" \
+    --arg activeSlot "$new_slot" \
+    --arg unit "$old_unit" \
+    --arg release "$old_rel" \
+    --arg token "$token" \
+    --argjson warmSec "$warm_sec" \
+    --arg startedAt "$started_at" \
+    --argjson expiresAtEpoch "$expires_epoch" \
+    '{slot:$slot,activeSlot:$activeSlot,unit:$unit,release:$release,token:$token,warmSec:$warmSec,startedAt:$startedAt,expiresAtEpoch:$expiresAtEpoch}')" || return 1
+
+  selfhost_write_json_atomic "$V5_WARM_STANDBY_STATE_FILE" "$json" || return 1
+  pid_dir="$(dirname -- "$V5_WARM_STOP_PID_FILE")"
+  mkdir -p -- "$pid_dir" 2>/dev/null || true
+
+  if [[ -n "${OC_SELFHOST_WARM_STOP_SPAWN_CMD:-}" ]]; then
+    "$OC_SELFHOST_WARM_STOP_SPAWN_CMD" "$old_slot" "$token" "$warm_sec" "$old_unit" || return 1
+    return 0
+  fi
+
+  (
+    _warm_sleep_pid=""
+    trap '[[ -n "$_warm_sleep_pid" ]] && kill "$_warm_sleep_pid" 2>/dev/null || true; exit 0' TERM INT
+    sleep "$warm_sec" &
+    _warm_sleep_pid=$!
+    wait "$_warm_sleep_pid" 2>/dev/null || exit 0
+    selfhost_warm_standby_stop_if_matching "$old_slot" "$token"
+  ) </dev/null >/dev/null 2>&1 &
+  local bg_pid=$!
+  disown "$bg_pid" 2>/dev/null || true
+  printf '%s %s\n' "$bg_pid" "$token" >"$V5_WARM_STOP_PID_FILE" 2>/dev/null || true
+  return 0
+}
+
+# Reclaim (cancel timer + cleanly stop) any warm-standby or lingering inactive slot before
+# preheating target_slot for a new release, preventing port/lock/stale-code conflicts.
+selfhost_warm_standby_reclaim_for_slot() { # <target_slot>
+  local target_slot="$1" target_unit state_file="${V5_WARM_STANDBY_STATE_FILE}"
+  selfhost_valid_slot "$target_slot" || return 1
+  target_unit="$(selfhost_master_slot_unit "$target_slot")" || return 1
+
+  local was_warm_slot=0
+  if [[ -r "$state_file" ]]; then
+    local st_slot
+    st_slot="$(jq -r '.slot // empty' "$state_file" 2>/dev/null || true)"
+    [[ "$st_slot" == "$target_slot" ]] && was_warm_slot=1
+    selfhost_warm_standby_cancel
+  fi
+
+  local need_stop=0
+  if (( was_warm_slot == 1 )) || selfhost_master_slot_is_active "$target_slot"; then
+    need_stop=1
+  fi
+  if (( need_stop == 1 )); then
+    local cur_fd
+    cur_fd="$(selfhost_frontdoor_read_slot 2>/dev/null || true)"
+    if [[ "$cur_fd" == "$target_slot" ]]; then
+      selfhost_ds_log "  ✗ reclaim 拒绝: 槽 ${target_slot} 仍是 frontdoor 当前活槽"
+      return 1
+    fi
+    selfhost_ds_log "  master-dual-slot: 预热前安全接管并停止热备旧槽 ${target_slot} (${target_unit})"
+    selfhost_priv_control_call "$target_slot" POST /internal/v5/drain-ws >/dev/null 2>&1 || true
+    systemctl stop "$target_unit" >/dev/null 2>&1 || return 1
+  fi
+  return 0
+}
+
+# Fast reuse of a warm-standby slot when flipping back to its exact release within warm window.
+selfhost_warm_standby_try_reuse() { # <target_slot> <target_rel>
+  local target_slot="$1" target_rel="$2" state_file="${V5_WARM_STANDBY_STATE_FILE}"
+  [[ -r "$state_file" ]] || return 1
+  local st_slot st_rel link_rel
+  st_slot="$(jq -r '.slot // empty' "$state_file" 2>/dev/null || true)"
+  st_rel="$(jq -r '.release // empty' "$state_file" 2>/dev/null || true)"
+  [[ "$st_slot" == "$target_slot" && -n "$st_rel" && "$st_rel" == "$target_rel" ]] || return 1
+  link_rel="$(readlink -f -- "$(selfhost_master_slot_link "$target_slot")" 2>/dev/null || true)"
+  [[ "$link_rel" == "$target_rel" ]] || return 1
+  selfhost_master_slot_is_active "$target_slot" || return 1
+  selfhost_wait_slot_standby_ready "$target_slot" 2 || return 1
+
+  selfhost_warm_standby_cancel
+  if ! selfhost_slot_unfence_and_verify "$target_slot"; then
+    return 1
+  fi
+  selfhost_ds_log "  ✓ master-dual-slot: [1/5] 复用热备槽 ${target_slot} (${target_rel}), 跳过冷启动 (~0.1s)"
+  return 0
+}
+
+# 0.1s fast rollback to the warm-standby old slot within the warm window.
+# Returns 0 on verified rollback, 1 if no healthy warm slot is available, 79 on recovery_required.
+selfhost_warm_standby_fast_rollback() {
+  local state_file="${V5_WARM_STANDBY_STATE_FILE}"
+  if [[ ! -r "$state_file" ]]; then
+    selfhost_ds_log "  ✗ fast-rollback: 无热备旧槽状态 (${state_file})"
+    return 1
+  fi
+  local warm_slot active_slot warm_rel cur_fd rb_rc=0
+  warm_slot="$(jq -r '.slot // empty' "$state_file" 2>/dev/null || true)"
+  active_slot="$(jq -r '.activeSlot // empty' "$state_file" 2>/dev/null || true)"
+  warm_rel="$(jq -r '.release // empty' "$state_file" 2>/dev/null || true)"
+  if ! selfhost_valid_slot "$warm_slot" || ! selfhost_valid_slot "$active_slot" || [[ -z "$warm_rel" ]]; then
+    selfhost_ds_log "  ✗ fast-rollback: 热备状态无效 (warm=${warm_slot:-?} active=${active_slot:-?})"
+    return 1
+  fi
+  cur_fd="$(selfhost_frontdoor_read_slot 2>/dev/null || true)"
+  if [[ "$cur_fd" != "$active_slot" ]]; then
+    selfhost_ds_log "  ✗ fast-rollback: frontdoor 当前槽 (${cur_fd:-?}) 与热备记录 activeSlot (${active_slot}) 不符"
+    return 1
+  fi
+  if ! selfhost_master_slot_is_active "$warm_slot"; then
+    selfhost_ds_log "  ✗ fast-rollback: 热备槽 ${warm_slot} 已非运行态"
+    return 1
+  fi
+
+  selfhost_warm_standby_cancel
+  selfhost_dual_slot_verified_rollback "$warm_slot" "$active_slot" "$warm_rel" || rb_rc=$?
+  if (( rb_rc == 1 )); then
+    selfhost_ds_log "  ✓ master-dual-slot: 热备旧槽 ${warm_slot} (${warm_rel}) 快速回退完成"
+    return 0
+  fi
+  return "$rb_rc"
 }
 
 # B11: Verified rollback — ONLY stop candidate @NEW after proving frontdoor==OLD,
@@ -1199,16 +1493,24 @@ selfhost_master_dual_slot_flip() { # <rel>
   old_rel="$(readlink -f -- "$(selfhost_master_slot_link "$old_slot")" 2>/dev/null || true)"
   op_id="${LEASE_TRAIN_ID:-selfhost-flip-$$}"
 
-  # 1) Offline preheat candidate @NEW (old slot serves normally during cold start)
-  selfhost_ds_log "  master-dual-slot: [1/5] 离线预热候选槽 ${new_slot} (${new_unit}) → ${rel} (旧槽 ${old_slot} 正常服务)"
-  atomic_flip_slot_symlink "$new_slot" "$rel" || { selfhost_ds_log "  ✗ 写 slot-${new_slot} symlink 失败"; return 1; }
-  if ! systemctl start "$new_unit"; then
-    selfhost_ds_log "  ✗ 启动候选槽 ${new_unit} 失败;旧槽 ${old_slot} 保持不受影响"
-    return 1
-  fi
-  if ! selfhost_wait_slot_standby_ready "$new_slot"; then
-    systemctl stop "$new_unit" 2>/dev/null || true
-    return 1
+  # 1) Offline preheat candidate @NEW (or 0.1s reuse if warm standby matches target rel; otherwise reclaim warm @NEW first)
+  if selfhost_warm_standby_try_reuse "$new_slot" "$rel"; then
+    :
+  else
+    if ! selfhost_warm_standby_reclaim_for_slot "$new_slot"; then
+      selfhost_ds_log "  ✗ 清理/接管热备槽 ${new_slot} (${new_unit}) 失败;旧槽 ${old_slot} 保持不受影响"
+      return 1
+    fi
+    selfhost_ds_log "  master-dual-slot: [1/5] 离线预热候选槽 ${new_slot} (${new_unit}) → ${rel} (旧槽 ${old_slot} 正常服务)"
+    atomic_flip_slot_symlink "$new_slot" "$rel" || { selfhost_ds_log "  ✗ 写 slot-${new_slot} symlink 失败"; return 1; }
+    if ! systemctl start "$new_unit"; then
+      selfhost_ds_log "  ✗ 启动候选槽 ${new_unit} 失败;旧槽 ${old_slot} 保持不受影响"
+      return 1
+    fi
+    if ! selfhost_wait_slot_standby_ready "$new_slot"; then
+      systemctl stop "$new_unit" 2>/dev/null || true
+      return 1
+    fi
   fi
 
   # B11: Safe abort before switch — tear down any pre-reopen hook (e.g. first-migration external relay),
@@ -1306,22 +1608,37 @@ selfhost_master_dual_slot_flip() { # <rel>
     return $?
   fi
 
-  # 5) Drain browser WS (4509) on @OLD (verify .ok==true) -> wait @OLD mem+PG drained -> CAS stable -> stop @OLD
-  selfhost_ds_log "  master-dual-slot: [5/5] 排空旧槽 ${old_slot} 浏览器 WS(4509) 与在途流,并提交 stable"
-  local drain_resp drain_code drain_body
-  drain_resp="$(selfhost_priv_control_call "$old_slot" POST /internal/v5/drain-ws || printf '000\n')"
-  drain_code="${drain_resp%%$'\n'*}"
-  drain_body="${drain_resp#*$'\n'}"
-  if [[ "$drain_code" != "200" || -z "$drain_body" ]] \
-     || ! printf '%s\n' "$drain_body" | jq -e '.ok == true' >/dev/null 2>&1; then
-    selfhost_mark_dual_slot_recovery_required "drain_ws_failed" "old=${old_slot} code=${drain_code} body=${drain_body:0:120}"
-    return 79
-  fi
-  selfhost_ds_log "  master-dual-slot: 旧槽 ${old_slot} drain-ws ok ${drain_body:0:120}"
+  # 5) Drain @OLD -> CAS stable -> enable @NEW / disable @OLD -> warm standby or stop @OLD
+  if selfhost_graceful_drain_enabled; then
+    local graceful_max_sec warm_sec_cfg drain_rc=0
+    graceful_max_sec="$(selfhost_graceful_drain_max_sec)"
+    warm_sec_cfg="$(selfhost_old_slot_warm_sec)"
+    selfhost_ds_log "  master-dual-slot: [5/5] 优雅排空旧槽 ${old_slot} (graceful_max=${graceful_max_sec}s, warm=${warm_sec_cfg}s),并提交 stable"
+    selfhost_graceful_drain_old_slot "$old_slot" "$new_slot" "$graceful_max_sec" || drain_rc=$?
+    if (( drain_rc == 79 )); then
+      selfhost_mark_dual_slot_recovery_required "drain_ws_failed" "old=${old_slot} graceful_fallback=1"
+      return 79
+    elif (( drain_rc != 0 )); then
+      selfhost_mark_dual_slot_recovery_required "old_slot_drain_timeout" "old=${old_slot} new=${new_slot} graceful_max=${graceful_max_sec}"
+      return 79
+    fi
+  else
+    selfhost_ds_log "  master-dual-slot: [5/5] 排空旧槽 ${old_slot} 浏览器 WS(4509) 与在途流,并提交 stable"
+    local drain_resp drain_code drain_body
+    drain_resp="$(selfhost_priv_control_call "$old_slot" POST /internal/v5/drain-ws || printf '000\n')"
+    drain_code="${drain_resp%%$'\n'*}"
+    drain_body="${drain_resp#*$'\n'}"
+    if [[ "$drain_code" != "200" || -z "$drain_body" ]] \
+       || ! printf '%s\n' "$drain_body" | jq -e '.ok == true' >/dev/null 2>&1; then
+      selfhost_mark_dual_slot_recovery_required "drain_ws_failed" "old=${old_slot} code=${drain_code} body=${drain_body:0:120}"
+      return 79
+    fi
+    selfhost_ds_log "  master-dual-slot: 旧槽 ${old_slot} drain-ws ok ${drain_body:0:120}"
 
-  if ! selfhost_wait_old_slot_drained "$old_slot" "$new_slot"; then
-    selfhost_mark_dual_slot_recovery_required "old_slot_drain_timeout" "old=${old_slot} new=${new_slot}"
-    return 79
+    if ! selfhost_wait_old_slot_drained "$old_slot" "$new_slot"; then
+      selfhost_mark_dual_slot_recovery_required "old_slot_drain_timeout" "old=${old_slot} new=${new_slot}"
+      return 79
+    fi
   fi
 
   if ! selfhost_deploy_state_cas_stable "$lv_mid" "$new_slot" "$rel" >/dev/null; then
@@ -1336,6 +1653,19 @@ selfhost_master_dual_slot_flip() { # <rel>
     selfhost_mark_dual_slot_recovery_required "disable_old_unit_failed" "unit=${old_unit}"
     return 79
   fi
+
+  if selfhost_graceful_drain_enabled; then
+    local warm_sec_now
+    warm_sec_now="$(selfhost_old_slot_warm_sec)"
+    if (( warm_sec_now > 0 )); then
+      if selfhost_warm_standby_schedule_stop "$old_slot" "$new_slot" "$old_rel" "$warm_sec_now"; then
+        selfhost_ds_log "  ✓ master-dual-slot: 切流完成 ${old_slot} -> ${new_slot} (${new_unit}); 旧槽 ${old_slot} 保持 fenced 热备 ${warm_sec_now}s"
+        return 0
+      fi
+      selfhost_ds_log "  ⚠ master-dual-slot: 写入旧槽热备状态失败,退回立即停旧槽 ${old_unit}"
+    fi
+  fi
+
   if ! systemctl stop "$old_unit" >/dev/null 2>&1; then
     selfhost_mark_dual_slot_recovery_required "stop_old_unit_failed" "unit=${old_unit}"
     return 79
@@ -1448,6 +1778,7 @@ selfhost_master_migrate_legacy_to_dual_slot() { # <rel> [prev_live]
 selfhost_master_rollback_to_legacy() { # <old_rel>
   local old_rel="$1" legacy_unit="${V5_UNIT:-openclaude-v5-selfhost.service}" cur_lv
   selfhost_ds_log "  master-dual-slot: 目标 release (${old_rel}) 不含 frontdoor → 回退至 legacy ${legacy_unit}"
+  selfhost_warm_standby_cancel
   if ! cur_lv="$(selfhost_deploy_state_read_lock_version)" \
      || ! selfhost_deploy_state_cas_revert "$cur_lv" A "$old_rel" >/dev/null; then
     selfhost_mark_dual_slot_recovery_required "rollback_to_legacy_pg_failed" "old_rel=${old_rel}"

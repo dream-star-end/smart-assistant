@@ -27,6 +27,8 @@
 : "${OC_HOTCFG_KEEP_TUPLES:=5}"       # GC 保护:history 最近 N 条 committed tuple 引用
 : "${OC_DOCKER_BIN:=docker}"          # 自测 stub 注入点
 : "${OC_BUN_BIN:=}"                   # 空 → 运行期解析(~/.bun/bin/bun 或 PATH)
+: "${OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME:=runtime-current}"
+: "${OC_HOTCFG_RUNTIME_PREV_LINK_NAME:=runtime-previous}"
 
 # tuple 四键(激活原子单元;emergency 是第 5 个独立键,不随普通激活写)。顺序即写入/快照顺序。
 OC_HOTCFG_TUPLE_KEYS=(OC_RUNTIME_IMAGE OC_RUNTIME_IMAGE_ID OC_RUNTIME_RELEASE OC_PLATFORM_BUNDLE)
@@ -472,6 +474,122 @@ oc_hotcfg_flip_current() {
   ln -s "bundles/$rev" "$tmp" || return 1 # 相对目标
   mv -T "$tmp" "$root/current" || return 1 # 原子替换
   oc_hotcfg_fsync_path "$root" || return 1
+}
+
+# P1 (OCV5-957): Runtime release 父目录 + runtime-current 相对软链 POSIX 原子切换。
+# 用法: v5_runtime_atomic_switch_symlink <releases_root> <target_rel_dir>
+#   - <target_rel_dir> 可传目录名(如 rel-abc123def456)或位于 <releases_root> 下的绝对路径。
+#   - 严格 fail-closed: 拒绝缺失目录、非 rel-* 名、symlink 目标、路径逃逸(../ 或外部目录)。
+#   - 同目录临时软链 + mv -Tf 实现 POSIX 原子切换，并同步更新 runtime-previous 以支持快速回滚。
+v5_runtime_atomic_switch_symlink() {
+  local releases_root="${1:-}" target_arg="${2:-}"
+  [ -n "$releases_root" ] && [ -n "$target_arg" ] \
+    || { oc_hotcfg__die "v5_runtime_atomic_switch_symlink: 缺少 releases_root 或 target_rel_dir"; return 1; }
+  [ -d "$releases_root" ] \
+    || { oc_hotcfg__die "v5_runtime_atomic_switch_symlink: releases_root 不存在: $releases_root"; return 1; }
+
+  # Reject traversal tokens before resolving so '../rel-foo' never sneaks past normalization.
+  case "$target_arg" in
+    *"/.."|*"/../"*|".."|"../"*|*"/"|*[[:space:]]*)
+      oc_hotcfg__die "v5_runtime_atomic_switch_symlink: 非法目标路径(含逃逸/尾部斜杠/空白): $target_arg"
+      return 1 ;;
+  esac
+
+  local root_real candidate target_real target_parent target_base
+  root_real="$(readlink -f -- "$releases_root")" \
+    || { oc_hotcfg__die "v5_runtime_atomic_switch_symlink: 无法解析 releases_root: $releases_root"; return 1; }
+  case "$target_arg" in
+    /*) candidate="$target_arg" ;;
+    *)  candidate="$root_real/$target_arg" ;;
+  esac
+
+  if [ -L "$candidate" ]; then
+    oc_hotcfg__die "v5_runtime_atomic_switch_symlink: 目标不得为软链(必须指向真实 release 目录): $candidate"
+    return 1
+  fi
+  if [ ! -d "$candidate" ]; then
+    oc_hotcfg__die "v5_runtime_atomic_switch_symlink: 目标 release 目录不存在: $candidate"
+    return 1
+  fi
+
+  target_real="$(readlink -f -- "$candidate")" \
+    || { oc_hotcfg__die "v5_runtime_atomic_switch_symlink: 无法解析目标路径: $candidate"; return 1; }
+  target_parent="$(dirname -- "$target_real")"
+  target_base="$(basename -- "$target_real")"
+  if [ "$target_parent" != "$root_real" ] || [ "$target_real" = "$root_real" ]; then
+    oc_hotcfg__die "v5_runtime_atomic_switch_symlink: 目标路径逃逸 releases_root ($target_real 不直接位于 $root_real 下)"
+    return 1
+  fi
+  if [[ ! "$target_base" =~ ^rel-[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || [[ "$target_base" == *".."* ]]; then
+    oc_hotcfg__die "v5_runtime_atomic_switch_symlink: 非法 release 目录名(必须匹配 rel-*): $target_base"
+    return 1
+  fi
+  if [ -L "$root_real/$target_base" ] || [ ! -d "$root_real/$target_base" ]; then
+    oc_hotcfg__die "v5_runtime_atomic_switch_symlink: 规范路径非真实目录: $root_real/$target_base"
+    return 1
+  fi
+
+  local link_path="$root_real/$OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME"
+  local prev_link_path="$root_real/$OC_HOTCFG_RUNTIME_PREV_LINK_NAME"
+  local old_target="" tmp_prev tmp_cur
+  if [ -L "$link_path" ]; then
+    old_target="$(readlink -- "$link_path" 2>/dev/null || true)"
+  fi
+
+  # Atomically record previous valid target before flipping runtime-current (skip self-flip).
+  if [ -n "$old_target" ] && [ "$old_target" != "$target_base" ] \
+     && [[ "$old_target" =~ ^rel-[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [[ "$old_target" != *".."* ]] \
+     && [ -d "$root_real/$old_target" ] && [ ! -L "$root_real/$old_target" ]; then
+    tmp_prev="$root_real/.${OC_HOTCFG_RUNTIME_PREV_LINK_NAME}.$$.$RANDOM"
+    rm -f -- "$tmp_prev"
+    ln -s -- "$old_target" "$tmp_prev" || { rm -f -- "$tmp_prev"; return 1; }
+    mv -Tf -- "$tmp_prev" "$prev_link_path" || { rm -f -- "$tmp_prev"; return 1; }
+  fi
+
+  tmp_cur="$root_real/.${OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME}.$$.$RANDOM"
+  rm -f -- "$tmp_cur"
+  ln -s -- "$target_base" "$tmp_cur" || { rm -f -- "$tmp_cur"; return 1; }
+  mv -Tf -- "$tmp_cur" "$link_path" || { rm -f -- "$tmp_cur"; return 1; }
+  oc_hotcfg_fsync_path "$root_real" || return 1
+  oc_hotcfg__log "runtime-current 原子切换: ${old_target:-<none>} -> ${target_base} (@ $root_real)"
+  return 0
+}
+
+# P1 (OCV5-957): 快速回滚 runtime-current 到上一版本(或显式指定目标)。
+# 用法: v5_runtime_rollback_symlink <releases_root> [target_rel_dir]
+v5_runtime_rollback_symlink() {
+  local releases_root="${1:-}" explicit_target="${2:-}"
+  [ -n "$releases_root" ] && [ -d "$releases_root" ] \
+    || { oc_hotcfg__die "v5_runtime_rollback_symlink: releases_root 不存在: ${releases_root:-<empty>}"; return 1; }
+  if [ -n "$explicit_target" ]; then
+    v5_runtime_atomic_switch_symlink "$releases_root" "$explicit_target"
+    return $?
+  fi
+  local root_real prev_link prev_target
+  root_real="$(readlink -f -- "$releases_root")" || return 1
+  prev_link="$root_real/$OC_HOTCFG_RUNTIME_PREV_LINK_NAME"
+  [ -L "$prev_link" ] \
+    || { oc_hotcfg__die "v5_runtime_rollback_symlink: 无上一版本记录($prev_link 不存在)"; return 1; }
+  prev_target="$(readlink -- "$prev_link" 2>/dev/null || true)"
+  if [[ ! "$prev_target" =~ ^rel-[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || [[ "$prev_target" == *".."* ]]; then
+    oc_hotcfg__die "v5_runtime_rollback_symlink: 非法 runtime-previous 目标: ${prev_target:-<empty>}"
+    return 1
+  fi
+  v5_runtime_atomic_switch_symlink "$root_real" "$prev_target"
+}
+
+# P1 (OCV5-957): 读取并校验 runtime-current 指向的规范绝对路径。
+v5_runtime_read_current_symlink() {
+  local releases_root="${1:-$OC_HOTCFG_RELEASES_ROOT}"
+  [ -n "$releases_root" ] && [ -d "$releases_root" ] || return 1
+  local root_real cur_link cur_target
+  root_real="$(readlink -f -- "$releases_root")" || return 1
+  cur_link="$root_real/$OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME"
+  [ -L "$cur_link" ] || return 1
+  cur_target="$(readlink -- "$cur_link" 2>/dev/null || true)"
+  [[ "$cur_target" =~ ^rel-[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [[ "$cur_target" != *".."* ]] || return 1
+  [ -d "$root_real/$cur_target" ] && [ ! -L "$root_real/$cur_target" ] || return 1
+  printf '%s\n' "$root_real/$cur_target"
 }
 
 # ─────────────────────────── release 依赖缓存键(§3.1)───────────────────────────
@@ -1385,9 +1503,12 @@ oc_hotcfg_activate_saga() {
   oc_hotcfg_env_snapshot_tuple "$env_file" > "$snap"
   local old_current=""
   [ -L "$platform_root/current" ] && old_current="$(readlink "$platform_root/current" || true)"
+  local old_runtime_current=""
+  [ -L "$OC_HOTCFG_RELEASES_ROOT/$OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME" ] \
+    && old_runtime_current="$(readlink "$OC_HOTCFG_RELEASES_ROOT/$OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME" || true)"
 
   # 已完成阶段的进度旗标,回滚只逆做已生效者。这些是本函数的局部状态,rollback 闭包内引用。
-  local extra_done=0 env_done=0 current_done=0 commit_state=none
+  local extra_done=0 env_done=0 current_done=0 runtime_current_done=0 commit_state=none
   local lossless_writer_candidate=0 lossless_writer_may_have_served=0 lossless_writer_probe_rc=0
   # A capable master can accept v2 tapes. Arm conservatively even if the actual
   # runtime tuple later proves incapable; that only makes rollback stricter.
@@ -1459,6 +1580,14 @@ oc_hotcfg_activate_saga() {
       fi
       oc_hotcfg_fsync_path "$platform_root" || rb_failed=1
     fi
+    if [ "$runtime_current_done" = 1 ]; then
+      if [ -n "$old_runtime_current" ]; then
+        v5_runtime_atomic_switch_symlink "$OC_HOTCFG_RELEASES_ROOT" "$old_runtime_current" || rb_failed=1
+      else
+        rm -f "$OC_HOTCFG_RELEASES_ROOT/$OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME" 2>/dev/null || rb_failed=1
+        oc_hotcfg_fsync_path "$OC_HOTCFG_RELEASES_ROOT" || rb_failed=1
+      fi
+    fi
     _hotcfg_policy_owner || return 86
     if [ "$env_done" = 1 ]; then oc_hotcfg_env_restore_tuple "$env_file" "$snap" || rb_failed=1; fi
     _hotcfg_policy_owner || return 86
@@ -1528,6 +1657,13 @@ oc_hotcfg_activate_saga() {
     _hotcfg_policy_owner || return 86
     current_done=1 # Attempted, including rename-then-error.
     if ! oc_hotcfg_flip_current "$flip_rev" "$platform_root"; then _hotcfg_saga_failed current; return $?; fi
+  fi
+  # 4.5) 可选: 原子翻转 runtime-current 软链(OC_RUNTIME_SYMLINK_MOUNT=1 时启用)
+  if [ "${OC_RUNTIME_SYMLINK_MOUNT:-0}" = "1" ] && [ -n "$release" ]; then
+    _hotcfg_policy_owner || return 86
+    runtime_current_done=1
+    if ! v5_runtime_atomic_switch_symlink "$OC_HOTCFG_RELEASES_ROOT" "$release"; then
+      _hotcfg_saga_failed current; return $?; fi
   fi
   # 5) restart 新 master
   _hotcfg_policy_owner || return 86
@@ -1619,6 +1755,18 @@ oc_hotcfg_gc() {
     fi
     # (c) 当前 env tuple
     _hotcfg_protect "$(oc_hotcfg_env_get "$env_file" OC_RUNTIME_RELEASE)" "$(oc_hotcfg_env_get "$env_file" OC_PLATFORM_BUNDLE)"
+  fi
+  # (c2) runtime-current / runtime-previous 软链指向的 release 也纳入保护集
+  if [ -d "$OC_HOTCFG_RELEASES_ROOT" ]; then
+    local _rt_link _rt_target
+    for _rt_link in "$OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME" "$OC_HOTCFG_RUNTIME_PREV_LINK_NAME"; do
+      if [ -L "$OC_HOTCFG_RELEASES_ROOT/$_rt_link" ]; then
+        _rt_target="$(readlink -- "$OC_HOTCFG_RELEASES_ROOT/$_rt_link" 2>/dev/null || true)"
+        if [ -n "$_rt_target" ] && [ -d "$OC_HOTCFG_RELEASES_ROOT/$_rt_target" ]; then
+          _hotcfg_protect "$OC_HOTCFG_RELEASES_ROOT/$_rt_target" ""
+        fi
+      fi
+    done
   fi
 
   # (d) docker managed 容器 label —— 失败即放弃 GC。
