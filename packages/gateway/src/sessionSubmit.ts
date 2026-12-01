@@ -900,6 +900,7 @@ async function createAndRegisterSession(args: {
   if (!isEngineEnabled(engineId)) throw new EngineNotEnabledError(engineId)
   const runner = createEngine(engineId, {
     peerId: opts.peerId, sessionKey: opts.sessionKey, executionBackend,
+    ...(opts.executionAuthority ? { executionAuthority: opts.executionAuthority } : {}),
     systemHelpContextFile: systemHelpContextFile(host, opts.sessionKey),
     agentId: opts.agent.id, agentBaseDir: cwd, config: host.config, persona,
     identityCompat: opts.hermeticNoTools ? undefined : identity.context, model: executionModel,

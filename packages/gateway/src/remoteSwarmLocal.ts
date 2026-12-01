@@ -306,6 +306,7 @@ export function createGatewayRemoteSwarmExecutor(deps: {
             canonicalModel: lease.canonicalModel,
             engine: lease.engine,
             executionBackend: lease.executionBackend,
+            supportsVision: lease.turnModelAuthority.executionDescriptor.supportsVision,
             source: 'bridge_signed',
           },
           channel: 'swarm',

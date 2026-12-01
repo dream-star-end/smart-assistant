@@ -38,6 +38,8 @@ export async function readFailedStartSource(
       model: string | null
       agent_id: string
       messages: string | null
+      prior_failed_client_message_ids?: string[] | null
+      prior_zero_crashed_tapes?: Array<{ tapeId?: unknown; tapeSha256?: unknown }> | null
     }>(
       `WITH root AS (
          SELECT t.session_id,t.tape_id,t.agent_id,t.status,t.finalized_at,t.client_message_id,
@@ -63,7 +65,26 @@ export async function readFailedStartSource(
           ORDER BY d.attempt_no DESC,d.admitted_at DESC LIMIT 1
        )
        SELECT z.tape_id,z.tape_sha256,f.dispatch_id,f.model,f.agent_id,
-              CASE WHEN octet_length(cs.messages)<=65536 THEN cs.messages ELSE NULL END AS messages
+              CASE WHEN octet_length(cs.messages)<=65536 THEN cs.messages ELSE NULL END AS messages,
+              COALESCE((
+                SELECT array_agg(DISTINCT d3.client_message_id)
+                  FROM turn_dispatches d3
+                 WHERE d3.user_id=$4::bigint AND d3.session_id=$1
+                   AND d3.dispatch_id<>f.dispatch_id
+                   AND d3.status='terminal'
+                   AND d3.outcome IN ('crashed','executed_error','not_accepted')
+                   AND d3.model=f.model AND d3.agent_id=f.agent_id
+              ), ARRAY[]::text[]) AS prior_failed_client_message_ids,
+              COALESCE((
+                SELECT jsonb_agg(jsonb_build_object('tapeId', t5.tape_id, 'tapeSha256', t5.tape_sha256))
+                  FROM client_session_turn_tapes t5
+                 WHERE t5.session_id=$1 AND t5.user_id=$2
+                   AND t5.tape_id<>z.tape_id
+                   AND t5.status='crashed' AND t5.finalized_at IS NOT NULL
+                   AND ${zeroCounter('t5', 'inputTokens')} AND ${zeroCounter('t5', 'outputTokens')}
+                   AND ${zeroCounter('t5', 'cacheReadTokens')}
+                   AND ${zeroCounter('t5', 'cacheCreationTokens')}
+              ), '[]'::jsonb) AS prior_zero_crashed_tapes
          FROM zero z
          JOIN failed f ON TRUE
          JOIN client_sessions cs ON cs.id=z.session_id AND cs.user_id=$2
@@ -91,11 +112,16 @@ export async function readFailedStartSource(
              WHERE u.session_id=$1 AND u.user_id=$4::bigint
                AND (u.status<>'success' AND u.input_tokens=0 AND u.output_tokens=0
                  AND u.cache_read_tokens=0 AND u.cache_write_tokens=0) IS NOT TRUE)
-          -- Any other turn's dispatch, except this request or the same failed turn.
+          -- Any other turn's dispatch must be this request (not yet accepted), the same
+          -- failed turn, or an earlier zero-execution terminal failure on the exact same
+          -- (model, agent_id) route (zero usage & zero executed tapes already proven above).
           AND NOT EXISTS (SELECT 1 FROM turn_dispatches d2
              WHERE d2.user_id=$4::bigint AND d2.session_id=$1
-               AND (d2.dispatch_id=f.dispatch_id OR
-                 (d2.client_message_id=$5 AND d2.status='admitted' AND d2.accepted_at IS NULL)) IS NOT TRUE)`,
+               AND (d2.dispatch_id=f.dispatch_id
+                 OR (d2.client_message_id=$5 AND d2.status='admitted' AND d2.accepted_at IS NULL)
+                 OR (d2.status='terminal'
+                     AND d2.outcome IN ('crashed','executed_error','not_accepted')
+                     AND d2.model=f.model AND d2.agent_id=f.agent_id)) IS NOT TRUE)`,
       [sessionId, `c:${uid}`, tape.tapeId, uid, requestId],
     )
   ).rows[0]
@@ -107,27 +133,63 @@ export async function readFailedStartSource(
     return null
   }
   if (!Array.isArray(messages)) return null
+  const allowedTapeAnchors = new Map<string, string>([[tape.tapeId, row.tape_sha256]])
+  if (Array.isArray(row.prior_zero_crashed_tapes)) {
+    for (const entry of row.prior_zero_crashed_tapes) {
+      if (
+        entry &&
+        typeof entry === 'object' &&
+        typeof entry.tapeId === 'string' &&
+        typeof entry.tapeSha256 === 'string'
+      ) {
+        allowedTapeAnchors.set(entry.tapeId, entry.tapeSha256)
+      }
+    }
+  }
+  const allowedUserIds = new Set<string>([tape.clientMessageId, requestId])
+  if (Array.isArray(row.prior_failed_client_message_ids)) {
+    for (const id of row.prior_failed_client_message_ids) {
+      if (typeof id === 'string' && id.length > 0) allowedUserIds.add(id)
+    }
+  }
   for (const message of messages) {
     if (!message || typeof message !== 'object') return null
     const m = message as Record<string, unknown>
-    // This tape's own anchor row and the failed/current user rows are the only
-    // hot entries a zero-token first failure can legitimately leave behind.
-    if (m._turnTapeId === tape.tapeId && m._turnTapeSha256 === row.tape_sha256 &&
-        m._turnTapeComplete === true && m.role === 'assistant' && m._source === 'server' &&
-        typeof m.id === 'string' &&
-        (m._turnTapeRuntimeManifestSha256 === undefined ||
-          (typeof m._turnTapeRuntimeManifestSha256 === 'string' && /^[a-f0-9]{64}$/.test(m._turnTapeRuntimeManifestSha256))) &&
-        Object.keys(m).every(key => [
-          'id', 'ts', '_seq', 'role', '_source', '_orderSeq', '_turnTapeId',
-          '_turnTapeSha256', '_turnTapeComplete', '_turnTapeRecordCount',
-          '_turnTapeLogicalRecordCount', '_turnTapePhysicalRecordCount', '_turnTapeRuntimeManifestSha256',
-        ].includes(key))) continue
+    // Zero-token failed-start tape anchors and their corresponding user rows (plus the
+    // current request) are the only hot entries consecutive zero-token failures can leave.
+    if (
+      typeof m._turnTapeId === 'string' &&
+      allowedTapeAnchors.get(m._turnTapeId) === m._turnTapeSha256 &&
+      m._turnTapeComplete === true &&
+      m.role === 'assistant' &&
+      m._source === 'server' &&
+      typeof m.id === 'string' &&
+      (m._turnTapeRuntimeManifestSha256 === undefined ||
+        (typeof m._turnTapeRuntimeManifestSha256 === 'string' &&
+          /^[a-f0-9]{64}$/.test(m._turnTapeRuntimeManifestSha256))) &&
+      Object.keys(m).every((key) =>
+        [
+          'id',
+          'ts',
+          '_seq',
+          'role',
+          '_source',
+          '_orderSeq',
+          '_turnTapeId',
+          '_turnTapeSha256',
+          '_turnTapeComplete',
+          '_turnTapeRecordCount',
+          '_turnTapeLogicalRecordCount',
+          '_turnTapePhysicalRecordCount',
+          '_turnTapeRuntimeManifestSha256',
+        ].includes(key),
+      )
+    )
+      continue
     if (
       m.role === 'user' &&
-      (m.id === tape.clientMessageId ||
-        m._clientMessageId === tape.clientMessageId ||
-        m.id === requestId ||
-        m._clientMessageId === requestId)
+      ((typeof m.id === 'string' && allowedUserIds.has(m.id)) ||
+        (typeof m._clientMessageId === 'string' && allowedUserIds.has(m._clientMessageId)))
     )
       continue
     return null

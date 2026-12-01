@@ -200,6 +200,7 @@ export interface EngineAuthorityOverride {
   readonly executionBackend?: RemoteExecutionBackend
   readonly engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity'
   readonly canonicalModel: string
+  readonly supportsVision?: boolean
   /** 诊断/审计用(不参与判定)。 */
   readonly source?: 'bridge_signed' | 'local_catalog'
 }

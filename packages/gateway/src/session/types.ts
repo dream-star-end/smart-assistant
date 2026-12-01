@@ -146,6 +146,7 @@ export interface SessionExecutionAuthority {
   executionBackend?: RemoteExecutionBackend
   canonicalModel: string
   engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity'
+  supportsVision?: boolean
   source?: 'bridge_signed' | 'local_catalog'
 }
 

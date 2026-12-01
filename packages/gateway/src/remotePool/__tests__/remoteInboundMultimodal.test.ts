@@ -209,6 +209,20 @@ test('OCV5-893 B1: RemoteEngineAdapter advertises native multimodalInput for vis
   )
   assert.equal(visionAdapter.capabilities.multimodalInput, 'native')
 
+  const visionByAuthorityField = new RemoteEngineAdapter(
+    {
+      ...baseOpts,
+      executionAuthority: {
+        canonicalModel: binding.canonicalModel,
+        engine: 'antigravity',
+        supportsVision: true,
+        source: 'bridge_signed',
+      },
+    },
+    laneOpts,
+  )
+  assert.equal(visionByAuthorityField.capabilities.multimodalInput, 'native')
+
   const textOnlyAdapter = new RemoteEngineAdapter(
     {
       ...baseOpts,

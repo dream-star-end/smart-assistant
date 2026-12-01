@@ -798,6 +798,14 @@ export function buildHostSpawnProviderEnv(input: HostSpawnProviderEnvInput): Hos
 export interface SubprocessRunnerOpts {
   /** Only supplied from the verified bridge authority; never from local catalog or client fields. */
   executionBackend?: RemoteExecutionBackend
+  /** Verified execution authority override forwarded to adapters (e.g. RemoteEngineAdapter supportsVision). */
+  executionAuthority?: {
+    readonly executionBackend?: RemoteExecutionBackend
+    readonly engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity'
+    readonly canonicalModel: string
+    readonly supportsVision?: boolean
+    readonly source?: 'bridge_signed' | 'local_catalog'
+  }
   /** Trusted cc5-only transport. No user-selected URL, command or credentials. */
   cc5BridgePort?: import('./cc5BridgePort.js').Cc5BridgePort
   /** Actual chat peer; sessionId below may be a delegated repository parent. */

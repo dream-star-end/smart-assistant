@@ -134,6 +134,7 @@ function buildGetOrCreateSessionArgs(opts: {
           executionAuthority: {
             canonicalModel: turnAuthority.canonicalModel,
             engine: turnAuthority.engine,
+            supportsVision: turnAuthority.supportsVision,
             source: 'bridge_signed' as const,
             ...(turnAuthority.executionBackend
               ? { executionBackend: turnAuthority.executionBackend }

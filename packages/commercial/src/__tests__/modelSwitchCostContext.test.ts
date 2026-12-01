@@ -292,3 +292,96 @@ test('a changed failed-attempt identity changes the fingerprint a quote was sign
   )
   assert.notEqual(first.fingerprint, second.fingerprint)
 })
+
+test('consecutive zero-token failed starts on the same model continue without triggering model switch confirmation (OCV5-970)', async () => {
+  let capturedSql = ''
+  const db = {
+    query: async (sql: string) => {
+      if (sql.includes('model-switch-failed-start')) {
+        capturedSql = sql
+        return {
+          rows: [
+            {
+              dispatch_id: 'd-2',
+              tape_sha256: '9',
+              model: 'antigravity-gemini-4-neon-remote',
+              agent_id: 'main',
+              prior_failed_client_message_ids: ['msg-0-seal-rejected'],
+              prior_zero_crashed_tapes: [{ tapeId: '8', tapeSha256: '8' }],
+              messages: JSON.stringify([
+                { role: 'user', id: 'msg-0-seal-rejected' },
+                { id: 'anchor-0', role: 'assistant', _source: 'server', _turnTapeId: '8', _turnTapeSha256: '8', _turnTapeComplete: true },
+                { role: 'user', id: 'msg-1' },
+                { id: 'anchor', role: 'assistant', _source: 'server', _turnTapeId: '9', _turnTapeSha256: '9', _turnTapeComplete: true },
+              ]),
+            },
+          ],
+        }
+      }
+      if (sql.includes('FROM client_sessions cs')) {
+        return {
+          rows: [
+            {
+              history_revision: '5',
+              timeline_generation: '1',
+              has_content: true,
+              deleted_at: null,
+              archived: false,
+            },
+          ],
+        }
+      }
+      if (sql.includes('FROM client_session_turn_tapes')) {
+        return {
+          rows: [
+            {
+              ...crashedFirstTurn,
+              usage: { ...crashedFirstTurn.usage, model: 'antigravity-gemini-4-neon-remote' },
+            },
+          ],
+        }
+      }
+      return { rows: [] }
+    },
+  } as unknown as Pool
+
+  const ctx = await readSwitchContext(db, '3', 'webmx4oqx0aahh4pa', 'm-recover-1', {
+    targetModel: 'antigravity-gemini-4-neon-remote',
+    targetAgent: 'main',
+  })
+  assert.equal(ctx.source, 'unchanged')
+  assert.equal(ctx.sourceModel, 'antigravity-gemini-4-neon-remote')
+  assert.equal(ctx.sourceAgent, 'main')
+  assert.match(capturedSql, /d2\.outcome IN \('crashed','executed_error','not_accepted'\)/)
+  assert.match(capturedSql, /d2\.model=f\.model AND d2\.agent_id=f\.agent_id/)
+
+  // Switching to a different model still requires confirmation (fail-closed)
+  const diffModelCtx = await readSwitchContext(db, '3', 'webmx4oqx0aahh4pa', 'm-recover-1', {
+    targetModel: 'gpt-6.2-astra',
+    targetAgent: 'main',
+  })
+  assert.equal(diffModelCtx.source, 'unknown')
+  assert.equal(diffModelCtx.sourceModel, null)
+})
+
+test('unknown hot user row not backed by a same-model failed dispatch still fails closed (OCV5-970)', async () => {
+  const ctx = await readSwitchContext(
+    failedDb([
+      {
+        ...failedRow,
+        prior_failed_client_message_ids: ['msg-0-known'],
+        messages: JSON.stringify([
+          { role: 'user', id: 'msg-unproven-stranger' },
+          { role: 'user', id: 'msg-1' },
+          { id: 'anchor', role: 'assistant', _source: 'server', _turnTapeId: '9', _turnTapeSha256: '9', _turnTapeComplete: true },
+        ]),
+      },
+    ]),
+    '765',
+    'own',
+    'req-next',
+    { targetModel: 'cheap', targetAgent: 'main' },
+  )
+  assert.equal(ctx.source, 'unknown')
+  assert.equal(ctx.sourceModel, null)
+})

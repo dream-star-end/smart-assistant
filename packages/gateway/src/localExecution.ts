@@ -400,6 +400,7 @@ export function localExecutionOverride(decision: LocalExecutionDecision | undefi
   executionAuthority?: {
     canonicalModel: string
     engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity'
+    supportsVision: boolean
     source: 'local_catalog'
   }
 } {
@@ -409,6 +410,7 @@ export function localExecutionOverride(decision: LocalExecutionDecision | undefi
     executionAuthority: {
       canonicalModel: decision.canonicalModel,
       engine: decision.engine,
+      supportsVision: decision.supportsVision,
       source: 'local_catalog',
     },
   }

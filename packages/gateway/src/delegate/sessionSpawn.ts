@@ -149,6 +149,7 @@ export function buildDelegateExecutionModelOverride(
         canonicalModel: routeBundle.remoteLaneLease.canonicalModel,
         engine: routeBundle.remoteLaneLease.engine,
         executionBackend: routeBundle.remoteLaneLease.executionBackend,
+        supportsVision: routeBundle.remoteLaneLease.turnModelAuthority.executionDescriptor.supportsVision,
         source: 'bridge_signed' as const,
       },
     }

@@ -436,6 +436,7 @@ describe('② flag 开 + catalog 可用 → engine/model 取投影', () => {
       executionAuthority: {
         canonicalModel: 'glm-5.2',
         engine: 'ccb',
+        supportsVision: false,
         source: 'local_catalog',
       },
     })

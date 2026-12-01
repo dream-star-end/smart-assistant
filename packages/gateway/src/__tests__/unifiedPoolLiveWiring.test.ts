@@ -1593,4 +1593,85 @@ describe('OCV5-915 P3-1: Dual-Pool Live Wiring, ES Proxy Facade & CreditBudgetGu
     assert.equal(summary?.assistantText, 'remote-after-shutdown')
     assert.equal(base.submitCount, 1)
   })
+
+  it('OCV5-970: remote_pool wrapper honors per-turn signed modelAuthority.executionDescriptor.supportsVision for image turns (and still fails closed when false)', async () => {
+    // Reproduces the exact selfhost regression where a remote adapter starts with
+    // multimodalInput='text-only' (e.g. before model switch or missing initial authority),
+    // yet receives a vision-capable per-turn signed descriptor with an image block.
+    const base = new DuckTypedLiveAdapter(
+      {
+        engineId: 'antigravity',
+        model: 'antigravity-gemini-4-neon-remote',
+        capabilities: { multimodalInput: 'text-only', permissionModel: 'native' },
+      },
+      async () => ({
+        usage: { cost: 0, inputTokens: 20, outputTokens: 10, cacheReadTokens: 0, cacheCreationTokens: 0, totalTokens: 30 },
+        assistantText: 'remote-vision-ok',
+        thinkingText: '',
+        assistantSegments: [],
+        thinkingSegments: [],
+        tools: [],
+        runtimeEvents: [],
+        stopReason: 'end_turn',
+        numTurns: 1,
+        isError: false,
+        staleResumeId: false,
+        phantomSignals: { apiState: 'called', skipReason: null },
+      }),
+    )
+    const wrapped = wrapEngineWithUnifiedPoolDriver(base, {
+      engineId: 'antigravity',
+      poolKind: 'remote_pool',
+      opts: makeCreateOpts({ model: 'antigravity-gemini-4-neon-remote' }),
+    })
+
+    const visionAuthority = {
+      authorityEnvelope: 'env-test',
+      leaseEnvelope: 'lease-test',
+      executionDescriptor: {
+        canonicalModel: 'antigravity-gemini-4-neon-remote',
+        contextWindow: 1048576,
+        capabilityZero: false,
+        supportsThinking: true,
+        supportsVision: true,
+        supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+      },
+    }
+
+    const okRun = wrapped.submitTurn({
+      input: [
+        { type: 'text', text: '继续' },
+        { type: 'image', path: '/home/agent/.openclaude/uploads/test.png', mimeType: 'image/png' },
+      ],
+      modelAuthority: visionAuthority,
+      requestId: 'req_ocv5_970_remote_vision_ok',
+      turnKey: FIXED_TURN_KEY,
+      onEvent: () => {},
+      sessionTotals: { totalCostUSD: 0, turns: 0 },
+      toolUseIdToName: new Map(),
+    })
+    await okRun.submitted
+    const okSummary = await okRun.summary
+    assert.equal(okSummary?.assistantText, 'remote-vision-ok')
+    assert.equal(base.submitCount, 1)
+
+    // Flipping per-turn descriptor supportsVision to false must immediately fail closed again.
+    const rejectRun = wrapped.submitTurn({
+      input: [
+        { type: 'text', text: 'image on non-vision model' },
+        { type: 'image', path: '/home/agent/.openclaude/uploads/test.png', mimeType: 'image/png' },
+      ],
+      modelAuthority: {
+        ...visionAuthority,
+        executionDescriptor: { ...visionAuthority.executionDescriptor, supportsVision: false },
+      },
+      requestId: 'req_ocv5_970_remote_vision_reject',
+      turnKey: FIXED_TURN_KEY,
+      onEvent: () => {},
+      sessionTotals: { totalCostUSD: 0, turns: 0 },
+      toolUseIdToName: new Map(),
+    })
+    await assert.rejects(rejectRun.submitted, /CAPABILITY_UNSATISFIED:vision_unsupported/)
+    assert.equal(base.submitCount, 1)
+  })
 })
