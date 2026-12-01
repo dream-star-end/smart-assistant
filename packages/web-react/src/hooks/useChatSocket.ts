@@ -6,7 +6,7 @@ import { reportClientFriction } from "../lib/clientFriction";
 import type { ChatMessage, ChatSession } from "../lib/chat/model";
 import { isLiveUnitsPage } from "../lib/chat/liveUnitsHydrate";
 import { isPermanentJournalError } from "../lib/chat/pure";
-import { ChatSocket, type ChatSnapshot, type DispatchStatus } from "../lib/chat/socket";
+import { ChatSocket, type ChatSnapshot, type DispatchStatus, type QueuedSteerClaimHandle } from "../lib/chat/socket";
 import { DeferredPayloadQueue } from "../lib/chat/deferredPayloadQueue";
 import type { TapePayloadExpectation } from "../lib/chat/tapePayload";
 import type { InboundMessage, MediaJobWire, RepoBindErrorWire, RepoStatusWire } from "../lib/chat/frames";
@@ -31,24 +31,18 @@ export function isArchiveHistoryRevisionCompatible(
     pageRevision === currentRevision;
 }
 
-/**
- * 会话写盘签名（debounce 去重，避免无谓 IDB 写）：消息条数 + 末条多维度（文本/工具输出/
- * partialJson 长度、完成标记、状态）+ 游标 + 时间戳。覆盖流式期最常变的「末条」增长
- * （含 Bash tail / 工具输出）。中段旧消息的罕见变更不进签名 —— 兜底靠 pagehide/隐藏时
- * 的全量 flush（无条件落盘）与 isFinal 立即写。
- */
+/** 会话写盘签名（debounce 去重，覆盖条数、末条多维状态、游标、时间戳与标题/选模/暂停态）。 */
+function lastMessagePersistSig(last: ChatMessage | undefined): string {
+  if (!last) return "";
+  return `${last.text?.length ?? 0}/${last.output?.length ?? 0}/${last.partialJson?.length ?? 0}/${last._completed ? 1 : 0}/${last.status ?? ""}/${last._resolved ? 1 : 0}/${last._controlPending ? 1 : 0}/${last._behavior ?? ""}/${last._steerPendingKey ?? ""}`;
+}
 function persistSignature(s: StoredSession): string {
-  const last = s.messages[s.messages.length - 1];
-  const lastSig = last
-    ? `${last.text?.length ?? 0}/${last.output?.length ?? 0}/${last.partialJson?.length ?? 0}/${last._completed ? 1 : 0}/${last.status ?? ""}/${last._resolved ? 1 : 0}/${last._controlPending ? 1 : 0}/${last._behavior ?? ""}`
-    : "";
-  // title 计入:rename 是纯元数据变更,漏掉它 IndexedDB 永远存旧标题(reload 即回退)。
-  // _selectedModelId 同理:会话级模型选择也是纯元数据变更,漏掉则选完不发消息时 reload 即回退。
+  const lastSig = lastMessagePersistSig(s.messages[s.messages.length - 1]);
   const inflightSig = s._sendingInFlight
     ? `1/${s._turnStartedAt ?? 0}/${s._lastFrameAt ?? 0}`
     : "0";
   const recoveryDecisionSig = Object.keys(s._automaticRecoveryDecisions ?? {}).sort().join(",");
-  return `${s.messages.length}:${lastSig}:${s._lastFrameSeq ?? 0}:${s._maxSeq ?? 0}:${s.updatedAt ?? s.lastAt}:${s.title}:${s.agentId}:${s._selectedModelId ?? ""}:${inflightSig}:${s._trackerResetAt ?? 0}:${s._trackerResetServerTs ?? 0}:${s._localTeardownAt ?? 0}:${s._agentSwitchedAt ?? 0}:${recoveryDecisionSig}`;
+  return `${s.messages.length}:${lastSig}:${s._lastFrameSeq ?? 0}:${s._maxSeq ?? 0}:${s.updatedAt ?? s.lastAt}:${s.title}:${s.agentId}:${s._selectedModelId ?? ""}:${inflightSig}:${s._dispatchPaused ? 1 : 0}:${s._trackerResetAt ?? 0}:${s._trackerResetServerTs ?? 0}:${s._localTeardownAt ?? 0}:${s._agentSwitchedAt ?? 0}:${recoveryDecisionSig}`;
 }
 
 /**
@@ -128,6 +122,8 @@ export type UseChatSocket = {
   editQueuedMessage: (sessId: string, msgId: string) => string | undefined;
   /** 排队中的消息直接删掉，不发了。 */
   discardQueuedMessage: (sessId: string, msgId: string) => boolean;
+  /** 原子认领排队消息用于蜂群看板转投，防止回合收尾发送泵双发。 */
+  claimQueuedSteer: (sessId: string, msgId: string) => QueuedSteerClaimHandle | null;
   /** 停掉当前轮，马上发送这条已排队的消息。 */
   sendQueuedNow: (sessId: string, msgId: string) => void;
   /** 告知当前选中会话（S1 对账无条件优先拉它）。*/
@@ -341,7 +337,7 @@ export function useChatSocket(opts: {
 
   // 持久存储（按 user 命名空间）+ 立即落盘句柄 + 写盘签名（防无谓 IDB 写）。
   const storeRef = useRef<SessionStore | null>(null);
-  const persistRef = useRef<(sessId: string) => void>(() => {});
+  const persistRef = useRef<(sessId: string) => unknown>(() => {});
   const sigRef = useRef<Map<string, string>>(new Map());
   // IndexedDB 注水是否完成：持久启用时，connect 须等注水完成，否则首个 hello 不带恢复的
   // 断点续传游标（restored 会话无法 auto-resume，要等下次重连才补）。
@@ -592,10 +588,15 @@ export function useChatSocket(opts: {
         if (!store) throw new Error("session store unavailable");
         await store.putPendingDispatch(sessId, item);
       },
-      deletePendingDispatch: async (sessId, msgId) => {
+      claimPendingDispatch: async (sessId, item, opts) => {
+        const store = storeRef.current;
+        if (!store) throw new Error("session store unavailable");
+        return store.claimPendingDispatch(sessId, item, opts);
+      },
+      deletePendingDispatch: async (sessId, msgId, deleteOpts) => {
         const store = storeRef.current;
         if (!store) return;
-        await store.deletePendingDispatch(sessId, msgId);
+        await store.deletePendingDispatch(sessId, msgId, deleteOpts);
       },
       persistPendingControl: async (item) => {
         const store = storeRef.current;
@@ -627,7 +628,7 @@ export function useChatSocket(opts: {
     if (!stored) return;
     sigRef.current.set(sessId, persistSignature(stored));
     socket.markPersisted(sessId);
-    void store.putSession(stored);
+    return store.putSession(stored);
   };
   // 生命周期：enabled 时 start（绑事件）；卸载/禁用时 stop（解绑 + 关 ws）。
   useEffect(() => {
@@ -834,18 +835,10 @@ export function useChatSocket(opts: {
     (p) => socket.continueInterruptedTurn(p),
     [socket],
   );
-  const editQueuedMessage = useCallback<UseChatSocket["editQueuedMessage"]>(
-    (sessId, msgId) => socket.editQueuedMessage(sessId, msgId),
-    [socket],
-  );
-  const discardQueuedMessage = useCallback<UseChatSocket["discardQueuedMessage"]>(
-    (sessId, msgId) => socket.discardQueuedMessage(sessId, msgId),
-    [socket],
-  );
-  const sendQueuedNow = useCallback<UseChatSocket["sendQueuedNow"]>(
-    (sessId, msgId) => socket.sendQueuedNow(sessId, msgId),
-    [socket],
-  );
+  const editQueuedMessage = useCallback<UseChatSocket["editQueuedMessage"]>((sessId, msgId) => socket.editQueuedMessage(sessId, msgId), [socket]);
+  const discardQueuedMessage = useCallback<UseChatSocket["discardQueuedMessage"]>((sessId, msgId) => socket.discardQueuedMessage(sessId, msgId), [socket]);
+  const claimQueuedSteer = useCallback<UseChatSocket["claimQueuedSteer"]>((sessId, msgId) => socket.claimQueuedSteer(sessId, msgId), [socket]);
+  const sendQueuedNow = useCallback<UseChatSocket["sendQueuedNow"]>((sessId, msgId) => socket.sendQueuedNow(sessId, msgId), [socket]);
   const setActiveSession = useCallback((sessId: string | undefined) => socket.setActiveSession(sessId), [socket]);
   const setGoalState = useCallback<UseChatSocket["setGoalState"]>(
     (sessId, goal) => socket.setGoalState(sessId, goal),
@@ -1199,9 +1192,7 @@ export function useChatSocket(opts: {
       stop,
       retryMessage,
       continueInterruptedTurn,
-      editQueuedMessage,
-      discardQueuedMessage,
-      sendQueuedNow,
+      editQueuedMessage, discardQueuedMessage, claimQueuedSteer, sendQueuedNow,
       setActiveSession,
       setGoalState,
       getTransientNotice,
@@ -1243,9 +1234,7 @@ export function useChatSocket(opts: {
       stop,
       retryMessage,
       continueInterruptedTurn,
-      editQueuedMessage,
-      discardQueuedMessage,
-      sendQueuedNow,
+      editQueuedMessage, discardQueuedMessage, claimQueuedSteer, sendQueuedNow,
       setActiveSession,
       setGoalState,
       getTransientNotice,

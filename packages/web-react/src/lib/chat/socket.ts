@@ -25,7 +25,6 @@ import {
   type PendingControlItem,
   reconcileOrphanControlPending,
 } from "./controlReceipts";
-import { confirmDispatchDelivery } from "./deliveryConfirm";
 import type { OutboundSessionCompactResultWire, OutboundWire } from "./frames";
 import {
   type ChatMessage,
@@ -40,7 +39,6 @@ import {
   type ChatStatusClass,
   type EmptyTurnDecision,
   frameSeqKey,
-  isSystemCallbackClientMessageId,
   onopenSetInitialStatus,
   SYNC_DEBOUNCE_MS,
 } from "./pure";
@@ -94,20 +92,16 @@ import {
   resetOwnerLocalRowsInSession,
   resyncSwarmUnitsForSession,
 } from "./socket/liveUnitsHydration";
+import { createSocketFrameEffects, dispatchOutboundFrame } from "./socket/outboundFramePump";
 import {
-  createSocketFrameEffects,
-  dispatchOutboundFrame,
-} from "./socket/outboundFramePump";
-import {
-  dispatchInboundPayload,
-  editQueuedMessageInSession,
-  ensureGenPlaceholderRow,
-  ensureServerSessionOnceFlow,
-  retryUserMessageFlow,
-  type SendMessageParams,
-  sendQueuedMessageNow,
-  sendUserMessageFlow,
+  claimQueuedMessageForSteer, dispatchInboundPayload, editQueuedMessageInSession, ensureGenPlaceholderRow,
+  ensureServerSessionOnceFlow, retryUserMessageFlow, type SendMessageParams, sendQueuedMessageNow, sendUserMessageFlow,
 } from "./socket/outboundSendAndRetry";
+import {
+  clearPendingDispatchForSocket,
+  confirmDispatchAdmissionForSocket,
+  finishDispatchForSocket,
+} from "./socket/steerDispatchOwnership";
 import {
   discardDeferredTerminalErrorInSocket,
   materializePendingRecoveryErrorInSocket,
@@ -169,6 +163,7 @@ import {
   type OfflineItem,
   type PendingPingState,
   type PendingRecoveryErrorEntry,
+  type QueuedSteerClaimHandle,
   RECOVERY_ADOPTION_GRACE_MS,
   RECOVERY_DECISION_GRACE_MS,
   type ServerMessagesArchive,
@@ -208,6 +203,7 @@ export type {
   DispatchStatus,
   InterruptedContinuationTarget,
   OfflineItem,
+  QueuedSteerClaimHandle,
 };
 
 export class ChatSocket implements SocketCtx {
@@ -283,6 +279,7 @@ export class ChatSocket implements SocketCtx {
 
   offlineQueue: OfflineItem[] = [];
   readonly dispatchSlots = new Map<string, string>();
+  readonly claimedSteerDispatches = new Map<string, import("./socket/types").ClaimedQueuedSteer>();
   dispatchPumpScheduled = false;
   relayReady = false;
   masterOwnsAutomaticRecovery = false;
@@ -664,21 +661,12 @@ export class ChatSocket implements SocketCtx {
     if (this.statusCls === "connecting") this.setStatus("连接中…", "connecting");
   }
 
-  clearPendingDispatch(sessId: string, clientMessageId: string): boolean {
-    const index = this.offlineQueue.findIndex(
-      (item) => item.sessId === sessId && item.msgId === clientMessageId,
-    );
-    if (index < 0) return false;
-    this.offlineQueue.splice(index, 1);
-    this.maybePromoteToConnected();
-    const durableClear = this.deps.deletePendingDispatch?.(sessId, clientMessageId);
-    if (durableClear) {
-      void durableClear.catch((err) => {
-        void err;
-      });
-    }
-    this.deps.persistSession?.(sessId);
-    return true;
+  clearPendingDispatch(
+    sessId: string,
+    clientMessageId: string,
+    opts?: { attempt?: number; idempotencyKey?: string; terminal?: boolean },
+  ): boolean {
+    return clearPendingDispatchForSocket(this, sessId, clientMessageId, opts);
   }
 
   beginTurn(
@@ -703,48 +691,17 @@ export class ChatSocket implements SocketCtx {
     sess._lastFinaledAt = 0;
   }
 
-  confirmDispatchAdmission(sessId: string, clientMessageId: string, accepted = true): boolean {
-    const sess = this.sessions.get(sessId);
-    if (!sess) return false;
-    const pending = this.offlineQueue.find(
-      (item) => item.sessId === sessId && item.msgId === clientMessageId,
-    );
-    const systemCallback =
-      !sess._sendingInFlight && isSystemCallbackClientMessageId(clientMessageId);
-    const ownsTurn =
-      sess._activeClientMessageId === clientMessageId || pending !== undefined || systemCallback;
-    if (!ownsTurn) return false;
-    if (sess._stopSettlement?.clientMessageId === clientMessageId) return true;
-    if (sess._deferredTerminalErrorClientMessageId === clientMessageId) return true;
-
-    let changed = pending !== undefined || this.dispatchSlots.get(sessId) !== clientMessageId;
-    this.clearPendingDispatch(sessId, clientMessageId);
-    this.dispatchSlots.set(sessId, clientMessageId);
-    const user = sess.messages.find(
-      (message) => message.role === "user" && message.id === clientMessageId,
-    );
-    changed = confirmDispatchDelivery(sess, clientMessageId, accepted) || changed;
-    if (
-      user?._routing?.modelSwitchId &&
-      sess._preparedModelSwitch?.id === user._routing.modelSwitchId
-    ) {
-      sess._preparedModelSwitch = undefined;
-      changed = true;
-    }
-    if (!sess._sendingInFlight) {
-      changed = true;
-      this.beginTurn(sess, clientMessageId, pending?.payload.agentId);
-    }
-    this.clearTransientNotice(sess.id);
-    if (changed) this.scheduleNotify();
-    return true;
+  confirmDispatchAdmission(
+    sessId: string,
+    clientMessageId: string,
+    accepted = true,
+    ackIdempotencyKey?: string,
+  ): boolean {
+    return confirmDispatchAdmissionForSocket(this, sessId, clientMessageId, accepted, ackIdempotencyKey);
   }
 
-  finishDispatch(sessId: string, clientMessageId: string | undefined): void {
-    if (!clientMessageId) return;
-    this.clearPendingDispatch(sessId, clientMessageId);
-    if (this.dispatchSlots.get(sessId) === clientMessageId) this.dispatchSlots.delete(sessId);
-    this.kickDispatchPump();
+  finishDispatch(sessId: string, clientMessageId: string | undefined, ackIdempotencyKey?: string): void {
+    finishDispatchForSocket(this, sessId, clientMessageId, ackIdempotencyKey);
   }
 
   clearLiveJournalDegraded(sess: ChatSession): void {
@@ -1283,11 +1240,12 @@ export class ChatSocket implements SocketCtx {
   editQueuedMessage(sessId: string, msgId: string): string | undefined {
     return editQueuedMessageInSession(this, sessId, msgId);
   }
-
   discardQueuedMessage(sessId: string, msgId: string): boolean {
     return this.editQueuedMessage(sessId, msgId) !== undefined;
   }
-
+  claimQueuedSteer(sessId: string, msgId: string): QueuedSteerClaimHandle | null {
+    return claimQueuedMessageForSteer(this, sessId, msgId);
+  }
   sendQueuedNow(sessId: string, msgId: string): void {
     sendQueuedMessageNow(this, sessId, msgId);
   }

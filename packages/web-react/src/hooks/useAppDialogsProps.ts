@@ -33,6 +33,9 @@ export type AppDialogsPropsInput = Pick<
   gated: boolean;
   openSites: (slug?: string | null) => void;
   swarmUi: ReturnType<typeof useSwarmBoard>;
+  swarmSupported: boolean;
+  swarmMode: boolean;
+  toggleSwarmMode: () => void;
   handleCompactSession: () => Promise<void>;
 };
 
@@ -103,7 +106,8 @@ function buildOverlayDialogFields(
 export function buildAppDialogsProps(input: AppDialogsPropsInput): AppDialogsProps {
   const {
     overlays, projectOverlays, modelCollab, chatProjects, sessionList, navActions,
-    palette, chatGptProxyEnabled, gated, openSites, swarmUi, handleCompactSession,
+    palette, chatGptProxyEnabled, gated, openSites, swarmUi,
+    swarmSupported, swarmMode, toggleSwarmMode, handleCompactSession,
     ...rest
   } = input;
   const latestCard = swarmUi.latestCard;
@@ -137,7 +141,9 @@ export function buildAppDialogsProps(input: AppDialogsPropsInput): AppDialogsPro
     paletteSearchAssets: palette.paletteSearchAssets,
     paletteSearchMessages: palette.paletteSearchMessages,
     paletteUserId: palette.paletteUserId,
-    onToggleSwarm: latestCard
+    onToggleSwarm: !rest.demo && swarmSupported ? toggleSwarmMode : undefined,
+    swarmModeActive: swarmMode,
+    onOpenSwarmBoard: latestCard
       ? () =>
           swarmUi.openBoard({
             snapshot: latestCard.snapshot,

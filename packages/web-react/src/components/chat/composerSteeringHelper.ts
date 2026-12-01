@@ -257,9 +257,28 @@ export function availableSlashCommands(opts: {
     );
   }
   if (opts.swarmSupported) {
-    list.push({ cmd: "/swarm", label: "/swarm", desc: "以蜂群多智能体协作执行本轮" });
+    list.push(
+      { cmd: "/swarm", label: "/swarm", desc: "以蜂群多智能体协作执行本轮" },
+      { cmd: "/swarm-playbook", label: "/swarm-playbook", desc: "选择蜂群高阶剧本模板（并行实现/科研深审等）" },
+    );
   }
   return list;
+}
+
+/**
+ * 定位 `/swarm-playbook <id> [请填写...]` 首行的占位符区间，
+ * 以便点选剧本填入后自动选中占位符、用户可直接键入覆盖。
+ */
+export function findPlaybookPlaceholderRange(draft: string): readonly [number, number] | null {
+  const firstNl = draft.indexOf("\n");
+  const firstLine = firstNl >= 0 ? draft.slice(0, firstNl) : draft;
+  const match = /\[请填写[^\]]*\]/.exec(firstLine) ?? /^\/swarm-playbook\s+\S+\s+(\[[^\]]+\])/.exec(firstLine);
+  if (!match) return null;
+  if (match[1]) {
+    const start = firstLine.indexOf(match[1]);
+    return start >= 0 ? [start, start + match[1].length] : null;
+  }
+  return [match.index, match.index + match[0].length];
 }
 
 export function mediaKindOf(mime: string): MediaRef["kind"] {

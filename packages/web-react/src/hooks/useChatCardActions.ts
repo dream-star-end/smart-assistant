@@ -71,6 +71,8 @@ export type ChatCardActionsInput = {
   openPane: (tab?: PaneTab | undefined, message?: ToolLike | null | undefined, liveBrowser?: LiveBrowserHandoffRequest | undefined) => void;
   openSettings: (section?: SettingsDestinationSection) => void;
   onOpenSwarmBoard?: ToolCardActions["onOpenSwarmBoard"];
+  swarmMode?: boolean;
+  onExitSwarmMode?: () => void;
   regenerate: () => Promise<void>;
   send: (text: string, media?: { url?: string | undefined; base64?: string | undefined; mimeType?: string | undefined; filename?: string | undefined; hidden?: boolean | undefined; localSrc?: string | undefined; kind: "image" | "audio" | "video" | "file"; }[] | undefined, imageEdit?: { mode?: "annotated" | "outpaint" | undefined; maskIndex?: number | undefined; targetAspect?: "16:9" | "4:3" | "9:16" | "3:4" | "1:1" | undefined; clientJobId: string; sourceIndex: number; guideIndex: number; width: number; height: number; } | undefined, displayText?: string | undefined, replyTo?: { text: string; messageId: string; role: "user" | "assistant"; } | undefined, target?: { sessionId: string; projectId?: string | null | undefined; } | undefined) => Promise<unknown>;
   sendImplicitRatingRef: React.RefObject<((target: ImplicitTarget, opts: { reason: ImplicitReason; }) => void) | null>;
@@ -93,6 +95,49 @@ export type ChatCardActionsInput = {
   toast: ToastFn;
 };
 
+function reportFirstTextPaintFriction(
+  input: Parameters<NonNullable<CardCallbacks["onFirstTextPaint"]>>[0],
+  token: string | undefined,
+): void {
+  const wasHidden = input.wasHidden ?? input.backgroundAtFrame;
+  reportClientFriction(
+    {
+      surface: "webchat",
+      stage: "first_text_paint",
+      code: wasHidden ? "FIRST_TEXT_PAINT_AFTER_BACKGROUND" : "FIRST_TEXT_PAINT",
+      outcome: "succeeded",
+      latencyMs: input.latencyMs,
+      traceId: input.traceId,
+      sessionId: input.sessionId,
+      path: input.visibilityPath ?? (wasHidden ? "hidden_at_frame" : "visible"),
+      reason: input.visibilityReason ?? (wasHidden ? "hidden_brief" : "hidden_0s"),
+    },
+    token,
+  );
+}
+
+function reportTimelineBlankFriction(
+  payload: Parameters<NonNullable<CardCallbacks["onTimelineBlank"]>>[0],
+  token: string | undefined,
+): void {
+  const snap = payload.report.snapshot;
+  reportClientFriction(
+    {
+      surface: "webchat",
+      stage: "timeline_paint",
+      code: `TIMELINE_BLANK_${payload.report.classification.toUpperCase()}`,
+      outcome: "failed",
+      attempts: snap.rowsMounted,
+      latencyMs: Math.max(0, Math.round(snap.distBottom)),
+      sessionId: payload.sessionId,
+    },
+    token,
+  );
+  if (typeof console !== "undefined") {
+    console.warn("[oc-timeline] blank viewport detected", payload.report.classification, snap);
+  }
+}
+
 export function useChatCardActions({
   activeId,
   agent,
@@ -113,6 +158,8 @@ export function useChatCardActions({
   openPane,
   openSettings,
   onOpenSwarmBoard,
+  swarmMode,
+  onExitSwarmMode,
   regenerate,
   send,
   sendImplicitRatingRef,
@@ -234,6 +281,8 @@ export function useChatCardActions({
       onOpenSkills: () => openManage("skills"),
       onOpenTasks: () => openManage("cron"),
       onOpenSwarmBoard,
+      swarmMode,
+      onExitSwarmMode,
       downloadLiteratureArtifact: (id: string) => api.downloadLiteratureArtifact(authRef.current, id),
       literatureArtifactMeta: (id: string) => api.literatureArtifactMeta(authRef.current, id),
       ...(verified ? {
@@ -273,7 +322,7 @@ export function useChatCardActions({
         },
       } : {}),
     };
-  }, [demo, systemActions, identity, cardAuth, authRef, openManage, setCollapsed, setBoardOpen, setBoardTicketId, communityBlogEnabled, openBlog, onOpenSwarmBoard]);
+  }, [demo, systemActions, identity, cardAuth, authRef, openManage, setCollapsed, setBoardOpen, setBoardTicketId, communityBlogEnabled, openBlog, onOpenSwarmBoard, swarmMode, onExitSwarmMode]);
 
   // 对话交互(```options 选择卡片等):点选即替用户发送。demo 不给发送能力(纯展示),
   // 但带上 reason 让交互块说清「演示模式仅供浏览」,而不是笼统的「此会话中不可交互」(misc-p3 D-08)。
@@ -403,42 +452,10 @@ export function useChatCardActions({
       onFeedback,
       onFirstTextPaint: demo
         ? undefined
-        : (input) => {
-            const wasHidden = input.wasHidden ?? input.backgroundAtFrame;
-            reportClientFriction({
-              surface: "webchat",
-              stage: "first_text_paint",
-              code: wasHidden
-                ? "FIRST_TEXT_PAINT_AFTER_BACKGROUND"
-                : "FIRST_TEXT_PAINT",
-              outcome: "succeeded",
-              latencyMs: input.latencyMs,
-              traceId: input.traceId,
-              sessionId: input.sessionId,
-              path: input.visibilityPath ?? (wasHidden ? "hidden_at_frame" : "visible"),
-              reason: input.visibilityReason ?? (wasHidden ? "hidden_brief" : "hidden_0s"),
-            }, authRef.current?.snapshot().token);
-          },
+        : (input) => reportFirstTextPaintFriction(input, authRef.current?.snapshot().token),
       onTimelineBlank: demo
         ? undefined
-        : ({ sessionId, report }) => {
-            // Bounded counters only; the full geometry stays in localStorage
-            // (`oc.timelineBlank.last`) / `window.__ocTimelineDump()` for the
-            // user to hand over when the blank shows up again.
-            const snap = report.snapshot;
-            reportClientFriction({
-              surface: "webchat",
-              stage: "timeline_paint",
-              code: `TIMELINE_BLANK_${report.classification.toUpperCase()}`,
-              outcome: "failed",
-              attempts: snap.rowsMounted,
-              latencyMs: Math.max(0, Math.round(snap.distBottom)),
-              sessionId,
-            }, authRef.current?.snapshot().token);
-            if (typeof console !== "undefined") {
-              console.warn("[oc-timeline] blank viewport detected", report.classification, snap);
-            }
-          },
+        : (payload) => reportTimelineBlankFriction(payload, authRef.current?.snapshot().token),
       onRetrySend: demo ? undefined : retrySend,
       onEditResend: editResend,
       onEditQueued: (m) => {

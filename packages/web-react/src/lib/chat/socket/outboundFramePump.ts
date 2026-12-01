@@ -261,7 +261,14 @@ function reconcileDeduplicatedTurnAck(ctx: SocketCtx, frame: AckWire): boolean {
     sess._activeClientMessageId === clientMessageId ||
     ctx.offlineQueue.some((item) => item.sessId === sessId && item.msgId === clientMessageId);
   if (!owns) return false;
-  ctx.finishDispatch(sessId, clientMessageId);
+  const hadQueuedBefore = ctx.offlineQueue.some(
+    (item) => item.sessId === sessId && item.msgId === clientMessageId,
+  );
+  ctx.finishDispatch(sessId, clientMessageId, frame.idempotencyKey);
+  const stillQueuedNewerRetry =
+    hadQueuedBefore &&
+    ctx.offlineQueue.some((item) => item.sessId === sessId && item.msgId === clientMessageId);
+  if (stillQueuedNewerRetry) return true;
   ctx.clearSendingState(sess);
   const user = sess.messages.find((m) => m.role === "user" && m.id === clientMessageId);
   if (user) user.status = "sent";
@@ -289,10 +296,15 @@ function handleOutboundAckFrame(ctx: SocketCtx, frame: AckWire): void {
     } else if (frame.cronOrigin) {
       adoptCronOriginTurnInSocket(ctx, frame.peer.id, frame.clientMessageId, frame.cronOrigin);
     }
-    ctx.confirmDispatchAdmission(frame.peer.id, frame.clientMessageId, frame.accepted === true);
+    ctx.confirmDispatchAdmission(
+      frame.peer.id,
+      frame.clientMessageId,
+      frame.accepted === true,
+      frame.idempotencyKey,
+    );
   }
   if (frame.accepted && !frame.admitted && frame.peer?.id && frame.clientMessageId) {
-    ctx.confirmDispatchAdmission(frame.peer.id, frame.clientMessageId);
+    ctx.confirmDispatchAdmission(frame.peer.id, frame.clientMessageId, true, frame.idempotencyKey);
   }
   if (frame.deduplicated) {
     const reconciled = reconcileDeduplicatedTurnAck(ctx, frame);

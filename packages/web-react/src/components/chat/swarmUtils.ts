@@ -9,7 +9,28 @@ import {
   type SwarmSnapshot,
 } from "@openclaude/protocol/browser";
 import { isSwarmActive } from "./swarmDetect";
+import {
+  type SwarmPostSemantic,
+  classifySwarmPost,
+  detectSwarmBriefPost,
+  detectSwarmP2PHandoff,
+  extractPendingKillTargets,
+  getPreservedDirtyWorktrees,
+  humanizeSwarmPostDisplay,
+  stripLeadingSwarmMentions,
+  swarmMemberVisualState as computeSwarmMemberVisualState,
+} from "./swarmPostMeta";
 export { collectSwarmCodeRanges };
+export {
+  classifySwarmPost,
+  detectSwarmBriefPost,
+  detectSwarmP2PHandoff,
+  extractPendingKillTargets,
+  getPreservedDirtyWorktrees,
+  humanizeSwarmPostDisplay,
+  stripLeadingSwarmMentions,
+  type SwarmPostSemantic,
+};
 export {
   extractSwarmSnapshotFromMessage,
   isSwarmActive,
@@ -266,30 +287,15 @@ export function summarizeSwarmTelemetry(members: readonly SwarmMemberSnapshot[])
   };
 }
 
-export type SwarmPostSemantic = {
-  kind: "done" | "stall" | "control_kill" | "steer";
-  label: string;
-  tone: "success" | "warning" | "danger" | "info";
-  calloutClass: string;
-};
-
-/** 识别讨论板帖子的一等语义标记（[done] / [stall] / [control:kill] / [steer]）。 */
-export function classifySwarmPost(post: SwarmBoardPost): SwarmPostSemantic | null {
-  const trimmed = post.text.trimStart();
-  if (trimmed.startsWith("[done]")) {
-    return { kind: "done", label: "阶段完结", tone: "success", calloutClass: "oc-callout oc-callout-success" };
-  }
-  if (trimmed.startsWith("[stall]")) {
-    return { kind: "stall", label: "停滞预警", tone: "warning", calloutClass: "oc-callout oc-callout-warning" };
-  }
-  if (trimmed.startsWith("[control:kill]")) {
-    return { kind: "control_kill", label: "成员回收", tone: "danger", calloutClass: "oc-callout oc-callout-danger" };
-  }
-  if (trimmed.startsWith("[steer]") || post.agent.toLowerCase().startsWith("user:")) {
-    return { kind: "steer", label: "人工指令", tone: "info", calloutClass: "oc-callout oc-callout-info" };
-  }
-  return null;
+export function swarmMemberVisualState(
+  member: SwarmMemberSnapshot,
+  phase: SwarmPhase,
+  stopRequested = false,
+) {
+  return computeSwarmMemberVisualState(member, phase, swarmStatusLabel(member.status), stopRequested);
 }
+
+const BACKTICK_MEMBER_RE = /成员\s+`([A-Za-z0-9][A-Za-z0-9._-]{0,63})`/;
 
 export type SwarmAlertSummary = {
   hasAlert: boolean;
@@ -300,6 +306,47 @@ export type SwarmAlertSummary = {
   summary: string;
 };
 
+function extractStallTargetWorkers(
+  post: SwarmBoardPost,
+  memberByName: ReadonlyMap<string, SwarmMemberSnapshot>,
+): string[] {
+  const direct = post.mentions
+    .map((m) => m.toLowerCase())
+    .filter((m) => m !== "all" && m !== "coordinator" && memberByName.has(m));
+  if (direct.length > 0) return direct;
+  const backtick = BACKTICK_MEMBER_RE.exec(post.text)?.[1]?.toLowerCase();
+  if (backtick && backtick !== "coordinator" && memberByName.has(backtick)) {
+    return [backtick];
+  }
+  return [];
+}
+
+function isStallOrMonitorPost(p: SwarmBoardPost): boolean {
+  const sem = classifySwarmPost(p);
+  if (sem?.kind === "stall" || sem?.kind === "control_kill") return true;
+  const al = p.agent.trim().toLowerCase();
+  return al === "gateway-monitor" || /^monitor(?:-\d+)?$/.test(al);
+}
+
+function formatSwarmAlertSummary(
+  failedMembers: readonly SwarmMemberSnapshot[],
+  unresolvedCount: number,
+  stallMember: string | null,
+): string {
+  if (failedMembers.length > 0 && unresolvedCount > 0) {
+    return `${failedMembers.length} 名成员异常 · ${unresolvedCount} 条停滞预警`;
+  }
+  if (failedMembers.length > 0) {
+    return failedMembers.length === 1
+      ? `@${failedMembers[0]!.name} 执行异常`
+      : `${failedMembers.length} 名成员执行异常`;
+  }
+  if (unresolvedCount > 0) {
+    return stallMember ? `@${stallMember} 停滞预警` : `${unresolvedCount} 条停滞预警`;
+  }
+  return "";
+}
+
 /** 聚合未解决的 `[stall]` 预警与 `failed` 异常成员，供抽屉顶栏与实时胶囊一键定位。 */
 export function detectSwarmAlerts(snapshot: SwarmSnapshot): SwarmAlertSummary {
   const failedMembers = snapshot.members.filter((m) => Boolean(m.failed));
@@ -307,7 +354,7 @@ export function detectSwarmAlerts(snapshot: SwarmSnapshot): SwarmAlertSummary {
   const memberByName = new Map(snapshot.members.map((m) => [m.name.toLowerCase(), m]));
   const latestNonStallByAgent = new Map<string, number>();
   for (const p of snapshot.posts) {
-    if (!p.text.trimStart().startsWith("[stall]")) {
+    if (!isStallOrMonitorPost(p)) {
       const k = p.agent.toLowerCase();
       latestNonStallByAgent.set(k, Math.max(latestNonStallByAgent.get(k) ?? 0, p.seq));
     }
@@ -315,22 +362,18 @@ export function detectSwarmAlerts(snapshot: SwarmSnapshot): SwarmAlertSummary {
   const unresolvedStalls: SwarmBoardPost[] = [];
   if (active) {
     for (const p of snapshot.posts) {
-      if (!p.text.trimStart().startsWith("[stall]")) continue;
-      const mentionedWorkers = p.mentions.filter(
-        (m) => m !== "all" && m !== "coordinator" && memberByName.has(m),
-      );
+      if (classifySwarmPost(p)?.kind !== "stall") continue;
+      const mentionedWorkers = extractStallTargetWorkers(p, memberByName);
       if (mentionedWorkers.length === 0) {
-        // 群级停滞：若之后尚未出现更新的非 stall 进展，视为仍未解决
         const hasNewerProgress = snapshot.posts.some(
-          (other) => other.seq > p.seq && !other.text.trimStart().startsWith("[stall]"),
+          (other) => other.seq > p.seq && !isStallOrMonitorPost(other),
         );
         if (!hasNewerProgress) unresolvedStalls.push(p);
       } else {
         const stillStalled = mentionedWorkers.some((name) => {
           const member = memberByName.get(name);
           if (!member || member.status === "killed") return false;
-          const latestSeq = latestNonStallByAgent.get(name) ?? 0;
-          return latestSeq <= p.seq;
+          return (latestNonStallByAgent.get(name) ?? 0) <= p.seq;
         });
         if (stillStalled) unresolvedStalls.push(p);
       }
@@ -339,31 +382,14 @@ export function detectSwarmAlerts(snapshot: SwarmSnapshot): SwarmAlertSummary {
 
   const latestStall = unresolvedStalls[unresolvedStalls.length - 1] ?? null;
   const firstFailed = failedMembers[0] ?? null;
-  const stallMember =
-    latestStall?.mentions.find((m) => m !== "all" && m !== "coordinator" && memberByName.has(m)) ?? null;
-  const primaryFocusMember = firstFailed?.name ?? stallMember ?? null;
-  const primaryFocusSeq = latestStall?.seq ?? firstFailed?.lastPostSeq ?? null;
-  const hasAlert = failedMembers.length > 0 || unresolvedStalls.length > 0;
-
-  let summary = "";
-  if (failedMembers.length > 0 && unresolvedStalls.length > 0) {
-    summary = `${failedMembers.length} 名成员异常 · ${unresolvedStalls.length} 条停滞预警`;
-  } else if (failedMembers.length > 0) {
-    summary =
-      failedMembers.length === 1
-        ? `@${failedMembers[0]!.name} 执行异常`
-        : `${failedMembers.length} 名成员执行异常`;
-  } else if (unresolvedStalls.length > 0) {
-    summary = stallMember ? `@${stallMember} 停滞预警` : `${unresolvedStalls.length} 条停滞预警`;
-  }
-
+  const stallMember = latestStall ? (extractStallTargetWorkers(latestStall, memberByName)[0] ?? null) : null;
   return {
-    hasAlert,
+    hasAlert: failedMembers.length > 0 || unresolvedStalls.length > 0,
     failedMembers,
     unresolvedStalls,
-    primaryFocusMember,
-    primaryFocusSeq,
-    summary,
+    primaryFocusMember: firstFailed?.name ?? stallMember ?? null,
+    primaryFocusSeq: latestStall?.seq ?? firstFailed?.lastPostSeq ?? null,
+    summary: formatSwarmAlertSummary(failedMembers, unresolvedStalls.length, stallMember),
   };
 }
 
@@ -453,7 +479,8 @@ function isAuxiliarySwarmPost(post: SwarmBoardPost, members: readonly SwarmMembe
   if (agentLower === "gateway-monitor" || /^monitor(?:-\d+)?$/.test(agentLower)) {
     return true;
   }
-  if (post.text.trimStart().startsWith("[stall]")) return true;
+  const sem = classifySwarmPost(post);
+  if (sem?.kind === "stall" || sem?.kind === "control_kill") return true;
   const member = members.find((m) => m.name.toLowerCase() === agentLower);
   return member?.role === "monitor" || member?.role === "narrator";
 }

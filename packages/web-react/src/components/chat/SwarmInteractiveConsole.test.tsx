@@ -227,20 +227,22 @@ describe("SwarmBoardDrawer · 遥测展示与交互式指挥操控台", () => {
       </ToastProvider>,
     );
 
-    // 1. steer + wakeDelivery === "woken" -> 成功唤醒文案
+    // 1. steer + wakeDelivery === "woken" -> 成功唤醒文案 + 蓝标「已投递」
     fireEvent.change(screen.getByTestId("swarm-command-input"), { target: { value: "继续推进" } });
     fireEvent.click(screen.getByTestId("swarm-command-send"));
     expect(await screen.findByText("已向 @coordinator 发送指令（#11）")).toBeInTheDocument();
+    expect(screen.getByTestId("swarm-post-delivered-11")).toHaveTextContent("已投递");
 
-    // 2. steer + wakeDelivery === "board_only_unwoken" -> 诚实告知仅落盘且未即时唤醒
+    // 2. steer + wakeDelivery === "board_only_unwoken" -> 诚实告知仅落盘且乐观贴显示琥珀色「已留言 · 待下次读板」
     steerWakeDelivery = "board_only_unwoken";
     fireEvent.change(screen.getByTestId("swarm-command-input"), { target: { value: "补充约束" } });
     fireEvent.click(screen.getByTestId("swarm-command-send"));
     expect(
       await screen.findByText("已写入讨论板（#12），未即时唤醒目标成员（将在其下次读板时可见）"),
     ).toBeInTheDocument();
+    expect(screen.getByTestId("swarm-post-delivered-12")).toHaveTextContent("已留言 · 待下次读板");
 
-    // 3. terminate(requested) + wakeDelivery === "board_only_unwoken" -> 诚实告知协调者未即时唤醒
+    // 3. terminate(requested) + wakeDelivery === "board_only_unwoken" -> 诚实告知协调者未即时唤醒 + 显示琥珀色「请求停止中」过渡态
     const targetTrigger = screen.getByTestId("swarm-command-target");
     fireEvent.pointerDown(targetTrigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
     fireEvent.click(await screen.findByTestId("swarm-command-target-option-worker-ui"));
@@ -249,6 +251,8 @@ describe("SwarmBoardDrawer · 遥测展示与交互式指挥操控台", () => {
     expect(
       await screen.findByText("已写入停止 @worker-ui 请求（#13），未即时唤醒协调者（将在其下次读板时可见）"),
     ).toBeInTheDocument();
+    expect(screen.getByTestId("swarm-terminate-pending-badge")).toHaveTextContent("请求停止中");
+    expect(screen.getByTestId("swarm-member-stopping-worker-ui")).toHaveTextContent("请求停止中");
 
     // 4. terminate(requested) + wakeDelivery === "woken" -> 保持清爽请求文案
     terminateWakeDelivery = "woken";
@@ -258,15 +262,17 @@ describe("SwarmBoardDrawer · 遥测展示与交互式指挥操控台", () => {
   });
 });
 
-describe("Composer · 蜂群剧本模板快选弹层", () => {
-  it("提供 6 套预设剧本（含 2 套科研专属剧本），点击一键填充结构化指令并自动开启蜂群模式", async () => {
-    expect(SWARM_PLAYBOOK_PRESETS).toHaveLength(6);
+describe("Composer · 蜂群外显胶囊与 7 套剧本模板快选弹层", () => {
+  it("提供 7 套预设剧本（含 scientific-deep-audit），点击填充后自动聚焦并选中 [请填写...] 占位符，开启时外显 SwarmModePill 支持一键退出", async () => {
+    expect(SWARM_PLAYBOOK_PRESETS).toHaveLength(7);
+    expect(SWARM_PLAYBOOK_PRESETS.some((p) => p.id === "scientific-deep-audit")).toBe(true);
     expect(buildSwarmPlaybookDraft(SWARM_PLAYBOOK_PRESETS[0]!, "实现登录页")).toContain(
       "/swarm-playbook parallel-impl-verify 实现登录页",
     );
 
     const onToggleSwarmMode = vi.fn();
-    render(
+    const onDisableSwarmMode = vi.fn();
+    const { rerender } = render(
       <TooltipProvider>
         <ToastProvider>
           <Composer
@@ -274,10 +280,13 @@ describe("Composer · 蜂群剧本模板快选弹层", () => {
             swarmSupported
             swarmMode={false}
             onToggleSwarmMode={onToggleSwarmMode}
+            onDisableSwarmMode={onDisableSwarmMode}
           />
         </ToastProvider>
       </TooltipProvider>,
     );
+
+    expect(screen.queryByTestId("swarm-mode-pill")).toBeNull();
 
     const plusBtn = screen.getByRole("button", { name: "更多选项" });
     fireEvent.pointerDown(plusBtn, { button: 0, pointerType: "mouse" });
@@ -290,15 +299,38 @@ describe("Composer · 蜂群剧本模板快选弹层", () => {
     expect(popover).toHaveTextContent("多方案评审");
     expect(popover).toHaveTextContent("论文写作+盲审+批判修订");
     expect(popover).toHaveTextContent("受控实验循环（防刷分）");
+    expect(popover).toHaveTextContent("科研深度审计（四层正交+反例法庭）");
 
-    fireEvent.click(screen.getByTestId("swarm-playbook-option-research-write-review-revise"));
+    fireEvent.click(screen.getByTestId("swarm-playbook-option-scientific-deep-audit"));
 
     const input = screen.getByRole("textbox") as HTMLTextAreaElement;
-    expect(input.value).toContain("/swarm-playbook research-write-review-revise");
+    expect(input.value).toContain("/swarm-playbook scientific-deep-audit [请填写待深审论文/代码路径、核心公式范围与放行基线]");
     expect(onToggleSwarmMode).toHaveBeenCalledTimes(1);
 
-    // 等选完剧本后的 rAF 回焦输入框完成，避免 JSDOM 慢帧时 rAF 在二次打开「+」菜单途中抢焦关闭菜单。
+    // 等选完剧本后的 rAF 回焦输入框完成，并验证 [请填写...] 占位符已被精准选中以便直接键入覆盖
     await waitFor(() => expect(document.activeElement).toBe(input));
+    const selectedSlice = input.value.slice(input.selectionStart, input.selectionEnd);
+    expect(selectedSlice).toBe("[请填写待深审论文/代码路径、核心公式范围与放行基线]");
+
+    // swarmMode 开启后清晰外显「蜂群编排 · 异构多Agent ×」且点击 × 一键退出蜂群模式
+    rerender(
+      <TooltipProvider>
+        <ToastProvider>
+          <Composer
+            onSend={() => {}}
+            swarmSupported
+            swarmMode
+            onToggleSwarmMode={onToggleSwarmMode}
+            onDisableSwarmMode={onDisableSwarmMode}
+          />
+        </ToastProvider>
+      </TooltipProvider>,
+    );
+    const pill = screen.getByTestId("swarm-mode-pill");
+    expect(pill).toHaveTextContent("蜂群编排 · 异构多Agent");
+    expect(pill).toHaveAttribute("title", "主控重推理 + 子成员按各自模型档位独立实扣积分");
+    fireEvent.click(screen.getByTestId("swarm-mode-pill-close"));
+    expect(onDisableSwarmMode).toHaveBeenCalledTimes(1);
 
     // OCV5-861 回归：chunk 预热后二次打开剧本弹层，即便触发器收到 focusin 也不得误关弹层。
     fireEvent.pointerDown(plusBtn, { button: 0, pointerType: "mouse" });

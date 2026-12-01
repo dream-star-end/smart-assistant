@@ -45,6 +45,7 @@ import {
   captureInterruptedComposerPrompt,
   clipboardFiles,
   consumeInterruptedComposerPromptIntoDraft,
+  findPlaybookPlaceholderRange,
   finiteAttachmentBytes,
   isImeComposing,
   isVoiceRecordingSupported,
@@ -54,6 +55,7 @@ import {
   tryRunLocalComposerSlashCommand,
 } from "./chat/composerSteeringHelper";
 import { preloadSwarmViews, SwarmPlaybookPopoverLazy } from "./chat/lazyTimelineCards";
+import { SwarmModePill } from "./ui/SwarmModePill";
 import { RepoPill } from "./github/RepoPill";
 import { IconButton, iconButtonVariants, useToast } from "./ui";
 
@@ -196,6 +198,7 @@ export function Composer({
   swarmSupported = false,
   swarmMode = false,
   onToggleSwarmMode,
+  onDisableSwarmMode,
   contextPressure,
   contextCompactBusy = false,
   hasActiveSession = false,
@@ -258,6 +261,7 @@ export function Composer({
   swarmSupported?: boolean;
   swarmMode?: boolean;
   onToggleSwarmMode?: () => void;
+  onDisableSwarmMode?: () => void;
   /** OCV5-840: 实时上下文窗口水位与治理入口（零重依赖，点击按需加载 ContextHealthPopover）。 */
   contextPressure?: SessionContextPressureState | null;
   contextCompactBusy?: boolean;
@@ -787,6 +791,10 @@ export function Composer({
     const next = `${cmd} `;
     setValue(next);
     setSlashDismissedFor(null);
+    if (cmd === "/swarm-playbook" && swarmSupported) {
+      preloadSwarmViews().catch(() => {});
+      setPlaybookOpen(true);
+    }
     requestAnimationFrame(() => {
       const el = ref.current;
       if (!el) return;
@@ -954,21 +962,19 @@ export function Composer({
             </IconButton>
           </div>
         )}
-        {/* 按需微上下文条：仅当存在项目或已绑定 GitHub 仓库时显现（empty:hidden 零空占位）。 */}
-        {(hasBoundRepo || projectSlot) && (
-          <div
-            data-testid="composer-context-bar"
-            className="flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5 empty:hidden"
-          >
+        {/* 按需微上下文条：仅当存在项目、已绑定 GitHub 仓库或开启蜂群编排时显现（empty:hidden 零空占位）。 */}
+        {(hasBoundRepo || projectSlot || (swarmSupported && swarmMode && (onDisableSwarmMode || onToggleSwarmMode))) && (
+          <div data-testid="composer-context-bar" className="flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5 empty:hidden">
             {projectSlot && (
-              <span className="inline-flex min-w-0 max-w-full items-center empty:hidden" data-testid="composer-project-slot">
-                {projectSlot}
-              </span>
+              <span className="inline-flex min-w-0 max-w-full items-center empty:hidden" data-testid="composer-project-slot">{projectSlot}</span>
             )}
             {hasBoundRepo && onOpenRepo && (
               <span className="inline-flex min-w-0 max-w-full items-center" data-testid="composer-repo-slot">
                 <RepoPill selection={repoSelection ?? null} onClick={onOpenRepo} compact />
               </span>
+            )}
+            {swarmSupported && swarmMode && (onDisableSwarmMode || onToggleSwarmMode) && (
+              <SwarmModePill disabled={disabled} onDisable={() => (onDisableSwarmMode ?? onToggleSwarmMode)?.()} />
             )}
           </div>
         )}
@@ -1013,17 +1019,9 @@ export function Composer({
         )}
         {/* 输入区上方轻提示条：承接触屏「填入建议」、停止/上传状态、超长草稿与字数，确保 375px 底栏发送键永不溢出。 */}
         <ComposerStatusStrip
-          steering={steering}
-          onRecoverInterrupted={handleRecoverInterrupted}
-          coarsePointer={coarsePointer}
-          ghostRest={ghostRest}
-          busy={busy}
-          onAcceptPrediction={acceptPrediction}
-          stopping={stopping}
-          attachFailed={attachFailed}
-          uploading={uploading}
-          draftVolatile={draftVolatile}
-          valueLength={value.length}
+          steering={steering} onRecoverInterrupted={handleRecoverInterrupted} coarsePointer={coarsePointer}
+          ghostRest={ghostRest} busy={busy} onAcceptPrediction={acceptPrediction} stopping={stopping}
+          attachFailed={attachFailed} uploading={uploading} draftVolatile={draftVolatile} valueLength={value.length}
         />
         {/* 两行式布局(C-01/C-14):第一行 textarea 通栏,第二行工具行(左=附件/「+」/仓库,右=状态/语音/发送)。
             此前 4 个 44px 按钮与 textarea 同排:390px 下正文只剩约 138px、每行 8 个字;桌面多行草稿时
@@ -1260,12 +1258,15 @@ export function Composer({
                   onSelectPlaybook={(draft) => {
                     setValue(draft);
                     if (!swarmMode) onToggleSwarmMode?.();
-                    if (playbookFocusRafRef.current !== null) {
-                      window.cancelAnimationFrame(playbookFocusRafRef.current);
-                    }
+                    if (playbookFocusRafRef.current !== null) window.cancelAnimationFrame(playbookFocusRafRef.current);
                     playbookFocusRafRef.current = window.requestAnimationFrame(() => {
                       playbookFocusRafRef.current = null;
-                      ref.current?.focus();
+                      const el = ref.current;
+                      if (!el) return;
+                      el.focus();
+                      const range = findPlaybookPlaceholderRange(draft);
+                      if (range) el.setSelectionRange(range[0], range[1]);
+                      else el.setSelectionRange(draft.length, draft.length);
                     });
                   }}
                 />
@@ -1412,13 +1413,7 @@ export function Composer({
       {/* 会话目标对话框:由「+」菜单里的目标项打开(入口自会话头部迁入,功能本身不变)。 */}
       {canGoal && onSetGoal && onGoalAction && goalOpen && (
         <LazyBoundary fallback={<DialogFallback />}>
-        <GoalDialog
-          open={goalOpen}
-          onOpenChange={setGoalOpen}
-          goal={goal}
-          onSet={onSetGoal}
-          onAction={onGoalAction}
-        />
+          <GoalDialog open={goalOpen} onOpenChange={setGoalOpen} goal={goal} onSet={onSetGoal} onAction={onGoalAction} />
         </LazyBoundary>
       )}
     </div>

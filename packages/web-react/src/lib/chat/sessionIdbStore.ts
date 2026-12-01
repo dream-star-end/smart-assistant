@@ -12,7 +12,30 @@ import type {
   InboundMessage,
   InboundPermissionResponse,
 } from "./frames";
-import { sessionTitleFromText } from "../sessionTitle";
+import {
+  DEFAULT_DISPATCH_LEASE_TTL_MS,
+  decideDispatchChannelClaim,
+  decideDispatchSettlement,
+  groupPendingJournalsBySession,
+  hydrateSessionWithJournals,
+  isDispatchItemAlreadySettled,
+  reconstructControlOnlySession,
+  reconstructDispatchOnlySession,
+  stripSessionJournalFields,
+  tabLeaseStorageKey,
+  type DeletePendingDispatchOptions,
+  type DispatchClaimChannel,
+  type DispatchClaimResult,
+  type DispatchOwnerLeaseRecord,
+  type SettledDispatchRecord,
+} from "./dispatchClaimPolicy";
+
+export type { DeletePendingDispatchOptions, DispatchClaimChannel, DispatchClaimResult };
+
+export interface SessionStoreOptions {
+  readonly leaseTtlMs?: number;
+  readonly now?: () => number;
+}
 
 /** A browser turn that has not yet received the server's durable-admission
  * acknowledgement. The exact wire payload is journaled without a count/byte
@@ -21,6 +44,14 @@ export type StoredPendingDispatch = {
   msgId: string;
   payload: InboundMessage;
   enqueuedAt: number;
+  /** Deterministic idempotency key persisted while a swarm steer outcome is in-flight or ambiguous (OCV5-945 B11). */
+  _steerPendingKey?: string;
+  _steerHasPriorAttempt?: boolean;
+  /** Cross-tab exclusive transport claim recorded atomically inside the shared dispatch IDB transaction. */
+  _dispatchChannel?: DispatchClaimChannel;
+  _dispatchOwnerId?: string;
+  _dispatchClaimToken?: string;
+  _dispatchClaimedAt?: number;
 };
 
 export type StoredPendingDispatchRecord = StoredPendingDispatch & {
@@ -110,6 +141,9 @@ export type StoredSession = {
   /** Hydration-only view of the exact durable control journal. It is stored in
    * the existing v1 dispatch DB, never inline in the best-effort session row. */
   _pendingControls?: StoredPendingControl[];
+  /** Hydration-only view of settled dispatch msgIds from `settled_dispatches` so stale session
+   * snapshots never resurrect already-committed steers. */
+  _settledDispatchMsgIds?: string[];
 };
 
 const DISPATCH_DB_VERSION = 1;
@@ -301,15 +335,83 @@ class IdbKV {
   deleteDurably(storeName: string, key: string): Promise<void> {
     return this.executeDurableTransaction(storeName, (tx) => tx.objectStore(storeName).delete(key));
   }
-  settleDispatchDurably(key: string, settledAt: number): Promise<void> {
+  settleDispatchDurably(
+    key: string,
+    settledAt: number,
+    opts?: DeletePendingDispatchOptions,
+  ): Promise<boolean> {
+    let deletedPending = true;
     return this.executeDurableTransaction(
       [PENDING_DISPATCH_STORE, SETTLED_DISPATCH_STORE],
       (tx) => {
-        tx.objectStore(SETTLED_DISPATCH_STORE).put({ key, settledAt }, key);
-        tx.objectStore(PENDING_DISPATCH_STORE).delete(key);
-        return undefined;
+        const settledStore = tx.objectStore(SETTLED_DISPATCH_STORE);
+        const pendingStore = tx.objectStore(PENDING_DISPATCH_STORE);
+        const prevReq = settledStore.get(key);
+        prevReq.onsuccess = () => {
+          const prevSettled = prevReq.result as SettledDispatchRecord | undefined;
+          const pendingReq = pendingStore.get(key);
+          pendingReq.onsuccess = () => {
+            const existingPending = pendingReq.result as StoredPendingDispatchRecord | undefined;
+            const decision = decideDispatchSettlement(
+              key,
+              settledAt,
+              prevSettled,
+              existingPending,
+              opts,
+            );
+            deletedPending = decision.shouldDeletePending;
+            settledStore.put(decision.nextSettled, key);
+            if (decision.shouldDeletePending) {
+              pendingStore.delete(key);
+            }
+          };
+        };
+        return prevReq;
       },
-    );
+    ).then(() => deletedPending);
+  }
+  claimDispatchExclusively(
+    key: string,
+    callerLeaseKey: string,
+    callerLeaseValue: DispatchOwnerLeaseRecord,
+    decide: (
+      settled: SettledDispatchRecord | undefined,
+      existing: StoredPendingDispatchRecord | undefined,
+      otherLease: DispatchOwnerLeaseRecord | undefined,
+    ) => { result: DispatchClaimResult; nextRecord?: StoredPendingDispatchRecord },
+  ): Promise<DispatchClaimResult> {
+    let outcome: DispatchClaimResult = { status: "conflict_other_channel" };
+    return this.executeDurableTransaction(
+      [PENDING_DISPATCH_STORE, SETTLED_DISPATCH_STORE],
+      (tx) => {
+        const settledReq = tx.objectStore(SETTLED_DISPATCH_STORE).get(key);
+        settledReq.onsuccess = () => {
+          const pendingStore = tx.objectStore(PENDING_DISPATCH_STORE);
+          const pendingReq = pendingStore.get(key);
+          pendingReq.onsuccess = () => {
+            const existing = pendingReq.result as StoredPendingDispatchRecord | undefined;
+            const settled = settledReq.result as SettledDispatchRecord | undefined;
+            const applyStep = (otherLease: DispatchOwnerLeaseRecord | undefined) => {
+              const step = decide(settled, existing, otherLease);
+              outcome = step.result;
+              if (step.nextRecord) {
+                pendingStore.put(callerLeaseValue, callerLeaseKey);
+                pendingStore.put(step.nextRecord, key);
+              }
+            };
+            const otherOwnerId = existing?._dispatchOwnerId;
+            if (otherOwnerId && otherOwnerId !== callerLeaseValue.ownerId) {
+              const leaseReq = pendingStore.get(tabLeaseStorageKey(otherOwnerId));
+              leaseReq.onsuccess = () =>
+                applyStep(leaseReq.result as DispatchOwnerLeaseRecord | undefined);
+              return;
+            }
+            applyStep(undefined);
+          };
+        };
+        return settledReq;
+      },
+    ).then(() => outcome);
   }
   async clearStores(storeNames: readonly string[]): Promise<void> {
     const db = await this.openDb();
@@ -335,171 +437,28 @@ class IdbKV {
   }
 }
 
-function stripSessionJournalFields(session: StoredSession): StoredSession {
-  const {
-    _pendingDispatches: legacyPending,
-    _pendingControls: pendingControls,
-    ...clean
-  } = session;
-  void legacyPending;
-  void pendingControls;
-  return clean;
-}
-
-function buildJournalRouting(payload: InboundMessage): ChatRoutingSnapshot {
-  return {
-    model: payload.model,
-    teamMode: payload.teamMode === true,
-    effortLevel: payload.effortLevel ?? null,
-    ...(payload.contextTier ? { contextTier: payload.contextTier } : {}),
-    ...(payload.serviceTier ? { serviceTier: payload.serviceTier } : {}),
-  };
-}
-
-function buildJournalRecoveryFields(
-  recovery: NonNullable<InboundMessage["content"]["recovery"]>,
-): Partial<ChatMessage> {
-  return {
-    _recoveryOfClientMessageId: recovery.sourceClientMessageId,
-    _recoveryMode: recovery.mode,
-    _automaticRecovery: recovery.automatic,
-    // Keep the shared retry lineage across a reload too (OCV5-355).
-    ...("attempt" in recovery
-      ? {
-          _automaticRecoveryRootClientMessageId: recovery.rootClientMessageId,
-          _automaticRecoveryAttempt: recovery.attempt,
-          _automaticRecoveryMax: recovery.max,
-        }
-      : {}),
-  };
-}
-
-function reconstructJournalUserMessage(item: StoredPendingDispatch): ChatMessage {
-  const payload = item.payload;
-  const media = payload.content.media;
-  const displayText = payload.content.displayText ?? payload.content.text ?? "";
-  const attemptMatch = /:(\d+)$/.exec(payload.idempotencyKey);
-  const attempt = attemptMatch ? Number(attemptMatch[1]) : 0;
-  const recovery = payload.content.recovery;
-  return {
-    id: item.msgId,
-    role: "user",
-    text: displayText,
-    ts: payload.ts,
-    status: "queued",
-    ...(displayText !== payload.content.text ? { _modelText: payload.content.text } : {}),
-    ...(media ? { _media: media.filter((entry) => entry.hidden !== true) } : {}),
-    ...(payload.content.imageEdit && media ? { _retryMedia: media } : {}),
-    ...(payload.content.imageEdit ? { _imageEdit: payload.content.imageEdit } : {}),
-    ...(payload.content.replyTo ? { _replyTo: payload.content.replyTo } : {}),
-    ...(recovery ? buildJournalRecoveryFields(recovery) : {}),
-    _routing: buildJournalRouting(payload),
-    _sendAttempt: Number.isSafeInteger(attempt) && attempt >= 0 ? attempt : 0,
-  };
-}
-
-function reconstructDispatchOnlySession(
-  sessId: string,
-  items: StoredPendingDispatch[],
-): StoredSession {
-  items.sort((a, b) => a.enqueuedAt - b.enqueuedAt);
-  const first = items[0]!;
-  const messages = items.map(reconstructJournalUserMessage);
-  const firstPayload = first.payload;
-  const firstText = firstPayload.content.displayText ?? firstPayload.content.text ?? "";
-  const routing = messages.at(-1)!._routing!;
-  return {
-    id: sessId,
-    agentId: firstPayload.agentId ?? "main",
-    title: sessionTitleFromText(firstText),
-    messages,
-    createdAt: first.enqueuedAt,
-    lastAt: items.at(-1)!.enqueuedAt,
-    _lastRouting: routing,
-    ...(routing.model ? { _selectedModelId: routing.model } : {}),
-    _pendingDispatches: items,
-  };
-}
-
-function reconstructControlOnlySession(
-  sessId: string,
-  controls: StoredPendingControl[],
-): StoredSession {
-  const first = controls[0]!;
-  return {
-    id: sessId,
-    agentId: first.agentId || "main",
-    title: "恢复中的会话",
-    messages: [],
-    createdAt: first.enqueuedAt,
-    lastAt: controls.at(-1)!.enqueuedAt,
-    ...(first.controlKind === "stop" && first.clientMessageId
-      ? {
-          _sendingInFlight: true,
-          _activeClientMessageId: first.clientMessageId,
-        }
-      : {}),
-    _pendingControls: controls,
-  };
-}
-
-function groupPendingJournalsBySession(
-  pending: readonly StoredPendingDispatchRecord[],
-  pendingControls: readonly StoredPendingControl[],
-): {
-  bySession: Map<string, StoredPendingDispatch[]>;
-  controlsBySession: Map<string, StoredPendingControl[]>;
-} {
-  const bySession = new Map<string, StoredPendingDispatch[]>();
-  for (const item of pending) {
-    if (!item || typeof item.sessId !== "string") continue;
-    const list = bySession.get(item.sessId) ?? [];
-    list.push({ msgId: item.msgId, payload: item.payload, enqueuedAt: item.enqueuedAt });
-    bySession.set(item.sessId, list);
-  }
-  const controlsBySession = new Map<string, StoredPendingControl[]>();
-  for (const control of pendingControls) {
-    const list = controlsBySession.get(control.sessId) ?? [];
-    list.push(control);
-    controlsBySession.set(control.sessId, list);
-  }
-  return { bySession, controlsBySession };
-}
-
-function hydrateSessionWithJournals(
-  session: StoredSession,
-  bySession: Map<string, StoredPendingDispatch[]>,
-  controlsBySession: Map<string, StoredPendingControl[]>,
-): StoredSession {
-  const items = bySession.get(session.id);
-  const controls = controlsBySession.get(session.id);
-  bySession.delete(session.id);
-  controlsBySession.delete(session.id);
-  const clean = stripSessionJournalFields(session);
-  if (items?.length) items.sort((a, b) => a.enqueuedAt - b.enqueuedAt);
-  if (controls?.length) controls.sort((a, b) => a.enqueuedAt - b.enqueuedAt);
-  return {
-    ...clean,
-    ...(items?.length ? { _pendingDispatches: items } : {}),
-    ...(controls?.length ? { _pendingControls: controls } : {}),
-  };
-}
-
 /**
  * 单一 user 命名空间下的会话持久存储。put/get/getAll/delete 直透 IdbKV，
  * wipe 清空整个命名空间（登出隐私收尾）。无 IndexedDB 时全 no-op。
  */
 export class SessionStore {
   readonly userId: string;
+  readonly ownerId: string;
   private readonly sessionsKv: IdbKV;
   private readonly dispatchKv: IdbKV;
+  private readonly leaseTtlMs: number;
+  private readonly nowFn: () => number;
   private readonly pendingJournalWrites = new Set<Promise<void>>();
+  private leaseHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
   // wipe 后置 dead：让随后到来的 flush/debounce 写（如登出 teardown 的 final flush）变 no-op，
   // 否则 live 会话会被重新写回刚清空的命名空间 → 击穿隐私 wipe。
   private dead = false;
 
-  constructor(userId: string, factory?: IDBFactory) {
+  constructor(userId: string, factory?: IDBFactory, opts?: SessionStoreOptions) {
     this.userId = userId;
+    this.ownerId = `tab_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
+    this.leaseTtlMs = Math.max(50, opts?.leaseTtlMs ?? DEFAULT_DISPATCH_LEASE_TTL_MS);
+    this.nowFn = opts?.now ?? Date.now;
     this.sessionsKv = new IdbKV(dbNameForUser(userId), [SESSION_STORE], factory);
     this.dispatchKv = new IdbKV(
       dispatchDbNameForUser(userId),
@@ -507,6 +466,29 @@ export class SessionStore {
       factory,
       DISPATCH_DB_VERSION,
     );
+  }
+
+  private ensureLeaseHeartbeat(): void {
+    if (this.dead || this.leaseHeartbeatTimer !== null) return;
+    const intervalMs = Math.max(20, Math.min(5_000, Math.floor(this.leaseTtlMs / 3)));
+    const timer = setInterval(() => {
+      if (this.dead) return;
+      const rec: DispatchOwnerLeaseRecord = {
+        kind: "tab_lease",
+        ownerId: this.ownerId,
+        heartbeatAt: this.nowFn(),
+      };
+      void this.dispatchKv.put(PENDING_DISPATCH_STORE, tabLeaseStorageKey(this.ownerId), rec);
+    }, intervalMs);
+    if (typeof timer === "object" && timer && "unref" in timer) timer.unref();
+    this.leaseHeartbeatTimer = timer;
+  }
+
+  private stopLeaseHeartbeat(): void {
+    if (this.leaseHeartbeatTimer !== null) {
+      clearInterval(this.leaseHeartbeatTimer);
+      this.leaseHeartbeatTimer = null;
+    }
   }
 
   async putSession(s: StoredSession): Promise<void> {
@@ -539,10 +521,62 @@ export class SessionStore {
     }
   }
 
-  async deletePendingDispatch(sessId: string, msgId: string): Promise<void> {
+  async claimPendingDispatch(
+    sessId: string,
+    item: StoredPendingDispatch,
+    opts: {
+      channel: DispatchClaimChannel;
+      claimToken: string;
+      action?: "claim" | "release";
+      clearSteerPendingKey?: boolean;
+      overrideAmbiguousSteer?: boolean;
+    },
+  ): Promise<DispatchClaimResult> {
+    if (this.dead) throw new Error("session store is closed");
+    if (!sessId || !item?.msgId || !opts.claimToken) {
+      throw new Error("pending dispatch claim identity is required");
+    }
+    const nowMs = this.nowFn();
+    const leaseRec: DispatchOwnerLeaseRecord = {
+      kind: "tab_lease",
+      ownerId: this.ownerId,
+      heartbeatAt: nowMs,
+    };
+    const txPromise = this.dispatchKv.claimDispatchExclusively(
+      pendingDispatchKey(sessId, item.msgId),
+      tabLeaseStorageKey(this.ownerId),
+      leaseRec,
+      (settled, existing, otherLease) =>
+        decideDispatchChannelClaim(
+          sessId,
+          item,
+          { ...opts, ownerId: this.ownerId, nowMs, leaseTtlMs: this.leaseTtlMs },
+          settled,
+          existing,
+          otherLease,
+        ),
+    );
+    const tracked = txPromise.then(
+      (res) => { if (res.status === "acquired" && opts.action !== "release") this.ensureLeaseHeartbeat(); },
+      () => undefined,
+    );
+    this.pendingJournalWrites.add(tracked);
+    try {
+      return await txPromise;
+    } finally {
+      this.pendingJournalWrites.delete(tracked);
+    }
+  }
+
+  async deletePendingDispatch(
+    sessId: string,
+    msgId: string,
+    opts?: DeletePendingDispatchOptions,
+  ): Promise<void> {
     if (this.dead || !sessId || !msgId) return;
     const key = pendingDispatchKey(sessId, msgId);
-    await this.dispatchKv.settleDispatchDurably(key, Date.now());
+    const deletedPending = await this.dispatchKv.settleDispatchDurably(key, Date.now(), opts);
+    if (!deletedPending) return;
     await this.sessionsKv.deleteDurably(PENDING_DISPATCH_STORE, key).catch((err) => {
       void err;
     });
@@ -578,34 +612,47 @@ export class SessionStore {
 
   async deletePendingControl(sessId: string, controlId: string): Promise<void> {
     if (this.dead || !sessId || !controlId) return;
-    await this.dispatchKv.settleDispatchDurably(pendingControlKey(sessId, controlId), Date.now());
+    await this.dispatchKv.settleDispatchDurably(pendingControlKey(sessId, controlId), Date.now(), {
+      terminal: true,
+    });
   }
 
-  private async readAndPruneSettledKeys(now = Date.now()): Promise<Set<string>> {
-    const settled = await this.dispatchKv.getAll<{ key?: string; settledAt?: number }>(SETTLED_DISPATCH_STORE);
+  private async readAndPruneSettledRecords(
+    now = Date.now(),
+  ): Promise<Map<string, SettledDispatchRecord>> {
+    const settled = await this.dispatchKv.getAll<SettledDispatchRecord>(SETTLED_DISPATCH_STORE);
     const cutoff = now - SETTLED_RETENTION_MS;
-    const keys = new Set<string>();
+    const records = new Map<string, SettledDispatchRecord>();
     const expired: string[] = [];
     for (const item of settled) {
       if (typeof item?.key !== "string") continue;
-      if (typeof item.settledAt === "number" && item.settledAt > 0 && item.settledAt < cutoff) expired.push(item.key);
-      else keys.add(item.key);
+      if (typeof item.settledAt === "number" && item.settledAt > 0 && item.settledAt < cutoff) {
+        expired.push(item.key);
+      } else {
+        records.set(item.key, item);
+      }
     }
-    if (expired.length > 0) void Promise.allSettled(expired.map((k) => this.dispatchKv.delete(SETTLED_DISPATCH_STORE, k)));
-    return keys;
+    if (expired.length > 0) {
+      void Promise.allSettled(
+        expired.map((k) => this.dispatchKv.delete(SETTLED_DISPATCH_STORE, k)),
+      );
+    }
+    return records;
   }
 
-  private async collectPendingControls(settledKeys?: Set<string>): Promise<StoredPendingControl[]> {
-    const [pending, keys] = await Promise.all([
+  private async collectPendingControls(
+    settledRecords?: ReadonlyMap<string, SettledDispatchRecord>,
+  ): Promise<StoredPendingControl[]> {
+    const [pending, records] = await Promise.all([
       this.dispatchKv.getAll<StoredPendingControl>(PENDING_DISPATCH_STORE),
-      settledKeys ? Promise.resolve(settledKeys) : this.readAndPruneSettledKeys(),
+      settledRecords ? Promise.resolve(settledRecords) : this.readAndPruneSettledRecords(),
     ]);
     return pending
       .filter((item) =>
         item?.kind === "control" &&
         typeof item.sessId === "string" && item.sessId.length > 0 &&
         typeof item.controlId === "string" && item.controlId.length > 0 &&
-        !keys.has(pendingControlKey(item.sessId, item.controlId)))
+        !records.has(pendingControlKey(item.sessId, item.controlId)))
       .sort((a, b) => a.enqueuedAt - b.enqueuedAt);
   }
 
@@ -615,19 +662,21 @@ export class SessionStore {
 
   private async collectPendingDispatches(
     sessions?: StoredSession[],
-    settledKeys?: Set<string>,
+    settledRecords?: ReadonlyMap<string, SettledDispatchRecord>,
   ): Promise<StoredPendingDispatchRecord[]> {
     const sessionRows = sessions ?? (await this.sessionsKv.getAll<StoredSession>(SESSION_STORE));
-    const [pending, legacyV2, keys] = await Promise.all([
+    const [pending, legacyV2, records] = await Promise.all([
       this.dispatchKv.getAll<StoredPendingDispatchRecord>(PENDING_DISPATCH_STORE),
       this.sessionsKv.getAll<StoredPendingDispatchRecord>(PENDING_DISPATCH_STORE),
-      settledKeys ? Promise.resolve(settledKeys) : this.readAndPruneSettledKeys(),
+      settledRecords ? Promise.resolve(settledRecords) : this.readAndPruneSettledRecords(),
     ]);
     const unresolved = new Map<string, StoredPendingDispatchRecord>();
     const add = (item: StoredPendingDispatchRecord) => {
       if (!item || typeof item.sessId !== "string" || !item.sessId || typeof item.msgId !== "string" || !item.msgId) return;
       const key = pendingDispatchKey(item.sessId, item.msgId);
-      if (!keys.has(key) && !unresolved.has(key)) unresolved.set(key, item);
+      if (!isDispatchItemAlreadySettled(records.get(key), item) && !unresolved.has(key)) {
+        unresolved.set(key, item);
+      }
     };
     for (const item of pending) add(item);
     for (const item of legacyV2) add(item);
@@ -646,17 +695,17 @@ export class SessionStore {
    * in memory without ever writing it back into the sessions store. */
   async getAllForHydration(): Promise<StoredSession[]> {
     if (this.dead) return [];
-    const [sessions, settledKeys] = await Promise.all([
+    const [sessions, settledRecords] = await Promise.all([
       this.sessionsKv.getAll<StoredSession>(SESSION_STORE),
-      this.readAndPruneSettledKeys(),
+      this.readAndPruneSettledRecords(),
     ]);
     const [pending, pendingControls] = await Promise.all([
-      this.collectPendingDispatches(sessions, settledKeys),
-      this.collectPendingControls(settledKeys),
+      this.collectPendingDispatches(sessions, settledRecords),
+      this.collectPendingControls(settledRecords),
     ]);
     const { bySession, controlsBySession } = groupPendingJournalsBySession(pending, pendingControls);
     const hydrated = sessions.map((session) =>
-      hydrateSessionWithJournals(session, bySession, controlsBySession),
+      hydrateSessionWithJournals(session, bySession, controlsBySession, settledRecords),
     );
     for (const [sessId, items] of bySession) {
       hydrated.push(reconstructDispatchOnlySession(sessId, items));
@@ -689,7 +738,7 @@ export class SessionStore {
     await Promise.all([
       ...pending
         .filter((item) => item.sessId === id)
-        .map((item) => this.deletePendingDispatch(id, item.msgId)),
+        .map((item) => this.deletePendingDispatch(id, item.msgId, { terminal: true })),
       ...controls
         .filter((item) => item.sessId === id)
         .map((item) => this.deletePendingControl(id, item.controlId)),
@@ -700,6 +749,7 @@ export class SessionStore {
   /** 清空本 user 命名空间（登出/隐私收尾）。同步置 dead 防 wipe 与 final flush 竞态。*/
   async wipe(): Promise<void> {
     this.dead = true;
+    this.stopLeaseHeartbeat();
     await Promise.allSettled([...this.pendingJournalWrites]);
     const [pending, controls] = await Promise.all([
       this.collectPendingDispatches(),
@@ -709,19 +759,38 @@ export class SessionStore {
       this.sessionsKv.clearStores([SESSION_STORE, PENDING_DISPATCH_STORE]),
       this.dispatchKv.clearStores([PENDING_DISPATCH_STORE, SETTLED_DISPATCH_STORE]),
     ]);
-    const now = Date.now();
+    const now = this.nowFn();
     await Promise.allSettled([
       ...pending.map((item) =>
-        this.dispatchKv.settleDispatchDurably(pendingDispatchKey(item.sessId, item.msgId), now),
+        this.dispatchKv.settleDispatchDurably(pendingDispatchKey(item.sessId, item.msgId), now, {
+          terminal: true,
+        }),
       ),
       ...controls.map((item) =>
-        this.dispatchKv.settleDispatchDurably(pendingControlKey(item.sessId, item.controlId), now),
+        this.dispatchKv.settleDispatchDurably(
+          pendingControlKey(item.sessId, item.controlId),
+          now,
+          { terminal: true },
+        ),
       ),
     ]);
   }
 
   close(): void {
+    this.dead = true;
+    this.stopLeaseHeartbeat();
+    const closedLease: DispatchOwnerLeaseRecord = {
+      kind: "tab_lease",
+      ownerId: this.ownerId,
+      heartbeatAt: 0,
+      closed: true,
+    };
+    const releaseWrite = this.dispatchKv.put(
+      PENDING_DISPATCH_STORE,
+      tabLeaseStorageKey(this.ownerId),
+      closedLease,
+    );
     this.sessionsKv.close();
-    this.dispatchKv.close();
+    void releaseWrite.finally(() => this.dispatchKv.close());
   }
 }

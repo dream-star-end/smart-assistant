@@ -68,6 +68,9 @@ export type ToolCardActions = {
   onOpenTaskboard?: (identifier?: string) => void;
   /** 打开 Antigravity 原生蜂群看板抽屉（OCV5-809）。 */
   onOpenSwarmBoard?: (req: import("../chat/swarmDetect").SwarmOpenRequest) => void;
+  /** 当前会话蜂群模式状态与一键切回单兵回调（供完工后的 SwarmInlineCard 提供快捷切回单兵入口）。 */
+  swarmMode?: boolean;
+  onExitSwarmMode?: () => void;
   /**
    * 对话写博客（经验分享草稿卡，OCV5-577 跟进）：全部走用户浏览器登录态，与「写一篇经验」同一套接口；
    * Agent 没有任何投稿能力。经验分享开关关闭、demo、未登录时不注入，草稿卡降级为只读预览。
