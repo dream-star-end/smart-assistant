@@ -1,0 +1,60 @@
+#!/usr/bin/env tsx
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
+import {
+  BASE_REF,
+  DEFAULT_REPOSITORY,
+  loadPolicyInputs,
+  makeReceipt,
+  resolveTreeSha,
+  verifyReceipt,
+} from './lib/commercialGateReceipt.js'
+
+try {
+  const [mode, root, sha, extra] = process.argv.slice(2)
+  assert.ok(root && sha)
+  if (mode === 'issue') {
+    assert.equal(process.env.GITHUB_EVENT_NAME, 'push')
+    assert.equal(process.env.GITHUB_REF, BASE_REF)
+    assert.equal(process.env.GITHUB_SHA, sha)
+    assert.equal(
+      execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+      sha,
+    )
+    const treeSha = resolveTreeSha(root, sha)
+    const raw = JSON.parse(process.env.GATE_RESULTS!) as Record<
+      string,
+      { outcome: string; conclusion: string }
+    >
+    const outcomes = Object.fromEntries(
+      Object.entries(raw).map(([id, step]) => [
+        id,
+        { outcome: step.outcome, conclusion: step.conclusion },
+      ]),
+    )
+    const receipt = makeReceipt(
+      {
+        repository: process.env.GITHUB_REPOSITORY!,
+        headSha: sha,
+        treeSha,
+        ref: process.env.GITHUB_REF!,
+        runId: Number(process.env.GITHUB_RUN_ID),
+        runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT),
+      },
+      loadPolicyInputs(root),
+      outcomes,
+    )
+    writeFileSync(extra!, `${JSON.stringify(receipt)}\n`, { flag: 'wx' })
+  } else {
+    assert.ok(mode === 'verify' || mode === 'fetch', 'mode must be issue|verify|fetch')
+    assert.equal(process.env.OC_V5_CI_GATE_RECEIPTS, '1')
+    const repo = process.env.OC_V5_CI_GATE_RECEIPT_REPO || DEFAULT_REPOSITORY
+    const receipt = verifyReceipt(root, repo, sha, extra!)
+    process.stdout.write(`${JSON.stringify(receipt)}\n`)
+  }
+} catch {
+  // Never echo raw stderr or upstream payloads (may contain GitHub tokens).
+  console.error('[commercial-gate-receipt] unavailable or invalid; local gates required')
+  process.exitCode = 1
+}

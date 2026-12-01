@@ -98,6 +98,9 @@ def init_fixture_repo(repo: Path) -> str:
     (repo / "packages/web-react/src/App.tsx").write_text("export const App = () => 'v1';\n", encoding="utf-8")
     (repo / "docs").mkdir(exist_ok=True)
     (repo / "docs/README.md").write_text("doc v1\n", encoding="utf-8")
+    (repo / "scripts").mkdir(exist_ok=True)
+    (repo / "scripts/v5-e2e-journey-canary.mjs").write_text("export const canary = 1;\n", encoding="utf-8")
+    (repo / "scripts/check-v5-master-incident-proofs.ts").write_text("export const proof = 1;\n", encoding="utf-8")
     run_git(repo, "add", "-A")
     run_git(repo, "commit", "-m", "init")
     return run_git(repo, "rev-parse", "HEAD")
@@ -202,6 +205,34 @@ class CommercialGateCacheTest(unittest.TestCase):
         p3 = self.plan_for(sha3)
         self.assertFalse(p3["gates"]["ccb-mcp-availability"]["hit"])
         self.assertTrue(p3["gates"]["master-incident-proofs"]["hit"])
+
+    def test_e2e_script_change_preserves_narrowed_scopes_while_core_script_invalidates_all(self) -> None:
+        p1 = self.plan_for(self.sha1)
+        self.record_all(self.sha1, p1)
+
+        # Editing scripts/v5-e2e-* must preserve all 21 backend/backend_ccb/gateway/storage hits
+        (self.repo / "scripts/v5-e2e-journey-canary.mjs").write_text("export const canary = 2;\n", encoding="utf-8")
+        run_git(self.repo, "add", "-A")
+        run_git(self.repo, "commit", "-m", "tweak e2e journey canary")
+        sha2 = run_git(self.repo, "rev-parse", "HEAD")
+
+        p2 = self.plan_for(sha2)
+        for gid, meta in p2["gates"].items():
+            if meta["scope"] == "full":
+                self.assertFalse(meta["hit"], f"full-scope gate {gid} must miss on e2e script edit")
+            else:
+                self.assertTrue(meta["hit"], f"narrowed gate {gid} ({meta['scope']}) must hit on v5-e2e-* edit")
+
+        # Editing any non-e2e scripts/ core file MUST still invalidate ALL 25 gates
+        (self.repo / "scripts/check-v5-master-incident-proofs.ts").write_text(
+            "export const proof = 2;\n", encoding="utf-8"
+        )
+        run_git(self.repo, "add", "-A")
+        run_git(self.repo, "commit", "-m", "tweak core proof script")
+        sha3 = run_git(self.repo, "rev-parse", "HEAD")
+
+        p3 = self.plan_for(sha3)
+        self.assertEqual(p3["hits"], 0, "core scripts/ edit must invalidate every gate")
 
     def test_web_react_manifest_and_npm_ver_invalidate_all_gates(self) -> None:
         p1 = self.plan_for(self.sha1)

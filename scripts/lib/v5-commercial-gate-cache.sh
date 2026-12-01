@@ -6,11 +6,15 @@
 COMMERCIAL_GATE_CACHE_READY=0
 COMMERCIAL_GATE_PLAN_FILE=""
 COMMERCIAL_GATE_CACHE_SHA=""
+COMMERCIAL_CI_RECEIPT_IDS=""
+COMMERCIAL_CI_RECEIPT_SHA=""
 
 commercial_gate_cache_reset() {
   COMMERCIAL_GATE_CACHE_READY=0
   COMMERCIAL_GATE_PLAN_FILE=""
   COMMERCIAL_GATE_CACHE_SHA=""
+  COMMERCIAL_CI_RECEIPT_IDS=""
+  COMMERCIAL_CI_RECEIPT_SHA=""
 }
 
 commercial_gate_cache_helper_path() {
@@ -275,10 +279,30 @@ commercial_verify_pinned_workspaces_remote() { # <remote-staging-root>
 commercial_gate_cache_prepare() { # <exact-sha> <work-tmpdir> <remote-node-ver>
   local sha="$1" tmpdir="$2" remote_node_ver="${3:-}" helper cache_dir plan_file
   local node_ver npm_ver py_ver master_bun_id="" codex_bun_id="" img_ref="" stats
+  local ci_receipt="" ci_ids="" ci_run=""
   commercial_gate_cache_reset
-  [[ "${OC_V5_COMMERCIAL_LOCAL_GATE_CACHE:-1}" == 1 ]] || return 0
   [[ "${DRY:-0}" != 1 ]] || return 0
   [[ -n "${REPO_ROOT:-}" && -n "$tmpdir" && -d "$tmpdir" ]] || return 0
+  # OCV5-962: Optional CI OIDC SLSA signed gate receipt fast-path (default OFF = 0; opt-in = 1).
+  # Fail-closed: any timeout, signature error, policy drift or fork mismatch falls back to local.
+  if [[ "${OC_V5_CI_GATE_RECEIPTS:-0}" == 1 && "${OC_V5_FORCE_LOCAL_GATES:-0}" != 1 ]]; then
+    if [[ -f "$REPO_ROOT/scripts/v5-commercial-gate-receipts.ts" ]] \
+      && ci_receipt="$(cd "$REPO_ROOT" && TMPDIR="$tmpdir" \
+          OC_V5_CI_GATE_RECEIPTS=1 \
+          OC_V5_CI_GATE_RECEIPT_REPO="${OC_V5_CI_GATE_RECEIPT_REPO:-dream-star-end/smart-assistant}" \
+          timeout -k 2s 90s node --import tsx scripts/v5-commercial-gate-receipts.ts verify "$REPO_ROOT" "$sha" "$tmpdir")" \
+      && ci_ids="$(jq -er '.gates | select(type=="array" and length > 0) | .[]' <<< "$ci_receipt" 2>/dev/null)" \
+      && ci_run="$(jq -er '"\(.runId)/\(.runAttempt)"' <<< "$ci_receipt" 2>/dev/null)"; then
+      COMMERCIAL_CI_RECEIPT_IDS="$ci_ids"
+      COMMERCIAL_CI_RECEIPT_SHA="$sha"
+      echo "  · commercial CI signed gate receipt verified (run $ci_run @ ${sha:0:12})" >&2
+    else
+      COMMERCIAL_CI_RECEIPT_IDS=""
+      COMMERCIAL_CI_RECEIPT_SHA=""
+      echo "  · commercial CI signed gate receipt miss/invalid → fallback to local cache/gates" >&2
+    fi
+  fi
+  [[ "${OC_V5_COMMERCIAL_LOCAL_GATE_CACHE:-1}" == 1 ]] || return 0
   helper="$(commercial_gate_cache_helper_path)" || return 0
   git -C "$REPO_ROOT" cat-file -e "${sha}^{commit}" 2>/dev/null || return 0
   node_ver="$(node --version 2>/dev/null)" || return 0
@@ -306,6 +330,11 @@ commercial_gate_cache_prepare() { # <exact-sha> <work-tmpdir> <remote-node-ver>
 
 commercial_gate_cache_has() { # <gate-id> <exact-sha>
   local gate_id="$1" sha="$2" helper ref=""
+  if [[ -n "${COMMERCIAL_CI_RECEIPT_SHA:-}" && "$COMMERCIAL_CI_RECEIPT_SHA" == "$sha" \
+      && $'\n'"${COMMERCIAL_CI_RECEIPT_IDS:-}"$'\n' == *$'\n'"$gate_id"$'\n'* ]]; then
+    echo "  ✓ [$gate_id] reuse verified CI OIDC gate receipt (${sha:0:12})" >&2
+    return 0
+  fi
   [[ "${COMMERCIAL_GATE_CACHE_READY:-0}" == 1 && "${COMMERCIAL_GATE_CACHE_SHA:-}" == "$sha" \
     && -n "${COMMERCIAL_GATE_PLAN_FILE:-}" ]] || return 1
   helper="$(commercial_gate_cache_helper_path)" || return 1
@@ -567,5 +596,105 @@ finally:
     if rfd >= 0:
         os.close(rfd)
     os.close(src_fd)
+PY
+}
+
+# OCV5-962: List up to <limit> (default 6) recent complete historical web-dist release
+# donors (sorted by mtime desc) under <releases_root>, excluding <exclude_cur>.
+# Emits "<release_dir>\t<sourceCommit>" per line; skips symlinks and incomplete dirs.
+commercial_list_web_dist_fallback_donors() { # <releases_root> <exclude_cur> <limit>
+  local releases_root="$1" exclude_cur="${2:-}" limit="${3:-6}"
+  [[ -n "$releases_root" ]] || return 0
+  ssh "$KL_HOST" python3 - "$releases_root" "$exclude_cur" "$limit" <<'PY' 2>/dev/null || true
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+root_raw, exclude_cur, limit_raw = sys.argv[1:4]
+limit = max(1, int(limit_raw)) if limit_raw.isdigit() else 6
+sha_re = re.compile(r"^[0-9a-f]{40}$")
+root = Path(root_raw)
+if not root.is_dir() or root.is_symlink():
+    raise SystemExit(0)
+
+cands = []
+try:
+    for entry in root.iterdir():
+        if not entry.name.startswith("rel-") or entry.is_symlink() or not entry.is_dir():
+            continue
+        if exclude_cur and str(entry) == exclude_cur:
+            continue
+        marker = entry / ".complete"
+        index_html = entry / "packages" / "web-react" / "dist" / "index.html"
+        if marker.is_symlink() or not marker.is_file():
+            continue
+        if index_html.is_symlink() or not index_html.is_file():
+            continue
+        try:
+            doc = json.loads(marker.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        src = doc.get("sourceCommit") if isinstance(doc, dict) else None
+        if not isinstance(src, str) or not sha_re.fullmatch(src):
+            continue
+        try:
+            mt = entry.stat().st_mtime_ns
+        except OSError:
+            continue
+        cands.append((mt, entry.name, str(entry), src))
+except OSError:
+    raise SystemExit(0)
+
+cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
+for _mt, _name, full_path, src in cands[:limit]:
+    sys.stdout.write(f"{full_path}\t{src}\n")
+PY
+}
+
+# OCV5-962: List up to <limit> (default 6) recent historical runtime releases (sorted by
+# mtime desc) under <hotcfg_root>, excluding <exclude_prev>, whose MANIFEST.json has
+# .inputDigest == <want_digest>. Skips symlinks and dirs missing MANIFEST.json.
+commercial_list_runtime_fallback_donors() { # <hotcfg_root> <exclude_prev> <limit> <want_digest>
+  local hotcfg_root="$1" exclude_prev="${2:-}" limit="${3:-6}" want_digest="$4"
+  [[ -n "$hotcfg_root" && "$want_digest" =~ ^[0-9a-f]{64}$ ]] || return 0
+  ssh "$KL_HOST" python3 - "$hotcfg_root" "$exclude_prev" "$limit" "$want_digest" <<'PY' 2>/dev/null || true
+import json
+from pathlib import Path
+import sys
+
+root_raw, exclude_prev, limit_raw, want = sys.argv[1:5]
+limit = max(1, int(limit_raw)) if limit_raw.isdigit() else 6
+root = Path(root_raw)
+if not root.is_dir() or root.is_symlink():
+    raise SystemExit(0)
+
+cands = []
+try:
+    for entry in root.iterdir():
+        if not entry.name.startswith("rel-") or entry.is_symlink() or not entry.is_dir():
+            continue
+        if exclude_prev and str(entry) == exclude_prev:
+            continue
+        mf = entry / "MANIFEST.json"
+        if mf.is_symlink() or not mf.is_file():
+            continue
+        try:
+            mt = entry.stat().st_mtime_ns
+        except OSError:
+            continue
+        cands.append((mt, entry.name, entry, mf))
+except OSError:
+    raise SystemExit(0)
+
+cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
+for _mt, _name, entry, mf in cands[:limit]:
+    try:
+        doc = json.loads(mf.read_text(encoding="utf-8"))
+    except Exception:
+        continue
+    if isinstance(doc, dict) and doc.get("inputDigest") == want:
+        sys.stdout.write(f"{entry}\n")
 PY
 }

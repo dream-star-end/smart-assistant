@@ -87,6 +87,39 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # OCV5-962: 纯 git diff 路径过滤器(零外部 action 依赖,无 3000 文件 API 截断)。
+  # push / workflow_dispatch / 共享根文件改动 / 任何异常一律 fail-closed 输出全量 true;
+  # PR 时精准输出各 area,供非 required 重型 job 做 job 级跳过,并供 required 3 门
+  # (gateway / storage / web-react)在 step 级跳过耗时测试、保持 conclusion=success。
+  changes:
+    name: changes
+    needs: [same-tree]
+    if: ${{ !failure() && !cancelled() && needs.same-tree.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      gateway: ${{ steps.filter.outputs.gateway }}
+      storage: ${{ steps.filter.outputs.storage }}
+      web_react: ${{ steps.filter.outputs.web_react }}
+      protocol: ${{ steps.filter.outputs.protocol }}
+      channels: ${{ steps.filter.outputs.channels }}
+      commercial_integ: ${{ steps.filter.outputs.commercial_integ }}
+      node_agent_go: ${{ steps.filter.outputs.node_agent_go }}
+      browser: ${{ steps.filter.outputs.browser }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed areas (fail-closed git diff)
+        id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash .github/scripts/ci-commercial-paths-filter.sh
+
   ci-queue-sentinel:
     name: ci-queue-sentinel
     needs: [same-tree]
@@ -103,7 +136,7 @@ jobs:
 
   suite:
     name: ${{ matrix.name }}
-    needs: [same-tree]
+    needs: [same-tree, changes]
     if: ${{ !failure() && !cancelled() && needs.same-tree.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.timeout }}
@@ -123,14 +156,6 @@ jobs:
             # 过滤 state,否则 vanished 行渗进用户视图/计费聚合。
             run: npm run lint:scheduler-wiring && npm run lint:agent-containers-sql && npm run check:test-retries
             timeout: 10
-          - name: protocol
-            # protocol = gateway↔web-react↔容器的帧与错误码单一权威
-            # (frames / turnErrorTaxonomy / promptQueueFrames / modelAuthority)。
-            run: npm run test:protocol && npm run test:kernel
-            timeout: 10
-          - name: channels
-            run: npm run test:channels
-            timeout: 10
           - name: gateway
             run: npm run build:gateway-test-artifacts && npm run test:gateway
             timeout: 25
@@ -143,32 +168,63 @@ jobs:
             run: bash .github/scripts/run-parallel.sh 'npm run check:v5:incidents && npm run check:v5:e2e-selectors && npm run check:tutorials' 'npm run test:web-react' 'npm run build:web-react'
             timeout: 30
     steps:
+      - name: Skip notice (${{ matrix.name }} unaffected)
+        if: >-
+          ${{ (matrix.name == 'gateway' && needs.changes.outputs.gateway != 'true')
+           || (matrix.name == 'storage' && needs.changes.outputs.storage != 'true')
+           || (matrix.name == 'web-react' && needs.changes.outputs.web_react != 'true') }}
+        run: |
+          echo "Skipping ${{ matrix.name }} tests: no files affecting ${{ matrix.name }} changed in this PR (required check remains success)."
+
       - name: Checkout
+        if: >-
+          ${{ matrix.name == 'typecheck' || matrix.name == 'lint'
+           || (matrix.name == 'gateway' && needs.changes.outputs.gateway == 'true')
+           || (matrix.name == 'storage' && needs.changes.outputs.storage == 'true')
+           || (matrix.name == 'web-react' && needs.changes.outputs.web_react == 'true') }}
         uses: actions/checkout@v4
         with:
           # 教程审计门禁要读取 PR/push 前的可信历史，验证 JSONL 只能追加。
           fetch-depth: 0
 
       - name: Setup Node
+        if: >-
+          ${{ matrix.name == 'typecheck' || matrix.name == 'lint'
+           || (matrix.name == 'gateway' && needs.changes.outputs.gateway == 'true')
+           || (matrix.name == 'storage' && needs.changes.outputs.storage == 'true')
+           || (matrix.name == 'web-react' && needs.changes.outputs.web_react == 'true') }}
         uses: actions/setup-node@v4
         with:
           node-version: '20'
           cache: npm
 
       - name: Install dependencies
+        if: >-
+          ${{ matrix.name == 'typecheck' || matrix.name == 'lint'
+           || (matrix.name == 'gateway' && needs.changes.outputs.gateway == 'true')
+           || (matrix.name == 'storage' && needs.changes.outputs.storage == 'true')
+           || (matrix.name == 'web-react' && needs.changes.outputs.web_react == 'true') }}
         run: npm ci
 
       - name: Install ripgrep (mcp-memory and real CCB tools)
-        if: ${{ matrix.name == 'storage' || matrix.name == 'web-react' || matrix.name == 'gateway' }}
+        if: >-
+          ${{ (matrix.name == 'storage' && needs.changes.outputs.storage == 'true')
+           || (matrix.name == 'web-react' && needs.changes.outputs.web_react == 'true')
+           || (matrix.name == 'gateway' && needs.changes.outputs.gateway == 'true') }}
         run: command -v rg >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep)
 
       - name: Setup Bun for gateway's real CCB catalog identity
-        if: ${{ matrix.name == 'gateway' }}
+        if: ${{ matrix.name == 'gateway' && needs.changes.outputs.gateway == 'true' }}
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.14
 
       - name: Run ${{ matrix.name }}
+        if: >-
+          ${{ matrix.name == 'typecheck' || matrix.name == 'lint'
+           || (matrix.name == 'gateway' && needs.changes.outputs.gateway == 'true')
+           || (matrix.name == 'storage' && needs.changes.outputs.storage == 'true')
+           || (matrix.name == 'web-react' && needs.changes.outputs.web_react == 'true') }}
         env:
           TUTORIAL_HISTORY_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
         run: |
@@ -194,12 +250,53 @@ jobs:
             TUTORIAL_HISTORY_BASE_REF="$TUTORIAL_HISTORY_BASE_REF" \
             bash -c 'set -e; cd "$1"; test "$(id -u)" = 1000; ${{ matrix.run }}' -- "$runtime_tree"
 
+  # 非 required 套件从 suite matrix 拆出,保留原 job 名以便按 changes.outputs job 级跳过。
+  protocol:
+    name: protocol
+    needs: [same-tree, changes]
+    if: ${{ !failure() && !cancelled() && needs.same-tree.outputs.skip != 'true' && needs.changes.outputs.protocol == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Run protocol
+        # protocol = gateway↔web-react↔容器的帧与错误码单一权威
+        # (frames / turnErrorTaxonomy / promptQueueFrames / modelAuthority)。
+        run: npm run test:protocol && npm run test:kernel
+
+  channels:
+    name: channels
+    needs: [same-tree, changes]
+    if: ${{ !failure() && !cancelled() && needs.same-tree.outputs.skip != 'true' && needs.changes.outputs.channels == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Run channels
+        run: npm run test:channels
+
   # 从 suite matrix 拆出,才能单独 needs sentinel。check 上下文名仍是
   # web-react-browser;命令仍是 npm run test:browser。
   web-react-browser:
     name: web-react-browser
-    needs: [same-tree, ci-queue-sentinel]
-    if: ${{ !failure() && !cancelled() && needs.same-tree.outputs.skip != 'true' }}
+    needs: [same-tree, changes, ci-queue-sentinel]
+    if: ${{ !failure() && !cancelled() && needs.same-tree.outputs.skip != 'true' && needs.changes.outputs.browser == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -298,8 +395,8 @@ jobs:
 
   node-agent-go:
     name: node-agent-go
-    needs: [same-tree, ci-queue-sentinel]
-    if: ${{ !failure() && !cancelled() && needs.same-tree.outputs.skip != 'true' }}
+    needs: [same-tree, changes, ci-queue-sentinel]
+    if: ${{ !failure() && !cancelled() && needs.same-tree.outputs.skip != 'true' && needs.changes.outputs.node_agent_go == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # node-agent 是 Go 二进制,不在 tsc/tsx 门覆盖内。
@@ -525,8 +622,8 @@ jobs:
 
   integ-budget:
     name: integ-budget
-    needs: [same-tree, ci-queue-sentinel]
-    if: ${{ !failure() && !cancelled() && needs.same-tree.outputs.skip != 'true' }}
+    needs: [same-tree, changes, ci-queue-sentinel]
+    if: ${{ !failure() && !cancelled() && needs.same-tree.outputs.skip != 'true' && needs.changes.outputs.commercial_integ == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -547,8 +644,8 @@ jobs:
 
   commercial-integ:
     name: commercial-integ (${{ matrix.shard }})
-    needs: [same-tree, ci-queue-sentinel, integ-budget]
-    if: ${{ !failure() && !cancelled() && needs.same-tree.outputs.skip != 'true' }}
+    needs: [same-tree, changes, ci-queue-sentinel, integ-budget]
+    if: ${{ !failure() && !cancelled() && needs.same-tree.outputs.skip != 'true' && needs.changes.outputs.commercial_integ == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.timeout }}
 
@@ -744,8 +841,11 @@ jobs:
     if: ${{ always() && needs.same-tree.outputs.skip != 'true' }}
     needs:
       - same-tree
+      - changes
       - ci-queue-sentinel
       - suite
+      - protocol
+      - channels
       - web-react-browser
       - node-agent-go
       - v5-ops
