@@ -260,7 +260,7 @@ master_gate_busy_reason() {
     pid="${pid##*/}"
     [[ "$pid" != "$$" && "$pid" != "${BASHPID:-}" ]] || continue
     args=()
-    mapfile -d '' -t args <"$f" 2>/dev/null || continue
+    { mapfile -d '' -t args <"$f"; } 2>/dev/null || continue
     (( ${#args[@]} > 0 )) || continue
     cmd=" ${args[*]} "
     if [[ "$cmd" =~ [[:space:]/]npm(-cli\.js)?[[:space:]]+(test|run[[:space:]]+(test|check:v5)[^[:space:]]*)[[:space:]] ]]; then

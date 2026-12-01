@@ -1129,6 +1129,60 @@ e2e_wrap_out="$(env -u OC_HOST_GATE_ACTIVE \
 assert_eq "real rendered host wrapper executes end-to-end through gate with env & args intact" \
   "E2E_NPX:supersecret_999:tsc -b --token=secret_abc" "$e2e_wrap_out"
 
+# ─── 10. OCV5-971: CLI Flags & Re-entrancy Fork-Bomb Prevention ───────────────
+printf '\n=== 10. OCV5-971: CLI Flags & Re-entrancy Fork-Bomb Prevention ===\n'
+
+# 10a. --help inside an active gate session with self-referential SSH_ORIGINAL_COMMAND must NOT recurse
+rc10a=0
+out10a="$(OC_HOST_GATE_ACTIVE=1 \
+  SSH_ORIGINAL_COMMAND="\"$GATE\" --help" \
+  "$GATE" --help 2>&1)" || rc10a=$?
+assert_eq "OCV5-971: --help under OC_HOST_GATE_ACTIVE=1 exits 0 without recursing" "0" "$rc10a"
+assert_contains "OCV5-971: --help prints Usage banner" "Usage: oc-host-cmd-gate" "$out10a"
+
+# 10b. --classify inside an active gate session must still classify rather than exec SSH_ORIGINAL_COMMAND
+rc10b=0
+out10b="$(OC_HOST_GATE_ACTIVE=1 \
+  SSH_ORIGINAL_COMMAND="echo SHOULD_NOT_RUN" \
+  "$GATE" --classify "npx tsc -b" 2>&1)" || rc10b=$?
+assert_eq "OCV5-971: --classify under OC_HOST_GATE_ACTIVE=1 exits 0" "0" "$rc10b"
+assert_eq "OCV5-971: --classify under OC_HOST_GATE_ACTIVE=1 prints heavy" "heavy" "$out10b"
+
+# 10c. Unknown CLI flag inside active gate session fails fast with rc=2 (never execs SSH_ORIGINAL_COMMAND)
+rc10c=0
+out10c="$(OC_HOST_GATE_ACTIVE=1 \
+  SSH_ORIGINAL_COMMAND="echo SHOULD_NOT_RUN" \
+  "$GATE" --bogus-flag 2>&1)" || rc10c=$?
+assert_eq "OCV5-971: unknown CLI flag exits 2" "2" "$rc10c"
+assert_not_contains "OCV5-971: unknown CLI flag never executes SSH_ORIGINAL_COMMAND" "SHOULD_NOT_RUN" "$out10c"
+
+# 10d. Light & heavy paths clear SSH_ORIGINAL_COMMAND before spawning child (and child calling --help succeeds)
+SLOTS_T10="${TMP_ROOT}/slots-t10"
+out10d_light="$(env -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_T10" \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_SYSTEMD_RUN_BIN=none \
+  SSH_ORIGINAL_COMMAND="printf 'orig=%s|' \"\${SSH_ORIGINAL_COMMAND:-UNSET}\"; \"$GATE\" --help | head -n 1" \
+  "$GATE")"
+assert_eq "OCV5-971: light path unsets SSH_ORIGINAL_COMMAND and child --help does not recurse" \
+  "orig=UNSET|Usage: oc-host-cmd-gate [--help | --classify <command>]" "$out10d_light"
+
+out10d_heavy="$(env -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_T10" \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_SYSTEMD_RUN_BIN=none \
+  SSH_ORIGINAL_COMMAND="OC_HOST_CLASS=heavy sh -c 'printf \"orig=%s|\" \"\${SSH_ORIGINAL_COMMAND:-UNSET}\"; \"$GATE\" --help | head -n 1'" \
+  "$GATE")"
+assert_eq "OCV5-971: heavy path unsets SSH_ORIGINAL_COMMAND and child --help does not recurse" \
+  "orig=UNSET|Usage: oc-host-cmd-gate [--help | --classify <command>]" "$out10d_heavy"
+
+# 10e. Re-entrancy branch clears SSH_ORIGINAL_COMMAND before exec'ing nested command
+out10e="$(OC_HOST_GATE_ACTIVE=1 \
+  SSH_ORIGINAL_COMMAND='printf "reenter_orig=%s" "${SSH_ORIGINAL_COMMAND:-UNSET}"' \
+  "$GATE")"
+assert_eq "OCV5-971: re-entrancy guard clears SSH_ORIGINAL_COMMAND before exec" \
+  "reenter_orig=UNSET" "$out10e"
+
 # ─── Summary ──────────────────────────────────────────────────────────────────
 printf '\n=== Summary: %d passed, %d failed ===\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then

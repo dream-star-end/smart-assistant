@@ -22,28 +22,60 @@
 #          covering both sshd disconnect and gate SIGKILL.
 set -uo pipefail
 
-# ─── Re-entrancy guard (prevent deadlock on nested invocations) ───────────────
-if [[ "${OC_HOST_GATE_ACTIVE:-0}" == "1" ]]; then
-  if [[ -z "${SSH_ORIGINAL_COMMAND:-}" ]]; then
-    exec "${SHELL:-/bin/bash}" -l
-  fi
-  exec /bin/bash -c "$SSH_ORIGINAL_COMMAND"
+# ─── Optional debug/classification CLI mode (never triggered by sshd) ─────────
+# Must be parsed BEFORE the re-entrancy guard: sshd forced-command always invokes
+# this script with 0 arguments, whereas manual CLI calls (e.g. --help / --classify)
+# inside an active SSH session have OC_HOST_GATE_ACTIVE=1 and must NEVER re-exec
+# an outer SSH_ORIGINAL_COMMAND (OCV5-971).
+_CLI_CLASSIFY_ONLY=0
+if (( $# > 0 )); then
+  case "${1:-}" in
+    --help|-h)
+      cat <<'EOF'
+Usage: oc-host-cmd-gate [--help | --classify <command>]
+
+Host-side SSH forced-command concurrency, memory & cgroup gate (OCV5-931).
+Normally invoked with no arguments by sshd via authorized_keys:
+  command="/usr/local/bin/oc-host-cmd-gate" ssh-ed25519 ...
+
+CLI options:
+  --classify <command>   Print authoritative class ("light" or "heavy") and exit.
+  --help, -h             Show this help message and exit.
+EOF
+      exit 0
+      ;;
+    --classify)
+      _CLI_CLASSIFY_ONLY=1
+      SSH_ORIGINAL_COMMAND="${2:-}"
+      ;;
+    *)
+      printf 'oc-host-cmd-gate: unknown argument: %s (try --help)\n' "$1" >&2
+      exit 2
+      ;;
+  esac
 fi
 
-# ─── Optional debug/classification CLI mode (never triggered by sshd) ─────────
-_CLI_CLASSIFY_ONLY=0
-if [[ "${1:-}" == "--classify" ]]; then
-  _CLI_CLASSIFY_ONLY=1
-  SSH_ORIGINAL_COMMAND="${2:-}"
+# ─── Re-entrancy guard (prevent deadlock on nested invocations) ───────────────
+if (( _CLI_CLASSIFY_ONLY == 0 )) && [[ "${OC_HOST_GATE_ACTIVE:-0}" == "1" ]]; then
+  _REENTER_CMD="${SSH_ORIGINAL_COMMAND:-}"
+  unset SSH_ORIGINAL_COMMAND
+  if [[ -z "$_REENTER_CMD" ]]; then
+    exec "${SHELL:-/bin/bash}" -l
+  fi
+  exec /bin/bash -c "$_REENTER_CMD"
 fi
 
 # ─── Case A: Interactive shell (no SSH_ORIGINAL_COMMAND) ──────────────────────
 if [[ $_CLI_CLASSIFY_ONLY -eq 0 && -z "${SSH_ORIGINAL_COMMAND:-}" ]]; then
+  unset SSH_ORIGINAL_COMMAND
   export OC_HOST_GATE_ACTIVE=1
   exec "${SHELL:-/bin/bash}" -l
 fi
 
 _RAW_CMD="${SSH_ORIGINAL_COMMAND:-}"
+# Clear SSH_ORIGINAL_COMMAND before spawning any child process so nested invocations
+# cannot inherit and replay the outer SSH command (OCV5-971).
+unset SSH_ORIGINAL_COMMAND
 _GATE_PID=$$
 _GATE_PARENT_PID=$PPID
 
