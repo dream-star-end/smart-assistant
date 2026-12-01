@@ -6,7 +6,7 @@
 # **不提供 wait 子命令**:阻塞等待是守护进程的事,不是会话的事。
 #
 # 用法:
-#   oc-lease register --resource deploy:selfhost --mode ride --sha <40hex> [--ticket OCV5-xx] [--callback auto|none [--release-policy user-impact-only]] [--allow-inflight] [--owner TAG]
+#   oc-lease register --resource deploy:selfhost --mode ride --sha <40hex> [--lane auto|fast|full] [--ticket OCV5-xx] [--callback auto|none [--release-policy user-impact-only]] [--allow-inflight] [--owner TAG]
 #   oc-lease status   [--resource R] [--id ID] [--json]
 #   oc-lease cancel   --id ID [--owner TAG]
 #   oc-lease train    list | resolve --id TR --as committed|failed --reason "..."
@@ -29,11 +29,19 @@ detect_session_key() {
 }
 
 cmd_register() {
-  local resource="" mode="ride" sha="" ticket="" callback="auto" owner="" uid="${OC_USER_ID:-}"
+  local resource="" mode="ride" sha="" ticket="" callback="auto" owner="" uid="${OC_USER_ID:-}" lane="auto"
   local release_policy="" requested_mode=legacy result_meta="" allow_inflight=0 requested_cutover=wait
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --allow-inflight) allow_inflight=1; requested_cutover=allow; shift ;;
+      --lane)
+        [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || lease_die '--lane 缺值'
+        lease_valid_lane "$2" || lease_die "--lane 必须是 auto|fast|full(当前:$2)"
+        lane="$2"; shift 2 ;;
+      --lane=*)
+        local _lane_v="${1#--lane=}"
+        lease_valid_lane "$_lane_v" || lease_die "--lane 必须是 auto|fast|full(当前:$_lane_v)"
+        lane="$_lane_v"; shift ;;
       --release-policy)
         [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || lease_die '--release-policy 缺值'
         [[ -z "$release_policy" ]] || lease_die '--release-policy 不能重复'
@@ -147,17 +155,18 @@ CREATE TEMP TABLE _lp_registration AS SELECT
  COALESCE((SELECT id FROM _lp_existing),'$id') AS id,
  NOT EXISTS(SELECT 1 FROM _lp_existing) AS inserted;
 INSERT INTO lease(id,resource,mode,status,owner,owner_uid,callback_session_key,want_sha,
- ticket_ref,notify_deadline,result_json,created_at,updated_at)
+ ticket_ref,notify_deadline,result_json,lane,created_at,updated_at)
 SELECT '$id','$(lease_q "$resource")','$mode','registered','$(lease_q "$owner")',
  '$(lease_q "$uid")',
  $( [[ -n "$sk" ]] && printf "'%s'" "$(lease_q "$sk")" || printf NULL ),
  '$sha',$( [[ -n "$ticket" ]] && printf "'%s'" "$(lease_q "$ticket")" || printf NULL ),
  strftime('%Y-%m-%dT%H:%M:%SZ','now','+${LEASE_NOTIFY_DEADLINE_SECONDS} seconds'),
  $( [[ -n "$result_meta" ]] && printf "'%s'" "$(lease_q "$result_meta")" || printf NULL ),
+ '$lane',
  '$now','$now' WHERE (SELECT inserted FROM _lp_registration)=1;
 INSERT INTO event(subject_id,event,actor,detail,created_at)
  SELECT '$id','registered','$(lease_q "$owner")',
- 'resource=$(lease_q "$resource") sha=$sha policy=$requested_mode allow_inflight=$allow_inflight ticket=$(lease_q "$ticket")',
+ 'resource=$(lease_q "$resource") sha=$sha lane=$lane policy=$requested_mode allow_inflight=$allow_inflight ticket=$(lease_q "$ticket")',
  '$now' WHERE (SELECT inserted FROM _lp_registration)=1;
 COMMIT;
 SELECT json_object('id',id,'inserted',inserted) FROM _lp_registration;
@@ -171,7 +180,7 @@ if [[ "$inserted" == 0 ]]; then
  return 0
 fi
 id="$selected_id"
-  echo "✓ lease $id 已登记:$resource/$mode want=${sha:0:12} owner=$owner allow_inflight=$allow_inflight"
+  echo "✓ lease $id 已登记:$resource/$mode want=${sha:0:12} owner=$owner lane=$lane allow_inflight=$allow_inflight"
   echo "  $cb_note"
   echo "  当前: origin tip ${tip:0:12};live ${live_sha:-未知/未committed}"
   echo "▶ 请立即收口本回合。worker 每 30s 调度:锁空即发一班列车带上所有已登记 sha;结果将按上方实际回调落点送达；面板评论不等于原会话已唤醒。"
@@ -192,18 +201,18 @@ cmd_status() {
   [[ -n "$id" ]] && where="$where AND id='$(lease_q "$id")'"
   if [[ "$json" == 1 ]]; then
     echo '{"leases":'
-    lease_sql_json "SELECT id,resource,mode,status,owner,substr(want_sha,1,12) want,ticket_ref,callback_session_key IS NOT NULL has_session_cb,created_at,updated_at,result_json FROM lease WHERE $where ORDER BY seq DESC LIMIT 50;" || echo '[]'
+    lease_sql_json "SELECT id,resource,mode,COALESCE(lane,'auto') lane,status,owner,substr(want_sha,1,12) want,ticket_ref,callback_session_key IS NOT NULL has_session_cb,created_at,updated_at,result_json FROM lease WHERE $where ORDER BY seq DESC LIMIT 50;" || echo '[]'
     echo ',"trains":'
-    lease_sql_json "SELECT id,status,substr(target_sha,1,12) target,owner,executor_pid,rel_path,reason,created_at,finished_at FROM train ORDER BY seq DESC LIMIT 10;" || echo '[]'
+    lease_sql_json "SELECT id,status,COALESCE(lane,'auto') lane,substr(target_sha,1,12) target,owner,executor_pid,rel_path,reason,created_at,finished_at FROM train ORDER BY seq DESC LIMIT 10;" || echo '[]'
     echo ',"outbox_pending":'
     lease_sql_json "SELECT id,kind,target_kind,target,attempts,next_attempt_at,last_error FROM outbox WHERE status='pending' ORDER BY created_at LIMIT 20;" || echo '[]'
     echo '}'
     return 0
   fi
   echo "── leases ──"
-  lease_sql -header -column "SELECT id,mode,status,owner,substr(want_sha,1,10) want,ticket_ref tk,CASE WHEN callback_session_key IS NULL THEN '-' ELSE 'sess' END cb,updated_at FROM lease WHERE $where ORDER BY seq DESC LIMIT 30;"
+  lease_sql -header -column "SELECT id,mode,COALESCE(lane,'auto') lane,status,owner,substr(want_sha,1,10) want,ticket_ref tk,CASE WHEN callback_session_key IS NULL THEN '-' ELSE 'sess' END cb,updated_at FROM lease WHERE $where ORDER BY seq DESC LIMIT 30;"
   echo "── trains(最近 5)──"
-  lease_sql -header -column "SELECT id,status,substr(target_sha,1,10) target,owner,executor_pid pid,reason,updated_at FROM train ORDER BY seq DESC LIMIT 5;"
+  lease_sql -header -column "SELECT id,status,COALESCE(lane,'auto') lane,substr(target_sha,1,10) target,owner,executor_pid pid,reason,updated_at FROM train ORDER BY seq DESC LIMIT 5;"
   echo "── outbox pending ──"
   lease_sql -header -column "SELECT id,kind,target_kind,target,attempts,next_attempt_at,last_error FROM outbox WHERE status='pending' ORDER BY created_at LIMIT 10;"
   echo "── 权威事实 ──"

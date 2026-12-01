@@ -330,7 +330,7 @@ jobs:
         run: npx tsx scripts/check-rest-contract-compat.ts --base "${{ steps.base.outputs.ref }}"
 
       - name: Governance gate self-tests
-        run: npx tsx --test scripts/__tests__/check-docs-links.test.ts scripts/__tests__/check-ui-hard-gates.test.ts scripts/__tests__/check-no-silent-model-downgrade.test.ts scripts/__tests__/check-v5-route-sync.test.ts scripts/__tests__/check-monotonic-baselines.test.ts scripts/__tests__/check-changelog-guard.test.ts scripts/__tests__/check-feature-flags-ttl.test.ts scripts/__tests__/check-pg-migration-safety.test.ts scripts/__tests__/check-rest-contract-compat.test.ts scripts/__tests__/check-cross-family-audit.test.ts scripts/__tests__/check-vlm-aesthetic-judge.test.ts scripts/__tests__/runtimeImagePin.test.ts scripts/__tests__/checkA0Monotonic.test.ts scripts/__tests__/checkAiSmellsRatchet.test.ts scripts/__tests__/checkComplexityRatchet.test.ts scripts/__tests__/checkClonesRatchet.test.ts scripts/__tests__/checkDeadCodeWeekly.test.ts scripts/__tests__/checkSecuritySast.test.ts scripts/__tests__/archStewardGate.test.ts scripts/gardening/__tests__/gardeningLoop.test.ts scripts/__tests__/checkDebtTtl.test.ts scripts/__tests__/checkMutationWeekly.test.ts scripts/__tests__/v5GovernanceCockpitDigest.test.ts scripts/__tests__/ocGovernor.test.ts scripts/__tests__/v5TrainRefereeAndDebounce.test.ts scripts/__tests__/v5SelfhostGovernanceFastGates.test.ts scripts/__tests__/gitHooksPrePush.test.ts
+        run: npx tsx --test scripts/__tests__/check-docs-links.test.ts scripts/__tests__/check-ui-hard-gates.test.ts scripts/__tests__/check-no-silent-model-downgrade.test.ts scripts/__tests__/check-v5-route-sync.test.ts scripts/__tests__/check-monotonic-baselines.test.ts scripts/__tests__/check-changelog-guard.test.ts scripts/__tests__/check-feature-flags-ttl.test.ts scripts/__tests__/check-pg-migration-safety.test.ts scripts/__tests__/check-rest-contract-compat.test.ts scripts/__tests__/check-cross-family-audit.test.ts scripts/__tests__/check-vlm-aesthetic-judge.test.ts scripts/__tests__/runtimeImagePin.test.ts scripts/__tests__/checkA0Monotonic.test.ts scripts/__tests__/checkAiSmellsRatchet.test.ts scripts/__tests__/checkComplexityRatchet.test.ts scripts/__tests__/checkClonesRatchet.test.ts scripts/__tests__/checkDeadCodeWeekly.test.ts scripts/__tests__/checkSecuritySast.test.ts scripts/__tests__/archStewardGate.test.ts scripts/gardening/__tests__/gardeningLoop.test.ts scripts/__tests__/checkDebtTtl.test.ts scripts/__tests__/checkMutationWeekly.test.ts scripts/__tests__/v5GovernanceCockpitDigest.test.ts scripts/__tests__/ocGovernor.test.ts scripts/__tests__/v5TrainRefereeAndDebounce.test.ts scripts/__tests__/v5SelfhostGovernanceFastGates.test.ts scripts/__tests__/v5SelfhostFastLane.test.ts scripts/__tests__/gitHooksPrePush.test.ts
 
       - name: Legacy CODEOWNERS/A0 equivalence self-tests (advisory)
         continue-on-error: true
@@ -422,9 +422,69 @@ jobs:
       - name: Detector and check tests
         run: bash scripts/v5-migration-compat.test.sh
 
+  # OCV5-957: Lightweight path scope filter for tier='full' jobs (core gates & migration-compat stay unconditional).
+  scope:
+    name: selfhost-gates-scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_watch: ${{ steps.decide.outputs.run_watch }}
+      run_arch: ${{ steps.decide.outputs.run_arch }}
+      run_couplings: ${{ steps.decide.outputs.run_couplings }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decide full-tier gates scope from full git diff
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          emit() {
+            echo "run_watch=$1" >> "$GITHUB_OUTPUT"
+            echo "run_arch=$2" >> "$GITHUB_OUTPUT"
+            echo "run_couplings=$3" >> "$GITHUB_OUTPUT"
+            echo "[gates-scope] watch=$1 arch=$2 couplings=$3 ($4)"
+          }
+          range=""
+          if [[ "$EVENT" == "pull_request" && "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ && "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            range="${PR_BASE_SHA}...${PR_HEAD_SHA}"
+          elif [[ "$EVENT" == "push" && "$PUSH_BEFORE" =~ ^[0-9a-f]{40}$ && "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]]; then
+            range="${PUSH_BEFORE}..HEAD"
+          else
+            emit true true true "event=${EVENT:-unknown}:fail-closed"
+            exit 0
+          fi
+          changed="$(git diff --no-renames --name-only "$range" 2>/dev/null || true)"
+          if [[ -z "$changed" ]]; then
+            emit true true true "empty-or-unreadable-diff:fail-closed"
+            exit 0
+          fi
+          run_watch=false run_arch=false run_couplings=false
+          while IFS= read -r f; do
+            [[ -n "$f" ]] || continue
+            case "$f" in
+              docs/*|README.md|*.md)
+                ;;
+              scripts/*|deploy/*|.github/workflows/v5-selfhost-gates.yml)
+                run_watch=true; run_arch=true; run_couplings=true ;;
+              *)
+                run_arch=true; run_couplings=true ;;
+            esac
+          done <<<"$changed"
+          emit "$run_watch" "$run_arch" "$run_couplings" "diff-analyzed"
+
   # OCV5-543 / OCV5-847: 架构护栏规则 1–4 强制期(--enforce)。新增/增长违规、未清理的 stale 基线、
   # 基线抬升、脚本缺失、解析失败、modules.json 不合法或基线缺失均硬阻断。
   architecture:
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run_arch != 'false') }}
     name: architecture
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -483,6 +543,8 @@ jobs:
   # OCV5-544 / OCV5-847: 门禁 ↔ 源码路径耦合强制期(--enforce)。PR 移动/删除了某个门禁点名的路径
   # 而该门禁在 HEAD 仍点名旧路径 → UNCOVERED，或 arch/gate-couplings.json 快照过期 → 硬阻断。
   gate-couplings:
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run_couplings != 'false') }}
     name: gate-couplings
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -532,6 +594,8 @@ jobs:
   # OCV5-447:列车 pinned staging 跑的 watch / autorecover 行为门,PR 上先跑同一份清单
   # (scripts/v5-selfhost-watch-gate.sh)。此前只有列车跑,watch 改动要等一趟列车失败才知道。
   watch-gate:
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run_watch != 'false') }}
     name: selfhost-watch-gate
     runs-on: ubuntu-latest
     timeout-minutes: 30

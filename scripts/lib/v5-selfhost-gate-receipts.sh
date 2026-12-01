@@ -91,13 +91,39 @@ master_local_gate_prepare() { # <pinned staging> <exact sha>
   return 0
 }
 
+# OCV5-957: 判断是否启用 CI 签名门禁回执消费：
+# - 显式设 V5_SELFHOST_GATE_RECEIPT_CONSUME=0 或 OC_SELFHOST_GATE_RECEIPTS=0 → 关闭（本地全跑）
+# - 显式设 V5_SELFHOST_GATE_RECEIPT_CONSUME=1 或 OC_SELFHOST_GATE_RECEIPTS=1 → 启用
+# - Full Lane (OC_V5_SELFHOST_LANE=full) 默认启用；未命中或验签失败时安全降级本地执行，绝不静默跳过。
+master_gate_receipt_consume_enabled() {
+  if [[ "${V5_SELFHOST_GATE_RECEIPT_CONSUME:-}" == "0" || "${OC_SELFHOST_GATE_RECEIPTS:-}" == "0" ]]; then
+    return 1
+  fi
+  if [[ "${V5_SELFHOST_GATE_RECEIPT_CONSUME:-}" == "1" || "${OC_SELFHOST_GATE_RECEIPTS:-}" == "1" ]]; then
+    return 0
+  fi
+  if [[ "${OC_V5_SELFHOST_LANE:-}" == "full" ]]; then
+    return 0
+  fi
+  return 1
+}
+
 master_gate_receipt_prepare() { # <pinned staging> <exact sha>
-  local staging="$1" sha="$2" receipt ids run
+  local staging="$1" sha="$2" receipt ids run receipt_repo="" origin_url=""
   master_gate_receipt_reset
-  if [[ "${OC_SELFHOST_GATE_RECEIPTS:-0}" == 1 ]]; then
+  if master_gate_receipt_consume_enabled; then
+    receipt_repo="${OC_SELFHOST_GATE_RECEIPT_REPO:-${OC_V5_GH_REPO:-}}"
+    if [[ -z "$receipt_repo" && -n "${REPO_ROOT:-}" && -d "$REPO_ROOT" ]]; then
+      origin_url="$(git -c safe.directory='*' -C "$REPO_ROOT" remote get-url origin 2>/dev/null || true)"
+      if [[ "$origin_url" =~ github\.com[:/]([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)(\.git)?$ ]]; then
+        receipt_repo="${BASH_REMATCH[1]%.git}"
+      fi
+    fi
     # The node process makes bounded sequential gh calls. timeout also caps the complete lookup.
     # No background workers, persistent cache, lock acquisition or writes outside private TMPDIR.
-    if receipt="$(cd "$staging" && TMPDIR="$MASTER_GATE_TMPDIR" timeout -k 2s 100s \
+    if receipt="$(cd "$staging" && TMPDIR="$MASTER_GATE_TMPDIR" \
+        OC_SELFHOST_GATE_RECEIPTS=1 OC_SELFHOST_GATE_RECEIPT_REPO="$receipt_repo" \
+        timeout -k 2s 100s \
         node --import tsx scripts/v5-selfhost-gate-receipts.ts fetch "$staging" "$sha" "$MASTER_GATE_TMPDIR")" \
       && ids="$(jq -er '.gates | select(length > 0) | .[]' <<< "$receipt")" \
       && run="$(jq -er '"\(.runId)/\(.runAttempt)"' <<< "$receipt")"; then

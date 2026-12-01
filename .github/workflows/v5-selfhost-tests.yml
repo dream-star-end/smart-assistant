@@ -28,30 +28,106 @@ env:
   ONNXRUNTIME_NODE_INSTALL_CUDA: skip
 
 jobs:
-  # OCV5-949: Full git-diff docs-only scope check (no GitHub 3,000-file paths-ignore truncation; fail-closed -> run=true).
+  # OCV5-949 / OCV5-957: Full git-diff path scope check (fail-closed -> true).
+  # Trims unrelated heavy shards when only docs, scripts, frontend, or isolated packages changed.
   scope:
     name: selfhost-tests-scope
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       run: ${{ steps.decide.outputs.run }}
+      run_gateway: ${{ steps.decide.outputs.run_gateway }}
+      run_v5_ops: ${{ steps.decide.outputs.run_v5_ops }}
+      run_storage: ${{ steps.decide.outputs.run_storage }}
+      run_protocol: ${{ steps.decide.outputs.run_protocol }}
+      run_channels: ${{ steps.decide.outputs.run_channels }}
+      run_mcp_memory: ${{ steps.decide.outputs.run_mcp_memory }}
+      run_node_agent_go: ${{ steps.decide.outputs.run_node_agent_go }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Check full git diff for non-doc changes
+      - name: Check full git diff for per-domain test scope
         id: decide
         env:
           EVENT: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: bash .github/scripts/ci-docs-only-scope.sh
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          emit_all() {
+            local v="$1"
+            for k in run run_gateway run_v5_ops run_storage run_protocol run_channels run_mcp_memory run_node_agent_go; do
+              echo "${k}=${v}" >> "$GITHUB_OUTPUT"
+            done
+            echo "[tests-scope] all=${v} ($2)"
+          }
+          range=""
+          if [[ "$EVENT" == "pull_request" && "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ && "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            range="${PR_BASE_SHA}...${PR_HEAD_SHA}"
+          elif [[ "$EVENT" == "push" && "$PUSH_BEFORE" =~ ^[0-9a-f]{40}$ && "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]]; then
+            range="${PUSH_BEFORE}..HEAD"
+          else
+            emit_all true "event=${EVENT:-unknown}:fail-closed"
+            exit 0
+          fi
+          changed="$(git diff --no-renames --name-only "$range" 2>/dev/null || true)"
+          if [[ -z "$changed" ]]; then
+            emit_all true "empty-or-unreadable-diff:fail-closed"
+            exit 0
+          fi
+          run_gw=false run_ops=false run_st=false run_pr=false run_ch=false run_mm=false run_go=false
+          while IFS= read -r f; do
+            [[ -n "$f" ]] || continue
+            case "$f" in
+              docs/*|README.md|*.md|arch/*)
+                ;;
+              packages/web-react/*)
+                ;;
+              package.json|package-lock.json|bun.lock|tsconfig*.json|.github/workflows/v5-selfhost-tests.yml)
+                emit_all true "shared-config:${f}"
+                exit 0
+                ;;
+              packages/commercial/node-agent/*)
+                run_go=true; run_ops=true ;;
+              packages/gateway/*|claude-code-best/*|.github/scripts/gateway-test-shard.sh)
+                run_gw=true ;;
+              packages/storage/*)
+                run_st=true; run_gw=true ;;
+              packages/protocol/*|packages/kernel/*)
+                run_pr=true; run_gw=true; run_st=true; run_ch=true; run_mm=true ;;
+              packages/channels/*)
+                run_ch=true ;;
+              packages/mcp-memory/*)
+                run_mm=true; run_gw=true ;;
+              packages/commercial/*|packages/cli/*)
+                run_ops=true; run_gw=true ;;
+              scripts/*|deploy/*)
+                run_ops=true ;;
+              *)
+                run_gw=true; run_ops=true ;;
+            esac
+          done <<<"$changed"
+          any_run=false
+          for v in "$run_gw" "$run_ops" "$run_st" "$run_pr" "$run_ch" "$run_mm" "$run_go"; do
+            [[ "$v" == true ]] && any_run=true
+          done
+          echo "run=${any_run}" >> "$GITHUB_OUTPUT"
+          echo "run_gateway=${run_gw}" >> "$GITHUB_OUTPUT"
+          echo "run_v5_ops=${run_ops}" >> "$GITHUB_OUTPUT"
+          echo "run_storage=${run_st}" >> "$GITHUB_OUTPUT"
+          echo "run_protocol=${run_pr}" >> "$GITHUB_OUTPUT"
+          echo "run_channels=${run_ch}" >> "$GITHUB_OUTPUT"
+          echo "run_mcp_memory=${run_mm}" >> "$GITHUB_OUTPUT"
+          echo "run_node_agent_go=${run_go}" >> "$GITHUB_OUTPUT"
+          echo "[tests-scope] gw=$run_gw ops=$run_ops storage=$run_st protocol=$run_pr channels=$run_ch mcp-memory=$run_mm go=$run_go"
 
   gateway:
     needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run != 'false') }}
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run_gateway != 'false') }}
     name: selfhost-gateway (${{ matrix.kind }} ${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.timeout }}
@@ -163,7 +239,7 @@ jobs:
 
   v5-ops:
     needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run != 'false') }}
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run_v5_ops != 'false') }}
     name: selfhost-v5-ops
     # Release deadline proofs use the GNU process-group semantics of v5-dev.
     runs-on: ubuntu-24.04
@@ -219,7 +295,7 @@ jobs:
   # OCV5-847 (P0-4 / Wave 2): 补齐已在 feat/v5-selfhost 实测 100% 绿灯的包单测与 Go 构建。
   storage:
     needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run != 'false') }}
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run_storage != 'false') }}
     name: selfhost-storage
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -241,7 +317,7 @@ jobs:
 
   protocol:
     needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run != 'false') }}
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run_protocol != 'false') }}
     name: selfhost-protocol
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -263,7 +339,7 @@ jobs:
 
   channels:
     needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run != 'false') }}
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run_channels != 'false') }}
     name: selfhost-channels
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -285,7 +361,7 @@ jobs:
 
   mcp-memory:
     needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run != 'false') }}
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run_mcp_memory != 'false') }}
     name: selfhost-mcp-memory
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -310,7 +386,7 @@ jobs:
 
   node-agent-go:
     needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run != 'false') }}
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run_node_agent_go != 'false') }}
     name: selfhost-node-agent-go
     runs-on: ubuntu-latest
     timeout-minutes: 10

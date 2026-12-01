@@ -876,10 +876,10 @@ describe('B5. 45s debounce, 3-state CI classification, trusted events & safe FF 
       INVOCATION_ID: '',
     }
 
-    // Register ONE ride for c2 (never re-registered!)
+    // Register ONE full-lane ride for c2 (never re-registered!) to exercise Full Lane 45s debounce + 3-state CI gate
     let r = spawnSync(
       'bash',
-      [LEASE_CLI, 'register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--sha', c2, '--owner', 'agent-b5', '--callback', 'none'],
+      [LEASE_CLI, 'register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--lane', 'full', '--sha', c2, '--owner', 'agent-b5', '--callback', 'none'],
       { env: workerEnv, encoding: 'utf8' },
     )
     assert.equal(r.status, 0, r.stderr)
@@ -1023,11 +1023,11 @@ describe('B5. 45s debounce, 3-state CI classification, trusted events & safe FF 
         { ...workerEnv, OC_V5_WORKER_CI_STATUS_CMD: ciStatusCmd },
       )
 
-    // Register a ride for c3 (NOT yet on live c2!) that must survive defer intact (never marked failed!)
+    // Register a full-lane ride for c3 (NOT yet on live c2!) that must survive defer intact (never marked failed!)
     execFileSync('sqlite3', [
       db,
-      `INSERT INTO lease(id,resource,mode,status,owner,owner_uid,want_sha,created_at,updated_at)
-         VALUES('ls-b5-defer-keep','deploy:selfhost','ride','registered','dev',1000,'${c3}','2026-11-26T12:00:00Z','2026-11-26T12:00:00Z');`,
+      `INSERT INTO lease(id,resource,mode,lane,status,owner,owner_uid,want_sha,created_at,updated_at)
+         VALUES('ls-b5-defer-keep','deploy:selfhost','ride','full','registered','dev',1000,'${c3}','2026-11-26T12:00:00Z','2026-11-26T12:00:00Z');`,
     ])
 
     // FF-1 (B5 defer): Remote tip is c4 (pending) while older c3 is green -> MUST NOT pick c3 AND MUST return defer (rc=10),

@@ -23,6 +23,9 @@ source "$SCRIPT_DIR/v5-selfhost-autorecover.sh"
 # OCV5-904: 45s 列车合流防抖 + planned 自动快进最新 CI 绿灯 SHA + 宿主 Governor 模式总闸。
 # shellcheck source=scripts/lib/v5-lease-train-debounce.sh
 source "$SCRIPT_DIR/lib/v5-lease-train-debounce.sh"
+# OCV5-957: Fast / Full 双车道唯一权威判定库。
+# shellcheck source=scripts/lib/v5-selfhost-lane-policy.sh
+source "$SCRIPT_DIR/lib/v5-selfhost-lane-policy.sh"
 
 WORKER_LOCK="${OC_V5_LEASE_WORKER_LOCK:-/run/openclaude-v5-selfhost/lease-worker.lock}"
 WORKER_LOG_DIR="${OC_V5_LEASE_LOG_DIR:-/opt/openclaude/tmp/lease-trains}"
@@ -293,12 +296,67 @@ SQL
   return 1
 }
 
+# OCV5-957: 结合 live..tip 真实 diff 与 pending leases 决定本班列车车道（设置 TRAIN_LANE 与 TRAIN_LANE_REASON）。
+# 规则：任一 pending ride 指定 full，或 live..tip diff 命中高危路径（migrations/protocol/lock/pin/deploy），
+# 或无法可靠获取 diff → full；否则 → fast。支持 OC_V5_SELFHOST_LANE=fast|full 显式覆盖。
+worker_resolve_train_lane() { # <40-hex-tip>
+  local tip="$1" env_lane="" full_cnt="0" base_sha="" live_root="" diff_lane=""
+  TRAIN_LANE="full"
+  TRAIN_LANE_REASON="fail-closed"
+
+  if [[ -n "${OC_V5_SELFHOST_LANE:-}" ]]; then
+    if env_lane="$(selfhost_lane_normalize "$OC_V5_SELFHOST_LANE" 2>/dev/null)"; then
+      if [[ "$env_lane" == fast || "$env_lane" == full ]]; then
+        TRAIN_LANE="$env_lane"
+        TRAIN_LANE_REASON="env:OC_V5_SELFHOST_LANE=${env_lane}"
+        return 0
+      fi
+    else
+      TRAIN_LANE="full"
+      TRAIN_LANE_REASON="fail-closed:invalid-env-lane"
+      return 0
+    fi
+  fi
+
+  full_cnt="$(lease_sql "SELECT COUNT(*) FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride' AND COALESCE(lane,'auto')='full';" 2>/dev/null || echo 1)"
+  if [[ ! "$full_cnt" =~ ^[0-9]+$ ]]; then
+    TRAIN_LANE="full"
+    TRAIN_LANE_REASON="fail-closed:lease-lane-query"
+    return 0
+  fi
+  if (( full_cnt > 0 )); then
+    TRAIN_LANE="full"
+    TRAIN_LANE_REASON="pending-lease:full(count=${full_cnt})"
+    return 0
+  fi
+
+  base_sha="$(lease_live_committed_sha 2>/dev/null || true)"
+  if [[ -z "$base_sha" && -L "$LEASE_LIVE_LINK" ]]; then
+    live_root="$(readlink -f -- "$LEASE_LIVE_LINK" 2>/dev/null || true)"
+    if [[ -n "$live_root" && -f "$live_root/.complete" ]]; then
+      base_sha="$(jq -er '.sourceCommit | select(test("^[0-9a-f]{40}$"))' "$live_root/.complete" 2>/dev/null || true)"
+    fi
+  fi
+  if [[ -z "$base_sha" ]]; then
+    base_sha="$(git -C "$LEASE_REPO_ROOT" rev-parse --verify HEAD 2>/dev/null || true)"
+  fi
+
+  diff_lane="$(OC_V5_SELFHOST_LANE="" selfhost_classify_lane_range "$LEASE_REPO_ROOT" "$base_sha" "$tip" 2>/dev/null || echo full)"
+  if [[ "$diff_lane" == "fast" ]]; then
+    TRAIN_LANE="fast"
+    TRAIN_LANE_REASON="diff-fast(${base_sha:0:9}..${tip:0:9})"
+  else
+    TRAIN_LANE="full"
+    TRAIN_LANE_REASON="diff-full(${base_sha:0:9}..${tip:0:9})"
+  fi
+}
+
 dispatch_train() {
   lease_release_policy_held && { wlog "unresolved release policy blocks dispatch"; return 0; }
   if declare -F worker_governor_blocks_dispatch >/dev/null 2>&1 && worker_governor_blocks_dispatch; then
     return 0
   fi
-  local pending open tip miss id now logf
+  local pending open tip miss id now logf TRAIN_LANE TRAIN_LANE_REASON
   pending="$(lease_sql "SELECT COUNT(*) FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride';")"
   [[ "$pending" -gt 0 ]] || return 0
   open="$(lease_sql "SELECT id FROM train WHERE resource='$RESOURCE' AND status NOT IN ('committed','failed') LIMIT 1;")"
@@ -306,9 +364,6 @@ dispatch_train() {
   [[ -n "$(lease_sql "SELECT id FROM lease WHERE resource='$RESOURCE' AND status='granted' LIMIT 1;")" ]] && { wlog "有 granted drive,不发车"; return 0; }
   lease_deploy_process_running && { wlog "外部 deploy 进程在跑,不发车"; return 0; }
   lease_in_cutover_grace && { wlog "cutover grace 窗口,不发车"; return 0; }
-  if declare -F worker_train_debounce_waiting >/dev/null 2>&1 && worker_train_debounce_waiting; then
-    return 0
-  fi
 
   git -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" 2>/dev/null || true
   tip="$(lease_remote_tip)" || { wlog "读不到 origin tip"; return 0; }
@@ -316,9 +371,20 @@ dispatch_train() {
   miss="$(lease_sql "SELECT want_sha FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride';" \
           | while read -r w; do lease_sha_contained "$w" "$tip" || echo "$w"; done)"
   [[ -z "$miss" ]] || { wlog "tip ${tip:0:12} 不含 pending sha: $miss;不发车"; return 0; }
-  # B5: 对当前远端 tip 做 CI 三态分类（success / pending / failed），在建 train 与结算 failed 之前执行
-  if declare -F worker_pre_dispatch_ci_gate >/dev/null 2>&1; then
-    worker_pre_dispatch_ci_gate "$tip" || return 0
+
+  worker_resolve_train_lane "$tip"
+  if declare -F worker_train_debounce_waiting >/dev/null 2>&1 && worker_train_debounce_waiting "$TRAIN_LANE"; then
+    return 0
+  fi
+
+  # OCV5-957: Fast Lane 跳过前置 GitHub Actions CI 阻塞门（改为 Post-push 异步巡检）；
+  # Full Lane 保留 B5 三态 CI 分类硬门（success / pending / failed）。
+  if [[ "$TRAIN_LANE" == "fast" ]]; then
+    wlog "⚡ [fast-lane] tip ${tip:0:12} (${TRAIN_LANE_REASON}) 跳过前置 CI 阻塞门（改为 Post-push 异步巡检）"
+  else
+    if declare -F worker_pre_dispatch_ci_gate >/dev/null 2>&1; then
+      worker_pre_dispatch_ci_gate "$tip" || return 0
+    fi
   fi
   # 同一 target 上一班由执行器自己上报 failed(门禁/构建拒绝 = 确定性失败)→ 不自动重发
   # (2026-09-05 实测:0274 迁移门拒绝后 worker 每 15min 烧一班)。worker 对账判的 failed(planned 超时、执行器被外力杀)不受此限。
@@ -374,14 +440,14 @@ lease_tx <<SQL || { wlog 'insert/bind train 拒绝；不发车'; exec 8>&-; retu
 .bail on
 BEGIN IMMEDIATE;
 $lp_views
-INSERT INTO train(id,resource,target_sha,status,owner,log_path,created_at,updated_at)
-VALUES('$id','$RESOURCE','$tip','planned','$ACTOR','$(lease_q "$logf")','$now','$now');
+INSERT INTO train(id,resource,target_sha,status,owner,log_path,lane,created_at,updated_at)
+VALUES('$id','$RESOURCE','$tip','planned','$ACTOR','$(lease_q "$logf")','$TRAIN_LANE','$now','$now');
 $lp_bind
 $(lease_inflight_bind_sql "$id" "$tip" "$ACTOR")
-$(lease_event_sql "$id" train-planned "$ACTOR" "target=$tip rides=$pending")
+$(lease_event_sql "$id" train-planned "$ACTOR" "target=$tip rides=$pending lane=$TRAIN_LANE reason=$TRAIN_LANE_REASON")
 COMMIT;
 SQL
-  wlog "train $id planned target=${tip:0:12} rides=$pending → spawn deploy"
+  wlog "train $id planned lane=$TRAIN_LANE ($TRAIN_LANE_REASON) target=${tip:0:12} rides=$pending → spawn deploy"
   if declare -F worker_planned_fast_forward_green_tip >/dev/null 2>&1; then
     local ff_rc=0
     worker_planned_fast_forward_green_tip "$id" tip || ff_rc=$?
@@ -401,7 +467,9 @@ SQL
   # P4: 两条 spawn 路径都不继承锁;prepare 在锁外,执行器仅在 flip 前加锁。
   # 双发防线仍是 train 唯一开放索引 + 本 tick 已确认锁空。
   local pid
-  local deploy_args=(--deploy --lease-train="$id" --target-sha="$tip" --allow-dirty --platform-from-head)
+  local deploy_args=(--deploy --lease-train="$id" --target-sha="$tip" --lane="$TRAIN_LANE" --allow-dirty --platform-from-head)
+  local receipt_consume_env="0"
+  [[ "$TRAIN_LANE" == "full" ]] && receipt_consume_env="1"
   if lease_inflight_train_allowed "$id" "$tip"; then
     deploy_args+=(--allow-inflight)
     wlog "train $id --allow-inflight: explicit exact-source authorization; user turns may be interrupted"
@@ -413,11 +481,16 @@ SQL
     # systemd must reap this train's remaining subtree even if its Python
     # subreaper was SIGKILLed. Independent master/egress/survivor units are
     # outside this cgroup. This does not promise phase cleanup while main lives.
-    if ! systemd-run --quiet --collect --unit="$unit" --description="lease train $id → ${tip:0:12}" \
+    local -a sd_extra_env=(--setenv=OC_V5_SELFHOST_LANE="$TRAIN_LANE")
+    if [[ "$receipt_consume_env" == 1 ]]; then
+      sd_extra_env+=(--setenv=V5_SELFHOST_GATE_RECEIPT_CONSUME=1)
+    fi
+    if ! systemd-run --quiet --collect --unit="$unit" --description="lease train $id [$TRAIN_LANE] → ${tip:0:12}" \
          --property=KillMode=mixed --property=TimeoutStopSec=35min \
          --property=ExitType=main --property=RemainAfterExit=no \
          --property=SendSIGKILL=yes --property=FinalKillSignal=SIGKILL \
          --setenv=OC_V5_LEASE_TRAIN_ID="$id" --setenv=OC_V5_LEASE_DB="$LEASE_DB" \
+         "${sd_extra_env[@]}" \
          --setenv=HOME=/root --setenv=PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
          --property=StandardOutput="file:$logf" --property=StandardError="file:$logf" \
          "$DEPLOY_BIN" "${deploy_args[@]}"; then
@@ -432,9 +505,17 @@ SQL
     [[ -n "$pid" && "$pid" != 0 ]] || { wlog "拿不到 $unit MainPID(可能已秒退),交给对账"; pid=0; }
   else
     exec 8>&-  # P4: planning is over; executor prepares before acquiring its own flip lock
-    OC_V5_LEASE_TRAIN_ID="$id" OC_V5_LEASE_DB="$LEASE_DB" \
-      setsid nohup "$DEPLOY_BIN" "${deploy_args[@]}" \
-        >"$logf" 2>&1 </dev/null 8>&- 211>&- 212>&- &
+    if [[ "$receipt_consume_env" == 1 ]]; then
+      OC_V5_LEASE_TRAIN_ID="$id" OC_V5_LEASE_DB="$LEASE_DB" \
+        OC_V5_SELFHOST_LANE="$TRAIN_LANE" V5_SELFHOST_GATE_RECEIPT_CONSUME=1 \
+        setsid nohup "$DEPLOY_BIN" "${deploy_args[@]}" \
+          >"$logf" 2>&1 </dev/null 8>&- 211>&- 212>&- &
+    else
+      OC_V5_LEASE_TRAIN_ID="$id" OC_V5_LEASE_DB="$LEASE_DB" \
+        OC_V5_SELFHOST_LANE="$TRAIN_LANE" \
+        setsid nohup "$DEPLOY_BIN" "${deploy_args[@]}" \
+          >"$logf" 2>&1 </dev/null 8>&- 211>&- 212>&- &
+    fi
     pid=$!
     exec 8>&-   # executor owns its later flip lock
   fi

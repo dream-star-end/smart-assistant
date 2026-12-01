@@ -1438,7 +1438,11 @@ build_master_release() {
   fi
   mlog "  发布门 TMPDIR=$MASTER_GATE_TMPDIR(tsx 缓存只属于本次构建,门跑完即删)"
   master_gate_receipt_prepare "$staging" "$full_sha"
-  master_run_governance_fast_gates "$staging" "$full_sha" || { cleanup_master_staging; die "pinned Wave 1/2 governance fast gates 失败(live 未改)"; }
+  local lane_gov_full="${V5_SELFHOST_FULL_GOVERNANCE_GATES:-}"
+  if [[ -z "$lane_gov_full" ]]; then
+    if [[ "${OC_V5_SELFHOST_LANE:-}" == "full" ]]; then lane_gov_full=1; else lane_gov_full=0; fi
+  fi
+  V5_SELFHOST_FULL_GOVERNANCE_GATES="$lane_gov_full" master_run_governance_fast_gates "$staging" "$full_sha" || { cleanup_master_staging; die "pinned Wave 1/2 governance fast gates 失败(live 未改)"; }
   # P3: C/D share up to three load-budgeted slots; Box/ccb-mcp stay isolated.
   # Keep literal commands in these nested functions: parity/incident gates inspect this body.
   tsum_mark C.parallel 2>/dev/null || :
@@ -1643,9 +1647,14 @@ build_master_release() {
     printf '%s %s %s\n' "$MASTER_FRONTEND_MODE" "$MASTER_FRONTEND_ELAPSED_S" "$MASTER_FRONTEND_TSC_S" >"$MASTER_GATE_TMPDIR/frontend.result"
   }
 
-  local job job_id job_fn gate_id full_gates="${V5_SELFHOST_FULL_GOVERNANCE_GATES:-0}"
+  local job job_id job_fn gate_id full_gates="${V5_SELFHOST_FULL_GOVERNANCE_GATES:-}"
+  if [[ -z "$full_gates" ]]; then
+    if [[ "${OC_V5_SELFHOST_LANE:-}" == "full" ]]; then full_gates=1; else full_gates=0; fi
+  fi
   if [[ "$full_gates" != 1 ]]; then
-    mlog "  · [release-slim] 个人版默认精简保命门模式：仅执行前端生产构建与核心产物/安全/迁移保命门，跳过 17 项历史 proof/架构并行门与 7 项 Box/Incident 串行门（设 V5_SELFHOST_FULL_GOVERNANCE_GATES=1 启用全量门）"
+    mlog "  · [fast-lane/release-slim] lane=${OC_V5_SELFHOST_LANE:-fast}：保持 3 道秒级硬门（密钥 SAST + 破坏性 DDL / 迁移零缺口 + 前端/核心构建与 donor 制品复用），跳过 17 项历史 proof/架构并行门与 7 项 Box/Incident 串行门（设 OC_V5_SELFHOST_LANE=full 或 V5_SELFHOST_FULL_GOVERNANCE_GATES=1 启用全量门）"
+  else
+    mlog "  · [full-lane] lane=${OC_V5_SELFHOST_LANE:-full}：启用全量并行/串行门（gate-receipts 默认启用，未命中安全降级本地执行）"
   fi
   for job in \
     D:master_job_frontend \
