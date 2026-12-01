@@ -21,7 +21,6 @@ import { join } from 'node:path'
 import {
   computeSchemaFilteredArgsSha256,
   computeToolIdempotencyKey,
-  isAdvisorReadOnlyMcpTool,
   remoteCanonicalSha256,
   validateExecutionPolicyEnvelope,
   type ExecutionPolicyEnvelope,
@@ -46,37 +45,22 @@ import {
   type ToolApprovalDecision,
   type ToolApprovalRequest,
 } from '../execEnv/index.js'
+import {
+  isAllowedInReadOnlyTurn,
+  isBrokerIntrinsicReadOnlyTool,
+  isEffectiveSwarmReadOnlyTurn,
+  isSwarmReadOnlyLeaseExceptionAllowed,
+  type ReadOnlyTurnToolCheckOptions,
+  type TrustedSwarmLeaseMemberScope,
+} from './swarmReadOnlyLeasePolicy.js'
+
+export { isAllowedInReadOnlyTurn, isEffectiveSwarmReadOnlyTurn, isSwarmReadOnlyLeaseExceptionAllowed }
+export type { ReadOnlyTurnToolCheckOptions, TrustedSwarmLeaseMemberScope }
 
 export type LaneToolHostLike = Pick<Cc5ToolHost, 'tools' | 'execute' | 'close'>
 
 const EXEC_ENV_IDENT_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const SPILL_PREVIEW_MAX_BYTES = 4096
-
-const READ_ONLY_BUILTIN_TOOLS = new Set([
-  'Read',
-  'Glob',
-  'Grep',
-  'AskUserQuestion',
-  'SearchExtraTools',
-])
-
-export function isAllowedInReadOnlyTurn(
-  clientToolName: string,
-  args: Readonly<Record<string, unknown>>,
-): boolean {
-  if (READ_ONLY_BUILTIN_TOOLS.has(clientToolName)) return true
-  if (clientToolName.startsWith('mcp__openclaude-memory__')) {
-    return isAdvisorReadOnlyMcpTool(clientToolName.slice('mcp__openclaude-memory__'.length))
-  }
-  if (clientToolName === 'ExecuteExtraTool') {
-    const target = typeof args.tool_name === 'string' ? args.tool_name : ''
-    return (
-      target.startsWith('mcp__openclaude-memory__') &&
-      isAdvisorReadOnlyMcpTool(target.slice('mcp__openclaude-memory__'.length))
-    )
-  }
-  return false
-}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
@@ -294,6 +278,7 @@ export class RemoteLaneToolBroker {
   private readonly registeredTools = new Set<string>()
   private readonly pendingExecByCallId = new Map<string, LaneExecContext>()
   private readonly readOnlyLeaseByTurn = new Map<string, ExecEnvLeaseRecord>()
+  private readonly activeReadOnlyLeaseIds = new Set<string>()
   private readonly detachedCards: DetachedApprovalCard[] = []
   private readOnlyLeaseSeq = 0
   private pendingHostIsolation: Promise<void> = Promise.resolve()
@@ -331,6 +316,9 @@ export class RemoteLaneToolBroker {
       requireFencingToken: true,
       capabilityAuthority: this.capabilityAuthority,
       requireCapabilityToken: true,
+      isReadOnlyLeaseToolAllowed: (leaseId, canonicalName, args) =>
+        this.activeReadOnlyLeaseIds.has(leaseId) &&
+        isSwarmReadOnlyLeaseExceptionAllowed(canonicalName, args ?? {}, { sessionKey: this.sessionKey }),
       maxConcurrentToolCalls: TOOL_BROKER_DEFAULT_MAX_CONCURRENCY,
       maxInlinePayloadBytes:
         opts.maxInlinePayloadBytes ?? TOOL_BROKER_DEFAULT_MAX_INLINE_PAYLOAD_BYTES,
@@ -363,7 +351,7 @@ export class RemoteLaneToolBroker {
     this.server.registerTool({
       canonicalName: clientToolName,
       ...(inputSchema ? { inputSchema } : {}),
-      readOnly: READ_ONLY_BUILTIN_TOOLS.has(clientToolName),
+      readOnly: isBrokerIntrinsicReadOnlyTool(clientToolName),
       handler: async (args, ctx) => {
         const execCtx = this.pendingExecByCallId.get(ctx.callId)
         if (!execCtx) {
@@ -474,6 +462,7 @@ export class RemoteLaneToolBroker {
     previous: ExecEnvLeaseRecord | undefined,
   ): ExecEnvLeaseRecord {
     if (previous) {
+      this.activeReadOnlyLeaseIds.delete(previous.leaseId)
       this.server.markLeaseDisconnected(previous.leaseId, 'ro_lease_expired_replaced')
       if (previous.state !== 'closed') {
         try { this.leaseManager.closeLease(previous.leaseId) } catch (err) { void err }
@@ -492,6 +481,7 @@ export class RemoteLaneToolBroker {
       brainGen: liveBase.brainGen,
     })
     this.server.setPolicy(roLease.leaseId, READ_ONLY_POLICY)
+    this.activeReadOnlyLeaseIds.add(roLease.leaseId)
     this.readOnlyLeaseByTurn.set(authorityTurnId, roLease)
     return roLease
   }
@@ -513,7 +503,8 @@ export class RemoteLaneToolBroker {
   }): Promise<Cc5ToolResult> {
     await this.pendingHostIsolation
     this.ensureToolRegistered(input.clientToolName, input.schema)
-    const lease = this.resolveLeaseForTurn(input.authorityTurnId, input.readOnly)
+    const effectiveReadOnly = isEffectiveSwarmReadOnlyTurn(input.readOnly, this.sessionKey)
+    const lease = this.resolveLeaseForTurn(input.authorityTurnId, effectiveReadOnly)
     const { envelope, idempotencyKey } = buildBrokerCallEnvelope({
       leaseId: lease.leaseId,
       turnId: input.authorityTurnId,
@@ -579,6 +570,7 @@ export class RemoteLaneToolBroker {
     for (const roLease of this.readOnlyLeaseByTurn.values()) {
       this.server.markLeaseDisconnected(roLease.leaseId, reason)
     }
+    this.activeReadOnlyLeaseIds.clear()
     this.pendingExecByCallId.clear()
     this.activeCallId = undefined
     this.activeLeaseId = undefined

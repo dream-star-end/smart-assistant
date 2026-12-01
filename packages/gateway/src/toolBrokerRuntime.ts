@@ -11,7 +11,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { join, relative, resolve } from 'node:path'
 import {
-  computeSchemaFilteredArgsSha256, computeToolIdempotencyKey, isReadOnlyAllowedCanonicalTool,
+  computeSchemaFilteredArgsSha256, computeToolIdempotencyKey,
   type ExecEnvHostKind, type ExecutionPolicyEnvelope, type ExecutionPolicyMode, type ToolCallEnvelope,
 } from '@openclaude/protocol'
 import type { ToolBrokerWireFrame } from '@openclaude/protocol/exec-env'
@@ -20,7 +20,7 @@ import { loadActionPolicy, type AiReviewHook, type LoadedActionPolicy } from './
 import type { GuardMode } from './agentEfficiencyGuard.js'
 import { registerEfficiencyBrokerHookProvider, type EfficiencyBrokerHookBinding } from './efficiencyHookConfig.js'
 import { registerAntigravityBrokerHookProvider, type AntigravityBrokerHookBinding } from './engine/antigravityBrokerHook.js'
-import { createDefaultLaneBroker, registerSelfhostRemoteLaneBrokerProvider } from './remotePool/containerLaneBroker.js'
+import { createDefaultLaneBroker, isAllowedInReadOnlyTurn, isEffectiveSwarmReadOnlyTurn, registerSelfhostRemoteLaneBrokerProvider } from './remotePool/containerLaneBroker.js'
 import {
   ExecEnvLeaseError, ExecEnvLeaseManager, SCOPED_CAPABILITY_TOKEN_PREFIX, ScopedCapabilityTokenAuthority,
   TOOL_BROKER_DEFAULT_DETACHED_FALLBACK_MS, TOOL_BROKER_DEFAULT_MAX_CONCURRENCY,
@@ -366,13 +366,15 @@ export class GatewayToolBrokerRuntime {
     return this.issueTurnScopedToken('mcp', input)
   }
 
+  private effectiveSessionMode(sessionKey: string, mode: ExecutionPolicyMode): ExecutionPolicyMode {
+    const base = stricterPolicyMode(this.sessionLeases.getBaselinePolicy(sessionKey).mode, mode)
+    return isEffectiveSwarmReadOnlyTurn(false, sessionKey) ? stricterPolicyMode(base, 'read_only') : base
+  }
+
   private issueTurnScopedToken(kind: 'hook' | 'mcp', input: IssueTurnTokenInput) {
     const lease = this.ensureSessionLease(input.sessionKey, { workspaceCwd: input.workspaceCwd })
     const resolvedCwd = input.workspaceCwd ?? this.sessionLeases.getWorkspaceCwd(input.sessionKey)
-    const effectiveMode = stricterPolicyMode(
-      this.sessionLeases.getBaselinePolicy(input.sessionKey).mode,
-      input.mode ?? 'normal',
-    )
+    const effectiveMode = this.effectiveSessionMode(input.sessionKey, input.mode ?? 'normal')
     const issued = this.turnTokens.issue({
       kind, sessionKey: input.sessionKey, lease, mode: effectiveMode,
       turnEpoch: input.turnEpoch, turnId: input.turnId, ttlMs: input.ttlMs, workspaceCwd: resolvedCwd,
@@ -479,8 +481,13 @@ export class GatewayToolBrokerRuntime {
       return { ok: false, response: denyHookResponse('HOOK_EVALUATION_CANCELLED', String(signal.reason || 'session_stopped')) }
     }
     const sessionPolicy = this.sessionLeases.getBaselinePolicy(auth.claims.sessionKey)
-    const effectiveMode = stricterPolicyMode(sessionPolicy.mode, auth.claims.mode)
-    const validated = validateAndUnwrapToolWrapper(rawToolName, rawArgs, effectiveMode)
+    const effectiveMode = this.effectiveSessionMode(auth.claims.sessionKey, auth.claims.mode)
+    const validated = validateAndUnwrapToolWrapper(
+      rawToolName,
+      rawArgs,
+      effectiveMode,
+      (name, args) => isAllowedInReadOnlyTurn(name, args, { sessionKey: auth.claims.sessionKey }),
+    )
     if (!validated.ok) return { ok: false, response: denyHookResponse(validated.code, validated.reason) }
     const listDenied = checkHookSessionPolicyList(sessionPolicy, rawToolName, validated.effectiveName)
     if (listDenied) return { ok: false, response: listDenied }
@@ -537,11 +544,11 @@ export class GatewayToolBrokerRuntime {
   private checkMcpModeAccess(
     sessionKey: string, tokenMode: ExecutionPolicyMode, toolName: string, args: Readonly<Record<string, unknown>>,
   ): { readonly status: number; readonly body: { readonly ok: false; readonly errorCode: string; readonly errorMessage: string } } | null {
-    const effectiveMode = stricterPolicyMode(this.sessionLeases.getBaselinePolicy(sessionKey).mode, tokenMode)
+    const effectiveMode = this.effectiveSessionMode(sessionKey, tokenMode)
     if (effectiveMode === 'hermetic_no_tools') {
       return { status: 403, body: { ok: false, errorCode: 'EXEC_POLICY_HERMETIC_NO_TOOLS', errorMessage: `Tool "${toolName}" blocked in hermetic_no_tools mode` } }
     }
-    if (effectiveMode === 'read_only' && !isReadOnlyAllowedCanonicalTool(toolName, args)) {
+    if (effectiveMode === 'read_only' && !isAllowedInReadOnlyTurn(toolName, args, { sessionKey })) {
       return { status: 403, body: { ok: false, errorCode: 'EXEC_POLICY_READ_ONLY_DENIED', errorMessage: `Tool "${toolName}" is forbidden in read_only mode` } }
     }
     return null

@@ -322,6 +322,7 @@ export async function prepareSwarmAndTurnPayload(opts: {
     isRemoteAntigravity: swarmCtx.isRemoteAntigravity,
     effectiveModel: swarmCtx.effectiveModelForSwarm,
     swarmRequested: swarmCtx.swarmRequested,
+    rawUserText: opts.rawUserText,
     effort: opts.safeEffortLevel ?? undefined,
     workspaceCwd: session.workspaceCwd || agent.cwd || process.cwd(),
     parentAgentId: agent.id,
@@ -338,9 +339,14 @@ export async function prepareSwarmAndTurnPayload(opts: {
       swarmMode: swarmCtx.effectiveSwarmMode,
       swarmRequested: swarmCtx.swarmRequested,
       boundSwarmConversationId: swarmCtx.boundSwarmConversationId,
+      expectedPlaybookId: session._localSwarmPlaybookId,
       routeAllowedModelsRaw: frame._antigravitySwarmAllowedModels,
       loadLocalCatalogModels: async () => (await getLocalCatalogView()).models,
     })
+  session._localSwarmPlaybookId = swarmCtx.swarmRequested
+    ? antigravitySwarmCompactionCtx?.playbookPolicy?.playbookId
+    : undefined
+  const remoteCoordinatorReadOnly = Boolean(activeRemoteSwarmRuntime?.isCoordinatorReadOnly(sessionKey))
   const finalText = swarmDirectiveResult.text
   if (swarmDirectiveResult.mode === 'on') {
     host.log.info('antigravity_swarm_mode_turn', {
@@ -362,7 +368,7 @@ export async function prepareSwarmAndTurnPayload(opts: {
     savedMedia: opts.savedMedia,
     executionBackend: opts.turnAuthority?.executionBackend,
   })
-  return { finalText, payload, activeRemoteSwarmRuntime, antigravitySwarmCompactionCtx }
+  return { finalText, payload, activeRemoteSwarmRuntime, antigravitySwarmCompactionCtx, remoteCoordinatorReadOnly }
 }
 
 export function stashSessionTurnState(opts: {

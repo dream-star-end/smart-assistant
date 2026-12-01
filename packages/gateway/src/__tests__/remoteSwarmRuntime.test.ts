@@ -295,7 +295,11 @@ describe('RemoteSwarmRuntime & Admission (OCV5-835)', () => {
       assert.deepEqual(runs[0]?.allowedToolsets, ['browser'])
       assert.equal(runs[0]?.turnSeq, 1)
       assert.equal(runs[1]?.turnSeq, 2)
-      assert.notEqual(runs[0]?.workerSessionKey, runs[1]?.workerSessionKey)
+      assert.equal(
+        runs[0]?.workerSessionKey,
+        runs[1]?.workerSessionKey,
+        'warm worker session must reuse workerSessionKey for identical (sessionKey, memberName, model)',
+      )
       assert.match(runs[1]!.prompt, /SECOND_DIRECTIVE_MID_TURN/)
       assert.deepEqual(capWorkerToolsets(['browser', 'search'], ['browser']), ['browser'])
 
@@ -422,21 +426,44 @@ describe('RemoteSwarmRuntime & Admission (OCV5-835)', () => {
     })
 
     try {
-      runtime.registerSession({
+      const shareWarnings: string[] = []
+      const runtimeNonGit = new RemoteSwarmRuntime({
+        rootBase: agyRoot,
+        log: { warn: (msg) => shareWarnings.push(msg) },
+        executor: {
+          async runWorkerTurn(input) {
+            cwds.set(input.workerName, input.workspaceCwd)
+            return { text: 'done' }
+          },
+          async releaseWorkerSession() {},
+        },
+      })
+      runtimeNonGit.registerSession({
         sessionKey: nonGitSess,
         model: 'antigravity-gemini-4-neon-remote',
         workspaceCwd: nonGitDir,
       })
+      const shareFallbackRes = await runtimeNonGit.handleToolCall({
+        sessionKey: nonGitSess,
+        callerMember: 'coordinator',
+        tool: 'swarm',
+        args: { action: 'add', name: 'w1', brief: 'edit in non-git', workspace: 'share' },
+      })
+      assert.equal(shareFallbackRes.ok, true)
+      assert.equal(shareFallbackRes.workspace_fallback, 'inherit')
+      assert.equal((shareFallbackRes.added as Array<{ workspace_mode: string }>)[0]?.workspace_mode, 'inherit')
+      assert.ok(shareWarnings.includes('remote_swarm_share_workspace_fallback_inherit'))
       await assert.rejects(
         () =>
-          runtime.handleToolCall({
+          runtimeNonGit.handleToolCall({
             sessionKey: nonGitSess,
             callerMember: 'coordinator',
             tool: 'swarm',
-            args: { action: 'add', name: 'w1', brief: 'edit', workspace: 'share' },
+            args: { action: 'add', name: 'w-branch', brief: 'branch in non-git', workspace: 'branch' },
           }),
         /SWARM_WORKTREE_CREATE_FAILED/,
       )
+      await runtimeNonGit.shutdownAll()
 
       runtime.registerSession({
         sessionKey: repoSess,
@@ -851,7 +878,7 @@ describe('RemoteSwarmRuntime & Admission (OCV5-835)', () => {
       }) as Promise<{ woke: boolean; posts: Array<{ agent: string; text: string }> }>
 
       await new Promise((r) => setTimeout(r, 30))
-      const posted = rt.postGatewayStallAlert(s, {
+      const posted = await rt.postGatewayStallAlert(s, {
         target: 'coordinator',
         channel: 'main',
         reason: 'idle_waiting',
@@ -870,7 +897,7 @@ describe('RemoteSwarmRuntime & Admission (OCV5-835)', () => {
       releaseWorker()
       await new Promise((r) => setTimeout(r, 40))
       const turnsBeforeBystanderCheck = workerTurns
-      const targetedAlert = rt.postGatewayStallAlert(s, {
+      const targetedAlert = await rt.postGatewayStallAlert(s, {
         target: 'coordinator',
         channel: 'main',
         reason: 'member_failed',
@@ -906,15 +933,14 @@ describe('RemoteSwarmRuntime & Admission (OCV5-835)', () => {
       const loc = rt.locationFor(s)
       mkdirSync(loc.swarmDir, { recursive: true })
       symlinkSync(outsideFile, join(loc.swarmDir, 'board.jsonl'))
-      assert.throws(
-        () =>
-          rt.postGatewayStallAlert(s, {
-            target: 'coordinator',
-            channel: 'main',
-            reason: 'idle_waiting',
-            attempt: 1,
-            message: '@coordinator [stall] test',
-          }),
+      await assert.rejects(
+        rt.postGatewayStallAlert(s, {
+          target: 'coordinator',
+          channel: 'main',
+          reason: 'idle_waiting',
+          attempt: 1,
+          message: '@coordinator [stall] test',
+        }),
         /SWARM_BOARD_SYMLINK_REJECTED/,
       )
       assert.equal(readFileSync(outsideFile, 'utf8'), 'do-not-touch\n')
@@ -1643,7 +1669,17 @@ describe('RemoteSwarmRuntime & Admission (OCV5-835)', () => {
         })) as { members: Array<{ name: string; status: string }> }
         const c = st.members.find((m) => m.name === 'arch-clean')
         const d = st.members.find((m) => m.name === 'arch-dirty')
-        if (c?.status === 'waiting' && d?.status === 'waiting') break
+        const rawMembers = (JSON.parse(readFileSync(join(loc.swarmDir, 'members.json'), 'utf8')) as {
+          members: Record<string, { last_read_seq?: number }>
+        }).members
+        if (
+          c?.status === 'waiting' &&
+          d?.status === 'waiting' &&
+          (rawMembers['arch-clean']?.last_read_seq ?? 0) > 0 &&
+          (rawMembers['arch-dirty']?.last_read_seq ?? 0) > 0
+        ) {
+          break
+        }
         await new Promise((r) => setTimeout(r, 20))
       }
       writeFileSync(join(dirtyWt, 'keep-me.txt'), 'dirty\n', 'utf8')
@@ -3285,6 +3321,307 @@ describe('RemoteSwarmRuntime & Admission (OCV5-835)', () => {
       await rt.shutdownAll()
       if (prevEnv === undefined) Reflect.deleteProperty(process.env, 'OC_REMOTE_SWARM_MAX_WORKERS')
       else process.env.OC_REMOTE_SWARM_MAX_WORKERS = prevEnv
+    }
+  })
+
+  it('OCV5-945: reuses warm worker sessions across turns, evicts on model switch/kill/shutdown, includes initial brief on cold wakes, and serves lock-free roster + incremental board caches', async () => {
+    const agyRoot = makeTempDir('oc-remote-swarm-warm-945-')
+    const repo = initTempGitRepo()
+    const sessionKey = 'agent:main:webchat:dm:warm-reuse-945'
+
+    const seenTurns: Array<{
+      workerName: string
+      workerSessionKey: string
+      model: string
+      prompt: string
+    }> = []
+    const releasedKeys: string[] = []
+
+    const rt = new RemoteSwarmRuntime({
+      rootBase: agyRoot,
+      executor: {
+        async runWorkerTurn(input) {
+          seenTurns.push({
+            workerName: input.workerName,
+            workerSessionKey: input.workerSessionKey,
+            model: input.model,
+            prompt: input.prompt,
+          })
+          return { text: `ack-${seenTurns.length}` }
+        },
+        async releaseWorkerSession(key) {
+          releasedKeys.push(key)
+          return { released: true, state: 'stopped' }
+        },
+      },
+    })
+
+    try {
+      rt.registerSession({
+        sessionKey,
+        model: 'antigravity-gemini-4-neon-remote',
+        workspaceCwd: repo,
+      })
+
+      // Turn 1 (cold): must contain <swarm_worker> and initial brief
+      await rt.handleToolCall({
+        sessionKey,
+        callerMember: 'coordinator',
+        tool: 'swarm',
+        args: { action: 'add', name: 'coder', brief: 'INITIAL_SLICE_BRIEF_PAYLOAD' },
+      })
+      await rt.handleToolCall({
+        sessionKey,
+        callerMember: 'coordinator',
+        tool: 'swarm_wait',
+        args: { since: 1, timeout_ms: 2_000 },
+      })
+      assert.equal(seenTurns.length, 1)
+      assert.match(seenTurns[0]!.prompt, /<swarm_worker/)
+      assert.match(seenTurns[0]!.prompt, /INITIAL_SLICE_BRIEF_PAYLOAD/)
+      assert.equal(releasedKeys.length, 0, 'warm session must NOT be destroyed after normal turn')
+
+      // Turn 2 (warm): reuses exact workerSessionKey and sends compact delta prompt
+      await rt.handleToolCall({
+        sessionKey,
+        callerMember: 'coordinator',
+        tool: 'post_message',
+        args: { text: '@coder WARM_FOLLOWUP_STEP_2' },
+      })
+      await rt.handleToolCall({
+        sessionKey,
+        callerMember: 'coordinator',
+        tool: 'swarm_wait',
+        args: { since: 3, timeout_ms: 2_000 },
+      })
+      assert.equal(seenTurns.length, 2)
+      assert.equal(seenTurns[1]!.workerSessionKey, seenTurns[0]!.workerSessionKey)
+      assert.match(seenTurns[1]!.prompt, /<swarm_wake/)
+      assert.match(seenTurns[1]!.prompt, /WARM_FOLLOWUP_STEP_2/)
+      assert.equal(releasedKeys.length, 0)
+
+      // Model switch: evicts old warm session immediately; Turn 3 starts cold with new workerSessionKey AND initial brief!
+      const firstWarmKey = seenTurns[0]!.workerSessionKey
+      await rt.handleToolCall({
+        sessionKey,
+        callerMember: 'coordinator',
+        tool: 'swarm',
+        args: { action: 'model', name: 'coder', model: 'antigravity-gemini-4-carbon-remote' },
+      })
+      assert.deepEqual(releasedKeys, [firstWarmKey], 'switching model must destroy previous warm session')
+
+      await rt.handleToolCall({
+        sessionKey,
+        callerMember: 'coordinator',
+        tool: 'post_message',
+        args: { text: '@coder POST_MODEL_SWITCH_TASK' },
+      })
+      await rt.handleToolCall({
+        sessionKey,
+        callerMember: 'coordinator',
+        tool: 'swarm_wait',
+        args: { since: 5, timeout_ms: 2_000 },
+      })
+      assert.equal(seenTurns.length, 3)
+      assert.notEqual(seenTurns[2]!.workerSessionKey, firstWarmKey)
+      assert.equal(seenTurns[2]!.model, 'antigravity-gemini-4-carbon-remote')
+      assert.match(seenTurns[2]!.prompt, /INITIAL_SLICE_BRIEF_PAYLOAD/, 'cold wake after model switch must include initial brief')
+      assert.match(seenTurns[2]!.prompt, /POST_MODEL_SWITCH_TASK/)
+
+      // Lock-free roster cache: even while `.roster.lock` is held on disk, status & verifyCallerToken succeed immediately!
+      const loc = rt.locationFor(sessionKey)
+      const rosterLockPath = join(loc.swarmDir, '.roster.lock')
+      writeFileSync(rosterLockPath, `${process.pid}:${Date.now()}\n`, { flag: 'wx', mode: 0o600 })
+      try {
+        const coordToken = rt.mintCallerToken(sessionKey, 'coordinator')
+        // Re-register to ensure activeMcpContexts holds a known token or check status directly
+        const statusWhileLocked = await rt.handleToolCall({
+          sessionKey,
+          callerMember: 'coordinator',
+          tool: 'swarm',
+          args: { action: 'status' },
+        })
+        assert.equal(statusWhileLocked.ok, true)
+        void coordToken
+        const stats = rt.cacheStats()
+        assert.ok(stats.roster.hits > 0, 'readRoster must serve from lock-free in-memory cache while .roster.lock is held')
+        assert.equal(stats.board.fullBootstraps <= 1, true, 'board cache must avoid repeated full-file bootstraps')
+        assert.ok(stats.board.hits > 0)
+      } finally {
+        rmSync(rosterLockPath, { force: true })
+      }
+
+      // Kill evicts current warm session
+      const secondWarmKey = seenTurns[2]!.workerSessionKey
+      await rt.handleToolCall({
+        sessionKey,
+        callerMember: 'coordinator',
+        tool: 'swarm',
+        args: { action: 'kill', name: 'coder' },
+      })
+      assert.ok(releasedKeys.includes(secondWarmKey), 'kill must release warm worker session')
+    } finally {
+      await rt.shutdownAll()
+    }
+  })
+
+  it('OCV5-945 PR3 P1: retry executeOperatorKillOp re-attempts lane release after transient failure and never false-confirms persistent failure', async () => {
+    const rootBase = makeTempDir('oc-rswarm-kill-retry-root-')
+    const repo = initTempGitRepo()
+    const sessionKey = 'agent:main:webchat:dm:kill-retry-p1'
+    const turnCountByWorker = new Map<string, number>()
+    const warmKeyByWorker = new Map<string, string>()
+    const releaseCallsByKey = new Map<string, number>()
+    const releaseBehavior = new Map<string, Array<'busy' | 'throw' | 'ok'>>()
+
+    let flakyTurnDone!: () => void
+    const flakyTurnDoneP = new Promise<void>((r) => {
+      flakyTurnDone = r
+    })
+    let busyTurnDone!: () => void
+    const busyTurnDoneP = new Promise<void>((r) => {
+      busyTurnDone = r
+    })
+
+    const rt = new RemoteSwarmRuntime({
+      rootBase,
+      executor: {
+        async runWorkerTurn(input) {
+          turnCountByWorker.set(input.workerName, (turnCountByWorker.get(input.workerName) ?? 0) + 1)
+          warmKeyByWorker.set(input.workerName, input.workerSessionKey)
+          if (input.workerName === 'flaky-release') flakyTurnDone()
+          if (input.workerName === 'always-busy') busyTurnDone()
+          return {
+            text: `done:${input.workerName}`,
+            warmSession: {
+              sessionKey: input.workerSessionKey,
+              model: input.model,
+              readOnly: Boolean(input.readOnly),
+              workspaceCwd: input.workspaceCwd,
+            },
+          }
+        },
+        async releaseWorkerSession(workerSessionKey) {
+          const count = (releaseCallsByKey.get(workerSessionKey) ?? 0) + 1
+          releaseCallsByKey.set(workerSessionKey, count)
+          const plan = releaseBehavior.get(workerSessionKey)
+          const step = plan?.shift() ?? 'ok'
+          if (step === 'throw') throw new Error('TRANSIENT_LANE_RELEASE_ERROR')
+          if (step === 'busy') return { released: false, state: 'busy' }
+          return { released: true, state: 'released' }
+        },
+      },
+    })
+
+    try {
+      rt.registerSession({
+        sessionKey,
+        model: 'antigravity-gemini-4-neon-remote',
+        workspaceCwd: repo,
+      })
+
+      // 1) Transient failure on first kill, success on second retry, idempotent on third call
+      const addedFlaky = (await rt.handleToolCall({
+        sessionKey,
+        callerMember: 'coordinator',
+        tool: 'swarm',
+        args: { action: 'add', name: 'flaky-release', brief: 'run turn 1', workspace: 'branch' },
+      })) as { added: Array<{ workspace: string }> }
+      await flakyTurnDoneP
+      await new Promise((r) => setTimeout(r, 40))
+
+      const flakyWt = addedFlaky.added[0]!.workspace
+      const flakyWarmKey = warmKeyByWorker.get('flaky-release')!
+      assert.ok(flakyWarmKey)
+      assert.equal(existsSync(flakyWt), true)
+
+      const sessionsMap = (
+        rt as unknown as {
+          sessions: Map<string, { workers: Map<string, { pendingReleaseSessionKeys: Set<string> }> }>
+        }
+      ).sessions
+      const flakyWorkerRt = sessionsMap.get(sessionKey)!.workers.get('flaky-release')!
+      assert.equal(flakyWorkerRt.pendingReleaseSessionKeys.has(flakyWarmKey), true)
+
+      releaseBehavior.set(flakyWarmKey, ['busy', 'ok'])
+
+      const firstKill = await rt.executeOperatorKill(sessionKey, 'flaky-release', 'retry_1')
+      assert.equal(firstKill.ok, false)
+      assert.equal(firstKill.confirmed, false)
+      assert.deepEqual(firstKill.killed, [])
+      assert.deepEqual(firstKill.unconfirmed, ['flaky-release'])
+      assert.deepEqual(firstKill.alreadyKilled, [])
+      assert.equal(releaseCallsByKey.get(flakyWarmKey), 1)
+      assert.equal(
+        flakyWorkerRt.pendingReleaseSessionKeys.has(flakyWarmKey),
+        true,
+        'warm session key must remain in pendingReleaseSessionKeys after failed release',
+      )
+      assert.equal(existsSync(flakyWt), true, 'worktree must stay intact while kill is unconfirmed')
+
+      // Roster already marks killed=true so new board messages must NOT re-wake the worker
+      await rt.handleToolCall({
+        sessionKey,
+        callerMember: 'coordinator',
+        tool: 'post_message',
+        args: { text: '@flaky-release must not wake after unconfirmed kill' },
+      })
+      await new Promise((r) => setTimeout(r, 40))
+      assert.equal(turnCountByWorker.get('flaky-release'), 1)
+
+      // Retry kill: must NOT treat member as alreadyKilled; must re-call releaseWorkerSession and converge
+      const secondKill = await rt.executeOperatorKill(sessionKey, 'flaky-release', 'retry_2')
+      assert.equal(secondKill.ok, true)
+      assert.equal(secondKill.confirmed, true)
+      assert.deepEqual(secondKill.killed, ['flaky-release'])
+      assert.deepEqual(secondKill.unconfirmed, [])
+      assert.deepEqual(secondKill.alreadyKilled, [])
+      assert.equal(releaseCallsByKey.get(flakyWarmKey), 2)
+      assert.equal(flakyWorkerRt.pendingReleaseSessionKeys.size, 0)
+      assert.equal(existsSync(flakyWt), false, 'clean worktree must be removed once retry confirms stop/release')
+
+      // Third kill: now fully stopped and drained -> idempotent alreadyKilled without extra release call
+      const thirdKill = await rt.executeOperatorKill(sessionKey, 'flaky-release', 'retry_3')
+      assert.equal(thirdKill.ok, true)
+      assert.equal(thirdKill.confirmed, true)
+      assert.deepEqual(thirdKill.killed, [])
+      assert.deepEqual(thirdKill.unconfirmed, [])
+      assert.deepEqual(thirdKill.alreadyKilled, ['flaky-release'])
+      assert.equal(releaseCallsByKey.get(flakyWarmKey), 2)
+
+      // 2) Counterexample: second release ALSO fails -> must remain unconfirmed (never false confirmed)
+      await rt.handleToolCall({
+        sessionKey,
+        callerMember: 'coordinator',
+        tool: 'swarm',
+        args: { action: 'add', name: 'always-busy', brief: 'run busy turn' },
+      })
+      await busyTurnDoneP
+      await new Promise((r) => setTimeout(r, 40))
+
+      const busyWarmKey = warmKeyByWorker.get('always-busy')!
+      assert.ok(busyWarmKey)
+      const busyWorkerRt = sessionsMap.get(sessionKey)!.workers.get('always-busy')!
+      releaseBehavior.set(busyWarmKey, ['busy', 'throw', 'ok'])
+
+      const busyKill1 = await rt.executeOperatorKill(sessionKey, 'always-busy', 'busy_1')
+      assert.equal(busyKill1.ok, false)
+      assert.equal(busyKill1.confirmed, false)
+      assert.deepEqual(busyKill1.unconfirmed, ['always-busy'])
+      assert.deepEqual(busyKill1.alreadyKilled, [])
+      assert.equal(releaseCallsByKey.get(busyWarmKey), 1)
+      assert.equal(busyWorkerRt.pendingReleaseSessionKeys.has(busyWarmKey), true)
+
+      const busyKill2 = await rt.executeOperatorKill(sessionKey, 'always-busy', 'busy_2')
+      assert.equal(busyKill2.ok, false)
+      assert.equal(busyKill2.confirmed, false)
+      assert.deepEqual(busyKill2.killed, [])
+      assert.deepEqual(busyKill2.unconfirmed, ['always-busy'])
+      assert.deepEqual(busyKill2.alreadyKilled, [])
+      assert.equal(releaseCallsByKey.get(busyWarmKey), 2)
+      assert.equal(busyWorkerRt.pendingReleaseSessionKeys.has(busyWarmKey), true)
+    } finally {
+      await rt.shutdownAll()
     }
   })
 })

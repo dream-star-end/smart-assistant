@@ -1527,3 +1527,215 @@ test('OCV5-932 Defect #1A/#1B/#3B: real #48/@openclaude/protocol handoff + [prog
     rmSync(brainDir, { recursive: true, force: true })
   }
 })
+
+test('OCV5-945: kind="brief" posts only treat the first @mention as pending recipient (no false-positive mention storm)', () => {
+  const brainDir = mkdtempSync(join(tmpdir(), 'oc-stall-945-brief-'))
+  try {
+    const wProto = '22222222-1111-4111-8111-111111111111'
+    const wRuntime = '33333333-1111-4111-8111-111111111111'
+    const wUx = '44444444-1111-4111-8111-111111111111'
+    const wInteg = '55555555-1111-4111-8111-111111111111'
+    const swarmDir = join(brainDir, CONV_ID, '.system_generated', 'swarm')
+    mkdirSync(swarmDir, { recursive: true })
+    for (const id of [CONV_ID, wProto, wRuntime, wUx, wInteg]) {
+      const logDir = join(brainDir, id, '.system_generated', 'logs')
+      mkdirSync(logDir, { recursive: true })
+      writeFileSync(
+        join(logDir, 'transcript.jsonl'),
+        `${JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'swarm_wait', args: { since: 1 } }] })}\n`,
+      )
+    }
+
+    writeFileSync(
+      join(swarmDir, 'members.json'),
+      JSON.stringify({
+        title: 'Brief 误催风暴回归测试',
+        members: {
+          coordinator: { conversation_id: CONV_ID, role: 'coordinator', wake_mode: 'mentions', last_read_seq: 3, killed: false },
+          'author-proto': { conversation_id: wProto, role: 'worker', wake_mode: 'mentions', last_read_seq: 3, killed: false },
+          'author-runtime': { conversation_id: wRuntime, role: 'worker', wake_mode: 'mentions', last_read_seq: 3, killed: false },
+          'author-ux': { conversation_id: wUx, role: 'worker', wake_mode: 'mentions', last_read_seq: 3, killed: false },
+          integrator: { conversation_id: wInteg, role: 'worker', wake_mode: 'mentions', last_read_seq: 3, killed: false },
+        },
+      }),
+    )
+
+    writeFileSync(
+      join(swarmDir, 'board.jsonl'),
+      `${[
+        JSON.stringify({
+          seq: 1,
+          agent: 'coordinator',
+          channel: 'main',
+          kind: 'brief',
+          text: '@author-proto Own protocol types; coordinate with @author-runtime, @author-ux, and @integrator.',
+        }),
+        JSON.stringify({
+          seq: 2,
+          agent: 'coordinator',
+          channel: 'main',
+          kind: 'brief',
+          text: '@author-runtime Own runtime; align with @author-proto and @author-ux; hand off to @integrator.',
+        }),
+        JSON.stringify({
+          seq: 3,
+          agent: 'author-proto',
+          channel: 'main',
+          text: 'Protocol slice underway.',
+        }),
+      ].join('\n')}\n`,
+    )
+
+    const snapBeforeReply = readAntigravitySwarmSnapshot({
+      brainDir,
+      conversationId: CONV_ID,
+      phase: 'running',
+      revision: 1,
+      now: 1_000,
+    })!
+    assert.equal((snapBeforeReply.posts[0] as { kind?: string }).kind, 'brief')
+    assert.equal((snapBeforeReply.posts[1] as { kind?: string }).kind, 'brief')
+
+    // Before author-runtime replies to #2, ONLY author-runtime (first mention of #2) is pinged — NOT integrator/author-ux
+    const mon = new SwarmStallMonitor({ stallThresholdMs: 10_000 })
+    assert.equal(mon.evaluate(snapBeforeReply, 0), null)
+    const firstAlert = mon.evaluate(snapBeforeReply, 10_000)
+    assert.ok(firstAlert)
+    assert.equal(firstAlert.reason, 'unanswered_mention')
+    assert.equal(firstAlert.target, 'author-runtime')
+    assert.deepEqual(firstAlert.citedSeqs, [2])
+
+    // Once author-runtime replies at #4, neither author-ux nor integrator (mentioned only in brief body) is falsely pinged!
+    appendFileSync(
+      join(swarmDir, 'board.jsonl'),
+      `${JSON.stringify({ seq: 4, agent: 'author-runtime', channel: 'main', text: '[progress] runtime edits ready' })}\n`,
+    )
+    const snapAfterReply = readAntigravitySwarmSnapshot({
+      brainDir,
+      conversationId: CONV_ID,
+      phase: 'running',
+      revision: 2,
+      now: 20_000,
+    })!
+    const monAfter = new SwarmStallMonitor({ stallThresholdMs: 10_000 })
+    assert.equal(monAfter.evaluate(snapAfterReply, 20_000), null)
+    const postReplyAlert = monAfter.evaluate(snapAfterReply, 30_000)
+    assert.ok(postReplyAlert)
+    assert.notEqual(postReplyAlert.reason, 'unanswered_mention', 'brief body @mentions must never trigger unanswered_mention')
+    assert.equal(postReplyAlert.target, 'coordinator')
+  } finally {
+    rmSync(brainDir, { recursive: true, force: true })
+  }
+})
+
+test('OCV5-945: decouples Rule 1 (member_failed) from 40m sibling workingStallThresholdMs and stepCount resets', () => {
+  const mon = new SwarmStallMonitor() // defaults: stall=180s, working=2400s (40m), memberFailed=60s
+  let stepB = 1
+  const buildSnap = (rev: number, coordLastPostSeq = 1): SwarmSnapshot =>
+    makeSnapshot({
+      revision: rev,
+      members: [
+        makeMember({ name: 'coordinator', role: 'coordinator', status: 'waiting', lastPostSeq: coordLastPostSeq }),
+        makeMember({
+          name: 'worker-failed',
+          role: 'worker',
+          status: 'waiting',
+          failed: true,
+          lastError: 'RESOURCE_EXHAUSTED: model quota exhausted',
+          lastPostSeq: 0,
+        }),
+        makeMember({
+          name: 'worker-busy',
+          role: 'worker',
+          status: 'working',
+          activity: '运行命令',
+          stepCount: stepB,
+          lastPostSeq: 0,
+        }),
+      ],
+    })
+
+  assert.equal(mon.evaluate(buildSnap(1), 0), null)
+  // Sibling worker-busy keeps stepping every 15s (resetting activityKey), yet member_failed still fires at 60s!
+  stepB += 1
+  assert.equal(mon.evaluate(buildSnap(2), 15_000), null)
+  stepB += 1
+  assert.equal(mon.evaluate(buildSnap(3), 30_000), null)
+  stepB += 1
+  assert.equal(mon.evaluate(buildSnap(4), 45_000), null)
+  stepB += 1
+  const alert = mon.evaluate(buildSnap(5), 60_000)
+  assert.ok(alert, 'member_failed must fire within 60s even while sibling worker-busy is actively stepping')
+  assert.equal(alert.reason, 'member_failed')
+  assert.equal(alert.target, 'coordinator')
+  assert.match(alert.message, /worker-failed/)
+
+  // Does not spam again on subsequent active sibling ticks before retryCooldownMs
+  stepB += 1
+  assert.equal(mon.evaluate(buildSnap(6), 75_000), null)
+
+  // If coordinator posts new progress (#2) before memberFailedThresholdMs, urgent alert is suppressed
+  const monCoordActed = new SwarmStallMonitor()
+  assert.equal(monCoordActed.evaluate(buildSnap(10, 1), 0), null)
+  const progressedSnap: SwarmSnapshot = {
+    ...buildSnap(11, 2),
+    posts: [
+      ...buildSnap(11, 2).posts,
+      { seq: 2, agent: 'coordinator', channel: 'main', text: '@worker-busy take over failed slice', mentions: ['worker-busy'] },
+    ],
+    totalPosts: 2,
+  }
+  assert.equal(monCoordActed.evaluate(progressedSnap, 20_000), null)
+  assert.equal(monCoordActed.evaluate({ ...progressedSnap, revision: 12 }, 90_000), null)
+})
+
+test('OCV5-945: fast-converges native unwoken deadlocks in 3m + 90s (=4.5m < 30m) and cancels on internal wakeup', () => {
+  const exhausted: SwarmStallExhaustion[] = []
+  const alerts: SwarmStallAlert[] = []
+  const mon = new SwarmStallMonitor({
+    onStallExhausted: (ev) => exhausted.push(ev),
+  })
+  const parkedSnap = makeSnapshot()
+
+  // t=0: baseline seeded; t=180s (3m): first stall alert emitted
+  assert.equal(mon.evaluate(parkedSnap, 0), null)
+  const a1 = mon.evaluate({ ...parkedSnap, revision: 2 }, 180_000)
+  assert.ok(a1)
+  alerts.push(a1)
+  // Native CLI has no external wake channel -> returns board_only_unwoken
+  mon.recordAlertWakeOutcome(a1, 'board_only_unwoken', 180_000)
+
+  // Within 90s grace window (t=240s = 4.0m): no extra stall alert, not yet exhausted
+  assert.equal(mon.evaluate({ ...parkedSnap, revision: 3 }, 240_000), null)
+  assert.equal(exhausted.length, 0)
+
+  // At t=270s (4.5m = 180s + 90s, vs legacy 30m = 1800s): immediately triggers onStallExhausted!
+  assert.equal(mon.evaluate({ ...parkedSnap, revision: 4 }, 270_000), null)
+  assert.equal(alerts.length, 1, 'must NOT waste 3x9m firing 3 useless unwoken stall alerts')
+  assert.equal(exhausted.length, 1)
+  assert.equal(exhausted[0]?.reason, 'unwoken_all_parked')
+  assert.equal(exhausted[0]?.alertCount, 1)
+  assert.equal(mon.isStallSuppressedAllParked(), true)
+
+  // Cancellation check: if a member wakes internally (stepCount advances) during the 90s grace window, fast convergence aborts
+  const exhaustedCancel: SwarmStallExhaustion[] = []
+  const monCancel = new SwarmStallMonitor({
+    unwokenExhaustedGraceMs: 60_000,
+    onStallExhausted: (ev) => exhaustedCancel.push(ev),
+  })
+  assert.equal(monCancel.evaluate(parkedSnap, 0), null)
+  const c1 = monCancel.evaluate({ ...parkedSnap, revision: 10 }, 180_000)!
+  monCancel.recordAlertWakeOutcome(c1, 'board_only_unwoken', 180_000)
+  // Internal timer/subagent wakes worker-a (stepCount 1 -> 2) at t=210s
+  const internallyWokenSnap: SwarmSnapshot = {
+    ...parkedSnap,
+    revision: 11,
+    members: [
+      makeMember({ name: 'coordinator', role: 'coordinator', status: 'waiting', lastPostSeq: 1 }),
+      makeMember({ name: 'worker-a', role: 'worker', status: 'waiting', stepCount: 2, lastPostSeq: 0 }),
+    ],
+  }
+  assert.equal(monCancel.evaluate(internallyWokenSnap, 210_000), null)
+  assert.equal(monCancel.evaluate({ ...internallyWokenSnap, revision: 12 }, 260_000), null)
+  assert.equal(exhaustedCancel.length, 0, 'internal step progress must cancel unwoken fast-kill grace')
+})

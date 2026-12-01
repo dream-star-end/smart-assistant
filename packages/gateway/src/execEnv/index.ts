@@ -75,6 +75,7 @@ export {
 } from './toolBroker.js'
 export type {
   DetachedApprovalCard,
+  ReadOnlyLeaseToolAuthorizer,
   RegisteredToolDefinition,
   SpilledBlobRefOutput,
   ToolApprovalDecision,

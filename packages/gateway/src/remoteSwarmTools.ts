@@ -5,13 +5,15 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { SWARM_MAX_CHANNELS, SWARM_MAX_MEMBERS } from '@openclaude/protocol'
+import type { TrustedSwarmPlaybookPolicy } from './engine/swarmPlaybookExpand.js'
 import { isSwarmMonitorAgentName } from './engine/swarmStallMonitor.js'
-import { offloadPayloadIfOversized, truncateUtf8Safe } from './payloadOffloadGate.js'
+import { offloadPayloadIfOversized } from './payloadOffloadGate.js'
 import {
   type BoardPostRecord,
   type RemoteSwarmLocation,
   type RosterFile,
   type RosterMemberRecord,
+  type RosterPlaybookPolicyRecord,
   readBoardPostsFromDisk,
   readBoardPostsSinceSeq,
 } from './remoteSwarmLocks.js'
@@ -23,19 +25,27 @@ import {
 } from './remoteSwarmModelPolicy.js'
 import {
   createWorkerGitWorktree,
-  findGitRepoTopLevel,
   isGitWorktreeUnsafeToDelete,
+  probeGitWorkspaceState,
   removeWorkerGitWorktree,
   worktreePathForWorker,
 } from './remoteSwarmReconcile.js'
+import {
+  DEFAULT_READ_BOARD_MAX_BYTES,
+  MAX_READ_BOARD_MAX_BYTES,
+  MAX_READ_BOARD_SEQS,
+  executeReadBoardBySeqs,
+  fitPostsToSerializedEnvelopeBudget,
+} from './remoteSwarmSeqIndex.js'
+import { isReadOnlySwarmRole, isSwarmMemberEffectiveReadOnly } from './remoteSwarm/types.js'
+
+export { DEFAULT_READ_BOARD_MAX_BYTES, MAX_READ_BOARD_MAX_BYTES, MAX_READ_BOARD_SEQS }
 
 export const MEMBER_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
 export const CHANNEL_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
 export const RESERVED_MEMBER_NAMES = new Set(['all', 'coordinator'])
 export const DEFAULT_READ_BOARD_LIMIT = 50
 export const MAX_READ_BOARD_LIMIT = 200
-export const DEFAULT_READ_BOARD_MAX_BYTES = 32 * 1024
-export const MAX_READ_BOARD_MAX_BYTES = 128 * 1024
 export const MAX_SWARM_POST_CHARS = 24_000
 const MAX_SHARD_ADD = 8
 
@@ -45,6 +55,7 @@ export interface RemoteSwarmToolHost {
   readonly effort?: string
   readonly allowedModels?: readonly string[]
   readonly workspaceCwd: string
+  readonly playbookPolicy?: TrustedSwarmPlaybookPolicy
   isWorkerRunning(name: string): boolean
   getInterruptGeneration(): number
   isSessionStopped(expectedGeneration: number): boolean
@@ -56,7 +67,9 @@ export interface RemoteSwarmToolHost {
     channel?: string
     kind?: string
     control?: Record<string, unknown>
+    requestId?: string
     expectedGeneration?: number
+    onRecordedOffset?: (byteOffset: number) => void
   }): Promise<BoardPostRecord | null>
 }
 
@@ -127,27 +140,40 @@ export async function executePostMessageTool(
   }
 }
 
-export async function executeReadBoardTool(
-  host: RemoteSwarmToolHost,
-  caller: string,
-  args: Record<string, unknown>,
-): Promise<Record<string, unknown>> {
-  const since =
-    typeof args.since === 'number' && Number.isFinite(args.since) && args.since >= 0
-      ? Math.floor(args.since)
-      : 0
-  const rawLimit =
-    typeof args.limit === 'number' && Number.isFinite(args.limit)
-      ? Math.floor(args.limit)
-      : DEFAULT_READ_BOARD_LIMIT
-  const limit = Math.max(1, Math.min(MAX_READ_BOARD_LIMIT, rawLimit))
-  const rawMaxBytes =
+function parseReadBoardMaxBytes(args: Record<string, unknown>): number {
+  const raw =
     typeof args.maxBytes === 'number' && Number.isFinite(args.maxBytes)
       ? Math.floor(args.maxBytes)
       : typeof args.max_bytes === 'number' && Number.isFinite(args.max_bytes)
         ? Math.floor(args.max_bytes)
         : DEFAULT_READ_BOARD_MAX_BYTES
-  const maxBytes = Math.max(1_024, Math.min(MAX_READ_BOARD_MAX_BYTES, rawMaxBytes))
+  return Math.max(1_024, Math.min(MAX_READ_BOARD_MAX_BYTES, raw))
+}
+
+async function advanceMemberCursorIfContiguous(
+  host: RemoteSwarmToolHost,
+  roster: RosterFile,
+  caller: string,
+  channelFilter: string,
+  since: number,
+  nextSince: number,
+): Promise<void> {
+  if (channelFilter || !roster.members[caller]) return
+  await host.mutateRoster((r) => {
+    const m = r.members[caller]
+    if (!m) return
+    const curAck = m.last_read_seq ?? 0
+    if (m.last_completed_seq === undefined) m.last_completed_seq = curAck
+    if (since <= curAck && nextSince > curAck) m.last_read_seq = nextSince
+  })
+}
+
+export async function executeReadBoardTool(
+  host: RemoteSwarmToolHost,
+  caller: string,
+  args: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const maxBytes = parseReadBoardMaxBytes(args)
   const channelFilter = typeof args.channel === 'string' ? args.channel.trim() : ''
   const roster = await host.readRoster()
   const memberChannels = roster.members[caller]?.channels ?? ['main']
@@ -157,69 +183,57 @@ export async function executeReadBoardTool(
     if (caller === 'coordinator') return true
     return p.channel === 'main' || memberChannels.includes(p.channel)
   }
+  // B10: Dispatch strictly on `seqs` parameter presence so `seqs: []` NEVER falls through
+  // to `since = 0` or mutates `last_read_seq` on disk. Explicit `#seq` citations may pull up
+  // posts across non-archived channels unless `channel` filter was explicitly specified.
+  if (args.seqs !== undefined) {
+    const seqsChannelFilter = (p: BoardPostRecord): boolean => {
+      if (roster.channels[p.channel]?.archived) return false
+      if (!channelFilter || channelFilter === '*') return true
+      return p.channel === channelFilter
+    }
+    return executeReadBoardBySeqs({
+      swarmDir: host.location.swarmDir,
+      rawSeqs: args.seqs,
+      rawMaxBytes: maxBytes,
+      postFilter: seqsChannelFilter,
+    })
+  }
+  const since =
+    typeof args.since === 'number' && Number.isFinite(args.since) && args.since >= 0
+      ? Math.floor(args.since)
+      : 0
+  const rawLimit =
+    typeof args.limit === 'number' && Number.isFinite(args.limit)
+      ? Math.floor(args.limit)
+      : DEFAULT_READ_BOARD_LIMIT
+  const limit = Math.max(1, Math.min(MAX_READ_BOARD_LIMIT, rawLimit))
   const batch = readBoardPostsSinceSeq(host.location.swarmDir, since, {
     maxPosts: limit,
     maxBytes: 2 * 1024 * 1024,
     filter: postFilter,
   })
-  const countBounded = batch.posts
-  const countTruncated = batch.hasMore
-  // B10: Always pack chronologically forward from `since` so `last_read_seq` and `next_since`
-  // NEVER skip over undelivered posts when `maxBytes` or `limit` truncates the page!
-  const byteBounded: typeof countBounded = []
-  let usedBytes = 0
-  let byteBudgetHit = false
-  for (let i = 0; i < countBounded.length; i += 1) {
-    const post = countBounded[i]!
-    const postBytes = Buffer.byteLength(JSON.stringify(post), 'utf8')
-    if (byteBounded.length > 0 && usedBytes + postBytes > maxBytes) {
-      byteBudgetHit = true
-      break
-    }
-    if (byteBounded.length === 0 && postBytes > maxBytes) {
-      const textBudget = Math.max(256, maxBytes - 256)
-      const clipped = truncateUtf8Safe(post.text, textBudget)
-      byteBounded.push({
-        ...post,
-        text: clipped.truncated
-          ? `${clipped.text}… [truncated to fit read_board maxBytes=${maxBytes}]`
-          : clipped.text,
-      })
-      usedBytes += maxBytes
-      byteBudgetHit = true
-      break
-    }
-    byteBounded.push(post)
-    usedBytes += postBytes
-  }
-  const truncated = countTruncated || byteBudgetHit
-  const headSeq = batch.headSeq
-  const nextSince =
-    byteBounded.length > 0
-      ? byteBounded[byteBounded.length - 1]!.seq
-      : batch.lastScannedSeq
-  // B10: Only advance the shared consumption cursor (`last_read_seq`) on unfiltered reads
-  // that are contiguous with the member's current watermark (never skip undelivered gaps!).
-  if (!channelFilter && roster.members[caller]) {
-    await host.mutateRoster((r) => {
-      const m = r.members[caller]
-      if (!m) return
-      const curAck = m.last_read_seq ?? 0
-      if (since <= curAck && nextSince > curAck) {
-        m.last_read_seq = nextSince
-      }
-    })
-  }
-  return {
+  const computeNextSince = (posts: BoardPostRecord[]): number =>
+    posts.length > 0 ? posts[posts.length - 1]!.seq : batch.lastScannedSeq
+  const buildSinceEnvelope = (posts: BoardPostRecord[], byteBudgetHit: boolean): Record<string, unknown> => ({
     ok: true,
-    head_seq: headSeq,
-    next_since: nextSince,
-    truncated,
+    head_seq: batch.headSeq,
+    next_since: computeNextSince(posts),
+    truncated: batch.hasMore || byteBudgetHit,
     byte_budget_hit: byteBudgetHit,
     max_bytes: maxBytes,
-    total_matching: byteBounded.length,
-    posts: byteBounded,
-  }
+    total_matching: posts.length,
+    posts,
+  })
+  const fitted = fitPostsToSerializedEnvelopeBudget(
+    batch.posts,
+    maxBytes,
+    `… [truncated to fit read_board maxBytes=${maxBytes}]`,
+    buildSinceEnvelope,
+  )
+  const nextSince = computeNextSince(fitted.posts)
+  await advanceMemberCursorIfContiguous(host, roster, caller, channelFilter, since, nextSince)
+  return buildSinceEnvelope(fitted.posts, fitted.byteBudgetHit)
 }
 
 export async function executeSwarmStatusAction(
@@ -230,11 +244,17 @@ export async function executeSwarmStatusAction(
   const headSeq = allPosts.reduce((m, p) => Math.max(m, p.seq), 0)
   const members = Object.entries(roster.members).map(([name, m]) => {
     const memberEffort = readMemberEffort(m)
+    const effectiveRo = isSwarmMemberEffectiveReadOnly(
+      name,
+      m,
+      host.playbookPolicy ?? roster.playbook_policy,
+    )
     return {
       name,
       role: m.role,
       model: m.model,
       ...(memberEffort ? { effort: memberEffort } : {}),
+      ...(effectiveRo ? { read_only: true } : {}),
       status: m.killed
         ? 'killed'
         : host.isWorkerRunning(name) || (name === 'coordinator' && m.phase === 'RUNNING')
@@ -243,8 +263,8 @@ export async function executeSwarmStatusAction(
             ? 'stopped'
             : 'waiting',
       channels: m.channels,
-      workspace: m.workspace?.path ?? host.workspaceCwd,
-      workspace_mode: m.workspace?.mode ?? 'inherit',
+      workspace: effectiveRo ? host.workspaceCwd : (m.workspace?.path ?? host.workspaceCwd),
+      workspace_mode: effectiveRo ? 'inherit' : (m.workspace?.mode ?? 'inherit'),
     }
   })
   return {
@@ -321,6 +341,269 @@ export async function executeSwarmChannelAction(
   throw new Error(`SWARM_CHANNEL_OP_UNSUPPORTED:${op}`)
 }
 
+function matchesPlaybookReadOnlyRole(
+  specName: string,
+  baseName: string,
+  readOnlyRoles: readonly string[] | undefined,
+): boolean {
+  if (!readOnlyRoles || readOnlyRoles.length === 0) return false
+  for (const roleName of readOnlyRoles) {
+    const r = roleName.trim().toLowerCase()
+    if (!r) continue
+    if (specName === r || baseName === r) return true
+    if (specName.startsWith(`${r}-`) && /^\d+$/.test(specName.slice(r.length + 1))) return true
+  }
+  return false
+}
+
+function resolveEffectivePlaybookPolicy(
+  hostPolicy: TrustedSwarmPlaybookPolicy | undefined,
+  rosterPolicy: RosterPlaybookPolicyRecord | undefined,
+): RosterPlaybookPolicyRecord | undefined {
+  if (hostPolicy) {
+    return {
+      id: hostPolicy.playbookId,
+      ...(hostPolicy.coordinatorReadOnly ? { coordinator_read_only: true } : {}),
+      ...(hostPolicy.allWorkersReadOnly ? { all_workers_read_only: true } : {}),
+      ...(hostPolicy.readOnlyRoles.length > 0 ? { read_only_roles: [...hostPolicy.readOnlyRoles] } : {}),
+    }
+  }
+  return rosterPolicy
+}
+
+function isMemberForcedReadOnly(input: {
+  specName: string
+  baseName: string
+  args: Record<string, unknown>
+  callerRec: RosterMemberRecord | undefined
+  policy: RosterPlaybookPolicyRecord | undefined
+}): boolean {
+  if (input.args.read_only === true || input.args.readOnly === true) return true
+  if (isReadOnlySwarmRole(typeof input.args.role === 'string' ? input.args.role : undefined)) return true
+  if (isReadOnlySwarmRole(inferMemberRole(input.specName))) return true
+  if (input.callerRec?.read_only === true || isReadOnlySwarmRole(input.callerRec?.role)) return true
+  if (input.policy?.coordinator_read_only === true || input.policy?.all_workers_read_only === true) return true
+  return matchesPlaybookReadOnlyRole(input.specName, input.baseName, input.policy?.read_only_roles)
+}
+
+function validateWritableSpecsGitPrecheck(
+  host: RemoteSwarmToolHost,
+  requestedWorkspace: 'inherit' | 'share' | 'branch',
+  writableSpecs: ReadonlyArray<{ name: string }>,
+): void {
+  if (requestedWorkspace === 'inherit' || writableSpecs.length === 0) return
+  const probe = probeGitWorkspaceState(host.workspaceCwd)
+  if (probe.state === 'git_error') {
+    throw new Error(`SWARM_GIT_PROBE_FAILED: cannot verify git repository (${host.workspaceCwd}): ${probe.reason}`)
+  }
+  if (probe.state === 'non_git') {
+    throw new Error(`SWARM_WORKTREE_CREATE_FAILED: workspace is not a git repository (${host.workspaceCwd})`)
+  }
+  for (const spec of writableSpecs) {
+    const wtPath = worktreePathForWorker(probe.repoTop, host.location.swarmId, spec.name)
+    if (existsSync(wtPath) && isGitWorktreeUnsafeToDelete(probe.repoTop, wtPath)) {
+      throw new Error(`SWARM_WORKTREE_CREATE_FAILED: existing worktree has uncommitted or unmerged changes (${wtPath})`)
+    }
+  }
+}
+
+function pruneExpiredPendingAdds(roster: RosterFile, now: number, ttlMs: number): void {
+  if (!roster.pending_adds) return
+  for (const [k, rec] of Object.entries(roster.pending_adds)) {
+    if (!rec || now - rec.created_at > ttlMs) delete roster.pending_adds[k]
+  }
+  if (Object.keys(roster.pending_adds).length === 0) delete roster.pending_adds
+}
+
+function validateChannelCapacityForAdd(roster: RosterFile, requestedChannels: readonly string[]): string[] {
+  for (const ch of requestedChannels) {
+    if (ch !== 'main' && roster.channels[ch]?.archived) throw new Error(`SWARM_CHANNEL_ARCHIVED:${ch}`)
+  }
+  const newChannelsNeeded = requestedChannels.filter((ch) => ch !== 'main' && !roster.channels[ch])
+  if (Object.keys(roster.channels).length + newChannelsNeeded.length > SWARM_MAX_CHANNELS) {
+    throw new Error('SWARM_CHANNEL_LIMIT_REACHED')
+  }
+  return newChannelsNeeded
+}
+
+interface SwarmAddSpec {
+  name: string
+  fullBrief: string
+  readOnly: boolean
+}
+
+type CreatedMemberWorkspace =
+  | { mode: 'inherit' }
+  | { mode: 'share' | 'branch'; path: string; branch?: string }
+
+function reserveSwarmMembersUnderLock(input: {
+  roster: RosterFile
+  host: RemoteSwarmToolHost
+  caller: string
+  baseName: string
+  args: Record<string, unknown>
+  specs: SwarmAddSpec[]
+  requestedWorkspace: 'inherit' | 'share' | 'branch'
+  requestedChannels: readonly string[]
+  opId: string
+  reservedNames: string[]
+}): void {
+  const { roster, host, caller, baseName, args, specs, requestedWorkspace, requestedChannels, opId, reservedNames } = input
+  const now = Date.now()
+  const effectivePolicy = resolveEffectivePlaybookPolicy(host.playbookPolicy, roster.playbook_policy)
+  if (effectivePolicy) roster.playbook_policy = effectivePolicy
+  const callerRec = roster.members[caller]
+  for (const spec of specs) {
+    spec.readOnly = isMemberForcedReadOnly({ specName: spec.name, baseName, args, callerRec, policy: effectivePolicy })
+  }
+  pruneExpiredPendingAdds(roster, now, 60_000)
+  const activePendingCount = Object.keys(roster.pending_adds ?? {}).length
+  if (Object.keys(roster.members).length + activePendingCount + specs.length > SWARM_MAX_MEMBERS) {
+    throw new Error('SWARM_MEMBER_LIMIT_REACHED')
+  }
+  validateChannelCapacityForAdd(roster, requestedChannels)
+  for (const spec of specs) {
+    if (roster.members[spec.name] || roster.pending_adds?.[spec.name]) {
+      throw new Error(`SWARM_MEMBER_EXISTS:${spec.name}`)
+    }
+  }
+  validateWritableSpecsGitPrecheck(host, requestedWorkspace, specs.filter((s) => !s.readOnly))
+  roster.pending_adds ??= {}
+  for (const spec of specs) {
+    roster.pending_adds[spec.name] = { op_id: opId, created_at: now }
+    reservedNames.push(spec.name)
+  }
+}
+
+function commitSwarmMembersUnderLock(input: {
+  roster: RosterFile
+  host: RemoteSwarmToolHost
+  caller: string
+  addGeneration: number
+  opId: string
+  specs: readonly SwarmAddSpec[]
+  requestedChannels: readonly string[]
+  memberChannels: string[]
+  workerModel: string
+  workerEffort: string | undefined
+  existingHead: number
+  wsByMember: ReadonlyMap<string, CreatedMemberWorkspace>
+}): void {
+  const { roster, host, caller, addGeneration, opId, specs, requestedChannels, memberChannels, workerModel, workerEffort, existingHead, wsByMember } = input
+  if (host.isSessionStopped(addGeneration)) throw new Error('SWARM_ADD_INTERRUPTED')
+  const effectivePolicy = resolveEffectivePlaybookPolicy(host.playbookPolicy, roster.playbook_policy)
+  if (effectivePolicy) roster.playbook_policy = effectivePolicy
+  for (const spec of specs) {
+    if (roster.members[spec.name]) throw new Error(`SWARM_MEMBER_EXISTS:${spec.name}`)
+    if (roster.pending_adds?.[spec.name]?.op_id !== opId) throw new Error(`SWARM_ADD_RESERVATION_LOST:${spec.name}`)
+  }
+  if (Object.keys(roster.members).length + specs.length > SWARM_MAX_MEMBERS) throw new Error('SWARM_MEMBER_LIMIT_REACHED')
+  const toCreateChannels = validateChannelCapacityForAdd(roster, requestedChannels)
+  for (const ch of toCreateChannels) roster.channels[ch] = { creator: caller, archived: false }
+  for (const spec of specs) {
+    const nextRec: RosterMemberRecord = {
+      conversation_id: randomUUID(), role: inferMemberRole(spec.name), model: workerModel, phase: 'RUNNING',
+      wake_mode: 'mentions', wait_since: existingHead, last_read_seq: existingHead, last_completed_seq: existingHead, killed: false,
+      channels: memberChannels,
+      ...(spec.readOnly ? { read_only: true } : {}),
+      workspace: spec.readOnly ? { mode: 'inherit' } : (wsByMember.get(spec.name) ?? { mode: 'inherit' }),
+      added_by: caller,
+    }
+    writeMemberEffort(nextRec, workerEffort)
+    roster.members[spec.name] = nextRec
+    if (roster.pending_adds) delete roster.pending_adds[spec.name]
+  }
+  if (roster.pending_adds && Object.keys(roster.pending_adds).length === 0) delete roster.pending_adds
+}
+
+async function rollbackFailedSwarmAdd(
+  host: RemoteSwarmToolHost,
+  opId: string,
+  reservedNames: readonly string[],
+  createdWorktrees: Array<{ name: string; ws: { mode: 'share' | 'branch'; path: string; branch?: string } }>,
+): Promise<void> {
+  const ownedToRollback = new Set<string>()
+  try {
+    await host.mutateRoster((roster) => {
+      for (const name of reservedNames) {
+        if (roster.pending_adds?.[name]?.op_id === opId && !roster.members[name]) {
+          ownedToRollback.add(name)
+          delete roster.pending_adds[name]
+        }
+      }
+      if (roster.pending_adds && Object.keys(roster.pending_adds).length === 0) delete roster.pending_adds
+    })
+  } catch (rollbackErr) {
+    // Fail closed: if ownership cannot be verified, do not delete any worktree.
+    void rollbackErr
+  }
+  for (const created of createdWorktrees.reverse()) {
+    if (!ownedToRollback.has(created.name)) continue
+    removeWorkerGitWorktree(host.workspaceCwd, created.ws.path, { forceDirty: true, branchName: created.ws.branch })
+  }
+}
+
+async function postAddedMemberBriefs(input: {
+  host: RemoteSwarmToolHost
+  caller: string
+  primaryChannel: string
+  addGeneration: number
+  specs: readonly SwarmAddSpec[]
+  workerModel: string
+  workerEffort: string | undefined
+  wsByMember: ReadonlyMap<string, CreatedMemberWorkspace>
+}): Promise<Record<string, unknown>> {
+  const { host, caller, primaryChannel, addGeneration, specs, workerModel, workerEffort, wsByMember } = input
+  const added: Array<{ name: string; model: string; effort?: string; read_only?: boolean; workspace_mode: string; workspace: string; seq: number }> = []
+  const recordedBriefLocations: Array<{ name: string; seq: number; byteOffset?: number }> = []
+  let interrupted = false
+  for (const spec of specs) {
+    if (host.isSessionStopped(addGeneration)) { interrupted = true; break }
+    const ws = spec.readOnly ? { mode: 'inherit' as const } : (wsByMember.get(spec.name) ?? { mode: 'inherit' as const })
+    let briefByteOffset: number | undefined
+    const post = await host.appendBoardPost({
+      agent: caller, channel: primaryChannel, text: `@${spec.name} ${spec.fullBrief}`,
+      kind: 'brief', expectedGeneration: addGeneration,
+      onRecordedOffset: (offset) => { briefByteOffset = offset },
+    })
+    if (!post) { interrupted = true; break }
+    recordedBriefLocations.push({ name: spec.name, seq: post.seq, ...(briefByteOffset !== undefined ? { byteOffset: briefByteOffset } : {}) })
+    added.push({
+      name: spec.name, model: workerModel, ...(workerEffort ? { effort: workerEffort } : {}),
+      ...(spec.readOnly ? { read_only: true } : {}),
+      workspace_mode: ws.mode, workspace: 'path' in ws ? ws.path : host.workspaceCwd, seq: post.seq,
+    })
+  }
+  if (recordedBriefLocations.length > 0) {
+    try {
+      await host.mutateRoster((roster) => {
+        for (const loc of recordedBriefLocations) {
+          const rec = roster.members[loc.name]
+          if (!rec) continue
+          rec.brief_seq = loc.seq
+          if (loc.byteOffset !== undefined) rec.brief_byte_offset = loc.byteOffset
+        }
+      })
+    } catch (persistErr) {
+      void persistErr
+    }
+  }
+  if (!interrupted) return { ok: true, added }
+  const addedNames = new Set(added.map((a) => a.name))
+  const unstartedNames = specs.filter((s) => !addedNames.has(s.name)).map((s) => s.name)
+  try {
+    await host.mutateRoster((roster) => {
+      for (const spec of specs) {
+        const rec = roster.members[spec.name]
+        if (rec && !rec.killed && rec.phase === 'RUNNING') rec.phase = 'STOPPED'
+      }
+    })
+  } catch (settleErr) {
+    void settleErr
+  }
+  return { ok: false, interrupted: true, cancelled: true, error: 'SWARM_ADD_INTERRUPTED', stopped: unstartedNames, added }
+}
+
 export async function executeSwarmAddAction(
   host: RemoteSwarmToolHost,
   caller: string,
@@ -355,306 +638,80 @@ export async function executeSwarmAddAction(
   const requestedWorkspace =
     args.workspace === 'share' || args.workspace === 'branch' ? args.workspace : 'inherit'
   const requestedChannels = Array.isArray(args.channels)
-    ? [
-        ...new Set(
-          args.channels
-            .filter(
-              (c): c is string =>
-                typeof c === 'string' && CHANNEL_NAME_RE.test(c.trim().toLowerCase()),
-            )
-            .map((c) => c.trim().toLowerCase()),
-        ),
-      ]
+    ? [...new Set(args.channels.filter((c): c is string => typeof c === 'string' && CHANNEL_NAME_RE.test(c.trim().toLowerCase())).map((c) => c.trim().toLowerCase()))]
     : []
   const resolvedModel = resolveRemoteSwarmMemberModel(args.model, {
-    defaultModel: host.model,
-    defaultEffort: host.effort,
-    allowedModels: host.allowedModels,
+    defaultModel: host.model, defaultEffort: host.effort, allowedModels: host.allowedModels,
   })
-  const workerModel = resolvedModel.canonicalModel
-  const workerEffort = resolvedModel.effort
-
-  const specs: Array<{ name: string; fullBrief: string }> =
+  const specs: SwarmAddSpec[] =
     count === 1 && !tasksArr
-      ? [{ name: baseName, fullBrief: brief }]
+      ? [{ name: baseName, fullBrief: brief, readOnly: false }]
       : Array.from({ length: count }, (_, idx) => ({
           name: `${baseName}-${idx + 1}`,
           fullBrief: tasksArr ? `${brief}\n\n[Shard Target]: ${tasksArr[idx]}` : brief,
+          readOnly: false,
         }))
 
-  // B3 + P2-3: Atomically validate AND exclusively reserve all member names under `.roster.lock`
-  // with a unique `opId` BEFORE creating any git worktree. Only the reservation owner can create,
-  // commit, or roll back those worktrees, preventing concurrent same-name `add` calls from sharing
-  // a path or deleting the winner's worktree on rollback.
   const primaryChannel = requestedChannels[0] || 'main'
   const memberChannels = [...new Set(['main', ...requestedChannels])]
   const opId = randomUUID()
-  const PENDING_ADD_TTL_MS = 60_000
   const reservedNames: string[] = []
+  await host.mutateRoster((roster) =>
+    reserveSwarmMembersUnderLock({
+      roster, host, caller, baseName, args, specs, requestedWorkspace, requestedChannels, opId, reservedNames,
+    }),
+  )
 
-  await host.mutateRoster((roster) => {
-    const now = Date.now()
-    if (roster.pending_adds) {
-      for (const [k, rec] of Object.entries(roster.pending_adds)) {
-        if (!rec || now - rec.created_at > PENDING_ADD_TTL_MS) {
-          delete roster.pending_adds[k]
-        }
-      }
-      if (Object.keys(roster.pending_adds).length === 0) {
-        delete roster.pending_adds
-      }
-    }
-    const activePendingCount = Object.keys(roster.pending_adds ?? {}).length
-    if (Object.keys(roster.members).length + activePendingCount + specs.length > SWARM_MAX_MEMBERS) {
-      throw new Error('SWARM_MEMBER_LIMIT_REACHED')
-    }
-    for (const ch of requestedChannels) {
-      if (ch !== 'main' && roster.channels[ch]?.archived) {
-        throw new Error(`SWARM_CHANNEL_ARCHIVED:${ch}`)
-      }
-    }
-    const newChannelsNeeded = requestedChannels.filter((ch) => ch !== 'main' && !roster.channels[ch])
-    if (Object.keys(roster.channels).length + newChannelsNeeded.length > SWARM_MAX_CHANNELS) {
-      throw new Error('SWARM_CHANNEL_LIMIT_REACHED')
-    }
-    for (const spec of specs) {
-      if (roster.members[spec.name] || roster.pending_adds?.[spec.name]) {
-        throw new Error(`SWARM_MEMBER_EXISTS:${spec.name}`)
-      }
-    }
-    if (requestedWorkspace !== 'inherit') {
-      const repoTop = findGitRepoTopLevel(host.workspaceCwd)
-      if (!repoTop) {
-        throw new Error(
-          `SWARM_WORKTREE_CREATE_FAILED: workspace is not a git repository (${host.workspaceCwd})`,
-        )
-      }
-      for (const spec of specs) {
-        const wtPath = worktreePathForWorker(repoTop, host.location.swarmId, spec.name)
-        if (existsSync(wtPath) && isGitWorktreeUnsafeToDelete(repoTop, wtPath)) {
-          throw new Error(
-            `SWARM_WORKTREE_CREATE_FAILED: existing worktree has uncommitted or unmerged changes (${wtPath})`,
-          )
-        }
-      }
-    }
-    roster.pending_adds ??= {}
-    for (const spec of specs) {
-      roster.pending_adds[spec.name] = { op_id: opId, created_at: now }
-      reservedNames.push(spec.name)
-    }
-  })
-
-  // Create all worktrees and commit roster atomically; roll back ONLY owned reservations on failure.
-  const createdWorktrees: Array<{
-    name: string
-    ws: { mode: 'share' | 'branch'; path: string; branch?: string }
-  }> = []
-  const wsByMember = new Map<
-    string,
-    { mode: 'inherit' } | { mode: 'share' | 'branch'; path: string; branch?: string }
-  >()
-
+  const createdWorktrees: Array<{ name: string; ws: { mode: 'share' | 'branch'; path: string; branch?: string } }> = []
+  const wsByMember = new Map<string, CreatedMemberWorkspace>()
   try {
     for (const spec of specs) {
-      if (requestedWorkspace === 'inherit') {
+      if (spec.readOnly || requestedWorkspace === 'inherit') {
         wsByMember.set(spec.name, { mode: 'inherit' })
       } else {
-        const ws = createWorkerGitWorktree(
-          host.workspaceCwd,
-          host.location.swarmId,
-          spec.name,
-          requestedWorkspace,
-        )
+        const ws = createWorkerGitWorktree(host.workspaceCwd, host.location.swarmId, spec.name, requestedWorkspace)
         createdWorktrees.push({ name: spec.name, ws })
         wsByMember.set(spec.name, ws)
       }
     }
-
-    const existingHead = readBoardPostsFromDisk(host.location.swarmDir).reduce(
-      (m, p) => Math.max(m, p.seq),
-      0,
+    const existingHead = readBoardPostsFromDisk(host.location.swarmDir).reduce((m, p) => Math.max(m, p.seq), 0)
+    await host.mutateRoster((roster) =>
+      commitSwarmMembersUnderLock({
+        roster, host, caller, addGeneration, opId, specs, requestedChannels, memberChannels,
+        workerModel: resolvedModel.canonicalModel, workerEffort: resolvedModel.effort, existingHead, wsByMember,
+      }),
     )
-
-    await host.mutateRoster((roster) => {
-      if (host.isSessionStopped(addGeneration)) {
-        throw new Error('SWARM_ADD_INTERRUPTED')
-      }
-      for (const spec of specs) {
-        if (roster.members[spec.name]) {
-          throw new Error(`SWARM_MEMBER_EXISTS:${spec.name}`)
-        }
-        if (roster.pending_adds?.[spec.name]?.op_id !== opId) {
-          throw new Error(`SWARM_ADD_RESERVATION_LOST:${spec.name}`)
-        }
-      }
-      if (Object.keys(roster.members).length + specs.length > SWARM_MAX_MEMBERS) {
-        throw new Error('SWARM_MEMBER_LIMIT_REACHED')
-      }
-      for (const ch of requestedChannels) {
-        if (ch !== 'main' && roster.channels[ch]?.archived) {
-          throw new Error(`SWARM_CHANNEL_ARCHIVED:${ch}`)
-        }
-      }
-      const toCreateChannels = requestedChannels.filter((ch) => ch !== 'main' && !roster.channels[ch])
-      if (Object.keys(roster.channels).length + toCreateChannels.length > SWARM_MAX_CHANNELS) {
-        throw new Error('SWARM_CHANNEL_LIMIT_REACHED')
-      }
-      for (const ch of toCreateChannels) {
-        roster.channels[ch] = { creator: caller, archived: false }
-      }
-      for (const spec of specs) {
-        const nextRec: RosterMemberRecord = {
-          conversation_id: randomUUID(),
-          role: inferMemberRole(spec.name),
-          model: workerModel,
-          phase: 'RUNNING',
-          wake_mode: 'mentions',
-          wait_since: existingHead,
-          last_read_seq: existingHead,
-          killed: false,
-          channels: memberChannels,
-          workspace: wsByMember.get(spec.name) ?? { mode: 'inherit' },
-          added_by: caller,
-        }
-        writeMemberEffort(nextRec, workerEffort)
-        roster.members[spec.name] = nextRec
-        if (roster.pending_adds) {
-          delete roster.pending_adds[spec.name]
-        }
-      }
-      if (roster.pending_adds && Object.keys(roster.pending_adds).length === 0) {
-        delete roster.pending_adds
-      }
-    })
   } catch (err) {
-    // B3: Verify reservation ownership under `.roster.lock` BEFORE deleting any created worktree
-    // so a failing operation can NEVER remove another owner's committed or reserved worktree.
-    const ownedToRollback = new Set<string>()
-    try {
-      await host.mutateRoster((roster) => {
-        for (const name of reservedNames) {
-          if (roster.pending_adds?.[name]?.op_id === opId && !roster.members[name]) {
-            ownedToRollback.add(name)
-            delete roster.pending_adds[name]
-          }
-        }
-        if (roster.pending_adds && Object.keys(roster.pending_adds).length === 0) {
-          delete roster.pending_adds
-        }
-      })
-    } catch {
-      /* fail closed: if ownership cannot be verified, do not delete any worktree */
-    }
-    for (const created of createdWorktrees.reverse()) {
-      if (!ownedToRollback.has(created.name)) continue
-      removeWorkerGitWorktree(host.workspaceCwd, created.ws.path, {
-        forceDirty: true,
-        branchName: created.ws.branch,
-      })
-    }
+    await rollbackFailedSwarmAdd(host, opId, reservedNames, createdWorktrees)
     throw err
   }
-
-  const added: Array<{
-    name: string
-    model: string
-    effort?: string
-    workspace_mode: string
-    workspace: string
-    seq: number
-  }> = []
-  let interrupted = false
-  for (const spec of specs) {
-    if (host.isSessionStopped(addGeneration)) {
-      interrupted = true
-      break
-    }
-    const ws = wsByMember.get(spec.name) ?? { mode: 'inherit' as const }
-    const post = await host.appendBoardPost({
-      agent: caller,
-      channel: primaryChannel,
-      text: `@${spec.name} ${spec.fullBrief}`,
-      kind: 'brief',
-      expectedGeneration: addGeneration,
-    })
-    if (!post) {
-      interrupted = true
-      break
-    }
-    added.push({
-      name: spec.name,
-      model: workerModel,
-      ...(workerEffort ? { effort: workerEffort } : {}),
-      workspace_mode: ws.mode,
-      workspace: 'path' in ws ? ws.path : host.workspaceCwd,
-      seq: post.seq,
-    })
-  }
-  if (interrupted) {
-    const addedNames = new Set(added.map((a) => a.name))
-    const unstartedNames = specs.filter((s) => !addedNames.has(s.name)).map((s) => s.name)
-    try {
-      await host.mutateRoster((roster) => {
-        for (const spec of specs) {
-          const rec = roster.members[spec.name]
-          if (rec && !rec.killed && rec.phase === 'RUNNING') {
-            rec.phase = 'STOPPED'
-          }
-        }
-      })
-    } catch {
-      /* ignore settle failure on interrupted add */
-    }
-    return {
-      ok: false,
-      interrupted: true,
-      cancelled: true,
-      error: 'SWARM_ADD_INTERRUPTED',
-      stopped: unstartedNames,
-      added,
-    }
-  }
-  return { ok: true, added }
+  return postAddedMemberBriefs({
+    host, caller, primaryChannel, addGeneration, specs,
+    workerModel: resolvedModel.canonicalModel, workerEffort: resolvedModel.effort, wsByMember,
+  })
 }
 
-export function executeSwarmModelsAction(
-  host: RemoteSwarmToolHost,
-): Record<string, unknown> {
+export function executeSwarmModelsAction(host: RemoteSwarmToolHost): Record<string, unknown> {
   return formatRemoteSwarmModelsResponse({
-    defaultModel: host.model,
-    defaultEffort: host.effort,
-    allowedModels: host.allowedModels,
+    defaultModel: host.model, defaultEffort: host.effort, allowedModels: host.allowedModels,
   })
 }
 
 export async function executeSwarmModelAction(
-  host: RemoteSwarmToolHost,
-  caller: string,
-  args: Record<string, unknown>,
+  host: RemoteSwarmToolHost, caller: string, args: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
-  const target =
-    typeof args.name === 'string' && args.name.trim() ? args.name.trim().toLowerCase() : caller
+  const target = typeof args.name === 'string' && args.name.trim() ? args.name.trim().toLowerCase() : caller
   const rawModel = typeof args.model === 'string' ? args.model.trim() : ''
   if (!rawModel) throw new Error('SWARM_MODEL_REQUIRED')
   const resolved = resolveRemoteSwarmMemberModel(rawModel, {
-    defaultModel: host.model,
-    defaultEffort: host.effort,
-    allowedModels: host.allowedModels,
+    defaultModel: host.model, defaultEffort: host.effort, allowedModels: host.allowedModels,
   })
   await host.mutateRoster((roster) => {
-    if (host.isWorkerRunning(target)) {
-      throw new Error(`SWARM_MEMBER_BUSY:${target}`)
-    }
+    if (host.isWorkerRunning(target)) throw new Error(`SWARM_MEMBER_BUSY:${target}`)
     const rec = roster.members[target]
     if (!rec) throw new Error(`SWARM_MEMBER_NOT_FOUND:${target}`)
     rec.model = resolved.canonicalModel
     writeMemberEffort(rec, resolved.effort)
   })
-  return {
-    ok: true,
-    name: target,
-    model: resolved.canonicalModel,
-    ...(resolved.effort ? { effort: resolved.effort } : {}),
-  }
+  return { ok: true, name: target, model: resolved.canonicalModel, ...(resolved.effort ? { effort: resolved.effort } : {}) }
 }

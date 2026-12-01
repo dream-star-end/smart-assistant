@@ -21,6 +21,11 @@ import {
   recordOf,
 } from '../antigravitySwarmTelemetry.js'
 import {
+  type MemberTranscriptTailCache,
+  isGhostForkedSwarmRoster,
+  isGhostForkedSwarmRosterAsync,
+} from '../swarmWatcherCache.js'
+import {
   asNonNegInt,
   asStr,
   inferRole,
@@ -51,6 +56,8 @@ export interface ReadSwarmSnapshotOptions {
   outMemberConvIds?: string[]
   /** Optional incremental transcript telemetry cache (avoids re-scanning full transcripts). */
   telemetryCache?: IncrementalTranscriptTelemetryCache
+  /** Optional `(dev, ino, size, mtimeMs)` transcript tail cache for unchanged sleeping/killed members. */
+  tailCache?: MemberTranscriptTailCache<TranscriptSummary>
   /** When true (terminal snapshot), drain unread telemetry backlog up to the terminal budget. */
   drainTelemetry?: boolean
 }
@@ -185,11 +192,13 @@ function buildMemberSnapshot(
 ): SwarmMemberSnapshot {
   const { name, member: m, transcriptText, tailTruncated, incTelemetry } = data
   const killed = m.killed === true
-  const transcript = parseMemberTranscriptTail(transcriptText, {
-    incBgTasks: incTelemetry?.bgTasks,
-    incPartial: incTelemetry?.partial === true,
-    tailTruncated,
-  })
+  const transcript =
+    data.transcript ??
+    parseMemberTranscriptTail(transcriptText, {
+      incBgTasks: incTelemetry?.bgTasks,
+      incPartial: incTelemetry?.partial === true,
+      tailTruncated,
+    })
   const wakeMode = asStr(m.wake_mode) || undefined
   const wakeModeLower = wakeMode?.toLowerCase()
   const rawPhase = asStr(m.phase).toUpperCase()
@@ -327,6 +336,102 @@ function parseRosterJson(membersRaw: string | null): RawRoster | null {
   }
 }
 
+function buildMemberTailCacheReq(
+  brainDir: string,
+  memberConvId: string,
+  incTelemetry: LoadedMemberData['incTelemetry'],
+) {
+  return {
+    brainDir,
+    memberConvId,
+    maxBytes: TRANSCRIPT_TAIL_BYTES,
+    maxAdaptiveBytes: TRANSCRIPT_TAIL_ADAPTIVE_MAX_BYTES,
+    incTelemetry,
+    parseTail: parseMemberTranscriptTail,
+  }
+}
+
+function toCachedLoadedMemberData(
+  name: string,
+  member: RawRosterMember,
+  cached: { summary: TranscriptSummary; tailTruncated: boolean },
+  incTelemetry: LoadedMemberData['incTelemetry'],
+): LoadedMemberData {
+  return {
+    name,
+    member,
+    transcriptText: null,
+    transcript: cached.summary,
+    tailTruncated: cached.tailTruncated,
+    incTelemetry,
+  }
+}
+
+function loadSingleMemberSync(
+  opts: ReadSwarmSnapshotOptions,
+  name: string,
+  rawVal: unknown,
+): LoadedMemberData {
+  const m: RawRosterMember = recordOf(rawVal) ?? {}
+  const memberConvId = asStr(m.conversation_id)
+  const validConvId = Boolean(memberConvId && CONVERSATION_ID_RE.test(memberConvId))
+  if (validConvId) opts.outMemberConvIds?.push(memberConvId)
+  const incTelemetry =
+    opts.telemetryCache && validConvId
+      ? opts.telemetryCache.scan(opts.brainDir, memberConvId, { drainAll: opts.drainTelemetry })
+      : null
+  if (opts.tailCache && validConvId) {
+    const cached = opts.tailCache.readOrParseSync(
+      buildMemberTailCacheReq(opts.brainDir, memberConvId, incTelemetry),
+    )
+    return toCachedLoadedMemberData(name, m, cached, incTelemetry)
+  }
+  let tailTruncated = false
+  const transcriptText = validConvId
+    ? readBoundedFileWithinRoot(
+        opts.brainDir,
+        [memberConvId, '.system_generated', 'logs', 'transcript.jsonl'],
+        TRANSCRIPT_TAIL_BYTES,
+        { maxAdaptiveBytes: TRANSCRIPT_TAIL_ADAPTIVE_MAX_BYTES, onTruncated: () => { tailTruncated = true } },
+      )
+    : null
+  return { name, member: m, transcriptText, tailTruncated, incTelemetry }
+}
+
+async function loadSingleMemberAsync(
+  opts: ReadSwarmSnapshotOptions,
+  name: string,
+  rawVal: unknown,
+): Promise<LoadedMemberData> {
+  const m: RawRosterMember = recordOf(rawVal) ?? {}
+  const memberConvId = asStr(m.conversation_id)
+  const validConvId = Boolean(memberConvId && CONVERSATION_ID_RE.test(memberConvId))
+  if (validConvId) opts.outMemberConvIds?.push(memberConvId)
+  if (!validConvId) return { name, member: m, transcriptText: null, tailTruncated: false, incTelemetry: null }
+  if (opts.tailCache) {
+    const incTelemetry = opts.telemetryCache
+      ? await opts.telemetryCache.scanAsync(opts.brainDir, memberConvId, { drainAll: opts.drainTelemetry })
+      : null
+    const cached = await opts.tailCache.readOrParseAsync(
+      buildMemberTailCacheReq(opts.brainDir, memberConvId, incTelemetry),
+    )
+    return toCachedLoadedMemberData(name, m, cached, incTelemetry)
+  }
+  let tailTruncated = false
+  const [transcriptText, incTelemetry] = await Promise.all([
+    readBoundedFileWithinRootAsync(
+      opts.brainDir,
+      [memberConvId, '.system_generated', 'logs', 'transcript.jsonl'],
+      TRANSCRIPT_TAIL_BYTES,
+      { maxAdaptiveBytes: TRANSCRIPT_TAIL_ADAPTIVE_MAX_BYTES, onTruncated: () => { tailTruncated = true } },
+    ),
+    opts.telemetryCache
+      ? opts.telemetryCache.scanAsync(opts.brainDir, memberConvId, { drainAll: opts.drainTelemetry })
+      : Promise.resolve(null),
+  ])
+  return { name, member: m, transcriptText, tailTruncated, incTelemetry }
+}
+
 /** Pure one-shot reader for a coordinator conversation's swarm directory. */
 export function readAntigravitySwarmSnapshot(opts: ReadSwarmSnapshotOptions): SwarmSnapshot | null {
   if (!CONVERSATION_ID_RE.test(opts.conversationId)) return null
@@ -337,6 +442,7 @@ export function readAntigravitySwarmSnapshot(opts: ReadSwarmSnapshotOptions): Sw
   )
   const roster = parseRosterJson(membersRaw)
   if (!roster) return null
+  if (isGhostForkedSwarmRoster(opts.brainDir, opts.conversationId, roster)) return null
 
   const boardRaw = readBoundedFileWithinRoot(
     opts.brainDir,
@@ -344,27 +450,7 @@ export function readAntigravitySwarmSnapshot(opts: ReadSwarmSnapshotOptions): Sw
     MAX_BOARD_JSONL_BYTES,
   )
   const entries = Object.entries(recordOf(roster.members) ?? {}).slice(0, SWARM_MAX_MEMBERS)
-  const loadedMembers: LoadedMemberData[] = []
-  for (const [name, rawVal] of entries) {
-    const m = (recordOf(rawVal) ?? {}) as RawRosterMember
-    const memberConvId = asStr(m.conversation_id)
-    const validConvId = Boolean(memberConvId && CONVERSATION_ID_RE.test(memberConvId))
-    if (validConvId) opts.outMemberConvIds?.push(memberConvId)
-    let tailTruncated = false
-    const transcriptText = validConvId
-      ? readBoundedFileWithinRoot(
-          opts.brainDir,
-          [memberConvId, '.system_generated', 'logs', 'transcript.jsonl'],
-          TRANSCRIPT_TAIL_BYTES,
-          { maxAdaptiveBytes: TRANSCRIPT_TAIL_ADAPTIVE_MAX_BYTES, onTruncated: () => { tailTruncated = true } },
-        )
-      : null
-    const incTelemetry =
-      opts.telemetryCache && validConvId
-        ? opts.telemetryCache.scan(opts.brainDir, memberConvId, { drainAll: opts.drainTelemetry })
-        : null
-    loadedMembers.push({ name, member: m, transcriptText, tailTruncated, incTelemetry })
-  }
+  const loadedMembers = entries.map(([name, rawVal]) => loadSingleMemberSync(opts, name, rawVal))
   return buildSwarmSnapshotFromLoadedData(opts, roster, boardRaw, loadedMembers)
 }
 
@@ -380,6 +466,7 @@ export async function readAntigravitySwarmSnapshotAsync(
   )
   const roster = parseRosterJson(membersRaw)
   if (!roster) return null
+  if (await isGhostForkedSwarmRosterAsync(opts.brainDir, opts.conversationId, roster)) return null
 
   const entries = Object.entries(recordOf(roster.members) ?? {}).slice(0, SWARM_MAX_MEMBERS)
   const [boardRaw, loadedMembers] = await Promise.all([
@@ -388,29 +475,7 @@ export async function readAntigravitySwarmSnapshotAsync(
       [opts.conversationId, '.system_generated', 'swarm', 'board.jsonl'],
       MAX_BOARD_JSONL_BYTES,
     ),
-    Promise.all(
-      entries.map(async ([name, rawVal]): Promise<LoadedMemberData> => {
-        const m = (recordOf(rawVal) ?? {}) as RawRosterMember
-        const memberConvId = asStr(m.conversation_id)
-        const validConvId = Boolean(memberConvId && CONVERSATION_ID_RE.test(memberConvId))
-        if (validConvId) opts.outMemberConvIds?.push(memberConvId)
-        let tailTruncated = false
-        const [transcriptText, incTelemetry] = validConvId
-          ? await Promise.all([
-              readBoundedFileWithinRootAsync(
-                opts.brainDir,
-                [memberConvId, '.system_generated', 'logs', 'transcript.jsonl'],
-                TRANSCRIPT_TAIL_BYTES,
-                { maxAdaptiveBytes: TRANSCRIPT_TAIL_ADAPTIVE_MAX_BYTES, onTruncated: () => { tailTruncated = true } },
-              ),
-              opts.telemetryCache
-                ? opts.telemetryCache.scanAsync(opts.brainDir, memberConvId, { drainAll: opts.drainTelemetry })
-                : Promise.resolve(null),
-            ])
-          : [null, null]
-        return { name, member: m, transcriptText, tailTruncated, incTelemetry }
-      }),
-    ),
+    Promise.all(entries.map(([name, rawVal]) => loadSingleMemberAsync(opts, name, rawVal))),
   ])
   return buildSwarmSnapshotFromLoadedData(opts, roster, boardRaw, loadedMembers)
 }
@@ -456,6 +521,7 @@ export function structuralFingerprint(snap: SwarmSnapshot): string {
     channels: snap.channels,
     posts: snap.posts,
     totalPosts: snap.totalPosts,
+    ...(snap.preservedDirtyWorktrees ? { preservedDirtyWorktrees: snap.preservedDirtyWorktrees } : {}),
     members: snap.members.map((m) => ({
       name: m.name,
       role: m.role,

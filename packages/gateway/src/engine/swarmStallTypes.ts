@@ -11,6 +11,8 @@ import type {
 export const GATEWAY_STALL_MONITOR_AGENT = 'gateway-monitor'
 export const DEFAULT_SWARM_STALL_THRESHOLD_MS = 180_000
 export const DEFAULT_SWARM_WORKING_STALL_THRESHOLD_MS = 2_400_000
+export const DEFAULT_SWARM_MEMBER_FAILED_THRESHOLD_MS = 60_000
+export const DEFAULT_SWARM_UNWOKEN_DEADLOCK_GRACE_MS = 90_000
 export const DEFAULT_SWARM_STALL_RETRY_COOLDOWN_MS = 540_000
 export const DEFAULT_SWARM_STALL_EXHAUSTED_GRACE_MS = DEFAULT_SWARM_STALL_RETRY_COOLDOWN_MS
 export const DEFAULT_SWARM_STALL_MAX_ALERTS = 3
@@ -40,7 +42,7 @@ export interface SwarmStallExhaustion {
   readonly alertCount: number
   readonly headSeq: number
   readonly waitingMembers: readonly string[]
-  readonly reason: 'max_alerts_exhausted'
+  readonly reason: 'max_alerts_exhausted' | 'unwoken_all_parked'
 }
 
 export interface SwarmStallDiagnosticEvent {
@@ -77,8 +79,12 @@ export interface SwarmStallAlert {
 export interface SwarmStallMonitorOptions {
   /** Quiet duration before emitting the first stall alert when all core members are parked (default 3 min). */
   stallThresholdMs?: number
-  /** Quiet duration with zero step/tool/board progress before alerting on a stuck `working` member (default `max(2 * stallThresholdMs, 6 min)`). */
+  /** Quiet duration with zero step/tool/board progress before alerting on a stuck `working` member (default `max(2 * stallThresholdMs, 40 min)`). */
   workingStallThresholdMs?: number
+  /** Independent short threshold before alerting `@coordinator` on `member_failed` even if siblings are active (default `min(stallThresholdMs, 60s)`). */
+  memberFailedThresholdMs?: number
+  /** Compact grace window after a `board_only_unwoken` alert when all core members are parked before triggering fast deadlock convergence (default 90s). */
+  unwokenExhaustedGraceMs?: number
   /** Cooldown between repeated alerts for the same stall (default 9 min). */
   retryCooldownMs?: number
   /** Quiet grace period after the final `maxAlerts`-th alert before emitting `onStallExhausted` (default `retryCooldownMs`, 9 min). */
@@ -87,7 +93,7 @@ export interface SwarmStallMonitorOptions {
   maxAlerts?: number
   /** Optional structured diagnostic observer (throttled on repetitive checks, immediate on transitions/alerts). */
   onDiagnostic?: (event: SwarmStallDiagnosticEvent) => void
-  /** Invoked at most once per generation when all core members stay parked for `exhaustedGraceMs` after the final alert. */
+  /** Invoked at most once per generation when all core members stay parked past exhaustion grace. */
   onStallExhausted?: (event: SwarmStallExhaustion) => void
   /** Minimum interval between repetitive diagnostic logs of the same kind (default 30s). */
   diagnosticThrottleMs?: number
@@ -135,6 +141,20 @@ export function isProgressUpdatePost(post: SwarmBoardPost): boolean {
   return PROGRESS_PREFIX_RE.test(post.text)
 }
 
+export function isBriefBoardPost(post: SwarmBoardPost): boolean {
+  const kind = (post as SwarmBoardPost & { readonly kind?: string }).kind
+  return typeof kind === 'string' && kind.trim().toLowerCase() === 'brief'
+}
+
+/**
+ * For `kind === "brief"` task-assignment posts, ONLY the first `@mention` (the assigned
+ * worker) is an actionable recipient; `@member` references inside the brief body are
+ * contextual instructions and must never trigger `unanswered_mention` alerts.
+ */
+export function effectivePostMentions(post: SwarmBoardPost): readonly string[] {
+  return isBriefBoardPost(post) ? post.mentions.slice(0, 1) : post.mentions
+}
+
 export function mentionMatchesWorker(mention: string, workerName: string): boolean {
   const m = mention.toLowerCase()
   const w = workerName.toLowerCase()
@@ -147,9 +167,10 @@ export function postHasLiveCoreRecipient(
   post: SwarmBoardPost,
   liveCoreMembers: readonly SwarmMemberSnapshot[],
 ): boolean {
-  if (post.mentions.length === 0) return false
+  const mentions = effectivePostMentions(post)
+  if (mentions.length === 0) return false
   const senderLower = post.agent.trim().toLowerCase()
-  for (const rawMention of post.mentions) {
+  for (const rawMention of mentions) {
     const m = rawMention.toLowerCase()
     if (m === 'all') return true
     if (m === 'coordinator') return senderLower !== 'coordinator'

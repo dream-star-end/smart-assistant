@@ -3411,3 +3411,182 @@ test('OCV5-932 R1 P1-1..P1-3: >256KiB tail scrollout, >64 live task overflow, du
     await rm(brainDir, { recursive: true, force: true })
   }
 })
+
+test('OCV5-945: skips fork:"coordinator" ghost swarm dirs, caches unchanged transcript tails by (size, mtimeMs), and converges/cleans orphan worktrees on turn end', async () => {
+  const { execFileSync } = await import('node:child_process')
+  const { reconcileAndCleanupNativeSwarmOnTurnEnd } = await import('../engine/antigravitySwarmConcurrency.js')
+  const brainDir = await mkdtemp(path.join(tmpdir(), 'oc-agy-swarm-945-'))
+  const repoDir = await mkdtemp(path.join(tmpdir(), 'oc-agy-repo-945-'))
+  try {
+    await writeSwarmFixture(brainDir)
+
+    // 1. Ghost directory cloned into WORKER_CONV via fork:"coordinator" (both un-rewritten and rewritten swarm_id)
+    const ghostSwarmDir = path.join(brainDir, WORKER_CONV, '.system_generated', 'swarm')
+    await mkdir(ghostSwarmDir, { recursive: true })
+    await writeFile(
+      path.join(ghostSwarmDir, 'members.json'),
+      JSON.stringify({
+        swarm_id: WORKER_CONV,
+        title: 'Cloned Ghost Swarm',
+        members: {
+          coordinator: { conversation_id: WORKER_CONV, role: 'coordinator', killed: false },
+        },
+      }),
+    )
+    await writeFile(
+      path.join(ghostSwarmDir, 'board.jsonl'),
+      `${JSON.stringify({ seq: 1, agent: 'coordinator', channel: 'main', text: 'ghost' })}\n`,
+    )
+
+    assert.equal(
+      readAntigravitySwarmSnapshot({
+        brainDir,
+        conversationId: WORKER_CONV,
+        phase: 'running',
+        revision: 1,
+      }),
+      null,
+      'child worker conversation registered under parent coordinator MUST be skipped as a ghost swarm dir',
+    )
+    const parentSnap = readAntigravitySwarmSnapshot({
+      brainDir,
+      conversationId: COORD_CONV,
+      phase: 'running',
+      revision: 1,
+    })
+    assert.ok(parentSnap, 'real parent coordinator swarm snapshot must still load normally')
+
+    // 2. Watcher (dev, ino, size, mtimeMs) tail cache avoids re-reading/re-parsing unchanged sleeping members
+    const coordLogDir = path.join(brainDir, COORD_CONV, '.system_generated', 'logs')
+    await mkdir(coordLogDir, { recursive: true })
+    await writeFile(
+      path.join(coordLogDir, 'transcript.jsonl'),
+      `${JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'swarm_wait', arguments: { since: 2 } }] })}\n`,
+    )
+    await writeFile(
+      path.join(brainDir, WORKER_CONV, '.system_generated', 'logs', 'transcript.jsonl'),
+      `${JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'swarm_wait', arguments: { since: 2 } }] })}\n`,
+    )
+    await writeFile(
+      path.join(brainDir, VERIFIER_CONV, '.system_generated', 'logs', 'transcript.jsonl'),
+      `${JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'swarm_wait', arguments: { since: 2 } }] })}\n`,
+    )
+
+    let fakeNow = 10_000
+    const watcher = new AntigravitySwarmWatcher({
+      brainDir,
+      conversationId: COORD_CONV,
+      pollMs: 1_000,
+      activityThrottleMs: 0,
+      now: () => fakeNow,
+      onSnapshot: () => {},
+    })
+    watcher.start()
+    const statsAfterStart = watcher.tailCacheStats()
+    assert.equal(statsAfterStart.misses, 3)
+    assert.equal(statsAfterStart.hits, 0)
+
+    // Append a board post without touching any member transcript -> all 3 sleeping members MUST hit tailCache!
+    const boardPath = path.join(brainDir, COORD_CONV, '.system_generated', 'swarm', 'board.jsonl')
+    fakeNow += 1_000
+    await writeFile(
+      boardPath,
+      `${readFileSync(boardPath, 'utf8')}${JSON.stringify({ seq: 99, agent: 'coordinator', channel: 'main', kind: 'brief', text: '@parser check' })}\n`,
+    )
+    watcher.kick()
+    const statsAfterBoardOnly = watcher.tailCacheStats()
+    assert.equal(statsAfterBoardOnly.misses, 3, 'unchanged member transcripts must not miss tail cache')
+    assert.ok(statsAfterBoardOnly.hits >= 3, `expected >=3 tail cache hits, got ${statsAfterBoardOnly.hits}`)
+    watcher.stop()
+
+    // 3. Turn-end orphan convergence (RUNNING/WAITING -> STOPPED), transient .tsbuildinfo/lease.db ignore, and preservedDirtyWorktrees
+    execFileSync('git', ['init', '-b', 'main', repoDir], { stdio: 'ignore' })
+    execFileSync('git', ['-C', repoDir, 'config', 'user.email', 'test@example.com'], { stdio: 'ignore' })
+    execFileSync('git', ['-C', repoDir, 'config', 'user.name', 'Test'], { stdio: 'ignore' })
+    await writeFile(path.join(repoDir, 'README.md'), '# test\n')
+    execFileSync('git', ['-C', repoDir, 'add', 'README.md'], { stdio: 'ignore' })
+    execFileSync('git', ['-C', repoDir, 'commit', '-m', 'init'], { stdio: 'ignore' })
+
+    const prefix = COORD_CONV.slice(0, 8)
+    const wtBase = path.join(repoDir, '.oc-swarm-worktrees')
+    await mkdir(wtBase, { recursive: true })
+    const wtTransient = path.join(wtBase, `${prefix}-parser`)
+    const wtDirty = path.join(wtBase, `${prefix}-verifier`)
+    execFileSync(
+      'git',
+      ['-C', repoDir, 'worktree', 'add', '-b', `swarm/${prefix}-parser`, wtTransient, 'HEAD'],
+      { stdio: 'ignore' },
+    )
+    execFileSync(
+      'git',
+      ['-C', repoDir, 'worktree', 'add', '-b', `swarm/${prefix}-verifier`, wtDirty, 'HEAD'],
+      { stdio: 'ignore' },
+    )
+
+    // Populate approved untracked .tsbuildinfo files in wtTransient (B03: non-transient files like lease.db are preserved), and real uncommitted work in wtDirty
+    await writeFile(path.join(wtTransient, 'tsconfig.tsbuildinfo'), '{"version":"5.0"}')
+    await mkdir(path.join(wtTransient, 'packages', 'gateway'), { recursive: true })
+    await writeFile(path.join(wtTransient, 'packages', 'gateway', 'tsconfig.tsbuildinfo'), '{"version":"5.0"}')
+    await writeFile(path.join(wtDirty, 'unmerged-feature.ts'), 'export const x = 1\n')
+
+    const membersPath = path.join(brainDir, COORD_CONV, '.system_generated', 'swarm', 'members.json')
+    await writeFile(
+      membersPath,
+      JSON.stringify({
+        title: '收口清理测试',
+        members: {
+          coordinator: {
+            conversation_id: COORD_CONV,
+            role: 'coordinator',
+            phase: 'RUNNING',
+            desired_state: 'RUNNING',
+            wake_mode: 'mentions',
+            killed: false,
+          },
+          parser: {
+            conversation_id: WORKER_CONV,
+            role: 'worker',
+            phase: 'RUNNING',
+            desired_state: 'RUNNING',
+            wake_mode: 'working',
+            killed: false,
+            workspace_mode: 'branch',
+            workspace: wtTransient,
+          },
+          verifier: {
+            conversation_id: VERIFIER_CONV,
+            role: 'verifier',
+            phase: 'WAITING',
+            desired_state: 'RUNNING',
+            wake_mode: 'mentions',
+            killed: false,
+            workspace_mode: 'branch',
+            workspace: wtDirty,
+          },
+        },
+      }),
+    )
+
+    const cleanup1 = reconcileAndCleanupNativeSwarmOnTurnEnd(brainDir, COORD_CONV, repoDir)
+    assert.deepEqual(cleanup1.reconciledMembers.sort(), ['parser', 'verifier'])
+    assert.equal(existsSync(wtTransient), false, 'clean worktree with only .tsbuildinfo/lease.db must be removed')
+    assert.equal(existsSync(wtDirty), true, 'dirty worktree with real source edits must be preserved')
+    assert.deepEqual(cleanup1.preservedDirtyWorktrees, [`${prefix}-verifier`])
+
+    const updatedRoster = JSON.parse(readFileSync(membersPath, 'utf8')) as {
+      members: Record<string, { phase: string; desired_state: string; wake_mode: string }>
+    }
+    assert.equal(updatedRoster.members.parser?.phase, 'STOPPED')
+    assert.equal(updatedRoster.members.parser?.desired_state, 'STOPPED')
+    assert.equal(updatedRoster.members.parser?.wake_mode, 'mentions')
+    assert.equal(updatedRoster.members.verifier?.phase, 'STOPPED')
+
+    // Idempotent second invocation does zero redundant member mutations
+    const cleanup2 = reconcileAndCleanupNativeSwarmOnTurnEnd(brainDir, COORD_CONV, repoDir)
+    assert.deepEqual(cleanup2.reconciledMembers, [])
+    assert.deepEqual(cleanup2.preservedDirtyWorktrees, [`${prefix}-verifier`])
+  } finally {
+    await rm(brainDir, { recursive: true, force: true })
+    await rm(repoDir, { recursive: true, force: true })
+  }
+})
