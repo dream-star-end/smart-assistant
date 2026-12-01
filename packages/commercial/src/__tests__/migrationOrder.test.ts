@@ -134,4 +134,31 @@ describe("verifyOrderDependencies", () => {
   test("空 pending → 空违规", () => {
     assert.deepEqual(verifyOrderDependencies([], known), []);
   });
+
+  test("14 位时间戳迁移支持声明历史 4 位或更早 14 位依赖", () => {
+    const tsKnown = new Set(["0352_commercial_sites_overhaul_p0_p2", "20261202010000_base"]);
+    assert.deepEqual(
+      verifyOrderDependencies(
+        [
+          {
+            version: "20261202020000_child",
+            sql: "-- order-dependency: 0352_commercial_sites_overhaul_p0_p2\n-- order-dependency: 20261202010000_base\nSELECT 1;\n",
+          },
+        ],
+        tsKnown,
+      ),
+      [],
+    );
+    const missingDep = verifyOrderDependencies(
+      [
+        {
+          version: "20261202020000_child",
+          sql: "-- order-dependency: 20261202015000_unmerged\nSELECT 1;\n",
+        },
+      ],
+      tsKnown,
+    );
+    assert.equal(missingDep.length, 1);
+    assert.match(missingDep[0]!, /20261202015000_unmerged/);
+  });
 });

@@ -43,17 +43,27 @@ import { fileURLToPath } from "node:url";
 
 import {
   MIGRATION_VERSION_RE,
+  extractMigrationPrefix,
+  isFrozenAppliedForkDuplicate,
+  isTimestampMigrationVersion,
+  parseLegacyFreezeManifest,
   parseOrderDependency,
+  validateMigrationCatalog,
 } from "../packages/commercial/src/db/migrationOrder.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const MIGRATIONS_DIR = join(REPO_ROOT, "packages/commercial/src/db/migrations");
 const RELEASE_METADATA = join(REPO_ROOT, "deploy/v5/release-metadata.json");
 const BASELINE_FILE = join(REPO_ROOT, "scripts/migration-order-baseline.json");
+export const LEGACY_FREEZE_FILE = join(REPO_ROOT, "scripts/migration-legacy-freeze.json");
 
 interface Problem {
-  rule: "R1" | "R2" | "R3" | "R4" | "R5" | "R6" | "R7" | "R8";
+  rule: "R1" | "R2" | "R3" | "R4" | "R5" | "R6" | "R7" | "R8" | "R9";
   message: string;
+}
+
+export function loadLegacyFreeze(file = LEGACY_FREEZE_FILE): ReadonlySet<string> {
+  return parseLegacyFreezeManifest(JSON.parse(readFileSync(file, "utf8")), file);
 }
 
 /**
@@ -74,7 +84,7 @@ export function loadBaseline(file: string): Baseline {
   const raw = JSON.parse(readFileSync(file, "utf8")) as { versions: string[] };
   const versions = new Set(raw.versions);
   if (versions.size === 0) throw new Error(`${file}:基线快照为空,门会把所有存量判成新迁移`);
-  const maxNumber = [...versions].sort().at(-1)!.slice(0, 4);
+  const maxNumber = extractMigrationPrefix([...versions].sort().at(-1)!);
   return { versions, maxNumber };
 }
 
@@ -93,11 +103,11 @@ export function listMigrationFiles(dir: string): { files: MigrationFile[]; probl
     if (!MIGRATION_VERSION_RE.test(version)) {
       problems.push({
         rule: "R1",
-        message: `${file}:文件名不符合 NNNN_snake_case.sql(4 位数字前缀 + 小写下划线)`,
+        message: `${file}:文件名不符合 NNNN_snake_case.sql 或 YYYYMMDDHHMMSS_snake_case.sql(4 位历史号或 14 位 UTC 时间戳 + 小写下划线)`,
       });
       continue;
     }
-    files.push({ version, number: version.slice(0, 4), file });
+    files.push({ version, number: extractMigrationPrefix(version), file });
   }
   return { files, problems };
 }
@@ -108,29 +118,6 @@ export function listMigrationFiles(dir: string): { files: MigrationFile[]; probl
  * 只有「整组都是基线存量」的重号才放行(那几对已 apply 到生产,改不动了)。只要组里
  * 有一支是新迁移,就报 —— 包括新迁移去撞一个历史编号的情况。
  */
-/**
- * 2026-08-26 双向同步前，两套已上线数据库各自占用了 0246/0247：
- * commercial=ungate/open，selfhost=project-bind/opus48。两边 ledger 都已不可改写。
- * 这里只豁免四个精确 version 组成的两组冲突；不豁免编号区间，也不允许第三支。
- * 合并发布前仍须在双锁下交叉执行/验证并补齐另一条 lineage 的 ledger。
- */
-const FROZEN_APPLIED_FORK_DUPLICATES = new Map<string, ReadonlySet<string>>([
-  ["0246", new Set([
-    "0246_chat_project_board_bind",
-    "0246_ungate_cursor_opus_fable_picker",
-  ])],
-  ["0247", new Set([
-    "0247_cursor_opus_48",
-    "0247_open_cursor_grok_opus48",
-  ])],
-]);
-
-function isFrozenAppliedForkDuplicate(number: string, versions: readonly string[]): boolean {
-  const expected = FROZEN_APPLIED_FORK_DUPLICATES.get(number);
-  if (expected === undefined || expected.size !== versions.length) return false;
-  return versions.every((version) => expected.has(version));
-}
-
 export function checkDuplicateNumbers(
   files: ReadonlyArray<MigrationFile>,
   baseline: Baseline,
@@ -151,8 +138,30 @@ export function checkDuplicateNumbers(
       message:
         `编号 ${number} 被 ${versions.join(" 与 ")} 同时占用。git 不会报这种冲突,但 apply 顺序` +
         `一反就 MigrationIntegrityError 并让整个迁移运行 fail-closed。` +
-        `先跑 scripts/v5-migration-claim.sh 看清占号,再把自己让到未被占用的编号。`,
+        `先跑 scripts/v5-migration-claim.sh 获取新 14 位 UTC 时间戳并重命名。`,
     });
+  }
+  return problems;
+}
+
+/**
+ * R9:商业历史 4 位号集合已完全冻结(scripts/migration-legacy-freeze.json)。
+ * 复用 migrationOrder.ts::validateMigrationCatalog,确保 CI 与 migrate.ts runner
+ * 对任意新增 4 位迁移(例如 0353_*)、非法文件名及 14 位同前缀重号得出 100% 一致的判定。
+ */
+export function checkLegacyFreeze(
+  files: ReadonlyArray<MigrationFile>,
+  legacyFreezeVersions: ReadonlySet<string>,
+): Problem[] {
+  const violations = validateMigrationCatalog(
+    files.map((f) => f.version),
+    { legacyFreezeVersions, enforceLegacyFreeze: true },
+  );
+  const problems: Problem[] = [];
+  for (const v of violations) {
+    if (v.code === "UNFROZEN_LEGACY_4DIGIT") {
+      problems.push({ rule: "R9", message: v.message });
+    }
   }
   return problems;
 }
@@ -177,9 +186,11 @@ export function checkOrderDeclarations(
 ): Problem[] {
   const problems: Problem[] = [];
   const sorted = [...files].sort((a, b) => (a.version < b.version ? -1 : 1));
+  const onDiskVersions = new Set(files.map((f) => f.version));
   for (let i = 0; i < sorted.length; i++) {
     const cur = sorted[i]!;
     const prev = sorted[i - 1];
+    const isTs = isTimestampMigrationVersion(cur.version);
 
     let declared = false;
     try {
@@ -193,6 +204,17 @@ export function checkOrderDeclarations(
               `${cur.file}:声明依赖 ${dep},但依赖编号必须严格小于自身 —— 顺序门只保证"小号先 apply",` +
               `更大或相等的编号在任何顺序下都不可能被满足。`,
           });
+          continue;
+        }
+        // 14 位时间戳迁移无需用 order-dependency 应付无关分支缺口;一旦显式声明依赖,
+        // 说明存在真实 schema 拓扑依赖,必须确保目标依赖已在迁移目录中存在。
+        if (isTs && !onDiskVersions.has(dep)) {
+          problems.push({
+            rule: "R4",
+            message:
+              `${cur.file}:时间戳迁移声明依赖 ${dep},但该依赖在迁移目录中不存在 —— ` +
+              `请先合入 ${dep} 或修正依赖版本名。`,
+          });
         }
       }
     } catch (err) {
@@ -202,9 +224,13 @@ export function checkOrderDeclarations(
 
     if (baseline.versions.has(cur.version)) continue;
 
+    // 14 位时间戳迁移天然非连续(秒级 UTC 时间戳),跳过 R3 的 prev + 1 缺口校验。
+    if (isTs) continue;
+
     // 编号相等 = 重号,已由 R2 报;这里不再重复报一条 R3,免得同一个错出两种说法。
     const hasGap =
       prev !== undefined &&
+      !isTimestampMigrationVersion(prev.version) &&
       Number(cur.number) !== Number(prev.number) &&
       Number(cur.number) !== Number(prev.number) + 1;
     if (hasGap && !declared) {
@@ -238,6 +264,7 @@ export function checkBaselineInsertion(
   const problems: Problem[] = [];
   for (const f of files) {
     if (baseline.versions.has(f.version)) continue;
+    if (isTimestampMigrationVersion(f.version) && baseline.maxNumber.length === 4) continue;
     if (f.number > baseline.maxNumber) continue;
     problems.push({
       rule: "R8",
@@ -299,10 +326,12 @@ function main(): void {
     requiredMigrations: string[];
   };
   const baseline = loadBaseline(BASELINE_FILE);
+  const legacyFreeze = loadLegacyFreeze(LEGACY_FREEZE_FILE);
 
   const all = [
     ...problems,
     ...checkDuplicateNumbers(files, baseline),
+    ...checkLegacyFreeze(files, legacyFreeze),
     ...checkOrderDeclarations(
       files,
       (file) => readFileSync(join(MIGRATIONS_DIR, file), "utf8"),

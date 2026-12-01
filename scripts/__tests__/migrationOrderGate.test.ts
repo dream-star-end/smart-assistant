@@ -13,14 +13,23 @@ import assert from "node:assert/strict";
 
 import {
   type Baseline,
+  LEGACY_FREEZE_FILE,
   type MigrationFile,
   checkBaselineInsertion,
   checkDuplicateNumbers,
+  checkLegacyFreeze,
   checkOrderDeclarations,
   checkRequiredMigrations,
   listMigrationFiles,
   loadBaseline,
+  loadLegacyFreeze,
 } from "../check-migration-order.js";
+
+import {
+  MIGRATION_VERSION_RE,
+  extractMigrationPrefix,
+  validateMigrationCatalog,
+} from "../../packages/commercial/src/db/migrationOrder.js";
 
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,14 +37,14 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 function mf(version: string): MigrationFile {
-  return { version, number: version.slice(0, 4), file: `${version}.sql` };
+  return { version, number: extractMigrationPrefix(version), file: `${version}.sql` };
 }
 
 /** 测试用基线:0130 那对是存量重号,0170/0173 是存量缺口,最高号 0219。 */
 function baselineOf(...versions: string[]): Baseline {
   return {
     versions: new Set(versions),
-    maxNumber: versions.sort().at(-1)!.slice(0, 4),
+    maxNumber: extractMigrationPrefix(versions.sort().at(-1)!),
   };
 }
 
@@ -261,9 +270,11 @@ describe("真实仓库状态", () => {
       requiredMigrations: string[];
     };
     const baseline = loadBaseline(baselinePath);
+    const legacyFreeze = loadLegacyFreeze(LEGACY_FREEZE_FILE);
     const all = [
       ...problems,
       ...checkDuplicateNumbers(files, baseline),
+      ...checkLegacyFreeze(files, legacyFreeze),
       ...checkOrderDeclarations(
         files,
         (f) => readFileSync(join(migrationsDir, f), "utf8"),
@@ -278,6 +289,54 @@ describe("真实仓库状态", () => {
       "本仓迁移违反编号/声明/登记规则;细节见 npm run lint:migration-order",
     );
     assert.ok(files.length > 200, "迁移目录看起来没扫到(路径漂了?)");
+  });
+
+  test("B3: 商业 4 位历史冻结清单与磁盘 4 位文件严格一致,新增 0353_audit_fixture 必被 R9 拦截", () => {
+    const legacyFreeze = loadLegacyFreeze(LEGACY_FREEZE_FILE);
+    const { files } = listMigrationFiles(migrationsDir);
+    const onDiskLegacy = files.filter((f) => f.number.length === 4).map((f) => f.version).sort();
+    assert.deepEqual(onDiskLegacy, [...legacyFreeze].sort());
+
+    const with0353 = [...files, mf("0353_audit_fixture")];
+    const frozenViolations = checkLegacyFreeze(with0353, legacyFreeze);
+    assert.equal(frozenViolations.length, 1);
+    assert.equal(frozenViolations[0]!.rule, "R9");
+    assert.match(frozenViolations[0]!.message, /0353_audit_fixture/);
+  });
+
+  test("W1: migrationOrder.ts / migrate.ts / deploy-v5.sh 三层正则对正反例 100% 同构", () => {
+    const deployScript = readFileSync(join(repoRoot, "scripts/deploy-v5.sh"), "utf8");
+    const deployRegexMatches = [
+      ...deployScript.matchAll(/\^\(\[0-9\]\{4\}\|20\[0-9\]\{12\}\)_\[a-z0-9\]\[a-z0-9_\]\*\$/g),
+    ];
+    assert.equal(
+      deployRegexMatches.length,
+      7,
+      "deploy-v5.sh 全部 7 处迁移 ID 校验必须使用统一严格正则",
+    );
+    const deployRe = new RegExp(deployRegexMatches[0]![0]);
+
+    const cases: Array<[string, boolean]> = [
+      ["0001_init_users_auth", true],
+      ["0352_commercial_sites_overhaul_p0_p2", true],
+      ["20261202010203_new_feat", true],
+      ["20261202010203_0_numeric_slug", true],
+      ["20261202010203__leading_underscore", false],
+      ["0353__leading_underscore", false],
+      ["2026120201020_thirteen_digits", false],
+      ["19991231235959_old_century", false],
+      ["20261202010203_Upper", false],
+      ["20261202010203_bad-dash", false],
+      ["352_three_digits", false],
+    ];
+    for (const [candidate, expected] of cases) {
+      assert.equal(MIGRATION_VERSION_RE.test(candidate), expected, `migrationOrder.ts: ${candidate}`);
+      assert.equal(deployRe.test(candidate), expected, `deploy-v5.sh: ${candidate}`);
+      const catalogViolations = validateMigrationCatalog([candidate], {
+        enforceLegacyFreeze: false,
+      });
+      assert.equal(catalogViolations.length === 0, expected, `migrate.ts catalog: ${candidate}`);
+    }
   });
 
   test("基线快照仍与磁盘对得上 —— 名单里的文件不能凭空消失", () => {
@@ -331,5 +390,90 @@ describe("checkRequiredMigrations", () => {
     });
     assert.equal(p.length, 1);
     assert.equal(p[0]!.rule, "R7");
+  });
+});
+
+describe("14 位 UTC 时间戳迁移规则", () => {
+  test("listMigrationFiles 接受合法 14 位时间戳并拒绝 13 位/非 20 开头", () => {
+    const dir = mkdtempSync(join(tmpdir(), "migorder-ts-"));
+    writeFileSync(join(dir, "0356_legacy.sql"), NO_SQL());
+    writeFileSync(join(dir, "20261202010203_valid_ts.sql"), NO_SQL());
+    writeFileSync(join(dir, "2026120201020_bad13.sql"), NO_SQL());
+    writeFileSync(join(dir, "19991231235959_bad19.sql"), NO_SQL());
+    const { files, problems } = listMigrationFiles(dir);
+    assert.deepEqual(
+      files.map((f) => [f.version, f.number]),
+      [
+        ["0356_legacy", "0356"],
+        ["20261202010203_valid_ts", "20261202010203"],
+      ],
+    );
+    assert.equal(problems.length, 2);
+    assert.equal(problems[0]!.rule, "R1");
+    assert.equal(problems[1]!.rule, "R1");
+  });
+
+  test("R2 拦截同秒 14 位时间戳重号", () => {
+    const p = checkDuplicateNumbers(
+      [mf("20261202010203_branch_a"), mf("20261202010203_branch_b")],
+      LEGACY,
+    );
+    assert.equal(p.length, 1);
+    assert.equal(p[0]!.rule, "R2");
+    assert.match(p[0]!.message, /20261202010203/);
+  });
+
+  test("R3 跳过 14 位时间戳缺口校验,但 R4 仍校验声明依赖的存在性与偏序", () => {
+    // 0219 -> 20261202010203 -> 20261202050000 均有天然缺口,无需 order-dependency
+    assert.deepEqual(
+      checkOrderDeclarations(
+        [mf("0219_x"), mf("20261202010203_a"), mf("20261202050000_b")],
+        NO_SQL,
+        LEGACY,
+      ),
+      [],
+    );
+    // 声明存在的依赖 → 通过
+    assert.deepEqual(
+      checkOrderDeclarations(
+        [mf("0219_x"), mf("20261202010203_a"), mf("20261202050000_b")],
+        (f) =>
+          f === "20261202050000_b.sql"
+            ? "-- order-dependency: 20261202010203_a\nSELECT 1;\n"
+            : NO_SQL(),
+        LEGACY,
+      ),
+      [],
+    );
+    // 时间戳迁移声明了目录中不存在的依赖 → R4
+    const missing = checkOrderDeclarations(
+      [mf("0219_x"), mf("20261202050000_b")],
+      (f) =>
+        f === "20261202050000_b.sql"
+          ? "-- order-dependency: 20261202010203_missing\nSELECT 1;\n"
+          : NO_SQL(),
+      LEGACY,
+    );
+    assert.equal(missing.length, 1);
+    assert.equal(missing[0]!.rule, "R4");
+    assert.match(missing[0]!.message, /20261202010203_missing/);
+  });
+
+  test("R5/R7/R8 完整兼容 14 位时间戳迁移排在 4 位历史号之后", () => {
+    const files = [mf("0219_x"), mf("20261202010203_new_feat")];
+    assert.deepEqual(checkBaselineInsertion(files, LEGACY), []);
+    assert.deepEqual(
+      checkRequiredMigrations(files, {
+        minimumRequiredMigration: "0219_x",
+        requiredMigrations: ["0219_x", "20261202010203_new_feat"],
+      }),
+      [],
+    );
+    const unregistered = checkRequiredMigrations(files, {
+      minimumRequiredMigration: "0219_x",
+      requiredMigrations: ["0219_x"],
+    });
+    assert.equal(unregistered.length, 1);
+    assert.equal(unregistered[0]!.rule, "R5");
   });
 });

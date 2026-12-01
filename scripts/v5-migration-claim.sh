@@ -1,112 +1,205 @@
 #!/usr/bin/env bash
 # v5-migration-claim.sh — 开写迁移之前先「申领」编号(只读)。
 #
-# 为什么要有它(2026-08-15 并行开发审计):
-#   仓库同时挂着 80+ worktree。迁移是新建文件,**git 不会报重号冲突**,而
-#   migrate.ts 的 out-of-order 门要求严格递增 —— 两支撞号时,先 apply 大号的那支
-#   会让小号那支在部署期 MigrationIntegrityError、整个迁移运行 fail-closed。
-#   事后检测太晚(代码全写完、编号散落在 SQL/测试/清单/对象名五处才发现要让号),
-#   所以把它前移成开写前的一条命令。
+# 默认模式(0357+ 时间戳迁移时代):
+#   只读扫描 canonical、本地全部 worktree(含未提交/未跟踪文件)与远端分支,给出一个
+#   14 位 UTC 时间戳建议号 `YYYYMMDDHHMMSS` (`20\d{12}`),若同秒已存在占号则自动 +1s。
+#   注意: 本工具仅做**只读快照建议**,不是原子预留锁;同一秒内并发调用且尚未落盘时可能
+#   拿到相同建议号。最终唯一性由 CI (`scripts/check-migration-order.ts` R2) 与 runner
+#   (`packages/commercial/src/db/migrate.ts` 目录前缀去重门)共同 fail-closed 强校验;
+#   若合入前发生撞号,重跑本脚本重选一个新时间戳即可。
+#
+# 历史查询模式(`--legacy-seq`):
+#   仅用于核查 0001..0356 冻结历史号段的占号情况(不再用于新迁移开号)。
 #
 # 只读:只跑 git ls-tree / ls,不改任何文件、不 fetch 写引用(除非 --fetch)。
 #
 # 用法:
-#   scripts/v5-migration-claim.sh              # 占号表 + 建议编号
-#   scripts/v5-migration-claim.sh --fetch      # 先 git fetch,再扫(跨机器协作时用)
-#   BRANCH_SCAN_LIMIT=40 scripts/v5-migration-claim.sh   # 只扫最近 N 支(默认全扫)
-#
-# 申领到编号之后:
-#   * 若建议号 = canonical 最高号 + 1 → 直接用,没有顺序依赖。
-#   * 若中间有别人占着的号(输出里会标 GAP)→ 你是后落的一方,必须在迁移文件头写
-#       -- order-dependency: <那支的 version>
-#     并在 PR 正文写明发布顺序。这条依赖消除不掉:让号只能改变方向,完整性门要求
-#     的就是严格递增。scripts/check-migration-order.ts 会在 CI 里强制这条声明。
+#   scripts/v5-migration-claim.sh                   # 默认:生成唯一 14 位 UTC 时间戳
+#   scripts/v5-migration-claim.sh --fetch           # 先 git fetch,再扫(跨机器协作时用)
+#   scripts/v5-migration-claim.sh --legacy-seq      # 仅查历史 4 位号占号表
+#   BRANCH_SCAN_LIMIT=40 scripts/v5-migration-claim.sh
 
 set -euo pipefail
 
 CANONICAL_REF="${CANONICAL_REF:-origin/feat/v5-aurora-rewrite}"
-# 默认全扫。占号是「有没有」的判断,不是「最近有没有」:一支半年前推上去、本地 worktree
-# 早已删除的分支照样占着号,漏掉它就会再次建议同一个号。实测 166 支远端分支全扫 ~3s。
 BRANCH_SCAN_LIMIT="${BRANCH_SCAN_LIMIT:-0}"
 MIG_DIR="packages/commercial/src/db/migrations"
 
+DO_FETCH=0
+LEGACY_SEQ=0
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --fetch)
+      DO_FETCH=1
+      shift
+      ;;
+    --legacy-seq)
+      LEGACY_SEQ=1
+      shift
+      ;;
+    -h|--help)
+      sed -n '2,20p' "$0"
+      exit 0
+      ;;
+    *)
+      echo "✗ 未知参数: $1 (支持 --fetch / --legacy-seq / --help)" >&2
+      exit 2
+      ;;
+  esac
+done
+
 cd "$(git rev-parse --show-toplevel)"
 
-if [ "${1:-}" = "--fetch" ]; then
+if [ "$DO_FETCH" = "1" ]; then
   echo "fetching origin ..." >&2
   git fetch origin -q
 fi
 
-versions_in_ref() {
-  git ls-tree --name-only "$1" "$MIG_DIR/" 2>/dev/null |
-    sed -n "s#^$MIG_DIR/\([0-9]\{4\}_[a-z0-9_]*\)\.sql\$#\1#p"
+format_utc_ts() {
+  local epoch="$1"
+  date -u -d "@$epoch" +%Y%m%d%H%M%S 2>/dev/null || date -u -r "$epoch" +%Y%m%d%H%M%S
 }
 
-CANON_MAX="$(versions_in_ref "$CANONICAL_REF" | sort | tail -1)"
-if [ -z "$CANON_MAX" ]; then
+versions_in_ref() {
+  git ls-tree --name-only "$1" "$MIG_DIR/" 2>/dev/null |
+    sed -En "s#^$MIG_DIR/(([0-9]{4}|20[0-9]{12})_[a-z0-9][a-z0-9_]*)\.sql\$#\1#p"
+}
+
+legacy_versions_in_ref() {
+  versions_in_ref "$1" | grep -E '^[0-9]{4}_' || true
+}
+
+CANON_ALL="$(versions_in_ref "$CANONICAL_REF" | sort)"
+if [ -z "$CANON_ALL" ]; then
   echo "✗ 读不到 $CANONICAL_REF 的迁移目录;先 git fetch,或用 CANONICAL_REF= 指定正确的 canonical。" >&2
   exit 2
 fi
-CANON_NUM="${CANON_MAX:0:4}"
-
-echo "canonical($CANONICAL_REF) 最高迁移号: $CANON_MAX"
-echo
-echo "占号表(高于 canonical 的在途编号):"
+CANON_MAX="$(printf '%s\n' "$CANON_ALL" | tail -1)"
 
 TMP="$(mktemp)"
-trap 'rm -f "$TMP"' EXIT
+TAKEN_TS_FILE="$(mktemp)"
+trap 'rm -f "$TMP" "$TAKEN_TS_FILE"' EXIT
 
-# a) 各 worktree 的工作区(含未提交/未跟踪的新文件 —— 并行会话最常见的状态就是
-#    "正在写、还没 commit",只看远端分支会直接漏掉)。
+# 收集 canonical 中的 14 位时间戳前缀(用于同秒防重)
+printf '%s\n' "$CANON_ALL" | sed -En 's/^(20[0-9]{12})_.*/\1/p' >> "$TAKEN_TS_FILE"
+
+if [ "$LEGACY_SEQ" = "1" ]; then
+  CANON_LEGACY_MAX="$(legacy_versions_in_ref "$CANONICAL_REF" | sort | tail -1)"
+  if [ -z "$CANON_LEGACY_MAX" ]; then
+    echo "✗ $CANONICAL_REF 中未找到 4 位历史迁移。" >&2
+    exit 2
+  fi
+  CANON_NUM="${CANON_LEGACY_MAX:0:4}"
+
+  echo "canonical($CANONICAL_REF) 最高 4 位历史迁移号: $CANON_LEGACY_MAX"
+  echo "(注意: --legacy-seq 仅用于查询历史号;新迁移请直接运行不带参数的 scripts/v5-migration-claim.sh 获取 14 位 UTC 时间戳)"
+  echo
+  echo "占号表(高于 canonical 4 位最高号的在途 4 位编号):"
+
+  git worktree list --porcelain | awk '/^worktree /{print $2}' | while read -r wt; do
+    [ -d "$wt/$MIG_DIR" ] || continue
+    br="$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
+    ls "$wt/$MIG_DIR" 2>/dev/null |
+      sed -En 's#^([0-9]{4}_[a-z0-9][a-z0-9_]*)\.sql$#\1#p' |
+      while read -r v; do
+        if [ "$v" \> "$CANON_LEGACY_MAX" ]; then
+          printf '%s\tworktree %s [%s]\n' "$v" "$(basename "$wt")" "$br"
+        fi
+      done
+  done >> "$TMP"
+
+  SCAN_ARGS=(--sort=-committerdate --format='%(refname:short)' refs/remotes/origin)
+  if [ "$BRANCH_SCAN_LIMIT" -gt 0 ] 2>/dev/null; then
+    SCAN_ARGS=(--count="$BRANCH_SCAN_LIMIT" "${SCAN_ARGS[@]}")
+    echo "  (注意:BRANCH_SCAN_LIMIT=$BRANCH_SCAN_LIMIT,只扫了最近 $BRANCH_SCAN_LIMIT 支远端分支)" >&2
+  fi
+  git for-each-ref "${SCAN_ARGS[@]}" | while read -r br; do
+    legacy_versions_in_ref "$br" | while read -r v; do
+      if [ "$v" \> "$CANON_LEGACY_MAX" ]; then
+        printf '%s\tremote %s\n' "$v" "$br"
+      fi
+    done
+  done >> "$TMP"
+
+  if [ -s "$TMP" ]; then
+    sort -u "$TMP" | awk -F'\t' '{ if ($1 != last) { printf "  %-34s %s\n", $1, $2; last=$1 } else printf "  %-34s %s\n", "", $2 }'
+  else
+    echo "  (无)"
+  fi
+
+  TAKEN_MAX="$(cut -f1 "$TMP" | sort | tail -1)"
+  BASE_NUM="$CANON_NUM"
+  [ -n "$TAKEN_MAX" ] && BASE_NUM="${TAKEN_MAX:0:4}"
+  NEXT="$(printf '%04d' $((10#$BASE_NUM + 1)))"
+
+  echo
+  echo "历史 4 位参考下一号(仅供参考,新迁移请改用 14 位时间戳): $NEXT"
+  exit 0
+fi
+
+echo "canonical($CANONICAL_REF) 最高迁移版本: $CANON_MAX"
+echo
+echo "在途迁移表(高于 canonical 或 14 位时间戳在途迁移):"
+
+# a) 各 worktree 的工作区(含未提交/未跟踪的新文件)
 git worktree list --porcelain | awk '/^worktree /{print $2}' | while read -r wt; do
   [ -d "$wt/$MIG_DIR" ] || continue
   br="$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
   ls "$wt/$MIG_DIR" 2>/dev/null |
-    sed -n 's#^\([0-9]\{4\}_[a-z0-9_]*\)\.sql$#\1#p' |
+    sed -En 's#^(([0-9]{4}|20[0-9]{12})_[a-z0-9][a-z0-9_]*)\.sql$#\1#p' |
     while read -r v; do
+      if [[ "$v" =~ ^20[0-9]{12}_ ]]; then
+        printf '%s\n' "${v%%_*}" >> "$TAKEN_TS_FILE"
+      fi
       if [ "$v" \> "$CANON_MAX" ]; then
         printf '%s\tworktree %s [%s]\n' "$v" "$(basename "$wt")" "$br"
       fi
     done
 done >> "$TMP"
 
-# b) 远端分支(已 push 但 worktree 已删的情况)。默认不设上限 —— 设了上限就等于
-# 声称"旧分支不会占号",而那恰恰是最容易漏的一类。若确实要截断,用 --count 而不是
-# `| head`:后者在 refs 很多时会让 for-each-ref 吃 SIGPIPE,在 `set -o pipefail`
-# 下把整个脚本带死。
+# b) 远端分支(已 push 但 worktree 已删的情况)
 SCAN_ARGS=(--sort=-committerdate --format='%(refname:short)' refs/remotes/origin)
 if [ "$BRANCH_SCAN_LIMIT" -gt 0 ] 2>/dev/null; then
   SCAN_ARGS=(--count="$BRANCH_SCAN_LIMIT" "${SCAN_ARGS[@]}")
   echo "  (注意:BRANCH_SCAN_LIMIT=$BRANCH_SCAN_LIMIT,只扫了最近 $BRANCH_SCAN_LIMIT 支远端分支)" >&2
 fi
 git for-each-ref "${SCAN_ARGS[@]}" | while read -r br; do
-    versions_in_ref "$br" | while read -r v; do
-      if [ "$v" \> "$CANON_MAX" ]; then
-        printf '%s\tremote %s\n' "$v" "$br"
-      fi
-    done
-  done >> "$TMP"
+  versions_in_ref "$br" | while read -r v; do
+    if [[ "$v" =~ ^20[0-9]{12}_ ]]; then
+      printf '%s\n' "${v%%_*}" >> "$TAKEN_TS_FILE"
+    fi
+    if [ "$v" \> "$CANON_MAX" ]; then
+      printf '%s\tremote %s\n' "$v" "$br"
+    fi
+  done
+done >> "$TMP"
 
 if [ -s "$TMP" ]; then
-  sort -u "$TMP" | awk -F'\t' '{ if ($1 != last) { printf "  %-34s %s\n", $1, $2; last=$1 } else printf "  %-34s %s\n", "", $2 }'
+  sort -u "$TMP" | awk -F'\t' '{ if ($1 != last) { printf "  %-42s %s\n", $1, $2; last=$1 } else printf "  %-42s %s\n", "", $2 }'
 else
   echo "  (无)"
 fi
 
-TAKEN_MAX="$(cut -f1 "$TMP" | sort | tail -1)"
-BASE_NUM="$CANON_NUM"
-[ -n "$TAKEN_MAX" ] && BASE_NUM="${TAKEN_MAX:0:4}"
-NEXT="$(printf '%04d' $((10#$BASE_NUM + 1)))"
+sort -u "$TAKEN_TS_FILE" -o "$TAKEN_TS_FILE"
+
+EPOCH="$(date -u +%s)"
+CANDIDATE="$(format_utc_ts "$EPOCH")"
+BUMPED=0
+while grep -Fxq "$CANDIDATE" "$TAKEN_TS_FILE"; do
+  EPOCH=$((EPOCH + 1))
+  CANDIDATE="$(format_utc_ts "$EPOCH")"
+  BUMPED=$((BUMPED + 1))
+done
 
 echo
-echo "建议申领: $NEXT"
-if [ -n "$TAKEN_MAX" ]; then
-  echo "  ⚠ GAP:$((10#$BASE_NUM - 10#$CANON_NUM)) 个在途编号排在你前面(见上表)。"
-  echo "    你是后落的一方 —— 迁移文件头必须声明:"
-  echo "      -- order-dependency: $TAKEN_MAX"
-  echo "    并在 PR 正文写明「先合并并 apply $TAKEN_MAX,再合本支」。反了会让对方的迁移"
-  echo "    运行整体 fail-closed。若那支后来被放弃,把声明改成 \`none <理由>\`,并重跑本脚本"
-  echo "    确认当时的建议编号(不要凭记忆挪到某个别人可能已占的号)。"
-else
-  echo "  无在途占号,直接用即可,无顺序依赖。"
+echo "建议时间戳(只读快照建议,非原子预留): $CANDIDATE"
+echo "  示例文件名: ${MIG_DIR}/${CANDIDATE}_<snake_case_slug>.sql"
+if [ "$BUMPED" -gt 0 ]; then
+  echo "  (检测到同秒占号,已自动 +${BUMPED}s 避重)"
 fi
+echo "  提示: 本工具为只读建议号而非原子预留;最终前缀唯一性由 CI (check-migration-order.ts R2) 与"
+echo "        migrate.ts runner 共同 fail-closed 强制校验。如并行合入撞号,重跑本脚本重选时间戳即可。"
+echo "        仅当本迁移 SQL 存在真实前置表/列依赖时,在文件头声明 \`-- order-dependency: <前置迁移 version>\`,"
+echo "        并在 deploy/v5/release-metadata.json 登记。"

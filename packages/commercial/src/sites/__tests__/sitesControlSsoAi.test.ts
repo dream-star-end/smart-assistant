@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { dirname, resolve } from 'node:path'
 import { after, before, describe, test } from 'node:test'
@@ -40,7 +40,19 @@ import {
 } from '../types.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const MIGRATION_0356 = existsSync(resolve(HERE, '../../db/migrations/0352_commercial_sites_overhaul_p0_p2.sql')) ? resolve(HERE, '../../db/migrations/0352_commercial_sites_overhaul_p0_p2.sql') : resolve(HERE, '../../db/migrations/0356_sites_overhaul_p0_p2.sql')
+function resolveSitesOverhaulMigrationPath(): string {
+  const migrationsDir = resolve(HERE, '../../db/migrations')
+  const matched = readdirSync(migrationsDir)
+    .filter((f) => /(?:^|_)(?:commercial_)?sites_overhaul_p0_p2\.sql$/.test(f))
+    .sort()
+    .at(-1)
+  if (matched) return resolve(migrationsDir, matched)
+  const commercial = resolve(migrationsDir, '0352_commercial_sites_overhaul_p0_p2.sql')
+  return existsSync(commercial)
+    ? commercial
+    : resolve(migrationsDir, '0356_sites_overhaul_p0_p2.sql')
+}
+const SITES_OVERHAUL_MIGRATION = resolveSitesOverhaulMigrationPath()
 const EDGE_SECRET = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
 const JWT_SECRET = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210'
 
@@ -471,8 +483,8 @@ function createFakeBillingPool(getUserCredits: () => bigint) {
 }
 
 describe('Slice 2: Control-Plane Overhaul, Hardened SSO, Real Visitor AI Proxy, Cron & Attribution', () => {
-  test('0356 SQL migration adds user_site_sso_codes, NOT NULL site_id & dedup index on user_site_referrals without destructive DDL', () => {
-    const sql = readFileSync(MIGRATION_0356, 'utf8')
+  test('sites overhaul SQL migration (0352|0356) adds user_site_sso_codes, NOT NULL site_id & dedup index on user_site_referrals without destructive DDL', () => {
+    const sql = readFileSync(SITES_OVERHAUL_MIGRATION, 'utf8')
     assert.match(sql, /^--\s*order-dependency:\s*(?:0349_user_site_collaborators|0345_commercial_user_site_collaborators)/m)
     assert.match(sql, /CREATE TABLE IF NOT EXISTS user_site_cron_jobs/i)
     assert.match(sql, /CREATE TABLE IF NOT EXISTS user_site_referrals/i)

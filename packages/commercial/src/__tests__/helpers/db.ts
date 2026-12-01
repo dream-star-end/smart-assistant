@@ -248,7 +248,7 @@ export async function resetAndMigrateBefore(beforeVersion: string): Promise<stri
   }
   await resetTestSchemaForTest();
   const dir = await migrationsDirBefore(beforeVersion);
-  await runMigrations({ dir });
+  await runMigrations({ dir, allowUnmanagedForTest: true, testCatalogMode: "legacy-subset" });
   return dir;
 }
 

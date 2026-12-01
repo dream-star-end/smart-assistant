@@ -6,7 +6,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createPool, closePool, setPoolOverride } from "../db/index.js";
 import { query, tx } from "../db/queries.js";
-import { runMigrations, MigrationIntegrityError } from "../db/migrate.js";
+import {
+  runMigrations,
+  applyCommercialManualMigration,
+  applySingleMigration,
+  loadDefaultLegacyFreezeVersions,
+  MigrationDirectiveError,
+  MigrationIntegrityError,
+} from "../db/migrate.js";
+import { buildFlavorManifest, FlavorIdentityError } from "../flavor/assertFlavor.js";
 import { PricingCache } from "../billing/pricing.js";
 import { resetTestSchemaForTest } from "./helpers/db.js";
 
@@ -1403,5 +1411,404 @@ describe("migrate.runMigrations", () => {
     );
     assert.equal(check.rows.length, 1, "row must still exist (DELETE blocked)");
     assert.equal(check.rows[0].delta, "100", "delta must be unchanged (UPDATE blocked)");
+  });
+
+  test("timestamp migrations allow concurrent out-of-order apply while blocking legacy 4-digit insertion and missing order-dependency", async (t) => {
+    if (skipIfNoPg(t)) return;
+    const dir = await mkdtemp(path.join(tmpdir(), "mig-ts-ooo-"));
+    try {
+      await writeFile(
+        path.join(dir, "0352_legacy_tail.sql"),
+        "CREATE TABLE _ts_legacy (id BIGINT PRIMARY KEY);",
+        "utf8",
+      );
+      await writeFile(
+        path.join(dir, "20261202120000_branch_b.sql"),
+        "CREATE TABLE _ts_b (id BIGINT PRIMARY KEY);",
+        "utf8",
+      );
+      const r1 = await runMigrations({ dir });
+      assert.deepEqual(r1.applied, ["0352_legacy_tail", "20261202120000_branch_b"]);
+
+      // 并行分支 earlier timestamp 晚合入 → 允许补跑
+      await writeFile(
+        path.join(dir, "20261202110000_branch_a.sql"),
+        "CREATE TABLE _ts_a (id BIGINT PRIMARY KEY);",
+        "utf8",
+      );
+      const r2 = await runMigrations({ dir });
+      assert.deepEqual(r2.applied, ["20261202110000_branch_a"]);
+
+      // 声明未满足依赖的时间戳迁移 → fail-closed
+      await writeFile(
+        path.join(dir, "20261202130000_needs_missing.sql"),
+        "-- order-dependency: 20261202125000_not_merged\nCREATE TABLE _ts_c (id BIGINT PRIMARY KEY);",
+        "utf8",
+      );
+      await assert.rejects(
+        runMigrations({ dir }),
+        (err: unknown) =>
+          err instanceof MigrationIntegrityError && /20261202125000_not_merged/.test(err.message),
+      );
+      await rm(path.join(dir, "20261202130000_needs_missing.sql"));
+
+      // 时间戳之后试图再塞 4 位迁移 → fail-closed
+      await writeFile(
+        path.join(dir, "0357_bad_legacy.sql"),
+        "CREATE TABLE _ts_bad (id BIGINT PRIMARY KEY);",
+        "utf8",
+      );
+      await assert.rejects(
+        runMigrations({ dir }),
+        (err: unknown) =>
+          err instanceof MigrationIntegrityError && /legacy 4-digit/.test(err.message),
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+      await query("DROP TABLE IF EXISTS _ts_legacy, _ts_a, _ts_b, _ts_c, _ts_bad CASCADE");
+    }
+  });
+
+  test("commercial flavor auto-injects lock/statement timeout, honors overrides, resets after no-transaction failure, and rejects invalid timeout", async (t) => {
+    if (skipIfNoPg(t)) return;
+    const dir = await mkdtemp(path.join(tmpdir(), "mig-guc-"));
+    const root = await mkdtemp(path.join(tmpdir(), "mig-guc-root-"));
+    try {
+      const manifestPath = path.join(root, "flavor.manifest.json");
+      const manifest = buildFlavorManifest({
+        flavor: "commercial",
+        sourceCommit: "a".repeat(40),
+        expectedHosts: ["kl-mirror"],
+        expectedRoots: [root],
+        expectedDbNames: ["openclaude_test"],
+      });
+      await writeFile(manifestPath, JSON.stringify(manifest), "utf8");
+
+      await writeFile(
+        path.join(dir, "20261202140000_capture_default_guc.sql"),
+        `CREATE TABLE _guc_obs (version TEXT PRIMARY KEY, lt TEXT, st TEXT);
+         INSERT INTO _guc_obs VALUES ('default', current_setting('lock_timeout'), current_setting('statement_timeout'));`,
+        "utf8",
+      );
+      await writeFile(
+        path.join(dir, "20261202140001_capture_override_guc.sql"),
+        `-- lock-timeout: 11s
+         -- statement-timeout: 120s
+         INSERT INTO _guc_obs VALUES ('override', current_setting('lock_timeout'), current_setting('statement_timeout'));`,
+        "utf8",
+      );
+
+      const commercialFlavor = {
+        manifestPath,
+        hostname: "kl-mirror",
+        installRoot: root,
+        dbName: "openclaude_test",
+        dbProfile: "",
+        env: {},
+      };
+      const res = await runMigrations({ dir, flavor: commercialFlavor, testCatalogMode: "synthetic" });
+      assert.deepEqual(res.applied, [
+        "20261202140000_capture_default_guc",
+        "20261202140001_capture_override_guc",
+      ]);
+
+      const obs = await query<{ version: string; lt: string; st: string }>(
+        "SELECT version, lt, st FROM _guc_obs ORDER BY version",
+      );
+      assert.deepEqual(obs.rows, [
+        { version: "default", lt: "3s", st: "1min" },
+        { version: "override", lt: "11s", st: "2min" },
+      ]);
+
+      // 非法超时值 fail-closed
+      await writeFile(
+        path.join(dir, "20261202140002_bad_timeout.sql"),
+        "-- lock-timeout: 3s'; DROP TABLE _guc_obs; --\nSELECT 1;",
+        "utf8",
+      );
+      await assert.rejects(
+        runMigrations({ dir, flavor: commercialFlavor, testCatalogMode: "synthetic" }),
+        MigrationDirectiveError,
+      );
+      await rm(path.join(dir, "20261202140002_bad_timeout.sql"));
+
+      // -- no-transaction 异常后必定恢复原会话 lock_timeout / statement_timeout
+      await writeFile(
+        path.join(dir, "20261202140003_notx_fail.sql"),
+        "-- no-transaction\n-- lock-timeout: 9s\n-- statement-timeout: 90s\nSELECT * FROM _nonexistent_notx_table;",
+        "utf8",
+      );
+      await assert.rejects(
+        runMigrations({ dir, flavor: commercialFlavor, testCatalogMode: "synthetic" }),
+        /_nonexistent_notx_table/i,
+      );
+      const afterReset = await query<{ lt: string; st: string }>(
+        "SELECT current_setting('lock_timeout') AS lt, current_setting('statement_timeout') AS st",
+      );
+      assert.notEqual(afterReset.rows[0].lt, "9s");
+      assert.notEqual(afterReset.rows[0].st, "90s");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
+      await query("DROP TABLE IF EXISTS _guc_obs CASCADE");
+    }
+  });
+
+  test("B1/B2/B3/B7 + F1/F3/F4: explicit declared ACL grants, zero-write dry-run, concurrent table isolation, no-tx create+timeout retry convergence, and freeze parity", async (t) => {
+    if (skipIfNoPg(t)) return;
+    const root = await mkdtemp(path.join(tmpdir(), "mig-r3-root-"));
+    const dir = path.join(root, "packages", "commercial", "src", "db", "migrations");
+    await import("node:fs/promises").then((fs) => fs.mkdir(dir, { recursive: true }));
+    let createdAppRole = false;
+    try {
+      const manifestPath = path.join(root, "flavor.manifest.json");
+      const manifest = buildFlavorManifest({
+        flavor: "commercial",
+        sourceCommit: "b".repeat(40),
+        expectedHosts: ["kl-mirror"],
+        expectedRoots: [root],
+        expectedDbNames: ["openclaude_test"],
+      });
+      await writeFile(manifestPath, JSON.stringify(manifest), "utf8");
+      const commercialFlavor = {
+        manifestPath,
+        hostname: "kl-mirror",
+        installRoot: root,
+        dbName: "openclaude_test",
+        dbProfile: "",
+        env: {},
+      };
+      const curUser = (await query<{ u: string }>("SELECT current_user AS u")).rows[0]!.u;
+
+      const roleCheck = await query<{ exists: boolean }>(
+        "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openclaude_app') AS exists",
+      );
+      if (!roleCheck.rows[0]?.exists) {
+        await query("CREATE ROLE openclaude_app NOLOGIN");
+        createdAppRole = true;
+      }
+      await query(`
+        CREATE TABLE IF NOT EXISTS model_catalog (entry_id BIGSERIAL PRIMARY KEY, model_id TEXT);
+        CREATE TABLE IF NOT EXISTS model_authority_deploy_state (key TEXT PRIMARY KEY, value JSONB NOT NULL);
+        CREATE TABLE IF NOT EXISTS _f1_concurrent_private (id INT PRIMARY KEY);
+        REVOKE ALL ON TABLE model_catalog, model_authority_deploy_state, _f1_concurrent_private FROM openclaude_app;
+        GRANT SELECT ON TABLE model_catalog TO openclaude_app;
+      `);
+
+      // F3: 空库(无 schema_migrations 表)下 --dry-run 必须严格零写库(绝不建 schema_migrations!)
+      await query("DROP TABLE IF EXISTS schema_migrations");
+      await writeFile(
+        path.join(dir, "20261202150000_f1_data_only.sql"),
+        "SELECT 1;",
+        "utf8",
+      );
+      const dryRes = await applyCommercialManualMigration({
+        filePath: path.join(dir, "20261202150000_f1_data_only.sql"),
+        flavor: commercialFlavor,
+        ownerRole: curUser,
+        dryRun: true,
+        testCatalogMode: "synthetic",
+      });
+      assert.equal(dryRes.status, "dry-run");
+      assert.equal(dryRes.needsBootstrap, true);
+      const afterDry = await query<{ exists: boolean }>(
+        "SELECT to_regclass('public.schema_migrations') IS NOT NULL AS exists",
+      );
+      assert.equal(afterDry.rows[0]?.exists, false, "F3: --dry-run must NOT create schema_migrations");
+
+      // F3: 缺 ownerRole 必须拒绝
+      await assert.rejects(
+        applyCommercialManualMigration({
+          filePath: path.join(dir, "20261202150000_f1_data_only.sql"),
+          flavor: commercialFlavor,
+          ownerRole: "",
+          dryRun: true,
+          testCatalogMode: "synthetic",
+        }),
+        MigrationDirectiveError,
+      );
+
+      // F1-a: 显式声明只对 _f1_biz_items / _f1_biz_items_id_seq 授权,同文件里的只读表 _f1_ro_table 与
+      //       并发第三方私表 _f1_concurrent_private、0144 权威表 ACL 100% 不受影响
+      await writeFile(
+        path.join(dir, "20261202150001_f1_declared_grants.sql"),
+        [
+          "-- app-grant-table: _f1_biz_items",
+          "-- app-grant-sequence: _f1_biz_items_id_seq",
+          "CREATE TABLE _f1_biz_items (id BIGSERIAL PRIMARY KEY, label TEXT);",
+          "CREATE TABLE _f1_ro_table (id INT PRIMARY KEY);",
+          "REVOKE ALL ON TABLE _f1_ro_table FROM openclaude_app;",
+          "GRANT SELECT ON TABLE _f1_ro_table TO openclaude_app;",
+        ].join("\n"),
+        "utf8",
+      );
+      const rBiz = await applyCommercialManualMigration({
+        filePath: path.join(dir, "20261202150001_f1_declared_grants.sql"),
+        flavor: commercialFlavor,
+        ownerRole: curUser,
+        testCatalogMode: "synthetic",
+      });
+      assert.equal(rBiz.status, "applied");
+      assert.deepEqual(rBiz.grantedTables, ["_f1_biz_items"]);
+      assert.deepEqual(rBiz.grantedSequences, ["_f1_biz_items_id_seq"]);
+
+      const acl = await query<{
+        biz_dml: boolean;
+        biz_seq: boolean;
+        ro_sel: boolean;
+        ro_dml: boolean;
+        priv_any: boolean;
+        catalog_sel: boolean;
+        catalog_dml: boolean;
+        deploy_any: boolean;
+      }>(`
+        SELECT
+          has_table_privilege('openclaude_app', 'public._f1_biz_items', 'SELECT,INSERT,UPDATE,DELETE') AS biz_dml,
+          has_sequence_privilege('openclaude_app', 'public._f1_biz_items_id_seq', 'USAGE,SELECT') AS biz_seq,
+          has_table_privilege('openclaude_app', 'public._f1_ro_table', 'SELECT') AS ro_sel,
+          has_table_privilege('openclaude_app', 'public._f1_ro_table', 'INSERT,UPDATE,DELETE') AS ro_dml,
+          has_table_privilege('openclaude_app', 'public._f1_concurrent_private', 'SELECT,INSERT,UPDATE,DELETE') AS priv_any,
+          has_table_privilege('openclaude_app', 'public.model_catalog', 'SELECT') AS catalog_sel,
+          has_table_privilege('openclaude_app', 'public.model_catalog', 'INSERT,UPDATE,DELETE') AS catalog_dml,
+          has_table_privilege('openclaude_app', 'public.model_authority_deploy_state', 'SELECT,INSERT,UPDATE,DELETE') AS deploy_any
+      `);
+      assert.deepEqual(acl.rows[0], {
+        biz_dml: true,
+        biz_seq: true,
+        ro_sel: true,
+        ro_dml: false,
+        priv_any: false,
+        catalog_sel: true,
+        catalog_dml: false,
+        deploy_any: false,
+      });
+
+      // F1-b + B7: -- no-transaction 建表 + 序列并在后置短事务因 150ms 锁超时回滚 → 表已建但无权限且无 ledger;
+      //            放锁后幂等重跑 → 按显式声明精准补齐表+序列权限并成功记账(0 漏授,恢复原 7s/45s 会话 GUC)!
+      const notxCreateSql = [
+        "-- no-transaction",
+        "-- lock-timeout: 150ms",
+        "-- statement-timeout: 30s",
+        "-- app-grant-table: _f1_notx_items",
+        "-- app-grant-sequence: _f1_notx_items_id_seq",
+        "CREATE TABLE IF NOT EXISTS _f1_notx_items (id BIGSERIAL PRIMARY KEY, label TEXT);",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_f1_notx_label ON _f1_notx_items(label);",
+      ].join("\n");
+      const notxFile = path.join(dir, "20261202150003_f1_notx_retry.sql");
+      await writeFile(notxFile, notxCreateSql, "utf8");
+
+      const runnerPool = createPool({ connectionString: TEST_DB_URL, max: 1 });
+      const blockerPool = createPool({ connectionString: TEST_DB_URL, max: 1 });
+      const runnerClient = await runnerPool.connect();
+      const blocker = await blockerPool.connect();
+      try {
+        await runnerClient.query("SET lock_timeout = '7s'");
+        await runnerClient.query("SET statement_timeout = '45s'");
+        await blocker.query("BEGIN");
+        await blocker.query("LOCK TABLE schema_migrations IN ACCESS EXCLUSIVE MODE");
+        await assert.rejects(
+          applySingleMigration(runnerClient, {
+            version: "20261202150003_f1_notx_retry",
+            sql: notxCreateSql,
+            commercialGuards: true,
+            ownerRole: curUser,
+          }),
+          /lock timeout/i,
+        );
+        const restored = await runnerClient.query<{ lt: string; st: string }>(
+          "SELECT current_setting('lock_timeout') AS lt, current_setting('statement_timeout') AS st",
+        );
+        assert.deepEqual(restored.rows[0], { lt: "7s", st: "45s" });
+      } finally {
+        try { await blocker.query("ROLLBACK"); } catch { /* ignore */ }
+        blocker.release();
+        runnerClient.release();
+        await blockerPool.end();
+        await runnerPool.end();
+      }
+
+      // 首次超时后:表已创建,但授权与账本已原子回滚
+      const midState = await query<{ priv: boolean; ledger: string }>(`
+        SELECT
+          has_table_privilege('openclaude_app', 'public._f1_notx_items', 'INSERT') AS priv,
+          (SELECT count(*)::text FROM schema_migrations WHERE version = '20261202150003_f1_notx_retry') AS ledger
+      `);
+      assert.deepEqual(midState.rows[0], { priv: false, ledger: "0" });
+
+      // 放锁后幂等重试 → 显式声明权限精准补齐且账本落账
+      const retryRes = await applyCommercialManualMigration({
+        filePath: notxFile,
+        flavor: commercialFlavor,
+        ownerRole: curUser,
+        testCatalogMode: "synthetic",
+      });
+      assert.equal(retryRes.status, "applied");
+      assert.deepEqual(retryRes.grantedTables, ["_f1_notx_items"]);
+      assert.deepEqual(retryRes.grantedSequences, ["_f1_notx_items_id_seq"]);
+
+      const afterRetry = await query<{ tbl_priv: boolean; seq_priv: boolean; ledger: string }>(`
+        SELECT
+          has_table_privilege('openclaude_app', 'public._f1_notx_items', 'SELECT,INSERT,UPDATE,DELETE') AS tbl_priv,
+          has_sequence_privilege('openclaude_app', 'public._f1_notx_items_id_seq', 'USAGE,SELECT') AS seq_priv,
+          (SELECT count(*)::text FROM schema_migrations WHERE version = '20261202150003_f1_notx_retry') AS ledger
+      `);
+      assert.deepEqual(afterRetry.rows[0], { tbl_priv: true, seq_priv: true, ledger: "1" });
+
+      // B3/F4: 真实冻结清单下,未含时间戳的新库与已有时间戳的升级库均硬拒 0353_audit_fixture,也硬拒同秒重号
+      const freeze = await loadDefaultLegacyFreezeVersions();
+      await writeFile(path.join(dir, "0353_audit_fixture.sql"), "SELECT 353;", "utf8");
+      await assert.rejects(
+        runMigrations({
+          dir,
+          flavor: commercialFlavor,
+          legacyFreezeVersions: freeze,
+          testCatalogMode: "legacy-subset",
+        }),
+        (err: unknown) => err instanceof MigrationIntegrityError && /UNFROZEN_LEGACY_4DIGIT/.test(err.message),
+      );
+      await query("TRUNCATE schema_migrations");
+      await assert.rejects(
+        runMigrations({
+          dir,
+          flavor: commercialFlavor,
+          legacyFreezeVersions: freeze,
+          testCatalogMode: "legacy-subset",
+        }),
+        (err: unknown) => err instanceof MigrationIntegrityError && /UNFROZEN_LEGACY_4DIGIT/.test(err.message),
+      );
+      await rm(path.join(dir, "0353_audit_fixture.sql"));
+
+      // F4: 非制品根外文件拒绝
+      const outsideFile = path.join(root, "20261202150099_outside.sql");
+      await writeFile(outsideFile, "SELECT 1;", "utf8");
+      await assert.rejects(
+        applyCommercialManualMigration({
+          filePath: outsideFile,
+          flavor: commercialFlavor,
+          ownerRole: curUser,
+          dryRun: true,
+          testCatalogMode: "synthetic",
+        }),
+        (err: unknown) => err instanceof MigrationIntegrityError && /outside verified migrations directory/.test(err.message),
+      );
+
+      // 无 manifest 强制管理身份拒绝
+      await assert.rejects(
+        runMigrations({
+          dir,
+          requireManagedIdentity: true,
+          flavor: { manifestPath: path.join(root, "missing.manifest.json") },
+        }),
+        FlavorIdentityError,
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+      await query(
+        "DROP TABLE IF EXISTS _f1_biz_items, _f1_ro_table, _f1_concurrent_private, _f1_notx_items, model_catalog, model_authority_deploy_state CASCADE",
+      );
+      if (createdAppRole) {
+        try { await query("DROP ROLE IF EXISTS openclaude_app"); } catch { /* ignore */ }
+      }
+    }
   });
 });
