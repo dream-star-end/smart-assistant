@@ -4,8 +4,15 @@
  * Run: npx tsx --test packages/mcp-memory/src/__tests__/taskboardMcp.test.ts
  */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
 
+import {
+  TASKBOARD_TICKET_PRIORITIES,
+  TASKBOARD_TICKET_SEVERITIES,
+  TASKBOARD_TICKET_STATUSES,
+  TASKBOARD_TICKET_TYPES,
+} from '../taskboardEnums.js'
 import {
   buildCreateTicketBody,
   currentAgentRef,
@@ -369,5 +376,100 @@ describe('toolNames.ts ↔ toolDefs.ts 的 task_* 锁步', () => {
     for (const banned of ['task_done', 'task_claim', 'task_ready', 'task_cancel', 'task_advance']) {
       assert.equal(names.includes(banned), false, banned)
     }
+  })
+
+  it('OCV5-910: toolDefs 枚举与 gateway domain.ts 权威常量 100% 一致', () => {
+    const domainSrc = readFileSync(new URL('../../../gateway/src/taskboard/domain.ts', import.meta.url), 'utf8')
+    const extractArray = (name: string): string[] => {
+      const m = new RegExp(`export const ${name} = \\[([\\s\\S]*?)\\] as const`).exec(domainSrc)
+      assert.ok(m, `domain.ts 缺少 ${name}`)
+      return [...m[1]!.matchAll(/'([^']+)'/g)].map((hit) => hit[1]!)
+    }
+    assert.deepEqual([...TASKBOARD_TICKET_TYPES], extractArray('TICKET_TYPES'))
+    assert.deepEqual([...TASKBOARD_TICKET_STATUSES], extractArray('TICKET_STATUSES'))
+    assert.deepEqual([...TASKBOARD_TICKET_PRIORITIES], extractArray('TICKET_PRIORITIES'))
+    assert.deepEqual([...TASKBOARD_TICKET_SEVERITIES], extractArray('TICKET_SEVERITIES'))
+    const createTool = TOOLS.find((t) => t.name === 'task_create')!
+    const createProps = createTool.inputSchema.properties as Record<string, { enum?: string[]; description?: string }>
+    assert.deepEqual(createProps.type?.enum, [...TASKBOARD_TICKET_TYPES])
+    assert.deepEqual(createProps.priority?.enum, [...TASKBOARD_TICKET_PRIORITIES])
+    assert.deepEqual(createProps.severity?.enum, [...TASKBOARD_TICKET_SEVERITIES])
+    assert.match(createProps.type?.description ?? '', /bug.*feature.*spike.*chore/)
+
+    const listTool = TOOLS.find((t) => t.name === 'task_list')!
+    const listProps = listTool.inputSchema.properties as Record<string, { enum?: string[]; description?: string }>
+    for (const status of TASKBOARD_TICKET_STATUSES) {
+      assert.ok(listProps.status?.description?.includes(status), `task_list.status 缺少 ${status}`)
+    }
+    for (const type of TASKBOARD_TICKET_TYPES) {
+      assert.ok(listProps.type?.description?.includes(type), `task_list.type 缺少 ${type}`)
+    }
+    assert.deepEqual(listProps.priority?.enum, [...TASKBOARD_TICKET_PRIORITIES])
+
+    const updateTool = TOOLS.find((t) => t.name === 'task_update')!
+    const updateProps = updateTool.inputSchema.properties as Record<string, { enum?: string[]; description?: string }>
+    assert.deepEqual(updateProps.priority?.enum, [...TASKBOARD_TICKET_PRIORITIES])
+    assert.deepEqual(updateProps.severity?.enum, [...TASKBOARD_TICKET_SEVERITIES])
+    assert.match(updateProps.id?.description ?? '', /参数名固定为 id/)
+  })
+})
+
+describe('OCV5-910: taskboard MCP 枚举别名归一与非法值回吐完整合法枚举', () => {
+  it('task_list 将 status 别名 in_progress/in-progress/wip 归一为 running，cancelled 归一为 canceled', async () => {
+    const { fetchImpl, calls } = jsonFetch(() => ({
+      status: 200,
+      body: { items: [SAMPLE_TICKET], total: 1 },
+    }))
+    const res = await handleTaskList(
+      { projectId: 'OCV5', status: 'in_progress, in-progress, wip, cancelled, ready', type: 'task, BUG' },
+      MCP_ENV,
+      fetchImpl,
+    )
+    assert.equal(res.isError, undefined)
+    assert.equal(calls.length, 1)
+    const parsedUrl = new URL(calls[0]!.url)
+    assert.equal(parsedUrl.searchParams.get('status'), 'running,canceled,ready')
+    assert.equal(parsedUrl.searchParams.get('type'), 'chore,bug')
+  })
+
+  it('task_create 将 type="task" 归一为 "chore" 并允许大小写规范化 priority/severity', async () => {
+    const { fetchImpl, calls } = jsonFetch(() => ({
+      status: 201,
+      body: { ok: true, ticket: { ...SAMPLE_TICKET, type: 'chore', status: 'backlog', version: 1 } },
+    }))
+    const res = await handleTaskCreate(
+      { projectId: 'OCV5', type: 'task', title: '常规清理', priority: 'p1', severity: 'MINOR' },
+      MCP_ENV,
+      fetchImpl,
+    )
+    assert.equal(res.isError, undefined)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0]!.body?.type, 'chore')
+    assert.equal(calls[0]!.body?.priority, 'P1')
+    assert.equal(calls[0]!.body?.severity, 'minor')
+    assert.match(res.content[0]!.text, /type=`chore`/)
+    assert.match(res.content[0]!.text, /自动归一为 "chore"/)
+  })
+
+  it('非法 status/type/priority/severity 在 MCP 侧直接拒绝并回吐完整合法枚举列表', async () => {
+    const { fetchImpl, calls } = jsonFetch(() => ({ status: 200, body: {} }))
+
+    const badStatus = await handleTaskList({ status: 'archived' }, MCP_ENV, fetchImpl)
+    assert.equal(badStatus.isError, true)
+    assert.match(badStatus.content[0]!.text, /backlog, ready, running, waiting_human, blocked, done, canceled/)
+
+    const badType = await handleTaskCreate({ projectId: 'OCV5', type: 'epic', title: '大单' }, MCP_ENV, fetchImpl)
+    assert.equal(badType.isError, true)
+    assert.match(badType.content[0]!.text, /bug, feature, spike, chore/)
+
+    const badPriority = await handleTaskUpdate({ id: 'OCV5-42', expectedVersion: 1, priority: 'P9' }, MCP_ENV, fetchImpl)
+    assert.equal(badPriority.isError, true)
+    assert.match(badPriority.content[0]!.text, /P0, P1, P2, P3/)
+
+    const badSeverity = await handleTaskUpdate({ id: 'OCV5-42', expectedVersion: 1, severity: 'blocker' }, MCP_ENV, fetchImpl)
+    assert.equal(badSeverity.isError, true)
+    assert.match(badSeverity.content[0]!.text, /critical, major, minor, trivial/)
+
+    assert.equal(calls.length, 0, '非法枚举不得发无效网络请求')
   })
 })

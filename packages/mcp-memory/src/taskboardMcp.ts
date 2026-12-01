@@ -9,6 +9,16 @@
  * 不在 tool args 里收 userId / originSessionKey / identifier。
  */
 import { readFileSync } from 'node:fs'
+import {
+  type TaskboardTicketPriority,
+  type TaskboardTicketSeverity,
+  type TaskboardTicketType,
+  normalizeTaskboardPriority,
+  normalizeTaskboardSeverity,
+  normalizeTaskboardStatusCsv,
+  normalizeTaskboardType,
+  normalizeTaskboardTypeCsv,
+} from './taskboardEnums.js'
 
 export type TaskToolResult = {
   content: Array<{ type: 'text'; text: string }>
@@ -60,11 +70,11 @@ export function currentAgentRef(env: NodeJS.ProcessEnv = process.env): string {
 
 export interface TaskCreateArgs {
   projectId: string
-  type: 'bug' | 'feature' | 'spike' | 'chore'
+  type: TaskboardTicketType | (string & {})
   title: string
   body?: string
-  priority?: 'P0' | 'P1' | 'P2' | 'P3'
-  severity?: 'critical' | 'major' | 'minor' | 'trivial'
+  priority?: TaskboardTicketPriority | (string & {})
+  severity?: TaskboardTicketSeverity | (string & {})
   labels?: string[]
   assignee?: string
 }
@@ -120,22 +130,46 @@ function formatApiError(res: Response, data: any): string {
   return `${res.status}${code ? ` ${code}` : ''} ${msg}`
 }
 
+function normalizeTaskCreateArgs(args: TaskCreateArgs):
+  | { readonly ok: true; readonly args: TaskCreateArgs; readonly type: TaskboardTicketType; readonly normalizedFrom?: string }
+  | { readonly ok: false; readonly error: TaskToolResult } {
+  const forbidden = rejectClientAssignedTicketIds(args)
+  if (forbidden) return { ok: false, error: forbidden }
+  if (!args.projectId?.trim() || !args.type?.trim() || !args.title?.trim()) {
+    return { ok: false, error: toolError('projectId、type、title 必填') }
+  }
+  const typeNorm = normalizeTaskboardType(args.type)
+  if (!typeNorm.ok) return { ok: false, error: toolError(typeNorm.message) }
+  const priorityNorm = args.priority ? normalizeTaskboardPriority(args.priority) : null
+  if (priorityNorm && !priorityNorm.ok) return { ok: false, error: toolError(priorityNorm.message) }
+  const severityNorm = args.severity ? normalizeTaskboardSeverity(args.severity) : null
+  if (severityNorm && !severityNorm.ok) return { ok: false, error: toolError(severityNorm.message) }
+  return {
+    ok: true,
+    type: typeNorm.value,
+    normalizedFrom: typeNorm.normalizedFrom,
+    args: {
+      ...args,
+      type: typeNorm.value,
+      ...(priorityNorm ? { priority: priorityNorm.value } : {}),
+      ...(severityNorm ? { severity: severityNorm.value } : {}),
+    },
+  }
+}
+
 export async function handleTaskCreate(
   args: TaskCreateArgs,
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch,
 ): Promise<TaskToolResult> {
-  const forbidden = rejectClientAssignedTicketIds(args)
-  if (forbidden) return forbidden
-  if (!args.projectId?.trim() || !args.type || !args.title?.trim()) {
-    return toolError('projectId、type、title 必填')
-  }
+  const validated = normalizeTaskCreateArgs(args)
+  if (!validated.ok) return validated.error
   const { base, headers } = gatewayBoardBase(env)
   try {
     const res = await fetchImpl(`${base}/tickets`, {
       method: 'POST',
       headers,
-      body: JSON.stringify(buildCreateTicketBody(args, env)),
+      body: JSON.stringify(buildCreateTicketBody(validated.args, env)),
     })
     const data = await readJson(res)
     if (!res.ok) return toolError(`创建任务单失败: ${formatApiError(res, data)}`)
@@ -144,8 +178,11 @@ export async function handleTaskCreate(
     const version = ticket?.version ?? '?'
     const lines = [
       `✅ 已建单 \`${ident}\` v${version}: "${args.title}"`,
-      `status=\`${ticket?.status ?? 'backlog'}\` type=\`${args.type}\``,
+      `status=\`${ticket?.status ?? 'backlog'}\` type=\`${validated.type}\``,
     ]
+    if (validated.normalizedFrom) {
+      lines.push(`提示: type 别名 "${validated.normalizedFrom}" 已自动归一为 "${validated.type}"。`)
+    }
     if (ticket?.originSessionKey) lines.push(`会话: \`${ticket.originSessionKey}\``)
     lines.push('identifier 只用返回值,不要自己拼前缀。未批准(backlog)不许认领。')
     return toolOk(lines.join('\n'))
@@ -159,11 +196,40 @@ export interface TaskUpdateArgs {
   expectedVersion: number
   title?: string
   body?: string
-  priority?: 'P0' | 'P1' | 'P2' | 'P3'
-  severity?: 'critical' | 'major' | 'minor' | 'trivial' | null
+  priority?: TaskboardTicketPriority | (string & {})
+  severity?: TaskboardTicketSeverity | (string & {}) | null
   labels?: string[]
   assignee?: string | null
   blockedReason?: string | null
+}
+
+function buildTaskUpdatePatch(args: TaskUpdateArgs):
+  | { readonly ok: true; readonly patch: Record<string, unknown> }
+  | { readonly ok: false; readonly error: TaskToolResult } {
+  if (!args.id?.trim()) return { ok: false, error: toolError('id 必填(用面板返回的 identifier 或 uuid)') }
+  if (!Number.isInteger(args.expectedVersion)) return { ok: false, error: toolError('expectedVersion 必填(整数)') }
+  const patch: Record<string, unknown> = { expectedVersion: args.expectedVersion }
+  if (args.title !== undefined) patch.title = args.title
+  if (args.body !== undefined) patch.body = args.body
+  if (args.priority !== undefined) {
+    const priorityNorm = normalizeTaskboardPriority(args.priority)
+    if (!priorityNorm.ok) return { ok: false, error: toolError(priorityNorm.message) }
+    patch.priority = priorityNorm.value
+  }
+  if (args.severity !== undefined) {
+    if (args.severity === null) {
+      patch.severity = null
+    } else {
+      const severityNorm = normalizeTaskboardSeverity(args.severity)
+      if (!severityNorm.ok) return { ok: false, error: toolError(severityNorm.message) }
+      patch.severity = severityNorm.value
+    }
+  }
+  if (args.labels !== undefined) patch.labels = args.labels
+  if (args.assignee !== undefined) patch.assignee = args.assignee
+  if (args.blockedReason !== undefined) patch.blockedReason = args.blockedReason
+  if (Object.keys(patch).length <= 1) return { ok: false, error: toolError('没有要修改的字段') }
+  return { ok: true, patch }
 }
 
 export async function handleTaskUpdate(
@@ -171,17 +237,9 @@ export async function handleTaskUpdate(
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch,
 ): Promise<TaskToolResult> {
-  if (!args.id?.trim()) return toolError('id 必填(用面板返回的 identifier 或 uuid)')
-  if (!Number.isInteger(args.expectedVersion)) return toolError('expectedVersion 必填(整数)')
-  const patch: Record<string, unknown> = { expectedVersion: args.expectedVersion }
-  if (args.title !== undefined) patch.title = args.title
-  if (args.body !== undefined) patch.body = args.body
-  if (args.priority !== undefined) patch.priority = args.priority
-  if (args.severity !== undefined) patch.severity = args.severity
-  if (args.labels !== undefined) patch.labels = args.labels
-  if (args.assignee !== undefined) patch.assignee = args.assignee
-  if (args.blockedReason !== undefined) patch.blockedReason = args.blockedReason
-  if (Object.keys(patch).length <= 1) return toolError('没有要修改的字段')
+  const built = buildTaskUpdatePatch(args)
+  if (!built.ok) return built.error
+  const patch = built.patch
   const { base, headers } = gatewayBoardBase(env)
   try {
     const res = await fetchImpl(`${base}/tickets/${encodeURIComponent(args.id)}`, {
@@ -251,13 +309,31 @@ export async function handleTaskList(
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch,
 ): Promise<TaskToolResult> {
+  let normalizedStatus: string | undefined
+  if (args.status?.trim()) {
+    const statusNorm = normalizeTaskboardStatusCsv(args.status)
+    if (!statusNorm.ok) return toolError(statusNorm.message)
+    normalizedStatus = statusNorm.values.join(',')
+  }
+  let normalizedType: string | undefined
+  if (args.type?.trim()) {
+    const typeNorm = normalizeTaskboardTypeCsv(args.type)
+    if (!typeNorm.ok) return toolError(typeNorm.message)
+    normalizedType = typeNorm.values.join(',')
+  }
+  let normalizedPriority: string | undefined
+  if (args.priority?.trim()) {
+    const priorityNorm = normalizeTaskboardPriority(args.priority)
+    if (!priorityNorm.ok) return toolError(priorityNorm.message)
+    normalizedPriority = priorityNorm.value
+  }
   const { base, headers } = gatewayBoardBase(env)
   const url = new URL(`${base}/tickets`)
   for (const [k, v] of Object.entries({
     projectId: args.projectId,
-    status: args.status,
-    type: args.type,
-    priority: args.priority,
+    status: normalizedStatus,
+    type: normalizedType,
+    priority: normalizedPriority,
     assignee: args.assignee,
     q: args.q,
     limit: args.limit != null ? String(args.limit) : undefined,

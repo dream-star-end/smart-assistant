@@ -91,11 +91,7 @@ import {
   RELATION_KINDS,
   type RelationKind,
   type RunStatus,
-  TICKET_PRIORITIES,
-  TICKET_SEVERITIES,
   TICKET_SOURCES,
-  TICKET_STATUSES,
-  TICKET_TYPES,
   type Ticket,
   type TicketPriority,
   type TicketSeverity,
@@ -103,6 +99,11 @@ import {
   type TicketStatus,
   type TicketType,
   buildPatrolSessionKey,
+  normalizeTicketPriority,
+  normalizeTicketSeverity,
+  normalizeTicketStatusCsv,
+  normalizeTicketType,
+  normalizeTicketTypeCsv,
 } from './domain.js'
 import {
   listProjectWorkspaceDir,
@@ -135,6 +136,8 @@ import {
   asStringArray,
   isUniqueConstraint,
   resolveProject,
+  unwrapEnum,
+  unwrapEnumCsv,
 } from './httpShared.js'
 import {
   handleListPipelines,
@@ -432,7 +435,7 @@ function parseCsvEnums<T extends string>(
     .filter(Boolean) as T[]
   for (const part of parts) {
     if (!allowed.includes(part)) {
-      throw new TaskboardValidationError(`invalid ${field}: ${part}`)
+      throw new TaskboardValidationError(`invalid ${field}: "${part}". Allowed values: ${allowed.join(', ')}`)
     }
   }
   return parts.length ? parts : undefined
@@ -1193,10 +1196,9 @@ function handleProjectBoard(res: ServerResponse, url: URL, db: TaskboardDb, idOr
   const requested = url.searchParams.get('ticketType')
   let ticketType: TicketType
   if (requested) {
-    if (!(TICKET_TYPES as readonly string[]).includes(requested)) {
-      throw new TaskboardValidationError(`invalid ticketType: ${requested}`)
-    }
-    ticketType = requested as TicketType
+    const typeRes = normalizeTicketType(requested)
+    if (!typeRes.ok) throw new TaskboardValidationError(typeRes.message)
+    ticketType = typeRes.value
   } else {
     ticketType = pickDefaultTicketType(db, project.id)
   }
@@ -1289,16 +1291,9 @@ function handleListTickets(res: ServerResponse, url: URL, db: TaskboardDb): void
     if (!project) throw new TaskboardNotFound('project', projectId)
     projectId = project.id
   }
-  const status = parseCsvEnums(url.searchParams.get('status'), TICKET_STATUSES, 'status')
-  const type = parseCsvEnums(url.searchParams.get('type'), TICKET_TYPES, 'type')
-  const priorityRaw = url.searchParams.get('priority')
-  let priority: TicketPriority | undefined
-  if (priorityRaw) {
-    if (!(TICKET_PRIORITIES as readonly string[]).includes(priorityRaw)) {
-      throw new TaskboardValidationError(`invalid priority: ${priorityRaw}`)
-    }
-    priority = priorityRaw as TicketPriority
-  }
+  const status = unwrapEnumCsv(url.searchParams.get('status'), normalizeTicketStatusCsv)
+  const type = unwrapEnumCsv(url.searchParams.get('type'), normalizeTicketTypeCsv)
+  const priority = unwrapEnum(url.searchParams.get('priority'), normalizeTicketPriority)
   const result = listTickets(db, {
     projectId,
     status,
@@ -1329,10 +1324,9 @@ function handleCreateTicket(
   if (!projectRef || !title || !typeRaw) {
     throw new TaskboardValidationError('projectId, type and title are required')
   }
-  if (!(TICKET_TYPES as readonly string[]).includes(typeRaw)) {
-    throw new TaskboardValidationError(`invalid type: ${typeRaw}`)
-  }
-  const type = typeRaw as TicketType
+  const typeRes = normalizeTicketType(typeRaw)
+  if (!typeRes.ok) throw new TaskboardValidationError(typeRes.message)
+  const type = typeRes.value
   const project = resolveProject(db, projectRef)
   if (!project) throw new TaskboardNotFound('project', projectRef)
 
@@ -1349,17 +1343,11 @@ function handleCreateTicket(
     }
   }
 
-  const priorityRaw = asString(body.priority)
-  if (priorityRaw && !(TICKET_PRIORITIES as readonly string[]).includes(priorityRaw)) {
-    throw new TaskboardValidationError(`invalid priority: ${priorityRaw}`)
-  }
-  const severityRaw = asNullableString(body.severity)
-  if (severityRaw && !(TICKET_SEVERITIES as readonly string[]).includes(severityRaw)) {
-    throw new TaskboardValidationError(`invalid severity: ${severityRaw}`)
-  }
+  const priority = unwrapEnum(asString(body.priority), normalizeTicketPriority)
+  const severity = unwrapEnum(asNullableString(body.severity), normalizeTicketSeverity)
   const sourceRaw = asString(body.source)
   if (sourceRaw && !(TICKET_SOURCES as readonly string[]).includes(sourceRaw)) {
-    throw new TaskboardValidationError(`invalid source: ${sourceRaw}`)
+    throw new TaskboardValidationError(`invalid source: "${sourceRaw}". Allowed values: ${TICKET_SOURCES.join(', ')}`)
   }
 
   // 默认 backlog:人没批准 AI 不许碰。显式 status=ready 仅 human 可「直接开工」。
@@ -1384,8 +1372,8 @@ function handleCreateTicket(
     title,
     body: asString(body.body) ?? '',
     status,
-    priority: (priorityRaw as TicketPriority | undefined) ?? 'P2',
-    severity: (severityRaw as TicketSeverity | null | undefined) ?? null,
+    priority: priority ?? 'P2',
+    severity: severity ?? null,
     labels: asStringArray(body.labels) ?? [],
     assignee: asNullableString(body.assignee) ?? null,
     reporter: asString(body.reporter) ?? HUMAN_ACTOR_ID,
@@ -1441,11 +1429,12 @@ function handlePatchTicket(
 ): void {
   const ticket = requireTicket(db, idOrIdent)
   const expectedVersion = requireExpectedVersion(body)
+  const severityRaw = asNullableString(body.severity)
   const updated = updateTicket(db, ticket.id, expectedVersion, {
     title: asString(body.title),
     body: asString(body.body),
-    priority: asString(body.priority) as TicketPriority | undefined,
-    severity: asNullableString(body.severity) as TicketSeverity | null | undefined,
+    priority: unwrapEnum(asString(body.priority), normalizeTicketPriority),
+    severity: severityRaw === null ? null : unwrapEnum(severityRaw, normalizeTicketSeverity),
     labels: asStringArray(body.labels),
     assignee: asNullableString(body.assignee),
     dueDate: asNullableNumber(body.dueDate),

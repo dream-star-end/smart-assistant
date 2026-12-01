@@ -2,7 +2,7 @@
  * Run: npx tsx --test packages/mcp-memory/src/__tests__/localCliTools.test.ts
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -20,6 +20,7 @@ import {
   OcBashJobManager,
   ocGlobArgv,
   ocGrepArgv,
+  resolveContainerHostRepoPath,
   runCaptured,
 } from '../localCliTools.js'
 import { DeltaStreamBuffer } from '../ocBashJobManager.js'
@@ -417,6 +418,86 @@ describe('oc_grep / oc_glob', () => {
       assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text), false, 'must not emit lone UTF-16 surrogates')
     } finally {
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('OCV5-911: auto-normalizes host repo path inside container with hint and blocks missing/traversal/symlink-escape paths', async () => {
+    const outer = mkdtempSync(join(tmpdir(), 'oc-cli-container-'))
+    const fakeContainerRoot = join(outer, 'container-repo')
+    const fakeHostRoot = join(fakeContainerRoot, 'openclaude-v5-selfhost')
+    const outsideSecretDir = join(outer, 'outside-secret')
+    try {
+      mkdirSync(join(fakeContainerRoot, 'packages', 'demo'), { recursive: true })
+      mkdirSync(outsideSecretDir, { recursive: true })
+      writeFileSync(join(fakeContainerRoot, 'packages', 'demo', 'hello.ts'), 'export const ocv5911Marker = 42\n')
+      writeFileSync(join(outsideSecretDir, 'secret.txt'), 'secret-outside-marker\n')
+      symlinkSync(outsideSecretDir, join(fakeContainerRoot, 'escape-link'))
+
+      const containerPathOpts = { containerRoot: fakeContainerRoot, hostRoot: fakeHostRoot }
+
+      // 1. Subpath auto-remaps for oc_grep and includes path-hint
+      const grepHit = await handleOcGrep(
+        { pattern: 'ocv5911Marker', path: `${fakeHostRoot}/packages/demo` },
+        { containerPathOpts },
+      )
+      assert.equal(grepHit.isError, undefined)
+      assert.match(grepHit.content[0]!.text, /\[path-hint\]/)
+      assert.match(grepHit.content[0]!.text, /已自动规范化为/)
+      assert.match(grepHit.content[0]!.text, /ocv5911Marker/)
+
+      // 2. Host root itself auto-remaps for oc_glob and includes path-hint
+      const globHit = await handleOcGlob(
+        { pattern: 'hello.ts', path: fakeHostRoot },
+        { containerPathOpts },
+      )
+      assert.equal(globHit.isError, undefined)
+      assert.match(globHit.content[0]!.text, /\[path-hint\]/)
+      assert.match(globHit.content[0]!.text, /hello\.ts/)
+
+      // 3. Non-existent container subpath returns explicit correction error
+      const missing = await handleOcGrep(
+        { pattern: 'x', path: `${fakeHostRoot}/packages/does-not-exist` },
+        { containerPathOpts },
+      )
+      assert.equal(missing.isError, true)
+      assert.match(missing.content[0]!.text, /容器内仓库路径为/)
+      assert.match(missing.content[0]!.text, /宿主机路径/)
+
+      // 4. Traversal segments (`..`) are rejected before rg runs
+      for (const badPath of [
+        `${fakeHostRoot}/../outside-secret`,
+        `${fakeHostRoot}/packages/../../outside-secret`,
+      ]) {
+        const traversal = await handleOcGrep({ pattern: 'secret', path: badPath }, { containerPathOpts })
+        assert.equal(traversal.isError, true)
+        assert.match(traversal.content[0]!.text, /非法路径穿越/)
+        assert.doesNotMatch(traversal.content[0]!.text, /secret-outside-marker/)
+      }
+
+      // 5. Symlink escape outside containerRoot is rejected
+      const symlinkEscape = await handleOcGlob(
+        { pattern: '*', path: `${fakeHostRoot}/escape-link` },
+        { containerPathOpts },
+      )
+      assert.equal(symlinkEscape.isError, true)
+      assert.match(symlinkEscape.content[0]!.text, /路径安全校验失败/)
+
+      // 6. Sibling prefix (not a child of hostRoot) passes through untouched
+      const sibling = await resolveContainerHostRepoPath(`${fakeHostRoot}-live/packages`, containerPathOpts)
+      assert.deepEqual(sibling, { kind: 'passthrough', path: `${fakeHostRoot}-live/packages` })
+
+      // 7. On host (where hostRoot itself exists), zero rewriting and zero hint
+      mkdirSync(join(fakeHostRoot, 'packages'), { recursive: true })
+      writeFileSync(join(fakeHostRoot, 'packages', 'host.ts'), 'export const hostOnly = true\n')
+      const hostRes = await handleOcGrep(
+        { pattern: 'hostOnly', path: `${fakeHostRoot}/packages` },
+        { containerPathOpts },
+      )
+      assert.equal(hostRes.isError, undefined)
+      assert.doesNotMatch(hostRes.content[0]!.text, /\[path-hint\]/)
+      assert.match(hostRes.content[0]!.text, /hostOnly/)
+    } finally {
+      rmSync(outer, { recursive: true, force: true })
     }
   })
 })

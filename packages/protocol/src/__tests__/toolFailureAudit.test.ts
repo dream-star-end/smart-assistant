@@ -242,4 +242,102 @@ describe('sanitizeToolFailureErrorMsg', () => {
     assert.equal(sanitized.errorMsg, preview)
     assert.equal(sanitized.redactedReason, undefined)
   })
+
+  test('OCV5-925: normalizes Chinese Taskboard/Skill/MCP failures to stable privacy-safe sentinels', () => {
+    const cases: Array<[string, string]> = [
+      ['error: 读取任务单失败: 404 not_found ticket OCV5-999 敏感标题', 'tool_failed:taskboard_read_not_found'],
+      ['error: 更新任务单失败: 409 version_conflict expected 1 actual 3', 'tool_failed:taskboard_update_version_conflict_409'],
+      ['error: 版本冲突(409): 409 version_conflict。请 task_get 重读', 'tool_failed:taskboard_version_conflict_409'],
+      ['error: 创建任务单失败: 400 validation invalid type: task', 'tool_failed:taskboard_create_validation_400'],
+      ['error: 批准任务单失败: 403 forbidden actor_denied', 'tool_failed:taskboard_approve_forbidden'],
+      ['error: 评论任务单失败: 500 internal error', 'tool_failed:taskboard_comment_generic'],
+      ['error: 写评论失败: 404 not_found', 'tool_failed:taskboard_comment_not_found'],
+      ['error: 列出任务单失败: 400 invalid status: in_progress', 'tool_failed:taskboard_list_validation_400'],
+      ['error: expectedVersion 必填(整数)', 'tool_failed:taskboard_missing_expected_version'],
+      ['error: id 必填(用面板返回的 identifier 或 uuid)', 'tool_failed:taskboard_missing_id'],
+      ['error: skill not found', 'tool_failed:skill_not_found'],
+      ['skill_view: 未找到技能 deploy-helper', 'tool_failed:skill_not_found'],
+      ['oc_grep: 容器内仓库路径为 /opt/openclaude（/opt/openclaude/openclaude-v5-selfhost 是宿主机路径）', 'tool_failed:container_path_mismatch'],
+      ['oc_grep: pattern 不能为空', 'tool_failed:mcp_validation_400'],
+    ]
+    for (const [raw, expected] of cases) {
+      const first = sanitizeToolFailureErrorMsg(raw)
+      assert.equal(first.errorMsg, expected, raw)
+      assert.equal(first.redactedReason, undefined, raw)
+      assert.equal(first.errorMsg.includes('敏感标题'), false)
+      // Idempotency: master re-sanitizing v5 wire errorMsg must keep sentinel intact
+      const second = sanitizeToolFailureErrorMsg(first.errorMsg)
+      assert.deepEqual(second, { errorMsg: expected })
+    }
+  })
+
+  test('OCV5-925: rescues Read ENOENT/EISDIR and Bash non-zero exits from redacted_output', () => {
+    const readMissing = sanitizeToolFailureErrorMsg('File does not exist. Note: /private/payroll.xlsx')
+    assert.deepEqual(readMissing, { errorMsg: 'tool_failed:file_not_found' })
+    assert.equal(readMissing.errorMsg.includes('payroll'), false)
+    assert.equal(classifyToolFailureError('File does not exist.'), 'file_not_found')
+    assert.equal(classifyToolFailureError(readMissing.errorMsg), 'file_not_found')
+
+    const isDir = sanitizeToolFailureErrorMsg('EISDIR: illegal operation on a directory, read /secret/dir')
+    assert.deepEqual(isDir, { errorMsg: 'tool_failed:file_is_directory' })
+    assert.equal(isDir.errorMsg.includes('/secret/dir'), false)
+
+    const enoent = sanitizeToolFailureErrorMsg('ENOENT: no such file or directory, open /home/bob/a.txt')
+    assert.equal(enoent.redactedReason, undefined)
+    assert.equal(enoent.errorMsg.includes('/home/bob'), false)
+    assert.match(enoent.errorMsg, /ENOENT/)
+
+    const eacces = sanitizeToolFailureErrorMsg('EACCES: permission denied, open /etc/shadow')
+    assert.equal(eacces.redactedReason, undefined)
+    assert.match(eacces.errorMsg, /EACCES/)
+
+    const bashExit1 = sanitizeToolFailureErrorMsg('Command failed with exit code 1\nnpm ERR! private stack')
+    assert.deepEqual(bashExit1, { errorMsg: 'tool_failed:bash_exit_code:1' })
+    assert.equal(bashExit1.errorMsg.includes('private stack'), false)
+    assert.equal(classifyToolFailureError(bashExit1.errorMsg), 'process_exit')
+
+    const bashExit127 = sanitizeToolFailureErrorMsg('exit=127\n--- stderr ---\nmissingbin')
+    assert.deepEqual(bashExit127, { errorMsg: 'tool_failed:bash_exit_code:127' })
+    assert.equal(classifyToolFailureError(bashExit127.errorMsg), 'command_not_found')
+
+    const exitZeroDump = sanitizeToolFailureErrorMsg('exit=0 arbitrary unstructured dump')
+    assert.deepEqual(exitZeroDump, {
+      errorMsg: TOOL_FAILED_REDACTED_SENTINEL,
+      redactedReason: 'unmatched_template',
+    })
+  })
+
+  test('OCV5-925: SECRET_RULES and stillLooksSecret stay strictly enforced even when sentinel keywords appear', () => {
+    const secretCases = [
+      'error: 读取任务单失败: 401 Authorization: Bearer super-secret-token-value',
+      'error: 更新任务单失败: 500 postgres://admin:s3cr3tpass@db.internal:5432/prod',
+      'File does not exist: sk-live1234567890abcdef',
+      'Command failed with exit code 1: api_key=my_ultra_secret_key_999',
+      'error: 创建任务单失败: ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890',
+      'Command failed with exit code 2: AKIAIOSFODNN7EXAMPLE',
+    ]
+    const leakedNeedles = [
+      'super-secret-token-value',
+      's3cr3tpass',
+      'db.internal',
+      'sk-live1234567890abcdef',
+      'my_ultra_secret_key_999',
+      'ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890',
+      'AKIAIOSFODNN7EXAMPLE',
+    ]
+    for (const raw of secretCases) {
+      const res = sanitizeToolFailureErrorMsg(raw)
+      assert.equal(res.redactedReason, 'secret_pattern', raw)
+      for (const needle of leakedNeedles) {
+        assert.equal(res.errorMsg.includes(needle), false, `leaked ${needle} from ${raw}`)
+      }
+    }
+
+    // High-entropy base64 blob alongside a matched keyword must still hit stillLooksSecret -> redacted_output
+    const highEntropy = `Command failed with exit code 1: ${'A'.repeat(48)}`
+    assert.deepEqual(sanitizeToolFailureErrorMsg(highEntropy), {
+      errorMsg: TOOL_FAILED_REDACTED_SENTINEL,
+      redactedReason: 'secret_pattern',
+    })
+  })
 })

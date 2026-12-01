@@ -20,7 +20,22 @@ import {
   type OcBashAction,
   type OcBashCallOutcome,
 } from './ocBashJobManager.js'
+import {
+  CONTAINER_REPO_ROOT,
+  HOST_SELFHOST_REPO_ROOT,
+  resolveContainerHostRepoPath,
+  type ContainerHostPathOptions,
+  type ContainerHostPathResolution,
+} from './containerPathGuard.js'
 import { executeViaMcpToolBroker, scrubToolBrokerEnv } from './toolBrokerClient.js'
+
+export {
+  CONTAINER_REPO_ROOT,
+  HOST_SELFHOST_REPO_ROOT,
+  resolveContainerHostRepoPath,
+  type ContainerHostPathOptions,
+  type ContainerHostPathResolution,
+}
 
 export {
   OC_BASH_HEAD_BYTES,
@@ -590,42 +605,76 @@ async function runLocalRgTool(opts: {
   return textResult(outcome.truncated || clipped.clipped ? `${body}\n[truncated]` : body)
 }
 
+type RgToolDeps = BrokerDispatchDeps & {
+  rgBin?: string | null
+  containerPathOpts?: ContainerHostPathOptions
+}
+
+async function normalizeRgToolPath(
+  toolName: 'oc_grep' | 'oc_glob',
+  rawPath: string,
+  opts?: ContainerHostPathOptions,
+): Promise<
+  | { readonly ok: true; readonly path: string; readonly hint?: string }
+  | { readonly ok: false; readonly error: ToolTextResult }
+> {
+  if (!rawPath) return { ok: true, path: '' }
+  const resolved = await resolveContainerHostRepoPath(rawPath, opts)
+  if (resolved.kind === 'error') return { ok: false, error: textResult(`${toolName}: ${resolved.message}`, true) }
+  if (resolved.kind === 'remapped') return { ok: true, path: resolved.path, hint: resolved.hint }
+  return { ok: true, path: resolved.path }
+}
+
+function attachPathHint(res: ToolTextResult, hint: string | undefined): ToolTextResult {
+  if (!hint) return res
+  const first = res.content[0]?.text ?? ''
+  return textResult(first ? `${hint}\n${first}` : hint, res.isError === true)
+}
+
 export async function handleOcGrep(
   args: unknown,
-  deps?: BrokerDispatchDeps & { rgBin?: string | null },
+  deps?: RgToolDeps,
 ): Promise<ToolTextResult> {
   const input = asRecord(args)
   const pattern = asText(input.pattern)
   if (!pattern) return textResult('oc_grep: pattern 不能为空', true)
   const maxMatches = clampInt(input.max_matches, OC_GREP_DEFAULT_MAX_MATCHES, 1, OC_GREP_MAX_MATCHES)
-  const path = asText(input.path).trim()
+  const pathNorm = await normalizeRgToolPath('oc_grep', asText(input.path).trim(), deps?.containerPathOpts)
+  if (!pathNorm.ok) return pathNorm.error
+  const path = pathNorm.path
   const glob = asText(input.glob).trim()
-  return await runLocalRgTool({
+  const effectiveInput = pathNorm.hint ? { ...input, path } : input
+  const result = await runLocalRgTool({
     toolName: 'oc_grep',
-    input,
+    input: effectiveInput,
     deps,
     maxLines: maxMatches,
     maxLineChars: OC_GREP_MAX_LINE_CHARS,
     buildArgv: (rg) => ocGrepArgv(rg, { pattern, maxMatches, ...(path ? { path } : {}), ...(glob ? { glob } : {}) }),
   })
+  return attachPathHint(result, pathNorm.hint)
 }
 
 export async function handleOcGlob(
   args: unknown,
-  deps?: BrokerDispatchDeps & { rgBin?: string | null },
+  deps?: RgToolDeps,
 ): Promise<ToolTextResult> {
   const input = asRecord(args)
   const pattern = asText(input.pattern).trim()
   if (!pattern) return textResult('oc_glob: pattern 不能为空', true)
   const maxResults = clampInt(input.max_results, OC_GLOB_DEFAULT_MAX_RESULTS, 1, OC_GLOB_MAX_RESULTS)
-  const path = asText(input.path).trim()
-  return await runLocalRgTool({
+  const pathNorm = await normalizeRgToolPath('oc_glob', asText(input.path).trim(), deps?.containerPathOpts)
+  if (!pathNorm.ok) return pathNorm.error
+  const path = pathNorm.path
+  const effectiveInput = pathNorm.hint ? { ...input, path } : input
+  const result = await runLocalRgTool({
     toolName: 'oc_glob',
-    input,
+    input: effectiveInput,
     deps,
     maxLines: maxResults,
     buildArgv: (rg) => ocGlobArgv(rg, { pattern, ...(path ? { path } : {}) }),
   })
+  return attachPathHint(result, pathNorm.hint)
 }
 
 async function listWalkEntries(rootDir: string, maxDepth: number, maxEntries: number): Promise<string[]> {

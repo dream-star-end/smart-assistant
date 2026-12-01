@@ -9,6 +9,7 @@
 // NOTE: recall/archival 工具(session_search / archival_*)有意不在此表——它们已迁到
 // 一次性 `oc-memory` CLI(持久 stdio 传输脆弱,崩溃会挂死 codex);Core `memory` 工具
 // 已彻底退役(memdir — Core 记忆改为直接文件编辑)。切勿在此回加。
+import { TASKBOARD_TICKET_PRIORITIES, TASKBOARD_TICKET_SEVERITIES, TASKBOARD_TICKET_STATUSES, TASKBOARD_TICKET_TYPES } from './taskboardEnums.js'
 
 export const TOOLS = [
   {
@@ -463,21 +464,13 @@ export const TOOLS = [
         },
         type: {
           type: 'string',
-          enum: ['bug', 'feature', 'spike', 'chore'],
-          description: 'bug 问题单 / feature 需求单 / spike 调研 / chore 杂务',
+          enum: [...TASKBOARD_TICKET_TYPES],
+          description: `必填，合法值: ${TASKBOARD_TICKET_TYPES.join(' | ')}（bug=问题单 / feature=需求单 / spike=调研 / chore=杂务；别名 task 自动归一为 chore）`,
         },
         title: { type: 'string', description: '标题' },
         body: { type: 'string', description: 'Markdown 正文(复现步骤/需求说明)' },
-        priority: {
-          type: 'string',
-          enum: ['P0', 'P1', 'P2', 'P3'],
-          description: '优先级,默认 P2',
-        },
-        severity: {
-          type: 'string',
-          enum: ['critical', 'major', 'minor', 'trivial'],
-          description: '仅 bug 有意义',
-        },
+        priority: { type: 'string', enum: [...TASKBOARD_TICKET_PRIORITIES], description: `优先级(${TASKBOARD_TICKET_PRIORITIES.join('/')})，默认 P2` },
+        severity: { type: 'string', enum: [...TASKBOARD_TICKET_SEVERITIES], description: `严重度(${TASKBOARD_TICKET_SEVERITIES.join('/')})，仅 bug 有意义` },
         labels: { type: 'array', items: { type: 'string' }, description: '标签' },
         assignee: { type: 'string', description: 'user:<id> 或 agent:<agentId>' },
       },
@@ -495,12 +488,12 @@ export const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        id: { type: 'string', description: '面板返回的 identifier 或 uuid' },
+        id: { type: 'string', description: '参数名固定为 id，填面板返回的 identifier(如 OCV5-42)或 uuid，勿传 identifier 字段' },
         expectedVersion: { type: 'number', description: '乐观锁,来自最近一次 get/create' },
         title: { type: 'string' },
         body: { type: 'string' },
-        priority: { type: 'string', enum: ['P0', 'P1', 'P2', 'P3'] },
-        severity: { type: 'string', enum: ['critical', 'major', 'minor', 'trivial'] },
+        priority: { type: 'string', enum: [...TASKBOARD_TICKET_PRIORITIES], description: `可选，合法值: ${TASKBOARD_TICKET_PRIORITIES.join(', ')}` },
+        severity: { type: 'string', enum: [...TASKBOARD_TICKET_SEVERITIES], description: `可选，合法值: ${TASKBOARD_TICKET_SEVERITIES.join(', ')}` },
         labels: { type: 'array', items: { type: 'string' } },
         assignee: { type: 'string' },
         blockedReason: { type: 'string' },
@@ -536,12 +529,9 @@ export const TOOLS = [
       type: 'object',
       properties: {
         projectId: { type: 'string', description: '项目 uuid 或 key' },
-        status: {
-          type: 'string',
-          description: '单个或逗号分隔: backlog,ready,running,waiting_human,blocked,done,canceled',
-        },
-        type: { type: 'string', description: 'bug/feature/spike/chore,可逗号分隔' },
-        priority: { type: 'string', enum: ['P0', 'P1', 'P2', 'P3'] },
+        status: { type: 'string', description: `单个或逗号分隔，合法值: ${TASKBOARD_TICKET_STATUSES.join(', ')}（别名 in_progress/in-progress/wip 自动归一为 running，cancelled 归一为 canceled）` },
+        type: { type: 'string', description: `单个或逗号分隔，合法值: ${TASKBOARD_TICKET_TYPES.join(', ')}（别名 task 自动归一为 chore）` },
+        priority: { type: 'string', enum: [...TASKBOARD_TICKET_PRIORITIES], description: `可选，合法值: ${TASKBOARD_TICKET_PRIORITIES.join(', ')}` },
         assignee: { type: 'string' },
         q: { type: 'string', description: '模糊搜 title / identifier / body' },
         limit: { type: 'number' },
@@ -738,7 +728,7 @@ export const TOOLS = [
       type: 'object',
       properties: {
         pattern: { type: 'string', description: '搜索模式(rg 正则)' },
-        path: { type: 'string', description: '文件或目录;不填则用当前目录' },
+        path: { type: 'string', description: '文件或目录;不填则用当前目录(容器内仓库路径为 /opt/openclaude，非宿主机 /opt/openclaude/openclaude-v5-selfhost)' },
         glob: { type: 'string', description: '可选 glob,例如 *.ts' },
         max_matches: {
           type: 'number',
@@ -761,7 +751,7 @@ export const TOOLS = [
       type: 'object',
       properties: {
         pattern: { type: 'string', description: '文件名 glob,例如 **/*.ts' },
-        path: { type: 'string', description: '搜索目录;不填则用当前目录' },
+        path: { type: 'string', description: '搜索目录;不填则用当前目录(容器内仓库路径为 /opt/openclaude，非宿主机 /opt/openclaude/openclaude-v5-selfhost)' },
         max_results: {
           type: 'number',
           minimum: 1,
