@@ -199,6 +199,45 @@ describe('ccb-baseline skills ↔ manifest', () => {
     assert.match(body, /oc-site publish/)
     assert.match(body, /service_role/)
     assert.match(body, /ROW LEVEL SECURITY/i)
+    assert.match(body, /site-design-craft/)
+  })
+
+  it('ships site-design-craft with DESIGN.md contract, 6 archetypes, China zero-Google-Fonts rule, and oc-browser dual-viewport QA (OCV5-960)', () => {
+    assert.ok((V3_CCB_BASELINE_SKILL_NAMES as readonly string[]).includes('site-design-craft'))
+    const craftDir = join(skillsDir, 'site-design-craft')
+    assert.equal(existsSync(join(craftDir, 'assets')), false, 'top-level assets/ dir is forbidden in baseline skills')
+    const body = readFileSync(join(craftDir, 'SKILL.md'), 'utf8')
+    assert.match(body, /name:\s*site-design-craft/)
+    assert.match(body, /DESIGN\.md/)
+    assert.match(body, /oc-browser/)
+    assert.match(body, /1440×900/)
+    assert.match(body, /390×844/)
+    assert.match(body, /严禁外链\s*`fonts\.googleapis\.com`/)
+    assert.match(body, /不依赖、不硬绑 Google Stitch/)
+    assert.doesNotMatch(body, /<link[^>]+fonts\.googleapis\.com/i)
+
+    for (const refName of [
+      'archetypes.md',
+      'design-md-template.md',
+      'anti-slop-checklist.md',
+      'cn-fonts-and-stitch.md',
+    ]) {
+      const refPath = join(craftDir, 'references', refName)
+      assert.ok(existsSync(refPath), `site-design-craft missing references/${refName}`)
+      const refBody = readFileSync(refPath, 'utf8')
+      assert.doesNotMatch(refBody, /<link[^>]+fonts\.googleapis\.com/i)
+    }
+    const archetypes = readFileSync(join(craftDir, 'references', 'archetypes.md'), 'utf8')
+    for (const title of [
+      'Warm Editorial Atelier',
+      'Swiss Precision Grid',
+      'Obsidian Instrument Panel',
+      'Museum Monograph',
+      'Tactile Paper Utility',
+      'Botanical / Craft Commerce',
+    ]) {
+      assert.ok(archetypes.includes(title), `archetypes.md missing ${title}`)
+    }
   })
 
   it('locks OCV5-878 research paper QA loop contracts across baseline and codex skills', () => {
