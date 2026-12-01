@@ -32,7 +32,7 @@ import {
 } from './modelFamilyClassifier.js'
 
 const DIGEST_RE = /^(sha256|hmac-sha256):([0-9a-f]{64})$/
-const PLACEHOLDER_ID_RE =
+export const PLACEHOLDER_ID_RE =
   /(?:^|[:/_\s-])(?:dry[-_]?run|example|mock|sample|placeholder|fake|stub|dummy)(?:$|[:/_\s-])/i
 const DRY_RUN_CMD_RE = /(?:^|\s)--dry-run(?:\s|$)/
 
@@ -91,7 +91,7 @@ export function signArchStewardReceipt(
   return { ...unsigned, receiptDigest: computeArchStewardReceiptDigest(unsigned, hmacKey) }
 }
 
-function safeEqualStrings(a: string, b: string): boolean {
+export function safeEqualStrings(a: string, b: string): boolean {
   const bufA = Buffer.from(a, 'utf8')
   const bufB = Buffer.from(b, 'utf8')
   return bufA.length === bufB.length && timingSafeEqual(bufA, bufB)

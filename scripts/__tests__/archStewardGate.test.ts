@@ -1075,6 +1075,8 @@ describe('Gate engine & CLI end-to-end: check-cross-family-audit.ts --enforce-co
         'gpt-6.2-sol',
         '--channel',
         'command',
+        '--review-chain',
+        'test:gate-b3-approve',
         '--out',
         approveOut,
         '--publish-github-status',
@@ -1086,6 +1088,7 @@ describe('Gate engine & CLI end-to-end: check-cross-family-audit.ts --enforce-co
         encoding: 'utf8',
         env: {
           ...process.env,
+          OC_STEWARD_RECEIPT_DIR: path.join(extDir, 'auth-receipts'),
           PATH: `${fakeGhBin}:${process.env.PATH ?? ''}`,
           OC_STEWARD_REVIEW_CMD: `cat >/dev/null; printf '%s' '${approvePayload}'`,
         },
@@ -1138,6 +1141,8 @@ describe('Gate engine & CLI end-to-end: check-cross-family-audit.ts --enforce-co
         'gpt-6.2-sol',
         '--channel',
         'command',
+        '--review-chain',
+        'test:gate-b3-veto',
         '--out',
         vetoOut,
         '--publish-github-status',
@@ -1149,6 +1154,7 @@ describe('Gate engine & CLI end-to-end: check-cross-family-audit.ts --enforce-co
         encoding: 'utf8',
         env: {
           ...process.env,
+          OC_STEWARD_RECEIPT_DIR: path.join(extDir, 'auth-receipts-veto'),
           PATH: `${fakeGhBin}:${process.env.PATH ?? ''}`,
           OC_STEWARD_REVIEW_CMD: `cat >/dev/null; printf '%s' '${vetoPayload}'`,
         },
@@ -1716,7 +1722,13 @@ describe('Host .hmac-key single-source resolution & arch-steward-review.sh parit
     const fakeCmd = `node -e 'process.stdout.write(process.argv[1])' '${approvePayload}'`
     const baseEnv = Object.fromEntries(
       Object.entries(process.env).filter(
-        ([k]) => k !== 'OC_STEWARD_HMAC_KEY' && k !== 'OC_STEWARD_RECEIPT_DIR',
+        ([k]) =>
+          k !== 'OC_STEWARD_HMAC_KEY' &&
+          k !== 'OC_STEWARD_RECEIPT_DIR' &&
+          k !== 'OC_STEWARD_REVIEW_CHAIN' &&
+          k !== 'OC_STEWARD_PR_NUMBER' &&
+          k !== 'GITHUB_REF' &&
+          k !== 'GITHUB_HEAD_REF',
       ),
     )
     const cleanEnv: NodeJS.ProcessEnv = {
@@ -1741,6 +1753,8 @@ describe('Host .hmac-key single-source resolution & arch-steward-review.sh parit
         'gpt-6.2-astra',
         '--channel',
         'command',
+        '--review-chain',
+        'test:gate-b1-hmac',
         '--unsafe-test-skip-owner',
       ],
       { env: cleanEnv, encoding: 'utf8' },
@@ -1826,6 +1840,8 @@ describe('Host .hmac-key single-source resolution & arch-steward-review.sh parit
         'gpt-6.2-astra',
         '--channel',
         'command',
+        '--review-chain',
+        'test:gate-b1-alias',
         '--unsafe-test-skip-owner',
       ],
       { env: { ...cleanEnv, OC_STEWARD_RECEIPT_DIR: hostAlias }, encoding: 'utf8' },
@@ -1871,6 +1887,8 @@ describe('Host .hmac-key single-source resolution & arch-steward-review.sh parit
         'gpt-6.2-astra',
         '--channel',
         'command',
+        '--review-chain',
+        'test:gate-b1-ext',
         '--unsafe-test-skip-owner',
       ],
       { env: { ...cleanEnv, OC_STEWARD_RECEIPT_DIR: extReceiptDir }, encoding: 'utf8' },

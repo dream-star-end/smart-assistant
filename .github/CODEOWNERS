@@ -44,10 +44,14 @@ scripts/check-architecture.ts                           @dream-star-end
 scripts/lib/archMapUpgrades.ts                          @dream-star-end
 scripts/check-release-gate-parity.ts                    @dream-star-end
 scripts/check-cross-family-audit.ts                     @dream-star-end
+scripts/arch-steward-review.sh                          @dream-star-end
 scripts/lib/archStewardContract.ts                      @dream-star-end
 scripts/lib/archStewardGitDiff.ts                       @dream-star-end
 scripts/lib/archStewardReceipt.ts                       @dream-star-end
+scripts/lib/archStewardChain.ts                         @dream-star-end
+scripts/lib/archStewardIncremental.ts                   @dream-star-end
 scripts/lib/archStewardTypes.ts                         @dream-star-end
+scripts/lib/lineage.ts                                  @dream-star-end
 scripts/lib/modelFamilyClassifier.ts                    @dream-star-end
 scripts/check-debt-ttl.ts                               @dream-star-end
 scripts/lib/debtTtlCommitGuard.ts                       @dream-star-end
