@@ -332,6 +332,7 @@ const OC_SURFACES: Record<string, Record<string, Probe>> = {
     'db-inspect': scriptProbe('oc-site.py', ['db-inspect', '--help'], { code: 0, stdout: /--table/ }),
     'db-sql': scriptProbe('oc-site.py', ['db-sql', '--help'], { code: 0, stdout: /--params-json/ }),
     delete: scriptProbe('oc-site.py', ['delete', '--help'], { code: 0, stdout: /slug/ }),
+    audit: scriptProbe('oc-site.py', ['audit', '--help'], { code: 0, stdout: /--strict/ }),
     dev: scriptProbe('oc-site.py', ['dev', '--help'], { code: 0, stdout: /--port/ }),
     logs: scriptProbe('oc-site.py', ['logs', '--help'], { code: 0, stdout: /--limit/ }),
     'db-backup': scriptProbe('oc-site.py', ['db-backup', '--help'], { code: 0, stdout: /--out/ }),

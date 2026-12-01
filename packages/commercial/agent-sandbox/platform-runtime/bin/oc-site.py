@@ -108,6 +108,14 @@ def _ext():
     return oc_site_ext
 
 
+def _audit():
+    ep = str(SELF_ROOT / "entrypoint")
+    if ep not in sys.path:
+        sys.path.insert(0, ep)
+    import oc_site_audit
+    return oc_site_audit
+
+
 def call_raw(method: str, path: str, *, timeout: int = 90, accept: str = "application/x-oc-site-bundle, application/json", max_bytes: int | None = None, sink=None) -> tuple[bytes, dict[str, str]]:
     base, token = auth()
     limit = MAX_TOTAL_BYTES + 4 * 1024 * 1024 if max_bytes is None else max_bytes
@@ -371,6 +379,22 @@ def write_site_state(target_dir: Path, payload: dict) -> None:
 
 def cmd_publish(ns: argparse.Namespace) -> int:
     target_path = Path(ns.path).expanduser()
+    try:
+        audit_warnings = _audit().collect_publish_high_risk_warnings(
+            ns.path,
+            ns.api,
+            no_api=bool(getattr(ns, "no_api", False)),
+            source_dir=getattr(ns, "source_dir", None),
+        )
+        for item in audit_warnings:
+            code = item.get("code", "AUDIT_WARN")
+            rel_file = item.get("file") or "."
+            message = item.get("message", "")
+            hint = item.get("hint", "")
+            suffix = f" — {hint}" if hint else ""
+            print(f"[oc-site audit warn] {code} ({rel_file}): {message}{suffix}", file=sys.stderr)
+    except Exception:
+        pass
     gzipped, _, _ = collect_bundle(ns.path, ns.api, no_api=bool(getattr(ns, "no_api", False)), source_dir=getattr(ns, "source_dir", None))
     meta: dict = {}
     if ns.slug:
@@ -702,6 +726,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_del = subparsers.add_parser("delete", help="Delete a published site permanently")
     p_del.add_argument("slug", help="Site subdomain slug")
 
+    p_audit = subparsers.add_parser("audit", help="Run offline pre-publish static audit on a site directory or HTML file")
+    p_audit.add_argument("path", nargs="?", default=".", help="Directory containing index.html or a single .html file (default: .)")
+    p_audit.add_argument("--api", help="Optional .mjs/.ts/.js API handler path")
+    p_audit.add_argument("--no-api", dest="no_api", action="store_true", help="Audit static assets only; ignore server API handlers")
+    p_audit.add_argument("--source-dir", dest="source_dir", help="Explicit project source directory for DESIGN.md check")
+    p_audit.add_argument("--strict", action="store_true", help="Fail with exit code 1 on warnings as well as errors")
+    p_audit.add_argument("--json", dest="as_json", action="store_true", default=True, help="Output JSON report to stdout (default)")
+
     p_dev = subparsers.add_parser("dev", help="Start local fullstack simulator on http://127.0.0.1:8787")
     p_dev.add_argument("path", nargs="?", default=".", help="Directory or single HTML file (default: .)")
     p_dev.add_argument("--port", type=int, default=8787, help="Local port (default: 8787)")
@@ -750,6 +782,8 @@ def main(argv: list[str] | None = None) -> int:
         fn = dispatch.get(ns.command)
         if fn:
             return fn(ns)
+        if ns.command == "audit":
+            return _audit().run_audit_command(ns)
         if ns.command == "dev":
             return _ext().run_dev_command(SELF_ROOT, ns)
         if ns.command in ("logs", "db-backup", "cron"):

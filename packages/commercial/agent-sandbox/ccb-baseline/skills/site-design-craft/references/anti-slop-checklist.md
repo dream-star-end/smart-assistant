@@ -21,15 +21,36 @@
 
 ---
 
-## 3. `oc-browser` 双视口真截图自检命令（发布前必跑）
+## 3. 发布前自动化 QA 与 `oc-browser` 双视口真截图自检
 
-先启动本地预览（`oc-site dev ./dist --port 8787` 或 `npx vite preview --port 4173 --strictPort`），再执行：
+### 3.1 优先使用一体化自动化脚本（推荐）
+
+发布前先跑离线快检，再一键运行 `scripts/site_visual_qa.py`（自动启停本地服务、非破坏性管理标签页、采集桌面 `1440×900` 与移动 `390×844` DOM/控制台/网络指标并落盘 PNG）：
 
 ```bash
+# 1) <200ms 离线静态预检
+oc-site audit ./dist
+
+# 2) 双视口真视觉 QA（自动输出 desktop-1440x900.png 与 mobile-390x844.png）
+python3 /run/oc/claude-config/skills/site-design-craft/scripts/site_visual_qa.py ./dist --slug my-site
+# 若为全栈项目，补充 --api ./server/api.ts；若已自启本地预览，可直接传 --url http://127.0.0.1:8787
+```
+
+### 3.2 手动 `oc-browser` 双视口等价命令（调试参考）
+
+如需手动复现某页面状态，先启动本地预览（`oc-site dev ./dist --port 8787` 或 `npx vite preview --port 4173 --strictPort`）。
+
+> **非破坏性标签页习惯**：先执行 `oc-browser tab-list` 检查是否已有活跃会话。若已有会话，使用 `oc-browser tab-new <url>` 开独立 QA 标签页，检查完成后**仅关闭自己新建的标签页**（`oc-browser tab-close <idx>`）并 `oc-browser tab-select <原idx>` 切回，**切勿对已有用户会话执行 `oc-browser close`** 以免误关用户登录态！仅当原本无存活会话、由本轮通过 `OPENCLAUDE_BROWSER_OPEN_IF_IDLE=1 oc-browser open <url>` 独占新建会话时，才在收尾时执行 `oc-browser close`。
+
+```bash
+# 0) 探测会话并打开预览页（已有会话用 tab-new，空闲时用 OPENCLAUDE_BROWSER_OPEN_IF_IDLE=1 open）
+oc-browser tab-list
+# 若已有会话：oc-browser tab-new http://127.0.0.1:8787
+# 若无会话：OPENCLAUDE_BROWSER_OPEN_IF_IDLE=1 oc-browser open http://127.0.0.1:8787
+
 # 1) 桌面端 1440×900 视口检查与截图
-oc-browser open http://127.0.0.1:8787
-oc-browser viewport 1440 900
-oc-browser eval "JSON.stringify({
+oc-browser resize 1440 900
+oc-browser eval "() => JSON.stringify({
   overflowX: document.documentElement.scrollWidth > window.innerWidth,
   scrollW: document.documentElement.scrollWidth,
   innerW: window.innerWidth,
@@ -37,23 +58,28 @@ oc-browser eval "JSON.stringify({
   brokenImgs: [...document.images].filter(i => !i.complete || i.naturalWidth === 0).map(i => i.src),
   googleFontsLinks: [...document.querySelectorAll('link[href]')].map(l => l.href).filter(h => /fonts\.g(oogleapis|static)\.com/i.test(h))
 })"
-oc-browser screenshot /tmp/site-qa-desktop.png
+oc-browser screenshot --filename=/home/agent/.openclaude/generated/site-qa-desktop.png
 
 # 2) 移动端 390×844 视口检查与截图
-oc-browser viewport 390 844
-oc-browser eval "JSON.stringify({
+oc-browser resize 390 844
+oc-browser eval "() => JSON.stringify({
   overflowX: document.documentElement.scrollWidth > window.innerWidth,
   scrollW: document.documentElement.scrollWidth,
   innerW: window.innerWidth
 })"
-oc-browser screenshot /tmp/site-qa-mobile.png
-oc-browser close
+oc-browser screenshot --filename=/home/agent/.openclaude/generated/site-qa-mobile.png
+
+# 3) 查看控制台报错与网络请求
+oc-browser console error
+oc-browser requests
+
+# 4) 清理：已有会话仅 tab-close 刚才新建的 QA 标签页；独占新建会话才执行 oc-browser close
 ```
 
 ### 自检放行标准（全部满足才执行 `oc-site publish`）
-1. **结构零故障**：`overflowX === false`（桌面 & 移动双端）、`brokenImgs.length === 0`、`googleFontsLinks.length === 0`、无未捕获控制台报错。
-2. **肉眼读图核验**：用 `read_file` 查看 `/tmp/site-qa-desktop.png` 与 `/tmp/site-qa-mobile.png`，确认：
+1. **确定性硬门槛 40/40（详见 `references/qa-rubric.md`）**：`overflowX === false`（桌面 & 移动双端）、`brokenImgs.length === 0`、`googleFontsLinks.length === 0`、无未捕获控制台报错与 4xx/5xx 资源请求、移动端主按钮触控靶 `≥ 44×44px`、`oc-site audit` 零 error。
+2. **肉眼读图核验（总分 ≥ 85/100）**：用 `read_file` 查看 `desktop-1440x900.png` 与 `mobile-390x844.png`（或手动生成的 `/home/agent/.openclaude/generated/site-qa-desktop.png` 与 `site-qa-mobile.png`），确认：
    - 首屏 3 秒内看懂网站用途且主操作清晰可达；
    - 中英文排版与粗细层次自然、对比度清晰、无错位/重叠/文字截断；
    - 视觉气质贴合 `DESIGN.md` 选定原型，无上述第一/二代 AI 味痕迹。
-3. 若任一项不达标，修改样式或布局后重新构建并复拍，直到双视口全部干净通过。
+3. **最多 2 轮有界自纠**：若任一项不达标，按扣分点修改样式或布局后重新构建并复跑验证（最多 2 轮）；若因浏览器人工接管降级为 `static_fallback`，交付时诚实标注已检项与未检项。

@@ -44,13 +44,27 @@ priority: 12
   - 禁用第一代 AI 味（发光模糊光球、炫彩渐变大标题、无因果漂浮卡片、满屏霓虹紫蓝）；
   - 禁用第二代 AI 味（全站 `rounded-2xl` 枕头圆角 Bento 墙、塑料高光渐变按钮、卡片套卡片、暗色反白刺眼 Tooltip）。
 
-### Step 4：发布前用 `oc-browser` 双视口真截图自检（强制闭环）
-- 构建完成后，先在本地起服务（`oc-site dev ./dist --port 8787` 或 `npx vite preview --port 4173`），用 `oc-browser` 真实打开并同时检查 **桌面 `1440×900`** 与 **移动 `390×844`** 两个视口（具体命令见 `references/anti-slop-checklist.md`）：
-  1. 零横向溢出（`document.documentElement.scrollWidth <= window.innerWidth`）；
-  2. 首屏焦点明确、标题与主 CTA 在首屏完整可见、无文字截断或元素重叠；
-  3. 控制台零未捕获 JS 报错、无挂死的外链字体/图片 404；
-  4. 移动端主按钮触控热区 `≥ 44×44px`，无按钮挤出视口；
-  5. 对照 `references/anti-slop-checklist.md` 过一遍视觉观感，发现问题立刻修完重拍再发。
+### Step 4：发布前自动化预检 + 双视口真视觉 QA（强制闭环）
+构建完成后，按「静态快检 → 真视觉双视口脚本 → 肉眼审图有界自纠」三步闭合后再发布：
+
+1. **`<200ms` 离线静态预检（`oc-site audit`）**：
+   ```bash
+   oc-site audit ./dist          # 全栈站可附加 --api ./server/api.ts；严格模式加 --strict
+   ```
+   立即拦截打包超限、墙外字体外链、密钥/`localhost` 泄漏、缺失 `viewport`/`title`、`font-synthesis-weight: none` 与占位符文案。
+2. **双视口真视觉 QA 脚本（`scripts/site_visual_qa.py`）**：
+   ```bash
+   python3 /run/oc/claude-config/skills/site-design-craft/scripts/site_visual_qa.py ./dist --slug <slug>
+   # 全栈站可传 --api ./server/api.ts；若已手动启动本地预览可改传 --url http://127.0.0.1:8787
+   ```
+   脚本会起停临时本地服务并非破坏性调用 `oc-browser`（保护已有用户登录标签页），同步检查 **桌面 `1440×900`** 与 **移动 `390×844`** 两个视口并落盘 `desktop-1440x900.png` 与 `mobile-390x844.png`（手动 `oc-browser` 等价命令见 `references/anti-slop-checklist.md`）：
+   - 零横向溢出（`document.documentElement.scrollWidth <= window.innerWidth`）；
+   - 首屏焦点明确、标题与主 CTA 在首屏完整可见、无破图、无文字截断或元素重叠；
+   - 控制台零未捕获 JS 报错、无 4xx/5xx 或墙外字体请求；
+   - 移动端主按钮触控热区 `≥ 44×44px`，无按钮挤出视口。
+3. **`read_file` 亲眼审图 + 最多 2 轮有界自纠**：
+   - 必须用 `read_file` 打开脚本输出的 `desktop-1440x900.png` 与 `mobile-390x844.png`，对照 `references/qa-rubric.md`（100 分制：硬门槛 `40/40` 且总分 `≥ 85` 放行）与 `references/anti-slop-checklist.md` 核查真实观感；
+   - 发现问题后按「改源码 → 重新构建 → 重跑 `oc-site audit` & `site_visual_qa.py` → 复看截图」执行**最多 2 轮**自纠；若环境处于人工接管态导致脚本降级为 `static_fallback`，交付时诚实标注已检与未检项，绝不伪造已审图。
 
 ### Step 5：无缝交接 `oc-site publish`
 - 视觉与交互自检通过后，按 `skill_view("site-publishing")` 执行 `oc-site publish` 发布上线，并在交付回复中附上真实线上链接与关键设计要点说明。
@@ -64,9 +78,12 @@ priority: 12
 
 ---
 
-## 3. 参考资料索引（按需加载）
+## 3. 参考资料与脚本索引（按需加载）
 
 - `references/archetypes.md` — 6 套设计师级审美原型与完整 CSS Token 配方
 - `references/design-md-template.md` — 项目级 `DESIGN.md` 契约模板（编码前先落盘）
 - `references/anti-slop-checklist.md` — 双代反 AI 味红线清单与 `oc-browser` 双视口视觉自检命令
 - `references/cn-fonts-and-stitch.md` — 国内零墙外白屏字体栈、本地 `@fontsource` 打包与可选 Stitch 桥接细则
+- `references/qa-rubric.md` — 100 分制建站视觉与工程质量评测标准（40 分硬门槛 + 60 分审美 6 维 + 2 轮有界自纠协议）
+- `scripts/site_visual_qa.py` — 发布前自动化双视口真视觉 QA 脚本（离线静态审计 + `oc-browser` 双视口 DOM/控制台/截图采集）
+- `evals/evals.json` — 3 类真实建站基准评测用例（品牌着陆页 / 交互计算工具 / 全栈协作应用）

@@ -196,17 +196,21 @@ describe('ccb-baseline skills ↔ manifest', () => {
   it('ships site-publishing skill calling oc-site and covering Supabase RLS safety', () => {
     assert.ok((V3_CCB_BASELINE_SKILL_NAMES as readonly string[]).includes('site-publishing'))
     const body = readFileSync(join(skillsDir, 'site-publishing', 'SKILL.md'), 'utf8')
+    assert.ok(body.split('\n').length < 350, 'site-publishing/SKILL.md should stay under 350 lines')
     assert.match(body, /oc-site publish/)
+    assert.match(body, /oc-site audit/)
+    assert.match(body, /site_visual_qa\.py/)
     assert.match(body, /service_role/)
     assert.match(body, /ROW LEVEL SECURITY/i)
     assert.match(body, /site-design-craft/)
   })
 
-  it('ships site-design-craft with DESIGN.md contract, 6 archetypes, China zero-Google-Fonts rule, and oc-browser dual-viewport QA (OCV5-960)', () => {
+  it('ships site-design-craft with DESIGN.md contract, 6 archetypes, China zero-Google-Fonts rule, QA rubric, evals, and dual-viewport QA (OCV5-960 / OCV5-973)', () => {
     assert.ok((V3_CCB_BASELINE_SKILL_NAMES as readonly string[]).includes('site-design-craft'))
     const craftDir = join(skillsDir, 'site-design-craft')
     assert.equal(existsSync(join(craftDir, 'assets')), false, 'top-level assets/ dir is forbidden in baseline skills')
     const body = readFileSync(join(craftDir, 'SKILL.md'), 'utf8')
+    assert.ok(body.split('\n').length < 260, 'site-design-craft/SKILL.md should stay a concise navigation page (<260 lines)')
     assert.match(body, /name:\s*site-design-craft/)
     assert.match(body, /DESIGN\.md/)
     assert.match(body, /oc-browser/)
@@ -214,19 +218,53 @@ describe('ccb-baseline skills ↔ manifest', () => {
     assert.match(body, /390×844/)
     assert.match(body, /严禁外链\s*`fonts\.googleapis\.com`/)
     assert.match(body, /不依赖、不硬绑 Google Stitch/)
+    assert.match(body, /oc-site audit/)
+    assert.match(body, /site_visual_qa\.py/)
+    assert.match(body, /qa-rubric\.md/)
     assert.doesNotMatch(body, /<link[^>]+fonts\.googleapis\.com/i)
+
+    assert.ok(
+      existsSync(join(craftDir, 'scripts', 'site_visual_qa.py')),
+      'site-design-craft missing scripts/site_visual_qa.py',
+    )
 
     for (const refName of [
       'archetypes.md',
       'design-md-template.md',
       'anti-slop-checklist.md',
       'cn-fonts-and-stitch.md',
+      'qa-rubric.md',
     ]) {
       const refPath = join(craftDir, 'references', refName)
       assert.ok(existsSync(refPath), `site-design-craft missing references/${refName}`)
       const refBody = readFileSync(refPath, 'utf8')
       assert.doesNotMatch(refBody, /<link[^>]+fonts\.googleapis\.com/i)
     }
+
+    const checklist = readFileSync(join(craftDir, 'references', 'anti-slop-checklist.md'), 'utf8')
+    assert.match(checklist, /oc-browser resize/)
+    assert.match(checklist, /--filename=/)
+    assert.doesNotMatch(checklist, /oc-browser viewport/)
+
+    const evalsPath = join(craftDir, 'evals', 'evals.json')
+    assert.ok(existsSync(evalsPath), 'site-design-craft missing evals/evals.json')
+    const evalsRaw = readFileSync(evalsPath, 'utf8')
+    assert.doesNotMatch(evalsRaw, /<link[^>]+fonts\.googleapis\.com/i)
+    const parsedEvals = parseSkillEvalsJson(evalsRaw)
+    assert.ok(
+      parsedEvals.ok,
+      `site-design-craft evals.json invalid: ${parsedEvals.ok ? '' : parsedEvals.errors.join('; ')}`,
+    )
+    if (parsedEvals.ok) {
+      assert.deepEqual(
+        parsedEvals.file.cases.map((c) => c.id),
+        ['podcast-tool-landing', 'llm-kv-cache-calculator', 'team-topic-voting-board'],
+      )
+      for (const c of parsedEvals.file.cases) {
+        assert.equal(c.assertions.length, 5, `case ${c.id} should have 5 assertions`)
+      }
+    }
+
     const archetypes = readFileSync(join(craftDir, 'references', 'archetypes.md'), 'utf8')
     for (const title of [
       'Warm Editorial Atelier',

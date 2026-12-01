@@ -909,3 +909,261 @@ print("PY_STREAM_CHECK_OK")
     assert.match(pyCheck.stdout, /PY_STREAM_CHECK_OK/)
   })
 })
+
+describe('oc-site audit offline pre-check & publish high-risk stderr warnings', () => {
+  it('passes clean directory and single HTML file in <200ms, ignores comments/.env/symlinks, and emits info-only MISSING_DESIGN_MD', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'oc-audit-clean-'))
+    cleanups.push(() => rmSync(workDir, { recursive: true, force: true }))
+
+    const projRoot = join(workDir, 'clean-project')
+    const distDir = join(projRoot, 'dist')
+    mkdirSync(join(distDir, 'assets'), { recursive: true })
+    writeFileSync(join(projRoot, 'package.json'), JSON.stringify({ name: 'clean-project' }))
+    writeFileSync(join(projRoot, 'DESIGN.md'), '# Design System\n\nMinimal editorial palette.\n')
+    writeFileSync(
+      join(distDir, 'index.html'),
+      `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>清风茶社 — 手作茶饮</title>
+  <link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+  <!-- dev preview comment: http://localhost:5173 -->
+  <main><h1>清风茶社</h1><p>选用高山乌龙与手工冷萃工艺。</p></main>
+  <script src="/assets/app.js"></script>
+</body>
+</html>`,
+    )
+    writeFileSync(
+      join(distDir, 'assets', 'app.css'),
+      `/* http://127.0.0.1:8787 font-synthesis-weight: none */
+body { font-family: system-ui, -apple-system, sans-serif; color: #1c1917; }`,
+    )
+    // Include commented localhost URL + Supabase anon JWT (public by design) to verify zero false positives
+    const anonPayload = Buffer.from(JSON.stringify({ iss: 'supabase', role: 'anon' })).toString('base64url')
+    const anonJwt = `eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.${anonPayload}.signature123456`
+    writeFileSync(
+      join(distDir, 'assets', 'app.js'),
+      `// local dev endpoint: http://localhost:8787/api/items
+/* fallback http://127.0.0.1:3000 */
+const SUPABASE_ANON_KEY = "${anonJwt}";
+const note = "Our service role in customer care is clear and direct.";
+fetch('/api/menu').then((r) => r.json());
+`,
+    )
+    // Secret .env and symlinked file must be skipped safely during audit traversal
+    writeFileSync(join(distDir, '.env'), 'ANTHROPIC_API_KEY=sk-ant-api03-secretvalue1234567890abcdef')
+    const outsideSecret = join(workDir, 'outside.js')
+    writeFileSync(outsideSecret, 'const leaked = "sk-proj-outside1234567890abcdef";\n')
+    symlinkSync(outsideSecret, join(distDir, 'linked.js'))
+
+    const cleanRes = await runOcSiteCli(['audit', distDir, '--json'], {})
+    assert.equal(cleanRes.status, 0, cleanRes.stderr)
+    const cleanJson = JSON.parse(cleanRes.stdout) as {
+      ok: boolean
+      sourceDir: string | null
+      durationMs: number
+      stats: { fileCount: number; totalBytes: number; maxFileBytes: number }
+      counts: { error: number; warn: number; info: number }
+      findings: Array<{ severity: string; code: string; file: string; message: string; hint: string }>
+    }
+    assert.equal(cleanJson.ok, true)
+    assert.equal(cleanJson.sourceDir, projRoot)
+    assert.ok(cleanJson.durationMs < 200, `expected <200ms audit, got ${cleanJson.durationMs}ms`)
+    assert.equal(cleanJson.stats.fileCount, 3)
+    assert.deepEqual(cleanJson.counts, { error: 0, warn: 0, info: 0 })
+    assert.deepEqual(cleanJson.findings, [])
+
+    // Without DESIGN.md, audit emits gentle MISSING_DESIGN_MD info and still exits 0 even with --strict
+    rmSync(join(projRoot, 'DESIGN.md'))
+    const noDesignRes = await runOcSiteCli(['audit', distDir, '--strict'], {})
+    assert.equal(noDesignRes.status, 0, noDesignRes.stderr)
+    const noDesignJson = JSON.parse(noDesignRes.stdout) as typeof cleanJson
+    assert.equal(noDesignJson.ok, true)
+    assert.deepEqual(noDesignJson.counts, { error: 0, warn: 0, info: 1 })
+    assert.equal(noDesignJson.findings[0]?.code, 'MISSING_DESIGN_MD')
+    assert.equal(noDesignJson.findings[0]?.severity, 'info')
+
+    // Single HTML file support
+    const singleHtml = join(workDir, 'landing.html')
+    writeFileSync(
+      singleHtml,
+      '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>单页展示</title></head><body><h1>欢迎</h1></body></html>',
+    )
+    const singleRes = await runOcSiteCli(['audit', singleHtml], {})
+    assert.equal(singleRes.status, 0, singleRes.stderr)
+    const singleJson = JSON.parse(singleRes.stdout) as typeof cleanJson
+    assert.equal(singleJson.ok, true)
+    assert.equal(singleJson.stats.fileCount, 1)
+    assert.equal(singleJson.counts.error, 0)
+    assert.equal(singleJson.counts.warn, 0)
+  })
+
+  it('detects all problematic audit rules, supports --strict, and handles missing index.html', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'oc-audit-bad-'))
+    cleanups.push(() => rmSync(workDir, { recursive: true, force: true }))
+
+    const badDir = join(workDir, 'bad-site')
+    mkdirSync(join(badDir, 'assets'), { recursive: true })
+    writeFileSync(
+      join(badDir, 'index.html'),
+      `<!doctype html>
+<html>
+<head>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;700&display=swap" rel="stylesheet">
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body>
+  <h1 class="bg-clip-text text-transparent">Acme Corp — Lorem ipsum dolor sit amet</h1>
+  <p>Contact John Doe for details.</p>
+  <script src="/assets/app.js"></script>
+</body>
+</html>`,
+    )
+    writeFileSync(
+      join(badDir, 'assets', 'style.css'),
+      `body { font-synthesis-weight: none; }
+.orb { filter: blur(96px); }
+.hero-title { background-clip: text; }
+`,
+    )
+    const serviceRolePayload = Buffer.from(JSON.stringify({ iss: 'supabase', role: 'service_role' })).toString('base64url')
+    const serviceRoleJwt = `eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.${serviceRolePayload}.sig987654321`
+    const fakeAnthropicKey = 'sk-ant-api03-1234567890abcdef123456'
+    writeFileSync(
+      join(badDir, 'assets', 'app.js'),
+      `const API_KEY = "${fakeAnthropicKey}";
+const DB_URL = "postgresql://admin:pass@db.internal:5432/prod";
+const SR_TOKEN = "${serviceRoleJwt}";
+fetch("http://localhost:8787/api/orders");
+`,
+    )
+
+    const badRes = await runOcSiteCli(['audit', badDir], {})
+    assert.equal(badRes.status, 1)
+    const badJson = JSON.parse(badRes.stdout) as {
+      ok: boolean
+      counts: { error: number; warn: number; info: number }
+      findings: Array<{ severity: string; code: string; file: string; message: string; hint: string }>
+    }
+    assert.equal(badJson.ok, false)
+    assert.ok(badJson.counts.error >= 2)
+    assert.ok(badJson.counts.warn >= 5)
+    assert.ok(badJson.counts.info >= 1)
+
+    const codes = new Set(badJson.findings.map((f) => f.code))
+    assert.ok(codes.has('EXTERNAL_FONT_CDN'), 'must detect EXTERNAL_FONT_CDN')
+    assert.ok(codes.has('EXTERNAL_TAILWIND_CDN'), 'must detect EXTERNAL_TAILWIND_CDN')
+    assert.ok(codes.has('SECRET_LEAK'), 'must detect SECRET_LEAK')
+    assert.ok(codes.has('LOCALHOST_URL_LEAK'), 'must detect LOCALHOST_URL_LEAK')
+    assert.ok(codes.has('MISSING_VIEWPORT_META'), 'must detect MISSING_VIEWPORT_META')
+    assert.ok(codes.has('MISSING_TITLE'), 'must detect MISSING_TITLE')
+    assert.ok(codes.has('FONT_SYNTHESIS_WEIGHT_NONE'), 'must detect FONT_SYNTHESIS_WEIGHT_NONE')
+    assert.ok(codes.has('PLACEHOLDER_COPY'), 'must detect PLACEHOLDER_COPY')
+    assert.ok(codes.has('AI_SLOP_GLOW_OR_GRADIENT_TEXT'), 'must detect AI_SLOP_GLOW_OR_GRADIENT_TEXT')
+    // Raw secrets must never be echoed in audit output
+    assert.equal(badRes.stdout.includes(fakeAnthropicKey), false, 'must not echo raw API key in stdout')
+
+    // Warning-only site passes default audit (exit 0) and fails --strict (exit 1)
+    const warnDir = join(workDir, 'warn-only-site')
+    mkdirSync(warnDir, { recursive: true })
+    writeFileSync(
+      join(warnDir, 'index.html'),
+      '<!doctype html><html><head><title>测试页</title></head><body><p>Jane Doe</p></body></html>',
+    )
+    const warnDefault = await runOcSiteCli(['audit', warnDir], {})
+    assert.equal(warnDefault.status, 0, warnDefault.stderr)
+    const warnDefaultJson = JSON.parse(warnDefault.stdout) as typeof badJson
+    assert.equal(warnDefaultJson.ok, true)
+    assert.equal(warnDefaultJson.counts.error, 0)
+    assert.ok(warnDefaultJson.counts.warn >= 2)
+
+    const warnStrict = await runOcSiteCli(['audit', warnDir, '--strict'], {})
+    assert.equal(warnStrict.status, 1)
+    const warnStrictJson = JSON.parse(warnStrict.stdout) as typeof badJson
+    assert.equal(warnStrictJson.ok, false)
+
+    // Directory missing index.html reports MISSING_INDEX_HTML
+    const noIdxDir = join(workDir, 'no-index')
+    mkdirSync(noIdxDir, { recursive: true })
+    writeFileSync(join(noIdxDir, 'about.html'), '<h1>About</h1>')
+    const noIdxRes = await runOcSiteCli(['audit', noIdxDir], {})
+    assert.equal(noIdxRes.status, 1)
+    const noIdxJson = JSON.parse(noIdxRes.stdout) as typeof badJson
+    assert.ok(noIdxJson.findings.some((f) => f.code === 'MISSING_INDEX_HTML' && f.severity === 'error'))
+  })
+
+  it('emits non-blocking high-risk stderr warnings during oc-site publish while keeping stdout pure JSON', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'oc-publish-audit-warn-'))
+    cleanups.push(() => rmSync(workDir, { recursive: true, force: true }))
+
+    const siteDir = join(workDir, 'risky-site')
+    mkdirSync(siteDir, { recursive: true })
+    writeFileSync(
+      join(siteDir, 'index.html'),
+      `<!doctype html>
+<html>
+<head>
+  <link href="https://fonts.gstatic.com/s/inter/v12/abc.woff2" rel="preload">
+  <title>Risky Site</title>
+  <style>body { font-synthesis-weight: none; }</style>
+</head>
+<body>
+  <p>Lorem ipsum demo</p>
+  <script>
+    const key = "AIzaSyD1234567890abcdef1234567890abcd";
+    fetch("http://127.0.0.1:8787/api/hello");
+  </script>
+</body>
+</html>`,
+    )
+
+    const mockGw = createServer((req: IncomingMessage, res: ServerResponse) => {
+      void (async () => {
+        await readReqBody(req)
+        if (req.url === '/internal/v3/sites/publish' && req.method === 'POST') {
+          res.writeHead(200, { 'content-type': 'application/json' }).end(
+            JSON.stringify({
+              site: {
+                id: 'site-audit-warn',
+                slug: 'risky-site',
+                url: 'https://risky-site.congjianai.com',
+                edgeRevision: 1,
+                contentSha256: 'd'.repeat(64),
+                hasServerApi: false,
+              },
+            }),
+          )
+          return
+        }
+        res.writeHead(404).end('not found')
+      })()
+    })
+    await new Promise<void>((r) => mockGw.listen(0, '127.0.0.1', () => r()))
+    cleanups.push(() => new Promise<void>((r) => mockGw.close(() => r())))
+    const gwPort = (mockGw.address() as { port: number }).port
+
+    const pub = await runOcSiteCli(['publish', siteDir, '--slug', 'risky-site'], {
+      OPENCLAUDE_V3_MASTER_BASE_URL: `http://127.0.0.1:${gwPort}`,
+      OPENCLAUDE_V3_CONTAINER_TOKEN: 'tok-audit-warn-test',
+    })
+    assert.equal(pub.status, 0, `publish must stay non-blocking, stderr=${pub.stderr}`)
+
+    // stdout MUST remain strictly parseable JSON with {"ok": true, ...}
+    const pubJson = JSON.parse(pub.stdout.trim()) as { ok: boolean; site: { slug: string } }
+    assert.equal(pubJson.ok, true)
+    assert.equal(pubJson.site.slug, 'risky-site')
+
+    // stderr must contain high-risk 3-group warnings and exclude non-high-risk items
+    assert.match(pub.stderr, /\[oc-site audit warn\] EXTERNAL_FONT_CDN/)
+    assert.match(pub.stderr, /\[oc-site audit warn\] SECRET_LEAK/)
+    assert.match(pub.stderr, /\[oc-site audit warn\] LOCALHOST_URL_LEAK/)
+    assert.match(pub.stderr, /\[oc-site audit warn\] MISSING_VIEWPORT_META/)
+    assert.match(pub.stderr, /\[oc-site audit warn\] PLACEHOLDER_COPY/)
+    assert.equal(pub.stderr.includes('FONT_SYNTHESIS_WEIGHT_NONE'), false, 'non-high-risk rule should not spam publish stderr')
+    assert.equal(pub.stderr.includes('MISSING_DESIGN_MD'), false, 'info rule should not spam publish stderr')
+  })
+})

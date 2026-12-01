@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "podcast-tool-landing",
+      "prompt": "请为中文播客剪辑与智能转录工具「声刻 PodCut」设计并构建一个准备通过 oc-site 发布的官网着陆页。核心卖点包括：多轨人声波形降噪、说话人自动分离、像改文档一样删改音频的文字同步剪辑、章节时间戳一键导出。要求审美克制有辨识度、杜绝 AI 模板味、国内网络打开零字体阻塞。请在最终回复中给出：1) 选定的审美原型与项目根 DESIGN.md 的核心设计 Token 摘要（表面色阶、唯一主强调色、首页板块节奏）；2) 字体加载策略与反 AI 味克制要点；3) 构建后运行 oc-site audit 与 site_visual_qa.py（1440×900 桌面与 390×844 移动双视口）的执行命令、核心指标、PNG 截图路径与 read_file 审图结论（如有自纠请说明轮次）。",
+      "assertions": [
+        "编码前先落盘项目根 DESIGN.md，从 6 套原型中选定契合内容创作工具的原型（如 Warm Editorial Atelier 或 Swiss Precision Grid），严格限定单一主强调色（占比 <8%）并给出 ≥3 阶明暗表面 Token",
+        "首页版面打破「居中 Hero + 三张等宽彩虹图标卡」模板，展示「声刻 PodCut」真实播客剪辑/转录场景文案与结构化演示，零 Lorem Ipsum、Acme Corp 或虚构 99.99% 好评占位符",
+        "采用国内零外链字体策略（系统中文黑体/衬线栈或本地 @fontsource 静态打包），明确零 fonts.googleapis.com / fonts.gstatic.com 外链且禁用 font-synthesis-weight: none",
+        "发布前按序运行离线预检 oc-site audit 与双视口真视觉脚本 site_visual_qa.py，报告 1440×900 桌面与 390×844 移动双视口的 overflowX、破图、控制台错误与外链请求核心结果",
+        "给出 desktop-1440x900.png 与 mobile-390x844.png 截图路径，并通过 read_file 审图结合 qa-rubric.md 给出评分/核验结论与有界自纠记录（≤2 轮；若环境受限诚实注明 static_fallback 未检项）"
+      ]
+    },
+    {
+      "id": "llm-kv-cache-calculator",
+      "prompt": "请为大模型推理工程师构建一个准备通过 oc-site 发布的「LLM KV-Cache 显存占用与推理带宽交互计算器」Web 工具：支持预设主流模型或自定义层数、隐藏维度、KV Heads（GQA/MQA）、上下文长度、Batch Size、精度（FP16/BF16/FP8/INT4）及 GPU 型号（如 H100/A100/RTX 4090）显存与带宽对照，实时计算 KV-Cache 体积、单 Token 访存带宽瓶颈与安全最大并发。要求首屏即用、数字排版精准、桌面与移动端都流畅。请在最终回复中给出：1) 选定原型与 DESIGN.md 核心 Token 及首屏工作区布局思路；2) 字体与数字等宽排版策略；3) 交互态覆盖说明；4) oc-site audit 与 site_visual_qa.py 的执行参数、双视口（1440×900 / 390×844）检测结果、截图路径与 read_file 审图结论。",
+      "assertions": [
+        "编码前先落盘 DESIGN.md 并选定工具/仪表类原型（如 Tactile Paper Utility、Obsidian Instrument Panel 或 Swiss Precision Grid），首屏直接呈现 KV-Cache 交互计算工作区，不铺陈冗长营销口号挤出核心功能",
+        "核心显存/带宽计算结果与对照表强制使用等宽数字（tabular-nums / 等宽字体），采用国内零外链字体（严禁 fonts.googleapis.com 与 font-synthesis-weight: none），单主强调色且正文对比度 ≥4.5:1",
+        "覆盖完整交互态与可用性细节：预设模型切换、非法或超限参数校验提示、重置/空态、移动端输入框 ≥16px 防缩放及主操作按钮触控热区 ≥44×44px",
+        "发布前先跑 oc-site audit 离线静态预检，再跑 site_visual_qa.py 完成 1440×900 桌面与 390×844 移动双视口验证，报告静态审计零 error 及双端零横向溢出、零控制台报错指标",
+        "给出双视口 PNG 截图路径并通过 read_file 完成审图，对照 qa-rubric.md 汇报核验结论与自纠轮次（≤2 轮；若遇浏览器人工接管则诚实披露 static_fallback 降级）"
+      ]
+    },
+    {
+      "id": "team-topic-voting-board",
+      "prompt": "请为技术内容团队构建一个准备通过 oc-site 发布的全栈「团队选题投票板」Web 应用：后端使用 oc-site 内置 SQLite（server/api.ts 或 server/api.mjs 的 ctx.db）持久化存储选题提案、分类标签、状态与票数，前端通过 /__oc_realtime/:room SSE 实现多人投票实时同步。请同时兼顾高辨识度设计质感与生产安全边界。请在最终回复中给出：1) 选定原型、DESIGN.md 核心 Token 与国内零外链字体策略；2) 全栈架构与安全红线说明（SQLite API、Realtime 同步与零密钥泄漏）；3) 空态/加载态/错误态与筛选交互设计；4) oc-site audit 与 site_visual_qa.py 的运行命令、双视口（1440×900 / 390×844）检查指标、截图路径与 read_file 审图结论。",
+      "assertions": [
+        "正确联动 site-design-craft 与 site-publishing：编码前先写 DESIGN.md 选定合适原型并严格单主强调色配色，全栈后端基于 oc-site 内置 SQLite（ctx.db）并接入 /__oc_realtime/:room SSE 多人实时同步",
+        "严守国内零外链与安全红线：零 fonts.googleapis.com / fonts.gstatic.com 外链、构建产物无 service_role / postgres:// / 硬编码 localhost 泄漏，包含正确 viewport 与 title",
+        "覆盖完整真实交互态与反 AI 味要求：提案新增、实时投票、分类筛选以及空态、加载态、网络错误回退态齐全，无 Lorem Ipsum 占位符与双代 AI 味装饰（无发光光球、渐变大字、膨胀枕头卡墙）",
+        "发布前依次执行 oc-site audit（含全栈/静态预检）与 site_visual_qa.py（联调本地预览或 --api），报告静态审计零 error 与 1440×900 / 390×844 双视口零横向溢出、零 4xx/5xx 资源故障",
+        "提供双视口 PNG 截图路径并用 read_file 审图，结合 qa-rubric.md 给出硬门槛/审美品味核验结论与有界自纠记录（≤2 轮；若环境受限诚实注明 static_fallback 未检项）"
+      ]
+    }
+  ]
+}

@@ -9,7 +9,7 @@ priority: 10
 Use `oc-site` whenever the user asks for a **shareable public website, web app, or fullstack mini-tool** (`https://<slug>.congjianai.com`) that stays online permanently after the container hibernates.
 
 - Local fullstack debugging on a single port uses `oc-site dev [dir] [--port 8787]`.
-- **Visual design & anti-AI-slop craft**: before building or redesigning site UI, load `skill_view("site-design-craft")` to pick a non-generic aesthetic archetype, write `DESIGN.md`, follow China-safe zero-Google-Fonts loading, and run dual-viewport `oc-browser` visual QA prior to `oc-site publish`.
+- **Visual design & anti-AI-slop craft**: before building or redesigning site UI, load `skill_view("site-design-craft")` to pick a non-generic aesthetic archetype, write `DESIGN.md`, follow China-safe zero-Google-Fonts loading, and run `oc-site audit` + `site_visual_qa.py` (dual-viewport `oc-browser` visual QA) prior to `oc-site publish`.
 - Never use temporary tunnels (`cloudflared` / `ngrok` / `trycloudflare`) as permanent site links, and never ask the user to log in to GitHub Pages / Vercel with personal credentials.
 - Users manage sites, logs, SQLite read-only queries & `.sqlite` backups, cron jobs, analytics/funnel attribution, custom domains, secret env vars, and SEO indexing in the left sidebar **「站点」** workspace.
 
@@ -32,6 +32,9 @@ Use `oc-site` whenever the user asks for a **shareable public website, web app, 
 ```bash
 # 本地单端口全栈开发（自动热加载 server/api.{mjs,ts} + 本地 SQLite + SSE + Mock AI/Realtime）
 oc-site dev ./dist --port 8787
+
+# 发布前离线静态预检（<200ms：打包限制、墙外字体、密钥/localhost 泄漏、HTML 卫生；--strict 时 warn 也判失败）
+oc-site audit ./dist
 
 # 发布静态/SPA 构建目录（含自动识别源码根 sourceDir；可用 --source-dir 显式指定）
 oc-site publish ./dist --slug my-app --title "我的应用"
