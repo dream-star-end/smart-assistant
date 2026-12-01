@@ -15,7 +15,9 @@ const OTHER = '2'.repeat(40)
 
 // 假 gh:`gh api <url> [--jq expr]` 按 URL 返回 fixture JSON(--jq 交给真 jq);
 // `gh run download <id> -R r -n ci-tested-tree -D dir` 按 artifacts[id] 写 dir/tree(+ 可选 dir/coverage)。FAKE_GH_FAIL=1 → 一律失败。
-type ArtifactFixture = string | { tree: string; coverage?: string | null }
+type ArtifactFixture =
+  | string
+  | { tree: string; coverage?: string | null; run_id?: string | null; run_attempt?: string | null }
 function fixture(responses: Record<string, unknown>, artifacts: Record<string, ArtifactFixture> = {}, extraEnv: Record<string, string> = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'same-tree-'))
   const bin = path.join(dir, 'bin')
@@ -40,8 +42,12 @@ if [[ "$1" == run && "$2" == download ]]; then
   tree="$(jq -r --arg r "$rid" '.[$r].tree // empty' "${dir}/artifacts.json")"
   [[ -n "$tree" ]] || exit 1
   cov="$(jq -r --arg r "$rid" '.[$r].coverage // empty' "${dir}/artifacts.json")"
+  art_rid="$(jq -r --arg r "$rid" '.[$r].run_id // empty' "${dir}/artifacts.json")"
+  art_att="$(jq -r --arg r "$rid" '.[$r].run_attempt // empty' "${dir}/artifacts.json")"
   mkdir -p "$dest"; printf '%s\\n' "$tree" > "$dest/tree"
   if [[ -n "$cov" ]]; then printf '%s\\n' "$cov" > "$dest/coverage"; fi
+  if [[ -n "$art_rid" ]]; then printf '%s\\n' "$art_rid" > "$dest/run_id"; fi
+  if [[ -n "$art_att" ]]; then printf '%s\\n' "$art_att" > "$dest/run_attempt"; fi
   exit 0
 fi
 url="$2"; jqexpr=""
@@ -62,7 +68,10 @@ if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" <<<"$body"; else printf '%s\\n' "$bo
   return { run, output: () => readFileSync(out, 'utf8'), cleanup: () => rmSync(dir, { recursive: true, force: true }) }
 }
 
-const runs = (head: string, list: Array<{ status: string; conclusion: string | null; created_at: string; id: number }>) => ({
+const runs = (
+  head: string,
+  list: Array<{ status: string; conclusion: string | null; created_at: string; id: number; run_attempt?: number }>,
+) => ({
   [`repos/o/r/actions/workflows/v5-ci.yml/runs?head_sha=${head}&event=pull_request&per_page=50`]: { workflow_runs: list },
 })
 const mergeOf = (parents: string[], trees: Record<string, string>) => ({
@@ -174,6 +183,25 @@ test('filtered PR run or missing coverage artifact must NOT skip push CI (OCV5-9
     } finally {
       fx.cleanup()
     }
+  }
+})
+
+test('mismatched run_id or run_attempt in ci-tested-tree artifact must NOT skip push CI (OCV5-962 B1)', () => {
+  const fx = fixture(
+    {
+      ...mergeOf([P1, P2], { [P1]: OTHER, [P2]: TREE }),
+      ...runs(P2, [
+        { status: 'completed', conclusion: 'success', created_at: '2026-10-08T02:00:00Z', id: 22, run_attempt: 2 },
+      ]),
+    },
+    { '22': { tree: TREE, coverage: 'full', run_id: '22', run_attempt: '1' } },
+  )
+  try {
+    const r = fx.run()
+    assert.equal(r.status, 0, r.stderr)
+    assert.equal(fx.output(), 'skip=false\n', 'stale attempt artifact must not skip push')
+  } finally {
+    fx.cleanup()
   }
 })
 

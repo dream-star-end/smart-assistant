@@ -17,18 +17,60 @@ const V3_ONLY_SHARED_EXEMPT = new Set(['imagePromote', 'lifecycle', 'wechatBroke
 // against older releases; must not grow silently.
 const LEGACY_ROLLBACK_COMPAT = new Set(['incidentSnapshot', 'mediaGeneration'])
 
+function lookupLexicalConst(
+  name: string,
+  scopes: Array<Map<string, string | null>>,
+): string | null {
+  for (let i = scopes.length - 1; i >= 0; i -= 1) {
+    const scope = scopes[i]!
+    if (scope.has(name)) {
+      return scope.get(name) ?? null
+    }
+  }
+  return null
+}
+
 function resolveStringConst(
   node: ts.Expression,
-  consts: Map<string, string>,
+  scopes: Array<Map<string, string | null>>,
 ): string | null {
   if (ts.isStringLiteralLike(node)) return node.text
   if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isParenthesizedExpression(node)) {
-    return resolveStringConst(node.expression, consts)
+    return resolveStringConst(node.expression, scopes)
   }
   if (ts.isIdentifier(node)) {
-    return consts.get(node.text) ?? null
+    return lookupLexicalConst(node.text, scopes)
   }
   return null
+}
+
+function isLexicalScopeNode(node: ts.Node): boolean {
+  return (
+    ts.isSourceFile(node) ||
+    ts.isBlock(node) ||
+    ts.isFunctionDeclaration(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isArrowFunction(node) ||
+    ts.isMethodDeclaration(node) ||
+    ts.isForStatement(node) ||
+    ts.isForInStatement(node) ||
+    ts.isForOfStatement(node) ||
+    ts.isCatchClause(node) ||
+    ts.isCaseBlock(node) ||
+    ts.isModuleBlock(node)
+  )
+}
+
+function bindBindingNameAsNull(name: ts.BindingName, scope: Map<string, string | null>): void {
+  if (ts.isIdentifier(name)) {
+    scope.set(name.text, null)
+    return
+  }
+  for (const el of name.elements) {
+    if (ts.isBindingElement(el)) {
+      bindBindingNameAsNull(el.name, scope)
+    }
+  }
 }
 
 function collectTrackedSchedulers(files: { name: string; content: string }[]): {
@@ -40,25 +82,37 @@ function collectTrackedSchedulers(files: { name: string; content: string }[]): {
 
   for (const file of files) {
     const sf = ts.createSourceFile(file.name, file.content, ts.ScriptTarget.Latest, true)
-    const fileConsts = new Map<string, string>()
+    const scopes: Array<Map<string, string | null>> = []
 
-    const collectConsts = (node: ts.Node): void => {
-      if (
-        ts.isVariableDeclaration(node) &&
-        ts.isIdentifier(node.name) &&
-        node.initializer &&
-        ts.isStringLiteralLike(node.initializer)
-      ) {
-        const list = node.parent
-        if (ts.isVariableDeclarationList(list) && (list.flags & ts.NodeFlags.Const) !== 0) {
-          fileConsts.set(node.name.text, node.initializer.text)
-        }
+    const bindVarDecl = (decl: ts.VariableDeclaration, list: ts.VariableDeclarationList): void => {
+      const cur = scopes[scopes.length - 1]!
+      const isConst = (list.flags & ts.NodeFlags.Const) !== 0
+      if (isConst && ts.isIdentifier(decl.name) && decl.initializer) {
+        cur.set(decl.name.text, resolveStringConst(decl.initializer, scopes))
+      } else {
+        bindBindingNameAsNull(decl.name, cur)
       }
-      ts.forEachChild(node, collectConsts)
     }
-    collectConsts(sf)
 
     const visit = (node: ts.Node): void => {
+      const pushed = isLexicalScopeNode(node)
+      if (pushed) {
+        const nextScope = new Map<string, string | null>()
+        if (ts.isFunctionLike(node) && 'parameters' in node) {
+          for (const param of node.parameters) {
+            bindBindingNameAsNull(param.name, nextScope)
+          }
+        }
+        if (ts.isCatchClause(node) && node.variableDeclaration) {
+          bindBindingNameAsNull(node.variableDeclaration.name, nextScope)
+        }
+        scopes.push(nextScope)
+      }
+
+      if (ts.isVariableDeclaration(node) && ts.isVariableDeclarationList(node.parent)) {
+        bindVarDecl(node, node.parent)
+      }
+
       if (ts.isCallExpression(node)) {
         const expr = node.expression
         const isTrackCall =
@@ -68,11 +122,11 @@ function collectTrackedSchedulers(files: { name: string; content: string }[]): {
           const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1
           const name =
             node.arguments.length >= 1
-              ? resolveStringConst(node.arguments[0]!, fileConsts)
+              ? resolveStringConst(node.arguments[0]!, scopes)
               : null
           const domain =
             node.arguments.length >= 2
-              ? resolveStringConst(node.arguments[1]!, fileConsts)
+              ? resolveStringConst(node.arguments[1]!, scopes)
               : null
           if (!name || !domain) {
             unresolvedCalls.push(`${file.name}:${line} ${node.getText(sf).slice(0, 80)}`)
@@ -86,7 +140,11 @@ function collectTrackedSchedulers(files: { name: string; content: string }[]): {
           }
         }
       }
+
       ts.forEachChild(node, visit)
+      if (pushed) {
+        scopes.pop()
+      }
     }
     visit(sf)
   }
@@ -192,4 +250,36 @@ test('allowlist checker catches unregistered v5 schedulers, domain drift, and no
     'constRegisteredJob(v5-owned)',
   ])
   assert.deepEqual(result.invalidExemptDomain, ['lifecycle(v5-owned)'])
+})
+
+test('allowlist checker resolves same-name local consts by lexical scope and flags shadowed params (OCV5-962 W3)', () => {
+  const allowed = extractSmokeAllowlist(readFileSync(DEPLOY_SH, 'utf8'))
+  const { found, unresolvedCalls } = collectTrackedSchedulers([
+    {
+      name: 'bootstrap/scopedConsts.ts',
+      content: `
+        const JOB_NAME = "healthPoller";
+        function startA() {
+          const JOB_NAME = "newJob";
+          trackScheduler(JOB_NAME, "v5-owned", start1());
+        }
+        function startB() {
+          const JOB_NAME = "healthPoller";
+          trackScheduler(JOB_NAME, "v5-owned", start2());
+        }
+        function startC(JOB_NAME: string) {
+          trackScheduler(JOB_NAME, "v5-owned", start3());
+        }
+        function startD() {
+          let JOB_NAME = "healthPoller";
+          trackScheduler(JOB_NAME, "v5-owned", start4());
+        }
+      `,
+    },
+  ])
+  assert.ok(found.has('newJob'), 'function A local const newJob must NOT be overwritten by function B')
+  assert.ok(found.has('healthPoller'), 'function B local const healthPoller must be resolved')
+  const result = checkAllowlistContract(found, allowed)
+  assert.deepEqual(result.missingInAllowlist, ['newJob(v5-owned)'])
+  assert.equal(unresolvedCalls.length, 2, 'shadowed parameter and mutable let binding must both be unresolved')
 })

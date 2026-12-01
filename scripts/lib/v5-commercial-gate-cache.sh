@@ -605,7 +605,7 @@ PY
 commercial_record_web_dist_provenance() { # <staging> <web_source_sha> [origin]
   local staging="$1" web_sha="$2" origin="${3:-built}"
   [[ -n "$staging" && "$web_sha" =~ ^[0-9a-f]{40}$ ]] || return 1
-  ssh "$KL_HOST" python3 - "$staging" "$web_sha" "$origin" <<'PY'
+  ssh "$KL_HOST" "python3 - $(printf '%q ' "$staging" "$web_sha" "$origin")" <<'PY'
 import hashlib
 import json
 import os
@@ -677,13 +677,108 @@ except BaseException:
 PY
 }
 
+# OCV5-962 (B1): Shared same-tree full-coverage CI evidence verifier for deploy-v5.sh.
+# Mirrors .github/scripts/ci-same-tree-evidence.sh:
+#   1. Target commit and candidate evidence commit share identical git tree SHA;
+#   2. Candidate has a latest completed/success pull_request run of v5-ci.yml (rid, attempt);
+#   3. That run's ci-tested-tree artifact proves tested tree == target_tree, coverage == full,
+#      and (when recorded) run_id == rid & run_attempt == attempt;
+#   4. Every required context from branch protection is completed with conclusion success|neutral
+#      inside THAT EXACT run/attempt's jobs (never skipped, never mingled across older runs).
+commercial_verify_same_tree_ci_evidence() { # <target_sha> <evidence_sha> <required_contexts>
+  local target_sha="$1" evidence_sha="$2" required_contexts="$3"
+  local workflow="${CI_WORKFLOW_FILE:-v5-ci.yml}"
+  local target_tree ev_tree latest st concl rid attempt work tested coverage art_rid art_attempt jobs ctx line name jst jconcl dl_rc=0
+  [[ "$target_sha" =~ ^[0-9a-f]{40}$ && "$evidence_sha" =~ ^[0-9a-f]{40}$ && -n "$required_contexts" ]] || return 1
+  target_tree="$(git -C "$REPO_ROOT" rev-parse "${target_sha}^{tree}" 2>/dev/null)" || return 1
+  ev_tree="$(git -C "$REPO_ROOT" rev-parse "${evidence_sha}^{tree}" 2>/dev/null)" || return 1
+  [[ "$target_tree" =~ ^[0-9a-f]{40}$ && "$ev_tree" == "$target_tree" ]] || return 1
+
+  latest="$(_ci_gh_api_retry "repos/{owner}/{repo}/actions/workflows/${workflow}/runs?head_sha=${evidence_sha}&event=pull_request&per_page=50" \
+    --jq '[.workflow_runs[]] | sort_by(.created_at) | last | if . == null then "" else [(.status // ""), (.conclusion // "none"), ((.id // 0) | tostring), ((.run_attempt // 1) | tostring)] | @tsv end')" || return 1
+  [[ -n "$latest" ]] || return 1
+  IFS=$'\t' read -r st concl rid attempt <<<"$latest"
+  if [[ "$st" != completed || "$concl" != success || ! "$rid" =~ ^[0-9]+$ || ! "$attempt" =~ ^[1-9][0-9]*$ ]]; then
+    echo "  · same-tree 候选 ${evidence_sha:0:12}:最新 pull_request 运行未全绿(${st:-none}/${concl:-none}),拒绝复用" >&2
+    return 1
+  fi
+
+  work="$(mktemp -d)" || return 1
+  if [[ -n "${GH_REPO:-}" ]]; then
+    gh run download "$rid" -R "$GH_REPO" -n ci-tested-tree -D "$work/a" >/dev/null 2>&1 || dl_rc=$?
+  else
+    (cd "$REPO_ROOT" && gh run download "$rid" -n ci-tested-tree -D "$work/a") >/dev/null 2>&1 || dl_rc=$?
+  fi
+  if [[ "$dl_rc" -ne 0 ]]; then
+    rm -rf "$work"
+    echo "  · same-tree 候选 ${evidence_sha:0:12}:运行 $rid 缺少 ci-tested-tree 产物,拒绝复用" >&2
+    return 1
+  fi
+  tested="$(tr -d '[:space:]' <"$work/a/tree" 2>/dev/null || true)"
+  coverage="$(tr -d '[:space:]' <"$work/a/coverage" 2>/dev/null || true)"
+  art_rid="$(tr -d '[:space:]' <"$work/a/run_id" 2>/dev/null || true)"
+  art_attempt="$(tr -d '[:space:]' <"$work/a/run_attempt" 2>/dev/null || true)"
+  rm -rf "$work"
+
+  if [[ "$tested" != "$target_tree" ]]; then
+    echo "  · same-tree 候选 ${evidence_sha:0:12}:运行 $rid 被测 tree=${tested:-?} ≠ 目标 tree=$target_tree,拒绝复用" >&2
+    return 1
+  fi
+  if [[ "$coverage" != "full" ]]; then
+    echo "  · same-tree 候选 ${evidence_sha:0:12}:运行 $rid 为裁剪运行(coverage=${coverage:-missing}),拒绝复用" >&2
+    return 1
+  fi
+  if [[ -n "$art_rid" && "$art_rid" != "$rid" ]]; then
+    echo "  · same-tree 候选 ${evidence_sha:0:12}:ci-tested-tree run_id=$art_rid ≠ $rid,拒绝复用" >&2
+    return 1
+  fi
+  if [[ -n "$art_attempt" && "$art_attempt" != "$attempt" ]]; then
+    echo "  · same-tree 候选 ${evidence_sha:0:12}:ci-tested-tree run_attempt=$art_attempt ≠ $attempt,拒绝复用" >&2
+    return 1
+  fi
+
+  jobs="$(_ci_gh_api_retry --paginate "repos/{owner}/{repo}/actions/runs/${rid}/attempts/${attempt}/jobs" \
+    --jq '.jobs[] | [.name, .status, (.conclusion // "")] | @tsv')" || return 1
+  [[ -n "$jobs" ]] || return 1
+  while IFS= read -r ctx; do
+    [[ -n "$ctx" ]] || continue
+    line="$(awk -F'\t' -v n="$ctx" '$1==n{print; exit}' <<<"$jobs")"
+    if [[ -z "$line" ]]; then
+      echo "  · same-tree 候选 ${evidence_sha:0:12}:运行 $rid(attempt=$attempt) 缺失必需 job '$ctx',拒绝复用" >&2
+      return 1
+    fi
+    IFS=$'\t' read -r name jst jconcl <<<"$line"
+    if [[ "$jst" != completed || ! "$jconcl" =~ ^(success|neutral)$ ]]; then
+      echo "  · same-tree 候选 ${evidence_sha:0:12}:运行 $rid(attempt=$attempt) 必需 job '$ctx' 状态异常(${jst}/${jconcl}),拒绝复用" >&2
+      return 1
+    fi
+  done <<<"$required_contexts"
+  return 0
+}
+
+# OCV5-962 (B4): Verify donor's strong .complete seal (physical boundary under RELEASES_ROOT,
+# root:root ownership/mode, schema v2, metadataSha256, AND full-tree artifactSha256 covering
+# .web-dist-provenance.json and packages/web-react/dist) before trusting sidecar provenance.
+commercial_verify_web_dist_donor_strong_seal() { # <donor-release-dir>
+  local donor="$1" probe kind
+  [[ -n "$donor" ]] || return 1
+  declare -F release_marker_probe >/dev/null 2>&1 || return 1
+  probe="$(release_marker_probe "$donor" 2>/dev/null)" || return 1
+  IFS=$'\t' read -r kind _ <<<"$probe"
+  [[ "$kind" == "strong" ]]
+}
+
 # OCV5-962 (B4): Non-`--with-dist` inheritance propagates the donor's TRUE webDistSourceCommit
-# and webDistTreeSha256 (after verifying live dist bytes), NEVER substituting the new release's
-# sourceCommit. If donor lacks valid provenance, strips any provenance file so future scans miss.
+# and webDistTreeSha256 (ONLY after verifying the donor's strong .complete seal AND live dist
+# bytes), NEVER substituting the new release's sourceCommit or trusting unsealed provenance.
 commercial_propagate_inherited_web_dist_provenance() { # <cur-release> <staging>
   local cur="$1" staging="$2"
   [[ -n "$cur" && -n "$staging" ]] || return 0
-  ssh "$KL_HOST" python3 - "$cur" "$staging" <<'PY' || true
+  if ! commercial_verify_web_dist_donor_strong_seal "$cur"; then
+    ssh "$KL_HOST" "rm -f -- $(printf '%q' "$staging/packages/web-react/.web-dist-provenance.json")" 2>/dev/null || true
+    return 0
+  fi
+  ssh "$KL_HOST" "python3 - $(printf '%q ' "$cur" "$staging")" <<'PY' || true
 import hashlib
 import json
 import os
@@ -792,13 +887,15 @@ except BaseException:
 PY
 }
 
-# OCV5-962 (B4): Verify donor's full-tree web dist SHA-256 against its .web-dist-provenance.json,
+# OCV5-962 (B4): Verify donor's strong .complete seal (artifactSha256 + physical boundary) FIRST,
+# then verify donor's full-tree web dist SHA-256 against its .web-dist-provenance.json,
 # cp -al into staging, re-verify actual copied bytes, and write staging provenance preserving
 # the donor's true webDistSourceCommit + webDistTreeSha256.
 commercial_verify_and_copy_web_dist() { # <donor> <staging> <expected_web_sha>
   local donor="$1" staging="$2" expected_sha="$3"
   [[ -n "$donor" && -n "$staging" && "$expected_sha" =~ ^[0-9a-f]{40}$ ]] || return 1
-  ssh "$KL_HOST" python3 - "$donor" "$staging" "$expected_sha" <<'PY'
+  commercial_verify_web_dist_donor_strong_seal "$donor" || return 1
+  ssh "$KL_HOST" "python3 - $(printf '%q ' "$donor" "$staging" "$expected_sha")" <<'PY'
 import hashlib
 import json
 import os
@@ -904,21 +1001,22 @@ except BaseException:
 PY
 }
 
-# OCV5-962 (B4): List up to <limit> (default 6) recent complete historical web-dist release
+# OCV5-962 (B4): List up to <limit> (default 6) recent strong-sealed historical web-dist release
 # donors (sorted by mtime desc) under <releases_root>, excluding <exclude_cur>.
-# Requires BOTH .complete AND trusted .web-dist-provenance.json (never trusts .complete.sourceCommit
-# as web dist provenance). Emits "<release_dir>\t<webDistSourceCommit>" per line.
+# Pre-filters for strong .complete schema (schemaVersion + artifactSha256 + metadataSha256) AND
+# trusted .web-dist-provenance.json; caller still runs full release_marker_probe before copying.
 commercial_list_web_dist_fallback_donors() { # <releases_root> <exclude_cur> <limit>
-  local releases_root="$1" exclude_cur="${2:-}" limit="${3:-6}"
+  local releases_root="$1" exclude_cur="${2:-}" limit="${3:-6}" schema="${RELEASE_COMPLETE_SCHEMA_VERSION:-2}"
   [[ -n "$releases_root" ]] || return 0
-  ssh "$KL_HOST" python3 - "$releases_root" "$exclude_cur" "$limit" <<'PY' 2>/dev/null || true
+  ssh "$KL_HOST" "python3 - $(printf '%q ' "$releases_root" "$exclude_cur" "$limit" "$schema")" <<'PY' 2>/dev/null || true
 import json
 from pathlib import Path
 import re
 import sys
 
-root_raw, exclude_cur, limit_raw = sys.argv[1:4]
+root_raw, exclude_cur, limit_raw, schema_raw = sys.argv[1:5]
 limit = max(1, int(limit_raw)) if limit_raw.isdigit() else 6
+schema_want = int(schema_raw) if schema_raw.isdigit() else 2
 sha40 = re.compile(r"^[0-9a-f]{40}$")
 sha64 = re.compile(r"^[0-9a-f]{64}$")
 root = Path(root_raw)
@@ -942,8 +1040,20 @@ try:
         if index_html.is_symlink() or not index_html.is_file():
             continue
         try:
+            mdoc = json.loads(marker.read_text(encoding="utf-8"))
             pdoc = json.loads(prov.read_text(encoding="utf-8"))
         except Exception:
+            continue
+        if (
+            not isinstance(mdoc, dict)
+            or mdoc.get("schemaVersion") != schema_want
+            or not isinstance(mdoc.get("sourceCommit"), str)
+            or not sha40.fullmatch(mdoc["sourceCommit"])
+            or not isinstance(mdoc.get("metadataSha256"), str)
+            or not sha64.fullmatch(mdoc["metadataSha256"])
+            or not isinstance(mdoc.get("artifactSha256"), str)
+            or not sha64.fullmatch(mdoc["artifactSha256"])
+        ):
             continue
         if (
             not isinstance(pdoc, dict)
@@ -969,20 +1079,14 @@ for _mt, _name, full_path, web_src in cands[:limit]:
 PY
 }
 
-# OCV5-962 (B6): Resolve the remote host Bun version using the exact same selector order as
-# scripts/v5-runtime-release-lib.sh:oc_hotcfg_build_ccb_dist (OC_BUN_BIN -> ~/.bun/bin/bun -> PATH).
+# OCV5-962 (B6): Resolve the remote host Bun version via the exact same hotcfg_rmt channel
+# and remote oc_hotcfg_resolve_bun_version() resolver used by oc_hotcfg_finalize_release.
+# Never forwards controller-local OC_BUN_BIN and never passes empty trailing args over SSH.
 commercial_resolve_remote_host_bun_version() {
-  ssh "$KL_HOST" bash -s -- "${OC_BUN_BIN:-}" <<'REMOTE' 2>/dev/null
-set -euo pipefail
-bun="$1"
-if [ -z "$bun" ]; then
-  if [ -x "$HOME/.bun/bin/bun" ]; then bun="$HOME/.bun/bin/bun"; else bun="$(command -v bun || true)"; fi
-fi
-[ -n "$bun" ] && [ -x "$bun" ] || exit 1
-ver="$("$bun" --version 2>/dev/null | tr -d '\r\n')"
-[ -n "$ver" ] || exit 1
-printf '%s\n' "$ver"
-REMOTE
+  local ver
+  ver="$(hotcfg_rmt oc_hotcfg_resolve_bun_version 2>/dev/null | tr -d '\r\n')" || return 1
+  [[ -n "$ver" ]] || return 1
+  printf '%s\n' "$ver"
 }
 
 # OCV5-962 (B6): Bind host Bun version into runtime inputDigest v4 algorithm.
@@ -998,7 +1102,7 @@ commercial_record_runtime_input_digest() { # <release-dir> <base-digest> <image-
   local rel="$1" base_digest="$2" image_id="$3" sha="$4" bun_ver="${5:-}" v4_digest
   [[ -n "$bun_ver" ]] || bun_ver="$(ssh "$KL_HOST" "jq -er '.bunVersion | select(type==\"string\" and length>0)' '$rel/MANIFEST.json'" 2>/dev/null)" || return 1
   v4_digest="$(commercial_runtime_digest_with_bun "$base_digest" "$bun_ver")" || return 1
-  ssh "$KL_HOST" bash -s -- "$rel" "$v4_digest" "$image_id" "$sha" "$bun_ver" "$RUNTIME_INPUT_DIGEST_V4_ALG" <<'REMOTE'
+  ssh "$KL_HOST" "bash -s -- $(printf '%q ' "$rel" "$v4_digest" "$image_id" "$sha" "$bun_ver" "$RUNTIME_INPUT_DIGEST_V4_ALG")" <<'REMOTE'
 set -Eeuo pipefail
 rel="$1"; digest="$2"; image_id="$3"; sha="$4"; bun="$5"; alg="$6"
 test -f "$rel/MANIFEST.json"
@@ -1027,7 +1131,7 @@ commercial_verify_runtime_donor_full() { # <release-dir>
 commercial_list_runtime_fallback_donors() { # <hotcfg_root> <exclude_prev> <limit> <want_digest> <want_bun_ver>
   local hotcfg_root="$1" exclude_prev="${2:-}" limit="${3:-6}" want_digest="$4" want_bun_ver="$5"
   [[ -n "$hotcfg_root" && "$want_digest" =~ ^[0-9a-f]{64}$ && -n "$want_bun_ver" ]] || return 0
-  ssh "$KL_HOST" python3 - "$hotcfg_root" "$exclude_prev" "$limit" "$want_digest" "$want_bun_ver" <<'PY' 2>/dev/null || true
+  ssh "$KL_HOST" "python3 - $(printf '%q ' "$hotcfg_root" "$exclude_prev" "$limit" "$want_digest" "$want_bun_ver")" <<'PY' 2>/dev/null || true
 import json
 from pathlib import Path
 import sys

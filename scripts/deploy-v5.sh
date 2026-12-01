@@ -3102,15 +3102,15 @@ assert_ci_green_for_source_commit() { # <full sha>
       return 0
     fi
 
-    # 同 tree 复用:merge SHA 与已绿 PR head 内容相同则认那次证据。不同 tree 禁止复用。
-    # 即使本 SHA 的 merge CI flake 或 check-runs 查询失败,只要另有同 tree 全绿证据就放行。
+    # 同 tree 复用(OCV5-962 B1):与 ci-same-tree-evidence.sh 共用证据规则——必须核验
+    # 候选父/PR 的最新 pull_request run 为 completed/success、ci-tested-tree 证明
+    # tested_tree == target_tree 且 coverage=full(绑定 run/attempt),且该 run/attempt 的
+    # 全部 required jobs 均 completed 且 success|neutral。裁剪 PR(coverage=filtered)绝不放行。
     {
       local saved_un="$unverifiable" saved_missing="$missing" saved_pending="$pending" saved_bad="$bad"
       while IFS= read -r evidence_sha; do
         [[ "$evidence_sha" =~ ^[0-9a-f]{40}$ ]] || continue
-        unverifiable=""
-        _ci_eval_required_checks "$evidence_sha"
-        if [[ -z "$unverifiable" && -z "$missing" && -z "$pending" && -z "$bad" ]]; then
+        if commercial_verify_same_tree_ci_evidence "$sha" "$evidence_sha" "$required"; then
           echo "  · same-tree 复用 CI 证据:evidence=$evidence_sha tree=$(git -C "$REPO_ROOT" rev-parse --short "${sha}^{tree}")"
           _ci_accept_green "same-tree evidence=$evidence_sha"
           return 0
@@ -3145,14 +3145,12 @@ assert_ci_green_for_source_commit() { # <full sha>
           fi
           echo "  · 仍未齐 waited=${waited}s"
         done
-        # 轮询后再试一次 same-tree(父提交 CI 可能刚绿)。
+        # 轮询后再试一次 same-tree(父提交 CI 可能刚绿;同样要求 coverage=full + run/attempt 绑定)。
         if [[ -z "$bad" ]]; then
           local saved_un="$unverifiable" saved_missing="$missing" saved_pending="$pending" saved_bad="$bad"
           while IFS= read -r evidence_sha; do
             [[ "$evidence_sha" =~ ^[0-9a-f]{40}$ ]] || continue
-            unverifiable=""
-            _ci_eval_required_checks "$evidence_sha"
-            if [[ -z "$unverifiable" && -z "$missing" && -z "$pending" && -z "$bad" ]]; then
+            if commercial_verify_same_tree_ci_evidence "$sha" "$evidence_sha" "$required"; then
               echo "  · same-tree 复用 CI 证据:evidence=$evidence_sha (after poll)"
               _ci_accept_green "same-tree evidence=$evidence_sha"
               return 0
@@ -3576,13 +3574,13 @@ try_reuse_web_dist() { # <staging> <current-release> <full-sha>
 }
 
 record_dist_reuse_in_complete() { # <final-release-dir>
-  local reldir="$1"
+  local reldir="$1" paths_enc
   [[ -n "$DIST_REUSE_FROM" && "$DIST_REUSE_OLD_SHA" =~ ^[0-9a-f]{40}$ ]] || return 1
-  # Paths are space-separated repo paths. ssh argv cannot carry spaces, so
-  # encode as "|" before crossing the remote command line.
+  # OCV5-962 (B4): Join space-separated paths with "|" AND %q-quote every argument inside
+  # a single remote command string so OpenSSH remote shell escapes "|" and never parses a pipe.
   [[ "$DIST_REUSE_PATHS" != *"|"* ]] || { echo "✗ dist reuse paths contain delimiter" >&2; return 1; }
-  paths_enc="$(printf "%s" "$DIST_REUSE_PATHS" | sed "s/ /|/g")"
-  ssh "$KL_HOST" bash -s -- "$reldir" "$DIST_REUSE_FROM" "$DIST_REUSE_OLD_SHA" "$paths_enc" <<'REMOTE'
+  paths_enc="$(printf '%s' "$DIST_REUSE_PATHS" | sed 's/ /|/g')"
+  ssh "$KL_HOST" "bash -s -- $(printf '%q ' "$reldir" "$DIST_REUSE_FROM" "$DIST_REUSE_OLD_SHA" "$paths_enc")" <<'REMOTE'
 set -Eeuo pipefail
 reldir="$1"; from="$2"; old_sha="$3"; paths="$4"
 marker="$reldir/.complete"
@@ -6353,18 +6351,26 @@ record_runtime_input_digest() { # <release-dir> <base-digest> <image-id> <source
 }
 
 # OCV5-962 (B5/B6): upgrades prior oc_hotcfg_verify_manifest_sampled check to full manifest+MCP+CC5 & host Bun binding.
+RUNTIME_REUSE_PREV_CORRUPT=0
 try_reuse_runtime_release() { # <full-sha> <image-id> <prev-release>
   local sha="$1" image_id="$2" prev="$3" base_digest bun_ver digest prev_ok cand="" matched=""
+  RUNTIME_REUSE_PREV_CORRUPT=0
   [[ "${OC_V5_RUNTIME_REUSE:-1}" == 1 ]] || { echo "  · OC_V5_RUNTIME_REUSE=0 → 跳过 runtime 复用,全量 docker npm ci + bun build" >&2; return 1; }
   [[ -n "$prev" && "$prev" == "$OC_HOTCFG_RELEASES_ROOT"/rel-* ]] || { echo "  · runtime 复用拒绝:当前 OC_RUNTIME_RELEASE 缺失/非法" >&2; return 1; }
   bun_ver="$(commercial_resolve_remote_host_bun_version)" || { echo "  · runtime 复用拒绝:无法解析远端宿主 Bun 版本 → 全量构建" >&2; return 1; }
   base_digest="$(compute_runtime_input_digest "$sha" "$image_id")" || { echo "  · runtime 复用拒绝:无法计算输入 digest(取证失败→全量构建)" >&2; return 1; }
   digest="$(commercial_runtime_digest_with_bun "$base_digest" "$bun_ver")" || return 1
   prev_ok="$(ssh "$KL_HOST" "jq -er --arg d '$digest' --arg b '$bun_ver' --arg alg '$RUNTIME_INPUT_DIGEST_V4_ALG' 'select(.inputDigestAlg==\$alg and .inputDigest==\$d and .bunVersion==\$b and .inputDigestProvenance.bunVersion==\$b) | \"ok\"' '$prev/MANIFEST.json'" 2>/dev/null || true)"
-  if [[ "$prev_ok" == "ok" ]] && commercial_verify_runtime_donor_full "$prev"; then
-    matched="$prev"
-  else
-    echo "  · runtime 复用:当前 release 未命中(bun=$bun_ver digest=$digest) → 扫描最近历史 release" >&2
+  if [[ "$prev_ok" == "ok" ]]; then
+    if commercial_verify_runtime_donor_full "$prev"; then
+      matched="$prev"
+    else
+      RUNTIME_REUSE_PREV_CORRUPT=1
+      echo "  ⚠ runtime 复用:当前 release $prev 完整性校验失败(标记损坏,禁止后续 finalize 复用其依赖) → 扫描最近历史 release" >&2
+    fi
+  fi
+  if [[ -z "$matched" ]]; then
+    [[ "$RUNTIME_REUSE_PREV_CORRUPT" == 1 ]] || echo "  · runtime 复用:当前 release 未命中(bun=$bun_ver digest=$digest) → 扫描最近历史 release" >&2
     while IFS= read -r cand; do
       [[ -n "$cand" && "$cand" == "$OC_HOTCFG_RELEASES_ROOT"/rel-* ]] || continue
       commercial_verify_runtime_donor_full "$cand" || continue
@@ -6432,6 +6438,7 @@ build_runtime_release() {
     echo "  ✓ runtime release=$BUILT_RUNTIME_RELEASE image_id=$RUNTIME_IMAGE_ID (reused)"
     return 0
   fi
+  [[ "${RUNTIME_REUSE_PREV_CORRUPT:-0}" == 1 ]] && prev=""
   nonce="$(openssl rand -hex 8)"
   raw="$OC_HOTCFG_RELEASES_ROOT/.raw-$nonce"; staging="$OC_HOTCFG_RELEASES_ROOT/.staging-$nonce"
   # 源钉死:git archive full_sha → raw → rsync --exclude-from(与 build-image.sh 同 excludes 权威)→ staging

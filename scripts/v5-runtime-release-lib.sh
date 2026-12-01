@@ -554,6 +554,25 @@ oc_hotcfg_install_deps_in_image() {
 # 的 ccb node_modules**。改为独立临时目录构建 → staging 与最终 release **均不含 ccb node_modules**
 # (node_modules 只活在临时目录,构建后即删),ccb 运行物只有自足的 dist/cli.js(§3.1)。
 # 临时目录取 staging 的兄弟目录(同文件系统,空间充足;避免 /tmp tmpfs 撑爆),函数退出前必删。
+# OCV5-962 (B6): Single authoritative remote host Bun resolver shared by
+# oc_hotcfg_build_ccb_dist() and pre-build reuse probing (via hotcfg_rmt).
+# Uses ONLY the remote host's own OC_BUN_BIN -> ~/.bun/bin/bun -> PATH so
+# controller-side env can never diverge from the remote builder.
+oc_hotcfg_resolve_bun_bin() {
+  local bun="${OC_BUN_BIN:-}"
+  [ -n "$bun" ] || { if [ -x "$HOME/.bun/bin/bun" ]; then bun="$HOME/.bun/bin/bun"; else bun="$(command -v bun || true)"; fi; }
+  [ -n "$bun" ] && [ -x "$bun" ] || { oc_hotcfg__die "resolve_bun: 找不到 host bun(~/.bun/bin/bun 或 PATH)"; return 1; }
+  printf '%s\n' "$bun"
+}
+
+oc_hotcfg_resolve_bun_version() {
+  local bun ver
+  bun="$(oc_hotcfg_resolve_bun_bin)" || return 1
+  ver="$("$bun" --version 2>/dev/null | tr -d '\r\n')" || { oc_hotcfg__die "bun --version 失败"; return 1; }
+  [ -n "$ver" ] || { oc_hotcfg__die "bun --version 返回空"; return 1; }
+  printf '%s\n' "$ver"
+}
+
 oc_hotcfg_build_ccb_dist() {
   local staging="$1" prev="${2:-}" bun ver ccb_build ccb_work src_rows src_key shared_path shared_file shared_rows=""
   local -a shared_inputs=(
@@ -565,11 +584,10 @@ oc_hotcfg_build_ccb_dist() {
     packages/protocol/src/contextBytePressure.ts
     packages/gateway/src/engine/contextReference.ts
   )
-  bun="$OC_BUN_BIN"
-  [ -n "$bun" ] || { if [ -x "$HOME/.bun/bin/bun" ]; then bun="$HOME/.bun/bin/bun"; else bun="$(command -v bun || true)"; fi; }
-  [ -n "$bun" ] && [ -x "$bun" ] || { oc_hotcfg__die "build_ccb_dist: 找不到 host bun(~/.bun/bin/bun 或 PATH)"; return 1; }
+  bun="$(oc_hotcfg_resolve_bun_bin)" || return 1
   [ -d "$staging/claude-code-best" ] || { oc_hotcfg__die "build_ccb_dist: staging 无 claude-code-best"; return 1; }
-  ver="$("$bun" --version 2>/dev/null)" || { oc_hotcfg__die "bun --version 失败"; return 1; }
+  ver="$("$bun" --version 2>/dev/null | tr -d '\r\n')" || { oc_hotcfg__die "bun --version 失败"; return 1; }
+  [ -n "$ver" ] || { oc_hotcfg__die "bun --version 返回空"; return 1; }
   # ── ccb dist 内容寻址缓存(2026-07-12 首启实证):bun build **不可复现**(同源同目录重建
   # bytes 都不同,内嵌时间戳类噪声)→ 若每次 deploy 都重建,release digest 恒变 = "只改
   # master/前端 → 零容器 churn"承诺失效(全量用户容器每次 deploy 被滚动)。
@@ -687,6 +705,13 @@ oc_hotcfg_finalize_release() {
   # 历史上对 claude-code-best/node_modules 的 cp -al 复用是"污染旧 release"的源头(硬链共享 inode +
   # 旧实现在 staging 内 bun build 改写),已连同 build_ccb_dist 一起根治,故此处**不再触碰 ccb node_modules**。
   if [ -n "$prev" ] && [ -d "$prev" ] && [ -f "$prev/MANIFEST.json" ]; then
+    # OCV5-962 (B5): Never hardlink node_modules or copy ccb dist from a corrupted prev release.
+    if ! oc_hotcfg_verify_manifest_full "$prev"; then
+      oc_hotcfg__log "⚠ 上一 release $prev 全量校验失败 → 禁用其依赖/ccb 复用,改为干净重建"
+      prev=""
+    fi
+  fi
+  if [ -n "$prev" ] && [ -d "$prev" ] && [ -f "$prev/MANIFEST.json" ]; then
     local prev_key
     prev_key="$(jq -r '.depsCacheKey // empty' "$prev/MANIFEST.json")"
     if [ "$prev_key" = "$cache" ] && [ -d "$prev/node_modules" ]; then
@@ -752,10 +777,14 @@ oc_hotcfg_finalize_release() {
   target="$OC_HOTCFG_RELEASES_ROOT/rel-$digest"
   mkdir -p "$OC_HOTCFG_RELEASES_ROOT"
   if [ -d "$target" ]; then
-    oc_hotcfg__log "release rel-$digest 已存在 → 抽样重校验后复用"
-    if oc_hotcfg_verify_manifest_sampled "$target" 64; then
-      oc_hotcfg_assert_runtime_mcp_cjs "$target" || return 1
-      oc_hotcfg_assert_runtime_cc5_bridge "$target" || return 1
+    oc_hotcfg__log "release rel-$digest 已存在 → 全量 manifest+mode 重校验"
+    local target_have=""
+    if [ -f "$target/MANIFEST.json" ] \
+       && target_have="$(oc_hotcfg__file_rows "$target" | oc_hotcfg__digest_from_rows all 2>/dev/null)" \
+       && [ "$target_have" = "$digest" ] \
+       && oc_hotcfg_verify_manifest_full "$target" \
+       && oc_hotcfg_assert_runtime_mcp_cjs "$target" \
+       && oc_hotcfg_assert_runtime_cc5_bridge "$target"; then
       # capability 声明补写(幂等自愈):同 digest = 同源码树 ⇒ 同 capability。旧制品建于本
       # 特性之前(MANIFEST 无 capabilities)会被兼容地板判为"容器面不具备能力"而拒绝激活 ——
       # 那是**假阴性**(树里明明有代码)。此处按当前 caps 就地补写(MANIFEST 不进 digest,
@@ -763,7 +792,9 @@ oc_hotcfg_finalize_release() {
       oc_hotcfg__patch_manifest_capabilities "$target" "$caps" || return 1
       rm -rf "$staging"; printf '%s\n' "$target"; return 0
     fi
-    oc_hotcfg__die "release rel-$digest 存在但抽样校验失败 → 人工处置"; return 1
+    local quarantine="${target}.corrupt.$(date -u +%Y%m%d%H%M%S).$$"
+    oc_hotcfg__log "⚠ release rel-$digest 存在但全量校验与本次干净 staging($digest)不符 → 隔离至 $quarantine 并以新 staging 原子替换"
+    mv -T "$target" "$quarantine" || { oc_hotcfg__die "release rel-$digest 隔离失败($quarantine) → 拒绝返回受损目录"; return 1; }
   fi
   mv -T "$staging" "$target" || { oc_hotcfg__die "release mv -T 落定失败"; return 1; }
   oc_hotcfg__log "release 落定 → $target"

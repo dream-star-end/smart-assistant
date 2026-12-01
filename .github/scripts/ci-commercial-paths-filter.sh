@@ -73,11 +73,19 @@ classify_path() {
       ;;
 
     # 2. Explicit harmless / non-v5-CI paths (all filtered areas remain false;
-    #    typecheck, lint, v5-ops, commercial-unit still run unconditionally)
+    #    typecheck, lint, v5-ops, commercial-unit still run unconditionally).
+    #    OCV5-962 (B2): NEVER blanket-exempt broad code/test/deploy directories
+    #    like scripts/lib/*, scripts/__tests__/*, or deploy/*; unknown files must
+    #    fall through to `*` -> fail-closed full run.
     docs/*|README.md|CHANGELOG.md|LICENSE|AGENTS.md|.gitignore|.editorconfig|\
     .claude/*|.github/CODEOWNERS|.github/ISSUE_TEMPLATE/*|\
     .github/PULL_REQUEST_TEMPLATE*|.github/pull_request_template*|\
-    evals/*|packages/web/*|apps/windows/*)
+    evals/*|packages/web/*|apps/windows/*|\
+    .github/known-failures/*|.github/workflows/v5-commercial-gate-receipts.yml|\
+    .github/workflows/v5-selfhost-*.yml|.github/workflows/v5-integ-nightly.yml|\
+    .github/workflows/v5-windows-desktop.yml|.github/scripts/*.test.*|\
+    .github/scripts/ci-classify.mjs|.github/scripts/check-known-failures-policy.mjs|\
+    .github/scripts/diff-known-failures.sh|.github/scripts/commercial-unit-gate.sh)
       return 0
       ;;
 
@@ -139,20 +147,44 @@ classify_path() {
     packages/commercial/node-agent/*)
       AREA_VAL[node_agent_go]=true
       ;;
-    packages/commercial/*)
-      AREA_VAL[commercial_integ]=true
-      AREA_VAL[incidents]=true
-      ;;
-
-    # 4. Scripts / ops / deploy / CI manifests with explicit dependencies
-    scripts/agent-remote/*|scripts/ocv5-289/*)
-      # gateway remotePoolCore.test.ts reads scripts/agent-remote/core/controller.py
+    packages/commercial/agent-sandbox/*)
+      # packages/gateway/src/__tests__/zcodeWrapper.test.ts and platform-runtime tests
+      # read agent-sandbox/build-image.sh, Dockerfile.openclaude-runtime, platform-runtime/bin/*
       AREA_VAL[gateway]=true
       AREA_VAL[commercial_integ]=true
       AREA_VAL[incidents]=true
       ;;
-    scripts/deploy-v5.sh|scripts/v5-selfhost-master-release-lib.sh)
-      # check-v5-ccb-mcp-availability.ts & incident regressions read deploy scripts
+    packages/commercial/*)
+      # packages/gateway tests import commercial proxy helpers and
+      # packages/storage/src/__tests__/sixTablesSqlArchitecture.test.ts scans commercial SQL
+      AREA_VAL[commercial_integ]=true
+      AREA_VAL[incidents]=true
+      AREA_VAL[gateway]=true
+      AREA_VAL[storage]=true
+      ;;
+
+    # 4. Scripts / deploy / CI manifests with explicit scoped dependencies.
+    #    Any other scripts/*, scripts/lib/*, scripts/__tests__/*, or deploy/* file
+    #    (e.g. scripts/lib/advisorNoWriteProof.ts, scripts/__tests__/preparationLaneCoverage.test.ts)
+    #    falls through to `*` -> fail-closed full run so cross-package proof gates never skip.
+    scripts/agent-remote/*|scripts/ocv5-289/*|scripts/cursor-sand-box-relay/*)
+      # gateway tests read scripts/agent-remote/core/controller.py & cursor-sand-box-relay;
+      # storage sixTablesSqlArchitecture scans scripts/ocv5-289/*.ts
+      AREA_VAL[gateway]=true
+      AREA_VAL[storage]=true
+      AREA_VAL[commercial_integ]=true
+      AREA_VAL[incidents]=true
+      ;;
+    deploy/v5-selfhost/runtime-build.env)
+      # packages/gateway/src/__tests__/zcodeWrapper.test.ts reads runtime-build.env
+      AREA_VAL[gateway]=true
+      AREA_VAL[incidents]=true
+      ;;
+    scripts/build-v5-profile-control-worker.ts)
+      # packages/storage/src/__tests__/profileControlBroker.test.ts runs this builder
+      AREA_VAL[storage]=true
+      AREA_VAL[gateway]=true
+      AREA_VAL[commercial_integ]=true
       AREA_VAL[incidents]=true
       ;;
     .github/integ-tiers/*|.github/scripts/commercial-integ-gate.sh|\
@@ -167,21 +199,7 @@ classify_path() {
       ;;
     scripts/check-v5-e2e-selectors.ts|scripts/check-v5-tutorials.ts|*tutorial-sync-history.jsonl)
       AREA_VAL[web_react]=true
-      ;;
-    scripts/check-v5-*.ts|scripts/check-incident-ledger-superset.ts|\
-    scripts/__tests__/cronSubmitBoundaryGate.test.ts|*incidents.json)
       AREA_VAL[incidents]=true
-      ;;
-    scripts/__tests__/*|scripts/deploy-v5-selfhost.sh|scripts/v5-*|scripts/lib/*|\
-    scripts/check-*.ts|scripts/select-gates.ts|scripts/run-v5-fast.ts|\
-    scripts/promote-selfhost-to-aurora.ts|deploy/*|.github/known-failures/*|\
-    .github/workflows/v5-commercial-gate-receipts.yml|\
-    .github/workflows/v5-selfhost-*.yml|.github/workflows/v5-integ-nightly.yml|\
-    .github/workflows/v5-windows-desktop.yml|.github/scripts/*.test.*|\
-    .github/scripts/ci-classify.mjs|.github/scripts/check-known-failures-policy.mjs|\
-    .github/scripts/diff-known-failures.sh|.github/scripts/commercial-unit-gate.sh)
-      # Covered by always-run typecheck / lint / v5-ops / commercial-unit
-      return 0
       ;;
 
     # 5. Fail-closed default: any unrecognized file/config triggers ALL areas

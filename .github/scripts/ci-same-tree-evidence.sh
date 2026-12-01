@@ -50,9 +50,9 @@ while IFS= read -r p; do
     continue
   fi
   latest="$(gh api "repos/$repo/actions/workflows/$workflow/runs?head_sha=$p&event=pull_request&per_page=50" \
-    --jq '[.workflow_runs[]] | sort_by(.created_at) | last | if . == null then "" else "\(.status) \(.conclusion // "none") \(.id)" end' 2>/dev/null)" || continue
-  read -r st concl rid <<<"$latest"
-  if [[ "$st" != completed || "$concl" != success || ! "$rid" =~ ^[0-9]+$ ]]; then
+    --jq '[.workflow_runs[]] | sort_by(.created_at) | last | if . == null then "" else "\(.status) \(.conclusion // "none") \(.id) \(.run_attempt // 1)" end' 2>/dev/null)" || continue
+  read -r st concl rid attempt <<<"$latest"
+  if [[ "$st" != completed || "$concl" != success || ! "$rid" =~ ^[0-9]+$ || ! "${attempt:-}" =~ ^[1-9][0-9]*$ ]]; then
     echo "  · 父 ${p:0:12}:tree 相同但最近的 pull_request 运行不是全绿(${latest:-无运行})"
     continue
   fi
@@ -63,12 +63,22 @@ while IFS= read -r p; do
   fi
   tested="$(tr -d '[:space:]' <"$work/a/tree" 2>/dev/null)"
   coverage="$(tr -d '[:space:]' <"$work/a/coverage" 2>/dev/null || true)"
+  art_rid="$(tr -d '[:space:]' <"$work/a/run_id" 2>/dev/null || true)"
+  art_attempt="$(tr -d '[:space:]' <"$work/a/run_attempt" 2>/dev/null || true)"
+  if [[ -n "$art_rid" && "$art_rid" != "$rid" ]]; then
+    echo "  · 父 ${p:0:12}:ci-tested-tree run_id=${art_rid} ≠ 运行 $rid,拒绝复用"
+    continue
+  fi
+  if [[ -n "$art_attempt" && "$art_attempt" != "$attempt" ]]; then
+    echo "  · 父 ${p:0:12}:ci-tested-tree run_attempt=${art_attempt} ≠ 运行 attempt=$attempt,拒绝复用"
+    continue
+  fi
   if [[ "$tested" == "$tree" ]]; then
     if [[ "$coverage" != "full" ]]; then
       echo "  · 父 ${p:0:12}:运行 $rid 为裁剪 PR 运行(coverage=${coverage:-missing}),push 不复用、必须全量执行"
       continue
     fi
-    emit true "pull_request 运行 $rid(head ${p:0:12})全绿(coverage=full),且其被测 tree 与本 commit 的 tree 相同"
+    emit true "pull_request 运行 $rid(attempt=$attempt head ${p:0:12})全绿(coverage=full),且其被测 tree 与本 commit 的 tree 相同"
   fi
   echo "  · 父 ${p:0:12}:运行 $rid 被测 tree=${tested:-?} ≠ 本 commit tree=$tree(base 在运行后变过)"
 done <<<"$parents"
