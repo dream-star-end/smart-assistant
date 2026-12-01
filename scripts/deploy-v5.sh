@@ -8796,8 +8796,7 @@ deploy() {
     fi
   fi
   if [[ -n "$validation_failure" ]]; then
-    local cp_rc=0; commercial_policy_failure validation || cp_rc=$?
-    if [[ "$cp_rc" != 0 ]]; then [[ "$cp_rc" == 78 || "$cp_rc" == 79 ]] && mark_gate_waivers_committed; exit "$cp_rc"; fi
+    commercial_policy_failure validation || { local cp_rc=$?; [[ "$cp_rc" == 78 || "$cp_rc" == 79 ]] && declare -F mark_gate_waivers_committed >/dev/null && mark_gate_waivers_committed; exit "$cp_rc"; }
     echo "✗ $validation_failure；Plugin 门仍关闭，开始 source/DB 对称补偿" >&2
     # F7:补偿(恢复旧稳态)前 复核 lease,缩小与自愈 host-action 并发窗;失活则 crash-stop，禁止无 lease 补偿。
     require_mutation_lease_for_compensation "deploy-validation-compensation" || exit 86
@@ -10838,7 +10837,7 @@ promote() {
     }
     if [[ -n "${SMOKE_TURN_QUOTA_FALLBACK_MODEL:-}" ]]; then
       echo "── promote 检测到上游配额降级 → 强制取得 DeepSeek 完整 J1-J5 收据后才允许放量 ──"
-      smoke_e2e_journey "$(slot_port "$DS_candidate_slot")" || { echo "✗ promote 降级 DeepSeek J1-J5 收据未通过:拒绝放量(cohort_percent 未改)。" >&2; exit 1; }
+      SMOKE_TURN_QUOTA_FALLBACK_MODEL="$SMOKE_TURN_QUOTA_FALLBACK_MODEL" SMOKE_TURN_QUOTA_FALLBACK_REASON="$SMOKE_TURN_QUOTA_FALLBACK_REASON" smoke_e2e_journey "$(slot_port "$DS_candidate_slot")" || { echo "✗ promote 降级 DeepSeek J1-J5 收据未通过:拒绝放量(cohort_percent 未改)。" >&2; exit 1; }
       echo "  JOURNEY_FALLBACK_RECEIPT release=$promote_candidate port=$(slot_port "$DS_candidate_slot") model=$SMOKE_TURN_QUOTA_FALLBACK_MODEL reason=$SMOKE_TURN_QUOTA_FALLBACK_REASON"
     fi
   fi
