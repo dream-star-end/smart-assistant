@@ -225,6 +225,9 @@ echo 'PROMOTE_COMMIT_OK'
     assert.match(promoteRes.stdout, /PROMOTE_COMMIT_OK/)
 
     // 4) Pre-lease ci-verification waiver defers write until record_declared_gate_waivers after lease
+    const fakeGh = path.join(fakeBin, 'gh')
+    await writeFile(fakeGh, '#!/usr/bin/env bash\nexit 1\n')
+    await chmod(fakeGh, 0o755)
     const ciDeferRes = runBash(`
 set -euo pipefail
 export PATH='${fakeBin}':"$PATH"
@@ -233,7 +236,10 @@ export V5_DEPLOY_SOURCE_ONLY=1
 source '${deployScript}'
 unset V5_DEPLOY_SOURCE_ONLY
 DRY=0; MODE=deploy; ALLOW_UNVERIFIED_CI=1; MUTATION_LEASE_ACTIVE=0
+OC_V5_CI_GH_RETRIES=1; OC_V5_CI_GH_RETRY_BASE_SEC=0; OC_V5_CI_GREEN_POLL_SECONDS=0
 GATE_WAIVER_DIR='${waiverDir}'
+gh() { return 1; }
+_ci_gh_api_retry() { return 1; }
 _ci_fetch_required_contexts() { return 1; }
 assert_ci_green_for_source_commit 1111111111111111111111111111111111111111
 test ! -e '${waiverDir}/ci-verification'
