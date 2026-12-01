@@ -1183,6 +1183,36 @@ out10e="$(OC_HOST_GATE_ACTIVE=1 \
 assert_eq "OCV5-971: re-entrancy guard clears SSH_ORIGINAL_COMMAND before exec" \
   "reenter_orig=UNSET" "$out10e"
 
+# ─── 11. OCV5-972: # Comment Handling in _extract_cmd_substs ──────────────────
+printf '\n=== 11. OCV5-972: # Comment Handling in _extract_cmd_substs ===\n'
+
+assert_classify_clean() {
+  local label="$1"
+  local expected="$2"
+  local cmd="$3"
+  local err_file="${TMP_ROOT}/classify-err.txt"
+  local got rc=0
+  got="$("$GATE" --classify "$cmd" 2>"$err_file")" || rc=$?
+  local err_text
+  err_text="$(cat "$err_file")"
+  assert_eq "$label (rc)" "0" "$rc"
+  assert_eq "$label (class)" "$expected" "$got"
+  assert_eq "$label (stderr empty)" "" "$err_text"
+}
+
+assert_classify_clean "OCV5-972: leading # comment with \$(...) at i=0 stays light" \
+  "light" $'# $(npx tsc -b)\necho ok'
+assert_classify_clean "OCV5-972: space-preceded # comment with \$(...) stays light" \
+  "light" 'echo ok # $(npx tsc -b)'
+assert_classify_clean "OCV5-972: tab-preceded # comment with \$(...) stays light" \
+  "light" $'echo ok\t# $(npx tsc -b)'
+assert_classify_clean "OCV5-972: newline-preceded # comment with \$(...) stays light" \
+  "light" $'echo ok\n# $(npx tsc -b)\necho done'
+assert_classify_clean "OCV5-972: semicolon-preceded # comment with \$(...) stays light" \
+  "light" 'echo ok;# $(npx tsc -b)'
+assert_classify_clean "OCV5-972: non-comment # inside word still extracts \$(...) as heavy" \
+  "heavy" 'echo foo#$(npx tsc -b)'
+
 # ─── Summary ──────────────────────────────────────────────────────────────────
 printf '\n=== Summary: %d passed, %d failed ===\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then
