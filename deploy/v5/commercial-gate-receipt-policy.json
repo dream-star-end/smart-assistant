@@ -1,0 +1,23 @@
+{
+  "schema": "oc.v5.commercial.gate-receipt-policy/1",
+  "baseRef": "refs/heads/feat/v5-aurora-rewrite",
+  "workflow": ".github/workflows/v5-commercial-gate-receipts.yml",
+  "repository": "dream-star-end/smart-assistant",
+  "gates": [
+    { "id": "lossless-anchor-contract", "script": "scripts/check-v5-lossless-anchor-contract.ts" },
+    { "id": "visible-orphan-liveness", "script": "scripts/check-v5-visible-orphan-liveness.ts" },
+    { "id": "ccb-mcp-availability", "script": "scripts/check-v5-ccb-mcp-availability.ts" },
+    { "id": "delegate-billing-requestid", "script": "scripts/check-v5-delegate-billing-requestid.ts" },
+    { "id": "callback-payload-hash", "script": "scripts/check-v5-callback-payload-hash.mjs" },
+    { "id": "cron-submit-boundary", "script": "scripts/check-v5-cron-submit-boundary.ts" },
+    { "id": "session-unavailable-rootfix", "script": "scripts/check-v5-session-unavailable-rootfix.ts" },
+    { "id": "taskboard-commercial-gate", "script": "scripts/check-v5-taskboard-commercial-gate.ts" },
+    { "id": "codex-chatgpt-ws", "script": "scripts/check-v5-codex-chatgpt-ws.ts" },
+    { "id": "advisor-1m-dup-picker", "script": "scripts/check-v5-advisor-1m-dup-picker.ts" },
+    { "id": "ocv5-376-platform-tool-proofs", "script": "scripts/check-v5-ocv5-376-platform-tool-proofs.ts" },
+    { "id": "system-approval-fencing", "script": "scripts/check-v5-system-approval-proofs.ts" },
+    { "id": "prompt-privacy-lifecycle", "script": "scripts/check-v5-prompt-privacy-proofs.ts" },
+    { "id": "system-executor-fencing", "script": "scripts/check-v5-system-executor-proofs.ts" },
+    { "id": "upload-retention-http", "script": "scripts/check-v5-upload-retention-proof.ts" }
+  ]
+}
