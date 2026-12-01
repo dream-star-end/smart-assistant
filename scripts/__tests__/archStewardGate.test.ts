@@ -1086,6 +1086,7 @@ describe('Gate engine & CLI end-to-end: check-cross-family-audit.ts --enforce-co
         encoding: 'utf8',
         env: {
           ...process.env,
+          OC_STEWARD_RECEIPT_DIR: path.join(extDir, 'auth-receipts'),
           PATH: `${fakeGhBin}:${process.env.PATH ?? ''}`,
           OC_STEWARD_REVIEW_CMD: `cat >/dev/null; printf '%s' '${approvePayload}'`,
         },
@@ -1149,6 +1150,7 @@ describe('Gate engine & CLI end-to-end: check-cross-family-audit.ts --enforce-co
         encoding: 'utf8',
         env: {
           ...process.env,
+          OC_STEWARD_RECEIPT_DIR: path.join(extDir, 'auth-receipts'),
           PATH: `${fakeGhBin}:${process.env.PATH ?? ''}`,
           OC_STEWARD_REVIEW_CMD: `cat >/dev/null; printf '%s' '${vetoPayload}'`,
         },

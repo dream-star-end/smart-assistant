@@ -49,6 +49,7 @@
         "scripts/lib/archStewardContract.ts",
         "scripts/lib/archStewardGitDiff.ts",
         "scripts/lib/archStewardReceipt.ts",
+        "scripts/lib/archStewardIncremental.ts",
         "scripts/lib/archStewardTypes.ts",
         "scripts/lib/modelFamilyClassifier.ts",
         "scripts/check-debt-ttl.ts",

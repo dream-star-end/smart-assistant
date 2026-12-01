@@ -56,6 +56,9 @@ export interface StewardBlocker {
 export interface StewardUsageEvidence {
   jobId?: string
   sessionKey?: string
+  resumableSessionId?: string
+  resumedFromSessionId?: string
+  sessionResumed?: boolean
   timestamp: string
   provider?: string
   inputTokens?: number
@@ -67,6 +70,9 @@ export interface ArchStewardReceipt {
   schemaVersion: typeof ARCH_STEWARD_RECEIPT_SCHEMA_VERSION
   headSha: string
   baseSha: string
+  reviewChainId?: string
+  roundIndex?: number
+  priorHeadSha?: string
   authorModel: string
   authorFamily: ModelFamily
   stewardModel: string
@@ -264,4 +270,55 @@ export function isT2CorePath(
   const rel = normalizeRepoPath(rawPath)
   if (!rel || TEST_OR_FIXTURE_RE.test(rel)) return false
   return patterns.some((re) => re.test(rel))
+}
+
+export interface VerifiedPriorReceipt {
+  path: string
+  receipt: ArchStewardReceipt
+}
+
+export interface ExistingVetoInfo {
+  receiptPath: string
+  receiptDigest: string
+  authorFamily: string
+  stewardFamily: string
+}
+
+export interface ReviewChainEntry {
+  headSha: string
+  verdict: 'approve' | 'veto'
+  baseSha: string
+  recordedAt: string
+}
+
+export interface PrepareStewardIncrementalOptions {
+  root: string
+  baseSha: string
+  headSha: string
+  headRef?: string
+  receiptDir: string
+  outPath?: string
+  reviewChainId?: string
+  priorReceiptMode: string
+  maxRounds: number
+  stewardModel?: string
+  stewardFamily?: string
+  channel?: string
+  hmacKeyFile?: string
+  requireRootOwner: boolean
+  readOnly: boolean
+  env?: NodeJS.ProcessEnv
+}
+
+export interface PrepareStewardIncrementalResult {
+  roundIndex: number
+  completedVetos: number
+  maxRounds: number
+  reviewChainId?: string
+  alreadyVetoed: boolean
+  existingVeto?: ExistingVetoInfo
+  priorReceiptPath?: string
+  priorHeadSha?: string
+  resumeSessionId?: string
+  incrementalPromptSection: string
 }

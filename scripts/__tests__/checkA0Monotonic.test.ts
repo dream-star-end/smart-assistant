@@ -506,6 +506,7 @@ describe('check-a0-monotonic.ts (A0/A1 separation + approval receipts)', () => {
       { path: 'scripts/check-context-static.ts', expectedCat: 'incident-ledger-freeze-anchors', content: 'process.exit(0)\n' },
       { path: 'scripts/check-cross-family-audit.ts', expectedCat: 'monotonic-baseline-checkers', content: 'process.exit(0)\n' },
       { path: 'scripts/lib/archStewardReceipt.ts', expectedCat: 'monotonic-baseline-checkers', content: 'export const verifyArchStewardReceipt = () => ({ ok: true })\n' },
+      { path: 'scripts/lib/archStewardIncremental.ts', expectedCat: 'monotonic-baseline-checkers', content: 'export const prepareStewardIncrementalContext = () => ({})\n' },
       { path: '.github/workflows/v5-selfhost-gates.yml', expectedCat: 'ci-workflows-and-gate-manifests', content: 'name: bypassed\n' },
       { path: '.github/workflows/v5-selfhost-release-gates.yml', expectedCat: 'ci-workflows-and-gate-manifests', content: 'name: bypassed\n' },
       { path: '.github/workflows/v5-selfhost-web-react.yml', expectedCat: 'ci-workflows-and-gate-manifests', content: 'name: bypassed\n' },
