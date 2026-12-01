@@ -155,9 +155,8 @@ export function createCutoverInFlightTracker(
         if (
           fencing &&
           fenceOwnerId !== null &&
-          reqOwner !== null &&
-          fenceOwnerId !== reqOwner &&
-          !force
+          !force &&
+          (reqOwner === null || fenceOwnerId !== reqOwner)
         ) {
           return {
             ok: false,

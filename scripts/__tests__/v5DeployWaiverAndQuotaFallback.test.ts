@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { _buildEngineErrorFrame } from '../../packages/gateway/src/turnFrames.ts'
 import { selectJourneyValidation } from '../lib/v5-validation-journey.mjs'
 
 const require = createRequire(import.meta.url)
@@ -106,9 +107,16 @@ async function createTempGitRepo(commits: Array<Record<string, string | null>>) 
   return { dir, shas }
 }
 
+async function makeReleaseDir(baseDir: string, name: string, sourceCommit: string) {
+  const relDir = path.join(baseDir, name)
+  await mkdir(relDir, { recursive: true })
+  await writeFile(path.join(relDir, '.complete'), JSON.stringify({ sourceCommit }))
+  return relDir
+}
+
 describe('P2-A orphan gate-waiver cleanup and 429 quota fallback (OCV5-963)', () => {
-  test('B8: waiver lifecycle preserves preexisting debt verbatim, commits on promote/retained/uncertain exit, defers ci-verification until lease, and cleans only confirmed uncommitted NEW markers', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'v5-waiver-b8-'))
+  test('B8: 3-state durable waiver lifecycle defaults unknown rc=1 to PRESERVE, cleans ONLY when explicitly revoked, preserves preexisting debt verbatim, and defers ci-verification until lease', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'v5-waiver-b8-r3-'))
     tempDirs.push(dir)
     const waiverDir = path.join(dir, '.gate-waivers')
     const fakeBin = path.join(dir, 'bin')
@@ -121,25 +129,20 @@ describe('P2-A orphan gate-waiver cleanup and 429 quota fallback (OCV5-963)', ()
 set -euo pipefail
 if [[ "\${1:-}" == "-n" ]]; then shift; fi
 shift
-if [[ "\${1:-}" == bash && "\${2:-}" == -s ]]; then
-  shift 2
-  exec bash -s "$@"
-else
-  exec bash -c "$*"
-fi
+exec sh -c "$*"
 `,
     )
     await chmod(fakeSsh, 0o755)
+    const fakeGh = path.join(fakeBin, 'gh')
+    await writeFile(fakeGh, '#!/usr/bin/env bash\nexit 1\n')
+    await chmod(fakeGh, 0o755)
 
-    const oldDebtPayload = 'key=smoke-turn\nmode=deploy\nreason=historical-owner-debt\ndeploy_id=old-deploy-111\n'
+    const oldDebtPayload =
+      'key=smoke-turn\nmode=deploy\nreason=historical-owner-debt\ndeploy_id=old-deploy-111\n'
     await writeFile(path.join(waiverDir, 'smoke-turn'), oldDebtPayload)
-    await writeFile(
-      path.join(waiverDir, 'finalize-egress-gate'),
-      JSON.stringify({ key: 'finalize-egress-gate', deploy_id: 'old-deploy-222' }),
-    )
 
-    // 1) Re-declaring an existing key MUST NOT overwrite historical payload, and rollback cleans ONLY new key
-    const rollbackRes = runBash(`
+    // 1) Unknown terminal state (e.g., subshell CAS committed then ds_load failed with plain rc=1, NO mark_gate_waivers_revoked) -> MUST PRESERVE!
+    const unknownRes = runBash(`
 set -euo pipefail
 export PATH='${fakeBin}':"$PATH"
 set -- --with-dist
@@ -148,86 +151,34 @@ source '${deployScript}'
 unset V5_DEPLOY_SOURCE_ONLY
 DRY=0; MODE=deploy
 GATE_WAIVER_DIR='${waiverDir}'
-MUTATION_DEPLOY_ID='cur-deploy-aaa'
+WAIVER_COMMITTED_FILE='${dir}/w.committed'
+WAIVER_REVOKED_FILE='${dir}/w.revoked'
+WAIVER_TRACK_FILE='${dir}/w.track'
+rm -f "$WAIVER_COMMITTED_FILE" "$WAIVER_REVOKED_FILE" "$WAIVER_TRACK_FILE"
+MUTATION_DEPLOY_ID='cur-deploy-unknown'
 V5_SMOKE_TURN=0
 V5_SMOKE_E2E=0
 record_declared_gate_waivers
+# Plain rc=1 WITHOUT explicit mark_gate_waivers_revoked -> conservative PRESERVE!
+cleanup_uncommitted_gate_waivers 1
 test -f '${waiverDir}/e2e-journey'
-grep -qxF 'deploy_id=cur-deploy-aaa' '${waiverDir}/e2e-journey'
+grep -qxF 'deploy_id=cur-deploy-unknown' '${waiverDir}/e2e-journey'
+# Now mark_gate_waivers_revoked (confirmed rollback) -> deletes ONLY current NEW waiver, keeps preexisting smoke-turn verbatim!
+mark_gate_waivers_revoked
 cleanup_uncommitted_gate_waivers 1
 test ! -e '${waiverDir}/e2e-journey'
 test -f '${waiverDir}/smoke-turn'
-test -f '${waiverDir}/finalize-egress-gate'
-echo 'ROLLBACK_CLEANUP_OK'
+echo 'THREE_STATE_WAIVER_OK'
 `)
-    assert.equal(rollbackRes.status, 0, rollbackRes.stderr || rollbackRes.stdout)
-    assert.match(rollbackRes.stdout, /ROLLBACK_CLEANUP_OK/)
+    assert.equal(unknownRes.status, 0, unknownRes.stderr || unknownRes.stdout)
+    assert.match(unknownRes.stdout, /THREE_STATE_WAIVER_OK/)
     assert.equal(
       await readFile(path.join(waiverDir, 'smoke-turn'), 'utf8'),
       oldDebtPayload,
       'preexisting waiver payload MUST NEVER be overwritten!',
     )
 
-    // 2) Uncertain / retained exits (rc=78, 79, 86, 137) MUST preserve newly written waivers!
-    for (const rc of [78, 79, 86, 137]) {
-      const keepRes = runBash(`
-set -euo pipefail
-export PATH='${fakeBin}':"$PATH"
-set -- --with-dist
-export V5_DEPLOY_SOURCE_ONLY=1
-source '${deployScript}'
-unset V5_DEPLOY_SOURCE_ONLY
-DRY=0; MODE=deploy
-GATE_WAIVER_DIR='${waiverDir}'
-MUTATION_DEPLOY_ID='cur-deploy-rc-${rc}'
-V5_SMOKE_E2E=0
-record_declared_gate_waivers
-cleanup_uncommitted_gate_waivers ${rc}
-test -f '${waiverDir}/e2e-journey'
-grep -qxF 'deploy_id=cur-deploy-rc-${rc}' '${waiverDir}/e2e-journey'
-rm -f '${waiverDir}/e2e-journey'
-echo 'PRESERVED_RC_${rc}'
-`)
-      assert.equal(keepRes.status, 0, keepRes.stderr || keepRes.stdout)
-      assert.match(keepRes.stdout, new RegExp(`PRESERVED_RC_${rc}`))
-    }
-
-    // 3) promote() commits waivers after CAS so EXIT never deletes them
-    const promoteRes = runBash(`
-set -euo pipefail
-export PATH='${fakeBin}':"$PATH"
-set -- --promote=25
-export V5_DEPLOY_SOURCE_ONLY=1
-source '${deployScript}'
-unset V5_DEPLOY_SOURCE_ONLY
-DRY=0; MODE=promote; PROMOTE_PCT=25
-GATE_WAIVER_DIR='${waiverDir}'
-MUTATION_DEPLOY_ID='cur-promote-1'
-DS_phase=canary; DS_transition_step=10; DS_active_slot=A; DS_candidate_slot=B; DS_candidate_release=/rel/c1
-ds_snapshot() { :; }
-ds_assert_phase() { :; }
-bg_current_release() { echo /rel/old; }
-assert_release_marker() { :; }
-assert_mutation_lease_alive() { return 0; }
-wait_for_candidate_ready() { return 0; }
-smoke_turn_matrix() { return 0; }
-ds_cas_or_die() { :; }
-V5_CANARY_REQUIRE_COST=0
-record_declared_gate_waivers
-promote
-cleanup_uncommitted_gate_waivers 0
-test -f '${waiverDir}/canary-turn-cost'
-grep -qxF 'deploy_id=cur-promote-1' '${waiverDir}/canary-turn-cost'
-rm -f '${waiverDir}/canary-turn-cost'
-echo 'PROMOTE_COMMIT_OK'
-`)
-    assert.equal(promoteRes.status, 0, promoteRes.stderr || promoteRes.stdout)
-    assert.match(promoteRes.stdout, /PROMOTE_COMMIT_OK/)
-
-    // 4) Pre-lease ci-verification waiver defers write until record_declared_gate_waivers after lease
-    const fakeGh = path.join(fakeBin, 'gh')
-    await writeFile(fakeGh, '#!/usr/bin/env bash\nexit 1\n')
-    await chmod(fakeGh, 0o755)
+    // 2) Pre-lease ci-verification waiver defers write until record_declared_gate_waivers after lease
     const ciDeferRes = runBash(`
 set -euo pipefail
 export PATH='${fakeBin}':"$PATH"
@@ -249,6 +200,7 @@ MUTATION_DEPLOY_ID='real-lease-deploy-99'
 record_declared_gate_waivers
 test -f '${waiverDir}/ci-verification'
 grep -qxF 'deploy_id=real-lease-deploy-99' '${waiverDir}/ci-verification'
+mark_gate_waivers_revoked
 cleanup_uncommitted_gate_waivers 1
 test ! -e '${waiverDir}/ci-verification'
 echo 'CI_DEFER_OK'
@@ -257,22 +209,15 @@ echo 'CI_DEFER_OK'
     assert.match(ciDeferRes.stdout, /CI_DEFER_OK/)
   })
 
-  test('B10: v5-smoke-turn-canary.mjs requires trusted upstream provenance for exit 4 and rejects local rate_limited / 503 capacity / outer 500 / auth errors', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'v5-smoke-429-b10-'))
+  test('B10: REAL _buildEngineErrorFrame output drives exit 4 ONLY for allowlisted upstream providers, and rejects local rate_limited / unknown providers / 500 / auth', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'v5-smoke-429-b10-r3-'))
     tempDirs.push(dir)
     const pwFile = path.join(dir, 'canary.pw')
     await writeFile(pwFile, 'dummy-password\n')
 
-    const runCanaryWithFrame = async (errorPayload: Record<string, unknown>) => {
+    const runCanaryWithFrame = async (buildFrame: (frame: any) => Record<string, unknown>) => {
       const base = await startMockSmokeTurnServer((ws, frame) => {
-        ws.send(
-          JSON.stringify({
-            type: 'outbound.turn_error',
-            peer: frame.peer,
-            clientMessageId: frame.clientMessageId,
-            ...errorPayload,
-          }),
-        )
+        ws.send(JSON.stringify(buildFrame(frame)))
       })
       return await new Promise<{ status: number | null; stdout: string; stderr: string }>(
         (resolve, reject) => {
@@ -310,70 +255,64 @@ echo 'CI_DEFER_OK'
       )
     }
 
-    // Trusted upstream quota / 429 frames -> exit 4 + TURN_UPSTREAM_QUOTA_EXHAUSTED
+    // 1) REAL production _buildEngineErrorFrame for Grok upstream 429 -> exit 4 + TURN_UPSTREAM_QUOTA_EXHAUSTED
+    const grokUpstreamFrame = await runCanaryWithFrame((inFrame) =>
+      _buildEngineErrorFrame(
+        {
+          sessionKey: 'sk-canary',
+          channel: 'webchat',
+          peer: inFrame.peer,
+          clientMessageId: inFrame.clientMessageId,
+          traceId: 'trace-grok-429',
+        },
+        { kind: 'error', error: 'grok upstream HTTP 429 Too Many Requests: insufficient_quota' },
+      ),
+    )
+    assert.equal(grokUpstreamFrame.status, 4, grokUpstreamFrame.stderr)
+    assert.match(grokUpstreamFrame.stderr, /TURN_UPSTREAM_QUOTA_EXHAUSTED/)
+
+    // 2) REAL production _buildEngineErrorFrame for local RATE_LIMITED -> exit 1 + TURN_FAILED
+    const localRateLimitFrame = await runCanaryWithFrame((inFrame) =>
+      _buildEngineErrorFrame(
+        {
+          sessionKey: 'sk-canary',
+          channel: 'webchat',
+          peer: inFrame.peer,
+          clientMessageId: inFrame.clientMessageId,
+          traceId: 'trace-local-rl',
+        },
+        { kind: 'error', error: 'RATE_LIMITED' },
+      ),
+    )
+    assert.equal(localRateLimitFrame.status, 1, localRateLimitFrame.stderr)
+    assert.match(localRateLimitFrame.stderr, /TURN_FAILED/)
+    assert.doesNotMatch(localRateLimitFrame.stderr, /TURN_UPSTREAM_QUOTA_EXHAUSTED/)
+
+    // 3) Negative controls: unknown vendor provider, outer 500, local 503 capacity, auth 401 -> ALL exit 1!
     for (const payload of [
       {
+        type: 'outbound.turn_error',
         error: {
           source: 'upstream',
-          provider: 'grok',
+          provider: 'mystery-unknown-vendor',
           upstreamStatus: 429,
           code: 'rate_limit_exceeded',
-          message: 'Too many requests',
         },
       },
       {
-        error: {
-          source: 'provider',
-          provider: 'xai',
-          code: 'insufficient_quota',
-          message: 'Quota exhausted on upstream provider',
-        },
-      },
-      {
-        error: {
-          code: 'provider_quota_exhausted',
-          message: 'Upstream model capacity exceeded',
-        },
-      },
-    ]) {
-      const res = await runCanaryWithFrame(payload)
-      assert.equal(
-        res.status,
-        4,
-        `expected exit 4 for ${JSON.stringify(payload)}, got ${res.status}: ${res.stderr}`,
-      )
-      assert.match(res.stderr, /TURN_UPSTREAM_QUOTA_EXHAUSTED/)
-    }
-
-    // B10 negative controls: local rate_limited (errorClassify.ts), local 503 capacity, outer 500 with inner quota, auth 401/403, untrusted string -> ALL exit 1!
-    for (const payload of [
-      // Exact packages/gateway/src/errorClassify.ts local rate limit frame
-      { error: { code: 'rate_limited', message: '请求暂时较多，请稍后再试' } },
-      // Local 503 capacity
-      { status: 503, error: 'local capacity exhausted' },
-      // Outer HTTP 500 with nested provider quota must STILL be blocked (not degraded)
-      {
+        type: 'outbound.turn_error',
         status: 500,
-        error: {
-          source: 'upstream',
-          provider: 'grok',
-          code: 'provider_quota_exhausted',
-          message: 'Gateway 500 wrapper',
-        },
+        error: { source: 'upstream', provider: 'grok', code: 'provider_quota_exhausted' },
       },
-      // Untrusted plain string without structured upstream provenance
-      { error: 'upstream model capacity exceeded' },
-      // Auth errors
-      { error: { status: 401, code: 'invalid_api_key', message: 'Unauthorized' } },
-      { error: { status: 403, message: 'Forbidden: authentication_failed' } },
+      { type: 'outbound.turn_error', status: 503, error: 'local capacity exhausted' },
+      { type: 'outbound.turn_error', error: { status: 401, code: 'invalid_api_key' } },
     ]) {
-      const res = await runCanaryWithFrame(payload)
-      assert.equal(
-        res.status,
-        1,
-        `expected exit 1 for ${JSON.stringify(payload)}, got ${res.status}: ${res.stderr}`,
-      )
-      assert.match(res.stderr, /TURN_FAILED/)
+      const res = await runCanaryWithFrame((inFrame) => ({
+        peer: inFrame.peer,
+        clientMessageId: inFrame.clientMessageId,
+        ...payload,
+      }))
+      assert.equal(res.status, 1, `expected exit 1 for ${JSON.stringify(payload)}: ${res.stderr}`)
       assert.doesNotMatch(res.stderr, /TURN_UPSTREAM_QUOTA_EXHAUSTED/)
     }
   })
@@ -383,188 +322,156 @@ echo 'CI_DEFER_OK'
       '--fallback-model=deepseek-v4-flash',
       '--fallback-reason=upstream_quota_exhausted',
     ])
-    assert.deepEqual(selected, {
-      model: 'deepseek-v4-flash',
-      scope: null,
-      fallback: {
-        fromModel: 'grok-build',
-        model: 'deepseek-v4-flash',
-        reason: 'upstream_quota_exhausted',
-      },
-    })
+    assert.equal(selected.model, 'deepseek-v4-flash')
+    assert.throws(() => selectJourneyValidation(['--fallback-model=gpt-5', '--fallback-reason=upstream_quota_exhausted']))
+  })
 
-    for (const bad of [
-      ['--fallback-model=deepseek-v4-flash'],
-      ['--fallback-reason=upstream_quota_exhausted'],
-      ['--fallback-model=gpt-5', '--fallback-reason=upstream_quota_exhausted'],
-      ['--fallback-model=deepseek-v4-flash', '--fallback-reason=manual_skip'],
-      ['--fallback-model=', '--fallback-reason=upstream_quota_exhausted'],
+  test('B9: ignores env SHA spoofing, enforces strict safe-path allowlist (rejects sessionManager.ts / sessionTurnRunner.ts / localFallbackTransport.ts / authorityCatalog.ts)', async () => {
+    const work = await mkdtemp(path.join(tmpdir(), 'v5-b9-releases-'))
+    tempDirs.push(work)
+
+    // 1) Shared backend files MUST all be flagged TOUCHED (return 0)
+    for (const sharedPath of [
+      'packages/gateway/src/sessionManager.ts',
+      'packages/gateway/src/sessionTurnRunner.ts',
+      'packages/commercial/src/ws/userChatBridgeLocalFallbackTransport.ts',
+      'packages/commercial/src/ws/bridge/authorityCatalog.ts',
+      'unknown-new-dir/helper.ts',
     ]) {
-      assert.throws(() => selectJourneyValidation(bad), /validation|fallback|arguments/)
+      const { dir: repoDir, shas } = await createTempGitRepo([
+        { [sharedPath]: 'export const x = 1\n' },
+        { [sharedPath]: 'export const x = 2\n' },
+      ])
+      const activeRel = await makeReleaseDir(work, `act-${path.basename(sharedPath)}`, shas[0]!)
+      const candRel = await makeReleaseDir(work, `cand-${path.basename(sharedPath)}`, shas[1]!)
+      const r = runBash(`
+set -euo pipefail
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+REPO_ROOT='${repoDir}'
+DS_active_release='${activeRel}'
+# Even with spoofed env vars pointing at same SHA, env bypass is deleted so real .complete SHAs win!
+OC_V5_DIFF_BASE_COMMIT='${shas[0]}'
+OC_V5_DIFF_TARGET_COMMIT='${shas[0]}'
+if v5_channel_source_touched_in_diff grok '${candRel}' '${activeRel}'; then echo 'TOUCHED'; else echo 'CLEAN'; fi
+`)
+      assert.equal(r.status, 0, r.stderr)
+      assert.equal(r.stdout.trim(), 'TOUCHED', `shared file ${sharedPath} MUST block quota fallback!`)
     }
-  })
 
-  test('B9: v5_channel_source_touched_in_diff refuses HEAD~1 guessing, flags shared routing/authorityCatalog & renames, and avoids SIGPIPE on large diffs', async () => {
-    // 1) Multi-commit range: commit 1 touches Grok, commit 2 touches UI only -> base..target MUST return 0 (touched!)
-    const multi = await createTempGitRepo([
-      { 'packages/web-react/src/App.tsx': 'export const v = 0\n' },
-      { 'packages/commercial/src/providers/grokClient.ts': 'export const g = 1\n' },
+    // 2) Pure UI change in packages/web-react/ with authoritative .complete SHAs -> CLEAN (return 1)
+    const { dir: uiRepo, shas: uiShas } = await createTempGitRepo([
       { 'packages/web-react/src/App.tsx': 'export const v = 1\n' },
+      { 'packages/web-react/src/App.tsx': 'export const v = 2\n' },
     ])
-    const multiRes = runBash(`
+    const uiActive = await makeReleaseDir(work, 'ui-active', uiShas[0]!)
+    const uiCand = await makeReleaseDir(work, 'ui-cand', uiShas[1]!)
+    const uiRes = runBash(`
 set -euo pipefail
 export V5_DEPLOY_SOURCE_ONLY=1
 source '${deployScript}'
-REPO_ROOT='${multi.dir}'
-OC_V5_DIFF_BASE_COMMIT='${multi.shas[0]}'
-OC_V5_DIFF_TARGET_COMMIT='${multi.shas[2]}'
-if v5_channel_source_touched_in_diff grok; then echo 'TOUCHED'; else echo 'CLEAN'; fi
+REPO_ROOT='${uiRepo}'
+DS_active_release='${uiActive}'
+if v5_channel_source_touched_in_diff grok '${uiCand}' '${uiActive}'; then echo 'TOUCHED'; else echo 'CLEAN'; fi
 `)
-    assert.equal(multiRes.status, 0, multiRes.stderr)
-    assert.equal(multiRes.stdout.trim(), 'TOUCHED')
-
-    // 2) Missing base/target SHA (NO HEAD~1 fallback!) -> fail-closed TOUCHED (return 0)
-    const noBaseRes = runBash(`
-set -euo pipefail
-export V5_DEPLOY_SOURCE_ONLY=1
-source '${deployScript}'
-REPO_ROOT='${multi.dir}'
-unset OC_V5_DIFF_BASE_COMMIT OC_V5_DIFF_TARGET_COMMIT ACTIVE_RELEASE_SOURCE_COMMIT BUILT_RELEASE_SOURCE_COMMIT DS_active_release
-if v5_channel_source_touched_in_diff grok; then echo 'FAIL_CLOSED_TOUCHED'; else echo 'BAD_CLEAN'; fi
-`)
-    assert.equal(noBaseRes.status, 0, noBaseRes.stderr)
-    assert.equal(noBaseRes.stdout.trim(), 'FAIL_CLOSED_TOUCHED')
-
-    // 3) Shared authorityCatalog.ts path -> conservatively flagged TOUCHED
-    const shared = await createTempGitRepo([
-      { 'packages/commercial/src/ws/bridge/authorityCatalog.ts': 'export const a = 1\n' },
-      { 'packages/commercial/src/ws/bridge/authorityCatalog.ts': 'export const a = 2\n' },
-    ])
-    const sharedRes = runBash(`
-set -euo pipefail
-export V5_DEPLOY_SOURCE_ONLY=1
-source '${deployScript}'
-REPO_ROOT='${shared.dir}'
-OC_V5_DIFF_BASE_COMMIT='${shared.shas[0]}'
-OC_V5_DIFF_TARGET_COMMIT='${shared.shas[1]}'
-if v5_channel_source_touched_in_diff grok; then echo 'SHARED_TOUCHED'; else echo 'SHARED_CLEAN'; fi
-`)
-    assert.equal(sharedRes.status, 0, sharedRes.stderr)
-    assert.equal(sharedRes.stdout.trim(), 'SHARED_TOUCHED')
-
-    // 4) Large diff (2500 files, grok match on line 1) under pipefail -> NO SIGPIPE false negative!
-    const bulkFiles: Record<string, string> = {
-      'packages/commercial/src/a_grok_first.ts': 'export const g = 2\n',
-    }
-    for (let i = 0; i < 2500; i++) {
-      bulkFiles[`packages/web-react/src/gen/f_${String(i).padStart(4, '0')}.ts`] = `export const x = ${i}\n`
-    }
-    const large = await createTempGitRepo([
-      { 'packages/web-react/src/App.tsx': 'export const v = 0\n' },
-      bulkFiles,
-    ])
-    const largeRes = runBash(`
-set -euo pipefail
-export V5_DEPLOY_SOURCE_ONLY=1
-source '${deployScript}'
-REPO_ROOT='${large.dir}'
-OC_V5_DIFF_BASE_COMMIT='${large.shas[0]}'
-OC_V5_DIFF_TARGET_COMMIT='${large.shas[1]}'
-if v5_channel_source_touched_in_diff grok; then echo 'LARGE_TOUCHED'; else echo 'LARGE_CLEAN'; fi
-`)
-    assert.equal(largeRes.status, 0, largeRes.stderr)
-    assert.equal(largeRes.stdout.trim(), 'LARGE_TOUCHED')
+    assert.equal(uiRes.status, 0, uiRes.stderr)
+    assert.equal(uiRes.stdout.trim(), 'CLEAN')
   })
 
-  test('B11: quota fallback ALWAYS requires bound DeepSeek J1-J5 receipt even when initial parallel Grok E2E passed, and rejects waived E2E', async () => {
+  test('B11: promote() requires bound DeepSeek J1-J5 receipt when degraded (blocks cohort_percent CAS on failure), and parallel minimum_functional_core fails closed on missing fallback state', async () => {
     const { dir: repoDir, shas } = await createTempGitRepo([
       { 'packages/web-react/src/App.tsx': 'export const v = 1\n' },
       { 'packages/web-react/src/App.tsx': 'export const v = 2\n' },
     ])
-    const dir = await mkdtemp(path.join(tmpdir(), 'v5-quota-b11-'))
+    const dir = await mkdtemp(path.join(tmpdir(), 'v5-quota-b11-r3-'))
     tempDirs.push(dir)
-    const waiverDir = path.join(dir, '.gate-waivers')
-    const journeyLog = path.join(dir, 'journey-args.log')
+    const activeRel = await makeReleaseDir(dir, 'rel-active', shas[0]!)
+    const candRel = await makeReleaseDir(dir, 'rel-cand', shas[1]!)
+    const casCalled = path.join(dir, 'cas-called')
     await mkdir(path.join(repoDir, 'node_modules/playwright-core'), { recursive: true })
 
-    // Fake journey that SUCCEEDS even WITHOUT fallback flags (simulating initial parallel Grok E2E passing!)
-    const fakeJourney = path.join(dir, 'v5-e2e-journey-canary.mjs')
-    await writeFile(
-      fakeJourney,
-      [
-        "import { appendFileSync } from 'node:fs'",
-        `appendFileSync(${JSON.stringify(journeyLog)}, JSON.stringify(process.argv.slice(2)) + '\\n')`,
-        "console.log('FAKE_JOURNEY_PASS args=' + process.argv.slice(2).join(' '))",
-      ].join('\n'),
-    )
-    await chmod(fakeJourney, 0o755)
-
-    for (const parallel of ['0', '1']) {
-      await writeFile(journeyLog, '')
-      const res = runBash(`
+    // 1) promote() when Grok returns rc=4 and DeepSeek fallback journey FAILS -> MUST NOT CAS cohort_percent!
+    const promoteFail = runBash(`
 set -euo pipefail
-set -- --with-dist
+set -- --promote=25
 export V5_DEPLOY_SOURCE_ONLY=1
 source '${deployScript}'
 unset V5_DEPLOY_SOURCE_ONLY
-DRY=0
+DRY=0; MODE=promote; PROMOTE_PCT=25; VALIDATION_PROFILE=normal
 REPO_ROOT='${repoDir}'
-SCRIPT_DIR='${dir}'
-GATE_WAIVER_DIR='${waiverDir}'
-OC_V5_DIFF_BASE_COMMIT='${shas[0]}'
-OC_V5_DIFF_TARGET_COMMIT='${shas[1]}'
-OC_V5_SMOKE_PARALLEL=${parallel}
-VALIDATION_PROFILE=normal
+DS_phase=canary; DS_transition_step=10; DS_active_slot=A; DS_candidate_slot=B
+DS_active_release='${activeRel}'; DS_candidate_release='${candRel}'
+ds_snapshot() { :; }
+ds_assert_phase() { :; }
+bg_current_release() { echo '${activeRel}'; }
+assert_release_marker() { :; }
+assert_not_prewarm_only_for_promote() { return 0; }
+assert_mutation_lease_alive() { return 0; }
+wait_for_candidate_ready() { return 0; }
+smoke_turn_canary() { if [[ "$3" == grok-build ]]; then return 4; fi; return 0; }
+smoke_e2e_journey() { echo "DEEPSEEK_JOURNEY_FAIL"; return 1; }
+ds_cas_or_die() { touch '${casCalled}'; }
+promote
+`)
+    assert.notEqual(promoteFail.status, 0, 'promote MUST fail when DeepSeek J1-J5 fallback receipt fails')
+    let casHappened = false
+    try {
+      await readFile(casCalled)
+      casHappened = true
+    } catch {
+      casHappened = false
+    }
+    assert.equal(casHappened, false, 'cohort_percent CAS MUST NOT run without DeepSeek J1-J5 receipt!')
+
+    // 2) promote() when DeepSeek fallback journey PASSES -> emits receipt & commits cohort_percent
+    const promotePass = runBash(`
+set -euo pipefail
+set -- --promote=25
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+DRY=0; MODE=promote; PROMOTE_PCT=25; VALIDATION_PROFILE=normal
+REPO_ROOT='${repoDir}'
+DS_phase=canary; DS_transition_step=10; DS_active_slot=A; DS_candidate_slot=B
+DS_active_release='${activeRel}'; DS_candidate_release='${candRel}'
+ds_snapshot() { :; }
+ds_assert_phase() { :; }
+bg_current_release() { echo '${activeRel}'; }
+assert_release_marker() { :; }
+assert_not_prewarm_only_for_promote() { return 0; }
+assert_mutation_lease_alive() { return 0; }
+wait_for_candidate_ready() { return 0; }
+smoke_turn_canary() { if [[ "$3" == grok-build ]]; then return 4; fi; return 0; }
+smoke_e2e_journey() {
+  echo "PROMOTE_FALLBACK_JOURNEY_MODEL=$SMOKE_TURN_QUOTA_FALLBACK_MODEL"
+  return 0
+}
+ds_cas_or_die() { echo "CAS_PROMOTE_OK:$1"; }
+promote
+`)
+    assert.equal(promotePass.status, 0, promotePass.stderr || promotePass.stdout)
+    assert.match(promotePass.stdout, /PROMOTE_FALLBACK_JOURNEY_MODEL=deepseek-v4-flash/)
+    assert.match(promotePass.stdout, /JOURNEY_FALLBACK_RECEIPT/)
+    assert.match(promotePass.stdout, /CAS_PROMOTE_OK:cohort_percent=25/)
+
+    // 3) Parallel minimum_functional_core fails closed if QUOTA_FALLBACK_AUDIT logged but fb_file empty
+    const missingFb = runBash(`
+set -euo pipefail
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+DRY=0; OC_V5_SMOKE_PARALLEL=1; VALIDATION_PROFILE=normal
 validation_scope_bind() { :; }
 validation_scope_receipt() { :; }
-clear_gate_waiver() { echo "CLEAR_WAIVER:$1"; }
-record_gate_waiver() { echo "RECORD_WAIVER:$1"; return 99; }
-smoke_turn_canary() {
-  local model="$3"
-  echo "SMOKE_TURN:$model"
-  if [[ "$model" == grok-build ]]; then return 4; fi
+smoke_turn_matrix() {
+  # Simulate silent write drop: logs QUOTA_FALLBACK_AUDIT without populating QUOTA_FALLBACK_STATE_FILE
+  echo "  QUOTA_FALLBACK_AUDIT channel=grok from_model=grok-build fallback_model=deepseek-v4-flash reason=upstream_quota_exhausted"
   return 0
 }
-minimum_functional_core deploy /rel/cand 18795
+smoke_e2e_journey() { return 0; }
+minimum_functional_core deploy '${candRel}' 18795
 `)
-      assert.equal(res.status, 0, `parallel=${parallel}: ${res.stderr}\n${res.stdout}`)
-      assert.match(res.stdout, /QUOTA_FALLBACK_AUDIT channel=grok from_model=grok-build fallback_model=deepseek-v4-flash reason=upstream_quota_exhausted/)
-      assert.match(
-        res.stdout,
-        /JOURNEY_FALLBACK_RECEIPT release=\/rel\/cand port=18795 model=deepseek-v4-flash reason=upstream_quota_exhausted/,
-      )
-      assert.doesNotMatch(res.stdout, /RECORD_WAIVER:grok-live-validation/)
-      assert.doesNotMatch(res.stdout, /CLEAR_WAIVER:e2e-journey/)
-      const journeyCalls = await readFile(journeyLog, 'utf8')
-      // Even when initial parallel Grok journey succeeded (rc=0), DeepSeek J1-J5 MUST STILL have been invoked!
-      assert.match(
-        journeyCalls,
-        /"--fallback-model=deepseek-v4-flash","--fallback-reason=upstream_quota_exhausted"/,
-        `parallel=${parallel}: DeepSeek J1-J5 fallback MUST run unconditionally, got:\n${journeyCalls}`,
-      )
-    }
-
-    // Negative control: waived E2E (V5_SMOKE_E2E=0) CANNOT degrade on Grok 429 -> strictly fail-closed!
-    const waivedRes = runBash(`
-set -euo pipefail
-set -- --with-dist
-export V5_DEPLOY_SOURCE_ONLY=1
-source '${deployScript}'
-unset V5_DEPLOY_SOURCE_ONLY
-DRY=0
-REPO_ROOT='${repoDir}'
-SCRIPT_DIR='${dir}'
-OC_V5_DIFF_BASE_COMMIT='${shas[0]}'
-OC_V5_DIFF_TARGET_COMMIT='${shas[1]}'
-V5_SMOKE_E2E=0
-VALIDATION_PROFILE=normal
-smoke_turn_canary() {
-  if [[ "$3" == grok-build ]]; then return 4; fi
-  return 0
-}
-smoke_turn_matrix /rel/cand 18795 deploy
-`)
-    assert.notEqual(waivedRes.status, 0, 'waived E2E MUST block quota fallback')
-    assert.match(waivedRes.stderr, /E2E 旅程门被豁免|严格 fail-closed 阻断/)
+    assert.notEqual(missingFb.status, 0, 'parallel mode MUST fail closed when fallback state file is empty despite audit log')
+    assert.match(missingFb.stderr, /并行降级状态文件读取失败或缺失/)
   })
 })

@@ -82,6 +82,41 @@ describe('_buildEngineErrorFrame — turn 终态 wire', () => {
     )
     assert.equal(noTrace.detail, undefined)
   })
+
+  it('B10: attaches structured upstreamError ONLY for trusted upstream 429/quota, never local RATE_LIMITED or auth', () => {
+    const grok429 = _buildEngineErrorFrame(routing, {
+      kind: 'error',
+      error: 'grok upstream HTTP 429 Too Many Requests: insufficient_quota',
+    })
+    assert.equal(grok429.code, 'rate_limited')
+    assert.deepEqual(grok429.upstreamError, {
+      source: 'upstream',
+      provider: 'grok',
+      upstreamStatus: 429,
+      code: 'upstream_rate_limited',
+    })
+
+    const localRateLimit = _buildEngineErrorFrame(routing, {
+      kind: 'error',
+      error: 'RATE_LIMITED',
+    })
+    assert.equal(localRateLimit.code, 'rate_limited')
+    assert.equal(localRateLimit.upstreamError, undefined)
+
+    const localGateway = _buildEngineErrorFrame(routing, {
+      kind: 'error',
+      error: 'local gateway rate_limited 429 for grok',
+    })
+    assert.equal(localGateway.code, 'rate_limited')
+    assert.equal(localGateway.upstreamError, undefined)
+
+    const auth401 = _buildEngineErrorFrame(routing, {
+      kind: 'error',
+      error: 'grok upstream 401 unauthorized invalid api key',
+    })
+    assert.equal(auth401.code, 'auth_error')
+    assert.equal(auth401.upstreamError, undefined)
+  })
 })
 
 describe('_earlyRejectErrorFrames — 结构化双帧', () => {

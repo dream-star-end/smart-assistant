@@ -78,7 +78,8 @@ function extractAssistantText(body) {
   return ''
 }
 
-const TRUSTED_UPSTREAM_SOURCES = new Set(['upstream', 'provider', 'relay', 'egress', 'grok', 'xai'])
+const TRUSTED_UPSTREAM_SOURCES = new Set(['upstream', 'provider', 'upstream_relay', 'upstream_adapter'])
+const TRUSTED_UPSTREAM_PROVIDERS = new Set(['grok', 'xai', 'grok-build', 'cursor-sand'])
 const LOCAL_OR_PLATFORM_SOURCES = new Set([
   'local',
   'gateway',
@@ -137,7 +138,18 @@ function collectErrorPayload(frame) {
         codes.push(lower)
       }
     }
-    for (const key of ['reason', 'message', 'detail', 'details', 'rawError', 'upstreamMessage', 'upstream_message', 'error']) {
+    for (const key of [
+      'upstreamError',
+      'upstream_error',
+      'reason',
+      'message',
+      'detail',
+      'details',
+      'rawError',
+      'upstreamMessage',
+      'upstream_message',
+      'error',
+    ]) {
       if (key in val && val[key] !== undefined && val[key] !== null) {
         visit(val[key], depth + 1)
       }
@@ -162,12 +174,16 @@ function isUpstreamQuotaExhaustedError(frame) {
     return false
   }
 
-  const hasTrustedUpstreamProvenance =
+  // B10: 必须来自受信任白名单上游 provider（绝不接受任意未知 provider），且带结构化上游来源/429 证明。
+  const hasAllowlistedProvider = providers.some((p) => TRUSTED_UPSTREAM_PROVIDERS.has(p))
+  const hasUnknownProvider = providers.some((p) => !TRUSTED_UPSTREAM_PROVIDERS.has(p))
+  if (!hasAllowlistedProvider || hasUnknownProvider) return false
+
+  const hasTrustedUpstreamSource =
     upstreamStatuses.includes(429) ||
     sources.some((s) => TRUSTED_UPSTREAM_SOURCES.has(s)) ||
-    providers.some((p) => p.length > 0 && !LOCAL_OR_PLATFORM_SOURCES.has(p)) ||
     codes.some((c) => TRUSTED_UPSTREAM_QUOTA_CODES.has(c))
-  if (!hasTrustedUpstreamProvenance) return false
+  if (!hasTrustedUpstreamSource) return false
 
   const hasQuotaOr429Signal =
     upstreamStatuses.includes(429) ||

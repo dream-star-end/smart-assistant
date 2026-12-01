@@ -142,7 +142,8 @@ export function handleCutoverControlRequest(
   res: ServerResponse,
   deps: CutoverControlDeps,
 ): boolean {
-  const urlPath = (req.url ?? "").split("?")[0];
+  const [urlPath, rawQuery = ""] = (req.url ?? "").split("?", 2);
+  const queryParams = new URLSearchParams(rawQuery);
   if (
     urlPath !== DEPLOY_REFRESH_DESIRED_PATH &&
     urlPath !== CUTOVER_READINESS_PATH &&
@@ -161,6 +162,8 @@ export function handleCutoverControlRequest(
     }
     if (!authorizePrivateControl(req, res, deps)) return true;
 
+    const includeCapabilities = queryParams.get("capabilities") === "1";
+    res.setHeader("x-oc-cutover-fence-owner", "1");
     const defaultRelay: RemoteRelayReadinessSnapshot = {
       external: false,
       healthy: false,
@@ -194,6 +197,10 @@ export function handleCutoverControlRequest(
         remoteRelayInstanceId: relay.instanceId,
         remoteRelayActiveCount: Math.max(0, relay.activeCount),
       };
+      if (includeCapabilities) {
+        body.fenceOwnerSupported = true;
+        body.fenceTtlSupported = true;
+      }
       if (fenceState.fencing) {
         body.fenceOwnerId = fenceState.ownerId;
         body.fenceExpiresAtMs = fenceState.expiresAtMs;
@@ -295,7 +302,9 @@ export function handleCutoverControlRequest(
         };
         if (ownerId !== undefined || ttlMs !== undefined || result.ownerId !== null) {
           responseBody.ownerId = result.ownerId;
+          responseBody.fenceOwnerId = result.ownerId;
           responseBody.expiresAtMs = result.expiresAtMs;
+          responseBody.fenceExpiresAtMs = result.expiresAtMs;
         }
         sendJson(res, 200, responseBody);
       })

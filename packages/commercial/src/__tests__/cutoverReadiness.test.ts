@@ -499,7 +499,9 @@ test("B3: cutover-fence enforces ownerId, auto-expires on TTL, and blocks stale/
       slot: "A",
       fencing: true,
       ownerId: "op-cutover-1",
+      fenceOwnerId: "op-cutover-1",
       expiresAtMs: fakeNow + 60_000,
+      fenceExpiresAtMs: fakeNow + 60_000,
     });
 
     // Readiness surfaces fenceOwnerId + fenceExpiresAtMs while fenced
@@ -512,6 +514,14 @@ test("B3: cutover-fence enforces ownerId, auto-expires on TTL, and blocks stale/
     assert.equal(ready.json.fenceExpiresAtMs, fakeNow + 60_000);
 
     // Different owner cannot steal or unlock active fence -> 409
+    // Capability negotiation via ?capabilities=1 advertises owner/TTL support
+    const capProbe = await httpJson(port, "GET", `${CUTOVER_READINESS_PATH}?capabilities=1`, {
+      "x-oc-egress-secret": "fence-secret-r2",
+    });
+    assert.equal(capProbe.status, 200);
+    assert.equal(capProbe.json.fenceOwnerSupported, true);
+    assert.equal(capProbe.json.fenceTtlSupported, true);
+
     const conflict = await httpJson(
       port,
       "POST",
@@ -521,6 +531,18 @@ test("B3: cutover-fence enforces ownerId, auto-expires on TTL, and blocks stale/
     );
     assert.equal(conflict.status, 409);
     assert.equal(conflict.json.error, "FENCE_OWNER_CONFLICT");
+
+    // B3b: unowned enable against an active owned fence MUST be rejected (409) instead of clearing ownerId
+    const unownedEnable = await httpJson(
+      port,
+      "POST",
+      CUTOVER_FENCE_PATH,
+      auth,
+      JSON.stringify({ enabled: true }),
+    );
+    assert.equal(unownedEnable.status, 409);
+    assert.equal(unownedEnable.json.error, "FENCE_OWNER_CONFLICT");
+    assert.equal(tracker.getFenceState().ownerId, "op-cutover-1");
 
     const wrongUnlock = await httpJson(
       port,
@@ -566,6 +588,8 @@ test("B3: cutover-fence enforces ownerId, auto-expires on TTL, and blocks stale/
     );
     assert.equal(acq2.status, 200);
     assert.equal(acq2.json.ownerId, "op-cutover-2");
+    assert.equal(acq2.json.fenceOwnerId, "op-cutover-2");
+    assert.equal(typeof acq2.json.fenceExpiresAtMs, "number");
 
     const rel2 = await httpJson(
       port,
