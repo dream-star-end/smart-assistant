@@ -41,7 +41,7 @@ export function Tooltip({
           )}
         >
           {content}
-          <RT.Arrow className="fill-primary" />
+          <RT.Arrow className="oc-tooltip-arrow" />
         </RT.Content>
       </RT.Portal>
     </RT.Root>

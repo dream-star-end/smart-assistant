@@ -1,6 +1,6 @@
 # OpenClaude V5（从简 AI / Clarvy）UI/UX 设计系统与 6 层硬门禁宪章
 
-> **权威定位**：本文是 OpenClaude V5 个人版（`feat/v5-selfhost`）唯一权威 UI/UX 软约束与硬门禁设计宪章。前端高频速查见 `packages/web-react/AGENTS.md`，工程与自治流程见 `docs/V5_SELFHOST_PLAYBOOK.md`，全仓导航见 `AGENTS.md`。
+> **权威定位**：本文是 OpenClaude V5 个人版（`feat/v5-selfhost`）唯一权威 UI/UX 交互规范与 6 层硬门禁体系；**视觉工艺北极星、双代反 AI 味硬红线、圆角/灰阶/字重/哑光质感细则见 [docs/DESIGN.md](DESIGN.md)**。前端高频速查见 `packages/web-react/AGENTS.md`，工程与自治流程见 `docs/V5_SELFHOST_PLAYBOOK.md`，全仓导航见 `AGENTS.md`。
 
 ---
 
@@ -23,8 +23,8 @@
 
 | 主题 | 画布与层级表面 | 强调色与语义前景色 | 工艺红线 |
 |---|---|---|---|
-| **浅色（`:root`）** | 暖纸画布 `--bg: #faf9f6` → 暖灰侧栏 `--sidebar: #f3f2ed` → 纯白表面 `--surface: #ffffff` → 浮层 `--elevated` | 暖陶土主强调 `--accent: #a5421c`（AA ≥ 4.5:1） | 控件边界用 `--border-control`，分隔线用 `--border`，骨架屏用 `--skeleton`，禁止隐形输入框或隐形骨架 |
-| **深色（`.dark`）** | 深炭墨 `--bg: #141416` → 抬升表面 `--surface: #1b1b1f` → 浮层 `--elevated: #222227` | 亮陶土 `--accent: #df7e59` + 深墨 `--accent-fg: #141416`；成功/警告/危险填充前景分别走 `--success-fg`/`--warning-fg`/`--danger-fg` | 4 级景深 + 顶部 1px 内高光 rim + 半透明 1px 发丝边框，禁止死黑糊成一团或亮色块压白字击穿对比度 |
+| **浅色（`:root`）** | 暖纸画布 `--bg: #faf9f6` → 暖灰侧栏 `--sidebar: #f3f2ed` → 纯白表面 `--surface: #ffffff` → 浮层 `--elevated`；三阶文字 `#18181b` / `#4a4843` / `#716e67` | 暖陶土主强调 `--accent: #a5421c`（AA ≥ 4.5:1） | 控件边界用 `--border-control`，分隔线用 `--border`，骨架屏用 `--skeleton`；哑光触感按钮与收紧圆角（`4–20px`），禁止塑料高光渐变、隐形输入框或聚焦呼吸光圈 |
+| **深色（`.dark`）** | 四阶深炭墨：`--sidebar: #111114` < `--bg: #151518` < `--surface: #1c1c21` < `--elevated: #26262c`；三阶文字 `#f3f1ed` / `#b8b5ae` / `#928f89` | 亮陶土 `--accent: #e2825d` + 深墨 `--accent-fg: #151518`；成功/警告/危险填充前景分别走 `--success-fg`/`--warning-fg`/`--danger-fg` | 4 级清晰炭墨景深 + 顶部 1px 微弱内高光 rim + 1px 发丝边框；深色 Tooltip 走 `--elevated` / `--fg`，禁止暗色跳白反色或死黑糊成一团 |
 | **品牌标识色** | `--color-brand: #c7ff64` / `--color-brand-fg: #0a0b09` | 仅限 `BrandMark` 与营销品牌时刻 | 日常工作台强调色全屏占比严格 `<5%` |
 
 - **数学化衍生与碎片收敛**：hover/soft/border 衍生色优先使用 `color-mix(in oklch, ...)`；Tailwind v4 `@theme` 局部覆写必须同步重绑对应别名；禁止新增硬编码 hex，持续收敛 `packages/web-react/src/components/iui/iui.css`、`packages/web-react/src/components/studio/studio.css`、`packages/web-react/src/styles/landing.css`、`packages/web-react/src/styles/containerWebPreview.css` 中的私设变量与硬编码色值。
@@ -54,9 +54,9 @@
 ### 2.3 排版精度：三字族与 5+1 语义字号
 
 - **三字族职责**：
-  - UI/正文：`@fontsource-variable/inter`（特性 `"cv02","cv03","cv04","cv11"`）+ 6 级中文系统黑体栈（`PingFang SC` → `Microsoft YaHei` → `HarmonyOS Sans SC` → `MiSans` → `Noto Sans SC` → `Source Han Sans SC`）。
+  - UI/正文：`@fontsource-variable/inter`（特性 `"cv02","cv03","cv04","cv11"`）+ 6 级中文系统黑体栈（`PingFang SC` → `Microsoft YaHei` → `HarmonyOS Sans SC` → `MiSans` → `Noto Sans SC` → `Source Han Sans SC`）。严禁设置 `font-synthesis-weight: none`（防止 Windows/Linux/Android 中文字重发虚），正文标题与强调统一使用离散标准字重 `500`/`600`。
   - 代码/流式指标/模型倍率/耗时：等宽字体 `--font-mono` + `tabular-nums` 防数字跳动。
-  - 阅读栏宽：主对话阅读区约束在 `60ch–72ch`，代码/Diff/调研文档/表格在右侧 Workbench 满幅铺开。
+  - 阅读栏宽：主对话阅读区约束在 `60ch–72ch`（Markdown 排版样式独立于 `packages/web-react/src/styles/prose.css`），代码/Diff/调研文档/表格在右侧 Workbench 满幅铺开。
 - **5+1 语义字号档**：
 
 | 语义类名 / Token | 字号 / 行高 | 适用场景 |

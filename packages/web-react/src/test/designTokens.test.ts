@@ -521,3 +521,54 @@ describe("防回潮计数门(只准降不准升)", () => {
     ).toEqual([]);
   });
 });
+
+describe("Wave A1 去 AI 味视觉工艺契约（OCV5-959 / docs/DESIGN.md）", () => {
+  it("收紧全局圆角阶梯（告别 2x 膨胀塑料圆角）", () => {
+    const themeBlock = CSS.slice(CSS.indexOf("@theme {"), CSS.indexOf("\n}", CSS.indexOf("@theme {")));
+    const radiusOf = (name: string): number => {
+      const m = new RegExp(`--radius-${name}:\\s*(\\d+)px;`).exec(themeBlock);
+      if (!m) throw new Error(`@theme 缺少 --radius-${name}`);
+      return Number.parseInt(m[1], 10);
+    };
+    expect(radiusOf("xs")).toBeLessThanOrEqual(4);
+    expect(radiusOf("sm")).toBeLessThanOrEqual(6);
+    expect(radiusOf("md")).toBeLessThanOrEqual(8);
+    expect(radiusOf("lg")).toBeLessThanOrEqual(12);
+    expect(radiusOf("xl")).toBeLessThanOrEqual(14);
+    expect(radiusOf("2xl")).toBeLessThanOrEqual(16);
+    expect(radiusOf("xl2")).toBeLessThanOrEqual(20);
+  });
+
+  it("浅/暗三阶文本灰对比阶差清晰，且深色四阶炭墨表面单调递进", () => {
+    const light = tokensOf(":root");
+    const dark = tokensOf(".dark");
+    expect(contrast(parseHex(light.muted).rgb, parseHex(light.faint).rgb)).toBeGreaterThanOrEqual(1.5);
+    expect(contrast(parseHex(dark.muted).rgb, parseHex(dark.faint).rgb)).toBeGreaterThanOrEqual(1.5);
+
+    const darkSidebar = luminance(parseHex(dark.sidebar).rgb);
+    const darkBg = luminance(parseHex(dark.bg).rgb);
+    const darkSurface = luminance(parseHex(dark.surface).rgb);
+    const darkElevated = luminance(parseHex(dark.elevated).rgb);
+    expect(darkSidebar).toBeLessThan(darkBg);
+    expect(darkBg).toBeLessThan(darkSurface);
+    expect(darkSurface).toBeLessThan(darkElevated);
+  });
+
+  it("修复中文字重发虚、暗色 Tooltip 跳白、输入聚焦呼吸闪烁与欢迎光球/渐变字", () => {
+    expect(CSS).not.toMatch(/font-synthesis-weight:\s*none/);
+    expect(CSS).toMatch(/\.dark\s+\.oc-tooltip-card\s*\{[^}]*background-color:\s*var\(--elevated\)/);
+    expect(CSS).not.toMatch(/\.dark\s+\.oc-tooltip-card\s*\{[^}]*#ffffff/);
+    expect(CSS).not.toMatch(/oc-dock-breathe/);
+    expect(CSS).not.toMatch(/\.oc-home-title\s*\{[^}]*background-clip:\s*text/);
+    expect(CSS).not.toMatch(/\.oc-home-glow\s*\{[^}]*radial-gradient/);
+  });
+
+  it("Markdown 排版已独立拆分至 src/styles/prose.css 且零硬编码裸色", () => {
+    const prosePath = resolve(dirname(STYLESHEET), "styles/prose.css");
+    expect(existsSync(prosePath)).toBe(true);
+    expect(CSS).toMatch(/@import\s+["']\.\/styles\/prose\.css["'];/);
+    const proseCss = stripComments(readFileSync(prosePath, "utf8"));
+    expect(proseCss).toMatch(/\.prose\s*\{/);
+    expect(DRIFT_METRICS.rawColor(proseCss)).toBe(0);
+  });
+});
