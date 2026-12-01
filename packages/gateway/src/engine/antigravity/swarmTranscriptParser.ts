@@ -5,7 +5,9 @@
 import {
   SWARM_MAX_POSTS,
   SWARM_MAX_POST_CHARS,
+  clampSwarmMarkdownText,
   extractSwarmMentions,
+  normalizeSwarmBoardPost,
   type SwarmBoardPost,
   type SwarmMemberRole,
   type SwarmMemberStatus,
@@ -47,8 +49,11 @@ export interface RawRosterMember {
 }
 
 export interface RawRoster {
+  [key: string]: unknown
   title?: unknown
   runtime?: unknown
+  swarm_id?: unknown
+  swarmId?: unknown
   members?: unknown
   channels?: unknown
 }
@@ -75,6 +80,7 @@ export interface LoadedMemberData {
   name: string
   member: RawRosterMember
   transcriptText: string | null
+  transcript?: TranscriptSummary
   tailTruncated?: boolean
   incTelemetry: MemberTelemetrySnapshot | null
 }
@@ -528,14 +534,17 @@ function parseBoardPostLine(trimmed: string, fallbackSeq: number): SwarmBoardPos
     const rawText = typeof obj.text === 'string' ? obj.text : ''
     const time = asStr(obj.time) || undefined
     const channel = asStr(obj.channel) || 'main'
-    return {
+    const kind = asStr(obj.kind) || undefined
+    return normalizeSwarmBoardPost({
       seq,
       agent,
-      text: clampText(rawText, SWARM_MAX_POST_CHARS),
+      text: clampSwarmMarkdownText(rawText, SWARM_MAX_POST_CHARS),
       ...(time ? { time } : {}),
       channel,
+      ...(kind ? { kind } : {}),
+      ...(obj.control !== undefined ? { control: obj.control as SwarmBoardPost['control'] } : {}),
       mentions: extractSwarmMentions(rawText),
-    }
+    })
   } catch (err) {
     // Torn final JSONL line will be parsed on next poll tick.
     void err

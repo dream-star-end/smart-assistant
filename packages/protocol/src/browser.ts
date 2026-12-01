@@ -11,6 +11,7 @@ export * from './idleRecoveryError.js'
  */
 export * from './frames.js'
 export * from './swarm.js'
+export { extractSwarmSteerIdempotencyKey, normalizeSwarmIdempotencyKey } from './swarmIdempotency.js'
 export * from './contextPressure.js'
 export * from './liveUnits.js'
 export * from './timelineLifecycle.js'
