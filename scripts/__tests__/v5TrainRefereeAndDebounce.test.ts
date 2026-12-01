@@ -124,6 +124,7 @@ const REQUIRED_GOV_STUBS = [
   'scripts/check-file-size-ratchet.ts',
   'scripts/check-gate-couplings.ts',
   'scripts/check-pg-migration-safety.ts',
+  'scripts/check-security-sast.ts',
   'scripts/check-changelog-guard.ts',
 ]
 
@@ -383,6 +384,7 @@ process.exit(0)
           `OC_V5_REFEREE_NODE_MODULES=${q(join(REPO_ROOT, 'node_modules'))}`,
           `MASTER_GATE_TMPDIR=${q(gateTmp)}`,
           `OC_V5_GOVERNANCE_BASE_REF=${q(baseSha)}`,
+          `V5_SELFHOST_FULL_GOVERNANCE_GATES=1`,
           `master_run_governance_fast_gates ${q(staging)} ${q(sha)}`,
         ].join('\n'),
         { ...f.env, ...extraEnv },
@@ -657,6 +659,7 @@ process.exit(0)
           `OC_V5_REFEREE_ROOT=${q(refDir)}`,
           `MASTER_GATE_TMPDIR=${q(gateTmp)}`,
           `OC_V5_GOVERNANCE_BASE_REF=${q(baseSha)}`,
+          `V5_SELFHOST_FULL_GOVERNANCE_GATES=1`,
           `master_run_governance_fast_gates ${q(staging)} ${q(cleanSha)}`,
         ].join('\n'),
         {
@@ -1458,7 +1461,7 @@ print(d)
         `original train MUST end in failed (NEVER committed!) for ${policyMode ? 'policy' : 'legacy'}`,
       )
       assert.equal(sc.sql(`SELECT status FROM lease WHERE id='${sc.rideId}';`), 'registered')
-      assert.match(readFileSync(sc.breakerLog, 'utf8'), new RegExp(`trip-breaker --train ${sc.trainId}`))
+      assert.match(readFileSync(sc.breakerLog, 'utf8'), new RegExp(`record-rollback --train ${sc.trainId}`))
     }
 
     // ── Case 4a: Retention FAIL + Rollback FAILS (rc!=0) -> recovery_required & forward dispatch paused! ──
@@ -1826,15 +1829,28 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
     assert.notEqual(r.status, 0)
     assert.match(r.stderr, /emergency_stop/)
 
-    // 6. debt_first blocks feat(...) and allows bug(...)
+    // 6. OCV5-955: Personal selfhost edition lifts debt_first freeze by default (only enforces when OC_V5_ENFORCE_DEBT_FIRST=1);
+    //    cost-breaker.json tripped=true MUST still block forward cutover!
     writeFileSync(modeFile, JSON.stringify({ mode: 'debt_first', reason: 'rework high' }))
     setAllGreen(featSha, 'push')
     r = runGuards(featSha)
+    assert.equal(r.status, 0, `default personal mode lifts debt_first freeze: ${r.stderr}`)
+    assert.match(r.stdout, /已解除 debt_first 冻结硬阻断/)
+    r = runGuards(featSha, 'OC_V5_ENFORCE_DEBT_FIRST=1')
     assert.notEqual(r.status, 0)
     assert.match(r.stderr, /debt_first/)
     setAllGreen(cleanSha, 'push')
-    r = runGuards(cleanSha)
+    r = runGuards(cleanSha, 'OC_V5_ENFORCE_DEBT_FIRST=1')
     assert.equal(r.status, 0, r.stderr)
+
+    // 6b. Cost breaker tripped=true blocks forward cutover until unlocked!
+    const costFile = join(ctrl, 'cost-breaker.json')
+    writeFileSync(modeFile, JSON.stringify({ mode: 'autonomous', reason: 'ok' }))
+    writeFileSync(costFile, JSON.stringify({ schemaVersion: 1, tripped: true, dailyUsd: 350, limitUsd: 300 }))
+    r = runGuards(cleanSha)
+    assert.notEqual(r.status, 0, 'tripped cost-breaker.json MUST block forward cutover')
+    assert.match(r.stderr, /\[cost-breaker\].*已熔断/)
+    rmSync(costFile, { force: true })
 
     // 7. Physical oc-governor check-blast-radius:
     writeFileSync(modeFile, JSON.stringify({ mode: 'autonomous', reason: 'ok' }))
@@ -1843,13 +1859,16 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
     assert.notEqual(r.status, 0, 'commercial branch MUST be hard-locked by oc-governor')
     assert.match(r.stderr, /COMMERCIAL_BRANCH_HARD_LOCK/)
 
-    // 7b: Unvouchered billing core change blocked!
+    // 7b: OCV5-955: Personal edition passes billing core with advisory notice by default;
+    //     OC_GOVERNOR_STRICT_BILLING_LOCK=1 enforces BILLING_CORE_LOCKED unless vouchered!
     setAllGreen(billingSha, 'push')
     r = runGuards(billingSha)
-    assert.notEqual(r.status, 0, 'unvouchered billing core edit MUST be blocked')
+    assert.equal(r.status, 0, `default personal mode passes billing edit with advisory: ${r.stderr}`)
+    r = runGuards(billingSha, 'OC_GOVERNOR_STRICT_BILLING_LOCK=1')
+    assert.notEqual(r.status, 0, 'strict mode unvouchered billing core edit MUST be blocked')
     assert.match(r.stderr, /BILLING_CORE_LOCKED/)
 
-    // 7c: Issue valid root voucher -> billing core change allowed!
+    // 7c: Issue valid root voucher -> billing core change allowed even under strict lock!
     const vRes = spawnSync(
       'bash',
       [
@@ -1866,7 +1885,7 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
     )
     assert.equal(vRes.status, 0, vRes.stderr)
     const voucherId = JSON.parse(vRes.stdout).id
-    r = runGuards(billingSha, `OC_V5_BLAST_VOUCHER=${q(voucherId)}`)
+    r = runGuards(billingSha, `OC_GOVERNOR_STRICT_BILLING_LOCK=1\nOC_V5_BLAST_VOUCHER=${q(voucherId)}`)
     assert.equal(r.status, 0, `vouchered billing edit should pass: ${r.stderr}`)
 
     // 7d: Unvouchered destructive DDL blocked!
@@ -1936,6 +1955,7 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
           `OC_V5_GOVERNOR_CONTROL_DIR=${q(ctrl)}`,
           `OC_V5_GOVERNOR_BIN=${q(OC_GOVERNOR)}`,
           `OC_GOVERNOR_STEWARD_VERIFIER=${q(join(REPO_ROOT, 'scripts/lib/archStewardReceipt.ts'))}`,
+          'OC_GOVERNOR_STRICT_BILLING_LOCK=1',
           extraEnv,
           branch !== undefined
             ? `v5_selfhost_check_blast_radius ${q(sha)} ${q(baseSha)} ${q(branch)}`
@@ -2035,6 +2055,7 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
         `OC_GOVERNOR_ROOT=${q(lockedGovRoot)}`,
         `OC_V5_GOVERNOR_CONTROL_DIR=${q(lockedCtrl)}`,
         `OC_V5_GOVERNOR_BIN=${q(OC_GOVERNOR)}`,
+        'OC_GOVERNOR_STRICT_BILLING_LOCK=1',
         `v5_selfhost_check_blast_radius ${q(coreSha)} ${q(baseSha)} feat/v5-selfhost`,
       ].join('\n'),
       f.env,
@@ -2121,6 +2142,7 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
           `OC_V5_GOVERNOR_CONTROL_DIR=${q(ctrl)}`,
           `OC_V5_GOVERNOR_BIN=${q(OC_GOVERNOR)}`,
           'OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER=1',
+          'OC_GOVERNOR_STRICT_BILLING_LOCK=1',
           extra,
           `v5_selfhost_check_blast_radius ${q(sha)} ${q(baseSha)} feat/v5-selfhost`,
         ].join('\n'),
@@ -2175,7 +2197,7 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
     assert.match(ddlApprovalDoc.whyNeedYou, /用户体验/)
   })
 
-  test('removes OC_V5_SKIP_TRAILER_GATE=1 env escape hatch while allowing exact-SHA host break-glass file', (t) => {
+  test('skips fix-trailer gate in default personal slim mode, and enforces break-glass rules when V5_SELFHOST_FULL_GOVERNANCE_GATES=1', (t) => {
     const sb = makeSandbox(t, 'ocv5-903-trailer-')
     const ctrl = join(sb.dir, 'control')
     mkdirSync(ctrl, { recursive: true })
@@ -2185,13 +2207,28 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
     writeFileSync(fakeGate, '#!/usr/bin/env bash\necho "TRAILER-GATE-FAILED" >&2\nexit 1\n')
     chmodSync(fakeGate, 0o755)
 
+    // Default slim mode skips check-v5-fix-trailers.sh cleanly
     let r = runBash(
       [
         `source ${q(TRAIN_GUARDS_LIB)}`,
         'log() { echo "$*"; }; die() { echo "✗ $*" >&2; exit 1; }',
         `REPO_ROOT=${q(REPO_ROOT)}; FIX_TRAILER_GATE=${q(fakeGate)}; OC_V5_GOVERNOR_CONTROL_DIR=${q(ctrl)}`,
         fnSrc,
-        `OC_V5_SKIP_TRAILER_GATE=1 assert_fix_trailers ${q(sha)}`,
+        `assert_fix_trailers ${q(sha)}`,
+      ].join('\n'),
+      sb.env,
+    )
+    assert.equal(r.status, 0, r.stderr)
+    assert.match(r.stdout, /跳过 check-v5-fix-trailers\.sh/)
+
+    // Opt-in full mode enforces trailer gate and blocks OC_V5_SKIP_TRAILER_GATE=1
+    r = runBash(
+      [
+        `source ${q(TRAIN_GUARDS_LIB)}`,
+        'log() { echo "$*"; }; die() { echo "✗ $*" >&2; exit 1; }',
+        `REPO_ROOT=${q(REPO_ROOT)}; FIX_TRAILER_GATE=${q(fakeGate)}; OC_V5_GOVERNOR_CONTROL_DIR=${q(ctrl)}`,
+        fnSrc,
+        `V5_SELFHOST_FULL_GOVERNANCE_GATES=1 OC_V5_SKIP_TRAILER_GATE=1 assert_fix_trailers ${q(sha)}`,
       ].join('\n'),
       sb.env,
     )
@@ -2205,7 +2242,7 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
         'log() { echo "$*"; }; die() { echo "✗ $*" >&2; exit 1; }',
         `REPO_ROOT=${q(REPO_ROOT)}; FIX_TRAILER_GATE=${q(fakeGate)}; OC_V5_GOVERNOR_CONTROL_DIR=${q(ctrl)}`,
         fnSrc,
-        `assert_fix_trailers ${q(sha)}`,
+        `V5_SELFHOST_FULL_GOVERNANCE_GATES=1 assert_fix_trailers ${q(sha)}`,
       ].join('\n'),
       sb.env,
     )

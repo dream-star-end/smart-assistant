@@ -136,30 +136,22 @@
 
 ---
 
-## 6. 防“改门凑绿”（Tamper-Proof）A/B 分层与五重硬防线
+## 6. 2026-12-01 个人版脱重甲：仅守 3 条物理保命底线与精简发车流程（OCV5-955）
 
-任何仅靠提示词劝阻“不要放宽门禁/不要改基线”的约束都会被突破，因此建立五重机械防线：
+自 2026-12-01 起，个人版（`feat/v5-selfhost`）彻底脱掉过度治理重甲（商业版 `feat/v5-aurora-rewrite` 仍在其独立分支保留完整企业级治理），默认**仅守 3 条物理保命底线**，绝不再因内耗治理、人工回执或自动锁死卡住个人版迭代：
 
-### 6.1 防线 1：A0 / A1 / Class B 单调分层（`arch/a0-protected-paths.json` + `.github/CODEOWNERS`）
+1. **物理防误触商业版与破坏性 DDL（`oc-governor.sh`）**：
+   - `check-blast-radius` 仅保留 2 道物理硬锁：① 永久物理拒绝商业分支 `feat/v5-aurora-rewrite`（`COMMERCIAL_BRANCH_HARD_LOCK`）；② 机械拦截破坏性 SQL DDL（`DROP TABLE/COLUMN`、`TRUNCATE`、无保护改列类型等，`DESTRUCTIVE_DDL_LOCKED`）。
+   - 个人版默认**移除 `BILLING_CORE_LOCKED`、`approve-a0`、`blast_voucher` 与 Arch Steward 回执对切流/合入的硬阻断**（计费目录变更改为日志提示放行，仅显式设 `OC_GOVERNOR_STRICT_BILLING_LOCK=1` 时恢复拦截）。
+   - **移除「7 天 ≥2 次回滚自动切 `debt_first` 或锁死系统」**：保留 `rollbacks.jsonl` 回滚记账与告警，不因回滚锁死后续修复；**保留** `check-cost-breaker` 单日算力预算熔断与 `oc-governor mode emergency_stop` 人工急停。
+2. **安全 SAST + 破坏性迁移 + 核心构建完整性（精简发车列车）**：
+   - `scripts/lib/v5-selfhost-governance-gates.sh` 与 `scripts/v5-selfhost-master-release-lib.sh` 默认仅执行 **精简保命门**（对应 `deploy/v5/selfhost-release-gates.json` 中 `tier: "core"`）：`check-security-sast.ts`（密钥/安全 SAST）、`check-pg-migration-safety.ts`（破坏性 DDL）、前端生产构建（`packages/web-react`）、`oc-memory-mcp` 产物构建、强摘要/tsx/runtime/platform/migration compat 完整性校验。
+   - 默认跳过 23 道静态治理门（Arch Steward、A0、单调基线、4 棘轮、debt-ttl 等）、17 项历史并行 proof/架构门、7 项 Box/Incident 串行门以及 `check-v5-fix-trailers.sh`；需要全量复检时可显式传入 `V5_SELFHOST_FULL_GOVERNANCE_GATES=1`。
+   - `scripts/lib/v5-selfhost-train-guards.sh` 解除 `debt_first` 冻结、`BILLING_CORE_LOCKED`、A0/Steward 回执与回滚自动锁死阻断，仅保留 `emergency_stop`、日成本熔断 `cost-breaker.json`、商业分支/破坏性 DDL 硬锁与可信 CI 绿灯校验。
+3. **切流后 `/healthz` + 行为保留集自动秒级回滚**：
+   - `v5_selfhost_post_cutover_retention_gate` 仍在 `committed` 之前执行 `/healthz` + `run-retention.sh`；任一失败立即触发官方 `--rollback` 秒级回滚并核验旧 live 健康，原列车标 `failed` 并仅做回滚记账与告警（不锁死后续修复）。
 
-为同时实现「元护栏零被篡改」与「常规加门/清债/升级免人工瓶颈」，将原 A 类拆分为 **A0（真元层）** 与 **A1（机械单调自证层）**，由 `scripts/check-a0-monotonic.ts`（`npm run check:a0-monotonic`）在 PR CI 与发布列车硬裁决：
-
-- **A0（静态锁进 `.github/CODEOWNERS` 与 `arch/a0-protected-paths.json`，强制 `@dream-star-end` 对精确 `prHeadSha` 的 PR `APPROVED` 审签、或提交外 GitHub Commit Status `oc-v5/a0-approval`、或宿主 root `oc-governor approve-a0` 签发的 `a0-approval-v1` / HMAC 回执）**：
-  - 10 类真元层：A0 裁判自身（`scripts/check-a0-monotonic.ts`、`scripts/lib/a0MonotonicRules.ts`、`scripts/lib/a0ApprovalReceipt.ts`、`scripts/lib/githubTrustedApproval.ts`、`arch/a0-protected-paths.json`、`.github/CODEOWNERS`）；核心单调与棘轮检查器及其支撑库；CI Workflows 与发布门清单（`.github/workflows/`、`.github/scripts/`、`deploy/v5/selfhost-release-gates.json`、`biome.json`）；宿主控制面、发布编排与列车护栏（`scripts/harness-gate/`、`scripts/deploy-v5-selfhost.sh`、`scripts/v5-selfhost-master-release-lib.sh`、`scripts/v5-selfhost-migration-*.sh`、`scripts/v5-lease-worker.sh`、`scripts/lib/v5-lease-train-debounce.sh`、`scripts/lib/v5-selfhost-*.sh`）；事故账本冻结锚点；计费核心 7 文件；权限与契约核；豁免续期与 known-failures；`changelog.json`；以及删改任何既有门禁脚本（对 git `R` 重命名两端均按删除与新增分类校验）。
-- **A1（不锁进 `CODEOWNERS`，由 `scripts/check-a0-monotonic.ts` 机械校验后自动放行）**：
-  - 声明式镜像/CLI 版本 pin：`deploy/v5/runtime-image-pin.json`（强校验 schema + 禁 `:latest` 与非法镜像源，彻底替代直接改 `deploy-v5-selfhost.sh`；正向列车严格按 `git show <target_sha>:deploy/v5/runtime-image-pin.json` 绑定目标 commit，`--rollback` 优先读历史 release 元数据与脏工作树隔离）；
-  - 新增门禁脚本（status `A` 的 `scripts/check-*.ts` / `scripts/check-*.sh`）；
-  - 不新增 `allow` 边、不新增 `authorities`、不抬高 `layer`、不扩宽 `scope` 的 `arch/modules.json` 模块拆分与子域细化；
-  - 单调收紧 `packages/web-react/budgets.json`、`.github/context-eval-baseline.json` 与 `packages/web-react/design-tokens-exempt.json` 删减。
-- **Class B（单调只降不升债表，不进 `CODEOWNERS`，由 `scripts/check-monotonic-baselines.ts --base` + 各棘轮门机械防抬升）**：
-  - `.github/file-size-baseline.json`（三区 `slack=0`）、`arch/violations-baseline.json`、`arch/file-cycles-baseline.json`、`arch/subdomain-violations-baseline.json`、`arch/ai-smells-baseline.json`、`arch/complexity-baseline.json`、`arch/clones-baseline.json`、`arch/security-sast-baseline.json`、`arch/gate-couplings.json`、`packages/web-react/design-tokens-counts.json`、`packages/web-react/ui-static-baseline.json`、`packages/web-react/layout-invariants-baseline.json`、`deploy/v5/feature-flags-registry.json`（`--fail-on-expired`）、`e2e/session-display/incidents.json`、`e2e/session-display/regression-contract-locks.json`。
-
-### 6.2 防线 2–5：宿主物理外置裁判、宿主 4 总闸、债务 TTL 与自治园艺闭环
-
-2. **防线 2（`--base` 单调校验 + 债务 TTL 衰减）**：CI 与列车相对 `origin/feat/v5-selfhost` 执行 `check-architecture.ts`、`check-file-size-ratchet.ts`、`check-monotonic-baselines.ts`（纳管全部 11 份基线/预算/Flag 表）、`check-a0-monotonic.ts` 及 `check-debt-ttl.ts --enforce --base <base> --head <head>`（`arch/debt-ttl-policy.json`：月度违规/R2/大文件衰减棘轮；`emergency_stop` 恒阻断；`debt_first` 仅拦截 `feat(...)` 与非法前缀，放行预算达标或净清债的 `bug/fix/refactor/...` 修复提交）。
-3. **防线 3（宿主机物理外置隔离裁判 + 共同正向切流护栏 + 封堵逃生口）**：发布列车在 `scripts/lib/v5-selfhost-governance-gates.sh` 强制从宿主 root 只读外置裁判 `/opt/openclaude/harness-gate/referee`（由 `scripts/harness-gate/sync-referee.sh` 同步；元层/schema 首滚须经 `sync-referee.sh --stage-audited` 预装绑定精确 `targetSha` 与 A0 审签的 `TRANSITION_APPROVAL.json` + `MANIFEST.json`，严禁旧门失败回落候选）执行完全隔离的裁判视图（解释器 `tsx`/`biome` 与依赖 100% 来自可信裁判环境，候选仅作为显式只读 `--root "$staging"` 数据根传入并断言 `gatewayFiles > 0`）；`scripts/lib/v5-selfhost-train-guards.sh` 在 `cmd_deploy` 与独立正向 `cmd_cutover` 持锁改 live 前共同强制执行 Governor `mode.json`、物理调用 `oc-governor check-blast-radius`、校验目标 SHA 可信事件（`push`/`pull_request`/`merge_group`，拒 `workflow_dispatch`）的 3 条必需 CI workflow（`V5 selfhost gates`、`V5 selfhost release gates`、`V5 selfhost commercial`）全绿及 retention runner 预检；切流后在持久化 `verifying` 态先验 `/healthz` 与保留集全绿才 `committed` 结算，失败立即官方 `--rollback` 并将原 train 原子落定为 `failed`（回滚失败则进入 `recovery_required` 暂停正向切流）；`scripts/lib/v5-lease-train-debounce.sh` 对当前远端 tip 做 `success`/`pending`/`failed` 三态分类（`pending` 保持 `registered` 不误标失败）并在 SQLite 事务内 CAS 快进。
-4. **防线 4（双轨独立执行、回执与自治园艺清债）**：本地快门仅用于 Shift-Left 提速，绝不替代 GitHub Actions Runner 与宿主外置裁判复验（`.github/workflows/v5-selfhost-gate-receipts.yml`）。园艺闭环由 `scripts/gardening/arch-health-snapshot.ts`、`scripts/gardening/verify-micro-pr-bounds.ts`（硬限 `netLoc<=300`、`<=5` 文件、必净降基线）、`scripts/gardening/run-gardening-dispatch.ts`（单条 14d 隔离冷却）与 `scripts/check-cron-liveness.ts`（监控启用 Cron 停跑 >2×周期）驱动，配合 `packages/commercial/src/observability/archTelemetry.ts` 运行时遥测与 `scripts/v5-governance-cockpit-digest.ts` 周度 4 信号高管驾驶舱。
-5. **防线 5（宿主物理 4 总闸控制面 `scripts/harness-gate/oc-governor.sh`）**：通过 `sudo bash scripts/harness-gate/install-host-control-plane.sh --sync-referee` 安装到 `/opt/openclaude/harness-gate/`（root 属主，容器不可写）：① **总闸 1（运行模式）**：`oc-governor mode [autonomous|debt_first|emergency_stop]`；② **总闸 2（A0 签批）**：`oc-governor approve-a0 --sha <40hex> [--publish-github-status]` 签发 `a0-approval-v1`（含 `allowedPaths` 与可选 `0600` `.hmac-key` HMAC-SHA256，与 TS 验签字节等价）；③ **总闸 3（爆破半径硬拒）**：`oc-governor check-blast-radius` 接入共同正向切流护栏，物理拒绝商业分支与无凭证破坏性 DDL/计费核心变更；④ **总闸 4（回滚与成本熔断）**：7d 生产回滚 ≥2 次自动切 `debt_first` 并生成 5 行 `control/breaker-card.md` 待人工 `unlock-breaker`。
+> 原 52 道门清单、A0/A1 单调裁判、4 棘轮、跨家族看护员与债务 TTL 衰减脚本仍保留在仓库中作为按需工具（CI 中已降为非阻断 advisory，列车侧可通过 `V5_SELFHOST_FULL_GOVERNANCE_GATES=1` 显式开启）。
 
 ---
 

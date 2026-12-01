@@ -566,12 +566,22 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
       assert.equal(ddlBlock.status, 1)
       assert.match(ddlBlock.stderr, /DESTRUCTIVE_DDL_LOCKED/)
 
-      // 4. Billing core without voucher blocked
+      // 4. OCV5-955: Personal selfhost edition passes billing core with advisory notice by default;
+      //    strict billing lock requires explicit OC_GOVERNOR_STRICT_BILLING_LOCK=1.
       const billingFile = 'packages/commercial/src/billing/ledger.ts'
-      const billBlock = runBash(
+      const billAdvisory = runBash(
         GOVERNOR_SH,
         ['check-blast-radius', '--branch', 'feat/v5-selfhost', '--files', billingFile],
         env,
+      )
+      assert.equal(billAdvisory.status, 0, billAdvisory.stderr)
+      assert.equal(JSON.parse(billAdvisory.stdout).billingAdvisoryPass, true)
+      assert.match(billAdvisory.stderr, /personal edition advisory pass/)
+
+      const billBlock = runBash(
+        GOVERNOR_SH,
+        ['check-blast-radius', '--branch', 'feat/v5-selfhost', '--files', billingFile],
+        { ...env, OC_GOVERNOR_STRICT_BILLING_LOCK: '1' },
       )
       assert.equal(billBlock.status, 1)
       assert.match(billBlock.stderr, /BILLING_CORE_LOCKED/)
@@ -650,7 +660,7 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
       assert.equal(rb1.status, 0, rb1.stderr)
       assert.equal(JSON.parse(rb1.stdout).breakerTripped, false)
 
-      // 2nd rollback in 7d -> auto-trips to debt_first + writes exact 5-line breaker-card.md!
+      // 2nd rollback in 7d (default personal edition): records rollback & emits alert, does NOT auto-lock or switch to debt_first!
       const rb2 = runBash(
         GOVERNOR_SH,
         ['record-rollback', '--train', 'tr-102', '--reason', 'retention case 02 failed'],
@@ -659,7 +669,36 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
       assert.equal(rb2.status, 0, rb2.stderr)
       const rb2Doc = JSON.parse(rb2.stdout)
       assert.equal(rb2Doc.rollbackCount7d, 2)
-      assert.equal(rb2Doc.breakerTripped, true)
+      assert.equal(rb2Doc.rollbackAlert, true)
+      assert.equal(rb2Doc.breakerTripped, false)
+      assert.match(rb2.stderr, /rollback alert/)
+      assert.equal(existsSync(path.join(tmp, 'control/breaker-card.md')), false)
+
+      // Status reports rollback accounting accurately without locking mode to debt_first
+      const stDefault = runBash(GOVERNOR_SH, ['status'], {
+        OC_GOVERNOR_ROOT: tmp,
+        OC_GOVERNOR_NOW_ISO: '2026-11-26T11:30:00Z',
+      })
+      assert.equal(stDefault.status, 0, stDefault.stderr)
+      const stDefaultDoc = JSON.parse(stDefault.stdout)
+      assert.equal(stDefaultDoc.gate1_mode.mode, 'autonomous')
+      assert.equal(stDefaultDoc.gate4_circuit_breaker.tripped, false)
+      assert.equal(stDefaultDoc.gate4_circuit_breaker.rollbackCount7d, 2)
+
+      // Opt-in legacy strict rollback lock (OC_GOVERNOR_STRICT_ROLLBACK_LOCK=1) still auto-trips to debt_first + writes exact 5-line card
+      const rb3Strict = runBash(
+        GOVERNOR_SH,
+        ['record-rollback', '--train', 'tr-103', '--reason', 'strict opt-in rollback lock drill'],
+        {
+          OC_GOVERNOR_ROOT: tmp,
+          OC_GOVERNOR_NOW_ISO: '2026-11-26T11:45:00Z',
+          OC_GOVERNOR_STRICT_ROLLBACK_LOCK: '1',
+        },
+      )
+      assert.equal(rb3Strict.status, 0, rb3Strict.stderr)
+      const rb3Doc = JSON.parse(rb3Strict.stdout)
+      assert.equal(rb3Doc.rollbackCount7d, 3)
+      assert.equal(rb3Doc.breakerTripped, true)
 
       const modeDoc = JSON.parse(readFileSync(path.join(tmp, 'control/mode.json'), 'utf8'))
       assert.equal(modeDoc.mode, 'debt_first')
@@ -669,7 +708,7 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
         .trimEnd()
         .split('\n')
       assert.equal(cardLines.length, 5, `breaker-card.md must have exactly 5 lines:\n${cardLines.join('\n')}`)
-      assert.match(cardLines[1]!, /tr-102/)
+      assert.match(cardLines[1]!, /tr-103/)
       assert.match(cardLines[4]!, /unlock-breaker/)
 
       // Status reports all 4 gates accurately
@@ -681,7 +720,7 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
       const stDoc = JSON.parse(st.stdout)
       assert.equal(stDoc.gate1_mode.mode, 'debt_first')
       assert.equal(stDoc.gate4_circuit_breaker.tripped, true)
-      assert.equal(stDoc.gate4_circuit_breaker.rollbackCount7d, 2)
+      assert.equal(stDoc.gate4_circuit_breaker.rollbackCount7d, 3)
       assert.equal(stDoc.gate4_circuit_breaker.breakerCardPresent, true)
 
       // Unlock restores autonomous and clears breaker card
@@ -1086,6 +1125,7 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
         OC_GOVERNOR_ROOT: govRoot,
         OC_GOVERNOR_NOW_ISO: '2026-11-27T02:00:00Z',
         OC_GOVERNOR_STEWARD_VERIFIER: path.join(REPO_ROOT, 'scripts/lib/archStewardReceipt.ts'),
+        OC_GOVERNOR_STRICT_BILLING_LOCK: '1',
       }
 
       // 0. Commercial branch -> classification=absolute_reject
@@ -1511,6 +1551,7 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
         OC_GOVERNOR_NOW_ISO: '2026-11-27T02:00:00Z',
         OC_GOVERNOR_STEWARD_VERIFIER: path.join(REPO_ROOT, 'scripts/lib/archStewardReceipt.ts'),
         OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER: '1',
+        OC_GOVERNOR_STRICT_BILLING_LOCK: '1',
       }
 
       // 1. Path traversal / invalid ID, commercial branch, and absolute_reject MUST be rejected
@@ -1868,7 +1909,10 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
 
       // 8. NB6-host: tripped circuit breaker rejects 'mode autonomous' with BREAKER_TRIPPED_USE_UNLOCK,
       // and breaker_unlock approval requires >= 8 char note!
-      const trip = runBash(GOVERNOR_SH, ['trip-breaker', '--train', 'tr-nb6', '--reason', 'retention regression'], env)
+      const trip = runBash(GOVERNOR_SH, ['trip-breaker', '--train', 'tr-nb6', '--reason', 'retention regression'], {
+        ...env,
+        OC_GOVERNOR_STRICT_ROLLBACK_LOCK: '1',
+      })
       assert.equal(trip.status, 0, trip.stderr)
       const badAuto = runBash(GOVERNOR_SH, ['mode', 'autonomous', '--reason', 'try bypass breaker'], env)
       assert.notEqual(badAuto.status, 0)
@@ -2000,6 +2044,7 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
         OC_GOVERNOR_NOW_ISO: '2026-11-27T02:00:00Z',
         OC_GOVERNOR_STEWARD_VERIFIER: path.join(REPO_ROOT, 'scripts/lib/archStewardReceipt.ts'),
         OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER: '1',
+        OC_GOVERNOR_STRICT_BILLING_LOCK: '1',
       }
 
       // ── B2: Unified exact baseSha binding ──

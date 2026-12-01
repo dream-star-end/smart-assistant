@@ -1643,7 +1643,10 @@ build_master_release() {
     printf '%s %s %s\n' "$MASTER_FRONTEND_MODE" "$MASTER_FRONTEND_ELAPSED_S" "$MASTER_FRONTEND_TSC_S" >"$MASTER_GATE_TMPDIR/frontend.result"
   }
 
-  local job job_id job_fn gate_id
+  local job job_id job_fn gate_id full_gates="${V5_SELFHOST_FULL_GOVERNANCE_GATES:-0}"
+  if [[ "$full_gates" != 1 ]]; then
+    mlog "  · [release-slim] 个人版默认精简保命门模式：仅执行前端生产构建与核心产物/安全/迁移保命门，跳过 17 项历史 proof/架构并行门与 7 项 Box/Incident 串行门（设 V5_SELFHOST_FULL_GOVERNANCE_GATES=1 启用全量门）"
+  fi
   for job in \
     D:master_job_frontend \
     C.session-rootfix:master_job_session_rootfix:session-unavailable-rootfix \
@@ -1664,6 +1667,7 @@ build_master_release() {
     C.upload-retention:master_job_upload_retention \
     C.architecture:master_job_architecture \
   ; do
+    [[ "$full_gates" == 1 || "$job" == D:* ]] || continue
     IFS=: read -r job_id job_fn gate_id <<<"$job"
     # Receipt decisions write summary evidence only in the parent. A hit never
     # bypasses a prior worker failure; all local jobs still meet the final barrier.
@@ -1692,7 +1696,9 @@ build_master_release() {
   [[ "$MASTER_FRONTEND_TSC_S" =~ ^[0-9]+([.][0-9]+)?$ ]] || MASTER_FRONTEND_TSC_S=unknown
   tsum_note frontendElapsedSec "$MASTER_FRONTEND_ELAPSED_S" 2>/dev/null || :
   tsum_note frontendTscSec "$MASTER_FRONTEND_TSC_S" 2>/dev/null || :
-  master_note_architecture "$MASTER_GATE_TMPDIR/C.architecture/architecture.json"
+  if [[ "$full_gates" == 1 ]]; then
+    master_note_architecture "$MASTER_GATE_TMPDIR/C.architecture/architecture.json"
+  fi
   tsum_mark C.box-success-recovery 2>/dev/null || :
   # OCV5-557:Box 门不与后台 runtime 构建并行,也不在主机繁忙时发车(见上方「Box 门假失败治理」)。
   if declare -F await_runtime_release_bg >/dev/null; then
@@ -1717,6 +1723,7 @@ build_master_release() {
     fi
     gate_db_created=1
   }
+  if [[ "$full_gates" == 1 ]]; then
   if ! master_local_gate_has box-success-recovery "$full_sha"; then
     master_ensure_box_host_idle
     master_ensure_gate_db
@@ -1825,6 +1832,7 @@ build_master_release() {
       die "pinned Codex late-stop closure proof failed"
     fi
     master_local_gate_record codex-late-stop-closure "$full_sha"
+  fi
   fi
   cleanup_master_gate_tmpdir
 

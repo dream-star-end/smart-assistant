@@ -79,20 +79,22 @@ jobs:
       - name: Migration precheck (same rules as the train's migration gate)
         run: bash scripts/v5-selfhost-migration-precheck.sh --base "${{ steps.base.outputs.ref }}"
 
-      # 大文件棘轮(FINDINGS §7 / ARC-3):已 >3000 行的源码文件不许净增,其余不得超过 3000 行;
-      # 例外写 .github/file-size-ratchet-exceptions.json(ticket/reason/≤30 天到期)。
-      - name: Large source file ratchet
+      # 大文件棘轮(FINDINGS §7 / ARC-3): 2026-12-01 P0 个人版脱重甲（OCV5-955）降级为非阻断 advisory。
+      - name: Large source file ratchet (advisory)
+        continue-on-error: true
         run: npx tsx scripts/check-file-size-ratchet.ts --base "${{ steps.base.outputs.ref }}"
 
       - name: Biome (changed files, no new errors)
         run: bash scripts/check-biome-changed.sh --base "${{ steps.base.outputs.ref }}"
 
-      - name: Incident ledger (selfhost edition)
+      - name: Incident ledger (selfhost edition, advisory)
+        continue-on-error: true
         env:
           INCIDENT_LEDGER_BASE_REF: ${{ steps.base.outputs.ref }}
         run: npx tsx scripts/check-v5-incident-regressions.ts --edition=selfhost
 
-      - name: Incident ledger superset
+      - name: Incident ledger superset (advisory)
+        continue-on-error: true
         env:
           INCIDENT_LEDGER_BASE_REF: ${{ steps.base.outputs.ref }}
         run: npx tsx scripts/check-incident-ledger-superset.ts
@@ -140,10 +142,12 @@ jobs:
           npx --no-install tsx scripts/check-context-static.ts --skip-sub-evals >"$LOG_DIR/context-static.log" 2>&1 & WAVE2+=("$!:context-static")
           wait_wave "${WAVE2[@]}"
 
-      - name: Monotonic governance baselines ratchet
+      - name: Monotonic governance baselines ratchet (advisory)
+        continue-on-error: true
         run: npx tsx scripts/check-monotonic-baselines.ts --base "${{ steps.base.outputs.ref }}"
 
-      - name: Changelog human-approval guard
+      - name: Changelog human-approval guard (advisory)
+        continue-on-error: true
         env:
           BOSS_APPROVED_CHANGELOG: '0'
           GH_TOKEN: ${{ github.token }}
@@ -195,9 +199,10 @@ jobs:
             npx tsx scripts/check-changelog-guard.ts --base "$BASE_REF"
           fi
 
-      # OCV5-904 / OCV5-905 / OCV5-906 / OCV5-903 / OCV5-949: A0/A1 单调分离裁判、4 项重型静态棘轮有界并发、债务 TTL 与跨家族看护员硬门。
-      # B2: PR 显式绑定真实 PR head SHA（绝不绑定合成 merge SHA），与 push/宿主机共享同一份提交外可信审批通道，零永久降级。
-      - name: A0 / A1 monotonic guardrail separation referee
+      # OCV5-955 (2026-12-01 P0 个人版脱重甲): 保留密钥/安全 SAST 硬阻断保命底线；
+      # A0 单调、质量棘轮（ai-smells/complexity/clones）、debt-ttl 与 Arch Steward 全部转为非阻断 advisory。
+      - name: A0 / A1 monotonic guardrail separation referee (advisory)
+        continue-on-error: true
         env:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ steps.base.outputs.ref }}
@@ -212,7 +217,13 @@ jobs:
             npx tsx scripts/check-a0-monotonic.ts --base "$BASE_REF" --head HEAD --github-repo "$GITHUB_REPOSITORY"
           fi
 
-      - name: Code quality & security ratchets (4-way parallel, direct A0 scripts)
+      - name: Security SAST & secrets gate (blocking)
+        env:
+          BASE_REF: ${{ steps.base.outputs.ref }}
+        run: npx --no-install tsx scripts/check-security-sast.ts --enforce --base "$BASE_REF"
+
+      - name: Code quality ratchets (advisory, non-blocking)
+        continue-on-error: true
         env:
           BASE_REF: ${{ steps.base.outputs.ref }}
         run: |
@@ -223,7 +234,6 @@ jobs:
           npx --no-install tsx scripts/check-ai-smells-ratchet.ts --enforce --base "$BASE_REF" >"$LOG_DIR/ai-smells.log" 2>&1 & PIDS+=("$!:ai-smells")
           npx --no-install tsx scripts/check-complexity-ratchet.ts --enforce --base "$BASE_REF" >"$LOG_DIR/complexity.log" 2>&1 & PIDS+=("$!:complexity")
           npx --no-install tsx scripts/check-clones-ratchet.ts --enforce --changed-only --base "$BASE_REF" >"$LOG_DIR/clones.log" 2>&1 & PIDS+=("$!:clones")
-          npx --no-install tsx scripts/check-security-sast.ts --enforce --base "$BASE_REF" >"$LOG_DIR/security-sast.log" 2>&1 & PIDS+=("$!:security-sast")
           failed=0
           for entry in "${PIDS[@]}"; do
             pid="${entry%%:*}"
@@ -231,7 +241,7 @@ jobs:
             rc=0
             wait "$pid" || rc=$?
             if [ "$rc" -ne 0 ]; then
-              echo "::error::[ratchets] ${label} failed (exit=${rc})"
+              echo "::warning::[ratchets] ${label} failed (exit=${rc})"
               cat "$LOG_DIR/${label}.log" >&2 || true
               failed=1
             else
@@ -240,13 +250,15 @@ jobs:
           done
           exit "$failed"
 
-      - name: Debt TTL decay ratchet & Debt-First feature freeze
+      - name: Debt TTL decay ratchet & Debt-First feature freeze (advisory)
+        continue-on-error: true
         env:
           BASE_REF: ${{ steps.base.outputs.ref }}
           TARGET_REF: ${{ github.event.pull_request.head.sha || 'HEAD' }}
         run: npx tsx scripts/check-debt-ttl.ts --enforce --base "$BASE_REF" --head "$TARGET_REF"
 
-      - name: Cross-family Architecture Steward gate
+      - name: Cross-family Architecture Steward gate (advisory)
+        continue-on-error: true
         env:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ steps.base.outputs.ref }}
@@ -318,7 +330,11 @@ jobs:
         run: npx tsx scripts/check-rest-contract-compat.ts --base "${{ steps.base.outputs.ref }}"
 
       - name: Governance gate self-tests
-        run: npx tsx --test scripts/__tests__/check-docs-links.test.ts scripts/__tests__/check-ui-hard-gates.test.ts scripts/__tests__/check-no-silent-model-downgrade.test.ts scripts/__tests__/check-v5-route-sync.test.ts scripts/__tests__/check-monotonic-baselines.test.ts scripts/__tests__/check-changelog-guard.test.ts scripts/__tests__/check-feature-flags-ttl.test.ts scripts/__tests__/check-pg-migration-safety.test.ts scripts/__tests__/check-rest-contract-compat.test.ts scripts/__tests__/check-cross-family-audit.test.ts scripts/__tests__/check-vlm-aesthetic-judge.test.ts scripts/__tests__/runtimeImagePin.test.ts scripts/__tests__/checkA0Monotonic.test.ts scripts/__tests__/checkAiSmellsRatchet.test.ts scripts/__tests__/checkComplexityRatchet.test.ts scripts/__tests__/checkClonesRatchet.test.ts scripts/__tests__/checkDeadCodeWeekly.test.ts scripts/__tests__/checkSecuritySast.test.ts scripts/__tests__/archStewardGate.test.ts scripts/__tests__/githubMergedPrEquivalence.test.ts scripts/gardening/__tests__/gardeningLoop.test.ts scripts/__tests__/checkDebtTtl.test.ts scripts/__tests__/checkMutationWeekly.test.ts scripts/__tests__/v5GovernanceCockpitDigest.test.ts scripts/__tests__/ocGovernor.test.ts scripts/__tests__/v5TrainRefereeAndDebounce.test.ts scripts/__tests__/v5SelfhostGovernanceFastGates.test.ts scripts/__tests__/gitHooksPrePush.test.ts
+        run: npx tsx --test scripts/__tests__/check-docs-links.test.ts scripts/__tests__/check-ui-hard-gates.test.ts scripts/__tests__/check-no-silent-model-downgrade.test.ts scripts/__tests__/check-v5-route-sync.test.ts scripts/__tests__/check-monotonic-baselines.test.ts scripts/__tests__/check-changelog-guard.test.ts scripts/__tests__/check-feature-flags-ttl.test.ts scripts/__tests__/check-pg-migration-safety.test.ts scripts/__tests__/check-rest-contract-compat.test.ts scripts/__tests__/check-cross-family-audit.test.ts scripts/__tests__/check-vlm-aesthetic-judge.test.ts scripts/__tests__/runtimeImagePin.test.ts scripts/__tests__/checkA0Monotonic.test.ts scripts/__tests__/checkAiSmellsRatchet.test.ts scripts/__tests__/checkComplexityRatchet.test.ts scripts/__tests__/checkClonesRatchet.test.ts scripts/__tests__/checkDeadCodeWeekly.test.ts scripts/__tests__/checkSecuritySast.test.ts scripts/__tests__/archStewardGate.test.ts scripts/gardening/__tests__/gardeningLoop.test.ts scripts/__tests__/checkDebtTtl.test.ts scripts/__tests__/checkMutationWeekly.test.ts scripts/__tests__/v5GovernanceCockpitDigest.test.ts scripts/__tests__/ocGovernor.test.ts scripts/__tests__/v5TrainRefereeAndDebounce.test.ts scripts/__tests__/v5SelfhostGovernanceFastGates.test.ts scripts/__tests__/gitHooksPrePush.test.ts
+
+      - name: Legacy CODEOWNERS/A0 equivalence self-tests (advisory)
+        continue-on-error: true
+        run: npx tsx --test scripts/__tests__/githubMergedPrEquivalence.test.ts
 
       - name: Prepare and flip lane isolation (temporary git, locks and artifacts only)
         run: |
@@ -444,12 +460,13 @@ jobs:
           git rev-parse --verify "$ref^{commit}" >/dev/null
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
-      - name: Architecture guardrails (enforced, against base)
+      - name: Architecture guardrails (advisory, against base)
+        continue-on-error: true
         run: npx tsx scripts/check-architecture.ts --enforce --base "${{ steps.base.outputs.ref }}" --json "$RUNNER_TEMP/architecture.json"
 
-      # OCV5-847 (Blocker 2): 同步验证无 .git staging 归档态(不传 --base)，确保纯重命名 PR 也已更新
-      # arch/violations-baseline.json，防止 PR 绿而发车列车在 git archive staging 红。
-      - name: Architecture guardrails (enforced, archive-mode parity)
+      # OCV5-847 (Blocker 2) / OCV5-955: 个人版脱重甲转为非阻断 advisory。
+      - name: Architecture guardrails (advisory, archive-mode parity)
+        continue-on-error: true
         run: npx tsx scripts/check-architecture.ts --enforce
 
       - name: Checker tests
@@ -501,10 +518,12 @@ jobs:
           git rev-parse --verify "$ref^{commit}" >/dev/null
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
-      - name: Gate couplings (enforced)
+      - name: Gate couplings (advisory)
+        continue-on-error: true
         run: npx tsx scripts/check-gate-couplings.ts --enforce --base "${{ steps.base.outputs.ref }}"
 
-      - name: Snapshot freshness (enforced)
+      - name: Snapshot freshness (advisory)
+        continue-on-error: true
         run: npx tsx scripts/check-gate-couplings.ts --check --enforce
 
       - name: Checker tests

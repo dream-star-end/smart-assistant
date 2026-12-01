@@ -360,24 +360,28 @@ describe('build_master_release wiring & zero-side-effect execution (OCV5-859)', 
     )
     assert.match(resAhead.stderr + resAhead.stdout, /PG-BAN-DROP-COLUMN/)
 
-    // Case 3 (RED): raised monotonic budget blocks
+    // Case 3 (OCV5-955): raised monotonic budget is SKIPPED in default personal slim mode, and blocks when V5_SELFHOST_FULL_GOVERNANCE_GATES=1
     f.git('reset', '--hard', safeSha)
     writeFileSync(join(webDir, 'budgets.json'), `${JSON.stringify({ mainJsBytes: 999_999 }, null, 2)}\n`)
     f.git('commit', '-qam', 'raise-budget')
     const budgetSha = f.git('rev-parse', 'HEAD')
     exportArchive(budgetSha)
     res = invoke(budgetSha)
-    assert.notEqual(res.status, 0, 'raised budget must fail closed')
+    assert.equal(res.status, 0, `default slim mode skips monotonic budget gate: ${res.stderr}`)
+    res = invoke(budgetSha, { V5_SELFHOST_FULL_GOVERNANCE_GATES: '1' })
+    assert.notEqual(res.status, 0, 'raised budget must fail closed when V5_SELFHOST_FULL_GOVERNANCE_GATES=1')
     assert.match(res.stderr + res.stdout, /MONOTONIC-BUDGET-RAISED/)
 
-    // Case 4 (RED): unauthorized changelog.json edit blocks EVEN IF parent env exports BOSS_APPROVED_CHANGELOG=1
+    // Case 4 (OCV5-955): changelog.json edit is SKIPPED in default personal slim mode, and blocks when V5_SELFHOST_FULL_GOVERNANCE_GATES=1 even with BOSS_APPROVED_CHANGELOG=1
     f.git('reset', '--hard', safeSha)
     writeFileSync(join(f.repo, 'changelog.json'), '[{"version":"1"}]\n')
     f.git('commit', '-qam', 'edit-changelog')
     const clSha = f.git('rev-parse', 'HEAD')
     exportArchive(clSha)
-    res = invoke(clSha, { BOSS_APPROVED_CHANGELOG: '1' })
-    assert.notEqual(res.status, 0, 'changelog.json edit must fail closed even when parent env sets BOSS_APPROVED_CHANGELOG=1')
+    res = invoke(clSha)
+    assert.equal(res.status, 0, `default slim mode skips changelog-guard: ${res.stderr}`)
+    res = invoke(clSha, { BOSS_APPROVED_CHANGELOG: '1', V5_SELFHOST_FULL_GOVERNANCE_GATES: '1' })
+    assert.notEqual(res.status, 0, 'changelog.json edit must fail closed when V5_SELFHOST_FULL_GOVERNANCE_GATES=1 even when parent env sets BOSS_APPROVED_CHANGELOG=1')
     assert.match(res.stderr + res.stdout, /CHANGELOG-GUARD/)
   })
 })

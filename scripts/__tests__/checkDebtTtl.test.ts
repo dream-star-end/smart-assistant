@@ -12,6 +12,7 @@ import {
   classifyCommitPrefix,
   computeWeeklyReworkStats,
   evaluateDebtTtlPolicy,
+  isAutoFreezeEnabled,
   loadPolicy,
   main,
   parseIsoDateMs,
@@ -561,6 +562,112 @@ describe('check-debt-ttl: decay ratchet & auto Debt-First freeze', () => {
           '2026-12-03',
           '--mode-file',
           modePath,
+        ]),
+        1,
+      )
+    } finally {
+      fx.cleanup()
+    }
+  })
+
+  it('OCV5-955 de-armoring: repo policy disables autoFreeze and --enforce exits 0 advisory-only on/after 2026-12-03 without blocking feat(v5):', () => {
+    const repoRoot = path.resolve(import.meta.dirname, '../..')
+    const realPolicy = loadPolicy(repoRoot)
+    assert.equal(realPolicy.autoFreeze, false)
+    assert.equal(realPolicy.debtFirstPolicy.enabled, false)
+    assert.equal(isAutoFreezeEnabled(realPolicy), false)
+
+    // Real repo check on 2026-12-03 and 2026-12-27 must NOT trigger debt_first or block feat(v5):
+    assert.equal(
+      main([
+        '--root',
+        repoRoot,
+        '--enforce',
+        '--today',
+        '2026-12-03',
+        '--mode-file',
+        path.join(repoRoot, '.nonexistent-mode-file.json'),
+        '--check-commit-prefix',
+        'feat(v5): personal selfhost feature on 12-03',
+      ]),
+      0,
+    )
+
+    // Fixture with behind-schedule decay, >=3 expired TTLs, >40% rework, and even external debt_first
+    const fx = makeFixtureRepo({
+      violationsTotal: 3448,
+      r2Total: 1191,
+      redFiles: 18,
+      expiredFileSizeException: true,
+      modeJson: JSON.stringify({ mode: 'debt_first' }),
+    })
+    try {
+      const disabledPolicy: DebtTtlPolicy = {
+        ...fx.policy,
+        autoFreeze: false,
+        debtFirstPolicy: {
+          ...fx.policy.debtFirstPolicy,
+          enabled: false,
+        },
+      }
+      writeFileSync(path.join(fx.dir, 'arch/debt-ttl-policy.json'), JSON.stringify(disabledPolicy, null, 2))
+      const commits = makeCommitsForTwoWeeks('2026-12-27', { rework: 6, feat: 4 }, { rework: 6, feat: 4 })
+      const ev = evaluateDebtTtlPolicy({
+        root: fx.dir,
+        policy: disabledPolicy,
+        today: '2026-12-27',
+        commits,
+        externalMode: 'debt_first',
+        commitMessage: 'feat(v5): ship feature despite high rework and expired TTLs',
+      })
+      assert.equal(ev.autoFreezeEnabled, false)
+      assert.equal(ev.inGraceWindow, false)
+      assert.equal(ev.decay.allOnTrack, false)
+      assert.equal(ev.ttl.expiredCount, 3)
+      assert.equal(ev.recommendedMode, 'autonomous')
+      assert.equal(ev.effectiveMode, 'autonomous')
+      assert.equal(ev.commitCheck?.allowed, true)
+
+      const modePath = path.join(fx.dir, 'mode.json')
+      assert.equal(
+        main([
+          '--root',
+          fx.dir,
+          '--enforce',
+          '--today',
+          '2026-12-27',
+          '--mode-file',
+          modePath,
+          '--check-commit-prefix',
+          'feat(v5): allowed when autoFreeze disabled',
+        ]),
+        0,
+      )
+
+      // Also works when only debtFirstPolicy.enabled === false (without top-level autoFreeze)
+      const enabledFalseOnly: DebtTtlPolicy = {
+        ...fx.policy,
+        debtFirstPolicy: {
+          ...fx.policy.debtFirstPolicy,
+          enabled: false,
+        },
+      }
+      assert.equal(isAutoFreezeEnabled(enabledFalseOnly), false)
+
+      // Explicit emergency_stop MUST STILL fail closed (exit 1) even with autoFreeze disabled
+      const stopPath = path.join(fx.dir, 'stop-mode.json')
+      writeFileSync(stopPath, JSON.stringify({ mode: 'emergency_stop' }))
+      assert.equal(
+        main([
+          '--root',
+          fx.dir,
+          '--enforce',
+          '--today',
+          '2026-12-27',
+          '--mode-file',
+          stopPath,
+          '--check-commit-prefix',
+          'feat(v5): blocked under emergency_stop',
         ]),
         1,
       )

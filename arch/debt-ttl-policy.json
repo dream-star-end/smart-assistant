@@ -1,6 +1,7 @@
 {
   "schema": 1,
-  "note": "OCV5-906 Debt TTL Decay Ratchet & Auto Debt-First Feature Freeze Policy. Effective from 2026-12-03 so the initial landing window on 2026-11-26 (W47-48 41.9% rework rate) calibrates in advisory mode before auto-freeze activates.",
+  "note": "OCV5-906 / OCV5-955 (2026-12-01 P0 selfhost de-armoring): Auto debt_first feature freeze is explicitly disabled for personal selfhost edition (autoFreeze=false, debtFirstPolicy.enabled=false). check-debt-ttl runs in non-blocking advisory report mode only.",
+  "autoFreeze": false,
   "anchorDate": "2026-11-26",
   "effectiveFrom": "2026-12-03",
   "decayTargets": {
@@ -33,6 +34,7 @@
     "debtExemptions": []
   },
   "debtFirstPolicy": {
+    "enabled": false,
     "windowWeeks": 2,
     "triggerReworkRatio": 0.4,
     "releaseReworkRatio": 0.3,

@@ -44,6 +44,8 @@ export interface Gate {
   ci?: string;
   /** why CI cannot run it; required when `ci` is absent */
   ciExempt?: string;
+  /** core (default) = always enforced on personal selfhost; full = opt-in via V5_SELFHOST_FULL_GOVERNANCE_GATES=1 (CI may mark advisory / continue-on-error) */
+  tier?: "core" | "full";
 }
 export interface Manifest {
   schema: string;
@@ -418,7 +420,7 @@ export function check(input: {
       const runs = ci[gate.ci];
       if (runs === undefined) {
         problems.push({ kind: "ci-missing", message: `${gate.id}: workflow ${gate.ci} does not exist` });
-      } else if (!(gate.script ? runs.scripts.has(key) : runs.npm.has(key))) {
+      } else if (gate.tier !== "full" && !(gate.script ? runs.scripts.has(key) : runs.npm.has(key))) {
         const why = runs.skipped.filter((s) => s.run.includes(key)).map((s) => `${s.where}: ${s.why}`);
         const note = why.length ? ` (not counted: ${why.join("; ")})` : "";
         problems.push({ kind: "ci-missing", message: `${gate.id}: ${gate.ci} does not run ${key}${note}` });
@@ -460,7 +462,9 @@ function main(): void {
   });
   for (const p of problems) console.log(`✗ [${p.kind}] ${p.message}`);
   const exempt = manifest.gates.filter((g) => !g.ci).map((g) => g.id);
-  console.log(`release-gate-parity: gates=${manifest.gates.length} ci=${manifest.gates.length - exempt.length}`
+  const coreCount = manifest.gates.filter((g) => g.tier !== "full").length;
+  const fullCount = manifest.gates.length - coreCount;
+  console.log(`release-gate-parity: gates=${manifest.gates.length} core=${coreCount} full=${fullCount} ci=${manifest.gates.length - exempt.length}`
     + ` exempt=${exempt.length}${exempt.length ? ` (${exempt.join(",")})` : ""} problems=${problems.length}`);
   process.exit(problems.length ? 1 : 0);
 }

@@ -320,6 +320,10 @@ v5_selfhost_check_governor_mode() { # <target-sha> [base-ref]
       _v5_tg_die "宿主 Governor 处于 emergency_stop 模式(reason=${reason:-<未说明>})，立即拒绝发车！补救: 宿主机 root 确认安全后执行 oc-governor mode autonomous --reason \"...\""
       ;;
     debt_first)
+      if [[ "${OC_V5_ENFORCE_DEBT_FIRST:-0}" != 1 ]]; then
+        _v5_tg_log "  ⚠ [governor] mode=debt_first (reason=${reason:-<未说明>}) — 个人版已解除 debt_first 冻结硬阻断，放行发车（仅 emergency_stop 与日成本熔断阻断；设 OC_V5_ENFORCE_DEBT_FIRST=1 可恢复旧冻结）"
+        return 0
+      fi
       base_ref="$(_v5_selfhost_resolve_diff_base "$sha" "$base_ref")"
       if [[ -n "$base_ref" ]]; then
         commits="$("${g[@]}" log --no-merges --format='%H%x09%s' "${base_ref}..${sha}" 2>/dev/null || true)"
@@ -346,6 +350,48 @@ $bad
       return 0
       ;;
   esac
+}
+
+# ── 3b. OCV5-955 保留日成本预算护栏 (cost-breaker.json / check-cost-breaker) ──
+v5_selfhost_check_cost_breaker() {
+  local cost_file="${OC_V5_COST_BREAKER_FILE:-$(v5_selfhost_governor_control_dir)/cost-breaker.json}"
+  local gov_bin="${OC_V5_GOVERNOR_BIN:-$(v5_selfhost_governor_root)/bin/oc-governor}"
+  local gov_root_eff="" state_line="" tripped="" daily="" limit=""
+  if [[ "${CUTOVER_ROLLBACK:-0}" == 1 ]]; then
+    _v5_tg_log "  ⚠ [cost-breaker] --rollback 模式放行应急回滚"
+    return 0
+  fi
+  if [[ -n "${OC_V5_DAILY_USD:-}" && -n "${OC_V5_DAILY_LIMIT_USD:-}" && -x "$gov_bin" ]]; then
+    gov_root_eff="$(v5_selfhost_governor_root)"
+    if ! OC_GOVERNOR_ROOT="$gov_root_eff" "$gov_bin" check-cost-breaker --daily-usd "$OC_V5_DAILY_USD" --limit-usd "$OC_V5_DAILY_LIMIT_USD" >/dev/null; then
+      _v5_tg_die "[cost-breaker] 日成本预算护栏触发 (dailyUsd=$OC_V5_DAILY_USD >= limitUsd=$OC_V5_DAILY_LIMIT_USD)，拒绝正向切流！补救: 核对预算后执行 oc-governor unlock-breaker --reason \"...\""
+    fi
+  fi
+  if [[ ! -e "$cost_file" && ! -L "$cost_file" ]]; then
+    return 0
+  fi
+  if [[ -L "$cost_file" || ! -f "$cost_file" ]]; then
+    _v5_tg_die "[cost-breaker] cost-breaker.json 不能是符号链接或非普通文件: $cost_file"
+  fi
+  state_line="$(python3 - "$cost_file" <<'PY' 2>/dev/null || echo "invalid"
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+if not isinstance(doc, dict):
+    raise SystemExit(1)
+tripped = "true" if doc.get("tripped") is True else "false"
+daily = "" if doc.get("dailyUsd") is None else str(doc.get("dailyUsd"))
+limit = "" if doc.get("limitUsd") is None else str(doc.get("limitUsd"))
+print(f"{tripped}\t{daily}\t{limit}")
+PY
+)"
+  if [[ "$state_line" == "invalid" ]]; then
+    _v5_tg_die "[cost-breaker] cost-breaker.json 解析失败(fail-closed): $cost_file"
+  fi
+  IFS=$'\t' read -r tripped daily limit <<<"$state_line"
+  if [[ "$tripped" == "true" ]]; then
+    _v5_tg_die "[cost-breaker] 宿主日成本预算护栏已熔断 (dailyUsd=${daily:-unknown}, limitUsd=${limit:-unknown})，拒绝正向切流！补救: 核对预算后执行 oc-governor unlock-breaker --reason \"...\""
+  fi
+  _v5_tg_log "  ✓ [cost-breaker] 日成本预算正常"
 }
 
 # ── 4. B7 物理接入宿主 oc-governor check-blast-radius ──────────────────────
@@ -442,7 +488,7 @@ PY
 
   local out="" rc=0 gov_root_eff=""
   gov_root_eff="$(v5_selfhost_governor_root)"
-  out="$(OC_GOVERNOR_ROOT="$gov_root_eff" "$gov_bin" "${args[@]}" <"$tmp_nul_files" 2>&1)" || rc=$?
+  out="$(OC_GOVERNOR_ROOT="$gov_root_eff" OC_GOVERNOR_STRICT_BILLING_LOCK="${OC_GOVERNOR_STRICT_BILLING_LOCK:-0}" "$gov_bin" "${args[@]}" <"$tmp_nul_files" 2>&1)" || rc=$?
   rm -f -- "$tmp_nul_files" 2>/dev/null || true
   if (( rc != 0 )); then
     local block_meta="" block_code="" block_cls="" scope_tag="" scope_arg="" approval_id=""
@@ -487,6 +533,13 @@ PY
           blocked_files+=("$line")
         fi
       done <<<"$block_meta"
+    fi
+
+    # OCV5-955: Defense-in-depth — personal edition lifts BILLING_CORE_LOCKED even if an older host oc-governor binary returns it.
+    if [[ "$block_code" == "BILLING_CORE_LOCKED" && "${OC_GOVERNOR_STRICT_BILLING_LOCK:-0}" != 1 ]]; then
+      tsum_note blastRadius "passed-billing-advisory:${branch}:${file_count}" 2>/dev/null || :
+      _v5_tg_log "  ⚠ [blast-radius] 个人版已解除 BILLING_CORE_LOCKED 阻断，提示放行 (branch=$branch, sha=${sha:0:12}, files=${file_count})"
+      return 0
     fi
 
     # B1: 绝不为 absolute_reject / COMMERCIAL_BRANCH_HARD_LOCK 建审批单！
@@ -746,14 +799,21 @@ v5_selfhost_enforce_forward_cutover_guards() { # <target-sha> [base-ref] [target
     fi
   fi
   v5_selfhost_check_governor_mode "$sha" "$base_ref"
+  v5_selfhost_check_cost_breaker
   v5_selfhost_check_blast_radius "$sha" "$base_ref" "$branch"
   v5_selfhost_verify_ci_green "$sha"
   v5_selfhost_preflight_retention_runner
 }
 
 # ── 8. Incident Trailer 物理豁免校验 ────────────────────────────────────────
+# OCV5-955: 个人版默认精简保命门跳过 check-v5-fix-trailers.sh（设 V5_SELFHOST_FULL_GOVERNANCE_GATES=1 恢复强制执行）。
 v5_selfhost_trailer_breakglass_check() { # <40-hex-sha>
   local sha="$1" bg_reason=""
+  if [[ "${V5_SELFHOST_FULL_GOVERNANCE_GATES:-0}" != 1 ]]; then
+    _v5_tg_log "  · [trailer-gate] 个人版默认精简保命门跳过 check-v5-fix-trailers.sh（设 V5_SELFHOST_FULL_GOVERNANCE_GATES=1 启用全量门）"
+    tsum_note trailerGate "skipped-slim:${sha:0:12}" 2>/dev/null || :
+    return 0
+  fi
   if [[ "${OC_V5_SKIP_TRAILER_GATE:-0}" == 1 ]]; then
     _v5_tg_die "OC_V5_SKIP_TRAILER_GATE=1 环境变量逃生口已物理移除，禁止绕过 Incident trailer 门！紧急止血仅允许宿主机 root 创建审批文件 $(v5_selfhost_governor_control_dir)/trailer-breakglass-${sha}"
   fi
@@ -779,17 +839,21 @@ v5_selfhost_notify_governor_breaker() { # <train-id> <reason>
   if [[ -x "$gov_bin" ]]; then
     local gov_root_eff=""
     gov_root_eff="$(v5_selfhost_governor_root)"
-    if OC_GOVERNOR_ROOT="$gov_root_eff" "$gov_bin" trip-breaker --train "$train_id" --reason "$reason" >&2 2>/dev/null; then
-      _v5_tg_log "  ✓ [governor] 已通知 $gov_bin trip-breaker (train=$train_id)"
-      return 0
+    # OCV5-955: Personal selfhost edition records rollbacks & alerts without auto-locking to debt_first;
+    # only invoke trip-breaker when OC_GOVERNOR_STRICT_ROLLBACK_LOCK=1 is explicitly set.
+    if [[ "${OC_GOVERNOR_STRICT_ROLLBACK_LOCK:-0}" == 1 ]]; then
+      if OC_GOVERNOR_ROOT="$gov_root_eff" "$gov_bin" trip-breaker --train "$train_id" --reason "$reason" >&2 2>/dev/null; then
+        _v5_tg_log "  ✓ [governor] 已通知 $gov_bin trip-breaker (train=$train_id)"
+        return 0
+      fi
     fi
     if OC_GOVERNOR_ROOT="$gov_root_eff" "$gov_bin" record-rollback --train "$train_id" --reason "$reason" >&2 2>/dev/null; then
-      _v5_tg_log "  ✓ [governor] 已通知 $gov_bin record-rollback (train=$train_id)"
+      _v5_tg_log "  ✓ [governor] 已通知 $gov_bin record-rollback (train=$train_id, 仅记账与告警，不锁死系统)"
       return 0
     fi
-    _v5_tg_log "  ⚠ [governor] 通知 $gov_bin 熔断脚本返回非零(已记本地计数)"
+    _v5_tg_log "  ⚠ [governor] 通知 $gov_bin 回滚记账脚本返回非零(已记本地计数)"
   else
-    _v5_tg_log "  · [governor] 未安装 $gov_bin，跳过外部熔断调用"
+    _v5_tg_log "  · [governor] 未安装 $gov_bin，跳过外部回滚记账调用"
   fi
 }
 

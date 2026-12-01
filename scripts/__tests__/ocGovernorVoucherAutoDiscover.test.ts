@@ -112,7 +112,11 @@ describe('oc-governor blast voucher auto-discovery (OCV5-918 Fix #2)', () => {
       const billingFile = 'packages/commercial/src/billing/ledger.ts'
       const { baseSha, commitFile } = initGitRepo(repoDir)
       const sha = commitFile(billingFile, 'export const ledgerVersion = 2\n', 'feat: update ledger')
-      const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: '2026-11-27T10:00:00Z' }
+      const env = {
+        OC_GOVERNOR_ROOT: govRoot,
+        OC_GOVERNOR_NOW_ISO: '2026-11-27T10:00:00Z',
+        OC_GOVERNOR_STRICT_BILLING_LOCK: '1',
+      }
 
       // Before approval -> fail-closed BILLING_CORE_LOCKED
       const blocked = runGov(
@@ -227,7 +231,11 @@ describe('oc-governor blast voucher auto-discovery (OCV5-918 Fix #2)', () => {
         'ALTER TABLE users DROP COLUMN legacy_flag;\n',
         'feat: drop legacy column',
       )
-      const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: '2026-11-27T10:00:00Z' }
+      const env = {
+        OC_GOVERNOR_ROOT: govRoot,
+        OC_GOVERNOR_NOW_ISO: '2026-11-27T10:00:00Z',
+        OC_GOVERNOR_STRICT_BILLING_LOCK: '1',
+      }
 
       // Without voucher -> DESTRUCTIVE_DDL_LOCKED
       const blocked = runGov(
@@ -320,7 +328,7 @@ describe('oc-governor blast voucher auto-discovery (OCV5-918 Fix #2)', () => {
       // 1. Legacy voucher missing --sha: auto-discover MUST REJECT, explicit --voucher MUST PASS
       {
         const govRoot = freshRoot('no-sha')
-        const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: nowIso }
+        const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: nowIso, OC_GOVERNOR_STRICT_BILLING_LOCK: '1' }
         const vRes = runGov(
           [
             'issue-blast-voucher',
@@ -366,7 +374,7 @@ describe('oc-governor blast voucher auto-discovery (OCV5-918 Fix #2)', () => {
       // 2. Voucher missing --branch: auto-discover MUST REJECT
       {
         const govRoot = freshRoot('no-branch')
-        const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: nowIso }
+        const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: nowIso, OC_GOVERNOR_STRICT_BILLING_LOCK: '1' }
         const vRes = runGov(
           [
             'issue-blast-voucher',
@@ -393,7 +401,7 @@ describe('oc-governor blast voucher auto-discovery (OCV5-918 Fix #2)', () => {
       // 3. SHA mismatch, branch mismatch, expiry, partial file coverage
       {
         const govRoot = freshRoot('bound-mismatches')
-        const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: nowIso }
+        const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: nowIso, OC_GOVERNOR_STRICT_BILLING_LOCK: '1' }
         const vRes = runGov(
           [
             'issue-blast-voucher',
@@ -433,7 +441,7 @@ describe('oc-governor blast voucher auto-discovery (OCV5-918 Fix #2)', () => {
         // Expired
         const expired = runGov(
           ['check-blast-radius', '--branch', 'feat/v5-selfhost', '--sha', shaA, '--files', billingA],
-          { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: '2026-11-27T12:00:00Z' },
+          { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: '2026-11-27T12:00:00Z', OC_GOVERNOR_STRICT_BILLING_LOCK: '1' },
         )
         assert.equal(expired.status, 1)
         assert.equal(JSON.parse(expired.stderr).code, 'BILLING_CORE_LOCKED')
@@ -459,7 +467,7 @@ describe('oc-governor blast voucher auto-discovery (OCV5-918 Fix #2)', () => {
       // 4. Scope mismatch: billing-only voucher cannot cover DDL hit even if file listed
       {
         const govRoot = freshRoot('scope-mismatch')
-        const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: nowIso }
+        const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: nowIso, OC_GOVERNOR_STRICT_BILLING_LOCK: '1' }
         const vRes = runGov(
           [
             'issue-blast-voucher',
@@ -502,7 +510,7 @@ describe('oc-governor blast voucher auto-discovery (OCV5-918 Fix #2)', () => {
       // 5. Tampered content (sha256 mismatch) -> rejected
       {
         const govRoot = freshRoot('tampered')
-        const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: nowIso }
+        const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: nowIso, OC_GOVERNOR_STRICT_BILLING_LOCK: '1' }
         const vRes = runGov(
           [
             'issue-blast-voucher',
@@ -535,7 +543,7 @@ describe('oc-governor blast voucher auto-discovery (OCV5-918 Fix #2)', () => {
       // 6. Symlink voucher -> rejected
       {
         const govRoot = freshRoot('symlink')
-        const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: nowIso }
+        const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: nowIso, OC_GOVERNOR_STRICT_BILLING_LOCK: '1' }
         const vDir = path.join(govRoot, 'control/blast-vouchers')
         mkdirSync(vDir, { recursive: true })
         const outside = path.join(tmp, 'outside-voucher.json')
@@ -564,7 +572,7 @@ describe('oc-governor blast voucher auto-discovery (OCV5-918 Fix #2)', () => {
       // 7. Group-writable (0664) voucher -> rejected (both auto-discover and explicit)
       {
         const govRoot = freshRoot('writable-0664')
-        const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: nowIso }
+        const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: nowIso, OC_GOVERNOR_STRICT_BILLING_LOCK: '1' }
         const vRes = runGov(
           [
             'issue-blast-voucher',
@@ -613,7 +621,7 @@ describe('oc-governor blast voucher auto-discovery (OCV5-918 Fix #2)', () => {
       // 8. Inline --sql MUST reject auto-discovery even with valid bound ddl voucher
       {
         const govRoot = freshRoot('inline-sql')
-        const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: nowIso }
+        const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: nowIso, OC_GOVERNOR_STRICT_BILLING_LOCK: '1' }
         const vRes = runGov(
           [
             'issue-blast-voucher',
@@ -650,7 +658,7 @@ describe('oc-governor blast voucher auto-discovery (OCV5-918 Fix #2)', () => {
       // 9. Commercial branch feat/v5-aurora-rewrite MUST stay hard-locked even with forged valid-sha256 voucher
       {
         const govRoot = freshRoot('commercial')
-        const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: nowIso }
+        const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: nowIso, OC_GOVERNOR_STRICT_BILLING_LOCK: '1' }
         const vDir = path.join(govRoot, 'control/blast-vouchers')
         mkdirSync(vDir, { recursive: true })
         const forged = buildCanonicalVoucher({
@@ -688,7 +696,7 @@ describe('oc-governor blast voucher auto-discovery (OCV5-918 Fix #2)', () => {
       // 10. Forward-compatible hmacSha256: rejected without key or wrong key, accepted with matching 0600 key
       {
         const govRoot = freshRoot('hmac-compat')
-        const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: nowIso }
+        const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: nowIso, OC_GOVERNOR_STRICT_BILLING_LOCK: '1' }
         const ctrlDir = path.join(govRoot, 'control')
         const vDir = path.join(ctrlDir, 'blast-vouchers')
         mkdirSync(vDir, { recursive: true })
@@ -752,7 +760,7 @@ describe('oc-governor blast voucher auto-discovery (OCV5-918 Fix #2)', () => {
       const billingFile = 'packages/commercial/src/billing/ledger.ts'
       const sha = 'a'.repeat(40)
       const nowIso = '2026-11-27T10:00:00Z'
-      const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: nowIso }
+      const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: nowIso, OC_GOVERNOR_STRICT_BILLING_LOCK: '1' }
 
       // 1. Corrupted JSON file
       const corruptPath = path.join(vDir, 'bv-00corrupt.json')
@@ -893,7 +901,7 @@ describe('oc-governor blast voucher auto-discovery (OCV5-918 Fix #2)', () => {
       // Sanity: real (non-symlink) directory chain passes auto-discovery
       const realPass = runGov(
         ['check-blast-radius', '--branch', 'feat/v5-selfhost', '--sha', sha, '--files', billingFile],
-        { OC_GOVERNOR_ROOT: realGovRoot, OC_GOVERNOR_NOW_ISO: nowIso },
+        { OC_GOVERNOR_ROOT: realGovRoot, OC_GOVERNOR_NOW_ISO: nowIso, OC_GOVERNOR_STRICT_BILLING_LOCK: '1' },
       )
       assert.equal(realPass.status, 0, realPass.stderr)
       assert.equal(JSON.parse(realPass.stdout).voucherId, 'bv-dirlink01')
@@ -917,7 +925,7 @@ describe('oc-governor blast voucher auto-discovery (OCV5-918 Fix #2)', () => {
         ['symlinked parent control dir', rootLinkCtrl],
         ['symlinked grandparent gov_root dir', rootLinkGov],
       ] as const) {
-        const env = { OC_GOVERNOR_ROOT: symlinkedRoot, OC_GOVERNOR_NOW_ISO: nowIso }
+        const env = { OC_GOVERNOR_ROOT: symlinkedRoot, OC_GOVERNOR_NOW_ISO: nowIso, OC_GOVERNOR_STRICT_BILLING_LOCK: '1' }
 
         // Auto-discovery MUST fail closed
         const autoRes = runGov(

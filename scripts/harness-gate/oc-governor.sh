@@ -745,7 +745,7 @@ cmd_check_blast_radius() {
       append_audit_safe "$(python3 -c 'import json,sys; t,a,b,raw=sys.argv[1:]; d=json.loads(raw); print(json.dumps({"ts":t,"action":"check_blast_radius","actor":a,"branch":b,"code":d.get("code","BLOCKED"),"classification":d.get("classification"),"outcome":"blocked"}, ensure_ascii=False, separators=(",",":")))' "$ts" "$actor" "$branch" "$check_res")"
       printf '%s\n' "$check_res" >&2; exit 1
     fi
-    append_audit_safe "$(python3 -c 'import json,sys; t,a,b,s,raw=sys.argv[1:]; d=json.loads(raw); is_nc=bool(d.get("autoApprovedNonCoreBilling")); ev={"ts":t,"action":"check_blast_radius","actor":a,"branch":b,"classification":"auto_pass","outcome":"ok_auto_noncore_billing" if is_nc else "ok"}; (ev.update({"sha":s}) if s else None); (ev.update({"nonCoreBillingFiles":d.get("nonCoreBillingFiles")}) if is_nc else None); print(json.dumps(ev, ensure_ascii=False, separators=(",",":")))' "$ts" "$actor" "$branch" "$sha" "$check_res")"
+    append_audit_safe "$(python3 -c 'import json,sys; t,a,b,s,raw=sys.argv[1:]; d=json.loads(raw); is_nc=bool(d.get("autoApprovedNonCoreBilling")); is_ba=bool(d.get("billingAdvisoryPass")); out="ok_billing_advisory" if is_ba else ("ok_auto_noncore_billing" if is_nc else "ok"); ev={"ts":t,"action":"check_blast_radius","actor":a,"branch":b,"classification":"auto_pass","outcome":out}; (ev.update({"sha":s}) if s else None); (ev.update({"billingFiles":d.get("billingFiles")}) if is_ba else None); (ev.update({"nonCoreBillingFiles":d.get("nonCoreBillingFiles")}) if is_nc else None); print(json.dumps(ev, ensure_ascii=False, separators=(",",":")))' "$ts" "$actor" "$branch" "$sha" "$check_res")"
     printf '%s\n' "$check_res"; return 0
   fi
 
@@ -777,7 +777,7 @@ cmd_check_blast_radius() {
 # ── Gate 3b: Structured Pending Approvals Queue (OCV5-914) ─────────────────
 # Single shared Python engine for blast_p1/blast_p3/record/list/decide_prep/decide_commit/reconcile/update_resume/resolve
 _pending_approval_py() {
-  OC_GOV_ROOT_RESOLVED="$GOV_ROOT" python3 - "$@" <<'PY'
+  OC_GOV_ROOT_RESOLVED="$GOV_ROOT" OC_GOVERNOR_STRICT_BILLING_LOCK="${OC_GOVERNOR_STRICT_BILLING_LOCK:-0}" python3 - "$@" <<'PY'
 import datetime as dt, hashlib, hmac, json, os, pathlib, re, secrets, stat, subprocess, sys
 op, args = sys.argv[1], sys.argv[2:]
 SHA40_RE, SHA64_RE = re.compile(r"^[0-9a-f]{40}$"), re.compile(r"^[0-9a-f]{64}$")
@@ -1239,23 +1239,34 @@ if op == "blast_p1":
                     s_ok, s_msg = is_safe_ddl_sql(cand.read_text(encoding="utf-8", errors="replace"))
                     if not s_ok: ddl_hits.append(f); sql_reason = s_msg
                 else: ddl_hits.append(f); sql_reason = f"SQL 文件 {f} 不存在，无法证明安全增量白名单（fail-closed）"
+    strict_billing = os.environ.get("OC_GOVERNOR_STRICT_BILLING_LOCK") == "1"
     # B6: Only short-circuit auto_pass when NO --voucher was supplied; explicit --voucher MUST still validate sha/branch!
     if not ddl_hits and not core_b and not voucher_arg:
         pay = {"ok": True, "classification": "auto_pass", "branch": branch, "checkedFiles": len(files)}
         if noncore_b: pay["autoApprovedNonCoreBilling"] = True; pay["nonCoreBillingFiles"] = noncore_b
         emit_final(0, pay)
-    print(json.dumps({"phase": "evaluate", "normBranch": norm_branch, "checkedFiles": len(files), "ddlHits": ddl_hits, "coreBillingHits": core_b, "nonCoreBillingHits": noncore_b, "sqlReadFailReason": sql_reason}, ensure_ascii=False))
+    # OCV5-955: Personal selfhost edition keeps ONLY 2 physical blast-radius hard locks (commercial branch + destructive SQL DDL).
+    # Billing files pass with an advisory log unless OC_GOVERNOR_STRICT_BILLING_LOCK=1 is explicitly set.
+    if not ddl_hits and core_b and not strict_billing and not voucher_arg:
+        sys.stderr.write(f"⚠ [oc-governor] billing files touched on {branch} (personal edition advisory pass; set OC_GOVERNOR_STRICT_BILLING_LOCK=1 to enforce): {', '.join(core_b)}\n")
+        pay = {"ok": True, "classification": "auto_pass", "branch": branch, "checkedFiles": len(files), "billingAdvisoryPass": True, "billingFiles": core_b, "coreBillingFiles": core_b}
+        if noncore_b: pay["autoApprovedNonCoreBilling"] = True; pay["nonCoreBillingFiles"] = noncore_b
+        emit_final(0, pay)
+    print(json.dumps({"phase": "evaluate", "normBranch": norm_branch, "checkedFiles": len(files), "ddlHits": ddl_hits, "coreBillingHits": core_b if strict_billing else [], "advisoryBillingHits": [] if strict_billing else core_b, "nonCoreBillingHits": noncore_b, "sqlReadFailReason": sql_reason}, ensure_ascii=False))
 
 elif op == "blast_p3":
     branch, p1_raw, ts_raw, voucher_arg, vouchers_dir, now_iso, sha_arg = args
     p1, ts_res = json.loads(p1_raw), json.loads(ts_raw)
-    norm_branch, ddl_hits, core_b, noncore_b, checked_files = p1["normBranch"], p1["ddlHits"], p1["coreBillingHits"], p1["nonCoreBillingHits"], p1["checkedFiles"]
+    norm_branch, ddl_hits, core_b, advisory_b, noncore_b, checked_files = p1["normBranch"], p1["ddlHits"], p1["coreBillingHits"], p1.get("advisoryBillingHits") or [], p1["nonCoreBillingHits"], p1["checkedFiles"]
     valid_sha = bool(SHA40_RE.fullmatch(sha_arg))
     if not ddl_hits and not core_b:
-        # B6: Explicit voucher supplied on clean/noncore-only files — still enforce voucher integrity/sha/branch!
+        # B6: Explicit voucher supplied on clean/advisory-only files — still enforce voucher integrity/sha/branch!
         ok_v, v_rc, v_pay = verify_voucher_file(voucher_arg, vouchers_dir, now_iso, sha_arg, norm_branch, [], [])
         if not ok_v: print(json.dumps(v_pay, ensure_ascii=False)); sys.exit(v_rc)
         pay = {"ok": True, "classification": "auto_pass", "branch": branch, "voucherId": v_pay["vid"], "checkedFiles": checked_files}
+        if advisory_b:
+            sys.stderr.write(f"⚠ [oc-governor] billing files touched on {branch} (personal edition advisory pass; set OC_GOVERNOR_STRICT_BILLING_LOCK=1 to enforce): {', '.join(advisory_b)}\n")
+            pay["billingAdvisoryPass"] = True; pay["billingFiles"] = advisory_b; pay["coreBillingFiles"] = advisory_b
         if noncore_b: pay["autoApprovedNonCoreBilling"] = True; pay["nonCoreBillingFiles"] = noncore_b
         print(json.dumps(pay, ensure_ascii=False)); sys.exit(0)
     if not ddl_hits and core_b and valid_sha and ts_res.get("ok"):
@@ -1802,7 +1813,14 @@ for line in open(path, encoding="utf-8"):
 print(n)
 PY
 )"
-  [[ "$force_trip" == "1" || "$count_7d" -ge 2 ]] && tripped="true"
+  local strict_rb_lock="${OC_GOVERNOR_STRICT_ROLLBACK_LOCK:-0}"
+  local rollback_alert="false"
+  [[ "$count_7d" -ge 2 ]] && rollback_alert="true"
+  # OCV5-955: Personal selfhost edition retains rollback accounting & alerts without auto-switching to debt_first
+  # or locking out follow-up fixes (set OC_GOVERNOR_STRICT_ROLLBACK_LOCK=1 to opt into legacy auto-lock).
+  if [[ "$strict_rb_lock" == "1" ]] && [[ "$force_trip" == "1" || "$count_7d" -ge 2 ]]; then
+    tripped="true"
+  fi
   if [[ "$tripped" == "true" ]]; then
     local cur_mode="autonomous" next_mode="debt_first"
     [[ -f "$MODE_FILE" ]] && cur_mode="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("mode","autonomous"))' "$MODE_FILE" 2>/dev/null || echo "autonomous")"
@@ -1811,9 +1829,11 @@ PY
     atomic_write_file "$MODE_FILE" "$(python3 -c 'import json,sys; print(json.dumps({"schemaVersion":1,"mode":sys.argv[1],"autoMergeFrozen":True,"reason":sys.argv[2],"updatedAt":sys.argv[3],"updatedBy":sys.argv[4]}, ensure_ascii=False, indent=2))' "$next_mode" "$mode_reason" "$ts" "$actor")" 0644
     atomic_write_file "$BREAKER_FILE" "$(python3 -c 'import json,sys; print(json.dumps({"schemaVersion":1,"tripped":True,"kind":"rollback_breaker","rollbackCount7d":int(sys.argv[1]),"latestTrain":sys.argv[2],"reason":sys.argv[3],"trippedAt":sys.argv[4]}, ensure_ascii=False, indent=2))' "$count_7d" "$train" "$reason" "$ts")" 0644
     write_breaker_card "7天内回滚熔断触发（累计 ${count_7d} 次，已自动切入 ${next_mode} 并冻结新特性合入）" "$train" "$ts" "$reason"
+  elif [[ "$force_trip" == "1" || "$count_7d" -ge 2 ]]; then
+    echo "⚠ [oc-governor] rollback alert: ${count_7d} rollback(s) in 7d (latest train=${train}, reason=${reason}); personal edition retains rollback accounting without auto-locking to debt_first" >&2
   fi
-  append_audit_safe "$(python3 -c 'import json,sys; print(json.dumps({"ts":sys.argv[1],"action":sys.argv[2],"actor":sys.argv[3],"train":sys.argv[4],"rollbackCount7d":int(sys.argv[5]),"breakerTripped":sys.argv[6]=="true","outcome":"ok"}))' "$ts" "$actor" "$([[ "$force_trip" == "1" ]] && echo trip_breaker || echo record_rollback)" "$train" "$count_7d" "$tripped")"
-  python3 -c 'import json,sys; print(json.dumps({"ok":True,"train":sys.argv[1],"rollbackCount7d":int(sys.argv[2]),"breakerTripped":sys.argv[3]=="true","breakerCard":sys.argv[4] if sys.argv[3]=="true" else None}))' "$train" "$count_7d" "$tripped" "$BREAKER_CARD_FILE"
+  append_audit_safe "$(python3 -c 'import json,sys; print(json.dumps({"ts":sys.argv[1],"action":sys.argv[2],"actor":sys.argv[3],"train":sys.argv[4],"rollbackCount7d":int(sys.argv[5]),"rollbackAlert":sys.argv[6]=="true","breakerTripped":sys.argv[7]=="true","outcome":"ok"}))' "$ts" "$actor" "$([[ "$force_trip" == "1" ]] && echo trip_breaker || echo record_rollback)" "$train" "$count_7d" "$rollback_alert" "$tripped")"
+  python3 -c 'import json,sys; print(json.dumps({"ok":True,"train":sys.argv[1],"rollbackCount7d":int(sys.argv[2]),"rollbackAlert":sys.argv[3]=="true","breakerTripped":sys.argv[4]=="true","breakerCard":sys.argv[5] if sys.argv[4]=="true" else None}))' "$train" "$count_7d" "$rollback_alert" "$tripped" "$BREAKER_CARD_FILE"
 }
 
 cmd_check_cost_breaker() {

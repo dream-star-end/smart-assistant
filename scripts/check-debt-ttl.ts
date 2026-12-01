@@ -31,7 +31,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   DEFAULT_POLICY_PATH,
   type DebtExemptionEntry,
-  type DebtTtlPolicy,
+  type DebtTtlPolicy as BaseDebtTtlPolicy,
   type GovernorMode,
   checkCommitPrefixAllowed,
   checkCommitSubjectsAllowed,
@@ -42,10 +42,22 @@ import {
   readExternalModeFile,
 } from './lib/debtTtlCommitGuard.js'
 
+export type DebtTtlPolicy = BaseDebtTtlPolicy & {
+  autoFreeze?: boolean
+  debtFirstPolicy: BaseDebtTtlPolicy['debtFirstPolicy'] & {
+    enabled?: boolean
+  }
+}
+
+export function isAutoFreezeEnabled(policy: DebtTtlPolicy): boolean {
+  if (policy.autoFreeze === false) return false
+  if (policy.debtFirstPolicy?.enabled === false) return false
+  return true
+}
+
 export {
   DEFAULT_POLICY_PATH,
   type DebtExemptionEntry,
-  type DebtTtlPolicy,
   type GovernorMode,
   checkCommitPrefixAllowed,
   checkCommitSubjectsAllowed,
@@ -114,6 +126,7 @@ export interface DebtTtlEvaluation {
   today: string
   anchorDate: string
   effectiveFrom: string
+  autoFreezeEnabled: boolean
   inGraceWindow: boolean
   externalMode: GovernorMode | null
   recommendedMode: GovernorMode
@@ -460,30 +473,37 @@ export function evaluateDebtTtlPolicy(opts: {
   }
 
   const externalMode = opts.externalMode ?? null
+  const autoFreezeEnabled = isAutoFreezeEnabled(opts.policy)
   let recommendedMode: GovernorMode = 'autonomous'
 
   if (externalMode === 'emergency_stop') {
     recommendedMode = 'emergency_stop'
-  } else if (externalMode === 'debt_first') {
-    // Hysteresis: remain in debt_first until BOTH release criteria are satisfied.
-    recommendedMode = releaseBlockedReasons.length === 0 ? 'autonomous' : 'debt_first'
-  } else if (triggerReasons.length > 0) {
-    recommendedMode = 'debt_first'
+  } else if (autoFreezeEnabled) {
+    if (externalMode === 'debt_first') {
+      // Hysteresis: remain in debt_first until BOTH release criteria are satisfied.
+      recommendedMode = releaseBlockedReasons.length === 0 ? 'autonomous' : 'debt_first'
+    } else if (triggerReasons.length > 0) {
+      recommendedMode = 'debt_first'
+    }
   }
 
   // Effective enforcement mode:
-  //   - Explicit external `emergency_stop` or `debt_first` from host control plane always stays enforced
-  //     until unlocked (while `recommendedMode` signals when release criteria are met).
+  //   - Explicit external `emergency_stop` from host control plane always stays enforced.
+  //   - When policy explicitly disables autoFreeze (`autoFreeze: false` or `debtFirstPolicy.enabled: false`),
+  //     stay in `autonomous` (advisory report only — never freeze `feat(v5):` or switch to `debt_first`).
+  //   - Explicit external `debt_first` stays enforced when autoFreeze is enabled.
   //   - During initial grace window (today < effectiveFrom), autonomous mode is not auto-locked.
   //   - On/after effectiveFrom, auto-trigger escalates autonomous -> debt_first immediately.
   const effectiveMode: GovernorMode =
     externalMode === 'emergency_stop'
       ? 'emergency_stop'
-      : externalMode === 'debt_first'
-        ? 'debt_first'
-        : inGraceWindow
-          ? 'autonomous'
-          : recommendedMode
+      : !autoFreezeEnabled
+        ? 'autonomous'
+        : externalMode === 'debt_first'
+          ? 'debt_first'
+          : inGraceWindow
+            ? 'autonomous'
+            : recommendedMode
 
   const commitCheck =
     opts.commitMessages !== undefined
@@ -497,6 +517,7 @@ export function evaluateDebtTtlPolicy(opts: {
     today: opts.today,
     anchorDate: opts.policy.anchorDate,
     effectiveFrom: opts.policy.effectiveFrom,
+    autoFreezeEnabled,
     inGraceWindow,
     externalMode,
     recommendedMode,
@@ -513,12 +534,15 @@ export function evaluateDebtTtlPolicy(opts: {
 function formatHumanReport(ev: DebtTtlEvaluation): string {
   const pct = (n: number) => `${(n * 100).toFixed(1)}%`
   const lines = [
-    `[debt-ttl] today=${ev.today} anchor=${ev.anchorDate} effectiveFrom=${ev.effectiveFrom} graceWindow=${ev.inGraceWindow}`,
+    `[debt-ttl] today=${ev.today} anchor=${ev.anchorDate} effectiveFrom=${ev.effectiveFrom} graceWindow=${ev.inGraceWindow} autoFreeze=${ev.autoFreezeEnabled}`,
     `[debt-ttl] mode: external=${ev.externalMode ?? 'none'} recommended=${ev.recommendedMode} effective=${ev.effectiveMode}`,
     `[debt-ttl] rework(14d): week1=${ev.rework.week1.rework}/${ev.rework.week1.total} (${pct(ev.rework.week1.ratio)}) week2=${ev.rework.week2.rework}/${ev.rework.week2.total} (${pct(ev.rework.week2.ratio)}) total=${ev.rework.twoWeekRework}/${ev.rework.twoWeekTotal} (${pct(ev.rework.twoWeekRatio)})`,
     `[debt-ttl] ttl: tracked=${ev.ttl.totalTracked} expired=${ev.ttl.expiredCount}`,
     `[debt-ttl] decay(months=${ev.decay.monthsElapsed}): violations=${ev.decay.violationsTotal}/${ev.decay.violationsAllowedMax} r2=${ev.decay.r2Total}/${ev.decay.r2AllowedMax} redFiles=${ev.decay.redFilesCount}/${ev.decay.redFilesAllowedMax} trackedLines=${ev.decay.totalTrackedLines}/${ev.decay.totalTrackedLinesAllowedMax} onTrack=${ev.decay.allOnTrack}`,
   ]
+  if (!ev.autoFreezeEnabled) {
+    lines.push('[debt-ttl] autoFreeze disabled by policy — advisory report only (non-blocking)')
+  }
   if (ev.triggerReasons.length > 0) {
     lines.push(`[debt-ttl] triggerSignals: ${ev.triggerReasons.join('; ')}`)
   }
@@ -638,7 +662,7 @@ export function main(argv: string[]): number {
     return 1
   }
 
-  if (enforce && !evaluation.inGraceWindow && !debtPaydownAllowed) {
+  if (enforce && evaluation.autoFreezeEnabled && !evaluation.inGraceWindow && !debtPaydownAllowed) {
     const errors: string[] = []
     if (!evaluation.decay.allOnTrack) {
       errors.push(
