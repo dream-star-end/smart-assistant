@@ -310,10 +310,83 @@ describe('deriveLogicalModelBindingsFromCatalog', () => {
     assert.ok(disabledCc)
     assert.equal(disabledCc.enabled, false)
 
-    assert.ok(byKey.get('gemini-3-pro|local_pool|local-antigravity'))
+    const localAgy = byKey.get('gemini-3-pro|local_pool|local-antigravity')
+    assert.ok(localAgy)
+    assert.equal(localAgy.capabilities.supportsSwarm, true)
     assert.ok(byKey.get('grok-4|local_pool|local-grok'))
     assert.ok(byKey.get('cursor-fast|local_pool|local-cursor'))
     assert.ok(byKey.get('zcode-v1|local_pool|local-zcode'))
+  })
+
+  it('derives supportsSwarm=true for antigravity and honors remote.observed_vision for remote_pool bindings (OCV5-965)', () => {
+    const entries: CatalogBindingSourceEntry[] = [
+      {
+        modelId: 'antigravity-gemini-4-neon-remote',
+        engine: 'antigravity',
+        upstreamModelId: 'gemini-4-neon-high',
+        contextWindow: 1_048_576,
+        capabilityProfile: makeProfile({
+          supportsVision: true,
+          reasoning: { supported: ['low', 'medium', 'high', 'xhigh'], codexModelDefault: null },
+        }),
+        state: 'active',
+        placement: 'remote_pool',
+      },
+      {
+        modelId: 'gpt-6.2-astra-remote',
+        engine: 'codex',
+        upstreamModelId: 'gpt-6.2-astra',
+        contextWindow: 256_000,
+        capabilityProfile: makeProfile({
+          supportsVision: false,
+          remote: {
+            source: 'codex-app-server:model/list',
+            observed_service_tiers: [],
+            observed_vision: true,
+            service_tiers: [],
+            supports_fast: false,
+          },
+        }),
+        state: 'active',
+        placement: 'remote_pool',
+      },
+      {
+        modelId: 'gpt-6.2-astra',
+        engine: 'codex',
+        upstreamModelId: 'gpt-6.2-astra',
+        contextWindow: 256_000,
+        capabilityProfile: makeProfile({
+          supportsVision: false,
+          remote: {
+            source: 'codex-app-server:model/list',
+            observed_service_tiers: [],
+            observed_vision: true,
+            service_tiers: [],
+            supports_fast: false,
+          },
+        }),
+        state: 'active',
+        placement: 'local',
+      },
+    ]
+
+    const derived = deriveLogicalModelBindingsFromCatalog(entries)
+    const byKey = new Map(derived.map((b) => [`${b.logicalModelId}|${b.poolKind}|${b.driverId}`, b]))
+
+    const agyRemote = byKey.get('antigravity-gemini-4-neon|remote_pool|antigravity')
+    assert.ok(agyRemote)
+    assert.equal(agyRemote.capabilities.supportsSwarm, true)
+    assert.equal(agyRemote.capabilities.supportsVision, true)
+
+    const codexRemote = byKey.get('gpt-6.2-astra|remote_pool|codex')
+    assert.ok(codexRemote)
+    assert.equal(codexRemote.capabilities.supportsVision, true)
+    assert.equal(codexRemote.capabilities.supportsSwarm, false)
+
+    // local_pool must NOT inherit remote.observed_vision when top-level supportsVision is false
+    const codexLocal = byKey.get('gpt-6.2-astra|local_pool|local-codex')
+    assert.ok(codexLocal)
+    assert.equal(codexLocal.capabilities.supportsVision, false)
   })
 
   it('prefers active over disabled when deduplicating the same (logicalModelId, poolKind, driverId)', () => {

@@ -110,7 +110,7 @@ const READ_ONLY_SUPPORT_BY_ENGINE: Readonly<Record<AuthorityEngineKind, boolean>
 const SWARM_SUPPORT_BY_ENGINE: Readonly<Record<AuthorityEngineKind, boolean>> = Object.freeze({
   ccb: true,
   codex: false,
-  antigravity: false,
+  antigravity: true,
   grok: false,
   cursor: false,
   zcode: false,
@@ -239,10 +239,14 @@ export function deriveLogicalModelCapabilityFromCatalogEntry(
     normalizeEffort(entry.defaultEffort) ??
     normalizeEffort(entry.capabilityProfile.reasoning.codexModelDefault)
   const readOnly = READ_ONLY_SUPPORT_BY_ENGINE[authEngine]
+  const supportsVision =
+    entry.capabilityProfile.supportsVision === true ||
+    (entry.placement === 'remote_pool' &&
+      entry.capabilityProfile.remote?.observed_vision === true)
   return Object.freeze({
     logicalModel,
     upstreamModelId: entry.upstreamModelId ?? entry.modelId,
-    supportsVision: entry.capabilityProfile.supportsVision === true,
+    supportsVision,
     supportedEfforts: Object.freeze([...supportedEfforts]),
     defaultEffort,
     supportedServiceTiers: Object.freeze(extractSupportedServiceTiers(entry.capabilityProfile)),

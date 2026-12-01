@@ -104,7 +104,7 @@ const LOCAL_READ_ONLY_SUPPORT: Readonly<Record<AuthorityEngineKind, boolean>> = 
 const LOCAL_SWARM_SUPPORT: Readonly<Record<AuthorityEngineKind, boolean>> = Object.freeze({
   ccb: true,
   codex: false,
-  antigravity: false,
+  antigravity: true,
   grok: false,
   cursor: false,
   zcode: false,
