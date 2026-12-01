@@ -25,7 +25,71 @@ env:
   ONNXRUNTIME_NODE_INSTALL_CUDA: skip
 
 jobs:
+  # OCV5-957: Lightweight full-diff path scope filter (fail-closed -> true).
+  # Skips heavy commercial-unit / typecheck when changes touch only docs/scripts/workflows or unrelated frontend files.
+  scope:
+    name: selfhost-commercial-scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_typecheck: ${{ steps.decide.outputs.run_typecheck }}
+      run_commercial: ${{ steps.decide.outputs.run_commercial }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decide commercial CI scope from full git diff
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          emit() {
+            echo "run_typecheck=$1" >> "$GITHUB_OUTPUT"
+            echo "run_commercial=$2" >> "$GITHUB_OUTPUT"
+            echo "[commercial-scope] run_typecheck=$1 run_commercial=$2 ($3)"
+          }
+          range=""
+          if [[ "$EVENT" == "pull_request" && "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ && "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            range="${PR_BASE_SHA}...${PR_HEAD_SHA}"
+          elif [[ "$EVENT" == "push" && "$PUSH_BEFORE" =~ ^[0-9a-f]{40}$ && "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]]; then
+            range="${PUSH_BEFORE}..HEAD"
+          else
+            emit true true "event=${EVENT:-unknown}:fail-closed"
+            exit 0
+          fi
+          changed="$(git diff --no-renames --name-only "$range" 2>/dev/null || true)"
+          if [[ -z "$changed" ]]; then
+            emit true true "empty-or-unreadable-diff:fail-closed"
+            exit 0
+          fi
+          run_tc=false
+          run_comm=false
+          while IFS= read -r f; do
+            [[ -n "$f" ]] || continue
+            case "$f" in
+              docs/*|README.md|*.md|arch/*|scripts/*|.github/scripts/*|.github/workflows/v5-selfhost-gates.yml|.github/workflows/v5-selfhost-tests.yml|.github/workflows/v5-selfhost-web-react.yml|.github/workflows/v5-selfhost-release-gates.yml|.github/workflows/v5-selfhost-gate-receipts.yml)
+                ;;
+              packages/web-react/*)
+                run_tc=true
+                ;;
+              *)
+                run_tc=true
+                run_comm=true
+                break
+                ;;
+            esac
+          done <<<"$changed"
+          emit "$run_tc" "$run_comm" "diff-analyzed"
+
   typecheck:
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run_typecheck != 'false') }}
     name: selfhost-typecheck
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -46,6 +110,8 @@ jobs:
         run: npm run typecheck
 
   commercial-unit:
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run_commercial != 'false') }}
     name: selfhost-commercial-unit (known-failures diff gate)
     runs-on: ubuntu-latest
     timeout-minutes: 30

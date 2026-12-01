@@ -3,6 +3,7 @@
 # 由 scripts/v5-lease-worker.sh source；无阻塞 sleep，完全兼容 30s systemd oneshot tick 与隔离沙箱单测。
 
 OC_V5_TRAIN_DEBOUNCE_SEC="${OC_V5_TRAIN_DEBOUNCE_SEC:-45}"
+V5_TRAIN_FAST_DEBOUNCE_SEC="${V5_TRAIN_FAST_DEBOUNCE_SEC:-}"
 OC_V5_CI_PENDING_GRACE_SEC="${OC_V5_CI_PENDING_GRACE_SEC:-2700}"
 WORKER_CI_REQUIRED_WORKFLOWS_DEFAULT="V5 selfhost gates,V5 selfhost release gates,V5 selfhost commercial"
 
@@ -44,15 +45,40 @@ worker_governor_blocks_dispatch() {
   esac
 }
 
-# 45s 列车合流防抖窗口：
-# 收到首个待发 ride lease 后等待 OC_V5_TRAIN_DEBOUNCE_SEC(默认 45s)内的后续连推合流为同一趟车。
-# 返回 0 表示仍在防抖等待窗口内(本 tick 暂缓发车)；返回 1 表示窗口已满(或防抖=0)可立即发车。
-worker_train_debounce_waiting() {
-  local win="${OC_V5_TRAIN_DEBOUNCE_SEC:-45}" row first_epoch now_epoch pending_cnt age remain
-  if [[ ! "$win" =~ ^(0|[1-9][0-9]*)$ ]]; then
-    wlog "  ⚠ OC_V5_TRAIN_DEBOUNCE_SEC=$win 非法，回退默认 45s"
-    win=45
+# 按车道计算合流防抖窗口（秒）：
+# - fast lane: 默认 15s（由 V5_TRAIN_FAST_DEBOUNCE_SEC 控制；若未显式设置且 OC_V5_TRAIN_DEBOUNCE_SEC < 15 如单测设 0，则沿用更小值）。
+# - full / auto: 默认 45s（由 OC_V5_TRAIN_DEBOUNCE_SEC 控制）。
+worker_debounce_window_for_lane() { # [lane: fast|full|auto] -> stdout seconds
+  local lane="${1:-full}" win=""
+  if [[ "$lane" == "fast" ]]; then
+    if [[ -n "${V5_TRAIN_FAST_DEBOUNCE_SEC:-}" ]]; then
+      win="$V5_TRAIN_FAST_DEBOUNCE_SEC"
+    elif [[ -n "${OC_V5_TRAIN_DEBOUNCE_SEC:-}" && "$OC_V5_TRAIN_DEBOUNCE_SEC" =~ ^(0|[1-9][0-9]*)$ ]] \
+         && (( OC_V5_TRAIN_DEBOUNCE_SEC < 15 )); then
+      win="$OC_V5_TRAIN_DEBOUNCE_SEC"
+    else
+      win=15
+    fi
+    if [[ ! "$win" =~ ^(0|[1-9][0-9]*)$ ]]; then
+      wlog "  ⚠ V5_TRAIN_FAST_DEBOUNCE_SEC=$win 非法，回退默认 15s"
+      win=15
+    fi
+  else
+    win="${OC_V5_TRAIN_DEBOUNCE_SEC:-45}"
+    if [[ ! "$win" =~ ^(0|[1-9][0-9]*)$ ]]; then
+      wlog "  ⚠ OC_V5_TRAIN_DEBOUNCE_SEC=$win 非法，回退默认 45s"
+      win=45
+    fi
   fi
+  printf '%s\n' "$win"
+}
+
+# 列车合流防抖窗口（Full 默认 45s，Fast 默认 15s）：
+# 收到首个待发 ride lease 后等待窗口内的后续连推合流为同一趟车。
+# 返回 0 表示仍在防抖等待窗口内(本 tick 暂缓发车)；返回 1 表示窗口已满(或防抖=0)可立即发车。
+worker_train_debounce_waiting() { # [lane: fast|full|auto]
+  local lane="${1:-full}" win row first_epoch now_epoch pending_cnt age remain
+  win="$(worker_debounce_window_for_lane "$lane")"
   (( win > 0 )) || return 1
 
   row="$(lease_sql "SELECT COALESCE(CAST(strftime('%s', MIN(created_at)) AS INTEGER),0)||'|'||CAST(strftime('%s','now') AS INTEGER)||'|'||COUNT(*) FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride';")" || return 1
@@ -66,10 +92,10 @@ worker_train_debounce_waiting() {
   (( age < 0 )) && age=0
   if (( age < win )); then
     remain=$(( win - age ))
-    wlog "⏳ 列车合流防抖窗口中: 首个待发 ride 已等 ${age}s / ${win}s (剩余 ${remain}s, 待合流 rides=${pending_cnt:-?})，等待后续连推合流"
+    wlog "⏳ 列车合流防抖窗口中(lane=${lane}): 首个待发 ride 已等 ${age}s / ${win}s (剩余 ${remain}s, 待合流 rides=${pending_cnt:-?})，等待后续连推合流"
     return 0
   fi
-  wlog "✓ 列车合流防抖窗口已满 (${age}s >= ${win}s, 合流 rides=${pending_cnt:-?})，放行发车"
+  wlog "✓ 列车合流防抖窗口已满(lane=${lane}, ${age}s >= ${win}s, 合流 rides=${pending_cnt:-?})，放行发车"
   return 1
 }
 
@@ -411,14 +437,30 @@ worker_planned_fast_forward_green_tip() { # <train_id> <tip_var_name>
     return 10
   fi
 
-  # 仅评估远端最新实际 tip，绝不派发已非 tip 的旧班 C3！
-  ci_out="$(worker_sha_ci_status "$latest_tip")"
-  IFS=$'\t' read -r ci_st ci_detail <<<"$ci_out"
-  if [[ "$ci_st" != "success" ]]; then
-    wlog "train $train_id planned 检测到远端新 tip ${latest_tip:0:12} CI=${ci_st} (${ci_detail})，不派必死旧班 ${cur_tip:0:12}，原子延期保留 rides 待新 tip 绿后再排"
-    _worker_defer_unspawned_planned_train "$train_id" "$cur_tip" "$latest_tip" "new-tip-ci-${ci_st:-unknown}" || true
-    PLANNED_FF_OUTCOME="defer"
-    return 10
+  # OCV5-957: Fast Lane 列车不阻塞等 CI，但若新提交命中 Full Lane 高危路径则必须延期升级为 Full Lane。
+  local train_lane=""
+  train_lane="$(train_field "$train_id" "COALESCE(lane,'auto')" 2>/dev/null || echo auto)"
+  if [[ "$train_lane" == "fast" ]]; then
+    if declare -F selfhost_classify_lane_range >/dev/null 2>&1; then
+      local ff_lane=""
+      ff_lane="$(OC_V5_SELFHOST_LANE="" selfhost_classify_lane_range "$LEASE_REPO_ROOT" "$cur_tip" "$latest_tip" 2>/dev/null || echo full)"
+      if [[ "$ff_lane" == "full" ]]; then
+        wlog "train $train_id (fast) 检测到远端新 tip ${latest_tip:0:12} 命中 Full Lane 高危路径，原子延期升级为 full lane 重排"
+        _worker_defer_unspawned_planned_train "$train_id" "$cur_tip" "$latest_tip" "fast-lane-escalated-to-full" || true
+        PLANNED_FF_OUTCOME="defer"
+        return 10
+      fi
+    fi
+  else
+    # Full / legacy auto: 仅评估远端最新实际 tip，绝不派发已非 tip 的旧班 C3！
+    ci_out="$(worker_sha_ci_status "$latest_tip")"
+    IFS=$'\t' read -r ci_st ci_detail <<<"$ci_out"
+    if [[ "$ci_st" != "success" ]]; then
+      wlog "train $train_id planned 检测到远端新 tip ${latest_tip:0:12} CI=${ci_st} (${ci_detail})，不派必死旧班 ${cur_tip:0:12}，原子延期保留 rides 待新 tip 绿后再排"
+      _worker_defer_unspawned_planned_train "$train_id" "$cur_tip" "$latest_tip" "new-tip-ci-${ci_st:-unknown}" || true
+      PLANNED_FF_OUTCOME="defer"
+      return 10
+    fi
   fi
 
   # 在持 deploy.lock(fd 8) 内将发版工作树快进到最新绿灯 tip

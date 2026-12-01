@@ -132,6 +132,9 @@ ROLLBACK_ORIG_PREV=""
 # Lease Center(OCV5-131):worker 发车传 --lease-train/--target-sha;人工直跑登记 manual train。
 LEASE_TRAIN_ID=""
 LEASE_TARGET_SHA=""
+# OCV5-957: Fast / Full 双车道参数（--lane=auto|fast|full 或 OC_V5_SELFHOST_LANE）。
+SELFHOST_LANE_ARG=""
+SELFHOST_EFFECTIVE_LANE=""
 RELEASE_POLICY_RESUME=0
 RELEASE_POLICY_SAMPLER_RESTORE=0
 LEASE_LIB="$SCRIPT_DIR/v5-lease-lib.sh"
@@ -163,6 +166,10 @@ die() {
 
 # shellcheck disable=SC1091
 source "$MASTER_RELEASE_LIB"
+# OCV5-957: 默认开启双槽优雅排空与旧槽 5 分钟热备（可通过环境变量显式覆盖，如 SELFHOST_GRACEFUL_DRAIN=0）。
+export SELFHOST_GRACEFUL_DRAIN="${SELFHOST_GRACEFUL_DRAIN:-1}"
+export SELFHOST_GRACEFUL_DRAIN_MAX_SEC="${SELFHOST_GRACEFUL_DRAIN_MAX_SEC:-600}"
+export SELFHOST_OLD_SLOT_WARM_SEC="${SELFHOST_OLD_SLOT_WARM_SEC:-300}"
 source "$SCRIPT_DIR/v5-selfhost-dual-slot-lib.sh"       # OCV5-854: dual-slot master + tiered idle gate
 source "$SCRIPT_DIR/v5-selfhost-remote-relay-lib.sh"    # OCV5-855: blue-green remote-relay
 source "$SCRIPT_DIR/lib/v5-selfhost-prewarm.sh"
@@ -177,7 +184,24 @@ source "$SCRIPT_DIR/lib/v5-selfhost-train-summary.sh"   # OCV5-539: <trainId>.su
 source "$SCRIPT_DIR/lib/v5-selfhost-workspace-links.sh"  # OCV5-549: ws_links_ensure
 source "$SCRIPT_DIR/lib/v5-selfhost-prepare.sh"       # P4: lock-free prepare, locked flip
 source "$SCRIPT_DIR/lib/v5-selfhost-backup-lock.sh"     # OCV5-600: selfhost_backup_lock_holder
+source "$SCRIPT_DIR/lib/v5-selfhost-lane-policy.sh"     # OCV5-957: Fast / Full dual-lane policy
 source "$SCRIPT_DIR/lib/v5-selfhost-train-guards.sh"    # OCV5-904: pin/governor/ci-green/retention-rollback
+# OCV5-957: Fast Lane 跳过前置 GitHub Actions 阻塞等待（改为 Post-push 异步巡检），
+# 同时 100% 保留 Governor/日成本熔断/商业分支锁/破坏性 DDL 爆破半径/保留集预检与禁止 OC_V5_SKIP_CI_GATE=1 绕过。
+if declare -F v5_selfhost_verify_ci_green >/dev/null 2>&1; then
+  _orig_v5_ci_green_fn="$(declare -f v5_selfhost_verify_ci_green)"
+  eval "${_orig_v5_ci_green_fn/v5_selfhost_verify_ci_green/_v5_selfhost_verify_ci_green_full}"
+  unset _orig_v5_ci_green_fn
+  v5_selfhost_verify_ci_green() { # <40-hex-sha>
+    local sha="$1"
+    if [[ "${SELFHOST_EFFECTIVE_LANE:-}" == "fast" && "${OC_V5_SKIP_CI_GATE:-0}" != 1 ]]; then
+      log "  · [ci-green] fast lane 跳过前置 GitHub Actions 阻塞等待 (${sha:0:12}; 改为 post-push 异步巡检，商业分支/DDL/成本熔断/SAST 仍硬阻断)"
+      tsum_note ciGreen "fast-lane-async:${sha:0:12}" 2>/dev/null || :
+      return 0
+    fi
+    _v5_selfhost_verify_ci_green_full "$@"
+  }
+fi
 # P0-Web 前端热切换(OCV5-489):overlay 指针根 + 纯函数库 + --p0-web* 编排。
 WEB_OVERLAY_ROOT="${OC_V5_WEB_OVERLAY_ROOT:-/var/lib/openclaude-v5-selfhost/web-overlay}"
 # shellcheck source=scripts/v5-web-overlay-lib.sh
@@ -563,6 +587,9 @@ usage() {
   --lease-train=ID --target-sha=SHA
                         仅配合 --deploy:由 v5-lease-worker 发车时传入;HEAD 必须精确等于 SHA,否则拒绝。
                         人工直跑 --deploy 会自动登记 manual train(有 open train 时拒绝并行发布)。见 scripts/oc-lease.sh
+  --lane=auto|fast|full 个人版双车道(OCV5-957;也可通过 OC_V5_SELFHOST_LANE 传入):
+                        fast = 3 道秒级硬门 + 本地确定性验收(/healthz + oc-build + 15s 进程存活 0 5xx，跳过外部 LLM 金丝雀 C3)；
+                        full = 全量门 + 默认启用 CI 签名门禁回执消费(V5_SELFHOST_GATE_RECEIPT_CONSUME=1，未命中安全降级本地) + 完整金丝雀
   break-glass (仅宿主机 root): /opt/openclaude/harness-gate/control/{ci,trailer}-breakglass-<40hex> (禁止环境变量绕过)
   --force-env           仅配合 --bootstrap:覆盖已存在的 env 文件
   --force-npm-ci        配合 --build-master-only 或 --deploy:跳过硬链,在 staging 内冷装
@@ -592,22 +619,28 @@ usage() {
   scripts/deploy-v5-selfhost.sh --smoke
 EOF
 }
-for arg in "$@"; do
+while [[ $# -gt 0 ]]; do
+  arg="$1"
   case "$arg" in
-    --dry-run) DRY=1 ;;
-    --force-env) FORCE_ENV=1 ;;
-    --allow-inflight) ALLOW_INFLIGHT=1 ;;
-    --allow-dirty) ALLOW_DIRTY=1 ;;
-    --platform-from-head) PLATFORM_FROM_HEAD=1 ;;
-    --force-npm-ci) FORCE_NPM_CI=1 ;;
-    --release=*) CUTOVER_RELEASE="${arg#--release=}" ;;
-    --resume-release-policy) RELEASE_POLICY_RESUME=1 ;;
-    --restore-host-memory) RELEASE_POLICY_SAMPLER_RESTORE=1 ;;
-    --lease-train=*) LEASE_TRAIN_ID="${arg#--lease-train=}" ;;
-    --target-sha=*) LEASE_TARGET_SHA="${arg#--target-sha=}" ;;
+    --dry-run) DRY=1; shift ;;
+    --force-env) FORCE_ENV=1; shift ;;
+    --allow-inflight) ALLOW_INFLIGHT=1; shift ;;
+    --allow-dirty) ALLOW_DIRTY=1; shift ;;
+    --platform-from-head) PLATFORM_FROM_HEAD=1; shift ;;
+    --force-npm-ci) FORCE_NPM_CI=1; shift ;;
+    --release=*) CUTOVER_RELEASE="${arg#--release=}"; shift ;;
+    --lane=*) SELFHOST_LANE_ARG="${arg#--lane=}"; shift ;;
+    --lane)
+      [[ $# -ge 2 && -n "${2:-}" && "${2:-}" != --* ]] || die "--lane 需要值 (auto|fast|full)"
+      SELFHOST_LANE_ARG="$2"; shift 2 ;;
+    --resume-release-policy) RELEASE_POLICY_RESUME=1; shift ;;
+    --restore-host-memory) RELEASE_POLICY_SAMPLER_RESTORE=1; shift ;;
+    --lease-train=*) LEASE_TRAIN_ID="${arg#--lease-train=}"; shift ;;
+    --target-sha=*) LEASE_TARGET_SHA="${arg#--target-sha=}"; shift ;;
     --preflight|--bootstrap|--deploy|--prepare|--smoke|--status|--build-master-only|--prewarm-artifacts|--cutover|--rollback|--p0-web|--p0-web-revert|--p0-web-status)
       [[ -z "$MODE" ]] || die "只能指定一个主模式(已有 --$MODE,又收到 $arg)"
       MODE="${arg#--}"
+      shift
       ;;
     -h|--help)
       usage
@@ -620,6 +653,10 @@ for arg in "$@"; do
       ;;
   esac
 done
+
+if [[ -n "$SELFHOST_LANE_ARG" ]]; then
+  SELFHOST_LANE_ARG="$(selfhost_lane_normalize "$SELFHOST_LANE_ARG")" || exit 2
+fi
 
 [[ -n "$MODE" ]] || { usage >&2; exit 2; }
 if [[ "$RELEASE_POLICY_RESUME" == 1 ]]; then
@@ -1968,6 +2005,126 @@ user_contract_gate() { # <candidate release> [internal recovery context]
     node "$SCRIPT_DIR/v5-stop-before-start-contract.mjs"
 }
 
+# OCV5-957: 解析本次 deploy/cutover 的有效车道（fast|full），并导出 OC_V5_SELFHOST_LANE。
+# 优先级：CLI --lane=fast|full > 环境变量 OC_V5_SELFHOST_LANE=fast|full > live..target diff 自动判定。
+resolve_selfhost_deploy_lane() { # <target-sha>
+  local target_sha="$1" live_root="" live_sha="" lane=""
+  if [[ "$SELFHOST_LANE_ARG" == fast || "$SELFHOST_LANE_ARG" == full ]]; then
+    lane="$SELFHOST_LANE_ARG"
+  elif [[ -n "${OC_V5_SELFHOST_LANE:-}" ]]; then
+    local norm_env=""
+    norm_env="$(selfhost_lane_normalize "$OC_V5_SELFHOST_LANE")" || die "非法 OC_V5_SELFHOST_LANE=${OC_V5_SELFHOST_LANE}"
+    if [[ "$norm_env" == fast || "$norm_env" == full ]]; then
+      lane="$norm_env"
+    fi
+  fi
+  if [[ -z "$lane" ]]; then
+    if [[ -L "${MASTER_LIVE_LINK:-}" ]]; then
+      live_root="$(readlink -f -- "$MASTER_LIVE_LINK" 2>/dev/null || true)"
+      if [[ -n "$live_root" && -f "$live_root/.complete" ]]; then
+        live_sha="$(jq -er '.sourceCommit | select(test("^[0-9a-f]{40}$"))' "$live_root/.complete" 2>/dev/null || true)"
+      fi
+    fi
+    lane="$(OC_V5_SELFHOST_LANE="" selfhost_classify_lane_range "$REPO_ROOT" "$live_sha" "$target_sha" 2>/dev/null || echo full)"
+  fi
+  SELFHOST_EFFECTIVE_LANE="$lane"
+  export OC_V5_SELFHOST_LANE="$lane"
+  if [[ "$lane" == "full" ]]; then
+    export V5_SELFHOST_GATE_RECEIPT_CONSUME="${V5_SELFHOST_GATE_RECEIPT_CONSUME:-1}"
+  fi
+  tsum_note lane "$lane" 2>/dev/null || :
+  log "  ✓ [lane] 有效车道=${SELFHOST_EFFECTIVE_LANE} (graceful_drain=${SELFHOST_GRACEFUL_DRAIN:-1}, old_slot_warm=${SELFHOST_OLD_SLOT_WARM_SEC:-300}s, receipt_consume=${V5_SELFHOST_GATE_RECEIPT_CONSUME:-auto})"
+}
+
+# OCV5-957: Fast Lane 本地确定性验收（替代 3.5 分钟外部 LLM 金丝雀 C3）。
+# 校验项：/healthz(200 + ok + controlPlaneEnabled + leader) + GET /(200 + oc-build 匹配)
+#       + 15s 进程存活与 0 5xx 稳定性观察；任一失败立即返回非 0 触发 0.1s 自动秒退旧槽！
+fast_lane_deterministic_smoke_gate() { # <candidate-release>
+  local rel="$1" expected_build="" base_url="" soak_sec="" poll_sec=""
+  local started now elapsed probes=0 first_pid="" cur_pid="" check_pid=""
+  local hz_raw="" hz_code="" hz_body="" spa_raw="" spa_code="" spa_body="" got_build=""
+
+  expected_build="$(dist_oc_build "$rel")"
+  [[ -n "$expected_build" ]] || { cutover_fail "fast-lane smoke: release dist 缺 oc-build"; return 1; }
+
+  base_url="${OC_V5_FAST_SMOKE_BASE_URL:-http://127.0.0.1:${V5_PORT}}"
+  soak_sec="${OC_V5_FAST_SMOKE_SOAK_SEC:-15}"
+  poll_sec="${OC_V5_FAST_SMOKE_POLL_SEC:-3}"
+  [[ "$soak_sec" =~ ^(0|[1-9][0-9]*)$ ]] || soak_sec=15
+  [[ "$poll_sec" =~ ^[1-9][0-9]*$ ]] || poll_sec=3
+  check_pid="${OC_V5_FAST_SMOKE_CHECK_PID:-}"
+
+  cutover_clog "  ⚡ [fast-lane] 启动本地确定性验收: /healthz + oc-build=${expected_build} + ${soak_sec}s 进程存活 0 5xx 校验（跳过 3.5 分钟外部 LLM 金丝雀 C3）"
+  tsum_mark F.fast-deterministic 2>/dev/null || :
+
+  started="$(date +%s)"
+  while :; do
+    probes=$((probes + 1))
+
+    if [[ -n "$check_pid" ]] && ! kill -0 "$check_pid" 2>/dev/null; then
+      cutover_fail "fast-lane smoke: 进程存活校验失败(pid=${check_pid} 在第 ${probes} 次探测时已退出)"
+      return 1
+    fi
+
+    hz_raw="$(curl -sS --max-time 5 -w $'\n%{http_code}' "${base_url}/healthz" 2>/dev/null || printf '\n000')"
+    hz_code="${hz_raw##*$'\n'}"
+    hz_body="${hz_raw%$'\n'*}"
+    if [[ "$hz_code" =~ ^5[0-9][0-9]$ ]]; then
+      cutover_fail "fast-lane smoke: /healthz 返回 5xx (http=${hz_code}, probe=${probes})"
+      return 1
+    fi
+    if [[ "$hz_code" != "200" ]]; then
+      cutover_fail "fast-lane smoke: /healthz 状态异常 (http=${hz_code}, probe=${probes})"
+      return 1
+    fi
+    if ! printf '%s' "$hz_body" | jq -e '.ok==true and .runtime.controlPlaneEnabled==true and .runtime.leadership.state=="leader"' >/dev/null 2>&1; then
+      cutover_fail "fast-lane smoke: /healthz 负载未达 ok+controlPlaneEnabled+leader (probe=${probes})"
+      return 1
+    fi
+    cur_pid="$(printf '%s' "$hz_body" | jq -r '.pid // empty' 2>/dev/null || true)"
+    if [[ -n "$cur_pid" ]]; then
+      if [[ -z "$first_pid" ]]; then
+        first_pid="$cur_pid"
+      elif [[ "$cur_pid" != "$first_pid" ]]; then
+        cutover_fail "fast-lane smoke: 进程在观察期内发生崩溃重启 (pid ${first_pid} -> ${cur_pid}, probe=${probes})"
+        return 1
+      fi
+    fi
+
+    spa_raw="$(curl -sS --max-time 5 -w $'\n%{http_code}' "${base_url}/" 2>/dev/null || printf '\n000')"
+    spa_code="${spa_raw##*$'\n'}"
+    spa_body="${spa_raw%$'\n'*}"
+    if [[ "$spa_code" =~ ^5[0-9][0-9]$ ]]; then
+      cutover_fail "fast-lane smoke: GET / 返回 5xx (http=${spa_code}, probe=${probes})"
+      return 1
+    fi
+    if [[ "$spa_code" != "200" ]]; then
+      cutover_fail "fast-lane smoke: GET / 状态异常 (http=${spa_code}, probe=${probes})"
+      return 1
+    fi
+    got_build="$(printf '%s' "$spa_body" | grep -o 'name="oc-build" content="[0-9a-f]\{8,32\}"' | grep -o '[0-9a-f]\{8,32\}' | head -1 || true)"
+    if [[ "$got_build" != "$expected_build" ]]; then
+      cutover_fail "fast-lane smoke: GET / oc-build=${got_build:-<empty>} 不等于 release dist ${expected_build} (probe=${probes})"
+      return 1
+    fi
+
+    now="$(date +%s)"
+    elapsed=$((now - started))
+    if (( elapsed >= soak_sec )); then
+      break
+    fi
+    local remain=$((soak_sec - elapsed))
+    local sleep_s="$poll_sec"
+    (( remain < sleep_s )) && sleep_s="$remain"
+    sleep "$sleep_s"
+  done
+
+  tsum_note smokeMode "fast-deterministic" 2>/dev/null || :
+  tsum_note fastSmokeProbes "$probes" 2>/dev/null || :
+  cutover_clog "  ✓ [fast-lane] 本地确定性验收通过: /healthz + oc-build=${expected_build} + ${soak_sec}s 进程存活 0 5xx (probes=${probes})"
+  return 0
+}
+
 source "$SCRIPT_DIR/lib/v5-selfhost-diagnostics.sh"
 
 
@@ -2087,7 +2244,7 @@ cmd_deploy() {
   log "流程: 构建 master release(Wave 1/2 治理快门 + staging vite) → runtime-release → platform bundle"
   log "      → 复用 --cutover 同一套状态机翻转(survivor / 两级回滚 / 候选 snapshot unit)"
   log "      前端不再吃工作树;masterRelease/transitionKind 记新 live rel-*"
-  sha="$(source_commit)"; if declare -F v5_selfhost_load_runtime_image_pin_for_commit >/dev/null 2>&1; then v5_selfhost_load_runtime_image_pin_for_commit "$sha"; fi; preflight_common
+  sha="$(source_commit)"; resolve_selfhost_deploy_lane "$sha"; if declare -F v5_selfhost_load_runtime_image_pin_for_commit >/dev/null 2>&1; then v5_selfhost_load_runtime_image_pin_for_commit "$sha"; fi; preflight_common
   explain_dirty_semantics
   dirty="$(git -c safe.directory='*' -C "$REPO_ROOT" status --porcelain)"
   if [[ -n "$dirty" && "$ALLOW_DIRTY" != 1 ]]; then
@@ -2246,7 +2403,12 @@ cutover_smoke_against_release() { # <rel> [internal recovery context]
     cutover_clog "  ✓ egress 双槽拓扑一致:active=$want"
   fi
   # Must pass before either branch persists phase=smoked (survivor invariant).
-  user_contract_gate "$rel" "$context" || { cutover_fail "cutover smoke: 用户契约门禁(C1–C3 + G1 Go 缓存)失败"; return 1; }
+  if [[ "${SELFHOST_EFFECTIVE_LANE:-${OC_V5_SELFHOST_LANE:-}}" == "fast" && "${OC_V5_FORCE_EXTERNAL_CANARY:-0}" != 1 ]]; then
+    fast_lane_deterministic_smoke_gate "$rel" || { cutover_fail "cutover smoke: Fast Lane 本地确定性验收失败(${CUTOVER_LAST_FAIL:-unknown})"; return 1; }
+  else
+    tsum_note smokeMode "full-canary" 2>/dev/null || :
+    user_contract_gate "$rel" "$context" || { cutover_fail "cutover smoke: 用户契约门禁(C1–C3 + G1 Go 缓存)失败"; return 1; }
+  fi
 }
 
 cutover_smoke_healthz_only() {
@@ -2799,8 +2961,11 @@ cmd_cutover() {
     CUTOVER_LOG="/opt/openclaude/tmp/cutover-$(date -u +%Y%m%d-%H%M%S).log"
   fi
   : >"$CUTOVER_LOG"
-  cutover_clog "══ v5 selfhost --cutover DRY=$DRY JOINT=${CUTOVER_JOINT:-0} log=$CUTOVER_LOG ══"
+  cutover_clog "══ v5 selfhost --cutover DRY=$DRY JOINT=${CUTOVER_JOINT:-0} lane=${SELFHOST_EFFECTIVE_LANE:-auto} log=$CUTOVER_LOG ══"
   head="$(cutover_expected_source_commit)" || die "无法确定本次切流 sourceCommit"
+  if [[ -z "${SELFHOST_EFFECTIVE_LANE:-}" ]]; then
+    resolve_selfhost_deploy_lane "$head"
+  fi
 
   step=1
   if [[ "$DRY" == 1 ]]; then
