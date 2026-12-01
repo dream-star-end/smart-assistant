@@ -33,7 +33,8 @@
 //   V5_CANARY_TAPE_TEXT_GRACE_MS(默认 8000;final+cost 已齐但 WS 无 text 时轮询
 //     session GET 的最长等待。测试可压到几十毫秒)
 // 退出码:0=turn 三信号齐全;1=失败(错误帧/收尾或计费缺失/重试耗尽);2=配置错误;
-//   3=仅缺 live cost frame,且已输出供 deploy 精确核验的 candidate ledger proof。
+//   3=仅缺 live cost frame,且已输出供 deploy 精确核验的 candidate ledger proof;
+//   4=上游 429/配额耗尽(已输出 TURN_UPSTREAM_QUOTA_EXHAUSTED)。
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -77,6 +78,56 @@ function extractAssistantText(body) {
   return ''
 }
 
+function collectErrorPayload(frame) {
+  const parts = []
+  const statuses = []
+  const visit = (val, depth) => {
+    if (val === null || val === undefined || depth > 3) return
+    if (typeof val === 'string') {
+      if (val.trim()) parts.push(val.trim())
+      return
+    }
+    if (typeof val === 'number') {
+      return
+    }
+    if (typeof val === 'object' && !Array.isArray(val)) {
+      for (const key of ['status', 'statusCode', 'httpStatus']) {
+        const n = Number(val[key])
+        if (Number.isInteger(n) && n >= 100 && n <= 599) statuses.push(n)
+      }
+      for (const key of ['code', 'errorCode', 'type', 'reason', 'message', 'detail', 'details', 'error']) {
+        if (key in val && val[key] !== undefined && val[key] !== null) {
+          if (key === 'type' && typeof val[key] === 'string' && /^(outbound\.)?(error|turn_error|message)$/.test(val[key])) {
+            continue
+          }
+          visit(val[key], depth + 1)
+        }
+      }
+    }
+  }
+  visit(frame, 0)
+  return { statuses, text: parts.join(' ') }
+}
+
+function isUpstreamQuotaExhaustedError(frameOrText) {
+  const { statuses, text } = typeof frameOrText === 'string'
+    ? { statuses: [], text: frameOrText }
+    : collectErrorPayload(frameOrText)
+  // 绝不把网关自身 500 或鉴权错误(401/403/invalid_api_key/unauthorized)误判成上游配额耗尽。
+  if (statuses.some((s) => s === 401 || s === 403 || s === 500)) return false
+  if (
+    /\b(internal[_ -]?server[_ -]?error|http\s*500|status(?:\s*code)?\s*[:=]?\s*500|http\s*401|http\s*403|unauthorized|forbidden|invalid[_ -]?api[_ -]?key|authentication[_ -]?(?:error|failed)|auth[_ -]?error)\b/i.test(
+      text,
+    )
+  ) {
+    return false
+  }
+  if (statuses.includes(429)) return true
+  return /\b(429|rate[_ -]?limit\w*|too[_ -]?many[_ -]?requests|insufficient[_ -]?quota|quota\w*|resource[_ -]?exhausted|capacity\w*)\b/i.test(
+    text,
+  )
+}
+
 let password
 try {
   password = readFileSync(PASSWORD_FILE, 'utf8').trim()
@@ -118,7 +169,10 @@ if (!put.ok) {
 const wsBase = BASE.replace(/^http/, 'ws')
 const clientMessageId = `m-deploy-smoke-${Date.now().toString(36)}-${process.pid}`
 
+let lastErrorFrame = null
+
 const attempt = () => new Promise((resolve) => {
+  lastErrorFrame = null
   const ws = new WebSocket(`${wsBase}/ws/user-chat-bridge`, ['bearer', token])
   let sawText = false
   let sawFinal = false
@@ -230,7 +284,10 @@ const attempt = () => new Promise((resolve) => {
           )
         }
       }
-      if (f.error) sawError = JSON.stringify(f.error).slice(0, 300)
+      if (f.error) {
+        sawError = JSON.stringify(f.error).slice(0, 300)
+        lastErrorFrame = { error: f.error }
+      }
     }
     if (f.type === 'outbound.cost_charged') {
       // CCB cost 广播当前不带 peer/clientMessageId；保留原计费 smoke 契约。
@@ -242,6 +299,7 @@ const attempt = () => new Promise((resolve) => {
       if (!ownTurn) return
       resetSilence()
       sawError = JSON.stringify(f).slice(0, 300)
+      lastErrorFrame = f
     }
     // 三信号集齐即提前收连接,不必空等满 SILENCE_MS(cost_charged 通常是最后一帧)。
     if (criteriaMet()) finish('complete')
@@ -252,7 +310,14 @@ const attempt = () => new Promise((resolve) => {
 
 for (let i = 1; i <= ATTEMPTS; i++) {
   const result = await attempt()
-  if (result.sawError) { console.error(`turn-canary: TURN_FAILED ${result.sawError}`); process.exit(1) }
+  if (result.sawError) {
+    if (isUpstreamQuotaExhaustedError(lastErrorFrame ?? result.sawError)) {
+      console.error(`turn-canary: TURN_UPSTREAM_QUOTA_EXHAUSTED model=${MODEL} detail=${result.sawError}`)
+      process.exit(4)
+    }
+    console.error(`turn-canary: TURN_FAILED ${result.sawError}`)
+    process.exit(1)
+  }
   const criteriaMet = result.finalText === '2' && result.sawFinal && (result.sawCost || !REQUIRE_COST)
   if (criteriaMet) {
     console.log(`turn-canary: TURN_OK model=${MODEL} exact_text=2 final=${result.sawFinal} cost_charged=${result.sawCost} via=${result.textVia}`)

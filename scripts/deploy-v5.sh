@@ -54,6 +54,13 @@
 #                                  # lease 无 holder、无 detached deploy unit、nonce 无活进程、marker 年龄≥阈值
 #                                  # (默认 1800s,OC_V5_INFLIGHT_RECLAIM_MIN_AGE_SECONDS)才清。只清 marker,
 #                                  # 不碰 .manual-recovery-required。任一证据不足 fail-closed。
+#   scripts/deploy-v5.sh --stage=prewarm [--with-dist] [--egress]
+#                                  # L0 真蓝绿预热:构建 + 空闲槽启动 + /healthz + 最小功能核(在线槽零中断)
+#                                  # 停在 phase=canary,step=10(READY),cohort_percent=0 并输出 CANDIDATE_READY
+#   scripts/deploy-v5.sh --stage=cutover [--keep-old-standby-sec=900] [--drain-ws]
+#                                  # L1 一键切流:旧槽 cutover-fence + cutover-readiness 优雅排空 +
+#                                  # Caddy 原子切流(含 preview-host 端口同步) + refresh-desired + 四门槛 + 热备收口
+#   scripts/deploy-v5.sh --help    # 打印命令行参数说明
 #   scripts/deploy-v5.sh --dry-run     # 只打印将执行的动作
 #
 # runtime hotcfg(§5,两轴独立开关):
@@ -174,6 +181,7 @@ source "$RUNTIME_LIB"
 source "$SCRIPT_DIR/lib/v5-commercial-release-policy.sh"
 source "$SCRIPT_DIR/lib/v5-host-admission.sh"
 source "$SCRIPT_DIR/lib/v5-commercial-cutover-idle.sh"
+source "$SCRIPT_DIR/lib/v5-commercial-bluegreen-stage.sh"
 FLAVOR_LIB="$SCRIPT_DIR/lib/assert-flavor.sh"
 if [[ -f "$FLAVOR_LIB" ]]; then
   # shellcheck source=scripts/lib/assert-flavor.sh
@@ -284,7 +292,20 @@ CUTOVER_NONCE=""; CUTOVER_TARGET_IMAGE=""
 RESUME_BUILT_RELEASE="" # ordinary-only sealed artifacts from an idle-gate failure
 CANARY_RELEASE=""     # --canary [<rel-*目录名>];空=从当前 HEAD build_release
 PROMOTE_PCT=""        # --promote <0..100>
-DRAIN_WS=0            # --finalize 时可选 WS drain(step3)
+DRAIN_WS=0            # --finalize / --stage=cutover 时可选 WS drain(step3)
+DEPLOY_STAGE=""       # --stage=prewarm (L0) | --stage=cutover (L1)
+KEEP_OLD_STANDBY_SEC="" # --keep-old-standby-sec=<N>;cutover 默认 900,legacy finalize 默认 0
+OC_V5_CUTOVER_DRAIN_WAIT_SEC="${OC_V5_CUTOVER_DRAIN_WAIT_SEC:-600}"
+OC_V5_CUTOVER_DRAIN_POLL_SEC="${OC_V5_CUTOVER_DRAIN_POLL_SEC:-2}"
+CUTOVER_FENCED_SLOT=""
+CUTOVER_FENCE_STATE_FILE=""
+CUTOVER_DRAIN_TIMED_OUT=0
+DECLARED_WAIVER_KEYS=()
+WAIVER_COMMITTED=0
+WAIVER_COMMITTED_FILE=""
+WAIVER_TRACK_FILE=""
+SMOKE_TURN_QUOTA_FALLBACK_MODEL=""
+SMOKE_TURN_QUOTA_FALLBACK_REASON=""
 # runtime hotcfg 两机制**各自独立开关,默认关**(§5:合并后未部署期间生产行为零变化)。
 # 首次开启用 --enable-*;开启后写入 env 的 tuple 键会让后续 deploy 自动持续走该机制。
 # --disable-*(R2-B1):该轴本次激活写**空值**(三态写:键在值空=禁用),走完整 saga+smoke。
@@ -337,6 +358,19 @@ for arg in "$@"; do
     --prepare-offline-cutover) MODE="prepare-offline-cutover" ;;
     --offline-recycle) MODE="offline-recycle" ;;
     --stage) MODE="stage" ;;
+    --stage=*)
+      DEPLOY_STAGE="${arg#*=}"
+      case "$DEPLOY_STAGE" in
+        prewarm) MODE="canary" ;;
+        cutover) MODE="finalize" ;;
+        *) echo "✗ 未知 --stage 参数: '$DEPLOY_STAGE'(仅支持 --stage=prewarm 或 --stage=cutover)" >&2; exit 2 ;;
+      esac
+      ;;
+    --keep-old-standby-sec=*) KEEP_OLD_STANDBY_SEC="${arg#*=}" ;;
+    --help|-h)
+      print_deploy_usage
+      exit 0
+      ;;
     --activate-staged) MODE="activate-staged" ;;
     --rollback) MODE="rollback"; ROLLBACK_N=1 ;;
     --rollback=*) MODE="rollback"; ROLLBACK_N="${arg#*=}" ;;
@@ -425,6 +459,18 @@ if [[ "$MODE" == close-emergency-debt ]]; then
 fi
 [[ "$MODE" == "rollback" && ! "$ROLLBACK_N" =~ ^[1-5]$ ]] && { echo "✗ --rollback=N 需 N∈1..5" >&2; exit 2; }
 [[ "$MODE" == "promote" && ! "$PROMOTE_PCT" =~ ^([0-9]|[1-9][0-9]|100)$ ]] && { echo "✗ --promote=<pct> 需 pct∈0..100" >&2; exit 2; }
+if [[ -n "$KEEP_OLD_STANDBY_SEC" ]]; then
+  [[ "$KEEP_OLD_STANDBY_SEC" =~ ^[0-9]+$ ]] && (( KEEP_OLD_STANDBY_SEC <= 86400 )) \
+    || { echo "✗ --keep-old-standby-sec 必须为 0..86400 的非负整数(实得:$KEEP_OLD_STANDBY_SEC)" >&2; exit 2; }
+  [[ "$MODE" == "finalize" ]] \
+    || { echo "✗ --keep-old-standby-sec 仅允许与 --stage=cutover 或 --finalize 同用" >&2; exit 2; }
+elif [[ "$DEPLOY_STAGE" == "cutover" ]]; then
+  KEEP_OLD_STANDBY_SEC=900
+else
+  KEEP_OLD_STANDBY_SEC=0
+fi
+[[ "$OC_V5_CUTOVER_DRAIN_WAIT_SEC" =~ ^[0-9]+$ ]] || OC_V5_CUTOVER_DRAIN_WAIT_SEC=600
+[[ "$OC_V5_CUTOVER_DRAIN_POLL_SEC" =~ ^[1-9][0-9]*$ ]] || OC_V5_CUTOVER_DRAIN_POLL_SEC=2
 [[ "$MODE" == "knowledge-planet-verify" && ! "$KNOWLEDGE_PLANET_VERIFY_USER" =~ ^[1-9][0-9]{0,15}$ ]] \
   && { echo "✗ --verify-knowledge-planet-user=<id> 需正整数用户 ID" >&2; exit 2; }
 if [[ "$DEFER_KNOWLEDGE_PLANET_UPGRADE" == 1 \
@@ -1512,6 +1558,15 @@ cleanup_deploy_process() {
   fi
   stop_mutation_lane_watchdog
   [[ -n "$MUTATION_LANE_STATE_DIR" ]] && rm -rf -- "$MUTATION_LANE_STATE_DIR"
+  if declare -F unfence_cutover_slot_if_needed >/dev/null 2>&1; then
+    unfence_cutover_slot_if_needed >/dev/null 2>&1 || true
+  fi
+  if declare -F cleanup_uncommitted_gate_waivers >/dev/null 2>&1; then
+    cleanup_uncommitted_gate_waivers >/dev/null 2>&1 || true
+  fi
+  [[ -n "${CUTOVER_FENCE_STATE_FILE:-}" ]] && rm -f -- "$CUTOVER_FENCE_STATE_FILE"
+  [[ -n "${WAIVER_COMMITTED_FILE:-}" ]] && rm -f -- "$WAIVER_COMMITTED_FILE"
+  [[ -n "${WAIVER_TRACK_FILE:-}" ]] && rm -f -- "$WAIVER_TRACK_FILE"
   [[ "$PLANNED_MAINTENANCE_ACTIVE" == 1 ]] && end_planned_maintenance >/dev/null 2>&1
   # 释放远端 lease 先于本地 holder(锁序反向):kill 后台 ssh → 远端 flock 随通道关闭而释放。
   release_production_mutation_lease >/dev/null 2>&1
@@ -2719,7 +2774,7 @@ gate_waiver_env_active() { # <key>
 # 登记豁免债务。写入/回读失败 = fail-closed 返回非零 → 调用方把门当成"没被豁免"处理并失败,
 # 绝不出现"豁免生效但没人记账"的静默洞。
 record_gate_waiver() { # <key> <reason>
-  local key="$1" reason="$2" payload encoded
+  local key="$1" reason="$2" payload encoded write_status=""
   gate_waiver_repay_modes "$key" >/dev/null || {
     echo "✗ 未注册的门禁豁免 key=$key(必须先登记进 GATE_WAIVER_KEYS + gate_waiver_repay_modes)" >&2
     return 1
@@ -2733,22 +2788,28 @@ record_gate_waiver() { # <key> <reason>
     "${MUTATION_DEPLOY_ID:-<none>}" "$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo '<unknown>')" \
     "$(gate_waiver_repay_modes "$key")")"
   encoded="$(printf '%s' "$payload" | base64 -w0)"
-  if ! ssh "$KL_HOST" bash -s -- "$GATE_WAIVER_DIR" "$key" "$encoded" <<'REMOTE'
+  if ! write_status="$(ssh "$KL_HOST" bash -s -- "$GATE_WAIVER_DIR" "$key" "$encoded" <<'REMOTE'
 set -Eeuo pipefail
 dir="$1"; key="$2"; encoded="$3"; marker="$dir/$key"; tmp="$marker.tmp.$$"
 umask 077
 mkdir -p -m 700 "$dir"
+status="NEW"
+if [[ -e "$marker" ]]; then
+  status="PREEXISTING"
+fi
 printf '%s' "$encoded" | base64 -d >"$tmp"
 chmod 600 "$tmp"
 sync -f "$tmp" || sync
 mv -f "$tmp" "$marker"
 sync -f "$dir" || sync
 [[ "$(base64 -w0 <"$marker")" == "$encoded" ]]
+printf '%s\n' "$status"
 REMOTE
-  then
+  )"; then
     echo "✗ 门禁豁免债务写入/回读失败:$KL_HOST:$GATE_WAIVER_DIR/$key —— 豁免不成立,门保持强制。" >&2
     return 1
   fi
+  track_newly_written_gate_waiver "$key" "$write_status"
   echo "  ⚠ 门禁豁免已登记为 durable debt:key=$key($reason)" >&2
   echo "    marker=$KL_HOST:$GATE_WAIVER_DIR/$key;下一次普通发布必须真跑该门才能销账。" >&2
   return 0
@@ -4373,6 +4434,10 @@ probe_release_direct_turn_timeline() { # $1=release; 0=present,1=absent,2=unknow
 
 assert_direct_turn_timeline_pair() { # $1=live $2=target $3=context
   local live="$1" target="$2" context="${3:-transition}" live_rc=0 target_rc=0
+  [[ "$DRY" == 1 ]] && {
+    echo "  [dry-run] 跳过 direct-turn-timeline 代际兼容核验($context)"
+    return 0
+  }
   probe_release_direct_turn_timeline "$live" || live_rc=$?
   probe_release_direct_turn_timeline "$target" || target_rc=$?
   if [[ $live_rc -eq 2 || $target_rc -eq 2 ]]; then
@@ -7378,6 +7443,9 @@ smoke_turn_canary() { # <pinned master release> [port] [model] [cost-evidence-mo
 V5_TURN_ENGINE_MATRIX_DEFAULT="grok-build deepseek-v4-flash"
 smoke_turn_matrix() { # <pinned master release> [port] [lane]
   local release="$1" port="${2:-$ACTIVE_PORT}" lane="${3:-stable}" model models cost_evidence_mode
+  local turn_model_rc=0 quota_degraded=0 deepseek_passed=0 fallback_cost_mode=live
+  SMOKE_TURN_QUOTA_FALLBACK_MODEL=""
+  SMOKE_TURN_QUOTA_FALLBACK_REASON=""
   if [[ "${V5_SMOKE_TURN:-1}" != 1 ]]; then
     record_gate_waiver smoke-turn "V5_SMOKE_TURN=0 关闭了双引擎真 turn 矩阵(mode=$MODE release=$release)" || return 1
     echo "  · 双引擎真 turn 矩阵已显式豁免(V5_SMOKE_TURN=0;已登记 durable debt,下次普通发布必须真跑)"
@@ -7399,12 +7467,28 @@ smoke_turn_matrix() { # <pinned master release> [port] [lane]
     if [[ ( "$lane" == canary-ready || "$lane" == promote-candidate ) && "$model" == deepseek-v4-flash ]]; then
       cost_evidence_mode=candidate-ledger
     fi
-    smoke_turn_canary "$release" "$port" "$model" "$cost_evidence_mode" || {
-      echo "✗ 真 turn 矩阵失败(model=$model port=$port):引擎未出正文/未收尾/未计费。" >&2
-      return 1
-    }
+    turn_model_rc=0
+    smoke_turn_canary "$release" "$port" "$model" "$cost_evidence_mode" || turn_model_rc=$?
+    if [[ "$turn_model_rc" == 0 ]]; then
+      [[ "$model" == deepseek-v4-flash ]] && deepseek_passed=1
+      continue
+    fi
+    if [[ "$turn_model_rc" == 4 ]] && declare -F v5_handle_smoke_turn_quota_fallback >/dev/null 2>&1 \
+      && v5_handle_smoke_turn_quota_fallback "$model" "$lane" "$release" "$port"; then
+      quota_degraded=1
+      continue
+    fi
+    echo "✗ 真 turn 矩阵失败(model=$model port=$port rc=$turn_model_rc):引擎未出正文/未收尾/未计费。" >&2
+    return 1
   done
-  if [[ "$VALIDATION_PROFILE" == normal ]]; then
+  if [[ "$quota_degraded" == 1 && "$deepseek_passed" != 1 ]]; then
+    [[ "$lane" == canary-ready || "$lane" == promote-candidate ]] && fallback_cost_mode=candidate-ledger
+    smoke_turn_canary "$release" "$port" "deepseek-v4-flash" "$fallback_cost_mode" || {
+      echo "✗ 真 turn 矩阵降级兜底失败(model=deepseek-v4-flash port=$port)" >&2; return 1; }
+  fi
+  if [[ "$quota_degraded" == 1 ]]; then
+    echo "  ✓ 真 turn 矩阵软降级通过(grok-build=上游429软告警,未落阻断债; deepseek-v4-flash=通过)"
+  elif [[ "$VALIDATION_PROFILE" == normal ]]; then
     clear_gate_waiver smoke-turn
     [[ "${V5_CANARY_REQUIRE_COST:-1}" == 0 ]] || clear_gate_waiver canary-turn-cost
     echo "  ✓ 双引擎真 turn 矩阵全部通过($models)"
@@ -7451,6 +7535,12 @@ smoke_e2e_journey() { # [port]
   if [[ "$VALIDATION_PROFILE" == skip-grok ]]; then
     journey_args+=("--validation-scope=$(printf '%s' "$VALIDATION_SCOPE_JSON" | base64 -w0)")
     echo '  · Grok journey SKIPPED; full DeepSeek J1–J5 required by recorded batch scope'
+  elif [[ -n "${SMOKE_TURN_QUOTA_FALLBACK_MODEL:-}" && -n "${SMOKE_TURN_QUOTA_FALLBACK_REASON:-}" ]]; then
+    journey_args+=(
+      "--fallback-model=$SMOKE_TURN_QUOTA_FALLBACK_MODEL"
+      "--fallback-reason=$SMOKE_TURN_QUOTA_FALLBACK_REASON"
+    )
+    echo "  · 外部渠道配额耗尽软降级:使用 --fallback-model=$SMOKE_TURN_QUOTA_FALLBACK_MODEL --fallback-reason=$SMOKE_TURN_QUOTA_FALLBACK_REASON 跑完完整 J1-J5"
   fi
   if ! V5_E2E_REMOTE_PORT="$port" timeout 510 node "$SCRIPT_DIR/v5-e2e-journey-canary.mjs" "${journey_args[@]}"; then
     echo "✗✗ E2E 旅程门失败:用户可感知路径疑似回归(登录/附件/目标/发送其一)。" >&2
@@ -7472,6 +7562,8 @@ smoke_e2e_journey() { # [port]
 # 适用 lane:deploy / --dist / canary READY / promote / finalize / activate-emergency-tuple(非阻断)。
 minimum_functional_core() { # <lane-label> <pinned release> <port>
   local lane="$1" release="$2" port="$3"
+  SMOKE_TURN_QUOTA_FALLBACK_MODEL=""
+  SMOKE_TURN_QUOTA_FALLBACK_REASON=""
   validation_scope_bind || return 1
   if [[ "$VALIDATION_PROFILE" == skip-grok ]]; then
     [[ -z "${V5_TURN_MODELS+x}" && "${V5_SMOKE_TURN:-1}" == 1 && "${V5_SMOKE_E2E:-1}" == 1 && "${V5_CANARY_REQUIRE_COST:-1}" == 1 ]] || return 1
@@ -7491,23 +7583,40 @@ minimum_functional_core() { # <lane-label> <pinned release> <port>
       validation_scope_receipt failed "$release" passed failed || return 1
       echo "✗ 最小功能核失败(lane=$lane):E2E 用户旅程未通过。" >&2; return 1; }
     validation_scope_receipt passed "$release" passed passed || return 1
-    validation_scope_clear_repaid
-    if [[ "$VALIDATION_PROFILE" == normal ]]; then echo "  ✓ 最小功能核通过(lane=$lane):双引擎真 turn + J1-J5 旅程"
+    [[ -n "${SMOKE_TURN_QUOTA_FALLBACK_MODEL:-}" ]] || validation_scope_clear_repaid
+    if [[ -n "${SMOKE_TURN_QUOTA_FALLBACK_MODEL:-}" ]]; then
+      echo "  ✓ 最小功能核软降级通过(lane=$lane):deepseek-v4-flash 真 turn + 完整 J1-J5(grok-build=上游429软告警,未落阻断债)"
+    elif [[ "$VALIDATION_PROFILE" == normal ]]; then echo "  ✓ 最小功能核通过(lane=$lane):双引擎真 turn + J1-J5 旅程"
     else echo "  ✓ scoped functional core passed(lane=$lane): DeepSeek true turn + full J1-J5; Grok SKIPPED"; fi
     return 0
   fi
   echo "  · smoke 并行:真 turn 矩阵 ∥ E2E J1-J5(双引擎 turn 仍串行;同 canary 账号)"
-  local turn_log e2e_log turn_rc=0 e2e_rc=0 turn_pid e2e_pid errexit_was_on=0
+  local turn_log e2e_log fb_file turn_rc=0 e2e_rc=0 turn_pid e2e_pid errexit_was_on=0 fb_line="" fb_model="" fb_reason=""
   turn_log="$(mktemp "${TMPDIR:-/tmp}/oc-v5-smoke-turn.XXXXXX")" || return 1
   e2e_log="$(mktemp "${TMPDIR:-/tmp}/oc-v5-smoke-e2e.XXXXXX")" || { rm -f "$turn_log"; return 1; }
+  fb_file="$(mktemp "${TMPDIR:-/tmp}/oc-v5-smoke-fb.XXXXXX")" || { rm -f "$turn_log" "$e2e_log"; return 1; }
   [[ $- == *e* ]] && errexit_was_on=1
   set +e
-  smoke_turn_matrix "$release" "$port" "$lane" >"$turn_log" 2>&1 &
+  QUOTA_FALLBACK_STATE_FILE="$fb_file" \
+    smoke_turn_matrix "$release" "$port" "$lane" >"$turn_log" 2>&1 &
   turn_pid=$!
   smoke_e2e_journey "$port" >"$e2e_log" 2>&1 &
   e2e_pid=$!
   wait "$turn_pid"; turn_rc=$?
   wait "$e2e_pid"; e2e_rc=$?
+  fb_line="$(cat "$fb_file" 2>/dev/null || true)"
+  rm -f "$fb_file"
+  if [[ -n "$fb_line" ]]; then
+    fb_model="${fb_line%%|*}"
+    fb_reason="${fb_line#*|}"
+    SMOKE_TURN_QUOTA_FALLBACK_MODEL="$fb_model"
+    SMOKE_TURN_QUOTA_FALLBACK_REASON="$fb_reason"
+  fi
+  if [[ "$turn_rc" == 0 && "$e2e_rc" != 0 && -n "$fb_model" && -n "$fb_reason" ]]; then
+    echo "  ⚠ 并行 E2E 旅程在 grok-build 失败(e2e_rc=$e2e_rc)，检测到上游配额耗尽软降级 → 使用 $fb_model($fb_reason) 重跑完整 J1-J5" >&2
+    SMOKE_TURN_QUOTA_FALLBACK_MODEL="$fb_model" SMOKE_TURN_QUOTA_FALLBACK_REASON="$fb_reason" smoke_e2e_journey "$port" >"$e2e_log" 2>&1
+    e2e_rc=$?
+  fi
   [[ "$errexit_was_on" == 1 ]] && set -e
   echo "── 真 turn 矩阵日志 ──"
   sed 's/^/  [turn] /' "$turn_log" || true
@@ -7519,8 +7628,10 @@ minimum_functional_core() { # <lane-label> <pinned release> <port>
     echo "✗ 最小功能核失败(lane=$lane):turn_rc=$turn_rc e2e_rc=$e2e_rc" >&2
     return 1
   fi
-  validation_scope_clear_repaid
-  if [[ "$VALIDATION_PROFILE" == normal ]]; then echo "  ✓ 最小功能核通过(lane=$lane):双引擎真 turn ∥ J1-J5 旅程"
+  [[ -n "${SMOKE_TURN_QUOTA_FALLBACK_MODEL:-}" ]] || validation_scope_clear_repaid
+  if [[ -n "${SMOKE_TURN_QUOTA_FALLBACK_MODEL:-}" ]]; then
+    echo "  ✓ 最小功能核软降级通过(lane=$lane):deepseek-v4-flash 真 turn ∥ 完整 J1-J5(grok-build=上游429软告警,未落阻断债)"
+  elif [[ "$VALIDATION_PROFILE" == normal ]]; then echo "  ✓ 最小功能核通过(lane=$lane):双引擎真 turn ∥ J1-J5 旅程"
   else echo "  ✓ scoped functional core passed(lane=$lane): DeepSeek true turn ∥ full J1-J5; Grok SKIPPED"; fi
 }
 
@@ -8672,6 +8783,7 @@ deploy() {
         || { mark_deploy_recovery_required "pre-seed validation failed and Plugin/source compensation failed: $validation_failure"; exit 1; }
     fi
     end_planned_maintenance || true
+    cleanup_uncommitted_gate_waivers || true
     echo "✗ 部署强校验失败；已确认回到旧 source/账号版本，部署未生效" >&2
     exit 1
   fi
@@ -8683,6 +8795,7 @@ deploy() {
       || exit $?
     end_planned_maintenance
     smoke_sourcemap_sealed || exit 1
+    mark_gate_waivers_committed
     commercial_policy_finish || exit $?
     gc_releases
     [[ "$hc_any" == 1 ]] && gc_runtime_artifacts
@@ -8697,6 +8810,7 @@ deploy() {
       || exit $?
     end_planned_maintenance
     smoke_sourcemap_sealed || exit 1
+    mark_gate_waivers_committed
     commercial_policy_finish || exit $?
     gc_releases
     [[ "$hc_any" == 1 ]] && gc_runtime_artifacts
@@ -8718,6 +8832,7 @@ deploy() {
       "$egress_switched" "$egress_prev_release" "$kp_had_previous_plugin" \
       || { mark_deploy_recovery_required "Plugin seed failed and source/DB/egress compensation failed"; exit 1; }
     end_planned_maintenance || true
+    cleanup_uncommitted_gate_waivers || true
     echo "✗ Knowledge Planet Plugin seed 失败；已确认回到旧 source/账号版本，部署未生效" >&2
     exit 1
   fi
@@ -8727,6 +8842,7 @@ deploy() {
     || exit $?
   end_planned_maintenance
   smoke_sourcemap_sealed || exit 1
+  mark_gate_waivers_committed
   commercial_policy_finish || exit $?
   gc_releases
   [[ "$hc_any" == 1 ]] && gc_runtime_artifacts   # best-effort(§1.4:失败只告警不回滚)
@@ -9019,12 +9135,14 @@ deploy_dist() {
     compensate_dist_activation "$BUILT_RELEASE" "$dist_previous_release" "$hc_any" \
       || { mark_deploy_recovery_required "--dist validation failed and activation compensation failed: $dist_validation_failure"; exit 1; }
     end_planned_maintenance || true
+    cleanup_uncommitted_gate_waivers || true
     echo "✗ --dist 强校验失败；已确认回到旧 release,前端变更未生效" >&2
     exit 1
   fi
   end_planned_maintenance
   # dist(纯前端)是 UI 回归的最高发面(2026-07-18 附件事故即 --dist 上线),E2E 旅程门必跑。
   smoke_sourcemap_sealed || exit 1
+  mark_gate_waivers_committed
   commercial_policy_finish || exit $?
   gc_releases
   [[ "$hc_any" == 1 ]] && gc_runtime_artifacts
@@ -9065,6 +9183,7 @@ rollback() {
   assert_no_rollout_in_progress
   # BLOCKER 4:解析 active slot(蓝绿 A→B finalize 后 active 可能是 B)→ 回滚操作 active slot 的 symlink/unit。
   resolve_active_lane
+  cancel_slot_standby_stop_timer "$ACTIVE_SLOT" || true
   assert_bluegreen_layout "$ACTIVE_SRC"
   prepare_live_baseline_safety || { echo "✗ live baseline 安全迁移失败,拒绝 rollback" >&2; exit 1; }
   # hotcfg 启用 → tuple 感知回滚:master 源码 symlink 与 runtime tuple(env 四键+current)是同一
@@ -9613,76 +9732,9 @@ ds_assert_phase() {
   echo "✗ 当前 phase=$DS_phase,本操作要求 phase ∈ [$*]。" >&2; exit 1
 }
 
-# 私有诊断控制口 healthz(RFC D3;$1=slot)。dry:合成健康体。
-slot_priv_healthz() {
-  local slot="$1" request_timeout="${2:-5}" priv; priv="$(slot_priv "$slot")"
-  if [[ "$DRY" == 1 ]]; then echo '{"ok":true,"channel":"v5","leadership":{"state":"standby","slot":"'"$slot"'"},"vip":"released"}'; return 0; fi
-  # 远端 curl 的 max-time 不覆盖 SSH 建连/握手；本地 timeout(KILL)钉死整个 transport 墙钟。
-  timeout --signal=KILL "${request_timeout}s" \
-    ssh "$KL_HOST" "curl -fsS --max-time '$request_timeout' http://127.0.0.1:${priv}/healthz" 2>/dev/null || true
-}
-
-# BLOCKER 5⑤:有界轮询等待某 slot 私有口 healthz 到达 leadership=leader(want_vip=1 时并要求 vip=owner)。
-# 取代固定 sleep 8/6。$1=slot $2=want_vip(0|1) $3=timeout秒(默认60)。2s 间隔;达成 return 0,超时 return 1。
-wait_for_slot_leadership() {
-  local slot="$1" want_vip="${2:-0}" timeout="${3:-60}" waited=0 hz
-  echo "── 有界轮询等待 slot=$slot leadership=leader$([[ "$want_vip" == 1 ]] && echo '+vip=owner')(≤${timeout}s,2s 间隔)──"
-  if [[ "$DRY" == 1 ]]; then echo "  [dry-run] 轮询等待(跳过)"; return 0; fi
-  while [[ "$waited" -lt "$timeout" ]]; do
-    hz="$(slot_priv_healthz "$slot")"
-    if echo "$hz" | grep -q '"state":"leader"'; then
-      if [[ "$want_vip" != 1 ]] || echo "$hz" | grep -q '"vip":"owner"'; then
-        echo "  ✓ slot=$slot 已 leader$([[ "$want_vip" == 1 ]] && echo '+VIP owner')(等待 ${waited}s)"
-        return 0
-      fi
-    fi
-    sleep 2; waited=$((waited+2))
-  done
-  echo "  ⚠ 等待 ${timeout}s 仍未达成 leadership=leader$([[ "$want_vip" == 1 ]] && echo '+vip=owner')" >&2
-  return 1
-}
-
-# candidate 起手自检(RFC D5 canary step3):四项必须同时成立；缺字段/畸形 JSON 一律 fail-closed。
-candidate_health_ready() {
-  jq -e '.ok == true and .channel == "v5" and .leadership.state == "standby" and .vip == "released"' \
-    >/dev/null 2>&1 <<<"$1"
-}
-
-# 单次诊断供 --recover 展示；真实 canary 起活使用下面的有界轮询。
-candidate_self_check() {
-  local slot="$1" hz
-  hz="$(slot_priv_healthz "$slot")"
-  echo "  private healthz: $hz"
-  candidate_health_ready "$hz"
-}
-
-# 冷启动时间随宿主/tsx 缓存变化，不能靠固定 sleep。以 SECONDS 绝对截止控制总墙钟，
-# 每次 curl 与 sleep 都不超过剩余时间；超时仍处于 canary<READY，对流量不可见。
-wait_for_candidate_ready() {
-  local slot="$1" timeout="${2:-90}" deadline
-  deadline=$((SECONDS + timeout))
-  local hz="" remaining request_timeout sleep_for
-  echo "── 有界轮询等待 candidate=$slot standby+VIP released(≤${timeout}s,2s 间隔)──"
-  if [[ "$DRY" == 1 ]]; then echo "  [dry-run] 轮询等待(跳过)"; return 0; fi
-  while (( SECONDS < deadline )); do
-    remaining=$((deadline - SECONDS))
-    request_timeout="$remaining"; (( request_timeout > 2 )) && request_timeout=2
-    (( request_timeout < 1 )) && request_timeout=1
-    hz="$(slot_priv_healthz "$slot" "$request_timeout")"
-    if candidate_health_ready "$hz"; then
-      echo "  ✓ candidate=$slot 已 standby+VIP released"
-      echo "  private healthz: $hz"
-      return 0
-    fi
-    (( SECONDS >= deadline )) && break
-    remaining=$((deadline - SECONDS))
-    sleep_for="$remaining"; (( sleep_for > 2 )) && sleep_for=2
-    (( sleep_for > 0 )) && sleep "$sleep_for"
-  done
-  echo "✗ candidate=$slot 在 ${timeout}s 内未达 standby+VIP released" >&2
-  echo "  last private healthz: ${hz:-<empty>}" >&2
-  return 1
-}
+# slot_priv_healthz / wait_for_slot_leadership / candidate_health_ready / candidate_self_check /
+# wait_for_candidate_ready / cutover-fence / cutover-readiness / drain-ws / refresh-desired / standby
+# 均由 scripts/lib/v5-commercial-bluegreen-stage.sh 提供(文件顶部已 source)。
 
 # canary step3 单一收口：候选起活超时必须执行 §8 pre-READY 恢复，而不是只返回错误留脏状态。
 start_candidate_unit_and_wait() {
@@ -9795,153 +9847,9 @@ sync_assets_to_pool() {
   gc_assets_pool "$reldir"
 }
 
-# BLOCKER 6②:/assets union 池 GC 改**显式保护集**。旧实现"删 mtime>14d"隐性依赖"in-use 资产每次
-# rsync 刷新 mtime"——一旦某 release 长期不 redeploy(如稳定 active 数周不动),它引用但未被任何新
-# rsync 触碰的 chunk 会 mtime 过期被误删,老浏览器谱系/跨 lane 懒加载 404。改为:遍历 active/candidate/
-# 回滚代(.prev-release)+ 本次 reldir 四个 release 的 dist/assets 文件名并集为保护集,只删"不在保护集
-# **且** mtime>14d"的文件(保护集内的资产不论多老都不删)。
-gc_assets_pool() {
-  local reldir="$1"
-  echo "── /assets 池 GC(显式保护集=active/candidate/.prev-release/本次 release 的 dist/assets 并集;只删非保护且 >14d)──"
-  if [[ "$DRY" == 1 ]]; then
-    echo "  [dry-run] 收集四 release 的 dist/assets 文件名并集为保护集;删池内不在保护集且 mtime>14d 的文件"
-    return 0
-  fi
-  # 删除型 GC 对权威读取 fail-closed：PG 错误/零行时安全跳过删除（加法式同步已完成，不影响上线）。
-  local rels active_rel candidate_rel previous_rel
-  if ! rels="$(ds_exec <<'SQL'
-SELECT coalesce(active_release,'') || '|' || coalesce(candidate_release,'') || '|' || coalesce(previous_active_release,'')
-  FROM deploy_state WHERE singleton = true;
-SQL
-)" || [[ -z "$rels" ]]; then
-    echo "  ⚠ deploy_state 保护集读取失败/无行 → 本轮安全跳过 /assets 删除型 GC" >&2
-    return 0
-  fi
-  IFS='|' read -r active_rel candidate_rel previous_rel <<<"$rels"
-  # MAJOR 2:保护集用**相对路径**(find -printf '%P' 相对 assets 根),支持嵌套子目录 —— 旧实现 ls -1 只取
-  # 一级 basename,嵌套 chunk 会漏保护(误删)或跨目录同名误命中。删除侧同样以相对路径比对。去 || true:GC 远端失败即中止 lane。
-  if ! ssh "$KL_HOST" "set -e
-    POOL='$V5_ASSETS_POOL/assets'
-    [ -d \"\$POOL\" ] || exit 0
-    prev=\$(cat '$RELEASES_ROOT/.prev-release' 2>/dev/null || true)
-    curA=\$(readlink -f '$(slot_src A)' 2>/dev/null || true)
-    curB=\$(readlink -f '$(slot_src B)' 2>/dev/null || true)
-    protect=\$(mktemp)
-    for r in '$(ds_lit "$reldir")' '$(ds_lit "$active_rel")' '$(ds_lit "$candidate_rel")' '$(ds_lit "$previous_rel")' \"\$curA\" \"\$curB\" \"\$prev\"; do
-      [ -n \"\$r\" ] || continue
-      case \"\$r\" in /*) d=\"\$r\" ;; *) d=\"$RELEASES_ROOT/\$r\" ;; esac
-      ad=\"\$d/packages/web-react/dist/assets\"
-      if [ -d \"\$ad\" ]; then find \"\$ad\" -type f -printf '%P\n' >> \"\$protect\"; fi
-    done
-    sort -u \"\$protect\" -o \"\$protect\"
-    prot_n=\$(wc -l < \"\$protect\" 2>/dev/null || echo 0)
-    echo \"  保护集资产数=\$prot_n(来自 A/B symlink+active/candidate/previous/.prev/本次 release;相对路径)\"
-    del=0
-    while IFS= read -r rel; do
-      [ -n \"\$rel\" ] || continue
-      if grep -qxF \"\$rel\" \"\$protect\"; then continue; fi
-      rm -f \"\$POOL/\$rel\" && del=\$((del+1))
-    done < <(find \"\$POOL\" -type f -mtime +14 -printf '%P\n')
-    echo \"  已删非保护且>14d 资产数=\$del\"
-    rm -f \"\$protect\"" 2>&1 | sed 's/^/  /'; then
-    echo "✗ /assets 池 GC 远端失败(ssh/find 错误)—— 中止 lane。" >&2
-    return 1
-  fi
-}
-
-# 调 v5-caddy-apply.sh 把当前 deploy_state 反映进 Caddy(渲染+validate+reload)。dry:透传 --dry-run。
-caddy_render_reload() {
-  echo "── re-render Caddy(从 deploy_state)+ reload ──"
-  if [[ "$DRY" == 1 ]]; then
-    # dry:透传当前 lane 的 DS_* 占位,让 caddy 预览反映 phase/candidate(绝不碰 PG)
-    DS_DRY_GEN="$DS_generation" DS_DRY_PHASE="$DS_phase" DS_DRY_STEP="$DS_transition_step" \
-    DS_DRY_ACTIVE="$DS_active_slot" DS_DRY_CAND="$DS_candidate_slot" \
-    KL_HOST="$KL_HOST" V5_ENV="$V5_ENV" ASSETS_POOL="$V5_ASSETS_POOL" CADDY_HTTP_PORT="$CADDY_HTTP_PORT" \
-      bash "$SCRIPT_DIR/v5-caddy-apply.sh" --apply --dry-run
-    return 0
-  fi
-  KL_HOST="$KL_HOST" V5_ENV="$V5_ENV" ASSETS_POOL="$V5_ASSETS_POOL" CADDY_HTTP_PORT="$CADDY_HTTP_PORT" \
-    bash "$SCRIPT_DIR/v5-caddy-apply.sh" --apply
-}
-
-# 初始化 candidate slot 实例形态(RFC D2):HOME + openclaude.json(端口)+ unit + 源码 symlink→release。
-# HOME 存在性守卫:openclaude.json 已存在即保留(它可能是上一轮该 slot 的持久家,含 uploads/诊断)。
-init_candidate_slot() {
-  local slot="$1" reldir="$2" cport chome cunit csrc
-  cport="$(slot_port "$slot")"; chome="$(slot_home "$slot")"; cunit="$(slot_unit "$slot")"; csrc="$(slot_src "$slot")"
-  echo "── 初始化 candidate slot $slot(port=$cport HOME=$chome unit=$cunit src=$csrc → $reldir)──"
-  if [[ "$DRY" == 1 ]]; then
-    echo "  [dry-run] mkdir $chome; 派生 openclaude.json(port=$cport,已存在则保留);装 $cunit;symlink $csrc→$reldir"
-    return 0
-  fi
-  assert_release_marker "$reldir" || return 1
-  # openclaude.json:从 A 的派生,仅改 gateway.port;已存在则保留(权威=现网 slot 家)
-  ssh "$KL_HOST" "set -e
-    mkdir -p '$chome'
-    if [ -f '$chome/openclaude.json' ]; then
-      echo '  ⚠ $chome/openclaude.json 已存在 → 保留(权威=现网 slot 家)'
-    else
-      jq '.gateway.port=${cport} | .gateway.bind=\"127.0.0.1\"' '$V5_HOME/openclaude.json' > '$chome/openclaude.json'
-    fi"
-  # 源码 symlink → release(原子:临时链 + mv -T)
-  ssh "$KL_HOST" "set -e
-    rm -f '$csrc.newlink.$$'
-    ln -s '$reldir' '$csrc.newlink.$$'
-    mv -T '$csrc.newlink.$$' '$csrc'"
-  # 安装 B slot unit(A 的 unit 已在,幂等 rsync)
-  run "rsync -az '$REPO_ROOT/deploy/v5/$cunit' '$KL_HOST:/etc/systemd/system/$cunit'"
-  sshk "systemctl daemon-reload"
-  echo "  ✓ candidate slot $slot 形态就绪"
-}
-
-# ── finalize 四门槛(RFC D3;$1=candidate_slot)──
-# ① VIP owner(candidate 私有口自检报告持有 VIP)② control-probe 只读(Agent A 端点;缺则 healthz 代替+TODO)
-# ③ egress pendingCostEvents==0(前置已查)④ egress 计数守恒(startId 未变 ∧ pendingEnd=0 ∧ enqueuedΔ==sentΔ ∧ expired/overflowΔ=0)
-# 任一超时(60s)→ 补偿:回滚 desired=旧 slot、重启旧 unit、phase=aborting(调用方处理)。
-_egress_health() {
-  if [[ "$DRY" == 1 ]]; then echo '{"role":"egress","processStartId":"dry-1","pendingCostEvents":0,"enqueuedTotal":100,"sentTotal":100,"expiredDropsTotal":0,"overflowDropsTotal":0}'; return 0; fi
-  ssh "$KL_HOST" "curl -fsS --max-time 5 http://172.31.0.1:18892/internal/v5/egress-health" 2>/dev/null || true
-}
-# BLOCKER 5③:egress 计数字段严格数字校验。非数字(NA / 缺字段 / 脏值)= 拒绝(除非显式豁免),
-# 绝不让 "NA" 落进 $((...)) 被当 0 静默算出"守恒"假绿。$1=字段值 $2=字段名。
-_egress_num_or_die() {
-  local v="$1" name="$2"
-  if [[ "$v" =~ ^[0-9]+$ ]]; then return 0; fi
-  if [[ "${OC_FINALIZE_SKIP_EGRESS_GATE:-0}" == 1 ]]; then
-    echo "  ⚠ egress 计数 $name='$v' 非数字,OC_FINALIZE_SKIP_EGRESS_GATE=1 已放行(危险,登记债)" >&2
-    return 0
-  fi
-  echo "✗ egress 计数 $name='$v' 非数字(NA/缺字段/脏值)。RFC D3 计数守恒门槛拒非数字;设 OC_FINALIZE_SKIP_EGRESS_GATE=1 显式豁免(危险)。" >&2
-  return 1
-}
+# gc_assets_pool / caddy_render_reload / init_candidate_slot / _egress_health / _egress_num_or_die /
+# egress_gate_prelude / vip_control_gate 由 scripts/lib/v5-commercial-bluegreen-stage.sh 提供。
 EGR_START_STARTID=""; EGR_START_ENQ=""; EGR_START_SENT=""; EGR_START_EXP=""; EGR_START_OVF=""
-# finalize 前置:pendingCostEvents==0 + 快照基线计数(RFC D3:有 backlog 先等排空防基线污染)。
-egress_gate_prelude() {
-  echo "── egress 前置门槛:pendingCostEvents==0 + 计数基线快照 ──"
-  local eh; eh="$(_egress_health)"
-  echo "  egress-health: $eh"
-  if [[ "$DRY" == 1 ]]; then echo "  [dry-run] 断言 pending==0 并快照 startId/enqueued/sent/expired/overflow"; return 0; fi
-  [[ -n "$eh" ]] || { echo "✗ egress 无响应,拒绝 finalize" >&2; return 1; }
-  local pend; pend="$(jq -r '.pendingCostEvents // "NA"' <<<"$eh")"
-  if [[ "$pend" == "NA" ]]; then
-    [[ "${OC_FINALIZE_SKIP_EGRESS_GATE:-0}" == 1 ]] || { echo "✗ egress-health 缺 pendingCostEvents 字段(egress 计数面未上线?)。RFC D3 要求计数守恒门槛;设 OC_FINALIZE_SKIP_EGRESS_GATE=1 显式跳过(危险,登记债)后重试。" >&2; return 1; }
-    echo "  ⚠ egress 计数字段缺失,OC_FINALIZE_SKIP_EGRESS_GATE=1 已放行(TODO:egress 计数面上线后收紧)"
-    return 0
-  fi
-  [[ "$pend" == "0" ]] || { echo "✗ egress pendingCostEvents=$pend≠0,先等排空再 finalize(防基线污染)" >&2; return 1; }
-  EGR_START_STARTID="$(jq -r '.processStartId // "NA"' <<<"$eh")"
-  EGR_START_ENQ="$(jq -r '.enqueuedTotal // "NA"' <<<"$eh")"
-  EGR_START_SENT="$(jq -r '.sentTotal // "NA"' <<<"$eh")"
-  EGR_START_EXP="$(jq -r '.expiredDropsTotal // "NA"' <<<"$eh")"
-  EGR_START_OVF="$(jq -r '.overflowDropsTotal // "NA"' <<<"$eh")"
-  # BLOCKER 5③:严格数字校验基线计数(startId 是字符串,只需非 NA/非空)。
-  [[ "$EGR_START_STARTID" != "NA" && -n "$EGR_START_STARTID" ]] || { [[ "${OC_FINALIZE_SKIP_EGRESS_GATE:-0}" == 1 ]] || { echo "✗ egress processStartId 缺失,拒绝" >&2; return 1; }; }
-  _egress_num_or_die "$EGR_START_ENQ" enqueuedTotal || return 1
-  _egress_num_or_die "$EGR_START_SENT" sentTotal || return 1
-  _egress_num_or_die "$EGR_START_EXP" expiredDropsTotal || return 1
-  _egress_num_or_die "$EGR_START_OVF" overflowDropsTotal || return 1
-  echo "  ✓ pending==0;基线 startId=$EGR_START_STARTID enq=$EGR_START_ENQ sent=$EGR_START_SENT"
-}
 # finalize 计数守恒终判(交接窗后)。
 egress_gate_conservation() {
   echo "── egress 计数守恒终判:startId 未变 ∧ pendingEnd=0 ∧ enqueuedΔ==sentΔ ∧ expired/overflowΔ=0 ──"
@@ -9967,30 +9875,6 @@ egress_gate_conservation() {
   # 计费守恒门在**没有豁免**的情况下真跑通过 → 销账(带着 OC_FINALIZE_SKIP_EGRESS_GATE 跑出来的
   # 「通过」不算数:门里有多处 || 放行分支,那不是证据)。
   [[ "${OC_FINALIZE_SKIP_EGRESS_GATE:-0}" == 1 ]] || clear_gate_waiver finalize-egress-gate
-}
-# VIP owner + control-probe 门槛(RFC D3;$1=candidate_slot)。
-vip_control_gate() {
-  local slot="$1" cpriv hz; cpriv="$(slot_priv "$slot")"
-  echo "── VIP owner + control-probe 门槛(candidate=$slot 私有口 $cpriv)──"
-  if [[ "$DRY" == 1 ]]; then echo "  [dry-run] 私有口断言 leadership=leader ∧ vip=owner;GET /internal/v5/control-probe(缺则 healthz 代替+TODO)"; return 0; fi
-  hz="$(slot_priv_healthz "$slot")"; echo "  private healthz: $hz"
-  [[ -n "$hz" ]] || { echo "✗ candidate 私有口无响应" >&2; return 1; }
-  echo "$hz" | grep -q '"state":"leader"' || { echo "✗ candidate leadership!=leader(lease 未接管)" >&2; return 1; }
-  # ① VIP owner(BLOCKER 5①:fail-closed,不降级)——私有 healthz 必须带 "vip":"owner"。
-  #    缺 vip 字段 = master 版本过旧/未补齐(现已在 master 侧实现),一律拒绝,绝不"暂以 leader 代替"。
-  echo "$hz" | grep -q '"vip":"owner"' || {
-    echo "✗ candidate 未持有 VIP 或 healthz 缺 vip 字段(egress 控制口未 bind 到 candidate / master 过旧)。拒绝。" >&2
-    return 1
-  }
-  echo "  ✓ candidate 持有 VIP(18894)"
-  # ② control-probe 只读(带 egress secret;BLOCKER 5①:fail-closed,不降级)。master 侧端点现已实现。
-  local secret probe; secret="$(ssh "$KL_HOST" "grep -E '^OC_EGRESS_SECRET=' '$V5_ENV' | tail -n1 | cut -d= -f2-" 2>/dev/null || true)"
-  [[ -n "$secret" ]] || { echo "✗ 无法读取 OC_EGRESS_SECRET(control-probe 无法校验),拒绝" >&2; return 1; }
-  probe="$(ssh "$KL_HOST" "curl -fsS --max-time 5 -H 'X-OC-Egress-Secret: $secret' http://127.0.0.1:${cpriv}/internal/v5/control-probe" 2>/dev/null || true)"
-  [[ -n "$probe" ]] || { echo "✗ /internal/v5/control-probe 无响应(端点未就绪 / secret 不匹配)。拒绝。" >&2; return 1; }
-  echo "  control-probe: $probe"
-  echo "$probe" | grep -q '"ok":true' || { echo "✗ control-probe 非 ok(dispatcher 路由表/PG/持有 VIP 自检未过)" >&2; return 1; }
-  echo "  ✓ control-probe 通过"
 }
 
 # ═════════ lane: --canary ═════════
@@ -10651,7 +10535,11 @@ SQL
 }
 
 canary() {
-  echo "══ v5 --canary(蓝绿双 master 起手;RFC D5)══"
+  if [[ "$DEPLOY_STAGE" == "prewarm" ]]; then
+    echo "══ v5 --stage=prewarm(L0 真蓝绿空闲槽预热;在线槽零中断)══"
+  else
+    echo "══ v5 --canary(蓝绿双 master 起手;RFC D5)══"
+  fi
   resolve_active_lane
   assert_bluegreen_layout "$ACTIVE_SRC"
   [[ "$DRY" == 1 ]] || assert_release_marker "$(bg_current_release "$ACTIVE_SRC")"
@@ -10705,7 +10593,12 @@ canary() {
     echo "── 复用指定 release:$reldir ──"
   else
     WITH_DIST=1
-    build_release || { echo "✗ build_release 失败(未 CAS candidate_release,live 未改)" >&2; exit 1; }
+    build_release || {
+      echo "✗ build_release 失败(回正 canary<READY 状态,live 未改)" >&2
+      recover_canary_prep "$cand" || true
+      cleanup_uncommitted_gate_waivers || true
+      exit 1
+    }
     reldir="$BUILT_RELEASE"
   fi
   [[ "$DRY" == 1 ]] && reldir="$RELEASES_ROOT/rel-cand-dry"
@@ -10748,11 +10641,17 @@ canary() {
   sync_assets_to_pool "$reldir"
 
   # step2:初始化 candidate slot(HOME/openclaude.json/unit/symlink)
+  cancel_slot_standby_stop_timer "$cand" || true
   init_candidate_slot "$cand" "$reldir"
   ds_cas_or_die "transition_step=2" 2 "candidate slot $cand initialized"
 
-  # step3:起 candidate unit + 自检(私有口 healthz/standby/VIP 未 bind)
+  # step3:起 candidate unit + 自检(私有口 healthz/standby/VIP 未 bind + 候选公口深度 smoke)
   start_candidate_unit_and_wait "$cand" || exit 1
+  if ! smoke_candidate_healthz "$(slot_port "$cand")" "$cand"; then
+    echo "✗ candidate 公口 /healthz smoke 失败;stop candidate + 回 stable(§8 canary<READY)" >&2
+    recover_canary_prep "$cand" || true
+    exit 1
+  fi
   ds_cas_or_die "transition_step=3" 3 "candidate unit started + self-check ok"
 
   # step4:capability matrix preflight(sessions-pg + dual-master + sw.js 字节一致)
@@ -10822,6 +10721,14 @@ canary() {
       || { echo "FATAL:功能核 failure 后 stable predecessor 验收未通过" >&2; exit 1; }
     exit 1
   fi
+  mark_gate_waivers_committed
+  if [[ "$DEPLOY_STAGE" == "prewarm" ]]; then
+    local cand_port cand_priv
+    cand_port="$(slot_port "$cand")"
+    cand_priv="$(slot_priv "$cand")"
+    echo "CANDIDATE_READY slot=$cand port=$cand_port priv_port=$cand_priv release=$reldir sourceCommit=$p3_target_source generation=$((DS_generation)) phase=canary step=$DS_STEP_CANARY_READY cohort_percent=0"
+    echo "  下一步 L1 一键切流命令: bash scripts/deploy-v5.sh --stage=cutover --keep-old-standby-sec=900"
+  fi
   echo "✓ --canary 完成(gen=$((DS_generation)) candidate=$cand percent=0 allowlist=内部)。放量:deploy-v5.sh --promote=<pct>"
 }
 
@@ -10850,6 +10757,7 @@ recover_canary_prep() {
     return 1
   fi
   ds_cas_or_die "phase='stable', candidate_slot=NULL, candidate_release=NULL, transition_step=0, operation_id=NULL" 0 "recovered canary<READY → stable" || return 1
+  cleanup_uncommitted_gate_waivers || true
   echo "  ✓ 已回 stable(零流量影响)"
 }
 
@@ -10903,33 +10811,18 @@ egress_baseline_journal_fragment() {
   printf 'egress-baseline={"startId":"%s","enq":"%s","sent":"%s","exp":"%s","ovf":"%s"}' \
     "$EGR_START_STARTID" "$EGR_START_ENQ" "$EGR_START_SENT" "$EGR_START_EXP" "$EGR_START_OVF"
 }
-# 从本 OP 的 step0 journal action 恢复 egress 基线到 EGR_START_*。marker 在=成功(即使值为空=skip 态,
-# 守恒门会据空 startId 跳过);marker 不在(step0 journal 缺失/旧格式)=返回 1(基线丢失,调用方 fail-closed)。
-egress_baseline_restore_from_journal() {
-  local action json
-  action="$(ds_exec 2>/dev/null <<SQL || true
-SELECT action FROM deploy_state_journal
- WHERE operation_id = '$(ds_lit "$OP")' AND step = 0 AND action LIKE '%egress-baseline=%'
- ORDER BY id DESC LIMIT 1;
-SQL
-)"
-  json="$(printf '%s' "$action" | sed -n 's/.*egress-baseline=\({[^}]*}\).*/\1/p')"
-  [[ -n "$json" ]] || return 1
-  EGR_START_STARTID="$(jq -r '.startId // ""' <<<"$json" 2>/dev/null || echo "")"
-  EGR_START_ENQ="$(jq -r '.enq // ""' <<<"$json" 2>/dev/null || echo "")"
-  EGR_START_SENT="$(jq -r '.sent // ""' <<<"$json" 2>/dev/null || echo "")"
-  EGR_START_EXP="$(jq -r '.exp // ""' <<<"$json" 2>/dev/null || echo "")"
-  EGR_START_OVF="$(jq -r '.ovf // ""' <<<"$json" 2>/dev/null || echo "")"
-  echo "  · 从 journal(step0)恢复 egress 原基线(不重新 baseline):startId=$EGR_START_STARTID enq=$EGR_START_ENQ sent=$EGR_START_SENT"
-  return 0
-}
+# egress_baseline_restore_from_journal 由 scripts/lib/v5-commercial-bluegreen-stage.sh 提供。
 
 # ═════════ lane: --finalize(七步序;RFC D5 B2 + BLOCKER 4 可续作 resume)═════════
 # 入口接受 phase ∈ {canary(全新), finalizing(断点续作)}。resume 时按 (phase, transition_step) 逐步
 # 核验外部事实后从断点前滚(每步 `-lt N` 幂等守卫);step6(旧 unit 已停)= 直接前滚 step7。
 # --recover 对 finalizing 直接调用本函数,而非仅打印提示。
 finalize() {
-  echo "══ v5 --finalize(cohort 收敛 + master 交接;RFC D5 七步;可 resume)══"
+  if [[ "$DEPLOY_STAGE" == "cutover" ]]; then
+    echo "══ v5 --stage=cutover(L1 真蓝绿一键切流:fence + 优雅排空 + Caddy 原子切流 + 热备=${KEEP_OLD_STANDBY_SEC}s)══"
+  else
+    echo "══ v5 --finalize(cohort 收敛 + master 交接;RFC D5 七步;可 resume)══"
+  fi
   ds_snapshot
   if [[ "$DS_phase" == canary || "$DS_phase" == finalizing ]]; then
     if [[ -n "$EMERGENCY_INCIDENT" ]]; then
@@ -10977,6 +10870,16 @@ finalize() {
     canary)
       cand="$DS_candidate_slot"; old="$DS_active_slot"
       [[ -n "$cand" ]] || { echo "✗ 无 candidate,无法 finalize" >&2; exit 1; }
+      if [[ "$DS_transition_step" -lt "$DS_STEP_CANARY_READY" ]]; then
+        echo "✗ candidate 未到达 READY(step=$DS_transition_step < $DS_STEP_CANARY_READY),拒绝切流" >&2
+        exit 1
+      fi
+      local cand_hz=""
+      cand_hz="$(slot_priv_healthz "$cand")"
+      if ! jq -e '.ok == true' >/dev/null 2>&1 <<<"$cand_hz"; then
+        echo "✗ candidate($cand) 私有 /healthz 未绿灯,拒绝切流:$cand_hz" >&2
+        exit 1
+      fi
       new_operation_id finalize
       # egress 前置(pending==0 + 基线快照);未过不进 finalizing
       egress_gate_prelude || { echo "✗ egress 前置未过,拒绝 finalize(不改状态)" >&2; exit 1; }
@@ -11046,16 +10949,18 @@ finalize_run_steps() {
     echo "  · percent=100:活跃评估者全量迁 candidate(观察窗)"
   fi
 
-  # ② Caddy 默认 upstream 切 candidate + 硬验证,**成功后才 CAS step=2**(MAJOR 2)。渲染用
-  #    DS_RENDER_STEP_OVERRIDE=2 表达 step2 语义(默认→candidate),避免"记录 step2 但 Caddy 未真正
-  #    切/验证未过"的状态-现实撕裂。验证失败 → 转 aborting 补偿(§8),不留错误的 step2 记录。
+  # ② 旧槽 cutover-fence + cutover-readiness 优雅排空 + Caddy 默认 upstream 切 candidate + 硬验证,
+  #    **成功后才 CAS step=2**(MAJOR 2)。渲染用 DS_RENDER_STEP_OVERRIDE=2 表达 step2 语义(默认→candidate),
+  #    避免"记录 step2 但 Caddy 未真正切/验证未过"的状态-现实撕裂。任何失败路径必自动 unfence 后再转 aborting 补偿(§8)。
+  CUTOVER_DRAIN_TIMED_OUT=0
   if [[ "$DRY" == 1 || "$DS_transition_step" -lt 2 ]]; then
     # RFC §1.2:默认流量 master 交接(step2)是 finalize 唯一用户可感翻转,交接前活体断言 lease。
     if ! assert_mutation_lease_alive "finalize-step2"; then
       echo "✗ production-mutation lease 失活;finalize step2 前 crash-stop，保留 deploy_state 供人工裁决" >&2
       exit 86
     fi
-    echo "── ② 渲染默认→candidate(step2 语义)+ reload + 硬验证新请求全落 candidate ──"
+    finalize_cutover_fence_and_drain_old_slot "$old" "$cand"
+    echo "── ② 渲染默认→candidate(step2 语义)+ reload(含 preview-host 端口同步)+ 硬验证新请求全落 candidate ──"
     export DS_RENDER_STEP_OVERRIDE=2
     caddy_render_reload
     local step2_ok=1
@@ -11063,7 +10968,8 @@ finalize_run_steps() {
       bash "$SCRIPT_DIR/v5-caddy-apply.sh" --verify $([[ "$DRY" == 1 ]] && echo --dry-run) || step2_ok=0
     unset DS_RENDER_STEP_OVERRIDE
     if [[ "$step2_ok" != 1 ]]; then
-      echo "✗ finalize step2 验证失败(默认未确认切到 candidate)→ 转 aborting 补偿(§8)" >&2
+      echo "✗ finalize step2 验证失败(默认未确认切到 candidate)→ 自动 unfence 并转 aborting 补偿(§8)" >&2
+      unfence_cutover_slot_if_needed || true
       require_mutation_lease_for_compensation "finalize-step2-compensation" || exit 86
       ds_cas_or_die "phase='aborting', transition_step=0" 0 "finalize step2 verify FAILED → aborting"
       sshk "systemctl start $(slot_unit "$old") 2>/dev/null || true"
@@ -11073,20 +10979,22 @@ finalize_run_steps() {
     ds_cas_or_die "transition_step=2" 2 "default upstream → candidate (rendered+verified)"
   fi
 
-  # ③ 旧 WS 自然存活或有界 drain(step3)——--drain-ws 时对旧 slot 发安全点重连
+  # ③ 旧 WS 自然存活或有界 drain(step3)——--drain-ws 或优雅排空超时兜底时对旧 slot 发带鉴权 drain-ws
   if [[ "$DRY" == 1 || "$DS_transition_step" -lt 3 ]]; then
-    if [[ "$DRAIN_WS" == 1 ]]; then
-      echo "── 有界 drain 旧 slot($old)WS(可选)──"
-      sshk "curl -fsS --max-time 5 -X POST http://127.0.0.1:$(slot_priv "$old")/internal/v5/drain-ws 2>/dev/null || echo '  ⚠ drain-ws 端点未就绪(TODO:Agent A)'"
+    if [[ "$DRAIN_WS" == 1 || "$CUTOVER_DRAIN_TIMED_OUT" == 1 ]]; then
+      echo "── 有界 drain 旧 slot($old)WS(drain_ws=$DRAIN_WS drain_timeout_fallback=$CUTOVER_DRAIN_TIMED_OUT)──"
+      slot_drain_ws "$old" || true
     else
       echo "  · 旧 slot WS 自然存活(resume 权威=容器 ring+客户端游标,跨实例透明)"
     fi
-    ds_cas_or_die "transition_step=3" 3 "ws drain (drain_ws=$DRAIN_WS)"
+    ds_cas_or_die "transition_step=3" 3 "ws drain (drain_ws=$DRAIN_WS fallback=$CUTOVER_DRAIN_TIMED_OUT)"
   fi
 
-  # ④ CAS desired_*=candidate(step4)→ 旧 master fence + close VIP;candidate 竞 lease + bind VIP
+  # ④ CAS desired_*=candidate(step4)→ 旧 master fence + close VIP;candidate 竞 lease + bind VIP + 立即 refresh-desired
   if [[ "$DRY" == 1 || "$DS_transition_step" -lt 4 ]]; then
     ds_cas_or_die "desired_leader_slot='$cand', desired_control_slot='$cand', transition_step=4" 4 "desired_* → candidate (lease/VIP handover)"
+    slot_refresh_desired "$old" || true
+    slot_refresh_desired "$cand" || true
   fi
 
   # ⑤ D3 四门槛(step5;超时→转 aborting 按 §8)。BLOCKER 3③:resume 落到 step4/5(未 commit)都**重跑**门槛
@@ -11097,7 +11005,8 @@ finalize_run_steps() {
     # BLOCKER 5⑤:固定 sleep 改有界轮询(2s 间隔,60s 上限);权威裁决在下方四门槛。
     wait_for_slot_leadership "$cand" 1 60 || echo "  · 轮询超时,交由四门槛裁决"
     if ! ( vip_control_gate "$cand" && egress_gate_conservation ); then
-      echo "✗ finalize 四门槛未过 → 补偿:desired 收回旧 slot + 重启旧 unit + 转 aborting(§8)" >&2
+      echo "✗ finalize 四门槛未过 → 自动 unfence + 补偿:desired 收回旧 slot + 重启旧 unit + 转 aborting(§8)" >&2
+      unfence_cutover_slot_if_needed || true
       require_mutation_lease_for_compensation "finalize-gate-compensation" || exit 86
       ds_cas_or_die "phase='aborting', transition_step=0" 0 "finalize gate FAILED → compensate → aborting"
       sshk "systemctl start $(slot_unit "$old") 2>/dev/null || true"
@@ -11109,14 +11018,15 @@ finalize_run_steps() {
     fi
   fi
 
-  # ⑥⑦ 提交(step6 stop 旧 unit → step7 commit stable)。BLOCKER 3④:resume 落到 step6(旧 unit 已停,未 commit)
+  # ⑥⑦ 提交(step6 stop 旧 unit 或热备延时收口 → step7 commit stable)。BLOCKER 3④:resume 落到 step6(旧 unit 已停,未 commit)
   #    → 提交 stable 前**重新核验** candidate liveness+leadership=leader+VIP owner+control-probe;candidate 异常
   #    → 转 aborting(§8:先起旧 unit 核验健康再切回),绝不凭"旧 unit 已停"的既成事实盲目 commit。
   if [[ "$DRY" == 1 || "$DS_transition_step" -lt 7 ]]; then
     if [[ "$DRY" != 1 && "$DS_transition_step" -ge 6 ]]; then
       echo "── (resume step6)提交 stable 前重新核验 candidate($cand)liveness+leadership+VIP+control-probe ──"
       if ! ( wait_for_slot_leadership "$cand" 1 60 && vip_control_gate "$cand" ); then
-        echo "✗ (resume step6)candidate 异常 → 转 aborting(§8:先起旧 unit 核验健康再切回)" >&2
+        echo "✗ (resume step6)candidate 异常 → 自动 unfence + 转 aborting(§8:先起旧 unit 核验健康再切回)" >&2
+        unfence_cutover_slot_if_needed || true
         require_mutation_lease_for_compensation "finalize-step6-compensation" || exit 86
         ds_cas_or_die "phase='aborting', transition_step=0" 0 "finalize resume step6 candidate UNHEALTHY → aborting"
         sshk "systemctl start $(slot_unit "$old") 2>/dev/null || true"
@@ -11136,7 +11046,8 @@ finalize_run_steps() {
       if ! smoke "$(slot_port "$cand")" \
         || ! minimum_functional_core finalize-precommit "$candidate_release" "$(slot_port "$cand")" \
         || ! dist_handshake_smoke "$(slot_port "$cand")"; then
-        echo "✗ finalize 提交前 smoke/功能核/版本握手失败 → 转 aborting，保留恢复路径" >&2
+        echo "✗ finalize 提交前 smoke/功能核/版本握手失败 → 自动 unfence + 转 aborting，保留恢复路径" >&2
+        unfence_cutover_slot_if_needed || true
         require_mutation_lease_for_compensation "finalize-precommit-compensation" || exit 86
         ds_cas_or_die "phase='aborting', transition_step=0" 0 "finalize precommit functional gate FAILED → aborting"
         sshk "systemctl start $(slot_unit "$old") 2>/dev/null || true"
@@ -11144,19 +11055,32 @@ finalize_run_steps() {
         exit 1
       fi
     fi
-    # step<6:停旧 unit(step6)
+    # step<6:热备延时收口(--keep-old-standby-sec > 0)或立即停旧 unit(step6)
     if [[ "$DRY" == 1 || "$DS_transition_step" -lt 6 ]]; then
-      echo "── stop 旧 unit $(slot_unit "$old")──"
-      sshk "systemctl stop $(slot_unit "$old")"
-      ds_cas_or_die "transition_step=6" 6 "old unit $old stopped"
+      if (( KEEP_OLD_STANDBY_SEC > 0 )); then
+        # 旧槽已释放 leader/VIP，解除 fence 进入受控热备态，支持 1 秒内热回退，并通过非阻塞 timer 到期停机。
+        unfence_cutover_slot_if_needed || true
+        schedule_old_slot_standby_stop "$old" "$KEEP_OLD_STANDBY_SEC"
+        ds_cas_or_die "transition_step=6" 6 "old unit $old kept in hot standby (${KEEP_OLD_STANDBY_SEC}s)"
+      else
+        echo "── stop 旧 unit $(slot_unit "$old")──"
+        sshk "systemctl stop $(slot_unit "$old")"
+        _record_cutover_fenced_slot ""
+        ds_cas_or_die "transition_step=6" 6 "old unit $old stopped"
+      fi
     fi
     # ⑦ commit stable(step7)。BLOCKER 4:previous_active_release←旧 active_release(rollback 权威血缘;
     #    PG SET 表达式全引用 OLD 行 → previous←旧 active、active←旧 candidate,一次原子对调)。
     ds_cas_or_die "active_slot='$cand', previous_active_release=active_release, active_release=candidate_release, candidate_slot=NULL, candidate_release=NULL, phase='stable', transition_step=0, cohort_percent=0" 7 "finalize commit active_slot=$cand phase=stable (previous←old active)"
-    # 收敛后 Caddy re-render(此刻 active=cand,无 candidate → 回 seed 形态,默认→新 active)
+    mark_gate_waivers_committed
+    # 收敛后 Caddy re-render(此刻 active=cand,无 candidate → 回 seed 形态,默认→新 active + preview-host 同步)
     caddy_render_reload
   fi
-  echo "  ✓ master finalize steps 完成:active_slot=$cand(原 candidate 已成新主+leader+VIP),旧 slot=$old 已停。"
+  if (( KEEP_OLD_STANDBY_SEC > 0 )); then
+    echo "  ✓ master finalize steps 完成:active_slot=$cand(原 candidate 已成新主+leader+VIP),旧 slot=$old 保持热备 ${KEEP_OLD_STANDBY_SEC}s(到期非阻塞自动停机)。"
+  else
+    echo "  ✓ master finalize steps 完成:active_slot=$cand(原 candidate 已成新主+leader+VIP),旧 slot=$old 已停。"
+  fi
 }
 
 # ═════════ lane: --abort ═════════
@@ -11174,8 +11098,10 @@ abort() {
   fi
   # 起手 CAS aborting(若已 aborting 幂等续作)
   [[ "$DS_phase" == "aborting" ]] || ds_cas_or_die "phase='aborting', transition_step=0, operation_id='$OP'" 0 "abort-begin candidate=$cand"
-  # 恢复前置(关键):若 finalize 已过 step6(旧 unit 已停)——先起旧 unit + 私有口健康 + capability 校验
-  echo "── 恢复前置:确保旧 slot($old)running + 健康(绝不在旧 slot 未确认健康时先切流,防全停)──"
+  # 恢复前置(关键):若 finalize 已过 step6(旧 unit 已停)——先取消热备停机 timer、解除 fence、起旧 unit + 私有口健康
+  echo "── 恢复前置:确保旧 slot($old)running + unfenced + 健康(绝不在旧 slot 未确认健康时先切流,防全停)──"
+  cancel_slot_standby_stop_timer "$old" || true
+  unfence_cutover_slot_if_needed || true
   sshk "systemctl start $(slot_unit "$old") 2>/dev/null || true"
   run "sleep 4"
   if [[ "$DRY" != 1 ]]; then
@@ -11204,6 +11130,8 @@ abort_continue() {
   # F7:abort/recover 是补偿/恢复路径(把公共流量与 leadership 收回旧 slot),恢复动作前
   # 复核 lease；失活即 crash-stop，保留 aborting 状态供人工裁决后显式恢复。
   require_mutation_lease_for_compensation "abort-continue" || exit 86
+  cancel_slot_standby_stop_timer "$old" || true
+  unfence_cutover_slot_if_needed || true
   # Must run before Caddy can route a single request back to old. The canary
   # preflight already closes the first-tape race; this fresh fail-closed check
   # also protects abort/recover after tapes exist.
@@ -11251,6 +11179,7 @@ abort_continue() {
     ds_cas_or_die "phase='stable', candidate_slot=NULL, candidate_release=NULL, cohort_percent=0, transition_step=0, operation_id=NULL" 4 "abort commit → stable (old active=$old)"
   fi
   rollback_egress_transition_for_generation "$DS_generation" || return 1
+  cleanup_uncommitted_gate_waivers || true
   echo "✓ --abort 完成:回退到旧 active_slot=$old;candidate=$cand 已停。cohort cookie 靠 generation 失配自动失效。"
 }
 
@@ -12121,6 +12050,11 @@ case "$MODE" in
     fi
     # 记账在闸之后:闸负责「上一次的债还没还清就别发」,记账负责「这一次声明的豁免必须留痕」。
     # 顺序反了会把本次刚写的 marker 当成上次的旧债自我阻塞。
+    if [[ "$DRY" != 1 ]]; then
+      WAIVER_COMMITTED_FILE="$(mktemp "${TMPDIR:-/tmp}/oc-v5-waiver-committed.XXXXXX")" && rm -f "$WAIVER_COMMITTED_FILE"
+      WAIVER_TRACK_FILE="$(mktemp "${TMPDIR:-/tmp}/oc-v5-waiver-track.XXXXXX")"
+      CUTOVER_FENCE_STATE_FILE="$(mktemp "${TMPDIR:-/tmp}/oc-v5-cutover-fence.XXXXXX")" && rm -f "$CUTOVER_FENCE_STATE_FILE"
+    fi
     record_declared_gate_waivers || exit 1
     ;;
 esac

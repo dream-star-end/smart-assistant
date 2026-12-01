@@ -22,6 +22,9 @@ Environment="NODE_ENV=production"
 # CCB baseline 属于当前 master release；显式钉 A slot symlink，禁止共享 env 固定路径
 # 或 dev-only OPTIONAL 降级。deploy guard 会校验真实进程 env + 完整树权限。
 Environment="OC_V3_CCB_BASELINE_DIR=/opt/openclaude/openclaude-v5/packages/commercial/agent-sandbox/ccb-baseline"
+# slot 身份 + 私有控制口(RFC D3):与 B slot(openclaude-v5-b.service)对齐，显式声明 A/18896。
+Environment="OC_SLOT=A"
+Environment="OC_PRIVATE_CONTROL_PORT=18896"
 # V5 永不提供跨主机 baseline 服务。独立 socket unit 先占住
 # 127.0.0.1:18893；即使自动回滚到尚含旧 BaselineServer 的 release，其
 # 0.0.0.0:18893 bind 也会 EADDRINUSE，且宿主没有远程可达 listener。

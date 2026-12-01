@@ -36,6 +36,7 @@ BACKUP_TAG="pre-v5-p3"
 # 共享资产池(union;deploy-v5.sh dist lane 加法式 rsync 各 release 的 dist/assets → 此处 assets/)。
 ASSETS_POOL="${ASSETS_POOL:-/opt/openclaude/openclaude-v5-assets}"
 UPSTREAM_ERRORS_IMPORT="/etc/caddy/openclaude-v5-upstream-errors.caddy"
+PREVIEW_HOST_CADDY="${PREVIEW_HOST_CADDY:-/etc/caddy/openclaude-v5-preview-host.caddy}"
 
 # deploy_state 单一权威访问层(与 deploy-v5.sh 共用;lane_hash/CAS/read 同源)。
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -57,6 +58,48 @@ esac; done
 sshk() { if [[ "$DRY" == 1 ]]; then echo "  [dry-run] ssh $KL_HOST '$*'"; else ssh "$KL_HOST" "$@"; fi; }
 
 slot_port() { case "$1" in A) echo 18790 ;; B) echo 18795 ;; *) echo "" ;; esac; }
+
+# ── 预览宿主配置同步(A=18790 / B=18795):消除 /etc/caddy/openclaude-v5-preview-host.caddy 硬编码死指 A 槽 ──
+# 仅替换 reverse_proxy 行中的本机回环双槽端口(localhost|127.0.0.1):(18790|18795)，保留站点域名/TLS/头配置。
+sync_preview_host_caddy_local() { # <file> <target_slot>
+  local file="$1" target_slot="$2" target_port tmp had_slot_port=0
+  target_port="$(slot_port "$target_slot")"
+  [[ -n "$target_port" ]] || { echo "✗ sync_preview_host_caddy_local: 非法 target_slot='$target_slot'" >&2; return 2; }
+  if [[ ! -f "$file" ]]; then
+    echo "  · 预览宿主配置不存在($file)，跳过同步"
+    return 0
+  fi
+  if grep -Eq 'reverse_proxy.*(localhost|127\.0\.0\.1):(18790|18795)([^0-9]|$)' "$file"; then
+    had_slot_port=1
+  fi
+  tmp="${file}.v5p3tmp.$$"
+  sed -E "/reverse_proxy/s#((^|[[:space:]])(localhost|127\.0\.0\.1):)(18790|18795)([^0-9]|$)#\1${target_port}\5#g" "$file" > "$tmp"
+  if [[ ! -s "$tmp" ]]; then
+    rm -f "$tmp"
+    echo "✗ 预览宿主配置渲染结果为空($file)" >&2
+    return 1
+  fi
+  if [[ "$had_slot_port" == 1 ]] && ! grep -Eq "reverse_proxy.*(localhost|127\.0\.0\.1):${target_port}([^0-9]|$)" "$tmp"; then
+    rm -f "$tmp"
+    echo "✗ 预览宿主配置未能更新至目标端口 ${target_port}($file)" >&2
+    return 1
+  fi
+  cp "$file" "${file}.${BACKUP_TAG}.bak"
+  mv -f "$tmp" "$file"
+  return 0
+}
+
+sync_preview_host_caddy_remote() { # <target_slot>
+  local target_slot="$1" target_port
+  target_port="$(slot_port "$target_slot")"
+  [[ -n "$target_port" ]] || { echo "✗ sync_preview_host_caddy_remote: 非法 target_slot='$target_slot'" >&2; return 2; }
+  if [[ "$DRY" == 1 ]]; then
+    echo "  [dry-run] 同步预览宿主配置 $PREVIEW_HOST_CADDY → slot=$target_slot(port=$target_port)"
+    return 0
+  fi
+  echo "── 同步预览宿主配置 $PREVIEW_HOST_CADDY → slot=$target_slot(port=$target_port)──"
+  sshk "set -e; f='$PREVIEW_HOST_CADDY'; if [ ! -f \"\$f\" ]; then echo \"  · 远端无预览宿主配置(\$f)，跳过\"; exit 0; fi; tmp=\"\${f}.v5p3tmp.\$\$\"; had=0; if grep -Eq 'reverse_proxy.*(localhost|127\\.0\\.0\\.1):(18790|18795)([^0-9]|$)' \"\$f\"; then had=1; fi; sed -E '/reverse_proxy/s#((^|[[:space:]])(localhost|127\\.0\\.0\\.1):)(18790|18795)([^0-9]|$)#\\1${target_port}\\5#g' \"\$f\" > \"\$tmp\"; test -s \"\$tmp\"; if [ \"\$had\" = 1 ]; then grep -Eq 'reverse_proxy.*(localhost|127\\.0\\.0\\.1):${target_port}([^0-9]|$)' \"\$tmp\"; fi; cp \"\$f\" \"\${f}.${BACKUP_TAG}.bak\"; mv -f \"\$tmp\" \"\$f\"; echo \"  ✓ 已原子更新 \$f → port=${target_port}\""
+}
 
 # ── 通用 reverse_proxy 尾块(header_up + 超时;ws 版带 stream_close_delay)──
 # 用函数收口,保证 @v5pay / 默认 / candidate 各块的转发参数**同一套**,避免复制漂移。
@@ -364,6 +407,48 @@ self_check() {
   local added; added="$(diff "$seed_n" "$canary_n" | grep -c '^>' || true)"
   echo "  · 新增行数(@v5canary matcher+handle)= $added"
 
+  echo "── self-check ⑥:preview-host.caddy A/B 切槽端口同步 ──"
+  local preview_file="$tmp/preview-host.caddy"
+  cat > "$preview_file" <<'PREVIEW'
+http://preview.claudeai.chat {
+	reverse_proxy localhost:18790 {
+		header_up Host {host}
+	}
+	handle /ws/* {
+		reverse_proxy 127.0.0.1:18790 {
+			header_up Host {host}
+		}
+	}
+}
+PREVIEW
+  if sync_preview_host_caddy_local "$preview_file" B; then
+    _need "$preview_file" 'localhost:18795' 'preview-slot-B'
+    _need "$preview_file" '127.0.0.1:18795' 'preview-slot-B'
+    _deny "$preview_file" ':18790'          'preview-slot-B'
+  else
+    echo "  ✗ [preview-slot-B] sync_preview_host_caddy_local 失败" >&2
+    ok=0
+  fi
+  if command -v caddy >/dev/null 2>&1; then
+    caddy validate --config "$preview_file" --adapter caddyfile >/dev/null 2>&1 \
+      && echo "  ✓ caddy validate preview-host(B=18795) 通过" \
+      || { echo "  ✗ caddy validate preview-host(B=18795) 失败" >&2; ok=0; }
+  fi
+  if sync_preview_host_caddy_local "$preview_file" A; then
+    _need "$preview_file" 'localhost:18790' 'preview-slot-A'
+    _need "$preview_file" '127.0.0.1:18790' 'preview-slot-A'
+    _deny "$preview_file" ':18795'          'preview-slot-A'
+  else
+    echo "  ✗ [preview-slot-A] sync_preview_host_caddy_local 失败" >&2
+    ok=0
+  fi
+  if command -v caddy >/dev/null 2>&1; then
+    caddy validate --config "$preview_file" --adapter caddyfile >/dev/null 2>&1 \
+      && echo "  ✓ caddy validate preview-host(A=18790) 通过" \
+      || { echo "  ✗ caddy validate preview-host(A=18790) 失败" >&2; ok=0; }
+  fi
+  echo "  ✓ preview-host.caddy A(18790)↔B(18795) 原子同步断言通过"
+
   echo "── 渲染样例(供人工核对)──"
   echo "  [seed]  默认→active(A/18790)、/assets 直服、无 matcher"
   echo "  [canary] 追加 @v5canary → candidate(B/18795) first-fallback active"
@@ -426,20 +511,30 @@ case "$MODE" in
   rollback)
     echo "══ Caddy rollback ← $CADDYFILE.$BACKUP_TAG.bak ══"
     sshk "test -f '$CADDYFILE.$BACKUP_TAG.bak' || { echo '✗ 无备份' >&2; exit 1; }"
-    sshk "cp '$CADDYFILE.$BACKUP_TAG.bak' '$CADDYFILE' && caddy validate --config '$CADDYFILE' --adapter caddyfile && systemctl reload caddy"
+    sshk "cp '$CADDYFILE.$BACKUP_TAG.bak' '$CADDYFILE' && if [ -f '$PREVIEW_HOST_CADDY.$BACKUP_TAG.bak' ]; then cp '$PREVIEW_HOST_CADDY.$BACKUP_TAG.bak' '$PREVIEW_HOST_CADDY'; fi && caddy validate --config '$CADDYFILE' --adapter caddyfile && systemctl reload caddy"
     echo "✓ 已还原 Caddy 并 reload。"
     ;;
   apply)
     echo "══ Caddy 状态机 apply(从 deploy_state 渲染,加法式安装)══"
     TMP_LOCAL="$(mktemp)"
     if ! render_from_state > "$TMP_LOCAL"; then rm -f "$TMP_LOCAL"; exit 1; fi
-    if [[ "$DRY" == 1 ]]; then echo "  [dry-run] 新 Caddyfile 预览:"; sed 's/^/    /' "$TMP_LOCAL"; rm -f "$TMP_LOCAL"; exit 0; fi
+    TARGET_DEFAULT_SLOT="$(sed -nE 's/^# generation=.* default_slot=([AB]).*/\1/p' "$TMP_LOCAL" | head -n1)"
+    if [[ "$DRY" == 1 ]]; then
+      echo "  [dry-run] 新 Caddyfile 预览:"
+      sed 's/^/    /' "$TMP_LOCAL"
+      [[ -n "$TARGET_DEFAULT_SLOT" ]] && sync_preview_host_caddy_remote "$TARGET_DEFAULT_SLOT"
+      rm -f "$TMP_LOCAL"
+      exit 0
+    fi
     scp -q "$TMP_LOCAL" "$KL_HOST:/tmp/Caddyfile.v5p3new"; rm -f "$TMP_LOCAL"
     # validate 新文件(缺 import 文件会失败 → fail-closed)
     sshk "caddy validate --config /tmp/Caddyfile.v5p3new --adapter caddyfile" || { echo "✗ 新 Caddyfile validate 失败,放弃" >&2; exit 1; }
     echo "── caddy adapt diff(当前 → 新)──"
     sshk "diff <(caddy adapt --config '$CADDYFILE' --adapter caddyfile 2>/dev/null | jq -S .) <(caddy adapt --config /tmp/Caddyfile.v5p3new --adapter caddyfile 2>/dev/null | jq -S .) || true"
     sshk "cp '$CADDYFILE' '$CADDYFILE.$BACKUP_TAG.bak'"
+    if [[ -n "$TARGET_DEFAULT_SLOT" ]]; then
+      sync_preview_host_caddy_remote "$TARGET_DEFAULT_SLOT" || { echo "✗ 预览宿主配置同步失败,放弃 reload" >&2; exit 1; }
+    fi
     # reload 期间后台探默认路由不掉线
     sshk "( for i in \$(seq 1 30); do curl -fsS -H 'Host: claudeai.chat' http://127.0.0.1:${CADDY_HTTP_PORT}/healthz >/dev/null 2>&1 || echo \"  [probe] 默认 miss @\$i\"; sleep 0.3; done ) & PROBE=\$!; cp /tmp/Caddyfile.v5p3new '$CADDYFILE' && systemctl reload caddy; wait \$PROBE; echo '  (reload 期间默认路由探活完成,上面无 miss 即零中断)'"
     verify_routing
