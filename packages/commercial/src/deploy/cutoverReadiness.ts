@@ -137,6 +137,79 @@ async function readSmallJsonObject(req: IncomingMessage): Promise<Record<string,
  * Dispatch the four cutover private-control endpoints.
  * Returns true if the request path was matched and handled (or is being handled asynchronously).
  */
+function handleCutoverFencePost(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: CutoverControlDeps,
+  tracker: CutoverInFlightTracker,
+): boolean {
+  if (req.method !== "POST") {
+    sendJson(res, 405, { ok: false, error: "METHOD_NOT_ALLOWED" });
+    return true;
+  }
+  if (!authorizePrivateControl(req, res, deps)) return true;
+  void readSmallJsonObject(req)
+    .then((body) => {
+      if (!body || typeof body.enabled !== "boolean") {
+        sendJson(res, 400, { ok: false, error: "INVALID_FENCE_BODY" });
+        return;
+      }
+      let ownerId: string | undefined;
+      if (body.ownerId !== undefined && body.ownerId !== null) {
+        if (typeof body.ownerId !== "string" || !FENCE_OWNER_RE.test(body.ownerId)) {
+          sendJson(res, 400, { ok: false, error: "INVALID_FENCE_OWNER" });
+          return;
+        }
+        ownerId = body.ownerId;
+      }
+      let ttlMs: number | undefined;
+      if (body.ttlMs !== undefined && body.ttlMs !== null) {
+        if (
+          typeof body.ttlMs !== "number" ||
+          !Number.isInteger(body.ttlMs) ||
+          body.ttlMs < MIN_CUTOVER_FENCE_TTL_MS ||
+          body.ttlMs > MAX_CUTOVER_FENCE_TTL_MS
+        ) {
+          sendJson(res, 400, { ok: false, error: "INVALID_FENCE_TTL" });
+          return;
+        }
+        ttlMs = body.ttlMs;
+      }
+      const result = tracker.setFencing(body.enabled, {
+        ownerId: ownerId ?? null,
+        ttlMs: ttlMs ?? null,
+        force: body.force === true,
+      });
+      if (!result.ok) {
+        sendJson(res, 409, {
+          ok: false,
+          error: result.error ?? "FENCE_OWNER_CONFLICT",
+          slot: deps.slot,
+          fencing: result.fencing,
+          ownerId: result.ownerId,
+          expiresAtMs: result.expiresAtMs,
+        });
+        return;
+      }
+      const responseBody: Record<string, unknown> = {
+        ok: true,
+        slot: deps.slot,
+        fencing: result.fencing,
+      };
+      if (ownerId !== undefined || ttlMs !== undefined || result.ownerId !== null) {
+        responseBody.ownerId = result.ownerId;
+        responseBody.fenceOwnerId = result.ownerId;
+        responseBody.expiresAtMs = result.expiresAtMs;
+        responseBody.fenceExpiresAtMs = result.expiresAtMs;
+      }
+      sendJson(res, 200, responseBody);
+    })
+    .catch(() => {
+      sendJson(res, 400, { ok: false, error: "INVALID_FENCE_BODY" });
+    });
+  return true;
+}
+
 export function handleCutoverControlRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -246,72 +319,7 @@ export function handleCutoverControlRequest(
   }
 
   if (urlPath === CUTOVER_FENCE_PATH) {
-    if (req.method !== "POST") {
-      sendJson(res, 405, { ok: false, error: "METHOD_NOT_ALLOWED" });
-      return true;
-    }
-    if (!authorizePrivateControl(req, res, deps)) return true;
-    void readSmallJsonObject(req)
-      .then((body) => {
-        if (!body || typeof body.enabled !== "boolean") {
-          sendJson(res, 400, { ok: false, error: "INVALID_FENCE_BODY" });
-          return;
-        }
-        let ownerId: string | undefined;
-        if (body.ownerId !== undefined && body.ownerId !== null) {
-          if (typeof body.ownerId !== "string" || !FENCE_OWNER_RE.test(body.ownerId)) {
-            sendJson(res, 400, { ok: false, error: "INVALID_FENCE_OWNER" });
-            return;
-          }
-          ownerId = body.ownerId;
-        }
-        let ttlMs: number | undefined;
-        if (body.ttlMs !== undefined && body.ttlMs !== null) {
-          if (
-            typeof body.ttlMs !== "number" ||
-            !Number.isInteger(body.ttlMs) ||
-            body.ttlMs < MIN_CUTOVER_FENCE_TTL_MS ||
-            body.ttlMs > MAX_CUTOVER_FENCE_TTL_MS
-          ) {
-            sendJson(res, 400, { ok: false, error: "INVALID_FENCE_TTL" });
-            return;
-          }
-          ttlMs = body.ttlMs;
-        }
-        const force = body.force === true;
-        const result = tracker.setFencing(body.enabled, {
-          ownerId: ownerId ?? null,
-          ttlMs: ttlMs ?? null,
-          force,
-        });
-        if (!result.ok) {
-          sendJson(res, 409, {
-            ok: false,
-            error: result.error ?? "FENCE_OWNER_CONFLICT",
-            slot: deps.slot,
-            fencing: result.fencing,
-            ownerId: result.ownerId,
-            expiresAtMs: result.expiresAtMs,
-          });
-          return;
-        }
-        const responseBody: Record<string, unknown> = {
-          ok: true,
-          slot: deps.slot,
-          fencing: result.fencing,
-        };
-        if (ownerId !== undefined || ttlMs !== undefined || result.ownerId !== null) {
-          responseBody.ownerId = result.ownerId;
-          responseBody.fenceOwnerId = result.ownerId;
-          responseBody.expiresAtMs = result.expiresAtMs;
-          responseBody.fenceExpiresAtMs = result.expiresAtMs;
-        }
-        sendJson(res, 200, responseBody);
-      })
-      .catch(() => {
-        sendJson(res, 400, { ok: false, error: "INVALID_FENCE_BODY" });
-      });
-    return true;
+    return handleCutoverFencePost(req, res, deps, tracker);
   }
 
   if (urlPath === DRAIN_WS_PATH) {
