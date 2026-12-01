@@ -711,41 +711,41 @@ SessionManager submit 双闸均确认无在途 turn 才回收,握手失败/繁�
 `/etc/openclaude/commercial-v5.env` = V3_ENV 继承 − REMOVE_KEYS + overrides + OC_EGRESS_SECRET(保留链)。
 **只有 bootstrap 会重新生成**;平时改 overrides 必须手动把差异同步到线上 env(先 `cp env env.bak-<date>`)。改完核对:线上 env 键集 = 继承∪overrides∪secret(双向差集为空)。
 
-### 4.5 迁移人工 apply(0096+ 惯例)
+### 4.5 迁移人工 apply(0096+ 惯例;0357+ 统一走受控执行器)
 
-生产 `DATABASE_URL` 是运行期 `openclaude_app` 角色，**不得**拿它执行 DDL；反过来，直接
-以 `postgres` 跑 migration 又会让新对象归属 postgres、绕过 `openclaude` 的 default ACL，
-出现“`schema_migrations` 已记账但应用角色无权读写”的假就绪。人工 apply 必须复刻 runner
-的同一把 session advisory lock，并在事务内 `SET LOCAL ROLE openclaude`：
+生产 `AUTO_MIGRATE=0`，`DATABASE_URL` 是运行期 `openclaude_app` 角色，**不得**拿它执行 DDL；反过来，直接以 `postgres` 裸跑 `psql` 又容易让新对象归属 `postgres`、绕过 `openclaude` 的 default ACL，且会跳过文件头 `-- lock-timeout:` / `-- statement-timeout:` / `-- order-dependency:` 预检与新对象精准授权。
+
+商业生产人工窗口先做好备份并获得审批后，统一使用受控单文件执行入口（复用 `packages/commercial/src/db/migrate.ts` 同一套执行器：正向证明候选发布制品 `flavor.manifest.json`、将 `--file` 绑定到该制品的 `migrations` 目录、持有同一把 session advisory lock `54729267713`、强制必填并实查 `--owner-role openclaude`、强制执行 `scripts/migration-legacy-freeze.json` 双向冻结与历史链完备门、`--dry-run` 严格零写库、注入 `lock_timeout`/`statement_timeout`、仅对 `20\d{12}_*` 迁移文件头显式声明的 `-- app-grant-table:`/`-- app-grant-sequence:` 幂等授 `openclaude_app` 并原子记账；支持 `-- no-transaction` 限时短事务记账与原会话 GUC/角色恢复）：
 
 ```bash
-MIG=packages/commercial/src/db/migrations/<NNNN_name.sql>
-VERSION=$(basename "$MIG" .sql)
-DBNAME=$(ssh kl-mirror 'DBURL=$(grep ^DATABASE_URL= /etc/openclaude/commercial-v5.env | cut -d= -f2-); python3 -c '\''import sys,urllib.parse; print(urllib.parse.urlparse(sys.argv[1]).path.lstrip("/"))'\'' "$DBURL"')
+# 指向本次实际候选发布制品目录(如 /opt/openclaude/v5-releases/rel-<id>)
+CANDIDATE_RELEASE="${CANDIDATE_RELEASE:?set CANDIDATE_RELEASE to the verified candidate release dir}"
+MIG="$CANDIDATE_RELEASE/packages/commercial/src/db/migrations/<YYYYMMDDHHMMSS_name.sql>"
 
-{
-  echo 'SELECT pg_advisory_lock(54729267713);'
-  echo 'BEGIN;'
-  echo 'SET LOCAL ROLE openclaude;'
-  cat "$MIG"
-  printf "\nINSERT INTO schema_migrations(version, applied_at) VALUES ('%s', now()) ON CONFLICT DO NOTHING;\n" "$VERSION"
-  echo 'COMMIT;'
-  echo 'SELECT pg_advisory_unlock(54729267713);'
-} | ssh kl-mirror "sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d '$DBNAME'"
+# 1) 严格零写库预检: 校验商业 manifest、制品绑定、owner 角色、双向冻结清单、历史链顺序、order-dependency 与头部指令
+DATABASE_URL="$MIGRATE_OWNER_DATABASE_URL" \
+  npx tsx "$CANDIDATE_RELEASE/scripts/v5-commercial-apply-migration.ts" \
+  --file "$MIG" \
+  --manifest "$CANDIDATE_RELEASE/flavor.manifest.json" \
+  --owner-role openclaude \
+  --dry-run
+
+# 2) 正式受控执行(备份与审批完成后)
+DATABASE_URL="$MIGRATE_OWNER_DATABASE_URL" \
+  npx tsx "$CANDIDATE_RELEASE/scripts/v5-commercial-apply-migration.ts" \
+  --file "$MIG" \
+  --manifest "$CANDIDATE_RELEASE/flavor.manifest.json" \
+  --owner-role openclaude
 ```
 
-版本记账格式=文件名去 `.sql`(必须与既有行一致,否则 runner 对账守卫会炸)；psql 造数/迁移
-**必须显式 COMMIT**。执行后必须核对新表/序列/函数 owner=`openclaude`，并以
-`SET ROLE openclaude_app` 做 `BEGIN → 最小 INSERT/UPDATE/SELECT → ROLLBACK` 权限冒烟，确保
-零测试残留。`deploy-v5.sh`/`--smoke` 另有 0151 runtime 对象 owner + 逐项权限硬门；仅有
-migration 记账行而 owner/grants 不完整会 fail-closed。
+说明：
+- 生产环境**禁止**在无有效商业 `flavor.manifest.json` 下执行 `migrate.ts` CLI（默认 fail-closed 拒绝，`--allow-unmanaged-test` 仅限 `*_test` 测试库）。
+- 历史 `0001..0352` 4 位迁移已在 `scripts/migration-legacy-freeze.json` 永久冻结；所有新商业迁移必须使用 14 位 UTC 时间戳（`scripts/v5-migration-claim.sh` 给出只读快照建议，CI 与 runner 共同强制唯一性）。
+- 执行后仍须核对新表/序列 owner=`openclaude`、受限模型权威表（`model_catalog`/`model_authority_deploy_state` 等）ACL 保持隔离，并以 `SET ROLE openclaude_app` 做 `BEGIN → 最小 INSERT/UPDATE/SELECT → ROLLBACK` 权限冒烟，确保零测试残留。`deploy-v5.sh`/`--smoke` 另有 0144/0151 runtime 对象 owner + 逐项权限硬门；仅有 migration 记账行而 owner/grants 不完整会 fail-closed。
 
 `deploy/v5/release-metadata.json.requiredMigrations` 是所有 deploy/dist/rollback/canary/
 finalize/abort/recover 等写 lane 的统一硬门；目标 rollback/canary release 还会按自己的 metadata
-再验一次。任一缺行都在 symlink/unit/Caddy/状态机副作用前 fail-closed。若新迁移编号低于线上
-`MAX(schema_migrations.version)`（例如后补 `0135_deploy_state`，线上已经到 0142），普通 migration
-runner 会按 out-of-order 纪律拒绝；必须先备份，再按上面模板手工执行 SQL + 同事务记账，随后
-重新跑部署硬门，不能仅补记账或用 AUTO_MIGRATE 绕过。
+再验一次。任一缺行都在 symlink/unit/Caddy/状态机副作用前 fail-closed。若某分支较早创建的 14 位时间戳迁移晚于其他分支合入，runner 在无未满足 `-- order-dependency:` 时会自动按未应用集合顺序补跑；历史 4 位号仍受严格冻结与 out-of-order 硬门保护，绝不能仅补记账或用 `AUTO_MIGRATE=1` 绕过。
 
 ### 4.6 发版节奏(2026-07-06 起,P1.5 制度化)
 全量现网后告别"随改随发"。规则(可按运营数据调整):

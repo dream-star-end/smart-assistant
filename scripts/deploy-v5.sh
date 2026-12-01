@@ -954,14 +954,14 @@ if (!metadata.endsWith(suffix)) throw new Error(`unexpected metadata path: ${met
 const root = metadata.slice(0, -suffix.length).replace(/[\\/]$/, '')
 const doc = JSON.parse(fs.readFileSync(metadata, 'utf8'))
 const min = doc.minimumRequiredMigration
-if (typeof min !== 'string' || !/^[0-9]{4}_[a-z0-9_]+$/.test(min))
+if (typeof min !== 'string' || !/^([0-9]{4}|20[0-9]{12})_[a-z0-9][a-z0-9_]*$/.test(min))
   throw new Error('invalid minimumRequiredMigration')
 const dir = path.join(root, 'packages', 'commercial', 'src', 'db', 'migrations')
 const expected = fs.readdirSync(dir).filter((f) => f.endsWith('.sql'))
   .map((f) => f.slice(0, -4)).filter((v) => v >= min).sort()
 const actual = doc.requiredMigrations
 if (!Array.isArray(actual) || actual.length === 0 ||
-    actual.some((v) => typeof v !== 'string' || !/^[0-9]{4}_[a-z0-9_]+$/.test(v)) ||
+    actual.some((v) => typeof v !== 'string' || !/^([0-9]{4}|20[0-9]{12})_[a-z0-9][a-z0-9_]*$/.test(v)) ||
     JSON.stringify(actual) !== JSON.stringify(expected)) {
   throw new Error(`requiredMigrations mismatch; expected=${expected.join(',')} actual=${Array.isArray(actual) ? actual.join(',') : '<invalid>'}`)
 }
@@ -1007,7 +1007,7 @@ if (min === undefined) {
     new Set(capabilities).size === capabilities.length
   const validLegacyMigrations =
     Array.isArray(actual) && actual.length > 0 &&
-    actual.every((v) => typeof v === 'string' && /^[0-9]{4}_[a-z0-9_]+$/.test(v)) &&
+    actual.every((v) => typeof v === 'string' && /^([0-9]{4}|20[0-9]{12})_[a-z0-9][a-z0-9_]*$/.test(v)) &&
     new Set(actual).size === actual.length &&
     actual.every((v) => fs.statSync(path.join(dir, `${v}.sql`)).isFile())
   if (!immutableLegacyRelease) throw new Error('legacy migration manifest requires the exact captured predecessor')
@@ -1016,12 +1016,12 @@ if (min === undefined) {
     throw new Error('legacy migration manifest cannot declare a post-floor history capability')
   if (!validLegacyMigrations) throw new Error('invalid legacy requiredMigrations')
 } else {
-  if (typeof min !== 'string' || !/^[0-9]{4}_[a-z0-9_]+$/.test(min))
+  if (typeof min !== 'string' || !/^([0-9]{4}|20[0-9]{12})_[a-z0-9][a-z0-9_]*$/.test(min))
     throw new Error('invalid minimumRequiredMigration')
   const expected = fs.readdirSync(dir).filter((f) => f.endsWith('.sql'))
     .map((f) => f.slice(0, -4)).filter((v) => v >= min).sort()
   if (!Array.isArray(actual) || actual.length === 0 ||
-      actual.some((v) => typeof v !== 'string' || !/^[0-9]{4}_[a-z0-9_]+$/.test(v)) ||
+      actual.some((v) => typeof v !== 'string' || !/^([0-9]{4}|20[0-9]{12})_[a-z0-9][a-z0-9_]*$/.test(v)) ||
       JSON.stringify(actual) !== JSON.stringify(expected)) {
     throw new Error(`requiredMigrations mismatch; expected=${expected.join(',')} actual=${Array.isArray(actual) ? actual.join(',') : '<invalid>'}`)
   }
@@ -1055,7 +1055,7 @@ dburl="$(grep '^DATABASE_URL=' "$env_file" | tail -n 1 | cut -d= -f2-)"
 [[ -n "$dburl" ]] || { echo "FATAL: DATABASE_URL missing:$env_file" >&2; exit 1; }
 IFS=',' read -ra required <<<"$required_csv"
 for migration in "${required[@]}"; do
-  [[ "$migration" =~ ^[0-9]{4}_[a-z0-9_]+$ ]] || { echo "FATAL: invalid migration id:$migration" >&2; exit 1; }
+  [[ "$migration" =~ ^([0-9]{4}|20[0-9]{12})_[a-z0-9][a-z0-9_]*$ ]] || { echo "FATAL: invalid migration id:$migration" >&2; exit 1; }
   applied="$(psql "$dburl" -X -v ON_ERROR_STOP=1 -tAc "SELECT count(*) FROM schema_migrations WHERE version='${migration}'" | tr -d '[:space:]')"
   [[ "$applied" == 1 ]] || { echo "FATAL: required migration not applied:$migration" >&2; exit 1; }
 done
@@ -1989,7 +1989,7 @@ dburl="$(grep '^DATABASE_URL=' "$env_file" | tail -n 1 | cut -d= -f2-)"
 [[ -n "$dburl" ]] || { echo 'FATAL: DATABASE_URL missing' >&2; exit 1; }
 IFS=',' read -ra required <<<"$required_csv"
 for migration in "${required[@]}"; do
-  [[ "$migration" =~ ^[0-9]{4}_[a-z0-9_]+$ ]] || { echo 'FATAL: invalid migration id in metadata' >&2; exit 1; }
+  [[ "$migration" =~ ^([0-9]{4}|20[0-9]{12})_[a-z0-9][a-z0-9_]*$ ]] || { echo 'FATAL: invalid migration id in metadata' >&2; exit 1; }
   applied="$(psql "$dburl" -X -v ON_ERROR_STOP=1 -tAc "SELECT count(*) FROM schema_migrations WHERE version='${migration}'" | tr -d '[:space:]')"
   [[ "$applied" == 1 ]] || { echo "FATAL: required migration not applied: $migration" >&2; exit 1; }
 done

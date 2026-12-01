@@ -38,6 +38,12 @@ function makeFake(opts: FakeClientOptions): FakeHandles {
 
   const client = {
     async query(sql: string, _args?: unknown[]): Promise<{ rows: unknown[]; rowCount: number }> {
+      if (/current_database\s*\(\)/i.test(sql)) {
+        return {
+          rows: [{ current_database: "openclaude_test", migration_profile: "" }],
+          rowCount: 1,
+        };
+      }
       // 匹配顺序很重要:unlock/lock 优先,再看 SELECT version,再看其他
       if (/pg_advisory_lock/i.test(sql)) {
         return { rows: [], rowCount: 0 };
@@ -106,7 +112,11 @@ describe("runMigrations: advisory_unlock failure handling", () => {
     // 内层成功(无 migration 文件,applied=[])、unlock 抛错 → runMigrations 应该
     // 正常返回(unlock 失败不遮蔽也不升级为错误),但 client 必须被销毁。
     // 用一个不存在的目录得到 []。
-    const result = await runMigrations({ dir: "/tmp/__nonexistent_mig_dir_for_test__" });
+    const result = await runMigrations({
+      dir: "/tmp/__nonexistent_mig_dir_for_test__",
+      allowUnmanagedForTest: true,
+      testCatalogMode: "synthetic",
+    });
     assert.deepEqual(result.applied, []);
     assert.equal(fake.unlockCalled.count, 1, "unlock should be attempted");
     assert.equal(fake.released.length, 1, "release called exactly once");
@@ -121,7 +131,11 @@ describe("runMigrations: advisory_unlock failure handling", () => {
     const fake = makeFake({});
     setPoolOverride(fake.pool);
 
-    const result = await runMigrations({ dir: "/tmp/__nonexistent_mig_dir_for_test2__" });
+    const result = await runMigrations({
+      dir: "/tmp/__nonexistent_mig_dir_for_test2__",
+      allowUnmanagedForTest: true,
+      testCatalogMode: "synthetic",
+    });
     assert.deepEqual(result.applied, []);
     assert.equal(fake.unlockCalled.count, 1);
     assert.equal(fake.released.length, 1);
@@ -153,7 +167,7 @@ describe("runMigrations: advisory_unlock failure handling", () => {
       setPoolOverride(fake.pool);
 
       await assert.rejects(
-        runMigrations({ dir }),
+        runMigrations({ dir, allowUnmanagedForTest: true, testCatalogMode: "synthetic" }),
         (err: unknown) => {
           assert.ok(err instanceof Error, "should throw Error");
           assert.match(
