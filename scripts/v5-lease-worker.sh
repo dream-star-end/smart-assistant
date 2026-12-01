@@ -372,7 +372,10 @@ dispatch_train() {
           | while read -r w; do lease_sha_contained "$w" "$tip" || echo "$w"; done)"
   [[ -z "$miss" ]] || { wlog "tip ${tip:0:12} 不含 pending sha: $miss;不发车"; return 0; }
 
-  worker_resolve_train_lane "$tip"
+  TRAIN_LANE="full"; TRAIN_LANE_REASON="default-full"
+  if declare -F worker_resolve_train_lane >/dev/null 2>&1; then
+    worker_resolve_train_lane "$tip"
+  fi
   if declare -F worker_train_debounce_waiting >/dev/null 2>&1 && worker_train_debounce_waiting "$TRAIN_LANE"; then
     return 0
   fi

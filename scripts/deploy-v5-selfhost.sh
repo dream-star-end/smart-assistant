@@ -2045,7 +2045,7 @@ cmd_deploy() {
   log "流程: 构建 master release(Wave 1/2 治理快门 + staging vite) → runtime-release → platform bundle"
   log "      → 复用 --cutover 同一套状态机翻转(survivor / 两级回滚 / 候选 snapshot unit)"
   log "      前端不再吃工作树;masterRelease/transitionKind 记新 live rel-*"
-  sha="$(source_commit)"; resolve_selfhost_deploy_lane "$sha"; if declare -F v5_selfhost_load_runtime_image_pin_for_commit >/dev/null 2>&1; then v5_selfhost_load_runtime_image_pin_for_commit "$sha"; fi; preflight_common
+  sha="$(source_commit)"; if declare -F resolve_selfhost_deploy_lane >/dev/null 2>&1; then resolve_selfhost_deploy_lane "$sha"; fi; if declare -F v5_selfhost_load_runtime_image_pin_for_commit >/dev/null 2>&1; then v5_selfhost_load_runtime_image_pin_for_commit "$sha"; fi; preflight_common
   explain_dirty_semantics
   dirty="$(git -c safe.directory='*' -C "$REPO_ROOT" status --porcelain)"
   if [[ -n "$dirty" && "$ALLOW_DIRTY" != 1 ]]; then
@@ -2764,7 +2764,7 @@ cmd_cutover() {
   : >"$CUTOVER_LOG"
   cutover_clog "══ v5 selfhost --cutover DRY=$DRY JOINT=${CUTOVER_JOINT:-0} lane=${SELFHOST_EFFECTIVE_LANE:-auto} log=$CUTOVER_LOG ══"
   head="$(cutover_expected_source_commit)" || die "无法确定本次切流 sourceCommit"
-  if [[ -z "${SELFHOST_EFFECTIVE_LANE:-}" ]]; then
+  if [[ -z "${SELFHOST_EFFECTIVE_LANE:-}" ]] && declare -F resolve_selfhost_deploy_lane >/dev/null 2>&1; then
     resolve_selfhost_deploy_lane "$head"
   fi
 

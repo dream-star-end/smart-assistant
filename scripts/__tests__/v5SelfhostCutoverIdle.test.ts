@@ -132,12 +132,12 @@ test('real registration, SQL binding and both worker spawn paths keep permission
 
 test('selfhost CLI accepts the explicit argument and never inherits permission from env', () => {
   const deploy = readFileSync(path.join(root, 'scripts/deploy-v5-selfhost.sh'), 'utf8')
-  const parser = deploy.match(/^for arg in "\$@"; do\n[\s\S]*?^done$/m)?.[0]
+  const parser = deploy.match(/^while \[\[ \$# -gt 0 \]\]; do\n[\s\S]*?^done$/m)?.[0]
   const init = deploy.match(/^ALLOW_DIRTY=0[^\n]*$/m)?.[0]
   assert.ok(parser && init)
   for (const allow of [false, true]) {
     const r = spawnSync('bash', ['-c', `set -euo pipefail
-MODE=''; DRY=0
+MODE=''; DRY=0; SELFHOST_LANE_ARG=''
 ${init}
 usage() { return 2; }
 ${parser}

@@ -529,8 +529,8 @@ v5_runtime_atomic_switch_symlink() {
     return 1
   fi
 
-  local link_path="$root_real/$OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME"
-  local prev_link_path="$root_real/$OC_HOTCFG_RUNTIME_PREV_LINK_NAME"
+  local link_path="$root_real/${OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME:-runtime-current}"
+  local prev_link_path="$root_real/${OC_HOTCFG_RUNTIME_PREV_LINK_NAME:-runtime-previous}"
   local old_target="" tmp_prev tmp_cur
   if [ -L "$link_path" ]; then
     old_target="$(readlink -- "$link_path" 2>/dev/null || true)"
@@ -540,13 +540,13 @@ v5_runtime_atomic_switch_symlink() {
   if [ -n "$old_target" ] && [ "$old_target" != "$target_base" ] \
      && [[ "$old_target" =~ ^rel-[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [[ "$old_target" != *".."* ]] \
      && [ -d "$root_real/$old_target" ] && [ ! -L "$root_real/$old_target" ]; then
-    tmp_prev="$root_real/.${OC_HOTCFG_RUNTIME_PREV_LINK_NAME}.$$.$RANDOM"
+    tmp_prev="$root_real/.${OC_HOTCFG_RUNTIME_PREV_LINK_NAME:-runtime-previous}.$$.$RANDOM"
     rm -f -- "$tmp_prev"
     ln -s -- "$old_target" "$tmp_prev" || { rm -f -- "$tmp_prev"; return 1; }
     mv -Tf -- "$tmp_prev" "$prev_link_path" || { rm -f -- "$tmp_prev"; return 1; }
   fi
 
-  tmp_cur="$root_real/.${OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME}.$$.$RANDOM"
+  tmp_cur="$root_real/.${OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME:-runtime-current}.$$.$RANDOM"
   rm -f -- "$tmp_cur"
   ln -s -- "$target_base" "$tmp_cur" || { rm -f -- "$tmp_cur"; return 1; }
   mv -Tf -- "$tmp_cur" "$link_path" || { rm -f -- "$tmp_cur"; return 1; }
@@ -567,7 +567,7 @@ v5_runtime_rollback_symlink() {
   fi
   local root_real prev_link prev_target
   root_real="$(readlink -f -- "$releases_root")" || return 1
-  prev_link="$root_real/$OC_HOTCFG_RUNTIME_PREV_LINK_NAME"
+  prev_link="$root_real/${OC_HOTCFG_RUNTIME_PREV_LINK_NAME:-runtime-previous}"
   [ -L "$prev_link" ] \
     || { oc_hotcfg__die "v5_runtime_rollback_symlink: 无上一版本记录($prev_link 不存在)"; return 1; }
   prev_target="$(readlink -- "$prev_link" 2>/dev/null || true)"
@@ -580,11 +580,11 @@ v5_runtime_rollback_symlink() {
 
 # P1 (OCV5-957): 读取并校验 runtime-current 指向的规范绝对路径。
 v5_runtime_read_current_symlink() {
-  local releases_root="${1:-$OC_HOTCFG_RELEASES_ROOT}"
+  local releases_root="${1:-${OC_HOTCFG_RELEASES_ROOT:-}}"
   [ -n "$releases_root" ] && [ -d "$releases_root" ] || return 1
   local root_real cur_link cur_target
   root_real="$(readlink -f -- "$releases_root")" || return 1
-  cur_link="$root_real/$OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME"
+  cur_link="$root_real/${OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME:-runtime-current}"
   [ -L "$cur_link" ] || return 1
   cur_target="$(readlink -- "$cur_link" 2>/dev/null || true)"
   [[ "$cur_target" =~ ^rel-[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [[ "$cur_target" != *".."* ]] || return 1
@@ -1504,8 +1504,10 @@ oc_hotcfg_activate_saga() {
   local old_current=""
   [ -L "$platform_root/current" ] && old_current="$(readlink "$platform_root/current" || true)"
   local old_runtime_current=""
-  [ -L "$OC_HOTCFG_RELEASES_ROOT/$OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME" ] \
-    && old_runtime_current="$(readlink "$OC_HOTCFG_RELEASES_ROOT/$OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME" || true)"
+  local _rt_cur_name="${OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME:-runtime-current}"
+  if [ -n "${OC_HOTCFG_RELEASES_ROOT:-}" ] && [ -L "$OC_HOTCFG_RELEASES_ROOT/$_rt_cur_name" ]; then
+    old_runtime_current="$(readlink "$OC_HOTCFG_RELEASES_ROOT/$_rt_cur_name" || true)"
+  fi
 
   # 已完成阶段的进度旗标,回滚只逆做已生效者。这些是本函数的局部状态,rollback 闭包内引用。
   local extra_done=0 env_done=0 current_done=0 runtime_current_done=0 commit_state=none
@@ -1584,7 +1586,7 @@ oc_hotcfg_activate_saga() {
       if [ -n "$old_runtime_current" ]; then
         v5_runtime_atomic_switch_symlink "$OC_HOTCFG_RELEASES_ROOT" "$old_runtime_current" || rb_failed=1
       else
-        rm -f "$OC_HOTCFG_RELEASES_ROOT/$OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME" 2>/dev/null || rb_failed=1
+        rm -f "${OC_HOTCFG_RELEASES_ROOT:-}/$_rt_cur_name" 2>/dev/null || rb_failed=1
         oc_hotcfg_fsync_path "$OC_HOTCFG_RELEASES_ROOT" || rb_failed=1
       fi
     fi
@@ -1761,9 +1763,9 @@ oc_hotcfg_gc() {
     _hotcfg_protect "$(oc_hotcfg_env_get "$env_file" OC_RUNTIME_RELEASE)" "$(oc_hotcfg_env_get "$env_file" OC_PLATFORM_BUNDLE)"
   fi
   # (c2) runtime-current / runtime-previous 软链指向的 release 也纳入保护集
-  if [ -d "$OC_HOTCFG_RELEASES_ROOT" ]; then
+  if [ -n "${OC_HOTCFG_RELEASES_ROOT:-}" ] && [ -d "$OC_HOTCFG_RELEASES_ROOT" ]; then
     local _rt_link _rt_target
-    for _rt_link in "$OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME" "$OC_HOTCFG_RUNTIME_PREV_LINK_NAME"; do
+    for _rt_link in "${OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME:-runtime-current}" "${OC_HOTCFG_RUNTIME_PREV_LINK_NAME:-runtime-previous}"; do
       if [ -L "$OC_HOTCFG_RELEASES_ROOT/$_rt_link" ]; then
         _rt_target="$(readlink -- "$OC_HOTCFG_RELEASES_ROOT/$_rt_link" 2>/dev/null || true)"
         if [ -n "$_rt_target" ] && [ -d "$OC_HOTCFG_RELEASES_ROOT/$_rt_target" ]; then
