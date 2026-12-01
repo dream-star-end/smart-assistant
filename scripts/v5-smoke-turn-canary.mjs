@@ -33,7 +33,8 @@
 //   V5_CANARY_TAPE_TEXT_GRACE_MS(默认 8000;final+cost 已齐但 WS 无 text 时轮询
 //     session GET 的最长等待。测试可压到几十毫秒)
 // 退出码:0=turn 三信号齐全;1=失败(错误帧/收尾或计费缺失/重试耗尽);2=配置错误;
-//   3=仅缺 live cost frame,且已输出供 deploy 精确核验的 candidate ledger proof。
+//   3=仅缺 live cost frame,且已输出供 deploy 精确核验的 candidate ledger proof;
+//   4=上游 429/配额耗尽(已输出 TURN_UPSTREAM_QUOTA_EXHAUSTED)。
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -77,6 +78,127 @@ function extractAssistantText(body) {
   return ''
 }
 
+const TRUSTED_UPSTREAM_SOURCES = new Set(['upstream', 'provider', 'upstream_relay', 'upstream_adapter'])
+const TRUSTED_UPSTREAM_PROVIDERS = new Set(['grok', 'xai', 'grok-build', 'cursor-sand'])
+const LOCAL_OR_PLATFORM_SOURCES = new Set([
+  'local',
+  'gateway',
+  'platform',
+  'internal',
+  'master',
+  'client',
+  'auth',
+  'billing',
+])
+const NON_QUOTA_STATUSES = new Set([400, 401, 403, 404, 500, 502, 503, 504])
+const TRUSTED_UPSTREAM_QUOTA_CODES = new Set([
+  'upstream_429',
+  'upstream_quota_exhausted',
+  'provider_quota_exhausted',
+  'upstream_rate_limited',
+  'provider_rate_limited',
+])
+
+function collectErrorPayload(frame) {
+  const texts = []
+  const statuses = []
+  const upstreamStatuses = []
+  const sources = []
+  const providers = []
+  const codes = []
+  const visit = (val, depth) => {
+    if (val === null || val === undefined || depth > 4) return
+    if (typeof val === 'string') {
+      if (val.trim()) texts.push(val.trim())
+      return
+    }
+    if (typeof val !== 'object' || Array.isArray(val)) return
+    for (const key of ['status', 'statusCode', 'httpStatus']) {
+      const n = Number(val[key])
+      if (Number.isInteger(n) && n >= 100 && n <= 599) statuses.push(n)
+    }
+    for (const key of ['upstreamStatus', 'upstream_status', 'providerStatus', 'provider_status']) {
+      const n = Number(val[key])
+      if (Number.isInteger(n) && n >= 100 && n <= 599) upstreamStatuses.push(n)
+    }
+    for (const key of ['source', 'origin', 'errorSource', 'error_source', 'layer']) {
+      if (typeof val[key] === 'string' && val[key].trim()) {
+        sources.push(val[key].trim().toLowerCase())
+      }
+    }
+    for (const key of ['provider', 'providerId', 'provider_id', 'upstreamProvider', 'upstream_provider']) {
+      if (typeof val[key] === 'string' && val[key].trim()) {
+        providers.push(val[key].trim().toLowerCase())
+      }
+    }
+    for (const key of ['code', 'errorCode', 'error_code', 'type']) {
+      if (typeof val[key] === 'string' && val[key].trim()) {
+        const lower = val[key].trim().toLowerCase()
+        if (key === 'type' && /^(outbound\.)?(error|turn_error|message)$/.test(lower)) continue
+        codes.push(lower)
+      }
+    }
+    for (const key of [
+      'upstreamError',
+      'upstream_error',
+      'reason',
+      'message',
+      'detail',
+      'details',
+      'rawError',
+      'upstreamMessage',
+      'upstream_message',
+      'error',
+    ]) {
+      if (key in val && val[key] !== undefined && val[key] !== null) {
+        visit(val[key], depth + 1)
+      }
+    }
+  }
+  visit(frame, 0)
+  return { statuses, upstreamStatuses, sources, providers, codes, text: texts.join(' ') }
+}
+
+function isUpstreamQuotaExhaustedError(frame) {
+  if (!frame || typeof frame !== 'object') return false
+  const { statuses, upstreamStatuses, sources, providers, codes, text } = collectErrorPayload(frame)
+  // 严拒本地/网关/平台错误及 400/401/403/500/502/503/504，绝不误判为外部配额耗尽。
+  if (sources.some((s) => LOCAL_OR_PLATFORM_SOURCES.has(s))) return false
+  if (statuses.some((s) => NON_QUOTA_STATUSES.has(s))) return false
+  if (upstreamStatuses.some((s) => NON_QUOTA_STATUSES.has(s))) return false
+  if (
+    /\b(local[_ -]?capacity|local[_ -]?rate[_ -]?limit|gateway[_ -]?(?:error|500|503|overload)|internal[_ -]?server[_ -]?error|http\s*(?:401|403|500|502|503|504)|status(?:\s*code)?\s*[:=]?\s*(?:401|403|500|502|503|504)|unauthorized|forbidden|invalid[_ -]?api[_ -]?key|authentication[_ -]?(?:error|failed)|auth[_ -]?error)\b/i.test(
+      text,
+    )
+  ) {
+    return false
+  }
+
+  // B10: 必须来自受信任白名单上游 provider（绝不接受任意未知 provider），且带结构化上游来源/429 证明。
+  const hasAllowlistedProvider = providers.some((p) => TRUSTED_UPSTREAM_PROVIDERS.has(p))
+  const hasUnknownProvider = providers.some((p) => !TRUSTED_UPSTREAM_PROVIDERS.has(p))
+  if (!hasAllowlistedProvider || hasUnknownProvider) return false
+
+  const hasTrustedUpstreamSource =
+    upstreamStatuses.includes(429) ||
+    sources.some((s) => TRUSTED_UPSTREAM_SOURCES.has(s)) ||
+    codes.some((c) => TRUSTED_UPSTREAM_QUOTA_CODES.has(c))
+  if (!hasTrustedUpstreamSource) return false
+
+  const hasQuotaOr429Signal =
+    upstreamStatuses.includes(429) ||
+    statuses.includes(429) ||
+    codes.some((c) =>
+      /(?:429|insufficient_quota|quota_exhausted|quota_exceeded|rate_limit_exceeded|upstream_429|upstream_quota_exhausted|provider_quota_exhausted|upstream_rate_limited|provider_rate_limited|resource_exhausted)/.test(
+        c,
+      ),
+    ) ||
+    /\b(429|insufficient[_ -]?quota|quota[_ -]?(?:exhausted|exceeded|depleted)|rate[_ -]?limit[_ -]?exceeded|too[_ -]?many[_ -]?requests|resource[_ -]?exhausted)\b/i.test(
+      text,
+    )
+  return hasQuotaOr429Signal
+}
+
 let password
 try {
   password = readFileSync(PASSWORD_FILE, 'utf8').trim()
@@ -118,7 +240,10 @@ if (!put.ok) {
 const wsBase = BASE.replace(/^http/, 'ws')
 const clientMessageId = `m-deploy-smoke-${Date.now().toString(36)}-${process.pid}`
 
+let lastErrorFrame = null
+
 const attempt = () => new Promise((resolve) => {
+  lastErrorFrame = null
   const ws = new WebSocket(`${wsBase}/ws/user-chat-bridge`, ['bearer', token])
   let sawText = false
   let sawFinal = false
@@ -230,7 +355,11 @@ const attempt = () => new Promise((resolve) => {
           )
         }
       }
-      if (f.error) sawError = JSON.stringify(f.error).slice(0, 300)
+      if (f.error) {
+        sawError = JSON.stringify(f.error).slice(0, 300)
+        // 保留外层帧完整状态/来源字段，防外层 500/401/local 被内层 error 掩盖。
+        lastErrorFrame = f
+      }
     }
     if (f.type === 'outbound.cost_charged') {
       // CCB cost 广播当前不带 peer/clientMessageId；保留原计费 smoke 契约。
@@ -242,6 +371,7 @@ const attempt = () => new Promise((resolve) => {
       if (!ownTurn) return
       resetSilence()
       sawError = JSON.stringify(f).slice(0, 300)
+      lastErrorFrame = f
     }
     // 三信号集齐即提前收连接,不必空等满 SILENCE_MS(cost_charged 通常是最后一帧)。
     if (criteriaMet()) finish('complete')
@@ -252,7 +382,14 @@ const attempt = () => new Promise((resolve) => {
 
 for (let i = 1; i <= ATTEMPTS; i++) {
   const result = await attempt()
-  if (result.sawError) { console.error(`turn-canary: TURN_FAILED ${result.sawError}`); process.exit(1) }
+  if (result.sawError) {
+    if (isUpstreamQuotaExhaustedError(lastErrorFrame ?? result.sawError)) {
+      console.error(`turn-canary: TURN_UPSTREAM_QUOTA_EXHAUSTED model=${MODEL} detail=${result.sawError}`)
+      process.exit(4)
+    }
+    console.error(`turn-canary: TURN_FAILED ${result.sawError}`)
+    process.exit(1)
+  }
   const criteriaMet = result.finalText === '2' && result.sawFinal && (result.sawCost || !REQUIRE_COST)
   if (criteriaMet) {
     console.log(`turn-canary: TURN_OK model=${MODEL} exact_text=2 final=${result.sawFinal} cost_charged=${result.sawCost} via=${result.textVia}`)

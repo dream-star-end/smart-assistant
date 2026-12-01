@@ -163,13 +163,54 @@ export function _buildTurnTraceContext(
   return { traceId: turnTraceId }
 }
 
+export interface TrustedUpstreamQuotaMetadata {
+  source: 'upstream'
+  provider: 'grok' | 'xai' | 'cursor-sand'
+  upstreamStatus: 429
+  code: 'upstream_rate_limited'
+}
+
+const LOCAL_RATE_LIMIT_RE = /\b(?:local|gateway|platform|box_gpt_web_busy|self_rate_limit)\b/i
+const UPSTREAM_429_OR_QUOTA_RE =
+  /(?:\b429\b|too many requests|rate[_ -]?limit(?:_?exceeded)?|insufficient[_ -]?quota|quota[_ -]?exhausted)/i
+
+/**
+ * Extract structured upstream 429/quota provenance ONLY when the raw error came
+ * from a trusted upstream provider adapter (never local/gateway rate_limited).
+ */
+export function _extractTrustedUpstreamQuotaError(
+  rawError: string,
+  code: OutboundError['code'],
+): TrustedUpstreamQuotaMetadata | undefined {
+  if (code !== 'rate_limited') return undefined
+  if (!rawError || LOCAL_RATE_LIMIT_RE.test(rawError)) return undefined
+  if (!UPSTREAM_429_OR_QUOTA_RE.test(rawError)) return undefined
+  // Reject bare local `RATE_LIMITED` without explicit upstream provider evidence
+  if (/^\s*RATE_LIMITED\s*$/i.test(rawError)) return undefined
+  if (/\b(?:xai|x\.ai|api\.x\.ai)\b/i.test(rawError)) {
+    return { source: 'upstream', provider: 'xai', upstreamStatus: 429, code: 'upstream_rate_limited' }
+  }
+  if (/\bgrok(?:[-_ ]?build|[-_ ]?api|[-_ ]?upstream|[-_ ]?relay)?\b/i.test(rawError)) {
+    return { source: 'upstream', provider: 'grok', upstreamStatus: 429, code: 'upstream_rate_limited' }
+  }
+  if (/\bcursor[-_ ]?sand\b/i.test(rawError)) {
+    return {
+      source: 'upstream',
+      provider: 'cursor-sand',
+      upstreamStatus: 429,
+      code: 'upstream_rate_limited',
+    }
+  }
+  return undefined
+}
+
 /** Build the exact structured error wire frame used by dispatchInbound.
  *  参数形状为 GatewayEngineErrorEvent(engine 原生 error 事件 ⊆ 该形状):
  *  sessionManager 经 _asEngineErrorEvent 发射的 gateway 权威终态码在此恢复精度。 */
 export function _buildEngineErrorFrame(
   routing: ReturnType<typeof _inheritOutboundRouting>,
   event: GatewayEngineErrorEvent,
-): OutboundError & { _userId?: string } {
+): OutboundError & { _userId?: string; upstreamError?: TrustedUpstreamQuotaMetadata } {
   if (event.errorCode === 'user_cancelled') {
     // event.error 是 gateway 自产的受控停止文案(「本轮已由用户停止。」),不是
     // 上游原文;detail 保留原值 —— 旧前端 rolling 兼容窗口按该 detail 反推取消。
@@ -203,6 +244,7 @@ export function _buildEngineErrorFrame(
       : classifyRunError(event.error)
   const code = classified.code === 'unknown' ? 'upstream_failed' : classified.code
   const detail = _safeErrorFrameDetail(code, event.error, routing.traceId)
+  const upstreamError = _extractTrustedUpstreamQuotaError(event.error, code)
   return {
     type: 'outbound.error',
     ...routing,
@@ -210,6 +252,7 @@ export function _buildEngineErrorFrame(
     message:
       classified.code === 'unknown' ? '任务执行暂时中断，请直接重试本条消息' : classified.message,
     ...(detail !== undefined ? { detail } : {}),
+    ...(upstreamError !== undefined ? { upstreamError } : {}),
     isFinal: false,
   }
 }

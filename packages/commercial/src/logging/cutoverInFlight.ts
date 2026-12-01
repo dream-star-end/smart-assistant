@@ -9,6 +9,33 @@ import type { ServerResponse } from "node:http";
 
 export type NonSurvivableKind = "externalApi" | "cursorExternal" | "chatgptProxy" | "muse";
 
+export const DEFAULT_CUTOVER_FENCE_TTL_MS = 900_000;
+export const MIN_CUTOVER_FENCE_TTL_MS = 1_000;
+export const MAX_CUTOVER_FENCE_TTL_MS = 3_600_000;
+
+export interface CutoverFenceOptions {
+  ownerId?: string | null;
+  ttlMs?: number | null;
+  force?: boolean;
+}
+
+export interface CutoverFenceState {
+  fencing: boolean;
+  ownerId: string | null;
+  expiresAtMs: number | null;
+}
+
+export interface CutoverFenceResult extends CutoverFenceState {
+  ok: boolean;
+  error?: "FENCE_OWNER_CONFLICT" | "FENCE_OWNER_MISMATCH";
+}
+
+export interface CutoverInFlightTrackerOptions {
+  now?: () => number;
+  defaultFenceTtlMs?: number;
+  onFenceExpired?: (event: { ownerId: string | null; expiredAtMs: number }) => void;
+}
+
 export interface CutoverInFlightSnapshot {
   activeExternalApi: number;
   activeCursorExternal: number;
@@ -25,14 +52,166 @@ export interface CutoverInFlightTracker {
   setChatgptProxyTunnelsGetter(getter: (() => number) | null): void;
   /** Authoritative provider for open non-durable Muse jobs (replaces HTTP polling count). */
   setMuseJobsGetter(getter: (() => number) | null): void;
-  /** Toggle cutover admission fence: rejects new non-survivable work while letting active work finish. */
-  setFencing(enabled: boolean): void;
+  /** Toggle cutover admission fence with optional ownerId + bounded TTL auto-expiry. */
+  setFencing(enabled: boolean, options?: CutoverFenceOptions): CutoverFenceResult;
+  getFenceState(): CutoverFenceState;
   isFencing(): boolean;
   snapshot(): CutoverInFlightSnapshot;
   reset(): void;
 }
 
-export function createCutoverInFlightTracker(): CutoverInFlightTracker {
+function resolveValidFenceTtlMs(raw: number | null | undefined, fallback: number): number {
+  if (
+    typeof raw === "number" &&
+    Number.isFinite(raw) &&
+    raw >= MIN_CUTOVER_FENCE_TTL_MS &&
+    raw <= MAX_CUTOVER_FENCE_TTL_MS
+  ) {
+    return Math.floor(raw);
+  }
+  return fallback;
+}
+
+function normalizeFenceOwner(raw: string | null | undefined): string | null {
+  return typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : null;
+}
+
+interface InternalFenceState {
+  fencing: boolean;
+  ownerId: string | null;
+  expiresAtMs: number | null;
+  expiryTimer: ReturnType<typeof setTimeout> | null;
+}
+
+function clearFenceTimer(state: InternalFenceState): void {
+  if (state.expiryTimer !== null) {
+    clearTimeout(state.expiryTimer);
+    state.expiryTimer = null;
+  }
+}
+
+function expireFenceStateIfNeeded(
+  state: InternalFenceState,
+  now: () => number,
+  onFenceExpired: (ev: { ownerId: string | null; expiredAtMs: number }) => void,
+): void {
+  if (!state.fencing || state.expiresAtMs === null) return;
+  if (now() < state.expiresAtMs) return;
+  const prevOwner = state.ownerId;
+  const expiredAtMs = state.expiresAtMs;
+  state.fencing = false;
+  state.ownerId = null;
+  state.expiresAtMs = null;
+  clearFenceTimer(state);
+  onFenceExpired({ ownerId: prevOwner, expiredAtMs });
+}
+
+function applyFenceEnable(
+  state: InternalFenceState,
+  reqOwner: string | null,
+  ttlMs: number,
+  force: boolean,
+  now: () => number,
+  armTimer: (ms: number) => void,
+): CutoverFenceResult {
+  if (
+    state.fencing &&
+    state.ownerId !== null &&
+    !force &&
+    (reqOwner === null || state.ownerId !== reqOwner)
+  ) {
+    return {
+      ok: false,
+      error: "FENCE_OWNER_CONFLICT",
+      fencing: true,
+      ownerId: state.ownerId,
+      expiresAtMs: state.expiresAtMs,
+    };
+  }
+  state.fencing = true;
+  state.ownerId = reqOwner;
+  state.expiresAtMs = now() + ttlMs;
+  armTimer(ttlMs);
+  return { ok: true, fencing: true, ownerId: state.ownerId, expiresAtMs: state.expiresAtMs };
+}
+
+function applyFenceDisable(
+  state: InternalFenceState,
+  reqOwner: string | null,
+  force: boolean,
+): CutoverFenceResult {
+  const ownerConflict =
+    state.fencing && state.ownerId !== null && !force && (reqOwner === null || state.ownerId !== reqOwner);
+  if (ownerConflict) {
+    return {
+      ok: false,
+      error: "FENCE_OWNER_MISMATCH",
+      fencing: true,
+      ownerId: state.ownerId,
+      expiresAtMs: state.expiresAtMs,
+    };
+  }
+  state.fencing = false;
+  state.ownerId = null;
+  state.expiresAtMs = null;
+  clearFenceTimer(state);
+  return { ok: true, fencing: false, ownerId: null, expiresAtMs: null };
+}
+
+function createInFlightRelease(
+  counts: Record<NonSurvivableKind, number>,
+  kind: NonSurvivableKind,
+  res?: Pick<ServerResponse, "once">,
+): () => void {
+  counts[kind] += 1;
+  let released = false;
+  const release = (): void => {
+    if (released) return;
+    released = true;
+    counts[kind] = Math.max(0, counts[kind] - 1);
+  };
+  if (res) {
+    res.once("finish", release);
+    res.once("close", release);
+  }
+  return release;
+}
+
+function buildTrackerSnapshot(
+  counts: Record<NonSurvivableKind, number>,
+  chatgptTunnelsGetter: (() => number) | null,
+  museJobsGetter: (() => number) | null,
+  fencing: boolean,
+): CutoverInFlightSnapshot {
+  const activeExternalApi = counts.externalApi;
+  const activeCursorExternal = counts.cursorExternal;
+  const activeChatgptProxy = counts.chatgptProxy + (chatgptTunnelsGetter ? Math.max(0, chatgptTunnelsGetter()) : 0);
+  const activeMuse = counts.muse + (museJobsGetter ? Math.max(0, museJobsGetter()) : 0);
+  return {
+    activeExternalApi,
+    activeCursorExternal,
+    activeChatgptProxy,
+    activeMuse,
+    nonSurvivableInFlight: activeExternalApi + activeCursorExternal + activeChatgptProxy + activeMuse,
+    fencing,
+  };
+}
+
+function defaultOnFenceExpired(ev: { ownerId: string | null; expiredAtMs: number }): void {
+  console.warn(
+    `[cutover-fence] auto-expired admission fence ownerId=${ev.ownerId ?? "<none>"} expiredAtMs=${ev.expiredAtMs}`,
+  );
+}
+
+export function createCutoverInFlightTracker(
+  trackerOptions: CutoverInFlightTrackerOptions = {},
+): CutoverInFlightTracker {
+  const now = trackerOptions.now ?? (() => Date.now());
+  const defaultTtlMs = resolveValidFenceTtlMs(
+    trackerOptions.defaultFenceTtlMs,
+    DEFAULT_CUTOVER_FENCE_TTL_MS,
+  );
+  const onFenceExpired = trackerOptions.onFenceExpired ?? defaultOnFenceExpired;
   const counts: Record<NonSurvivableKind, number> = {
     externalApi: 0,
     cursorExternal: 0,
@@ -41,51 +220,49 @@ export function createCutoverInFlightTracker(): CutoverInFlightTracker {
   };
   let chatgptTunnelsGetter: (() => number) | null = null;
   let museJobsGetter: (() => number) | null = null;
-  let fencing = false;
+  const fence: InternalFenceState = {
+    fencing: false,
+    ownerId: null,
+    expiresAtMs: null,
+    expiryTimer: null,
+  };
+  const expire = (): void => expireFenceStateIfNeeded(fence, now, onFenceExpired);
+  const armExpiryTimer = (ttlMs: number): void => {
+    clearFenceTimer(fence);
+    const timer = setTimeout(expire, ttlMs);
+    timer.unref?.();
+    fence.expiryTimer = timer;
+  };
 
   return {
-    begin(kind, res) {
-      counts[kind] += 1;
-      let released = false;
-      const release = (): void => {
-        if (released) return;
-        released = true;
-        counts[kind] = Math.max(0, counts[kind] - 1);
-      };
-      if (res) {
-        res.once("finish", release);
-        res.once("close", release);
-      }
-      return release;
-    },
-    setChatgptProxyTunnelsGetter(getter) {
+    begin: (kind, res) => createInFlightRelease(counts, kind, res),
+    setChatgptProxyTunnelsGetter: (getter) => {
       chatgptTunnelsGetter = getter;
     },
-    setMuseJobsGetter(getter) {
+    setMuseJobsGetter: (getter) => {
       museJobsGetter = getter;
     },
-    setFencing(enabled) {
-      fencing = Boolean(enabled);
+    setFencing(enabled, options) {
+      expire();
+      const reqOwner = normalizeFenceOwner(options?.ownerId);
+      const force = options?.force === true;
+      if (enabled) {
+        const ttlMs = resolveValidFenceTtlMs(options?.ttlMs, defaultTtlMs);
+        return applyFenceEnable(fence, reqOwner, ttlMs, force, now, armExpiryTimer);
+      }
+      return applyFenceDisable(fence, reqOwner, force);
+    },
+    getFenceState() {
+      expire();
+      return { fencing: fence.fencing, ownerId: fence.ownerId, expiresAtMs: fence.expiresAtMs };
     },
     isFencing() {
-      return fencing;
+      expire();
+      return fence.fencing;
     },
     snapshot() {
-      const tunnelCount = chatgptTunnelsGetter ? Math.max(0, chatgptTunnelsGetter()) : 0;
-      const museJobCount = museJobsGetter ? Math.max(0, museJobsGetter()) : 0;
-      const activeExternalApi = counts.externalApi;
-      const activeCursorExternal = counts.cursorExternal;
-      const activeChatgptProxy = counts.chatgptProxy + tunnelCount;
-      const activeMuse = counts.muse + museJobCount;
-      return {
-        activeExternalApi,
-        activeCursorExternal,
-        activeChatgptProxy,
-        activeMuse,
-        nonSurvivableInFlight:
-          activeExternalApi + activeCursorExternal + activeChatgptProxy + activeMuse,
-        fencing,
-      };
+      expire();
+      return buildTrackerSnapshot(counts, chatgptTunnelsGetter, museJobsGetter, fence.fencing);
     },
     reset() {
       counts.externalApi = 0;
@@ -94,7 +271,10 @@ export function createCutoverInFlightTracker(): CutoverInFlightTracker {
       counts.muse = 0;
       chatgptTunnelsGetter = null;
       museJobsGetter = null;
-      fencing = false;
+      fence.fencing = false;
+      fence.ownerId = null;
+      fence.expiresAtMs = null;
+      clearFenceTimer(fence);
     },
   };
 }

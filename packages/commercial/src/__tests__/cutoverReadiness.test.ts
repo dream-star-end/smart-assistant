@@ -432,3 +432,177 @@ test("cutover-readiness reports live external remote-relay fields and fails clos
     await close(server);
   }
 });
+
+test("B3: cutover-fence enforces ownerId, auto-expires on TTL, and blocks stale/wrong owner release", async () => {
+  let fakeNow = 1_700_000_000_000;
+  const expiredEvents: Array<{ ownerId: string | null; expiredAtMs: number }> = [];
+  const tracker = createCutoverInFlightTracker({
+    now: () => fakeNow,
+    defaultFenceTtlMs: 900_000,
+    onFenceExpired: (ev) => expiredEvents.push(ev),
+  });
+
+  const deps: CutoverControlDeps = {
+    slot: "A",
+    secret: "fence-secret-r2",
+    verifySecret: (a, b) => a === b,
+    getLeadership: () => ({ state: "leader", slot: "A", generation: 5, leasePid: process.pid }),
+    getControlListener: () => ({
+      status: () => ({ privateBound: true, vipBound: true, vipDesired: true }),
+      isVipOwner: () => true,
+    }),
+    tracker,
+  };
+
+  const server = createServer((req, res) => {
+    if (!handleCutoverControlRequest(req, res, deps)) {
+      res.statusCode = 404;
+      res.end("{}");
+    }
+  });
+  const port = await listen(server);
+  const auth = { "x-oc-egress-secret": "fence-secret-r2", "content-type": "application/json" };
+
+  try {
+    // Invalid ttlMs / ownerId rejected with 400
+    const badTtl = await httpJson(
+      port,
+      "POST",
+      CUTOVER_FENCE_PATH,
+      auth,
+      JSON.stringify({ enabled: true, ownerId: "op-1", ttlMs: 10 }),
+    );
+    assert.equal(badTtl.status, 400);
+    assert.equal(badTtl.json.error, "INVALID_FENCE_TTL");
+
+    const badOwner = await httpJson(
+      port,
+      "POST",
+      CUTOVER_FENCE_PATH,
+      auth,
+      JSON.stringify({ enabled: true, ownerId: "bad owner with spaces" }),
+    );
+    assert.equal(badOwner.status, 400);
+    assert.equal(badOwner.json.error, "INVALID_FENCE_OWNER");
+
+    // Acquire fence with ownerId + ttlMs
+    const acq = await httpJson(
+      port,
+      "POST",
+      CUTOVER_FENCE_PATH,
+      auth,
+      JSON.stringify({ enabled: true, ownerId: "op-cutover-1", ttlMs: 60_000 }),
+    );
+    assert.equal(acq.status, 200);
+    assert.deepEqual(acq.json, {
+      ok: true,
+      slot: "A",
+      fencing: true,
+      ownerId: "op-cutover-1",
+      fenceOwnerId: "op-cutover-1",
+      expiresAtMs: fakeNow + 60_000,
+      fenceExpiresAtMs: fakeNow + 60_000,
+    });
+
+    // Readiness surfaces fenceOwnerId + fenceExpiresAtMs while fenced
+    const ready = await httpJson(port, "GET", CUTOVER_READINESS_PATH, {
+      "x-oc-egress-secret": "fence-secret-r2",
+    });
+    assert.equal(ready.status, 200);
+    assert.equal(ready.json.fencing, true);
+    assert.equal(ready.json.fenceOwnerId, "op-cutover-1");
+    assert.equal(ready.json.fenceExpiresAtMs, fakeNow + 60_000);
+
+    // Different owner cannot steal or unlock active fence -> 409
+    // Capability negotiation via ?capabilities=1 advertises owner/TTL support
+    const capProbe = await httpJson(port, "GET", `${CUTOVER_READINESS_PATH}?capabilities=1`, {
+      "x-oc-egress-secret": "fence-secret-r2",
+    });
+    assert.equal(capProbe.status, 200);
+    assert.equal(capProbe.json.fenceOwnerSupported, true);
+    assert.equal(capProbe.json.fenceTtlSupported, true);
+
+    const conflict = await httpJson(
+      port,
+      "POST",
+      CUTOVER_FENCE_PATH,
+      auth,
+      JSON.stringify({ enabled: true, ownerId: "op-other-2", ttlMs: 60_000 }),
+    );
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.json.error, "FENCE_OWNER_CONFLICT");
+
+    // B3b: unowned enable against an active owned fence MUST be rejected (409) instead of clearing ownerId
+    const unownedEnable = await httpJson(
+      port,
+      "POST",
+      CUTOVER_FENCE_PATH,
+      auth,
+      JSON.stringify({ enabled: true }),
+    );
+    assert.equal(unownedEnable.status, 409);
+    assert.equal(unownedEnable.json.error, "FENCE_OWNER_CONFLICT");
+    assert.equal(tracker.getFenceState().ownerId, "op-cutover-1");
+
+    const wrongUnlock = await httpJson(
+      port,
+      "POST",
+      CUTOVER_FENCE_PATH,
+      auth,
+      JSON.stringify({ enabled: false, ownerId: "op-stale-0" }),
+    );
+    assert.equal(wrongUnlock.status, 409);
+    assert.equal(wrongUnlock.json.error, "FENCE_OWNER_MISMATCH");
+    assert.equal(tracker.isFencing(), true);
+
+    const unownedUnlock = await httpJson(
+      port,
+      "POST",
+      CUTOVER_FENCE_PATH,
+      auth,
+      JSON.stringify({ enabled: false }),
+    );
+    assert.equal(unownedUnlock.status, 409);
+    assert.equal(unownedUnlock.json.error, "FENCE_OWNER_MISMATCH");
+
+    // Advance clock past TTL -> auto-expires, logs event, unblocks admission, allows new owner
+    fakeNow += 60_001;
+    assert.equal(tracker.isFencing(), false);
+    assert.equal(expiredEvents.length, 1);
+    assert.equal(expiredEvents[0]?.ownerId, "op-cutover-1");
+
+    const afterExpire = await httpJson(port, "GET", CUTOVER_READINESS_PATH, {
+      "x-oc-egress-secret": "fence-secret-r2",
+    });
+    assert.equal(afterExpire.status, 200);
+    assert.equal(afterExpire.json.fencing, false);
+    assert.equal(afterExpire.json.fenceOwnerId, undefined);
+
+    // New owner acquires and releases cleanly
+    const acq2 = await httpJson(
+      port,
+      "POST",
+      CUTOVER_FENCE_PATH,
+      auth,
+      JSON.stringify({ enabled: true, ownerId: "op-cutover-2", ttlMs: 30_000 }),
+    );
+    assert.equal(acq2.status, 200);
+    assert.equal(acq2.json.ownerId, "op-cutover-2");
+    assert.equal(acq2.json.fenceOwnerId, "op-cutover-2");
+    assert.equal(typeof acq2.json.fenceExpiresAtMs, "number");
+
+    const rel2 = await httpJson(
+      port,
+      "POST",
+      CUTOVER_FENCE_PATH,
+      auth,
+      JSON.stringify({ enabled: false, ownerId: "op-cutover-2" }),
+    );
+    assert.equal(rel2.status, 200);
+    assert.equal(rel2.json.fencing, false);
+    assert.equal(tracker.isFencing(), false);
+  } finally {
+    tracker.reset();
+    await close(server);
+  }
+});
