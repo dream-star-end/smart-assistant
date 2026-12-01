@@ -208,11 +208,10 @@ selfhost_resolve_effective_lane() { # <requested_lane> <repo> <base> <head>
   selfhost_classify_lane_range "$repo" "$base" "$head"
 }
 
-# 解析是否启用全量治理/并行门（1=full，0=fast/slim）。
+# 解析是否启用全量历史治理/并行门（1=显式全量历史门，0=默认 P0 精简保命门）。
+# 注意：Full Lane 负责前置 GH Actions CI 绿门 + 45s 防抖 + 完整外部金丝雀验收，不复活 P0 已废除的 A0/Arch Steward/棘轮门。
 selfhost_lane_uses_full_gates() {
-  local explicit="${V5_SELFHOST_FULL_GOVERNANCE_GATES:-}"
-  if [[ -n "$explicit" ]]; then printf '%s\n' "$explicit"; return 0; fi
-  if [[ "${OC_V5_SELFHOST_LANE:-}" == "full" ]]; then printf '1\n'; else printf '0\n'; fi
+  printf '%s\n' "${V5_SELFHOST_FULL_GOVERNANCE_GATES:-0}"
 }
 
 # OCV5-957: Fast Lane 跳过前置 GitHub Actions 阻塞等待（改为 Post-push 异步巡检），
