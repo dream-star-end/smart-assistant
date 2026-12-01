@@ -78,54 +78,109 @@ function extractAssistantText(body) {
   return ''
 }
 
+const TRUSTED_UPSTREAM_SOURCES = new Set(['upstream', 'provider', 'relay', 'egress', 'grok', 'xai'])
+const LOCAL_OR_PLATFORM_SOURCES = new Set([
+  'local',
+  'gateway',
+  'platform',
+  'internal',
+  'master',
+  'client',
+  'auth',
+  'billing',
+])
+const NON_QUOTA_STATUSES = new Set([400, 401, 403, 404, 500, 502, 503, 504])
+const TRUSTED_UPSTREAM_QUOTA_CODES = new Set([
+  'upstream_429',
+  'upstream_quota_exhausted',
+  'provider_quota_exhausted',
+  'upstream_rate_limited',
+  'provider_rate_limited',
+])
+
 function collectErrorPayload(frame) {
-  const parts = []
+  const texts = []
   const statuses = []
+  const upstreamStatuses = []
+  const sources = []
+  const providers = []
+  const codes = []
   const visit = (val, depth) => {
-    if (val === null || val === undefined || depth > 3) return
+    if (val === null || val === undefined || depth > 4) return
     if (typeof val === 'string') {
-      if (val.trim()) parts.push(val.trim())
+      if (val.trim()) texts.push(val.trim())
       return
     }
-    if (typeof val === 'number') {
-      return
+    if (typeof val !== 'object' || Array.isArray(val)) return
+    for (const key of ['status', 'statusCode', 'httpStatus']) {
+      const n = Number(val[key])
+      if (Number.isInteger(n) && n >= 100 && n <= 599) statuses.push(n)
     }
-    if (typeof val === 'object' && !Array.isArray(val)) {
-      for (const key of ['status', 'statusCode', 'httpStatus']) {
-        const n = Number(val[key])
-        if (Number.isInteger(n) && n >= 100 && n <= 599) statuses.push(n)
+    for (const key of ['upstreamStatus', 'upstream_status', 'providerStatus', 'provider_status']) {
+      const n = Number(val[key])
+      if (Number.isInteger(n) && n >= 100 && n <= 599) upstreamStatuses.push(n)
+    }
+    for (const key of ['source', 'origin', 'errorSource', 'error_source', 'layer']) {
+      if (typeof val[key] === 'string' && val[key].trim()) {
+        sources.push(val[key].trim().toLowerCase())
       }
-      for (const key of ['code', 'errorCode', 'type', 'reason', 'message', 'detail', 'details', 'error']) {
-        if (key in val && val[key] !== undefined && val[key] !== null) {
-          if (key === 'type' && typeof val[key] === 'string' && /^(outbound\.)?(error|turn_error|message)$/.test(val[key])) {
-            continue
-          }
-          visit(val[key], depth + 1)
-        }
+    }
+    for (const key of ['provider', 'providerId', 'provider_id', 'upstreamProvider', 'upstream_provider']) {
+      if (typeof val[key] === 'string' && val[key].trim()) {
+        providers.push(val[key].trim().toLowerCase())
+      }
+    }
+    for (const key of ['code', 'errorCode', 'error_code', 'type']) {
+      if (typeof val[key] === 'string' && val[key].trim()) {
+        const lower = val[key].trim().toLowerCase()
+        if (key === 'type' && /^(outbound\.)?(error|turn_error|message)$/.test(lower)) continue
+        codes.push(lower)
+      }
+    }
+    for (const key of ['reason', 'message', 'detail', 'details', 'rawError', 'upstreamMessage', 'upstream_message', 'error']) {
+      if (key in val && val[key] !== undefined && val[key] !== null) {
+        visit(val[key], depth + 1)
       }
     }
   }
   visit(frame, 0)
-  return { statuses, text: parts.join(' ') }
+  return { statuses, upstreamStatuses, sources, providers, codes, text: texts.join(' ') }
 }
 
-function isUpstreamQuotaExhaustedError(frameOrText) {
-  const { statuses, text } = typeof frameOrText === 'string'
-    ? { statuses: [], text: frameOrText }
-    : collectErrorPayload(frameOrText)
-  // 绝不把网关自身 500 或鉴权错误(401/403/invalid_api_key/unauthorized)误判成上游配额耗尽。
-  if (statuses.some((s) => s === 401 || s === 403 || s === 500)) return false
+function isUpstreamQuotaExhaustedError(frame) {
+  if (!frame || typeof frame !== 'object') return false
+  const { statuses, upstreamStatuses, sources, providers, codes, text } = collectErrorPayload(frame)
+  // 严拒本地/网关/平台错误及 400/401/403/500/502/503/504，绝不误判为外部配额耗尽。
+  if (sources.some((s) => LOCAL_OR_PLATFORM_SOURCES.has(s))) return false
+  if (statuses.some((s) => NON_QUOTA_STATUSES.has(s))) return false
+  if (upstreamStatuses.some((s) => NON_QUOTA_STATUSES.has(s))) return false
   if (
-    /\b(internal[_ -]?server[_ -]?error|http\s*500|status(?:\s*code)?\s*[:=]?\s*500|http\s*401|http\s*403|unauthorized|forbidden|invalid[_ -]?api[_ -]?key|authentication[_ -]?(?:error|failed)|auth[_ -]?error)\b/i.test(
+    /\b(local[_ -]?capacity|local[_ -]?rate[_ -]?limit|gateway[_ -]?(?:error|500|503|overload)|internal[_ -]?server[_ -]?error|http\s*(?:401|403|500|502|503|504)|status(?:\s*code)?\s*[:=]?\s*(?:401|403|500|502|503|504)|unauthorized|forbidden|invalid[_ -]?api[_ -]?key|authentication[_ -]?(?:error|failed)|auth[_ -]?error)\b/i.test(
       text,
     )
   ) {
     return false
   }
-  if (statuses.includes(429)) return true
-  return /\b(429|rate[_ -]?limit\w*|too[_ -]?many[_ -]?requests|insufficient[_ -]?quota|quota\w*|resource[_ -]?exhausted|capacity\w*)\b/i.test(
-    text,
-  )
+
+  const hasTrustedUpstreamProvenance =
+    upstreamStatuses.includes(429) ||
+    sources.some((s) => TRUSTED_UPSTREAM_SOURCES.has(s)) ||
+    providers.some((p) => p.length > 0 && !LOCAL_OR_PLATFORM_SOURCES.has(p)) ||
+    codes.some((c) => TRUSTED_UPSTREAM_QUOTA_CODES.has(c))
+  if (!hasTrustedUpstreamProvenance) return false
+
+  const hasQuotaOr429Signal =
+    upstreamStatuses.includes(429) ||
+    statuses.includes(429) ||
+    codes.some((c) =>
+      /(?:429|insufficient_quota|quota_exhausted|quota_exceeded|rate_limit_exceeded|upstream_429|upstream_quota_exhausted|provider_quota_exhausted|upstream_rate_limited|provider_rate_limited|resource_exhausted)/.test(
+        c,
+      ),
+    ) ||
+    /\b(429|insufficient[_ -]?quota|quota[_ -]?(?:exhausted|exceeded|depleted)|rate[_ -]?limit[_ -]?exceeded|too[_ -]?many[_ -]?requests|resource[_ -]?exhausted)\b/i.test(
+      text,
+    )
+  return hasQuotaOr429Signal
 }
 
 let password
@@ -286,7 +341,8 @@ const attempt = () => new Promise((resolve) => {
       }
       if (f.error) {
         sawError = JSON.stringify(f.error).slice(0, 300)
-        lastErrorFrame = { error: f.error }
+        // 保留外层帧完整状态/来源字段，防外层 500/401/local 被内层 error 掩盖。
+        lastErrorFrame = f
       }
     }
     if (f.type === 'outbound.cost_charged') {

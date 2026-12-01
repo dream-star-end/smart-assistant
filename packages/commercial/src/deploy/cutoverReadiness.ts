@@ -11,10 +11,17 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   CUTOVER_FENCING_ERROR_CODE,
   createCutoverInFlightTracker,
+  DEFAULT_CUTOVER_FENCE_TTL_MS,
   defaultCutoverInFlightTracker,
+  MAX_CUTOVER_FENCE_TTL_MS,
+  MIN_CUTOVER_FENCE_TTL_MS,
   rejectIfCutoverFencing,
+  type CutoverFenceOptions,
+  type CutoverFenceResult,
+  type CutoverFenceState,
   type CutoverInFlightSnapshot,
   type CutoverInFlightTracker,
+  type CutoverInFlightTrackerOptions,
   type NonSurvivableKind,
 } from "../logging/cutoverInFlight.js";
 import type { ControlListener } from "./controlListener.js";
@@ -24,12 +31,21 @@ import type { LeadershipStatus } from "./leaderLease.js";
 export {
   CUTOVER_FENCING_ERROR_CODE,
   createCutoverInFlightTracker,
+  DEFAULT_CUTOVER_FENCE_TTL_MS,
   defaultCutoverInFlightTracker,
+  MAX_CUTOVER_FENCE_TTL_MS,
+  MIN_CUTOVER_FENCE_TTL_MS,
   rejectIfCutoverFencing,
+  type CutoverFenceOptions,
+  type CutoverFenceResult,
+  type CutoverFenceState,
   type CutoverInFlightSnapshot,
   type CutoverInFlightTracker,
+  type CutoverInFlightTrackerOptions,
   type NonSurvivableKind,
 };
+
+const FENCE_OWNER_RE = /^[A-Za-z0-9._:@/-]{1,128}$/;
 
 export const DEPLOY_REFRESH_DESIRED_PATH = "/internal/v5/deploy/refresh-desired";
 export const CUTOVER_READINESS_PATH = "/internal/v5/cutover-readiness";
@@ -155,9 +171,10 @@ export function handleCutoverControlRequest(
     };
     const buildReadinessBody = (relay: RemoteRelayReadinessSnapshot): Record<string, unknown> => {
       const snap = tracker.snapshot();
+      const fenceState = tracker.getFenceState();
       const activeBrowserWs = Math.max(0, deps.getActiveBrowserWs?.() ?? 0);
       const leadership = deps.getLeadership();
-      return {
+      const body: Record<string, unknown> = {
         ok: true,
         slot: deps.slot,
         role: leadership.state,
@@ -177,6 +194,11 @@ export function handleCutoverControlRequest(
         remoteRelayInstanceId: relay.instanceId,
         remoteRelayActiveCount: Math.max(0, relay.activeCount),
       };
+      if (fenceState.fencing) {
+        body.fenceOwnerId = fenceState.ownerId;
+        body.fenceExpiresAtMs = fenceState.expiresAtMs;
+      }
+      return body;
     };
 
     const probe = deps.probeRemoteRelayReadiness;
@@ -228,12 +250,54 @@ export function handleCutoverControlRequest(
           sendJson(res, 400, { ok: false, error: "INVALID_FENCE_BODY" });
           return;
         }
-        tracker.setFencing(body.enabled);
-        sendJson(res, 200, {
+        let ownerId: string | undefined;
+        if (body.ownerId !== undefined && body.ownerId !== null) {
+          if (typeof body.ownerId !== "string" || !FENCE_OWNER_RE.test(body.ownerId)) {
+            sendJson(res, 400, { ok: false, error: "INVALID_FENCE_OWNER" });
+            return;
+          }
+          ownerId = body.ownerId;
+        }
+        let ttlMs: number | undefined;
+        if (body.ttlMs !== undefined && body.ttlMs !== null) {
+          if (
+            typeof body.ttlMs !== "number" ||
+            !Number.isInteger(body.ttlMs) ||
+            body.ttlMs < MIN_CUTOVER_FENCE_TTL_MS ||
+            body.ttlMs > MAX_CUTOVER_FENCE_TTL_MS
+          ) {
+            sendJson(res, 400, { ok: false, error: "INVALID_FENCE_TTL" });
+            return;
+          }
+          ttlMs = body.ttlMs;
+        }
+        const force = body.force === true;
+        const result = tracker.setFencing(body.enabled, {
+          ownerId: ownerId ?? null,
+          ttlMs: ttlMs ?? null,
+          force,
+        });
+        if (!result.ok) {
+          sendJson(res, 409, {
+            ok: false,
+            error: result.error ?? "FENCE_OWNER_CONFLICT",
+            slot: deps.slot,
+            fencing: result.fencing,
+            ownerId: result.ownerId,
+            expiresAtMs: result.expiresAtMs,
+          });
+          return;
+        }
+        const responseBody: Record<string, unknown> = {
           ok: true,
           slot: deps.slot,
-          fencing: tracker.isFencing(),
-        });
+          fencing: result.fencing,
+        };
+        if (ownerId !== undefined || ttlMs !== undefined || result.ownerId !== null) {
+          responseBody.ownerId = result.ownerId;
+          responseBody.expiresAtMs = result.expiresAtMs;
+        }
+        sendJson(res, 200, responseBody);
       })
       .catch(() => {
         sendJson(res, 400, { ok: false, error: "INVALID_FENCE_BODY" });
