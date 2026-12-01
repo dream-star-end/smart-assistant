@@ -1817,8 +1817,9 @@ PY
   local rollback_alert="false"
   [[ "$count_7d" -ge 2 ]] && rollback_alert="true"
   # OCV5-955: Personal selfhost edition retains rollback accounting & alerts without auto-switching to debt_first
-  # or locking out follow-up fixes (set OC_GOVERNOR_STRICT_ROLLBACK_LOCK=1 to opt into legacy auto-lock).
-  if [[ "$strict_rb_lock" == "1" ]] && [[ "$force_trip" == "1" || "$count_7d" -ge 2 ]]; then
+  # or locking out follow-up fixes (set OC_GOVERNOR_STRICT_ROLLBACK_LOCK=1 to opt into legacy 2-rollback auto-lock).
+  # Explicit operator `trip-breaker` (force_trip=1) still trips the breaker immediately.
+  if [[ "$force_trip" == "1" ]] || { [[ "$strict_rb_lock" == "1" ]] && [[ "$count_7d" -ge 2 ]]; }; then
     tripped="true"
   fi
   if [[ "$tripped" == "true" ]]; then
@@ -1829,7 +1830,7 @@ PY
     atomic_write_file "$MODE_FILE" "$(python3 -c 'import json,sys; print(json.dumps({"schemaVersion":1,"mode":sys.argv[1],"autoMergeFrozen":True,"reason":sys.argv[2],"updatedAt":sys.argv[3],"updatedBy":sys.argv[4]}, ensure_ascii=False, indent=2))' "$next_mode" "$mode_reason" "$ts" "$actor")" 0644
     atomic_write_file "$BREAKER_FILE" "$(python3 -c 'import json,sys; print(json.dumps({"schemaVersion":1,"tripped":True,"kind":"rollback_breaker","rollbackCount7d":int(sys.argv[1]),"latestTrain":sys.argv[2],"reason":sys.argv[3],"trippedAt":sys.argv[4]}, ensure_ascii=False, indent=2))' "$count_7d" "$train" "$reason" "$ts")" 0644
     write_breaker_card "7天内回滚熔断触发（累计 ${count_7d} 次，已自动切入 ${next_mode} 并冻结新特性合入）" "$train" "$ts" "$reason"
-  elif [[ "$force_trip" == "1" || "$count_7d" -ge 2 ]]; then
+  elif [[ "$count_7d" -ge 2 ]]; then
     echo "⚠ [oc-governor] rollback alert: ${count_7d} rollback(s) in 7d (latest train=${train}, reason=${reason}); personal edition retains rollback accounting without auto-locking to debt_first" >&2
   fi
   append_audit_safe "$(python3 -c 'import json,sys; print(json.dumps({"ts":sys.argv[1],"action":sys.argv[2],"actor":sys.argv[3],"train":sys.argv[4],"rollbackCount7d":int(sys.argv[5]),"rollbackAlert":sys.argv[6]=="true","breakerTripped":sys.argv[7]=="true","outcome":"ok"}))' "$ts" "$actor" "$([[ "$force_trip" == "1" ]] && echo trip_breaker || echo record_rollback)" "$train" "$count_7d" "$rollback_alert" "$tripped")"

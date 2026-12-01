@@ -384,7 +384,7 @@ process.exit(0)
           `OC_V5_REFEREE_NODE_MODULES=${q(join(REPO_ROOT, 'node_modules'))}`,
           `MASTER_GATE_TMPDIR=${q(gateTmp)}`,
           `OC_V5_GOVERNANCE_BASE_REF=${q(baseSha)}`,
-          `V5_SELFHOST_FULL_GOVERNANCE_GATES=1`,
+          'V5_SELFHOST_FULL_GOVERNANCE_GATES=1',
           `master_run_governance_fast_gates ${q(staging)} ${q(sha)}`,
         ].join('\n'),
         { ...f.env, ...extraEnv },
@@ -659,7 +659,7 @@ process.exit(0)
           `OC_V5_REFEREE_ROOT=${q(refDir)}`,
           `MASTER_GATE_TMPDIR=${q(gateTmp)}`,
           `OC_V5_GOVERNANCE_BASE_REF=${q(baseSha)}`,
-          `V5_SELFHOST_FULL_GOVERNANCE_GATES=1`,
+          'V5_SELFHOST_FULL_GOVERNANCE_GATES=1',
           `master_run_governance_fast_gates ${q(staging)} ${q(cleanSha)}`,
         ].join('\n'),
         {
