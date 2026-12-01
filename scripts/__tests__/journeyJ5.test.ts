@@ -380,3 +380,74 @@ test('OCV5-763: J3 trial actionability never retries an uncertain real Stop', { 
     })
   } finally { await browser.close() }
 })
+
+// ModelNameWithTags splits trailing suffixes like "(1M)" out of `.truncate` into badges
+// while keeping the canonical display_name in `title` and `.sr-only`.
+test('OCV5-952: selectJourneyModel returns full raw display_name for tagged models so J4 matches', { timeout: 60_000 }, async (t) => {
+  const { selectJourneyModel, waitJourneyUserRow } = await import('../lib/journey-browser.mjs')
+  const browser = await launchJourneyBrowser()
+  try {
+    const cases = [
+      { mode: 'title-and-sr-only', withTitle: true, dialogTarget: 'DeepSeek V4.1 Flash (1M)', ok: true, clicks: 1 },
+      { mode: 'sr-only-fallback', withTitle: false, dialogTarget: 'DeepSeek V4.1 Flash (1M)', ok: true, clicks: 1 },
+      { mode: 'wrong-suffix-rejected', withTitle: true, dialogTarget: 'DeepSeek V4.1 Flash', ok: false, clicks: 0 },
+      { mode: 'wrong-model-rejected', withTitle: true, dialogTarget: 'DeepSeek V4.1 Flash (2M)', ok: false, clicks: 0 },
+    ]
+    for (const c of cases) await t.test(c.mode, async () => {
+      const p = await browser.newPage()
+      try {
+        const titleAttr = c.withTitle ? 'title="DeepSeek V4.1 Flash (1M)"' : ''
+        await p.setContent(`<!doctype html><button aria-label="选择对话模型">默认</button>
+          <div role="menu" hidden>
+            <button data-model-id="deepseek-v4-flash" ${titleAttr}>
+              <span title="DeepSeek V4.1 Flash (1M)">
+                <span class="sr-only">DeepSeek V4.1 Flash (1M)</span>
+                <span aria-hidden="true" class="truncate">DeepSeek V4.1 Flash</span>
+                <span aria-hidden="true" data-model-tag="1M">1M</span>
+              </span>
+            </button>
+          </div>
+          <main id="chat"></main><button id="send" aria-label="发送">发送</button>
+          <script>
+          const marker=${JSON.stringify(MARKER)}, target=${JSON.stringify(c.dialogTarget)};
+          window.confirmClicks=0;
+          const menu=document.querySelector('[role=menu]');
+          document.querySelector('[aria-label="选择对话模型"]').onclick=()=>menu.hidden=false;
+          document.querySelector('[data-model-id]').onclick=()=>{
+            menu.hidden=true;
+            document.querySelector('[aria-label="选择对话模型"]').textContent='DeepSeek V4.1 Flash (1M)';
+          };
+          document.querySelector('#send').onclick=()=>{
+            const d=document.createElement('section');d.setAttribute('role','dialog');
+            d.setAttribute('aria-label','切换模型？');
+            d.innerHTML='<h2>切换模型？</h2><div data-testid="model-switch-cost-summary">'
+              +'<p>无法预估本轮费用</p>'
+              +'<p>当前输入或重建上下文缺少可靠计数，切换后第一轮可能明显更贵。确认后将使用 '+target+' 。</p>'
+              +'</div><button>取消</button><button data-confirm>确认切换</button>';
+            d.querySelector('[data-confirm]').onclick=()=>{
+              window.confirmClicks++;
+              d.remove();
+              document.querySelector('#chat').innerHTML='<div data-testid="user-row">'+marker+'</div>';
+            };
+            document.body.append(d);
+          };
+          </script>`)
+        const label = await selectJourneyModel(p, 'deepseek-v4-flash', { timeout: 3_000 })
+        assert.equal(label, 'DeepSeek V4.1 Flash (1M)')
+        await p.getByRole('button', { name: '发送', exact: true }).click()
+        let result: { confirmed: boolean } | undefined
+        let error: unknown
+        try { result = await waitJourneyUserRow(p, { marker: MARKER, modelLabel: label, timeout: 1_000 }) }
+        catch (e) { error = e }
+        assert.equal(!error, c.ok, String(error))
+        assert.equal(await p.evaluate(() => (window as any).confirmClicks), c.clicks)
+        if (c.ok) {
+          assert.equal(result?.confirmed, true)
+          assert.equal(await p.getByTestId('user-row').filter({ hasText: MARKER }).count(), 1)
+        } else {
+          assert.match(String(error), /Journey confirmation target model mismatch/)
+        }
+      } finally { await p.close() }
+    })
+  } finally { await browser.close() }
+})
