@@ -110,6 +110,26 @@ export function resolveProject(db: TaskboardDb, idOrKey: string) {
   return getProject(db, idOrKey) ?? getProjectByKey(db, idOrKey)
 }
 
+export function unwrapEnum<T extends string>(
+  raw: string | null | undefined,
+  fn: (v: string) => { readonly ok: true; readonly value: T } | { readonly ok: false; readonly message: string },
+): T | undefined {
+  if (!raw) return undefined
+  const res = fn(raw)
+  if (!res.ok) throw new TaskboardValidationError(res.message)
+  return res.value
+}
+
+export function unwrapEnumCsv<T extends string>(
+  raw: string | null | undefined,
+  fn: (v: string) => { readonly ok: true; readonly values: T[] } | { readonly ok: false; readonly message: string },
+): T[] | undefined {
+  if (!raw) return undefined
+  const res = fn(raw)
+  if (!res.ok) throw new TaskboardValidationError(res.message)
+  return res.values.length > 0 ? res.values : undefined
+}
+
 /** Enrich only the response window, with one batch lookup and no stored mutation. */
 export async function enrichTaskboardRuns(
   ctx: TaskboardHttpContext,

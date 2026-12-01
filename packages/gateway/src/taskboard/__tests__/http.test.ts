@@ -1496,3 +1496,40 @@ describe('explicit builtin execution binding', () => {
     db.close()
   })
 })
+
+describe('OCV5-910: board HTTP API 枚举别名归一与合法枚举回吐', () => {
+  it('支持 type=task 归一为 chore 与 status=in_progress/wip 归一为 running，非法值 400 回吐完整合法枚举', async () => {
+    const db = freshDb()
+    await withServer(humanCtx(db), async (base) => {
+      const proj = await call(base, 'POST', '/api/board/projects', { key: 'ALI', name: '别名测试', executionAgentId: 'main' })
+      assert.equal(proj.status, 201)
+      const projectId = (proj.body.project as { id: string }).id
+
+      const created = await call(base, 'POST', '/api/board/tickets', {
+        projectId,
+        type: 'task',
+        title: '用别名建杂务单',
+        priority: 'p1',
+      })
+      assert.equal(created.status, 201, JSON.stringify(created.body))
+      const ticket = created.body.ticket as { id: string; type: string; priority: string; version: number }
+      assert.equal(ticket.type, 'chore')
+      assert.equal(ticket.priority, 'P1')
+
+      updateTicket(db, ticket.id, ticket.version, { status: 'running' })
+
+      const listed = await call(base, 'GET', `/api/board/tickets?projectId=${projectId}&status=in_progress&type=task`)
+      assert.equal(listed.status, 200, JSON.stringify(listed.body))
+      assert.equal((listed.body.items as Array<{ id: string }>).length, 1)
+
+      const badStatus = await call(base, 'GET', `/api/board/tickets?projectId=${projectId}&status=bogus`)
+      assert.equal(badStatus.status, 400)
+      assert.match(String(badStatus.body.error), /backlog, ready, running, waiting_human, blocked, done, canceled/)
+
+      const badType = await call(base, 'POST', '/api/board/tickets', { projectId, type: 'epic', title: '非法类型' })
+      assert.equal(badType.status, 400)
+      assert.match(String(badType.body.error), /bug, feature, spike, chore/)
+    })
+    db.close()
+  })
+})

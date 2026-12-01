@@ -76,6 +76,88 @@ export type TicketPriority = (typeof TICKET_PRIORITIES)[number]
 export const TICKET_SEVERITIES = ['critical', 'major', 'minor', 'trivial'] as const
 export type TicketSeverity = (typeof TICKET_SEVERITIES)[number]
 
+export const TICKET_STATUS_ALIASES: Readonly<Record<string, TicketStatus>> = {
+  in_progress: 'running',
+  'in-progress': 'running',
+  wip: 'running',
+  cancelled: 'canceled',
+}
+
+export const TICKET_TYPE_ALIASES: Readonly<Record<string, TicketType>> = {
+  task: 'chore',
+}
+
+type NormalizedEnum<T extends string> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly message: string }
+
+function parseBoardEnum<T extends string>(
+  raw: string,
+  field: string,
+  allowed: readonly T[],
+  upper: boolean,
+  aliases?: Readonly<Record<string, T>>,
+  aliasNote?: string,
+): NormalizedEnum<T> {
+  const trimmed = raw.trim()
+  const key = upper ? trimmed.toUpperCase() : trimmed.toLowerCase()
+  if ((allowed as readonly string[]).includes(key)) return { ok: true, value: key as T }
+  const mapped = aliases?.[key]
+  if (mapped) return { ok: true, value: mapped }
+  return {
+    ok: false,
+    message: `invalid ${field}: "${trimmed}". Allowed values: ${allowed.join(', ')}${aliasNote ? ` (${aliasNote})` : ''}`,
+  }
+}
+
+export function normalizeTicketStatus(raw: string): NormalizedEnum<TicketStatus> {
+  return parseBoardEnum(
+    raw,
+    'status',
+    TICKET_STATUSES,
+    false,
+    TICKET_STATUS_ALIASES,
+    'aliases: in_progress/in-progress/wip -> running, cancelled -> canceled',
+  )
+}
+
+export function normalizeTicketType(raw: string): NormalizedEnum<TicketType> {
+  return parseBoardEnum(raw, 'type', TICKET_TYPES, false, TICKET_TYPE_ALIASES, 'alias: task -> chore')
+}
+
+export function normalizeTicketPriority(raw: string): NormalizedEnum<TicketPriority> {
+  return parseBoardEnum(raw, 'priority', TICKET_PRIORITIES, true)
+}
+
+export function normalizeTicketSeverity(raw: string): NormalizedEnum<TicketSeverity> {
+  return parseBoardEnum(raw, 'severity', TICKET_SEVERITIES, false)
+}
+
+function parseBoardEnumCsv<T extends string>(
+  raw: string,
+  fn: (item: string) => NormalizedEnum<T>,
+): { readonly ok: true; readonly values: T[] } | { readonly ok: false; readonly message: string } {
+  const values: T[] = []
+  const seen = new Set<T>()
+  for (const part of raw.split(',').map((s) => s.trim()).filter(Boolean)) {
+    const res = fn(part)
+    if (!res.ok) return res
+    if (!seen.has(res.value)) {
+      seen.add(res.value)
+      values.push(res.value)
+    }
+  }
+  return { ok: true, values }
+}
+
+export function normalizeTicketStatusCsv(raw: string) {
+  return parseBoardEnumCsv(raw, normalizeTicketStatus)
+}
+
+export function normalizeTicketTypeCsv(raw: string) {
+  return parseBoardEnumCsv(raw, normalizeTicketType)
+}
+
 /** 单据从哪来。 */
 export const TICKET_SOURCES = ['chat', 'manual', 'webhook', 'cron', 'patrol'] as const
 export type TicketSource = (typeof TICKET_SOURCES)[number]
