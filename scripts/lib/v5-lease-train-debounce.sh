@@ -220,6 +220,46 @@ worker_sha_ci_status() { # <40-hex-sha>
     return 0
   fi
 
+  # OCV5-994: GitHub's head_sha= filter on /actions/runs can lag and return total_count=0
+  # while unfiltered recent runs already contain the exact head_sha. Fall back once,
+  # piping via a temp file (100 runs is ~1MB and would exceed Linux MAX_ARG_STRLEN if
+  # passed in an env var) and compacting to matching head_sha runs only.
+  if V5_CI_RUNS_JSON="$resp" python3 - "$sha" <<'PY' >/dev/null 2>&1
+import json, os, sys
+sha = sys.argv[1]
+try:
+    runs = json.loads(os.environ.get("V5_CI_RUNS_JSON", "")).get("workflow_runs")
+except Exception:
+    sys.exit(1)
+if not isinstance(runs, list):
+    sys.exit(1)
+sys.exit(0 if not any(isinstance(r, dict) and r.get("head_sha") == sha for r in runs) else 1)
+PY
+  then
+    local fb_tmp="" fb_filtered=""
+    fb_tmp="$(mktemp 2>/dev/null || true)"
+    if [[ -n "$fb_tmp" ]]; then
+      if "$gh_bin" api "repos/${gh_repo}/actions/runs?per_page=100" >"$fb_tmp" 2>/dev/null; then
+        fb_filtered="$(python3 - "$sha" "$fb_tmp" <<'PY' 2>/dev/null || true
+import json, sys
+sha, path = sys.argv[1], sys.argv[2]
+with open(path, "r", encoding="utf-8") as fh:
+    runs = json.load(fh).get("workflow_runs")
+if not isinstance(runs, list):
+    sys.exit(1)
+keep = ("id", "name", "path", "workflow_id", "head_sha", "event", "status", "conclusion", "created_at")
+matched = [{k: r.get(k) for k in keep} for r in runs if isinstance(r, dict) and r.get("head_sha") == sha]
+if not matched:
+    sys.exit(1)
+print(json.dumps({"workflow_runs": matched}, separators=(",", ":")))
+PY
+)"
+        [[ -n "$fb_filtered" ]] && resp="$fb_filtered"
+      fi
+      rm -f "$fb_tmp" 2>/dev/null || true
+    fi
+  fi
+
   V5_CI_RUNS_JSON="$resp" python3 - "$req_csv" "$sha" "$age" "$grace" <<'PY'
 import json, os, sys
 

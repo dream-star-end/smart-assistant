@@ -2510,4 +2510,62 @@ describe('Static wiring & syntax integrity across all modified scripts', () => {
     assert.match(masterSrc, /master_referee_prepare_exec_root "\$staging" scripts\/check-architecture\.ts "\$full_sha"/)
     assert.match(masterSrc, /env -u NODE_OPTIONS -u NODE_PATH -u TSX_TSCONFIG_PATH npx --no-install tsx scripts\/check-architecture\.ts/)
   })
+
+  test('OCV5-994: worker_sha_ci_status and v5_selfhost_verify_ci_green fall back to unfiltered runs?per_page=100 when head_sha= lags', (t) => {
+    const tmp = mkdtempSync(join(tmpdir(), 'v5-ci-headsha-fb-'))
+    t.after(() => rmSync(tmp, { recursive: true, force: true }))
+    const targetSha = 'a'.repeat(40)
+    const otherSha = 'b'.repeat(40)
+    const fakeGh = join(tmp, 'gh')
+    const callsLog = join(tmp, 'gh-calls.log')
+
+    writeFileSync(
+      fakeGh,
+      `#!/usr/bin/env bash
+echo "$*" >> ${q(callsLog)}
+if [[ "$*" == *"head_sha="* ]]; then
+  echo '{"total_count":0,"workflow_runs":[]}'
+  exit 0
+fi
+if [[ "$*" == *"/actions/runs?per_page=100"* ]]; then
+  cat <<'JSON'
+{"total_count":4,"workflow_runs":[
+  {"id":90,"name":"V5 selfhost gates","path":".github/workflows/v5-selfhost-gates.yml","head_sha":"${otherSha}","event":"push","status":"completed","conclusion":"failure","created_at":"2026-12-02T17:16:00Z"},
+  {"id":91,"name":"V5 selfhost gates","path":".github/workflows/v5-selfhost-gates.yml","head_sha":"${targetSha}","event":"push","status":"completed","conclusion":"success","created_at":"2026-12-02T17:15:31Z"},
+  {"id":92,"name":"V5 selfhost release gates","path":".github/workflows/v5-selfhost-release-gates.yml","head_sha":"${targetSha}","event":"push","status":"completed","conclusion":"success","created_at":"2026-12-02T17:15:31Z"},
+  {"id":93,"name":"V5 selfhost commercial","path":".github/workflows/v5-selfhost-commercial.yml","head_sha":"${targetSha}","event":"push","status":"completed","conclusion":"success","created_at":"2026-12-02T17:15:31Z"}
+]}
+JSON
+  exit 0
+fi
+exit 1
+`,
+      { mode: 0o755 },
+    )
+
+    const rWorker = runBash(
+      [
+        `source ${q(DEBOUNCE_LIB)}`,
+        '_worker_detect_gh_repo() { echo "owner/repo"; }',
+        '_worker_oldest_pending_ride_age_sec() { echo 10; }',
+        `OC_V5_GH_BIN=${q(fakeGh)} worker_sha_ci_status ${q(targetSha)}`,
+      ].join('\n'),
+    )
+    assert.equal(rWorker.status, 0, rWorker.stderr)
+    assert.match(rWorker.stdout, /^success\t/)
+
+    const rGuard = runBash(
+      [
+        `source ${q(TRAIN_GUARDS_LIB)}`,
+        '_v5_selfhost_detect_gh_repo() { echo "owner/repo"; }',
+        `OC_V5_GH_BIN=${q(fakeGh)} v5_selfhost_verify_ci_green ${q(targetSha)}`,
+      ].join('\n'),
+    )
+    assert.equal(rGuard.status, 0, rGuard.stderr + rGuard.stdout)
+
+    const calls = readFileSync(callsLog, 'utf8').trim().split('\n')
+    assert.equal(calls.length, 4, `expected 2 primary + 2 fallback gh calls, got: ${calls.join(' | ')}`)
+    assert.ok(calls.some((c) => c.includes(`head_sha=${targetSha}`)))
+    assert.ok(calls.some((c) => c.includes('/actions/runs?per_page=100')))
+  })
 })
