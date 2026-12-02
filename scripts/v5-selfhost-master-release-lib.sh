@@ -1856,6 +1856,17 @@ build_master_release() {
       die "构建后缺 staging packages/mcp-memory/dist/oc-memory-mcp.cjs"
     }
   fi
+  if [[ -f "$staging/packages/mcp-memory/scripts/build-oc-memory-cli.sh" ]]; then
+    mlog "  build oc-memory CLI bundle @ staging"
+    if ! ( cd "$staging" && bash packages/mcp-memory/scripts/build-oc-memory-cli.sh ); then
+      cleanup_master_staging
+      die "staging oc-memory CLI bundle 构建失败"
+    fi
+    [[ -s "$staging/packages/mcp-memory/dist/oc-memory.cjs" ]] || {
+      cleanup_master_staging
+      die "构建后缺 staging packages/mcp-memory/dist/oc-memory.cjs"
+    }
+  fi
 
   tsum_mark P.seal 2>/dev/null || :
   # 构建期缓存不进 artifact。rm 只丢掉本树的目录项;硬链文件 nlink>1 时 donor 仍在。

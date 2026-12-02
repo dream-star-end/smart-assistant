@@ -2019,6 +2019,7 @@ export class SubprocessRunner extends EventEmitter {
             OPENCLAUDE_GATEWAY_TOKEN: this.opts.config.gateway.accessToken,
             OPENCLAUDE_DELEGATE_CONTEXT_FILE: delegateContextFile,
             OPENCLAUDE_DELEGATION_DEPTH: String(this.opts.delegationDepth ?? 0),
+            OPENCLAUDE_ENGINE: 'ccb',
             ...(process.env.OPENCLAUDE_BASELINE_SKILLS_DIR
               ? {
                   OPENCLAUDE_BASELINE_SKILLS_DIR:

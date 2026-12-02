@@ -132,6 +132,7 @@ const USAGE = [
   '  oc-memory delegate --goal "<text>" [--agent-id ID] [--model SLUG] [--context "..."] [--effort low|medium|high] [--toolsets a,b] [--resume-session-key KEY] [--allow-self]',
   '  oc-memory request-review --draft "<text>" [--mode execution|deliberation] [--revision-note "..."] [--resume-session-key KEY]',
   '  oc-memory consult-advisor --question "<text>" [--concern "..."]',
+  '  oc-memory mcp-batch [--list-servers | --list-tools <id> | --script <code_or_@file>] [--mcp-config <path>] [--servers a,b]',
 ].join('\n')
 
 /**
@@ -225,6 +226,26 @@ async function main(): Promise<void> {
   if (cmd === 'memory') {
     process.stderr.write(coreMemoryMigrationNotice(agentId))
     process.exit(2)
+  }
+
+  if (cmd === 'mcp-batch') {
+    const { runMcpBatchCli } = await import('./mcpBatchRunner.js')
+    const result = await runMcpBatchCli(rest, { env: cliEnv, agentId })
+    if (result.stderr) {
+      await new Promise<void>((resolveWrite, rejectWrite) => {
+        process.stderr.write(result.stderr, 'utf8', (err) =>
+          err ? rejectWrite(err) : resolveWrite(),
+        )
+      })
+    }
+    if (result.stdout) {
+      await new Promise<void>((resolveWrite, rejectWrite) => {
+        process.stdout.write(result.stdout, 'utf8', (err) =>
+          err ? rejectWrite(err) : resolveWrite(),
+        )
+      })
+    }
+    process.exit(result.exitCode)
   }
 
   const { positional, flags } = parseFlags(rest)
