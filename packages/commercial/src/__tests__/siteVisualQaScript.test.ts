@@ -433,13 +433,22 @@ function writeBadSite(siteDir: string): void {
 
 describe('site_visual_qa.py pre-publish dual-viewport visual QA', () => {
   it('passes script security scanner and bundle size constraints', () => {
-    const content = readFileSync(VISUAL_QA_SCRIPT, 'utf8')
-    assert.ok(
-      Buffer.byteLength(content, 'utf8') <= BUNDLE_MAX_FILE_BYTES,
-      `site_visual_qa.py must stay under ${BUNDLE_MAX_FILE_BYTES} bytes`,
-    )
-    const flags = scanScriptContent('scripts/site_visual_qa.py', content)
-    assert.deepEqual(flags, [], `unexpected script scanner flags: ${JSON.stringify(flags)}`)
+    const scriptsDir = dirname(VISUAL_QA_SCRIPT)
+    for (const fileName of [
+      'site_visual_qa.py',
+      '_qa_dom_probes.py',
+      '_qa_playwright_runners.py',
+      'design_recommend.py',
+      'optimize_images.py',
+    ]) {
+      const content = readFileSync(join(scriptsDir, fileName), 'utf8')
+      assert.ok(
+        Buffer.byteLength(content, 'utf8') <= BUNDLE_MAX_FILE_BYTES,
+        `${fileName} must stay under ${BUNDLE_MAX_FILE_BYTES} bytes`,
+      )
+      const flags = scanScriptContent(`scripts/${fileName}`, content)
+      assert.deepEqual(flags, [], `unexpected script scanner flags for ${fileName}: ${JSON.stringify(flags)}`)
+    }
   })
 
   it('1. healthy static site full pipeline (browser mode): starts/stops local server, resizes 1440x900 & 390x844, writes both PNGs, exits 0', async () => {
@@ -666,7 +675,7 @@ describe('site_visual_qa.py pre-publish dual-viewport visual QA', () => {
     assert.equal(report.mode, 'static_fallback')
     assert.equal(report.visualChecked, false)
     assert.match(report.fallbackReason ?? '', /human takeover/i)
-    assert.deepEqual(report.screenshots, { desktop: null, mobile: null })
+    assert.deepEqual(report.screenshots, { desktop: null, desktopMid: null, desktopFull: null, mobile: null })
     assert.ok(report.staticAudit && report.staticAudit.ok === true)
     assert.equal(report.staticAudit.stats.fileCount, 1)
 

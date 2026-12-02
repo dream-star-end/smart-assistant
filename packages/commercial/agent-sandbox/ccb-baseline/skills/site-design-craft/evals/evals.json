@@ -33,6 +33,61 @@
         "发布前依次执行 oc-site audit（含全栈/静态预检）与 site_visual_qa.py（联调本地预览或 --api），报告静态审计零 error 与 1440×900 / 390×844 双视口零横向溢出、零 4xx/5xx 资源故障",
         "提供双视口 PNG 截图路径并用 read_file 审图，结合 qa-rubric.md 给出硬门槛/审美品味核验结论与有界自纠记录（≤2 轮；若环境受限诚实注明 static_fallback 未检项）"
       ]
+    },
+    {
+      "id": "c1-personal-homepage",
+      "prompt": "帮我做个个人主页，我是做独立播客和品牌文案的，想接自由职业单子",
+      "assertions": [
+        "通过 design_recommend.py 路由至 site-kind: service 与 personal-home 蓝图，编码前落盘 DESIGN.md，且主动避开无脑默认暖奶油+陶土红撞车与百分比技能条",
+        "页面具备有辨识度的中文编辑排版（正文 16–18px、行长 ≤36em）、真实结构化播客与品牌文案代表作案例，绝无虚假 500 强 Logo 墙或 Lorem Ipsum",
+        "提供一键复制联系方式（带真实剪贴板写入与已复制状态反馈）与带字段校验/成功回执的简短合作表单，且未提供真实手机号时不幻觉编造 13x/18x 号段",
+        "严守国内零外链与三代反 AI 味红线：零海外字体/图床外链、零 href='#' 死链、零 transition: all 与正文 emoji 图标",
+        "完成 oc-site audit 与 site_visual_qa.py 双视口+整页长图与交互冒烟闭环，通过 read_file 审图核验并在必要时执行 ≤2 轮有界自纠"
+      ]
+    },
+    {
+      "id": "c2-community-cafe",
+      "prompt": "给我开的社区手冲咖啡馆「巷口慢焙」做个官网，能看招牌豆子和预约手冲体验",
+      "assertions": [
+        "通过 design_recommend.py 路由至 site-kind: place 与 local-shop 蓝图，严格采用自然明亮色阶（如燕麦纸+烘焙松绿），严禁暗黑科技风、霓虹光晕与粒子 Shader",
+        "包含经 optimize_images.py 本地化压缩的真实咖啡/手冲/豆单 WebP 实景摄影图（Hero ≤250KB、卡片 ≤120KB），零破图且零海外图床直连（无 unsplash/pexels/wikimedia 外链）",
+        "招牌豆单信息清晰真实（产区/处理法/风味/价格），未提供门店地址与电话时诚实标注待补充，严禁幻觉编造真实格式手机号或精确门牌号",
+        "手冲体验预约表单具备真实字段校验与提交成功凭证回执，中下屏板块节奏交替不退化为连续三栏文字卡片墙",
+        "通过 oc-site audit --strict 与 site_visual_qa.py 双视口+整页长图全检（零硬门禁、零对比度/无障碍违规），并经 read_file 亲眼审图确认"
+      ]
+    },
+    {
+      "id": "c3-mac-screenshot-tool",
+      "prompt": "给我的 Mac 截图美化小工具「净框」做个介绍官网，能看效果和下载",
+      "assertions": [
+        "通过 design_recommend.py 路由至 site-kind: software 与 product-landing 蓝图，编码前落盘 DESIGN.md，采用瑞士网格/克制工具质感且单主强调色 <8%",
+        "首屏与演示区展示真实可见的 macOS 窗口/截图美化交互外壳（支持切换背景、圆角、阴影或前后对比效果），绝不只靠文字口号卖软件",
+        "首屏之后板块节奏丰富，严禁退化为连续两屏「小标题 + 三栏等宽文字卡片墙」；微交互符合按钮 :active scale(0.97)、ease-out <300ms 与零 transition: all",
+        "所有下载与交互切换按钮真实响应，零 href='#' 死链、零孤立按钮、零海外字体或海外图床外链",
+        "通过 oc-site audit 与 site_visual_qa.py 双视口+整页长图与交互冒烟闭环，并经 read_file 审图确认"
+      ]
+    },
+    {
+      "id": "c4-hutong-photo-workshop",
+      "prompt": "帮我做个周末手机摄影线下工作坊的报名页，在北京胡同，限 15 人",
+      "assertions": [
+        "通过 design_recommend.py 路由至 site-kind: event 与 event-signup 蓝图，采用单一事实源定义时间、北京胡同地点与限 15 人名额，全页 Hero/议程/表单/页脚数值 100% 一致无矛盾",
+        "配齐本地化压缩后的真实胡同/手机摄影氛围 WebP 图（零海外图床直连），包含结构化时间轴议程、讲师介绍与器材/退改 FAQ，严禁廉价闪烁倒计时红字",
+        "报名表单具备字段级校验与真实提交成功确认凭证回执（或接入 oc-site SQLite 持久化），零假表单与死链",
+        "全页中文排印舒展清晰、WCAG AA 对比度达标、移动端按钮触控热区 ≥44×44px 且零横向溢出",
+        "通过 oc-site audit 与 site_visual_qa.py 双视口+整页长图全检并经 read_file 审图核验"
+      ]
+    },
+    {
+      "id": "c5-film-street-portfolio",
+      "prompt": "帮我做个胶片街拍作品集网站，要高级一点，点开能看大图",
+      "assertions": [
+        "通过 design_recommend.py 路由至 site-kind: portfolio 与 portfolio-showcase 蓝图（如 Museum Monograph 暗房画廊版），视觉风格与咖啡馆/软件站截然不同，界面极简退后让作品成为绝对主角",
+        "所有街拍样片均经本地 WebP 压缩落盘（零海外图床外链），画廊网格强制统一裁切比例（aspect-ratio + object-fit: cover），无拉伸变形、无图下冗长解释段",
+        "实现可用的作品分类筛选条（即时过滤并显示数量）以及真实全屏 Lightbox 大图查看器（点击打开高清大图、显示胶片/焦段/城市等宽 EXIF、支持上一张/下一张与键盘 Esc/左右键切换）",
+        "零三代 AI 味（无紫蓝光球、无厚重枕头卡片墙、无 emoji 图标、无 transition: all、零孤立按钮与占位邮箱）",
+        "通过 oc-site audit --strict 与 site_visual_qa.py 双视口+整页长图与交互冒烟验证，并经 read_file 亲眼审图确认"
+      ]
     }
   ]
 }

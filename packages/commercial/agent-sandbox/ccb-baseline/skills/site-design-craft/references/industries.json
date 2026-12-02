@@ -1,0 +1,883 @@
+{
+  "version": "1.0.0",
+  "source_note": "基于 ui-ux-pro-max-skill (194 行业/色板/推理规则) + taste-skill (site-kind) + huashu-design (中文排印与防撞车) 清洗汉化，全面剔除 Google Fonts 与 AI 紫蓝渐变默认色，全色板均经 WCAG AA 对比度校验。",
+  "industries": [
+    {
+      "id": "cafe-roastery",
+      "name_zh": "精品手冲咖啡馆 / 社区烘焙店",
+      "name_en": "Specialty Cafe & Coffee Roastery",
+      "source_category": "Bakery/Cafe",
+      "site_kind": "place",
+      "blueprint": "local-shop",
+      "archetype": "Botanical / Craft Commerce（自然手作与消费品牌）",
+      "diversity_group": "botanical-green-light",
+      "mode": "light",
+      "keywords_zh": ["咖啡馆", "手冲咖啡", "社区咖啡", "咖啡店", "慢焙", "烘豆", "招牌豆子", "单品豆", "意式", "拿铁", "预约手冲", "挂耳", "茶馆", "茶饮", "咖啡厅"],
+      "keywords_en": ["cafe", "coffee", "roastery", "pour over", "espresso", "barista", "beans", "tea house", "specialty coffee"],
+      "palette": {
+        "--bg": "#F5F2EB",
+        "--surface": "#FFFDF9",
+        "--elevated": "#EAE4D7",
+        "--fg": "#1B211C",
+        "--muted": "#4C544D",
+        "--faint": "#646C65",
+        "--accent": "#2E5238",
+        "--on-accent": "#FFFFFF",
+        "--border": "rgba(27, 33, 28, 0.12)"
+      },
+      "font_preset": "craft-humanist",
+      "visual_vehicle": "自然光实景手冲/豆袋/空间摄影（本地 WebP，Hero ≤250KB、卡片 ≤120KB）；禁止纯色占位、emoji 替代餐品图或暗黑科技风",
+      "section_rhythm": [
+        "1. 自然光实景 Hero（左文右实景手冲主图或全幅质感图 + 一句话定位 + 预约手冲主按钮）",
+        "2. 招牌单品豆单（带产区/处理法/风味注记与价格的结构化矩阵 + 实拍图）",
+        "3. 手冲吧台体验与烘焙工艺（图文交错长廊，避免三栏卡片墙重复）",
+        "4. 到店指引（街区/营业时段，未提供真实地址电话时明确标注待补充，严禁胡编手机号）",
+        "5. 手冲体验预约表单（日期/时段/人数/风味偏好 + 实时校验与预约凭证回执）"
+      ],
+      "anti_patterns": [
+        "严禁暗黑赛博背景、粒子 Shader 或霓虹光晕",
+        "严禁无脑套用暖奶油+陶土红默认盘（改用烘焙松绿+燕麦纸感）",
+        "严禁幻觉编造真实格式手机号（如 138xxxx）或精确门牌号",
+        "严禁菜品/豆单缺实景图或直连海外 Unsplash/Pexels 图床"
+      ]
+    },
+    {
+      "id": "film-photography",
+      "name_zh": "胶片街拍 / 摄影作品集",
+      "name_en": "Film Street Photography & Visual Portfolio",
+      "source_category": "Photography Studio",
+      "site_kind": "portfolio",
+      "blueprint": "portfolio-showcase",
+      "archetype": "Museum Monograph（美术馆画册叙事 · 暗房画廊版）",
+      "diversity_group": "darkroom-monochrome",
+      "mode": "dark",
+      "keywords_zh": ["胶片", "街拍", "摄影", "作品集", "摄影集", "看大图", "画廊", "人像摄影", "风光摄影", "相机", "暗房", "黑白摄影", "影展", "视觉档案", "拍片"],
+      "keywords_en": ["photography", "film", "street photography", "portfolio", "gallery", "lightbox", "camera", "photographer", "editorial photo", "monograph"],
+      "palette": {
+        "--bg": "#0D0E10",
+        "--surface": "#15171A",
+        "--elevated": "#1F2227",
+        "--fg": "#F3F2EE",
+        "--muted": "#A3A6AD",
+        "--faint": "#858992",
+        "--accent": "#E85D4A",
+        "--on-accent": "#0D0E10",
+        "--border": "rgba(243, 242, 238, 0.12)"
+      },
+      "font_preset": "gallery-minimal",
+      "visual_vehicle": "全幅高清作品为主角，界面极致退后；统一比例裁切（aspect-ratio + object-cover）+ 分类筛选 + 真实全屏 Lightbox（含 EXIF 胶片/焦段/城市与键盘 Esc/←/→ 切换）",
+      "section_rhythm": [
+        "1. 极简暗房顶部栏 + 开篇精选代表作全幅展墙（极少文案、作品占绝对主体）",
+        "2. 作品分类筛选条（全部 / 街景 / 夜色 / 人文 / 建筑，点击即时过滤并更新计数）",
+        "3. 交错画册网格（严格 aspect-ratio 裁切不变形，悬停仅微幅 1.02 缩放，底部极简等宽编号/胶片型号）",
+        "4. 全屏 Lightbox 大图模态（高清原图展示、拍摄参数 EXIF、上一张/下一张与键盘 Esc 关闭）",
+        "5. 摄影师简述与约拍/展览联系收口（克制两栏，零营销废话）"
+      ],
+      "anti_patterns": [
+        "严禁让大段文案、厚圆角卡片或彩色渐变抢夺照片色彩",
+        "严禁点击作品无法打开真正全屏 Lightbox 大图，或图片拉伸变形",
+        "严禁使用暗黑紫蓝霓虹光球、卡片套卡片或 01/02/03 模板编号卡",
+        "严禁图下放冗长解释段落或海外未本地化图床外链"
+      ]
+    },
+    {
+      "id": "bakery-pastry",
+      "name_zh": "手工烘焙 / 面包甜品坊",
+      "name_en": "Artisan Bakery & Pastry Shop",
+      "source_category": "Bakery/Cafe",
+      "site_kind": "place",
+      "blueprint": "local-shop",
+      "archetype": "Botanical / Craft Commerce（自然手作与消费品牌）",
+      "diversity_group": "wheat-caramel-light",
+      "mode": "light",
+      "keywords_zh": ["面包店", "烘焙", "甜品", "蛋糕", "司康", "可颂", "酸种面包", "西点", "烘培坊", "私房甜品"],
+      "keywords_en": ["bakery", "pastry", "bread", "sourdough", "cake", "croissant", "dessert", "patisserie"],
+      "palette": {
+        "--bg": "#F8F4EC",
+        "--surface": "#FFFFFF",
+        "--elevated": "#EFE8DA",
+        "--fg": "#241A14",
+        "--muted": "#5C4D43",
+        "--faint": "#75655A",
+        "--accent": "#9A4B26",
+        "--on-accent": "#FFFFFF",
+        "--border": "rgba(36, 26, 20, 0.12)"
+      },
+      "font_preset": "craft-humanist",
+      "visual_vehicle": "酥皮与切面微距实景摄影 + 出炉时刻表 + 预订自提表单",
+      "section_rhythm": [
+        "1. 晨间出炉实景主图 Hero + 当日主打品类与预订按钮",
+        "2. 每日出炉时刻表（时间轴/列表，非三栏卡片）",
+        "3. 招牌面包与蛋糕画廊（统一比例实拍 + 原料与价格）",
+        "4. 门店自提指引 + 团购/蛋糕预订表单"
+      ],
+      "anti_patterns": [
+        "严禁暗黑科技风与廉价大红促销贴纸",
+        "严禁使用刺眼高饱和明黄背景（如 #FEF3C7）",
+        "严禁胡编真实手机号与详细门牌号"
+      ]
+    },
+    {
+      "id": "restaurant-bistro",
+      "name_zh": "独立餐厅 / 小酒馆 / 餐饮品牌",
+      "name_en": "Independent Restaurant & Bistro",
+      "source_category": "Restaurant/Food Service",
+      "site_kind": "place",
+      "blueprint": "local-shop",
+      "archetype": "Museum Monograph（美术馆画册叙事 · 餐桌编辑版）",
+      "diversity_group": "chalk-burgundy-light",
+      "mode": "light",
+      "keywords_zh": ["餐厅", "小酒馆", "餐馆", "私房菜", "日料", "拉面", "火锅", "西餐", "菜单", "订座", "堂食", "美食"],
+      "keywords_en": ["restaurant", "bistro", "dining", "menu", "food", "chef", "reservation", "wine bar"],
+      "palette": {
+        "--bg": "#F6F4EF",
+        "--surface": "#FFFFFF",
+        "--elevated": "#ECE8DF",
+        "--fg": "#181715",
+        "--muted": "#524E47",
+        "--faint": "#6E6960",
+        "--accent": "#7F1D1D",
+        "--on-accent": "#FFFFFF",
+        "--border": "rgba(24, 23, 21, 0.12)"
+      },
+      "font_preset": "editorial-serif",
+      "visual_vehicle": "餐桌实景与季节主菜摄影 + 排版优雅的文字菜单分栏 + 在线订座表单",
+      "section_rhythm": [
+        "1. 餐桌氛围大图 Hero + 菜系定位与立即订座 CTA",
+        "2. 季节菜单（双栏纸质菜单排版，无需每道菜硬塞卡片）",
+        "3. 主厨理念与空间掠影（非对称图文）",
+        "4. 营业时段、街区交通与在线订座表单"
+      ],
+      "anti_patterns": [
+        "严禁外卖软件式满屏红包弹窗与高亮红底",
+        "严禁虚构五星好评条与真实格式电话"
+      ]
+    },
+    {
+      "id": "personal-creator",
+      "name_zh": "个人主页 / 独立创作者 / 播客与文案自由职业",
+      "name_en": "Personal Website & Independent Creator",
+      "source_category": "Portfolio/Personal",
+      "site_kind": "service",
+      "blueprint": "personal-home",
+      "archetype": "Warm Editorial Atelier（暖纸编辑工坊 · 墨绿克制版）",
+      "diversity_group": "stone-spruce-light",
+      "mode": "light",
+      "keywords_zh": ["个人主页", "个人网站", "简历", "自由职业", "接单", "独立播客", "品牌文案", "撰稿人", "独立咨询", "创作者", "个人名片", "博客"],
+      "keywords_en": ["personal", "resume", "cv", "freelance", "writer", "copywriter", "podcaster", "creator", "consultant", "bio"],
+      "palette": {
+        "--bg": "#F7F6F2",
+        "--surface": "#FFFFFF",
+        "--elevated": "#ECEAE2",
+        "--fg": "#18191B",
+        "--muted": "#4B4E52",
+        "--faint": "#686C71",
+        "--accent": "#1D5C4B",
+        "--on-accent": "#FFFFFF",
+        "--border": "rgba(24, 25, 27, 0.10)"
+      },
+      "font_preset": "editorial-serif",
+      "visual_vehicle": "克制的编辑排版 + 精选代表作/播客节目试听卡片 + 可一键复制的联系方式与合作说明",
+      "section_rhythm": [
+        "1. 左对齐编辑风首屏（身份定位 + 擅长领域硬事实 + 联系合作/看代表作主按钮）",
+        "2. 代表作与节目精选（非对称列表或案例卡片，带角色/成果/链接，非空洞标题）",
+        "3. 服务范围与合作流程（清晰交付边界，2-3 项实话说明）",
+        "4. 关于我（行长 ≤36em 舒适中文长文段）",
+        "5. 约稿/合作联系区（一键复制邮箱 + 真实可提交的简短合作表单）"
+      ],
+      "anti_patterns": [
+        "严禁无脑套用暖奶油+陶土红（本案采用墨绿 #1D5C4B 与浅石纸底区分）",
+        "严禁虚构「服务 100+ 500 强客户」假背书与假好评",
+        "严禁首屏塞满百分比技能进度条（如「写作 95%」）"
+      ]
+    },
+    {
+      "id": "desktop-software",
+      "name_zh": "桌面效率软件 / Mac 工具 / 消费级应用官网",
+      "name_en": "Desktop App & Consumer Software Landing",
+      "source_category": "Micro SaaS",
+      "site_kind": "software",
+      "blueprint": "product-landing",
+      "archetype": "Swiss Precision Grid（瑞士网格工程 · 信号橙亮色版）",
+      "diversity_group": "studio-orange-light",
+      "mode": "light",
+      "keywords_zh": ["截图", "美化", "小工具", "Mac", "桌面软件", "客户端", "效率工具", "软件官网", "App官网", "下载", "净框", "录屏", "插件", "工具软件"],
+      "keywords_en": ["mac", "desktop", "app", "screenshot", "utility app", "download", "micro saas", "indie app", "software", "landing page"],
+      "palette": {
+        "--bg": "#F7F7F5",
+        "--surface": "#FFFFFF",
+        "--elevated": "#ECECE8",
+        "--fg": "#111113",
+        "--muted": "#505058",
+        "--faint": "#6D6D76",
+        "--accent": "#C2410C",
+        "--on-accent": "#FFFFFF",
+        "--border": "rgba(17, 17, 19, 0.11)"
+      },
+      "font_preset": "swiss-precision",
+      "visual_vehicle": "首屏必须有真实可见的 macOS 窗口/产品界面外壳或可拖动/可切换的实时效果演示（如截图前后美化切换），严禁只用文字卖软件",
+      "section_rhythm": [
+        "1. 清晰品类 H1 + 1 个硬事实（如适用系统/体积）+ 下载主按钮 + 真实 macOS 软件交互视窗",
+        "2. 可交互核心演示屏（切换背景/阴影/圆角/标注预设，现场看见软件效果）",
+        "3. 关键能力非对称拆解（左文右实景片段 / 快捷键对照，打破三栏卡片墙）",
+        "4. 系统要求与版本对比（等宽数字对齐，简洁透明）",
+        "5. 常见问题 FAQ 手风琴 + 干净下载收口"
+      ],
+      "anti_patterns": [
+        "严禁只写文字口号却不见产品界面本身",
+        "严禁首屏后连续两屏退化为「小标题 + 三栏等宽图标卡」",
+        "严禁使用紫蓝赛博渐变、模糊光球或塑料高光渐变按钮"
+      ]
+    },
+    {
+      "id": "podcast-audio",
+      "name_zh": "播客剪辑 / 音频与内容创作工具",
+      "name_en": "Podcast & Audio Creation Tool",
+      "source_category": "Podcast Platform",
+      "site_kind": "software",
+      "blueprint": "product-landing",
+      "archetype": "Warm Editorial Atelier（暖纸编辑工坊 · 播音朱砂版）",
+      "diversity_group": "stone-vermilion-light",
+      "mode": "light",
+      "keywords_zh": ["播客", "音频", "剪辑", "转录", "波形", "人声降噪", "说话人分离", "时间戳", "配音", "声刻", "录音"],
+      "keywords_en": ["podcast", "audio", "transcript", "waveform", "voice", "studio", "editing"],
+      "palette": {
+        "--bg": "#F6F5F1",
+        "--surface": "#FFFFFF",
+        "--elevated": "#EBE9E2",
+        "--fg": "#161618",
+        "--muted": "#4F4E4A",
+        "--faint": "#6E6C66",
+        "--accent": "#B9381E",
+        "--on-accent": "#FFFFFF",
+        "--border": "rgba(22, 22, 24, 0.11)"
+      },
+      "font_preset": "editorial-serif",
+      "visual_vehicle": "真实多轨波形 + 逐字稿同步高亮的产品交互视窗（可点击播放/切换降噪/删词体验）",
+      "section_rhythm": [
+        "1. 左对齐编辑风 Hero + 右侧可交互多轨波形与文本同步剪辑窗口",
+        "2. 工作流实景切换（降噪 / 说话人分离 / 章节导出 Tab 演示）",
+        "3. 适用创作者场景与格式支持参数表",
+        "4. 方案价格与 FAQ 收口"
+      ],
+      "anti_patterns": [
+        "严禁空洞「赋能音频革命」口号与假造 99.99% 好评",
+        "严禁连续两段三栏图标文字卡片墙"
+      ]
+    },
+    {
+      "id": "offline-workshop",
+      "name_zh": "线下工作坊 / 沙龙 / 摄影与兴趣活动报名",
+      "name_en": "Offline Workshop & Local Event Registration",
+      "source_category": "Event Management",
+      "site_kind": "event",
+      "blueprint": "event-signup",
+      "archetype": "Museum Monograph（美术馆画册叙事 · 钴蓝纪实版）",
+      "diversity_group": "gallery-cobalt-light",
+      "mode": "light",
+      "keywords_zh": ["工作坊", "报名", "活动", "线下", "周末", "胡同", "手机摄影", "沙龙", "读书会", "限15人", "体验课", "招募", "讲座", "市集"],
+      "keywords_en": ["workshop", "event", "meetup", "registration", "signup", "class", "seminar", "tickets", "offline"],
+      "palette": {
+        "--bg": "#F5F4F0",
+        "--surface": "#FFFFFF",
+        "--elevated": "#E9E7E0",
+        "--fg": "#151618",
+        "--muted": "#4D4F54",
+        "--faint": "#6A6D73",
+        "--accent": "#1E40AF",
+        "--on-accent": "#FFFFFF",
+        "--border": "rgba(21, 22, 24, 0.12)"
+      },
+      "font_preset": "craft-humanist",
+      "visual_vehicle": "真实主题摄影氛围图（如胡同光影/街拍现场）+ 单一数据源日期地点名额条 + 清晰时间议程 + 真实可提交报名表单",
+      "section_rhythm": [
+        "1. 活动主图 Hero + 清晰标题 + 单一事实条（日期/城市街区/限额人数/费用）+ 立即报名按钮",
+        "2. 本次工作坊拍什么/学什么（实景样片 + 具体收获）",
+        "3. 半日/全日时间轴议程 + 带队讲师简介",
+        "4. 常见问题（器材/退款/天气预案）",
+        "5. 在线报名表单（姓名/微信号或邮箱/场次选择 + 实时校验 + 报名回执卡片）"
+      ],
+      "anti_patterns": [
+        "严禁 Hero、议程与页脚中的日期、地点或限额人数互相矛盾",
+        "严禁闪烁倒计时与廉价「最后 1 个名额」焦虑弹窗",
+        "严禁假表单（点了报名无验证或无明确成功回执）"
+      ]
+    },
+    {
+      "id": "everyday-calculator",
+      "name_zh": "房贷 / 理财 / 日常轻交互计算器工具",
+      "name_en": "Everyday Calculator & Interactive Utility",
+      "source_category": "Calculator & Unit Converter",
+      "site_kind": "utility",
+      "blueprint": "interactive-utility",
+      "archetype": "Tactile Paper Utility（温润纸感效率工具 · 高对比清晰蓝）",
+      "diversity_group": "paper-trustblue-light",
+      "mode": "light",
+      "keywords_zh": ["计算器", "房贷", "提前还款", "划算", "爸妈", "税费", "汇率", "换算", "复利", "养老金", "月供", "利息", "工具页", "在线计算"],
+      "keywords_en": ["calculator", "mortgage", "converter", "loan", "interest", "utility", "tool", "planner", "estimator"],
+      "palette": {
+        "--bg": "#F5F7FA",
+        "--surface": "#FFFFFF",
+        "--elevated": "#E9EEF5",
+        "--fg": "#111827",
+        "--muted": "#4B5563",
+        "--faint": "#5B6678",
+        "--accent": "#1D4ED8",
+        "--on-accent": "#FFFFFF",
+        "--border": "rgba(17, 24, 39, 0.14)"
+      },
+      "font_preset": "tactile-utility",
+      "visual_vehicle": "首屏 100% 直达计算器本体（左侧大字输入框 + 一键填入示例，右侧直观大字结论卡片与等宽数字对照表），长辈友好高对比",
+      "section_rhythm": [
+        "1. 极简单行页头（工具名 + 一句话说明，无营销横幅）",
+        "2. 首屏双栏主工作区（左：清晰大字输入与「一键填入常见房贷示例」按钮；右：一眼看懂的大字结论——省了多少利息、缩短多久、是否划算）",
+        "3. 方案对比明细表（等额本息 vs 等额本金 / 缩年限 vs 减月供，全 tabular-nums 右对齐 + 一键复制结果）",
+        "4. 简明口径与常见问题折叠区"
+      ],
+      "anti_patterns": [
+        "严禁首屏铺满营销口号把计算器本体挤到折叠线以下",
+        "严禁出现 NaN / Infinity / 负数崩溃（空值、0、超限必须温柔提示并兜底）",
+        "严禁小字灰字（面向大众/长辈工具正文 ≥17px，对比度 ≥7:1 更佳，移动端输入 ≥16px 防放大）"
+      ]
+    },
+    {
+      "id": "developer-tool",
+      "name_zh": "开发者工具 / 开源项目 / API 文档主页",
+      "name_en": "Developer Tool, SDK & Open Source",
+      "source_category": "Developer Tool / IDE",
+      "site_kind": "software",
+      "blueprint": "product-landing",
+      "archetype": "Swiss Precision Grid（瑞士网格工程 · 暗黑终端版）",
+      "diversity_group": "obsidian-cyan-dark",
+      "mode": "dark",
+      "keywords_zh": ["开源", "开发者", "SDK", "API", "CLI", "终端", "框架", "代码", "文档", "编译器", "数据库", "工程"],
+      "keywords_en": ["developer", "cli", "sdk", "api", "open source", "github", "framework", "devtools", "terminal", "ide"],
+      "palette": {
+        "--bg": "#101114",
+        "--surface": "#17191E",
+        "--elevated": "#21242C",
+        "--fg": "#F3F4F6",
+        "--muted": "#A1A6B2",
+        "--faint": "#7D8391",
+        "--accent": "#38BDF8",
+        "--on-accent": "#0B1116",
+        "--border": "rgba(243, 244, 246, 0.11)"
+      },
+      "font_preset": "swiss-precision",
+      "visual_vehicle": "显性 1px 瑞士细线栅格 + 可一键复制命令的真实终端/代码对照窗 + 实测性能基准表",
+      "section_rhythm": [
+        "1. 紧凑单行导航 + 左文右真实终端/代码示例首屏（含一键复制安装命令）",
+        "2. 核心能力代码与运行效果切换面板",
+        "3. 结构化架构图（oc-diagram 或清晰几何 SVG）与基准数据对比表",
+        "4. 快速上手三步与文档入口页脚"
+      ],
+      "anti_patterns": [
+        "严禁紫蓝霓虹光球与无意义 3D 漂浮球体",
+        "严禁深色 Tooltip 反白刺眼"
+      ]
+    },
+    {
+      "id": "data-dashboard",
+      "name_zh": "实时数据看板 / 金融量化 / 算力监控工作台",
+      "name_en": "Real-time Dashboard & Technical Instrument",
+      "source_category": "Financial Dashboard",
+      "site_kind": "utility",
+      "blueprint": "interactive-utility",
+      "archetype": "Obsidian Instrument Panel（黑曜石精密仪表）",
+      "diversity_group": "obsidian-emerald-dark",
+      "mode": "dark",
+      "keywords_zh": ["看板", "仪表盘", "监控", "量化", "显存", "KV-Cache", "GPU", "带宽", "推理", "运维", "金融", "行情", "数据分析"],
+      "keywords_en": ["dashboard", "analytics", "monitoring", "telemetry", "kv-cache", "gpu", "benchmark", "quant", "trading", "metrics"],
+      "palette": {
+        "--bg": "#121418",
+        "--surface": "#191C22",
+        "--elevated": "#232730",
+        "--fg": "#F2F4F7",
+        "--muted": "#A4AAB6",
+        "--faint": "#808794",
+        "--accent": "#34D399",
+        "--on-accent": "#071A12",
+        "--border": "rgba(242, 244, 247, 0.10)"
+      },
+      "font_preset": "instrument-mono",
+      "visual_vehicle": "四阶炭墨景深仪表界面 + 顶部 ≤4 项核心 KPI + 实时联动参数控制与等宽数据表",
+      "section_rhythm": [
+        "1. 紧凑顶栏（状态/预设切换/重置）",
+        "2. 顶部核心指标条（≤4 项，全等宽 tabular-nums）",
+        "3. 主交互工作区（左控右可视化图表/显存分布条）",
+        "4. 型号/方案明细对照表"
+      ],
+      "anti_patterns": [
+        "严禁所有面板挤在同一黑底色阶拉不开层次",
+        "严禁深色模式下出现纯白刺眼 Tooltip 或未对齐比例数字"
+      ]
+    },
+    {
+      "id": "team-utility",
+      "name_zh": "团队协作 / 选题投票板 / 表单预约系统",
+      "name_en": "Team Collaboration & Voting Web App",
+      "source_category": "Remote Work/Collaboration Tool",
+      "site_kind": "utility",
+      "blueprint": "interactive-utility",
+      "archetype": "Tactile Paper Utility（温润纸感效率工具 · 松石青）",
+      "diversity_group": "paper-teal-light",
+      "mode": "light",
+      "keywords_zh": ["投票板", "选题", "协作", "团队", "看板", "预约系统", "排班", "收集表", "反馈墙", "投票", "全栈"],
+      "keywords_en": ["voting", "board", "collaboration", "team", "feedback", "poll", "booking", "scheduler", "kanban"],
+      "palette": {
+        "--bg": "#F6F7F9",
+        "--surface": "#FFFFFF",
+        "--elevated": "#EAECEF",
+        "--fg": "#181A1F",
+        "--muted": "#515663",
+        "--faint": "#636977",
+        "--accent": "#0F766E",
+        "--on-accent": "#FFFFFF",
+        "--border": "rgba(24, 26, 31, 0.12)"
+      },
+      "font_preset": "tactile-utility",
+      "visual_vehicle": "首屏直达实时列表/投票板 + 清晰筛选/排序条 + 新增表单 + 完整空态/加载/错误反馈",
+      "section_rhythm": [
+        "1. 简洁顶栏（项目名 + 实时同步状态点 + 新增提案主按钮）",
+        "2. 分类筛选、状态标签与排序工具条",
+        "3. 主列表/卡片工作区（即时投票计数、乐观更新、等宽票数）",
+        "4. 空态与异常回退态清晰可恢复"
+      ],
+      "anti_patterns": [
+        "严禁把真实协作工具包装成三屏营销落地页",
+        "严禁缺乏空态、提交中态与网络错误提示"
+      ]
+    },
+    {
+      "id": "b2b-saas",
+      "name_zh": "企业级 B2B SaaS / 云服务平台",
+      "name_en": "B2B SaaS & Cloud Platform",
+      "source_category": "SaaS (General)",
+      "site_kind": "software",
+      "blueprint": "product-landing",
+      "archetype": "Swiss Precision Grid（瑞士网格工程 · 工程钴蓝）",
+      "diversity_group": "coolpaper-cobalt-light",
+      "mode": "light",
+      "keywords_zh": ["SaaS", "企业服务", "B2B", "云平台", "CRM", "ERP", "协同办公", "工作流", "自动化", "管理系统"],
+      "keywords_en": ["saas", "b2b", "enterprise", "cloud", "workflow", "crm", "platform", "automation"],
+      "palette": {
+        "--bg": "#F8FAFC",
+        "--surface": "#FFFFFF",
+        "--elevated": "#EEF2F7",
+        "--fg": "#0F172A",
+        "--muted": "#475569",
+        "--faint": "#5B6678",
+        "--accent": "#1D4ED8",
+        "--on-accent": "#FFFFFF",
+        "--border": "rgba(15, 23, 42, 0.10)"
+      },
+      "font_preset": "swiss-precision",
+      "visual_vehicle": "真实业务界面窗口 + 模块化流程架构图 + 清晰版本规格表",
+      "section_rhythm": [
+        "1. 左文右真实产品界面的高清晰度首屏",
+        "2. 核心业务流交互切换（3 个关键场景，非静态图标卡）",
+        "3. 集成生态与安全合规参数矩阵",
+        "4. 透明版本定价 + 预约演示表单"
+      ],
+      "anti_patterns": [
+        "严禁通用紫蓝霓虹渐变与虚假「10,000+ 头部企业信赖」",
+        "严禁连续两段三栏文字卡片"
+      ]
+    },
+    {
+      "id": "architecture-studio",
+      "name_zh": "建筑 / 室内空间 / 工业设计工作室",
+      "name_en": "Architecture, Interior & Design Studio",
+      "source_category": "Architecture / Interior",
+      "site_kind": "portfolio",
+      "blueprint": "portfolio-showcase",
+      "archetype": "Museum Monograph（美术馆画册叙事 · 极简水泥白）",
+      "diversity_group": "concrete-bronze-light",
+      "mode": "light",
+      "keywords_zh": ["建筑", "室内设计", "空间设计", "设计工作室", "品牌设计", "平面设计", "工业设计", "家具设计", "家装"],
+      "keywords_en": ["architecture", "interior", "studio", "industrial design", "spatial", "branding", "graphic design"],
+      "palette": {
+        "--bg": "#F5F5F3",
+        "--surface": "#FFFFFF",
+        "--elevated": "#EAEAE5",
+        "--fg": "#141414",
+        "--muted": "#52524E",
+        "--faint": "#70706B",
+        "--accent": "#8C5A2B",
+        "--on-accent": "#FFFFFF",
+        "--border": "rgba(20, 20, 20, 0.11)"
+      },
+      "font_preset": "gallery-minimal",
+      "visual_vehicle": "0-4px 锐利直角裁切空间/作品大图 + 7:5 / 5:7 交错画册网格 + 全屏项目图集 Lightbox",
+      "section_rhythm": [
+        "1. 极简导航 + 标志性建筑/空间全幅主图与项目编号",
+        "2. 分类筛选（住宅 / 商业空间 / 展陈 / 家具）+ 交错比例作品索引",
+        "3. 全屏大图浏览模态与项目年份/面积/地点参数",
+        "4. 工作室理念与委托咨询表单"
+      ],
+      "anti_patterns": [
+        "严禁厚重 rounded-2xl 枕头圆角破坏建筑锐利线条",
+        "严禁花哨渐变或无作品图的空谈简介"
+      ]
+    },
+    {
+      "id": "boutique-hotel",
+      "name_zh": "精品民宿 / 山野酒店 / 旅居空间",
+      "name_en": "Boutique Hotel & Guesthouse",
+      "source_category": "Hotel/Hospitality",
+      "site_kind": "place",
+      "blueprint": "local-shop",
+      "archetype": "Museum Monograph（美术馆画册叙事 · 石灰岩苔绿版）",
+      "diversity_group": "limestone-moss-light",
+      "mode": "light",
+      "keywords_zh": ["民宿", "酒店", "旅居", "客栈", "度假", "山居", "房型", "入住", "预订房间", "露营地"],
+      "keywords_en": ["hotel", "guesthouse", "bnb", "hospitality", "resort", "stay", "rooms", "retreat"],
+      "palette": {
+        "--bg": "#F4F3EF",
+        "--surface": "#FFFFFF",
+        "--elevated": "#E7E5DD",
+        "--fg": "#1B201E",
+        "--muted": "#4E5552",
+        "--faint": "#626966",
+        "--accent": "#3B5946",
+        "--on-accent": "#FFFFFF",
+        "--border": "rgba(27, 32, 30, 0.11)"
+      },
+      "font_preset": "editorial-serif",
+      "visual_vehicle": "建筑外景与客房自然光实景摄影 + 房型面积/床型/价格明晰矩阵 + 入住意向预约",
+      "section_rhythm": [
+        "1. 全幅风景与建筑 Hero + 所在地与房型总数硬事实 + 预订查询按钮",
+        "2. 房型陈列（实景图 + 面积/入住人数/每晚参考价，可切换房型）",
+        "3. 餐食、周边路线与四季风景画册",
+        "4. 抵达交通指引与入住预订表单"
+      ],
+      "anti_patterns": [
+        "严禁暗黑夜店风或复杂弹窗",
+        "严禁未提供时胡编详细经纬度、门牌号与手机号"
+      ]
+    },
+    {
+      "id": "florist-plant",
+      "name_zh": "花店 / 绿植买手店 / 自然手作",
+      "name_en": "Florist & Botanical Shop",
+      "source_category": "Florist/Plant Shop",
+      "site_kind": "place",
+      "blueprint": "local-shop",
+      "archetype": "Botanical / Craft Commerce（自然手作与消费品牌）",
+      "diversity_group": "sage-pine-light",
+      "mode": "light",
+      "keywords_zh": ["花店", "鲜花", "花艺", "绿植", "盆栽", "园艺", "手作", "陶艺", "香薰", "植物"],
+      "keywords_en": ["florist", "flower", "plant", "botanical", "ceramics", "pottery", "craft", "garden"],
+      "palette": {
+        "--bg": "#F3F6F2",
+        "--surface": "#FFFFFF",
+        "--elevated": "#E4EBE2",
+        "--fg": "#16241B",
+        "--muted": "#47594D",
+        "--faint": "#637569",
+        "--accent": "#25603B",
+        "--on-accent": "#FFFFFF",
+        "--border": "rgba(22, 36, 27, 0.11)"
+      },
+      "font_preset": "craft-humanist",
+      "visual_vehicle": "季节花束与植物叶片自然光实拍 + 当季花材清单 + 定制花礼预约",
+      "section_rhythm": [
+        "1. 季节花艺大图 Hero + 花店定位与定制预约 CTA",
+        "2. 本周当季花束与绿植陈列（统一裁切实拍 + 尺寸与价格）",
+        "3. 养护小贴士 / 沙龙花艺体验",
+        "4. 门店自提与花礼定制表单"
+      ],
+      "anti_patterns": [
+        "严禁暗黑科技风与廉价粉紫渐变",
+        "严禁无实景图仅用花朵 emoji 充数"
+      ]
+    },
+    {
+      "id": "medical-clinic",
+      "name_zh": "诊所 / 齿科 / 健康医疗服务",
+      "name_en": "Medical, Dental & Wellness Clinic",
+      "source_category": "Medical Clinic",
+      "site_kind": "service",
+      "blueprint": "local-shop",
+      "archetype": "Tactile Paper Utility（温润纸感 · 医疗洁净青）",
+      "diversity_group": "clinical-teal-light",
+      "mode": "light",
+      "keywords_zh": ["诊所", "牙科", "齿科", "中医馆", "宠物医院", "体检", "理疗", "康复", "医疗", "心理咨询"],
+      "keywords_en": ["clinic", "dental", "medical", "doctor", "vet", "therapy", "health", "healthcare"],
+      "palette": {
+        "--bg": "#F4F8F8",
+        "--surface": "#FFFFFF",
+        "--elevated": "#E4EFEF",
+        "--fg": "#10282C",
+        "--muted": "#435D61",
+        "--faint": "#536C70",
+        "--accent": "#0E7490",
+        "--on-accent": "#FFFFFF",
+        "--border": "rgba(16, 40, 44, 0.12)"
+      },
+      "font_preset": "tactile-utility",
+      "visual_vehicle": "明亮洁净的诊疗空间与专业团队实景 + 清晰科室项目与透明流程 + 初诊预约表",
+      "section_rhythm": [
+        "1. 温和明亮首屏（清晰诊疗范围 + 预约初诊按钮 + 门诊时段）",
+        "2. 核心诊疗项目与服务流程",
+        "3. 医生/咨询师资质介绍与真实环境",
+        "4. 初诊预约表单与交通指引"
+      ],
+      "anti_patterns": [
+        "严禁暗黑主题、高饱和焦虑红或 AI 紫蓝渐变",
+        "严禁编造虚构行医执照号、手机号或夸张疗效承诺"
+      ]
+    },
+    {
+      "id": "legal-consulting",
+      "name_zh": "律师事务所 / 财税与管理咨询",
+      "name_en": "Legal & Professional Advisory",
+      "source_category": "Legal Services",
+      "site_kind": "service",
+      "blueprint": "personal-home",
+      "archetype": "Swiss Precision Grid（瑞士网格工程 · 典雅藏青版）",
+      "diversity_group": "parchment-navy-light",
+      "mode": "light",
+      "keywords_zh": ["律师", "律所", "法务", "财税", "会计", "咨询", "顾问", "知识产权", "审计", "合规"],
+      "keywords_en": ["law", "legal", "attorney", "consulting", "advisory", "accounting", "tax", "compliance"],
+      "palette": {
+        "--bg": "#F6F7F9",
+        "--surface": "#FFFFFF",
+        "--elevated": "#E8ECF2",
+        "--fg": "#111C33",
+        "--muted": "#465169",
+        "--faint": "#636E85",
+        "--accent": "#1E3A8A",
+        "--on-accent": "#FFFFFF",
+        "--border": "rgba(17, 28, 51, 0.12)"
+      },
+      "font_preset": "editorial-serif",
+      "visual_vehicle": "克制权威的网格排版 + 业务领域结构化清单 + 真实代表案例框架 + 预约咨询表单",
+      "section_rhythm": [
+        "1. 庄重克制首屏（执业领域定位 + 预约咨询 CTA）",
+        "2. 核心执业领域矩阵（清晰边界与典型交付）",
+        "3. 合伙人/顾问背景与方法论",
+        "4. 保密咨询预约表单"
+      ],
+      "anti_patterns": [
+        "严禁俏皮卡通插画、霓虹渐变或虚假胜诉率统计"
+      ]
+    },
+    {
+      "id": "online-course",
+      "name_zh": "线上课程 / 实战训练营 / 知识付费专栏",
+      "name_en": "Online Course & Cohort Program",
+      "source_category": "Online Course/E-learning",
+      "site_kind": "event",
+      "blueprint": "event-signup",
+      "archetype": "Tactile Paper Utility（温润纸感 · 松石学习青）",
+      "diversity_group": "ivory-teal-light",
+      "mode": "light",
+      "keywords_zh": ["课程", "训练营", "网课", "教学", "学习", "公开课", "写作课", "编程课", "知识付费", "专栏", "辅导"],
+      "keywords_en": ["course", "cohort", "bootcamp", "learning", "education", "class", "curriculum", "academy"],
+      "palette": {
+        "--bg": "#F7F8FA",
+        "--surface": "#FFFFFF",
+        "--elevated": "#E9EEF2",
+        "--fg": "#151922",
+        "--muted": "#4C5361",
+        "--faint": "#676F7F",
+        "--accent": "#0F766E",
+        "--on-accent": "#FFFFFF",
+        "--border": "rgba(21, 25, 34, 0.11)"
+      },
+      "font_preset": "tactile-utility",
+      "visual_vehicle": "结构化可展开课程大纲 + 讲师与学员作品示例 + 清晰班期/费用报名表单",
+      "section_rhythm": [
+        "1. 清晰课程定位 Hero + 适合对象与开营时间硬事实 + 立即报名按钮",
+        "2. 可折叠周次/模块课程大纲（展现真实干货深度）",
+        "3. 讲师经历与课程实操产出展示",
+        "4. 班期费用、FAQ 与报名表单"
+      ],
+      "anti_patterns": [
+        "严禁「原价 9999 限时 9.9」闪烁倒计时焦虑营销",
+        "严禁全页开营时间与课时前后矛盾"
+      ]
+    },
+    {
+      "id": "physical-brand",
+      "name_zh": "独立消费品 / 器物 / 硬件产品官网",
+      "name_en": "Physical Product & Independent Brand",
+      "source_category": "E-commerce",
+      "site_kind": "product",
+      "blueprint": "product-landing",
+      "archetype": "Botanical / Craft Commerce（自然手作 · 靛蓝器物版）",
+      "diversity_group": "canvas-indigo-light",
+      "mode": "light",
+      "keywords_zh": ["品牌官网", "独立品牌", "器物", "家具", "皮具", "键盘", "耳机", "灯具", "单品", "新品发布", "周边", "文创", "商品"],
+      "keywords_en": ["product", "brand", "hardware", "furniture", "ecommerce", "goods", "object", "merch", "shop"],
+      "palette": {
+        "--bg": "#F7F5F0",
+        "--surface": "#FFFFFF",
+        "--elevated": "#ECE8DF",
+        "--fg": "#1A1917",
+        "--muted": "#52504A",
+        "--faint": "#6E6B64",
+        "--accent": "#2B4570",
+        "--on-accent": "#FFFFFF",
+        "--border": "rgba(26, 25, 23, 0.11)"
+      },
+      "font_preset": "craft-humanist",
+      "visual_vehicle": "大比例产品主图 + 材质/工艺特写 + 规格参数对照表（每屏换不同角度或使用场景图）",
+      "section_rhythm": [
+        "1. 产品大比例主图 Hero + 核心卖点与价格/购买按钮",
+        "2. 材质与工艺细节特写（图文交错）",
+        "3. 规格款式切换（切换款式同步切换预览图/参数）",
+        "4. 完整尺寸规格表与售后 FAQ"
+      ],
+      "anti_patterns": [
+        "严禁同一张产品图重复贴满整页，或用简陋 SVG 画实物商品",
+        "严禁把实物消费品做成暗黑赛博科技风"
+      ]
+    },
+    {
+      "id": "wellness-studio",
+      "name_zh": "瑜伽 / 普拉提 / 冥想与身心工作室",
+      "name_en": "Yoga, Pilates & Wellness Studio",
+      "source_category": "Beauty/Spa/Wellness Service",
+      "site_kind": "place",
+      "blueprint": "local-shop",
+      "archetype": "Botanical / Craft Commerce（自然手作 · 桉树松绿版）",
+      "diversity_group": "sand-eucalyptus-light",
+      "mode": "light",
+      "keywords_zh": ["瑜伽", "普拉提", "健身", "冥想", "疗愈", "SPA", "身心", "体态", "运动工作室", "私教"],
+      "keywords_en": ["yoga", "pilates", "wellness", "spa", "fitness", "meditation", "mindfulness", "studio"],
+      "palette": {
+        "--bg": "#F6F5F0",
+        "--surface": "#FFFFFF",
+        "--elevated": "#EAE8DF",
+        "--fg": "#1E241E",
+        "--muted": "#505A50",
+        "--faint": "#5F695F",
+        "--accent": "#2F6B57",
+        "--on-accent": "#FFFFFF",
+        "--border": "rgba(30, 36, 30, 0.11)"
+      },
+      "font_preset": "craft-humanist",
+      "visual_vehicle": "自然采光练习空间实景图 + 清晰周课表筛选 + 体验课预约表单",
+      "section_rhythm": [
+        "1. 柔和自然光空间 Hero + 课程方向与预约体验课 CTA",
+        "2. 每周课程表（支持按日期/难度筛选）",
+        "3. 导师简介与小班空间细节",
+        "4. 到店指引与体验课预约表单"
+      ],
+      "anti_patterns": [
+        "严禁高饱和粉紫渐变与闪烁广告弹窗",
+        "严禁暗黑科技风"
+      ]
+    },
+    {
+      "id": "ai-knowledge-tool",
+      "name_zh": "AI 产品 / 知识库 / 研究报告发布站",
+      "name_en": "AI Product & Research Publication",
+      "source_category": "AI/Chatbot Platform",
+      "site_kind": "software",
+      "blueprint": "product-landing",
+      "archetype": "Warm Editorial Atelier（暖纸编辑工坊 · 深松青版）",
+      "diversity_group": "chalk-spruce-light",
+      "mode": "light",
+      "keywords_zh": ["AI", "人工智能", "大模型", "知识库", "研究报告", "笔记", "智能助手", "Agent", "文档", "检索"],
+      "keywords_en": ["ai", "llm", "agent", "knowledge", "research", "notes", "assistant", "writing", "docs"],
+      "palette": {
+        "--bg": "#F9F8F5",
+        "--surface": "#FFFFFF",
+        "--elevated": "#EFECE4",
+        "--fg": "#18181B",
+        "--muted": "#4B4A46",
+        "--faint": "#6B6963",
+        "--accent": "#1B5E4A",
+        "--on-accent": "#FFFFFF",
+        "--border": "rgba(24, 24, 27, 0.10)"
+      },
+      "font_preset": "editorial-serif",
+      "visual_vehicle": "真实可交互问答/检索/编辑界面视窗 + 清晰工作流示例，拒绝抽象 3D 脑神经图与紫色发光球",
+      "section_rhythm": [
+        "1. 纸感编辑风首屏 + 可真实交互的小型演示面板",
+        "2. 真实输入→输出案例对照（非空洞口号）",
+        "3. 隐私、性能与支持格式参数表",
+        "4. 克制上手 CTA 与页脚"
+      ],
+      "anti_patterns": [
+        "严禁紫蓝赛博霓虹、发光模糊光球、大标题渐变字与「下一代 AI 革命」空话",
+        "严禁盲目套用暖奶油+陶土红默认盘"
+      ]
+    },
+    {
+      "id": "tech-conference",
+      "name_zh": "技术峰会 / 行业大会 / 论坛发布页",
+      "name_en": "Tech Conference & Industry Summit",
+      "source_category": "Conference / Symposium Landing Page",
+      "site_kind": "event",
+      "blueprint": "event-signup",
+      "archetype": "Swiss Precision Grid（瑞士网格工程 · 国际朱红版）",
+      "diversity_group": "swiss-vermilion-light",
+      "mode": "light",
+      "keywords_zh": ["峰会", "大会", "论坛", "发布会", "年会", "演讲", "议程", "门票", "技术大会", "黑客松"],
+      "keywords_en": ["conference", "summit", "symposium", "hackathon", "keynote", "agenda", "speakers"],
+      "palette": {
+        "--bg": "#F6F7F8",
+        "--surface": "#FFFFFF",
+        "--elevated": "#EAECEF",
+        "--fg": "#0F172A",
+        "--muted": "#475569",
+        "--faint": "#5A6576",
+        "--accent": "#C83219",
+        "--on-accent": "#FFFFFF",
+        "--border": "rgba(15, 23, 42, 0.12)"
+      },
+      "font_preset": "swiss-precision",
+      "visual_vehicle": "高冲击力瑞士网格大字报首屏 + 可按分论坛/日期切换的日程表 + 嘉宾矩阵 + 票务报名表单",
+      "section_rhythm": [
+        "1. 瑞士网格大标题 Hero + 日期/城市/主会场单一事实条 + 购票/报名 CTA",
+        "2. 可按日程/专题筛选的结构化议程表",
+        "3. 演讲嘉宾名录（真实风格占位，绝不编造虚假大厂头衔）",
+        "4. 票种对比与在线报名表单"
+      ],
+      "anti_patterns": [
+        "严禁议程表与 Hero 日期地点打架",
+        "严禁堆砌发光科幻粒子拖慢首屏"
+      ]
+    },
+    {
+      "id": "indie-game",
+      "name_zh": "独立游戏 / 互动娱乐发布页",
+      "name_en": "Indie Game & Interactive World",
+      "source_category": "Gaming",
+      "site_kind": "software",
+      "blueprint": "product-landing",
+      "archetype": "Obsidian Instrument Panel（深色舞台 · 琥珀火光版）",
+      "diversity_group": "stage-amber-dark",
+      "mode": "dark",
+      "keywords_zh": ["游戏", "独立游戏", "Steam", "试玩", "愿望单", "像素风", "RPG", "桌游", "互动叙事"],
+      "keywords_en": ["game", "gaming", "indie game", "steam", "wishlist", "rpg", "esports"],
+      "palette": {
+        "--bg": "#0D0F14",
+        "--surface": "#161922",
+        "--elevated": "#202432",
+        "--fg": "#F4F5F7",
+        "--muted": "#A6ABB8",
+        "--faint": "#808696",
+        "--accent": "#F59E0B",
+        "--on-accent": "#111318",
+        "--border": "rgba(244, 245, 247, 0.12)"
+      },
+      "font_preset": "swiss-precision",
+      "visual_vehicle": "全幅游戏世界观主视觉 + 实机画面画廊（支持 Lightbox）+ 核心玩法拆解 + 发售状态/愿望单 CTA",
+      "section_rhythm": [
+        "1. 全幅世界观主视觉 Hero + 游戏名与类型 H1 + 发售状态硬事实 + 主 CTA",
+        "2. 核心玩法与实机截图长廊",
+        "3. 角色/系统介绍与平台支持规格",
+        "4. FAQ 与收口 CTA"
+      ],
+      "anti_patterns": [
+        "严禁用抽象粒子代替游戏世界观画面",
+        "严禁编造未确认的具体发售日期"
+      ]
+    }
+  ]
+}

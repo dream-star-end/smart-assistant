@@ -1,0 +1,78 @@
+{
+  "version": "1.0.0",
+  "policy": "国内零墙外白屏铁律：严禁 fonts.googleapis.com / fonts.gstatic.com / use.typekit.net 外链；严禁 font-synthesis-weight: none（防止系统中文粗体发虚塌陷）。西文字体置于 fallback 链最前，汉字自然穿透到全平台中文栈。",
+  "presets": {
+    "editorial-serif": {
+      "name": "出版衬线 × 现代无衬线（中文杂志/品牌叙事）",
+      "display_stack": "Georgia, \"Songti SC\", \"STSong\", \"Noto Serif SC\", \"Source Han Serif SC\", \"SimSun\", serif",
+      "body_stack": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"HarmonyOS Sans SC\", \"MiSans\", \"Microsoft YaHei\", \"Noto Sans SC\", system-ui, sans-serif",
+      "mono_stack": "\"SF Mono\", \"JetBrains Mono\", ui-monospace, Menlo, Consolas, monospace",
+      "body_size_px": "17px",
+      "line_height": "1.75",
+      "measure": "36em",
+      "display_tracking": "-0.015em",
+      "optional_selfhost": "按需通过本地 @fontsource/newsreader 或 pyftsubset 子集化霞鹜文楷/思源宋体（单文件 ≤200KB 落盘 public/fonts/）",
+      "best_for": ["个人主页", "播客/写作", "独立消费品牌", "手冲咖啡/茶饮", "出版/咨询"]
+    },
+    "craft-humanist": {
+      "name": "人文无衬线 × 温润衬线点缀（实体门店/手作/生活方式）",
+      "display_stack": "\"Hiragino Sans GB\", \"PingFang SC\", \"Songti SC\", \"Noto Serif SC\", Georgia, serif",
+      "body_stack": "-apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Hiragino Sans GB\", \"HarmonyOS Sans SC\", \"MiSans\", \"Microsoft YaHei\", \"Noto Sans SC\", system-ui, sans-serif",
+      "mono_stack": "\"SF Mono\", ui-monospace, Menlo, Consolas, monospace",
+      "body_size_px": "16px",
+      "line_height": "1.75",
+      "measure": "34em",
+      "display_tracking": "0em",
+      "optional_selfhost": "可选本地打包拉丁展示字 + 霞鹜文楷标题子集（≤120KB）",
+      "best_for": ["咖啡馆/烘焙", "餐厅/民宿", "花店/手作工坊", "线下活动"]
+    },
+    "gallery-minimal": {
+      "name": "极简几何黑体 × 胶片等宽注记（摄影/建筑/画册作品集）",
+      "display_stack": "\"Helvetica Neue\", Arial, \"PingFang SC\", \"Hiragino Sans GB\", \"HarmonyOS Sans SC\", \"Microsoft YaHei\", sans-serif",
+      "body_stack": "-apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Noto Sans SC\", sans-serif",
+      "mono_stack": "\"SF Mono\", \"JetBrains Mono\", ui-monospace, Menlo, Consolas, monospace",
+      "body_size_px": "16px",
+      "line_height": "1.7",
+      "measure": "34em",
+      "display_tracking": "-0.02em",
+      "optional_selfhost": "拉丁序号与 EXIF 焦段光圈走等宽栈，正文保持极低视觉干扰",
+      "best_for": ["摄影作品集", "建筑/空间设计", "画廊/艺术展", "独立导演/创意工作室"]
+    },
+    "swiss-precision": {
+      "name": "瑞士精密无衬线 × 等宽工程坐标（软件/工具/API/SaaS）",
+      "display_stack": "\"SF Pro Display\", -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"HarmonyOS Sans SC\", \"MiSans\", \"Microsoft YaHei\", sans-serif",
+      "body_stack": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"HarmonyOS Sans SC\", \"MiSans\", \"Microsoft YaHei\", \"Noto Sans SC\", sans-serif",
+      "mono_stack": "\"SF Mono\", \"JetBrains Mono\", ui-monospace, Menlo, Consolas, monospace",
+      "body_size_px": "16px",
+      "line_height": "1.65",
+      "measure": "36em",
+      "display_tracking": "-0.02em",
+      "optional_selfhost": "可选本地 @fontsource/ibm-plex-mono 或 @fontsource-variable/plus-jakarta-sans",
+      "best_for": ["桌面/效率软件", "开源项目", "开发者工具", "B2B SaaS", "硬件产品"]
+    },
+    "instrument-mono": {
+      "name": "精密仪表等宽数字栈（数据看板/金融/运维监控）",
+      "display_stack": "\"SF Pro Display\", -apple-system, \"PingFang SC\", \"Microsoft YaHei\", sans-serif",
+      "body_stack": "-apple-system, \"Segoe UI\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif",
+      "mono_stack": "\"SF Mono\", \"JetBrains Mono\", \"Fira Code\", ui-monospace, Menlo, Consolas, monospace",
+      "body_size_px": "15px",
+      "line_height": "1.6",
+      "measure": "36em",
+      "display_tracking": "-0.015em",
+      "optional_selfhost": "全站 KPI/表格/坐标强制 font-variant-numeric: tabular-nums slashed-zero",
+      "best_for": ["实时监控看板", "金融/量化终端", "AI 算力评估器", "全栈管理台"]
+    },
+    "tactile-utility": {
+      "name": "高可读大字清晰栈（计算器/报名表单/长辈友好工具）",
+      "display_stack": "-apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", \"HarmonyOS Sans SC\", \"Noto Sans SC\", sans-serif",
+      "body_stack": "-apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", \"HarmonyOS Sans SC\", \"Noto Sans SC\", sans-serif",
+      "mono_stack": "\"SF Mono\", ui-monospace, Menlo, Consolas, monospace",
+      "body_size_px": "17px",
+      "line_height": "1.7",
+      "measure": "34em",
+      "display_tracking": "0em",
+      "optional_selfhost": "输入框移动端强制 font-size: 16px 防 iOS 自动缩放；结果数字放大且 tabular-nums 对齐",
+      "best_for": ["房贷/税务计算器", "单位换算工具", "预约/活动报名表", "社区投票/轻协作"]
+    }
+  }
+}

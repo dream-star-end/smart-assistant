@@ -31,18 +31,21 @@ RESERVED_API_FILES = (
 
 # Cap per-file text scan to guarantee <200ms execution and bounded memory.
 MAX_SCAN_BYTES = 512 * 1024
+MAX_INLINE_SVG_BYTES = 16 * 1024
+MAX_SOURCE_SCAN_FILES = 200
 
 HTML_EXTS = {".html", ".htm"}
 CSS_EXTS = {".css"}
 JS_EXTS = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx"}
 FRONTEND_TEXT_EXTS = HTML_EXTS | CSS_EXTS | JS_EXTS | {".json", ".txt", ".xml", ".svg", ".webmanifest"}
 
-# High-risk 3 groups surfaced as non-blocking stderr warnings during `oc-site publish`:
-#   1) EXTERNAL_FONT_CDN
+# High-risk groups surfaced as non-blocking stderr warnings during `oc-site publish`:
+#   1) EXTERNAL_FONT_CDN / OVERSEAS_IMAGE_HOTLINK
 #   2) SECRET_LEAK / LOCALHOST_URL_LEAK
 #   3) MISSING_VIEWPORT_META / PLACEHOLDER_COPY
 HIGH_RISK_PUBLISH_CODES = frozenset({
     "EXTERNAL_FONT_CDN",
+    "OVERSEAS_IMAGE_HOTLINK",
     "SECRET_LEAK",
     "LOCALHOST_URL_LEAK",
     "MISSING_VIEWPORT_META",
@@ -71,7 +74,57 @@ FONT_CDN_RE = re.compile(
     r"\b(?:fonts\.googleapis\.com|fonts\.gstatic\.com|use\.typekit\.net)\b",
     re.IGNORECASE,
 )
+OVERSEAS_IMAGE_CDN_RE = re.compile(
+    r"\b(?:images\.unsplash\.com|source\.unsplash\.com|images\.pexels\.com|upload\.wikimedia\.org|image\.pollinations\.ai)\b",
+    re.IGNORECASE,
+)
 TAILWIND_CDN_RE = re.compile(r"\bcdn\.tailwindcss\.com\b", re.IGNORECASE)
+
+CSS_TRANSITION_ALL_RE = re.compile(
+    r"(?:^|[\s;{(])transition(?:-property)?\s*:\s*all\b",
+    re.IGNORECASE,
+)
+INLINE_STYLE_ATTR_RE = re.compile(
+    r"""\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')""",
+    re.IGNORECASE,
+)
+CLASS_ATTR_RE = re.compile(
+    r"""\b(?:class|className)\s*=\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)""",
+    re.IGNORECASE,
+)
+TW_TRANSITION_ALL_RE = re.compile(r"(?:^|[\s:])transition-all(?=$|[\s\"'`])")
+JS_TRANSITION_ALL_RE = re.compile(
+    r"""\btransition(?:Property)?\s*:\s*["'`]\s*all\b""",
+    re.IGNORECASE,
+)
+
+ANCHOR_HREF_RE = re.compile(
+    r"""<a\b[^>]{0,1024}\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')""",
+    re.IGNORECASE,
+)
+JS_VOID_HREF_RE = re.compile(
+    r"^javascript\s*:\s*(?:void\s*\(\s*0?\s*\)|;|\s*)*;?$",
+    re.IGNORECASE,
+)
+
+FAKE_CONTACT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("555-01xx phone", re.compile(r"(?:\+?1[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)?555[\s.-]01\d{2}\b")),
+    ("123-456-7890 phone", re.compile(r"\b123[\s.-]456[\s.-]7890\b")),
+    ("13800138000 phone", re.compile(r"\b138[\s-]?0013[\s-]?8000\b")),
+    (
+        "placeholder email",
+        re.compile(
+            r"\b[A-Za-z0-9._%+-]+@(?:example\.(?:com|org|net)|yourdomain\.com|domain\.com)\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+SVG_OPEN_RE = re.compile(r"<svg(?=[\s>])", re.IGNORECASE)
+SVG_CLOSE_RE = re.compile(r"</svg\s*>", re.IGNORECASE)
+LUCIDE_WILDCARD_RE = re.compile(
+    r"""\bimport\s*\*\s*as\s+[A-Za-z_$][\w$]*\s+from\s*["']lucide-react["']""",
+)
 
 LOCALHOST_URL_RE = re.compile(
     r"\bhttps?://(?:localhost|127\.0\.0\.1):\d+(?:/[^\s\"'<>`)]*)?",
@@ -245,6 +298,160 @@ def _make_finding(severity: str, code: str, file_rel: str, message: str, hint: s
     }
 
 
+def _detect_transition_all(ext: str, code_text: str) -> str | None:
+    if ext in CSS_EXTS:
+        m = CSS_TRANSITION_ALL_RE.search(code_text)
+        return m.group(0).strip() if m else None
+    if ext in HTML_EXTS:
+        for sb in STYLE_BLOCK_RE.finditer(code_text):
+            m = CSS_TRANSITION_ALL_RE.search(sb.group(2))
+            if m:
+                return m.group(0).strip()
+        for st in INLINE_STYLE_ATTR_RE.finditer(code_text):
+            val = st.group(1) if st.group(1) is not None else st.group(2)
+            m = CSS_TRANSITION_ALL_RE.search(val)
+            if m:
+                return m.group(0).strip()
+        for cl in CLASS_ATTR_RE.finditer(code_text):
+            val = cl.group(1) or cl.group(2) or cl.group(3) or ""
+            if TW_TRANSITION_ALL_RE.search(val):
+                return "transition-all"
+        return None
+    if ext in JS_EXTS:
+        m = JS_TRANSITION_ALL_RE.search(code_text)
+        if m:
+            return m.group(0).strip()
+        for cl in CLASS_ATTR_RE.finditer(code_text):
+            val = cl.group(1) or cl.group(2) or cl.group(3) or ""
+            if TW_TRANSITION_ALL_RE.search(val):
+                return "transition-all"
+    return None
+
+
+def _detect_dead_link_placeholders(code_text: str) -> list[str]:
+    hits: list[str] = []
+    for m in ANCHOR_HREF_RE.finditer(code_text):
+        raw = m.group(1) if m.group(1) is not None else m.group(2)
+        href = raw.strip()
+        if href == "" or href == "#" or JS_VOID_HREF_RE.fullmatch(href):
+            hits.append(href if href else '""')
+    return hits
+
+
+def _detect_fake_contacts(code_text: str) -> list[str]:
+    hits: list[str] = []
+    seen: set[str] = set()
+    for _, pat in FAKE_CONTACT_PATTERNS:
+        for m in pat.finditer(code_text):
+            val = m.group(0).strip()
+            key = val.lower()
+            if key not in seen:
+                seen.add(key)
+                hits.append(val)
+                if len(hits) >= 4:
+                    return hits
+    return hits
+
+
+def _detect_oversized_inline_svgs(code_text: str) -> tuple[int, int]:
+    """Return (oversized_count, max_svg_bytes) in O(n) linear time."""
+    if "<svg" not in code_text.lower():
+        return 0, 0
+    oversized = 0
+    max_bytes = 0
+    pos = 0
+    length = len(code_text)
+    while pos < length:
+        om = SVG_OPEN_RE.search(code_text, pos)
+        if not om:
+            break
+        start = om.start()
+        depth = 1
+        cursor = om.end()
+        end = -1
+        while depth > 0 and cursor < length:
+            next_open = SVG_OPEN_RE.search(code_text, cursor)
+            next_close = SVG_CLOSE_RE.search(code_text, cursor)
+            if not next_close:
+                break
+            if next_open and next_open.start() < next_close.start():
+                depth += 1
+                cursor = next_open.end()
+            else:
+                depth -= 1
+                cursor = next_close.end()
+                if depth == 0:
+                    end = next_close.end()
+        if end == -1:
+            break
+        size_bytes = len(code_text[start:end].encode("utf-8", errors="ignore"))
+        if size_bytes > MAX_INLINE_SVG_BYTES:
+            oversized += 1
+            if size_bytes > max_bytes:
+                max_bytes = size_bytes
+        pos = end
+    return oversized, max_bytes
+
+
+def _scan_source_dir_for_lucide_wildcard(
+    source_dir: Path,
+    target_real: Path,
+    findings: list[dict],
+) -> None:
+    """Bounded scan of source directory for `import * as ... from 'lucide-react'`."""
+    if not source_dir.is_dir() or source_dir == target_real:
+        return
+    skip = SKIP_DIRS | set(BUILD_OUTPUT_DIR_NAMES)
+    scanned = 0
+    stack: list[tuple[str, str]] = [(str(source_dir), "")]
+    while stack and scanned < MAX_SOURCE_SCAN_FILES:
+        cur_dir, rel_prefix = stack.pop()
+        try:
+            with os.scandir(cur_dir) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            continue
+        subdirs: list[tuple[str, str]] = []
+        for entry in entries:
+            if scanned >= MAX_SOURCE_SCAN_FILES:
+                break
+            name = entry.name
+            try:
+                if entry.is_symlink():
+                    continue
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            if is_dir:
+                if name in skip or name.startswith("."):
+                    continue
+                child_rel = f"{rel_prefix}/{name}" if rel_prefix else name
+                subdirs.append((entry.path, child_rel))
+                continue
+            _, dot_ext = os.path.splitext(name)
+            if dot_ext.lower() not in JS_EXTS:
+                continue
+            scanned += 1
+            text = _read_text_prefix(Path(entry.path))
+            if text is None:
+                continue
+            code_text = _strip_js_comments(text)
+            if LUCIDE_WILDCARD_RE.search(code_text):
+                rel = f"{rel_prefix}/{name}" if rel_prefix else name
+                findings.append(
+                    _make_finding(
+                        "warn",
+                        "WILDCARD_LUCIDE_IMPORT",
+                        rel,
+                        "Wildcard import from 'lucide-react' (`import * as ...`) bloats bundle size",
+                        "Use named imports (e.g. `import { ArrowRight } from 'lucide-react'`) for tree-shaking.",
+                    )
+                )
+        if subdirs:
+            for sub in reversed(subdirs):
+                stack.append(sub)
+
+
 def _scan_frontend_file(rel: str, ext: str, text: str, is_root_index: bool, findings: list[dict]) -> None:
     # 1) Secrets (scan raw text: even dist comments are served publicly).
     secret_kinds = _detect_secret_kinds(text)
@@ -281,6 +488,20 @@ def _scan_frontend_file(rel: str, ext: str, text: str, is_root_index: bool, find
                 "Replace with self-hosted WOFF2 fonts, domestic mirrors, or system CJK/sans font stacks.",
             )
         )
+
+    # 2b) Overseas image hotlinks (often broken or timed out in mainland China).
+    if ext in (HTML_EXTS | CSS_EXTS | JS_EXTS | {".json", ".svg"}):
+        hotlink_domains = sorted({m.group(0).lower() for m in OVERSEAS_IMAGE_CDN_RE.finditer(code_text)})
+        if hotlink_domains:
+            findings.append(
+                _make_finding(
+                    "error",
+                    "OVERSEAS_IMAGE_HOTLINK",
+                    rel,
+                    f"Direct overseas image CDN hotlink detected: {', '.join(hotlink_domains)}",
+                    "Download and optimize images locally inside your bundle (WebP/AVIF/JPEG) instead of hotlinking overseas image hosts.",
+                )
+            )
 
     # 3) Runtime Tailwind CDN.
     if TAILWIND_CDN_RE.search(code_text):
@@ -355,6 +576,75 @@ def _scan_frontend_file(rel: str, ext: str, text: str, is_root_index: bool, find
                 rel,
                 f"Placeholder copy detected: {', '.join(placeholders[:4])}",
                 "Replace placeholder text (Lorem ipsum / Acme Corp / John Doe / Jane Doe) with real content.",
+            )
+        )
+
+    # 7b) Performance/motion hygiene: `transition: all` / Tailwind `transition-all`.
+    if ext in (CSS_EXTS | HTML_EXTS | JS_EXTS):
+        tr_hit = _detect_transition_all(ext, code_text)
+        if tr_hit:
+            findings.append(
+                _make_finding(
+                    "warn",
+                    "CSS_TRANSITION_ALL",
+                    rel,
+                    f"Broad transition rule detected ({tr_hit}), which animates unintended properties off-GPU",
+                    "List exact properties (e.g. `transition: transform 180ms ease-out, opacity 180ms ease-out`) instead of `transition: all`.",
+                )
+            )
+
+    # 7c) Dead anchor link placeholders (`href="#"`, `href=""`, `javascript:void(0)`).
+    if ext in (HTML_EXTS | {".jsx", ".tsx"}):
+        dead_hrefs = _detect_dead_link_placeholders(code_text)
+        if dead_hrefs:
+            sample = ", ".join(dead_hrefs[:3])
+            findings.append(
+                _make_finding(
+                    "warn",
+                    "DEAD_LINK_PLACEHOLDER",
+                    rel,
+                    f"{len(dead_hrefs)} dead anchor link placeholder(s) detected ({sample})",
+                    "Point links to real routes or valid #section-id anchors, or use <button> for interactive actions.",
+                )
+            )
+
+    # 7d) Fake phone / fake email template leaks.
+    if ext in (HTML_EXTS | JS_EXTS | {".json"}):
+        fake_contacts = _detect_fake_contacts(code_text)
+        if fake_contacts:
+            findings.append(
+                _make_finding(
+                    "warn",
+                    "FAKE_CONTACT_PLACEHOLDER",
+                    rel,
+                    f"Fake template contact placeholder detected: {', '.join(fake_contacts[:4])}",
+                    "Replace template phones/emails (555-01xx, 13800138000, 123-456-7890, *@example.com) with authentic or clearly branded contact details.",
+                )
+            )
+
+    # 7e) Oversized inline <svg> (>16 KiB).
+    if ext in (HTML_EXTS | {".jsx", ".tsx"}):
+        svg_count, max_svg_bytes = _detect_oversized_inline_svgs(code_text)
+        if svg_count > 0:
+            findings.append(
+                _make_finding(
+                    "warn",
+                    "OVERSIZED_INLINE_SVG",
+                    rel,
+                    f"Oversized inline <svg> detected ({svg_count} block(s), largest {max_svg_bytes / 1024:.1f} KiB > 16 KiB)",
+                    "Replace large inline SVGs with compressed WebP/AVIF raster images or external SVG files.",
+                )
+            )
+
+    # 7f) Wildcard lucide-react import (`import * as ... from 'lucide-react'`).
+    if ext in (JS_EXTS | HTML_EXTS) and LUCIDE_WILDCARD_RE.search(code_text):
+        findings.append(
+            _make_finding(
+                "warn",
+                "WILDCARD_LUCIDE_IMPORT",
+                rel,
+                "Wildcard import from 'lucide-react' (`import * as ...`) bloats bundle size",
+                "Use named imports (e.g. `import { ArrowRight } from 'lucide-react'`) for tree-shaking.",
             )
         )
 
@@ -659,9 +949,11 @@ def audit_site_target(
             )
         )
 
-    # Gentle DESIGN.md reminder when sourceDir is detected (info only, never error/warn).
+    # Scan inferred sourceDir for wildcard lucide-react imports (when auditing a build output like ./dist).
     if detected_source_dir:
         src_p = Path(detected_source_dir)
+        _scan_source_dir_for_lucide_wildcard(src_p, target_real, findings)
+        # Gentle DESIGN.md reminder when sourceDir is detected (info only, never error/warn).
         if src_p.is_dir() and not (src_p / "DESIGN.md").is_file():
             findings.append(
                 _make_finding(

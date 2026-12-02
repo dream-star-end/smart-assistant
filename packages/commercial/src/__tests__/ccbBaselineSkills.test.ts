@@ -223,10 +223,18 @@ describe('ccb-baseline skills ↔ manifest', () => {
     assert.match(body, /qa-rubric\.md/)
     assert.doesNotMatch(body, /<link[^>]+fonts\.googleapis\.com/i)
 
-    assert.ok(
-      existsSync(join(craftDir, 'scripts', 'site_visual_qa.py')),
-      'site-design-craft missing scripts/site_visual_qa.py',
-    )
+    for (const scriptName of [
+      'site_visual_qa.py',
+      '_qa_dom_probes.py',
+      '_qa_playwright_runners.py',
+      'design_recommend.py',
+      'optimize_images.py',
+    ]) {
+      assert.ok(
+        existsSync(join(craftDir, 'scripts', scriptName)),
+        `site-design-craft missing scripts/${scriptName}`,
+      )
+    }
 
     for (const refName of [
       'archetypes.md',
@@ -234,6 +242,12 @@ describe('ccb-baseline skills ↔ manifest', () => {
       'anti-slop-checklist.md',
       'cn-fonts-and-stitch.md',
       'qa-rubric.md',
+      'domain-blueprints.md',
+      'visual-assets-pipeline.md',
+      'industries.json',
+      'blueprints.json',
+      'cn-font-presets.json',
+      'palettes.csv',
     ]) {
       const refPath = join(craftDir, 'references', refName)
       assert.ok(existsSync(refPath), `site-design-craft missing references/${refName}`)
@@ -258,7 +272,16 @@ describe('ccb-baseline skills ↔ manifest', () => {
     if (parsedEvals.ok) {
       assert.deepEqual(
         parsedEvals.file.cases.map((c) => c.id),
-        ['podcast-tool-landing', 'llm-kv-cache-calculator', 'team-topic-voting-board'],
+        [
+          'podcast-tool-landing',
+          'llm-kv-cache-calculator',
+          'team-topic-voting-board',
+          'c1-personal-homepage',
+          'c2-community-cafe',
+          'c3-mac-screenshot-tool',
+          'c4-hutong-photo-workshop',
+          'c5-film-street-portfolio',
+        ],
       )
       for (const c of parsedEvals.file.cases) {
         assert.equal(c.assertions.length, 5, `case ${c.id} should have 5 assertions`)

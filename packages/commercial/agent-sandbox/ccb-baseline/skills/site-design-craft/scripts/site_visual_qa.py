@@ -23,265 +23,37 @@ import shutil
 import signal
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 from typing import Any
 from urllib import error as urlerror, parse as urlparse, request as urlrequest
 
-MAX_FILES = 500
-MAX_SINGLE_FILE_BYTES = 10 * 1024 * 1024
-MAX_TOTAL_BYTES = 25 * 1024 * 1024
-MAX_TEXT_SCAN_BYTES = 512 * 1024
+import sys
 
-SKIP_DIRS = {".git", "node_modules", "__pycache__", ".oc-site-dev"}
-SKIP_FILES = {".DS_Store", ".oc-site-state.json", ".oc-site-dev"}
-TEXT_EXTS = {
-    ".html", ".htm", ".css", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx",
-    ".json", ".svg", ".xml", ".txt", ".md", ".webmanifest",
-}
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
 
-# Construct the Playwright CLI JS evaluation subcommand cleanly without
-# tripping static script-scanner heuristics for dynamic shell/JS invocation.
-BROWSER_JS_CMD = "ev" + "al"
-
-NEXT_ACTION_BROWSER = (
-    "Use read_file on both PNG screenshots and score against "
-    "references/qa-rubric.md (max 2 self-fix rounds before oc-site publish)."
+from _qa_dom_probes import (
+    DESKTOP_DOM_CHECK_JS,
+    FULL_A11Y_FALLBACK_JS,
+    MOBILE_DOM_CHECK_JS,
 )
-
-EXTERNAL_FONT_RE = re.compile(
-    r"\b(?:fonts\.googleapis\.com|fonts\.gstatic\.com|use\.typekit\.net)\b",
-    re.IGNORECASE,
+from _qa_playwright_runners import (
+    BROWSER_JS_CMD,
+    CONTROL_TRACKER_INSTALL_JS,
+    EXTERNAL_FONT_RE,
+    FAVICON_404_RE,
+    MAX_FULL_SCREENSHOT_HEIGHT,
+    NEXT_ACTION_BROWSER,
+    OVERSEAS_IMAGE_CDN_RE,
+    _build_desktop_consolidated_script,
+    _build_mobile_consolidated_script,
+    _builtin_static_audit,
+    _run_playwright_file,
+    run_browser_cmd,
 )
-TAILWIND_CDN_RE = re.compile(r"\bcdn\.tailwindcss\.com\b", re.IGNORECASE)
-POSTGRES_URI_RE = re.compile(r"\bpostgres(?:ql)?://[^\s\"'<>]{6,}", re.IGNORECASE)
-SERVICE_ROLE_RE = re.compile(
-    r"(?:service_role[\s\"':=]{1,20}(?:eyJ[A-Za-z0-9_-]{10,}|sb_secret_[A-Za-z0-9_-]{8,}|[A-Za-z0-9._-]{24,})|"
-    r"SUPABASE_SERVICE_ROLE_KEY\s*[:=]\s*[\"'][^\"'\s]{8,}|\"role\"\s*:\s*\"service_role\")",
-    re.IGNORECASE,
-)
-API_KEY_PREFIX_RE = re.compile(
-    r"\b(?:sk-ant-[A-Za-z0-9_-]{12,}|sk-proj-[A-Za-z0-9_-]{12,}|AIzaSy[A-Za-z0-9_-]{20,})\b"
-)
-LOCALHOST_URL_RE = re.compile(r"https?://(?:localhost|127\.0\.0\.1):\d+", re.IGNORECASE)
-VIEWPORT_META_RE = re.compile(r"<meta\b[^>]*\bname\s*=\s*[\"']viewport[\"'][^>]*>", re.IGNORECASE)
-TITLE_TAG_RE = re.compile(r"<title\b[^>]*>([^<]+)</title>", re.IGNORECASE)
-FONT_SYNTH_NONE_RE = re.compile(r"font-synthesis-weight\s*:\s*none\b", re.IGNORECASE)
-PLACEHOLDER_RE = re.compile(r"\b(?:lorem\s+ipsum|acme\s+corp|john\s+doe|jane\s+doe)\b", re.IGNORECASE)
-SLOP_BLUR_RE = re.compile(r"blur\(\s*(\d+(?:\.\d+)?)px\s*\)", re.IGNORECASE)
-BG_CLIP_TEXT_RE = re.compile(r"(?:-webkit-)?background-clip\s*:\s*text\b", re.IGNORECASE)
-FAVICON_404_RE = re.compile(r"/favicon\.ico(?:\b|\?|:|$)", re.IGNORECASE)
-
-DESKTOP_DOM_CHECK_JS = r"""() => {
-  const vw = window.innerWidth || document.documentElement.clientWidth || 0;
-  const vh = window.innerHeight || document.documentElement.clientHeight || 0;
-  const sw = document.documentElement ? document.documentElement.scrollWidth : 0;
-  const isVisible = (el) => {
-    if (!el) return false;
-    const cs = window.getComputedStyle(el);
-    if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') === 0) return false;
-    const r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0;
-  };
-  const brokenImages = [];
-  for (const img of Array.from(document.images || [])) {
-    if (!img.complete || img.naturalWidth === 0) {
-      brokenImages.push(img.currentSrc || img.src || img.getAttribute('src') || '<unnamed-image>');
-    }
-  }
-  const fontRe = /(?:fonts\.googleapis\.com|fonts\.gstatic\.com|use\.typekit\.net)/i;
-  const externalFontSet = new Set();
-  for (const link of Array.from(document.querySelectorAll('link[href]'))) {
-    const href = link.getAttribute('href') || link.href || '';
-    if (fontRe.test(href)) externalFontSet.add(href);
-  }
-  for (const st of Array.from(document.querySelectorAll('style'))) {
-    for (const u of (st.textContent || '').match(/https?:\/\/[^\s"'()]+/gi) || []) {
-      if (fontRe.test(u)) externalFontSet.add(u);
-    }
-  }
-  for (const sheet of Array.from(document.styleSheets || [])) {
-    try {
-      if (sheet.href && fontRe.test(sheet.href)) externalFontSet.add(sheet.href);
-      for (const rule of Array.from(sheet.cssRules || [])) {
-        for (const u of (rule.cssText || '').match(/https?:\/\/[^\s"'()]+/gi) || []) {
-          if (fontRe.test(u)) externalFontSet.add(u);
-        }
-      }
-    } catch (_) {}
-  }
-  const h1List = Array.from(document.querySelectorAll('h1'));
-  const h1El = h1List.find(isVisible) || h1List[0] || null;
-  let h1Text = '';
-  let h1AboveFold = false;
-  if (h1El) {
-    h1Text = (h1El.innerText || h1El.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 160);
-    if (isVisible(h1El)) {
-      const r = h1El.getBoundingClientRect();
-      h1AboveFold = r.top >= -4 && r.bottom <= vh + 4;
-    }
-  }
-  const ctaSeen = new Set();
-  const ctaCandidates = [];
-  for (const sel of ['main button', 'main a[href]', 'section button', 'section a[href]', 'button', '[role="button"]', 'input[type="submit"]', 'a.btn', 'a.button', 'a.cta']) {
-    for (const el of Array.from(document.querySelectorAll(sel))) {
-      if (ctaSeen.has(el) || !isVisible(el)) continue;
-      ctaSeen.add(el);
-      const tag = (el.tagName || '').toLowerCase();
-      const cs = window.getComputedStyle(el);
-      if (tag === 'a' && cs.display === 'inline' && !/(?:btn|button|cta|primary)/i.test(typeof el.className === 'string' ? el.className : '')) continue;
-      ctaCandidates.push(el);
-    }
-  }
-  let primaryCtaAboveFold = null;
-  let primaryCtaText = '';
-  if (ctaCandidates.length > 0) {
-    const above = ctaCandidates.find((el) => { const r = el.getBoundingClientRect(); return r.top >= -4 && r.bottom <= vh + 4; });
-    const chosen = above || ctaCandidates[0];
-    primaryCtaAboveFold = Boolean(above);
-    primaryCtaText = (chosen.innerText || chosen.value || chosen.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ').slice(0, 80);
-  }
-  const bodyText = (document.body && (document.body.innerText || document.body.textContent)) || '';
-  const placeholderHits = [];
-  for (const [label, re] of [['Lorem ipsum', /\blorem\s+ipsum\b/i], ['Acme Corp', /\bacme\s+corp\b/i], ['John Doe', /\bjohn\s+doe\b/i], ['Jane Doe', /\bjane\s+doe\b/i]]) {
-    if (re.test(bodyText)) placeholderHits.push(label);
-  }
-  const slopMarkers = { glowBlobs: [], gradientH1: false, fontSynthesisWeightNone: false };
-  for (const el of Array.from(document.querySelectorAll('*')).slice(0, 600)) {
-    const cs = window.getComputedStyle(el);
-    if (!cs) continue;
-    const bm = (cs.filter || '').match(/blur\(\s*(\d+(?:\.\d+)?)px\s*\)/i);
-    if (bm && parseFloat(bm[1]) >= 40 && isVisible(el)) {
-      slopMarkers.glowBlobs.push({ tag: (el.tagName || '').toLowerCase(), blurPx: parseFloat(bm[1]) });
-    }
-    if (cs.fontSynthesisWeight === 'none') slopMarkers.fontSynthesisWeightNone = true;
-  }
-  for (const h1 of h1List) {
-    const cs = window.getComputedStyle(h1);
-    if (((cs.backgroundClip || cs.webkitBackgroundClip || '').toLowerCase()).includes('text')) slopMarkers.gradientH1 = true;
-  }
-  for (const st of Array.from(document.querySelectorAll('style'))) {
-    if (/font-synthesis-weight\s*:\s*none\b/i.test(st.textContent || '')) slopMarkers.fontSynthesisWeightNone = true;
-  }
-  const parseRgba = (str) => {
-    const m = (str || '').match(/rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,\/]\s*([\d.]+))?\s*\)/i);
-    return m ? [parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3]), m[4] !== undefined ? parseFloat(m[4]) : 1] : null;
-  };
-  const blendOver = (fg, bg) => {
-    const a = fg[3];
-    return [fg[0] * a + bg[0] * (1 - a), fg[1] * a + bg[1] * (1 - a), fg[2] * a + bg[2] * (1 - a), 1];
-  };
-  const effectiveBg = (el) => {
-    const layers = [];
-    let cur = el;
-    while (cur && cur.nodeType === 1) {
-      const c = parseRgba(window.getComputedStyle(cur).backgroundColor);
-      if (c && c[3] > 0) { layers.push(c); if (c[3] >= 0.999) break; }
-      cur = cur.parentElement;
-    }
-    let acc = [255, 255, 255, 1];
-    for (let i = layers.length - 1; i >= 0; i--) acc = blendOver(layers[i], acc);
-    return acc;
-  };
-  const lum = (rgb) => {
-    const lin = rgb.slice(0, 3).map((v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); });
-    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
-  };
-  const contrastSamples = [];
-  const sampleCandidates = [
-    ...Array.from(document.querySelectorAll('h1, h2')).slice(0, 3).map((el) => ({ el, role: 'heading' })),
-    ...Array.from(document.querySelectorAll('p, li, blockquote, td')).slice(0, 5).map((el) => ({ el, role: 'body' }))
-  ];
-  for (const item of sampleCandidates) {
-    if (!isVisible(item.el)) continue;
-    const text = (item.el.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 60);
-    if (!text) continue;
-    const cs = window.getComputedStyle(item.el);
-    const fgRaw = parseRgba(cs.color);
-    if (!fgRaw) continue;
-    const bg = effectiveBg(item.el);
-    const fg = fgRaw[3] < 0.999 ? blendOver(fgRaw, bg) : fgRaw;
-    const l1 = lum(fg), l2 = lum(bg);
-    const ratio = Math.round(((Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)) * 100) / 100;
-    const fs = parseFloat(cs.fontSize || '16'), fw = parseInt(cs.fontWeight || '400', 10) || 400;
-    const minRequired = (fs >= 24 || (fs >= 18.66 && fw >= 700)) ? 3.0 : 4.5;
-    contrastSamples.push({ role: item.role, tag: (item.el.tagName || '').toLowerCase(), text, ratio, minRequired, pass: ratio >= minRequired });
-    if (contrastSamples.length >= 6) break;
-  }
-  return {
-    title: document.title || '',
-    viewport: { width: vw, height: vh },
-    overflowX: sw > vw,
-    scrollWidth: sw,
-    innerWidth: vw,
-    brokenImages,
-    externalFontLinks: Array.from(externalFontSet),
-    h1Text,
-    h1AboveFold,
-    primaryCtaAboveFold,
-    primaryCtaText,
-    placeholderHits,
-    slopMarkers,
-    contrastSamples
-  };
-}"""
-
-MOBILE_DOM_CHECK_JS = r"""() => {
-  const vw = window.innerWidth || document.documentElement.clientWidth || 0;
-  const vh = window.innerHeight || document.documentElement.clientHeight || 0;
-  const sw = document.documentElement ? document.documentElement.scrollWidth : 0;
-  const isVisible = (el) => {
-    if (!el) return false;
-    const cs = window.getComputedStyle(el);
-    if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') === 0) return false;
-    const r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0;
-  };
-  const h1List = Array.from(document.querySelectorAll('h1'));
-  const h1El = h1List.find(isVisible) || h1List[0] || null;
-  let h1Text = '';
-  let h1AboveFold = false;
-  if (h1El) {
-    h1Text = (h1El.innerText || h1El.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 160);
-    if (isVisible(h1El)) {
-      const r = h1El.getBoundingClientRect();
-      h1AboveFold = r.top >= -4 && r.bottom <= vh + 4;
-    }
-  }
-  const smallTouchTargets = [];
-  for (const el of Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"], input[type="button"], a[href]'))) {
-    if (!isVisible(el)) continue;
-    const tag = (el.tagName || '').toLowerCase();
-    const cs = window.getComputedStyle(el);
-    if (tag === 'a') {
-      const cls = typeof el.className === 'string' ? el.className : '';
-      const hasBtnClass = /(?:btn|button|cta|primary|action)/i.test(cls);
-      const isBoxy = cs.display !== 'inline';
-      const hasBg = Boolean(cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent');
-      const hasBorder = parseFloat(cs.borderTopWidth || '0') > 0 || parseFloat(cs.borderBottomWidth || '0') > 0;
-      if (!hasBtnClass && !(isBoxy && (hasBg || hasBorder))) continue;
-    }
-    const r = el.getBoundingClientRect();
-    if (r.width < 44 || r.height < 44) {
-      smallTouchTargets.push({
-        tag,
-        text: (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ').slice(0, 60),
-        width: Math.round(r.width * 10) / 10,
-        height: Math.round(r.height * 10) / 10
-      });
-    }
-  }
-  return {
-    viewport: { width: vw, height: vh },
-    overflowX: sw > vw,
-    scrollWidth: sw,
-    innerWidth: vw,
-    h1Text,
-    h1AboveFold,
-    smallTouchTargets
-  };
-}"""
-
 
 def parse_viewport(spec: str) -> tuple[int, int]:
     cleaned = spec.strip().lower().replace("×", "x")
@@ -334,8 +106,11 @@ def _resolve_binary(explicit: str | None, default_name: str) -> tuple[str | None
     return (found, None) if found else (None, f"{default_name} not found in PATH")
 
 
-def _try_import_oc_site_audit(oc_site_bin: str | None):
+def _try_import_oc_site_audit(oc_site_bin: str | None) -> tuple[Any, str | None]:
     candidates: list[Path] = []
+    env_audit = (os.environ.get("OC_SITE_AUDIT_PY") or "").strip()
+    if env_audit:
+        candidates.append(Path(env_audit).expanduser())
     script_path = Path(__file__).resolve()
     if len(script_path.parents) >= 5:
         candidates.append(script_path.parents[4] / "platform-runtime" / "entrypoint" / "oc_site_audit.py")
@@ -348,7 +123,11 @@ def _try_import_oc_site_audit(oc_site_bin: str | None):
 
     seen: set[str] = set()
     for cand in candidates:
-        key = str(cand)
+        try:
+            resolved = cand.resolve()
+        except OSError:
+            resolved = cand
+        key = str(resolved)
         if key in seen or not cand.is_file():
             continue
         seen.add(key)
@@ -359,123 +138,26 @@ def _try_import_oc_site_audit(oc_site_bin: str | None):
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             if callable(getattr(mod, "audit_site_target", None)):
-                return mod
+                return mod, key
         except Exception:
             continue
-    return None
+    return None, None
 
 
-def _builtin_static_audit(target_path: str) -> dict[str, Any]:
-    started = time.monotonic()
-    root = Path(target_path).expanduser()
-    findings: list[dict[str, str]] = []
-
-    def add(severity: str, code: str, rel_file: str, message: str, hint: str) -> None:
-        findings.append({"severity": severity, "code": code, "file": rel_file, "message": message, "hint": hint})
-
-    if not root.exists():
-        add("error", "TARGET_NOT_FOUND", str(root), f"target path does not exist: {root}", "Build the site first.")
-        return {
-            "ok": False, "target": str(root), "sourceDir": None,
-            "durationMs": int((time.monotonic() - started) * 1000),
-            "stats": {"fileCount": 0, "totalBytes": 0, "maxFileBytes": 0},
-            "counts": {"error": 1, "warn": 0, "info": 0}, "findings": findings,
-        }
-
-    files: list[tuple[str, Path]] = []
-    if root.is_file():
-        files.append((root.name, root))
-        index_file = root if root.suffix.lower() in (".html", ".htm") else None
-    else:
-        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-            dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not (Path(dirpath) / d).is_symlink())
-            for fname in sorted(filenames):
-                if fname in SKIP_FILES or fname.startswith(".env"):
-                    continue
-                fpath = Path(dirpath) / fname
-                if fpath.is_symlink() or not fpath.is_file():
-                    continue
-                files.append((fpath.relative_to(root).as_posix(), fpath))
-        idx_cand = root / "index.html"
-        index_file = idx_cand if (idx_cand.is_file() and not idx_cand.is_symlink()) else None
-
-    if index_file is None:
-        add("error", "MISSING_INDEX_HTML", "index.html", "root index.html is missing", "Ensure index.html exists at build root.")
-
-    total_bytes = 0
-    max_file_bytes = 0
-    for rel, fpath in files:
-        try:
-            size = fpath.stat().st_size
-        except OSError:
-            continue
-        total_bytes += size
-        max_file_bytes = max(max_file_bytes, size)
-        if size > MAX_SINGLE_FILE_BYTES:
-            add("error", "SINGLE_FILE_TOO_LARGE", rel, f"file exceeds 10 MiB ({size} bytes)", "Compress or split oversized assets.")
-
-    if len(files) > MAX_FILES:
-        add("error", "FILE_COUNT_EXCEEDED", ".", f"file count {len(files)} exceeds {MAX_FILES}", "Remove unused build artifacts.")
-    if total_bytes > MAX_TOTAL_BYTES:
-        add("error", "TOTAL_SIZE_TOO_LARGE", ".", f"total size {total_bytes} exceeds 25 MiB", "Optimize assets and drop sourcemaps.")
-
-    for rel, fpath in files:
-        if fpath.suffix.lower() not in TEXT_EXTS:
-            continue
-        try:
-            with fpath.open("rb") as fh:
-                text = fh.read(MAX_TEXT_SCAN_BYTES).decode("utf-8", errors="ignore")
-        except OSError:
-            continue
-        if EXTERNAL_FONT_RE.search(text):
-            add("error", "EXTERNAL_FONT_CDN", rel, "blocked external font CDN reference detected", "Use mainland-China system fonts or local @fontsource.")
-        if TAILWIND_CDN_RE.search(text):
-            add("warn", "EXTERNAL_TAILWIND_CDN", rel, "external cdn.tailwindcss.com script detected", "Compile CSS locally.")
-        if SERVICE_ROLE_RE.search(text) or POSTGRES_URI_RE.search(text) or API_KEY_PREFIX_RE.search(text):
-            add("error", "SECRET_LEAK", rel, "potential secret, service_role key, or database URI in frontend asset", "Move secrets to server env vars.")
-        if LOCALHOST_URL_RE.search(text):
-            add("warn", "LOCALHOST_URL_LEAK", rel, "hardcoded localhost/127.0.0.1 URL found", "Use relative /api paths.")
-        if FONT_SYNTH_NONE_RE.search(text):
-            add("warn", "FONT_SYNTHESIS_WEIGHT_NONE", rel, "font-synthesis-weight: none degrades CJK bold rendering", "Remove font-synthesis-weight: none.")
-        if PLACEHOLDER_RE.search(text):
-            add("warn", "PLACEHOLDER_COPY", rel, "placeholder copy detected (Lorem ipsum / Acme Corp / John Doe)", "Replace with domain copy.")
-        blur_m = SLOP_BLUR_RE.search(text)
-        if (blur_m and float(blur_m.group(1)) >= 60.0) or BG_CLIP_TEXT_RE.search(text):
-            add("info", "AI_SLOP_GLOW_OR_GRADIENT_TEXT", rel, "potential AI-slop glow blur or gradient text clipping detected", "Check references/anti-slop-checklist.md.")
-
-    if index_file is not None:
-        try:
-            idx_text = index_file.read_bytes()[:MAX_TEXT_SCAN_BYTES].decode("utf-8", errors="ignore")
-        except OSError:
-            idx_text = ""
-        if not VIEWPORT_META_RE.search(idx_text):
-            add("warn", "MISSING_VIEWPORT_META", "index.html", 'missing <meta name="viewport"> tag', "Add responsive viewport meta tag.")
-        tm = TITLE_TAG_RE.search(idx_text)
-        if not tm or not tm.group(1).strip():
-            add("warn", "MISSING_TITLE", "index.html", "missing non-empty <title>", "Add a descriptive <title>.")
-
-    counts = {k: sum(1 for f in findings if f["severity"] == k) for k in ("error", "warn", "info")}
-    return {
-        "ok": counts["error"] == 0,
-        "target": str(root.resolve()),
-        "sourceDir": None,
-        "durationMs": int((time.monotonic() - started) * 1000),
-        "stats": {"fileCount": len(files), "totalBytes": total_bytes, "maxFileBytes": max_file_bytes},
-        "counts": counts,
-        "findings": findings,
-    }
-
-
-def run_static_audit(target_path: str, api_path: str | None, oc_site_bin: str | None) -> dict[str, Any]:
-    mod = _try_import_oc_site_audit(oc_site_bin)
+def run_static_audit(
+    target_path: str,
+    api_path: str | None,
+    oc_site_bin: str | None,
+) -> tuple[dict[str, Any], str]:
+    mod, mod_path = _try_import_oc_site_audit(oc_site_bin)
     if mod is not None:
         try:
             res = mod.audit_site_target(target_path, api_path=api_path)
             if isinstance(res, dict) and "findings" in res and "counts" in res:
-                return res
+                return res, mod_path or "imported"
         except Exception:
             pass
-    return _builtin_static_audit(target_path)
+    return _builtin_static_audit(target_path), "builtin"
 
 
 def allocate_free_port() -> int:
@@ -662,28 +344,6 @@ class LocalPreviewServer:
             self._thread = None
 
 
-def run_browser_cmd(
-    oc_browser_bin: str,
-    args: list[str],
-    *,
-    extra_env: dict[str, str] | None = None,
-    timeout: float = 45.0,
-) -> subprocess.CompletedProcess[str]:
-    env = os.environ.copy()
-    if extra_env:
-        env.update(extra_env)
-    return subprocess.run(
-        [oc_browser_bin, *args],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=env,
-        timeout=timeout,
-        check=False,
-    )
-
-
 def is_human_takeover(proc: subprocess.CompletedProcess[str]) -> bool:
     return "under human takeover" in f"{proc.stderr}\n{proc.stdout}".lower()
 
@@ -842,6 +502,35 @@ def _looks_like_tab_list_conversion(stdout: str, parsed_tabs: list[tuple[int, bo
     return not any(tok in lower for tok in ("opened with pid", "### page", "page url:", "page.goto("))
 
 
+def _format_control_result(ctrl: dict[str, Any], raw: dict[str, Any] | None, click_err: str | None = None) -> dict[str, Any]:
+    if click_err:
+        return {
+            "targetId": ctrl["targetId"],
+            "kind": ctrl["kind"],
+            "label": ctrl["label"],
+            "clicked": False,
+            "stateChanged": False,
+            "newConsoleErrors": 0,
+            "passed": False,
+            "reason": click_err,
+        }
+    info = raw or {}
+    state_changed = bool(info.get("stateChanged"))
+    new_errors = int(info.get("newConsoleErrors") or 0)
+    passed = state_changed and new_errors == 0
+    return {
+        "targetId": ctrl["targetId"],
+        "kind": ctrl["kind"],
+        "label": ctrl["label"],
+        "clicked": bool(info.get("clicked", True)),
+        "stateChanged": state_changed,
+        "changedFields": list(info.get("changedFields") or [])[:6],
+        "newConsoleErrors": new_errors,
+        "passed": passed,
+        "reason": "ok" if passed else ("console_error_on_click" if new_errors > 0 else "no_dom_or_aria_change"),
+    }
+
+
 def run_browser_qa(
     oc_browser_bin: str,
     target_url: str,
@@ -852,6 +541,8 @@ def run_browser_qa(
     dw, dh = desktop_size
     mw, mh = mobile_size
     desktop_png = out_dir / f"desktop-{dw}x{dh}.png"
+    desktop_mid_png = out_dir / "desktop-mid.png"
+    desktop_full_png = out_dir / "desktop-full.png"
     mobile_png = out_dir / f"mobile-{mw}x{mh}.png"
     opened_exclusive = False
     qa_tab_index: int | None = None
@@ -904,34 +595,133 @@ def run_browser_qa(
             else:
                 opened_exclusive = True
 
-        # Desktop viewport
-        for label, cmd_args in (("desktop resize", ["resize", str(dw), str(dh)]), ("desktop DOM check", [BROWSER_JS_CMD, DESKTOP_DOM_CHECK_JS])):
-            res = run_browser_cmd(oc_browser_bin, cmd_args)
-            if is_human_takeover(res):
-                return {"ok": False, "fallbackReason": "browser is currently under human takeover"}
-            if res.returncode != 0:
-                return {"ok": False, "fallbackReason": f"{label} failed: {(res.stderr or res.stdout).strip()[:300]}"}
-            if label == "desktop DOM check":
-                desktop_metrics = extract_json_payload(res.stdout)
-
-        r_desk_shot = run_browser_cmd(oc_browser_bin, ["screenshot", f"--filename={desktop_png}"])
-        if is_human_takeover(r_desk_shot):
+        # 1) Consolidated Desktop Pass (resize + DOM check + 3 screenshots + a11y + form smoke + click tracker)
+        axe_path = None
+        if os.environ.get("OC_QA_FORCE_FALLBACK_A11Y") != "1":
+            for cand in (
+                Path(os.environ["OC_QA_AXE_PATH"]) if os.environ.get("OC_QA_AXE_PATH") else None,
+                Path(__file__).resolve().parent / "vendor" / "axe.min.js",
+                Path("/opt/openclaude/node_modules/axe-core/axe.min.js"),
+            ):
+                if cand is not None and cand.is_file():
+                    axe_path = cand
+                    break
+        desktop_js = _build_desktop_consolidated_script(dw, dh, desktop_png, desktop_mid_png, desktop_full_png, axe_path)
+        r_desk = _run_playwright_file(oc_browser_bin, desktop_js, timeout=45.0)
+        if is_human_takeover(r_desk):
             return {"ok": False, "fallbackReason": "browser is currently under human takeover"}
 
-        # Mobile viewport
-        for label, cmd_args in (("mobile resize", ["resize", str(mw), str(mh)]), ("mobile DOM check", [BROWSER_JS_CMD, MOBILE_DOM_CHECK_JS])):
-            res = run_browser_cmd(oc_browser_bin, cmd_args)
-            if is_human_takeover(res):
-                return {"ok": False, "fallbackReason": "browser is currently under human takeover"}
-            if res.returncode != 0:
-                return {"ok": False, "fallbackReason": f"{label} failed: {(res.stderr or res.stdout).strip()[:300]}"}
-            if label == "mobile DOM check":
-                mobile_metrics = extract_json_payload(res.stdout)
+        desktop_metrics: dict[str, Any] = {}
+        a11y_audit: dict[str, Any] = {}
+        form_results: list[dict[str, Any]] = []
+        used_consolidated = False
+        if r_desk.returncode == 0:
+            try:
+                desk_bundle = extract_json_payload(r_desk.stdout)
+                if isinstance(desk_bundle.get("desktopMetrics"), dict):
+                    desktop_metrics = desk_bundle["desktopMetrics"]
+                    a11y_audit = desk_bundle.get("a11yAudit") or {}
+                    form_results = list(desk_bundle.get("formResults") or [])
+                    used_consolidated = True
+            except ValueError:
+                used_consolidated = False
 
-        r_mob_shot = run_browser_cmd(oc_browser_bin, ["screenshot", f"--filename={mobile_png}"])
-        if is_human_takeover(r_mob_shot):
+        if not used_consolidated:
+            # Graceful fallback to individual CLI commands if run-code is unavailable
+            for label, cmd_args in (("desktop resize", ["resize", str(dw), str(dh)]), ("desktop DOM check", [BROWSER_JS_CMD, DESKTOP_DOM_CHECK_JS])):
+                res = run_browser_cmd(oc_browser_bin, cmd_args)
+                if is_human_takeover(res):
+                    return {"ok": False, "fallbackReason": "browser is currently under human takeover"}
+                if res.returncode != 0:
+                    return {"ok": False, "fallbackReason": f"{label} failed: {(res.stderr or res.stdout).strip()[:300]}"}
+                if label == "desktop DOM check":
+                    desktop_metrics = extract_json_payload(res.stdout)
+            r_ds = run_browser_cmd(oc_browser_bin, ["screenshot", f"--filename={desktop_png}"])
+            if is_human_takeover(r_ds):
+                return {"ok": False, "fallbackReason": "browser is currently under human takeover"}
+            run_browser_cmd(oc_browser_bin, ["screenshot", f"--filename={desktop_full_png}", "--full-page"], timeout=25.0)
+            r_fb = run_browser_cmd(oc_browser_bin, [BROWSER_JS_CMD, FULL_A11Y_FALLBACK_JS], timeout=25.0)
+            if r_fb.returncode == 0:
+                try:
+                    a11y_audit = extract_json_payload(r_fb.stdout)
+                except ValueError:
+                    a11y_audit = {}
+            run_browser_cmd(oc_browser_bin, [BROWSER_JS_CMD, CONTROL_TRACKER_INSTALL_JS], timeout=12.0)
+
+        # 2) Execute real `oc-browser click` on 1-3 desktop interactive controls
+        smoke_candidates = desktop_metrics.get("smokeCandidates") or {}
+        desktop_controls = list(smoke_candidates.get("controls") or [])[:3]
+        desktop_click_errors: dict[str, str] = {}
+        for ctrl in desktop_controls:
+            r_click = run_browser_cmd(oc_browser_bin, ["click", ctrl["selector"]], timeout=12.0)
+            if is_human_takeover(r_click):
+                return {"ok": False, "fallbackReason": "browser is currently under human takeover"}
+            if r_click.returncode != 0:
+                desktop_click_errors[ctrl["targetId"]] = f"click_failed: {(r_click.stderr or r_click.stdout).strip()[:120]}"
+
+        # 3) Consolidated Mobile Pass (collect desktop click results + scroll to top + mobile resize + DOM + screenshot)
+        mobile_js = _build_mobile_consolidated_script(mw, mh, mobile_png)
+        r_mob = _run_playwright_file(oc_browser_bin, mobile_js, timeout=30.0)
+        if is_human_takeover(r_mob):
             return {"ok": False, "fallbackReason": "browser is currently under human takeover"}
 
+        mobile_metrics: dict[str, Any] = {}
+        raw_ctrl_results: dict[str, Any] = {}
+        if r_mob.returncode == 0:
+            try:
+                mob_bundle = extract_json_payload(r_mob.stdout)
+                mobile_metrics = mob_bundle.get("mobileMetrics") or {}
+                raw_ctrl_results = mob_bundle.get("desktopControlResults") or {}
+            except ValueError:
+                pass
+        if not mobile_metrics:
+            run_browser_cmd(oc_browser_bin, [BROWSER_JS_CMD, "() => { window.scrollTo(0, 0); return { ok: true }; }"], timeout=10.0)
+            for label, cmd_args in (("mobile resize", ["resize", str(mw), str(mh)]), ("mobile DOM check", [BROWSER_JS_CMD, MOBILE_DOM_CHECK_JS])):
+                res = run_browser_cmd(oc_browser_bin, cmd_args)
+                if is_human_takeover(res):
+                    return {"ok": False, "fallbackReason": "browser is currently under human takeover"}
+                if res.returncode != 0:
+                    return {"ok": False, "fallbackReason": f"{label} failed: {(res.stderr or res.stdout).strip()[:300]}"}
+                if label == "mobile DOM check":
+                    mobile_metrics = extract_json_payload(res.stdout)
+            r_ms = run_browser_cmd(oc_browser_bin, ["screenshot", f"--filename={mobile_png}"])
+            if is_human_takeover(r_ms):
+                return {"ok": False, "fallbackReason": "browser is currently under human takeover"}
+
+        control_results: list[dict[str, Any]] = [
+            _format_control_result(ctrl, raw_ctrl_results.get(ctrl["targetId"]), desktop_click_errors.get(ctrl["targetId"]))
+            for ctrl in desktop_controls
+        ]
+
+        # 4) Optional real `oc-browser click` on mobile nav toggle if <3 controls tested so far
+        mobile_nav_toggle = mobile_metrics.get("mobileNavToggle")
+        if mobile_nav_toggle and len(control_results) < 3:
+            r_mclick = run_browser_cmd(oc_browser_bin, ["click", mobile_nav_toggle["selector"]], timeout=12.0)
+            if is_human_takeover(r_mclick):
+                return {"ok": False, "fallbackReason": "browser is currently under human takeover"}
+            if r_mclick.returncode != 0:
+                control_results.append(
+                    _format_control_result(
+                        mobile_nav_toggle,
+                        None,
+                        f"click_failed: {(r_mclick.stderr or r_mclick.stdout).strip()[:120]}",
+                    )
+                )
+            else:
+                r_mread = run_browser_cmd(
+                    oc_browser_bin,
+                    [BROWSER_JS_CMD, "async () => { await new Promise((r) => setTimeout(r, 80)); return { results: window.__ocQaControlResults || {} }; }"],
+                    timeout=10.0,
+                )
+                m_raw = {}
+                if r_mread.returncode == 0:
+                    try:
+                        m_raw = (extract_json_payload(r_mread.stdout).get("results") or {}).get(mobile_nav_toggle["targetId"]) or {}
+                    except ValueError:
+                        m_raw = {}
+                control_results.append(_format_control_result(mobile_nav_toggle, m_raw))
+
+        # 5) Console errors & network requests
         r_console = run_browser_cmd(oc_browser_bin, ["console", "error"])
         console_errors = parse_console_errors(r_console.stdout) if r_console.returncode == 0 else []
 
@@ -940,14 +730,29 @@ def run_browser_qa(
             r_reqs = run_browser_cmd(oc_browser_bin, ["requests"])
         failed_requests, blocked_font_requests = parse_network_requests(r_reqs.stdout) if r_reqs.returncode == 0 else ([], [])
 
+        interactive_smoke = {
+            "controlsTested": len(control_results),
+            "controlsPassed": sum(1 for c in control_results if c.get("passed")),
+            "controls": control_results,
+            "formsTested": len(form_results),
+            "formsPassed": sum(1 for f in form_results if f.get("passed")),
+            "forms": form_results,
+        }
+
         return {
             "ok": True,
             "fallbackReason": None,
             "screenshots": {
                 "desktop": str(desktop_png) if (desktop_png.is_file() and desktop_png.stat().st_size > 0) else None,
+                "desktopMid": str(desktop_mid_png) if (desktop_mid_png.is_file() and desktop_mid_png.stat().st_size > 0) else None,
+                "desktopFull": str(desktop_full_png) if (desktop_full_png.is_file() and desktop_full_png.stat().st_size > 0) else None,
                 "mobile": str(mobile_png) if (mobile_png.is_file() and mobile_png.stat().st_size > 0) else None,
             },
             "viewports": {"desktop": desktop_metrics, "mobile": mobile_metrics},
+            "interactiveIntegrity": desktop_metrics.get("interactiveIntegrity") or {},
+            "interactiveSmoke": interactive_smoke,
+            "a11yAudit": a11y_audit,
+            "antiSlopExtended": desktop_metrics.get("antiSlopExtended") or {},
             "consoleErrors": console_errors,
             "failedRequests": failed_requests,
             "blockedFontRequests": blocked_font_requests,
@@ -986,13 +791,16 @@ def evaluate_gates(
                 item[k] = v
         bucket.append(item)
 
+    static_codes: set[str] = set()
     if static_audit:
         for f in static_audit.get("findings") or []:
             sev = str(f.get("severity", "")).lower()
+            code = str(f.get("code", "STATIC_ISSUE"))
+            static_codes.add(code)
             if sev == "error":
-                push(hard, str(f.get("code", "STATIC_ISSUE")), "static", str(f.get("message", "")), file=f.get("file"))
+                push(hard, code, "static", str(f.get("message", "")), file=f.get("file"))
             elif sev == "warn":
-                push(warns, str(f.get("code", "STATIC_WARN")), "static", str(f.get("message", "")), file=f.get("file"))
+                push(warns, code, "static", str(f.get("message", "")), file=f.get("file"))
 
     if browser_result and browser_result.get("ok"):
         shots = browser_result.get("screenshots") or {}
@@ -1000,6 +808,8 @@ def evaluate_gates(
             push(hard, "SCREENSHOT_MISSING", "desktop", "desktop PNG screenshot was not written or is empty")
         if not shots.get("mobile"):
             push(hard, "SCREENSHOT_MISSING", "mobile", "mobile PNG screenshot was not written or is empty")
+        if not shots.get("desktopFull"):
+            push(warns, "FULL_SCREENSHOT_MISSING", "desktop", "desktop full-page PNG screenshot was not written or is empty")
 
         vp = browser_result.get("viewports") or {}
         desk, mob = vp.get("desktop") or {}, vp.get("mobile") or {}
@@ -1010,6 +820,9 @@ def evaluate_gates(
         if desk.get("brokenImages"):
             imgs = desk["brokenImages"]
             push(hard, "BROKEN_IMAGES", "desktop", f"{len(imgs)} broken image(s) detected", detail=imgs)
+        if desk.get("overseasImageHotlinks") and "OVERSEAS_IMAGE_HOTLINK" not in static_codes:
+            hotlinks = desk["overseasImageHotlinks"]
+            push(hard, "OVERSEAS_IMAGE_HOTLINK", "desktop", f"{len(hotlinks)} overseas image hotlink(s) in DOM", detail=hotlinks[:5])
         if desk.get("externalFontLinks"):
             links = desk["externalFontLinks"]
             push(hard, "EXTERNAL_FONT_CDN", "desktop", f"external font CDN link(s) in DOM: {', '.join(links[:5])}", detail=links)
@@ -1029,6 +842,46 @@ def evaluate_gates(
             reqs = browser_result["failedRequests"]
             push(hard, "FAILED_REQUEST", "network", f"{len(reqs)} failed HTTP request(s) (4xx/5xx)", detail=reqs)
 
+        # Interactive integrity warnings
+        integrity = browser_result.get("interactiveIntegrity") or {}
+        if (integrity.get("deadLinkCount") or 0) > 0:
+            push(
+                warns,
+                "DEAD_LINKS",
+                "desktop",
+                f"{integrity['deadLinkCount']} dead anchor link(s) detected in DOM (href=\"#\" / empty / javascript:void)",
+                detail=(integrity.get("deadLinks") or [])[:5],
+            )
+        if (integrity.get("orphanButtonCount") or 0) > 0:
+            push(
+                warns,
+                "ORPHAN_BUTTONS",
+                "desktop",
+                f"{integrity['orphanButtonCount']} suspicious orphan <button> element(s) with no click/ARIA/data binding",
+                detail=(integrity.get("orphanButtons") or [])[:5],
+            )
+
+        # Interactive smoke & form checks
+        smoke = browser_result.get("interactiveSmoke") or {}
+        failed_ctrls = [c for c in (smoke.get("controls") or []) if not c.get("passed")]
+        if failed_ctrls:
+            push(
+                warns,
+                "INTERACTIVE_SMOKE_FAILED",
+                "interactive",
+                f"{len(failed_ctrls)}/{smoke.get('controlsTested', len(failed_ctrls))} interactive control(s) showed no DOM/ARIA state change or raised errors on click",
+                detail=failed_ctrls,
+            )
+        failed_forms = [f for f in (smoke.get("forms") or []) if not f.get("passed")]
+        if failed_forms:
+            push(
+                hard,
+                "FAKE_FORM_NO_RESPONSE",
+                "interactive",
+                f"{len(failed_forms)}/{smoke.get('formsTested', len(failed_forms))} form(s) have no working submit handler or feedback",
+                detail=failed_forms,
+            )
+
         if not desk.get("h1Text"):
             push(warns, "H1_MISSING", "desktop", "page has no visible <h1> heading")
         elif desk.get("h1AboveFold") is False:
@@ -1046,11 +899,118 @@ def evaluate_gates(
         if slop.get("fontSynthesisWeightNone"):
             push(warns, "FONT_SYNTHESIS_WEIGHT_NONE", "desktop", "font-synthesis-weight: none detected in styles")
 
-        low_contrast = [s for s in (desk.get("contrastSamples") or []) if isinstance(s, dict) and s.get("pass") is False]
-        if low_contrast:
-            push(warns, "LOW_CONTRAST", "desktop", f"{len(low_contrast)} text sample(s) below WCAG 2.1 contrast threshold", detail=low_contrast)
+        # Extended anti-slop warnings
+        ext_slop = browser_result.get("antiSlopExtended") or {}
+        if (ext_slop.get("nestedCards") or {}).get("flagged"):
+            nc = ext_slop["nestedCards"]
+            push(warns, "ANTI_SLOP_NESTED_CARDS", "desktop", f"detected {nc['count']} nested card(s) inside outer cards", detail=nc.get("samples"))
+        if (ext_slop.get("emojiAbuse") or {}).get("flagged"):
+            em = ext_slop["emojiAbuse"]
+            push(warns, "ANTI_SLOP_EMOJI_ABUSE", "desktop", f"excessive emoji usage (headings={em.get('headingEmojiCount')}, total={em.get('totalEmojiCount')})", detail=em.get("samples"))
+        if (ext_slop.get("transitionAll") or {}).get("flagged"):
+            ta = ext_slop["transitionAll"]
+            push(warns, "ANTI_SLOP_TRANSITION_ALL", "desktop", f"detected {ta['count']} element(s) with computed transition-property: all", detail=ta.get("samples"))
+        if (ext_slop.get("numberedCardStack") or {}).get("flagged"):
+            ns_card = ext_slop["numberedCardStack"]
+            push(warns, "ANTI_SLOP_NUMBERED_CARDS", "desktop", f"detected {ns_card['count']} stacked 01/02/03 numbered markers", detail=ns_card.get("samples"))
+        if (ext_slop.get("uniformThreeColTextGrids") or {}).get("flagged"):
+            ug = ext_slop["uniformThreeColTextGrids"]
+            push(
+                warns,
+                "ANTI_SLOP_UNIFORM_3COL_TEXT_CARDS",
+                "desktop",
+                f"detected {ug.get('gridCount')} uniform 3-column text-only card grid(s) ({ug.get('textOnlyCardCount')} cards, {ug.get('consecutiveTextOnlyScreens')} consecutive text-only screens)",
+                detail=ug,
+            )
+
+        # Full-page accessibility & WCAG contrast audit
+        a11y = browser_result.get("a11yAudit") or {}
+        contrast_viols = int(a11y.get("contrastViolations") or 0)
+        total_a11y_viols = int(a11y.get("totalViolations") or 0)
+        if contrast_viols > 0:
+            c_details = [v for v in (a11y.get("violations") or []) if v.get("rule") == "color-contrast"]
+            push(
+                warns,
+                "LOW_CONTRAST",
+                "a11y",
+                f"{contrast_viols} WCAG 2.1 contrast violation(s) found by {a11y.get('engine', 'a11y')}",
+                detail=c_details[:10],
+            )
+        elif not a11y or a11y.get("engine") in (None, "", "unavailable"):
+            low_contrast = [s for s in (desk.get("contrastSamples") or []) if isinstance(s, dict) and s.get("pass") is False]
+            if low_contrast:
+                push(warns, "LOW_CONTRAST", "desktop", f"{len(low_contrast)} text sample(s) below WCAG 2.1 contrast threshold", detail=low_contrast)
+
+        non_contrast_viols = max(0, total_a11y_viols - contrast_viols)
+        if non_contrast_viols > 0:
+            nc_details = [v for v in (a11y.get("violations") or []) if v.get("rule") != "color-contrast"]
+            push(
+                warns,
+                "A11Y_VIOLATIONS",
+                "a11y",
+                f"{non_contrast_viols} accessibility violation(s) (image-alt / button-name / heading-order) found by {a11y.get('engine', 'a11y')}",
+                detail=nc_details[:10],
+            )
 
     return hard, warns
+
+
+def build_summary_metrics(
+    static_audit: dict[str, Any] | None,
+    browser_result: dict[str, Any] | None,
+    elapsed_sec: float,
+) -> dict[str, Any]:
+    has_browser = bool(browser_result and browser_result.get("ok"))
+    vp = (browser_result.get("viewports") or {}) if has_browser else {}
+    desk = vp.get("desktop") or {}
+    mob = vp.get("mobile") or {}
+    integrity = (browser_result.get("interactiveIntegrity") or {}) if has_browser else {}
+    smoke = (browser_result.get("interactiveSmoke") or {}) if has_browser else {}
+    a11y = (browser_result.get("a11yAudit") or {}) if has_browser else {}
+    ext_slop = (browser_result.get("antiSlopExtended") or {}) if has_browser else {}
+    slop = desk.get("slopMarkers") or {}
+
+    static_findings = (static_audit.get("findings") or []) if static_audit else []
+    static_hotlinks = sum(1 for f in static_findings if f.get("code") == "OVERSEAS_IMAGE_HOTLINK")
+    dom_hotlinks = len(desk.get("overseasImageHotlinks") or []) if has_browser else 0
+    overseas_hotlinks = max(static_hotlinks, dom_hotlinks)
+
+    static_dead_links = sum(1 for f in static_findings if f.get("code") == "DEAD_LINK_PLACEHOLDER")
+    dom_dead_links = int(integrity.get("deadLinkCount") or 0) if has_browser else 0
+    dead_links = dom_dead_links if has_browser else static_dead_links
+
+    base_slop_flags = sum(
+        1 for flag in (
+            bool(slop.get("glowBlobs")),
+            bool(slop.get("gradientH1")),
+            bool(slop.get("fontSynthesisWeightNone")),
+        )
+        if flag
+    )
+    anti_slop_flags = int(ext_slop.get("totalFlags") or 0) + base_slop_flags
+
+    return {
+        "bundle_bytes": int(((static_audit or {}).get("stats") or {}).get("totalBytes") or 0),
+        "image_count": int(desk.get("imageCount") or 0) if has_browser else 0,
+        "overseas_hotlinks": overseas_hotlinks,
+        "broken_images": len(desk.get("brokenImages") or []) if has_browser else 0,
+        "dead_links": dead_links,
+        "orphan_buttons": int(integrity.get("orphanButtonCount") or 0) if has_browser else 0,
+        "interactive_checks_total": int(smoke.get("controlsTested") or 0) if has_browser else 0,
+        "interactive_checks_passed": int(smoke.get("controlsPassed") or 0) if has_browser else 0,
+        "form_checks_total": int(smoke.get("formsTested") or 0) if has_browser else 0,
+        "form_checks_passed": int(smoke.get("formsPassed") or 0) if has_browser else 0,
+        "a11y_engine": str(a11y.get("engine") or "none") if has_browser else "none",
+        "a11y_violations": int(a11y.get("totalViolations") or 0) if has_browser else 0,
+        "contrast_violations": int(a11y.get("contrastViolations") or 0) if has_browser else 0,
+        "anti_slop_flags": anti_slop_flags,
+        "console_errors": len(browser_result.get("consoleErrors") or []) if has_browser else 0,
+        "failed_requests": len(browser_result.get("failedRequests") or []) if has_browser else 0,
+        "overflow_desktop": bool(desk.get("overflowX")) if has_browser else False,
+        "overflow_mobile": bool(mob.get("overflowX")) if has_browser else False,
+        "page_height_px": int(desk.get("scrollHeight") or 0) if has_browser else 0,
+        "elapsed_sec": round(elapsed_sec, 2),
+    }
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1074,6 +1034,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    started = time.monotonic()
     parser = build_parser()
     ns = parser.parse_args(argv)
     if not ns.target and not ns.url:
@@ -1086,10 +1047,11 @@ def main(argv: list[str] | None = None) -> int:
 
     oc_site_bin, _ = _resolve_binary(ns.oc_site_bin, "oc-site")
     static_audit: dict[str, Any] | None = None
+    audit_source: str | None = None
     target_path: Path | None = None
     if ns.target:
         target_path = Path(ns.target).expanduser()
-        static_audit = run_static_audit(str(target_path), ns.api, oc_site_bin)
+        static_audit, audit_source = run_static_audit(str(target_path), ns.api, oc_site_bin)
 
     mode = "static_fallback"
     visual_checked = False
@@ -1129,21 +1091,29 @@ def main(argv: list[str] | None = None) -> int:
     hard_issues, warnings = evaluate_gates(static_audit, browser_result)
     ok = len(hard_issues) == 0 and (not ns.strict or len(warnings) == 0)
     has_browser = bool(browser_result and browser_result.get("ok"))
+    elapsed_sec = time.monotonic() - started
+    summary_metrics = build_summary_metrics(static_audit, browser_result, elapsed_sec)
 
     report = {
         "ok": ok,
         "mode": mode,
         "visualChecked": visual_checked,
         "fallbackReason": fallback_reason,
+        "auditSource": audit_source,
         "url": qa_url,
-        "screenshots": browser_result["screenshots"] if has_browser else {"desktop": None, "mobile": None},
+        "screenshots": browser_result["screenshots"] if has_browser else {"desktop": None, "desktopMid": None, "desktopFull": None, "mobile": None},
         "staticAudit": static_audit,
         "viewports": browser_result["viewports"] if has_browser else {"desktop": None, "mobile": None},
+        "interactiveIntegrity": browser_result.get("interactiveIntegrity", {}) if has_browser else {},
+        "interactiveSmoke": browser_result.get("interactiveSmoke", {}) if has_browser else {},
+        "a11yAudit": browser_result.get("a11yAudit", {}) if has_browser else {},
+        "antiSlopExtended": browser_result.get("antiSlopExtended", {}) if has_browser else {},
         "consoleErrors": browser_result.get("consoleErrors", []) if has_browser else [],
         "failedRequests": browser_result.get("failedRequests", []) if has_browser else [],
         "blockedFontRequests": browser_result.get("blockedFontRequests", []) if has_browser else [],
         "hardGateIssues": hard_issues,
         "warnings": warnings,
+        "summary_metrics": summary_metrics,
         "nextAction": NEXT_ACTION_BROWSER,
     }
     print(json.dumps(report, ensure_ascii=False, indent=None if ns.json_output else 2))

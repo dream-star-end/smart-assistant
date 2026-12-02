@@ -1,43 +1,80 @@
-# 国内零墙外白屏字体规范 & Google Stitch 可选桥接
+# 国内零墙外白屏字体规范、中文排印标尺 & Google Stitch 零硬绑桥接
+
+> 保留 OpenClaude 国内零 Google Fonts 外链铁律，并融合 `huashu-design/references/typography.md` 中文排印推理标尺，让中文站点兼具「国内秒开零白屏」与「出版级排印呼吸感」。
 
 ---
 
 ## 1. 国内零墙外白屏字体铁律
 
-`oc-site` 发布的公网站点（`*.congjianai.com`）主要面向国内与跨境访客，**严禁在任何 HTML/CSS 中引用 `fonts.googleapis.com` 或 `fonts.gstatic.com`**（国内直连超时或丢包会导致字体长时间阻塞、布局跳动甚至首屏白屏）。
+`oc-site` 发布的公网站点（`*.congjianai.com`）主要面向国内与跨境访客，**严禁在任何 HTML/CSS 中引用 `fonts.googleapis.com`、`fonts.gstatic.com` 或 `use.typekit.net`**（国内直连超时或丢包会导致首屏白屏或布局跳动）。
 
-### 方案 A（默认推荐 · 0 KB 零网络延迟系统高质感字体栈）
+### 方案 A（默认首选 · 0 KB 零网络延迟、西文在前的全平台中文栈）
 
-覆盖 macOS / iOS、Windows、鸿蒙、小米、Android 与 Linux 现代黑体/衬线体/等宽体，加载速度最快且绝不阻塞：
+**fallback 链顺序即设计**：中文字体自带的拉丁字母和数字往往呆板，因此**必须把西文字体放在前面**，让英文与数字优先由西文字体承接，汉字自然穿透到全平台中文字体：
 
 ```css
 :root {
-  /* 现代界面与正文无衬线（中文黑体全平台对齐） */
-  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
-    "Microsoft YaHei", "HarmonyOS Sans SC", "MiSans", "Noto Sans SC", "Source Han Sans SC",
-    "Segoe UI", Roboto, system-ui, sans-serif;
+  /* 现代界面与正文无衬线（西文在前 → 苹果/微软/鸿蒙/小米/思源全平台中文兜底） */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+    "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei", "Noto Sans SC", "Source Han Sans SC",
+    system-ui, sans-serif;
 
-  /* 编辑 / 杂志 / 画册展示衬线（宋/明体 + 优雅拉丁衬线） */
-  --font-serif: "Songti SC", "STSong", "Noto Serif SC", "Source Han Serif SC",
-    Georgia, "Times New Roman", serif;
+  /* 编辑 / 杂志 / 画册 / 门店展示衬线（拉丁衬线在前 → 宋/明体兜底） */
+  --font-serif: Georgia, "Songti SC", "STSong", "Noto Serif SC", "Source Han Serif SC",
+    "SimSun", serif;
 
-  /* 代码 / 终端 / 财务指标与坐标等宽 */
+  /* 代码 / 终端 / 财务指标 / 摄影 EXIF 坐标等宽 */
   --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
 }
 ```
 
-### 方案 B（需要特定拉丁展示字体时 · 随构建本地静态打包）
-- 若页面以英文/数字展示字体（如 `Inter`、`Instrument Serif`、`Newsreader`、`IBM Plex Mono`）为重要风格特征，通过 npm 安装对应 `@fontsource-variable/*` 或 `@fontsource/*` 并在入口 CSS `import`，由 Vite 直接打进 `dist/assets/*.woff2`（走本站同源分发，零外链依赖）。
-- **体积守恒**：`oc-site` 打包上限为 `25 MiB` / 单文件 `10 MiB`；**切勿**把 15MB+ 全字库中文字体整体塞进 `dist/`（中文正文始终优先走系统黑体栈，仅对拉丁标题或小体积子集做本地打包）。
-- **字重保真**：禁止全局写 `font-synthesis-weight: none`，正文强调和标题统一用 `font-weight: 500` / `600` / `700`。
+### 方案 B（需要个性展示字体时 · 本地静态打包或精准子集化）
+- **拉丁展示字体**：可通过 npm 安装 `@fontsource/*` / `@fontsource-variable/*` 随 Vite 打入 `dist/assets/*.woff2`（本站同源分发，零外链）。
+- **精品开源可商用中文字体**（如 `霞鹜文楷 LxgwWenKai` OFL、`得意黑 Smiley Sans` OFL）：全量字体高达 5–15 MB，**严禁整包塞进 `dist/`**（会拖慢首屏并逼近 `25 MiB` 上限）；仅在环境已安装 `fonttools (pyftsubset)` 时按页面实际用到的标题字符抽取 `50–200 KB` `.woff2` 落盘 `public/fonts/` 并加 `font-display: swap`。
 
 ---
 
-## 2. Google Stitch 可选零硬绑桥接（借法不借码）
+## 2. 中文排印精确标尺（吸收 `huashu-design`）
 
-- **默认不依赖 Stitch**：`site-design-craft` 的完整闭环（`archetypes.md` → `DESIGN.md` → 编码 → `oc-browser` 双视口核验 → `oc-site publish`）100% 离线自足，不绑定 Stitch MCP，也不要求用户配置海外代理或 Google 账号。
-- **用户主动提供 Stitch 设计稿/导出物时**：
-  1. **只吸构图与节奏，不直接粘贴源码**：读取截图或导出 HTML 的信息分区、留白比例、主次字号差与色彩重心；
-  2. **立即转写为项目 `DESIGN.md`**：将视觉决定抽象成语义 CSS 变量与国内零外链字体栈；
-  3. **彻底剥离 Stitch 外部依赖与冗余样式**：删除所有 `fonts.googleapis.com`、`cdn.tailwindcss.com` 运行时脚本、超长重复 Tailwind 内联串与无效占位链接；
-  4. **按 `site-publishing` 规范接通真实前端构建与后端能力**，再走 `oc-browser` 双视口自检发布。
+汉字是无空格的致密方块字，直接套用英文 CSS 规则会导致发挤、糊成一片或回行迷路。以下标尺在所有中文站默认生效：
+
+| 排印维度 | 推荐标尺 | 原因与工程写法 |
+|---|---|---|
+| **正文字号** | **`16px–18px`**（长文/长辈工具优选 `17px–18px`） | 汉字笔画密度远高于拉丁字母，14px 以下长段极易发糊；移动端输入框恒 `≥16px` 防 iOS 自动缩放 |
+| **正文行长（最关键）** | **28–34 汉字（`max-width: 36em`）** | 行太长时眼球回行极易串行；用 `em` 随字号自适应缩放，比盲目铺满 `1200px` 提升一个档次可读性 |
+| **行高联动行长** | 标题 `1.25–1.35` ｜ 短行正文 `1.65–1.7` ｜ 长文 `1.75–1.85` | 中文比英文全线高 `0.2` 左右；大标题微紧、正文舒展 |
+| **字号音阶（层级 ≤5 档）** | `1.25` 大三度（常规）或 `1.333` 纯四度（编辑/画册） | `h1: clamp(2rem, 1.3rem + 3vw, 3.75rem)`，拒绝整页出现 7–8 种零碎字号 |
+| **中文 `letter-spacing`** | 正文 `0 ~ 0.03em` ｜ 标题 `0` ｜ 巨字 `>56px` 最多 `-0.02em` | **严禁套英文 `-0.05em` 负字距**导致汉字笔画相撞；仅全大写拉丁小标签可加 `0.08–0.12em` |
+| **中文无斜体原则** | 绝不对中文设 `font-style: italic` | 浏览器机械倾斜汉字（faux italic）极丑；中文强调改用字重 `600/700`、直角引号「」或柔和底色高亮 |
+| **字重保真红线（与 `oc-site audit` 对齐）** | **严禁 `font-synthesis-weight: none`** | 系统中文黑体往往只有 Regular/Semibold，禁合成字重会让加粗标题发虚塌陷！可用 `font-synthesis-style: none` 防斜体变形，但**绝不禁用字重合成** |
+| **断行与数字对齐** | `line-break: strict` + `text-wrap: balance`（标题）+ `tabular-nums`（数字） | 避头尾防句号/逗号落行首；标题均衡防孤字行；价格、票数、金额、EXIF 与表格列强制等宽数字不抖动 |
+
+```css
+/* 可直接复用的中文排印基座 */
+html {
+  line-break: strict;
+  overflow-wrap: break-word;
+}
+body {
+  font-family: var(--font-sans);
+  font-size: clamp(1rem, 0.96rem + 0.25vw, 1.0625rem); /* 16px ~ 17px */
+  line-height: 1.75;
+  color: var(--fg);
+  background: var(--bg);
+}
+h1, h2, h3 { text-wrap: balance; line-height: 1.28; }
+p { text-wrap: pretty; max-width: 36em; }
+.num, table, [data-metric] { font-variant-numeric: tabular-nums; }
+::selection { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--fg); }
+```
+
+---
+
+## 3. Google Stitch 可选零硬绑桥接（借法不借码）
+
+- **默认不依赖 Stitch**：本技能 100% 离线自足，不绑定 Stitch MCP，不要求海外代理或 Google 账号。
+- **当用户主动提供 Stitch 设计稿/导出 HTML 时**：
+  1. **只吸构图与留白节奏，不直接粘贴源码**；
+  2. **立即转写为项目 `DESIGN.md`**：抽象为语义 CSS Token 与上述国内零外链字体栈；
+  3. **彻底剥离外部依赖**：删除所有 `fonts.googleapis.com`、`cdn.tailwindcss.com` 运行时脚本与海外图床链接；
+  4. **接通真实构建与双视口 QA**后再走 `oc-site publish`。
