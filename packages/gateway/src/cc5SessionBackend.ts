@@ -5,6 +5,7 @@ import {
   isCc5ExecutionBackend,
   isRemoteDriverChildSessionKey,
   isRemoteDriverExecutionBackend,
+  isRemoteExecutionGenerationAdvance,
   parseCodexExecutionBackend,
   parseRemoteDriverExecutionBackend,
 } from '@openclaude/protocol'
@@ -126,7 +127,13 @@ export function cc5SessionBackend(input: {
 
 /** Call again after the final canonical session lock, immediately before any replacement. */
 export async function assertFreshCc5Session(input: {
-  current?: { turns: number; runner: { nativeSessionId: string | null } }
+  current?: {
+    turns: number
+    runner: {
+      nativeSessionId: string | null
+      executionBackend?: RemoteExecutionBackend
+    }
+  }
   storedResumeId?: string
   storedResumeProvider?: string
   executionBackend?: RemoteExecutionBackend
@@ -135,6 +142,14 @@ export async function assertFreshCc5Session(input: {
   poolMigration?: CrossPoolMigrationGrant
 }): Promise<void> {
   if (isValidCrossPoolMigrationGrant(input.poolMigration)) {
+    return
+  }
+  if (
+    isRemoteExecutionGenerationAdvance(input.current?.runner.executionBackend, input.executionBackend) &&
+    input.executionBackend &&
+    (!input.storedResumeId ||
+      parseRemoteV4ResumeId(input.storedResumeId)?.bindingId === input.executionBackend.operationId)
+  ) {
     return
   }
   if (

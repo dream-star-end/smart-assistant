@@ -4,6 +4,7 @@
 import { beginIdleWait, endIdleWait } from './boxIdleWait.js'
 import { recoverUnconfirmedIdle } from './boxIdleRecovery.js'
 import {
+  isRemoteExecutionGenerationAdvance,
   isServiceTier,
   sameRemoteExecutionBackend,
   type ServiceTier,
@@ -665,7 +666,12 @@ async function reconcileCanonicalSessionAfterLock(args: {
   const canonical = host.sessions.get(opts.sessionKey)
   if (canonical && canonical !== existing) {
     await canonical.lock
-    if (canonical.runner.executionBackend && !sameRemoteExecutionBackend(canonical.runner.executionBackend, executionBackend) && !hasAuthorizedMigration) {
+    if (
+      canonical.runner.executionBackend &&
+      !sameRemoteExecutionBackend(canonical.runner.executionBackend, executionBackend) &&
+      !hasAuthorizedMigration &&
+      !isRemoteExecutionGenerationAdvance(canonical.runner.executionBackend, executionBackend)
+    ) {
       throw new Error('CC5_BACKEND_SCOPE_CHANGED')
     }
     const desiredEngineNow =
@@ -699,7 +705,7 @@ async function executeExistingSessionReplacement(args: {
   workspaceMode: NonNullable<GetOrCreateOpts['workspaceMode']>
   nextFingerprint: string | undefined
   diff: ReturnType<typeof needsSessionReplacement>
-  replacementNotice: NonNullable<AgentSession['_contextRebuildNotice']>
+  replacementNotice: AgentSession['_contextRebuildNotice']
   assertFreshBackendTarget: (current: AgentSession | undefined) => Promise<void>
 }): Promise<
   | { reused: AgentSession }
@@ -805,8 +811,20 @@ async function resolveOrReplaceExistingSession(args: {
     workspaceCwdChanged: diff.workspaceCwdChanged,
     projectIdChanged: diff.projectIdChanged,
   })
-  const replacementNotice: NonNullable<AgentSession['_contextRebuildNotice']> =
-    existing.providerTag !== desiredEngine ? 'engine-switch' : 'native-resume-loss'
+  const generationAdvancedOnly =
+    isRemoteExecutionGenerationAdvance(existing.runner.executionBackend, executionBackend) &&
+    existing.providerTag === desiredEngine &&
+    existing.agentId === opts.agent.id &&
+    !diff.cursorTransportChanged &&
+    !diff.workspaceModeChanged &&
+    !diff.workspaceCwdChanged &&
+    !diff.projectIdChanged
+  const replacementNotice: AgentSession['_contextRebuildNotice'] =
+    existing.providerTag !== desiredEngine
+      ? 'engine-switch'
+      : generationAdvancedOnly
+        ? undefined
+        : 'native-resume-loss'
   if (
     host._promptQueueExecutionKeys.has(opts.sessionKey) ||
     (host._promptQueueDispatchFences.has(opts.sessionKey) && !ownsDispatchFence)
@@ -1004,7 +1022,8 @@ export async function _getOrCreateExclusive(
     ...opts, engineId, executionModel, storedResumeId: this._resumeMap.get(opts.sessionKey), poolMigration,
   })
   const backendChanged = !sameRemoteExecutionBackend(existing?.runner.executionBackend, executionBackend)
-  if (existing?.runner.executionBackend && backendChanged && !hasAuthorizedMigration) {
+  const generationAdvanced = isRemoteExecutionGenerationAdvance(existing?.runner.executionBackend, executionBackend)
+  if (existing?.runner.executionBackend && backendChanged && !hasAuthorizedMigration && !generationAdvanced) {
     throw new Error('CC5_BACKEND_SCOPE_CHANGED')
   }
   const assertFreshBackendTarget = (current: AgentSession | undefined) =>

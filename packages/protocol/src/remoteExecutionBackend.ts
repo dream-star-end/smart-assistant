@@ -11,6 +11,7 @@ import {
   type RemoteDriverExecutionBackend,
   isRemoteDriverBackendAuthority,
   isRemoteDriverChildSessionKey,
+  isRemoteDriverGenerationAdvance,
   parseRemoteDriverExecutionBackend,
   sameRemoteDriverExecutionBackend,
 } from './remotePool/backend.js'
@@ -79,4 +80,21 @@ export function sameRemoteExecutionBackend(a: RemoteExecutionBackend | undefined
   return x.sessionKey === y.sessionKey && x.operationId === y.operationId &&
     (x.kind !== CODEX_REMOTE_BACKEND || y.kind === CODEX_REMOTE_BACKEND &&
       x.generation === y.generation && x.profileId === y.profileId && x.authEpoch === y.authEpoch)
+}
+
+/**
+ * True when `next` advances the sticky generation of the same `remote-driver-v4` binding
+ * held by `prev` (for example after blue-green slot cutover or idle lane re-acquisition).
+ */
+export function isRemoteExecutionGenerationAdvance(
+  prev: RemoteExecutionBackend | undefined,
+  next: RemoteExecutionBackend | undefined,
+): boolean {
+  if (!prev || !next) return false
+  if (prev.kind !== REMOTE_DRIVER_BACKEND || next.kind !== REMOTE_DRIVER_BACKEND) return false
+  try {
+    return isRemoteDriverGenerationAdvance(prev, next)
+  } catch {
+    return false
+  }
 }
