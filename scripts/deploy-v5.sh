@@ -4404,22 +4404,26 @@ assert_web_storage_rollback_transition() { # $1=current $2=official previous $3=
     return 0
   }
   probe_release_web_storage_rollback_capability "$current" || current_rc=$?
+  probe_release_web_storage_rollback_capability "$target" || target_rc=$?
+  if [[ $current_rc -eq 2 || $target_rc -eq 2 ]]; then
+    echo "✗ $context 无法核验 $WEB_STORAGE_ROLLBACK_CAP(current=$current_rc target=$target_rc),fail-closed。" >&2
+    return 1
+  fi
+  if [[ $target_rc -eq 0 ]]; then
+    echo "  ✓ browser storage rollback 地板:target 声明 '$WEB_STORAGE_ROLLBACK_CAP'(无代际降级风险)。"
+    return 0
+  fi
   if [[ -n "$previous" ]]; then
     previous_rc=0
     probe_release_web_storage_rollback_capability "$previous" || previous_rc=$?
   fi
-  probe_release_web_storage_rollback_capability "$target" || target_rc=$?
-  if [[ $current_rc -eq 2 || $previous_rc -eq 2 || $target_rc -eq 2 ]]; then
+  if [[ $previous_rc -eq 2 ]]; then
     echo "✗ $context 无法核验 $WEB_STORAGE_ROLLBACK_CAP(current=$current_rc previous=$previous_rc target=$target_rc),fail-closed。" >&2
     return 1
   fi
   if [[ $current_rc -eq 0 && $previous_rc -eq 0 ]]; then
-    if [[ $target_rc -ne 0 ]]; then
-      echo "✗ $context 拒绝 browser storage 代际降级:active+previous 已建立安全地板，目标缺 '$WEB_STORAGE_ROLLBACK_CAP':$target" >&2
-      return 1
-    fi
-    echo "  ✓ browser storage rollback 地板:active/previous/target 均兼容。"
-    return 0
+    echo "✗ $context 拒绝 browser storage 代际降级:active+previous 已建立安全地板，目标缺 '$WEB_STORAGE_ROLLBACK_CAP':$target" >&2
+    return 1
   fi
   echo "  · browser storage bridge 地板尚未建立(active_rc=$current_rc previous_rc=$previous_rc)；保留首轮官方回退路径。"
 }

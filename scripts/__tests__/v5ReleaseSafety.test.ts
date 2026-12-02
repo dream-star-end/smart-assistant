@@ -4275,6 +4275,27 @@ exec(compile(source, "<actual-release-artifact-digest>", "exec"), dict(__name__=
     assert.match(blocked.stderr, /拒绝 browser storage 代际降级/)
     assert.equal(invoke(capableA, capableB, capableB).status, 0)
     assert.notEqual(invoke(capableA, capableB, malformed).status, 0)
+    const missingPrevious = path.join(dir, 'pruned-previous')
+    assert.equal(
+      invoke(capableA, missingPrevious, capableB).status,
+      0,
+      'capable target must succeed even if previous_active_release directory was pruned',
+    )
+    assert.equal(
+      invoke(legacy, missingPrevious, capableA).status,
+      0,
+      'upgrade from legacy to capable target must succeed even if previous directory was pruned',
+    )
+    assert.notEqual(
+      invoke(capableA, missingPrevious, legacy).status,
+      0,
+      'downgrade to legacy target must fail closed when previous_active_release is unreadable',
+    )
+    assert.notEqual(
+      invoke(malformed, capableB, capableA).status,
+      0,
+      'malformed current release must still fail closed',
+    )
   })
 
   test('browser storage floor runs before live traffic, maintenance, and symlink mutations', async () => {
