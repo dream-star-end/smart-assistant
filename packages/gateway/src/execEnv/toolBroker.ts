@@ -54,7 +54,16 @@ import {
 export function loadAuthoritativeBrokerActionPolicy(): LoadedActionPolicy {
   return loadActionPolicy()
 }
-import { evaluateShellForHook, resolveShellHookLintOptions, type GuardMode } from '../agentEfficiencyGuard.js'
+
+export function resolveAuthoritativeShellHookGuardMode(): GuardMode {
+  return resolveGuardMode()
+}
+import {
+  evaluateShellForHook,
+  resolveGuardMode,
+  resolveShellHookLintOptions,
+  type GuardMode,
+} from '../agentEfficiencyGuard.js'
 import { ExecEnvLeaseError, type ExecEnvLeaseManager } from './execEnvLease.js'
 import {
   ScopedCapabilityTokenError,
@@ -522,7 +531,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
     this.aiReviewHook = opts.aiReviewHook
     this.trustedStrongModels = opts.trustedStrongModels
     this.defaultMainModel = opts.defaultMainModel
-    this.shellHookGuardMode = opts.shellHookGuardMode ?? 'deny'
+    this.shellHookGuardMode = opts.shellHookGuardMode ?? resolveGuardMode()
     this.approvalHandler = opts.approvalHandler
     this.detachedFallbackAfterMs = Math.max(
       1,

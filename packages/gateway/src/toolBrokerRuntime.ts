@@ -17,7 +17,7 @@ import {
 import type { ToolBrokerWireFrame } from '@openclaude/protocol/exec-env'
 import { paths } from '@openclaude/storage'
 import { loadActionPolicy, type AiReviewHook, type LoadedActionPolicy } from './actionPolicyEngine.js'
-import type { GuardMode } from './agentEfficiencyGuard.js'
+import { resolveGuardMode, type GuardMode } from './agentEfficiencyGuard.js'
 import { registerEfficiencyBrokerHookProvider, type EfficiencyBrokerHookBinding } from './efficiencyHookConfig.js'
 import { registerAntigravityBrokerHookProvider, type AntigravityBrokerHookBinding } from './engine/antigravityBrokerHook.js'
 import { createDefaultLaneBroker, isAllowedInReadOnlyTurn, isEffectiveSwarmReadOnlyTurn, registerSelfhostRemoteLaneBrokerProvider } from './remotePool/containerLaneBroker.js'
@@ -123,7 +123,7 @@ export class GatewayToolBrokerRuntime {
     this.aiReviewHook = opts.aiReviewHook
     this.trustedStrongModels = opts.trustedStrongModels
     this.defaultMainModel = opts.defaultMainModel
-    this.shellHookGuardMode = opts.shellHookGuardMode ?? 'deny'
+    this.shellHookGuardMode = opts.shellHookGuardMode ?? resolveGuardMode()
     const detachedFallbackAfterMs = Math.max(
       1,
       Math.floor(opts.detachedFallbackAfterMs ?? TOOL_BROKER_DEFAULT_DETACHED_FALLBACK_MS),

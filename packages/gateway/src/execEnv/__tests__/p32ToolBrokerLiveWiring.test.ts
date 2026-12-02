@@ -3480,7 +3480,7 @@ test('OCV5-930: Antigravity broker PreToolUse honors default warn mode and never
     })
     assert.equal(destructiveRes.decision, 'deny')
 
-    // 2. Explicit deny mode: Antigravity run_command rg/grep & pipe filters stay allowed; cat points at read_file; sleep >= 60 stays denied
+    // 2. Explicit deny mode: style hints (cat/rg/grep) stay allowed (advisory-only); runaway sleep >= 60 stays denied
     const launchDeny = join(workDir, 'launch-deny')
     const cfgDeny = join(launchDeny, '.gemini', 'config')
     await mkdir(cfgDeny, { recursive: true })
@@ -3510,9 +3510,7 @@ test('OCV5-930: Antigravity broker PreToolUse honors default warn mode and never
       tool_name: 'run_command',
       tool_input: { CommandLine: 'cat packages/gateway/src/server.ts' },
     })
-    assert.equal(denyCat.decision, 'deny')
-    assert.match(String(denyCat.reason ?? ''), /read_file/)
-    assert.equal(String(denyCat.reason ?? '').includes('Read/Grep/Glob'), false)
+    assert.equal(denyCat.decision, 'allow')
 
     const denySleep = await runPy(denyHook.pythonBin, denyHook.guardScriptPath, {
       tool_name: 'run_command',
@@ -3526,6 +3524,131 @@ test('OCV5-930: Antigravity broker PreToolUse honors default warn mode and never
     denyRuntime.dispose()
     await warnSrv.close()
     await denySrv.close()
+    await rm(workDir, { recursive: true, force: true })
+  }
+})
+
+test('OCV5-977: RemoteLaneToolBroker honors resolveGuardMode() by default (warn) and only hard-denies stall rules under deny mode', async () => {
+  const workDir = await mkdtemp(join(tmpdir(), 'oc-p32-977-'))
+  const origGuard = process.env.OPENCLAUDE_EFFICIENCY_GUARD
+  const executed: string[] = []
+  const fakeHost: LaneToolHostLike = {
+    tools: async () => [
+      {
+        name: 'Bash',
+        description: 'Run shell command',
+        inputSchema: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] },
+      },
+    ],
+    execute: async (_name, args) => {
+      const cmd = String((args as Record<string, unknown>).command ?? '')
+      executed.push(cmd)
+      return { content: [{ type: 'text', text: `ran:${cmd}` }], isError: false }
+    },
+    close: async () => {},
+  }
+  const allowAllPolicy = {
+    ok: true as const,
+    source: 'default' as const,
+    path: '<ocv5-977-test>',
+    policy: { version: 1 as const, defaultTier: 'allow' as const, extendsDefaults: false, rules: [] },
+    warnings: [],
+  }
+  const textOf = (r: { content: Array<Record<string, unknown>> }) => String(r.content[0]?.text ?? '')
+  try {
+    // 1. Default unset env -> warn: RemoteLaneToolBroker allows cat/grep and sleep without false denials
+    Reflect.deleteProperty(process.env, 'OPENCLAUDE_EFFICIENCY_GUARD')
+    const defaultLane = new RemoteLaneToolBroker({
+      operationId: 'op-977-default',
+      sessionKey: 'agent:main:webchat:dm:p32-977-default',
+      walDir: join(workDir, 'wal-default'),
+      loadedActionPolicy: allowAllPolicy,
+    })
+    try {
+      const rCat = await defaultLane.executeHostTool({
+        host: fakeHost,
+        clientToolName: 'Bash',
+        arguments: { command: 'cat packages/gateway/src/server.ts' },
+        callId: 'c-cat-warn',
+        authorityTurnId: 't-1',
+        turnKey: 'tk-1',
+        nativeSessionUuid: 'ns-1',
+        readOnly: false,
+      })
+      assert.equal(rCat.isError, false, `unexpected error: ${textOf(rCat)}`)
+      assert.equal(textOf(rCat), 'ran:cat packages/gateway/src/server.ts')
+
+      const rSleepWarn = await defaultLane.executeHostTool({
+        host: fakeHost,
+        clientToolName: 'Bash',
+        arguments: { command: 'sleep 120' },
+        callId: 'c-sleep-warn',
+        authorityTurnId: 't-1',
+        turnKey: 'tk-1',
+        nativeSessionUuid: 'ns-1',
+        readOnly: false,
+      })
+      assert.equal(rSleepWarn.isError, false, `unexpected error: ${textOf(rSleepWarn)}`)
+    } finally {
+      defaultLane.dispose()
+    }
+
+    // 2. Explicit env deny -> RemoteLaneToolBroker still allows style hint cat/grep, but hard-denies stall rules
+    process.env.OPENCLAUDE_EFFICIENCY_GUARD = 'deny'
+    const denyLane = new RemoteLaneToolBroker({
+      operationId: 'op-977-deny',
+      sessionKey: 'agent:main:webchat:dm:p32-977-deny',
+      walDir: join(workDir, 'wal-deny'),
+      loadedActionPolicy: allowAllPolicy,
+    })
+    try {
+      const before = executed.length
+      const rCatDenyEnv = await denyLane.executeHostTool({
+        host: fakeHost,
+        clientToolName: 'Bash',
+        arguments: { command: 'grep foo packages/gateway/src/server.ts' },
+        callId: 'c-grep-deny-env',
+        authorityTurnId: 't-2',
+        turnKey: 'tk-2',
+        nativeSessionUuid: 'ns-2',
+        readOnly: false,
+      })
+      assert.equal(rCatDenyEnv.isError, false, `style hint must not deny: ${textOf(rCatDenyEnv)}`)
+      assert.equal(executed.length, before + 1)
+
+      const rSleepDeny = await denyLane.executeHostTool({
+        host: fakeHost,
+        clientToolName: 'Bash',
+        arguments: { command: 'sleep 120' },
+        callId: 'c-sleep-deny',
+        authorityTurnId: 't-2',
+        turnKey: 'tk-2',
+        nativeSessionUuid: 'ns-2',
+        readOnly: false,
+      })
+      assert.equal(rSleepDeny.isError, true)
+      assert.match(textOf(rSleepDeny), /禁止 sleep 120s/)
+      assert.equal(executed.length, before + 1, 'denied stall command must not execute on host')
+
+      const rWatchDeny = await denyLane.executeHostTool({
+        host: fakeHost,
+        clientToolName: 'Bash',
+        arguments: { command: 'gh pr checks --watch' },
+        callId: 'c-watch-deny',
+        authorityTurnId: 't-2',
+        turnKey: 'tk-2',
+        nativeSessionUuid: 'ns-2',
+        readOnly: false,
+      })
+      assert.equal(rWatchDeny.isError, true)
+      assert.match(textOf(rWatchDeny), /禁止前台 .*--watch/)
+      assert.equal(executed.length, before + 1, 'denied fg_watch must not execute on host')
+    } finally {
+      denyLane.dispose()
+    }
+  } finally {
+    if (origGuard === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_EFFICIENCY_GUARD')
+    else process.env.OPENCLAUDE_EFFICIENCY_GUARD = origGuard
     await rm(workDir, { recursive: true, force: true })
   }
 })

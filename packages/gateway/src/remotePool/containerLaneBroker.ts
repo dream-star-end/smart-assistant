@@ -39,8 +39,10 @@ import {
   TOOL_BROKER_DEFAULT_MAX_INLINE_PAYLOAD_BYTES,
   ToolBrokerServer,
   loadAuthoritativeBrokerActionPolicy,
+  resolveAuthoritativeShellHookGuardMode,
   type DetachedApprovalCard,
   type ExecEnvLeaseRecord,
+  type GuardMode,
   type SpilledBlobRefOutput,
   type ToolApprovalDecision,
   type ToolApprovalRequest,
@@ -213,6 +215,7 @@ export interface RemoteLaneToolBrokerOptions {
   readonly walDir?: string
   readonly leaseId?: string
   readonly loadedActionPolicy?: LoadedActionPolicy
+  readonly shellHookGuardMode?: GuardMode
   readonly maxInlinePayloadBytes?: number
   readonly detachedFallbackAfterMs?: number
   readonly clock?: () => number
@@ -327,6 +330,7 @@ export class RemoteLaneToolBroker {
       ...(opts.loadedActionPolicy
         ? { loadedActionPolicy: opts.loadedActionPolicy }
         : { actionPolicyLoader: loadAuthoritativeBrokerActionPolicy }),
+      shellHookGuardMode: opts.shellHookGuardMode ?? resolveAuthoritativeShellHookGuardMode(),
       ...(walDir ? { walDir } : { allowEphemeralSideEffects: true }),
       clock: this.clock,
       approvalHandler: (req, signal) => this.handleApproval(req, signal),
