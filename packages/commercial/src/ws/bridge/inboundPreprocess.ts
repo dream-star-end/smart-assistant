@@ -146,6 +146,7 @@ function recordInboundTurnTelemetry(args: {
       sessionKey: traceSessionKey,
       agentId: effectiveFrameAgentId,
       model: args.effectiveModelForFrame,
+      runtimeRelease: ctx.endpoint.runtimeRelease ?? null,
       bundleRev: ctx.endpoint.bundleRev ?? null,
       clientBuild: ctx.clientBuildForConnection,
     },

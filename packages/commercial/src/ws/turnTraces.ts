@@ -4,8 +4,34 @@
 // fire-and-forget 落一行;运维拿用户报的请求ID一条 SQL 定位 user/session/时间:
 //   select * from turn_traces where trace_id = '<id>';
 // 失败绝不影响 turn 主链路:观测面挂了不能拖垮对话面,只 warn 一条。
+import { basename as pathPosixBasename } from "node:path/posix";
 import type { Pool } from "pg";
 import { controlPlaneIdentity } from "../admin/observabilityIdentity.js";
+
+const MAX_RUNTIME_RELEASE_CHARS = 160;
+
+/**
+ * Normalize a container runtime release label or `OC_RUNTIME_RELEASE` path to
+ * the bounded string stored in `turn_traces.runtime_release` (<= 160 chars per
+ * migration 0235 CHECK constraint).
+ */
+export function normalizeRuntimeRelease(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  const label = trimmed.startsWith("/")
+    ? pathPosixBasename(trimmed.replace(/\/+$/, ""))
+    : trimmed;
+  if (label.length === 0 || label === "/") return null;
+  return label.slice(0, MAX_RUNTIME_RELEASE_CHARS);
+}
+
+export function resolveRuntimeRelease(
+  explicit?: string | null,
+  envRelease: string | undefined = process.env.OC_RUNTIME_RELEASE,
+): string | null {
+  return normalizeRuntimeRelease(explicit) ?? normalizeRuntimeRelease(envRelease);
+}
 
 export interface TurnTraceRow {
   traceId: string;
@@ -16,6 +42,8 @@ export interface TurnTraceRow {
   // durable turn dispatch(RFC §2):纯展示,记 dispatch 身份/请求 id 供运维定位,不参与任何判定。
   dispatchId?: string | null;
   requestId?: string | null;
+  /** Actual container runtime release label (or OC_RUNTIME_RELEASE fallback). */
+  runtimeRelease?: string | null;
   /** Actual container platform bundle label returned by ensureRunning. */
   bundleRev?: string | null;
   /** Browser DOM oc-build reported in inbound.hello; absent/invalid stays NULL. */
@@ -63,11 +91,12 @@ function retryPoolWrite(opts: {
 /** Awaitable persistence seam; existing bridge callers retain fire-and-forget retries. */
 export function insertTurnTrace(pool: Pool, row: TurnTraceRow, timeoutMs?: number) {
   const version = controlPlaneIdentity();
+  const runtimeRelease = resolveRuntimeRelease(row.runtimeRelease);
   const text =
       `INSERT INTO turn_traces
          (trace_id,user_id,session_key,agent_id,model,dispatch_id,request_id,
-          control_plane_release,control_plane_commit,bundle_rev,client_build)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+          control_plane_release,control_plane_commit,runtime_release,bundle_rev,client_build)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
        ON CONFLICT (trace_id) DO NOTHING`;
   const values = [
         row.traceId,
@@ -79,6 +108,7 @@ export function insertTurnTrace(pool: Pool, row: TurnTraceRow, timeoutMs?: numbe
         row.requestId ?? null,
         version.release,
         version.commit,
+        runtimeRelease,
         row.bundleRev ?? null,
         row.clientBuild ?? null,
       ];

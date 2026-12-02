@@ -488,6 +488,11 @@ function bundleRevOfStatus(status: V3ContainerStatus): string | undefined {
   return typeof rev === "string" && rev !== "" ? rev : undefined;
 }
 
+function runtimeReleaseOfStatus(status: V3ContainerStatus): string | undefined {
+  const release = status.labels?.[RUNTIME_RELEASE_LABEL_KEY];
+  return typeof release === "string" && release !== "" ? release : undefined;
+}
+
 /**
  * Phase 3D 主入口 — bridge 注入这个 lambda 给 resolveContainerEndpoint。
  *
@@ -615,6 +620,8 @@ export function makeV3EnsureRunning(
   coldStart: boolean;
   /** 容器实际运行的 platform bundle rev(label `bundle_rev`);阶段 B 用于推导计费模型。 */
   bundleRev?: string;
+  /** 容器实际运行的 runtime release label (`com.openclaude.runtime.release`)。 */
+  runtimeRelease?: string;
   tunnel?: { hostId: string; containerInternalId: string; nodeAgent: NodeAgentTarget };
 }> {
   const readinessOpts = buildReadinessOpts(options);
@@ -633,6 +640,7 @@ export function makeV3EnsureRunning(
     containerId: number;
     coldStart: boolean;
     bundleRev?: string;
+    runtimeRelease?: string;
     tunnel?: { hostId: string; containerInternalId: string; nodeAgent: NodeAgentTarget };
   }> {
     const ensureStartedAt = Date.now();
@@ -743,12 +751,14 @@ export function makeV3EnsureRunning(
       );
       observeContainerEnsureDuration("warm", (Date.now() - ensureStartedAt) / 1000);
       const warmBundleRev = bundleRevOfStatus(status);
+      const warmRuntimeRelease = runtimeReleaseOfStatus(status);
       return {
         host: status.boundIp,
         port: status.port,
         containerId: status.containerId,
         coldStart: false,
         ...(warmBundleRev ? { bundleRev: warmBundleRev } : {}),
+        ...(warmRuntimeRelease ? { runtimeRelease: warmRuntimeRelease } : {}),
         ...(tunnel ? { tunnel } : {}),
       };
     }
@@ -989,6 +999,7 @@ export function makeV3EnsureRunning(
       // 冷启:provision 回传的是它**实际打在 label 上**的值(与 warm 路径的 docker inspect
       // 同一权威源),不是 desired tuple 的镜像 —— 两条路径不可能漂移。
       ...(provisioned.bundleRev ? { bundleRev: provisioned.bundleRev } : {}),
+      ...(provisioned.runtimeRelease ? { runtimeRelease: provisioned.runtimeRelease } : {}),
       ...(tunnel ? { tunnel } : {}),
     };
   };

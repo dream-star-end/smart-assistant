@@ -334,6 +334,7 @@ export interface ResolvedV5RuntimeTupleState {
   injectReleaseEnv: boolean;
   injectRuntimeSymlinkEnv: boolean;
   appliedBundleRev: string | undefined;
+  appliedRuntimeRelease: string | undefined;
 }
 
 function resolveV5BundleAxis(
@@ -408,6 +409,7 @@ export async function resolveV5RuntimeTupleMountsAndLabels(
   let injectReleaseEnv = false;
   let injectRuntimeSymlinkEnv = false;
   let appliedBundleRev: string | undefined;
+  let appliedRuntimeRelease: string | undefined;
 
   if (getRuntimeChannel() === "v5" && tuple) {
     const bundleEnabled = Boolean(tuple.bundlePath && tuple.bundlePath.trim() !== "");
@@ -424,7 +426,8 @@ export async function resolveV5RuntimeTupleMountsAndLabels(
     }
     if (releaseEnabled) {
       platformBinds.push(`${tuple.releaseResolvedPath}:${RELEASE_MOUNT_TARGET}:ro`);
-      runtimeLabels[RUNTIME_RELEASE_LABEL_KEY] = pathBasename(tuple.releasePath!);
+      appliedRuntimeRelease = pathBasename(tuple.releasePath!) || undefined;
+      runtimeLabels[RUNTIME_RELEASE_LABEL_KEY] = appliedRuntimeRelease ?? "";
       injectReleaseEnv = true;
 
       const symlinkMode = tuple.runtimeSymlinkMount ?? runtimeSymlinkMountOverride;
@@ -455,6 +458,7 @@ export async function resolveV5RuntimeTupleMountsAndLabels(
     injectReleaseEnv,
     injectRuntimeSymlinkEnv,
     appliedBundleRev,
+    appliedRuntimeRelease,
   };
 }
 
