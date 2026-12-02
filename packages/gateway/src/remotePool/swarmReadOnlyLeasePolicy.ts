@@ -218,3 +218,37 @@ export function isAllowedInReadOnlyTurn(
   if (isReadOnlyAllowedCanonicalTool(clientToolName, args)) return true
   return isSwarmReadOnlyLeaseExceptionAllowed(clientToolName, args, opts)
 }
+
+const NON_CONCURRENT_INTERACTIVE_TOOLS: ReadonlySet<string> = new Set([
+  'askuserquestion',
+  'ask_user_question',
+  'ask_user',
+])
+
+/**
+ * Determines whether a remote tool invocation is strictly side-effect-free and safe to execute
+ * concurrently alongside an in-flight shell/write tool without head-of-line blocking (OCV5-978).
+ * Interactive prompt tools and mutating/shell tools (Bash, oc_bash, Write, Edit, etc.) always
+ * return `false` and remain serialized.
+ */
+export function isConcurrentReadOnlyToolCall(
+  clientToolName: string,
+  args: Readonly<Record<string, unknown>>,
+  depth = 0,
+): boolean {
+  if (depth > 2 || typeof clientToolName !== 'string' || !clientToolName.trim()) return false
+  const lower = clientToolName.trim().toLowerCase()
+  if (NON_CONCURRENT_INTERACTIVE_TOOLS.has(lower)) return false
+  if (lower === 'executeextratool' || lower === 'execute_extra_tool') {
+    const toolField = extractSingleField(args, ['tool_name', 'toolName'])
+    const argField = extractSingleField(args, ['params', 'arguments', 'input'])
+    if (!toolField.ok || !argField.ok || typeof toolField.value !== 'string') return false
+    if (argField.value !== undefined && !isPlainObject(argField.value)) return false
+    const innerArgs = isPlainObject(argField.value) ? argField.value : {}
+    return isConcurrentReadOnlyToolCall(toolField.value, innerArgs, depth + 1)
+  }
+  if (isReadOnlyAllowedCanonicalTool(clientToolName, args)) return true
+  if (!isReadOnlyAllowedCanonicalTool('Read', args)) return false
+  const swarmTool = extractSwarmMemoryToolName(clientToolName)
+  return swarmTool !== null && SWARM_INTRINSIC_READ_ONLY_TOOLS.has(swarmTool)
+}

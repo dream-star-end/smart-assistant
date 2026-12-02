@@ -130,6 +130,31 @@ test('registerRemoteDriver registers remote tool context resolver for antigravit
     assert.ok(Boolean(res.profile.mcpConfigPath && res.profile.mcpConfigPath.endsWith('.json')))
     assert.equal(typeof res.platformPrompt, 'string')
     res.cleanup()
+
+    const liveRes = await resolver!({
+      opts: {
+        agentId: 'main',
+        agentBaseDir: td,
+        sessionKey: 'agent:main:webchat:dm:agy_unit_test_ctx_live',
+        model: 'antigravity-gemini-4-carbon-remote',
+        config: { auth: {}, gateway: { port: 18790, accessToken: 'test-token' }, mcpServers: [] } as any,
+        cwd: join(td, 'ws'),
+      } as any,
+      supportsVision: false,
+      promptOnly: false,
+    })
+    try {
+      const mcpCfg = JSON.parse(readFileSync(liveRes.profile.mcpConfigPath!, 'utf8')) as {
+        mcpServers?: Record<string, { env?: Record<string, string> }>
+      }
+      assert.equal(
+        mcpCfg.mcpServers?.['openclaude-memory']?.env?.OPENCLAUDE_ENGINE,
+        'antigravity',
+        'remote antigravity context must inject OPENCLAUDE_ENGINE=antigravity so mcp-memory exposes oc_bash job_id',
+      )
+    } finally {
+      liveRes.cleanup()
+    }
   } finally {
     rmSync(td, { recursive: true, force: true })
   }

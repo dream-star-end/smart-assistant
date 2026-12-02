@@ -458,3 +458,127 @@ test(
     }
   },
 )
+
+test(
+  'OCV5-978: real Cc5ToolHost runs concurrent Read alongside sleeping Bash, cancels only Bash via host.cancel(), eagerly lists oc_bash, and resolves SearchExtraTools("skill_view")',
+  { timeout: 180000 },
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cc5-ocv5-978-live-'))
+    const cwd = join(root, 'cwd')
+    const home = join(root, 'home')
+    mkdirSync(cwd)
+    mkdirSync(home)
+    const sampleFile = join(cwd, 'concurrent-sample.txt')
+    writeFileSync(sampleFile, 'CONCURRENT_READ_SENTINEL_978\n', 'utf8')
+
+    // Minimal stdio MCP server named `openclaude-memory` exposing oc_bash + skill_list/skill_search/skill_view
+    // with the exact production descriptions that previously hid skill_view from SearchExtraTools("skill_view").
+    const mockMemoryServer = join(root, 'mock-openclaude-memory.mjs')
+    writeFileSync(
+      mockMemoryServer,
+      [
+        "import readline from 'node:readline'",
+        'const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })',
+        'const tools = [',
+        "  { name: 'oc_bash', description: 'Run a shell command with resumable job_id wait/status/kill.', inputSchema: { type: 'object', properties: { command: { type: 'string' }, job_id: { type: 'string' }, action: { type: 'string' } } } },",
+        "  { name: 'skill_list', description: 'List installed skills. Use `skill_view` to read instructions; call `skill_view` before executing.', inputSchema: { type: 'object', properties: {} } },",
+        "  { name: 'skill_search', description: 'Search skills by keyword. Follow up with `skill_view` to inspect full content.', inputSchema: { type: 'object', properties: { query: { type: 'string' } } } },",
+        "  { name: 'skill_view', description: 'Load the full instructions of a named skill (tier-2 progressive disclosure).', inputSchema: { type: 'object', properties: { name: { type: 'string' } } } },",
+        ']',
+        "rl.on('line', (line) => {",
+        '  if (!line.trim()) return',
+        '  const msg = JSON.parse(line)',
+        "  if (msg.method === 'initialize') {",
+        "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'openclaude-memory', version: '1.0.0' } } }) + '\\n')",
+        "  } else if (msg.method === 'tools/list') {",
+        "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools } }) + '\\n')",
+        "  } else if (msg.method === 'tools/call') {",
+        "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: 'mock:' + msg.params.name + ':' + JSON.stringify(msg.params.arguments || {}) }] } }) + '\\n')",
+        '  }',
+        '})',
+      ].join('\n'),
+      { mode: 0o600 },
+    )
+    const mcpConfigPath = join(root, 'mcp.json')
+    writeFileSync(
+      mcpConfigPath,
+      JSON.stringify({
+        mcpServers: {
+          'openclaude-memory': { command: process.execPath, args: [mockMemoryServer] },
+        },
+      }),
+      { mode: 0o600 },
+    )
+
+    const host = new Cc5ToolHost(
+      root,
+      randomUUID(),
+      { cwd, mcpConfigPath, settingsPath: null, disallowedTools: [] },
+      undefined,
+      credentialFreeCiEnv(home),
+    )
+    try {
+      const tools = await host.tools()
+      const names = tools.map((tool) => tool.name)
+      assert.ok(
+        names.includes('mcp__openclaude-memory__oc_bash'),
+        `mcp__openclaude-memory__oc_bash must be eagerly listed for remote job_id support; got ${names.join(',')}`,
+      )
+      assert.ok(
+        !names.includes('mcp__openclaude-memory__skill_view'),
+        'skill_view stays deferred and discoverable via SearchExtraTools',
+      )
+
+      // 1. P1-3: SearchExtraTools("skill_view") MUST surface mcp__openclaude-memory__skill_view.
+      const searchRes = await within(
+        host.execute('SearchExtraTools', { query: 'skill_view', max_results: 5 }, identity('search-sv-978')),
+        20000,
+        'SearchExtraTools(skill_view)',
+      )
+      assert.equal(searchRes.isError, false, text(searchRes))
+      assert.match(
+        text(searchRes),
+        /mcp__openclaude-memory__skill_view/,
+        `SearchExtraTools("skill_view") must include mcp__openclaude-memory__skill_view; got: ${text(searchRes)}`,
+      )
+
+      // 2. P0-3 + P0-2: Long-running Bash does NOT head-of-line block Read, and host.cancel kills only Bash.
+      const startedAt = Date.now()
+      const bashPromise = host.execute(
+        'Bash',
+        { command: 'sleep 25' },
+        identity('bash-cancel-978'),
+      )
+      // Give Bash a brief moment to enter execution on the child tool host.
+      await new Promise((r) => setTimeout(r, 250))
+
+      const readRes = await within(
+        host.execute('Read', { file_path: sampleFile }, identity('read-concurrent-978')),
+        10000,
+        'concurrent Read while Bash is sleeping',
+      )
+      assert.equal(readRes.isError, false, text(readRes))
+      assert.match(text(readRes), /CONCURRENT_READ_SENTINEL_978/)
+
+      assert.equal(host.cancel('bash-cancel-978', 'remote_timeout'), true)
+      await within(
+        assert.rejects(bashPromise, /CC5_TOOLHOST_CALL_CANCELLED/),
+        8000,
+        'cancelled Bash rejection',
+      )
+      assert.ok(Date.now() - startedAt < 15000, 'cancelled Bash must abort promptly instead of sleeping 25s')
+
+      // 3. Host stays alive and serves follow-up calls after per-call cancellation.
+      const followUp = await within(
+        host.execute('Bash', { command: 'echo STILL_ALIVE_978' }, identity('bash-followup-978')),
+        15000,
+        'follow-up Bash after cancel',
+      )
+      assert.equal(followUp.isError, false, text(followUp))
+      assert.match(text(followUp), /STILL_ALIVE_978/)
+    } finally {
+      await host.close().catch(() => {})
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
+)

@@ -37,6 +37,78 @@ const INTERACTIVE_TOOLS: ReadonlySet<string> = new Set([
   'CronList',
   'RemoteTrigger',
 ])
+/** High-value platform MCP tools listed eagerly so remote models see job_id continuation upfront. */
+const CC5_EAGER_MCP_TOOLS: ReadonlySet<string> = new Set([
+  'mcp__openclaude-memory__oc_bash',
+])
+const CC5_READ_ONLY_BUILTIN_TOOLS: ReadonlySet<string> = new Set([
+  'Read',
+  'Grep',
+  'Glob',
+  'SearchExtraTools',
+  'WebFetch',
+  'WebSearch',
+  'LSP',
+])
+const CC5_READ_ONLY_MEMORY_MCP_TOOLS: ReadonlySet<string> = new Set([
+  'mcp__openclaude-memory__skill_list',
+  'mcp__openclaude-memory__skill_search',
+  'mcp__openclaude-memory__skill_view',
+  'mcp__openclaude-memory__list_reminders',
+  'mcp__openclaude-memory__task_list',
+  'mcp__openclaude-memory__task_get',
+  'mcp__openclaude-memory__project_search',
+  'mcp__openclaude-memory__oc_grep',
+  'mcp__openclaude-memory__oc_glob',
+  'mcp__openclaude-memory__read_board',
+  'mcp__openclaude-memory__swarm_wait',
+])
+
+export function isCc5ToolConcurrencySafe(
+  name: string,
+  input: Record<string, unknown>,
+  tools?: readonly {
+    name: string
+    isReadOnly?: (i: never) => boolean
+    isConcurrencySafe?: (i: never) => boolean
+  }[],
+): boolean {
+  if (CC5_READ_ONLY_BUILTIN_TOOLS.has(name)) return true
+  if (CC5_READ_ONLY_MEMORY_MCP_TOOLS.has(name)) return true
+  if (name === 'ExecuteExtraTool') {
+    const innerName = typeof input.tool_name === 'string' ? input.tool_name : ''
+    if (!innerName) return false
+    if (CC5_READ_ONLY_MEMORY_MCP_TOOLS.has(innerName)) return true
+    if (innerName.startsWith('mcp__')) {
+      const innerTool = tools?.find(t => t.name === innerName)
+      if (innerTool) {
+        try {
+          return (
+            Boolean(innerTool.isReadOnly?.({} as never)) &&
+            Boolean(innerTool.isConcurrencySafe?.({} as never))
+          )
+        } catch {
+          return false
+        }
+      }
+    }
+    return false
+  }
+  if (name.startsWith('mcp__')) {
+    const mcpTool = tools?.find(t => t.name === name)
+    if (mcpTool) {
+      try {
+        return (
+          Boolean(mcpTool.isReadOnly?.({} as never)) &&
+          Boolean(mcpTool.isConcurrencySafe?.({} as never))
+        )
+      } catch {
+        return false
+      }
+    }
+  }
+  return false
+}
 
 function requireHost(value: unknown): asserts value {
   if (!value) throw new Error('CC5_TOOL_HOST_REQUEST_REJECTED')
@@ -162,24 +234,40 @@ function readArguments(value: unknown): Record<string, unknown> {
   return input as Record<string, unknown>
 }
 
-/** One tool pipeline at a time; cancellation revokes new calls before draining.
- * A used ID stays burned after errors or cancellation. Only the gateway may
- * reconcile an unknown attempt; reconnecting cannot execute it again here.
+export interface Cc5ToolDispatcherOptions {
+  readonly isConcurrentSafe?: (
+    name: string,
+    input: Record<string, unknown>,
+  ) => boolean
+  readonly maxConcurrent?: number
+}
+
+/** At most one mutating pipeline at a time; optional read-only concurrency allows
+ * inspection tools (`Read`/`Grep`/`Glob`/`SearchExtraTools`/read-only MCP) to run
+ * alongside a long-running mutating tool without head-of-line blocking.
+ * Cancellation revokes per-call or whole-host execution; a used ID stays burned.
  */
 export function createCc5ToolDispatcher(
   runtime: HostRuntime,
   listed: ReadonlySet<string>,
+  options?: Cc5ToolDispatcherOptions,
 ) {
   const abort = new AbortController()
   const used = new Set<string>()
+  const maxConcurrent = Math.max(
+    1,
+    Math.floor(options?.maxConcurrent ?? (options?.isConcurrentSafe ? 8 : 1)),
+  )
   let session: string | undefined
-  let active: Promise<CallToolResult> | undefined
+  const activeCalls = new Set<Promise<CallToolResult>>()
+  let activeMutatingLive = false
+  let drainingMutating: Promise<void> | undefined
   let closing: Promise<void> | undefined
   return {
-    call(raw: HostCall): Promise<CallToolResult> {
+    call(raw: HostCall, callSignal?: AbortSignal): Promise<CallToolResult> {
       requireHost(
         !abort.signal.aborted &&
-          !active &&
+          activeCalls.size < maxConcurrent &&
           typeof raw.name === 'string' &&
           listed.has(raw.name),
       )
@@ -207,38 +295,109 @@ export function createCc5ToolDispatcher(
       )
       const name = raw.name
       const input = readArguments(raw.arguments)
+      const concurrentSafe = Boolean(options?.isConcurrentSafe?.(name, input))
+      requireHost(concurrentSafe || !activeMutatingLive)
       session ??= nativeSessionId
       used.add(toolUseId)
-      const running = Promise.resolve().then(async () => {
-        requireHost(!abort.signal.aborted)
-        const result = await runtime.execute({
-          name,
-          input,
-          nativeSessionId,
-          toolUseId,
-          turnKey,
-          signal: abort.signal,
+      let releasedMutatingSlot = false
+      const releaseMutatingSlot = () => {
+        if (!concurrentSafe && !releasedMutatingSlot) {
+          releasedMutatingSlot = true
+          activeMutatingLive = false
+        }
+      }
+      const priorMutatingDrain = concurrentSafe ? undefined : drainingMutating
+      if (!concurrentSafe) {
+        activeMutatingLive = true
+      }
+      const invocationAbort = new AbortController()
+      const onHostClose = () => {
+        releaseMutatingSlot()
+        invocationAbort.abort(abort.signal.reason ?? 'cc5-tool-host-closed')
+      }
+      const onCallCancel = () => {
+        releaseMutatingSlot()
+        invocationAbort.abort(callSignal?.reason ?? 'cc5-tool-call-cancelled')
+      }
+      abort.signal.addEventListener('abort', onHostClose, { once: true })
+      callSignal?.addEventListener('abort', onCallCancel, { once: true })
+      if (abort.signal.aborted) onHostClose()
+      else if (callSignal?.aborted) onCallCancel()
+
+      const running = Promise.resolve()
+        .then(async () => {
+          requireHost(!abort.signal.aborted)
+          if (priorMutatingDrain) {
+            await new Promise<void>(resolve => {
+              let done = false
+              const finish = () => {
+                if (done) return
+                done = true
+                clearTimeout(timer)
+                invocationAbort.signal.removeEventListener('abort', finish)
+                resolve()
+              }
+              const timer = setTimeout(finish, 5000)
+              timer.unref?.()
+              if (invocationAbort.signal.aborted) {
+                finish()
+                return
+              }
+              invocationAbort.signal.addEventListener('abort', finish, {
+                once: true,
+              })
+              void priorMutatingDrain.then(finish, finish)
+            })
+          }
+          requireHost(!abort.signal.aborted)
+          if (invocationAbort.signal.aborted) {
+            return {
+              content: [{ type: 'text' as const, text: '[cc5 tool cancelled]' }],
+              isError: true,
+            }
+          }
+          const result = await runtime.execute({
+            name,
+            input,
+            nativeSessionId,
+            toolUseId,
+            turnKey,
+            signal: invocationAbort.signal,
+          })
+          requireHost(
+            Array.isArray(result.content) && typeof result.isError === 'boolean',
+          )
+          if (Buffer.byteLength(JSON.stringify(result)) > MAX_RESULT_BYTES)
+            throw new Error('CC5_TOOL_HOST_RESULT_LIMIT')
+          return result
         })
-        requireHost(
-          Array.isArray(result.content) && typeof result.isError === 'boolean',
-        )
-        if (Buffer.byteLength(JSON.stringify(result)) > MAX_RESULT_BYTES)
-          throw new Error('CC5_TOOL_HOST_RESULT_LIMIT')
-        return result
-      })
-      active = running
-      void running
         .finally(() => {
-          if (active === running) active = undefined
+          abort.signal.removeEventListener('abort', onHostClose)
+          callSignal?.removeEventListener('abort', onCallCancel)
+          activeCalls.delete(running)
+          releaseMutatingSlot()
         })
-        .catch(() => {})
+      if (!concurrentSafe) {
+        const drainPromise = running.then(
+          () => {},
+          () => {},
+        )
+        drainingMutating = drainPromise
+        void drainPromise.finally(() => {
+          if (drainingMutating === drainPromise) {
+            drainingMutating = undefined
+          }
+        })
+      }
+      activeCalls.add(running)
+      void running.catch(() => {})
       return running
     },
     close(): Promise<void> {
       if (closing) return closing
-      abort.abort()
+      abort.abort('cc5-tool-host-closed')
       closing = (async () => {
-        await active?.catch(() => {})
+        await Promise.allSettled([...activeCalls])
         await runtime.close()
       })()
       return closing
@@ -334,7 +493,9 @@ export async function startCc5ToolHost(profilePath: string): Promise<void> {
   const listedTools = toolSearch
     ? tools.filter(
         tool =>
-          !isDeferredTool(tool) || tool.name === SEARCH_EXTRA_TOOLS_TOOL_NAME,
+          !isDeferredTool(tool) ||
+          tool.name === SEARCH_EXTRA_TOOLS_TOOL_NAME ||
+          CC5_EAGER_MCP_TOOLS.has(tool.name),
       )
     : tools.filter(tool => tool.name !== SEARCH_EXTRA_TOOLS_TOOL_NAME)
   const listedSchemas = await Promise.all(
@@ -466,10 +627,16 @@ export async function startCc5ToolHost(profilePath: string): Promise<void> {
           input: call.input,
         }
         const assistant = createAssistantMessage({ content: [block] })
-        let messages = [...context.messages.slice(-62), assistant]
-        context = { ...context, messages }
+        const callAbort = new AbortController()
+        let callMessages = [...context.messages.slice(-62), assistant]
+        context = { ...context, messages: [...context.messages.slice(-62), assistant] }
+        let callContext: ToolUseContext = {
+          ...context,
+          abortController: callAbort,
+          messages: callMessages,
+        }
         const onAbort = () =>
-          context.abortController.abort('cc5-tool-host-closed')
+          callAbort.abort(call.signal.reason ?? 'cc5-tool-call-cancelled')
         call.signal.addEventListener('abort', onAbort, { once: true })
         if (call.signal.aborted) onAbort()
         let result: CallToolResult | undefined
@@ -481,12 +648,20 @@ export async function startCc5ToolHost(profilePath: string): Promise<void> {
             [block],
             [assistant],
             canUseTool,
-            context,
+            callContext,
           )) {
-            context = { ...update.newContext, messages }
+            callContext = {
+              ...update.newContext,
+              abortController: callAbort,
+              messages: callMessages,
+            }
             if (!update.message) continue
-            messages = [...messages, update.message]
-            context = { ...context, messages }
+            callMessages = [...callMessages, update.message]
+            callContext = { ...callContext, messages: callMessages }
+            context = {
+              ...context,
+              messages: [...context.messages.slice(-62), update.message],
+            }
             const message = update.message as Message & {
               message?: {
                 content?: Array<{
@@ -519,6 +694,12 @@ export async function startCc5ToolHost(profilePath: string): Promise<void> {
         } finally {
           call.signal.removeEventListener('abort', onAbort)
         }
+        if (!result && call.signal.aborted) {
+          return {
+            content: [{ type: 'text' as const, text: '[cc5 tool cancelled]' }],
+            isError: true,
+          }
+        }
         requireHost(result)
         if (followUp.length > 0)
           result = { ...result, content: [...result.content, ...followUp.map(text => ({ type: 'text' as const, text }))] }
@@ -549,6 +730,11 @@ export async function startCc5ToolHost(profilePath: string): Promise<void> {
       },
     },
     new Set(listedSchemas.map(schema => schema.name)),
+    {
+      maxConcurrent: 8,
+      isConcurrentSafe: (name, input) =>
+        isCc5ToolConcurrencySafe(name, input, tools),
+    },
   )
   const { Server } = await import('@modelcontextprotocol/sdk/server/index.js')
   const { StdioServerTransport } = await import(
@@ -566,8 +752,8 @@ export async function startCc5ToolHost(profilePath: string): Promise<void> {
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: listedSchemas,
   }))
-  server.setRequestHandler(CallToolRequestSchema, async request =>
-    dispatcher.call(request.params),
+  server.setRequestHandler(CallToolRequestSchema, async (request, extra) =>
+    dispatcher.call(request.params, extra.signal),
   )
   let shutdown: Promise<void> | undefined
   const close = () =>

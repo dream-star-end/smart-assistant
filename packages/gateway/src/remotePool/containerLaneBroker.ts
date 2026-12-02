@@ -59,10 +59,22 @@ import {
 export { isAllowedInReadOnlyTurn, isEffectiveSwarmReadOnlyTurn, isSwarmReadOnlyLeaseExceptionAllowed }
 export type { ReadOnlyTurnToolCheckOptions, TrustedSwarmLeaseMemberScope }
 
-export type LaneToolHostLike = Pick<Cc5ToolHost, 'tools' | 'execute' | 'close'>
+export type LaneToolHostLike = Pick<Cc5ToolHost, 'tools' | 'execute' | 'close'> &
+  Partial<Pick<Cc5ToolHost, 'cancel'>>
 
 const EXEC_ENV_IDENT_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const SPILL_PREVIEW_MAX_BYTES = 4096
+
+function isBrokerShellToolName(name: string): boolean {
+  const lower = name.trim().toLowerCase()
+  return (
+    lower === 'bash' ||
+    lower === 'shell' ||
+    lower === 'oc_bash' ||
+    lower === 'mcp__openclaude-memory__oc_bash' ||
+    lower === 'mcp_openclaude-memory_oc_bash'
+  )
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
@@ -285,8 +297,7 @@ export class RemoteLaneToolBroker {
   private readonly detachedCards: DetachedApprovalCard[] = []
   private readOnlyLeaseSeq = 0
   private pendingHostIsolation: Promise<void> = Promise.resolve()
-  private activeCallId?: string
-  private activeLeaseId?: string
+  private readonly activeLeaseByCallId = new Map<string, string>()
 
   constructor(opts: RemoteLaneToolBrokerOptions) {
     this.sessionKey = opts.sessionKey
@@ -356,6 +367,7 @@ export class RemoteLaneToolBroker {
       canonicalName: clientToolName,
       ...(inputSchema ? { inputSchema } : {}),
       readOnly: isBrokerIntrinsicReadOnlyTool(clientToolName),
+      isShell: isBrokerShellToolName(clientToolName),
       handler: async (args, ctx) => {
         const execCtx = this.pendingExecByCallId.get(ctx.callId)
         if (!execCtx) {
@@ -392,17 +404,29 @@ export class RemoteLaneToolBroker {
           }
           const onAbort = () => {
             const reason = String(ctx.signal.reason ?? 'TOOL_CALL_CANCELLED')
+            if (typeof execCtx.host.cancel === 'function') {
+              // Cooperative per-call cancellation via MCP notifications/cancelled: kills only
+              // this call's subprocess while preserving concurrent read-only calls and oc_bash jobs.
+              execCtx.host.cancel(ctx.callId, reason)
+              finishReject(new Error(reason))
+              return
+            }
             void isolateAbortedHost(reason).finally(() => {
               finishReject(new Error(reason))
             })
           }
           ctx.signal.addEventListener('abort', onAbort, { once: true })
           execCtx.host
-            .execute(clientToolName, args, {
-              nativeSessionId: execCtx.nativeSessionUuid,
-              turnKey: execCtx.turnKey,
-              toolUseId: ctx.callId,
-            })
+            .execute(
+              clientToolName,
+              args,
+              {
+                nativeSessionId: execCtx.nativeSessionUuid,
+                turnKey: execCtx.turnKey,
+                toolUseId: ctx.callId,
+              },
+              { signal: ctx.signal },
+            )
             .then(finishResolve, finishReject)
         })
       },
@@ -504,6 +528,7 @@ export class RemoteLaneToolBroker {
     readonly turnKey: string
     readonly nativeSessionUuid: string
     readonly readOnly: boolean
+    readonly signal?: AbortSignal
   }): Promise<Cc5ToolResult> {
     await this.pendingHostIsolation
     this.ensureToolRegistered(input.clientToolName, input.schema)
@@ -531,8 +556,26 @@ export class RemoteLaneToolBroker {
       nativeSessionUuid: input.nativeSessionUuid,
       turnKey: input.turnKey,
     })
-    this.activeCallId = input.callId
-    this.activeLeaseId = lease.leaseId
+    this.activeLeaseByCallId.set(input.callId, lease.leaseId)
+    const onExternalAbort = () => {
+      const raw = input.signal?.reason
+      const reason =
+        raw instanceof Error && raw.message
+          ? raw.message
+          : typeof raw === 'string' && raw.length > 0
+            ? raw
+            : 'TOOL_CALL_CANCELLED'
+      void this.cancelCall(input.callId, reason).catch((err) => {
+        void err
+      })
+    }
+    if (input.signal) {
+      if (input.signal.aborted) {
+        onExternalAbort()
+      } else {
+        input.signal.addEventListener('abort', onExternalAbort, { once: true })
+      }
+    }
     try {
       const brokerResult = await this.server.invoke({
         ...envelope,
@@ -555,18 +598,22 @@ export class RemoteLaneToolBroker {
         readSpilledPreview: (ref) => this.readSpilledTextPreview(ref),
       })
     } finally {
+      input.signal?.removeEventListener('abort', onExternalAbort)
       this.pendingExecByCallId.delete(input.callId)
-      if (this.activeCallId === input.callId) {
-        this.activeCallId = undefined
-        this.activeLeaseId = undefined
-      }
+      this.activeLeaseByCallId.delete(input.callId)
     }
   }
 
+  async cancelCall(callId: string, reason: string): Promise<void> {
+    const leaseId = this.activeLeaseByCallId.get(callId)
+    await this.server.cancel(callId, reason, leaseId)
+  }
+
   async cancelActive(reason: string): Promise<void> {
-    if (this.activeCallId) {
-      await this.server.cancel(this.activeCallId, reason, this.activeLeaseId)
-    }
+    const entries = [...this.activeLeaseByCallId.entries()]
+    await Promise.allSettled(
+      entries.map(([callId, leaseId]) => this.server.cancel(callId, reason, leaseId)),
+    )
   }
 
   dispose(reason = 'remote_lane_disposed'): void {
@@ -576,8 +623,7 @@ export class RemoteLaneToolBroker {
     }
     this.activeReadOnlyLeaseIds.clear()
     this.pendingExecByCallId.clear()
-    this.activeCallId = undefined
-    this.activeLeaseId = undefined
+    this.activeLeaseByCallId.clear()
   }
 
   private readSpilledTextPreview(ref: SpilledBlobRefOutput): string | undefined {

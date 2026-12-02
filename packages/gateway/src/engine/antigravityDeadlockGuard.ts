@@ -513,8 +513,9 @@ export async function applyRemoteSwarmMcpEnvToProfile(args: {
         OPENCLAUDE_REMOTE_SWARM_TOKEN: swarmCtx.callerToken,
       }
     : {}
-  const mergedEnv: NodeJS.ProcessEnv = { ...args.env, ...swarmEnv }
-  if (!args.promptOnly && swarmCtx && args.mcpConfigPath) {
+  const engineEnv: Record<string, string> = { OPENCLAUDE_ENGINE: 'antigravity' }
+  const mergedEnv: NodeJS.ProcessEnv = { ...args.env, ...engineEnv, ...swarmEnv }
+  if (!args.promptOnly && args.mcpConfigPath) {
     try {
       const rawText = await readFile(args.mcpConfigPath, 'utf8')
       const rawCfg = JSON.parse(rawText) as {
@@ -523,6 +524,7 @@ export async function applyRemoteSwarmMcpEnvToProfile(args: {
       if (rawCfg?.mcpServers?.['openclaude-memory']) {
         rawCfg.mcpServers['openclaude-memory'].env = {
           ...(rawCfg.mcpServers['openclaude-memory'].env ?? {}),
+          ...engineEnv,
           ...swarmEnv,
         }
         await writeFile(args.mcpConfigPath, JSON.stringify(rawCfg, null, 2), { mode: 0o600 })

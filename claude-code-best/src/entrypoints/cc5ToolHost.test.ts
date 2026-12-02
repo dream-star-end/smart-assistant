@@ -3,6 +3,7 @@ import test from 'node:test'
 import {
   boundCc5ToolResultSize,
   createCc5ToolDispatcher,
+  isCc5ToolConcurrencySafe,
   isCc5ToolHostCommand,
   parseCc5HostProfile,
 } from './cc5ToolHost.js'
@@ -313,6 +314,139 @@ test('a busy host rejects a second pipeline without queueing an effect', async (
   release()
   await first
   assert.equal(effects, 1)
+  await host.close()
+})
+
+test('OCV5-978: concurrent read-only calls bypass a long-running mutating call while second mutating call is rejected', async () => {
+  let releaseBash!: () => void
+  const started: string[] = []
+  const finished: string[] = []
+  const host = createCc5ToolDispatcher(
+    {
+      async execute(input) {
+        started.push(`${input.name}:${input.toolUseId}`)
+        if (input.name === 'Bash') {
+          await new Promise<void>(resolve => {
+            releaseBash = resolve
+          })
+        }
+        finished.push(`${input.name}:${input.toolUseId}`)
+        return ok
+      },
+      async close() {},
+    },
+    new Set([...listed, 'SearchExtraTools']),
+    {
+      maxConcurrent: 8,
+      isConcurrentSafe: (name, input) => isCc5ToolConcurrencySafe(name, input),
+    },
+  )
+
+  const bashCall = host.call(call('bash-1', 'Bash', { command: 'sleep 300' }))
+  await Promise.resolve()
+
+  // Read-only tools complete immediately while Bash is still in flight
+  const [readRes, grepRes, searchRes] = await Promise.all([
+    host.call(call('read-1', 'Read', { file_path: '/workspace/a.txt' })),
+    host.call(call('grep-1', 'Grep', { pattern: 'foo' })),
+    host.call(
+      call('extra-ro-1', 'ExecuteExtraTool', {
+        tool_name: 'mcp__openclaude-memory__skill_view',
+        params: { name: 'browser' },
+      }),
+    ),
+  ])
+  assert.equal(readRes.isError, false)
+  assert.equal(grepRes.isError, false)
+  assert.equal(searchRes.isError, false)
+  assert.equal(finished.includes('Bash:bash-1'), false)
+
+  // A second mutating tool while Bash is still running is still rejected
+  assert.throws(
+    () => host.call(call('write-1', 'Write', { file_path: '/workspace/b.txt', content: 'x' })),
+    /REJECTED/,
+  )
+  assert.throws(
+    () =>
+      host.call(
+        call('extra-mut-1', 'ExecuteExtraTool', {
+          tool_name: 'mcp__openclaude-memory__oc_bash',
+          params: { command: 'echo hi' },
+        }),
+      ),
+    /REJECTED/,
+  )
+
+  releaseBash()
+  await bashCall
+  assert.equal(finished.includes('Bash:bash-1'), true)
+  await host.close()
+})
+
+test('OCV5-978: per-call AbortSignal cancels only that call without breaking concurrent or immediate follow-up calls during teardown', async () => {
+  const signals = new Map<string, AbortSignal>()
+  const events: string[] = []
+  let releaseRead!: () => void
+  const host = createCc5ToolDispatcher(
+    {
+      async execute(input) {
+        signals.set(input.toolUseId, input.signal)
+        events.push(`start:${input.toolUseId}`)
+        if (input.toolUseId === 'bash-cancel-1') {
+          await new Promise<void>(resolve => {
+            if (input.signal.aborted) resolve()
+            else input.signal.addEventListener('abort', () => resolve(), { once: true })
+          })
+          // Simulate async SIGTERM/SIGKILL subprocess teardown delay.
+          await new Promise<void>(resolve => setTimeout(resolve, 25))
+          events.push('end:bash-cancel-1')
+          return { content: [{ type: 'text', text: 'aborted' }], isError: true }
+        }
+        if (input.toolUseId === 'read-keep-1') {
+          await new Promise<void>(resolve => {
+            releaseRead = resolve
+          })
+        }
+        events.push(`end:${input.toolUseId}`)
+        return ok
+      },
+      async close() {},
+    },
+    listed,
+    {
+      maxConcurrent: 8,
+      isConcurrentSafe: (name, input) => isCc5ToolConcurrencySafe(name, input),
+    },
+  )
+
+  const bashAbort = new AbortController()
+  const bashPromise = host.call(
+    call('bash-cancel-1', 'Bash', { command: 'sleep 300' }),
+    bashAbort.signal,
+  )
+  const readPromise = host.call(call('read-keep-1', 'Read', { file_path: '/workspace/a.txt' }))
+  await Promise.resolve()
+
+  bashAbort.abort('remote-timeout')
+  // Immediately invoke a follow-up mutating call while bash-cancel-1 is still draining teardown!
+  const followUpPromise = host.call(call('bash-after-1', 'Bash', { command: 'echo ok' }))
+
+  const bashResult = await bashPromise
+  assert.equal(bashResult.isError, true)
+  assert.equal(signals.get('bash-cancel-1')?.aborted, true)
+  assert.equal(signals.get('read-keep-1')?.aborted, false)
+
+  releaseRead()
+  const readResult = await readPromise
+  assert.equal(readResult.isError, false)
+
+  const followUp = await followUpPromise
+  assert.equal(followUp.isError, false)
+  assert.equal(signals.get('bash-after-1')?.aborted, false)
+  assert.ok(
+    events.indexOf('end:bash-cancel-1') < events.indexOf('start:bash-after-1'),
+    `follow-up mutating call must wait for cancelled call teardown; got ${events.join(',')}`,
+  )
   await host.close()
 })
 

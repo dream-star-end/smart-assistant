@@ -154,15 +154,20 @@ function buildSearchResult(
 function parseToolName(name: string): {
   parts: string[]
   full: string
+  rawAction: string | undefined
   isMcp: boolean
 } {
   // Check if it's an MCP tool
   if (name.startsWith('mcp__')) {
     const withoutPrefix = name.replace(/^mcp__/, '').toLowerCase()
-    const parts = withoutPrefix.split('__').flatMap(p => p.split('_'))
+    const segments = withoutPrefix.split('__').filter(Boolean)
+    const splitParts = segments.flatMap(p => p.split(/[_-]+/)).filter(Boolean)
+    const parts = [...new Set([...segments, ...splitParts])]
     return {
-      parts: parts.filter(Boolean),
+      parts,
       full: withoutPrefix.replace(/__/g, ' ').replace(/_/g, ' '),
+      rawAction:
+        segments.length >= 2 ? segments.slice(1).join('__') : segments[0],
       isMcp: true,
     }
   }
@@ -178,6 +183,7 @@ function parseToolName(name: string): {
   return {
     parts,
     full: parts.join(' '),
+    rawAction: undefined,
     isMcp: false,
   }
 }
@@ -223,6 +229,21 @@ async function searchToolsWithKeywords(
     tools.find(t => t.name.toLowerCase() === queryLower)
   if (exactMatch) {
     return [exactMatch.name]
+  }
+
+  // Bare MCP action name match (e.g. "skill_view" -> "mcp__openclaude-memory__skill_view").
+  // Prevents tools that merely reference `skill_view` in their descriptions (like skill_list /
+  // skill_search) from eclipsing the target MCP tool itself when queried by its snake_case name.
+  if (!queryLower.includes(' ')) {
+    const mcpActionMatches = deferredTools
+      .filter(
+        t => t.name.startsWith('mcp__') && parseToolName(t.name).rawAction === queryLower,
+      )
+      .slice(0, maxResults)
+      .map(t => t.name)
+    if (mcpActionMatches.length > 0) {
+      return mcpActionMatches
+    }
   }
 
   // If query looks like an MCP tool prefix (mcp__server), find matching tools.
@@ -403,7 +424,21 @@ export const SearchExtraToolsTool = buildTool({
             }
           }
         } else {
-          missing.push(toolName)
+          const lowerTarget = toolName.toLowerCase()
+          const suffixMatches = deferredTools.filter(
+            t =>
+              t.name.startsWith('mcp__') &&
+              parseToolName(t.name).rawAction === lowerTarget,
+          )
+          if (suffixMatches.length > 0) {
+            for (const match of suffixMatches) {
+              if (!found.includes(match.name)) {
+                found.push(match.name)
+              }
+            }
+          } else {
+            missing.push(toolName)
+          }
         }
       }
 

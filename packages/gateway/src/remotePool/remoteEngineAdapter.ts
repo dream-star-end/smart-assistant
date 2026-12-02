@@ -70,6 +70,11 @@ import {
   parseRemoteV4ResumeId,
   remoteV4ResumeId,
 } from './resumeId.js'
+import {
+  applyCompletedToolResultEntry,
+  snapshotSettledTurnTools,
+  type ToolResultCompletionMeta,
+} from './toolExecutionPool.js'
 import { remotePoolNeed } from './types.js'
 
 const DEFAULT_PHANTOM_SIGNALS: PhantomSignals = { apiState: 'called', skipReason: null }
@@ -544,45 +549,31 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
       resolveSummary(value)
     }
 
-    const completeToolResult = (callId: string, toolName: string, content: unknown, isError: boolean): void => {
+    const completeToolResult = (
+      callId: string,
+      toolName: string,
+      content: unknown,
+      isError: boolean,
+      meta?: ToolResultCompletionMeta,
+    ): void => {
       if (emittedToolResultIds.has(callId)) return
       emittedToolResultIds.add(callId)
       if (pendingToolCalls > 0) pendingToolCalls -= 1
-
       const fullOutput = renderToolResultText(content)
-      const preview = fullOutput.length > 3000 ? `${fullOutput.slice(0, 3000)}…` : fullOutput
       const startedPerf = toolStartPerf.get(callId)
       toolStartPerf.delete(callId)
-      const durationMs = startedPerf !== undefined ? Math.max(0, Math.round(performance.now() - startedPerf)) : 0
-      const nowMs = Date.now()
-
-      const existing = toolsById.get(callId)
-      const inputPreview = existing?.inputPreview ?? '{}'
-      if (existing) {
-        existing.output = fullOutput
-        existing.outputJson = content
-        existing.completed = true
-        existing.isError = isError
-        existing.durationMs = durationMs
-        existing.ts = nowMs
-      } else {
-        toolsById.set(callId, {
-          toolUseId: callId,
-          blockId: callId,
-          toolName,
-          inputJson: {},
-          inputPreview,
-          output: fullOutput,
-          outputJson: content,
-          completed: true,
-          isError,
-          durationMs,
-          ts: nowMs,
-          arrivedAt: nowMs,
-          eventOrdinal: nextOrdinal(),
-        })
-      }
-
+      const { preview, detected } = applyCompletedToolResultEntry({
+        toolsById,
+        callId,
+        toolName,
+        content,
+        fullOutput,
+        isError,
+        startedPerf,
+        nowMs: Date.now(),
+        nextOrdinal,
+        meta,
+      })
       if (!finalized) {
         params.onEvent({
           kind: 'block',
@@ -597,17 +588,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
             outputJson: content,
           } as OutboundContentBlock,
         })
-        params.onEvent({
-          kind: 'tool_result_detected',
-          result: {
-            toolUseId: callId,
-            toolName,
-            preview: preview.slice(0, 500),
-            isError,
-            durationMs,
-            inputPreview,
-          },
-        })
+        params.onEvent({ kind: 'tool_result_detected', result: detected })
       }
     }
 
@@ -984,7 +965,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
         thinkingText: thinkingBuf,
         assistantSegments: assistantSegments.map((s) => ({ ...s })),
         thinkingSegments: thinkingSegments.map((s) => ({ ...s })),
-        tools: [...toolsById.values()].map((t) => structuredClone(t)),
+        tools: snapshotSettledTurnTools(toolsById, isInterrupted),
         runtimeEvents: runtimeEvents.map((e) => structuredClone(e)),
         stopReason: isInterrupted ? 'aborted' : isError ? null : 'end_turn',
         ...(isInterrupted ? { terminalReason: 'aborted_streaming' } : {}),
@@ -1104,10 +1085,14 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
                 }
               }
             },
-            onToolExecuted: ({ callId, clientToolName, result }) => {
+            onToolExecuted: ({ callId, clientToolName, result, queueMs, execMs, terminationReason }) => {
               this.lastActivityAt = Date.now()
               this.emit('activity')
-              completeToolResult(callId, clientToolName, result.content, result.isError)
+              completeToolResult(callId, clientToolName, result.content, result.isError, {
+                queueMs,
+                execMs,
+                terminationReason,
+              })
               if (isRemoteSwarmToolName(clientToolName)) {
                 swarmWatcher?.kick()
               }
