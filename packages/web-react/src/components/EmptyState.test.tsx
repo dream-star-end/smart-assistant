@@ -136,4 +136,24 @@ describe('EmptyState 去 AI 味视觉契约（OCV5-967 / Wave A2）', () => {
     expect(container.querySelector('.oc-shimmer-sheen')).toBeNull()
     expect(container.querySelector('.oc-icon-badge-info, .oc-icon-badge-warning, .oc-icon-badge-success')).toBeNull()
   })
+
+  it('Manus 2.0 起步方卡保持 min-h-[112px] rounded-xl p-4 与衬线大标比例', () => {
+    render(
+      <EmptyState
+        agent={{
+          ...AGENT,
+          starters: ['建一个网站', '写份研究报告', '做一份演示文稿', '规划一次旅行'],
+        }}
+        userName="Alice"
+        onPrefill={() => {}}
+        onChangeAgent={() => {}}
+      />,
+    )
+    const heading = screen.getByRole('heading', { level: 2 })
+    expect(heading).toHaveClass('oc-home-title')
+    const websiteCard = screen.getByRole('button', { name: '建一个网站' })
+    expect(websiteCard).toHaveClass('oc-manus-starter-card', 'min-h-[112px]', 'rounded-xl', 'p-4')
+    const reportCard = screen.getByRole('button', { name: '写份研究报告' })
+    expect(reportCard).toHaveClass('oc-manus-starter-card', 'min-h-[112px]', 'rounded-xl', 'p-4')
+  })
 })

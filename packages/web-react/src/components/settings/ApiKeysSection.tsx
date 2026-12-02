@@ -3,8 +3,10 @@ import {
   Check,
   Copy,
   ExternalLink,
+  FileKey2,
   KeyRound,
   PlugZap,
+  Plus,
   ShieldCheck,
   Pencil,
   Trash2,
@@ -219,6 +221,7 @@ export function ApiKeysSection({
 }) {
   const [hidden, setHidden] = useState(false);
   const [keys, setKeysState] = useState<ApiKeySummary[] | null>(null);
+  const [showCreateForm, setShowCreateForm] = useState(false);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [label, setLabel] = useState("");
@@ -461,8 +464,48 @@ export function ApiKeysSection({
 
   if (hidden) return null;
 
+  const isEmptyState = !loading && keys !== null && keys.length === 0 && !showCreateForm;
+
+  if (isEmptyState) {
+    return (
+      <div className="px-5 py-4 md:px-7">
+        {confirmDialogEl}
+        {err && (
+          <Alert tone="danger" className="mb-3 text-meta">
+            {err}
+          </Alert>
+        )}
+        <div
+          className="flex flex-col items-center justify-center py-16 text-center"
+          data-testid="api-keys-empty-state"
+        >
+          <FileKey2
+            size={32}
+            strokeWidth={1.5}
+            aria-hidden="true"
+            className="mb-3 text-muted"
+          />
+          <h3 className="text-base font-semibold tracking-tight text-fg">
+            还没有 API 密钥
+          </h3>
+          <p className="mt-1.5 max-w-sm text-meta text-muted">
+            使用 API 密钥进行身份验证，并将本站模型与积分接入你的本地工具。
+          </p>
+          <button
+            type="button"
+            onClick={() => setShowCreateForm(true)}
+            className="mt-5 inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-4 py-2 text-body font-medium text-fg shadow-soft transition-colors hover:border-border-strong hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <Plus size={15} strokeWidth={1.8} aria-hidden="true" />
+            创建新项
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="px-5 py-4">
+    <div className="px-5 py-4 md:px-7">
       {confirmDialogEl}
       {err && (
         <Alert tone="danger" className="mb-2 text-meta">

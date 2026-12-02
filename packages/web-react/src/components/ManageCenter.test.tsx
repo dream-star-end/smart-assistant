@@ -89,7 +89,7 @@ test('首位 Tab 即默认落地页，且顺序/文案为已定案的四个分�
   expect(screen.getByRole('tabpanel')).toHaveAccessibleDescription(MANAGE_TABS[0].blurb)
 })
 
-test('主导航与设置中心同款：窄屏四列宫格药丸页签，桌面 200px 纯文字竖导航', () => {
+test('主导航与设置中心同款：窄屏四列宫格药丸页签，桌面 228px 搜索 + 图标分组竖导航', () => {
   stubMd(false)
   const { rerender } = renderShell()
   const mobile = screen.getByRole('tablist', { name: '管理分区' })
@@ -104,10 +104,16 @@ test('主导航与设置中心同款：窄屏四列宫格药丸页签，桌面 2
   )
   const desktop = screen.getByRole('tablist', { name: '管理分区' })
   expect(desktop).toHaveAttribute('aria-orientation', 'vertical')
-  expect(desktop.closest('.w-\\[200px\\]')).not.toBeNull()
-  // 纯文字：不再有第 3/4 轮的图标列。
-  for (const tab of screen.getAllByRole('tab')) expect(tab.querySelector('svg')).toBeNull()
+  expect(desktop.closest('.w-\\[228px\\]')).not.toBeNull()
+  // 与设置中心统一 Manus 2.0 左侧搜索 + 线框图标分组质感。
+  const search = screen.getByRole('searchbox', { name: '搜索' })
+  expect(search).toBeInTheDocument()
+  for (const tab of screen.getAllByRole('tab')) expect(tab.querySelector('svg')).not.toBeNull()
   expect(screen.getByRole('tab', { name: '记忆' })).toHaveAttribute('id', 'manage-tab-memory')
+
+  fireEvent.change(search, { target: { value: '自动化' } })
+  expect(screen.getByRole('tab', { name: '定时' })).toBeInTheDocument()
+  expect(screen.queryByRole('tab', { name: '记忆' })).not.toBeInTheDocument()
 })
 
 test('方向键 / Home / End 在分区间移动并切换（roving tabindex）', () => {

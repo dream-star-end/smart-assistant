@@ -1114,7 +1114,7 @@ function shellLivePhrase<T>(
 
 
 const shellToggleClass =
-  "group/shell -mx-1.5 flex min-h-7 w-[calc(100%+0.75rem)] items-center gap-2 rounded-lg px-2 py-1 text-left transition-colors duration-150 hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [@media(hover:none)]:min-h-11";
+  "group/shell inline-flex min-h-7 max-w-full min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-left transition-colors duration-150 hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [@media(hover:none)]:min-h-11";
 
 
 /** Sum of assistant cost labels. Zero and non-digits are skipped. */
@@ -1280,10 +1280,10 @@ export function ProcessDisclosure<T>({
       data-process-active={active ? "true" : "false"}
       className="min-w-0"
     >
-      <div className="group/shellrow -mx-1.5 flex w-[calc(100%+0.75rem)] min-w-0 items-center gap-1">
+      <div className="group/shellrow -mx-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
       <button
         type="button"
-        className={cn(shellToggleClass, "mx-0 w-auto min-w-0 flex-1")}
+        className={shellToggleClass}
         aria-expanded={open}
         data-testid="process-toggle"
         onClick={() => {
@@ -1292,31 +1292,54 @@ export function ProcessDisclosure<T>({
         }}
       >
         <ShellGlyph active={active} outcome={outcome} />
-        <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+        <span className="flex min-w-0 items-baseline gap-1.5">
           <span className="sr-only">{title}</span>
           {live && !liveInRail ? (
-            <span
-              key={live.text}
-              data-testid="process-step-live"
-              data-live-pending={live.pending ? "true" : "false"}
-              className={`oc-swap-in min-w-0 truncate text-meta font-medium ${!open ? `text-muted ${live.pending ? "oc-live-status-shine" : ""}` : "text-faint"}`}
-            >
-              {live.text}
-            </span>
-          ) : (
-            // UI-3 TurnSummary:「完成 · 读了 6 个文件、派出 1 个子任务、写了 1 个文件」+ 用时;进行中只写「处理中」。
-            <span className="min-w-0 truncate text-meta font-medium text-faint" data-testid="process-title">
-              {active ? "处理中" : said ? `${STATUS[outcome].label} · ${said}` : STATUS[outcome].label}
-            </span>
-          )}
-          {meta ? (
             <>
+              <span
+                key={live.text}
+                data-testid="process-step-live"
+                data-live-pending={live.pending ? "true" : "false"}
+                className={`oc-swap-in min-w-0 truncate text-meta font-medium ${!open ? `text-muted ${live.pending ? "oc-live-status-shine" : ""}` : "text-faint"}`}
+              >
+                {live.text}
+              </span>
+              {meta ? (
+                <>
+                  <span aria-hidden className="shrink-0 text-meta text-faint/55">·</span>
+                  <span className="shrink-0 whitespace-nowrap text-meta tabular-nums text-faint" data-testid="process-meta">
+                    {meta}
+                  </span>
+                </>
+              ) : null}
+            </>
+          ) : !active && meta ? (
+            <>
+              {/* Manus 2.0 极简完成态摘要：优先清晰呈现「已工作 X 分 Y 秒」，次要人话明细优雅截断不打架。 */}
+              <span className="shrink-0 whitespace-nowrap text-meta font-medium tabular-nums text-muted" data-testid="process-meta">
+                已工作 {meta}
+              </span>
               <span aria-hidden className="shrink-0 text-meta text-faint/55">·</span>
-              <span className="shrink-0 whitespace-nowrap text-meta tabular-nums text-faint" data-testid="process-meta">
-                {meta}
+              <span className="min-w-0 truncate text-meta font-medium text-faint" data-testid="process-title">
+                {said ? `${STATUS[outcome].label} · ${said}` : STATUS[outcome].label}
               </span>
             </>
-          ) : null}
+          ) : (
+            <>
+              {/* UI-3 TurnSummary:「完成 · 读了 6 个文件、派出 1 个子任务、写了 1 个文件」+ 用时;进行中只写「处理中」。 */}
+              <span className="min-w-0 truncate text-meta font-medium text-faint" data-testid="process-title">
+                {active ? "处理中" : said ? `${STATUS[outcome].label} · ${said}` : STATUS[outcome].label}
+              </span>
+              {meta ? (
+                <>
+                  <span aria-hidden className="shrink-0 text-meta text-faint/55">·</span>
+                  <span className="shrink-0 whitespace-nowrap text-meta tabular-nums text-faint" data-testid="process-meta">
+                    {meta}
+                  </span>
+                </>
+              ) : null}
+            </>
+          )}
           {roundCredits ? (
             <span className="shrink-0 whitespace-nowrap text-meta tabular-nums text-faint" data-testid="process-round-credits">
               <span className="hidden sm:inline">本轮 </span>
@@ -1335,11 +1358,11 @@ export function ProcessDisclosure<T>({
         <button
           type="button"
           data-testid="process-pane-changes"
-          className="group/changes oc-btn-tactile inline-flex shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+          className="group/changes oc-btn-tactile ml-auto inline-flex shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
           title="在工作台查看这一轮的产出"
           onClick={() => openPane("outputs", processRows[0])}
         >
-          <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 text-caption font-medium text-muted transition-colors group-hover/changes:border-border-strong group-hover/changes:bg-hover group-hover/changes:text-fg">
+          <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-border/80 bg-surface/90 px-2.5 text-caption font-medium text-muted transition-colors group-hover/changes:border-border-strong group-hover/changes:bg-hover group-hover/changes:text-fg">
             <Pencil size={11} strokeWidth={1.65} aria-hidden className="text-accent" />
             {/* 手机上省掉「改动」二字,给左边的步骤统计留位置;读屏仍念全句。 */}
             <span className="sr-only sm:not-sr-only">改动 </span>
@@ -1348,7 +1371,7 @@ export function ProcessDisclosure<T>({
         </button>
       ) : null}
       </div>
-      {active && !open && maybeMultiStep ? (
+      {!open && maybeMultiStep ? (
         <LazyPhaseTimelineStrip
           messages={messages}
           stepTimings={stepTimings}

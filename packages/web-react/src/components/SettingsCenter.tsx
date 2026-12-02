@@ -2,16 +2,28 @@ import { DEFAULT_PROMPT_PRIVACY_SUPPORT, parsePromptPrivacySupport, type PromptP
 import {
   AlertCircle,
   ArrowUpRight,
+  Brain,
+  Clock,
+  Code2,
+  Info,
+  Keyboard,
   Lock,
+  MessageSquare,
+  Plug,
+  Puzzle,
   RefreshCw,
+  SlidersHorizontal,
+  Sparkles,
+  User as UserIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Theme } from "../hooks/useTheme";
 import { useMdViewport } from "../hooks/useMdViewport";
 import { api, apiErrorMessage } from "../lib/api";
 import { appUpdate } from "../lib/appUpdate";
 import { BRAND } from "../lib/brand";
 import { filedIcp } from "../lib/legal";
+import type { ManageTab } from "../lib/manageTabs";
 import {
   PRODUCT_CAPABILITIES,
   type ProductFeatureId,
@@ -36,47 +48,145 @@ export type SettingsSection = SettingsDestinationSection;
 type SectionDef = {
   id: SettingsSection;
   label: string;
-  /** 窄屏宫格列宽只有 ~80px，长标签在这里会被省略号截断（审计 SET-12），给它一个短名。 */
+  /** 右侧内容顶栏展示的大标题；缺省同 label。 */
+  heading?: string;
+  /** 窄屏宫格列宽有限，长标签提供紧凑短名避免截断。 */
   narrowLabel?: string;
+  icon: ReactNode;
+  keywords?: string[];
   featureId?: ProductFeatureId;
-  /** 仅 admin 可见(API key 管理面当前 admin-only rollout)。 */
-  adminOnly?: boolean;
+  group: "account" | "settings" | "developer" | "other";
 };
 
-const PERSONAL: SectionDef[] = [
+const SECTION_GROUPS: { id: SectionDef["group"]; label: string }[] = [
+  { id: "account", label: "账户" },
+  { id: "settings", label: "设置" },
+  { id: "developer", label: "开发者与集成" },
+  { id: "other", label: "其他" },
+];
+
+const SECTIONS: SectionDef[] = [
   {
     id: "account",
-    label: "账户与计费",
+    label: "账户",
+    heading: "账户",
     narrowLabel: "账户",
+    icon: <UserIcon size={16} strokeWidth={1.7} />,
+    keywords: ["账户", "计费", "套餐", "积分", "余额", "邮箱", "ID", "组织", "账单", "account", "billing"],
     featureId: PRODUCT_CAPABILITIES.billing.id,
+    group: "account",
   },
-  { id: "usage", label: "用量", featureId: PRODUCT_CAPABILITIES.billing.id },
-  { id: "api-access", label: "API 接入", adminOnly: true },
-  { id: "preferences", label: "偏好", featureId: PRODUCT_CAPABILITIES.preferences.id },
-  { id: "hotkeys", label: "快捷键" },
-  { id: "feedback", label: "反馈", featureId: PRODUCT_CAPABILITIES.feedback.id },
-  { id: "about", label: "关于" },
+  {
+    id: "usage",
+    label: "用量与计费",
+    heading: "用量与计费",
+    narrowLabel: "用量",
+    icon: <Sparkles size={16} strokeWidth={1.7} />,
+    keywords: ["用量", "计费", "统计", "模型", "明细", "按日", "token", "积分", "usage", "credits"],
+    featureId: PRODUCT_CAPABILITIES.billing.id,
+    group: "account",
+  },
+  {
+    id: "preferences",
+    label: "通用",
+    heading: "通用",
+    narrowLabel: "偏好",
+    icon: <SlidersHorizontal size={16} strokeWidth={1.7} />,
+    keywords: ["通用", "偏好", "主题", "外观", "深色", "浅色", "模型", "思考", "发送", "通知", "隐私", "general", "theme"],
+    featureId: PRODUCT_CAPABILITIES.preferences.id,
+    group: "settings",
+  },
+  {
+    id: "hotkeys",
+    label: "快捷键",
+    heading: "键盘快捷键",
+    narrowLabel: "快捷键",
+    icon: <Keyboard size={16} strokeWidth={1.7} />,
+    keywords: ["快捷键", "键盘", "录制", "绑定", "shortcuts", "hotkeys", "keyboard"],
+    group: "settings",
+  },
+  {
+    id: "api-access",
+    label: "开发者 API",
+    heading: "开发者",
+    narrowLabel: "API",
+    icon: <Code2 size={16} strokeWidth={1.7} />,
+    keywords: ["开发者", "API", "密钥", "key", "token", "cc switch", "claude code", "审计", "developers"],
+    group: "developer",
+  },
+  {
+    id: "feedback",
+    label: "反馈",
+    heading: "反馈",
+    narrowLabel: "反馈",
+    icon: <MessageSquare size={16} strokeWidth={1.7} />,
+    keywords: ["反馈", "建议", "问题", "工单", "feedback"],
+    featureId: PRODUCT_CAPABILITIES.feedback.id,
+    group: "other",
+  },
+  {
+    id: "about",
+    label: "关于",
+    heading: "关于",
+    narrowLabel: "关于",
+    icon: <Info size={16} strokeWidth={1.7} />,
+    keywords: ["关于", "版本", "更新", "协议", "隐私", "about"],
+    group: "other",
+  },
+];
+
+const MANAGE_SHORTCUTS: { tab: ManageTab; label: string; icon: ReactNode; keywords: string[] }[] = [
+  {
+    tab: "skills",
+    label: "技能",
+    icon: <Puzzle size={16} strokeWidth={1.7} />,
+    keywords: ["技能", "skills", "工作流"],
+  },
+  {
+    tab: "cron",
+    label: "自动化",
+    icon: <Clock size={16} strokeWidth={1.7} />,
+    keywords: ["自动化", "定时", "cron", "任务", "automations"],
+  },
+  {
+    tab: "connectors",
+    label: "连接器",
+    icon: <Plug size={16} strokeWidth={1.7} />,
+    keywords: ["连接器", "插件", "connectors", "plugins"],
+  },
+  {
+    tab: "memory",
+    label: "记忆",
+    icon: <Brain size={16} strokeWidth={1.7} />,
+    keywords: ["记忆", "上下文", "memory", "personalization"],
+  },
 ];
 
 function isAdminUser(user: User | null): boolean {
   return user?.role === "admin" || user?.roles.includes("admin") === true;
 }
 
-/** 按角色过滤后的分区清单(admin-only 分区对普通用户不渲染、不可深链)。 */
-function useVisibleSections(user: User | null) {
-  const admin = isAdminUser(user);
+function userInitial(name?: string | null): string {
+  const trimmed = name?.trim();
+  if (!trimmed) return "U";
+  return Array.from(trimmed)[0]?.toUpperCase() ?? "U";
+}
+
+function useVisibleSections() {
   return useMemo(() => {
-    const keep = (s: SectionDef) => !s.adminOnly || admin;
-    const personal = PERSONAL.filter(keep);
+    const groups = SECTION_GROUPS.map((g) => ({
+      label: g.label,
+      items: SECTIONS.filter((s) => s.group === g.id),
+    })).filter((g) => g.items.length > 0);
     return {
-      sections: personal,
-      groups: [{ label: "个人", items: personal }],
+      sections: SECTIONS,
+      groups,
     };
-  }, [admin]);
+  }, []);
 }
 
 /**
- * 设置中心：近全屏 Dialog（与 ManageCenter 同壳）+ 桌面左导航 / 窄屏顶栏横滚 tabs。
+ * 统一大设置弹窗（Manus 2.0 居中大圆角双栏浮窗 + 桌面左导航搜索/账号卡/分组图标 + 窄屏宫格 tabs）。
  * 不是 `/settings` 路由。教程深链仍走 `openSettings(section)`。
  */
 export function SettingsCenter({
@@ -91,6 +201,7 @@ export function SettingsCenter({
   onRefreshMe,
   onPreferencesChange,
   onOpenProjectSettings,
+  onSwitchToManage,
   feedbackContext,
   initialSection = "account",
   subscribeOpenSignal = 0,
@@ -111,6 +222,8 @@ export function SettingsCenter({
   /** 保留给 App 装配；GitHub/插件已从设置分区移除，教程深链走 openRepo/openManage。 */
   onOpenManage?: () => void;
   onOpenRepo?: () => void;
+  /** 可选直达管理中心（技能 / 自动化 / 连接器 / 记忆），使设置与管理在左侧栏无缝打通。 */
+  onSwitchToManage?: (tab: ManageTab) => void;
   /** 用量页 facade 未绑定：关设置后打开当前聊天项目设置。 */
   onOpenProjectSettings?: () => void;
   feedbackContext?: { sessionId: string | null; requestId: string | null };
@@ -121,7 +234,7 @@ export function SettingsCenter({
   onSubscribeSignalConsumed?: () => void;
 }) {
   const desktop = useMdViewport();
-  const { sections, groups } = useVisibleSections(user);
+  const { sections, groups } = useVisibleSections();
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [subOpen, setSubOpen] = useState(false);
   const lastSubscribeSignal = useRef(0);
@@ -135,15 +248,14 @@ export function SettingsCenter({
   const [prefsErr, setPrefsErr] = useState<string | null>(null);
   const [prefsReloadTick, setPrefsReloadTick] = useState(0);
 
-  // 只有偏好页真的读 prefs;快捷键是静态表,不该被偏好接口的加载 / 失败挡住(审计 SET-02)。
-  const needsPreferences = section === "preferences";
+  // 偏好页与自定义快捷键页都需要 prefs；快捷键页即使 prefs 加载中/失败也立即可渲染默认表（审计 SET-02）。
+  const needsPreferences = section === "preferences" || section === "hotkeys";
 
   const onSubscribeSignalConsumedRef = useRef(onSubscribeSignalConsumed);
   onSubscribeSignalConsumedRef.current = onSubscribeSignalConsumed;
 
   useEffect(() => {
     if (open) {
-      // 深链到本角色不可见的分区(如普通用户 → api-access)→ 回落账户页。
       setSection(sections.some((s) => s.id === initialSection) ? initialSection : "account");
     } else {
       setSection("account");
@@ -226,7 +338,70 @@ export function SettingsCenter({
     [onClose],
   );
 
+  const extraGroups = useMemo(() => {
+    if (!onSwitchToManage) return undefined;
+    return [
+      {
+        label: "功能",
+        items: MANAGE_SHORTCUTS.map((it) => ({
+          id: `manage-${it.tab}`,
+          label: it.label,
+          icon: it.icon,
+          keywords: it.keywords,
+          onSelect: () => leaveTo(() => onSwitchToManage(it.tab)),
+          trailing: (
+            <ArrowUpRight
+              size={13}
+              strokeWidth={1.7}
+              aria-hidden="true"
+              className="shrink-0 text-faint opacity-0 transition-opacity group-hover:opacity-100"
+            />
+          ),
+        })),
+      },
+    ];
+  }, [onSwitchToManage, leaveTo]);
+
+  const accountHeaderSlot = useMemo(() => {
+    const displayName = user?.displayName?.trim() || "未登录";
+    const scopeLabel = user?.org ? user.org.name : "个人版";
+    return (
+      <div
+        className="flex items-center gap-2.5 rounded-xl px-1.5 py-1.5"
+        data-testid="settings-account-card"
+      >
+        {user?.avatarUrl ? (
+          <img
+            src={user.avatarUrl}
+            alt={displayName}
+            className="size-8 shrink-0 rounded-full border border-border object-cover"
+          />
+        ) : (
+          <span
+            aria-hidden="true"
+            className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent text-caption font-semibold text-accent-fg"
+          >
+            {userInitial(user?.displayName)}
+          </span>
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-body font-semibold leading-tight text-fg">
+            {displayName}
+          </div>
+          <div className="mt-0.5 flex items-center gap-1.5">
+            <span className="truncate text-caption leading-tight text-muted">
+              {scopeLabel}
+            </span>
+          </div>
+        </div>
+      </div>
+    );
+  }, [user]);
+
   const currentSection = sections.find((s) => s.id === section) ?? sections[0];
+  const activePrefs = prefsEpoch === currentEpoch ? prefs : null;
+  const activePrivacySupport =
+    prefsEpoch === currentEpoch ? privacySupport : { ...DEFAULT_PROMPT_PRIVACY_SUPPORT };
 
   return (
     <>
@@ -246,7 +421,7 @@ export function SettingsCenter({
         size="xl"
         fixedHeight
         mobile="center"
-        className="oc-surface-popover bg-surface md:max-w-[min(920px,calc(100vw-2rem))]"
+        className="oc-surface-popover rounded-2xl bg-surface md:h-[min(86dvh,680px)] md:max-w-[min(1040px,calc(100vw-2rem))]"
         bodyClassName="flex min-h-0 flex-1 flex-col overflow-hidden p-0"
       >
         <div className={cn("flex min-h-0 min-w-0 flex-1", desktop ? "flex-row" : "flex-col")}>
@@ -258,7 +433,11 @@ export function SettingsCenter({
               value={section}
               onChange={setSection}
               groups={groups}
-              className="bg-sidebar"
+              extraGroups={extraGroups}
+              headerSlot={accountHeaderSlot}
+              searchable
+              searchPlaceholder="搜索"
+              className="w-[228px] bg-sidebar"
             />
           ) : (
             <div className="shrink-0 border-b border-border bg-surface px-4 py-3">
@@ -273,12 +452,7 @@ export function SettingsCenter({
                   label: s.narrowLabel ?? s.label,
                   featureId: s.featureId,
                 }))}
-                // 三列宫格放 7 个分区(admin 多一个「API 接入」)会在第三行剩一个孤项;
-                // 超过 6 项时改四列(4+3),6 项保持 3+3(审计 SET-12)。
-                className={cn(
-                  "oc-surface-recessed [&_[role=tab]]:px-3",
-                  sections.length > 6 && "grid-cols-4",
-                )}
+                className="oc-surface-recessed [&_[role=tab]]:px-2.5"
               />
             </div>
           )}
@@ -291,9 +465,9 @@ export function SettingsCenter({
             className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface outline-none"
           >
             {currentSection && (
-              <div className="px-5 pt-5 pb-1 md:px-7 md:pt-6">
+              <div className="border-b border-border/80 px-5 pt-5 pb-3.5 md:px-7 md:pt-6">
                 <h2 className="text-xl font-semibold tracking-tight text-fg">
-                  {currentSection.label}
+                  {currentSection.heading ?? currentSection.label}
                 </h2>
               </div>
             )}
@@ -303,8 +477,8 @@ export function SettingsCenter({
               auth={auth}
               user={user}
               theme={theme}
-              prefs={prefsEpoch === currentEpoch ? prefs : null}
-              privacySupport={prefsEpoch === currentEpoch ? privacySupport : { ...DEFAULT_PROMPT_PRIVACY_SUPPORT }}
+              prefs={activePrefs}
+              privacySupport={activePrivacySupport}
               prefsLoading={prefsLoading}
               prefsErr={prefsErr}
               onRetryPrefs={() => setPrefsReloadTick((tick) => tick + 1)}
@@ -407,24 +581,18 @@ function SettingsPanel({
   }
 
   if (section === "api-access") {
-    // 分区清单已按角色过滤;这里再兜底一次(角色变更竞态 / 直接改 state)。
-    if (!isAdminUser(user)) {
-      return (
-        <div className="px-5 py-10">
-          <div className="oc-callout oc-callout-warning mx-auto flex max-w-sm items-center gap-3 rounded-2xl px-5 py-4">
-            <span className="oc-icon-badge oc-icon-badge-warning size-8 shrink-0 rounded-lg" aria-hidden="true">
-              <Lock size={15} strokeWidth={1.8} />
-            </span>
-            <p className="text-body text-muted">该功能暂未对你开放。</p>
-          </div>
-        </div>
-      );
-    }
-    return <ApiAccessTab auth={auth} />;
+    return <ApiAccessTab auth={auth} isAdmin={isAdminUser(user)} />;
   }
 
-  // 快捷键是内置只读表,不依赖 prefs,直接渲染(审计 SET-02)。
-  if (section === "hotkeys") return <BuiltinHotkeysTable />;
+  // 快捷键页立即渲染（不因 prefs 加载中/失败被挡住，审计 SET-02）；水合完成后支持写入 PATCH /api/me/preferences。
+  if (section === "hotkeys") {
+    return (
+      <BuiltinHotkeysTable
+        hotkeys={prefs?.hotkeys}
+        onSaveHotkeys={(nextHotkeys) => onPatch({ hotkeys: nextHotkeys })}
+      />
+    );
+  }
 
   if (section === "preferences") {
     return (
@@ -509,11 +677,6 @@ function currentBuildId(): string | null {
 const SERVER_BUILD_META_RE =
   /<meta\s+(?:[^>]*?\s)?name=["']oc-build["'][^>]*?\scontent=["']([^"']+)["']|<meta\s+(?:[^>]*?\s)?content=["']([^"']+)["'][^>]*?\sname=["']oc-build["']/i;
 
-/**
- * 读服务端当前 index.html 里的同一枚 `<meta name="oc-build">`。版本握手本身是 bridge 在
- * WS 建连时单向下发的(lib/appUpdate),前端没有「问一下现在是哪个版本」的主动入口;关于页
- * 的「检查更新」就用这一招补上:no-store 拉一次入口 HTML,把 meta 抠出来比对。导出供单测。
- */
 export async function fetchServerBuild(fetchImpl: typeof fetch = fetch): Promise<string | null> {
   const res = await fetchImpl("/", { cache: "no-store", headers: { Accept: "text/html" } });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -531,12 +694,6 @@ type UpdateCheck =
   | { kind: "unknown" }
   | { kind: "failed" };
 
-/**
- * 关于页「检查更新」:长驻标签页(尤其移动端 webview)手里可能是几小时前的旧 bundle,自动软刷
- * 只在安全点发生、横幅又只在自动刷失败后出现,用户此前没有任何主动的出口(审计 SET-42 遗留项)。
- * 发现新版本时的「立即刷新」走 appUpdate.reloadNow(),与更新横幅同一条路(停掉 governor 定时器,
- * 不动自动 reload 预算)。
- */
 function UpdateCheckRow({ clientBuild }: { clientBuild: string }) {
   const [state, setState] = useState<UpdateCheck>({ kind: "idle" });
   const alive = useRef(true);
@@ -598,8 +755,6 @@ function UpdateCheckRow({ clientBuild }: { clientBuild: string }) {
         />
         检查更新
       </Button>
-      {/* live region 常驻:只在有消息时才挂载的话,首次点「检查更新」时区域与文字同帧出现,
-          NVDA / VoiceOver 可能收不到这第一句播报(QA t-1028 §6 #2)。这里始终渲染、只切文本。 */}
       <output className="break-all text-muted" aria-live="polite" data-testid="about-update-status">
         {message}
       </output>
@@ -622,7 +777,7 @@ function AboutSection() {
   const build = currentBuildId();
   return (
     <div className="max-w-2xl px-5 py-4 md:px-7 md:py-5">
-      <div className="pb-5 border-b border-border">
+      <div className="border-b border-border pb-5">
         <div className="flex items-center gap-3.5">
           <Avatar tone="brand" size="lg" shape="square" className="oc-icon-badge oc-icon-badge-accent shadow-soft">
             <AtelierIcon name="sparkles" size={21} />
@@ -642,8 +797,6 @@ function AboutSection() {
           <dt className="shrink-0 text-muted">运营主体</dt>
           <dd className="truncate font-medium text-fg">{BRAND.company}</dd>
         </div>
-        {/* 占位文案不上「备案」栏;运营在 brand.ts 填入真实备案号后自动出现。判据与 landing 页脚 /
-            法务页同源:lib/legal.ts filedIcp()(真实备案号必含一串数字,就位才返回),不再各写一份。 */}
         {filedIcp(BRAND.icp) && (
           <div className="flex items-center justify-between gap-4 py-3.5">
             <dt className="shrink-0 text-muted">备案</dt>
@@ -656,7 +809,6 @@ function AboutSection() {
             {BRAND.name} Web · © {BRAND.year}
           </dd>
         </div>
-        {/* 反馈排障要对齐构建号,关于页是用户最容易找到它的地方(审计 SET-42)。 */}
         {build && (
           <div className="flex items-center justify-between gap-4 py-3.5">
             <dt className="shrink-0 text-muted">版本</dt>
@@ -667,10 +819,8 @@ function AboutSection() {
         )}
       </dl>
 
-      {/* 没有构建号(dev / meta 缺失)时版本握手本身就是 inert 的,检查更新也没有比对对象,不渲染。 */}
       {build && <UpdateCheckRow clientBuild={build} />}
 
-      {/* 法务入口:与落地页同一套 /terms、/privacy 路由(LegalPage),新标签打开不打断当前会话。 */}
       <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-border pt-4 text-caption">
         <a
           href="/terms"

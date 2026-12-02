@@ -4,11 +4,14 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronsUpDown,
+  Clock,
   Command,
-  LayoutGrid,
+  FolderOpen,
   ListChecks,
+  Monitor,
   PanelLeftClose,
   Plus,
+  Puzzle,
   Search,
   Store,
   X,
@@ -29,6 +32,7 @@ import { useOptionalAuth, useProjectScope } from "../hooks/useProjectScope";
 import { SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN } from "../hooks/useSidebarWidth";
 import type { Theme } from "../hooks/useTheme";
 import { BRAND } from "../lib/brand";
+import type { ManageTab } from "../lib/manageTabs";
 import { readNetworkInformation, shouldPrefetchCenters } from "../lib/prefetchPolicy";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
 import { type SessionNeedsYouKind, isSidebarSessionRunning } from "../lib/sessionStatus";
@@ -134,6 +138,47 @@ const NAV_ITEM_BASE =
 const NAV_ITEM_ACTIVE = "bg-sidebar-active font-medium text-fg shadow-sidebar-active";
 const NAV_ITEM_IDLE = "text-muted hover:bg-hover/75 hover:text-fg";
 
+export const SIDEBAR_NAV_SECTIONS_STORAGE_KEY = "oc_v5_sidebar_nav_sections_v1";
+
+type SidebarNavSectionsCollapsed = {
+  workspace: boolean;
+  explore: boolean;
+};
+
+function readNavSectionsCollapsed(): SidebarNavSectionsCollapsed {
+  try {
+    const raw = localStorage.getItem(SIDEBAR_NAV_SECTIONS_STORAGE_KEY);
+    if (!raw) return { workspace: false, explore: false };
+    const parsed = JSON.parse(raw) as Partial<SidebarNavSectionsCollapsed>;
+    return {
+      workspace: parsed.workspace === true,
+      explore: parsed.explore === true,
+    };
+  } catch {
+    return { workspace: false, explore: false };
+  }
+}
+
+function writeNavSectionsCollapsed(next: SidebarNavSectionsCollapsed): void {
+  try {
+    localStorage.setItem(SIDEBAR_NAV_SECTIONS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    /* private mode / quota */
+  }
+}
+
+function isContainerStatusRunning(status: string | null | undefined): boolean {
+  if (!status) return false;
+  const normalized = status.trim().toLowerCase();
+  return (
+    normalized === "running" ||
+    normalized === "ready" ||
+    normalized === "online" ||
+    normalized === "active" ||
+    normalized === "healthy"
+  );
+}
+
 function readArchivedExpanded(userId: string | undefined): boolean {
   if (!userId) return false;
   try {
@@ -209,7 +254,14 @@ export type SidebarProps = {
   /** 点账号菜单「设置」直达偏好页；未传时回退 onOpenAccount。 */
   onOpenPreferences?: () => void;
   onOpenFeedback?: () => void;
-  onOpenManage?: () => void;
+  onOpenManage?: (tab?: ManageTab) => void;
+  onOpenSkills?: () => void;
+  onOpenAutomation?: () => void;
+  onOpenLibrary?: () => void;
+  isLibraryActive?: boolean;
+  onOpenComputer?: () => void;
+  isComputerActive?: boolean;
+  containerStatus?: string | null;
   onOpenMarketplace?: () => void;
   onOpenTutorial?: () => void;
   /** @deprecated OCV5-843 已并入账号菜单「帮助与案例」，保留可选以向后兼容。 */
@@ -313,6 +365,13 @@ export const Sidebar = memo(function Sidebar({
   onOpenPreferences,
   onOpenFeedback,
   onOpenManage,
+  onOpenSkills,
+  onOpenAutomation,
+  onOpenLibrary,
+  isLibraryActive,
+  onOpenComputer,
+  isComputerActive,
+  containerStatus,
   onOpenMarketplace,
   onOpenTutorial,
   onOpenOrg,
@@ -366,6 +425,16 @@ export const Sidebar = memo(function Sidebar({
   const [searchHits, setSearchHits] = useState<SessionSearchHit[]>([]);
   const [searchRemote, setSearchRemote] = useState<"idle" | "loading" | "empty" | "error">("idle");
   const [accountMenuOpened, setAccountMenuOpened] = useState(false);
+  const [navSectionsCollapsed, setNavSectionsCollapsed] = useState<SidebarNavSectionsCollapsed>(
+    () => readNavSectionsCollapsed(),
+  );
+  const toggleNavSection = (key: keyof SidebarNavSectionsCollapsed) => {
+    setNavSectionsCollapsed((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      writeNavSectionsCollapsed(next);
+      return next;
+    });
+  };
   const coarse = useCoarsePointer();
   const userId = user?.id;
   const sessions = useMemo(
@@ -1102,7 +1171,7 @@ export const Sidebar = memo(function Sidebar({
           )}
         </div>
 
-        {/* 主操作：通透轻盈白卡入口，去厚重白砖阴影；有智能体选择时右侧细线切出下拉。 */}
+        {/* 主操作：Manus 2.0 新建任务行（36px 圆角 8px + 右侧快捷键角标）；有智能体选择时右侧细线切出下拉。 */}
         <div
           data-sidebar-new
           className="group/new oc-btn-tactile mb-2 flex h-9 w-full items-stretch rounded-lg border border-border/75 bg-surface text-section transition-colors duration-150 ease-standard hover:border-border-strong [@media(hover:none)]:h-[46px] max-sm:h-[46px]"
@@ -1121,7 +1190,15 @@ export const Sidebar = memo(function Sidebar({
               size={16}
               className="shrink-0 text-fg"
             />
-            <span className="truncate">新建会话</span>
+            <span className="truncate">新建任务</span>
+            <span className="sr-only">（新建会话）</span>
+            <kbd
+              aria-hidden="true"
+              data-testid="sidebar-new-shortcut"
+              className="ml-auto shrink-0 font-mono text-micro font-normal tracking-tight text-faint [@media(hover:none)]:hidden"
+            >
+              {newTaskKeyLabel()}
+            </kbd>
           </button>
           {onNewWithAgent && (
             <>
@@ -1139,6 +1216,30 @@ export const Sidebar = memo(function Sidebar({
             </>
           )}
         </div>
+
+        {onOpenLibrary && (
+          <div className="mb-2 flex flex-col gap-0.5">
+            <button
+              type="button"
+              data-product-control
+              data-testid="library-nav"
+              onClick={onOpenLibrary}
+              aria-current={isLibraryActive ? "true" : undefined}
+              className={cn(NAV_ITEM_BASE, isLibraryActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
+            >
+              <FolderOpen
+                size={16}
+                strokeWidth={1.65}
+                aria-hidden
+                className={cn(
+                  "shrink-0 transition-colors",
+                  isLibraryActive ? "text-fg" : "text-faint group-hover:text-fg",
+                )}
+              />
+              <span className="truncate">资料库</span>
+            </button>
+          </div>
+        )}
 
         {/* 搜索条：轻柔微凹槽，图标与快捷键轻盈协调；使用 div 容器避免点右侧清除/命令面板/多选按钮时误触关联聚焦弹起软键盘。 */}
         <div className="group/search flex h-9 min-w-0 items-center gap-2.5 rounded-lg border border-transparent bg-hover/65 pl-2.5 pr-1 text-muted transition-colors duration-150 hover:border-border/60 focus-within:border-border-strong focus-within:bg-surface [@media(hover:none)]:min-h-11">
@@ -1238,79 +1339,191 @@ export const Sidebar = memo(function Sidebar({
           </div>
         )}
 
-        {(onOpenBoard || onOpenSites || onOpenManage || onOpenMarketplace) && (
-          <div className="mt-2 flex flex-col gap-0.5">
-            {onOpenBoard && (
-              <button
-                type="button"
-                data-product-feature={PRODUCT_CAPABILITIES.taskboard.id}
-                data-testid="taskboard-nav"
-                onClick={() => onOpenBoard()}
-                aria-current={boardActive ? "true" : undefined}
-                className={cn(NAV_ITEM_BASE, boardActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
-              >
-                <AtelierIcon
-                  name="tasks"
-                  size={16}
-                  className={cn("shrink-0 transition-colors", boardActive ? "text-fg" : "text-faint group-hover:text-fg")}
-                />
-                任务
-              </button>
-            )}
-            {onOpenSites && (
-              <button
-                type="button"
-                data-product-control
-                data-testid="sites-nav"
-                onClick={onOpenSites}
-                aria-current={sitesActive ? "true" : undefined}
-                className={cn(NAV_ITEM_BASE, sitesActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
-              >
-                <AtelierIcon
-                  name="sites"
-                  size={16}
-                  className={cn("shrink-0 transition-colors", sitesActive ? "text-fg" : "text-faint group-hover:text-fg")}
-                />
-                站点
-              </button>
-            )}
-            {onOpenManage && (
-              <button
-                type="button"
-                data-product-feature={PRODUCT_CAPABILITIES.memory.id}
-                data-testid="manage-nav"
-                title="管理中心：记忆 · 技能 · 定时 · 插件"
-                onClick={onOpenManage}
-                className={cn(NAV_ITEM_BASE, NAV_ITEM_IDLE)}
-              >
-                <LayoutGrid
-                  size={16}
-                  strokeWidth={1.65}
-                  aria-hidden
-                  className="shrink-0 text-faint transition-colors group-hover:text-fg"
-                />
-                管理中心
-              </button>
-            )}
-            {onOpenMarketplace && (
-              <button
-                type="button"
-                data-product-feature={PRODUCT_CAPABILITIES.marketplace.id}
-                data-testid="marketplace-nav"
-                onClick={onOpenMarketplace}
-                className={cn(NAV_ITEM_BASE, NAV_ITEM_IDLE)}
-              >
-                <Store
-                  size={16}
-                  strokeWidth={1.65}
-                  aria-hidden
-                  className="shrink-0 text-faint transition-colors group-hover:text-fg"
-                />
-                市场
-              </button>
-            )}
-          </div>
-        )}
+        {(() => {
+          const openSkills = onOpenSkills ?? (onOpenManage ? () => onOpenManage("skills") : undefined);
+          const openAutomation = onOpenAutomation ?? (onOpenManage ? () => onOpenManage("cron") : undefined);
+          const hasWorkspaceGroup = Boolean(openSkills || openAutomation || onOpenComputer);
+          const hasExploreGroup = Boolean(onOpenSites || onOpenBoard || onOpenMarketplace);
+          if (!hasWorkspaceGroup && !hasExploreGroup) return null;
+          const computerRunning = isContainerStatusRunning(containerStatus);
+          return (
+            <div className="mt-2.5 flex flex-col gap-2">
+              {hasWorkspaceGroup && (
+                <div className="flex flex-col gap-0.5" data-testid="sidebar-group-workspace">
+                  <button
+                    type="button"
+                    aria-expanded={!navSectionsCollapsed.workspace}
+                    onClick={() => toggleNavSection("workspace")}
+                    className="group/sec flex h-6 items-center gap-1 rounded-md px-2 text-left text-micro font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <span>我的工作台</span>
+                    <ChevronDown
+                      size={11}
+                      strokeWidth={1.8}
+                      aria-hidden
+                      className={cn(
+                        "shrink-0 opacity-70 transition-transform duration-150",
+                        navSectionsCollapsed.workspace && "-rotate-90",
+                      )}
+                    />
+                  </button>
+                  {!navSectionsCollapsed.workspace && (
+                    <div className="flex flex-col gap-0.5">
+                      {openSkills && (
+                        <button
+                          type="button"
+                          data-product-feature={PRODUCT_CAPABILITIES.skills.id}
+                          data-testid="manage-nav"
+                          title="插件与技能 · 记忆 · 定时 · 管理中心"
+                          onClick={openSkills}
+                          className={cn(NAV_ITEM_BASE, NAV_ITEM_IDLE)}
+                        >
+                          <Puzzle
+                            size={16}
+                            strokeWidth={1.65}
+                            aria-hidden
+                            className="shrink-0 text-faint transition-colors group-hover:text-fg"
+                          />
+                          <span className="truncate">插件与技能</span>
+                        </button>
+                      )}
+                      {openAutomation && (
+                        <button
+                          type="button"
+                          data-product-feature={PRODUCT_CAPABILITIES.schedules.id}
+                          data-testid="automation-nav"
+                          title="自动化与定时任务"
+                          onClick={openAutomation}
+                          className={cn(NAV_ITEM_BASE, NAV_ITEM_IDLE)}
+                        >
+                          <Clock
+                            size={16}
+                            strokeWidth={1.65}
+                            aria-hidden
+                            className="shrink-0 text-faint transition-colors group-hover:text-fg"
+                          />
+                          <span className="truncate">自动化</span>
+                        </button>
+                      )}
+                      {onOpenComputer && (
+                        <button
+                          type="button"
+                          data-product-control
+                          data-testid="computer-nav"
+                          data-container-status={computerRunning ? "running" : "sleeping"}
+                          title={computerRunning ? "云端电脑：运行中" : "云端电脑：休眠中"}
+                          onClick={onOpenComputer}
+                          aria-current={isComputerActive ? "true" : undefined}
+                          className={cn(NAV_ITEM_BASE, isComputerActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
+                        >
+                          <Monitor
+                            size={16}
+                            strokeWidth={1.65}
+                            aria-hidden
+                            className={cn(
+                              "shrink-0 transition-colors",
+                              isComputerActive ? "text-fg" : "text-faint group-hover:text-fg",
+                            )}
+                          />
+                          <span className="min-w-0 flex-1 truncate">云端电脑</span>
+                          <StatusPill
+                            tone={computerRunning ? "done" : "idle"}
+                            decorative
+                            size="sm"
+                            data-testid="computer-status-dot"
+                          />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {hasExploreGroup && (
+                <div className="flex flex-col gap-0.5" data-testid="sidebar-group-explore">
+                  <button
+                    type="button"
+                    aria-expanded={!navSectionsCollapsed.explore}
+                    onClick={() => toggleNavSection("explore")}
+                    className="group/sec flex h-6 items-center gap-1 rounded-md px-2 text-left text-micro font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <span>探索</span>
+                    <ChevronDown
+                      size={11}
+                      strokeWidth={1.8}
+                      aria-hidden
+                      className={cn(
+                        "shrink-0 opacity-70 transition-transform duration-150",
+                        navSectionsCollapsed.explore && "-rotate-90",
+                      )}
+                    />
+                  </button>
+                  {!navSectionsCollapsed.explore && (
+                    <div className="flex flex-col gap-0.5">
+                      {onOpenSites && (
+                        <button
+                          type="button"
+                          data-product-control
+                          data-testid="sites-nav"
+                          onClick={onOpenSites}
+                          aria-current={sitesActive ? "true" : undefined}
+                          className={cn(NAV_ITEM_BASE, sitesActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
+                        >
+                          <AtelierIcon
+                            name="sites"
+                            size={16}
+                            className={cn(
+                              "shrink-0 transition-colors",
+                              sitesActive ? "text-fg" : "text-faint group-hover:text-fg",
+                            )}
+                          />
+                          <span className="truncate">网站</span>
+                        </button>
+                      )}
+                      {onOpenBoard && (
+                        <button
+                          type="button"
+                          data-product-feature={PRODUCT_CAPABILITIES.taskboard.id}
+                          data-testid="taskboard-nav"
+                          onClick={() => onOpenBoard()}
+                          aria-current={boardActive ? "true" : undefined}
+                          className={cn(NAV_ITEM_BASE, boardActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
+                        >
+                          <AtelierIcon
+                            name="tasks"
+                            size={16}
+                            className={cn(
+                              "shrink-0 transition-colors",
+                              boardActive ? "text-fg" : "text-faint group-hover:text-fg",
+                            )}
+                          />
+                          <span className="truncate">任务面板</span>
+                        </button>
+                      )}
+                      {onOpenMarketplace && (
+                        <button
+                          type="button"
+                          data-product-feature={PRODUCT_CAPABILITIES.marketplace.id}
+                          data-testid="marketplace-nav"
+                          onClick={onOpenMarketplace}
+                          className={cn(NAV_ITEM_BASE, NAV_ITEM_IDLE)}
+                        >
+                          <Store
+                            size={16}
+                            strokeWidth={1.65}
+                            aria-hidden
+                            className="shrink-0 text-faint transition-colors group-hover:text-fg"
+                          />
+                          <span className="truncate">能力市场</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {showLiveActivityStrip && !searching && !multiSelect && (hasLiveCandidate || Boolean(optionalAuth)) && (
@@ -1456,4 +1669,11 @@ function paletteKeyLabel(): string {
   const platform =
     typeof navigator === "undefined" ? "" : `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`;
   return /Mac|iPhone|iPad|iPod/i.test(platform) ? "⌘K" : "Ctrl K";
+}
+
+/** 「⌘⇧O」/「Ctrl+⇧+O」 hint for the New Task button. */
+function newTaskKeyLabel(): string {
+  const platform =
+    typeof navigator === "undefined" ? "" : `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`;
+  return /Mac|iPhone|iPad|iPod/i.test(platform) ? "⌘⇧O" : "Ctrl+⇧+O";
 }

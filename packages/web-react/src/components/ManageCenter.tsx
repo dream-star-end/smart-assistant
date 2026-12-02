@@ -1,5 +1,5 @@
-import { ArrowUpRight, CircleHelp, LogIn } from 'lucide-react'
-import { useState } from 'react'
+import { ArrowUpRight, Brain, CircleHelp, Clock, LogIn, Plug, Puzzle } from 'lucide-react'
+import { type ReactNode, useState } from 'react'
 import { useMdViewport } from '../hooks/useMdViewport'
 import { MANAGE_TABS, type ManageTab, SCOPED_MANAGE_TABS } from '../lib/manageTabs'
 import { PRODUCT_CAPABILITIES, type ProductFeatureId } from '../lib/productCapabilities'
@@ -22,31 +22,28 @@ import { AtelierLazyIcon } from './ui/AtelierLazyIcons'
 
 export type { ManageTab }
 
+const MANAGE_TAB_META: Record<ManageTab, { icon: ReactNode; keywords: string[] }> = {
+  memory: {
+    icon: <Brain size={16} strokeWidth={1.7} />,
+    keywords: ['记忆', '上下文', '偏好', 'memory'],
+  },
+  skills: {
+    icon: <Puzzle size={16} strokeWidth={1.7} />,
+    keywords: ['技能', '工作流', 'skills'],
+  },
+  cron: {
+    icon: <Clock size={16} strokeWidth={1.7} />,
+    keywords: ['定时', '自动化', '日程', 'cron', 'automations'],
+  },
+  connectors: {
+    icon: <Plug size={16} strokeWidth={1.7} />,
+    keywords: ['插件', '连接器', '应用', 'connectors', 'plugins'],
+  },
+}
+
 /**
  * 管理中心：记忆 / 技能 / 定时 / 插件。均经 commercial router 容器代理读写用户容器内
- * gateway。与设置中心（账户/计费/偏好）分离 —— 这里是「智能体数据」管理。
- * 各 Tab 懒渲染，demo/未登录不渲染网络分区。
- * 「文献」「优化」两个分区已在 OCV5-360 下线（个人版现网 0 文档 / 0 条建议，证据见工单）；
- * 后端接口与数据原样保留，回退本提交即可恢复入口。
- *
- * ── 外壳（OCV5-362 第 5 轮）────────────────────────────────────────
- * 与设置中心是同一个壳：Modal 自带标题行（左「管理中心」，右「怎么用」+ 关闭）；
- * 桌面左侧是与设置共用的 SectionNav，窄屏是与设置同款的宫格药丸 Tabs（一条带底线的色带）。
- * 第 3/4 轮另起了一套语言（居中 iOS 标题、方角分段、染色侧栏、把圆角 token 压到 10/8px），
- * 运营 19:56：「样式感觉和v5个人版的整体样式很割裂」—— 那套外壳已删除，圆角 / 阴影 / 页签
- * 全部回到 app 自己的 token。保留的只是行级的克制（一行一个点按目标、两行截断、一条元信息、
- * 圆点 + 文字的状态），见 ui/Quiet.tsx。
- *
- * 上下文行（两个断点同一条）：左作用范围，右是分区自己的操作（PanelHeader 的 action 经
- * HeaderSlot portal 过来）。分区标题只留给读屏 —— 导航已写明你在哪，设置中心同样没有页面大标题。
- * 内容滚动后上下文行下沿出现发丝线（第 4 轮修的「搜索框被切一半」）。
- *
- * ── 分区契约（新增/改面板的人请遵守）─────────────────────────────────
- * 1. 面板的**第一个子节点必须是 PanelHeader**，且面板自身不得再包一层水平 padding。
- *    分区唯一的主操作放 PanelHeader 的 action（会被搬进上下文行，要短、要小）。
- * 2. 加载态用 ListSkeleton 且**保留 PanelHeader 在骨架之上**，不要整面板早返。
- * 3. 错误渲染在**发起它的那个容器内**；成功且离开当前上下文走 toast，留在原地用内联 Alert。
- * 4. 空态 = 标题 + 一句说明 + 可点 CTA（EmptyState 的 action 槽）。
+ * gateway。与设置中心共用同一套 Manus 2.0 左侧搜索 + 图标分组导航。
  */
 export function ManageCenter({
   open,
@@ -75,10 +72,7 @@ export function ManageCenter({
   onAutoAuthorizeConsumed?: () => void
   onTabChange: (t: ManageTab) => void
   onClose: () => void
-  /**
-   * 去 AI 市场添加。带上类目：技能页 → 技能，插件页 → 插件（OCV5-379：改造前一律落到插件类目，
-   * 技能页的「市场」按钮把用户送错了地方）。
-   */
+  /** 去 AI 市场添加。带上类目：技能页 → 技能，插件页 → 插件（OCV5-379）。 */
   onOpenMarketplace?: (kind: 'skill' | 'connector') => void
   /** 「怎么用」：打开对应功能的教程。省略则不渲染帮助入口。 */
   onOpenHelp?: (featureId: ProductFeatureId) => void
@@ -96,7 +90,13 @@ export function ManageCenter({
   const scoped = SCOPED_MANAGE_TABS.has(current.id)
 
   // 两种导航同一个 id 体系（manage-tab-<id> / manage-panel-<id>），任一时刻只挂一种。
-  const navItems = MANAGE_TABS.map((t) => ({ id: t.id, label: t.label, featureId: t.featureId }))
+  const navItems = MANAGE_TABS.map((t) => ({
+    id: t.id,
+    label: t.label,
+    featureId: t.featureId,
+    icon: MANAGE_TAB_META[t.id].icon,
+    keywords: MANAGE_TAB_META[t.id].keywords,
+  }))
 
   return (
     <Modal
@@ -127,11 +127,8 @@ export function ManageCenter({
       }
       size="xl"
       fixedHeight
-      // 窄屏仍是居中弹窗（运营「弹窗不变」）：只有 center 形态会挂 .oc-center-dialog，
-      // 那是 iOS 键盘弹起时把弹层顶回可视视口的 visualViewport / safe-area 契约。
       mobile="center"
-      // 桌面比设置宽：记忆 / 技能列表需要行宽。高度与设置同档。
-      className="oc-surface-popover bg-surface md:max-w-[min(1000px,calc(100vw-2rem))]"
+      className="oc-surface-popover rounded-2xl bg-surface md:max-w-[min(1000px,calc(100vw-2rem))]"
       bodyClassName="flex min-h-0 flex-1 flex-col overflow-hidden p-0"
     >
       <QuietSurface>
@@ -144,8 +141,11 @@ export function ManageCenter({
                 panelIdBase="manage-panel"
                 value={current.id}
                 onChange={onTabChange}
-                groups={[{ label: '管理', items: navItems }]}
-                className="bg-sidebar"
+                groups={[{ label: '功能', items: navItems }]}
+                showGroupHeaders
+                searchable
+                searchPlaceholder="搜索"
+                className="w-[228px] bg-sidebar"
                 footer={
                   onOpenMarketplace && (
                     <button
@@ -192,7 +192,6 @@ export function ManageCenter({
               >
                 {scoped && (
                   <div className="oc-manage-scope oc-surface-recessed flex min-w-0 items-center gap-1.5 rounded-lg px-2.5 py-0.5 max-md:max-w-[62%] md:max-w-72">
-                    {/* 可见标签是真 <label>：点「作用范围」也能拉起选择器（触控靶 = 标签 + 值）。 */}
                     <label
                       htmlFor="manage-scope-select"
                       className="shrink-0 cursor-pointer text-body text-muted"
@@ -209,8 +208,6 @@ export function ManageCenter({
                 />
               </div>
 
-              {/* tabpanel 与 tablist 的 aria 关联：读屏才能把"当前面板"和"当前标签"对上，
-                  tabIndex=0 也让键盘用户能聚焦到内容区用方向键滚动。 */}
               <div
                 role="tabpanel"
                 id={`manage-panel-${tab}`}
@@ -223,7 +220,6 @@ export function ManageCenter({
                 <span id="manage-panel-blurb" className="sr-only">
                   {current.blurb}
                 </span>
-                {/* 内容列：最宽 800px；key 让切分区时淡入一次。 */}
                 <div
                   key={auth ? tab : 'login'}
                   className="oc-manage-page flex w-full max-w-[800px] flex-1 flex-col pb-6 pt-1 md:px-2 md:pb-10"
@@ -253,8 +249,6 @@ export function ManageCenter({
                     <>
                       {tab === 'memory' && (
                         <div className="contents" data-product-feature={PRODUCT_CAPABILITIES.memory.id}>
-                          {/* 工作项目作用域下的「项目资产」「智能体项目上下文预览」由 MemoryPanel 在
-                            「项目记忆」页签内渲染。 */}
                           <MemoryPanel auth={auth} agentId={agentId} agents={agents} />
                         </div>
                       )}

@@ -2863,7 +2863,7 @@ describe("OCV5-370 过程摘要上的详情面板入口", () => {
     expect(screen.getByTestId("process-toggle")).toHaveAttribute("aria-expanded", "false");
   });
 
-  test("OCV5-844: 无文件改动时不渲染 process-pane-steps 图标，已完成多步回合默认收起为单行完成摘要且展开后支持阶段筛选", () => {
+  test("OCV5-844 / OCV5-992: 无文件改动时不渲染 process-pane-steps 图标，已完成多阶段回合保留 1 行紧凑历史阶段条且展开支持筛选", () => {
     const openPane = vi.fn();
     const multiStepMessages: ChatMessage[] = [
       row("u1", "user", "检查项目构建", { status: "replied", ts: 1_700_000_000_000 }),
@@ -2878,9 +2878,10 @@ describe("OCV5-370 过程摘要上的详情面板入口", () => {
         <MessageList processDisclosure messages={multiStepMessages} sending={false} sessionId="session-a" cb={{}} onRespondPermission={() => {}} />
       </ArtifactInspectContext.Provider>,
     );
-    // 已完成回合默认只展示单行完成摘要，不展示阶段子行，也不展示 process-pane-steps 小图标
+    // 已完成多阶段回合收起态：呈现「已工作 12 秒」+ 1 行紧凑历史阶段条，无 process-pane-steps 图标与改动胶囊
     expect(screen.getByTestId("process-toggle")).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByTestId("phase-timeline-strip")).not.toBeInTheDocument();
+    expect(screen.getByTestId("process-meta")).toHaveTextContent("已工作 12 秒");
+    expect(screen.getByTestId("phase-timeline-strip")).toHaveAttribute("data-historical", "true");
     expect(screen.queryByTestId("process-pane-changes")).not.toBeInTheDocument();
     expect(screen.queryByTestId("process-pane-steps")).not.toBeInTheDocument();
 
@@ -2893,7 +2894,13 @@ describe("OCV5-370 过程摘要上的详情面板入口", () => {
     expect(within(screen.getByTestId("process-phase-filtered")).getAllByTestId("process-step-row")).toHaveLength(2);
 
     cleanup();
-    renderList(settledTurn());
+    // 单阶段历史回合不渲染冗余阶段条
+    renderList([
+      row("u1", "user", "跑测试", { status: "replied", ts: 1_700_000_000_000 }),
+      row("b1", "tool", "终端", { _clientMessageId: "u1", toolName: "Bash", inputJson: { command: "pnpm test" }, _completed: true, output: "ok" }),
+      row("b2", "tool", "终端", { _clientMessageId: "u1", toolName: "Bash", inputJson: { command: "pnpm lint" }, _completed: true, output: "ok" }),
+      row("a1", "assistant", "全部通过。", { _clientMessageId: "u1", ts: 1_700_000_005_000 }),
+    ]);
     expect(screen.queryByTestId("process-pane-steps")).not.toBeInTheDocument();
     expect(screen.queryByTestId("process-pane-changes")).not.toBeInTheDocument();
     expect(screen.queryByTestId("phase-timeline-strip")).not.toBeInTheDocument();

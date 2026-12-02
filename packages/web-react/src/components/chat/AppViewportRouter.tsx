@@ -6,7 +6,9 @@ import type { ContainerWebPreview } from "../ContainerWebPreview";
 import type { DesktopEnrollPage } from "../DesktopEnrollPage";
 import type { ImageAnnotationEditor, ImageAnnotationSource } from "../ImageAnnotationEditor";
 import type { InspectorPanel, InspectorPanelContent } from "../InspectorPanel";
+import type { ComputerStatusView } from "../computer/ComputerStatusView";
 import type { Landing } from "../Landing";
+import type { LibraryWorkspaceView } from "../library/LibraryWorkspaceView";
 import type { ProjectHome } from "../project/ProjectHome";
 import type { SitesWorkspaceView } from "../sites/SitesWorkspaceView";
 import type { StudioApp } from "../studio/StudioApp";
@@ -49,6 +51,8 @@ export type AppRouterViews = {
   TutorialCenter: ComponentType<ComponentProps<typeof TutorialCenter>>;
   TaskboardView: ComponentType<ComponentProps<typeof TaskboardView>>;
   SitesWorkspaceView: ComponentType<ComponentProps<typeof SitesWorkspaceView>>;
+  LibraryWorkspaceView: ComponentType<ComponentProps<typeof LibraryWorkspaceView>>;
+  ComputerStatusView: ComponentType<ComponentProps<typeof ComputerStatusView>>;
   ProjectHome: ComponentType<ComponentProps<typeof ProjectHome>>;
   InspectorPanel: ComponentType<ComponentProps<typeof InspectorPanel>>;
   InspectorPanelContent: ComponentType<ComponentProps<typeof InspectorPanelContent>>;
@@ -338,6 +342,9 @@ export type AppWorkspaceMainBranchProps = {
   sitesOpen: boolean;
   activeSiteSlug: string | null;
   setActiveSiteSlug: React.Dispatch<React.SetStateAction<string | null>>;
+  openSites?: (slug?: string | null) => void;
+  libraryOpen?: boolean;
+  computerOpen?: boolean;
   homeProject: ChatProject | undefined;
   projectHome: ProjectRoute | null;
   setProjectHome: React.Dispatch<React.SetStateAction<ProjectRoute | null>>;
@@ -470,6 +477,53 @@ export function AppWorkspaceMainBranch(props: AppWorkspaceMainBranchProps) {
           }}
           onEditSite={(site) => openSiteEdit(site)}
           onApplyLiveEdit={(site, livePrompt) => openSiteEdit(site, livePrompt)}
+          onOpenMobileNav={() => props.setMobileNavOpen(true)}
+          sidebarCollapsed={props.collapsed}
+          onExpandSidebar={() => props.setCollapsed(false)}
+          sessionUnreadCount={props.unreadCount}
+        />
+      </LazyBoundary>
+    );
+  }
+  if (props.libraryOpen && !demo && auth) {
+    return (
+      <LazyBoundary fallback={<views.SplashFallback />}>
+        <views.LibraryWorkspaceView
+          auth={auth}
+          sessions={sessions}
+          onOpenSession={(id) => {
+            if (!id || !sessions.some((s) => s.id === id)) return;
+            props.setDraftProject(null);
+            props.setBoardOpen(false);
+            props.selectSession(id);
+          }}
+          onStartChatWithPrompt={(prompt) => {
+            props.setBoardOpen(false);
+            props.handleNew();
+            props.setComposerPrefill({ text: prompt, nonce: Date.now() });
+          }}
+          onBackToChat={() => props.setBoardOpen(false)}
+          onOpenMobileNav={() => props.setMobileNavOpen(true)}
+          sidebarCollapsed={props.collapsed}
+          onExpandSidebar={() => props.setCollapsed(false)}
+          sessionUnreadCount={props.unreadCount}
+        />
+      </LazyBoundary>
+    );
+  }
+  if (props.computerOpen && !demo && auth) {
+    return (
+      <LazyBoundary fallback={<views.SplashFallback />}>
+        <views.ComputerStatusView
+          auth={auth}
+          onStartChatWithPrompt={(prompt) => {
+            props.setBoardOpen(false);
+            props.handleNew();
+            props.setComposerPrefill({ text: prompt, nonce: Date.now() });
+          }}
+          onOpenAutomation={() => props.openManage("cron")}
+          onOpenSites={props.openSites ? () => props.openSites?.(null) : undefined}
+          onBackToChat={() => props.setBoardOpen(false)}
           onOpenMobileNav={() => props.setMobileNavOpen(true)}
           sidebarCollapsed={props.collapsed}
           onExpandSidebar={() => props.setCollapsed(false)}

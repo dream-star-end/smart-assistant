@@ -31,6 +31,7 @@ import {
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
   lazy,
   useEffect,
   useId,
@@ -86,7 +87,7 @@ import { resolveToolMeta, toolSummary } from "./tool/meta";
 import { parseShellEnvelope } from "./tool/shellEnvelope";
 import { resolveToolStatus } from "./tool/status";
 import { toneTileClass } from "./tool/tone";
-import { Badge, IconButton, Skeleton, Spinner, StatusPill, Tabs } from "./ui";
+import { Badge, IconButton, Skeleton, Spinner, StatusPill } from "./ui";
 import { LazyBoundary } from "./ChunkErrorBoundary";
 import { AtelierIcon } from "./ui/AtelierIcons";
 import { AtelierLazyIcon } from "./ui/AtelierLazyIcons";
@@ -520,6 +521,70 @@ function targetOutputFromRequest(req: PaneRequest | null | undefined): TargetOut
   };
 }
 
+/** Manus 2.0 极简底线 Tab 栏：零厚重套盒，2px 纯黑/亮白活动底线贴合顶栏底边，完整支持 WAI-ARIA 键盘导航。 */
+function PaneUnderlineTabs({
+  value,
+  onValueChange,
+  items,
+  idBase,
+  "aria-label": ariaLabel,
+}: {
+  value: PrimaryPaneTab;
+  onValueChange: (v: PrimaryPaneTab) => void;
+  items: readonly { value: PrimaryPaneTab; label: ReactNode }[];
+  idBase: string;
+  "aria-label": string;
+}) {
+  const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>, idx: number) => {
+    const last = items.length - 1;
+    let next = -1;
+    if (e.key === "ArrowRight") next = idx === last ? 0 : idx + 1;
+    else if (e.key === "ArrowLeft") next = idx === 0 ? last : idx - 1;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = last;
+    if (next === -1) return;
+    e.preventDefault();
+    const target = items[next];
+    if (target) {
+      onValueChange(target.value);
+      refs.current[next]?.focus();
+    }
+  };
+  return (
+    <div
+      role="tablist"
+      aria-label={ariaLabel}
+      aria-orientation="horizontal"
+      className="oc-underline-tabs border-b-0"
+    >
+      {items.map((it, i) => {
+        const active = it.value === value;
+        return (
+          <button
+            key={it.value}
+            ref={(el) => {
+              refs.current[i] = el;
+            }}
+            type="button"
+            role="tab"
+            id={`${idBase}-tab-${it.value}`}
+            aria-controls={active ? `${idBase}-panel-${it.value}` : undefined}
+            aria-selected={active}
+            data-active={active ? "true" : "false"}
+            tabIndex={active ? 0 : -1}
+            onClick={() => onValueChange(it.value)}
+            onKeyDown={(e) => onKeyDown(e, i)}
+            className="oc-underline-tab min-h-12 py-3 text-meta [@media(hover:none)]:min-h-11"
+          >
+            {it.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /** 面板内容(分区 + 当前视图)。桌面 aside 与窄屏 Sheet 共用。`titleId` 供外层容器 aria-labelledby。 */
 export function InspectorPanelContent({
   messages,
@@ -815,7 +880,7 @@ export function InspectorPanelContent({
 
   const subtleCount = (n: number) =>
     n > 0 ? <span className="ml-1 text-caption font-normal tabular-nums text-faint">{n}</span> : null;
-  const tabItems = [
+  const tabItems: { value: PrimaryPaneTab; label: ReactNode }[] = [
     {
       value: "outputs",
       label: (
@@ -828,7 +893,7 @@ export function InspectorPanelContent({
     ...(browserCount > 0 || browserPending || liveBrowserAvailable
       ? [
           {
-            value: "browser",
+            value: "browser" as const,
             label: (
               <span className="inline-flex items-center gap-1.5">
                 <AtelierLazyIcon name="browser" size={14} />
@@ -841,7 +906,7 @@ export function InspectorPanelContent({
     ...(todos.length > 0
       ? [
           {
-            value: "plan",
+            value: "plan" as const,
             label: (
               <span className="inline-flex items-center gap-1.5">
                 <AtelierIcon name="tasks" size={14} />
@@ -860,7 +925,7 @@ export function InspectorPanelContent({
       <header
         data-testid="pane-header"
         className={cn(
-          "flex min-h-12 shrink-0 items-center gap-1.5 border-b border-border bg-surface px-3 py-1.5",
+          "flex min-h-12 shrink-0 items-center gap-1.5 border-b border-border bg-surface px-4",
           (!sheet || fullscreen) && "header-safe-t",
         )}
       >
@@ -868,13 +933,12 @@ export function InspectorPanelContent({
           工作台
         </h2>
         <div className="min-w-0 flex-1">
-          <Tabs
+          <PaneUnderlineTabs
             value={view}
-            onValueChange={(v) => setTab(v as PrimaryPaneTab)}
+            onValueChange={(v) => setTab(v)}
             items={tabItems}
             idBase={idBase}
             aria-label="工作台分区"
-            className="[&_[role=tab]]:px-3 [&_[role=tab]]:py-1 [&_[role=tab]]:text-meta [&_[role=tab]]:transition-[background-color,color,box-shadow] [&_[role=tab]]:duration-150"
           />
         </div>
         {onToggleFullscreen && (fullscreen || !(view === "browser" && liveBrowserAvailable && !shown)) && (

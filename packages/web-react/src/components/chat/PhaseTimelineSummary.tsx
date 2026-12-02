@@ -58,6 +58,7 @@ export function PhaseTimelineStripFromMessages({
   return (
     <PhaseTimelineStrip
       timeline={timeline}
+      active={active}
       selectedPhase={selectedPhase}
       hideFileMetric={hideFileMetric}
       onSelectPhase={onSelectPhase}
@@ -67,22 +68,25 @@ export function PhaseTimelineStripFromMessages({
 
 /**
  * Compact horizontal phase capsule trail shown beneath the collapsed ProcessDisclosure header
- * for multi-phase or long turns. Clicking a phase capsule opens the timeline filtered to that phase.
+ * for multi-phase or long turns (including settled historical turns with ≥2 semantic phases).
+ * Clicking a phase capsule opens the timeline filtered to that phase.
  */
 export function PhaseTimelineStrip({
   timeline,
+  active = true,
   selectedPhase = null,
   hideFileMetric = false,
   onSelectPhase,
 }: {
   timeline: PhaseTimelineData;
+  active?: boolean;
   selectedPhase?: PhaseKind | null;
   hideFileMetric?: boolean;
   onSelectPhase?: (kind: PhaseKind) => void;
 }) {
-  if (!timeline.showCompactBar) return null;
-
   const substantive = timeline.phases.filter((phase) => phase.kind !== "plan");
+  if (active ? !timeline.showCompactBar : substantive.length < 2) return null;
+
   const visiblePhases = substantive.length > 0 ? substantive : timeline.phases;
 
   return (
@@ -90,6 +94,7 @@ export function PhaseTimelineStrip({
       role="region"
       aria-label="执行阶段概览"
       data-testid="phase-timeline-strip"
+      data-historical={active ? undefined : "true"}
       className="oc-phase-strip"
     >
       {visiblePhases.map((phase, index) => {

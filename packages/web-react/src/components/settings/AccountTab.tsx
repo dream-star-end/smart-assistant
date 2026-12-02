@@ -1,4 +1,14 @@
-import { Building2, Crown, Plus, ReceiptText, TrendingUp, Wallet } from "lucide-react";
+import {
+  Building2,
+  CalendarClock,
+  Check,
+  Copy,
+  Crown,
+  Plus,
+  ReceiptText,
+  Sparkles,
+  TrendingUp,
+} from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChartCard, barConfig, chartNum, donutConfig, useChart } from "../charts";
 import { api, apiErrorMessage } from "../../lib/api";
@@ -41,16 +51,24 @@ function bigOr0(s: string): bigint {
 function fmtDate(iso: string): string {
   const d = new Date(iso);
   return Number.isNaN(d.getTime())
-    ? "—"
+    ? ""
     : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function userInitial(name?: string | null): string {
+  const trimmed = name?.trim();
+  if (!trimmed) return "U";
+  return Array.from(trimmed)[0]?.toUpperCase() ?? "U";
 }
 
 const LEDGER_PAGE = 20;
 
 /**
- * 账户与计费 Tab：余额（credits 字符串大数）+ 订阅 / 加量包入口 + 账单流水（credit_ledger，
- * id 游标 keyset 分页）。余额由 /api/me 权威，本面板只读展示；订阅与加量包都走
- * SettingsCenter 托管的 SubscriptionDialog（onManageSub）。
+ * 账户与计费 Tab（Manus 2.0 极简清爽风）：
+ *  - 顶部紧凑账号信息行（圆头像 + 姓名）；
+ *  - 极简圆角细边白底额度总览卡（计划名 + 升级/管理主钮 + 虚线分隔积分余额与周期刷新明细）；
+ *  - 下方极简键值列表（邮箱 + 一键复制、用户 ID 等宽 + 一键复制反馈、组织）；
+ *  - 积分收支图与账单流水完整保留。
  */
 export function AccountTab({
   auth,
@@ -79,6 +97,28 @@ export function AccountTab({
   const [subLoading, setSubLoading] = useState(true);
   const [subErr, setSubErr] = useState(false);
   const [subReloadTick, setSubReloadTick] = useState(0);
+
+  // 邮箱 / 用户 ID 一键复制反馈态。
+  const [copiedField, setCopiedField] = useState<"email" | "id" | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const copyValue = useCallback(async (field: "email" | "id", value: string) => {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(field);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopiedField(null), 2000);
+    } catch {
+      setCopiedField(null);
+    }
+  }, []);
 
   // 积分收支卡（窗口口径，独立于用量 Tab）。
   const [acctWindow, setAcctWindow] = useState<UsageReportWindow>("30d");
@@ -186,9 +226,6 @@ export function AccountTab({
         : "成员"
     : "";
 
-  // 本期套餐进度（仅订阅有月度额度时显示）。进度条画的是**剩余**占比，与右侧「本期剩余 x / y」
-  // 同一语义(审计 SET-13：之前条画已用、字写剩余，余额 0 时满条紫色配「剩余 0」);
-  // 加量包进期内桶后剩余可能高于月度额度，此时按 100% 显示并加注。
   const monthlyBig = sub ? bigOr0(sub.monthlyCredits) : 0n;
   const periodRemainBig = sub ? bigOr0(sub.balance.period) : 0n;
   const showQuota = monthlyBig > 0n;
@@ -197,7 +234,6 @@ export function AccountTab({
     ? Math.min(100, Math.max(0, Number((periodRemainBig * 10000n) / monthlyBig) / 100))
     : 0;
 
-  // 收支图表数据（report 存在时才有值；null 时 canvas 不挂载，useChart 自 no-op）。
   const ledgerTrend = report?.ledger?.trend ?? [];
   const byReason = report?.ledger?.by_reason ?? [];
   const trendLabels = ledgerTrend.map((p) => formatReportBucket(p.bucket, acctWindow));
@@ -209,8 +245,6 @@ export function AccountTab({
   const flowRef = useRef<HTMLCanvasElement>(null);
   const reasonRef = useRef<HTMLCanvasElement>(null);
 
-  // 收入（一次充值百万级）与日扣费（十万级以下）差几个数量级，同轴会把支出压成一条线
-  // （审计 SET-17）：收入走右侧独立刻度，支出留在左轴看得出起伏。
   useChart(
     flowRef,
     (theme) =>
@@ -243,156 +277,147 @@ export function AccountTab({
     [report, acctWindow],
   );
 
+  const displayName = user?.displayName?.trim() || "账户";
+
   return (
-    <div className="flex flex-col gap-3.5 px-5 py-4">
-      {/* 我的组织(只读展示；管理功能在组织中心，仅 owner/admin 有入口) */}
-      {org && (
-        <section className="oc-surface-card rounded-2xl p-4">
-          <div className="flex items-start gap-3">
-            <span className="oc-icon-badge oc-icon-badge-info h-9 w-9 rounded-md" aria-hidden>
-              <Building2 size={17} strokeWidth={1.75} />
+    <div className="flex max-w-3xl flex-col gap-5 px-5 py-5 md:px-7">
+      {/* 1. 顶部紧凑账号信息行（Manus 2.0 图 1 质感） */}
+      <div className="flex items-center gap-3.5" data-testid="account-profile-header">
+        {user?.avatarUrl ? (
+          <img
+            src={user.avatarUrl}
+            alt={displayName}
+            className="size-11 shrink-0 rounded-full border border-border object-cover"
+          />
+        ) : (
+          <span
+            aria-hidden="true"
+            className="flex size-11 shrink-0 items-center justify-center rounded-full bg-accent text-base font-semibold text-accent-fg"
+          >
+            {userInitial(user?.displayName)}
+          </span>
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="truncate text-base font-semibold tracking-tight text-fg">
+              {displayName}
             </span>
-            <div className="min-w-0 flex-1">
-              <div className="text-caption font-medium text-faint">我的组织</div>
-              <div className="mt-0.5 flex flex-wrap items-center gap-2">
-                <span className="text-base font-semibold text-fg">{org.name}</span>
-                <Badge tone="neutral" size="sm">
-                  {orgRoleLabel}
-                </Badge>
-                {org.billing_delegate && (
-                  <Badge tone="accent" size="sm">
-                    财务委派
-                  </Badge>
-                )}
-              </div>
-              {org.status === "suspended" ? (
-                <Alert tone="warning" className="mt-2.5 text-meta">
-                  该组织已被暂停，组织钱包与共享技能暂不可用。
-                </Alert>
+            {org ? (
+              <Badge tone="neutral" size="sm">
+                {org.name} · {orgRoleLabel}
+              </Badge>
+            ) : (
+              <Badge tone="neutral" size="sm">
+                个人版
+              </Badge>
+            )}
+          </div>
+          {user?.email && (
+            <div className="mt-0.5 truncate text-caption text-muted">{user.email}</div>
+          )}
+        </div>
+      </div>
+
+      {/* 2. 极简圆角细边白底额度总览卡（对标 Manus 2.0 图 1/2 额度卡） */}
+      <section
+        className="rounded-xl border border-border bg-surface p-5"
+        data-testid="account-quota-card"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              {subLoading ? (
+                <Skeleton className="h-7 w-28" />
+              ) : subErr ? (
+                <button
+                  type="button"
+                  className="rounded text-body font-medium text-danger outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={() => setSubReloadTick((tick) => tick + 1)}
+                >
+                  套餐信息加载失败 · 重试
+                </button>
               ) : (
-                <p className="mt-1 text-meta text-faint">
-                  {org.billing_enabled
-                    ? "你的对话用量可由组织钱包统一结算。"
-                    : "该组织未对你开启统一结算，用量按个人账户计费。"}
-                </p>
+                <span className="font-serif text-xl font-semibold tracking-tight text-fg">
+                  {sub?.planName ?? "免费版"}
+                </span>
+              )}
+              {sub?.paid && (
+                <Badge tone="accent" size="sm" className="tabular-nums">
+                  到期 {fmtDate(sub.periodEnd)}
+                </Badge>
               )}
             </div>
           </div>
-        </section>
-      )}
-
-      {/* 无 org：自助开通入口(Claude/GPT 式)。 */}
-      {!org && (
-        <section className="oc-surface-card rounded-2xl p-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex min-w-0 flex-1 items-start gap-3">
-              <span className="oc-icon-badge oc-icon-badge-info h-9 w-9 rounded-md" aria-hidden>
-                <Building2 size={17} strokeWidth={1.75} />
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="text-section font-semibold text-fg">组织</div>
-                <p className="mt-0.5 text-meta text-muted">
-                  创建组织，按席位订阅企业套餐，团队共享积分池、技能与统一发票。
-                </p>
-              </div>
-            </div>
-            <Button variant="primary" size="sm" onClick={() => setCreateOrgOpen(true)} className="shrink-0">
-              <Building2 size={14} strokeWidth={1.75} /> 创建组织
-            </Button>
-          </div>
-        </section>
-      )}
-
-      {/* 当前套餐 */}
-      <section className="oc-surface-card rounded-2xl p-4">
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex min-w-0 flex-1 items-start gap-3">
-            <span className="oc-icon-badge oc-icon-badge-accent h-9 w-9 rounded-md" aria-hidden>
-              <Crown size={17} strokeWidth={1.75} />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="text-caption font-medium text-faint">当前套餐</div>
-              <div className="mt-0.5 flex flex-wrap items-center gap-2">
-                {subLoading ? (
-                  <Skeleton className="h-7 w-28" />
-                ) : subErr ? (
-                  <button
-                    type="button"
-                    className="rounded text-body text-danger outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-                    onClick={() => setSubReloadTick((tick) => tick + 1)}
-                  >
-                    套餐信息加载失败 · 重试
-                  </button>
-                ) : (
-                  <span className="text-lg font-semibold tracking-tight text-fg">
-                    {sub?.planName ?? "—"}
-                  </span>
-                )}
-                {sub?.paid && (
-                  <Badge tone="accent" size="sm" className="tabular-nums">
-                    到期 {fmtDate(sub.periodEnd)}
-                  </Badge>
-                )}
-              </div>
-              <div className="mt-1 text-meta tabular-nums text-faint">
-                {subLoading ? (
-                  <Skeleton className="h-4 w-40" />
-                ) : subErr ? null : (
-                  <>
-                    每月 {sub ? formatCredits(sub.monthlyCredits) : "—"} 积分
-                    {sub ? ` · 本期剩余 ${formatCredits(sub.periodCredits)}` : ""}
-                  </>
-                )}
-              </div>
-            </div>
-          </div>
-          {/* 套餐行是「管理套餐」的唯一常驻入口(含续费 / 升档 / 加量包)。余额耗尽时下方红卡会
-              给出更明确的 CTA(开通 Lite / 加量包)，此时隐藏本按钮 —— 三个按钮开同一个弹层
-              是主次不清(审计 SET-14)。 */}
           {!low && (
-            <Button variant="secondary" size="sm" onClick={onManageSub} className="shrink-0">
+            <Button variant="primary" size="sm" onClick={onManageSub} className="shrink-0 rounded-lg">
               {sub?.paid ? "套餐与加量包" : "升级套餐"}
             </Button>
           )}
         </div>
-      </section>
 
-      {/* 总可用余额 Hero 卡 */}
-      <section className="oc-surface-card rounded-2xl p-4">
-        <div className="flex items-center gap-2.5">
-          <span
-            className={cn(
-              "oc-icon-badge h-8 w-8 rounded-sm",
-              low ? "oc-icon-badge-danger" : "oc-icon-badge-accent",
-            )}
-            aria-hidden
-          >
-            <Wallet size={15} strokeWidth={1.75} />
-          </span>
-          <div className="text-meta font-medium text-muted">
-            {user?.displayName || "账户"} · 总可用余额
+        <div className="my-4 border-t border-dashed border-border" />
+
+        <div className="space-y-3.5">
+          {/* 总积分余额行 */}
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 text-body font-medium text-fg">
+                <Sparkles size={15} strokeWidth={1.7} className="shrink-0 text-muted" aria-hidden />
+                <span>积分余额</span>
+              </div>
+              {sub && (
+                <div className="mt-0.5 pl-[23px] text-caption tabular-nums text-faint">
+                  套餐期内 {formatCredits(sub.balance.period)} + 钱包 {formatCredits(sub.balance.wallet)}
+                </div>
+              )}
+            </div>
+            <div
+              className={cn(
+                "shrink-0 text-right font-mono text-lg font-semibold tracking-tight tabular-nums",
+                low ? "text-danger" : "text-fg",
+              )}
+            >
+              {credits != null ? formatCredits(credits) : "0"}
+              <span className="ml-1 font-sans text-caption font-normal text-faint">积分</span>
+            </div>
           </div>
-        </div>
-        <div
-          className={cn(
-            "mt-2 flex items-baseline gap-1.5 text-3xl font-semibold tracking-tight tabular-nums",
-            low ? "text-danger" : "text-fg",
+
+          {/* 周期刷新额度行 */}
+          {!subErr && (
+            <div className="flex items-start justify-between gap-4">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-body font-medium text-fg">
+                  <CalendarClock size={15} strokeWidth={1.7} className="shrink-0 text-muted" aria-hidden />
+                  <span>每月周期额度</span>
+                </div>
+                <div className="mt-0.5 pl-[23px] text-caption tabular-nums text-faint">
+                  {subLoading ? (
+                    <Skeleton className="h-3.5 w-36" />
+                  ) : sub ? (
+                    <>
+                      每月 {formatCredits(sub.monthlyCredits)} 积分 · 本期剩余{" "}
+                      {formatCredits(sub.periodCredits)}
+                    </>
+                  ) : null}
+                </div>
+              </div>
+              <div className="shrink-0 text-right font-mono text-base font-semibold tabular-nums text-fg">
+                {subLoading ? (
+                  <Skeleton className="h-5 w-16" />
+                ) : sub ? (
+                  formatCredits(sub.monthlyCredits)
+                ) : null}
+              </div>
+            </div>
           )}
-        >
-          {credits != null ? formatCredits(credits) : "—"}
-          <span className="text-title font-normal text-faint">积分</span>
         </div>
-        {sub && (
-          <div className="oc-surface-recessed mt-2.5 inline-flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg px-3 py-1.5 text-meta tabular-nums text-muted">
-            套餐期内 {formatCredits(sub.balance.period)} + 钱包 {formatCredits(sub.balance.wallet)}
-          </div>
-        )}
+
         {/* 本期套餐积分进度（仅订阅有月度额度时显示） */}
         {sub && showQuota && (
-          <div className="mt-3.5 border-t border-border/70 pt-3">
+          <div className="mt-4 border-t border-border/70 pt-3.5">
             <div className="flex items-center justify-between pb-1.5 text-meta">
               <span className="text-muted">本期套餐积分</span>
-              <span className="font-medium tabular-nums text-fg">
+              <span className="font-mono font-medium tabular-nums text-fg">
                 本期剩余 {formatCredits(sub.balance.period)} / {formatCredits(sub.monthlyCredits)}
               </span>
             </div>
@@ -402,9 +427,11 @@ export function AccountTab({
             )}
           </div>
         )}
+
+        {/* 余额耗尽引导 */}
         {low && (
           <>
-            <Alert tone="danger" className="mt-3 text-meta">
+            <Alert tone="danger" className="mt-3.5 text-meta">
               {insufficientCreditsCopy(sub?.paid === true).message}
             </Alert>
             <div className="mt-3 flex flex-wrap gap-2">
@@ -433,19 +460,136 @@ export function AccountTab({
             </div>
           </>
         )}
-        <p className="mt-3 text-caption leading-relaxed text-faint">
+
+        <p className="mt-3.5 text-caption leading-relaxed text-faint">
           按实际用量计量扣费，扣费优先消耗套餐期内积分。加量包仅在当前套餐有效期内可用；
           存量钱包余额永久有效、扣完期内桶后继续使用。
         </p>
       </section>
 
-      {/* 积分收支（窗口口径图表，独立于用量 Tab） */}
-      <section className="oc-surface-card rounded-2xl p-4">
+      {/* 3. 下方极简键值列表行（邮箱 / 用户 ID 一键复制 + 组织） */}
+      <section className="divide-y divide-border border-y border-border" aria-label="账号信息">
+        <div className="flex items-center justify-between gap-4 py-3.5">
+          <div className="min-w-0">
+            <div className="text-body font-medium text-fg">邮箱</div>
+            <div className="mt-0.5 truncate text-meta text-muted" data-testid="account-email">
+              {user?.email || "未绑定邮箱"}
+            </div>
+          </div>
+          {user?.email && (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              aria-label="复制邮箱"
+              onClick={() => void copyValue("email", user.email!)}
+              className="shrink-0 gap-1.5 rounded-lg"
+            >
+              {copiedField === "email" ? (
+                <>
+                  <Check size={13} strokeWidth={2} className="text-success" />
+                  已复制
+                </>
+              ) : (
+                <>
+                  <Copy size={13} strokeWidth={1.75} />
+                  复制
+                </>
+              )}
+            </Button>
+          )}
+        </div>
+
+        {user?.id && (
+          <div className="flex items-center justify-between gap-4 py-3.5">
+            <div className="min-w-0">
+              <div className="text-body font-medium text-fg">用户 ID</div>
+              <div
+                className="mt-0.5 truncate font-mono text-meta text-muted"
+                data-testid="account-user-id"
+              >
+                {user.id}
+              </div>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              aria-label="复制用户 ID"
+              onClick={() => void copyValue("id", user.id)}
+              className="shrink-0 gap-1.5 rounded-lg"
+            >
+              {copiedField === "id" ? (
+                <>
+                  <Check size={13} strokeWidth={2} className="text-success" />
+                  已复制
+                </>
+              ) : (
+                <>
+                  <Copy size={13} strokeWidth={1.75} />
+                  复制
+                </>
+              )}
+            </Button>
+          </div>
+        )}
+
+        {/* 组织行 */}
+        <div className="py-3.5">
+          {org ? (
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-body font-medium text-fg">我的组织</span>
+                  <span className="text-meta font-semibold text-fg">{org.name}</span>
+                  <Badge tone="neutral" size="sm">
+                    {orgRoleLabel}
+                  </Badge>
+                  {org.billing_delegate && (
+                    <Badge tone="accent" size="sm">
+                      财务委派
+                    </Badge>
+                  )}
+                </div>
+                {org.status === "suspended" ? (
+                  <Alert tone="warning" className="mt-2 text-meta">
+                    该组织已被暂停，组织钱包与共享技能暂不可用。
+                  </Alert>
+                ) : (
+                  <p className="mt-1 text-caption text-faint">
+                    {org.billing_enabled
+                      ? "你的对话用量可由组织钱包统一结算。"
+                      : "该组织未对你开启统一结算，用量按个人账户计费。"}
+                  </p>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="text-body font-medium text-fg">组织</div>
+                <p className="mt-0.5 text-caption text-muted">
+                  创建组织，按席位订阅企业套餐，团队共享积分池、技能与统一发票。
+                </p>
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setCreateOrgOpen(true)}
+                className="shrink-0 gap-1.5 rounded-lg"
+              >
+                <Building2 size={14} strokeWidth={1.75} /> 创建组织
+              </Button>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 4. 积分收支（窗口口径图表，独立于用量 Tab） */}
+      <section className="rounded-xl border border-border bg-surface p-4">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
           <div className="flex items-center gap-2">
-            <span className="oc-icon-badge oc-icon-badge-accent h-7 w-7 rounded-sm" aria-hidden>
-              <TrendingUp size={14} strokeWidth={1.75} />
-            </span>
+            <TrendingUp size={15} strokeWidth={1.75} className="text-muted" aria-hidden />
             <div className="text-section font-semibold text-fg">积分收支</div>
           </div>
           <Tabs
@@ -529,11 +673,10 @@ export function AccountTab({
         )}
       </section>
 
-      <section className="oc-surface-card rounded-2xl p-4">
+      {/* 5. 账单流水 */}
+      <section className="rounded-xl border border-border bg-surface p-4">
         <div className="mb-1 flex items-center gap-2">
-          <span className="oc-icon-badge h-7 w-7 rounded-sm" aria-hidden>
-            <ReceiptText size={14} strokeWidth={1.75} />
-          </span>
+          <ReceiptText size={15} strokeWidth={1.75} className="text-muted" aria-hidden />
           <div>
             <div className="text-section font-semibold text-fg">账单流水</div>
             <p className="text-caption text-faint">对话结束后结算入账，时间为北京时间</p>
@@ -575,7 +718,6 @@ export function AccountTab({
                     className="flex items-center gap-3 rounded-lg px-2 py-2.5 transition-colors hover:bg-hover/70"
                   >
                     <span className="min-w-0 flex-1">
-                      {/* 未知 reason 显示「其他」，原枚举值留在 title 里(审计 SET-16)。 */}
                       <span
                         className="block truncate text-section font-medium text-fg"
                         title={reason.raw ?? undefined}
@@ -589,12 +731,12 @@ export function AccountTab({
                     </span>
                     <span
                       className={cn(
-                        "shrink-0 text-section font-semibold tabular-nums",
+                        "shrink-0 font-mono text-section font-semibold tabular-nums",
                         neg ? "text-fg" : "text-success",
                       )}
                     >
                       <span>{neg ? "" : "+"}{formatCredits(r.delta)}</span>
-                      <span className="ml-0.5 text-caption font-normal text-faint">积分</span>
+                      <span className="ml-0.5 font-sans text-caption font-normal text-faint">积分</span>
                     </span>
                   </li>
                 );

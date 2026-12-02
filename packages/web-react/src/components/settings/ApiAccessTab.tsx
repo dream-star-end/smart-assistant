@@ -1,6 +1,6 @@
 import { publicCursorModelId } from "@openclaude/protocol/browser";
-import { Activity, FileSearch, Terminal } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Activity, ArrowUpRight, FileSearch, FileText } from "lucide-react";
+import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiError,
   api,
@@ -142,38 +142,122 @@ export const AUDIT_MESSAGE_PREVIEW_CHARS = 120;
 /** 稳定的空数组引用：喂给 useTablePage 时避免每次渲染都产生新引用触发 memo 失效。 */
 const EMPTY_ROWS: never[] = [];
 
+type DeveloperTab = "keys" | "usage" | "audit";
+
 /**
- * 设置 → API 接入(admin-only，由 SettingsCenter 按角色控制挂载)。
+ * 设置 → 开发者 API（普通用户安全管理个人 API Keys 与调用统计；仅 admin 显示请求审计 Tab）。
  *
- * 上半：API Key 自管(创建 / 重命名 / 禁用 / 上限 / 撤销 + 本地 Claude Code 接入片段)。
- * 下半：API Key 流量消耗统计(GET /api/me/api-keys/usage)，与容器/网页聊天用量分离 ——
- * 只统计 usage_records.api_key_id 非空的记录。窗口 24h/7d/30d + 单 key 过滤。
- * 大数全程字符串(formatCredits / formatCompactCount / groupDigits)，仅图表 dataset 经 chartNum。
+ * 顶部采用 Manus 2.0 极简底线 Tab（`API 密钥` | `调用统计` [| `请求审计`]）+ 浅灰圆角提示条。
  */
-export function ApiAccessTab({ auth }: { auth: AuthSession }) {
+export function ApiAccessTab({
+  auth,
+  isAdmin = false,
+}: {
+  auth: AuthSession;
+  /** 仅管理员可见「请求审计」Tab（非管理员不请求审计端点）。 */
+  isAdmin?: boolean;
+}) {
   const [keys, setKeys] = useState<ApiKeySummary[]>([]);
+  const [activeTab, setActiveTab] = useState<DeveloperTab>("keys");
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  const tabs = useMemo<{ value: DeveloperTab; label: string }[]>(
+    () => [
+      { value: "keys", label: "API 密钥" },
+      { value: "usage", label: "调用统计" },
+      ...(isAdmin ? [{ value: "audit" as const, label: "请求审计" }] : []),
+    ],
+    [isAdmin],
+  );
+
+  useEffect(() => {
+    if (!isAdmin && activeTab === "audit") {
+      setActiveTab("keys");
+    }
+  }, [isAdmin, activeTab]);
+
+  const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    const last = tabs.length - 1;
+    let next = -1;
+    if (e.key === "ArrowRight") next = idx === last ? 0 : idx + 1;
+    else if (e.key === "ArrowLeft") next = idx === 0 ? last : idx - 1;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = last;
+    if (next < 0) return;
+    e.preventDefault();
+    setActiveTab(tabs[next]!.value);
+    tabRefs.current[next]?.focus();
+  };
 
   return (
     <div className="flex min-w-0 flex-col">
-      <div className="flex items-start gap-3 px-5 pt-5">
-        <span className="oc-icon-badge oc-icon-badge-accent h-9 w-9 rounded-md" aria-hidden>
-          <Terminal size={17} strokeWidth={1.75} />
-        </span>
-        <div className="min-w-0 flex-1">
-          <h2 className="text-xl font-semibold tracking-tight text-fg">把模型接到你的工具</h2>
-          <p className="mt-1 text-caption text-muted">
-            通过 API Key 连接 Claude Code 或 CC Switch，沿用本站模型与积分。
-          </p>
+      {/* 顶部 Manus 2.0 极简底线 Tab */}
+      <div className="px-5 pt-2 md:px-7">
+        <div
+          role="tablist"
+          aria-label="开发者视图"
+          aria-orientation="horizontal"
+          className="oc-underline-tabs"
+        >
+          {tabs.map((tab, idx) => {
+            const selected = activeTab === tab.value;
+            return (
+              <button
+                key={tab.value}
+                ref={(el) => {
+                  tabRefs.current[idx] = el;
+                }}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                tabIndex={selected ? 0 : -1}
+                onClick={() => setActiveTab(tab.value)}
+                onKeyDown={(e) => onTabKeyDown(e, idx)}
+                className="oc-underline-tab"
+              >
+                {tab.label}
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {/* 区块顺序 = 用户动线：快速接入 → 密钥管理(以上在 ApiKeysSection 内)→ 用量概览 →
-          最近明细(以上在 ApiKeyUsagePanel 内)→ 请求审计。 */}
-      <ApiKeysSection auth={auth} onKeysChange={setKeys} />
+      {/* 顶部浅灰圆角提示条（说明 + 文档链接） */}
+      <div className="px-5 pt-4 md:px-7">
+        <div
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/70 bg-bg/80 px-4 py-2.5 text-meta"
+          data-testid="developer-hint-banner"
+        >
+          <div className="flex min-w-0 items-center gap-2 text-fg">
+            <FileText size={15} strokeWidth={1.7} className="shrink-0 text-muted" aria-hidden />
+            <span className="truncate">
+              管理 API 密钥以接入 Claude Code、CC Switch 或其他工具，沿用本站模型与积分。
+            </span>
+          </div>
+          <a
+            href="#api-quick-guide"
+            onClick={(e) => {
+              e.preventDefault();
+              setActiveTab("keys");
+              const el = document.querySelector('[data-testid="guide-env"]');
+              if (el instanceof HTMLDetailsElement) {
+                el.open = true;
+                el.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+              }
+            }}
+            className="inline-flex shrink-0 items-center gap-1 text-caption font-medium text-muted underline decoration-border-strong underline-offset-4 transition-colors hover:text-fg"
+          >
+            文档
+            <ArrowUpRight size={13} strokeWidth={1.75} aria-hidden />
+          </a>
+        </div>
+      </div>
 
-      <ApiKeyUsagePanel auth={auth} keys={keys} />
+      {activeTab === "keys" && <ApiKeysSection auth={auth} onKeysChange={setKeys} />}
 
-      <ApiKeyAuditPanel auth={auth} keys={keys} />
+      {activeTab === "usage" && <ApiKeyUsagePanel auth={auth} keys={keys} />}
+
+      {isAdmin && activeTab === "audit" && <ApiKeyAuditPanel auth={auth} keys={keys} />}
     </div>
   );
 }

@@ -3,13 +3,21 @@ import type { MessageReplyQuote } from "@openclaude/protocol/browser";
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import {
   ArrowUp,
+  Check,
+  ChevronDown,
+  FileText,
+  Globe,
+  History,
   ListPlus,
   Loader2,
   Mic,
   Paperclip,
+  SendHorizontal,
+  Sparkles,
   Square,
   Target,
   X,
+  Zap,
 } from "lucide-react";
 import {
   lazy,
@@ -17,6 +25,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type DragEvent,
@@ -25,6 +34,8 @@ import {
 } from "react";
 import type { VoiceState } from "../hooks/useVoiceInput";
 import { useComposerDraft } from "../hooks/useComposerDraft";
+import { type RunningSendBehavior, useLocalComposerPrefs } from "../hooks/useLocalComposerPrefs";
+import { useOptionalAuth } from "../hooks/useProjectScope";
 import { apiErrorMessage } from "../lib/api";
 import { appUpdate } from "../lib/appUpdate";
 import { BRAND } from "../lib/brand";
@@ -39,7 +50,13 @@ import type { MediaRef } from "../lib/chat/frames";
 import type { SessionContextPressureState } from "../lib/chat/model";
 import type { RepoSelection } from "../lib/types";
 import { cn } from "../lib/utils";
-import { ComposerPlusMenu } from "./ComposerPlusMenu";
+import {
+  ComposerPlusMenu,
+  type ComposerAuthInput,
+  type ComposerLibraryFileRef,
+  type ComposerRecentSession,
+  type ComposerSkillRef,
+} from "./ComposerPlusMenu";
 import { ComposerStatusStrip } from "./chat/ComposerSteeringBars";
 import {
   availableSlashCommands,
@@ -57,7 +74,42 @@ import {
 } from "./chat/composerSteeringHelper";
 import { preloadSwarmViews, SwarmPlaybookPopoverLazy } from "./chat/lazyTimelineCards";
 import { RepoPill } from "./github/RepoPill";
-import { IconButton, useToast } from "./ui";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  IconButton,
+  useToast,
+} from "./ui";
+
+const RUNNING_SEND_OPTIONS: ReadonlyArray<{
+  value: RunningSendBehavior;
+  label: string;
+  shortLabel: string;
+  desc: string;
+}> = [
+  {
+    value: "steer",
+    label: "发送不中断",
+    shortLabel: "补充发送",
+    desc: "不中断当前回合，直接补充指令",
+  },
+  {
+    value: "queue",
+    label: "排队等待",
+    shortLabel: "排队发送",
+    desc: "加入队列，本轮结束后自动发送",
+  },
+  {
+    value: "interrupt",
+    label: "打断立即发送",
+    shortLabel: "打断并发送",
+    desc: "先停止当前回合，再立即发送新消息",
+  },
+];
+
+export const WEBSITE_MODE_PLACEHOLDER = "描述你想构建的网站，功能、风格或参考…";
 
 const composerActionsBarClass = (hasModelSlot: boolean) =>
   cn("ml-auto flex items-center gap-1 sm:gap-1.5", hasModelSlot ? "min-w-0" : "shrink-0");
@@ -207,6 +259,11 @@ export function Composer({
   onCompactCommand,
   onOpenContextHealth,
   onStartNewSession,
+  recentSessions,
+  auth,
+  websiteMode,
+  onToggleWebsiteMode,
+  runningSendBehavior: runningSendBehaviorProp,
 }: {
   /** 发送：当前正文 + 可选已上传媒体 + 可选精确引用快照。 */
   onSend: (text: string, media?: MediaRef[], replyTo?: MessageReplyQuote) => unknown;
@@ -270,10 +327,56 @@ export function Composer({
   onCompactCommand?: (instructions?: string) => void;
   onOpenContextHealth?: () => void;
   onStartNewSession?: () => void;
+  /** 最近会话列表，供「+」菜单「最近的任务」引用。 */
+  recentSessions?: ComposerRecentSession[];
+  /** 可选认证凭证/请求头，未传时自动读取 ProjectScope 的 AuthSession。 */
+  auth?: ComposerAuthInput;
+  /** 可选受控网站构建模式；省略时由输入舱内部自管开关态。 */
+  websiteMode?: boolean;
+  onToggleWebsiteMode?: () => void;
+  /** 可选覆盖运行中默认发送策略；省略时实时同步 useLocalComposerPrefs()。 */
+  runningSendBehavior?: RunningSendBehavior;
 }) {
   // 图片编辑入口收口到 ImageEditActionsContext 单一权威(与聊天内图同源门控),
   // 不再经 App→Composer prop 平行下传 onAnnotateImage/reason(消除并行机制)。
   const { annotate, annotateUnavailableReason } = useImageEditActions();
+  const contextAuth = useOptionalAuth();
+  const effectiveAuth = auth ?? contextAuth;
+  const localPrefs = useLocalComposerPrefs();
+  const runningSendBehavior = runningSendBehaviorProp ?? localPrefs.runningSendBehavior;
+  const [internalWebsiteMode, setInternalWebsiteMode] = useState(false);
+  const effectiveWebsiteMode = websiteMode ?? internalWebsiteMode;
+  const handleToggleWebsiteMode = useCallback(() => {
+    if (onToggleWebsiteMode) onToggleWebsiteMode();
+    else setInternalWebsiteMode((v) => !v);
+  }, [onToggleWebsiteMode]);
+  const [selectedSkills, setSelectedSkills] = useState<ComposerSkillRef[]>([]);
+  const [selectedTasks, setSelectedTasks] = useState<ComposerRecentSession[]>([]);
+  const [selectedLibraryFiles, setSelectedLibraryFiles] = useState<ComposerLibraryFileRef[]>([]);
+  const selectedSkillNames = useMemo(() => new Set(selectedSkills.map((s) => s.name)), [selectedSkills]);
+  const selectedTaskIds = useMemo(() => new Set(selectedTasks.map((t) => t.id)), [selectedTasks]);
+  const selectedLibraryIds = useMemo(() => new Set(selectedLibraryFiles.map((f) => f.id)), [selectedLibraryFiles]);
+  const toggleSelectedSkill = useCallback((skill: ComposerSkillRef) => {
+    setSelectedSkills((prev) =>
+      prev.some((s) => s.name === skill.name)
+        ? prev.filter((s) => s.name !== skill.name)
+        : [...prev, skill],
+    );
+  }, []);
+  const toggleSelectedTask = useCallback((sess: ComposerRecentSession) => {
+    setSelectedTasks((prev) =>
+      prev.some((t) => t.id === sess.id)
+        ? prev.filter((t) => t.id !== sess.id)
+        : [...prev, sess],
+    );
+  }, []);
+  const toggleSelectedLibraryFile = useCallback((file: ComposerLibraryFileRef) => {
+    setSelectedLibraryFiles((prev) =>
+      prev.some((f) => f.id === file.id)
+        ? prev.filter((f) => f.id !== file.id)
+        : [...prev, file],
+    );
+  }, []);
   const [value, setValue] = useComposerDraft(draftKey);
   // 指针类型:粗指针(触屏/移动)下 Enter=换行(否则打不出多段消息),发送交给按钮;
   // 细指针(桌面鼠标)下 Enter=发送。指针类型运行期几乎不变,挂载读一次即可;
@@ -373,7 +476,13 @@ export function Composer({
     const isDraftMaterializing =
       prev === "new" || (typeof prev === "string" && prev.endsWith(":new"));
     setTotalLimitNotice(null);
-    if (!isDraftMaterializing) setGoalOpen(false);
+    if (!isDraftMaterializing) {
+      setGoalOpen(false);
+      setInternalWebsiteMode(false);
+      setSelectedSkills([]);
+      setSelectedTasks([]);
+      setSelectedLibraryFiles([]);
+    }
     setPlusMenuOpen(false);
     setPlaybookOpen(false);
     setPreview(null);
@@ -543,9 +652,11 @@ export function Composer({
   const doneMedia = attachments
     .filter((a) => a.status === "done" && a.media)
     .map((a) => a.media as MediaRef);
+  const hasMountedContext =
+    selectedSkills.length > 0 || selectedTasks.length > 0 || selectedLibraryFiles.length > 0;
   // error 与 uploading 同等拦截：失败附件不得被静默丢掉后把正文发出去。
   const canSend =
-    (value.trim().length > 0 || doneMedia.length > 0 || !!sendablePrediction) &&
+    (value.trim().length > 0 || doneMedia.length > 0 || !!sendablePrediction || hasMountedContext) &&
     !uploading &&
     !attachFailed &&
     !selectionOverTotal;
@@ -618,16 +729,43 @@ export function Composer({
   const submit = (sendPrediction = false, onAccepted?: () => void) => {
     const ownerKey = submitOwnerKey;
     if (disabled || !canSend || submittingKeysRef.current.has(ownerKey)) return;
-    const typed = value.trim().length > 0 || doneMedia.length > 0;
+    const typed = value.trim().length > 0 || doneMedia.length > 0 || hasMountedContext;
     if (!typed && !sendPrediction) return;
-    const text = typed ? value.trim() : (sendablePrediction ?? "").trim();
+    const rawText = typed ? value.trim() : (sendablePrediction ?? "").trim();
     const slashHandled = tryRunLocalComposerSlashCommand({
-      typed, text, hasAttachments: attachments.length > 0, draftKey,
+      typed, text: rawText, hasAttachments: attachments.length > 0, draftKey,
       clearInput: () => setValue(""),
       onAttachmentBlocked: () => toast("快问小窗暂不支持携带附件，请先移除附件", "info"),
       onQuickAskCommand, onCompactCommand, onOpenContextHealth,
     });
     if (slashHandled) return;
+    const contextLines: string[] = [];
+    if (effectiveWebsiteMode) {
+      contextLines.push("[网站构建模式] 请以可预览、可发布的现代 Web 站点方式设计与实现以下需求。");
+    }
+    if (selectedSkills.length > 0) {
+      contextLines.push(
+        `[使用技能] ${selectedSkills.map((s) => `/${s.name}`).join("、")} — 请按对应技能规范执行。`,
+      );
+    }
+    if (selectedTasks.length > 0) {
+      contextLines.push(
+        `[引用最近任务] ${selectedTasks.map((t) => `《${t.title || "未命名任务"}》(id:${t.id})`).join("、")}`,
+      );
+    }
+    if (selectedLibraryFiles.length > 0) {
+      contextLines.push(
+        `[引用资料库文件] ${selectedLibraryFiles
+          .map((f) => `${f.name}${f.containerPath ? ` (${f.containerPath})` : f.url ? ` (${f.url})` : ""}`)
+          .join("、")}`,
+      );
+    }
+    const text =
+      contextLines.length > 0
+        ? rawText
+          ? `${contextLines.join("\n")}\n\n${rawText}`
+          : contextLines.join("\n")
+        : rawText;
     const snapshot = latestSubmitRef.current;
     submittingKeysRef.current.add(ownerKey);
     const resetSubmit = () => {
@@ -657,6 +795,9 @@ export function Composer({
       if (latestSubmitRef.current.revision !== snapshot.revision) return;
       if (!typed && sendablePrediction) setDismissedPrediction(sendablePrediction);
       setValue("");
+      setSelectedSkills([]);
+      setSelectedTasks([]);
+      setSelectedLibraryFiles([]);
       if (draftKey) clearDraft(draftKey);
       for (const a of attachments) revoke(a.previewUrl);
       setAttachments([]);
@@ -677,6 +818,23 @@ export function Composer({
     } catch {
       resetSubmit();
     }
+  };
+
+  /** 任务运行中按用户选定策略发送（排队等待 / 发送不中断 / 打断立即发送）。 */
+  const submitRunningAction = () => {
+    if (disabled || !canSend || stopping) return;
+    if (runningSendBehavior === "interrupt") {
+      captureInterruptedComposerPrompt(draftKey, lastUserText);
+      bumpSteeringTick((n) => n + 1);
+      onStop?.();
+      submit(false, () => toast("已打断当前回合并立即发送", "info"));
+      return;
+    }
+    if (runningSendBehavior === "steer") {
+      submit(false, () => toast("已补充发送，不中断当前回合", "info"));
+      return;
+    }
+    submit(false, () => toast("已加入队列，本轮结束后发送", "info"));
   };
 
   // 单文件上传（首传与「重试」共用）：置 uploading（清旧错误）→ onUpload → done / error。
@@ -816,7 +974,12 @@ export function Composer({
     ) : null;
 
   const effectivePlaceholder =
-    placeholder ?? (swarmMode ? SWARM_PLACEHOLDER : `给${BRAND.name}发消息…`);
+    placeholder ??
+    (swarmMode
+      ? SWARM_PLACEHOLDER
+      : effectiveWebsiteMode
+        ? WEBSITE_MODE_PLACEHOLDER
+        : `给${BRAND.name}发消息…`);
   const hasContextBar = Boolean(hasBoundRepo || projectSlot);
   const hasGoalChip = Boolean(visibleGoal && canGoal);
   const showRunningTray = Boolean(busy);
@@ -932,6 +1095,68 @@ export function Composer({
               />
             ))}
           </LazyBoundary>
+        </div>
+      )}
+      {/* 通过「+」菜单挂载的技能 / 最近任务 / 资料库文件上下文胶囊 */}
+      {hasMountedContext && (
+        <div
+          data-testid="composer-context-chips"
+          className="flex flex-wrap items-center gap-1.5 px-4 pt-3"
+        >
+          {selectedSkills.map((skill) => (
+            <span
+              key={`skill:${skill.name}`}
+              data-testid={`composer-skill-chip-${skill.name}`}
+              className="inline-flex max-w-full items-center gap-1 rounded-full border border-accent/25 bg-accent-soft/70 py-0.5 pl-2.5 pr-1 text-caption font-medium text-accent"
+            >
+              <Sparkles size={12} strokeWidth={1.75} aria-hidden className="shrink-0" />
+              <span className="truncate">/{skill.name}</span>
+              <button
+                type="button"
+                aria-label={`移除技能 ${skill.name}`}
+                onClick={() => toggleSelectedSkill(skill)}
+                className="inline-flex size-4 shrink-0 items-center justify-center rounded-full hover:bg-accent/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <X size={11} strokeWidth={2} />
+              </button>
+            </span>
+          ))}
+          {selectedTasks.map((task) => (
+            <span
+              key={`task:${task.id}`}
+              data-testid={`composer-task-chip-${task.id}`}
+              className="inline-flex max-w-[220px] items-center gap-1 rounded-full border border-border bg-bg py-0.5 pl-2.5 pr-1 text-caption font-medium text-fg"
+            >
+              <History size={12} strokeWidth={1.75} aria-hidden className="shrink-0 text-muted" />
+              <span className="truncate">{task.title || "未命名任务"}</span>
+              <button
+                type="button"
+                aria-label={`移除引用任务 ${task.title || task.id}`}
+                onClick={() => toggleSelectedTask(task)}
+                className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <X size={11} strokeWidth={2} />
+              </button>
+            </span>
+          ))}
+          {selectedLibraryFiles.map((file) => (
+            <span
+              key={`lib:${file.id}`}
+              data-testid={`composer-library-chip-${file.id}`}
+              className="inline-flex max-w-[220px] items-center gap-1 rounded-full border border-border bg-bg py-0.5 pl-2.5 pr-1 text-caption font-medium text-fg"
+            >
+              <FileText size={12} strokeWidth={1.75} aria-hidden className="shrink-0 text-muted" />
+              <span className="truncate">{file.name}</span>
+              <button
+                type="button"
+                aria-label={`移除资料库文件 ${file.name}`}
+                onClick={() => toggleSelectedLibraryFile(file)}
+                className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <X size={11} strokeWidth={2} />
+              </button>
+            </span>
+          ))}
         </div>
       )}
       {/* 输入区上方轻提示条：承接触屏「填入建议」、停止/上传状态、超长草稿与字数，确保 375px 底栏发送键永不溢出。 */}
@@ -1066,7 +1291,11 @@ export function Composer({
                 const shouldSend = sendKey === "mod-enter" ? mod : !e.shiftKey;
                 if (!shouldSend) return;
                 e.preventDefault();
-                submit();
+                if (busy) {
+                  if (!stopping) submitRunningAction();
+                } else {
+                  submit();
+                }
               }
             }}
             enterKeyHint={coarsePointer ? "enter" : "send"}
@@ -1142,6 +1371,18 @@ export function Composer({
                   setPlaybookOpen(true);
                 }, 0);
               }}
+              canAttach={canAttach}
+              fileInputId={fileInputId}
+              auth={effectiveAuth}
+              recentSessions={recentSessions}
+              selectedSkillNames={selectedSkillNames}
+              selectedTaskIds={selectedTaskIds}
+              selectedLibraryIds={selectedLibraryIds}
+              onSelectSkill={toggleSelectedSkill}
+              onSelectRecentSession={toggleSelectedTask}
+              onSelectLibraryFile={toggleSelectedLibraryFile}
+              websiteMode={effectiveWebsiteMode}
+              onToggleWebsiteMode={handleToggleWebsiteMode}
             />
             {swarmSupported && playbookOpen && (
               <SwarmPlaybookPopoverLazy
@@ -1195,6 +1436,24 @@ export function Composer({
               <Paperclip size={15} strokeWidth={1.65} />
             </label>
           )}
+          {effectiveWebsiteMode && (
+            <span
+              data-testid="composer-website-mode-pill"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-info/30 bg-info-soft pl-2.5 pr-1.5 text-caption font-medium text-info"
+            >
+              <Globe size={13} strokeWidth={1.75} aria-hidden className="shrink-0" />
+              <span>网站</span>
+              <button
+                type="button"
+                aria-label="关闭网站构建模式"
+                title="关闭网站构建模式"
+                onClick={handleToggleWebsiteMode}
+                className="inline-flex size-4 items-center justify-center rounded-full text-info/80 transition-colors hover:bg-info/15 hover:text-info focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <X size={11} strokeWidth={2} />
+              </button>
+            </span>
+          )}
           <div className={composerActionsBarClass(Boolean(modelSlot))}>
             {modelSlot && (
               <div
@@ -1204,18 +1463,41 @@ export function Composer({
                 {modelSlot}
               </div>
             )}
-            {/* 生成中排队发送(C-02):此前生成中唯一按钮是「停止」,桌面 Enter 排队无反馈,触屏 Enter=换行
-                → 根本没有排队入口。现在 busy 且有可发内容时给一个次级「排队发送」按钮;「停止」仍是唯一
-                Stop 控件(T35),本按钮 aria-label 不含「停止」。 */}
+            {/* 生成中按选定策略发送（排队等待 / 发送不中断 / 打断立即发送）；「停止」仍是唯一 Stop 控件(T35)，本按钮 aria-label 不含「停止」。 */}
             {busy && !stopping && canSend && !disabled && (
               <IconButton
                 data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}
-                aria-label="排队发送"
-                title="本轮结束后自动发送"
-                className="oc-btn-tactile oc-spring-press size-8 shrink-0 rounded-full border border-border bg-surface text-accent hover:border-accent/40 hover:bg-accent-soft [@media(hover:none)]:size-11"
-                onClick={() => submit(false, () => toast("已加入队列，本轮结束后发送", "info"))}
+                data-testid="composer-running-send-btn"
+                data-running-behavior={runningSendBehavior}
+                aria-label={
+                  runningSendBehavior === "steer"
+                    ? "补充发送"
+                    : runningSendBehavior === "interrupt"
+                      ? "打断并发送"
+                      : "排队发送"
+                }
+                title={
+                  runningSendBehavior === "steer"
+                    ? "发送不中断：直接补充发送"
+                    : runningSendBehavior === "interrupt"
+                      ? "打断当前回合并立即发送"
+                      : "本轮结束后自动发送"
+                }
+                className={cn(
+                  "oc-btn-tactile oc-spring-press size-8 shrink-0 rounded-full border bg-surface [@media(hover:none)]:size-11",
+                  runningSendBehavior === "interrupt"
+                    ? "border-warning/40 text-warning hover:border-warning/70 hover:bg-warning/10"
+                    : "border-border text-accent hover:border-accent/40 hover:bg-accent-soft",
+                )}
+                onClick={submitRunningAction}
               >
-                <ListPlus size={15} strokeWidth={1.75} />
+                {runningSendBehavior === "steer" ? (
+                  <SendHorizontal size={14} strokeWidth={1.85} />
+                ) : runningSendBehavior === "interrupt" ? (
+                  <Zap size={14} strokeWidth={1.85} />
+                ) : (
+                  <ListPlus size={15} strokeWidth={1.75} />
+                )}
               </IconButton>
             )}
             {/* 不支持/未登录时不再 disabled 灰掉了事(C-20):保持可聚焦可点,点了用 toast 说明原因。 */}
@@ -1425,6 +1707,54 @@ export function Composer({
                 <span aria-hidden className="text-faint">·</span>
                 <span className="shrink-0 text-faint">{STATUS_LABEL[visibleGoal.status]}</span>
               </button>
+            )}
+            {showRunningTray && !stopping && !disabled && (
+              <div className="ml-auto flex shrink-0 items-center">
+                <DropdownMenu modal={false}>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      type="button"
+                      data-testid="composer-running-send-mode"
+                      aria-label={`运行中发送策略：${
+                        RUNNING_SEND_OPTIONS.find((o) => o.value === runningSendBehavior)?.label ?? "排队等待"
+                      }`}
+                      title="切换任务运行时的默认发送策略"
+                      className="oc-btn-tactile inline-flex h-6 items-center gap-1 rounded-full border border-border/70 bg-surface/85 px-2 text-micro font-medium text-muted transition-colors hover:border-border-strong hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <span>
+                        {RUNNING_SEND_OPTIONS.find((o) => o.value === runningSendBehavior)?.label ?? "排队等待"}
+                      </span>
+                      <ChevronDown size={11} strokeWidth={1.8} aria-hidden className="shrink-0 text-faint" />
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent
+                    align="end"
+                    side="top"
+                    sideOffset={6}
+                    className="w-60 rounded-xl border border-border bg-surface p-1 shadow-lg"
+                  >
+                    {RUNNING_SEND_OPTIONS.map((opt) => {
+                      const active = runningSendBehavior === opt.value;
+                      return (
+                        <DropdownMenuItem
+                          key={opt.value}
+                          data-testid={`composer-running-mode-${opt.value}`}
+                          onSelect={() => localPrefs.setRunningSendBehavior(opt.value)}
+                          className="flex items-start gap-2 rounded-lg px-2.5 py-2"
+                        >
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-body font-medium text-fg">{opt.label}</span>
+                            <span className="mt-0.5 block text-micro text-faint">{opt.desc}</span>
+                          </span>
+                          {active && (
+                            <Check size={14} strokeWidth={2} aria-hidden className="mt-0.5 shrink-0 text-accent" />
+                          )}
+                        </DropdownMenuItem>
+                      );
+                    })}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
             )}
           </div>
           <div

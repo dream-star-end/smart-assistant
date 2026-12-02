@@ -591,4 +591,66 @@ describe("SitesWorkspaceView", () => {
       );
     });
   });
+
+  test("defaults to grid gallery with collapsible featured banner, structured preview thumbs, quick actions, and 6 template cards", async () => {
+    const onCreateInChat = vi.fn();
+    const onSelectSlug = vi.fn();
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+    Object.assign(navigator, {
+      clipboard: {
+        writeText: vi.fn(async () => undefined),
+      },
+    });
+
+    renderWorkspace({ onCreateInChat, onSelectSlug });
+
+    // Default view is grid with zero iframes
+    expect(await screen.findByTestId("sites-grid-view")).toBeInTheDocument();
+    expect(document.querySelectorAll("iframe")).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "网格视图" })).toHaveAttribute("aria-pressed", "true");
+
+    // Collapsible featured promo banner
+    const banner = screen.getByTestId("sites-featured-banner");
+    expect(within(banner).getByText("用内置 AI 与持久化数据库让你的站点更聪明")).toBeInTheDocument();
+    fireEvent.click(within(banner).getByRole("button", { name: /创建新网站/ }));
+    expect(onCreateInChat).toHaveBeenCalledWith(expect.stringContaining("congjianai.com"));
+
+    fireEvent.click(screen.getByRole("button", { name: "收起推荐横幅" }));
+    expect(screen.getByTestId("sites-featured-banner-collapsed")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "展开横幅" }));
+    expect(screen.getByTestId("sites-featured-banner")).toBeInTheDocument();
+
+    // Structured preview thumb & quick actions (visit / copy / manage)
+    const cards = screen.getAllByTestId("site-grid-card");
+    expect(cards).toHaveLength(2);
+    expect(within(cards[0]!).getByTestId("site-preview-thumb")).toHaveAttribute(
+      "data-site-kind",
+      "fullstack",
+    );
+    fireEvent.click(within(cards[0]!).getByRole("button", { name: "访问站点" }));
+    expect(openSpy).toHaveBeenCalledWith(
+      "https://demo-app.congjianai.com",
+      "_blank",
+      "noopener,noreferrer",
+    );
+    expect(onSelectSlug).not.toHaveBeenCalled();
+
+    fireEvent.click(within(cards[0]!).getByRole("button", { name: "复制链接" }));
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith("https://demo-app.congjianai.com");
+
+    fireEvent.click(within(cards[0]!).getByRole("button", { name: "进入管理" }));
+    expect(onSelectSlug).toHaveBeenCalledWith("demo-app");
+
+    // Switch to list view
+    fireEvent.click(screen.getByRole("button", { name: "列表视图" }));
+    expect(screen.getByTestId("sites-list-view")).toBeInTheDocument();
+
+    // 6 template inspiration cards trigger onCreateInChat
+    const templatesGrid = screen.getByTestId("sites-templates-grid");
+    expect(within(templatesGrid).getAllByRole("button")).toHaveLength(6);
+    fireEvent.click(screen.getByTestId("site-template-dashboard"));
+    expect(onCreateInChat).toHaveBeenLastCalledWith(expect.stringContaining("数据仪表盘"));
+
+    openSpy.mockRestore();
+  });
 });

@@ -14,6 +14,14 @@ import { AtelierLazyIcon } from "../ui/AtelierLazyIcons";
 
 const staggerStyle = (i: number) => ({ "--stagger-i": i }) as CSSProperties;
 
+function settingsShortcutLabel(): string {
+  const platform =
+    typeof navigator === "undefined"
+      ? ""
+      : `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`;
+  return /Mac|iPhone|iPad|iPod/i.test(platform) ? "⌘⇧," : "Ctrl+⇧+,";
+}
+
 const THEME_OPTIONS: ReadonlyArray<{
   value: Theme;
   label: string;
@@ -211,6 +219,13 @@ export function AccountMenuContent({
             <AtelierLazyIcon name="settings" size={16} />
           </span>
           <span className="flex-1 text-body font-medium text-fg">设置</span>
+          <kbd
+            aria-hidden="true"
+            data-testid="account-menu-settings-shortcut"
+            className="ml-auto shrink-0 font-mono text-micro font-normal tracking-tight text-faint [@media(hover:none)]:hidden"
+          >
+            {settingsShortcutLabel()}
+          </kbd>
         </DropdownMenuItem>
       )}
       {onOpenTutorial && (

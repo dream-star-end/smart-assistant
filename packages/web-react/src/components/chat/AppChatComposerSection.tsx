@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useMemo } from "react";
 import { Composer } from "../Composer";
 import { ComposerProjectPill } from "../ComposerProjectPill";
 import { ModelSelector } from "../ModelSelector";
@@ -306,12 +306,22 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
   const hideProjectPill =
     activeId && !props.sessions.some((x) => x.id === activeId && x.messageCount === 0 && !x.projectId);
   const handlers = buildComposerHandlers(props);
+  const recentSessions = useMemo(
+    () =>
+      props.sessions
+        .filter((s) => !s.archived)
+        .slice(0, 8)
+        .map((s) => ({ id: s.id, title: s.title, updatedAt: s.updatedAt })),
+    [props.sessions],
+  );
 
   return (
     <div className="shrink-0 composer-safe-b">
       <AppChatPinnedHud {...props} />
       <AppChatBannerStack {...props} />
       <Composer
+        auth={demo ? null : props.auth}
+        recentSessions={recentSessions}
         onSend={props.guardAndSend}
         busy={props.sending}
         stopping={activeSess?._recoveryStatus?.kind === "stopping"}

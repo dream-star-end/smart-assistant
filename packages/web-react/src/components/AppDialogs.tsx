@@ -224,6 +224,8 @@ export type AppDialogsProps = {
   settingsSection: SettingsDestinationSection;
   shareOpen: boolean;
   sitesOpen?: boolean;
+  libraryOpen?: boolean;
+  computerOpen?: boolean;
   subscribeOpenSignal: number;
   teamMode: boolean;
   theme: Theme;
@@ -359,6 +361,8 @@ export function AppDialogs({
   settingsSection,
   shareOpen,
   sitesOpen = false,
+  libraryOpen = false,
+  computerOpen = false,
   subscribeOpenSignal,
   preferencesRevision,
   inboxRevision,
@@ -465,6 +469,15 @@ export function AppDialogs({
             onPreferencesChange={applyConversationPreferences}
             feedbackContext={settingsFeedbackContext}
             onOpenManage={() => openManage("connectors")}
+            onSwitchToManage={
+              demo
+                ? undefined
+                : (tab) => {
+                    setSubscribeOpenSignal?.(0);
+                    setSettingsOpen(false);
+                    openManage(tab);
+                  }
+            }
             onOpenRepo={demo ? undefined : openRepo}
             onOpenProjectSettings={() => {
               const pid = sessions.find((s) => s.id === activeId)?.projectId;
@@ -518,7 +531,7 @@ export function AppDialogs({
             sessions={sessions}
             currentProjectId={
               homeProject?.id ??
-              (boardOpen || sitesOpen
+              (boardOpen || sitesOpen || libraryOpen || computerOpen
                 ? null
                 : ((chatViewActiveId ? sessions.find((x) => x.id === chatViewActiveId)?.projectId : null) ??
                   draftProjectId))

@@ -2,10 +2,15 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { BRAND } from "../lib/brand";
-import { Composer, ENV_PREP_EXPECTED_MS, SWARM_PLACEHOLDER } from "./Composer";
+import { COMPOSER_PREFS_STORAGE_KEY } from "../hooks/useLocalComposerPrefs";
+import { Composer, ENV_PREP_EXPECTED_MS, SWARM_PLACEHOLDER, WEBSITE_MODE_PLACEHOLDER } from "./Composer";
 import { ToastProvider } from "./ui";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  vi.restoreAllMocks();
+});
 
 // C-01 / C-14:此前 4 个 44px 按钮与 textarea 同排,390px 下正文只剩约 138px;桌面多行草稿时左侧空出一列。
 describe("Composer 两行式布局", () => {
@@ -515,5 +520,144 @@ describe("OCV5-831 Composer 蜂群占位符单行化与视觉重心", () => {
     expect(plusBtn.compareDocumentPosition(slot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(slot.compareDocumentPosition(voiceBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(voiceBtn.compareDocumentPosition(sendBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
+describe("OCV5-992 Composer + 全能上下文菜单 / 网站模式 / 运行中默认发送策略", () => {
+  function openPlusMenu() {
+    const plusBtn = screen.getByRole("button", { name: "更多选项" });
+    fireEvent.pointerDown(plusBtn, { button: 0, pointerType: "mouse" });
+    fireEvent.click(plusBtn);
+  }
+
+  test("「+」菜单支持懒拉技能 / 最近任务 / 资料库文件挂载胶囊，发送时自动拼入明确上下文", async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (String(url).includes("/api/skills")) {
+        return {
+          ok: true,
+          json: async () => ({
+            skills: [{ name: "web-design", description: "现代网站设计与构建" }],
+          }),
+        } as Response;
+      }
+      if (String(url).includes("/api/project-assets")) {
+        return {
+          ok: true,
+          json: async () => ({
+            assets: [
+              {
+                id: "asset-1",
+                name: "Q4-report.pdf",
+                url: "/api/media/q4.pdf",
+                source: "upload",
+                sizeBytes: 2048,
+              },
+            ],
+          }),
+        } as Response;
+      }
+      return { ok: false, status: 404, json: async () => ({}) } as Response;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onSend = vi.fn();
+    render(
+      <ToastProvider>
+        <Composer
+          onSend={onSend}
+          onUpload={async () => ({ kind: "file", url: "/x" })}
+          auth={{ Authorization: "Bearer tok" }}
+          recentSessions={[
+            { id: "sess-1", title: "竞品分析报告", updatedAt: Date.now() - 120_000 },
+          ]}
+        />
+      </ToastProvider>,
+    );
+
+    // 1) 选择技能
+    openPlusMenu();
+    expect(screen.getByTestId("composer-menu-local-files")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("composer-menu-skills"));
+    const skillOpt = await screen.findByTestId("composer-skill-option-web-design");
+    fireEvent.click(skillOpt);
+    expect(screen.getByTestId("composer-skill-chip-web-design")).toBeInTheDocument();
+
+    // 2) 选择最近任务
+    openPlusMenu();
+    fireEvent.click(screen.getByTestId("composer-menu-recent-tasks"));
+    const taskOpt = await screen.findByTestId("composer-task-option-sess-1");
+    fireEvent.click(taskOpt);
+    expect(screen.getByTestId("composer-task-chip-sess-1")).toBeInTheDocument();
+
+    // 3) 选择资料库文件
+    openPlusMenu();
+    fireEvent.click(screen.getByTestId("composer-menu-library"));
+    const libOpt = await screen.findByTestId("composer-library-option-asset-1");
+    fireEvent.click(libOpt);
+    expect(screen.getByTestId("composer-library-chip-asset-1")).toBeInTheDocument();
+
+    // 4) 开启网站构建模式，验证底部高亮「网站」胶囊与占位符
+    openPlusMenu();
+    fireEvent.click(screen.getByTestId("composer-menu-website-mode"));
+    expect(screen.getByTestId("composer-website-mode-pill")).toHaveTextContent("网站");
+    expect(screen.getByLabelText("消息输入框")).toHaveAttribute("placeholder", WEBSITE_MODE_PLACEHOLDER);
+
+    // 5) 发送后附带清晰上下文提示并清空已挂载胶囊
+    fireEvent.change(screen.getByLabelText("消息输入框"), { target: { value: "生成一个产品落地页" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(onSend).toHaveBeenCalledTimes(1);
+    const sentText = onSend.mock.calls[0]?.[0] as string;
+    expect(sentText).toContain("[网站构建模式]");
+    expect(sentText).toContain("[使用技能] /web-design");
+    expect(sentText).toContain("[引用最近任务] 《竞品分析报告》(id:sess-1)");
+    expect(sentText).toContain("[引用资料库文件] Q4-report.pdf (/api/media/q4.pdf)");
+    expect(sentText).toContain("生成一个产品落地页");
+    expect(screen.queryByTestId("composer-context-chips")).toBeNull();
+
+    // 6) 点胶囊关闭按钮退出网站构建模式
+    fireEvent.click(screen.getByRole("button", { name: "关闭网站构建模式" }));
+    expect(screen.queryByTestId("composer-website-mode-pill")).toBeNull();
+  });
+
+  test("任务运行(busy)时可原地切换发送策略：steer 不中断补充发送、interrupt 先停再发并持久化偏好", () => {
+    const order: string[] = [];
+    const onStop = vi.fn(() => {
+      order.push("stop");
+    });
+    const onSend = vi.fn((text: string) => {
+      order.push(`send:${text}`);
+    });
+
+    render(
+      <ToastProvider>
+        <Composer busy onSend={onSend} onStop={onStop} />
+      </ToastProvider>,
+    );
+
+    const modeTrigger = screen.getByTestId("composer-running-send-mode");
+    expect(modeTrigger).toHaveTextContent("排队等待");
+
+    // 切到「发送不中断」
+    fireEvent.pointerDown(modeTrigger, { button: 0, pointerType: "mouse" });
+    fireEvent.click(modeTrigger);
+    fireEvent.click(screen.getByTestId("composer-running-mode-steer"));
+    expect(modeTrigger).toHaveTextContent("发送不中断");
+    expect(JSON.parse(localStorage.getItem(COMPOSER_PREFS_STORAGE_KEY) ?? "{}").runningSendBehavior).toBe("steer");
+
+    fireEvent.change(screen.getByLabelText("消息输入框"), { target: { value: "补充一个约束" } });
+    fireEvent.click(screen.getByRole("button", { name: "补充发送" }));
+    expect(onStop).not.toHaveBeenCalled();
+    expect(onSend).toHaveBeenCalledWith("补充一个约束", undefined, undefined);
+
+    // 切到「打断立即发送」
+    fireEvent.pointerDown(modeTrigger, { button: 0, pointerType: "mouse" });
+    fireEvent.click(modeTrigger);
+    fireEvent.click(screen.getByTestId("composer-running-mode-interrupt"));
+    expect(modeTrigger).toHaveTextContent("打断立即发送");
+
+    fireEvent.change(screen.getByLabelText("消息输入框"), { target: { value: "改做另一方案" } });
+    fireEvent.click(screen.getByRole("button", { name: "打断并发送" }));
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(["send:补充一个约束", "stop", "send:改做另一方案"]);
   });
 });

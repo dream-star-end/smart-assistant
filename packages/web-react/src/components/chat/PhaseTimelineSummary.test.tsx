@@ -49,17 +49,22 @@ const MULTI_PHASE_MESSAGES: ChatMessage[] = [
 ];
 
 describe("PhaseTimelineSummary integration in ProcessDisclosure", () => {
-  test("OCV5-844: completed multi-step turn hides collapsed phase strip and steps icon, while expanded filter bar still filters phases", () => {
+  test("OCV5-992: completed multi-phase turn retains compact 1-line historical phase strip and clicks straight into phase filter", () => {
     render(<Harness messages={MULTI_PHASE_MESSAGES} active={false} />);
 
-    // Completed & collapsed: only the single summary line, no explore/verify phase strip and no process-pane-steps button
+    // Completed & collapsed with ≥2 semantic phases: retains compact 1-line historical phase strip (no process-pane-steps button)
     expect(screen.getByTestId("process-toggle")).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByTestId("phase-timeline-strip")).not.toBeInTheDocument();
+    const strip = screen.getByTestId("phase-timeline-strip");
+    expect(strip).toHaveAttribute("data-historical", "true");
+    expect(within(strip).getByTestId("phase-pill-explore")).toHaveTextContent("探索2");
+    expect(within(strip).getByTestId("phase-pill-edit")).toHaveTextContent("编辑1");
+    expect(within(strip).getByTestId("phase-pill-verify")).toHaveTextContent("验证1");
     expect(screen.queryByTestId("process-pane-steps")).not.toBeInTheDocument();
 
-    // Expanding still shows the full interactive PhaseTimelineFilterBar
+    // Expanding via toggle shows the full interactive PhaseTimelineFilterBar and hides the collapsed strip
     fireEvent.click(screen.getByTestId("process-toggle"));
     expect(screen.getByTestId("process-toggle")).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByTestId("phase-timeline-strip")).not.toBeInTheDocument();
     const filterBar = screen.getByTestId("phase-filter-bar");
     expect(within(filterBar).getByTestId("phase-filter-all")).toHaveAttribute("aria-pressed", "true");
 
@@ -80,6 +85,29 @@ describe("PhaseTimelineSummary integration in ProcessDisclosure", () => {
     fireEvent.click(screen.getByTestId("phase-filter-reset"));
     expect(screen.queryByTestId("process-phase-filtered")).not.toBeInTheDocument();
     expect(screen.getAllByTestId("process-step-row")).toHaveLength(4);
+  });
+
+  test("OCV5-992: clicking a historical phase pill directly expands and filters to that phase, while single-phase completed turns hide the strip", () => {
+    const view = render(
+      <Harness
+        active={false}
+        messages={[
+          msg("b1", "tool", { toolName: "Bash", inputJson: { command: "echo 1" }, _completed: true }),
+          msg("b2", "tool", { toolName: "Bash", inputJson: { command: "echo 2" }, _completed: true }),
+          msg("b3", "tool", { toolName: "Bash", inputJson: { command: "echo 3" }, _completed: true }),
+          msg("b4", "tool", { toolName: "Bash", inputJson: { command: "echo 4" }, _completed: true }),
+        ]}
+      />,
+    );
+    // Single-phase historical turn (all verify) stays minimal with no collapsed phase strip
+    expect(screen.queryByTestId("phase-timeline-strip")).not.toBeInTheDocument();
+    view.unmount();
+
+    render(<Harness messages={MULTI_PHASE_MESSAGES} active={false} />);
+    fireEvent.click(screen.getByTestId("phase-pill-edit"));
+    expect(screen.getByTestId("process-toggle")).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("process-phase-filtered")).toHaveAttribute("data-phase-filter", "edit");
+    expect(within(screen.getByTestId("process-phase-filtered")).getAllByTestId("process-step-row")).toHaveLength(1);
   });
 
   test("running turn manually collapsed still shows compact live phase strip and opens directly into clicked phase filter", () => {
@@ -150,7 +178,7 @@ describe("PhaseTimelineSummary integration in ProcessDisclosure", () => {
     expect(within(filterBar).queryByTestId("phase-active-dot-explore")).toBeNull();
   });
 
-  test("OCV5-834: hides filter bar for short 2-3 step turns by default, and shows it when clicked from running collapsed strip", () => {
+  test("OCV5-834 / OCV5-992: hides filter bar for short 2-3 step turns by default, retains 2-phase historical strip, and shows filter bar when clicked from collapsed strip", () => {
     const view = render(
       <Harness
         active={false}
@@ -160,8 +188,8 @@ describe("PhaseTimelineSummary integration in ProcessDisclosure", () => {
         ]}
       />,
     );
-    // Completed short turn: no collapsed strip and no filter bar when opened
-    expect(screen.queryByTestId("phase-timeline-strip")).not.toBeInTheDocument();
+    // Completed 2-phase turn retains compact historical strip, while plain toggle still hides filter bar for short turns (<4 steps)
+    expect(screen.getByTestId("phase-timeline-strip")).toHaveAttribute("data-historical", "true");
     fireEvent.click(screen.getByTestId("process-toggle"));
     expect(screen.queryByTestId("phase-filter-bar")).not.toBeInTheDocument();
     expect(screen.getAllByTestId("process-step-row")).toHaveLength(2);

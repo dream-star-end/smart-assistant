@@ -29,6 +29,15 @@ const STARTER_TONES = [
   "oc-starter-tone-4",
 ] as const;
 
+function starterIconFor(text: string, index: number): LucideIcon {
+  if (/网站|网页|站点|页面|应用|dashboard|web/i.test(text)) return Globe;
+  if (/报告|研究|调研|总结|周报|要点|文档|写/.test(text)) return FileText;
+  if (/幻灯片|演示|ppt|slides|方案/i.test(text)) return Layers;
+  if (/视频|设计|创意|海报|生成/.test(text)) return Sparkles;
+  if (/规划|旅行|探索|路线|对比/.test(text)) return Compass;
+  return STARTER_ICONS[index % STARTER_ICONS.length];
+}
+
 /** 按本地时间问候;凌晨单独一档,不在 3 点说「早上好」。 */
 export function greetingFor(date: Date): string {
   const h = date.getHours();
@@ -71,15 +80,15 @@ export function EmptyState({
   const starters = agent.starters?.length ? agent.starters : FALLBACK_STARTERS;
   const gridColsClass =
     starters.length >= 5
-      ? "max-w-4xl sm:grid-cols-2 md:grid-cols-5"
+      ? "max-w-3xl sm:grid-cols-2 md:grid-cols-5"
       : starters.length === 4
-        ? "max-w-4xl sm:grid-cols-2 md:grid-cols-4"
+        ? "max-w-3xl sm:grid-cols-2 md:grid-cols-4"
         : starters.length === 3
           ? "max-w-3xl sm:grid-cols-2 md:grid-cols-3"
           : "max-w-xl sm:grid-cols-2";
   return (
     <div className="relative flex min-h-full flex-col items-center justify-center overflow-hidden px-4 py-10 text-center animate-fade sm:py-16">
-      <div className="relative flex w-full max-w-4xl flex-col items-center">
+      <div className="relative flex w-full max-w-3xl flex-col items-center">
         {/* 当前智能体身份 + 切换入口：轻柔纯白细边胶囊，零沉重感与光晕噪音。 */}
         <div className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface py-1 pl-1.5 pr-1">
           <AgentAvatar agent={agent} className="size-6 rounded-full" iconSize={13} />
@@ -100,7 +109,7 @@ export function EmptyState({
         </div>
         {/* h2 而非 h1:文档唯一的 h1 是 App 里给读屏定位的 sr-only 会话标题,欢迎页标题在
             语义上从属于当前会话;两个并列 h1 会稀释"我在哪个会话"的定位(shell 审计 S-10)。 */}
-        <h2 className="oc-home-title mt-7 max-w-2xl text-balance text-3xl font-normal leading-snug tracking-tight text-fg sm:text-4xl">
+        <h2 className="oc-home-title mt-7 max-w-2xl text-balance text-3xl font-normal leading-[40px] tracking-tight text-fg sm:text-4xl sm:leading-[44px]">
           {title}
         </h2>
         {/* text-balance:两行均分,不再留一个孤零零的「行。」挂在第二行。 */}
@@ -108,10 +117,10 @@ export function EmptyState({
           {name ? `今天想让${agent.name}帮你完成什么？` : agent.description}
         </p>
 
-        {/* Manus 2.0 通透纯白圆角方卡网格：左上角轻彩 20px 线框图标 + 下方简洁文案。 */}
-        <div className={`mt-9 grid w-full grid-cols-1 gap-3 ${gridColsClass}`}>
+        {/* Manus 2.0 通透纯白轻浮圆角方卡网格：min-h-[112px] rounded-xl p-4，左上 24px 精致线框彩标 + 左下标题。 */}
+        <div className={`mt-8 grid w-full grid-cols-1 gap-3 ${gridColsClass}`}>
           {starters.map((s, i) => {
-            const Icon = STARTER_ICONS[i % STARTER_ICONS.length];
+            const Icon = starterIconFor(s, i);
             const toneClass = STARTER_TONES[i % STARTER_TONES.length];
             return (
               <button
@@ -120,13 +129,13 @@ export function EmptyState({
                 onClick={() => onPrefill(s)}
                 // 手机竖屏放不下 4 张卡(占满整屏视口):前 2 张足以下手,其余 md 起恢复。
                 // 图标与箭头均 aria-hidden，保证按钮可访问名精确等于 starter 文本。
-                className={`oc-manus-starter-card group flex min-h-[104px] flex-col justify-between gap-4 rounded-2xl p-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg${
+                className={`oc-manus-starter-card group flex min-h-[112px] flex-col justify-between gap-3 rounded-xl p-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg${
                   i >= 2 ? " hidden md:flex" : ""
                 }`}
               >
                 <span className="flex w-full items-center justify-between" aria-hidden="true">
-                  <span className={`flex size-6 shrink-0 items-center justify-start ${toneClass}`}>
-                    <Icon size={20} strokeWidth={1.65} aria-hidden="true" />
+                  <span className={`flex size-6 shrink-0 items-center justify-center ${toneClass}`}>
+                    <Icon size={22} strokeWidth={1.65} aria-hidden="true" />
                   </span>
                   <ArrowUpRight
                     size={14}
@@ -135,7 +144,7 @@ export function EmptyState({
                     className="shrink-0 text-faint opacity-0 transition-[opacity,transform,color] duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-fg group-hover:opacity-75 group-focus-visible:opacity-75 [@media(hover:none)]:opacity-50"
                   />
                 </span>
-                <span className="line-clamp-3 text-body font-medium leading-relaxed text-fg/90 transition-colors group-hover:text-fg">
+                <span className="line-clamp-3 text-body font-medium leading-snug text-fg/90 transition-colors group-hover:text-fg">
                   {s}
                 </span>
               </button>

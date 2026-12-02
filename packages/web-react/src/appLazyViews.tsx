@@ -73,6 +73,16 @@ export const TaskboardView = createRetryableLazy(() =>
 export const SitesWorkspaceView = createRetryableLazy(() =>
   import("./components/sites/SitesWorkspaceView").then((m) => ({ default: m.SitesWorkspaceView })),
 );
+export const LibraryWorkspaceView = createRetryableLazy(() =>
+  import("./components/library/LibraryWorkspaceView").then((m) => ({
+    default: m.LibraryWorkspaceView,
+  })),
+);
+export const ComputerStatusView = createRetryableLazy(() =>
+  import("./components/computer/ComputerStatusView").then((m) => ({
+    default: m.ComputerStatusView,
+  })),
+);
 // 2026-09-17 首屏体量门(first-screen-budget)超限修复:下列对话框/编辑器都是「点开才需要」的
 // 覆盖层,此前静态 import 把它们(连同 ImageViewer 三模式、ProjectAssetsPanel 等)钉在入口静态
 // 闭包里。改 createRetryableLazy 后由渲染点的挂载闸(useMountedOnce / 条件挂载)控制首次下载。
@@ -131,6 +141,8 @@ export function prefetchLazyCentersOnIdle(): () => void {
       .then((m) => m.preloadModelSelectorPanel())
       .catch(() => {});
     void import("./components/sites/SitesWorkspaceView").catch(() => {});
+    void import("./components/library/LibraryWorkspaceView").catch(() => {});
+    void import("./components/computer/ComputerStatusView").catch(() => {});
     if (TASKBOARD_ENABLED) {
       void import("./components/taskboard/TaskboardView").catch(() => {});
     }

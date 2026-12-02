@@ -1,11 +1,12 @@
-import { Archive, Lock, MessageSquarePlus, SearchX, Sparkles, Store } from "lucide-react";
+import { Archive, Lock, MessageSquarePlus, Plus, SearchX, Sparkles, Store } from "lucide-react";
 import { lazy, useCallback, useEffect, useId, useMemo, useState } from "react";
 import { api, apiErrorMessage } from "../../lib/api";
 import { CHAT_CREATE_TEMPLATES } from "../../lib/chatCreateTemplates";
+import { ratesFromPublicModel, type ModelRates } from "../../lib/skillRunCost";
 import type { AuthSession, MarketplaceMyAgent, SkillSummary } from "../../lib/types";
 import { cn } from "../../lib/utils";
+import { agentScopeLabels, normalizeAgentScope } from "../AgentScopePicker";
 import { LazyBoundary } from "../ChunkErrorBoundary";
-import { agentScopeLabels } from "../AgentScopePicker";
 import {
   Alert,
   Button,
@@ -15,44 +16,91 @@ import {
   ListSkeleton,
   PanelHeader,
   Spinner,
+  StatusDot,
   Toolbar,
   useConfirm,
   useToast,
 } from "../ui";
-import { ratesFromPublicModel, type ModelRates } from "../../lib/skillRunCost";
-import { SKILL_RUN_MODEL } from "./SkillOptPanel";
-import { SkillEditor } from "./SkillEditor";
 import { ProjectSkillOverlay } from "./ProjectSkillOverlay";
+import { SkillDetailModal, resolveSkillTheme, type SkillCategoryKey } from "./SkillDetailModal";
+import { SkillEditor, type WorkbenchTab } from "./SkillEditor";
+import { SKILL_RUN_MODEL } from "./SkillOptPanel";
 import { skillDisplayTitle } from "./skillDisplay";
 
 const ContextArchiveDrawer = lazy(() =>
   import("./ContextArchiveDrawer").then((m) => ({ default: m.ContextArchiveDrawer })),
 );
 
+type CategoryPill = {
+  id: string;
+  label: string;
+  kind: "all" | "source" | "category" | "tag";
+  value: string;
+  count: number;
+};
+
+const CATEGORY_ORDER: SkillCategoryKey[] = ["开发", "数据", "办公", "科研", "设计", "自动化", "系统"];
+
+/** 从技能列表动态聚合高频分类与标签胶囊（只展示有命中技能的分类，避免出现空胶囊）。 */
+function buildCategoryPills(skills: readonly SkillSummary[]): CategoryPill[] {
+  const pills: CategoryPill[] = [
+    { id: "all", label: "全部", kind: "all", value: "all", count: skills.length },
+  ];
+
+  const mineCount = skills.filter((sk) => sk.layer !== "hub").length;
+  const hubCount = skills.filter((sk) => sk.layer === "hub").length;
+  if (mineCount > 0 && hubCount > 0) {
+    pills.push(
+      { id: "source:mine", label: "自建", kind: "source", value: "mine", count: mineCount },
+      { id: "source:hub", label: "市场安装", kind: "source", value: "hub", count: hubCount },
+    );
+  }
+
+  // 统计语义分类频次（开发/数据/办公/科研/设计/自动化/系统）
+  const catCounts = new Map<SkillCategoryKey, number>();
+  const tagCounts = new Map<string, number>();
+  for (const sk of skills) {
+    const { category } = resolveSkillTheme(sk);
+    if (category !== "通用") {
+      catCounts.set(category, (catCounts.get(category) ?? 0) + 1);
+    }
+    const seenTags = new Set<string>();
+    for (const rawTag of sk.tags ?? []) {
+      const t = rawTag.trim();
+      if (!t || seenTags.has(t.toLowerCase())) continue;
+      seenTags.add(t.toLowerCase());
+      tagCounts.set(t, (tagCounts.get(t) ?? 0) + 1);
+    }
+  }
+
+  const usedLabels = new Set(pills.map((p) => p.label.toLowerCase()));
+  const dynamicPills: CategoryPill[] = [];
+
+  for (const cat of CATEGORY_ORDER) {
+    const count = catCounts.get(cat) ?? 0;
+    if (count > 0 && !usedLabels.has(cat.toLowerCase())) {
+      usedLabels.add(cat.toLowerCase());
+      dynamicPills.push({ id: `cat:${cat}`, label: cat, kind: "category", value: cat, count });
+    }
+  }
+
+  // 补充高频自定义标签（按频次降序，最多补足至 7 个动态分类）
+  const sortedTags = [...tagCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN"));
+  for (const [tag, count] of sortedTags) {
+    if (dynamicPills.length >= 7) break;
+    if (usedLabels.has(tag.toLowerCase())) continue;
+    usedLabels.add(tag.toLowerCase());
+    dynamicPills.push({ id: `tag:${tag}`, label: tag, kind: "tag", value: tag, count });
+  }
+
+  return [...pills, ...dynamicPills];
+}
+
 /**
- * 技能库：列出用户可用技能（经容器代理 /api/skills），点行打开技能工作台；
- * 可写的可在工作台底部删除（DELETE /api/skills/:name）。内置/只读技能仅查看。
- *
- * ── 2026-07-26 呈现层改造 ─────────────────────────────────────────────────
- * 1. 列表回归「扫读 + 筛选」:评测 / 训练优化两条重量级流程已迁进技能工作台
- *    (SkillEditor),行手风琴只保留「正文前 20 行 + 在工作台中打开」。
- *    这一改同时消灭了评测工具条撑破面板、三层嵌套滚动、长流程无进度三个症状。
- * 2. 来源(自建 / 市场安装)从"徽章汤里的一枚 pill"提升为**分组 + 左侧图标 + 标题行芯片**
- *    三重可辨;「只读」不再占一枚同形状 Badge,改为标题行的锁形图标。
- * 3. 只读技能的行尾图标由铅笔改眼睛(点了改不了字 = 点了没有预期反应)。
- * 4. 加载态换骨架屏、空态给可点出口、删除失败走 Toast(不再有一条陈旧错误挂到面板重开)。
- *
- * ── OCV5-344 第 3 轮(安静表面)─────────────────────────────────────────
- * 每组技能是**一个**分组容器(ListGroup),行之间是发丝线,不再「每条一张卡 + 每行一个
- * 星芒图标方块」。
- *
- * ── OCV5-360 第 4 轮(移动端)─────────────────────────────────────────────
- * 行 = 一个点按目标(打开工作台),不再有行内 编辑 / 删除 按钮簇与手风琴预览;
- * slug 离开行面,删除进工作台底部。页头操作收成一颗「市场」小按钮(窄屏 portal 进上下文行)。
- *
- * ── UI-5 空态引导 ──────────────────────────────────────────────────────────
- * 体验官 10-22 记「技能页空」:新用户看到的是一句说明。现在空态先讲清技能是什么、怎么来,
- * 再给两条路:在对话里引导着做一个(与市场「在对话中创建」同一份模板),或去市场装现成的。
+ * 技能库：列出用户可用技能（经容器代理 /api/skills）。
+ * 点击技能卡片先进入轻量 Manus 2.0 风格技能详情浮窗（SkillDetailModal），
+ * 支持一键试用、查看文件树 + YAML/Markdown 阅读器、开关启停与导出下载；
+ * 浮窗内直通完整技能工作台（SkillEditor：编辑 / 评测 / 训练优化 / 历史回滚），零功能损失。
  */
 export function SkillsPanel({
   auth,
@@ -71,7 +119,7 @@ export function SkillsPanel({
   const [err, setErr] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [filter, setFilter] = useState("");
-  const [sourceFilter, setSourceFilter] = useState<"all" | "mine" | "hub">("all");
+  const [activeFilterId, setActiveFilterId] = useState<string>("all");
   const [rates, setRates] = useState<ModelRates | null>(null);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archivingName, setArchivingName] = useState<string | null>(null);
@@ -100,7 +148,11 @@ export function SkillsPanel({
         // 这里再过滤一道，万一后端回归也不会漏到 UI。
         if (alive) {
           setSkills(s.filter((sk) => sk.source !== "platform"));
-          setAgents(a.length ? a : [{ id: "main", slug: "main", name: "全能助手", description: "", installed: true, isDefault: true }]);
+          setAgents(
+            a.length
+              ? a
+              : [{ id: "main", slug: "main", name: "全能助手", description: "", installed: true, isDefault: true }],
+          );
         }
       })
       .catch((e) => {
@@ -116,12 +168,12 @@ export function SkillsPanel({
 
   const remove = useCallback(
     async (sk: SkillSummary): Promise<boolean> => {
-      // 确认框与 toast 用列表同款展示名(描述首行);slug 只在与展示名不同的时候补在正文里,
-      // 免得同一个技能在列表 / 确认框 / 工作台叫三个名字。
       const { title, caption } = skillDisplayTitle(sk);
       const ok = await confirmDialog({
         title: `删除技能「${title}」？`,
-        body: caption ? `技能标识 ${caption}。删除后智能体将不再使用它，且无法恢复。` : "删除后智能体将不再使用它，且无法恢复。",
+        body: caption
+          ? `技能标识 ${caption}。删除后智能体将不再使用它，且无法恢复。`
+          : "删除后智能体将不再使用它，且无法恢复。",
         confirmText: "删除",
         danger: true,
       });
@@ -129,8 +181,6 @@ export function SkillsPanel({
       try {
         await api.deleteSkill(auth, sk.name);
         setReload((n) => n + 1);
-        // 行随之消失 = 离开了发起操作的上下文 → 成功/失败都走 Toast,
-        // 顶层 Alert 只留给「整表加载失败」(否则一条删除失败会一直挂到面板重开)。
         toast(`已删除技能「${title}」`, "success");
         return true;
       } catch (e) {
@@ -141,17 +191,35 @@ export function SkillsPanel({
     [auth, confirmDialog, toast],
   );
 
-  // 过滤：名称/描述/标签（本地即时过滤，不发请求）。
+  const categoryPills = useMemo(() => buildCategoryPills(skills ?? []), [skills]);
+
+  // 当前选中分类若因技能删改消失则回退「全部」
+  const effectiveFilterId = useMemo(
+    () => (categoryPills.some((p) => p.id === activeFilterId) ? activeFilterId : "all"),
+    [categoryPills, activeFilterId],
+  );
+
+  const activePill = useMemo(
+    () => categoryPills.find((p) => p.id === effectiveFilterId) ?? categoryPills[0],
+    [categoryPills, effectiveFilterId],
+  );
+
+  // 过滤：分类胶囊 + 名称/描述/标签搜索（本地即时过滤，不发请求）。
   const q = filter.trim().toLowerCase();
-  const hasBothSources = useMemo(() => {
-    const list = skills ?? [];
-    return list.some((sk) => sk.layer !== "hub") && list.some((sk) => sk.layer === "hub");
-  }, [skills]);
   const visible = useMemo(
     () =>
       (skills ?? []).filter((sk) => {
-        if (sourceFilter === "mine" && sk.layer === "hub") return false;
-        if (sourceFilter === "hub" && sk.layer !== "hub") return false;
+        if (activePill && activePill.kind !== "all") {
+          if (activePill.kind === "source") {
+            if (activePill.value === "mine" && sk.layer === "hub") return false;
+            if (activePill.value === "hub" && sk.layer !== "hub") return false;
+          } else if (activePill.kind === "category") {
+            if (resolveSkillTheme(sk).category !== activePill.value) return false;
+          } else if (activePill.kind === "tag") {
+            const target = activePill.value.toLowerCase();
+            if (!(sk.tags ?? []).some((t) => t.trim().toLowerCase() === target)) return false;
+          }
+        }
         return (
           !q ||
           sk.name.toLowerCase().includes(q) ||
@@ -159,18 +227,16 @@ export function SkillsPanel({
           (sk.tags ?? []).some((t) => t.toLowerCase().includes(q))
         );
       }),
-    [skills, q, sourceFilter],
+    [skills, q, activePill],
   );
 
-  // 来源分组:自建在前、市场安装在后。两组都非空时才出组头(单一来源不制造无谓层级)。
+  // 来源分组：自建在前、市场安装在后。全部态且两组都非空时出组头。
   const mine = visible.filter((sk) => sk.layer !== "hub");
   const hub = visible.filter((sk) => sk.layer === "hub");
-  const grouped = sourceFilter === "all" && mine.length > 0 && hub.length > 0;
+  const grouped = effectiveFilterId === "all" && mine.length > 0 && hub.length > 0;
 
   const total = skills?.length ?? 0;
-  // 总数写进搜索框占位(「搜索 282 个技能」),不再在搜索框右侧另起一个悬空的计数;
-  // 只有筛选中才在右侧给「12 / 282」—— 那时它才是新信息。
-  const countLabel = q || sourceFilter !== "all" ? `${visible.length} / ${total}` : null;
+  const countLabel = q || effectiveFilterId !== "all" ? `${visible.length} / ${total}` : null;
 
   const archive = useCallback(
     async (sk: SkillSummary) => {
@@ -198,6 +264,7 @@ export function SkillsPanel({
       agents={agents}
       rates={rates}
       archiving={archivingName === sk.name}
+      onAskInChat={onAskInChat}
       onArchive={sk.writable ? () => void archive(sk) : undefined}
       onDelete={() => remove(sk)}
       onChanged={() => setReload((n) => n + 1)}
@@ -212,6 +279,16 @@ export function SkillsPanel({
         hint="完成复杂任务后智能体会把流程沉淀成可复用技能；也可从市场安装。"
         action={
           <div className="flex items-center gap-1">
+            {onAskInChat && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => onAskInChat(CHAT_CREATE_TEMPLATES.skill)}
+                className="oc-btn-tactile gap-1 rounded-lg px-2.5 text-fg hover:bg-hover"
+              >
+                <Plus size={14} strokeWidth={1.85} aria-hidden="true" /> 新建
+              </Button>
+            )}
             <Button
               size="sm"
               variant="ghost"
@@ -280,16 +357,13 @@ export function SkillsPanel({
         />
       ) : (
         <>
-          {/* 搜索框常驻:原先以 skills.length>5 为条件渲染,装一个/删一个就凭空出现或消失,
-              整个列表随之上下位移约 50px。 */}
           <Toolbar
             search={filter}
             onSearchChange={setFilter}
             searchPlaceholder={`搜索 ${total} 个技能`}
             debounceMs={120}
             sticky={false}
-            // 安静表面:不画吸顶色带与底边线,搜索框与列表同一左缘;搜索框占满整行。
-            className="flex-nowrap border-b-0 bg-transparent px-4 pb-3 pt-1"
+            className="flex-nowrap border-b-0 bg-transparent px-4 pb-2.5 pt-1 [&_input]:rounded-xl"
             actions={
               countLabel ? (
                 <span className="oc-badge-craft inline-flex items-center whitespace-nowrap rounded-full bg-accent-soft px-2.5 py-0.5 text-caption font-medium tabular-nums text-accent">
@@ -298,24 +372,22 @@ export function SkillsPanel({
               ) : undefined
             }
           />
-          {hasBothSources && (
-            <div className="flex flex-wrap items-center gap-1.5 px-4 pb-4" role="group" aria-label="来源筛选">
-              {(
-                [
-                  { id: "all" as const, label: "全部" },
-                  { id: "mine" as const, label: "自建" },
-                  { id: "hub" as const, label: "市场安装" },
-                ] as const
-              ).map((pill) => {
-                const active = sourceFilter === pill.id;
+          {categoryPills.length > 1 && (
+            <div
+              className="flex flex-wrap items-center gap-1 px-4 pb-3.5"
+              role="group"
+              aria-label="技能分类筛选"
+            >
+              {categoryPills.map((pill) => {
+                const active = effectiveFilterId === pill.id;
                 return (
                   <button
                     key={pill.id}
                     type="button"
                     aria-pressed={active}
-                    onClick={() => setSourceFilter(pill.id)}
+                    onClick={() => setActiveFilterId(pill.id)}
                     className={cn(
-                      "oc-btn-tactile rounded-full px-3 py-1 text-body outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+                      "oc-btn-tactile rounded-lg px-2.5 py-1 text-meta outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
                       active
                         ? "bg-sidebar-active font-medium text-fg"
                         : "text-muted hover:bg-hover hover:text-fg",
@@ -331,14 +403,18 @@ export function SkillsPanel({
             <EmptyState
               icon={SearchX}
               title="没有匹配的技能"
-              hint={`没有名称、描述或标签包含「${filter.trim()}」的技能。`}
+              hint={
+                filter.trim()
+                  ? `没有名称、描述或标签包含「${filter.trim()}」的技能。`
+                  : "当前分类下暂无技能。"
+              }
               action={
                 <Button
                   variant="secondary"
                   size="sm"
                   onClick={() => {
                     setFilter("");
-                    setSourceFilter("all");
+                    setActiveFilterId("all");
                   }}
                 >
                   清除筛选
@@ -386,10 +462,8 @@ const META_TAGS = 2;
 const META_CLASS = "oc-meta flex min-w-0 items-center gap-x-1.5 gap-y-0.5 text-meta tabular-nums text-faint";
 
 /**
- * 技能行(OCV5-360 第 4 轮):整行就是一个点按目标 → 打开技能工作台。
- * 行面只留三层:标题(最多两行)/ 其余描述(两行截断)/ 一条 12px 元信息
- * (来源 · 只读 · 适用 · 前两个标签 +N)。slug、编辑 / 删除按钮与行内正文预览都不再上行:
- * slug 进工作台,删除是工作台「正文」页签底部的危险操作。
+ * 技能卡片：点击卡片打开 Manus 2.0 风格技能详情浮窗（SkillDetailModal），
+ * 在浮窗内可一键试用、切换文件树/YAML/Markdown 阅读器或进入完整技能工作台（SkillEditor）。
  */
 function SkillRow({
   auth,
@@ -397,6 +471,7 @@ function SkillRow({
   agents,
   rates,
   archiving = false,
+  onAskInChat,
   onArchive,
   onDelete,
   onChanged,
@@ -406,36 +481,59 @@ function SkillRow({
   agents: MarketplaceMyAgent[];
   rates: ModelRates | null;
   archiving?: boolean;
+  onAskInChat?: (text: string) => void;
   onArchive?: () => void;
   onDelete: () => Promise<boolean>;
   onChanged: () => void;
 }) {
-  const [editorOpen, setEditorOpen] = useState(false);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [editorState, setEditorState] = useState<{ open: boolean; tab: WorkbenchTab }>({
+    open: false,
+    tab: "body",
+  });
   const descId = `${useId()}-desc`;
   const isHub = skill.layer === "hub";
   const display = skillDisplayTitle(skill);
+  const theme = resolveSkillTheme(skill);
+  const ThemeIcon = theme.icon;
   const tags = skill.tags ?? [];
+  const enabled = normalizeAgentScope(skill.agentIds).length > 0;
   const scope = agentScopeLabels(skill.agentIds, agents);
   const scopeLabel =
-    scope.length === 0 ? "暂未启用" : scope.length <= 2 ? scope.join("、") : `${scope.slice(0, 2).join("、")} 等 ${scope.length} 个`;
+    scope.length === 0
+      ? "暂未启用"
+      : scope.length <= 2
+        ? scope.join("、")
+        : `${scope.slice(0, 2).join("、")} 等 ${scope.length} 个`;
 
-  // Manus 2.0 双列纯白轻卡：顶行标题 + 可选只读锁标/归档操作，中段清晰描述，底行精简单行元信息。
   return (
     <li className="oc-manus-skill-card group relative flex flex-col justify-between">
       <button
         type="button"
-        onClick={() => setEditorOpen(true)}
+        onClick={() => setDetailOpen(true)}
         aria-haspopup="dialog"
         aria-label={`${skill.writable ? "打开" : "查看"} ${display.title}`}
         aria-describedby={descId}
-        className="flex min-h-32 w-full min-w-0 flex-1 flex-col gap-2 rounded-2xl p-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="flex min-h-32 w-full min-w-0 flex-1 flex-col gap-2.5 rounded-2xl p-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
-        <span className={cn("flex w-full min-w-0 items-center gap-2", onArchive && "pr-8")}>
+        <span className={cn("flex w-full min-w-0 items-center gap-2.5", onArchive && "pr-8")}>
+          <span
+            aria-hidden="true"
+            className={cn(
+              "flex size-8 shrink-0 items-center justify-center rounded-lg",
+              theme.badgeClass,
+            )}
+          >
+            <ThemeIcon size={15} strokeWidth={1.8} />
+          </span>
           <span
             data-skill-title=""
             className="min-w-0 flex-1 truncate text-section font-medium leading-5 tracking-tight text-fg"
           >
             {display.title}
+          </span>
+          <span aria-hidden="true" title={enabled ? "已启用" : "暂未启用"} className="inline-flex shrink-0 items-center">
+            <StatusDot tone={enabled ? "success" : "neutral"} />
           </span>
           {skill.writable === false && (
             <Lock size={13} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden="true" />
@@ -462,7 +560,10 @@ function SkillRow({
             <span className="min-w-0 truncate">{scopeLabel}</span>
             {tags.length > 0 && (
               <span className="shrink-0">
-                {tags.slice(0, META_TAGS).map((t) => `#${t}`).join(" ")}
+                {tags
+                  .slice(0, META_TAGS)
+                  .map((t) => `#${t}`)
+                  .join(" ")}
                 {tags.length > META_TAGS && ` +${tags.length - META_TAGS}`}
               </span>
             )}
@@ -486,16 +587,37 @@ function SkillRow({
           </IconButton>
         </div>
       )}
-      <SkillEditor
-        auth={auth}
-        skillName={skill.name}
-        displayTitle={display.title}
-        open={editorOpen}
-        rates={rates}
-        onClose={() => setEditorOpen(false)}
-        onChanged={onChanged}
-        onDelete={skill.writable ? onDelete : undefined}
-      />
+      {detailOpen && (
+        <SkillDetailModal
+          auth={auth}
+          skill={skill}
+          agents={agents}
+          open={detailOpen}
+          onClose={() => setDetailOpen(false)}
+          onChanged={onChanged}
+          onAskInChat={onAskInChat}
+          onOpenEditor={(tab = "body") => {
+            setDetailOpen(false);
+            setEditorState({ open: true, tab });
+          }}
+          onArchive={onArchive}
+          archiving={archiving}
+          onDelete={skill.writable ? onDelete : undefined}
+        />
+      )}
+      {editorState.open && (
+        <SkillEditor
+          auth={auth}
+          skillName={skill.name}
+          displayTitle={display.title}
+          open={editorState.open}
+          initialTab={editorState.tab}
+          rates={rates}
+          onClose={() => setEditorState((prev) => ({ ...prev, open: false }))}
+          onChanged={onChanged}
+          onDelete={skill.writable ? onDelete : undefined}
+        />
+      )}
     </li>
   );
 }

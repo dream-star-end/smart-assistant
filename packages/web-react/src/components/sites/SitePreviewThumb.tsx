@@ -1,15 +1,24 @@
-import { Globe, Lock, PauseCircle, Server } from "lucide-react";
+import {
+  Copy,
+  Database,
+  ExternalLink,
+  Globe,
+  Layers,
+  Lock,
+  PauseCircle,
+  Settings2,
+} from "lucide-react";
 import type { UserSiteItem } from "../../lib/types";
 import { cn } from "../../lib/utils";
+import { StatusPill } from "../ui";
 
 /**
- * 站点列表/详情轻量静态预览缩略图（零 iframe 开销）：
- * 此前每个公开站点都在列表页挂载 `<iframe sandbox="allow-scripts">`，站点多时会并行拉起
- * 十几个第三方页面 JS 运行时，严重拖慢列表渲染并产生不可控外链请求。
- * 现改为纯语义 token 绘制的微型浏览器卡片（域名栏 + 标题首字徽章 + 状态/全栈标识）；
- * 需要交互浏览时直接从站点详情点击「实时编辑」或「访问」。
+ * 站点列表/画廊/详情轻量静态预览缩略图（零 iframe 开销）：
+ * 以精致迷你浏览器窗口 + 按站点类型（全栈应用 / SPA / 静态展示页）渲染的结构化页面骨架缩影，
+ * 既避免多 iframe 并行拉起卡顿，又在画廊网格中呈现清晰的产品质感；
+ * 可选悬停浮层支持直达「访问站点 / 复制链接 / 进入管理」。
  */
-function slugHueIndex(slug: string): number {
+function slugPaletteIndex(slug: string): number {
   let h = 0;
   for (let i = 0; i < slug.length; i += 1) {
     h = (h * 31 + slug.charCodeAt(i)) >>> 0;
@@ -17,91 +26,299 @@ function slugHueIndex(slug: string): number {
   return h % 3;
 }
 
-const ACCENT_SURFACE_CLASSES = [
-  "oc-icon-badge oc-icon-badge-accent",
-  "oc-icon-badge oc-icon-badge-info",
-  "oc-icon-badge oc-icon-badge-success",
+const PALETTES = [
+  {
+    accentBar: "bg-accent/80",
+    accentSoft: "bg-accent-soft",
+    accentMid: "bg-accent/35",
+  },
+  {
+    accentBar: "bg-success/80",
+    accentSoft: "bg-success-soft",
+    accentMid: "bg-success/35",
+  },
+  {
+    accentBar: "bg-warning/80",
+    accentSoft: "bg-warning-soft",
+    accentMid: "bg-warning/35",
+  },
 ] as const;
+
+export type SitePreviewKind = "fullstack" | "spa" | "static";
+
+export function resolveSitePreviewKind(site: Pick<UserSiteItem, "hasServerApi" | "spaMode">): SitePreviewKind {
+  if (site.hasServerApi) return "fullstack";
+  if (site.spaMode) return "spa";
+  return "static";
+}
 
 export function SitePreviewThumb({
   site,
   baseDomain,
   className,
+  compact = false,
+  onVisit,
+  onCopyUrl,
+  onManage,
 }: {
   site: UserSiteItem;
   baseDomain: string;
   className?: string;
+  compact?: boolean;
+  onVisit?: () => void;
+  onCopyUrl?: () => void;
+  onManage?: () => void;
 }) {
   const hostLabel =
     site.customDomain && site.customDomainStatus === "verified"
       ? site.customDomain
       : `${site.slug}.${baseDomain}`;
-  const monogram = (site.title || site.slug || "S").trim().slice(0, 1).toUpperCase();
-  const accentTone = ACCENT_SURFACE_CLASSES[slugHueIndex(site.slug)];
+  const kind = resolveSitePreviewKind(site);
+  const palette = PALETTES[slugPaletteIndex(site.slug)]!;
+  const isDisabled = site.visibility === "disabled";
+  const isPassword = site.visibility === "password";
+  const hasQuickActions = !compact && Boolean(onVisit || onCopyUrl || onManage);
+
+  const statusTone =
+    site.visibility === "public"
+      ? "done"
+      : isPassword
+        ? "attention"
+        : "idle";
 
   return (
     <div
       data-testid="site-preview-thumb"
+      data-site-kind={kind}
       className={cn(
-        "oc-surface-recessed relative flex aspect-[16/10] w-full flex-col overflow-hidden rounded-lg",
+        "relative flex aspect-[16/10] w-full flex-col overflow-hidden rounded-lg border border-border/80 bg-surface shadow-2xs",
         className,
       )}
     >
       {/* 微型浏览器顶栏 */}
-      <div className="flex shrink-0 items-center gap-1.5 border-b border-border/70 bg-surface/95 px-2.5 py-1.5">
+      <div
+        className={cn(
+          "flex shrink-0 items-center gap-1.5 border-b border-border/70 bg-bg/85",
+          compact ? "px-1.5 py-1" : "px-2.5 py-1.5",
+        )}
+      >
         <span aria-hidden="true" className="flex shrink-0 items-center gap-1">
-          <span className="size-1.5 rounded-full bg-border-strong" />
-          <span className="size-1.5 rounded-full bg-border-strong" />
-          <span className="size-1.5 rounded-full bg-border-strong" />
+          <span className={cn("rounded-full bg-border-strong", compact ? "size-1" : "size-1.5")} />
+          <span className={cn("rounded-full bg-border-strong", compact ? "size-1" : "size-1.5")} />
+          <span className={cn("rounded-full bg-border-strong", compact ? "size-1" : "size-1.5")} />
         </span>
-        <span
-          className="min-w-0 flex-1 truncate rounded bg-bg/70 px-1.5 py-0.5 font-mono text-micro text-faint"
-          title={hostLabel}
-        >
-          {hostLabel}
-        </span>
+
+        {!compact && (
+          <span
+            className="min-w-0 flex-1 truncate rounded-sm border border-border/60 bg-surface px-2 py-0.5 font-mono text-micro leading-tight text-muted"
+            title={hostLabel}
+          >
+            {hostLabel}
+          </span>
+        )}
+
+        <StatusPill tone={statusTone} variant="dot" decorative className="ml-auto" />
       </div>
 
-      {/* 静态内容画布 */}
-      {site.visibility === "public" ? (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-2.5 text-center">
-          <span
-            aria-hidden="true"
-            className={cn(
-              "size-8 rounded-lg text-section font-semibold",
-              accentTone,
+      {/* 结构化页面微缩骨架画布 */}
+      <div
+        className={cn(
+          "relative flex min-h-0 flex-1 flex-col overflow-hidden bg-bg/45",
+          compact ? "p-1.5" : "p-3",
+        )}
+      >
+        <div
+          aria-hidden="true"
+          className={cn(
+            "flex min-h-0 flex-1 flex-col",
+            (isPassword || isDisabled) && "opacity-45",
+          )}
+        >
+          {kind === "fullstack" ? (
+            /* 全栈应用骨架：侧边栏 + 顶部 KPI + 柱状图 */
+            <div className={cn("grid min-h-0 flex-1 grid-cols-[24%_1fr]", compact ? "gap-1" : "gap-2")}>
+              <div className="flex flex-col gap-1 rounded-sm border border-border/60 bg-bg/75 p-1.5">
+                <div className={cn("h-1.5 w-3/4 rounded-full", palette.accentBar)} />
+                <div className="mt-0.5 h-1 w-full rounded-full bg-border-strong/60" />
+                <div className="h-1 w-4/5 rounded-full bg-border-strong/45" />
+                <div className="h-1 w-2/3 rounded-full bg-border-strong/40" />
+              </div>
+              <div className="flex min-h-0 flex-col gap-1.5">
+                <div className={cn("grid grid-cols-3", compact ? "gap-1" : "gap-1.5")}>
+                  <div className="rounded-sm border border-border/60 bg-surface p-1.5">
+                    <div className="h-1 w-1/2 rounded-full bg-border-strong/55" />
+                    <div className={cn("mt-1 h-1.5 w-3/4 rounded-full", palette.accentBar)} />
+                  </div>
+                  <div className="rounded-sm border border-border/60 bg-surface p-1.5">
+                    <div className="h-1 w-1/2 rounded-full bg-border-strong/55" />
+                    <div className="mt-1 h-1.5 w-2/3 rounded-full bg-fg/40" />
+                  </div>
+                  <div className="rounded-sm border border-border/60 bg-surface p-1.5">
+                    <div className="h-1 w-1/2 rounded-full bg-border-strong/55" />
+                    <div className="mt-1 h-1.5 w-1/2 rounded-full bg-fg/35" />
+                  </div>
+                </div>
+                <div className="flex min-h-0 flex-1 items-end gap-1 rounded-sm border border-border/60 bg-surface px-2 pb-1.5 pt-2">
+                  <span className={cn("h-[42%] flex-1 rounded-t-xs", palette.accentSoft)} />
+                  <span className={cn("h-[68%] flex-1 rounded-t-xs", palette.accentMid)} />
+                  <span className={cn("h-[52%] flex-1 rounded-t-xs", palette.accentSoft)} />
+                  <span className={cn("h-[88%] flex-1 rounded-t-xs", palette.accentBar)} />
+                  <span className={cn("h-[64%] flex-1 rounded-t-xs", palette.accentMid)} />
+                  <span className={cn("h-[78%] flex-1 rounded-t-xs", palette.accentBar)} />
+                </div>
+              </div>
+            </div>
+          ) : kind === "spa" ? (
+            /* SPA 应用骨架：顶导 + 交互双栏工作台 */
+            <div className={cn("flex min-h-0 flex-1 flex-col", compact ? "gap-1" : "gap-1.5")}>
+              <div className="flex items-center justify-between rounded-sm border border-border/60 bg-surface px-2 py-1">
+                <div className="flex items-center gap-1">
+                  <span className={cn("size-2 rounded-xs", palette.accentBar)} />
+                  <span className="h-1 w-10 rounded-full bg-fg/45" />
+                </div>
+                <div className="flex items-center gap-1">
+                  <span className="h-1 w-5 rounded-full bg-border-strong/60" />
+                  <span className={cn("h-2 w-6 rounded-full", palette.accentSoft)} />
+                </div>
+              </div>
+              <div className={cn("grid min-h-0 flex-1 grid-cols-[1.25fr_1fr]", compact ? "gap-1" : "gap-1.5")}>
+                <div className="flex flex-col justify-between rounded-sm border border-border/60 bg-surface p-2">
+                  <div className="space-y-1">
+                    <div className="h-1.5 w-3/4 rounded-full bg-fg/55" />
+                    <div className="h-1 w-full rounded-full bg-border-strong/50" />
+                    <div className="h-1 w-4/5 rounded-full bg-border-strong/40" />
+                  </div>
+                  <div className="flex gap-1 pt-1">
+                    <span className={cn("h-2.5 w-10 rounded-full", palette.accentBar)} />
+                    <span className="h-2.5 w-8 rounded-full bg-hover" />
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <div className={cn("flex-1 rounded-sm border border-border/50 p-1.5", palette.accentSoft)}>
+                    <div className={cn("h-1 w-2/3 rounded-full", palette.accentBar)} />
+                  </div>
+                  <div className="flex-1 rounded-sm border border-border/60 bg-surface p-1.5">
+                    <div className="h-1 w-3/4 rounded-full bg-border-strong/60" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            /* 静态展示页骨架：居中 Hero + CTA + 三列 Bento 卡片 */
+            <div className={cn("flex min-h-0 flex-1 flex-col justify-between", compact ? "gap-1" : "gap-2")}>
+              <div className="flex flex-col items-center gap-1 pt-0.5 text-center">
+                <span className={cn("h-1.5 w-8 rounded-full", palette.accentMid)} />
+                <span className="h-2 w-2/3 rounded-full bg-fg/55" />
+                <span className="h-1 w-1/2 rounded-full bg-border-strong/55" />
+                {!compact && <span className={cn("mt-0.5 h-3 w-14 rounded-full", palette.accentBar)} />}
+              </div>
+              <div className={cn("grid grid-cols-3", compact ? "gap-1" : "gap-1.5")}>
+                <div className="h-7 rounded-sm border border-border/60 bg-surface p-1.5">
+                  <div className={cn("h-1 w-1/2 rounded-full", palette.accentBar)} />
+                  <div className="mt-1 h-1 w-4/5 rounded-full bg-border-strong/45" />
+                </div>
+                <div className="h-7 rounded-sm border border-border/60 bg-surface p-1.5">
+                  <div className="h-1 w-1/2 rounded-full bg-fg/40" />
+                  <div className="mt-1 h-1 w-3/4 rounded-full bg-border-strong/45" />
+                </div>
+                <div className="h-7 rounded-sm border border-border/60 bg-surface p-1.5">
+                  <div className="h-1 w-1/2 rounded-full bg-fg/40" />
+                  <div className="mt-1 h-1 w-4/5 rounded-full bg-border-strong/45" />
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 右下角类型角标（非紧凑态且公开态展示） */}
+        {!compact && site.visibility === "public" && (
+          <span className="pointer-events-none absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-full border border-border/80 bg-surface/92 px-2 py-0.5 text-micro font-medium text-muted shadow-2xs backdrop-blur-xs">
+            {kind === "fullstack" ? (
+              <>
+                <Database size={10} className="text-accent" aria-hidden="true" />
+                全栈应用
+              </>
+            ) : kind === "spa" ? (
+              <>
+                <Layers size={10} className="text-accent" aria-hidden="true" />
+                SPA 应用
+              </>
+            ) : (
+              <>
+                <Globe size={10} className="text-muted" aria-hidden="true" />
+                静态站点
+              </>
             )}
+          </span>
+        )}
+
+        {/* 口令保护 / 已下线居中遮罩 */}
+        {!compact && (isPassword || isDisabled) && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-bg/35 backdrop-blur-[1px]">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface/95 px-2.5 py-1 text-caption font-medium text-muted shadow-soft">
+              {isPassword ? (
+                <>
+                  <Lock size={12} className="text-warning" aria-hidden="true" />
+                  口令保护
+                </>
+              ) : (
+                <>
+                  <PauseCircle size={12} className="text-faint" aria-hidden="true" />
+                  已下线
+                </>
+              )}
+            </span>
+          </div>
+        )}
+
+        {/* 悬停快捷操作浮层（访问站点 / 复制链接 / 进入管理） */}
+        {hasQuickActions && (
+          <div
+            data-testid="site-thumb-actions"
+            className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1.5 bg-gradient-to-t from-surface/95 via-surface/88 to-transparent px-2 pb-2 pt-5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100"
           >
-            {monogram}
-          </span>
-          <span className="oc-badge-craft inline-flex items-center gap-1 rounded-full bg-surface/90 px-2 py-0.5 text-micro font-medium text-muted">
-            {site.hasServerApi ? (
-              <>
-                <Server size={10} aria-hidden="true" />
-                全栈站点
-              </>
-            ) : (
-              <>
-                <Globe size={10} aria-hidden="true" />
-                在线公开
-              </>
+            {onVisit && !isDisabled && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onVisit();
+                }}
+                className="inline-flex h-7 items-center gap-1 rounded-full border border-border-strong/70 bg-surface px-2.5 text-caption font-medium text-fg shadow-xs transition-colors hover:bg-hover outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <ExternalLink size={11} aria-hidden="true" />
+                访问站点
+              </button>
             )}
-          </span>
-        </div>
-      ) : (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1.5 px-2 text-center">
-          <span className="oc-icon-badge size-8 rounded-lg" aria-hidden="true">
-            {site.visibility === "password" ? (
-              <Lock size={14} className="text-muted" />
-            ) : (
-              <PauseCircle size={14} className="text-muted" />
+            {onCopyUrl && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCopyUrl();
+                }}
+                className="inline-flex h-7 items-center gap-1 rounded-full border border-border-strong/70 bg-surface px-2.5 text-caption font-medium text-fg shadow-xs transition-colors hover:bg-hover outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <Copy size={11} aria-hidden="true" />
+                复制链接
+              </button>
             )}
-          </span>
-          <span className="max-w-full truncate text-caption font-medium text-faint">
-            {site.visibility === "password" ? "口令保护" : "已下线"}
-          </span>
-        </div>
-      )}
+            {onManage && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onManage();
+                }}
+                className="inline-flex h-7 items-center gap-1 rounded-full bg-primary px-2.5 text-caption font-medium text-primary-fg shadow-xs transition-opacity hover:opacity-90 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <Settings2 size={11} aria-hidden="true" />
+                进入管理
+              </button>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

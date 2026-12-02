@@ -364,4 +364,81 @@ describe("产出页", () => {
     fireEvent.click(screen.getByTestId("outputs-back-to-list"));
     expect(screen.getByTestId("outputs-directory")).toBeInTheDocument();
   });
+
+  test("OCV5-992: 跨多轮会话支持「全部产出 (N) / 按轮次」去重聚合与单层清爽精读顶栏，且顶栏采用 Manus 2.0 底线 Tab", async () => {
+    const multiTurnMsgs: ChatMessage[] = [
+      ...session(),
+      user("u3", "再优化一下首页", TS + 90_000),
+      tool("e2", "Edit", { file_path: `${W}/index.html`, old_string: "Hello world", new_string: "Hello Manus 2.0" }, { ts: TS + 92_000, completedAt: TS + 93_000 }),
+      assistant("a3", "首页已更新。", TS + 95_000),
+    ];
+
+    render(<InspectorPanelContent messages={multiTurnMsgs} onClose={() => {}} />);
+    await outputsReady();
+
+    // 顶栏采用 Manus 2.0 底线 Tab 风格，无厚重套盒
+    const tablist = screen.getByRole("tablist", { name: "工作台分区" });
+    expect(tablist.className).toContain("oc-underline-tabs");
+    const outputsTab = screen.getByRole("tab", { name: "产出" });
+    expect(outputsTab.className).toContain("oc-underline-tab");
+    expect(outputsTab).toHaveAttribute("data-active", "true");
+
+    // 跨多轮存在多个产出时展示「全部产出 (4) / 按轮次」切换开关（index.html 跨第 1/3 轮自动去重）
+    const scopeBar = screen.getByTestId("outputs-scope-switch");
+    expect(within(scopeBar).getByTestId("outputs-scope-all")).toHaveTextContent("全部产出(4)");
+    expect(within(scopeBar).getByTestId("outputs-scope-turn")).toHaveAttribute("aria-pressed", "true");
+
+    // 一键切换至「全部产出」：按最新轮次优先排序且去重（index.html 第 3 轮置顶、README.md 第 2 轮、style.css 第 1 轮）
+    fireEvent.click(within(scopeBar).getByTestId("outputs-scope-all"));
+    expect(screen.getByTestId("outputs-directory-header")).toHaveTextContent("全部产出 · 4 项");
+    const allFiles = screen.getAllByTestId("outputs-file");
+    expect(allFiles.map((f) => f.textContent)).toEqual([
+      expect.stringContaining("index.html"),
+      expect.stringContaining("README.md"),
+      expect.stringContaining("style.css"),
+    ]);
+    expect(allFiles[0]).toHaveTextContent("第 3 轮");
+    expect(allFiles[1]).toHaveTextContent("第 2 轮");
+    expect(allFiles[2]).toHaveTextContent("第 1 轮");
+
+    // 点击进入单文件精读：桌面端自动收敛冗余 TurnBar 与 FileHero 头部，合并为单层清爽顶栏
+    fireEvent.click(allFiles[0]);
+    expect(screen.queryByTestId("outputs-turn")).toBeNull();
+    const unifiedBar = screen.getByTestId("outputs-compact-strip");
+    expect(unifiedBar).toHaveAttribute("data-desktop-unified", "true");
+    expect(within(unifiedBar).getByTestId("outputs-back-to-list")).toHaveTextContent("全部产出(4)");
+    expect(within(unifiedBar).getByTestId("outputs-hero-name")).toHaveTextContent("index.html");
+    expect(within(unifiedBar).getByRole("radio", { name: "源码" })).toBeInTheDocument();
+    // 汇总模式下回放的是最新第 3 轮内容
+    fireEvent.click(within(unifiedBar).getByRole("radio", { name: "源码" }));
+    expect(await screen.findByTestId("output-preview-source")).toHaveTextContent("Hello Manus 2.0");
+
+    // 返回全部产出列表并切回按轮次查看
+    fireEvent.click(within(unifiedBar).getByTestId("outputs-back-to-list"));
+    expect(screen.getByTestId("outputs-directory")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("outputs-scope-turn"));
+    expect(screen.getByTestId("outputs-turn-counter")).toHaveTextContent("第 3 / 3 轮");
+  });
+
+  test("OCV5-992: 桌面端按轮多产物精读态自动收敛冗余 TurnBar，释放纵向阅读空间", async () => {
+    const messages = session();
+    render(
+      <InspectorPanelContent
+        messages={messages}
+        request={{ tab: "outputs", message: messages[2], nonce: 11 }}
+        onClose={() => {}}
+      />,
+    );
+    await outputsReady();
+
+    // Turn 1 有 3 项产出，直接进入 index.html 精读态时不再堆叠 TurnBar
+    expect(screen.queryByTestId("outputs-turn")).toBeNull();
+    const unifiedBar = screen.getByTestId("outputs-compact-strip");
+    expect(unifiedBar).toHaveAttribute("data-desktop-unified", "true");
+    expect(within(unifiedBar).getByTestId("outputs-back-to-list")).toHaveTextContent("文件列表(3)");
+    expect(within(unifiedBar).getByTestId("outputs-hero-name")).toHaveTextContent("index.html");
+    expect(within(unifiedBar).getByTestId("outputs-turn-counter")).toHaveTextContent("第 1 / 2 轮");
+    expect(within(unifiedBar).getByRole("radio", { name: "预览" })).toBeInTheDocument();
+    expect(within(unifiedBar).getByRole("radio", { name: "源码" })).toBeInTheDocument();
+  });
 });

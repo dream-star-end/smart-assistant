@@ -1,0 +1,280 @@
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AuthSession, ProjectAsset } from "../../lib/types";
+import { ToastProvider } from "../ui";
+import {
+  classifyAssetCategory,
+  groupAssetsByDate,
+  LibraryWorkspaceView,
+} from "./LibraryWorkspaceView";
+
+const AUTH: AuthSession = {
+  snapshot: () => ({
+    token: "tok-library-test",
+    epoch: 1,
+  }),
+  getAccessGeneration: () => 1,
+  subscribeAccessGeneration: () => () => {},
+  beginIdentity: () => 1,
+  commitToken: () => true,
+  expire: () => true,
+};
+
+const NOW = Date.now();
+const ONE_DAY = 86_400_000;
+
+const SAMPLE_ASSETS: ProjectAsset[] = [
+  {
+    id: "asset-pdf",
+    projectId: null,
+    source: "output",
+    sessionId: "sess-report",
+    name: "Q4市场调研报告.pdf",
+    url: "https://cdn.example.com/report.pdf",
+    containerPath: "/workspace/output/Q4市场调研报告.pdf",
+    mime: "application/pdf",
+    sizeBytes: 245_760,
+    excerpt: "2026 Q4 核心竞品与增长策略分析",
+    pinned: true,
+    createdAt: NOW - 10 * 60_000,
+    updatedAt: NOW - 10 * 60_000,
+  },
+  {
+    id: "asset-img",
+    projectId: "proj-1",
+    source: "upload",
+    sessionId: null,
+    name: "architecture-diagram.png",
+    url: "https://cdn.example.com/arch.png",
+    containerPath: "/workspace/uploads/architecture-diagram.png",
+    mime: "image/png",
+    sizeBytes: 120_000,
+    excerpt: null,
+    pinned: false,
+    createdAt: NOW - ONE_DAY - 60_000,
+    updatedAt: NOW - ONE_DAY - 60_000,
+  },
+  {
+    id: "asset-code",
+    projectId: null,
+    source: "output",
+    sessionId: "sess-web",
+    name: "dashboard.tsx",
+    url: "https://cdn.example.com/dashboard.tsx",
+    containerPath: "/workspace/src/dashboard.tsx",
+    mime: "application/typescript",
+    sizeBytes: 8_420,
+    excerpt: "React 仪表盘组件源码",
+    pinned: false,
+    createdAt: NOW - 4 * ONE_DAY,
+    updatedAt: NOW - 4 * ONE_DAY,
+  },
+  {
+    id: "asset-csv",
+    projectId: null,
+    source: "upload",
+    sessionId: null,
+    name: "revenue-2026.xlsx",
+    url: "https://cdn.example.com/revenue.xlsx",
+    containerPath: "/workspace/data/revenue-2026.xlsx",
+    mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    sizeBytes: 42_000,
+    excerpt: null,
+    pinned: false,
+    createdAt: NOW - 4 * ONE_DAY,
+    updatedAt: NOW - 4 * ONE_DAY,
+  },
+  {
+    id: "asset-video",
+    projectId: null,
+    source: "output",
+    sessionId: "sess-vid",
+    name: "product-demo.mp4",
+    url: "https://cdn.example.com/demo.mp4",
+    containerPath: "/workspace/out/product-demo.mp4",
+    mime: "video/mp4",
+    sizeBytes: 6_500_000,
+    excerpt: null,
+    pinned: false,
+    createdAt: NOW - 10 * 60_000,
+    updatedAt: NOW - 10 * 60_000,
+  },
+];
+
+function okJson(body: unknown, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: () => "application/json" },
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  };
+}
+
+describe("LibraryWorkspaceView helpers", () => {
+  test("classifyAssetCategory classifies assets accurately by MIME and extension", () => {
+    expect(classifyAssetCategory({ mime: "application/pdf", name: "a.pdf" })).toBe("document");
+    expect(classifyAssetCategory({ mime: null, name: "notes.md" })).toBe("document");
+    expect(classifyAssetCategory({ mime: "image/webp", name: "hero.webp" })).toBe("image");
+    expect(classifyAssetCategory({ mime: null, name: "index.html" })).toBe("code");
+    expect(classifyAssetCategory({ mime: "text/csv", name: "metrics.csv" })).toBe("spreadsheet");
+    expect(classifyAssetCategory({ mime: "audio/mpeg", name: "podcast.mp3" })).toBe("media");
+    expect(classifyAssetCategory({ mime: "application/zip", name: "bundle.zip" })).toBe("other");
+  });
+
+  test("groupAssetsByDate groups into 今天 / 昨天 / M月D日", () => {
+    const fixedNow = new Date(2026, 9, 10, 14, 0, 0); // 2026-10-10
+    const groups = groupAssetsByDate(
+      [
+        { ...SAMPLE_ASSETS[0]!, updatedAt: new Date(2026, 9, 10, 9, 30).getTime() },
+        { ...SAMPLE_ASSETS[1]!, updatedAt: new Date(2026, 9, 9, 18, 15).getTime() },
+        { ...SAMPLE_ASSETS[2]!, updatedAt: new Date(2026, 9, 2, 11, 0).getTime() },
+      ],
+      fixedNow,
+    );
+    expect(groups.map((g) => `${g.label} (${g.items.length})`)).toEqual([
+      "今天 (1)",
+      "昨天 (1)",
+      "10月2日 (1)",
+    ]);
+  });
+});
+
+describe("LibraryWorkspaceView", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    let assetsState = SAMPLE_ASSETS.map((a) => ({ ...a }));
+    fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (url.startsWith("/api/project-assets?") && method === "GET") {
+        const qs = new URLSearchParams(url.split("?")[1] ?? "");
+        const q = (qs.get("q") ?? "").toLowerCase();
+        const source = qs.get("source");
+        const matched = assetsState.filter((item) => {
+          if (source && item.source !== source) return false;
+          if (q && !item.name.toLowerCase().includes(q)) return false;
+          return true;
+        });
+        return okJson({ assets: matched });
+      }
+      if (url.startsWith("/api/project-assets/") && method === "PATCH") {
+        const id = decodeURIComponent(url.replace("/api/project-assets/", ""));
+        const patch = JSON.parse(String(init?.body ?? "{}")) as Partial<ProjectAsset>;
+        assetsState = assetsState.map((item) =>
+          item.id === id ? { ...item, ...patch } : item,
+        );
+        const updated = assetsState.find((item) => item.id === id)!;
+        return okJson({ asset: updated });
+      }
+      return okJson({ error: { message: "not found" } }, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    Object.assign(navigator, {
+      clipboard: {
+        writeText: vi.fn(async () => undefined),
+      },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  test("renders date-grouped list view by default, filters by category & source, and switches to grid view", async () => {
+    const onOpenSession = vi.fn();
+    const onStartChatWithPrompt = vi.fn();
+
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView
+          auth={AUTH}
+          sessions={[{ id: "sess-report", title: "Q4 竞品调研任务" }]}
+          onOpenSession={onOpenSession}
+          onStartChatWithPrompt={onStartChatWithPrompt}
+        />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("Q4市场调研报告.pdf")).toBeInTheDocument();
+    expect(screen.getByTestId("library-list-view")).toBeInTheDocument();
+    expect(screen.getByText("今天")).toBeInTheDocument();
+    expect(screen.getByText("昨天")).toBeInTheDocument();
+    expect(screen.getByTestId("library-total-badge")).toHaveTextContent("5");
+
+    // Category filter: 图片
+    fireEvent.click(screen.getByRole("button", { name: /^图片/ }));
+    expect(screen.getByText("architecture-diagram.png")).toBeInTheDocument();
+    expect(screen.queryByText("Q4市场调研报告.pdf")).not.toBeInTheDocument();
+
+    // Reset category to 全部
+    const categoryNav = screen.getByRole("navigation", { name: "文件分类筛选" });
+    fireEvent.click(within(categoryNav).getByRole("button", { name: /^全部/ }));
+    expect(screen.getByText("Q4市场调研报告.pdf")).toBeInTheDocument();
+
+    // Source filter: 会话产出 triggers backend query with source=output
+    fireEvent.click(screen.getByRole("button", { name: "会话产出" }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("source=output"),
+        expect.any(Object),
+      );
+    });
+    expect(screen.queryByText("architecture-diagram.png")).not.toBeInTheDocument();
+    expect(screen.getByText("Q4市场调研报告.pdf")).toBeInTheDocument();
+
+    // Switch back to all sources and toggle grid view
+    const sourceGroup = screen.getByRole("group", { name: "文件来源筛选" });
+    fireEvent.click(sourceGroup.querySelector("button")!);
+    expect(await screen.findByText("architecture-diagram.png")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "网格视图" }));
+    expect(screen.getByTestId("library-grid-view")).toBeInTheDocument();
+    expect(screen.getAllByTestId("library-grid-card")).toHaveLength(5);
+
+    // Quick actions in grid view
+    fireEvent.click(screen.getByRole("button", { name: "在对话中引用 Q4市场调研报告.pdf" }));
+    expect(onStartChatWithPrompt).toHaveBeenCalledWith(
+      expect.stringContaining("Q4市场调研报告.pdf"),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "定位原会话 Q4市场调研报告.pdf" }));
+    expect(onOpenSession).toHaveBeenCalledWith("sess-report");
+
+    fireEvent.click(screen.getByRole("button", { name: "复制路径 Q4市场调研报告.pdf" }));
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith("/workspace/output/Q4市场调研报告.pdf");
+
+    // Toggle pin
+    fireEvent.click(screen.getByRole("button", { name: "置顶常用 architecture-diagram.png" }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/project-assets/asset-img",
+        expect.objectContaining({
+          method: "PATCH",
+          body: JSON.stringify({ pinned: true }),
+        }),
+      );
+    });
+  });
+
+  test("renders high-taste empty state with 新建任务 CTA when no files exist", async () => {
+    fetchMock.mockImplementation(async () => okJson({ assets: [] }));
+    const onStartChatWithPrompt = vi.fn();
+
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView auth={AUTH} onStartChatWithPrompt={onStartChatWithPrompt} />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByTestId("library-empty-state")).toBeInTheDocument();
+    expect(screen.getByText("资料库还是空的")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /新建任务/ }));
+    expect(onStartChatWithPrompt).toHaveBeenCalledTimes(1);
+  });
+});

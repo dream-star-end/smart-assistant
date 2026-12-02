@@ -1,0 +1,316 @@
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { api } from "../../lib/api";
+import { createMemoryAuthSession } from "../../lib/authSession";
+import type { AuthSession, MarketplaceMyAgent, SkillDetail, SkillSummary } from "../../lib/types";
+import {
+  SkillDetailModal,
+  buildSkillFileTree,
+  splitYamlFrontmatter,
+  type SkillDetailModalProps,
+} from "./SkillDetailModal";
+
+const auth: AuthSession = createMemoryAuthSession(() => {}, "tok");
+
+const AGENTS: MarketplaceMyAgent[] = [
+  { id: "main", slug: "main", name: "全能助手", description: "", installed: true, isDefault: true },
+];
+
+const SAMPLE_SKILL: SkillSummary = {
+  name: "stock-analysis",
+  description: "美股与上市公司财报分析时使用。结合行情、持仓与 SEC 公告生成结构化研报。",
+  version: "1.2.0",
+  tags: ["金融", "数据"],
+  layer: "shared",
+  writable: true,
+  agentIds: ["main"],
+  bytes: 4608,
+  useCount30d: 42,
+};
+
+const SAMPLE_SKILL_MD = `---
+name: stock-analysis
+description: Analyze stocks and public companies using market data and SEC filings.
+version: 1.2.0
+tags:
+  - 金融
+  - 数据
+---
+
+# 美股与财报深度分析
+
+## 核心能力
+
+支持提取最新 **SEC 公告**、财务指标对比与趋势解读。
+`;
+
+const SAMPLE_DETAIL: SkillDetail = {
+  ...SAMPLE_SKILL,
+  body: "# 美股与财报深度分析\n\n支持提取最新 SEC 公告。",
+  files: ["SKILL.md", "references/sec-guide.md", "scripts/fetch_quotes.py", "history/v1.0.0.md"],
+};
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+function mountModal(overrides: Partial<SkillDetailModalProps> = {}) {
+  const onClose = overrides.onClose ?? vi.fn();
+  const onChanged = overrides.onChanged ?? vi.fn();
+  const onAskInChat = overrides.onAskInChat ?? vi.fn();
+  const onOpenEditor = overrides.onOpenEditor ?? vi.fn();
+
+  const getSkill = vi.spyOn(api, "getSkill").mockResolvedValue(SAMPLE_DETAIL);
+  const getSkillEvals = vi.spyOn(api, "getSkillEvals").mockResolvedValue({
+    writable: true,
+    evals: {
+      version: 1,
+      cases: [
+        { id: "c1", prompt: "帮我分析苹果近四个季度的营收与毛利率变化", assertions: ["a1"] },
+        { id: "c2", prompt: "提取特斯拉最新 10-K 财报中的核心风险提示", assertions: ["a2"] },
+        { id: "c3", prompt: "对比微软与谷歌云业务最新季度增速", assertions: ["a3"] },
+      ],
+    },
+    lastRun: null,
+  });
+  const getSkillFile = vi.spyOn(api, "getSkillFile").mockImplementation(async (_a, _name, path) => {
+    if (path === "SKILL.md") return { path, content: SAMPLE_SKILL_MD };
+    if (path === "scripts/fetch_quotes.py") {
+      return { path, content: 'import json\n\ndef fetch(ticker: str):\n    return {"ticker": ticker}\n' };
+    }
+    if (path === "references/sec-guide.md") {
+      return { path, content: "# SEC 检索指引\n\n优先查阅 10-K 与 10-Q 披露。" };
+    }
+    throw new Error(`Unexpected file: ${path}`);
+  });
+  const updateSkill = vi.spyOn(api, "updateSkill").mockResolvedValue({ ok: true });
+
+  const utils = render(
+    <SkillDetailModal
+      auth={auth}
+      skill={SAMPLE_SKILL}
+      agents={AGENTS}
+      open
+      onClose={onClose}
+      onChanged={onChanged}
+      onAskInChat={onAskInChat}
+      onOpenEditor={onOpenEditor}
+      {...overrides}
+    />,
+  );
+
+  return {
+    ...utils,
+    onClose,
+    onChanged,
+    onAskInChat,
+    onOpenEditor,
+    getSkill,
+    getSkillEvals,
+    getSkillFile,
+    updateSkill,
+  };
+}
+
+describe("SkillDetailModal 纯函数解析工具", () => {
+  test("splitYamlFrontmatter 正确拆分 Frontmatter 与 Markdown 正文", () => {
+    const parsed = splitYamlFrontmatter(SAMPLE_SKILL_MD);
+    expect(parsed.frontmatter).toContain("name: stock-analysis");
+    expect(parsed.frontmatter).toContain("version: 1.2.0");
+    expect(parsed.body.trimStart().startsWith("# 美股与财报深度分析")).toBe(true);
+
+    const plain = splitYamlFrontmatter("# 无 Frontmatter\n正文内容");
+    expect(plain.frontmatter).toBeNull();
+    expect(plain.body).toBe("# 无 Frontmatter\n正文内容");
+  });
+
+  test("buildSkillFileTree 过滤 history/ 并置顶 SKILL.md、聚合嵌套目录", () => {
+    const tree = buildSkillFileTree([
+      "scripts/fetch_quotes.py",
+      "references/sec-guide.md",
+      "history/v1.0.0.md",
+      "SKILL.md",
+    ]);
+    expect(tree[0]).toMatchObject({ type: "file", name: "SKILL.md", path: "SKILL.md" });
+    expect(tree.map((n) => n.name)).toEqual(["SKILL.md", "references", "scripts"]);
+    expect(tree.find((n) => n.name === "history")).toBeUndefined();
+    expect(tree[1].children?.[0]).toMatchObject({
+      type: "file",
+      name: "sec-guide.md",
+      path: "references/sec-guide.md",
+    });
+  });
+});
+
+describe("SkillDetailModal 视图 A（概览浮窗）", () => {
+  test("展示标签、标题、元信息、简介及 3 条真实评测示例 Prompt，点击可立刻试用", async () => {
+    const { onAskInChat, onClose } = mountModal();
+
+    expect(await screen.findByRole("heading", { name: "美股与财报深度分析" })).toBeInTheDocument();
+    expect(screen.getByText("自建")).toBeInTheDocument();
+    expect(screen.getByText("金融")).toBeInTheDocument();
+    expect(screen.getAllByText("数据").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("v1.2.0")).toBeInTheDocument();
+    expect(screen.getByText("4.5 KB")).toBeInTheDocument();
+    expect(screen.getByText(/近 30 天使用 42 次/)).toBeInTheDocument();
+    expect(screen.getByText(/结合行情、持仓与 SEC 公告生成结构化研报/)).toBeInTheDocument();
+
+    // 3 条真实评测用例 Prompt
+    const promptBtn = await screen.findByRole("button", {
+      name: "帮我分析苹果近四个季度的营收与毛利率变化",
+    });
+    expect(document.querySelectorAll("[data-skill-example-prompt]")).toHaveLength(3);
+
+    fireEvent.click(promptBtn);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onAskInChat).toHaveBeenCalledWith("帮我分析苹果近四个季度的营收与毛利率变化");
+  });
+
+  test("无评测用例时自动回退生成 3 条自然中文示例 Prompt；点击「试用一下」发起对话", async () => {
+    const onAskInChat = vi.fn();
+    const onClose = vi.fn();
+    vi.spyOn(api, "getSkill").mockResolvedValue({ ...SAMPLE_DETAIL, files: ["SKILL.md"] });
+    vi.spyOn(api, "getSkillEvals").mockResolvedValue({ writable: true, evals: null, lastRun: null });
+
+    render(
+      <SkillDetailModal
+        auth={auth}
+        skill={SAMPLE_SKILL}
+        agents={AGENTS}
+        open
+        onClose={onClose}
+        onChanged={vi.fn()}
+        onAskInChat={onAskInChat}
+        onOpenEditor={vi.fn()}
+      />,
+    );
+
+    await screen.findByRole("heading", { name: "美股与财报深度分析" });
+    const rows = document.querySelectorAll("[data-skill-example-prompt]");
+    expect(rows).toHaveLength(3);
+    expect(rows[0].textContent).toContain("美股与财报深度分析");
+
+    fireEvent.click(screen.getByRole("button", { name: "试用一下" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onAskInChat).toHaveBeenCalledWith(expect.stringContaining("/stock-analysis"));
+  });
+
+  test("右上角启用开关对可写技能调用 updateSkill，对只读市场技能展示只读状态不报错", async () => {
+    const { updateSkill, onChanged } = mountModal();
+    await screen.findByRole("heading", { name: "美股与财报深度分析" });
+
+    const toggle = screen.getByRole("switch");
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(updateSkill).toHaveBeenCalledWith(auth, "stock-analysis", { agentIds: [] }),
+    );
+    expect(onChanged).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    const hubSkill: SkillSummary = {
+      name: "market-skill",
+      description: "市场只读技能",
+      layer: "hub",
+      writable: false,
+      agentIds: ["main"],
+    };
+    vi.spyOn(api, "getSkill").mockResolvedValue({ ...hubSkill, body: "只读正文", files: ["SKILL.md"] });
+    vi.spyOn(api, "getSkillEvals").mockResolvedValue({ writable: false, evals: null, lastRun: null });
+    render(
+      <SkillDetailModal
+        auth={auth}
+        skill={hubSkill}
+        agents={AGENTS}
+        open
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+        onOpenEditor={vi.fn()}
+      />,
+    );
+    expect(await screen.findByLabelText("只读技能状态")).toBeInTheDocument();
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+  });
+});
+
+describe("SkillDetailModal 视图 B（二级文件树 + YAML/Markdown 阅读器）与导出下载", () => {
+  test("点击「查看详情」切换文件树，拆分渲染 YAML Frontmatter 与 Markdown 正文，并支持切换子文件与返回", async () => {
+    const { getSkillFile, onOpenEditor, onClose } = mountModal();
+    await screen.findByRole("heading", { name: "美股与财报深度分析" });
+
+    fireEvent.click(screen.getByRole("button", { name: "查看详情" }));
+
+    // 顶栏变为返回按钮 + 左侧文件树
+    const backBtn = await screen.findByRole("button", { name: "技能详情" });
+    expect(backBtn).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "SKILL.md" })).toHaveAttribute("aria-current", "page");
+
+    // 等待 SKILL.md 加载并拆分 YAML Frontmatter
+    await waitFor(() => expect(getSkillFile).toHaveBeenCalledWith(auth, "stock-analysis", "SKILL.md"));
+    const yamlBlock = await waitFor(() => {
+      const el = document.querySelector("[data-yaml-frontmatter]");
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    expect(yamlBlock).toHaveTextContent("YAML");
+    expect(yamlBlock).toHaveTextContent("name: stock-analysis");
+    expect(yamlBlock).toHaveTextContent("version: 1.2.0");
+    // 正文区域渲染 Markdown 内容
+    expect(await screen.findByText(/核心能力/)).toBeInTheDocument();
+
+    // 展开 scripts 目录并点击 Python 子文件
+    fireEvent.click(screen.getByRole("button", { name: "scripts" }));
+    const pyBtn = await screen.findByRole("button", { name: "fetch_quotes.py" });
+    fireEvent.click(pyBtn);
+
+    await waitFor(() =>
+      expect(getSkillFile).toHaveBeenCalledWith(auth, "stock-analysis", "scripts/fetch_quotes.py"),
+    );
+    const codeViewer = await waitFor(() => {
+      const el = document.querySelector("[data-code-file-viewer]");
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    expect(codeViewer).toHaveTextContent("Python");
+    expect(codeViewer).toHaveTextContent("def fetch(ticker: str):");
+
+    // 点击 `< 技能详情` 返回概览视图，再切回二级阅读器跳转工作台
+    fireEvent.click(backBtn);
+    expect(await screen.findByRole("button", { name: "试用一下" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "查看详情" }));
+    expect(await screen.findByRole("button", { name: "技能详情" })).toBeInTheDocument();
+
+    // 点击底部快捷跳转进入编辑工作台（指向 files 页签，保留上次选中的子文件）
+    fireEvent.click(screen.getByRole("button", { name: "在编辑工作台中修改" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onOpenEditor).toHaveBeenCalledWith("files");
+  });
+
+  test("点击下载按钮拉取全部技能文件并在浏览器触发 Markdown 打包下载", async () => {
+    const { getSkillFile } = mountModal();
+    await screen.findByRole("heading", { name: "美股与财报深度分析" });
+
+    const createObjectURL = vi.fn(() => "blob:skill-export");
+    const revokeObjectURL = vi.fn();
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: createObjectURL });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: revokeObjectURL });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "下载技能文件" }));
+      await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
+      expect(getSkillFile).toHaveBeenCalledWith(auth, "stock-analysis", "SKILL.md");
+      expect(getSkillFile).toHaveBeenCalledWith(auth, "stock-analysis", "references/sec-guide.md");
+      expect(getSkillFile).toHaveBeenCalledWith(auth, "stock-analysis", "scripts/fetch_quotes.py");
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(revokeObjectURL).toHaveBeenCalledWith("blob:skill-export");
+    } finally {
+      Object.defineProperty(URL, "createObjectURL", { configurable: true, value: origCreate });
+      Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: origRevoke });
+    }
+  });
+});

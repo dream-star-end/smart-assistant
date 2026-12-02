@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { api } from '../lib/api'
 import { BRAND } from '../lib/brand'
@@ -12,12 +12,16 @@ import { SettingsCenter, fetchServerBuild } from './SettingsCenter'
 vi.mock('./settings/AccountTab', () => ({ AccountTab: () => <div>账户页</div> }))
 vi.mock('./settings/UsageTab', () => ({ UsageTab: () => <div>用量页</div> }))
 const preferencesProps = vi.hoisted(() => vi.fn())
+const hotkeysProps = vi.hoisted(() => vi.fn())
 vi.mock('./settings/PreferencesTab', () => ({
   PreferencesTab: (props: unknown) => {
     preferencesProps(props)
     return <div>偏好页</div>
   },
-  BuiltinHotkeysTable: () => <div>快捷键页</div>,
+  BuiltinHotkeysTable: (props: unknown) => {
+    hotkeysProps(props)
+    return <div>快捷键页</div>
+  },
 }))
 const subscriptionDialogProps = vi.hoisted(() => vi.fn())
 vi.mock('./settings/SubscriptionDialog', () => ({
@@ -26,7 +30,13 @@ vi.mock('./settings/SubscriptionDialog', () => ({
     return props.open ? <div data-testid="mock-sub-dialog">模拟订阅弹窗</div> : null
   },
 }))
-vi.mock('./settings/ApiAccessTab', () => ({ ApiAccessTab: () => <div>API 接入页</div> }))
+const apiAccessProps = vi.hoisted(() => vi.fn())
+vi.mock('./settings/ApiAccessTab', () => ({
+  ApiAccessTab: (props: unknown) => {
+    apiAccessProps(props)
+    return <div>API 接入页</div>
+  },
+}))
 
 const auth: AuthSession = createMemoryAuthSession(() => {}, 'token')
 
@@ -43,6 +53,8 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   preferencesProps.mockClear()
+  hotkeysProps.mockClear()
+  apiAccessProps.mockClear()
   window.matchMedia = originalMatchMedia
 })
 
@@ -73,7 +85,7 @@ test('设置中心可发现反馈分区并进入真实反馈表单', () => {
   expect(screen.getByRole('group', { name: '反馈类型' })).toBeInTheDocument()
   expect(screen.getByLabelText('反馈内容')).toBeInTheDocument()
   expect(screen.getByRole('button', { name: '关闭' })).toHaveClass('[@media(hover:none)]:size-11')
-  expect(screen.getByRole('dialog')).toHaveClass('oc-center-dialog')
+  expect(screen.getByRole('dialog')).toHaveClass('oc-center-dialog', 'rounded-2xl')
   expect(screen.getByRole('dialog').className).toMatch(/max-w-3xl/)
   expect(screen.getByText('设置')).toHaveClass('text-title')
 })
@@ -90,7 +102,6 @@ test('关于分区说明使用 text-caption text-faint，标题保持 text-title
 
 test.each([
   ['preferences', '偏好', '偏好页'],
-  // 窄屏（本文件默认视口）账户分区渲染短名「账户」
   ['account', '账户', '账户页'],
   ['feedback', '反馈', null],
 ] as const)('教程深链 settings.section=%s 打开对应分区', async (section, tabName, panel) => {
@@ -111,35 +122,80 @@ test.each([
   if (section === 'feedback') expect(screen.getByRole('form', { name: '反馈表单' })).toBeInTheDocument()
 })
 
-test('md 以上用 200px 竖导航，窄屏不并排', () => {
+test('md 以上用 228px 统一分组竖导航（含账号卡、搜索框、图标），窄屏不并排', () => {
   stubMd(true)
   const { rerender } = render(<SettingsCenter {...base} />)
+  const dialog = screen.getByRole('dialog')
+  expect(dialog).toHaveClass(
+    'rounded-2xl',
+    'md:max-w-[min(1040px,calc(100vw-2rem))]',
+    'md:h-[min(86dvh,680px)]',
+  )
+
   const desktopNav = screen.getByRole('tablist', { name: '设置分区' })
   expect(desktopNav).toHaveAttribute('aria-orientation', 'vertical')
-  // 200px 在 SectionNav 外层(导航与底部附加入口共用一列);与管理中心共用同一原语(OCV5-362 / OCV5-987)。
-  expect(desktopNav.closest('.w-\\[200px\\]')).not.toBeNull()
-  expect(screen.getByRole('tab', { name: '账户与计费' })).toHaveAttribute(
+  expect(desktopNav.closest('.w-\\[228px\\]')).not.toBeNull()
+  expect(screen.getByTestId('settings-account-card')).toHaveTextContent('用户')
+  expect(screen.getByTestId('settings-account-card')).toHaveTextContent('个人版')
+  expect(screen.getByRole('searchbox', { name: '搜索' })).toBeInTheDocument()
+  expect(screen.getByRole('tab', { name: '账户' })).toHaveAttribute(
     'aria-controls',
     'settings-panel-account',
   )
+  expect(screen.getByRole('tab', { name: '用量与计费' })).toBeInTheDocument()
+  expect(screen.getByRole('tab', { name: '通用' })).toBeInTheDocument()
+  expect(screen.getByRole('tab', { name: '开发者 API' })).toBeInTheDocument()
+  // 图标导航每项含 svg 线框图标
+  for (const tab of screen.getAllByRole('tab')) {
+    expect(tab.querySelector('svg')).not.toBeNull()
+  }
 
   stubMd(false)
   rerender(<SettingsCenter {...base} />)
   const mobileNav = screen.getByRole('tablist', { name: '设置分区' })
   expect(mobileNav).not.toHaveAttribute('aria-orientation', 'vertical')
-  expect(mobileNav.closest('.flex-col, .flex') ?? mobileNav.parentElement?.parentElement).toBeTruthy()
+  expect(mobileNav).toHaveClass('grid', 'grid-cols-3')
+})
+
+test('桌面左导搜索实时按标签与关键词过滤，无命中显示轻提示', () => {
+  stubMd(true)
+  render(<SettingsCenter {...base} />)
+  const search = screen.getByRole('searchbox', { name: '搜索' })
+
+  fireEvent.change(search, { target: { value: '主题' } })
+  expect(screen.getByRole('tab', { name: '通用' })).toBeInTheDocument()
+  expect(screen.queryByRole('tab', { name: '关于' })).not.toBeInTheDocument()
+
+  fireEvent.change(search, { target: { value: '不存在的设置xyz' } })
+  expect(screen.getByText('未找到匹配项')).toBeInTheDocument()
+  expect(screen.queryAllByRole('tab')).toHaveLength(0)
+
+  fireEvent.click(screen.getByRole('button', { name: '清空搜索' }))
+  expect(screen.getByRole('tab', { name: '关于' })).toBeInTheDocument()
+})
+
+test('传入 onSwitchToManage 时左侧渲染「功能」直达组并可一键切换', () => {
+  stubMd(true)
+  const onClose = vi.fn()
+  const onSwitchToManage = vi.fn()
+  render(<SettingsCenter {...base} onClose={onClose} onSwitchToManage={onSwitchToManage} />)
+
+  expect(screen.getByText('功能')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '技能' }))
+  expect(onClose).toHaveBeenCalledTimes(1)
+  expect(onSwitchToManage).toHaveBeenCalledWith('skills')
 })
 
 test('桌面竖导航方向键移动焦点到新 tab', () => {
   stubMd(true)
   render(<SettingsCenter {...base} />)
-  const current = screen.getByRole('tab', { name: '账户与计费' })
+  const current = screen.getByRole('tab', { name: '账户' })
   current.focus()
   fireEvent.keyDown(screen.getByRole('tablist', { name: '设置分区' }), { key: 'ArrowDown' })
-  expect(screen.getByRole('tab', { name: '用量' })).toHaveAttribute('aria-selected', 'true')
-  expect(screen.getByRole('tab', { name: '用量' })).toHaveFocus()
-  expect(screen.getByRole('tab', { name: '用量' })).toHaveAttribute('aria-controls', 'settings-panel-usage')
-  expect(screen.getByRole('tab', { name: '账户与计费' })).not.toHaveAttribute('aria-controls')
+  expect(screen.getByRole('tab', { name: '用量与计费' })).toHaveAttribute('aria-selected', 'true')
+  expect(screen.getByRole('tab', { name: '用量与计费' })).toHaveFocus()
+  expect(screen.getByRole('tab', { name: '用量与计费' })).toHaveAttribute('aria-controls', 'settings-panel-usage')
+  expect(screen.getByRole('tab', { name: '账户' })).not.toHaveAttribute('aria-controls')
 })
 
 test('设置中心不再有 GitHub / 插件分区，未知 section 回落账户', () => {
@@ -148,40 +204,20 @@ test('设置中心不再有 GitHub / 插件分区，未知 section 回落账户'
   expect(screen.queryByRole('tab', { name: '插件' })).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: '绑定/更换仓库' })).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: '打开插件' })).not.toBeInTheDocument()
-  // 窄屏宫格里账户分区用短名「账户」（审计 SET-12：长标签会被列宽截断）
   expect(screen.getByRole('tab', { name: '账户' })).toHaveAttribute('aria-selected', 'true')
   expect(screen.getByText('账户页')).toBeInTheDocument()
 })
 
-test('窄屏宫格:6 项三列、admin 的 7 项改四列，账户用短名不截断（审计 SET-12）', () => {
-  const plain = render(<SettingsCenter {...base} />)
-  const list6 = screen.getByRole('tablist', { name: '设置分区' })
-  expect(list6).toHaveClass('grid-cols-3')
-  expect(list6).not.toHaveClass('grid-cols-4')
-  expect(screen.getByRole('tab', { name: '账户' })).toBeInTheDocument()
-  expect(screen.queryByRole('tab', { name: '账户与计费' })).not.toBeInTheDocument()
-  plain.unmount()
-
-  render(
-    <SettingsCenter
-      {...base}
-      user={{ id: '2', displayName: '管理员', roles: ['admin'], role: 'admin' }}
-    />,
-  )
-  expect(screen.getByRole('tablist', { name: '设置分区' })).toHaveClass('grid-cols-4')
-  expect(screen.getAllByRole('tab').length).toBe(7)
-})
-
-test('快捷键分区是静态表:不拉 prefs,偏好接口故障也照常渲染', async () => {
-  // 审计 SET-02:此前快捷键复用偏好页的加载链,接口失败时整页只剩「加载偏好失败」。
+test('快捷键分区即使偏好接口故障也照常立即渲染（不阻塞），并透传保存回调', async () => {
   vi.spyOn(api, 'getPreferences').mockRejectedValue(new Error('backend unavailable'))
   vi.spyOn(api, 'getPublicModels').mockRejectedValue(new Error('backend unavailable'))
   render(<SettingsCenter {...base} initialSection="hotkeys" />)
   expect(await screen.findByText('快捷键页')).toBeInTheDocument()
   expect(screen.queryByText('加载偏好失败')).not.toBeInTheDocument()
-  expect(api.getPreferences).not.toHaveBeenCalled()
-  expect(api.getPublicModels).not.toHaveBeenCalled()
   expect(preferencesProps).not.toHaveBeenCalled()
+  expect(hotkeysProps).toHaveBeenCalledWith(
+    expect.objectContaining({ onSaveHotkeys: expect.any(Function) }),
+  )
 })
 
 test('关于页显示构建号与法务入口', () => {
@@ -192,7 +228,6 @@ test('关于页显示构建号与法务入口', () => {
   try {
     render(<SettingsCenter {...base} initialSection="about" />)
     expect(screen.getByTestId('about-build')).toHaveTextContent('build-2026.09.15-abc')
-    // 术语与落地页 / 登录页一致：「用户协议」而非「服务条款」
     expect(screen.getByRole('link', { name: '用户协议' })).toHaveAttribute('href', '/terms')
     expect(screen.getByRole('link', { name: '隐私政策' })).toHaveAttribute('href', '/privacy')
   } finally {
@@ -200,12 +235,11 @@ test('关于页显示构建号与法务入口', () => {
   }
 })
 
-test('「API 接入」分区只对 admin 可见;普通用户深链回落账户页', async () => {
+test('开发者 API 对普通用户与管理员均可见；内部按角色透传 isAdmin 控制审计能力', async () => {
   const first = render(<SettingsCenter {...base} initialSection="api-access" />)
-  expect(screen.queryByRole('tab', { name: 'API 接入' })).not.toBeInTheDocument()
-  expect(screen.queryByText('API 接入页')).not.toBeInTheDocument()
-  expect(screen.getByRole('tab', { name: '账户' })).toHaveAttribute('aria-selected', 'true')
-  expect(screen.getByText('账户页')).toBeInTheDocument()
+  expect(screen.getByRole('tab', { name: 'API' })).toHaveAttribute('aria-selected', 'true')
+  expect(await screen.findByText('API 接入页')).toBeInTheDocument()
+  expect(apiAccessProps).toHaveBeenLastCalledWith(expect.objectContaining({ isAdmin: false }))
   first.unmount()
 
   render(
@@ -214,13 +248,12 @@ test('「API 接入」分区只对 admin 可见;普通用户深链回落账户�
       user={{ id: '2', displayName: '管理员', roles: ['admin'], role: 'admin' }}
     />,
   )
-  const tab = screen.getByRole('tab', { name: 'API 接入' })
+  const tab = screen.getByRole('tab', { name: 'API' })
   fireEvent.click(tab)
   expect(tab).toHaveAttribute('aria-selected', 'true')
   expect(await screen.findByText('API 接入页')).toBeInTheDocument()
+  expect(apiAccessProps).toHaveBeenLastCalledWith(expect.objectContaining({ isAdmin: true }))
 })
-
-// ── 二期(t-628)· 关于页 ───────────────────────────────────────────────────
 
 const brandIcpSnapshot = BRAND.icp
 
@@ -260,7 +293,6 @@ test('关于页:备案占位文案不渲染,真实备案号才出现', () => {
     expect(screen.getByText('赣ICP备2026123456号-1')).toBeInTheDocument()
     second.unmount()
 
-    // 判据与 landing 页脚 / 法务页同源(lib/legal.ts filedIcp):首尾空白一并归一,三处展示口径一致。
     BRAND.icp = '  赣公网安备 36010002000123号  '
     render(<SettingsCenter {...base} initialSection="about" />)
     expect(screen.getByText('赣公网安备 36010002000123号')).toBeInTheDocument()
@@ -281,7 +313,6 @@ test('关于页:检查更新 → 服务端同构建号时提示已是最新,不�
     .mockResolvedValue(new Response(htmlWithBuild('build-2026.09.15-abc'), { status: 200 }))
   await withBuildMeta('build-2026.09.15-abc', async () => {
     render(<SettingsCenter {...base} initialSection="about" />)
-    // live region 在点击之前就已挂载(空),之后只切文本 —— 首句播报不会被读屏吞掉(QA t-1028 §6 #2)。
     const status = screen.getByTestId('about-update-status')
     expect(status).toHaveAttribute('aria-live', 'polite')
     expect(status).toBeEmptyDOMElement()
@@ -350,6 +381,7 @@ test('偏好首次加载失败可原地重试，成功后恢复完整偏好页',
 })
 
 test('subscribeOpenSignal 是一次性信号：消费后回调归零，不重置用户所选分区且重挂不再误弹（OCV5-845）', () => {
+  vi.spyOn(api, 'getPreferences').mockResolvedValue({ prefs: {} } as never)
   const onConsumed = vi.fn()
   const { rerender, unmount } = render(
     <SettingsCenter
@@ -362,7 +394,6 @@ test('subscribeOpenSignal 是一次性信号：消费后回调归零，不重置
   expect(screen.getByTestId('mock-sub-dialog')).toBeInTheDocument()
   expect(onConsumed).toHaveBeenCalledTimes(1)
 
-  // 切到快捷键分区后，父级把 subscribeOpenSignal 归零：不得把分区拉回 account，且订阅弹层保持打开。
   fireEvent.click(screen.getByRole('tab', { name: '快捷键' }))
   expect(screen.getByRole('tab', { name: '快捷键' })).toHaveAttribute('aria-selected', 'true')
   rerender(
@@ -376,7 +407,6 @@ test('subscribeOpenSignal 是一次性信号：消费后回调归零，不重置
   expect(screen.getByRole('tab', { name: '快捷键' })).toHaveAttribute('aria-selected', 'true')
   expect(screen.getByTestId('mock-sub-dialog')).toBeInTheDocument()
 
-  // 卸载重挂（模拟 AppDialogs 关闭再打开设置）传入归零后的 0：不再弹出订阅弹层。
   unmount()
   render(
     <SettingsCenter

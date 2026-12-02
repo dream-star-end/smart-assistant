@@ -1,11 +1,14 @@
 /**
- * Codex 风格单文件精读顶栏 / 移动端紧凑微条（OCV5-820 / OCV5-834）：
- *   - 多产物进入精读态：左侧「← 文件列表 (N)」+ 当前文件名 + 右侧轻量 `‹ ›` 切换下一份（+ 紧凑模式视图切换）；
- *   - 单产物多轮紧凑态：清晰的「‹ 第 X/Y 轮 ›」+ 文件名 + 视图切换（告别迷惑的裸 `< 8/8 >`）；
+ * Manus 2.0 / Codex 风格单文件精读顶栏与移动端紧凑微条（OCV5-820 / OCV5-834 / OCV5-992）：
+ *   - 桌面端单层清爽精读顶栏（`desktopUnified`）：收敛冗余 TurnBar 与 FileHero 头部，把「← 文件列表 (N)」、
+ *     文件徽标与名称、上下文件切换、预览/源码/改动切换与下载收拢进单层 ~52px 顶栏，释放 80–100px 阅读空间；
+ *   - 移动端紧凑态：保持 2-Bar 极轻微条（「← 文件列表 (N)」或「‹ 第 X/Y 轮 ›」+ 文件名 + 视图切换）；
  *   - 单轮单产物紧凑态：不渲染，直接全出血进入预览正文。
  */
 import { ArrowLeft, ChevronLeft, ChevronRight, Code2, Eye, FileDiff } from "lucide-react";
+import type { ReactNode } from "react";
 import { cn } from "../../lib/utils";
+import { SegmentedControl } from "../ui";
 import type { HeroRef, TurnOutputs } from "./workbench";
 
 export type CompactHeroView = "preview" | "source" | "changes";
@@ -34,9 +37,15 @@ export function OutputsCompactBar({
   outputs,
   hero,
   heroName,
+  heroTitle,
   onPick,
   onBackToList,
+  backLabel = "文件列表",
   showFileName = true,
+  desktopUnified = false,
+  leadingBadge,
+  metaAddon,
+  trailingAction,
   view,
   viewOptions,
   onChangeView,
@@ -48,11 +57,22 @@ export function OutputsCompactBar({
   outputs: TurnOutputs;
   hero: HeroRef | null;
   heroName?: string;
+  heroTitle?: string;
   onPick: (ref: HeroRef) => void;
   /** 多产物精读态返回「文件目录总览」的回调。 */
   onBackToList?: () => void;
+  /** 返回按钮文案（默认「文件列表」，全任务汇总模式下为「全部产出」）。 */
+  backLabel?: string;
   /** 是否在本条中渲染当前文件名（桌面端 FileHero 自带文件名头部时可关闭，避免重复）。 */
   showFileName?: boolean;
+  /** 桌面端单层清爽顶栏模式：收拢返回列表、文件名、切换上下文件、视图切换与下载于单行。 */
+  desktopUnified?: boolean;
+  /** 可选文件类型徽标（如 ExtTile）。 */
+  leadingBadge?: ReactNode;
+  /** 可选文件旁轻量附加信息（如改动行数 / 所属轮次）。 */
+  metaAddon?: ReactNode;
+  /** 可选右侧快捷动作（如下载按钮）。 */
+  trailingAction?: ReactNode;
   view?: CompactHeroView;
   viewOptions?: readonly { value: CompactHeroView; label: string }[];
   onChangeView?: (v: CompactHeroView) => void;
@@ -61,7 +81,7 @@ export function OutputsCompactBar({
   const deliverableCount = deliverables.length;
   const multiTurn = turnTotal > 1;
   const multiOutput = deliverableCount > 1;
-  const showBack = Boolean(onBackToList && multiOutput);
+  const showBack = Boolean(onBackToList && (multiOutput || desktopUnified));
 
   if (!showBack && !multiTurn) return null;
 
@@ -71,8 +91,12 @@ export function OutputsCompactBar({
 
   return (
     <div
-      className="flex min-h-10 shrink-0 items-center gap-1.5 border-b border-border bg-surface px-3 py-1.5 text-caption text-muted"
+      className={cn(
+        "flex shrink-0 items-center border-b border-border bg-surface text-caption text-muted",
+        desktopUnified ? "min-h-13 gap-2 px-3.5 py-2" : "min-h-10 gap-1.5 px-3 py-1.5",
+      )}
       data-testid="outputs-compact-strip"
+      data-desktop-unified={desktopUnified ? "true" : undefined}
     >
       {showBack ? (
         <button
@@ -83,7 +107,7 @@ export function OutputsCompactBar({
           className="oc-btn-tactile inline-flex min-h-7 shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-caption font-medium text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
         >
           <ArrowLeft size={13} strokeWidth={1.65} aria-hidden />
-          <span>文件列表</span>
+          <span>{backLabel}</span>
           <span className="tabular-nums text-faint">({deliverableCount})</span>
         </button>
       ) : multiTurn ? (
@@ -112,19 +136,28 @@ export function OutputsCompactBar({
         </div>
       ) : null}
 
+      {desktopUnified && showBack && <span aria-hidden className="h-4 w-px shrink-0 bg-border" />}
+
       {showFileName ? (
-        <span
-          className="min-w-0 flex-1 truncate px-1 text-meta font-medium text-fg"
-          data-testid="outputs-hero-name"
-          title={heroName}
-        >
-          {heroName ?? ""}
-        </span>
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          {leadingBadge}
+          <span
+            className={cn(
+              "min-w-0 truncate text-fg",
+              desktopUnified ? "text-body font-semibold" : "px-1 text-meta font-medium",
+            )}
+            data-testid="outputs-hero-name"
+            title={heroTitle ?? heroName}
+          >
+            {heroName ?? ""}
+          </span>
+          {metaAddon}
+        </div>
       ) : (
         <span className="min-w-0 flex-1" />
       )}
 
-      {showBack && curIdx >= 0 && (
+      {showBack && curIdx >= 0 && deliverableCount > 1 && (
         <div className="oc-surface-recessed flex shrink-0 items-center gap-0.5 rounded-md p-0.5">
           <button
             type="button"
@@ -156,29 +189,41 @@ export function OutputsCompactBar({
       )}
 
       {viewOptions && viewOptions.length > 1 && view && onChangeView && (
-        <div className="oc-surface-recessed flex shrink-0 items-center gap-0.5 rounded-md p-0.5" role="group" aria-label="查看方式">
-          {viewOptions.map((opt) => {
-            const active = opt.value === view;
-            const Icon = opt.value === "preview" ? Eye : opt.value === "source" ? Code2 : FileDiff;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                aria-label={opt.label}
-                aria-pressed={active}
-                title={opt.label}
-                onClick={() => onChangeView(opt.value)}
-                className={cn(
-                  "oc-btn-tactile inline-flex size-6 items-center justify-center rounded-xs outline-none transition-[background-color,border-color,color,opacity] focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11",
-                  active ? "oc-segmented-thumb text-accent" : "text-muted hover:text-fg",
-                )}
-              >
-                <Icon size={13} strokeWidth={1.65} aria-hidden />
-              </button>
-            );
-          })}
-        </div>
+        desktopUnified ? (
+          <SegmentedControl
+            size="sm"
+            value={view}
+            onValueChange={(v) => onChangeView(v)}
+            options={[...viewOptions]}
+            aria-label="查看方式"
+          />
+        ) : (
+          <div className="oc-surface-recessed flex shrink-0 items-center gap-0.5 rounded-md p-0.5" role="group" aria-label="查看方式">
+            {viewOptions.map((opt) => {
+              const active = opt.value === view;
+              const Icon = opt.value === "preview" ? Eye : opt.value === "source" ? Code2 : FileDiff;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  aria-label={opt.label}
+                  aria-pressed={active}
+                  title={opt.label}
+                  onClick={() => onChangeView(opt.value)}
+                  className={cn(
+                    "oc-btn-tactile inline-flex size-6 items-center justify-center rounded-xs outline-none transition-[background-color,border-color,color,opacity] focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11",
+                    active ? "oc-segmented-thumb text-accent" : "text-muted hover:text-fg",
+                  )}
+                >
+                  <Icon size={13} strokeWidth={1.65} aria-hidden />
+                </button>
+              );
+            })}
+          </div>
+        )
       )}
+
+      {trailingAction}
     </div>
   );
 }

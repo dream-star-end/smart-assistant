@@ -29,7 +29,13 @@ import {
 } from "../lib/sessionStatus";
 import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
 import type { AuthSession, ChatProject, LockedPublicModel, Message, PublicModel, Session } from "../lib/types";
-import { activePanelOf, type BoardViewParam, type ProjectRoute, useAppRoute } from "./useAppRoute";
+import {
+  activePanelOf,
+  type BoardViewParam,
+  type ProjectRoute,
+  type WorkspaceView,
+  useAppRoute,
+} from "./useAppRoute";
 import type { QuickAskState, useCentersOverlayState } from "./useCentersOverlayState";
 import type { UseChatSocket } from "./useChatSocket";
 import { useDelayedConnBanner } from "./useDelayedConnBanner";
@@ -155,6 +161,9 @@ export function useGlobalAppHotkeys(input: {
   setPaletteOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setFindOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setQuickAsk: React.Dispatch<React.SetStateAction<QuickAskState>>;
+  hotkeyOverrides?: Record<string, string>;
+  onToggleSidebar?: () => void;
+  onCopyLink?: () => void;
 }) {
   const {
     inWorkspace,
@@ -167,11 +176,29 @@ export function useGlobalAppHotkeys(input: {
     setPaletteOpen,
     setFindOpen,
     setQuickAsk,
+    hotkeyOverrides,
+    onToggleSidebar,
+    onCopyLink,
   } = input;
+
+  const [liveHotkeys, setLiveHotkeys] = useState<Record<string, string> | undefined>(hotkeyOverrides);
+  useEffect(() => {
+    setLiveHotkeys(hotkeyOverrides);
+  }, [hotkeyOverrides]);
+  useEffect(() => {
+    const onHotkeysChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent<Record<string, string> | undefined>).detail;
+      if (detail && typeof detail === "object") {
+        setLiveHotkeys(detail);
+      }
+    };
+    window.addEventListener("oc:hotkeys-changed", onHotkeysChanged);
+    return () => window.removeEventListener("oc:hotkeys-changed", onHotkeysChanged);
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const action = resolveGlobalHotkey(e);
+      const action = resolveGlobalHotkey(e, liveHotkeys);
       if (action === "search") {
         if (!inWorkspace) return;
         e.preventDefault();
@@ -199,10 +226,34 @@ export function useGlobalAppHotkeys(input: {
         e.preventDefault();
         setQuickAsk((s) => ({ ...s, open: !s.open, mounted: true }));
       }
+      if (action === "toggleSidebar") {
+        if (!inWorkspace) return;
+        e.preventDefault();
+        onToggleSidebar?.();
+      }
+      if (action === "copyLink") {
+        if (!inWorkspace) return;
+        e.preventDefault();
+        onCopyLink?.();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [handleNew, inWorkspace, demo, gateAccess, wsMessageCount, setBoardOpen, paneToggleRef, setPaletteOpen, setFindOpen, setQuickAsk]);
+  }, [
+    handleNew,
+    inWorkspace,
+    demo,
+    gateAccess,
+    wsMessageCount,
+    setBoardOpen,
+    paneToggleRef,
+    setPaletteOpen,
+    setFindOpen,
+    setQuickAsk,
+    liveHotkeys,
+    onToggleSidebar,
+    onCopyLink,
+  ]);
 }
 
 function useSyncSessionGoalFetch(input: {
@@ -484,13 +535,24 @@ export function isDraftPreparationEnabled(input: {
   projectHome: ProjectRoute | null;
   boardOpen: boolean;
   sitesOpen: boolean;
+  libraryOpen?: boolean;
+  computerOpen?: boolean;
   collabMode: CollabMode;
   modelId: string | undefined;
   serviceTier: ServiceTier | null;
   models: PublicModel[];
 }): boolean {
   if (input.demo || !input.laneReady || input.view !== "app" || !input.serverListSettled) return false;
-  if (input.activeId || input.draftProjectId || input.projectHome || input.boardOpen || input.sitesOpen) return false;
+  if (
+    input.activeId ||
+    input.draftProjectId ||
+    input.projectHome ||
+    input.boardOpen ||
+    input.sitesOpen ||
+    input.libraryOpen ||
+    input.computerOpen
+  )
+    return false;
   if (input.collabMode !== "solo" || !input.modelId) return false;
   if (normalizeServiceTierForModel(input.modelId, input.serviceTier) !== null) return false;
   return isCodexEngineModel(input.modelId) && input.models.some((m) => m.id === input.modelId);
@@ -555,6 +617,10 @@ export function useAppRouteSync(input: {
   activeSiteSlug: string | null;
   setActiveSiteSlug: React.Dispatch<React.SetStateAction<string | null>>;
   openSites: (slug?: string | null) => void;
+  libraryOpen?: boolean;
+  setLibraryOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
+  computerOpen?: boolean;
+  setComputerOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
   projectHome: ProjectRoute | null;
   setProjectHome: React.Dispatch<React.SetStateAction<ProjectRoute | null>>;
   pendingRouteProject: ProjectRoute | null;
@@ -577,14 +643,18 @@ export function useAppRouteSync(input: {
     org: overlays.orgOpen,
   });
   const routeProjectIds = useMemo(() => projects.map((p) => p.id), [projects]);
-  const workspace =
+  const workspace: WorkspaceView =
     TASKBOARD_ENABLED && input.boardOpen
       ? "board"
       : input.sitesOpen
         ? "sites"
-        : input.projectHome
-          ? "project"
-          : "chat";
+        : input.libraryOpen
+          ? "library"
+          : input.computerOpen
+            ? "computer"
+            : input.projectHome
+              ? "project"
+              : "chat";
 
   useAppRoute({
     enabled: input.routingEnabled,
@@ -617,6 +687,8 @@ export function useAppRouteSync(input: {
       input.setBoardOpenState(false);
       input.setSitesOpenState(false);
       input.setActiveSiteSlug(null);
+      input.setLibraryOpenState?.(false);
+      input.setComputerOpenState?.(false);
       input.setProjectHome(route);
     },
     siteSlug: input.activeSiteSlug,
@@ -627,6 +699,8 @@ export function useAppRouteSync(input: {
         input.setSitesOpenState(false);
         input.setActiveSiteSlug(null);
       }
+      input.setLibraryOpenState?.(ws === "library");
+      input.setComputerOpenState?.(ws === "computer");
       if (ws !== "project") input.setProjectHome(null);
     },
     onPopBoardParams: (nextView, ticket, ticketType) => {

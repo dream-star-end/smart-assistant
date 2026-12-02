@@ -36,6 +36,8 @@ loadBeforeAll(() =>
     import('./components/MediaTaskCenter'),
     import('./components/ImageViewer'),
     import('./components/sites/SitesWorkspaceView'),
+    import('./components/library/LibraryWorkspaceView'),
+    import('./components/computer/ComputerStatusView'),
     import('./components/taskboard/TaskboardView'),
   ]),
 )

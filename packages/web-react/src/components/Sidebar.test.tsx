@@ -94,28 +94,32 @@ describe("Sidebar 账号菜单（平台超管 / 反馈）", () => {
   });
 });
 
-describe("Sidebar 管理中心与市场一级导航（OCV5-843）", () => {
-  it("管理中心与市场提升为侧栏一级工作区导航，附速览提示且不再藏在账号菜单", () => {
+describe("Sidebar 管理中心与市场一级导航（OCV5-843 / Manus 2.0 分组）", () => {
+  it("插件与技能、自动化与能力市场位于侧栏一级工作区导航，且不再藏在账号菜单", () => {
     const onOpenManage = vi.fn();
     const onOpenMarketplace = vi.fn();
     renderSidebar({ onOpenManage, onOpenMarketplace, onOpenAccount: () => {} });
     const primary = document.querySelector("[data-product-entry-scope='sidebar-primary']")!;
     const manageBtn = screen.getByTestId("manage-nav");
+    const automationBtn = screen.getByTestId("automation-nav");
     const marketBtn = screen.getByTestId("marketplace-nav");
     expect(primary.contains(manageBtn)).toBe(true);
+    expect(primary.contains(automationBtn)).toBe(true);
     expect(primary.contains(marketBtn)).toBe(true);
-    expect(manageBtn).toHaveTextContent("管理中心");
-    expect(manageBtn).toHaveAttribute("title", "管理中心：记忆 · 技能 · 定时 · 插件");
-    expect(marketBtn).toHaveTextContent("市场");
+    expect(manageBtn).toHaveTextContent("插件与技能");
+    expect(automationBtn).toHaveTextContent("自动化");
+    expect(marketBtn).toHaveTextContent("能力市场");
 
     fireEvent.click(manageBtn);
+    fireEvent.click(automationBtn);
     fireEvent.click(marketBtn);
-    expect(onOpenManage).toHaveBeenCalledTimes(1);
+    expect(onOpenManage).toHaveBeenCalledWith("skills");
+    expect(onOpenManage).toHaveBeenCalledWith("cron");
     expect(onOpenMarketplace).toHaveBeenCalledTimes(1);
 
     openAccountMenu();
     expect(screen.queryByRole("menuitem", { name: /管理中心/ })).toBeNull();
-    expect(screen.queryByRole("menuitem", { name: /^市场/ })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /^能力市场/ })).toBeNull();
   });
 
   it("一级导航不再渲染低频重复的「经验分享」（即使传入兼容 prop onOpenBlog）", () => {
@@ -209,9 +213,9 @@ describe("Sidebar 会话列表", () => {
       theme: "light",
       onSetTheme,
     });
-    // 顶部「新建会话」+ 空态 CTA 同名(空态出口),取 DOM 序第一个(顶部按钮)锁 class 契约。
+    // 顶部「新建任务」+ 空态 CTA 均匹配 /新建会话/, 取 DOM 序第一个(顶部按钮)锁 class 契约。
     // SIDEBAR-R1：可见边界(描边 + 实底)画在外层卡片 [data-sidebar-new] 上，按钮本身透明铺满。
-    const create = screen.getAllByRole("button", { name: "新建会话" })[0];
+    const create = screen.getAllByRole("button", { name: /新建任务/ })[0];
     const createCard = create.closest("[data-sidebar-new]");
     expect(createCard).not.toBeNull();
     expect(createCard).toHaveClass("text-section");
@@ -450,7 +454,7 @@ describe("Sidebar 任务面板入口", () => {
   it("传入 onOpenBoard 时渲染入口，并用 data-product-feature=taskboard 标注", () => {
     const onOpenBoard = vi.fn();
     renderSidebar({ onOpenBoard, boardActive: true });
-    const btn = screen.getByRole("button", { name: "任务" });
+    const btn = screen.getByRole("button", { name: "任务面板" });
     expect(btn).toHaveAttribute("data-product-feature", "taskboard");
     expect(btn).not.toHaveAttribute("data-product-control");
     expect(btn).toHaveAttribute("aria-current", "true");
@@ -461,7 +465,8 @@ describe("Sidebar 任务面板入口", () => {
 
   it("省略 onOpenBoard 时不渲染入口（demo）", () => {
     renderSidebar();
-    expect(screen.queryByRole("button", { name: /任务/ })).toBeNull();
+    expect(screen.queryByTestId("taskboard-nav")).toBeNull();
+    expect(screen.queryByRole("button", { name: "任务面板" })).toBeNull();
   });
 });
 
@@ -1591,7 +1596,7 @@ describe("Sidebar S-01 / UI-1 空项目不占行", () => {
     });
     expect(document.querySelectorAll("[data-flat-kind='hint']")).toHaveLength(0);
     expect(screen.queryByText("暂无会话")).toBeNull();
-    expect(screen.getAllByRole("button", { name: /^新建会话$/ })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /^新建任务（新建会话）$|^新建会话$/ })).toHaveLength(1);
     expect(screen.getByRole("button", { name: "在 乙 新建会话" })).toBeInTheDocument();
   });
 
@@ -1608,7 +1613,7 @@ describe("Sidebar S-01 / UI-1 空项目不占行", () => {
     });
     const hintRows = [...document.querySelectorAll<HTMLElement>("[data-flat-kind='hint']")];
     expect(hintRows.map((r) => Number.parseInt(r.style.height, 10))).toEqual([108]);
-    const news = screen.getAllByRole("button", { name: /^新建会话$/ });
+    const news = screen.getAllByRole("button", { name: /^新建任务（新建会话）$|^新建会话$/ });
     // [0] 顶部；[1] 未分类大 CTA
     expect(news).toHaveLength(2);
     fireEvent.click(news[1]!);
@@ -2192,8 +2197,8 @@ describe("Sidebar 项目归档/置顶（P2）", () => {
 });
 
 
-describe("Sidebar UI-1 层级", () => {
-  it("任务/站点/管理中心/市场位于一级主导航；站内信铃铛在账号行右侧；案例与主题收进账号菜单", () => {
+describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
+  it("我的工作台/探索分组位于一级主导航；站内信铃铛在账号行右侧；案例与主题收进账号菜单", () => {
     renderSidebar({
       onOpenBoard: () => {},
       onOpenSites: () => {},
@@ -2207,7 +2212,7 @@ describe("Sidebar UI-1 层级", () => {
     const primary = document.querySelector("[data-product-entry-scope='sidebar-primary']")!;
     const account = document.querySelector("[data-product-entry-scope='sidebar-account']")!;
     expect(document.querySelector("[data-product-entry-scope='sidebar-nav']")).toBeNull();
-    for (const name of ["任务", "站点", "管理中心", "市场"]) {
+    for (const name of ["插件与技能", "自动化", "网站", "任务面板", "能力市场"]) {
       const btn = screen.getByRole("button", { name });
       expect(primary.contains(btn)).toBe(true);
       expect(btn).toHaveTextContent(name);
@@ -2217,6 +2222,79 @@ describe("Sidebar UI-1 层级", () => {
     expect(primary.contains(inbox)).toBe(false);
     expect(screen.queryByRole("button", { name: "打开案例展厅" })).toBeNull();
     expect(screen.queryByRole("button", { name: /切换主题/ })).toBeNull();
+  });
+
+  it("Manus 2.0 顶区含新建任务快捷键角标与资料库；我的工作台/探索支持折叠持久化、云端电脑状态点及账号菜单设置快捷键", () => {
+    const onOpenLibrary = vi.fn();
+    const onOpenComputer = vi.fn();
+    const onOpenSkills = vi.fn();
+    const onOpenAutomation = vi.fn();
+    const onOpenPreferences = vi.fn();
+
+    const { rerender } = renderSidebar({
+      onOpenLibrary,
+      isLibraryActive: true,
+      onOpenComputer,
+      isComputerActive: false,
+      containerStatus: "running",
+      onOpenSkills,
+      onOpenAutomation,
+      onOpenSites: () => {},
+      onOpenBoard: () => {},
+      onOpenMarketplace: () => {},
+      onOpenPreferences,
+    });
+
+    expect(screen.getByTestId("sidebar-new-shortcut")).toBeInTheDocument();
+    const libBtn = screen.getByTestId("library-nav");
+    expect(libBtn).toHaveAttribute("aria-current", "true");
+    fireEvent.click(libBtn);
+    expect(onOpenLibrary).toHaveBeenCalledTimes(1);
+
+    const compBtn = screen.getByTestId("computer-nav");
+    expect(compBtn).toHaveAttribute("data-container-status", "running");
+    expect(screen.getByTestId("computer-status-dot")).toBeInTheDocument();
+    fireEvent.click(compBtn);
+    expect(onOpenComputer).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId("manage-nav"));
+    fireEvent.click(screen.getByTestId("automation-nav"));
+    expect(onOpenSkills).toHaveBeenCalledTimes(1);
+    expect(onOpenAutomation).toHaveBeenCalledTimes(1);
+
+    // 折叠「我的工作台」分组并持久化到 localStorage
+    const workspaceToggle = screen.getByRole("button", { name: "我的工作台" });
+    expect(workspaceToggle).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(workspaceToggle);
+    expect(workspaceToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("computer-nav")).toBeNull();
+    expect(JSON.parse(localStorage.getItem("oc_v5_sidebar_nav_sections_v1") ?? "{}")).toMatchObject({
+      workspace: true,
+    });
+
+    // 展开后容器切为休眠态
+    fireEvent.click(workspaceToggle);
+    rerender(
+      <Sidebar
+        sessions={sessions}
+        user={user}
+        onSelect={() => {}}
+        onNew={() => {}}
+        onRename={() => {}}
+        onDelete={() => {}}
+        onOpenComputer={onOpenComputer}
+        isComputerActive
+        containerStatus="stopped"
+        onOpenPreferences={onOpenPreferences}
+      />,
+    );
+    expect(screen.getByTestId("computer-nav")).toHaveAttribute("data-container-status", "sleeping");
+    expect(screen.getByTestId("computer-nav")).toHaveAttribute("aria-current", "true");
+
+    // 账号菜单「设置」行展示快捷键提示且不破坏可访问名称
+    openAccountMenu();
+    expect(screen.getByRole("menuitem", { name: "设置" })).toBeInTheDocument();
+    expect(screen.getByTestId("account-menu-settings-shortcut")).toBeInTheDocument();
   });
 
   it("项目超过 5 条时末尾「查看全部 N 条」打开项目主页", () => {

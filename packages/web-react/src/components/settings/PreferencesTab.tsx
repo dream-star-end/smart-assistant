@@ -1,7 +1,7 @@
 import type { PromptPrivacySupport } from '@openclaude/protocol/browser'
-import { Contrast, Moon, Sun } from 'lucide-react'
-import { useEffect, useState, useSyncExternalStore } from 'react'
-import { useLocalComposerPrefs } from '../../hooks/useLocalComposerPrefs'
+import { Check, Contrast, Moon, RotateCcw, Sun, X } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { COMPOSER_PREFS_STORAGE_KEY, useLocalComposerPrefs } from '../../hooks/useLocalComposerPrefs'
 import type { Theme } from '../../hooks/useTheme'
 import { api, apiErrorMessage } from '../../lib/api'
 import {
@@ -9,6 +9,14 @@ import {
   requestDesktopNotifyToggle,
   subscribeDesktopNotifyState,
 } from '../../lib/desktopNotifyPref'
+import {
+  type CustomizableHotkeyAction,
+  DEFAULT_HOTKEY_BINDINGS,
+  HOTKEY_ACTION_META,
+  eventToHotkeyCombo,
+  formatHotkeyDisplay,
+  normalizeHotkeyCombo,
+} from '../../lib/hotkeys'
 import { setInputPredictionPref, setIntelligentUiPref, useIntelligentUiState } from '../../lib/intelligentUi'
 import { longContextCostConfirmationRequired } from '../../lib/cursorModelPicker'
 import {
@@ -32,20 +40,57 @@ import { AssistantPrivacyPreferences } from './AssistantPrivacyPreferences'
 const THEME_OPTIONS: { value: Theme; label: string; icon: typeof Sun }[] = [
   { value: 'light', label: '浅色', icon: Sun },
   { value: 'dark', label: '深色', icon: Moon },
-  { value: 'system', label: '跟随系统', icon: Contrast },
+  { value: 'system', label: '自动', icon: Contrast },
 ]
+
+export type RunningSendBehavior = 'send-without-interrupting' | 'queue' | 'interrupt'
+
+const RUNNING_SEND_BEHAVIOR_OPTIONS: { value: RunningSendBehavior; label: string }[] = [
+  { value: 'send-without-interrupting', label: '发送但不中断' },
+  { value: 'queue', label: '排队等待' },
+  { value: 'interrupt', label: '打断并立即发送' },
+]
+
+const COMPOSER_PREFS_CHANGED_EVENT = 'oc:composer-prefs-changed'
+
+function readRunningSendBehavior(): RunningSendBehavior {
+  try {
+    const raw = localStorage.getItem(COMPOSER_PREFS_STORAGE_KEY)
+    if (!raw) return 'send-without-interrupting'
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    if (
+      parsed.runningSendBehavior === 'queue' ||
+      parsed.runningSendBehavior === 'interrupt' ||
+      parsed.runningSendBehavior === 'send-without-interrupting'
+    ) {
+      return parsed.runningSendBehavior
+    }
+    return 'send-without-interrupting'
+  } catch {
+    return 'send-without-interrupting'
+  }
+}
+
+function writeRunningSendBehavior(behavior: RunningSendBehavior): void {
+  try {
+    const raw = localStorage.getItem(COMPOSER_PREFS_STORAGE_KEY)
+    const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
+    const next = {
+      ...(parsed && typeof parsed === 'object' ? parsed : {}),
+      runningSendBehavior: behavior,
+    }
+    localStorage.setItem(COMPOSER_PREFS_STORAGE_KEY, JSON.stringify(next))
+  } catch {
+    /* private mode / quota */
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(COMPOSER_PREFS_CHANGED_EVENT))
+  }
+}
 
 /** UI 主题枚举 ↔ 后端 preferences 枚举（system ↔ auto）。 */
 const uiToServerTheme = (t: Theme): 'light' | 'dark' | 'auto' => (t === 'system' ? 'auto' : t)
 
-// 微信两开关(wechat_show_tool_calls / wechat_proactive_push)在 v5 通道下是死开关:
-// v5 作为控制面 follower 硬关 wechat broker(index.ts controlPlaneEnabled 恒 false),
-// binding/inbound/outbound/proactive 全链缺席,推送尝试被 master 404 静默回退 webchat。
-// 在 v5 微信通道接通前(roadmap P1.2 专项决策)不渲染这两个开关,避免 UI 承诺做不到的事。
-// 偏好字段本身保留(preferences.ts allowlist),将来通道接通再放回渲染。
-//
-// Telegram 同理(审计 SET-05):后端只有管理员告警通道(admin/alertChannels),用户侧没有任何
-// 绑定入口,`notify_telegram` 打开也不会有消息送达 —— 通道接通并有绑定流程前不渲染。
 const NOTIF_FIELDS: { key: keyof PrefsView; label: string; hint?: string }[] = [
   { key: 'notify_email', label: '邮件通知', hint: '支付到账、订阅到期等重要事件发送到账号邮箱' },
 ]
@@ -60,16 +105,79 @@ export function modifierKeyLabel(): string {
   return isMacPlatform() ? '⌘' : 'Ctrl'
 }
 
+/** 迷你界面线框预览示意（浅色 / 深色 / 自动双拼，全部基于语义 Token）。 */
+function ThemeMiniPreview({ variant }: { variant: Theme }) {
+  if (variant === 'light') {
+    return (
+      <div
+        aria-hidden="true"
+        className="flex h-12 w-full overflow-hidden rounded-md border border-border bg-bg shadow-soft"
+      >
+        <div className="flex w-[30%] flex-col gap-1 border-r border-border bg-sidebar p-1.5">
+          <span className="h-1.5 w-4 rounded-full bg-border-strong" />
+          <span className="h-1 w-full rounded-full bg-border" />
+          <span className="h-1 w-3/4 rounded-full bg-border" />
+        </div>
+        <div className="flex flex-1 flex-col justify-between bg-bg p-1.5">
+          <div className="space-y-1">
+            <span className="block h-1.5 w-1/2 rounded-full bg-fg/70" />
+            <span className="block h-1 w-4/5 rounded-full bg-border-strong" />
+          </div>
+          <div className="h-3 w-full rounded-sm border border-border bg-surface" />
+        </div>
+      </div>
+    )
+  }
+  if (variant === 'dark') {
+    return (
+      <div
+        aria-hidden="true"
+        className="dark flex h-12 w-full overflow-hidden rounded-md border border-border bg-bg shadow-soft"
+      >
+        <div className="flex w-[30%] flex-col gap-1 border-r border-border bg-sidebar p-1.5">
+          <span className="h-1.5 w-4 rounded-full bg-border-strong" />
+          <span className="h-1 w-full rounded-full bg-border" />
+          <span className="h-1 w-3/4 rounded-full bg-border" />
+        </div>
+        <div className="flex flex-1 flex-col justify-between bg-bg p-1.5">
+          <div className="space-y-1">
+            <span className="block h-1.5 w-1/2 rounded-full bg-fg/80" />
+            <span className="block h-1 w-4/5 rounded-full bg-border-strong" />
+          </div>
+          <div className="h-3 w-full rounded-sm border border-border bg-surface" />
+        </div>
+      </div>
+    )
+  }
+  // auto / system: 左右双拼线框（左常规 + 右暗色语义块）
+  return (
+    <div
+      aria-hidden="true"
+      className="relative flex h-12 w-full overflow-hidden rounded-md border border-border shadow-soft"
+    >
+      <div className="flex w-1/2 flex-col justify-between bg-bg p-1.5">
+        <div className="space-y-1">
+          <span className="block h-1.5 w-3/4 rounded-full bg-fg/70" />
+          <span className="block h-1 w-full rounded-full bg-border-strong" />
+        </div>
+        <div className="h-3 w-full rounded-l-sm border border-r-0 border-border bg-surface" />
+      </div>
+      <div className="dark flex w-1/2 flex-col justify-between border-l border-border bg-bg p-1.5">
+        <div className="space-y-1">
+          <span className="block h-1.5 w-3/4 rounded-full bg-fg/80" />
+          <span className="block h-1 w-full rounded-full bg-border-strong" />
+        </div>
+        <div className="h-3 w-full rounded-r-sm border border-l-0 border-border bg-surface" />
+      </div>
+    </div>
+  )
+}
+
 /**
- * 偏好 Tab：外观主题（接 useTheme，写穿到 preferences）+ 默认模型 + 思考深度 +
- * 通知开关。（Auto‑Dream「全面优化」开关随管理中心「优化」分区一起下线，OCV5-360；
- * 仍处于开启态的账号只剩一个"只能关"的出口，见 OptimizerOffRow。）快捷键是独立导航，由 SettingsCenter 直接渲染 `BuiltinHotkeysTable`
- * （不经过本组件，也不依赖 prefs）。prefs 状态由 SettingsCenter 集中持有，本组件只负责 patch。
- * 本组件受控（onPatch 返回后由父刷新快照）。
- *
- * 主题权威源仍是 useTheme（live + localStorage）；这里只在用户切换时写穿一份到
- * 后端 preferences（供跨端 / 未来登录态水合用），不在加载时反向覆盖 live 主题，
- * 避免与顶栏快捷开关互相打架。
+ * 通用偏好 Tab（Manus 2.0 视觉重构）：
+ *  - 外观主题三选一可视化图标大卡（浅色 / 深色 / 自动 + 迷你界面线框示意）；
+ *  - 聊天与任务偏好（任务运行时的默认发送行为，写入 oc_v5_composer_prefs 并派发实时同步事件）；
+ *  - 对话默认 / 回答样式 / 系统助手隐私 / 输入（仅本设备）/ 通知完整保留。
  */
 export function PreferencesTab({
   activeSessionId,
@@ -97,6 +205,9 @@ export function PreferencesTab({
   const [confirmLongContext, confirmLongContextEl] = useConfirm()
   const toast = useToast()
   const composerPrefs = useLocalComposerPrefs()
+  const [runningSendBehavior, setRunningSendBehavior] = useState<RunningSendBehavior>(() =>
+    readRunningSendBehavior(),
+  )
   const iui = useIntelligentUiState()
   const desktopNotify = useSyncExternalStore(
     subscribeDesktopNotifyState,
@@ -105,12 +216,39 @@ export function PreferencesTab({
   )
 
   useEffect(() => {
+    const sync = () => setRunningSendBehavior(readRunningSendBehavior())
+    window.addEventListener(COMPOSER_PREFS_CHANGED_EVENT, sync)
+    window.addEventListener('storage', sync)
+    return () => {
+      window.removeEventListener(COMPOSER_PREFS_CHANGED_EVENT, sync)
+      window.removeEventListener('storage', sync)
+    }
+  }, [])
+
+  function handleRunningSendBehaviorChange(value: string) {
+    const next: RunningSendBehavior =
+      value === 'queue' || value === 'interrupt' ? value : 'send-without-interrupting'
+    setRunningSendBehavior(next)
+    writeRunningSendBehavior(next)
+  }
+
+  function handleSendKeyChange(next: 'enter' | 'mod-enter') {
+    composerPrefs.setSendKey(next)
+    // useLocalComposerPrefs.writePrefs 只写 sendKey/fontSize，写回保留 runningSendBehavior。
+    writeRunningSendBehavior(runningSendBehavior)
+  }
+
+  function handleFontSizeChange(next: 'default' | 'large') {
+    composerPrefs.setFontSize(next)
+    writeRunningSendBehavior(runningSendBehavior)
+  }
+
+  useEffect(() => {
     let alive = true
     setModelsErr(null)
     api
       .getPublicModels(auth)
       .then((res) => {
-        // 返回体缺 models(旧网关 / 桩)时退化为空列表,而不是让下面的 find 把整页打崩。
         if (alive) setModels(Array.isArray(res?.models) ? res.models : [])
       })
       .catch(() => {
@@ -151,7 +289,6 @@ export function PreferencesTab({
     }
   }
 
-  /** Intelligent UI 开关:先本地生效(新回合与已有消息的渲染立即切换),写失败再回滚。 */
   async function changeIntelligentUi(checked: boolean) {
     const prev = iui.pref
     setIntelligentUiPref(checked)
@@ -164,7 +301,6 @@ export function PreferencesTab({
     }
   }
 
-  /** 输入预测开关(OCV5-375):同上,先本地生效,写失败回滚。 */
   async function changeInputPrediction(checked: boolean) {
     const prev = iui.predict
     setInputPredictionPref(checked)
@@ -178,8 +314,8 @@ export function PreferencesTab({
   }
 
   function changeTheme(t: Theme) {
-    onSetTheme(t) // live 权威：立即切换
-    void patch({ theme: uiToServerTheme(t) }) // 写穿后端（best-effort）
+    onSetTheme(t)
+    void patch({ theme: uiToServerTheme(t) })
   }
 
   async function changeDefaultModel(value: string) {
@@ -207,7 +343,6 @@ export function PreferencesTab({
   const effortDisabled = models.length > 0 && effortOptions.length === 0
   const modelOptions = [
     { value: '', label: '跟随智能体默认' },
-    // 当前值不在可选列表里时（如已下架）仍补一条，避免显示错位
     ...(prefs.default_model && !models.some((m) => m.id === prefs.default_model)
       ? [{ value: prefs.default_model, label: prefs.default_model }]
       : []),
@@ -229,10 +364,11 @@ export function PreferencesTab({
         </div>
       )}
 
-      {/* 外观主题：Manus 2.0 三格并排可视化选择卡 */}
-      <section className="py-5 first:pt-3">
-        <div className="mb-3 text-section font-semibold text-fg">外观主题</div>
-        <div className="grid max-w-md grid-cols-3 gap-3">
+      {/* 外观：Manus 2.0 三选一可视化图标大卡（浅色 / 深色 / 自动） */}
+      <section className="py-5 first:pt-4">
+        <div className="mb-1 text-section font-semibold text-fg">外观</div>
+        <div className="mb-3 text-caption text-muted">主题</div>
+        <div className="grid max-w-md grid-cols-3 gap-3" data-testid="theme-selector-grid">
           {THEME_OPTIONS.map((o) => {
             const active = theme === o.value
             return (
@@ -243,24 +379,57 @@ export function PreferencesTab({
                 onClick={() => changeTheme(o.value)}
                 aria-pressed={active}
                 className={cn(
-                  'oc-manus-theme-card flex flex-col items-center justify-center gap-2 px-3 py-4 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
+                  'oc-manus-theme-card relative flex flex-col items-center gap-2.5 p-2.5 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
                   active
                     ? 'text-fg'
                     : 'text-muted hover:border-border-strong hover:text-fg',
                 )}
               >
-                <o.icon size={18} strokeWidth={1.6} aria-hidden />
-                <span>{o.label}</span>
+                <ThemeMiniPreview variant={o.value} />
+                <span className="inline-flex items-center gap-1.5 pb-0.5 text-meta">
+                  <o.icon size={15} strokeWidth={1.7} aria-hidden />
+                  <span>{o.label}</span>
+                </span>
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute right-1.5 top-1.5 flex size-4 items-center justify-center rounded-full bg-fg text-surface"
+                  >
+                    <Check size={10} strokeWidth={2.5} />
+                  </span>
+                )}
               </button>
             )
           })}
         </div>
       </section>
 
+      {/* 聊天与任务偏好（对标 Manus 2.0 图 3 Chat preferences） */}
+      <section className="py-5" data-testid="chat-task-preferences">
+        <div className="mb-2 text-section font-semibold text-fg">聊天与任务偏好</div>
+        <div className="divide-y divide-border">
+          <label className="flex flex-wrap items-center justify-between gap-4 py-3.5">
+            <span className="min-w-0 flex-1">
+              <span className="block text-body font-medium text-fg">任务运行时的默认发送行为</span>
+              <span className="mt-0.5 block text-caption leading-relaxed text-muted">
+                选择在任务执行期间发送新消息时，是不中断继续发送、排队等待，还是立即打断任务。
+              </span>
+            </span>
+            <Select
+              aria-label="任务运行时的默认发送行为"
+              inputSize="sm"
+              className="w-44 shrink-0"
+              value={runningSendBehavior}
+              onValueChange={handleRunningSendBehaviorChange}
+              options={RUNNING_SEND_BEHAVIOR_OPTIONS}
+            />
+          </label>
+        </div>
+      </section>
+
       {/* 默认模型 + 思考深度 */}
       <section className="py-5">
         <div className="mb-2 text-section font-semibold text-fg">对话默认</div>
-        {/* 下拉统一走 ui/Select(与 API 接入页同源),不再自绘一套原生 select(审计 SET-21)。 */}
         <div className="divide-y divide-border">
           <label className="flex items-center justify-between gap-4 py-3.5">
             <span className="text-body font-medium text-fg">默认模型</span>
@@ -301,7 +470,7 @@ export function PreferencesTab({
         )}
       </section>
 
-      {/* 回答样式：Intelligent UI(OCV5-361)。偏好存服务端,跨设备生效;服务端总开关关闭时不可切换。 */}
+      {/* 回答样式：Intelligent UI */}
       <section className="py-5">
         <div className="mb-2 text-section font-semibold text-fg">回答样式</div>
         <div className="divide-y divide-border">
@@ -363,7 +532,6 @@ export function PreferencesTab({
               {(
                 [
                   { value: 'enter' as const, label: 'Enter 发送' },
-                  // 修饰键随平台(审计 SET-20):Windows / Linux 用户看到的是 Ctrl,不是 ⌘。
                   { value: 'mod-enter' as const, label: `${mod}+Enter 发送` },
                 ] as const
               ).map((o) => {
@@ -373,7 +541,7 @@ export function PreferencesTab({
                     key={o.value}
                     type="button"
                     data-active={active}
-                    onClick={() => composerPrefs.setSendKey(o.value)}
+                    onClick={() => handleSendKeyChange(o.value)}
                     aria-pressed={active}
                     className={cn(
                       'oc-manus-theme-card flex items-center justify-center px-3 py-2.5 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
@@ -403,7 +571,7 @@ export function PreferencesTab({
                     key={o.value}
                     type="button"
                     data-active={active}
-                    onClick={() => composerPrefs.setFontSize(o.value)}
+                    onClick={() => handleFontSizeChange(o.value)}
                     aria-pressed={active}
                     className={cn(
                       'oc-manus-theme-card flex items-center justify-center px-3 py-2.5 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
@@ -421,8 +589,7 @@ export function PreferencesTab({
         </div>
       </section>
 
-      {/* 全面优化已下线：仍开着的账号只给一个关闭出口（关 = 收回授权，无需同意弹窗）；
-          未开启时什么都不渲染。后端会把 auto_dream_enabled 一并置 false（normalizeAutoDreamPreferencePatch）。 */}
+      {/* 全面优化已下线关闭出口 */}
       {prefs.auto_optimizer_enabled === true && (
         <div className="py-4">
           <div className="oc-callout oc-callout-warning flex items-center justify-between gap-3 rounded-xl px-4 py-3.5">
@@ -504,35 +671,309 @@ export function PreferencesTab({
   )
 }
 
-/** 内置快捷键只读表。由 SettingsCenter 的「快捷键」分区直接渲染,不依赖 prefs / 模型列表。 */
-export function BuiltinHotkeysTable() {
+function sanitizeHotkeyOverrides(raw?: Record<string, string>): Record<string, string> {
+  if (!raw || typeof raw !== 'object') return {}
+  const out: Record<string, string> = {}
+  for (const meta of HOTKEY_ACTION_META) {
+    if (!Object.prototype.hasOwnProperty.call(raw, meta.action)) continue
+    const val = raw[meta.action]
+    if (typeof val !== 'string') continue
+    if (val === '') {
+      out[meta.action] = ''
+      continue
+    }
+    const norm = normalizeHotkeyCombo(val)
+    if (norm && norm !== meta.defaultCombo) {
+      out[meta.action] = norm
+    }
+  }
+  return out
+}
+
+/**
+ * 交互式键盘快捷键自定义面板（保持 `BuiltinHotkeysTable` 导出名向后兼容）。
+ * 支持真实按键录制、冲突红框提示、单行清除/重置、底部「重置为默认值」，
+ * 并读写 `PATCH /api/me/preferences` 的 `hotkeys: Record<string, string>`。
+ * 无 props 调用时不发起任何网络请求，直接渲染默认快捷键与固定交互说明。
+ */
+export function BuiltinHotkeysTable({
+  hotkeys,
+  onSaveHotkeys,
+}: {
+  hotkeys?: Record<string, string>
+  onSaveHotkeys?: (next: Record<string, string>) => Promise<void> | void
+} = {}) {
+  const isMac = isMacPlatform()
   const mod = modifierKeyLabel()
   const composerPrefs = useLocalComposerPrefs()
+  const [overrides, setOverrides] = useState<Record<string, string>>(() =>
+    sanitizeHotkeyOverrides(hotkeys),
+  )
+  const [recordingAction, setRecordingAction] = useState<CustomizableHotkeyAction | null>(null)
+  const [conflictMsg, setConflictMsg] = useState<string | null>(null)
+  const [saveErr, setSaveErr] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const prevOverridesRef = useRef<Record<string, string>>(overrides)
+
+  // 外部 prefs 水合或更新时同步本地绑定（仅当外部确实传入 hotkeys 时同步）。
+  useEffect(() => {
+    if (hotkeys !== undefined) {
+      const next = sanitizeHotkeyOverrides(hotkeys)
+      setOverrides(next)
+      prevOverridesRef.current = next
+    }
+  }, [hotkeys])
+
+  const effectiveCombo = useCallback(
+    (action: CustomizableHotkeyAction): string => {
+      if (Object.prototype.hasOwnProperty.call(overrides, action)) {
+        return overrides[action] ?? ''
+      }
+      return DEFAULT_HOTKEY_BINDINGS[action]
+    },
+    [overrides],
+  )
+
+  const commitOverrides = useCallback(
+    async (next: Record<string, string>) => {
+      const prev = prevOverridesRef.current
+      setOverrides(next)
+      setSaveErr(null)
+      if (!onSaveHotkeys) {
+        prevOverridesRef.current = next
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('oc:hotkeys-changed', { detail: next }))
+        }
+        return
+      }
+      setSaving(true)
+      try {
+        await onSaveHotkeys(next)
+        prevOverridesRef.current = next
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('oc:hotkeys-changed', { detail: next }))
+        }
+      } catch (e) {
+        setOverrides(prev)
+        setSaveErr(apiErrorMessage(e, '保存快捷键失败'))
+      } finally {
+        setSaving(false)
+      }
+    },
+    [onSaveHotkeys],
+  )
+
+  const applyBinding = useCallback(
+    (action: CustomizableHotkeyAction, combo: string) => {
+      if (combo) {
+        const conflict = HOTKEY_ACTION_META.find(
+          (m) => m.action !== action && effectiveCombo(m.action) === combo,
+        )
+        if (conflict) {
+          const disp = formatHotkeyDisplay(combo, isMac).join('+')
+          setConflictMsg(`快捷键「${disp}」与「${conflict.label}」冲突，请换一个组合键`)
+          return
+        }
+      }
+      setConflictMsg(null)
+      setRecordingAction(null)
+      const next = { ...overrides }
+      if (combo === DEFAULT_HOTKEY_BINDINGS[action]) {
+        delete next[action]
+      } else {
+        next[action] = combo
+      }
+      void commitOverrides(next)
+    },
+    [commitOverrides, effectiveCombo, isMac, overrides],
+  )
+
+  useEffect(() => {
+    if (!recordingAction) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault()
+      e.stopPropagation()
+      if (e.key === 'Escape') {
+        setRecordingAction(null)
+        setConflictMsg(null)
+        return
+      }
+      if (
+        (e.key === 'Backspace' || e.key === 'Delete') &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.shiftKey
+      ) {
+        applyBinding(recordingAction, '')
+        return
+      }
+      const combo = eventToHotkeyCombo(e)
+      if (!combo) return
+      applyBinding(recordingAction, combo)
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [recordingAction, applyBinding])
+
+  const hasCustomOverrides = useMemo(
+    () => Object.keys(overrides).length > 0,
+    [overrides],
+  )
+
   const sendKeys =
     composerPrefs.sendKey === 'mod-enter' ? `${mod}+Enter / Enter` : 'Enter / Shift+Enter'
-  const rows: Array<{ keys: string; action: string }> = [
-    { keys: `${mod}+K`, action: '搜索与跳转（项目、会话、文件）' },
-    { keys: `${mod}+Shift+O`, action: '新建会话' },
+  const fixedRows: Array<{ keys: string; action: string }> = [
     { keys: 'Esc', action: '确认停止（生成中）' },
     { keys: sendKeys, action: '发送 / 换行（桌面）' },
     { keys: `${mod}+V`, action: '粘贴图片为附件' },
-    { keys: `${mod}+F`, action: '会话内查找' },
     { keys: '↑(空输入框)', action: '编辑上一条' },
   ]
+
   return (
-    <div className="max-w-2xl px-5 py-3 md:px-7 md:py-4">
-      <div className="mb-2 text-section font-semibold text-fg">内置快捷键</div>
+    <div className="max-w-2xl px-5 py-4 md:px-7 md:py-5" data-testid="hotkeys-editor">
+      <p className="mb-4 text-meta text-muted">
+        个性化你的快捷键 — 点击任意动作右侧的按键框，按下新的组合键即可保存。
+      </p>
+
+      {conflictMsg && (
+        <Alert tone="danger" className="mb-3 text-meta" data-testid="hotkey-conflict-alert">
+          {conflictMsg}
+        </Alert>
+      )}
+      {saveErr && (
+        <Alert tone="danger" className="mb-3 text-meta">
+          {saveErr}
+        </Alert>
+      )}
+
       <ul className="flex flex-col divide-y divide-border">
-        {rows.map((row) => (
-          <li
-            key={row.action}
-            className="flex items-center justify-between gap-4 py-3"
-          >
-            <span className="min-w-0 flex-1 text-body text-fg">{row.action}</span>
-            <kbd className="oc-kbd shrink-0">{row.keys}</kbd>
-          </li>
-        ))}
+        {HOTKEY_ACTION_META.map((meta) => {
+          const combo = effectiveCombo(meta.action)
+          const caps = formatHotkeyDisplay(combo, isMac)
+          const isRecording = recordingAction === meta.action
+          const isCustomized = Object.prototype.hasOwnProperty.call(overrides, meta.action)
+          const hasConflict = isRecording && Boolean(conflictMsg)
+
+          return (
+            <li
+              key={meta.action}
+              className="flex flex-wrap items-center justify-between gap-4 py-3.5"
+              data-hotkey-action={meta.action}
+            >
+              <div className="min-w-0 flex-1">
+                <div className="text-body font-medium text-fg">{meta.label}</div>
+                {meta.description && (
+                  <div className="mt-0.5 text-caption text-faint">{meta.description}</div>
+                )}
+              </div>
+
+              <div
+                data-conflict={hasConflict || undefined}
+                className={cn(
+                  'flex h-9 min-w-[184px] shrink-0 items-center justify-between gap-2 rounded-lg border bg-surface px-2.5 transition-colors',
+                  hasConflict
+                    ? 'oc-callout-danger ring-2 ring-danger/25'
+                    : isRecording
+                      ? 'border-fg ring-2 ring-fg/15'
+                      : 'border-border hover:border-border-strong',
+                )}
+              >
+                <button
+                  type="button"
+                  disabled={saving}
+                  aria-label={`录制快捷键：${meta.label}`}
+                  onClick={() => {
+                    setConflictMsg(null)
+                    setRecordingAction(isRecording ? null : meta.action)
+                  }}
+                  className="flex min-w-0 flex-1 items-center gap-1 text-left outline-none"
+                >
+                  {isRecording ? (
+                    <span className="truncate text-caption font-medium text-fg">
+                      按下新组合键…（Esc 取消）
+                    </span>
+                  ) : caps.length > 0 ? (
+                    <>
+                      <span className="sr-only">{caps.join('+')}</span>
+                      <span aria-hidden="true" className="inline-flex items-center gap-1">
+                        {caps.map((cap, idx) => (
+                          <kbd
+                            key={`${meta.action}-${idx}`}
+                            className="oc-kbd-cap"
+                          >
+                            {cap}
+                          </kbd>
+                        ))}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-caption text-faint">点击录制</span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={saving}
+                  aria-label={isCustomized ? `重置 ${meta.label} 为默认` : `清除 ${meta.label}`}
+                  title={isCustomized ? '恢复默认' : '清除快捷键'}
+                  onClick={() => {
+                    setConflictMsg(null)
+                    setRecordingAction(null)
+                    if (isCustomized) {
+                      const next = { ...overrides }
+                      delete next[meta.action]
+                      void commitOverrides(next)
+                    } else {
+                      void commitOverrides({ ...overrides, [meta.action]: '' })
+                    }
+                  }}
+                  className="flex size-5 shrink-0 items-center justify-center rounded text-faint transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {isCustomized ? (
+                    <RotateCcw size={12} strokeWidth={1.8} />
+                  ) : (
+                    <X size={13} strokeWidth={1.8} />
+                  )}
+                </button>
+              </div>
+            </li>
+          )
+        })}
       </ul>
+
+      <div className="mt-4 flex justify-end border-t border-border pt-4">
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          disabled={!hasCustomOverrides || saving}
+          onClick={() => {
+            setRecordingAction(null)
+            setConflictMsg(null)
+            void commitOverrides({})
+          }}
+          className="rounded-lg"
+        >
+          重置为默认值
+        </Button>
+      </div>
+
+      {/* 固定交互快捷键说明 */}
+      <div className="mt-6 border-t border-border pt-5">
+        <div className="mb-2 text-caption font-medium text-faint">内置快捷键</div>
+        <ul className="flex flex-col divide-y divide-border/70">
+          {fixedRows.map((row) => (
+            <li
+              key={row.action}
+              className="flex items-center justify-between gap-4 py-2.5"
+            >
+              <span className="min-w-0 flex-1 text-body text-muted">{row.action}</span>
+              <kbd className="oc-kbd shrink-0">{row.keys}</kbd>
+            </li>
+          ))}
+        </ul>
+      </div>
     </div>
   )
 }

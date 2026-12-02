@@ -22,6 +22,9 @@ export type AppSidebarPropsInput = {
   homeProject: ChatProject | undefined;
   sitesOpen: boolean;
   boardOpen: boolean;
+  libraryOpen?: boolean;
+  computerOpen?: boolean;
+  containerStatus?: string | null;
   projects: ChatProject[];
   collapsedProjectIds: Set<string>;
   models: PublicModel[];
@@ -50,6 +53,8 @@ export type AppSidebarPropsInput = {
   setBoardTicketId: React.Dispatch<React.SetStateAction<string | null>>;
   setBoardView: React.Dispatch<React.SetStateAction<BoardViewParam>>;
   openSites: (slug?: string | null) => void;
+  openLibrary?: () => void;
+  openComputer?: () => void;
   selectSession: (id: string) => void;
   handleNew: () => void;
   newSessionInProject: (projectId: string) => void;
@@ -109,6 +114,10 @@ function buildSidebarNavCallbacks(input: AppSidebarPropsInput) {
     onOpenInbox: demo ? undefined : closeMobileThen(() => input.setInboxOpen(true)),
     onLogout: demo ? undefined : closeMobileThen(input.logout),
     onOpenManage: demo ? undefined : closeMobileThen(() => input.openManage(DEFAULT_MANAGE_TAB)),
+    onOpenSkills: demo ? undefined : closeMobileThen(() => input.openManage("skills")),
+    onOpenAutomation: demo ? undefined : closeMobileThen(() => input.openManage("cron")),
+    onOpenLibrary: demo || !input.openLibrary ? undefined : closeMobileThen(input.openLibrary),
+    onOpenComputer: demo || !input.openComputer ? undefined : closeMobileThen(input.openComputer),
     onOpenMarketplace: demo ? undefined : closeMobileThen(() => input.openMarketplace("browse")),
     onOpenTutorial: demo ? undefined : closeMobileThen(() => input.openTutorial()),
     onOpenMediaTasks:
@@ -168,12 +177,12 @@ function buildSidebarBoardOpener(input: AppSidebarPropsInput) {
 }
 
 export function buildAppSidebarProps(input: AppSidebarPropsInput) {
-  const { demo, homeProject, sitesOpen, setMobileNavOpen } = input;
+  const { demo, homeProject, sitesOpen, libraryOpen, computerOpen, setMobileNavOpen } = input;
   const nav = buildSidebarNavCallbacks(input);
   return {
     ...nav,
     sessions: input.sessions,
-    activeId: homeProject || sitesOpen ? undefined : input.activeId,
+    activeId: homeProject || sitesOpen || libraryOpen || computerOpen ? undefined : input.activeId,
     activeProjectId: homeProject ? homeProject.id : null,
     onOpenProject: (projectId: string) => {
       input.openProject(projectId);
@@ -232,6 +241,9 @@ export function buildAppSidebarProps(input: AppSidebarPropsInput) {
     onOpenBoard: buildSidebarBoardOpener(input),
     boardActive: TASKBOARD_ENABLED && input.boardOpen,
     sitesActive: sitesOpen,
+    isLibraryActive: Boolean(libraryOpen),
+    isComputerActive: Boolean(computerOpen),
+    containerStatus: input.containerStatus ?? null,
     unreadIds: input.unreadIds,
     swarmSessionIds: input.swarmSessionIds,
     onMarkRead: input.onMarkRead,

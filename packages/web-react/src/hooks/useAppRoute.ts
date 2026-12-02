@@ -46,8 +46,18 @@ export function parseSessionPath(pathname: string): string | null {
   return m ? m[1] : null
 }
 
-/** 工作区视图：对话主区 vs 任务面板全屏主区 vs 项目主页 vs 站点工作区。 */
-export type WorkspaceView = 'chat' | 'board' | 'project' | 'sites'
+/** 工作区视图：对话主区 vs 任务面板全屏主区 vs 项目主页 vs 站点工作区 vs 资料库 vs 我的电脑。 */
+export type WorkspaceView = 'chat' | 'board' | 'project' | 'sites' | 'library' | 'computer'
+
+/** `/library` → true。只认精确路径，不吃 `/library/` 或子路径。 */
+export function parseLibraryPath(pathname: string): boolean {
+  return pathname === '/library'
+}
+
+/** `/computer` → true。只认精确路径，不吃 `/computer/` 或子路径。 */
+export function parseComputerPath(pathname: string): boolean {
+  return pathname === '/computer'
+}
 
 /** 站点工作区位置：null = 列表主页 `/sites`；非空 = 站点详情 `/sites/<slug>`。 */
 export type SitesRoute = { slug: string | null }
@@ -107,6 +117,8 @@ export function workspaceWantPath(
 ): string {
   if (workspace === 'board') return '/board'
   if (workspace === 'sites') return sitesPath(siteSlug)
+  if (workspace === 'library') return '/library'
+  if (workspace === 'computer') return '/computer'
   // project 工作区缺位置（不应发生）时按对话处理，不产出无效的 `/p/`。
   if (workspace === 'project' && project) return projectPath(project)
   return activeId && !isEmptyDraft ? `/s/${activeId}` : '/'
@@ -542,6 +554,10 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
           parseBoardTicket(query),
           parseBoardTicketType(query),
         )
+      } else if (parseLibraryPath(location.pathname)) {
+        cbRef.current.onPopWorkspace?.('library')
+      } else if (parseComputerPath(location.pathname)) {
+        cbRef.current.onPopWorkspace?.('computer')
       } else if (poppedProject) {
         if ((cbRef.current.projectIds ?? []).includes(poppedProject.projectId)) {
           cbRef.current.onPopWorkspace?.('project')

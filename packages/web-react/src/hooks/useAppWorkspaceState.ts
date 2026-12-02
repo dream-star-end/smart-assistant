@@ -7,6 +7,8 @@ import {
   parseSessionPath,
   parseProjectPath,
   parseSitesPath,
+  parseLibraryPath,
+  parseComputerPath,
   parseBoardView,
   preferredBoardView,
   parseBoardTicket,
@@ -38,18 +40,27 @@ export function useAppWorkspaceState() {
   const [activeSiteSlug, setActiveSiteSlug] = useState<string | null>(() =>
     routingEnabled ? (parseSitesPath(location.pathname)?.slug ?? null) : null,
   );
+  // 资料库（/library）与我的电脑（/computer）：并列全屏工作区。
+  const [libraryOpen, setLibraryOpenState] = useState(
+    () => routingEnabled && parseLibraryPath(location.pathname),
+  );
+  const [computerOpen, setComputerOpenState] = useState(
+    () => routingEnabled && parseComputerPath(location.pathname),
+  );
   // 项目主页(/p/<id>[/<tab>])：第三个并列工作区。null = 不在项目主页。
   const [projectHome, setProjectHome] = useState<ProjectRoute | null>(null);
   // 启动深链 /p/<id> 的未决目标：等项目列表到达再打开(useAppRoute),不存在则回 /。
   const [pendingRouteProject, setPendingRouteProject] = useState<ProjectRoute | null>(() =>
     routingEnabled ? parseProjectPath(location.pathname) : null,
   );
-  // 所有「去对话 / 去任务面板 / 去站点」的入口都经这里：切工作区即离开其余并列工作区。
+  // 所有「去对话 / 去任务面板 / 去站点 / 去资料库 / 去我的电脑」的入口都经这里：切工作区即离开其余并列工作区。
   // 用户主动导航也作废未决的 /p/<id> 深链恢复(否则列表迟到后会把人拽回项目主页)。
   const setBoardOpen = useCallback((open: boolean) => {
     setBoardOpenState(open);
     setSitesOpenState(false);
     setActiveSiteSlug(null);
+    setLibraryOpenState(false);
+    setComputerOpenState(false);
     setProjectHome(null);
     setPendingRouteProject(null);
   }, []);
@@ -57,6 +68,26 @@ export function useAppWorkspaceState() {
     setSitesOpenState(true);
     setActiveSiteSlug(slug);
     setBoardOpenState(false);
+    setLibraryOpenState(false);
+    setComputerOpenState(false);
+    setProjectHome(null);
+    setPendingRouteProject(null);
+  }, []);
+  const openLibrary = useCallback(() => {
+    setLibraryOpenState(true);
+    setComputerOpenState(false);
+    setBoardOpenState(false);
+    setSitesOpenState(false);
+    setActiveSiteSlug(null);
+    setProjectHome(null);
+    setPendingRouteProject(null);
+  }, []);
+  const openComputer = useCallback(() => {
+    setComputerOpenState(true);
+    setLibraryOpenState(false);
+    setBoardOpenState(false);
+    setSitesOpenState(false);
+    setActiveSiteSlug(null);
     setProjectHome(null);
     setPendingRouteProject(null);
   }, []);
@@ -80,6 +111,7 @@ export function useAppWorkspaceState() {
     urlRoute, params, demo, resetToken, desktopEnroll, studio, routingEnabled,
     pendingRouteSession, setPendingRouteSession, boardOpen, setBoardOpen, setBoardOpenState,
     sitesOpen, setSitesOpenState, activeSiteSlug, setActiveSiteSlug, openSites,
+    libraryOpen, setLibraryOpenState, openLibrary, computerOpen, setComputerOpenState, openComputer,
     projectHome, setProjectHome, pendingRouteProject, setPendingRouteProject, boardView, setBoardView,
     boardTicketId, setBoardTicketId, boardTicketType, setBoardTicketType, view,
     setView, authMode, setAuthMode,

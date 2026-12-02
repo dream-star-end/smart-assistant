@@ -7,6 +7,8 @@ import {
   parseBoardTicket,
   parseBoardTicketType,
   parseBoardView,
+  parseComputerPath,
+  parseLibraryPath,
   parsePanelParam,
   parseProjectPath,
   parseSitesPath,
@@ -625,6 +627,68 @@ describe('站点工作区 URL /sites[/<slug>]（OCV5-797）', () => {
       window.dispatchEvent(new PopStateEvent('popstate'))
     })
     expect(onOpenSites).toHaveBeenLastCalledWith('demo-app')
+    push.mockRestore()
+  })
+})
+
+describe('资料库 /library 与 我的电脑 /computer 工作区路由', () => {
+  afterEach(() => {
+    cleanup()
+    window.history.replaceState({}, '', '/')
+  })
+
+  it('parseLibraryPath / parseComputerPath 只认精确路径，workspaceWantPath 输出对应路径', () => {
+    expect(parseLibraryPath('/library')).toBe(true)
+    expect(parseLibraryPath('/library/')).toBe(false)
+    expect(parseLibraryPath('/library/1')).toBe(false)
+    expect(parseComputerPath('/computer')).toBe(true)
+    expect(parseComputerPath('/computer/')).toBe(false)
+    expect(parseComputerPath('/computer/status')).toBe(false)
+    expect(workspaceWantPath('library', 's1', false)).toBe('/library')
+    expect(workspaceWantPath('computer', 's1', false)).toBe('/computer')
+  })
+
+  it('切到 library / computer 时 pushState，popstate 正确反灌对应工作区', () => {
+    window.history.replaceState({}, '', '/')
+    const push = vi.spyOn(window.history, 'pushState')
+    const onPopWorkspace = vi.fn()
+    const makeOpts = (workspace: 'chat' | 'library' | 'computer'): UseAppRouteOptions => ({
+      enabled: true,
+      inWorkspace: true,
+      activeId: undefined,
+      sessions: [],
+      serverListSettled: true,
+      pendingSessionId: null,
+      clearPendingSession: () => {},
+      selectSession: () => {},
+      onPopToRoot: () => {},
+      activePanel: null,
+      workspace,
+      onPopWorkspace,
+    })
+
+    const { rerender } = renderHook((o: UseAppRouteOptions) => useAppRoute(o), {
+      initialProps: makeOpts('chat'),
+    })
+    rerender(makeOpts('library'))
+    expect(window.location.pathname).toBe('/library')
+    expect(push).toHaveBeenCalledTimes(1)
+
+    rerender(makeOpts('computer'))
+    expect(window.location.pathname).toBe('/computer')
+    expect(push).toHaveBeenCalledTimes(2)
+
+    act(() => {
+      window.history.pushState({}, '', '/library')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(onPopWorkspace).toHaveBeenLastCalledWith('library')
+
+    act(() => {
+      window.history.pushState({}, '', '/computer')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(onPopWorkspace).toHaveBeenLastCalledWith('computer')
     push.mockRestore()
   })
 })
