@@ -5,8 +5,8 @@
     "codex": {
       "driverId": "codex",
       "engineId": "codex",
-      "driverDigest": "f05ad8f8251bd88c59a2d1a294f9c11d8a49454f56f0de815aa9c5cda105c39d",
-      "coreDigest": "f779caeaa89374cf5f21d96ad7784e539339ecdd631c8a8cc6ae187be316ca96",
+      "driverDigest": "4a8d2c22635c3b4041240e64bd654989e478a3a91acd18b95388f0ceca80a425",
+      "coreDigest": "6066798474247294c2a5e1d4820e7052e266cbcc9caa27c7183740447f9377ff",
       "controllerSha256": "5ae2af6b638ba246a2328c809250eeda09a1ba1789a62b238d0a76002be709ec",
       "policySha256": "c60d5a823a66d0dfc271fa601424dbb644a3bb80d69e6562768e67d33bb85aac",
       "requirements": [
@@ -63,8 +63,8 @@
     "cc": {
       "driverId": "cc",
       "engineId": "cc",
-      "driverDigest": "c12b07e1ddf7c8238c37775a540ff3048c0cb782641c8af82d2dc403b49a5f12",
-      "coreDigest": "f779caeaa89374cf5f21d96ad7784e539339ecdd631c8a8cc6ae187be316ca96",
+      "driverDigest": "adfecaec3ed45aa0a3ef1093afcce57f31a7c73e866077e9bdcc4f0224265cd3",
+      "coreDigest": "6066798474247294c2a5e1d4820e7052e266cbcc9caa27c7183740447f9377ff",
       "controllerSha256": "5ae2af6b638ba246a2328c809250eeda09a1ba1789a62b238d0a76002be709ec",
       "policySha256": "8a160f9bc7294bee227e650bbab07463650c173b5fd373dae3677f7349f34416",
       "requirements": [
@@ -121,8 +121,8 @@
     "antigravity": {
       "driverId": "antigravity",
       "engineId": "antigravity",
-      "driverDigest": "6f7401f6de9db1ba9dff02e8c518c5c45f437e27dd6ebf2e87c1ea8f6cd298d6",
-      "coreDigest": "f779caeaa89374cf5f21d96ad7784e539339ecdd631c8a8cc6ae187be316ca96",
+      "driverDigest": "732c277017e71cc80e7a629cfe0658542abb5eb4cf5ab526fbd7266344507b3c",
+      "coreDigest": "6066798474247294c2a5e1d4820e7052e266cbcc9caa27c7183740447f9377ff",
       "controllerSha256": "5ae2af6b638ba246a2328c809250eeda09a1ba1789a62b238d0a76002be709ec",
       "policySha256": "7bbf75545b987eda8dee6a48993c94faca95b3a456978ea01021b17220f3e0a8",
       "requirements": [
@@ -177,5 +177,5 @@
       ]
     }
   },
-  "proofSha256": "b34e3d9c989b067926db1fb97d2401753bfe252652f19f37e102b7b8037da368"
+  "proofSha256": "918ebb90c0e80536092a8e724fe28bab00696f53c7c5ab8bf29e19961ffccde6"
 }
