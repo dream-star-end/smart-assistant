@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path'
 import {
   TURN_LEASE_RENEW_AFTER_MS,
   assertLeaseMatchesAuthority,
+  isRemoteExecutionGenerationAdvance,
   parseAuthorityKeyring,
   parseRemoteDriverExecutionBackend,
   remoteCanonicalSha256,
@@ -21,6 +22,7 @@ import {
   type RemoteControlReply,
   type RemoteDriverExecutionBackend,
   type RemoteDriverTurnContentBlock,
+  type RemoteExecutionBackend,
   type RemotePendingToolRequest,
   type RemotePresentationItem,
   type RemoteReceiptV4,
@@ -569,6 +571,15 @@ export class RemotePoolRelayClient {
       this.stopping = undefined
       throw err
     }))
+  }
+
+  /**
+   * Mark this client closed without calling `/stop` on the shared `relay.sock`
+   * when a strictly newer sticky generation has already taken over the path.
+   */
+  markClosed(): void {
+    this.stopped = true
+    this.stopping ??= Promise.resolve()
   }
 }
 
@@ -1709,22 +1720,26 @@ export class RemoteContainerLane {
     return hit
   }
 
-  stopLane(): Promise<void> {
+  private cancelLocalActivity(reason: string): void {
     const activeExtBroker = this.laneOptions.brokerTransport ?? this.selfhostBrokerBinding?.externalTransport
     if (this.activeBrokerCallId && activeExtBroker) {
-      void activeExtBroker.cancel(this.activeBrokerCallId, 'REMOTE_LANE_STOPPING').catch(() => {})
+      void activeExtBroker.cancel(this.activeBrokerCallId, reason).catch(() => {})
     }
     if (this.defaultBroker) {
-      void this.defaultBroker.cancelActive('REMOTE_LANE_STOPPING').catch(() => {})
-      this.defaultBroker.dispose('REMOTE_LANE_STOPPING')
+      void this.defaultBroker.cancelActive(reason).catch(() => {})
+      this.defaultBroker.dispose(reason)
     }
     this.selfhostBrokerBinding = undefined
     for (const pending of this.pendingTurns) {
       pending.cancelRequested = true
-      pending.abort.abort(new Error('REMOTE_LANE_STOPPING'))
+      pending.abort.abort(new Error(reason))
     }
-    this.activeTurn?.abort.abort(new Error('REMOTE_LANE_STOPPING'))
+    this.activeTurn?.abort.abort(new Error(reason))
     this.activeTurn?.stopLease?.()
+  }
+
+  stopLane(): Promise<void> {
+    this.cancelLocalActivity('REMOTE_LANE_STOPPING')
     return (this.stopRun ??= (async () => {
       const stopping = this.client.stop()
       stopping.catch(() => {})
@@ -1746,6 +1761,41 @@ export class RemoteContainerLane {
         )
       }
       await (toolStoppedAcked ? stopping.catch(() => this.client.stop()) : stopping)
+      this.laneStopCompleted = true
+      this.remoteAppStoppedProven = true
+      this.appliedPromptPolicyFingerprint = undefined
+      this.appliedPromptIntelligentUi = undefined
+      this.appliedRemoteSwarmMcpKey = undefined
+      if (localErr) throw localErr
+    })().catch((err) => {
+      this.stopRun = undefined
+      throw err
+    }))
+  }
+
+  /**
+   * Local-only teardown when the host has already published a strictly newer
+   * sticky generation for the same `operationId` at the shared `relay.sock` path.
+   * Never calls `/stop` on the shared socket so the newer generation is untouched.
+   */
+  detachSupersededGeneration(nextBackend: RemoteExecutionBackend): Promise<void> {
+    remotePoolNeed(
+      isRemoteExecutionGenerationAdvance(this.backend, nextBackend),
+      'REMOTE_DETACH_SCOPE_INVALID',
+    )
+    this.cancelLocalActivity('REMOTE_LANE_SUPERSEDED')
+    this.client.markClosed()
+    return (this.stopRun ??= (async () => {
+      let localErr: unknown
+      try {
+        await this.toolsInit?.catch(() => {})
+        await this.host?.close()
+        this.host = undefined
+        this.cleanupContext?.()
+        this.cleanupContext = undefined
+      } catch (err) {
+        localErr = err
+      }
       this.laneStopCompleted = true
       this.remoteAppStoppedProven = true
       this.appliedPromptPolicyFingerprint = undefined

@@ -171,3 +171,27 @@ export function sameRemoteDriverExecutionBackend(
     a.authEpoch === b.authEpoch
   )
 }
+
+/**
+ * True when `next` is a strictly newer sticky generation of the exact same
+ * `remote-driver-v4` binding (same session, operationId, driver, engine,
+ * authorityEngine, and profileId, with `BigInt(next.generation) > BigInt(prev.generation)`).
+ */
+export function isRemoteDriverGenerationAdvance(
+  prev: RemoteDriverExecutionBackend,
+  next: RemoteDriverExecutionBackend,
+): boolean {
+  const a = parseRemoteDriverExecutionBackend(prev)
+  const b = parseRemoteDriverExecutionBackend(next)
+  return (
+    a.kind === b.kind &&
+    a.version === b.version &&
+    a.engineId === b.engineId &&
+    a.authorityEngine === b.authorityEngine &&
+    a.driverId === b.driverId &&
+    a.sessionKey === b.sessionKey &&
+    a.operationId === b.operationId &&
+    a.profileId === b.profileId &&
+    BigInt(b.generation) > BigInt(a.generation)
+  )
+}

@@ -25,6 +25,7 @@ import {
   type OutboundContentBlock,
   type PromptPrivacyPolicy,
   type RemoteDriverExecutionBackend,
+  type RemoteExecutionBackend,
   type RemoteReceiptV4,
   type RemoteSecurityEvent,
   type SwarmPhase,
@@ -1198,6 +1199,11 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
   async shutdown(): Promise<void> {
     this._shuttingDown = true
     await this.lane.stopLane()
+  }
+
+  async detachSupersededGeneration(nextBackend: RemoteExecutionBackend): Promise<void> {
+    this._shuttingDown = true
+    await this.lane.detachSupersededGeneration(nextBackend)
   }
 
   async waitForOutputDrain(): Promise<void> {

@@ -3,6 +3,7 @@
  * extracted from `_getOrCreateExclusive`.
  */
 import {
+  isRemoteExecutionGenerationAdvance,
   sameRemoteExecutionBackend,
   type RemoteExecutionBackend,
   type SessionWorkspaceMode,
@@ -125,9 +126,10 @@ export async function resolveReplacementRebuildNotice(args: {
   existing: AgentSession
   sessionKey: string
   legacyId: string | undefined
-  replacementNotice: NonNullable<AgentSession['_contextRebuildNotice']>
+  replacementNotice: AgentSession['_contextRebuildNotice']
 }): Promise<AgentSession['_contextRebuildNotice']> {
   const { existing, sessionKey, legacyId, replacementNotice } = args
+  if (!replacementNotice) return undefined
   try {
     const ids = legacyId && legacyId !== sessionKey ? [sessionKey, legacyId] : [sessionKey]
     const hadPriorProviderState = existing.turns > 0 || (await hasPersistedTurnActivity(ids))
@@ -152,8 +154,15 @@ export async function shutdownReplacedSession(args: {
   deleteSessionIfCanonical: (sessionKey: string, expected: AgentSession) => void
 }): Promise<void> {
   const { existing, sessionKey, executionBackend, identityRefreshSession } = args
+  const supersededGeneration =
+    executionBackend !== undefined &&
+    isRemoteExecutionGenerationAdvance(existing.runner.executionBackend, executionBackend)
   try {
-    await existing.runner.shutdown()
+    if (supersededGeneration && typeof existing.runner.detachSupersededGeneration === 'function') {
+      await existing.runner.detachSupersededGeneration(executionBackend)
+    } else {
+      await existing.runner.shutdown()
+    }
     await reapEphemeralBgCommandsSafe(sessionKey, identityRefreshSession, log)
   } catch (err) {
     if (executionBackend || existing.runner.executionBackend) {
