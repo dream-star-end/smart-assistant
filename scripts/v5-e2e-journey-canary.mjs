@@ -321,11 +321,16 @@ try {
     });
     await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded", timeout: STEP_TIMEOUT });
 
-    // 登录成功的判据 = 侧栏「新建会话」出现(composer placeholder 随 agent 名动态变化,
-    // 不可作判据 —— 实测 canary 落在已有会话时 placeholder 是「和「全能助手」对话...」)。
-    await page.getByText("新建会话", { exact: true }).first().waitFor({ state: "visible", timeout: STEP_TIMEOUT });
+    // 登录成功的判据 = 侧栏主新建按钮出现(OCV5-992 改名为「新建任务」，兼容旧版「新建会话」;
+    // composer placeholder 随 agent 名动态变化,不可作判据)。
+    const sidebarNewButton = page
+      .locator('[data-sidebar-new] button[data-product-feature="chat-basics"]')
+      .or(page.getByRole("button", { name: /^(新建任务|新建会话)$/ }))
+      .or(page.getByText(/^(新建任务|新建会话)$/))
+      .first();
+    await sidebarNewButton.waitFor({ state: "visible", timeout: STEP_TIMEOUT });
     // 旅程在全新会话里跑,不污染既有会话的历史。
-    await page.getByText("新建会话", { exact: true }).first().click();
+    await sidebarNewButton.click();
     await page.locator("textarea").first().waitFor({ state: "visible", timeout: STEP_TIMEOUT });
 
     // 走真实模型选择器固定本轮模型，不直接改 storage/API。触发器回显菜单项的权威

@@ -9667,9 +9667,12 @@ wait $!
     assert.match(source, /localStorage\.setItem\("oc_auth_hint", "1"\)/)
     const cookieAt = source.indexOf('name: "oc_rt"')
     const hintAt = source.indexOf('localStorage.setItem("oc_auth_hint", "1")')
-    const reloadAt = source.indexOf('getByText("新建会话"')
+    const reloadAt = Math.max(
+      source.indexOf('getByText("新建会话"'),
+      source.indexOf('新建任务|新建会话'),
+    )
     assert.ok(cookieAt >= 0 && hintAt > cookieAt, 'oc_auth_hint 必须在种 oc_rt 之后写入')
-    assert.ok(reloadAt > hintAt, 'oc_auth_hint 必须在断言侧栏「新建会话」之前写入')
+    assert.ok(reloadAt > hintAt, 'oc_auth_hint 必须在断言侧栏新建按钮之前写入')
     assert.equal(
       source.split('localStorage.setItem("oc_auth_hint", "1")').length - 1,
       1,
