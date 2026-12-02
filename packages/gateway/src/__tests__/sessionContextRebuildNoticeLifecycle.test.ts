@@ -14,8 +14,10 @@ const {
   closeSessionsDb,
   getMaxTurnIdx,
   hasPersistedTurnActivity,
+  insertEvent,
   reserveTurnIndex,
 } = await import('../../../storage/src/sessionsDb.js')
+const { assertFreshCc5Session } = await import('../cc5SessionBackend.js')
 const { SessionManager } = await import('../sessionManager.js')
 
 function makeConfigStub() {
@@ -119,4 +121,108 @@ test('a durable turn reservation preserves the switch notice before async FTS in
 
   assert.equal(cursor.providerTag, 'cursor')
   assert.equal(cursor._contextRebuildNotice, 'engine-switch')
+})
+
+test('zero-execution crashed start does not trap remote session in CC5_BACKEND_REQUIRES_NEW_SESSION', async () => {
+  const peer = 'zero-exec-remote-retry'
+  const key = `agent:main:webchat:dm:${peer}`
+  assert.equal(await reserveTurnIndex(key), 1)
+  assert.equal(await hasPersistedTurnActivity([key, peer]), true, 'unproven reservation stays fail-closed')
+
+  await insertEvent({
+    id: 'ev-zero-exec-crash-1',
+    type: 'turn.completed',
+    timestamp: Date.now(),
+    agentId: 'main',
+    sessionKey: key,
+    peerId: peer,
+    channel: 'webchat',
+    schemaVersion: 1,
+    payload: JSON.stringify({
+      turnIndex: 1,
+      terminalStatus: 'crashed',
+      toolCalls: 0,
+      usage: {
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        costUsd: 0,
+      },
+    }),
+  })
+
+  assert.equal(await hasPersistedTurnActivity([key, peer]), false)
+  await assert.doesNotReject(
+    assertFreshCc5Session({
+      executionBackend: {
+        kind: 'remote-driver-v4',
+        version: 4,
+        engineId: 'antigravity',
+        authorityEngine: 'antigravity',
+        driverId: 'antigravity',
+        driverVersion: '1.0.0',
+        sessionKey: key,
+        operationId: 'ed6f0801-5245-48d3-9927-9fa551567038',
+        generation: '1',
+        profileId: 'p1',
+        authEpoch: 'e1',
+      },
+      sessionIds: [key, peer],
+      hasPersistedTurnActivity,
+    }),
+  )
+
+  // Adding a second reservation without a proven zero-exec crash turns it back to fail-closed.
+  assert.equal(await reserveTurnIndex(key), 2)
+  assert.equal(await hasPersistedTurnActivity([key, peer]), true)
+})
+
+test('crashed turn with non-zero token usage still counts as persisted turn activity (fail-closed)', async () => {
+  const peer = 'nonzero-crash-remote'
+  const key = `agent:main:webchat:dm:${peer}`
+  assert.equal(await reserveTurnIndex(key), 1)
+  await insertEvent({
+    id: 'ev-nonzero-crash-1',
+    type: 'turn.completed',
+    timestamp: Date.now(),
+    agentId: 'main',
+    sessionKey: key,
+    peerId: peer,
+    channel: 'webchat',
+    schemaVersion: 1,
+    payload: JSON.stringify({
+      turnIndex: 1,
+      terminalStatus: 'crashed',
+      toolCalls: 0,
+      usage: {
+        inputTokens: 42,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        costUsd: 0,
+      },
+    }),
+  })
+  assert.equal(await hasPersistedTurnActivity([key, peer]), true)
+  await assert.rejects(
+    assertFreshCc5Session({
+      executionBackend: {
+        kind: 'remote-driver-v4',
+        version: 4,
+        engineId: 'antigravity',
+        authorityEngine: 'antigravity',
+        driverId: 'antigravity',
+        driverVersion: '1.0.0',
+        sessionKey: key,
+        operationId: 'ed6f0801-5245-48d3-9927-9fa551567038',
+        generation: '1',
+        profileId: 'p1',
+        authEpoch: 'e1',
+      },
+      sessionIds: [key, peer],
+      hasPersistedTurnActivity,
+    }),
+    /CC5_BACKEND_REQUIRES_NEW_SESSION/,
+  )
 })

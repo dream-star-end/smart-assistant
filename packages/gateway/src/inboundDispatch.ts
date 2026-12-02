@@ -206,6 +206,10 @@ export async function dispatchInbound(
     }
 
     const turnAuthority = getTurnAuthority(frame as object)
+    const earlyRejectClientMessageId =
+      typeof frame.clientMessageId === 'string' && frame.clientMessageId.trim().length > 0
+        ? frame.clientMessageId.trim()
+        : undefined
     const deliverEarlyReject = (args: {
       sessionKey: string
       userId: string
@@ -218,6 +222,7 @@ export async function dispatchInbound(
         channel: frame.channel,
         peer: frame.peer,
         traceId: turnTraceId,
+        ...(earlyRejectClientMessageId ? { clientMessageId: earlyRejectClientMessageId } : {}),
       })
       for (const f of rejectFrames) this.deliver(f, adapter)
     }

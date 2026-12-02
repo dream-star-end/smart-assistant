@@ -76,6 +76,75 @@ export async function getMaxTurnIdx(sessionIds: string[]): Promise<number> {
   return row?.m == null ? 0 : Math.floor(row.m)
 }
 
+const ZERO_EXEC_FAILED_START_STATUSES = new Set(['crashed', 'error'])
+const MAX_ZERO_EXEC_RESERVED_TURNS = 100
+
+function parseZeroExecFailedStartTurnIndex(payloadRaw: string): number | null {
+  let parsed: Record<string, unknown>
+  try {
+    const value = JSON.parse(payloadRaw) as unknown
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+    parsed = value as Record<string, unknown>
+  } catch {
+    return null
+  }
+  const turnIndex = parsed.turnIndex
+  if (typeof turnIndex !== 'number' || !Number.isSafeInteger(turnIndex) || turnIndex < 1) {
+    return null
+  }
+  if (
+    typeof parsed.terminalStatus !== 'string' ||
+    !ZERO_EXEC_FAILED_START_STATUSES.has(parsed.terminalStatus)
+  ) {
+    return null
+  }
+  const toolCalls = parsed.toolCalls ?? 0
+  if (typeof toolCalls !== 'number' || !Number.isFinite(toolCalls) || toolCalls !== 0) {
+    return null
+  }
+  const usage = parsed.usage as Record<string, unknown> | undefined
+  if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return null
+  for (const field of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreationTokens']) {
+    const val = usage[field]
+    if (typeof val !== 'number' || !Number.isFinite(val) || val !== 0) return null
+  }
+  if (
+    usage.costUsd !== undefined &&
+    (typeof usage.costUsd !== 'number' || !Number.isFinite(usage.costUsd) || usage.costUsd !== 0)
+  ) {
+    return null
+  }
+  return turnIndex
+}
+
+function areAllReservedTurnsZeroExecFailedStarts(
+  db: Awaited<ReturnType<typeof getSessionsDb>>,
+  sessionIds: string[],
+  placeholders: string,
+  reservedMax: number,
+): boolean {
+  if (reservedMax < 1 || reservedMax > MAX_ZERO_EXEC_RESERVED_TURNS) return false
+  const rows = db
+    .prepare(
+      `SELECT payload
+         FROM event_log
+        WHERE type = 'turn.completed'
+          AND (session_key IN (${placeholders}) OR peer_id IN (${placeholders}))`,
+    )
+    .all(...sessionIds, ...sessionIds) as Array<{ payload: string }>
+  if (rows.length === 0) return false
+  const provenZeroExecTurns = new Set<number>()
+  for (const row of rows) {
+    const turnIdx = parseZeroExecFailedStartTurnIndex(row.payload)
+    if (turnIdx === null) return false
+    provenZeroExecTurns.add(turnIdx)
+  }
+  for (let i = 1; i <= reservedMax; i++) {
+    if (!provenZeroExecTurns.has(i)) return false
+  }
+  return true
+}
+
 export async function hasPersistedTurnActivity(sessionIds: string[]): Promise<boolean> {
   if (sessionIds.length === 0) return false
   const db = await getSessionsDb()
@@ -94,11 +163,15 @@ export async function hasPersistedTurnActivity(sessionIds: string[]): Promise<bo
       .get(...sessionIds) as { m: number | null } | undefined
     return row?.m == null ? 0 : Math.floor(row.m)
   }
-  return (
-    maxOf('session_turn_counters', 'last_reserved_turn', 'session_id') > 0 ||
+  if (
     maxOf('sessions_fts', 'turn_idx', 'session_id') > 0 ||
     maxOf('sessions_meta', 'turn_count', 'id') > 0
-  )
+  ) {
+    return true
+  }
+  const reservedMax = maxOf('session_turn_counters', 'last_reserved_turn', 'session_id')
+  if (reservedMax <= 0) return false
+  return !areAllReservedTurnsZeroExecFailedStarts(db, sessionIds, placeholders, reservedMax)
 }
 
 export async function reserveTurnIndex(
