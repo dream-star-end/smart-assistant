@@ -2,8 +2,9 @@
  * Uses exclusively semantic CSS custom properties and color-mix() — zero raw #hex or rgba(). */
 
 .prose {
-  font-size: 15.5px;
-  line-height: 1.72;
+  font-size: 15px;
+  line-height: 1.7;
+  line-break: strict;
   color: var(--fg);
   word-break: break-word;
   text-wrap: pretty;

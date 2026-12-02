@@ -101,7 +101,7 @@ export function PhaseTimelineStrip({
           : `查看${phase.label}阶段（${phase.stepCount} 项）`;
         return (
           <Fragment key={phase.kind}>
-            {index > 0 ? <ChevronRight size={11} aria-hidden className="oc-phase-connector" /> : null}
+            {index > 0 ? <ChevronRight size={11} strokeWidth={1.65} aria-hidden className="oc-phase-connector" /> : null}
             <button
               type="button"
               data-testid={`phase-pill-${phase.kind}`}
@@ -115,12 +115,12 @@ export function PhaseTimelineStrip({
             >
               {phase.active ? (
                 <span
-                  aria-hidden
+                  aria-hidden="true"
                   data-testid={`phase-active-dot-${phase.kind}`}
-                  className="oc-phase-active-dot"
+                  className="oc-manus-orb oc-phase-active-dot"
                 />
               ) : null}
-              <Icon size={11} strokeWidth={2} aria-hidden className="oc-phase-pill-icon" />
+              <Icon size={12.5} strokeWidth={1.65} aria-hidden className="oc-phase-pill-icon" />
               <span>{phase.shortLabel}</span>
               <span className="oc-phase-pill-count">{phase.stepCount}</span>
               {duration ? <span className="oc-phase-pill-duration">{duration}</span> : null}
@@ -186,9 +186,9 @@ export function PhaseTimelineFilterBar({
             >
               {phase.active ? (
                 <span
-                  aria-hidden
+                  aria-hidden="true"
                   data-testid={`phase-active-dot-${phase.kind}`}
-                  className="oc-phase-active-dot"
+                  className="oc-manus-orb oc-phase-active-dot"
                 />
               ) : null}
               <span>{phase.shortLabel}</span>
@@ -224,7 +224,7 @@ export function PhaseGroupHeader({
   const duration = formatPhaseDuration(phase.durationMs);
   return (
     <div data-testid="phase-group-header" data-phase-kind={phase.kind} className="oc-phase-group-head">
-      <Icon size={12.5} strokeWidth={1.85} aria-hidden className="shrink-0 text-accent" />
+      <Icon size={13} strokeWidth={1.65} aria-hidden className="shrink-0 text-accent" />
       <span className="font-medium text-fg">{phase.label}</span>
       <span className="tabular-nums text-faint">· {phase.stepCount} 项</span>
       {phase.changedFileCount > 0 ? (

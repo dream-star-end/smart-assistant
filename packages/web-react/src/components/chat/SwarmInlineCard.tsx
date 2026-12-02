@@ -285,12 +285,10 @@ function SwarmInlineBoardPulse({
 }) {
   if (recentPosts.length === 0) return null;
   return (
-    <div className="oc-surface-card overflow-hidden rounded-xl">
+    <div className="overflow-hidden rounded-xl border border-border/60 bg-bg/50">
       <div className="flex items-center justify-between border-b border-border/60 px-3 py-1.5">
         <span className="flex items-center gap-1.5 text-caption font-medium text-muted">
-          <span className="oc-icon-badge oc-icon-badge-accent flex size-4 items-center justify-center rounded-xs">
-            <MessageSquare size={10} strokeWidth={1.75} />
-          </span>
+          <MessageSquare size={12} strokeWidth={1.65} className="text-faint" aria-hidden />
           实时协作讨论板
         </span>
         {clickable && snapshot.totalPosts > recentPosts.length && (
@@ -388,9 +386,13 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
         onClick={() => openWith({ focusMember: member.name })}
         disabled={!onOpenBoard}
         className={cn(
-          "oc-surface-card oc-surface-card-hover oc-stagger-in oc-hover-lift oc-spring-press flex flex-col gap-1.5 rounded-xl p-2.5 text-left transition-all duration-150",
+          "oc-stagger-in oc-spring-press flex flex-col gap-1.5 rounded-xl border bg-bg/70 p-2.5 text-left transition-[background-color,border-color,color,opacity] duration-150 hover:bg-hover",
           "outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          working ? "border-accent/35 ring-1 ring-accent/15 hover:border-accent/55" : killed && "opacity-70 hover:opacity-95",
+          working
+            ? "border-accent/40 hover:border-accent/55"
+            : killed
+              ? "border-border/50 opacity-70 hover:opacity-95"
+              : "border-border/60 hover:border-border-strong",
         )}
       >
         <div className="flex items-center gap-2">
@@ -406,13 +408,13 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
               <span className="truncate text-meta font-semibold text-fg">@{member.name}</span>
-              <span className="shrink-0 rounded bg-hover px-1 py-0 text-micro text-muted">{swarmRoleLabel(member.role)}</span>
+              <span className="shrink-0 text-micro text-faint">{swarmRoleLabel(member.role)}</span>
               {wsBadge && (
                 <span
                   title={active ? wsBadge.title : "独立工作区"}
-                  className={cn("inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0 text-micro font-medium", active ? "bg-info-soft text-info" : "bg-hover text-muted")}
+                  className="inline-flex shrink-0 items-center gap-0.5 text-micro text-muted"
                 >
-                  <GitBranch size={9} />
+                  <GitBranch size={9} aria-hidden />
                   {wsBadge.label}
                 </span>
               )}
@@ -447,21 +449,12 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
       data-swarm-id={snapshot.swarmId}
       data-active={active ? "true" : undefined}
       className={cn(
-        "oc-surface-card group relative overflow-hidden rounded-2xl transition-all duration-200",
+        "group relative overflow-hidden rounded-2xl border border-border bg-surface shadow-soft transition-[background-color,border-color,color,opacity] duration-200",
         active
           ? "oc-border-breathe"
           : "animate-in hover:border-border-strong",
       )}
     >
-      {/* Top luminous aurora hairline when swarm is actively coordinating */}
-      <div
-        aria-hidden
-        className={cn(
-          "h-[2px] w-full transition-opacity duration-300",
-          active ? "bg-grad-cta opacity-100" : "bg-border/60 opacity-40",
-        )}
-      />
-
       {/* Header bar: Row 1 gives the title full readable width; Row 2 separates stats+fold from primary CTA */}
       <div className="flex flex-col gap-2 px-3.5 py-2.5">
         <button
@@ -594,23 +587,23 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
                 className={cn(
                   "oc-btn-tactile oc-spring-press shrink-0 gap-1 rounded-lg px-2.5 text-caption font-semibold",
                   active
-                    ? "oc-btn-accent-craft oc-shimmer-sheen text-accent-fg"
+                    ? "oc-btn-accent-craft text-accent-fg"
                     : "border border-accent/25 bg-accent-soft text-accent hover:bg-accent/15",
                 )}
                 data-testid="swarm-open-board-btn"
               >
                 <AtelierIcon name="sparkles" size={13} />
                 <span>沉浸看板</span>
-                <ArrowUpRight size={12} strokeWidth={1.75} />
+                <ArrowUpRight size={12} strokeWidth={1.65} />
               </Button>
             )}
           </div>
         </div>
       </div>
 
-      {/* Expanded body: Bento Member Grid + Folded Killed Members + Live Board Pulse */}
+      {/* Expanded body: Single-layer Member Grid + Folded Killed Members + Live Board Pulse */}
       {!collapsed && (
-        <div className="oc-surface-recessed space-y-3 border-t border-border/80 px-3.5 py-3">
+        <div className="space-y-3 border-t border-border/70 px-3.5 py-3">
           {/* Member Matrix */}
           {snapshot.members.length > 0 ? (
             <div className="space-y-2">
@@ -630,7 +623,7 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
                     data-testid="swarm-killed-toggle"
                     aria-expanded={showKilled}
                     onClick={() => setShowKilled((v) => !v)}
-                    className="oc-surface-card oc-spring-press flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-caption text-muted transition-colors hover:border-border-strong hover:text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="oc-spring-press flex w-full items-center gap-2 rounded-xl border border-border/60 bg-bg/60 px-2.5 py-1.5 text-left text-caption text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <span className="flex shrink-0 items-center -space-x-1.5" aria-hidden>
                       {killedMembers.slice(0, 4).map((m) => {

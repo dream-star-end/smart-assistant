@@ -118,7 +118,7 @@ export function TurnBar({
   if (s.steps > 0) parts.push(`${s.steps} 步${s.failedSteps > 0 ? `（${s.failedSteps} 步失败）` : ""}`);
   if (fileCount > 0) parts.push(`${fileCount} 个文件`);
   return (
-    <div className="border-b border-border/60 px-4 pt-3 pb-2.5" data-testid="outputs-turn">
+    <div className="border-b border-border bg-surface px-4 pt-3 pb-2.5" data-testid="outputs-turn">
       <div className="mb-1.5 flex items-center gap-1.5 text-caption text-faint">
         <div className="oc-surface-recessed inline-flex items-center gap-0.5 rounded-full p-0.5">
           <button
@@ -128,7 +128,7 @@ export function TurnBar({
             onClick={onPrev}
             className="oc-btn-tactile inline-flex size-5 items-center justify-center rounded-full outline-none transition-colors hover:bg-surface hover:text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30 [@media(hover:none)]:size-11"
           >
-            <ChevronLeft size={13} />
+            <ChevronLeft size={13} strokeWidth={1.65} />
           </button>
           <span className="px-1.5 font-medium tabular-nums text-muted" data-testid="outputs-turn-counter">
             第 {index + 1} / {total} 轮
@@ -140,13 +140,13 @@ export function TurnBar({
             onClick={onNext}
             className="oc-btn-tactile inline-flex size-5 items-center justify-center rounded-full outline-none transition-colors hover:bg-surface hover:text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30 [@media(hover:none)]:size-11"
           >
-            <ChevronRight size={13} />
+            <ChevronRight size={13} strokeWidth={1.65} />
           </button>
         </div>
         <span className="flex-1" />
         {s.status === "running" ? (
-          <span className="oc-badge-craft inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-2.5 py-0.5 font-medium text-accent">
-            <Spinner size={11} />
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 py-0.5 font-medium text-muted">
+            <span className="oc-manus-orb" aria-hidden="true" />
             进行中
           </span>
         ) : s.status === "error" ? (
@@ -398,7 +398,7 @@ function FileHero({
           onClose={() => setQuickAnnotateOpen(false)}
         />
       )}
-      <footer className="flex items-center gap-2 border-t border-border/70 bg-hover/15 px-4 py-2 text-caption text-faint">
+      <footer className="flex items-center gap-2 border-t border-border bg-bg/45 px-4 py-2 text-caption text-faint">
         <span className="min-w-0 flex-1 truncate" data-testid="outputs-hero-origin">
           {view === "changes"
             ? `${change?.entries.length ?? 0} 次改动`
@@ -413,9 +413,9 @@ function FileHero({
             type="button"
             data-testid="hero-quick-annotate"
             onClick={() => setQuickAnnotateOpen((v) => !v)}
-            className="oc-btn-tactile inline-flex min-h-7 items-center gap-1 rounded-md px-2 text-caption font-medium text-accent outline-none transition-colors hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+            className="oc-btn-tactile inline-flex min-h-7 items-center gap-1 rounded-lg px-2.5 text-caption font-medium text-accent outline-none transition-colors hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
           >
-            <MessageSquarePlus size={12} aria-hidden />
+            <MessageSquarePlus size={12} strokeWidth={1.65} aria-hidden />
             批注修改
           </button>
         )}
@@ -481,7 +481,7 @@ function MediaHero({
           onClose={() => setAnnotateOpen(false)}
         />
       )}
-      <footer className="flex items-center gap-2 border-t border-border/70 bg-hover/15 px-4 py-2 text-caption text-faint">
+      <footer className="flex items-center gap-2 border-t border-border bg-bg/45 px-4 py-2 text-caption text-faint">
         <span className="min-w-0 flex-1 truncate font-medium text-fg" data-testid="outputs-hero-name" title={media.src}>
           {media.name}
         </span>
@@ -489,9 +489,9 @@ function MediaHero({
           type="button"
           data-testid="hero-quick-annotate"
           onClick={() => setAnnotateOpen((v) => !v)}
-          className="oc-btn-tactile inline-flex min-h-7 items-center gap-1 rounded-md px-2 text-caption font-medium text-accent outline-none transition-colors hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+          className="oc-btn-tactile inline-flex min-h-7 items-center gap-1 rounded-lg px-2.5 text-caption font-medium text-accent outline-none transition-colors hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
         >
-          <MessageSquarePlus size={12} aria-hidden />
+          <MessageSquarePlus size={12} strokeWidth={1.65} aria-hidden />
           批注修改
         </button>
         <CopyIconButton getText={() => media.src} label="复制路径" doneText="已复制路径" />
@@ -511,8 +511,8 @@ function Thumb({ media, active, onPick }: { media: OutputMedia; active: boolean;
       aria-pressed={active}
       data-testid="outputs-media"
       className={cn(
-        "relative aspect-square overflow-hidden rounded-lg border bg-hover outline-none transition focus-visible:ring-2 focus-visible:ring-ring",
-        active ? "border-accent ring-2 ring-accent/25" : "border-border/70 hover:border-border-strong",
+        "relative aspect-square overflow-hidden rounded-xl border bg-surface outline-none transition-[border-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring",
+        active ? "border-accent ring-2 ring-accent/25" : "border-border hover:border-border-strong",
       )}
     >
       {url ? (
@@ -581,7 +581,7 @@ function DeliverableSummaryStrip({
           data-testid="outputs-filter-all"
           onClick={() => onSelectCategory("all")}
           className={cn(
-            "oc-btn-tactile inline-flex h-7 shrink-0 items-center gap-1 rounded-sm px-2.5 text-caption font-medium whitespace-nowrap outline-none transition-all focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
+            "oc-btn-tactile inline-flex h-7 shrink-0 items-center gap-1 rounded-sm px-2.5 text-caption font-medium whitespace-nowrap outline-none transition-[background-color,border-color,color,opacity] focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
             activeCategory === "all"
               ? "oc-segmented-thumb text-accent"
               : "text-muted hover:text-fg",
@@ -600,7 +600,7 @@ function DeliverableSummaryStrip({
               data-testid={`outputs-filter-${c.category}`}
               onClick={() => onSelectCategory(active ? "all" : c.category)}
               className={cn(
-                "oc-btn-tactile inline-flex h-7 shrink-0 items-center gap-1 rounded-sm px-2.5 text-caption font-medium whitespace-nowrap outline-none transition-all focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
+                "oc-btn-tactile inline-flex h-7 shrink-0 items-center gap-1 rounded-sm px-2.5 text-caption font-medium whitespace-nowrap outline-none transition-[background-color,border-color,color,opacity] focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
                 active
                   ? "oc-segmented-thumb text-accent"
                   : "text-muted hover:text-fg",
@@ -707,8 +707,8 @@ function DirectoryOverview({
 
       <div className="space-y-5 pb-6">
         {includeFilesAndMedia && filteredFiles.length > 0 && (
-          <section data-testid="outputs-files">
-            <ul className="divide-y divide-border/55 border-b border-border/60">
+          <section data-testid="outputs-files" className="px-4 pt-3">
+            <ul className="divide-y divide-border/60 overflow-hidden rounded-2xl border border-border bg-surface">
               {filteredFiles.map((f) => {
                 const active = hero?.type === "file" && hero.path === f.path;
                 const meta = classifyDeliverable(f.path);
@@ -745,10 +745,14 @@ function DirectoryOverview({
                         ) : (
                           <span className="wb-type-pill">{meta.shortBadge}</span>
                         )}
+                        <span className="hidden rounded-lg border border-border bg-surface px-2 py-0.5 text-caption font-medium text-muted transition-colors group-hover:border-border-strong group-hover:text-fg sm:inline-flex">
+                          查看
+                        </span>
                         <ChevronRight
                           size={14}
+                          strokeWidth={1.65}
                           aria-hidden
-                          className="text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-muted"
+                          className="text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-muted sm:hidden"
                         />
                       </span>
                     </button>
@@ -779,20 +783,22 @@ function DirectoryOverview({
         {links.length > 0 && (
           <div className="pt-3">
             <Section icon={MonitorPlay} title="本机预览" count={links.length} testId="outputs-links">
-              <ul className="divide-y divide-border/55 overflow-hidden rounded-lg border border-border/70">
+              <ul className="divide-y divide-border/60 overflow-hidden rounded-2xl border border-border bg-surface">
                 {links.map((l) => (
                   <li key={l.url}>
                     {/* 普通链接:App 的全局点击监听会把容器回环地址交给「容器预览」打开。 */}
                     <a
                       href={l.url}
-                      className="group flex w-full min-w-0 items-center gap-3 px-3 py-2.5 text-left outline-none transition-colors hover:bg-hover/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                      className="group flex w-full min-w-0 items-center gap-3 px-3.5 py-2.5 text-left outline-none transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [@media(hover:none)]:min-h-11"
                       data-testid="outputs-link"
                     >
-                      <span className="oc-icon-badge-accent flex size-7 shrink-0 items-center justify-center rounded-md">
-                        <MonitorPlay size={14} strokeWidth={1.75} />
+                      <span className="oc-icon-badge-accent flex size-7 shrink-0 items-center justify-center rounded-lg">
+                        <MonitorPlay size={14} strokeWidth={1.65} />
                       </span>
                       <span className="min-w-0 flex-1 truncate font-mono text-meta font-medium text-fg">{l.label}</span>
-                      <span className="shrink-0 text-caption font-medium text-accent">打开预览</span>
+                      <span className="shrink-0 rounded-lg bg-primary px-2.5 py-1 text-caption font-medium text-primary-fg transition-opacity group-hover:opacity-90">
+                        打开预览
+                      </span>
                     </a>
                   </li>
                 ))}
@@ -804,7 +810,7 @@ function DirectoryOverview({
         {sources.length > 0 && (
           <div className="pt-3">
             <Section icon={Globe} title="参考来源" count={sources.length} testId="outputs-sources">
-              <ul className="divide-y divide-border/55 overflow-hidden rounded-lg border border-border/70 p-0.5">
+              <ul className="divide-y divide-border/60 overflow-hidden rounded-2xl border border-border bg-surface p-1">
                 {shownSources.map((s) => (
                   <li key={s.url} data-container-preview-ignore="">
                     <a href={s.url} target="_blank" rel="noopener noreferrer" className={quietRow} data-testid="outputs-source" title={s.url}>

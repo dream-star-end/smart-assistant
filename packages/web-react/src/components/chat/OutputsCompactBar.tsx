@@ -71,7 +71,7 @@ export function OutputsCompactBar({
 
   return (
     <div
-      className="oc-surface-glass flex min-h-10 shrink-0 items-center gap-1.5 border-b border-border/75 px-2.5 py-1 text-caption text-muted"
+      className="flex min-h-10 shrink-0 items-center gap-1.5 border-b border-border bg-surface px-3 py-1.5 text-caption text-muted"
       data-testid="outputs-compact-strip"
     >
       {showBack ? (
@@ -80,9 +80,9 @@ export function OutputsCompactBar({
           onClick={onBackToList}
           aria-label="返回文件列表"
           data-testid="outputs-back-to-list"
-          className="oc-btn-tactile inline-flex min-h-7 shrink-0 items-center gap-1 rounded-md px-2 py-1 text-caption font-medium text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+          className="oc-btn-tactile inline-flex min-h-7 shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-caption font-medium text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
         >
-          <ArrowLeft size={13} aria-hidden />
+          <ArrowLeft size={13} strokeWidth={1.65} aria-hidden />
           <span>文件列表</span>
           <span className="tabular-nums text-faint">({deliverableCount})</span>
         </button>
@@ -95,7 +95,7 @@ export function OutputsCompactBar({
             onClick={onPrevTurn}
             className="oc-btn-tactile inline-flex size-5 items-center justify-center rounded-xs text-muted outline-none hover:bg-surface hover:text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30 [@media(hover:none)]:size-11"
           >
-            <ChevronLeft size={12} />
+            <ChevronLeft size={12} strokeWidth={1.65} />
           </button>
           <span className="px-1.5 font-medium tabular-nums text-fg" data-testid="outputs-turn-counter">
             第 {turnIndex + 1}/{turnTotal} 轮
@@ -107,7 +107,7 @@ export function OutputsCompactBar({
             onClick={onNextTurn}
             className="oc-btn-tactile inline-flex size-5 items-center justify-center rounded-xs text-muted outline-none hover:bg-surface hover:text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30 [@media(hover:none)]:size-11"
           >
-            <ChevronRight size={12} />
+            <ChevronRight size={12} strokeWidth={1.65} />
           </button>
         </div>
       ) : null}
@@ -137,7 +137,7 @@ export function OutputsCompactBar({
             }}
             className="oc-btn-tactile inline-flex size-6 items-center justify-center rounded-xs text-muted outline-none hover:bg-surface hover:text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30 [@media(hover:none)]:size-11"
           >
-            <ChevronLeft size={13} />
+            <ChevronLeft size={13} strokeWidth={1.65} />
           </button>
           <button
             type="button"
@@ -150,7 +150,7 @@ export function OutputsCompactBar({
             }}
             className="oc-btn-tactile inline-flex size-6 items-center justify-center rounded-xs text-muted outline-none hover:bg-surface hover:text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30 [@media(hover:none)]:size-11"
           >
-            <ChevronRight size={13} />
+            <ChevronRight size={13} strokeWidth={1.65} />
           </button>
         </div>
       )}
@@ -169,11 +169,11 @@ export function OutputsCompactBar({
                 title={opt.label}
                 onClick={() => onChangeView(opt.value)}
                 className={cn(
-                  "oc-btn-tactile inline-flex size-6 items-center justify-center rounded-xs outline-none transition-all focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11",
+                  "oc-btn-tactile inline-flex size-6 items-center justify-center rounded-xs outline-none transition-[background-color,border-color,color,opacity] focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11",
                   active ? "oc-segmented-thumb text-accent" : "text-muted hover:text-fg",
                 )}
               >
-                <Icon size={13} aria-hidden />
+                <Icon size={13} strokeWidth={1.65} aria-hidden />
               </button>
             );
           })}

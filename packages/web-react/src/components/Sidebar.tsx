@@ -130,9 +130,9 @@ const EMPTY_HINT_CTA_HEIGHT = 108;
 /** 零会话零项目的引导空态（图标 + 标题 + 两行说明 + 两个按钮，S-13）。 */
 const EMPTY_ALL_HEIGHT = 200;
 const NAV_ITEM_BASE =
-  "oc-spring-press oc-icon-nudge group relative flex h-8 items-center gap-2.5 rounded-sm px-2.5 text-left text-section outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-11 [@media(hover:none)]:min-h-11";
+  "oc-spring-press oc-icon-nudge group relative flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-left text-section outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-11 [@media(hover:none)]:min-h-11";
 const NAV_ITEM_ACTIVE = "bg-sidebar-active font-medium text-fg shadow-sidebar-active";
-const NAV_ITEM_IDLE = "text-muted hover:bg-hover/80 hover:text-fg";
+const NAV_ITEM_IDLE = "text-muted hover:bg-hover/75 hover:text-fg";
 
 function readArchivedExpanded(userId: string | undefined): boolean {
   if (!userId) return false;
@@ -730,12 +730,12 @@ export const Sidebar = memo(function Sidebar({
       aria-label={hasAccountMenu ? "账号菜单" : undefined}
       onPointerEnter={warmAccountMenu}
       onFocus={warmAccountMenu}
-      className="oc-btn-tactile oc-spring-press group flex min-w-0 flex-1 items-center gap-2 rounded-sm py-1.5 pl-1.5 pr-2 text-left outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring enabled:hover:bg-hover/80 data-[state=open]:bg-sidebar-active data-[state=open]:shadow-sidebar-active [@media(hover:none)]:min-h-11"
+      className="oc-btn-tactile oc-spring-press group flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-1.5 pl-1.5 pr-2 text-left outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring enabled:hover:bg-hover/75 data-[state=open]:bg-sidebar-active data-[state=open]:shadow-sidebar-active [@media(hover:none)]:min-h-11"
     >
       <Avatar
         size="sm"
-        tone="neutral"
-        className="oc-avatar-ring bg-accent-soft text-meta font-semibold text-accent ring-1 ring-inset ring-accent/20"
+        tone="ink"
+        className="text-meta font-semibold"
       >
         {displayName.slice(0, 1).toUpperCase()}
       </Avatar>
@@ -760,7 +760,7 @@ export const Sidebar = memo(function Sidebar({
         // 触屏两侧各有 44px 图标钮，省掉这枚纯装饰箭头把宽度还给余额。
         <ChevronsUpDown
           size={14}
-          strokeWidth={1.75}
+          strokeWidth={1.65}
           aria-hidden
           className="shrink-0 text-faint transition-colors group-hover:text-muted [@media(hover:none)]:hidden"
         />
@@ -774,7 +774,7 @@ export const Sidebar = memo(function Sidebar({
       return (
         <h2
           className={cn(
-            "m-0 flex h-full items-center pl-2.5 pr-1 text-caption font-semibold tracking-[0.06em] text-faint",
+            "m-0 flex h-full items-center pl-2.5 pr-1 text-caption font-medium text-faint",
             // 桌面 32px 行：文字压在下部、贴近其所属分组；触屏带按钮的标题行升到 44px（拍平层同步加高），
             // 文字与 44px 按钮垂直居中对齐（S-04）。
             !(withAction && coarse) && "pt-2.5",
@@ -788,10 +788,10 @@ export const Sidebar = memo(function Sidebar({
               variant="muted"
               size="xs"
               shape="square"
-              className="oc-btn-tactile ml-auto rounded-xs"
+              className="oc-btn-tactile ml-auto rounded-md"
               onClick={onCreateProject}
             >
-              <Plus size={14} strokeWidth={1.75} />
+              <Plus size={14} strokeWidth={1.65} />
             </IconButton>
           )}
           {withAction && onOpenProjectArchive && (
@@ -801,10 +801,10 @@ export const Sidebar = memo(function Sidebar({
               variant="muted"
               size="xs"
               shape="square"
-              className="oc-btn-tactile rounded-xs"
+              className="oc-btn-tactile rounded-md"
               onClick={onOpenProjectArchive}
             >
-              <Archive size={14} strokeWidth={1.75} />
+              <Archive size={14} strokeWidth={1.65} />
             </IconButton>
           )}
         </h2>
@@ -872,10 +872,10 @@ export const Sidebar = memo(function Sidebar({
           <button
             type="button"
             onClick={() => onOpenProject?.(item.projectId)}
-            className="flex h-full w-full items-center gap-1 rounded-sm pl-7 text-left text-caption text-faint outline-none transition-colors hover:bg-hover/80 hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex h-full w-full items-center gap-1 rounded-lg pl-7 text-left text-caption text-faint outline-none transition-colors hover:bg-hover/75 hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
           >
             查看全部 {item.count} 条
-            <ChevronRight size={12} aria-hidden />
+            <ChevronRight size={12} strokeWidth={1.65} aria-hidden />
           </button>
         </div>
       );
@@ -985,7 +985,7 @@ export const Sidebar = memo(function Sidebar({
             onMarkRead?.(hit.sessionId);
             onSelect(hit.sessionId);
           }}
-          className="flex h-full w-full min-w-0 flex-col justify-center gap-0.5 rounded-sm px-2.5 text-left text-section text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex h-full w-full min-w-0 flex-col justify-center gap-0.5 rounded-lg px-2.5 text-left text-section text-muted outline-none transition-colors hover:bg-hover/75 hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
         >
           {/* 未读只用点表示，不加粗（UI-SPEC §4.3）。 */}
           <span className="flex min-w-0 items-center gap-1.5">
@@ -1016,14 +1016,15 @@ export const Sidebar = memo(function Sidebar({
             }
           }}
           // 与项目行同一骨架（16px 图标列 / 名称 / 旋转箭头 / 计数），整行取 faint：归档是次要入口。
-          className="mt-1 flex h-[calc(100%-0.25rem)] w-full items-center gap-2.5 rounded-sm px-2.5 text-left text-section text-faint outline-none transition-colors duration-150 hover:bg-hover/80 hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:mt-0 [@media(hover:none)]:h-full"
+          className="mt-1 flex h-[calc(100%-0.25rem)] w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-section text-faint outline-none transition-colors duration-150 hover:bg-hover/75 hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:mt-0 [@media(hover:none)]:h-full"
         >
           <span className="flex size-4 shrink-0 items-center justify-center">
-            <Archive size={14} strokeWidth={1.75} aria-hidden />
+            <Archive size={14} strokeWidth={1.65} aria-hidden />
           </span>
           <span className="min-w-0 truncate">已归档</span>
           <ChevronRight
             size={12}
+            strokeWidth={1.65}
             aria-hidden
             className={cn(
               "shrink-0 transition-transform duration-200 ease-standard",
@@ -1070,14 +1071,14 @@ export const Sidebar = memo(function Sidebar({
         />
       )}
       <div
-        className="flex shrink-0 flex-col border-b border-border/60 px-2 pb-2 sidebar-head-safe-t"
+        className="flex shrink-0 flex-col border-b border-border/60 px-2.5 pb-2.5 sidebar-head-safe-t"
         data-product-entry-scope="sidebar-primary"
       >
-        <div className="mb-2 flex h-8 items-center justify-between pl-1.5 pr-0.5">
+        <div className="mb-2.5 flex h-9 items-center justify-between pl-1.5 pr-0.5">
           <div className="flex min-w-0 items-center gap-2.5">
             <BrandMark
               className="size-[26px]"
-              rounded="rounded-sm"
+              rounded="rounded-md"
               fontSize="text-section"
               flat
             />
@@ -1094,17 +1095,17 @@ export const Sidebar = memo(function Sidebar({
               variant="muted"
               size="sm"
               shape="square"
-              className="oc-btn-tactile rounded-sm"
+              className="oc-btn-tactile rounded-lg"
             >
-              <PanelLeftClose size={16} strokeWidth={1.75} />
+              <PanelLeftClose size={16} strokeWidth={1.65} />
             </IconButton>
           )}
         </div>
 
-        {/* 主操作：干练克制的 Codex/Linear 比例，去厚重白砖阴影；有智能体选择时右侧细线切出下拉。 */}
+        {/* 主操作：通透轻盈白卡入口，去厚重白砖阴影；有智能体选择时右侧细线切出下拉。 */}
         <div
           data-sidebar-new
-          className="group/new oc-btn-tactile mb-2 flex h-9 w-full items-stretch rounded-sm border border-border/80 bg-surface text-section transition-colors duration-150 ease-standard hover:border-border-strong [@media(hover:none)]:h-[46px] max-sm:h-[46px]"
+          className="group/new oc-btn-tactile mb-2 flex h-9 w-full items-stretch rounded-lg border border-border/75 bg-surface text-section transition-colors duration-150 ease-standard hover:border-border-strong [@media(hover:none)]:h-[46px] max-sm:h-[46px]"
         >
           <button
             type="button"
@@ -1112,13 +1113,13 @@ export const Sidebar = memo(function Sidebar({
             onClick={onNew}
             className={cn(
               "oc-icon-nudge flex min-w-0 flex-1 items-center gap-2.5 px-2.5 text-left font-medium text-fg outline-none transition-colors duration-150 hover:bg-hover/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-              onNewWithAgent ? "rounded-l-sm" : "rounded-sm",
+              onNewWithAgent ? "rounded-l-lg" : "rounded-lg",
             )}
           >
             <AtelierIcon
               name="newChat"
               size={16}
-              className="shrink-0 text-accent"
+              className="shrink-0 text-fg"
             />
             <span className="truncate">新建会话</span>
           </button>
@@ -1131,19 +1132,19 @@ export const Sidebar = memo(function Sidebar({
                 aria-label="选择智能体后新建"
                 title="选择智能体后新建"
                 onClick={onNewWithAgent}
-                className="flex w-8 shrink-0 items-center justify-center rounded-r-sm text-faint outline-none transition-colors duration-150 hover:bg-hover/60 hover:text-fg focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [@media(hover:none)]:w-11 max-sm:w-11"
+                className="flex w-8 shrink-0 items-center justify-center rounded-r-lg text-faint outline-none transition-colors duration-150 hover:bg-hover/60 hover:text-fg focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [@media(hover:none)]:w-11 max-sm:w-11"
               >
-                <ChevronDown size={14} strokeWidth={1.75} />
+                <ChevronDown size={14} strokeWidth={1.65} />
               </button>
             </>
           )}
         </div>
 
         {/* 搜索条：轻柔微凹槽，图标与快捷键轻盈协调；使用 div 容器避免点右侧清除/命令面板/多选按钮时误触关联聚焦弹起软键盘。 */}
-        <div className="group/search flex h-8 min-w-0 items-center gap-2.5 rounded-sm border border-transparent bg-hover/65 pl-2.5 pr-1 text-muted transition-colors duration-150 hover:border-border/70 focus-within:border-border-strong focus-within:bg-sidebar-active focus-within:shadow-sidebar-active [@media(hover:none)]:min-h-11">
+        <div className="group/search flex h-9 min-w-0 items-center gap-2.5 rounded-lg border border-transparent bg-hover/65 pl-2.5 pr-1 text-muted transition-colors duration-150 hover:border-border/60 focus-within:border-border-strong focus-within:bg-surface [@media(hover:none)]:min-h-11">
           <Search
             size={15}
-            strokeWidth={1.75}
+            strokeWidth={1.65}
             aria-hidden
             className="size-4 shrink-0 text-faint transition-colors group-focus-within/search:text-fg"
           />
@@ -1175,7 +1176,7 @@ export const Sidebar = memo(function Sidebar({
               shape="round"
               onClick={() => setQ("")}
             >
-              <X size={13} strokeWidth={1.75} />
+              <X size={13} strokeWidth={1.65} />
             </IconButton>
           )}
           {onOpenPalette && !q && (
@@ -1189,10 +1190,10 @@ export const Sidebar = memo(function Sidebar({
                 e.preventDefault();
                 onOpenPalette();
               }}
-              className="oc-btn-tactile flex h-6 shrink-0 items-center justify-center rounded-xs px-0.5 text-faint outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11 [@media(hover:none)]:px-0"
+              className="oc-btn-tactile flex h-6 shrink-0 items-center justify-center rounded-md px-0.5 text-faint outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11 [@media(hover:none)]:px-0"
             >
               <kbd className="oc-kbd [@media(hover:none)]:hidden">{paletteKeyLabel()}</kbd>
-              <Command size={15} strokeWidth={1.75} aria-hidden className="hidden [@media(hover:none)]:block" />
+              <Command size={15} strokeWidth={1.65} aria-hidden className="hidden [@media(hover:none)]:block" />
             </button>
           )}
           {onBatch && !multiSelect && (
@@ -1204,17 +1205,17 @@ export const Sidebar = memo(function Sidebar({
               variant="muted"
               size="xs"
               shape="square"
-              className="oc-btn-tactile rounded-xs"
+              className="oc-btn-tactile rounded-md"
               onClick={() => setMultiSelect(true)}
             >
-              <ListChecks size={15} strokeWidth={1.75} />
+              <ListChecks size={15} strokeWidth={1.65} />
             </IconButton>
           )}
         </div>
         {searching && scopeFilterForSearch !== undefined && (
           <div
             data-testid="sidebar-search-scope"
-            className="mt-1.5 flex min-w-0 items-center gap-1 rounded-sm bg-accent-soft py-0.5 pl-2.5 pr-1 text-caption font-medium text-accent ring-1 ring-inset ring-accent/20"
+            className="mt-1.5 flex min-w-0 items-center gap-1 rounded-lg bg-accent-soft py-0.5 pl-2.5 pr-1 text-caption font-medium text-accent ring-1 ring-inset ring-accent/20"
           >
             <span className="min-w-0 flex-1 truncate">
               仅在「
@@ -1232,13 +1233,13 @@ export const Sidebar = memo(function Sidebar({
               shape="round"
               onClick={() => setIgnoreScopeForSearch(true)}
             >
-              <X size={12} strokeWidth={1.75} />
+              <X size={12} strokeWidth={1.65} />
             </IconButton>
           </div>
         )}
 
         {(onOpenBoard || onOpenSites || onOpenManage || onOpenMarketplace) && (
-          <div className="mt-1.5 flex flex-col gap-0.5">
+          <div className="mt-2 flex flex-col gap-0.5">
             {onOpenBoard && (
               <button
                 type="button"
@@ -1251,7 +1252,7 @@ export const Sidebar = memo(function Sidebar({
                 <AtelierIcon
                   name="tasks"
                   size={16}
-                  className={cn("shrink-0 transition-colors", boardActive ? "text-accent" : "text-faint group-hover:text-fg")}
+                  className={cn("shrink-0 transition-colors", boardActive ? "text-fg" : "text-faint group-hover:text-fg")}
                 />
                 任务
               </button>
@@ -1268,7 +1269,7 @@ export const Sidebar = memo(function Sidebar({
                 <AtelierIcon
                   name="sites"
                   size={16}
-                  className={cn("shrink-0 transition-colors", sitesActive ? "text-accent" : "text-faint group-hover:text-fg")}
+                  className={cn("shrink-0 transition-colors", sitesActive ? "text-fg" : "text-faint group-hover:text-fg")}
                 />
                 站点
               </button>
@@ -1284,7 +1285,7 @@ export const Sidebar = memo(function Sidebar({
               >
                 <LayoutGrid
                   size={16}
-                  strokeWidth={1.75}
+                  strokeWidth={1.65}
                   aria-hidden
                   className="shrink-0 text-faint transition-colors group-hover:text-fg"
                 />
@@ -1301,7 +1302,7 @@ export const Sidebar = memo(function Sidebar({
               >
                 <Store
                   size={16}
-                  strokeWidth={1.75}
+                  strokeWidth={1.65}
                   aria-hidden
                   className="shrink-0 text-faint transition-colors group-hover:text-fg"
                 />
@@ -1375,7 +1376,7 @@ export const Sidebar = memo(function Sidebar({
       ) : null}
 
       {/* 底栏：克制发丝边界，账号胶囊 + 全局站内信铃铛光学对齐。 */}
-      <div className="shrink-0 border-t border-border/60 px-2 pt-1.5 sidebar-foot-safe-b">
+      <div className="shrink-0 border-t border-border/60 px-2.5 pt-2 sidebar-foot-safe-b">
         <div className="flex items-center gap-0.5" data-product-entry-scope="sidebar-account">
           {hasAccountMenu ? (
             <DropdownMenu
@@ -1429,9 +1430,9 @@ export const Sidebar = memo(function Sidebar({
                 onClick={onOpenInbox}
                 aria-label={hasUnreadInbox ? `站内信（${unreadCount} 条未读）` : "站内信"}
                 title={hasUnreadInbox ? `站内信（${unreadCount} 条未读）` : "站内信"}
-                className="oc-btn-tactile oc-spring-press rounded-sm hover:text-fg"
+                className="oc-btn-tactile oc-spring-press rounded-lg hover:text-fg"
               >
-                <Bell size={16} strokeWidth={1.75} />
+                <Bell size={16} strokeWidth={1.65} />
               </IconButton>
               {hasUnreadInbox && (
                 <StatusPill

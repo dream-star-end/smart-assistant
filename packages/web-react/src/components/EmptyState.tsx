@@ -1,17 +1,33 @@
-import { ArrowLeftRight, ArrowUpRight, Target } from "lucide-react";
+import {
+  ArrowLeftRight,
+  ArrowUpRight,
+  Compass,
+  FileText,
+  Globe,
+  Layers,
+  Sparkles,
+  Target,
+  type LucideIcon,
+} from "lucide-react";
 import type { Agent } from "../lib/agents";
 import type { User } from "../lib/types";
 import { AgentAvatar } from "./AgentAvatar";
 import { Button } from "./ui";
-import { AtelierIcon, type AtelierIconName } from "./ui/AtelierIcons";
 
 const FALLBACK_STARTERS = [
   "帮我把下面这段内容整理成要点",
   "用一句话说明你能帮我做什么",
 ];
 
-/** 起步卡单色图标序列（均 aria-hidden，不影响按钮可访问名；告别彩虹色块与模板眉标）。 */
-const STARTER_ICONS: readonly AtelierIconName[] = ["sparkles", "newChat", "skills", "tasks"];
+/** 起步卡轻量语义线框图标与色调序列（色调由 styles.css 的 .oc-starter-tone-0..4 统一提供，图标均 aria-hidden）。 */
+const STARTER_ICONS: readonly LucideIcon[] = [Globe, FileText, Compass, Sparkles, Layers];
+const STARTER_TONES = [
+  "oc-starter-tone-0",
+  "oc-starter-tone-1",
+  "oc-starter-tone-2",
+  "oc-starter-tone-3",
+  "oc-starter-tone-4",
+] as const;
 
 /** 按本地时间问候;凌晨单独一档,不在 3 点说「早上好」。 */
 export function greetingFor(date: Date): string {
@@ -53,11 +69,19 @@ export function EmptyState({
   const name = userName?.trim();
   const title = name ? `${greetingFor(now ?? new Date())}，${name}` : agent.name;
   const starters = agent.starters?.length ? agent.starters : FALLBACK_STARTERS;
+  const gridColsClass =
+    starters.length >= 5
+      ? "max-w-4xl sm:grid-cols-2 md:grid-cols-5"
+      : starters.length === 4
+        ? "max-w-4xl sm:grid-cols-2 md:grid-cols-4"
+        : starters.length === 3
+          ? "max-w-3xl sm:grid-cols-2 md:grid-cols-3"
+          : "max-w-xl sm:grid-cols-2";
   return (
-    <div className="relative flex min-h-full flex-col items-center justify-center overflow-hidden px-4 py-10 text-center animate-fade sm:py-14">
-      <div className="relative flex w-full max-w-3xl flex-col items-center">
-        {/* 当前智能体身份 + 切换入口：克制哑光单层胶囊，无漂浮与光晕噪音。 */}
-        <div className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface py-1 pl-1.5 pr-1 shadow-soft">
+    <div className="relative flex min-h-full flex-col items-center justify-center overflow-hidden px-4 py-10 text-center animate-fade sm:py-16">
+      <div className="relative flex w-full max-w-4xl flex-col items-center">
+        {/* 当前智能体身份 + 切换入口：轻柔纯白细边胶囊，零沉重感与光晕噪音。 */}
+        <div className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface py-1 pl-1.5 pr-1">
           <AgentAvatar agent={agent} className="size-6 rounded-full" iconSize={13} />
           <span className="max-w-[40vw] truncate pl-1 text-body font-medium tracking-tight text-fg">
             {agent.name}
@@ -70,13 +94,13 @@ export function EmptyState({
             onClick={onChangeAgent}
             className="oc-btn-tactile h-7 gap-1 px-2.5 text-caption font-medium text-muted hover:bg-hover hover:text-fg [@media(hover:none)]:h-11 [@media(hover:none)]:min-h-11"
           >
-            <ArrowLeftRight size={12} strokeWidth={1.75} aria-hidden="true" />
+            <ArrowLeftRight size={12} strokeWidth={1.65} aria-hidden="true" />
             换一个智能体
           </Button>
         </div>
         {/* h2 而非 h1:文档唯一的 h1 是 App 里给读屏定位的 sr-only 会话标题,欢迎页标题在
             语义上从属于当前会话;两个并列 h1 会稀释"我在哪个会话"的定位(shell 审计 S-10)。 */}
-        <h2 className="oc-home-title mt-6 max-w-2xl text-balance text-2xl font-semibold leading-[1.2] tracking-[-0.03em] text-fg sm:text-3xl">
+        <h2 className="oc-home-title mt-7 max-w-2xl text-balance text-3xl font-normal leading-snug tracking-tight text-fg sm:text-4xl">
           {title}
         </h2>
         {/* text-balance:两行均分,不再留一个孤零零的「行。」挂在第二行。 */}
@@ -84,14 +108,11 @@ export function EmptyState({
           {name ? `今天想让${agent.name}帮你完成什么？` : agent.description}
         </p>
 
-        {/* 恰好 3 条时桌面一排三张,不在 2 列网格里留一个空洞。 */}
-        <div
-          className={`mt-8 grid w-full grid-cols-1 gap-2.5 sm:grid-cols-2 ${
-            starters.length === 3 ? "max-w-3xl md:grid-cols-3" : "max-w-2xl"
-          }`}
-        >
+        {/* Manus 2.0 通透纯白圆角方卡网格：左上角轻彩 20px 线框图标 + 下方简洁文案。 */}
+        <div className={`mt-9 grid w-full grid-cols-1 gap-3 ${gridColsClass}`}>
           {starters.map((s, i) => {
-            const iconName = STARTER_ICONS[i % STARTER_ICONS.length];
+            const Icon = STARTER_ICONS[i % STARTER_ICONS.length];
+            const toneClass = STARTER_TONES[i % STARTER_TONES.length];
             return (
               <button
                 key={s}
@@ -99,25 +120,24 @@ export function EmptyState({
                 onClick={() => onPrefill(s)}
                 // 手机竖屏放不下 4 张卡(占满整屏视口):前 2 张足以下手,其余 md 起恢复。
                 // 图标与箭头均 aria-hidden，保证按钮可访问名精确等于 starter 文本。
-                className={`oc-btn-tactile group flex min-h-11 items-start justify-between gap-3 rounded-lg border border-border bg-surface px-4 py-3.5 text-left outline-none transition-colors duration-150 hover:border-border-strong hover:bg-hover/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg${
+                className={`oc-manus-starter-card group flex min-h-[104px] flex-col justify-between gap-4 rounded-2xl p-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg${
                   i >= 2 ? " hidden md:flex" : ""
                 }`}
               >
-                <span
-                  aria-hidden="true"
-                  className="mt-0.5 flex size-5 shrink-0 items-center justify-center text-faint transition-colors duration-150 group-hover:text-accent"
-                >
-                  <AtelierIcon name={iconName} size={15} />
+                <span className="flex w-full items-center justify-between" aria-hidden="true">
+                  <span className={`flex size-6 shrink-0 items-center justify-start ${toneClass}`}>
+                    <Icon size={20} strokeWidth={1.65} aria-hidden="true" />
+                  </span>
+                  <ArrowUpRight
+                    size={14}
+                    strokeWidth={1.65}
+                    aria-hidden="true"
+                    className="shrink-0 text-faint opacity-0 transition-[opacity,transform,color] duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-fg group-hover:opacity-75 group-focus-visible:opacity-75 [@media(hover:none)]:opacity-50"
+                  />
                 </span>
-                <span className="min-w-0 flex-1 text-body font-medium leading-relaxed text-fg/90 transition-colors group-hover:text-fg">
+                <span className="line-clamp-3 text-body font-medium leading-relaxed text-fg/90 transition-colors group-hover:text-fg">
                   {s}
                 </span>
-                <ArrowUpRight
-                  size={14}
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                  className="mt-1 shrink-0 text-faint opacity-0 transition-[opacity,transform,color] duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-accent group-hover:opacity-100 group-focus-visible:opacity-100 [@media(hover:none)]:opacity-60"
-                />
               </button>
             );
           })}
@@ -128,10 +148,10 @@ export function EmptyState({
           <Button
             variant="link"
             size="sm"
-            className="oc-btn-tactile mt-5 gap-1.5 rounded-full px-3 text-caption font-medium text-muted no-underline hover:bg-hover hover:text-fg hover:no-underline"
+            className="oc-btn-tactile mt-6 gap-1.5 rounded-full px-3 text-caption font-medium text-muted no-underline hover:bg-hover hover:text-fg hover:no-underline"
             onClick={onOpenGoal}
           >
-            <Target size={13} strokeWidth={1.75} aria-hidden="true" />
+            <Target size={13} strokeWidth={1.65} aria-hidden="true" />
             为这次会话设定目标
           </Button>
         )}

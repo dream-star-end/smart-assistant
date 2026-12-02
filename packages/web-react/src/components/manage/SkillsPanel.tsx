@@ -1,4 +1,4 @@
-import { Archive, ChevronRight, Lock, MessageSquarePlus, SearchX, Sparkles, Store } from "lucide-react";
+import { Archive, Lock, MessageSquarePlus, SearchX, Sparkles, Store } from "lucide-react";
 import { lazy, useCallback, useEffect, useId, useMemo, useState } from "react";
 import { api, apiErrorMessage } from "../../lib/api";
 import { CHAT_CREATE_TEMPLATES } from "../../lib/chatCreateTemplates";
@@ -12,8 +12,6 @@ import {
   EmptyState,
   GroupHeading,
   IconButton,
-  ListGroup,
-  ListRow,
   ListSkeleton,
   PanelHeader,
   Spinner,
@@ -73,6 +71,7 @@ export function SkillsPanel({
   const [err, setErr] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [filter, setFilter] = useState("");
+  const [sourceFilter, setSourceFilter] = useState<"all" | "mine" | "hub">("all");
   const [rates, setRates] = useState<ModelRates | null>(null);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archivingName, setArchivingName] = useState<string | null>(null);
@@ -144,27 +143,34 @@ export function SkillsPanel({
 
   // 过滤：名称/描述/标签（本地即时过滤，不发请求）。
   const q = filter.trim().toLowerCase();
+  const hasBothSources = useMemo(() => {
+    const list = skills ?? [];
+    return list.some((sk) => sk.layer !== "hub") && list.some((sk) => sk.layer === "hub");
+  }, [skills]);
   const visible = useMemo(
     () =>
-      (skills ?? []).filter(
-        (sk) =>
+      (skills ?? []).filter((sk) => {
+        if (sourceFilter === "mine" && sk.layer === "hub") return false;
+        if (sourceFilter === "hub" && sk.layer !== "hub") return false;
+        return (
           !q ||
           sk.name.toLowerCase().includes(q) ||
           (sk.description ?? "").toLowerCase().includes(q) ||
-          (sk.tags ?? []).some((t) => t.toLowerCase().includes(q)),
-      ),
-    [skills, q],
+          (sk.tags ?? []).some((t) => t.toLowerCase().includes(q))
+        );
+      }),
+    [skills, q, sourceFilter],
   );
 
   // 来源分组:自建在前、市场安装在后。两组都非空时才出组头(单一来源不制造无谓层级)。
   const mine = visible.filter((sk) => sk.layer !== "hub");
   const hub = visible.filter((sk) => sk.layer === "hub");
-  const grouped = mine.length > 0 && hub.length > 0;
+  const grouped = sourceFilter === "all" && mine.length > 0 && hub.length > 0;
 
   const total = skills?.length ?? 0;
   // 总数写进搜索框占位(「搜索 282 个技能」),不再在搜索框右侧另起一个悬空的计数;
   // 只有筛选中才在右侧给「12 / 282」—— 那时它才是新信息。
-  const countLabel = q ? `${visible.length} / ${total}` : null;
+  const countLabel = q || sourceFilter !== "all" ? `${visible.length} / ${total}` : null;
 
   const archive = useCallback(
     async (sk: SkillSummary) => {
@@ -283,7 +289,7 @@ export function SkillsPanel({
             debounceMs={120}
             sticky={false}
             // 安静表面:不画吸顶色带与底边线,搜索框与列表同一左缘;搜索框占满整行。
-            className="flex-nowrap border-b-0 bg-transparent px-4 pb-4 pt-1"
+            className="flex-nowrap border-b-0 bg-transparent px-4 pb-3 pt-1"
             actions={
               countLabel ? (
                 <span className="oc-badge-craft inline-flex items-center whitespace-nowrap rounded-full bg-accent-soft px-2.5 py-0.5 text-caption font-medium tabular-nums text-accent">
@@ -292,13 +298,49 @@ export function SkillsPanel({
               ) : undefined
             }
           />
+          {hasBothSources && (
+            <div className="flex flex-wrap items-center gap-1.5 px-4 pb-4" role="group" aria-label="来源筛选">
+              {(
+                [
+                  { id: "all" as const, label: "全部" },
+                  { id: "mine" as const, label: "自建" },
+                  { id: "hub" as const, label: "市场安装" },
+                ] as const
+              ).map((pill) => {
+                const active = sourceFilter === pill.id;
+                return (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setSourceFilter(pill.id)}
+                    className={cn(
+                      "oc-btn-tactile rounded-full px-3 py-1 text-body outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+                      active
+                        ? "bg-sidebar-active font-medium text-fg"
+                        : "text-muted hover:bg-hover hover:text-fg",
+                    )}
+                  >
+                    {pill.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {visible.length === 0 ? (
             <EmptyState
               icon={SearchX}
               title="没有匹配的技能"
               hint={`没有名称、描述或标签包含「${filter.trim()}」的技能。`}
               action={
-                <Button variant="secondary" size="sm" onClick={() => setFilter("")}>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setFilter("");
+                    setSourceFilter("all");
+                  }}
+                >
                   清除筛选
                 </Button>
               }
@@ -307,16 +349,16 @@ export function SkillsPanel({
             <div className="flex flex-col gap-7 px-4 pb-4">
               <section>
                 <GroupHeading title="自建" count={mine.length} />
-                <ListGroup>{mine.map(renderRow)}</ListGroup>
+                <ul className="grid grid-cols-1 gap-3 md:grid-cols-2">{mine.map(renderRow)}</ul>
               </section>
               <section>
                 <GroupHeading title="市场安装" count={hub.length} />
-                <ListGroup>{hub.map(renderRow)}</ListGroup>
+                <ul className="grid grid-cols-1 gap-3 md:grid-cols-2">{hub.map(renderRow)}</ul>
               </section>
             </div>
           ) : (
             <div className="px-4 pb-4">
-              <ListGroup>{visible.map(renderRow)}</ListGroup>
+              <ul className="grid grid-cols-1 gap-3 md:grid-cols-2">{visible.map(renderRow)}</ul>
             </div>
           )}
         </>
@@ -377,86 +419,58 @@ function SkillRow({
   const scopeLabel =
     scope.length === 0 ? "暂未启用" : scope.length <= 2 ? scope.join("、") : `${scope.slice(0, 2).join("、")} 等 ${scope.length} 个`;
 
-  // 行面三层、三种分量(OCV5-362 第 6 轮,运营「技能页显示感觉很拥挤」):
-  // 短标题(第一句,14/500,单行)/ 其余描述(13 灰,桌面单行、窄屏两行)/ 12 号元信息。
-  // 改前是两行同色同字重的整句触发描述,282 条连成一面字墙。
+  // Manus 2.0 双列纯白轻卡：顶行标题 + 可选只读锁标/归档操作，中段清晰描述，底行精简单行元信息。
   return (
-    <ListRow data-interactive="" className="flex items-center p-0 transition-colors hover:bg-hover/70">
+    <li className="oc-manus-skill-card group relative flex flex-col justify-between">
       <button
         type="button"
         onClick={() => setEditorOpen(true)}
         aria-haspopup="dialog"
         aria-label={`${skill.writable ? "打开" : "查看"} ${display.title}`}
         aria-describedby={descId}
-        className="group flex min-h-14 min-w-0 max-w-full flex-1 items-center gap-3 overflow-hidden px-4 py-3.5 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="flex min-h-32 w-full min-w-0 flex-1 flex-col gap-2 rounded-2xl p-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
-        <span
-          aria-hidden="true"
-          className={cn(
-            "oc-icon-badge size-8 shrink-0 rounded-lg",
-            isHub ? "oc-icon-badge-info" : skill.writable === false ? "" : "oc-icon-badge-accent",
-          )}
-        >
-          {isHub ? (
-            <Store size={14} strokeWidth={1.8} />
-          ) : skill.writable === false ? (
-            <Lock size={14} strokeWidth={1.8} />
-          ) : (
-            <Sparkles size={14} strokeWidth={1.8} />
-          )}
-        </span>
-        <span className="min-w-0 max-w-full flex-1 overflow-hidden">
-          <span data-skill-title="" className="block truncate text-sm font-medium leading-5 tracking-tight text-fg">
+        <span className={cn("flex w-full min-w-0 items-center gap-2", onArchive && "pr-8")}>
+          <span
+            data-skill-title=""
+            className="min-w-0 flex-1 truncate text-section font-medium leading-5 tracking-tight text-fg"
+          >
             {display.title}
           </span>
-          <span id={descId} className="contents">
+          {skill.writable === false && (
+            <Lock size={13} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden="true" />
+          )}
+        </span>
+        <span id={descId} className="flex min-w-0 flex-1 flex-col justify-between gap-3">
           {display.rest && (
-            <span data-skill-desc="" className="mt-0.5 line-clamp-2 text-body leading-5 text-muted md:line-clamp-1">
+            <span
+              data-skill-desc=""
+              className="line-clamp-2 text-meta leading-relaxed text-muted md:line-clamp-1"
+            >
               {display.rest}
             </span>
           )}
-          <span data-skill-meta="" className={cn(META_CLASS, "mt-1.5 flex-nowrap overflow-hidden whitespace-nowrap")}>
-            <span className="shrink-0">
-              <span
-                className={cn(
-                  "oc-badge-craft inline-flex items-center rounded-full px-1.5 py-0.5 text-caption font-medium",
-                  isHub ? "bg-info-soft text-info" : "bg-accent-soft text-accent",
-                )}
-              >
-                {isHub ? "市场" : "自建"}
-              </span>
-            </span>
-            {skill.writable === false && (
-              <span className="shrink-0">
-                <span className="oc-badge-craft inline-flex items-center rounded-full bg-hover px-1.5 py-0.5 text-caption text-muted">
-                  只读
-                </span>
-              </span>
-            )}
+          <span
+            data-skill-meta=""
+            className={cn(META_CLASS, "mt-auto flex-nowrap overflow-hidden whitespace-nowrap pt-1")}
+          >
+            <span className="shrink-0">{isHub ? "市场" : "自建"}</span>
+            {skill.writable === false && <span className="shrink-0">只读</span>}
             {typeof skill.useCount30d === "number" && skill.useCount30d > 0 && (
-              <span className="shrink-0 tabular-nums text-faint">近30天 {skill.useCount30d} 次</span>
+              <span className="shrink-0 tabular-nums">近30天 {skill.useCount30d} 次</span>
             )}
-            <span className="min-w-0 truncate text-muted">{scopeLabel}</span>
+            <span className="min-w-0 truncate">{scopeLabel}</span>
             {tags.length > 0 && (
               <span className="shrink-0">
-                <span className="oc-badge-craft inline-flex items-center rounded-full bg-hover px-1.5 py-0.5 text-caption text-muted">
-                  {tags.slice(0, META_TAGS).map((t) => `#${t}`).join(" ")}
-                  {tags.length > META_TAGS && ` +${tags.length - META_TAGS}`}
-                </span>
+                {tags.slice(0, META_TAGS).map((t) => `#${t}`).join(" ")}
+                {tags.length > META_TAGS && ` +${tags.length - META_TAGS}`}
               </span>
             )}
           </span>
-          </span>
         </span>
-        <ChevronRight
-          size={16}
-          strokeWidth={1.75}
-          aria-hidden="true"
-          className="shrink-0 text-faint transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-fg"
-        />
       </button>
       {onArchive && (
-        <div className="pr-2">
+        <div className="absolute right-2.5 top-2.5">
           <IconButton
             size="sm"
             aria-label={`归档技能 ${display.title}`}
@@ -482,6 +496,6 @@ function SkillRow({
         onChanged={onChanged}
         onDelete={skill.writable ? onDelete : undefined}
       />
-    </ListRow>
+    </li>
   );
 }

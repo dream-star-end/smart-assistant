@@ -145,13 +145,13 @@ export function ManageCenter({
                 value={current.id}
                 onChange={onTabChange}
                 groups={[{ label: '管理', items: navItems }]}
-                className="bg-sidebar/60"
+                className="bg-sidebar"
                 footer={
                   onOpenMarketplace && (
                     <button
                       type="button"
                       onClick={() => onOpenMarketplace(tab === 'connectors' ? 'connector' : 'skill')}
-                      className="oc-surface-card oc-surface-card-hover oc-btn-tactile group flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-body font-medium text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="oc-btn-tactile group flex w-full items-center gap-2 rounded-lg border border-border bg-surface px-2.5 py-2 text-left text-body font-medium text-fg outline-none transition-colors hover:border-border-strong hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <span
                         className="oc-icon-badge oc-icon-badge-accent size-6 shrink-0 rounded-md"
@@ -171,7 +171,7 @@ export function ManageCenter({
                 }
               />
             ) : (
-              <div className="oc-surface-glass shrink-0 border-x-0 border-t-0 border-b border-border/80 px-4 py-3 shadow-none">
+              <div className="shrink-0 border-b border-border bg-surface px-4 py-3">
                 <Tabs
                   aria-label="管理分区"
                   idBase="manage"
@@ -184,11 +184,11 @@ export function ManageCenter({
               </div>
             )}
 
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
               {/* 上下文行：左作用范围，右分区操作插槽（四个分区都至少有其一）。 */}
               <div
                 data-scrolled={scrolled || undefined}
-                className="oc-manage-toolbar oc-surface-glass flex min-h-12 shrink-0 items-center gap-2 border-x-0 border-t-0 px-4 py-1.5 shadow-none md:min-h-14 md:px-6"
+                className="oc-manage-toolbar flex min-h-12 shrink-0 items-center gap-2 bg-surface px-4 py-2 md:min-h-14 md:px-6"
               >
                 {scoped && (
                   <div className="oc-manage-scope oc-surface-recessed flex min-w-0 items-center gap-1.5 rounded-lg px-2.5 py-0.5 max-md:max-w-[62%] md:max-w-72">
@@ -218,7 +218,7 @@ export function ManageCenter({
                 aria-describedby="manage-panel-blurb"
                 tabIndex={0}
                 onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 2)}
-                className="oc-manage-panel flex min-h-0 flex-1 flex-col overflow-y-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                className="oc-manage-panel flex min-h-0 flex-1 flex-col overflow-y-auto bg-surface outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               >
                 <span id="manage-panel-blurb" className="sr-only">
                   {current.blurb}

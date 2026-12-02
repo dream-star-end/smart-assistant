@@ -226,6 +226,8 @@ export function SettingsCenter({
     [onClose],
   );
 
+  const currentSection = sections.find((s) => s.id === section) ?? sections[0];
+
   return (
     <>
       <Modal
@@ -244,7 +246,7 @@ export function SettingsCenter({
         size="xl"
         fixedHeight
         mobile="center"
-        className="oc-surface-popover bg-surface"
+        className="oc-surface-popover bg-surface md:max-w-[min(920px,calc(100vw-2rem))]"
         bodyClassName="flex min-h-0 flex-1 flex-col overflow-hidden p-0"
       >
         <div className={cn("flex min-h-0 min-w-0 flex-1", desktop ? "flex-row" : "flex-col")}>
@@ -256,10 +258,10 @@ export function SettingsCenter({
               value={section}
               onChange={setSection}
               groups={groups}
-              className="bg-sidebar/60"
+              className="bg-sidebar"
             />
           ) : (
-            <div className="oc-surface-glass shrink-0 border-x-0 border-t-0 border-b border-border/80 px-4 py-3 shadow-none">
+            <div className="shrink-0 border-b border-border bg-surface px-4 py-3">
               <Tabs
                 aria-label="设置分区"
                 idBase="settings"
@@ -286,8 +288,15 @@ export function SettingsCenter({
             id={`settings-panel-${section}`}
             aria-labelledby={desktop ? `settings-nav-${section}` : `settings-tab-${section}`}
             tabIndex={0}
-            className="min-h-0 min-w-0 flex-1 overflow-y-auto outline-none"
+            className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface outline-none"
           >
+            {currentSection && (
+              <div className="px-5 pt-5 pb-1 md:px-7 md:pt-6">
+                <h2 className="text-xl font-semibold tracking-tight text-fg">
+                  {currentSection.label}
+                </h2>
+              </div>
+            )}
             <SettingsPanel
               activeSessionId={activeSessionId}
               section={section}
@@ -612,8 +621,8 @@ function UpdateCheckRow({ clientBuild }: { clientBuild: string }) {
 function AboutSection() {
   const build = currentBuildId();
   return (
-    <div className="mx-auto max-w-xl px-5 py-5">
-      <div className="oc-surface-card rounded-2xl p-5">
+    <div className="max-w-2xl px-5 py-4 md:px-7 md:py-5">
+      <div className="pb-5 border-b border-border">
         <div className="flex items-center gap-3.5">
           <Avatar tone="brand" size="lg" shape="square" className="oc-icon-badge oc-icon-badge-accent shadow-soft">
             <AtelierIcon name="sparkles" size={21} />
@@ -628,48 +637,46 @@ function AboutSection() {
         <p className="mt-4 text-body leading-relaxed text-muted">{BRAND.intro}</p>
       </div>
 
-      <div className="oc-surface-card mt-4 overflow-hidden rounded-2xl">
-        <dl className="divide-y divide-border/70 text-caption">
-          <div className="flex items-center justify-between gap-3 px-4 py-3">
-            <dt className="shrink-0 text-faint">运营主体</dt>
-            <dd className="truncate font-medium text-fg">{BRAND.company}</dd>
+      <dl className="divide-y divide-border text-body">
+        <div className="flex items-center justify-between gap-4 py-3.5">
+          <dt className="shrink-0 text-muted">运营主体</dt>
+          <dd className="truncate font-medium text-fg">{BRAND.company}</dd>
+        </div>
+        {/* 占位文案不上「备案」栏;运营在 brand.ts 填入真实备案号后自动出现。判据与 landing 页脚 /
+            法务页同源:lib/legal.ts filedIcp()(真实备案号必含一串数字,就位才返回),不再各写一份。 */}
+        {filedIcp(BRAND.icp) && (
+          <div className="flex items-center justify-between gap-4 py-3.5">
+            <dt className="shrink-0 text-muted">备案</dt>
+            <dd className="truncate text-fg">{filedIcp(BRAND.icp)}</dd>
           </div>
-          {/* 占位文案不上「备案」栏;运营在 brand.ts 填入真实备案号后自动出现。判据与 landing 页脚 /
-              法务页同源:lib/legal.ts filedIcp()(真实备案号必含一串数字,就位才返回),不再各写一份。 */}
-          {filedIcp(BRAND.icp) && (
-            <div className="flex items-center justify-between gap-3 px-4 py-3">
-              <dt className="shrink-0 text-faint">备案</dt>
-              <dd className="truncate text-fg">{filedIcp(BRAND.icp)}</dd>
-            </div>
-          )}
-          <div className="flex items-center justify-between gap-3 px-4 py-3">
-            <dt className="shrink-0 text-faint">客户端</dt>
-            <dd className="truncate text-fg">
-              {BRAND.name} Web · © {BRAND.year}
+        )}
+        <div className="flex items-center justify-between gap-4 py-3.5">
+          <dt className="shrink-0 text-muted">客户端</dt>
+          <dd className="truncate text-fg">
+            {BRAND.name} Web · © {BRAND.year}
+          </dd>
+        </div>
+        {/* 反馈排障要对齐构建号,关于页是用户最容易找到它的地方(审计 SET-42)。 */}
+        {build && (
+          <div className="flex items-center justify-between gap-4 py-3.5">
+            <dt className="shrink-0 text-muted">版本</dt>
+            <dd className="oc-kbd truncate font-mono text-fg" data-testid="about-build">
+              {build}
             </dd>
           </div>
-          {/* 反馈排障要对齐构建号,关于页是用户最容易找到它的地方(审计 SET-42)。 */}
-          {build && (
-            <div className="flex items-center justify-between gap-3 px-4 py-3">
-              <dt className="shrink-0 text-faint">版本</dt>
-              <dd className="oc-kbd truncate font-mono text-fg" data-testid="about-build">
-                {build}
-              </dd>
-            </div>
-          )}
-        </dl>
-      </div>
+        )}
+      </dl>
 
       {/* 没有构建号(dev / meta 缺失)时版本握手本身就是 inert 的,检查更新也没有比对对象,不渲染。 */}
       {build && <UpdateCheckRow clientBuild={build} />}
 
       {/* 法务入口:与落地页同一套 /terms、/privacy 路由(LegalPage),新标签打开不打断当前会话。 */}
-      <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-border/80 pt-4 text-caption">
+      <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-border pt-4 text-caption">
         <a
           href="/terms"
           target="_blank"
           rel="noopener noreferrer"
-          className="oc-btn-tactile inline-flex items-center gap-1 rounded-lg border border-border/70 bg-surface px-3 py-1.5 text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-fg"
+          className="oc-btn-tactile inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-3 py-1.5 text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-fg"
         >
           用户协议
           <ArrowUpRight size={12} strokeWidth={1.8} className="text-faint" aria-hidden="true" />
@@ -678,7 +685,7 @@ function AboutSection() {
           href="/privacy"
           target="_blank"
           rel="noopener noreferrer"
-          className="oc-btn-tactile inline-flex items-center gap-1 rounded-lg border border-border/70 bg-surface px-3 py-1.5 text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-fg"
+          className="oc-btn-tactile inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-3 py-1.5 text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-fg"
         >
           隐私政策
           <ArrowUpRight size={12} strokeWidth={1.8} className="text-faint" aria-hidden="true" />

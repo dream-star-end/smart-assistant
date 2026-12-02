@@ -11,9 +11,11 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-  IconButton,
 } from "./ui";
 import { AtelierIcon } from "./ui/AtelierIcons";
+
+const CIRCLE_TRIGGER_CLASS =
+  "oc-btn-tactile oc-spring-press relative inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-muted outline-none hover:border-border-strong hover:bg-hover hover:text-fg active:bg-active focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-11 [&_svg]:shrink-0";
 
 export function ComposerPlusMenu({
   open,
@@ -61,16 +63,17 @@ export function ComposerPlusMenu({
 
   if (!hasMenu) {
     return (
-      <IconButton
+      <button
+        type="button"
         data-product-feature={PRODUCT_CAPABILITIES.files.id}
         aria-label="更多选项"
         title="更多选项暂不可用"
         disabled
-        className="oc-btn-tactile relative"
+        className={CIRCLE_TRIGGER_CLASS}
       >
-        <Plus size={18} strokeWidth={1.75} />
+        <Plus size={15} strokeWidth={1.65} />
         {goalDot}
-      </IconButton>
+      </button>
     );
   }
 
@@ -93,28 +96,29 @@ export function ComposerPlusMenu({
       }}
     >
       <DropdownMenuTrigger asChild>
-        <IconButton
+        <button
+          type="button"
           data-product-feature={PRODUCT_CAPABILITIES.files.id}
           aria-label="更多选项"
           title="更多选项"
           disabled={disabled}
           className={cn(
-            "oc-btn-tactile relative",
-            open && "bg-accent-soft text-accent",
+            CIRCLE_TRIGGER_CLASS,
+            open && "border-border-strong bg-hover text-fg",
           )}
         >
           <Plus
-            size={18}
-            strokeWidth={1.75}
+            size={15}
+            strokeWidth={1.65}
             className={cn("transition-transform duration-200 ease-spring", open && "rotate-45")}
           />
           {goalDot}
-        </IconButton>
+        </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
         side="top"
-        className={cn("min-w-[13rem]", instantClose && "data-[state=closed]:animate-none")}
+        className={cn("min-w-[13.5rem] rounded-2xl p-1.5", instantClose && "data-[state=closed]:animate-none")}
         onCloseAutoFocus={(event) => {
           if (suppressCloseFocusRef.current) {
             suppressCloseFocusRef.current = false;
@@ -126,21 +130,17 @@ export function ComposerPlusMenu({
           <DropdownMenuItem
             data-product-feature={PRODUCT_CAPABILITIES.sessionGoal.id}
             onSelect={() => handoffToOverlay(onOpenGoal)}
-            className="gap-2.5"
+            className="gap-2.5 rounded-lg px-3 py-2"
           >
-            <span
+            <Target
+              size={15}
+              strokeWidth={1.65}
               aria-hidden
               className={cn(
-                "oc-icon-badge size-6 rounded-xs",
-                visibleGoal
-                  ? goalNearBudget(visibleGoal)
-                    ? "oc-icon-badge-warning"
-                    : "oc-icon-badge-accent"
-                  : "oc-icon-badge-accent",
+                "shrink-0",
+                visibleGoal && goalNearBudget(visibleGoal) ? "text-warning" : "text-muted",
               )}
-            >
-              <Target size={13} strokeWidth={1.75} />
-            </span>
+            />
             <span className="flex-1 font-medium">{visibleGoal ? "目标" : "设定目标"}</span>
             {visibleGoal && (
               <span
@@ -158,16 +158,10 @@ export function ComposerPlusMenu({
             data-product-feature={PRODUCT_CAPABILITIES.github.id}
             data-testid="composer-menu-repo"
             onSelect={() => handoffToOverlay(onOpenRepo)}
-            className="gap-2.5"
+            className="gap-2.5 rounded-lg px-3 py-2"
           >
-            <span
-              aria-hidden
-              className={cn(
-                "oc-icon-badge size-6 rounded-xs",
-                hasBoundRepo && "oc-icon-badge-info",
-              )}
-            >
-              <GithubMark size={13} />
+            <span aria-hidden className={cn("inline-flex shrink-0 items-center", hasBoundRepo ? "text-info" : "text-muted")}>
+              <GithubMark size={15} />
             </span>
             <span className="min-w-0 flex-1 truncate font-medium">
               {hasBoundRepo && repoSelection?.selected
@@ -181,13 +175,10 @@ export function ComposerPlusMenu({
             data-product-control
             data-testid="composer-menu-swarm-playbooks"
             onSelect={() => handoffToOverlay(() => onOpenSwarmPlaybooks?.())}
-            className="gap-2.5"
+            className="gap-2.5 rounded-lg px-3 py-2"
           >
-            <span
-              aria-hidden
-              className="oc-icon-badge oc-icon-badge-accent size-6 rounded-xs"
-            >
-              <AtelierIcon name="swarm" size={13} />
+            <span aria-hidden className="inline-flex shrink-0 items-center text-muted">
+              <AtelierIcon name="swarm" size={15} />
             </span>
             <span className="flex-1 font-medium">蜂群剧本模板</span>
           </DropdownMenuItem>

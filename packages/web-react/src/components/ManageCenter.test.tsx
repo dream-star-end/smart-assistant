@@ -89,7 +89,7 @@ test('首位 Tab 即默认落地页，且顺序/文案为已定案的四个分�
   expect(screen.getByRole('tabpanel')).toHaveAccessibleDescription(MANAGE_TABS[0].blurb)
 })
 
-test('主导航与设置中心同款：窄屏四列宫格药丸页签，桌面 168px 纯文字竖导航', () => {
+test('主导航与设置中心同款：窄屏四列宫格药丸页签，桌面 200px 纯文字竖导航', () => {
   stubMd(false)
   const { rerender } = renderShell()
   const mobile = screen.getByRole('tablist', { name: '管理分区' })
@@ -104,7 +104,7 @@ test('主导航与设置中心同款：窄屏四列宫格药丸页签，桌面 1
   )
   const desktop = screen.getByRole('tablist', { name: '管理分区' })
   expect(desktop).toHaveAttribute('aria-orientation', 'vertical')
-  expect(desktop.closest('.w-\\[168px\\]')).not.toBeNull()
+  expect(desktop.closest('.w-\\[200px\\]')).not.toBeNull()
   // 纯文字：不再有第 3/4 轮的图标列。
   for (const tab of screen.getAllByRole('tab')) expect(tab.querySelector('svg')).toBeNull()
   expect(screen.getByRole('tab', { name: '记忆' })).toHaveAttribute('id', 'manage-tab-memory')

@@ -49,8 +49,8 @@ export default function ComposerPrediction({
       ref={ref}
       data-testid="composer-prediction"
       className={cn(
-        "pointer-events-none absolute inset-y-0 left-1 right-1 overflow-hidden whitespace-pre-wrap break-words py-1 leading-relaxed sm:py-1.5",
-        large ? "text-[17.5px]" : "text-base md:text-sm",
+        "pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words py-0.5 leading-relaxed",
+        large ? "text-lg" : "text-base md:text-sm",
       )}
     >
       <div style={scrollTop > 0 ? { transform: `translateY(-${scrollTop}px)` } : undefined}>
@@ -60,6 +60,9 @@ export default function ComposerPrediction({
         <span aria-hidden="true" className="text-faint">
           {rest}
         </span>
+        <kbd className="oc-kbd ml-1.5 inline-flex align-baseline text-micro font-normal text-faint shadow-none">
+          Tab
+        </kbd>
       </div>
       <span id={hintId} className="sr-only">
         {value === ""

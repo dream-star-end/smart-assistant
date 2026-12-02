@@ -19,6 +19,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type DragEvent,
   type ReactNode,
   type SetStateAction,
 } from "react";
@@ -56,10 +57,13 @@ import {
 } from "./chat/composerSteeringHelper";
 import { preloadSwarmViews, SwarmPlaybookPopoverLazy } from "./chat/lazyTimelineCards";
 import { RepoPill } from "./github/RepoPill";
-import { IconButton, iconButtonVariants, useToast } from "./ui";
+import { IconButton, useToast } from "./ui";
 
 const composerActionsBarClass = (hasModelSlot: boolean) =>
   cn("ml-auto flex items-center gap-1 sm:gap-1.5", hasModelSlot ? "min-w-0" : "shrink-0");
+
+const CIRCLE_TOOL_BTN_CLASS =
+  "oc-btn-tactile oc-spring-press inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-muted outline-none hover:border-border-strong hover:bg-hover hover:text-fg active:bg-active focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-11 [&_svg]:shrink-0";
 
 // Captured by one upload, not keyed by the reusable "new" draft name. Promotion
 // moves this exact attachment's owner without redirecting future new drafts.
@@ -813,176 +817,95 @@ export function Composer({
 
   const effectivePlaceholder =
     placeholder ?? (swarmMode ? SWARM_PLACEHOLDER : `给${BRAND.name}发消息…`);
-  return (
-    <div className="mx-auto w-full max-w-3xl px-4">
-      {banner}
-      {visibleGoal && canGoal && (
-        <button
-          type="button"
-          data-testid="composer-goal-chip"
-          aria-label={`会话目标：${visibleGoal.objective}`}
-          title={visibleGoal.objective}
-          onClick={() => setGoalOpen(true)}
-          // 触屏 44px 命中(a11y-B composer#3);桌面精致雕塑胶囊。
-          className="oc-surface-card oc-surface-card-hover oc-spring-press mb-2 inline-flex max-w-full items-center gap-2 rounded-full py-1 pl-1.5 pr-3 text-meta text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11 [@media(hover:none)]:pr-3.5"
+  const hasContextBar = Boolean(hasBoundRepo || projectSlot);
+  const hasGoalChip = Boolean(visibleGoal && canGoal);
+  const showRunningTray = Boolean(busy);
+  const hasTray = Boolean(hasContextBar || hasGoalChip || showRunningTray);
+  const hasGuaranteedTray = Boolean(hasBoundRepo || hasGoalChip || showRunningTray);
+
+  const shellDragProps = {
+    onDragEnter: (e: DragEvent<HTMLDivElement>) => {
+      if (!isFileDrag(e) || !canAcceptDrop) return;
+      e.preventDefault();
+      dragDepthRef.current += 1;
+      setDragActive(true);
+    },
+    onDragOver: (e: DragEvent<HTMLDivElement>) => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault();
+      if (!canAcceptDrop) {
+        e.dataTransfer.dropEffect = "none";
+        return;
+      }
+      e.dataTransfer.dropEffect = "copy";
+      if (!dragActive) setDragActive(true);
+    },
+    onDragLeave: (e: DragEvent<HTMLDivElement>) => {
+      if (!isFileDrag(e)) return;
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0) setDragActive(false);
+    },
+    onDrop: (e: DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      dragDepthRef.current = 0;
+      setDragActive(false);
+      if (!canAcceptDrop) return;
+      const files = Array.from(e.dataTransfer.files ?? []);
+      if (files.length > 0) void onFiles(files);
+    },
+  };
+
+  const dockBody = (
+    <>
+      {environmentPreparing && <EnvironmentPrepBar />}
+      {totalLimitMessage && (
+        <output
+          data-testid="composer-upload-total-limit"
+          className="mx-4 mt-3 block text-caption text-danger"
+          aria-live="polite"
         >
-          <span
-            aria-hidden
-            className={cn(
-              "oc-icon-badge size-5 rounded-full",
-              goalNearBudget(visibleGoal) ? "oc-icon-badge-warning" : "oc-icon-badge-accent",
-            )}
-          >
-            <Target size={11} strokeWidth={2} />
-          </span>
-          <span className="min-w-0 truncate font-medium">{visibleGoal.objective}</span>
-          <span aria-hidden className="h-3 w-px shrink-0 bg-border" />
-          <span className="shrink-0 text-caption font-medium text-muted">{STATUS_LABEL[visibleGoal.status]}</span>
-        </button>
+          {totalLimitMessage}
+        </output>
       )}
-      <div className="relative">
-      {slashMenuOpen && (
-        <div
-          id={slashMenuId}
-          role="listbox"
-          aria-label="快捷指令"
-          data-testid="composer-slash-menu"
-          className="oc-surface-popover absolute inset-x-0 bottom-full z-[var(--z-popover-inline)] mb-2 overflow-hidden rounded-lg p-1.5 animate-in"
-        >
-          {slashMatches.map((item, idx) => {
-            const active = idx === activeSlashIndex;
-            return (
-              <button
-                key={item.cmd}
-                id={`${slashMenuId}-opt-${idx}`}
-                type="button"
-                role="option"
-                aria-selected={active}
-                data-slash-cmd={item.cmd}
-                onMouseDown={(e) => e.preventDefault()}
-                onMouseEnter={() => setSlashIndex(idx)}
-                onClick={() => applySlashCommand(item.cmd)}
-                className={cn(
-                  "flex min-h-9 w-full items-center gap-2.5 rounded-sm px-2.5 py-1.5 text-left text-meta transition-colors [@media(hover:none)]:min-h-11",
-                  active
-                    ? "bg-accent-soft/80 text-fg ring-1 ring-inset ring-accent/20"
-                    : "text-muted hover:bg-hover/70 hover:text-fg",
-                )}
-              >
-                <span
-                  aria-hidden
-                  className={cn(
-                    "oc-icon-badge size-6 rounded-xs font-mono text-caption font-semibold",
-                    active && "oc-icon-badge-accent",
-                  )}
-                >
-                  /
-                </span>
-                <span className="shrink-0 font-mono font-semibold text-accent">{item.label}</span>
-                <span className="min-w-0 flex-1 truncate text-caption text-muted">{item.desc}</span>
-                {active && (
-                  <kbd aria-hidden className="oc-kbd hidden shrink-0 sm:inline-flex">
-                    ↵
-                  </kbd>
-                )}
-              </button>
-            );
-          })}
+      {replyTo && (
+        <div className="oc-surface-recessed mx-4 mt-3 flex items-start gap-2 rounded-xl px-3 py-2 text-left">
+          <div className="min-w-0 flex-1 border-l-2 border-accent pl-2.5">
+            <div className="mb-0.5 text-caption font-semibold text-muted">
+              正在引用 {replyTo.role === "assistant" ? BRAND.name : "你"}
+            </div>
+            <div className="line-clamp-2 whitespace-pre-wrap break-words text-meta leading-5 text-fg/80">
+              {replyTo.text}
+            </div>
+          </div>
+          <IconButton
+            aria-label="取消引用"
+            title="取消引用"
+            size="sm"
+            shape="round"
+            className="oc-btn-tactile shrink-0 [@media(hover:none)]:size-11"
+            onClick={onCancelReply}
+          >
+            <X size={14} strokeWidth={1.65} />
+          </IconButton>
         </div>
       )}
-      <div
-        data-testid="composer-shell"
-        data-swarm={swarmMode ? "true" : undefined}
-        className={cn(
-          "oc-composer-dock rounded-xl",
-          dragActive && "ring-2 ring-ring",
-        )}
-        onDragEnter={(e) => {
-          if (!isFileDrag(e) || !canAcceptDrop) return;
-          e.preventDefault();
-          dragDepthRef.current += 1;
-          setDragActive(true);
-        }}
-        onDragOver={(e) => {
-          if (!isFileDrag(e)) return;
-          e.preventDefault();
-          if (!canAcceptDrop) {
-            e.dataTransfer.dropEffect = "none";
-            return;
-          }
-          e.dataTransfer.dropEffect = "copy";
-          if (!dragActive) setDragActive(true);
-        }}
-        onDragLeave={(e) => {
-          if (!isFileDrag(e)) return;
-          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-          if (dragDepthRef.current === 0) setDragActive(false);
-        }}
-        onDrop={(e) => {
-          e.preventDefault();
-          dragDepthRef.current = 0;
-          setDragActive(false);
-          if (!canAcceptDrop) return;
-          const files = Array.from(e.dataTransfer.files ?? []);
-          if (files.length > 0) void onFiles(files);
-        }}
-      >
-        {environmentPreparing && <EnvironmentPrepBar />}
-        {totalLimitMessage && (
-          <output
-            data-testid="composer-upload-total-limit"
-            className="mx-3.5 mt-3 block text-caption text-danger"
-            aria-live="polite"
-          >
-            {totalLimitMessage}
-          </output>
-        )}
-        {replyTo && (
-          <div className="oc-surface-recessed mx-3.5 mt-3 flex items-start gap-2 rounded-md px-3 py-2 text-left">
-            <div className="min-w-0 flex-1 border-l-2 border-accent pl-2.5">
-              <div className="mb-0.5 text-caption font-semibold text-muted">
-                正在引用 {replyTo.role === "assistant" ? BRAND.name : "你"}
-              </div>
-              <div className="line-clamp-2 whitespace-pre-wrap break-words text-meta leading-5 text-fg/80">
-                {replyTo.text}
-              </div>
-            </div>
-            <IconButton
-              aria-label="取消引用"
-              title="取消引用"
-              size="sm"
-              shape="square"
-              className="oc-btn-tactile shrink-0 [@media(hover:none)]:size-11"
-              onClick={onCancelReply}
-            >
-              <X size={14} strokeWidth={1.75} />
-            </IconButton>
-          </div>
-        )}
-        {/* 按需微上下文条：仅当存在项目或已绑定 GitHub 仓库时显现（empty:hidden 零空占位）。 */}
-        {(hasBoundRepo || projectSlot) && (
-          <div data-testid="composer-context-bar" className="flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5 empty:hidden">
-            {projectSlot && (
-              <span className="inline-flex min-w-0 max-w-full items-center empty:hidden" data-testid="composer-project-slot">{projectSlot}</span>
-            )}
-            {hasBoundRepo && onOpenRepo && (
-              <span className="inline-flex min-w-0 max-w-full items-center" data-testid="composer-repo-slot">
-                <RepoPill selection={repoSelection ?? null} onClick={onOpenRepo} compact />
-              </span>
-            )}
-          </div>
-        )}
-        {/* 附件 chips */}
-        {attachments.length > 0 && (
-          <div className="flex flex-wrap gap-2 px-3.5 pt-2.5">
-            <LazyBoundary fallback={attachments.map((a) => (
-              <div key={a.id} aria-busy="true" className="flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-meta">
+      {/* 附件 chips */}
+      {attachments.length > 0 && (
+        <div className="flex flex-wrap gap-2 px-4 pt-3">
+          <LazyBoundary
+            fallback={attachments.map((a) => (
+              <div
+                key={a.id}
+                aria-busy="true"
+                className="flex items-center gap-1.5 rounded-xl border border-border bg-bg px-2.5 py-1.5 text-meta"
+              >
                 <span className="max-w-[160px] truncate">{a.name}</span>
-                <IconButton aria-label={`移除 ${a.name}`} size="sm" shape="square" onClick={() => removeAttach(a.id)}>
-                  <X size={13} />
+                <IconButton aria-label={`移除 ${a.name}`} size="sm" shape="round" onClick={() => removeAttach(a.id)}>
+                  <X size={13} strokeWidth={1.65} />
                 </IconButton>
               </div>
-            ))}>
+            ))}
+          >
             {attachments.map((a) => (
               <AttachChip
                 key={a.id}
@@ -1008,368 +931,522 @@ export function Composer({
                 }
               />
             ))}
-            </LazyBoundary>
-          </div>
-        )}
-        {/* 输入区上方轻提示条：承接触屏「填入建议」、停止/上传状态、超长草稿与字数，确保 375px 底栏发送键永不溢出。 */}
-        <ComposerStatusStrip
-          steering={steering} onRecoverInterrupted={handleRecoverInterrupted} coarsePointer={coarsePointer}
-          ghostRest={ghostRest} busy={busy} onAcceptPrediction={acceptPrediction} stopping={stopping}
-          attachFailed={attachFailed} uploading={uploading} draftVolatile={draftVolatile} valueLength={value.length}
-        />
-        {/* 两行式布局(C-01/C-14):第一行 textarea 通栏,第二行工具行(左=附件/「+」/仓库,右=状态/语音/发送)。
-            此前 4 个 44px 按钮与 textarea 同排:390px 下正文只剩约 138px、每行 8 个字;桌面多行草稿时
-            按钮贴底、正文左侧空出一列。桌面也统一两行,附件区/引用块与正文左沿对齐。 */}
-        <div
-          className="px-3 pb-1.5 pt-2 sm:pb-2 sm:pt-2.5"
-          data-product-entry-scope="composer-primary"
-          data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}
-        >
-          <div className="relative flex px-1" data-testid="composer-input-row">
-            <textarea
-              data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}
-              ref={ref}
-              rows={1}
-              value={value}
-              disabled={disabled}
-              role={slashMenuOpen ? "combobox" : undefined}
-              aria-label="消息输入框"
-              aria-autocomplete="list"
-              aria-expanded={slashMenuOpen ? true : undefined}
-              aria-controls={slashMenuOpen ? slashMenuId : undefined}
-              aria-activedescendant={slashMenuOpen ? `${slashMenuId}-opt-${activeSlashIndex}` : undefined}
-              aria-describedby={ghostRest ? predictionHintId : undefined}
-              onChange={(e) => {
-                setValue(e.target.value);
-                setSlashIndex(0);
-                setSlashDismissedFor(null);
-                setCaretAtEnd(e.target.selectionEnd === e.target.value.length);
-                const inputType = (e.nativeEvent as InputEvent).inputType ?? "";
-                setDeletedTo(inputType.startsWith("delete") ? { key: draftKey, value: e.target.value } : null);
-              }}
-              onScroll={(e) => {
-                setTextareaScrollTop(e.currentTarget.scrollTop);
-              }}
-              onSelect={(e) => {
-                const el = e.currentTarget;
-                setCaretAtEnd(el.selectionStart === el.selectionEnd && el.selectionEnd === el.value.length);
-              }}
-              onCompositionStart={() => setComposing(true)}
-              onCompositionEnd={() => setComposing(false)}
-              onPaste={(e) => {
-                if (!onUpload) return;
-                const files = clipboardFiles(e.clipboardData);
-                if (files.length === 0) return;
-                e.preventDefault();
-                void onFiles(files);
-              }}
-              onKeyDown={(e) => {
-                if (isImeComposing(e, composing)) return;
-                if (slashMenuOpen) {
-                  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-                    e.preventDefault();
-                    const step = e.key === "ArrowDown" ? 1 : -1;
-                    setSlashIndex((i) => (i + step + slashMatches.length) % slashMatches.length);
-                    return;
-                  }
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    setSlashDismissedFor(value);
-                    return;
-                  }
-                  if ((e.key === "Tab" || e.key === "Enter") && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
-                    const hit = slashMatches[activeSlashIndex];
-                    if (hit && hit.cmd !== value.toLowerCase()) {
-                      e.preventDefault();
-                      applySlashCommand(hit.cmd);
-                      return;
-                    }
-                    if (e.key === "Tab" && hit) {
-                      e.preventDefault();
-                      applySlashCommand(hit.cmd);
-                      return;
-                    }
-                  }
-                }
-                // 采用预测:Tab,或光标在末尾时按 →。没有预测时 Tab 照常移动焦点。
-                if (
-                  ghostRest &&
-                  (e.key === "Tab" || e.key === "ArrowRight") &&
-                  !e.shiftKey &&
-                  !e.altKey &&
-                  !e.ctrlKey &&
-                  !e.metaKey
-                ) {
+          </LazyBoundary>
+        </div>
+      )}
+      {/* 输入区上方轻提示条：承接触屏「填入建议」、停止/上传状态、超长草稿与字数，确保 375px 底栏发送键永不溢出。 */}
+      <ComposerStatusStrip
+        steering={steering}
+        onRecoverInterrupted={handleRecoverInterrupted}
+        coarsePointer={coarsePointer}
+        ghostRest={ghostRest}
+        busy={busy}
+        onAcceptPrediction={acceptPrediction}
+        stopping={stopping}
+        attachFailed={attachFailed}
+        uploading={uploading}
+        draftVolatile={draftVolatile}
+        valueLength={value.length}
+      />
+      {/* 两行式布局(C-01/C-14):第一行 textarea 通栏,第二行工具行(左=「+」/附件,右=模型/排队/语音/圆形发送)。 */}
+      <div
+        className="px-4 pb-2.5 pt-3.5"
+        data-product-entry-scope="composer-primary"
+        data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}
+      >
+        <div className="relative flex" data-testid="composer-input-row">
+          <textarea
+            data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}
+            ref={ref}
+            rows={1}
+            value={value}
+            disabled={disabled}
+            role={slashMenuOpen ? "combobox" : undefined}
+            aria-label="消息输入框"
+            aria-autocomplete="list"
+            aria-expanded={slashMenuOpen ? true : undefined}
+            aria-controls={slashMenuOpen ? slashMenuId : undefined}
+            aria-activedescendant={slashMenuOpen ? `${slashMenuId}-opt-${activeSlashIndex}` : undefined}
+            aria-describedby={ghostRest ? predictionHintId : undefined}
+            onChange={(e) => {
+              setValue(e.target.value);
+              setSlashIndex(0);
+              setSlashDismissedFor(null);
+              setCaretAtEnd(e.target.selectionEnd === e.target.value.length);
+              const inputType = (e.nativeEvent as InputEvent).inputType ?? "";
+              setDeletedTo(inputType.startsWith("delete") ? { key: draftKey, value: e.target.value } : null);
+            }}
+            onScroll={(e) => {
+              setTextareaScrollTop(e.currentTarget.scrollTop);
+            }}
+            onSelect={(e) => {
+              const el = e.currentTarget;
+              setCaretAtEnd(el.selectionStart === el.selectionEnd && el.selectionEnd === el.value.length);
+            }}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
+            onPaste={(e) => {
+              if (!onUpload) return;
+              const files = clipboardFiles(e.clipboardData);
+              if (files.length === 0) return;
+              e.preventDefault();
+              void onFiles(files);
+            }}
+            onKeyDown={(e) => {
+              if (isImeComposing(e, composing)) return;
+              if (slashMenuOpen) {
+                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                   e.preventDefault();
-                  acceptPrediction();
+                  const step = e.key === "ArrowDown" ? 1 : -1;
+                  setSlashIndex((i) => (i + step + slashMatches.length) % slashMatches.length);
                   return;
                 }
-                if (e.key === "ArrowUp" && value === "" && lastUserText) {
+                if (e.key === "Escape") {
                   e.preventDefault();
-                  setValue(lastUserText);
-                  requestAnimationFrame(() => {
+                  setSlashDismissedFor(value);
+                  return;
+                }
+                if ((e.key === "Tab" || e.key === "Enter") && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+                  const hit = slashMatches[activeSlashIndex];
+                  if (hit && hit.cmd !== value.toLowerCase()) {
+                    e.preventDefault();
+                    applySlashCommand(hit.cmd);
+                    return;
+                  }
+                  if (e.key === "Tab" && hit) {
+                    e.preventDefault();
+                    applySlashCommand(hit.cmd);
+                    return;
+                  }
+                }
+              }
+              // 采用预测:Tab,或光标在末尾时按 →。没有预测时 Tab 照常移动焦点。
+              if (
+                ghostRest &&
+                (e.key === "Tab" || e.key === "ArrowRight") &&
+                !e.shiftKey &&
+                !e.altKey &&
+                !e.ctrlKey &&
+                !e.metaKey
+              ) {
+                e.preventDefault();
+                acceptPrediction();
+                return;
+              }
+              if (e.key === "ArrowUp" && value === "" && lastUserText) {
+                e.preventDefault();
+                setValue(lastUserText);
+                requestAnimationFrame(() => {
+                  const el = ref.current;
+                  if (!el) return;
+                  const end = lastUserText.length;
+                  el.setSelectionRange(end, end);
+                });
+                return;
+              }
+              // 引用块只能点「×」取消(C-23):textarea 聚焦且不在生成中时 Esc 直接取消引用;
+              // 生成中不拦,让全局 Esc 仍走「停止生成」(lib/hotkeys)。
+              if (e.key === "Escape" && replyTo && onCancelReply && !busy) {
+                e.preventDefault();
+                onCancelReply();
+                return;
+              }
+              // Esc 收起整句预测(不在生成中才会显示,不和全局「停止生成」抢键)。空框按 Backspace 同样
+              // 收起:浅色整句像一段删不掉的旧草稿(OCV5-642)。
+              if ((e.key === "Escape" || e.key === "Backspace") && value === "" && ghostRest) {
+                e.preventDefault();
+                setDismissedPrediction(ghostRest);
+                return;
+              }
+              if (e.key === "Enter") {
+                // 粗指针(移动/触屏):Enter=换行,发送交给按钮 —— 否则无法输入多段消息。
+                if (coarsePointer) return;
+                const mod = e.metaKey || e.ctrlKey;
+                // enter 模式保持原行为：Enter / ⌘+Enter 都发送，仅 Shift+Enter 换行。
+                const shouldSend = sendKey === "mod-enter" ? mod : !e.shiftKey;
+                if (!shouldSend) return;
+                e.preventDefault();
+                submit();
+              }
+            }}
+            enterKeyHint={coarsePointer ? "enter" : "send"}
+            placeholder={value === "" && ghostRest ? "" : effectivePlaceholder}
+            className={cn(
+              "max-h-[min(140px,28dvh)] min-h-[28px] w-full flex-1 resize-none bg-transparent py-0.5 leading-relaxed text-fg outline-none placeholder:text-faint disabled:opacity-50 sm:max-h-[240px]",
+              fontSize === "large" ? "text-lg" : "text-base md:text-sm",
+            )}
+          />
+          {ghostRest && (
+            <LazyBoundary fallback={null}>
+              <ComposerPrediction
+                value={value}
+                rest={ghostRest}
+                large={fontSize === "large"}
+                hintId={predictionHintId}
+                scrollTop={textareaScrollTop}
+                onShown={onPredictionShown}
+              />
+            </LazyBoundary>
+          )}
+        </div>
+        <div
+          className="mt-2.5 flex min-w-0 items-center gap-1.5"
+          data-testid="composer-tool-row"
+        >
+          {/* file input 用 sr-only(视觉隐藏但非 display:none)+ tabindex=-1,配合工具条
+              <label htmlFor> 原生激活。国产内核(鸿蒙/华为/Quark)会把 display:none input 上的
+              合成 click 静默吞掉,原生 label 激活是跨内核唯一可靠路径(实证 61de46e2/de16e2be)。
+              不挂 accept 白名单(会灰掉国产内核选择器),类型判定与准入交给 onFiles/后端。
+              禁止合成 input.click()。 */}
+          <input
+            data-product-feature={PRODUCT_CAPABILITIES.files.id}
+            id={fileInputId}
+            ref={fileRef}
+            type="file"
+            multiple
+            disabled={disabled}
+            tabIndex={-1}
+            className="sr-only"
+            // 结构红线(T4:type=file/无 accept/非 display:none/tabindex=-1)一项不动。
+            aria-label="选择附件文件"
+            onChange={(e) => onFiles(Array.from(e.currentTarget.files ?? []))}
+          />
+          <span ref={plusAnchorRef} className="inline-flex shrink-0 items-center">
+            <ComposerPlusMenu
+              open={plusMenuOpen}
+              onOpenChange={(next) => {
+                setPlusMenuOpen(next);
+                if (next) {
+                  setPlaybookOpen(false);
+                  if (swarmSupported) preloadSwarmViews().catch(() => {});
+                }
+              }}
+              disabled={disabled}
+              canGoal={canGoal}
+              visibleGoal={visibleGoal}
+              onOpenGoal={() => setGoalOpen(true)}
+              onOpenRepo={onOpenRepo}
+              repoSelection={repoSelection}
+              hasSwarmPlaybooks={Boolean(swarmSupported)}
+              onOpenSwarmPlaybooks={() => {
+                setPlusMenuOpen(false);
+                if (playbookFocusRafRef.current !== null) {
+                  window.cancelAnimationFrame(playbookFocusRafRef.current);
+                  playbookFocusRafRef.current = null;
+                }
+                if (playbookOpenTimerRef.current !== null) {
+                  window.clearTimeout(playbookOpenTimerRef.current);
+                }
+                playbookOpenTimerRef.current = window.setTimeout(() => {
+                  playbookOpenTimerRef.current = null;
+                  setPlaybookOpen(true);
+                }, 0);
+              }}
+            />
+            {swarmSupported && playbookOpen && (
+              <SwarmPlaybookPopoverLazy
+                disabled={disabled}
+                currentText={value}
+                open={playbookOpen}
+                onOpenChange={setPlaybookOpen}
+                anchorRef={plusAnchorRef}
+                onSelectPlaybook={(draft) => {
+                  setValue(draft);
+                  if (!swarmMode) onToggleSwarmMode?.();
+                  if (playbookFocusRafRef.current !== null) window.cancelAnimationFrame(playbookFocusRafRef.current);
+                  playbookFocusRafRef.current = window.requestAnimationFrame(() => {
+                    playbookFocusRafRef.current = null;
                     const el = ref.current;
                     if (!el) return;
-                    const end = lastUserText.length;
-                    el.setSelectionRange(end, end);
+                    el.focus();
+                    const range = findPlaybookPlaceholderRange(draft);
+                    if (range) el.setSelectionRange(range[0], range[1]);
+                    else el.setSelectionRange(draft.length, draft.length);
                   });
-                  return;
-                }
-                // 引用块只能点「×」取消(C-23):textarea 聚焦且不在生成中时 Esc 直接取消引用;
-                // 生成中不拦,让全局 Esc 仍走「停止生成」(lib/hotkeys)。
-                if (e.key === "Escape" && replyTo && onCancelReply && !busy) {
-                  e.preventDefault();
-                  onCancelReply();
-                  return;
-                }
-                // Esc 收起整句预测(不在生成中才会显示,不和全局「停止生成」抢键)。空框按 Backspace 同样
-                // 收起:浅色整句像一段删不掉的旧草稿(OCV5-642)。
-                if ((e.key === "Escape" || e.key === "Backspace") && value === "" && ghostRest) {
-                  e.preventDefault();
-                  setDismissedPrediction(ghostRest);
-                  return;
-                }
-                if (e.key === "Enter") {
-                  // 粗指针(移动/触屏):Enter=换行,发送交给按钮 —— 否则无法输入多段消息。
-                  if (coarsePointer) return;
-                  const mod = e.metaKey || e.ctrlKey;
-                  // enter 模式保持原行为：Enter / ⌘+Enter 都发送，仅 Shift+Enter 换行。
-                  const shouldSend = sendKey === "mod-enter" ? mod : !e.shiftKey;
-                  if (!shouldSend) return;
-                  e.preventDefault();
-                  submit();
-                }
-              }}
-              enterKeyHint={coarsePointer ? "enter" : "send"}
-              placeholder={value === "" && ghostRest ? "" : effectivePlaceholder}
-              className={cn(
-                "max-h-[min(140px,28dvh)] min-h-[24px] w-full flex-1 resize-none bg-transparent py-1 leading-relaxed text-fg outline-none placeholder:text-faint disabled:opacity-50 sm:max-h-[240px] sm:py-1.5",
-                fontSize === "large" ? "text-[17.5px]" : "text-base md:text-sm",
-              )}
-            />
-            {ghostRest && (
-              <LazyBoundary fallback={null}>
-                <ComposerPrediction
-                  value={value}
-                  rest={ghostRest}
-                  large={fontSize === "large"}
-                  hintId={predictionHintId}
-                  scrollTop={textareaScrollTop}
-                  onShown={onPredictionShown}
-                />
-              </LazyBoundary>
-            )}
-          </div>
-          <div
-            className="mt-1 flex min-w-0 items-center gap-1 pt-1 sm:mt-1.5 sm:pt-1.5"
-            data-testid="composer-tool-row"
-          >
-            {/* file input 用 sr-only(视觉隐藏但非 display:none)+ tabindex=-1,配合工具条
-                <label htmlFor> 原生激活。国产内核(鸿蒙/华为/Quark)会把 display:none input 上的
-                合成 click 静默吞掉,原生 label 激活是跨内核唯一可靠路径(实证 61de46e2/de16e2be)。
-                不挂 accept 白名单(会灰掉国产内核选择器),类型判定与准入交给 onFiles/后端。
-                禁止合成 input.click()。 */}
-            <input
-              data-product-feature={PRODUCT_CAPABILITIES.files.id}
-              id={fileInputId}
-              ref={fileRef}
-              type="file"
-              multiple
-              disabled={disabled}
-              tabIndex={-1}
-              className="sr-only"
-              // 结构红线(T4:type=file/无 accept/非 display:none/tabindex=-1)一项不动。
-              aria-label="选择附件文件"
-              onChange={(e) => onFiles(Array.from(e.currentTarget.files ?? []))}
-            />
-            {canAttach && (
-              // 键盘可达(C-03):<label> 默认不在 Tab 序列,纯键盘/读屏用户无法触达附件。加 tabIndex/role,
-              // Enter/Space 在 label 自身派发原生 click → 走 label 激活转发到 input(仍是原生路径,
-              // 不是被禁止的合成 input.click();input 的 tabindex=-1 / 非 display:none / 无 accept 三条红线不动)。
-              <label
-                htmlFor={fileInputId}
-                aria-label="添加附件"
-                title="添加附件"
-                role="button"
-                tabIndex={disabled ? -1 : 0}
-                aria-disabled={disabled || undefined}
-                data-product-feature={PRODUCT_CAPABILITIES.files.id}
-                onKeyDown={(e) => {
-                  if (disabled) return;
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    e.currentTarget.click();
-                  }
-                }}
-                className={cn(
-                  iconButtonVariants({ shape: "square" }),
-                  "oc-btn-tactile oc-spring-press cursor-pointer",
-                  disabled && "pointer-events-none opacity-50",
-                )}
-              >
-                <Paperclip size={17} strokeWidth={1.75} />
-              </label>
-            )}
-            <span ref={plusAnchorRef} className="inline-flex shrink-0 items-center">
-              <ComposerPlusMenu
-                open={plusMenuOpen}
-                onOpenChange={(next) => {
-                  setPlusMenuOpen(next);
-                  if (next) {
-                    setPlaybookOpen(false);
-                    if (swarmSupported) preloadSwarmViews().catch(() => {});
-                  }
-                }}
-                disabled={disabled}
-                canGoal={canGoal}
-                visibleGoal={visibleGoal}
-                onOpenGoal={() => setGoalOpen(true)}
-                onOpenRepo={onOpenRepo}
-                repoSelection={repoSelection}
-                hasSwarmPlaybooks={Boolean(swarmSupported)}
-                onOpenSwarmPlaybooks={() => {
-                  setPlusMenuOpen(false);
-                  if (playbookFocusRafRef.current !== null) {
-                    window.cancelAnimationFrame(playbookFocusRafRef.current);
-                    playbookFocusRafRef.current = null;
-                  }
-                  if (playbookOpenTimerRef.current !== null) {
-                    window.clearTimeout(playbookOpenTimerRef.current);
-                  }
-                  playbookOpenTimerRef.current = window.setTimeout(() => {
-                    playbookOpenTimerRef.current = null;
-                    setPlaybookOpen(true);
-                  }, 0);
                 }}
               />
-              {swarmSupported && playbookOpen && (
-                <SwarmPlaybookPopoverLazy
-                  disabled={disabled}
-                  currentText={value}
-                  open={playbookOpen}
-                  onOpenChange={setPlaybookOpen}
-                  anchorRef={plusAnchorRef}
-                  onSelectPlaybook={(draft) => {
-                    setValue(draft);
-                    if (!swarmMode) onToggleSwarmMode?.();
-                    if (playbookFocusRafRef.current !== null) window.cancelAnimationFrame(playbookFocusRafRef.current);
-                    playbookFocusRafRef.current = window.requestAnimationFrame(() => {
-                      playbookFocusRafRef.current = null;
-                      const el = ref.current;
-                      if (!el) return;
-                      el.focus();
-                      const range = findPlaybookPlaceholderRange(draft);
-                      if (range) el.setSelectionRange(range[0], range[1]);
-                      else el.setSelectionRange(draft.length, draft.length);
-                    });
-                  }}
-                />
-              )}
-            </span>
-            <div className={composerActionsBarClass(Boolean(modelSlot))}>
-              {modelSlot && (
-                <div
-                  data-testid="composer-model-slot"
-                  className="flex min-w-0 max-w-full items-center gap-1"
-                >
-                  {modelSlot}
-                </div>
-              )}
-              {/* 生成中排队发送(C-02):此前生成中唯一按钮是「停止」,桌面 Enter 排队无反馈,触屏 Enter=换行
-                  → 根本没有排队入口。现在 busy 且有可发内容时给一个次级「排队发送」按钮;「停止」仍是唯一
-                  Stop 控件(T35),本按钮 aria-label 不含「停止」。
-                  作为 chat-basics 的教程 CTA 入口登记(data-product-feature):教程正文「观察执行而不是反复催促」
-                  已描述「排队发送」(t-1046,chat-basics v9),q-1076 的临时降级到此恢复。 */}
-              {busy && !stopping && canSend && !disabled && (
-                <IconButton
-                  data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}
-                  aria-label="排队发送"
-                  title="本轮结束后自动发送"
-                  className="oc-btn-tactile oc-spring-press shrink-0 text-accent hover:bg-accent-soft"
-                  onClick={() => submit(false, () => toast("已加入队列，本轮结束后发送", "info"))}
-                >
-                  <ListPlus size={18} strokeWidth={1.75} />
-                </IconButton>
-              )}
-              {/* 不支持/未登录时不再 disabled 灰掉了事(C-20):保持可聚焦可点,点了用 toast 说明原因。 */}
-              <IconButton
-                data-product-feature={PRODUCT_CAPABILITIES.voice.id}
-                aria-label={voiceState === "recording" ? "停止录音" : "语音输入"}
-                title={voiceUnavailableReason ?? (voiceState === "recording" ? "停止录音" : "语音输入")}
-                aria-disabled={voiceUnavailableReason ? true : undefined}
-                data-voice-unavailable={voiceUnavailableReason ? "true" : undefined}
-                disabled={disabled || voiceState === "transcribing"}
-                onClick={onVoiceClick}
-                className={cn(
-                  "oc-btn-tactile oc-spring-press shrink-0",
-                  voiceState === "recording" && "oc-icon-badge-danger text-danger",
-                  voiceUnavailableReason && "text-faint",
-                )}
-              >
-                {voiceState === "transcribing" ? (
-                  <Loader2 size={18} strokeWidth={1.75} className="animate-spin" />
-                ) : voiceState === "recording" ? (
-                  <Square size={15} strokeWidth={1.75} className="fill-current" />
-                ) : (
-                  <Mic size={18} strokeWidth={1.75} />
-                )}
-              </IconButton>
-              <button
-                type="button"
-                data-product-control
-                aria-label={stopping ? "正在停止" : busy ? "停止" : "发送"}
-                aria-busy={stopping || submitting || undefined}
-                aria-describedby={!busy && sendablePrediction ? predictionHintId : undefined}
-                title={
-                  totalLimitMessage
-                    ? totalLimitMessage
-                    : attachFailed
-                      ? attachFailTitle
-                      : uploading
-                        ? "附件上传中"
-                        : busy && !stopping
-                          ? "停止生成"
-                          : sendablePrediction
-                            ? "发送这句预测"
-                            : undefined
+            )}
+          </span>
+          {canAttach && (
+            // 键盘可达(C-03):<label> 默认不在 Tab 序列,纯键盘/读屏用户无法触达附件。加 tabIndex/role,
+            // Enter/Space 在 label 自身派发原生 click → 走 label 激活转发到 input(仍是原生路径,
+            // 不是被禁止的合成 input.click();input 的 tabindex=-1 / 非 display:none / 无 accept 三条红线不动)。
+            <label
+              htmlFor={fileInputId}
+              aria-label="添加附件"
+              title="添加附件"
+              role="button"
+              tabIndex={disabled ? -1 : 0}
+              aria-disabled={disabled || undefined}
+              data-product-feature={PRODUCT_CAPABILITIES.files.id}
+              onKeyDown={(e) => {
+                if (disabled) return;
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  e.currentTarget.click();
                 }
-                onClick={() => {
-                  if (busy) {
-                    if (!stopping) {
-                      captureInterruptedComposerPrompt(draftKey, lastUserText);
-                      bumpSteeringTick((n) => n + 1);
-                      onStop?.();
-                    }
-                    return;
-                  }
-                  submit(true);
-                }}
-                disabled={stopping || submitting || (!canSend && !busy) || disabled}
-                className={cn(
-                  "oc-btn-tactile oc-spring-press oc-icon-nudge flex size-9 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface [@media(hover:none)]:size-11",
-                  busy
-                    ? "oc-btn-primary-craft text-primary-fg"
-                    : canSend
-                      ? swarmMode
-                        ? "oc-btn-accent-craft text-accent-fg"
-                        : "oc-btn-primary-craft text-primary-fg"
-                      : swarmMode
-                        ? "border border-accent/25 bg-accent-soft/75 text-accent/70"
-                        : "bg-hover/85 text-faint",
-                )}
+              }}
+              className={cn(
+                CIRCLE_TOOL_BTN_CLASS,
+                "cursor-pointer",
+                disabled && "pointer-events-none opacity-50",
+              )}
+            >
+              <Paperclip size={15} strokeWidth={1.65} />
+            </label>
+          )}
+          <div className={composerActionsBarClass(Boolean(modelSlot))}>
+            {modelSlot && (
+              <div
+                data-testid="composer-model-slot"
+                className="flex min-w-0 max-w-full items-center gap-1"
               >
-                {stopping || submitting ? (
-                  <Loader2 size={17} strokeWidth={2} className="animate-spin" />
-                ) : busy ? (
-                  <Square size={14} strokeWidth={2} className="fill-current" />
-                ) : (
-                  <ArrowUp size={18} strokeWidth={2.25} />
-                )}
-              </button>
-            </div>
+                {modelSlot}
+              </div>
+            )}
+            {/* 生成中排队发送(C-02):此前生成中唯一按钮是「停止」,桌面 Enter 排队无反馈,触屏 Enter=换行
+                → 根本没有排队入口。现在 busy 且有可发内容时给一个次级「排队发送」按钮;「停止」仍是唯一
+                Stop 控件(T35),本按钮 aria-label 不含「停止」。 */}
+            {busy && !stopping && canSend && !disabled && (
+              <IconButton
+                data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}
+                aria-label="排队发送"
+                title="本轮结束后自动发送"
+                className="oc-btn-tactile oc-spring-press size-8 shrink-0 rounded-full border border-border bg-surface text-accent hover:border-accent/40 hover:bg-accent-soft [@media(hover:none)]:size-11"
+                onClick={() => submit(false, () => toast("已加入队列，本轮结束后发送", "info"))}
+              >
+                <ListPlus size={15} strokeWidth={1.75} />
+              </IconButton>
+            )}
+            {/* 不支持/未登录时不再 disabled 灰掉了事(C-20):保持可聚焦可点,点了用 toast 说明原因。 */}
+            <IconButton
+              data-product-feature={PRODUCT_CAPABILITIES.voice.id}
+              aria-label={voiceState === "recording" ? "停止录音" : "语音输入"}
+              title={voiceUnavailableReason ?? (voiceState === "recording" ? "停止录音" : "语音输入")}
+              aria-disabled={voiceUnavailableReason ? true : undefined}
+              data-voice-unavailable={voiceUnavailableReason ? "true" : undefined}
+              disabled={disabled || voiceState === "transcribing"}
+              onClick={onVoiceClick}
+              className={cn(
+                "oc-btn-tactile oc-spring-press size-8 shrink-0 rounded-full [@media(hover:none)]:size-11",
+                voiceState === "recording" && "oc-icon-badge-danger text-danger",
+                voiceUnavailableReason && "text-faint",
+              )}
+            >
+              {voiceState === "transcribing" ? (
+                <Loader2 size={16} strokeWidth={1.75} className="animate-spin" />
+              ) : voiceState === "recording" ? (
+                <Square size={12} strokeWidth={1.75} className="fill-current" />
+              ) : (
+                <Mic size={16} strokeWidth={1.65} />
+              )}
+            </IconButton>
+            <button
+              type="button"
+              data-product-control
+              aria-label={stopping ? "正在停止" : busy ? "停止" : "发送"}
+              aria-busy={stopping || submitting || undefined}
+              aria-describedby={!busy && sendablePrediction ? predictionHintId : undefined}
+              title={
+                totalLimitMessage
+                  ? totalLimitMessage
+                  : attachFailed
+                    ? attachFailTitle
+                    : uploading
+                      ? "附件上传中"
+                      : busy && !stopping
+                        ? "停止生成"
+                        : sendablePrediction
+                          ? "发送这句预测"
+                          : undefined
+              }
+              onClick={() => {
+                if (busy) {
+                  if (!stopping) {
+                    captureInterruptedComposerPrompt(draftKey, lastUserText);
+                    bumpSteeringTick((n) => n + 1);
+                    onStop?.();
+                  }
+                  return;
+                }
+                submit(true);
+              }}
+              disabled={stopping || submitting || (!canSend && !busy) || disabled}
+              className={cn(
+                "oc-btn-tactile oc-spring-press oc-icon-nudge flex size-8 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface [@media(hover:none)]:size-11",
+                busy
+                  ? "oc-btn-primary-craft bg-primary text-primary-fg"
+                  : canSend
+                    ? swarmMode
+                      ? "oc-btn-accent-craft bg-accent text-accent-fg"
+                      : "oc-btn-primary-craft bg-primary text-primary-fg"
+                    : swarmMode
+                      ? "border border-accent/25 bg-accent-soft/75 text-accent/70"
+                      : "bg-hover text-faint",
+              )}
+            >
+              {stopping || submitting ? (
+                <Loader2 size={15} strokeWidth={2} className="animate-spin" />
+              ) : busy ? (
+                <Square size={11} strokeWidth={2} className="fill-current" />
+              ) : (
+                <ArrowUp size={16} strokeWidth={2.2} />
+              )}
+            </button>
           </div>
         </div>
       </div>
+    </>
+  );
+
+  return (
+    <div className="mx-auto w-full max-w-3xl px-4">
+      {banner}
+      <div className="relative">
+      {slashMenuOpen && (
+        <div
+          id={slashMenuId}
+          role="listbox"
+          aria-label="快捷指令"
+          data-testid="composer-slash-menu"
+          className="oc-surface-popover absolute inset-x-0 bottom-full z-[var(--z-popover-inline)] mb-2 overflow-hidden rounded-2xl p-1.5 animate-in"
+        >
+          {slashMatches.map((item, idx) => {
+            const active = idx === activeSlashIndex;
+            return (
+              <button
+                key={item.cmd}
+                id={`${slashMenuId}-opt-${idx}`}
+                type="button"
+                role="option"
+                aria-selected={active}
+                data-slash-cmd={item.cmd}
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseEnter={() => setSlashIndex(idx)}
+                onClick={() => applySlashCommand(item.cmd)}
+                className={cn(
+                  "flex min-h-9 w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-meta transition-colors [@media(hover:none)]:min-h-11",
+                  active
+                    ? "bg-hover text-fg"
+                    : "text-muted hover:bg-hover/70 hover:text-fg",
+                )}
+              >
+                <span
+                  aria-hidden
+                  className={cn(
+                    "oc-icon-badge size-6 rounded-md font-mono text-caption font-semibold",
+                    active && "oc-icon-badge-accent",
+                  )}
+                >
+                  /
+                </span>
+                <span className="shrink-0 font-mono font-semibold text-accent">{item.label}</span>
+                <span className="min-w-0 flex-1 truncate text-caption text-muted">{item.desc}</span>
+                {active && (
+                  <kbd aria-hidden className="oc-kbd hidden shrink-0 sm:inline-flex">
+                    ↵
+                  </kbd>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {hasTray ? (
+        <div
+          data-testid="composer-shell"
+          data-swarm={swarmMode ? "true" : undefined}
+          className={cn(
+            "oc-composer-tray rounded-xl2 p-1",
+            !hasGuaranteedTray &&
+              "has-[[data-testid=composer-project-slot]:empty]:border-transparent has-[[data-testid=composer-project-slot]:empty]:bg-transparent has-[[data-testid=composer-project-slot]:empty]:p-0",
+            dragActive && "ring-2 ring-ring",
+          )}
+          {...shellDragProps}
+        >
+          <div
+            data-testid="composer-tray-header"
+            className={cn(
+              "flex flex-wrap items-center gap-x-3 gap-y-1 px-3.5 py-1.5 text-caption text-muted",
+              !hasGuaranteedTray && "has-[[data-testid=composer-project-slot]:empty]:hidden",
+            )}
+          >
+            {showRunningTray && (
+              <div
+                data-testid="composer-running-indicator"
+                className="inline-flex items-center gap-2 font-medium text-fg"
+              >
+                <span
+                  className={cn("oc-manus-orb", stopping && "opacity-55")}
+                  aria-hidden="true"
+                />
+                <span>{stopping ? "正在中断" : "工作中"}</span>
+              </div>
+            )}
+            {hasContextBar && (
+              <div
+                data-testid="composer-context-bar"
+                className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 empty:hidden"
+              >
+                {projectSlot && (
+                  <span
+                    className="inline-flex min-w-0 max-w-full items-center empty:hidden"
+                    data-testid="composer-project-slot"
+                  >
+                    {projectSlot}
+                  </span>
+                )}
+                {hasBoundRepo && onOpenRepo && (
+                  <span className="inline-flex min-w-0 max-w-full items-center" data-testid="composer-repo-slot">
+                    <RepoPill selection={repoSelection ?? null} onClick={onOpenRepo} compact />
+                  </span>
+                )}
+              </div>
+            )}
+            {hasGoalChip && visibleGoal && (
+              <button
+                type="button"
+                data-testid="composer-goal-chip"
+                aria-label={`会话目标：${visibleGoal.objective}`}
+                title={visibleGoal.objective}
+                onClick={() => setGoalOpen(true)}
+                className="oc-btn-tactile inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-caption text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+              >
+                <Target
+                  size={13}
+                  strokeWidth={1.65}
+                  aria-hidden
+                  className={cn(
+                    "shrink-0",
+                    goalNearBudget(visibleGoal) ? "text-warning" : "text-accent",
+                  )}
+                />
+                <span className="min-w-0 truncate font-medium text-fg">{visibleGoal.objective}</span>
+                <span aria-hidden className="text-faint">·</span>
+                <span className="shrink-0 text-faint">{STATUS_LABEL[visibleGoal.status]}</span>
+              </button>
+            )}
+          </div>
+          <div
+            data-swarm={swarmMode ? "true" : undefined}
+            className="oc-composer-dock rounded-2xl bg-surface"
+          >
+            {dockBody}
+          </div>
+        </div>
+      ) : (
+        <div
+          data-testid="composer-shell"
+          data-swarm={swarmMode ? "true" : undefined}
+          className={cn(
+            "oc-composer-dock rounded-2xl bg-surface",
+            dragActive && "ring-2 ring-ring",
+          )}
+          {...shellDragProps}
+        >
+          {dockBody}
+        </div>
+      )}
       </div>
       {/* 语音状态(录音/转写/错误)常驻 live region(C-19):容器随 voiceEnabled 常在、内容变化才被读屏播报;
           无内容时 sr-only 不占位。 */}

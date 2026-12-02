@@ -6,7 +6,6 @@ import { isErrorCardHeldWithAnswer } from "../../lib/chat/render";
 import { isSyntheticEmptyTurnNotice } from "../../lib/chat/sanitizeChatMessages";
 import { agentDisplayName } from "./agentNames";
 import { STATUS } from "../../lib/ui/statusTone";
-import { StatusPill } from "../ui";
 import { ProgressiveMarkdown, RecoveredStepContext, type CardCallbacks } from "./cards";
 import { detectShellFileWrites, normalizeToolForDisplay, parseCodexTypeName, stripShellWrapperForDisplay, type ToolInput } from "../tool/format";
 import { detectOcCli, humanStepTitle, resolveToolMeta } from "../tool/meta";
@@ -1031,12 +1030,12 @@ function stepLiveStatus(messages: readonly ChatMessage[]): ProcessLiveStatus {
 // 点开才看输出。「正在做什么」由外壳标题(动作 + 计时)和当前段节点的运行光晕表达。
 // 状态色只给运行中 / 未成功 / 受阻。
 
-/** 运行中的外壳标志:一圈慢转的弧光 + 呼吸的中心点;结束后是状态表里这一结局的安静图标(勾 / 停止块 / 叹号)。 */
+/** 运行中的外壳标志:Manus 2.0 澄澈蓝 9px 光珠;结束后是状态表里这一结局的安静图标(勾 / 停止块 / 叹号)。 */
 function ShellGlyph({ active, outcome }: { active: boolean; outcome: "done" | "stopped" | "failed" }) {
   if (active) {
     return (
-      <span aria-hidden data-testid="process-glyph-live" className="oc-orbit relative flex size-5 shrink-0 items-center justify-center">
-        <StatusPill status="running" variant="dot" size="sm" decorative className="oc-orbit-core" />
+      <span aria-hidden data-testid="process-glyph-live" className="flex size-5 shrink-0 items-center justify-center">
+        <span className="oc-manus-orb" aria-hidden="true" />
       </span>
     );
   }
@@ -1048,7 +1047,7 @@ function ShellGlyph({ active, outcome }: { active: boolean; outcome: "done" | "s
       data-outcome={outcome}
       className="flex size-5 shrink-0 items-center justify-center text-faint"
     >
-      {Icon ? <Icon size={13.5} strokeWidth={2} fill={filled ? "currentColor" : "none"} /> : null}
+      {Icon ? <Icon size={14} strokeWidth={1.75} fill={filled ? "currentColor" : "none"} /> : null}
     </span>
   );
 }
@@ -1115,7 +1114,7 @@ function shellLivePhrase<T>(
 
 
 const shellToggleClass =
-  "group/shell -mx-1.5 flex min-h-8 w-[calc(100%+0.75rem)] items-center gap-2 rounded-lg px-1.5 py-1 text-left transition-colors duration-150 hover:bg-hover/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [@media(hover:none)]:min-h-11";
+  "group/shell -mx-1.5 flex min-h-7 w-[calc(100%+0.75rem)] items-center gap-2 rounded-lg px-2 py-1 text-left transition-colors duration-150 hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [@media(hover:none)]:min-h-11";
 
 
 /** Sum of assistant cost labels. Zero and non-digits are skipped. */
@@ -1300,13 +1299,13 @@ export function ProcessDisclosure<T>({
               key={live.text}
               data-testid="process-step-live"
               data-live-pending={live.pending ? "true" : "false"}
-              className={`oc-swap-in min-w-0 truncate text-body font-medium ${!open ? `text-muted ${live.pending ? "oc-live-status-shine" : ""}` : "text-faint"}`}
+              className={`oc-swap-in min-w-0 truncate text-meta font-medium ${!open ? `text-muted ${live.pending ? "oc-live-status-shine" : ""}` : "text-faint"}`}
             >
               {live.text}
             </span>
           ) : (
             // UI-3 TurnSummary:「完成 · 读了 6 个文件、派出 1 个子任务、写了 1 个文件」+ 用时;进行中只写「处理中」。
-            <span className="min-w-0 truncate text-body font-medium text-faint" data-testid="process-title">
+            <span className="min-w-0 truncate text-meta font-medium text-faint" data-testid="process-title">
               {active ? "处理中" : said ? `${STATUS[outcome].label} · ${said}` : STATUS[outcome].label}
             </span>
           )}
@@ -1326,21 +1325,22 @@ export function ProcessDisclosure<T>({
           ) : null}
         </span>
         <ChevronDown
-          size={14}
+          size={13.5}
+          strokeWidth={1.65}
           aria-hidden
-          className={`shrink-0 text-faint/75 transition-transform duration-200 group-hover/shell:text-muted ${open ? "rotate-180" : ""}`}
+          className={`shrink-0 text-faint/70 transition-transform duration-200 group-hover/shell:text-muted ${open ? "rotate-180" : ""}`}
         />
       </button>
       {openPane && changedFiles > 0 ? (
         <button
           type="button"
           data-testid="process-pane-changes"
-          className="group/changes oc-btn-tactile inline-flex shrink-0 items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+          className="group/changes oc-btn-tactile inline-flex shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
           title="在工作台查看这一轮的产出"
           onClick={() => openPane("outputs", processRows[0])}
         >
-          <span className="inline-flex h-6 items-center gap-1 rounded-md border border-border/65 px-2 text-caption font-medium text-muted transition-colors group-hover/changes:border-border-strong group-hover/changes:bg-hover/65 group-hover/changes:text-fg">
-            <Pencil size={11} strokeWidth={1.75} aria-hidden className="text-accent" />
+          <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 text-caption font-medium text-muted transition-colors group-hover/changes:border-border-strong group-hover/changes:bg-hover group-hover/changes:text-fg">
+            <Pencil size={11} strokeWidth={1.65} aria-hidden className="text-accent" />
             {/* 手机上省掉「改动」二字,给左边的步骤统计留位置;读屏仍念全句。 */}
             <span className="sr-only sm:not-sr-only">改动 </span>
             {changedFiles} 个文件
@@ -1366,7 +1366,7 @@ export function ProcessDisclosure<T>({
           隐藏容器立即下载并整段渲染,看不见却付全部流量与解析成本。 */}
       {(olderSteps || open) ? (
           <div
-            className={open ? "oc-codex-rail oc-reveal relative ml-2.5 mt-1 pb-1 pl-3.5" : "oc-rail relative mt-1 space-y-0.5 pb-1"}
+            className={open ? "oc-codex-rail oc-reveal relative ml-2.5 mt-1.5 pb-1 pl-3.5" : "oc-rail relative mt-1 space-y-0.5 pb-1"}
             data-testid={open ? "process-stages" : "process-older-steps"}
           >
             {olderSteps ? <div className={open ? "pb-1" : "pb-1 pl-9"}>{olderSteps}</div> : null}

@@ -307,13 +307,13 @@ export const RosterMemberRow = memo(function RosterMemberRow({
       onClick={() => onSelect(member.name)}
       aria-pressed={selected}
       className={cn(
-        "oc-stagger-in oc-hover-lift oc-spring-press flex w-full items-start gap-2.5 rounded-xl border px-2.5 py-2 text-left transition-all duration-150",
+        "oc-stagger-in oc-spring-press flex w-full items-start gap-2.5 rounded-xl border px-2.5 py-2 text-left transition-[background-color,border-color,color,opacity] duration-150",
         "outline-none focus-visible:ring-2 focus-visible:ring-ring",
         selected
-          ? "border-accent/45 bg-accent-soft/60 shadow-soft"
+          ? "border-accent/40 bg-accent-soft/55"
           : killed
             ? "border-transparent opacity-60 hover:bg-hover/60"
-            : "border-transparent hover:bg-hover/70",
+            : "border-transparent hover:bg-hover",
       )}
     >
       <span
@@ -619,7 +619,7 @@ export const PostRow = memo(function PostRow({
       data-swarm-post-seq={post.seq}
       data-swarm-post-kind={briefMeta.isBrief ? "brief" : (semantic?.kind ?? undefined)}
       data-swarm-optimistic={optimistic ? "true" : undefined}
-      className={cn("oc-surface-card oc-stagger-in oc-hover-lift group rounded-2xl px-3.5 py-2.5 transition-all duration-200", rowAppearance)}
+      className={cn("oc-stagger-in group rounded-2xl border border-border bg-surface px-3.5 py-2.5 transition-[background-color,border-color,color,opacity] duration-200", rowAppearance)}
     >
       <div className={cn("flex flex-wrap items-center gap-1.5", (!briefMeta.isBrief || expanded) && "mb-2")}>
         <span className="rounded-md bg-hover px-1.5 py-0.5 font-mono text-caption font-semibold text-muted tabular-nums">
@@ -672,7 +672,7 @@ export const PostRow = memo(function PostRow({
             onClick={() => void copy()}
             aria-label="复制讨论内容"
             title="复制"
-            className="flex size-7 items-center justify-center rounded-md text-faint opacity-0 transition-all hover:bg-hover hover:text-fg group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:size-9 [@media(hover:none)]:opacity-100"
+            className="flex size-7 items-center justify-center rounded-md text-faint opacity-0 transition-[background-color,border-color,color,opacity] hover:bg-hover hover:text-fg group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:size-9 [@media(hover:none)]:opacity-100"
           >
             {copied ? <Check size={12} className="oc-check-pop text-success" /> : <Copy size={12} />}
           </button>

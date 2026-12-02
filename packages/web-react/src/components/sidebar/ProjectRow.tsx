@@ -113,18 +113,18 @@ export function ProjectRow({
       {swatch ? (
         <span aria-hidden className={cn("size-2.5 rounded-full ring-1 ring-inset ring-black/10", swatch.dotClass)} />
       ) : immutable ? (
-        <Inbox size={14} strokeWidth={1.75} aria-hidden />
+        <Inbox size={14} strokeWidth={1.65} aria-hidden />
       ) : collapsed ? (
-        <Folder size={14} strokeWidth={1.75} aria-hidden />
+        <Folder size={14} strokeWidth={1.65} aria-hidden />
       ) : (
-        <FolderOpen size={14} strokeWidth={1.75} aria-hidden />
+        <FolderOpen size={14} strokeWidth={1.65} aria-hidden />
       )}
     </span>
   );
   const chevron = (
     <ChevronRight
       size={12}
-      strokeWidth={1.75}
+      strokeWidth={1.65}
       aria-hidden
       className={cn(
         "shrink-0 text-faint transition-transform duration-200 ease-spring",
@@ -189,12 +189,12 @@ export function ProjectRow({
     >
       <div
         className={cn(
-          "group relative flex h-full items-center rounded-sm text-section transition-colors duration-150 ease-standard",
+          "group relative flex h-full items-center rounded-lg text-section transition-colors duration-150 ease-standard",
           dropActive
             ? "bg-accent-soft text-fg ring-1 ring-accent/40"
             : active
-              ? "bg-sidebar-active text-fg shadow-sidebar-active"
-              : "text-fg hover:bg-hover/80",
+              ? "bg-sidebar-active font-medium text-fg shadow-sidebar-active"
+              : "text-fg hover:bg-hover/75",
         )}
       >
         {onOpen && canMutate ? (
@@ -205,7 +205,7 @@ export function ProjectRow({
               onClick={() => onOpen(p.id)}
               aria-current={active ? "page" : undefined}
               title="打开项目主页"
-              className="flex h-full min-w-0 shrink items-center gap-2.5 rounded-sm pl-2.5 pr-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex h-full min-w-0 shrink items-center gap-2.5 rounded-lg pl-2.5 pr-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {icon}
               <span className="min-w-0 truncate font-medium">{p.name}</span>
@@ -216,7 +216,7 @@ export function ProjectRow({
               onClick={() => onToggle?.(p.id)}
               aria-expanded={!collapsed}
               aria-label={collapsed ? `展开 ${p.name} 的会话` : `收起 ${p.name} 的会话`}
-              className="flex h-full shrink-0 items-center justify-center rounded-sm px-1 text-faint outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-w-11"
+              className="flex h-full shrink-0 items-center justify-center rounded-md px-1 text-faint outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-w-11"
             >
               {chevron}
             </button>
@@ -234,7 +234,7 @@ export function ProjectRow({
             type="button"
             onClick={() => onToggle?.(p.id)}
             aria-expanded={!collapsed}
-            className="flex h-full min-w-0 flex-1 items-center gap-2.5 rounded-sm px-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex h-full min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {icon}
             <span className="min-w-0 truncate font-medium">{p.name}</span>
@@ -261,10 +261,10 @@ export function ProjectRow({
               variant="muted"
               size="xs"
               shape="square"
-              className="oc-btn-tactile shrink-0 rounded-xs [@media(hover:none)]:hidden"
+              className="oc-btn-tactile shrink-0 rounded-md [@media(hover:none)]:hidden"
               onClick={onNewSession}
             >
-              <Plus size={14} strokeWidth={1.75} />
+              <Plus size={14} strokeWidth={1.65} />
             </IconButton>
           )}
           {showMenu && (
@@ -275,18 +275,18 @@ export function ProjectRow({
                   variant="muted"
                   size="xs"
                   shape="square"
-                  className="oc-btn-tactile rounded-xs"
+                  className="oc-btn-tactile rounded-md"
                 >
-                  <MoreHorizontal size={14} strokeWidth={1.75} />
+                  <MoreHorizontal size={14} strokeWidth={1.65} />
                 </IconButton>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-44">
+              <DropdownMenuContent align="end" className="w-44 rounded-xl">
                 {onNewSession && (
                   <DropdownMenuItem
                     className="[@media(hover:none)]:min-h-11"
                     onSelect={() => onNewSession()}
                   >
-                    <Plus size={14} strokeWidth={1.75} className="shrink-0 text-muted" />
+                    <Plus size={14} strokeWidth={1.65} className="shrink-0 text-muted" />
                     新建会话
                   </DropdownMenuItem>
                 )}
@@ -298,30 +298,30 @@ export function ProjectRow({
                     className="[@media(hover:none)]:min-h-11"
                     onSelect={() => onOpenAssets?.(p)}
                   >
-                    <Paperclip size={14} strokeWidth={1.75} className="shrink-0 text-muted" />
+                    <Paperclip size={14} strokeWidth={1.65} className="shrink-0 text-muted" />
                     未分类的文件
                   </DropdownMenuItem>
                 )}
                 {onOpenSettings && (
                   <DropdownMenuItem onSelect={() => onOpenSettings(p)}>
-                    <Settings2 size={14} strokeWidth={1.75} className="shrink-0 text-muted" />
+                    <Settings2 size={14} strokeWidth={1.65} className="shrink-0 text-muted" />
                     项目设置
                   </DropdownMenuItem>
                 )}
                 {onRename && (
                   <DropdownMenuItem onSelect={() => onRename(p)}>
-                    <Pencil size={14} strokeWidth={1.75} className="shrink-0 text-muted" />
+                    <Pencil size={14} strokeWidth={1.65} className="shrink-0 text-muted" />
                     重命名
                   </DropdownMenuItem>
                 )}
                 {showMoveInMenu && (
                   <>
                     <DropdownMenuItem disabled={!canMoveUp} onSelect={() => onMoveUp?.()}>
-                      <ArrowUp size={14} strokeWidth={1.75} className="shrink-0 text-muted" />
+                      <ArrowUp size={14} strokeWidth={1.65} className="shrink-0 text-muted" />
                       上移
                     </DropdownMenuItem>
                     <DropdownMenuItem disabled={!canMoveDown} onSelect={() => onMoveDown?.()}>
-                      <ArrowDown size={14} strokeWidth={1.75} className="shrink-0 text-muted" />
+                      <ArrowDown size={14} strokeWidth={1.65} className="shrink-0 text-muted" />
                       下移
                     </DropdownMenuItem>
                   </>
@@ -329,16 +329,16 @@ export function ProjectRow({
                 {onTogglePin && (
                   <DropdownMenuItem onSelect={() => onTogglePin(p)}>
                     {p.pinnedAt ? (
-                      <PinOff size={14} strokeWidth={1.75} className="shrink-0 text-muted" />
+                      <PinOff size={14} strokeWidth={1.65} className="shrink-0 text-muted" />
                     ) : (
-                      <Pin size={14} strokeWidth={1.75} className="shrink-0 text-muted" />
+                      <Pin size={14} strokeWidth={1.65} className="shrink-0 text-muted" />
                     )}
                     {p.pinnedAt ? "取消置顶" : "置顶"}
                   </DropdownMenuItem>
                 )}
                 {onArchive && (
                   <DropdownMenuItem onSelect={() => onArchive(p)}>
-                    <Archive size={14} strokeWidth={1.75} className="shrink-0 text-muted" />
+                    <Archive size={14} strokeWidth={1.65} className="shrink-0 text-muted" />
                     归档
                   </DropdownMenuItem>
                 )}
@@ -347,7 +347,7 @@ export function ProjectRow({
                 )}
                 {onDelete && (
                   <DropdownMenuItem destructive onSelect={() => onDelete(p)}>
-                    <Trash2 size={14} strokeWidth={1.75} className="shrink-0" />
+                    <Trash2 size={14} strokeWidth={1.65} className="shrink-0" />
                     删除
                   </DropdownMenuItem>
                 )}

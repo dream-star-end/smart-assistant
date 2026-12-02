@@ -75,14 +75,14 @@ function brandContactEmail(): string | undefined {
 function Logo({ compact = false }: { compact?: boolean }) {
   return (
     <div className="flex items-center gap-2.5" aria-label={`${BRAND.name} · ${BRAND.nameEn}`}>
-      <BrandMark glow className={compact ? 'size-8' : 'size-8.5'} />
+      <BrandMark className={compact ? 'size-8' : 'size-8.5'} />
       <span className="flex flex-col leading-none">
         <span
-          className={`font-semibold tracking-[-0.04em] text-[#f5f4ed] ${compact ? 'text-[17px]' : 'text-[18px]'}`}
+          className={`font-semibold tracking-[-0.015em] text-fg ${compact ? 'text-[17px]' : 'text-[18px]'}`}
         >
           {BRAND.name}
         </span>
-        <span className="mt-1 text-[10px] font-medium uppercase tracking-[0.18em] text-[#8b9086]">
+        <span className="mt-1 text-[10px] font-medium uppercase tracking-[0.18em] text-faint">
           {BRAND.nameEn}
         </span>
       </span>
@@ -187,21 +187,21 @@ const SCENARIOS = [
     label: '调研与决策',
     prompt: '调研这个行业过去 30 天的新变化，给我一份有来源、能汇报的结论。',
     outputs: ['证据地图', '研究报告', '引用来源'],
-    accent: '#79d8ff',
+    accent: '#66b0ff',
   },
   {
     icon: Layers3,
     label: '数据与办公',
     prompt: '分析这份经营表，找出异常、解释原因，并整理成 Excel 和汇报 PPT。',
     outputs: ['清洗表格', '可视化图表', '演示文稿'],
-    accent: '#c7ff64',
+    accent: '#52d394',
   },
   {
     icon: Zap,
     label: '开发与交付',
     prompt: '接入我的仓库，重构首页，跑完测试和构建，把可以验收的版本交给我。',
     outputs: ['代码改动', '测试证据', '运行预览'],
-    accent: '#f6c66a',
+    accent: '#f2be63',
   },
 ] as const
 
@@ -250,12 +250,12 @@ function SectionHeading({
       <span className="congjian-kicker">
         <Icon size={14} /> {kicker}
       </span>
-      <h2 className="mt-5 text-balance text-[34px] font-semibold leading-[1.08] tracking-[-0.045em] text-[#f5f4ed] md:text-[52px]">
+      <h2 className="mt-5 text-balance text-[34px] font-semibold leading-[1.12] tracking-[-0.02em] text-fg md:text-[50px]">
         {title}
       </h2>
       {lead && (
         <p
-          className={`mt-5 max-w-2xl text-pretty text-[16px] leading-7 text-[#a3a79d] ${center ? 'mx-auto' : ''}`}
+          className={`mt-5 max-w-2xl text-pretty text-[16px] leading-7 text-muted ${center ? 'mx-auto' : ''}`}
         >
           {lead}
         </p>
@@ -308,43 +308,41 @@ function HeroPrompt({ onStart }: { onStart: (prompt?: string) => void }) {
 
   return (
     <form onSubmit={onSubmit} className="mx-auto mt-10 w-full max-w-3xl text-left animate-in">
-      <div className="cj-prompt rounded-[26px] p-px">
-        <div className="rounded-[25px] bg-[#0f110e]/95 backdrop-blur-xl">
-          <label htmlFor="landing-prompt" className="sr-only">
-            描述你想完成的任务
-          </label>
-          <textarea
-            id="landing-prompt"
-            ref={textareaRef}
-            rows={3}
-            value={text}
-            maxLength={LANDING_PROMPT_MAX}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={onKeyDown}
-            placeholder={`例如：${HERO_EXAMPLES[placeholderIdx].prompt}`}
-            className="block max-h-[220px] min-h-[104px] w-full resize-none bg-transparent px-5 pt-5 text-[16px] leading-7 text-[#f5f4ed] outline-none placeholder:text-[#7f8479] sm:px-6"
-          />
-          <div className="flex items-center justify-between gap-3 px-3 pb-3 pt-1 sm:px-4">
-            <span className="inline-flex min-w-0 items-center gap-1.5 truncate pl-2 text-[12px] text-[#8b9086]">
-              <Sparkles size={13} className="shrink-0 text-[#c7ff64]" aria-hidden />
-              <span className="truncate">
-                自动选择模型与智能体<span className="hidden sm:inline"> · 登录后不会自动发送</span>
-              </span>
+      <div className="cj-prompt rounded-2xl">
+        <label htmlFor="landing-prompt" className="sr-only">
+          描述你想完成的任务
+        </label>
+        <textarea
+          id="landing-prompt"
+          ref={textareaRef}
+          rows={3}
+          value={text}
+          maxLength={LANDING_PROMPT_MAX}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={onKeyDown}
+          placeholder={`例如：${HERO_EXAMPLES[placeholderIdx].prompt}`}
+          className="block max-h-[220px] min-h-[104px] w-full resize-none bg-transparent px-5 pt-5 text-[16px] leading-7 text-fg outline-none placeholder:text-faint sm:px-6"
+        />
+        <div className="flex items-center justify-between gap-3 px-3 pb-3 pt-1 sm:px-4">
+          <span className="inline-flex min-w-0 items-center gap-1.5 truncate pl-2 text-[12px] text-faint">
+            <Sparkles size={13} className="shrink-0 text-accent" aria-hidden />
+            <span className="truncate">
+              自动选择模型与智能体<span className="hidden sm:inline"> · 登录后不会自动发送</span>
             </span>
-            <Button
-              type="submit"
-              variant="primary"
-              shape="pill"
-              className="group shrink-0 gap-1.5 pr-3.5"
-            >
-              免费开始
-              <ArrowUp
-                size={16}
-                aria-hidden
-                className="transition-transform group-hover:-translate-y-0.5"
-              />
-            </Button>
-          </div>
+          </span>
+          <Button
+            type="submit"
+            variant="primary"
+            shape="pill"
+            className="group shrink-0 gap-1.5 pr-3.5"
+          >
+            免费开始
+            <ArrowUp
+              size={16}
+              aria-hidden
+              className="transition-transform group-hover:-translate-y-0.5"
+            />
+          </Button>
         </div>
       </div>
       <div className="mt-4 flex flex-wrap justify-center gap-2" aria-label="任务示例">
@@ -358,9 +356,9 @@ function HeroPrompt({ onStart }: { onStart: (prompt?: string) => void }) {
                 setText(example.prompt)
                 textareaRef.current?.focus()
               }}
-              className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.03] px-3.5 text-[13px] text-[#c9cbc3] outline-none backdrop-blur transition-colors hover:border-white/20 hover:bg-white/[0.07] hover:text-white focus-visible:ring-2 focus-visible:ring-[#c7ff64] [@media(hover:none)]:min-h-11"
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-border bg-surface/80 px-3.5 text-[13px] text-muted outline-none transition-colors hover:border-border-strong hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
             >
-              <Icon size={14} aria-hidden className="text-[#c7ff64]" />
+              <Icon size={14} aria-hidden className="text-accent" />
               {example.label}
             </button>
           )
@@ -381,7 +379,7 @@ function OrbitIllustration() {
   return (
     <div
       aria-hidden
-      className="relative mt-8 h-[190px] overflow-hidden rounded-2xl border border-white/8 bg-[#0b0d0a]"
+      className="relative mt-8 h-[190px] overflow-hidden rounded-xl border border-border bg-sidebar"
     >
       <div className="cj-dot-grid absolute inset-0 opacity-70" />
       <svg
@@ -397,7 +395,7 @@ function OrbitIllustration() {
             y1="50"
             x2={n.x}
             y2={n.y}
-            stroke="rgba(199,255,100,0.35)"
+            stroke="rgba(102,176,255,0.38)"
             strokeWidth="0.4"
             strokeDasharray="1.6 1.4"
             vectorEffect="non-scaling-stroke"
@@ -406,13 +404,12 @@ function OrbitIllustration() {
         ))}
       </svg>
       <div className="absolute left-1/2 top-1/2 grid -translate-x-1/2 -translate-y-1/2 place-items-center">
-        <span className="cj-pulse absolute size-16 rounded-full bg-[#c7ff64]/15" />
-        <BrandMark glow className="relative size-11" />
+        <BrandMark className="relative size-11" />
       </div>
       {nodes.map((n) => (
         <span
           key={n.label}
-          className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/12 bg-[#151812] px-3 py-1 text-[12px] font-medium text-[#d9dbd3] shadow-[0_8px_24px_rgba(0,0,0,0.4)]"
+          className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full border border-border-strong bg-elevated px-3 py-1 text-[12px] font-medium text-fg shadow-soft"
           style={{ left: `${n.x}%`, top: `${n.y}%` }}
         >
           {n.label}智能体
@@ -435,16 +432,16 @@ function TimelineIllustration() {
       {steps.map((s) => (
         <li
           key={s.label}
-          className="flex items-center gap-3 rounded-xl border border-white/8 bg-white/[0.025] px-3.5 py-2.5 text-[13px]"
+          className="flex items-center gap-3 rounded-xl border border-border bg-sidebar px-3.5 py-2.5 text-[13px]"
         >
           {s.state === 'done' ? (
-            <CircleCheckBig size={15} className="shrink-0 text-[#c7ff64]" />
+            <CircleCheckBig size={15} className="shrink-0 text-success" />
           ) : s.state === 'run' ? (
-            <LoaderCircle size={15} className="shrink-0 text-[#79d8ff] motion-safe:animate-spin" />
+            <LoaderCircle size={15} className="shrink-0 text-accent motion-safe:animate-spin" />
           ) : (
-            <span className="ml-0.5 size-3 shrink-0 rounded-full border border-white/20" />
+            <span className="ml-0.5 size-3 shrink-0 rounded-full border border-border-strong" />
           )}
-          <span className={s.state === 'todo' ? 'text-[#7f8479]' : 'text-[#d9dbd3]'}>
+          <span className={s.state === 'todo' ? 'text-faint' : 'text-fg'}>
             {s.label}
           </span>
         </li>
@@ -456,20 +453,20 @@ function TimelineIllustration() {
 /** 交付文件示意。 */
 function FilesIllustration() {
   const files = [
-    { name: '门店诊断.xlsx', tone: '#8de68f' },
-    { name: '季度汇报.pptx', tone: '#f6c66a' },
+    { name: '门店诊断.xlsx', tone: '#52d394' },
+    { name: '季度汇报.pptx', tone: '#f2be63' },
     { name: '调研报告.pdf', tone: '#ff8d80' },
-    { name: 'App.tsx', tone: '#79d8ff' },
+    { name: 'App.tsx', tone: '#66b0ff' },
   ]
   return (
     <div aria-hidden className="mt-7 grid grid-cols-2 gap-2">
       {files.map((f) => (
         <div
           key={f.name}
-          className="flex items-center gap-2 rounded-xl border border-white/8 bg-white/[0.025] px-3 py-2.5"
+          className="flex items-center gap-2 rounded-xl border border-border bg-sidebar px-3 py-2.5"
         >
           <span className="size-2 shrink-0 rounded-full" style={{ background: f.tone }} />
-          <span className="truncate text-[12.5px] text-[#d9dbd3]">{f.name}</span>
+          <span className="truncate text-[12.5px] text-fg">{f.name}</span>
         </div>
       ))}
     </div>
@@ -509,12 +506,12 @@ function EnterpriseSection({ onCreateOrg }: { onCreateOrg: () => void }) {
           <span className="congjian-kicker">
             <Building2 size={14} /> 团队与企业
           </span>
-          <h2 className="mt-5 max-w-xl text-[34px] font-semibold leading-[1.1] tracking-[-0.045em] text-[#f5f4ed] md:text-[50px]">
+          <h2 className="mt-5 max-w-xl text-[34px] font-semibold leading-[1.12] tracking-[-0.02em] text-fg md:text-[48px]">
             一个人用得顺手，
             <br />
             一支团队也用得清楚。
           </h2>
-          <p className="mt-5 max-w-xl text-[16px] leading-7 text-[#a3a79d]">
+          <p className="mt-5 max-w-xl text-[16px] leading-7 text-muted">
             共享额度、成员角色、用量限额、组织资产与报表放在同一处。团队把 AI
             用进日常工作，也始终保有边界和秩序。
           </p>
@@ -524,11 +521,11 @@ function EnterpriseSection({ onCreateOrg }: { onCreateOrg: () => void }) {
               const Icon = item.icon
               return (
                 <div key={item.title} className="cj-card rounded-2xl p-4">
-                  <span className="grid size-8 place-items-center rounded-lg bg-[#c7ff64]/10 text-[#c7ff64]">
+                  <span className="grid size-8 place-items-center rounded-lg bg-accent-soft text-accent">
                     <Icon size={16} />
                   </span>
-                  <div className="mt-3 text-[14px] font-semibold text-[#f5f4ed]">{item.title}</div>
-                  <p className="mt-1 text-[12.5px] leading-5 text-[#8b9086]">{item.body}</p>
+                  <div className="mt-3 text-[14px] font-semibold text-fg">{item.title}</div>
+                  <p className="mt-1 text-[12.5px] leading-5 text-faint">{item.body}</p>
                 </div>
               )
             })}
@@ -538,9 +535,9 @@ function EnterpriseSection({ onCreateOrg }: { onCreateOrg: () => void }) {
             <Button variant="primary" shape="pill" size="lg" onClick={onCreateOrg}>
               创建组织 <ArrowRight size={16} />
             </Button>
-            <span className="text-[14px] text-[#8e9388]">
+            <span className="text-[14px] text-faint">
               {anchor && (
-                <strong className="mr-1.5 text-[18px] font-semibold text-[#f5f4ed]">
+                <strong className="mr-1.5 text-[18px] font-semibold text-fg">
                   {anchor}
                 </strong>
               )}
@@ -549,18 +546,18 @@ function EnterpriseSection({ onCreateOrg }: { onCreateOrg: () => void }) {
           </div>
         </div>
 
-        <div className="congjian-shell overflow-hidden rounded-[28px] border border-white/10 bg-[#111410] p-3 shadow-[0_32px_100px_rgba(0,0,0,0.42)]">
-          <div className="rounded-[20px] border border-white/8 bg-[#0a0c09] p-5 sm:p-6">
+        <div className="congjian-shell overflow-hidden rounded-2xl border border-border bg-surface p-3 shadow-float">
+          <div className="rounded-xl border border-border bg-sidebar p-5 sm:p-6">
             <div className="flex items-center justify-between gap-4">
               <div>
-                <div className="text-[12px] font-medium uppercase tracking-[0.16em] text-[#8b9086]">
+                <div className="text-[12px] font-medium uppercase tracking-[0.14em] text-faint">
                   Team workspace
                 </div>
-                <h3 className="mt-1 text-[18px] font-semibold text-[#f5f4ed]">
+                <h3 className="mt-1 text-[18px] font-semibold text-fg">
                   增长项目 · 智能体协作
                 </h3>
               </div>
-              <span className="rounded-full border border-[#c7ff64]/25 bg-[#c7ff64]/10 px-2.5 py-1 text-[11px] font-medium text-[#c7ff64]">
+              <span className="rounded-full border border-accent/25 bg-accent-soft px-2.5 py-1 text-[11px] font-medium text-accent">
                 3 个任务运行中
               </span>
             </div>
@@ -569,30 +566,30 @@ function EnterpriseSection({ onCreateOrg }: { onCreateOrg: () => void }) {
               {members.map((member) => (
                 <div
                   key={member.name}
-                  className="rounded-2xl border border-white/8 bg-white/[0.025] p-4"
+                  className="rounded-xl border border-border bg-surface p-4"
                 >
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex min-w-0 items-center gap-3">
-                      <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-white/[0.06] text-[#c7ff64]">
+                      <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-accent-soft text-accent">
                         <Sparkles size={15} />
                       </span>
                       <span className="min-w-0">
-                        <span className="block truncate text-[13.5px] font-medium text-[#f5f4ed]">
+                        <span className="block truncate text-[13.5px] font-medium text-fg">
                           {member.name}
                         </span>
-                        <span className="block truncate text-[11.5px] text-[#8b9086]">
+                        <span className="block truncate text-[11.5px] text-faint">
                           {member.role}
                         </span>
                       </span>
                     </div>
-                    <span className="text-[12px] tabular-nums text-[#8f948a]">{member.value}%</span>
+                    <span className="text-[12px] tabular-nums text-faint">{member.value}%</span>
                   </div>
                   <div
-                    className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/[0.06]"
+                    className="mt-3 h-1.5 overflow-hidden rounded-full bg-hover"
                     aria-hidden
                   >
                     <div
-                      className="h-full rounded-full bg-gradient-to-r from-[#8de68f] to-[#c7ff64]"
+                      className="h-full rounded-full bg-accent"
                       style={{ width: `${member.value}%` }}
                     />
                   </div>
@@ -600,8 +597,8 @@ function EnterpriseSection({ onCreateOrg }: { onCreateOrg: () => void }) {
               ))}
             </div>
 
-            <div className="mt-4 flex items-center gap-2 rounded-xl border border-white/8 bg-white/[0.025] px-3.5 py-3 text-[12px] text-[#8f948a]">
-              <CircleCheckBig size={15} className="text-[#c7ff64]" />
+            <div className="mt-4 flex items-center gap-2 rounded-xl border border-border bg-surface px-3.5 py-3 text-[12px] text-muted">
+              <CircleCheckBig size={15} className="text-success" />
               任务过程、成果和用量都在组织内持续沉淀
             </div>
           </div>
@@ -613,7 +610,7 @@ function EnterpriseSection({ onCreateOrg }: { onCreateOrg: () => void }) {
 
 /** 页脚文字链接:桌面 18.8px 行高照旧,触屏撑到 44px 命中(a11y-B landing#2)。 */
 const FOOTER_LINK_CLS =
-  'text-[#8b9086] hover:text-white [@media(hover:none)]:flex [@media(hover:none)]:min-h-11 [@media(hover:none)]:items-center'
+  'text-faint hover:text-fg [@media(hover:none)]:flex [@media(hover:none)]:min-h-11 [@media(hover:none)]:items-center'
 
 export function Landing(props: {
   /** prompt:英雄区 / 场景卡带过来的任务原文(已 trim、限长);其余入口不带。 */
@@ -646,7 +643,7 @@ export function Landing(props: {
 
   return (
     <div
-      className="congjian-landing h-full overflow-y-auto bg-[#090a08] text-[#f5f4ed]"
+      className="congjian-landing h-full overflow-y-auto bg-bg text-fg"
       onScroll={(e) => {
         const next = e.currentTarget.scrollTop > 12
         if (next !== scrolled) setScrolled(next)
@@ -655,19 +652,19 @@ export function Landing(props: {
       <header className="landing-safe-t sticky top-0 z-40 px-3 pt-3 sm:px-4">
         <div
           data-scrolled={scrolled || menuOpen ? 'true' : undefined}
-          className="cj-nav mx-auto max-w-6xl rounded-[22px] border border-white/10 bg-[#0c0e0b]/60 backdrop-blur-2xl transition-[background-color,box-shadow,border-color] duration-300"
+          className="cj-nav mx-auto max-w-6xl rounded-2xl border border-border bg-sidebar/75 backdrop-blur-xl transition-[background-color,box-shadow,border-color] duration-300"
         >
           <div className="flex h-14 items-center justify-between gap-3 pl-3.5 pr-2 sm:pl-4">
             <Logo />
             <nav
-              className="hidden items-center gap-1 text-[13.5px] text-[#a3a79d] md:flex"
+              className="hidden items-center gap-1 text-[13.5px] text-muted md:flex"
               aria-label="首页导航"
             >
               {NAV_LINKS.map((link) => (
                 <a
                   key={link.href}
                   href={link.href}
-                  className="rounded-full px-3 py-1.5 outline-none transition-colors hover:bg-white/[0.06] hover:text-white focus-visible:ring-2 focus-visible:ring-[#c7ff64]"
+                  className="rounded-full px-3 py-1.5 outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {link.label}
                 </a>
@@ -683,7 +680,7 @@ export function Landing(props: {
                 variant="ghost"
                 shape="pill"
                 onClick={onLogin}
-                className="text-[#c4c7bf] hover:bg-white/8 hover:text-white"
+                className="text-muted hover:bg-hover hover:text-fg"
               >
                 登录
               </Button>
@@ -696,7 +693,7 @@ export function Landing(props: {
                 aria-expanded={menuOpen}
                 aria-controls={menuOpen ? 'landing-mobile-nav' : undefined}
                 onClick={() => setMenuOpen((open) => !open)}
-                className="text-[#b7bbb2] hover:bg-white/8 hover:text-white md:hidden"
+                className="text-muted hover:bg-hover hover:text-fg md:hidden"
               >
                 {menuOpen ? <X size={20} /> : <Menu size={20} />}
               </IconButton>
@@ -706,7 +703,7 @@ export function Landing(props: {
             <nav
               id="landing-mobile-nav"
               aria-label="首页导航（折叠菜单）"
-              className="border-t border-white/8 md:hidden"
+              className="border-t border-border md:hidden"
             >
               <ul className="flex flex-col px-2 py-2">
                 {NAV_LINKS.map((link) => (
@@ -714,7 +711,7 @@ export function Landing(props: {
                     <a
                       href={link.href}
                       onClick={() => setMenuOpen(false)}
-                      className="flex min-h-11 items-center rounded-xl px-3 text-[15px] text-[#d8d9d2] outline-none transition-colors hover:bg-white/[0.06] hover:text-white focus-visible:ring-2 focus-visible:ring-[#c7ff64]"
+                      className="flex min-h-11 items-center rounded-xl px-3 text-[15px] text-fg outline-none transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       {link.label}
                     </a>
@@ -728,40 +725,30 @@ export function Landing(props: {
 
       <main className="-mt-[68px]">
         <section className="relative overflow-hidden">
-          {/* 极光背景:三团径向光只做 transform 漂移(合成层,不触发布局);减少动效时静止。 */}
           <div
             aria-hidden
-            className="cj-aurora pointer-events-none absolute inset-x-0 top-0 h-[980px]"
-          >
-            <span />
-            <span />
-            <span />
-          </div>
-          <div
-            aria-hidden
-            className="cj-grid-fade pointer-events-none absolute inset-x-0 top-0 h-[820px]"
+            className="cj-grid-fade pointer-events-none absolute inset-x-0 top-0 h-[760px]"
           />
 
           <div className="relative mx-auto max-w-6xl px-5 pb-14 pt-[148px] text-center sm:pt-[176px] md:pb-20">
             <span className="congjian-kicker animate-in">
-              <span className="size-1.5 rounded-full bg-[#c7ff64] shadow-[0_0_12px_#c7ff64]" />
+              <span className="size-1.5 rounded-full bg-accent" />
               全能 Agent 工作台 · 多模型协作
             </span>
-            <h1 className="mx-auto mt-7 max-w-5xl text-balance text-[54px] font-semibold leading-[0.98] tracking-[-0.065em] text-[#f5f4ed] sm:text-[72px] md:text-[100px] animate-in">
+            <h1 className="mx-auto mt-7 max-w-5xl text-balance text-[52px] font-semibold leading-[1.08] tracking-[-0.02em] text-fg sm:text-[68px] md:text-[92px] animate-in">
               让复杂，<span className="congjian-hero-word">从简。</span>
             </h1>
-            <p className="mx-auto mt-6 max-w-2xl text-pretty text-[17px] leading-7 text-[#aeb1a8] md:text-[19px] md:leading-8 animate-in">
+            <p className="mx-auto mt-6 max-w-2xl text-pretty text-[17px] leading-7 text-muted md:text-[19px] md:leading-8 animate-in">
               说出你的目标。从简拆解任务、调动模型与智能体、用工具持续执行，直到交回能直接用的文档、表格、演示和代码。
             </p>
 
             <HeroPrompt onStart={onStart} />
 
-            {/* 小字一律 #8b9086(对 #090a08 约 5.9:1);原 #74797x 系在玻璃底上只有 4.3–4.6:1,卡在 AA 门槛。 */}
-            <div className="mx-auto mt-8 flex max-w-3xl flex-wrap items-center justify-center gap-x-6 gap-y-2 text-[12.5px] text-[#8b9086]">
+            <div className="mx-auto mt-8 flex max-w-3xl flex-wrap items-center justify-center gap-x-6 gap-y-2 text-[12.5px] text-faint">
               {['多模型按任务切换', '智能体协同执行', '过程持续可追踪', '成果直接可使用'].map(
                 (item) => (
                   <span key={item} className="inline-flex items-center gap-1.5">
-                    <Check size={13} className="text-[#c7ff64]" /> {item}
+                    <Check size={13} className="text-accent" /> {item}
                   </span>
                 ),
               )}
@@ -769,7 +756,7 @@ export function Landing(props: {
             {/* 次要入口降权重:文字链接,不与输入框里的主按钮抢焦点。 */}
             <a
               href="#demo"
-              className={`${buttonVariants({ variant: 'ghost', shape: 'pill', size: 'sm' })} mt-5 text-[#aeb1a8] hover:bg-white/[0.06] hover:text-[#f5f4ed]`}
+              className={`${buttonVariants({ variant: 'ghost', shape: 'pill', size: 'sm' })} mt-5 text-muted hover:bg-hover hover:text-fg`}
             >
               看一个真实任务 <ArrowRight size={14} aria-hidden className="rotate-90" />
             </a>
@@ -779,25 +766,13 @@ export function Landing(props: {
             id="demo"
             className="relative mx-auto max-w-6xl scroll-mt-24 px-3 pb-20 sm:px-5 md:pb-24"
           >
-            <div
-              aria-hidden
-              className="cj-demo-halo pointer-events-none absolute inset-x-10 top-10 bottom-24"
-            />
-            <div className="relative mb-4 flex items-center justify-between px-2 text-[11.5px] uppercase tracking-[0.16em] text-[#8b9086]">
-              <span>Product workspace</span>
-              <span className="inline-flex items-center gap-1.5 normal-case tracking-normal">
-                <span className="size-1.5 rounded-full bg-[#c7ff64]" /> 产品能力演示
+            <div className="relative mb-4 flex items-center justify-between px-2 text-[12px] text-faint">
+              <span className="font-mono tracking-[0.06em]">{BRAND.nameEn.toLowerCase()} · workspace</span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="size-1.5 rounded-full bg-accent" /> 产品能力演示
               </span>
             </div>
-            <div className="congjian-shell relative rounded-[28px] border border-white/12 bg-[#10120f]/95 p-2.5 shadow-[0_48px_140px_rgba(0,0,0,0.6)] sm:p-4">
-              <div className="mb-3 flex items-center gap-1.5 px-1.5 pt-0.5" aria-hidden>
-                <span className="size-2.5 rounded-full bg-[#ff6b66]" />
-                <span className="size-2.5 rounded-full bg-[#f6c65c]" />
-                <span className="size-2.5 rounded-full bg-[#72d277]" />
-                <span className="ml-3 flex h-5 flex-1 items-center justify-center rounded-md border border-white/6 bg-white/[0.025] text-[10.5px] tracking-normal text-[#6f746a]">
-                  {BRAND.nameEn.toLowerCase()} · workspace
-                </span>
-              </div>
+            <div className="congjian-shell relative rounded-2xl border border-border-strong bg-surface p-2.5 shadow-float sm:p-4">
               <DemoShowcase onTry={() => onStart()} initialScenarioId="analysis" />
             </div>
           </div>
@@ -805,7 +780,7 @@ export function Landing(props: {
 
         <section
           aria-label="从简能交付的成果"
-          className="border-y border-white/8 bg-[#0b0c0a] py-7"
+          className="border-y border-border bg-sidebar py-7"
         >
           <p className="sr-only">可交付的成果包括：{DELIVERABLES.join('、')}。</p>
           <div aria-hidden className="cj-marquee">
@@ -814,9 +789,9 @@ export function Landing(props: {
                 <span
                   // biome-ignore lint/suspicious/noArrayIndexKey: 跑马灯两份相同清单,下标就是唯一身份
                   key={i}
-                  className="mr-3 inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-white/8 bg-white/[0.025] px-4 py-2 text-[14px] text-[#b9bcb3]"
+                  className="mr-3 inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-border bg-surface px-4 py-2 text-[14px] text-muted"
                 >
-                  <span className="size-1.5 rounded-full bg-[#c7ff64]/70" />
+                  <span className="size-1.5 rounded-full bg-accent/70" />
                   {item}
                 </span>
               ))}
@@ -826,20 +801,20 @@ export function Landing(props: {
 
         <Tutorials />
 
-        <section id="workflow" className="congjian-section border-b border-white/8 bg-[#0c0e0b]">
+        <section id="workflow" className="congjian-section border-b border-border bg-sidebar">
           <div className="mx-auto max-w-6xl px-5 py-24 md:py-28">
             <div className="grid gap-8 lg:grid-cols-[0.8fr_1.2fr] lg:items-end">
               <div>
                 <span className="congjian-kicker">
                   <Workflow size={14} /> 工作方式
                 </span>
-                <h2 className="mt-5 text-[34px] font-semibold leading-[1.08] tracking-[-0.045em] md:text-[52px]">
+                <h2 className="mt-5 text-[34px] font-semibold leading-[1.12] tracking-[-0.02em] md:text-[50px]">
                   你给目标，
                   <br />
                   从简负责过程。
                 </h2>
               </div>
-              <p className="max-w-2xl text-[16px] leading-7 text-[#a3a79d] lg:justify-self-end">
+              <p className="max-w-2xl text-[16px] leading-7 text-muted lg:justify-self-end">
                 不需要先研究模型、提示词和工作流。每一个任务都沿着同一条清晰路径推进：理解、计划、执行、交付；你随时能看到它做到哪一步。
               </p>
             </div>
@@ -853,14 +828,14 @@ export function Landing(props: {
                 const Icon = step.icon
                 return (
                   <li key={step.n} className="relative">
-                    <span className="relative z-10 grid size-14 place-items-center rounded-2xl border border-white/12 bg-[#141712] text-[#c7ff64] shadow-[0_0_0_6px_#0c0e0b]">
+                    <span className="relative z-10 grid size-14 place-items-center rounded-xl border border-border-strong bg-surface text-accent">
                       <Icon size={22} />
                     </span>
-                    <div className="mt-5 font-mono text-[11.5px] tracking-[0.14em] text-[#8b9086]">
+                    <div className="mt-5 font-mono text-[11.5px] tracking-[0.12em] text-faint">
                       STEP {step.n}
                     </div>
                     <h3 className="mt-2 text-[19px] font-semibold">{step.title}</h3>
-                    <p className="mt-2 max-w-[240px] text-[13.5px] leading-6 text-[#8b9086]">
+                    <p className="mt-2 max-w-[240px] text-[13.5px] leading-6 text-faint">
                       {step.body}
                     </p>
                   </li>
@@ -870,7 +845,7 @@ export function Landing(props: {
           </div>
         </section>
 
-        <section id="capabilities" className="congjian-section border-b border-white/8">
+        <section id="capabilities" className="congjian-section border-b border-border">
           <div className="mx-auto max-w-6xl px-5 py-24 md:py-28">
             <SectionHeading
               kicker="核心能力"
@@ -892,27 +867,27 @@ export function Landing(props: {
                 return (
                   <article
                     key={capability.title}
-                    className={`cj-card group relative overflow-hidden rounded-[24px] p-6 ${span}`}
+                    className={`cj-card group relative overflow-hidden rounded-2xl p-6 ${span}`}
                   >
                     <div className="flex items-center justify-between">
-                      <span className="font-mono text-[10.5px] tracking-[0.15em] text-[#8b9086]">
+                      <span className="font-mono text-[10.5px] tracking-[0.14em] text-faint">
                         {capability.eyebrow}
                       </span>
-                      <span className="grid size-10 place-items-center rounded-xl border border-white/8 bg-white/[0.035] text-[#c7ff64]">
+                      <span className="grid size-10 place-items-center rounded-xl border border-border bg-sidebar text-accent">
                         <Icon size={19} />
                       </span>
                     </div>
-                    <h3 className="mt-6 text-[22px] font-semibold leading-[1.2] tracking-[-0.025em]">
+                    <h3 className="mt-6 text-[22px] font-semibold leading-[1.25] tracking-[-0.02em]">
                       {capability.title}
                     </h3>
-                    <p className="mt-3 max-w-xl text-[14px] leading-6 text-[#979b91]">
+                    <p className="mt-3 max-w-xl text-[14px] leading-6 text-muted">
                       {capability.body}
                     </p>
                     <div className="mt-5 flex flex-wrap gap-2">
                       {capability.tags.map((tag) => (
                         <span
                           key={tag}
-                          className="rounded-full border border-white/8 bg-white/[0.025] px-2.5 py-1 text-[11px] text-[#8b9086]"
+                          className="rounded-full border border-border bg-sidebar px-2.5 py-1 text-[11px] text-faint"
                         >
                           {tag}
                         </span>
@@ -924,25 +899,25 @@ export function Landing(props: {
                   </article>
                 )
               })}
-              <article className="cj-card rounded-[24px] p-6 lg:col-span-2">
-                <span className="grid size-10 place-items-center rounded-xl border border-white/8 bg-white/[0.035] text-[#79d8ff]">
+              <article className="cj-card rounded-2xl p-6 lg:col-span-2">
+                <span className="grid size-10 place-items-center rounded-xl border border-border bg-sidebar text-info">
                   <Cpu size={19} />
                 </span>
                 <h3 className="mt-6 text-[20px] font-semibold leading-[1.25] tracking-[-0.02em]">
                   多模型，按任务切换
                 </h3>
-                <p className="mt-3 text-[14px] leading-6 text-[#979b91]">
+                <p className="mt-3 text-[14px] leading-6 text-muted">
                   推理、写作、编程、视觉各取所长。你不必先研究该选哪个模型，也可以随时手动指定。
                 </p>
               </article>
-              <article className="cj-card rounded-[24px] p-6 lg:col-span-2">
-                <span className="grid size-10 place-items-center rounded-xl border border-white/8 bg-white/[0.035] text-[#f6c66a]">
+              <article className="cj-card rounded-2xl p-6 lg:col-span-2">
+                <span className="grid size-10 place-items-center rounded-xl border border-border bg-sidebar text-warning">
                   <SquareTerminal size={19} />
                 </span>
                 <h3 className="mt-6 text-[20px] font-semibold leading-[1.25] tracking-[-0.02em]">
                   会用工具，也会上网
                 </h3>
-                <p className="mt-3 text-[14px] leading-6 text-[#979b91]">
+                <p className="mt-3 text-[14px] leading-6 text-muted">
                   浏览网页、读写文件、运行代码，在你的专属工作空间里把事情真正做完。
                 </p>
               </article>
@@ -950,7 +925,7 @@ export function Landing(props: {
           </div>
         </section>
 
-        <section id="scenarios" className="congjian-section border-b border-white/8 bg-[#0c0e0b]">
+        <section id="scenarios" className="congjian-section border-b border-border bg-sidebar">
           <div className="mx-auto max-w-6xl px-5 py-24 md:py-28">
             <SectionHeading
               center
@@ -969,11 +944,11 @@ export function Landing(props: {
                     type="button"
                     onClick={() => onStart(scenario.prompt)}
                     style={{ ['--cj-accent' as string]: scenario.accent }}
-                    className="cj-card cj-scenario group flex min-h-[340px] flex-col rounded-[24px] p-6 text-left outline-none transition-[transform,border-color] duration-300 hover:-translate-y-1 focus-visible:ring-2 focus-visible:ring-[#c7ff64]"
+                    className="cj-card cj-scenario group flex min-h-[340px] flex-col rounded-2xl p-6 text-left outline-none transition-[transform,border-color] duration-200 hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <span className="flex items-center gap-3">
                       <span
-                        className="grid size-10 place-items-center rounded-xl border border-white/8 bg-white/[0.035]"
+                        className="grid size-10 place-items-center rounded-xl border border-border bg-sidebar"
                         style={{ color: scenario.accent }}
                       >
                         <Icon size={19} />
@@ -985,18 +960,18 @@ export function Landing(props: {
                         {scenario.label}
                       </span>
                     </span>
-                    <span className="mt-6 block rounded-2xl rounded-tl-md border border-white/8 bg-white/[0.04] px-4 py-3.5 text-[16px] leading-7 text-[#e5e5de]">
+                    <span className="mt-6 block rounded-xl border border-border bg-sidebar px-4 py-3.5 text-[16px] leading-7 text-fg">
                       “{scenario.prompt}”
                     </span>
                     <span className="mt-auto pt-7">
-                      <span className="mb-3 block text-[10.5px] uppercase tracking-[0.14em] text-[#8b9086]">
+                      <span className="mb-3 block text-[10.5px] uppercase tracking-[0.14em] text-faint">
                         Deliverables
                       </span>
                       <span className="flex flex-wrap gap-2">
                         {scenario.outputs.map((output) => (
                           <span
                             key={output}
-                            className="inline-flex items-center gap-1 rounded-full border border-white/8 bg-white/[0.025] px-2.5 py-1 text-[11.5px] text-[#a3a79d]"
+                            className="inline-flex items-center gap-1 rounded-full border border-border bg-sidebar px-2.5 py-1 text-[11.5px] text-muted"
                           >
                             <Check size={11} aria-hidden style={{ color: scenario.accent }} />
                             {output}
@@ -1004,7 +979,7 @@ export function Landing(props: {
                         ))}
                       </span>
                     </span>
-                    <span className="mt-5 inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#c7ff64]">
+                    <span className="mt-5 inline-flex items-center gap-1.5 text-[12.5px] font-medium text-accent">
                       用这句话开始{' '}
                       <ArrowRight
                         size={13}
@@ -1018,19 +993,19 @@ export function Landing(props: {
           </div>
         </section>
 
-        <section id="agents" className="congjian-section border-b border-white/8">
+        <section id="agents" className="congjian-section border-b border-border">
           <div className="mx-auto max-w-6xl px-5 py-24 md:py-28">
             <div className="grid gap-12 lg:grid-cols-[0.85fr_1.15fr] lg:items-center">
               <div>
                 <span className="congjian-kicker">
                   <Puzzle size={14} /> 智能体与技能
                 </span>
-                <h2 className="mt-5 text-[34px] font-semibold leading-[1.08] tracking-[-0.045em] md:text-[52px]">
+                <h2 className="mt-5 text-[34px] font-semibold leading-[1.12] tracking-[-0.02em] md:text-[50px]">
                   一个入口，
                   <br />
                   调动整支 AI 团队。
                 </h2>
-                <p className="mt-5 max-w-xl text-[16px] leading-7 text-[#a3a79d]">
+                <p className="mt-5 max-w-xl text-[16px] leading-7 text-muted">
                   默认从一位全能助手开始。遇到专业任务，再从市场安装智能体与技能；每一种能力都围绕同一个目标协同，而不是散落在不同工具里。
                 </p>
                 <Button
@@ -1051,19 +1026,19 @@ export function Landing(props: {
                     key={agent.id}
                     type="button"
                     onClick={() => onStart()}
-                    className={`group rounded-[22px] border p-5 text-left outline-none transition-[transform,border-color,background-color] duration-300 hover:-translate-y-1 focus-visible:ring-2 focus-visible:ring-[#c7ff64] ${index === 0 ? 'border-[#c7ff64]/25 bg-[linear-gradient(160deg,rgba(199,255,100,0.12),rgba(199,255,100,0.03))]' : 'cj-card'}`}
+                    className={`group rounded-2xl border p-5 text-left outline-none transition-[transform,border-color,background-color] duration-200 hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring ${index === 0 ? 'border-accent/30 bg-accent-soft' : 'cj-card'}`}
                   >
                     <div className="flex items-start justify-between gap-4">
-                      <AgentAvatar agent={agent} className="size-11 rounded-[14px]" iconSize={21} />
-                      <span className="rounded-full border border-white/8 px-2 py-0.5 text-[10px] text-[#8b9086]">
+                      <AgentAvatar agent={agent} className="size-11 rounded-xl" iconSize={21} />
+                      <span className="rounded-full border border-border px-2 py-0.5 text-[10px] text-faint">
                         {index === 0 ? '默认配备' : '市场安装'}
                       </span>
                     </div>
-                    <div className="mt-6 text-[17px] font-semibold">{agent.name}</div>
-                    <div className="mt-1 text-[12px] font-medium text-[#c7ff64]">
+                    <div className="mt-6 text-[17px] font-semibold text-fg">{agent.name}</div>
+                    <div className="mt-1 text-[12px] font-medium text-accent">
                       {agent.tagline}
                     </div>
-                    <p className="mt-2 line-clamp-3 text-[13px] leading-5 text-[#8e9389]">
+                    <p className="mt-2 line-clamp-3 text-[13px] leading-5 text-muted">
                       {agent.description}
                     </p>
                   </button>
@@ -1075,14 +1050,14 @@ export function Landing(props: {
 
         <EnterpriseSection onCreateOrg={onCreateOrg} />
 
-        <section id="faq" className="congjian-section border-y border-white/8 bg-[#0c0e0b]">
+        <section id="faq" className="congjian-section border-y border-border bg-sidebar">
           <div className="mx-auto max-w-6xl px-5 py-24">
             <div className="grid gap-12 lg:grid-cols-[0.7fr_1.3fr]">
               <div>
                 <span className="congjian-kicker">
                   <Clock3 size={14} /> 常见问题
                 </span>
-                <h2 className="mt-5 text-[34px] font-semibold leading-[1.1] tracking-[-0.045em] md:text-[46px]">
+                <h2 className="mt-5 text-[34px] font-semibold leading-[1.12] tracking-[-0.02em] md:text-[46px]">
                   开始之前，
                   <br />
                   你可能想知道。
@@ -1091,13 +1066,13 @@ export function Landing(props: {
               <div className="space-y-3">
                 {FAQS.map((faq) => (
                   <details key={faq.q} className="cj-card group rounded-2xl px-5 py-4 open:pb-5">
-                    <summary className="flex cursor-pointer list-none items-center justify-between gap-5 text-[15px] font-medium text-[#e7e7e0] outline-none focus-visible:ring-2 focus-visible:ring-[#c7ff64] [@media(hover:none)]:min-h-11">
+                    <summary className="flex cursor-pointer list-none items-center justify-between gap-5 text-[15px] font-medium text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11">
                       {faq.q}
-                      <span className="grid size-7 shrink-0 place-items-center rounded-full border border-white/10 text-[#8f948a] transition-transform group-open:rotate-45">
+                      <span className="grid size-7 shrink-0 place-items-center rounded-full border border-border text-faint transition-transform group-open:rotate-45">
                         +
                       </span>
                     </summary>
-                    <p className="max-w-2xl pr-12 pt-3 text-[13.5px] leading-6 text-[#8f948a]">
+                    <p className="max-w-2xl pr-12 pt-3 text-[13.5px] leading-6 text-muted">
                       {faq.a}
                     </p>
                   </details>
@@ -1108,21 +1083,13 @@ export function Landing(props: {
         </section>
 
         <section className="relative px-3 py-20 sm:px-5 md:py-28">
-          <div className="cj-cta relative mx-auto max-w-6xl overflow-hidden rounded-[32px] border border-white/10 px-5 py-20 text-center md:py-28">
-            <div
-              aria-hidden
-              className="cj-aurora cj-aurora-soft pointer-events-none absolute inset-0"
-            >
-              <span />
-              <span />
-              <span />
-            </div>
+          <div className="cj-cta relative mx-auto max-w-6xl overflow-hidden rounded-2xl border border-border px-5 py-20 text-center md:py-28">
             <div className="relative">
-              <BrandMark glow className="mx-auto size-14" />
-              <h2 className="mx-auto mt-7 max-w-3xl text-balance text-[40px] font-semibold leading-[1.02] tracking-[-0.055em] md:text-[68px]">
+              <BrandMark className="mx-auto size-14" />
+              <h2 className="mx-auto mt-7 max-w-3xl text-balance text-[38px] font-semibold leading-[1.1] tracking-[-0.02em] md:text-[62px]">
                 现在，把复杂交给<span className="congjian-hero-word">从简</span>。
               </h2>
-              <p className="mx-auto mt-5 max-w-xl text-[16px] leading-7 text-[#a3a79d]">
+              <p className="mx-auto mt-5 max-w-xl text-[16px] leading-7 text-muted">
                 从一个真实任务开始。无需配置模型，也无需先学会如何使用 AI。
               </p>
               <Button
@@ -1143,17 +1110,17 @@ export function Landing(props: {
         </section>
       </main>
 
-      <footer className="border-t border-white/8 bg-[#080907]">
+      <footer className="border-t border-border bg-code">
         <div className="mx-auto max-w-6xl px-5 py-10">
           <div className="flex flex-col justify-between gap-8 md:flex-row md:items-start">
             <div>
               <Logo compact />
-              <p className="mt-4 max-w-sm text-[13px] leading-6 text-[#8b9086]">{BRAND.intro}</p>
+              <p className="mt-4 max-w-sm text-[13px] leading-6 text-faint">{BRAND.intro}</p>
             </div>
             {/* 页脚链接触屏撑到 44px(a11y-B landing#2):列间距在 hover:none 下收掉,行高由链接自己撑。 */}
             <div className="flex flex-wrap gap-x-12 gap-y-5 text-[12.5px]">
               <div className="flex flex-col gap-2.5 [@media(hover:none)]:gap-0">
-                <span className="font-medium text-[#d8d9d2]">产品</span>
+                <span className="font-medium text-fg">产品</span>
                 <a href="#demo" className={FOOTER_LINK_CLS}>
                   产品演示
                 </a>
@@ -1165,7 +1132,7 @@ export function Landing(props: {
                 </a>
               </div>
               <div className="flex flex-col gap-2.5 [@media(hover:none)]:gap-0">
-                <span className="font-medium text-[#d8d9d2]">条款</span>
+                <span className="font-medium text-fg">条款</span>
                 <a href="/terms" className={FOOTER_LINK_CLS}>
                   用户协议
                 </a>
@@ -1180,7 +1147,7 @@ export function Landing(props: {
               </div>
             </div>
           </div>
-          <div className="mt-10 flex flex-col justify-between gap-2 border-t border-white/8 pt-6 text-[11.5px] text-[#8b9086] sm:flex-row">
+          <div className="mt-10 flex flex-col justify-between gap-2 border-t border-border pt-6 text-[11.5px] text-faint sm:flex-row">
             <span>
               © {BRAND.year} {BRAND.company} 版权所有
             </span>
@@ -1190,7 +1157,7 @@ export function Landing(props: {
                 href="https://beian.miit.gov.cn/"
                 target="_blank"
                 rel="noreferrer"
-                className="hover:text-white [@media(hover:none)]:flex [@media(hover:none)]:min-h-11 [@media(hover:none)]:items-center"
+                className="hover:text-fg [@media(hover:none)]:flex [@media(hover:none)]:min-h-11 [@media(hover:none)]:items-center"
               >
                 {icp}
               </a>

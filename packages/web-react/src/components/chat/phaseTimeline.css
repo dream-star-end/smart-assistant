@@ -1,21 +1,48 @@
-/* Codex 极简活动流与阶段微标签样式，仅消费 design system --* tokens。 */
+/* Manus 2.0 通透无盒过程流与阶段微标签样式，仅消费 design system --* tokens，字重严格离散 400/500/600。 */
 
-/* 无框透明画布 + 左侧 1.5px 柔和渐变导引线（与顶部状态图标中心垂直对齐）。 */
+/* 无框透明画布 + 左侧 1px 极淡导引线（与顶部状态图标中心垂直对齐）。 */
 .oc-codex-rail::before {
   content: "";
   position: absolute;
   left: 0;
   top: 0.25rem;
   bottom: 0.25rem;
-  width: 1.5px;
+  width: 1px;
   border-radius: 9999px;
   background: linear-gradient(
     to bottom,
-    color-mix(in srgb, var(--border-strong) 70%, transparent),
-    color-mix(in srgb, var(--border) 58%, transparent) 85%,
+    color-mix(in srgb, var(--border-strong) 55%, transparent),
+    color-mix(in srgb, var(--border) 48%, transparent) 84%,
     transparent
   );
   pointer-events: none;
+}
+
+/* Manus 图 6 通透单行微列表节奏：28px 轻盈行高 + 柔和圆角悬停 + 精细 15px 图标对齐。 */
+.oc-codex-rail [data-testid="process-step-row"] > button,
+.oc-codex-rail [data-testid="process-explore-cluster"] > button,
+.oc-codex-rail [data-testid="process-prep"] > button,
+.oc-codex-rail [data-testid="process-detail-toggle"] {
+  min-height: 1.75rem;
+  border-radius: var(--radius-md);
+  padding-top: 0.25rem;
+  padding-bottom: 0.25rem;
+  transition:
+    background-color 140ms var(--ease-standard),
+    color 140ms var(--ease-standard);
+}
+
+.oc-codex-rail [data-testid="process-step-row"] > button:hover,
+.oc-codex-rail [data-testid="process-explore-cluster"] > button:hover,
+.oc-codex-rail [data-testid="process-prep"] > button:hover,
+.oc-codex-rail [data-testid="process-detail-toggle"]:hover {
+  background: var(--hover);
+}
+
+.oc-codex-rail [data-testid="process-step-node"] svg {
+  width: 15px;
+  height: 15px;
+  stroke-width: 1.65;
 }
 
 /* 助手中间旁白（commentary）自然呼吸呈现，无额外圆点与硬框。 */
@@ -24,7 +51,7 @@
   color: var(--muted);
 }
 
-/* 运行中步骤的 14px 柔和线性微图标呼吸提示。 */
+/* 运行中步骤的柔和线性微图标呼吸提示。 */
 .oc-codex-icon-live {
   color: var(--accent);
   animation: oc-phase-dot-pulse 2s ease-in-out infinite;
@@ -35,7 +62,7 @@
   flex-wrap: nowrap;
   align-items: center;
   gap: 0.125rem;
-  padding: 0 1.25rem 0.125rem 1.75rem;
+  padding: 0.125rem 1.25rem 0.125rem 1.75rem;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
@@ -57,10 +84,10 @@
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
-  gap: 0.25rem;
-  height: 1.375rem;
-  padding: 0 0.375rem;
-  border-radius: 0.375rem;
+  gap: 0.3125rem;
+  height: 1.5rem;
+  padding: 0 0.4375rem;
+  border-radius: var(--radius-md);
   border: 0;
   background: transparent;
   color: var(--faint);
@@ -77,7 +104,7 @@
 }
 
 .oc-phase-crumb:hover {
-  background: color-mix(in srgb, var(--hover) 75%, transparent);
+  background: var(--hover);
   color: var(--fg);
 }
 
@@ -86,27 +113,27 @@
   outline-offset: 1px;
 }
 
-/* 语义分离：运行中仅加权文字+左侧 6px 呼吸点；选中筛选态才使用暖陶土微底。 */
+/* 语义分离：运行中仅加权文字+左侧微蓝光珠；选中筛选态才使用淡蓝墨微底。 */
 .oc-phase-crumb[data-phase-active="true"] {
   color: var(--fg);
   font-weight: 500;
 }
 
 .oc-phase-crumb[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--accent-soft) 80%, transparent);
+  background: var(--accent-soft);
   color: var(--accent);
   font-weight: 600;
 }
 
-/* Codex 风格无框微标签项（24px 紧凑高度，平时纯文字零视觉负担）。 */
+/* Manus 风格无框微标签项（26px 轻盈高度，平时纯文字零视觉负担）。 */
 .oc-phase-pill {
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
-  gap: 0.25rem;
-  height: 1.5rem;
+  gap: 0.3125rem;
+  height: 1.625rem;
   padding: 0 0.5rem;
-  border-radius: 0.375rem;
+  border-radius: var(--radius-md);
   border: 0;
   background: transparent;
   color: var(--faint);
@@ -123,7 +150,7 @@
 }
 
 .oc-phase-pill:hover {
-  background: color-mix(in srgb, var(--hover) 72%, transparent);
+  background: var(--hover);
   color: var(--fg);
 }
 
@@ -132,27 +159,24 @@
   outline-offset: 1px;
 }
 
-/* 运行中但未被单选过滤的阶段：保持透明无底，仅靠左侧 6px 呼吸点 + 轻度文字加权区分「谁在跑」。 */
+/* 运行中但未被单选过滤的阶段：保持透明无底，仅靠左侧光珠 + 轻度文字加权区分「谁在跑」。 */
 .oc-phase-pill[data-phase-active="true"] {
   background: transparent;
   color: var(--fg);
   font-weight: 500;
 }
 
-/* 用户当前选中的筛选 Tab：柔和暖陶土微底，严格分离运行中态，杜绝双高亮。 */
+/* 用户当前选中的筛选 Tab：柔和淡蓝墨微底，严格分离运行中态，杜绝双高亮。 */
 .oc-phase-pill[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--accent-soft) 80%, transparent);
+  background: var(--accent-soft);
   color: var(--accent);
   font-weight: 600;
 }
 
 .oc-phase-active-dot {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   flex-shrink: 0;
-  border-radius: 9999px;
-  background: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
   animation: oc-phase-dot-pulse 2s ease-in-out infinite;
 }
 

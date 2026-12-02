@@ -52,9 +52,9 @@ export const buttonVariants = cva(
       // 字号走语义档位(text-body=13px / text-title=15px),像素与原 text-[13px]/text-[15px]
       // 完全一致,只是把任意值收进 token;md 保留原厂 text-sm(14px 无对应语义档,改档=全站变字号)。
       size: {
-        sm: "h-8 rounded-md px-3 text-body [@media(hover:none)]:min-h-11",
-        md: "h-10 rounded-lg px-4 text-sm [@media(hover:none)]:min-h-11",
-        lg: "h-12 rounded-xl px-6 text-title",
+        sm: "h-8 rounded-lg px-3 text-body [@media(hover:none)]:min-h-11",
+        md: "h-9 rounded-lg px-4 text-sm [@media(hover:none)]:min-h-11",
+        lg: "h-11 rounded-xl px-6 text-title",
       },
       // shape 与 size 正交(与 IconButton 同轴):pill 覆盖 size 的圆角。
       shape: {

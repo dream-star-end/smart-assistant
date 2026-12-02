@@ -111,13 +111,13 @@ test.each([
   if (section === 'feedback') expect(screen.getByRole('form', { name: '反馈表单' })).toBeInTheDocument()
 })
 
-test('md 以上用 168px 竖导航，窄屏不并排', () => {
+test('md 以上用 200px 竖导航，窄屏不并排', () => {
   stubMd(true)
   const { rerender } = render(<SettingsCenter {...base} />)
   const desktopNav = screen.getByRole('tablist', { name: '设置分区' })
   expect(desktopNav).toHaveAttribute('aria-orientation', 'vertical')
-  // 168px 在 SectionNav 外层(导航与底部附加入口共用一列);与管理中心共用同一原语(OCV5-362)。
-  expect(desktopNav.closest('.w-\\[168px\\]')).not.toBeNull()
+  // 200px 在 SectionNav 外层(导航与底部附加入口共用一列);与管理中心共用同一原语(OCV5-362 / OCV5-987)。
+  expect(desktopNav.closest('.w-\\[200px\\]')).not.toBeNull()
   expect(screen.getByRole('tab', { name: '账户与计费' })).toHaveAttribute(
     'aria-controls',
     'settings-panel-account',
