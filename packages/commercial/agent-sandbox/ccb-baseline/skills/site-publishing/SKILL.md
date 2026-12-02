@@ -9,7 +9,7 @@ priority: 10
 Use `oc-site` whenever the user asks for a **shareable public website, web app, or fullstack mini-tool** (`https://<slug>.congjianai.com`) that stays online permanently after the container hibernates.
 
 - Local fullstack debugging on a single port uses `oc-site dev [dir] [--port 8787]`.
-- **Visual design & anti-AI-slop craft**: before building or redesigning site UI, load `skill_view("site-design-craft")` to pick a non-generic aesthetic archetype, write `DESIGN.md`, follow China-safe zero-Google-Fonts loading, and run `oc-site audit` + `site_visual_qa.py` (dual-viewport `oc-browser` visual QA) prior to `oc-site publish`.
+- **Visual design, scaffolding, CJK font subsetting & QA**: before building or retrofitting site UI, load `skill_view("site-design-craft")` to pick a non-generic aesthetic archetype, write `DESIGN.md`, scaffold or retrofit via `oc-site scaffold` + `oc-site font-subset` (China-safe zero-Google-Fonts loading), and run `oc-site audit` + `site_visual_qa.py` (dual-viewport `oc-browser` visual QA) prior to `oc-site publish`.
 - Never use temporary tunnels (`cloudflared` / `ngrok` / `trycloudflare`) as permanent site links, and never ask the user to log in to GitHub Pages / Vercel with personal credentials.
 - Users manage sites, logs, SQLite read-only queries & `.sqlite` backups, cron jobs, analytics/funnel attribution, custom domains, secret env vars, and SEO indexing in the left sidebar **「站点」** workspace.
 
@@ -17,7 +17,7 @@ Use `oc-site` whenever the user asks for a **shareable public website, web app, 
 
 | 维度 | 生产限制 / 行为 | 说明与最佳实践 |
 |---|---|---|
-| **打包上限** | 总大小 `25 MiB` / `500` 文件 / 单文件 `10 MiB` | 发布目录必须含根 `index.html`；自动忽略 `.git`、`node_modules`、`.oc-site-dev`、`.env*`、`.oc-site-state.json`、软链 |
+| **打包上限** | 总大小 `25 MiB` / `500` 文件 / 单文件 `10 MiB` | 发布目录必须含根 `index.html`；自动忽略 `.git`、`node_modules`、`.oc-site-dev`、`.vite-cache`、`.env*`、`.oc-site-state.json`、软链 |
 | **路由超时** | 默认 `8s`；`/api/ai/*`、`/api/__cron/*` 或 `config.timeoutMs` 最高 `60s` | 在 `server/api.mjs` 导出 `export const config = { timeoutMs: 30000 }`（范围 `1000..60000`） |
 | **流式 SSE** | 原生支持 `ctx.sse()` / `text/event-stream` | 逐块实时 flush，不缓冲；适用于 AI 对话打字机、长任务进度 |
 | **并发队列** | 单站并发 `6`，排队上限 `12` | 超限返回 `429 SLUG_BUSY`；单次响应体上限 `4 MiB`，Worker 内存上限 `256 MiB` RSS |
@@ -30,10 +30,20 @@ Use `oc-site` whenever the user asks for a **shareable public website, web app, 
 ## 1. Quick Commands (`oc-site`)
 
 ```bash
+# 黄金建站脚手架与已有站无损改造（薄转发至 site-design-craft/scripts/scaffold_site.py）
+oc-site scaffold new ./my-site --prompt "社区手冲咖啡馆官网" --fullstack --font-subset auto --json
+oc-site scaffold inspect ./existing-site --json
+oc-site scaffold retrofit ./existing-site --strategy in-place --strip-external-fonts --font-subset auto --json
+oc-site scaffold retrofit ./existing-site --strategy migrate --out ./my-site-v2 --font-subset auto --json
+
+# 本地 WOFF2 中文字体子集化（SIL OFL 合规，改文案后可幂等重跑）
+oc-site font-subset list --json
+oc-site font-subset build ./my-site --preset auto --weights regular,bold --inject --apply-selectors display --json
+
 # 本地单端口全栈开发（自动热加载 server/api.{mjs,ts} + 本地 SQLite + SSE + Mock AI/Realtime）
 oc-site dev ./dist --port 8787
 
-# 发布前离线静态预检（<200ms：打包限制、墙外字体、密钥/localhost 泄漏、HTML 卫生；--strict 时 warn 也判失败）
+# 发布前离线静态预检（<200ms：打包限制、墙外字体/图床、本地字体子集门禁、密钥/localhost 泄漏、HTML 卫生；--strict 时 warn 也判失败）
 oc-site audit ./dist
 
 # 发布静态/SPA 构建目录（含自动识别源码根 sourceDir；可用 --source-dir 显式指定）
@@ -77,6 +87,7 @@ oc-site delete my-app
 
 Rules:
 - `oc-site publish` saves `.oc-site-state.json` (base revision & content SHA-256) for optimistic concurrency (`409 STALE_REVISION`).
+- **改造已有线上站点安全闭环**：先 `oc-site info <slug>` 核对 `sourceDir`/`hasServerApi`/`edgeRevision`；无本机源码目录时再 `oc-site pull <slug> ./work-<slug>` → `oc-site scaffold inspect` / `retrofit`（外部备份隔离，无损保留 `server/api.*` 与 `.oc-site-state.json`）→ 改文案后幂等重跑 `oc-site font-subset` → `oc-site audit` + `site_visual_qa.py` 对比验证 → `oc-site publish`（自动携带乐观锁；**默认不传 `--bind-origin`**，防误覆写原绑定会话）。
 - Collaborators (`editor`) can update static assets while keeping an existing owner-approved `server/api.mjs` unchanged, but cannot introduce or modify server code.
 - If post-publish probe reports `500`/`502`, inspect `oc-site logs <slug>` and fix the handler instead of blindly rewriting/deleting the site.
 

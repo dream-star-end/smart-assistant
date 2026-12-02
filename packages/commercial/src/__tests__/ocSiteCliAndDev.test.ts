@@ -1166,4 +1166,92 @@ fetch("http://localhost:8787/api/orders");
     assert.equal(pub.stderr.includes('FONT_SYNTHESIS_WEIGHT_NONE'), false, 'non-high-risk rule should not spam publish stderr')
     assert.equal(pub.stderr.includes('MISSING_DESIGN_MD'), false, 'info rule should not spam publish stderr')
   })
+
+  it('enforces P1 local font audit rules (UNSUBSETTED_TTC_FONT, OVERSIZED_LOCAL_FONT, MISSING_FONT_DISPLAY_SWAP, BROKEN_LOCAL_FONT_REF)', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'oc-audit-fonts-'))
+    cleanups.push(() => rmSync(workDir, { recursive: true, force: true }))
+
+    // 1) Clean site with valid local woff2 + font-display: swap -> 0 error/warn
+    const cleanDir = join(workDir, 'clean-font-site')
+    mkdirSync(join(cleanDir, 'fonts'), { recursive: true })
+    writeFileSync(join(cleanDir, 'DESIGN.md'), '# Design\n')
+    writeFileSync(join(cleanDir, 'fonts', 'display.woff2'), Buffer.from('wOF2' + 'a'.repeat(1024)))
+    writeFileSync(
+      join(cleanDir, 'index.html'),
+      `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>字体测试</title>
+<style>@font-face { font-family: 'OCDisplaySerifSC'; src: url('./fonts/display.woff2') format('woff2'); font-display: swap; }</style>
+</head><body><h1>巷口慢焙</h1></body></html>`,
+    )
+    const cleanRes = await runOcSiteCli(['audit', cleanDir, '--json'], {})
+    assert.equal(cleanRes.status, 0, cleanRes.stderr)
+    const cleanJson = JSON.parse(cleanRes.stdout) as { ok: boolean; counts: { error: number; warn: number; info: number } }
+    assert.equal(cleanJson.ok, true)
+    assert.deepEqual(cleanJson.counts, { error: 0, warn: 0, info: 0 })
+
+    // 2) Bad font site: .ttc + >512KiB warn + >2MiB error + missing font-display + broken local url
+    const badDir = join(workDir, 'bad-font-site')
+    mkdirSync(join(badDir, 'fonts'), { recursive: true })
+    writeFileSync(join(badDir, 'DESIGN.md'), '# Design\n')
+    writeFileSync(join(badDir, 'fonts', 'full.ttc'), Buffer.alloc(1024))
+    writeFileSync(join(badDir, 'fonts', 'medium.woff2'), Buffer.alloc(600 * 1024))
+    writeFileSync(join(badDir, 'fonts', 'huge.woff2'), Buffer.alloc(2 * 1024 * 1024 + 128))
+    writeFileSync(
+      join(badDir, 'index.html'),
+      `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>坏字体</title>
+<style>
+@font-face { font-family: 'A'; src: url('./fonts/medium.woff2') format('woff2'); }
+@font-face { font-family: 'B'; src: url('/fonts/missing.woff2') format('woff2'); font-display: swap; }
+</style></head><body><h1>坏字体</h1></body></html>`,
+    )
+    const badRes = await runOcSiteCli(['audit', badDir, '--json'], {})
+    assert.equal(badRes.status, 1)
+    const badJson = JSON.parse(badRes.stdout) as {
+      ok: boolean
+      findings: Array<{ severity: string; code: string; file: string }>
+    }
+    assert.equal(badJson.ok, false)
+    assert.ok(badJson.findings.some((f) => f.code === 'UNSUBSETTED_TTC_FONT' && f.severity === 'error'))
+    assert.ok(badJson.findings.some((f) => f.code === 'OVERSIZED_LOCAL_FONT' && f.severity === 'warn'))
+    assert.ok(badJson.findings.some((f) => f.code === 'OVERSIZED_LOCAL_FONT' && f.severity === 'error'))
+    assert.ok(badJson.findings.some((f) => f.code === 'MISSING_FONT_DISPLAY_SWAP' && f.severity === 'warn'))
+    assert.ok(badJson.findings.some((f) => f.code === 'BROKEN_LOCAL_FONT_REF' && f.severity === 'error'))
+  })
+
+  it('forwards oc-site scaffold and oc-site font-subset to OC_SITE_CRAFT_DIR scripts and fails with TOOL_NOT_FOUND when missing', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'oc-cli-forward-'))
+    cleanups.push(() => rmSync(workDir, { recursive: true, force: true }))
+    const scriptsDir = join(workDir, 'scripts')
+    mkdirSync(scriptsDir, { recursive: true })
+    writeFileSync(
+      join(scriptsDir, 'scaffold_site.py'),
+      'import json, sys\nprint(json.dumps({"tool": "scaffold", "argv": sys.argv[1:]}))\n',
+    )
+    writeFileSync(
+      join(scriptsDir, 'subset_cn_font.py'),
+      'import json, sys\nprint(json.dumps({"tool": "font-subset", "argv": sys.argv[1:]}))\nsys.exit(2)\n',
+    )
+
+    const scafRes = await runOcSiteCli(['scaffold', 'inspect', '/tmp/demo', '--json'], {
+      OC_SITE_CRAFT_DIR: workDir,
+    })
+    assert.equal(scafRes.status, 0, scafRes.stderr)
+    assert.deepEqual(JSON.parse(scafRes.stdout.trim()), {
+      tool: 'scaffold',
+      argv: ['inspect', '/tmp/demo', '--json'],
+    })
+
+    const fontRes = await runOcSiteCli(['font-subset', 'list', '--json'], {
+      OC_SITE_CRAFT_DIR: workDir,
+    })
+    assert.equal(fontRes.status, 2)
+    assert.deepEqual(JSON.parse(fontRes.stdout.trim()), {
+      tool: 'font-subset',
+      argv: ['list', '--json'],
+    })
+
+    const fallbackRes = await runOcSiteCli(['scaffold', '--help'], {
+      OC_SITE_CRAFT_DIR: join(workDir, 'nonexistent'),
+    })
+    assert.equal(fallbackRes.status, 0, 'must fall back to built-in ccb-baseline scaffold_site.py when OC_SITE_CRAFT_DIR lacks it')
+  })
 })

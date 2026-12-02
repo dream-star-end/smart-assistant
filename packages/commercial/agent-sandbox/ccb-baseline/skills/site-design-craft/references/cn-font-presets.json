@@ -74,5 +74,88 @@
       "optional_selfhost": "输入框移动端强制 font-size: 16px 防 iOS 自动缩放；结果数字放大且 tabular-nums 对齐",
       "best_for": ["房贷/税务计算器", "单位换算工具", "预约/活动报名表", "社区投票/轻协作"]
     }
+  },
+  "subset_presets": {
+    "serif-sc": {
+      "label": "出版宋体 SC（基于思源宋体 / Noto Serif CJK SC）",
+      "family_name": "OCDisplaySerifSC",
+      "file_slug": "oc-serif-sc",
+      "role": "display",
+      "license": "SIL OFL 1.1",
+      "upstream_name": "Noto Serif CJK SC (Source Han Serif SC)",
+      "fallback_preset": "sans-sc",
+      "css_var": "--oc-font-display-cn",
+      "default_max_kb": 350,
+      "weights": {
+        "regular": {
+          "system_path": "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+          "subfont_index": 2
+        },
+        "bold": {
+          "system_path": "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc",
+          "subfont_index": 2
+        }
+      },
+      "recommended_for": ["editorial-serif", "craft-humanist"]
+    },
+    "sans-sc": {
+      "label": "现代黑体 SC（基于思源黑体 / Noto Sans CJK SC）",
+      "family_name": "OCDisplaySansSC",
+      "file_slug": "oc-sans-sc",
+      "role": "sans",
+      "license": "SIL OFL 1.1",
+      "upstream_name": "Noto Sans CJK SC (Source Han Sans SC)",
+      "fallback_preset": "serif-sc",
+      "css_var": "--oc-font-sans-cn",
+      "default_max_kb": 350,
+      "weights": {
+        "regular": {
+          "system_path": "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+          "subfont_index": 2
+        },
+        "bold": {
+          "system_path": "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+          "subfont_index": 2
+        }
+      },
+      "recommended_for": ["swiss-precision", "gallery-minimal", "instrument-mono", "tactile-utility"]
+    },
+    "wenkai": {
+      "label": "霞鹜文楷 SC（温润人文楷书，支持 OC_SITE_FONTS_DIR / /opt/oc-site-fonts/ 预置母版）",
+      "family_name": "OCWenKaiSC",
+      "file_slug": "oc-wenkai-sc",
+      "role": "display",
+      "license": "SIL OFL 1.1",
+      "upstream_name": "LXGW WenKai (霞鹜文楷)",
+      "fallback_preset": "serif-sc",
+      "css_var": "--oc-font-display-cn",
+      "default_max_kb": 350,
+      "weights": {
+        "regular": {
+          "expected_files": ["LxgwWenKai-Regular.ttf", "LXGWWenKai-Regular.ttf"]
+        },
+        "bold": {
+          "expected_files": ["LxgwWenKai-Bold.ttf", "LXGWWenKai-Bold.ttf", "LxgwWenKai-Medium.ttf"]
+        }
+      },
+      "recommended_for": ["craft-humanist", "editorial-serif"]
+    },
+    "smiley": {
+      "label": "得意黑展示体 SC（窄体斜切海报标题，支持 OC_SITE_FONTS_DIR / /opt/oc-site-fonts/ 预置母版）",
+      "family_name": "OCSmileyDisplaySC",
+      "file_slug": "oc-smiley-sc",
+      "role": "display",
+      "license": "SIL OFL 1.1",
+      "upstream_name": "Smiley Sans (得意黑)",
+      "fallback_preset": "serif-sc",
+      "css_var": "--oc-font-display-cn",
+      "default_max_kb": 350,
+      "weights": {
+        "regular": {
+          "expected_files": ["SmileySans-Oblique.ttf", "SmileySans-Oblique.otf"]
+        }
+      },
+      "recommended_for": ["gallery-minimal", "editorial-serif"]
+    }
   }
 }

@@ -78,3 +78,50 @@ p { text-wrap: pretty; max-width: 36em; }
   2. **立即转写为项目 `DESIGN.md`**：抽象为语义 CSS Token 与上述国内零外链字体栈；
   3. **彻底剥离外部依赖**：删除所有 `fonts.googleapis.com`、`cdn.tailwindcss.com` 运行时脚本与海外图床链接；
   4. **接通真实构建与双视口 QA**后再走 `oc-site publish`。
+
+---
+
+## 4. P1 本地精品中文字体自动子集化引擎（新建 + 改造双模式）
+
+当站点希望摆脱系统默认黑体/宋体、获得真正出版级中文展示字体且保持「**国内秒开零外链、单文件 ≤ 350 KB、100% 离线可用**」时，直接调用 `scripts/subset_cn_font.py`（零额外装包、开箱即用）：
+
+### 4.1 探测本机可用预设与压缩后端
+
+```bash
+python3 scripts/subset_cn_font.py list --json
+```
+
+- **母版发现优先级**：`--font-file <path>` → `OC_SITE_FONTS_DIR` / `/opt/oc-site-fonts/`（镜像预留 `LxgwWenKai-Regular.ttf`、`LxgwWenKai-Bold.ttf`、`SmileySans-Oblique.ttf`）→ 系统预装 `/usr/share/fonts/opentype/noto/NotoSerifCJK-*.ttc` & `NotoSansCJK-*.ttc`（自动选取 `subfontIndex=2` 即 SC 简体字形）。
+- **缺失母版优雅回退**：当指定 `--preset wenkai` 或 `smiley` 但容器尚未预置对应母版时，默认（或 `--fallback`）自动回退到 `serif-sc`（思源宋体 SC）并在 JSON 报告中如实标记 `fallbackUsed: true` 与 `warnings`；仅传 `--strict-font` 时报错退出。
+- **WOFF2 三级压缩管线**：优先 Python `brotli`/`brotlicffi` → 缺失时进程内注入 Node 22 原生 `zlib.brotliCompressSync` 兼容层产出标准 `wOF2`（并通过 `TTFont` 往返校验）→ 无 Node 时自动降级为 `woff`（stdlib zlib）。
+
+### 4.2 新建站点实操（Vite + React 工程）
+
+```bash
+# 自动扫描 index.html + src/（跳过 node_modules / dist / .vite-cache），输出到 public/fonts/
+python3 scripts/subset_cn_font.py build ./my-site \
+  --preset serif-sc --weights regular,bold --scope auto --inject --json
+```
+
+- 输出目录自动推断：识别到 `package.json`（且目标不是 `dist/`）时自动写入 `<target_dir>/public/fonts/`，并生成 `fonts.css`（定义 `@font-face` + `font-display: swap` + `:root` 变量 `--oc-font-display-cn` / `--oc-font-sans-cn`）与 `LICENSE-FONTS.txt`。
+- **智能范围控制 (`--scope auto`)**：全站去重汉字 `<= 1200` 自动走 `all`（全站汉字一字不缺）；超过 `1200` 时自动切 `headings`（只抽标题/导航/按钮/Hero 核心字）并给出告警；可用 `--extra-text` 强制保底并入动态文案，始终包含 ASCII 与中英文标点（`U+0020-007E, U+2010-2027, U+3000-303F, U+FF00-FFEF`）。
+
+### 4.3 改造已有站点实操（静态 HTML 或既有 Vite 工程）
+
+```bash
+# 静态站默认输出到 <site>/fonts/；--apply-selectors display 将子集字体安全前置到 h1-h3/.font-serif/.font-display
+python3 scripts/subset_cn_font.py build ./existing-site \
+  --preset serif-sc --weights regular,bold --inject --apply-selectors display --json
+```
+
+- **绝对幂等注入**：在 `index.html`（或 `--html <path>`）使用 `<!-- oc-cn-font:start -->...<!-- oc-cn-font:end -->` 标记块插入 `<link rel="stylesheet" href="./fonts/fonts.css">`。
+- **改文案后零心智重跑**：修改页面中文文案后再次执行同一条命令，子集字形数会随新文案自动更新，且标记块原地覆盖、绝不产生重复 `<link>`。
+- **保留完整系统兜底与字重保真**：`fonts.css` 始终保留全平台中文 fallback 链与 `font-display: swap`，**绝不输出 `font-synthesis-weight: none`**。
+
+### 4.4 SIL OFL 1.1 合规（硬要求）
+
+按照 SIL Open Font License 1.1 第 3 条（修改版不得沿用保留字体名 Reserved Font Name），`subset_cn_font.py` 对每一个生成的子集字体强制执行：
+1. **重写 `name` 表**（`nameID 1 / 2 / 3 / 4 / 6 / 16 / 17` 及 `CFF` 字体名），将 `Noto` / `Source Han` 等保留名替换为非保留子集名：`OCDisplaySerifSC`、`OCDisplaySansSC`、`OCWenKaiSC`、`OCSmileyDisplaySC`；
+2. **剥离 `DSIG` 表**（避免裁剪后数字签名失效引发渲染器异常）；
+3. **自动写出 `LICENSE-FONTS.txt`**，完整保留上游版权与 SIL OFL 1.1 许可声明；
+4. **落盘前 `TTFont` 往返校验**：确保魔数 `wOF2` 合法、`name` 表零保留名残留。

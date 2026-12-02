@@ -1,4 +1,4 @@
-# 建站视觉与工程质量评测标准（100 分制 QA Rubric · P0 增强版）
+# 建站视觉与工程质量评测标准（100 分制 QA Rubric · P1 增强版）
 
 ## 目录
 
@@ -6,8 +6,9 @@
 - [2. 第一部分：确定性硬门槛（40 分，必须 40/40 放行）](#2-第一部分确定性硬门槛40-分必须-4040-放行)
   - [H1 布局完整性与跨屏结构（10 分）](#h1-布局完整性与跨屏结构10-分)
   - [H2 零运行时故障、死链与假交互（10 分）](#h2-零运行时故障死链与假交互10-分)
-  - [H3 国内零海外外链（字体+图床）与全页对比度（10 分）](#h3-国内零海外外链字体图床与全页对比度10-分)
+  - [H3 国内零海外外链、本地字体子集预算与全页对比度（10 分）](#h3-国内零海外外链本地字体子集预算与全页对比度10-分)
   - [H4 真实业务内容、契约落盘与审图闭环（10 分）](#h4-真实业务内容契约落盘与审图闭环10-分)
+  - [R1 改造已有站点零破坏回归项（Retrofit 必查一票否决）](#r1-改造已有站点零破坏回归项retrofit-必查一票否决)
 - [3. 第二部分：审美品味评分（60 分，6 维 × 10 分）](#3-第二部分审美品味评分60-分6-维--10-分)
   - [A1 生意契合度、视觉载具与防撞车辨识度（10 分）](#a1-生意契合度视觉载具与防撞车辨识度10-分)
   - [A2 色彩克制、明暗层级与浏览器表面细节（10 分）](#a2-色彩克制明暗层级与浏览器表面细节10-分)
@@ -55,12 +56,13 @@
 | 表单与核心交互真实有反馈 | `<form>` 提交具备校验与清晰 DOM 回执反馈（杜绝点了无反应的假表单）；主筛选/Tab/Lightbox/计算器点击冒烟零报错 | `site_visual_qa.py` | 2 |
 | 安全与 HTML 卫生 | 无 `service_role`、`postgres://`、硬编码密钥或 `localhost` 泄漏；含 `viewport` 与非空 `title`，且守住 `oc-site` 打包硬限（≤500 文件 / ≤25 MiB） | `oc-site audit` | 2 |
 
-### H3 国内零海外外链（字体+图床）与全页对比度（10 分）
+### H3 国内零海外外链、本地字体子集预算与全页对比度（10 分）
 
 | 子项 | 验收标准 | 采集来源 | 分值 |
 |---|---|---|---:|
-| 零海外字体与运行时 CDN | HTML/CSS/网络请求中零 `fonts.googleapis.com`、`fonts.gstatic.com`、`use.typekit.net`、`cdn.tailwindcss.com` | `oc-site audit` + `site_visual_qa.py` | 3 |
-| **零海外图床前端直连** | 最终部署产物中零 `images.unsplash.com`、`images.pexels.com`、`upload.wikimedia.org`、`image.pollinations.ai` 等外链图片（100% 本地 WebP 打包且单张符合体积预算） | `oc-site audit` + `site_visual_qa.py` | 3 |
+| 零海外字体与运行时 CDN | HTML/CSS/网络请求中零 `fonts.googleapis.com`、`fonts.gstatic.com`、`use.typekit.net`、`cdn.tailwindcss.com` | `oc-site audit` + `site_visual_qa.py` | 2 |
+| **本地字体子集预算与卫生** | ① 严禁打包 `.ttc` 原始字体合集（`UNSUBSETTED_TTC_FONT` error）；② 本地 `.woff2`/`.woff`/`.ttf`/`.otf` 单文件推荐 `≤ 350 KiB`（`> 512 KiB` warn、`> 2 MiB` error，`OVERSIZED_LOCAL_FONT`）；③ 所有 `@font-face` 必含 `font-display: swap`（或 `optional`/`fallback`，`MISSING_FONT_DISPLAY_SWAP`）；④ 所有本地 `@font-face url(...)` 零断链（`BROKEN_LOCAL_FONT_REF` error）；⑤ SIL OFL 子集重命名不含保留字名且含 `LICENSE-FONTS.txt` | `oc-site audit` + 文件核查 | 2 |
+| **零海外图床前端直连** | 最终部署产物中零 `images.unsplash.com`、`images.pexels.com`、`upload.wikimedia.org`、`image.pollinations.ai` 等外链图片（100% 本地 WebP 打包且单张符合体积预算） | `oc-site audit` + `site_visual_qa.py` | 2 |
 | 中文字重保真 | CSS 中严禁 `font-synthesis-weight: none`（防系统中文粗体塌陷） | `oc-site audit` + `site_visual_qa.py` | 1 |
 | **全页 WCAG AA 对比度达标** | 全页正文与占位文本对比度 `≥ 4.5:1`、大字 `≥ 3:1`（非仅抽样 6 点），无灰糊看不清或暗底纯白刺眼 Tooltip | `site_visual_qa.py` | 3 |
 
@@ -71,6 +73,17 @@
 | `DESIGN.md` 先行落盘 | 根目录存在完整 `DESIGN.md`（含 `site-kind`、蓝图、Token 与本地图片清单），实际代码严格回溯契约 | `oc-site audit` + 文件核查 | 3 |
 | 零占位符、假指标与幻觉信息 | 无 Lorem Ipsum、Acme Corp、假造 `99.99%` 好评；实体店未提供时不胡编真实格式手机号/门牌号；活动页日期/地点/名额全页一致 | `oc-site audit` + `site_visual_qa.py` | 3 |
 | 完整审图闭环 | 完整跑过 `oc-site audit` 与 `site_visual_qa.py`，并用 `read_file` 亲眼审阅桌面首屏、整页/中下屏图与手机图 | 命令日志 + `read_file` | 4 |
+
+### R1 改造已有站点零破坏回归项（Retrofit 必查一票否决）
+
+凡属于「改造 / 升级已有站点」（`oc-site scaffold retrofit` 原地升级或迁移重构），除满足 H1–H4（40/40）外，**必须逐项通过以下 4 条零破坏回归门禁**，任一失败均禁止发布：
+
+| 回归项 | 零破坏验收标准 | 核验方式 |
+|---|---|---|
+| **原 API 端点与后端零破坏** | `server/api.*` / `api/index.*` 与 `.oc-site-state.json` 完整保留、未被覆盖；原有 `/api/*` 路由探活与读写行为 100% 可用 | `oc-site scaffold inspect` + `oc-site dev` / `site_visual_qa.py` |
+| **原本地图片与静态资产不丢失** | 改造前已有本地图片与下载资产全部保留（迁移模式无损复制至 `public/images/`），页面所有原业务 `<img>` 加载成功（`naturalWidth > 0`） | `inspect` 清单对比 + `site_visual_qa.py` |
+| **外部备份与发布锁安全隔离** | 改造备份目录位于站点发布根**之外**（`.oc-retrofit-backup-*` 不进入发布包）；重发沿用 `.oc-site-state.json` 乐观锁且默认不传 `--bind-origin` | 目录核查 + `oc-site audit` |
+| **改造后视觉与对比度不退化** | 与改造前基准截图双视口（`1440×900` / `390×844`）对比：零新增横向溢出、全页 WCAG AA 对比度与中文排印可读性不退化、墙外字体外链彻底清零 | 改造前后 `read_file` 对比审图 |
 
 ---
 

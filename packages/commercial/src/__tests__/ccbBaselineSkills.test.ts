@@ -229,6 +229,9 @@ describe('ccb-baseline skills ↔ manifest', () => {
       '_qa_playwright_runners.py',
       'design_recommend.py',
       'optimize_images.py',
+      'scaffold_site.py',
+      '_scaffold_blocks.py',
+      'subset_cn_font.py',
     ]) {
       assert.ok(
         existsSync(join(craftDir, 'scripts', scriptName)),
@@ -241,6 +244,7 @@ describe('ccb-baseline skills ↔ manifest', () => {
       'design-md-template.md',
       'anti-slop-checklist.md',
       'cn-fonts-and-stitch.md',
+      'golden-scaffold-and-retrofit.md',
       'qa-rubric.md',
       'domain-blueprints.md',
       'visual-assets-pipeline.md',
@@ -254,6 +258,14 @@ describe('ccb-baseline skills ↔ manifest', () => {
       const refBody = readFileSync(refPath, 'utf8')
       assert.doesNotMatch(refBody, /<link[^>]+fonts\.googleapis\.com/i)
     }
+
+    assert.match(body, /oc-site scaffold new/)
+    assert.match(body, /oc-site scaffold inspect/)
+    assert.match(body, /oc-site scaffold retrofit/)
+    assert.match(body, /oc-site font-subset/)
+    assert.match(body, /--strategy in-place/)
+    assert.match(body, /--strategy migrate/)
+    assert.match(body, /SIL OFL 1\.1/)
 
     const checklist = readFileSync(join(craftDir, 'references', 'anti-slop-checklist.md'), 'utf8')
     assert.match(checklist, /oc-browser resize/)

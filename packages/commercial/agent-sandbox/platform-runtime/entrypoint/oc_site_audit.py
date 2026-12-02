@@ -6,15 +6,17 @@ import base64
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import stat
 import time
+from urllib.parse import unquote
 
 # Bundle limits and skip rules mirrored from bin/oc-site.py.
 MAX_FILES = 500
 MAX_SINGLE_FILE_BYTES = 10 * 1024 * 1024
 MAX_TOTAL_BYTES = 25 * 1024 * 1024
-SKIP_DIRS = {".git", "node_modules", "__pycache__", ".oc-site-dev"}
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".oc-site-dev", ".vite-cache"}
 STATE_FILE_NAME = ".oc-site-state.json"
 SKIP_FILES = {".DS_Store", STATE_FILE_NAME, ".oc-site-dev"}
 BUILD_OUTPUT_DIR_NAMES = ("dist", "build", "out", "public", ".next")
@@ -34,18 +36,25 @@ MAX_SCAN_BYTES = 512 * 1024
 MAX_INLINE_SVG_BYTES = 16 * 1024
 MAX_SOURCE_SCAN_FILES = 200
 
+FONT_WARN_BYTES = 512 * 1024
+FONT_ERROR_BYTES = 2 * 1024 * 1024
+LOCAL_FONT_EXTS = {".woff2", ".woff", ".ttf", ".otf"}
+TTC_FONT_EXT = ".ttc"
+
 HTML_EXTS = {".html", ".htm"}
 CSS_EXTS = {".css"}
 JS_EXTS = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx"}
 FRONTEND_TEXT_EXTS = HTML_EXTS | CSS_EXTS | JS_EXTS | {".json", ".txt", ".xml", ".svg", ".webmanifest"}
 
 # High-risk groups surfaced as non-blocking stderr warnings during `oc-site publish`:
-#   1) EXTERNAL_FONT_CDN / OVERSEAS_IMAGE_HOTLINK
+#   1) EXTERNAL_FONT_CDN / OVERSEAS_IMAGE_HOTLINK / UNSUBSETTED_TTC_FONT / BROKEN_LOCAL_FONT_REF
 #   2) SECRET_LEAK / LOCALHOST_URL_LEAK
 #   3) MISSING_VIEWPORT_META / PLACEHOLDER_COPY
 HIGH_RISK_PUBLISH_CODES = frozenset({
     "EXTERNAL_FONT_CDN",
     "OVERSEAS_IMAGE_HOTLINK",
+    "UNSUBSETTED_TTC_FONT",
+    "BROKEN_LOCAL_FONT_REF",
     "SECRET_LEAK",
     "LOCALHOST_URL_LEAK",
     "MISSING_VIEWPORT_META",
@@ -137,6 +146,15 @@ VIEWPORT_META_RE = re.compile(
 )
 TITLE_RE = re.compile(r"<title\b[^>]{0,256}>([\s\S]*?)</title>", re.IGNORECASE)
 FONT_SYNTHESIS_NONE_RE = re.compile(r"\bfont-synthesis-weight\s*:\s*none\b", re.IGNORECASE)
+FONT_FACE_BLOCK_RE = re.compile(r"@font-face\s*\{([^{}]*)\}", re.IGNORECASE)
+FONT_DISPLAY_OK_RE = re.compile(
+    r"(?:^|[\s;])font-display\s*:\s*(?:swap|optional|fallback)\b",
+    re.IGNORECASE,
+)
+FONT_FACE_URL_RE = re.compile(
+    r"""\burl\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s"']+))\s*\)""",
+    re.IGNORECASE,
+)
 
 PLACEHOLDER_COPY_RE = re.compile(
     r"\b(?:lorem\s+ipsum|acme\s+corp(?:oration)?|john\s+doe|jane\s+doe)\b",
@@ -452,7 +470,100 @@ def _scan_source_dir_for_lucide_wildcard(
                 stack.append(sub)
 
 
-def _scan_frontend_file(rel: str, ext: str, text: str, is_root_index: bool, findings: list[dict]) -> None:
+def _extract_font_face_info(ext: str, code_text: str) -> tuple[int, list[str]]:
+    """Return (missing_font_display_count, local_url_refs) across @font-face blocks."""
+    css_chunks: list[str] = []
+    if ext in CSS_EXTS:
+        if "@font-face" in code_text.lower():
+            css_chunks.append(code_text)
+    elif ext in HTML_EXTS:
+        if "@font-face" in code_text.lower():
+            for sb in STYLE_BLOCK_RE.finditer(code_text):
+                body = sb.group(2)
+                if "@font-face" in body.lower():
+                    css_chunks.append(body)
+    if not css_chunks:
+        return 0, []
+
+    missing_display = 0
+    local_refs: list[str] = []
+    for chunk in css_chunks:
+        for block_match in FONT_FACE_BLOCK_RE.finditer(chunk):
+            block_body = block_match.group(1)
+            if not FONT_DISPLAY_OK_RE.search(block_body):
+                missing_display += 1
+            for url_match in FONT_FACE_URL_RE.finditer(block_body):
+                raw_url = (url_match.group(1) or url_match.group(2) or url_match.group(3) or "").strip()
+                if not raw_url:
+                    continue
+                lower_url = raw_url.lower()
+                if lower_url.startswith(("data:", "http://", "https://", "//", "blob:")):
+                    continue
+                local_refs.append(raw_url)
+    return missing_display, local_refs
+
+
+def _resolve_local_asset_ref(source_rel: str, raw_ref: str) -> tuple[str, str]:
+    """Resolve a local CSS/HTML url(...) reference to normalized site-root posix path(s)."""
+    clean = raw_ref.split("#", 1)[0].split("?", 1)[0].strip().replace("\\", "/")
+    if not clean:
+        return "", ""
+    if clean.startswith("/"):
+        norm = posixpath.normpath(clean.lstrip("/"))
+    else:
+        base_dir = posixpath.dirname(source_rel)
+        norm = posixpath.normpath(posixpath.join(base_dir, clean) if base_dir else clean)
+    norm_unquoted = posixpath.normpath(unquote(norm)) if "%" in norm else norm
+    return norm, norm_unquoted
+
+
+def _check_broken_local_font_refs(
+    font_ref_entries: list[tuple[str, list[str]]],
+    published_files: set[str],
+    findings: list[dict],
+) -> None:
+    for file_rel, raw_refs in font_ref_entries:
+        broken: list[str] = []
+        seen: set[str] = set()
+        for raw_ref in raw_refs:
+            norm, norm_unquoted = _resolve_local_asset_ref(file_rel, raw_ref)
+            valid_norm = (
+                bool(norm)
+                and norm not in (".", "..")
+                and not norm.startswith("../")
+                and norm in published_files
+            )
+            valid_unquoted = (
+                bool(norm_unquoted)
+                and norm_unquoted not in (".", "..")
+                and not norm_unquoted.startswith("../")
+                and norm_unquoted in published_files
+            )
+            if not valid_norm and not valid_unquoted:
+                if raw_ref not in seen:
+                    seen.add(raw_ref)
+                    broken.append(raw_ref)
+        if broken:
+            sample = ", ".join(broken[:4])
+            findings.append(
+                _make_finding(
+                    "error",
+                    "BROKEN_LOCAL_FONT_REF",
+                    file_rel,
+                    f"Broken local @font-face font reference(s): {sample}",
+                    "Ensure every local @font-face url(...) resolves to a font file present in the publish bundle (or regenerate with `oc-site font-subset`).",
+                )
+            )
+
+
+def _scan_frontend_file(
+    rel: str,
+    ext: str,
+    text: str,
+    is_root_index: bool,
+    findings: list[dict],
+    font_ref_entries: list[tuple[str, list[str]]] | None = None,
+) -> None:
     # 1) Secrets (scan raw text: even dist comments are served publicly).
     secret_kinds = _detect_secret_kinds(text)
     if secret_kinds:
@@ -554,17 +665,31 @@ def _scan_frontend_file(rel: str, ext: str, text: str, is_root_index: bool, find
                 )
             )
 
-    # 6) CJK typography hygiene: font-synthesis-weight: none.
-    if ext in (CSS_EXTS | HTML_EXTS) and FONT_SYNTHESIS_NONE_RE.search(code_text):
-        findings.append(
-            _make_finding(
-                "warn",
-                "FONT_SYNTHESIS_WEIGHT_NONE",
-                rel,
-                "CSS sets font-synthesis-weight: none, which breaks bold rendering on CJK fonts",
-                "Remove font-synthesis-weight: none or use font-synthesis-weight: auto.",
+    # 6) CJK typography hygiene: font-synthesis-weight: none + @font-face display/ref checks.
+    if ext in (CSS_EXTS | HTML_EXTS):
+        if FONT_SYNTHESIS_NONE_RE.search(code_text):
+            findings.append(
+                _make_finding(
+                    "warn",
+                    "FONT_SYNTHESIS_WEIGHT_NONE",
+                    rel,
+                    "CSS sets font-synthesis-weight: none, which breaks bold rendering on CJK fonts",
+                    "Remove font-synthesis-weight: none or use font-synthesis-weight: auto.",
+                )
             )
-        )
+        missing_display, local_font_refs = _extract_font_face_info(ext, code_text)
+        if missing_display > 0:
+            findings.append(
+                _make_finding(
+                    "warn",
+                    "MISSING_FONT_DISPLAY_SWAP",
+                    rel,
+                    f"{missing_display} @font-face block(s) missing font-display: swap/optional/fallback",
+                    "Add `font-display: swap;` inside every @font-face rule to prevent invisible text (FOIT) during font loading.",
+                )
+            )
+        if local_font_refs and font_ref_entries is not None:
+            font_ref_entries.append((rel, local_font_refs))
 
     # 7) Placeholder copy.
     placeholders = sorted({m.group(0) for m in PLACEHOLDER_COPY_RE.finditer(code_text)}, key=str.lower)
@@ -790,6 +915,8 @@ def audit_site_target(
                 )
 
     has_index_html = False
+    published_files: set[str] = set()
+    font_ref_entries: list[tuple[str, list[str]]] = []
 
     if raw_target.is_file():
         ext = raw_target.suffix.lower()
@@ -805,6 +932,7 @@ def audit_site_target(
             )
             return _build_report(str(target_real), detected_source_dir, started, file_count, total_bytes, max_file_bytes, findings)
         has_index_html = True
+        published_files.add("index.html")
         try:
             size = target_real.stat().st_size
         except OSError:
@@ -825,7 +953,8 @@ def audit_site_target(
             )
         text = _read_text_prefix(target_real)
         if text is not None:
-            _scan_frontend_file(raw_target.name, ext, text, True, findings)
+            _scan_frontend_file(raw_target.name, ext, text, True, findings, font_ref_entries)
+        _check_broken_local_font_refs(font_ref_entries, published_files, findings)
     elif raw_target.is_dir():
         reserved_api_set = {SERVER_REL, *RESERVED_API_FILES}
         explicit_api_str = str(explicit_api_real) if explicit_api_real is not None else None
@@ -891,19 +1020,54 @@ def audit_site_target(
                 if is_server_api:
                     continue
 
+                published_files.add(rel)
+
                 if rel == "index.html":
                     has_index_html = True
 
                 _, dot_ext = os.path.splitext(name)
                 ext = dot_ext.lower()
-                if ext in FRONTEND_TEXT_EXTS:
+                if ext == TTC_FONT_EXT:
+                    findings.append(
+                        _make_finding(
+                            "error",
+                            "UNSUBSETTED_TTC_FONT",
+                            rel,
+                            f"Unsubsetted TrueType font collection (.ttc) detected ({size / (1024 * 1024):.2f} MiB)",
+                            "Subset Chinese/CJK fonts into compact .woff2 files with `oc-site font-subset` instead of shipping raw .ttc collections.",
+                        )
+                    )
+                elif ext in LOCAL_FONT_EXTS:
+                    if size > FONT_ERROR_BYTES:
+                        findings.append(
+                            _make_finding(
+                                "error",
+                                "OVERSIZED_LOCAL_FONT",
+                                rel,
+                                f"Local font file exceeds 2 MiB limit ({size / (1024 * 1024):.2f} MiB); likely an unsubsetted CJK font",
+                                "Run `oc-site font-subset` to subset CJK fonts into compact .woff2 files (<= 350 KiB recommended).",
+                            )
+                        )
+                    elif size > FONT_WARN_BYTES:
+                        findings.append(
+                            _make_finding(
+                                "warn",
+                                "OVERSIZED_LOCAL_FONT",
+                                rel,
+                                f"Local font file exceeds 512 KiB budget ({size / 1024:.1f} KiB)",
+                                "Run `oc-site font-subset` to keep local subset fonts compact (<= 350 KiB recommended).",
+                            )
+                        )
+                elif ext in FRONTEND_TEXT_EXTS:
                     text = _read_text_prefix(Path(entry.path))
                     if text is not None:
-                        _scan_frontend_file(rel, ext, text, rel == "index.html", findings)
+                        _scan_frontend_file(rel, ext, text, rel == "index.html", findings, font_ref_entries)
 
             if subdirs:
                 for sub in reversed(subdirs):
                     stack.append(sub)
+
+        _check_broken_local_font_refs(font_ref_entries, published_files, findings)
 
         if not has_index_html:
             findings.append(
