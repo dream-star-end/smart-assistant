@@ -183,6 +183,8 @@ export function useChatCardActions({
 }: ChatCardActionsInput) {
   const activeSessionRef = useRef(activeId);
   activeSessionRef.current = activeId;
+  const swarmModeRef = useRef(swarmMode);
+  swarmModeRef.current = swarmMode;
   const onCompactSessionRef = useRef(onCompactSession);
   onCompactSessionRef.current = onCompactSession;
   const hasCompactSession = Boolean(onCompactSession);
@@ -426,7 +428,8 @@ export function useChatCardActions({
         }
         return;
       }
-      await action.continueManualTask({ activeId, demo, identity, authRef, sockRef, send, error,
+      await action.continueManualTask({ activeId, demo, identity, authRef, sockRef, send,
+        swarmMode: swarmModeRef.current, error,
         agentId: agent.id, activeSessionRef, pendingContinuations, loadExactOrToast });
     },
     [demo, activeId, agent.id, authRef, identity, loadExactOrToast, send, sockRef, toast],

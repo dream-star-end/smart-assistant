@@ -354,6 +354,7 @@ function buildJournalRouting(payload: InboundMessage): ChatRoutingSnapshot {
   return {
     model: payload.model,
     teamMode: payload.teamMode === true,
+    ...(typeof payload.swarmMode === "boolean" ? { swarmMode: payload.swarmMode } : {}),
     effortLevel: payload.effortLevel ?? null,
     ...(payload.contextTier ? { contextTier: payload.contextTier } : {}),
     ...(payload.serviceTier ? { serviceTier: payload.serviceTier } : {}),

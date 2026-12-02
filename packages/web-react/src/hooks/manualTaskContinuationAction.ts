@@ -1,13 +1,15 @@
 import { parsePlatformReasoningEffort } from "@openclaude/protocol/browser";
 import type { RefObject } from "react";
+import { isAntigravityModelForUi } from "../components/chat/swarmDetect";
 import type { ChatMessage } from "../lib/chat/model";
 import { canonicalTaskContinuationError, manualTaskContinuationSource, taskContinuationPrompt } from "../lib/chat/manualTaskContinuation";
 import { exactUserReplayPayload, interruptedContinuationTarget } from "../lib/chat/socket";
 import { identityIsCurrent } from "../lib/resolvedIdentity";
+import { readSessionSwarmMode } from "../lib/sessionSwarmMode";
 import type { ChatCardActionsInput } from "./useChatCardActions";
 
 type ManualTaskContinuationActionInput = Pick<ChatCardActionsInput,
-  "activeId" | "demo" | "identity" | "authRef" | "sockRef" | "send"> & {
+  "activeId" | "demo" | "identity" | "authRef" | "sockRef" | "send" | "swarmMode"> & {
   error: ChatMessage;
   agentId: string;
   activeSessionRef: RefObject<string | undefined>;
@@ -15,9 +17,29 @@ type ManualTaskContinuationActionInput = Pick<ChatCardActionsInput,
   loadExactOrToast: ChatCardActionsInput["loadExactUserMessage"];
 };
 
+function resolveContinuationSwarmMode(opts: {
+  routingModel: string | undefined;
+  selectedModel: string | undefined;
+  routingSwarmMode: boolean | undefined;
+  explicitSessionSwarm: boolean | undefined;
+  uiSwarmMode: boolean | undefined;
+}): boolean {
+  const { routingModel, selectedModel, routingSwarmMode, explicitSessionSwarm, uiSwarmMode } = opts;
+  const switchedModel = Boolean(selectedModel && selectedModel !== routingModel);
+  if (switchedModel) {
+    if (uiSwarmMode !== undefined) return uiSwarmMode;
+    if (!isAntigravityModelForUi(selectedModel)) return false;
+    return explicitSessionSwarm ?? Boolean(routingSwarmMode);
+  }
+  if (explicitSessionSwarm !== undefined) {
+    return explicitSessionSwarm && uiSwarmMode !== false;
+  }
+  return Boolean(routingSwarmMode);
+}
+
 /** Loaded only after a human click. Recheck entry after the chunk arrives,
  * then preserve the same hydration, checkpoint and normal-admission gates. */
-export async function continueManualTask({ activeId, demo, identity, authRef, sockRef, send,
+export async function continueManualTask({ activeId, demo, identity, authRef, sockRef, send, swarmMode,
   error, agentId, activeSessionRef, pendingContinuations, loadExactOrToast }: ManualTaskContinuationActionInput): Promise<void> {
   if (demo || !activeId || activeSessionRef.current !== activeId) return;
   if (!identity || !identityIsCurrent(identity, authRef.current)) return;
@@ -44,9 +66,17 @@ export async function continueManualTask({ activeId, demo, identity, authRef, so
     const routing = exact._routing;
     const selectedModel = sock.getSession?.(activeId)?._selectedModelId;
     if (routing) {
+      const effectiveSwarmMode = resolveContinuationSwarmMode({
+        routingModel: routing.model,
+        selectedModel,
+        routingSwarmMode: routing.swarmMode,
+        explicitSessionSwarm: readSessionSwarmMode(activeId),
+        uiSwarmMode: swarmMode,
+      });
       await sock.send({
         sessId: activeId, agentId, text, media: replay.media, displayText: "继续",
         model: selectedModel || routing.model, teamMode: routing.teamMode,
+        ...(effectiveSwarmMode ? { swarmMode: true } : {}),
         effortLevel: routing.effortLevel === null ? null : parsePlatformReasoningEffort(routing.effortLevel),
         collabMode: routing.collabMode, advisorModel: routing.advisorModel,
         collabConfigVersion: routing.collabConfigVersion,
