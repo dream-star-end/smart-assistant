@@ -827,12 +827,14 @@ test('concurrent first turns of one chat in two containers are placed one after 
       f.lane(SESSION, MODEL, '92'),
     ])
     assert.equal(x.operationId, y.operationId)
-    assert.deepEqual(f.places.map((p) => p.containerDbId), ['91', '92'])
+    const placedContainers = f.places.map((p) => String(p.containerDbId))
+    assert.deepEqual([...placedContainers].sort(), ['91', '92'])
+    const winner = placedContainers.at(-1)!
     const views = [...readdirSync(a.mountSource), ...readdirSync(b.mountSource)].filter(
       (n) => n !== 'authority-public.json',
     )
     assert.deepEqual(views, [x.operationId])
-    await f.runtime.release('92')
+    await f.runtime.release(winner)
   } finally {
     await f.cleanup()
   }

@@ -136,6 +136,9 @@ describe('site-design-craft P1 scripts, CN font subsetting, and golden scaffold/
     assert.notEqual(strictRes.status, 0, '--strict-font must fail when wenkai master is missing')
 
     if (!HAS_FONTTOOLS_AND_NOTO) {
+      if (process.env.CI === 'true') {
+        assert.fail('fontTools or NotoSerifCJK-Regular.ttc not installed in CI — cannot skip')
+      }
       t.skip('fontTools or NotoSerifCJK-Regular.ttc not installed on this runner')
       return
     }

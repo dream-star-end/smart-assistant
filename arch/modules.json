@@ -1229,6 +1229,7 @@
     "packages/web-react/src/components/AgentPicker.tsx",
     "packages/web-react/src/components/LazyAgentPicker.tsx",
     "packages/web-react/src/components/github/**",
+    "packages/web-react/src/components/library/**",
     "packages/web-react/src/components/research/**"
    ],
    "scope": [
@@ -1348,6 +1349,7 @@
    "layer": "F4",
    "boundaryBaseline": "subdomain",
    "match": [
+    "packages/web-react/src/components/computer/**",
     "packages/web-react/src/components/manage/**",
     "packages/web-react/src/components/ManageCenter.tsx",
     "packages/web-react/src/components/marketplace/**",
