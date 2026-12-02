@@ -423,6 +423,7 @@ it('paused preset delegate identity rejects nongrok overrides before side effect
       import { tmpdir } from 'node:os';
       import { join } from 'node:path';
       import { configureModelAvailability } from ${JSON.stringify(new URL('../billing/modelAvailability.ts', import.meta.url).href)};
+      import { _setPresetModelOverridesForTest } from ${JSON.stringify(new URL('../marketplace/seedPlatformAgents.ts', import.meta.url).href)};
       import { createDelegateEngineBillingRuntime } from ${JSON.stringify(new URL('../billing/delegateEngineBillingRuntime.ts', import.meta.url).href)};
       import { DELEGATE_ENGINE_BILLING_ADMIT_PATH, DELEGATE_ENGINE_BILLING_SETTLE_PATH, DELEGATE_ENGINE_BILLING_ABANDON_PATH } from ${JSON.stringify(new URL('../http/internalDelegateEngineBilling.ts', import.meta.url).href)};
 
@@ -450,6 +451,12 @@ it('paused preset delegate identity rejects nongrok overrides before side effect
       };
       try {
         configure(false);
+        {
+          const { calls, runtime } = rig();
+          await assert.rejects(() => runtime.handle({ path: DELEGATE_ENGINE_BILLING_ADMIT_PATH, identity, body: { ...body, agentId: 'office-assistant', delegateAgentId: 'office-assistant' } }), /CATALOG_UNAVAILABLE/);
+          assert.deepEqual(calls, ['catalog'], 'office-assistant@1.0.4 uses deepseek-v4-flash and is not paused when grokEnabled=false');
+        }
+        _setPresetModelOverridesForTest(new Map([['office-assistant', 'grok-build']]));
         for (const fields of [
           { delegateAgentId: 'office-assistant' },
           { agentId: 'office-assistant' },
@@ -493,6 +500,7 @@ it('paused preset delegate identity rejects nongrok overrides before side effect
         await assert.rejects(() => restored.runtime.handle({ path: DELEGATE_ENGINE_BILLING_ADMIT_PATH, identity, body: { ...body, agentId: 'office-assistant', delegateAgentId: 'office-assistant' } }), /CATALOG_UNAVAILABLE/);
         assert.deepEqual(restored.calls, ['catalog'], 'restored presets retain fenced catalog admission');
       } finally {
+        _setPresetModelOverridesForTest(null);
         rmSync(root, { recursive: true, force: true });
       }
     `,

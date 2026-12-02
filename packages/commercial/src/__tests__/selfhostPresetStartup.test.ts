@@ -39,6 +39,7 @@ import {
 import {
   PLATFORM_SEED_AGENT_DEFS,
   PLATFORM_SEED_AGENT_MODEL_IDS,
+  _setPresetModelOverridesForTest,
 } from '../marketplace/seedPlatformAgents.js'
 import { PLATFORM_DEFAULT_MODEL, PLATFORM_HIDDEN_REVIEWER_MODEL } from '../platformDefaults.js'
 
@@ -46,7 +47,10 @@ const root = mkdtempSync(join(tmpdir(), 'selfhost-preset-startup-'))
 mkdirSync(join(root, 'deploy/v5-selfhost'), { recursive: true })
 const policyFile = join(root, 'deploy/v5-selfhost/model-availability.json')
 const commercialChild = process.env.OC_TEST_PRESET_STARTUP_FLAVOR === 'commercial'
-after(() => rmSync(root, { recursive: true, force: true }))
+after(() => {
+  _setPresetModelOverridesForTest(null)
+  rmSync(root, { recursive: true, force: true })
+})
 
 const hardDependencies = [
   ['default', PLATFORM_DEFAULT_MODEL],
@@ -56,6 +60,7 @@ const hardDependencies = [
 const allModelIds = [...new Set([
   ...hardDependencies.map(([, id]) => id),
   ...PLATFORM_SEED_AGENT_MODEL_IDS,
+  'grok-build',
   'grok-build-fast',
 ])]
 const scope = { uid: 42, role: 'user' as const, grantedModelIds: new Set<string>(), userPlanTier: 10 }
@@ -144,10 +149,19 @@ async function withV5<T>(run: () => Promise<T>): Promise<T> {
 }
 
 function assertOriginalArtifacts(): void {
-  assert.equal(office.model, 'grok-build', 'fixture uses the actual office Grok seed')
-  assert.equal(office.version, '1.0.3')
-  assert.equal(office.hash, '932778674a9a5579f16f3ead635d86db214d6970478d24c9e61157c1038bba1e')
+  assert.equal(office.model, 'deepseek-v4-flash', 'office preset no longer depends on grok-build')
+  assert.equal(office.version, '1.0.4')
+  assert.equal(office.hash, '751e69f2727a7c0111da562b041eed2a5d80723b77c1a7d0b3a59c85290be12a')
   assert.deepEqual(seedArtifacts(), originalArtifacts, 'pause/restore does not rewrite seed manifests, versions or hashes')
+}
+
+async function withPausedOfficeOnGrok<T>(run: () => T | Promise<T>): Promise<T> {
+  _setPresetModelOverridesForTest(new Map([[office.slug, 'grok-build']]))
+  try {
+    return await run()
+  } finally {
+    _setPresetModelOverridesForTest(null)
+  }
 }
 
 /** Real public data-layer methods stop at a controlled database boundary. */
@@ -205,12 +219,16 @@ async function assertAllowedMutationBoundaries(): Promise<void> {
 }
 
 if (commercialChild) {
-  test('commercial false flag keeps real startup, catalog and preset artifacts unchanged', async () => {
+  test('commercial false flag keeps real startup, catalog and preset artifacts unchanged and grok-build is no longer required', async () => {
     configure(false, 'commercial')
     const untouched = catalog()
     assert.doesNotThrow(() => assertSeedModelsActive(untouched))
     assert.deepEqual(untouched.activeModelIds().sort(), [...allModelIds].sort())
     assert.ok(projectPublicModels(untouched, scope, new Set()).some((row) => row.id === office.model))
+    for (const state of ['absent', 'staged', 'disabled', 'retired'] as const) {
+      assert.doesNotThrow(() => assertSeedModelsActive(catalog({ model: 'grok-build', state })),
+        `commercial startup must not fail when grok-build is ${state}`)
+    }
     for (const model of new Set([...hardDependencies.map(([, id]) => id), ...PLATFORM_SEED_AGENT_MODEL_IDS])) {
       for (const state of ['absent', 'disabled'] as const) {
         assert.throws(() => assertSeedModelsActive(catalog({ model, state })),
@@ -229,139 +247,174 @@ if (commercialChild) {
     assertOriginalArtifacts()
   })
 } else {
-  test('selfhost paused Grok: actual startup policy → catalog rebuild → seed guard succeeds', () => {
+  test('selfhost with grokEnabled=false keeps real office-assistant@1.0.4 active and hides grok-build without blocking startup', async () => {
     configure(false)
     const snapshot = catalog()
     assertOriginalArtifacts()
-    assert.equal(snapshot.entries.find((entry) => entry.modelId === office.model)?.state, 'active', 'raw database fixture has the real active office seed')
-    assert.equal(snapshot.isRoutable(office.model), false, 'effective catalog applies the release pause before startup assertion')
-    assert.doesNotThrow(() => assertSeedModelsActive(snapshot), 'an intentionally paused preset must not make registerCommercial refuse startup')
-  })
-
-  test('selfhost paused projections exclude office, including a pre-existing installed copy', async () => {
-    configure(false)
-    const publicRows = projectPublicModels(catalog(), scope, new Set())
-    assert.ok(!publicRows.some((row) => row.id.startsWith('grok-build')))
-    const expected = presetSlugs.filter((slug) => slug !== office.slug).sort()
-    await withV5(async () => {
-      assert.deepEqual((await listPlatformPresetAgents(presetSlugs, presetRunner())).map((row) => row.slug).sort(), expected)
-      assert.deepEqual((await listActiveInstalledAgents(42, presetRunner())).map((row) => row.slug).sort(), expected)
-    })
-    assertOriginalArtifacts()
-  })
-
-  test('selfhost paused preset does not require its hidden model to remain active in the database', () => {
-    configure(false)
+    assert.equal(snapshot.isRoutable('grok-build'), false, 'effective catalog still hides grok-build when disabled')
+    assert.ok(!projectPublicModels(snapshot, scope, new Set()).some((row) => row.id.startsWith('grok-build')))
     for (const state of ['absent', 'staged', 'disabled', 'retired'] as const) {
-      assert.doesNotThrow(() => assertSeedModelsActive(catalog({ model: office.model, state })))
+      assert.doesNotThrow(() => assertSeedModelsActive(catalog({ model: 'grok-build', state })))
     }
-  })
-
-  test('selfhost true flag restores startup and real preset/catalog projections without reseeding', async () => {
-    configure(true)
-    assert.doesNotThrow(() => assertSeedModelsActive(catalog()))
-    assert.ok(projectPublicModels(catalog(), scope, new Set()).some((row) => row.id === office.model))
     await withV5(async () => {
       assert.deepEqual((await listPlatformPresetAgents(presetSlugs, presetRunner())).map((row) => row.slug).sort(), [...presetSlugs].sort())
       assert.deepEqual((await listActiveInstalledAgents(42, presetRunner())).map((row) => row.slug).sort(), [...presetSlugs].sort())
     })
-    assertOriginalArtifacts()
+  })
+
+  test('selfhost paused Grok preset: actual startup policy → catalog rebuild → seed guard succeeds', async () => {
+    await withPausedOfficeOnGrok(() => {
+      configure(false)
+      const snapshot = catalog()
+      assertOriginalArtifacts()
+      assert.equal(snapshot.entries.find((entry) => entry.modelId === 'grok-build')?.state, 'active', 'raw database fixture has active grok-build')
+      assert.equal(snapshot.isRoutable('grok-build'), false, 'effective catalog applies the release pause before startup assertion')
+      assert.doesNotThrow(() => assertSeedModelsActive(snapshot), 'an intentionally paused preset must not make registerCommercial refuse startup')
+    })
+  })
+
+  test('selfhost paused projections exclude paused preset, including a pre-existing installed copy', async () => {
+    await withPausedOfficeOnGrok(async () => {
+      configure(false)
+      const publicRows = projectPublicModels(catalog(), scope, new Set())
+      assert.ok(!publicRows.some((row) => row.id.startsWith('grok-build')))
+      const expected = presetSlugs.filter((slug) => slug !== office.slug).sort()
+      await withV5(async () => {
+        assert.deepEqual((await listPlatformPresetAgents(presetSlugs, presetRunner())).map((row) => row.slug).sort(), expected)
+        assert.deepEqual((await listActiveInstalledAgents(42, presetRunner())).map((row) => row.slug).sort(), expected)
+      })
+      assertOriginalArtifacts()
+    })
+  })
+
+  test('selfhost paused preset does not require its hidden model to remain active in the database', async () => {
+    await withPausedOfficeOnGrok(() => {
+      configure(false)
+      for (const state of ['absent', 'staged', 'disabled', 'retired'] as const) {
+        assert.doesNotThrow(() => assertSeedModelsActive(catalog({ model: 'grok-build', state })))
+      }
+    })
+  })
+
+  test('selfhost true flag restores startup and real preset/catalog projections without reseeding', async () => {
+    await withPausedOfficeOnGrok(async () => {
+      configure(true)
+      assert.doesNotThrow(() => assertSeedModelsActive(catalog()))
+      assert.ok(projectPublicModels(catalog(), scope, new Set()).some((row) => row.id === 'grok-build'))
+      await withV5(async () => {
+        assert.deepEqual((await listPlatformPresetAgents(presetSlugs, presetRunner())).map((row) => row.slug).sort(), [...presetSlugs].sort())
+        assert.deepEqual((await listActiveInstalledAgents(42, presetRunner())).map((row) => row.slug).sort(), [...presetSlugs].sort())
+      })
+      assertOriginalArtifacts()
+    })
   })
 
   test('paused office stays denied when the runtime caller omits all preset slugs', async () => {
-    configure(false)
-    let queries = 0
-    const runner: QueryRunner = {
-      async query<Row extends QueryResultRow>() {
-        queries++
-        assert.equal(queries, 1, 'paused old install must not enter readiness or later database effects')
-        const rows = [{ slug: office.slug, version: office.version, version_id: '1',
-          raw_artifact: office.rawManifest, artifact_hash: office.hash }]
-        return { rows: rows as unknown as Row[], rowCount: rows.length, command: 'SELECT', oid: 0, fields: [] }
-      },
-    }
-    await withV5(async () => {
-      const result = await listRuntimeReadyAgentSets(42, [], runner)
-      assert.deepEqual(result.installed, [])
-      assert.deepEqual(result.presets, [])
-      assert.ok(result.denied.has(office.slug), 'omitting a paused reserved slug cannot revive an old install or main fallback')
-      assert.equal(queries, 1)
+    await withPausedOfficeOnGrok(async () => {
+      configure(false)
+      let queries = 0
+      const runner: QueryRunner = {
+        async query<Row extends QueryResultRow>() {
+          queries++
+          assert.equal(queries, 1, 'paused old install must not enter readiness or later database effects')
+          const rows = [{ slug: office.slug, version: office.version, version_id: '1',
+            raw_artifact: office.rawManifest, artifact_hash: office.hash }]
+          return { rows: rows as unknown as Row[], rowCount: rows.length, command: 'SELECT', oid: 0, fields: [] }
+        },
+      }
+      await withV5(async () => {
+        const result = await listRuntimeReadyAgentSets(42, [], runner)
+        assert.deepEqual(result.installed, [])
+        assert.deepEqual(result.presets, [])
+        assert.ok(result.denied.has(office.slug), 'omitting a paused reserved slug cannot revive an old install or main fallback')
+        assert.equal(queries, 1)
+      })
     })
   })
 
   test('paused skill scopes remove office without granting main, and restore unchanged', async () => {
-    const rows = [
-      { slug: 'office-only-fixture', version: '1.0.0', raw_skill_md: 'fixture office skill',
-        artifact_hash: 'a'.repeat(64), agent_ids: [office.slug], raw_bundle: null },
-      { slug: 'mixed-scope-fixture', version: '1.0.0', raw_skill_md: 'fixture mixed skill',
-        artifact_hash: 'b'.repeat(64), agent_ids: [office.slug, 'main'], raw_bundle: null },
-    ]
-    const storedScopes = rows.map((row) => [...row.agent_ids])
-    const runner: QueryRunner = {
-      async query<Row extends QueryResultRow>(sql: string) {
-        const selected = sql.includes('FROM org_memberships') ? [] : rows
-        assert.ok(sql.includes('FROM org_memberships') || sql.includes('SELECT DISTINCT ON (m.slug)'), 'only existing membership and skill projection queries run')
-        return { rows: selected as unknown as Row[], rowCount: selected.length, command: 'SELECT', oid: 0, fields: [] }
-      },
-    }
-    await withV5(async () => {
-      configure(false)
-      const paused = await listActiveInstalledArtifacts(42, runner)
-      assert.deepEqual(paused.map((row) => [row.slug, row.agentIds]), [['mixed-scope-fixture', ['main']]])
-      configure(true)
-      const restored = await listActiveInstalledArtifacts(42, runner)
-      assert.deepEqual(restored.map((row) => [row.slug, row.agentIds]), [
-        ['office-only-fixture', [office.slug]], ['mixed-scope-fixture', [office.slug, 'main']],
-      ])
-      assert.deepEqual(restored.map((row) => row.artifactHash), rows.map((row) => row.artifact_hash))
-      assert.deepEqual(rows.map((row) => row.agent_ids), storedScopes, 'projection never mutates stored ownership')
+    await withPausedOfficeOnGrok(async () => {
+      const rows = [
+        { slug: 'office-only-fixture', version: '1.0.0', raw_skill_md: 'fixture office skill',
+          artifact_hash: 'a'.repeat(64), agent_ids: [office.slug], raw_bundle: null },
+        { slug: 'mixed-scope-fixture', version: '1.0.0', raw_skill_md: 'fixture mixed skill',
+          artifact_hash: 'b'.repeat(64), agent_ids: [office.slug, 'main'], raw_bundle: null },
+      ]
+      const storedScopes = rows.map((row) => [...row.agent_ids])
+      const runner: QueryRunner = {
+        async query<Row extends QueryResultRow>(sql: string) {
+          const selected = sql.includes('FROM org_memberships') ? [] : rows
+          assert.ok(sql.includes('FROM org_memberships') || sql.includes('SELECT DISTINCT ON (m.slug)'), 'only existing membership and skill projection queries run')
+          return { rows: selected as unknown as Row[], rowCount: selected.length, command: 'SELECT', oid: 0, fields: [] }
+        },
+      }
+      await withV5(async () => {
+        configure(false)
+        const paused = await listActiveInstalledArtifacts(42, runner)
+        assert.deepEqual(paused.map((row) => [row.slug, row.agentIds]), [['mixed-scope-fixture', ['main']]])
+        configure(true)
+        const restored = await listActiveInstalledArtifacts(42, runner)
+        assert.deepEqual(restored.map((row) => [row.slug, row.agentIds]), [
+          ['office-only-fixture', [office.slug]], ['mixed-scope-fixture', [office.slug, 'main']],
+        ])
+        assert.deepEqual(restored.map((row) => row.artifactHash), rows.map((row) => row.artifact_hash))
+        assert.deepEqual(rows.map((row) => row.agent_ids), storedScopes, 'projection never mutates stored ownership')
+      })
     })
   })
 
   test('paused known-version agent lookup and install reject before capabilities or transactions', async () => {
-    configure(false)
-    await withV5(async () => {
-      await withMutationBoundary([officeVersionRow()], async (boundary) => {
-        assert.equal(await getInstallableVersionTarget('7654'), null)
-        assert.equal(boundary.queries, 1)
-        assert.equal(boundary.transactions, 0)
-        assert.equal(boundary.writes, 0)
-      })
-      await withMutationBoundary([officeVersionRow()], async (boundary) => {
-        await assert.rejects(installMarketplaceBundle({ userId: 42, versionId: '7654' }), notInstallable)
-        assert.equal(boundary.queries, 1, 'no capability discovery after locating the paused preset')
-        assert.equal(boundary.transactions, 0)
-        assert.equal(boundary.writes, 0)
+    await withPausedOfficeOnGrok(async () => {
+      configure(false)
+      await withV5(async () => {
+        await withMutationBoundary([officeVersionRow()], async (boundary) => {
+          assert.equal(await getInstallableVersionTarget('7654'), null)
+          assert.equal(boundary.queries, 1)
+          assert.equal(boundary.transactions, 0)
+          assert.equal(boundary.writes, 0)
+        })
+        await withMutationBoundary([officeVersionRow()], async (boundary) => {
+          await assert.rejects(installMarketplaceBundle({ userId: 42, versionId: '7654' }), notInstallable)
+          assert.equal(boundary.queries, 1, 'no capability discovery after locating the paused preset')
+          assert.equal(boundary.transactions, 0)
+          assert.equal(boundary.writes, 0)
+        })
       })
     })
   })
 
   test('paused explicit office scope is rejected before any database read and never grants main', async () => {
-    configure(false)
-    for (const agentIds of [[office.slug], [` ${office.slug} `], ['main', office.slug]]) {
-      await withMutationBoundary([], async (boundary) => {
-        await assert.rejects(updateInstalledAgentScope(42, 'scope-fixture-skill', agentIds), notInstallable)
-        assert.equal(boundary.queries, 0)
-        assert.equal(boundary.transactions, 0)
-        assert.equal(boundary.writes, 0)
-      })
-    }
+    await withPausedOfficeOnGrok(async () => {
+      configure(false)
+      for (const agentIds of [[office.slug], [` ${office.slug} `], ['main', office.slug]]) {
+        await withMutationBoundary([], async (boundary) => {
+          await assert.rejects(updateInstalledAgentScope(42, 'scope-fixture-skill', agentIds), notInstallable)
+          assert.equal(boundary.queries, 0)
+          assert.equal(boundary.transactions, 0)
+          assert.equal(boundary.writes, 0)
+        })
+      }
+    })
   })
 
   test('skill install with whitespace office ownership rejects after root lookup without fallback', async () => {
-    configure(false)
-    await withMutationBoundary([{ slug: 'scope-fixture-skill', kind: 'skill' }], async (boundary) => {
-      await assert.rejects(installMarketplaceBundle({ userId: 42, versionId: '7654', agentIds: [` ${office.slug} `] }), notInstallable)
-      assert.equal(boundary.queries, 1)
-      assert.equal(boundary.transactions, 0)
-      assert.equal(boundary.writes, 0)
+    await withPausedOfficeOnGrok(async () => {
+      configure(false)
+      await withMutationBoundary([{ slug: 'scope-fixture-skill', kind: 'skill' }], async (boundary) => {
+        await assert.rejects(installMarketplaceBundle({ userId: 42, versionId: '7654', agentIds: [` ${office.slug} `] }), notInstallable)
+        assert.equal(boundary.queries, 1)
+        assert.equal(boundary.transactions, 0)
+        assert.equal(boundary.writes, 0)
+      })
     })
   })
 
   test('restoring the policy keeps known-version and scope mutation paths available', async () => {
-    configure(true)
-    await assertAllowedMutationBoundaries()
-    assertOriginalArtifacts()
+    await withPausedOfficeOnGrok(async () => {
+      configure(true)
+      await assertAllowedMutationBoundaries()
+      assertOriginalArtifacts()
+    })
   })
 
   test('default, hidden reviewer, codex and unpaused preset dependencies remain fatal when missing or inactive', () => {
@@ -378,12 +431,14 @@ if (commercialChild) {
     }
   })
 
-  test('restored Grok seed still must exist and be active', () => {
-    configure(true)
-    for (const state of ['absent', 'staged', 'disabled', 'retired'] as const) {
-      assert.throws(() => assertSeedModelsActive(catalog({ model: office.model, state })),
-        (error) => error instanceof Error && error.message.includes(office.model))
-    }
+  test('restored Grok seed override still must exist and be active when enabled', async () => {
+    await withPausedOfficeOnGrok(() => {
+      configure(true)
+      for (const state of ['absent', 'staged', 'disabled', 'retired'] as const) {
+        assert.throws(() => assertSeedModelsActive(catalog({ model: 'grok-build', state })),
+          (error) => error instanceof Error && error.message.includes('grok-build'))
+      }
+    })
   })
 
   test('commercial startup is checked in a fresh process, preserving immutable deployment identity', () => {

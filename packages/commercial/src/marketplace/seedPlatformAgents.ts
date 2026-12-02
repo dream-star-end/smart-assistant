@@ -157,8 +157,10 @@ const PLATFORM_GENERAL_AGENTS: PlatformAgentDef[] = [
       // 1.0.2(OCV5-322):承接模型从 MiniMax-M3 切到 deepseek-v4-flash(1M 上下文,已是 official_seed_agent
       // 必需模型),MiniMax-M3 随后下线。
       // 1.0.3(OCV5-326):承接模型改为 grok-build(Grok 4.7,grok 引擎;0297 给它加 official_seed_agent)。
-      version: '1.0.3',
-      model: 'grok-build',
+      // 1.0.4(OCV5-954):Grok 全量下线后迁回 deepseek-v4-flash(1M 上下文,已是 official_seed_agent),
+      // 解除商业版与个人版启动门禁 assertSeedModelsActive 对 grok-build 的硬依赖。
+      version: '1.0.4',
+      model: 'deepseek-v4-flash',
       toolsets: ['core'],
       capabilities: [],
       skillDeps: [],
@@ -472,10 +474,23 @@ export const PLATFORM_SEED_AGENT_DEFS: readonly Readonly<PlatformAgentDef>[] = [
   ...PLATFORM_RESEARCH_AGENTS,
 ]
 
+let testPresetModelOverrides: ReadonlyMap<string, string> | null = null
+
+function resolvedPresetModel(def: Readonly<PlatformAgentDef>): unknown {
+  return testPresetModelOverrides?.get(def.slug) ?? def.body.model
+}
+
+/** Test-only hook: simulate a preset pinned to an unavailable model without mutating seed manifests. */
+export function _setPresetModelOverridesForTest(
+  overrides: ReadonlyMap<string, string> | null,
+): void {
+  testPresetModelOverrides = overrides
+}
+
 /** One boot-verified policy for every projection and execution of a preset. */
 export function isPlatformPresetPaused(slug: string): boolean {
   const def = PLATFORM_SEED_AGENT_DEFS.find((candidate) => candidate.slug === slug)
-  const model = def?.body.model
+  const model = def ? resolvedPresetModel(def) : undefined
   return typeof model === 'string' && model !== AGENT_MODEL_AUTO && !isModelAvailable(model)
 }
 
@@ -489,7 +504,7 @@ export function requiredPlatformSeedAgentModelIds(): string[] {
   return [...new Set(PLATFORM_SEED_AGENT_DEFS
     .filter((def) => !isPlatformPresetPaused(def.slug))
     .flatMap((def) => {
-      const model = def.body.model
+      const model = resolvedPresetModel(def)
       if (typeof model !== 'string' || !model.trim())
         throw new Error(`[seedPlatformAgents] preset '${def.slug}' has no model in its manifest body`)
       return model === AGENT_MODEL_AUTO ? [] : [model]
