@@ -2568,4 +2568,66 @@ exit 1
     assert.ok(calls.some((c) => c.includes(`head_sha=${targetSha}`)))
     assert.ok(calls.some((c) => c.includes('/actions/runs?per_page=100')))
   })
+
+  test('OCV5-994: partial head_sha= index (missing some required workflows) falls back and merges both responses', (t) => {
+    const tmp = mkdtempSync(join(tmpdir(), 'v5-ci-headsha-partial-'))
+    t.after(() => rmSync(tmp, { recursive: true, force: true }))
+    const targetSha = 'c'.repeat(40)
+    const otherSha = 'd'.repeat(40)
+    const fakeGh = join(tmp, 'gh')
+    const callsLog = join(tmp, 'gh-calls.log')
+
+    // Primary head_sha= query only returns 1 of 3 required workflows (V5 selfhost release gates);
+    // unfiltered runs?per_page=100 has the missing 2 required workflows (and NOT the first one,
+    // proving primary + fallback union preserves runs from both).
+    writeFileSync(
+      fakeGh,
+      `#!/usr/bin/env bash
+echo "$*" >> ${q(callsLog)}
+if [[ "$*" == *"head_sha="* ]]; then
+  cat <<'JSON'
+{"total_count":1,"workflow_runs":[
+  {"id":102,"name":"V5 selfhost release gates","path":".github/workflows/v5-selfhost-release-gates.yml","head_sha":"${targetSha}","event":"push","status":"completed","conclusion":"success","created_at":"2026-12-02T18:38:19Z"}
+]}
+JSON
+  exit 0
+fi
+if [[ "$*" == *"/actions/runs?per_page=100"* ]]; then
+  cat <<'JSON'
+{"total_count":3,"workflow_runs":[
+  {"id":100,"name":"V5 selfhost gates","path":".github/workflows/v5-selfhost-gates.yml","head_sha":"${otherSha}","event":"push","status":"completed","conclusion":"failure","created_at":"2026-12-02T18:40:00Z"},
+  {"id":101,"name":"V5 selfhost gates","path":".github/workflows/v5-selfhost-gates.yml","head_sha":"${targetSha}","event":"push","status":"completed","conclusion":"success","created_at":"2026-12-02T18:38:19Z"},
+  {"id":103,"name":"V5 selfhost commercial","path":".github/workflows/v5-selfhost-commercial.yml","head_sha":"${targetSha}","event":"push","status":"completed","conclusion":"success","created_at":"2026-12-02T18:38:19Z"}
+]}
+JSON
+  exit 0
+fi
+exit 1
+`,
+      { mode: 0o755 },
+    )
+
+    const rWorker = runBash(
+      [
+        `source ${q(DEBOUNCE_LIB)}`,
+        '_worker_detect_gh_repo() { echo "owner/repo"; }',
+        '_worker_oldest_pending_ride_age_sec() { echo 10; }',
+        `OC_V5_GH_BIN=${q(fakeGh)} worker_sha_ci_status ${q(targetSha)}`,
+      ].join('\n'),
+    )
+    assert.equal(rWorker.status, 0, rWorker.stderr)
+    assert.match(rWorker.stdout, /^success\t/)
+
+    const rGuard = runBash(
+      [
+        `source ${q(TRAIN_GUARDS_LIB)}`,
+        '_v5_selfhost_detect_gh_repo() { echo "owner/repo"; }',
+        `OC_V5_GH_BIN=${q(fakeGh)} v5_selfhost_verify_ci_green ${q(targetSha)}`,
+      ].join('\n'),
+    )
+    assert.equal(rGuard.status, 0, rGuard.stderr + rGuard.stdout)
+
+    const calls = readFileSync(callsLog, 'utf8').trim().split('\n')
+    assert.equal(calls.length, 4, `expected 2 primary + 2 fallback gh calls, got: ${calls.join(' | ')}`)
+  })
 })

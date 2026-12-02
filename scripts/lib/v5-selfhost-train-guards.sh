@@ -659,37 +659,55 @@ v5_selfhost_verify_ci_green() { # <40-hex-sha>
   if ! resp="$("$gh_bin" api "repos/${gh_repo}/actions/runs?head_sha=${sha}&per_page=100" 2>&1)"; then
     _v5_tg_die "[ci-green] gh api 查询失败(fail-closed): ${resp:0:300}"
   fi
-  # OCV5-994: GitHub's head_sha= query filter can return empty while unfiltered recent runs
-  # already carry the exact head_sha. Fall back once via temp file (avoids MAX_ARG_STRLEN
-  # on ~1MB responses) and compact to matching head_sha runs only.
-  if V5_CI_RUNS_JSON="$resp" python3 - "$sha" <<'PY' >/dev/null 2>&1
+  # OCV5-994: GitHub's head_sha= query filter can return empty or only a subset of workflows
+  # while unfiltered recent runs already carry the exact head_sha. Fall back once whenever
+  # any required workflow is absent, via temp file (avoids MAX_ARG_STRLEN on ~1MB responses),
+  # and merge matching head_sha runs from both responses.
+  if V5_CI_RUNS_JSON="$resp" python3 - "$req_csv" "$sha" <<'PY' >/dev/null 2>&1
 import json, os, sys
-sha = sys.argv[1]
+req_csv, sha = sys.argv[1], sys.argv[2]
+required = [x.strip() for x in req_csv.split(",") if x.strip()]
+if not required:
+    sys.exit(1)
 try:
     runs = json.loads(os.environ.get("V5_CI_RUNS_JSON", "")).get("workflow_runs")
 except Exception:
     sys.exit(1)
 if not isinstance(runs, list):
     sys.exit(1)
-sys.exit(0 if not any(isinstance(r, dict) and r.get("head_sha") == sha for r in runs) else 1)
+present = {r.get("name") for r in runs if isinstance(r, dict) and r.get("head_sha") == sha}
+sys.exit(0 if any(wf not in present for wf in required) else 1)
 PY
   then
     local fb_tmp="" fb_filtered=""
     fb_tmp="$(mktemp 2>/dev/null || true)"
     if [[ -n "$fb_tmp" ]]; then
       if "$gh_bin" api "repos/${gh_repo}/actions/runs?per_page=100" >"$fb_tmp" 2>/dev/null; then
-        fb_filtered="$(python3 - "$sha" "$fb_tmp" <<'PY' 2>/dev/null || true
-import json, sys
+        fb_filtered="$(V5_CI_RUNS_JSON="$resp" python3 - "$sha" "$fb_tmp" <<'PY' 2>/dev/null || true
+import json, os, sys
 sha, path = sys.argv[1], sys.argv[2]
-with open(path, "r", encoding="utf-8") as fh:
-    runs = json.load(fh).get("workflow_runs")
-if not isinstance(runs, list):
-    sys.exit(1)
 keep = ("id", "name", "path", "workflow_id", "head_sha", "event", "status", "conclusion", "created_at")
-matched = [{k: r.get(k) for k in keep} for r in runs if isinstance(r, dict) and r.get("head_sha") == sha]
-if not matched:
+merged = {}
+def add_runs(items):
+    if not isinstance(items, list):
+        return
+    for r in items:
+        if isinstance(r, dict) and r.get("head_sha") == sha:
+            rid = r.get("id")
+            key = ("id", rid) if rid is not None else ("fb", r.get("name"), r.get("created_at"), r.get("status"), r.get("conclusion"))
+            merged[key] = {k: r.get(k) for k in keep}
+try:
+    add_runs(json.loads(os.environ.get("V5_CI_RUNS_JSON", "")).get("workflow_runs"))
+except Exception:
+    pass
+with open(path, "r", encoding="utf-8") as fh:
+    fb_runs = json.load(fh).get("workflow_runs")
+if not isinstance(fb_runs, list):
     sys.exit(1)
-print(json.dumps({"workflow_runs": matched}, separators=(",", ":")))
+add_runs(fb_runs)
+if not merged:
+    sys.exit(1)
+print(json.dumps({"workflow_runs": list(merged.values())}, separators=(",", ":")))
 PY
 )"
         [[ -n "$fb_filtered" ]] && resp="$fb_filtered"
