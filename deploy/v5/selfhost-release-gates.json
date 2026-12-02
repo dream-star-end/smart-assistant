@@ -1,6 +1,6 @@
 {
   "schema": "oc.v5.selfhost.release-gates/1",
-  "_doc": "OCV5-582 / OCV5-955: gate manifest for the selfhost release train and CI. Personal selfhost defaults to tier='core' survival gates (security-sast, pg-migration-safety, web-react-production-build, oc-memory-mcp-build); tier='full' gates are opt-in via V5_SELFHOST_FULL_GOVERNANCE_GATES=1 and may run as advisory (continue-on-error) in CI.",
+  "_doc": "OCV5-582 / OCV5-955 / OCV5-983: gate manifest for the selfhost release train and CI. Personal selfhost defaults to tier='core' survival gates (security-sast, pg-migration-safety, web-react-production-build, oc-memory-mcp-build, oc-memory-cli-build); tier='full' gates are opt-in via V5_SELFHOST_FULL_GOVERNANCE_GATES=1 and may run as advisory (continue-on-error) in CI.",
   "gates": [
     { "id": "upload-retention-http", "script": "scripts/check-v5-upload-retention-proof.ts", "ci": "v5-selfhost-release-gates.yml", "tier": "full" },
     { "id": "prompt-privacy-lifecycle", "script": "scripts/check-v5-prompt-privacy-proofs.ts", "ci": "v5-selfhost-release-gates.yml", "tier": "full" },
@@ -27,6 +27,7 @@
     { "id": "architecture", "script": "scripts/check-architecture.ts", "ci": "v5-selfhost-gates.yml", "tier": "full" },
     { "id": "watch-gate", "script": "scripts/v5-selfhost-watch-gate.sh", "ci": "v5-selfhost-gates.yml", "tier": "full" },
     { "id": "oc-memory-mcp-build", "script": "packages/mcp-memory/scripts/build-oc-memory-mcp.sh", "ci": "v5-selfhost-release-gates.yml", "tier": "core" },
+    { "id": "oc-memory-cli-build", "script": "packages/mcp-memory/scripts/build-oc-memory-cli.sh", "ci": "v5-selfhost-release-gates.yml", "tier": "core" },
     { "id": "web-react-production-build", "command": "npm run build --workspace packages/web-react", "ci": "v5-selfhost-release-gates.yml", "tier": "core" },
     { "id": "fix-trailers", "script": "scripts/check-v5-fix-trailers.sh", "stage": "deploy", "deploy": { "caller": "cmd_deploy", "function": "assert_fix_trailers", "variable": "FIX_TRAILER_GATE" }, "ci": "v5-selfhost-release-gates.yml", "tier": "full" },
     { "id": "docs-links", "script": "scripts/check-docs-links.ts", "stage": "governance", "ci": "v5-selfhost-gates.yml", "tier": "full" },

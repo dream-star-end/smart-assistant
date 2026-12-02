@@ -465,6 +465,7 @@ const OC_SURFACES: Record<string, Record<string, Probe>> = {
       ['consult-advisor', '--question', 'why red?'],
       /OPENCLAUDE_DELEGATE_CONTEXT_FILE/,
     ),
+    'mcp-batch': memoryProbe(['mcp-batch'], /mcp-batch requires --script/),
     'memory.retired': memoryProbe(['memory'], /子命令已退役/),
     'skill-list': async () => {
       const result = await run(TSX, ['packages/mcp-memory/src/ocMemoryCli.ts', 'skill-list'])

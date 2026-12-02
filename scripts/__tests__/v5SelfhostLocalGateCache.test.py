@@ -124,7 +124,7 @@ class LocalGateCacheTest(unittest.TestCase):
         manifest = json.loads(MANIFEST_JSON.read_text(encoding="utf-8"))
         c_gates = {
             g["id"] for g in manifest["gates"]
-            if not g.get("stage") and g["id"] not in ("web-react-production-build", "oc-memory-mcp-build")
+            if not g.get("stage") and g["id"] not in ("web-react-production-build", "oc-memory-mcp-build", "oc-memory-cli-build")
         }
         self.assertEqual(set(cache_mod.GATE_SCOPES.keys()), c_gates)
 
@@ -471,6 +471,7 @@ OC_V5_REFEREE_ROOT={str(run_root / "missing-referee")!r}
 MASTER_LIVE_LINK={str(run_root / "missing-live")!r}
 REPO_ROOT={str(self.repo)!r}
 SCRIPT_DIR={str(ROOT / "scripts")!r}
+V5_SELFHOST_FULL_GOVERNANCE_GATES=1
 OC_V5_LOCAL_GATE_CACHE=1
 OC_V5_LOCAL_GATE_CACHE_DIR={str(self.cache_dir)!r}
 OC_V5_TSC_CACHE_DIR={str(self.base / "tsc-cache")!r}

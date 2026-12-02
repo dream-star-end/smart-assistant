@@ -130,6 +130,10 @@ jobs:
         env:
           BUN_BIN: ${{ steps.bun.outputs.bun-path }}
         run: bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh
+      - name: oc-memory CLI bundle build
+        env:
+          BUN_BIN: ${{ steps.bun.outputs.bun-path }}
+        run: bash packages/mcp-memory/scripts/build-oc-memory-cli.sh
 
   # OCV5-957: Lightweight path scope filter for tier='full' heavy Box DB proofs.
   # Core jobs (gate-parity, offline-gates/oc-memory-mcp-build, web-build) remain unconditional for parity.

@@ -139,6 +139,7 @@ describe('无票 inbound + 存活 runner → 沿用会话 engine/model', () => {
       executionAuthority: {
         canonicalModel: 'cursor-grok-4.6-high',
         engine: 'cursor',
+        supportsVision: false,
         source: 'local_catalog',
       },
     })

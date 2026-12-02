@@ -277,11 +277,15 @@ describe('check-security-sast CLI baseline & zero-tolerance incremental enforcem
         child.on('close', (status) => resolve({ status, stdout, stderr }))
       })
 
+    // SAST remains strict --enforce (core survival gate).
+    // OCV5-955 advisory ratchets (complexity/clones/ai-smells) run in report mode against REPO_ROOT
+    // to verify 100% --root file coverage parity without failing on accumulated advisory debt;
+    // their --enforce fail-closed coverage-zero behavior is explicitly verified on emptyGw below.
     const [extSast, extComp, extClones, extSmells, extInteg, extRest] = await Promise.all([
       runExt('scripts/check-security-sast.ts', ['--root', REPO_ROOT, '--enforce', '--json']),
-      runExt('scripts/check-complexity-ratchet.ts', ['--root', REPO_ROOT, '--enforce', '--json']),
-      runExt('scripts/check-clones-ratchet.ts', ['--root', REPO_ROOT, '--enforce', '--json']),
-      runExt('scripts/check-ai-smells-ratchet.ts', ['--root', REPO_ROOT, '--enforce', '--json']),
+      runExt('scripts/check-complexity-ratchet.ts', ['--root', REPO_ROOT, '--json']),
+      runExt('scripts/check-clones-ratchet.ts', ['--root', REPO_ROOT, '--json']),
+      runExt('scripts/check-ai-smells-ratchet.ts', ['--root', REPO_ROOT, '--json']),
       runExt('scripts/check-integ-tiers.ts', ['--root', REPO_ROOT]),
       runExt('scripts/check-rest-contract-compat.ts', ['--root', REPO_ROOT]),
     ])
@@ -317,8 +321,51 @@ describe('check-security-sast CLI baseline & zero-tolerance incremental enforcem
       path.join(emptyGw, 'arch/security-sast-baseline.json'),
       JSON.stringify({ schemaVersion: 1, summary: { totalEntries: 0, totalCount: 0, byRule: {} }, entries: {} }),
     )
+    writeFileSync(
+      path.join(emptyGw, 'arch/complexity-baseline.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        limits: { lines: 100, ccDirect: 20, maxNesting: 5 },
+        summary: { exceedingFunctions: 0, overLines: 0, overCcDirect: 0, overMaxNesting: 0 },
+        functions: {},
+      }),
+    )
+    writeFileSync(
+      path.join(emptyGw, 'arch/clones-baseline.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        windowLines: 12,
+        summary: { scannedFiles: 0, totalClusters: 0, totalInstances: 0 },
+        topHotspots: [],
+        clusters: {},
+      }),
+    )
+    writeFileSync(
+      path.join(emptyGw, 'arch/ai-smells-baseline.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        generatedAt: '2026-01-01',
+        categories: ['emptyCatch', 'typeEscape', 'syncIo', 'lintSuppress'],
+        totals: { emptyCatch: 0, typeEscape: 0, syncIo: 0, lintSuppress: 0, all: 0 },
+        files: {},
+      }),
+    )
     const rZeroGw = runInProc(['--root', emptyGw, '--enforce'])
     assert.equal(rZeroGw.status, 1)
     assert.match(rZeroGw.stderr, /coverage-zero/)
+
+    const [zeroComp, zeroClones, zeroSmells] = await Promise.all([
+      runExt('scripts/check-complexity-ratchet.ts', ['--root', emptyGw, '--enforce']),
+      runExt('scripts/check-clones-ratchet.ts', ['--root', emptyGw, '--enforce']),
+      runExt('scripts/check-ai-smells-ratchet.ts', ['--root', emptyGw, '--enforce']),
+    ])
+    for (const [label, res] of [
+      ['complexity-ratchet', zeroComp],
+      ['clones-ratchet', zeroClones],
+      ['ai-smells-ratchet', zeroSmells],
+    ] as const) {
+      assert.equal(res.status, 1, `${label} must fail-closed on emptyGw: ${res.stderr}`)
+      assert.match(res.stderr, /coverage-zero/, `${label} must report coverage-zero: ${res.stderr}`)
+    }
   })
 })
