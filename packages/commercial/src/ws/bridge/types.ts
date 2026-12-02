@@ -22,6 +22,7 @@ import type { PromptQueueDispatchRequest } from "../promptQueueDispatchTypes.js"
 import type {
   ClientTelemetryContext,
   FirstVisiblePersistGate,
+  RemoteUpstreamPerformanceTracker,
   TurnResponseMilestoneTracker,
 } from "../turnPerformance.js";
 import type { FallbackWireOutcomeHandler } from "../userChatBridgeLocalFallbackTransport.js";
@@ -236,6 +237,7 @@ export type BridgeEndpointInfo = {
   port: number;
   coldStart?: boolean;
   bundleRev?: string;
+  runtimeRelease?: string;
   desktop?: { containerId: number };
 };
 
@@ -471,6 +473,7 @@ export interface BridgeConnectionCtx {
   readonly linkHandle: ContainerLinkHandle | undefined;
   readonly firstVisiblePersist: FirstVisiblePersistGate;
   readonly responseMilestoneTracker: TurnResponseMilestoneTracker;
+  readonly remoteUpstreamPerformanceTracker: RemoteUpstreamPerformanceTracker;
   readonly skippedRecoveryIds: Set<string>;
   readonly attestQueue: AttestQueuedMessage[];
   readonly preopenQueue: PreopenQueuedMessage[];

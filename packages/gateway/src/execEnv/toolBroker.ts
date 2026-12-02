@@ -80,12 +80,8 @@ export const TOOL_BROKER_DEFAULT_MAX_INLINE_PAYLOAD_BYTES = 256 * 1024
 export const TOOL_BROKER_DEFAULT_DETACHED_FALLBACK_MS = 55_000
 
 const SHELL_TOOL_NAMES: ReadonlySet<string> = new Set([
-  'bash',
-  'shell',
-  'oc_bash',
-  'run_command',
-  'exec_command',
-  'terminal',
+  'bash', 'shell', 'oc_bash', 'mcp__openclaude-memory__oc_bash', 'mcp_openclaude-memory_oc_bash',
+  'run_command', 'exec_command', 'terminal',
 ])
 
 export class ToolBrokerPolicyError extends Error {
@@ -460,8 +456,7 @@ function extractShellCommand(args: Readonly<Record<string, unknown>>): string | 
 }
 
 function isShellTool(canonicalName: string, entry?: RegisteredToolDefinition): boolean {
-  if (entry?.isShell) return true
-  return SHELL_TOOL_NAMES.has(canonicalName.toLowerCase())
+  return Boolean(entry?.isShell) || SHELL_TOOL_NAMES.has(canonicalName.toLowerCase())
 }
 
 function serializeOutputForSpill(output: unknown): {

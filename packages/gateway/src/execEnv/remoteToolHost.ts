@@ -21,6 +21,17 @@ const INIT_TIMEOUT_MS = 90000
 /** tools/list and large image/file tool results can exceed 2 MiB; match v4 line bound. */
 const MAX_LINE_BYTES = 24 * 1024 * 1024
 const CALL_TIMEOUT_MS = 11 * 60 * 1000
+const MAX_INFLIGHT_REQUESTS = 16
+const MAX_CANCELLED_IDS = 512
+
+interface PendingRpcRequest {
+  readonly id: number
+  readonly method: string
+  readonly toolUseId?: string
+  readonly resolve: (value: Record<string, unknown>) => void
+  readonly reject: (error: Error) => void
+  readonly cleanup: () => void
+}
 
 /**
  * Builds the child tool-host environment from an explicit caller-supplied `source`.
@@ -151,11 +162,9 @@ async function verifyStoppedProofFileAsync(
 export class RemoteToolHost {
   private child?: ChildProcessWithoutNullStreams
   private exited?: Promise<{ code: number | null; signal: NodeJS.Signals | null }>
-  private pending?: {
-    id: number
-    resolve: (value: Record<string, unknown>) => void
-    reject: (error: Error) => void
-  }
+  private readonly pending = new Map<number, PendingRpcRequest>()
+  private readonly rpcIdByToolUseId = new Map<string, number>()
+  private readonly cancelledIds = new Set<number>()
   private sequence = 0
   private closing = false
   private closePromise?: Promise<void>
@@ -247,9 +256,20 @@ export class RemoteToolHost {
       this.answer(row)
       return
     }
-    if (row.jsonrpc !== '2.0' || row.id !== this.pending?.id) throw new Error('correlation')
-    const pending = this.pending!
-    this.pending = undefined
+    if (row.jsonrpc !== '2.0' || typeof row.id !== 'number') {
+      throw new Error('correlation')
+    }
+    if (this.cancelledIds.has(row.id)) {
+      this.cancelledIds.delete(row.id)
+      return
+    }
+    const pending = this.pending.get(row.id)
+    if (!pending) throw new Error('correlation')
+    this.pending.delete(row.id)
+    if (pending.toolUseId !== undefined && this.rpcIdByToolUseId.get(pending.toolUseId) === row.id) {
+      this.rpcIdByToolUseId.delete(pending.toolUseId)
+    }
+    pending.cleanup()
     if (row.error !== undefined) {
       pending.reject(new Error('CC5_TOOLHOST_REQUEST_REJECTED'))
     } else if (!row.result || typeof row.result !== 'object' || Array.isArray(row.result)) {
@@ -283,7 +303,7 @@ export class RemoteToolHost {
       Boolean(child) &&
       row.jsonrpc === '2.0' &&
       row.method === 'openclaude/can_use_tool' &&
-      Boolean(this.pending) &&
+      this.pending.size > 0 &&
       this.toolList !== undefined &&
       (typeof id === 'string' || typeof id === 'number') &&
       Boolean(row.params) &&
@@ -301,34 +321,107 @@ export class RemoteToolHost {
     )
   }
 
+  private rejectAllPending(error: Error): void {
+    const entries = [...this.pending.values()]
+    this.pending.clear()
+    this.rpcIdByToolUseId.clear()
+    this.cancelledIds.clear()
+    for (const entry of entries) {
+      entry.cleanup()
+      entry.reject(error)
+    }
+  }
+
   private fail(): void {
-    this.pending?.reject(new Error('CC5_TOOLHOST_EXECUTION_UNKNOWN'))
-    this.pending = undefined
+    this.rejectAllPending(new Error('CC5_TOOLHOST_EXECUTION_UNKNOWN'))
     if (!this.closing) void this.close().catch((err) => void err)
+  }
+
+  private rememberCancelledId(id: number): void {
+    this.cancelledIds.add(id)
+    if (this.cancelledIds.size > MAX_CANCELLED_IDS) {
+      const oldest = this.cancelledIds.values().next().value
+      if (oldest !== undefined) this.cancelledIds.delete(oldest)
+    }
+  }
+
+  private cancelPendingById(id: number, reason: string, errorCode = 'CC5_TOOLHOST_CALL_CANCELLED'): boolean {
+    const pending = this.pending.get(id)
+    if (!pending) return false
+    this.pending.delete(id)
+    if (pending.toolUseId !== undefined && this.rpcIdByToolUseId.get(pending.toolUseId) === id) {
+      this.rpcIdByToolUseId.delete(pending.toolUseId)
+    }
+    pending.cleanup()
+    this.rememberCancelledId(id)
+    const child = this.child
+    if (child && !this.closing) {
+      const safeReason = reason.trim().slice(0, 256) || 'cancelled'
+      child.stdin.write(
+        `${JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'notifications/cancelled',
+          params: { requestId: id, reason: safeReason },
+        })}\n`,
+      )
+    }
+    pending.reject(new Error(errorCode))
+    return true
+  }
+
+  cancel(toolUseId: string, reason = 'cancelled'): boolean {
+    const id = this.rpcIdByToolUseId.get(toolUseId)
+    if (id === undefined) return false
+    return this.cancelPendingById(id, reason)
   }
 
   private request(
     method: string,
     params: Record<string, unknown>,
     timeoutMs: number,
+    opts?: { readonly toolUseId?: string; readonly signal?: AbortSignal },
   ): Promise<Record<string, unknown>> {
     const child = this.child
-    if (this.closing || this.pending || !child) {
+    if (this.closing || !child || this.pending.size >= MAX_INFLIGHT_REQUESTS) {
       return Promise.reject(new Error('CC5_TOOLHOST_CLOSED_OR_BUSY'))
+    }
+    if (opts?.signal?.aborted) {
+      return Promise.reject(new Error('CC5_TOOLHOST_CALL_CANCELLED'))
     }
     return new Promise((resolve, reject) => {
       const id = ++this.sequence
-      const timer = setTimeout(() => this.fail(), timeoutMs)
-      this.pending = {
+      const onAbort = () => {
+        const rawReason = opts?.signal?.reason
+        const reason =
+          rawReason instanceof Error
+            ? rawReason.message
+            : typeof rawReason === 'string' && rawReason.length > 0
+              ? rawReason
+              : 'cancelled'
+        this.cancelPendingById(id, reason)
+      }
+      const timer = setTimeout(() => {
+        if (method === 'tools/call') {
+          this.cancelPendingById(id, 'tool_call_timeout', 'CC5_TOOLHOST_CALL_TIMEOUT')
+        } else {
+          this.fail()
+        }
+      }, timeoutMs)
+      const cleanup = () => {
+        clearTimeout(timer)
+        opts?.signal?.removeEventListener('abort', onAbort)
+      }
+      opts?.signal?.addEventListener('abort', onAbort, { once: true })
+      this.pending.set(id, {
         id,
-        resolve: (value) => {
-          clearTimeout(timer)
-          resolve(value)
-        },
-        reject: (error) => {
-          clearTimeout(timer)
-          reject(error)
-        },
+        method,
+        ...(opts?.toolUseId !== undefined ? { toolUseId: opts.toolUseId } : {}),
+        resolve,
+        reject,
+        cleanup,
+      })
+      if (opts?.toolUseId !== undefined) {
+        this.rpcIdByToolUseId.set(opts.toolUseId, id)
       }
       child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
     })
@@ -343,6 +436,7 @@ export class RemoteToolHost {
     name: string,
     args: unknown,
     identity: { nativeSessionId: string; turnKey: string; toolUseId: string },
+    options?: { readonly signal?: AbortSignal },
   ): Promise<Cc5ToolResult> {
     await this.ready
     const value = await this.request(
@@ -357,6 +451,7 @@ export class RemoteToolHost {
         },
       },
       CALL_TIMEOUT_MS,
+      { toolUseId: identity.toolUseId, signal: options?.signal },
     )
     const result = boundCc5ToolResult(
       { content: value.content, isError: value.isError === true },
@@ -369,8 +464,7 @@ export class RemoteToolHost {
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise
     this.closing = true
-    this.pending?.reject(new Error('CC5_TOOLHOST_STOPPED_DURING_EXECUTION'))
-    this.pending = undefined
+    this.rejectAllPending(new Error('CC5_TOOLHOST_STOPPED_DURING_EXECUTION'))
     this.closePromise = (async () => {
       if (!this.child) {
         await this.ready.catch((err) => void err)

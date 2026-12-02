@@ -265,6 +265,10 @@ class AntigravityDriverTests(unittest.TestCase):
                 json.loads(spec_b["files"]["host_config.json"]["content"])["systemPrompt"],
                 "PERSONA_BETA",
             )
+            mcp_cfg_a = json.loads(spec_a["files"]["home/.gemini/config/mcp_config.json"]["content"])
+            ocbridge_a = mcp_cfg_a["mcpServers"]["ocbridge"]
+            self.assertEqual(ocbridge_a.get("timeoutSeconds"), 3600)
+            self.assertNotIn("timeout", ocbridge_a)
 
             spec_red = mod.launch_spec(
                 {

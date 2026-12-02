@@ -3,6 +3,8 @@
 
 Persists durable `tool-attempts/<sha256(callId)>.attempt.json` (`O_CREAT|O_EXCL` + fsync)
 BEFORE emitting the first SSH byte to master, so disconnects never replay side effects.
+Supports concurrent in-flight `/roundtrip` connections (bounded, with out-of-order
+`tool-response` routing by `seq`) and `POST /cancel` -> `tool-cancel` propagation.
 """
 from __future__ import annotations
 
@@ -18,8 +20,9 @@ import socket
 import stat
 import struct
 import sys
+import threading
 import time
-from typing import Any, BinaryIO, Dict, Optional, Set, Tuple
+from typing import Any, BinaryIO, Dict, List, Optional, Set, Tuple
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
@@ -31,9 +34,11 @@ from core.canonical import (  # noqa: E402
     remote_schema_filtered_sha256,
     strict_json,
 )
-from core.contract import need  # noqa: E402
+from core.contract import IDENT_RE, need  # noqa: E402
 from core.mcp_client import (  # noqa: E402
     MAX_BODY,
+    MAX_CANCEL_REASON_CHARS,
+    MAX_CONCURRENT_TOOLS,
     MAX_REPLY,
     TOOL_TIMEOUT,
     read_catalog,
@@ -43,6 +48,35 @@ from core.mcp_client import (  # noqa: E402
 )
 
 MAX_FRAME = 16 * 1024 * 1024
+MAX_CONCURRENT_ROUNDTRIPS = MAX_CONCURRENT_TOOLS
+MAX_TOTAL_CONNECTIONS = MAX_CONCURRENT_ROUNDTRIPS * 2
+MAX_CANCEL_BODY = 16384
+MAX_EARLY_CANCELS = 256
+
+
+class _InflightRequest:
+    __slots__ = (
+        "seq",
+        "call_id",
+        "call_key",
+        "body_bytes",
+        "event",
+        "done_event",
+        "response_frame",
+        "error_code",
+        "cancelled",
+    )
+
+    def __init__(self, seq: int, call_id: str, call_key: str, body_bytes: bytes) -> None:
+        self.seq = seq
+        self.call_id = call_id
+        self.call_key = call_key
+        self.body_bytes = body_bytes
+        self.event = threading.Event()
+        self.done_event = threading.Event()
+        self.response_frame: Optional[Dict[str, Any]] = None
+        self.error_code: Optional[str] = None
+        self.cancelled = False
 
 
 def sync_dir(path: Path) -> None:
@@ -69,6 +103,14 @@ def emit_frame(sink: BinaryIO, value: Dict[str, Any]) -> None:
     sink.flush()
 
 
+def _sanitize_reason(raw: Any, default: str = "client_cancelled") -> str:
+    if isinstance(raw, str):
+        cleaned = raw.replace("\x00", "").strip()
+        if cleaned:
+            return cleaned[:MAX_CANCEL_REASON_CHARS]
+    return default
+
+
 def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
     config = read_config(root)
     sock_path = root / "tool.sock"
@@ -78,26 +120,214 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
     )
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     socket_identity: Optional[Tuple[int, int]] = None
-    sequence = 0
-    seen_calls: Set[str] = set()
     attempts = root / "tool-attempts"
+
+    state_lock = threading.Lock()
+    sink_lock = threading.Lock()
+    shutdown_event = threading.Event()
+    conn_sem = threading.BoundedSemaphore(MAX_TOTAL_CONNECTIONS)
+
+    sequence = 0
+    roundtrip_count = 0
+    seen_calls: Set[str] = set()
+    pending_by_seq: Dict[int, _InflightRequest] = {}
+    inflight_by_call_key: Dict[str, _InflightRequest] = {}
+    inflight_by_call_id: Dict[str, _InflightRequest] = {}
+    cancelled_call_ids: Set[str] = set()
+    early_cancelled_calls: Dict[str, str] = {}
     failed = False
+    error_emitted = False
+    worker_threads: List[threading.Thread] = []
+
+    def safe_emit_frame(value: Dict[str, Any]) -> None:
+        with sink_lock:
+            emit_frame(sink, value)
+
+    def fail_bridge(err_code: str) -> None:
+        nonlocal failed, error_emitted
+        emit_now = False
+        waiters: List[_InflightRequest] = []
+        with state_lock:
+            failed = True
+            shutdown_event.set()
+            if not error_emitted:
+                error_emitted = True
+                emit_now = True
+            waiters = list(pending_by_seq.values())
+            pending_by_seq.clear()
+            for w in waiters:
+                if w.error_code is None:
+                    w.error_code = err_code
+                w.event.set()
+        if emit_now:
+            try:
+                safe_emit_frame(
+                    {
+                        "version": 4,
+                        "driverId": config["driverId"],
+                        "engineId": config["engineId"],
+                        "kind": "socket-error",
+                        "code": err_code,
+                    }
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
+    def source_reader() -> None:
+        buf = bytearray()
+        source_fd = source.fileno()
+        try:
+            while not shutdown_event.is_set():
+                if b"\n" not in buf:
+                    readable, _, _ = select.select([source_fd], [], [], 0.05)
+                    if not readable:
+                        continue
+                    chunk = os.read(source_fd, 65536)
+                    if not chunk:
+                        if buf:
+                            fail_bridge("REMOTE_SOCKET_REPLY_INVALID")
+                            return
+                        with state_lock:
+                            shutdown_event.set()
+                            waiters = list(pending_by_seq.values())
+                            pending_by_seq.clear()
+                            for w in waiters:
+                                if w.error_code is None:
+                                    w.error_code = "REMOTE_SOCKET_EOF"
+                                w.event.set()
+                        return
+                    buf.extend(chunk)
+                    if len(buf) > MAX_FRAME + 1:
+                        fail_bridge("REMOTE_SOCKET_REPLY_INVALID")
+                        return
+                while b"\n" in buf:
+                    nl_idx = buf.index(b"\n")
+                    line = bytes(buf[: nl_idx + 1])
+                    del buf[: nl_idx + 1]
+                    if len(line) > MAX_FRAME:
+                        fail_bridge("REMOTE_SOCKET_REPLY_INVALID")
+                        return
+                    with state_lock:
+                        has_pending = bool(pending_by_seq)
+                    if not has_pending:
+                        fail_bridge("REMOTE_SOCKET_UNSOLICITED_STDIN")
+                        return
+                    try:
+                        resp = strict_json(line)
+                    except Exception:  # noqa: BLE001
+                        fail_bridge("REMOTE_SOCKET_REPLY_INVALID")
+                        return
+                    if not (
+                        isinstance(resp, dict)
+                        and set(resp.keys()) == {"version", "driverId", "engineId", "kind", "seq", "status", "body"}
+                        and resp["version"] == 4
+                        and resp["driverId"] == config["driverId"]
+                        and resp["engineId"] == config["engineId"]
+                        and resp["kind"] == "tool-response"
+                        and type(resp["seq"]) is int
+                        and resp["status"] == 200
+                        and isinstance(resp["body"], str)
+                    ):
+                        fail_bridge("REMOTE_SOCKET_REPLY_MISMATCH")
+                        return
+                    with state_lock:
+                        entry = pending_by_seq.pop(resp["seq"], None)
+                    if entry is None:
+                        fail_bridge("REMOTE_SOCKET_REPLY_MISMATCH")
+                        return
+                    entry.response_frame = resp
+                    entry.event.set()
+        except Exception:  # noqa: BLE001
+            if not shutdown_event.is_set():
+                fail_bridge("REMOTE_SOCKET_REPLY_INVALID")
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args: Any) -> None:
             pass
 
-        def send_error(self, *args: Any, **kwargs: Any) -> None:
-            self.send_response(403)
-            self.send_header("Content-Length", "12")
-            self.end_headers()
-            self.wfile.write(b'{"ok":false}')
-
-        def do_POST(self) -> None:  # noqa: N802
-            nonlocal sequence, failed
-            dispatched = False
+        def _write_json_reply(self, status: int, payload: bytes) -> None:
             try:
-                need(self.path == "/roundtrip" and self.headers.get("Transfer-Encoding") is None, "REMOTE_SOCKET_HTTP_INVALID")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+
+        def send_error(self, *args: Any, **kwargs: Any) -> None:
+            self._write_json_reply(403, b'{"ok":false}')
+
+        def _handle_cancel(self) -> None:
+            try:
+                need(self.headers.get("Transfer-Encoding") is None, "REMOTE_SOCKET_HTTP_INVALID")
+                lengths = self.headers.get_all("Content-Length") or []
+                need(
+                    len(lengths) == 1 and lengths[0].isdecimal() and 0 < int(lengths[0]) <= MAX_CANCEL_BODY,
+                    "REMOTE_SOCKET_LENGTH_INVALID",
+                )
+                data = self.rfile.read(int(lengths[0]))
+                need(len(data) == int(lengths[0]), "REMOTE_SOCKET_SHORT_READ")
+                body = strict_json(data)
+                need(isinstance(body, dict) and body.get("version") == 4, "REMOTE_SOCKET_BODY_INVALID")
+                cur_cfg = read_config(root)
+                for k in ("driverId", "engineId", "operationId", "runId", "generation", "profileId", "authEpoch"):
+                    need(body.get(k) == cur_cfg[k], "REMOTE_SOCKET_BINDING_MISMATCH")
+                call_id = body.get("callId")
+                need(isinstance(call_id, str) and IDENT_RE.fullmatch(call_id), "REMOTE_SOCKET_BODY_INVALID")
+                reason = _sanitize_reason(body.get("reason"), default="client_cancelled")
+            except Exception:  # noqa: BLE001
+                self.send_error()
+                return
+
+            matched = False
+            cancel_frame: Optional[Dict[str, Any]] = None
+            with state_lock:
+                if failed or shutdown_event.is_set():
+                    self._write_json_reply(200, json.dumps({"ok": True, "matched": False, "callId": call_id}, separators=(",", ":")).encode("utf-8"))
+                    return
+                entry = inflight_by_call_id.get(call_id)
+                if entry is not None:
+                    matched = True
+                    entry.cancelled = True
+                    if call_id not in cancelled_call_ids:
+                        cancelled_call_ids.add(call_id)
+                        cancel_frame = {
+                            "version": 4,
+                            "driverId": cur_cfg["driverId"],
+                            "engineId": cur_cfg["engineId"],
+                            "kind": "tool-cancel",
+                            "targetSeq": entry.seq,
+                            "callId": call_id,
+                            "reason": reason,
+                        }
+                else:
+                    call_key = hashlib.sha256(call_id.encode("utf-8")).hexdigest()
+                    if call_key not in seen_calls and not (attempts / (call_key + ".result.json")).exists():
+                        if len(early_cancelled_calls) >= MAX_EARLY_CANCELS:
+                            oldest = next(iter(early_cancelled_calls))
+                            early_cancelled_calls.pop(oldest, None)
+                        early_cancelled_calls[call_id] = reason
+
+            if cancel_frame is not None:
+                try:
+                    safe_emit_frame(cancel_frame)
+                except Exception:  # noqa: BLE001
+                    pass
+
+            reply = json.dumps(
+                {"ok": True, "matched": matched, "callId": call_id},
+                separators=(",", ":"),
+            ).encode("utf-8")
+            self._write_json_reply(200, reply)
+
+        def _handle_roundtrip(self) -> None:
+            nonlocal sequence, roundtrip_count
+            entry: Optional[_InflightRequest] = None
+            acquired_slot = False
+            try:
+                need(self.headers.get("Transfer-Encoding") is None, "REMOTE_SOCKET_HTTP_INVALID")
                 lengths = self.headers.get_all("Content-Length") or []
                 need(
                     len(lengths) == 1 and lengths[0].isdecimal() and 0 < int(lengths[0]) <= MAX_BODY,
@@ -119,14 +349,17 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
                     body.get("server") == "ocbridge" and body.get("name") in allowed_tools,
                     "REMOTE_SOCKET_TOOL_REJECTED",
                 )
-                ident = body["rpcId"]
+                need(isinstance(body.get("callId"), str) and IDENT_RE.fullmatch(body["callId"]), "REMOTE_SOCKET_BODY_INVALID")
                 need(not (root / "STOPPING.json").exists(), "REMOTE_SOCKET_FENCED")
 
-                call_key = hashlib.sha256(body["callId"].encode("utf-8")).hexdigest()
+                call_id = body["callId"]
+                call_key = hashlib.sha256(call_id.encode("utf-8")).hexdigest()
                 if cur_cfg.get("requireNodeObservation", False):
                     obs_path = root / "observations" / (call_key + ".json")
                     deadline = time.monotonic() + 2.0
                     while not obs_path.exists() and time.monotonic() < deadline:
+                        if shutdown_event.is_set() or (root / "STOPPING.json").exists():
+                            break
                         time.sleep(0.01)
                     need(obs_path.exists(), "REMOTE_SOCKET_OBSERVATION_MISSING")
                     obs = strict_json(read_private(obs_path.parent, obs_path.name, 65536))
@@ -183,66 +416,101 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
                 disable_wal = cur_cfg.get("testFaultDisableAttemptWal") is True
                 if disable_wal:
                     need(str(root).startswith("/tmp/oc-drvtest-"), "REMOTE_FAULT_INJECTION_SANDBOX_ONLY")
-                # Disconnect result-only replay: if a previous round already persisted a proven result,
-                # return it without re-dispatching; if `.attempt.json` exists without `.result.json`,
-                # outcome is unknown -> fail closed (NEVER re-send effect!).
-                if not disable_wal and result_file.exists():
-                    saved = read_private(attempts, result_file.name, MAX_REPLY)
-                    validate_wire_response(strict_json(saved), body)
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(saved)))
-                    self.end_headers()
-                    self.wfile.write(saved)
+
+                body_bytes = remote_canonical_bytes(body)
+                coalesced_target: Optional[_InflightRequest] = None
+                saved_reply: Optional[bytes] = None
+                concurrency_rejected = False
+
+                with state_lock:
+                    need(not failed and not shutdown_event.is_set() and not (root / "STOPPING.json").exists(), "REMOTE_SOCKET_FENCED")
+                    if not disable_wal and result_file.exists():
+                        saved_reply = read_private(attempts, result_file.name, MAX_REPLY)
+                    elif not disable_wal and call_key in inflight_by_call_key:
+                        existing = inflight_by_call_key[call_key]
+                        need(existing.body_bytes == body_bytes, "REMOTE_SOCKET_ATTEMPT_EXISTS")
+                        coalesced_target = existing
+                    elif roundtrip_count >= MAX_CONCURRENT_ROUNDTRIPS:
+                        concurrency_rejected = True
+                    else:
+                        need(
+                            sequence < 10000
+                            and (disable_wal or (call_key not in seen_calls and not attempt_file.exists())),
+                            "REMOTE_SOCKET_ATTEMPT_EXISTS",
+                        )
+                        sequence += 1
+                        my_seq = sequence
+                        roundtrip_count += 1
+                        acquired_slot = True
+                        if not disable_wal:
+                            seen_calls.add(call_key)
+                        if not disable_wal:
+                            durable_record(attempt_file, body_bytes)
+                        entry = _InflightRequest(
+                            seq=my_seq,
+                            call_id=call_id,
+                            call_key=call_key,
+                            body_bytes=body_bytes,
+                        )
+                        pending_by_seq[my_seq] = entry
+                        inflight_by_call_key[call_key] = entry
+                        inflight_by_call_id[call_id] = entry
+                        early_reason = early_cancelled_calls.pop(call_id, None)
+                        body_b64_req = base64.b64encode(body_bytes).decode("ascii")
+                        # Emit under state_lock+sink_lock to guarantee strict monotonic seq ordering (1, 2, 3...)
+                        # and guarantee any early tool-cancel is emitted strictly AFTER its tool-request.
+                        safe_emit_frame(
+                            {
+                                "version": 4,
+                                "driverId": cur_cfg["driverId"],
+                                "engineId": cur_cfg["engineId"],
+                                "kind": "tool-request",
+                                "seq": my_seq,
+                                "body": body_b64_req,
+                            }
+                        )
+                        del body_b64_req
+                        if early_reason is not None and call_id not in cancelled_call_ids:
+                            cancelled_call_ids.add(call_id)
+                            entry.cancelled = True
+                            safe_emit_frame(
+                                {
+                                    "version": 4,
+                                    "driverId": cur_cfg["driverId"],
+                                    "engineId": cur_cfg["engineId"],
+                                    "kind": "tool-cancel",
+                                    "targetSeq": my_seq,
+                                    "callId": call_id,
+                                    "reason": early_reason,
+                                }
+                            )
+
+                del body_bytes
+
+                if concurrency_rejected:
+                    self._write_json_reply(429, b'{"ok":false,"error":"REMOTE_SOCKET_CONCURRENCY_LIMIT"}')
                     return
 
-                need(
-                    sequence < 10000
-                    and not (root / "STOPPING.json").exists()
-                    and (disable_wal or (call_key not in seen_calls and not attempt_file.exists())),
-                    "REMOTE_SOCKET_ATTEMPT_EXISTS",
-                )
-                sequence += 1
-                if not disable_wal:
-                    seen_calls.add(call_key)
-                body_bytes = remote_canonical_bytes(body)
-                dispatched = True
-                if not disable_wal:
-                    durable_record(attempt_file, body_bytes)
+                if saved_reply is not None:
+                    validate_wire_response(strict_json(saved_reply), body)
+                    self._write_json_reply(200, saved_reply)
+                    return
 
-                body_b64_req = base64.b64encode(body_bytes).decode("ascii")
-                del body_bytes
-                emit_frame(
-                    sink,
-                    {
-                        "version": 4,
-                        "driverId": cur_cfg["driverId"],
-                        "engineId": cur_cfg["engineId"],
-                        "kind": "tool-request",
-                        "seq": sequence,
-                        "body": body_b64_req,
-                    },
-                )
-                del body_b64_req
+                if coalesced_target is not None:
+                    coalesced_target.done_event.wait(timeout=TOOL_TIMEOUT)
+                    need(not failed and result_file.exists(), "REMOTE_SOCKET_ATTEMPT_EXISTS")
+                    saved = read_private(attempts, result_file.name, MAX_REPLY)
+                    validate_wire_response(strict_json(saved), body)
+                    self._write_json_reply(200, saved)
+                    return
+
+                assert entry is not None
                 gc.collect()
-                line = source.readline(MAX_FRAME + 1)
-                need(line.endswith(b"\n") and len(line) <= MAX_FRAME, "REMOTE_SOCKET_REPLY_INVALID")
-                resp = strict_json(line)
-                del line
-                need(
-                    isinstance(resp, dict)
-                    and set(resp.keys()) == {"version", "driverId", "engineId", "kind", "seq", "status", "body"}
-                    and resp["version"] == 4
-                    and resp["driverId"] == cur_cfg["driverId"]
-                    and resp["engineId"] == cur_cfg["engineId"]
-                    and resp["kind"] == "tool-response"
-                    and resp["seq"] == sequence
-                    and resp["status"] == 200
-                    and isinstance(resp["body"], str),
-                    "REMOTE_SOCKET_REPLY_MISMATCH",
-                )
+                signaled = entry.event.wait(timeout=TOOL_TIMEOUT)
+                need(signaled and entry.error_code is None and entry.response_frame is not None, entry.error_code or "REMOTE_SOCKET_REPLY_INVALID")
+                resp = entry.response_frame
                 body_b64_resp = resp["body"]
-                del resp
+                entry.response_frame = None
                 receipt_bytes = base64.b64decode(body_b64_resp, validate=True)
                 del body_b64_resp
                 need(len(receipt_bytes) <= MAX_REPLY, "REMOTE_SOCKET_RECEIPT_TOO_LARGE")
@@ -252,37 +520,66 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
                 if not disable_wal:
                     durable_record(result_file, receipt_bytes)
 
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(receipt_bytes)))
-                self.end_headers()
-                self.wfile.write(receipt_bytes)
+                with state_lock:
+                    if inflight_by_call_key.get(entry.call_key) is entry:
+                        inflight_by_call_key.pop(entry.call_key, None)
+                    if inflight_by_call_id.get(entry.call_id) is entry:
+                        inflight_by_call_id.pop(entry.call_id, None)
+                    cancelled_call_ids.discard(entry.call_id)
+                    if acquired_slot:
+                        roundtrip_count = max(0, roundtrip_count - 1)
+                        acquired_slot = False
+                    entry.done_event.set()
+
+                # Client may have disconnected after sending /cancel or stdin EOF;
+                # WAL is already durably closed, so BrokenPipe/ConnectionReset is non-fatal.
+                self._write_json_reply(200, receipt_bytes)
             except Exception as exc:  # noqa: BLE001
-                failed = True
                 err_code = (
                     str(exc)
                     if isinstance(exc, (RuntimeError, ValueError)) and str(exc).startswith("REMOTE_SOCKET_")
                     else "REMOTE_SOCKET_REJECTED"
                 )
-                try:
-                    self.send_error()
-                    self.wfile.flush()
-                except Exception:  # noqa: BLE001
-                    pass
-                try:
-                    emit_frame(
-                        sink,
-                        {
-                            "version": 4,
-                            "driverId": config["driverId"],
-                            "engineId": config["engineId"],
-                            "kind": "socket-error",
-                            "code": err_code,
-                        },
-                    )
-                except Exception:  # noqa: BLE001
-                    pass
+                with state_lock:
+                    if entry is not None:
+                        pending_by_seq.pop(entry.seq, None)
+                        if inflight_by_call_key.get(entry.call_key) is entry:
+                            inflight_by_call_key.pop(entry.call_key, None)
+                        if inflight_by_call_id.get(entry.call_id) is entry:
+                            inflight_by_call_id.pop(entry.call_id, None)
+                        cancelled_call_ids.discard(entry.call_id)
+                        entry.done_event.set()
+                    if acquired_slot:
+                        roundtrip_count = max(0, roundtrip_count - 1)
+                        acquired_slot = False
+                if err_code != "REMOTE_SOCKET_EOF":
+                    fail_bridge(err_code)
+                self.send_error()
 
+        def do_POST(self) -> None:  # noqa: N802
+            if self.path == "/roundtrip":
+                self._handle_roundtrip()
+                return
+            if self.path == "/cancel":
+                self._handle_cancel()
+                return
+            fail_bridge("REMOTE_SOCKET_HTTP_INVALID")
+            self.send_error()
+
+    def handle_connection(conn: socket.socket) -> None:
+        try:
+            conn.settimeout(TOOL_TIMEOUT)
+            Handler(conn, ("local-unix", 0), None)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+            conn_sem.release()
+
+    reader_thread: Optional[threading.Thread] = None
     try:
         if not attempts.exists() and not attempts.is_symlink():
             attempts.mkdir(mode=0o700)
@@ -294,7 +591,7 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
         )
         listener.bind(str(sock_path))
         os.chmod(sock_path, 0o600)
-        listener.listen(2)
+        listener.listen(32)
         st = sock_path.lstat()
         socket_identity = (st.st_dev, st.st_ino)
         fields = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()
@@ -314,8 +611,7 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
                 }
             ),
         )
-        emit_frame(
-            sink,
+        safe_emit_frame(
             {
                 "version": 4,
                 "driverId": config["driverId"],
@@ -326,29 +622,59 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
                 "operationId": config["operationId"],
                 "pid": os.getpid(),
                 "startTicks": fields[19],
-            },
+            }
         )
-        while not failed:
+        reader_thread = threading.Thread(target=source_reader, daemon=True)
+        reader_thread.start()
+
+        while not failed and not shutdown_event.is_set():
             if (root / "STOPPING.json").exists():
+                shutdown_event.set()
                 break
-            readable, _, _ = select.select([listener, source], [], [], 0.5)
-            if source in readable:
-                need(source.readline(MAX_FRAME + 1) == b"", "REMOTE_SOCKET_UNSOLICITED_STDIN")
-                break
+            readable, _, _ = select.select([listener], [], [], 0.05)
             if listener in readable:
                 conn, _ = listener.accept()
                 try:
                     _pid, uid, _gid = struct.unpack(
                         "3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
                     )
-                    need(uid == os.getuid(), "REMOTE_SOCKET_PEER_UID_MISMATCH")
-                    conn.settimeout(TOOL_TIMEOUT)
-                    Handler(conn, ("local-unix", 0), None)
-                finally:
+                    if uid != os.getuid():
+                        conn.close()
+                        fail_bridge("REMOTE_SOCKET_PEER_UID_MISMATCH")
+                        break
+                except Exception:  # noqa: BLE001
                     conn.close()
+                    fail_bridge("REMOTE_SOCKET_PEER_UID_MISMATCH")
+                    break
+                if not conn_sem.acquire(blocking=False):
+                    try:
+                        conn.sendall(
+                            b"HTTP/1.0 429 Too Many Requests\r\nContent-Type: application/json\r\n"
+                            b'Content-Length: 53\r\n\r\n{"ok":false,"error":"REMOTE_SOCKET_CONCURRENCY_LIMIT"}'
+                        )
+                    except OSError:
+                        pass
+                    conn.close()
+                    continue
+                t = threading.Thread(target=handle_connection, args=(conn,), daemon=True)
+                worker_threads[:] = [wt for wt in worker_threads if wt.is_alive()]
+                worker_threads.append(t)
+                t.start()
         return 1 if failed else 0
     finally:
+        shutdown_event.set()
+        with state_lock:
+            for w in pending_by_seq.values():
+                if w.error_code is None:
+                    w.error_code = "REMOTE_SOCKET_EOF"
+                w.event.set()
+                w.done_event.set()
+            pending_by_seq.clear()
         listener.close()
+        if reader_thread is not None:
+            reader_thread.join(timeout=1.0)
+        for wt in worker_threads:
+            wt.join(timeout=1.0)
         if socket_identity is not None and sock_path.exists():
             st = sock_path.lstat()
             if stat.S_ISSOCK(st.st_mode) and st.st_uid == os.getuid() and (st.st_dev, st.st_ino) == socket_identity:

@@ -218,6 +218,7 @@ export type RemoteRelayedFrame =
   | { readonly kind: 'presentation'; readonly item: RemotePresentationItem }
   | { readonly kind: 'control_reply'; readonly reply: RemoteControlReply }
   | { readonly kind: 'tool_request'; readonly request: RemotePendingToolRequest }
+  | { readonly kind: 'tool_cancel'; readonly callId: string; readonly reason?: string }
   | {
       readonly kind: 'turn_settled'
       readonly receipt: RemoteReceiptV4

@@ -224,6 +224,77 @@ describe('SearchExtraToolsTool search enhancements', () => {
     expect(blockParam.content as string).toContain('ExecuteExtraTool')
   })
 
+  test('OCV5-978: bare snake_case MCP query and select:skill_view resolve mcp__openclaude-memory__skill_view ahead of sibling description mentions', async () => {
+    mockGetToolIndex.mockReset()
+    mockGetToolIndex.mockResolvedValue([])
+    mockSearchTools.mockReset()
+    mockSearchTools.mockReturnValue([])
+    const skillList = {
+      ...makeDeferredTool(
+        'mcp__openclaude-memory__skill_list',
+        'List all skills; use `skill_view` for instructions.',
+      ),
+      isMcp: true,
+    }
+    const skillSearch = {
+      ...makeDeferredTool(
+        'mcp__openclaude-memory__skill_search',
+        'Search skills before `skill_view(name)`.',
+      ),
+      isMcp: true,
+    }
+    const skillView = {
+      ...makeDeferredTool(
+        'mcp__openclaude-memory__skill_view',
+        'Load the full instructions of a named skill (tier-2 progressive disclosure).',
+      ),
+      isMcp: true,
+    }
+    const tools = [skillList, skillSearch, skillView]
+
+    mockGetToolIndex.mockResolvedValueOnce([])
+    mockSearchTools.mockReturnValueOnce([])
+    const keywordRes: { data: { matches: string[] } } = await (
+      SearchExtraToolsTool as any
+    ).call(
+      { query: 'skill_view', max_results: 5 },
+      makeContext(tools),
+      async () => ({ behavior: 'allow' }),
+      { type: 'assistant', content: [], uuid: 'msg-sv-1' } as never,
+      undefined,
+    )
+    expect(keywordRes.data.matches).toEqual([
+      'mcp__openclaude-memory__skill_view',
+    ])
+
+    const selectRes: { data: { matches: string[] } } = await (
+      SearchExtraToolsTool as any
+    ).call(
+      { query: 'select:skill_view', max_results: 5 },
+      makeContext(tools),
+      async () => ({ behavior: 'allow' }),
+      { type: 'assistant', content: [], uuid: 'msg-sv-2' } as never,
+      undefined,
+    )
+    expect(selectRes.data.matches).toEqual([
+      'mcp__openclaude-memory__skill_view',
+    ])
+
+    // Multi-term query with snake_case action name also ranks skill_view first
+    mockGetToolIndex.mockResolvedValueOnce([])
+    mockSearchTools.mockReturnValueOnce([])
+    const multiRes: { data: { matches: string[] } } = await (
+      SearchExtraToolsTool as any
+    ).call(
+      { query: 'skill_view instructions', max_results: 5 },
+      makeContext(tools),
+      async () => ({ behavior: 'allow' }),
+      { type: 'assistant', content: [], uuid: 'msg-sv-3' } as never,
+      undefined,
+    )
+    expect(multiRes.data.matches[0]).toBe('mcp__openclaude-memory__skill_view')
+  })
+
   test('empty results return helpful message', async () => {
     const blockParam = SearchExtraToolsTool.mapToolResultToToolResultBlockParam(
       { matches: [], query: 'nonexistent', total_deferred_tools: 5 },

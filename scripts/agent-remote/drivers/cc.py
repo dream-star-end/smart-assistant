@@ -294,6 +294,7 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
         "OC_BOX_READY_MS": "30000",
         "CLAUDE_CODE_DISABLE_REFUSAL_RETRY": "1",
         "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS": "0",
+        "MCP_TOOL_TIMEOUT": "3600000",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "MAX_MCP_OUTPUT_TOKENS": "4000000",
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",

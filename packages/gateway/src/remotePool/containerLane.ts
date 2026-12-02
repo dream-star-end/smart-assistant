@@ -25,6 +25,7 @@ import {
   type RemotePresentationItem,
   type RemoteReceiptV4,
   type RemoteSecurityEvent,
+  type ToolTerminationReason,
 } from '@openclaude/protocol'
 import type { ToolBrokerTransport } from '@openclaude/protocol/exec-env'
 import type { Cc5FinanceTerminalOutcome } from '../cc5Finance.js'
@@ -68,8 +69,8 @@ import { SubprocessRunner } from '../subprocessRunner.js'
 import { RemoteObservationGate } from './observationGate.js'
 import {
   createDefaultLaneBroker,
-  invokeExternalBrokerTransport,
-  isAllowedInReadOnlyTurn, isEffectiveSwarmReadOnlyTurn,
+  isAllowedInReadOnlyTurn,
+  isEffectiveSwarmReadOnlyTurn,
   resolveSelfhostRemoteLaneBroker,
   type ExternalCapabilityTokenSupplier,
   type RemoteLaneToolBroker,
@@ -81,6 +82,14 @@ import {
   materializeRemoteTurnContentBlocks,
   resolveTrustedMediaRoots,
 } from './remoteMediaMaterializer.js'
+import { isConcurrentReadOnlyToolCall } from './swarmReadOnlyLeasePolicy.js'
+import {
+  DEFAULT_REMOTE_READ_ONLY_CONCURRENCY,
+  RemoteToolScheduler,
+  executeLaneToolViaBrokerOrHost,
+  runConcurrentToolPump,
+  settleScheduledToolOutcome,
+} from './toolExecutionPool.js'
 import {
   assertRemotePoolBinding,
   remotePoolBackendOf,
@@ -502,6 +511,8 @@ export class RemotePoolRelayClient {
     lease?: string
     turnKey?: string
     request?: RemotePendingToolRequest
+    cancelled?: boolean
+    cancelReason?: string
   }> {
     this.adopt()
     const reply = await this.call('/tool/next', this.scope())
@@ -521,6 +532,12 @@ export class RemotePoolRelayClient {
       lease: reply.lease,
       turnKey: reply.turnKey,
       request: reply.request as RemotePendingToolRequest,
+      ...(reply.cancelled === true
+        ? {
+            cancelled: true,
+            ...(typeof reply.cancelReason === 'string' ? { cancelReason: reply.cancelReason } : {}),
+          }
+        : {}),
     }
   }
 
@@ -572,7 +589,8 @@ export class RemotePoolRelayClient {
   }
 }
 
-export type LaneToolHost = Pick<Cc5ToolHost, 'tools' | 'execute' | 'close'>
+export type LaneToolHost = Pick<Cc5ToolHost, 'tools' | 'execute' | 'close'> &
+  Partial<Pick<Cc5ToolHost, 'cancel'>>
 
 export interface RemoteContainerLaneOptions {
   readonly executionRoot?: string
@@ -634,12 +652,17 @@ export interface RemoteTurnHandlers {
     readonly clientToolName: string
     readonly remoteAlias: string
     readonly arguments: Readonly<Record<string, unknown>>
+    readonly queueMs?: number
   }) => void
   readonly onToolExecuted?: (info: {
     readonly callId: string
     readonly clientToolName: string
     readonly remoteAlias: string
     readonly result: Cc5ToolResult
+    readonly queueMs?: number
+    readonly execMs?: number
+    readonly terminationReason?: ToolTerminationReason
+    readonly cancelReason?: string
   }) => void
 }
 
@@ -684,7 +707,7 @@ export class RemoteContainerLane {
   private readonly toolInputSchemas = new Map<string, Record<string, unknown>>()
   private readonly observation: RemoteObservationGate
   private readonly seenAuthorityTurnIds = new Set<string>()
-  private activeBrokerCallId?: string
+  private readonly activeBrokerCallIds = new Set<string>()
   private defaultBroker?: RemoteLaneToolBroker
   private selfhostBrokerBinding?: SelfhostRemoteLaneBrokerBinding
 
@@ -1356,6 +1379,13 @@ export class RemoteContainerLane {
     return { admittedReply, instructions }
   }
 
+  private propagateToolCancel(callId: string, reason: string): void {
+    const ext = this.laneOptions.brokerTransport ?? this.selfhostBrokerBinding?.externalTransport
+    if (ext) void ext.cancel(callId, reason).catch((err) => { void err })
+    if (this.defaultBroker) void this.defaultBroker.cancelCall(callId, reason).catch((err) => { void err })
+    if (this.host && typeof this.host.cancel === 'function') this.host.cancel(callId, reason)
+  }
+
   private async runActiveTurnLoops(
     turn: ActiveLaneTurn,
     initialSeq: number,
@@ -1364,7 +1394,9 @@ export class RemoteContainerLane {
     let afterSeq = initialSeq
     let pollInFlight: Promise<RemoteContainerTurnOutcome | null> | undefined
     let settledOutcome: RemoteContainerTurnOutcome | null = null
+    let pumpFatalError: Error | undefined
     const loopAbort = new AbortController()
+    const scheduler = new RemoteToolScheduler({ maxReadOnly: DEFAULT_REMOTE_READ_ONLY_CONCURRENCY })
     const onTurnAbort = () => loopAbort.abort(turn.abort.signal.reason)
     turn.abort.signal.addEventListener('abort', onTurnAbort, { once: true })
 
@@ -1372,8 +1404,7 @@ export class RemoteContainerLane {
       if (settledOutcome) return Promise.resolve(settledOutcome)
       return (pollInFlight ??= (async () => {
         try {
-          const rows = await this.client.poll(afterSeq)
-          for (const row of rows) {
+          for (const row of await this.client.poll(afterSeq)) {
             afterSeq = row.seq
             const frame = row.frame
             if (frame.kind === 'security') {
@@ -1383,14 +1414,11 @@ export class RemoteContainerLane {
               handlers.onPresentationItem(frame.item)
             } else if (frame.kind === 'control_reply') {
               handlers.onControlReply?.(frame.reply)
+            } else if (frame.kind === 'tool_cancel') {
+              scheduler.cancel(frame.callId, frame.reason, (cid, rsn) => this.propagateToolCancel(cid, rsn))
             } else if (frame.kind === 'turn_settled') {
               this.observation.endTurn()
-              settledOutcome = {
-                kind: 'settled',
-                receipt: frame.receipt,
-                outcome: frame.outcome,
-                nativeSessionId: turn.nativeSessionId!,
-              }
+              settledOutcome = { kind: 'settled', receipt: frame.receipt, outcome: frame.outcome, nativeSessionId: turn.nativeSessionId! }
               loopAbort.abort()
               return settledOutcome
             } else if (frame.kind === 'relay_error') {
@@ -1412,37 +1440,35 @@ export class RemoteContainerLane {
         await pause(POLL_IDLE_MS)
       }
       if (settledOutcome) return settledOutcome
-      throw this.failure ?? new Error('REMOTE_TURN_ABORTED')
+      throw this.failure ?? pumpFatalError ?? new Error('REMOTE_TURN_ABORTED')
     }
 
-    const toolPump = async (): Promise<void> => {
-      while (!loopAbort.signal.aborted && !settledOutcome) {
-        const delivery = await this.client.toolNext()
-        if (!delivery.request) {
-          await pause(TOOL_IDLE_MS)
-          continue
-        }
-        // Ingest any security events published on the same relay tick before authorizing.
-        await pollOnce()
-        if (settledOutcome || loopAbort.signal.aborted) return
-        await this.serveToolDelivery(turn, delivery as Required<typeof delivery>, handlers)
-      }
-    }
+    const toolPump = () =>
+      runConcurrentToolPump({
+        signal: loopAbort.signal,
+        isSettled: () => settledOutcome !== null,
+        isStopping: () => this.stopRun !== undefined,
+        toolNext: () => this.client.toolNext(),
+        pollOnce,
+        pauseIdle: () => pause(TOOL_IDLE_MS),
+        serveDelivery: (d) => this.serveToolDelivery(turn, d as Required<Pick<typeof d, 'authority' | 'lease' | 'turnKey' | 'request'>> & Pick<typeof d, 'cancelled' | 'cancelReason'>, handlers, scheduler, loopAbort.signal),
+        onFatalError: (err) => {
+          pumpFatalError = err
+          this.fence(err.message)
+          loopAbort.abort(err)
+        },
+      })
 
     try {
       const [outcome] = await Promise.all([
         pollLoop().catch((err) => {
           if (settledOutcome) return settledOutcome
-          if (!turn.cancelRequested) {
-            const code = err instanceof Error ? err.message : 'REMOTE_POLL_FAILED'
-            this.fence(code)
-          }
+          if (!turn.cancelRequested) this.fence(err instanceof Error ? err.message : 'REMOTE_POLL_FAILED')
           throw err
         }),
         toolPump().catch((err) => {
           if (settledOutcome) return
-          const code = err instanceof Error ? err.message : 'REMOTE_TOOL_PUMP_FAILED'
-          this.fence(code)
+          this.fence(err instanceof Error ? err.message : 'REMOTE_TOOL_PUMP_FAILED')
           throw err
         }),
       ])
@@ -1472,32 +1498,28 @@ export class RemoteContainerLane {
       lease: string
       turnKey: string
       request: RemotePendingToolRequest
+      cancelled?: boolean
+      cancelReason?: string
     },
     handlers: RemoteTurnHandlers,
+    scheduler: RemoteToolScheduler,
+    loopSignal: AbortSignal,
   ): Promise<void> {
     const admitted = this.admitted
     remotePoolNeed(
-      admitted !== undefined &&
-        delivery.authority === admitted.authority &&
-        delivery.turnKey === admitted.turnKey,
+      admitted !== undefined && delivery.authority === admitted.authority && delivery.turnKey === admitted.turnKey,
       'REMOTE_TOOL_ADMISSION_MISMATCH',
     )
     this.assertDeliveryLease(delivery, admitted, turn.payload)
 
     const req = delivery.request
-    remotePoolNeed(
-      req.server === 'ocbridge' &&
-        req.argsHash === remoteCanonicalSha256(req.arguments),
-      'REMOTE_TOOL_REQUEST_INVALID',
-    )
+    remotePoolNeed(req.server === 'ocbridge' && req.argsHash === remoteCanonicalSha256(req.arguments), 'REMOTE_TOOL_REQUEST_INVALID')
     validateCc5NativeToolInput(`mcp__ocbridge__${req.name}`, req.arguments, REMOTE_V4_TOOL_INPUT_MAX_BYTES)
     const clientToolName = this.clientNameByRemoteName[`mcp__ocbridge__${req.name}`]
     remotePoolNeed(typeof clientToolName === 'string', 'REMOTE_TOOL_NOT_IN_CATALOG')
+    if (delivery.cancelled === true) scheduler.cancel(req.callId, delivery.cancelReason)
 
-    await this.observation.authorize(
-      req,
-      this.laneOptions.toolAuthorizeTimeoutMs ?? 5_000,
-    )
+    await this.observation.authorize(req, this.laneOptions.toolAuthorizeTimeoutMs ?? 5_000)
 
     const broker = this.laneOptions.brokerTransport ?? this.selfhostBrokerBinding?.externalTransport
     if (!broker && this.defaultBroker) {
@@ -1507,106 +1529,68 @@ export class RemoteContainerLane {
       }
     }
     const host = this.host
-    remotePoolNeed(
-      (broker !== undefined || host !== undefined) && this.stopRun === undefined,
-      'REMOTE_TOOLHOST_CLOSED',
-    )
+    remotePoolNeed((broker !== undefined || host !== undefined) && this.stopRun === undefined, 'REMOTE_TOOLHOST_CLOSED')
 
-    if (isEffectiveSwarmReadOnlyTurn(turn.readOnly, this.opts.sessionKey) && !isAllowedInReadOnlyTurn(clientToolName, req.arguments, { sessionKey: this.opts.sessionKey })) {
+    const readOnlyTurn = isEffectiveSwarmReadOnlyTurn(turn.readOnly, this.opts.sessionKey)
+    if (readOnlyTurn && !isAllowedInReadOnlyTurn(clientToolName, req.arguments, { sessionKey: this.opts.sessionKey })) {
       const result: Cc5ToolResult = {
         content: [{ type: 'text', text: `Tool ${clientToolName} is disabled in read-only mode.` }],
         isError: true,
       }
-      handlers.onToolExecuting?.({
-        callId: req.callId,
-        clientToolName,
-        remoteAlias: req.name,
-        arguments: req.arguments,
-      })
-      handlers.onToolExecuted?.({
-        callId: req.callId,
-        clientToolName,
-        remoteAlias: req.name,
-        result,
-      })
+      handlers.onToolExecuting?.({ callId: req.callId, clientToolName, remoteAlias: req.name, arguments: req.arguments, queueMs: 0 })
+      handlers.onToolExecuted?.({ callId: req.callId, clientToolName, remoteAlias: req.name, result, queueMs: 0, execMs: 0, terminationReason: 'tool_error' })
       await this.client.toolResult(req.callId, result)
       await this.client.toolAck(req.callId)
       return
     }
 
-    handlers.onToolExecuting?.({
+    const outcome = await scheduler.run<Cc5ToolResult>({
       callId: req.callId,
-      clientToolName,
-      remoteAlias: req.name,
-      arguments: req.arguments,
+      readOnlyConcurrent: isConcurrentReadOnlyToolCall(clientToolName, req.arguments),
+      parentSignal: loopSignal,
+      execute: async ({ signal, queueMs }) => {
+        handlers.onToolExecuting?.({ callId: req.callId, clientToolName, remoteAlias: req.name, arguments: req.arguments, queueMs })
+        this.activeBrokerCallIds.add(req.callId)
+        try {
+          return await executeLaneToolViaBrokerOrHost({
+            callId: req.callId,
+            clientToolName,
+            arguments: req.arguments,
+            schema: this.toolInputSchemas.get(req.name),
+            authorityTurnId: admitted.authorityTurnId,
+            turnKey: admitted.turnKey,
+            nativeSessionUuid: toHostSessionUuid(this.binding.operationId, req.nativeSessionId),
+            sessionKey: this.opts.sessionKey,
+            readOnly: readOnlyTurn,
+            signal,
+            broker,
+            brokerLeaseId: this.laneOptions.execEnvLeaseId ?? this.binding.operationId,
+            fencing: this.laneOptions.fencingTokenProvider?.() ?? this.selfhostBrokerBinding?.fencingTokenProvider?.(),
+            issueCapabilityToken: this.laneOptions.issueCapabilityToken ?? this.selfhostBrokerBinding?.issueCapabilityToken,
+            laneBroker: this.defaultBroker,
+            host,
+            hasPerCallCancel: () => scheduler.getCancelReason(req.callId) !== undefined,
+          })
+        } finally {
+          this.activeBrokerCallIds.delete(req.callId)
+        }
+      },
     })
+    if (outcome.kind === 'aborted') return
 
-    let result: Cc5ToolResult
-    if (broker) {
-      const leaseId = this.laneOptions.execEnvLeaseId ?? this.binding.operationId
-      this.activeBrokerCallId = req.callId
-      try {
-        result = await invokeExternalBrokerTransport({
-          broker,
-          leaseId,
-          turnId: admitted.authorityTurnId,
-          callId: req.callId,
-          clientToolName,
-          sessionKey: this.opts.sessionKey,
-          arguments: req.arguments,
-          schema: this.toolInputSchemas.get(req.name),
-          fencing: this.laneOptions.fencingTokenProvider?.() ?? this.selfhostBrokerBinding?.fencingTokenProvider?.(),
-          issueCapabilityToken: this.laneOptions.issueCapabilityToken ?? this.selfhostBrokerBinding?.issueCapabilityToken,
-        })
-      } catch (err) {
-        throw err instanceof Error && /^(CC5|REMOTE)_[A-Z0-9_]+$/.test(err.message)
-          ? err
-          : new Error('REMOTE_TOOL_EFFECT_UNKNOWN')
-      } finally {
-        if (this.activeBrokerCallId === req.callId) {
-          this.activeBrokerCallId = undefined
-        }
-      }
-    } else {
-      const laneBroker = this.defaultBroker
-      this.activeBrokerCallId = req.callId
-      try {
-        result = laneBroker
-          ? await laneBroker.executeHostTool({
-              host: host!,
-              clientToolName,
-              arguments: req.arguments,
-              schema: this.toolInputSchemas.get(req.name),
-              callId: req.callId,
-              authorityTurnId: admitted.authorityTurnId,
-              turnKey: admitted.turnKey,
-              nativeSessionUuid: toHostSessionUuid(this.binding.operationId, req.nativeSessionId),
-              readOnly: isEffectiveSwarmReadOnlyTurn(turn.readOnly, this.opts.sessionKey),
-            })
-          : await host!.execute(clientToolName, req.arguments, {
-              nativeSessionId: toHostSessionUuid(this.binding.operationId, req.nativeSessionId),
-              turnKey: admitted.turnKey,
-              toolUseId: req.callId,
-            })
-      } catch (err) {
-        throw err instanceof Error && /^(CC5|REMOTE)_[A-Z0-9_]+$/.test(err.message)
-          ? err
-          : new Error('REMOTE_TOOL_EFFECT_UNKNOWN')
-      } finally {
-        if (this.activeBrokerCallId === req.callId) {
-          this.activeBrokerCallId = undefined
-        }
-      }
-    }
-
+    const settled = settleScheduledToolOutcome(clientToolName, outcome)
     handlers.onToolExecuted?.({
       callId: req.callId,
       clientToolName,
       remoteAlias: req.name,
-      result,
+      result: settled.result,
+      queueMs: outcome.queueMs,
+      execMs: outcome.execMs,
+      ...(settled.terminationReason !== undefined ? { terminationReason: settled.terminationReason } : {}),
+      ...(settled.cancelReason !== undefined ? { cancelReason: settled.cancelReason } : {}),
     })
-
-    await this.client.toolResult(req.callId, result)
+    if (this.stopRun !== undefined || this.failure !== undefined) return
+    await this.client.toolResult(req.callId, settled.result)
     await this.client.toolAck(req.callId)
   }
 
@@ -1678,14 +1662,18 @@ export class RemoteContainerLane {
     })
   }
 
+  private cancelAllInflightTools(reason: string): void {
+    const ext = this.laneOptions.brokerTransport ?? this.selfhostBrokerBinding?.externalTransport
+    for (const callId of [...this.activeBrokerCallIds]) {
+      if (ext) void ext.cancel(callId, reason).catch((err) => { void err })
+      if (this.host && typeof this.host.cancel === 'function') this.host.cancel(callId, reason)
+    }
+    if (this.defaultBroker) void this.defaultBroker.cancelActive(reason).catch((err) => { void err })
+  }
+
   interrupt(): boolean {
     let hit = false
-    if (this.activeBrokerCallId && this.laneOptions.brokerTransport) {
-      void this.laneOptions.brokerTransport.cancel(this.activeBrokerCallId, 'TURN_INTERRUPTED').catch(() => {})
-    }
-    if (this.defaultBroker) {
-      void this.defaultBroker.cancelActive('TURN_INTERRUPTED').catch(() => {})
-    }
+    this.cancelAllInflightTools('TURN_INTERRUPTED')
     for (const pending of this.pendingTurns) {
       if (!pending.cancelRequested) {
         pending.cancelRequested = true
@@ -1710,14 +1698,8 @@ export class RemoteContainerLane {
   }
 
   stopLane(): Promise<void> {
-    const activeExtBroker = this.laneOptions.brokerTransport ?? this.selfhostBrokerBinding?.externalTransport
-    if (this.activeBrokerCallId && activeExtBroker) {
-      void activeExtBroker.cancel(this.activeBrokerCallId, 'REMOTE_LANE_STOPPING').catch(() => {})
-    }
-    if (this.defaultBroker) {
-      void this.defaultBroker.cancelActive('REMOTE_LANE_STOPPING').catch(() => {})
-      this.defaultBroker.dispose('REMOTE_LANE_STOPPING')
-    }
+    this.cancelAllInflightTools('REMOTE_LANE_STOPPING')
+    this.defaultBroker?.dispose('REMOTE_LANE_STOPPING')
     this.selfhostBrokerBinding = undefined
     for (const pending of this.pendingTurns) {
       pending.cancelRequested = true

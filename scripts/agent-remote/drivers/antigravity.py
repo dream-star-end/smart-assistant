@@ -251,7 +251,7 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
         initial_session_id = existing_session
 
     eager_tools = {name: {"eager": True} for name in tool_names}
-    mcp_config = {"mcpServers": {"ocbridge": {"command": "/usr/bin/python3", "args": ["-I", "-B", mcp_client_path, str(root)], "timeout": 3600, "tools": eager_tools}}}
+    mcp_config = {"mcpServers": {"ocbridge": {"command": "/usr/bin/python3", "args": ["-I", "-B", mcp_client_path, str(root)], "timeoutSeconds": 3600, "tools": eager_tools}}}
 
     hooks_obj: Dict[str, Any] = {}
     if not native_tools_flag:

@@ -1994,7 +1994,7 @@ export class SubprocessRunner extends EventEmitter {
           command: mcpLaunch.command,
           args: mcpLaunch.args,
           env: {
-            ...ccbDelegateMcpBudgetEnvironment(),
+            ...ccbDelegateMcpBudgetEnvironment(process.env, { toolOnly }),
             OPENCLAUDE_AGENT_ID: this.opts.agentId,
             OPENCLAUDE_ADVISOR_READ_ONLY: this.readOnlyTurn ? '1' : '0',
           OC_AGENT_ID: this.opts.agentId,

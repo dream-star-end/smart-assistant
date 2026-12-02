@@ -277,6 +277,8 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
         "mcp_servers.ocbridge.required=true",
         "-c",
         'mcp_servers.ocbridge.default_tools_approval_mode="approve"',
+        "-c",
+        "mcp_servers.ocbridge.tool_timeout_sec=3600",
     ]
     env = {
         "HOME": str(root / "home"),

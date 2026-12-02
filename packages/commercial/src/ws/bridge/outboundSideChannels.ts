@@ -310,6 +310,11 @@ export function observeOutboundSideChannels(
     ctx.shared.deps.pgPool,
     (message, fields) => ctx.bridgeLog?.warn(message, fields),
   );
+  ctx.remoteUpstreamPerformanceTracker.observeOutboundFrame(
+    parsedMasterFrameCandidate,
+    ctx.shared.deps.pgPool,
+    (message, fields) => ctx.bridgeLog?.warn(message, fields),
+  );
   if (frameText !== null) {
     if (ctx.shared.deps.updateGoalEngineMetrics && frameText.includes('"kind":"goal"')) {
       observeGoalEngineMetrics(ctx, frame);

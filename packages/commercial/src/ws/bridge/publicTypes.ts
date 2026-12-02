@@ -36,6 +36,7 @@ export type ResolveContainerEndpoint = (
   };
   desktop?: { containerId: number };
   bundleRev?: string;
+  runtimeRelease?: string;
 }>;
 
 export interface CodexBindingHandle {

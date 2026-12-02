@@ -90,6 +90,13 @@ export function cc5ToolNamingNotice(catalog: Cc5ToolCatalog, cwd: string): strin
         'alias with {"tool_name": "<full tool name>", "params": {...}}, and use SearchExtraTools first when unsure of the name.',
       ]
     : []
+  const ocBashEntry = names.find(([, client]) => client === 'mcp__openclaude-memory__oc_bash')
+  const ocBashLines = ocBashEntry
+    ? [
+        `For long-running shell commands (>60s) that may need background continuation, prefer ${ocBashEntry[0]}`,
+        'which keeps running commands alive across timeout_ms with a resumable job_id (wait / status / kill).',
+      ]
+    : []
   return [
     '<tool-naming>',
     'In this session every tool is provided by the MCP server "ocbridge" under an alias.',
@@ -97,6 +104,7 @@ export function cc5ToolNamingNotice(catalog: Cc5ToolCatalog, cwd: string): strin
     'call its alias instead. Plain names are not callable here and fail with "No such tool available".',
     ...names.map(([remote, client]) => `- ${client} → ${remote}`),
     ...extraToolLines,
+    ...ocBashLines,
     `Every tool runs in the user's container with working directory ${cwd} and the user's normal read/write`,
     "access; the user's timezone is the user_tz given above. Any environment, sandbox, permission, timezone or",
     'working-directory details the runtime adds on its own (e.g. <environment_context> or an environment',

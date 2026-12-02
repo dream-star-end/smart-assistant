@@ -570,6 +570,7 @@ export async function provisionV3Container(
   let createdDockerId = "";
   let boundCodexAccountId: bigint | null = null;
   let appliedBundleRev: string | undefined;
+  let appliedRuntimeRelease: string | undefined;
   let cc5Prepared: Cc5PreparedContainer | null = null;
   const syntheticEvalOverlay =
     getRuntimeChannel() === "v5" && !useRemote
@@ -625,6 +626,7 @@ export async function provisionV3Container(
       procEnv,
     );
     appliedBundleRev = tupleState.appliedBundleRev;
+    appliedRuntimeRelease = tupleState.appliedRuntimeRelease;
 
     const sshUserRunDir = useRemote ? null : await ensureSshUserRunDir(uid);
     const cursorAuthMount = resolveCursorMountFromEnv(uid, useRemote);
@@ -695,6 +697,7 @@ export async function provisionV3Container(
     token,
     hostId: effectiveHostUuid,
     ...(appliedBundleRev ? { bundleRev: appliedBundleRev } : {}),
+    ...(appliedRuntimeRelease ? { runtimeRelease: appliedRuntimeRelease } : {}),
   };
 }
 
