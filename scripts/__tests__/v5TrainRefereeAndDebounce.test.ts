@@ -2627,7 +2627,21 @@ exit 1
     )
     assert.equal(rGuard.status, 0, rGuard.stderr + rGuard.stdout)
 
+    // Regression: deploy-v5-selfhost.sh wraps v5_selfhost_verify_ci_green via `declare -f` + `eval`
+    // in v5_selfhost_wrap_ci_green_for_fast_lane. Verify partial head_sha= fallback survives wrapping.
+    const lanePolicyLib = join(REPO_ROOT, 'scripts/lib/v5-selfhost-lane-policy.sh')
+    const rWrapped = runBash(
+      [
+        `source ${q(TRAIN_GUARDS_LIB)}`,
+        `source ${q(lanePolicyLib)}`,
+        'v5_selfhost_wrap_ci_green_for_fast_lane',
+        '_v5_selfhost_detect_gh_repo() { echo "owner/repo"; }',
+        `SELFHOST_EFFECTIVE_LANE=full OC_V5_GH_BIN=${q(fakeGh)} v5_selfhost_verify_ci_green ${q(targetSha)}`,
+      ].join('\n'),
+    )
+    assert.equal(rWrapped.status, 0, rWrapped.stderr + rWrapped.stdout)
+
     const calls = readFileSync(callsLog, 'utf8').trim().split('\n')
-    assert.equal(calls.length, 4, `expected 2 primary + 2 fallback gh calls, got: ${calls.join(' | ')}`)
+    assert.equal(calls.length, 6, `expected 3 primary + 3 fallback gh calls, got: ${calls.join(' | ')}`)
   })
 })

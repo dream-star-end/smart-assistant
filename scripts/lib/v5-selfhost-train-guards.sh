@@ -635,58 +635,38 @@ _v5_selfhost_detect_gh_repo() {
 # 且严格只认受信任事件 (push / pull_request / merge_group)，拒绝 workflow_dispatch 绕过！
 # 默认必需清单：V5 selfhost gates, V5 selfhost release gates, V5 selfhost commercial（精确核验权威 workflow 路径）。
 # 仅 --rollback 模式或宿主机 root 专属 break-glass 文件 (${CONTROL_DIR}/ci-breakglass-<sha>) 可豁免。
-v5_selfhost_verify_ci_green() { # <40-hex-sha>
-  local sha="$1" bg_reason="" gh_bin="${OC_V5_GH_BIN:-gh}" gh_repo="" req_csv="" resp="" report=""
-  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || _v5_tg_die "[ci-green] 目标 SHA 非法: $sha"
-  if [[ "${OC_V5_SKIP_CI_GATE:-0}" == 1 ]]; then
-    _v5_tg_die "禁止通过环境变量 OC_V5_SKIP_CI_GATE=1 绕过 CI 绿灯前置硬门！仅 --rollback 或宿主机 root 文件 $(v5_selfhost_governor_control_dir)/ci-breakglass-${sha} 可豁免。"
-  fi
-  if [[ "${CUTOVER_ROLLBACK:-0}" == 1 ]]; then
-    _v5_tg_log "  ⚠ [ci-green] --rollback 模式豁免发车前置 CI 绿灯校验 (${sha:0:12})"
-    return 0
-  fi
-  if bg_reason="$(_v5_selfhost_valid_breakglass_file ci "$sha")"; then
-    _v5_tg_log "  ⚠ [ci-green] 命中宿主机 root break-glass 豁免 (${sha:0:12}, reason=$bg_reason)"
-    tsum_note ciGreen "breakglass:${sha:0:12}" 2>/dev/null || :
-    return 0
-  fi
-  command -v "$gh_bin" >/dev/null 2>&1 \
-    || _v5_tg_die "[ci-green] 缺少 gh CLI ($gh_bin)，无法核验目标 SHA ${sha:0:12} CI 绿灯(fail-closed)"
-  gh_repo="$(_v5_selfhost_detect_gh_repo)" \
-    || _v5_tg_die "[ci-green] 无法从 origin 解析 GitHub owner/repo(可设 OC_V5_GH_REPO)，fail-closed 拒发"
-  req_csv="${OC_V5_CI_REQUIRED_WORKFLOWS:-$V5_CI_REQUIRED_WORKFLOWS_DEFAULT}"
-  _v5_tg_log "── 发车/切流前置可信 CI 绿灯硬门(sha=${sha:0:12}, repo=$gh_repo, workflows=$req_csv) ──"
-  if ! resp="$("$gh_bin" api "repos/${gh_repo}/actions/runs?head_sha=${sha}&per_page=100" 2>&1)"; then
-    _v5_tg_die "[ci-green] gh api 查询失败(fail-closed): ${resp:0:300}"
-  fi
-  # OCV5-994: GitHub's head_sha= query filter can return empty or only a subset of workflows
-  # while unfiltered recent runs already carry the exact head_sha. Fall back once whenever
-  # any required workflow is absent, via temp file (avoids MAX_ARG_STRLEN on ~1MB responses),
-  # and merge matching head_sha runs from both responses.
-  if V5_CI_RUNS_JSON="$resp" python3 - "$req_csv" "$sha" <<'PY' >/dev/null 2>&1
-import json, os, sys
-req_csv, sha = sys.argv[1], sys.argv[2]
+# OCV5-994 helpers kept outside v5_selfhost_verify_ci_green so v5_selfhost_wrap_ci_green_for_fast_lane's
+# `declare -f` + `eval` wrapper never rewrites heredocs inside the wrapped function, and JSON payloads
+# flow via temp files rather than env vars (immune to Linux MAX_ARG_STRLEN on large runs responses).
+_v5_selfhost_ci_runs_missing_required() { # <req_csv> <sha> <primary_json_path>
+  python3 - "$1" "$2" "$3" <<'PY' >/dev/null 2>&1
+import json, sys
+req_csv, sha, path = sys.argv[1], sys.argv[2], sys.argv[3]
 required = [x.strip() for x in req_csv.split(",") if x.strip()]
 if not required:
     sys.exit(1)
 try:
-    runs = json.loads(os.environ.get("V5_CI_RUNS_JSON", "")).get("workflow_runs")
+    with open(path, "r", encoding="utf-8") as fh:
+        runs = json.load(fh).get("workflow_runs")
 except Exception:
     sys.exit(1)
 if not isinstance(runs, list):
     sys.exit(1)
-present = {r.get("name") for r in runs if isinstance(r, dict) and r.get("head_sha") == sha}
+present = set()
+for r in runs:
+    if isinstance(r, dict) and r.get("head_sha") == sha:
+        for val in (r.get("name"), r.get("path"), str(r.get("workflow_id") or "")):
+            if val:
+                present.add(str(val).strip())
 sys.exit(0 if any(wf not in present for wf in required) else 1)
 PY
-  then
-    local fb_tmp="" fb_filtered=""
-    fb_tmp="$(mktemp 2>/dev/null || true)"
-    if [[ -n "$fb_tmp" ]]; then
-      if "$gh_bin" api "repos/${gh_repo}/actions/runs?per_page=100" >"$fb_tmp" 2>/dev/null; then
-        fb_filtered="$(V5_CI_RUNS_JSON="$resp" python3 - "$sha" "$fb_tmp" <<'PY' 2>/dev/null || true
-import json, os, sys
-sha, path = sys.argv[1], sys.argv[2]
-keep = ("id", "name", "path", "workflow_id", "head_sha", "event", "status", "conclusion", "created_at")
+}
+
+_v5_selfhost_ci_runs_merge_fallback() { # <sha> <primary_json_path> <fb_json_path> <out_json_path>
+  python3 - "$1" "$2" "$3" "$4" <<'PY' >/dev/null 2>&1
+import json, sys
+sha, primary_path, fb_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+keep = ("id", "name", "path", "workflow_id", "head_sha", "event", "status", "conclusion", "created_at", "html_url")
 merged = {}
 def add_runs(items):
     if not isinstance(items, list):
@@ -697,34 +677,34 @@ def add_runs(items):
             key = ("id", rid) if rid is not None else ("fb", r.get("name"), r.get("created_at"), r.get("status"), r.get("conclusion"))
             merged[key] = {k: r.get(k) for k in keep}
 try:
-    add_runs(json.loads(os.environ.get("V5_CI_RUNS_JSON", "")).get("workflow_runs"))
+    with open(primary_path, "r", encoding="utf-8") as fh:
+        add_runs(json.load(fh).get("workflow_runs"))
 except Exception:
     pass
-with open(path, "r", encoding="utf-8") as fh:
+with open(fb_path, "r", encoding="utf-8") as fh:
     fb_runs = json.load(fh).get("workflow_runs")
 if not isinstance(fb_runs, list):
     sys.exit(1)
 add_runs(fb_runs)
 if not merged:
     sys.exit(1)
-print(json.dumps({"workflow_runs": list(merged.values())}, separators=(",", ":")))
+with open(out_path, "w", encoding="utf-8") as fh:
+    json.dump({"workflow_runs": list(merged.values())}, fh, separators=(",", ":"))
 PY
-)"
-        [[ -n "$fb_filtered" ]] && resp="$fb_filtered"
-      fi
-      rm -f "$fb_tmp" 2>/dev/null || true
-    fi
-  fi
-  if ! report="$(V5_CI_RUNS_JSON="$resp" python3 - "$req_csv" "$sha" <<'PY'
-import json, os, sys
+}
 
-req_csv, sha = sys.argv[1], sys.argv[2]
+_v5_selfhost_ci_runs_evaluate() { # <req_csv> <sha> <runs_json_path>
+  python3 - "$1" "$2" "$3" <<'PY'
+import json, sys
+
+req_csv, sha, runs_path = sys.argv[1], sys.argv[2], sys.argv[3]
 required = [x.strip() for x in req_csv.split(",") if x.strip()]
 if not required:
     sys.stderr.write("required workflows list is empty\n")
     sys.exit(2)
 try:
-    data = json.loads(os.environ.get("V5_CI_RUNS_JSON", ""))
+    with open(runs_path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
 except Exception as exc:
     sys.stderr.write(f"invalid JSON from gh api: {exc}\n")
     sys.exit(2)
@@ -802,12 +782,60 @@ if failed:
     sys.exit(1)
 sys.stdout.write(", ".join(passed) + "\n")
 PY
-  )"; then
+}
+
+v5_selfhost_verify_ci_green() { # <40-hex-sha>
+  local sha="$1" bg_reason="" gh_bin="${OC_V5_GH_BIN:-gh}" gh_repo="" req_csv="" report=""
+  local resp_tmp="" fb_tmp="" merged_tmp="" eval_tmp="" gh_err=""
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || _v5_tg_die "[ci-green] 目标 SHA 非法: $sha"
+  if [[ "${OC_V5_SKIP_CI_GATE:-0}" == 1 ]]; then
+    _v5_tg_die "禁止通过环境变量 OC_V5_SKIP_CI_GATE=1 绕过 CI 绿灯前置硬门！仅 --rollback 或宿主机 root 文件 $(v5_selfhost_governor_control_dir)/ci-breakglass-${sha} 可豁免。"
+  fi
+  if [[ "${CUTOVER_ROLLBACK:-0}" == 1 ]]; then
+    _v5_tg_log "  ⚠ [ci-green] --rollback 模式豁免发车前置 CI 绿灯校验 (${sha:0:12})"
+    return 0
+  fi
+  if bg_reason="$(_v5_selfhost_valid_breakglass_file ci "$sha")"; then
+    _v5_tg_log "  ⚠ [ci-green] 命中宿主机 root break-glass 豁免 (${sha:0:12}, reason=$bg_reason)"
+    tsum_note ciGreen "breakglass:${sha:0:12}" 2>/dev/null || :
+    return 0
+  fi
+  command -v "$gh_bin" >/dev/null 2>&1 \
+    || _v5_tg_die "[ci-green] 缺少 gh CLI ($gh_bin)，无法核验目标 SHA ${sha:0:12} CI 绿灯(fail-closed)"
+  gh_repo="$(_v5_selfhost_detect_gh_repo)" \
+    || _v5_tg_die "[ci-green] 无法从 origin 解析 GitHub owner/repo(可设 OC_V5_GH_REPO)，fail-closed 拒发"
+  req_csv="${OC_V5_CI_REQUIRED_WORKFLOWS:-$V5_CI_REQUIRED_WORKFLOWS_DEFAULT}"
+  _v5_tg_log "── 发车/切流前置可信 CI 绿灯硬门(sha=${sha:0:12}, repo=$gh_repo, workflows=$req_csv) ──"
+  resp_tmp="$(mktemp 2>/dev/null || true)"
+  [[ -n "$resp_tmp" ]] || _v5_tg_die "[ci-green] mktemp 失败，无法暂存 GitHub Actions 响应"
+  if ! "$gh_bin" api "repos/${gh_repo}/actions/runs?head_sha=${sha}&per_page=100" >"$resp_tmp" 2>&1; then
+    gh_err="$(head -c 300 "$resp_tmp" 2>/dev/null || true)"
+    rm -f "$resp_tmp" 2>/dev/null || true
+    _v5_tg_die "[ci-green] gh api 查询失败(fail-closed): ${gh_err}"
+  fi
+  eval_tmp="$resp_tmp"
+  # OCV5-994: GitHub's head_sha= query filter can return empty or only a subset of workflows
+  # while unfiltered recent runs already carry the exact head_sha. Fall back once whenever
+  # any required workflow is absent, and merge matching head_sha runs from both responses.
+  if _v5_selfhost_ci_runs_missing_required "$req_csv" "$sha" "$resp_tmp"; then
+    fb_tmp="$(mktemp 2>/dev/null || true)"
+    merged_tmp="$(mktemp 2>/dev/null || true)"
+    if [[ -n "$fb_tmp" && -n "$merged_tmp" ]]; then
+      if "$gh_bin" api "repos/${gh_repo}/actions/runs?per_page=100" >"$fb_tmp" 2>/dev/null; then
+        if _v5_selfhost_ci_runs_merge_fallback "$sha" "$resp_tmp" "$fb_tmp" "$merged_tmp"; then
+          eval_tmp="$merged_tmp"
+        fi
+      fi
+    fi
+  fi
+  if ! report="$(_v5_selfhost_ci_runs_evaluate "$req_csv" "$sha" "$eval_tmp")"; then
+    rm -f "$resp_tmp" "$fb_tmp" "$merged_tmp" 2>/dev/null || true
     _v5_tg_die "发车/切流前置可信 CI 绿灯硬门拒绝发布 (sha=${sha:0:12}):
 $report
 补救: 等待 GitHub Actions 全部必需 workflow 由 push/pull_request/merge_group 触发并变为 completed/success（禁止 workflow_dispatch 绕过）；
 仅限紧急止血: 由宿主机 root 写原因至 $(v5_selfhost_governor_control_dir)/ci-breakglass-${sha}"
   fi
+  rm -f "$resp_tmp" "$fb_tmp" "$merged_tmp" 2>/dev/null || true
   tsum_note ciGreen "passed:${sha:0:12}" 2>/dev/null || :
   _v5_tg_log "  ✓ [ci-green] 全部必需可信 workflow 绿灯: $report"
 }
