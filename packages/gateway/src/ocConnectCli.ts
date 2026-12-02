@@ -302,7 +302,13 @@ function formatConnections(connections: any[], surface: CliSurface): string {
     lines.push('')
   }
   if (surface.listFooter) lines.push(surface.listFooter)
-  return lines.join('\n').replace(/\n+$/, '')
+  return trimTrailingNewlines(lines.join('\n'))
+}
+
+function trimTrailingNewlines(text: string): string {
+  let end = text.length
+  while (end > 0 && text.charCodeAt(end - 1) === 10) end--
+  return end === text.length ? text : text.slice(0, end)
 }
 
 /**
@@ -338,7 +344,7 @@ function formatCatalog(connectors: any[], surface: CliSurface, query?: string): 
     }
     lines.push('')
   }
-  return lines.join('\n').replace(/\n+$/, '')
+  return trimTrailingNewlines(lines.join('\n'))
 }
 
 interface CallCtx {

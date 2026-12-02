@@ -87,7 +87,7 @@ export function parseShareBlocks(markdown: string): ShareBlock[] {
       i++;
       while (i < lines.length && !lines[i].trim().startsWith(close)) body.push(lines[i++]);
       if (lang === "mermaid") blocks.push({ kind: "para", text: "[图表]" });
-      else if (body.join("").trim()) blocks.push({ kind: "code", text: body.join("\n").replace(/\s+$/, "") });
+      else if (body.join("").trim()) blocks.push({ kind: "code", text: body.join("\n").trimEnd() });
       continue;
     }
     if (line.trim() === "$$") {

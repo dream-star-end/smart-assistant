@@ -119,8 +119,8 @@ export function killJobGroup(child: ChildProcess, sig: NodeJS.Signals): void {
 }
 
 function formatSections(header: string, stdout: string, stderr: string, footer?: string): string {
-  const out = stdout.replace(/\s+$/, '')
-  const err = stderr.replace(/\s+$/, '')
+  const out = stdout.trimEnd()
+  const err = stderr.trimEnd()
   return `${header}${out ? `\n${out}` : ''}${err ? `\n--- stderr ---\n${err}` : ''}${footer ? `\n---\n${footer}` : ''}`
 }
 

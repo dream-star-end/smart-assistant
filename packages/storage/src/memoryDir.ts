@@ -585,7 +585,7 @@ export class MemoryDir {
     // description 是单行(迁移时来自首行 slice;API 写入时模型自填),这里不做转义,
     // 只保证不含换行(调用方已保证)。frontmatter 用手写解析,无需 YAML 引号。
     const safeDesc = description.replace(/\n/g, ' ').trim()
-    const trimmedBody = body.replace(/\s+$/, '')
+    const trimmedBody = body.trimEnd()
     return `---\nname: ${name}\ndescription: ${safeDesc}\ntype: ${type}\n---\n${trimmedBody}\n`
   }
 

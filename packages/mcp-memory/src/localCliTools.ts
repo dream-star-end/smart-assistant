@@ -350,8 +350,8 @@ function appendStreamSections(
   stderrRaw: string,
   footer?: string,
 ): string {
-  const stdout = stdoutRaw.replace(/\s+$/, '')
-  const stderr = stderrRaw.replace(/\s+$/, '')
+  const stdout = stdoutRaw.trimEnd()
+  const stderr = stderrRaw.trimEnd()
   let text = header
   if (stdout) text += `\n${stdout}`
   if (stderr) text += `\n--- stderr ---\n${stderr}`
@@ -560,7 +560,7 @@ function clipSingleLine(line: string, maxChars: number): { line: string; clipped
 }
 
 function clipLines(text: string, maxLines: number, maxLineChars?: number): { text: string; clipped: boolean } {
-  const rawLines = text.replace(/\s+$/, '').split('\n').filter((line) => line.length > 0)
+  const rawLines = text.trimEnd().split('\n').filter((line) => line.length > 0)
   let clipped = rawLines.length > maxLines
   const kept = clipped ? rawLines.slice(0, maxLines) : rawLines
   if (!maxLineChars || maxLineChars <= 0) return { text: kept.join('\n'), clipped }

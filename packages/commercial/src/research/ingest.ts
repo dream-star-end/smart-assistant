@@ -530,7 +530,7 @@ function splitParagraphOnHeadings(
       matchSectionHeading(lineText, inRef) ??
       (INLINE_ABSTRACT_RE.test(lineText.trim()) ? { level: 1, heading: "Abstract" } : null);
     if (heading && hasContent) {
-      const slice = para.slice(chunkStart, lineStart).replace(/(?:\r?\n)+$/, "");
+      const slice = trimTrailingCrlf(para.slice(chunkStart, lineStart));
       if (slice.trim()) {
         chunks.push({ text: slice, start: paraStart + chunkStart, end: paraStart + chunkStart + slice.length });
       }
@@ -542,11 +542,20 @@ function splitParagraphOnHeadings(
     }
     if (lineText.trim()) hasContent = true;
   }
-  const tail = para.slice(chunkStart).replace(/(?:\r?\n)+$/, "");
+  const tail = trimTrailingCrlf(para.slice(chunkStart));
   if (tail.trim()) {
     chunks.push({ text: tail, start: paraStart + chunkStart, end: paraStart + chunkStart + tail.length });
   }
   return chunks.length > 0 ? chunks : [{ text: para, start: paraStart, end: paraStart + para.length }];
+}
+
+function trimTrailingCrlf(text: string): string {
+  let end = text.length;
+  while (end > 0 && text.charCodeAt(end - 1) === 10) {
+    end--;
+    if (end > 0 && text.charCodeAt(end - 1) === 13) end--;
+  }
+  return end === text.length ? text : text.slice(0, end);
 }
 
 /** 把抽出的文本切成 span(段落级:空行分段;追踪 markdown 与学术 PDF 章节标题作 sectionPath)。 */

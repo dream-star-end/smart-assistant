@@ -319,7 +319,7 @@ async function runBrokerRg(
   if (res.exitCode !== 0) {
     throw new Error((res.stderr || res.stdout || `rg exit=${res.exitCode ?? 'none'}`).trim())
   }
-  return res.stdout.replace(/\s+$/, '')
+  return res.stdout.trimEnd()
 }
 
 function buildOcGrepTool(deps: BrokerLocalToolsDeps): RegisteredToolDefinition {

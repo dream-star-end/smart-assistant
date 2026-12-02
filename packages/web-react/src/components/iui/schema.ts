@@ -1145,7 +1145,7 @@ const DRAFT_KIND_ALIASES: Record<string, DraftKind> = {
 /** 成稿是要原样拿走的交付物:不截断(整块已受 IUI_MAX_BLOCK_BYTES 限制),只统一换行、去掉首尾空行。 */
 function draftText(v: unknown): string | undefined {
   if (typeof v !== "string") return undefined;
-  const t = v.replace(/\r\n?/g, "\n").replace(/^\n+|\s+$/g, "");
+  const t = v.replace(/\r\n?/g, "\n").replace(/^\n+/, "").trimEnd();
   return t || undefined;
 }
 

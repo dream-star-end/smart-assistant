@@ -81,6 +81,19 @@ describe('oc_bash', () => {
     assert.match(result.content[0]!.text, /hello-oc-bash/)
   })
 
+  it('trims trailing whitespace linearly on 120k-space wide output without ReDoS (TEST-19)', { timeout: 10_000 }, async () => {
+    const started = performance.now()
+    const result = await handleOcBash({
+      command: `node -e 'process.stdout.write(" ".repeat(120000) + "OK  \\n"); process.stderr.write(" ".repeat(80000) + "WARN\\t\\n");'`,
+      timeout_ms: 10_000,
+    })
+    const elapsedMs = performance.now() - started
+    assert.equal(result.isError, undefined)
+    assert.ok(elapsedMs < 5_000, `expected linear formatting (<5000ms), got ${elapsedMs.toFixed(1)}ms`)
+    assert.ok(result.content[0]!.text.includes(`${' '.repeat(120_000)}OK\n--- stderr ---\n${' '.repeat(80_000)}WARN`))
+    assert.equal(result.content[0]!.text.endsWith('WARN'), true)
+  })
+
   it('reports a non-zero exit in the text without a protocol error', async () => {
     const result = await handleOcBash({ command: 'exit 7' })
     assert.equal(result.isError, undefined)

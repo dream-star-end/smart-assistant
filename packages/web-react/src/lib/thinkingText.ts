@@ -9,7 +9,7 @@ export function sanitizeThinkingText(text: string): string {
     .replace(/<!--[\s\S]*?-->/g, "") // 完整注释
     .replace(/<!--[\s\S]*$/, "") // 尾部未闭合注释(流式中间态)
     .replace(/\n{3,}/g, "\n\n") // 剥除后遗留的连续空行收敛
-    .replace(/\s+$/, "");
+    .trimEnd();
 }
 
 /**
