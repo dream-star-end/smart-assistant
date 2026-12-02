@@ -1157,6 +1157,53 @@ for ln in sys.stdin:
                         stream.close()
                 proc.wait(timeout=5)
 
+    def test_12_neon_and_inferred_sibling_efforts(self) -> None:
+        mod, _, _ = load_driver("antigravity")
+
+        # 1) Explicit gemini-4-neon variants must report xhigh support and matching defaultEffort.
+        probed_neon = mod._normalize_probed_models(
+            [
+                {"id": "gemini-4-neon-high"},
+                {"id": "gemini-4-neon-xhigh"},
+                {"id": "gemini-4-neon-medium"},
+                {"id": "gemini-4-neon-low"},
+                {"id": "gemini-pro-orchestrator-neon"},
+            ]
+        )
+        by_id = {m["upstreamModelId"]: m for m in probed_neon}
+        for vid, exp_default in (
+            ("gemini-4-neon-low", "low"),
+            ("gemini-4-neon-medium", "medium"),
+            ("gemini-4-neon-high", "high"),
+            ("gemini-4-neon-xhigh", "xhigh"),
+        ):
+            self.assertEqual(by_id[vid]["supportedEfforts"], ["low", "medium", "high", "xhigh"])
+            self.assertEqual(by_id[vid]["defaultEffort"], exp_default)
+            self.assertTrue(by_id[vid]["supportsVision"])
+        self.assertEqual(by_id["gemini-pro-orchestrator-neon"]["displayName"], "Orchestrator Neon")
+
+        # 2) Base id expansion for gemini-4-neon includes all 5 variants including xhigh.
+        expanded = {m["upstreamModelId"]: m for m in mod._normalize_probed_models([{"id": "gemini-4-neon"}])}
+        self.assertIn("gemini-4-neon-xhigh", expanded)
+        self.assertEqual(expanded["gemini-4-neon-high"]["supportedEfforts"], ["low", "medium", "high", "xhigh"])
+
+        # 3) Future uncatalogued model families with observed -xhigh/-max siblings automatically infer them.
+        probed_future = mod._normalize_probed_models(
+            [
+                {"id": "gemini-5-nova-high"},
+                {"id": "gemini-5-nova-xhigh"},
+                {"id": "gemini-5-nova-max"},
+            ]
+        )
+        future_by_id = {m["upstreamModelId"]: m for m in probed_future}
+        self.assertEqual(
+            future_by_id["gemini-5-nova-high"]["supportedEfforts"],
+            ["low", "medium", "high", "xhigh", "max"],
+        )
+        self.assertEqual(future_by_id["gemini-5-nova-high"]["defaultEffort"], "high")
+        self.assertEqual(future_by_id["gemini-5-nova-xhigh"]["defaultEffort"], "xhigh")
+        self.assertEqual(future_by_id["gemini-5-nova-max"]["defaultEffort"], "max")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

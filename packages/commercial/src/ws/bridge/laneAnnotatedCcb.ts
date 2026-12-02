@@ -75,17 +75,22 @@ async function sealAndForwardAnnotatedFrame(
   const requestId = dispatchRecordA ? dispatchRecordA.billingRequestId : ensureRequestIdServerSide();
   let authorityFields: Record<string, unknown> = {};
   if (authorityExec !== null) {
+    const sealReject: { code: string | null } = { code: null };
+    const onSealReject = (code: string): void => {
+      sealReject.code = code;
+      rejectPromptQueueDispatch(code);
+    };
     const sealed = await sealAuthorityFieldsOrRejectImpl(ctx, {
       exec: authorityExec,
       billingRequestId: requestId,
       inboundFrame: enrichedParsed,
       forceNeedsVision: true,
       log: turnLogCapture,
-      onReject: rejectPromptQueueDispatch,
+      onReject: onSealReject,
       turn: annotatedTurnIdentity,
     });
     if (sealed === null) {
-      failDispatchPreForward(ctx, dispatchRecordA, "authority_seal_rejected");
+      failDispatchPreForward(ctx, dispatchRecordA, sealReject.code?.toLowerCase() ?? "authority_seal_rejected");
       return;
     }
     authorityFields = sealed;
@@ -345,13 +350,18 @@ async function sealBindAndForwardCcbTurn(args: {
   let fallbackAbortReason = "local_fallback_not_forwarded";
   try {
     if (authorityExec !== null) {
+      const sealReject: { code: string | null } = { code: null };
+      const onSealReject = (code: string): void => {
+        sealReject.code = code;
+        rejectPromptQueueDispatch(code);
+      };
       const sealed = await sealAuthorityFieldsOrReject(ctx, {
         exec: authorityExec,
         ...(authorityBillingRequestId === undefined ? {} : { billingRequestId: authorityBillingRequestId }),
         ...(authorityTurnId === undefined ? {} : { authorityTurnId }),
         inboundFrame: enrichedParsed,
         log: turnLogCapture,
-        onReject: rejectPromptQueueDispatch,
+        onReject: onSealReject,
         turn: ccbTurnIdentity,
         ...(ccbTurnIdentity.peerId ? { sessionId: ccbTurnIdentity.peerId } : {}),
         historicalMessages: Array.isArray(enrichedParsed._masterHistoricalMessages)
@@ -362,7 +372,7 @@ async function sealBindAndForwardCcbTurn(args: {
         ...makeCcbLocalFallbackOption(lane, authorityExec, enrichedParsed, dispatchRecordC, fallbackBox),
       });
       if (sealed === null) {
-        failDispatchPreForward(ctx, dispatchRecordC, "authority_seal_rejected");
+        failDispatchPreForward(ctx, dispatchRecordC, sealReject.code?.toLowerCase() ?? "authority_seal_rejected");
         return;
       }
       authorityFields = sealed;

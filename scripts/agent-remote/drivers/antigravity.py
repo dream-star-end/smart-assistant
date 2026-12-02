@@ -55,7 +55,14 @@ MODEL_SPECS: Dict[str, Dict[str, Any]] = {
     "gemini-4-hydrogen-medium": {"display": "Gemini 4 Hydrogen Medium", "efforts": ["low", "medium", "high", "xhigh"], "default": "medium"},
     "gemini-4-hydrogen-high": {"display": "Gemini 4 Hydrogen High", "efforts": ["low", "medium", "high", "xhigh"], "default": "high"},
     "gemini-4-hydrogen-xhigh": {"display": "Gemini 4 Hydrogen XHigh", "efforts": ["low", "medium", "high", "xhigh"], "default": "xhigh"},
+    "gemini-4-neon": {"display": "Gemini 4 Neon", "efforts": ["low", "medium", "high", "xhigh"], "default": "high"},
+    "gemini-4-neon-low": {"display": "Gemini 4 Neon Low", "efforts": ["low", "medium", "high", "xhigh"], "default": "low"},
+    "gemini-4-neon-medium": {"display": "Gemini 4 Neon Medium", "efforts": ["low", "medium", "high", "xhigh"], "default": "medium"},
+    "gemini-4-neon-high": {"display": "Gemini 4 Neon High", "efforts": ["low", "medium", "high", "xhigh"], "default": "high"},
+    "gemini-4-neon-xhigh": {"display": "Gemini 4 Neon XHigh", "efforts": ["low", "medium", "high", "xhigh"], "default": "xhigh"},
     "gemini-pro-orchestrator": {"display": "Orchestrator Carbon", "efforts": ["low", "medium", "high"], "default": "medium"},
+    "gemini-pro-orchestrator-neon": {"display": "Orchestrator Neon", "efforts": ["low", "medium", "high"], "default": "medium"},
+    "gemini-pro-orchestrator-argon": {"display": "Orchestrator Argon", "efforts": ["low", "medium", "high"], "default": "medium"},
     "gemini-4-argon": {"display": "Gemini 4 Argon", "efforts": ["low", "medium", "high"], "default": "medium"},
     "gemini-4-argon-low": {"display": "Gemini 4 Argon Low", "efforts": ["low", "medium", "high"], "default": "low"},
     "gemini-4-argon-medium": {"display": "Gemini 4 Argon Medium", "efforts": ["low", "medium", "high"], "default": "medium"},
@@ -81,7 +88,10 @@ MODEL_SPECS: Dict[str, Dict[str, Any]] = {
 BASE_TO_VARIANTS: Dict[str, List[str]] = {
     "gemini-4-carbon": ["gemini-4-carbon", "gemini-4-carbon-low", "gemini-4-carbon-medium", "gemini-4-carbon-high"],
     "gemini-4-hydrogen": ["gemini-4-hydrogen", "gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh"],
+    "gemini-4-neon": ["gemini-4-neon", "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh"],
     "gemini-pro-orchestrator": ["gemini-pro-orchestrator"],
+    "gemini-pro-orchestrator-neon": ["gemini-pro-orchestrator-neon"],
+    "gemini-pro-orchestrator-argon": ["gemini-pro-orchestrator-argon"],
     "gemini-4-argon": ["gemini-4-argon", "gemini-4-argon-low", "gemini-4-argon-medium", "gemini-4-argon-high"],
     "gemini-3.8-flash": ["gemini-3.8-flash", "gemini-3.8-flash-low", "gemini-3.8-flash-medium", "gemini-3.8-flash-high"],
     "claude-opus-5-5": ["claude-opus-5-5", "claude-opus-5-5-low", "claude-opus-5-5-medium", "claude-opus-5-5-high"],
@@ -992,12 +1002,26 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
     }
 
 
+def _extract_effort_suffix(model_id: str) -> Optional[str]:
+    m = re.match(r"^.+-(low|medium|high|xhigh|max)$", model_id.strip().lower())
+    return m.group(1) if m else None
+
+
 def _normalize_probed_models(raw_models: Any) -> List[Dict[str, Any]]:
+    raw_items = [item for item in raw_models if isinstance(item, dict)] if isinstance(raw_models, list) else []
+    observed_family_efforts: Dict[str, set[str]] = {}
+    for item in raw_items:
+        mid = str(item.get("id") or item.get("upstreamModelId") or "").strip().lower()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", mid):
+            continue
+        for vid in BASE_TO_VARIANTS.get(mid, [mid]):
+            eff_suffix = _extract_effort_suffix(vid)
+            if eff_suffix:
+                observed_family_efforts.setdefault(_strip_effort_suffix(vid), set()).add(eff_suffix)
+
     models: List[Dict[str, Any]] = []
     seen: set[str] = set()
-    for item in raw_models if isinstance(raw_models, list) else []:
-        if not isinstance(item, dict):
-            continue
+    for item in raw_items:
         mid = str(item.get("id") or item.get("upstreamModelId") or "").strip().lower()
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", mid):
             continue
@@ -1007,8 +1031,16 @@ def _normalize_probed_models(raw_models: Any) -> List[Dict[str, Any]]:
                 continue
             seen.add(vid)
             spec = MODEL_SPECS.get(vid, {})
-            efforts = [str(e) for e in (item.get("efforts") or spec.get("efforts") or ["low", "medium", "high"])]
-            default_eff = str(spec.get("default") or ("medium" if "medium" in efforts else efforts[0]))
+            raw_effs = item.get("efforts")
+            if isinstance(raw_effs, list) and len(raw_effs) > 0:
+                efforts = [str(e) for e in raw_effs]
+            else:
+                base_effs = list(spec.get("efforts") or ["low", "medium", "high"])
+                sibling_effs = observed_family_efforts.get(_strip_effort_suffix(vid), set())
+                merged = set(base_effs) | sibling_effs
+                efforts = [e for e in VALID_EFFORTS if e in merged] or ["low", "medium", "high"]
+            inferred_default = _extract_effort_suffix(vid)
+            default_eff = str(spec.get("default") or inferred_default or ("medium" if "medium" in efforts else efforts[0]))
             models.append(
                 {
                     "upstreamModelId": vid,
