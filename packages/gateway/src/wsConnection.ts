@@ -842,33 +842,11 @@ export async function autoResumeFromHello(
     if (!session) {
       const resumableKeys = this.sessions.getResumableKeys((k) => k === sessionKey)
       if (resumableKeys.length > 0) {
-        try {
-          const cfg = await this._getAgentsConfig()
-          const agent = cfg.agents.find((a) => a.id === aid) ?? ({ id: aid } as any)
-          // 模型权威 §3:预热的 engine/model 取 catalog 投影(不查 baked);预热非 turn
-          // → 不套 codex 真值表。投影拉不到 → 抛 → 下方既有 catch:跳过预热(不回落 baked),
-          // 真正的 turn 到来时带 envelope 走 §2 判定。
-          const preExec = await resolveLocalExecutionIfEnforced({
-            agent,
-            kind: 'prewarm',
-            defaultModel: this.deps.config.defaults.model,
-          })
-          // As sessionPreheat: a Codex pre-warm without its route would check the chat's
-          // thread against the local rollout store and drop a remote lane's thread id. The
-          // socket is still registered and its replay cursor still served below.
-          if (preExec?.engine !== 'codex') session = await this.sessions.getOrCreate({
-            sessionKey,
-            agent,
-            ...localExecutionOverride(preExec),
-            channel: 'webchat',
-            peerId,
-            // Pre-warm path still knows the authenticated userId from the
-            // reconnected WS (hello). Pass it through so any turn that
-            // fires before a fresh inbound.message can still persist via
-            // the direct-userId path instead of short-circuiting on
-            // getClientSession(peerId).
-            userId: helloUserId,
-          })
+        if (this.sessions.hasRemoteBoundResume?.(sessionKey)) {
+          // Remote-bound lanes (cc5 / remote-driver-v4) cannot be pre-warmed locally without a
+          // signed executionBackend; spawning a local default runner wastes a process and would
+          // occupy the session slot before the signed remote turn arrives. Still register the WS.
+          this.log.info('engine_preheat_skipped', { sessionKey, outcome: 'skipped_remote_lane' })
           this.lastActiveChannel.set(aid, {
             channel: 'webchat',
             peerId,
@@ -876,10 +854,46 @@ export async function autoResumeFromHello(
             userId: helloUserId,
             at: Date.now(),
           })
-          this.log.info('auto-resume on-demand pre-warmed', { sessionKey })
-        } catch (err) {
-          this.log.error('auto-resume failed to pre-warm', { sessionKey }, err)
-          continue
+        } else {
+          try {
+            const cfg = await this._getAgentsConfig()
+            const agent = cfg.agents.find((a) => a.id === aid) ?? ({ id: aid } as any)
+            // 模型权威 §3:预热的 engine/model 取 catalog 投影(不查 baked);预热非 turn
+            // → 不套 codex 真值表。投影拉不到 → 抛 → 下方既有 catch:跳过预热(不回落 baked),
+            // 真正的 turn 到来时带 envelope 走 §2 判定。
+            const preExec = await resolveLocalExecutionIfEnforced({
+              agent,
+              kind: 'prewarm',
+              defaultModel: this.deps.config.defaults.model,
+            })
+            // As sessionPreheat: a Codex pre-warm without its route would check the chat's
+            // thread against the local rollout store and drop a remote lane's thread id. The
+            // socket is still registered and its replay cursor still served below.
+            if (preExec?.engine !== 'codex') session = await this.sessions.getOrCreate({
+              sessionKey,
+              agent,
+              ...localExecutionOverride(preExec),
+              channel: 'webchat',
+              peerId,
+              // Pre-warm path still knows the authenticated userId from the
+              // reconnected WS (hello). Pass it through so any turn that
+              // fires before a fresh inbound.message can still persist via
+              // the direct-userId path instead of short-circuiting on
+              // getClientSession(peerId).
+              userId: helloUserId,
+            })
+            this.lastActiveChannel.set(aid, {
+              channel: 'webchat',
+              peerId,
+              sessionKey,
+              userId: helloUserId,
+              at: Date.now(),
+            })
+            this.log.info('auto-resume on-demand pre-warmed', { sessionKey })
+          } catch (err) {
+            this.log.error('auto-resume failed to pre-warm', { sessionKey }, err)
+            continue
+          }
         }
       } else {
         continue // Not in resume-map either — skip

@@ -1254,6 +1254,10 @@ export async function bootAutoResume(this: GatewayLifecycleHost): Promise<void> 
     // 145-session cold start, holding every queued user message.
     await new Promise<void>((resolve) => setImmediate(resolve))
     if (this.sessions.getByKey(sessionKey)) continue
+    if (this.sessions.hasRemoteBoundResume?.(sessionKey)) {
+      this.log.info('engine_preheat_skipped', { sessionKey, outcome: 'skipped_remote_lane' })
+      continue
+    }
 
     const parts = sessionKey.split(':')
     const agentId = parts[1]

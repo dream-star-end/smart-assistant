@@ -79,3 +79,12 @@ test('new-draft path refuses non-Codex even when legacy GET preparation allows i
     listGroups: async () => { throw Error('must not read groups') }, hasOfficial: async () => true })
   assert.equal(await prepare(3n, { ...args, codexOnly: true }), null)
 })
+
+test('remote-pool models never trigger container-local engine preheat', async () => {
+  const prepareRemote = makeEnginePreheatPreparation({
+    resolveAllowedModel: async () => ({ engine: 'antigravity', canonicalModel: 'antigravity-gemini-4-neon-remote' }),
+    listGroups: async () => { throw Error('must not read groups') },
+    hasOfficial: async () => true,
+  })
+  assert.equal(await prepareRemote(3n, { ...args, modelId: 'antigravity-gemini-4-neon-remote' }), null)
+})

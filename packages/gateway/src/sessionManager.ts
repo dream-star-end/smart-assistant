@@ -84,6 +84,7 @@ import {
 import './engine/zcodeAdapter.js'
 import './engine/antigravityAdapter.js'
 import './remotePool/registerRemoteDriver.js'
+import { isRemoteBoundResumeId } from './cc5SessionBackend.js'
 import { RESUME_HISTORY_MAX, pickResumableId, probeResumeArtifact } from './engine/resumeArtifacts.js'
 import type {
   AutomaticRetryState,
@@ -837,6 +838,10 @@ export class SessionManager {
   getResumableKeys(filter?: (key: string) => boolean): string[] {
     const keys = [...this._resumeMap.keys()]
     return filter ? keys.filter(filter) : keys
+  }
+
+  hasRemoteBoundResume(sessionKey: string): boolean {
+    return isRemoteBoundResumeId(this._resumeMap.get(sessionKey))
   }
 
   beginPromptQueueExecutionFence(sessionKey: string): PromptQueueExecutionFence {

@@ -819,11 +819,17 @@ async function resolveOrReplaceExistingSession(args: {
     !diff.workspaceModeChanged &&
     !diff.workspaceCwdChanged &&
     !diff.projectIdChanged
+  const resumingBoundRemoteOverEmptyPreheat =
+    !existing.turns &&
+    !existing.runner.nativeSessionId &&
+    !existing.runner.executionBackend &&
+    executionBackend !== undefined &&
+    normalizeEngineTag(host._resumeMapProvider.get(opts.sessionKey)) === desiredEngine
   const replacementNotice: AgentSession['_contextRebuildNotice'] =
-    existing.providerTag !== desiredEngine
-      ? 'engine-switch'
-      : generationAdvancedOnly
-        ? undefined
+    resumingBoundRemoteOverEmptyPreheat || generationAdvancedOnly
+      ? undefined
+      : existing.providerTag !== desiredEngine
+        ? 'engine-switch'
         : 'native-resume-loss'
   if (
     host._promptQueueExecutionKeys.has(opts.sessionKey) ||
