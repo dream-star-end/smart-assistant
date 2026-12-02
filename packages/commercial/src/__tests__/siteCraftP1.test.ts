@@ -6,7 +6,8 @@ import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { BUNDLE_MAX_FILE_BYTES, scanScriptContent } from '../marketplace/bundle.js'
+import { PLATFORM_BUNDLE_MAX_FILE_BYTES } from '../agent-sandbox/platformBundle.js'
+import { scanScriptContent } from '../marketplace/bundle.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(HERE, '../../../..')
@@ -88,7 +89,7 @@ function dirTotalBytes(dir: string): number {
 }
 
 describe('site-design-craft P1 scripts, CN font subsetting, and golden scaffold/retrofit', () => {
-  it('satisfies platform bundle size (<= 64 KB) and script safety gates for all Python scripts', () => {
+  it('satisfies platform bundle size (<= 1 MB) and script safety gates for all Python scripts', () => {
     const pyFiles = readdirSync(SCRIPTS_DIR).filter((f) => f.endsWith('.py'))
     assert.ok(pyFiles.includes('subset_cn_font.py'))
     assert.ok(pyFiles.includes('scaffold_site.py'))
@@ -97,9 +98,12 @@ describe('site-design-craft P1 scripts, CN font subsetting, and golden scaffold/
     for (const file of pyFiles) {
       const fullPath = join(SCRIPTS_DIR, file)
       const size = statSync(fullPath).size
-      assert.ok(size <= BUNDLE_MAX_FILE_BYTES, `${file} exceeds ${BUNDLE_MAX_FILE_BYTES} bytes (${size})`)
+      assert.ok(
+        size <= PLATFORM_BUNDLE_MAX_FILE_BYTES,
+        `${file} exceeds ${PLATFORM_BUNDLE_MAX_FILE_BYTES} bytes (${size})`,
+      )
       const content = readFileSync(fullPath, 'utf8')
-      const findings = scanScriptContent(content, file)
+      const findings = scanScriptContent(`scripts/${file}`, content)
       assert.equal(findings.length, 0, `${file} triggered scanScriptContent: ${JSON.stringify(findings)}`)
     }
   })

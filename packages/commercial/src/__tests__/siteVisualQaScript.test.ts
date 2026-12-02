@@ -6,7 +6,8 @@ import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { BUNDLE_MAX_FILE_BYTES, scanScriptContent } from '../marketplace/bundle.js'
+import { PLATFORM_BUNDLE_MAX_FILE_BYTES } from '../agent-sandbox/platformBundle.js'
+import { scanScriptContent } from '../marketplace/bundle.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(HERE, '../../../..')
@@ -432,7 +433,7 @@ function writeBadSite(siteDir: string): void {
 }
 
 describe('site_visual_qa.py pre-publish dual-viewport visual QA', () => {
-  it('passes script security scanner and bundle size constraints', () => {
+  it('passes script security scanner and platform bundle size constraints', () => {
     const scriptsDir = dirname(VISUAL_QA_SCRIPT)
     for (const fileName of [
       'site_visual_qa.py',
@@ -443,8 +444,8 @@ describe('site_visual_qa.py pre-publish dual-viewport visual QA', () => {
     ]) {
       const content = readFileSync(join(scriptsDir, fileName), 'utf8')
       assert.ok(
-        Buffer.byteLength(content, 'utf8') <= BUNDLE_MAX_FILE_BYTES,
-        `${fileName} must stay under ${BUNDLE_MAX_FILE_BYTES} bytes`,
+        Buffer.byteLength(content, 'utf8') <= PLATFORM_BUNDLE_MAX_FILE_BYTES,
+        `${fileName} must stay under ${PLATFORM_BUNDLE_MAX_FILE_BYTES} bytes`,
       )
       const flags = scanScriptContent(`scripts/${fileName}`, content)
       assert.deepEqual(flags, [], `unexpected script scanner flags for ${fileName}: ${JSON.stringify(flags)}`)
