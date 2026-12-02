@@ -213,9 +213,9 @@ describe("Sidebar 会话列表", () => {
       theme: "light",
       onSetTheme,
     });
-    // 顶部「新建任务」+ 空态 CTA 均匹配 /新建会话/, 取 DOM 序第一个(顶部按钮)锁 class 契约。
+    // 顶部「新建会话」+ 空态 CTA 均匹配 /新建会话/, 取 DOM 序第一个(顶部按钮)锁 class 契约。
     // SIDEBAR-R1：可见边界(描边 + 实底)画在外层卡片 [data-sidebar-new] 上，按钮本身透明铺满。
-    const create = screen.getAllByRole("button", { name: /新建任务/ })[0];
+    const create = screen.getAllByRole("button", { name: /^新建会话$/ })[0];
     const createCard = create.closest("[data-sidebar-new]");
     expect(createCard).not.toBeNull();
     expect(createCard).toHaveClass("text-section");
@@ -1596,7 +1596,9 @@ describe("Sidebar S-01 / UI-1 空项目不占行", () => {
     });
     expect(document.querySelectorAll("[data-flat-kind='hint']")).toHaveLength(0);
     expect(screen.queryByText("暂无会话")).toBeNull();
-    expect(screen.getAllByRole("button", { name: /^新建任务（新建会话）$|^新建会话$/ })).toHaveLength(1);
+    // 精确文本「新建会话」必须在有会话时依然可见（C1 用户契约门禁 `getByText("新建会话", { exact: true })`）。
+    expect(screen.getByText("新建会话")).toBeVisible();
+    expect(screen.getAllByRole("button", { name: /^新建会话$/ })).toHaveLength(1);
     expect(screen.getByRole("button", { name: "在 乙 新建会话" })).toBeInTheDocument();
   });
 
@@ -1613,7 +1615,7 @@ describe("Sidebar S-01 / UI-1 空项目不占行", () => {
     });
     const hintRows = [...document.querySelectorAll<HTMLElement>("[data-flat-kind='hint']")];
     expect(hintRows.map((r) => Number.parseInt(r.style.height, 10))).toEqual([108]);
-    const news = screen.getAllByRole("button", { name: /^新建任务（新建会话）$|^新建会话$/ });
+    const news = screen.getAllByRole("button", { name: /^新建会话$/ });
     // [0] 顶部；[1] 未分类大 CTA
     expect(news).toHaveLength(2);
     fireEvent.click(news[1]!);

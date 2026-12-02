@@ -1171,7 +1171,7 @@ export const Sidebar = memo(function Sidebar({
           )}
         </div>
 
-        {/* 主操作：Manus 2.0 新建任务行（36px 圆角 8px + 右侧快捷键角标）；有智能体选择时右侧细线切出下拉。 */}
+        {/* 主操作：Manus 2.0 风格新建会话行（36px 圆角 8px + 右侧快捷键角标；保持「新建会话」文案与用户契约门禁一致）；有智能体选择时右侧细线切出下拉。 */}
         <div
           data-sidebar-new
           className="group/new oc-btn-tactile mb-2 flex h-9 w-full items-stretch rounded-lg border border-border/75 bg-surface text-section transition-colors duration-150 ease-standard hover:border-border-strong [@media(hover:none)]:h-[46px] max-sm:h-[46px]"
@@ -1190,8 +1190,7 @@ export const Sidebar = memo(function Sidebar({
               size={16}
               className="shrink-0 text-fg"
             />
-            <span className="truncate">新建任务</span>
-            <span className="sr-only">（新建会话）</span>
+            <span className="truncate">新建会话</span>
             <kbd
               aria-hidden="true"
               data-testid="sidebar-new-shortcut"
