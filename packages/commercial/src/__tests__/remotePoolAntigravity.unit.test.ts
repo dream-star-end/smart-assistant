@@ -39,7 +39,7 @@ test('loadRemoteDriverRegistry registers antigravity driver with capacity and au
   assert.equal(reg.driverId, 'antigravity')
   assert.equal(reg.engineId, 'antigravity')
   assert.equal(reg.authorityEngine, 'antigravity')
-  assert.equal(reg.profileMaxLanes, 5)
+  assert.equal(reg.profileMaxLanes, 8)
   assert.equal(reg.coreDigest, loadRemoteDriverRegistry().get('codex')?.coreDigest)
   assert.equal(reg.controllerSha256, loadRemoteDriverRegistry().get('codex')?.controllerSha256)
 })

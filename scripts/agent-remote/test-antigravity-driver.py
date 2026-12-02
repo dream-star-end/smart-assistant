@@ -153,7 +153,7 @@ class AntigravityDriverTests(unittest.TestCase):
         self.assertEqual(entry["driverId"], "antigravity")
         self.assertEqual(entry["engineId"], "antigravity")
         self.assertEqual(entry["authorityEngine"], "antigravity")
-        self.assertEqual(entry["profileMaxLanes"], 5)
+        self.assertEqual(entry["profileMaxLanes"], 8)
 
         mod, meta, _ = load_driver("antigravity")
         self.assertEqual(meta["driverId"], "antigravity")

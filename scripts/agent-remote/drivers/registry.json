@@ -107,7 +107,7 @@
       "socketMemoryMiB": 128,
       "probeMemoryMiB": 768,
       "headroomMiB": 768,
-      "profileMaxLanes": 5,
+      "profileMaxLanes": 8,
       "requireNodeObservation": true,
       "roles": [
         "provision",
