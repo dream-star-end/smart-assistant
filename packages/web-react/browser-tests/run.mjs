@@ -1849,6 +1849,47 @@ await check("T24 mermaid 有效语法真出 SVG、半截语法回退可读源码
   }
   if (brokenState.svgs !== 0) throw new Error("无效 mermaid 仍渲染了图(应只回退源码)");
 
+  // ②·5 OCV5-976: 宽横向流程图点全屏放大预览时，SVG 必须按真实几何尺寸铺开（不得塌缩成 300px），
+  //      且放大/缩小/适应窗口控制真实改变渲染尺寸，全屏副本 id 与行内隔离。
+  const wide = page.getByTestId("mermaid-wide");
+  await wide.getByTestId("mermaid-diagram").locator("svg").waitFor({ state: "attached", timeout: 20000 });
+  const inlineWideId = await wide.getByTestId("mermaid-diagram").locator("svg").getAttribute("id");
+  await wide.getByRole("button", { name: "全屏放大预览" }).click();
+  const fsDialog = page.getByRole("dialog", { name: "流程图预览" });
+  await fsDialog.waitFor({ state: "visible", timeout: 5000 });
+  const fsMetrics = await fsDialog.evaluate((el) => {
+    const vp = el.querySelector('[data-testid="mermaid-fullscreen-viewport"]');
+    const svgEl = el.querySelector('[data-testid="mermaid-fullscreen-stage"] svg');
+    const vpRect = vp?.getBoundingClientRect();
+    const svgRect = svgEl?.getBoundingClientRect();
+    return {
+      vpWidth: vpRect?.width ?? 0,
+      svgWidth: svgRect?.width ?? 0,
+      svgHeight: svgRect?.height ?? 0,
+      svgId: svgEl?.getAttribute("id") ?? "",
+    };
+  });
+  if (fsMetrics.svgId === inlineWideId) {
+    throw new Error(`全屏流程图与行内 SVG 共用 id=${fsMetrics.svgId}（会导致 marker/style 冲突）`);
+  }
+  if (fsMetrics.svgWidth < fsMetrics.vpWidth * 0.7 || fsMetrics.svgWidth < 600) {
+    throw new Error(
+      `宽流程图全屏预览塌缩过小: svgWidth=${fsMetrics.svgWidth.toFixed(1)}, vpWidth=${fsMetrics.vpWidth.toFixed(1)}`,
+    );
+  }
+  // 点击「放大」真实增大 SVG 渲染宽度
+  await fsDialog.getByRole("button", { name: "放大" }).click();
+  const zoomedWidth = await fsDialog.evaluate(() => {
+    const svgEl = document.querySelector('[data-testid="mermaid-fullscreen-stage"] svg');
+    return svgEl?.getBoundingClientRect().width ?? 0;
+  });
+  if (zoomedWidth <= fsMetrics.svgWidth + 20) {
+    throw new Error(`点击放大后流程图未变大: before=${fsMetrics.svgWidth.toFixed(1)}, after=${zoomedWidth.toFixed(1)}`);
+  }
+  // 关闭弹窗以便后续 body 顶层残留检查
+  await fsDialog.getByRole("button", { name: "关闭全屏预览" }).click();
+  await fsDialog.waitFor({ state: "hidden", timeout: 5000 });
+
   // ③ 富块不许往 <body> 顶层塞节点。mermaid 对坏输入调 render 会把 "Syntax error"
   //    图挂到 body 上并残留(用户看到一个飘在页面上的红叉图),生产代码靠先 parse 挡住。
   //    这里不认 mermaid 的内部命名(实现细节,换版本就漂),只认"body 顶层多出了不属于

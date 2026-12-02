@@ -3641,11 +3641,24 @@ createRoot(document.getElementById("model-selector-root")!).render(
 // 两个用户可见事实:①语法有效 → 真出图;②流式半截/语法错 → 回退可读源码,
 // 既不白屏、也不留"渲染中"占位、更不把 mermaid 的错误图注入 <body>。
 const MERMAID_OK = ["```mermaid", "graph TD; MERMAIDOKSTART-->MERMAIDOKEND;", "```"].join("\n");
+const MERMAID_WIDE = [
+  "```mermaid",
+  "flowchart LR",
+  "  subgraph G1[第一阶段]",
+  "    A[需求收集与拆解] --> B[方案设计评审] --> C[核心模块开发] --> D[集成联调测试]",
+  "  end",
+  "  subgraph G2[第二阶段]",
+  "    E[灰度发布验证] --> F[全量流量切换] --> G[监控指标巡检] --> H[复盘文档归档]",
+  "  end",
+  "  D --> E",
+  "```",
+].join("\n");
 const MERMAID_BROKEN = ["```mermaid", "MERMAIDBROKENSOURCE {{{ not a diagram", "```"].join("\n");
 
 createRoot(document.getElementById("markdown-rich-root")!).render(
   <StrictMode>
     <div data-testid="mermaid-ok"><Markdown>{MERMAID_OK}</Markdown></div>
+    <div data-testid="mermaid-wide"><Markdown>{MERMAID_WIDE}</Markdown></div>
     <div data-testid="mermaid-broken"><Markdown>{MERMAID_BROKEN}</Markdown></div>
   </StrictMode>,
 );

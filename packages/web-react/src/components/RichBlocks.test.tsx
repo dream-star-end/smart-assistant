@@ -2,7 +2,15 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach } from "vitest";
 import { describe, expect, it, vi } from "vitest";
-import { ChartBlock, HtmlPreview, OptionsBlock } from "./RichBlocks";
+import {
+  ChartBlock,
+  HtmlPreview,
+  MermaidBlock,
+  OptionsBlock,
+  computeMermaidFitScale,
+  parseSvgIntrinsicSize,
+  prepareFullscreenMermaidSvg,
+} from "./RichBlocks";
 import { ChatInteractionContext } from "./tool/context";
 import { OptionsGroupFooter, OptionsGroupProvider } from "./optionsGroup";
 
@@ -573,6 +581,106 @@ describe("ChartBlock 悬浮微工具条(OCV5-838)", () => {
     expect(await screen.findByRole("dialog", { name: "图表预览" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "关闭全屏预览" }));
     expect(screen.queryByRole("dialog", { name: "图表预览" })).toBeNull();
+  });
+});
+
+describe("MermaidBlock 全屏放大预览与缩放(OCV5-976)", () => {
+  it("parseSvgIntrinsicSize 优先提取 viewBox，忽略百分比与 max-width", () => {
+    const wide =
+      '<svg id="mmd1" width="100%" style="max-width: 1620.5px;" viewBox="0 0 1620.5 184"><g/></svg>';
+    expect(parseSvgIntrinsicSize(wide)).toEqual({ width: 1620.5, height: 184 });
+
+    const commaVb = '<svg viewBox="-8,-8,420,260"><g/></svg>';
+    expect(parseSvgIntrinsicSize(commaVb)).toEqual({ width: 420, height: 260 });
+
+    const fixedAttrs = '<svg style="max-width: 500px" width="640px" height="320"><g/></svg>';
+    expect(parseSvgIntrinsicSize(fixedAttrs)).toEqual({ width: 640, height: 320 });
+
+    const percentOnly = '<svg width="100%" height="100%"><g/></svg>';
+    expect(parseSvgIntrinsicSize(percentOnly)).toBeNull();
+  });
+
+  it("prepareFullscreenMermaidSvg 剥离 max-width、保留其余内联样式并隔离 SVG ID", () => {
+    const raw =
+      '<svg id="mmdr1" width="100%" style="max-width: 1620px; background-color: transparent;" viewBox="0 0 1620 184">' +
+      "<style>#mmdr1{font-family:Inter;}</style>" +
+      '<defs><marker id="mmdr1_flowchart-v2-pointEnd"/></defs>' +
+      '<path marker-end="url(#mmdr1_flowchart-v2-pointEnd)"/></svg>';
+    const prepared = prepareFullscreenMermaidSvg(raw, "mmdr1");
+    expect(prepared.size).toEqual({ width: 1620, height: 184 });
+    expect(prepared.svg).toContain('id="mmdr1fs"');
+    expect(prepared.svg).toContain("#mmdr1fs{font-family:Inter;}");
+    expect(prepared.svg).toContain('id="mmdr1fs_flowchart-v2-pointEnd"');
+    expect(prepared.svg).toContain("url(#mmdr1fs_flowchart-v2-pointEnd)");
+    expect(prepared.svg).not.toContain("max-width");
+    expect(prepared.svg).toContain('style="background-color: transparent"');
+    expect(prepared.svg).toContain('width="100%" height="100%"');
+  });
+
+  it("computeMermaidFitScale 为宽横向流程图铺满视口宽、为小图适度放大不溢出", () => {
+    // 1600x180 宽横向图在 1400x780 视口中应铺满可用宽 (1400-48)/1600 = 0.845
+    const wideScale = computeMermaidFitScale(1400, 780, 1600, 180);
+    expect(wideScale).toBeCloseTo(1352 / 1600, 3);
+    expect(Math.round(1600 * wideScale)).toBe(1352);
+
+    // 200x120 小图自动放大上限 200%
+    expect(computeMermaidFitScale(1400, 780, 200, 120)).toBe(2);
+  });
+
+  it("全屏打开宽流程图按真实尺寸铺开，且放大/缩小/100%/适应与快捷键均可控", async () => {
+    const parse = vi.fn(async () => true);
+    const renderSvg = vi.fn(async (id: string) => ({
+      svg: `<svg id="${id}" width="100%" style="max-width: 1600px;" viewBox="0 0 1600 180"><style>#${id}{font-size:14px;}</style><defs><marker id="${id}_pointEnd"/></defs><g><rect width="1600" height="180" /><text>WIDEFLOW</text></g></svg>`,
+    }));
+    vi.doMock("mermaid", () => ({
+      default: { initialize: vi.fn(), parse, render: renderSvg },
+    }));
+
+    const origInnerW = window.innerWidth;
+    const origInnerH = window.innerHeight;
+    Object.defineProperty(window, "innerWidth", { value: 1448, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 884, configurable: true });
+
+    try {
+      render(<MermaidBlock code={"flowchart LR\nA-->B-->C-->D"} />);
+      const inline = await screen.findByTestId("mermaid-diagram");
+      const inlineSvgId = inline.querySelector("svg")?.getAttribute("id");
+      expect(inlineSvgId).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "全屏放大预览" }));
+      const dialog = await screen.findByRole("dialog", { name: "流程图预览" });
+      const stage = screen.getByTestId("mermaid-fullscreen-stage");
+      const fsSvg = stage.querySelector("svg");
+      expect(fsSvg).not.toBeNull();
+      expect(fsSvg?.getAttribute("id")).toBe(`${inlineSvgId}fs`);
+
+      // 初始按自适应铺开，远大于原塌缩的 300px
+      const initialW = Number.parseFloat(stage.style.width);
+      expect(initialW).toBeGreaterThan(1000);
+
+      // 重置为 100% → 精确还原 1600x180
+      fireEvent.click(screen.getByRole("button", { name: "重置为 100%" }));
+      expect(screen.getByTestId("mermaid-zoom-percent")).toHaveTextContent("100%");
+      expect(stage.style.width).toBe("1600px");
+      expect(stage.style.height).toBe("180px");
+
+      // 点放大 → 125% (2000x225)
+      fireEvent.click(screen.getByRole("button", { name: "放大" }));
+      expect(screen.getByTestId("mermaid-zoom-percent")).toHaveTextContent("125%");
+      expect(stage.style.width).toBe("2000px");
+
+      // 键盘 '-' 缩小回 100%
+      fireEvent.keyDown(dialog, { key: "-" });
+      expect(screen.getByTestId("mermaid-zoom-percent")).toHaveTextContent("100%");
+
+      // 点适应窗口恢复自适应
+      fireEvent.click(screen.getByRole("button", { name: "适应窗口" }));
+      expect(Number.parseFloat(stage.style.width)).toBe(initialW);
+    } finally {
+      Object.defineProperty(window, "innerWidth", { value: origInnerW, configurable: true });
+      Object.defineProperty(window, "innerHeight", { value: origInnerH, configurable: true });
+      vi.doUnmock("mermaid");
+    }
   });
 });
 
