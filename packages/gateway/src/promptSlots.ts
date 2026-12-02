@@ -1671,6 +1671,18 @@ export async function fetchPlatformSlotsFromMaster(
   return r === null ? null : r.slots
 }
 
+type PlatformSlotsDetailedResult = {
+  ok: boolean
+  slots: RemotePlatformSlot[]
+  promptPolicy?: PromptPrivacyPolicy
+}
+
+/**
+ * In-flight request coalescing for identical `(url, bearer)` fetches.
+ * Never caches after settlement — preserves fresh privacy consent on every sequential turn.
+ */
+const inFlightPlatformSlotFetches = new Map<string, Promise<PlatformSlotsDetailedResult>>()
+
 /**
  * 同 {@link fetchPlatformSlotsFromMaster},但区分「master 正常返回(可能为空)」与「拉取失败」:
  * Intelligent UI 开关比对(intelligentUiDesired.ts)要知道失败,失败时不能当成「已关闭」。
@@ -1678,7 +1690,7 @@ export async function fetchPlatformSlotsFromMaster(
 export async function fetchPlatformSlotsFromMasterDetailed(
   ctx: PromptSlotContext,
   deps: FetchPlatformSlotsDeps = {},
-): Promise<{ ok: boolean; slots: RemotePlatformSlot[]; promptPolicy?: PromptPrivacyPolicy } | null> {
+): Promise<PlatformSlotsDetailedResult | null> {
   const env = deps.env ?? process.env
   const baseUrl = env[ENV_MASTER_URL]
   const bearer = env[ENV_CONTAINER_TOKEN]
@@ -1695,73 +1707,96 @@ export async function fetchPlatformSlotsFromMasterDetailed(
   if (isWebRenderedIuiSessionKey(ctx.sessionKey) && !isWebchatSessionKey(ctx.sessionKey)) query.set('surface', 'taskboard')
   if (query.size) url += `?${query}`
 
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
-  let status: number
-  let bodyText: string
-  try {
-    const res = await fetcher(url, {
-      method: 'GET',
-      headers: { authorization: `Bearer ${bearer}` },
-      signal: controller.signal,
-    })
-    status = res.statusCode
-    bodyText = await readBoundedText(res.body, 256 * 1024)
-  } catch (err) {
-    // 网络 / DNS / abort —— 容器 spawn 期间 master 出问题,fail-soft 返 [],
-    // 主流程照常推进。warn 不 error:slot 缺席不影响功能正确性。
-    slotsLog.warn('platform slot fetch failed, returning empty', undefined, err)
-    return { ok: false, slots: [] }
-  } finally {
-    clearTimeout(timer)
-  }
-
-  if (status !== 200) {
-    // 401/403 = 容器 token 不对或 bound_ip 不匹配(env 注错 / 容器迁移),
-    // 5xx = master 本身出问题。两种都不在 spawn 路径上做花式重试。
-    slotsLog.warn('platform slot fetch non-200', { status })
-    return { ok: false, slots: [] }
-  }
-
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(bodyText)
-  } catch {
-    slotsLog.warn('platform slot response JSON parse failed')
-    return { ok: false, slots: [] }
-  }
-
-  // 防御性 shape 校验:必须是 `{ slots: [...] }`。
-  if (
-    parsed === null ||
-    typeof parsed !== 'object' ||
-    !Array.isArray((parsed as { slots: unknown }).slots)
-  ) {
-    return { ok: false, slots: [] }
-  }
-
-  const out: RemotePlatformSlot[] = []
-  for (const raw of (parsed as { slots: unknown[] }).slots) {
-    if (raw === null || typeof raw !== 'object') continue
-    const r = raw as Record<string, unknown>
-    const name = typeof r.name === 'string' ? r.name : null
-    const content = typeof r.content === 'string' ? r.content : null
-    if (!name || !PLATFORM_SLOT_WHITELIST.has(name)) continue
-    if (content === null) continue
-    const trimmed = content.trim()
-    if (!trimmed) continue
-    // MODEL_HINT 必须带 canonicalModelId(provider 已 canonicalize 的 model id),
-    // 否则容器侧 metric label 防线会失效 —— 直接丢弃这条 slot 比注入但缺 meta 安全。
-    if (name === 'MODEL_HINT') {
-      const cid = typeof r.canonicalModelId === 'string' ? r.canonicalModelId : null
-      if (!cid || cid.length === 0) continue
-      out.push({ name, content: trimmed, canonicalModelId: cid })
-    } else {
-      out.push({ name, content: trimmed })
+  const coalesceKey = deps.fetcher === undefined ? `${url}\0${bearer}` : undefined
+  if (coalesceKey !== undefined) {
+    const existing = inFlightPlatformSlotFetches.get(coalesceKey)
+    if (existing) {
+      return structuredClone(await existing)
     }
   }
-  const promptPolicy = parsePromptPrivacyPolicy((parsed as Record<string, unknown>).promptPolicy)
-  return { ok: true, slots: out, ...(promptPolicy ? { promptPolicy } : {}) }
+
+  const runFetch = async (): Promise<PlatformSlotsDetailedResult> => {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    let status: number
+    let bodyText: string
+    try {
+      const res = await fetcher(url, {
+        method: 'GET',
+        headers: { authorization: `Bearer ${bearer}` },
+        signal: controller.signal,
+      })
+      status = res.statusCode
+      bodyText = await readBoundedText(res.body, 256 * 1024)
+    } catch (err) {
+      // 网络 / DNS / abort —— 容器 spawn 期间 master 出问题,fail-soft 返 [],
+      // 主流程照常推进。warn 不 error:slot 缺席不影响功能正确性。
+      slotsLog.warn('platform slot fetch failed, returning empty', undefined, err)
+      return { ok: false, slots: [] }
+    } finally {
+      clearTimeout(timer)
+    }
+
+    if (status !== 200) {
+      // 401/403 = 容器 token 不对或 bound_ip 不匹配(env 注错 / 容器迁移),
+      // 5xx = master 本身出问题。两种都不在 spawn 路径上做花式重试。
+      slotsLog.warn('platform slot fetch non-200', { status })
+      return { ok: false, slots: [] }
+    }
+
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(bodyText)
+    } catch {
+      slotsLog.warn('platform slot response JSON parse failed')
+      return { ok: false, slots: [] }
+    }
+
+    // 防御性 shape 校验:必须是 `{ slots: [...] }`。
+    if (
+      parsed === null ||
+      typeof parsed !== 'object' ||
+      !Array.isArray((parsed as { slots: unknown }).slots)
+    ) {
+      return { ok: false, slots: [] }
+    }
+
+    const out: RemotePlatformSlot[] = []
+    for (const raw of (parsed as { slots: unknown[] }).slots) {
+      if (raw === null || typeof raw !== 'object') continue
+      const r = raw as Record<string, unknown>
+      const name = typeof r.name === 'string' ? r.name : null
+      const content = typeof r.content === 'string' ? r.content : null
+      if (!name || !PLATFORM_SLOT_WHITELIST.has(name)) continue
+      if (content === null) continue
+      const trimmed = content.trim()
+      if (!trimmed) continue
+      // MODEL_HINT 必须带 canonicalModelId(provider 已 canonicalize 的 model id),
+      // 否则容器侧 metric label 防线会失效 —— 直接丢弃这条 slot 比注入但缺 meta 安全。
+      if (name === 'MODEL_HINT') {
+        const cid = typeof r.canonicalModelId === 'string' ? r.canonicalModelId : null
+        if (!cid || cid.length === 0) continue
+        out.push({ name, content: trimmed, canonicalModelId: cid })
+      } else {
+        out.push({ name, content: trimmed })
+      }
+    }
+    const promptPolicy = parsePromptPrivacyPolicy((parsed as Record<string, unknown>).promptPolicy)
+    return { ok: true, slots: out, ...(promptPolicy ? { promptPolicy } : {}) }
+  }
+
+  if (coalesceKey === undefined) {
+    return runFetch()
+  }
+  const promise = runFetch()
+  inFlightPlatformSlotFetches.set(coalesceKey, promise)
+  try {
+    return structuredClone(await promise)
+  } finally {
+    if (inFlightPlatformSlotFetches.get(coalesceKey) === promise) {
+      inFlightPlatformSlotFetches.delete(coalesceKey)
+    }
+  }
 }
 
 async function readBoundedText(

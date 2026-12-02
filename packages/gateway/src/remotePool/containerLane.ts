@@ -66,6 +66,10 @@ import {
 import { promptPrivacyFingerprint } from '../promptPrivacyPolicy.js'
 import type { IntelligentUiApplied } from '../promptSlots.js'
 import { isRemoteResourceCode, nodeMemoryError } from '../execEnv/remoteNodeMemory.js'
+import {
+  getSharedStandbyToolHostPool,
+  type StandbyRemoteToolHostPool,
+} from '../execEnv/remoteToolHostPool.js'
 import { lookupRemoteSwarmMcpContext } from '../remoteSwarmRuntime.js'
 import { SubprocessRunner } from '../subprocessRunner.js'
 import { RemoteObservationGate } from './observationGate.js'
@@ -425,6 +429,7 @@ export class RemotePoolRelayClient {
     turnKey: string
     catalog: { tools: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }> }
     instructions?: string
+    effort?: string
   }): Promise<{
     seq: number
     nativeSessionId: string
@@ -438,6 +443,7 @@ export class RemotePoolRelayClient {
       turnKey: input.turnKey,
       catalog: input.catalog,
       ...(input.instructions !== undefined ? { instructions: input.instructions } : {}),
+      ...(input.effort ? { effort: input.effort } : {}),
     })
     remotePoolNeed(
       reply.ready === true &&
@@ -605,6 +611,7 @@ export type LaneToolHost = Pick<Cc5ToolHost, 'tools' | 'execute' | 'close'> &
 
 export interface RemoteContainerLaneOptions {
   readonly executionRoot?: string
+  readonly standbyPool?: StandbyRemoteToolHostPool | false
   readonly hostFactory?: (
     root: string,
     lifecycleId: string,
@@ -1001,17 +1008,30 @@ export class RemoteContainerLane {
     this.appliedRemoteSwarmMcpKey = undefined
   }
 
+  private resolveStandbyPool(): StandbyRemoteToolHostPool | undefined {
+    if (this.laneOptions.hostFactory || this.laneOptions.standbyPool === false) return undefined
+    if (this.laneOptions.standbyPool) return this.laneOptions.standbyPool
+    const raw = process.env.OC_CC5_TOOLHOST_STANDBY?.trim().toLowerCase()
+    if (raw === '0' || raw === 'false' || raw === 'off') return undefined
+    return getSharedStandbyToolHostPool()
+  }
+
   private async ensureTools(
     supportsVision?: boolean,
     frozenPolicy?: PromptPrivacyPolicy,
   ): Promise<Cc5ToolCatalog> {
     return (this.toolsInit ??= (async () => {
       const swarmMcpKeyAtBuild = this.currentRemoteSwarmMcpKey()
-      await privateDirAsync(this.executionRoot)
-      const lifecycleId = randomUUID()
-      const root = join(this.executionRoot, `remotev4-${this.binding.driverId}-${lifecycleId}`)
-      await privateDirAsync(root)
-      await syncDirAsync(this.executionRoot)
+      const standbyPool = this.resolveStandbyPool()
+      // Overlap standby prewarm with buildPlatformContext so we never wait serially.
+      if (standbyPool) {
+        void standbyPool
+          .prewarm(this.executionRoot, process.env, {
+            maxInputBytes: REMOTE_V4_TOOL_INPUT_MAX_BYTES,
+            maxResultBytes: REMOTE_V4_TOOL_RESULT_MAX_BYTES,
+          })
+          .catch((err) => void err)
+      }
       const context = await this.buildPlatformContext(supportsVision, frozenPolicy, false)
       this.cleanupContext = context.cleanup
       this.resolvedPlatformPrompt = context.platformPrompt ?? ''
@@ -1023,9 +1043,37 @@ export class RemoteContainerLane {
       this.promptInitialized = true
       try {
         const onPermission = (raw: Record<string, unknown>) => this.handleHostPermission(raw)
-        const host =
-          this.laneOptions.hostFactory?.(root, lifecycleId, context.profile, context.env, onPermission) ??
-          new Cc5ToolHost(
+        let root: string
+        let host: LaneToolHost
+        if (this.laneOptions.hostFactory) {
+          await privateDirAsync(this.executionRoot)
+          const lifecycleId = randomUUID()
+          root = join(this.executionRoot, `remotev4-${this.binding.driverId}-${lifecycleId}`)
+          await privateDirAsync(root)
+          await syncDirAsync(this.executionRoot)
+          host = this.laneOptions.hostFactory(root, lifecycleId, context.profile, context.env, onPermission)
+        } else if (standbyPool) {
+          const claimed = await standbyPool.claim({
+            executionRoot: this.executionRoot,
+            driverId: this.binding.driverId,
+            profile: context.profile,
+            env: context.env,
+            onPermission,
+            options: {
+              maxInputBytes: REMOTE_V4_TOOL_INPUT_MAX_BYTES,
+              maxResultBytes: REMOTE_V4_TOOL_RESULT_MAX_BYTES,
+            },
+            baseEnvForReplenish: process.env,
+          })
+          root = claimed.root
+          host = claimed.host
+        } else {
+          await privateDirAsync(this.executionRoot)
+          const lifecycleId = randomUUID()
+          root = join(this.executionRoot, `remotev4-${this.binding.driverId}-${lifecycleId}`)
+          await privateDirAsync(root)
+          await syncDirAsync(this.executionRoot)
+          host = new Cc5ToolHost(
             root,
             lifecycleId,
             context.profile,
@@ -1036,6 +1084,7 @@ export class RemoteContainerLane {
               maxResultBytes: REMOTE_V4_TOOL_RESULT_MAX_BYTES,
             },
           )
+        }
         this.host = host
         const onHostResetNeeded = (abortedHost: LaneToolHost) => { if (this.host === abortedHost) { this.host = undefined; this.toolsInit = undefined } }
         const laneBrokerReq = { operationId: this.binding.operationId, sessionKey: this.opts.sessionKey, laneRoot: root, leaseId: this.laneOptions.execEnvLeaseId, onHostResetNeeded, getPermissionHandler: () => this.activeTurn?.onPermission }
@@ -1307,7 +1356,12 @@ export class RemoteContainerLane {
         remotePoolNeed(this.remoteAppStoppedProven, 'REMOTE_APP_STOP_UNPROVEN')
       }
 
-      const { admittedReply, instructions } = await this.admitTurnOnRelay(turn, catalog)
+      const normalizedEffort = validated.effort?.trim() || undefined
+      const { admittedReply, instructions } = await this.admitTurnOnRelay(
+        turn,
+        catalog,
+        normalizedEffort,
+      )
       turn.nativeSessionId = admittedReply.nativeSessionId
       this.boundNativeSessionId = admittedReply.nativeSessionId
       this.observation.bindSession(admittedReply.nativeSessionId)
@@ -1358,6 +1412,7 @@ export class RemoteContainerLane {
   private async admitTurnOnRelay(
     turn: ActiveLaneTurn,
     catalog: Cc5ToolCatalog,
+    effort?: string,
   ): Promise<{ admittedReply: Awaited<ReturnType<RemotePoolRelayClient['admit']>>; instructions: string }> {
     const parsed = JSON.parse(catalog.json) as {
       tools: Array<{ name: string; description?: string; inputSchema: Record<string, unknown> }>
@@ -1378,7 +1433,12 @@ export class RemoteContainerLane {
     let admittedReply: Awaited<ReturnType<RemotePoolRelayClient['admit']>>
     try {
       admittedReply = await this.client.admit({
-        authority: turn.authority, lease, turnKey: turn.turnKey, catalog: { tools: wireTools }, instructions,
+        authority: turn.authority,
+        lease,
+        turnKey: turn.turnKey,
+        catalog: { tools: wireTools },
+        instructions,
+        ...(effort ? { effort } : {}),
       })
     } catch (err) {
       this.fence(err instanceof Error ? err.message : 'REMOTE_ADMIT_FAILED')

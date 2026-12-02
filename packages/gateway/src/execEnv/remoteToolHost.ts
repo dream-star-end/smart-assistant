@@ -53,10 +53,45 @@ export function buildToolHostChildEnv(source: NodeJS.ProcessEnv = {}): NodeJS.Pr
   }
 }
 
+export const DEFAULT_TOOLHOST_SUPERVISOR_PATH = fileURLToPath(
+  new URL('../../../../scripts/agent-remote/cc5-toolhost-supervisor.py', import.meta.url),
+)
+
+const BLOCKED_ENV_OVERRIDE_KEYS: ReadonlySet<string> = new Set([
+  'NODE_OPTIONS',
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'DYLD_INSERT_LIBRARIES',
+])
+
+export interface PreboundStandbyToolHost {
+  readonly root: string
+  readonly lifecycleId: string
+  readonly child: ChildProcessWithoutNullStreams
+  readonly exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>
+  readonly standbyEnv: NodeJS.ProcessEnv
+  readonly leftoverStdout?: string
+}
+
 export interface RemoteToolHostOptions {
   readonly maxInputBytes?: number
   readonly maxResultBytes?: number
   readonly supervisorPath?: string
+  readonly standby?: PreboundStandbyToolHost
+}
+
+export function computeStandbyEnvOverrides(
+  standbyEnv: NodeJS.ProcessEnv,
+  targetEnv: NodeJS.ProcessEnv,
+): Record<string, string> {
+  const overrides: Record<string, string> = {}
+  for (const [key, value] of Object.entries(targetEnv)) {
+    if (value === undefined || BLOCKED_ENV_OVERRIDE_KEYS.has(key)) continue
+    if (standbyEnv[key] !== value) {
+      overrides[key] = value
+    }
+  }
+  return overrides
 }
 
 async function writeHostProfileAsync(profilePath: string, profile: Cc5HostProfile): Promise<void> {
@@ -129,7 +164,7 @@ function parseValidatedHostTools(tools: unknown): Cc5HostTool[] {
   })
 }
 
-async function verifyStoppedProofFileAsync(
+export async function verifyStoppedProofFileAsync(
   root: string,
   lifecycleId: string,
   supervisorPid: number | undefined,
@@ -192,14 +227,31 @@ export class RemoteToolHost {
     environment: NodeJS.ProcessEnv | undefined,
     options: RemoteToolHostOptions | undefined,
   ): Promise<void> {
-    const supervisor =
-      options?.supervisorPath ??
-      fileURLToPath(
-        new URL('../../../../scripts/agent-remote/cc5-toolhost-supervisor.py', import.meta.url),
-      )
     const profilePath = join(this.root, 'host-profile.json')
     await writeHostProfileAsync(profilePath, profile)
     if (this.closing) throw new Error('CC5_TOOLHOST_STOPPED_DURING_EXECUTION')
+    const effectiveEnv = buildEffectiveEnv(environment, options)
+    if (options?.standby) {
+      const standby = options.standby
+      this.child = standby.child
+      this.exited = standby.exited
+      this.attachChildStreams(standby.child, standby.leftoverStdout ?? '')
+      if (standby.child.exitCode !== null || standby.child.signalCode !== null) {
+        throw new Error('CC5_TOOLHOST_STANDBY_EXITED')
+      }
+      const envOverrides = computeStandbyEnvOverrides(standby.standbyEnv, effectiveEnv)
+      const bindResult = await this.request(
+        'openclaude/bind_profile',
+        { profilePath, envOverrides },
+        INIT_TIMEOUT_MS,
+      )
+      if (bindResult.bound !== true) {
+        throw new Error('CC5_TOOLHOST_STANDBY_BIND_INVALID')
+      }
+      await this.load(standby.child)
+      return
+    }
+    const supervisor = options?.supervisorPath ?? DEFAULT_TOOLHOST_SUPERVISOR_PATH
     const child = spawn(
       '/usr/bin/python3',
       [
@@ -212,7 +264,7 @@ export class RemoteToolHost {
         profilePath,
       ],
       {
-        env: buildEffectiveEnv(environment, options),
+        env: effectiveEnv,
         detached: true,
         stdio: ['pipe', 'pipe', 'pipe'],
       },
@@ -225,24 +277,39 @@ export class RemoteToolHost {
     await this.load(child)
   }
 
-  private attachChildStreams(child: ChildProcessWithoutNullStreams): void {
+  private attachChildStreams(child: ChildProcessWithoutNullStreams, initialBuffer = ''): void {
     child.stderr.resume()
     const decoder = new StringDecoder('utf8')
-    let buffer = ''
+    let buffer = initialBuffer
+    const drainLines = (): void => {
+      if (Buffer.byteLength(buffer) > MAX_LINE_BYTES) throw new Error('limit')
+      let index: number
+      while ((index = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, index)
+        buffer = buffer.slice(index + 1)
+        this.handleStdoutRow(JSON.parse(line) as Record<string, unknown>)
+      }
+    }
+    if (buffer.length > 0) {
+      try {
+        drainLines()
+      } catch (err) {
+        void err
+        this.fail()
+        return
+      }
+    }
     child.stdout.on('data', (chunk: Buffer) => {
       try {
         buffer += decoder.write(chunk)
-        if (Buffer.byteLength(buffer) > MAX_LINE_BYTES) throw new Error('limit')
-        let index: number
-        while ((index = buffer.indexOf('\n')) >= 0) {
-          const line = buffer.slice(0, index)
-          buffer = buffer.slice(index + 1)
-          this.handleStdoutRow(JSON.parse(line) as Record<string, unknown>)
-        }
-      } catch {
+        drainLines()
+      } catch (err) {
+        void err
         this.fail()
       }
     })
+    // Standby slots pause stdout after `openclaude/standby_ready`; explicitly resume flowing mode.
+    child.stdout.resume()
     child.once('error', () => this.fail())
     child.once('exit', () => {
       if (!this.closing) this.fail()
@@ -425,6 +492,10 @@ export class RemoteToolHost {
       }
       child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
     })
+  }
+
+  waitReady(): Promise<void> {
+    return this.ready
   }
 
   async tools(): Promise<Cc5HostTool[]> {

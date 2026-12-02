@@ -33,7 +33,10 @@ export { collectAvailableMcpToolNames }
 import { randomBytes } from 'node:crypto'
 import { fchmodSync, fchownSync, linkSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { IncomingMessage, ServerResponse, createServer } from 'node:http'
+import { disposeStandbyCc5ToolHostPool, prewarmStandbyCc5ToolHost } from './cc5ToolHost.js'
+import { CC5_AUTHORITY_KEYRING_FILE } from './execEnv/remoteToolPrimitives.js'
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
 import { type InboundFrame, type OutboundMessage, shouldServeInline, type JobTerminal } from '@openclaude/protocol'
 import { getDelegateMaxConcurrent, getDelegateReviewReservedSlots } from './delegateCapacity.js'
@@ -543,12 +546,28 @@ export class Gateway {
   async start(): Promise<void> {
     if (this._isToolBrokerEnabled()) this._ensureToolBrokerRuntime()
     await reconcileGatewayRemoteSwarmOnBoot({ agentsConfig: this.deps.agentsConfig, log: this.log })
-    return startImpl.call(this as unknown as GatewayLifecycleHost)
+    await startImpl.call(this as unknown as GatewayLifecycleHost)
+    this._prewarmStandbyCc5ToolHostIfContainer()
+  }
+  private _prewarmStandbyCc5ToolHostIfContainer(): void {
+    if (!hasContainerCatalogEnv()) return
+    const executionRoot = join(paths.home, '.cc5-native-tools')
+    void stat(CC5_AUTHORITY_KEYRING_FILE)
+      .then(() => prewarmStandbyCc5ToolHost(executionRoot))
+      .catch((err) => {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code
+        if (code !== 'ENOENT' && code !== 'EACCES') {
+          this.log.warn('standby cc5 toolhost prewarm failed', undefined, err)
+        }
+      })
   }
   public shutdown(exit = true): Promise<void> { return shutdownImpl.call(this as unknown as GatewayLifecycleHost, exit) }
   public get isShuttingDown(): boolean { return this._shuttingDown }
-  private _doShutdown(exit: boolean): Promise<void> {
+  private async _doShutdown(exit: boolean): Promise<void> {
     this._toolBrokerRuntime?.dispose()
+    await disposeStandbyCc5ToolHostPool().catch((err) => {
+      this.log.warn('standby cc5 toolhost dispose failed', undefined, err)
+    })
     return _doShutdownImpl.call(this as unknown as GatewayLifecycleHost, exit)
   }
 

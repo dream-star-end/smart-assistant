@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  applyCc5StandbyEnvOverrides,
   boundCc5ToolResultSize,
   createCc5ToolDispatcher,
   isCc5ToolConcurrencySafe,
   isCc5ToolHostCommand,
+  isCc5ToolHostStandbyCommand,
+  parseCc5BindProfileRequest,
   parseCc5HostProfile,
 } from './cc5ToolHost.js'
 
@@ -653,4 +656,124 @@ test('text and image over the shared bound keep the text head and a bounded imag
       (second.type === 'image' ||
         (second.type === 'text' && second.text!.startsWith('[image omitted:'))),
   )
+})
+
+test('exact standby tool-host command is accepted while malformed standby variants throw', () => {
+  const standbyArgs = ['mcp', 'serve', '--tool-profile', 'full', '--standby']
+  assert.equal(isCc5ToolHostCommand(standbyArgs), true)
+  assert.equal(isCc5ToolHostStandbyCommand(standbyArgs), true)
+  assert.equal(
+    isCc5ToolHostStandbyCommand([
+      'mcp',
+      'serve',
+      '--tool-profile',
+      'full',
+      '--host-profile',
+      '/run/host-profile.json',
+    ]),
+    false,
+  )
+  for (const args of [
+    ['--standby'],
+    ['mcp', 'serve', '--standby'],
+    ['mcp', 'serve', '--tool-profile', 'full', '--standby=1'],
+    ['mcp', 'serve', '--tool-profile', 'full', '--standby', '--debug'],
+    [
+      'mcp',
+      'serve',
+      '--tool-profile',
+      'full',
+      '--standby',
+      '--host-profile',
+      '/run/host-profile.json',
+    ],
+    ['mcp', 'serve', '--tool-profile', 'minimal', '--standby'],
+  ]) {
+    assert.throws(() => isCc5ToolHostCommand(args), /REJECTED/)
+    assert.equal(isCc5ToolHostStandbyCommand(args), false)
+  }
+})
+
+test('bind_profile request parser and env override sanitizer enforce closed bounds and invariants', () => {
+  assert.deepEqual(
+    parseCc5BindProfileRequest({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'openclaude/bind_profile',
+      params: {
+        profilePath: '/run/cc5/host-profile.json',
+        envOverrides: {
+          OC_SESSION_KEY: 'agent:main:webchat:dm:1',
+          NODE_OPTIONS: '--require /tmp/evil.js',
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '0',
+        },
+      },
+    }),
+    {
+      id: 1,
+      profilePath: '/run/cc5/host-profile.json',
+      envOverrides: {
+        OC_SESSION_KEY: 'agent:main:webchat:dm:1',
+      },
+    },
+  )
+
+  const targetEnv: NodeJS.ProcessEnv = {
+    NODE_OPTIONS: '--inspect',
+    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '0',
+  }
+  applyCc5StandbyEnvOverrides(
+    {
+      OC_SESSION_KEY: 's1',
+      NODE_OPTIONS: '--require /tmp/evil.js',
+      LD_PRELOAD: '/tmp/evil.so',
+      CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '0',
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '0',
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: '0',
+    },
+    targetEnv,
+  )
+  assert.equal(targetEnv.OC_SESSION_KEY, 's1')
+  assert.equal(targetEnv.NODE_OPTIONS, undefined)
+  assert.equal(targetEnv.LD_PRELOAD, undefined)
+  assert.equal(targetEnv.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, '1')
+  assert.equal(targetEnv.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, '1')
+  assert.equal(targetEnv.CLAUDE_CODE_DISABLE_AUTO_MEMORY, '1')
+
+  const tooManyEnv: Record<string, string> = {}
+  for (let i = 0; i < 130; i++) tooManyEnv[`K_${i}`] = 'v'
+  for (const bad of [
+    null,
+    { jsonrpc: '1.0', id: 1, method: 'openclaude/bind_profile', params: { profilePath: '/a' } },
+    { jsonrpc: '2.0', id: 1, method: 'initialize', params: { profilePath: '/a' } },
+    { jsonrpc: '2.0', method: 'openclaude/bind_profile', params: { profilePath: '/a' } },
+    { jsonrpc: '2.0', id: 1, method: 'openclaude/bind_profile', params: { profilePath: 'relative.json' } },
+    { jsonrpc: '2.0', id: 1, method: 'openclaude/bind_profile', params: { profilePath: '/a', extra: 1 } },
+    {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'openclaude/bind_profile',
+      params: { profilePath: '/a', envOverrides: { 'BAD-KEY': '1' } },
+    },
+    {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'openclaude/bind_profile',
+      params: { profilePath: '/a', envOverrides: { GOOD: 'a\0b' } },
+    },
+    {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'openclaude/bind_profile',
+      params: { profilePath: '/a', envOverrides: { BIG: 'x'.repeat(20_000) } },
+    },
+    {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'openclaude/bind_profile',
+      params: { profilePath: '/a', envOverrides: tooManyEnv },
+    },
+  ]) {
+    assert.throws(() => parseCc5BindProfileRequest(bad), /REJECTED/)
+  }
 })
