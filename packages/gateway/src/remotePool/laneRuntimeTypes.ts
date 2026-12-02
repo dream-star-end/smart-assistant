@@ -14,6 +14,7 @@ import type {
 } from '../cc5LaneOwnership.js'
 import { CC5_MOUNT } from '../execEnv/remoteToolPrimitives.js'
 import type { RemotePoolRelay } from './relay.js'
+import type { RemotePoolSshMuxPort } from './sshMuxPool.js'
 import type { RemotePoolBinding, RemotePoolHostPort, RemotePoolLaneSpec } from './types.js'
 
 export type { LaneOwnerMetadata, ProcessAliveChecker, SocketListeningChecker }
@@ -193,6 +194,8 @@ export interface RuntimeOptions {
   baseRoot: string
   controllerPath: string
   evidenceRoot?: string
+  /** Optional shared root-owned SSH ControlMaster pool to avoid repeated fresh handshakes. */
+  sshMuxPool?: RemotePoolSshMuxPort
   /** Optional test fixture seam to inject a v4 host port instead of spawning SSH/sandbox. */
   v4HostFactory?: (placement: RemoteDriverV4LanePlacement) => RemotePoolHostPort
   /** Legacy unused fixture hook retained in type signature for backwards compatibility. */

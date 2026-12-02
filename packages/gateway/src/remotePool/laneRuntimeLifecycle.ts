@@ -82,7 +82,13 @@ function createV4Host(
   if (v4.spec.manifest.root.startsWith('/tmp/oc-drvtest-')) {
     return RemotePoolSshHost.forLocalSandbox(v4.spec, buildSandboxEnv(ctx.env))
   }
-  return RemotePoolSshHost.forSshTarget(v4.sshTarget, v4.spec)
+  return RemotePoolSshHost.forSshTarget(
+    v4.sshTarget,
+    v4.spec,
+    undefined,
+    false,
+    ctx.options.sshMuxPool,
+  )
 }
 
 export async function closeControlServerAsync(
@@ -330,6 +336,7 @@ export async function startDriverV4LaneAsync(
     const host = createV4Host(ctx, v4)
     const preflight = await host.preflight()
     if (!preflight.memoryOk) throw nodeMemoryError(preflight.activeSessions, preflight.code)
+    const initialPreflightPassedAt = Date.now()
     const ownerMeta = ctx.buildLaneOwnerMetadata({
       sessionKey: request.sessionKey,
       operationId: placement.operationId,
@@ -347,6 +354,7 @@ export async function startDriverV4LaneAsync(
       spec: v4.spec,
       journalDir: join(dir, 'journal'),
       finance: v4Finance,
+      initialPreflightPassedAt,
       onNativeSession: (id) =>
         ctx.hooks.onNativeThread!(placement.operationId, placement.generation!, id, true),
       onRemoteStart: () =>

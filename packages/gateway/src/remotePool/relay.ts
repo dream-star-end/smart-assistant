@@ -55,6 +55,8 @@ import {
 const MAX_BODY_BYTES = 16 * 1024 * 1024
 const MAX_OUTPUT_BYTES = 32 * 1024 * 1024
 const MAX_TOOL_BODY_BYTES = 6 * 1024 * 1024
+const INITIAL_PREFLIGHT_REUSE_TTL_MS = 60_000
+const ADMIT_EFFORT_RE = /^[a-z0-9_-]{1,32}$/i
 const CONTENT_BLOB_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const CONTENT_MIME_RE = /^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/i
 const TEXT_ONLY_REMOTE_DRIVERS = new Set<string>()
@@ -151,6 +153,8 @@ export interface RemotePoolRelayOptions {
   readonly journalDir: string
   readonly finance: RemotePoolFinancePort
   readonly worker?: DriverWorkerClient
+  /** Epoch ms when `host.preflight()` already passed during lane creation; avoids duplicate cold SSH RTT. */
+  readonly initialPreflightPassedAt?: number
   readonly onNativeSession?: (nativeSessionId: string) => Promise<void>
   readonly onRemoteStart?: () => Promise<void>
   readonly observeFrame?: (channel: 'app' | 'tool', frame: unknown) => void
@@ -253,6 +257,7 @@ export class RemotePoolRelay {
 
   private observation?: RemoteObservationGate
   private catalogHash?: string
+  private initialPreflightPassedAt?: number
   private admitted?: { authority: string; lease: string; payload: ModelAuthorityPayload; turnKey: string }
   private financeTurn?: RemotePoolFinanceTurn
   private expiry?: ReturnType<typeof setTimeout>
@@ -265,6 +270,7 @@ export class RemotePoolRelay {
     this.spec = options.spec
     this.journalDir = options.journalDir
     this.finance = options.finance
+    this.initialPreflightPassedAt = options.initialPreflightPassedAt
     this.ownsWorker = !options.worker
     this.worker = options.worker ?? new DriverWorkerClient({ registryPath: options.spec.registryPath })
     this.onNativeSession = options.onNativeSession ?? (async () => {})
@@ -466,12 +472,35 @@ export class RemotePoolRelay {
     const socket = (this.socket = this.host.open('tool-socket'))
     return new Promise((resolve, reject) => {
       let ready = false
+      let settled = false
+      const cleanup = () => {
+        clearTimeout(timer)
+        this.stateEvents.removeListener('change', onRevoked)
+      }
+      const fail = (err: Error) => {
+        cleanup()
+        if (!settled) {
+          settled = true
+          reject(err)
+        }
+        try {
+          socket.kill('SIGKILL')
+        } catch (killErr) {
+          void killErr
+        }
+        this.fence(err.message)
+      }
+      const onRevoked = () => {
+        if (!ready && this.revoked) {
+          fail(new Error(this.firstCause ?? 'REMOTE_RELAY_FENCED'))
+        }
+      }
       const timer = setTimeout(() => fail(new Error('REMOTE_TOOL_SOCKET_TIMEOUT')), 30_000)
       timer.unref()
-      const fail = (err: Error) => {
-        clearTimeout(timer)
-        reject(err)
-        this.fence(err.message)
+      this.stateEvents.on('change', onRevoked)
+      if (this.revoked) {
+        onRevoked()
+        return
       }
       readJsonLines(
         socket,
@@ -498,7 +527,8 @@ export class RemotePoolRelay {
               'REMOTE_SOCKET_READY_INVALID',
             )
             ready = true
-            clearTimeout(timer)
+            settled = true
+            cleanup()
             resolve()
             return
           }
@@ -539,12 +569,35 @@ export class RemotePoolRelay {
     const app = (this.app = this.host.open('launch'))
     return new Promise((resolve, reject) => {
       let ready = false
+      let settled = false
+      const cleanup = () => {
+        clearTimeout(timer)
+        this.stateEvents.removeListener('change', onRevoked)
+      }
+      const fail = (err: Error) => {
+        cleanup()
+        if (!settled) {
+          settled = true
+          reject(err)
+        }
+        try {
+          app.kill('SIGKILL')
+        } catch (killErr) {
+          void killErr
+        }
+        this.fence(err.message)
+      }
+      const onRevoked = () => {
+        if (!ready && this.revoked) {
+          fail(new Error(this.firstCause ?? 'REMOTE_RELAY_FENCED'))
+        }
+      }
       const timer = setTimeout(() => fail(new Error('REMOTE_APP_READY_TIMEOUT')), 30_000)
       timer.unref()
-      const fail = (err: Error) => {
-        clearTimeout(timer)
-        reject(err)
-        this.fence(err.message)
+      this.stateEvents.on('change', onRevoked)
+      if (this.revoked) {
+        onRevoked()
+        return
       }
       readJsonLines(
         app,
@@ -561,7 +614,8 @@ export class RemotePoolRelay {
             }
             remotePoolNeed(row.kind === 'ready', row.kind === 'error' ? String(row.code) : 'REMOTE_APP_READY_INVALID')
             ready = true
-            clearTimeout(timer)
+            settled = true
+            cleanup()
             this.record('ready', row)
             resolve()
             return
@@ -1081,6 +1135,11 @@ export class RemotePoolRelay {
       instructions === undefined || (!instructions.includes('\u0000') && Buffer.byteLength(instructions, 'utf8') <= 1024 * 1024),
       'REMOTE_INSTRUCTIONS_INVALID',
     )
+    remotePoolNeed(
+      v.effort === undefined || (typeof v.effort === 'string' && ADMIT_EFFORT_RE.test(v.effort)),
+      'REMOTE_ADMIT_EFFORT_INVALID',
+    )
+    const effort = typeof v.effort === 'string' && v.effort.length > 0 ? v.effort : undefined
 
     const info = await this.ensureDriverInfo()
     this.epoch += 1
@@ -1123,14 +1182,21 @@ export class RemotePoolRelay {
     this.armLeaseTimer(v.lease)
     try {
     if (!this.launched) {
-      const pre = await this.host.preflight()
-      if (!pre.memoryOk) {
-        const reason =
-          pre.code === 'REMOTE_NODE_TASKS_EXHAUSTED'
-            ? 'REMOTE_NODE_TASKS_EXHAUSTED'
-            : 'REMOTE_NODE_MEMORY_EXHAUSTED'
-        this.memoryRefused = reason
-        throw nodeMemoryError(pre.activeSessions, reason)
+      const preflightAgeMs =
+        typeof this.initialPreflightPassedAt === 'number'
+          ? Date.now() - this.initialPreflightPassedAt
+          : Number.POSITIVE_INFINITY
+      this.initialPreflightPassedAt = undefined
+      if (!(preflightAgeMs >= 0 && preflightAgeMs < INITIAL_PREFLIGHT_REUSE_TTL_MS)) {
+        const pre = await this.host.preflight()
+        if (!pre.memoryOk) {
+          const reason =
+            pre.code === 'REMOTE_NODE_TASKS_EXHAUSTED'
+              ? 'REMOTE_NODE_TASKS_EXHAUSTED'
+              : 'REMOTE_NODE_MEMORY_EXHAUSTED'
+          this.memoryRefused = reason
+          throw nodeMemoryError(pre.activeSessions, reason)
+        }
       }
       this.launched = true
       this.turnHostAttempted = true
@@ -1145,9 +1211,12 @@ export class RemotePoolRelay {
         throw err
       }
       remotePoolNeed(!this.revoked, 'REMOTE_REVOKED_AFTER_PROVISION')
-      await this.openSocket()
-      remotePoolNeed(!this.revoked, 'REMOTE_REVOKED_AFTER_SOCKET')
-      await this.openApp()
+      const [socketOutcome, appOutcome] = await Promise.allSettled([
+        this.openSocket(),
+        this.openApp(),
+      ])
+      if (socketOutcome.status === 'rejected') throw socketOutcome.reason
+      if (appOutcome.status === 'rejected') throw appOutcome.reason
       remotePoolNeed(!this.revoked, 'REMOTE_REVOKED_AFTER_APP')
 
       const initReply = await this.dispatchCommand(
@@ -1156,6 +1225,7 @@ export class RemotePoolRelay {
           commandId: `init-${this.epoch}`,
           model: this.spec.manifest.model,
           ...(instructions !== undefined ? { instructions } : {}),
+          ...(effort !== undefined ? { effort } : {}),
         },
         { publishReplies: false, waitReply: true },
       )
@@ -1172,6 +1242,7 @@ export class RemotePoolRelay {
           kind: 'resume', commandId: `resume-${this.epoch}`, model: this.spec.manifest.model,
           nativeSessionId: preboundSessionId ?? 'new',
           ...(instructions !== undefined ? { instructions } : {}),
+          ...(effort !== undefined ? { effort } : {}),
         },
         { publishReplies: false, waitReply: true },
       )
@@ -1215,6 +1286,7 @@ export class RemotePoolRelay {
             commandId: `init-${this.epoch}`,
             model: this.spec.manifest.model,
             ...(instructions !== undefined ? { instructions } : {}),
+            ...(effort !== undefined ? { effort } : {}),
           },
           { publishReplies: false, waitReply: true },
         )
@@ -1227,6 +1299,7 @@ export class RemotePoolRelay {
           model: this.spec.manifest.model,
           nativeSessionId: this.nativeSessionId,
           ...(instructions !== undefined ? { instructions } : {}),
+          ...(effort !== undefined ? { effort } : {}),
         },
         { publishReplies: false, waitReply: true },
       )

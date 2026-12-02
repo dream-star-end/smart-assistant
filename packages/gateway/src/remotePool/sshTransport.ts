@@ -13,6 +13,7 @@ import { isAbsolute } from 'node:path'
 import { validateRemoteProbeSnapshot } from '@openclaude/protocol'
 import type { RemoteCcTarget } from '../cc5SshHost.js'
 import { type RemoteResourceCode, isRemoteResourceCode } from '../execEnv/remoteNodeMemory.js'
+import type { RemotePoolSshMuxPort, SshMuxLease } from './sshMuxPool.js'
 import {
   type RemotePoolHostPort,
   type RemotePoolLaneSpec,
@@ -64,6 +65,7 @@ export function buildPinnedSshArgs(
   controllerPath: string,
   role: string,
   root: string,
+  muxSocketPath?: string,
 ): string[] {
   const quote = (val: string) => `'${val.replaceAll("'", "'\\''")}'`
   const remoteCmd = ['/usr/bin/python3', '-I', '-B', controllerPath, role, root]
@@ -84,7 +86,7 @@ export function buildPinnedSshArgs(
     '-o',
     'ControlMaster=no',
     '-o',
-    'ControlPath=none',
+    muxSocketPath ? `ControlPath=${muxSocketPath}` : 'ControlPath=none',
     '-o',
     'IdentitiesOnly=yes',
     '-o',
@@ -104,6 +106,22 @@ export function buildPinnedSshArgs(
   ]
 }
 
+function attachMuxLeaseRelease(
+  child: ChildProcessWithoutNullStreams,
+  lease: SshMuxLease | null | undefined,
+): ChildProcessWithoutNullStreams {
+  if (!lease) return child
+  let released = false
+  const release = () => {
+    if (released) return
+    released = true
+    lease.release()
+  }
+  child.once('close', release)
+  child.once('error', release)
+  return child
+}
+
 export class RemotePoolSshHost implements RemotePoolHostPort {
   private readonly opened = new Set<string>()
   private revoked = false
@@ -115,8 +133,13 @@ export class RemotePoolSshHost implements RemotePoolHostPort {
     private readonly spawnChannel: (
       role: string,
       taskRoot?: string,
+      muxSocketPath?: string,
     ) => ChildProcessWithoutNullStreams,
     private readonly restoreExisting = false,
+    private readonly muxAcquire?: {
+      readonly acquire: () => Promise<SshMuxLease | null>
+      readonly tryAcquireReady: () => SshMuxLease | null
+    },
   ) {}
 
   static forSshTarget(
@@ -124,6 +147,7 @@ export class RemotePoolSshHost implements RemotePoolHostPort {
     spec: RemotePoolLaneSpec,
     spawnSsh: (args: string[]) => ChildProcessWithoutNullStreams = defaultSpawnSsh,
     restoreExisting = false,
+    muxPool?: RemotePoolSshMuxPort,
   ): RemotePoolSshHost {
     assertValidSshHostAndController(target, spec.controllerPath, spec.controllerSha256)
     remotePoolNeed(
@@ -136,9 +160,15 @@ export class RemotePoolSshHost implements RemotePoolHostPort {
     assertPinnedSshFiles(target)
     return new RemotePoolSshHost(
       spec,
-      (role, taskRoot = spec.manifest.root) =>
-        spawnSsh(buildPinnedSshArgs(target, spec.controllerPath, role, taskRoot)),
+      (role, taskRoot = spec.manifest.root, muxSocketPath) =>
+        spawnSsh(buildPinnedSshArgs(target, spec.controllerPath, role, taskRoot, muxSocketPath)),
       restoreExisting,
+      muxPool
+        ? {
+            acquire: () => muxPool.acquire(target),
+            tryAcquireReady: () => muxPool.tryAcquireReady(target),
+          }
+        : undefined,
     )
   }
 
@@ -167,8 +197,25 @@ export class RemotePoolSshHost implements RemotePoolHostPort {
     return this.stopEvidence ? structuredClone(this.stopEvidence) : undefined
   }
 
-  private control(role: string, packet?: unknown, taskRoot?: string): Promise<any> {
-    return invokeControllerControlFrame(this.spawnChannel(role, taskRoot), packet)
+  private async control(role: string, packet?: unknown, taskRoot?: string): Promise<any> {
+    let lease: SshMuxLease | null = null
+    if (this.muxAcquire) {
+      try {
+        lease = await this.muxAcquire.acquire()
+      } catch (err) {
+        void err
+        lease = null
+      }
+    }
+    let child: ChildProcessWithoutNullStreams
+    try {
+      child = this.spawnChannel(role, taskRoot, lease?.socketPath)
+    } catch (err) {
+      lease?.release()
+      throw err
+    }
+    attachMuxLeaseRelease(child, lease)
+    return invokeControllerControlFrame(child, packet)
   }
 
   private checkIdentity(row: any): void {
@@ -337,7 +384,14 @@ export class RemotePoolSshHost implements RemotePoolHostPort {
       'REMOTE_OPEN_ORDER_INVALID',
     )
     this.opened.add(role)
-    return this.spawnChannel(role)
+    const lease = this.muxAcquire?.tryAcquireReady() ?? null
+    try {
+      const child = this.spawnChannel(role, undefined, lease?.socketPath)
+      return attachMuxLeaseRelease(child, lease)
+    } catch (err) {
+      lease?.release()
+      throw err
+    }
   }
 
   async probe(

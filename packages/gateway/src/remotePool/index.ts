@@ -1,6 +1,7 @@
 export * from './types.js'
 export * from './driverWorkerClient.js'
 export * from './observationGate.js'
+export * from './sshMuxPool.js'
 export * from './sshTransport.js'
 export * from './resumeId.js'
 export * from './relay.js'

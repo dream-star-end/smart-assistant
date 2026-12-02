@@ -32,12 +32,14 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { createConnection } from 'node:net'
-import { dirname, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import IORedis from 'ioredis'
 import type { Pool } from 'pg'
 import {
+  RemotePoolSshMuxPool,
   type RemoteLaneRuntimePort,
+  type RemotePoolSshMuxPort,
   createRemoteLaneRuntime,
 } from '@openclaude/gateway/cc5-container-runtime'
 import {
@@ -48,6 +50,7 @@ import {
   recordRemoteLaneState,
   recordRemoteNativeThread,
   recordRemoteStartAttempt,
+  remoteNodeExecKeyDir,
 } from '../account-pool/remoteBrainPool.js'
 import {
   RemoteReleaseDrainCoordinator,
@@ -55,6 +58,7 @@ import {
   recordRemoteDriverLaneState,
   recordRemoteDriverNativeSession,
   recordRemoteDriverStartAttempt,
+  resolveRemoteDriverV4ExecKeyPath,
   type SelectSelfhostRemoteDriverOptions,
   type SelfhostRemoteDriverSelectionResult,
 } from '../account-pool/remotePool/index.js'
@@ -795,6 +799,12 @@ export async function startRemoteRelayDaemon(): Promise<void> {
   // B6: Distinguish intentionally-disabled feature from enabled-but-broken runtime init.
   const policyEnv = process.env as Cc5PolicyEnvironment
   const cc5FeatureEnabled = hasAuthorizedRemotePoolV4Env(policyEnv)
+  const sshMuxPool: RemotePoolSshMuxPort | undefined = cc5FeatureEnabled
+    ? new RemotePoolSshMuxPool({
+        muxRootDir: join(dirname(slotSocketPath), `ssh-mux-${slot ?? 'single'}`),
+        expectedUid: process.getuid?.(),
+      })
+    : undefined
   let runtime: RemoteRelayRuntimeLike | undefined
   let runtimeState: RemoteRelayRuntimeState
 
@@ -829,6 +839,7 @@ export async function startRemoteRelayDaemon(): Promise<void> {
           baseRoot,
           controllerPath,
           evidenceRoot,
+          sshMuxPool,
           ownerSlot: slot ?? 'single',
           ownerInstanceId: instanceId,
           ...(peerClient
@@ -887,6 +898,13 @@ export async function startRemoteRelayDaemon(): Promise<void> {
   let onlineSelfDrainActive = false
   let onlineSelfDrainGeneration = 0
   const closeDaemonResources = async () => {
+    try {
+      await sshMuxPool?.close()
+    } catch (err) {
+      log.warn('remote_relay_ssh_mux_close_error', {
+        err: err instanceof Error ? err.message : String(err),
+      })
+    }
     try {
       await redis.quit()
     } catch {
@@ -994,6 +1012,53 @@ export async function startRemoteRelayDaemon(): Promise<void> {
   console.log(
     `[remote-relay] listening on ${slotSocketPath} (slot=${slot ?? 'single'}, instance=${instanceId}, state=${runtimeState}, symlink=${symlinkReconcile.action})`,
   )
+
+  if (sshMuxPool && runtimeState === 'ready') {
+    void (async () => {
+      try {
+        const res = await pool.query<{
+          ssh_host: string
+          ssh_port: number | null
+          ssh_user: string
+          key_id: string
+          driver_id: string
+        }>(
+          `SELECT DISTINCT n.ssh_host, n.ssh_port, n.ssh_user, n.key_id, p.driver_id
+             FROM remote_agent_nodes n
+             JOIN remote_agent_profiles p ON p.node_id = n.id
+            WHERE n.status = 'active'
+              AND p.status = 'active'
+              AND p.driver_id IS NOT NULL`,
+        )
+        const warmed = await Promise.allSettled(
+          res.rows.map(async (row) => {
+            const execDir = remoteNodeExecKeyDir(String(row.key_id))
+            const keyPath = resolveRemoteDriverV4ExecKeyPath(String(row.key_id), String(row.driver_id))
+            const knownHostsPath = join(execDir, 'known_hosts')
+            if (!existsSync(keyPath) || !existsSync(knownHostsPath)) return false
+            return await sshMuxPool.prewarm({
+              host: String(row.ssh_host),
+              port: Number(row.ssh_port ?? 22),
+              user: String(row.ssh_user),
+              keyPath,
+              knownHostsPath,
+            })
+          }),
+        )
+        const okCount = warmed.filter((w) => w.status === 'fulfilled' && w.value === true).length
+        log.info('remote_relay_ssh_mux_prewarm_done', {
+          slot,
+          candidateCount: res.rows.length,
+          warmedCount: okCount,
+        })
+      } catch (err) {
+        log.warn('remote_relay_ssh_mux_prewarm_failed', {
+          slot,
+          err: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+  }
 
   const shutdown = (signal: string) => {
     if (shuttingDown) return
