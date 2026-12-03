@@ -38,6 +38,9 @@ const AUTH_FAIL_LIMIT_PER_IP = 20
 const AUTH_FAIL_MAP_CAP = 10_000
 const CERT_RELOAD_INTERVAL_MS = 60 * 60_000
 const HEADERS_TIMEOUT_MS = 15_000
+const DEFAULT_RETRY_MS = 250
+const DEFAULT_MAX_RETRY_MS = 5_000
+const DEFAULT_WARN_INTERVAL_MS = 60_000
 const REALM = 'Basic realm="OpenClaude ChatGPT", charset="UTF-8"'
 
 export interface ChatGptProxyEntitlement {
@@ -64,13 +67,22 @@ export interface ChatGptProxyServerDeps {
   listenHost?: string
 }
 
+export interface ChatGptProxyListenRetryOpts {
+  retryMs?: number
+  maxRetryMs?: number
+  warnIntervalMs?: number
+  /** Finite positive deadline in ms; omit, 0, or Infinity to keep retrying until bound or closed. */
+  maxWaitMs?: number
+}
+
 export interface ChatGptProxyServer {
+  readonly server: HttpsServer
   listen(): Promise<{ port: number }>
   /**
-   * Background listen that keeps retrying EADDRINUSE (deploy handoff: the
-   * previous master may still hold the port). Never rejects; logs outcome.
+   * Background listen that keeps retrying EADDRINUSE with exponential backoff
+   * and throttled WARN logs (deploy handoff / dual-slot warm standby). Never rejects.
    */
-  listenWithRetry(opts?: { retryMs?: number; maxWaitMs?: number }): void
+  listenWithRetry(opts?: ChatGptProxyListenRetryOpts): void
   close(): Promise<void>
   activeTunnels(): number
 }
@@ -103,6 +115,8 @@ export function createChatGptProxyServer(deps: ChatGptProxyServerDeps): ChatGptP
   const perUser = new Map<number, number>()
   const authFails = new Map<string, { count: number; windowStart: number }>()
   let reloadTimer: ReturnType<typeof setInterval> | null = null
+  let retryTimer: ReturnType<typeof setTimeout> | null = null
+  let activeAttemptAbort: (() => void) | null = null
   let closing = false
 
   // Built after listen so an ephemeral port (tests) advertises the bound port.
@@ -143,6 +157,13 @@ export function createChatGptProxyServer(deps: ChatGptProxyServerDeps): ChatGptP
       error: err.message,
       remote: (socket as Socket).remoteAddress,
     })
+  })
+
+  // Prevent unhandled 'error' events after listening or when close() aborts an in-flight bind.
+  server.on('error', (err: NodeJS.ErrnoException) => {
+    if (server.listening) {
+      log?.error('chatgpt_proxy.server_error', { error: err?.message ?? String(err) })
+    }
   })
 
   async function handleConnect(
@@ -386,41 +407,132 @@ export function createChatGptProxyServer(deps: ChatGptProxyServerDeps): ChatGptP
     }
   }
 
-  const api: ChatGptProxyServer = {
-    listen(): Promise<{ port: number }> {
-      return new Promise((resolve, reject) => {
-        server.once('error', reject)
-        server.listen(deps.port, deps.listenHost ?? '0.0.0.0', () => {
-          server.off('error', reject)
-          const address = server.address()
-          const port = typeof address === 'object' && address ? address.port : deps.port
-          pacBody = buildChatGptPac(deps.publicHost, port)
+  function listenOnce(retryCtx?: {
+    attempts: number
+    startedAt: number
+  }): Promise<{ port: number }> {
+    return new Promise((resolve, reject) => {
+      if (closing) {
+        reject(new Error('chatgpt proxy server is closed'))
+        return
+      }
+      let settled = false
+      const cleanup = () => {
+        if (settled) return
+        settled = true
+        server.off('listening', onListening)
+        server.off('error', onError)
+        if (activeAttemptAbort === abort) activeAttemptAbort = null
+      }
+      const abort = () => {
+        if (settled) return
+        cleanup()
+        reject(new Error('chatgpt proxy server is closed'))
+      }
+      const onError = (err: NodeJS.ErrnoException) => {
+        cleanup()
+        reject(err)
+      }
+      const onListening = () => {
+        cleanup()
+        if (closing) {
+          try {
+            server.close()
+          } catch {}
+          reject(new Error('chatgpt proxy server is closed'))
+          return
+        }
+        const address = server.address()
+        const port = typeof address === 'object' && address ? address.port : deps.port
+        pacBody = buildChatGptPac(deps.publicHost, port)
+        if (!reloadTimer) {
           reloadTimer = setInterval(maybeReloadCert, CERT_RELOAD_INTERVAL_MS)
           reloadTimer.unref?.()
-          log?.info('chatgpt_proxy.listening', { host: deps.publicHost, port })
-          resolve({ port })
+        }
+        log?.info('chatgpt_proxy.listening', {
+          host: deps.publicHost,
+          port,
+          ...(retryCtx && retryCtx.attempts > 0
+            ? { attempts: retryCtx.attempts, elapsedMs: Math.max(0, now() - retryCtx.startedAt) }
+            : {}),
         })
-      })
+        resolve({ port })
+      }
+      activeAttemptAbort = abort
+      server.once('listening', onListening)
+      server.once('error', onError)
+      try {
+        server.listen(deps.port, deps.listenHost ?? '0.0.0.0')
+      } catch (err) {
+        onError(err as NodeJS.ErrnoException)
+      }
+    })
+  }
+
+  const api: ChatGptProxyServer = {
+    server,
+    listen(): Promise<{ port: number }> {
+      return listenOnce()
     },
     listenWithRetry(opts = {}): void {
-      const retryMs = opts.retryMs ?? 250
-      const deadline = now() + (opts.maxWaitMs ?? 10 * 60_000)
+      if (retryTimer) {
+        clearTimeout(retryTimer)
+        retryTimer = null
+      }
+      const initialRetryMs = Math.max(1, opts.retryMs ?? DEFAULT_RETRY_MS)
+      const maxRetryMs = Math.max(initialRetryMs, opts.maxRetryMs ?? DEFAULT_MAX_RETRY_MS)
+      const warnIntervalMs = Math.max(0, opts.warnIntervalMs ?? DEFAULT_WARN_INTERVAL_MS)
+      const hasFiniteMaxWait =
+        opts.maxWaitMs !== undefined && Number.isFinite(opts.maxWaitMs) && opts.maxWaitMs > 0
+      const startedAt = now()
+      const deadline = hasFiniteMaxWait ? startedAt + opts.maxWaitMs! : Number.POSITIVE_INFINITY
+      let attempts = 0
+      let nextRetryMs = initialRetryMs
+      let lastWarnAt: number | null = null
+
       const attempt = () => {
+        retryTimer = null
         if (closing) return
-        api.listen().catch((err: NodeJS.ErrnoException) => {
-          if (err?.code === 'EADDRINUSE' && now() < deadline) {
-            log?.warn('chatgpt_proxy.port_busy_retry', { port: deps.port, retryMs })
-            const t = setTimeout(attempt, retryMs)
-            t.unref?.()
-            return
-          }
-          log?.error('chatgpt_proxy.listen_failed', { error: err?.message ?? String(err) })
-        })
+        listenOnce(attempts > 0 ? { attempts, startedAt } : undefined).catch(
+          (err: NodeJS.ErrnoException) => {
+            if (closing) return
+            const t = now()
+            const remaining = deadline - t
+            if (err?.code === 'EADDRINUSE' && remaining > 0) {
+              attempts += 1
+              const delay = Number.isFinite(remaining)
+                ? Math.min(nextRetryMs, Math.max(1, remaining))
+                : nextRetryMs
+              nextRetryMs = Math.min(nextRetryMs * 2, maxRetryMs)
+              const elapsedMs = Math.max(0, t - startedAt)
+              if (lastWarnAt === null || t - lastWarnAt >= warnIntervalMs) {
+                lastWarnAt = t
+                log?.warn('chatgpt_proxy.port_busy_retry', {
+                  port: deps.port,
+                  retryMs: delay,
+                  attempts,
+                  elapsedMs,
+                })
+              }
+              retryTimer = setTimeout(attempt, delay)
+              retryTimer.unref?.()
+              return
+            }
+            log?.error('chatgpt_proxy.listen_failed', {
+              port: deps.port,
+              ...(attempts > 0 ? { attempts, elapsedMs: Math.max(0, t - startedAt) } : {}),
+              error: err?.message ?? String(err),
+            })
+          },
+        )
       }
       attempt()
     },
     async close(): Promise<void> {
       closing = true
+      if (retryTimer) clearTimeout(retryTimer)
+      retryTimer = null
+      activeAttemptAbort?.()
       if (reloadTimer) clearInterval(reloadTimer)
       reloadTimer = null
       for (const s of tunnels) {
@@ -430,6 +542,7 @@ export function createChatGptProxyServer(deps: ChatGptProxyServerDeps): ChatGptP
       }
       tunnels.clear()
       perUser.clear()
+      if (!server.listening) return
       await new Promise<void>((resolve) => {
         server.close(() => resolve())
         server.closeAllConnections?.()

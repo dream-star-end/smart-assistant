@@ -455,3 +455,196 @@ describe('chatgpt proxy cap reservation (pending + active)', () => {
     assert.equal(upstream.liveCount(), 0)
   })
 })
+
+describe('chatgpt proxy listenWithRetry (OCV5-999)', () => {
+  let dir: string
+  let tls: { cert: string; key: string }
+  let upstream: Awaited<ReturnType<typeof startFakeUpstream>>
+
+  before(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'oc-cgp-retry-'))
+    tls = selfSignedCert(dir)
+    upstream = await startFakeUpstream()
+  })
+
+  after(() => {
+    upstream.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  function makeProxy(port: number, logs: Array<Record<string, unknown>>): ChatGptProxyServer {
+    return createChatGptProxyServer({
+      publicHost: 'proxy.example.test',
+      port,
+      tlsCertPath: tls.cert,
+      tlsKeyPath: tls.key,
+      upstream: new URL(`http://127.0.0.1:${upstream.port}`),
+      verifyCredential: async () => true,
+      resolveUserRole: async () => 'admin',
+      getEntitlement: async () => ({ assembled: true, allowlist: [] }),
+      logger: createLogger({
+        level: 'info',
+        out: (line) => {
+          logs.push(JSON.parse(line) as Record<string, unknown>)
+        },
+      }),
+      listenHost: '127.0.0.1',
+    })
+  }
+
+  test('retries >=15 EADDRINUSE with exponential backoff, throttled WARN, zero listener leak, and automatic takeover', async () => {
+    const blocker = createNetServer()
+    await new Promise<void>((r) => blocker.listen(0, '127.0.0.1', () => r()))
+    const port = (blocker.address() as { port: number }).port
+    const logs: Array<Record<string, unknown>> = []
+    const warnings: Error[] = []
+    const onWarning = (w: Error) => {
+      if (w.name === 'MaxListenersExceededWarning') warnings.push(w)
+    }
+    process.on('warning', onWarning)
+
+    const proxy = makeProxy(port, logs)
+    // Node's https.createServer registers 1 built-in `setupConnectionsTracking` listener.
+    const baselineListening = proxy.server.listenerCount('listening')
+    let blockerClosed = false
+    try {
+      proxy.listenWithRetry({
+        retryMs: 5,
+        maxRetryMs: 20,
+        warnIntervalMs: 80,
+      })
+
+      let maxAddedListening = proxy.server.listenerCount('listening') - baselineListening
+      const waitDeadline = Date.now() + 5_000
+      while (Date.now() < waitDeadline) {
+        maxAddedListening = Math.max(
+          maxAddedListening,
+          proxy.server.listenerCount('listening') - baselineListening,
+        )
+        const busyWarns = logs.filter((e) => e.msg === 'chatgpt_proxy.port_busy_retry')
+        if (Number(busyWarns.at(-1)?.attempts ?? 0) >= 15) break
+        await sleep(10)
+      }
+
+      const busyWarns = logs.filter((e) => e.msg === 'chatgpt_proxy.port_busy_retry')
+      const maxAttempts = Number(busyWarns.at(-1)?.attempts ?? 0)
+      assert.ok(maxAttempts >= 15, `expected >=15 EADDRINUSE retries, observed ${maxAttempts}`)
+      assert.ok(
+        maxAddedListening <= 1,
+        `listening listener leaked: max added=${maxAddedListening} (baseline=${baselineListening})`,
+      )
+      assert.ok(proxy.server.listenerCount('listening') - baselineListening <= 1)
+      assert.equal(warnings.length, 0, `unexpected warnings: ${warnings.map((w) => w.message)}`)
+      assert.equal(busyWarns[0]?.attempts, 1)
+      assert.equal(busyWarns[0]?.retryMs, 5)
+      assert.equal(
+        busyWarns.at(-1)?.retryMs,
+        20,
+        'exponential backoff should ramp up to maxRetryMs',
+      )
+      assert.ok(
+        busyWarns.length >= 2 && busyWarns.length < maxAttempts,
+        `WARN logs should be throttled (${busyWarns.length} warns for ${maxAttempts} attempts)`,
+      )
+
+      await new Promise<void>((r) => blocker.close(() => r()))
+      blockerClosed = true
+
+      const listenDeadline = Date.now() + 2_000
+      while (
+        Date.now() < listenDeadline &&
+        !logs.some((e) => e.msg === 'chatgpt_proxy.listening')
+      ) {
+        await sleep(10)
+      }
+
+      const listeningLog = logs.find((e) => e.msg === 'chatgpt_proxy.listening')
+      assert.ok(listeningLog, 'expected chatgpt_proxy.listening log after takeover')
+      assert.equal(listeningLog.port, port)
+      assert.ok(Number(listeningLog.attempts ?? 0) >= 15)
+      assert.equal(proxy.server.listenerCount('listening'), baselineListening)
+      assert.equal(warnings.length, 0)
+
+      const health = await tlsRequest(port, 'GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n')
+      assert.equal(health.status, 200)
+      health.socket.destroy()
+    } finally {
+      process.off('warning', onWarning)
+      await proxy.close()
+      if (!blockerClosed) await new Promise<void>((r) => blocker.close(() => r()))
+    }
+  })
+
+  test('explicit finite maxWaitMs gives up, logs listen_failed, and cleans up all listeners', async () => {
+    const blocker = createNetServer()
+    await new Promise<void>((r) => blocker.listen(0, '127.0.0.1', () => r()))
+    const port = (blocker.address() as { port: number }).port
+    const logs: Array<Record<string, unknown>> = []
+    const proxy = makeProxy(port, logs)
+    const baselineListening = proxy.server.listenerCount('listening')
+    let blockerClosed = false
+    try {
+      proxy.listenWithRetry({
+        retryMs: 10,
+        maxRetryMs: 20,
+        warnIntervalMs: 60_000,
+        maxWaitMs: 70,
+      })
+
+      const failDeadline = Date.now() + 2_000
+      while (
+        Date.now() < failDeadline &&
+        !logs.some((e) => e.msg === 'chatgpt_proxy.listen_failed')
+      ) {
+        await sleep(10)
+      }
+
+      assert.ok(
+        logs.some((e) => e.msg === 'chatgpt_proxy.listen_failed'),
+        'expected chatgpt_proxy.listen_failed once maxWaitMs expires',
+      )
+      assert.equal(proxy.server.listenerCount('listening'), baselineListening)
+
+      await new Promise<void>((r) => blocker.close(() => r()))
+      blockerClosed = true
+      await sleep(60)
+      assert.equal(proxy.server.listening, false, 'must stay stopped after maxWaitMs expiration')
+      assert.equal(proxy.server.listenerCount('listening'), baselineListening)
+    } finally {
+      await proxy.close()
+      if (!blockerClosed) await new Promise<void>((r) => blocker.close(() => r()))
+    }
+  })
+
+  test('close() while retrying cancels pending timer and cleans up listeners', async () => {
+    const blocker = createNetServer()
+    await new Promise<void>((r) => blocker.listen(0, '127.0.0.1', () => r()))
+    const port = (blocker.address() as { port: number }).port
+    const logs: Array<Record<string, unknown>> = []
+    const proxy = makeProxy(port, logs)
+    const baselineListening = proxy.server.listenerCount('listening')
+    let blockerClosed = false
+    try {
+      proxy.listenWithRetry({ retryMs: 10, maxRetryMs: 20, warnIntervalMs: 60_000 })
+      const warnDeadline = Date.now() + 1_000
+      while (
+        Date.now() < warnDeadline &&
+        !logs.some((e) => e.msg === 'chatgpt_proxy.port_busy_retry')
+      ) {
+        await sleep(5)
+      }
+      assert.ok(logs.some((e) => e.msg === 'chatgpt_proxy.port_busy_retry'))
+
+      await proxy.close()
+      assert.equal(proxy.server.listenerCount('listening'), baselineListening)
+
+      await new Promise<void>((r) => blocker.close(() => r()))
+      blockerClosed = true
+      await sleep(50)
+      assert.equal(proxy.server.listening, false)
+    } finally {
+      await proxy.close()
+      if (!blockerClosed) await new Promise<void>((r) => blocker.close(() => r()))
+    }
+  })
+})
