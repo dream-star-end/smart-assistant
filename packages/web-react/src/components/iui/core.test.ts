@@ -123,6 +123,65 @@ describe("validateSpec", () => {
     expect(v.spec.columns[1]).toEqual({ label: "重量", unit: "kg", align: "right", bar: false });
   });
 
+  it("maps object rows by column key/id/field/dataIndex/name and falls back when unmatched", () => {
+    const v = validateSpec(
+      {
+        type: "table",
+        columns: [
+          { key: "item", label: "检查项" },
+          { dataIndex: "status", label: "当前状态" },
+          { field: "detail", label: "实测依据" },
+          { name: "score", label: "分数" },
+        ],
+        rows: [
+          { item: "迁移归属", status: "已避让", detail: "槽位 1 验证中", score: 100 },
+          // 部分列缺失时保留 null,不触发顺序兜底错位
+          { item: "仅部分列", 当前状态: "按 label 兜底" },
+          // 显式 null 不应误落空
+          { item: "显式空", status: null, detail: "有值", score: 0 },
+        ],
+      },
+      false,
+    );
+    expect(v.ok).toBe(true);
+    if (!v.ok || v.spec.type !== "table") throw new Error("expected table");
+    expect(v.spec.columns.map((c) => c.label)).toEqual(["检查项", "当前状态", "实测依据", "分数"]);
+    expect(v.spec.columns[3]!.align).toBe("right");
+    expect(v.spec.rows).toEqual([
+      ["迁移归属", "已避让", "槽位 1 验证中", 100],
+      ["仅部分列", "按 label 兜底", null, null],
+      ["显式空", null, "有值", 0],
+    ]);
+
+    // columns 只有中文字符串、rows 为英文键对象时按属性顺序兜底
+    const fallback = validateSpec(
+      {
+        type: "table",
+        columns: ["检查项", "当前状态"],
+        rows: [{ item: "CI 补修", status: "全绿" }, {}],
+      },
+      false,
+    );
+    expect(fallback.ok && fallback.spec.type === "table" && fallback.spec.rows).toEqual([
+      ["CI 补修", "全绿"],
+      [null, null],
+    ]);
+
+    // column 只给 id 没给 label 时用 id 作列名并正确取值
+    const idOnly = validateSpec(
+      {
+        type: "table",
+        columns: [{ id: "pkg" }],
+        rows: [{ pkg: "web-react" }],
+      },
+      false,
+    );
+    expect(idOnly.ok && idOnly.spec.type === "table").toBe(true);
+    if (!idOnly.ok || idOnly.spec.type !== "table") throw new Error("expected table");
+    expect(idOnly.spec.columns[0]!.label).toBe("pkg");
+    expect(idOnly.spec.rows).toEqual([["web-react"]]);
+  });
+
   it("caps oversized content and records a note instead of failing", () => {
     const rows = Array.from({ length: LIMITS.tableRows + 5 }, (_, i) => [String(i)]);
     const v = validateSpec({ type: "table", columns: ["n"], rows }, false);
