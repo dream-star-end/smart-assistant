@@ -53,6 +53,7 @@ import {
   type RemoteLaneRuntimePort,
   type RuntimeOptions,
   canonicalLaneCapabilityKey,
+  doesLiveLaneSatisfyCapabilities,
 } from './laneRuntimeTypes.js'
 import { remotePoolBackendOf } from './types.js'
 
@@ -408,18 +409,31 @@ class RemoteLaneRuntime implements RemoteLaneRuntimePort {
     request: RemoteLaneRequest,
     reqCapKey: string | null,
   ): lane is ActiveLane {
-    return (
-      Boolean(lane) &&
-      lane!.container === container &&
-      !lane!.creationFailed &&
-      !lane!.stopping &&
-      !lane!.relay.stopped &&
-      lane!.relay.controlServer.listening &&
-      lane!.canonicalModel === request.canonicalModel &&
-      lane!.binding.expiresAt > Date.now() &&
-      (reqCapKey === null || Boolean(lane!.verifiedCapabilityKeys?.has(reqCapKey))) &&
-      lane!.binding.authorityEngine === (request.engine ?? 'ccb')
-    )
+    if (
+      !lane ||
+      lane.container !== container ||
+      lane.creationFailed ||
+      lane.stopping ||
+      lane.relay.stopped ||
+      !lane.relay.controlServer.listening ||
+      lane.canonicalModel !== request.canonicalModel ||
+      lane.binding.expiresAt <= Date.now() ||
+      lane.binding.authorityEngine !== (request.engine ?? 'ccb')
+    ) {
+      return false
+    }
+    if (reqCapKey === null || lane.verifiedCapabilityKeys?.has(reqCapKey)) {
+      return true
+    }
+    if (doesLiveLaneSatisfyCapabilities(lane, request.requiredCapabilities)) {
+      if (!lane.verifiedCapabilityKeys) {
+        lane.verifiedCapabilityKeys = new Set([reqCapKey])
+      } else {
+        lane.verifiedCapabilityKeys.add(reqCapKey)
+      }
+      return true
+    }
+    return false
   }
 
   private async isLiveMatchingLaneWithSocketAsync(

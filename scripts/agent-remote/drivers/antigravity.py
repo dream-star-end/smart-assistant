@@ -578,11 +578,13 @@ def encode(command: Dict[str, Any], native_state: Dict[str, Any]) -> Dict[str, A
         inst = command.get("instructions")
         wire_prompt = prompt
         has_instructions = False
+        injected_inst_hash: Optional[str] = None
         if isinstance(inst, str) and inst:
             has_instructions = True
             inst_hash = remote_canonical_sha256(inst)
             if state.get("loadedInstructionsHash") != inst_hash:
                 wire_prompt = f"<openclaude_platform_context>\n{inst}\n</openclaude_platform_context>\n\n{prompt}"
+                injected_inst_hash = inst_hash
                 state["loadedInstructionsHash"] = inst_hash
             state.pop("pendingInstructionsHash", None)
         elif isinstance(state.get("pendingInstructionsHash"), str) and state.get("loadedInstructionsHash") != state.get("pendingInstructionsHash"):
@@ -595,6 +597,9 @@ def encode(command: Dict[str, Any], native_state: Dict[str, Any]) -> Dict[str, A
             "turnSeq": turn_seq,
             "hasInstructions": has_instructions,
         }
+        if injected_inst_hash is not None:
+            turn_payload["userPrompt"] = prompt
+            turn_payload["instructionsHash"] = injected_inst_hash
         if images:
             turn_payload["images"] = images
         if eff:

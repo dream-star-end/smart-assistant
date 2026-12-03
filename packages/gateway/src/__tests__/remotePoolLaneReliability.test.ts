@@ -962,4 +962,227 @@ describe('OCV5-1002 P1-2: same-backend replacement local detach & host socket ve
       rmSync(baseRoot, { recursive: true, force: true })
     }
   })
+
+  it('host RemoteLaneRuntime.ensureLane reuses live lane across probed reasoningEffort changes (high -> xhigh) and fails closed on unsupported needsVision', async () => {
+    const baseRoot = mkdtempSync('/tmp/oc-1009-')
+    const { keyringStr } = makeAuthorityKey()
+    const fixedOpId = randomUUID()
+    let generationSeq = 0
+    const placedGenerations: string[] = []
+    const ENV = { OC_SELFHOST_CC5_T1555U_ENABLED: '1', OC_SELFHOST_CC5_T1555U_TEST_UID: '913' }
+    const AGY_MODEL = 'antigravity-gemini-4-neon-remote'
+    const AGY_UPSTREAM = 'gemini-4-neon-high'
+
+    const financeFactory: RemoteFinanceFactory = () => ({
+      async admit() {
+        throw new Error('legacy unused')
+      },
+      async admitV4() {
+        return {
+          requestId: 'req-cap-reuse',
+          async beforeHostStart() {},
+          async beforeDispatch() {},
+          async bindNativeThread() {
+            return null
+          },
+          async terminal() {
+            return { state: 'proven', requestId: 'req-cap-reuse' }
+          },
+          async abandonUndispatched() {
+            return { state: 'proven', requestId: 'req-cap-reuse' }
+          },
+          async stop() {},
+        }
+      },
+    })
+
+    const hooks: RemoteLaneHooks = {
+      async place(req): Promise<RemoteLanePlacement> {
+        generationSeq += 1
+        const generation = String(generationSeq)
+        placedGenerations.push(generation)
+        const manifest = Object.freeze({
+          version: REMOTE_DRIVER_PROTOCOL_VERSION,
+          driverId: 'antigravity',
+          engineId: 'antigravity',
+          authorityEngine: 'antigravity' as const,
+          driverVersion: '1.0.0',
+          driverDigest: HEX64,
+          coreDigest: HEX64,
+          probeFingerprint: HEX64,
+          root: `/home/box/oc-remotedrv-antigravity-${fixedOpId.replace(/-/g, '').slice(0, 24)}-g${generation}`,
+          operationId: fixedOpId,
+          runId: randomUUID(),
+          generation,
+          profileId: '22222222-2222-4222-8222-222222222222',
+          authEpoch: 'epoch-1',
+          model: AGY_UPSTREAM,
+          nativeSessionId: null,
+          homePath: '/home/box/.gemini',
+        })
+        const binding: Readonly<RemotePoolBinding> = Object.freeze({
+          version: REMOTE_DRIVER_PROTOCOL_VERSION,
+          backendKind: REMOTE_DRIVER_BACKEND,
+          canonicalModel: req.canonicalModel,
+          upstreamModel: AGY_UPSTREAM,
+          driverId: 'antigravity',
+          engineId: 'antigravity',
+          authorityEngine: 'antigravity',
+          driverVersion: '1.0.0',
+          driverDigest: HEX64,
+          coreDigest: HEX64,
+          probeFingerprint: HEX64,
+          sessionKey: req.sessionKey,
+          uid: '913',
+          containerDbId: req.containerDbId,
+          dockerId: req.dockerId,
+          operationId: fixedOpId,
+          runId: manifest.runId,
+          generation,
+          profileId: manifest.profileId,
+          authEpoch: manifest.authEpoch,
+          manifestSha256: remoteCanonicalSha256(manifest),
+          capability: randomBytes(32).toString('hex'),
+          expiresAt: Date.now() + 60 * 60_000,
+        })
+        const sshTarget = Object.freeze({
+          host: 'node.example',
+          port: 22,
+          user: 'box',
+          keyPath: '/unused',
+          knownHostsPath: '/unused',
+          controllerSha256: '0'.repeat(64),
+          taskRootPrefix: '/home/box/oc-remotedrv-',
+          upstreamModel: AGY_UPSTREAM,
+        })
+        return {
+          operationId: fixedOpId,
+          runId: manifest.runId,
+          generation,
+          profileId: manifest.profileId,
+          taskRoot: manifest.root,
+          provisionPacket: Buffer.alloc(0),
+          target: sshTarget,
+          v4: {
+            binding,
+            sshTarget,
+            spec: Object.freeze({
+              controllerPath: '/unused/controller',
+              controllerSha256: '0'.repeat(64),
+              manifest,
+              driverContext: {},
+              verifiedProbe: Object.freeze({
+                schemaVersion: REMOTE_DRIVER_PROTOCOL_VERSION,
+                engineId: binding.engineId,
+                driverId: binding.driverId,
+                driverVersion: binding.driverVersion,
+                source: 'antigravity-cli:models',
+                freshness: 'cli-observed' as const,
+                authPresent: true,
+                accountObserved: true,
+                cliVersion: '1.5.23',
+                cliSha256: HEX64,
+                models: Object.freeze([
+                  {
+                    upstreamModelId: AGY_UPSTREAM,
+                    displayName: 'Gemini 4 Neon High',
+                    supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+                    defaultEffort: 'high',
+                    supportsAdaptiveThinking: true,
+                    supportsVision: false,
+                  },
+                ]),
+                rawResponseSha256: HEX64,
+                observedAt: '2026-12-03T00:00:00.000Z',
+              }),
+            }),
+          },
+        }
+      },
+      async onState() {},
+      async onNativeThread() {},
+      async onRemoteStart() {},
+    }
+
+    const factory =
+      process.getuid?.() === 0 ? createRemoteLaneRuntime : __createNonRootRemoteLaneRuntimeForTests
+    const runtime = factory({
+      selfhost: true,
+      env: ENV,
+      financeFactory,
+      hooks,
+      configuration: () => ({
+        baseRoot,
+        controllerPath: '/unused/controller',
+        admitReservationMs: 1_000,
+        v4HostFactory: (): RemotePoolHostPort => ({
+          async preflight() {
+            return { memoryOk: true, activeSessions: 0 }
+          },
+          async provision() {},
+          open() {
+            throw new Error('open unused')
+          },
+          async stop() {
+            return { remoteStopped: true as const }
+          },
+        }),
+      }),
+    })!
+
+    try {
+      const prepared = (await runtime.prepare({
+        uid: 913,
+        containerDbId: '92',
+        local: true,
+        publicKeyring: keyringStr,
+      }))!
+      await runtime.bindCreated(prepared, DOCKER_ID)
+      await runtime.activate(prepared, DOCKER_ID)
+
+      // Turn 1: high effort -> places generation 1.
+      const b1 = await runtime.ensureLane({
+        uid: 913,
+        containerDbId: '92',
+        sessionKey: SESSION_KEY,
+        canonicalModel: AGY_MODEL,
+        engine: 'antigravity',
+        requiredCapabilities: { reasoningEffort: 'high', needsSwarm: true },
+      })
+      assert.equal(b1.kind, REMOTE_DRIVER_BACKEND)
+      assert.equal(b1.generation, '1')
+      assert.deepEqual(placedGenerations, ['1'])
+
+      // Turn 2: effort changes high -> xhigh (supported by verifiedProbe) -> MUST reuse generation 1!
+      const b2 = await runtime.ensureLane({
+        uid: 913,
+        containerDbId: '92',
+        sessionKey: SESSION_KEY,
+        canonicalModel: AGY_MODEL,
+        engine: 'antigravity',
+        requiredCapabilities: { reasoningEffort: 'xhigh', needsSwarm: true },
+      })
+      assert.equal(b2.kind, REMOTE_DRIVER_BACKEND)
+      assert.equal(b2.generation, '1', 'supported effort change must reuse existing live lane without bumping generation')
+      assert.equal(b2.operationId, b1.operationId)
+      assert.deepEqual(placedGenerations, ['1'])
+
+      // Turn 3: unsupported capability (needsVision=true while probe reports supportsVision=false) -> MUST fail closed and re-place!
+      const b3 = await runtime.ensureLane({
+        uid: 913,
+        containerDbId: '92',
+        sessionKey: SESSION_KEY,
+        canonicalModel: AGY_MODEL,
+        engine: 'antigravity',
+        requiredCapabilities: { reasoningEffort: 'xhigh', needsVision: true },
+      })
+      assert.equal(b3.kind, REMOTE_DRIVER_BACKEND)
+      assert.equal(b3.generation, '2', 'unsupported needsVision must NOT reuse non-vision lane')
+      assert.deepEqual(placedGenerations, ['1', '2'])
+
+      await runtime.release('92', DOCKER_ID)
+    } finally {
+      rmSync(baseRoot, { recursive: true, force: true })
+    }
+  })
 })

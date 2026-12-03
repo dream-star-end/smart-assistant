@@ -377,6 +377,7 @@ export async function startDriverV4LaneAsync(
       dir,
       view,
       binding: v4.binding,
+      verifiedProbe: v4.spec.verifiedProbe,
       relay,
       isV4: true,
       unregisterDrain,
