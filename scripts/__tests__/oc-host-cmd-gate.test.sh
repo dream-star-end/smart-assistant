@@ -1213,6 +1213,253 @@ assert_classify_clean "OCV5-972: semicolon-preceded # comment with \$(...) stays
 assert_classify_clean "OCV5-972: non-comment # inside word still extracts \$(...) as heavy" \
   "heavy" 'echo foo#$(npx tsc -b)'
 
+# ─── 12. OCV5-968: Non-detach Orphan Sweep on Normal Child Exit ───────────────
+printf '\n=== 12. OCV5-968: Non-detach Orphan Sweep on Normal Child Exit ===\n'
+
+T12="${TMP_ROOT}/t12-orphan-sweep"
+mkdir -p "$T12"
+FAKE_CG_12="${T12}/cgroup"
+SLICE_12="oc-host-cmd.slice"
+SC_LOG_12="${T12}/systemctl.log"
+
+# Mock systemd-run that parses --unit=<scope>, creates fake cgroup.procs, and runs child
+MOCK_SR_12="${T12}/mock-systemd-run"
+cat > "$MOCK_SR_12" <<EOF
+#!/usr/bin/env bash
+unit=""
+while [[ \$# -gt 0 ]]; do
+  case "\$1" in
+    --unit=*) unit="\${1#--unit=}"; shift ;;
+    --) shift; break ;;
+    *) shift ;;
+  esac
+done
+cg_dir="${FAKE_CG_12}/${SLICE_12}/\${unit}.scope"
+mkdir -p "\$cg_dir"
+: > "\${cg_dir}/cgroup.procs"
+export OC_TEST_CG_PROCS="\${cg_dir}/cgroup.procs"
+exec "\$@"
+EOF
+chmod +x "$MOCK_SR_12"
+
+# Mock systemctl that logs invocations and delivers real TERM/KILL to PIDs listed in fake cgroup.procs
+MOCK_SC_12="${T12}/mock-systemctl"
+cat > "$MOCK_SC_12" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "${SC_LOG_12}"
+if [[ "\${1:-}" == "is-active" ]]; then
+  unit="\${3:-}"
+  cg_procs="${FAKE_CG_12}/${SLICE_12}/\${unit}/cgroup.procs"
+  if [[ -r "\$cg_procs" ]]; then
+    while IFS= read -r p; do
+      if [[ "\$p" =~ ^[0-9]+\$ ]] && kill -0 "\$p" 2>/dev/null; then
+        exit 0
+      fi
+    done < "\$cg_procs"
+  fi
+  exit 3
+fi
+if [[ "\${1:-}" == "kill" ]]; then
+  sig="TERM"
+  unit=""
+  shift
+  while [[ \$# -gt 0 ]]; do
+    case "\$1" in
+      -s) sig="\${2:-TERM}"; shift 2 ;;
+      --kill-who=*) shift ;;
+      *) unit="\$1"; shift ;;
+    esac
+  done
+  [[ "\$unit" == *.scope ]] || unit="\${unit}.scope"
+  cg_procs="${FAKE_CG_12}/${SLICE_12}/\${unit}/cgroup.procs"
+  if [[ -r "\$cg_procs" ]]; then
+    alive_list=""
+    while IFS= read -r p; do
+      [[ "\$p" =~ ^[0-9]+\$ ]] || continue
+      kill -"\${sig#SIG}" "\$p" 2>/dev/null || true
+    done < "\$cg_procs"
+    sleep 0.05
+    while IFS= read -r p; do
+      [[ "\$p" =~ ^[0-9]+\$ ]] || continue
+      if kill -0 "\$p" 2>/dev/null; then
+        alive_list="\${alive_list}\${p}\n"
+      fi
+    done < "\$cg_procs"
+    printf '%b' "\$alive_list" > "\$cg_procs"
+  fi
+  exit 0
+fi
+if [[ "\${1:-}" == "reset-failed" ]]; then
+  exit 0
+fi
+exit 0
+EOF
+chmod +x "$MOCK_SC_12"
+
+# 12a. Non-detach normal exit leaving a setsid orphan in scope cgroup -> swept via SIGTERM & slot freed
+SLOTS_12A="${T12}/slots-12a"
+ORPHAN_PID_12A="${T12}/orphan-12a.pid"
+: > "$SC_LOG_12"
+rc12a=0
+out12a="$(env -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_12A" \
+  OC_HOST_HEAVY_SLOTS=1 \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_SLICE="$SLICE_12" \
+  OC_HOST_CGROUP_ROOT="$FAKE_CG_12" \
+  OC_HOST_SYSTEMD_RUN_BIN="$MOCK_SR_12" \
+  OC_HOST_SYSTEMCTL_BIN="$MOCK_SC_12" \
+  OC_HOST_WAIT_TIMEOUT_SEC=2 \
+  OC_HOST_POLL_INTERVAL_SEC=0.05 \
+  OC_CALLER_SESSION="orphan-12a" \
+  SSH_ORIGINAL_COMMAND="OC_HOST_CLASS=heavy sh -c 'setsid sleep 60 </dev/null >/dev/null 2>&1 & op=\$!; echo \"\$op\" > \"${ORPHAN_PID_12A}\"; echo \"\$op\" >> \"\$OC_TEST_CG_PROCS\"; echo main-done-12a'" \
+  "$GATE")" || rc12a=$?
+
+orphan_12a_pid="$(cat "$ORPHAN_PID_12A")"
+sc_log_12a="$(cat "$SC_LOG_12")"
+assert_eq "OCV5-968 12a: main heavy command exits 0" "0" "$rc12a"
+assert_eq "OCV5-968 12a: main stdout preserved" "main-done-12a" "$out12a"
+assert_contains "OCV5-968 12a: systemctl kill --kill-who=all -s SIGTERM called" "kill --kill-who=all -s SIGTERM" "$sc_log_12a"
+assert_contains "OCV5-968 12a: systemctl reset-failed called" "reset-failed" "$sc_log_12a"
+if ! kill -0 "$orphan_12a_pid" 2>/dev/null; then
+  pass "OCV5-968 12a: setsid orphan process (${orphan_12a_pid}) was swept on normal child exit"
+else
+  kill -KILL "$orphan_12a_pid" 2>/dev/null || true
+  fail "OCV5-968 12a: setsid orphan process (${orphan_12a_pid}) survived normal child exit"
+fi
+if [[ ! -e "${SLOTS_12A}/heavy-1.meta" ]]; then
+  pass "OCV5-968 12a: heavy-1.meta removed after orphan sweep"
+else
+  fail "OCV5-968 12a: heavy-1.meta still present after orphan sweep"
+fi
+
+rc12a_next=0
+out12a_next="$(env -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_12A" \
+  OC_HOST_HEAVY_SLOTS=1 \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_SLICE="$SLICE_12" \
+  OC_HOST_CGROUP_ROOT="$FAKE_CG_12" \
+  OC_HOST_SYSTEMD_RUN_BIN="$MOCK_SR_12" \
+  OC_HOST_SYSTEMCTL_BIN="$MOCK_SC_12" \
+  OC_HOST_WAIT_TIMEOUT_SEC=1 \
+  OC_HOST_POLL_INTERVAL_SEC=0.05 \
+  SSH_ORIGINAL_COMMAND="OC_HOST_CLASS=heavy echo next-reused-12a" \
+  "$GATE")" || rc12a_next=$?
+assert_eq "OCV5-968 12a: next heavy task immediately reuses slot 1 (rc=0)" "0" "$rc12a_next"
+assert_eq "OCV5-968 12a: next heavy task output intact" "next-reused-12a" "$out12a_next"
+
+# 12b. SIGTERM-ignoring setsid orphan -> escalates to SIGKILL & frees slot
+SLOTS_12B="${T12}/slots-12b"
+ORPHAN_PID_12B="${T12}/orphan-12b.pid"
+: > "$SC_LOG_12"
+rc12b=0
+out12b="$(env -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_12B" \
+  OC_HOST_HEAVY_SLOTS=1 \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_SLICE="$SLICE_12" \
+  OC_HOST_CGROUP_ROOT="$FAKE_CG_12" \
+  OC_HOST_SYSTEMD_RUN_BIN="$MOCK_SR_12" \
+  OC_HOST_SYSTEMCTL_BIN="$MOCK_SC_12" \
+  OC_HOST_WAIT_TIMEOUT_SEC=2 \
+  OC_HOST_POLL_INTERVAL_SEC=0.05 \
+  OC_CALLER_SESSION="orphan-12b" \
+  SSH_ORIGINAL_COMMAND="OC_HOST_CLASS=heavy sh -c 'setsid sh -c \"trap \\\"\\\" TERM; exec sleep 60\" </dev/null >/dev/null 2>&1 & op=\$!; sleep 0.1; echo \"\$op\" > \"${ORPHAN_PID_12B}\"; echo \"\$op\" >> \"\$OC_TEST_CG_PROCS\"; echo main-done-12b'" \
+  "$GATE")" || rc12b=$?
+
+orphan_12b_pid="$(cat "$ORPHAN_PID_12B")"
+sc_log_12b="$(cat "$SC_LOG_12")"
+assert_eq "OCV5-968 12b: main heavy command exits 0" "0" "$rc12b"
+assert_contains "OCV5-968 12b: escalated to systemctl kill --kill-who=all -s SIGKILL" "kill --kill-who=all -s SIGKILL" "$sc_log_12b"
+if ! kill -0 "$orphan_12b_pid" 2>/dev/null; then
+  pass "OCV5-968 12b: TERM-ignoring orphan (${orphan_12b_pid}) killed by SIGKILL escalation"
+else
+  kill -KILL "$orphan_12b_pid" 2>/dev/null || true
+  fail "OCV5-968 12b: TERM-ignoring orphan (${orphan_12b_pid}) survived SIGKILL escalation"
+fi
+if [[ ! -e "${SLOTS_12B}/heavy-1.meta" ]]; then
+  pass "OCV5-968 12b: heavy-1.meta removed after SIGKILL sweep"
+else
+  fail "OCV5-968 12b: heavy-1.meta still present after SIGKILL sweep"
+fi
+
+# 12c. OC_HOST_DETACH=1 MUST NOT kill scope children and MUST keep slot accounted
+SLOTS_12C="${T12}/slots-12c"
+ORPHAN_PID_12C="${T12}/orphan-12c.pid"
+: > "$SC_LOG_12"
+rc12c=0
+out12c="$(env -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_12C" \
+  OC_HOST_HEAVY_SLOTS=1 \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_SLICE="$SLICE_12" \
+  OC_HOST_CGROUP_ROOT="$FAKE_CG_12" \
+  OC_HOST_SYSTEMD_RUN_BIN="$MOCK_SR_12" \
+  OC_HOST_SYSTEMCTL_BIN="$MOCK_SC_12" \
+  OC_HOST_WAIT_TIMEOUT_SEC=2 \
+  OC_HOST_POLL_INTERVAL_SEC=0.05 \
+  OC_CALLER_SESSION="detach-12c" \
+  SSH_ORIGINAL_COMMAND="OC_HOST_DETACH=1 OC_HOST_CLASS=heavy sh -c 'setsid sleep 60 </dev/null >/dev/null 2>&1 & op=\$!; echo \"\$op\" > \"${ORPHAN_PID_12C}\"; echo \"\$op\" >> \"\$OC_TEST_CG_PROCS\"; echo detach-done-12c'" \
+  "$GATE")" || rc12c=$?
+
+orphan_12c_pid="$(cat "$ORPHAN_PID_12C")"
+sc_log_12c="$(cat "$SC_LOG_12")"
+assert_eq "OCV5-968 12c: detached command exits 0" "0" "$rc12c"
+assert_not_contains "OCV5-968 12c: detached exit MUST NOT invoke systemctl kill" "kill --kill-who=all" "$sc_log_12c"
+if kill -0 "$orphan_12c_pid" 2>/dev/null; then
+  pass "OCV5-968 12c: detached child (${orphan_12c_pid}) kept alive"
+else
+  fail "OCV5-968 12c: detached child (${orphan_12c_pid}) was unexpectedly killed"
+fi
+
+rc12c_busy=0
+err12c_busy="$(env -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_12C" \
+  OC_HOST_HEAVY_SLOTS=1 \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_SLICE="$SLICE_12" \
+  OC_HOST_CGROUP_ROOT="$FAKE_CG_12" \
+  OC_HOST_SYSTEMD_RUN_BIN="$MOCK_SR_12" \
+  OC_HOST_SYSTEMCTL_BIN="$MOCK_SC_12" \
+  OC_HOST_WAIT_TIMEOUT_SEC=1 \
+  OC_HOST_POLL_INTERVAL_SEC=0.1 \
+  SSH_ORIGINAL_COMMAND="OC_HOST_CLASS=heavy echo blocked-by-detach-12c" \
+  "$GATE" 2>&1 >/dev/null)" || rc12c_busy=$?
+assert_eq "OCV5-968 12c: detached scope still holds heavy quota (rc=75)" "75" "$rc12c_busy"
+assert_contains "OCV5-968 12c: reports state=detached" "state=detached" "$err12c_busy"
+kill -KILL "$orphan_12c_pid" 2>/dev/null || true
+
+# 12d. setsid fallback mode (no systemd-run): background descendant in same PGID swept on normal exit
+SLOTS_12D="${T12}/slots-12d"
+ORPHAN_PID_12D="${T12}/orphan-12d.pid"
+rc12d=0
+out12d="$(env -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_12D" \
+  OC_HOST_HEAVY_SLOTS=1 \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_SYSTEMD_RUN_BIN=none \
+  OC_HOST_WAIT_TIMEOUT_SEC=2 \
+  OC_HOST_POLL_INTERVAL_SEC=0.05 \
+  OC_CALLER_SESSION="fallback-12d" \
+  SSH_ORIGINAL_COMMAND="OC_HOST_CLASS=heavy sh -c 'sleep 60 </dev/null >/dev/null 2>&1 & echo \$! > \"${ORPHAN_PID_12D}\"; echo fallback-done-12d'" \
+  "$GATE")" || rc12d=$?
+
+orphan_12d_pid="$(cat "$ORPHAN_PID_12D")"
+assert_eq "OCV5-968 12d: setsid fallback command exits 0" "0" "$rc12d"
+assert_eq "OCV5-968 12d: setsid fallback stdout intact" "fallback-done-12d" "$out12d"
+if ! kill -0 "$orphan_12d_pid" 2>/dev/null; then
+  pass "OCV5-968 12d: same-PGID orphan (${orphan_12d_pid}) swept on normal exit"
+else
+  kill -KILL "$orphan_12d_pid" 2>/dev/null || true
+  fail "OCV5-968 12d: same-PGID orphan (${orphan_12d_pid}) survived normal exit"
+fi
+if [[ ! -e "${SLOTS_12D}/heavy-1.meta" ]]; then
+  pass "OCV5-968 12d: heavy-1.meta removed after setsid PGID sweep"
+else
+  fail "OCV5-968 12d: heavy-1.meta still present after setsid PGID sweep"
+fi
+
 # ─── Summary ──────────────────────────────────────────────────────────────────
 printf '\n=== Summary: %d passed, %d failed ===\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then

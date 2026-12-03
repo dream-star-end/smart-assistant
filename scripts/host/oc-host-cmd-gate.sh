@@ -1247,6 +1247,15 @@ _CLEANED_UP=0
 _STARTED_AT=""
 _STARTED_EPOCH=""
 
+_SYSTEMCTL_BIN=""
+if [[ "${OC_HOST_SYSTEMCTL_BIN+x}" == "x" ]]; then
+  if [[ "$OC_HOST_SYSTEMCTL_BIN" != "none" && -n "$OC_HOST_SYSTEMCTL_BIN" && -x "$OC_HOST_SYSTEMCTL_BIN" ]]; then
+    _SYSTEMCTL_BIN="$OC_HOST_SYSTEMCTL_BIN"
+  fi
+elif [[ -d /run/systemd/system ]]; then
+  _SYSTEMCTL_BIN="$(command -v systemctl 2>/dev/null || true)"
+fi
+
 # Check whether the task recorded in a slot .meta file is STILL alive
 # (protects quota across gate SIGKILL and OC_HOST_DETACH=1).
 _slot_task_is_alive() {
@@ -1273,8 +1282,8 @@ _slot_task_is_alive() {
         return 0
       fi
     fi
-    if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
-      if systemctl is-active --quiet "${m_scope}.scope" 2>/dev/null; then
+    if [[ -n "$_SYSTEMCTL_BIN" ]]; then
+      if "$_SYSTEMCTL_BIN" is-active --quiet "${m_scope}.scope" 2>/dev/null; then
         return 0
       fi
     fi
@@ -1335,11 +1344,30 @@ _write_slot_meta() {
   umask "$_prev_umask"
 }
 
+_scope_has_live_procs() {
+  (( _USED_SYSTEMD_SCOPE )) && [[ -n "$_SCOPE_UNIT" ]] || return 1
+  local cg_procs="${CGROUP_ROOT}/${HOST_SLICE}/${_SCOPE_UNIT}.scope/cgroup.procs"
+  if [[ -r "$cg_procs" ]]; then
+    local first_pid=""
+    IFS= read -r first_pid < "$cg_procs" || true
+    if [[ "$first_pid" =~ ^[0-9]+$ ]]; then
+      return 0
+    fi
+  fi
+  if [[ -n "$_SYSTEMCTL_BIN" ]]; then
+    if "$_SYSTEMCTL_BIN" is-active --quiet "${_SCOPE_UNIT}.scope" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
 _child_or_pg_alive() {
   [[ -n "$_CHILD_PID" ]] && kill -0 "$_CHILD_PID" 2>/dev/null && return 0
   if (( _USED_SETSID_FALLBACK )) && [[ -n "$_CHILD_PGID" ]]; then
     kill -0 -- "-${_CHILD_PGID}" 2>/dev/null && return 0
   fi
+  _scope_has_live_procs && return 0
   return 1
 }
 
@@ -1357,18 +1385,25 @@ _cleanup() {
     wait "$_WD_PID" 2>/dev/null || true
   fi
 
-  if [[ -n "$_CHILD_PID" && "${OC_HOST_DETACH:-0}" != "1" ]]; then
+  # OCV5-968: For non-detach heavy tasks, sweep any surviving orphan descendants
+  # in the process group or systemd scope cgroup EVEN AFTER _CHILD_PID has exited
+  # normally, so leaked PPID=1 grandchildren cannot hold the heavy slot forever.
+  if [[ "${OC_HOST_DETACH:-0}" != "1" ]] && \
+     { [[ -n "$_CHILD_PID" ]] || { (( _USED_SETSID_FALLBACK )) && [[ -n "$_CHILD_PGID" ]]; } || { (( _USED_SYSTEMD_SCOPE )) && [[ -n "$_SCOPE_UNIT" ]]; }; }; then
     if _child_or_pg_alive; then
+      if (( _CHILD_EXITED )); then
+        _log_syslog "action=orphan_sweep job_id=${_JOB_ID} slot=${_ACQUIRED_SLOT:-none} scope=${_SCOPE_UNIT:-none} pgid=${_CHILD_PGID:-none} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND}"
+      fi
       if (( _USED_SETSID_FALLBACK )) && [[ -n "$_CHILD_PGID" ]]; then
         kill -TERM -- "-${_CHILD_PGID}" 2>/dev/null || true
       fi
-      kill -TERM "$_CHILD_PID" 2>/dev/null || true
-      if (( _USED_SYSTEMD_SCOPE )) && [[ -n "$_SCOPE_UNIT" && -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
-        systemctl kill --kill-who=all -s SIGTERM "${_SCOPE_UNIT}.scope" 2>/dev/null || \
-          systemctl kill --kill-who=all -s SIGTERM "${_SCOPE_UNIT}" 2>/dev/null || true
+      [[ -n "$_CHILD_PID" ]] && kill -TERM "$_CHILD_PID" 2>/dev/null || true
+      if (( _USED_SYSTEMD_SCOPE )) && [[ -n "$_SCOPE_UNIT" && -n "$_SYSTEMCTL_BIN" ]]; then
+        "$_SYSTEMCTL_BIN" kill --kill-who=all -s SIGTERM "${_SCOPE_UNIT}.scope" 2>/dev/null || \
+          "$_SYSTEMCTL_BIN" kill --kill-who=all -s SIGTERM "${_SCOPE_UNIT}" 2>/dev/null || true
       fi
       local _i
-      for (( _i = 0; _i < 10; _i++ )); do
+      for (( _i = 0; _i < 15; _i++ )); do
         _child_or_pg_alive || break
         sleep 0.1
       done
@@ -1376,13 +1411,21 @@ _cleanup() {
         if (( _USED_SETSID_FALLBACK )) && [[ -n "$_CHILD_PGID" ]]; then
           kill -KILL -- "-${_CHILD_PGID}" 2>/dev/null || true
         fi
-        kill -KILL "$_CHILD_PID" 2>/dev/null || true
-        if (( _USED_SYSTEMD_SCOPE )) && [[ -n "$_SCOPE_UNIT" && -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
-          systemctl kill --kill-who=all -s SIGKILL "${_SCOPE_UNIT}.scope" 2>/dev/null || \
-            systemctl kill --kill-who=all -s SIGKILL "${_SCOPE_UNIT}" 2>/dev/null || true
+        [[ -n "$_CHILD_PID" ]] && kill -KILL "$_CHILD_PID" 2>/dev/null || true
+        if (( _USED_SYSTEMD_SCOPE )) && [[ -n "$_SCOPE_UNIT" && -n "$_SYSTEMCTL_BIN" ]]; then
+          "$_SYSTEMCTL_BIN" kill --kill-who=all -s SIGKILL "${_SCOPE_UNIT}.scope" 2>/dev/null || \
+            "$_SYSTEMCTL_BIN" kill --kill-who=all -s SIGKILL "${_SCOPE_UNIT}" 2>/dev/null || true
         fi
+        # Wait briefly for kernel/systemd to drain cgroup.procs before _slot_task_is_alive
+        for (( _i = 0; _i < 20; _i++ )); do
+          _child_or_pg_alive || break
+          sleep 0.05
+        done
       fi
-      wait "$_CHILD_PID" 2>/dev/null || true
+      if (( _USED_SYSTEMD_SCOPE )) && [[ -n "$_SCOPE_UNIT" && -n "$_SYSTEMCTL_BIN" ]]; then
+        "$_SYSTEMCTL_BIN" reset-failed "${_SCOPE_UNIT}.scope" 2>/dev/null || true
+      fi
+      [[ -n "$_CHILD_PID" ]] && wait "$_CHILD_PID" 2>/dev/null || true
     fi
   fi
 
@@ -1655,6 +1698,7 @@ if [[ "${OC_HOST_DETACH:-0}" != "1" ]]; then
     _wd_scope="$_SCOPE_UNIT"
     _wd_used_scope="$_USED_SYSTEMD_SCOPE"
     _wd_used_setsid="$_USED_SETSID_FALLBACK"
+    _wd_systemctl="$_SYSTEMCTL_BIN"
     _wd_done="$_DONE_FILE"
     _wd_interval="${OC_HOST_WATCHDOG_INTERVAL_SEC:-1}"
 
@@ -1673,18 +1717,21 @@ if [[ "${OC_HOST_DETACH:-0}" != "1" ]]; then
             kill -TERM -- "-${_wd_pgid}" 2>/dev/null || true
           fi
           [[ -n "$_wd_child" ]] && kill -TERM "$_wd_child" 2>/dev/null || true
-          if (( _wd_used_scope )) && [[ -n "$_wd_scope" && -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
-            systemctl kill --kill-who=all -s SIGTERM "${_wd_scope}.scope" 2>/dev/null || \
-              systemctl kill --kill-who=all -s SIGTERM "${_wd_scope}" 2>/dev/null || true
+          if (( _wd_used_scope )) && [[ -n "$_wd_scope" && -n "$_wd_systemctl" ]]; then
+            "$_wd_systemctl" kill --kill-who=all -s SIGTERM "${_wd_scope}.scope" 2>/dev/null || \
+              "$_wd_systemctl" kill --kill-who=all -s SIGTERM "${_wd_scope}" 2>/dev/null || true
           fi
           sleep 1
           if (( _wd_used_setsid )) && [[ -n "$_wd_pgid" ]]; then
             kill -KILL -- "-${_wd_pgid}" 2>/dev/null || true
           fi
           [[ -n "$_wd_child" ]] && kill -KILL "$_wd_child" 2>/dev/null || true
-          if (( _wd_used_scope )) && [[ -n "$_wd_scope" && -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
-            systemctl kill --kill-who=all -s SIGKILL "${_wd_scope}.scope" 2>/dev/null || \
-              systemctl kill --kill-who=all -s SIGKILL "${_wd_scope}" 2>/dev/null || true
+          if (( _wd_used_scope )) && [[ -n "$_wd_scope" && -n "$_wd_systemctl" ]]; then
+            "$_wd_systemctl" kill --kill-who=all -s SIGKILL "${_wd_scope}.scope" 2>/dev/null || \
+              "$_wd_systemctl" kill --kill-who=all -s SIGKILL "${_wd_scope}" 2>/dev/null || true
+          fi
+          if (( _wd_used_scope )) && [[ -n "$_wd_scope" && -n "$_wd_systemctl" ]]; then
+            "$_wd_systemctl" reset-failed "${_wd_scope}.scope" 2>/dev/null || true
           fi
         fi
         exit 0
