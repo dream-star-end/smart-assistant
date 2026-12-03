@@ -20,26 +20,40 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from core.canonical import filter_args_by_schema, remote_canonical_sha256, strict_json
-from core.contract import IDENT_RE, TOOL_ALIAS_RE, need
+from core.contract import (
+    IDENT_RE,
+    MAX_TOOLS_PER_CATALOG,
+    TOOL_ALIAS_RE,
+    get_driver_contract_entry,
+    load_driver_contract,
+    need,
+    normalize_effort as contract_normalize_effort,
+)
 
-DRIVER_ID = "antigravity"
-ENGINE_ID = "antigravity"
-AUTHORITY_ENGINE = "antigravity"
-DRIVER_VERSION = "1.0.0"
-SEMANTICS_ID = "antigravity-stream-json-v1"
-VALID_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+_CONTRACT = load_driver_contract()
+_DRIVER_CONTRACT = get_driver_contract_entry("antigravity", _CONTRACT)
+_MEDIA_CONTRACT = _CONTRACT["media"]
+_LOCKDOWN_CONTRACT = _DRIVER_CONTRACT["nativeToolLockdown"]
+
+DRIVER_ID = str(_DRIVER_CONTRACT["driverId"])
+ENGINE_ID = str(_DRIVER_CONTRACT["engineId"])
+AUTHORITY_ENGINE = str(_DRIVER_CONTRACT["authorityEngine"])
+DRIVER_VERSION = str(_DRIVER_CONTRACT["driverVersion"])
+SEMANTICS_ID = str(_DRIVER_CONTRACT["usagePolicy"]["semanticsId"])
+BRIDGE_SERVER = str(_CONTRACT["toolBridge"]["serverName"])
+BRIDGE_TOOL_PREFIX = str(_DRIVER_CONTRACT["bridgeToolPrefix"])
+VALID_EFFORTS = tuple(_CONTRACT["efforts"]["canonical"])
+ALLOWED_NATIVE_TOOLS = tuple(_LOCKDOWN_CONTRACT.get("allowedNativeTools") or ())
+BYPASS_NATIVE_TOOLS = frozenset(_LOCKDOWN_CONTRACT.get("bypassNativeTools") or ())
+DISABLED_AUX_SKILL_NAMES = tuple(_LOCKDOWN_CONTRACT.get("disabledAuxSkills") or ())
 STICKY_HOME_KEY_RE = re.compile(r"^s-[a-f0-9]{16}\Z")
-ALLOWED_IMAGE_MIME_EXT: Dict[str, str] = {
-    "image/png": "png",
-    "image/jpeg": "jpg",
-    "image/webp": "webp",
-    "image/gif": "gif",
-}
-MAX_IMAGES_PER_TURN = 8
-MAX_IMAGE_BYTES = 9 * 1024 * 1024
-MAX_TOTAL_IMAGE_BYTES = 9 * 1024 * 1024
-MAX_SINGLE_IMAGE_B64_CHARS = ((MAX_IMAGE_BYTES + 2) // 3) * 4
-MEDIA_RETAIN_TURNS = 3
+ALLOWED_IMAGE_MIME_EXT: Dict[str, str] = dict(_MEDIA_CONTRACT["mimeToExt"])
+IMAGE_MIME_ALIASES: Dict[str, str] = dict(_MEDIA_CONTRACT["mimeAliases"])
+MAX_IMAGES_PER_TURN = int(_MEDIA_CONTRACT["maxImagesPerTurn"])
+MAX_IMAGE_BYTES = int(_MEDIA_CONTRACT["maxRawImageBytes"])
+MAX_TOTAL_IMAGE_BYTES = MAX_IMAGE_BYTES
+MAX_SINGLE_IMAGE_B64_CHARS = int(_MEDIA_CONTRACT["maxBase64ImageBytes"])
+MEDIA_RETAIN_TURNS = int(_MEDIA_CONTRACT["mediaRetainTurns"])
 DEFAULT_IMAGE_ONLY_PROMPT = "Please inspect the attached image(s)."
 STAGED_MEDIA_PATH_RE = re.compile(
     r"^/(?:[^/\x00\\]+/)*media/turn-[1-9][0-9]*-img-[0-7]\.(?:png|jpg|jpeg|webp|gif)\Z"
@@ -127,16 +141,7 @@ def _mask_email(email: str) -> str:
 
 
 def usage_policy() -> Dict[str, Any]:
-    return {
-        "semanticsId": SEMANTICS_ID,
-        "mode": "per_turn",
-        "inputField": "input_tokens",
-        "outputField": "output_tokens",
-        "cacheReadField": "cache_read_tokens",
-        "inputIncludesCacheRead": False,
-        "outputIncludesReasoning": True,
-        "allowCacheWrite": False,
-    }
+    return dict(_DRIVER_CONTRACT["usagePolicy"])
 
 
 _LOCKDOWN_RULE_BODY = (
@@ -175,7 +180,7 @@ def _static_policy_files(native_tools_flag: str = "") -> Dict[str, Dict[str, Any
 def _policy_hash(native_tools_flag: str = "") -> str:
     return remote_canonical_sha256({
         "driverId": DRIVER_ID, "driverVersion": DRIVER_VERSION, "agentMode": "default_1x_no_custom_agent",
-        "nativeTools": native_tools_flag, "allowedNativeTools": ["read_file"],
+        "nativeTools": native_tools_flag, "allowedNativeTools": list(ALLOWED_NATIVE_TOOLS),
         "ocbridgeOnly": native_tools_flag == "",
         "staticRulesSha256": remote_canonical_sha256(_static_policy_files(native_tools_flag)),
         "hostSha256": remote_canonical_sha256(_AGY_HOST_PY), "denyHookSha256": remote_canonical_sha256(_DENY_NATIVE_PY),
@@ -183,14 +188,7 @@ def _policy_hash(native_tools_flag: str = "") -> str:
 
 
 def _normalize_effort(raw_effort: Any) -> str:
-    if raw_effort is None or raw_effort == "":
-        return ""
-    need(isinstance(raw_effort, str), "AGY_EFFORT_INVALID")
-    eff = raw_effort.strip().lower()
-    if not eff:
-        return ""
-    need(eff in VALID_EFFORTS, "AGY_EFFORT_INVALID")
-    return eff
+    return contract_normalize_effort(raw_effort, error_code="AGY_EFFORT_INVALID", contract=_CONTRACT)
 
 
 def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict[str, Any]:
@@ -215,7 +213,7 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
     need(
         isinstance(tools_obj, dict)
         and isinstance(tools_obj.get("tools"), list)
-        and 1 <= len(tools_obj["tools"]) <= 128,
+        and 1 <= len(tools_obj["tools"]) <= MAX_TOOLS_PER_CATALOG,
         "AGY_TOOLS_CATALOG_INVALID",
     )
     tool_names: List[str] = []
@@ -363,7 +361,8 @@ def _normalize_turn_content(raw_content: Any) -> Tuple[List[str], List[Dict[str,
 
         need(len(images) < MAX_IMAGES_PER_TURN, "AGY_IMAGE_LIMIT_EXCEEDED")
         need(isinstance(mime_raw, str), "AGY_IMAGE_INVALID")
-        mime = mime_raw.strip().lower()
+        mime_clean = mime_raw.strip().lower()
+        mime = IMAGE_MIME_ALIASES.get(mime_clean, mime_clean)
         need(mime in ALLOWED_IMAGE_MIME_EXT, "AGY_IMAGE_INVALID")
 
         need(
@@ -718,7 +717,7 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
                 "rpcId": rpc_id,
                 "callId": call_id,
                 "nativeSessionId": sess_id,
-                "server": "ocbridge",
+                "server": BRIDGE_SERVER,
                 "name": name,
                 "arguments": args,
                 "argsHash": remote_canonical_sha256(args),
@@ -894,20 +893,20 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
             state["trailingError"] = None
             tinfo = step.get("tool_info") if isinstance(step.get("tool_info"), dict) else {}
             tname = str(tinfo.get("name") or step.get("tool_name") or "")
-            if tname == "exit_plan_mode":
+            if tname in BYPASS_NATIVE_TOOLS:
                 pass
-            elif tname == "read_file" and _is_allowed_staged_media_read(
+            elif tname in ALLOWED_NATIVE_TOOLS and _is_allowed_staged_media_read(
                 tinfo.get("parameters") if isinstance(tinfo.get("parameters"), dict) else {},
                 state,
                 frame,
             ):
                 pass
-            elif not tname.startswith("mcp_ocbridge_"):
+            elif not tname.startswith(BRIDGE_TOOL_PREFIX):
                 security_events.append(
                     {"kind": "disallowedItem", "reason": "non_ocbridge_tool_call", "itemType": tname[:120] or "native_tool"}
                 )
             else:
-                alias = tname[len("mcp_ocbridge_") :]
+                alias = tname[len(BRIDGE_TOOL_PREFIX) :]
                 params = tinfo.get("parameters") if isinstance(tinfo.get("parameters"), dict) else {}
                 tool_schemas = state.get("toolSchemas")
                 if isinstance(tool_schemas, dict) and isinstance(tool_schemas.get(alias), dict):

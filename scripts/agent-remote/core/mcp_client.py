@@ -33,7 +33,7 @@ from core.canonical import (  # noqa: E402
     remote_canonical_bytes,
     strict_json,
 )
-from core.contract import load_driver, need, validate_decode_batch  # noqa: E402
+from core.contract import TOOL_BRIDGE_SERVER, load_driver, need, validate_decode_batch  # noqa: E402
 
 MAX_FRAME = 16 * 1024 * 1024
 MAX_REPLY = 6 * 1024 * 1024
@@ -45,7 +45,7 @@ TOOL_TIMEOUT = 3600
 CANCEL_TIMEOUT = 5.0
 MAX_CONCURRENT_TOOLS = 16
 MAX_CANCEL_REASON_CHARS = 256
-SERVER = "ocbridge"
+SERVER = TOOL_BRIDGE_SERVER
 IDENTITY_KEYS = (
     "operationId",
     "runId",

@@ -21,12 +21,24 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 from core.canonical import remote_canonical_sha256, strict_json
-from core.contract import IDENT_RE, TOOL_ALIAS_RE, need
+from core.contract import (
+    IDENT_RE,
+    MAX_TOOLS_PER_CATALOG,
+    TOOL_ALIAS_RE,
+    get_driver_contract_entry,
+    load_driver_contract,
+    need,
+)
 
-DRIVER_ID = "example_echo"
-DRIVER_VERSION = "1.0.0"
-ENGINE_ID = "example-echo"
-SEMANTICS_ID = "example-echo-per-turn-v1"
+_CONTRACT = load_driver_contract()
+_DRIVER_CONTRACT = get_driver_contract_entry("example_echo", _CONTRACT)
+
+DRIVER_ID = str(_DRIVER_CONTRACT["driverId"])
+DRIVER_VERSION = str(_DRIVER_CONTRACT["driverVersion"])
+ENGINE_ID = str(_DRIVER_CONTRACT["engineId"])
+SEMANTICS_ID = str(_DRIVER_CONTRACT["usagePolicy"]["semanticsId"])
+BRIDGE_SERVER = str(_CONTRACT["toolBridge"]["serverName"])
+BRIDGE_TOOL_PREFIX = str(_DRIVER_CONTRACT["bridgeToolPrefix"])
 
 PROBE_SCRIPT = (
     "import json, sys\n"
@@ -263,16 +275,7 @@ for raw in sys.stdin:
 
 
 def usage_policy() -> Dict[str, Any]:
-    return {
-        "semanticsId": SEMANTICS_ID,
-        "mode": "per_turn",
-        "inputField": "input_tokens",
-        "outputField": "output_tokens",
-        "cacheReadField": "cache_read_tokens",
-        "inputIncludesCacheRead": False,
-        "outputIncludesReasoning": True,
-        "allowCacheWrite": False,
-    }
+    return dict(_DRIVER_CONTRACT["usagePolicy"])
 
 
 def _policy_hash(native_tools_flag: str) -> str:
@@ -303,7 +306,7 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
     need(
         isinstance(tools_obj, dict)
         and isinstance(tools_obj.get("tools"), list)
-        and 1 <= len(tools_obj["tools"]) <= 128,
+        and 1 <= len(tools_obj["tools"]) <= MAX_TOOLS_PER_CATALOG,
         "ECHO_TOOLS_CATALOG_INVALID",
     )
 
@@ -490,7 +493,7 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
                 "rpcId": ident,
                 "callId": call_id,
                 "nativeSessionId": sess_id,
-                "server": "ocbridge",
+                "server": BRIDGE_SERVER,
                 "name": name,
                 "arguments": args,
                 "argsHash": remote_canonical_sha256(args),
@@ -521,7 +524,7 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
             state["observedModel"] = model
         state["initialized"] = True
         for tname in frame.get("tools") or []:
-            if not (isinstance(tname, str) and tname.startswith("ocbridge:")):
+            if not (isinstance(tname, str) and tname.startswith(BRIDGE_TOOL_PREFIX)):
                 security_events.append(
                     {
                         "kind": "disallowedItem",
@@ -555,7 +558,7 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
         name = frame.get("name")
         call_id = frame.get("callId")
         args = frame.get("arguments")
-        if server != "ocbridge":
+        if server != BRIDGE_SERVER:
             security_events.append(
                 {
                     "kind": "disallowedItem",
