@@ -70,9 +70,25 @@ export function recordRecoveryJobTerminalFriction(
   });
 }
 
+/**
+ * Personal V5 selfhost opt-in: enable automatic continuation for `SERVICE_RESTART`
+ * turns whose owning docker container is authoritatively confirmed vanished/replaced
+ * in PG. Commercial deployments always stay disabled (false).
+ */
+export function resolveConfirmedContainerRebuildAutoResumeEnabled(
+  flavorIdentity: { readonly status: string; readonly flavor?: string },
+  runtimeChannel: string,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (runtimeChannel !== "v5") return false;
+  if (flavorIdentity.status !== "ok" || flavorIdentity.flavor !== "selfhost") return false;
+  return env.OC_SELFHOST_CONTAINER_REBUILD_AUTO_RESUME !== "0";
+}
+
 export function buildTapeJobSchedulerSetup(deps: {
   env: NodeJS.ProcessEnv;
   sessionsStoreGeneration: number;
+  allowConfirmedContainerRebuildAutoResume?: boolean;
   recoveryDecisionBroadcastRef: {
     current: (userId: string, sessionId: string, verdict: AutomaticRecoveryDecision) => void;
   };
@@ -86,6 +102,8 @@ export function buildTapeJobSchedulerSetup(deps: {
   });
   const materializeBackend = createPgSessionsBackend(materializePool, {
     expectedGeneration: deps.sessionsStoreGeneration,
+    allowConfirmedContainerRebuildAutoResume:
+      deps.allowConfirmedContainerRebuildAutoResume === true,
     onAutomaticRecoveryDecision: (userId, sessionId, verdict) =>
       deps.recoveryDecisionBroadcastRef.current(userId, sessionId, verdict),
     onRecoveryJobTerminal: (userId, sessionId, info) =>

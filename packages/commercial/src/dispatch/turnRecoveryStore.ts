@@ -8,7 +8,9 @@ import type { Queryable } from './turnDispatchStore.js'
 /** Due recovery wakes only an active carrier of a live, same-owner session.
  * Keep the tombstone/tenant JOIN in this recovery-store read, not in WS transport.
  * Both implemented transports are eligible. A recorded dispatch requires its exact
- * id AND kind; without a carrier id, uniqueness is across both kinds, never per kind. */
+ * id AND kind, except when an ephemeral docker carrier has vanished/been replaced
+ * and a new active docker carrier exists for the same user/channel; without a
+ * carrier id, uniqueness is across both kinds, never per kind. */
 export async function listDueRecoveryCarrierContainers(
   q: Queryable, userId: bigint, channel: string,
 ): Promise<Array<{ container_id: number }>> {
@@ -28,6 +30,12 @@ export async function listDueRecoveryCarrierContainers(
                ) d ON true
                JOIN eligible_carriers ac ON ac.user_id=r.user_id
                 AND ((ac.id=d.agent_container_id AND ac.runtime_kind=d.runtime_kind)
+                  OR (d.runtime_kind='docker' AND ac.runtime_kind='docker'
+                      AND d.agent_container_id IS NOT NULL
+                      AND NOT EXISTS (
+                        SELECT 1 FROM eligible_carriers orig
+                         WHERE orig.id=d.agent_container_id AND orig.runtime_kind='docker'
+                      ))
                   OR (d.agent_container_id IS NULL AND NOT EXISTS (
                     SELECT 1 FROM eligible_carriers other WHERE other.id<>ac.id)))
               WHERE r.user_id=$1 AND r.status IN ('queued','leased') AND r.next_attempt_at<=NOW()

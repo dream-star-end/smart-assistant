@@ -1,5 +1,8 @@
 import { createCommercialProbeDeps, createCommercialShutdown } from "./bootstrap/shutdownBootstrap.js";
-import { recordRecoveryJobTerminalFriction } from "./bootstrap/v5WorkersBootstrap.js";
+import {
+  recordRecoveryJobTerminalFriction,
+  resolveConfirmedContainerRebuildAutoResumeEnabled,
+} from "./bootstrap/v5WorkersBootstrap.js";
 import { createCodexBindingHandle, createCommercialUserChatBridge } from "./bootstrap/chatBridgeBootstrap.js";
 import {
   createAutoDreamOptimizerRuntime,
@@ -467,6 +470,12 @@ export async function registerCommercial(
       sessionsStoreGeneration = decision.generation;
       const pgSessionsBackend = createPgSessionsBackend(getPool(), {
         expectedGeneration: decision.generation,
+        allowConfirmedContainerRebuildAutoResume:
+          resolveConfirmedContainerRebuildAutoResumeEnabled(
+            flavorIdentity,
+            runtimeChannel,
+            process.env,
+          ),
         admissionRestartRecovery: {
           releaseReservation: (ref) => releasePreCheck(preCheckRedis, ref).then(() => {}),
         },

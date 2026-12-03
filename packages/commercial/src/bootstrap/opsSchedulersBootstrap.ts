@@ -64,6 +64,7 @@ import {
 import {
   buildCronWakeSchedulerOptions,
   buildTapeJobSchedulerSetup,
+  resolveConfirmedContainerRebuildAutoResumeEnabled,
   buildTurnDispatchReconcilerConfig,
   wireTapeSchedulerKick,
 } from "./v5WorkersBootstrap.js";
@@ -371,6 +372,12 @@ function registerTapeDispatchAndEngineReconcilers(deps: CoreOpsLeaderMembersDeps
         const { materializePool, schedulerOpts } = buildTapeJobSchedulerSetup({
           env,
           sessionsStoreGeneration: deps.sessionsStoreGeneration,
+          allowConfirmedContainerRebuildAutoResume:
+            resolveConfirmedContainerRebuildAutoResumeEnabled(
+              deps.flavorIdentity,
+              runtimeChannel,
+              env,
+            ),
           recoveryDecisionBroadcastRef: deps.recoveryDecisionBroadcastRef,
           settleTapeEngineBilling: deps.settleTapeEngineBilling,
         });

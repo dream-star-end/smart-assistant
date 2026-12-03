@@ -76,6 +76,14 @@ export type AutomaticRecoveryDecision = { retryStatus?: AutomaticRetryStatus } &
 export interface PgSessionsBackendOptions {
   /** 启动时快照的权威 generation(RFC D5:probe 复核 marker 未漂移)。 */
   expectedGeneration: number;
+  /**
+   * 个人版 V5（selfhost）选项：当在途回合因 `SERVICE_RESTART` 中断，且 PG
+   * `agent_containers` 权威证据明确证明原 `docker` 容器已退出/重建（`vanished`/
+   * `stopped`/`removed` 或已被新一代 `active` docker 容器替换，彻底排除 OCV5-241
+   * 存活旧进程双跑撞车风险）时，放行自动入队 `turn_recovery_jobs` 续跑。
+   * 商业版默认关闭。
+   */
+  allowConfirmedContainerRebuildAutoResume?: boolean;
   admissionRestartRecovery?: AdmissionRestartRecoveryDeps;
   /** Runs only after the owning tape/cost transaction commits. */
   onGoalUsageChanged?: (userId: string, sessionId: string) => void | Promise<void>;

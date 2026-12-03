@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from "pg";
 import {
   automaticRetryStatus,
   isClientMessageId,
+  normalizeTurnErrorCode,
   supportsAutomaticTurnRecovery,
 } from "@openclaude/protocol";
 import type { ClientSession, MessageLike } from "@openclaude/storage";
@@ -32,6 +33,7 @@ export {
 const AUTOMATIC_RECOVERY_RECONCILE_SKIP_MAX = 8192;
 const AUTOMATIC_RECOVERY_RECONCILE_SKIP_TERMINAL_TTL_MS = 6 * 60 * 60 * 1000;
 const AUTOMATIC_RECOVERY_RECONCILE_SKIP_TRANSIENT_TTL_MS = 10 * 60 * 1000;
+const AUTOMATIC_RECOVERY_RECONCILE_SKIP_REBUILD_WAIT_TTL_MS = 15 * 1000;
 const automaticRecoveryReconcileSkips = new Map<string, number>();
 
 function automaticRecoveryReconcileSkipKey(
@@ -195,8 +197,9 @@ async function tryScheduleCandidateInTx(
   userId: bigint,
   sessionUserId: string,
   candidate: ReconcileCandidateRow,
+  allowConfirmedContainerRebuildAutoResume: boolean,
   deps: PgSessionsDeps,
-): Promise<boolean> {
+): Promise<{ inserted: boolean; awaitContainerRebuild: boolean }> {
   const tape = (
     await client.query<ReconcileCandidateRow & { finalized_at: string | null }>(
       `SELECT session_id,tape_id,tape_sha256,agent_id,status,turn_key,
@@ -207,7 +210,7 @@ async function tryScheduleCandidateInTx(
       [candidate.session_id, sessionUserId, candidate.tape_id],
     )
   ).rows[0];
-  if (!tape || tape.finalized_at === null) return false;
+  if (!tape || tape.finalized_at === null) return { inserted: false, awaitContainerRebuild: false };
   const session = (
     await client.query<{ messages: string; deleted_at: string | null }>(
       `SELECT messages,deleted_at FROM client_sessions
@@ -215,15 +218,17 @@ async function tryScheduleCandidateInTx(
       [candidate.session_id, sessionUserId],
     )
   ).rows[0];
-  if (!session || session.deleted_at !== null) return false;
+  if (!session || session.deleted_at !== null) {
+    return { inserted: false, awaitContainerRebuild: false };
+  }
   let currentMessages: MessageLike[];
   try {
     const parsed = JSON.parse(session.messages);
-    if (!Array.isArray(parsed)) return false;
+    if (!Array.isArray(parsed)) return { inserted: false, awaitContainerRebuild: false };
     currentMessages = parsed as MessageLike[];
   } catch (err) {
     void err;
-    return false;
+    return { inserted: false, awaitContainerRebuild: false };
   }
   const rows = await client.query<{ payload: Buffer }>(
     `SELECT payload FROM client_session_turn_tape_records
@@ -232,10 +237,10 @@ async function tryScheduleCandidateInTx(
     [candidate.session_id, sessionUserId, candidate.tape_id],
   );
   const records = parseTapeRecordRows(rows.rows);
-  if (!records) return false;
+  if (!records) return { inserted: false, awaitContainerRebuild: false };
 
   const recordError = terminalTurnRecordErrorCode(records.map((record) => record.payload));
-  await scheduleAutomaticRecoveryForFinalizedTurn(
+  const scheduled = await scheduleAutomaticRecoveryForFinalizedTurn(
     client,
     {
       uid: userId,
@@ -244,6 +249,7 @@ async function tryScheduleCandidateInTx(
       clientMessageId: candidate.client_message_id,
       tapeSha256: candidate.tape_sha256,
       currentMessages,
+      allowConfirmedContainerRebuildAutoResume,
       turn: {
         payload: {
           clientMessageId: candidate.client_message_id,
@@ -266,7 +272,14 @@ async function tryScheduleCandidateInTx(
       WHERE user_id=$1 AND session_id=$2 AND source_turn_key=$3 LIMIT 1`,
     [userId.toString(), candidate.session_id, candidate.turn_key],
   );
-  return (exists.rowCount ?? 0) === 1;
+  const inserted = (exists.rowCount ?? 0) === 1;
+  const awaitContainerRebuild =
+    !inserted &&
+    allowConfirmedContainerRebuildAutoResume &&
+    scheduled.decision?.scheduled === false &&
+    scheduled.decision.reason === "checkpoint_unsafe" &&
+    normalizeTurnErrorCode(scheduled.decision.errorCode) === "service_restart";
+  return { inserted, awaitContainerRebuild };
 }
 
 async function reconcileOneRecoveryCandidate(
@@ -305,16 +318,26 @@ async function reconcileOneRecoveryCandidate(
     );
     return false;
   }
-  const inserted = await withTx(ctx.pool, (client) =>
-    tryScheduleCandidateInTx(client, userId, sessionUserId, candidate, ctx.deps),
+  const allowRebuildAutoResume = ctx.options.allowConfirmedContainerRebuildAutoResume === true;
+  const outcome = await withTx(ctx.pool, (client) =>
+    tryScheduleCandidateInTx(
+      client,
+      userId,
+      sessionUserId,
+      candidate,
+      allowRebuildAutoResume,
+      ctx.deps,
+    ),
   );
-  if (!inserted) {
+  if (!outcome.inserted) {
     rememberAutomaticRecoveryReconcileSkip(
       skipKey,
-      AUTOMATIC_RECOVERY_RECONCILE_SKIP_TRANSIENT_TTL_MS,
+      outcome.awaitContainerRebuild
+        ? AUTOMATIC_RECOVERY_RECONCILE_SKIP_REBUILD_WAIT_TTL_MS
+        : AUTOMATIC_RECOVERY_RECONCILE_SKIP_TRANSIENT_TTL_MS,
     );
   }
-  return inserted;
+  return outcome.inserted;
 }
 
 async function reconcileAutomaticRecoveryJobsImpl(

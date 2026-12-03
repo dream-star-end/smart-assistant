@@ -66,6 +66,7 @@ export type FinalizeTxInput = {
   phaseA: LosslessTurnTapeFinalizeResult | null;
   prepared: PreparedLosslessTurnTape | null;
   preparedModelRecordCount: number;
+  allowConfirmedContainerRebuildAutoResume?: boolean;
   deps: PgSessionsDeps;
 };
 
@@ -490,6 +491,7 @@ async function settleOrScheduleAutomaticRecovery(
   clientMessageId: string | null,
   filteredMessages: MessageLike[],
   billingUserId: bigint | null,
+  allowConfirmedContainerRebuildAutoResume: boolean,
   deps: PgSessionsDeps,
 ): Promise<{
   recoveryDecision: AutomaticRecoveryDecision | null;
@@ -526,6 +528,7 @@ async function settleOrScheduleAutomaticRecovery(
       clientMessageId,
       tapeSha256: request.tapeSha256,
       currentMessages: filteredMessages,
+      allowConfirmedContainerRebuildAutoResume,
     },
     deps,
   );
@@ -664,7 +667,15 @@ export async function runFinalizeLosslessTurnTapeTx(
     client, userId, request, tape, deps,
   );
   const { recoveryDecision, recoveryJobTerminals } = await settleOrScheduleAutomaticRecovery(
-    client, userId, request, turn, clientMessageId, filteredMessages, billingUserId, deps,
+    client,
+    userId,
+    request,
+    turn,
+    clientMessageId,
+    filteredMessages,
+    billingUserId,
+    input.allowConfirmedContainerRebuildAutoResume === true,
+    deps,
   );
   return {
     result: {

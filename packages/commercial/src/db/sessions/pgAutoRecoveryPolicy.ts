@@ -6,6 +6,7 @@ import {
   allowUnsafeAutomaticCheckpoint,
   automaticRetryStatus,
   emptyRecoveryRepeatsModelPlaneFailure,
+  hasMeaningfulAutomaticRecoveryProgress,
   isClientMessageId,
   maxAutomaticTurnRetryAttempt,
   modelPlaneFailureAfterSettledTools,
@@ -169,7 +170,63 @@ export type ScheduleAutoRecoveryInput = {
   clientMessageId: string | null;
   tapeSha256: string;
   currentMessages: MessageLike[];
+  /** Selfhost-only opt-in: allow auto-resume after confirmed docker container rebuild. */
+  allowConfirmedContainerRebuildAutoResume?: boolean;
 };
+
+/**
+ * Authoritative PG check proving the docker container that ran `clientMessageId`
+ * is genuinely gone/replaced (`vanished`/`stopped`/`removed`, or superseded by a
+ * newer active docker container in the same channel). Never matches a master-only
+ * restart while the old container stays `active` (preserving OCV5-241 protection).
+ */
+async function hasConfirmedDockerContainerRebuildEvidence(
+  client: PoolClient,
+  uid: bigint,
+  sessionId: string,
+  clientMessageId: string,
+): Promise<boolean> {
+  const row = (
+    await client.query<{
+      agent_container_id: string | number | null;
+      runtime_kind: string | null;
+      container_state: string | null;
+      container_status: string | null;
+      has_replacement_docker_container: boolean;
+    }>(
+      `SELECT d.agent_container_id,
+              d.runtime_kind,
+              ac.state AS container_state,
+              ac.status AS container_status,
+              EXISTS (
+                SELECT 1
+                  FROM agent_containers newer
+                 WHERE newer.user_id = d.user_id
+                   AND newer.runtime_kind = 'docker'
+                   AND newer.state = 'active'
+                   AND d.agent_container_id IS NOT NULL
+                   AND newer.id <> d.agent_container_id
+                   AND (ac.runtime_channel IS NULL OR newer.runtime_channel = ac.runtime_channel)
+              ) AS has_replacement_docker_container
+         FROM turn_dispatches d
+         -- lint-agent-containers-sql: allow — 必须读取原 docker 容器 vanished/active 状态以证明容器重建完成
+         LEFT JOIN agent_containers ac
+           ON ac.id = d.agent_container_id AND ac.runtime_kind = 'docker'
+        WHERE d.user_id = $1
+          AND d.session_id = $2
+          AND d.client_message_id = $3
+        ORDER BY d.admitted_at DESC, d.attempt_no DESC, d.dispatch_id DESC
+        LIMIT 1`,
+      [uid.toString(), sessionId, clientMessageId],
+    )
+  ).rows[0];
+  if (!row) return false;
+  if (row.runtime_kind !== "docker") return false;
+  if (row.agent_container_id === null || row.agent_container_id === undefined) return false;
+  if (row.container_state === "vanished") return true;
+  if (row.container_status === "stopped" || row.container_status === "removed") return true;
+  return row.has_replacement_docker_container === true;
+}
 
 type DeclineReason = Extract<AutomaticRecoveryDecision, { scheduled: false }>["reason"];
 
@@ -251,7 +308,17 @@ async function evaluateRecoveryEligibility(
   if (status === "completed" && assessment.mode !== "checkpoint") {
     return { ok: false, reason: "completed_without_checkpoint" };
   }
+  const confirmedContainerRebuildServiceRestart =
+    input.allowConfirmedContainerRebuildAutoResume === true &&
+    normalizeTurnErrorCode(errorCode) === "service_restart" &&
+    (await hasConfirmedDockerContainerRebuildEvidence(
+      client,
+      input.uid,
+      input.sessionId,
+      clientMessageId,
+    ));
   if (
+    !confirmedContainerRebuildServiceRestart &&
     shouldDeclineLiveServiceRestartRecovery({
       errorCode,
       records: recoveryRecords,
@@ -263,6 +330,7 @@ async function evaluateRecoveryEligibility(
   }
   const replayOverSyntheticCheckpoint = emptyOriginalReplay && assessment.mode === "checkpoint";
   const checkpointUnsafe =
+    !confirmedContainerRebuildServiceRestart &&
     assessment.mode === "checkpoint" &&
     !assessment.checkpointSafe &&
     !replayOverSyntheticCheckpoint &&
@@ -276,15 +344,26 @@ async function evaluateRecoveryEligibility(
   if (checkpointUnsafe) return { ok: false, reason: "checkpoint_unsafe" };
 
   const replayUnproven =
+    !confirmedContainerRebuildServiceRestart &&
     assessment.mode === "replay" &&
     !emptyOriginalReplay &&
     (!assessment.checkpointSafe || !recoveryWithoutCheckpointIsProven(errorCode));
   if (replayUnproven) return { ok: false, reason: "replay_not_proven" };
 
+  const resolvedMode: "checkpoint" | "replay" = confirmedContainerRebuildServiceRestart
+    ? assessment.mode === "checkpoint" ||
+      hasSuccessfulUpstreamUsage ||
+      hasMeaningfulAutomaticRecoveryProgress(combinedRecords)
+      ? "checkpoint"
+      : "replay"
+    : replayOverSyntheticCheckpoint
+      ? "replay"
+      : assessment.mode;
+
   return {
     ok: true,
     eligibility: {
-      mode: replayOverSyntheticCheckpoint ? "replay" : assessment.mode,
+      mode: resolvedMode,
       assessment,
       recoveryRecords,
       combinedRecords,
