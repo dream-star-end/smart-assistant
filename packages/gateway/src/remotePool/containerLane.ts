@@ -51,6 +51,7 @@ import {
 } from './toolCatalog.js'
 export { toHostSessionUuid } from './toolCatalog.js'
 import type { OpenClaudeConfig } from '@openclaude/storage'
+import { FENCED_TURN_LEASE_CODES } from '../engine/ccbLeaseRenewal.js'
 import type { TurnParams } from '../engine/engineAdapter.js'
 import type { PermissionRequest } from '../engine/engineEvents.js'
 import {
@@ -1714,7 +1715,16 @@ export class RemoteContainerLane {
       } catch (err) {
         if (this.activeTurn !== turn || this.stopRun !== undefined) return
         if (err instanceof RenewTurnLeaseError && !err.retryable) {
-          this.fence(err.code)
+          if (FENCED_TURN_LEASE_CODES.has(err.code)) {
+            this.fence(err.code)
+            return
+          }
+          log.warn('remote-driver-v4 lease renewal stopped without fencing active turn', {
+            sessionKey: this.opts.sessionKey,
+            turnKey: turn.turnKey,
+            code: err.code,
+            status: err.status,
+          })
           return
         }
         schedule(LEASE_RENEW_RETRY_MS)
@@ -1815,17 +1825,8 @@ export class RemoteContainerLane {
     }))
   }
 
-  /**
-   * Local-only teardown when the host has already published a strictly newer
-   * sticky generation for the same `operationId` at the shared `relay.sock` path.
-   * Never calls `/stop` on the shared socket so the newer generation is untouched.
-   */
-  detachSupersededGeneration(nextBackend: RemoteExecutionBackend): Promise<void> {
-    remotePoolNeed(
-      isRemoteExecutionGenerationAdvance(this.backend, nextBackend),
-      'REMOTE_DETACH_SCOPE_INVALID',
-    )
-    this.cancelLocalActivity('REMOTE_LANE_SUPERSEDED')
+  private detachLocalOnly(reason: string): Promise<void> {
+    this.cancelLocalActivity(reason)
     this.client.markClosed()
     return (this.stopRun ??= (async () => {
       let localErr: unknown
@@ -1848,6 +1849,34 @@ export class RemoteContainerLane {
       this.stopRun = undefined
       throw err
     }))
+  }
+
+  /**
+   * Local-only teardown when the host has already published a strictly newer
+   * sticky generation for the same `operationId` at the shared `relay.sock` path.
+   * Never calls `/stop` on the shared socket so the newer generation is untouched.
+   */
+  detachSupersededGeneration(nextBackend: RemoteExecutionBackend): Promise<void> {
+    remotePoolNeed(
+      isRemoteExecutionGenerationAdvance(this.backend, nextBackend),
+      'REMOTE_DETACH_SCOPE_INVALID',
+    )
+    return this.detachLocalOnly('REMOTE_LANE_SUPERSEDED')
+  }
+
+  /**
+   * Local-only teardown when the container replaces its local session/adapter
+   * (e.g. `projectId`, `workspaceCwd`, or agent identity changed) while the
+   * replacement adapter reuses the exact same live host `relay.sock` binding.
+   * Never calls `/stop` on the shared socket so the live host lane stays intact.
+   */
+  detachForSameBackendReplacement(nextBackend: RemoteExecutionBackend): Promise<void> {
+    remotePoolNeed(
+      sameRemoteExecutionBackend(this.backend, nextBackend),
+      'REMOTE_DETACH_SCOPE_INVALID',
+    )
+    remotePoolNeed(this.activeTurn === undefined, 'REMOTE_DETACH_DURING_ACTIVE_TURN')
+    return this.detachLocalOnly('REMOTE_LANE_REPLACED')
   }
 
   private async proveLocalStop(

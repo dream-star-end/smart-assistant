@@ -157,9 +157,17 @@ export async function shutdownReplacedSession(args: {
   const supersededGeneration =
     executionBackend !== undefined &&
     isRemoteExecutionGenerationAdvance(existing.runner.executionBackend, executionBackend)
+  const sameBackendReuse =
+    executionBackend !== undefined &&
+    sameRemoteExecutionBackend(existing.runner.executionBackend, executionBackend)
   try {
     if (supersededGeneration && typeof existing.runner.detachSupersededGeneration === 'function') {
       await existing.runner.detachSupersededGeneration(executionBackend)
+    } else if (
+      sameBackendReuse &&
+      typeof existing.runner.detachForSameBackendReplacement === 'function'
+    ) {
+      await existing.runner.detachForSameBackendReplacement(executionBackend)
     } else {
       await existing.runner.shutdown()
     }

@@ -1132,7 +1132,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
         resolveSubmitted()
         settleWithReceipt(outcome.receipt, Math.max(0, Date.now() - startedAtMs))
       } catch (err) {
-        const error = err instanceof Error ? err : new Error('REMOTE_TURN_FAILED')
+        const error = this.lane.fenceError ?? (err instanceof Error ? err : new Error('REMOTE_TURN_FAILED'))
         if (this._shuttingDown) {
           if (!finalized) {
             this.emit('exit', { code: 0, signal: 'SIGTERM', crashed: false })
@@ -1187,8 +1187,25 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
   }
 
   async detachSupersededGeneration(nextBackend: RemoteExecutionBackend): Promise<void> {
+    const prev = this._shuttingDown
     this._shuttingDown = true
-    await this.lane.detachSupersededGeneration(nextBackend)
+    try {
+      await this.lane.detachSupersededGeneration(nextBackend)
+    } catch (err) {
+      this._shuttingDown = prev
+      throw err
+    }
+  }
+
+  async detachForSameBackendReplacement(nextBackend: RemoteExecutionBackend): Promise<void> {
+    const prev = this._shuttingDown
+    this._shuttingDown = true
+    try {
+      await this.lane.detachForSameBackendReplacement(nextBackend)
+    } catch (err) {
+      this._shuttingDown = prev
+      throw err
+    }
   }
 
   async waitForOutputDrain(): Promise<void> {

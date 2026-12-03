@@ -13,8 +13,10 @@ import type { Cc5ToolResult } from './toolCatalog.js'
 import { remotePoolNeed, type RemotePoolBinding, type RemoteRelayedFrame } from './types.js'
 
 export const MAX_RELAY_INFLIGHT_TOOLS = 32
+export const DEFAULT_RELAY_TOOL_ACK_TIMEOUT_MS = 10_000
 const TOOL_CANCEL_CALL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const MAX_PENDING_CANCELS = 256
+const MAX_JOURNALED_UNSUBMITTED_CALL_IDS = 128
 
 export interface PendingToolState {
   readonly seq: number
@@ -201,7 +203,7 @@ export async function verifyObservedToolCompleted(input: {
   readonly timeoutMs?: number
 }): Promise<void> {
   const initial = input.tools.get(input.callId)
-  if (initial && initial.delivered && initial.result === undefined && !initial.cancelled && !input.isRevoked()) {
+  if (initial?.delivered && initial.result === undefined && !initial.cancelled && !input.isRevoked()) {
     await new Promise<void>((resolve) => {
       const done = () => {
         clearTimeout(timer)
@@ -223,4 +225,89 @@ export async function verifyObservedToolCompleted(input: {
     latest?.result !== undefined || latest?.cancelled === true,
     'REMOTE_TOOL_COMPLETED_BEFORE_RESULT',
   )
+}
+
+export function areRelayToolsSettled(
+  tools: ReadonlyMap<string, PendingToolState>,
+  pendingToolSocketRequests = 0,
+): boolean {
+  if (pendingToolSocketRequests > 0) return false
+  for (const tool of tools.values()) {
+    if (tool.result === undefined || !tool.acknowledged) return false
+  }
+  return true
+}
+
+export function waitRelayToolAcknowledgements(input: {
+  readonly tools: ReadonlyMap<string, PendingToolState>
+  readonly acknowledgements: EventEmitter
+  readonly isRevoked: () => boolean
+  readonly getPendingToolSocketRequests: () => number
+  readonly timeoutMs?: number
+}): Promise<void> {
+  const timeoutMs =
+    typeof input.timeoutMs === 'number' && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
+      ? input.timeoutMs
+      : DEFAULT_RELAY_TOOL_ACK_TIMEOUT_MS
+  return new Promise((resolve, reject) => {
+    const finish = (err?: Error) => {
+      clearTimeout(timer)
+      input.acknowledgements.removeListener('change', check)
+      if (err) reject(err)
+      else resolve()
+    }
+    const check = () => {
+      if (input.isRevoked()) finish(new Error('REMOTE_TOOL_RECEIPT_UNPROVEN'))
+      else if (areRelayToolsSettled(input.tools, input.getPendingToolSocketRequests())) finish()
+    }
+    const timer = setTimeout(() => finish(new Error('REMOTE_TOOL_RECEIPT_UNPROVEN')), timeoutMs)
+    timer.unref()
+    input.acknowledgements.on('change', check)
+    check()
+  })
+}
+
+/**
+ * Reconcile observed vs submitted tool calls at `turnTerminal(success)` (OCV5-1002).
+ *
+ * Every tool call that entered `tool-socket` (`tools` or mid-authorization `pendingToolSocketRequests`)
+ * MUST still have a proven `/tool/result` + `/tool/ack` receipt before settlement.
+ * By contrast, an `observedTurnCallIds` entry that NEVER arrived on `tool-socket` (e.g. CLI-rejected
+ * malformed/truncated call, Claude Code sibling-error skip, or `mcp_client.py` concurrency rejection)
+ * never reached the container tool host and had zero container side effects; it is returned for durable
+ * audit journaling instead of vetoing an otherwise completed turn with `REMOTE_TOOL_RECEIPT_UNPROVEN`.
+ */
+export function verifyObservedToolsAtTerminal(input: {
+  readonly terminalId: string
+  readonly observedTurnCallIds: ReadonlySet<string>
+  readonly tools: ReadonlyMap<string, PendingToolState>
+  readonly pendingToolSocketRequests: number
+  readonly record?: (kind: string, value: unknown) => void
+}): { readonly unsubmittedCount: number; readonly unsubmittedCallIds: readonly string[] } {
+  remotePoolNeed(input.pendingToolSocketRequests === 0, 'REMOTE_TOOL_RECEIPT_UNPROVEN')
+  const unsubmitted: string[] = []
+  for (const callId of input.observedTurnCallIds) {
+    const tool = input.tools.get(callId)
+    if (!tool) {
+      unsubmitted.push(callId)
+      continue
+    }
+    remotePoolNeed(tool.result !== undefined && tool.acknowledged, 'REMOTE_TOOL_RECEIPT_UNPROVEN')
+  }
+  for (const tool of input.tools.values()) {
+    remotePoolNeed(tool.result !== undefined && tool.acknowledged, 'REMOTE_TOOL_RECEIPT_UNPROVEN')
+  }
+  const result = {
+    unsubmittedCount: unsubmitted.length,
+    unsubmittedCallIds: unsubmitted.slice(0, MAX_JOURNALED_UNSUBMITTED_CALL_IDS),
+  }
+  if (result.unsubmittedCount > 0) {
+    input.record?.('unsubmitted-observed-tools', {
+      terminalId: input.terminalId,
+      observedCount: input.observedTurnCallIds.size,
+      executedCount: input.tools.size,
+      ...result,
+    })
+  }
+  return result
 }
