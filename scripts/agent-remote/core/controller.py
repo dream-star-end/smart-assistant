@@ -44,6 +44,7 @@ from core.canonical import (  # noqa: E402
     strict_json,
 )
 from core.contract import (  # noqa: E402
+    CONTRACT_SCHEMA_VERSION,
     ENGINE_ID_RE,
     GENERATION_RE,
     IDENT_RE,
@@ -61,6 +62,9 @@ from core.contract import (  # noqa: E402
     validate_launch_spec,
     validate_model_snapshot,
 )
+
+# Unified TS/Python single-source contract revision pinned into controller bundle SHA256.
+_CONTRACT_SCHEMA_VERSION = CONTRACT_SCHEMA_VERSION
 
 
 def sha(data: bytes) -> str:

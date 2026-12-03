@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS user_remote_mcp_servers (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- compat: new table created in this additive migration; unique index cannot conflict with existing rows
 CREATE UNIQUE INDEX IF NOT EXISTS idx_user_remote_mcp_servers_user_slug
   ON user_remote_mcp_servers (user_id, slug);
 

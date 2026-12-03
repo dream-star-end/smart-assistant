@@ -221,7 +221,8 @@
     "0355_turn_dispatches_active_user_turn_key_unique",
     "0356_sites_overhaul_p0_p2",
     "0357_antigravity_gemini_vision",
-    "0358_model_logical_pool_bindings_admin_disabled"
+    "0358_model_logical_pool_bindings_admin_disabled",
+    "0359_user_remote_mcp_servers"
   ],
   "capabilities": [
     "sessions-store-pg-v1",

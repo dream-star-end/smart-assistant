@@ -82,6 +82,34 @@ function fileSha256Regular(path: string, maxBytes = 4 * 1024 * 1024): string {
   return createHash('sha256').update(readFileSync(path)).digest('hex')
 }
 
+function resolveDriverContractPath(coreDir: string): string | null {
+  const bundled = join(coreDir, 'driver_contract.json')
+  try {
+    const st = lstatSync(bundled)
+    if (st.isFile() || st.isSymbolicLink()) return bundled
+  } catch {
+    // fall through to in-repo single source of truth
+  }
+  const repoSot = resolve(
+    coreDir,
+    '..',
+    '..',
+    '..',
+    'packages',
+    'gateway',
+    'src',
+    'remotePool',
+    'driverContract.json',
+  )
+  try {
+    const st = lstatSync(repoSot)
+    if (st.isFile() || st.isSymbolicLink()) return repoSot
+  } catch {
+    // not found
+  }
+  return null
+}
+
 export function computeRemoteCoreDigest(coreDir = join(defaultAgentRemoteRoot(), 'core')): string {
   const resolvedCore = resolve(coreDir)
   const pyFiles = readdirSync(resolvedCore)
@@ -95,10 +123,15 @@ export function computeRemoteCoreDigest(coreDir = join(defaultAgentRemoteRoot(),
     listing[name] = fileSha256Regular(full)
   }
   need(Object.keys(listing).length >= 3, 'REMOTE_CORE_FILES_MISSING')
-  return remoteCanonicalSha256({
+  const payload: Record<string, unknown> = {
     version: REMOTE_DRIVER_PROTOCOL_VERSION,
     coreFiles: listing,
-  })
+  }
+  const contractFile = resolveDriverContractPath(resolvedCore)
+  if (contractFile !== null) {
+    payload.driverContractSha256 = fileSha256Regular(contractFile, 524288)
+  }
+  return remoteCanonicalSha256(payload)
 }
 
 export function computeRemoteDriverDigest(
