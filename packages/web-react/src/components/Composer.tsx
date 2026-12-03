@@ -53,6 +53,11 @@ import {
 } from "./ComposerPlusMenu";
 import { ComposerStatusStrip } from "./chat/ComposerSteeringBars";
 import {
+  formatPulseElapsed,
+  resolveContextPressureBadge,
+  type ComposerTodoProgress,
+} from "./chat/composerPulse";
+import {
   availableSlashCommands,
   captureInterruptedComposerPrompt,
   clipboardFiles,
@@ -188,6 +193,10 @@ export function Composer({
   onSend,
   busy,
   stopping,
+  turnPhaseLabel,
+  turnSummary,
+  todoProgress,
+  turnStartedAt,
   onStop,
   disabled,
   banner,
@@ -230,6 +239,14 @@ export function Composer({
   busy?: boolean;
   /** The same send/stop control is settling an acknowledged Stop. */
   stopping?: boolean;
+  /** 运行中托盘主阶段标签（缺省按 stopping/工作中 回落）。 */
+  turnPhaseLabel?: string;
+  /** 运行中托盘单行动态微摘要（活跃工具短语 / progressHint / 当前计划步骤）。 */
+  turnSummary?: string | null;
+  /** 运行中计划步骤进度胶囊 `{ done, total }`。 */
+  todoProgress?: ComposerTodoProgress | null;
+  /** 本轮开始时刻（epoch ms），用于托盘右侧每秒刷新实时耗时。 */
+  turnStartedAt?: number | null;
   onStop?: () => void;
   disabled?: boolean;
   /** 状态横幅插槽(渲染在输入框上方,Composer 根容器内)。移动端软键盘压缩视口时,
@@ -887,12 +904,19 @@ export function Composer({
   const isFileDrag = (e: { dataTransfer: DataTransfer | null }) =>
     Array.from(e.dataTransfer?.types ?? []).includes("Files");
 
-  // OCV5-841: 对话主界面静默减负 —— 后台自动整理上下文，不再展示 80% 催促横幅或常驻水位胶囊；
-  // 保留 props 与 /compact、/context 命令供高阶用户主动键入。
-  void contextPressure;
+  // OCV5-841 + OCV5-1007: 空闲态不渲染 80% 催促横幅或常驻水位胶囊；仅在运行中脉搏条达到水位阈值时克制呈现。
   void contextCompactBusy;
   void hasActiveSession;
   void onStartNewSession;
+
+  const hasRunningClock = Boolean(busy) && typeof turnStartedAt === "number" && Number.isFinite(turnStartedAt);
+  const [pulseNow, setPulseNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!hasRunningClock) return;
+    setPulseNow(Date.now());
+    const id = window.setInterval(() => setPulseNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasRunningClock, turnStartedAt]);
 
   const slashQuery =
     !disabled && value.startsWith("/") && !value.includes("\n") && !/\s/.test(value) ? value.toLowerCase() : null;
@@ -947,6 +971,14 @@ export function Composer({
   const showRunningTray = Boolean(busy);
   const hasTray = Boolean(hasContextBar || hasGoalChip || showRunningTray);
   const hasGuaranteedTray = Boolean(hasBoundRepo || hasGoalChip || showRunningTray);
+  const resolvedPhaseLabel = turnPhaseLabel?.trim() || (stopping ? "正在中断" : "工作中");
+  const resolvedTurnSummary =
+    turnSummary?.trim() && turnSummary.trim() !== resolvedPhaseLabel ? turnSummary.trim() : null;
+  const contextPressureBadge = showRunningTray ? resolveContextPressureBadge(contextPressure) : null;
+  const elapsedLabel =
+    hasRunningClock && turnStartedAt != null
+      ? formatPulseElapsed(Math.max(0, pulseNow - turnStartedAt))
+      : null;
 
   const shellDragProps = {
     onDragEnter: (e: DragEvent<HTMLDivElement>) => {
@@ -1576,20 +1608,118 @@ export function Composer({
           <div
             data-testid="composer-tray-header"
             className={cn(
-              "flex flex-wrap items-center gap-x-3 gap-y-1 px-3.5 py-1.5 text-caption text-muted",
+              "flex items-center gap-x-2.5 gap-y-1 px-3 py-1.5 text-caption text-muted sm:px-3.5",
+              (hasContextBar || hasGoalChip) && "flex-wrap",
               !hasGuaranteedTray && "has-[[data-testid=composer-project-slot]:empty]:hidden",
             )}
           >
             {showRunningTray && (
               <div
-                data-testid="composer-running-indicator"
-                className="inline-flex items-center gap-2 font-medium text-fg"
+                data-testid="composer-pulse-bar"
+                className={cn(
+                  "flex min-w-0 flex-1 items-center justify-between gap-2",
+                  (hasContextBar || hasGoalChip) && "basis-full",
+                )}
               >
-                <span
-                  className={cn("oc-manus-orb", stopping && "opacity-55")}
-                  aria-hidden="true"
-                />
-                <span>{stopping ? "正在中断" : "工作中"}</span>
+                <div
+                  data-testid="composer-running-indicator"
+                  className="flex min-w-0 flex-1 items-center gap-1.5 font-medium text-fg"
+                >
+                  <span
+                    className={cn("oc-manus-orb shrink-0", stopping && "opacity-55")}
+                    aria-hidden="true"
+                  />
+                  <span className="shrink-0 whitespace-nowrap" data-testid="composer-pulse-phase">
+                    {resolvedPhaseLabel}
+                  </span>
+                  {resolvedTurnSummary && (
+                    <>
+                      <span aria-hidden="true" className="shrink-0 text-faint">·</span>
+                      <span
+                        data-testid="composer-pulse-summary"
+                        title={resolvedTurnSummary}
+                        className="min-w-0 flex-1 truncate font-normal text-muted"
+                      >
+                        {resolvedTurnSummary}
+                      </span>
+                    </>
+                  )}
+                </div>
+                <div
+                  data-testid="composer-pulse-telemetry"
+                  className="flex shrink-0 items-center gap-1.5"
+                >
+                  {todoProgress && todoProgress.total > 0 && (
+                    <span
+                      data-testid="composer-pulse-todos"
+                      aria-label={`计划进度 ${todoProgress.done}/${todoProgress.total}`}
+                      title={`已完成 ${todoProgress.done} / ${todoProgress.total} 步`}
+                      className="inline-flex h-5 shrink-0 items-center rounded-full border border-border/80 bg-surface/80 px-1.5 font-mono text-micro tabular-nums text-muted"
+                    >
+                      {todoProgress.done}/{todoProgress.total}
+                    </span>
+                  )}
+                  {contextPressureBadge &&
+                    (onOpenContextHealth ? (
+                      <button
+                        type="button"
+                        data-testid="composer-tray-context-pill"
+                        aria-label={`上下文水位 ${contextPressureBadge.pct}%`}
+                        title="查看上下文使用情况"
+                        onClick={onOpenContextHealth}
+                        className={cn(
+                          "oc-btn-tactile inline-flex h-5 shrink-0 items-center gap-0.5 rounded-full border px-1.5 font-mono text-micro tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          contextPressureBadge.tone === "critical"
+                            ? "border-danger/35 bg-danger-soft/55 text-danger hover:bg-danger-soft/80"
+                            : contextPressureBadge.tone === "warning"
+                              ? "border-warning/35 bg-warning-soft/55 text-warning hover:bg-warning-soft/80"
+                              : "border-border/80 bg-surface/80 text-muted hover:border-border-strong hover:text-fg",
+                        )}
+                      >
+                        <span className="hidden font-sans sm:inline">上下文</span>
+                        <span>{contextPressureBadge.pct}%</span>
+                      </button>
+                    ) : (
+                      <span
+                        data-testid="composer-tray-context-pill"
+                        aria-label={`上下文水位 ${contextPressureBadge.pct}%`}
+                        className={cn(
+                          "inline-flex h-5 shrink-0 items-center gap-0.5 rounded-full border px-1.5 font-mono text-micro tabular-nums",
+                          contextPressureBadge.tone === "critical"
+                            ? "border-danger/35 bg-danger-soft/55 text-danger"
+                            : contextPressureBadge.tone === "warning"
+                              ? "border-warning/35 bg-warning-soft/55 text-warning"
+                              : "border-border/80 bg-surface/80 text-muted",
+                        )}
+                      >
+                        <span className="hidden font-sans sm:inline">上下文</span>
+                        <span>{contextPressureBadge.pct}%</span>
+                      </span>
+                    ))}
+                  {elapsedLabel && (
+                    <span
+                      data-testid="composer-pulse-elapsed"
+                      aria-hidden="true"
+                      className="shrink-0 font-mono text-micro tabular-nums text-faint"
+                    >
+                      {elapsedLabel}
+                    </span>
+                  )}
+                  {showRunningSend && !disabled && (
+                    <button
+                      type="button"
+                      data-product-control
+                      data-testid="composer-tray-stop-btn"
+                      aria-label="停止"
+                      title="停止生成"
+                      onClick={handleStopTurn}
+                      className="oc-btn-tactile inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-micro font-medium text-muted transition-colors hover:bg-danger-soft/75 hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-auto [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
+                    >
+                      <Square size={9} strokeWidth={2} aria-hidden className="shrink-0 fill-current" />
+                      <span>停止</span>
+                    </button>
+                  )}
+                </div>
               </div>
             )}
             {hasContextBar && (
@@ -1633,20 +1763,6 @@ export function Composer({
                 <span className="min-w-0 truncate font-medium text-fg">{visibleGoal.objective}</span>
                 <span aria-hidden className="text-faint">·</span>
                 <span className="shrink-0 text-faint">{STATUS_LABEL[visibleGoal.status]}</span>
-              </button>
-            )}
-            {showRunningSend && !disabled && (
-              <button
-                type="button"
-                data-product-control
-                data-testid="composer-tray-stop-btn"
-                aria-label="停止"
-                title="停止生成"
-                onClick={handleStopTurn}
-                className="oc-btn-tactile ml-auto inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-micro font-medium text-muted transition-colors hover:bg-danger-soft/75 hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-auto [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
-              >
-                <Square size={9} strokeWidth={2} aria-hidden className="shrink-0 fill-current" />
-                <span>停止</span>
               </button>
             )}
           </div>

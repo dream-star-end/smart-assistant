@@ -446,7 +446,6 @@ export function AppDialogs({
             onRefreshMe={refreshMe}
             onPreferencesChange={applyConversationPreferences}
             feedbackContext={settingsFeedbackContext}
-            onOpenManage={() => openManage("connectors")}
             onSwitchToManage={
               demo
                 ? undefined

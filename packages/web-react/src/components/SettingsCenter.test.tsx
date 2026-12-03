@@ -174,22 +174,39 @@ test('桌面左导搜索实时按标签与关键词过滤，无命中显示轻�
   expect(screen.getByRole('tab', { name: '关于' })).toBeInTheDocument()
 })
 
-test('传入 onSwitchToManage 时左侧渲染「功能」直达组并可一键切换', () => {
+test('桌面左栏默认不再常驻重复的「功能」分组，仅在搜索有输入时动态呈现「工作区直达」', () => {
   stubMd(true)
   const onClose = vi.fn()
   const onSwitchToManage = vi.fn()
   render(<SettingsCenter {...base} onClose={onClose} onSwitchToManage={onSwitchToManage} />)
 
-  expect(screen.getByText('功能')).toBeInTheDocument()
+  // 空搜索态不展示重复的「功能」分组与快捷入口
+  expect(screen.queryByText('功能')).not.toBeInTheDocument()
+  expect(screen.queryByText('工作区直达')).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: '技能' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: '插件' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: '记忆' })).not.toBeInTheDocument()
+
+  // 输入搜索词后动态出现匹配的「工作区直达」
+  const search = screen.getByRole('searchbox', { name: '搜索' })
+  fireEvent.change(search, { target: { value: '技能' } })
+  expect(screen.getByText('工作区直达')).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: '技能' }))
   expect(onClose).toHaveBeenCalledTimes(1)
   expect(onSwitchToManage).toHaveBeenCalledWith('skills')
 
+  fireEvent.change(search, { target: { value: '插件' } })
   fireEvent.click(screen.getByRole('button', { name: '插件' }))
   expect(onSwitchToManage).toHaveBeenCalledWith('connectors')
 
+  fireEvent.change(search, { target: { value: '记忆' } })
   fireEvent.click(screen.getByRole('button', { name: '记忆' }))
   expect(onSwitchToManage).toHaveBeenCalledWith('memory')
+
+  // 清空搜索后「工作区直达」再次隐藏
+  fireEvent.click(screen.getByRole('button', { name: '清空搜索' }))
+  expect(screen.queryByText('工作区直达')).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: '记忆' })).not.toBeInTheDocument()
 })
 
 test('桌面竖导航方向键移动焦点到新 tab', () => {
@@ -269,17 +286,14 @@ test('开发者 API 仅对管理员可见：普通用户隐藏侧栏入口且深
   expect(apiAccessProps).toHaveBeenLastCalledWith(expect.objectContaining({ isAdmin: true }))
 })
 
-test('移动端在顶部宫格 tabs 下方展示「更多功能」胶囊跳转条并回调 onSwitchToManage', () => {
+test('移动端不再渲染重复的「更多功能」顶栏跳转条', () => {
   stubMd(false)
   const onClose = vi.fn()
   const onSwitchToManage = vi.fn()
   render(<SettingsCenter {...base} onClose={onClose} onSwitchToManage={onSwitchToManage} />)
 
-  const bar = screen.getByTestId('settings-mobile-manage-bar')
-  expect(bar).toHaveTextContent('更多功能')
-  fireEvent.click(screen.getByRole('button', { name: '自动化' }))
-  expect(onClose).toHaveBeenCalledTimes(1)
-  expect(onSwitchToManage).toHaveBeenCalledWith('cron')
+  expect(screen.queryByTestId('settings-mobile-manage-bar')).not.toBeInTheDocument()
+  expect(screen.queryByText('更多功能')).not.toBeInTheDocument()
 })
 
 test('桌面左导搜索展示二级设置子项，点击切分区并滚动高亮目标锚点 1.5s', async () => {

@@ -3,6 +3,7 @@ import { Composer } from "../Composer";
 import { ModelSelector } from "../ModelSelector";
 import { Alert, Button, useToast } from "../ui";
 import { QueuedSendListLazy } from "./lazyTimelineCards";
+import { deriveComposerTurnPulse } from "./composerPulse";
 import type { AppChatViewportProps } from "./AppChatViewport";
 import { type BannerKind, collapsedBannersLabel, resolveBanners } from "../../lib/bannerStack";
 import {
@@ -303,6 +304,7 @@ function buildComposerHandlers(props: AppChatViewportProps) {
 export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTopUp: () => void }) {
   const { demo, gated, activeId, activeSess, chat } = props;
   const handlers = buildComposerHandlers(props);
+  const environmentPreparing = !demo && chat.provisioning;
   const recentSessions = useMemo(
     () =>
       props.sessions
@@ -311,6 +313,16 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
         .map((s) => ({ id: s.id, title: s.title, updatedAt: s.updatedAt })),
     [props.sessions],
   );
+  // 订阅 chat.version 与 sending，在运行中从已有实时内存状态派生单行脉搏条。
+  const turnPulse = useMemo(() => {
+    if (!props.sending) return null;
+    void chat.version;
+    return deriveComposerTurnPulse({
+      activeSess,
+      timelineMessages: props.timelineMessages,
+      environmentPreparing,
+    });
+  }, [props.sending, chat.version, activeSess, props.timelineMessages, environmentPreparing]);
 
   return (
     <div className="shrink-0 composer-safe-b">
@@ -322,9 +334,13 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
         onSend={props.guardAndSend}
         busy={props.sending}
         stopping={activeSess?._recoveryStatus?.kind === "stopping"}
+        turnPhaseLabel={turnPulse?.phaseLabel}
+        turnSummary={turnPulse?.summary}
+        todoProgress={turnPulse?.todoProgress}
+        turnStartedAt={turnPulse?.turnStartedAt}
         onStop={props.stopTurn}
         disabled={gated}
-        environmentPreparing={!demo && chat.provisioning}
+        environmentPreparing={environmentPreparing}
         banner={buildMobileConnBanner(props)}
         placeholder={props.swarmMode ? undefined : `和「${props.agent.name}」对话…`}
         swarmSupported={props.swarmSupported}

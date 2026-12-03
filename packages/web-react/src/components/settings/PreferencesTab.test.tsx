@@ -308,4 +308,23 @@ describe('PreferencesTab · 主题同步与无障碍锚点', () => {
     const clearBtn = hotkeysView.getByRole('button', { name: '清除 新建会话' })
     expect(clearBtn).toHaveClass('[@media(hover:none)]:size-9')
   })
+
+  test('隐私与助手区域提供「自动从对话中学习记忆（Auto-Dream）」全局开关并写入 auto_dream_enabled', async () => {
+    vi.spyOn(api, 'getPublicModels').mockResolvedValue({ models: [], lockedModels: [] })
+    const onPatch = vi.fn(async () => {})
+    render(
+      <PreferencesTab
+        auth={auth}
+        prefs={{ auto_dream_enabled: false }}
+        theme="light"
+        onSetTheme={() => {}}
+        onPatch={onPatch}
+      />,
+    )
+
+    const toggle = screen.getByRole('switch', { name: '自动从对话中学习记忆（Auto-Dream）' })
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(toggle)
+    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ auto_dream_enabled: true }))
+  })
 })

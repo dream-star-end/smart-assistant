@@ -33,7 +33,12 @@ import {
   type SettingsDestinationSection,
 } from "../lib/productCapabilities";
 import { applyIntelligentUiSnapshot } from "../lib/intelligentUi";
-import { type PrefsView, extractPrefs } from "../lib/modelPreferences";
+import {
+  type AutoDreamFeatureView,
+  type PrefsView,
+  extractAutoDreamFeature,
+  extractPrefs,
+} from "../lib/modelPreferences";
 import type { AuthSession, User } from "../lib/types";
 import { cn } from "../lib/utils";
 import { AccountTab } from "./settings/AccountTab";
@@ -111,6 +116,9 @@ const SECTIONS: SectionDef[] = [
       "通知",
       "提醒",
       "隐私",
+      "记忆",
+      "自动学习",
+      "auto-dream",
       "general",
       "theme",
     ],
@@ -222,9 +230,9 @@ const SETTINGS_SUBSECTIONS: readonly SubSectionDef[] = [
     id: "sub-pref-privacy",
     section: "preferences",
     anchorId: "settings-pref-privacy",
-    label: "系统助手隐私",
+    label: "隐私与助手",
     sectionLabel: "通用",
-    keywords: ["隐私", "系统助手", "privacy"],
+    keywords: ["隐私", "系统助手", "称呼", "自动学习", "记忆", "auto-dream", "autodream", "privacy"],
   },
   {
     id: "sub-pref-send-key",
@@ -341,10 +349,8 @@ export function SettingsCenter({
   onSetTheme: (t: Theme) => void;
   onRefreshMe?: () => void;
   onPreferencesChange?: (prefs: PrefsView, patch?: Record<string, unknown>) => void;
-  /** 保留给 App 装配；GitHub/插件已从设置分区移除，教程深链走 openRepo/openManage。 */
-  onOpenManage?: () => void;
   onOpenRepo?: () => void;
-  /** 可选直达独立全屏工作区（技能 / 自动化 / 插件 / 记忆），使设置与工作台在左侧栏无缝打通。 */
+  /** 可选直达独立全屏工作区（技能 / 自动化 / 插件 / 记忆），仅在搜索有输入时作为动态「工作区直达」结果呈现。 */
   onSwitchToManage?: (tab: ManageTab) => void;
   /** 用量页 facade 未绑定：关设置后打开当前聊天项目设置。 */
   onOpenProjectSettings?: () => void;
@@ -374,6 +380,7 @@ export function SettingsCenter({
   const [prefs, setPrefs] = useState<PrefsView | null>(null);
   const [prefsEpoch, setPrefsEpoch] = useState<number | null>(null);
   const [privacySupport, setPrivacySupport] = useState<PromptPrivacySupport>({ ...DEFAULT_PROMPT_PRIVACY_SUPPORT });
+  const [autoDreamFeature, setAutoDreamFeature] = useState<AutoDreamFeatureView | null>(null);
   const currentEpoch = auth?.snapshot().epoch ?? null;
   const [prefsLoading, setPrefsLoading] = useState(false);
   const [prefsErr, setPrefsErr] = useState<string | null>(null);
@@ -397,6 +404,7 @@ export function SettingsCenter({
       highlightCleanupRef.current = null;
       setSubOpen(false);
       setPrivacySupport({ ...DEFAULT_PROMPT_PRIVACY_SUPPORT });
+      setAutoDreamFeature(null);
     }
   }, [open, initialSection, sections]);
 
@@ -475,6 +483,7 @@ export function SettingsCenter({
     const requestEpoch = auth.snapshot().epoch;
     const seqAtStart = prefsMutationSeqRef.current;
     setPrivacySupport({ ...DEFAULT_PROMPT_PRIVACY_SUPPORT });
+    setAutoDreamFeature(null);
     setPrefsLoading(true);
     setPrefsErr(null);
     api
@@ -485,6 +494,7 @@ export function SettingsCenter({
         setPrefs(next);
         setPrefsEpoch(requestEpoch);
         setPrivacySupport(parsePromptPrivacySupport((snap as { features?: { prompt_privacy?: unknown } }).features?.prompt_privacy) ?? { ...DEFAULT_PROMPT_PRIVACY_SUPPORT });
+        setAutoDreamFeature(extractAutoDreamFeature(snap));
         applyIntelligentUiSnapshot(snap);
         onPreferencesChange?.(next);
       })
@@ -511,6 +521,7 @@ export function SettingsCenter({
       setPrefs(next);
       setPrefsEpoch(requestEpoch);
       setPrivacySupport(parsePromptPrivacySupport((snap as { features?: { prompt_privacy?: unknown } }).features?.prompt_privacy) ?? { ...DEFAULT_PROMPT_PRIVACY_SUPPORT });
+      setAutoDreamFeature(extractAutoDreamFeature(snap));
       applyIntelligentUiSnapshot(snap);
       onPreferencesChange?.(next, patch);
     },
@@ -587,9 +598,9 @@ export function SettingsCenter({
       }
     }
 
-    if (onSwitchToManage) {
+    if (normalizedQuery.length > 0 && onSwitchToManage) {
       const manageItems = MANAGE_SHORTCUTS.filter((it) =>
-        matchesNavQuery(normalizedQuery, "功能", it),
+        matchesNavQuery(normalizedQuery, "工作区直达", it),
       ).map((it) => ({
         id: `manage-${it.tab}`,
         label: it.label,
@@ -607,7 +618,7 @@ export function SettingsCenter({
       }));
       if (manageItems.length > 0) {
         out.push({
-          label: "功能",
+          label: "工作区直达",
           items: manageItems,
         });
       }
@@ -684,6 +695,7 @@ export function SettingsCenter({
   const activePrefs = prefsEpoch === currentEpoch ? prefs : null;
   const activePrivacySupport =
     prefsEpoch === currentEpoch ? privacySupport : { ...DEFAULT_PROMPT_PRIVACY_SUPPORT };
+  const activeAutoDreamFeature = prefsEpoch === currentEpoch ? autoDreamFeature : null;
 
   return (
     <>
@@ -735,25 +747,6 @@ export function SettingsCenter({
                 }))}
                 className="oc-surface-recessed [&_[role=tab]]:px-2.5"
               />
-              {onSwitchToManage && (
-                <div
-                  data-testid="settings-mobile-manage-bar"
-                  className="mt-2.5 flex flex-wrap items-center gap-1.5"
-                >
-                  <span className="shrink-0 text-caption font-medium text-faint">更多功能</span>
-                  {MANAGE_SHORTCUTS.map((it) => (
-                    <button
-                      key={it.tab}
-                      type="button"
-                      onClick={() => leaveTo(() => onSwitchToManage(it.tab))}
-                      className="oc-btn-tactile inline-flex items-center gap-1 rounded-full border border-border bg-bg px-2.5 py-1 text-caption font-medium text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-9"
-                    >
-                      <span>{it.label}</span>
-                      <ArrowUpRight size={11} strokeWidth={1.8} aria-hidden="true" className="text-faint" />
-                    </button>
-                  ))}
-                </div>
-              )}
             </div>
           )}
 
@@ -779,6 +772,7 @@ export function SettingsCenter({
               theme={theme}
               prefs={activePrefs}
               privacySupport={activePrivacySupport}
+              autoDreamFeature={activeAutoDreamFeature}
               prefsLoading={prefsLoading}
               prefsErr={prefsErr}
               onRetryPrefs={() => setPrefsReloadTick((tick) => tick + 1)}
@@ -818,6 +812,7 @@ function SettingsPanel({
   prefs,
   prefsLoading,
   privacySupport,
+  autoDreamFeature,
   prefsErr,
   onRetryPrefs,
   onSetTheme,
@@ -837,6 +832,7 @@ function SettingsPanel({
   prefs: PrefsView | null;
   prefsLoading: boolean;
   privacySupport: PromptPrivacySupport;
+  autoDreamFeature: AutoDreamFeatureView | null;
   prefsErr: string | null;
   onRetryPrefs: () => void;
   onSetTheme: (t: Theme) => void;
@@ -931,6 +927,7 @@ function SettingsPanel({
           <PreferencesTab
             activeSessionId={activeSessionId}
             privacySupport={privacySupport}
+            autoDreamFeature={autoDreamFeature}
             auth={auth}
             prefs={prefs}
             theme={theme}

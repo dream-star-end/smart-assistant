@@ -759,4 +759,80 @@ describe("OCV5-992 Composer + 全能上下文菜单 / 网站模式 / 运行中�
     expect(closeBtn.className).toContain("[@media(hover:none)]:size-7");
     expect(closeBtn.className).toContain("focus-visible:ring-2");
   });
+
+  test("OCV5-1007: 运行中托盘渲染单行实况脉搏条（阶段标签、截断微摘要、计划进度、上下文水位胶囊与每秒耗时）", () => {
+    vi.useFakeTimers();
+    try {
+      const startMs = 1_700_000_000_000;
+      vi.setSystemTime(startMs + 42_000);
+      const onOpenContextHealth = vi.fn();
+
+      const { rerender } = render(
+        <ToastProvider>
+          <Composer
+            busy
+            onSend={() => {}}
+            onStop={() => {}}
+            turnPhaseLabel="工作中"
+            turnSummary="正在核对接口字段与返回类型"
+            todoProgress={{ done: 3, total: 6 }}
+            turnStartedAt={startMs}
+            contextPressure={{
+              engine: "ccb",
+              scope: "native_context",
+              dimension: "tokens",
+              level: "warning",
+              usedRatio: 0.72,
+              updatedAt: startMs + 42_000,
+            }}
+            onOpenContextHealth={onOpenContextHealth}
+          />
+        </ToastProvider>,
+      );
+
+      expect(screen.getByTestId("composer-pulse-phase")).toHaveTextContent("工作中");
+      const summary = screen.getByTestId("composer-pulse-summary");
+      expect(summary).toHaveTextContent("正在核对接口字段与返回类型");
+      expect(summary).toHaveClass("min-w-0", "flex-1", "truncate");
+      expect(screen.getByTestId("composer-pulse-todos")).toHaveTextContent("3/6");
+      expect(screen.getByTestId("composer-pulse-elapsed")).toHaveTextContent("0:42");
+      expect(screen.getByTestId("composer-pulse-elapsed")).toHaveClass("tabular-nums");
+
+      const ctxPill = screen.getByTestId("composer-tray-context-pill");
+      expect(ctxPill).toHaveTextContent("72%");
+      fireEvent.click(ctxPill);
+      expect(onOpenContextHealth).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(screen.getByTestId("composer-pulse-elapsed")).toHaveTextContent("0:43");
+
+      // 低水位 (< 60%) 隐藏上下文胶囊
+      rerender(
+        <ToastProvider>
+          <Composer
+            busy
+            onSend={() => {}}
+            onStop={() => {}}
+            turnPhaseLabel="正在压缩上下文"
+            turnStartedAt={startMs}
+            contextPressure={{
+              engine: "ccb",
+              scope: "native_context",
+              dimension: "tokens",
+              level: "warning",
+              usedRatio: 0.45,
+              updatedAt: startMs + 43_000,
+            }}
+            onOpenContextHealth={onOpenContextHealth}
+          />
+        </ToastProvider>,
+      );
+      expect(screen.getByTestId("composer-pulse-phase")).toHaveTextContent("正在压缩上下文");
+      expect(screen.queryByTestId("composer-tray-context-pill")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

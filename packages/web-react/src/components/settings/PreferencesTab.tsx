@@ -20,6 +20,7 @@ import {
 import { setInputPredictionPref, setIntelligentUiPref, useIntelligentUiState } from '../../lib/intelligentUi'
 import { longContextCostConfirmationRequired } from '../../lib/cursorModelPicker'
 import {
+  type AutoDreamFeatureView,
   type PreferenceEffort,
   type PrefsView,
   initialModelFromPreferences,
@@ -138,6 +139,7 @@ function ThemeMiniPreview({ variant }: { variant: Theme }) {
 export function PreferencesTab({
   activeSessionId,
   privacySupport,
+  autoDreamFeature,
   auth,
   prefs,
   theme,
@@ -146,6 +148,7 @@ export function PreferencesTab({
 }: {
   activeSessionId?: string
   privacySupport?: PromptPrivacySupport
+  autoDreamFeature?: AutoDreamFeatureView | null
   auth: AuthSession
   prefs: PrefsView
   theme: Theme
@@ -426,7 +429,16 @@ export function PreferencesTab({
       </section>
 
       <div id="settings-pref-privacy" className="scroll-mt-4 py-5 -mx-5 md:-mx-7">
-        <AssistantPrivacyPreferences key={`${auth.snapshot().epoch}:${activeSessionId ?? "none"}`} auth={auth} privacySupport={privacySupport} sessionId={activeSessionId} profile={prefs.system_assistant_profile} onPatch={onPatch} />
+        <AssistantPrivacyPreferences
+          key={`${auth.snapshot().epoch}:${activeSessionId ?? "none"}`}
+          auth={auth}
+          privacySupport={privacySupport}
+          sessionId={activeSessionId}
+          profile={prefs.system_assistant_profile}
+          autoDreamEnabled={prefs.auto_dream_enabled}
+          autoDreamFeature={autoDreamFeature}
+          onPatch={onPatch}
+        />
       </div>
 
       {/* 输入：仅本设备 */}
