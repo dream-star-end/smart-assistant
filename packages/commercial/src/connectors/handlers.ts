@@ -73,6 +73,11 @@ import {
 } from './registry.js'
 import { buildWriteDetail } from './service.js'
 import { loadVerifiedContractWithMeta } from './spec/review.js'
+import {
+  OpenApiImportError,
+  fetchOpenApiSpecFromUrl,
+  importOpenApiToBlueprint,
+} from './spec/openapiImporter.js'
 import { ConnectorSpecError } from './spec/types.js'
 import {
   type ConnectionRow,
@@ -87,6 +92,7 @@ import {
 } from './store.js'
 
 const MAX_BODY_BYTES = 64 * 1024
+const MAX_OPENAPI_PREVIEW_BODY_BYTES = 512 * 1024
 
 // ─── wire 翻译 ───────────────────────────────────────────────────────────
 
@@ -148,12 +154,15 @@ function toHttpError(err: unknown, context: 'bind' | 'oauth' | 'generic'): HttpE
 
 // ─── 公共 helpers ────────────────────────────────────────────────────────
 
-async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function readJsonBody(
+  req: IncomingMessage,
+  maxBytes: number = MAX_BODY_BYTES,
+): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = []
   let total = 0
   for await (const chunk of req as AsyncIterable<Buffer>) {
     total += chunk.length
-    if (total > MAX_BODY_BYTES) throw new HttpError(413, 'BODY_TOO_LARGE', 'body too large')
+    if (total > maxBytes) throw new HttpError(413, 'BODY_TOO_LARGE', 'body too large')
     chunks.push(chunk)
   }
   if (total === 0) return {}
@@ -234,6 +243,13 @@ export async function dispatchConnectorsRoute(
   // 声明式连接器子路由(/api/connectors/declarative/*):catalog/bind/connections/unbind。
   if (segs[0] === 'declarative') {
     await dispatchDeclarativeConnectors(req, res, deps, segs.slice(1), method)
+    return
+  }
+
+  // POST /api/connectors/openapi/preview — OpenAPI 3.x / Swagger -> plugin-blueprint-v1 预览
+  if (segs[0] === 'openapi' && segs[1] === 'preview' && segs.length === 2) {
+    if (method !== 'POST') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'POST only')
+    await handleOpenApiPreview(req, res, deps)
     return
   }
 
@@ -942,4 +958,51 @@ async function handleUnbind(
     upstreamRevoke: existing.provider === 'feishu' ? 'unsupported_no_endpoint' : 'not_applicable',
   })
   sendJson(res, 200, { ok: true })
+}
+
+// ─── POST /api/connectors/openapi/preview (OpenAPI 3.x -> plugin-blueprint-v1) ───
+
+async function handleOpenApiPreview(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: CommercialHttpDeps,
+): Promise<void> {
+  await requireAuth(req, deps.jwtSecret)
+  const body = await readJsonBody(req, MAX_OPENAPI_PREVIEW_BODY_BYTES)
+
+  let specText = typeof body.specText === 'string' ? body.specText : undefined
+  const rawUrl = typeof body.url === 'string' ? body.url.trim() : undefined
+  const rawOverrides =
+    body.overrides && typeof body.overrides === 'object' && !Array.isArray(body.overrides)
+      ? (body.overrides as Record<string, unknown>)
+      : undefined
+
+  try {
+    if (!specText && rawUrl) {
+      specText = await fetchOpenApiSpecFromUrl(rawUrl)
+    }
+    if (!specText && !body.specObject) {
+      throw new OpenApiImportError('BAD_REQUEST', '请提供 OpenAPI specText 或公开 https:// url', 400)
+    }
+    const result = importOpenApiToBlueprint({
+      specText,
+      specObject: body.specObject,
+      overrides: rawOverrides
+        ? {
+            slug: typeof rawOverrides.slug === 'string' ? rawOverrides.slug : undefined,
+            name: typeof rawOverrides.name === 'string' ? rawOverrides.name : undefined,
+            baseUrl: typeof rawOverrides.baseUrl === 'string' ? rawOverrides.baseUrl : undefined,
+            category: typeof rawOverrides.category === 'string' ? rawOverrides.category : undefined,
+            maxActions:
+              typeof rawOverrides.maxActions === 'number' ? rawOverrides.maxActions : undefined,
+          }
+        : undefined,
+    })
+    sendJson(res, 200, result)
+  } catch (err) {
+    if (err instanceof OpenApiImportError) {
+      throw new HttpError(err.httpStatus, err.code, err.message)
+    }
+    throw err
+  }
 }

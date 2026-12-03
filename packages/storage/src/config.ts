@@ -16,9 +16,15 @@ import { acquireKernelFileLock } from './kernelFileLock.js'
 //   injected (our own openclaude-memory, generic utilities, etc.).
 export interface McpServerConfig {
   id: string
-  command: string
+  /** Transport type: defaults to 'stdio'. Remote MCP servers use 'http' or 'sse'. */
+  type?: 'stdio' | 'http' | 'sse'
+  command?: string
   args?: string[]
   env?: Record<string, string>
+  /** Remote MCP endpoint URL (used when type is 'http' or 'sse'). */
+  url?: string
+  /** Optional non-secret headers for remote MCP transport (e.g. local Master proxy). */
+  headers?: Record<string, string>
   // Optional human label shown in the web UI
   label?: string
   // Optional list of tool names this server exposes (for UI / inspection)

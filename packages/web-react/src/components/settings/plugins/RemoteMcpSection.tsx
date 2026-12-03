@@ -1,0 +1,362 @@
+import {
+  ChevronDown,
+  ChevronUp,
+  FileCode2,
+  KeyRound,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Server,
+  Trash2,
+  Wrench,
+} from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { type RemoteMcpServerView, remoteMcpApi } from "../../../lib/remoteMcpApi";
+import type { AuthSession } from "../../../lib/types";
+import { Alert, Badge, Button, StatusDot, Switch, useConfirm, useToast } from "../../ui";
+import { OpenApiImportModal } from "./OpenApiImportModal";
+import { RemoteMcpModal } from "./RemoteMcpModal";
+import { errText } from "./shared";
+
+export interface RemoteMcpSectionProps {
+  auth: AuthSession;
+  searchNeedle?: string;
+  connectedOnly?: boolean;
+  externalAddOpen?: boolean;
+  onExternalAddOpenChange?: (open: boolean) => void;
+  externalOpenApiOpen?: boolean;
+  onExternalOpenApiOpenChange?: (open: boolean) => void;
+  onConnectorPublished?: () => void;
+}
+
+const AUTH_BADGE_LABEL: Record<RemoteMcpServerView["authType"], string> = {
+  none: "无鉴权",
+  bearer: "Bearer",
+  headers: "Headers",
+};
+
+export function RemoteMcpSection({
+  auth,
+  searchNeedle = "",
+  connectedOnly = false,
+  externalAddOpen,
+  onExternalAddOpenChange,
+  externalOpenApiOpen,
+  onExternalOpenApiOpenChange,
+  onConnectorPublished,
+}: RemoteMcpSectionProps) {
+  const toast = useToast();
+  const [confirm, confirmEl] = useConfirm();
+
+  const [servers, setServers] = useState<RemoteMcpServerView[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [probingId, setProbingId] = useState<string | null>(null);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<RemoteMcpServerView | null>(null);
+  const [openApiOpen, setOpenApiOpen] = useState(false);
+
+  const loadServers = useCallback(async () => {
+    try {
+      const res = await remoteMcpApi.listServers(auth);
+      setServers(Array.isArray(res?.servers) ? res.servers : []);
+    } catch {
+      // Degrade silently if remote MCP API is unavailable so built-in plugins stay usable.
+      setServers([]);
+    } finally {
+      setLoaded(true);
+    }
+  }, [auth]);
+
+  useEffect(() => {
+    void loadServers();
+  }, [loadServers]);
+
+  useEffect(() => {
+    if (externalAddOpen) {
+      setEditing(null);
+      setModalOpen(true);
+    }
+  }, [externalAddOpen]);
+
+  useEffect(() => {
+    if (externalOpenApiOpen) {
+      setOpenApiOpen(true);
+    }
+  }, [externalOpenApiOpen]);
+
+  const closeMcpModal = () => {
+    setModalOpen(false);
+    setEditing(null);
+    onExternalAddOpenChange?.(false);
+  };
+
+  const closeOpenApiModal = () => {
+    setOpenApiOpen(false);
+    onExternalOpenApiOpenChange?.(false);
+  };
+
+  const handleToggleEnabled = async (srv: RemoteMcpServerView, nextEnabled: boolean) => {
+    if (togglingId === srv.id) return;
+    setTogglingId(srv.id);
+    setServers((prev) =>
+      prev.map((item) => (item.id === srv.id ? { ...item, enabled: nextEnabled } : item)),
+    );
+    try {
+      const res = await remoteMcpApi.updateServer(auth, srv.id, { enabled: nextEnabled });
+      setServers((prev) => prev.map((item) => (item.id === srv.id ? res.server : item)));
+    } catch (e) {
+      setServers((prev) =>
+        prev.map((item) => (item.id === srv.id ? { ...item, enabled: srv.enabled } : item)),
+      );
+      toast(errText(e, "更新 MCP 服务状态失败"), "error");
+    } finally {
+      setTogglingId(null);
+    }
+  };
+
+  const handleProbe = async (srv: RemoteMcpServerView) => {
+    if (probingId === srv.id) return;
+    setProbingId(srv.id);
+    try {
+      const res = await remoteMcpApi.probeServer(auth, srv.id);
+      setServers((prev) => prev.map((item) => (item.id === srv.id ? res.server : item)));
+      toast(`「${srv.name}」连接正常，发现 ${res.probe.tools.length} 个工具`, "success");
+    } catch (e) {
+      toast(errText(e, `重测「${srv.name}」失败`), "error");
+      await loadServers();
+    } finally {
+      setProbingId(null);
+    }
+  };
+
+  const handleDelete = async (srv: RemoteMcpServerView) => {
+    const choice = await confirm({
+      title: `删除 MCP 服务「${srv.name}」？`,
+      body: "删除后将立即清除服务端加密凭据与工具缓存，无法撤销。",
+      confirmText: "删除",
+      danger: true,
+    });
+    if (!choice) return;
+    try {
+      await remoteMcpApi.deleteServer(auth, srv.id);
+      setServers((prev) => prev.filter((item) => item.id !== srv.id));
+      toast(`已删除「${srv.name}」`, "success");
+    } catch (e) {
+      toast(errText(e, "删除 MCP 服务失败"), "error");
+    }
+  };
+
+  const needle = searchNeedle.trim().toLowerCase();
+  const visibleServers = servers.filter((srv) => {
+    if (connectedOnly && !srv.enabled) return false;
+    if (!needle) return true;
+    return `${srv.name} ${srv.slug} ${srv.url} ${srv.tools.map((t) => t.name).join(" ")}`
+      .toLowerCase()
+      .includes(needle);
+  });
+
+  return (
+    <section
+      data-testid="remote-mcp-section"
+      aria-label="自定义 MCP 服务（Remote MCP）"
+      className="rounded-2xl border border-border bg-surface p-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <Server size={16} className="shrink-0 text-accent" aria-hidden="true" />
+            <h3 className="text-section font-semibold text-fg">
+              自定义 MCP 服务（Remote MCP）
+            </h3>
+            {servers.length > 0 && (
+              <Badge tone="neutral" size="sm">
+                {servers.length}
+              </Badge>
+            )}
+          </div>
+          <p className="mt-0.5 text-meta text-muted">
+            直连任意 Streamable HTTP / SSE 远程 MCP 服务，自动发现工具；凭据仅留服务端加密托管。
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="open-openapi-import-btn"
+            onClick={() => setOpenApiOpen(true)}
+          >
+            <FileCode2 size={14} aria-hidden="true" />
+            <span>导入 OpenAPI</span>
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            data-testid="add-remote-mcp-btn"
+            onClick={() => {
+              setEditing(null);
+              setModalOpen(true);
+            }}
+          >
+            <Plus size={14} aria-hidden="true" />
+            <span>添加 MCP 服务</span>
+          </Button>
+        </div>
+      </div>
+
+      {loaded && visibleServers.length > 0 && (
+        <ul
+          data-testid="remote-mcp-server-list"
+          className="mt-3.5 grid grid-cols-1 gap-3 md:grid-cols-2"
+        >
+          {visibleServers.map((srv) => {
+            const expanded = expandedId === srv.id;
+            return (
+              <li
+                key={srv.id}
+                data-remote-mcp-card={srv.slug}
+                className="flex flex-col gap-2.5 rounded-xl border border-border/80 bg-bg/50 p-3.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusDot
+                        tone={
+                          !srv.enabled
+                            ? "neutral"
+                            : srv.lastProbeError
+                              ? "warning"
+                              : "success"
+                        }
+                      />
+                      <span className="truncate text-body font-semibold text-fg">
+                        {srv.name}
+                      </span>
+                      <Badge tone="neutral" size="sm">
+                        {srv.transport === "sse" ? "SSE" : "Streamable HTTP"}
+                      </Badge>
+                      <Badge tone={srv.hasCredentials ? "accent" : "neutral"} size="sm">
+                        {srv.hasCredentials && <KeyRound size={11} aria-hidden="true" />}
+                        <span>{AUTH_BADGE_LABEL[srv.authType]}</span>
+                      </Badge>
+                    </div>
+                    <div className="mt-1 truncate font-mono text-caption text-muted">
+                      {srv.url}
+                    </div>
+                  </div>
+                  <Switch
+                    checked={srv.enabled}
+                    disabled={togglingId === srv.id}
+                    aria-label={`启用或停用「${srv.name}」`}
+                    onCheckedChange={(checked) => void handleToggleEnabled(srv, checked)}
+                  />
+                </div>
+
+                {srv.lastProbeError && (
+                  <Alert tone="warning" density="compact">
+                    最近探测异常：{srv.lastProbeError}
+                  </Alert>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setExpandedId(expanded ? null : srv.id)}
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg"
+                  >
+                    <Wrench size={12} aria-hidden="true" />
+                    <span>已发现 {srv.toolCount} 个工具</span>
+                    {srv.tools.length > 0 &&
+                      (expanded ? (
+                        <ChevronUp size={12} aria-hidden="true" />
+                      ) : (
+                        <ChevronDown size={12} aria-hidden="true" />
+                      ))}
+                  </button>
+
+                  <div className="flex items-center gap-1">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      loading={probingId === srv.id}
+                      onClick={() => void handleProbe(srv)}
+                    >
+                      <RefreshCw size={13} aria-hidden="true" />
+                      <span>重测</span>
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label={`编辑「${srv.name}」`}
+                      onClick={() => {
+                        setEditing(srv);
+                        setModalOpen(true);
+                      }}
+                    >
+                      <Pencil size={13} aria-hidden="true" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label={`删除「${srv.name}」`}
+                      onClick={() => void handleDelete(srv)}
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+
+                {expanded && srv.tools.length > 0 && (
+                  <ul className="max-h-40 space-y-1 overflow-y-auto border-t border-border/60 pt-2">
+                    {srv.tools.map((tool) => (
+                      <li key={tool.name} className="rounded-md bg-hover/50 px-2 py-1 text-caption">
+                        <span className="font-mono font-semibold text-fg">{tool.name}</span>
+                        {tool.description && (
+                          <span className="ml-1.5 text-muted">{tool.description}</span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {loaded && servers.length === 0 && !needle && (
+        <div className="mt-3 rounded-xl border border-dashed border-border/80 px-3.5 py-3 text-meta text-muted">
+          尚未添加自定义 Remote MCP 服务。点击右上角「+ 添加 MCP 服务」即可挂载 GNSS-X 或任意社区远程 MCP，或通过「导入 OpenAPI」从 REST 文档一键生成插件蓝图。
+        </div>
+      )}
+
+      <RemoteMcpModal
+        auth={auth}
+        open={modalOpen}
+        editing={editing}
+        onClose={closeMcpModal}
+        onSaved={(saved) => {
+          setServers((prev) => {
+            const exists = prev.some((s) => s.id === saved.id);
+            return exists
+              ? prev.map((s) => (s.id === saved.id ? saved : s))
+              : [saved, ...prev];
+          });
+          toast(editing ? `已更新「${saved.name}」` : `已添加 MCP 服务「${saved.name}」`, "success");
+        }}
+      />
+
+      <OpenApiImportModal
+        auth={auth}
+        open={openApiOpen}
+        onClose={closeOpenApiModal}
+        onPublished={onConnectorPublished}
+      />
+
+      {confirmEl}
+    </section>
+  );
+}

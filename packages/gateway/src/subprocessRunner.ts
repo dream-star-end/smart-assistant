@@ -2056,28 +2056,34 @@ export class SubprocessRunner extends EventEmitter {
       // Toolset filter: if agent has toolsets configured, only include MCPs
       // whose id appears in at least one of the agent's toolset definitions.
 
-      // Layer 1 + 2: Global MCPs
-      for (const srv of this.opts.config.mcpServers ?? []) {
-        if (this.readOnlyTurn || srv.enabled === false) continue
-        if (srv.provider && srv.provider !== effectiveProvider) continue
-        if (allowedMcpIds && !allowedMcpIds.has(srv.id)) continue
-        mcpServers[srv.id] = {
+      const toMcpConfigEntry = (srv: NonNullable<typeof this.opts.config.mcpServers>[number]) => {
+        if ((srv.type === 'http' || srv.type === 'sse') && srv.url) {
+          return {
+            type: srv.type,
+            url: srv.url,
+            ...(srv.headers && Object.keys(srv.headers).length > 0 ? { headers: srv.headers } : {}),
+          }
+        }
+        return {
           type: 'stdio',
-          command: srv.command,
+          command: srv.command ?? '',
           args: srv.args ?? [],
           env: srv.env ?? {},
         }
       }
 
+      // Layer 1 + 2: Global MCPs
+      for (const srv of this.opts.config.mcpServers ?? []) {
+        if (this.readOnlyTurn || srv.enabled === false) continue
+        if (srv.provider && srv.provider !== effectiveProvider) continue
+        if (allowedMcpIds && !allowedMcpIds.has(srv.id)) continue
+        mcpServers[srv.id] = toMcpConfigEntry(srv)
+      }
+
       // Layer 3: Agent-specific MCPs (override same id, bypass toolset filter)
       for (const srv of this.opts.agentMcpServers ?? []) {
         if (this.readOnlyTurn || srv.enabled === false) continue
-        mcpServers[srv.id] = {
-          type: 'stdio',
-          command: srv.command,
-          args: srv.args ?? [],
-          env: srv.env ?? {},
-        }
+        mcpServers[srv.id] = toMcpConfigEntry(srv)
       }
 
       // Browser is no longer an MCP. The oc-browser launcher isolates the
