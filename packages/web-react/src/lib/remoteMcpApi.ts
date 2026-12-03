@@ -19,6 +19,7 @@ export interface RemoteMcpServerView {
   authType: RemoteMcpAuthType;
   hasCredentials: boolean;
   headerKeys: string[];
+  queryParamKeys?: string[];
   enabled: boolean;
   tools: RemoteMcpToolSummary[];
   toolCount: number;
@@ -44,6 +45,7 @@ export interface CreateRemoteMcpInput {
   authType: RemoteMcpAuthType;
   bearerToken?: string;
   headers?: Record<string, string>;
+  queryParams?: Record<string, string>;
   enabled?: boolean;
   autoProbe?: boolean;
 }
@@ -55,6 +57,7 @@ export interface UpdateRemoteMcpInput {
   authType?: RemoteMcpAuthType;
   bearerToken?: string;
   headers?: Record<string, string>;
+  queryParams?: Record<string, string>;
   clearCredentials?: boolean;
   enabled?: boolean;
 }
@@ -65,6 +68,7 @@ export interface ProbeRemoteMcpPreviewInput {
   authType: RemoteMcpAuthType;
   bearerToken?: string;
   headers?: Record<string, string>;
+  queryParams?: Record<string, string>;
 }
 
 export interface OpenApiActionPreview {

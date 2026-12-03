@@ -1,4 +1,13 @@
-import { CheckCircle2, Plus, RefreshCw, ShieldCheck, Trash2, Wrench } from "lucide-react";
+import {
+  CheckCircle2,
+  ExternalLink,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+  Wrench,
+  X,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   type RemoteMcpAuthType,
@@ -7,8 +16,15 @@ import {
   type RemoteMcpTransport,
   remoteMcpApi,
 } from "../../../lib/remoteMcpApi";
+import {
+  MODAL_QUICK_PRESET_SLUGS,
+  REMOTE_MCP_PRESETS,
+  type RemoteMcpPreset,
+  type RemoteMcpPresetAuthMode,
+  detectTransportFromUrl,
+} from "../../../lib/remoteMcpPresets";
 import type { AuthSession } from "../../../lib/types";
-import { Alert, Badge, Button, Field, Input, Modal, SegmentedControl } from "../../ui";
+import { Alert, Badge, Button, Chip, Field, Input, Modal, SegmentedControl } from "../../ui";
 import { errText } from "./shared";
 
 interface HeaderRow {
@@ -21,6 +37,7 @@ export interface RemoteMcpModalProps {
   auth: AuthSession;
   open: boolean;
   editing: RemoteMcpServerView | null;
+  preset?: RemoteMcpPreset | null;
   onClose: () => void;
   onSaved: (server: RemoteMcpServerView) => void;
 }
@@ -30,24 +47,38 @@ const TRANSPORT_OPTIONS: ReadonlyArray<{ value: RemoteMcpTransport; label: strin
   { value: "sse", label: "SSE" },
 ];
 
-const AUTH_OPTIONS: ReadonlyArray<{ value: RemoteMcpAuthType; label: string }> = [
+const AUTH_OPTIONS: ReadonlyArray<{ value: RemoteMcpPresetAuthMode; label: string }> = [
   { value: "none", label: "无鉴权" },
   { value: "bearer", label: "Bearer Token" },
+  { value: "query-param", label: "Query 密钥" },
   { value: "headers", label: "自定义 Headers" },
 ];
+
+const QUICK_MODAL_PRESETS: readonly RemoteMcpPreset[] = MODAL_QUICK_PRESET_SLUGS.map((slug) =>
+  REMOTE_MCP_PRESETS.find((p) => p.slug === slug),
+).filter((p): p is RemoteMcpPreset => Boolean(p));
+
+function toApiAuthType(mode: RemoteMcpPresetAuthMode): RemoteMcpAuthType {
+  return mode === "query-param" ? "none" : mode;
+}
 
 export function RemoteMcpModal({
   auth,
   open,
   editing,
+  preset = null,
   onClose,
   onSaved,
 }: RemoteMcpModalProps) {
+  const [activePreset, setActivePreset] = useState<RemoteMcpPreset | null>(null);
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
+  const [mcpCode, setMcpCode] = useState("");
   const [transport, setTransport] = useState<RemoteMcpTransport>("streamable-http");
-  const [authType, setAuthType] = useState<RemoteMcpAuthType>("none");
+  const [authMode, setAuthMode] = useState<RemoteMcpPresetAuthMode>("none");
   const [bearerToken, setBearerToken] = useState("");
+  const [queryParamName, setQueryParamName] = useState("key");
+  const [queryParamValue, setQueryParamValue] = useState("");
   const [headerRows, setHeaderRows] = useState<HeaderRow[]>([{ id: 1, key: "", value: "" }]);
   const [nextRowId, setNextRowId] = useState(2);
 
@@ -58,35 +89,77 @@ export function RemoteMcpModal({
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
 
+  const applyPresetToForm = (target: RemoteMcpPreset | null) => {
+    setActivePreset(target);
+    setBearerToken("");
+    setQueryParamValue("");
+    setHeaderRows([{ id: 1, key: "", value: "" }]);
+    setNextRowId(2);
+    setProbeResult(null);
+    setProbeErr(null);
+    setSaveErr(null);
+
+    if (target) {
+      setName(target.name);
+      setTransport(target.transport);
+      setAuthMode(target.authMode);
+      setQueryParamName(target.queryParamName ?? "key");
+      if (target.mcpCodeTemplate) {
+        setMcpCode(target.mcpCodeTemplate.defaultCode);
+        setUrl(target.mcpCodeTemplate.buildUrl(target.mcpCodeTemplate.defaultCode));
+      } else {
+        setMcpCode("");
+        setUrl(target.defaultUrl);
+      }
+    } else {
+      setName("");
+      setUrl("");
+      setMcpCode("");
+      setTransport("streamable-http");
+      setAuthMode("none");
+      setQueryParamName("key");
+    }
+  };
+
   useEffect(() => {
     if (!open) return;
     if (editing) {
+      const existingQueryKeys = editing.queryParamKeys ?? [];
+      const initialMode: RemoteMcpPresetAuthMode =
+        editing.authType === "bearer"
+          ? "bearer"
+          : editing.authType === "headers"
+            ? "headers"
+            : existingQueryKeys.length > 0
+              ? "query-param"
+              : "none";
+
+      setActivePreset(null);
       setName(editing.name);
       setUrl(editing.url);
+      setMcpCode("");
       setTransport(editing.transport);
-      setAuthType(editing.authType);
+      setAuthMode(initialMode);
       setBearerToken("");
+      setQueryParamName(existingQueryKeys[0] ?? "key");
+      setQueryParamValue("");
       setHeaderRows(
         editing.authType === "headers" && editing.headerKeys.length > 0
           ? editing.headerKeys.map((k, idx) => ({ id: idx + 1, key: k, value: "" }))
           : [{ id: 1, key: "", value: "" }],
       );
       setNextRowId(Math.max(2, editing.headerKeys.length + 2));
+    } else if (preset) {
+      applyPresetToForm(preset);
     } else {
-      setName("");
-      setUrl("");
-      setTransport("streamable-http");
-      setAuthType("none");
-      setBearerToken("");
-      setHeaderRows([{ id: 1, key: "", value: "" }]);
-      setNextRowId(2);
+      applyPresetToForm(null);
     }
     setProbeResult(null);
     setProbeErr(null);
     setSaveErr(null);
     setProbing(false);
     setSaving(false);
-  }, [open, editing]);
+  }, [open, editing, preset]);
 
   const collectHeaders = (): Record<string, string> => {
     const out: Record<string, string> = {};
@@ -98,22 +171,39 @@ export function RemoteMcpModal({
     return out;
   };
 
+  const collectQueryParams = (): Record<string, string> => {
+    const k = queryParamName.trim();
+    const v = queryParamValue.trim();
+    return k && v ? { [k]: v } : {};
+  };
+
   const hasAuthInput = (): boolean => {
-    if (authType === "none") return true;
-    if (authType === "bearer") return bearerToken.trim().length > 0;
+    if (authMode === "none") return true;
+    if (authMode === "bearer") return bearerToken.trim().length > 0;
+    if (authMode === "query-param") {
+      return queryParamName.trim().length > 0 && queryParamValue.trim().length > 0;
+    }
     return Object.keys(collectHeaders()).length > 0;
   };
 
-  const canKeepExistingCreds =
-    Boolean(editing) && editing?.hasCredentials === true && editing?.authType === authType;
+  const existingQueryKeys = editing?.queryParamKeys ?? [];
+  const canKeepExistingCreds = Boolean(
+    editing &&
+      editing.hasCredentials &&
+      ((authMode === "bearer" && editing.authType === "bearer") ||
+        (authMode === "headers" && editing.authType === "headers") ||
+        (authMode === "query-param" &&
+          existingQueryKeys.length > 0 &&
+          (queryParamName.trim() === "" || queryParamName.trim() === existingQueryKeys[0]))),
+  );
 
   const canProbePreview =
-    url.trim().length > 0 && (authType === "none" || hasAuthInput());
+    url.trim().length > 0 && (authMode === "none" || hasAuthInput());
 
   const canSave =
     name.trim().length > 0 &&
     url.trim().length > 0 &&
-    (authType === "none" || hasAuthInput() || canKeepExistingCreds);
+    (authMode === "none" || hasAuthInput() || canKeepExistingCreds);
 
   const handleProbePreview = async () => {
     if (!canProbePreview || probing) return;
@@ -124,9 +214,10 @@ export function RemoteMcpModal({
       const result = await remoteMcpApi.probePreview(auth, {
         url: url.trim(),
         transport,
-        authType,
-        ...(authType === "bearer" ? { bearerToken: bearerToken.trim() } : {}),
-        ...(authType === "headers" ? { headers: collectHeaders() } : {}),
+        authType: toApiAuthType(authMode),
+        ...(authMode === "bearer" ? { bearerToken: bearerToken.trim() } : {}),
+        ...(authMode === "headers" ? { headers: collectHeaders() } : {}),
+        ...(authMode === "query-param" ? { queryParams: collectQueryParams() } : {}),
       });
       setProbeResult(result);
     } catch (e) {
@@ -142,27 +233,37 @@ export function RemoteMcpModal({
     setSaveErr(null);
     try {
       if (editing) {
+        const hadQueryCreds = existingQueryKeys.length > 0;
         const patch: Parameters<typeof remoteMcpApi.updateServer>[2] = {
           name: name.trim(),
           url: url.trim(),
           transport,
-          authType,
+          authType: toApiAuthType(authMode),
         };
-        if (authType === "bearer" && bearerToken.trim()) {
+        if (authMode === "bearer" && bearerToken.trim()) {
           patch.bearerToken = bearerToken.trim();
-        } else if (authType === "headers" && Object.keys(collectHeaders()).length > 0) {
+        } else if (authMode === "headers" && Object.keys(collectHeaders()).length > 0) {
           patch.headers = collectHeaders();
+        } else if (authMode === "query-param") {
+          const qp = collectQueryParams();
+          if (Object.keys(qp).length > 0) {
+            patch.queryParams = qp;
+          }
+        } else if (authMode === "none" && hadQueryCreds) {
+          patch.clearCredentials = true;
         }
         const res = await remoteMcpApi.updateServer(auth, editing.id, patch);
         onSaved(res.server);
       } else {
         const res = await remoteMcpApi.createServer(auth, {
           name: name.trim(),
+          ...(activePreset && !activePreset.allowMultiple ? { slug: activePreset.slug } : {}),
           url: url.trim(),
           transport,
-          authType,
-          ...(authType === "bearer" ? { bearerToken: bearerToken.trim() } : {}),
-          ...(authType === "headers" ? { headers: collectHeaders() } : {}),
+          authType: toApiAuthType(authMode),
+          ...(authMode === "bearer" ? { bearerToken: bearerToken.trim() } : {}),
+          ...(authMode === "headers" ? { headers: collectHeaders() } : {}),
+          ...(authMode === "query-param" ? { queryParams: collectQueryParams() } : {}),
           autoProbe: true,
         });
         onSaved(res.server);
@@ -175,12 +276,19 @@ export function RemoteMcpModal({
     }
   };
 
+  const showQuickPresetBar = !editing && !preset;
+  const modalTitle = editing
+    ? `编辑 MCP 服务：${editing.name}`
+    : activePreset
+      ? `接入 ${activePreset.name}`
+      : "添加自定义 MCP 服务（Remote MCP）";
+
   return (
     <Modal
       open={open}
       size="lg"
       onOpenChange={(isOpen) => !isOpen && onClose()}
-      title={editing ? `编辑 MCP 服务：${editing.name}` : "添加自定义 MCP 服务（Remote MCP）"}
+      title={modalTitle}
       description="支持标准 Streamable HTTP / SSE MCP 协议，动态拉取 tools/list；凭据经服务端 KMS 加密托管，永不进入容器。"
       footer={
         <>
@@ -213,9 +321,72 @@ export function RemoteMcpModal({
         <div className="oc-callout oc-callout-info flex items-start gap-2 rounded-xl px-3.5 py-2.5 text-meta text-muted">
           <ShieldCheck size={16} className="mt-0.5 shrink-0 text-accent" aria-hidden="true" />
           <span>
-            凭据仅保存在 Master 加密存储中，工具调用由 Master 代发并注入请求头，Agent 容器无法读取明文 Token。
+            凭据仅保存在 Master 加密存储中，工具调用由 Master 代发并注入请求头或 Query 参数，Agent 容器无法读取明文密钥。
           </span>
         </div>
+
+        {showQuickPresetBar && (
+          <div
+            data-testid="remote-mcp-modal-quick-presets"
+            className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border/80 bg-bg/50 px-3 py-2"
+          >
+            <span className="mr-1 text-caption font-medium text-muted">快捷模板</span>
+            {QUICK_MODAL_PRESETS.map((item) => {
+              const selected = activePreset?.slug === item.slug;
+              return (
+                <Chip
+                  key={item.slug}
+                  size="sm"
+                  selected={selected}
+                  onClick={() => applyPresetToForm(selected ? null : item)}
+                >
+                  {item.shortName}
+                </Chip>
+              );
+            })}
+            {activePreset && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="ml-auto"
+                onClick={() => applyPresetToForm(null)}
+              >
+                <X size={13} aria-hidden="true" />
+                <span>清除</span>
+              </Button>
+            )}
+          </div>
+        )}
+
+        {activePreset && (
+          <div
+            data-testid="remote-mcp-preset-guide"
+            className="rounded-xl border border-border bg-bg/50 px-3.5 py-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-meta font-medium text-fg">
+                <Badge tone="neutral" size="sm">
+                  {activePreset.vendor}
+                </Badge>
+                <span>接入指引</span>
+              </div>
+              <a
+                href={activePreset.consoleUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-caption font-medium text-accent hover:underline"
+              >
+                <span>{activePreset.consoleLabel}</span>
+                <ExternalLink size={12} aria-hidden="true" />
+              </a>
+            </div>
+            <ol className="mt-1.5 list-decimal space-y-0.5 pl-4 text-caption text-muted">
+              {activePreset.setupSteps.map((step) => (
+                <li key={step}>{step}</li>
+              ))}
+            </ol>
+          </div>
+        )}
 
         {saveErr && (
           <Alert tone="danger" density="compact">
@@ -232,18 +403,54 @@ export function RemoteMcpModal({
           />
         </Field>
 
-        <Field label="Server URL" required hint="仅支持公网 https:// 端点，内置 SSRF 与私网 IP 防护。">
+        {activePreset?.mcpCodeTemplate && (
+          <Field
+            label={activePreset.mcpCodeTemplate.label}
+            hint={activePreset.mcpCodeTemplate.hint}
+          >
+            <Input
+              value={mcpCode}
+              maxLength={120}
+              placeholder={activePreset.mcpCodeTemplate.placeholder}
+              autoComplete="off"
+              onChange={(e) => {
+                const nextCode = e.target.value;
+                setMcpCode(nextCode);
+                if (activePreset.mcpCodeTemplate) {
+                  setUrl(activePreset.mcpCodeTemplate.buildUrl(nextCode));
+                }
+              }}
+            />
+          </Field>
+        )}
+
+        <Field
+          label="Server URL"
+          required
+          hint={
+            authMode === "query-param"
+              ? "仅填写基础端点，无需将密钥拼入 URL；服务端将安全追加加密 Query 参数。"
+              : "仅支持公网 https:// 端点，内置 SSRF 与私网 IP 防护。"
+          }
+        >
           <Input
             type="url"
             value={url}
             maxLength={1024}
-            placeholder="https://mcp.gnss-x.ac.cn/rpc"
+            placeholder={activePreset?.urlPlaceholder || "https://mcp.gnss-x.ac.cn/rpc"}
             autoComplete="off"
-            onChange={(e) => setUrl(e.target.value)}
+            onChange={(e) => {
+              const nextUrl = e.target.value;
+              setUrl(nextUrl);
+              if (activePreset?.autoDetectSseFromUrl) {
+                const detected = detectTransportFromUrl(nextUrl);
+                if (detected) setTransport(detected);
+              }
+            }}
           />
         </Field>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="flex flex-col gap-3">
           <Field label="传输方式">
             <SegmentedControl
               aria-label="MCP 传输方式"
@@ -257,9 +464,9 @@ export function RemoteMcpModal({
           <Field label="鉴权方式">
             <SegmentedControl
               aria-label="MCP 鉴权方式"
-              value={authType}
+              value={authMode}
               onValueChange={(next) => {
-                setAuthType(next);
+                setAuthMode(next);
                 setProbeErr(null);
               }}
               options={AUTH_OPTIONS}
@@ -268,34 +475,79 @@ export function RemoteMcpModal({
           </Field>
         </div>
 
-        {authType === "bearer" && (
+        {authMode === "bearer" && (
           <Field
-            label="Bearer Token"
+            label={activePreset?.credentialLabel || "Bearer Token"}
             required={!canKeepExistingCreds}
             hint={
               canKeepExistingCreds
                 ? "已安全存储加密 Token；留空则保持原有凭据不变，重新输入将覆盖。"
-                : "服务端请求时将自动注入 Authorization: Bearer <token>。"
+                : activePreset?.credentialHint ||
+                  "服务端请求时将自动注入 Authorization: Bearer <token>。"
             }
           >
             <Input
               type="password"
               value={bearerToken}
               autoComplete="off"
-              placeholder={canKeepExistingCreds ? "••••••••（留空保留已有 Token）" : "输入访问令牌"}
+              placeholder={
+                canKeepExistingCreds
+                  ? "••••••••（留空保留已有 Token）"
+                  : activePreset?.credentialPlaceholder || "输入访问令牌"
+              }
               onChange={(e) => setBearerToken(e.target.value)}
             />
           </Field>
         )}
 
-        {authType === "headers" && (
+        {authMode === "query-param" && (
+          <Field
+            label={activePreset?.credentialLabel || "Query 参数密钥"}
+            required={!canKeepExistingCreds}
+            hint={
+              canKeepExistingCreds
+                ? `已加密托管 Query 参数：${existingQueryKeys.join(", ")}。留空保持原有密钥不变，重新输入将覆盖。`
+                : activePreset?.credentialHint ||
+                  "密钥仅在服务端加密存储，调用时自动以 ?参数名=密钥 注入，不写入 URL 明文。"
+            }
+          >
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              <Input
+                value={queryParamName}
+                maxLength={64}
+                aria-label="Query 参数名"
+                placeholder="参数名（如 key / ak）"
+                autoComplete="off"
+                className="sm:w-36 sm:shrink-0"
+                onChange={(e) => setQueryParamName(e.target.value)}
+              />
+              <Input
+                type="password"
+                value={queryParamValue}
+                maxLength={512}
+                aria-label={activePreset?.credentialLabel || "Query 密钥值"}
+                placeholder={
+                  canKeepExistingCreds
+                    ? "••••••••（留空保留已有密钥）"
+                    : activePreset?.credentialPlaceholder || "输入 Query 密钥值"
+                }
+                autoComplete="off"
+                className="flex-1"
+                onChange={(e) => setQueryParamValue(e.target.value)}
+              />
+            </div>
+          </Field>
+        )}
+
+        {authMode === "headers" && (
           <Field
             label="自定义 Headers"
             required={!canKeepExistingCreds}
             hint={
               canKeepExistingCreds
                 ? `已加密存储 Header 键：${editing?.headerKeys.join(", ") || "—"}。留空保留原值，填写将整体更新。`
-                : "自定义请求头键值对（例如 X-API-Key）。值仅在服务端加密存储，不回显。"
+                : activePreset?.credentialHint ||
+                  "自定义请求头键值对（例如 X-API-Key）。值仅在服务端加密存储，不回显。"
             }
           >
             <div className="flex flex-col gap-2">
