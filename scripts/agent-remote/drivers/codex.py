@@ -20,19 +20,28 @@ import re
 from typing import Any, Dict, List, Optional
 
 from core.canonical import remote_canonical_sha256, strict_json
-from core.contract import IDENT_RE, TOOL_ALIAS_RE, need
+from core.contract import (
+    IDENT_RE,
+    TOOL_ALIAS_RE,
+    get_driver_contract_entry,
+    load_driver_contract,
+    need,
+    normalize_effort as contract_normalize_effort,
+)
 
-DRIVER_ID = "codex"
-DRIVER_VERSION = "1.0.0"
-ENGINE_ID = "codex"
-SEMANTICS_ID = "codex-0.167-total-v1"
-VALID_SERVICE_TIERS = frozenset({"fast", "ultrafast", "standard"})
-SERVICE_TIER_MIN_CLI_VERSION = (0, 170, 0)
-SERVICE_TIER_WIRE_MAP: Dict[str, str] = {
-    "fast": "priority",
-    "ultrafast": "ultrafast",
-    "standard": "default",
-}
+_CONTRACT = load_driver_contract()
+_DRIVER_CONTRACT = get_driver_contract_entry("codex", _CONTRACT)
+_LOCKDOWN_CONTRACT = _DRIVER_CONTRACT["nativeToolLockdown"]
+
+DRIVER_ID = str(_DRIVER_CONTRACT["driverId"])
+DRIVER_VERSION = str(_DRIVER_CONTRACT["driverVersion"])
+ENGINE_ID = str(_DRIVER_CONTRACT["engineId"])
+SEMANTICS_ID = str(_DRIVER_CONTRACT["usagePolicy"]["semanticsId"])
+BRIDGE_SERVER = str(_CONTRACT["toolBridge"]["serverName"])
+VALID_SERVICE_TIERS = frozenset(_CONTRACT["serviceTiers"]["canonical"])
+SERVICE_TIER_MIN_CLI_VERSION = tuple(int(x) for x in _CONTRACT["serviceTiers"]["codexMinCliVersion"])
+SERVICE_TIER_WIRE_MAP: Dict[str, str] = dict(_CONTRACT["serviceTiers"]["wireMaps"]["codex"])
+EXCLUDED_UPSTREAM_EFFORTS = frozenset(_CONTRACT["efforts"]["excludedUpstream"])
 CODEX_EXPLICIT_STANDARD_MODELS = frozenset(
     {
         "gpt-6.2-astra",
@@ -50,50 +59,10 @@ CODEX_EXPLICIT_STANDARD_MODELS = frozenset(
 CONTENT_MIME_RE = re.compile(r"^[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*\Z", re.IGNORECASE)
 REL_SUBPATH_RE = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*\Z")
 
-CODEX_DISABLE = (
-    "shell_tool",
-    "unified_exec",
-    "view_image",
-    "image_generation",
-    "multi_agent",
-    "multi_agent_v2",
-    "apps",
-    "plugins",
-    "browser_use",
-    "computer_use",
-    "in_app_browser",
-    "sleep_tool",
-    "skill_search",
-    "tool_suggest",
-    "goals",
-    "hooks",
-    "skill_mcp_dependency_install",
-)
-
-POLICY = {
-    "tool_mode": "direct",
-    "multi_agent_version": "disabled",
-    "experimental_supported_tools": [],
-    "apply_patch_tool_type": None,
-    "supports_search_tool": False,
-}
-
-ALLOWED_NATIVE_ITEMS = frozenset(
-    {"agentMessage", "reasoning", "userMessage", "contextCompaction", "mcpToolCall"}
-)
-
-DISALLOWED_NOTIFICATION_PREFIXES = (
-    "item/commandExecution/",
-    "command/exec/",
-    "process/",
-    "hook/",
-    "item/fileChange/",
-    "item/permissions/",
-    "item/tool/requestUserInput",
-    "execCommandApproval",
-    "applyPatchApproval",
-    "mcpServer/elicitation/",
-)
+CODEX_DISABLE = tuple(_LOCKDOWN_CONTRACT["disabledFeatures"])
+POLICY = dict(_LOCKDOWN_CONTRACT["catalogOverrides"])
+ALLOWED_NATIVE_ITEMS = frozenset(_LOCKDOWN_CONTRACT["allowedNativeItems"])
+DISALLOWED_NOTIFICATION_PREFIXES = tuple(_LOCKDOWN_CONTRACT["disallowedNotificationPrefixes"])
 
 BENIGN_DIAGNOSTIC_NOTIFICATIONS = frozenset(
     {
@@ -197,18 +166,7 @@ def _check_config_sources(codex_home: Path, cwd: Path, system_root: Path = Path(
 
 
 def usage_policy() -> Dict[str, Any]:
-    return {
-        "semanticsId": SEMANTICS_ID,
-        "mode": "cumulative",
-        "inputField": "inputTokens",
-        "outputField": "outputTokens",
-        "cacheReadField": "cachedInputTokens",
-        "cacheWriteField": "cacheWriteInputTokens",
-        "reasoningField": "reasoningOutputTokens",
-        "inputIncludesCacheRead": True,
-        "outputIncludesReasoning": True,
-        "allowCacheWrite": False,
-    }
+    return dict(_DRIVER_CONTRACT["usagePolicy"])
 
 
 def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict[str, Any]:
@@ -520,8 +478,10 @@ def encode(command: Dict[str, Any], native_state: Dict[str, Any]) -> Dict[str, A
             "sandboxPolicy": {"type": "readOnly", "networkAccess": False},
             "input": input_blocks,
         }
-        if isinstance(command.get("effort"), str) and command["effort"]:
-            params["effort"] = command["effort"]
+        if command.get("effort") is not None and command.get("effort") != "":
+            params["effort"] = contract_normalize_effort(
+                command.get("effort"), error_code="REMOTE_ADMIT_EFFORT_INVALID", contract=_CONTRACT
+            )
         raw_tier = command.get("serviceTier")
         if raw_tier is not None:
             need(isinstance(raw_tier, str) and raw_tier in VALID_SERVICE_TIERS, "CODEX_SERVICE_TIER_INVALID")
@@ -603,7 +563,7 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
                 "callId": call_id,
                 "nativeSessionId": thread_id,
                 "nativeTurnId": turn_id,
-                "server": "ocbridge",
+                "server": BRIDGE_SERVER,
                 "name": name,
                 "arguments": args,
                 "argsHash": args_hash,
@@ -725,7 +685,7 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
         elif itype == "contextCompaction" and method == "item/completed":
             presentation.append({"kind": "compaction"})
         elif itype == "mcpToolCall":
-            if item.get("server") != "ocbridge":
+            if item.get("server") != BRIDGE_SERVER:
                 security_events.append(
                     {
                         "kind": "disallowedItem",
@@ -968,10 +928,12 @@ def probe(context: Dict[str, Any], previous_step_result: Optional[Dict[str, Any]
         raw_efforts = [
             str(e.get("reasoningEffort"))
             for e in (item.get("supportedReasoningEfforts") or [])
-            if isinstance(e, dict) and isinstance(e.get("reasoningEffort"), str) and e.get("reasoningEffort") != "ultra"
+            if isinstance(e, dict)
+            and isinstance(e.get("reasoningEffort"), str)
+            and e.get("reasoningEffort") not in EXCLUDED_UPSTREAM_EFFORTS
         ]
         def_eff = item.get("defaultReasoningEffort")
-        if def_eff == "ultra" or (def_eff is not None and def_eff not in raw_efforts):
+        if def_eff in EXCLUDED_UPSTREAM_EFFORTS or (def_eff is not None and def_eff not in raw_efforts):
             def_eff = raw_efforts[0] if raw_efforts else None
         modalities = item.get("inputModalities") or []
         models.append(

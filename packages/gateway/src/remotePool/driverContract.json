@@ -1,0 +1,565 @@
+{
+  "schemaVersion": 1,
+  "protocolVersion": 4,
+  "wire": {
+    "maxLineBytes": 25165824,
+    "maxNativeStateBytes": 524288,
+    "maxEncodeLines": 16,
+    "maxToolsPerCatalog": 128,
+    "maxContentBlocksPerTurn": 64,
+    "authorityEngines": ["ccb", "codex", "grok", "cursor", "zcode", "antigravity"],
+    "builtinEngineAuthorityMap": {
+      "cc": "ccb",
+      "codex": "codex",
+      "grok": "grok",
+      "cursor": "cursor",
+      "zcode": "zcode",
+      "antigravity": "antigravity"
+    },
+    "commandKinds": ["initialize", "newTurn", "interrupt", "resume", "readState"],
+    "decodeChannels": ["native", "fixed_mcp", "probe"],
+    "allowedRoles": [
+      "provision",
+      "preflight",
+      "launch",
+      "tool-socket",
+      "stop",
+      "fence-stop",
+      "prove-stopped",
+      "probe",
+      "recycle-app",
+      "reprovision-app"
+    ],
+    "securityEventKinds": [
+      "toolCallObserved",
+      "usage",
+      "turnTerminal",
+      "textDelta",
+      "disallowedItem"
+    ],
+    "presentationKinds": ["text_delta", "thinking_delta", "status", "compaction", "error"],
+    "terminalStatuses": ["success", "error", "interrupted"],
+    "requiredDriverDuties": ["launch_spec", "decode", "encode", "probe", "usage_policy"]
+  },
+  "efforts": {
+    "canonical": ["low", "medium", "high", "xhigh", "max"],
+    "aliases": {
+      "low": "low",
+      "medium": "medium",
+      "med": "medium",
+      "high": "high",
+      "xhigh": "xhigh",
+      "extra_high": "xhigh",
+      "extra-high": "xhigh",
+      "max": "max"
+    },
+    "excludedUpstream": ["ultra"],
+    "defaultFallback": "medium"
+  },
+  "serviceTiers": {
+    "canonical": ["standard", "fast", "ultrafast"],
+    "wireMaps": {
+      "codex": {
+        "standard": "default",
+        "fast": "priority",
+        "ultrafast": "ultrafast"
+      },
+      "cc": {
+        "standard": "standard",
+        "fast": "fast",
+        "ultrafast": "ultrafast"
+      }
+    },
+    "codexMinCliVersion": [0, 170, 0]
+  },
+  "media": {
+    "supportedImageMimes": ["image/png", "image/jpeg", "image/gif", "image/webp"],
+    "mimeAliases": {
+      "image/jpg": "image/jpeg"
+    },
+    "mimeToExt": {
+      "image/png": "png",
+      "image/jpeg": "jpg",
+      "image/webp": "webp",
+      "image/gif": "gif"
+    },
+    "allowedMediaExts": [".png", ".jpg", ".jpeg", ".webp", ".gif"],
+    "maxImagesPerTurn": 8,
+    "maxRawImageBytes": 9437184,
+    "maxBase64ImageBytes": 12582912,
+    "mediaRetainTurns": 3
+  },
+  "toolBridge": {
+    "serverName": "ocbridge",
+    "remoteSwarmTools": ["swarm", "post_message", "read_board", "swarm_wait"],
+    "remoteSwarmMcpPrefix": "mcp__openclaude-memory__"
+  },
+  "authorityCapabilities": {
+    "ccb": {
+      "billingMode": "proxy",
+      "supportsEffort": true,
+      "resumeKind": "ccb-session",
+      "needsServerRequestId": false,
+      "historyMode": "native-resume",
+      "permissionModel": "native",
+      "emitsCallUsage": true,
+      "emitsToolInputDeltas": false,
+      "supportsNativeCompact": false,
+      "supportsDisconnectedAskUserDetach": true
+    },
+    "codex": {
+      "billingMode": "engine-reported",
+      "supportsEffort": true,
+      "resumeKind": "codex-thread",
+      "needsServerRequestId": true,
+      "historyMode": "native-resume",
+      "permissionModel": "native",
+      "emitsCallUsage": true,
+      "emitsToolInputDeltas": false,
+      "supportsNativeCompact": false,
+      "supportsDisconnectedAskUserDetach": false
+    },
+    "antigravity": {
+      "billingMode": "proxy",
+      "supportsEffort": true,
+      "resumeKind": "antigravity-session",
+      "needsServerRequestId": true,
+      "historyMode": "native-resume",
+      "permissionModel": "native",
+      "emitsCallUsage": true,
+      "emitsToolInputDeltas": false,
+      "supportsNativeCompact": false,
+      "supportsDisconnectedAskUserDetach": false
+    },
+    "grok": {
+      "billingMode": "proxy",
+      "supportsEffort": true,
+      "resumeKind": "ccb-session",
+      "needsServerRequestId": true,
+      "historyMode": "native-resume",
+      "permissionModel": "native",
+      "emitsCallUsage": true,
+      "emitsToolInputDeltas": false,
+      "supportsNativeCompact": false,
+      "supportsDisconnectedAskUserDetach": false
+    },
+    "cursor": {
+      "billingMode": "proxy",
+      "supportsEffort": true,
+      "resumeKind": "ccb-session",
+      "needsServerRequestId": true,
+      "historyMode": "native-resume",
+      "permissionModel": "native",
+      "emitsCallUsage": true,
+      "emitsToolInputDeltas": false,
+      "supportsNativeCompact": false,
+      "supportsDisconnectedAskUserDetach": false
+    },
+    "zcode": {
+      "billingMode": "proxy",
+      "supportsEffort": true,
+      "resumeKind": "ccb-session",
+      "needsServerRequestId": true,
+      "historyMode": "native-resume",
+      "permissionModel": "native",
+      "emitsCallUsage": true,
+      "emitsToolInputDeltas": false,
+      "supportsNativeCompact": false,
+      "supportsDisconnectedAskUserDetach": false
+    }
+  },
+  "drivers": {
+    "cc": {
+      "driverId": "cc",
+      "engineId": "cc",
+      "authorityEngine": "ccb",
+      "driverVersion": "1.0.0",
+      "runnerMode": "interactive",
+      "supportsVisionTransport": true,
+      "supportsEffort": true,
+      "supportsServiceTier": true,
+      "bridgeToolPrefix": "mcp__ocbridge__",
+      "usagePolicy": {
+        "semanticsId": "cc-result-per-turn-v1",
+        "mode": "per_turn",
+        "inputField": "input_tokens",
+        "outputField": "output_tokens",
+        "cacheReadField": "cache_read_input_tokens",
+        "cacheWriteField": "cache_creation_input_tokens",
+        "inputIncludesCacheRead": false,
+        "outputIncludesReasoning": true,
+        "allowCacheWrite": true
+      },
+      "nativeToolLockdown": {
+        "forbiddenLaunchFlags": [
+          "-p",
+          "--print",
+          "--input-format",
+          "--output-format",
+          "--include-partial-messages",
+          "--replay-user-messages"
+        ],
+        "toolsFlagLockedEmpty": true,
+        "strictMcpConfig": true
+      }
+    },
+    "codex": {
+      "driverId": "codex",
+      "engineId": "codex",
+      "authorityEngine": "codex",
+      "driverVersion": "1.0.0",
+      "runnerMode": "app-server",
+      "supportsVisionTransport": true,
+      "supportsEffort": true,
+      "supportsServiceTier": true,
+      "bridgeToolPrefix": "",
+      "usagePolicy": {
+        "semanticsId": "codex-0.167-total-v1",
+        "mode": "cumulative",
+        "inputField": "inputTokens",
+        "outputField": "outputTokens",
+        "cacheReadField": "cachedInputTokens",
+        "cacheWriteField": "cacheWriteInputTokens",
+        "reasoningField": "reasoningOutputTokens",
+        "inputIncludesCacheRead": true,
+        "outputIncludesReasoning": true,
+        "allowCacheWrite": false
+      },
+      "nativeToolLockdown": {
+        "disabledFeatures": [
+          "shell_tool",
+          "unified_exec",
+          "view_image",
+          "image_generation",
+          "multi_agent",
+          "multi_agent_v2",
+          "apps",
+          "plugins",
+          "browser_use",
+          "computer_use",
+          "in_app_browser",
+          "sleep_tool",
+          "skill_search",
+          "tool_suggest",
+          "goals",
+          "hooks",
+          "skill_mcp_dependency_install"
+        ],
+        "catalogOverrides": {
+          "tool_mode": "direct",
+          "multi_agent_version": "disabled",
+          "experimental_supported_tools": [],
+          "apply_patch_tool_type": null,
+          "supports_search_tool": false
+        },
+        "allowedNativeItems": [
+          "agentMessage",
+          "reasoning",
+          "userMessage",
+          "contextCompaction",
+          "mcpToolCall"
+        ],
+        "disallowedNotificationPrefixes": [
+          "item/commandExecution/",
+          "command/exec/",
+          "process/",
+          "hook/",
+          "item/fileChange/",
+          "item/permissions/",
+          "item/tool/requestUserInput",
+          "execCommandApproval",
+          "applyPatchApproval",
+          "mcpServer/elicitation/"
+        ]
+      }
+    },
+    "antigravity": {
+      "driverId": "antigravity",
+      "engineId": "antigravity",
+      "authorityEngine": "antigravity",
+      "driverVersion": "1.0.0",
+      "runnerMode": "stream-json-stdio",
+      "supportsVisionTransport": true,
+      "supportsEffort": true,
+      "supportsServiceTier": false,
+      "bridgeToolPrefix": "mcp_ocbridge_",
+      "usagePolicy": {
+        "semanticsId": "antigravity-stream-json-v1",
+        "mode": "per_turn",
+        "inputField": "input_tokens",
+        "outputField": "output_tokens",
+        "cacheReadField": "cache_read_tokens",
+        "inputIncludesCacheRead": false,
+        "outputIncludesReasoning": true,
+        "allowCacheWrite": false
+      },
+      "nativeToolLockdown": {
+        "allowedNativeTools": ["read_file"],
+        "bypassNativeTools": ["exit_plan_mode"],
+        "disabledAuxSkills": ["swarm_monitor", "swarm_narrator", "swarm_pane", "automation"]
+      }
+    },
+    "example_echo": {
+      "driverId": "example_echo",
+      "engineId": "example-echo",
+      "authorityEngine": "ccb",
+      "driverVersion": "1.0.0",
+      "runnerMode": "interactive",
+      "supportsVisionTransport": false,
+      "supportsEffort": true,
+      "supportsServiceTier": false,
+      "bridgeToolPrefix": "ocbridge:",
+      "usagePolicy": {
+        "semanticsId": "example-echo-per-turn-v1",
+        "mode": "per_turn",
+        "inputField": "input_tokens",
+        "outputField": "output_tokens",
+        "cacheReadField": "cache_read_tokens",
+        "inputIncludesCacheRead": false,
+        "outputIncludesReasoning": true,
+        "allowCacheWrite": false
+      },
+      "nativeToolLockdown": {}
+    }
+  },
+  "errorCodes": {
+    "CC_AUTH_ERROR": {
+      "category": "auth",
+      "errorClass": "auth_error",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "CC_ACCOUNT_VERIFICATION_REQUIRED": {
+      "category": "auth",
+      "errorClass": "auth_error",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "CC_RATE_LIMITED": {
+      "category": "rate_limit",
+      "errorClass": "rate_limited",
+      "retryable": true,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "CC_CONTEXT_TOO_LONG": {
+      "category": "context_limit",
+      "errorClass": "context_too_long",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "CC_API_ERROR": {
+      "category": "upstream",
+      "errorClass": "upstream_failed",
+      "retryable": true,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "CC_TURN_EXECUTION_ERROR": {
+      "category": "engine",
+      "errorClass": "engine_error",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "CC_RESULT_CONFLICT": {
+      "category": "protocol",
+      "errorClass": "engine_error",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": true
+    },
+    "CODEX_AUTH_MISSING": {
+      "category": "auth",
+      "errorClass": "auth_error",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": true
+    },
+    "CODEX_TURN_FAILED": {
+      "category": "engine",
+      "errorClass": "engine_error",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "CODEX_RPC_ERROR": {
+      "category": "upstream",
+      "errorClass": "upstream_failed",
+      "retryable": true,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "CODEX_SERVICE_TIER_INVALID": {
+      "category": "bad_request",
+      "errorClass": "bad_request",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "CODEX_SERVICE_TIER_UNSUPPORTED": {
+      "category": "bad_request",
+      "errorClass": "bad_request",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "CODEX_CONFIG_POLLUTION_REJECTED": {
+      "category": "security",
+      "errorClass": "engine_error",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": true
+    },
+    "AGY_TURN_ERROR": {
+      "category": "engine",
+      "errorClass": "engine_error",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "AGY_HOST_ERROR": {
+      "category": "upstream",
+      "errorClass": "upstream_failed",
+      "retryable": true,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "AGY_EFFORT_INVALID": {
+      "category": "bad_request",
+      "errorClass": "bad_request",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "AGY_IMAGE_INVALID": {
+      "category": "media",
+      "errorClass": "bad_request",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "AGY_IMAGE_LIMIT_EXCEEDED": {
+      "category": "media",
+      "errorClass": "request_too_large",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "ECHO_TURN_ERROR": {
+      "category": "engine",
+      "errorClass": "engine_error",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "REMOTE_NODE_MEMORY_EXHAUSTED": {
+      "category": "capacity",
+      "errorClass": "model_capacity",
+      "retryable": true,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "REMOTE_NODE_TASKS_EXHAUSTED": {
+      "category": "capacity",
+      "errorClass": "model_capacity",
+      "retryable": true,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "REMOTE_VISION_CONTENT_UNSUPPORTED": {
+      "category": "media",
+      "errorClass": "bad_request",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "REMOTE_IMAGE_PAYLOAD_TOO_LARGE": {
+      "category": "media",
+      "errorClass": "request_too_large",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "REMOTE_IMAGE_INVALID_FORMAT": {
+      "category": "media",
+      "errorClass": "bad_request",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "REMOTE_IMAGE_MIME_MISMATCH": {
+      "category": "media",
+      "errorClass": "bad_request",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "REMOTE_IMAGE_PATH_UNTRUSTED": {
+      "category": "security",
+      "errorClass": "bad_request",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "REMOTE_IMAGE_PATH_TRAVERSAL": {
+      "category": "security",
+      "errorClass": "bad_request",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "REMOTE_IMAGE_PATH_SYMLINK_FORBIDDEN": {
+      "category": "security",
+      "errorClass": "bad_request",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "REMOTE_IMAGE_BLOB_UNRESOLVED": {
+      "category": "media",
+      "errorClass": "bad_request",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "REMOTE_ADMIT_EFFORT_INVALID": {
+      "category": "bad_request",
+      "errorClass": "bad_request",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "REMOTE_TOOL_RECEIPT_UNPROVEN": {
+      "category": "security",
+      "errorClass": "engine_error",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": true
+    },
+    "REMOTE_TOOL_NOT_OBSERVED": {
+      "category": "security",
+      "errorClass": "engine_error",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": true
+    },
+    "REMOTE_TOOL_COMPLETED_BEFORE_RESULT": {
+      "category": "security",
+      "errorClass": "engine_error",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": true
+    },
+    "REMOTE_DRIVER_TOOL_ARGS_HASH_MISMATCH": {
+      "category": "security",
+      "errorClass": "engine_error",
+      "retryable": false,
+      "terminal": true,
+      "fenceLane": true
+    }
+  }
+}

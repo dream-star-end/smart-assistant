@@ -32,6 +32,12 @@ import {
 } from '@openclaude/protocol'
 import { REMOTE_V4_TOOL_RESULT_MAX_BYTES, assertCc5ToolResult, type Cc5ToolResult } from './toolCatalog.js'
 import { isRemoteResourceCode, memoryRejection, nodeMemoryError } from '../execEnv/remoteNodeMemory.js'
+import {
+  REMOTE_DRIVER_CONTRACT,
+  isVisionTransportSupportedForDriver,
+  normalizeRemoteEffort,
+  normalizeRemoteServiceTierFromContract,
+} from './driverContract.js'
 import { DriverWorkerClient, type DriverWorkerInfo } from './driverWorkerClient.js'
 import { RemoteObservationGate } from './observationGate.js'
 import { readJsonLines } from './sshTransport.js'
@@ -57,13 +63,16 @@ const MAX_BODY_BYTES = 16 * 1024 * 1024
 const MAX_OUTPUT_BYTES = 32 * 1024 * 1024
 const MAX_TOOL_BODY_BYTES = 6 * 1024 * 1024
 const INITIAL_PREFLIGHT_REUSE_TTL_MS = 60_000
-const ADMIT_EFFORT_RE = /^[a-z0-9_-]{1,32}$/i
 const CONTENT_BLOB_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const CONTENT_MIME_RE = /^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/i
-const TEXT_ONLY_REMOTE_DRIVERS = new Set<string>()
 
 export function validateRemoteTurnContentBlocks(raw: unknown): RemoteDriverTurnContentBlock[] {
-  remotePoolNeed(Array.isArray(raw) && raw.length > 0 && raw.length <= 64, 'REMOTE_CONTENT_BLOCK_INVALID')
+  remotePoolNeed(
+    Array.isArray(raw) &&
+      raw.length > 0 &&
+      raw.length <= REMOTE_DRIVER_CONTRACT.wire.maxContentBlocksPerTurn,
+    'REMOTE_CONTENT_BLOCK_INVALID',
+  )
   const out: RemoteDriverTurnContentBlock[] = []
   for (const item of raw) {
     remotePoolNeed(item !== null && typeof item === 'object' && !Array.isArray(item), 'REMOTE_CONTENT_BLOCK_INVALID')
@@ -1109,7 +1118,7 @@ export class RemotePoolRelay {
         Object.keys(catalog).join(',') === 'tools' &&
         Array.isArray(catalog.tools) &&
         catalog.tools.length > 0 &&
-        catalog.tools.length <= 128 &&
+        catalog.tools.length <= REMOTE_DRIVER_CONTRACT.wire.maxToolsPerCatalog &&
         catalog.tools.every(
           (t) =>
             typeof t?.name === 'string' &&
@@ -1131,10 +1140,10 @@ export class RemotePoolRelay {
       'REMOTE_INSTRUCTIONS_INVALID',
     )
     remotePoolNeed(
-      v.effort === undefined || (typeof v.effort === 'string' && ADMIT_EFFORT_RE.test(v.effort)),
+      v.effort === undefined || (typeof v.effort === 'string' && v.effort.trim().length > 0),
       'REMOTE_ADMIT_EFFORT_INVALID',
     )
-    const effort = typeof v.effort === 'string' && v.effort.length > 0 ? v.effort : undefined
+    const effort = normalizeRemoteEffort(v.effort)
 
     const info = await this.ensureDriverInfo()
     this.epoch += 1
@@ -1382,21 +1391,18 @@ export class RemotePoolRelay {
       }
       const tierPatch: { serviceTier?: 'standard' | 'fast' | 'ultrafast' } = {}
       if (cmd.serviceTier !== undefined) {
-        remotePoolNeed(
-          cmd.serviceTier === 'standard' ||
-            cmd.serviceTier === 'fast' ||
-            cmd.serviceTier === 'ultrafast',
-          'REMOTE_SERVICE_TIER_INVALID',
-        )
-        tierPatch.serviceTier = cmd.serviceTier
+        const normalizedTier = normalizeRemoteServiceTierFromContract(cmd.serviceTier)
+        remotePoolNeed(normalizedTier !== undefined, 'REMOTE_SERVICE_TIER_INVALID')
+        tierPatch.serviceTier = normalizedTier
       }
+      const normalizedEffort =
+        cmd.effort !== undefined ? normalizeRemoteEffort(cmd.effort) : undefined
       const validatedContent =
         cmd.content !== undefined ? validateRemoteTurnContentBlocks(cmd.content) : undefined
       if (validatedContent?.some((b) => b.type === 'image')) {
         remotePoolNeed(
           this.admitted.payload.executionDescriptor.supportsVision === true &&
-            !TEXT_ONLY_REMOTE_DRIVERS.has(this.binding.authorityEngine) &&
-            !TEXT_ONLY_REMOTE_DRIVERS.has(this.binding.driverId),
+            isVisionTransportSupportedForDriver(this.binding.driverId, this.binding.authorityEngine),
           'REMOTE_VISION_CONTENT_UNSUPPORTED',
         )
       }
@@ -1406,7 +1412,7 @@ export class RemotePoolRelay {
         model: this.spec.manifest.model,
         prompt: cmd.prompt,
         nativeSessionId: this.nativeSessionId,
-        ...(typeof cmd.effort === 'string' ? { effort: cmd.effort } : {}),
+        ...(normalizedEffort !== undefined ? { effort: normalizedEffort } : {}),
         ...tierPatch,
         ...(validatedContent !== undefined ? { content: validatedContent } : {}),
         ...(typeof cmd.instructions === 'string' ? { instructions: cmd.instructions } : {}),

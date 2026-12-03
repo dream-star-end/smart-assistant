@@ -30,7 +30,10 @@ import {
   resolveDispatchStuckThresholdMs,
 } from "../dispatch/turnDispatchReconciler.js";
 import { rootLogger } from "../logging/logger.js";
-import { recordProductFrictionEvent } from "../productFriction/events.js";
+import {
+  recordProductFrictionEvent,
+  transitionRecentRemoteNativeProblemCardRecovered,
+} from "../productFriction/events.js";
 import { getRuntimeChannel } from "../runtimeChannel.js";
 import { makeDesktopContainerTransport } from "../wechat/desktopContainerTransport.js";
 import { makeNodeHttpContainerTransport } from "../wechat/nodeHttpContainerTransport.js";
@@ -68,6 +71,12 @@ export function recordRecoveryJobTerminalFriction(
       errorClass: err instanceof Error ? err.constructor.name : typeof err,
     });
   });
+  if (info.terminalStatus === "completed") {
+    void transitionRecentRemoteNativeProblemCardRecovered({
+      sessionId,
+      userId: BigInt(uidMatch[1]!),
+    }).catch(() => {});
+  }
 }
 
 /**

@@ -24,9 +24,10 @@ import {
   type RemoteSecurityEvent,
   type RemoteSecurityPayload,
 } from '@openclaude/protocol'
+import { REMOTE_DRIVER_CONTRACT } from './driverContract.js'
 import { remotePoolNeed } from './types.js'
 
-const MAX_LINE_BYTES = 24 * 1024 * 1024
+const MAX_LINE_BYTES = REMOTE_DRIVER_CONTRACT.wire.maxLineBytes
 const MAX_INFLIGHT = 64
 const DEFAULT_TIMEOUT_MS = 10_000
 

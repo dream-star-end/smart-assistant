@@ -34,7 +34,7 @@ from core.canonical import (  # noqa: E402
     remote_schema_filtered_sha256,
     strict_json,
 )
-from core.contract import IDENT_RE, need  # noqa: E402
+from core.contract import IDENT_RE, TOOL_BRIDGE_SERVER, need  # noqa: E402
 from core.mcp_client import (  # noqa: E402
     MAX_BODY,
     MAX_CANCEL_REASON_CHARS,
@@ -346,7 +346,7 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
                 for k in ("driverId", "engineId", "operationId", "runId", "generation", "profileId", "authEpoch"):
                     need(body.get(k) == cur_cfg[k], "REMOTE_SOCKET_BINDING_MISMATCH")
                 need(
-                    body.get("server") == "ocbridge" and body.get("name") in allowed_tools,
+                    body.get("server") == TOOL_BRIDGE_SERVER and body.get("name") in allowed_tools,
                     "REMOTE_SOCKET_TOOL_REJECTED",
                 )
                 need(isinstance(body.get("callId"), str) and IDENT_RE.fullmatch(body["callId"]), "REMOTE_SOCKET_BODY_INVALID")

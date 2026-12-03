@@ -39,6 +39,7 @@ import {
   type ModelExecutionDescriptor,
   type ModelPlacement,
 } from '../../billing/modelCatalog.js'
+import type { BindingDiagnosticEntry } from '../../db/threeLayer/logicalModelBindingStore.js'
 import type { PgLogicalModelBindingStore, PgQueryable } from '../../db/threeLayerStateStore.js'
 
 export const DEFAULT_LOCAL_POOL_PRIORITY = 50
@@ -155,6 +156,34 @@ export type SelfhostLogicalModelResolutionFailureCode =
   | 'MODEL_POOL_BINDING_DISABLED'
   | 'MODEL_POOL_BINDING_UNAVAILABLE'
   | 'MODEL_POOL_BINDING_READ_FAILED'
+
+export interface LogicalModelResolutionDiagnostics {
+  readonly modelId: string
+  readonly logicalModelId: string | null
+  readonly poolKind: InferencePoolKind | null
+  readonly catalogState: string | null
+  readonly bindingEnabled: boolean | null
+  readonly adminDisabled: boolean | null
+  readonly reason: string
+  readonly bindings?: readonly BindingDiagnosticEntry[]
+}
+
+const resolutionDiagnosticsByResult = new WeakMap<object, LogicalModelResolutionDiagnostics>()
+
+function attachResolutionDiagnostics<T extends object>(
+  result: T,
+  diagnostics: LogicalModelResolutionDiagnostics,
+): T {
+  resolutionDiagnosticsByResult.set(result, Object.freeze(diagnostics))
+  return result
+}
+
+export function getLogicalModelResolutionDiagnostics(
+  result: unknown,
+): LogicalModelResolutionDiagnostics | null {
+  if (!result || typeof result !== 'object') return null
+  return resolutionDiagnosticsByResult.get(result) ?? null
+}
 
 export type ResolveSelfhostLogicalModelPoolTargetResult =
   | {
@@ -1002,60 +1031,192 @@ export function selectPeekBindingCandidate(input: SelectPeekBindingCandidateInpu
  *     If none qualify, fail-closed (`MODEL_POOL_BINDING_UNAVAILABLE`).
  * - Any `bindingStore` read failure: fail-closed (`MODEL_POOL_BINDING_READ_FAILED`).
  */
+function extractBindingDiagnostics(
+  inspected: {
+    readonly allConfiguredBindings: readonly LogicalModelPoolBinding[]
+    readonly bindingDiagnostics?: readonly BindingDiagnosticEntry[]
+  },
+  remoteOnly: boolean,
+): readonly BindingDiagnosticEntry[] {
+  const raw = inspected.bindingDiagnostics
+  if (Array.isArray(raw)) {
+    return remoteOnly ? raw.filter((d) => d.poolKind === 'remote_pool') : raw
+  }
+  const source = remoteOnly
+    ? inspected.allConfiguredBindings.filter((b) => b.poolKind === 'remote_pool')
+    : inspected.allConfiguredBindings
+  return source.map((b) =>
+    Object.freeze({
+      logicalModelId: b.logicalModelId,
+      poolKind: b.poolKind,
+      driverId: b.driverId,
+      canonicalModelId: b.canonicalModelId,
+      bindingEnabled: b.enabled,
+      adminDisabled: false,
+      catalogState: null,
+      effectiveEnabled: b.enabled,
+    }),
+  )
+}
+
+function summarizeBindingDiagnostics(input: {
+  readonly modelId: string
+  readonly logicalModelId: string
+  readonly remoteOnly: boolean
+  readonly diagnostics: readonly BindingDiagnosticEntry[]
+  readonly catalogSnapshot: { resolve(id: string): ModelExecutionDescriptor | null }
+  readonly defaultReason: string
+}): LogicalModelResolutionDiagnostics {
+  const primary = input.diagnostics[0]
+  const catalogState =
+    primary?.catalogState ??
+    (safeResolveCatalogDescriptor(input.catalogSnapshot, primary?.canonicalModelId ?? input.modelId)
+      ? 'active'
+      : null)
+  let reason = input.defaultReason
+  if (input.defaultReason === 'MODEL_POOL_BINDING_DISABLED' && input.diagnostics.length > 0) {
+    if (input.diagnostics.every((d) => d.adminDisabled)) {
+      reason = 'admin_disabled'
+    } else if (input.diagnostics.some((d) => d.catalogState !== null && d.catalogState !== 'active')) {
+      reason = 'catalog_not_active'
+    }
+  }
+  return {
+    modelId: input.modelId,
+    logicalModelId: input.logicalModelId,
+    poolKind: primary?.poolKind ?? (input.remoteOnly ? 'remote_pool' : null),
+    catalogState,
+    bindingEnabled: primary ? primary.bindingEnabled : null,
+    adminDisabled: primary ? primary.adminDisabled : null,
+    reason,
+    bindings: Object.freeze([...input.diagnostics]),
+  }
+}
+
+function makeReadFailedResult(
+  modelId: string,
+  logicalModelId: string,
+  poolKind: InferencePoolKind | null,
+  catalogState: string | null,
+  err: unknown,
+): ResolveSelfhostLogicalModelPoolTargetResult {
+  return attachResolutionDiagnostics(
+    Object.freeze({ ok: false as const, code: 'MODEL_POOL_BINDING_READ_FAILED' as const }),
+    {
+      modelId,
+      logicalModelId,
+      poolKind,
+      catalogState,
+      bindingEnabled: null,
+      adminDisabled: null,
+      reason: err instanceof Error ? `binding_read_failed:${err.message}` : 'binding_read_failed',
+    },
+  )
+}
+
+async function resolveLegacyRemoteAliasTarget(
+  input: ResolveSelfhostLogicalModelPoolTargetInput,
+  lookup: NormalizedLogicalLookup,
+): Promise<ResolveSelfhostLogicalModelPoolTargetResult> {
+  let inspected: Awaited<ReturnType<PgLogicalModelBindingStore['inspectLogicalModelBindings']>>
+  try {
+    inspected = await input.bindingStore.inspectLogicalModelBindings(lookup.trimmedRaw)
+  } catch (err) {
+    return makeReadFailedResult(
+      lookup.trimmedRaw,
+      lookup.logicalModelId,
+      'remote_pool',
+      safeResolveCatalogDescriptor(input.catalogSnapshot, lookup.trimmedRaw) ? 'active' : null,
+      err,
+    )
+  }
+  if (inspected.status === 'unconfigured') {
+    return Object.freeze({
+      ok: true as const,
+      canonicalModelId: lookup.trimmedRaw,
+      poolKind: 'remote_pool' as const,
+      logicalModelId: lookup.logicalModelId,
+      source: 'legacy_remote_alias' as const,
+    })
+  }
+  const diagList = extractBindingDiagnostics(inspected, true)
+  if (inspected.enabledBindings.length === 0) {
+    return attachResolutionDiagnostics(
+      Object.freeze({ ok: false as const, code: 'MODEL_POOL_BINDING_DISABLED' as const }),
+      summarizeBindingDiagnostics({
+        modelId: lookup.trimmedRaw,
+        logicalModelId: lookup.logicalModelId,
+        remoteOnly: true,
+        diagnostics: diagList,
+        catalogSnapshot: input.catalogSnapshot,
+        defaultReason: 'MODEL_POOL_BINDING_DISABLED',
+      }),
+    )
+  }
+  const remoteEnabled = inspected.enabledBindings.filter((b) => b.poolKind === 'remote_pool')
+  const selected = selectQualifiedBinding({
+    enabledBindings: remoteEnabled,
+    catalogSnapshot: input.catalogSnapshot,
+    ...(input.isModelAllowed ? { isModelAllowed: input.isModelAllowed } : {}),
+    applyStickiness: false,
+  })
+  if (!selected) {
+    return attachResolutionDiagnostics(
+      Object.freeze({ ok: false as const, code: 'MODEL_POOL_BINDING_UNAVAILABLE' as const }),
+      summarizeBindingDiagnostics({
+        modelId: lookup.trimmedRaw,
+        logicalModelId: lookup.logicalModelId,
+        remoteOnly: true,
+        diagnostics: diagList,
+        catalogSnapshot: input.catalogSnapshot,
+        defaultReason: 'no_qualified_binding',
+      }),
+    )
+  }
+  return Object.freeze({
+    ok: true as const,
+    canonicalModelId: selected.binding.canonicalModelId,
+    poolKind: 'remote_pool' as const,
+    driverId: selected.binding.driverId,
+    logicalModelId: lookup.logicalModelId,
+    source: 'legacy_remote_alias' as const,
+  })
+}
+
 export async function resolveSelfhostLogicalModelPoolTarget(
   input: ResolveSelfhostLogicalModelPoolTargetInput,
 ): Promise<ResolveSelfhostLogicalModelPoolTargetResult> {
   const lookup = resolveNormalizedLogicalLookup(input.rawModelId, input.catalogSnapshot)
   if (!lookup) {
-    return Object.freeze({ ok: false as const, code: 'MODEL_POOL_BINDING_UNAVAILABLE' as const })
+    return attachResolutionDiagnostics(
+      Object.freeze({ ok: false as const, code: 'MODEL_POOL_BINDING_UNAVAILABLE' as const }),
+      {
+        modelId: typeof input.rawModelId === 'string' ? input.rawModelId.trim() : '',
+        logicalModelId: null,
+        poolKind: null,
+        catalogState: null,
+        bindingEnabled: null,
+        adminDisabled: null,
+        reason: 'invalid_model_id',
+      },
+    )
   }
 
   if (lookup.isLegacyRemoteAlias) {
-    let inspected: Awaited<
-      ReturnType<PgLogicalModelBindingStore['inspectLogicalModelBindings']>
-    >
-    try {
-      inspected = await input.bindingStore.inspectLogicalModelBindings(lookup.trimmedRaw)
-    } catch {
-      return Object.freeze({ ok: false as const, code: 'MODEL_POOL_BINDING_READ_FAILED' as const })
-    }
-    if (inspected.status === 'unconfigured') {
-      return Object.freeze({
-        ok: true as const,
-        canonicalModelId: lookup.trimmedRaw,
-        poolKind: 'remote_pool' as const,
-        logicalModelId: lookup.logicalModelId,
-        source: 'legacy_remote_alias' as const,
-      })
-    }
-    if (inspected.enabledBindings.length === 0) {
-      return Object.freeze({ ok: false as const, code: 'MODEL_POOL_BINDING_DISABLED' as const })
-    }
-    const remoteEnabled = inspected.enabledBindings.filter((b) => b.poolKind === 'remote_pool')
-    const selected = selectQualifiedBinding({
-      enabledBindings: remoteEnabled,
-      catalogSnapshot: input.catalogSnapshot,
-      ...(input.isModelAllowed ? { isModelAllowed: input.isModelAllowed } : {}),
-      applyStickiness: false,
-    })
-    if (!selected) {
-      return Object.freeze({ ok: false as const, code: 'MODEL_POOL_BINDING_UNAVAILABLE' as const })
-    }
-    return Object.freeze({
-      ok: true as const,
-      canonicalModelId: selected.binding.canonicalModelId,
-      poolKind: 'remote_pool' as const,
-      driverId: selected.binding.driverId,
-      logicalModelId: lookup.logicalModelId,
-      source: 'legacy_remote_alias' as const,
-    })
+    return resolveLegacyRemoteAliasTarget(input, lookup)
   }
 
   let inspected: Awaited<ReturnType<PgLogicalModelBindingStore['inspectLogicalModelBindings']>>
   try {
     inspected = await input.bindingStore.inspectLogicalModelBindings(lookup.logicalModelId)
-  } catch {
-    return Object.freeze({ ok: false as const, code: 'MODEL_POOL_BINDING_READ_FAILED' as const })
+  } catch (err) {
+    return makeReadFailedResult(
+      lookup.trimmedRaw,
+      lookup.logicalModelId,
+      lookup.resolvedCatalogPlacement === 'remote_pool' ? 'remote_pool' : null,
+      lookup.resolvedCatalogCanonical ? 'active' : null,
+      err,
+    )
   }
 
   if (inspected.status === 'unconfigured') {
@@ -1083,8 +1244,19 @@ export async function resolveSelfhostLogicalModelPoolTarget(
     })
   }
 
+  const diagList = extractBindingDiagnostics(inspected, false)
   if (inspected.enabledBindings.length === 0) {
-    return Object.freeze({ ok: false as const, code: 'MODEL_POOL_BINDING_DISABLED' as const })
+    return attachResolutionDiagnostics(
+      Object.freeze({ ok: false as const, code: 'MODEL_POOL_BINDING_DISABLED' as const }),
+      summarizeBindingDiagnostics({
+        modelId: lookup.trimmedRaw,
+        logicalModelId: lookup.logicalModelId,
+        remoteOnly: false,
+        diagnostics: diagList,
+        catalogSnapshot: input.catalogSnapshot,
+        defaultReason: 'MODEL_POOL_BINDING_DISABLED',
+      }),
+    )
   }
 
   const selected = selectQualifiedBinding({
@@ -1097,7 +1269,17 @@ export async function resolveSelfhostLogicalModelPoolTarget(
     applyStickiness: true,
   })
   if (!selected) {
-    return Object.freeze({ ok: false as const, code: 'MODEL_POOL_BINDING_UNAVAILABLE' as const })
+    return attachResolutionDiagnostics(
+      Object.freeze({ ok: false as const, code: 'MODEL_POOL_BINDING_UNAVAILABLE' as const }),
+      summarizeBindingDiagnostics({
+        modelId: lookup.trimmedRaw,
+        logicalModelId: lookup.logicalModelId,
+        remoteOnly: false,
+        diagnostics: diagList,
+        catalogSnapshot: input.catalogSnapshot,
+        defaultReason: 'no_qualified_binding',
+      }),
+    )
   }
 
   return Object.freeze({

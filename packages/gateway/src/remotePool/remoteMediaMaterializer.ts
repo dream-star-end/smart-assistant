@@ -34,13 +34,14 @@ import {
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import type { RemoteDriverTurnContentBlock } from '@openclaude/protocol'
 import { paths } from '@openclaude/storage'
+import { REMOTE_DRIVER_CONTRACT } from './driverContract.js'
 import { remotePoolNeed } from './types.js'
 
-export const DEFAULT_MAX_IMAGE_BYTES = 12 * 1024 * 1024
+export const DEFAULT_MAX_IMAGE_BYTES = REMOTE_DRIVER_CONTRACT.media.maxBase64ImageBytes
 
 const MAX_IMAGE_PATH_LENGTH = 4096
 const CONTENT_MIME_RE = /^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/i
-const SUPPORTED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+const SUPPORTED_IMAGE_MIMES = new Set<string>(REMOTE_DRIVER_CONTRACT.media.supportedImageMimes)
 const DEFAULT_OPENCLAUDE_HOME = '/home/agent/.openclaude'
 const DEFAULT_TRUSTED_HOME_SUBDIRS = ['workspace', 'uploads', 'generated', 'media', 'attachments'] as const
 
@@ -72,7 +73,7 @@ export interface MaterializeTurnContentOptions {
 
 export function normalizeDeclaredImageMime(raw: string): string {
   const lowered = raw.trim().toLowerCase()
-  return lowered === 'image/jpg' ? 'image/jpeg' : lowered
+  return REMOTE_DRIVER_CONTRACT.media.mimeAliases[lowered] ?? lowered
 }
 
 export function inferImageMimeFromPath(filePath: string): SupportedImageMime {

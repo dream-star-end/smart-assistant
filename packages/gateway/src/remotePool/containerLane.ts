@@ -73,6 +73,12 @@ import {
 } from '../execEnv/remoteToolHostPool.js'
 import { lookupRemoteSwarmMcpContext } from '../remoteSwarmRuntime.js'
 import { SubprocessRunner } from '../subprocessRunner.js'
+import {
+  REMOTE_DRIVER_CONTRACT,
+  isVisionTransportSupportedForDriver,
+  normalizeRemoteEffort,
+  normalizeRemoteServiceTierFromContract,
+} from './driverContract.js'
 import { RemoteObservationGate } from './observationGate.js'
 import {
   createDefaultLaneBroker,
@@ -112,13 +118,12 @@ const POLL_IDLE_MS = 15
 const TOOL_IDLE_MS = 20
 const DEFAULT_EXECUTION_ROOT = '/home/agent/.openclaude/.cc5-native-tools'
 const LEASE_RENEW_RETRY_MS = 60_000
-const TEXT_ONLY_REMOTE_DRIVERS = new Set<string>()
 const inferredMimeBlocks = new WeakSet<RemoteDriverTurnContentBlock>()
 
 function normalizeRemoteServiceTier(
   tier: unknown,
 ): 'standard' | 'fast' | 'ultrafast' | undefined {
-  return tier === 'standard' || tier === 'fast' || tier === 'ultrafast' ? tier : undefined
+  return normalizeRemoteServiceTierFromContract(tier)
 }
 
 function extractRemoteTurnContent(
@@ -894,14 +899,15 @@ export class RemoteContainerLane {
     }
   }
 
-  private fence(reason: string): void {
+  private fence(reason: string | Error): void {
     if (this.failure) return
+    const err = reason instanceof Error ? reason : new Error(reason)
     log.warn('remote-driver-v4 container lane fenced', {
       sessionKey: this.opts.sessionKey,
       driverId: this.binding.driverId,
-      reason,
+      reason: err.message,
     })
-    this.failure = new Error(reason)
+    this.failure = err
     this.activeTurn?.abort.abort(this.failure)
     void this.stopLane().catch(() => {})
   }
@@ -1316,8 +1322,7 @@ export class RemoteContainerLane {
       if (hasImageContent) {
         const visionTransportSupported =
           supportsVision === true &&
-          !TEXT_ONLY_REMOTE_DRIVERS.has(this.binding.authorityEngine) &&
-          !TEXT_ONLY_REMOTE_DRIVERS.has(this.binding.driverId)
+          isVisionTransportSupportedForDriver(this.binding.driverId, this.binding.authorityEngine)
         remotePoolNeed(visionTransportSupported, 'REMOTE_VISION_CONTENT_UNSUPPORTED')
         resolvedContent = await this.resolveTurnContentBlocks(validated.content!)
       }
@@ -1357,7 +1362,7 @@ export class RemoteContainerLane {
         remotePoolNeed(this.remoteAppStoppedProven, 'REMOTE_APP_STOP_UNPROVEN')
       }
 
-      const normalizedEffort = validated.effort?.trim() || undefined
+      const normalizedEffort = normalizeRemoteEffort(validated.effort)
       const { admittedReply, instructions } = await this.admitTurnOnRelay(
         turn,
         catalog,
@@ -1387,7 +1392,7 @@ export class RemoteContainerLane {
         model: this.binding.upstreamModel,
         prompt: validated.prompt,
         nativeSessionId: admittedReply.nativeSessionId,
-        ...(validated.effort ? { effort: validated.effort } : {}),
+        ...(normalizedEffort ? { effort: normalizedEffort } : {}),
         ...(validated.serviceTier ? { serviceTier: validated.serviceTier } : {}),
         ...(resolvedContent && resolvedContent.length > 0 ? { content: resolvedContent } : {}),
         instructions,
@@ -1442,7 +1447,7 @@ export class RemoteContainerLane {
         ...(effort ? { effort } : {}),
       })
     } catch (err) {
-      this.fence(err instanceof Error ? err.message : 'REMOTE_ADMIT_FAILED')
+      this.fence(err instanceof Error ? err : 'REMOTE_ADMIT_FAILED')
       throw err
     }
     this.appliedPromptPolicyFingerprint = this.lastBuiltFingerprint
@@ -1585,7 +1590,11 @@ export class RemoteContainerLane {
     this.assertDeliveryLease(delivery, admitted, turn.payload)
 
     const req = delivery.request
-    remotePoolNeed(req.server === 'ocbridge' && req.argsHash === remoteCanonicalSha256(req.arguments), 'REMOTE_TOOL_REQUEST_INVALID')
+    remotePoolNeed(
+      req.server === REMOTE_DRIVER_CONTRACT.toolBridge.serverName &&
+        req.argsHash === remoteCanonicalSha256(req.arguments),
+      'REMOTE_TOOL_REQUEST_INVALID',
+    )
     validateCc5NativeToolInput(`mcp__ocbridge__${req.name}`, req.arguments, REMOTE_V4_TOOL_INPUT_MAX_BYTES)
     const clientToolName = this.clientNameByRemoteName[`mcp__ocbridge__${req.name}`]
     remotePoolNeed(typeof clientToolName === 'string', 'REMOTE_TOOL_NOT_IN_CATALOG')

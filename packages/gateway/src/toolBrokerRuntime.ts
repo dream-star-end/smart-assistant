@@ -198,6 +198,8 @@ export class GatewayToolBrokerRuntime {
         registerTool: (def) => this.registerTool(def),
         bashJobs: this.bashJobs,
         baseToolEnv: this.baseToolEnv,
+        homeDir,
+        hostBin: opts.hostBin,
         resolveWorkspaceCwd: (ctx) =>
           this.activeCallWorkspaceCwd.get(`${ctx.leaseId}\u0000${ctx.callId}`) ??
           this.sessionLeases.getWorkspaceCwd(ctx.sessionKey),

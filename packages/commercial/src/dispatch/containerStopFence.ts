@@ -23,8 +23,14 @@
 
 const MAX_TAINTED_CONTAINERS = 4_096
 
+export interface ContainerCrashFenceInfo {
+  readonly fencedAtMs: number
+  readonly reason: string
+}
+
 const activeStopOwnersByContainer = new Map<number, Set<string>>()
 const taintedStopContainers = new Set<number>()
+const crashedContainers = new Map<number, ContainerCrashFenceInfo>()
 
 function isValidContainerId(containerId: number | null | undefined): containerId is number {
   return typeof containerId === 'number' && Number.isInteger(containerId) && containerId > 0
@@ -83,11 +89,65 @@ export function clearContainerStopTaint(containerId: number | null | undefined):
   taintedStopContainers.delete(containerId)
 }
 
+/**
+ * OCV5-995: Immediately fence a crashed docker container (e.g. `RUNNER_CRASHED` or
+ * repeated `not_accepted` on the same dead carrier) so no new admission, takeover,
+ * dispatch probe, container link, or recovery carrier lookup re-binds it.
+ */
+export function markContainerCrashFenced(
+  containerId: number | null | undefined,
+  reason = 'runner_crashed',
+  nowMs = Date.now(),
+): void {
+  if (!isValidContainerId(containerId)) return
+  if (crashedContainers.has(containerId)) {
+    crashedContainers.delete(containerId)
+  } else if (crashedContainers.size >= MAX_TAINTED_CONTAINERS) {
+    const oldest = crashedContainers.keys().next().value
+    if (oldest !== undefined) crashedContainers.delete(oldest)
+  }
+  crashedContainers.set(containerId, { fencedAtMs: nowMs, reason })
+}
+
+export function isContainerCrashFenced(containerId: number | null | undefined): boolean {
+  if (!isValidContainerId(containerId)) return false
+  return crashedContainers.has(containerId)
+}
+
+export function getContainerCrashFenceInfo(
+  containerId: number | null | undefined,
+): ContainerCrashFenceInfo | null {
+  if (!isValidContainerId(containerId)) return null
+  return crashedContainers.get(containerId) ?? null
+}
+
+export function clearContainerCrashFence(containerId: number | null | undefined): void {
+  if (!isValidContainerId(containerId)) return
+  crashedContainers.delete(containerId)
+}
+
+export function listCrashFencedContainerIds(): number[] {
+  return [...crashedContainers.keys()]
+}
+
+export function listAllFencedContainerIds(): number[] {
+  const ids = new Set<number>()
+  for (const id of activeStopOwnersByContainer.keys()) ids.add(id)
+  for (const id of taintedStopContainers) ids.add(id)
+  for (const id of crashedContainers.keys()) ids.add(id)
+  return [...ids]
+}
+
 export function isContainerStopFenced(containerId: number | null | undefined): boolean {
-  return isContainerStopInFlight(containerId) || isContainerStopTainted(containerId)
+  return (
+    isContainerStopInFlight(containerId)
+    || isContainerStopTainted(containerId)
+    || isContainerCrashFenced(containerId)
+  )
 }
 
 export function _resetContainerStopFenceForTest(): void {
   activeStopOwnersByContainer.clear()
   taintedStopContainers.clear()
+  crashedContainers.clear()
 }

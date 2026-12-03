@@ -76,9 +76,11 @@ async function resolveBoundContainerEndpoint(
 
 export async function resolveDispatchEndpoint(id: DispatchIdentity): Promise<RunningContainerEndpoint | null> {
   const channel = getRuntimeChannel();
+  let excludedContainerId: number | null = null;
   if (id.agentContainerId && Number.isInteger(id.agentContainerId) && id.agentContainerId > 0) {
     const bound = await resolveBoundContainerEndpoint(id.agentContainerId, channel);
     if (bound.kind === "resolved") return bound.endpoint;
+    excludedContainerId = id.agentContainerId;
   }
   if (id.runtimeKind === "desktop") return null;
   const r = await getPool().query<DockerEndpointRow>(
@@ -89,9 +91,13 @@ export async function resolveDispatchEndpoint(id: DispatchIdentity): Promise<Run
       WHERE ac.user_id = $1 AND ac.state = 'active' AND ac.runtime_channel = $2
         AND ac.runtime_kind = 'docker' AND ac.update_required = false
         AND ac.bound_ip IS NOT NULL AND ac.port IS NOT NULL
-      ORDER BY ac.updated_at DESC LIMIT 1`,
+      ORDER BY ac.updated_at DESC LIMIT 5`,
     [id.uid.toString(), channel],
   );
-  const row = r.rows[0];
-  return row ? toActiveDockerEndpoint(row) : null;
+  for (const row of r.rows) {
+    if (excludedContainerId !== null && Number(row.id) === excludedContainerId) continue;
+    const ep = toActiveDockerEndpoint(row);
+    if (ep !== null) return ep;
+  }
+  return null;
 }
