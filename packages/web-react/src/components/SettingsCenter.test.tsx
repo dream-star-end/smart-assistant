@@ -283,16 +283,20 @@ test('桌面左导搜索展示二级设置子项，点击切分区并滚动高�
     vi.spyOn(api, 'getPreferences').mockResolvedValue({ prefs: {} } as never)
     const scrollIntoView = vi.fn()
     const anchor = document.createElement('section')
-    anchor.id = 'settings-pref-running-send'
+    anchor.id = 'settings-pref-model'
     anchor.scrollIntoView = scrollIntoView
     document.body.appendChild(anchor)
 
     try {
       render(<SettingsCenter {...base} />)
       const search = screen.getByRole('searchbox', { name: '搜索' })
-      fireEvent.change(search, { target: { value: '运行中' } })
+      // 已移除的运行中发送策略不再出现在搜索子项中
+      fireEvent.change(search, { target: { value: '运行中发送策略' } })
+      expect(screen.queryByRole('button', { name: /运行中发送策略/ })).not.toBeInTheDocument()
 
-      const subBtn = screen.getByRole('button', { name: /运行中发送策略/ })
+      fireEvent.change(search, { target: { value: '思考' } })
+
+      const subBtn = screen.getByRole('button', { name: /默认模型与思考深度/ })
       expect(subBtn).toBeInTheDocument()
       fireEvent.click(subBtn)
 

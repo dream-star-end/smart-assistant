@@ -32,7 +32,7 @@ function user(partial: Partial<ChatMessage> & Pick<ChatMessage, "id" | "text">):
 }
 
 describe("待发送列表", () => {
-  test("钉在输入框上方的卡片右侧是修改、删除、立即发送三个图标按钮，不把排队消息画进对话", () => {
+  test("钉在输入框上方的卡片提供清晰的修改、删除与立即发送按钮，不把排队消息画进对话", () => {
     const onEdit = vi.fn();
     const onDelete = vi.fn();
     const onSendNow = vi.fn();
@@ -41,20 +41,69 @@ describe("待发送列表", () => {
     expect(screen.getByTestId("queued-send-list")).toBeInTheDocument();
     expect(screen.getByTestId("queued-send-billing-note")).toHaveTextContent("本轮结束后自动发出，另行计费");
     expect(screen.getByText("等上一轮结束再发")).toBeInTheDocument();
+    // 单条排队不显示冗余序号
+    expect(screen.queryByTestId("queued-send-order")).toBeNull();
     const buttons = screen.getAllByRole("button");
     expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual(["修改", "删除", "立即发送"]);
-    // OCV5-316: icons only, no text labels inside the buttons
+    const editBtn = screen.getByRole("button", { name: "修改" });
+    const deleteBtn = screen.getByRole("button", { name: "删除" });
+    const sendNowBtn = screen.getByRole("button", { name: "立即发送" });
+    expect(editBtn).toHaveAttribute("title", "收回输入框修改");
+    expect(deleteBtn).toHaveAttribute("title", "从待发送队列移除");
+    expect(sendNowBtn).toHaveAttribute("title", "停止当前回合并立即发送");
+    expect(sendNowBtn).toHaveTextContent("立即发");
     for (const button of buttons) {
-      expect(button.textContent).toBe("");
       expect(button.querySelector("svg")).not.toBeNull();
-      expect(button).toHaveAttribute("title", button.getAttribute("aria-label"));
     }
-    screen.getByRole("button", { name: "修改" }).click();
-    screen.getByRole("button", { name: "删除" }).click();
-    screen.getByRole("button", { name: "立即发送" }).click();
+    editBtn.click();
+    deleteBtn.click();
+    sendNowBtn.click();
     expect(onEdit).toHaveBeenCalledWith(waiting);
     expect(onDelete).toHaveBeenCalledWith(waiting);
     expect(onSendNow).toHaveBeenCalledWith(waiting);
+  });
+
+  test("多条排队展示顺序序号，纯附件与带附件消息展示简洁附件芯片与图片缩略预览", () => {
+    const imageOnly = user({
+      id: "q-img",
+      text: "",
+      status: "queued",
+      _media: [{ kind: "image", localSrc: "blob:preview-1", filename: "design.png" }],
+    });
+    const multiFilesWithText = user({
+      id: "q-files",
+      text: "请对比这两份文档",
+      status: "queued",
+      _media: [
+        { kind: "file", url: "/api/media/a.pdf", filename: "a.pdf" },
+        { kind: "file", url: "/api/media/b.pdf", filename: "b.pdf" },
+        { kind: "image", url: "/api/media/mask.png", hidden: true },
+      ],
+    });
+    render(
+      <QueuedSendList
+        messages={[imageOnly, multiFilesWithText]}
+        onEdit={() => {}}
+        onDelete={() => {}}
+        onSendNow={() => {}}
+      />,
+    );
+
+    const orders = screen.getAllByTestId("queued-send-order");
+    expect(orders.map((el) => el.textContent)).toEqual(["1", "2"]);
+
+    const rows = screen.getAllByTestId("queued-send-row");
+    // 纯附件消息不再显示「（无文字）」，而是展示图片缩略图与文件名芯片
+    expect(rows[0]).not.toHaveTextContent("（无文字）");
+    const imgChip = rows[0]!.querySelector('[data-testid="queued-send-media-chip"]');
+    expect(imgChip).toHaveTextContent("design.png");
+    const thumb = imgChip?.querySelector("img");
+    expect(thumb).toHaveAttribute("src", "blob:preview-1");
+
+    // 带正文的多附件消息同时展示正文和可见附件数量（忽略 hidden 附件）
+    expect(rows[1]).toHaveTextContent("请对比这两份文档");
+    const filesChip = rows[1]!.querySelector('[data-testid="queued-send-media-chip"]');
+    expect(filesChip).toHaveTextContent("2 个附件");
   });
 
   test("没有删除回调时不画删除按钮", () => {

@@ -380,7 +380,8 @@ export function useDetailPaneSync(input: {
   boardOpen: boolean;
   sitesOpen: boolean;
   libraryOpen?: boolean;
-  computerOpen?: boolean;
+  pluginsSkillsOpen?: boolean;
+  automationsOpen?: boolean;
   projectHome: ProjectRoute | null;
   demo: boolean;
   auth: AuthSession | null;
@@ -402,7 +403,7 @@ export function useDetailPaneSync(input: {
   resolveRequestForSession: (req: PaneRequest | null, sid: string | undefined) => PaneRequest | null;
 }) {
   const {
-    activeId, boardOpen, sitesOpen, libraryOpen, computerOpen, projectHome, demo, auth, agentId, wsMessageCount,
+    activeId, boardOpen, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, projectHome, demo, auth, agentId, wsMessageCount,
     viewportClass, isWideViewport, paneOpen, paneSheetOpen, paneRequest,
     setPaneRequest, setPaneActive, setPaneSheetOpen, setPaneOpen, setCollapsed,
     closePaneSheet, openPane, paneToggleRef, resolveRequestForSession,
@@ -413,18 +414,20 @@ export function useDetailPaneSync(input: {
     void boardOpen;
     void sitesOpen;
     void libraryOpen;
-    void computerOpen;
+    void pluginsSkillsOpen;
+    void automationsOpen;
     void projectHome;
     setPaneRequest(null);
     setPaneActive(null);
     setPaneSheetOpen(false);
-  }, [activeId, boardOpen, sitesOpen, libraryOpen, computerOpen, projectHome, setPaneRequest, setPaneActive, setPaneSheetOpen]);
+  }, [activeId, boardOpen, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, projectHome, setPaneRequest, setPaneActive, setPaneSheetOpen]);
 
   const paneAvailable =
     !boardOpen &&
     !sitesOpen &&
     !libraryOpen &&
-    !computerOpen &&
+    !pluginsSkillsOpen &&
+    !automationsOpen &&
     !projectHome &&
     (demo ? !!paneRequest?.message : (!!activeId && wsMessageCount > 0) || Boolean(auth && agentId));
   const paneRequestHere = resolveRequestForSession(paneRequest, activeId);

@@ -45,6 +45,9 @@ describe("ComposerPlusMenu (OCV5-997 术语统一 / 暗色浮层 / 二级面板�
     expect(content.className).toContain("oc-surface-popover");
     expect(content.className).not.toContain("bg-surface");
     expect(content.className).not.toContain("shadow-lg");
+    // OCV5-998: + 菜单不再包含重复的「本地文件」上传项（由底栏回形针唯一承接）
+    expect(screen.queryByTestId("composer-menu-local-files")).toBeNull();
+    expect(screen.queryByText("本地文件")).toBeNull();
 
     const recentBtn = screen.getByTestId("composer-menu-recent-tasks");
     expect(recentBtn).toHaveTextContent("最近会话");

@@ -330,10 +330,11 @@ describe("ChatHeader 极简左侧与顶栏订阅入口（OCV5-844）", () => {
     expect(onOpenSubscription).toHaveBeenCalledTimes(1);
   });
 
-  it("已付费态展示暖金套餐胶囊（套餐名）并在 title/aria-label 呈现到期日与本期剩余积分", () => {
+  it("已付费态展示克制中性编辑风套餐胶囊（套餐名，无刺眼琥珀描边）并在 title/aria-label 呈现到期日与本期剩余积分", () => {
     const onOpenSubscription = vi.fn();
     renderHeader({
       onOpenSubscription,
+      onTogglePane: vi.fn(),
       subscriptionSummary: {
         paid: true,
         planName: "Pro",
@@ -347,6 +348,12 @@ describe("ChatHeader 极简左侧与顶栏订阅入口（OCV5-844）", () => {
     const subBtn = screen.getByTestId("header-subscription-btn");
     expect(subBtn).toHaveAttribute("data-paid", "true");
     expect(subBtn).toHaveTextContent("Pro");
+    expect(subBtn.className).toContain("border-border/70");
+    expect(subBtn.className).toContain("bg-surface");
+    expect(subBtn.className).toContain("sm:rounded-lg");
+    expect(subBtn.className).not.toContain("border-warning/25");
+    expect(subBtn.className).not.toContain("bg-warning-soft/75");
+    expect(screen.getByTestId("header-actions-divider")).toHaveClass("hidden", "sm:block", "bg-border/60");
     expect(subBtn).toHaveAttribute(
       "title",
       "当前订阅：Pro · 到期 2026-12-22 · 本期剩余 12,000 积分",
@@ -457,12 +464,23 @@ describe("ChatHeader 顶栏精简（无全宽版本通栏、无未分类推荐�
   });
 });
 
-describe("OCV5-831 ChatHeader 顶栏遮挡层与手机模型名去括号", () => {
-  it("顶栏具备高不透明度磨砂遮挡与 1px 发丝底线（OCV5-967 去除冗余外阴影）", () => {
-    const { container } = renderHeader();
+describe("OCV5-831 / OCV5-998 ChatHeader 顶栏暖纸视觉统一与手机模型名去括号", () => {
+  it("顶栏具备暖纸毛砂遮挡、克制发丝底线与克制智能体头像（OCV5-998）", () => {
+    const { container } = renderHeader({
+      projectBreadcrumb: { chatName: "前端重构" },
+      onOpenProjectScope: vi.fn(),
+    });
     const header = container.querySelector("header");
-    expect(header).toHaveClass("bg-bg/95", "backdrop-blur-md", "border-b", "border-border/80");
+    expect(header).toHaveClass("bg-bg/92", "backdrop-blur-md", "border-b", "border-border/50");
     expect(header).not.toHaveClass("shadow-xs");
+
+    const agentChip = screen.getByTestId("chat-agent-chip");
+    const avatar = agentChip.querySelector("[data-avatar-tone]");
+    expect(avatar).toHaveAttribute("data-avatar-tone", "subtle");
+    expect(avatar?.className).not.toContain("from-emerald-500");
+
+    const projectBtn = screen.getByTestId("chat-project-breadcrumb");
+    expect(projectBtn).toHaveClass("h-7", "rounded-md", "border-border/60", "bg-surface/75");
   });
 
   it("compactMobileModelLabel 去除末尾括号平台后缀并保留核心名，纯括号文案兜底返回原串", () => {

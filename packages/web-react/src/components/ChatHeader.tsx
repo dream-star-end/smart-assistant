@@ -272,11 +272,11 @@ export const ChatHeader = memo(function ChatHeader({
       sessionUnreadCount={sessionUnreadCount}
       updateAvailable={updateAvailable}
       onReloadForUpdate={onReloadForUpdate}
-      className="relative z-[var(--z-header)] border-x-0 border-t-0 border-b border-border/80 bg-bg/95 backdrop-blur-md"
-      contentClassName="min-h-12 flex-nowrap items-center gap-1 px-2 py-1 sm:min-h-[52px] sm:gap-2 sm:px-5 sm:py-1.5"
+      className="relative z-[var(--z-header)] border-x-0 border-t-0 border-b border-border/50 bg-bg/92 backdrop-blur-md"
+      contentClassName="h-12 min-h-12 flex-nowrap items-center gap-1 px-2 py-1 sm:h-[52px] sm:min-h-[52px] sm:gap-1.5 sm:px-5 sm:py-1.5"
     >
-      {/* 智能体与协作态核心区（OCV5-872）：模型选择迁至输入坞底栏后，智能体常驻顶栏原模型位置；
-          手机 <640px 居中紧凑胶囊（对称留白），桌面 sm+ 左对齐。 */}
+      {/* 智能体与协作态核心区（OCV5-872 / OCV5-998）：模型选择迁至输入坞底栏后，智能体常驻顶栏原模型位置；
+          手机 <640px 居中紧凑胶囊（对称留白），桌面 sm+ 左对齐并与会话标题/项目标签形成自然编辑风面包屑。 */}
       <div
         className="flex min-w-0 flex-1 items-center justify-center gap-0.5 sm:flex-initial sm:justify-start sm:gap-1.5"
         data-testid="chat-agent-row"
@@ -288,9 +288,14 @@ export const ChatHeader = memo(function ChatHeader({
           onClick={onAgentClick}
           aria-label={`切换智能体，当前${agent.name}`}
           title={`当前智能体：${agent.name}（点击切换）`}
-          className="oc-btn-tactile flex min-h-11 min-w-0 max-w-full items-center gap-1 rounded-full border border-border/70 bg-surface/90 px-2 py-1 text-section font-medium text-fg outline-none hover:border-border-strong hover:bg-surface focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg min-[430px]:gap-1.5 min-[430px]:px-2.5 sm:min-h-9 sm:rounded-lg sm:border-transparent sm:bg-transparent sm:px-2 sm:py-1 sm:hover:border-transparent sm:hover:bg-hover/75 [@media(hover:none)]:min-h-11"
+          className="oc-btn-tactile flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-full border border-border/60 bg-surface/85 px-2.5 py-1 text-section font-medium text-fg outline-none hover:border-border-strong hover:bg-surface focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg sm:h-8 sm:min-h-0 sm:rounded-lg sm:border-transparent sm:bg-transparent sm:px-2 sm:py-0 sm:hover:border-transparent sm:hover:bg-hover/75 [@media(hover:none)]:min-h-11"
         >
-          <AgentAvatar agent={agent} className="size-5 shrink-0 rounded-full sm:size-[22px]" iconSize={12} />
+          <AgentAvatar
+            agent={agent}
+            tone="subtle"
+            className="size-5 shrink-0 rounded-md"
+            iconSize={12}
+          />
           <span className="min-w-0 max-w-[8.75rem] truncate font-medium min-[430px]:max-w-[10.5rem] sm:max-w-[14rem]">
             {agent.name}
           </span>
@@ -397,34 +402,42 @@ export const ChatHeader = memo(function ChatHeader({
           )}
       </div>
 
-      {/* 次级上下文区（桌面宽屏）：会话标题、项目归属。 */}
+      {/* 次级上下文区（桌面宽屏）：会话标题、项目归属，细斜杠收口消除尴尬空白。 */}
       {showSessionTitle && (
         <span
           data-testid="chat-session-title"
           title={trimmedSessionTitle}
-          className="hidden min-w-0 max-w-[12rem] shrink items-center gap-1.5 text-meta font-medium text-muted @[880px]:inline-flex"
+          className="hidden h-8 min-w-0 max-w-[14rem] shrink items-center gap-1.5 text-body font-normal text-muted @[880px]:inline-flex"
         >
-          <span aria-hidden className="text-border-strong">/</span>
+          <span aria-hidden className="select-none text-border-strong">/</span>
           <span className="truncate">{trimmedSessionTitle}</span>
         </span>
       )}
 
       {projectBreadcrumb?.chatName ? (
-        <button
-          type="button"
-          data-testid="chat-project-breadcrumb"
-          data-product-control="project-breadcrumb"
-          onClick={onOpenProjectScope}
-          aria-label={`所在项目：${projectBreadcrumb.chatName}，点击打开项目`}
-          className="oc-btn-tactile hidden min-w-0 max-w-[11rem] shrink items-center gap-1.5 rounded-full border border-transparent px-2.5 py-1 text-caption font-medium text-faint outline-none hover:border-border hover:bg-surface/80 hover:text-fg focus-visible:ring-2 focus-visible:ring-ring @[720px]:inline-flex"
-          title={`所在项目：${projectBreadcrumb.chatName}`}
-        >
-          <FolderOpen size={13} strokeWidth={1.65} aria-hidden className="shrink-0" />
-          <span className="truncate">{projectBreadcrumb.chatName}</span>
-        </button>
+        <>
+          <span
+            aria-hidden
+            className="hidden select-none text-caption text-border-strong @[720px]:inline"
+          >
+            /
+          </span>
+          <button
+            type="button"
+            data-testid="chat-project-breadcrumb"
+            data-product-control="project-breadcrumb"
+            onClick={onOpenProjectScope}
+            aria-label={`所在项目：${projectBreadcrumb.chatName}，点击打开项目`}
+            className="oc-btn-tactile hidden h-7 min-w-0 max-w-[11rem] shrink items-center gap-1.5 rounded-md border border-border/60 bg-surface/75 px-2 text-caption font-medium text-muted outline-none hover:border-border hover:bg-hover/70 hover:text-fg focus-visible:ring-2 focus-visible:ring-ring @[720px]:inline-flex"
+            title={`所在项目：${projectBreadcrumb.chatName}`}
+          >
+            <FolderOpen size={13} strokeWidth={1.65} aria-hidden className="shrink-0 text-faint" />
+            <span className="truncate">{projectBreadcrumb.chatName}</span>
+          </button>
+        </>
       ) : null}
 
-      {/* 右侧当前会话操作区：桌面 [订阅] + [快问] + [◫ 工作台] + [···]；移动 [订阅] + [◫ 工作台(对话态)] + [···]（零红点）。 */}
+      {/* 右侧当前会话操作区：桌面 [订阅] | [快问] [◫ 工作台] [···]；移动 [订阅] [◫ 工作台(对话态)] [···]（零红点）。 */}
       <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">
         {onOpenSubscription && (
           <button
@@ -436,17 +449,29 @@ export const ChatHeader = memo(function ChatHeader({
             aria-label={subscriptionMeta.detailLabel}
             title={subscriptionMeta.detailLabel}
             className={cn(
-              "oc-btn-tactile inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full border text-caption font-medium leading-none outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg sm:h-8 sm:min-h-0 sm:w-auto sm:min-w-0 sm:gap-1.5 sm:px-3 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11",
+              "oc-btn-tactile inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full border text-caption font-medium leading-none outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg sm:h-8 sm:min-h-0 sm:w-auto sm:min-w-0 sm:gap-1.5 sm:rounded-lg sm:px-2.5 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11",
               subscriptionMeta.paid
-                ? "border-warning/25 bg-warning-soft/75 text-warning hover:border-warning/45 hover:bg-warning-soft"
-                : "border-border/70 bg-surface/80 text-muted hover:border-border hover:bg-hover hover:text-fg",
+                ? "border-border/70 bg-surface text-fg hover:border-border-strong hover:bg-hover"
+                : "border-border/70 bg-surface/80 text-muted hover:border-border-strong hover:bg-hover hover:text-fg",
             )}
           >
-            <Crown size={14} strokeWidth={1.65} aria-hidden className="shrink-0" />
+            <Crown
+              size={14}
+              strokeWidth={1.65}
+              aria-hidden
+              className={cn("shrink-0", subscriptionMeta.paid ? "text-muted" : "text-faint")}
+            />
             <span className="hidden max-w-[5.5rem] truncate sm:inline">
               {subscriptionMeta.chipText}
             </span>
           </button>
+        )}
+        {onOpenSubscription && (hasWorkspaceToggles || hasDesktopOverflowItems) && (
+          <span
+            aria-hidden
+            data-testid="header-actions-divider"
+            className="mx-0.5 hidden h-4 w-px shrink-0 bg-border/60 sm:block"
+          />
         )}
         {hasWorkspaceToggles && (
           <div className="flex items-center gap-0.5 sm:gap-1" data-testid="header-workspace-toggles">
@@ -460,10 +485,10 @@ export const ChatHeader = memo(function ChatHeader({
                 title={`${quickAskOpen ? "收起" : "打开"}快问小窗：并行问答不打断主线 (${altKeyLabel()}K)`}
                 shape="square"
                 className={cn(
-                  "oc-btn-tactile oc-spring-press oc-icon-nudge hidden rounded-lg sm:flex",
+                  "oc-btn-tactile oc-spring-press oc-icon-nudge hidden size-8 rounded-lg [@media(hover:none)]:size-11 sm:flex",
                   quickAskOpen
                     ? "oc-badge-craft bg-accent-soft text-accent"
-                    : "text-muted hover:text-fg",
+                    : "text-muted hover:bg-hover hover:text-fg",
                 )}
               >
                 {quickAskSending && !quickAskOpen ? (
@@ -483,8 +508,10 @@ export const ChatHeader = memo(function ChatHeader({
                 title={`${paneOpen ? "收起" : "打开"}工作台（产出、浏览器、计划） (${modKeyLabel()}\\)`}
                 shape="square"
                 className={cn(
-                  "oc-btn-tactile oc-spring-press oc-icon-nudge rounded-lg",
-                  paneOpen ? "oc-badge-craft bg-accent-soft text-accent" : "text-muted hover:text-fg",
+                  "oc-btn-tactile oc-spring-press oc-icon-nudge size-8 rounded-lg [@media(hover:none)]:size-11",
+                  paneOpen
+                    ? "oc-badge-craft bg-accent-soft text-accent"
+                    : "text-muted hover:bg-hover hover:text-fg",
                 )}
               >
                 <AtelierIcon name="workbench" size={17} />
@@ -503,9 +530,9 @@ export const ChatHeader = memo(function ChatHeader({
                 aria-label="更多操作"
                 title="更多操作"
                 shape="square"
-                className="oc-btn-tactile oc-spring-press rounded-lg text-faint hover:text-fg"
+                className="oc-btn-tactile oc-spring-press size-8 rounded-lg text-muted hover:bg-hover hover:text-fg [@media(hover:none)]:size-11"
               >
-                <MoreHorizontal size={18} strokeWidth={1.65} />
+                <MoreHorizontal size={17} strokeWidth={1.65} />
               </IconButton>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-[13.5rem] rounded-xl">

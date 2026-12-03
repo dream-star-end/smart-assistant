@@ -8,7 +8,6 @@ import {
   Command,
   FolderOpen,
   ListChecks,
-  Monitor,
   PanelLeftClose,
   Plus,
   Puzzle,
@@ -139,58 +138,60 @@ const NAV_ITEM_ACTIVE = "bg-sidebar-active font-medium text-fg shadow-sidebar-ac
 const NAV_ITEM_IDLE = "text-muted hover:bg-hover/75 hover:text-fg";
 
 export const SIDEBAR_NAV_SECTIONS_STORAGE_KEY = "oc_v5_sidebar_nav_sections_v1";
+export const SIDEBAR_MOBILE_NAV_SECTIONS_STORAGE_KEY = "oc_v5_sidebar_nav_sections_mobile_v1";
 
 type SidebarNavSectionsCollapsed = {
   workspace: boolean;
   explore: boolean;
 };
 
-function readNavSectionsCollapsed(): SidebarNavSectionsCollapsed {
+function navSectionsStorageKey(isMobile: boolean): string {
+  return isMobile ? SIDEBAR_MOBILE_NAV_SECTIONS_STORAGE_KEY : SIDEBAR_NAV_SECTIONS_STORAGE_KEY;
+}
+
+function defaultNavSectionsCollapsed(isMobile: boolean): SidebarNavSectionsCollapsed {
+  return isMobile ? { workspace: true, explore: true } : { workspace: false, explore: false };
+}
+
+function readNavSectionsCollapsed(isMobile: boolean): SidebarNavSectionsCollapsed {
+  const fallback = defaultNavSectionsCollapsed(isMobile);
   try {
-    const raw = localStorage.getItem(SIDEBAR_NAV_SECTIONS_STORAGE_KEY);
-    if (!raw) return { workspace: false, explore: false };
+    const raw = localStorage.getItem(navSectionsStorageKey(isMobile));
+    if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<SidebarNavSectionsCollapsed>;
     return {
-      workspace: parsed.workspace === true,
-      explore: parsed.explore === true,
+      workspace: typeof parsed.workspace === "boolean" ? parsed.workspace : fallback.workspace,
+      explore: typeof parsed.explore === "boolean" ? parsed.explore : fallback.explore,
     };
   } catch {
-    return { workspace: false, explore: false };
+    return fallback;
   }
 }
 
-function writeNavSectionsCollapsed(next: SidebarNavSectionsCollapsed): void {
+function writeNavSectionsCollapsed(isMobile: boolean, next: SidebarNavSectionsCollapsed): void {
   try {
-    localStorage.setItem(SIDEBAR_NAV_SECTIONS_STORAGE_KEY, JSON.stringify(next));
+    localStorage.setItem(navSectionsStorageKey(isMobile), JSON.stringify(next));
   } catch {
     /* private mode / quota */
   }
 }
 
-type SidebarComputerStatusInfo = {
-  state: "running" | "starting" | "error" | "sleeping";
-  tone: "done" | "attention" | "failed" | "idle";
-  title: string;
-};
+const BELOW_MD_QUERY = "(max-width: 767.98px)";
 
-function resolveSidebarComputerStatus(status: string | null | undefined): SidebarComputerStatusInfo {
-  const normalized = (status ?? "").trim().toLowerCase();
-  if (
-    normalized === "running" ||
-    normalized === "ready" ||
-    normalized === "online" ||
-    normalized === "active" ||
-    normalized === "healthy"
-  ) {
-    return { state: "running", tone: "done", title: "云端电脑：运行中" };
-  }
-  if (normalized === "provisioning" || normalized === "starting") {
-    return { state: "starting", tone: "attention", title: "云端电脑：启动中" };
-  }
-  if (normalized === "error" || normalized === "failed") {
-    return { state: "error", tone: "failed", title: "云端电脑：状态异常" };
-  }
-  return { state: "sleeping", tone: "idle", title: "云端电脑：休眠中" };
+function useBelowMdViewport(): boolean {
+  return useSyncExternalStore(
+    (onChange) => {
+      if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
+      const mq = window.matchMedia(BELOW_MD_QUERY);
+      mq.addEventListener("change", onChange);
+      return () => mq.removeEventListener("change", onChange);
+    },
+    () =>
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia(BELOW_MD_QUERY).matches,
+    () => false,
+  );
 }
 
 function readArchivedExpanded(userId: string | undefined): boolean {
@@ -270,12 +271,13 @@ export type SidebarProps = {
   onOpenFeedback?: () => void;
   onOpenManage?: (tab?: ManageTab) => void;
   onOpenSkills?: () => void;
+  isPluginsSkillsActive?: boolean;
   onOpenAutomation?: () => void;
+  isAutomationsActive?: boolean;
   onOpenLibrary?: () => void;
   isLibraryActive?: boolean;
-  onOpenComputer?: () => void;
-  isComputerActive?: boolean;
-  containerStatus?: string | null;
+  /** 移动端抽屉实例标识：显式启用移动端默认折叠分组与独立持久化键。 */
+  mobile?: boolean;
   onOpenMarketplace?: () => void;
   onOpenTutorial?: () => void;
   /** @deprecated OCV5-843 已并入账号菜单「帮助与案例」，保留可选以向后兼容。 */
@@ -380,12 +382,12 @@ export const Sidebar = memo(function Sidebar({
   onOpenFeedback,
   onOpenManage,
   onOpenSkills,
+  isPluginsSkillsActive,
   onOpenAutomation,
+  isAutomationsActive,
   onOpenLibrary,
   isLibraryActive,
-  onOpenComputer,
-  isComputerActive,
-  containerStatus,
+  mobile = false,
   onOpenMarketplace,
   onOpenTutorial,
   onOpenOrg,
@@ -439,13 +441,18 @@ export const Sidebar = memo(function Sidebar({
   const [searchHits, setSearchHits] = useState<SessionSearchHit[]>([]);
   const [searchRemote, setSearchRemote] = useState<"idle" | "loading" | "empty" | "error">("idle");
   const [accountMenuOpened, setAccountMenuOpened] = useState(false);
+  const belowMd = useBelowMdViewport();
+  const isMobileNav = Boolean(mobile) || belowMd;
   const [navSectionsCollapsed, setNavSectionsCollapsed] = useState<SidebarNavSectionsCollapsed>(
-    () => readNavSectionsCollapsed(),
+    () => readNavSectionsCollapsed(isMobileNav),
   );
+  useEffect(() => {
+    setNavSectionsCollapsed(readNavSectionsCollapsed(isMobileNav));
+  }, [isMobileNav]);
   const toggleNavSection = (key: keyof SidebarNavSectionsCollapsed) => {
     setNavSectionsCollapsed((prev) => {
       const next = { ...prev, [key]: !prev[key] };
-      writeNavSectionsCollapsed(next);
+      writeNavSectionsCollapsed(isMobileNav, next);
       return next;
     });
   };
@@ -1154,7 +1161,7 @@ export const Sidebar = memo(function Sidebar({
         />
       )}
       <div
-        className="flex shrink-0 flex-col border-b border-border/60 px-2.5 pb-2.5 sidebar-head-safe-t"
+        className="no-scrollbar flex max-h-[55%] shrink-0 flex-col overflow-y-auto overscroll-contain border-b border-border/60 px-2.5 pb-2.5 sidebar-head-safe-t"
         data-product-entry-scope="sidebar-primary"
       >
         <div className="mb-2.5 flex h-9 items-center justify-between pl-1.5 pr-0.5">
@@ -1355,10 +1362,9 @@ export const Sidebar = memo(function Sidebar({
         {(() => {
           const openSkills = onOpenSkills ?? (onOpenManage ? () => onOpenManage("skills") : undefined);
           const openAutomation = onOpenAutomation ?? (onOpenManage ? () => onOpenManage("cron") : undefined);
-          const hasWorkspaceGroup = Boolean(openSkills || openAutomation || onOpenComputer);
+          const hasWorkspaceGroup = Boolean(openSkills || openAutomation);
           const hasExploreGroup = Boolean(onOpenSites || onOpenBoard || onOpenMarketplace);
           if (!hasWorkspaceGroup && !hasExploreGroup) return null;
-          const computerState = resolveSidebarComputerStatus(containerStatus);
           return (
             <div className="mt-2.5 flex flex-col gap-2">
               {hasWorkspaceGroup && (
@@ -1387,15 +1393,19 @@ export const Sidebar = memo(function Sidebar({
                           type="button"
                           data-product-feature={PRODUCT_CAPABILITIES.skills.id}
                           data-testid="manage-nav"
-                          title="插件与技能 · 记忆 · 定时 · 管理中心"
+                          title="插件与技能"
                           onClick={openSkills}
-                          className={cn(NAV_ITEM_BASE, NAV_ITEM_IDLE)}
+                          aria-current={isPluginsSkillsActive ? "true" : undefined}
+                          className={cn(NAV_ITEM_BASE, isPluginsSkillsActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
                         >
                           <Puzzle
                             size={16}
                             strokeWidth={1.65}
                             aria-hidden
-                            className="shrink-0 text-faint transition-colors group-hover:text-fg"
+                            className={cn(
+                              "shrink-0 transition-colors",
+                              isPluginsSkillsActive ? "text-fg" : "text-faint group-hover:text-fg",
+                            )}
                           />
                           <span className="truncate">插件与技能</span>
                         </button>
@@ -1407,44 +1417,19 @@ export const Sidebar = memo(function Sidebar({
                           data-testid="automation-nav"
                           title="自动化与定时任务"
                           onClick={openAutomation}
-                          className={cn(NAV_ITEM_BASE, NAV_ITEM_IDLE)}
+                          aria-current={isAutomationsActive ? "true" : undefined}
+                          className={cn(NAV_ITEM_BASE, isAutomationsActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
                         >
                           <Clock
                             size={16}
                             strokeWidth={1.65}
                             aria-hidden
-                            className="shrink-0 text-faint transition-colors group-hover:text-fg"
-                          />
-                          <span className="truncate">自动化</span>
-                        </button>
-                      )}
-                      {onOpenComputer && (
-                        <button
-                          type="button"
-                          data-product-control
-                          data-testid="computer-nav"
-                          data-container-status={computerState.state}
-                          title={computerState.title}
-                          onClick={onOpenComputer}
-                          aria-current={isComputerActive ? "true" : undefined}
-                          className={cn(NAV_ITEM_BASE, isComputerActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
-                        >
-                          <Monitor
-                            size={16}
-                            strokeWidth={1.65}
-                            aria-hidden
                             className={cn(
                               "shrink-0 transition-colors",
-                              isComputerActive ? "text-fg" : "text-faint group-hover:text-fg",
+                              isAutomationsActive ? "text-fg" : "text-faint group-hover:text-fg",
                             )}
                           />
-                          <span className="min-w-0 flex-1 truncate">云端电脑</span>
-                          <StatusPill
-                            tone={computerState.tone}
-                            decorative
-                            size="sm"
-                            data-testid="computer-status-dot"
-                          />
+                          <span className="truncate">自动化</span>
                         </button>
                       )}
                     </div>

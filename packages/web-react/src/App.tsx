@@ -6,7 +6,7 @@ import {
   AgentGate,
   AppDialogs,
   AuthGate,
-  ComputerStatusView,
+  AutomationsWorkspaceView,
   ContainerWebPreview,
   DesktopEnrollPage,
   ErrorBanner,
@@ -17,6 +17,7 @@ import {
   Landing,
   LibraryWorkspaceView,
   PinnedHudStack,
+  PluginsSkillsWorkspaceView,
   ProjectHome,
   QuickAskWindow,
   RepoStatusBanner,
@@ -69,7 +70,6 @@ import {
   buildModelSwitchOptions,
   isDraftPreparationEnabled,
   resolveEffortState,
-  resolveSidebarContainerStatus,
   resolveVisibleCatalog,
   useActiveSessionAgentSync,
   useAppDerivedChatState,
@@ -148,7 +148,7 @@ import { clearSessionSwarmMode } from "./lib/sessionSwarmMode";
 import { TASKBOARD_ENABLED } from "./lib/taskboardFeature";
 import { clearTeamModeForSession } from "./lib/teamMode";
 import { useSiteReferralAndSsoAuth } from "./hooks/useSiteReferralAndSsoAuth";
-import type { AgentStatus, ChatProject, Message, ToolCard } from "./lib/types";
+import type { ChatProject, Message, ToolCard } from "./lib/types";
 
 export { prefetchLazyCentersOnIdle } from "./appLazyViews";
 
@@ -192,7 +192,8 @@ const ROUTER_VIEWS: AppRouterViews = {
   TaskboardView,
   SitesWorkspaceView,
   LibraryWorkspaceView,
-  ComputerStatusView,
+  PluginsSkillsWorkspaceView,
+  AutomationsWorkspaceView,
   ProjectHome,
   InspectorPanel,
   InspectorPanelContent,
@@ -206,12 +207,13 @@ export function App() {
     urlRoute, demo, resetToken, desktopEnroll, studio, routingEnabled,
     pendingRouteSession, setPendingRouteSession, boardOpen, setBoardOpen, setBoardOpenState,
     sitesOpen, setSitesOpenState, activeSiteSlug, setActiveSiteSlug, openSites,
-    libraryOpen, setLibraryOpenState, openLibrary, computerOpen, setComputerOpenState, openComputer,
+    libraryOpen, setLibraryOpenState, openLibrary,
+    pluginsSkillsOpen, setPluginsSkillsOpenState, pluginsSkillsTab, openPluginsSkills,
+    automationsOpen, setAutomationsOpenState, openAutomations,
     projectHome, setProjectHome, pendingRouteProject, setPendingRouteProject, boardView, setBoardView,
     boardTicketId, setBoardTicketId, boardTicketType, setBoardTicketType, view, setView, authMode, setAuthMode,
   } = useAppWorkspaceState();
   const { theme, setTheme, cycle, syncThemeFromServer } = useTheme();
-  const [liveAgentStatus, setLiveAgentStatus] = useState<AgentStatus | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [busy, setBusy] = useState(false);
   const [streamText, setStreamText] = useState("");
@@ -252,7 +254,6 @@ export function App() {
     resetToken,
     initialUser: demo ? { id: "demo", displayName: "rqmn", roles: ["user"] } : null,
     onClearAuth: () => {
-      setLiveAgentStatus(null);
       siteAuth.resetRegistrationFlag();
       catalog.clearModelCatalog();
       teardownComposerDrafts(user?.id);
@@ -267,10 +268,9 @@ export function App() {
     },
     onLogout: () => void sockRef.current?.wipePersistence(),
     onSessionExpired: () => { setAuthMode("login"); setView("app"); },
-    onAccountSwitchPending: () => { setLiveAgentStatus(null); catalog.clearModelCatalog(); overlays.resetForAccountSwitch(clearLiveMediaJobs); },
+    onAccountSwitchPending: () => { catalog.clearModelCatalog(); overlays.resetForAccountSwitch(clearLiveMediaJobs); },
     onBootAuthed: () => { imageByteCache.clear(); if (!siteAuth.handleBootAuthed()) setView("app"); },
     onLoginSuccess: () => {
-      setLiveAgentStatus(null);
       catalog.clearModelCatalog();
       imageByteCache.clear();
       sessionsResetRef.current();
@@ -365,9 +365,10 @@ export function App() {
     setSitesOpenState(false);
     setActiveSiteSlug(null);
     setLibraryOpenState(false);
-    setComputerOpenState(false);
+    setPluginsSkillsOpenState(false);
+    setAutomationsOpenState(false);
     setProjectHome({ projectId, tab: "overview" });
-  }, [setPendingRouteProject, setBoardOpenState, setSitesOpenState, setActiveSiteSlug, setLibraryOpenState, setComputerOpenState, setProjectHome]);
+  }, [setPendingRouteProject, setBoardOpenState, setSitesOpenState, setActiveSiteSlug, setLibraryOpenState, setPluginsSkillsOpenState, setAutomationsOpenState, setProjectHome]);
 
   const chatProjects = useChatProjects({
     demo, auth, authSession: authRef.current, userId: user?.id, promptText, confirmDialog,
@@ -408,7 +409,7 @@ export function App() {
     if (projectHome && projectsLoaded && !homeProject) setProjectHome(null);
   }, [projectHome, projectsLoaded, homeProject, setProjectHome]);
 
-  const chatViewActiveId = !boardOpen && !sitesOpen && !libraryOpen && !computerOpen && !projectHome ? activeId : undefined;
+  const chatViewActiveId = !boardOpen && !sitesOpen && !libraryOpen && !pluginsSkillsOpen && !automationsOpen && !projectHome ? activeId : undefined;
   const palette = usePaletteRecentsAndSearch({
     demo, auth, authRef, userId: user?.id, homeProjectId: homeProject?.id ?? null,
     chatViewActiveId, searchSessionMessages: sessionList.searchSessionMessages,
@@ -446,7 +447,7 @@ export function App() {
       sessionEffort !== undefined ? sessionEffort : catalog.preferenceEffort),
     enabled: isDraftPreparationEnabled({
       demo, laneReady, view, serverListSettled: sessionList.serverListSettled, activeId, draftProjectId,
-      projectHome, boardOpen, sitesOpen, libraryOpen, computerOpen, collabMode: modelCollab.collabMode, modelId: catalog.modelId,
+      projectHome, boardOpen, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, collabMode: modelCollab.collabMode, modelId: catalog.modelId,
       serviceTier, models,
     }),
   });
@@ -455,7 +456,7 @@ export function App() {
 
   const composerSend = useComposerSend({
     activeId, authorizeSwitch, agent, applyCollabDoc: modelCollab.applyCollabDoc, auth, authRef,
-    boardOpen: boardOpen || sitesOpen || libraryOpen || computerOpen, collabAsDefault: modelCollab.collabAsDefault,
+    boardOpen: boardOpen || sitesOpen || libraryOpen || pluginsSkillsOpen || automationsOpen, collabAsDefault: modelCollab.collabAsDefault,
     collabEpochRef: modelCollab.collabEpochRef, collabUi: modelCollab.collabUi,
     promoteDraftCollab: modelCollab.promoteDraftCollab, contextTier, demo, draftProjectId,
     draftProjectRef, draftSessionId, modelId: catalog.modelId, models, newSessionInProject,
@@ -544,7 +545,7 @@ export function App() {
   const sending = demo ? busy : wsSending;
   pane.activeIdRef.current = activeId ?? null;
   const paneSync = useDetailPaneSync({
-    activeId, boardOpen, sitesOpen, libraryOpen, computerOpen, projectHome, demo, auth, agentId: agent.id,
+    activeId, boardOpen, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, projectHome, demo, auth, agentId: agent.id,
     wsMessageCount: wsMessages.length, viewportClass, isWideViewport, paneOpen: pane.paneOpen,
     paneSheetOpen: pane.paneSheetOpen, paneRequest: pane.paneRequest, setPaneRequest: pane.setPaneRequest,
     setPaneActive: pane.setPaneActive, setPaneSheetOpen: pane.setPaneSheetOpen, setPaneOpen: pane.setPaneOpen,
@@ -698,7 +699,9 @@ export function App() {
     serverListSettled: sessionList.serverListSettled, pendingRouteSession, setPendingRouteSession,
     selectSession, onPopToRoot: () => { setActiveId(undefined); setMessages([]); setChatError(null); },
     overlays, boardOpen, setBoardOpenState, sitesOpen, setSitesOpenState, activeSiteSlug,
-    setActiveSiteSlug, openSites, libraryOpen, setLibraryOpenState, computerOpen, setComputerOpenState,
+    setActiveSiteSlug, openSites, libraryOpen, setLibraryOpenState,
+    pluginsSkillsOpen, setPluginsSkillsOpenState, pluginsSkillsTab, openPluginsSkills,
+    automationsOpen, setAutomationsOpenState,
     projectHome, setProjectHome, pendingRouteProject,
     setPendingRouteProject, boardView, setBoardView, boardTicketId, setBoardTicketId,
     boardTicketType, setBoardTicketType, projects, projectsLoaded,
@@ -729,15 +732,8 @@ export function App() {
   });
   if (preWorkspace) return preWorkspace;
 
-  const containerStatus = resolveSidebarContainerStatus({
-    demo,
-    gatePhase: gate.phase,
-    liveAgentStatus,
-    chatProvisioning: chat.provisioning,
-  });
-
   const sidebarProps = buildAppSidebarProps({
-    demo, user, sessions, activeId, homeProject, sitesOpen, boardOpen, libraryOpen, computerOpen, containerStatus, projects,
+    demo, user, sessions, activeId, homeProject, sitesOpen, boardOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, projects,
     collapsedProjectIds: chatProjects.collapsedIds, models, theme, setTheme, cycle, chat,
     inboxUnreadCount: inbox.unreadCount, mediaTasksAvailable: featureProbes.mediaTasksAvailable,
     studioAvailable: featureProbes.studioAvailable, chatGptProxyEnabled: featureProbes.chatGptProxyEnabled,
@@ -745,7 +741,7 @@ export function App() {
     onMarkRead: unreadSessions.markRead, sidebarWidth, hasMoreSessions: sessionList.hasMoreSessions,
     loadingMoreSessions: sessionList.loadingMoreSessions, loadMoreError: sessionList.loadMoreError,
     loadingArchived: sessionList.loadingArchived, setMobileNavOpen: overlays.setMobileNavOpen,
-    openProject, setDraftProject, setBoardOpen, setBoardTicketId, setBoardView, openSites, openLibrary, openComputer,
+    openProject, setDraftProject, setBoardOpen, setBoardTicketId, setBoardView, openSites, openLibrary, openPluginsSkills, openAutomations,
     selectSession, handleNew, newSessionInProject, setPickerOpen: overlays.setPickerOpen,
     openSettings: navActions.openSettings, setInboxOpen: overlays.setInboxOpen, logout,
     openManage: navActions.openManage, openMarketplace: navActions.openMarketplace,
@@ -841,7 +837,7 @@ export function App() {
         </div>
       )}
       <Sheet open={overlays.mobileNavOpen && !isMdViewport} onOpenChange={overlays.setMobileNavOpen} side="left" srTitle="会话导航" className="w-[268px] max-w-[82vw] md:hidden" overlayClassName="md:hidden">
-        <Sidebar {...sidebarProps} onCollapse={() => overlays.setMobileNavOpen(false)} collapseLabel="关闭导航" width={undefined} onResizeStart={undefined} resizing={false} />
+        <Sidebar {...sidebarProps} mobile onCollapse={() => overlays.setMobileNavOpen(false)} collapseLabel="关闭导航" width={undefined} onResizeStart={undefined} resizing={false} />
       </Sheet>
       <main className="@container flex min-h-0 min-w-0 flex-1 flex-col">
         <AppWorkspaceMainBranch
@@ -850,8 +846,22 @@ export function App() {
           setBoardView={setBoardView} setBoardTicketId={setBoardTicketId} setBoardTicketType={setBoardTicketType}
           setBoardOpen={setBoardOpen} sitesOpen={sitesOpen} activeSiteSlug={activeSiteSlug}
           setActiveSiteSlug={setActiveSiteSlug} openSites={openSites} openLibrary={openLibrary}
-          onAgentStatusChange={setLiveAgentStatus} libraryOpen={libraryOpen}
-          computerOpen={computerOpen} homeProject={homeProject} projectHome={projectHome}
+          libraryOpen={libraryOpen} pluginsSkillsOpen={pluginsSkillsOpen} pluginsSkillsTab={pluginsSkillsTab}
+          automationsOpen={automationsOpen}
+          autoAuthorizePluginSlug={overlays.manageAutoAuthorizePluginSlug}
+          onAutoAuthorizeConsumed={() => overlays.setManageAutoAuthorizePluginSlug(null)}
+          onOpenMarketplace={(kind) => navActions.openMarketplace("browse", kind)}
+          onOpenHelp={(featureId) => navActions.openTutorial(featureId)}
+          onRequireLogin={() => {
+            setBoardOpen(false);
+            if (demo) {
+              window.location.href = "/";
+              return;
+            }
+            setAuthMode("login");
+            setView("app");
+          }}
+          homeProject={homeProject} projectHome={projectHome}
           setProjectHome={setProjectHome} sessions={sessions} projects={projects}
           collapsed={overlays.collapsed} setCollapsed={overlays.setCollapsed}
           setMobileNavOpen={overlays.setMobileNavOpen} unreadCount={unreadSessions.unreadIds.size}
@@ -888,7 +898,7 @@ export function App() {
           prepareProjectBoard, projects, refreshMe: refreshMeWithSub, refreshMyAgents, repo,
           selectSession, sending, sessions, setAgent, setAuthMode, setBoardOpen, setBoardOpenState,
           setChatError, setDraftProject, setMyAgents, setPendingRouteProject, setProjectHome,
-          setTheme, setView, sitesOpen, libraryOpen, computerOpen, theme, toast, user, wsMessages, liveTerminal,
+          setTheme, setView, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, theme, toast, user, wsMessages, liveTerminal,
           sessionNeedsYou, unreadIds: unreadSessions.unreadIds, swarmSessionIds,
           onMarkRead: unreadSessions.markRead, contextHealthOpen,
           onContextHealthOpenChange: setContextHealthOpen, overlays, projectOverlays, modelCollab,

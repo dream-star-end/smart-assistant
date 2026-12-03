@@ -7,7 +7,7 @@ import type { SettingsDestinationSection } from "../lib/productCapabilities";
 import type { SessionNeedsYouKind } from "../lib/sessionStatus";
 import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
 import type { ChatProject, PublicModel, Session, User } from "../lib/types";
-import { type BoardViewParam, preferredBoardView } from "./useAppRoute";
+import { type BoardViewParam, type PluginsSkillsRouteTab, preferredBoardView } from "./useAppRoute";
 import type { UseChatSocket } from "./useChatSocket";
 import type { useLiveTerminals } from "../lib/liveTerminals";
 import type { useSessionList } from "./useSessionList";
@@ -23,8 +23,8 @@ export type AppSidebarPropsInput = {
   sitesOpen: boolean;
   boardOpen: boolean;
   libraryOpen?: boolean;
-  computerOpen?: boolean;
-  containerStatus?: string | null;
+  pluginsSkillsOpen?: boolean;
+  automationsOpen?: boolean;
   projects: ChatProject[];
   collapsedProjectIds: Set<string>;
   models: PublicModel[];
@@ -54,7 +54,8 @@ export type AppSidebarPropsInput = {
   setBoardView: React.Dispatch<React.SetStateAction<BoardViewParam>>;
   openSites: (slug?: string | null) => void;
   openLibrary?: () => void;
-  openComputer?: () => void;
+  openPluginsSkills?: (tab?: PluginsSkillsRouteTab) => void;
+  openAutomations?: () => void;
   selectSession: (id: string) => void;
   handleNew: () => void;
   newSessionInProject: (projectId: string) => void;
@@ -114,10 +115,17 @@ function buildSidebarNavCallbacks(input: AppSidebarPropsInput) {
     onOpenInbox: demo ? undefined : closeMobileThen(() => input.setInboxOpen(true)),
     onLogout: demo ? undefined : closeMobileThen(input.logout),
     onOpenManage: demo ? undefined : closeMobileThen(() => input.openManage(DEFAULT_MANAGE_TAB)),
-    onOpenSkills: demo ? undefined : closeMobileThen(() => input.openManage("skills")),
-    onOpenAutomation: demo ? undefined : closeMobileThen(() => input.openManage("cron")),
+    onOpenSkills: demo
+      ? undefined
+      : closeMobileThen(() =>
+          input.openPluginsSkills ? input.openPluginsSkills("plugins") : input.openManage("skills"),
+        ),
+    onOpenAutomation: demo
+      ? undefined
+      : closeMobileThen(() =>
+          input.openAutomations ? input.openAutomations() : input.openManage("cron"),
+        ),
     onOpenLibrary: demo || !input.openLibrary ? undefined : closeMobileThen(input.openLibrary),
-    onOpenComputer: demo || !input.openComputer ? undefined : closeMobileThen(input.openComputer),
     onOpenMarketplace: demo ? undefined : closeMobileThen(() => input.openMarketplace("browse")),
     onOpenTutorial: demo ? undefined : closeMobileThen(() => input.openTutorial()),
     onOpenMediaTasks:
@@ -177,12 +185,15 @@ function buildSidebarBoardOpener(input: AppSidebarPropsInput) {
 }
 
 export function buildAppSidebarProps(input: AppSidebarPropsInput) {
-  const { demo, homeProject, sitesOpen, libraryOpen, computerOpen, setMobileNavOpen } = input;
+  const { demo, homeProject, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, setMobileNavOpen } = input;
   const nav = buildSidebarNavCallbacks(input);
   return {
     ...nav,
     sessions: input.sessions,
-    activeId: homeProject || sitesOpen || libraryOpen || computerOpen ? undefined : input.activeId,
+    activeId:
+      homeProject || sitesOpen || libraryOpen || pluginsSkillsOpen || automationsOpen
+        ? undefined
+        : input.activeId,
     activeProjectId: homeProject ? homeProject.id : null,
     onOpenProject: (projectId: string) => {
       input.openProject(projectId);
@@ -242,8 +253,8 @@ export function buildAppSidebarProps(input: AppSidebarPropsInput) {
     boardActive: TASKBOARD_ENABLED && input.boardOpen,
     sitesActive: sitesOpen,
     isLibraryActive: Boolean(libraryOpen),
-    isComputerActive: Boolean(computerOpen),
-    containerStatus: input.containerStatus ?? null,
+    isPluginsSkillsActive: Boolean(pluginsSkillsOpen),
+    isAutomationsActive: Boolean(automationsOpen),
     unreadIds: input.unreadIds,
     swarmSessionIds: input.swarmSessionIds,
     onMarkRead: input.onMarkRead,

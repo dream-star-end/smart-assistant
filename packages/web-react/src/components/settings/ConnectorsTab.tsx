@@ -1,35 +1,130 @@
 import { loadPluginManagement } from '../../lib/pluginManagementLoader'
-import { Plug, Store } from 'lucide-react'
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
+import { ArrowUpRight, Check, Plug, Plus, SearchX, Store } from 'lucide-react'
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api'
 import { type ConnectorConnection, type ConnectorProvider, type ConnectorsResponse, type DeclarativeCatalogEntry, type DeclarativeConnection, type DeclarativeManagementConnector, type LocalPlugin, type RuntimePluginAccount, type RuntimePluginCatalogEntry, connectorCapabilityLabel, declarativeCapabilityLabel, disabledPluginsOf, enabledPluginsOf, isPublicAuthMode } from '../../lib/connectors'
 import type { AuthSession } from '../../lib/types'
-import { Alert, Button, EmptyState, ListSkeleton, PanelHeader, useConfirm, useToast } from '../ui'
+import { cn } from '../../lib/utils'
+import { Alert, Button, EmptyState, ListSkeleton, PanelHeader, StatusDot, useConfirm, useToast } from '../ui'
 import { managedPluginProvider } from '../../lib/managedPluginProviders'
 import { buildPluginDirectory, pluginAccountState, type UnifiedProvider, unifyProviders } from '../../lib/pluginDirectory'
 import { BindDialog, DeclarativeBindDialog } from './plugins/BindDialogs'
 import { ManagedBrowserSetupDialog } from './plugins/ManagedBrowserSetupDialog'
 import { LiteratureSetupDialog } from './plugins/LiteratureSetupDialog'
-import { ConnectionRow, ProviderCard } from './plugins/ProviderCard'
+import { ProviderCard } from './plugins/ProviderCard'
 import { DisabledNote, LocalPluginDetail, PluginDetailBar, PluginRow, type PluginRowModel } from './plugins/PluginList'
 import { RuntimePluginCard } from './plugins/RuntimePluginCard'
 import { type CardNotice, type UnifiedConnection, errText } from './plugins/shared'
 
+const PLUGIN_CATEGORY_HUE: Record<string, string> = {
+  'office-docs': 'var(--iui-c5)',
+  'data-analysis': 'var(--iui-c2)',
+  'coding-dev': 'var(--iui-c6)',
+  'research-academic': 'var(--iui-c1)',
+  'design-creative': 'var(--iui-c4)',
+  'finance-business': 'var(--iui-c3)',
+  'skill-pack': 'var(--iui-c2)',
+}
+
+const BUILTIN_PLUGIN_CATEGORY: Record<string, string> = {
+  github: 'coding-dev',
+  notion: 'office-docs',
+  feishu: 'office-docs',
+  webdav: 'office-docs',
+}
+
+function WorkspacePluginMark({
+  name,
+  category,
+  className,
+}: {
+  name: string
+  category?: string | null
+  className?: string
+}) {
+  const hue = category ? PLUGIN_CATEGORY_HUE[category] : undefined
+  const glyph = (Array.from(name.trim())[0] ?? '?').toUpperCase()
+  return (
+    <span
+      aria-hidden="true"
+      data-category={category ?? undefined}
+      style={hue ? ({ '--mark-hue': hue } as CSSProperties) : undefined}
+      className={cn(
+        'oc-icon-badge size-10 select-none rounded-lg text-section font-semibold tracking-tight',
+        hue &&
+          'bg-[linear-gradient(180deg,color-mix(in_srgb,var(--mark-hue)_19%,var(--surface))_0%,color-mix(in_srgb,var(--mark-hue)_9%,var(--surface))_100%)] text-[color:color-mix(in_srgb,var(--mark-hue)_76%,var(--fg))] ring-1 ring-inset ring-[color:color-mix(in_srgb,var(--mark-hue)_26%,transparent)]',
+        className,
+      )}
+    >
+      {glyph}
+    </span>
+  )
+}
+
+type WorkspacePluginCategory = '内容与社媒' | '办公与协作' | '开发与工具' | '学术与数据' | '本机能力'
+
+const PLUGIN_CATEGORY_ORDER: WorkspacePluginCategory[] = [
+  '办公与协作',
+  '内容与社媒',
+  '开发与工具',
+  '学术与数据',
+  '本机能力',
+]
+
+function resolvePluginCategory(item: {
+  key: string
+  label: string
+  description: string
+  runtime: 'api' | 'browser' | 'cli'
+  rawCategory?: string
+}): WorkspacePluginCategory | null {
+  const hay = `${item.key} ${item.label} ${item.description} ${item.rawCategory ?? ''}`.toLowerCase()
+  if (/(?:weibo|zhihu|bili|douyin|knowledge-planet|twitter|instagram|xiaohongshu|微博|知乎|抖音|知识星球|社媒|内容)/.test(hay)) {
+    return '内容与社媒'
+  }
+  if (/(?:literature|research-academic|data-analysis|finance-business|文献|论文|学术|行情|同花顺|金融|数据)/.test(hay)) {
+    return '学术与数据'
+  }
+  if (/(?:github|linear|jira|gitlab|coding-dev|mcp|仓库|代码|开发|工单)/.test(hay)) {
+    return '开发与工具'
+  }
+  if (/(?:feishu|notion|imap|mail|email|gmail|outlook|webdav|slack|calendar|office-docs|飞书|邮箱|网盘|笔记|文档|办公|日历)/.test(hay)) {
+    return '办公与协作'
+  }
+  if (item.runtime === 'cli') return '本机能力'
+  return null
+}
+
 /** Plugin settings consume one loader; adapters remain responsible for credential-specific setup. */
 export function ConnectorsTab({
   auth,
+  layout = 'panel',
   onOpenMarketplace,
   autoAuthorizePluginSlug,
   onAutoAuthorizeConsumed,
   onAskInChat,
+  externalSearch,
+  onExternalSearchChange,
+  connectedOnly = false,
+  onResetExternalFilters,
 }: {
   auth: AuthSession;
+  /** panel = 管理中心/设置中心传统列表态；workspace = Manus 2.0 全屏工作区宽画布态 */
+  layout?: 'panel' | 'workspace';
   onOpenMarketplace?: () => void;
   autoAuthorizePluginSlug?: string | null;
   onAutoAuthorizeConsumed?: () => void;
   /** 在新对话里预填一句话（本机插件详情页「可以这样用」「在对话中登录」）。 */
   onAskInChat?: (text: string) => void;
+  /** workspace 态受控搜索词（由顶栏搜索框驱动） */
+  externalSearch?: string;
+  onExternalSearchChange?: (q: string) => void;
+  /** workspace 态仅查看已连接/已就绪插件（由顶栏「已连接」按钮控制） */
+  connectedOnly?: boolean;
+  onResetExternalFilters?: () => void;
 }) {
+  const isWorkspace = layout === 'workspace'
+  const [workspaceFilterId, setWorkspaceFilterId] = useState<string>('all')
   const [data, setData] = useState<ConnectorsResponse | null>(null)
   const [declConnections, setDeclConnections] = useState<DeclarativeConnection[]>([])
   const [management, setManagement] = useState<DeclarativeManagementConnector[]>([])
@@ -769,7 +864,10 @@ export function ConnectorsTab({
   if (selected && !loading && (selectedCard || selectedLocal)) {
     const row = rowOf(selected)
     return (
-      <div className="flex flex-col px-4 pb-4 pt-3" data-testid="plugin-detail">
+      <div
+        className={cn('flex flex-col', isWorkspace ? 'mx-auto w-full max-w-3xl pb-6' : 'px-4 pb-4 pt-3')}
+        data-testid="plugin-detail"
+      >
         <PluginDetailBar
           row={row}
           busy={!preferencesKnown || toggling === selected}
@@ -783,6 +881,414 @@ export function ConnectorsTab({
         ) : (
           selectedCard && renderCard(selectedCard)
         )}
+        {dialogs}
+      </div>
+    )
+  }
+
+  if (isWorkspace) {
+    type WorkspacePluginItem = {
+      key: string
+      label: string
+      description: string
+      connected: boolean
+      canConnect: boolean
+      broken: boolean
+      row: PluginRowModel
+      category: WorkspacePluginCategory | null
+      cardMarkCategory?: string
+      card?: CatalogCard
+    }
+
+    const workspaceItems: WorkspacePluginItem[] = [
+      ...connectedCards.map((c) => {
+        const row = rowOf(c.key)
+        const dirEntry = directory.get(c.key)
+        const description =
+          dirEntry?.description ||
+          (c.kind === 'plugin' ? c.plugin.description : c.u.description) ||
+          ''
+        return {
+          key: c.key,
+          label: row.label,
+          description,
+          connected: true,
+          canConnect: false,
+          broken: c.broken > 0,
+          row,
+          category: resolvePluginCategory({
+            key: c.key,
+            label: row.label,
+            description,
+            runtime: row.runtime,
+            rawCategory: dirEntry?.category,
+          }),
+          cardMarkCategory: dirEntry?.category ?? BUILTIN_PLUGIN_CATEGORY[c.key],
+          card: c,
+        }
+      }),
+      ...localPlugins.map((p) => {
+        const row = rowOf(p.name)
+        return {
+          key: p.name,
+          label: row.label,
+          description: p.description || '',
+          connected: true,
+          canConnect: false,
+          broken: false,
+          row,
+          category: resolvePluginCategory({
+            key: p.name,
+            label: row.label,
+            description: p.description || '',
+            runtime: 'cli',
+            rawCategory: p.category,
+          }),
+          cardMarkCategory: p.category ?? BUILTIN_PLUGIN_CATEGORY[p.name],
+        }
+      }),
+      ...availableCards.map((c) => {
+        const row = rowOf(c.key)
+        const dirEntry = directory.get(c.key)
+        const description =
+          dirEntry?.description ||
+          (c.kind === 'plugin' ? c.plugin.description : c.u.description) ||
+          ''
+        const canConnect =
+          preferencesKnown &&
+          row.enabled &&
+          (c.kind === 'provider'
+            ? (c.u.slug === 'github' && Boolean(data?.providers.some((p) => p.id === 'github'))) ||
+              c.u.system === 'v1' ||
+              c.u.management.canBind
+            : c.plugin.installedCurrent && c.plugin.available)
+        return {
+          key: c.key,
+          label: row.label,
+          description,
+          connected: false,
+          canConnect,
+          broken: false,
+          row,
+          category: resolvePluginCategory({
+            key: c.key,
+            label: row.label,
+            description,
+            runtime: row.runtime,
+            rawCategory: dirEntry?.category,
+          }),
+          cardMarkCategory: dirEntry?.category ?? BUILTIN_PLUGIN_CATEGORY[c.key],
+          card: c,
+        }
+      }),
+    ]
+
+    const connectedCount = workspaceItems.filter((it) => it.connected).length
+    const availableCount = workspaceItems.filter((it) => !it.connected).length
+    const filterPills: Array<{ id: string; label: string; count: number }> = [
+      { id: 'all', label: '全部', count: workspaceItems.length },
+    ]
+    if (connectedCount > 0) filterPills.push({ id: 'status:connected', label: '已连接', count: connectedCount })
+    if (availableCount > 0) filterPills.push({ id: 'status:available', label: '可接入', count: availableCount })
+    for (const cat of PLUGIN_CATEGORY_ORDER) {
+      const cnt = workspaceItems.filter((it) => it.category === cat).length
+      if (cnt > 0) filterPills.push({ id: `cat:${cat}`, label: cat, count: cnt })
+    }
+
+    const effectiveFilter = filterPills.some((p) => p.id === workspaceFilterId)
+      ? workspaceFilterId
+      : 'all'
+    const searchNeedle = (externalSearch ?? '').trim().toLowerCase()
+    const visibleItems = workspaceItems.filter((it) => {
+      if (connectedOnly && !it.connected) return false
+      if (effectiveFilter === 'status:connected' && !it.connected) return false
+      if (effectiveFilter === 'status:available' && it.connected) return false
+      if (effectiveFilter.startsWith('cat:') && it.category !== effectiveFilter.slice(4)) return false
+      if (searchNeedle) {
+        const hay = `${it.label} ${it.key} ${it.description} ${it.row.status}`.toLowerCase()
+        if (!hay.includes(searchNeedle)) return false
+      }
+      return true
+    })
+
+    // 顶部精选推荐横条：完全基于真实已加载插件提炼最多 3 张（绝不造假数据）
+    const featuredItems =
+      !searchNeedle && !connectedOnly && effectiveFilter === 'all' && workspaceItems.length > 0
+        ? [
+            ...workspaceItems.filter((it) => it.connected && it.row.enabled),
+            ...workspaceItems.filter((it) => !it.connected && it.canConnect),
+            ...workspaceItems,
+          ]
+            .filter((item, idx, arr) => arr.findIndex((x) => x.key === item.key) === idx)
+            .slice(0, 3)
+        : []
+
+    const handleQuickConnect = (item: WorkspacePluginItem) => {
+      setSelected(item.key)
+      if (!item.card) return
+      if (item.card.kind === 'provider') startBind(item.card.u)
+      else {
+        setSetupRuntimeAccountId(null)
+        setSetupRuntimeFor(item.card.plugin)
+      }
+    }
+
+    return (
+      <div className="flex flex-col gap-5" data-testid="plugins-workspace">
+        {err && (
+          <Alert
+            tone="danger"
+            density="compact"
+            action={
+              data === null ? (
+                <Button size="sm" variant="secondary" onClick={retry}>
+                  重试
+                </Button>
+              ) : onOpenMarketplace ? (
+                <Button size="sm" variant="secondary" onClick={onOpenMarketplace}>
+                  <Store size={13} /> 去市场
+                </Button>
+              ) : undefined
+            }
+            onDismiss={data === null ? undefined : () => setErr(null)}
+          >
+            {err}
+          </Alert>
+        )}
+
+        {preferencesNotice}
+        {degraded && !loading && (
+          <Alert
+            tone="info"
+            density="compact"
+            data-testid="connectors-degraded"
+            action={
+              <Button size="sm" variant="secondary" onClick={retry}>
+                重试
+              </Button>
+            }
+          >
+            部分插件目录暂时读不到，已显示可用部分。
+          </Alert>
+        )}
+
+        {loading ? (
+          <div className="flex flex-col gap-5">
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="h-[118px] animate-pulse rounded-2xl border border-border bg-surface/80" />
+              ))}
+            </div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {[0, 1, 2, 3].map((i) => (
+                <div key={i} className="h-[88px] animate-pulse rounded-2xl border border-border bg-surface/80" />
+              ))}
+            </div>
+          </div>
+        ) : workspaceItems.length === 0 && !err ? (
+          <div className="rounded-2xl border border-border bg-surface py-6">
+            <EmptyState
+              icon={Plug}
+              title="还没有插件"
+              hint="从市场安装后，就能把邮箱、网盘、笔记等账号交给助手使用。"
+              action={
+                onOpenMarketplace && (
+                  <Button size="sm" variant="primary" onClick={onOpenMarketplace}>
+                    <Store size={14} strokeWidth={1.75} /> 去能力市场看看
+                  </Button>
+                )
+              }
+            />
+          </div>
+        ) : (
+          <>
+            {/* 顶部精选推荐横条（对标 Manus 2.0 04-plugins-skills.png：最多 3 张真实插件白底高亮卡） */}
+            {featuredItems.length > 0 && (
+              <div
+                data-testid="plugins-featured-strip"
+                className="grid grid-cols-1 gap-3.5 sm:grid-cols-3"
+              >
+                {featuredItems.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => setSelected(item.key)}
+                    className="oc-manus-banner group flex min-h-[118px] flex-col justify-between gap-3 p-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    data-interactive="true"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <WorkspacePluginMark
+                        name={item.label}
+                        category={item.cardMarkCategory}
+                        className="size-9 rounded-xl text-body"
+                      />
+                      <span className="inline-flex items-center gap-1 rounded-full bg-hover px-2 py-0.5 text-caption font-medium text-muted">
+                        <StatusDot tone={item.row.enabled ? item.row.tone : 'neutral'} />
+                        <span>{item.row.enabled ? (item.connected ? '已就绪' : '可接入') : '已停用'}</span>
+                      </span>
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-section font-semibold text-fg">
+                        <span className="truncate">{item.label}</span>
+                        <ArrowUpRight
+                          size={13}
+                          strokeWidth={1.8}
+                          aria-hidden="true"
+                          className="shrink-0 text-faint transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-fg"
+                        />
+                      </div>
+                      <p className="mt-1 line-clamp-2 text-meta leading-relaxed text-muted">
+                        {item.description || '点击查看授权方式、可用动作与权限开关。'}
+                      </p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* 中部清爽分类筛选胶囊（动态隐藏空类） */}
+            {filterPills.length > 1 && (
+              <div
+                className="flex flex-wrap items-center gap-1"
+                role="group"
+                aria-label="插件分类筛选"
+              >
+                {filterPills.map((pill) => {
+                  const active = effectiveFilter === pill.id
+                  return (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setWorkspaceFilterId(pill.id)}
+                      className={cn(
+                        'oc-btn-tactile min-h-8 rounded-lg px-3 py-1 text-body outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11',
+                        active
+                          ? 'bg-sidebar-active font-medium text-fg'
+                          : 'text-muted hover:bg-hover hover:text-fg',
+                      )}
+                    >
+                      {pill.label}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+
+            {/* 主体 2 列横向精致插件卡（对标 Manus 2.0 04-plugins-skills.png） */}
+            {visibleItems.length === 0 ? (
+              <div className="rounded-2xl border border-border bg-surface py-6">
+                <EmptyState
+                  icon={SearchX}
+                  title="没有匹配的插件"
+                  hint={
+                    searchNeedle
+                      ? `没有名称或说明包含「${(externalSearch ?? '').trim()}」的插件。`
+                      : connectedOnly
+                        ? '还没有已连接的插件，可以先选择下方插件完成授权。'
+                        : '当前分类下暂无插件。'
+                  }
+                  action={
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        setWorkspaceFilterId('all')
+                        onExternalSearchChange?.('')
+                        onResetExternalFilters?.()
+                      }}
+                    >
+                      清除筛选
+                    </Button>
+                  }
+                />
+              </div>
+            ) : (
+              <ul
+                data-testid="plugins-workspace-grid"
+                className="grid grid-cols-1 gap-3 md:grid-cols-2"
+              >
+                {visibleItems.map((item) => (
+                  <li
+                    key={item.key}
+                    data-plugin-card={item.key}
+                    className="oc-manus-skill-card group relative flex items-center gap-3.5 p-4"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setSelected(item.key)}
+                      aria-label={`${item.label}：${item.row.status}，打开设置`}
+                      className="flex min-w-0 flex-1 items-center gap-3.5 rounded-xl text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <WorkspacePluginMark
+                        name={item.label}
+                        category={item.cardMarkCategory}
+                        className="size-10 shrink-0 rounded-xl"
+                      />
+                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span className="truncate text-section font-semibold text-fg">
+                            {item.label}
+                          </span>
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-hover px-1.5 py-0.5 text-caption font-medium text-muted">
+                            <StatusDot tone={item.row.enabled ? item.row.tone : 'neutral'} />
+                            <span>
+                              {item.row.enablementKnown === false
+                                ? '状态未知'
+                                : item.row.enabled
+                                  ? item.row.status
+                                  : '已停用'}
+                            </span>
+                          </span>
+                        </span>
+                        <span className="line-clamp-2 text-meta leading-relaxed text-muted">
+                          {item.description || '点击查看插件配置、授权账号与权限控制。'}
+                        </span>
+                      </span>
+                    </button>
+
+                    {/* 右侧极简 + / ✓ 操作钮（对标 Manus 2.0） */}
+                    {item.connected && item.row.enabled ? (
+                      <button
+                        type="button"
+                        onClick={() => setSelected(item.key)}
+                        aria-label={`管理「${item.label}」`}
+                        title="已连接，点击管理设置"
+                        className={cn(
+                          'oc-btn-tactile flex size-8 shrink-0 items-center justify-center rounded-lg border border-transparent text-muted transition-colors hover:border-border hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11',
+                          item.broken && 'text-warning',
+                        )}
+                      >
+                        <Check size={16} strokeWidth={2} aria-hidden="true" />
+                      </button>
+                    ) : item.canConnect ? (
+                      <button
+                        type="button"
+                        onClick={() => handleQuickConnect(item)}
+                        aria-label={`连接「${item.label}」`}
+                        title={`连接「${item.label}」`}
+                        className="oc-btn-tactile flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-surface text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11"
+                      >
+                        <Plus size={16} strokeWidth={1.85} aria-hidden="true" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setSelected(item.key)}
+                        aria-label={`配置「${item.label}」`}
+                        title="点击查看详情与开关"
+                        className="oc-btn-tactile flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/75 bg-surface text-faint transition-colors hover:border-border-strong hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11"
+                      >
+                        <Plus size={16} strokeWidth={1.75} aria-hidden="true" />
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
+
         {dialogs}
       </div>
     )

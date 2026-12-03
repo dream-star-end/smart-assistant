@@ -68,8 +68,12 @@ export type SkillVisualTheme = {
   icon: LucideIcon;
   /** 列表卡片图标底色（浅/暗双模式自适应语义 token） */
   badgeClass: string;
-  /** 详情页微倾斜书签封面底色（基于语义 token color-mix，沉稳低饱和、浅暗双模式高对比） */
+  /** 实体书册封面底色（低饱和编辑风纸张/布面质感，浅暗双模式高对比） */
   coverBg: string;
+  /** 书册封面文字/线条主色 */
+  coverInk: string;
+  /** 书册封面点缀几何纹样主色 */
+  coverAccent: string;
 };
 
 const CATEGORY_MATCHERS: Array<{
@@ -78,55 +82,71 @@ const CATEGORY_MATCHERS: Array<{
   icon: LucideIcon;
   badgeClass: string;
   coverBg: string;
+  coverInk: string;
+  coverAccent: string;
 }> = [
   {
     category: "开发",
     patterns: /(?:code|coding|dev|git|api|sql|react|ts|js|python|cli|sdk|debug|test|frontend|backend|开发|编程|代码|工程|调试|测试|脚本)/i,
     icon: Code2,
     badgeClass: "bg-hover text-fg",
-    coverBg: "color-mix(in srgb, var(--primary) 94%, var(--info) 6%)",
+    coverBg: "color-mix(in srgb, var(--surface) 88%, var(--info) 12%)",
+    coverInk: "var(--fg)",
+    coverAccent: "color-mix(in srgb, var(--info) 68%, var(--fg) 32%)",
   },
   {
     category: "数据",
     patterns: /(?:data|stock|finance|chart|analytics|excel|csv|table|metric|bi|report|数据|分析|报表|金融|股票|财务|统计|指标)/i,
     icon: BarChart3,
     badgeClass: "bg-info-soft text-info",
-    coverBg: "color-mix(in srgb, var(--primary) 78%, var(--info) 22%)",
+    coverBg: "color-mix(in srgb, var(--surface) 86%, var(--success) 14%)",
+    coverInk: "var(--fg)",
+    coverAccent: "color-mix(in srgb, var(--success) 72%, var(--fg) 28%)",
   },
   {
     category: "科研",
     patterns: /(?:research|paper|arxiv|academic|literature|science|study|citation|科研|论文|文献|学术|调研|实验)/i,
     icon: BookOpen,
     badgeClass: "bg-info-soft text-info",
-    coverBg: "color-mix(in srgb, var(--primary) 80%, var(--accent) 20%)",
+    coverBg: "color-mix(in srgb, var(--surface) 87%, var(--accent) 13%)",
+    coverInk: "var(--fg)",
+    coverAccent: "color-mix(in srgb, var(--accent) 72%, var(--fg) 28%)",
   },
   {
     category: "设计",
     patterns: /(?:design|ui|ux|figma|slide|ppt|video|image|media|poster|brand|设计|视觉|演示|视频|图像|海报|排版|创意)/i,
     icon: Palette,
     badgeClass: "bg-accent-soft text-accent",
-    coverBg: "color-mix(in srgb, var(--primary) 84%, var(--danger) 16%)",
+    coverBg: "color-mix(in srgb, var(--surface) 88%, var(--danger) 12%)",
+    coverInk: "var(--fg)",
+    coverAccent: "color-mix(in srgb, var(--danger) 65%, var(--fg) 35%)",
   },
   {
     category: "自动化",
     patterns: /(?:auto|cron|workflow|bot|schedule|hook|scrape|sync|pipeline|agent|自动化|流程|定时|巡检|同步|工作流|编排)/i,
     icon: Workflow,
     badgeClass: "bg-success-soft text-success",
-    coverBg: "color-mix(in srgb, var(--primary) 76%, var(--success) 24%)",
+    coverBg: "color-mix(in srgb, var(--surface) 88%, var(--success) 12%)",
+    coverInk: "var(--fg)",
+    coverAccent: "color-mix(in srgb, var(--success) 74%, var(--fg) 26%)",
   },
   {
     category: "系统",
     patterns: /(?:ops|deploy|docker|k8s|linux|server|infra|security|key|secret|shell|运维|部署|系统|容器|安全|配置|权限|网络)/i,
     icon: Shield,
     badgeClass: "bg-hover text-muted",
-    coverBg: "color-mix(in srgb, var(--primary) 90%, var(--muted) 10%)",
+    coverBg: "color-mix(in srgb, var(--surface) 90%, var(--fg) 10%)",
+    coverInk: "var(--fg)",
+    coverAccent: "color-mix(in srgb, var(--muted) 78%, var(--fg) 22%)",
   },
   {
     category: "办公",
     patterns: /(?:write|writing|doc|pdf|word|mail|email|meeting|summary|translate|office|content|seo|写作|翻译|文档|办公|总结|周报|邮件|草稿|润色|纪要)/i,
     icon: FileText,
     badgeClass: "bg-warning-soft text-warning",
-    coverBg: "color-mix(in srgb, var(--primary) 78%, var(--warning) 22%)",
+    coverBg: "color-mix(in srgb, var(--surface) 86%, var(--warning) 14%)",
+    coverInk: "var(--fg)",
+    coverAccent: "color-mix(in srgb, var(--warning) 74%, var(--fg) 26%)",
   },
 ];
 
@@ -134,7 +154,9 @@ const DEFAULT_THEME: SkillVisualTheme = {
   category: "通用",
   icon: Sparkles,
   badgeClass: "bg-hover text-fg",
-  coverBg: "var(--primary)",
+  coverBg: "color-mix(in srgb, var(--surface) 92%, var(--fg) 8%)",
+  coverInk: "var(--fg)",
+  coverAccent: "color-mix(in srgb, var(--muted) 75%, var(--fg) 25%)",
 };
 
 /** 按标签、名称与描述推断技能所属分类与低饱和编辑态视觉主题。 */
@@ -147,6 +169,8 @@ export function resolveSkillTheme(skill: Pick<SkillSummary, "name" | "descriptio
         icon: item.icon,
         badgeClass: item.badgeClass,
         coverBg: item.coverBg,
+        coverInk: item.coverInk,
+        coverAccent: item.coverAccent,
       };
     }
   }
@@ -158,10 +182,158 @@ export function resolveSkillTheme(skill: Pick<SkillSummary, "name" | "descriptio
         icon: item.icon,
         badgeClass: item.badgeClass,
         coverBg: item.coverBg,
+        coverInk: item.coverInk,
+        coverAccent: item.coverAccent,
       };
     }
   }
   return DEFAULT_THEME;
+}
+
+/** 按技能分类绘制克制的编辑风几何 SVG 纹样（用于实体书册封面插图，绝不使用廉价霓虹渐变）。 */
+function SkillBookMotif({ category, accent }: { category: SkillCategoryKey; accent: string }) {
+  const stroke = accent;
+  switch (category) {
+    case "开发":
+      return (
+        <svg viewBox="0 0 120 76" fill="none" className="h-full w-full" aria-hidden="true">
+          <rect x="10" y="10" width="100" height="56" rx="6" stroke={stroke} strokeOpacity="0.22" strokeWidth="1" />
+          <path d="M10 22 H110" stroke={stroke} strokeOpacity="0.18" strokeWidth="1" />
+          <circle cx="18" cy="16" r="1.8" fill={stroke} fillOpacity="0.35" />
+          <circle cx="24" cy="16" r="1.8" fill={stroke} fillOpacity="0.25" />
+          <circle cx="30" cy="16" r="1.8" fill={stroke} fillOpacity="0.18" />
+          <path d="M40 35 L31 44 L40 53" stroke={stroke} strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M80 35 L89 44 L80 53" stroke={stroke} strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M65 32 L55 56" stroke={stroke} strokeOpacity="0.7" strokeWidth="1.6" strokeLinecap="round" />
+        </svg>
+      );
+    case "数据":
+      return (
+        <svg viewBox="0 0 120 76" fill="none" className="h-full w-full" aria-hidden="true">
+          <path d="M16 62 H106 M16 14 V62" stroke={stroke} strokeOpacity="0.24" strokeWidth="1" />
+          <path d="M16 46 H104 M16 30 H104" stroke={stroke} strokeOpacity="0.12" strokeWidth="1" strokeDasharray="3 3" />
+          <rect x="26" y="42" width="11" height="20" rx="2.5" fill={stroke} fillOpacity="0.18" stroke={stroke} strokeOpacity="0.45" strokeWidth="1" />
+          <rect x="46" y="32" width="11" height="30" rx="2.5" fill={stroke} fillOpacity="0.24" stroke={stroke} strokeOpacity="0.55" strokeWidth="1" />
+          <rect x="66" y="38" width="11" height="24" rx="2.5" fill={stroke} fillOpacity="0.18" stroke={stroke} strokeOpacity="0.45" strokeWidth="1" />
+          <rect x="86" y="20" width="11" height="42" rx="2.5" fill={stroke} fillOpacity="0.32" stroke={stroke} strokeOpacity="0.7" strokeWidth="1" />
+          <path d="M31 35 L51 25 L71 31 L91 15" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="91" cy="15" r="2.6" fill={stroke} />
+        </svg>
+      );
+    case "科研":
+      return (
+        <svg viewBox="0 0 120 76" fill="none" className="h-full w-full" aria-hidden="true">
+          <ellipse cx="60" cy="38" rx="38" ry="15" stroke={stroke} strokeOpacity="0.32" strokeWidth="1.15" transform="rotate(-18 60 38)" />
+          <ellipse cx="60" cy="38" rx="38" ry="15" stroke={stroke} strokeOpacity="0.26" strokeWidth="1.15" transform="rotate(28 60 38)" />
+          <circle cx="60" cy="38" r="10" fill={stroke} fillOpacity="0.14" stroke={stroke} strokeWidth="1.4" />
+          <circle cx="60" cy="38" r="3" fill={stroke} />
+          <circle cx="31" cy="28" r="2.6" fill={stroke} fillOpacity="0.65" />
+          <circle cx="88" cy="48" r="2.6" fill={stroke} fillOpacity="0.65" />
+          <circle cx="77" cy="21" r="2" fill={stroke} fillOpacity="0.45" />
+        </svg>
+      );
+    case "设计":
+      return (
+        <svg viewBox="0 0 120 76" fill="none" className="h-full w-full" aria-hidden="true">
+          <circle cx="48" cy="38" r="22" fill={stroke} fillOpacity="0.12" stroke={stroke} strokeOpacity="0.55" strokeWidth="1.35" />
+          <circle cx="72" cy="38" r="22" stroke={stroke} strokeOpacity="0.38" strokeWidth="1.25" strokeDasharray="3 2.5" />
+          <rect x="44" y="24" width="32" height="28" rx="3" stroke={stroke} strokeOpacity="0.3" strokeWidth="1" />
+          <path d="M60 12 V64 M20 38 H100" stroke={stroke} strokeOpacity="0.16" strokeWidth="1" />
+          <circle cx="60" cy="38" r="3" fill={stroke} />
+        </svg>
+      );
+    case "自动化":
+      return (
+        <svg viewBox="0 0 120 76" fill="none" className="h-full w-full" aria-hidden="true">
+          <rect x="14" y="28" width="24" height="20" rx="5" fill={stroke} fillOpacity="0.14" stroke={stroke} strokeOpacity="0.55" strokeWidth="1.25" />
+          <rect x="48" y="14" width="24" height="18" rx="5" fill={stroke} fillOpacity="0.2" stroke={stroke} strokeOpacity="0.65" strokeWidth="1.25" />
+          <rect x="48" y="44" width="24" height="18" rx="5" fill={stroke} fillOpacity="0.12" stroke={stroke} strokeOpacity="0.45" strokeWidth="1.25" />
+          <rect x="84" y="28" width="22" height="20" rx="5" fill={stroke} fillOpacity="0.26" stroke={stroke} strokeOpacity="0.75" strokeWidth="1.25" />
+          <path d="M38 38 C43 38 43 23 48 23 M38 38 C43 38 43 53 48 53 M72 23 C78 23 78 38 84 38 M72 53 C78 53 78 38 84 38" stroke={stroke} strokeOpacity="0.55" strokeWidth="1.3" strokeLinecap="round" />
+        </svg>
+      );
+    case "系统":
+      return (
+        <svg viewBox="0 0 120 76" fill="none" className="h-full w-full" aria-hidden="true">
+          <polygon points="60,11 86,25 86,51 60,65 34,51 34,25" fill={stroke} fillOpacity="0.1" stroke={stroke} strokeOpacity="0.48" strokeWidth="1.3" />
+          <polygon points="60,20 77,29 77,47 60,56 43,47 43,29" stroke={stroke} strokeOpacity="0.34" strokeWidth="1.1" />
+          <circle cx="60" cy="38" r="6" fill={stroke} fillOpacity="0.24" stroke={stroke} strokeWidth="1.35" />
+          <path d="M60 11 V20 M60 56 V65 M34 25 L43 29 M77 47 L86 51" stroke={stroke} strokeOpacity="0.25" strokeWidth="1" />
+        </svg>
+      );
+    case "办公":
+      return (
+        <svg viewBox="0 0 120 76" fill="none" className="h-full w-full" aria-hidden="true">
+          <rect x="24" y="12" width="72" height="52" rx="5" fill={stroke} fillOpacity="0.08" stroke={stroke} strokeOpacity="0.4" strokeWidth="1.2" />
+          <path d="M36 25 H84 M36 35 H76 M36 45 H68 M36 54 H54" stroke={stroke} strokeOpacity="0.52" strokeWidth="1.5" strokeLinecap="round" />
+          <path d="M76 12 V28 L82 24 L88 28 V12" fill={stroke} fillOpacity="0.28" stroke={stroke} strokeOpacity="0.65" strokeWidth="1.15" strokeLinejoin="round" />
+        </svg>
+      );
+    default:
+      return (
+        <svg viewBox="0 0 120 76" fill="none" className="h-full w-full" aria-hidden="true">
+          <circle cx="60" cy="38" r="24" stroke={stroke} strokeOpacity="0.2" strokeWidth="1" strokeDasharray="3 3" />
+          <circle cx="60" cy="38" r="14" fill={stroke} fillOpacity="0.09" stroke={stroke} strokeOpacity="0.36" strokeWidth="1.15" />
+          <path d="M60 18 L63.5 34.5 L80 38 L63.5 41.5 L60 58 L56.5 41.5 L40 38 L56.5 34.5 Z" fill={stroke} fillOpacity="0.2" stroke={stroke} strokeOpacity="0.65" strokeWidth="1.2" strokeLinejoin="round" />
+        </svg>
+      );
+  }
+}
+
+/**
+ * 实体书册感技能封面（对标 Manus 2.0 `04b-skills-list.png` 与 `04c-skill-modal.png`）：
+ * 微立体阴影 + 左侧书脊线 + 按分类定制的克制编辑风几何 SVG 纹样 + 衬线短标题。
+ */
+export function SkillBookCover({
+  title,
+  theme,
+  size = "card",
+  className,
+}: {
+  title: string;
+  theme: SkillVisualTheme;
+  size?: "card" | "mini";
+  className?: string;
+}) {
+  const isMini = size === "mini";
+  return (
+    <div
+      aria-hidden="true"
+      data-skill-book-cover={size}
+      style={{ backgroundColor: theme.coverBg, color: theme.coverInk }}
+      className={cn(
+        "relative flex flex-col justify-between overflow-hidden border border-fg/10 select-none dark:border-fg/15",
+        isMini
+          ? "oc-manus-skill-cover h-[142px] w-[114px] rounded-t-xl rounded-b-sm p-2.5"
+          : "h-[146px] w-[122px] rounded-r-xl rounded-l-[4px] p-3 shadow-[0_12px_26px_-12px_rgba(0,0,0,0.22),0_3px_8px_-2px_rgba(0,0,0,0.08),inset_0_1px_0_rgba(255,255,255,0.65)] transition-transform duration-200 ease-out group-hover:-translate-y-1 dark:shadow-[0_14px_28px_-10px_rgba(0,0,0,0.62),0_4px_10px_-2px_rgba(0,0,0,0.38),inset_0_1px_0_rgba(255,255,255,0.08)]",
+        className,
+      )}
+    >
+      {/* 左侧实体书脊阴影与装订压线 */}
+      <span className="pointer-events-none absolute inset-y-0 left-0 w-2.5 bg-gradient-to-r from-fg/[0.08] to-transparent" />
+      <span className="pointer-events-none absolute inset-y-0 left-2.5 w-px bg-fg/12" />
+
+      {/* 顶部标题区 */}
+      <div className="relative z-[1] pl-2">
+        <span className="inline-block font-mono text-[9.5px] font-medium tracking-wider uppercase opacity-60">
+          {theme.category}
+        </span>
+        <div
+          className={cn(
+            "mt-0.5 line-clamp-2 font-serif font-semibold leading-snug tracking-tight",
+            isMini ? "text-[11.5px]" : "text-[12.5px]",
+          )}
+        >
+          {title}
+        </div>
+      </div>
+
+      {/* 下部编辑风几何插图 */}
+      <div className={cn("relative z-[1] pl-1.5", isMini ? "h-[60px]" : "h-[68px]")}>
+        <SkillBookMotif category={theme.category} accent={theme.coverAccent} />
+      </div>
+    </div>
+  );
 }
 
 /** 切分 Markdown 顶部的 YAML Frontmatter（`--- ... ---`）。 */
@@ -661,7 +833,6 @@ export function SkillDetailModal({
     [detail?.body, display.title],
   );
   const theme = useMemo(() => resolveSkillTheme(skill), [skill]);
-  const ThemeIcon = theme.icon;
 
   const isHub = (detail?.layer ?? skill.layer) === "hub";
   const isWritable = (detail?.writable ?? skill.writable) === true;
@@ -1145,7 +1316,7 @@ export function SkillDetailModal({
                   </span>
                 </div>
 
-                {/* 主次操作按钮：纯黑「试用一下」+ 白底细边「查看详情」 */}
+                {/* 主次操作按钮：纯黑「在对话中试用」+ 白底细边「查看详情」 */}
                 <div className="mt-4 flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
@@ -1153,7 +1324,7 @@ export function SkillDetailModal({
                     className="oc-btn-tactile inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-4 text-body font-medium text-primary-fg shadow-xs transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <Play size={13} strokeWidth={2} className="fill-current" aria-hidden="true" />
-                    <span>试用一下</span>
+                    <span>在对话中试用</span>
                   </button>
                   <button
                     type="button"
@@ -1171,29 +1342,7 @@ export function SkillDetailModal({
                 aria-hidden="true"
                 className="-mb-5 hidden shrink-0 self-end overflow-hidden px-3 pt-3 sm:block"
               >
-                <div
-                  style={{ backgroundColor: theme.coverBg }}
-                  className="oc-manus-skill-cover flex h-[142px] w-[114px] translate-y-2 flex-col justify-between rounded-t-xl rounded-b-sm p-3 text-primary-fg"
-                >
-                  {/* 书脊微弱装订线 */}
-                  <span className="pointer-events-none absolute inset-y-0 left-2 w-px bg-current opacity-15" />
-                  <div className="relative pl-1.5">
-                    <span className="inline-flex items-center rounded border border-current/20 px-1.5 py-0.5 text-micro font-medium tracking-wide opacity-90">
-                      {theme.category}
-                    </span>
-                    <div className="mt-2 line-clamp-2 font-serif text-meta font-semibold leading-snug tracking-tight">
-                      {title}
-                    </div>
-                  </div>
-                  <div className="relative flex items-center justify-between pb-1 pl-1.5">
-                    <span className="flex size-8 items-center justify-center rounded-lg border border-current/20 opacity-90">
-                      <ThemeIcon size={16} strokeWidth={1.75} />
-                    </span>
-                    <span className="font-mono text-micro uppercase tracking-widest opacity-55">
-                      SKILL
-                    </span>
-                  </div>
-                </div>
+                <SkillBookCover title={title} theme={theme} size="mini" className="translate-y-2" />
               </div>
             </div>
 
@@ -1292,10 +1441,10 @@ export function SkillDetailModal({
 
           {/* 二级双栏内容：桌面端左 210px 文件树 + 右阅读器；移动端 <640px 隐藏左侧树并改用顶部文件选择胶囊 */}
           <div className="flex min-h-0 flex-1 overflow-hidden">
-            {/* 左侧文件树（桌面端 >=640px 显示） */}
+            {/* 左侧文件树（桌面端 >=640px 显示，200px 宽对齐 Manus 2.0） */}
             <aside
               aria-label="技能文件目录"
-              className="hidden w-[210px] shrink-0 flex-col border-r border-border bg-bg/50 sm:flex"
+              className="hidden w-[200px] shrink-0 flex-col border-r border-border bg-bg/50 sm:flex"
             >
               <div className="px-3.5 pb-1.5 pt-3 text-caption font-medium text-faint">文件</div>
               <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">

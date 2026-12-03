@@ -78,11 +78,11 @@ const DELIVER_OPTIONS = [
   },
 ] as const;
 
-const FALLBACK_DELIVER_SELECT: Array<{ value: string; label: string }> = DELIVER_OPTIONS.filter(
+export const FALLBACK_DELIVER_SELECT: Array<{ value: string; label: string }> = DELIVER_OPTIONS.filter(
   (o) => o.fallback,
 ).map((o) => ({ value: o.value, label: o.label }));
 
-function deliverCopy(value: string): { label: string; hint?: string } {
+export function deliverCopy(value: string): { label: string; hint?: string } {
   return DELIVER_OPTIONS.find((o) => o.value === value) ?? { label: value };
 }
 
@@ -148,34 +148,34 @@ const QUICK_PRESETS: { chip: string; seed: FormSeed }[] = [
  * 任务的三态。改造前「停用」与「一次性已跑完」都是一个灰开关，用户从没关过它却发现
  * 开关是关的，界面上也没有「已完成」的说法 —— 只能猜是不是出错了。
  */
-type JobStatus = "active" | "paused" | "done";
+export type JobStatus = "active" | "paused" | "done";
 
 /** MetaLine 的同款样式(MetaLine 渲染 <div>,行在 <button> 里只能放短语内容,故用 <span> 复刻)。 */
 const META_CLASS = "oc-meta flex min-w-0 items-center gap-x-1.5 gap-y-0.5 text-meta tabular-nums text-faint";
 
-function jobStatus(job: CronJob): JobStatus {
+export function jobStatus(job: CronJob): JobStatus {
   if (job.enabled !== false) return "active";
   // 一次性任务触发后由后端自动停用（cron.ts）：跑过 = 已完成，不是被人按停的。
   if (job.oneshot && job.lastRunAt) return "done";
   return "paused";
 }
 
-const STATUS_META = {
+export const STATUS_META = {
   active: { label: "启用中", tone: "success" },
   paused: { label: "已停用", tone: "neutral" },
   done: { label: "已完成", tone: "accent" },
 } as const satisfies Record<JobStatus, { label: string; tone: "success" | "neutral" | "accent" }>;
 
-function jobTitle(job: CronJob): string {
+export function jobTitle(job: CronJob): string {
   return job.label || job.prompt || "未命名任务";
 }
 
 /** 读屏 aria-label / 确认弹窗标题统一截断口径 —— 无标题任务会把整段 prompt 塞进标题。 */
-function shortTitle(s: string, max = 20): string {
+export function shortTitle(s: string, max = 20): string {
   return s.length > max ? `${s.slice(0, max)}…` : s;
 }
 
-function deliverLabel(v: string): string {
+export function deliverLabel(v: string): string {
   return deliverCopy(v).label;
 }
 
@@ -189,7 +189,7 @@ function localDateTimeMin(now = new Date()): string {
  * 下次执行：相对时间 + 精确时刻**都直接可见**。改造前精确时刻只塞在 `title` 里 ——
  * 触屏永远看不到、键盘聚焦不到、读屏基本不读，等于只给鼠标用户。
  */
-function NextRunMeta({ nextRunAt }: { nextRunAt: string | number | null | undefined }) {
+export function NextRunMeta({ nextRunAt }: { nextRunAt: string | number | null | undefined }) {
   const desc = describeNextRun(nextRunAt, Date.now());
   const exact = desc.title ? <span className="tabular-nums text-faint">（{desc.title.slice(5)}）</span> : null;
   if (desc.kind === "future") {
@@ -219,7 +219,7 @@ function NextRunMeta({ nextRunAt }: { nextRunAt: string | number | null | undefi
 }
 
 /** 表单预填种子：空态预设 chip 与「再跑一次」共用。 */
-type FormSeed = {
+export type FormSeed = {
   mode?: ScheduleMode;
   time?: string;
   weekday?: number;
@@ -812,7 +812,7 @@ export function CronPanel({ auth }: { auth: AuthSession }) {
  * 失败一律**内联**报在本表单底部（发起它的容器内）：改造前错误被扔到面板顶部的
  * 顶层 Alert 里，列表一长就在视口之外，用户只会觉得「点了没反应」。
  */
-function CronForm({
+export function CronForm({
   auth,
   job,
   seed,

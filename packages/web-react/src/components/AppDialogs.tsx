@@ -225,7 +225,8 @@ export type AppDialogsProps = {
   shareOpen: boolean;
   sitesOpen?: boolean;
   libraryOpen?: boolean;
-  computerOpen?: boolean;
+  pluginsSkillsOpen?: boolean;
+  automationsOpen?: boolean;
   subscribeOpenSignal: number;
   teamMode: boolean;
   theme: Theme;
@@ -362,7 +363,8 @@ export function AppDialogs({
   shareOpen,
   sitesOpen = false,
   libraryOpen = false,
-  computerOpen = false,
+  pluginsSkillsOpen = false,
+  automationsOpen = false,
   subscribeOpenSignal,
   preferencesRevision,
   inboxRevision,
@@ -531,7 +533,7 @@ export function AppDialogs({
             sessions={sessions}
             currentProjectId={
               homeProject?.id ??
-              (boardOpen || sitesOpen || libraryOpen || computerOpen
+              (boardOpen || sitesOpen || libraryOpen || pluginsSkillsOpen || automationsOpen
                 ? null
                 : ((chatViewActiveId ? sessions.find((x) => x.id === chatViewActiveId)?.projectId : null) ??
                   draftProjectId))

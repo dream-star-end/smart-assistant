@@ -78,9 +78,21 @@ export const LibraryWorkspaceView = createRetryableLazy(() =>
     default: m.LibraryWorkspaceView,
   })),
 );
-export const ComputerStatusView = createRetryableLazy(() =>
-  import("./components/computer/ComputerStatusView").then((m) => ({
-    default: m.ComputerStatusView,
+export const PluginsSkillsWorkspaceView = createRetryableLazy(() =>
+  Promise.all([
+    import("./components/manage/PluginsSkillsWorkspaceView"),
+    import("./components/settings/ConnectorsTab"),
+  ]).then(([ws, conn]) => ({
+    default: function BoundPluginsSkillsWorkspaceView(
+      props: Omit<ComponentProps<typeof ws.PluginsSkillsWorkspaceView>, "ConnectorsComponent">,
+    ) {
+      return <ws.PluginsSkillsWorkspaceView {...props} ConnectorsComponent={conn.ConnectorsTab} />;
+    },
+  })),
+);
+export const AutomationsWorkspaceView = createRetryableLazy(() =>
+  import("./components/manage/AutomationsWorkspaceView").then((m) => ({
+    default: m.AutomationsWorkspaceView,
   })),
 );
 // 2026-09-17 首屏体量门(first-screen-budget)超限修复:下列对话框/编辑器都是「点开才需要」的
@@ -142,7 +154,8 @@ export function prefetchLazyCentersOnIdle(): () => void {
       .catch(() => {});
     void import("./components/sites/SitesWorkspaceView").catch(() => {});
     void import("./components/library/LibraryWorkspaceView").catch(() => {});
-    void import("./components/computer/ComputerStatusView").catch(() => {});
+    void import("./components/manage/PluginsSkillsWorkspaceView").catch(() => {});
+    void import("./components/manage/AutomationsWorkspaceView").catch(() => {});
     if (TASKBOARD_ENABLED) {
       void import("./components/taskboard/TaskboardView").catch(() => {});
     }

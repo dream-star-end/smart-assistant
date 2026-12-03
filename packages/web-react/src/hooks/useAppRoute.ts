@@ -46,17 +46,38 @@ export function parseSessionPath(pathname: string): string | null {
   return m ? m[1] : null
 }
 
-/** 工作区视图：对话主区 vs 任务面板全屏主区 vs 项目主页 vs 站点工作区 vs 资料库 vs 我的电脑。 */
-export type WorkspaceView = 'chat' | 'board' | 'project' | 'sites' | 'library' | 'computer'
+/** 工作区视图：对话主区 vs 任务面板全屏主区 vs 项目主页 vs 站点工作区 vs 资料库 vs 插件与技能 vs 自动化。 */
+export type WorkspaceView =
+  | 'chat'
+  | 'board'
+  | 'project'
+  | 'sites'
+  | 'library'
+  | 'plugins'
+  | 'automations'
 
 /** `/library` → true。只认精确路径，不吃 `/library/` 或子路径。 */
 export function parseLibraryPath(pathname: string): boolean {
   return pathname === '/library'
 }
 
-/** `/computer` → true。只认精确路径，不吃 `/computer/` 或子路径。 */
-export function parseComputerPath(pathname: string): boolean {
-  return pathname === '/computer'
+export type PluginsSkillsRouteTab = 'plugins' | 'skills'
+
+/** `/plugins` → 'plugins'，`/skills` → 'skills'；其余返回 null。 */
+export function parsePluginsSkillsPath(pathname: string): PluginsSkillsRouteTab | null {
+  if (pathname === '/plugins') return 'plugins'
+  if (pathname === '/skills') return 'skills'
+  return null
+}
+
+/** 插件与技能工作区路径。 */
+export function pluginsSkillsPath(tab?: PluginsSkillsRouteTab | null): string {
+  return tab === 'skills' ? '/skills' : '/plugins'
+}
+
+/** `/automations` → true。只认精确路径，不吃 `/automations/` 或子路径。 */
+export function parseAutomationsPath(pathname: string): boolean {
+  return pathname === '/automations'
 }
 
 /** 站点工作区位置：null = 列表主页 `/sites`；非空 = 站点详情 `/sites/<slug>`。 */
@@ -114,11 +135,13 @@ export function workspaceWantPath(
   isEmptyDraft: boolean,
   project?: ProjectRoute | null,
   siteSlug?: string | null,
+  pluginsTab?: PluginsSkillsRouteTab | null,
 ): string {
   if (workspace === 'board') return '/board'
   if (workspace === 'sites') return sitesPath(siteSlug)
   if (workspace === 'library') return '/library'
-  if (workspace === 'computer') return '/computer'
+  if (workspace === 'plugins') return pluginsSkillsPath(pluginsTab)
+  if (workspace === 'automations') return '/automations'
   // project 工作区缺位置（不应发生）时按对话处理，不产出无效的 `/p/`。
   if (workspace === 'project' && project) return projectPath(project)
   return activeId && !isEmptyDraft ? `/s/${activeId}` : '/'
@@ -495,6 +518,10 @@ export type UseAppRouteOptions = {
   siteSlug?: string | null
   /** 打开/切换站点工作区（popstate 反灌）。 */
   onOpenSites?: (slug: string | null) => void
+  /** plugins 工作区当前页签（`/plugins` vs `/skills`）。 */
+  pluginsTab?: PluginsSkillsRouteTab | null
+  /** 打开/切换插件与技能工作区（popstate 反灌）。 */
+  onOpenPluginsSkills?: (tab: PluginsSkillsRouteTab) => void
   /** popstate 反灌 board 的 view/ticket/ticketType。 */
   onPopBoardParams?: (
     view: BoardViewParam,
@@ -534,6 +561,7 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
       const id = parseSessionPath(location.pathname)
       const poppedProject = parseProjectPath(location.pathname)
       const poppedSites = parseSitesPath(location.pathname)
+      const poppedPluginsTab = parsePluginsSkillsPath(location.pathname)
       if (id) {
         cbRef.current.onPopWorkspace?.('chat')
         if (cbRef.current.sessions.some((s) => s.id === id)) {
@@ -556,8 +584,16 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
         )
       } else if (parseLibraryPath(location.pathname)) {
         cbRef.current.onPopWorkspace?.('library')
-      } else if (parseComputerPath(location.pathname)) {
-        cbRef.current.onPopWorkspace?.('computer')
+      } else if (poppedPluginsTab) {
+        cbRef.current.onPopWorkspace?.('plugins')
+        cbRef.current.onOpenPluginsSkills?.(poppedPluginsTab)
+      } else if (parseAutomationsPath(location.pathname)) {
+        cbRef.current.onPopWorkspace?.('automations')
+      } else if (location.pathname === '/computer' || location.pathname.startsWith('/computer/')) {
+        // 已下线的旧书签 `/computer` 安全回落至 `/`，不白屏不报错。
+        cbRef.current.onPopWorkspace?.('chat')
+        cbRef.current.onPopToRoot()
+        history.replaceState({}, '', `/${location.search}${location.hash}`)
       } else if (poppedProject) {
         if ((cbRef.current.projectIds ?? []).includes(poppedProject.projectId)) {
           cbRef.current.onPopWorkspace?.('project')
@@ -611,7 +647,15 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
   const workspace: WorkspaceView = opts.workspace ?? 'chat'
   const projectRoute = workspace === 'project' ? (opts.projectRoute ?? null) : null
   const siteSlug = workspace === 'sites' ? (opts.siteSlug ?? null) : null
-  const wantPath = workspaceWantPath(workspace, activeId, isEmptyDraft, projectRoute, siteSlug)
+  const pluginsTab = workspace === 'plugins' ? (opts.pluginsTab ?? 'plugins') : null
+  const wantPath = workspaceWantPath(
+    workspace,
+    activeId,
+    isEmptyDraft,
+    projectRoute,
+    siteSlug,
+    pluginsTab,
+  )
   const routeProjectId = projectRoute?.projectId
   const prevIdRef = useRef<string | undefined>(undefined)
   const prevWorkspaceRef = useRef<WorkspaceView | undefined>(undefined)
@@ -631,6 +675,11 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
     prevSiteSlugRef.current = siteSlug
     if (location.pathname === wantPath) return // popstate 反灌/深链恢复:URL 已是权威
     const suffix = location.search + location.hash
+    // 插件与技能工作区内切换页签（/plugins ↔ /skills）：同一工作区换视角，replace（不压栈）。
+    if (workspace === 'plugins' && prevWorkspace === 'plugins') {
+      history.replaceState({}, '', wantPath + suffix)
+      return
+    }
     // 站点工作区内从 `/sites` 点进 `/sites/<slug>` 或切换站点：push，浏览器后退回列表。
     if (
       workspace === 'sites' &&

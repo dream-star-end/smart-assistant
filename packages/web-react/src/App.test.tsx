@@ -37,7 +37,8 @@ loadBeforeAll(() =>
     import('./components/ImageViewer'),
     import('./components/sites/SitesWorkspaceView'),
     import('./components/library/LibraryWorkspaceView'),
-    import('./components/computer/ComputerStatusView'),
+    import('./components/manage/PluginsSkillsWorkspaceView'),
+    import('./components/manage/AutomationsWorkspaceView'),
     import('./components/taskboard/TaskboardView'),
   ]),
 )

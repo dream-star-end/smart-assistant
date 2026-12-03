@@ -3,21 +3,16 @@ import type { MessageReplyQuote } from "@openclaude/protocol/browser";
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import {
   ArrowUp,
-  Check,
-  ChevronDown,
   FileText,
   Globe,
   History,
-  ListPlus,
   Loader2,
   Mic,
   Paperclip,
-  SendHorizontal,
   Sparkles,
   Square,
   Target,
   X,
-  Zap,
 } from "lucide-react";
 import {
   lazy,
@@ -34,7 +29,6 @@ import {
 } from "react";
 import type { VoiceState } from "../hooks/useVoiceInput";
 import { useComposerDraft } from "../hooks/useComposerDraft";
-import { type RunningSendBehavior, useLocalComposerPrefs } from "../hooks/useLocalComposerPrefs";
 import { useOptionalAuth } from "../hooks/useProjectScope";
 import { apiErrorMessage } from "../lib/api";
 import { appUpdate } from "../lib/appUpdate";
@@ -74,48 +68,7 @@ import {
 } from "./chat/composerSteeringHelper";
 import { preloadSwarmViews, SwarmPlaybookPopoverLazy } from "./chat/lazyTimelineCards";
 import { RepoPill } from "./github/RepoPill";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-  IconButton,
-  useToast,
-} from "./ui";
-
-const RUNNING_SEND_OPTIONS: ReadonlyArray<{
-  value: RunningSendBehavior;
-  label: string;
-  shortLabel: string;
-  desc: string;
-  btnTitle: string;
-  toastText: string;
-}> = [
-  {
-    value: "steer",
-    label: "发送不中断",
-    shortLabel: "补充发送",
-    desc: "不中断当前回合，走即时队列补充指令",
-    btnTitle: "发送不中断：不中断当前回合，走即时队列补充发送",
-    toastText: "已补充发送，不中断当前回合",
-  },
-  {
-    value: "queue",
-    label: "排队等待",
-    shortLabel: "排队发送",
-    desc: "加入等待队列，待当前回合结束后自动发送",
-    btnTitle: "排队等待：当前回合结束后自动发送",
-    toastText: "已加入队列，本轮结束后发送",
-  },
-  {
-    value: "interrupt",
-    label: "打断立即发送",
-    shortLabel: "打断并发送",
-    desc: "先停止当前回合，再立即发送这条新消息",
-    btnTitle: "打断立即发送：先停止当前回合再立即发送",
-    toastText: "已打断当前回合并立即发送",
-  },
-];
+import { IconButton, useToast } from "./ui";
 
 export const WEBSITE_MODE_PLACEHOLDER = "描述你想构建的网站，功能、风格或参考…";
 
@@ -271,7 +224,6 @@ export function Composer({
   auth,
   websiteMode,
   onToggleWebsiteMode,
-  runningSendBehavior: runningSendBehaviorProp,
 }: {
   /** 发送：当前正文 + 可选已上传媒体 + 可选精确引用快照。 */
   onSend: (text: string, media?: MediaRef[], replyTo?: MessageReplyQuote) => unknown;
@@ -342,18 +294,12 @@ export function Composer({
   /** 可选受控网站构建模式；省略时由输入舱内部自管开关态。 */
   websiteMode?: boolean;
   onToggleWebsiteMode?: () => void;
-  /** 可选覆盖运行中默认发送策略；省略时实时同步 useLocalComposerPrefs()。 */
-  runningSendBehavior?: RunningSendBehavior;
 }) {
   // 图片编辑入口收口到 ImageEditActionsContext 单一权威(与聊天内图同源门控),
   // 不再经 App→Composer prop 平行下传 onAnnotateImage/reason(消除并行机制)。
   const { annotate, annotateUnavailableReason } = useImageEditActions();
   const contextAuth = useOptionalAuth();
   const effectiveAuth = auth ?? contextAuth;
-  const localPrefs = useLocalComposerPrefs();
-  const runningSendBehavior = runningSendBehaviorProp ?? localPrefs.runningSendBehavior;
-  const activeRunningSendOption =
-    RUNNING_SEND_OPTIONS.find((o) => o.value === runningSendBehavior) ?? RUNNING_SEND_OPTIONS[1];
   const [internalWebsiteMode, setInternalWebsiteMode] = useState(false);
   const effectiveWebsiteMode = websiteMode ?? internalWebsiteMode;
   const handleToggleWebsiteMode = useCallback(() => {
@@ -664,6 +610,16 @@ export function Composer({
     .map((a) => a.media as MediaRef);
   const hasMountedContext =
     selectedSkills.length > 0 || selectedTasks.length > 0 || selectedLibraryFiles.length > 0;
+  // 仅基于用户主动输入/挂载的内容判定，绝不把 ghost prediction 预测文案算作待发草稿。
+  const hasRunningDraft = Boolean(
+    value.trim() ||
+      attachments.length > 0 ||
+      selectedSkills.length > 0 ||
+      selectedTasks.length > 0 ||
+      selectedLibraryFiles.length > 0,
+  );
+  const showRunningSend = Boolean(busy && !stopping && hasRunningDraft);
+  const showPrimaryStop = Boolean(busy && !stopping && !hasRunningDraft);
   // error 与 uploading 同等拦截：失败附件不得被静默丢掉后把正文发出去。
   const canSend =
     (value.trim().length > 0 || doneMedia.length > 0 || !!sendablePrediction || hasMountedContext) &&
@@ -830,21 +786,17 @@ export function Composer({
     }
   };
 
-  /** 会话运行中按用户选定策略发送（发送不中断 / 排队等待 / 打断立即发送）。 */
-  const submitRunningAction = () => {
-    if (disabled || !canSend || stopping) return;
-    if (runningSendBehavior === "interrupt") {
-      captureInterruptedComposerPrompt(draftKey, lastUserText);
-      bumpSteeringTick((n) => n + 1);
-      onStop?.();
-      submit(false, () => toast(activeRunningSendOption.toastText, "info"));
-      return;
-    }
-    if (runningSendBehavior === "steer") {
-      submit(false, () => toast(activeRunningSendOption.toastText, "info"));
-      return;
-    }
-    submit(false, () => toast(activeRunningSendOption.toastText, "info"));
+  const handleStopTurn = () => {
+    if (stopping || disabled) return;
+    captureInterruptedComposerPrompt(draftKey, lastUserText);
+    bumpSteeringTick((n) => n + 1);
+    onStop?.();
+  };
+
+  /** 会话运行中发送内容统一进入待发送队列，由输入框上方 QueuedSendList 统一管理。 */
+  const submitRunningQueue = () => {
+    if (disabled || !canSend || stopping || !hasRunningDraft) return;
+    submit(false, () => toast("已加入队列，本轮结束后发送", "info"));
   };
 
   // 单文件上传（首传与「重试」共用）：置 uploading（清旧错误）→ onUpload → done / error。
@@ -1302,7 +1254,7 @@ export function Composer({
                 if (!shouldSend) return;
                 e.preventDefault();
                 if (busy) {
-                  if (!stopping) submitRunningAction();
+                  if (!stopping && hasRunningDraft) submitRunningQueue();
                 } else {
                   submit();
                 }
@@ -1381,8 +1333,6 @@ export function Composer({
                   setPlaybookOpen(true);
                 }, 0);
               }}
-              canAttach={canAttach}
-              fileInputId={fileInputId}
               auth={effectiveAuth}
               recentSessions={recentSessions}
               selectedSkillNames={selectedSkillNames}
@@ -1474,31 +1424,6 @@ export function Composer({
                 {modelSlot}
               </div>
             )}
-            {/* 生成中按选定策略发送（排队等待 / 发送不中断 / 打断立即发送）；「停止」仍是唯一 Stop 控件(T35)，本按钮 aria-label 不含「停止」。 */}
-            {busy && !stopping && canSend && !disabled && (
-              <IconButton
-                data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}
-                data-testid="composer-running-send-btn"
-                data-running-behavior={runningSendBehavior}
-                aria-label={activeRunningSendOption.shortLabel}
-                title={activeRunningSendOption.btnTitle}
-                className={cn(
-                  "oc-btn-tactile oc-spring-press size-8 shrink-0 rounded-full border bg-surface [@media(hover:none)]:size-11",
-                  runningSendBehavior === "interrupt"
-                    ? "border-warning/40 text-warning hover:border-warning/70 hover:bg-warning/10"
-                    : "border-border text-accent hover:border-accent/40 hover:bg-accent-soft",
-                )}
-                onClick={submitRunningAction}
-              >
-                {runningSendBehavior === "steer" ? (
-                  <SendHorizontal size={14} strokeWidth={1.85} />
-                ) : runningSendBehavior === "interrupt" ? (
-                  <Zap size={14} strokeWidth={1.85} />
-                ) : (
-                  <ListPlus size={15} strokeWidth={1.75} />
-                )}
-              </IconButton>
-            )}
             {/* 不支持/未登录时不再 disabled 灰掉了事(C-20):保持可聚焦可点,点了用 toast 说明原因。 */}
             <IconButton
               data-product-feature={PRODUCT_CAPABILITIES.voice.id}
@@ -1525,7 +1450,7 @@ export function Composer({
             <button
               type="button"
               data-product-control
-              aria-label={stopping ? "正在停止" : busy ? "停止" : "发送"}
+              aria-label={stopping ? "正在停止" : showPrimaryStop ? "停止" : "发送"}
               aria-busy={stopping || submitting || undefined}
               aria-describedby={!busy && sendablePrediction ? predictionHintId : undefined}
               title={
@@ -1535,27 +1460,30 @@ export function Composer({
                     ? attachFailTitle
                     : uploading
                       ? "附件上传中"
-                      : busy && !stopping
-                        ? "停止生成"
-                        : sendablePrediction
-                          ? "发送这句预测"
-                          : undefined
+                      : showRunningSend
+                        ? "加入待发送队列，可在上方卡片中立即发送或编辑"
+                        : showPrimaryStop
+                          ? "停止生成"
+                          : sendablePrediction
+                            ? "发送这句预测"
+                            : undefined
               }
               onClick={() => {
-                if (busy) {
-                  if (!stopping) {
-                    captureInterruptedComposerPrompt(draftKey, lastUserText);
-                    bumpSteeringTick((n) => n + 1);
-                    onStop?.();
-                  }
+                if (showPrimaryStop) {
+                  handleStopTurn();
                   return;
                 }
+                if (showRunningSend) {
+                  submitRunningQueue();
+                  return;
+                }
+                if (busy) return;
                 submit(true);
               }}
-              disabled={stopping || submitting || (!canSend && !busy) || disabled}
+              disabled={stopping || submitting || (!canSend && !showPrimaryStop) || disabled}
               className={cn(
                 "oc-btn-tactile oc-spring-press oc-icon-nudge flex size-8 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface [@media(hover:none)]:size-11",
-                busy
+                showPrimaryStop || stopping
                   ? "oc-btn-primary-craft bg-primary text-primary-fg"
                   : canSend
                     ? swarmMode
@@ -1568,7 +1496,7 @@ export function Composer({
             >
               {stopping || submitting ? (
                 <Loader2 size={15} strokeWidth={2} className="animate-spin" />
-              ) : busy ? (
+              ) : showPrimaryStop ? (
                 <Square size={11} strokeWidth={2} className="fill-current" />
               ) : (
                 <ArrowUp size={16} strokeWidth={2.2} />
@@ -1707,51 +1635,19 @@ export function Composer({
                 <span className="shrink-0 text-faint">{STATUS_LABEL[visibleGoal.status]}</span>
               </button>
             )}
-            {showRunningTray && !stopping && !disabled && (
-              <div className="ml-auto flex shrink-0 items-center">
-                <DropdownMenu modal={false}>
-                  <DropdownMenuTrigger asChild>
-                    <button
-                      type="button"
-                      data-testid="composer-running-send-mode"
-                      aria-label={`运行中发送策略：${activeRunningSendOption.label}`}
-                      title="切换会话运行时的默认发送策略"
-                      className="oc-btn-tactile inline-flex h-6 items-center gap-1 rounded-full border border-border/70 bg-surface/85 px-2 text-micro font-medium text-muted transition-colors hover:border-border-strong hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-auto [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
-                    >
-                      <span>{activeRunningSendOption.label}</span>
-                      <ChevronDown size={11} strokeWidth={1.8} aria-hidden className="shrink-0 text-faint" />
-                    </button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent
-                    align="end"
-                    side="top"
-                    sideOffset={6}
-                    data-testid="composer-running-send-popover"
-                    className="oc-surface-popover w-64 rounded-xl p-1"
-                  >
-                    {RUNNING_SEND_OPTIONS.map((opt) => {
-                      const active = runningSendBehavior === opt.value;
-                      return (
-                        <DropdownMenuItem
-                          key={opt.value}
-                          data-testid={`composer-running-mode-${opt.value}`}
-                          data-active={active ? "true" : undefined}
-                          onSelect={() => localPrefs.setRunningSendBehavior(opt.value)}
-                          className="flex items-start gap-2 rounded-lg px-2.5 py-2"
-                        >
-                          <span className="min-w-0 flex-1">
-                            <span className="block text-body font-medium text-fg">{opt.label}</span>
-                            <span className="mt-0.5 block text-micro text-faint">{opt.desc}</span>
-                          </span>
-                          {active && (
-                            <Check size={14} strokeWidth={2} aria-hidden className="mt-0.5 shrink-0 text-accent" />
-                          )}
-                        </DropdownMenuItem>
-                      );
-                    })}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
+            {showRunningSend && !disabled && (
+              <button
+                type="button"
+                data-product-control
+                data-testid="composer-tray-stop-btn"
+                aria-label="停止"
+                title="停止生成"
+                onClick={handleStopTurn}
+                className="oc-btn-tactile ml-auto inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-micro font-medium text-muted transition-colors hover:bg-danger-soft/75 hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-auto [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
+              >
+                <Square size={9} strokeWidth={2} aria-hidden className="shrink-0 fill-current" />
+                <span>停止</span>
+              </button>
             )}
           </div>
           <div

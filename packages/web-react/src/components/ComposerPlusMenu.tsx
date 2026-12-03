@@ -8,7 +8,6 @@ import {
   Globe,
   History,
   Loader2,
-  Paperclip,
   Plus,
   Search,
   Sparkles,
@@ -120,8 +119,6 @@ export function ComposerPlusMenu({
   repoSelection,
   hasSwarmPlaybooks = false,
   onOpenSwarmPlaybooks,
-  canAttach = false,
-  fileInputId,
   auth,
   recentSessions = [],
   selectedSkillNames,
@@ -144,8 +141,6 @@ export function ComposerPlusMenu({
   /** OCV5-843: 桌面与移动端统一将蜂群剧本模板收敛进「+」菜单，仅支持蜂群的模型显示。 */
   hasSwarmPlaybooks?: boolean;
   onOpenSwarmPlaybooks?: () => void;
-  canAttach?: boolean;
-  fileInputId?: string;
   auth?: ComposerAuthInput;
   recentSessions?: readonly ComposerRecentSession[];
   selectedSkillNames?: ReadonlySet<string>;
@@ -479,24 +474,6 @@ export function ComposerPlusMenu({
                   </span>
                 )}
                 <ChevronRight size={14} strokeWidth={1.65} aria-hidden className="shrink-0 text-faint" />
-              </DropdownMenuItem>
-            )}
-
-            {canAttach && fileInputId && (
-              <DropdownMenuItem
-                asChild
-                data-testid="composer-menu-local-files"
-                onSelect={(e) => {
-                  // 保持 <label htmlFor> 在点击派发窗口内留在 DOM，确保国产内核原生激活文件选择器。
-                  e.preventDefault();
-                  window.setTimeout(() => onOpenChange(false), 0);
-                }}
-                className="cursor-pointer gap-2.5 rounded-lg px-2.5 py-2"
-              >
-                <label htmlFor={fileInputId} className="flex w-full cursor-pointer items-center gap-2.5">
-                  <Paperclip size={15} strokeWidth={1.65} aria-hidden className="shrink-0 text-muted" />
-                  <span className="flex-1 font-medium">本地文件</span>
-                </label>
               </DropdownMenuItem>
             )}
 

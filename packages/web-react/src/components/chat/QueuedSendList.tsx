@@ -5,10 +5,11 @@
  *   1. 提供一键「投递至当前蜂群」，直接写入蜂群讨论板纠偏而不必中断或等下一轮；
  *   2. 点击「立即发送」（会 abort 整轮蜂群）前弹出轻量二次确认，防止误杀整场多成员协作。
  */
-import { ArrowUp, Clock3, PencilLine, Send, ShieldAlert, Trash2 } from "lucide-react";
+import { ArrowUp, Clock3, Paperclip, PencilLine, Send, ShieldAlert, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { ChatMessage } from "../../lib/chat/model";
 import { canSteerQueuedMessageToSwarm } from "../../lib/chat/socket/pureHelpers";
+import { cn } from "../../lib/utils";
 import { Button, IconButton, Spinner } from "../ui";
 
 function QueuedSendConfirmBar({
@@ -68,6 +69,8 @@ function QueuedSendConfirmBar({
 
 type QueuedSendRowProps = {
   message: ChatMessage;
+  index: number;
+  showOrder: boolean;
   swarmActive: boolean;
   canSteer: boolean;
   isSteering: boolean;
@@ -81,17 +84,58 @@ type QueuedSendRowProps = {
 };
 
 function QueuedSendRow({
-  message, swarmActive, canSteer, isSteering, isConfirming,
+  message, index, showOrder, swarmActive, canSteer, isSteering, isConfirming,
   onEdit, onDelete, onSendNow, onToggleConfirm, onClearConfirm, onSteer,
 }: QueuedSendRowProps) {
   const text = (message.text || "").trim();
+  const visibleMedia = (message._media ?? []).filter((m) => !m.hidden);
+  const firstImage = visibleMedia.find((m) => m.kind === "image" && (m.localSrc || m.url));
+  const imageSrc = firstImage?.localSrc || firstImage?.url;
+  const mediaLabel =
+    visibleMedia.length === 1
+      ? visibleMedia[0]?.filename || (visibleMedia[0]?.kind === "image" ? "图片" : "1 个附件")
+      : `${visibleMedia.length} 个附件`;
+
   return (
-    <li className="flex flex-col gap-1.5 rounded-xl py-1 pl-2.5 pr-1 transition-colors hover:bg-hover/70" data-testid="queued-send-row">
-      <div className="flex items-center gap-1.5">
-        <p className="min-w-0 flex-1 truncate text-left text-body text-fg" title={text || undefined}>
-          {text || <span className="text-faint">（无文字）</span>}
-        </p>
-        <div className="flex shrink-0 items-center gap-0.5">
+    <li className="flex flex-col gap-1.5 rounded-xl px-2.5 py-1.5 transition-colors hover:bg-hover/70" data-testid="queued-send-row">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 sm:flex-nowrap">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          {showOrder && (
+            <span
+              data-testid="queued-send-order"
+              aria-hidden="true"
+              className="inline-flex size-5 shrink-0 items-center justify-center rounded-full border border-border/70 bg-bg/85 text-micro font-semibold tabular-nums text-muted"
+            >
+              {index + 1}
+            </span>
+          )}
+          {text ? (
+            <p className="min-w-0 flex-1 truncate text-left text-body text-fg" title={text}>
+              {text}
+            </p>
+          ) : visibleMedia.length === 0 ? (
+            <p className="min-w-0 flex-1 truncate text-left text-body text-faint">（无文字）</p>
+          ) : null}
+          {visibleMedia.length > 0 && (
+            <span
+              data-testid="queued-send-media-chip"
+              title={mediaLabel}
+              className="inline-flex max-w-[150px] shrink-0 items-center gap-1.5 rounded-full border border-border/70 bg-bg/80 px-2 py-0.5 text-caption font-medium text-muted"
+            >
+              {imageSrc ? (
+                <img
+                  src={imageSrc}
+                  alt={firstImage?.filename || "图片附件"}
+                  className="size-4 shrink-0 rounded-sm object-cover"
+                />
+              ) : (
+                <Paperclip size={11} strokeWidth={1.75} aria-hidden className="shrink-0 text-muted" />
+              )}
+              <span className="truncate">{mediaLabel}</span>
+            </span>
+          )}
+        </div>
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           {canSteer && (
             <Button
               type="button" size="sm" variant="secondary" disabled={isSteering}
@@ -103,17 +147,43 @@ function QueuedSendRow({
               <span>投递至当前蜂群</span>
             </Button>
           )}
-          <IconButton aria-label="修改" title="修改" variant="muted" size="sm" disabled={isSteering} className="oc-btn-tactile" onClick={() => onEdit(message)}>
+          <IconButton
+            aria-label="修改"
+            title="收回输入框修改"
+            variant="muted"
+            size="sm"
+            disabled={isSteering}
+            className="oc-btn-tactile [@media(hover:none)]:size-11"
+            onClick={() => onEdit(message)}
+          >
             <PencilLine size={15} strokeWidth={1.75} />
           </IconButton>
           {onDelete && (
-            <IconButton aria-label="删除" title="删除" variant="muted" size="sm" disabled={isSteering} className="oc-btn-tactile hover:bg-danger-soft hover:text-danger" onClick={() => onDelete(message)}>
+            <IconButton
+              aria-label="删除"
+              title="从待发送队列移除"
+              variant="muted"
+              size="sm"
+              disabled={isSteering}
+              className="oc-btn-tactile hover:bg-danger-soft hover:text-danger [@media(hover:none)]:size-11"
+              onClick={() => onDelete(message)}
+            >
               <Trash2 size={15} strokeWidth={1.75} />
             </IconButton>
           )}
-          <IconButton aria-label="立即发送" title="立即发送" variant="subtle" size="sm" disabled={isSteering} className="oc-btn-tactile oc-btn-secondary-craft ml-0.5" onClick={() => (swarmActive ? onToggleConfirm() : onSendNow(message))}>
-            <ArrowUp size={15} strokeWidth={2.2} />
-          </IconButton>
+          <button
+            type="button"
+            aria-label="立即发送"
+            title={swarmActive ? "中止当前蜂群并立即发送" : "停止当前回合并立即发送"}
+            disabled={isSteering}
+            onClick={() => (swarmActive ? onToggleConfirm() : onSendNow(message))}
+            className={cn(
+              "oc-btn-tactile oc-spring-press ml-0.5 inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-border-strong/70 bg-surface px-2.5 text-caption font-medium text-fg shadow-soft transition-colors hover:border-primary/40 hover:bg-primary hover:text-primary-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3",
+            )}
+          >
+            <ArrowUp size={13} strokeWidth={2.2} aria-hidden />
+            <span>立即发</span>
+          </button>
         </div>
       </div>
       {isConfirming && (
@@ -167,7 +237,7 @@ export function QueuedSendList({
 
   return (
     <div className="mx-auto mb-2 w-full max-w-3xl px-4" data-testid="queued-send-list">
-      <div className="oc-surface-glass overflow-hidden rounded-2xl shadow-soft">
+      <div className="oc-surface-glass overflow-hidden rounded-2xl border border-border/70 shadow-soft">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 border-b border-border/60 px-3.5 py-2 text-caption">
           <span className="inline-flex items-center gap-2 font-medium text-muted">
             <span className="oc-icon-badge oc-icon-badge-accent flex size-5 shrink-0 items-center justify-center rounded-sm">
@@ -182,10 +252,12 @@ export function QueuedSendList({
           </span>
         </div>
         <ul className="flex max-h-[min(15rem,34dvh)] flex-col gap-0.5 overflow-y-auto p-1.5">
-          {messages.map((message) => (
+          {messages.map((message, index) => (
             <QueuedSendRow
               key={message.id}
               message={message}
+              index={index}
+              showOrder={messages.length > 1}
               swarmActive={swarmActive}
               canSteer={Boolean(swarmActive && onSteerToSwarm && canSteerQueuedMessageToSwarm(message))}
               isSteering={steeringId === message.id || Boolean(message._steerClaimed)}

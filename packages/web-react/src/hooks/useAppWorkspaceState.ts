@@ -8,12 +8,14 @@ import {
   parseProjectPath,
   parseSitesPath,
   parseLibraryPath,
-  parseComputerPath,
+  parsePluginsSkillsPath,
+  parseAutomationsPath,
   parseBoardView,
   preferredBoardView,
   parseBoardTicket,
   parseBoardTicketType,
   type BoardViewParam,
+  type PluginsSkillsRouteTab,
   type ProjectRoute,
 } from "./useAppRoute";
 
@@ -40,27 +42,33 @@ export function useAppWorkspaceState() {
   const [activeSiteSlug, setActiveSiteSlug] = useState<string | null>(() =>
     routingEnabled ? (parseSitesPath(location.pathname)?.slug ?? null) : null,
   );
-  // 资料库（/library）与我的电脑（/computer）：并列全屏工作区。
+  // 资料库（/library）、插件与技能（/plugins | /skills）、自动化（/automations）：并列全屏工作区。
   const [libraryOpen, setLibraryOpenState] = useState(
     () => routingEnabled && parseLibraryPath(location.pathname),
   );
-  const [computerOpen, setComputerOpenState] = useState(
-    () => routingEnabled && parseComputerPath(location.pathname),
+  const initialPluginsTab = routingEnabled ? parsePluginsSkillsPath(location.pathname) : null;
+  const [pluginsSkillsOpen, setPluginsSkillsOpenState] = useState(() => initialPluginsTab !== null);
+  const [pluginsSkillsTab, setPluginsSkillsTab] = useState<PluginsSkillsRouteTab>(
+    () => initialPluginsTab ?? "plugins",
   );
-  // 项目主页(/p/<id>[/<tab>])：第三个并列工作区。null = 不在项目主页。
+  const [automationsOpen, setAutomationsOpenState] = useState(
+    () => routingEnabled && parseAutomationsPath(location.pathname),
+  );
+  // 项目主页(/p/<id>[/<tab>])：并列工作区。null = 不在项目主页。
   const [projectHome, setProjectHome] = useState<ProjectRoute | null>(null);
   // 启动深链 /p/<id> 的未决目标：等项目列表到达再打开(useAppRoute),不存在则回 /。
   const [pendingRouteProject, setPendingRouteProject] = useState<ProjectRoute | null>(() =>
     routingEnabled ? parseProjectPath(location.pathname) : null,
   );
-  // 所有「去对话 / 去任务面板 / 去站点 / 去资料库 / 去我的电脑」的入口都经这里：切工作区即离开其余并列工作区。
+  // 所有「去对话 / 去任务面板 / 去站点 / 去资料库 / 去插件与技能 / 去自动化」的入口都经这里：切工作区即离开其余并列工作区。
   // 用户主动导航也作废未决的 /p/<id> 深链恢复(否则列表迟到后会把人拽回项目主页)。
   const setBoardOpen = useCallback((open: boolean) => {
     setBoardOpenState(open);
     setSitesOpenState(false);
     setActiveSiteSlug(null);
     setLibraryOpenState(false);
-    setComputerOpenState(false);
+    setPluginsSkillsOpenState(false);
+    setAutomationsOpenState(false);
     setProjectHome(null);
     setPendingRouteProject(null);
   }, []);
@@ -69,21 +77,35 @@ export function useAppWorkspaceState() {
     setActiveSiteSlug(slug);
     setBoardOpenState(false);
     setLibraryOpenState(false);
-    setComputerOpenState(false);
+    setPluginsSkillsOpenState(false);
+    setAutomationsOpenState(false);
     setProjectHome(null);
     setPendingRouteProject(null);
   }, []);
   const openLibrary = useCallback(() => {
     setLibraryOpenState(true);
-    setComputerOpenState(false);
+    setPluginsSkillsOpenState(false);
+    setAutomationsOpenState(false);
     setBoardOpenState(false);
     setSitesOpenState(false);
     setActiveSiteSlug(null);
     setProjectHome(null);
     setPendingRouteProject(null);
   }, []);
-  const openComputer = useCallback(() => {
-    setComputerOpenState(true);
+  const openPluginsSkills = useCallback((tab: PluginsSkillsRouteTab = "plugins") => {
+    setPluginsSkillsTab(tab);
+    setPluginsSkillsOpenState(true);
+    setAutomationsOpenState(false);
+    setLibraryOpenState(false);
+    setBoardOpenState(false);
+    setSitesOpenState(false);
+    setActiveSiteSlug(null);
+    setProjectHome(null);
+    setPendingRouteProject(null);
+  }, []);
+  const openAutomations = useCallback(() => {
+    setAutomationsOpenState(true);
+    setPluginsSkillsOpenState(false);
     setLibraryOpenState(false);
     setBoardOpenState(false);
     setSitesOpenState(false);
@@ -111,7 +133,9 @@ export function useAppWorkspaceState() {
     urlRoute, params, demo, resetToken, desktopEnroll, studio, routingEnabled,
     pendingRouteSession, setPendingRouteSession, boardOpen, setBoardOpen, setBoardOpenState,
     sitesOpen, setSitesOpenState, activeSiteSlug, setActiveSiteSlug, openSites,
-    libraryOpen, setLibraryOpenState, openLibrary, computerOpen, setComputerOpenState, openComputer,
+    libraryOpen, setLibraryOpenState, openLibrary,
+    pluginsSkillsOpen, setPluginsSkillsOpenState, pluginsSkillsTab, setPluginsSkillsTab, openPluginsSkills,
+    automationsOpen, setAutomationsOpenState, openAutomations,
     projectHome, setProjectHome, pendingRouteProject, setPendingRouteProject, boardView, setBoardView,
     boardTicketId, setBoardTicketId, boardTicketType, setBoardTicketType, view,
     setView, authMode, setAuthMode,

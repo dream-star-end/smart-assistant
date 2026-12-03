@@ -2226,9 +2226,8 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     expect(screen.queryByRole("button", { name: /切换主题/ })).toBeNull();
   });
 
-  it("Manus 2.0 顶区含新建任务快捷键角标与资料库；我的工作台/探索支持折叠持久化、云端电脑状态点及账号菜单设置快捷键", () => {
+  it("Manus 2.0 顶区含新建任务快捷键角标与资料库；我的工作台仅含插件与技能/自动化且支持高亮与折叠持久化、账号菜单含设置快捷键", () => {
     const onOpenLibrary = vi.fn();
-    const onOpenComputer = vi.fn();
     const onOpenSkills = vi.fn();
     const onOpenAutomation = vi.fn();
     const onOpenPreferences = vi.fn();
@@ -2236,11 +2235,10 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     const { rerender } = renderSidebar({
       onOpenLibrary,
       isLibraryActive: true,
-      onOpenComputer,
-      isComputerActive: false,
-      containerStatus: "running",
       onOpenSkills,
+      isPluginsSkillsActive: false,
       onOpenAutomation,
+      isAutomationsActive: false,
       onOpenSites: () => {},
       onOpenBoard: () => {},
       onOpenMarketplace: () => {},
@@ -2255,19 +2253,20 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     fireEvent.click(libBtn);
     expect(onOpenLibrary).toHaveBeenCalledTimes(1);
 
-    const compBtn = screen.getByTestId("computer-nav");
-    expect(compBtn).toHaveAttribute("data-container-status", "running");
-    expect(compBtn).toHaveAttribute("title", "云端电脑：运行中");
-    expect(screen.getByTestId("computer-status-dot")).toBeInTheDocument();
-    fireEvent.click(compBtn);
-    expect(onOpenComputer).toHaveBeenCalledTimes(1);
+    // 云端电脑入口已彻底移除
+    expect(screen.queryByTestId("computer-nav")).toBeNull();
+    expect(screen.queryByText("云端电脑")).toBeNull();
+
+    // 顶区具备最大高度与内部滚动保护，避免窄矮屏展开分组时挤出下方会话列表
+    const primary = document.querySelector("[data-product-entry-scope='sidebar-primary']")!;
+    expect(primary).toHaveClass("max-h-[55%]", "overflow-y-auto");
 
     fireEvent.click(screen.getByTestId("manage-nav"));
     fireEvent.click(screen.getByTestId("automation-nav"));
     expect(onOpenSkills).toHaveBeenCalledTimes(1);
     expect(onOpenAutomation).toHaveBeenCalledTimes(1);
 
-    // 折叠「我的工作台」分组并持久化到 localStorage；分组头字号 text-caption + 触屏最小高度
+    // 折叠「我的工作台」分组并持久化到桌面 localStorage；分组头字号 text-caption + 触屏最小高度
     const workspaceToggle = screen.getByRole("button", { name: "我的工作台" });
     expect(workspaceToggle).toHaveClass("text-caption", "[@media(hover:none)]:min-h-10");
     const exploreToggle = screen.getByRole("button", { name: "探索" });
@@ -2275,12 +2274,12 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     expect(workspaceToggle).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(workspaceToggle);
     expect(workspaceToggle).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByTestId("computer-nav")).toBeNull();
+    expect(screen.queryByTestId("manage-nav")).toBeNull();
     expect(JSON.parse(localStorage.getItem("oc_v5_sidebar_nav_sections_v1") ?? "{}")).toMatchObject({
       workspace: true,
     });
 
-    // 展开后验证四态容器映射（启动中 / 异常 / 休眠中）
+    // 展开后验证「插件与技能」与「自动化」全屏工作区高亮态
     fireEvent.click(workspaceToggle);
     rerender(
       <Sidebar
@@ -2290,13 +2289,14 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
         onNew={() => {}}
         onRename={() => {}}
         onDelete={() => {}}
-        onOpenComputer={onOpenComputer}
-        containerStatus="provisioning"
+        onOpenSkills={onOpenSkills}
+        isPluginsSkillsActive
+        onOpenAutomation={onOpenAutomation}
         onOpenPreferences={onOpenPreferences}
       />,
     );
-    expect(screen.getByTestId("computer-nav")).toHaveAttribute("data-container-status", "starting");
-    expect(screen.getByTestId("computer-nav")).toHaveAttribute("title", "云端电脑：启动中");
+    expect(screen.getByTestId("manage-nav")).toHaveAttribute("aria-current", "true");
+    expect(screen.getByTestId("automation-nav")).not.toHaveAttribute("aria-current");
 
     rerender(
       <Sidebar
@@ -2306,36 +2306,95 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
         onNew={() => {}}
         onRename={() => {}}
         onDelete={() => {}}
-        onOpenComputer={onOpenComputer}
-        containerStatus="error"
+        onOpenSkills={onOpenSkills}
+        onOpenAutomation={onOpenAutomation}
+        isAutomationsActive
         onOpenPreferences={onOpenPreferences}
       />,
     );
-    expect(screen.getByTestId("computer-nav")).toHaveAttribute("data-container-status", "error");
-    expect(screen.getByTestId("computer-nav")).toHaveAttribute("title", "云端电脑：状态异常");
-
-    rerender(
-      <Sidebar
-        sessions={sessions}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        onOpenComputer={onOpenComputer}
-        isComputerActive
-        containerStatus="stopped"
-        onOpenPreferences={onOpenPreferences}
-      />,
-    );
-    expect(screen.getByTestId("computer-nav")).toHaveAttribute("data-container-status", "sleeping");
-    expect(screen.getByTestId("computer-nav")).toHaveAttribute("title", "云端电脑：休眠中");
-    expect(screen.getByTestId("computer-nav")).toHaveAttribute("aria-current", "true");
+    expect(screen.getByTestId("manage-nav")).not.toHaveAttribute("aria-current");
+    expect(screen.getByTestId("automation-nav")).toHaveAttribute("aria-current", "true");
 
     // 账号菜单「设置」行展示快捷键提示且不破坏可访问名称（非 Mac 使用 Ctrl+Shift+,）
     openAccountMenu();
     expect(screen.getByRole("menuitem", { name: "设置" })).toBeInTheDocument();
     expect(screen.getByTestId("account-menu-settings-shortcut")).toHaveTextContent("Ctrl+Shift+,");
+  });
+
+  it("移动端默认折叠「我的工作台」与「探索」，与桌面端 localStorage 严格隔离，并支持点击展开（OCV5-998）", () => {
+    // 即使桌面端已持久化为全部展开，移动端首次打开仍必须默认折叠
+    localStorage.setItem(
+      "oc_v5_sidebar_nav_sections_v1",
+      JSON.stringify({ workspace: false, explore: false }),
+    );
+
+    const { unmount } = renderSidebar({
+      mobile: true,
+      onOpenSkills: () => {},
+      onOpenAutomation: () => {},
+      onOpenSites: () => {},
+      onOpenBoard: () => {},
+      onOpenMarketplace: () => {},
+    });
+
+    const workspaceToggle = screen.getByRole("button", { name: "我的工作台" });
+    const exploreToggle = screen.getByRole("button", { name: "探索" });
+    expect(workspaceToggle).toHaveAttribute("aria-expanded", "false");
+    expect(exploreToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("manage-nav")).toBeNull();
+    expect(screen.queryByTestId("automation-nav")).toBeNull();
+    expect(screen.queryByTestId("sites-nav")).toBeNull();
+
+    // 移动端点击展开「我的工作台」，只写入移动端独立存储键，不污染桌面键
+    fireEvent.click(workspaceToggle);
+    expect(workspaceToggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("manage-nav")).toBeInTheDocument();
+    expect(screen.getByTestId("automation-nav")).toBeInTheDocument();
+    expect(exploreToggle).toHaveAttribute("aria-expanded", "false");
+    expect(
+      JSON.parse(localStorage.getItem("oc_v5_sidebar_nav_sections_mobile_v1") ?? "{}"),
+    ).toEqual({ workspace: false, explore: true });
+    expect(
+      JSON.parse(localStorage.getItem("oc_v5_sidebar_nav_sections_v1") ?? "{}"),
+    ).toEqual({ workspace: false, explore: false });
+    unmount();
+
+    // 桌面端依然按桌面存储键默认展开，不被移动端折叠态污染
+    renderSidebar({
+      onOpenSkills: () => {},
+      onOpenAutomation: () => {},
+      onOpenSites: () => {},
+      onOpenBoard: () => {},
+      onOpenMarketplace: () => {},
+    });
+    expect(screen.getByRole("button", { name: "我的工作台" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "探索" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("sites-nav")).toBeInTheDocument();
+  });
+
+  it("视口宽度 <768px（matchMedia 命中）时未传 mobile prop 也自动默认折叠分组（OCV5-998）", () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn((query: string) => ({
+      matches: query === "(max-width: 767.98px)",
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+    try {
+      renderSidebar({
+        onOpenSkills: () => {},
+        onOpenAutomation: () => {},
+        onOpenSites: () => {},
+      });
+      expect(screen.getByRole("button", { name: "我的工作台" })).toHaveAttribute("aria-expanded", "false");
+      expect(screen.getByRole("button", { name: "探索" })).toHaveAttribute("aria-expanded", "false");
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 
   it("项目超过 5 条时末尾「查看全部 N 条」打开项目主页", () => {

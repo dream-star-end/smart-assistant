@@ -28,11 +28,11 @@ import {
   subscribeTicketApprovalPending,
 } from "../lib/sessionStatus";
 import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
-import type { AgentStatus, AuthSession, ChatProject, LockedPublicModel, Message, PublicModel, Session } from "../lib/types";
-import type { AgentGatePhase } from "./useAgentGate";
+import type { AuthSession, ChatProject, LockedPublicModel, Message, PublicModel, Session } from "../lib/types";
 import {
   activePanelOf,
   type BoardViewParam,
+  type PluginsSkillsRouteTab,
   type ProjectRoute,
   type WorkspaceView,
   useAppRoute,
@@ -102,42 +102,6 @@ export function useModelCatalogState(input: {
     modelSwitchPreparing, setModelSwitchPreparing,
     clearModelCatalog,
   };
-}
-
-function containerStatusFromAgentStatus(status: AgentStatus, chatProvisioning: boolean): string {
-  if (chatProvisioning) return "provisioning";
-  if (!status.runtimeReady) return "stopped";
-  const raw = (status.container?.status ?? "").trim().toLowerCase();
-  return raw || "stopped";
-}
-
-/**
- * 统一计算侧边栏「我的电脑」指示灯状态：
- * - 优先消费 `/computer` 页面实时报回的 `liveAgentStatus`；
- * - 未进入 `/computer` 时回落 `gatePhase`；
- * - 当 `ondemand` 且无实际 `container.status` 时不再假报 `"running"`，与 `ComputerStatusView` 保持单一口径。
- */
-export function resolveSidebarContainerStatus(input: {
-  demo: boolean;
-  gatePhase: AgentGatePhase;
-  liveAgentStatus: AgentStatus | null;
-  chatProvisioning: boolean;
-}): string | null {
-  if (input.demo) return null;
-  if (input.liveAgentStatus) {
-    return containerStatusFromAgentStatus(input.liveAgentStatus, input.chatProvisioning);
-  }
-  const { gatePhase, chatProvisioning } = input;
-  if (gatePhase.kind === "ready" || gatePhase.kind === "dormant") {
-    return containerStatusFromAgentStatus(gatePhase.status, chatProvisioning);
-  }
-  if (gatePhase.kind === "provisioning" || gatePhase.kind === "opening") {
-    return "provisioning";
-  }
-  if (gatePhase.kind === "error") {
-    return "error";
-  }
-  return null;
 }
 
 export function resolveVisibleCatalog(input: {
@@ -573,7 +537,8 @@ export function isDraftPreparationEnabled(input: {
   boardOpen: boolean;
   sitesOpen: boolean;
   libraryOpen?: boolean;
-  computerOpen?: boolean;
+  pluginsSkillsOpen?: boolean;
+  automationsOpen?: boolean;
   collabMode: CollabMode;
   modelId: string | undefined;
   serviceTier: ServiceTier | null;
@@ -587,7 +552,8 @@ export function isDraftPreparationEnabled(input: {
     input.boardOpen ||
     input.sitesOpen ||
     input.libraryOpen ||
-    input.computerOpen
+    input.pluginsSkillsOpen ||
+    input.automationsOpen
   )
     return false;
   if (input.collabMode !== "solo" || !input.modelId) return false;
@@ -656,8 +622,12 @@ export function useAppRouteSync(input: {
   openSites: (slug?: string | null) => void;
   libraryOpen?: boolean;
   setLibraryOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
-  computerOpen?: boolean;
-  setComputerOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
+  pluginsSkillsOpen?: boolean;
+  setPluginsSkillsOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
+  pluginsSkillsTab?: PluginsSkillsRouteTab;
+  openPluginsSkills?: (tab?: PluginsSkillsRouteTab) => void;
+  automationsOpen?: boolean;
+  setAutomationsOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
   projectHome: ProjectRoute | null;
   setProjectHome: React.Dispatch<React.SetStateAction<ProjectRoute | null>>;
   pendingRouteProject: ProjectRoute | null;
@@ -687,11 +657,13 @@ export function useAppRouteSync(input: {
         ? "sites"
         : input.libraryOpen
           ? "library"
-          : input.computerOpen
-            ? "computer"
-            : input.projectHome
-              ? "project"
-              : "chat";
+          : input.pluginsSkillsOpen
+            ? "plugins"
+            : input.automationsOpen
+              ? "automations"
+              : input.projectHome
+                ? "project"
+                : "chat";
 
   useAppRoute({
     enabled: input.routingEnabled,
@@ -725,11 +697,14 @@ export function useAppRouteSync(input: {
       input.setSitesOpenState(false);
       input.setActiveSiteSlug(null);
       input.setLibraryOpenState?.(false);
-      input.setComputerOpenState?.(false);
+      input.setPluginsSkillsOpenState?.(false);
+      input.setAutomationsOpenState?.(false);
       input.setProjectHome(route);
     },
     siteSlug: input.activeSiteSlug,
     onOpenSites: (slug) => input.openSites(slug),
+    pluginsTab: input.pluginsSkillsTab,
+    onOpenPluginsSkills: (tab) => input.openPluginsSkills?.(tab),
     onPopWorkspace: (ws) => {
       input.setBoardOpenState(TASKBOARD_ENABLED && ws === "board");
       if (ws !== "sites") {
@@ -737,7 +712,8 @@ export function useAppRouteSync(input: {
         input.setActiveSiteSlug(null);
       }
       input.setLibraryOpenState?.(ws === "library");
-      input.setComputerOpenState?.(ws === "computer");
+      input.setPluginsSkillsOpenState?.(ws === "plugins");
+      input.setAutomationsOpenState?.(ws === "automations");
       if (ws !== "project") input.setProjectHome(null);
     },
     onPopBoardParams: (nextView, ticket, ticketType) => {

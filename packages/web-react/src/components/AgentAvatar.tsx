@@ -16,31 +16,38 @@ export function AgentAvatar({
   className,
   iconSize = 16,
   name,
+  tone = 'vivid',
 }: {
   agent: Pick<Agent, 'icon' | 'grad' | 'avatarEmoji'>
   className?: string
   iconSize?: number
   /** 可及名;有则 role="img",无则对读屏隐藏。 */
   name?: string
+  /** 顶栏等高克制区域传 `subtle`：去掉刺眼高饱和渐变球，改为编辑风暖灰微框，仍保留 emoji/图标识别度。 */
+  tone?: 'vivid' | 'subtle'
 }) {
   const grad = agent.grad ?? 'from-violet-500 to-fuchsia-600'
   const Icon = agent.icon
   const a11y = name ? { role: 'img' as const, 'aria-label': name } : { 'aria-hidden': true as const }
+  const subtle = tone === 'subtle'
   return (
     <span
       {...a11y}
+      data-avatar-tone={tone}
       className={cn(
-        'relative flex shrink-0 select-none items-center justify-center overflow-hidden bg-gradient-to-br leading-none text-white ring-1 ring-inset ring-white/20 transition-transform duration-150 ease-standard',
-        grad,
+        'relative flex shrink-0 select-none items-center justify-center overflow-hidden leading-none transition-transform duration-150 ease-standard',
+        subtle
+          ? 'bg-fg/[0.06] text-muted ring-1 ring-inset ring-border/80'
+          : cn('bg-gradient-to-br text-white ring-1 ring-inset ring-white/20', grad),
         className,
       )}
     >
       {agent.avatarEmoji ? (
-        <span className="relative z-[1]" style={{ fontSize: iconSize + 2, lineHeight: 1 }}>
+        <span className="relative z-[1]" style={{ fontSize: iconSize + 1, lineHeight: 1 }}>
           {agent.avatarEmoji}
         </span>
       ) : Icon ? (
-        <Icon size={iconSize} strokeWidth={1.75} className="relative z-[1]" aria-hidden="true" />
+        <Icon size={iconSize} strokeWidth={subtle ? 1.65 : 1.75} className="relative z-[1]" aria-hidden="true" />
       ) : (
         <AtelierIcon name="sparkles" size={iconSize} className="relative z-[1]" />
       )}

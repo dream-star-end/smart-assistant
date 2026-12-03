@@ -3,13 +3,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PRODUCT_CAPABILITIES } from '../lib/productCapabilities'
 import {
   activePanelOf,
+  parseAutomationsPath,
   parseBoardPath,
   parseBoardTicket,
   parseBoardTicketType,
   parseBoardView,
-  parseComputerPath,
   parseLibraryPath,
   parsePanelParam,
+  parsePluginsSkillsPath,
   parseProjectPath,
   parseSitesPath,
   parseTutorialCase,
@@ -18,6 +19,7 @@ import {
   parseTutorialTab,
   parseTutorialTopic,
   parseTutorialWork,
+  pluginsSkillsPath,
   preferredBoardView,
   projectPath,
   readLocationRoute,
@@ -631,28 +633,45 @@ describe('站点工作区 URL /sites[/<slug>]（OCV5-797）', () => {
   })
 })
 
-describe('资料库 /library 与 我的电脑 /computer 工作区路由', () => {
+describe('资料库 /library、插件与技能 /plugins|/skills、自动化 /automations 与旧 /computer 回落路由', () => {
   afterEach(() => {
     cleanup()
     window.history.replaceState({}, '', '/')
   })
 
-  it('parseLibraryPath / parseComputerPath 只认精确路径，workspaceWantPath 输出对应路径', () => {
+  it('路径解析与 workspaceWantPath 输出精确匹配', () => {
     expect(parseLibraryPath('/library')).toBe(true)
     expect(parseLibraryPath('/library/')).toBe(false)
     expect(parseLibraryPath('/library/1')).toBe(false)
-    expect(parseComputerPath('/computer')).toBe(true)
-    expect(parseComputerPath('/computer/')).toBe(false)
-    expect(parseComputerPath('/computer/status')).toBe(false)
+
+    expect(parsePluginsSkillsPath('/plugins')).toBe('plugins')
+    expect(parsePluginsSkillsPath('/skills')).toBe('skills')
+    expect(parsePluginsSkillsPath('/plugins/')).toBeNull()
+    expect(parsePluginsSkillsPath('/skills/detail')).toBeNull()
+    expect(pluginsSkillsPath('plugins')).toBe('/plugins')
+    expect(pluginsSkillsPath('skills')).toBe('/skills')
+    expect(pluginsSkillsPath(null)).toBe('/plugins')
+
+    expect(parseAutomationsPath('/automations')).toBe(true)
+    expect(parseAutomationsPath('/automations/')).toBe(false)
+    expect(parseAutomationsPath('/automations/1')).toBe(false)
+
     expect(workspaceWantPath('library', 's1', false)).toBe('/library')
-    expect(workspaceWantPath('computer', 's1', false)).toBe('/computer')
+    expect(workspaceWantPath('plugins', 's1', false, null, null, 'plugins')).toBe('/plugins')
+    expect(workspaceWantPath('plugins', 's1', false, null, null, 'skills')).toBe('/skills')
+    expect(workspaceWantPath('automations', 's1', false)).toBe('/automations')
   })
 
-  it('切到 library / computer 时 pushState，popstate 正确反灌对应工作区', () => {
+  it('切到 library / plugins / automations 时 pushState，页签切换 replaceState，popstate 正确反灌；旧 /computer 安全回落到 /', () => {
     window.history.replaceState({}, '', '/')
     const push = vi.spyOn(window.history, 'pushState')
     const onPopWorkspace = vi.fn()
-    const makeOpts = (workspace: 'chat' | 'library' | 'computer'): UseAppRouteOptions => ({
+    const onOpenPluginsSkills = vi.fn()
+    const onPopToRoot = vi.fn()
+    const makeOpts = (
+      workspace: 'chat' | 'library' | 'plugins' | 'automations',
+      pluginsTab: 'plugins' | 'skills' = 'plugins',
+    ): UseAppRouteOptions => ({
       enabled: true,
       inWorkspace: true,
       activeId: undefined,
@@ -661,9 +680,11 @@ describe('资料库 /library 与 我的电脑 /computer 工作区路由', () => 
       pendingSessionId: null,
       clearPendingSession: () => {},
       selectSession: () => {},
-      onPopToRoot: () => {},
+      onPopToRoot,
       activePanel: null,
       workspace,
+      pluginsTab,
+      onOpenPluginsSkills,
       onPopWorkspace,
     })
 
@@ -674,9 +695,18 @@ describe('资料库 /library 与 我的电脑 /computer 工作区路由', () => 
     expect(window.location.pathname).toBe('/library')
     expect(push).toHaveBeenCalledTimes(1)
 
-    rerender(makeOpts('computer'))
-    expect(window.location.pathname).toBe('/computer')
+    rerender(makeOpts('plugins', 'plugins'))
+    expect(window.location.pathname).toBe('/plugins')
     expect(push).toHaveBeenCalledTimes(2)
+
+    // 同工作区切换页签走 replaceState，不压栈
+    rerender(makeOpts('plugins', 'skills'))
+    expect(window.location.pathname).toBe('/skills')
+    expect(push).toHaveBeenCalledTimes(2)
+
+    rerender(makeOpts('automations'))
+    expect(window.location.pathname).toBe('/automations')
+    expect(push).toHaveBeenCalledTimes(3)
 
     act(() => {
       window.history.pushState({}, '', '/library')
@@ -685,10 +715,46 @@ describe('资料库 /library 与 我的电脑 /computer 工作区路由', () => 
     expect(onPopWorkspace).toHaveBeenLastCalledWith('library')
 
     act(() => {
+      window.history.pushState({}, '', '/skills')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(onPopWorkspace).toHaveBeenLastCalledWith('plugins')
+    expect(onOpenPluginsSkills).toHaveBeenLastCalledWith('skills')
+
+    act(() => {
+      window.history.pushState({}, '', '/automations')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(onPopWorkspace).toHaveBeenLastCalledWith('automations')
+
+    // 旧书签 /computer popstate 安全回落到 /
+    act(() => {
       window.history.pushState({}, '', '/computer')
       window.dispatchEvent(new PopStateEvent('popstate'))
     })
-    expect(onPopWorkspace).toHaveBeenLastCalledWith('computer')
+    expect(onPopWorkspace).toHaveBeenLastCalledWith('chat')
+    expect(onPopToRoot).toHaveBeenCalled()
+    expect(window.location.pathname).toBe('/')
     push.mockRestore()
+  })
+
+  it('启动直接访问已下线的 /computer 路径时自动 replaceState 回落到 /', () => {
+    window.history.replaceState({}, '', '/computer')
+    renderHook(() =>
+      useAppRoute({
+        enabled: true,
+        inWorkspace: true,
+        activeId: undefined,
+        sessions: [],
+        serverListSettled: true,
+        pendingSessionId: null,
+        clearPendingSession: () => {},
+        selectSession: () => {},
+        onPopToRoot: () => {},
+        activePanel: null,
+        workspace: 'chat',
+      }),
+    )
+    expect(window.location.pathname).toBe('/')
   })
 })

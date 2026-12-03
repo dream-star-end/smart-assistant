@@ -6,9 +6,10 @@ import type { ContainerWebPreview } from "../ContainerWebPreview";
 import type { DesktopEnrollPage } from "../DesktopEnrollPage";
 import type { ImageAnnotationEditor, ImageAnnotationSource } from "../ImageAnnotationEditor";
 import type { InspectorPanel, InspectorPanelContent } from "../InspectorPanel";
-import type { ComputerStatusView } from "../computer/ComputerStatusView";
 import type { Landing } from "../Landing";
 import type { LibraryWorkspaceView } from "../library/LibraryWorkspaceView";
+import type { AutomationsWorkspaceView } from "../manage/AutomationsWorkspaceView";
+import type { PluginsSkillsWorkspaceView } from "../manage/PluginsSkillsWorkspaceView";
 import type { ProjectHome } from "../project/ProjectHome";
 import type { SitesWorkspaceView } from "../sites/SitesWorkspaceView";
 import type { StudioApp } from "../studio/StudioApp";
@@ -23,7 +24,7 @@ import type { ImageEditSubmit } from "./imageEditActions";
 import { SwarmBoardDrawer } from "./lazyTimelineCards";
 import type { QuickAskWindow } from "./QuickAskWindow";
 import type { ToolLike } from "../tool/format";
-import type { BoardViewParam, ProjectRoute, TutorialTab, TutorialWorkId } from "../../hooks/useAppRoute";
+import type { BoardViewParam, PluginsSkillsRouteTab, ProjectRoute, TutorialTab, TutorialWorkId } from "../../hooks/useAppRoute";
 import { resolveSiteEditTarget, type useAppWorkspaceState } from "../../hooks/useAppWorkspaceState";
 import type { QuickAskState } from "../../hooks/useCentersOverlayState";
 import type { UseChatSocket } from "../../hooks/useChatSocket";
@@ -38,7 +39,7 @@ import type { ProductCapability, ProductFeatureId } from "../../lib/productCapab
 import { TASKBOARD_ENABLED } from "../../lib/taskboardFeature";
 import { resolveTutorialAction, type TutorialActionContext } from "../../lib/tutorialActions";
 import type { TutorialCase, TutorialCaseId } from "../../lib/tutorialCaseCatalog";
-import type { AgentStatus, AuthSession, ChatProject, Message, PublicConfig, PublicModel, Session, User } from "../../lib/types";
+import type { AuthSession, ChatProject, Message, PublicConfig, PublicModel, Session, User } from "../../lib/types";
 
 export type AppRouterViews = {
   BootSplash: ComponentType<ComponentProps<typeof BootSplash>>;
@@ -52,7 +53,8 @@ export type AppRouterViews = {
   TaskboardView: ComponentType<ComponentProps<typeof TaskboardView>>;
   SitesWorkspaceView: ComponentType<ComponentProps<typeof SitesWorkspaceView>>;
   LibraryWorkspaceView: ComponentType<ComponentProps<typeof LibraryWorkspaceView>>;
-  ComputerStatusView: ComponentType<ComponentProps<typeof ComputerStatusView>>;
+  PluginsSkillsWorkspaceView: ComponentType<ComponentProps<typeof PluginsSkillsWorkspaceView>>;
+  AutomationsWorkspaceView: ComponentType<ComponentProps<typeof AutomationsWorkspaceView>>;
   ProjectHome: ComponentType<ComponentProps<typeof ProjectHome>>;
   InspectorPanel: ComponentType<ComponentProps<typeof InspectorPanel>>;
   InspectorPanelContent: ComponentType<ComponentProps<typeof InspectorPanelContent>>;
@@ -344,9 +346,15 @@ export type AppWorkspaceMainBranchProps = {
   setActiveSiteSlug: React.Dispatch<React.SetStateAction<string | null>>;
   openSites?: (slug?: string | null) => void;
   openLibrary?: () => void;
-  onAgentStatusChange?: (status: AgentStatus) => void;
   libraryOpen?: boolean;
-  computerOpen?: boolean;
+  pluginsSkillsOpen?: boolean;
+  pluginsSkillsTab?: PluginsSkillsRouteTab;
+  automationsOpen?: boolean;
+  autoAuthorizePluginSlug?: string | null;
+  onAutoAuthorizeConsumed?: () => void;
+  onOpenMarketplace?: (kind: "skill" | "connector") => void;
+  onOpenHelp?: (featureId: ProductFeatureId) => void;
+  onRequireLogin?: () => void;
   homeProject: ChatProject | undefined;
   projectHome: ProjectRoute | null;
   setProjectHome: React.Dispatch<React.SetStateAction<ProjectRoute | null>>;
@@ -513,25 +521,46 @@ export function AppWorkspaceMainBranch(props: AppWorkspaceMainBranchProps) {
       </LazyBoundary>
     );
   }
-  if (props.computerOpen && !demo && auth) {
+  if (props.pluginsSkillsOpen && !demo && auth) {
     return (
       <LazyBoundary fallback={<views.SplashFallback />}>
-        <views.ComputerStatusView
+        <views.PluginsSkillsWorkspaceView
           auth={auth}
-          onStartChatWithPrompt={(prompt) => {
-            props.setBoardOpen(false);
-            props.handleNew();
-            props.setComposerPrefill({ text: prompt, nonce: Date.now() });
-          }}
-          onOpenAutomation={() => props.openManage("cron")}
-          onOpenSites={props.openSites ? () => props.openSites?.(null) : undefined}
-          onOpenLibrary={props.openLibrary}
-          onStatusChange={props.onAgentStatusChange}
-          onBackToChat={() => props.setBoardOpen(false)}
+          initialTab={props.pluginsSkillsTab}
+          autoAuthorizePluginSlug={props.autoAuthorizePluginSlug}
+          onAutoAuthorizeConsumed={props.onAutoAuthorizeConsumed}
           onOpenMobileNav={() => props.setMobileNavOpen(true)}
           sidebarCollapsed={props.collapsed}
           onExpandSidebar={() => props.setCollapsed(false)}
           sessionUnreadCount={props.unreadCount}
+          onOpenMarketplace={props.onOpenMarketplace}
+          onAskInChat={(text) => {
+            props.setBoardOpen(false);
+            props.handleNew();
+            props.setComposerPrefill({ text, nonce: Date.now() });
+          }}
+          onOpenHelp={props.onOpenHelp}
+          onRequireLogin={props.onRequireLogin}
+        />
+      </LazyBoundary>
+    );
+  }
+  if (props.automationsOpen && !demo && auth) {
+    return (
+      <LazyBoundary fallback={<views.SplashFallback />}>
+        <views.AutomationsWorkspaceView
+          auth={auth}
+          onOpenMobileNav={() => props.setMobileNavOpen(true)}
+          sidebarCollapsed={props.collapsed}
+          onExpandSidebar={() => props.setCollapsed(false)}
+          sessionUnreadCount={props.unreadCount}
+          onAskInChat={(text) => {
+            props.setBoardOpen(false);
+            props.handleNew();
+            props.setComposerPrefill({ text, nonce: Date.now() });
+          }}
+          onOpenHelp={props.onOpenHelp}
+          onRequireLogin={props.onRequireLogin}
         />
       </LazyBoundary>
     );

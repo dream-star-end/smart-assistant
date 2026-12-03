@@ -2,7 +2,6 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { BRAND } from "../lib/brand";
-import { COMPOSER_PREFS_STORAGE_KEY } from "../hooks/useLocalComposerPrefs";
 import { Composer, ENV_PREP_EXPECTED_MS, SWARM_PLACEHOLDER, WEBSITE_MODE_PLACEHOLDER } from "./Composer";
 import { ToastProvider } from "./ui";
 
@@ -200,9 +199,9 @@ describe("Composer environment preparing", () => {
   });
 });
 
-// C-02:生成中 Composer 唯一按钮是「停止」,桌面 Enter 排队无反馈、触屏 Enter=换行根本没有排队入口。
-describe("Composer 生成中排队发送", () => {
-  test("busy 且有正文 → 出现「排队发送」并调用 onSend,「停止」仍是唯一 Stop 控件", () => {
+// OCV5-998: 运行中主圆钮「停止 ⇄ 发送」智能切换 + 顶栏逃生停止钮 + 零冗余排队入口。
+describe("Composer 生成中主圆钮停止⇄发送切换与逃生停止", () => {
+  test("busy 空输入框显示停止钮、无多余排队入口；输入文字后主圆钮切换为发送，顶栏浮现唯一逃生停止钮，发送清空后切回停止", () => {
     const onSend = vi.fn();
     const onStop = vi.fn();
     render(
@@ -210,15 +209,111 @@ describe("Composer 生成中排队发送", () => {
         <Composer busy onSend={onSend} onStop={onStop} />
       </ToastProvider>,
     );
-    expect(screen.queryByRole("button", { name: "排队发送" })).toBeNull();
+    // 态 A：运行中且空输入框 -> 主圆钮为停止，无策略下拉、无独立排队钮、无顶栏逃生停止钮
+    expect(screen.queryByTestId("composer-running-send-mode")).toBeNull();
+    expect(screen.queryByTestId("composer-running-send-btn")).toBeNull();
+    expect(screen.queryByTestId("composer-tray-stop-btn")).toBeNull();
+    const stopOnly = screen.getByRole("button", { name: "停止" });
+    expect(stopOnly).toHaveAttribute("title", "停止生成");
+    expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
+
+    // 仅输入空白仍维持停止态
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "   " } });
+    expect(screen.getByRole("button", { name: "停止" })).toBe(stopOnly);
+    expect(screen.queryByTestId("composer-tray-stop-btn")).toBeNull();
+
+    // 态 B：输入文字 -> 主圆钮切为发送，顶栏出现逃生停止钮，全屏仍仅唯一 Stop 控件（T35）
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "生成中先排上这一条" } });
-    const queue = screen.getByRole("button", { name: "排队发送" });
-    expect(screen.getAllByRole("button", { name: "停止" })).toHaveLength(1);
-    fireEvent.click(queue);
+    const sendBtn = screen.getByRole("button", { name: "发送" });
+    expect(sendBtn).not.toBeDisabled();
+    expect(sendBtn).toHaveAttribute("title", "加入待发送队列，可在上方卡片中立即发送或编辑");
+    const trayStop = screen.getByTestId("composer-tray-stop-btn");
+    expect(trayStop).toHaveTextContent("停止");
+    expect(screen.getAllByRole("button", { name: "停止" })).toEqual([trayStop]);
+
+    // 点击发送入队并清空输入 -> 主圆钮自动切回停止，逃生停止钮消失
+    fireEvent.click(sendBtn);
     expect(onSend).toHaveBeenCalledWith("生成中先排上这一条", undefined, undefined);
     expect(onStop).not.toHaveBeenCalled();
     expect(screen.getByRole("textbox")).toHaveValue("");
     expect(screen.getByRole("status")).toHaveTextContent("已加入队列，本轮结束后发送");
+    expect(screen.queryByTestId("composer-tray-stop-btn")).toBeNull();
+    expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
+    expect(screen.getByRole("button", { name: "停止" })).toHaveAttribute("title", "停止生成");
+  });
+
+  test("busy 输入一半时点击顶栏逃生停止钮直接停止，且不丢失用户刚输入的草稿", () => {
+    const onStop = vi.fn();
+    render(
+      <ToastProvider>
+        <Composer busy onSend={() => {}} onStop={onStop} />
+      </ToastProvider>,
+    );
+    const textbox = screen.getByRole("textbox");
+    fireEvent.change(textbox, { target: { value: "我还没打完的话" } });
+    fireEvent.click(screen.getByTestId("composer-tray-stop-btn"));
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(textbox).toHaveValue("我还没打完的话");
+  });
+
+  test("busy 期间附件上传中主圆钮切为禁用发送并提示原因，上传完成后可发并在发送后切回停止", async () => {
+    let resolveUpload!: (v: { kind: "file"; url: string; filename: string }) => void;
+    const onUpload = vi.fn(
+      () =>
+        new Promise<{ kind: "file"; url: string; filename: string }>((resolve) => {
+          resolveUpload = resolve;
+        }),
+    );
+    const onSend = vi.fn();
+    render(
+      <ToastProvider>
+        <Composer busy onSend={onSend} onStop={() => {}} onUpload={onUpload} />
+      </ToastProvider>,
+    );
+    const fileInput = screen.getByLabelText("选择附件文件") as HTMLInputElement;
+    const file = new File(["hello"], "spec.md", { type: "text/markdown" });
+    Object.defineProperty(fileInput, "files", { value: [file], configurable: true });
+    fireEvent.change(fileInput);
+
+    // 上传中：主圆钮切为发送但禁用并给出清晰提示，顶栏逃生停止钮可用
+    const sendBtn = await screen.findByRole("button", { name: "发送" });
+    expect(sendBtn).toBeDisabled();
+    expect(sendBtn).toHaveAttribute("title", "附件上传中");
+    expect(screen.getByTestId("composer-tray-stop-btn")).toBeInTheDocument();
+
+    await act(async () => {
+      resolveUpload({ kind: "file", url: "/api/media/spec.md", filename: "spec.md" });
+    });
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).not.toBeDisabled());
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(onSend).toHaveBeenCalledWith("", [{ kind: "file", url: "/api/media/spec.md", filename: "spec.md" }], undefined);
+    expect(screen.queryByTestId("composer-tray-stop-btn")).toBeNull();
+    expect(screen.getByRole("button", { name: "停止" })).toBeInTheDocument();
+  });
+
+  test("busy 空输入框即使传入 ghost prediction 也绝不误切换为发送钮", () => {
+    const onStop = vi.fn();
+    const onSend = vi.fn();
+    render(
+      <ToastProvider>
+        <Composer
+          busy
+          onSend={onSend}
+          onStop={onStop}
+          prediction={{
+            next: { text: "继续帮我完善单元测试", source: "agent" },
+            candidates: ["继续帮我完善单元测试"],
+          }}
+        />
+      </ToastProvider>,
+    );
+    expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
+    expect(screen.queryByTestId("composer-tray-stop-btn")).toBeNull();
+    const stopBtn = screen.getByRole("button", { name: "停止" });
+    fireEvent.click(stopBtn);
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(onSend).not.toHaveBeenCalled();
   });
 
   test("onSend 返回 false(如软确认选了「先不发」)→ 不提示已入队,草稿保留", async () => {
@@ -230,19 +325,20 @@ describe("Composer 生成中排队发送", () => {
     );
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "继续" } });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "排队发送" }));
+      fireEvent.click(screen.getByRole("button", { name: "发送" }));
     });
     expect(onSend).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("textbox")).toHaveValue("继续");
     expect(screen.queryByText("已加入队列，本轮结束后发送")).toBeNull();
   });
 
-  test("busy 但空正文 / stopping 态不出现排队按钮", () => {
-    const { rerender } = render(<Composer busy onSend={() => {}} onStop={() => {}} />);
-    expect(screen.queryByRole("button", { name: "排队发送" })).toBeNull();
-    rerender(<Composer busy stopping onSend={() => {}} onStop={() => {}} />);
+  test("stopping 态即使有草稿也保持「正在停止」禁用态且不出现逃生停止钮", () => {
+    render(<Composer busy stopping onSend={() => {}} onStop={() => {}} />);
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "x" } });
-    expect(screen.queryByRole("button", { name: "排队发送" })).toBeNull();
+    expect(screen.getByRole("button", { name: "正在停止" })).toBeDisabled();
+    expect(screen.queryByTestId("composer-tray-stop-btn")).toBeNull();
+    expect(screen.queryByTestId("composer-running-send-btn")).toBeNull();
+    expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
   });
 });
 
@@ -464,6 +560,7 @@ describe("OCV5-831 Composer 蜂群占位符单行化与视觉重心", () => {
       "text-accent-fg",
     );
 
+    fireEvent.change(ta, { target: { value: "" } });
     rerender(<Composer onSend={() => {}} busy onStop={vi.fn()} swarmSupported swarmMode onToggleSwarmMode={vi.fn()} />);
     expect(screen.getByRole("button", { name: "停止" })).toHaveClass("oc-btn-primary-craft", "text-primary-fg");
   });
@@ -574,9 +671,11 @@ describe("OCV5-992 Composer + 全能上下文菜单 / 网站模式 / 运行中�
       </ToastProvider>,
     );
 
-    // 1) 选择技能
+    // 1) 选择技能（同时验证 + 菜单已移除重复「本地文件」入口，唯一上传入口在底栏回形针）
     openPlusMenu();
-    expect(screen.getByTestId("composer-menu-local-files")).toBeInTheDocument();
+    expect(screen.queryByTestId("composer-menu-local-files")).toBeNull();
+    expect(screen.queryByText("本地文件")).toBeNull();
+    expect(screen.getByTitle("添加附件")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("composer-menu-skills"));
     const skillOpt = await screen.findByTestId("composer-skill-option-web-design");
     fireEvent.click(skillOpt);
@@ -619,72 +718,30 @@ describe("OCV5-992 Composer + 全能上下文菜单 / 网站模式 / 运行中�
     expect(screen.queryByTestId("composer-website-mode-pill")).toBeNull();
   });
 
-  test("任务运行(busy)时可原地切换发送策略：steer 不中断补充发送、interrupt 先停再发并持久化偏好", () => {
-    const order: string[] = [];
-    const onStop = vi.fn(() => {
-      order.push("stop");
-    });
-    const onSend = vi.fn((text: string) => {
-      order.push(`send:${text}`);
-    });
-
-    render(
-      <ToastProvider>
-        <Composer busy onSend={onSend} onStop={onStop} />
-      </ToastProvider>,
-    );
-
-    const modeTrigger = screen.getByTestId("composer-running-send-mode");
-    expect(modeTrigger).toHaveTextContent("排队等待");
-
-    // 切到「发送不中断」
-    fireEvent.pointerDown(modeTrigger, { button: 0, pointerType: "mouse" });
-    fireEvent.click(modeTrigger);
-    fireEvent.click(screen.getByTestId("composer-running-mode-steer"));
-    expect(modeTrigger).toHaveTextContent("发送不中断");
-    expect(JSON.parse(localStorage.getItem(COMPOSER_PREFS_STORAGE_KEY) ?? "{}").runningSendBehavior).toBe("steer");
-
-    fireEvent.change(screen.getByLabelText("消息输入框"), { target: { value: "补充一个约束" } });
-    fireEvent.click(screen.getByRole("button", { name: "补充发送" }));
-    expect(onStop).not.toHaveBeenCalled();
-    expect(onSend).toHaveBeenCalledWith("补充一个约束", undefined, undefined);
-
-    // 切到「打断立即发送」
-    fireEvent.pointerDown(modeTrigger, { button: 0, pointerType: "mouse" });
-    fireEvent.click(modeTrigger);
-    fireEvent.click(screen.getByTestId("composer-running-mode-interrupt"));
-    expect(modeTrigger).toHaveTextContent("打断立即发送");
-
-    fireEvent.change(screen.getByLabelText("消息输入框"), { target: { value: "改做另一方案" } });
-    fireEvent.click(screen.getByRole("button", { name: "打断并发送" }));
-    expect(onStop).toHaveBeenCalledTimes(1);
-    expect(order).toEqual(["send:补充一个约束", "stop", "send:改做另一方案"]);
-  });
-
-  test("OCV5-997: 运行中发送策略胶囊具触屏热区/聚焦环，弹层使用 oc-surface-popover 且三态文案清晰", () => {
+  test("OCV5-998: 运行中回车按 sendKey 规则入队发送并切回停止，顶栏不渲染多余策略菜单", () => {
     const onSend = vi.fn();
+    const onStop = vi.fn();
     render(
       <ToastProvider>
-        <Composer busy onSend={onSend} onStop={() => {}} />
+        <Composer busy onSend={onSend} onStop={onStop} sendKey="mod-enter" />
       </ToastProvider>,
     );
 
-    const modeTrigger = screen.getByTestId("composer-running-send-mode");
-    expect(modeTrigger.className).toContain("[@media(hover:none)]:min-h-11");
-    expect(modeTrigger.className).toContain("focus-visible:ring-2");
+    expect(screen.queryByTestId("composer-running-send-mode")).toBeNull();
+    expect(screen.queryByTestId("composer-running-send-btn")).toBeNull();
 
-    fireEvent.pointerDown(modeTrigger, { button: 0, pointerType: "mouse" });
-    fireEvent.click(modeTrigger);
+    const textarea = screen.getByLabelText("消息输入框");
+    fireEvent.change(textarea, { target: { value: "补充约束" } });
+    // mod-enter 模式下普通 Enter 不发送
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(onSend).not.toHaveBeenCalled();
 
-    const popover = screen.getByTestId("composer-running-send-popover");
-    expect(popover.className).toContain("oc-surface-popover");
-    expect(popover.className).not.toContain("bg-surface");
-    expect(popover.className).not.toContain("shadow-lg");
-
-    // 清晰区分 steer（即时队列补充）与 queue（等待当前回合结束）
-    expect(screen.getByTestId("composer-running-mode-steer")).toHaveTextContent("走即时队列补充指令");
-    expect(screen.getByTestId("composer-running-mode-queue")).toHaveTextContent("待当前回合结束后自动发送");
-    expect(screen.getByTestId("composer-running-mode-interrupt")).toHaveTextContent("先停止当前回合");
+    // ⌘+Enter 入队发送
+    fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
+    expect(onSend).toHaveBeenCalledWith("补充约束", undefined, undefined);
+    expect(onStop).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("composer-tray-stop-btn")).toBeNull();
+    expect(screen.getByRole("button", { name: "停止" })).toBeInTheDocument();
   });
 
   test("OCV5-997: 网站构建模式胶囊在窄屏自动收窄且关闭热区适配触屏与聚焦环", () => {

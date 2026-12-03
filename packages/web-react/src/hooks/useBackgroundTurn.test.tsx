@@ -140,7 +140,7 @@ function GuardHarness({
 async function queueText(text: string) {
   fireEvent.change(screen.getByRole("textbox"), { target: { value: text } });
   await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "排队发送" }));
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
   });
 }
 

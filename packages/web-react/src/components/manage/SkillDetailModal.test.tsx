@@ -168,7 +168,7 @@ describe("SkillDetailModal 视图 A（概览浮窗）", () => {
     expect(onAskInChat).toHaveBeenCalledWith("帮我分析苹果近四个季度的营收与毛利率变化");
   });
 
-  test("无评测用例时自动回退生成 3 条自然中文示例 Prompt；点击「试用一下」发起对话", async () => {
+  test("无评测用例时自动回退生成 3 条自然中文示例 Prompt；点击「在对话中试用」发起对话", async () => {
     const onAskInChat = vi.fn();
     const onClose = vi.fn();
     vi.spyOn(api, "getSkill").mockResolvedValue({ ...SAMPLE_DETAIL, files: ["SKILL.md"] });
@@ -188,11 +188,12 @@ describe("SkillDetailModal 视图 A（概览浮窗）", () => {
     );
 
     await screen.findByRole("heading", { name: "美股与财报深度分析" });
+    expect(document.querySelector('[data-skill-book-cover="mini"]')).not.toBeNull();
     const rows = document.querySelectorAll("[data-skill-example-prompt]");
     expect(rows).toHaveLength(3);
     expect(rows[0].textContent).toContain("美股与财报深度分析");
 
-    fireEvent.click(screen.getByRole("button", { name: "试用一下" }));
+    fireEvent.click(screen.getByRole("button", { name: "在对话中试用" }));
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onAskInChat).toHaveBeenCalledWith(expect.stringContaining("/stock-analysis"));
   });
@@ -278,7 +279,7 @@ describe("SkillDetailModal 视图 B（二级文件树 + YAML/Markdown 阅读器�
 
     // 点击 `< 技能详情` 返回概览视图，再切回二级阅读器跳转工作台
     fireEvent.click(backBtn);
-    expect(await screen.findByRole("button", { name: "试用一下" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "在对话中试用" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "查看详情" }));
     expect(await screen.findByRole("button", { name: "技能详情" })).toBeInTheDocument();
 

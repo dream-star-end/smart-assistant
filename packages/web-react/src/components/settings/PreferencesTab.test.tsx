@@ -223,41 +223,22 @@ describe('PreferencesTab · 输入分区', () => {
   })
 })
 
-describe('PreferencesTab · 运行中发送策略、主题同步与无障碍锚点', () => {
-  test('运行中发送策略统一使用 useLocalComposerPrefs（steer/queue/interrupt）并双向同步后端 running_send_behavior', async () => {
-    localStorage.clear()
+describe('PreferencesTab · 主题同步与无障碍锚点', () => {
+  test('不再渲染冗余的「任务运行时的默认发送行为」下拉设置项（OCV5-998）', () => {
     vi.spyOn(api, 'getPublicModels').mockResolvedValue({ models: [], lockedModels: [] })
-    const onPatch = vi.fn(async () => {})
-    const { rerender } = render(
+    const { container } = render(
       <PreferencesTab
         auth={auth}
         prefs={{ running_send_behavior: 'steer' } as PrefsView}
         theme="light"
         onSetTheme={() => {}}
-        onPatch={onPatch}
+        onPatch={async () => {}}
       />,
     )
 
-    const select = await screen.findByRole('combobox', { name: '任务运行时的默认发送行为' })
-    await waitFor(() => expect(select).toHaveValue('steer'))
-    expect(JSON.parse(localStorage.getItem('oc_v5_composer_prefs') ?? '{}').runningSendBehavior).toBe('steer')
-
-    fireEvent.change(select, { target: { value: 'interrupt' } })
-    expect(select).toHaveValue('interrupt')
-    expect(JSON.parse(localStorage.getItem('oc_v5_composer_prefs') ?? '{}').runningSendBehavior).toBe('interrupt')
-    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ running_send_behavior: 'interrupt' }))
-
-    // 旧 prefs 重渲染不覆盖刚选择的策略
-    rerender(
-      <PreferencesTab
-        auth={auth}
-        prefs={{ running_send_behavior: 'steer' } as PrefsView}
-        theme="light"
-        onSetTheme={() => {}}
-        onPatch={onPatch}
-      />,
-    )
-    expect(select).toHaveValue('interrupt')
+    expect(screen.queryByRole('combobox', { name: '任务运行时的默认发送行为' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('chat-task-preferences')).not.toBeInTheDocument()
+    expect(container.querySelector('#settings-pref-running-send')).toBeNull()
   })
 
   test('切换主题同步调 onSetTheme 与 onPatch(system → auto)，旧 prefs 重渲染不覆盖已选主题', async () => {
@@ -307,7 +288,6 @@ describe('PreferencesTab · 运行中发送策略、主题同步与无障碍锚�
     )
     for (const id of [
       'settings-pref-theme',
-      'settings-pref-running-send',
       'settings-pref-model',
       'settings-pref-iui',
       'settings-pref-privacy',

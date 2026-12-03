@@ -45,17 +45,6 @@ const THEME_OPTIONS: { value: Theme; label: string; icon: typeof Sun }[] = [
 
 export type { RunningSendBehavior };
 
-const RUNNING_SEND_BEHAVIOR_OPTIONS: { value: RunningSendBehavior; label: string }[] = [
-  { value: "steer", label: "发送但不中断" },
-  { value: "queue", label: "排队等待" },
-  { value: "interrupt", label: "打断并立即发送" },
-];
-
-function parseServerRunningSendBehavior(value: unknown): RunningSendBehavior | null {
-  if (value === "steer" || value === "queue" || value === "interrupt") return value;
-  return null;
-}
-
 /** UI 主题枚举 ↔ 后端 preferences 枚举（system ↔ auto）。 */
 const uiToServerTheme = (t: Theme): 'light' | 'dark' | 'auto' => (t === 'system' ? 'auto' : t)
 
@@ -144,7 +133,6 @@ function ThemeMiniPreview({ variant }: { variant: Theme }) {
 /**
  * 通用偏好 Tab（Manus 2.0 视觉重构）：
  *  - 外观主题三选一可视化图标大卡（浅色 / 深色 / 自动 + 迷你界面线框示意）；
- *  - 聊天与任务偏好（任务运行时的默认发送行为，写入 oc_v5_composer_prefs 并派发实时同步事件）；
  *  - 对话默认 / 回答样式 / 系统助手隐私 / 输入（仅本设备）/ 通知完整保留。
  */
 export function PreferencesTab({
@@ -173,37 +161,12 @@ export function PreferencesTab({
   const [confirmLongContext, confirmLongContextEl] = useConfirm()
   const toast = useToast()
   const composerPrefs = useLocalComposerPrefs();
-  const { setRunningSendBehavior } = composerPrefs;
-  const serverRunningSend = parseServerRunningSendBehavior(
-    (prefs as Record<string, unknown>).running_send_behavior,
-  );
-  const lastSyncedServerRunningSendRef = useRef<RunningSendBehavior | null>(null);
-  const pendingRunningSendCountRef = useRef(0);
   const iui = useIntelligentUiState();
   const desktopNotify = useSyncExternalStore(
     subscribeDesktopNotifyState,
     getDesktopNotifyState,
     getDesktopNotifyState,
   );
-
-  // 初始化或服务端更新 running_send_behavior 时同步到本地唯一源；用户刚刚切换并在途保存时不被旧 prefs 覆盖。
-  useEffect(() => {
-    if (!serverRunningSend || pendingRunningSendCountRef.current > 0) return;
-    if (lastSyncedServerRunningSendRef.current === serverRunningSend) return;
-    lastSyncedServerRunningSendRef.current = serverRunningSend;
-    setRunningSendBehavior(serverRunningSend);
-  }, [serverRunningSend, setRunningSendBehavior]);
-
-  function handleRunningSendBehaviorChange(value: string) {
-    const next: RunningSendBehavior =
-      value === "steer" || value === "interrupt" ? value : "queue";
-    lastSyncedServerRunningSendRef.current = next;
-    setRunningSendBehavior(next);
-    pendingRunningSendCountRef.current += 1;
-    void patch({ running_send_behavior: next }).finally(() => {
-      pendingRunningSendCountRef.current = Math.max(0, pendingRunningSendCountRef.current - 1);
-    });
-  }
 
   function handleSendKeyChange(next: "enter" | "mod-enter") {
     composerPrefs.setSendKey(next);
@@ -371,29 +334,6 @@ export function PreferencesTab({
               </button>
             )
           })}
-        </div>
-      </section>
-
-      {/* 聊天与任务偏好（对标 Manus 2.0 图 3 Chat preferences） */}
-      <section id="settings-pref-running-send" className="scroll-mt-4 py-5" data-testid="chat-task-preferences">
-        <div className="mb-2 text-section font-semibold text-fg">聊天与任务偏好</div>
-        <div className="divide-y divide-border">
-          <label className="flex flex-wrap items-center justify-between gap-4 py-3.5">
-            <span className="min-w-0 flex-1">
-              <span className="block text-body font-medium text-fg">任务运行时的默认发送行为</span>
-              <span className="mt-0.5 block text-caption leading-relaxed text-muted">
-                选择在任务执行期间发送新消息时，是不中断继续发送、排队等待，还是立即打断任务。
-              </span>
-            </span>
-            <Select
-              aria-label="任务运行时的默认发送行为"
-              inputSize="sm"
-              className="w-44 shrink-0"
-              value={composerPrefs.runningSendBehavior}
-              onValueChange={handleRunningSendBehaviorChange}
-              options={RUNNING_SEND_BEHAVIOR_OPTIONS}
-            />
-          </label>
         </div>
       </section>
 
