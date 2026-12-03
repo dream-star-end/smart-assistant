@@ -92,23 +92,28 @@ function handleFinalFrameEffect(
   isCronOrHeartbeat: boolean,
   clientMessageId: string | undefined,
 ): void {
-  if (!isCronOrHeartbeat) {
-    reportRecoveredProblemCardInSocket(ctx, sess, frame, clientMessageId);
-    ctx.clearLiveJournalDegraded(sess);
-    settleTurnStopSettlement(sess, frame.clientMessageId ?? clientMessageId, (id, s) =>
-      ctx.settleControl(id, s),
-    );
-    ctx.finishDispatch(sess.id, clientMessageId);
-    ctx.kickQueuedDrainIfIdle();
-    ctx.dismissStaleRestoreBanner();
+  if (isCronOrHeartbeat) {
+    if (!sess._sendingInFlight) {
+      ctx.clearTransientNotice(sess.id);
+      clearSessionFromReconnectSet(ctx, sess.id);
+    }
+    ctx.deps.persistSession?.(sess.id);
+    return;
   }
+  reportRecoveredProblemCardInSocket(ctx, sess, frame, clientMessageId);
+  ctx.clearLiveJournalDegraded(sess);
+  settleTurnStopSettlement(sess, frame.clientMessageId ?? clientMessageId, (id, s) =>
+    ctx.settleControl(id, s),
+  );
+  ctx.finishDispatch(sess.id, clientMessageId);
+  ctx.kickQueuedDrainIfIdle();
+  ctx.dismissStaleRestoreBanner();
   ctx.clearTransientNotice(sess.id);
   clearSessionFromReconnectSet(ctx, sess.id);
   ctx.deps.persistSession?.(sess.id);
 
   const shouldSyncAfterFinal =
     !ctx.durableHydrationStates.has(sess.id) &&
-    !isCronOrHeartbeat &&
     frame.meta?.reconcile !== "turn_completed" &&
     frame.meta?.reconcile !== "interrupted" &&
     (sess._stopSettlement?.phase === "sync" || !frame.meta?.interrupted);
@@ -348,7 +353,7 @@ function dispatchTurnStreamFrame(ctx: SocketCtx, f: OutboundWire): boolean {
       const frame = f as OutboundMessageWire;
       const sess = frame.peer?.id ? ctx.sessions.get(frame.peer.id) : undefined;
       if (!sess) return true;
-      if (frame.clientMessageId) {
+      if (frame.clientMessageId && !frame.cronJob) {
         ctx.confirmDispatchAdmission(sess.id, frame.clientMessageId, !frame.meta?.reconcile);
       }
       applyOutboundMessage(sess, frame, ctx.effects());

@@ -85,12 +85,49 @@ function routeOwnedSubagentBlock(
   return true;
 }
 
+function handleCronTextBlock(
+  sess: ChatSession,
+  b: RichBlock,
+  blockText: string,
+  ctx: OutboundBlockContext,
+): void {
+  if (b.messageId) {
+    const existing = sess.messages.find(
+      (message) => message.role === "assistant" && message.id === b.messageId,
+    );
+    if (existing) {
+      noteAppliedFrameSeq(existing, ctx.frame.frameSeq);
+      return;
+    }
+  } else if (
+    typeof ctx.frame.frameSeq === "number" &&
+    ctx.frame.frameSeq > 0 &&
+    sess.messages.some(
+      (message) =>
+        message.role === "assistant" && frameSeqAlreadyApplied(message, ctx.frame.frameSeq),
+    )
+  ) {
+    return;
+  }
+  const extra: Partial<ChatMessage> = {
+    completedAt: Date.now(),
+    ...(b.messageId ? { id: b.messageId } : {}),
+    ...(ctx.isCronPush ? { cronPush: true, cronLabel: ctx.frame.cronJob?.label } : {}),
+  };
+  const row = addMessage(sess, "assistant", blockText, extra);
+  noteAppliedFrameSeq(row, ctx.frame.frameSeq);
+}
+
 function handleTextBlock(
   sess: ChatSession,
   b: RichBlock,
   blockText: string,
   ctx: OutboundBlockContext,
 ): void {
+  if (ctx.frame.cronJob) {
+    handleCronTextBlock(sess, b, blockText, ctx);
+    return;
+  }
   sess._streamingThinking = null;
   if (b.messageId && sess._streamingAssistant && sess._streamingAssistant.id !== b.messageId) {
     sess._streamingAssistant.completedAt = Date.now();
@@ -113,9 +150,7 @@ function handleTextBlock(
       "assistant",
       b.messageId,
       (idOverride) => {
-        const extra: Partial<ChatMessage> = ctx.isCronPush
-          ? { cronPush: true, cronLabel: ctx.frame.cronJob?.label }
-          : {};
+        const extra: Partial<ChatMessage> = {};
         Object.assign(extra, idOverride);
         if (ctx.frameTurnOwnerId) extra._turnOwnerId = ctx.frameTurnOwnerId;
         return addMessage(sess, "assistant", "", extra);

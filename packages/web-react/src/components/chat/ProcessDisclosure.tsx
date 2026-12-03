@@ -630,6 +630,7 @@ export function isProcessMessage(
   if (toolShowsUniqueArtifact(message, assistantArtifactKeys)) return false;
   if (isHistoricalGoalRecord(message)) return true;
   if (message.role === "assistant") {
+    if (message.cronPush) return false;
     if (assistantCarriesDeliverable(message)) return false;
     return !final;
   }

@@ -53,7 +53,7 @@ function deriveTurnActivity(input: {
   if (!activeSess._sendingInFlight && !dispatch) return null;
   const activeClientId = activeSess._activeClientMessageId;
   const hasPlated = wsMessages.some(
-    (m) => isPlatedAssistantMessage(m) && (!activeClientId || m._clientMessageId === activeClientId),
+    (m) => !m.cronPush && isPlatedAssistantMessage(m) && (!activeClientId || m._clientMessageId === activeClientId),
   );
   const hasVisibleProcess =
     activeSess._liveUnitsPackApplied === true ||

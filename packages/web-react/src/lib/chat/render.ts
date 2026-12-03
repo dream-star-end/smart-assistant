@@ -558,9 +558,10 @@ export function reviewVerdictBadge(
  * 末位 → 自动转完成态）。agent-group：以 _completed 为准（与末位无关，可并行多个）。
  */
 export function isLive(
-  m: Pick<ChatMessage, "role" | "_completed">,
+  m: Pick<ChatMessage, "role" | "_completed" | "cronPush">,
   ctx: { isLast: boolean; sending: boolean },
 ): boolean {
+  if (m.cronPush) return false;
   if (m.role === "agent-group" || m.role === "delegate-progress") return !m._completed;
   return ctx.isLast && ctx.sending;
 }

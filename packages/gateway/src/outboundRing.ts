@@ -29,6 +29,13 @@
 
 export type FrameClass = 'content' | 'progress'
 
+export interface StoreFrameOptions {
+  /** Out-of-band cron push frame: excluded from active-turn replay so reconnect
+   *  recovery never injects scheduled pushes into an active conversation turn,
+   *  while ordinary cursor replay (`peekReplay`) can still deliver missed pushes. */
+  cronSideband?: boolean
+}
+
 export interface RingConfig {
   maxEntries: number
   maxAgeMs: number
@@ -50,6 +57,7 @@ interface RingEntry {
   data: string
   bytes: number
   cls: FrameClass
+  cronSideband?: boolean
 }
 
 interface SessionRing {
@@ -128,6 +136,7 @@ export class OutboundRingBuffer {
     now: number,
     data: string,
     cls: FrameClass = 'content',
+    opts?: StoreFrameOptions,
   ): EvictionStats {
     let ring = this.rings.get(sessionKey)
     if (!ring) {
@@ -138,7 +147,14 @@ export class OutboundRingBuffer {
       this.rings.set(sessionKey, ring)
     }
     const bytes = Buffer.byteLength(data, 'utf8')
-    ring.frames.push({ seq, ts: now, data, bytes, cls })
+    ring.frames.push({
+      seq,
+      ts: now,
+      data,
+      bytes,
+      cls,
+      ...(opts?.cronSideband ? { cronSideband: true } : {}),
+    })
     ring.totalBytes += bytes
     return this.prune(sessionKey, ring, now)
   }
@@ -169,6 +185,7 @@ export class OutboundRingBuffer {
     now: number,
     data: string,
     cls: FrameClass = 'content',
+    opts?: StoreFrameOptions,
   ): EvictionStats {
     const prevLast = this.lastSeq.get(sessionKey) ?? 0
     if (seq <= prevLast) {
@@ -183,7 +200,14 @@ export class OutboundRingBuffer {
       this.rings.set(sessionKey, ring)
     }
     const bytes = Buffer.byteLength(data, 'utf8')
-    ring.frames.push({ seq, ts: now, data, bytes, cls })
+    ring.frames.push({
+      seq,
+      ts: now,
+      data,
+      bytes,
+      cls,
+      ...(opts?.cronSideband ? { cronSideband: true } : {}),
+    })
     ring.totalBytes += bytes
     return this.prune(sessionKey, ring, now)
   }
@@ -273,7 +297,7 @@ export class OutboundRingBuffer {
     }
     return {
       ok: true,
-      sent: ring.frames.filter((frame) => frame.seq > marker.baseSeq),
+      sent: ring.frames.filter((frame) => frame.seq > marker.baseSeq && !frame.cronSideband),
       to: currentLast,
       evicted,
     }

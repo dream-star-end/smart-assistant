@@ -50,7 +50,7 @@ function computeTurnAnchorsAndStages(messages: ChatMessage[]): {
     }
     anchorOf[i] = lastUser;
     stageOf[i] = stage;
-    if (row?.role === "assistant" && typeof row.text === "string" && row.text.trim().length > 0) {
+    if (row?.role === "assistant" && !row.cronPush && typeof row.text === "string" && row.text.trim().length > 0) {
       stage++;
     }
   }

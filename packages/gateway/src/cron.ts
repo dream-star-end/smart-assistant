@@ -511,14 +511,16 @@ export const HEARTBEAT_OK_SILENT_MAX_CHARS = 200
 
 /**
  * Silent cron output: archived but not delivered.
- * - `[SILENT]` prefix (all jobs, unchanged)
+ * - `[SILENT]` prefix on full output or final text segment (all jobs)
+ * - Standalone `[SILENT]` line at the end of full output (all jobs)
  * - HEARTBEAT_OK exact trimmed match (all jobs, baseline)
- * - Relaxed last-line / token-boundary suffix + ≤200 chars: **heartbeat only**.
+ * - Relaxed last-line / token-boundary suffix + ≤200 chars: **heartbeat only**
+ *   (evaluated on full output and, when provided, final text segment).
  *   Non-heartbeat jobs must not swallow `检查已完成。HEARTBEAT_OK`.
  */
 export function classifySilentCronOutput(
   output: string,
-  opts?: { heartbeat?: boolean },
+  opts?: { heartbeat?: boolean; finalSegment?: string },
 ): {
   silent: boolean
   reason?: 'silent' | 'heartbeat_ok'
@@ -530,6 +532,17 @@ export function classifySilentCronOutput(
     if (isHeartbeatOkSilent(trimmed)) return { silent: true, reason: 'heartbeat_ok' }
   } else if (trimmed === 'HEARTBEAT_OK') {
     return { silent: true, reason: 'heartbeat_ok' }
+  }
+  const finalTrimmed = opts?.finalSegment?.trim()
+  if (finalTrimmed) {
+    if (finalTrimmed.startsWith('[SILENT]')) return { silent: true, reason: 'silent' }
+    if (opts?.heartbeat === true && isHeartbeatOkSilent(finalTrimmed)) {
+      return { silent: true, reason: 'heartbeat_ok' }
+    }
+  }
+  const lastLine = trimmed.split(/\r?\n/).pop()!.trim()
+  if (/^\[SILENT\](?:\s|$)/.test(lastLine)) {
+    return { silent: true, reason: 'silent' }
   }
   return { silent: false }
 }
@@ -2498,6 +2511,9 @@ export class CronScheduler {
       return { kind: 'retryable_failure', code: 'OCCURRENCE_PERSIST_FAILED' }
     }
     let output = ''
+    let currentSegment = ''
+    let currentSegmentMessageId: string | undefined
+    let finalSegment = ''
     let submitError: unknown = null
     try {
       await durability.markSubmitStarted?.()
@@ -2536,7 +2552,24 @@ export class CronScheduler {
         job.prompt,
         (e) => {
           durability.recordEvent?.(e)
-          if (e.kind === 'block' && e.block.kind === 'text') output += e.block.text
+          if (e.kind !== 'block') return
+          if (e.block.kind === 'tool_use' || e.block.kind === 'tool_result') {
+            currentSegment = ''
+            currentSegmentMessageId = undefined
+            return
+          }
+          if (e.block.kind === 'text') {
+            output += e.block.text
+            if (!e.block.parentToolUseId) {
+              const msgId = e.block.messageId
+              if (currentSegment.length > 0 && msgId !== currentSegmentMessageId) {
+                currentSegment = ''
+              }
+              currentSegmentMessageId = msgId
+              currentSegment += e.block.text
+              if (currentSegment.trim()) finalSegment = currentSegment
+            }
+          }
         },
         // effortLevel: 优先采用 job.effort,未指定则用模型默认档位
         cronEffort,
@@ -2619,7 +2652,10 @@ export class CronScheduler {
       logger.warn(`job ${job.id} produced empty output`, { jobId: job.id })
       return { kind: 'terminal_failure', code: 'EMPTY_OUTPUT' }
     }
-    const silent = classifySilentCronOutput(output, { heartbeat: job.heartbeat === true })
+    const silent = classifySilentCronOutput(output, {
+      heartbeat: job.heartbeat === true,
+      finalSegment,
+    })
     if (silent.silent) {
       if (!archivedOutputFile) return { kind: 'terminal_failure', code: 'OUTPUT_ARCHIVE_FAILED' }
       await durability.markCompleted?.(archivedOutputFile)

@@ -166,6 +166,7 @@ export function turnFinalAssistantFlags(messages: ChatMessage[],
   const isBody = (m: ChatMessage | undefined): boolean =>
     !!m &&
     m.role === "assistant" &&
+    !m.cronPush &&
     typeof m.text === "string" &&
     hasVisibleAssistantContent(m.text) &&
     !m._errorCode &&
@@ -276,6 +277,7 @@ function findLastPriorAssistantCopyText(
     const row = messages[j];
     if (
       row?.role === "assistant" &&
+      !row.cronPush &&
       !row._errorCode &&
       !isSyntheticEmptyTurnNotice(row) &&
       !isLegacyVisibleFallbackPlaceholder(row) &&

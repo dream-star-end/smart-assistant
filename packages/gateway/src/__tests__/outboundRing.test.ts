@@ -251,6 +251,68 @@ describe('OutboundRingBuffer active-turn cold replay', () => {
     r.clear('s1')
     assert.equal(r.activeTurnClientMessageId('s1'), undefined)
   })
+
+  it('OCV5-1012: excludes cronSideband frames from peekActiveTurnReplay while keeping them in peekReplay', () => {
+    const r = new OutboundRingBuffer({ maxEntries: 20, maxAgeMs: 60_000, maxBytes: 1 << 20 })
+    const pre = r.nextSeq('s1')
+    r.store('s1', pre, 1000, frame(pre))
+    r.beginActiveTurn('s1', 'm-user-1')
+    const turn1 = r.nextSeq('s1')
+    r.store('s1', turn1, 1001, frame(turn1))
+    const cronSeq = r.nextSeq('s1')
+    r.store(
+      's1',
+      cronSeq,
+      1002,
+      JSON.stringify({
+        type: 'outbound.message',
+        frameSeq: cronSeq,
+        isFinal: true,
+        cronJob: { id: 'remind-1', heartbeat: false, label: '提醒' },
+        blocks: [{ kind: 'text', text: '⏰ 提醒', messageId: 'cron:cron.1' }],
+      }),
+      'content',
+      { cronSideband: true },
+    )
+    const turn2 = r.nextSeq('s1')
+    r.store('s1', turn2, 1003, frame(turn2))
+
+    const activeReplay = r.peekActiveTurnReplay('s1', 'm-user-1', 1005)
+    assert.equal(activeReplay.ok, true)
+    if (!activeReplay.ok) return
+    assert.deepEqual(
+      activeReplay.sent.map((entry) => entry.seq),
+      [turn1, turn2],
+      'active-turn replay must exclude cronSideband frames',
+    )
+
+    const cursorReplay = r.peekReplay('s1', pre, 1005)
+    assert.equal(cursorReplay.ok, true)
+    if (!cursorReplay.ok) return
+    assert.deepEqual(
+      cursorReplay.sent.map((entry) => entry.seq),
+      [turn1, cronSeq, turn2],
+      'ordinary cursor replay must still include missed cronSideband frames',
+    )
+  })
+
+  it('OCV5-1012: storeStamped also honors cronSideband exclusion on peekActiveTurnReplay', () => {
+    const r = new OutboundRingBuffer({ maxEntries: 20, maxAgeMs: 60_000, maxBytes: 1 << 20 })
+    r.beginActiveTurn('s1', 'm-user-1')
+    r.storeStamped('s1', 1, 1001, frame(1))
+    r.storeStamped('s1', 2, 1002, frame(2), 'content', { cronSideband: true })
+    r.storeStamped('s1', 3, 1003, frame(3))
+
+    const activeReplay = r.peekActiveTurnReplay('s1', 'm-user-1', 1005)
+    assert.equal(activeReplay.ok, true)
+    if (!activeReplay.ok) return
+    assert.deepEqual(activeReplay.sent.map((entry) => entry.seq), [1, 3])
+
+    const cursorReplay = r.peekReplay('s1', 1, 1005)
+    assert.equal(cursorReplay.ok, true)
+    if (!cursorReplay.ok) return
+    assert.deepEqual(cursorReplay.sent.map((entry) => entry.seq), [2, 3])
+  })
 })
 
 describe('OutboundRingBuffer pruning', () => {
