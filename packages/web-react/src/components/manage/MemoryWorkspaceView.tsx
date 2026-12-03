@@ -1,14 +1,16 @@
 import {
   BarChart3,
-  BookOpen,
   Bot,
   Brain,
   CircleHelp,
   MoreHorizontal,
+  Plus,
+  Sparkles,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { PRODUCT_CAPABILITIES, type ProductFeatureId } from "../../lib/productCapabilities";
 import type { AuthSession } from "../../lib/types";
+import { cn } from "../../lib/utils";
 import {
   Button,
   DropdownMenu,
@@ -18,22 +20,24 @@ import {
   EmptyState,
   IconButton,
   InlineSelect,
-  ListSkeleton,
   Modal,
+  StatusDot,
   type TabItem,
   Tabs,
   Tooltip,
   WorkspacePageShell,
 } from "../ui";
-import { IdentityManual, useIdentityManualAuthority } from "./IdentityManual";
+import { MemoryAboutMeTab } from "./MemoryAboutMeTab";
+import { MemoryAutomationModal } from "./MemoryAutomationModal";
+import { useAutoDreamRunning } from "./MemoryContextHealthCard";
+import { MemoryListTab } from "./MemoryListTab";
+import { MemoryProjectTab } from "./MemoryProjectTab";
 import {
-  CoreMemorySection,
+  type MemoryFileMetaExt,
   MemoryUsageSection,
-  UserProfileSection,
-  mergeMemoryAgentResources,
-} from "./MemoryPanel";
+} from "./MemoryShared";
 
-export type MemoryWorkspaceTab = "core" | "profile";
+export type MemoryWorkspaceTab = "long-term" | "about-me" | "projects";
 
 export interface MemoryWorkspaceViewProps {
   auth: AuthSession | null;
@@ -47,18 +51,17 @@ export interface MemoryWorkspaceViewProps {
   onRequireLogin?: () => void;
 }
 
-const MEMORY_TABS: TabItem[] = [
-  { value: "core", label: "核心记忆" },
-  { value: "profile", label: "用户画像" },
-];
-
-type SecondaryModal = "usage" | "manual" | null;
+const TAB_HINT: Record<MemoryWorkspaceTab, string> = {
+  "long-term": "按需在对话中自动召回的长期记忆",
+  "about-me": "关于你的背景与偏好，所有智能体共享",
+  projects: "各项目中沉淀的规则与待确认记忆",
+};
 
 /**
- * 「记忆」独立全屏工作区（OCV5-1001，对标 Manus 2.0 极简底线页签壳层）：
- * - 顶栏：`WorkspacePageShell`（标题「记忆」+ 移动端抽屉/侧栏展开钮；右侧多智能体 `InlineSelect` + `更多 ⋯` + 帮助钮）；
- * - 主画布：居中阅读画布（960px），仅保留「核心记忆」|「用户画像」2 个一级底线 Tab；
- * - 低频能力（「记忆命中统计」「本实例运行手册」）收进 `更多 ⋯` 弹窗，按需打开不丢能力。
+ * 「记忆」全屏工作区（OCV5-1007 全面重构）：
+ * - 顶层 3 个清晰互斥的一级 Tab：长期记忆（默认）| 关于我 | 项目记忆；
+ * - 顶栏右侧：多智能体切换（仅长期记忆）+ 「● 自动学习已开启 / 已关闭」状态胶囊 + ⋯（命中统计与诊断）+ 「+ 记住」主按钮；
+ * - 彻底移除首屏运维卡片与非记忆域能力（技能清理、运行手册）。
  */
 export function MemoryWorkspaceView(props: MemoryWorkspaceViewProps) {
   if (!props.auth) {
@@ -92,7 +95,7 @@ export function MemoryWorkspaceView(props: MemoryWorkspaceViewProps) {
           <EmptyState
             icon={Brain}
             title="登录后即可管理长期记忆"
-            hint="查看与编辑智能体的核心记忆、Auto-Dream 梦境报告和个人用户画像，都需要登录后才能访问。"
+            hint="查看与编辑智能体的长期记忆、关于我偏好与项目记忆，都需要登录后才能访问。"
             action={
               props.onRequireLogin ? (
                 <Button variant="primary" size="sm" onClick={props.onRequireLogin}>
@@ -119,28 +122,58 @@ function AuthenticatedMemoryWorkspace({
   sessionUnreadCount,
   onOpenHelp,
 }: Omit<MemoryWorkspaceViewProps, "auth"> & { auth: AuthSession }) {
-  const [activeTab, setActiveTab] = useState<MemoryWorkspaceTab>("core");
+  const [activeTab, setActiveTab] = useState<MemoryWorkspaceTab>("long-term");
   const [selectedAgentId, setSelectedAgentId] = useState(agentId);
-  const [secondaryModal, setSecondaryModal] = useState<SecondaryModal>(null);
+  const [automationOpen, setAutomationOpen] = useState(false);
+  const [usageOpen, setUsageOpen] = useState(false);
+  const [createSignal, setCreateSignal] = useState(0);
+  const [refreshSignal, setRefreshSignal] = useState(0);
+  const [openFileSignal, setOpenFileSignal] = useState<{ file: string; seq: number } | null>(null);
+  const [loadedFiles, setLoadedFiles] = useState<MemoryFileMetaExt[] | null>(null);
 
-  // 外部切换默认智能体时同步选择态
   useEffect(() => {
     setSelectedAgentId(agentId);
   }, [agentId]);
 
-  const manualAuthority = useIdentityManualAuthority(auth);
-  const resources = mergeMemoryAgentResources(agents, manualAuthority.projection?.profiles);
-  const effectiveAgentId = resources.some((a) => a.id === selectedAgentId)
+  const effectiveAgentId = agents.some((a) => a.id === selectedAgentId)
     ? selectedAgentId
     : agentId;
   const activeAgentName =
-    resources.find((a) => a.id === effectiveAgentId)?.name ?? effectiveAgentId;
-  const showAgentPicker = resources.length > 1 && activeTab === "core";
-  const hasManualRegistration = Boolean(
-    manualAuthority.projection?.profiles.some(
-      ({ profile }) => profile.canonicalAgentId === effectiveAgentId,
-    ),
+    agents.find((a) => a.id === effectiveAgentId)?.name ?? effectiveAgentId;
+  const showAgentPicker = agents.length > 1 && activeTab === "long-term";
+
+  // 切换智能体时清空旧计数
+  useEffect(() => {
+    setLoadedFiles(null);
+  }, [effectiveAgentId]);
+
+  const autoDreamRunning = useAutoDreamRunning(auth);
+
+  const tabs: TabItem[] = useMemo(
+    () => [
+      {
+        value: "long-term",
+        label: loadedFiles !== null ? `长期记忆 (${loadedFiles.length})` : "长期记忆",
+      },
+      { value: "about-me", label: "关于我" },
+      { value: "projects", label: "项目记忆" },
+    ],
+    [loadedFiles],
   );
+
+  const handleQuickAdd = useCallback(() => {
+    setActiveTab("long-term");
+    setCreateSignal((n) => n + 1);
+  }, []);
+
+  const handleOpenMemoryFromReport = useCallback((file: MemoryFileMetaExt) => {
+    setActiveTab("long-term");
+    setOpenFileSignal((prev) => ({ file: file.file, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
+
+  const handleAutomationChanged = useCallback(() => {
+    setRefreshSignal((n) => n + 1);
+  }, []);
 
   return (
     <WorkspacePageShell
@@ -160,9 +193,34 @@ function AuthenticatedMemoryWorkspace({
               aria-label="选择智能体"
               value={effectiveAgentId}
               onValueChange={setSelectedAgentId}
-              options={resources.map((a) => ({ value: a.id, label: a.name }))}
+              options={agents.map((a) => ({ value: a.id, label: a.name }))}
             />
           )}
+
+          {/* 轻量自动学习状态胶囊：点击打开自动学习与记忆回收站弹窗 */}
+          <button
+            type="button"
+            data-testid="memory-automation-pill"
+            onClick={() => setAutomationOpen(true)}
+            className={cn(
+              "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-caption font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              autoDreamRunning === true
+                ? "border-success/30 bg-success/10 text-fg hover:bg-success/15"
+                : "border-border bg-surface text-muted hover:bg-hover hover:text-fg",
+            )}
+            title="管理自动学习与已收纳记忆回收站"
+          >
+            <StatusDot
+              tone={autoDreamRunning === true ? "success" : "neutral"}
+              className="shrink-0"
+            />
+            <span className="max-sm:hidden">
+              {autoDreamRunning === true ? "自动学习已开启" : "自动学习已关闭"}
+            </span>
+            <span className="sm:hidden">
+              {autoDreamRunning === true ? "自动学习" : "已关闭"}
+            </span>
+          </button>
 
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
@@ -177,17 +235,29 @@ function AuthenticatedMemoryWorkspace({
                 <MoreHorizontal size={16} strokeWidth={1.75} aria-hidden="true" />
               </IconButton>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-[12.5rem]">
-              <DropdownMenuItem onSelect={() => setSecondaryModal("usage")}>
+            <DropdownMenuContent align="end" className="min-w-[13rem]">
+              <DropdownMenuItem onSelect={() => setUsageOpen(true)}>
                 <BarChart3 size={14} strokeWidth={1.75} aria-hidden="true" />
-                <span>记忆命中统计</span>
+                <span>命中统计与诊断</span>
               </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => setSecondaryModal("manual")}>
-                <BookOpen size={14} strokeWidth={1.75} aria-hidden="true" />
-                <span>本实例运行手册</span>
+              <DropdownMenuItem onSelect={() => setAutomationOpen(true)}>
+                <Sparkles size={14} strokeWidth={1.75} aria-hidden="true" />
+                <span>自动学习与回收站</span>
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            data-testid="memory-quick-add"
+            onClick={handleQuickAdd}
+            className="oc-btn-tactile oc-btn-primary-craft h-8 shrink-0 gap-1 px-3"
+          >
+            <Plus size={14} strokeWidth={2} aria-hidden="true" />
+            <span>记住</span>
+          </Button>
 
           {onOpenHelp && (
             <Tooltip content="怎么用" side="bottom">
@@ -205,7 +275,7 @@ function AuthenticatedMemoryWorkspace({
         </>
       }
     >
-      {/* 极简 2 个一级底线页签：核心记忆 | 用户画像 */}
+      {/* 顶层 3 个清晰互斥的一级 Tab：长期记忆 | 关于我 | 项目记忆 */}
       <div className="flex items-end justify-between gap-4 border-b border-border/75">
         <Tabs
           variant="underline"
@@ -215,13 +285,11 @@ function AuthenticatedMemoryWorkspace({
           aria-label="记忆视图切换"
           value={activeTab}
           onValueChange={(next) => setActiveTab(next as MemoryWorkspaceTab)}
-          items={MEMORY_TABS}
+          items={tabs}
           className="-mb-px"
         />
         <span className="hidden pb-2.5 text-caption text-faint sm:inline">
-          {activeTab === "core"
-            ? "长期记忆在每次对话中按需生效"
-            : "关于你的背景信息，所有智能体共享"}
+          {TAB_HINT[activeTab]}
         </span>
       </div>
 
@@ -230,34 +298,51 @@ function AuthenticatedMemoryWorkspace({
         id={`memory-ws-panel-${activeTab}`}
         aria-labelledby={`memory-ws-tab-${activeTab}`}
       >
-        {activeTab === "core" ? (
-          <CoreMemorySection
-            key={`core:${effectiveAgentId}`}
+        {activeTab === "long-term" ? (
+          <MemoryListTab
+            key={`long-term:${effectiveAgentId}`}
             auth={auth}
             agentId={effectiveAgentId}
-            className="px-0 pt-0"
+            createSignal={createSignal}
+            openFileSignal={openFileSignal}
+            refreshSignal={refreshSignal}
+            onFilesLoaded={setLoadedFiles}
           />
-        ) : (
-          <UserProfileSection
-            key="shared:user"
+        ) : activeTab === "about-me" ? (
+          <MemoryAboutMeTab
+            key="shared:about-me"
             auth={auth}
             agentId={agentId}
-            className="px-0 pt-0"
+          />
+        ) : (
+          <MemoryProjectTab
+            key="shared:projects"
+            auth={auth}
           />
         )}
       </div>
 
-      {/* 低频二级能力弹窗：记忆命中统计（原用量） */}
+      {/* 顶栏状态胶囊打开：自动学习开关 + 最近整理回执 + 记忆回收站 */}
+      <MemoryAutomationModal
+        open={automationOpen}
+        onOpenChange={setAutomationOpen}
+        auth={auth}
+        agentId={effectiveAgentId}
+        agentName={agents.length > 1 ? activeAgentName : undefined}
+        files={loadedFiles ?? []}
+        onChanged={handleAutomationChanged}
+        onOpenMemory={handleOpenMemoryFromReport}
+      />
+
+      {/* ⋯ 菜单收纳：命中统计与开发者诊断弹窗 */}
       <Modal
-        open={secondaryModal === "usage"}
-        onOpenChange={(open) => {
-          if (!open) setSecondaryModal(null);
-        }}
-        title="记忆命中统计"
+        open={usageOpen}
+        onOpenChange={setUsageOpen}
+        title="命中统计与诊断"
         description={
-          resources.length > 1
+          agents.length > 1
             ? `当前智能体：${activeAgentName}`
-            : "按记忆被检索、写入和注入的真实记录统计。"
+            : "按记忆被检索、写入和注入的真实记录统计，以及高级索引诊断。"
         }
         size="lg"
         mobile="fullscreen"
@@ -267,44 +352,9 @@ function AuthenticatedMemoryWorkspace({
           key={`usage:${effectiveAgentId}`}
           auth={auth}
           agentId={effectiveAgentId}
+          showDiagnostics
           className="px-5 pb-6 pt-4"
         />
-      </Modal>
-
-      {/* 低频二级能力弹窗：本实例运行手册（IdentityManual） */}
-      <Modal
-        open={secondaryModal === "manual"}
-        onOpenChange={(open) => {
-          if (!open) setSecondaryModal(null);
-        }}
-        title="本实例运行手册"
-        description={
-          resources.length > 1
-            ? `当前智能体：${activeAgentName}`
-            : "查阅市场底线与本实例补充规则。"
-        }
-        size="lg"
-        mobile="fullscreen"
-        bodyClassName={hasManualRegistration || manualAuthority.error ? "p-0" : undefined}
-      >
-        {manualAuthority.loading ? (
-          <ListSkeleton rows={2} />
-        ) : !manualAuthority.error && !hasManualRegistration ? (
-          <EmptyState
-            icon={BookOpen}
-            title="当前智能体没有独立的本地运行手册"
-            hint="仅当该智能体登记了本实例补充规则时，可在此查阅市场底线与编辑本地手册。"
-          />
-        ) : (
-          <div className="[&>section]:border-t-0">
-            <IdentityManual
-              key={`manual:${auth.snapshot().epoch}:${effectiveAgentId}`}
-              auth={auth}
-              agentId={effectiveAgentId}
-              authority={manualAuthority}
-            />
-          </div>
-        )}
       </Modal>
     </WorkspacePageShell>
   );

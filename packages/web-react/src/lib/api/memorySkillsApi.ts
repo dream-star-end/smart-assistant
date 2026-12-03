@@ -18,6 +18,7 @@ const memorySkillsLazyProxy = createLazyApiDomain<MemorySkillsLazyImpl>(
     "getMemoryFile",
     "putMemoryFile",
     "deleteMemoryFile",
+    "batchDeleteMemoryFiles",
     "getContextHealth",
     "runContextHygiene",
     "getContextHygieneHistory",
