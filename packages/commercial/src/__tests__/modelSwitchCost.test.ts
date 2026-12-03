@@ -486,3 +486,82 @@ test('teamMode falls back to gpt-6-astra during Phase A when gpt-6.2-astra is ad
   })
   assert.equal(resolvedAdmin.pricing.model_id, 'gpt-6.2-astra')
 })
+
+test('same logical model cross-pool fallback exempts unchanged user selection without waiving manual local-to-remote switch (OCV5-1010)', async () => {
+  const localNeon = price('antigravity-gemini-4-neon', 600, 3000, 15, 0)
+  const remoteNeon = price('antigravity-gemini-4-neon-remote', 600, 3000, 15, 0)
+  const pricing = new PricingCache()
+  pricing._setForTests([localNeon, remoteNeon])
+  const pool = { query: async () => ({ rows: [{ cost_multiplier: '1.000' }] }) } as unknown as Pool
+
+  const makeService = (ctx: SwitchContext) =>
+    new ModelSwitchCostService({
+      pool,
+      pricing,
+      secret: 'unit-test-secret-no-credential',
+      policy,
+      balance: async () => 100000n,
+      readContext: async () => ({ ...ctx }),
+      sourceEngine: () => 'antigravity',
+      resolveTarget: async () => ({
+        pricing: remoteNeon,
+        engine: 'antigravity',
+        contextWindow: 1000000,
+        canonicalize: (m) => m,
+        sourcePricing: (m) => pricing.get(m),
+        sourceEngine: () => 'antigravity',
+      }),
+    })
+
+  // Cross-pool fallback: user asked for -remote, Turn 1 ran on local -> exempt.
+  const fallbackService = makeService({
+    revision: 2,
+    fingerprint: 'fp-fallback',
+    sourceModel: 'antigravity-gemini-4-neon',
+    sourceRequestedModel: 'antigravity-gemini-4-neon-remote',
+    sourceAgent: 'main',
+    tokens: 1900000,
+    source: 'last-call',
+    warmRatio: 0.93,
+    outputs: [19442],
+    calls: 1,
+    lastOutputTokens: 19442,
+  })
+  const exemptQuote = await fallbackService.quote('3', {
+    sessionId: 'webmx7jv7qv1yylpm',
+    requestId: 'm-2',
+    targetModel: 'antigravity-gemini-4-neon-remote',
+    agentId: 'main',
+  })
+  assert.equal(exemptQuote.mode, 'exempt')
+  assert.equal(exemptQuote.requiresConfirmation, false)
+  await fallbackService.assertAuthorized('3', {
+    sessionId: 'webmx7jv7qv1yylpm',
+    requestId: 'm-2',
+    targetModel: 'antigravity-gemini-4-neon-remote',
+    agentId: 'main',
+  })
+
+  // Manual switch: user actually ran local on Turn 1 (sourceRequestedModel = local) and now switches to remote -> still requires confirmation.
+  const manualService = makeService({
+    revision: 2,
+    fingerprint: 'fp-manual',
+    sourceModel: 'antigravity-gemini-4-neon',
+    sourceRequestedModel: 'antigravity-gemini-4-neon',
+    sourceAgent: 'main',
+    tokens: 1900000,
+    source: 'last-call',
+    warmRatio: 0.93,
+    outputs: [19442],
+    calls: 1,
+    lastOutputTokens: 19442,
+  })
+  const manualQuote = await manualService.quote('3', {
+    sessionId: 'webmx7jv7qv1yylpm',
+    requestId: 'm-2',
+    targetModel: 'antigravity-gemini-4-neon-remote',
+    agentId: 'main',
+  })
+  assert.equal(manualQuote.mode, 'estimate')
+  assert.equal(manualQuote.requiresConfirmation, true)
+})

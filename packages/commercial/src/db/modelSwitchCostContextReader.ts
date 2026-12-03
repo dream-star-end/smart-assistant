@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto'
 import type { Pool } from 'pg'
+import { resolveLogicalModelId } from '@openclaude/protocol'
 import { readFailedStartSource } from './modelSwitchCostFailedStart.js'
 
 export interface SwitchContext {
   revision: number
   fingerprint: string
   sourceModel: string | null
+  sourceRequestedModel?: string | null
   sourceAgent: string
   tokens: number | null
   source: 'last-call' | 'unknown' | 'empty' | 'unchanged'
@@ -26,6 +28,67 @@ export class ModelSwitchCostError extends Error {
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const count = (value: unknown): number | null =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
+
+function isSameLogicalModel(a: string, b: string): boolean {
+  try {
+    return resolveLogicalModelId(a).logicalModel === resolveLogicalModelId(b).logicalModel
+  } catch {
+    return false
+  }
+}
+
+function isUnchangedModelRoute(
+  sourceModel: string | null,
+  sourceRequestedModel: string | null,
+  sourceAgent: string,
+  options: { targetModel: string; targetAgent?: string },
+): boolean {
+  const modelMatches =
+    sourceModel === options.targetModel ||
+    (sourceRequestedModel !== null && sourceRequestedModel === options.targetModel)
+  return modelMatches && (options.targetAgent === undefined || sourceAgent === options.targetAgent)
+}
+
+/**
+ * When a turn was automatically routed across execution pools for the exact same
+ * logical model (e.g. `<model>-remote` fell back to local `<model>`), the tape
+ * records the physical execution model while `turn_dispatches.model` holds the
+ * user's requested model. Confirming that authoritative dispatch prevents false
+ * "Switch model?" prompts on the next turn without waiving real manual switches.
+ */
+async function readCrossPoolFallbackRequestedModel(
+  pool: Pool,
+  uid: string,
+  sessionId: string,
+  sourceTape: { dispatch_id?: string | null; client_message_id: string | null; agent_id: string } | undefined,
+  sourceModel: string | null,
+  targetModel: string,
+): Promise<{ model: string; dispatchId: string } | null> {
+  if (!sourceTape || sourceModel === null || sourceModel === targetModel) return null
+  if (!isSameLogicalModel(sourceModel, targetModel)) return null
+  const lookupKey = sourceTape.dispatch_id ?? sourceTape.client_message_id
+  if (!lookupKey) return null
+  const row = (
+    await pool.query<{ model: string | null; agent_id: string; dispatch_id: string }>(
+      sourceTape.dispatch_id
+        ? `SELECT /* model-switch-fallback-dispatch */ d.model,d.agent_id,d.dispatch_id
+             FROM turn_dispatches d
+            WHERE d.dispatch_id=$1::uuid AND d.user_id=$2::bigint AND d.session_id=$3
+              AND d.accepted_at IS NOT NULL
+            LIMIT 1`
+        : `SELECT /* model-switch-fallback-dispatch */ d.model,d.agent_id,d.dispatch_id
+             FROM turn_dispatches d
+            WHERE d.user_id=$2::bigint AND d.session_id=$3 AND d.client_message_id=$1
+              AND d.accepted_at IS NOT NULL
+            ORDER BY d.attempt_no DESC,d.admitted_at DESC
+            LIMIT 1`,
+      [lookupKey, uid, sessionId],
+    )
+  ).rows[0]
+  if (!row?.model || row.agent_id !== sourceTape.agent_id) return null
+  if (!isSameLogicalModel(row.model, sourceModel)) return null
+  return { model: row.model, dispatchId: row.dispatch_id }
+}
 
 /** Only reads small metadata/bounded immutable bytes. Unknown is never a zero quote. */
 export async function readSwitchContext(
@@ -76,8 +139,9 @@ export async function readSwitchContext(
       created_at: string
       finalized_at: string | null
       client_message_id: string | null
+      dispatch_id?: string | null
     }>(
-      `SELECT tape_id,tape_sha256,agent_id,status,usage,created_at::text,finalized_at::text,client_message_id
+      `SELECT tape_id,tape_sha256,agent_id,status,usage,created_at::text,finalized_at::text,client_message_id,dispatch_id
        FROM client_session_turn_tapes WHERE session_id=$1 AND user_id=$2
          AND parent_turn_key IS NULL AND continuation_of_turn_key IS NULL
        ORDER BY created_at DESC,tape_id DESC LIMIT 6`,
@@ -183,10 +247,20 @@ export async function readSwitchContext(
       }
     }
   }
+  const fallbackDispatch = await readCrossPoolFallbackRequestedModel(
+    pool,
+    uid,
+    sessionId,
+    sourceTape,
+    sourceModel,
+    options.targetModel,
+  )
+  const sourceRequestedModel = fallbackDispatch?.model ?? null
   const base: SwitchContext = {
     ...empty,
     revision,
     sourceModel,
+    sourceRequestedModel,
     sourceAgent,
     tokens: null,
     source: 'unknown',
@@ -202,7 +276,9 @@ export async function readSwitchContext(
       latest?.continuation_of_turn_key,
       accepted?.dispatch_id,
       failedStart?.dispatchId,
+      fallbackDispatch?.dispatchId,
       sourceModel,
+      sourceRequestedModel,
     ]),
     outputs: ordinary
       .filter((t) => t.status === 'completed' && t.finalized_at !== null)
@@ -210,10 +286,7 @@ export async function readSwitchContext(
       .filter((n): n is number => n !== null)
       .slice(0, 5),
   }
-  if (
-    sourceModel === options.targetModel &&
-    (options.targetAgent === undefined || sourceAgent === options.targetAgent)
-  )
+  if (isUnchangedModelRoute(sourceModel, sourceRequestedModel, sourceAgent, options))
     return { ...base, source: 'unchanged' }
   if (
     !root ||

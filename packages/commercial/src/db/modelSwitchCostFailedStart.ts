@@ -61,7 +61,10 @@ export async function readFailedStartSource(
             AND z.attempt_no=d.attempt_no AND z.client_message_id=d.client_message_id
           WHERE d.user_id=$4::bigint AND d.session_id=$1
             AND d.status='terminal' AND d.outcome='crashed' AND d.accepted_at IS NOT NULL
-            AND d.agent_id=z.agent_id AND d.model=z.usage->>'model'
+            AND d.agent_id=z.agent_id
+            AND (d.model=z.usage->>'model'
+              OR d.model=(z.usage->>'model') || '-remote'
+              OR z.usage->>'model'=d.model || '-remote')
           ORDER BY d.attempt_no DESC,d.admitted_at DESC LIMIT 1
        )
        SELECT z.tape_id,z.tape_sha256,f.dispatch_id,f.model,f.agent_id,
