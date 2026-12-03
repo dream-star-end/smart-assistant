@@ -154,6 +154,19 @@ class AntigravityDriverTests(unittest.TestCase):
         self.assertEqual(entry["engineId"], "antigravity")
         self.assertEqual(entry["authorityEngine"], "antigravity")
         self.assertEqual(entry["profileMaxLanes"], 8)
+        self.assertEqual(entry["sliceMemoryMiB"], 24576)
+        self.assertEqual(entry["sliceTasksMax"], 2560)
+        self.assertEqual(entry["appMemoryMiB"], 2048)
+        self.assertEqual(entry["probeMemoryMiB"], 1024)
+        per_lane_mib = entry["appMemoryMiB"] + entry["socketMemoryMiB"]
+        self.assertLessEqual(
+            entry["profileMaxLanes"] * per_lane_mib + entry["headroomMiB"] + entry["probeMemoryMiB"],
+            entry["sliceMemoryMiB"],
+        )
+        self.assertLessEqual(
+            entry["profileMaxLanes"] * 256 + 128,
+            entry["sliceTasksMax"],
+        )
 
         mod, meta, _ = load_driver("antigravity")
         self.assertEqual(meta["driverId"], "antigravity")

@@ -2933,5 +2933,85 @@ class RemoteDriverCoreTests(unittest.TestCase):
                         pass
 
 
+    def test_17_ensure_slice_reconciles_managed_unit_and_fails_closed_on_external(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="oc-drvtest-slicereconcile-") as td:
+            xdg = Path(td) / "xdg"
+            slice_dir = xdg / "systemd" / "user"
+            slice_dir.mkdir(parents=True, mode=0o700)
+            slice_path = slice_dir / "oc-antigravity.slice"
+            slice_path.write_text(
+                "[Unit]\nDescription=OpenClaude remote antigravity\n[Slice]\nMemoryMax=4294967296\nTasksMax=768\n",
+                encoding="utf-8",
+            )
+            expected = resources.config("antigravity")
+            calls = []
+            state_box = {
+                "MemoryMax": "4294967296",
+                "TasksMax": "768",
+                "FragmentPath": str(slice_path),
+            }
+
+            def fake_state(_unit: str) -> dict:
+                return {
+                    "LoadState": "loaded",
+                    "ActiveState": "active",
+                    "FragmentPath": state_box["FragmentPath"],
+                    "ControlGroup": "/user.slice/oc-antigravity.slice",
+                    "MemoryMax": state_box["MemoryMax"],
+                    "MemoryCurrent": "0",
+                    "TasksMax": state_box["TasksMax"],
+                }
+
+            def fake_systemctl(*args: str):
+                calls.append(args)
+                if args == ("daemon-reload",):
+                    text = slice_path.read_text(encoding="utf-8")
+                    for line in text.splitlines():
+                        if line.startswith("MemoryMax="):
+                            state_box["MemoryMax"] = line.split("=", 1)[1]
+                        elif line.startswith("TasksMax="):
+                            state_box["TasksMax"] = line.split("=", 1)[1]
+                return subprocess.CompletedProcess(["systemctl", "--user", *args], 0, "", "")
+
+            old_xdg = os.environ.get("XDG_CONFIG_HOME")
+            old_fake = os.environ.pop("OC_REMOTE_TEST_FAKE_SYSTEMD_DIR", None)
+            os.environ["XDG_CONFIG_HOME"] = str(xdg)
+            try:
+                from unittest import mock
+                with mock.patch.object(resources, "state", side_effect=fake_state), mock.patch.object(
+                    resources, "systemctl", side_effect=fake_systemctl
+                ):
+                    cfg = resources.ensure_slice("antigravity")
+                    self.assertEqual(cfg["max"], expected["max"])
+                    self.assertEqual(cfg["tasks"], expected["tasks"])
+                    self.assertIn(("daemon-reload",), calls)
+                    self.assertIn(("start", "oc-antigravity.slice"), calls)
+                    updated_text = slice_path.read_text(encoding="utf-8")
+                    self.assertIn(f"MemoryMax={expected["max"]}", updated_text)
+                    self.assertIn(f"TasksMax={expected["tasks"]}", updated_text)
+
+                    # External/unmanaged unit with mismatched MemoryMax must fail closed.
+                    state_box["MemoryMax"] = "1"
+                    state_box["FragmentPath"] = "/etc/systemd/user/oc-antigravity.slice"
+                    with self.assertRaises(RuntimeError):
+                        resources.ensure_slice("antigravity")
+
+                    # Managed path whose Description is not ours must also fail closed.
+                    slice_path.write_text(
+                        "[Unit]\nDescription=Custom admin unit\n[Slice]\nMemoryMax=1\nTasksMax=768\n",
+                        encoding="utf-8",
+                    )
+                    state_box["FragmentPath"] = str(slice_path)
+                    with self.assertRaises(RuntimeError):
+                        resources.ensure_slice("antigravity")
+            finally:
+                if old_xdg is None:
+                    os.environ.pop("XDG_CONFIG_HOME", None)
+                else:
+                    os.environ["XDG_CONFIG_HOME"] = old_xdg
+                if old_fake is not None:
+                    os.environ["OC_REMOTE_TEST_FAKE_SYSTEMD_DIR"] = old_fake
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

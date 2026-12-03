@@ -253,6 +253,20 @@ def records() -> List[Dict[str, Any]]:
     return rows
 
 
+def _is_managed_slice_unit(path: Path, engine: str) -> bool:
+    try:
+        st = path.lstat()
+    except OSError:
+        return False
+    if not (stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_nlink == 1):
+        return False
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return text.startswith("[Unit]\nDescription=OpenClaude remote " + engine + "\n")
+
+
 def ensure_slice(
     engine: str,
     registry_path: Optional[str] = None,
@@ -283,25 +297,31 @@ def ensure_slice(
             )
         return c
 
+    slice_body = (
+        "[Unit]\nDescription=OpenClaude remote "
+        + engine
+        + "\n[Slice]\nMemoryMax="
+        + str(c["max"])
+        + "\nTasksMax="
+        + str(c["tasks"])
+        + "\n"
+    )
+    path = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "systemd/user" / c["slice"]
     current = state(c["slice"])
     if current.get("LoadState") == "loaded" and (
         current.get("ActiveState") == "active" or current.get("FragmentPath")
     ):
-        need(current.get("MemoryMax") == str(c["max"]) and current.get("TasksMax") == str(c["tasks"]))
+        if current.get("MemoryMax") != str(c["max"]) or current.get("TasksMax") != str(c["tasks"]):
+            need(
+                current.get("FragmentPath") == str(path)
+                and _is_managed_slice_unit(path, engine)
+            )
+            atomic(path, slice_body)
+            need(systemctl("daemon-reload").returncode == 0)
     else:
-        path = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "systemd/user" / c["slice"]
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         need(not path.exists() and not path.is_symlink())
-        atomic(
-            path,
-            "[Unit]\nDescription=OpenClaude remote "
-            + engine
-            + "\n[Slice]\nMemoryMax="
-            + str(c["max"])
-            + "\nTasksMax="
-            + str(c["tasks"])
-            + "\n",
-        )
+        atomic(path, slice_body)
         need(systemctl("daemon-reload").returncode == 0)
     need(systemctl("start", c["slice"]).returncode == 0)
     current = state(c["slice"])
