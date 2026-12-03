@@ -2863,7 +2863,7 @@ describe("OCV5-370 过程摘要上的详情面板入口", () => {
     expect(screen.getByTestId("process-toggle")).toHaveAttribute("aria-expanded", "false");
   });
 
-  test("OCV5-844 / OCV5-992: 无文件改动时不渲染 process-pane-steps 图标，已完成多阶段回合保留 1 行紧凑历史阶段条且展开支持筛选", () => {
+  test("OCV5-844: 无文件改动时不渲染 process-pane-steps 图标，已完成多阶段回合收起态不展示阶段条且展开仍支持筛选", () => {
     const openPane = vi.fn();
     const multiStepMessages: ChatMessage[] = [
       row("u1", "user", "检查项目构建", { status: "replied", ts: 1_700_000_000_000 }),
@@ -2878,10 +2878,10 @@ describe("OCV5-370 过程摘要上的详情面板入口", () => {
         <MessageList processDisclosure messages={multiStepMessages} sending={false} sessionId="session-a" cb={{}} onRespondPermission={() => {}} />
       </ArtifactInspectContext.Provider>,
     );
-    // 已完成多阶段回合收起态：呈现「已工作 12 秒」+ 1 行紧凑历史阶段条，无 process-pane-steps 图标与改动胶囊
+    // 已完成多阶段回合收起态：仅保留单行摘要「已工作 12 秒」，不渲染阶段条、process-pane-steps 图标与改动胶囊
     expect(screen.getByTestId("process-toggle")).toHaveAttribute("aria-expanded", "false");
     expect(screen.getByTestId("process-meta")).toHaveTextContent("已工作 12 秒");
-    expect(screen.getByTestId("phase-timeline-strip")).toHaveAttribute("data-historical", "true");
+    expect(screen.queryByTestId("phase-timeline-strip")).not.toBeInTheDocument();
     expect(screen.queryByTestId("process-pane-changes")).not.toBeInTheDocument();
     expect(screen.queryByTestId("process-pane-steps")).not.toBeInTheDocument();
 
@@ -2894,7 +2894,7 @@ describe("OCV5-370 过程摘要上的详情面板入口", () => {
     expect(within(screen.getByTestId("process-phase-filtered")).getAllByTestId("process-step-row")).toHaveLength(2);
 
     cleanup();
-    // 单阶段历史回合不渲染冗余阶段条
+    // 单阶段历史回合同样不渲染冗余阶段条
     renderList([
       row("u1", "user", "跑测试", { status: "replied", ts: 1_700_000_000_000 }),
       row("b1", "tool", "终端", { _clientMessageId: "u1", toolName: "Bash", inputJson: { command: "pnpm test" }, _completed: true, output: "ok" }),

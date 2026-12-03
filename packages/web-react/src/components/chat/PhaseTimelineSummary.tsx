@@ -68,7 +68,8 @@ export function PhaseTimelineStripFromMessages({
 
 /**
  * Compact horizontal phase capsule trail shown beneath the collapsed ProcessDisclosure header
- * for multi-phase or long turns (including settled historical turns with ≥2 semantic phases).
+ * for live running multi-phase or long turns (OCV5-844: settled historical turns keep only the
+ * single summary line; expanded turns still provide PhaseTimelineFilterBar).
  * Clicking a phase capsule opens the timeline filtered to that phase.
  */
 export function PhaseTimelineStrip({
@@ -84,9 +85,9 @@ export function PhaseTimelineStrip({
   hideFileMetric?: boolean;
   onSelectPhase?: (kind: PhaseKind) => void;
 }) {
-  const substantive = timeline.phases.filter((phase) => phase.kind !== "plan");
-  if (active ? !timeline.showCompactBar : substantive.length < 2) return null;
+  if (!active || !timeline.showCompactBar) return null;
 
+  const substantive = timeline.phases.filter((phase) => phase.kind !== "plan");
   const visiblePhases = substantive.length > 0 ? substantive : timeline.phases;
 
   return (
@@ -94,7 +95,6 @@ export function PhaseTimelineStrip({
       role="region"
       aria-label="执行阶段概览"
       data-testid="phase-timeline-strip"
-      data-historical={active ? undefined : "true"}
       className="oc-phase-strip"
     >
       {visiblePhases.map((phase, index) => {

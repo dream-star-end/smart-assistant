@@ -1371,7 +1371,7 @@ export function ProcessDisclosure<T>({
         </button>
       ) : null}
       </div>
-      {!open && maybeMultiStep ? (
+      {active && !open && maybeMultiStep ? (
         <LazyPhaseTimelineStrip
           messages={messages}
           stepTimings={stepTimings}
