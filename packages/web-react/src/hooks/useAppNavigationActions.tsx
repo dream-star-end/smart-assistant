@@ -27,7 +27,7 @@ import type { ConfirmChoice, ConfirmOpts } from "../components/ui/ConfirmDialog"
 import type { PreferenceEffort } from "../lib/modelPreferences";
 import type { AuthMode } from "../components/AuthGate";
 import type { SettingsDestinationSection } from "../lib/productCapabilities";
-import type { TutorialTab } from "./useAppRoute";
+import type { PluginsSkillsRouteTab, TutorialTab } from "./useAppRoute";
 import { syncRunningSendBehavior } from "./useLocalComposerPrefs";
 import type { UseChatSocket } from "./useChatSocket";
 import type { ToastFn } from "../components/ui/Toast";
@@ -79,8 +79,9 @@ export type AppNavigationActionsInput = {
   setCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
   setComposerPrefill: React.Dispatch<React.SetStateAction<{ text: string; nonce: number; } | null>>;
   setInboxOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setManageOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setManageTab: React.Dispatch<React.SetStateAction<ManageTab>>;
+  openMemory: () => void;
+  openPluginsSkills: (tab?: PluginsSkillsRouteTab) => void;
+  openAutomations: () => void;
   setMarketplaceBrowseKind: React.Dispatch<React.SetStateAction<MarketplaceKind>>;
   setMarketplaceOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setMarketplaceTab: React.Dispatch<React.SetStateAction<MarketplaceTab>>;
@@ -133,8 +134,9 @@ export function useAppNavigationActions({
   setCollapsed,
   setComposerPrefill,
   setInboxOpen,
-  setManageOpen,
-  setManageTab,
+  openMemory,
+  openPluginsSkills,
+  openAutomations,
   setMarketplaceBrowseKind,
   setMarketplaceOpen,
   setMarketplaceTab,
@@ -286,13 +288,27 @@ export function useAppNavigationActions({
     [],
   );
 
-  // 打开管理中心到指定分区（侧栏入口 + 工具卡「打开记忆/技能/定时」按钮统一走此）。
+  // 统一全站「记忆 / 技能 / 插件 / 自动化」工作区入口：直接切到对应独立全屏工作区（彻底下线旧 ManageCenter 弹窗）。
   // 归一化：已下线分区（文献 / 优化）或未知值从旧入口进来时回落默认分区，不开空白页。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setManageOpen, setManageTab are App useState setter/useRef passed in, stable
-  const openManage = useCallback((tab: ManageTab) => {
-    setManageTab(normalizeManageTab(tab));
-    setManageOpen(true);
-  }, []);
+  const openManage = useCallback(
+    (tab: ManageTab) => {
+      switch (normalizeManageTab(tab)) {
+        case "memory":
+          openMemory();
+          break;
+        case "skills":
+          openPluginsSkills("skills");
+          break;
+        case "connectors":
+          openPluginsSkills("plugins");
+          break;
+        case "cron":
+          openAutomations();
+          break;
+      }
+    },
+    [openMemory, openPluginsSkills, openAutomations],
+  );
 
   // 打开 AI 市场到指定分区（侧栏入口 / 「从市场添加智能体」)。
   // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setMarketplaceBrowseKind, setMarketplaceOpen, setMarketplaceTab are App useState setter/useRef passed in, stable
@@ -310,11 +326,10 @@ export function useAppNavigationActions({
     setOrgOpen(true);
   }, [refreshMe]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setManageOpen, setMarketplaceOpen, setOrgOpen, setSettingsOpen, setTutorialCase, setTutorialCommunity, setTutorialOpen, setTutorialStep, setTutorialTab, setTutorialTopic, setTutorialWork are App useState setter/useRef passed in, stable
+  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setMarketplaceOpen, setOrgOpen, setSettingsOpen, setTutorialCase, setTutorialCommunity, setTutorialOpen, setTutorialStep, setTutorialTab, setTutorialTopic, setTutorialWork are App useState setter/useRef passed in, stable
   const openTutorial = useCallback((id?: ProductFeatureId) => {
     // 教程是单一顶层中心：打开前收起其他中心，避免多层 Radix Dialog 叠加与焦点陷阱互抢。
     setSettingsOpen(false);
-    setManageOpen(false);
     setMarketplaceOpen(false);
     setOrgOpen(false);
     setTutorialTopic(id ?? null);

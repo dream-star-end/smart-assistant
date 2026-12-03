@@ -216,4 +216,16 @@ describe("SkillsPanel 行(OCV5-360:整行一个点按目标)", () => {
     fireEvent.click(btn);
     expect(onOpenMarketplace).toHaveBeenCalledTimes(1);
   });
+
+  test("workspace 态聚焦全局与已安装技能，不再渲染项目范围选择器或项目技能覆盖层（OCV5-1001）", async () => {
+    vi.spyOn(api, "getPublicModels").mockResolvedValue({ models: [], lockedModels: [] });
+    vi.spyOn(api, "listSkills").mockResolvedValue(SKILLS);
+    vi.spyOn(api, "listMyAgents").mockResolvedValue([]);
+    render(<SkillsPanel auth={auth} layout="workspace" />);
+    expect(await screen.findByTestId("skills-workspace-grid")).toBeInTheDocument();
+    expect(document.getElementById("workspace-skills-scope-select")).toBeNull();
+    expect(screen.queryByRole("combobox", { name: /项目范围/ })).toBeNull();
+    expect(screen.queryByText(/项目专用技能/)).toBeNull();
+    expect(screen.getByRole("button", { name: /已收纳/ })).toBeInTheDocument();
+  });
 });

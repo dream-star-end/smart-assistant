@@ -294,9 +294,7 @@ function AppChatTimeline(props: AppChatViewportProps & { onOpenTopUp: () => void
 }
 
 function AppChatHeaderBar(props: AppChatViewportProps & { onOpenTopUp: () => void }) {
-  const { demo, activeId, activeSess, agent, sessions, projects } = props;
-  const activeProjectId = sessions.find((s) => s.id === activeId)?.projectId;
-  const activeProject = activeProjectId ? projects.find((p) => p.id === activeProjectId) : undefined;
+  const { demo, activeSess, agent } = props;
   const isMainAgent = agent.id === "main";
   return (
     <>
@@ -305,10 +303,7 @@ function AppChatHeaderBar(props: AppChatViewportProps & { onOpenTopUp: () => voi
         agent={agent}
         sessionTitle={activeSess?.title}
         onAgentClick={() => props.setPickerOpen(true)}
-        projectBreadcrumb={activeProject ? { chatName: activeProject.name } : null}
-        onOpenProjectScope={() => {
-          if (activeProjectId) props.openProject(activeProjectId);
-        }}
+        projectBreadcrumb={null}
         models={props.models}
         lockedModels={props.lockedModels}
         teamModeActive={!demo && props.teamMode && isMainAgent}

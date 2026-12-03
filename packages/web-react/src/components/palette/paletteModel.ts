@@ -883,26 +883,26 @@ export function paletteActions(opts: {
       {
         id: "open-memory",
         label: "记忆管理",
-        keywords: "memory 记忆 管理中心 长期记忆",
-        hint: "管理中心",
+        keywords: "memory 记忆 工作台 长期记忆",
+        hint: "记忆",
       },
       {
         id: "open-skills",
         label: "技能库",
-        keywords: "skills 技能 管理中心 工作流",
-        hint: "管理中心",
+        keywords: "skills 技能 插件与技能 工作流",
+        hint: "插件与技能",
       },
       {
         id: "open-cron",
         label: "定时任务",
-        keywords: "cron schedule 定时 计划任务 自动运行",
-        hint: "管理中心",
+        keywords: "cron schedule 定时 计划任务 自动运行 自动化",
+        hint: "自动化",
       },
       {
         id: "open-connectors",
         label: "插件与连接器",
         keywords: "connectors plugins 插件 连接器 mcp",
-        hint: "管理中心",
+        hint: "插件与技能",
       },
     );
   }

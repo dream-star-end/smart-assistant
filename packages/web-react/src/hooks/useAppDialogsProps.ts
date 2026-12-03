@@ -14,7 +14,7 @@ export type AppDialogsPropsInput = Pick<
   | "newSessionInProject" | "prepareProjectBoard" | "projects" | "refreshMe" | "refreshMyAgents"
   | "repo" | "selectSession" | "sending" | "sessions" | "setAgent" | "setAuthMode" | "setBoardOpen"
   | "setBoardOpenState" | "setChatError" | "setDraftProject" | "setMyAgents" | "setPendingRouteProject"
-  | "setProjectHome" | "setTheme" | "setView" | "sitesOpen" | "libraryOpen" | "pluginsSkillsOpen" | "automationsOpen" | "theme" | "toast" | "user" | "wsMessages"
+  | "setProjectHome" | "setTheme" | "setView" | "sitesOpen" | "libraryOpen" | "pluginsSkillsOpen" | "automationsOpen" | "memoryOpen" | "theme" | "toast" | "user" | "wsMessages"
   | "liveTerminal" | "sessionNeedsYou" | "unreadIds" | "swarmSessionIds" | "onMarkRead"
   | "contextHealthOpen" | "onContextHealthOpenChange"
 > & {
@@ -47,9 +47,6 @@ function buildOverlayDialogFields(
     chatGptProxyOpen: overlays.chatGptProxyOpen,
     inboxMounted: overlays.inboxMounted,
     inboxOpen: overlays.inboxOpen,
-    manageAutoAuthorizePluginSlug: overlays.manageAutoAuthorizePluginSlug,
-    manageOpen: overlays.manageOpen,
-    manageTab: overlays.manageTab,
     marketplaceBrowseKind: overlays.marketplaceBrowseKind,
     marketplaceOpen: overlays.marketplaceOpen,
     marketplaceTab: overlays.marketplaceTab,
@@ -72,8 +69,6 @@ function buildOverlayDialogFields(
     setComposerPrefill: overlays.setComposerPrefill,
     setInboxOpen: overlays.setInboxOpen,
     setManageAutoAuthorizePluginSlug: overlays.setManageAutoAuthorizePluginSlug,
-    setManageOpen: overlays.setManageOpen,
-    setManageTab: overlays.setManageTab,
     setMarketplaceOpen: overlays.setMarketplaceOpen,
     setMarketplaceTab: overlays.setMarketplaceTab,
     setMediaTasksOpen: overlays.setMediaTasksOpen,

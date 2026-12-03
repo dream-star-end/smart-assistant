@@ -12,25 +12,11 @@ import type {
 } from "../../lib/types";
 import { cn, formatCompactCount, formatCredits, groupDigits } from "../../lib/utils";
 import { agentDisplayName } from "../chat/agentNames";
-import { useProjectScope } from "../../hooks/useProjectScope";
-import { Alert, Badge, Button, Progress, ProjectScopeSelect, Skeleton, Spinner, Tabs } from "../ui";
+import { Alert, Badge, Button, Progress, Skeleton, Spinner, Tabs } from "../ui";
 import { AtelierIcon } from "../ui/AtelierIcons";
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
 import { formatReportBucket, REPORT_WINDOW_NOUN, shortTime } from "./labels";
 import { StatTile } from "./StatTile";
-
-function boardProjectQuery(
-  kind: string,
-  workId: string | undefined,
-): { boardProjectId?: string; notice?: string } {
-  if (kind === "ungrouped") return { boardProjectId: "none" };
-  if (kind === "work" && workId) return { boardProjectId: workId };
-  if (kind === "chat") {
-    if (workId) return { boardProjectId: workId };
-    return { notice: "当前聊天项目还没绑定任务看板，以下按全部项目统计。" };
-  }
-  return {};
-}
 
 const SESSIONS_PAGE = 20;
 
@@ -217,13 +203,12 @@ export function UsageTab({
   requestedView,
 }: {
   auth: AuthSession;
+  /** @deprecated OCV5-1001 用量页默认全局统计，不再展示项目范围提示，保留可选类型兼容旧调用方。 */
   onOpenProjectSettings?: () => void;
   /** 由设置中心搜索直达触发的子视图切换请求。 */
   requestedView?: { view: UsageView; nonce: number } | null;
 }) {
-  const { scope } = useProjectScope();
-  const scopeQuery = boardProjectQuery(scope.kind, scope.workProject?.id);
-  const boardProjectId = scopeQuery.boardProjectId;
+  void onOpenProjectSettings;
   const [data, setData] = useState<UsageResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
@@ -268,7 +253,7 @@ export function UsageTab({
     setLoading(true);
     setErr(null);
     api
-      .getUsage(auth, { sessionsLimit: SESSIONS_PAGE, ...(boardProjectId ? { boardProjectId } : {}) })
+      .getUsage(auth, { sessionsLimit: SESSIONS_PAGE })
       .then((u) => {
         if (!alive) return;
         setData(u);
@@ -285,17 +270,15 @@ export function UsageTab({
     return () => {
       alive = false;
     };
-  }, [auth, usageReloadTick, boardProjectId]);
+  }, [auth, usageReloadTick]);
 
   useEffect(() => {
     let alive = true;
     setReportLoading(true);
     setReportErr(null);
     setReport(null);
-    const reportReq = boardProjectId
-      ? api.getMyUsageReport(auth, window, { boardProjectId })
-      : api.getMyUsageReport(auth, window);
-    reportReq
+    api
+      .getMyUsageReport(auth, window)
       .then((r) => {
         if (alive) setReport(r);
       })
@@ -308,7 +291,7 @@ export function UsageTab({
     return () => {
       alive = false;
     };
-  }, [auth, window, reportReloadTick, boardProjectId]);
+  }, [auth, window, reportReloadTick]);
 
   useEffect(() => {
     let alive = true;
@@ -336,7 +319,6 @@ export function UsageTab({
       const u = await api.getUsage(auth, {
         sessionsLimit: SESSIONS_PAGE,
         sessionsOffset: offset,
-        ...(boardProjectId ? { boardProjectId } : {}),
       });
       setSessions((prev) => appendSessionRows(prev, u.sessions.rows));
       setOffset((o) => o + u.sessions.rows.length);
@@ -346,7 +328,7 @@ export function UsageTab({
     } finally {
       setLoadingMore(false);
     }
-  }, [auth, hasMore, loadingMore, offset, boardProjectId]);
+  }, [auth, hasMore, loadingMore, offset]);
 
   const onViewKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
     const last = VIEWS.length - 1;
@@ -428,8 +410,6 @@ export function UsageTab({
     [report, window, chartReady],
   );
 
-  const scopeNotice = scopeQuery.notice;
-
   if (loading) {
     return (
       <div className="flex items-center justify-center gap-2 py-16 text-body text-faint">
@@ -463,14 +443,13 @@ export function UsageTab({
 
   return (
     <div className="flex flex-col">
-      {/* 顶部 Manus 2.0 极简底线 Tab + 范围/窗口控件（1440×900 弹窗紧凑排版，保证两张趋势图首屏完整可见） */}
+      {/* 顶部 Manus 2.0 极简底线 Tab + 窗口控件（1440×900 弹窗紧凑排版，保证两张趋势图首屏完整可见） */}
       <div className="flex flex-col gap-2 px-5 pt-3 md:px-7">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
             <BarChart3 size={15} strokeWidth={1.75} className="text-muted" aria-hidden />
             <div className="text-section font-semibold text-fg">用量统计</div>
           </div>
-          <ProjectScopeSelect className="w-44 shrink-0" />
         </div>
 
         {/* 极简底线 Tab（总览 | 按模型 | 按日明细） */}
@@ -512,26 +491,6 @@ export function UsageTab({
             />
           </div>
         </div>
-
-        {scopeNotice ? (
-          <Alert
-            tone="warning"
-            className="text-meta"
-            action={
-              onOpenProjectSettings ? (
-                <Button size="sm" variant="secondary" onClick={onOpenProjectSettings}>
-                  去项目设置
-                </Button>
-              ) : undefined
-            }
-          >
-            {scopeNotice}
-          </Alert>
-        ) : scope.kind !== "all" ? (
-          <p className="text-caption text-muted">
-            按会话当时所属项目统计，后续移动会话不改写历史；组队成员的消耗计入发起会话。
-          </p>
-        ) : null}
       </div>
 
       {/* 按日明细视图：上方优先展示真实自然日聚合汇总，下方明确标注按会话最近活跃日分组 */}

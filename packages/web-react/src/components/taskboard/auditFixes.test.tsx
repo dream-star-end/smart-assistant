@@ -6,7 +6,6 @@ import '@testing-library/jest-dom/vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ComponentProps, ReactNode } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { ProjectScopeProvider } from '../../hooks/useProjectScope'
 import { api } from '../../lib/api'
 import { createMemoryAuthSession } from '../../lib/authSession'
 import {
@@ -165,27 +164,20 @@ function stubBoard(input: {
 }
 
 function renderBoard(over: Partial<ComponentProps<typeof TaskboardView>> = {}) {
-  history.replaceState({}, '', '/board?project=chat-project-p1')
   return render(
-    <ProjectScopeProvider
-      auth={auth}
-      chatProjects={[{ id: 'chat-project-p1', name: 'V5 会话', boardProjectId: 'p1' }]}
-      userId="audit-fixes"
-    >
-      <ToastProvider>
-        <TooltipProvider>
-          <TaskboardView
-            auth={auth}
-            view="board"
-            ticketId={null}
-            onViewChange={() => {}}
-            onOpenTicket={() => {}}
-            onOpenMobileNav={() => {}}
-            {...over}
-          />
-        </TooltipProvider>
-      </ToastProvider>
-    </ProjectScopeProvider>,
+    <ToastProvider>
+      <TooltipProvider>
+        <TaskboardView
+          auth={auth}
+          view="board"
+          ticketId={null}
+          onViewChange={() => {}}
+          onOpenTicket={() => {}}
+          onOpenMobileNav={() => {}}
+          {...over}
+        />
+      </TooltipProvider>
+    </ToastProvider>,
   )
 }
 
@@ -424,42 +416,43 @@ describe('T-05 / T-06 / T-07 / T-30 单据抽屉', () => {
     expect(onOpenTicket).toHaveBeenCalledWith(null)
   })
 
-  test('OCV5-839 从「待拍板」深链直达任务单时，即使当前范围为「全部项目」也能打开详情并自动对齐工作项目', async () => {
+  test('OCV5-839 从「待拍板」深链直达任务单时，不污染全局 URL project 参数且自动对齐该单所属局部看板项目', async () => {
+    const p1 = project({ id: 'p1', key: 'OCV5', name: 'V5 自用' })
+    const p2 = project({ id: 'p2', key: 'DOCS', name: '文档站' })
     const waiting = ticket({
       id: 'tk-145',
-      identifier: 'OCV5-145',
-      projectId: 'p1',
+      identifier: 'DOCS-145',
+      projectId: 'p2',
       title: 'UX 持续迭代计划',
       status: 'waiting_human',
     })
-    stubBoard({ columns: [{ stage: stage(), tickets: [waiting] }], inbox: [waiting] })
+    const stubs = stubBoard({ columns: [{ stage: stage(), tickets: [waiting] }], inbox: [waiting] })
+    stubs.listProjects.mockResolvedValue([p1, p2])
     mockDrawerApis(waiting)
-    history.replaceState({}, '', '/board?ticket=OCV5-145')
+    history.replaceState({}, '', '/board?ticket=DOCS-145')
     render(
-      <ProjectScopeProvider auth={auth} chatProjects={[]} userId="audit-jump-all">
-        <ToastProvider>
-          <TooltipProvider>
-            <TaskboardView
-              auth={auth}
-              view="board"
-              ticketId="OCV5-145"
-              onViewChange={() => {}}
-              onOpenTicket={() => {}}
-              onOpenMobileNav={() => {}}
-            />
-          </TooltipProvider>
-        </ToastProvider>
-      </ProjectScopeProvider>,
+      <ToastProvider>
+        <TooltipProvider>
+          <TaskboardView
+            auth={auth}
+            view="board"
+            ticketId="DOCS-145"
+            onViewChange={() => {}}
+            onOpenTicket={() => {}}
+            onOpenMobileNav={() => {}}
+          />
+        </TooltipProvider>
+      </ToastProvider>,
     )
 
     const drawer = await screen.findByTestId('ticket-drawer')
     expect(within(drawer).getByText('UX 持续迭代计划')).toBeInTheDocument()
     expect(within(drawer).getByTestId('inbox-approve')).toBeInTheDocument()
-    // 详情载入后应自动把 ProjectScope 从 all 对齐到该单所属项目 p1，背景看板随之加载对应项目
+    // 详情载入后自动对齐局部活跃看板项目到 p2，同时不改写全局 URL project 参数
     await waitFor(() => {
-      expect(new URLSearchParams(window.location.search).get('project')).toBe('p1')
+      expect(screen.getByTestId('taskboard-project-select')).toHaveValue('p2')
     })
-    expect(screen.queryByText('任务看板按工作项目组织。请在上方选择一个具体的工作项目。')).not.toBeInTheDocument()
+    expect(new URLSearchParams(window.location.search).get('project')).toBeNull()
   })
 
   test('T-19 只有被点的按钮转圈，其余禁用', async () => {
@@ -785,25 +778,9 @@ describe('T-14 / T-21 成本与周报', () => {
     failedRuns: [],
   }
 
-  function renderScoped(node: ReactNode) {
-    history.replaceState({}, '', '/board?project=chat-project-p1')
-    return render(
-      <ProjectScopeProvider
-        auth={auth}
-        chatProjects={[{ id: 'chat-project-p1', name: 'V5 会话', boardProjectId: 'p1' }]}
-        userId="audit-scope"
-      >
-        <ToastProvider>
-          <TooltipProvider>{node}</TooltipProvider>
-        </ToastProvider>
-      </ProjectScopeProvider>,
-    )
-  }
-
   test('周报覆盖到今天时「下一周」禁用；工具栏不再有第二个项目选择器', async () => {
-    vi.spyOn(taskboardApi, 'listProjects').mockResolvedValue([project()])
     vi.spyOn(taskboardApi, 'getWeeklyReport').mockResolvedValue(report)
-    renderScoped(<WeeklyReportView auth={auth} />)
+    wrap(<WeeklyReportView auth={auth} projectId="p1" />)
     await waitFor(() => expect(screen.getByTestId('weekly-period')).toHaveTextContent('2099-W01'))
     expect(screen.getByTestId('weekly-next')).toBeDisabled()
     expect(screen.getByTestId('weekly-prev')).toBeEnabled()
@@ -812,7 +789,6 @@ describe('T-14 / T-21 成本与周报', () => {
   })
 
   test('成本页首句是用户语言；起止倒置时提示并禁用刷新', async () => {
-    vi.spyOn(taskboardApi, 'listProjects').mockResolvedValue([project()])
     const getCost = vi.spyOn(taskboardApi, 'getCostStats').mockResolvedValue({
       from: '2026-09-01',
       to: '2026-09-07',
@@ -821,7 +797,7 @@ describe('T-14 / T-21 成本与周报', () => {
       totals: report.cost,
       buckets: [],
     })
-    renderScoped(<CostStatsView auth={auth} />)
+    wrap(<CostStatsView auth={auth} projectId="p1" />)
     await waitFor(() => expect(getCost).toHaveBeenCalled())
     const root = screen.getByTestId('cost-stats')
     expect(root.textContent).not.toMatch(/tb_project|usage_records/)

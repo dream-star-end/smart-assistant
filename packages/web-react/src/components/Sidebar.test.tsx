@@ -2103,7 +2103,7 @@ describe("Sidebar SIDEBAR-R1 行菜单：右键 / 触屏长按", () => {
   });
 });
 
-describe("Sidebar 搜索范围可见（QW6）", () => {
+describe("Sidebar 全局搜索不锁项目范围（OCV5-1001）", () => {
   const scoped = [project({ id: "p-work-0001", name: "工作", sessionCount: 1 })];
   const scopedSessions: Session[] = [
     session({ id: "s-in", title: "复盘 项目内", projectId: "p-work-0001" }),
@@ -2134,23 +2134,14 @@ describe("Sidebar 搜索范围可见（QW6）", () => {
 
   afterEach(() => window.history.replaceState({}, "", "/"));
 
-  it("a scope chosen elsewhere is shown as a chip, and title matches follow it", async () => {
+  it("即使外部存在 ProjectScopeProvider，侧栏搜索始终搜全站全部会话，不显示收窄提示条", async () => {
     const { onSearchMessages } = renderScoped();
     fireEvent.change(screen.getByLabelText("搜索标题或消息"), { target: { value: "复盘" } });
-    expect(await screen.findByTestId("sidebar-search-scope")).toHaveTextContent("仅在「工作」中搜索");
-    expect(screen.getByRole("button", { name: "复盘 项目内" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "复盘 项目外" })).toBeNull();
-    await waitFor(() => expect(onSearchMessages).toHaveBeenCalled());
-    expect(onSearchMessages.mock.calls.at(-1)![2]).toBe("p-work-0001");
-  });
-
-  it("the chip clears the filter for this search", async () => {
-    const { onSearchMessages } = renderScoped();
-    fireEvent.change(screen.getByLabelText("搜索标题或消息"), { target: { value: "复盘" } });
-    fireEvent.click(await screen.findByRole("button", { name: "搜索全部项目" }));
     expect(screen.queryByTestId("sidebar-search-scope")).toBeNull();
+    expect(screen.getByRole("button", { name: "复盘 项目内" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "复盘 项目外" })).toBeInTheDocument();
-    await waitFor(() => expect(onSearchMessages.mock.calls.at(-1)![2]).toBeUndefined());
+    await waitFor(() => expect(onSearchMessages).toHaveBeenCalled());
+    expect(onSearchMessages.mock.calls.at(-1)![2]).toBeUndefined();
   });
 
   it("title hits show which project they are in", async () => {
@@ -2214,7 +2205,7 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     const primary = document.querySelector("[data-product-entry-scope='sidebar-primary']")!;
     const account = document.querySelector("[data-product-entry-scope='sidebar-account']")!;
     expect(document.querySelector("[data-product-entry-scope='sidebar-nav']")).toBeNull();
-    for (const name of ["插件与技能", "自动化", "网站", "任务面板", "能力市场"]) {
+    for (const name of ["插件与技能", "自动化", "记忆", "网站", "任务面板", "能力市场"]) {
       const btn = screen.getByRole("button", { name });
       expect(primary.contains(btn)).toBe(true);
       expect(btn).toHaveTextContent(name);
@@ -2226,10 +2217,11 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     expect(screen.queryByRole("button", { name: /切换主题/ })).toBeNull();
   });
 
-  it("Manus 2.0 顶区含新建任务快捷键角标与资料库；我的工作台仅含插件与技能/自动化且支持高亮与折叠持久化、账号菜单含设置快捷键", () => {
+  it("Manus 2.0 顶区含新建任务快捷键角标与资料库；我的工作台含插件与技能/自动化/记忆且支持高亮与折叠持久化、账号菜单含设置快捷键", () => {
     const onOpenLibrary = vi.fn();
     const onOpenSkills = vi.fn();
     const onOpenAutomation = vi.fn();
+    const onOpenMemory = vi.fn();
     const onOpenPreferences = vi.fn();
 
     const { rerender } = renderSidebar({
@@ -2239,6 +2231,8 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
       isPluginsSkillsActive: false,
       onOpenAutomation,
       isAutomationsActive: false,
+      onOpenMemory,
+      isMemoryActive: false,
       onOpenSites: () => {},
       onOpenBoard: () => {},
       onOpenMarketplace: () => {},
@@ -2263,8 +2257,11 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
 
     fireEvent.click(screen.getByTestId("manage-nav"));
     fireEvent.click(screen.getByTestId("automation-nav"));
+    fireEvent.click(screen.getByTestId("memory-nav"));
     expect(onOpenSkills).toHaveBeenCalledTimes(1);
     expect(onOpenAutomation).toHaveBeenCalledTimes(1);
+    expect(onOpenMemory).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("memory-nav")).toHaveAttribute("data-product-feature", "memory-auto-dream");
 
     // 折叠「我的工作台」分组并持久化到桌面 localStorage；分组头字号 text-caption + 触屏最小高度
     const workspaceToggle = screen.getByRole("button", { name: "我的工作台" });
@@ -2275,11 +2272,12 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     fireEvent.click(workspaceToggle);
     expect(workspaceToggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByTestId("manage-nav")).toBeNull();
+    expect(screen.queryByTestId("memory-nav")).toBeNull();
     expect(JSON.parse(localStorage.getItem("oc_v5_sidebar_nav_sections_v1") ?? "{}")).toMatchObject({
       workspace: true,
     });
 
-    // 展开后验证「插件与技能」与「自动化」全屏工作区高亮态
+    // 展开后验证「插件与技能」「自动化」「记忆」全屏工作区高亮态
     fireEvent.click(workspaceToggle);
     rerender(
       <Sidebar
@@ -2292,11 +2290,13 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
         onOpenSkills={onOpenSkills}
         isPluginsSkillsActive
         onOpenAutomation={onOpenAutomation}
+        onOpenMemory={onOpenMemory}
         onOpenPreferences={onOpenPreferences}
       />,
     );
     expect(screen.getByTestId("manage-nav")).toHaveAttribute("aria-current", "true");
     expect(screen.getByTestId("automation-nav")).not.toHaveAttribute("aria-current");
+    expect(screen.getByTestId("memory-nav")).not.toHaveAttribute("aria-current");
 
     rerender(
       <Sidebar
@@ -2309,11 +2309,32 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
         onOpenSkills={onOpenSkills}
         onOpenAutomation={onOpenAutomation}
         isAutomationsActive
+        onOpenMemory={onOpenMemory}
         onOpenPreferences={onOpenPreferences}
       />,
     );
     expect(screen.getByTestId("manage-nav")).not.toHaveAttribute("aria-current");
     expect(screen.getByTestId("automation-nav")).toHaveAttribute("aria-current", "true");
+    expect(screen.getByTestId("memory-nav")).not.toHaveAttribute("aria-current");
+
+    rerender(
+      <Sidebar
+        sessions={sessions}
+        user={user}
+        onSelect={() => {}}
+        onNew={() => {}}
+        onRename={() => {}}
+        onDelete={() => {}}
+        onOpenSkills={onOpenSkills}
+        onOpenAutomation={onOpenAutomation}
+        onOpenMemory={onOpenMemory}
+        isMemoryActive
+        onOpenPreferences={onOpenPreferences}
+      />,
+    );
+    expect(screen.getByTestId("manage-nav")).not.toHaveAttribute("aria-current");
+    expect(screen.getByTestId("automation-nav")).not.toHaveAttribute("aria-current");
+    expect(screen.getByTestId("memory-nav")).toHaveAttribute("aria-current", "true");
 
     // 账号菜单「设置」行展示快捷键提示且不破坏可访问名称（非 Mac 使用 Ctrl+Shift+,）
     openAccountMenu();
@@ -2321,17 +2342,20 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     expect(screen.getByTestId("account-menu-settings-shortcut")).toHaveTextContent("Ctrl+Shift+,");
   });
 
-  it("移动端默认折叠「我的工作台」与「探索」，与桌面端 localStorage 严格隔离，并支持点击展开（OCV5-998）", () => {
+  it("移动端默认折叠「我的工作台」「探索」「项目」，与桌面端 localStorage 严格隔离，并支持点击展开（OCV5-998 / OCV5-1001）", () => {
     // 即使桌面端已持久化为全部展开，移动端首次打开仍必须默认折叠
     localStorage.setItem(
       "oc_v5_sidebar_nav_sections_v1",
-      JSON.stringify({ workspace: false, explore: false }),
+      JSON.stringify({ workspace: false, explore: false, projects: false }),
     );
 
     const { unmount } = renderSidebar({
       mobile: true,
+      projects: [project({ id: "p-mob", name: "移动端项目" })],
+      onCreateProject: () => {},
       onOpenSkills: () => {},
       onOpenAutomation: () => {},
+      onOpenMemory: () => {},
       onOpenSites: () => {},
       onOpenBoard: () => {},
       onOpenMarketplace: () => {},
@@ -2339,30 +2363,43 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
 
     const workspaceToggle = screen.getByRole("button", { name: "我的工作台" });
     const exploreToggle = screen.getByRole("button", { name: "探索" });
+    const projectsToggle = screen.getByTestId("sidebar-projects-toggle");
     expect(workspaceToggle).toHaveAttribute("aria-expanded", "false");
     expect(exploreToggle).toHaveAttribute("aria-expanded", "false");
+    expect(projectsToggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByTestId("manage-nav")).toBeNull();
     expect(screen.queryByTestId("automation-nav")).toBeNull();
+    expect(screen.queryByTestId("memory-nav")).toBeNull();
     expect(screen.queryByTestId("sites-nav")).toBeNull();
+    expect(screen.queryByText("移动端项目")).toBeNull();
 
     // 移动端点击展开「我的工作台」，只写入移动端独立存储键，不污染桌面键
     fireEvent.click(workspaceToggle);
     expect(workspaceToggle).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByTestId("manage-nav")).toBeInTheDocument();
     expect(screen.getByTestId("automation-nav")).toBeInTheDocument();
+    expect(screen.getByTestId("memory-nav")).toBeInTheDocument();
     expect(exploreToggle).toHaveAttribute("aria-expanded", "false");
     expect(
       JSON.parse(localStorage.getItem("oc_v5_sidebar_nav_sections_mobile_v1") ?? "{}"),
-    ).toEqual({ workspace: false, explore: true });
+    ).toEqual({ workspace: false, explore: true, projects: true });
     expect(
       JSON.parse(localStorage.getItem("oc_v5_sidebar_nav_sections_v1") ?? "{}"),
-    ).toEqual({ workspace: false, explore: false });
+    ).toEqual({ workspace: false, explore: false, projects: false });
+
+    // 移动端点击展开「项目」大组即可显示项目行
+    fireEvent.click(projectsToggle);
+    expect(projectsToggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("移动端项目")).toBeInTheDocument();
     unmount();
 
-    // 桌面端依然按桌面存储键默认展开，不被移动端折叠态污染
+    // 桌面端依然按桌面存储键默认展开，不被移动端折叠态污染；点击「项目」头可整组折叠并持久化
     renderSidebar({
+      projects: [project({ id: "p-desk", name: "桌面端项目" })],
+      onCreateProject: () => {},
       onOpenSkills: () => {},
       onOpenAutomation: () => {},
+      onOpenMemory: () => {},
       onOpenSites: () => {},
       onOpenBoard: () => {},
       onOpenMarketplace: () => {},
@@ -2370,6 +2407,15 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     expect(screen.getByRole("button", { name: "我的工作台" })).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("button", { name: "探索" })).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByTestId("sites-nav")).toBeInTheDocument();
+    const deskProjectsToggle = screen.getByTestId("sidebar-projects-toggle");
+    expect(deskProjectsToggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("桌面端项目")).toBeInTheDocument();
+    fireEvent.click(deskProjectsToggle);
+    expect(deskProjectsToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("桌面端项目")).toBeNull();
+    expect(
+      JSON.parse(localStorage.getItem("oc_v5_sidebar_nav_sections_v1") ?? "{}"),
+    ).toMatchObject({ projects: true });
   });
 
   it("视口宽度 <768px（matchMedia 命中）时未传 mobile prop 也自动默认折叠分组（OCV5-998）", () => {

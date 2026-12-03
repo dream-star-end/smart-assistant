@@ -3,7 +3,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import type { ComponentProps } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { workspaceWantPath } from '../../hooks/useAppRoute'
-import { ProjectScopeProvider } from '../../hooks/useProjectScope'
 import { ApiError, api } from '../../lib/api'
 import { createMemoryAuthSession } from '../../lib/authSession'
 import {
@@ -991,27 +990,20 @@ async function openConfigMenu() {
 }
 
 function renderBoard(over: Partial<ComponentProps<typeof TaskboardView>> = {}) {
-  history.replaceState({}, '', '/board?project=chat-project-p1')
   return render(
-    <ProjectScopeProvider
-      auth={auth}
-      chatProjects={[{ id: 'chat-project-p1', name: 'V5 会话', boardProjectId: 'p1' }]}
-      userId="taskboard-test"
-    >
-      <ToastProvider>
-        <TooltipProvider>
-          <TaskboardView
-            auth={auth}
-            view="board"
-            ticketId={null}
-            onViewChange={() => {}}
-            onOpenTicket={() => {}}
-            onOpenMobileNav={() => {}}
-            {...over}
-          />
-        </TooltipProvider>
-      </ToastProvider>
-    </ProjectScopeProvider>,
+    <ToastProvider>
+      <TooltipProvider>
+        <TaskboardView
+          auth={auth}
+          view="board"
+          ticketId={null}
+          onViewChange={() => {}}
+          onOpenTicket={() => {}}
+          onOpenMobileNav={() => {}}
+          {...over}
+        />
+      </TooltipProvider>
+    </ToastProvider>,
   )
 }
 
@@ -1098,63 +1090,43 @@ describe('任务面板项目范围切换', () => {
       }
     })
 
-    history.replaceState({}, '', '/board?project=chat-project-p1')
     const view = render(
-      <ProjectScopeProvider
-        auth={auth}
-        chatProjects={[
-          { id: 'chat-project-p1', name: 'V5 会话', boardProjectId: 'p1' },
-          { id: 'chat-project-p2', name: '另一会话', boardProjectId: 'p2' },
-        ]}
-        userId="taskboard-switch"
-      >
-        <ToastProvider>
-          <TooltipProvider>
-            <TaskboardView
-              auth={auth}
-              view="board"
-              ticketId={null}
-              onViewChange={() => {}}
-              onOpenTicket={() => {}}
-              onOpenMobileNav={() => {}}
-            />
-          </TooltipProvider>
-        </ToastProvider>
-      </ProjectScopeProvider>,
+      <ToastProvider>
+        <TooltipProvider>
+          <TaskboardView
+            auth={auth}
+            view="board"
+            ticketId={null}
+            onViewChange={() => {}}
+            onOpenTicket={() => {}}
+            onOpenMobileNav={() => {}}
+          />
+        </TooltipProvider>
+      </ToastProvider>,
     )
 
     expect(await screen.findByTestId('taskboard-root')).toBeInTheDocument()
-    const select = await screen.findByTestId('project-scope-select-work')
-    await waitFor(() => {
-      expect(select).not.toBeDisabled()
-    })
-    const cycle = ['all', 'p2', 'none', 'p1', 'p2', 'all', 'p1'] as const
+    // 不再渲染跨站点 ProjectScopeSelect；存在 ≥2 个活跃项目时才渲染局部下拉选择器
+    expect(screen.queryByTestId('project-scope-select-work')).toBeNull()
+    const select = await screen.findByTestId('taskboard-project-select')
+    const cycle = ['p2', 'p1', 'p2', 'p1', 'p2', 'p1'] as const
     expect(cycle.length).toBeGreaterThanOrEqual(5)
-    for (const token of cycle) {
+    for (const projectId of cycle) {
       await act(async () => {
-        fireEvent.change(select, { target: { value: token } })
+        fireEvent.change(select, { target: { value: projectId } })
       })
       expect(screen.getByTestId('taskboard-root')).toBeInTheDocument()
       expect(screen.queryByText('此页面加载出错')).not.toBeInTheDocument()
-      if (token === 'all') {
-        expect(await screen.findByText('请选择一个工作项目以查看看板')).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: '选择工作项目' })).toBeInTheDocument()
-      } else if (token === 'none') {
-        expect(await screen.findByText('该会话项目未绑定看板')).toBeInTheDocument()
-        expect(screen.queryByRole('button', { name: '选择工作项目' })).toBeNull()
-      } else {
-        await waitFor(() => {
-          expect(screen.queryByText('该会话项目未绑定看板')).not.toBeInTheDocument()
-          expect(screen.queryByText('请选择一个工作项目以查看看板')).not.toBeInTheDocument()
-        })
-      }
+      await waitFor(() => {
+        expect(select).toHaveValue(projectId)
+      })
     }
     view.unmount()
   })
 })
 
 describe('项目管理', () => {
-  test('空库时能通过界面建项目并自动切过去', async () => {
+  test('空库时能通过界面建项目并自动切过去（单活跃项目时不显示多余切换器）', async () => {
     let stored: ReturnType<typeof sampleProject>[] = []
     vi.spyOn(taskboardApi, 'listProjects').mockImplementation(async () => stored)
     mockEmptyBoard()
@@ -1173,7 +1145,8 @@ describe('项目管理', () => {
       })
 
     renderBoard()
-    expect(await screen.findByText('该会话项目未绑定看板')).toBeInTheDocument()
+    expect(await screen.findByText('还没有项目')).toBeInTheDocument()
+    expect(screen.queryByTestId('taskboard-project-select')).toBeNull()
 
     // jsdom 是窄屏:项目 / 流水线 / 模板 / 护栏四个入口收在「配置」菜单里(审计 T-10)。
     await openConfigMenu()
@@ -1199,23 +1172,38 @@ describe('项目管理', () => {
       )
     })
     await waitFor(() => {
-      expect(screen.getByLabelText('项目范围')).toHaveValue('p-new')
+      expect(taskboardApi.getProjectBoard).toHaveBeenCalledWith(auth, 'p-new', undefined)
     })
-    expect(taskboardApi.getProjectBoard).toHaveBeenCalledWith(auth, 'p-new', undefined)
-    expect(screen.queryByText('该会话项目未绑定看板')).not.toBeInTheDocument()
+    expect(screen.queryByText('还没有项目')).not.toBeInTheDocument()
+    // 仅有 1 个活跃项目时隐藏项目切换器
+    expect(screen.queryByTestId('taskboard-project-select')).toBeNull()
   })
 
-  test('归档项目默认不出现在下拉里', async () => {
+  test('归档项目默认不出现在下拉里；≤1 个活跃项目隐藏切换器，≥2 个活跃项目才展示局部下拉', async () => {
     vi.spyOn(taskboardApi, 'listProjects').mockResolvedValue([
       sampleProject({ id: 'p1', key: 'OCV5', name: '在用' }),
       sampleProject({ id: 'p-arch', key: 'OLD', name: '旧项目', archivedAt: 99 }),
     ])
     mockEmptyBoard()
     renderBoard()
-    const select = await screen.findByLabelText('项目范围')
+    await waitFor(() => {
+      expect(taskboardApi.getProjectBoard).toHaveBeenCalledWith(auth, 'p1', undefined)
+    })
+    expect(screen.queryByTestId('taskboard-project-select')).toBeNull()
+
+    cleanup()
+    vi.spyOn(taskboardApi, 'listProjects').mockResolvedValue([
+      sampleProject({ id: 'p1', key: 'OCV5', name: '在用' }),
+      sampleProject({ id: 'p2', key: 'DOCS', name: '文档站' }),
+      sampleProject({ id: 'p-arch', key: 'OLD', name: '旧项目', archivedAt: 99 }),
+    ])
+    mockEmptyBoard()
+    renderBoard()
+    const select = await screen.findByTestId('taskboard-project-select')
     await waitFor(() => {
       const values = [...(select as HTMLSelectElement).options].map((o) => o.value)
       expect(values).toContain('p1')
+      expect(values).toContain('p2')
       expect(values).not.toContain('p-arch')
     })
   })
@@ -1490,7 +1478,7 @@ describe('TaskboardView 窄屏配置入口', () => {
     expect(within(toolbar).queryByText('阶段')).not.toBeInTheDocument()
     expect(within(toolbar).queryByText('看板')).not.toBeInTheDocument()
     expect(toolbar.querySelector('.text-\\[10px\\]')).toBeNull()
-    await waitFor(() => expect(screen.getByLabelText('项目范围')).toHaveValue('p1'))
+    await waitFor(() => expect(screen.getByTestId('ticket-create-toggle')).toBeEnabled())
     await openConfigMenu()
     expect(await screen.findByTestId('project-edit-open')).toHaveTextContent('管理项目')
     expect(screen.getByTestId('project-create-open')).toHaveTextContent('新建工作项目')

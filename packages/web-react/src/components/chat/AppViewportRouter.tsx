@@ -9,6 +9,7 @@ import type { InspectorPanel, InspectorPanelContent } from "../InspectorPanel";
 import type { Landing } from "../Landing";
 import type { LibraryWorkspaceView } from "../library/LibraryWorkspaceView";
 import type { AutomationsWorkspaceView } from "../manage/AutomationsWorkspaceView";
+import type { MemoryWorkspaceView } from "../manage/MemoryWorkspaceView";
 import type { PluginsSkillsWorkspaceView } from "../manage/PluginsSkillsWorkspaceView";
 import type { ProjectHome } from "../project/ProjectHome";
 import type { SitesWorkspaceView } from "../sites/SitesWorkspaceView";
@@ -55,6 +56,7 @@ export type AppRouterViews = {
   LibraryWorkspaceView: ComponentType<ComponentProps<typeof LibraryWorkspaceView>>;
   PluginsSkillsWorkspaceView: ComponentType<ComponentProps<typeof PluginsSkillsWorkspaceView>>;
   AutomationsWorkspaceView: ComponentType<ComponentProps<typeof AutomationsWorkspaceView>>;
+  MemoryWorkspaceView: ComponentType<ComponentProps<typeof MemoryWorkspaceView>>;
   ProjectHome: ComponentType<ComponentProps<typeof ProjectHome>>;
   InspectorPanel: ComponentType<ComponentProps<typeof InspectorPanel>>;
   InspectorPanelContent: ComponentType<ComponentProps<typeof InspectorPanelContent>>;
@@ -350,6 +352,9 @@ export type AppWorkspaceMainBranchProps = {
   pluginsSkillsOpen?: boolean;
   pluginsSkillsTab?: PluginsSkillsRouteTab;
   automationsOpen?: boolean;
+  memoryOpen?: boolean;
+  agentId?: string;
+  agents?: { id: string; name: string }[];
   autoAuthorizePluginSlug?: string | null;
   onAutoAuthorizeConsumed?: () => void;
   onOpenMarketplace?: (kind: "skill" | "connector") => void;
@@ -559,6 +564,23 @@ export function AppWorkspaceMainBranch(props: AppWorkspaceMainBranchProps) {
             props.handleNew();
             props.setComposerPrefill({ text, nonce: Date.now() });
           }}
+          onOpenHelp={props.onOpenHelp}
+          onRequireLogin={props.onRequireLogin}
+        />
+      </LazyBoundary>
+    );
+  }
+  if (props.memoryOpen && !demo && auth) {
+    return (
+      <LazyBoundary fallback={<views.SplashFallback />}>
+        <views.MemoryWorkspaceView
+          auth={auth}
+          agentId={props.agentId ?? "main"}
+          agents={props.agents ?? []}
+          onOpenMobileNav={() => props.setMobileNavOpen(true)}
+          sidebarCollapsed={props.collapsed}
+          onExpandSidebar={() => props.setCollapsed(false)}
+          sessionUnreadCount={props.unreadCount}
           onOpenHelp={props.onOpenHelp}
           onRequireLogin={props.onRequireLogin}
         />

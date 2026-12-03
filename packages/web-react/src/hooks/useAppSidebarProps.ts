@@ -25,6 +25,7 @@ export type AppSidebarPropsInput = {
   libraryOpen?: boolean;
   pluginsSkillsOpen?: boolean;
   automationsOpen?: boolean;
+  memoryOpen?: boolean;
   projects: ChatProject[];
   collapsedProjectIds: Set<string>;
   models: PublicModel[];
@@ -56,6 +57,7 @@ export type AppSidebarPropsInput = {
   openLibrary?: () => void;
   openPluginsSkills?: (tab?: PluginsSkillsRouteTab) => void;
   openAutomations?: () => void;
+  openMemory?: () => void;
   selectSession: (id: string) => void;
   handleNew: () => void;
   newSessionInProject: (projectId: string) => void;
@@ -125,6 +127,11 @@ function buildSidebarNavCallbacks(input: AppSidebarPropsInput) {
       : closeMobileThen(() =>
           input.openAutomations ? input.openAutomations() : input.openManage("cron"),
         ),
+    onOpenMemory: demo
+      ? undefined
+      : closeMobileThen(() =>
+          input.openMemory ? input.openMemory() : input.openManage("memory"),
+        ),
     onOpenLibrary: demo || !input.openLibrary ? undefined : closeMobileThen(input.openLibrary),
     onOpenMarketplace: demo ? undefined : closeMobileThen(() => input.openMarketplace("browse")),
     onOpenTutorial: demo ? undefined : closeMobileThen(() => input.openTutorial()),
@@ -185,13 +192,13 @@ function buildSidebarBoardOpener(input: AppSidebarPropsInput) {
 }
 
 export function buildAppSidebarProps(input: AppSidebarPropsInput) {
-  const { demo, homeProject, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, setMobileNavOpen } = input;
+  const { demo, homeProject, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, setMobileNavOpen } = input;
   const nav = buildSidebarNavCallbacks(input);
   return {
     ...nav,
     sessions: input.sessions,
     activeId:
-      homeProject || sitesOpen || libraryOpen || pluginsSkillsOpen || automationsOpen
+      homeProject || sitesOpen || libraryOpen || pluginsSkillsOpen || automationsOpen || memoryOpen
         ? undefined
         : input.activeId,
     activeProjectId: homeProject ? homeProject.id : null,
@@ -255,6 +262,7 @@ export function buildAppSidebarProps(input: AppSidebarPropsInput) {
     isLibraryActive: Boolean(libraryOpen),
     isPluginsSkillsActive: Boolean(pluginsSkillsOpen),
     isAutomationsActive: Boolean(automationsOpen),
+    isMemoryActive: Boolean(memoryOpen),
     unreadIds: input.unreadIds,
     swarmSessionIds: input.swarmSessionIds,
     onMarkRead: input.onMarkRead,

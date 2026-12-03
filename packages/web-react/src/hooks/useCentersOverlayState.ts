@@ -8,7 +8,6 @@ import type { PaneRequest, PaneTab } from "../components/chat/inspectorState";
 import type { SaveToProjectRequest } from "../components/project/SaveToProjectDialog";
 import type { ToolLike } from "../components/tool/format";
 import type { BlogViewRequest } from "../components/tutorials/blog/CommunityBlog";
-import { DEFAULT_MANAGE_TAB, type ManageTab } from "../lib/manageTabs";
 import type { ProductFeatureId } from "../lib/productCapabilities";
 import { readCollapsed, writeCollapsed } from "../lib/sidebarCollapsed";
 import type { TutorialCaseId } from "../lib/tutorialCaseCatalog";
@@ -213,8 +212,6 @@ function usePanelToggleStates(urlRoute: AppUrlRouteInit) {
   const [chatGptProxyOpen, setChatGptProxyOpen] = useState(false);
   const [repoModalOpen, setRepoModalOpen] = useState(false);
   const repoModalMounted = useMountedOnceFlag(repoModalOpen);
-  const [manageOpen, setManageOpen] = useState(urlRoute.panel === "manage");
-  const [manageTab, setManageTab] = useState<ManageTab>(DEFAULT_MANAGE_TAB);
   const [manageAutoAuthorizePluginSlug, setManageAutoAuthorizePluginSlug] = useState<string | null>(null);
   const [marketplaceOpen, setMarketplaceOpen] = useState(urlRoute.panel === "market");
   const [marketplaceTab, setMarketplaceTab] = useState<MarketplaceTab>("browse");
@@ -229,8 +226,8 @@ function usePanelToggleStates(urlRoute: AppUrlRouteInit) {
     messageFeedbackTriggerRef, messageFeedbackMounted, inboxOpen, setInboxOpen, inboxMounted,
     findOpen, setFindOpen, shareOpen, setShareOpen, paletteOpen, setPaletteOpen, paletteMounted,
     mediaTasksOpen, setMediaTasksOpen, chatGptProxyOpen, setChatGptProxyOpen,
-    repoModalOpen, setRepoModalOpen, repoModalMounted, manageOpen, setManageOpen,
-    manageTab, setManageTab, manageAutoAuthorizePluginSlug, setManageAutoAuthorizePluginSlug,
+    repoModalOpen, setRepoModalOpen, repoModalMounted,
+    manageAutoAuthorizePluginSlug, setManageAutoAuthorizePluginSlug,
     marketplaceOpen, setMarketplaceOpen, marketplaceTab, setMarketplaceTab,
     marketplaceBrowseKind, setMarketplaceBrowseKind, orgOpen, setOrgOpen, orgSection, setOrgSection,
   };
@@ -297,13 +294,12 @@ export function useCentersOverlayState(urlRoute: AppUrlRouteInit, isMdViewport: 
       panels.setSubscribeOpenSignal(0);
       panels.setSettingsOpen(panel === "settings");
       panels.setMarketplaceOpen(panel === "market");
-      panels.setManageOpen(panel === "manage");
       panels.setOrgOpen(panel === "org");
       tutorial.applyTutorialPopPanel(panel === "help", topic, caseId, communityId, extras);
     },
     [
       panels.setSubscribeOpenSignal, panels.setSettingsOpen, panels.setMarketplaceOpen,
-      panels.setManageOpen, panels.setOrgOpen, tutorial.applyTutorialPopPanel,
+      panels.setOrgOpen, tutorial.applyTutorialPopPanel,
     ],
   );
 
@@ -382,6 +378,7 @@ export function useDetailPaneSync(input: {
   libraryOpen?: boolean;
   pluginsSkillsOpen?: boolean;
   automationsOpen?: boolean;
+  memoryOpen?: boolean;
   projectHome: ProjectRoute | null;
   demo: boolean;
   auth: AuthSession | null;
@@ -403,7 +400,7 @@ export function useDetailPaneSync(input: {
   resolveRequestForSession: (req: PaneRequest | null, sid: string | undefined) => PaneRequest | null;
 }) {
   const {
-    activeId, boardOpen, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, projectHome, demo, auth, agentId, wsMessageCount,
+    activeId, boardOpen, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, projectHome, demo, auth, agentId, wsMessageCount,
     viewportClass, isWideViewport, paneOpen, paneSheetOpen, paneRequest,
     setPaneRequest, setPaneActive, setPaneSheetOpen, setPaneOpen, setCollapsed,
     closePaneSheet, openPane, paneToggleRef, resolveRequestForSession,
@@ -416,11 +413,12 @@ export function useDetailPaneSync(input: {
     void libraryOpen;
     void pluginsSkillsOpen;
     void automationsOpen;
+    void memoryOpen;
     void projectHome;
     setPaneRequest(null);
     setPaneActive(null);
     setPaneSheetOpen(false);
-  }, [activeId, boardOpen, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, projectHome, setPaneRequest, setPaneActive, setPaneSheetOpen]);
+  }, [activeId, boardOpen, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, projectHome, setPaneRequest, setPaneActive, setPaneSheetOpen]);
 
   const paneAvailable =
     !boardOpen &&
@@ -428,6 +426,7 @@ export function useDetailPaneSync(input: {
     !libraryOpen &&
     !pluginsSkillsOpen &&
     !automationsOpen &&
+    !memoryOpen &&
     !projectHome &&
     (demo ? !!paneRequest?.message : (!!activeId && wsMessageCount > 0) || Boolean(auth && agentId));
   const paneRequestHere = resolveRequestForSession(paneRequest, activeId);

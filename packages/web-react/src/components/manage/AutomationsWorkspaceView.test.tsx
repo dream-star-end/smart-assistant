@@ -104,13 +104,16 @@ describe("AutomationsWorkspaceView", () => {
     expect(onOpenHelp).toHaveBeenCalledWith(PRODUCT_CAPABILITIES.schedules.id);
   });
 
-  test("有任务态渲染宽屏卡片（三态徽章/倒计时/送达胶囊），支持筛选、启停开关、编辑、删除与切回场景模板", async () => {
-    vi.spyOn(api, "listCron").mockResolvedValue([ACTIVE_JOB, PAUSED_JOB, DONE_JOB]);
+  test("有任务态渲染宽屏卡片（三态徽章/倒计时/送达胶囊），默认展示全部任务且不渲染项目范围选择器，支持筛选、启停开关、编辑、删除与切回场景模板", async () => {
+    const listCron = vi.spyOn(api, "listCron").mockResolvedValue([ACTIVE_JOB, PAUSED_JOB, DONE_JOB]);
     const updateCron = vi.spyOn(api, "updateCron").mockResolvedValue({ ok: true });
     const deleteCron = vi.spyOn(api, "deleteCron").mockResolvedValue({ ok: true });
     renderView();
 
     const grid = await screen.findByTestId("automations-job-grid");
+    expect(listCron).toHaveBeenCalledWith(auth);
+    expect(document.getElementById("automations-scope-select")).toBeNull();
+    expect(screen.queryByText("项目范围")).toBeNull();
     expect(grid.querySelectorAll("[data-automation-card]")).toHaveLength(3);
     expect(screen.getByText("每天 09:00")).toBeInTheDocument();
     expect(screen.getByText("每 30 分钟")).toBeInTheDocument();

@@ -95,6 +95,11 @@ export const AutomationsWorkspaceView = createRetryableLazy(() =>
     default: m.AutomationsWorkspaceView,
   })),
 );
+export const MemoryWorkspaceView = createRetryableLazy(() =>
+  import("./components/manage/MemoryWorkspaceView").then((m) => ({
+    default: m.MemoryWorkspaceView,
+  })),
+);
 // 2026-09-17 首屏体量门(first-screen-budget)超限修复:下列对话框/编辑器都是「点开才需要」的
 // 覆盖层,此前静态 import 把它们(连同 ImageViewer 三模式、ProjectAssetsPanel 等)钉在入口静态
 // 闭包里。改 createRetryableLazy 后由渲染点的挂载闸(useMountedOnce / 条件挂载)控制首次下载。
@@ -140,7 +145,6 @@ export function prefetchLazyCentersOnIdle(): () => void {
     if (!shouldPrefetchCenters(readNetworkInformation())) return;
     void import("./components/AgentPicker").catch(() => {});
     void import("./components/SettingsCenter").catch(() => {});
-    void import("./components/ManageCenter").catch(() => {});
     void import("./components/MarketplaceCenter").catch(() => {});
     void import("./components/OrgCenter").catch(() => {});
     void import("./components/TutorialCenter").catch(() => {});
@@ -156,6 +160,7 @@ export function prefetchLazyCentersOnIdle(): () => void {
     void import("./components/library/LibraryWorkspaceView").catch(() => {});
     void import("./components/manage/PluginsSkillsWorkspaceView").catch(() => {});
     void import("./components/manage/AutomationsWorkspaceView").catch(() => {});
+    void import("./components/manage/MemoryWorkspaceView").catch(() => {});
     if (TASKBOARD_ENABLED) {
       void import("./components/taskboard/TaskboardView").catch(() => {});
     }

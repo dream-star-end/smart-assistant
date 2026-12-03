@@ -9,7 +9,6 @@ import {
   FileCode2,
   FolderKanban,
   MessageSquare,
-  MoreHorizontal,
   Plus,
   Search,
   Sparkles,
@@ -19,9 +18,6 @@ import {
 import { lazy, type ReactNode, useCallback, useEffect, useId, useMemo, useState } from "react";
 import { ApiError, api, apiErrorMessage } from "../../lib/api";
 import { useMdViewport } from "../../hooks/useMdViewport";
-import { useProjectScope } from "../../hooks/useProjectScope";
-import { isWorkScope } from "../../lib/projectScope";
-import { taskboardApi, type ProjectMemoryItem } from "../../lib/taskboard";
 import type {
   AuthSession,
   AutoDreamLastReport,
@@ -36,14 +32,11 @@ import type {
 } from "../../lib/types";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import { cn } from "../../lib/utils";
-import { AgentProjectPreview } from "./AgentProjectPreview";
 import { IdentityManual, useIdentityManualAuthority } from "./IdentityManual";
 import {
   AutoDreamToggleRow,
   ContextHealthSummaryCard,
-  DeprecatedProjectMemoryDisclosure,
 } from "./MemoryContextHealthCard";
-import { ProjectAssetsManagePanel } from "./ProjectAssetsManagePanel";
 
 // OCV5-840: 重交互瘦身向导与归档箱独立分块，按需懒加载（零首屏开销）。
 const ContextSlimModal = lazy(() =>
@@ -56,10 +49,6 @@ import {
   Alert,
   Badge,
   Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
   EmptyState,
   Field,
   IconButton,
@@ -106,6 +95,30 @@ const TAB_ID_BASE = "memory-section";
  *    version 只可能是没读到,可以硬拦;用户画像是**可以不存在**的单文档,首次创建与旧后端都会
  *    合法地给出空 version,所以判据必须是「这次 GET 成功过」(loaded)而不是「有 version」。
  */
+/**
+ * 合并可见智能体列表与本实例已登记的运行手册资源。
+ * This is a management resource selector, NOT a chat/delegate execution picker.
+ * Keep explicitly registered manuals reachable when their canonical install is unavailable.
+ */
+export function mergeMemoryAgentResources(
+  agents: { id: string; name: string }[],
+  profiles?: ReadonlyArray<{
+    profile: { canonicalAgentId: string };
+    readiness: string;
+  }>,
+): { id: string; name: string }[] {
+  const resources = [...agents];
+  for (const { profile, readiness } of profiles ?? []) {
+    if (!resources.some((a) => a.id === profile.canonicalAgentId)) {
+      resources.push({
+        id: profile.canonicalAgentId,
+        name: `${profile.canonicalAgentId}（${readiness === "unavailable" ? "仅管理手册" : "本实例手册"}）`,
+      });
+    }
+  }
+  return resources;
+}
+
 export function MemoryPanel({
   auth,
   agentId,
@@ -117,21 +130,13 @@ export function MemoryPanel({
   agents: { id: string; name: string }[];
 }) {
   const [selected, setSelected] = useState(agentId);
-  const [tab, setTab] = useState<"core" | "project" | "profile" | "usage">("core");
-  const { scope } = useProjectScope();
+  const [tab, setTab] = useState<"core" | "profile" | "usage">("core");
   const manualAuthority = useIdentityManualAuthority(auth);
-  // This is a management resource selector, NOT a chat/delegate execution picker.
-  // Keep explicitly registered manuals reachable when their canonical install is unavailable.
-  const resources = [...agents];
-  for (const { profile, readiness } of manualAuthority.projection?.profiles ?? []) {
-    if (!resources.some(a => a.id === profile.canonicalAgentId)) {
-      resources.push({ id: profile.canonicalAgentId, name: `${profile.canonicalAgentId}（${readiness === "unavailable" ? "仅管理手册" : "本实例手册"}）` });
-    }
-  }
+  const resources = mergeMemoryAgentResources(agents, manualAuthority.projection?.profiles);
   // 选中项必须在可选列表内（agent 刚被卸载时回落到列表首项/传入项）。
   const effective = resources.some((a) => a.id === selected) ? selected : agentId;
-  // 项目记忆与用户画像都不按智能体分,切换器在这两段里没有作用域可控。
-  const showPicker = resources.length > 1 && tab !== "profile" && tab !== "project";
+  // 用户画像不按智能体分,切换器在这一段里没有作用域可控。
+  const showPicker = resources.length > 1 && tab !== "profile";
 
   return (
     <div className="flex flex-col">
@@ -139,7 +144,7 @@ export function MemoryPanel({
         title="记忆"
         hint="这些内容会作为智能体的长期记忆，在每次对话中生效。"
         action={
-          // 智能体选择器是「作用范围」同一语法的行内值(图标 + 名称 + ⌄),不是灰色下拉框;
+          // 智能体选择器是行内值(图标 + 名称 + ⌄),不是灰色下拉框;
           // 窄屏时 PanelHeader 把它 portal 进壳体的上下文行右侧。
           showPicker ? (
             <InlineSelect
@@ -161,19 +166,10 @@ export function MemoryPanel({
           className="oc-surface-recessed max-w-full"
           value={tab}
           onValueChange={(v) =>
-            setTab(
-              v === "profile"
-                ? "profile"
-                : v === "usage"
-                  ? "usage"
-                  : v === "project"
-                    ? "project"
-                    : "core",
-            )
+            setTab(v === "profile" ? "profile" : v === "usage" ? "usage" : "core")
           }
           items={[
             { value: "core", label: "核心记忆" },
-            { value: "project", label: "项目记忆" },
             { value: "profile", label: "用户画像" },
             { value: "usage", label: "用量" },
           ]}
@@ -194,19 +190,6 @@ export function MemoryPanel({
               agentId={effective}
               authority={manualAuthority}
             />
-          </>
-        ) : tab === "project" ? (
-          <>
-            <ProjectMemorySection key="project" auth={auth} />
-            {/* 项目资产与「智能体会看到什么」都是项目维度的信息，跟项目记忆放同一页签；
-                改造前它们追加在整个 MemoryPanel 之后、不随页签切换，定高壳里要滚过整张
-                核心记忆列表才看得到。 */}
-            {isWorkScope(scope) && (
-              <>
-                <ProjectAssetsManagePanel auth={auth} />
-                <AgentProjectPreview auth={auth} agentId={effective} />
-              </>
-            )}
           </>
         ) : tab === "profile" ? (
           // 画像共享,用初始 agentId(稳定)做路由参数,与切换器无关。
@@ -235,238 +218,6 @@ const OPERATION_LABELS: Record<string, string> = {
   auto_skip: "自动记忆跳过",
   auto_refuse: "自动记忆拒绝",
 };
-
-/**
- * 项目记忆。智能体写入即生效（台账在创建时自动晋升），所以这里只有一份"生效中"列表 +
- * 废弃出口,没有审核队列。`leftover` 是自动晋升上线**之前**留下的待确认候选:它们不再有
- * 独立入口,只能在这里被消化掉,消化完这一段就永久消失。
- */
-function ProjectMemorySection({ auth }: { auth: AuthSession }) {
-  const toast = useToast();
-  const { scope } = useProjectScope();
-  const projectId = scope.workProject?.id ?? "";
-  const [official, setOfficial] = useState<ProjectMemoryItem[]>([]);
-  const [leftover, setLeftover] = useState<ProjectMemoryItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  // 读失败与空态互斥：改造前失败只闪一条 toast，随后列表落成「还没有项目记忆」——
-  // toast 消失后用户看到的是一个自信的"空"，而不是"没读到"。
-  const [loadErr, setLoadErr] = useState<string | null>(null);
-  /** 正在提交采纳 / 忽略的候选 id：对应两个按钮进忙态，防连点重复 POST。 */
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [reloadKey, setReloadKey] = useState(0);
-  const [confirm, confirmEl] = useConfirm();
-
-  useEffect(() => {
-    void reloadKey;
-    if (!projectId) {
-      setLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setLoading(true);
-    setLoadErr(null);
-    void taskboardApi
-      .listProjectMemories(auth, projectId)
-      .then((res) => {
-        if (cancelled) return;
-        setOfficial(res.official);
-        setLeftover(
-          res.candidates.filter((c) => c.status === "pending" || c.status === "conflict"),
-        );
-      })
-      .catch((e) => {
-        if (!cancelled) setLoadErr(apiErrorMessage(e, "加载项目记忆失败"));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [auth, projectId, reloadKey]);
-
-  const reload = useCallback(() => setReloadKey((k) => k + 1), []);
-
-  const decide = useCallback(
-    async (c: ProjectMemoryItem, action: "promote" | "reject") => {
-      const id = c.id ?? "";
-      setBusyId(id);
-      try {
-        if (action === "promote") await taskboardApi.promoteProjectMemory(auth, projectId, id, c.version);
-        else await taskboardApi.rejectProjectMemory(auth, projectId, id, c.version);
-        toast(action === "promote" ? "已采纳" : "已忽略", "success");
-        reload();
-      } catch (e) {
-        toast(apiErrorMessage(e, action === "promote" ? "采纳失败" : "忽略失败"), "error");
-      } finally {
-        setBusyId(null);
-      }
-    },
-    [auth, projectId, reload, toast],
-  );
-
-  const discard = useCallback(
-    async (item: ProjectMemoryItem) => {
-      const ok = await confirm({
-        title: `废弃「${memoryTitle(item.slug)}」？`,
-        body: "废弃后这条记忆不再注入该项目的会话。智能体之后仍可能重新整理出新的版本。",
-        danger: true,
-        confirmText: "确认废弃",
-      });
-      if (!ok) return;
-      try {
-        await taskboardApi.deprecateProjectMemory(auth, projectId, item.slug, item.version);
-        toast("已废弃", "success");
-        reload();
-      } catch (e) {
-        toast(apiErrorMessage(e, "废弃失败"), "error");
-      }
-    },
-    [auth, projectId, confirm, toast, reload],
-  );
-
-  if (!isWorkScope(scope) || !projectId) {
-    return (
-      <div className="px-4 pt-5" data-testid="project-memory-panel">
-        <div className="oc-surface-recessed flex items-center gap-3 rounded-xl px-4 py-3.5 text-body text-muted">
-          <span className="oc-icon-badge size-7 shrink-0 rounded-lg" aria-hidden="true">
-            <FolderKanban size={14} strokeWidth={1.75} />
-          </span>
-          <span>选择工作项目后，这里显示该项目的记忆。</span>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex flex-col gap-3 px-4 pb-6 pt-5" data-testid="project-memory-panel">
-      <SectionHeading
-        title="生效中"
-        count={loading || loadErr ? undefined : official.length}
-        hint="智能体自动整理，注入该项目的所有会话，可随时废弃。"
-      />
-      {loading ? (
-        <ListSkeleton rows={3} />
-      ) : loadErr ? (
-        <Alert
-          tone="danger"
-          density="compact"
-          className="oc-callout oc-callout-danger rounded-xl"
-          action={
-            <Button
-              size="sm"
-              variant="secondary"
-              className="oc-btn-tactile oc-btn-secondary-craft"
-              onClick={reload}
-            >
-              重试
-            </Button>
-          }
-        >
-          {loadErr}
-        </Alert>
-      ) : (
-        <>
-          {official.length === 0 ? (
-            <div className="oc-surface-card rounded-2xl">
-              <EmptyState
-                icon={Brain}
-                title="还没有项目记忆"
-                hint="智能体会把值得长期保留的项目信息整理进来，之后在这里可以看到并管理。"
-              />
-            </div>
-          ) : (
-            <ListGroup aria-label="生效中的项目记忆">
-              {official.map((o) => (
-                // 行面只有标题(+ 状态);「废弃」收进行尾唯一一枚安静的 ⋯ 菜单,不再是行内按钮。
-                <ListRow
-                  key={o.slug}
-                  className="group flex items-center justify-between gap-3 py-2.5 pr-2 transition-colors hover:bg-hover/70"
-                >
-                  <div className="flex min-w-0 flex-1 items-center gap-3">
-                    <span className="oc-icon-badge oc-icon-badge-accent size-7 shrink-0 rounded-lg" aria-hidden="true">
-                      <Brain size={14} strokeWidth={1.75} />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-section font-medium leading-5 text-fg">
-                        {memoryTitle(o.slug)}
-                      </div>
-                      {o.tampered && (
-                        <MetaLine className="mt-0.5">
-                          <Badge tone="warning" size="sm" className="oc-badge-craft">
-                            文件被改动，未注入
-                          </Badge>
-                        </MetaLine>
-                      )}
-                    </div>
-                  </div>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <IconButton
-                        size="sm"
-                        aria-label={`${memoryTitle(o.slug)} 更多操作`}
-                        className="oc-icon-btn-tactile shrink-0 text-faint hover:text-fg"
-                      >
-                        <MoreHorizontal size={16} strokeWidth={1.75} aria-hidden="true" />
-                      </IconButton>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                      <DropdownMenuItem destructive onSelect={() => void discard(o)}>
-                        废弃
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </ListRow>
-              ))}
-            </ListGroup>
-          )}
-          {leftover.length > 0 && (
-            <>
-              <SectionHeading
-                as="h3"
-                className="mt-5"
-                title="早前留下的待确认条目"
-                count={leftover.length}
-                hint="这些是改为自动生效之前写下的，还没有生效。留下或忽略它们之后这一段就会消失。"
-              />
-              <ListGroup aria-label="待确认的项目记忆">
-              {leftover.map((c) => (
-                <ListRow key={c.id ?? c.file} className="transition-colors hover:bg-hover/60">
-                  <div className="text-section font-medium leading-5 text-fg">{memoryTitle(c.slug)}</div>
-                  <LeftoverBody text={c.content ?? ""} />
-                  <div className="mt-3 flex gap-2">
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      className="oc-btn-tactile oc-btn-primary-craft"
-                      loading={busyId === (c.id ?? "")}
-                      disabled={busyId !== null}
-                      onClick={() => void decide(c, "promote")}
-                    >
-                      采纳
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      className="oc-btn-tactile oc-btn-secondary-craft"
-                      disabled={busyId !== null}
-                      onClick={() => void decide(c, "reject")}
-                    >
-                      忽略
-                    </Button>
-                  </div>
-                </ListRow>
-              ))}
-              </ListGroup>
-            </>
-          )}
-          <DeprecatedProjectMemoryDisclosure auth={auth} projectId={projectId} onRestored={reload} />
-        </>
-      )}
-      {confirmEl}
-    </div>
-  );
-}
 
 /**
  * 待确认条目的正文:默认压到 3 行(整段 1200 字会把一行撑成半屏),但「采纳」提升的是
@@ -550,12 +301,15 @@ function SectionHeading({
   );
 }
 
-/** 存储标识（`notes.md`）→ 面向用户的标题。文件后缀对用户没有含义。 */
-function memoryTitle(slug: string): string {
-  return slug.replace(/\.md$/i, "");
-}
-
-function MemoryUsageSection({ auth, agentId }: { auth: AuthSession; agentId: string }) {
+export function MemoryUsageSection({
+  auth,
+  agentId,
+  className,
+}: {
+  auth: AuthSession;
+  agentId: string;
+  className?: string;
+}) {
   const [days, setDays] = useState(30);
   const [value, setValue] = useState<MemoryUsageDashboard | null>(null);
   const [loading, setLoading] = useState(true);
@@ -592,7 +346,7 @@ function MemoryUsageSection({ auth, agentId }: { auth: AuthSession; agentId: str
   const hitRate = retrievalEvents > 0 ? Math.round((hitEvents / retrievalEvents) * 100) : 0;
 
   return (
-    <div className="flex flex-col gap-6 px-4 pb-6 pt-5">
+    <div className={cn("flex flex-col gap-6 px-4 pb-6 pt-5", className)}>
       <div className="flex items-start justify-between gap-3">
         <SectionHeading
           className="min-w-0 flex-1 pb-0"
@@ -892,7 +646,15 @@ function groupByType(files: MemoryFileMeta[]) {
     }));
 }
 
-function CoreMemorySection({ auth, agentId }: { auth: AuthSession; agentId: string }) {
+export function CoreMemorySection({
+  auth,
+  agentId,
+  className,
+}: {
+  auth: AuthSession;
+  agentId: string;
+  className?: string;
+}) {
   const [index, setIndex] = useState<MemoryIndexResponse | null>(null);
   const [dream, setDream] = useState<AutoDreamReportResponse | null>(null);
   const [dreamLoading, setDreamLoading] = useState(true);
@@ -1023,7 +785,7 @@ function CoreMemorySection({ auth, agentId }: { auth: AuthSession; agentId: stri
   const failedCold = Boolean(err) && !index;
 
   return (
-    <div className="flex flex-col gap-6 px-4 pb-6 pt-5">
+    <div className={cn("flex flex-col gap-6 px-4 pb-6 pt-5", className)}>
       {err && (
         <Alert
           tone="danger"
@@ -2346,7 +2108,15 @@ function NewMemoryFileDialog({
 
 // ── 用户画像（单文本编辑 + 409） ─────────────────────────────────────────────
 
-function UserProfileSection({ auth, agentId }: { auth: AuthSession; agentId: string }) {
+export function UserProfileSection({
+  auth,
+  agentId,
+  className,
+}: {
+  auth: AuthSession;
+  agentId: string;
+  className?: string;
+}) {
   const [text, setText] = useState("");
   // baseline = 最近一次已知的服务端权威态（text + 乐观锁 version），冲突后刷新到最新。
   const [baseline, setBaseline] = useState<{ text: string; version: string }>({ text: "", version: "" });
@@ -2449,7 +2219,7 @@ function UserProfileSection({ auth, agentId }: { auth: AuthSession; agentId: str
   }, [serverLatest]);
 
   return (
-    <div className="flex flex-col gap-4 px-4 pb-6 pt-5">
+    <div className={cn("flex flex-col gap-4 px-4 pb-6 pt-5", className)}>
       <SectionHeading
         className="pb-0"
         title="所有智能体共享"

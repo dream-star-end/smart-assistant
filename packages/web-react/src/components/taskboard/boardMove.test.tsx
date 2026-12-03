@@ -2,7 +2,6 @@ import '@testing-library/jest-dom/vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ComponentProps } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { ProjectScopeProvider } from '../../hooks/useProjectScope'
 import { ApiError } from '../../lib/api'
 import { createMemoryAuthSession } from '../../lib/authSession'
 import {
@@ -152,27 +151,20 @@ function column(id: string): HTMLElement {
 }
 
 function renderBoard(over: Partial<ComponentProps<typeof TaskboardView>> = {}) {
-  history.replaceState({}, '', '/board?project=chat-project-p1')
   return render(
-    <ProjectScopeProvider
-      auth={auth}
-      chatProjects={[{ id: 'chat-project-p1', name: 'V5 会话', boardProjectId: 'p1' }]}
-      userId="board-move-test"
-    >
-      <ToastProvider>
-        <TooltipProvider>
-          <TaskboardView
-            auth={auth}
-            view="board"
-            ticketId={null}
-            onViewChange={() => {}}
-            onOpenTicket={() => {}}
-            onOpenMobileNav={() => {}}
-            {...over}
-          />
-        </TooltipProvider>
-      </ToastProvider>
-    </ProjectScopeProvider>,
+    <ToastProvider>
+      <TooltipProvider>
+        <TaskboardView
+          auth={auth}
+          view="board"
+          ticketId={null}
+          onViewChange={() => {}}
+          onOpenTicket={() => {}}
+          onOpenMobileNav={() => {}}
+          {...over}
+        />
+      </TooltipProvider>
+    </ToastProvider>,
   )
 }
 
@@ -700,7 +692,6 @@ describe('旧积压视图兼容与新建单据', () => {
     })
     renderBoard()
     await waitFor(() => {
-      expect(screen.getByLabelText('项目范围')).toHaveValue('p1')
       expect(screen.getByRole('button', { name: '新建单据' })).toBeEnabled()
     })
     fireEvent.click(screen.getByRole('button', { name: '新建单据' }))
@@ -949,9 +940,8 @@ describe('看板列头与卡片一级收整', () => {
     expect(within(card).queryByLabelText('移动到…')).not.toBeInTheDocument()
     expect(within(card).queryByRole('combobox', { name: '移动到…' })).not.toBeInTheDocument()
     expect(screen.getByText('登录 500')).toHaveAttribute('title', '登录 500')
-    await waitFor(() => {
-      expect(screen.getByLabelText('项目范围')).toHaveAttribute('title', 'OCV5 V5 自用')
-    })
+    expect(screen.queryByTestId('taskboard-project-select')).toBeNull()
+    expect(screen.queryByTestId('project-scope-select-work')).toBeNull()
   })
 })
 

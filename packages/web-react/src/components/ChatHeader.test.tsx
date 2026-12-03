@@ -189,12 +189,21 @@ describe("ChatHeader 快问小窗按钮与移动端菜单发送态（OCV5-843）
 });
 
 describe("ChatHeader 当前会话「···」溢出菜单与快捷键标签", () => {
-  it("「···」菜单收敛项目、会话内查找与分享会话，不再重复放置切换智能体；无菜单项时不渲染空触发器", async () => {
+  it("「···」菜单收敛会话内查找与分享会话，不再放置项目入口或切换智能体；无菜单项时不渲染空触发器", async () => {
     renderHeader();
     expect(screen.queryByTestId("header-overflow-trigger")).toBeNull();
     cleanup();
 
     const onOpenProjectScope = vi.fn();
+    renderHeader({
+      projectBreadcrumb: { chatName: "前端重构" },
+      onOpenProjectScope,
+    });
+    // 仅传入已废弃的项目 prop 时，不渲染空溢出菜单也不渲染面包屑
+    expect(screen.queryByTestId("header-overflow-trigger")).toBeNull();
+    expect(screen.queryByTestId("chat-project-breadcrumb")).toBeNull();
+    cleanup();
+
     const onOpenFind = vi.fn();
     const onShare = vi.fn();
     renderHeader({
@@ -213,13 +222,9 @@ describe("ChatHeader 当前会话「···」溢出菜单与快捷键标签", ()
     expect(more.parentElement).not.toHaveClass("@[720px]:hidden");
 
     expect(screen.queryByTestId("overflow-agent-item")).toBeNull();
+    expect(screen.queryByTestId("overflow-project-item")).toBeNull();
 
-    // 640-1023px 项目菜单项不再 sm:hidden，任何宽度均可直达项目
-    const projectItem = await screen.findByTestId("overflow-project-item");
-    expect(projectItem).toHaveTextContent("项目：前端重构");
-    expect(projectItem).not.toHaveClass("sm:hidden");
-
-    const findItem = screen.getByTestId("overflow-find-item");
+    const findItem = await screen.findByTestId("overflow-find-item");
     expect(findItem).toHaveTextContent("会话内查找");
     const shareItem = screen.getByTestId("overflow-share-item");
     expect(shareItem).toHaveTextContent("分享会话");
@@ -230,10 +235,7 @@ describe("ChatHeader 当前会话「···」溢出菜单与快捷键标签", ()
     openOverflowMenu();
     fireEvent.click(await screen.findByTestId("overflow-find-item"));
     expect(onOpenFind).toHaveBeenCalledTimes(1);
-
-    openOverflowMenu();
-    fireEvent.click(await screen.findByTestId("overflow-project-item"));
-    expect(onOpenProjectScope).toHaveBeenCalledTimes(1);
+    expect(onOpenProjectScope).not.toHaveBeenCalled();
   });
 
   it("非 Mac 平台显示 Ctrl+F，Mac 显示 ⌘F", async () => {
@@ -400,17 +402,17 @@ describe("ChatHeader 极简左侧与顶栏订阅入口（OCV5-844）", () => {
     expect(onAgentClick).toHaveBeenCalledTimes(2);
   });
 
-  it("项目面包屑按容器宽度 @[720px] 内联展示，不再被锁死在 lg+", () => {
+  it("即使传入已废弃的 projectBreadcrumb / onOpenProjectScope，顶栏不再渲染项目面包屑胶囊（OCV5-1001）", () => {
     renderHeader({
       projectBreadcrumb: { chatName: "设计系统" },
       onOpenProjectScope: vi.fn(),
     });
-    expect(screen.getByTestId("chat-project-breadcrumb")).toHaveClass("hidden", "@[720px]:inline-flex");
+    expect(screen.queryByTestId("chat-project-breadcrumb")).toBeNull();
     expect(screen.getByTestId("chat-agent-chip")).toHaveTextContent(MAIN_AGENT.name);
   });
 });
 
-describe("ChatHeader 顶栏精简（无全宽版本通栏、无未分类推荐胶囊、无纯展示运行徽章）", () => {
+describe("ChatHeader 顶栏精简（无全宽版本通栏、无项目胶囊、无纯展示运行徽章）", () => {
   it("updateAvailable + onReloadForUpdate 不渲染全宽新版本通栏", () => {
     render(
       <ChatHeader
@@ -424,7 +426,7 @@ describe("ChatHeader 顶栏精简（无全宽版本通栏、无未分类推荐�
     expect(screen.queryByTestId("update-pill")).toBeNull();
   });
 
-  it("未分类会话不再渲染顶栏猜测推荐胶囊，已归属项目仍保留项目面包屑", () => {
+  it("未分类会话与已归属项目均不再在顶栏渲染项目推荐或项目面包屑胶囊", () => {
     const onAccept = vi.fn();
     const onDismiss = vi.fn();
     renderHeader({ projectSuggestion: { name: "论文综述", onAccept, onDismiss } });
@@ -435,7 +437,7 @@ describe("ChatHeader 顶栏精简（无全宽版本通栏、无未分类推荐�
       projectSuggestion: { name: "论文综述", onAccept, onDismiss },
     });
     expect(screen.queryByTestId("chat-project-suggestion")).toBeNull();
-    expect(screen.getByTestId("chat-project-breadcrumb")).toHaveTextContent("别的项目");
+    expect(screen.queryByTestId("chat-project-breadcrumb")).toBeNull();
   });
 
   it("展示可选会话标题与常驻智能体选择器，不再渲染纯展示型运行中胶囊", () => {
@@ -479,8 +481,7 @@ describe("OCV5-831 / OCV5-998 ChatHeader 顶栏暖纸视觉统一与手机模型
     expect(avatar).toHaveAttribute("data-avatar-tone", "subtle");
     expect(avatar?.className).not.toContain("from-emerald-500");
 
-    const projectBtn = screen.getByTestId("chat-project-breadcrumb");
-    expect(projectBtn).toHaveClass("h-7", "rounded-md", "border-border/60", "bg-surface/75");
+    expect(screen.queryByTestId("chat-project-breadcrumb")).toBeNull();
   });
 
   it("compactMobileModelLabel 去除末尾括号平台后缀并保留核心名，纯括号文案兜底返回原串", () => {

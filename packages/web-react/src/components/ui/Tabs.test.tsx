@@ -86,8 +86,11 @@ describe("Tabs aria-controls 只指向真实挂载的面板", () => {
     expect(tab).not.toHaveAttribute("id");
   });
 
-  it("单行测量态渲染平滑滑动高亮底板，切 tab 时沿 translate3d + width 滑动；多行/grid 态安全回退", () => {
+  it("单行测量态渲染平滑滑动高亮底板，切 tab 时沿 2D translate + width 滑动；多行/grid 态安全回退", () => {
     const { container, rerender } = render(<Tabs value="a" onValueChange={() => {}} items={ITEMS} aria-label="演示" />);
+    const tablist = screen.getByRole("tablist", { name: "演示" });
+    expect(tablist).toHaveClass("isolate");
+
     const tabs = screen.getAllByRole("tab");
     const rects = [
       { left: 4, top: 4, width: 64, height: 32 },
@@ -104,12 +107,23 @@ describe("Tabs aria-controls 只指向真实挂载的面板", () => {
     rerender(<Tabs value="b" onValueChange={() => {}} items={ITEMS} aria-label="演示" />);
     const thumb = container.querySelector("[data-tab-indicator]") as HTMLElement | null;
     expect(thumb).not.toBeNull();
-    expect(thumb?.style.transform).toBe("translate3d(72px, 4px, 0)");
+    expect(thumb).toHaveClass("z-0");
+    // 禁止 translate3d（会在 iOS Safari overflow-x-auto 下提升独立合成层遮盖兄弟文字）
+    expect(thumb?.style.transform).toBe("translate(72px, 4px)");
+    expect(thumb?.style.transform).not.toContain("translate3d");
     expect(thumb?.style.width).toBe("72px");
+
+    // 按钮与标签文字恒处于滑块（z-0）之上
+    for (const tab of screen.getAllByRole("tab")) {
+      expect(tab).toHaveClass("relative", "z-10");
+      const labelSpan = tab.querySelector("span");
+      expect(labelSpan).not.toBeNull();
+      expect(labelSpan).toHaveClass("relative", "z-10");
+    }
 
     rerender(<Tabs value="c" onValueChange={() => {}} items={ITEMS} aria-label="演示" />);
     const movedThumb = container.querySelector("[data-tab-indicator]") as HTMLElement | null;
-    expect(movedThumb?.style.transform).toBe("translate3d(148px, 4px, 0)");
+    expect(movedThumb?.style.transform).toBe("translate(148px, 4px)");
     expect(movedThumb?.style.width).toBe("68px");
     expect(movedThumb?.style.transition).toContain("220ms var(--ease-spring)");
 
@@ -118,5 +132,13 @@ describe("Tabs aria-controls 只指向真实挂载的面板", () => {
     rerender(<Tabs value="a" onValueChange={() => {}} items={ITEMS} aria-label="演示" />);
     expect(container.querySelector("[data-tab-indicator]")).toBeNull();
     expect(screen.getByRole("tab", { name: "概览" })).toHaveClass("oc-segmented-thumb");
+  });
+
+  it("grid 模式下标签 span 同时保留 relative z-10 与省略号截断类", () => {
+    render(<Tabs value="a" onValueChange={() => {}} items={ITEMS} layout="grid" aria-label="演示" />);
+    const tab = screen.getByRole("tab", { name: "概览" });
+    const labelSpan = tab.querySelector("span");
+    expect(labelSpan).not.toBeNull();
+    expect(labelSpan).toHaveClass("relative", "z-10", "min-w-0", "truncate");
   });
 });

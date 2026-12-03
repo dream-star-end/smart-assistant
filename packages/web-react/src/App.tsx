@@ -16,6 +16,7 @@ import {
   InspectorPanelContent,
   Landing,
   LibraryWorkspaceView,
+  MemoryWorkspaceView,
   PinnedHudStack,
   PluginsSkillsWorkspaceView,
   ProjectHome,
@@ -194,6 +195,7 @@ const ROUTER_VIEWS: AppRouterViews = {
   LibraryWorkspaceView,
   PluginsSkillsWorkspaceView,
   AutomationsWorkspaceView,
+  MemoryWorkspaceView,
   ProjectHome,
   InspectorPanel,
   InspectorPanelContent,
@@ -210,6 +212,7 @@ export function App() {
     libraryOpen, setLibraryOpenState, openLibrary,
     pluginsSkillsOpen, setPluginsSkillsOpenState, pluginsSkillsTab, openPluginsSkills,
     automationsOpen, setAutomationsOpenState, openAutomations,
+    memoryOpen, setMemoryOpenState, openMemory,
     projectHome, setProjectHome, pendingRouteProject, setPendingRouteProject, boardView, setBoardView,
     boardTicketId, setBoardTicketId, boardTicketType, setBoardTicketType, view, setView, authMode, setAuthMode,
   } = useAppWorkspaceState();
@@ -367,8 +370,9 @@ export function App() {
     setLibraryOpenState(false);
     setPluginsSkillsOpenState(false);
     setAutomationsOpenState(false);
+    setMemoryOpenState(false);
     setProjectHome({ projectId, tab: "overview" });
-  }, [setPendingRouteProject, setBoardOpenState, setSitesOpenState, setActiveSiteSlug, setLibraryOpenState, setPluginsSkillsOpenState, setAutomationsOpenState, setProjectHome]);
+  }, [setPendingRouteProject, setBoardOpenState, setSitesOpenState, setActiveSiteSlug, setLibraryOpenState, setPluginsSkillsOpenState, setAutomationsOpenState, setMemoryOpenState, setProjectHome]);
 
   const chatProjects = useChatProjects({
     demo, auth, authSession: authRef.current, userId: user?.id, promptText, confirmDialog,
@@ -409,7 +413,7 @@ export function App() {
     if (projectHome && projectsLoaded && !homeProject) setProjectHome(null);
   }, [projectHome, projectsLoaded, homeProject, setProjectHome]);
 
-  const chatViewActiveId = !boardOpen && !sitesOpen && !libraryOpen && !pluginsSkillsOpen && !automationsOpen && !projectHome ? activeId : undefined;
+  const chatViewActiveId = !boardOpen && !sitesOpen && !libraryOpen && !pluginsSkillsOpen && !automationsOpen && !memoryOpen && !projectHome ? activeId : undefined;
   const palette = usePaletteRecentsAndSearch({
     demo, auth, authRef, userId: user?.id, homeProjectId: homeProject?.id ?? null,
     chatViewActiveId, searchSessionMessages: sessionList.searchSessionMessages,
@@ -447,7 +451,7 @@ export function App() {
       sessionEffort !== undefined ? sessionEffort : catalog.preferenceEffort),
     enabled: isDraftPreparationEnabled({
       demo, laneReady, view, serverListSettled: sessionList.serverListSettled, activeId, draftProjectId,
-      projectHome, boardOpen, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, collabMode: modelCollab.collabMode, modelId: catalog.modelId,
+      projectHome, boardOpen, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, collabMode: modelCollab.collabMode, modelId: catalog.modelId,
       serviceTier, models,
     }),
   });
@@ -456,7 +460,7 @@ export function App() {
 
   const composerSend = useComposerSend({
     activeId, authorizeSwitch, agent, applyCollabDoc: modelCollab.applyCollabDoc, auth, authRef,
-    boardOpen: boardOpen || sitesOpen || libraryOpen || pluginsSkillsOpen || automationsOpen, collabAsDefault: modelCollab.collabAsDefault,
+    boardOpen: boardOpen || sitesOpen || libraryOpen || pluginsSkillsOpen || automationsOpen || memoryOpen, collabAsDefault: modelCollab.collabAsDefault,
     collabEpochRef: modelCollab.collabEpochRef, collabUi: modelCollab.collabUi,
     promoteDraftCollab: modelCollab.promoteDraftCollab, contextTier, demo, draftProjectId,
     draftProjectRef, draftSessionId, modelId: catalog.modelId, models, newSessionInProject,
@@ -475,7 +479,7 @@ export function App() {
     messages, modelId: catalog.modelId, refreshMe, send: composerSend.send, serviceTier, sessionEffort,
     setActiveId, setAuthMode, setBoardOpen, setCollapsed: overlays.setCollapsed,
     setComposerPrefill: overlays.setComposerPrefill, setInboxOpen: overlays.setInboxOpen,
-    setManageOpen: overlays.setManageOpen, setManageTab: overlays.setManageTab,
+    openMemory, openPluginsSkills, openAutomations,
     setMarketplaceBrowseKind: overlays.setMarketplaceBrowseKind, setMarketplaceOpen: overlays.setMarketplaceOpen,
     setMarketplaceTab: overlays.setMarketplaceTab, setMobileNavOpen: overlays.setMobileNavOpen,
     setModelPrefs: catalog.setModelPrefs, setOrgOpen: overlays.setOrgOpen, setOrgSection: overlays.setOrgSection,
@@ -492,8 +496,8 @@ export function App() {
     auth, resolvedIdentity, setCatalogOwner: catalog.setCatalogOwner, authRef, authed, confirmDialog,
     demo, handleNew, inWorkspace: navActions.inWorkspace, publicCfgRetryNonce: publicFlags.publicCfgRetryNonce,
     refreshMe, routingEnabled, setComposerPrefill: overlays.setComposerPrefill,
-    setLockedModels: catalog.setLockedModels, setManageOpen: overlays.setManageOpen,
-    setManageTab: overlays.setManageTab, setModelPrefs: catalog.setModelPrefs, setModels: catalog.setModels,
+    setLockedModels: catalog.setLockedModels, openPluginsSkills,
+    setModelPrefs: catalog.setModelPrefs, setModels: catalog.setModels,
     setModelsLoading: catalog.setModelsLoading, setMyAgents, setPreferenceEffort: catalog.setPreferenceEffort,
     setPublicCfg: publicFlags.setPublicCfg, setPublicCfgRetryNonce: publicFlags.setPublicCfgRetryNonce,
     syncThemeFromServer, toast, user, view,
@@ -544,8 +548,18 @@ export function App() {
   const wsSending = !demo && chat.isSending(activeId);
   const sending = demo ? busy : wsSending;
   pane.activeIdRef.current = activeId ?? null;
+  const prevPluginsOpenRef = useRef(pluginsSkillsOpen);
+  useEffect(() => {
+    const wasOpen = prevPluginsOpenRef.current;
+    prevPluginsOpenRef.current = pluginsSkillsOpen;
+    if (wasOpen && !pluginsSkillsOpen) {
+      overlays.setManageAutoAuthorizePluginSlug(null);
+      if (!demo && auth) void refreshMyAgents().catch(() => {});
+    }
+  }, [pluginsSkillsOpen, demo, auth, refreshMyAgents, overlays.setManageAutoAuthorizePluginSlug]);
+
   const paneSync = useDetailPaneSync({
-    activeId, boardOpen, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, projectHome, demo, auth, agentId: agent.id,
+    activeId, boardOpen, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, projectHome, demo, auth, agentId: agent.id,
     wsMessageCount: wsMessages.length, viewportClass, isWideViewport, paneOpen: pane.paneOpen,
     paneSheetOpen: pane.paneSheetOpen, paneRequest: pane.paneRequest, setPaneRequest: pane.setPaneRequest,
     setPaneActive: pane.setPaneActive, setPaneSheetOpen: pane.setPaneSheetOpen, setPaneOpen: pane.setPaneOpen,
@@ -702,6 +716,7 @@ export function App() {
     setActiveSiteSlug, openSites, libraryOpen, setLibraryOpenState,
     pluginsSkillsOpen, setPluginsSkillsOpenState, pluginsSkillsTab, openPluginsSkills,
     automationsOpen, setAutomationsOpenState,
+    memoryOpen, setMemoryOpenState,
     projectHome, setProjectHome, pendingRouteProject,
     setPendingRouteProject, boardView, setBoardView, boardTicketId, setBoardTicketId,
     boardTicketType, setBoardTicketType, projects, projectsLoaded,
@@ -733,7 +748,7 @@ export function App() {
   if (preWorkspace) return preWorkspace;
 
   const sidebarProps = buildAppSidebarProps({
-    demo, user, sessions, activeId, homeProject, sitesOpen, boardOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, projects,
+    demo, user, sessions, activeId, homeProject, sitesOpen, boardOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, projects,
     collapsedProjectIds: chatProjects.collapsedIds, models, theme, setTheme, cycle, chat,
     inboxUnreadCount: inbox.unreadCount, mediaTasksAvailable: featureProbes.mediaTasksAvailable,
     studioAvailable: featureProbes.studioAvailable, chatGptProxyEnabled: featureProbes.chatGptProxyEnabled,
@@ -741,7 +756,7 @@ export function App() {
     onMarkRead: unreadSessions.markRead, sidebarWidth, hasMoreSessions: sessionList.hasMoreSessions,
     loadingMoreSessions: sessionList.loadingMoreSessions, loadMoreError: sessionList.loadMoreError,
     loadingArchived: sessionList.loadingArchived, setMobileNavOpen: overlays.setMobileNavOpen,
-    openProject, setDraftProject, setBoardOpen, setBoardTicketId, setBoardView, openSites, openLibrary, openPluginsSkills, openAutomations,
+    openProject, setDraftProject, setBoardOpen, setBoardTicketId, setBoardView, openSites, openLibrary, openPluginsSkills, openAutomations, openMemory,
     selectSession, handleNew, newSessionInProject, setPickerOpen: overlays.setPickerOpen,
     openSettings: navActions.openSettings, setInboxOpen: overlays.setInboxOpen, logout,
     openManage: navActions.openManage, openMarketplace: navActions.openMarketplace,
@@ -847,7 +862,8 @@ export function App() {
           setBoardOpen={setBoardOpen} sitesOpen={sitesOpen} activeSiteSlug={activeSiteSlug}
           setActiveSiteSlug={setActiveSiteSlug} openSites={openSites} openLibrary={openLibrary}
           libraryOpen={libraryOpen} pluginsSkillsOpen={pluginsSkillsOpen} pluginsSkillsTab={pluginsSkillsTab}
-          automationsOpen={automationsOpen}
+          automationsOpen={automationsOpen} memoryOpen={memoryOpen}
+          agentId={agent.id} agents={myAgents}
           autoAuthorizePluginSlug={overlays.manageAutoAuthorizePluginSlug}
           onAutoAuthorizeConsumed={() => overlays.setManageAutoAuthorizePluginSlug(null)}
           onOpenMarketplace={(kind) => navActions.openMarketplace("browse", kind)}
@@ -898,7 +914,7 @@ export function App() {
           prepareProjectBoard, projects, refreshMe: refreshMeWithSub, refreshMyAgents, repo,
           selectSession, sending, sessions, setAgent, setAuthMode, setBoardOpen, setBoardOpenState,
           setChatError, setDraftProject, setMyAgents, setPendingRouteProject, setProjectHome,
-          setTheme, setView, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, theme, toast, user, wsMessages, liveTerminal,
+          setTheme, setView, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, theme, toast, user, wsMessages, liveTerminal,
           sessionNeedsYou, unreadIds: unreadSessions.unreadIds, swarmSessionIds,
           onMarkRead: unreadSessions.markRead, contextHealthOpen,
           onContextHealthOpenChange: setContextHealthOpen, overlays, projectOverlays, modelCollab,

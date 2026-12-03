@@ -31,7 +31,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { useProjectScope } from "../../hooks/useProjectScope";
 import { api, apiErrorMessage } from "../../lib/api";
 import { cronHuman } from "../../lib/cron";
 import { PRODUCT_CAPABILITIES, type ProductFeatureId } from "../../lib/productCapabilities";
@@ -43,7 +42,6 @@ import {
   EmptyState,
   IconButton,
   Modal,
-  ProjectScopeSelect,
   StatusDot,
   Switch,
   TimeAgo,
@@ -435,7 +433,7 @@ function AutomationOnboardingGallery({
 
 /**
  * 「自动化」全屏工作区（对标 Manus 2.0 `05a-automations.png`）：
- * - 顶栏：左侧「自动化」+ 轻计数；右侧分段筛选（全部/启用中/已停用/场景模板）+ 紧凑项目范围 + 搜索框 +「+ 新建自动化」+ 帮助钮；
+ * - 顶栏：左侧「自动化」+ 轻计数；右侧分段筛选（全部/启用中/已停用/场景模板）+ 搜索框 +「+ 新建自动化」+ 帮助钮；
  * - 空态 & 场景模板态：Manus 3 柱可视化微 UI 引导画廊 + 4 张高频场景模板卡；
  * - 任务管理态：宽屏卡片网格展示人类可读计划、下次执行倒计时、送达方式胶囊、三态徽章、一键开关、编辑/删除弹窗，100% 复用真实 `/api/cron*`。
  */
@@ -449,10 +447,6 @@ export function AutomationsWorkspaceView({
   onOpenHelp,
   onRequireLogin,
 }: AutomationsWorkspaceViewProps) {
-  const { scope, setToken } = useProjectScope();
-  const cronBlocked = scope.kind === "chat" && !scope.workProject;
-  const boardProjectId = scope.kind === "ungrouped" ? "none" : scope.workProject?.id;
-
   const [jobs, setJobs] = useState<CronJob[] | null>(null);
   const [loading, setLoading] = useState(Boolean(auth));
   const [err, setErr] = useState<string | null>(null);
@@ -496,13 +490,8 @@ export function AutomationsWorkspaceView({
     let alive = true;
     setLoading(true);
     setErr(null);
-    if (cronBlocked) {
-      setLoading(false);
-      commitJobs(null);
-      return;
-    }
     api
-      .listCron(auth, boardProjectId ? { boardProjectId } : undefined)
+      .listCron(auth)
       .then((list) => {
         if (alive) commitJobs(list);
       })
@@ -515,7 +504,7 @@ export function AutomationsWorkspaceView({
     return () => {
       alive = false;
     };
-  }, [auth, boardProjectId, commitJobs, cronBlocked, reload]);
+  }, [auth, commitJobs, reload]);
 
   useEffect(() => {
     if (!auth) return;
@@ -538,15 +527,15 @@ export function AutomationsWorkspaceView({
   }, [auth]);
 
   const reconcile = useCallback(async () => {
-    if (!auth || cronBlocked) return;
+    if (!auth) return;
     const ticket = (epoch.current += 1);
     try {
-      const fresh = await api.listCron(auth, boardProjectId ? { boardProjectId } : undefined);
+      const fresh = await api.listCron(auth);
       if (mounted.current && epoch.current === ticket) setJobs(fresh);
     } catch {
       // 静默对账，保留乐观态
     }
-  }, [auth, boardProjectId, cronBlocked]);
+  }, [auth]);
 
   const markPending = useCallback((id: string, on: boolean) => {
     setPendingIds((cur) =>
@@ -673,7 +662,7 @@ export function AutomationsWorkspaceView({
     });
   }, [jobs, filter, query]);
 
-  const showGallery = filter === "templates" || (!loading && !err && !cronBlocked && total === 0);
+  const showGallery = filter === "templates" || (!loading && !err && total === 0);
 
   return (
     <div
@@ -705,7 +694,7 @@ export function AutomationsWorkspaceView({
 
         {/* 右侧：分段筛选（lg+）+ 搜索（md+）+ 对话创建 + 深色「+ 新建自动化」+ 帮助 */}
         <div className="ml-auto flex min-w-0 items-center gap-2">
-          {auth && !cronBlocked && (
+          {auth && (
             <div
               role="tablist"
               aria-label="自动化视图筛选"
@@ -734,7 +723,7 @@ export function AutomationsWorkspaceView({
             </div>
           )}
 
-          {auth && !cronBlocked && (
+          {auth && (
             <div className="relative hidden w-44 md:block xl:w-52">
               <Search
                 size={14}
@@ -766,7 +755,7 @@ export function AutomationsWorkspaceView({
             </div>
           )}
 
-          {auth && !cronBlocked && onAskInChat && (
+          {auth && onAskInChat && (
             <button
               type="button"
               onClick={handleSmartFlow}
@@ -777,7 +766,7 @@ export function AutomationsWorkspaceView({
             </button>
           )}
 
-          {auth && !cronBlocked && (
+          {auth && (
             <button
               type="button"
               data-testid="automations-create-btn"
@@ -824,12 +813,12 @@ export function AutomationsWorkspaceView({
             </div>
           ) : (
             <>
-              {/* 紧凑工具条：项目作用范围 + 中小屏分段筛选 & 搜索（确保 375px 零横向溢出） */}
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
+              {/* 紧凑工具条：中小屏分段筛选 & 搜索（确保 375px 零横向溢出） */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5 lg:hidden">
                 <div
                   role="tablist"
                   aria-label="移动端自动化视图筛选"
-                  className="flex flex-wrap items-center gap-1 lg:hidden"
+                  className="flex flex-wrap items-center gap-1"
                 >
                   {FILTER_TABS.map((t) => {
                     const selected = filter === t.id;
@@ -853,74 +842,50 @@ export function AutomationsWorkspaceView({
                   })}
                 </div>
 
-                <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
-                  <div className="flex h-8 items-center gap-1.5 rounded-lg border border-border/80 bg-surface px-2.5 text-caption text-muted">
-                    <span className="shrink-0 text-faint">项目范围</span>
-                    <ProjectScopeSelect
-                      id="automations-scope-select"
-                      className="w-auto min-w-0 max-w-[150px]"
-                    />
-                  </div>
-                  {!cronBlocked && onAskInChat && (
+                {onAskInChat && (
+                  <button
+                    type="button"
+                    onClick={handleSmartFlow}
+                    className="oc-btn-tactile inline-flex min-h-8 items-center gap-1 rounded-lg border border-border bg-surface px-2.5 text-caption font-medium text-fg sm:hidden [@media(hover:none)]:min-h-11"
+                  >
+                    <MessageSquarePlus size={13} aria-hidden="true" />
+                    <span>对话创建</span>
+                  </button>
+                )}
+
+                {/* 移动端/平板 <md 全宽搜索框 */}
+                <div className="relative w-full md:hidden">
+                  <Search
+                    size={15}
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint"
+                  />
+                  <input
+                    type="search"
+                    value={query}
+                    onChange={(e) => {
+                      setQuery(e.target.value);
+                      if (filter === "templates" && e.target.value.trim()) setFilter("all");
+                    }}
+                    placeholder="搜索自动化标题或指令"
+                    aria-label="移动端搜索自动化"
+                    className="h-11 w-full rounded-xl border border-border bg-surface pl-9 pr-9 text-base text-fg outline-none transition-colors placeholder:text-faint focus:border-border-strong focus-visible:ring-2 focus-visible:ring-ring"
+                  />
+                  {query && (
                     <button
                       type="button"
-                      onClick={handleSmartFlow}
-                      className="oc-btn-tactile inline-flex min-h-8 items-center gap-1 rounded-lg border border-border bg-surface px-2.5 text-caption font-medium text-fg sm:hidden [@media(hover:none)]:min-h-11"
+                      aria-label="清空移动端搜索"
+                      onClick={() => setQuery("")}
+                      className="absolute right-2 top-1/2 flex size-8 -translate-y-1/2 items-center justify-center rounded-lg text-faint hover:bg-hover hover:text-fg"
                     >
-                      <MessageSquarePlus size={13} aria-hidden="true" />
-                      <span>对话创建</span>
+                      <X size={14} aria-hidden="true" />
                     </button>
                   )}
                 </div>
-
-                {/* 移动端/平板 <md 全宽搜索框 */}
-                {!cronBlocked && (
-                  <div className="relative w-full md:hidden">
-                    <Search
-                      size={15}
-                      strokeWidth={1.75}
-                      aria-hidden="true"
-                      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint"
-                    />
-                    <input
-                      type="search"
-                      value={query}
-                      onChange={(e) => {
-                        setQuery(e.target.value);
-                        if (filter === "templates" && e.target.value.trim()) setFilter("all");
-                      }}
-                      placeholder="搜索自动化标题或指令"
-                      aria-label="移动端搜索自动化"
-                      className="h-11 w-full rounded-xl border border-border bg-surface pl-9 pr-9 text-base text-fg outline-none transition-colors placeholder:text-faint focus:border-border-strong focus-visible:ring-2 focus-visible:ring-ring"
-                    />
-                    {query && (
-                      <button
-                        type="button"
-                        aria-label="清空移动端搜索"
-                        onClick={() => setQuery("")}
-                        className="absolute right-2 top-1/2 flex size-8 -translate-y-1/2 items-center justify-center rounded-lg text-faint hover:bg-hover hover:text-fg"
-                      >
-                        <X size={14} aria-hidden="true" />
-                      </button>
-                    )}
-                  </div>
-                )}
               </div>
 
-              {cronBlocked ? (
-                <div className="rounded-2xl border border-border bg-surface py-6">
-                  <EmptyState
-                    icon={Clock}
-                    title="这个会话组没有绑定工作项目"
-                    hint="自动化任务按工作项目归属。切到「全部项目」或某个工作项目，就能查看和创建自动化任务。"
-                    action={
-                      <Button variant="secondary" size="sm" onClick={() => setToken("all")}>
-                        查看全部项目的自动化
-                      </Button>
-                    }
-                  />
-                </div>
-              ) : err && jobs === null ? (
+              {err && jobs === null ? (
                 <Alert
                   tone="danger"
                   density="compact"

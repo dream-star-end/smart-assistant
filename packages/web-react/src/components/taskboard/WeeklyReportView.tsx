@@ -14,9 +14,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
-import { useProjectScope } from '../../hooks/useProjectScope'
 import { AuthEpochStaleError } from '../../lib/api'
-import { UNBOUND_BOARD_COPY, boardWorkQuery } from '../../lib/projectScope'
 import {
   TICKET_STATUS_LABEL,
   type TicketStatus,
@@ -48,13 +46,16 @@ function statusLabel(raw: string): string {
 }
 
 /**
- * 周报。项目范围只认顶栏那一个 ProjectScopeSelect(审计 T-21);原先的 `projectId` / `projects`
- * prop 从未参与请求或渲染,已删(审计 T-20)。
+ * 周报：由 TaskboardView 传入局部活跃看板项目 `projectId`，不再读写全局 `useProjectScope`。
  */
-export function WeeklyReportView({ auth }: { auth: AuthSession }) {
-  const { scope } = useProjectScope()
-  const workQuery = boardWorkQuery(scope)
-  const scopedProjectId = 'projectId' in workQuery ? workQuery.projectId : null
+export function WeeklyReportView({
+  auth,
+  projectId,
+}: {
+  auth: AuthSession
+  projectId?: string | null
+}) {
+  const scopedProjectId = projectId ?? null
   const [range, setRange] = useState<{ from?: string; to?: string }>({})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -167,8 +168,8 @@ export function WeeklyReportView({ auth }: { auth: AuthSession }) {
       {!scopedProjectId ? (
         <EmptyState
           icon={CalendarRange}
-          title={'blocked' in workQuery ? workQuery.blocked : UNBOUND_BOARD_COPY}
-          hint="在顶栏切换到已绑定看板的工作项目后再查看周报。"
+          title="还没有可用的工作项目"
+          hint="请先在任务面板创建或选择一个工作项目后再查看周报。"
         />
       ) : loading && !report ? (
         <ListSkeleton rows={6} variant="card" />

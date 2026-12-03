@@ -22,7 +22,15 @@ import {
 export type EmptyHintVariant = "empty-all" | "empty-list";
 
 export type FlatItem =
-  | { kind: "header"; key: string; label: string; height: number }
+  | {
+      kind: "header";
+      key: string;
+      label: string;
+      height: number;
+      collapsible?: boolean;
+      collapsed?: boolean;
+      count?: number;
+    }
   | { kind: "session"; key: string; session: Session; indent?: boolean; height: number }
   | {
       kind: "project";
@@ -69,6 +77,8 @@ export type FlattenInput = {
   projectLimit?: number;
   /** 当前会话：所在项目收起或它排在上限之外时仍单独列出，选中态不会从侧栏消失。 */
   activeId?: string;
+  /** 「项目」整个大组是否收起（Manus 2.0 折叠分组；收起时仅保留标题行与右侧操作）。 */
+  projectsSectionCollapsed?: boolean;
 };
 
 function virtualDefaultProject(count: number): ChatProject {
@@ -176,36 +186,42 @@ export function flattenSidebarItems(input: FlattenInput): FlatItem[] {
   }
 
   if (!brandNew && input.showProjects) {
+    const projectsGroupCollapsed = Boolean(input.projectsSectionCollapsed);
     items.push({
       kind: "header",
       key: "h-projects",
       label: "项目",
+      collapsible: true,
+      collapsed: projectsGroupCollapsed,
+      count: input.projects.length,
       // 「项目」标题行右侧有「新建项目」IconButton：触屏下按钮升到 44px，行高同步（S-04）。
       height: input.coarsePointer ? GROUP_HEADER_HEIGHT_TOUCH : GROUP_HEADER_HEIGHT,
     });
-    for (const p of input.projects) {
-      const kids = input.projectSessions.get(p.id) ?? [];
-      const count = input.sessions.filter((s) => s.projectId === p.id && !s.archived).length;
-      const collapsed = input.collapsedProjectIds?.has(p.id) ?? false;
-      items.push({
-        kind: "project",
-        key: `p-${p.id}`,
-        project: p,
-        count,
-        collapsed,
-        runningCount: runningIn(kids, input.isRunning),
-        height: PROJECT_H,
-      });
-      // 收起 = 0 条、展开 = 至多 projectLimit 条；当前会话落在外面时补在末尾。
-      const limit = collapsed ? 0 : (input.projectLimit ?? kids.length);
-      const shown = kids.slice(0, limit);
-      const active = kids.find((s, i) => i >= limit && s.id === input.activeId);
-      if (active) shown.push(active);
-      for (const s of shown) {
-        items.push({ kind: "session", key: `s-${s.id}`, session: s, indent: true, height: SESSION_H });
-      }
-      if (!collapsed && kids.length > limit) {
-        items.push({ kind: "more", key: `more-${p.id}`, projectId: p.id, count, height: SESSION_H });
+    if (!projectsGroupCollapsed) {
+      for (const p of input.projects) {
+        const kids = input.projectSessions.get(p.id) ?? [];
+        const count = input.sessions.filter((s) => s.projectId === p.id && !s.archived).length;
+        const collapsed = input.collapsedProjectIds?.has(p.id) ?? false;
+        items.push({
+          kind: "project",
+          key: `p-${p.id}`,
+          project: p,
+          count,
+          collapsed,
+          runningCount: runningIn(kids, input.isRunning),
+          height: PROJECT_H,
+        });
+        // 收起 = 0 条、展开 = 至多 projectLimit 条；当前会话落在外面时补在末尾。
+        const limit = collapsed ? 0 : (input.projectLimit ?? kids.length);
+        const shown = kids.slice(0, limit);
+        const active = kids.find((s, i) => i >= limit && s.id === input.activeId);
+        if (active) shown.push(active);
+        for (const s of shown) {
+          items.push({ kind: "session", key: `s-${s.id}`, session: s, indent: true, height: SESSION_H });
+        }
+        if (!collapsed && kids.length > limit) {
+          items.push({ kind: "more", key: `more-${p.id}`, projectId: p.id, count, height: SESSION_H });
+        }
       }
     }
   }

@@ -29,7 +29,6 @@ loadBeforeAll(() =>
     import('./components/AuthGate'),
     import('./components/AccountSwitchNotice'),
     import('./components/SettingsCenter'),
-    import('./components/ManageCenter'),
     import('./components/MarketplaceCenter'),
     import('./components/OrgCenter'),
     import('./components/TutorialCenter'),
@@ -39,6 +38,7 @@ loadBeforeAll(() =>
     import('./components/library/LibraryWorkspaceView'),
     import('./components/manage/PluginsSkillsWorkspaceView'),
     import('./components/manage/AutomationsWorkspaceView'),
+    import('./components/manage/MemoryWorkspaceView'),
     import('./components/taskboard/TaskboardView'),
   ]),
 )

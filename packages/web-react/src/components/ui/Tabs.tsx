@@ -35,7 +35,7 @@ export type TabsLayout = "scroll" | "grid";
  * 工具类整体排在全部无变体工具类之后(已核对 dist 产物,首个 `.md\:` 规则位于基础段尾部之后),
  * 因此断点变体恒胜出,不依赖两个 display 工具类在基础段内的相对顺序。
  */
-const tabListVariants = cva("oc-surface-recessed relative no-scrollbar gap-1 overscroll-x-contain p-1", {
+const tabListVariants = cva("oc-surface-recessed relative isolate no-scrollbar gap-1 overscroll-x-contain p-1", {
   variants: {
     layout: {
       scroll: "inline-flex max-w-full overflow-x-auto rounded-full",
@@ -51,7 +51,7 @@ const tabListVariants = cva("oc-surface-recessed relative no-scrollbar gap-1 ove
  * 调用方不必再逐处手写 `[@media(hover:none)]:min-h-11`(桌面端 hover 可用,渲染零变化)。
  */
 const tabVariants = cva(
-  "relative z-[1] inline-flex items-center justify-center rounded-full text-body font-medium outline-none transition-[background-color,color,box-shadow] duration-150 ease-standard focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg [@media(hover:none)]:min-h-11",
+  "relative z-10 inline-flex items-center justify-center rounded-full text-body font-medium outline-none transition-[background-color,color,box-shadow] duration-150 ease-standard focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg [@media(hover:none)]:min-h-11",
   {
     variants: {
       layout: {
@@ -279,7 +279,9 @@ export function Tabs({
           data-tab-indicator
           className="oc-segmented-thumb pointer-events-none absolute left-0 top-0 z-0 rounded-full"
           style={{
-            transform: `translate3d(${indicator.left}px, ${indicator.top}px, 0)`,
+            // 用 2D translate(x, y) 而非 translate3d：iOS Safari / WebKit 在 overflow-x-auto
+            // 容器内对 translate3d 提升独立合成层，会遮盖兄弟 tab 按钮文字（白底吞字）。
+            transform: `translate(${indicator.left}px, ${indicator.top}px)`,
             width: `${indicator.width}px`,
             height: `${indicator.height}px`,
             transition: indicator.animate
@@ -311,9 +313,11 @@ export function Tabs({
               tabVariants({ layout, active, sliding: indicator !== null }),
             )}
           >
-            {/* 宫格模式下列宽固定,需要一个可截断的块级容器承载省略号;
-                scroll 模式保持原样直接渲染 label,DOM 与改造前一致。 */}
-            {layout === "grid" ? <span className="min-w-0 truncate">{it.label}</span> : it.label}
+            {/* 显式包一层 relative z-10 span 确保标签文字在 WebKit 合成层下恒位于滑块之上；
+                宫格模式附加 min-w-0 truncate 承接省略号截断。 */}
+            <span className={cn("relative z-10", layout === "grid" && "min-w-0 truncate")}>
+              {it.label}
+            </span>
           </button>
         );
       })}

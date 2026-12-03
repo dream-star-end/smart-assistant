@@ -2,7 +2,6 @@ import type { CursorContextTier, ServiceTier } from "@openclaude/protocol/browse
 import {
   ChevronDown,
   Crown,
-  FolderOpen,
   Loader2,
   MessageCircleQuestion,
   MoreHorizontal,
@@ -26,7 +25,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
   IconButton,
   Popover,
@@ -165,9 +163,11 @@ export type ChatHeaderProps = {
   unreadCount?: number;
   /** 会话未读数（侧栏折叠/移动抽屉入口 6px 呼吸点）。 */
   sessionUnreadCount?: number;
+  /** @deprecated OCV5-1001 顶栏不再渲染项目面包屑胶囊，保留可选类型兼容旧调用方。 */
   projectBreadcrumb?: { chatName?: string | null; workName?: string | null } | null;
   /** @deprecated 顶栏不再展示未分类会话推荐胶囊，保留可选类型兼容旧调用方。 */
   projectSuggestion?: { name: string; onAccept: () => void; onDismiss: () => void } | null;
+  /** @deprecated OCV5-1001 顶栏与溢出菜单不再渲染项目跳转入口，保留可选类型兼容旧调用方。 */
   onOpenProjectScope?: () => void;
   /** 可选当前会话标题（桌面宽屏在模型区旁以安静层次展示，省略则不占空间）。 */
   sessionTitle?: string | null;
@@ -228,7 +228,9 @@ export const ChatHeader = memo(function ChatHeader({
   updateAvailable = false,
   onReloadForUpdate,
 }: ChatHeaderProps) {
+  void projectBreadcrumb;
   void projectSuggestion;
+  void onOpenProjectScope;
   void running;
   void selectedModelId;
   void onSelectModel;
@@ -251,11 +253,10 @@ export const ChatHeader = memo(function ChatHeader({
   const trimmedSessionTitle = typeof sessionTitle === "string" ? sessionTitle.trim() : "";
   const showSessionTitle = Boolean(trimmedSessionTitle && trimmedSessionTitle !== "新对话");
   const hasWorkspaceToggles = Boolean(onToggleQuickAsk || onTogglePane);
-  const hasProjectOverflow = Boolean(projectBreadcrumb?.chatName && onOpenProjectScope);
   const hasDesktopOverflowTools = Boolean(onOpenFind || onShare);
   const hasAnyOverflowTools = Boolean(onToggleQuickAsk || hasDesktopOverflowTools);
-  const hasAnyOverflowItems = hasProjectOverflow || hasAnyOverflowTools;
-  const hasDesktopOverflowItems = hasProjectOverflow || hasDesktopOverflowTools;
+  const hasAnyOverflowItems = hasAnyOverflowTools;
+  const hasDesktopOverflowItems = hasDesktopOverflowTools;
   const subscriptionMeta = buildSubscriptionEntryMeta(subscriptionSummary);
   // 团队模式说明弹层的受控开关：点「关闭团队模式」需要主动收起弹层（chip 随
   // teamModeActive 翻 false 一起卸载,不控 open 会留下无锚点的浮层）。
@@ -402,7 +403,7 @@ export const ChatHeader = memo(function ChatHeader({
           )}
       </div>
 
-      {/* 次级上下文区（桌面宽屏）：会话标题、项目归属，细斜杠收口消除尴尬空白。 */}
+      {/* 次级上下文区（桌面宽屏）：会话标题，细斜杠收口消除尴尬空白。 */}
       {showSessionTitle && (
         <span
           data-testid="chat-session-title"
@@ -413,29 +414,6 @@ export const ChatHeader = memo(function ChatHeader({
           <span className="truncate">{trimmedSessionTitle}</span>
         </span>
       )}
-
-      {projectBreadcrumb?.chatName ? (
-        <>
-          <span
-            aria-hidden
-            className="hidden select-none text-caption text-border-strong @[720px]:inline"
-          >
-            /
-          </span>
-          <button
-            type="button"
-            data-testid="chat-project-breadcrumb"
-            data-product-control="project-breadcrumb"
-            onClick={onOpenProjectScope}
-            aria-label={`所在项目：${projectBreadcrumb.chatName}，点击打开项目`}
-            className="oc-btn-tactile hidden h-7 min-w-0 max-w-[11rem] shrink items-center gap-1.5 rounded-md border border-border/60 bg-surface/75 px-2 text-caption font-medium text-muted outline-none hover:border-border hover:bg-hover/70 hover:text-fg focus-visible:ring-2 focus-visible:ring-ring @[720px]:inline-flex"
-            title={`所在项目：${projectBreadcrumb.chatName}`}
-          >
-            <FolderOpen size={13} strokeWidth={1.65} aria-hidden className="shrink-0 text-faint" />
-            <span className="truncate">{projectBreadcrumb.chatName}</span>
-          </button>
-        </>
-      ) : null}
 
       {/* 右侧当前会话操作区：桌面 [订阅] | [快问] [◫ 工作台] [···]；移动 [订阅] [◫ 工作台(对话态)] [···]（零红点）。 */}
       <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">
@@ -536,19 +514,6 @@ export const ChatHeader = memo(function ChatHeader({
               </IconButton>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-[13.5rem] rounded-xl">
-              {hasProjectOverflow && (
-                <DropdownMenuItem
-                  data-product-control
-                  data-testid="overflow-project-item"
-                  onSelect={onOpenProjectScope}
-                >
-                  <FolderOpen size={15} strokeWidth={1.65} className="shrink-0 text-muted" />
-                  <span className="flex-1 truncate">项目：{projectBreadcrumb?.chatName}</span>
-                </DropdownMenuItem>
-              )}
-              {hasProjectOverflow && hasAnyOverflowTools && (
-                <DropdownMenuSeparator className={hasDesktopOverflowTools ? undefined : "sm:hidden"} />
-              )}
               {onToggleQuickAsk && (
                 <DropdownMenuItem
                   data-product-control

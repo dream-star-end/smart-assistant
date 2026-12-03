@@ -539,6 +539,7 @@ export function isDraftPreparationEnabled(input: {
   libraryOpen?: boolean;
   pluginsSkillsOpen?: boolean;
   automationsOpen?: boolean;
+  memoryOpen?: boolean;
   collabMode: CollabMode;
   modelId: string | undefined;
   serviceTier: ServiceTier | null;
@@ -553,7 +554,8 @@ export function isDraftPreparationEnabled(input: {
     input.sitesOpen ||
     input.libraryOpen ||
     input.pluginsSkillsOpen ||
-    input.automationsOpen
+    input.automationsOpen ||
+    input.memoryOpen
   )
     return false;
   if (input.collabMode !== "solo" || !input.modelId) return false;
@@ -628,6 +630,8 @@ export function useAppRouteSync(input: {
   openPluginsSkills?: (tab?: PluginsSkillsRouteTab) => void;
   automationsOpen?: boolean;
   setAutomationsOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
+  memoryOpen?: boolean;
+  setMemoryOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
   projectHome: ProjectRoute | null;
   setProjectHome: React.Dispatch<React.SetStateAction<ProjectRoute | null>>;
   pendingRouteProject: ProjectRoute | null;
@@ -646,7 +650,7 @@ export function useAppRouteSync(input: {
     help: overlays.tutorialOpen,
     settings: overlays.settingsOpen,
     market: overlays.marketplaceOpen,
-    manage: overlays.manageOpen,
+    manage: false,
     org: overlays.orgOpen,
   });
   const routeProjectIds = useMemo(() => projects.map((p) => p.id), [projects]);
@@ -661,9 +665,11 @@ export function useAppRouteSync(input: {
             ? "plugins"
             : input.automationsOpen
               ? "automations"
-              : input.projectHome
-                ? "project"
-                : "chat";
+              : input.memoryOpen
+                ? "memory"
+                : input.projectHome
+                  ? "project"
+                  : "chat";
 
   useAppRoute({
     enabled: input.routingEnabled,
@@ -699,6 +705,7 @@ export function useAppRouteSync(input: {
       input.setLibraryOpenState?.(false);
       input.setPluginsSkillsOpenState?.(false);
       input.setAutomationsOpenState?.(false);
+      input.setMemoryOpenState?.(false);
       input.setProjectHome(route);
     },
     siteSlug: input.activeSiteSlug,
@@ -714,6 +721,7 @@ export function useAppRouteSync(input: {
       input.setLibraryOpenState?.(ws === "library");
       input.setPluginsSkillsOpenState?.(ws === "plugins");
       input.setAutomationsOpenState?.(ws === "automations");
+      input.setMemoryOpenState?.(ws === "memory");
       if (ws !== "project") input.setProjectHome(null);
     },
     onPopBoardParams: (nextView, ticket, ticketType) => {

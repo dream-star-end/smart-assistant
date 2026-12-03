@@ -9,7 +9,6 @@ import { PendingPaymentRecovery } from "./payment/PendingPaymentRecovery";
 import { LazyBoundary } from "./ChunkErrorBoundary";
 import { DialogFallback } from "./DialogFallback";
 import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
-import { normalizeManageTab } from "../lib/manageTabs";
 import { taskContinuationPrompt } from "../lib/chat/manualTaskContinuation";
 import { DEFAULT_AGENT } from "../lib/agents";
 import { createRetryableLazy } from "./ui/retryableLazy";
@@ -94,8 +93,6 @@ const GithubRepoModal = createRetryableLazy(() =>
   import("./github/GithubRepoModal").then((m) => ({ default: m.GithubRepoModal })),
 );
 
-const ManageCenter = createRetryableLazy(() => import("./ManageCenter").then((m) => ({ default: m.ManageCenter })));
-
 const MarketplaceCenter = createRetryableLazy(() =>
   import("./MarketplaceCenter").then((m) => ({ default: m.MarketplaceCenter })),
 );
@@ -134,9 +131,6 @@ export type AppDialogsProps = {
   inboxOpen: boolean;
   listDeletedProjects: () => Promise<DeletedChatProject[]>;
   liveMediaJob: { prompt?: string | undefined; sessionId?: string | null | undefined; projectId?: string | null | undefined; projectShotId?: string | null | undefined; durationSeconds?: number | undefined; aspect?: string | undefined; currentStep?: number | null | undefined; totalSteps?: number | null | undefined; queuePosition?: number | null | undefined; resultUrl?: string | null | undefined; resultSha256?: string | null | undefined; resultSize?: number | null | undefined; errorCode?: string | null | undefined; errorMessage?: string | null | undefined; id: string; requestId: string; kind: "h3_generate" | "video_compose"; resourceClass: "gpu-h3" | "cpu-compose"; status: "queued" | "dispatching" | "running" | "reconnecting" | "completed" | "failed" | "canceled"; phase: string; createdAt: string; updatedAt: string; } | null;
-  manageAutoAuthorizePluginSlug: string | null;
-  manageOpen: boolean;
-  manageTab: ManageTab;
   marketplaceBrowseKind: MarketplaceKind;
   marketplaceOpen: boolean;
   marketplaceTab: MarketplaceTab;
@@ -195,8 +189,6 @@ export type AppDialogsProps = {
   setDraftProject: (projectId: string | null) => void;
   setInboxOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setManageAutoAuthorizePluginSlug: React.Dispatch<React.SetStateAction<string | null>>;
-  setManageOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setManageTab: React.Dispatch<React.SetStateAction<ManageTab>>;
   setMarketplaceOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setMarketplaceTab: React.Dispatch<React.SetStateAction<MarketplaceTab>>;
   setMediaTasksOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -227,6 +219,7 @@ export type AppDialogsProps = {
   libraryOpen?: boolean;
   pluginsSkillsOpen?: boolean;
   automationsOpen?: boolean;
+  memoryOpen?: boolean;
   subscribeOpenSignal: number;
   teamMode: boolean;
   theme: Theme;
@@ -272,9 +265,6 @@ export function AppDialogs({
   inboxOpen,
   listDeletedProjects,
   liveMediaJob,
-  manageAutoAuthorizePluginSlug,
-  manageOpen,
-  manageTab,
   marketplaceBrowseKind,
   marketplaceOpen,
   marketplaceTab,
@@ -333,8 +323,6 @@ export function AppDialogs({
   setDraftProject,
   setInboxOpen,
   setManageAutoAuthorizePluginSlug,
-  setManageOpen,
-  setManageTab,
   setMarketplaceOpen,
   setMarketplaceTab,
   setMediaTasksOpen,
@@ -365,6 +353,7 @@ export function AppDialogs({
   libraryOpen = false,
   pluginsSkillsOpen = false,
   automationsOpen = false,
+  memoryOpen = false,
   subscribeOpenSignal,
   preferencesRevision,
   inboxRevision,
@@ -533,7 +522,7 @@ export function AppDialogs({
             sessions={sessions}
             currentProjectId={
               homeProject?.id ??
-              (boardOpen || sitesOpen || libraryOpen || pluginsSkillsOpen || automationsOpen
+              (boardOpen || sitesOpen || libraryOpen || pluginsSkillsOpen || automationsOpen || memoryOpen
                 ? null
                 : ((chatViewActiveId ? sessions.find((x) => x.id === chatViewActiveId)?.projectId : null) ??
                   draftProjectId))
@@ -764,49 +753,6 @@ export function AppDialogs({
             onUnbind={repo.unbind}
             onAccountUnlinked={repo.refresh}
             toast={toast}
-          />
-        </LazyBoundary>
-      )}
-
-      {manageOpen && (
-        <LazyBoundary fallback={<DialogFallback />}>
-          <ManageCenter
-            open={manageOpen}
-            tab={manageTab}
-            auth={auth}
-            agentId={agent.id}
-            agents={myAgents}
-            autoAuthorizePluginSlug={manageAutoAuthorizePluginSlug}
-            onAutoAuthorizeConsumed={() => setManageAutoAuthorizePluginSlug(null)}
-            onTabChange={(next) => setManageTab(normalizeManageTab(next))}
-            onOpenMarketplace={(kind) => {
-              setManageOpen(false);
-              openMarketplace("browse", kind);
-            }}
-            onAskInChat={(text) => {
-              // 与市场「在对话中试用」同构：关管理中心 → 新会话 → 预填输入框；不自动发送。
-              setManageOpen(false);
-              newSession();
-              setComposerPrefill({ text, nonce: Date.now() });
-            }}
-            // 「怎么用」：openTutorial 自己会先收起管理中心，避免两层弹层叠加。
-            onOpenHelp={(featureId) => openTutorial(featureId)}
-            onRequireLogin={() => {
-              // 未登录深链兜底（正常路径进不来：未登录时工作区根本不渲染）。
-              setManageOpen(false);
-              if (demo) {
-                window.location.href = "/";
-                return;
-              }
-              setAuthMode("login");
-              setView("app");
-            }}
-            onClose={() => {
-              setManageOpen(false);
-              setManageAutoAuthorizePluginSlug(null);
-              // Plugin 绑定/解绑会改变 Agent readiness；关闭管理中心时立即刷新目录。
-              void refreshMyAgents().catch(() => {});
-            }}
           />
         </LazyBoundary>
       )}

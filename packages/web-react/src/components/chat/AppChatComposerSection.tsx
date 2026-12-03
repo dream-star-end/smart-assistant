@@ -1,6 +1,5 @@
 import { type ReactNode, useMemo } from "react";
 import { Composer } from "../Composer";
-import { ComposerProjectPill } from "../ComposerProjectPill";
 import { ModelSelector } from "../ModelSelector";
 import { Alert, Button, useToast } from "../ui";
 import { QueuedSendListLazy } from "./lazyTimelineCards";
@@ -303,8 +302,6 @@ function buildComposerHandlers(props: AppChatViewportProps) {
 
 export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTopUp: () => void }) {
   const { demo, gated, activeId, activeSess, chat } = props;
-  const hideProjectPill =
-    activeId && !props.sessions.some((x) => x.id === activeId && x.messageCount === 0 && !x.projectId);
   const handlers = buildComposerHandlers(props);
   const recentSessions = useMemo(
     () =>
@@ -349,17 +346,6 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
         hasActiveSession={Boolean(activeId && !demo)}
         {...handlers}
         modelSlot={<AppChatModelSelectorSlot {...props} />}
-        projectSlot={
-          hideProjectPill ? undefined : (
-            <ComposerProjectPill
-              projects={props.projects}
-              projectId={props.draftProjectId}
-              editable
-              onPick={props.setDraftProject}
-              onOpen={props.openProject}
-            />
-          )
-        }
       />
     </div>
   );

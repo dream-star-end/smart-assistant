@@ -18,7 +18,6 @@ import {
   ListSkeleton,
   Modal,
   PanelHeader,
-  ProjectScopeSelect,
   Spinner,
   StatusDot,
   Textarea,
@@ -26,7 +25,6 @@ import {
   useConfirm,
   useToast,
 } from "../ui";
-import { ProjectSkillOverlay } from "./ProjectSkillOverlay";
 import {
   SkillBookCover,
   SkillDetailModal,
@@ -366,14 +364,6 @@ export function SkillsPanel({
         />
       )}
 
-      {isWorkspace ? (
-        <div className="[&>section]:mx-0 [&>section]:mb-4">
-          <ProjectSkillOverlay auth={auth} agents={agents} />
-        </div>
-      ) : (
-        <ProjectSkillOverlay auth={auth} agents={agents} />
-      )}
-
       {/* 顶层 Alert 只承载「整表加载失败」。单行操作的失败走 Toast / 行内。 */}
       {err && (
         <div className={cn(isWorkspace ? "pb-3" : "px-4 pb-2")}>
@@ -489,13 +479,6 @@ export function SkillsPanel({
                     {countLabel}
                   </span>
                 )}
-                <div className="flex h-8 items-center gap-1 rounded-lg border border-border/80 bg-surface px-2 text-caption text-muted">
-                  <span className="shrink-0 text-faint">项目</span>
-                  <ProjectScopeSelect
-                    id="workspace-skills-scope-select"
-                    className="w-auto min-w-0 max-w-[140px]"
-                  />
-                </div>
                 <Button
                   size="sm"
                   variant="ghost"

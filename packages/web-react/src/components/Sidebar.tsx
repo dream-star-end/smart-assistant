@@ -1,6 +1,7 @@
 import {
   Archive,
   Bell,
+  Brain,
   ChevronDown,
   ChevronRight,
   ChevronsUpDown,
@@ -27,7 +28,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { archivedExpandedStorageKey } from "../hooks/useChatProjects";
-import { useOptionalAuth, useProjectScope } from "../hooks/useProjectScope";
+import { useOptionalAuth } from "../hooks/useProjectScope";
 import { SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN } from "../hooks/useSidebarWidth";
 import type { Theme } from "../hooks/useTheme";
 import { BRAND } from "../lib/brand";
@@ -143,6 +144,7 @@ export const SIDEBAR_MOBILE_NAV_SECTIONS_STORAGE_KEY = "oc_v5_sidebar_nav_sectio
 type SidebarNavSectionsCollapsed = {
   workspace: boolean;
   explore: boolean;
+  projects: boolean;
 };
 
 function navSectionsStorageKey(isMobile: boolean): string {
@@ -150,7 +152,9 @@ function navSectionsStorageKey(isMobile: boolean): string {
 }
 
 function defaultNavSectionsCollapsed(isMobile: boolean): SidebarNavSectionsCollapsed {
-  return isMobile ? { workspace: true, explore: true } : { workspace: false, explore: false };
+  return isMobile
+    ? { workspace: true, explore: true, projects: true }
+    : { workspace: false, explore: false, projects: false };
 }
 
 function readNavSectionsCollapsed(isMobile: boolean): SidebarNavSectionsCollapsed {
@@ -162,6 +166,7 @@ function readNavSectionsCollapsed(isMobile: boolean): SidebarNavSectionsCollapse
     return {
       workspace: typeof parsed.workspace === "boolean" ? parsed.workspace : fallback.workspace,
       explore: typeof parsed.explore === "boolean" ? parsed.explore : fallback.explore,
+      projects: typeof parsed.projects === "boolean" ? parsed.projects : fallback.projects,
     };
   } catch {
     return fallback;
@@ -274,6 +279,8 @@ export type SidebarProps = {
   isPluginsSkillsActive?: boolean;
   onOpenAutomation?: () => void;
   isAutomationsActive?: boolean;
+  onOpenMemory?: () => void;
+  isMemoryActive?: boolean;
   onOpenLibrary?: () => void;
   isLibraryActive?: boolean;
   /** 移动端抽屉实例标识：显式启用移动端默认折叠分组与独立持久化键。 */
@@ -385,6 +392,8 @@ export const Sidebar = memo(function Sidebar({
   isPluginsSkillsActive,
   onOpenAutomation,
   isAutomationsActive,
+  onOpenMemory,
+  isMemoryActive,
   onOpenLibrary,
   isLibraryActive,
   mobile = false,
@@ -479,20 +488,9 @@ export const Sidebar = memo(function Sidebar({
     onLoadArchived?.();
   }, [archivedExpanded]);
   const searching = q.trim().length > 0;
-  const projectScope = useProjectScope();
   const optionalAuth = useOptionalAuth();
-  // 全局项目范围(在看板/管理中心选的)也会收窄侧栏搜索:必须看得见,也能一键放开。
-  // 放开只对本侧栏搜索生效,范围本身一变就恢复跟随。
-  const [ignoreScopeForSearch, setIgnoreScopeForSearch] = useState(false);
-  const scopeToken = projectScope.scope.token;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 范围 token 变化即恢复跟随
-  useEffect(() => setIgnoreScopeForSearch(false), [scopeToken]);
-  const scopeFilterForSearch =
-    searchProjectId === undefined && !ignoreScopeForSearch
-      ? projectScope.scope.chatProjectIdForFilter
-      : undefined;
-  const activeSearchProjectId =
-    searchProjectId !== undefined ? searchProjectId : scopeFilterForSearch;
+  // 侧栏搜索始终搜全站全部会话（除非调用方显式指定 searchProjectId），不再受全局项目范围锁死。
+  const activeSearchProjectId = searchProjectId;
   const showProjects = Array.isArray(projects) && Boolean(onCreateProject);
   // 只有出现在项目列表里的 projectId 才算「有归属」。projectId 指向未知项目的会话
   // （项目列表请求失败 / 项目在他端被删）一律落回「未分类」，绝不从侧栏消失（S-12）。
@@ -677,6 +675,7 @@ export const Sidebar = memo(function Sidebar({
         coarsePointer: coarse,
         projectLimit: onOpenProject ? PROJECT_SESSION_LIMIT : undefined,
         activeId,
+        projectsSectionCollapsed: navSectionsCollapsed.projects,
       }),
     [
       searching,
@@ -697,6 +696,7 @@ export const Sidebar = memo(function Sidebar({
       coarse,
       onOpenProject,
       activeId,
+      navSectionsCollapsed.projects,
     ],
   );
 
@@ -861,6 +861,7 @@ export const Sidebar = memo(function Sidebar({
   const renderFlat = (item: FlatItem) => {
     if (item.kind === "header") {
       const withAction = item.label === "项目" && Boolean(onCreateProject);
+      const isProjectsHeader = item.key === "h-projects" && Boolean(item.collapsible);
       return (
         <h2
           className={cn(
@@ -870,7 +871,31 @@ export const Sidebar = memo(function Sidebar({
             !(withAction && coarse) && "pt-2.5",
           )}
         >
-          {item.label}
+          {isProjectsHeader ? (
+            <button
+              type="button"
+              data-testid="sidebar-projects-toggle"
+              aria-expanded={!item.collapsed}
+              onClick={() => toggleNavSection("projects")}
+              className="group/sec -ml-1 flex min-w-0 items-center gap-1 rounded-md px-1 py-0.5 text-left text-caption font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-10"
+            >
+              <span>{item.label}</span>
+              {item.collapsed && typeof item.count === "number" && item.count > 0 && (
+                <span className="tabular-nums text-micro text-faint/80">{item.count}</span>
+              )}
+              <ChevronDown
+                size={11}
+                strokeWidth={1.8}
+                aria-hidden
+                className={cn(
+                  "shrink-0 opacity-70 transition-transform duration-150",
+                  item.collapsed && "-rotate-90",
+                )}
+              />
+            </button>
+          ) : (
+            item.label
+          )}
           {withAction && (
             <IconButton
               aria-label="新建项目"
@@ -1333,36 +1358,12 @@ export const Sidebar = memo(function Sidebar({
             </IconButton>
           )}
         </div>
-        {searching && scopeFilterForSearch !== undefined && (
-          <div
-            data-testid="sidebar-search-scope"
-            className="mt-1.5 flex min-w-0 items-center gap-1 rounded-lg bg-accent-soft py-0.5 pl-2.5 pr-1 text-caption font-medium text-accent ring-1 ring-inset ring-accent/20"
-          >
-            <span className="min-w-0 flex-1 truncate">
-              仅在「
-              {scopeFilterForSearch === null
-                ? "未分类"
-                : ((projects ?? []).find((p) => p.id === scopeFilterForSearch)?.name ?? "当前项目")}
-              」中搜索
-            </span>
-            <IconButton
-              data-product-control
-              aria-label="搜索全部项目"
-              title="搜索全部项目"
-              variant="muted"
-              size="xs"
-              shape="round"
-              onClick={() => setIgnoreScopeForSearch(true)}
-            >
-              <X size={12} strokeWidth={1.65} />
-            </IconButton>
-          </div>
-        )}
 
         {(() => {
           const openSkills = onOpenSkills ?? (onOpenManage ? () => onOpenManage("skills") : undefined);
           const openAutomation = onOpenAutomation ?? (onOpenManage ? () => onOpenManage("cron") : undefined);
-          const hasWorkspaceGroup = Boolean(openSkills || openAutomation);
+          const openMemory = onOpenMemory ?? (onOpenManage ? () => onOpenManage("memory") : undefined);
+          const hasWorkspaceGroup = Boolean(openSkills || openAutomation || openMemory);
           const hasExploreGroup = Boolean(onOpenSites || onOpenBoard || onOpenMarketplace);
           if (!hasWorkspaceGroup && !hasExploreGroup) return null;
           return (
@@ -1430,6 +1431,28 @@ export const Sidebar = memo(function Sidebar({
                             )}
                           />
                           <span className="truncate">自动化</span>
+                        </button>
+                      )}
+                      {openMemory && (
+                        <button
+                          type="button"
+                          data-product-feature={PRODUCT_CAPABILITIES.memory.id}
+                          data-testid="memory-nav"
+                          title="记忆"
+                          onClick={openMemory}
+                          aria-current={isMemoryActive ? "true" : undefined}
+                          className={cn(NAV_ITEM_BASE, isMemoryActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
+                        >
+                          <Brain
+                            size={16}
+                            strokeWidth={1.65}
+                            aria-hidden
+                            className={cn(
+                              "shrink-0 transition-colors",
+                              isMemoryActive ? "text-fg" : "text-faint group-hover:text-fg",
+                            )}
+                          />
+                          <span className="truncate">记忆</span>
                         </button>
                       )}
                     </div>

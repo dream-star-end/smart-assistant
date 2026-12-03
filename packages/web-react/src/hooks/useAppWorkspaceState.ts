@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import type { AuthMode } from "../components/AuthGate";
+import { normalizeManageTab } from "../lib/manageTabs";
 import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
 import type { Session, UserSiteItem } from "../lib/types";
 import {
@@ -10,6 +11,7 @@ import {
   parseLibraryPath,
   parsePluginsSkillsPath,
   parseAutomationsPath,
+  parseMemoryPath,
   parseBoardView,
   preferredBoardView,
   parseBoardTicket,
@@ -25,34 +27,59 @@ export function useAppWorkspaceState() {
   // （会话 /s/<id> + 面板 ?panel=）的解析见 readLocationRoute；此后 URL 是状态的 replaceState 单向镜像。
   const urlRoute = readLocationRoute(location);
   const { params, demo, resetToken, desktopEnroll, studio, routingEnabled } = urlRoute;
+  const hasSiteInvite = Boolean(params.get("siteInvite")?.trim());
+  const hasExplicitWorkspacePath =
+    routingEnabled &&
+    ((TASKBOARD_ENABLED && location.pathname === "/board") ||
+      parseSitesPath(location.pathname) !== null ||
+      hasSiteInvite ||
+      parseLibraryPath(location.pathname) ||
+      parsePluginsSkillsPath(location.pathname) !== null ||
+      parseAutomationsPath(location.pathname) ||
+      parseMemoryPath(location.pathname) ||
+      parseProjectPath(location.pathname) !== null);
+  // 旧启动深链 ?panel=manage 自动映射到对应独立全屏工作区（memory→/memory, skills→/skills, connectors→/plugins, cron→/automations）。
+  const legacyManageTab =
+    routingEnabled && !hasExplicitWorkspacePath && urlRoute.panel === "manage"
+      ? normalizeManageTab(params.get("tab"))
+      : null;
   // 会话深链恢复未决标记：resolve 前 useSessionList 暂停"自动选中上次会话"
   // （URL 指定 > 最近会话）；resolve/放弃后置 null。
   const [pendingRouteSession, setPendingRouteSession] = useState<string | null>(() =>
-    routingEnabled ? parseSessionPath(location.pathname) : null,
+    routingEnabled && !legacyManageTab ? parseSessionPath(location.pathname) : null,
   );
   // 任务面板是并列工作区（整段替换 <main>），不是管理中心 Tab。boot 自 /board。
   const [boardOpen, setBoardOpenState] = useState(
     () => TASKBOARD_ENABLED && routingEnabled && location.pathname === "/board",
   );
-  const hasSiteInvite = Boolean(params.get("siteInvite")?.trim());
-  // 站点工作区（/sites 或 /sites/<slug>）：并列工作区，取代原 ManageCenter 弹窗 Tab。
+  // 站点工作区（/sites 或 /sites/<slug>）：并列工作区。
   const [sitesOpen, setSitesOpenState] = useState(
     () => routingEnabled && (parseSitesPath(location.pathname) !== null || hasSiteInvite),
   );
   const [activeSiteSlug, setActiveSiteSlug] = useState<string | null>(() =>
     routingEnabled ? (parseSitesPath(location.pathname)?.slug ?? null) : null,
   );
-  // 资料库（/library）、插件与技能（/plugins | /skills）、自动化（/automations）：并列全屏工作区。
+  // 资料库（/library）、插件与技能（/plugins | /skills）、自动化（/automations）、记忆（/memory）：并列全屏工作区。
   const [libraryOpen, setLibraryOpenState] = useState(
     () => routingEnabled && parseLibraryPath(location.pathname),
   );
-  const initialPluginsTab = routingEnabled ? parsePluginsSkillsPath(location.pathname) : null;
+  const initialPluginsTab: PluginsSkillsRouteTab | null = routingEnabled
+    ? (parsePluginsSkillsPath(location.pathname) ??
+      (legacyManageTab === "skills"
+        ? "skills"
+        : legacyManageTab === "connectors"
+          ? "plugins"
+          : null))
+    : null;
   const [pluginsSkillsOpen, setPluginsSkillsOpenState] = useState(() => initialPluginsTab !== null);
   const [pluginsSkillsTab, setPluginsSkillsTab] = useState<PluginsSkillsRouteTab>(
     () => initialPluginsTab ?? "plugins",
   );
   const [automationsOpen, setAutomationsOpenState] = useState(
-    () => routingEnabled && parseAutomationsPath(location.pathname),
+    () => routingEnabled && (parseAutomationsPath(location.pathname) || legacyManageTab === "cron"),
+  );
+  const [memoryOpen, setMemoryOpenState] = useState(
+    () => routingEnabled && (parseMemoryPath(location.pathname) || legacyManageTab === "memory"),
   );
   // 项目主页(/p/<id>[/<tab>])：并列工作区。null = 不在项目主页。
   const [projectHome, setProjectHome] = useState<ProjectRoute | null>(null);
@@ -60,7 +87,7 @@ export function useAppWorkspaceState() {
   const [pendingRouteProject, setPendingRouteProject] = useState<ProjectRoute | null>(() =>
     routingEnabled ? parseProjectPath(location.pathname) : null,
   );
-  // 所有「去对话 / 去任务面板 / 去站点 / 去资料库 / 去插件与技能 / 去自动化」的入口都经这里：切工作区即离开其余并列工作区。
+  // 所有「去对话 / 去任务面板 / 去站点 / 去资料库 / 去插件与技能 / 去自动化 / 去记忆」的入口都经这里：切工作区即离开其余并列工作区。
   // 用户主动导航也作废未决的 /p/<id> 深链恢复(否则列表迟到后会把人拽回项目主页)。
   const setBoardOpen = useCallback((open: boolean) => {
     setBoardOpenState(open);
@@ -69,6 +96,7 @@ export function useAppWorkspaceState() {
     setLibraryOpenState(false);
     setPluginsSkillsOpenState(false);
     setAutomationsOpenState(false);
+    setMemoryOpenState(false);
     setProjectHome(null);
     setPendingRouteProject(null);
   }, []);
@@ -79,6 +107,7 @@ export function useAppWorkspaceState() {
     setLibraryOpenState(false);
     setPluginsSkillsOpenState(false);
     setAutomationsOpenState(false);
+    setMemoryOpenState(false);
     setProjectHome(null);
     setPendingRouteProject(null);
   }, []);
@@ -86,6 +115,7 @@ export function useAppWorkspaceState() {
     setLibraryOpenState(true);
     setPluginsSkillsOpenState(false);
     setAutomationsOpenState(false);
+    setMemoryOpenState(false);
     setBoardOpenState(false);
     setSitesOpenState(false);
     setActiveSiteSlug(null);
@@ -96,6 +126,7 @@ export function useAppWorkspaceState() {
     setPluginsSkillsTab(tab);
     setPluginsSkillsOpenState(true);
     setAutomationsOpenState(false);
+    setMemoryOpenState(false);
     setLibraryOpenState(false);
     setBoardOpenState(false);
     setSitesOpenState(false);
@@ -105,6 +136,18 @@ export function useAppWorkspaceState() {
   }, []);
   const openAutomations = useCallback(() => {
     setAutomationsOpenState(true);
+    setPluginsSkillsOpenState(false);
+    setMemoryOpenState(false);
+    setLibraryOpenState(false);
+    setBoardOpenState(false);
+    setSitesOpenState(false);
+    setActiveSiteSlug(null);
+    setProjectHome(null);
+    setPendingRouteProject(null);
+  }, []);
+  const openMemory = useCallback(() => {
+    setMemoryOpenState(true);
+    setAutomationsOpenState(false);
     setPluginsSkillsOpenState(false);
     setLibraryOpenState(false);
     setBoardOpenState(false);
@@ -136,6 +179,7 @@ export function useAppWorkspaceState() {
     libraryOpen, setLibraryOpenState, openLibrary,
     pluginsSkillsOpen, setPluginsSkillsOpenState, pluginsSkillsTab, setPluginsSkillsTab, openPluginsSkills,
     automationsOpen, setAutomationsOpenState, openAutomations,
+    memoryOpen, setMemoryOpenState, openMemory,
     projectHome, setProjectHome, pendingRouteProject, setPendingRouteProject, boardView, setBoardView,
     boardTicketId, setBoardTicketId, boardTicketType, setBoardTicketType, view,
     setView, authMode, setAuthMode,

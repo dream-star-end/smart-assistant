@@ -15,15 +15,18 @@ import {
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import type { BoardViewParam } from '../../hooks/useAppRoute'
 import { useMdViewport } from '../../hooks/useMdViewport'
-import { useProjectScope } from '../../hooks/useProjectScope'
-import { UNBOUND_BOARD_COPY, boardWorkQuery } from '../../lib/projectScope'
+import { AuthEpochStaleError } from '../../lib/api'
 import {
+  type Project,
   TICKET_TYPES,
   TICKET_TYPE_LABEL,
   type Ticket,
   type TicketType,
   boardErrorWhy,
+  readLastProjectId,
+  taskboardApi,
   taskboardErrorMessage,
+  writeLastProjectId,
 } from '../../lib/taskboard'
 import type { AuthSession } from '../../lib/types'
 import {
@@ -39,7 +42,6 @@ import {
   IconButton,
   Input,
   ListSkeleton,
-  ProjectScopeSelect,
   SegmentedControl,
   Select,
   Sheet,
@@ -102,18 +104,69 @@ export function TaskboardView({
   sessionIds?: readonly string[]
   sidebarCollapsed?: boolean
   onExpandSidebar?: () => void
+  /** @deprecated OCV5-1001 任务面板改为局部活跃项目状态，不再跳转到聊天项目设置，保留可选类型兼容旧调用方。 */
   onOpenProjectSettings?: (projectId: string) => void
   sessionUnreadCount?: number
   updateAvailable?: boolean
   onReloadForUpdate?: () => void
 }) {
-  const projectScope = useProjectScope()
-  const workQuery = boardWorkQuery(projectScope.scope)
-  const lockedProjectId = 'projectId' in workQuery ? workQuery.projectId : null
-  // 锁定项目只有一条加载路径:useTaskboard.loadInitial 以 lockedProjectId 为准。以前这里还有一个
-  // selectProject(lockedProjectId) effect 与它同一 commit 抢跑,把首屏 projects / agents 整个丢掉
-  // (审计 T-01);selectProject 现在只留给项目创建 / 归档后的显式切换。
-  const board = useTaskboard(auth, Boolean(lockedProjectId), ticketTypeFromUrl, lockedProjectId)
+  void onOpenProjectSettings
+  const [bootstrapProjects, setBootstrapProjects] = useState<Project[] | null>(null)
+  const [bootstrapReady, setBootstrapReady] = useState(false)
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null)
+  const [bootstrapReloadTick, setBootstrapReloadTick] = useState(0)
+  const [activeBoardProjectId, setActiveBoardProjectId] = useState<string | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    setBootstrapReady(false)
+    setBootstrapError(null)
+    taskboardApi
+      .listProjects(auth)
+      .then((list) => {
+        if (!alive) return
+        const active = list.filter((p) => !p.archivedAt)
+        const saved = readLastProjectId()
+        const picked =
+          (saved && active.some((p) => p.id === saved) ? saved : null) ??
+          active[0]?.id ??
+          null
+        setBootstrapProjects(list)
+        setActiveBoardProjectId(picked)
+        setBootstrapReady(true)
+      })
+      .catch((e) => {
+        if (!alive || e instanceof AuthEpochStaleError) return
+        setBootstrapError(taskboardErrorMessage(e, '加载任务面板失败'))
+        setBootstrapReady(true)
+      })
+    return () => {
+      alive = false
+    }
+  }, [auth, bootstrapReloadTick])
+
+  // 局部活跃看板项目单线加载：不再读写全局 useProjectScope，绝不污染侧栏搜索或其他页面。
+  const board = useTaskboard(
+    auth,
+    bootstrapReady && !bootstrapError,
+    ticketTypeFromUrl,
+    activeBoardProjectId,
+  )
+  const allProjects = board.projects ?? bootstrapProjects ?? []
+  const activeProjects = useMemo(
+    () => allProjects.filter((p) => !p.archivedAt),
+    [allProjects],
+  )
+
+  useEffect(() => {
+    if (!bootstrapReady || bootstrapError) return
+    if (activeBoardProjectId && activeProjects.some((p) => p.id === activeBoardProjectId)) return
+    const nextId = activeProjects[0]?.id ?? null
+    if (nextId !== activeBoardProjectId) {
+      setActiveBoardProjectId(nextId)
+      if (nextId) writeLastProjectId(nextId)
+    }
+  }, [activeBoardProjectId, activeProjects, bootstrapError, bootstrapReady])
   const toast = useToast()
   const [confirm, confirmEl] = useConfirm()
   const [promptText, promptEl] = usePrompt()
@@ -165,8 +218,8 @@ export function TaskboardView({
   const actionTicket = ownedDetail && (!selected || ownedDetail.version > selected.version)
     ? ownedDetail : selected
 
-  // 从「待拍板」或 URL 深链直达具体任务单时，若当前未选工作项目或停在别的项目，
-  // 详情到达后自动切到该任务单所属工作项目（每张单仅自动对齐一次，不抢用户的手动切换）。
+  // 从「待拍板」或 URL 深链直达具体任务单时，若当前局部活跃项目不是该单所属项目，
+  // 详情到达后自动切到该任务单所属局部看板项目（每张单仅自动对齐一次，不写全局 scope）。
   const autoScopedTicketRef = useRef<string | null>(null)
   useEffect(() => {
     if (!ticketId) {
@@ -174,15 +227,16 @@ export function TaskboardView({
       return
     }
     if (!ownedDetail?.projectId || autoScopedTicketRef.current === ticketId) return
-    if (lockedProjectId === ownedDetail.projectId) {
+    if (activeBoardProjectId === ownedDetail.projectId) {
       autoScopedTicketRef.current = ticketId
       return
     }
-    if (projectScope.workProjects.some((p) => p.id === ownedDetail.projectId)) {
+    if (activeProjects.some((p) => p.id === ownedDetail.projectId)) {
       autoScopedTicketRef.current = ticketId
-      projectScope.setToken(ownedDetail.projectId)
+      setActiveBoardProjectId(ownedDetail.projectId)
+      writeLastProjectId(ownedDetail.projectId)
     }
-  }, [ticketId, ownedDetail?.projectId, lockedProjectId, projectScope])
+  }, [ticketId, ownedDetail?.projectId, activeBoardProjectId, activeProjects])
 
   const openTicket = (ticket: Ticket) => onOpenTicket(ticket.identifier)
 
@@ -764,11 +818,25 @@ export function TaskboardView({
   const panelId = `taskboard-section-panel-${sectionView}`
 
   const renderTaskContent = () => {
-    if (board.loading && !board.tickets) {
+    if (!bootstrapReady || (board.loading && !board.tickets)) {
       return (
         <div className="px-4">
           <ListSkeleton rows={6} variant={effectiveTaskView === 'board' ? 'card' : 'row'} />
         </div>
+      )
+    }
+    if (bootstrapError) {
+      return (
+        <EmptyState
+          icon={Kanban}
+          title="任务面板加载失败"
+          hint={bootstrapError}
+          action={
+            <Button type="button" variant="secondary" onClick={() => setBootstrapReloadTick((n) => n + 1)}>
+              重试
+            </Button>
+          }
+        />
       )
     }
     if (board.error) {
@@ -785,43 +853,14 @@ export function TaskboardView({
         />
       )
     }
-    if (!lockedProjectId) {
+    if (activeBoardProjectId && !board.projectId && board.loading) {
       return (
-        <EmptyState
-          icon={Kanban}
-          title={'blocked' in workQuery ? workQuery.blocked : UNBOUND_BOARD_COPY}
-          hint={
-            projectScope.scope.kind === 'all'
-              ? '任务看板按工作项目组织。请在上方选择一个具体的工作项目。'
-              : projectScope.scope.kind === 'chat'
-                ? '当前会话项目还没有绑定看板。请在上方选择一个已绑定的工作项目。'
-                : '任务看板按工作项目组织。请在上方选择一个具体的工作项目，或先把当前会话归入某个项目。'
-          }
-          action={
-            projectScope.scope.kind === 'all' ? (
-              <Button
-                type="button"
-                onClick={() => {
-                  const el = document.getElementById('taskboard-project-scope')
-                  el?.scrollIntoView({ block: 'nearest' })
-                  el?.focus()
-                }}
-              >
-                选择工作项目
-              </Button>
-            ) : projectScope.scope.kind === 'chat' && onOpenProjectSettings && projectScope.scope.chatProject ? (
-              <Button
-                type="button"
-                onClick={() => onOpenProjectSettings(projectScope.scope.chatProject!.id)}
-              >
-                去项目设置绑定
-              </Button>
-            ) : undefined
-          }
-        />
+        <div className="px-4">
+          <ListSkeleton rows={6} variant={effectiveTaskView === 'board' ? 'card' : 'row'} />
+        </div>
       )
     }
-    if (!board.projectId || (lockedProjectId && board.projectId !== lockedProjectId && !board.board)) {
+    if (!activeBoardProjectId || !board.projectId || (board.projectId !== activeBoardProjectId && !board.board)) {
       return (
         <EmptyState
           icon={Kanban}
@@ -891,11 +930,24 @@ export function TaskboardView({
           data-testid="taskboard-responsive-toolbar"
           className="order-3 flex w-full min-w-0 items-center gap-2 md:order-2 md:ml-auto md:w-auto"
         >
-          <ProjectScopeSelect
-            id="taskboard-project-scope"
-            variant="work"
-            className="min-w-0 flex-1 md:w-56 md:max-w-[16rem] md:flex-none"
-          />
+          {activeProjects.length >= 2 && (
+            <Select
+              id="taskboard-project-select"
+              data-testid="taskboard-project-select"
+              aria-label="切换看板项目"
+              inputSize="sm"
+              value={activeBoardProjectId ?? ''}
+              onValueChange={(nextId) => {
+                setActiveBoardProjectId(nextId || null)
+                if (nextId) writeLastProjectId(nextId)
+              }}
+              options={activeProjects.map((p) => ({
+                value: p.id,
+                label: p.name ? `${p.key} · ${p.name}` : p.key,
+              }))}
+              className="min-w-0 flex-1 md:w-52 md:max-w-[15rem] md:flex-none"
+            />
+          )}
           {/* 移动端:四个配置入口收进一个菜单,不再是四个带 10px 标签的图标(审计 T-10)。
               面板组件只挂一份:桌面显示它们自带的按钮,移动端隐藏按钮、由菜单受控打开
               (Sheet 走 Portal,父级 display:none 不影响)。 */}
@@ -911,24 +963,49 @@ export function TaskboardView({
               onCreate={async (input) => {
                 const created = await board.createProject(input)
                 if (created) {
-                  await projectScope.refreshWorkProjects()
-                  projectScope.setToken(created.id)
+                  setBootstrapProjects((prev) => {
+                    const list = prev ?? []
+                    return list.some((p) => p.id === created.id) ? list : [...list, created]
+                  })
+                  setActiveBoardProjectId(created.id)
+                  writeLastProjectId(created.id)
                 }
                 return created
               }}
               onPatch={async (id, input) => {
                 const updated = await board.patchProject(id, input)
-                if (updated) await projectScope.refreshWorkProjects()
+                if (updated) {
+                  setBootstrapProjects((prev) =>
+                    prev ? prev.map((p) => (p.id === updated.id ? updated : p)) : prev,
+                  )
+                }
                 return updated
               }}
               onArchive={async (id) => {
                 const archived = await board.archiveProject(id)
-                if (archived) await projectScope.refreshWorkProjects()
+                if (archived) {
+                  setBootstrapProjects((prev) =>
+                    prev ? prev.map((p) => (p.id === id ? { ...p, archivedAt: Date.now() } : p)) : prev,
+                  )
+                  if (activeBoardProjectId === id) {
+                    const next = activeProjects.find((p) => p.id !== id)
+                    setActiveBoardProjectId(next?.id ?? null)
+                    if (next) writeLastProjectId(next.id)
+                  }
+                }
                 return archived
               }}
               onUnarchive={async (id) => {
                 const restored = await board.unarchiveProject(id)
-                if (restored) await projectScope.refreshWorkProjects()
+                if (restored) {
+                  setBootstrapProjects((prev) => {
+                    const list = prev ?? []
+                    const exists = list.some((p) => p.id === restored.id)
+                    return exists
+                      ? list.map((p) => (p.id === restored.id ? restored : p))
+                      : [...list, restored]
+                  })
+                }
                 return Boolean(restored)
               }}
             />
@@ -1043,9 +1120,9 @@ export function TaskboardView({
         className="flex min-h-0 flex-1 flex-col pt-3"
       >
         {view === 'cost' ? (
-          <CostStatsView auth={auth} />
+          <CostStatsView auth={auth} projectId={activeBoardProjectId} />
         ) : view === 'weekly' ? (
-          <WeeklyReportView auth={auth} />
+          <WeeklyReportView auth={auth} projectId={activeBoardProjectId} />
         ) : (
           renderTaskContent()
         )}

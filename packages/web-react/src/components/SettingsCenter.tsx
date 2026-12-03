@@ -171,9 +171,9 @@ const MANAGE_SHORTCUTS: { tab: ManageTab; label: string; icon: ReactNode; keywor
   },
   {
     tab: "connectors",
-    label: "连接器",
+    label: "插件",
     icon: <Plug size={16} strokeWidth={1.7} />,
-    keywords: ["连接器", "插件", "connectors", "plugins"],
+    keywords: ["插件", "连接器", "connectors", "plugins"],
   },
   {
     tab: "memory",
@@ -344,7 +344,7 @@ export function SettingsCenter({
   /** 保留给 App 装配；GitHub/插件已从设置分区移除，教程深链走 openRepo/openManage。 */
   onOpenManage?: () => void;
   onOpenRepo?: () => void;
-  /** 可选直达管理中心（技能 / 自动化 / 连接器 / 记忆），使设置与管理在左侧栏无缝打通。 */
+  /** 可选直达独立全屏工作区（技能 / 自动化 / 插件 / 记忆），使设置与工作台在左侧栏无缝打通。 */
   onSwitchToManage?: (tab: ManageTab) => void;
   /** 用量页 facade 未绑定：关设置后打开当前聊天项目设置。 */
   onOpenProjectSettings?: () => void;

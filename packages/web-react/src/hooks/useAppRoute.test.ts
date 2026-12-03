@@ -9,6 +9,7 @@ import {
   parseBoardTicketType,
   parseBoardView,
   parseLibraryPath,
+  parseMemoryPath,
   parsePanelParam,
   parsePluginsSkillsPath,
   parseProjectPath,
@@ -656,20 +657,25 @@ describe('资料库 /library、插件与技能 /plugins|/skills、自动化 /aut
     expect(parseAutomationsPath('/automations/')).toBe(false)
     expect(parseAutomationsPath('/automations/1')).toBe(false)
 
+    expect(parseMemoryPath('/memory')).toBe(true)
+    expect(parseMemoryPath('/memory/')).toBe(false)
+    expect(parseMemoryPath('/memory/core')).toBe(false)
+
     expect(workspaceWantPath('library', 's1', false)).toBe('/library')
     expect(workspaceWantPath('plugins', 's1', false, null, null, 'plugins')).toBe('/plugins')
     expect(workspaceWantPath('plugins', 's1', false, null, null, 'skills')).toBe('/skills')
     expect(workspaceWantPath('automations', 's1', false)).toBe('/automations')
+    expect(workspaceWantPath('memory', 's1', false)).toBe('/memory')
   })
 
-  it('切到 library / plugins / automations 时 pushState，页签切换 replaceState，popstate 正确反灌；旧 /computer 安全回落到 /', () => {
+  it('切到 library / plugins / automations / memory 时 pushState，页签切换 replaceState，popstate 正确反灌；旧 /computer 安全回落到 /', () => {
     window.history.replaceState({}, '', '/')
     const push = vi.spyOn(window.history, 'pushState')
     const onPopWorkspace = vi.fn()
     const onOpenPluginsSkills = vi.fn()
     const onPopToRoot = vi.fn()
     const makeOpts = (
-      workspace: 'chat' | 'library' | 'plugins' | 'automations',
+      workspace: 'chat' | 'library' | 'plugins' | 'automations' | 'memory',
       pluginsTab: 'plugins' | 'skills' = 'plugins',
     ): UseAppRouteOptions => ({
       enabled: true,
@@ -708,6 +714,10 @@ describe('资料库 /library、插件与技能 /plugins|/skills、自动化 /aut
     expect(window.location.pathname).toBe('/automations')
     expect(push).toHaveBeenCalledTimes(3)
 
+    rerender(makeOpts('memory'))
+    expect(window.location.pathname).toBe('/memory')
+    expect(push).toHaveBeenCalledTimes(4)
+
     act(() => {
       window.history.pushState({}, '', '/library')
       window.dispatchEvent(new PopStateEvent('popstate'))
@@ -726,6 +736,12 @@ describe('资料库 /library、插件与技能 /plugins|/skills、自动化 /aut
       window.dispatchEvent(new PopStateEvent('popstate'))
     })
     expect(onPopWorkspace).toHaveBeenLastCalledWith('automations')
+
+    act(() => {
+      window.history.pushState({}, '', '/memory')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(onPopWorkspace).toHaveBeenLastCalledWith('memory')
 
     // 旧书签 /computer popstate 安全回落到 /
     act(() => {

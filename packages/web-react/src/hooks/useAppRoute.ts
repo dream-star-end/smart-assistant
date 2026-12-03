@@ -46,7 +46,7 @@ export function parseSessionPath(pathname: string): string | null {
   return m ? m[1] : null
 }
 
-/** 工作区视图：对话主区 vs 任务面板全屏主区 vs 项目主页 vs 站点工作区 vs 资料库 vs 插件与技能 vs 自动化。 */
+/** 工作区视图：对话主区 vs 任务面板全屏主区 vs 项目主页 vs 站点工作区 vs 资料库 vs 插件与技能 vs 自动化 vs 记忆。 */
 export type WorkspaceView =
   | 'chat'
   | 'board'
@@ -55,6 +55,7 @@ export type WorkspaceView =
   | 'library'
   | 'plugins'
   | 'automations'
+  | 'memory'
 
 /** `/library` → true。只认精确路径，不吃 `/library/` 或子路径。 */
 export function parseLibraryPath(pathname: string): boolean {
@@ -78,6 +79,11 @@ export function pluginsSkillsPath(tab?: PluginsSkillsRouteTab | null): string {
 /** `/automations` → true。只认精确路径，不吃 `/automations/` 或子路径。 */
 export function parseAutomationsPath(pathname: string): boolean {
   return pathname === '/automations'
+}
+
+/** `/memory` → true。只认精确路径，不吃 `/memory/` 或子路径。 */
+export function parseMemoryPath(pathname: string): boolean {
+  return pathname === '/memory'
 }
 
 /** 站点工作区位置：null = 列表主页 `/sites`；非空 = 站点详情 `/sites/<slug>`。 */
@@ -142,6 +148,7 @@ export function workspaceWantPath(
   if (workspace === 'library') return '/library'
   if (workspace === 'plugins') return pluginsSkillsPath(pluginsTab)
   if (workspace === 'automations') return '/automations'
+  if (workspace === 'memory') return '/memory'
   // project 工作区缺位置（不应发生）时按对话处理，不产出无效的 `/p/`。
   if (workspace === 'project' && project) return projectPath(project)
   return activeId && !isEmptyDraft ? `/s/${activeId}` : '/'
@@ -589,6 +596,8 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
         cbRef.current.onOpenPluginsSkills?.(poppedPluginsTab)
       } else if (parseAutomationsPath(location.pathname)) {
         cbRef.current.onPopWorkspace?.('automations')
+      } else if (parseMemoryPath(location.pathname)) {
+        cbRef.current.onPopWorkspace?.('memory')
       } else if (location.pathname === '/computer' || location.pathname.startsWith('/computer/')) {
         // 已下线的旧书签 `/computer` 安全回落至 `/`，不白屏不报错。
         cbRef.current.onPopWorkspace?.('chat')

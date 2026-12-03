@@ -9,13 +9,12 @@ import type { ResolvedIdentity } from '../lib/resolvedIdentity'
 import { useRef, useEffect, useCallback, useState } from "react";
 import { useInbox } from "./useInbox";
 import { githubErrorText } from "../lib/github";
-import { replaceSearchParams } from "./useAppRoute";
+import { type PluginsSkillsRouteTab, replaceSearchParams } from "./useAppRoute";
 import { api, apiErrorMessage } from "../lib/api";
 import type { PrefsView } from "../lib/modelPreferences";
 import { type Agent, DEFAULT_AGENT, agentFromApiRow } from "../lib/agents";
 import type { AuthSession, LockedPublicModel, PublicConfig, PublicModel, User } from "../lib/types";
 import type { ConfirmChoice, ConfirmOpts } from "../components/ui/ConfirmDialog";
-import type { ManageTab } from "../lib/manageTabs";
 import type { PreferenceEffort } from "../lib/modelPreferences";
 import type { ToastFn } from "../components/ui/Toast";
 
@@ -34,8 +33,7 @@ export type AppDeepLinksInput = {
   routingEnabled: boolean;
   setComposerPrefill: React.Dispatch<React.SetStateAction<{ text: string; nonce: number; } | null>>;
   setLockedModels: React.Dispatch<React.SetStateAction<LockedPublicModel[]>>;
-  setManageOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setManageTab: React.Dispatch<React.SetStateAction<ManageTab>>;
+  openPluginsSkills: (tab?: PluginsSkillsRouteTab) => void;
   setModelPrefs: React.Dispatch<React.SetStateAction<PrefsView>>;
   setModels: React.Dispatch<React.SetStateAction<PublicModel[]>>;
   setModelsLoading: React.Dispatch<React.SetStateAction<boolean>>;
@@ -64,8 +62,7 @@ export function useAppDeepLinks({
   routingEnabled,
   setComposerPrefill,
   setLockedModels,
-  setManageOpen,
-  setManageTab,
+  openPluginsSkills,
   setModelPrefs,
   setModels,
   setModelsLoading,
@@ -118,7 +115,6 @@ export function useAppDeepLinks({
   // GitHub OAuth 回调返回：URL 带 ?github_linked / ?github_error → toast + 清 query（仅一次，
   // 对齐 v3 handleBootGithubParams）。redirect 回 /?github_linked=1，全局 toast 即时反馈。
   const githubReturnHandledRef = useRef(false);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setManageOpen, setManageTab are App useState setter/useRef passed in, stable
   useEffect(() => {
     if (demo || githubReturnHandledRef.current) return;
     githubReturnHandledRef.current = true;
@@ -137,10 +133,9 @@ export function useAppDeepLinks({
     // 应用连接器 BYOA OAuth 回调（照 github_linked 模式）：/?connector_linked=<provider> 或
     // /?connector_error=<code>（错误码经 connectorErrorText 映射中文，不裸露码）。
     if (sp.has("connector_linked")) {
-      // 用户向名词全链路统一为「插件」（市场品类 / 管理中心 Tab / 本 toast 同名）。
+      // 用户向名词全链路统一为「插件」（市场品类 / 插件与技能页 / 本 toast 同名）。
       toast("插件已连接", "success");
-      setManageTab("connectors");
-      setManageOpen(true);
+      openPluginsSkills("plugins");
       sp.delete("connector_linked");
       touched = true;
     }
@@ -153,7 +148,7 @@ export function useAppDeepLinks({
         .catch(() => toast("插件连接失败：操作失败，请重试", "error"));
     }
     if (touched) replaceSearchParams(sp);
-  }, [demo, toast]);
+  }, [demo, toast, openPluginsSkills]);
 
   // 组织邀请接受流:URL 带 ?orgInvite=<token>。已登录 → 确认弹层 → accept → 刷新 /api/me;
   // 未登录 → token 留在 URL(不清),先走 AuthGate 登录/注册,进工作区后本 effect 再触发续接。

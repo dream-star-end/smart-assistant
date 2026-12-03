@@ -264,4 +264,32 @@ describe("flattenSidebarItems 触屏标题行高", () => {
     const projectsHeader = items.find((i) => i.kind === "header" && i.label === "项目");
     expect(projectsHeader?.height).toBe(GROUP_HEADER_HEIGHT);
   });
+
+  it("projectsSectionCollapsed=true 时保留「项目」折叠头与计数，隐藏全部项目行，保留下方未分类会话", () => {
+    const sIn = session({ id: "s-in", projectId: "p-a" });
+    const sOut = session({ id: "s-out" });
+    const items = flattenSidebarItems({
+      ...base,
+      pinned: [],
+      projects: [project({ id: "p-a", name: "甲" }), project({ id: "p-b", name: "乙" })],
+      projectSessions: new Map([["p-a", [sIn]]]),
+      sessions: [sIn, sOut],
+      ungroupedGroups: [["", [sOut]]],
+      localEmpty: false,
+      projectsSectionCollapsed: true,
+    });
+    const projectsHeader = items.find((i) => i.kind === "header" && i.key === "h-projects");
+    expect(projectsHeader).toMatchObject({
+      kind: "header",
+      label: "项目",
+      collapsible: true,
+      collapsed: true,
+      count: 2,
+    });
+    expect(items.some((i) => i.kind === "project" && i.project.id === "p-a")).toBe(false);
+    expect(items.some((i) => i.kind === "project" && i.project.id === "p-b")).toBe(false);
+    expect(items.some((i) => i.kind === "session" && i.session.id === "s-in")).toBe(false);
+    expect(items.some((i) => i.kind === "project" && i.project.id === DEFAULT_PROJECT_ID)).toBe(true);
+    expect(items.some((i) => i.kind === "session" && i.session.id === "s-out")).toBe(true);
+  });
 });

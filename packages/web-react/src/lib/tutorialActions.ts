@@ -29,8 +29,20 @@ function destinationLabel(feature: ProductCapability): string {
       return '打开智能体选择'
     case 'settings':
       return '打开设置'
-    case 'manage':
-      return '打开管理中心'
+    case 'manage': {
+      switch (feature.destination.tab) {
+        case 'memory':
+          return '打开记忆'
+        case 'skills':
+          return '打开技能'
+        case 'cron':
+          return '打开自动化'
+        case 'connectors':
+          return '打开插件'
+        default:
+          return '打开工作台'
+      }
+    }
     case 'market':
       return '打开 AI 市场'
     case 'inbox':

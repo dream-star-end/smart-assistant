@@ -184,6 +184,12 @@ test('传入 onSwitchToManage 时左侧渲染「功能」直达组并可一键�
   fireEvent.click(screen.getByRole('button', { name: '技能' }))
   expect(onClose).toHaveBeenCalledTimes(1)
   expect(onSwitchToManage).toHaveBeenCalledWith('skills')
+
+  fireEvent.click(screen.getByRole('button', { name: '插件' }))
+  expect(onSwitchToManage).toHaveBeenCalledWith('connectors')
+
+  fireEvent.click(screen.getByRole('button', { name: '记忆' }))
+  expect(onSwitchToManage).toHaveBeenCalledWith('memory')
 })
 
 test('桌面竖导航方向键移动焦点到新 tab', () => {
