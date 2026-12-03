@@ -2,7 +2,7 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -49,6 +49,9 @@ const TURN_QUEUE_PREFIX = 'turn-'
 const DIAGNOSTIC_RING_SUBDIR = 'diagnostics'
 const DIAGNOSTIC_FILE_PREFIX = 'diag-'
 export const MAX_LOCAL_DIAGNOSTIC_RING_ENTRIES = 50
+/** 孤儿 .tmp-* 临时文件回收阈值(1h,严格按 OS wall clock 判断,绝不误删正在写入的临时文件)。 */
+const ORPHAN_TMP_TTL_MS = 60 * 60_000
+const ORPHAN_TMP_NAME_RE = /\.tmp-[A-Za-z0-9._-]+$/
 
 export const TOOL_FAILURE_AUDIT_ENV = 'OC_TOOL_FAILURE_AUDIT'
 
@@ -825,14 +828,19 @@ async function writeDiagnosticRingEntry(
   const fname = `${DIAGNOSTIC_FILE_PREFIX}${String(Math.max(0, Math.trunc(nowMs))).padStart(13, '0')}-${randomBytes(6).toString('hex')}.json`
   const target = join(diagDir, fname)
   const tmp = `${target}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
-  const fh = await open(tmp, 'w')
   try {
-    await fh.writeFile(JSON.stringify(record), 'utf8')
-    await fh.sync()
-  } finally {
-    await fh.close()
+    const fh = await open(tmp, 'w')
+    try {
+      await fh.writeFile(JSON.stringify(record), 'utf8')
+      await fh.sync()
+    } finally {
+      await fh.close()
+    }
+    await rename(tmp, target)
+  } catch (err) {
+    await unlink(tmp).catch(() => {})
+    throw err
   }
-  await rename(tmp, target)
   return record
 }
 
@@ -969,14 +977,44 @@ export function makeToolFailureReporter(deps: MakeToolFailureReporterDeps): Tool
 
   async function atomicWriteJson(filepath: string, data: unknown): Promise<void> {
     const tmp = `${filepath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
-    const fh = await open(tmp, 'w')
     try {
-      await fh.writeFile(JSON.stringify(data), 'utf8')
-      await fh.sync()
-    } finally {
-      await fh.close()
+      const fh = await open(tmp, 'w')
+      try {
+        await fh.writeFile(JSON.stringify(data), 'utf8')
+        await fh.sync()
+      } finally {
+        await fh.close()
+      }
+      await rename(tmp, filepath)
+    } catch (err) {
+      await unlink(tmp).catch(() => {})
+      throw err
     }
-    await rename(tmp, filepath)
+  }
+
+  async function cleanStaleOrphanTmps(): Promise<void> {
+    const wallNow = Date.now()
+    for (const targetDir of [dir, turnDir, diagDir]) {
+      let names: string[]
+      try {
+        names = await readdir(targetDir)
+      } catch {
+        continue
+      }
+      for (const name of names) {
+        if (!ORPHAN_TMP_NAME_RE.test(name)) continue
+        const fullPath = join(targetDir, name)
+        try {
+          const st = await lstat(fullPath)
+          if (st.isSymbolicLink() || !st.isFile()) continue
+          if (wallNow - st.mtimeMs >= ORPHAN_TMP_TTL_MS) {
+            await unlink(fullPath).catch(() => {})
+          }
+        } catch {
+          // Best-effort orphan tmp cleanup; never abort drain pass.
+        }
+      }
+    }
   }
 
   async function updateEntryInPlace(filepath: string, data: unknown): Promise<boolean> {
@@ -1194,6 +1232,7 @@ export function makeToolFailureReporter(deps: MakeToolFailureReporterDeps): Tool
     dropped: number
   }> {
     await ensureDir()
+    await cleanStaleOrphanTmps()
     const orphanPayloads = drainOrphanContextEvalPayloads(
       now(),
       CONTEXT_EVAL_ORPHAN_AGE_MS,

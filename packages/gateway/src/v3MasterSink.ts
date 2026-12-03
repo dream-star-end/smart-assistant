@@ -302,7 +302,7 @@ export interface V3MasterSinkPayload extends V3MasterSinkWirePayload {
   agentId: string
 }
 
-export type V3SinkErrorClass = 'transient' | 'session_missing' | 'fatal'
+export type V3SinkErrorClass = 'transient' | 'session_missing' | 'invalid_body' | 'fatal'
 
 /** Base class so callers can `instanceof V3SinkError` to gate fallback. */
 export class V3SinkError extends Error {
@@ -476,6 +476,39 @@ export function* iterateLosslessTurnTapeParts(
   }
 }
 
+/** HTTP 400 error codes returned by master that represent deterministic client
+ *  protocol-body rejection (retrying identical immutable local bytes can never
+ *  succeed). Narrowly scoped so proxy/LB 400s and 404/409/429/5xx are never
+ *  misclassified. */
+const DETERMINISTIC_INVALID_BODY_CODES = new Set([
+  'INVALID_BODY',
+  'BAD_REQUEST',
+  'VALIDATION_ERROR',
+])
+
+function extractMasterErrorCode(bodyText: string): string | null {
+  if (!bodyText) return null
+  try {
+    const parsed = JSON.parse(bodyText) as { error?: { code?: unknown }; code?: unknown }
+    if (!parsed || typeof parsed !== 'object') return null
+    const nested = parsed.error && typeof parsed.error === 'object' ? parsed.error.code : undefined
+    const code = typeof nested === 'string'
+      ? nested
+      : typeof parsed.code === 'string'
+        ? parsed.code
+        : null
+    return code ? code.trim().toUpperCase() : null
+  } catch {
+    return null
+  }
+}
+
+export function isDeterministicInvalidBody400(status: number, bodyText: string): boolean {
+  if (status !== 400) return false
+  const code = extractMasterErrorCode(bodyText)
+  return code !== null && DETERMINISTIC_INVALID_BODY_CODES.has(code)
+}
+
 async function postLosslessTurnTapeEnvelope(
   envelope: LosslessTurnTapePartRequest | LosslessTurnTapeVisibleRequest | LosslessTurnTapeFinalizeRequest,
   deps: AttemptSendDeps,
@@ -552,9 +585,13 @@ async function postLosslessTurnTapeEnvelope(
     // (2026-08-31 settlement conflict 后台风暴实锤;永久失败不重试红线)。
     throw new V3SinkError(`immutable_conflict: ${truncateForLog(bodyText)}`, 'fatal', status)
   }
-  // Auth errors, body errors and server errors are all operationally
+  if (isDeterministicInvalidBody400(status, bodyText)) {
+    throw new V3SinkError(`invalid_body: ${truncateForLog(bodyText)}`, 'invalid_body', status)
+  }
+  // Auth errors, generic body errors and server errors are all operationally
   // repairable. Keep retrying the immutable local tape; 410 is the sole
-  // deletion acknowledgement and 409 the sole quarantine acknowledgement.
+  // deletion acknowledgement, while 409 and deterministic 400 invalid_body
+  // quarantine locally without deleting bytes.
   throw new V3SinkError(`master ${status}: ${truncateForLog(bodyText)}`, 'transient', status)
 }
 
@@ -687,6 +724,11 @@ async function postServerAuthoredJson(body: unknown, deps: AttemptSendDeps): Pro
   if (status === 409) {
     // 与 postLosslessTurnTapeEnvelope 一致:不可变冲突重试恒失败,交 drainer quarantine。
     throw new V3SinkError(`immutable_conflict: ${truncateForLog(bodyText)}`, 'fatal', status)
+  }
+  if (isDeterministicInvalidBody400(status, bodyText)) {
+    // 确定性协议体拒绝(如 permissionCards/permissionPatches schema 校验失败 400 INVALID_BODY):
+    // 交 drainer 原子重命名隔离留证,终止死循环。
+    throw new V3SinkError(`invalid_body: ${truncateForLog(bodyText)}`, 'invalid_body', status)
   }
   throw new V3SinkError(`master ${status}: ${truncateForLog(bodyText)}`, 'transient', status)
 }
@@ -951,11 +993,12 @@ export function makeV3MasterSink(deps: MakeV3MasterSinkDeps): V3MasterSink {
         if (
           err.errorClass === 'transient' ||
           err.errorClass === 'session_missing' ||
+          err.errorClass === 'invalid_body' ||
           err.errorClass === 'fatal'
         ) {
           // Keep the already-staged immutable entry. The drainer retries
-          // operational errors and quarantines non-410 contract conflicts;
-          // neither path deletes user content.
+          // operational errors and quarantines non-410 contract conflicts /
+          // deterministic 400 invalid_body payloads; neither path deletes user content.
           deps.retryQueue.kick()
           const errorClass = err.errorClass === 'session_missing'
             ? 'session_missing'
@@ -964,6 +1007,7 @@ export function makeV3MasterSink(deps: MakeV3MasterSinkDeps): V3MasterSink {
             sessionId: payload.sessionId,
             turnIndex: payload.turnIndex,
             errorClass,
+            sinkErrorClass: err.errorClass,
             httpStatus: err.httpStatus,
           })
           return { ok: false, queued: true, errorClass }

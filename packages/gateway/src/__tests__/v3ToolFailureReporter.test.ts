@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, test } from 'node:test'
@@ -1041,5 +1041,50 @@ describe('v3ToolFailureReporter', () => {
       )
     }
     assert.equal(chunks.reduce((n, c) => n + c.length, 0), 12)
+  })
+
+  test('drainOnce cleans stale >1h orphan .tmp-* files across root, turn-observation, and diagnostics while keeping fresh ones', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'oc-tool-fail-tmp-gc-'))
+    try {
+      const turnDir = join(dir, 'turn-observation')
+      const diagDir = join(dir, 'diagnostics')
+      await mkdir(turnDir, { recursive: true })
+      await mkdir(diagDir, { recursive: true })
+
+      const staleRoot = join(dir, 'rollup-1790738404390-abc.json.tmp-86-bb360cc8')
+      const freshRoot = join(dir, 'rollup-1790738404391-def.json.tmp-86-11223344')
+      const staleTurn = join(turnDir, 'turn-1790738191961-xyz.json.tmp-86-fa04cbf3')
+      const staleDiag = join(diagDir, 'diag-1790738191961-aaa.json.tmp-86-deadbeef')
+      const keepDiag = join(diagDir, 'diag-1790738191962-bbb.json')
+
+      await writeFile(staleRoot, '')
+      await writeFile(freshRoot, '')
+      await writeFile(staleTurn, '')
+      await writeFile(staleDiag, '')
+      await writeFile(keepDiag, '{}')
+
+      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000)
+      await utimes(staleRoot, twoHoursAgo, twoHoursAgo)
+      await utimes(staleTurn, twoHoursAgo, twoHoursAgo)
+      await utimes(staleDiag, twoHoursAgo, twoHoursAgo)
+
+      const reporter = makeToolFailureReporter({
+        config: { masterBaseUrl: 'http://master', containerToken: 'tok' },
+        queueDir: dir,
+        eventBus: { on() {}, off() {} } as any,
+        fetchImpl: async () => new Response('{}', { status: 200 }),
+      })
+      await reporter.drainOnce()
+
+      const rootNames = await readdir(dir)
+      const turnNames = await readdir(turnDir)
+      const diagNames = await readdir(diagDir)
+      assert.ok(!rootNames.includes('rollup-1790738404390-abc.json.tmp-86-bb360cc8'))
+      assert.ok(rootNames.includes('rollup-1790738404391-def.json.tmp-86-11223344'))
+      assert.deepEqual(turnNames, [])
+      assert.deepEqual(diagNames, ['diag-1790738191962-bbb.json'])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

@@ -97,17 +97,19 @@ export function retryBackoffMs(attempts: number): number {
 
 /**
  * 长尾冷退避档位(仅降频,严守 lossless 绝不按年龄删除有效付费数据):
- * 长期无法收敛的条目(如历史 session_missing / 永久 incomplete 503 大文件)若一直停在 5min,
- * 会每 5 分钟全量重写+fsync 几十 MB 并持续打 503。达到长尾阈值后分两档降频:
- *   - Tier 1: attempts >= 30 且距 firstSeenAt >= 24h → 1h
- *   - Tier 2: attempts >= 100 且距 firstSeenAt >= 72h → 6h
+ * 长期无法收敛的条目(如历史 session_missing / 永久 incomplete 503 大文件)若在首日 24h 内
+ * 一直停在 5min,单条 5-16MB 文件首日就会重试 ~288 次、全量重写+重传数 GB。
+ * 达到长尾阈值后分两档降频(按 attempts 或 age 任一触发,同时保留前 5 次快速恢复窗口):
+ *   - Tier 1: attempts >= 20 或 (attempts >= 6 且距 firstSeenAt >= 24h) → 1h
+ *   - Tier 2: attempts >= 48 或 (attempts >= 20 且距 firstSeenAt >= 72h) → 6h
  * 账务/免单待结算(TURN_TAPE_BILLING_PENDING / TURN_WAIVER_PENDING)豁免冷退避,
  * 维持常规 5min 封顶以保障账务收敛速度。
  */
-export const COLD_BACKOFF_TIER1_ATTEMPTS = 30
+export const COLD_BACKOFF_AGE_MIN_ATTEMPTS = 6
+export const COLD_BACKOFF_TIER1_ATTEMPTS = 20
 export const COLD_BACKOFF_TIER1_AGE_MS = 24 * 60 * 60 * 1000
 export const COLD_BACKOFF_TIER1_MS = 60 * 60_000
-export const COLD_BACKOFF_TIER2_ATTEMPTS = 100
+export const COLD_BACKOFF_TIER2_ATTEMPTS = 48
 export const COLD_BACKOFF_TIER2_AGE_MS = 72 * 60 * 60 * 1000
 export const COLD_BACKOFF_TIER2_MS = 6 * 60 * 60_000
 
@@ -121,10 +123,16 @@ export function entryRetryBackoffMs(
     return base
   }
   const ageMs = Math.max(0, refNowMs - entry.firstSeenAt)
-  if (entry.attempts >= COLD_BACKOFF_TIER2_ATTEMPTS && ageMs >= COLD_BACKOFF_TIER2_AGE_MS) {
+  if (
+    entry.attempts >= COLD_BACKOFF_TIER2_ATTEMPTS ||
+    (entry.attempts >= COLD_BACKOFF_TIER1_ATTEMPTS && ageMs >= COLD_BACKOFF_TIER2_AGE_MS)
+  ) {
     return Math.max(base, COLD_BACKOFF_TIER2_MS)
   }
-  if (entry.attempts >= COLD_BACKOFF_TIER1_ATTEMPTS && ageMs >= COLD_BACKOFF_TIER1_AGE_MS) {
+  if (
+    entry.attempts >= COLD_BACKOFF_TIER1_ATTEMPTS ||
+    (entry.attempts >= COLD_BACKOFF_AGE_MIN_ATTEMPTS && ageMs >= COLD_BACKOFF_TIER1_AGE_MS)
+  ) {
     return Math.max(base, COLD_BACKOFF_TIER1_MS)
   }
   return base
@@ -601,6 +609,27 @@ export function makeV3MasterRetryQueue(deps: MakeV3MasterRetryQueueDeps): V3Mast
             turnIndex: entry.payload.turnIndex,
           })
           await quarantine(filepath, 'immutable_conflict')
+          backoffCache.delete(name)
+          await fsyncDir()
+          continue
+        }
+        if (
+          err instanceof V3SinkError &&
+          err.errorClass === 'invalid_body' &&
+          err.httpStatus === 400
+        ) {
+          // 确定性客户端协议体错误(400 INVALID_BODY / BAD_REQUEST / VALIDATION_ERROR):
+          // 本地不可变 payload 重试恒失败。绝不删除数据，原子重命名隔离为
+          // *.quarantine-invalid_body-* 留存排障证据并立即移出热重试循环。
+          stats.fatalDropped++
+          log.warn('v3MasterRetryQueue: deterministic invalid_body (400), quarantining', {
+            name,
+            sessionId: entry.payload.sessionId,
+            turnIndex: entry.payload.turnIndex,
+            httpStatus: err.httpStatus,
+            error: err.message,
+          })
+          await quarantine(filepath, 'invalid_body')
           backoffCache.delete(name)
           await fsyncDir()
           continue

@@ -16,11 +16,12 @@
 
 import { describe, test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 import {
+  COLD_BACKOFF_AGE_MIN_ATTEMPTS,
   COLD_BACKOFF_TIER1_AGE_MS,
   COLD_BACKOFF_TIER1_ATTEMPTS,
   COLD_BACKOFF_TIER1_MS,
@@ -539,6 +540,47 @@ describe("drainOnce — fatal terminal", () => {
     assert.equal(stats.fatalDropped, 1);
     assert.deepEqual(await readdir(dir), []);
   });
+
+  test("deterministic 400 invalid_body quarantines without deleting bytes and exits retry loop", async () => {
+    let calls = 0;
+    const q = makeV3MasterRetryQueue({
+      dir,
+      attemptSend: async () => {
+        calls++;
+        throw new V3SinkError(
+          'invalid_body: {"error":{"code":"INVALID_BODY","message":"body schema rejected"}}',
+          "invalid_body",
+          400,
+        );
+      },
+    });
+    const original = entry(basePayload({
+      text: "",
+      permissionPatches: [
+        { requestId: "ask-user:tb:appr_9172ced3bafa", behavior: "deny", settledReason: "timeout" },
+      ],
+    }));
+    await writeEntryDirect(original);
+
+    const s1 = await q.drainOnce();
+    assert.equal(s1.fatalDropped, 1);
+    assert.equal(s1.retried, 0);
+    assert.equal(s1.pending, 0);
+    assert.equal(calls, 1);
+    assert.deepEqual(await listJsonFiles(), []);
+
+    const allFiles = await readdir(dir);
+    const quarantined = allFiles.find((n) => n.includes(".quarantine-invalid_body-"));
+    assert.ok(quarantined, `expected *.quarantine-invalid_body-* file, got ${JSON.stringify(allFiles)}`);
+    const preserved = JSON.parse(await readFile(join(dir, quarantined!), "utf8")) as V3MasterRetryEntry;
+    assert.equal(preserved.payload.sessionId, original.payload.sessionId);
+    assert.equal(preserved.payload.permissionPatches?.[0]?.requestId, "ask-user:tb:appr_9172ced3bafa");
+
+    // Subsequent drain must NOT re-attempt the quarantined entry
+    const s2 = await q.drainOnce();
+    assert.equal(s2.considered, 0);
+    assert.equal(calls, 1);
+  });
 });
 
 // ─── drainOnce: age retention ────────────────────────────────────────────
@@ -939,23 +981,38 @@ describe("drainOnce — backoff cache, cold backoff & stale tmp cleanup", () => 
 
   test("cold backoff tiers apply to long-lived failures without deleting data, while billing/waiver pending stays fast", async () => {
     const base = 1_795_000_000_000;
-    // Short/mid-term stays capped at RETRY_BACKOFF_MAX_MS (5 min)
+    // Short/mid-term (<20 attempts and <24h) stays capped at RETRY_BACKOFF_MAX_MS (5 min)
     assert.equal(
-      entryRetryBackoffMs({ attempts: COLD_BACKOFF_TIER1_ATTEMPTS, firstSeenAt: base }, base + 60_000),
+      entryRetryBackoffMs({ attempts: COLD_BACKOFF_TIER1_ATTEMPTS - 1, firstSeenAt: base }, base + 60_000),
       RETRY_BACKOFF_MAX_MS,
     );
-    // Tier 1: >=30 attempts & >=24h → 1h
+    // Tier 1 triggers on >=20 attempts even before 24h (prevents ~288x Day-1 large-file rewrite storm)
     assert.equal(
       entryRetryBackoffMs(
         { attempts: COLD_BACKOFF_TIER1_ATTEMPTS, firstSeenAt: base, lastErrorMessage: "master 503: TURN_TAPE_RETRYABLE" },
+        base + 2 * 60 * 60_000,
+      ),
+      COLD_BACKOFF_TIER1_MS,
+    );
+    // Tier 1 also triggers on >=6 attempts & >=24h → 1h
+    assert.equal(
+      entryRetryBackoffMs(
+        { attempts: COLD_BACKOFF_AGE_MIN_ATTEMPTS, firstSeenAt: base, lastErrorMessage: "master 503: TURN_TAPE_RETRYABLE" },
         base + COLD_BACKOFF_TIER1_AGE_MS,
       ),
       COLD_BACKOFF_TIER1_MS,
     );
-    // Tier 2: >=100 attempts & >=72h → 6h
+    // Tier 2 triggers on >=48 attempts or (>=20 attempts & >=72h) → 6h
     assert.equal(
       entryRetryBackoffMs(
-        { attempts: COLD_BACKOFF_TIER2_ATTEMPTS, firstSeenAt: base, lastErrorMessage: "session_not_found" },
+        { attempts: COLD_BACKOFF_TIER2_ATTEMPTS, firstSeenAt: base, lastErrorMessage: "master 503: TURN_TAPE_RETRYABLE" },
+        base + 30 * 60 * 60_000,
+      ),
+      COLD_BACKOFF_TIER2_MS,
+    );
+    assert.equal(
+      entryRetryBackoffMs(
+        { attempts: COLD_BACKOFF_TIER1_ATTEMPTS, firstSeenAt: base, lastErrorMessage: "session_not_found" },
         base + COLD_BACKOFF_TIER2_AGE_MS,
       ),
       COLD_BACKOFF_TIER2_MS,
@@ -976,13 +1033,21 @@ describe("drainOnce — backoff cache, cold backoff & stale tmp cleanup", () => 
       RETRY_BACKOFF_MAX_MS,
     );
 
-    // End-to-end drainOnce with Tier-1 cold entry: skips at +10m, retries & delivers at +61m
-    let clock = base + COLD_BACKOFF_TIER1_AGE_MS + 10_000;
+    // End-to-end drainOnce with a large (>1MB) 503 entry in cold backoff:
+    // stays lossless, skips with zero disk reads and zero disk rewrites during backoff,
+    // and delivers cleanly once backoff elapses.
+    let clock = base + 2 * 60 * 60_000;
     let calls = 0;
+    let readCalls = 0;
     let allowSuccess = false;
+    const largeText = "x".repeat(1_200_000);
     const q = makeV3MasterRetryQueue({
       dir,
       now: () => clock,
+      readEntryFile: async (filepath) => {
+        readCalls++;
+        return readFile(filepath, "utf8");
+      },
       attemptSend: async () => {
         calls++;
         if (!allowSuccess) {
@@ -990,25 +1055,37 @@ describe("drainOnce — backoff cache, cold backoff & stale tmp cleanup", () => 
         }
       },
     });
-    await writeEntryDirect({
-      ...entry(),
+    const fname = await writeEntryDirect({
+      ...entry(basePayload({ text: largeText })),
       firstSeenAt: base,
       attempts: COLD_BACKOFF_TIER1_ATTEMPTS - 1,
     });
     const s1 = await q.drainOnce();
     assert.equal(s1.retried, 1);
     assert.equal(calls, 1);
+    assert.equal(readCalls, 1);
+    const stAfterFail = await stat(join(dir, fname));
 
-    // +10 min (past 5min normal max, still within 1h Tier-1 cold backoff)
+    // +10 min and +30 min (past 5min normal max, still within 1h Tier-1 cold backoff):
+    // zero attemptSend, zero readFile, and zero disk rewrite (ino/mtime/size unchanged)
     clock += 10 * 60_000;
     const s2 = await q.drainOnce();
     assert.equal(s2.pending, 1);
     assert.equal(s2.backoffCacheHits, 1);
-    assert.equal(calls, 1, "Tier-1 cold entry must not retry after 10 min");
+    clock += 20 * 60_000;
+    const s2b = await q.drainOnce();
+    assert.equal(s2b.pending, 1);
+    assert.equal(s2b.backoffCacheHits, 1);
+    assert.equal(calls, 1, "Tier-1 cold entry must not retry within 1h");
+    assert.equal(readCalls, 1, "backoff window must not re-read large file");
+    const stDuringBackoff = await stat(join(dir, fname));
+    assert.equal(stDuringBackoff.ino, stAfterFail.ino);
+    assert.equal(stDuringBackoff.mtimeMs, stAfterFail.mtimeMs);
+    assert.equal(stDuringBackoff.size, stAfterFail.size);
 
-    // +61 min (past 1h Tier-1 cold backoff): still lossless, retries and drains cleanly
+    // +61 min total (past 1h Tier-1 cold backoff): still lossless, retries and drains cleanly
     allowSuccess = true;
-    clock += 51 * 60_000;
+    clock += 31 * 60_000;
     const s3 = await q.drainOnce();
     assert.equal(s3.drained, 1);
     assert.equal(calls, 2);
