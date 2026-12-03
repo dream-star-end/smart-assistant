@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -635,6 +636,45 @@ class RemoteDriverCoreTests(unittest.TestCase):
             finally:
                 os.environ.clear()
                 os.environ.update(old_env)
+
+    def test_04b_resources_settings_ignores_untraversable_dir_but_fails_closed_on_unreadable_file(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="oc-drvtest-perm-") as tmp:
+            locked_dir = Path(tmp) / "etc-openclaude"
+            locked_dir.mkdir(mode=0o700)
+            target = locked_dir / "remote-engine-resources.json"
+
+            # 1) Untraversable parent directory (e.g. 0700 root:root /etc/openclaude on shared hosts)
+            # raises PermissionError on lstat() -> must treat as no override (`{}`).
+            class _LockedPath:
+                def lstat(self) -> Any:
+                    raise PermissionError(13, "Permission denied", str(target))
+
+                def read_text(self) -> str:
+                    raise AssertionError("read_text must not be called when lstat fails")
+
+            with unittest.mock.patch.object(resources, "SETTINGS_PATH", _LockedPath()):
+                self.assertEqual(resources.settings(), {})
+
+            # Also verify real kernel EACCES when running unprivileged.
+            if os.geteuid() != 0:
+                locked_dir.chmod(0o000)
+                try:
+                    with unittest.mock.patch.object(resources, "SETTINGS_PATH", target):
+                        self.assertEqual(resources.settings(), {})
+                finally:
+                    locked_dir.chmod(0o700)
+
+            # 2) Visible root-owned regular file that cannot be read must still fail closed.
+            class _UnreadableFilePath:
+                def lstat(self) -> Any:
+                    return os.stat_result((stat.S_IFREG | 0o600, 1, 1, 1, 0, 0, 2, 0, 0, 0))
+
+                def read_text(self) -> str:
+                    raise PermissionError(13, "Permission denied", str(target))
+
+            with unittest.mock.patch.object(resources, "SETTINGS_PATH", _UnreadableFilePath()):
+                with self.assertRaises(PermissionError):
+                    resources.settings()
 
     def test_05_mcp_socket_wal_disconnect_replay_and_unknown_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="oc-drvtest-sock-") as tmp:

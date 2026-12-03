@@ -153,7 +153,7 @@ def engine_resources():
     import types
     source = pathlib.Path(__file__).resolve().with_name('remote-engine-resources.py')
     data = source.read_bytes()
-    if hashlib.sha256(data).hexdigest() != 'b3d05e9215e1e232fd959dd94580e9bc4371b2a5098d6634a460a3af0ae66a14':
+    if hashlib.sha256(data).hexdigest() != 'b6dcc28f557a42d2fb6dce197e1d4fb7f687ec5fe70b63017719b8735475e057':
         raise RuntimeError('REMOTE_RESOURCE_BUNDLE_MISMATCH')
     module = types.ModuleType('remote_engine_resources'); module.__file__ = str(source)
     exec(compile(data, str(source), 'exec'), module.__dict__)

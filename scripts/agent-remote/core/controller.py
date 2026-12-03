@@ -65,6 +65,8 @@ from core.contract import (  # noqa: E402
 
 # Unified TS/Python single-source contract revision pinned into controller bundle SHA256.
 _CONTRACT_SCHEMA_VERSION = CONTRACT_SCHEMA_VERSION
+# Bump when core/* sibling modules change so nodes install a side-by-side controller bundle dir.
+_CORE_BUNDLE_REV = 2
 
 
 def sha(data: bytes) -> str:
