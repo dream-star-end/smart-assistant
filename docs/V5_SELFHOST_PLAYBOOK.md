@@ -113,7 +113,7 @@
 | **T0** | env / 文案 / 配置 / 文档 | `chore/docs(v5):` | `<15s`（相关单测 + `npm run check:docs-links`） | **不上审**；PR 阻断 CI 绿灯即可合入 |
 | **T1** | 单包 UI / 样式 / 组件 / 局部 Bug | `ui/bug/perf/refactor/fix(v5):` | 迭代 `<20s` / 收口 `<60s`（目标单测 + 增量 `tsc` + `npm run check:ui-gates`；改入口/CSS 跑 `npm run build:web-react`） | **不上审**；CI 跑前端单测 / `typecheck:preview` / `test:browser` / 布局不变量与 L1 静态门，阻断绿灯即可合入 |
 | **T2** | 跨包、`gateway` / 协议 / 存储 / 计费 / 迁移 / 权限 | `bug/perf/refactor/fix(v5):`（**个人版不强制 `Incident:` trailer**） | `<2min`（四象限/迁移三问自查 + 目标单测 + `npm run check:governance:fast`（6 项 `core` 门）+ 涉容器包跑 `node packages/cli/scripts/build-container-gateway.mjs`） | **个人版默认不强制跨家族审**；CI 阻断以 `.github/workflows/v5-selfhost-gates.yml` 为准（SAST、PG 迁移安全/加法兼容、REST 契约、无状态快门及核心单测）；绿灯即可合入 |
-| **保命底线 / 人工拍板** | 破坏性或锁表 DB 迁移、商业版 `feat/v5-aurora-rewrite` 生产变更、资金/计费口径实质变更 | 候选分支 PR | 准备 PR + 完整影响评估与回滚方案 | **必须经人类拍板**（个人版已清空 `.github/CODEOWNERS`，不再用 A 类路径锁死普通工程脚本/配置改动） |
+| **保命底线 / 独立 Agent 自动审计** | 个人版自动执行破坏性 DB 迁移（`migrations/*.sql`）与日成本熔断；商业版 `feat/v5-aurora-rewrite` 永久物理硬锁 | 候选分支 PR | 准备 PR + 完整影响评估与回滚方案 | **个人版改走严格全自动独立审计 Agent 裁决**（`oc-governor auto-audit-approval` / `auto-audit-breaker` 调用只读 `agent-audit-approval`，批准即自动签发凭证/解锁继续发版，驳回或异常按 fail-closed 直接落盘 `rejected` 不堆积人工待审批队列；`db/rollbacks/*.sql`、`db/manual/*.sql`、`db/compensations/*.sql`、`db/deferred/*.sql` 不误报）；**商业分支 `feat/v5-aurora-rewrite` 永久物理硬锁（exit 21，绝不调用模型、绝不放行）** |
 
 - **提交前缀简化（OCV5-955）**：个人版不再强制区分 `fix(v5):` 与 `bug(v5):`，也不再要求 `Incident: INC-YYYYMMDD-SLUG` trailer；`scripts/check-v5-fix-trailers.sh` 已退出默认快门、CI 与 `.githooks/pre-push`（仅在显式 `--legacy-all` 或 `V5_SELFHOST_FULL_PRE_PUSH=1` 时运行）。
 - **多会话并发防踩踏**：并行改码前必须声明触碰面，触碰面有交集时**强制串行**，各自在独立 worktree 开发。
@@ -147,7 +147,7 @@
 自 2026-12-01 起，个人版（`feat/v5-selfhost`）彻底脱掉过度治理重甲（商业版 `feat/v5-aurora-rewrite` 仍在其独立分支保留完整企业级治理），仅守 **3 条物理保命底线**：
 
 1. **底线 1 · 不丢数据**：
-   - `scripts/harness-gate/oc-governor.sh` `check-blast-radius` 机械拦截破坏性 SQL DDL（`DROP TABLE/COLUMN`、`TRUNCATE`、无保护改列类型等，`DESTRUCTIVE_DDL_LOCKED`）。
+   - `scripts/harness-gate/oc-governor.sh` `check-blast-radius` 仅对自动执行迁移目录（`migrations/*.sql`）机械拦截破坏性 SQL DDL（`DROP TABLE/COLUMN`、`TRUNCATE`、无保护改列类型等，`DESTRUCTIVE_DDL_LOCKED`），不再对 `db/rollbacks/*.sql`、`db/manual/*.sql`、`db/compensations/*.sql`、`db/deferred/*.sql` 等手工/回滚脚本误报；命中拦截时默认拉起只读独立审计 Agent（`agent-audit-approval`）全自动裁决（批准自动签发凭证复验放行，驳回或异常严格 fail-closed 落盘 `rejected`，不留人工待审批队列）。
    - `scripts/check-pg-migration-safety.ts`、`scripts/v5-selfhost-migration-precheck.sh` 与 `scripts/v5-selfhost-migration-compat-check.sh` 守住零停机与只做加法迁移。
    - 严禁运行中删除或移动容器本地 `sessions.db`。
 2. **底线 2 · 不打死网关**：
@@ -156,9 +156,9 @@
    - **已移除「7 天 ≥2 次回滚自动切 `debt_first` 或锁死系统」**（`arch/debt-ttl-policy.json` 已设 `autoFreeze: false` / `debtFirstPolicy.enabled: false`）：回滚仅写入 `rollbacks.jsonl` 记账与告警，绝不因回滚锁死后续修复。
 3. **底线 3 · 不破产 / 不漏密 / 不越界**：
    - **不漏密**：`scripts/check-security-sast.ts --enforce` 在本地、CI 与发车列车全链路阻断硬编码密钥与高危注入。
-   - **不破产**：保留 `oc-governor.sh` `check-cost-breaker` 单日算力预算熔断与 `emergency_stop` 人工急停。
-   - **不越界**：`oc-governor.sh` 永久物理拒绝商业分支 `feat/v5-aurora-rewrite`（`COMMERCIAL_BRANCH_HARD_LOCK`）。
-   - **已解除的内耗重甲**：个人版默认移除 `.github/CODEOWNERS` 人工审签、`BILLING_CORE_LOCKED`、`approve-a0`、`blast_voucher` 与 Arch Steward 回执阻断（计费目录变更改为日志提示放行，仅显式设 `OC_GOVERNOR_STRICT_BILLING_LOCK=1` 时恢复拦截）。
+   - **不破产**：保留 `oc-governor.sh` `check-cost-breaker` 单日算力预算熔断与 `emergency_stop` 人工急停；日成本熔断触发时发车护栏支持通过 `oc-governor auto-audit-breaker` 由只读独立审计 Agent 全自动裁决解锁或保持 fail-closed 拦截。
+   - **不越界**：`oc-governor.sh` 与 `agent-audit-approval` 第一行均永久物理拒绝商业分支 `feat/v5-aurora-rewrite`（`COMMERCIAL_BRANCH_HARD_LOCK`，exit 21，绝不建单、绝不调用模型）。
+   - **已解除的内耗重甲**：个人版默认移除 `.github/CODEOWNERS` 人工审签、`BILLING_CORE_LOCKED`、人工等待队列与 Arch Steward 回执阻断（计费目录变更改为日志提示放行，仅显式设 `OC_GOVERNOR_STRICT_BILLING_LOCK=1` 时恢复拦截；保留审批单与审计轨迹全量透明展示）。
 
 ### 6.1 真实生效的三层门禁矩阵（以源码为准）
 

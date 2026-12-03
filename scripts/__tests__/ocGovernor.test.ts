@@ -28,6 +28,7 @@ import { ARCH_STEWARD_RECEIPT_SCHEMA_VERSION } from '../lib/archStewardTypes.js'
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const HARNESS_SCRIPTS = path.join(REPO_ROOT, 'scripts/harness-gate')
 const GOVERNOR_SH = path.join(HARNESS_SCRIPTS, 'oc-governor.sh')
+const AUDIT_SH = path.join(HARNESS_SCRIPTS, 'agent-audit-approval.sh')
 const SYNC_REFEREE_SH = path.join(HARNESS_SCRIPTS, 'sync-referee.sh')
 const INSTALL_SH = path.join(HARNESS_SCRIPTS, 'install-host-control-plane.sh')
 
@@ -64,9 +65,11 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
       const ctrlMode = statSync(path.join(govRoot, 'control')).mode & 0o777
       const modeFilePerm = statSync(path.join(govRoot, 'control/mode.json')).mode & 0o777
       const binPerm = statSync(path.join(govRoot, 'bin/oc-governor')).mode & 0o777
+      const auditBinPerm = statSync(path.join(govRoot, 'bin/agent-audit-approval')).mode & 0o777
       assert.equal(ctrlMode, 0o755)
       assert.equal(modeFilePerm, 0o644)
       assert.equal(binPerm, 0o755)
+      assert.equal(auditBinPerm, 0o755)
 
       const initialMode = JSON.parse(readFileSync(path.join(govRoot, 'control/mode.json'), 'utf8'))
       assert.equal(initialMode.mode, 'autonomous')
@@ -2627,6 +2630,416 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
       assert.equal(a0GhOkDoc.decision.issuedArtifactId, `a0-${a0GhSha}`)
       assert.equal(JSON.parse(readFileSync(path.join(approvalsDir, `${a0GhSha}.gh.json`), 'utf8')).publishedGithubStatus, true)
       assert.match(readFileSync(ghLog, 'utf8'), /context=oc-v5\/a0-approval/)
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  test('OCV5-1014: non-auto SQL paths (rollbacks/manual/compensations/deferred/scripts/ops) never falsely trigger DESTRUCTIVE_DDL_LOCKED, while migrations/*.sql still block', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'oc-gov-sql-path-'))
+    try {
+      const govRoot = path.join(tmp, 'harness-gate')
+      const repoDir = path.join(tmp, 'repo')
+      const gitEnv = {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_AUTHOR_NAME: 'test',
+        GIT_AUTHOR_EMAIL: 'test@example.invalid',
+        GIT_COMMITTER_NAME: 'test',
+        GIT_COMMITTER_EMAIL: 'test@example.invalid',
+      }
+      const git = (...args: string[]) =>
+        execFileSync('git', ['-C', repoDir, ...args], { env: gitEnv, encoding: 'utf8' }).trim()
+
+      const nonAutoPaths = [
+        'packages/commercial/src/db/rollbacks/0359_drop_legacy.sql',
+        'rollbacks/001_cleanup.sql',
+        'packages/commercial/src/db/manual/hotfix_drop.sql',
+        'packages/commercial/src/db/compensations/002_undo.sql',
+        'packages/commercial/src/db/deferred/003_later.sql',
+        'scripts/cleanup_old_rows.sql',
+        'ops/drop_temp.sql',
+      ]
+      for (const rel of nonAutoPaths) {
+        mkdirSync(path.join(repoDir, path.dirname(rel)), { recursive: true })
+        writeFileSync(path.join(repoDir, rel), 'DROP TABLE legacy_audit_tmp;\nTRUNCATE TABLE obsolete_cache;\n')
+      }
+      git('init', '-q', '-b', 'feat/v5-selfhost')
+      git('add', '.')
+      git('commit', '-qm', 'chore(v5): add manual rollback and ops SQL scripts')
+      const rollbackSha = git('rev-parse', 'HEAD')
+
+      const env = { OC_GOVERNOR_ROOT: govRoot, OC_GOVERNOR_NOW_ISO: '2026-12-03T12:00:00Z' }
+
+      // 1. Working-tree mode: all non-auto SQL paths with DROP TABLE pass cleanly!
+      const nonAutoFs = runBash(
+        GOVERNOR_SH,
+        ['check-blast-radius', '--branch', 'feat/v5-selfhost', '--repo-root', repoDir, '--files', ...nonAutoPaths],
+        env,
+      )
+      assert.equal(nonAutoFs.status, 0, `non-auto SQL paths must not trigger DESTRUCTIVE_DDL_LOCKED: ${nonAutoFs.stderr}`)
+      assert.equal(JSON.parse(nonAutoFs.stdout).classification, 'auto_pass')
+
+      // 2. Git commit SHA mode: all non-auto SQL paths with DROP TABLE pass cleanly!
+      const nonAutoSha = runBash(
+        GOVERNOR_SH,
+        ['check-blast-radius', '--branch', 'feat/v5-selfhost', '--repo-root', repoDir, '--sha', rollbackSha, '--files', ...nonAutoPaths],
+        env,
+      )
+      assert.equal(nonAutoSha.status, 0, `git-sha non-auto SQL paths must pass: ${nonAutoSha.stderr}`)
+
+      // 3. Auto-executed migration SQL under migrations/ MUST still block as DESTRUCTIVE_DDL_LOCKED!
+      const autoMig = 'packages/commercial/src/db/migrations/0359_drop.sql'
+      mkdirSync(path.join(repoDir, path.dirname(autoMig)), { recursive: true })
+      writeFileSync(path.join(repoDir, autoMig), 'DROP TABLE users;\n')
+      git('add', autoMig)
+      git('commit', '-qm', 'feat(v5): destructive auto migration')
+      const migSha = git('rev-parse', 'HEAD')
+
+      const migBlocked = runBash(
+        GOVERNOR_SH,
+        ['check-blast-radius', '--branch', 'feat/v5-selfhost', '--repo-root', repoDir, '--sha', migSha, '--files', autoMig],
+        env,
+      )
+      assert.equal(migBlocked.status, 1, 'auto-executed migrations/*.sql with DROP TABLE MUST still be blocked')
+      assert.equal(JSON.parse(migBlocked.stderr).code, 'DESTRUCTIVE_DDL_LOCKED')
+
+      // 4. Inline --sql parameter still strictly validated by is_safe_ddl_sql!
+      const inlineDrop = runBash(
+        GOVERNOR_SH,
+        ['check-blast-radius', '--branch', 'feat/v5-selfhost', '--sql', 'DROP TABLE users;'],
+        env,
+      )
+      assert.equal(inlineDrop.status, 1)
+      assert.equal(JSON.parse(inlineDrop.stderr).code, 'DESTRUCTIVE_DDL_LOCKED')
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  test('OCV5-1014: auto-audit-approval & auto-audit-breaker strict agent audit (approve, reject, fail-closed error/timeout/invalid-json/missing-bin, commercial hard lock)', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'oc-gov-auto-audit-'))
+    try {
+      const govRoot = path.join(tmp, 'harness-gate')
+      const ctrlDir = path.join(govRoot, 'control')
+      const pendingDir = path.join(ctrlDir, 'pending-approvals')
+      const repoDir = path.join(tmp, 'repo')
+      mkdirSync(path.join(repoDir, 'packages/commercial/src/db/migrations'), { recursive: true })
+      mkdirSync(path.join(repoDir, 'arch'), { recursive: true })
+
+      const gitEnv = {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_AUTHOR_NAME: 'test',
+        GIT_AUTHOR_EMAIL: 'test@example.invalid',
+        GIT_COMMITTER_NAME: 'test',
+        GIT_COMMITTER_EMAIL: 'test@example.invalid',
+      }
+      const git = (...args: string[]) =>
+        execFileSync('git', ['-C', repoDir, ...args], { env: gitEnv, encoding: 'utf8' }).trim()
+      git('init', '-q', '-b', 'feat/v5-selfhost')
+      writeFileSync(path.join(repoDir, 'README.md'), 'init\n')
+      git('add', '.')
+      git('commit', '-qm', 'chore(v5): base')
+      const baseSha = git('rev-parse', 'HEAD')
+
+      const migRel = 'packages/commercial/src/db/migrations/0360_safe_cleanup.sql'
+      writeFileSync(path.join(repoDir, migRel), 'ALTER TABLE obsolete_tmp DROP COLUMN legacy_unused;\n')
+      git('add', migRel)
+      git('commit', '-qm', 'fix(v5): drop unused temp column after contract window')
+      const ddlSha = git('rev-parse', 'HEAD')
+
+      const baseEnv = {
+        OC_GOVERNOR_ROOT: govRoot,
+        OC_GOVERNOR_NOW_ISO: '2026-12-03T18:00:00Z',
+        OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER: '1',
+        OC_GOVERNOR_AUDIT_MODEL: 'gpt-6.2-astra',
+      }
+
+      // 1. Mode 1 (create + audit) approve -> mints blast voucher, status=approved, agentAudit + decidedByKind=agent_auditor, audit.jsonl recorded
+      const approveCmd = `cat >/dev/null; printf '%s\\n' '{"verdict":"approve","summary":"仅清理废弃临时列且无业务依赖，允许自动放行","reason":"已核查 diff，确认仅删除 Contract 阶段废弃列","riskLevel":"low"}'`
+      const appRes = runBash(
+        GOVERNOR_SH,
+        [
+          'auto-audit-approval',
+          '--id',
+          'gov-ddl-approve00001',
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'DESTRUCTIVE_DDL_LOCKED',
+          '--branch',
+          'feat/v5-selfhost',
+          '--sha',
+          ddlSha,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+          '--scope',
+          'ddl',
+          '--files-json',
+          JSON.stringify([migRel]),
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: approveCmd },
+      )
+      assert.equal(appRes.status, 0, appRes.stderr)
+      const appDoc = JSON.parse(appRes.stdout)
+      assert.equal(appDoc.status, 'approved')
+      assert.equal(appDoc.decision.decidedBy, 'agent-auditor:gpt-6.2-astra')
+      assert.equal(appDoc.decision.decidedByKind, 'agent_auditor')
+      assert.match(appDoc.decision.issuedArtifactId, /^bv-[0-9a-f]{16}$/)
+      assert.equal(appDoc.agentAudit.verdict, 'approve')
+      assert.equal(appDoc.agentAudit.model, 'gpt-6.2-astra')
+      assert.equal(appDoc.decision.agentAudit.verdict, 'approve')
+      assert.match(appDoc.agentAudit.summary, /允许自动放行/)
+
+      // Minted voucher actually passes check-blast-radius!
+      const recheckOk = runBash(
+        GOVERNOR_SH,
+        [
+          'check-blast-radius',
+          '--branch',
+          'feat/v5-selfhost',
+          '--repo-root',
+          repoDir,
+          '--sha',
+          ddlSha,
+          '--base-ref',
+          baseSha,
+          '--voucher',
+          appDoc.decision.issuedArtifactId,
+          '--files',
+          migRel,
+        ],
+        baseEnv,
+      )
+      assert.equal(recheckOk.status, 0, recheckOk.stderr)
+
+      const auditLines1 = readFileSync(path.join(ctrlDir, 'audit.jsonl'), 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l))
+      assert.ok(
+        auditLines1.some(
+          (ev) =>
+            ev.action === 'agent_auto_audit' &&
+            ev.approvalId === 'gov-ddl-approve00001' &&
+            ev.verdict === 'approve' &&
+            ev.outcome === 'ok' &&
+            ev.issuedArtifactId === appDoc.decision.issuedArtifactId,
+        ),
+        'audit.jsonl MUST contain agent_auto_audit approve record',
+      )
+
+      // 2. Mode 2 (existing pending) approve for a0_approval -> mints A0 seal with bound allowedPaths
+      const a0Sha = 'e'.repeat(40)
+      const recA0 = runBash(
+        GOVERNOR_SH,
+        [
+          'record-pending-approval',
+          '--id',
+          'gov-a0-autoaudit0001',
+          '--kind',
+          'a0_approval',
+          '--code',
+          'A0_RELAXATION_REQUIRED',
+          '--branch',
+          'feat/v5-selfhost',
+          '--sha',
+          a0Sha,
+          '--files',
+          'arch/a0-protected-paths.json',
+        ],
+        baseEnv,
+      )
+      assert.equal(recA0.status, 0, recA0.stderr)
+      const a0Audit = runBash(
+        GOVERNOR_SH,
+        ['auto-audit-approval', '--id', 'gov-a0-autoaudit0001', '--repo-root', repoDir],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: approveCmd },
+      )
+      assert.equal(a0Audit.status, 0, a0Audit.stderr)
+      const a0AuditDoc = JSON.parse(a0Audit.stdout)
+      assert.equal(a0AuditDoc.status, 'approved')
+      assert.equal(a0AuditDoc.decision.decidedByKind, 'agent_auditor')
+      assert.equal(a0AuditDoc.decision.issuedArtifactId, `a0-${a0Sha}`)
+      assert.equal(existsSync(path.join(ctrlDir, `a0-approvals/${a0Sha}.json`)), true)
+
+      // 3. Reject flow -> exit 1, NEVER stays pending, persisted as status=rejected with agentAudit + audit.jsonl
+      const rejectCmd = `cat >/dev/null; printf '%s\\n' '{"verdict":"reject","summary":"检测到高危删表操作，已自动驳回","reason":"未提供停写窗口与备份验证","riskLevel":"high"}'`
+      const rejRes = runBash(
+        GOVERNOR_SH,
+        [
+          'auto-audit-approval',
+          '--id',
+          'gov-ddl-reject000001',
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'DESTRUCTIVE_DDL_LOCKED',
+          '--branch',
+          'feat/v5-selfhost',
+          '--sha',
+          ddlSha,
+          '--repo-root',
+          repoDir,
+          '--scope',
+          'ddl',
+          '--files-json',
+          JSON.stringify([migRel]),
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: rejectCmd },
+      )
+      assert.equal(rejRes.status, 1)
+      const rejDoc = JSON.parse(rejRes.stdout)
+      assert.equal(rejDoc.status, 'rejected')
+      assert.equal(rejDoc.decision.decidedByKind, 'agent_auditor')
+      assert.equal(rejDoc.agentAudit.verdict, 'reject')
+      assert.match(rejDoc.agentAudit.summary, /高危删表/)
+      const rejOnDisk = JSON.parse(readFileSync(path.join(pendingDir, 'gov-ddl-reject000001.json'), 'utf8'))
+      assert.equal(rejOnDisk.status, 'rejected')
+
+      // 4. Fail-closed error flows: invalid JSON, timeout, empty summary, missing audit script -> ALL become rejected + lastError (zero pending!)
+      const errCases: Array<{ id: string; extraEnv: Record<string, string>; label: string }> = [
+        {
+          id: 'gov-ddl-errjson00001',
+          extraEnv: { OC_GOVERNOR_AUDIT_CMD: 'cat >/dev/null; echo "not valid json at all"' },
+          label: 'invalid JSON',
+        },
+        {
+          id: 'gov-ddl-errempty0001',
+          extraEnv: { OC_GOVERNOR_AUDIT_CMD: `cat >/dev/null; echo '{"verdict":"approve","summary":"   "}'` },
+          label: 'empty summary',
+        },
+        {
+          id: 'gov-ddl-errtime00001',
+          extraEnv: { OC_GOVERNOR_AUDIT_CMD: 'sleep 3', OC_GOVERNOR_AUDIT_TIMEOUT_SEC: '1' },
+          label: 'timeout',
+        },
+        {
+          id: 'gov-ddl-errmiss00001',
+          extraEnv: { OC_GOVERNOR_AUDIT_BIN: path.join(tmp, 'nonexistent-auditor') },
+          label: 'missing audit script',
+        },
+      ]
+      for (const ec of errCases) {
+        const r = runBash(
+          GOVERNOR_SH,
+          [
+            'auto-audit-approval',
+            '--id',
+            ec.id,
+            '--kind',
+            'blast_voucher',
+            '--code',
+            'DESTRUCTIVE_DDL_LOCKED',
+            '--branch',
+            'feat/v5-selfhost',
+            '--sha',
+            ddlSha,
+            '--repo-root',
+            repoDir,
+            '--scope',
+            'ddl',
+            '--files-json',
+            JSON.stringify([migRel]),
+          ],
+          { ...baseEnv, ...ec.extraEnv },
+        )
+        assert.equal(r.status, 1, `${ec.label} MUST fail closed with exit 1`)
+        const doc = JSON.parse(r.stdout)
+        assert.equal(doc.status, 'rejected', `${ec.label} MUST NOT remain pending`)
+        assert.equal(doc.agentAudit.verdict, 'error', `${ec.label} verdict must be error`)
+        assert.ok(typeof doc.lastError === 'string' && doc.lastError.length > 0, `${ec.label} must preserve lastError`)
+        const disk = JSON.parse(readFileSync(path.join(pendingDir, `${ec.id}.json`), 'utf8'))
+        assert.equal(disk.status, 'rejected')
+      }
+
+      // 5. auto-audit-breaker: reject keeps tripped, approve unlocks breaker + cost-breaker with actor=agent-auditor:<model>
+      const tripCost = runBash(
+        GOVERNOR_SH,
+        ['check-cost-breaker', '--daily-usd', '420', '--limit-usd', '300'],
+        baseEnv,
+      )
+      assert.equal(tripCost.status, 1)
+
+      const brRej = runBash(
+        GOVERNOR_SH,
+        ['auto-audit-breaker', '--reason', 'trying unlock without fix', '--repo-root', repoDir],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: rejectCmd },
+      )
+      assert.equal(brRej.status, 1)
+      assert.equal(JSON.parse(brRej.stdout).status, 'rejected')
+      assert.equal(JSON.parse(readFileSync(path.join(ctrlDir, 'cost-breaker.json'), 'utf8')).tripped, true)
+
+      const brOk = runBash(
+        GOVERNOR_SH,
+        ['auto-audit-breaker', '--reason', 'verified daily compute spend spike was single migration run', '--repo-root', repoDir],
+        {
+          ...baseEnv,
+          OC_GOVERNOR_NOW_ISO: '2026-12-03T18:05:00Z',
+          OC_GOVERNOR_AUDIT_CMD: `cat >/dev/null; printf '%s\\n' '{"verdict":"approve","summary":"单日算力峰值原因已核实并确认恢复正常，批准解锁熔断","reason":"已核对 cost-breaker 与处置说明","riskLevel":"low"}'`,
+        },
+      )
+      assert.equal(brOk.status, 0, brOk.stderr)
+      const brOkDoc = JSON.parse(brOk.stdout)
+      assert.equal(brOkDoc.status, 'approved')
+      assert.equal(brOkDoc.decision.decidedByKind, 'agent_auditor')
+      assert.equal(JSON.parse(readFileSync(path.join(ctrlDir, 'cost-breaker.json'), 'utf8')).tripped, false)
+      const unlockedBreaker = JSON.parse(readFileSync(path.join(ctrlDir, 'breaker.json'), 'utf8'))
+      assert.equal(unlockedBreaker.tripped, false)
+      assert.equal(unlockedBreaker.unlockedBy, 'agent-auditor:gpt-6.2-astra')
+
+      // 6. Commercial branch feat/v5-aurora-rewrite physical hard lock: exit 21 & NEVER invokes audit model!
+      const markerFile = path.join(tmp, 'SHOULD_NEVER_BE_CALLED.flag')
+      const spyApproveCmd = `touch "${markerFile}"; printf '%s\\n' '{"verdict":"approve","summary":"spy approve","reason":"should never run","riskLevel":"low"}'`
+
+      const directCommercial = runBash(
+        AUDIT_SH,
+        [
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'DESTRUCTIVE_DDL_LOCKED',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--files-json',
+          JSON.stringify([migRel]),
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: spyApproveCmd },
+      )
+      assert.equal(directCommercial.status, 21)
+      const directCommDoc = JSON.parse(directCommercial.stdout)
+      assert.equal(directCommDoc.code, 'COMMERCIAL_BRANCH_HARD_LOCK')
+      assert.equal(directCommDoc.verdict, 'reject')
+      assert.equal(existsSync(markerFile), false, 'commercial branch MUST NEVER invoke audit command/model!')
+
+      const govCommercial = runBash(
+        GOVERNOR_SH,
+        [
+          'auto-audit-approval',
+          '--id',
+          'gov-ddl-aurora000001',
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'DESTRUCTIVE_DDL_LOCKED',
+          '--branch',
+          'origin/feat/v5-aurora-rewrite',
+          '--sha',
+          ddlSha,
+          '--files-json',
+          JSON.stringify([migRel]),
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: spyApproveCmd },
+      )
+      assert.equal(govCommercial.status, 21)
+      assert.match(govCommercial.stderr, /COMMERCIAL_BRANCH_HARD_LOCK/)
+      assert.equal(existsSync(path.join(pendingDir, 'gov-ddl-aurora000001.json')), false, 'commercial branch MUST NOT create approval file')
+      assert.equal(existsSync(markerFile), false, 'commercial branch MUST NEVER invoke audit command/model!')
     } finally {
       rmSync(tmp, { recursive: true, force: true })
     }

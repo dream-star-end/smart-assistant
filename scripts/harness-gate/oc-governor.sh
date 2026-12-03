@@ -990,6 +990,36 @@ def norm_rel(p: str) -> str:
     s = p.replace("\\", "/")
     while s.startswith("./"): s = s[2:]
     return s
+AUTO_MIGRATION_DIR_RE = re.compile(r"(?:^|/)migrations/", re.IGNORECASE)
+NON_AUTO_SQL_DIR_RE = re.compile(r"(?:^|/)(?:rollbacks|manual|compensations|deferred|__tests__)/", re.IGNORECASE)
+SQL_TEST_FILE_RE = re.compile(r"(?:\.test|\.spec)\.", re.IGNORECASE)
+def is_auto_executed_sql_migration(nf: str) -> bool:
+    s = norm_rel(nf)
+    if not s: return False
+    if NON_AUTO_SQL_DIR_RE.search(s) or SQL_TEST_FILE_RE.search(s): return False
+    return bool(AUTO_MIGRATION_DIR_RE.search(s)) and s.lower().endswith(".sql")
+def parse_agent_audit(raw: str):
+    if not raw or not raw.strip(): return None
+    try: d = json.loads(raw)
+    except Exception: sys.stderr.write("INVALID_AGENT_AUDIT_JSON: malformed JSON\n"); sys.exit(2)
+    if not isinstance(d, dict): sys.stderr.write("INVALID_AGENT_AUDIT_JSON: expected object\n"); sys.exit(2)
+    verdict = d.get("verdict")
+    model = d.get("model")
+    summary = d.get("summary")
+    checked_at = d.get("checkedAt")
+    if verdict not in ("approve", "reject", "error") or not isinstance(model, str) or not model.strip() or not isinstance(summary, str) or not summary.strip() or not isinstance(checked_at, str) or not checked_at.strip():
+        sys.stderr.write("INVALID_AGENT_AUDIT_JSON: missing required fields\n"); sys.exit(2)
+    out = {"verdict": verdict, "model": model.strip(), "summary": " ".join(summary.replace("\r", " ").replace("\n", " ").split()).strip()[:400], "checkedAt": checked_at.strip()}
+    if isinstance(d.get("reason"), str) and d["reason"].strip():
+        out["reason"] = " ".join(d["reason"].replace("\r", " ").replace("\n", " ").split()).strip()[:800]
+    if d.get("riskLevel") in ("low", "medium", "high"):
+        out["riskLevel"] = d["riskLevel"]
+    if isinstance(d.get("error"), str) and d["error"].strip():
+        out["error"] = " ".join(d["error"].replace("\r", " ").replace("\n", " ").split()).strip()[:600]
+    dur = d.get("durationMs")
+    if isinstance(dur, (int, float)) and not isinstance(dur, bool) and dur >= 0:
+        out["durationMs"] = int(dur)
+    return out
 def norm_branch_name(b: str) -> str: return re.sub(r"^(?:refs/heads/|origin/)", "", str(b or "").strip())
 def is_commercial_branch(nb: str) -> bool: return nb == "feat/v5-aurora-rewrite" or "v5-aurora-rewrite" in nb
 def canonical_sort(val):
@@ -1223,7 +1253,7 @@ if op == "blast_p1":
     for f in files:
         nf = norm_rel(f)
         _classify_billing(f, nf, core_b, noncore_b)
-        if nf.endswith(".sql") or "/migrations/" in nf:
+        if is_auto_executed_sql_migration(nf):
             if valid_sha:
                 if not git_ok: ddl_hits.append(f); sql_reason = f"无法通过 git 读取目标提交 SQL 文件 {f}（fail-closed）"
                 elif nf in deleted_paths and (run_git(repo_root, ["cat-file", "-e", f"{sha_arg}:{nf}"]) or type("R", (), {"returncode": 1})()).returncode != 0: pass
@@ -1329,7 +1359,7 @@ elif op == "record":
     for f in files:
         nf = norm_rel(f)
         _classify_billing(f, nf, core_b, noncore_b)
-        if nf.endswith(".sql") or "/migrations/" in nf:
+        if is_auto_executed_sql_migration(nf):
             sql_text = None
             if sha:
                 gshow = run_git(repo_root, ["show", f"{sha}:{nf}"])
@@ -1458,8 +1488,28 @@ elif op == "reconcile":
         _, doc = reconcile_approving_doc(fpath, doc, vouchers_dir, approvals_dir, breaker_file, cost_breaker_file)
     print(json.dumps(doc, ensure_ascii=False, indent=2))
 
+elif op == "inspect_pending":
+    pending_dir, vouchers_dir, approvals_dir, breaker_file, cost_breaker_file, approval_id, exp_ver_s, exp_sha, now_iso = args
+    fpath, doc = load_verified(pending_dir, approval_id)
+    norm_branch = norm_branch_name(doc.get("branch"))
+    if is_commercial_branch(norm_branch): sys.stderr.write("COMMERCIAL_BRANCH_HARD_LOCK: commercial branch cannot be auto-audited\n"); sys.exit(21)
+    if str(doc.get("classification") or "") == "absolute_reject": sys.stderr.write("ABSOLUTE_REJECT_FORBIDDEN\n"); sys.exit(21)
+    if str(doc.get("status") or "") == "approving":
+        rec_st, rec_doc = reconcile_approving_doc(fpath, doc, vouchers_dir, approvals_dir, breaker_file, cost_breaker_file)
+        if rec_st == "reconcile_required": sys.stderr.write(f"RECONCILE_REQUIRED: {rec_doc.get('lastError')}\n"); sys.exit(20)
+        doc = rec_doc
+    cur_ver = int(doc.get("version") or 1)
+    if exp_ver_s and cur_ver != int(exp_ver_s): sys.stderr.write(f"CONFLICT_VERSION_MISMATCH: expected={exp_ver_s} actual={cur_ver}\n"); sys.exit(17)
+    if exp_sha and not hmac.compare_digest(str(doc.get("sha256") or ""), exp_sha): sys.stderr.write("CONFLICT_SHA256_MISMATCH\n"); sys.exit(17)
+    cur_status = str(doc.get("status") or "")
+    if cur_status != "pending": sys.stderr.write(f"ALREADY_RESOLVED: approval {approval_id} is already in state '{cur_status}'\n"); sys.exit(15)
+    now_dt = dt.datetime.fromisoformat(now_iso.replace("Z", "+00:00"))
+    if now_dt >= dt.datetime.fromisoformat(str(doc.get("expiresAt") or "").replace("Z", "+00:00")):
+        sys.stderr.write(f"APPROVAL_EXPIRED: approval {approval_id} expired at {doc.get('expiresAt')}\n"); sys.exit(16)
+    print(json.dumps(doc, ensure_ascii=False))
+
 elif op == "decide_prep":
-    pending_dir, vouchers_dir, approvals_dir, breaker_file, cost_breaker_file, approval_id, decision, actor, note, exp_ver_s, exp_sha, allow_whole_s, pub_gh_s, now_iso = args
+    pending_dir, vouchers_dir, approvals_dir, breaker_file, cost_breaker_file, approval_id, decision, actor, note, exp_ver_s, exp_sha, allow_whole_s, pub_gh_s, now_iso, agent_audit_raw = args
     fpath, doc = load_verified(pending_dir, approval_id)
     norm_branch = norm_branch_name(doc.get("branch"))
     if is_commercial_branch(norm_branch): sys.stderr.write("COMMERCIAL_BRANCH_HARD_LOCK: commercial branch cannot be approved\n"); sys.exit(21)
@@ -1485,11 +1535,24 @@ elif op == "decide_prep":
     if now_dt >= dt.datetime.fromisoformat(str(doc.get("expiresAt") or "").replace("Z", "+00:00")):
         sys.stderr.write(f"APPROVAL_EXPIRED: approval {approval_id} expired at {doc.get('expiresAt')}\n"); sys.exit(16)
 
+    agent_audit = parse_agent_audit(agent_audit_raw)
+    actor_clean = actor.strip()
+    decided_by_kind = "agent_auditor" if actor_clean.startswith("agent-auditor:") else "human_admin"
     clean_note = " ".join(note.replace("\r", " ").replace("\n", " ").split()).strip()
-    dec_obj = {"action": decision, "decidedBy": actor.strip(), "decidedAt": now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")}
+    dec_obj = {"action": decision, "decidedBy": actor_clean, "decidedByKind": decided_by_kind, "decidedAt": now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")}
     if clean_note: dec_obj["note"] = clean_note
+    if agent_audit is not None: dec_obj["agentAudit"] = agent_audit
     if decision == "reject":
-        upd = {**doc}; upd.pop("lastError", None); upd.pop("pendingArtifactId", None); upd["status"] = "rejected"; upd["version"] = cur_ver + 1; upd["decision"] = dec_obj; upd["sha256"] = compute_sig(upd)
+        upd = {**doc}; upd.pop("pendingArtifactId", None)
+        if agent_audit is not None:
+            upd["agentAudit"] = agent_audit
+            if agent_audit.get("verdict") == "error":
+                upd["lastError"] = str(agent_audit.get("error") or agent_audit.get("reason") or clean_note or "agent audit error").strip()[:300]
+            else:
+                upd.pop("lastError", None)
+        else:
+            upd.pop("lastError", None)
+        upd["status"] = "rejected"; upd["version"] = cur_ver + 1; upd["decision"] = dec_obj; upd["sha256"] = compute_sig(upd)
         write_exclusive_atomic(fpath, json.dumps(upd, ensure_ascii=False, indent=2) + "\n")
         print(json.dumps({"done": True, "doc": upd}, ensure_ascii=False)); sys.exit(0)
 
@@ -1512,6 +1575,7 @@ elif op == "decide_prep":
     else: sys.stderr.write(f"INVALID_KIND: {kind}\n"); sys.exit(11)
 
     app = {**doc}; app.pop("lastError", None); app["status"] = "approving"; app["version"] = cur_ver; app["pendingArtifactId"] = pending_aid; app["decision"] = dec_obj
+    if agent_audit is not None: app["agentAudit"] = agent_audit
     if kind == "a0_approval" and pub_gh_s == "1": app["publishGithubStatus"] = True
     app["sha256"] = compute_sig(app)
     write_exclusive_atomic(fpath, json.dumps(app, ensure_ascii=False, indent=2) + "\n")
@@ -1548,7 +1612,7 @@ elif op == "decide_commit":
         dec = dict(upd.get("decision") or {}); dec["issuedArtifactId"] = detected; upd["decision"] = dec; upd["sha256"] = compute_sig(upd)
         write_exclusive_atomic(fpath, json.dumps(upd, ensure_ascii=False, indent=2) + "\n")
         sys.stderr.write(f"RECONCILE_REQUIRED: artifact {detected} already created ({err_summary})\n"); sys.exit(20)
-    upd["status"] = "pending"; upd.pop("decision", None); upd["sha256"] = compute_sig(upd)
+    upd["status"] = "pending"; upd.pop("decision", None); upd.pop("agentAudit", None); upd["sha256"] = compute_sig(upd)
     write_exclusive_atomic(fpath, json.dumps(upd, ensure_ascii=False, indent=2) + "\n")
     sys.stderr.write(f"ARTIFACT_MINT_FAILED: rolled back to pending ({err_summary})\n"); sys.exit(1)
 
@@ -1679,12 +1743,13 @@ cmd_reconcile_pending_approval() {
 }
 
 cmd_decide_pending_approval() {
-  local id="" decision="" actor_arg="" note="" expected_version="" expected_sha256="" allow_whole_commit=0 publish_gh=0 gh_repo=""
+  local id="" decision="" actor_arg="" note="" expected_version="" expected_sha256="" allow_whole_commit=0 publish_gh=0 gh_repo="" agent_audit_json=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --id) id="${2:-}"; shift 2 ;; --decision) decision="${2:-}"; shift 2 ;; --actor) actor_arg="${2:-}"; shift 2 ;; --expected-version) expected_version="${2:-}"; shift 2 ;;
       --expected-sha256) expected_sha256="${2:-}"; shift 2 ;; --note) note="${2:-}"; shift 2 ;; --allow-whole-commit) allow_whole_commit=1; shift ;;
-      --publish-github-status) publish_gh=1; shift ;; --github-repo) gh_repo="${2:-}"; shift 2 ;; *) die_usage "unknown decide-pending-approval argument: $1" ;;
+      --publish-github-status) publish_gh=1; shift ;; --github-repo) gh_repo="${2:-}"; shift 2 ;; --agent-audit-json) agent_audit_json="${2:-}"; shift 2 ;;
+      *) die_usage "unknown decide-pending-approval argument: $1" ;;
     esac
   done
   [[ "$id" =~ ^gov-[a-z0-9_-]{4,80}$ ]] || die_usage "--id must match ^gov-[a-z0-9_-]{4,80}$"
@@ -1700,7 +1765,7 @@ cmd_decide_pending_approval() {
   out_json="$(
     exec 9>"$lock_file"
     flock -w 15 -x 9 || { echo "LOCK_TIMEOUT: could not acquire lock for $id" >&2; exit 19; }
-    prep_out="$(_pending_approval_py decide_prep "$PENDING_APPROVALS_DIR" "$VOUCHERS_DIR" "$APPROVALS_DIR" "$BREAKER_FILE" "$COST_BREAKER_FILE" "$id" "$decision" "$actor_arg" "$note" "$expected_version" "$expected_sha256" "$allow_whole_commit" "$publish_gh" "$ts")"
+    prep_out="$(_pending_approval_py decide_prep "$PENDING_APPROVALS_DIR" "$VOUCHERS_DIR" "$APPROVALS_DIR" "$BREAKER_FILE" "$COST_BREAKER_FILE" "$id" "$decision" "$actor_arg" "$note" "$expected_version" "$expected_sha256" "$allow_whole_commit" "$publish_gh" "$ts" "$agent_audit_json")"
     prep_rc=$?; [[ "$prep_rc" -eq 0 ]] || exit "$prep_rc"
     mapfile -d '' -t _dp < <(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); vals=["1" if d.get("done") else "0", json.dumps(d.get("doc"),ensure_ascii=False,indent=2) if d.get("done") else "", str(d.get("kind","")), str(d.get("scope","")), str(d.get("branch","")), str(d.get("sha","")), str(d.get("curVersion","")), str(d.get("cleanNote","")), str(d.get("pendingArtifactId","")), json.dumps(d.get("files",[]),ensure_ascii=False)]; sys.stdout.buffer.write(b"".join(v.encode("utf-8")+b"\x00" for v in vals))' "$prep_out")
     if [[ "${_dp[0]}" == "1" ]]; then printf '%s\n' "${_dp[1]}"; exit 0; fi
@@ -1721,7 +1786,7 @@ cmd_decide_pending_approval() {
       if [[ "$publish_gh" == "1" ]]; then a_args+=(--publish-github-status); [[ -n "$gh_repo" ]] && a_args+=(--github-repo "$gh_repo"); fi
       mint_out="$(cmd_approve_a0 "${a_args[@]}" 2>&1)"; mint_rc=$?; [[ "$mint_rc" -eq 0 ]] && issued_id="$pending_aid"
     elif [[ "$kind" == "breaker_unlock" ]]; then
-      mint_out="$(cmd_unlock_breaker --reason "$clean_note" 2>&1)"; mint_rc=$?; [[ "$mint_rc" -eq 0 ]] && issued_id="$pending_aid"
+      mint_out="$(cmd_unlock_breaker --reason "$clean_note" --actor "$actor_arg" 2>&1)"; mint_rc=$?; [[ "$mint_rc" -eq 0 ]] && issued_id="$pending_aid"
     fi
     _pending_approval_py decide_commit "$PENDING_APPROVALS_DIR" "$VOUCHERS_DIR" "$APPROVALS_DIR" "$BREAKER_FILE" "$id" "$kind" "$sha" "$cur_ver" "$mint_rc" "$issued_id" "$pending_aid" "$default_resume" "$publish_gh" "$mint_out" "${OC_GOVERNOR_TEST_FAIL_AFTER_MINT:-0}"
   )"
@@ -1734,6 +1799,445 @@ cmd_decide_pending_approval() {
   out_art="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print((d.get("decision") or {}).get("issuedArtifactId") or "")' "$out_json" 2>/dev/null || true)"
   append_audit_safe "$(python3 -c 'import json,sys; t,a,i,d,v=sys.argv[1:]; ev={"ts":t,"action":"decide_pending_approval","actor":a,"approvalId":i,"decision":d,"outcome":"ok"}; (ev.update({"issuedArtifactId":v}) if v else None); print(json.dumps(ev, ensure_ascii=False, separators=(",",":")))' "$ts" "$actor_arg" "$id" "$decision" "$out_art")"
   printf '%s\n' "$out_json"
+}
+
+_resolve_audit_script_path() {
+  if [[ -n "${OC_GOVERNOR_AUDIT_BIN:-}" ]]; then
+    if [[ -f "$OC_GOVERNOR_AUDIT_BIN" && ! -d "$OC_GOVERNOR_AUDIT_BIN" ]]; then
+      printf '%s\n' "$OC_GOVERNOR_AUDIT_BIN"
+      return 0
+    fi
+    return 1
+  fi
+  if [[ -x "$GOV_ROOT/bin/agent-audit-approval" && ! -d "$GOV_ROOT/bin/agent-audit-approval" ]]; then
+    printf '%s\n' "$GOV_ROOT/bin/agent-audit-approval"
+    return 0
+  fi
+  if [[ -f "$SCRIPT_DIR/agent-audit-approval.sh" ]]; then
+    printf '%s\n' "$SCRIPT_DIR/agent-audit-approval.sh"
+    return 0
+  fi
+  return 1
+}
+
+cmd_auto_audit_approval() {
+  local id="" kind="" code="" branch="" sha="" base_ref="" repo_root="." scope="" train_id="" ticket_id=""
+  local total_files="" files_json="" files_nul=0 title="" summary="" risk_category="" classification="human_review_required"
+  local ttl_hours="24" allow_whole_commit=0 publish_gh=0 gh_repo="" reason="" model="" timeout_sec=""
+  local expected_version="" expected_sha256=""
+  local -a raw_files=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --id) id="${2:-}"; shift 2 ;;
+      --kind) kind="${2:-}"; shift 2 ;;
+      --code) code="${2:-}"; shift 2 ;;
+      --branch) branch="${2:-}"; shift 2 ;;
+      --sha) sha="${2:-}"; shift 2 ;;
+      --base-ref) base_ref="${2:-}"; shift 2 ;;
+      --repo-root) repo_root="${2:-}"; shift 2 ;;
+      --scope) scope="${2:-}"; shift 2 ;;
+      --train) train_id="${2:-}"; shift 2 ;;
+      --ticket) ticket_id="${2:-}"; shift 2 ;;
+      --total-files) total_files="${2:-}"; shift 2 ;;
+      --files-json) files_json="${2:-}"; shift 2 ;;
+      --files-nul) files_nul=1; shift ;;
+      --title) title="${2:-}"; shift 2 ;;
+      --summary) summary="${2:-}"; shift 2 ;;
+      --risk-category) risk_category="${2:-}"; shift 2 ;;
+      --classification) classification="${2:-}"; shift 2 ;;
+      --ttl-hours) ttl_hours="${2:-}"; shift 2 ;;
+      --allow-whole-commit) allow_whole_commit=1; shift ;;
+      --publish-github-status) publish_gh=1; shift ;;
+      --github-repo) gh_repo="${2:-}"; shift 2 ;;
+      --reason) reason="${2:-}"; shift 2 ;;
+      --model) model="${2:-}"; shift 2 ;;
+      --timeout) timeout_sec="${2:-}"; shift 2 ;;
+      --expected-version) expected_version="${2:-}"; shift 2 ;;
+      --expected-sha256) expected_sha256="${2:-}"; shift 2 ;;
+      --files) shift; while [[ $# -gt 0 && "$1" != --* ]]; do raw_files+=("$1"); shift; done ;;
+      *) die_usage "unknown auto-audit-approval argument: $1" ;;
+    esac
+  done
+
+  [[ "$id" =~ ^gov-[a-z0-9_-]{4,80}$ ]] || die_usage "--id must match ^gov-[a-z0-9_-]{4,80}$ (got: ${id:-<empty>})"
+  if [[ "$classification" == "absolute_reject" ]]; then
+    echo "✗ [oc-governor] ABSOLUTE_REJECT_FORBIDDEN: classification=absolute_reject 禁止自动审计或建单" >&2
+    exit 21
+  fi
+  if [[ -n "${branch// /}" ]]; then
+    local norm_br="${branch#refs/heads/}"; norm_br="${norm_br#origin/}"
+    if [[ "$norm_br" == "feat/v5-aurora-rewrite" || "$norm_br" == *v5-aurora-rewrite* ]]; then
+      echo "✗ [oc-governor] COMMERCIAL_BRANCH_HARD_LOCK: 商业分支 feat/v5-aurora-rewrite 永久物理硬锁，禁止自动审计或建单" >&2
+      exit 21
+    fi
+  fi
+
+  # Mode 1: Create approval record first if --kind/--code/--branch provided
+  if [[ -n "$kind" || -n "$code" || -n "$branch" ]]; then
+    [[ -n "$kind" && -n "$code" && -n "$branch" ]] || die_usage "auto-audit-approval create mode requires --kind, --code, and --branch together"
+    local -a rec_args=(
+      --id "$id" --kind "$kind" --code "$code" --branch "$branch"
+      --classification "$classification" --ttl-hours "$ttl_hours" --repo-root "$repo_root"
+    )
+    [[ -n "$sha" ]] && rec_args+=(--sha "$sha")
+    [[ -n "$base_ref" ]] && rec_args+=(--base-ref "$base_ref")
+    [[ -n "$scope" ]] && rec_args+=(--scope "$scope")
+    [[ -n "$train_id" ]] && rec_args+=(--train "$train_id")
+    [[ -n "$ticket_id" ]] && rec_args+=(--ticket "$ticket_id")
+    [[ -n "$total_files" ]] && rec_args+=(--total-files "$total_files")
+    [[ -n "$title" ]] && rec_args+=(--title "$title")
+    [[ -n "$summary" ]] && rec_args+=(--summary "$summary")
+    [[ -n "$risk_category" ]] && rec_args+=(--risk-category "$risk_category")
+    [[ "$allow_whole_commit" == "1" ]] && rec_args+=(--allow-whole-commit)
+    if [[ -n "$files_json" ]]; then
+      rec_args+=(--files-json "$files_json")
+    elif [[ "$files_nul" == "1" ]]; then
+      rec_args+=(--files-nul)
+    elif (( ${#raw_files[@]} > 0 )); then
+      rec_args+=(--files "${raw_files[@]}")
+    fi
+    local rec_err="" rec_rc=0
+    set +e
+    if [[ "$files_nul" == "1" ]]; then
+      rec_err="$(cmd_record_pending_approval "${rec_args[@]}" 2>&1 >/dev/null)"
+    else
+      rec_err="$(cmd_record_pending_approval "${rec_args[@]}" 2>&1 >/dev/null </dev/null)"
+    fi
+    rec_rc=$?
+    set -e
+    if [[ "$rec_rc" -ne 0 ]]; then
+      [[ -n "$rec_err" ]] && printf '%s\n' "$rec_err" >&2
+      if [[ "$rec_err" == *"COMMERCIAL_BRANCH_HARD_LOCK"* || "$rec_err" == *"ABSOLUTE_REJECT_FORBIDDEN"* ]]; then
+        exit 21
+      fi
+      die_gate "auto-audit-approval record phase failed (rc=$rec_rc)"
+    fi
+  fi
+
+  ensure_dirs; _assert_safe_dir_chain || die_gate "unsafe control directory chain"
+  local lock_file="$PENDING_LOCKS_DIR/${id}.lock" ts
+  [[ ! -L "$lock_file" ]] || die_gate "UNSAFE_LOCK_FILE: $lock_file"
+  ts="$(now_iso)"
+
+  local doc_json="" insp_rc=0
+  set +e
+  doc_json="$(exec 9>"$lock_file"; flock -w 15 -x 9 || { echo "LOCK_TIMEOUT: could not acquire lock for $id" >&2; exit 19; }; _pending_approval_py inspect_pending "$PENDING_APPROVALS_DIR" "$VOUCHERS_DIR" "$APPROVALS_DIR" "$BREAKER_FILE" "$COST_BREAKER_FILE" "$id" "$expected_version" "$expected_sha256" "$ts")"
+  insp_rc=$?
+  set -e
+  if [[ "$insp_rc" -ne 0 ]]; then
+    [[ "$insp_rc" -eq 21 ]] && exit 21
+    die_gate "auto-audit-approval inspect failed (rc=$insp_rc)"
+  fi
+
+  local -a _doc_fields=()
+  mapfile -d '' -t _doc_fields < <(python3 -c '
+import json, sys
+d = json.loads(sys.argv[1])
+vals = [
+    str(d.get("kind") or ""),
+    str(d.get("code") or ""),
+    str(d.get("branch") or ""),
+    str(d.get("sha") or ""),
+    json.dumps(d.get("files") or [], ensure_ascii=False),
+    str(d.get("plainSummary") or ""),
+    "1" if d.get("allowWholeCommit") is True else "0",
+]
+sys.stdout.buffer.write(b"".join(v.encode("utf-8") + b"\x00" for v in vals))
+' "$doc_json")
+  local doc_kind="${_doc_fields[0]}" doc_code="${_doc_fields[1]}" doc_branch="${_doc_fields[2]}"
+  local doc_sha="${_doc_fields[3]}" doc_files_json="${_doc_fields[4]}" doc_summary="${_doc_fields[5]}"
+  local doc_allow_whole="${_doc_fields[6]}"
+  [[ "$doc_allow_whole" == "1" ]] && allow_whole_commit=1
+
+  local default_model="${model:-${OC_GOVERNOR_AUDIT_MODEL:-gpt-6.2-astra}}"
+  local audit_bin="" audit_out="" audit_rc=1 audit_missing=0
+  audit_bin="$(_resolve_audit_script_path || true)"
+  if [[ -z "$audit_bin" ]]; then
+    audit_missing=1
+    audit_rc=127
+  else
+    local -a audit_args=(
+      --kind "$doc_kind"
+      --code "$doc_code"
+      --branch "$doc_branch"
+      --approval-id "$id"
+      --repo-root "$repo_root"
+      --files-json "$doc_files_json"
+      --gov-root "$GOV_ROOT"
+    )
+    [[ -n "$doc_sha" ]] && audit_args+=(--sha "$doc_sha")
+    [[ -n "$base_ref" ]] && audit_args+=(--base-ref "$base_ref")
+    [[ -n "$doc_summary" ]] && audit_args+=(--summary "$doc_summary")
+    [[ -n "$reason" ]] && audit_args+=(--reason "$reason")
+    [[ -n "$model" ]] && audit_args+=(--model "$model")
+    [[ -n "$timeout_sec" ]] && audit_args+=(--timeout "$timeout_sec")
+    set +e
+    if [[ -x "$audit_bin" ]]; then
+      audit_out="$(OC_GOVERNOR_ROOT="$GOV_ROOT" "$audit_bin" "${audit_args[@]}" 2>/dev/null)"
+      audit_rc=$?
+    else
+      audit_out="$(OC_GOVERNOR_ROOT="$GOV_ROOT" bash "$audit_bin" "${audit_args[@]}" 2>/dev/null)"
+      audit_rc=$?
+    fi
+    set -e
+    if [[ "$audit_rc" -eq 21 ]]; then
+      echo "✗ [oc-governor] COMMERCIAL_BRANCH_HARD_LOCK: audit script hard-locked commercial branch" >&2
+      exit 21
+    fi
+  fi
+
+  local parsed_audit=""
+  parsed_audit="$(python3 - "$audit_out" "$audit_rc" "$audit_missing" "$default_model" "$ts" <<'PY'
+import json, sys
+raw, rc_s, missing_s, default_model, ts = sys.argv[1:]
+rc = int(rc_s)
+missing = missing_s == "1"
+
+def make_error(reason: str, err: str):
+    obj = {
+        "verdict": "error",
+        "model": default_model,
+        "summary": "独立审计 Agent 调用失败，已按严格全自动 fail-closed 拦截",
+        "reason": reason,
+        "riskLevel": "high",
+        "error": err,
+        "checkedAt": ts,
+        "durationMs": 0,
+    }
+    return obj
+
+doc = None
+if not missing and raw.strip():
+    for line in reversed(raw.strip().splitlines()):
+        s = line.strip()
+        if s.startswith("{") and s.endswith("}"):
+            try:
+                cand = json.loads(s)
+                if isinstance(cand, dict):
+                    doc = cand
+                    break
+            except Exception:
+                pass
+
+if missing:
+    audit_obj = make_error("缺少独立审计脚本 agent-audit-approval，按 fail-closed 拦截", "agent-audit-approval script not found")
+elif doc is None:
+    audit_obj = make_error(f"独立审计脚本返回非 JSON 输出 (rc={rc})，按 fail-closed 拦截", f"non-JSON output from agent-audit-approval (rc={rc})")
+else:
+    raw_v = doc.get("verdict")
+    model = str(doc.get("model") or default_model).strip() or default_model
+    checked_at = str(doc.get("checkedAt") or ts).strip() or ts
+    summary = " ".join(str(doc.get("summary") or "").replace("\r", " ").replace("\n", " ").split()).strip()
+    reason = " ".join(str(doc.get("reason") or "").replace("\r", " ").replace("\n", " ").split()).strip()
+    err = " ".join(str(doc.get("error") or "").replace("\r", " ").replace("\n", " ").split()).strip()
+    risk = doc.get("riskLevel") if doc.get("riskLevel") in ("low", "medium", "high") else None
+    dur = doc.get("durationMs") if isinstance(doc.get("durationMs"), (int, float)) and not isinstance(doc.get("durationMs"), bool) and doc.get("durationMs") >= 0 else None
+
+    if rc == 0 and raw_v == "approve" and summary:
+        audit_obj = {"verdict": "approve", "model": model, "summary": summary[:400], "checkedAt": checked_at}
+        if reason: audit_obj["reason"] = reason[:800]
+        if risk: audit_obj["riskLevel"] = risk
+        if dur is not None: audit_obj["durationMs"] = int(dur)
+    elif raw_v == "reject" and summary:
+        audit_obj = {"verdict": "reject", "model": model, "summary": summary[:400], "checkedAt": checked_at}
+        if reason: audit_obj["reason"] = reason[:800]
+        if risk: audit_obj["riskLevel"] = risk
+        if dur is not None: audit_obj["durationMs"] = int(dur)
+    else:
+        audit_obj = {
+            "verdict": "error",
+            "model": model,
+            "summary": (summary or "独立审计 Agent 调用失败，已按严格全自动 fail-closed 拦截")[:400],
+            "reason": (reason or f"独立审计返回异常 (verdict={raw_v!r}, rc={rc})，按 fail-closed 拦截")[:800],
+            "riskLevel": risk or "high",
+            "error": (err or f"auditor returned rc={rc} verdict={raw_v!r}")[:600],
+            "checkedAt": checked_at,
+        }
+        if dur is not None: audit_obj["durationMs"] = int(dur)
+
+print(json.dumps(audit_obj, ensure_ascii=False))
+PY
+)"
+
+  local -a _af=()
+  mapfile -d '' -t _af < <(python3 -c '
+import json, sys
+d = json.loads(sys.argv[1])
+vals = [
+    str(d.get("verdict") or "error"),
+    str(d.get("model") or "gpt-6.2-astra"),
+    str(d.get("summary") or ""),
+    str(d.get("reason") or ""),
+    str(d.get("error") or ""),
+]
+sys.stdout.buffer.write(b"".join(v.encode("utf-8") + b"\x00" for v in vals))
+' "$parsed_audit")
+  local audit_verdict="${_af[0]}" audit_model="${_af[1]}" audit_summary="${_af[2]}" audit_reason="${_af[3]}" audit_error="${_af[4]}"
+  local auditor_actor="agent-auditor:${audit_model}"
+
+  if [[ "$audit_verdict" == "approve" ]]; then
+    local approve_note="$audit_summary"
+    if [[ "$doc_kind" == "breaker_unlock" && ${#approve_note} -lt 8 ]]; then
+      approve_note="${approve_note} — 独立审计 Agent 自动核验通过"
+    fi
+    local -a dec_args=(
+      --id "$id"
+      --decision approve
+      --actor "$auditor_actor"
+      --note "$approve_note"
+      --agent-audit-json "$parsed_audit"
+    )
+    [[ -n "$expected_version" ]] && dec_args+=(--expected-version "$expected_version")
+    [[ -n "$expected_sha256" ]] && dec_args+=(--expected-sha256 "$expected_sha256")
+    [[ "$allow_whole_commit" == "1" ]] && dec_args+=(--allow-whole-commit)
+    [[ "$publish_gh" == "1" ]] && dec_args+=(--publish-github-status)
+    [[ -n "$gh_repo" ]] && dec_args+=(--github-repo "$gh_repo")
+
+    local dec_out="" dec_rc=0
+    set +e
+    dec_out="$(cmd_decide_pending_approval "${dec_args[@]}")"
+    dec_rc=$?
+    set -e
+    if [[ "$dec_rc" -eq 0 ]]; then
+      local issued_id=""
+      issued_id="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print((d.get("decision") or {}).get("issuedArtifactId") or "")' "$dec_out" 2>/dev/null || true)"
+      append_audit_safe "$(python3 -c '
+import json, sys
+ts, actor, aid, kind, code, branch, model, summary, vid = sys.argv[1:]
+ev = {"ts": ts, "action": "agent_auto_audit", "actor": actor, "approvalId": aid, "kind": kind, "code": code, "branch": branch, "verdict": "approve", "model": model, "summary": summary, "outcome": "ok"}
+if vid: ev["issuedArtifactId"] = vid
+print(json.dumps(ev, ensure_ascii=False, separators=(",", ":")))
+' "$ts" "$auditor_actor" "$id" "$doc_kind" "$doc_code" "$doc_branch" "$audit_model" "$audit_summary" "$issued_id")"
+      printf '%s\n' "$dec_out"
+      return 0
+    fi
+
+    # Fail-closed fallback if artifact mint failed after approve: never leave pending!
+    local mint_err_audit="" rej_out=""
+    mint_err_audit="$(python3 -c '
+import json, sys
+model, ts, rc_s = sys.argv[1:]
+print(json.dumps({"verdict": "error", "model": model, "summary": "独立审计通过但签发治理产物失败，已按 fail-closed 拦截", "reason": f"decide-pending-approval approve failed (rc={rc_s})", "riskLevel": "high", "error": f"artifact mint failed (rc={rc_s})", "checkedAt": ts, "durationMs": 0}, ensure_ascii=False))
+' "$audit_model" "$ts" "$dec_rc")"
+    set +e
+    rej_out="$(cmd_decide_pending_approval --id "$id" --decision reject --actor "$auditor_actor" --note "独立审计通过但签发治理产物失败，已按 fail-closed 拦截" --agent-audit-json "$mint_err_audit" 2>/dev/null)"
+    set -e
+    append_audit_safe "$(python3 -c '
+import json, sys
+ts, actor, aid, kind, code, branch, model, rc_s = sys.argv[1:]
+print(json.dumps({"ts": ts, "action": "agent_auto_audit", "actor": actor, "approvalId": aid, "kind": kind, "code": code, "branch": branch, "verdict": "error", "model": model, "summary": "独立审计通过但签发治理产物失败，已按 fail-closed 拦截", "error": f"artifact mint failed (rc={rc_s})", "outcome": "error"}, ensure_ascii=False, separators=(",", ":")))
+' "$ts" "$auditor_actor" "$id" "$doc_kind" "$doc_code" "$doc_branch" "$audit_model" "$dec_rc")"
+    [[ -n "$rej_out" ]] && printf '%s\n' "$rej_out"
+    exit 1
+  fi
+
+  # Strict no-pending policy: verdict == reject or error -> immediately persist as rejected!
+  local rej_note="${audit_summary:-${audit_error:-独立审计 Agent 按 fail-closed 拦截}}"
+  local -a rej_args=(
+    --id "$id"
+    --decision reject
+    --actor "$auditor_actor"
+    --note "$rej_note"
+    --agent-audit-json "$parsed_audit"
+  )
+  [[ -n "$expected_version" ]] && rej_args+=(--expected-version "$expected_version")
+  [[ -n "$expected_sha256" ]] && rej_args+=(--expected-sha256 "$expected_sha256")
+  local rej_doc="" rej_rc=0
+  set +e
+  rej_doc="$(cmd_decide_pending_approval "${rej_args[@]}")"
+  rej_rc=$?
+  set -e
+  local audit_outcome="error"
+  [[ "$audit_verdict" == "reject" ]] && audit_outcome="rejected"
+  append_audit_safe "$(python3 -c '
+import json, sys
+ts, actor, aid, kind, code, branch, verdict, model, summary, reason, err, outcome = sys.argv[1:]
+ev = {"ts": ts, "action": "agent_auto_audit", "actor": actor, "approvalId": aid, "kind": kind, "code": code, "branch": branch, "verdict": verdict, "model": model, "summary": summary, "outcome": outcome}
+if reason: ev["reason"] = reason
+if err: ev["error"] = err
+print(json.dumps(ev, ensure_ascii=False, separators=(",", ":")))
+' "$ts" "$auditor_actor" "$id" "$doc_kind" "$doc_code" "$doc_branch" "$audit_verdict" "$audit_model" "$audit_summary" "$audit_reason" "$audit_error" "$audit_outcome")"
+  if [[ "$rej_rc" -eq 0 && -n "$rej_doc" ]]; then
+    printf '%s\n' "$rej_doc"
+  fi
+  exit 1
+}
+
+cmd_auto_audit_breaker() {
+  local reason="" branch="feat/v5-selfhost" repo_root="." model="" timeout_sec=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --reason) reason="${2:-}"; shift 2 ;;
+      --branch) branch="${2:-}"; shift 2 ;;
+      --repo-root) repo_root="${2:-}"; shift 2 ;;
+      --model) model="${2:-}"; shift 2 ;;
+      --timeout) timeout_sec="${2:-}"; shift 2 ;;
+      *) die_usage "unknown auto-audit-breaker argument: $1" ;;
+    esac
+  done
+  local norm_br="${branch#refs/heads/}"; norm_br="${norm_br#origin/}"
+  if [[ "$norm_br" == "feat/v5-aurora-rewrite" || "$norm_br" == *v5-aurora-rewrite* ]]; then
+    echo "✗ [oc-governor] COMMERCIAL_BRANCH_HARD_LOCK: 商业分支 feat/v5-aurora-rewrite 永久物理硬锁，禁止自动审计解锁" >&2
+    exit 21
+  fi
+  ensure_dirs; _assert_safe_dir_chain || die_gate "unsafe control directory chain"
+  local state_info=""
+  state_info="$(python3 - "$BREAKER_FILE" "$COST_BREAKER_FILE" <<'PY'
+import json, os, sys
+bf, cf = sys.argv[1:]
+b_tripped, c_tripped, details = False, False, []
+for label, p in (("breaker", bf), ("cost", cf)):
+    if os.path.isfile(p) and not os.path.islink(p):
+        try:
+            d = json.loads(open(p, encoding="utf-8").read())
+            if isinstance(d, dict) and d.get("tripped") is True:
+                if label == "cost":
+                    c_tripped = True
+                    details.append(f"dailyUsd={d.get('dailyUsd')} >= limitUsd={d.get('limitUsd')}")
+                else:
+                    b_tripped = True
+                    if d.get("reason"): details.append(str(d.get("reason")))
+        except Exception:
+            if label == "cost": c_tripped = True
+            else: b_tripped = True
+            details.append(f"{label}.json corrupt")
+if not b_tripped and not c_tripped:
+    print("none\t")
+elif c_tripped:
+    print("COST_BREAKER_TRIPPED\t" + "; ".join(details))
+else:
+    print("CIRCUIT_BREAKER_TRIPPED\t" + "; ".join(details))
+PY
+)"
+  local breaker_code="" breaker_detail=""
+  IFS=$'\t' read -r breaker_code breaker_detail <<<"$state_info"
+  if [[ "$breaker_code" == "none" ]]; then
+    printf '{"ok":true,"tripped":false,"alreadyUnlocked":true,"message":"circuit breaker is not tripped"}\n'
+    return 0
+  fi
+
+  local ts_compact approval_id
+  ts_compact="$(now_iso | tr -cd '0-9A-Za-z' | tr 'A-Z' 'a-z')"
+  approval_id="gov-breaker-${ts_compact}"
+  if [[ -e "$PENDING_APPROVALS_DIR/${approval_id}.json" ]]; then
+    approval_id="${approval_id}-$(python3 -c 'import secrets; print(secrets.token_hex(3))')"
+  fi
+  local summary_txt="申请由独立审计 Agent 核查并解除熔断保护"
+  [[ -n "$breaker_detail" ]] && summary_txt="${summary_txt}（${breaker_detail}）"
+  [[ -n "${reason// /}" ]] && summary_txt="${summary_txt}：${reason}"
+
+  local -a audit_cmd_args=(
+    --id "$approval_id"
+    --kind breaker_unlock
+    --code "$breaker_code"
+    --branch "$branch"
+    --repo-root "$repo_root"
+    --summary "$summary_txt"
+  )
+  [[ -n "$reason" ]] && audit_cmd_args+=(--reason "$reason")
+  [[ -n "$model" ]] && audit_cmd_args+=(--model "$model")
+  [[ -n "$timeout_sec" ]] && audit_cmd_args+=(--timeout "$timeout_sec")
+  cmd_auto_audit_approval "${audit_cmd_args[@]}"
 }
 
 cmd_update_approval_resume() {
@@ -1870,17 +2374,18 @@ cmd_check_cost_breaker() {
 }
 
 cmd_unlock_breaker() {
-  local reason=""
+  local reason="" actor_override=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --reason) reason="${2:-}"; shift 2 ;;
+      --actor) actor_override="${2:-}"; shift 2 ;;
       *) die_usage "unknown unlock-breaker argument: $1" ;;
     esac
   done
   [[ ${#reason} -ge 8 ]] || die_usage "unlock-breaker requires --reason \"<>=8 chars>\""
   ensure_dirs
   local ts actor
-  ts="$(now_iso)"; actor="$(actor_name)"
+  ts="$(now_iso)"; actor="${actor_override:-$(actor_name)}"
   atomic_write_file "$BREAKER_FILE" "$(python3 -c 'import json,sys; print(json.dumps({"schemaVersion":1,"tripped":False,"unlockedAt":sys.argv[1],"unlockedBy":sys.argv[2],"unlockReason":sys.argv[3]}, ensure_ascii=False, indent=2))' "$ts" "$actor" "$reason")" 0644
   if [[ -f "$COST_BREAKER_FILE" ]]; then
     atomic_write_file "$COST_BREAKER_FILE" "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["tripped"]=False; d["unlockedAt"]=sys.argv[2]; print(json.dumps(d, ensure_ascii=False, indent=2))' "$COST_BREAKER_FILE" "$ts")" 0644
@@ -1978,7 +2483,9 @@ Usage: oc-governor <command> [options]
   issue-blast-voucher --scope <ddl|billing|ddl+billing> --files <...> --reason "..." [--ttl-hours 4] [--sha <40hex>] [--branch <br>] [--approval-id <gov-...>]
   record-pending-approval --id <gov-...> --kind <blast_voucher|a0_approval|breaker_unlock> --code <code> --branch <br> [--risk-category <ux_degradation|billing_change>] [--sha <40hex>] [--base-ref <ref>] [--train <id>] [--ticket <id>] [--scope <scope>] [--classification <cls>] [--title "..."] [--summary "..."] [--ttl-hours 24] [--repo-root <dir>] [--total-files N] [--allow-whole-commit] [--files f1 f2 ...]
   list-pending-approvals [--status pending|all] [--limit N]
-  decide-pending-approval --id <gov-...> --decision <approve|reject> --actor <name> [--expected-version N] [--expected-sha256 <hex>] [--note "..."] [--allow-whole-commit] [--publish-github-status] [--github-repo <owner/repo>]
+  decide-pending-approval --id <gov-...> --decision <approve|reject> --actor <name> [--expected-version N] [--expected-sha256 <hex>] [--note "..."] [--agent-audit-json <json>] [--allow-whole-commit] [--publish-github-status] [--github-repo <owner/repo>]
+  auto-audit-approval --id <gov-...> [--kind <blast_voucher|a0_approval|breaker_unlock> --code <code> --branch <br> ...] [--repo-root <dir>] [--publish-github-status] [--github-repo <owner/repo>] [--model <slug>] [--timeout <sec>]
+  auto-audit-breaker [--reason "..."] [--branch feat/v5-selfhost] [--repo-root <dir>] [--model <slug>] [--timeout <sec>]
   reconcile-pending-approval --id <gov-...>
   update-approval-resume --id <gov-...> --status <starting|running|started|not_started_busy|head_moved|failed|completed|skipped|not_applicable> [--claim-from <csv>] [--unit <u>] [--train <t>] [--detail "..."]
   resolve-pending-approval --id <gov-...> --decision <approve|reject> --actor <name> [--note "..."] [--voucher-id <id>] [--resume-status <st>] [--resume-unit <u>] [--resume-detail <d>]
@@ -2004,6 +2511,8 @@ main() {
     record-pending-approval) cmd_record_pending_approval "$@" ;;
     list-pending-approvals) cmd_list_pending_approvals "$@" ;;
     decide-pending-approval) cmd_decide_pending_approval "$@" ;;
+    auto-audit-approval) cmd_auto_audit_approval "$@" ;;
+    auto-audit-breaker) cmd_auto_audit_breaker "$@" ;;
     reconcile-pending-approval) cmd_reconcile_pending_approval "$@" ;;
     update-approval-resume) cmd_update_approval_resume "$@" ;;
     resolve-pending-approval) cmd_resolve_pending_approval "$@" ;;

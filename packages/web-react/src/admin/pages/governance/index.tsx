@@ -1,11 +1,12 @@
-import { Activity, AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, History, Inbox, Lock, PauseCircle, RefreshCw, Shield, ShieldAlert, ShieldCheck, Unlock, Zap } from "lucide-react";
+import { Activity, AlertTriangle, Bot, CheckCircle2, ChevronDown, ChevronUp, History, Inbox, Lock, PauseCircle, RefreshCw, Shield, ShieldAlert, ShieldCheck, Unlock, Zap } from "lucide-react";
 import { type Dispatch, type MutableRefObject, type SetStateAction, useCallback, useEffect, useRef, useState } from "react";
 import { Badge, Button, Card, Input, TimeAgo } from "../../../components/ui";
 import { GovernanceApprovalCardView } from "../../../components/ui/GovernanceApprovalCardView";
 import {
-  type GovernanceAuditItem, type GovernanceBreakerState, type GovernanceCockpitGauge,
-  type GovernanceMode, type GovernanceOverviewResponse, type PendingGovernanceApproval,
-  type SafetyLightLevel, decideGovernanceApproval, getGovernanceOverview,
+  type GovernanceApprovalPolicy, type GovernanceAuditItem, type GovernanceBreakerState,
+  type GovernanceCockpitGauge, type GovernanceMode, type GovernanceOverviewResponse,
+  type PendingGovernanceApproval, type SafetyLightLevel, autoAuditGovernanceApproval,
+  autoAuditGovernanceBreaker, decideGovernanceApproval, getGovernanceOverview,
   resumeGovernanceApproval, setGovernanceMode, unlockGovernanceBreaker,
 } from "../../../lib/api/governanceApi";
 import { ApiError } from "../../../lib/api/http";
@@ -15,11 +16,18 @@ import { PageHeader, SectionCard } from "../../components";
 
 const MIN_UNLOCK_REASON_LEN = 8;
 
+type BreakerAutoAuditNotice = {
+  tone: "success" | "danger";
+  title: string;
+  model?: string;
+  detail?: string;
+};
+
 const MODE_CARDS: ReadonlyArray<{
   mode: GovernanceMode; title: string; subtitle: string;
   tone: "success" | "warning" | "danger"; activeRing: string; icon: typeof Zap;
 }> = [
-  { mode: "autonomous", title: "全自动自治", subtitle: "仅在可能影响用户体验或改变计费方式时拦下待你拍板，其余改动均自动审批放行。", tone: "success", activeRing: "border-success bg-success-soft/40", icon: Zap },
+  { mode: "autonomous", title: "全自动自治", subtitle: "个人版拦截项交由独立审计 Agent 严格全自动裁决（不转人工兜底队列；商业分支物理硬锁永久禁止）。", tone: "success", activeRing: "border-success bg-success-soft/40", icon: Zap },
   { mode: "debt_first", title: "仅修债暂停新功能", subtitle: "冻结新功能自动合入，仅保留故障修复、安全维护与稳定性治理。", tone: "warning", activeRing: "border-warning bg-warning-soft/45", icon: PauseCircle },
   { mode: "emergency_stop", title: "紧急急停", subtitle: "立即冻结全部自动合入与自动发版，等待管理员排查后手动恢复。", tone: "danger", activeRing: "oc-callout oc-callout-danger", icon: ShieldAlert },
 ];
@@ -178,14 +186,74 @@ function ModeControlSection(props: {
   );
 }
 
+function ApprovalPolicyStrip({ policy }: { policy?: GovernanceApprovalPolicy }) {
+  if (policy?.mode !== "agent_auto_strict") return null;
+  return (
+    <div
+      data-testid="governance-approval-policy-bar"
+      className="oc-surface-card flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/90 px-4 py-3"
+    >
+      <div className="flex min-w-0 items-center gap-2 text-meta font-semibold text-fg">
+        <Bot size={15} className="shrink-0 text-accent" aria-hidden="true" />
+        <span>当前策略：严格全自动 Agent 审计批准（不转人工兜底队列）</span>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Badge tone="neutral" size="sm" className="font-mono">
+          独立审计模型：{policy.auditModel || "gpt-6.2-astra"}
+        </Badge>
+        {policy.strictFailClosed && (
+          <Badge tone="warning" size="sm">严格 fail-closed 拦截</Badge>
+        )}
+        {policy.commercialBranchHardLock && (
+          <Badge tone="danger" size="sm">
+            <Lock size={11} aria-hidden="true" />
+            商业分支硬锁
+          </Badge>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function BreakerAuditNoticeBox({ notice }: { notice: BreakerAutoAuditNotice }) {
+  const isSuccess = notice.tone === "success";
+  return (
+    <div
+      data-testid="breaker-auto-audit-notice"
+      className={cn(
+        "space-y-1 rounded-lg border px-3.5 py-2.5 text-caption",
+        isSuccess
+          ? "oc-callout oc-callout-success border-success/30 text-success"
+          : "oc-surface-card border-status-failed/30 text-danger",
+      )}
+    >
+      <div className="flex flex-wrap items-center gap-1.5 font-medium">
+        <Bot size={13} className="shrink-0" aria-hidden="true" />
+        <span>{notice.title}</span>
+        {notice.model && (
+          <Badge tone="neutral" size="sm" className="font-mono">{notice.model}</Badge>
+        )}
+      </div>
+      {notice.detail && (
+        <p className="text-caption leading-relaxed text-fg">{notice.detail}</p>
+      )}
+    </div>
+  );
+}
+
 function BreakerBannerSection(props: {
   breaker: GovernanceBreakerState;
   busy: boolean;
+  autoAuditBusy: boolean;
   error: string | null;
+  autoAuditNotice: BreakerAutoAuditNotice | null;
   onUnlock: (reason: string) => Promise<boolean>;
+  onAutoAudit: () => Promise<boolean>;
 }) {
-  const { breaker, busy, error, onUnlock } = props;
+  const { breaker, busy, autoAuditBusy, error, autoAuditNotice, onUnlock, onAutoAudit } = props;
   const [reason, setReason] = useState("");
+  const anyBusy = busy || autoAuditBusy;
+
   if (breaker.readError) {
     return (
       <div role="alert" className="oc-callout oc-callout-danger space-y-1.5 rounded-xl px-4 py-3.5">
@@ -204,12 +272,15 @@ function BreakerBannerSection(props: {
   }
   if (!breaker.tripped && !breaker.costTripped) {
     return (
-      <div className="oc-callout oc-callout-success flex flex-wrap items-center justify-between gap-2 rounded-xl px-4 py-3">
-        <div className="flex items-center gap-2 text-body font-medium text-success">
-          <ShieldCheck size={16} className="shrink-0" />
-          <span>运行健康 · 近 7 天回滚 {breaker.recentRollbacks} 次</span>
+      <div className="space-y-2.5">
+        <div className="oc-callout oc-callout-success flex flex-wrap items-center justify-between gap-2 rounded-xl px-4 py-3">
+          <div className="flex items-center gap-2 text-body font-medium text-success">
+            <ShieldCheck size={16} className="shrink-0" />
+            <span>运行健康 · 近 7 天回滚 {breaker.recentRollbacks} 次</span>
+          </div>
+          <Badge tone="success" size="sm">熔断器未触发</Badge>
         </div>
-        <Badge tone="success" size="sm">熔断器未触发</Badge>
+        {autoAuditNotice && <BreakerAuditNoticeBox notice={autoAuditNotice} />}
       </div>
     );
   }
@@ -250,18 +321,35 @@ function BreakerBannerSection(props: {
           <p key={`${index}-${line}`} className="text-meta leading-relaxed text-fg">{line}</p>
         ))}
       </div>
+      <div className="oc-surface-card flex flex-wrap items-center justify-between gap-2.5 rounded-lg px-3.5 py-2.5">
+        <span className="text-caption text-muted">
+          推荐交由独立审计 Agent 只读核查根因并自动解锁；未通过或调用异常将按 fail-closed 保持熔断。
+        </span>
+        <Button
+          variant="primary"
+          size="sm"
+          loading={autoAuditBusy}
+          disabled={anyBusy}
+          onClick={() => void onAutoAudit()}
+          className="shrink-0"
+        >
+          <Bot size={14} aria-hidden="true" />
+          交给独立 Agent 审计解锁
+        </Button>
+      </div>
+      {autoAuditNotice && <BreakerAuditNoticeBox notice={autoAuditNotice} />}
       <div className="space-y-1.5">
         <div className="flex flex-col gap-2 sm:flex-row">
           <Input
             inputSize="sm"
             value={reason}
-            disabled={busy}
+            disabled={anyBusy}
             onChange={(e) => setReason(e.target.value)}
             placeholder="请填写至少 8 个字的真实根因核查与修复说明"
             aria-label="熔断解锁原因"
             className="flex-1"
           />
-          <Button variant="danger" size="sm" loading={busy} disabled={!canUnlock} onClick={() => void submitUnlock()} className="shrink-0">
+          <Button variant="danger" size="sm" loading={busy} disabled={anyBusy || !canUnlock} onClick={() => void submitUnlock()} className="shrink-0">
             <Unlock size={14} />
             确认根因并一键解锁
           </Button>
@@ -283,24 +371,34 @@ function ApprovalInboxSection(props: {
   busyIds: ReadonlySet<string>;
   cardErrors: Readonly<Record<string, string>>;
   onDecide: (approval: PendingGovernanceApproval, decision: "approve" | "reject", opts: { note?: string; autoResumeTrain: boolean }) => void;
+  onAutoAudit: (approval: PendingGovernanceApproval) => Promise<boolean>;
   onResume: (id: string) => void;
   onRefresh: () => void;
 }) {
-  const { pending, recent, busyIds, cardErrors, onDecide, onResume, onRefresh } = props;
-  const [showRecent, setShowRecent] = useState(false);
+  const { pending, recent, busyIds, cardErrors, onDecide, onAutoAudit, onResume, onRefresh } = props;
+  const [showRecent, setShowRecent] = useState(() => pending.length === 0);
+
+  const handleCardAutoAudit = async (approval: PendingGovernanceApproval) => {
+    const resolved = await onAutoAudit(approval);
+    if (resolved) setShowRecent(true);
+  };
 
   return (
     <SectionCard
-      title="待你拍板"
-      hint="仅在可能影响用户体验或改变计费方式时拦下待你拍板，其余改动均已自动审批放行。"
+      title="自动审计与裁决记录"
+      hint="个人版拦截项默认交由独立审计 Agent 全自动裁决（不转人工兜底队列）；此处展示近期自动审计裁决与历史遗留待处理单。"
       icon={Inbox}
       iconTone={pending.length > 0 ? "warning" : "success"}
-      action={<Badge tone={pending.length > 0 ? "warning" : "success"}>{pending.length} 项待处理</Badge>}
+      action={
+        <Badge tone={pending.length > 0 ? "warning" : "success"}>
+          {pending.length > 0 ? `${pending.length} 项待处理` : "0 项阻塞"}
+        </Badge>
+      }
     >
       {pending.length === 0 ? (
         <div className="flex items-center gap-3 rounded-xl border border-success/25 bg-success-soft/45 px-4 py-4 text-body text-fg">
           <CheckCircle2 size={18} className="shrink-0 text-success" />
-          <span>当前没有需要你拍板的拦截项，代码自治流水线正常运转中</span>
+          <span>当前无阻塞审批单：个人版拦截已交由独立审计 Agent 全自动裁决，不会堆积到人工队列</span>
         </div>
       ) : (
         <div className="space-y-3.5">
@@ -311,6 +409,7 @@ function ApprovalInboxSection(props: {
               busy={busyIds.has(approval.id)}
               error={cardErrors[approval.id] ?? null}
               onDecide={(decision, opts) => onDecide(approval, decision, opts)}
+              onAutoAudit={() => void handleCardAutoAudit(approval)}
               onResume={() => onResume(approval.id)}
               onRefresh={onRefresh}
             />
@@ -494,6 +593,34 @@ function useApprovalActions(
     }
   };
 
+  const handleAutoAudit = async (approval: PendingGovernanceApproval): Promise<boolean> => {
+    const { id } = approval;
+    setCardBusy(id, true);
+    setCardErrors((prev) => { const next = { ...prev }; delete next[id]; return next; });
+    try {
+      const res = await autoAuditGovernanceApproval(adminSession, id, {
+        autoResumeTrain: true,
+        ...(approval.version !== undefined ? { expectedVersion: approval.version } : {}),
+        ...(approval.sha256 ? { expectedSha256: approval.sha256 } : {}),
+      });
+      if (!mountedRef.current) return false;
+      setData((prev) => applyApprovalUpdate(prev, res.approval));
+      void loadOverview();
+      return res.approval.status !== "pending" && res.approval.status !== "approving";
+    } catch (err) {
+      if (!mountedRef.current) return false;
+      const isConflict = err instanceof ApiError && err.status === 409;
+      setCardErrors((prev) => ({
+        ...prev,
+        [id]: isConflict ? conflictMessage(err) : describeError(err, "独立 Agent 自动审计失败"),
+      }));
+      if (isConflict) void loadOverview();
+      return false;
+    } finally {
+      setCardBusy(id, false);
+    }
+  };
+
   const handleResume = async (id: string) => {
     setCardBusy(id, true);
     setCardErrors((prev) => { const next = { ...prev }; delete next[id]; return next; });
@@ -509,7 +636,39 @@ function useApprovalActions(
     }
   };
 
-  return { busyIds, cardErrors, handleDecide, handleResume };
+  return { busyIds, cardErrors, handleDecide, handleAutoAudit, handleResume };
+}
+
+function buildBreakerAutoAuditNotice(
+  breaker: GovernanceBreakerState,
+  approval?: PendingGovernanceApproval,
+): BreakerAutoAuditNotice {
+  const agentAudit = approval?.decision?.agentAudit ?? approval?.agentAudit;
+  const unlocked = !breaker.tripped && !breaker.costTripped;
+  if (unlocked) {
+    return {
+      tone: "success",
+      title: "独立审计 Agent 已核验通过并自动解锁熔断",
+      model: agentAudit?.model,
+      detail: agentAudit?.summary || approval?.decision?.note,
+    };
+  }
+  const isError = agentAudit?.verdict === "error" || Boolean(agentAudit?.error && agentAudit.verdict !== "reject");
+  if (isError) {
+    return {
+      tone: "danger",
+      title: "独立审计 Agent 调用异常，已按 fail-closed 保持熔断",
+      model: agentAudit?.model,
+      detail: agentAudit?.error || agentAudit?.summary || approval?.decision?.note,
+    };
+  }
+  const detailParts = [agentAudit?.summary, agentAudit?.reason].filter((v): v is string => Boolean(v?.trim()));
+  return {
+    tone: "danger",
+    title: "独立审计 Agent 驳回解锁请求，熔断保持开启",
+    model: agentAudit?.model,
+    detail: detailParts.length > 0 ? detailParts.join(" · ") : approval?.decision?.note,
+  };
 }
 
 function useGovernanceController() {
@@ -520,7 +679,9 @@ function useGovernanceController() {
   const [modeBusy, setModeBusy] = useState(false);
   const [modeError, setModeError] = useState<string | null>(null);
   const [unlockBusy, setUnlockBusy] = useState(false);
+  const [breakerAuditBusy, setBreakerAuditBusy] = useState(false);
   const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [breakerAuditNotice, setBreakerAuditNotice] = useState<BreakerAutoAuditNotice | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   const overviewGenRef = useRef(0);
@@ -576,7 +737,7 @@ function useGovernanceController() {
   };
 
   const handleUnlock = async (reason: string): Promise<boolean> => {
-    setUnlockBusy(true); setUnlockError(null);
+    setUnlockBusy(true); setUnlockError(null); setBreakerAuditNotice(null);
     try {
       const res = await unlockGovernanceBreaker(adminSession, { reason });
       if (!mountedRef.current) return false;
@@ -591,8 +752,33 @@ function useGovernanceController() {
     }
   };
 
+  const handleAutoAuditBreaker = async (): Promise<boolean> => {
+    setBreakerAuditBusy(true); setUnlockError(null);
+    try {
+      const res = await autoAuditGovernanceBreaker(adminSession, {});
+      if (!mountedRef.current) return false;
+      setData((prev) => {
+        if (!prev) return prev;
+        const withBreaker = { ...prev, breaker: res.breaker };
+        return res.approval ? applyApprovalUpdate(withBreaker, res.approval) : withBreaker;
+      });
+      setBreakerAuditNotice(buildBreakerAutoAuditNotice(res.breaker, res.approval));
+      void loadOverview();
+      return !res.breaker.tripped && !res.breaker.costTripped;
+    } catch (err) {
+      if (mountedRef.current) setUnlockError(describeError(err, "独立 Agent 审计解锁失败"));
+      return false;
+    } finally {
+      if (mountedRef.current) setBreakerAuditBusy(false);
+    }
+  };
+
   const approvals = useApprovalActions(mountedRef, setData, loadOverview);
-  return { data, loading, disabledNotice, loadError, modeBusy, modeError, unlockBusy, unlockError, ...approvals, loadOverview, handleModeSwitch, handleUnlock };
+  return {
+    data, loading, disabledNotice, loadError, modeBusy, modeError,
+    unlockBusy, breakerAuditBusy, unlockError, breakerAuditNotice,
+    ...approvals, loadOverview, handleModeSwitch, handleUnlock, handleAutoAuditBreaker,
+  };
 }
 
 export function GovernancePage() {
@@ -601,7 +787,7 @@ export function GovernancePage() {
     <div className="space-y-5">
       <PageHeader
         title="自治治理"
-        desc="仅在可能影响用户体验或改变计费方式时拦下待你拍板，其余改动均自动审批放行；支持总闸切换、熔断解锁与健康驾驶舱。"
+        desc="个人版采用严格全自动 Agent 审计批准策略（不转人工兜底队列；商业分支物理硬锁永久禁止）；支持总闸切换、熔断审计解锁与健康驾驶舱。"
         icon={Shield}
         actions={
           <Button variant="secondary" size="sm" loading={ctrl.loading} onClick={() => void ctrl.loadOverview()}>
@@ -630,7 +816,16 @@ export function GovernancePage() {
       )}
       {ctrl.data && (
         <div className="space-y-5">
-          <BreakerBannerSection breaker={ctrl.data.breaker} busy={ctrl.unlockBusy} error={ctrl.unlockError} onUnlock={ctrl.handleUnlock} />
+          <ApprovalPolicyStrip policy={ctrl.data.approvalPolicy} />
+          <BreakerBannerSection
+            breaker={ctrl.data.breaker}
+            busy={ctrl.unlockBusy}
+            autoAuditBusy={ctrl.breakerAuditBusy}
+            error={ctrl.unlockError}
+            autoAuditNotice={ctrl.breakerAuditNotice}
+            onUnlock={ctrl.handleUnlock}
+            onAutoAudit={ctrl.handleAutoAuditBreaker}
+          />
           <ModeControlSection
             modeState={ctrl.data.mode}
             breakerTripped={ctrl.data.breaker.tripped}
@@ -644,6 +839,7 @@ export function GovernancePage() {
             busyIds={ctrl.busyIds}
             cardErrors={ctrl.cardErrors}
             onDecide={(approval, decision, opts) => void ctrl.handleDecide(approval, decision, opts)}
+            onAutoAudit={ctrl.handleAutoAudit}
             onResume={(id) => void ctrl.handleResume(id)}
             onRefresh={() => void ctrl.loadOverview()}
           />

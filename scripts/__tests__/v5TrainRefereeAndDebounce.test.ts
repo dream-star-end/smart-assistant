@@ -1776,6 +1776,7 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
           `OC_V5_GH_BIN=${q(ghStub)}`,
           'OC_V5_GH_REPO=dream-star-end/openclaude',
           `OC_V5_RETENTION_RUNNER=${q(retentionStub)}`,
+          'OC_V5_DISABLE_AGENT_AUTO_AUDIT=1',
           extra,
           `v5_selfhost_enforce_forward_cutover_guards ${q(sha)} ${q(baseSha)} ${q(branch)}`,
         ].join('\n'),
@@ -1956,6 +1957,7 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
           `OC_V5_GOVERNOR_BIN=${q(OC_GOVERNOR)}`,
           `OC_GOVERNOR_STEWARD_VERIFIER=${q(join(REPO_ROOT, 'scripts/lib/archStewardReceipt.ts'))}`,
           'OC_GOVERNOR_STRICT_BILLING_LOCK=1',
+          'OC_V5_DISABLE_AGENT_AUTO_AUDIT=1',
           extraEnv,
           branch !== undefined
             ? `v5_selfhost_check_blast_radius ${q(sha)} ${q(baseSha)} ${q(branch)}`
@@ -2056,6 +2058,7 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
         `OC_V5_GOVERNOR_CONTROL_DIR=${q(lockedCtrl)}`,
         `OC_V5_GOVERNOR_BIN=${q(OC_GOVERNOR)}`,
         'OC_GOVERNOR_STRICT_BILLING_LOCK=1',
+        'OC_V5_DISABLE_AGENT_AUTO_AUDIT=1',
         `v5_selfhost_check_blast_radius ${q(coreSha)} ${q(baseSha)} feat/v5-selfhost`,
       ].join('\n'),
       f.env,
@@ -2112,6 +2115,7 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
           `OC_V5_GH_BIN=${q(ghStub)}`,
           'OC_V5_GH_REPO=dream-star-end/openclaude',
           `OC_V5_RETENTION_RUNNER=${q(retentionStub)}`,
+          'OC_V5_DISABLE_AGENT_AUTO_AUDIT=1',
           extra,
           `v5_selfhost_enforce_forward_cutover_guards ${q(sha)} ${q(baseSha)} feat/v5-selfhost`,
         ].join('\n'),
@@ -2143,6 +2147,7 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
           `OC_V5_GOVERNOR_BIN=${q(OC_GOVERNOR)}`,
           'OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER=1',
           'OC_GOVERNOR_STRICT_BILLING_LOCK=1',
+          'OC_V5_DISABLE_AGENT_AUTO_AUDIT=1',
           extra,
           `v5_selfhost_check_blast_radius ${q(sha)} ${q(baseSha)} feat/v5-selfhost`,
         ].join('\n'),
@@ -2195,6 +2200,147 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
     const ddlApprovalDoc = JSON.parse(readFileSync(join(ctrl, 'pending-approvals', `${ddlApprovalId}.json`), 'utf8'))
     assert.equal(ddlApprovalDoc.riskCategory, 'ux_degradation')
     assert.match(ddlApprovalDoc.whyNeedYou, /用户体验/)
+  })
+
+  test('OCV5-1014 E2E train guards: db/rollbacks passes cleanly; blast-radius & cost-breaker auto-audit approve->pass and reject/error->fail-closed rejected (zero pending)', (t) => {
+    const f = makeTempGitRepo(t)
+    const govRoot = join(f.dir, 'governor')
+    const ctrl = join(govRoot, 'control')
+    const pendingDir = join(ctrl, 'pending-approvals')
+    mkdirSync(ctrl, { recursive: true })
+
+    mkdirSync(join(f.repo, 'packages/commercial/src/db/rollbacks'), { recursive: true })
+    mkdirSync(join(f.repo, 'packages/commercial/src/db/migrations'), { recursive: true })
+    writeFileSync(join(f.repo, 'README.md'), 'init\n')
+    f.git('add', '.')
+    f.git('commit', '-qm', 'chore(v5): base')
+    const baseSha = f.git('rev-parse', 'HEAD')
+
+    // 1. db/rollbacks/*.sql containing DROP TABLE MUST NOT trigger DESTRUCTIVE_DDL_LOCKED or invoke auditor!
+    writeFileSync(
+      join(f.repo, 'packages/commercial/src/db/rollbacks/0359_rollback.sql'),
+      'DROP TABLE IF EXISTS temporary_feature_rows;\n',
+    )
+    f.git('add', '.')
+    f.git('commit', '-qm', 'chore(v5): add manual rollback sql script')
+    const rollbackSqlSha = f.git('rev-parse', 'HEAD')
+
+    const spyMarker = join(f.dir, 'AUDITOR_INVOKED.flag')
+    const spyFailCmd = `touch ${q(spyMarker)}; exit 1`
+    const runBlastAuto = (sha: string, extraEnv: Record<string, string> = {}, branch = 'feat/v5-selfhost') =>
+      runBash(
+        [
+          `source ${q(TRAIN_GUARDS_LIB)}`,
+          `REPO_ROOT=${q(f.repo)}`,
+          `OC_GOVERNOR_ROOT=${q(govRoot)}`,
+          `OC_V5_GOVERNOR_CONTROL_DIR=${q(ctrl)}`,
+          `OC_V5_GOVERNOR_BIN=${q(OC_GOVERNOR)}`,
+          'OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER=1',
+          `v5_selfhost_check_blast_radius ${q(sha)} ${q(baseSha)} ${q(branch)}`,
+        ].join('\n'),
+        { ...f.env, OC_GOVERNOR_AUDIT_MODEL: 'gpt-6.2-astra', ...extraEnv },
+      )
+
+    const rbPass = runBlastAuto(rollbackSqlSha, { OC_GOVERNOR_AUDIT_CMD: spyFailCmd })
+    assert.equal(rbPass.status, 0, `db/rollbacks/*.sql must pass without invoking auditor: ${rbPass.stderr}`)
+    assert.equal(existsSync(spyMarker), false, 'db/rollbacks/*.sql must NOT invoke audit agent')
+
+    // 2. Destructive migration -> auto-audit approves -> mints voucher -> re-checks and returns exit 0!
+    f.git('checkout', '-q', baseSha)
+    mkdirSync(join(f.repo, 'packages/commercial/src/db/migrations'), { recursive: true })
+    writeFileSync(
+      join(f.repo, 'packages/commercial/src/db/migrations/0361_drop_unused.sql'),
+      'ALTER TABLE legacy_cache DROP COLUMN dead_col;\n',
+    )
+    f.git('add', '.')
+    f.git('commit', '-qm', 'fix(v5): drop dead_col after contract window')
+    const ddlApproveSha = f.git('rev-parse', 'HEAD')
+
+    const approveCmd = `cat >/dev/null; printf '%s\\n' '{"verdict":"approve","summary":"仅清理废弃缓存列，风险极低，自动批准放行","reason":"已核对 diff 与表结构","riskLevel":"low"}'`
+    const blastApprove = runBlastAuto(ddlApproveSha, { OC_GOVERNOR_AUDIT_CMD: approveCmd })
+    assert.equal(blastApprove.status, 0, `auto-audit approve MUST re-check & pass: ${blastApprove.stderr}`)
+    assert.match(blastApprove.stdout, /独立审计 Agent 自动批准并复验通过/)
+    const approvedId = `gov-ddl-${ddlApproveSha.slice(0, 12)}`
+    const approvedDoc = JSON.parse(readFileSync(join(pendingDir, `${approvedId}.json`), 'utf8'))
+    assert.equal(approvedDoc.status, 'approved')
+    assert.equal(approvedDoc.decision.decidedByKind, 'agent_auditor')
+    assert.match(approvedDoc.decision.issuedArtifactId, /^bv-[0-9a-f]{16}$/)
+
+    // 3. Destructive migration -> auto-audit rejects -> fail-closed exit 1 AND persisted as status=rejected (zero pending!)
+    f.git('checkout', '-q', baseSha)
+    mkdirSync(join(f.repo, 'packages/commercial/src/db/migrations'), { recursive: true })
+    writeFileSync(
+      join(f.repo, 'packages/commercial/src/db/migrations/0362_drop_users.sql'),
+      'DROP TABLE users;\n',
+    )
+    f.git('add', '.')
+    f.git('commit', '-qm', 'fix(v5): dangerous drop users table')
+    const ddlRejectSha = f.git('rev-parse', 'HEAD')
+
+    const rejectCmd = `cat >/dev/null; printf '%s\\n' '{"verdict":"reject","summary":"试图删除核心用户表 users，已强制驳回","reason":"存在不可逆用户数据丢失风险","riskLevel":"high"}'`
+    const blastReject = runBlastAuto(ddlRejectSha, { OC_GOVERNOR_AUDIT_CMD: rejectCmd })
+    assert.notEqual(blastReject.status, 0, 'auto-audit reject MUST fail closed')
+    assert.match(blastReject.stderr, /DESTRUCTIVE_DDL_LOCKED/)
+    assert.match(blastReject.stderr, /gpt-6\.2-astra/)
+    assert.match(blastReject.stderr, /核心用户表/)
+    const rejectedId = `gov-ddl-${ddlRejectSha.slice(0, 12)}`
+    const rejectedDoc = JSON.parse(readFileSync(join(pendingDir, `${rejectedId}.json`), 'utf8'))
+    assert.equal(rejectedDoc.status, 'rejected', 'rejected audit MUST NOT stay pending')
+    assert.equal(rejectedDoc.agentAudit.verdict, 'reject')
+
+    // 4. Destructive migration -> auditor crashes -> fail-closed exit 1 AND persisted as status=rejected with verdict=error!
+    f.git('checkout', '-q', baseSha)
+    mkdirSync(join(f.repo, 'packages/commercial/src/db/migrations'), { recursive: true })
+    writeFileSync(
+      join(f.repo, 'packages/commercial/src/db/migrations/0363_drop_other.sql'),
+      'DROP TABLE audit_logs;\n',
+    )
+    f.git('add', '.')
+    f.git('commit', '-qm', 'fix(v5): drop audit logs')
+    const ddlErrorSha = f.git('rev-parse', 'HEAD')
+    const blastErr = runBlastAuto(ddlErrorSha, { OC_GOVERNOR_AUDIT_CMD: 'echo "broken" >&2; exit 2' })
+    assert.notEqual(blastErr.status, 0)
+    const errId = `gov-ddl-${ddlErrorSha.slice(0, 12)}`
+    const errDoc = JSON.parse(readFileSync(join(pendingDir, `${errId}.json`), 'utf8'))
+    assert.equal(errDoc.status, 'rejected')
+    assert.equal(errDoc.agentAudit.verdict, 'error')
+    assert.ok(typeof errDoc.lastError === 'string' && errDoc.lastError.length > 0)
+
+    // 5. v5_selfhost_check_cost_breaker E2E: tripped -> reject blocks (exit 1), approve unlocks (exit 0)!
+    const costFile = join(ctrl, 'cost-breaker.json')
+    writeFileSync(costFile, JSON.stringify({ schemaVersion: 1, tripped: true, dailyUsd: 380, limitUsd: 300 }))
+
+    const runCostBreakerAuto = (extraEnv: Record<string, string>) =>
+      runBash(
+        [
+          `source ${q(TRAIN_GUARDS_LIB)}`,
+          `REPO_ROOT=${q(f.repo)}`,
+          `OC_GOVERNOR_ROOT=${q(govRoot)}`,
+          `OC_V5_GOVERNOR_CONTROL_DIR=${q(ctrl)}`,
+          `OC_V5_GOVERNOR_BIN=${q(OC_GOVERNOR)}`,
+          `OC_V5_COST_BREAKER_FILE=${q(costFile)}`,
+          'OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER=1',
+          'v5_selfhost_check_cost_breaker',
+        ].join('\n'),
+        { ...f.env, OC_GOVERNOR_AUDIT_MODEL: 'gpt-6.2-astra', ...extraEnv },
+      )
+
+    const costRej = runCostBreakerAuto({
+      OC_GOVERNOR_NOW_ISO: '2026-12-03T19:00:00Z',
+      OC_GOVERNOR_AUDIT_CMD: `cat >/dev/null; printf '%s\\n' '{"verdict":"reject","summary":"单日算力超支原因未查明，保持熔断拦截","reason":"需要核实费用峰值来源","riskLevel":"high"}'`,
+    })
+    assert.notEqual(costRej.status, 0, 'cost-breaker reject MUST fail closed')
+    assert.match(costRej.stderr, /\[cost-breaker\].*已熔断/)
+    assert.match(costRej.stderr, /单日算力超支原因未查明/)
+    assert.equal(JSON.parse(readFileSync(costFile, 'utf8')).tripped, true)
+
+    const costOk = runCostBreakerAuto({
+      OC_GOVERNOR_NOW_ISO: '2026-12-03T19:01:00Z',
+      OC_GOVERNOR_AUDIT_CMD: `cat >/dev/null; printf '%s\\n' '{"verdict":"approve","summary":"算力峰值已核实为一次性回归测试，自动解锁恢复发版","reason":"确认预算已恢复可控","riskLevel":"low"}'`,
+    })
+    assert.equal(costOk.status, 0, `cost-breaker approve MUST unlock & pass: ${costOk.stderr}`)
+    assert.match(costOk.stdout, /独立审计 Agent 自动审计通过并已解锁熔断/)
+    assert.equal(JSON.parse(readFileSync(costFile, 'utf8')).tripped, false)
   })
 
   test('skips fix-trailer gate in default personal slim mode, and enforces break-glass rules when V5_SELFHOST_FULL_GOVERNANCE_GATES=1', (t) => {
@@ -2477,6 +2623,8 @@ describe('Static wiring & syntax integrity across all modified scripts', () => {
       'scripts/lib/v5-lease-train-debounce.sh',
       'scripts/v5-selfhost-cutover-survivor.sh',
       'scripts/check-biome-changed.sh',
+      'scripts/harness-gate/oc-governor.sh',
+      'scripts/harness-gate/agent-audit-approval.sh',
     ]) {
       const r = spawnSync('bash', ['-n', join(REPO_ROOT, rel)], { encoding: 'utf8' })
       assert.equal(r.status, 0, `bash -n failed for ${rel}: ${r.stderr}`)

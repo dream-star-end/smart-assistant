@@ -10,6 +10,7 @@ import GovernanceApprovalBlock, { type GovernanceApprovalSpec } from "./Governan
 const mockUseOptionalAuth = vi.fn<() => AuthSession | null>();
 const mockGetApproval = vi.fn();
 const mockDecideApproval = vi.fn();
+const mockAutoAuditApproval = vi.fn();
 const mockResumeApproval = vi.fn();
 
 vi.mock("../../hooks/useProjectScope", () => ({
@@ -22,6 +23,7 @@ vi.mock("../../lib/api/governanceApi", async (importOriginal) => {
     ...actual,
     getGovernanceApproval: (...args: unknown[]) => mockGetApproval(...args),
     decideGovernanceApproval: (...args: unknown[]) => mockDecideApproval(...args),
+    autoAuditGovernanceApproval: (...args: unknown[]) => mockAutoAuditApproval(...args),
     resumeGovernanceApproval: (...args: unknown[]) => mockResumeApproval(...args),
   };
 });
@@ -586,5 +588,117 @@ describe("GovernanceApprovalBlock", () => {
     expect(screen.queryByText("迟到的旧审批单标题")).not.toBeInTheDocument();
 
     unmount();
+  });
+
+  it("triggers autoAuditGovernanceApproval from pending card, renders Agent approved banner without human wording, and sends Agent receipt", async () => {
+    const pending = makeApproval();
+    const agentApproved = makeApproval({
+      status: "approved",
+      version: 4,
+      decision: {
+        action: "approve",
+        decidedBy: "agent-auditor:gpt-6.2-astra",
+        decidedByKind: "agent_auditor",
+        decidedAt: new Date().toISOString(),
+        issuedArtifactId: "bv-agent-20261204",
+        resumeStatus: "started",
+        agentAudit: {
+          verdict: "approve",
+          model: "gpt-6.2-astra",
+          summary: "仅修改计费日志字段，未改动扣费逻辑",
+          reason: "diff 仅涉及 logger.info 调用",
+          riskLevel: "low",
+          checkedAt: new Date().toISOString(),
+          durationMs: 1420,
+        },
+      },
+    });
+    mockGetApproval.mockResolvedValueOnce({ approval: pending });
+    mockAutoAuditApproval.mockResolvedValueOnce({ ok: true, approval: agentApproved });
+    const sendUserText = vi.fn();
+
+    render(<GovernanceApprovalBlock spec={validSpec} sendUserText={sendUserText} chatBusy={false} />);
+    await screen.findByText("服务端权威标题：核心计费文件放行审批");
+
+    fireEvent.click(screen.getByRole("button", { name: /交给独立 Agent 自动审计/ }));
+
+    expect(await screen.findByText("已由独立审计 Agent 自动批准生效，正在自动续跑发版")).toBeInTheDocument();
+    expect(screen.queryByText(/已由你批准/)).not.toBeInTheDocument();
+    expect(screen.getByText("gpt-6.2-astra")).toBeInTheDocument();
+    expect(screen.getByText("仅修改计费日志字段，未改动扣费逻辑")).toBeInTheDocument();
+    expect(screen.getByText(/diff 仅涉及 logger\.info 调用/)).toBeInTheDocument();
+
+    expect(mockAutoAuditApproval).toHaveBeenCalledWith(fakeAuth, "gov-blast_20261127_001", {
+      autoResumeTrain: true,
+      expectedVersion: 3,
+      expectedSha256: "deadbeef0123456789",
+    });
+
+    expect(sendUserText).toHaveBeenCalledTimes(1);
+    expect(sendUserText).toHaveBeenCalledWith(expect.stringContaining("独立审计 Agent"));
+    expect(sendUserText).toHaveBeenCalledWith(expect.stringContaining("gpt-6.2-astra"));
+    expect(sendUserText).toHaveBeenCalledWith(expect.stringContaining("bv-agent-20261204"));
+
+    fireEvent.click(screen.getByRole("button", { name: /查看技术详情/ }));
+    expect(screen.getByText(/耗时 1420 ms/)).toBeInTheDocument();
+    expect(screen.getByText(/审计模型 gpt-6\.2-astra/)).toBeInTheDocument();
+  });
+
+  it("renders Agent auto-rejected and fail-closed error banners with model badge, summary, and error reason", async () => {
+    mockGetApproval.mockResolvedValueOnce({
+      approval: makeApproval({
+        status: "rejected",
+        decision: {
+          action: "reject",
+          decidedBy: "agent-auditor:gpt-6.2-astra",
+          decidedByKind: "agent_auditor",
+          decidedAt: new Date().toISOString(),
+          agentAudit: {
+            verdict: "reject",
+            model: "gpt-6.2-astra",
+            summary: "检测到扣费费率常量被修改，已自动驳回",
+            reason: "billing/ledger.ts 更改了 unitPrice 系数",
+            riskLevel: "high",
+            checkedAt: new Date().toISOString(),
+            durationMs: 2100,
+          },
+        },
+      }),
+    });
+
+    const r1 = render(<GovernanceApprovalBlock spec={validSpec} />);
+    expect(await screen.findByText("已由独立审计 Agent 自动驳回，线上版本保持不变")).toBeInTheDocument();
+    expect(screen.queryByText(/已由你驳回/)).not.toBeInTheDocument();
+    expect(screen.getByText("gpt-6.2-astra")).toBeInTheDocument();
+    expect(screen.getByText("检测到扣费费率常量被修改，已自动驳回")).toBeInTheDocument();
+    expect(screen.getByText(/billing\/ledger\.ts 更改了 unitPrice 系数/)).toBeInTheDocument();
+    r1.unmount();
+
+    mockGetApproval.mockResolvedValueOnce({
+      approval: makeApproval({
+        status: "rejected",
+        decision: {
+          action: "reject",
+          decidedBy: "agent-auditor:gpt-6.2-astra",
+          decidedByKind: "agent_auditor",
+          decidedAt: new Date().toISOString(),
+          agentAudit: {
+            verdict: "error",
+            model: "gpt-6.2-astra",
+            summary: "独立审计进程返回非法输出，按 fail-closed 拦截",
+            error: "invalid JSON from codex exec",
+            checkedAt: new Date().toISOString(),
+            durationMs: 3200,
+          },
+        },
+      }),
+    });
+
+    render(<GovernanceApprovalBlock spec={validSpec} />);
+    expect(await screen.findByText("独立审计 Agent 调用异常，已按 fail-closed 自动拦截")).toBeInTheDocument();
+    expect(screen.queryByText(/已由你驳回/)).not.toBeInTheDocument();
+    expect(screen.getByText("gpt-6.2-astra")).toBeInTheDocument();
+    expect(screen.getByText("独立审计进程返回非法输出，按 fail-closed 拦截")).toBeInTheDocument();
+    expect(screen.getByText(/invalid JSON from codex exec/)).toBeInTheDocument();
   });
 });

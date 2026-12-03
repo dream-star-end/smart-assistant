@@ -1,0 +1,410 @@
+#!/usr/bin/env bash
+# agent-audit-approval.sh — Independent Read-Only Agent Auditor for OCV5-1014.
+#
+# Evaluates a personal-edition governance gate trigger (blast_voucher / a0_approval / breaker_unlock)
+# in strict fail-closed mode:
+#   - Commercial branch (feat/v5-aurora-rewrite / *v5-aurora-rewrite*) is physically hard-locked
+#     on line 1: exits 21 immediately without invoking any model.
+#   - Collects bounded (<=24KB) read-only git/SQL/breaker context.
+#   - Invokes either OC_GOVERNOR_AUDIT_CMD (test/override hook) or host `codex exec -s read-only`.
+#   - Strictly parses a single JSON verdict; any timeout, CLI failure, non-JSON, or empty summary
+#     fails closed with verdict="error", decision="reject", exit 1.
+set -Eeuo pipefail
+
+GOV_ROOT="${OC_GOVERNOR_ROOT:-/opt/openclaude/harness-gate}"
+KIND=""
+CODE=""
+BRANCH=""
+APPROVAL_ID=""
+SHA=""
+BASE_REF=""
+REPO_ROOT="."
+FILES_JSON="[]"
+REASON=""
+SUMMARY=""
+TIMEOUT_SEC="${OC_GOVERNOR_AUDIT_TIMEOUT_SEC:-120}"
+MODEL="${OC_GOVERNOR_AUDIT_MODEL:-gpt-6.2-astra}"
+
+now_iso() {
+  if [[ -n "${OC_GOVERNOR_NOW_ISO:-}" ]]; then
+    printf '%s\n' "$OC_GOVERNOR_NOW_ISO"
+  else
+    date -u +%Y-%m-%dT%H:%M:%SZ
+  fi
+}
+
+now_ms() {
+  python3 -c 'import time; print(int(time.time() * 1000))'
+}
+
+emit_error_json() {
+  local verdict="$1" code_field="$2" summary_msg="$3" reason_msg="$4" err_msg="$5" risk_level="$6" dur_ms="$7" exit_code="$8"
+  local ts
+  ts="$(now_iso)"
+  python3 - "$verdict" "$code_field" "$MODEL" "$summary_msg" "$reason_msg" "$err_msg" "$risk_level" "$ts" "$dur_ms" <<'PY'
+import json, sys
+verdict, code_field, model, summary, reason, err, risk, ts, dur_s = sys.argv[1:]
+doc = {
+    "ok": False,
+    "verdict": verdict,
+    "decision": "reject",
+    "model": model,
+    "summary": summary,
+    "reason": reason,
+    "checkedAt": ts,
+    "durationMs": max(0, int(dur_s)),
+}
+if code_field:
+    doc["code"] = code_field
+if risk in ("low", "medium", "high"):
+    doc["riskLevel"] = risk
+if err:
+    doc["error"] = err
+print(json.dumps(doc, ensure_ascii=False))
+PY
+  exit "$exit_code"
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --kind) KIND="${2:-}"; shift 2 ;;
+    --code) CODE="${2:-}"; shift 2 ;;
+    --branch) BRANCH="${2:-}"; shift 2 ;;
+    --approval-id) APPROVAL_ID="${2:-}"; shift 2 ;;
+    --sha) SHA="${2:-}"; shift 2 ;;
+    --base-ref) BASE_REF="${2:-}"; shift 2 ;;
+    --repo-root) REPO_ROOT="${2:-}"; shift 2 ;;
+    --files-json) FILES_JSON="${2:-}"; shift 2 ;;
+    --reason) REASON="${2:-}"; shift 2 ;;
+    --summary) SUMMARY="${2:-}"; shift 2 ;;
+    --timeout) TIMEOUT_SEC="${2:-}"; shift 2 ;;
+    --model) MODEL="${2:-}"; shift 2 ;;
+    --gov-root) GOV_ROOT="${2:-}"; shift 2 ;;
+    -h|--help)
+      echo "Usage: agent-audit-approval --kind <blast_voucher|a0_approval|breaker_unlock> --code <code> --branch <branch> [--approval-id <id>] [--sha <40hex>] [--base-ref <ref>] [--repo-root <dir>] [--files-json <json>] [--reason <text>] [--summary <text>] [--timeout <sec>] [--model <slug>]"
+      exit 0
+      ;;
+    *)
+      emit_error_json "error" "" "独立审计 Agent 调用失败，已按严格全自动 fail-closed 拦截" "invalid CLI argument: $1" "unknown argument: $1" "high" 0 1
+      ;;
+  esac
+done
+
+START_MS="$(now_ms)"
+
+# ── First-line physical hard lock: Commercial branch is NEVER audited or approved ──
+NORM_BRANCH="${BRANCH#refs/heads/}"
+NORM_BRANCH="${NORM_BRANCH#origin/}"
+if [[ "$NORM_BRANCH" == "feat/v5-aurora-rewrite" || "$NORM_BRANCH" == *v5-aurora-rewrite* ]]; then
+  emit_error_json \
+    "reject" \
+    "COMMERCIAL_BRANCH_HARD_LOCK" \
+    "商业分支 feat/v5-aurora-rewrite 永久物理硬锁，禁止自动审计放行" \
+    "COMMERCIAL_BRANCH_HARD_LOCK: commercial branch ${BRANCH} is strictly off-limits" \
+    "" \
+    "high" \
+    0 \
+    21
+fi
+
+case "$KIND" in
+  blast_voucher|a0_approval|breaker_unlock) ;;
+  *)
+    emit_error_json "error" "" "独立审计 Agent 调用失败，已按严格全自动 fail-closed 拦截" "invalid --kind: ${KIND:-<empty>}" "invalid --kind: ${KIND:-<empty>}" "high" 0 1
+    ;;
+esac
+
+if [[ -z "${CODE// /}" || -z "${BRANCH// /}" ]]; then
+  emit_error_json "error" "" "独立审计 Agent 调用失败，已按严格全自动 fail-closed 拦截" "missing required --code or --branch" "missing required --code or --branch" "high" 0 1
+fi
+
+if [[ ! "$TIMEOUT_SEC" =~ ^[1-9][0-9]*$ ]]; then
+  emit_error_json "error" "" "独立审计 Agent 调用失败，已按严格全自动 fail-closed 拦截" "invalid --timeout: ${TIMEOUT_SEC}" "invalid --timeout: ${TIMEOUT_SEC}" "high" 0 1
+fi
+
+if [[ -z "${FILES_JSON// /}" ]]; then
+  FILES_JSON="[]"
+fi
+
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/oc-agent-audit.XXXXXX")"
+cleanup() { rm -rf -- "$TMP_DIR" 2>/dev/null || true; }
+trap cleanup EXIT
+
+PROMPT_FILE="$TMP_DIR/prompt.txt"
+OUT_FILE="$TMP_DIR/out.txt"
+ERR_FILE="$TMP_DIR/err.txt"
+
+# Build bounded (<=24KB) read-only context & audit prompt
+if ! python3 - "$PROMPT_FILE" "$KIND" "$CODE" "$NORM_BRANCH" "$APPROVAL_ID" "$SHA" "$BASE_REF" "$REPO_ROOT" "$FILES_JSON" "$REASON" "$SUMMARY" "$GOV_ROOT" <<'PY' 2>"$ERR_FILE"
+import json, os, pathlib, re, stat, subprocess, sys
+
+(
+    prompt_path, kind, code, branch, approval_id, sha, base_ref,
+    repo_root, files_json, reason, summary, gov_root
+) = sys.argv[1:]
+
+MAX_CONTEXT_BYTES = 24 * 1024
+SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+
+try:
+    files = json.loads(files_json) if files_json.strip() else []
+    if not isinstance(files, list):
+        files = []
+except Exception:
+    files = []
+files = [str(f) for f in files if isinstance(f, str) and f.strip()]
+
+def run_git(git_args):
+    if not repo_root or not os.path.isdir(repo_root):
+        return None
+    try:
+        return subprocess.run(
+            ["git", "-C", repo_root, "-c", "safe.directory=*", *git_args],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15
+        )
+    except Exception:
+        return None
+
+def read_regular_bounded(path_obj: pathlib.Path, max_bytes: int = 8192) -> str:
+    try:
+        if not os.path.lexists(path_obj):
+            return ""
+        st = os.lstat(path_obj)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            return ""
+        data = path_obj.read_bytes()[:max_bytes]
+        return data.decode("utf-8", errors="replace")
+    except Exception:
+        return ""
+
+sections = []
+
+valid_sha = bool(SHA40_RE.fullmatch(sha))
+gchk = run_git(["rev-parse", "--git-dir"]) if valid_sha else None
+git_ok = bool(gchk is not None and gchk.returncode == 0)
+
+if git_ok:
+    msg_res = run_git(["log", "-1", "--format=%B", sha])
+    if msg_res and msg_res.returncode == 0 and msg_res.stdout.strip():
+        sections.append("### Git Commit Message\n" + msg_res.stdout.strip()[:2048])
+
+    resolved_base = ""
+    if base_ref:
+        br = run_git(["rev-parse", "--verify", f"{base_ref}^{{commit}}"])
+        if br and br.returncode == 0:
+            resolved_base = br.stdout.strip()
+    if not resolved_base:
+        br = run_git(["rev-parse", "--verify", f"{sha}^^{{commit}}"])
+        if br and br.returncode == 0:
+            resolved_base = br.stdout.strip()
+
+    for f in files[:20]:
+        nf = f.replace("\\", "/").lstrip("./")
+        if nf.lower().endswith(".sql"):
+            sh_res = run_git(["show", f"{sha}:{nf}"])
+            if sh_res and sh_res.returncode == 0:
+                sections.append(f"### SQL File ({nf} @ {sha[:12]})\n{sh_res.stdout[:8192]}")
+
+    diff_args = (
+        ["diff", "--no-ext-diff", "--unified=3", f"{resolved_base}..{sha}"]
+        if resolved_base
+        else ["show", "--no-ext-diff", "--format=", "--unified=3", sha]
+    )
+    if files:
+        diff_args += ["--", *files[:30]]
+    diff_res = run_git(diff_args)
+    if diff_res and diff_res.returncode == 0 and diff_res.stdout.strip():
+        sections.append("### Git Diff\n" + diff_res.stdout)
+elif files and repo_root and os.path.isdir(repo_root):
+    root_p = pathlib.Path(repo_root)
+    for f in files[:20]:
+        cand = pathlib.Path(f) if pathlib.Path(f).is_absolute() else root_p / f
+        txt = read_regular_bounded(cand, 6144)
+        if txt:
+            sections.append(f"### Target File ({f})\n{txt}")
+
+if kind == "breaker_unlock":
+    ctrl = pathlib.Path(gov_root) / "control"
+    for fname in ("breaker.json", "cost-breaker.json", "breaker-card.md"):
+        txt = read_regular_bounded(ctrl / fname, 4096)
+        if txt.strip():
+            sections.append(f"### Control State: {fname}\n{txt.strip()}")
+    rb_txt = read_regular_bounded(ctrl / "rollbacks.jsonl", 4096)
+    if rb_txt.strip():
+        tail_lines = "\n".join(rb_txt.strip().splitlines()[-10:])
+        sections.append(f"### Recent Rollbacks (tail)\n{tail_lines}")
+
+raw_ctx = "\n\n".join(sections)
+ctx_bytes = raw_ctx.encode("utf-8")
+if len(ctx_bytes) > MAX_CONTEXT_BYTES:
+    raw_ctx = ctx_bytes[:MAX_CONTEXT_BYTES].decode("utf-8", errors="ignore") + "\n\n[TRUNCATED AT 24KB]"
+
+prompt = f"""你是 OpenClaude V5 Selfhost（个人版 feat/v5-selfhost）的独立只读治理审计 Agent。
+你只能基于下方只读上下文做出审慎、严格、fail-closed 的安全裁决，严禁修改任何文件或执行写命令。
+
+## 治理硬底线（必须严格遵守）
+1. 商业分支 feat/v5-aurora-rewrite 永久物理硬锁，任何情况下都必须 reject。
+2. 若 kind=blast_voucher：
+   - 核查 SQL 迁移是否属于破坏性操作（DROP TABLE/COLUMN、TRUNCATE、无默认 NOT NULL、锁表改列类型、危险 DML/DO 块等）；除非确认为安全无损或具有充分保护且不会导致线上用户数据丢失，否则 reject。
+   - 核查计费/支付核心改动是否合理、无未授权绕过或静默篡改扣费逻辑；存在风险则 reject。
+3. 若 kind=a0_approval：
+   - 核查受保护门禁/基线路径改动范围是否克制、理由是否充分；试图削弱保命底线则 reject。
+4. 若 kind=breaker_unlock：
+   - 核查 breaker.json / cost-breaker.json / breaker-card.md 与申请原因，确认问题已明确处置或预算已核实后才可 approve，否则 reject。
+
+## 审批单元数据
+- approvalId: {approval_id or "(pending)"}
+- kind: {kind}
+- code: {code}
+- branch: {branch}
+- sha: {sha or "(none)"}
+- baseRef: {base_ref or "(auto)"}
+- files: {json.dumps(files, ensure_ascii=False)}
+- summary: {summary or "(none)"}
+- reason: {reason or "(none)"}
+
+## 只读上下文（上限 24KB）
+{raw_ctx or "(无附加 diff/状态上下文)"}
+
+## 输出要求（严格遵守）
+仅输出单个合法 JSON 对象，不要包含 Markdown 代码块、解释前缀或多余文字：
+{{"verdict":"approve"|"reject","summary":"<白话中文一句话结论>","reason":"<具体审计依据>","riskLevel":"low"|"medium"|"high"}}
+"""
+
+pathlib.Path(prompt_path).write_text(prompt, encoding="utf-8")
+PY
+then
+  DUR_MS=$(( $(now_ms) - START_MS ))
+  ERR_SNIP="$(head -c 300 "$ERR_FILE" 2>/dev/null | tr '\r\n' '  ' || true)"
+  emit_error_json "error" "" "独立审计 Agent 调用失败，已按严格全自动 fail-closed 拦截" "failed to collect read-only audit context" "${ERR_SNIP:-context collection failed}" "high" "$DUR_MS" 1
+fi
+
+CMD_RC=0
+if [[ -n "${OC_GOVERNOR_AUDIT_CMD:-}" ]]; then
+  set +e
+  AUDIT_KIND="$KIND" \
+  AUDIT_CODE="$CODE" \
+  AUDIT_BRANCH="$NORM_BRANCH" \
+  AUDIT_SHA="$SHA" \
+  AUDIT_FILES_JSON="$FILES_JSON" \
+  AUDIT_APPROVAL_ID="$APPROVAL_ID" \
+  AUDIT_MODEL="$MODEL" \
+  timeout -k 5 "$TIMEOUT_SEC" bash -c "$OC_GOVERNOR_AUDIT_CMD" <"$PROMPT_FILE" >"$OUT_FILE" 2>"$ERR_FILE"
+  CMD_RC=$?
+  set -e
+else
+  if ! command -v codex >/dev/null 2>&1; then
+    DUR_MS=$(( $(now_ms) - START_MS ))
+    emit_error_json "error" "" "独立审计 Agent 调用失败，已按严格全自动 fail-closed 拦截" "host codex CLI not found in PATH" "codex CLI not found in PATH" "high" "$DUR_MS" 1
+  fi
+  local_cd_args=()
+  if [[ -n "$REPO_ROOT" && -d "$REPO_ROOT" ]]; then
+    local_cd_args=(-C "$REPO_ROOT")
+  fi
+  set +e
+  timeout -k 5 "$TIMEOUT_SEC" codex exec -s read-only -m "$MODEL" --ephemeral --skip-git-repo-check "${local_cd_args[@]}" -o "$OUT_FILE" - <"$PROMPT_FILE" >/dev/null 2>"$ERR_FILE"
+  CMD_RC=$?
+  set -e
+fi
+
+DUR_MS=$(( $(now_ms) - START_MS ))
+CHECKED_AT="$(now_iso)"
+
+if [[ "$CMD_RC" -eq 124 || "$CMD_RC" -eq 137 ]]; then
+  emit_error_json "error" "" "独立审计 Agent 调用失败，已按严格全自动 fail-closed 拦截" "独立审计 Agent 执行超时（${TIMEOUT_SEC}s）" "audit command timed out after ${TIMEOUT_SEC}s (rc=${CMD_RC})" "high" "$DUR_MS" 1
+fi
+
+if [[ "$CMD_RC" -ne 0 ]]; then
+  ERR_SNIP="$(head -c 300 "$ERR_FILE" 2>/dev/null | tr '\r\n' '  ' || true)"
+  emit_error_json "error" "" "独立审计 Agent 调用失败，已按严格全自动 fail-closed 拦截" "独立审计 Agent 执行异常（rc=${CMD_RC}）" "audit command exited with code ${CMD_RC}${ERR_SNIP:+: ${ERR_SNIP}}" "high" "$DUR_MS" 1
+fi
+
+# Parse & validate model output strictly (fail-closed)
+PARSE_RC=0
+set +e
+python3 - "$OUT_FILE" "$MODEL" "$CHECKED_AT" "$DUR_MS" <<'PY'
+import json, pathlib, re, sys
+
+out_path, model, checked_at, dur_s = sys.argv[1:]
+dur_ms = max(0, int(dur_s))
+
+def emit_fail(reason: str, err: str):
+    print(json.dumps({
+        "ok": False,
+        "verdict": "error",
+        "decision": "reject",
+        "model": model,
+        "summary": "独立审计 Agent 调用失败，已按严格全自动 fail-closed 拦截",
+        "reason": reason,
+        "error": err,
+        "riskLevel": "high",
+        "checkedAt": checked_at,
+        "durationMs": dur_ms,
+    }, ensure_ascii=False))
+    sys.exit(1)
+
+raw = pathlib.Path(out_path).read_text(encoding="utf-8", errors="replace").strip() if pathlib.Path(out_path).is_file() else ""
+if not raw:
+    emit_fail("独立审计 Agent 返回空输出，按 fail-closed 拦截", "empty stdout from auditor")
+
+candidate = raw
+m_fence = re.fullmatch(r"```(?:json)?\s*([\s\S]*?)\s*```", candidate, flags=re.IGNORECASE)
+if m_fence:
+    candidate = m_fence.group(1).strip()
+
+try:
+    parsed = json.loads(candidate)
+except Exception as exc:
+    emit_fail("独立审计 Agent 输出非合法 JSON，按 fail-closed 拦截", f"invalid JSON output: {exc}")
+
+if not isinstance(parsed, dict):
+    emit_fail("独立审计 Agent 输出不是 JSON 对象，按 fail-closed 拦截", "auditor output is not a JSON object")
+
+verdict = parsed.get("verdict")
+if verdict not in ("approve", "reject"):
+    emit_fail(f"独立审计 Agent 返回非法 verdict={verdict!r}，按 fail-closed 拦截", f"invalid verdict: {verdict!r}")
+
+raw_summary = parsed.get("summary")
+if not isinstance(raw_summary, str):
+    emit_fail("独立审计 Agent 缺少白话结论 summary，按 fail-closed 拦截", "missing summary")
+summary = " ".join(raw_summary.replace("\r", " ").replace("\n", " ").split()).strip()
+if not summary:
+    emit_fail("独立审计 Agent 返回空 summary，按 fail-closed 拦截", "empty summary")
+summary = summary[:400]
+
+raw_reason = parsed.get("reason")
+reason = " ".join(str(raw_reason).replace("\r", " ").replace("\n", " ").split()).strip()[:800] if isinstance(raw_reason, str) and raw_reason.strip() else summary
+
+raw_risk = parsed.get("riskLevel")
+risk_level = raw_risk if raw_risk in ("low", "medium", "high") else ("low" if verdict == "approve" else "high")
+
+if verdict == "approve":
+    print(json.dumps({
+        "ok": True,
+        "verdict": "approve",
+        "decision": "approve",
+        "model": model,
+        "summary": summary,
+        "reason": reason,
+        "riskLevel": risk_level,
+        "checkedAt": checked_at,
+        "durationMs": dur_ms,
+    }, ensure_ascii=False))
+    sys.exit(0)
+
+print(json.dumps({
+    "ok": False,
+    "verdict": "reject",
+    "decision": "reject",
+    "model": model,
+    "summary": summary,
+    "reason": reason,
+    "riskLevel": risk_level,
+    "checkedAt": checked_at,
+    "durationMs": dur_ms,
+}, ensure_ascii=False))
+sys.exit(1)
+PY
+PARSE_RC=$?
+set -e
+exit "$PARSE_RC"

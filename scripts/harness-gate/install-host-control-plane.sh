@@ -3,6 +3,7 @@
 #
 # Installs into ${OC_GOVERNOR_ROOT:-/opt/openclaude/harness-gate}:
 #   - bin/oc-governor (0755, root:root)
+#   - bin/agent-audit-approval (0755, root:root)
 #   - bin/sync-referee (0755, root:root)
 #   - control/ (0755 dir, 0644 state files writable only by root; read-only to containers)
 #   - Initializes control/mode.json = autonomous only if absent (never clobbers active locks!)
@@ -30,6 +31,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -f "$SOURCE_DIR/oc-governor.sh" ]] || { echo "✗ missing $SOURCE_DIR/oc-governor.sh" >&2; exit 1; }
+[[ -f "$SOURCE_DIR/agent-audit-approval.sh" ]] || { echo "✗ missing $SOURCE_DIR/agent-audit-approval.sh" >&2; exit 1; }
 [[ -f "$SOURCE_DIR/sync-referee.sh" ]] || { echo "✗ missing $SOURCE_DIR/sync-referee.sh" >&2; exit 1; }
 
 BIN_DIR="$GOV_ROOT/bin"
@@ -40,6 +42,7 @@ STEWARD_DIR="$GOV_ROOT/steward-receipts"
 
 install -d -m 0755 "$GOV_ROOT" "$BIN_DIR" "$CTRL_DIR" "$APPROVALS_DIR" "$VOUCHERS_DIR" "$STEWARD_DIR"
 install -m 0755 "$SOURCE_DIR/oc-governor.sh" "$BIN_DIR/oc-governor"
+install -m 0755 "$SOURCE_DIR/agent-audit-approval.sh" "$BIN_DIR/agent-audit-approval"
 install -m 0755 "$SOURCE_DIR/sync-referee.sh" "$BIN_DIR/sync-referee"
 
 NOW_UTC="${OC_GOVERNOR_NOW_ISO:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"

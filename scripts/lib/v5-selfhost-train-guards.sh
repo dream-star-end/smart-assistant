@@ -352,7 +352,56 @@ $bad
   esac
 }
 
-# ── 3b. OCV5-955 保留日成本预算护栏 (cost-breaker.json / check-cost-breaker) ──
+# ── 3b. OCV5-955 / OCV5-1014 日成本预算护栏 (cost-breaker.json + 严格全自动 Agent 审计解锁) ──
+_v5_selfhost_read_cost_breaker_state() { # <cost_file>
+  python3 - "$1" <<'PY' 2>/dev/null || echo "invalid"
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+if not isinstance(doc, dict):
+    raise SystemExit(1)
+tripped = "true" if doc.get("tripped") is True else "false"
+daily = "" if doc.get("dailyUsd") is None else str(doc.get("dailyUsd"))
+limit = "" if doc.get("limitUsd") is None else str(doc.get("limitUsd"))
+print(f"{tripped}\t{daily}\t{limit}")
+PY
+}
+
+_v5_selfhost_parse_auto_audit_doc() { # <raw_text> -> NUL-separated: id, status, issuedArtifactId, model, verdict, summary, reason, error
+  python3 - "$1" <<'PY'
+import json, sys
+raw = sys.argv[1]
+doc = None
+try:
+    cand = json.loads(raw)
+    if isinstance(cand, dict):
+        doc = cand
+except Exception:
+    dec = json.JSONDecoder()
+    for idx, ch in enumerate(raw):
+        if ch == "{":
+            try:
+                cand, _ = dec.raw_decode(raw, idx)
+                if isinstance(cand, dict) and any(k in cand for k in ("id", "decision", "agentAudit", "verdict")):
+                    doc = cand
+            except Exception:
+                pass
+doc = doc if isinstance(doc, dict) else {}
+decision = doc.get("decision") if isinstance(doc.get("decision"), dict) else {}
+aa = doc.get("agentAudit") if isinstance(doc.get("agentAudit"), dict) else (decision.get("agentAudit") if isinstance(decision.get("agentAudit"), dict) else {})
+vals = [
+    str(doc.get("id") or ""),
+    str(doc.get("status") or ""),
+    str(decision.get("issuedArtifactId") or ""),
+    str(aa.get("model") or ""),
+    str(aa.get("verdict") or doc.get("verdict") or ""),
+    str(aa.get("summary") or doc.get("summary") or decision.get("note") or ""),
+    str(aa.get("reason") or doc.get("reason") or ""),
+    str(aa.get("error") or doc.get("lastError") or doc.get("error") or ""),
+]
+sys.stdout.buffer.write(b"".join(v.encode("utf-8") + b"\x00" for v in vals))
+PY
+}
+
 v5_selfhost_check_cost_breaker() {
   local cost_file="${OC_V5_COST_BREAKER_FILE:-$(v5_selfhost_governor_control_dir)/cost-breaker.json}"
   local gov_bin="${OC_V5_GOVERNOR_BIN:-$(v5_selfhost_governor_root)/bin/oc-governor}"
@@ -363,7 +412,9 @@ v5_selfhost_check_cost_breaker() {
   fi
   if [[ -n "${OC_V5_DAILY_USD:-}" && -n "${OC_V5_DAILY_LIMIT_USD:-}" && -x "$gov_bin" ]]; then
     gov_root_eff="$(v5_selfhost_governor_root)"
-    if ! OC_GOVERNOR_ROOT="$gov_root_eff" "$gov_bin" check-cost-breaker --daily-usd "$OC_V5_DAILY_USD" --limit-usd "$OC_V5_DAILY_LIMIT_USD" >/dev/null; then
+    local ccb_rc=0
+    OC_GOVERNOR_ROOT="$gov_root_eff" "$gov_bin" check-cost-breaker --daily-usd "$OC_V5_DAILY_USD" --limit-usd "$OC_V5_DAILY_LIMIT_USD" >/dev/null 2>&1 || ccb_rc=$?
+    if (( ccb_rc != 0 )) && [[ "${OC_V5_DISABLE_AGENT_AUTO_AUDIT:-0}" == 1 ]]; then
       _v5_tg_die "[cost-breaker] 日成本预算护栏触发 (dailyUsd=$OC_V5_DAILY_USD >= limitUsd=$OC_V5_DAILY_LIMIT_USD)，拒绝正向切流！补救: 核对预算后执行 oc-governor unlock-breaker --reason \"...\""
     fi
   fi
@@ -373,22 +424,31 @@ v5_selfhost_check_cost_breaker() {
   if [[ -L "$cost_file" || ! -f "$cost_file" ]]; then
     _v5_tg_die "[cost-breaker] cost-breaker.json 不能是符号链接或非普通文件: $cost_file"
   fi
-  state_line="$(python3 - "$cost_file" <<'PY' 2>/dev/null || echo "invalid"
-import json, sys
-doc = json.load(open(sys.argv[1], encoding="utf-8"))
-if not isinstance(doc, dict):
-    raise SystemExit(1)
-tripped = "true" if doc.get("tripped") is True else "false"
-daily = "" if doc.get("dailyUsd") is None else str(doc.get("dailyUsd"))
-limit = "" if doc.get("limitUsd") is None else str(doc.get("limitUsd"))
-print(f"{tripped}\t{daily}\t{limit}")
-PY
-)"
+  state_line="$(_v5_selfhost_read_cost_breaker_state "$cost_file")"
   if [[ "$state_line" == "invalid" ]]; then
     _v5_tg_die "[cost-breaker] cost-breaker.json 解析失败(fail-closed): $cost_file"
   fi
   IFS=$'\t' read -r tripped daily limit <<<"$state_line"
   if [[ "$tripped" == "true" ]]; then
+    if [[ "${OC_V5_DISABLE_AGENT_AUTO_AUDIT:-0}" != 1 && -x "$gov_bin" ]]; then
+      gov_root_eff="$(v5_selfhost_governor_root)"
+      local cb_out="" cb_rc=0
+      cb_out="$(OC_GOVERNOR_ROOT="$gov_root_eff" "$gov_bin" auto-audit-breaker --branch "${OC_V5_TARGET_BRANCH:-feat/v5-selfhost}" --repo-root "${REPO_ROOT:-.}" 2>&1)" || cb_rc=$?
+      local -a _cb_fields=()
+      mapfile -d '' -t _cb_fields < <(_v5_selfhost_parse_auto_audit_doc "$cb_out")
+      local cb_aid="${_cb_fields[0]:-}" cb_status="${_cb_fields[1]:-}" cb_model="${_cb_fields[3]:-}" cb_verdict="${_cb_fields[4]:-}" cb_summary="${_cb_fields[5]:-}" cb_reason="${_cb_fields[6]:-}" cb_err="${_cb_fields[7]:-}"
+      if (( cb_rc == 0 )); then
+        local recheck_line="" re_tripped="" _d="" _l=""
+        recheck_line="$(_v5_selfhost_read_cost_breaker_state "$cost_file")"
+        IFS=$'\t' read -r re_tripped _d _l <<<"$recheck_line"
+        if [[ "$re_tripped" == "false" ]]; then
+          _v5_tg_log "  ✓ [cost-breaker] 独立审计 Agent 自动审计通过并已解锁熔断 (approvalId=${cb_aid:-unknown}, model=${cb_model:-unknown}, summary=${cb_summary:-unlocked})"
+          return 0
+        fi
+        _v5_tg_die "[cost-breaker] 独立审计 Agent 返回通过但 cost-breaker.json 仍处于已熔断状态 (fail-closed, approvalId=${cb_aid:-unknown})"
+      fi
+      _v5_tg_die "[cost-breaker] 宿主日成本预算护栏已熔断 (dailyUsd=${daily:-unknown}, limitUsd=${limit:-unknown})，独立审计 Agent 裁决拦截 (approvalId=${cb_aid:-unknown}, status=${cb_status:-rejected}, model=${cb_model:-unknown}, verdict=${cb_verdict:-error}): ${cb_summary:-独立审计失败已拦截}${cb_err:+ (error=${cb_err})}${cb_reason:+ | 依据: ${cb_reason}}，拒绝正向切流！"
+    fi
     _v5_tg_die "[cost-breaker] 宿主日成本预算护栏已熔断 (dailyUsd=${daily:-unknown}, limitUsd=${limit:-unknown})，拒绝正向切流！补救: 核对预算后执行 oc-governor unlock-breaker --reason \"...\""
   fi
   _v5_tg_log "  ✓ [cost-breaker] 日成本预算正常"
@@ -489,7 +549,6 @@ PY
   local out="" rc=0 gov_root_eff=""
   gov_root_eff="$(v5_selfhost_governor_root)"
   out="$(OC_GOVERNOR_ROOT="$gov_root_eff" OC_GOVERNOR_STRICT_BILLING_LOCK="${OC_GOVERNOR_STRICT_BILLING_LOCK:-0}" "$gov_bin" "${args[@]}" <"$tmp_nul_files" 2>&1)" || rc=$?
-  rm -f -- "$tmp_nul_files" 2>/dev/null || true
   if (( rc != 0 )); then
     local block_meta="" block_code="" block_cls="" scope_tag="" scope_arg="" approval_id=""
     local -a blocked_files=()
@@ -537,13 +596,13 @@ PY
 
     # OCV5-955: Defense-in-depth — personal edition lifts BILLING_CORE_LOCKED even if an older host oc-governor binary returns it.
     if [[ "$block_code" == "BILLING_CORE_LOCKED" && "${OC_GOVERNOR_STRICT_BILLING_LOCK:-0}" != 1 ]]; then
+      rm -f -- "$tmp_nul_files" 2>/dev/null || true
       tsum_note blastRadius "passed-billing-advisory:${branch}:${file_count}" 2>/dev/null || :
       _v5_tg_log "  ⚠ [blast-radius] 个人版已解除 BILLING_CORE_LOCKED 阻断，提示放行 (branch=$branch, sha=${sha:0:12}, files=${file_count})"
       return 0
     fi
 
-    # B1: 绝不为 absolute_reject / COMMERCIAL_BRANCH_HARD_LOCK 建审批单！
-    # NB4: 仅在 record-pending-approval 实际返回 exit 0 时才打印 approvalId 与 /admin/#tab=governance！
+    # B1: 绝不为 absolute_reject / COMMERCIAL_BRANCH_HARD_LOCK 建审批单或调审计 Agent！
     if [[ "$block_cls" == "human_review_required" ]] && [[ "$block_code" == "BILLING_CORE_LOCKED" || "$block_code" == "DESTRUCTIVE_DDL_LOCKED" ]]; then
       local sha_short="${sha:0:12}"
       [[ "$sha_short" =~ ^[0-9a-f]{4,12}$ ]] || sha_short="unknown"
@@ -552,8 +611,7 @@ PY
       if [[ "$block_code" == "BILLING_CORE_LOCKED" ]]; then
         risk_category="billing_change"
       fi
-      local -a rec_args=(
-        record-pending-approval
+      local -a common_args=(
         --id "$approval_id"
         --kind blast_voucher
         --code "$block_code"
@@ -565,16 +623,16 @@ PY
         --total-files "$file_count"
       )
       if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
-        rec_args+=(--sha "$sha")
+        common_args+=(--sha "$sha")
       fi
       if [[ -n "$base_ref" ]]; then
-        rec_args+=(--base-ref "$base_ref")
+        common_args+=(--base-ref "$base_ref")
       fi
       if [[ -n "${LEASE_TRAIN_ID:-}" ]]; then
-        rec_args+=(--train "$LEASE_TRAIN_ID")
+        common_args+=(--train "$LEASE_TRAIN_ID")
       fi
       if [[ -n "${OC_V5_TICKET_ID:-}" ]]; then
-        rec_args+=(--ticket "$OC_V5_TICKET_ID")
+        common_args+=(--ticket "$OC_V5_TICKET_ID")
       fi
       # B3: Lossless JSON array transport of blocked files (preserves spaces, commas, special chars; rejects control chars)
       local blocked_json="[]"
@@ -595,9 +653,46 @@ print(json.dumps(sorted(set(ddl + bill)), ensure_ascii=False))
 PY
 )"
       if [[ "$blocked_json" != "[]" ]]; then
-        rec_args+=(--files-json "$blocked_json")
+        common_args+=(--files-json "$blocked_json")
       fi
-      if OC_GOVERNOR_ROOT="$gov_root_eff" "$gov_bin" "${rec_args[@]}" >/dev/null 2>&1; then
+
+      # OCV5-1014: Default strict automatic independent Agent audit (set OC_V5_DISABLE_AGENT_AUTO_AUDIT=1 for legacy pending-queue mode)
+      if [[ "${OC_V5_DISABLE_AGENT_AUTO_AUDIT:-0}" != 1 ]]; then
+        local audit_out="" audit_rc=0
+        audit_out="$(OC_GOVERNOR_ROOT="$gov_root_eff" "$gov_bin" auto-audit-approval "${common_args[@]}" 2>&1)" || audit_rc=$?
+        local -a _aa_fields=()
+        mapfile -d '' -t _aa_fields < <(_v5_selfhost_parse_auto_audit_doc "$audit_out")
+        local aa_status="${_aa_fields[1]:-}" aa_vid="${_aa_fields[2]:-}" aa_model="${_aa_fields[3]:-}"
+        local aa_verdict="${_aa_fields[4]:-}" aa_summary="${_aa_fields[5]:-}" aa_reason="${_aa_fields[6]:-}" aa_err="${_aa_fields[7]:-}"
+        if (( audit_rc == 0 )) && [[ "$aa_vid" =~ ^bv-[a-z0-9_-]{4,64}$ ]]; then
+          local -a recheck_args=(check-blast-radius --branch "$branch" --repo-root "$scan_root" --files-nul --voucher "$aa_vid")
+          if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            recheck_args+=(--sha "$sha")
+          fi
+          if [[ -n "$base_ref" ]]; then
+            recheck_args+=(--base-ref "$base_ref")
+          fi
+          local recheck_out="" recheck_rc=0
+          recheck_out="$(OC_GOVERNOR_ROOT="$gov_root_eff" OC_GOVERNOR_STRICT_BILLING_LOCK="${OC_GOVERNOR_STRICT_BILLING_LOCK:-0}" "$gov_bin" "${recheck_args[@]}" <"$tmp_nul_files" 2>&1)" || recheck_rc=$?
+          rm -f -- "$tmp_nul_files" 2>/dev/null || true
+          if (( recheck_rc == 0 )); then
+            tsum_note blastRadius "passed-agent-audit:${branch}:${file_count}:${aa_vid}" 2>/dev/null || :
+            _v5_tg_log "  ✓ [blast-radius] 独立审计 Agent 自动批准并复验通过 (branch=$branch, sha=${sha:0:12}, approvalId=${approval_id}, voucherId=${aa_vid}, model=${aa_model:-unknown}, summary=${aa_summary:-approved})"
+            return 0
+          fi
+          _v5_tg_die "[blast-radius] 独立审计 Agent 签发凭证 ${aa_vid} 后复验失败 (fail-closed, branch=$branch, sha=${sha:0:12}, approvalId=${approval_id}):
+$recheck_out"
+        fi
+        rm -f -- "$tmp_nul_files" 2>/dev/null || true
+        _v5_tg_die "[blast-radius] 宿主 oc-governor 拦截并经独立审计 Agent 严格全自动裁决拒绝正向切流 (branch=$branch, sha=${sha:0:12}, files=${file_count}, approvalId=${approval_id}, status=${aa_status:-rejected}, model=${aa_model:-unknown}, verdict=${aa_verdict:-error}):
+审计结论: ${aa_summary:-独立审计 Agent 拦截（fail-closed）}${aa_err:+ (error=${aa_err})}${aa_reason:+ | 依据: ${aa_reason}}
+审批单状态: ${aa_status:-rejected}（不进入人工审批队列）
+$out"
+      fi
+
+      # Legacy fallback when OC_V5_DISABLE_AGENT_AUTO_AUDIT=1
+      rm -f -- "$tmp_nul_files" 2>/dev/null || true
+      if OC_GOVERNOR_ROOT="$gov_root_eff" "$gov_bin" record-pending-approval "${common_args[@]}" >/dev/null 2>&1; then
         _v5_tg_die "[blast-radius] 宿主 oc-governor 拒绝正向切流 (branch=$branch, sha=${sha:0:12}, files=${file_count}, approvalId=${approval_id}):
 $out
 待拍板审批单: approvalId=${approval_id} — 请前往管理后台 /admin/#tab=governance 一键拍板放行或驳回。
@@ -605,10 +700,12 @@ $out
       fi
     fi
 
+    rm -f -- "$tmp_nul_files" 2>/dev/null || true
     _v5_tg_die "[blast-radius] 宿主 oc-governor 拒绝正向切流 (branch=$branch, sha=${sha:0:12}, files=${file_count}):
 $out
 补救: 禁止触碰商业分支 feat/v5-aurora-rewrite；若涉及破坏性 DDL 或计费核心变更，须由宿主机 root 签发凭证 oc-governor issue-blast-voucher 并通过 OC_V5_BLAST_VOUCHER 传入。"
   fi
+  rm -f -- "$tmp_nul_files" 2>/dev/null || true
   tsum_note blastRadius "passed:${branch}:${file_count}" 2>/dev/null || :
   _v5_tg_log "  ✓ [blast-radius] oc-governor 校验通过 (branch=$branch, files=${file_count})"
 }
