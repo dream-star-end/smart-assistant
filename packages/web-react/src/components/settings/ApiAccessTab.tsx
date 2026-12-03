@@ -1,5 +1,5 @@
 import { publicCursorModelId } from "@openclaude/protocol/browser";
-import { Activity, ArrowUpRight, FileSearch, FileText } from "lucide-react";
+import { Activity, ArrowUpRight, FileSearch, FileText, Lock } from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiError,
@@ -144,22 +144,61 @@ const EMPTY_ROWS: never[] = [];
 
 type DeveloperTab = "keys" | "usage" | "audit";
 
+/** 非管理员或 403 权限竞态时的统一空态提示卡（零 403 报错、无大片空白）。 */
+function AdminOnlyNoticeCard() {
+  return (
+    <div className="px-5 py-8 md:px-7" data-testid="api-access-admin-only">
+      <div className="oc-surface-card mx-auto flex max-w-md flex-col items-center gap-3 rounded-2xl px-6 py-8 text-center">
+        <span className="oc-icon-badge size-10 rounded-xl" aria-hidden="true">
+          <Lock size={17} strokeWidth={1.8} />
+        </span>
+        <div className="space-y-1.5">
+          <h3 className="text-section font-semibold text-fg">开发者 API 仅对管理员开放</h3>
+          <p className="text-meta leading-relaxed text-muted">
+            基于当前安全策略，开发者 API 密钥管理与外部调用统计仅面向管理员账号开放。如需接入 Claude Code、CC Switch 等外部客户端，请联系管理员申请权限或切换管理员账号登录。
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /**
- * 设置 → 开发者 API（普通用户安全管理个人 API Keys 与调用统计；仅 admin 显示请求审计 Tab）。
+ * 设置 → 开发者 API（当前基于安全策略仅管理员可访问；非 admin 零请求直接展示权限空态卡）。
  *
- * 顶部采用 Manus 2.0 极简底线 Tab（`API 密钥` | `调用统计` [| `请求审计`]）+ 浅灰圆角提示条。
+ * 顶部采用 Manus 2.0 极简底线 Tab（`API 密钥` | `调用统计` | `请求审计`）+ 浅灰圆角提示条。
  */
 export function ApiAccessTab({
   auth,
   isAdmin = false,
 }: {
   auth: AuthSession;
-  /** 仅管理员可见「请求审计」Tab（非管理员不请求审计端点）。 */
+  /** 仅管理员可访问 API 密钥、调用统计与请求审计（非管理员零请求并展示权限提示卡）。 */
   isAdmin?: boolean;
 }) {
   const [keys, setKeys] = useState<ApiKeySummary[]>([]);
   const [activeTab, setActiveTab] = useState<DeveloperTab>("keys");
+  const [adminDenied, setAdminDenied] = useState(false);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const keysHostRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setAdminDenied(false);
+  }, [auth, isAdmin]);
+
+  // 角色变更竞态兜底：若 ApiKeysSection 收到 HTTP 403 ADMIN_ONLY 而隐藏自身返回 null，
+  // 捕获空挂载状态并优雅落回权限提示卡，避免留下大片空白。
+  useEffect(() => {
+    if (!isAdmin || adminDenied || activeTab !== "keys") return;
+    const host = keysHostRef.current;
+    if (!host) return;
+    const checkEmpty = () => {
+      if (host.childElementCount === 0) setAdminDenied(true);
+    };
+    const observer = new MutationObserver(checkEmpty);
+    observer.observe(host, { childList: true });
+    return () => observer.disconnect();
+  }, [isAdmin, adminDenied, activeTab]);
 
   const tabs = useMemo<{ value: DeveloperTab; label: string }[]>(
     () => [
@@ -188,6 +227,10 @@ export function ApiAccessTab({
     setActiveTab(tabs[next]!.value);
     tabRefs.current[next]?.focus();
   };
+
+  if (!isAdmin || adminDenied) {
+    return <AdminOnlyNoticeCard />;
+  }
 
   return (
     <div className="flex min-w-0 flex-col">
@@ -253,22 +296,39 @@ export function ApiAccessTab({
         </div>
       </div>
 
-      {activeTab === "keys" && <ApiKeysSection auth={auth} onKeysChange={setKeys} />}
+      {activeTab === "keys" && (
+        <div ref={keysHostRef}>
+          <ApiKeysSection auth={auth} onKeysChange={setKeys} />
+        </div>
+      )}
 
-      {activeTab === "usage" && <ApiKeyUsagePanel auth={auth} keys={keys} />}
+      {activeTab === "usage" && (
+        <ApiKeyUsagePanel auth={auth} keys={keys} onForbidden={() => setAdminDenied(true)} />
+      )}
 
-      {isAdmin && activeTab === "audit" && <ApiKeyAuditPanel auth={auth} keys={keys} />}
+      {isAdmin && activeTab === "audit" && (
+        <ApiKeyAuditPanel auth={auth} keys={keys} onForbidden={() => setAdminDenied(true)} />
+      )}
     </div>
   );
 }
 
 /** 消耗统计面板。导出供单测直接挂载(免走 ApiKeysSection 的列表请求)。 */
-export function ApiKeyUsagePanel({ auth, keys }: { auth: AuthSession; keys: ApiKeySummary[] }) {
+export function ApiKeyUsagePanel({
+  auth,
+  keys,
+  onForbidden,
+}: {
+  auth: AuthSession;
+  keys: ApiKeySummary[];
+  onForbidden?: () => void;
+}) {
   const [window, setWindow] = useState<UsageReportWindow>("7d");
   const [keyId, setKeyId] = useState<string>(ALL_KEYS);
   const [report, setReport] = useState<ApiKeyUsageReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
+  const [forbidden, setForbidden] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
   /** 「加载更多」追加的行(第一页永远来自 report.recent，不重复存)。 */
   const [moreRecent, setMoreRecent] = useState<ApiKeyUsageRecent[]>([]);
@@ -298,6 +358,7 @@ export function ApiKeyUsagePanel({ auth, keys }: { auth: AuthSession; keys: ApiK
     loadMoreAbortRef.current = null;
     setLoading(true);
     setErr(null);
+    setForbidden(false);
     setReport(null);
     // 窗口 / key 过滤变了，之前翻出来的分页结果与新条件无关，必须整体重置。
     setMoreRecent([]);
@@ -310,7 +371,13 @@ export function ApiKeyUsagePanel({ auth, keys }: { auth: AuthSession; keys: ApiK
         if (filterGenRef.current === gen) setReport(r);
       })
       .catch((e) => {
-        if (filterGenRef.current === gen) setErr(apiErrorMessage(e, "加载 API Key 消耗统计失败"));
+        if (filterGenRef.current !== gen) return;
+        if (e instanceof ApiError && e.status === 403) {
+          setForbidden(true);
+          onForbidden?.();
+          return;
+        }
+        setErr(apiErrorMessage(e, "加载 API Key 消耗统计失败"));
       })
       .finally(() => {
         if (filterGenRef.current === gen) setLoading(false);
@@ -363,6 +430,11 @@ export function ApiKeyUsagePanel({ auth, keys }: { auth: AuthSession; keys: ApiK
       setRecentBefore(page.next_before);
     } catch (e) {
       if (filterGenRef.current !== gen || ac.signal.aborted) return;
+      if (e instanceof ApiError && e.status === 403) {
+        setForbidden(true);
+        onForbidden?.();
+        return;
+      }
       setRecentErr(apiErrorMessage(e, "加载更多明细失败"));
     } finally {
       if (loadMoreAbortRef.current === ac) loadMoreAbortRef.current = null;
@@ -399,11 +471,13 @@ export function ApiKeyUsagePanel({ auth, keys }: { auth: AuthSession; keys: ApiK
     })),
   ];
 
+  if (forbidden) return <AdminOnlyNoticeCard />;
+
   return (
     <div className="min-w-0 border-t border-border px-5 py-5" data-api-key-usage>
       <div className="flex flex-wrap items-center gap-2.5 pb-3">
         <div className="flex items-center gap-2">
-          <span className="oc-icon-badge oc-icon-badge-accent h-7 w-7 rounded-sm" aria-hidden>
+          <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-md" aria-hidden>
             <Activity size={14} strokeWidth={1.75} />
           </span>
           <div className="text-section font-semibold text-fg">
@@ -689,7 +763,15 @@ export function ApiKeyUsagePanel({ auth, keys }: { auth: AuthSession; keys: ApiK
  * **安全**：用户消息是不可信输入，只能作为文本节点渲染(React 默认转义),
  * 绝不允许 dangerouslySetInnerHTML;`<pre>` 只负责保留换行/空白。
  */
-export function ApiKeyAuditPanel({ auth, keys }: { auth: AuthSession; keys: ApiKeySummary[] }) {
+export function ApiKeyAuditPanel({
+  auth,
+  keys,
+  onForbidden,
+}: {
+  auth: AuthSession;
+  keys: ApiKeySummary[];
+  onForbidden?: () => void;
+}) {
   const [keyId, setKeyId] = useState<string>(ALL_KEYS);
   const [errorsOnly, setErrorsOnly] = useState(false);
   const [entries, setEntries] = useState<ApiKeyMessageAuditEntry[]>([]);
@@ -735,6 +817,7 @@ export function ApiKeyAuditPanel({ auth, keys }: { auth: AuthSession; keys: ApiK
         if (filterGenRef.current !== gen || ac.signal.aborted) return;
         if (e instanceof ApiError && e.status === 403) {
           setHidden(true);
+          onForbidden?.();
           return;
         }
         setErr(apiErrorMessage(e, "加载请求审计失败"));
@@ -799,7 +882,7 @@ export function ApiKeyAuditPanel({ auth, keys }: { auth: AuthSession; keys: ApiK
     <div className="min-w-0 border-t border-border px-5 py-5" data-api-key-audit>
       <div className="flex flex-wrap items-center gap-2.5 pb-1.5">
         <div className="flex items-center gap-2">
-          <span className="oc-icon-badge h-7 w-7 rounded-sm" aria-hidden>
+          <span className="oc-icon-badge size-7 rounded-md" aria-hidden>
             <FileSearch size={14} strokeWidth={1.75} />
           </span>
           <div className="text-section font-semibold text-fg">请求审计</div>

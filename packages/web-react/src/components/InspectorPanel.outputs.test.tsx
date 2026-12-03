@@ -257,10 +257,32 @@ describe("产出页", () => {
     render(<InspectorPanel messages={session()} width={440} onClose={() => {}} />);
     await outputsReady();
     fireEvent.click(screen.getByTestId("pane-fullscreen-toggle"));
-    expect(screen.getByTestId("pane-fullscreen-dialog")).toBeInTheDocument();
-    expect(screen.getByTestId("pane-fullscreen-docked")).toBeInTheDocument();
-    fireEvent.click(within(screen.getByTestId("pane-fullscreen-dialog")).getByTestId("pane-fullscreen-toggle"));
+    const dialog = screen.getByTestId("pane-fullscreen-dialog");
+    const backdrop = screen.getByTestId("pane-fullscreen-backdrop");
+    const docked = screen.getByTestId("pane-fullscreen-docked");
+    expect(dialog).toBeInTheDocument();
+    expect(dialog.className).toContain("data-[state=open]:oc-dialog-in");
+    expect(backdrop.className).toContain("data-[state=open]:oc-backdrop-in");
+    expect(docked).toHaveTextContent("正在全屏阅读");
+    expect(docked).not.toHaveTextContent("工作台正在全屏影院阅读模式中打开");
+    expect(docked.querySelector(".oc-icon-badge.oc-icon-badge-accent")).not.toBeNull();
+    fireEvent.click(within(dialog).getByTestId("pane-fullscreen-toggle"));
     expect(screen.queryByTestId("pane-fullscreen-dialog")).toBeNull();
+  });
+
+  test("OCV5-997: 空产出轮次的汇总跳转按钮统一使用「会话」术语", async () => {
+    const msgs: ChatMessage[] = [
+      user("u1", "写文件", TS),
+      tool("w1", "Write", { file_path: `${W}/a.md`, content: "# A\n" }),
+      assistant("a1", "已写好", TS + 1000),
+      user("u2", "随便聊聊", TS + 2000),
+      assistant("a2", "你好", TS + 3000),
+    ];
+    render(<InspectorPanelContent messages={msgs} onClose={() => {}} />);
+    await outputsReady();
+    const switchBtn = screen.getByTestId("outputs-empty-switch-all");
+    expect(switchBtn).toHaveTextContent("查看本次会话全部 1 项产出");
+    expect(switchBtn).not.toHaveTextContent("本次任务");
   });
 
   test("移动端底部 Sheet「2-Bar」紧凑阅读器：去 header-safe-t、单轮单文件全出血无套娃、多轮/多文件出极轻微条", async () => {

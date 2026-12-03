@@ -249,7 +249,7 @@ export function formatHotkeyDisplay(combo: string, isMac?: boolean): string[] {
       if (part === "mod") out.push(mac ? "⌘" : "Ctrl");
       else if (part === "ctrl") out.push(mac ? "⌃" : "Ctrl");
       else if (part === "alt") out.push(mac ? "⌥" : "Alt");
-      else if (part === "shift") out.push("⇧");
+      else if (part === "shift") out.push(mac ? "⇧" : "Shift");
     } else {
       if (part.length === 1 && /[a-z]/i.test(part)) {
         out.push(part.toUpperCase());

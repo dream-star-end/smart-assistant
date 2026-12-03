@@ -71,6 +71,7 @@ export async function serveMe(
     appendSetCookie(res, "oc_v5user=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax");
   }
   const lane = await resolveLaneAndApply(req, res, user.id, deps.refreshCookieSecure);
+  const studioAvailable = deps.studio ? deps.studio.access.allows({ id: u.id, role: u.role }) : false;
   sendJson(res, 200, {
     lane,
     user: {
@@ -84,6 +85,7 @@ export async function serveMe(
       wallet_credits: u.wallet_credits,
       period_credits: u.period_credits,
       created_at: u.created_at instanceof Date ? u.created_at.toISOString() : u.created_at,
+      studio_available: studioAvailable,
       org:
         u.org_id !== null
           ? {

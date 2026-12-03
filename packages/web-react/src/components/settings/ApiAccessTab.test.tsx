@@ -488,9 +488,19 @@ describe("pickDefaultModel / buildCcSwitchDeepLink", () => {
   });
 });
 
-describe("ApiAccessTab · 密钥列表与自管", () => {
+describe("ApiAccessTab · 非管理员零 403 与密钥列表自管", () => {
+  test("非管理员零网络请求，直接展示权限提示空态卡", () => {
+    render(<ApiAccessTab auth={auth} isAdmin={false} />);
+    expect(screen.getByTestId("api-access-admin-only")).toBeInTheDocument();
+    expect(screen.getByText("开发者 API 仅对管理员开放")).toBeInTheDocument();
+    expect(api.listApiKeys).not.toHaveBeenCalled();
+    expect(api.getApiKeyUsage).not.toHaveBeenCalled();
+    expect(api.getPublicModels).not.toHaveBeenCalled();
+    expect(fetched).toHaveLength(0);
+  });
+
   test("渲染列表:上限进度、已禁用徽标、接入教程", async () => {
-    render(<ApiAccessTab auth={auth} />);
+    render(<ApiAccessTab auth={auth} isAdmin />);
     const row = await keyRow("11");
     expect(within(row).getByText("my-cli")).toBeInTheDocument();
     expect(within(await keyRow("12")).getByText("paused")).toBeInTheDocument();
@@ -527,7 +537,7 @@ describe("ApiAccessTab · 密钥列表与自管", () => {
       value: { writeText: clipboard },
       configurable: true,
     });
-    render(<ApiAccessTab auth={auth} />);
+    render(<ApiAccessTab auth={auth} isAdmin />);
     await keyRow("11");
     const guide = screen.getByTestId("guide-usage");
     guide.setAttribute("open", "");
@@ -537,7 +547,7 @@ describe("ApiAccessTab · 密钥列表与自管", () => {
   });
 
   test("接入教程:公开模型 id(无引擎前缀)、模型查询地址、CC Switch 深链;整页无 cursor 字样", async () => {
-    render(<ApiAccessTab auth={auth} />);
+    render(<ApiAccessTab auth={auth} isAdmin />);
     await keyRow("11");
     await waitFor(() => expect(api.getPublicModels).toHaveBeenCalledWith(auth));
 
@@ -600,7 +610,7 @@ describe("ApiAccessTab · 密钥列表与自管", () => {
 
   test("默认模型集:列表拉取失败 → 教程展示五个默认家族;opus 位选 opus-5、轻量位选 haiku-4.5", async () => {
     vi.mocked(api.getPublicModels).mockRejectedValue(new Error("boom"));
-    render(<ApiAccessTab auth={auth} />);
+    render(<ApiAccessTab auth={auth} isAdmin />);
     await keyRow("11");
     await waitFor(() => expect(api.getPublicModels).toHaveBeenCalled());
     const guideEnv = screen.getByTestId("guide-env");
@@ -624,7 +634,7 @@ describe("ApiAccessTab · 密钥列表与自管", () => {
       ],
       lockedModels: [],
     });
-    render(<ApiAccessTab auth={auth} />);
+    render(<ApiAccessTab auth={auth} isAdmin />);
     await keyRow("11");
     const families = await waitFor(() => {
       const list = screen.getAllByTestId("guide-family").map((el) => el.textContent);
@@ -647,7 +657,7 @@ describe("ApiAccessTab · 密钥列表与自管", () => {
       plaintext: "oc-cc.zzzz9999.0123456789abcdef0123456789abcdef0123456789abcdef",
       createdAt: "2026-09-07T00:00:00.000Z",
     });
-    render(<ApiAccessTab auth={auth} />);
+    render(<ApiAccessTab auth={auth} isAdmin />);
     await keyRow("11");
     fireEvent.change(screen.getByPlaceholderText(/新密钥名称/), { target: { value: "new-one" } });
     fireEvent.click(screen.getByRole("button", { name: "创建" }));
@@ -671,7 +681,7 @@ describe("ApiAccessTab · 密钥列表与自管", () => {
       value: { writeText: clipboard },
       configurable: true,
     });
-    const view = render(<ApiAccessTab auth={auth} />);
+    const view = render(<ApiAccessTab auth={auth} isAdmin />);
     await keyRow("11");
     fireEvent.click(screen.getByRole("tab", { name: "使用已有密钥" }));
     const input = screen.getByLabelText("完整 API Key");
@@ -694,7 +704,7 @@ describe("ApiAccessTab · 密钥列表与自管", () => {
     expect(screen.getByTestId("ccswitch-deeplink")).toBeDisabled();
     fireEvent.change(input, { target: { value: COMPLETE_KEY } });
     view.unmount();
-    render(<ApiAccessTab auth={auth} />);
+    render(<ApiAccessTab auth={auth} isAdmin />);
     await keyRow("11");
     fireEvent.click(screen.getByRole("tab", { name: "使用已有密钥" }));
     expect(screen.getByLabelText("完整 API Key")).toHaveValue("");
@@ -705,7 +715,7 @@ describe("ApiAccessTab · 密钥列表与自管", () => {
     const paused = { ...KEYS[1], keyPrefix: "abcd1234" };
     vi.mocked(api.listApiKeys).mockResolvedValue([paused]);
     vi.mocked(api.updateApiKey).mockResolvedValue({ ...paused, disabledAt: null });
-    render(<ApiAccessTab auth={auth} />);
+    render(<ApiAccessTab auth={auth} isAdmin />);
     await keyRow("12");
     fireEvent.click(screen.getByRole("tab", { name: "使用已有密钥" }));
     fireEvent.change(screen.getByLabelText("完整 API Key"), { target: { value: COMPLETE_KEY } });
@@ -717,7 +727,7 @@ describe("ApiAccessTab · 密钥列表与自管", () => {
 
   test("创建失败不产生无效链接,显示可重试错误", async () => {
     vi.mocked(api.createApiKey).mockRejectedValueOnce(new Error("offline"));
-    render(<ApiAccessTab auth={auth} />);
+    render(<ApiAccessTab auth={auth} isAdmin />);
     await keyRow("11");
     fireEvent.change(screen.getByPlaceholderText(/新密钥名称/), { target: { value: "MacBook" } });
     fireEvent.click(screen.getByRole("button", { name: "创建" }));
@@ -728,7 +738,7 @@ describe("ApiAccessTab · 密钥列表与自管", () => {
 
   test("公开模型列表加载失败 → 教程退到静态默认值,不报错", async () => {
     vi.mocked(api.getPublicModels).mockRejectedValue(new Error("boom"));
-    render(<ApiAccessTab auth={auth} />);
+    render(<ApiAccessTab auth={auth} isAdmin />);
     await keyRow("11");
     await waitFor(() => expect(api.getPublicModels).toHaveBeenCalled());
     expect(screen.getByTestId("env-snippet").textContent).toContain("ANTHROPIC_MODEL=fable-5.1\n");
@@ -739,7 +749,7 @@ describe("ApiAccessTab · 密钥列表与自管", () => {
 
   test("重命名:Enter 提交 → updateApiKey({label})", async () => {
     vi.mocked(api.updateApiKey).mockResolvedValue({ ...KEYS[0], label: "renamed" });
-    render(<ApiAccessTab auth={auth} />);
+    render(<ApiAccessTab auth={auth} isAdmin />);
     const row = await keyRow("11");
     fireEvent.click(within(row).getByRole("button", { name: "重命名" }));
     const input = within(row).getByRole("textbox", { name: "密钥名称" });
@@ -757,7 +767,7 @@ describe("ApiAccessTab · 密钥列表与自管", () => {
       ...KEYS[0],
       disabledAt: "2026-09-07T00:00:00.000Z",
     });
-    render(<ApiAccessTab auth={auth} />);
+    render(<ApiAccessTab auth={auth} isAdmin />);
     await keyRow("11");
     fireEvent.click(screen.getByRole("switch", { name: "禁用该密钥" }));
     await waitFor(() =>
@@ -777,7 +787,7 @@ describe("ApiAccessTab · 密钥列表与自管", () => {
 
   test("设置上限:只接受正整数;留空清除 → creditLimit:null", async () => {
     vi.mocked(api.updateApiKey).mockResolvedValue({ ...KEYS[1], creditLimit: "500" });
-    render(<ApiAccessTab auth={auth} />);
+    render(<ApiAccessTab auth={auth} isAdmin />);
     await keyRow("12");
     fireEvent.click(screen.getByText("设置上限"));
     const input = screen.getByRole("textbox", { name: "积分上限(留空为不限)" });
@@ -800,16 +810,17 @@ describe("ApiAccessTab · 密钥列表与自管", () => {
     );
   });
 
-  test("列表 403 时整段隐藏(角色变更竞态兜底)", async () => {
+  test("列表 403 时优雅落回权限提示空态卡(角色变更竞态兜底，不留大片空白)", async () => {
     const { ApiError } = await import("../../lib/api");
     vi.mocked(api.listApiKeys).mockRejectedValue(
-      new ApiError({ status: 403, message: "forbidden" }),
+      new ApiError({ status: 403, message: "ADMIN_ONLY" }),
     );
-    render(<ApiAccessTab auth={auth} />);
+    render(<ApiAccessTab auth={auth} isAdmin />);
     await waitFor(() => expect(api.listApiKeys).toHaveBeenCalled());
     await waitFor(() =>
-      expect(screen.queryByPlaceholderText(/新密钥名称/)).not.toBeInTheDocument(),
+      expect(screen.getByTestId("api-access-admin-only")).toBeInTheDocument(),
     );
+    expect(screen.queryByPlaceholderText(/新密钥名称/)).not.toBeInTheDocument();
   });
 });
 
@@ -858,6 +869,16 @@ describe("ApiKeyUsagePanel · 消耗统计", () => {
     expect(within(select).getByRole("option", { name: "paused(已禁用)" })).toBeInTheDocument();
     fireEvent.change(select, { target: { value: "11" } });
     await waitFor(() => expect(api.getApiKeyUsage).toHaveBeenCalledWith(auth, "24h", "11"));
+  });
+
+  test("403 ADMIN_ONLY 时优雅渲染权限提示空态卡而非红色错误", async () => {
+    const { ApiError } = await import("../../lib/api");
+    vi.mocked(api.getApiKeyUsage).mockRejectedValueOnce(
+      new ApiError({ status: 403, message: "ADMIN_ONLY" }),
+    );
+    render(<ApiKeyUsagePanel auth={auth} keys={KEYS} />);
+    expect(await screen.findByTestId("api-access-admin-only")).toBeInTheDocument();
+    expect(screen.queryByText("加载 API Key 消耗统计失败")).not.toBeInTheDocument();
   });
 
   test("加载失败可重试;空数据显示空态", async () => {
@@ -1289,7 +1310,7 @@ describe("ApiKeysSection · 密钥列表分页", () => {
       label: `key-${i}`,
     }));
     vi.mocked(api.listApiKeys).mockResolvedValue(many);
-    render(<ApiAccessTab auth={auth} />);
+    render(<ApiAccessTab auth={auth} isAdmin />);
     await keyRow("100");
     const list = screen.getByTestId("api-keys-list");
     expect(within(list).getAllByText(/^key-\d+$/)).toHaveLength(10);
@@ -1302,7 +1323,7 @@ describe("ApiKeysSection · 密钥列表分页", () => {
   });
 
   test("≤10 把密钥不渲染分页控件", async () => {
-    render(<ApiAccessTab auth={auth} />);
+    render(<ApiAccessTab auth={auth} isAdmin />);
     await keyRow("11");
     expect(screen.queryByTestId("pager-密钥列表")).not.toBeInTheDocument();
   });

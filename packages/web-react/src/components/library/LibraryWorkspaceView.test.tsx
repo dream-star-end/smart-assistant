@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { api } from "../../lib/api";
 import type { AuthSession, ProjectAsset } from "../../lib/types";
 import { ToastProvider } from "../ui";
 import {
@@ -170,6 +171,53 @@ describe("LibraryWorkspaceView", () => {
         const updated = assetsState.find((item) => item.id === id)!;
         return okJson({ asset: updated });
       }
+      if (url.startsWith("/api/project-assets/") && method === "DELETE") {
+        const id = decodeURIComponent(url.replace("/api/project-assets/", ""));
+        assetsState = assetsState.filter((item) => item.id !== id);
+        return okJson({ ok: true }, 204);
+      }
+      if (url === "/api/project-assets" && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          name: string;
+          source: "upload" | "output";
+          url?: string;
+          mime?: string;
+          size?: number;
+        };
+        const created: ProjectAsset = {
+          id: `asset-new-${assetsState.length + 1}`,
+          projectId: null,
+          source: body.source,
+          sessionId: null,
+          name: body.name,
+          url: body.url ?? null,
+          containerPath: null,
+          mime: body.mime ?? null,
+          sizeBytes: body.size ?? null,
+          excerpt: null,
+          pinned: false,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+        assetsState = [created, ...assetsState];
+        return okJson({ asset: created }, 201);
+      }
+      if (url === "https://cdn.example.com/dashboard.tsx" && method === "GET") {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "text/plain" },
+          text: async () => "export function Dashboard() {\n  return <main>Hello</main>;\n}\n",
+        };
+      }
+      if (url === "https://cdn.example.com/huge.txt" && method === "GET") {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "text/plain" },
+          text: async () => "A".repeat(210 * 1024),
+        };
+      }
       return okJson({ error: { message: "not found" } }, 404);
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -261,7 +309,7 @@ describe("LibraryWorkspaceView", () => {
     });
   });
 
-  test("renders high-taste empty state with 新建任务 CTA when no files exist", async () => {
+  test("renders high-taste empty state with 新建会话 CTA when no files exist", async () => {
     fetchMock.mockImplementation(async () => okJson({ assets: [] }));
     const onStartChatWithPrompt = vi.fn();
 
@@ -274,7 +322,124 @@ describe("LibraryWorkspaceView", () => {
     expect(await screen.findByTestId("library-empty-state")).toBeInTheDocument();
     expect(screen.getByText("资料库还是空的")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /新建任务/ }));
+    fireEvent.click(screen.getByRole("button", { name: /新建会话/ }));
     expect(onStartChatWithPrompt).toHaveBeenCalledTimes(1);
+  });
+
+  test("supports uploading reference files, renaming, and deleting with confirmation", async () => {
+    const uploadSpy = vi.spyOn(api, "uploadFile").mockResolvedValue({
+      url: "https://cdn.example.com/notes.md",
+      size: 512,
+      mimeType: "text/markdown",
+      digest: "sha256-notes",
+    });
+
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView auth={AUTH} />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("Q4市场调研报告.pdf")).toBeInTheDocument();
+
+    // Upload a reference file
+    const file = new File(["# 会议纪要"], "notes.md", { type: "text/markdown" });
+    const fileInput = screen.getByTestId("library-upload-input");
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    await waitFor(() => expect(uploadSpy).toHaveBeenCalledWith(AUTH, file));
+    expect(await screen.findByText("notes.md")).toBeInTheDocument();
+
+    // Open preview modal -> rename -> saves via PATCH
+    fireEvent.click(screen.getByRole("button", { name: "dashboard.tsx" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByTestId("asset-text-preview")).toHaveTextContent(
+      "export function Dashboard()",
+    );
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "重命名" }));
+    const renameInput = await screen.findByDisplayValue("dashboard.tsx");
+    fireEvent.change(renameInput, { target: { value: "dashboard-v2.tsx" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/project-assets/asset-code",
+        expect.objectContaining({
+          method: "PATCH",
+          body: JSON.stringify({ name: "dashboard-v2.tsx" }),
+        }),
+      );
+    });
+    expect((await screen.findAllByText("dashboard-v2.tsx")).length).toBeGreaterThanOrEqual(2);
+
+    // Delete via preview modal -> confirm -> DELETE and removed from list
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "删除" }));
+    const confirmDialogs = await screen.findAllByRole("dialog");
+    const confirmDialog = confirmDialogs[confirmDialogs.length - 1]!;
+    fireEvent.click(within(confirmDialog).getByRole("button", { name: "删除" }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/project-assets/asset-code",
+        expect.objectContaining({ method: "DELETE" }),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.queryByText("dashboard-v2.tsx")).not.toBeInTheDocument();
+    });
+
+    uploadSpy.mockRestore();
+  });
+
+  test("renders PDF iframe preview and truncates oversized text previews at 200KB", async () => {
+    const hugeTxt: ProjectAsset = {
+      id: "asset-huge",
+      projectId: null,
+      source: "output",
+      sessionId: null,
+      name: "huge.txt",
+      url: "https://cdn.example.com/huge.txt",
+      containerPath: null,
+      mime: "text/plain",
+      sizeBytes: 210 * 1024,
+      excerpt: null,
+      pinned: false,
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+    const origImpl = fetchMock.getMockImplementation() as (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/project-assets?")) {
+        return okJson({ assets: [SAMPLE_ASSETS[0]!, hugeTxt] });
+      }
+      return origImpl(input, init);
+    });
+
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView auth={AUTH} />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("Q4市场调研报告.pdf")).toBeInTheDocument();
+
+    // PDF iframe preview
+    fireEvent.click(screen.getByRole("button", { name: "Q4市场调研报告.pdf" }));
+    const pdfIframe = await screen.findByTestId("asset-pdf-preview");
+    expect(pdfIframe.tagName).toBe("IFRAME");
+    expect(pdfIframe).toHaveAttribute("src", "https://cdn.example.com/report.pdf");
+
+    // Close and open oversized text asset
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("asset-pdf-preview")).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "huge.txt" }));
+    expect(await screen.findByTestId("asset-preview-truncated-notice")).toHaveTextContent("200 KB");
+    expect(screen.getByTestId("asset-text-preview")).toBeInTheDocument();
   });
 });

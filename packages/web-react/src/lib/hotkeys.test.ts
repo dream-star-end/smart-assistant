@@ -160,7 +160,7 @@ describe("hotkey helpers", () => {
 
   test("formatHotkeyDisplay 按平台输出独立键帽数组", () => {
     expect(formatHotkeyDisplay("mod+shift+o", true)).toEqual(["⌘", "⇧", "O"]);
-    expect(formatHotkeyDisplay("mod+shift+o", false)).toEqual(["Ctrl", "⇧", "O"]);
+    expect(formatHotkeyDisplay("mod+shift+o", false)).toEqual(["Ctrl", "Shift", "O"]);
     expect(formatHotkeyDisplay("mod+.", true)).toEqual(["⌘", "."]);
     expect(formatHotkeyDisplay("alt+k", true)).toEqual(["⌥", "K"]);
     expect(formatHotkeyDisplay("alt+k", false)).toEqual(["Alt", "K"]);

@@ -156,4 +156,34 @@ describe('EmptyState 去 AI 味视觉契约（OCV5-967 / Wave A2）', () => {
     const reportCard = screen.getByRole('button', { name: '写份研究报告' })
     expect(reportCard).toHaveClass('oc-manus-starter-card', 'min-h-[112px]', 'rounded-xl', 'p-4')
   })
+
+  it('OCV5-997: 5 张起步卡放宽至 max-w-4xl md:grid-cols-3 lg:grid-cols-5，且移动端首屏可见前 3 张卡', () => {
+    render(
+      <EmptyState
+        agent={{
+          ...AGENT,
+          starters: ['卡一', '卡二', '卡三', '卡四', '卡五'],
+        }}
+        userName="Alice"
+        onPrefill={() => {}}
+        onChangeAgent={() => {}}
+      />,
+    )
+    const grid = screen.getByTestId('empty-state-starter-grid')
+    expect(grid.className).toContain('max-w-4xl')
+    expect(grid.className).toContain('sm:grid-cols-2')
+    expect(grid.className).toContain('md:grid-cols-3')
+    expect(grid.className).toContain('lg:grid-cols-5')
+    expect(grid.className).not.toContain('md:grid-cols-5')
+
+    // 前 3 张在移动端不被 hidden，仅第 4/5 张在 md 前折叠
+    expect(screen.getByRole('button', { name: '卡一' }).className).not.toContain('hidden')
+    expect(screen.getByRole('button', { name: '卡二' }).className).not.toContain('hidden')
+    expect(screen.getByRole('button', { name: '卡三' }).className).not.toContain('hidden')
+    expect(screen.getByRole('button', { name: '卡四' }).className).toContain('hidden md:flex')
+    expect(screen.getByRole('button', { name: '卡五' }).className).toContain('hidden md:flex')
+    // 移动端收紧卡片高度与内边距以适配 390×844 首屏
+    expect(screen.getByRole('button', { name: '卡三' }).className).toContain('max-sm:min-h-[72px]')
+    expect(screen.getByRole('button', { name: '卡三' }).className).toContain('max-sm:p-3')
+  })
 })

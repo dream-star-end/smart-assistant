@@ -19,7 +19,7 @@ function settingsShortcutLabel(): string {
     typeof navigator === "undefined"
       ? ""
       : `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`;
-  return /Mac|iPhone|iPad|iPod/i.test(platform) ? "⌘⇧," : "Ctrl+⇧+,";
+  return /Mac|iPhone|iPad|iPod/i.test(platform) ? "⌘⇧," : "Ctrl+Shift+,";
 }
 
 const THEME_OPTIONS: ReadonlyArray<{

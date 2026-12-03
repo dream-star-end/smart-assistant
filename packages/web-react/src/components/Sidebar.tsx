@@ -167,16 +167,30 @@ function writeNavSectionsCollapsed(next: SidebarNavSectionsCollapsed): void {
   }
 }
 
-function isContainerStatusRunning(status: string | null | undefined): boolean {
-  if (!status) return false;
-  const normalized = status.trim().toLowerCase();
-  return (
+type SidebarComputerStatusInfo = {
+  state: "running" | "starting" | "error" | "sleeping";
+  tone: "done" | "attention" | "failed" | "idle";
+  title: string;
+};
+
+function resolveSidebarComputerStatus(status: string | null | undefined): SidebarComputerStatusInfo {
+  const normalized = (status ?? "").trim().toLowerCase();
+  if (
     normalized === "running" ||
     normalized === "ready" ||
     normalized === "online" ||
     normalized === "active" ||
     normalized === "healthy"
-  );
+  ) {
+    return { state: "running", tone: "done", title: "云端电脑：运行中" };
+  }
+  if (normalized === "provisioning" || normalized === "starting") {
+    return { state: "starting", tone: "attention", title: "云端电脑：启动中" };
+  }
+  if (normalized === "error" || normalized === "failed") {
+    return { state: "error", tone: "failed", title: "云端电脑：状态异常" };
+  }
+  return { state: "sleeping", tone: "idle", title: "云端电脑：休眠中" };
 }
 
 function readArchivedExpanded(userId: string | undefined): boolean {
@@ -887,7 +901,7 @@ export const Sidebar = memo(function Sidebar({
             data-testid="sidebar-empty-all"
             className="flex h-full flex-col items-center justify-center gap-3 px-4 text-center"
           >
-            <span className="oc-icon-badge oc-icon-badge-accent size-10 rounded-md">
+            <span className="oc-icon-badge oc-icon-badge-accent size-10 rounded-xl">
               <AtelierIcon name="newChat" size={18} />
             </span>
             <div className="flex flex-col gap-1">
@@ -1241,7 +1255,7 @@ export const Sidebar = memo(function Sidebar({
         )}
 
         {/* 搜索条：轻柔微凹槽，图标与快捷键轻盈协调；使用 div 容器避免点右侧清除/命令面板/多选按钮时误触关联聚焦弹起软键盘。 */}
-        <div className="group/search flex h-9 min-w-0 items-center gap-2.5 rounded-lg border border-transparent bg-hover/65 pl-2.5 pr-1 text-muted transition-colors duration-150 hover:border-border/60 focus-within:border-border-strong focus-within:bg-surface [@media(hover:none)]:min-h-11">
+        <div className="group/search flex h-9 min-w-0 items-center gap-2.5 rounded-lg border border-border/40 bg-fg/[0.045] pl-2.5 pr-1 text-muted transition-colors duration-150 hover:border-border/70 focus-within:border-border-strong focus-within:bg-surface [@media(hover:none)]:min-h-11">
           <Search
             size={15}
             strokeWidth={1.65}
@@ -1344,7 +1358,7 @@ export const Sidebar = memo(function Sidebar({
           const hasWorkspaceGroup = Boolean(openSkills || openAutomation || onOpenComputer);
           const hasExploreGroup = Boolean(onOpenSites || onOpenBoard || onOpenMarketplace);
           if (!hasWorkspaceGroup && !hasExploreGroup) return null;
-          const computerRunning = isContainerStatusRunning(containerStatus);
+          const computerState = resolveSidebarComputerStatus(containerStatus);
           return (
             <div className="mt-2.5 flex flex-col gap-2">
               {hasWorkspaceGroup && (
@@ -1353,7 +1367,7 @@ export const Sidebar = memo(function Sidebar({
                     type="button"
                     aria-expanded={!navSectionsCollapsed.workspace}
                     onClick={() => toggleNavSection("workspace")}
-                    className="group/sec flex h-6 items-center gap-1 rounded-md px-2 text-left text-micro font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring"
+                    className="group/sec flex min-h-7 items-center gap-1 rounded-md px-2 text-left text-caption font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-10"
                   >
                     <span>我的工作台</span>
                     <ChevronDown
@@ -1409,8 +1423,8 @@ export const Sidebar = memo(function Sidebar({
                           type="button"
                           data-product-control
                           data-testid="computer-nav"
-                          data-container-status={computerRunning ? "running" : "sleeping"}
-                          title={computerRunning ? "云端电脑：运行中" : "云端电脑：休眠中"}
+                          data-container-status={computerState.state}
+                          title={computerState.title}
                           onClick={onOpenComputer}
                           aria-current={isComputerActive ? "true" : undefined}
                           className={cn(NAV_ITEM_BASE, isComputerActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
@@ -1426,7 +1440,7 @@ export const Sidebar = memo(function Sidebar({
                           />
                           <span className="min-w-0 flex-1 truncate">云端电脑</span>
                           <StatusPill
-                            tone={computerRunning ? "done" : "idle"}
+                            tone={computerState.tone}
                             decorative
                             size="sm"
                             data-testid="computer-status-dot"
@@ -1444,7 +1458,7 @@ export const Sidebar = memo(function Sidebar({
                     type="button"
                     aria-expanded={!navSectionsCollapsed.explore}
                     onClick={() => toggleNavSection("explore")}
-                    className="group/sec flex h-6 items-center gap-1 rounded-md px-2 text-left text-micro font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring"
+                    className="group/sec flex min-h-7 items-center gap-1 rounded-md px-2 text-left text-caption font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-10"
                   >
                     <span>探索</span>
                     <ChevronDown
@@ -1670,9 +1684,9 @@ function paletteKeyLabel(): string {
   return /Mac|iPhone|iPad|iPod/i.test(platform) ? "⌘K" : "Ctrl K";
 }
 
-/** 「⌘⇧O」/「Ctrl+⇧+O」 hint for the New Task button. */
+/** 「⌘⇧O」/「Ctrl+Shift+O」 hint for the New Task button. */
 function newTaskKeyLabel(): string {
   const platform =
     typeof navigator === "undefined" ? "" : `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`;
-  return /Mac|iPhone|iPad|iPod/i.test(platform) ? "⌘⇧O" : "Ctrl+⇧+O";
+  return /Mac|iPhone|iPad|iPod/i.test(platform) ? "⌘⇧O" : "Ctrl+Shift+O";
 }

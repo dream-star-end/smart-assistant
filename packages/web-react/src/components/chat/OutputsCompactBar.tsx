@@ -93,7 +93,9 @@ export function OutputsCompactBar({
     <div
       className={cn(
         "flex shrink-0 items-center border-b border-border bg-surface text-caption text-muted",
-        desktopUnified ? "min-h-13 gap-2 px-3.5 py-2" : "min-h-10 gap-1.5 px-3 py-1.5",
+        desktopUnified
+          ? "min-h-13 gap-2 px-3.5 py-2"
+          : "min-h-11 flex-wrap gap-x-1.5 gap-y-1.5 px-3 py-1.5",
       )}
       data-testid="outputs-compact-strip"
       data-desktop-unified={desktopUnified ? "true" : undefined}
@@ -139,7 +141,12 @@ export function OutputsCompactBar({
       {desktopUnified && showBack && <span aria-hidden className="h-4 w-px shrink-0 bg-border" />}
 
       {showFileName ? (
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div
+          className={cn(
+            "flex flex-1 items-center gap-2",
+            desktopUnified ? "min-w-0" : "min-w-[7.5rem]",
+          )}
+        >
           {leadingBadge}
           <span
             className={cn(
@@ -198,7 +205,11 @@ export function OutputsCompactBar({
             aria-label="查看方式"
           />
         ) : (
-          <div className="oc-surface-recessed flex shrink-0 items-center gap-0.5 rounded-md p-0.5" role="group" aria-label="查看方式">
+          <div
+            className="oc-surface-recessed ml-auto flex shrink-0 items-center gap-0.5 rounded-md p-0.5"
+            role="group"
+            aria-label="查看方式"
+          >
             {viewOptions.map((opt) => {
               const active = opt.value === view;
               const Icon = opt.value === "preview" ? Eye : opt.value === "source" ? Code2 : FileDiff;

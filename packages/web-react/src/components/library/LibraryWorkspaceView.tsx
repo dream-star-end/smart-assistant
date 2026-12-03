@@ -17,19 +17,23 @@ import {
   MessageSquareQuote,
   MoreHorizontal,
   Music,
+  Pencil,
   Pin,
   RefreshCw,
   Search,
   Sparkles,
   Star,
+  Trash2,
+  Upload,
   X,
 } from "lucide-react";
-import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, apiErrorMessage } from "../../lib/api";
+import { type ChangeEvent, type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, apiErrorMessage, fetchTextPreview } from "../../lib/api";
 import { formatBytes, openInNewTab } from "../../lib/chat/download";
 import type { AuthSession, ProjectAsset, Session } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { useFreshSignedUrl, useSignedDownload, useSignedSrc } from "../chat/media";
+import { Markdown } from "../Markdown";
 import {
   Alert,
   Button,
@@ -41,7 +45,10 @@ import {
   IconButton,
   ListSkeleton,
   Modal,
+  Skeleton,
   Spinner,
+  useConfirm,
+  usePrompt,
   useToast,
 } from "../ui";
 import { WorkspaceShellHeader } from "../ui/WorkspaceShellHeader";
@@ -129,11 +136,58 @@ const CODE_EXTS = new Set([
   "graphql",
 ]);
 
+const MAX_TEXT_PREVIEW_BYTES = 200 * 1024;
+const TEXT_PREVIEW_EXTS = new Set([
+  "md",
+  "markdown",
+  "mdx",
+  "txt",
+  "log",
+  "csv",
+  "tsv",
+  "json",
+  "yaml",
+  "yml",
+  "toml",
+  "xml",
+  "sql",
+  "ini",
+  "env",
+  "conf",
+  "tex",
+  "org",
+  ...CODE_EXTS,
+]);
+
 function extractExtension(name: string): string {
   const base = name.split(/[\\/]/).pop() ?? name;
   const dot = base.lastIndexOf(".");
   if (dot <= 0) return "";
   return base.slice(dot + 1).toLowerCase();
+}
+
+function isPdfAsset(asset: Pick<ProjectAsset, "mime" | "name">): boolean {
+  const mime = (asset.mime ?? "").toLowerCase().trim();
+  return mime === "application/pdf" || extractExtension(asset.name) === "pdf";
+}
+
+function isMarkdownAsset(asset: Pick<ProjectAsset, "mime" | "name">): boolean {
+  const mime = (asset.mime ?? "").toLowerCase().trim();
+  const ext = extractExtension(asset.name);
+  return mime === "text/markdown" || ext === "md" || ext === "markdown" || ext === "mdx";
+}
+
+function isTextPreviewableAsset(asset: Pick<ProjectAsset, "mime" | "name">): boolean {
+  const mime = (asset.mime ?? "").toLowerCase().trim();
+  const ext = extractExtension(asset.name);
+  return (
+    mime.startsWith("text/") ||
+    mime === "application/json" ||
+    mime === "application/javascript" ||
+    mime === "application/typescript" ||
+    mime === "application/xml" ||
+    TEXT_PREVIEW_EXTS.has(ext)
+  );
 }
 
 export function classifyAssetCategory(asset: Pick<ProjectAsset, "mime" | "name">): Exclude<LibraryCategory, "all"> {
@@ -379,7 +433,7 @@ function LibraryCardPreview({
 
       {/* 精致文档 / 代码 / 表格微缩预览骨架 */}
       {category === "spreadsheet" ? (
-        <div className="mt-2 grid grid-cols-3 gap-1 rounded-md border border-border/70 bg-surface p-2">
+        <div className="mt-2 grid grid-cols-3 gap-1 rounded-xl border border-border/70 bg-surface p-2">
           <span className="h-1.5 rounded-xs bg-success/40" />
           <span className="h-1.5 rounded-xs bg-success/25" />
           <span className="h-1.5 rounded-xs bg-success/25" />
@@ -391,7 +445,7 @@ function LibraryCardPreview({
           <span className="h-1.5 rounded-xs bg-border-strong/35" />
         </div>
       ) : category === "code" ? (
-        <div className="mt-2 space-y-1.5 rounded-md border border-border/70 bg-code px-2.5 py-2 font-mono">
+        <div className="mt-2 space-y-1.5 rounded-xl border border-border/70 bg-code px-2.5 py-2 font-mono">
           <div className="flex items-center gap-1.5">
             <span className="h-1.5 w-8 rounded-xs bg-info/50" />
             <span className="h-1.5 w-14 rounded-xs bg-border-strong/60" />
@@ -405,7 +459,7 @@ function LibraryCardPreview({
           </div>
         </div>
       ) : category === "media" ? (
-        <div className="mt-2 flex items-center gap-2 rounded-md border border-border/70 bg-surface px-2.5 py-2">
+        <div className="mt-2 flex items-center gap-2 rounded-xl border border-border/70 bg-surface px-2.5 py-2">
           <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-warning-soft text-warning">
             <svg viewBox="0 0 12 12" fill="currentColor" className="size-2.5 translate-x-[0.5px]" aria-hidden="true">
               <path d="M3 2.2a.6.6 0 0 1 .93-.5l5.4 3.8a.6.6 0 0 1 0 .99l-5.4 3.8A.6.6 0 0 1 3 9.8V2.2Z" />
@@ -419,7 +473,7 @@ function LibraryCardPreview({
           </div>
         </div>
       ) : (
-        <div className="mt-2 space-y-1.5 rounded-md border border-border/70 bg-surface px-2.5 py-2">
+        <div className="mt-2 space-y-1.5 rounded-xl border border-border/70 bg-surface px-2.5 py-2">
           <p className="line-clamp-2 text-micro leading-relaxed text-muted">
             {asset.excerpt?.trim() || "点击查看文件详情、下载或引用到新对话。"}
           </p>
@@ -440,11 +494,14 @@ interface AssetActionProps {
   category: Exclude<LibraryCategory, "all">;
   sessionTitle?: string;
   pinning: boolean;
+  mutating?: boolean;
   onPreview: (asset: ProjectAsset, resolvedUrl?: string | null) => void;
   onCopyPath: (asset: ProjectAsset) => void;
   onQuoteInChat?: (asset: ProjectAsset) => void;
   onOpenSession?: (sessionId: string) => void;
   onTogglePin: (asset: ProjectAsset) => void;
+  onRename: (asset: ProjectAsset) => void;
+  onDelete: (asset: ProjectAsset) => void;
 }
 
 function LibraryListRow({
@@ -452,11 +509,14 @@ function LibraryListRow({
   category,
   sessionTitle,
   pinning,
+  mutating = false,
   onPreview,
   onCopyPath,
   onQuoteInChat,
   onOpenSession,
   onTogglePin,
+  onRename,
+  onDelete,
 }: AssetActionProps) {
   const src = resolveAssetSrc(asset);
   const { state, start, cancel } = useSignedDownload(src, asset.name);
@@ -634,6 +694,15 @@ function LibraryListRow({
               <Pin size={14} className="mr-2 text-muted" />
               {asset.pinned ? "取消置顶常用" : "置顶常用"}
             </DropdownMenuItem>
+            <DropdownMenuItem disabled={mutating} onSelect={() => onRename(asset)}>
+              <Pencil size={14} className="mr-2 text-muted" />
+              重命名
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem destructive disabled={mutating} onSelect={() => onDelete(asset)}>
+              <Trash2 size={14} className="mr-2" />
+              删除文件
+            </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
@@ -646,11 +715,14 @@ function LibraryGridCard({
   category,
   sessionTitle,
   pinning,
+  mutating = false,
   onPreview,
   onCopyPath,
   onQuoteInChat,
   onOpenSession,
   onTogglePin,
+  onRename,
+  onDelete,
 }: AssetActionProps) {
   const src = resolveAssetSrc(asset);
   const { state, start, cancel } = useSignedDownload(src, asset.name);
@@ -662,11 +734,11 @@ function LibraryGridCard({
     <article
       data-testid="library-grid-card"
       data-asset-id={asset.id}
-      className="oc-surface-card oc-surface-card-hover group flex flex-col overflow-hidden rounded-lg"
+      className="oc-surface-card oc-surface-card-hover group flex flex-col overflow-hidden rounded-2xl"
     >
       <LibraryCardPreview asset={asset} category={category} onPreview={onPreview} />
 
-      <div className="flex flex-1 flex-col justify-between gap-2 p-3">
+      <div className="flex flex-1 flex-col justify-between gap-2 p-3.5">
         <div className="min-w-0">
           <div className="flex items-start justify-between gap-1.5">
             <p className="truncate text-body font-medium text-fg" title={asset.name}>
@@ -752,6 +824,34 @@ function LibraryGridCard({
             >
               <Star size={13} className={asset.pinned ? "fill-current" : undefined} />
             </IconButton>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <IconButton
+                  aria-label={`${asset.name} 更多操作`}
+                  title="更多操作"
+                  variant="ghost"
+                  size="sm"
+                  shape="square"
+                >
+                  <MoreHorizontal size={14} />
+                </IconButton>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-44">
+                <DropdownMenuItem onSelect={() => onPreview(asset)}>
+                  <ExternalLink size={14} className="mr-2 text-muted" />
+                  预览 / 打开
+                </DropdownMenuItem>
+                <DropdownMenuItem disabled={mutating} onSelect={() => onRename(asset)}>
+                  <Pencil size={14} className="mr-2 text-muted" />
+                  重命名
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem destructive disabled={mutating} onSelect={() => onDelete(asset)}>
+                  <Trash2 size={14} className="mr-2" />
+                  删除文件
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </div>
       </div>
@@ -762,26 +862,93 @@ function LibraryGridCard({
 function AssetPreviewModal({
   asset,
   initialUrl,
+  mutating = false,
   onClose,
   onQuoteInChat,
   onCopyPath,
+  onRename,
+  onDelete,
 }: {
   asset: ProjectAsset | null;
   initialUrl: string | null;
+  mutating?: boolean;
   onClose: () => void;
   onQuoteInChat?: (asset: ProjectAsset) => void;
   onCopyPath: (asset: ProjectAsset) => void;
+  onRename?: (asset: ProjectAsset) => void;
+  onDelete?: (asset: ProjectAsset) => void;
 }) {
+  const toast = useToast();
   const src = asset ? resolveAssetSrc(asset) : null;
   const { url: signedUrl } = useSignedSrc(src);
   const { get } = useFreshSignedUrl(src);
   const { state, start } = useSignedDownload(src, asset?.name ?? "file");
   const displayUrl = initialUrl || signedUrl;
   const category = asset ? classifyAssetCategory(asset) : "other";
+  const isPdf = asset ? isPdfAsset(asset) : false;
+  const isMd = asset ? isMarkdownAsset(asset) : false;
+  const canPreviewText = Boolean(asset && category !== "image" && !isPdf && isTextPreviewableAsset(asset));
+  const extLabel = asset ? (extractExtension(asset.name) || category).toUpperCase() : "FILE";
+
+  const [textLoading, setTextLoading] = useState(false);
+  const [textContent, setTextContent] = useState<string | null>(null);
+  const [textTruncated, setTextTruncated] = useState(false);
+  const [textError, setTextError] = useState<string | null>(null);
+  const [copiedContent, setCopiedContent] = useState(false);
+
+  useEffect(() => {
+    setTextContent(null);
+    setTextTruncated(false);
+    setTextError(null);
+    setCopiedContent(false);
+
+    if (!asset || !canPreviewText || !displayUrl) {
+      setTextLoading(false);
+      return;
+    }
+
+    const ac = new AbortController();
+    setTextLoading(true);
+
+    void fetchTextPreview(displayUrl, ac.signal)
+      .then((raw) => {
+        if (ac.signal.aborted) return;
+        if (raw.length > MAX_TEXT_PREVIEW_BYTES) {
+          setTextContent(raw.slice(0, MAX_TEXT_PREVIEW_BYTES));
+          setTextTruncated(true);
+        } else {
+          setTextContent(raw);
+          setTextTruncated(false);
+        }
+      })
+      .catch((err) => {
+        if (ac.signal.aborted) return;
+        setTextError(apiErrorMessage(err, "加载文本预览失败"));
+      })
+      .finally(() => {
+        if (!ac.signal.aborted) setTextLoading(false);
+      });
+
+    return () => ac.abort();
+  }, [asset, canPreviewText, displayUrl]);
 
   const handleOpenNewTab = async () => {
     const resolved = (await get()) || displayUrl;
     if (resolved) openInNewTab(resolved);
+  };
+
+  const handleCopyPreviewText = async () => {
+    if (!textContent) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(textContent);
+      }
+      setCopiedContent(true);
+      toast("已复制预览内容", "success");
+      setTimeout(() => setCopiedContent(false), 1800);
+    } catch {
+      toast("复制失败", "error");
+    }
   };
 
   return (
@@ -801,6 +968,75 @@ function AssetPreviewModal({
                 className="max-h-[56vh] max-w-full rounded-md object-contain"
               />
             </div>
+          ) : isPdf && displayUrl ? (
+            <div className="space-y-2">
+              <iframe
+                data-testid="asset-pdf-preview"
+                src={displayUrl}
+                title={`PDF 预览：${asset.name}`}
+                className="h-[60vh] w-full rounded-xl border border-border bg-surface"
+              />
+              <p className="text-caption text-faint">
+                若当前浏览器未启用内置 PDF 阅读器，可点击下方「新标签打开」或「下载」查看完整文档。
+              </p>
+            </div>
+          ) : canPreviewText && displayUrl && (textLoading || textContent !== null) ? (
+            <div className="space-y-2.5">
+              {textTruncated && (
+                <div
+                  data-testid="asset-preview-truncated-notice"
+                  className="rounded-xl border border-warning/30 bg-warning-soft/70 px-3.5 py-2 text-caption text-warning"
+                >
+                  文件较大，当前仅在线展示前 200 KB 内容；如需查看完整内容请下载文件。
+                </div>
+              )}
+              {textLoading ? (
+                <div data-testid="asset-preview-loading" className="space-y-2 rounded-xl border border-border bg-surface p-4">
+                  <Skeleton className="h-4 w-2/3 rounded-md" />
+                  <Skeleton className="h-4 w-full rounded-md" />
+                  <Skeleton className="h-4 w-5/6 rounded-md" />
+                  <Skeleton className="h-32 w-full rounded-xl" />
+                </div>
+              ) : isMd ? (
+                <div
+                  data-testid="asset-markdown-preview"
+                  className="max-h-[56vh] overflow-y-auto rounded-xl border border-border bg-surface p-4 text-body text-fg"
+                >
+                  <Markdown readOnly autoDetectCode={false}>
+                    {textContent || "（空文档）"}
+                  </Markdown>
+                </div>
+              ) : (
+                <div
+                  data-testid="asset-text-preview"
+                  className="overflow-hidden rounded-xl border border-border bg-code"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b border-border/75 px-3.5 py-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="truncate font-mono text-caption font-medium text-fg">
+                        {asset.name}
+                      </span>
+                      <span className="shrink-0 rounded-md bg-hover px-1.5 py-0.5 font-mono text-micro font-medium text-muted">
+                        {extLabel}
+                      </span>
+                    </div>
+                    <IconButton
+                      size="sm"
+                      shape="square"
+                      aria-label="复制预览内容"
+                      title="复制预览内容"
+                      onClick={() => void handleCopyPreviewText()}
+                      className="size-7 shrink-0 text-muted hover:text-fg"
+                    >
+                      {copiedContent ? <Check size={13} className="text-success" /> : <Copy size={13} />}
+                    </IconButton>
+                  </div>
+                  <pre className="max-h-[52vh] overflow-auto px-4 py-3.5 font-mono text-meta leading-relaxed text-fg">
+                    <code>{textContent || "（空文件）"}</code>
+                  </pre>
+                </div>
+              )}
+            </div>
           ) : (
             <div className="oc-surface-recessed space-y-2 rounded-xl p-4">
               <div className="flex items-center gap-3">
@@ -814,8 +1050,13 @@ function AssetPreviewModal({
                   </p>
                 </div>
               </div>
+              {textError && (
+                <p className="text-caption text-muted">
+                  在线内容预览暂不可用，可点击下方「新标签打开」或「下载」查看完整文件。
+                </p>
+              )}
               {asset.containerPath && (
-                <p className="break-all rounded-md bg-surface px-3 py-2 font-mono text-caption text-muted">
+                <p className="break-all rounded-lg bg-surface px-3 py-2 font-mono text-caption text-muted">
                   {asset.containerPath}
                 </p>
               )}
@@ -825,47 +1066,88 @@ function AssetPreviewModal({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            {(asset.containerPath || asset.url) && (
-              <Button variant="ghost" size="sm" onClick={() => onCopyPath(asset)}>
-                <Copy size={14} className="mr-1.5" />
-                复制路径
-              </Button>
-            )}
-            {onQuoteInChat && (
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  onQuoteInChat(asset);
-                  onClose();
-                }}
-              >
-                <MessageSquareQuote size={14} className="mr-1.5" />
-                在对话中引用
-              </Button>
-            )}
-            {src && (
-              <Button variant="secondary" size="sm" onClick={() => void handleOpenNewTab()}>
-                <ExternalLink size={14} className="mr-1.5" />
-                新标签打开
-              </Button>
-            )}
-            {src && (
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={state.phase === "downloading"}
-                onClick={() => void start()}
-              >
-                {state.phase === "downloading" ? (
-                  <Spinner size={14} className="mr-1.5" />
-                ) : (
-                  <Download size={14} className="mr-1.5" />
-                )}
-                下载
-              </Button>
-            )}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onRename && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={mutating}
+                  onClick={() => onRename(asset)}
+                  className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                >
+                  <Pencil size={14} className="mr-1.5" />
+                  重命名
+                </Button>
+              )}
+              {onDelete && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={mutating}
+                  onClick={() => onDelete(asset)}
+                  className="text-danger hover:bg-danger-soft hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                >
+                  <Trash2 size={14} className="mr-1.5" />
+                  删除
+                </Button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {(asset.containerPath || asset.url) && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => onCopyPath(asset)}
+                  className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                >
+                  <Copy size={14} className="mr-1.5" />
+                  复制路径
+                </Button>
+              )}
+              {onQuoteInChat && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    onQuoteInChat(asset);
+                    onClose();
+                  }}
+                  className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                >
+                  <MessageSquareQuote size={14} className="mr-1.5" />
+                  在对话中引用
+                </Button>
+              )}
+              {src && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void handleOpenNewTab()}
+                  className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                >
+                  <ExternalLink size={14} className="mr-1.5" />
+                  新标签打开
+                </Button>
+              )}
+              {src && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={state.phase === "downloading"}
+                  onClick={() => void start()}
+                  className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                >
+                  {state.phase === "downloading" ? (
+                    <Spinner size={14} className="mr-1.5" />
+                  ) : (
+                    <Download size={14} className="mr-1.5" />
+                  )}
+                  下载
+                </Button>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -885,6 +1167,10 @@ export function LibraryWorkspaceView({
   sessionUnreadCount,
 }: LibraryWorkspaceViewProps): ReactElement {
   const toast = useToast();
+  const [confirm, confirmEl] = useConfirm();
+  const [promptText, promptEl] = usePrompt();
+  const uploadInputRef = useRef<HTMLInputElement>(null);
+
   const [accessGen, setAccessGen] = useState(() => auth.getAccessGeneration());
   useEffect(
     () => auth.subscribeAccessGeneration(() => setAccessGen(auth.getAccessGeneration())),
@@ -897,12 +1183,14 @@ export function LibraryWorkspaceView({
   const [assets, setAssets] = useState<ProjectAsset[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState<LibrarySourceFilter>("all");
   const [categoryFilter, setCategoryFilter] = useState<LibraryCategory>("all");
   const [viewMode, setViewMode] = useState<ViewMode>("list");
   const [pinningIds, setPinningIds] = useState<Set<string>>(() => new Set());
+  const [mutatingIds, setMutatingIds] = useState<Set<string>>(() => new Set());
   const [previewTarget, setPreviewTarget] = useState<{
     asset: ProjectAsset;
     url: string | null;
@@ -1032,6 +1320,126 @@ export function LibraryWorkspaceView({
     [auth, toast],
   );
 
+  const handleUploadInputChange = useCallback(
+    async (e: ChangeEvent<HTMLInputElement>) => {
+      const files = Array.from(e.target.files ?? []);
+      e.target.value = "";
+      if (files.length === 0 || uploading) return;
+
+      const reqIdentity = authIdentityRef.current;
+      setUploading(true);
+      setError(null);
+      let successCount = 0;
+      let lastUploadedName = "";
+      let firstError: string | null = null;
+
+      try {
+        for (const file of files) {
+          try {
+            const uploaded = await api.uploadFile(auth, file);
+            if (authIdentityRef.current !== reqIdentity) return;
+            await api.createProjectAsset(auth, {
+              projectId: null,
+              source: "upload",
+              name: file.name,
+              url: uploaded.url,
+              mime: uploaded.mimeType || file.type || undefined,
+              size: uploaded.size ?? file.size,
+              digest: uploaded.digest,
+            });
+            successCount += 1;
+            lastUploadedName = file.name;
+          } catch (err) {
+            if (!firstError) {
+              firstError = apiErrorMessage(err, `上传「${file.name}」失败`);
+            }
+          }
+        }
+
+        if (authIdentityRef.current !== reqIdentity) return;
+        if (successCount > 0) {
+          setReloadNonce((n) => n + 1);
+          toast(
+            successCount === 1
+              ? `已上传「${lastUploadedName}」`
+              : `已上传 ${successCount} 个参考资料`,
+            "success",
+          );
+        }
+        if (firstError) {
+          setError(firstError);
+          toast(firstError, "error");
+        }
+      } finally {
+        if (authIdentityRef.current === reqIdentity) {
+          setUploading(false);
+        }
+      }
+    },
+    [auth, toast, uploading],
+  );
+
+  const handleRename = useCallback(
+    async (asset: ProjectAsset) => {
+      const nextName = await promptText({
+        title: "重命名文件",
+        initial: asset.name,
+        placeholder: "请输入新的文件名称",
+        confirmText: "保存",
+        maxLength: 180,
+      });
+      if (!nextName || nextName === asset.name) return;
+
+      setMutatingIds((prev) => new Set(prev).add(asset.id));
+      try {
+        const updated = await api.patchProjectAsset(auth, asset.id, { name: nextName });
+        setAssets((cur) => cur.map((item) => (item.id === asset.id ? updated : item)));
+        setPreviewTarget((cur) =>
+          cur && cur.asset.id === asset.id ? { ...cur, asset: updated } : cur,
+        );
+        toast(`已重命名为「${updated.name}」`, "success");
+      } catch (err) {
+        toast(apiErrorMessage(err, "重命名文件失败"), "error");
+      } finally {
+        setMutatingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(asset.id);
+          return next;
+        });
+      }
+    },
+    [auth, promptText, toast],
+  );
+
+  const handleDelete = useCallback(
+    async (asset: ProjectAsset) => {
+      const choice = await confirm({
+        title: `删除文件「${asset.name}」？`,
+        body: "删除后将从资料库移除，此操作不可撤销。",
+        confirmText: "删除",
+        danger: true,
+      });
+      if (choice !== true) return;
+
+      setMutatingIds((prev) => new Set(prev).add(asset.id));
+      try {
+        await api.deleteProjectAsset(auth, asset.id);
+        setAssets((cur) => cur.filter((item) => item.id !== asset.id));
+        setPreviewTarget((cur) => (cur && cur.asset.id === asset.id ? null : cur));
+        toast(`已删除「${asset.name}」`, "success");
+      } catch (err) {
+        toast(apiErrorMessage(err, "删除文件失败"), "error");
+      } finally {
+        setMutatingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(asset.id);
+          return next;
+        });
+      }
+    },
+    [auth, confirm, toast],
+  );
+
   const hasActiveFilter = Boolean(query.trim()) || sourceFilter !== "all" || categoryFilter !== "all";
   const clearAllFilters = () => {
     setQuery("");
@@ -1055,9 +1463,9 @@ export function LibraryWorkspaceView({
       )}
 
       <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-5 px-4 py-6 sm:px-8 sm:py-7">
-        {/* 顶栏：左标题 + 计数徽标；右 240×32 搜索框 + 来源过滤 + 列表/网格切换 */}
+        {/* 统一页头骨架：左徽标+标题+计数；右搜索框+来源筛选+视图切换+上传入口 */}
         <header className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-3">
             {onBackToChat && (
               <IconButton
                 aria-label="返回对话"
@@ -1070,36 +1478,57 @@ export function LibraryWorkspaceView({
                 <ArrowLeft size={16} />
               </IconButton>
             )}
-            <h1 className="text-xl font-semibold tracking-tight text-fg">资料库</h1>
             <span
-              data-testid="library-total-badge"
-              className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-hover px-2 text-caption font-medium tabular-nums text-muted"
+              className="oc-icon-badge oc-icon-badge-accent size-9 shrink-0 rounded-xl sm:size-10"
+              aria-hidden="true"
             >
-              {filteredAssets.length}
+              <FolderOpen size={19} strokeWidth={1.75} />
             </span>
-            {copiedId && (
-              <span className="inline-flex items-center gap-1 text-caption text-success">
-                <Check size={12} aria-hidden="true" />
-                已复制
-              </span>
-            )}
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="text-xl font-semibold tracking-tight text-fg sm:text-2xl">资料库</h1>
+                <span
+                  data-testid="library-total-badge"
+                  className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-hover px-2 text-caption font-medium tabular-nums text-muted"
+                >
+                  {filteredAssets.length}
+                </span>
+                {copiedId && (
+                  <span className="inline-flex items-center gap-1 text-caption text-success">
+                    <Check size={12} aria-hidden="true" />
+                    已复制
+                  </span>
+                )}
+              </div>
+              <p className="text-caption text-muted">会话产出与手动上传参考资料统一归档</p>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* 240×32px 圆角搜索框 */}
-            <label className="relative w-full sm:w-[240px]">
+            <input
+              ref={uploadInputRef}
+              type="file"
+              multiple
+              data-testid="library-upload-input"
+              aria-label="选择上传文件"
+              className="hidden"
+              onChange={(e) => void handleUploadInputChange(e)}
+            />
+
+            {/* 统一 h-9 rounded-xl 搜索框 */}
+            <label className="relative w-full sm:w-[220px]">
               <Search
                 size={14}
-                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint"
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint"
                 aria-hidden="true"
               />
               <input
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="搜索文件"
+                placeholder="搜索文件…"
                 aria-label="搜索文件"
-                className="h-8 w-full rounded-md border border-border-strong/75 bg-surface pl-8 pr-7 text-base text-fg placeholder:text-faint outline-none transition-colors focus:border-accent focus:ring-2 focus:ring-ring/25 md:text-sm"
+                className="oc-field-control h-9 w-full rounded-xl border border-border-control pl-8 pr-7 text-base text-fg placeholder:text-faint outline-none transition-colors focus:border-accent focus-visible:ring-2 focus-visible:ring-ring md:text-sm [@media(hover:none)]:min-h-11"
               />
               {query && (
                 <button
@@ -1109,7 +1538,7 @@ export function LibraryWorkspaceView({
                     setQuery("");
                     setDebouncedQuery("");
                   }}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-faint hover:text-fg"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-faint hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <X size={13} />
                 </button>
@@ -1120,7 +1549,7 @@ export function LibraryWorkspaceView({
             <div
               role="group"
               aria-label="文件来源筛选"
-              className="inline-flex h-8 items-center rounded-md border border-border bg-surface p-0.5"
+              className="oc-surface-recessed inline-flex h-9 items-center rounded-xl p-0.5 [@media(hover:none)]:min-h-11"
             >
               {SOURCE_OPTIONS.map((opt) => (
                 <button
@@ -1129,9 +1558,9 @@ export function LibraryWorkspaceView({
                   aria-pressed={sourceFilter === opt.id}
                   onClick={() => setSourceFilter(opt.id)}
                   className={cn(
-                    "h-full rounded-sm px-2.5 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "h-full rounded-lg px-2.5 text-meta transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     sourceFilter === opt.id
-                      ? "bg-active/90 font-medium text-fg"
+                      ? "oc-segmented-thumb font-medium text-fg"
                       : "text-muted hover:text-fg",
                   )}
                 >
@@ -1144,7 +1573,7 @@ export function LibraryWorkspaceView({
             <div
               role="group"
               aria-label="视图切换"
-              className="inline-flex h-8 items-center rounded-md border border-border bg-surface p-0.5"
+              className="oc-surface-recessed inline-flex h-9 items-center rounded-xl p-0.5 [@media(hover:none)]:min-h-11"
             >
               <button
                 type="button"
@@ -1152,9 +1581,9 @@ export function LibraryWorkspaceView({
                 aria-pressed={viewMode === "grid"}
                 onClick={() => setViewMode("grid")}
                 className={cn(
-                  "inline-flex h-full items-center justify-center rounded-sm px-2 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "inline-flex h-full items-center justify-center rounded-lg px-2.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   viewMode === "grid"
-                    ? "bg-active/90 text-fg"
+                    ? "oc-segmented-thumb text-fg"
                     : "text-muted hover:text-fg",
                 )}
               >
@@ -1166,15 +1595,31 @@ export function LibraryWorkspaceView({
                 aria-pressed={viewMode === "list"}
                 onClick={() => setViewMode("list")}
                 className={cn(
-                  "inline-flex h-full items-center justify-center rounded-sm px-2 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "inline-flex h-full items-center justify-center rounded-lg px-2.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   viewMode === "list"
-                    ? "bg-active/90 text-fg"
+                    ? "oc-segmented-thumb text-fg"
                     : "text-muted hover:text-fg",
                 )}
               >
                 <List size={14} />
               </button>
             </div>
+
+            {/* 上传参考资料入口 */}
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={uploading}
+              onClick={() => uploadInputRef.current?.click()}
+              className="h-9 rounded-xl px-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+            >
+              {uploading ? (
+                <Spinner size={14} className="mr-1.5" />
+              ) : (
+                <Upload size={14} className="mr-1.5" aria-hidden="true" />
+              )}
+              {uploading ? "上传中…" : "上传文件"}
+            </Button>
           </div>
         </header>
 
@@ -1193,7 +1638,7 @@ export function LibraryWorkspaceView({
                 aria-pressed={active}
                 onClick={() => setCategoryFilter(tab.id)}
                 className={cn(
-                  "inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-3 text-meta transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
                   active
                     ? "bg-active font-medium text-fg"
                     : "text-muted hover:bg-hover hover:text-fg",
@@ -1247,7 +1692,7 @@ export function LibraryWorkspaceView({
             <p className="mt-1.5 max-w-md text-body text-muted">
               {hasActiveFilter
                 ? "尝试更换搜索关键词，或切换来源与文件分类筛选条件。"
-                : "在对话中拖拽上传参考资料，或让助手生成报告、图表、网页与代码后，所有文件都会自动沉淀到这里。"}
+                : "点击「上传文件」添加参考资料，或在会话中让助手生成报告、图表、网页与代码，所有文件都会自动沉淀到这里。"}
             </p>
             <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
               {hasActiveFilter ? (
@@ -1255,24 +1700,37 @@ export function LibraryWorkspaceView({
                   清除筛选
                 </Button>
               ) : (
-                (onStartChatWithPrompt || onBackToChat) && (
+                <>
                   <Button
-                    variant="primary"
+                    variant="secondary"
                     size="sm"
-                    onClick={() => {
-                      if (onStartChatWithPrompt) {
-                        onStartChatWithPrompt(
-                          "请帮我整理一份结构化调研报告，并导出为可下载的文档文件。",
-                        );
-                      } else {
-                        onBackToChat?.();
-                      }
-                    }}
+                    disabled={uploading}
+                    onClick={() => uploadInputRef.current?.click()}
+                    className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
                   >
-                    <Sparkles size={14} className="mr-1.5" />
-                    新建任务
+                    <Upload size={14} className="mr-1.5" />
+                    上传文件
                   </Button>
-                )
+                  {(onStartChatWithPrompt || onBackToChat) && (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => {
+                        if (onStartChatWithPrompt) {
+                          onStartChatWithPrompt(
+                            "请帮我整理一份结构化调研报告，并导出为可下载的文档文件。",
+                          );
+                        } else {
+                          onBackToChat?.();
+                        }
+                      }}
+                      className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                    >
+                      <Sparkles size={14} className="mr-1.5" />
+                      新建会话
+                    </Button>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -1294,11 +1752,14 @@ export function LibraryWorkspaceView({
                       category={classifyAssetCategory(asset)}
                       sessionTitle={asset.sessionId ? sessionTitleMap.get(asset.sessionId) : undefined}
                       pinning={pinningIds.has(asset.id)}
+                      mutating={mutatingIds.has(asset.id)}
                       onPreview={(a, u) => setPreviewTarget({ asset: a, url: u ?? null })}
                       onCopyPath={(a) => void handleCopyPath(a)}
                       onQuoteInChat={onStartChatWithPrompt ? handleQuoteInChat : undefined}
                       onOpenSession={onOpenSession}
                       onTogglePin={(a) => void handleTogglePin(a)}
+                      onRename={(a) => void handleRename(a)}
+                      onDelete={(a) => void handleDelete(a)}
                     />
                   ))}
                 </ul>
@@ -1317,11 +1778,14 @@ export function LibraryWorkspaceView({
                 category={classifyAssetCategory(asset)}
                 sessionTitle={asset.sessionId ? sessionTitleMap.get(asset.sessionId) : undefined}
                 pinning={pinningIds.has(asset.id)}
+                mutating={mutatingIds.has(asset.id)}
                 onPreview={(a, u) => setPreviewTarget({ asset: a, url: u ?? null })}
                 onCopyPath={(a) => void handleCopyPath(a)}
                 onQuoteInChat={onStartChatWithPrompt ? handleQuoteInChat : undefined}
                 onOpenSession={onOpenSession}
                 onTogglePin={(a) => void handleTogglePin(a)}
+                onRename={(a) => void handleRename(a)}
+                onDelete={(a) => void handleDelete(a)}
               />
             ))}
           </div>
@@ -1331,10 +1795,15 @@ export function LibraryWorkspaceView({
       <AssetPreviewModal
         asset={previewTarget?.asset ?? null}
         initialUrl={previewTarget?.url ?? null}
+        mutating={previewTarget ? mutatingIds.has(previewTarget.asset.id) : false}
         onClose={() => setPreviewTarget(null)}
         onQuoteInChat={onStartChatWithPrompt ? handleQuoteInChat : undefined}
         onCopyPath={(a) => void handleCopyPath(a)}
+        onRename={(a) => void handleRename(a)}
+        onDelete={(a) => void handleDelete(a)}
       />
+      {promptEl}
+      {confirmEl}
     </div>
   );
 }

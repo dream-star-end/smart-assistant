@@ -1,7 +1,7 @@
 import type { PromptPrivacySupport } from '@openclaude/protocol/browser'
 import { Check, Contrast, Moon, RotateCcw, Sun, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { COMPOSER_PREFS_STORAGE_KEY, useLocalComposerPrefs } from '../../hooks/useLocalComposerPrefs'
+import { type RunningSendBehavior, useLocalComposerPrefs } from "../../hooks/useLocalComposerPrefs";
 import type { Theme } from '../../hooks/useTheme'
 import { api, apiErrorMessage } from '../../lib/api'
 import {
@@ -43,49 +43,17 @@ const THEME_OPTIONS: { value: Theme; label: string; icon: typeof Sun }[] = [
   { value: 'system', label: '自动', icon: Contrast },
 ]
 
-export type RunningSendBehavior = 'send-without-interrupting' | 'queue' | 'interrupt'
+export type { RunningSendBehavior };
 
 const RUNNING_SEND_BEHAVIOR_OPTIONS: { value: RunningSendBehavior; label: string }[] = [
-  { value: 'send-without-interrupting', label: '发送但不中断' },
-  { value: 'queue', label: '排队等待' },
-  { value: 'interrupt', label: '打断并立即发送' },
-]
+  { value: "steer", label: "发送但不中断" },
+  { value: "queue", label: "排队等待" },
+  { value: "interrupt", label: "打断并立即发送" },
+];
 
-const COMPOSER_PREFS_CHANGED_EVENT = 'oc:composer-prefs-changed'
-
-function readRunningSendBehavior(): RunningSendBehavior {
-  try {
-    const raw = localStorage.getItem(COMPOSER_PREFS_STORAGE_KEY)
-    if (!raw) return 'send-without-interrupting'
-    const parsed = JSON.parse(raw) as Record<string, unknown>
-    if (
-      parsed.runningSendBehavior === 'queue' ||
-      parsed.runningSendBehavior === 'interrupt' ||
-      parsed.runningSendBehavior === 'send-without-interrupting'
-    ) {
-      return parsed.runningSendBehavior
-    }
-    return 'send-without-interrupting'
-  } catch {
-    return 'send-without-interrupting'
-  }
-}
-
-function writeRunningSendBehavior(behavior: RunningSendBehavior): void {
-  try {
-    const raw = localStorage.getItem(COMPOSER_PREFS_STORAGE_KEY)
-    const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
-    const next = {
-      ...(parsed && typeof parsed === 'object' ? parsed : {}),
-      runningSendBehavior: behavior,
-    }
-    localStorage.setItem(COMPOSER_PREFS_STORAGE_KEY, JSON.stringify(next))
-  } catch {
-    /* private mode / quota */
-  }
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new Event(COMPOSER_PREFS_CHANGED_EVENT))
-  }
+function parseServerRunningSendBehavior(value: unknown): RunningSendBehavior | null {
+  if (value === "steer" || value === "queue" || value === "interrupt") return value;
+  return null;
 }
 
 /** UI 主题枚举 ↔ 后端 preferences 枚举（system ↔ auto）。 */
@@ -204,43 +172,45 @@ export function PreferencesTab({
   const [optimizerClosing, setOptimizerClosing] = useState(false)
   const [confirmLongContext, confirmLongContextEl] = useConfirm()
   const toast = useToast()
-  const composerPrefs = useLocalComposerPrefs()
-  const [runningSendBehavior, setRunningSendBehavior] = useState<RunningSendBehavior>(() =>
-    readRunningSendBehavior(),
-  )
-  const iui = useIntelligentUiState()
+  const composerPrefs = useLocalComposerPrefs();
+  const { setRunningSendBehavior } = composerPrefs;
+  const serverRunningSend = parseServerRunningSendBehavior(
+    (prefs as Record<string, unknown>).running_send_behavior,
+  );
+  const lastSyncedServerRunningSendRef = useRef<RunningSendBehavior | null>(null);
+  const pendingRunningSendCountRef = useRef(0);
+  const iui = useIntelligentUiState();
   const desktopNotify = useSyncExternalStore(
     subscribeDesktopNotifyState,
     getDesktopNotifyState,
     getDesktopNotifyState,
-  )
+  );
 
+  // 初始化或服务端更新 running_send_behavior 时同步到本地唯一源；用户刚刚切换并在途保存时不被旧 prefs 覆盖。
   useEffect(() => {
-    const sync = () => setRunningSendBehavior(readRunningSendBehavior())
-    window.addEventListener(COMPOSER_PREFS_CHANGED_EVENT, sync)
-    window.addEventListener('storage', sync)
-    return () => {
-      window.removeEventListener(COMPOSER_PREFS_CHANGED_EVENT, sync)
-      window.removeEventListener('storage', sync)
-    }
-  }, [])
+    if (!serverRunningSend || pendingRunningSendCountRef.current > 0) return;
+    if (lastSyncedServerRunningSendRef.current === serverRunningSend) return;
+    lastSyncedServerRunningSendRef.current = serverRunningSend;
+    setRunningSendBehavior(serverRunningSend);
+  }, [serverRunningSend, setRunningSendBehavior]);
 
   function handleRunningSendBehaviorChange(value: string) {
     const next: RunningSendBehavior =
-      value === 'queue' || value === 'interrupt' ? value : 'send-without-interrupting'
-    setRunningSendBehavior(next)
-    writeRunningSendBehavior(next)
+      value === "steer" || value === "interrupt" ? value : "queue";
+    lastSyncedServerRunningSendRef.current = next;
+    setRunningSendBehavior(next);
+    pendingRunningSendCountRef.current += 1;
+    void patch({ running_send_behavior: next }).finally(() => {
+      pendingRunningSendCountRef.current = Math.max(0, pendingRunningSendCountRef.current - 1);
+    });
   }
 
-  function handleSendKeyChange(next: 'enter' | 'mod-enter') {
-    composerPrefs.setSendKey(next)
-    // useLocalComposerPrefs.writePrefs 只写 sendKey/fontSize，写回保留 runningSendBehavior。
-    writeRunningSendBehavior(runningSendBehavior)
+  function handleSendKeyChange(next: "enter" | "mod-enter") {
+    composerPrefs.setSendKey(next);
   }
 
-  function handleFontSizeChange(next: 'default' | 'large') {
-    composerPrefs.setFontSize(next)
-    writeRunningSendBehavior(runningSendBehavior)
+  function handleFontSizeChange(next: "default" | "large") {
+    composerPrefs.setFontSize(next);
   }
 
   useEffect(() => {
@@ -365,7 +335,7 @@ export function PreferencesTab({
       )}
 
       {/* 外观：Manus 2.0 三选一可视化图标大卡（浅色 / 深色 / 自动） */}
-      <section className="py-5 first:pt-4">
+      <section id="settings-pref-theme" className="scroll-mt-4 py-5 first:pt-4">
         <div className="mb-1 text-section font-semibold text-fg">外观</div>
         <div className="mb-3 text-caption text-muted">主题</div>
         <div className="grid max-w-md grid-cols-3 gap-3" data-testid="theme-selector-grid">
@@ -405,7 +375,7 @@ export function PreferencesTab({
       </section>
 
       {/* 聊天与任务偏好（对标 Manus 2.0 图 3 Chat preferences） */}
-      <section className="py-5" data-testid="chat-task-preferences">
+      <section id="settings-pref-running-send" className="scroll-mt-4 py-5" data-testid="chat-task-preferences">
         <div className="mb-2 text-section font-semibold text-fg">聊天与任务偏好</div>
         <div className="divide-y divide-border">
           <label className="flex flex-wrap items-center justify-between gap-4 py-3.5">
@@ -419,7 +389,7 @@ export function PreferencesTab({
               aria-label="任务运行时的默认发送行为"
               inputSize="sm"
               className="w-44 shrink-0"
-              value={runningSendBehavior}
+              value={composerPrefs.runningSendBehavior}
               onValueChange={handleRunningSendBehaviorChange}
               options={RUNNING_SEND_BEHAVIOR_OPTIONS}
             />
@@ -428,7 +398,7 @@ export function PreferencesTab({
       </section>
 
       {/* 默认模型 + 思考深度 */}
-      <section className="py-5">
+      <section id="settings-pref-model" className="scroll-mt-4 py-5">
         <div className="mb-2 text-section font-semibold text-fg">对话默认</div>
         <div className="divide-y divide-border">
           <label className="flex items-center justify-between gap-4 py-3.5">
@@ -471,7 +441,7 @@ export function PreferencesTab({
       </section>
 
       {/* 回答样式：Intelligent UI */}
-      <section className="py-5">
+      <section id="settings-pref-iui" className="scroll-mt-4 py-5">
         <div className="mb-2 text-section font-semibold text-fg">回答样式</div>
         <div className="divide-y divide-border">
           <div className="flex items-start justify-between gap-6 py-3.5">
@@ -515,12 +485,12 @@ export function PreferencesTab({
         </div>
       </section>
 
-      <div className="py-5 -mx-5 md:-mx-7">
+      <div id="settings-pref-privacy" className="scroll-mt-4 py-5 -mx-5 md:-mx-7">
         <AssistantPrivacyPreferences key={`${auth.snapshot().epoch}:${activeSessionId ?? "none"}`} auth={auth} privacySupport={privacySupport} sessionId={activeSessionId} profile={prefs.system_assistant_profile} onPatch={onPatch} />
       </div>
 
       {/* 输入：仅本设备 */}
-      <section className="py-5">
+      <section id="settings-pref-send-key" className="scroll-mt-4 py-5">
         <div className="mb-3 flex items-center justify-between gap-2">
           <div className="text-section font-semibold text-fg">输入</div>
           <span className="text-caption text-faint">仅本设备生效</span>
@@ -617,7 +587,7 @@ export function PreferencesTab({
       )}
 
       {/* 通知 */}
-      <section className="py-5">
+      <section id="settings-pref-notify" className="scroll-mt-4 py-5">
         <div className="mb-3 text-section font-semibold text-fg">通知</div>
         <div className="mb-3">
           <QqBindingCard auth={auth} prefs={prefs} onPatch={patch} />
@@ -831,7 +801,7 @@ export function BuiltinHotkeysTable({
   ]
 
   return (
-    <div className="max-w-2xl px-5 py-4 md:px-7 md:py-5" data-testid="hotkeys-editor">
+    <div id="settings-pref-hotkeys" className="scroll-mt-4 max-w-2xl px-5 py-4 md:px-7 md:py-5" data-testid="hotkeys-editor">
       <p className="mb-4 text-meta text-muted">
         个性化你的快捷键 — 点击任意动作右侧的按键框，按下新的组合键即可保存。
       </p>
@@ -871,12 +841,12 @@ export function BuiltinHotkeysTable({
               <div
                 data-conflict={hasConflict || undefined}
                 className={cn(
-                  'flex h-9 min-w-[184px] shrink-0 items-center justify-between gap-2 rounded-lg border bg-surface px-2.5 transition-colors',
+                  "flex h-9 min-w-[184px] shrink-0 items-center justify-between gap-2 rounded-lg border bg-surface px-2.5 transition-colors focus-within:border-border-strong focus-within:ring-2 focus-within:ring-ring/30 [@media(hover:none)]:h-11",
                   hasConflict
-                    ? 'oc-callout-danger ring-2 ring-danger/25'
+                    ? "oc-callout-danger ring-2 ring-danger/25"
                     : isRecording
-                      ? 'border-fg ring-2 ring-fg/15'
-                      : 'border-border hover:border-border-strong',
+                      ? "border-fg ring-2 ring-fg/15"
+                      : "border-border hover:border-border-strong",
                 )}
               >
                 <button
@@ -928,7 +898,7 @@ export function BuiltinHotkeysTable({
                       void commitOverrides({ ...overrides, [meta.action]: '' })
                     }
                   }}
-                  className="flex size-5 shrink-0 items-center justify-center rounded text-faint transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="flex size-5 shrink-0 items-center justify-center rounded text-faint transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-9"
                 >
                   {isCustomized ? (
                     <RotateCcw size={12} strokeWidth={1.8} />

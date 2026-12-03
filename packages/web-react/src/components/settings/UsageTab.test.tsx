@@ -530,3 +530,30 @@ describe("UsageTab 会话明细翻页", () => {
     expect(screen.queryByRole("button", { name: "加载更多" })).toBeNull();
   });
 });
+
+describe("UsageTab 真按日明细视图与交互可达性", () => {
+  test("按日查看按钮补齐 focus-visible 环与触屏最小高度，点击后优先展示真实自然日聚合与标注清晰的会话分组", async () => {
+    const reportWithSeries = {
+      ...makeReport("7d"),
+      series: [
+        { bucket: "2026-07-04", requests: "11", credits: "210" },
+        { bucket: "2026-07-05", requests: "31", credits: "678" },
+      ],
+    } as UsageReport;
+    mockedGetReport.mockResolvedValue(reportWithSeries);
+    render(<UsageTab auth={auth} />);
+
+    const dailyBtn = await screen.findByRole("button", { name: "按日查看 →" });
+    expect(dailyBtn).toHaveClass("focus-visible:ring-2", "[@media(hover:none)]:min-h-11");
+    fireEvent.click(dailyBtn);
+
+    const summary = await screen.findByTestId("usage-daily-summary");
+    expect(within(summary).getByText(/每日用量汇总/)).toBeInTheDocument();
+    expect(within(summary).getByTestId("daily-bucket-2026-07-05")).toHaveTextContent("-678");
+    expect(within(summary).getByTestId("daily-bucket-2026-07-05")).toHaveTextContent("31 次请求");
+    expect(within(summary).getByTestId("daily-bucket-2026-07-04")).toHaveTextContent("-210");
+
+    const sessionsBlock = screen.getByTestId("usage-daily-sessions");
+    expect(within(sessionsBlock).getByText("按会话最近活跃日分组（已加载前 1 条）")).toBeInTheDocument();
+  });
+});

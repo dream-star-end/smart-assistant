@@ -144,7 +144,7 @@ test('md 以上用 228px 统一分组竖导航（含账号卡、搜索框、图�
   )
   expect(screen.getByRole('tab', { name: '用量与计费' })).toBeInTheDocument()
   expect(screen.getByRole('tab', { name: '通用' })).toBeInTheDocument()
-  expect(screen.getByRole('tab', { name: '开发者 API' })).toBeInTheDocument()
+  expect(screen.queryByRole('tab', { name: '开发者 API' })).not.toBeInTheDocument()
   // 图标导航每项含 svg 线框图标
   for (const tab of screen.getAllByRole('tab')) {
     expect(tab.querySelector('svg')).not.toBeNull()
@@ -220,26 +220,34 @@ test('快捷键分区即使偏好接口故障也照常立即渲染（不阻塞�
   )
 })
 
-test('关于页显示构建号与法务入口', () => {
+test('关于页显示构建号与法务入口（构建号不用 oc-kbd，法务链接含焦点环与触屏高度）', () => {
   const meta = document.createElement('meta')
   meta.setAttribute('name', 'oc-build')
   meta.setAttribute('content', 'build-2026.09.15-abc')
   document.head.appendChild(meta)
   try {
     render(<SettingsCenter {...base} initialSection="about" />)
-    expect(screen.getByTestId('about-build')).toHaveTextContent('build-2026.09.15-abc')
-    expect(screen.getByRole('link', { name: '用户协议' })).toHaveAttribute('href', '/terms')
-    expect(screen.getByRole('link', { name: '隐私政策' })).toHaveAttribute('href', '/privacy')
+    const buildEl = screen.getByTestId('about-build')
+    expect(buildEl).toHaveTextContent('build-2026.09.15-abc')
+    expect(buildEl).not.toHaveClass('oc-kbd')
+    expect(buildEl).toHaveClass('rounded-md', 'font-mono', 'text-caption')
+    const terms = screen.getByRole('link', { name: '用户协议' })
+    const privacy = screen.getByRole('link', { name: '隐私政策' })
+    expect(terms).toHaveAttribute('href', '/terms')
+    expect(terms).toHaveClass('focus-visible:ring-2', '[@media(hover:none)]:min-h-11')
+    expect(privacy).toHaveAttribute('href', '/privacy')
+    expect(privacy).toHaveClass('focus-visible:ring-2', '[@media(hover:none)]:min-h-11')
   } finally {
     meta.remove()
   }
 })
 
-test('开发者 API 对普通用户与管理员均可见；内部按角色透传 isAdmin 控制审计能力', async () => {
+test('开发者 API 仅对管理员可见：普通用户隐藏侧栏入口且深链降级到账户页', async () => {
   const first = render(<SettingsCenter {...base} initialSection="api-access" />)
-  expect(screen.getByRole('tab', { name: 'API' })).toHaveAttribute('aria-selected', 'true')
-  expect(await screen.findByText('API 接入页')).toBeInTheDocument()
-  expect(apiAccessProps).toHaveBeenLastCalledWith(expect.objectContaining({ isAdmin: false }))
+  expect(screen.queryByRole('tab', { name: 'API' })).not.toBeInTheDocument()
+  expect(screen.getByRole('tab', { name: '账户' })).toHaveAttribute('aria-selected', 'true')
+  expect(screen.getByText('账户页')).toBeInTheDocument()
+  expect(apiAccessProps).not.toHaveBeenCalled()
   first.unmount()
 
   render(
@@ -253,6 +261,55 @@ test('开发者 API 对普通用户与管理员均可见；内部按角色透传
   expect(tab).toHaveAttribute('aria-selected', 'true')
   expect(await screen.findByText('API 接入页')).toBeInTheDocument()
   expect(apiAccessProps).toHaveBeenLastCalledWith(expect.objectContaining({ isAdmin: true }))
+})
+
+test('移动端在顶部宫格 tabs 下方展示「更多功能」胶囊跳转条并回调 onSwitchToManage', () => {
+  stubMd(false)
+  const onClose = vi.fn()
+  const onSwitchToManage = vi.fn()
+  render(<SettingsCenter {...base} onClose={onClose} onSwitchToManage={onSwitchToManage} />)
+
+  const bar = screen.getByTestId('settings-mobile-manage-bar')
+  expect(bar).toHaveTextContent('更多功能')
+  fireEvent.click(screen.getByRole('button', { name: '自动化' }))
+  expect(onClose).toHaveBeenCalledTimes(1)
+  expect(onSwitchToManage).toHaveBeenCalledWith('cron')
+})
+
+test('桌面左导搜索展示二级设置子项，点击切分区并滚动高亮目标锚点 1.5s', async () => {
+  vi.useFakeTimers()
+  try {
+    stubMd(true)
+    vi.spyOn(api, 'getPreferences').mockResolvedValue({ prefs: {} } as never)
+    const scrollIntoView = vi.fn()
+    const anchor = document.createElement('section')
+    anchor.id = 'settings-pref-running-send'
+    anchor.scrollIntoView = scrollIntoView
+    document.body.appendChild(anchor)
+
+    try {
+      render(<SettingsCenter {...base} />)
+      const search = screen.getByRole('searchbox', { name: '搜索' })
+      fireEvent.change(search, { target: { value: '运行中' } })
+
+      const subBtn = screen.getByRole('button', { name: /运行中发送策略/ })
+      expect(subBtn).toBeInTheDocument()
+      fireEvent.click(subBtn)
+
+      expect(screen.getByRole('tab', { name: '通用' })).toHaveAttribute('aria-selected', 'true')
+      expect(scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' })
+      expect(anchor).toHaveClass('oc-settings-anchor-highlight')
+      expect(anchor).toHaveAttribute('data-search-highlight', 'true')
+
+      vi.advanceTimersByTime(1500)
+      expect(anchor).not.toHaveClass('oc-settings-anchor-highlight')
+      expect(anchor).not.toHaveAttribute('data-search-highlight')
+    } finally {
+      anchor.remove()
+    }
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 const brandIcpSnapshot = BRAND.icp

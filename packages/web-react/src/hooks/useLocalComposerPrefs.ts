@@ -25,8 +25,10 @@ let cachedRaw: string | null | undefined;
 let cached: ComposerPrefs = DEFAULT_PREFS;
 let windowListenersAttached = false;
 
-function parseRunningSendBehavior(value: unknown): RunningSendBehavior {
+export function parseRunningSendBehavior(value: unknown): RunningSendBehavior {
   if (value === "steer" || value === "queue" || value === "interrupt") return value;
+  // 历史设置页私有枚举 `"send-without-interrupting"` 迁移到规范枚举 `"steer"`。
+  if (value === "send-without-interrupting") return "steer";
   return "queue";
 }
 
@@ -63,6 +65,17 @@ function getSnapshot(): ComposerPrefs {
 
 export function readLocalComposerPrefs(): ComposerPrefs {
   return getSnapshot();
+}
+
+/**
+ * 幂等同步运行中发送策略（用于后端偏好水合或跨模块对齐）：
+ * 若当前值已一致则不写 localStorage 也不派发变更事件，避免死循环。
+ */
+export function syncRunningSendBehavior(behavior: RunningSendBehavior): void {
+  const normalized = parseRunningSendBehavior(behavior);
+  const current = getSnapshot();
+  if (current.runningSendBehavior === normalized) return;
+  writePrefs({ ...current, runningSendBehavior: normalized });
 }
 
 function emit(): void {

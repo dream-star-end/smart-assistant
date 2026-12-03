@@ -80,15 +80,16 @@ export function EmptyState({
   const starters = agent.starters?.length ? agent.starters : FALLBACK_STARTERS;
   const gridColsClass =
     starters.length >= 5
-      ? "max-w-3xl sm:grid-cols-2 md:grid-cols-5"
+      ? "max-w-4xl sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5"
       : starters.length === 4
         ? "max-w-3xl sm:grid-cols-2 md:grid-cols-4"
         : starters.length === 3
           ? "max-w-3xl sm:grid-cols-2 md:grid-cols-3"
           : "max-w-xl sm:grid-cols-2";
+  const containerWidthClass = starters.length >= 5 ? "max-w-4xl" : "max-w-3xl";
   return (
-    <div className="relative flex min-h-full flex-col items-center justify-center overflow-hidden px-4 py-10 text-center animate-fade sm:py-16">
-      <div className="relative flex w-full max-w-3xl flex-col items-center">
+    <div className="relative flex min-h-full flex-col items-center justify-center overflow-hidden px-4 py-5 text-center animate-fade sm:py-16">
+      <div className={`relative flex w-full ${containerWidthClass} flex-col items-center`}>
         {/* 当前智能体身份 + 切换入口：轻柔纯白细边胶囊，零沉重感与光晕噪音。 */}
         <div className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface py-1 pl-1.5 pr-1">
           <AgentAvatar agent={agent} className="size-6 rounded-full" iconSize={13} />
@@ -109,16 +110,19 @@ export function EmptyState({
         </div>
         {/* h2 而非 h1:文档唯一的 h1 是 App 里给读屏定位的 sr-only 会话标题,欢迎页标题在
             语义上从属于当前会话;两个并列 h1 会稀释"我在哪个会话"的定位(shell 审计 S-10)。 */}
-        <h2 className="oc-home-title mt-7 max-w-2xl text-balance text-3xl font-normal leading-[40px] tracking-tight text-fg sm:text-4xl sm:leading-[44px]">
+        <h2 className="oc-home-title mt-4 max-w-2xl text-balance text-2xl font-normal leading-8 tracking-tight text-fg sm:mt-7 sm:text-4xl sm:leading-[44px]">
           {title}
         </h2>
         {/* text-balance:两行均分,不再留一个孤零零的「行。」挂在第二行。 */}
-        <p className="mt-2.5 max-w-lg text-balance text-section font-normal leading-relaxed text-muted">
+        <p className="mt-1.5 max-w-lg text-balance text-body font-normal leading-relaxed text-muted sm:mt-2.5 sm:text-section">
           {name ? `今天想让${agent.name}帮你完成什么？` : agent.description}
         </p>
 
-        {/* Manus 2.0 通透纯白轻浮圆角方卡网格：min-h-[112px] rounded-xl p-4，左上 24px 精致线框彩标 + 左下标题。 */}
-        <div className={`mt-8 grid w-full grid-cols-1 gap-3 ${gridColsClass}`}>
+        {/* Manus 2.0 通透纯白轻浮圆角方卡网格：桌面 min-h-[112px] rounded-xl p-4，移动端收紧间距与内边距确保 390×844 首屏 3 张起步卡全显。 */}
+        <div
+          data-testid="empty-state-starter-grid"
+          className={`mt-5 grid w-full grid-cols-1 gap-2 sm:mt-8 sm:gap-3 ${gridColsClass}`}
+        >
           {starters.map((s, i) => {
             const Icon = starterIconFor(s, i);
             const toneClass = STARTER_TONES[i % STARTER_TONES.length];
@@ -127,10 +131,10 @@ export function EmptyState({
                 key={s}
                 type="button"
                 onClick={() => onPrefill(s)}
-                // 手机竖屏放不下 4 张卡(占满整屏视口):前 2 张足以下手,其余 md 起恢复。
+                // 手机竖屏首屏完整展示前 3 张起步卡，4~5 张卡从 md 起恢复。
                 // 图标与箭头均 aria-hidden，保证按钮可访问名精确等于 starter 文本。
-                className={`oc-manus-starter-card group flex min-h-[112px] flex-col justify-between gap-3 rounded-xl p-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg${
-                  i >= 2 ? " hidden md:flex" : ""
+                className={`oc-manus-starter-card group flex min-h-[112px] flex-col justify-between gap-3 rounded-xl p-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg max-sm:min-h-[72px] max-sm:gap-2 max-sm:p-3${
+                  i >= 3 ? " hidden md:flex" : ""
                 }`}
               >
                 <span className="flex w-full items-center justify-between" aria-hidden="true">
@@ -144,7 +148,7 @@ export function EmptyState({
                     className="shrink-0 text-faint opacity-0 transition-[opacity,transform,color] duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-fg group-hover:opacity-75 group-focus-visible:opacity-75 [@media(hover:none)]:opacity-50"
                   />
                 </span>
-                <span className="line-clamp-3 text-body font-medium leading-snug text-fg/90 transition-colors group-hover:text-fg">
+                <span className="line-clamp-3 text-body font-medium leading-snug text-fg/90 transition-colors group-hover:text-fg max-sm:line-clamp-2">
                   {s}
                 </span>
               </button>
@@ -157,7 +161,7 @@ export function EmptyState({
           <Button
             variant="link"
             size="sm"
-            className="oc-btn-tactile mt-6 gap-1.5 rounded-full px-3 text-caption font-medium text-muted no-underline hover:bg-hover hover:text-fg hover:no-underline"
+            className="oc-btn-tactile mt-3.5 gap-1.5 rounded-full px-3 text-caption font-medium text-muted no-underline hover:bg-hover hover:text-fg hover:no-underline sm:mt-6"
             onClick={onOpenGoal}
           >
             <Target size={13} strokeWidth={1.65} aria-hidden="true" />

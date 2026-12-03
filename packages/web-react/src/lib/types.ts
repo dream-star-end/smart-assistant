@@ -43,6 +43,11 @@ export type User = {
    * 状态/观测持有——**字段缺失=后端未部署 lane=向后兼容视为已就绪**（laneReady 不依赖本值）。
    */
   lane?: string | null;
+  /**
+   * 媒体工作室是否对当前用户开放（由后端 `/api/me` / `/api/auth/login` 按 D13 判定下发）。
+   * 明确为 `false` 时前端跳过 `/api/studio/providers` 探测以消除首屏 404；缺省时保持旧后端兼容探测。
+   */
+  studioAvailable?: boolean;
 };
 
 /** /api/me 注入的 org 归属摘要(handleMe LEFT JOIN)。org suspended 仍返回(带 status)。 */
@@ -364,6 +369,37 @@ export type LockedPublicModel = {
   min_plan_name?: string;
   cost_x?: number;
   promo_label?: string;
+};
+
+/** 运行中发送策略（与后端 `user_preferences.running_send_behavior` 对齐）。 */
+export type RunningSendBehavior = "steer" | "queue" | "interrupt";
+
+/** 结构化用户偏好视图（后端 strict allowlist；字段均为可选）。 */
+export type UserPreferences = {
+  theme?: "light" | "dark" | "auto";
+  default_model?: string;
+  default_effort?: "low" | "medium" | "high" | "xhigh" | "max";
+  default_swarm_mode?: boolean;
+  running_send_behavior?: RunningSendBehavior | null;
+  notify_email?: boolean;
+  notify_telegram?: boolean;
+  qq_proactive_push?: boolean;
+  wechat_show_tool_calls?: boolean;
+  wechat_proactive_push?: boolean;
+  auto_dream_enabled?: boolean;
+  auto_optimizer_enabled?: boolean;
+  hotkeys?: Record<string, string>;
+  intelligent_ui?: boolean;
+  input_prediction?: boolean;
+  disabled_plugins?: string[];
+  enabled_plugins?: string[];
+  system_assistant_profile?: { enabled: boolean; nickname: string; sessionId: string };
+  system_assistant_recommendations?: boolean;
+};
+
+/** PATCH /api/me/preferences 补丁形态（null 表示删除该 key）。 */
+export type PreferencesPatch = {
+  [K in keyof UserPreferences]?: UserPreferences[K] | null;
 };
 
 /** 用户偏好快照（GET/PATCH /api/me/preferences）。strict allowlist 在后端，前端宽松透传。 */
@@ -766,6 +802,8 @@ export type UsageReportSummary = {
 /** 用量趋势单桶。bucket 形如「YYYY-MM-DD」或「MM-DD HH:00」。 */
 export type UsageReportTrendPoint = {
   bucket: string;
+  /** 自然日口径下的 YYYY-MM-DD（7d/30d 等于 bucket；24h 缺省）。 */
+  date?: string;
   requests: string;
   credits: string;
 };
@@ -1480,6 +1518,18 @@ export type SkillDetail = SkillSummary & {
   body?: string;
   /** skill 目录下的文件相对路径（一套技能是一个目录，含 SKILL.md + 可能的附属文件）。 */
   files?: string[];
+};
+
+/** 技能目录单文件读取响应（GET /api/skills/:name?file=<rel>）。 */
+export type SkillFileResponse = {
+  path: string;
+  content: string;
+  /** 二进制文件保护：检测到二进制扩展名或前 8KB 含 NUL 字节时为 true，content 为空串。 */
+  isBinary?: boolean;
+  /** 超大文本文件保护：超过读取上限（默认 512KB）安全截断时为 true。 */
+  truncated?: boolean;
+  /** 磁盘文件真实字节数。 */
+  size?: number;
 };
 
 // ── 教程工作室（公开目录仍走 /api/tutorials；快照/评测字段集中于此便于对齐） ─

@@ -165,6 +165,7 @@ export function createSystemActionsApi(options: {
 export interface SystemReceiptUiBindings {
   applyPreferences: (prefs: PrefsView) => void
   setTheme: (theme: Theme) => void
+  syncThemeFromServer?: (serverTheme: unknown, fetchedAtMs?: number) => boolean
   applyInboxUnreadCount?: (count: number) => void
   applySessionMetadata?: (metadata: SessionMetadataSnapshot) => void
 }
@@ -202,6 +203,7 @@ export function createSystemReceiptObserver(input: {
         context.assertCurrent()
         input.inboxChanged(revision => revision + 1)
       } else {
+        const fetchedAtMs = Date.now()
         const snap = await (await input.getClient()).getPreferencesSnapshot()
         context.assertCurrent()
         const prefs = extractPrefs(snap)
@@ -209,7 +211,12 @@ export function createSystemReceiptObserver(input: {
         context.assertCurrent()
         input.currentUi().applyPreferences(prefs)
         context.assertCurrent()
-        input.currentUi().setTheme(prefs.theme === 'auto' ? 'system' : prefs.theme ?? 'system')
+        const ui = input.currentUi()
+        if (ui.syncThemeFromServer) {
+          ui.syncThemeFromServer(prefs.theme, fetchedAtMs)
+        } else if (prefs.theme !== undefined) {
+          ui.setTheme(prefs.theme === 'auto' ? 'system' : prefs.theme)
+        }
         context.assertCurrent()
         input.preferencesChanged(revision => revision + 1)
       }

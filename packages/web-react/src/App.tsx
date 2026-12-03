@@ -69,6 +69,7 @@ import {
   buildModelSwitchOptions,
   isDraftPreparationEnabled,
   resolveEffortState,
+  resolveSidebarContainerStatus,
   resolveVisibleCatalog,
   useActiveSessionAgentSync,
   useAppDerivedChatState,
@@ -147,7 +148,7 @@ import { clearSessionSwarmMode } from "./lib/sessionSwarmMode";
 import { TASKBOARD_ENABLED } from "./lib/taskboardFeature";
 import { clearTeamModeForSession } from "./lib/teamMode";
 import { useSiteReferralAndSsoAuth } from "./hooks/useSiteReferralAndSsoAuth";
-import type { ChatProject, Message, ToolCard } from "./lib/types";
+import type { AgentStatus, ChatProject, Message, ToolCard } from "./lib/types";
 
 export { prefetchLazyCentersOnIdle } from "./appLazyViews";
 
@@ -209,7 +210,8 @@ export function App() {
     projectHome, setProjectHome, pendingRouteProject, setPendingRouteProject, boardView, setBoardView,
     boardTicketId, setBoardTicketId, boardTicketType, setBoardTicketType, view, setView, authMode, setAuthMode,
   } = useAppWorkspaceState();
-  const { theme, setTheme, cycle } = useTheme();
+  const { theme, setTheme, cycle, syncThemeFromServer } = useTheme();
+  const [liveAgentStatus, setLiveAgentStatus] = useState<AgentStatus | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [busy, setBusy] = useState(false);
   const [streamText, setStreamText] = useState("");
@@ -250,6 +252,7 @@ export function App() {
     resetToken,
     initialUser: demo ? { id: "demo", displayName: "rqmn", roles: ["user"] } : null,
     onClearAuth: () => {
+      setLiveAgentStatus(null);
       siteAuth.resetRegistrationFlag();
       catalog.clearModelCatalog();
       teardownComposerDrafts(user?.id);
@@ -264,9 +267,10 @@ export function App() {
     },
     onLogout: () => void sockRef.current?.wipePersistence(),
     onSessionExpired: () => { setAuthMode("login"); setView("app"); },
-    onAccountSwitchPending: () => { catalog.clearModelCatalog(); overlays.resetForAccountSwitch(clearLiveMediaJobs); },
+    onAccountSwitchPending: () => { setLiveAgentStatus(null); catalog.clearModelCatalog(); overlays.resetForAccountSwitch(clearLiveMediaJobs); },
     onBootAuthed: () => { imageByteCache.clear(); if (!siteAuth.handleBootAuthed()) setView("app"); },
     onLoginSuccess: () => {
+      setLiveAgentStatus(null);
       catalog.clearModelCatalog();
       imageByteCache.clear();
       sessionsResetRef.current();
@@ -295,7 +299,8 @@ export function App() {
   const disableChatGptProxy = useCallback(() => overlays.setChatGptProxyOpen(false), [overlays.setChatGptProxyOpen]);
   const openContainerPreview = useCallback((url: string) => overlays.setContainerPreviewUrl(url), [overlays.setContainerPreviewUrl]);
   const featureProbes = useFeatureCapabilityProbes({
-    demo, userId: user?.id ?? null, signedIn: !!user, auth, authRef, authed, toast,
+    demo, userId: user?.id ?? null, signedIn: !!user, auth, authRef, authed,
+    studioAvailableHint: user?.studioAvailable, toast,
     onDisableChatGptProxy: disableChatGptProxy, onOpenContainerPreview: openContainerPreview,
   });
 
@@ -490,7 +495,7 @@ export function App() {
     setManageTab: overlays.setManageTab, setModelPrefs: catalog.setModelPrefs, setModels: catalog.setModels,
     setModelsLoading: catalog.setModelsLoading, setMyAgents, setPreferenceEffort: catalog.setPreferenceEffort,
     setPublicCfg: publicFlags.setPublicCfg, setPublicCfgRetryNonce: publicFlags.setPublicCfgRetryNonce,
-    toast, user, view,
+    syncThemeFromServer, toast, user, view,
   });
 
   const gate = useAgentGate(auth, navActions.inWorkspace && !demo);
@@ -628,7 +633,7 @@ export function App() {
     authRef, userId: user?.id, identity: resolvedIdentity, demo,
     applyPreferences: navActions.applyConversationPreferences,
     applyInboxUnreadCount: inbox.applyUnreadCountSnapshot,
-    applySessionMetadata: sessionList.applySessionMetadata, setTheme,
+    applySessionMetadata: sessionList.applySessionMetadata, setTheme, syncThemeFromServer,
     onSyncError: () => toast("操作已完成，页面显示暂未同步，请手动刷新。"),
   });
   const { contextHealthOpen, setContextHealthOpen, handleCompactSession } = useContextCompactAction({
@@ -724,12 +729,12 @@ export function App() {
   });
   if (preWorkspace) return preWorkspace;
 
-  const containerStatus: string | null = demo ? null
-    : gate.phase.kind === "ready"
-      ? (gate.phase.status.container?.status ?? (gate.phase.status.ondemand ? (chat.provisioning ? "provisioning" : "running") : "running"))
-      : gate.phase.kind === "dormant" ? (gate.phase.status.container?.status ?? "stopped")
-      : gate.phase.kind === "provisioning" || gate.phase.kind === "opening" ? "provisioning"
-      : gate.phase.kind === "error" ? "error" : null;
+  const containerStatus = resolveSidebarContainerStatus({
+    demo,
+    gatePhase: gate.phase,
+    liveAgentStatus,
+    chatProvisioning: chat.provisioning,
+  });
 
   const sidebarProps = buildAppSidebarProps({
     demo, user, sessions, activeId, homeProject, sitesOpen, boardOpen, libraryOpen, computerOpen, containerStatus, projects,
@@ -844,7 +849,8 @@ export function App() {
           boardView={boardView} boardTicketId={boardTicketId} boardTicketType={boardTicketType}
           setBoardView={setBoardView} setBoardTicketId={setBoardTicketId} setBoardTicketType={setBoardTicketType}
           setBoardOpen={setBoardOpen} sitesOpen={sitesOpen} activeSiteSlug={activeSiteSlug}
-          setActiveSiteSlug={setActiveSiteSlug} openSites={openSites} libraryOpen={libraryOpen}
+          setActiveSiteSlug={setActiveSiteSlug} openSites={openSites} openLibrary={openLibrary}
+          onAgentStatusChange={setLiveAgentStatus} libraryOpen={libraryOpen}
           computerOpen={computerOpen} homeProject={homeProject} projectHome={projectHome}
           setProjectHome={setProjectHome} sessions={sessions} projects={projects}
           collapsed={overlays.collapsed} setCollapsed={overlays.setCollapsed}

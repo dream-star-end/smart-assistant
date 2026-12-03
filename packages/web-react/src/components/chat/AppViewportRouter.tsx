@@ -38,7 +38,7 @@ import type { ProductCapability, ProductFeatureId } from "../../lib/productCapab
 import { TASKBOARD_ENABLED } from "../../lib/taskboardFeature";
 import { resolveTutorialAction, type TutorialActionContext } from "../../lib/tutorialActions";
 import type { TutorialCase, TutorialCaseId } from "../../lib/tutorialCaseCatalog";
-import type { AuthSession, ChatProject, Message, PublicConfig, PublicModel, Session, User } from "../../lib/types";
+import type { AgentStatus, AuthSession, ChatProject, Message, PublicConfig, PublicModel, Session, User } from "../../lib/types";
 
 export type AppRouterViews = {
   BootSplash: ComponentType<ComponentProps<typeof BootSplash>>;
@@ -343,6 +343,8 @@ export type AppWorkspaceMainBranchProps = {
   activeSiteSlug: string | null;
   setActiveSiteSlug: React.Dispatch<React.SetStateAction<string | null>>;
   openSites?: (slug?: string | null) => void;
+  openLibrary?: () => void;
+  onAgentStatusChange?: (status: AgentStatus) => void;
   libraryOpen?: boolean;
   computerOpen?: boolean;
   homeProject: ChatProject | undefined;
@@ -523,6 +525,8 @@ export function AppWorkspaceMainBranch(props: AppWorkspaceMainBranchProps) {
           }}
           onOpenAutomation={() => props.openManage("cron")}
           onOpenSites={props.openSites ? () => props.openSites?.(null) : undefined}
+          onOpenLibrary={props.openLibrary}
+          onStatusChange={props.onAgentStatusChange}
           onBackToChat={() => props.setBoardOpen(false)}
           onOpenMobileNav={() => props.setMobileNavOpen(true)}
           sidebarCollapsed={props.collapsed}

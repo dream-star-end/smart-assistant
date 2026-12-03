@@ -39,6 +39,8 @@ export interface UserUsageSummary {
 /** 用量趋势点:桶 + 请求数 + 名义积分。 */
 export interface UserUsageTrendPoint {
   bucket: string;
+  /** 日桶口径下的自然日 YYYY-MM-DD（7d/30d 等于 bucket；24h 缺省）。 */
+  date?: string;
   requests: string;
   credits: string;
 }
@@ -78,6 +80,24 @@ export interface UserUsageReport {
   };
 }
 
+/**
+ * 与 `trendBuckets` 完全同源的窗口下界 SQL：
+ * - `day`（7d/30d）：按 Asia/Shanghai 自然日截断，覆盖含今日在内的 `points` 个自然日
+ *   （`[today_shanghai - (points - 1)d 00:00 +08:00, NOW()]`）。
+ * - `hour`（24h）：按服务器小时截断，覆盖含当前小时在内的 `points` 个小时桶
+ *   （`[date_trunc('hour', NOW()) - (points - 1)h, NOW()]`）。
+ *
+ * 此前 summary/models/ledger.by_reason 用 `NOW() - spec.hours`（滚动 168h 跨 8 个自然日），
+ * 而 trend 用 7 个自然日桶，导致第 -7 天的请求被计入 summary 却不在 7 天柱状图内（如 271 vs ~70）。
+ * 统一窗口下界后，summary、models 与 trend 桶之和严格一致。
+ */
+export function usageWindowStartSql(unit: "hour" | "day", pointsParam: string): string {
+  if (unit === "day") {
+    return `((date_trunc('day', NOW() AT TIME ZONE 'Asia/Shanghai') - (${pointsParam}::int - 1) * INTERVAL '1 day') AT TIME ZONE 'Asia/Shanghai')`;
+  }
+  return `date_trunc('hour', NOW()) - (${pointsParam}::int - 1) * INTERVAL '1 hour'`;
+}
+
 const EMPTY_SUMMARY: UserUsageSummary = {
   requests: "0",
   input_tokens: "0",
@@ -111,14 +131,15 @@ export async function getUserUsageReport(
   boardProjectId?: string | null,
 ): Promise<UserUsageReport> {
   const spec = WINDOW_SPEC[window];
+  const windowStartSql = usageWindowStartSql(spec.trendUnit, "$2");
   const board = pgUsageBoardProjectSql(boardProjectId, 3);
   const usageWhere =
     `WHERE user_id = $1 AND status = 'success'
-          AND created_at >= NOW() - ($2::int * INTERVAL '1 hour')${board.sql}`;
-  const usageParams = [userId, spec.hours, ...board.params];
+          AND created_at >= ${windowStartSql}${board.sql}`;
+  const usageParams = [userId, spec.points, ...board.params];
 
-  const [summaryRes, modelsRes, trend, ledgerTrend, ledgerReasonRes] = await Promise.all([
-    // ── summary(与 handleGetMyUsage summary 同口径 + 窗口)────────────────
+  const [summaryRes, modelsRes, rawTrend, ledgerTrend, ledgerReasonRes] = await Promise.all([
+    // ── summary(与 trend 共享同一窗口下界，保证 summary === sum(trend))────
     query<UserUsageSummary>(
       `SELECT COUNT(*)::text                              AS requests,
               COALESCE(SUM(input_tokens), 0)::text        AS input_tokens,
@@ -170,18 +191,23 @@ export async function getUserUsageReport(
         { name: "debited", expr: "COALESCE(SUM(-delta) FILTER (WHERE delta < 0), 0)" },
       ],
     }),
-    // ── 流水按事由(仅支出侧 delta<0,按出账降序)────────────────────────
+    // ── 流水按事由(仅支出侧 delta<0,与 ledger.trend 同窗口下界)──────────
     query<UserLedgerReasonRow>(
       `SELECT reason,
               COALESCE(SUM(-delta), 0)::text AS debited
          FROM credit_ledger
         WHERE user_id = $1 AND delta < 0
-          AND created_at >= NOW() - ($2::int * INTERVAL '1 hour')
+          AND created_at >= ${windowStartSql}
         GROUP BY reason
         ORDER BY SUM(-delta) DESC, reason ASC`,
-      [userId, spec.hours],
+      [userId, spec.points],
     ),
   ]);
+
+  const trend =
+    spec.trendUnit === "day"
+      ? rawTrend.map((point) => ({ ...point, date: point.bucket }))
+      : rawTrend;
 
   return {
     window,

@@ -4,19 +4,21 @@ import {
   Clock,
   Cpu,
   FolderLock,
+  FolderOpen,
   Globe,
   HardDrive,
   Monitor,
+  Power,
   RefreshCw,
   ShieldCheck,
   Terminal,
 } from "lucide-react";
-import { type ReactElement, useCallback, useEffect, useRef, useState } from "react";
-import { api, apiErrorMessage } from "../../lib/api";
+import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ApiError, api, apiErrorMessage } from "../../lib/api";
 import type { AgentStatus, AuthSession } from "../../lib/types";
 import type { SemanticTone } from "../../lib/ui/statusTone";
 import { cn } from "../../lib/utils";
-import { Alert, Button, IconButton, Skeleton, StatusPill } from "../ui";
+import { Alert, Button, IconButton, Skeleton, Spinner, StatusPill } from "../ui";
 import { WorkspaceShellHeader } from "../ui/WorkspaceShellHeader";
 
 export interface ComputerStatusViewProps {
@@ -24,6 +26,10 @@ export interface ComputerStatusViewProps {
   onStartChatWithPrompt?: (prompt: string) => void;
   onOpenAutomation?: () => void;
   onOpenSites?: () => void;
+  onOpenLibrary?: () => void;
+  onStatusChange?: (status: AgentStatus) => void;
+  /** 可选网站托管主域名（由上层或配置注入，缺省展示通用「独立子域名」表述） */
+  baseDomain?: string;
   onBackToChat?: () => void;
   onOpenMobileNav?: () => void;
   sidebarCollapsed?: boolean;
@@ -110,14 +116,46 @@ interface ComputerScenarioCard {
   actionType: "sites" | "automation" | "prompt";
 }
 
+const GENERIC_SUBDOMAIN_BADGE = "独立子域名";
+
+function normalizeBaseDomain(raw?: string | null): string | null {
+  if (!raw) return null;
+  const cleaned = raw
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/^\*\./, "")
+    .replace(/\/.*$/, "")
+    .trim();
+  return cleaned || null;
+}
+
+function resolveConfiguredBaseDomain(propDomain?: string): string | null {
+  const fromProp = normalizeBaseDomain(propDomain);
+  if (fromProp) return fromProp;
+  const envDomain =
+    typeof import.meta !== "undefined"
+      ? (import.meta.env as Record<string, string | undefined> | undefined)?.VITE_SITES_BASE_DOMAIN
+      : undefined;
+  return normalizeBaseDomain(envDomain);
+}
+
+function resolveWorkspaceLabel(status: AgentStatus | null): string {
+  const container = status?.container as Record<string, unknown> | null | undefined;
+  const customLabel =
+    (typeof container?.workspaceLabel === "string" && container.workspaceLabel.trim()) ||
+    (typeof container?.workspaceName === "string" && container.workspaceName.trim()) ||
+    "";
+  return customLabel || "个人持久化工作区";
+}
+
 export const COMPUTER_SCENARIOS: ReadonlyArray<ComputerScenarioCard> = [
   {
     id: "sites",
     title: "全栈网站构建与托管",
     description: "编写前后端代码与内置 SQLite 数据库，一键发布上线至独立持久子域名。",
-    badges: ["Node", "SQLite", "*.congjianai.com"],
+    badges: ["Node", "SQLite", GENERIC_SUBDOMAIN_BADGE],
     prompt:
-      "请帮我在云端电脑里创建一个全栈 Web 应用，包含前端页面、Node 接口与 SQLite 持久化存储，完成后直接发布到 *.congjianai.com。",
+      "请帮我在云端电脑里创建一个全栈 Web 应用，包含前端页面、Node 接口与 SQLite 持久化存储，完成后直接发布上线至独立持久子域名。",
     actionType: "sites",
   },
   {
@@ -179,14 +217,20 @@ function formatDateTime(iso: string | null | undefined): string {
 }
 
 /** 精致纯 CSS/SVG 桌面显示器微缩画（对标 Manus 2.0 Computers 卡片风格，全语义 Token 浅暗双模式适配） */
-function ScenarioMonitorMock({ kind }: { kind: ScenarioVisualKind }) {
+function ScenarioMonitorMock({
+  kind,
+  previewDomain,
+}: {
+  kind: ScenarioVisualKind;
+  previewDomain: string;
+}) {
   return (
     <div
       aria-hidden="true"
-      className="flex flex-col items-center justify-center rounded-md bg-bg/75 px-4 pb-3 pt-4 transition-colors group-hover:bg-hover/65"
+      className="flex flex-col items-center justify-center rounded-xl bg-bg/75 px-4 pb-3 pt-4 transition-colors group-hover:bg-hover/65"
     >
       {/* 显示器机身 */}
-      <div className="w-full max-w-[208px] overflow-hidden rounded-md border-2 border-fg/80 bg-surface shadow-soft">
+      <div className="w-full max-w-[208px] overflow-hidden rounded-lg border-2 border-fg/80 bg-surface shadow-soft">
         <div className="relative flex aspect-[16/10] w-full flex-col overflow-hidden">
           {kind === "sites" && (
             <div className="flex h-full flex-col bg-surface p-2 text-fg">
@@ -196,8 +240,8 @@ function ScenarioMonitorMock({ kind }: { kind: ScenarioVisualKind }) {
                   <span className="size-1 rounded-full bg-border-strong" />
                   <span className="size-1 rounded-full bg-border-strong" />
                 </span>
-                <span className="rounded-xs bg-bg px-1.5 py-0.5 font-mono text-micro text-muted">
-                  app.congjianai.com
+                <span className="max-w-[120px] truncate rounded-xs bg-bg px-1.5 py-0.5 font-mono text-micro text-muted">
+                  {previewDomain}
                 </span>
                 <StatusPill tone="done" variant="dot" decorative />
               </div>
@@ -340,6 +384,9 @@ export function ComputerStatusView({
   onStartChatWithPrompt,
   onOpenAutomation,
   onOpenSites,
+  onOpenLibrary,
+  onStatusChange,
+  baseDomain,
   onBackToChat,
   onOpenMobileNav,
   sidebarCollapsed,
@@ -354,14 +401,39 @@ export function ComputerStatusView({
   const authIdentityKey = `${accessGen}:${auth.snapshot().epoch}`;
   const authIdentityRef = useRef(authIdentityKey);
   authIdentityRef.current = authIdentityKey;
+  const onStatusChangeRef = useRef(onStatusChange);
+  onStatusChangeRef.current = onStatusChange;
 
   const [status, setStatus] = useState<AgentStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [waking, setWaking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [wakeNotice, setWakeNotice] = useState<{
+    tone: "info" | "warning" | "danger";
+    message: string;
+    canWakeViaChat?: boolean;
+  } | null>(null);
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+
+  const clearPollTimer = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearPollTimer();
+    };
+  }, [clearPollTimer]);
 
   const loadStatus = useCallback(
-    async (manual = false) => {
+    async (manual = false): Promise<AgentStatus | null> => {
       const reqIdentity = authIdentityRef.current;
       if (manual) {
         setRefreshing(true);
@@ -371,30 +443,147 @@ export function ComputerStatusView({
       setError(null);
       try {
         const res = await api.getAgentStatus(auth);
-        if (authIdentityRef.current !== reqIdentity) return;
+        if (!mountedRef.current || authIdentityRef.current !== reqIdentity) return null;
         setStatus(res);
+        onStatusChangeRef.current?.(res);
+        if ((res.container?.status ?? "").toLowerCase() === "running") {
+          clearPollTimer();
+        }
+        return res;
       } catch (err) {
-        if (authIdentityRef.current !== reqIdentity) return;
+        if (!mountedRef.current || authIdentityRef.current !== reqIdentity) return null;
         setError(apiErrorMessage(err, "获取云端电脑状态失败"));
+        return null;
       } finally {
-        if (authIdentityRef.current === reqIdentity) {
+        if (mountedRef.current && authIdentityRef.current === reqIdentity) {
           setLoading(false);
           setRefreshing(false);
         }
       }
     },
-    [auth],
+    [auth, clearPollTimer],
   );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional refresh on auth identity change
   useEffect(() => {
+    clearPollTimer();
     setStatus(null);
+    setWakeNotice(null);
     void loadStatus(false);
-  }, [loadStatus, authIdentityKey]);
+  }, [loadStatus, authIdentityKey, clearPollTimer]);
+
+  const scheduleStatusPoll = useCallback(
+    (remainingAttempts: number) => {
+      clearPollTimer();
+      if (remainingAttempts <= 0) return;
+      const reqIdentity = authIdentityRef.current;
+      pollTimerRef.current = setTimeout(() => {
+        if (!mountedRef.current || authIdentityRef.current !== reqIdentity) return;
+        void loadStatus(true).then((res) => {
+          if (!mountedRef.current || authIdentityRef.current !== reqIdentity) return;
+          const nextState = resolveComputerVisualState(res).state;
+          if (nextState === "running") {
+            setWakeNotice({ tone: "info", message: "云端沙箱已在线就绪。" });
+          } else if (nextState === "starting" || nextState === "sleeping" || nextState === "stopped") {
+            scheduleStatusPoll(remainingAttempts - 1);
+          }
+        });
+      }, 2500);
+    },
+    [clearPollTimer, loadStatus],
+  );
+
+  const handleWakeSandbox = useCallback(async () => {
+    if (waking) return;
+    const reqIdentity = authIdentityRef.current;
+    clearPollTimer();
+    setWaking(true);
+    setWakeNotice(null);
+    setError(null);
+    try {
+      await api.openAgent(auth);
+      if (!mountedRef.current || authIdentityRef.current !== reqIdentity) return;
+      setWakeNotice({
+        tone: "info",
+        message: "沙箱唤醒指令已发出，正在同步容器运行状态…",
+      });
+      const latest = await loadStatus(true);
+      if (!mountedRef.current || authIdentityRef.current !== reqIdentity) return;
+      if (resolveComputerVisualState(latest).state !== "running") {
+        scheduleStatusPoll(4);
+      } else {
+        setWakeNotice({ tone: "info", message: "云端沙箱已唤醒并在线就绪。" });
+      }
+    } catch (err) {
+      if (!mountedRef.current || authIdentityRef.current !== reqIdentity) return;
+      const statusCode =
+        err instanceof ApiError
+          ? err.status
+          : typeof (err as { status?: unknown })?.status === "number"
+            ? ((err as { status: number }).status)
+            : undefined;
+      if (statusCode === 402) {
+        setWakeNotice({
+          tone: "danger",
+          message: "账户余额或积分不足，无法唤醒云端沙箱，请先充值或升级套餐。",
+        });
+      } else if (statusCode === 409) {
+        setWakeNotice({
+          tone: "info",
+          message: "沙箱已在开通或运行队列中，正在刷新最新状态…",
+        });
+        void loadStatus(true);
+      } else if (statusCode === 503) {
+        setWakeNotice({
+          tone: "danger",
+          message: "云端沙箱节点暂时繁忙或未就绪，请稍后重试。",
+        });
+      } else if (
+        status?.ondemand &&
+        (statusCode === 400 || statusCode === 404 || statusCode === 405 || statusCode === 501)
+      ) {
+        setWakeNotice({
+          tone: "warning",
+          message: "当前为按需弹性沙箱，发起任意对话任务即可秒级自动唤醒容器。",
+          canWakeViaChat: Boolean(onStartChatWithPrompt),
+        });
+      } else {
+        setWakeNotice({
+          tone: "danger",
+          message: apiErrorMessage(err, "唤醒云端沙箱失败，请稍后重试"),
+        });
+      }
+    } finally {
+      if (mountedRef.current && authIdentityRef.current === reqIdentity) {
+        setWaking(false);
+      }
+    }
+  }, [auth, clearPollTimer, loadStatus, onStartChatWithPrompt, scheduleStatusPoll, status?.ondemand, waking]);
 
   const visual = resolveComputerVisualState(status);
+  const canWake =
+    visual.state === "stopped" || visual.state === "sleeping" || visual.state === "error";
   const containerImage = status?.container?.image || "openclaude-sandbox:latest";
   const lastStartedLabel = formatDateTime(status?.container?.lastStartedAt);
+  const workspaceLabel = resolveWorkspaceLabel(status);
+  const resolvedBaseDomain = useMemo(() => resolveConfiguredBaseDomain(baseDomain), [baseDomain]);
+  const previewDomainLabel = resolvedBaseDomain ? `app.${resolvedBaseDomain}` : "my-app.site";
+  const sitesDomainBadge = resolvedBaseDomain ? `*.${resolvedBaseDomain}` : GENERIC_SUBDOMAIN_BADGE;
+
+  const scenarios = useMemo(
+    () =>
+      COMPUTER_SCENARIOS.map((scenario) => {
+        if (scenario.id !== "sites") return scenario;
+        return {
+          ...scenario,
+          badges: ["Node", "SQLite", sitesDomainBadge] as readonly string[],
+          prompt: resolvedBaseDomain
+            ? `请帮我在云端电脑里创建一个全栈 Web 应用，包含前端页面、Node 接口与 SQLite 持久化存储，完成后直接发布到 *.${resolvedBaseDomain}。`
+            : scenario.prompt,
+        };
+      }),
+    [resolvedBaseDomain, sitesDomainBadge],
+  );
 
   const handleScenarioClick = (scenario: ComputerScenarioCard) => {
     if (scenario.actionType === "sites") {
@@ -431,9 +620,9 @@ export function ComputerStatusView({
       )}
 
       <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 px-4 py-6 sm:px-8 sm:py-7">
-        {/* 顶部标题栏 */}
+        {/* 统一页头骨架：徽标 + 标题 + 操作按钮 */}
         <header className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-3">
             {onBackToChat && (
               <IconButton
                 aria-label="返回对话"
@@ -446,7 +635,16 @@ export function ComputerStatusView({
                 <ArrowLeft size={16} />
               </IconButton>
             )}
-            <h1 className="text-xl font-semibold tracking-tight text-fg">云端电脑</h1>
+            <span
+              className="oc-icon-badge oc-icon-badge-accent size-9 shrink-0 rounded-xl sm:size-10"
+              aria-hidden="true"
+            >
+              <Monitor size={19} strokeWidth={1.75} />
+            </span>
+            <div>
+              <h1 className="text-xl font-semibold tracking-tight text-fg sm:text-2xl">云端电脑</h1>
+              <p className="text-caption text-muted">专属持久化 Linux 云端沙箱与弹性算力环境</p>
+            </div>
           </div>
 
           <Button
@@ -454,6 +652,7 @@ export function ComputerStatusView({
             size="sm"
             disabled={loading || refreshing}
             onClick={() => void loadStatus(true)}
+            className="h-9 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
           >
             <RefreshCw
               size={13}
@@ -475,11 +674,32 @@ export function ComputerStatusView({
           </Alert>
         )}
 
-        {/* 个人云端沙箱实时状态卡 */}
+        {wakeNotice && (
+          <Alert tone={wakeNotice.tone} data-testid="computer-wake-notice">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span>{wakeNotice.message}</span>
+              {wakeNotice.canWakeViaChat && onStartChatWithPrompt && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() =>
+                    onStartChatWithPrompt(
+                      "请帮我唤醒云端电脑并检查当前工作区环境与文件目录。",
+                    )
+                  }
+                >
+                  发起对话唤醒
+                </Button>
+              )}
+            </div>
+          </Alert>
+        )}
+
+        {/* 个人云端沙箱实时状态卡（外 rounded-2xl，内 rounded-xl） */}
         <section
           aria-label="个人云端沙箱状态"
           data-testid="computer-sandbox-status-card"
-          className="oc-surface-card rounded-lg p-5"
+          className="oc-surface-card rounded-2xl p-5"
         >
           {loading && !status ? (
             <div className="space-y-3">
@@ -491,7 +711,7 @@ export function ComputerStatusView({
             <div className="flex flex-col gap-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex items-start gap-3">
-                  <span className="oc-icon-badge size-10 rounded-xl text-fg" aria-hidden="true">
+                  <span className="oc-icon-badge size-10 shrink-0 rounded-xl text-fg" aria-hidden="true">
                     <Monitor size={19} strokeWidth={1.75} />
                   </span>
                   <div>
@@ -518,23 +738,57 @@ export function ComputerStatusView({
                   </div>
                 </div>
 
-                {onStartChatWithPrompt && (
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() =>
-                      onStartChatWithPrompt(
-                        "请检查我的云端电脑当前运行环境与工作目录文件列表，准备开始新任务。",
-                      )
-                    }
-                  >
-                    <Terminal size={14} className="mr-1.5" />
-                    在终端中开始任务
-                  </Button>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {canWake && (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      data-testid="computer-wake-btn"
+                      disabled={waking || loading}
+                      onClick={() => void handleWakeSandbox()}
+                      className="h-9 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                    >
+                      {waking ? (
+                        <Spinner size={14} className="mr-1.5" />
+                      ) : (
+                        <Power size={14} className="mr-1.5" aria-hidden="true" />
+                      )}
+                      {waking ? "唤醒中…" : "立即唤醒沙箱"}
+                    </Button>
+                  )}
+
+                  {onOpenLibrary && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      data-testid="computer-open-library-btn"
+                      onClick={onOpenLibrary}
+                      className="h-9 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                    >
+                      <FolderOpen size={14} className="mr-1.5" aria-hidden="true" />
+                      浏览工作区资料
+                    </Button>
+                  )}
+
+                  {onStartChatWithPrompt && (
+                    <Button
+                      variant={canWake ? "secondary" : "primary"}
+                      size="sm"
+                      onClick={() =>
+                        onStartChatWithPrompt(
+                          "请检查我的云端电脑当前运行环境与工作目录文件列表，准备开始新任务。",
+                        )
+                      }
+                      className="h-9 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                    >
+                      <Terminal size={14} className="mr-1.5" aria-hidden="true" />
+                      在终端中开始任务
+                    </Button>
+                  )}
+                </div>
               </div>
 
-              {/* 关键元信息三列 */}
+              {/* 关键元信息结构化信息格 */}
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                 <div className="oc-surface-recessed flex items-center gap-2.5 rounded-xl px-3.5 py-2.5">
                   <Cpu size={15} className="shrink-0 text-muted" aria-hidden="true" />
@@ -552,9 +806,9 @@ export function ComputerStatusView({
                 <div className="oc-surface-recessed flex items-center gap-2.5 rounded-xl px-3.5 py-2.5">
                   <Clock size={15} className="shrink-0 text-muted" aria-hidden="true" />
                   <div className="min-w-0">
-                    <p className="text-caption text-faint">上次启动时间</p>
+                    <p className="text-caption text-faint">运行态与上次启动</p>
                     <p className="truncate text-meta font-medium tabular-nums text-fg">
-                      {lastStartedLabel}
+                      {visual.label} · {lastStartedLabel}
                     </p>
                   </div>
                 </div>
@@ -562,9 +816,9 @@ export function ComputerStatusView({
                 <div className="oc-surface-recessed flex items-center gap-2.5 rounded-xl px-3.5 py-2.5">
                   <HardDrive size={15} className="shrink-0 text-muted" aria-hidden="true" />
                   <div className="min-w-0">
-                    <p className="text-caption text-faint">持久化目录</p>
-                    <p className="truncate font-mono text-meta font-medium text-fg">
-                      /home/agent/.openclaude/
+                    <p className="text-caption text-faint">持久化空间</p>
+                    <p className="truncate text-meta font-medium text-fg" title={workspaceLabel}>
+                      {workspaceLabel}
                     </p>
                   </div>
                 </div>
@@ -577,7 +831,7 @@ export function ComputerStatusView({
                   {RUNTIME_TAGS.map((tag) => (
                     <span
                       key={tag}
-                      className="rounded-sm border border-border bg-bg px-2 py-0.5 font-mono text-caption text-muted"
+                      className="rounded-md border border-border bg-bg px-2 py-0.5 font-mono text-caption text-muted"
                     >
                       {tag}
                     </span>
@@ -586,9 +840,7 @@ export function ComputerStatusView({
 
                 <p className="flex items-center gap-1.5 text-caption text-faint">
                   <ShieldCheck size={13} className="shrink-0 text-success" aria-hidden="true" />
-                  <span>
-                    <code className="font-mono text-muted">/home/agent/.openclaude/</code> 独立卷安全隔离，跨会话持久化保存
-                  </span>
+                  <span>{workspaceLabel}独立卷安全隔离，跨会话持久化保存文件与环境</span>
                 </p>
               </div>
             </div>
@@ -614,15 +866,15 @@ export function ComputerStatusView({
             data-testid="computer-scenarios-grid"
             className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
           >
-            {COMPUTER_SCENARIOS.map((scenario) => (
+            {scenarios.map((scenario) => (
               <button
                 key={scenario.id}
                 type="button"
                 data-testid={`computer-scenario-${scenario.id}`}
                 onClick={() => handleScenarioClick(scenario)}
-                className="oc-surface-card oc-surface-card-hover group flex flex-col overflow-hidden rounded-lg p-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="oc-surface-card oc-surface-card-hover group flex flex-col overflow-hidden rounded-2xl p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <ScenarioMonitorMock kind={scenario.id} />
+                <ScenarioMonitorMock kind={scenario.id} previewDomain={previewDomainLabel} />
 
                 <div className="mt-3.5 flex flex-1 flex-col justify-between gap-3">
                   <div>
@@ -643,9 +895,9 @@ export function ComputerStatusView({
                     {scenario.badges.map((badge) => (
                       <span
                         key={badge}
-                        className="inline-flex items-center gap-1 rounded-sm border border-border/80 bg-bg/80 px-2 py-0.5 font-mono text-caption text-muted"
+                        className="inline-flex items-center gap-1 rounded-md border border-border/80 bg-bg/80 px-2 py-0.5 font-mono text-caption text-muted"
                       >
-                        {badge === "*.congjianai.com" && (
+                        {badge === sitesDomainBadge && (
                           <Globe size={10} className="text-accent" aria-hidden="true" />
                         )}
                         {badge}

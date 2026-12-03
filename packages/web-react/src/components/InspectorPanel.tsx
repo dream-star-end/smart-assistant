@@ -1177,10 +1177,10 @@ export function InspectorPanel({
             data-testid="pane-fullscreen-docked"
           >
             <div className="oc-surface-card flex max-w-xs flex-col items-center gap-3 rounded-2xl px-6 py-7">
-              <span className="oc-icon-badge-accent flex size-11 items-center justify-center rounded-xl">
+              <span className="oc-icon-badge oc-icon-badge-accent size-11 rounded-xl">
                 <Maximize2 size={18} strokeWidth={1.75} aria-hidden />
               </span>
-              <p className="text-meta leading-relaxed text-muted">工作台正在全屏影院阅读模式中打开</p>
+              <p className="text-meta leading-relaxed text-muted">正在全屏阅读</p>
               <button
                 type="button"
                 onClick={() => setFullscreen(false)}
@@ -1205,13 +1205,13 @@ export function InspectorPanel({
       <RD.Root open={fullscreen} onOpenChange={setFullscreen}>
         <RD.Portal>
           <RD.Overlay
-            className="fixed inset-0 z-[var(--z-viewer)] bg-bg/75 backdrop-blur-md"
+            className="fixed inset-0 z-[var(--z-viewer)] bg-bg/75 backdrop-blur-md data-[state=open]:oc-backdrop-in"
             data-testid="pane-fullscreen-backdrop"
           />
           <RD.Content
             aria-describedby={undefined}
             data-testid="pane-fullscreen-dialog"
-            className="oc-surface-popover fixed left-1/2 top-1/2 z-[var(--z-viewer)] flex h-[92dvh] w-[min(94vw,90rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl outline-none"
+            className="oc-surface-popover fixed left-1/2 top-1/2 z-[var(--z-viewer)] flex h-[92dvh] w-[min(94vw,90rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl outline-none data-[state=open]:oc-dialog-in"
           >
             <RD.Title className="sr-only text-ellipsis">工作台全屏影院阅读</RD.Title>
             {fullscreen ? (

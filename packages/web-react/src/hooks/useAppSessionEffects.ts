@@ -28,7 +28,8 @@ import {
   subscribeTicketApprovalPending,
 } from "../lib/sessionStatus";
 import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
-import type { AuthSession, ChatProject, LockedPublicModel, Message, PublicModel, Session } from "../lib/types";
+import type { AgentStatus, AuthSession, ChatProject, LockedPublicModel, Message, PublicModel, Session } from "../lib/types";
+import type { AgentGatePhase } from "./useAgentGate";
 import {
   activePanelOf,
   type BoardViewParam,
@@ -101,6 +102,42 @@ export function useModelCatalogState(input: {
     modelSwitchPreparing, setModelSwitchPreparing,
     clearModelCatalog,
   };
+}
+
+function containerStatusFromAgentStatus(status: AgentStatus, chatProvisioning: boolean): string {
+  if (chatProvisioning) return "provisioning";
+  if (!status.runtimeReady) return "stopped";
+  const raw = (status.container?.status ?? "").trim().toLowerCase();
+  return raw || "stopped";
+}
+
+/**
+ * 统一计算侧边栏「我的电脑」指示灯状态：
+ * - 优先消费 `/computer` 页面实时报回的 `liveAgentStatus`；
+ * - 未进入 `/computer` 时回落 `gatePhase`；
+ * - 当 `ondemand` 且无实际 `container.status` 时不再假报 `"running"`，与 `ComputerStatusView` 保持单一口径。
+ */
+export function resolveSidebarContainerStatus(input: {
+  demo: boolean;
+  gatePhase: AgentGatePhase;
+  liveAgentStatus: AgentStatus | null;
+  chatProvisioning: boolean;
+}): string | null {
+  if (input.demo) return null;
+  if (input.liveAgentStatus) {
+    return containerStatusFromAgentStatus(input.liveAgentStatus, input.chatProvisioning);
+  }
+  const { gatePhase, chatProvisioning } = input;
+  if (gatePhase.kind === "ready" || gatePhase.kind === "dormant") {
+    return containerStatusFromAgentStatus(gatePhase.status, chatProvisioning);
+  }
+  if (gatePhase.kind === "provisioning" || gatePhase.kind === "opening") {
+    return "provisioning";
+  }
+  if (gatePhase.kind === "error") {
+    return "error";
+  }
+  return null;
 }
 
 export function resolveVisibleCatalog(input: {

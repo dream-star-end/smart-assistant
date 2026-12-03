@@ -393,10 +393,24 @@ type WireUser = {
   } | null;
   /** cohort lane（P3 RFC D1）：兼容后端把 lane 嵌进 user 对象的情形（body 级优先）。 */
   lane?: string | null;
+  /** 媒体工作室按用户可用性提示（D13）：false 时跳过 /api/studio/providers 探测避免首屏 404。 */
+  studio_available?: boolean;
 };
+
+const userStudioAvailableCache = new Map<string, boolean>();
+
+/** 读取最近一次由 /api/me 或 /api/auth/login 下发的 studio_available 提示；未知返回 undefined。 */
+export function getCachedUserStudioAvailable(userId: string): boolean | undefined {
+  return userStudioAvailableCache.get(userId);
+}
 
 /** v5 `/api/me` / login user → 前端 User。displayName/roles 由后端字段适配，组件层零改动。 */
 function adaptUser(u: WireUser): User {
+  if (typeof u.studio_available === "boolean") {
+    userStudioAvailableCache.set(u.id, u.studio_available);
+  } else {
+    userStudioAvailableCache.delete(u.id);
+  }
   return {
     id: u.id,
     displayName: u.display_name || u.email || "用户",
@@ -411,6 +425,7 @@ function adaptUser(u: WireUser): User {
     org: u.org ?? null,
     // cohort lane（P3 RFC D1）：兼容 lane 嵌在 user 对象内的情形；body 级 lane 由调用点覆盖。
     lane: u.lane ?? null,
+    ...(typeof u.studio_available === "boolean" ? { studioAvailable: u.studio_available } : {}),
   };
 }
 
@@ -470,6 +485,26 @@ export async function getExactDeferredPayload(
       }),
     signal,
   );
+}
+
+/** Fetch raw text from an asset/blob URL (e.g. Library text preview) via the registered net authority. */
+export async function fetchTextPreview(url: string, signal?: AbortSignal): Promise<string> {
+  const res = await fetchWithExecutionGuard(url, { signal });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.text();
+}
+
+/** Fetch JSON with cookie credentials and optional static headers (e.g. ComposerPlusMenu fallback). */
+export async function fetchJsonWithCredentials<T>(
+  url: string,
+  headers?: Record<string, string>,
+): Promise<T> {
+  const res = await fetchWithExecutionGuard(url, {
+    credentials: "include",
+    ...(headers ? { headers } : {}),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as T;
 }
 
 /** Per live-frames HTTP request. Journal hydrate adds its own page/time cap. */

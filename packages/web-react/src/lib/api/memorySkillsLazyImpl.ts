@@ -8,6 +8,7 @@ import type {
   CronCreateInput,
   CronJob,
   SkillDetail,
+  SkillFileResponse,
   ResearchLibraryDoc,
   ResearchLibraryUploadResult,
   SkillSummary,
@@ -565,7 +566,7 @@ export const memorySkillsLazyImpl = {
 
   /** 读技能目录内单个文件（GET /api/skills/:name?file=<rel>）。 */
   getSkillFile: (a: AuthSession, name: string, path: string) =>
-    jsonOrThrow<{ path: string; content: string }>(
+    jsonOrThrow<SkillFileResponse>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard(`/api/skills/${encodeURIComponent(name)}?file=${encodeURIComponent(path)}`, {
           credentials: "include",

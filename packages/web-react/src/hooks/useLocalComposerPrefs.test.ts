@@ -3,6 +3,8 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   COMPOSER_PREFS_CHANGED_EVENT,
   COMPOSER_PREFS_STORAGE_KEY,
+  parseRunningSendBehavior,
+  syncRunningSendBehavior,
   useLocalComposerPrefs,
 } from "./useLocalComposerPrefs";
 
@@ -81,5 +83,41 @@ describe("useLocalComposerPrefs", () => {
       window.dispatchEvent(new CustomEvent(COMPOSER_PREFS_CHANGED_EVENT));
     });
     expect(hook.result.current.runningSendBehavior).toBe("interrupt");
+  });
+
+  test("兼容迁移历史脏值 send-without-interrupting 到 steer", () => {
+    expect(parseRunningSendBehavior("send-without-interrupting")).toBe("steer");
+    localStorage.setItem(
+      COMPOSER_PREFS_STORAGE_KEY,
+      JSON.stringify({
+        sendKey: "enter",
+        fontSize: "default",
+        runningSendBehavior: "send-without-interrupting",
+      }),
+    );
+    const { result } = renderHook(() => useLocalComposerPrefs());
+    expect(result.current.runningSendBehavior).toBe("steer");
+  });
+
+  test("syncRunningSendBehavior 幂等写入：相同值不触发事件避免死循环，不同值广播更新", () => {
+    const eventSpy = vi.fn();
+    window.addEventListener(COMPOSER_PREFS_CHANGED_EVENT, eventSpy);
+    const { result } = renderHook(() => useLocalComposerPrefs());
+    expect(result.current.runningSendBehavior).toBe("queue");
+
+    // 幂等：当前就是 queue，不写不广播
+    act(() => syncRunningSendBehavior("queue"));
+    expect(eventSpy).toHaveBeenCalledTimes(0);
+
+    // 变更：queue -> steer，写一次并广播一次
+    act(() => syncRunningSendBehavior("steer"));
+    expect(result.current.runningSendBehavior).toBe("steer");
+    expect(eventSpy).toHaveBeenCalledTimes(1);
+
+    // 再次同步相同值 steer，仍是 no-op
+    act(() => syncRunningSendBehavior("steer"));
+    expect(eventSpy).toHaveBeenCalledTimes(1);
+
+    window.removeEventListener(COMPOSER_PREFS_CHANGED_EVENT, eventSpy);
   });
 });

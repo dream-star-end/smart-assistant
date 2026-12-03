@@ -313,4 +313,111 @@ describe("SkillDetailModal 视图 B（二级文件树 + YAML/Markdown 阅读器�
       Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: origRevoke });
     }
   });
+
+  test("移动端提供顶部全宽文件选择胶囊、保护二进制与截断文件，且打包导出跳过二进制并附清单", async () => {
+    const richDetail: SkillDetail = {
+      ...SAMPLE_DETAIL,
+      files: ["SKILL.md", "assets/logo.png", "references/large.txt"],
+    };
+
+    const getSkill = vi.spyOn(api, "getSkill").mockResolvedValue(richDetail);
+    vi.spyOn(api, "getSkillEvals").mockResolvedValue({ writable: true, evals: null, lastRun: null });
+    vi.spyOn(api, "getSkillFile").mockImplementation(async (_a, _name, path) => {
+      if (path === "SKILL.md") return { path, content: SAMPLE_SKILL_MD };
+      if (path === "assets/logo.png") {
+        return { path, content: "", isBinary: true, size: 12288 } as unknown as {
+          path: string;
+          content: string;
+        };
+      }
+      if (path === "references/large.txt") {
+        return {
+          path,
+          content: "line1\nline2",
+          truncated: true,
+          size: 1_048_576,
+        } as unknown as { path: string; content: string };
+      }
+      throw new Error(`Unexpected file: ${path}`);
+    });
+
+    const exportedBlobs: Blob[] = [];
+    const createObjectURL = vi.fn((blob: Blob) => {
+      exportedBlobs.push(blob);
+      return "blob:bundle-binary-test";
+    });
+    const revokeObjectURL = vi.fn();
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: createObjectURL });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: revokeObjectURL });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    try {
+      render(
+        <SkillDetailModal
+          auth={auth}
+          skill={SAMPLE_SKILL}
+          agents={AGENTS}
+          open
+          onClose={vi.fn()}
+          onChanged={vi.fn()}
+          onOpenEditor={vi.fn()}
+          onDelete={vi.fn().mockResolvedValue(true)}
+        />,
+      );
+
+      await screen.findByRole("heading", { name: "美股与财报深度分析" });
+      expect(getSkill).toHaveBeenCalledTimes(1);
+
+      // Modal uses oc-surface-popover and bottom actions have touch min-h-11 & focus ring
+      const dialog = screen.getByRole("dialog");
+      expect(dialog.className).toContain("oc-surface-popover");
+      const editBtn = screen.getByRole("button", { name: "编辑技能" });
+      expect(editBtn.className).toContain("focus-visible:ring-2");
+      expect(editBtn.className).toContain("[@media(hover:none)]:min-h-11");
+
+      // Enter details view -> desktop aside hidden on <640px, mobile file picker visible
+      fireEvent.click(screen.getByRole("button", { name: "查看详情" }));
+      const aside = await screen.findByLabelText("技能文件目录");
+      expect(aside.className).toContain("hidden");
+      expect(aside.className).toContain("sm:flex");
+
+      const mobileTrigger = screen.getByTestId("skill-mobile-file-trigger");
+      fireEvent.click(mobileTrigger);
+      const mobileList = screen.getByTestId("skill-mobile-file-list");
+      fireEvent.click(mobileList.querySelectorAll("button")[1]!); // assets/logo.png
+
+      // Binary placeholder card shown with size & no garbled text
+      const binaryCard = await screen.findByTestId("skill-binary-file-card");
+      expect(binaryCard).toHaveTextContent("assets/logo.png");
+      expect(binaryCard).toHaveTextContent("12.0 KB");
+
+      // Select truncated file via mobile picker
+      fireEvent.click(screen.getByTestId("skill-mobile-file-trigger"));
+      const mobileList2 = screen.getByTestId("skill-mobile-file-list");
+      fireEvent.click(mobileList2.querySelectorAll("button")[2]!); // references/large.txt
+
+      const truncatedBanner = await screen.findByTestId("skill-truncated-banner");
+      expect(truncatedBanner).toHaveTextContent("1.0 MB");
+
+      // Export bundle skips binary file and lists it in skipped manifest
+      fireEvent.click(screen.getByRole("button", { name: "下载技能文件" }));
+      await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      const bundleContent = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(exportedBlobs[0]!);
+      });
+      expect(bundleContent).toContain("已跳过的二进制文件");
+      expect(bundleContent).toContain("assets/logo.png");
+      expect(bundleContent).toContain("12.0 KB");
+      expect(bundleContent).not.toContain("## File: `assets/logo.png`");
+    } finally {
+      Object.defineProperty(URL, "createObjectURL", { configurable: true, value: origCreate });
+      Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: origRevoke });
+    }
+  });
 });

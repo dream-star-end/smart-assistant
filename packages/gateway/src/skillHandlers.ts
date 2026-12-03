@@ -338,9 +338,15 @@ export async function handleUserSkillItem(
       ) {
         return this.sendError(res, 400, 'invalid file path')
       }
-      const content = await store.view(skillName, fileParam, { includePlatform: false })
-      if (typeof content !== 'string') return this.sendError(res, 404, 'file not found')
-      this.sendJson(res, 200, { path: fileParam, content })
+      const file = await store.viewFile(skillName, fileParam, { includePlatform: false })
+      if (!file) return this.sendError(res, 404, 'file not found')
+      this.sendJson(res, 200, {
+        path: fileParam,
+        content: file.content,
+        size: file.size,
+        ...(file.isBinary ? { isBinary: true } : {}),
+        ...(file.truncated ? { truncated: true } : {}),
+      })
       return
     }
     const v = await store.view(skillName, undefined, { includePlatform: false })

@@ -660,4 +660,46 @@ describe("OCV5-992 Composer + 全能上下文菜单 / 网站模式 / 运行中�
     expect(onStop).toHaveBeenCalledTimes(1);
     expect(order).toEqual(["send:补充一个约束", "stop", "send:改做另一方案"]);
   });
+
+  test("OCV5-997: 运行中发送策略胶囊具触屏热区/聚焦环，弹层使用 oc-surface-popover 且三态文案清晰", () => {
+    const onSend = vi.fn();
+    render(
+      <ToastProvider>
+        <Composer busy onSend={onSend} onStop={() => {}} />
+      </ToastProvider>,
+    );
+
+    const modeTrigger = screen.getByTestId("composer-running-send-mode");
+    expect(modeTrigger.className).toContain("[@media(hover:none)]:min-h-11");
+    expect(modeTrigger.className).toContain("focus-visible:ring-2");
+
+    fireEvent.pointerDown(modeTrigger, { button: 0, pointerType: "mouse" });
+    fireEvent.click(modeTrigger);
+
+    const popover = screen.getByTestId("composer-running-send-popover");
+    expect(popover.className).toContain("oc-surface-popover");
+    expect(popover.className).not.toContain("bg-surface");
+    expect(popover.className).not.toContain("shadow-lg");
+
+    // 清晰区分 steer（即时队列补充）与 queue（等待当前回合结束）
+    expect(screen.getByTestId("composer-running-mode-steer")).toHaveTextContent("走即时队列补充指令");
+    expect(screen.getByTestId("composer-running-mode-queue")).toHaveTextContent("待当前回合结束后自动发送");
+    expect(screen.getByTestId("composer-running-mode-interrupt")).toHaveTextContent("先停止当前回合");
+  });
+
+  test("OCV5-997: 网站构建模式胶囊在窄屏自动收窄且关闭热区适配触屏与聚焦环", () => {
+    render(
+      <ToastProvider>
+        <Composer onSend={() => {}} websiteMode onToggleWebsiteMode={() => {}} />
+      </ToastProvider>,
+    );
+
+    const pill = screen.getByTestId("composer-website-mode-pill");
+    expect(pill.className).toContain("max-[480px]:");
+    expect(pill.querySelector("span")?.className).toContain("max-[480px]:sr-only");
+
+    const closeBtn = screen.getByRole("button", { name: "关闭网站构建模式" });
+    expect(closeBtn.className).toContain("[@media(hover:none)]:size-7");
+    expect(closeBtn.className).toContain("focus-visible:ring-2");
+  });
 });

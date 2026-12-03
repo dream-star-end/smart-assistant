@@ -222,3 +222,106 @@ describe('PreferencesTab · 输入分区', () => {
     expect(screen.getByRole('button', { name: '大' })).toBeInTheDocument()
   })
 })
+
+describe('PreferencesTab · 运行中发送策略、主题同步与无障碍锚点', () => {
+  test('运行中发送策略统一使用 useLocalComposerPrefs（steer/queue/interrupt）并双向同步后端 running_send_behavior', async () => {
+    localStorage.clear()
+    vi.spyOn(api, 'getPublicModels').mockResolvedValue({ models: [], lockedModels: [] })
+    const onPatch = vi.fn(async () => {})
+    const { rerender } = render(
+      <PreferencesTab
+        auth={auth}
+        prefs={{ running_send_behavior: 'steer' } as PrefsView}
+        theme="light"
+        onSetTheme={() => {}}
+        onPatch={onPatch}
+      />,
+    )
+
+    const select = await screen.findByRole('combobox', { name: '任务运行时的默认发送行为' })
+    await waitFor(() => expect(select).toHaveValue('steer'))
+    expect(JSON.parse(localStorage.getItem('oc_v5_composer_prefs') ?? '{}').runningSendBehavior).toBe('steer')
+
+    fireEvent.change(select, { target: { value: 'interrupt' } })
+    expect(select).toHaveValue('interrupt')
+    expect(JSON.parse(localStorage.getItem('oc_v5_composer_prefs') ?? '{}').runningSendBehavior).toBe('interrupt')
+    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ running_send_behavior: 'interrupt' }))
+
+    // 旧 prefs 重渲染不覆盖刚选择的策略
+    rerender(
+      <PreferencesTab
+        auth={auth}
+        prefs={{ running_send_behavior: 'steer' } as PrefsView}
+        theme="light"
+        onSetTheme={() => {}}
+        onPatch={onPatch}
+      />,
+    )
+    expect(select).toHaveValue('interrupt')
+  })
+
+  test('切换主题同步调 onSetTheme 与 onPatch(system → auto)，旧 prefs 重渲染不覆盖已选主题', async () => {
+    vi.spyOn(api, 'getPublicModels').mockResolvedValue({ models: [], lockedModels: [] })
+    const onSetTheme = vi.fn()
+    const onPatch = vi.fn(async () => {})
+    const { rerender } = render(
+      <PreferencesTab
+        auth={auth}
+        prefs={{ theme: 'light' }}
+        theme="light"
+        onSetTheme={onSetTheme}
+        onPatch={onPatch}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '深色' }))
+    expect(onSetTheme).toHaveBeenCalledWith('dark')
+    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ theme: 'dark' }))
+
+    fireEvent.click(screen.getByRole('button', { name: '自动' }))
+    expect(onSetTheme).toHaveBeenCalledWith('system')
+    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ theme: 'auto' }))
+
+    rerender(
+      <PreferencesTab
+        auth={auth}
+        prefs={{ theme: 'light' }}
+        theme="dark"
+        onSetTheme={onSetTheme}
+        onPatch={onPatch}
+      />,
+    )
+    expect(screen.getByRole('button', { name: '深色' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  test('各子区块具备稳定 DOM id 锚点；快捷键录制外框具 focus-within 环与触屏按钮尺寸', () => {
+    vi.spyOn(api, 'getPublicModels').mockResolvedValue({ models: [], lockedModels: [] })
+    const { container } = render(
+      <PreferencesTab
+        auth={auth}
+        prefs={{}}
+        theme="system"
+        onSetTheme={() => {}}
+        onPatch={async () => {}}
+      />,
+    )
+    for (const id of [
+      'settings-pref-theme',
+      'settings-pref-running-send',
+      'settings-pref-model',
+      'settings-pref-iui',
+      'settings-pref-privacy',
+      'settings-pref-send-key',
+      'settings-pref-notify',
+    ]) {
+      expect(container.querySelector(`#${id}`)).not.toBeNull()
+    }
+
+    const hotkeysView = render(<BuiltinHotkeysTable />)
+    expect(hotkeysView.container.querySelector('#settings-pref-hotkeys')).not.toBeNull()
+    const recordBtn = hotkeysView.getByRole('button', { name: '录制快捷键：新建会话' })
+    expect(recordBtn.parentElement).toHaveClass('focus-within:border-border-strong', 'focus-within:ring-2')
+    const clearBtn = hotkeysView.getByRole('button', { name: '清除 新建会话' })
+    expect(clearBtn).toHaveClass('[@media(hover:none)]:size-9')
+  })
+})

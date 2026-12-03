@@ -5,6 +5,7 @@ import {
   Brain,
   Clock,
   Code2,
+  CornerDownRight,
   Info,
   Keyboard,
   Lock,
@@ -12,9 +13,11 @@ import {
   Plug,
   Puzzle,
   RefreshCw,
+  Search,
   SlidersHorizontal,
   Sparkles,
   User as UserIcon,
+  X,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Theme } from "../hooks/useTheme";
@@ -38,7 +41,7 @@ import { ApiAccessTab } from "./settings/ApiAccessTab";
 import { FeedbackTab } from "./settings/FeedbackTab";
 import { BuiltinHotkeysTable, PreferencesTab } from "./settings/PreferencesTab";
 import { SubscriptionDialog } from "./settings/SubscriptionDialog";
-import { UsageTab } from "./settings/UsageTab";
+import { UsageTab, type UsageView } from "./settings/UsageTab";
 import { Avatar, Button, Modal, SectionNav, Spinner, Tabs } from "./ui";
 import { AtelierIcon } from "./ui/AtelierIcons";
 import { AtelierLazyIcon } from "./ui/AtelierLazyIcons";
@@ -92,7 +95,28 @@ const SECTIONS: SectionDef[] = [
     heading: "通用",
     narrowLabel: "偏好",
     icon: <SlidersHorizontal size={16} strokeWidth={1.7} />,
-    keywords: ["通用", "偏好", "主题", "外观", "深色", "浅色", "模型", "思考", "发送", "通知", "隐私", "general", "theme"],
+    keywords: [
+      "通用",
+      "偏好",
+      "主题",
+      "外观",
+      "深色",
+      "浅色",
+      "模型",
+      "思考",
+      "发送",
+      "运行中",
+      "排队",
+      "打断",
+      "交互",
+      "输入预测",
+      "字号",
+      "通知",
+      "提醒",
+      "隐私",
+      "general",
+      "theme",
+    ],
     featureId: PRODUCT_CAPABILITIES.preferences.id,
     group: "settings",
   },
@@ -162,6 +186,113 @@ const MANAGE_SHORTCUTS: { tab: ManageTab; label: string; icon: ReactNode; keywor
   },
 ];
 
+type SubSectionDef = {
+  id: string;
+  section: SettingsSection;
+  anchorId: string;
+  label: string;
+  sectionLabel: string;
+  keywords: string[];
+  usageView?: UsageView;
+};
+
+const SETTINGS_SUBSECTIONS: readonly SubSectionDef[] = [
+  {
+    id: "sub-pref-theme",
+    section: "preferences",
+    anchorId: "settings-pref-theme",
+    label: "外观与主题",
+    sectionLabel: "通用",
+    keywords: ["外观", "主题", "深色", "浅色", "自动", "暗黑", "theme", "dark", "light"],
+  },
+  {
+    id: "sub-pref-running-send",
+    section: "preferences",
+    anchorId: "settings-pref-running-send",
+    label: "运行中发送策略",
+    sectionLabel: "通用",
+    keywords: ["运行中", "发送", "发送策略", "排队", "打断", "不中断", "steer", "queue", "interrupt"],
+  },
+  {
+    id: "sub-pref-model",
+    section: "preferences",
+    anchorId: "settings-pref-model",
+    label: "默认模型与思考深度",
+    sectionLabel: "通用",
+    keywords: ["默认模型", "模型", "思考", "思考深度", "effort", "model"],
+  },
+  {
+    id: "sub-pref-iui",
+    section: "preferences",
+    anchorId: "settings-pref-iui",
+    label: "智能交互与输入预测",
+    sectionLabel: "通用",
+    keywords: ["交互", "智能交互", "交互式回答", "输入预测", "补全", "iui", "prediction"],
+  },
+  {
+    id: "sub-pref-privacy",
+    section: "preferences",
+    anchorId: "settings-pref-privacy",
+    label: "系统助手隐私",
+    sectionLabel: "通用",
+    keywords: ["隐私", "系统助手", "privacy"],
+  },
+  {
+    id: "sub-pref-send-key",
+    section: "preferences",
+    anchorId: "settings-pref-send-key",
+    label: "发送键与字号",
+    sectionLabel: "通用",
+    keywords: ["发送键", "发送", "编辑", "enter", "换行", "字号", "输入"],
+  },
+  {
+    id: "sub-pref-notify",
+    section: "preferences",
+    anchorId: "settings-pref-notify",
+    label: "通知提醒",
+    sectionLabel: "通用",
+    keywords: ["通知", "提醒", "桌面通知", "邮件通知", "qq", "notify"],
+  },
+  {
+    id: "sub-pref-hotkeys",
+    section: "hotkeys",
+    anchorId: "settings-pref-hotkeys",
+    label: "键盘快捷键",
+    sectionLabel: "快捷键",
+    keywords: ["快捷键", "键盘", "录制", "绑定", "hotkeys", "shortcuts"],
+  },
+  {
+    id: "sub-usage-daily",
+    section: "usage",
+    anchorId: "settings-usage-daily",
+    label: "按日用量明细",
+    sectionLabel: "用量与计费",
+    keywords: ["按日", "每日", "按日明细", "按日查看", "日消耗", "积分历史", "daily"],
+    usageView: "daily",
+  },
+  {
+    id: "sub-usage-by-model",
+    section: "usage",
+    anchorId: "settings-usage-by-model",
+    label: "按模型用量",
+    sectionLabel: "用量与计费",
+    keywords: ["按模型", "模型用量", "模型消耗"],
+    usageView: "by-model",
+  },
+];
+
+function matchesNavQuery(
+  query: string,
+  groupLabel: string,
+  item: { label: string; keywords?: readonly string[] },
+): boolean {
+  if (!query) return true;
+  if (item.label.toLowerCase().includes(query)) return true;
+  if (groupLabel.toLowerCase().includes(query)) return true;
+  if (item.keywords?.some((kw) => kw.toLowerCase().includes(query))) return true;
+  return false;
+}
+
 function isAdminUser(user: User | null): boolean {
   return user?.role === "admin" || user?.roles.includes("admin") === true;
 }
@@ -172,17 +303,19 @@ function userInitial(name?: string | null): string {
   return Array.from(trimmed)[0]?.toUpperCase() ?? "U";
 }
 
-function useVisibleSections() {
+function useVisibleSections(user: User | null) {
+  const admin = isAdminUser(user);
   return useMemo(() => {
+    const visible = admin ? SECTIONS : SECTIONS.filter((s) => s.id !== "api-access");
     const groups = SECTION_GROUPS.map((g) => ({
       label: g.label,
-      items: SECTIONS.filter((s) => s.group === g.id),
+      items: visible.filter((s) => s.group === g.id),
     })).filter((g) => g.items.length > 0);
     return {
-      sections: SECTIONS,
+      sections: visible,
       groups,
     };
-  }, []);
+  }, [admin]);
 }
 
 /**
@@ -234,8 +367,17 @@ export function SettingsCenter({
   onSubscribeSignalConsumed?: () => void;
 }) {
   const desktop = useMdViewport();
-  const { sections, groups } = useVisibleSections();
+  const { sections, groups } = useVisibleSections(user);
   const [section, setSection] = useState<SettingsSection>(initialSection);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [requestedUsageView, setRequestedUsageView] = useState<{ view: UsageView; nonce: number } | null>(null);
+  const [pendingAnchor, setPendingAnchor] = useState<{
+    section: SettingsSection;
+    anchorId: string;
+    nonce: number;
+  } | null>(null);
+  const highlightCleanupRef = useRef<(() => void) | null>(null);
+  const prefsMutationSeqRef = useRef(0);
   const [subOpen, setSubOpen] = useState(false);
   const lastSubscribeSignal = useRef(0);
   const [ledgerReload, setLedgerReload] = useState(0);
@@ -259,10 +401,68 @@ export function SettingsCenter({
       setSection(sections.some((s) => s.id === initialSection) ? initialSection : "account");
     } else {
       setSection("account");
+      setSearchQuery("");
+      setPendingAnchor(null);
+      setRequestedUsageView(null);
+      highlightCleanupRef.current?.();
+      highlightCleanupRef.current = null;
       setSubOpen(false);
       setPrivacySupport({ ...DEFAULT_PROMPT_PRIVACY_SUPPORT });
     }
   }, [open, initialSection, sections]);
+
+  // 搜索直达二级设置子区块：等待目标锚点挂载后平滑滚动居中并施加 1.5s 柔和 highlight 环反馈。
+  useEffect(() => {
+    if (!open || !pendingAnchor || section !== pendingAnchor.section) return;
+    let cancelled = false;
+    let attempts = 0;
+    let timerId: number | undefined;
+
+    const applyHighlight = (el: HTMLElement) => {
+      highlightCleanupRef.current?.();
+      el.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      el.classList.add("oc-settings-anchor-highlight");
+      el.setAttribute("data-search-highlight", "true");
+      const removeTimer = window.setTimeout(() => {
+        el.classList.remove("oc-settings-anchor-highlight");
+        el.removeAttribute("data-search-highlight");
+      }, 1500);
+      highlightCleanupRef.current = () => {
+        window.clearTimeout(removeTimer);
+        el.classList.remove("oc-settings-anchor-highlight");
+        el.removeAttribute("data-search-highlight");
+      };
+      setPendingAnchor(null);
+    };
+
+    const tryFind = () => {
+      if (cancelled) return;
+      const el = document.getElementById(pendingAnchor.anchorId);
+      if (el) {
+        applyHighlight(el);
+        return;
+      }
+      attempts += 1;
+      if (attempts < 40) {
+        timerId = window.setTimeout(tryFind, 50);
+      } else {
+        setPendingAnchor(null);
+      }
+    };
+
+    tryFind();
+    return () => {
+      cancelled = true;
+      if (timerId !== undefined) window.clearTimeout(timerId);
+    };
+  }, [open, pendingAnchor, section, prefsLoading, prefs]);
+
+  useEffect(() => {
+    return () => {
+      highlightCleanupRef.current?.();
+      highlightCleanupRef.current = null;
+    };
+  }, []);
 
   // 独立消费一次性订阅直达信号：归零时不重置当前分区，且避免卸载重挂后重放历史信号（OCV5-845）。
   useEffect(() => {
@@ -284,13 +484,14 @@ export function SettingsCenter({
     }
     let alive = true;
     const requestEpoch = auth.snapshot().epoch;
+    const seqAtStart = prefsMutationSeqRef.current;
     setPrivacySupport({ ...DEFAULT_PROMPT_PRIVACY_SUPPORT });
     setPrefsLoading(true);
     setPrefsErr(null);
     api
       .getPreferences(auth)
       .then((snap) => {
-        if (!alive || auth.snapshot().epoch !== requestEpoch) return;
+        if (!alive || auth.snapshot().epoch !== requestEpoch || prefsMutationSeqRef.current !== seqAtStart) return;
         const next = extractPrefs(snap);
         setPrefs(next);
         setPrefsEpoch(requestEpoch);
@@ -299,7 +500,7 @@ export function SettingsCenter({
         onPreferencesChange?.(next);
       })
       .catch((e) => {
-        if (alive) setPrefsErr(apiErrorMessage(e, "加载偏好失败"));
+        if (alive && prefsMutationSeqRef.current === seqAtStart) setPrefsErr(apiErrorMessage(e, "加载偏好失败"));
       })
       .finally(() => {
         if (alive) setPrefsLoading(false);
@@ -313,8 +514,10 @@ export function SettingsCenter({
     async (patch: Record<string, unknown>) => {
       if (!auth) return;
       const requestEpoch = auth.snapshot().epoch;
+      const mySeq = ++prefsMutationSeqRef.current;
       const snap = await api.patchPreferences(auth, patch);
       if (auth.snapshot().epoch !== requestEpoch) throw new Error("登录身份已改变，请重新查看设置。");
+      if (prefsMutationSeqRef.current !== mySeq) return;
       const next = extractPrefs(snap);
       setPrefs(next);
       setPrefsEpoch(requestEpoch);
@@ -338,65 +541,155 @@ export function SettingsCenter({
     [onClose],
   );
 
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const filteredGroups = useMemo(() => {
+    if (!normalizedQuery) return groups;
+    return groups
+      .map((group) => ({
+        ...group,
+        items: group.items.filter((it) => matchesNavQuery(normalizedQuery, group.label, it)),
+      }))
+      .filter((group) => group.items.length > 0);
+  }, [groups, normalizedQuery]);
+
+  const jumpToSubsection = useCallback((sub: SubSectionDef) => {
+    const nonce = Date.now();
+    setSection(sub.section);
+    if (sub.usageView) {
+      setRequestedUsageView({ view: sub.usageView, nonce });
+    }
+    setPendingAnchor({ section: sub.section, anchorId: sub.anchorId, nonce });
+  }, []);
+
   const extraGroups = useMemo(() => {
-    if (!onSwitchToManage) return undefined;
-    return [
-      {
-        label: "功能",
-        items: MANAGE_SHORTCUTS.map((it) => ({
-          id: `manage-${it.tab}`,
-          label: it.label,
-          icon: it.icon,
-          keywords: it.keywords,
-          onSelect: () => leaveTo(() => onSwitchToManage(it.tab)),
-          trailing: (
-            <ArrowUpRight
-              size={13}
-              strokeWidth={1.7}
-              aria-hidden="true"
-              className="shrink-0 text-faint opacity-0 transition-opacity group-hover:opacity-100"
-            />
-          ),
-        })),
-      },
-    ];
-  }, [onSwitchToManage, leaveTo]);
+    const out: {
+      label: string;
+      items: {
+        id: string;
+        label: string;
+        icon?: ReactNode;
+        keywords?: string[];
+        onSelect: () => void;
+        trailing?: ReactNode;
+      }[];
+    }[] = [];
+
+    if (normalizedQuery) {
+      const visibleIds = new Set(sections.map((s) => s.id));
+      const matchedSubs = SETTINGS_SUBSECTIONS.filter(
+        (sub) =>
+          visibleIds.has(sub.section) && matchesNavQuery(normalizedQuery, sub.sectionLabel, sub),
+      );
+      if (matchedSubs.length > 0) {
+        out.push({
+          label: "直达设置项",
+          items: matchedSubs.map((sub) => ({
+            id: sub.id,
+            label: sub.label,
+            icon: <CornerDownRight size={14} strokeWidth={1.75} />,
+            keywords: sub.keywords,
+            onSelect: () => jumpToSubsection(sub),
+            trailing: (
+              <span className="shrink-0 text-caption text-faint">{sub.sectionLabel}</span>
+            ),
+          })),
+        });
+      }
+    }
+
+    if (onSwitchToManage) {
+      const manageItems = MANAGE_SHORTCUTS.filter((it) =>
+        matchesNavQuery(normalizedQuery, "功能", it),
+      ).map((it) => ({
+        id: `manage-${it.tab}`,
+        label: it.label,
+        icon: it.icon,
+        keywords: it.keywords,
+        onSelect: () => leaveTo(() => onSwitchToManage(it.tab)),
+        trailing: (
+          <ArrowUpRight
+            size={13}
+            strokeWidth={1.7}
+            aria-hidden="true"
+            className="shrink-0 text-faint opacity-0 transition-opacity group-hover:opacity-100"
+          />
+        ),
+      }));
+      if (manageItems.length > 0) {
+        out.push({
+          label: "功能",
+          items: manageItems,
+        });
+      }
+    }
+
+    return out.length > 0 ? out : undefined;
+  }, [normalizedQuery, sections, jumpToSubsection, onSwitchToManage, leaveTo]);
 
   const accountHeaderSlot = useMemo(() => {
     const displayName = user?.displayName?.trim() || "未登录";
     const scopeLabel = user?.org ? user.org.name : "个人版";
     return (
-      <div
-        className="flex items-center gap-2.5 rounded-xl px-1.5 py-1.5"
-        data-testid="settings-account-card"
-      >
-        {user?.avatarUrl ? (
-          <img
-            src={user.avatarUrl}
-            alt={displayName}
-            className="size-8 shrink-0 rounded-full border border-border object-cover"
-          />
-        ) : (
-          <span
-            aria-hidden="true"
-            className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent text-caption font-semibold text-accent-fg"
-          >
-            {userInitial(user?.displayName)}
-          </span>
-        )}
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-body font-semibold leading-tight text-fg">
-            {displayName}
-          </div>
-          <div className="mt-0.5 flex items-center gap-1.5">
-            <span className="truncate text-caption leading-tight text-muted">
-              {scopeLabel}
+      <div className="flex flex-col gap-2">
+        <div
+          className="flex items-center gap-2.5 rounded-xl px-1.5 py-1.5"
+          data-testid="settings-account-card"
+        >
+          {user?.avatarUrl ? (
+            <img
+              src={user.avatarUrl}
+              alt={displayName}
+              className="size-8 shrink-0 rounded-full border border-border object-cover"
+            />
+          ) : (
+            <span
+              aria-hidden="true"
+              className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent text-caption font-semibold text-accent-fg"
+            >
+              {userInitial(user?.displayName)}
             </span>
+          )}
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-body font-semibold leading-tight text-fg">
+              {displayName}
+            </div>
+            <div className="mt-0.5 flex items-center gap-1.5">
+              <span className="truncate text-caption leading-tight text-muted">
+                {scopeLabel}
+              </span>
+            </div>
           </div>
+        </div>
+        <div className="relative flex items-center pb-0.5">
+          <Search
+            size={14}
+            strokeWidth={1.75}
+            aria-hidden="true"
+            className="pointer-events-none absolute left-2.5 text-faint"
+          />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="搜索"
+            aria-label="搜索"
+            className="h-8 w-full rounded-lg border border-border bg-surface/90 pl-8 pr-7 text-body text-fg placeholder:text-faint outline-none transition-colors focus:border-border-strong focus:bg-surface focus:ring-2 focus:ring-ring/30 [&::-webkit-search-cancel-button]:hidden"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery("")}
+              aria-label="清空搜索"
+              className="absolute right-1.5 flex size-5 items-center justify-center rounded-md text-faint transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <X size={12} strokeWidth={2} />
+            </button>
+          )}
         </div>
       </div>
     );
-  }, [user]);
+  }, [user, searchQuery]);
 
   const currentSection = sections.find((s) => s.id === section) ?? sections[0];
   const activePrefs = prefsEpoch === currentEpoch ? prefs : null;
@@ -412,7 +705,7 @@ export function SettingsCenter({
         }}
         title={
           <span className="inline-flex items-center gap-2.5">
-            <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-lg" aria-hidden="true">
+            <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-md" aria-hidden="true">
               <AtelierLazyIcon name="settings" size={15} />
             </span>
             <span className="text-title font-semibold tracking-tight text-fg">设置</span>
@@ -432,11 +725,10 @@ export function SettingsCenter({
               panelIdBase="settings-panel"
               value={section}
               onChange={setSection}
-              groups={groups}
+              groups={filteredGroups}
               extraGroups={extraGroups}
               headerSlot={accountHeaderSlot}
-              searchable
-              searchPlaceholder="搜索"
+              showGroupHeaders
               className="w-[228px] bg-sidebar"
             />
           ) : (
@@ -454,6 +746,25 @@ export function SettingsCenter({
                 }))}
                 className="oc-surface-recessed [&_[role=tab]]:px-2.5"
               />
+              {onSwitchToManage && (
+                <div
+                  data-testid="settings-mobile-manage-bar"
+                  className="mt-2.5 flex flex-wrap items-center gap-1.5"
+                >
+                  <span className="shrink-0 text-caption font-medium text-faint">更多功能</span>
+                  {MANAGE_SHORTCUTS.map((it) => (
+                    <button
+                      key={it.tab}
+                      type="button"
+                      onClick={() => leaveTo(() => onSwitchToManage(it.tab))}
+                      className="oc-btn-tactile inline-flex items-center gap-1 rounded-full border border-border bg-bg px-2.5 py-1 text-caption font-medium text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-9"
+                    >
+                      <span>{it.label}</span>
+                      <ArrowUpRight size={11} strokeWidth={1.8} aria-hidden="true" className="text-faint" />
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -488,6 +799,7 @@ export function SettingsCenter({
               ledgerReload={ledgerReload}
               onRefreshMe={onRefreshMe}
               feedbackContext={feedbackContext}
+              requestedUsageView={requestedUsageView}
               onOpenProjectSettings={
                 onOpenProjectSettings ? () => leaveTo(onOpenProjectSettings) : undefined
               }
@@ -525,6 +837,7 @@ function SettingsPanel({
   ledgerReload,
   onRefreshMe,
   feedbackContext,
+  requestedUsageView,
   onOpenProjectSettings,
 }: {
   activeSessionId?: string;
@@ -543,6 +856,7 @@ function SettingsPanel({
   ledgerReload: number;
   onRefreshMe?: () => void;
   feedbackContext?: { sessionId: string | null; requestId: string | null };
+  requestedUsageView?: { view: UsageView; nonce: number } | null;
   onOpenProjectSettings?: () => void;
 }) {
   if (!auth) {
@@ -575,7 +889,11 @@ function SettingsPanel({
   if (section === "usage") {
     return (
       <div className="contents" data-product-feature={PRODUCT_CAPABILITIES.billing.id}>
-        <UsageTab auth={auth} onOpenProjectSettings={onOpenProjectSettings} />
+        <UsageTab
+          auth={auth}
+          onOpenProjectSettings={onOpenProjectSettings}
+          requestedView={requestedUsageView}
+        />
       </div>
     );
   }
@@ -779,7 +1097,7 @@ function AboutSection() {
     <div className="max-w-2xl px-5 py-4 md:px-7 md:py-5">
       <div className="border-b border-border pb-5">
         <div className="flex items-center gap-3.5">
-          <Avatar tone="brand" size="lg" shape="square" className="oc-icon-badge oc-icon-badge-accent shadow-soft">
+          <Avatar tone="brand" size="lg" shape="square" className="oc-icon-badge oc-icon-badge-accent rounded-xl shadow-soft">
             <AtelierIcon name="sparkles" size={21} />
           </Avatar>
           <div className="min-w-0">
@@ -812,7 +1130,10 @@ function AboutSection() {
         {build && (
           <div className="flex items-center justify-between gap-4 py-3.5">
             <dt className="shrink-0 text-muted">版本</dt>
-            <dd className="oc-kbd truncate font-mono text-fg" data-testid="about-build">
+            <dd
+              className="truncate rounded-md border border-border bg-bg px-2 py-0.5 font-mono text-caption text-muted"
+              data-testid="about-build"
+            >
               {build}
             </dd>
           </div>
@@ -826,7 +1147,7 @@ function AboutSection() {
           href="/terms"
           target="_blank"
           rel="noopener noreferrer"
-          className="oc-btn-tactile inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-3 py-1.5 text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-fg"
+          className="oc-btn-tactile inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-3 py-1.5 text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
         >
           用户协议
           <ArrowUpRight size={12} strokeWidth={1.8} className="text-faint" aria-hidden="true" />
@@ -835,7 +1156,7 @@ function AboutSection() {
           href="/privacy"
           target="_blank"
           rel="noopener noreferrer"
-          className="oc-btn-tactile inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-3 py-1.5 text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-fg"
+          className="oc-btn-tactile inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-3 py-1.5 text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
         >
           隐私政策
           <ArrowUpRight size={12} strokeWidth={1.8} className="text-faint" aria-hidden="true" />

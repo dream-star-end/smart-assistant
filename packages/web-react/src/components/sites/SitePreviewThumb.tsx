@@ -1,4 +1,5 @@
 import {
+  Check,
   Copy,
   Database,
   ExternalLink,
@@ -13,10 +14,10 @@ import { cn } from "../../lib/utils";
 import { StatusPill } from "../ui";
 
 /**
- * 站点列表/画廊/详情轻量静态预览缩略图（零 iframe 开销）：
- * 以精致迷你浏览器窗口 + 按站点类型（全栈应用 / SPA / 静态展示页）渲染的结构化页面骨架缩影，
+ * 网站列表/画廊/详情轻量静态预览缩略图（零 iframe 开销）：
+ * 以精致迷你浏览器窗口 + 按网站类型（全栈应用 / SPA / 静态展示页）渲染的结构化页面骨架缩影，
  * 既避免多 iframe 并行拉起卡顿，又在画廊网格中呈现清晰的产品质感；
- * 可选悬停浮层支持直达「访问站点 / 复制链接 / 进入管理」。
+ * 可选悬停浮层支持直达「访问网站 / 复制链接 / 管理详情」，触屏设备保持可见。
  */
 function slugPaletteIndex(slug: string): number {
   let h = 0;
@@ -57,6 +58,7 @@ export function SitePreviewThumb({
   baseDomain,
   className,
   compact = false,
+  copied = false,
   onVisit,
   onCopyUrl,
   onManage,
@@ -65,6 +67,7 @@ export function SitePreviewThumb({
   baseDomain: string;
   className?: string;
   compact?: boolean;
+  copied?: boolean;
   onVisit?: () => void;
   onCopyUrl?: () => void;
   onManage?: () => void;
@@ -91,7 +94,7 @@ export function SitePreviewThumb({
       data-testid="site-preview-thumb"
       data-site-kind={kind}
       className={cn(
-        "relative flex aspect-[16/10] w-full flex-col overflow-hidden rounded-lg border border-border/80 bg-surface shadow-2xs",
+        "relative flex aspect-[16/10] w-full flex-col overflow-hidden rounded-xl border border-border/80 bg-surface shadow-2xs",
         className,
       )}
     >
@@ -246,7 +249,7 @@ export function SitePreviewThumb({
             ) : (
               <>
                 <Globe size={10} className="text-muted" aria-hidden="true" />
-                静态站点
+                静态网站
               </>
             )}
           </span>
@@ -271,11 +274,11 @@ export function SitePreviewThumb({
           </div>
         )}
 
-        {/* 悬停快捷操作浮层（访问站点 / 复制链接 / 进入管理） */}
+        {/* 悬停快捷操作浮层（访问网站 / 复制链接 / 管理详情；触屏默认可见） */}
         {hasQuickActions && (
           <div
             data-testid="site-thumb-actions"
-            className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1.5 bg-gradient-to-t from-surface/95 via-surface/88 to-transparent px-2 pb-2 pt-5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100"
+            className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1.5 bg-gradient-to-t from-surface/95 via-surface/88 to-transparent px-2 pb-2 pt-5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
           >
             {onVisit && !isDisabled && (
               <button
@@ -284,10 +287,10 @@ export function SitePreviewThumb({
                   e.stopPropagation();
                   onVisit();
                 }}
-                className="inline-flex h-7 items-center gap-1 rounded-full border border-border-strong/70 bg-surface px-2.5 text-caption font-medium text-fg shadow-xs transition-colors hover:bg-hover outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="inline-flex h-7 items-center gap-1 rounded-full border border-border-strong/70 bg-surface px-2.5 text-caption font-medium text-fg shadow-xs transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-9"
               >
                 <ExternalLink size={11} aria-hidden="true" />
-                访问站点
+                访问网站
               </button>
             )}
             {onCopyUrl && (
@@ -297,10 +300,14 @@ export function SitePreviewThumb({
                   e.stopPropagation();
                   onCopyUrl();
                 }}
-                className="inline-flex h-7 items-center gap-1 rounded-full border border-border-strong/70 bg-surface px-2.5 text-caption font-medium text-fg shadow-xs transition-colors hover:bg-hover outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="inline-flex h-7 items-center gap-1 rounded-full border border-border-strong/70 bg-surface px-2.5 text-caption font-medium text-fg shadow-xs transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-9"
               >
-                <Copy size={11} aria-hidden="true" />
-                复制链接
+                {copied ? (
+                  <Check size={11} className="text-success" aria-hidden="true" />
+                ) : (
+                  <Copy size={11} aria-hidden="true" />
+                )}
+                {copied ? "已复制" : "复制链接"}
               </button>
             )}
             {onManage && (
@@ -310,10 +317,10 @@ export function SitePreviewThumb({
                   e.stopPropagation();
                   onManage();
                 }}
-                className="inline-flex h-7 items-center gap-1 rounded-full bg-primary px-2.5 text-caption font-medium text-primary-fg shadow-xs transition-opacity hover:opacity-90 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="inline-flex h-7 items-center gap-1 rounded-full bg-primary px-2.5 text-caption font-medium text-primary-fg shadow-xs transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-9"
               >
                 <Settings2 size={11} aria-hidden="true" />
-                进入管理
+                管理详情
               </button>
             )}
           </div>

@@ -103,8 +103,8 @@
   --border-strong: rgba(0, 0, 0, 0.125);
   --border-control: #82827f;
   --fg: #1a1a1a;
-  --muted: #4d4d4d;
-  --faint: #6f6f6d;
+  --muted: #3d3d3c;
+  --faint: #595957;
   --accent: #0b66c3;
   --accent-soft: #0b66c312;
   --accent-strong: #0853a1;
@@ -128,7 +128,7 @@
   --code: #f4f4f2;
   --aurora: linear-gradient(135deg, #e7f1fc 0%, #f1f5f9 50%, #e9eef8 100%);
   --grad-cta: linear-gradient(120deg, #1b7be2 0%, #0b66c3 100%);
-  --shine-base: #4d4d4d;
+  --shine-base: #3d3d3c;
   --shine-peak: #9e9e9b;
   --status-running: var(--accent);
   --status-attention: var(--warning);
@@ -286,13 +286,14 @@ body { background: var(--bg); color: var(--fg); font-family: var(--font-sans); f
   .oc-composer-dock[data-swarm="true"] { border-color: color-mix(in srgb, var(--accent) 34%, var(--border-strong)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 14%, transparent), var(--shadow-soft); }
   .dark .oc-composer-dock[data-swarm="true"] { border-color: color-mix(in srgb, var(--accent) 42%, var(--border-strong)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent), var(--shadow-soft); }
   /* Manus 2.0 欢迎页纯白轻浮方卡与 5 枚精细语义色线框图标 */
-  .oc-manus-starter-card { background-color: var(--surface); border: 1px solid var(--border); box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.06); transition: transform 180ms var(--ease-standard), border-color 160ms var(--ease-standard), box-shadow 180ms var(--ease-standard), background-color 150ms var(--ease-standard); }
-  .dark .oc-manus-starter-card { box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.07), 0 2px 6px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.05); }
+  .oc-manus-starter-card { background-color: var(--surface); border: 1px solid var(--border); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 12px -4px rgba(0, 0, 0, 0.04); transition: transform 180ms var(--ease-standard), border-color 160ms var(--ease-standard), box-shadow 180ms var(--ease-standard), background-color 150ms var(--ease-standard); }
+  .dark .oc-manus-starter-card { box-shadow: 0 2px 8px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.05); }
   @media (hover: hover) {
-    .oc-manus-starter-card:hover { transform: translateY(-2px); border-color: var(--border-strong); box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 10px 24px -8px rgba(0, 0, 0, 0.08), 0 2px 6px rgba(0, 0, 0, 0.04); }
+    .oc-manus-starter-card:hover { transform: translateY(-2px); border-color: var(--border-strong); box-shadow: 0 10px 24px -8px rgba(0, 0, 0, 0.08), 0 2px 6px rgba(0, 0, 0, 0.04); }
     .dark .oc-manus-starter-card:hover { border-color: color-mix(in srgb, var(--fg) 18%, transparent); box-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.54), inset 0 1px 0 rgba(255, 255, 255, 0.08); }
   }
   .oc-manus-starter-card:active { transform: translateY(0) scale(0.985); }
+  .oc-settings-anchor-highlight { border-radius: var(--radius-lg); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 42%, transparent); background-color: color-mix(in srgb, var(--accent) 4.5%, transparent); transition: box-shadow 260ms var(--ease-standard), background-color 260ms var(--ease-standard); }
   /* Manus 2.0 通用基础工具类：底线 Tab / 独立键盘键帽 / 轻边推荐横幅 / 3D 微倾技能封面 */
   .oc-underline-tabs { display: flex; align-items: center; gap: 20px; min-width: 0; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
   .oc-underline-tabs::-webkit-scrollbar { display: none; }

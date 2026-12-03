@@ -28,6 +28,7 @@ import type { PreferenceEffort } from "../lib/modelPreferences";
 import type { AuthMode } from "../components/AuthGate";
 import type { SettingsDestinationSection } from "../lib/productCapabilities";
 import type { TutorialTab } from "./useAppRoute";
+import { syncRunningSendBehavior } from "./useLocalComposerPrefs";
 import type { UseChatSocket } from "./useChatSocket";
 import type { ToastFn } from "../components/ui/Toast";
 
@@ -278,6 +279,9 @@ export function useAppNavigationActions({
       // 的会话与空会话态;已显式选过模型的会话保持自身选择(per-session 隔离语义)。
       // 仅当设置/系统助手显式修改 default_model 时打本地变更戳,打开设置重读或改 theme 不改此水位。
       setModelPrefs((prev) => mergeModelPrefsUpdate(prev, prefs, patch));
+      if (prefs.running_send_behavior) {
+        syncRunningSendBehavior(prefs.running_send_behavior);
+      }
     },
     [],
   );

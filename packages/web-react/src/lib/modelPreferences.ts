@@ -23,6 +23,7 @@ export type PrefsView = {
   default_model_updated_at?: number;
   default_effort?: PreferenceEffort;
   default_swarm_mode?: boolean;
+  running_send_behavior?: "steer" | "queue" | "interrupt";
   notify_email?: boolean;
   notify_telegram?: boolean;
   qq_proactive_push?: boolean;

@@ -793,3 +793,60 @@ describe('OCV5-624 move session rehomes project_assets', () => {
     assert.equal((await listProjectAssets(USER, { projectId: other.project.id })).length, 0)
   })
 })
+
+describe('OCV5-997 cross-project listProjectAssets + source/limit filter', () => {
+  beforeEach(clearTables)
+
+  it('omitting projectId returns assets across all projects and ungrouped, honoring source and limit', async () => {
+    const p1 = await createChatProject(USER, { name: 'Alpha' })
+    const p2 = await createChatProject(USER, { name: 'Beta' })
+    assert.equal(p1.ok && p2.ok, true)
+    if (!p1.ok || !p2.ok) return
+
+    const u1 = await createProjectAsset(USER, {
+      source: 'upload',
+      projectId: p1.project.id,
+      name: 'alpha-upload.pdf',
+      url: `/api/media/${'11'.repeat(32)}.pdf`,
+    })
+    const o1 = await createProjectAsset(USER, {
+      source: 'output',
+      projectId: p2.project.id,
+      name: 'beta-output.md',
+      containerPath: '/home/agent/.openclaude/generated/beta-output.md',
+      digest: '22'.repeat(32),
+    })
+    const u0 = await createProjectAsset(USER, {
+      source: 'upload',
+      projectId: null,
+      name: 'ungrouped-upload.txt',
+      url: `/api/media/${'33'.repeat(32)}.txt`,
+    })
+    assert.equal(u1.ok && o1.ok && u0.ok, true)
+
+    // Cross-project list (projectId omitted) returns all 3 assets.
+    const all = await listProjectAssets(USER, {})
+    assert.equal(all.length, 3)
+
+    // Source filtering across all projects + ungrouped.
+    const uploads = await listProjectAssets(USER, { source: 'upload' })
+    assert.deepEqual(
+      uploads.map((a) => a.name).sort(),
+      ['alpha-upload.pdf', 'ungrouped-upload.txt'],
+    )
+    const outputs = await listProjectAssets(USER, { source: 'output' })
+    assert.deepEqual(outputs.map((a) => a.name), ['beta-output.md'])
+
+    // Limit is honored.
+    const limited = await listProjectAssets(USER, { limit: 2 })
+    assert.equal(limited.length, 2)
+
+    // Explicit projectId: null still returns ONLY ungrouped assets.
+    const onlyUngrouped = await listProjectAssets(USER, { projectId: null })
+    assert.deepEqual(onlyUngrouped.map((a) => a.name), ['ungrouped-upload.txt'])
+
+    // Explicit projectId: <id> still returns ONLY that project's assets.
+    const onlyP1 = await listProjectAssets(USER, { projectId: p1.project.id })
+    assert.deepEqual(onlyP1.map((a) => a.name), ['alpha-upload.pdf'])
+  })
+})

@@ -117,8 +117,10 @@ describe("ComputerStatusView", () => {
     vi.unstubAllGlobals();
   });
 
-  test("loads real sandbox status, displays runtimes & persistent path, and refreshes state", async () => {
+  test("loads real sandbox status, syncs via onStatusChange, decouples path/domain, and refreshes state", async () => {
     let phase: "stopped" | "running" = "stopped";
+    const onStatusChange = vi.fn();
+    const onOpenLibrary = vi.fn();
     fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url === "/api/agent/status") {
@@ -127,24 +129,112 @@ describe("ComputerStatusView", () => {
       return okJson({ error: { message: "not found" } }, 404);
     });
 
-    render(<ComputerStatusView auth={AUTH} />);
+    render(
+      <ComputerStatusView
+        auth={AUTH}
+        onStatusChange={onStatusChange}
+        onOpenLibrary={onOpenLibrary}
+      />,
+    );
 
     const statusPill = await screen.findByTestId("computer-status-pill");
     expect(statusPill).toHaveTextContent("休眠中");
     expect(statusPill).toHaveAttribute("data-status", "sleeping");
+    expect(onStatusChange).toHaveBeenCalledTimes(1);
+    expect(onStatusChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        container: expect.objectContaining({ status: "stopped" }),
+      }),
+    );
+
     expect(screen.getByText("openclaude/sandbox:v5.2")).toBeInTheDocument();
-    expect(screen.getAllByText("/home/agent/.openclaude/").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByTestId("computer-sandbox-status-card")).toHaveClass("rounded-2xl");
+    expect(screen.getAllByText(/个人持久化工作区/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText(/\/home\/agent\/\.openclaude\//)).not.toBeInTheDocument();
+    expect(screen.queryByText(/congjianai\.com/)).not.toBeInTheDocument();
     for (const tag of ["Node", "Python", "Playwright", "GNU Octave", "Pandoc"]) {
       expect(screen.getAllByText(tag).length).toBeGreaterThanOrEqual(1);
     }
 
-    // Refresh transitions sleeping -> running
+    // Open library button
+    fireEvent.click(screen.getByTestId("computer-open-library-btn"));
+    expect(onOpenLibrary).toHaveBeenCalledTimes(1);
+
+    // Refresh transitions sleeping -> running and syncs status callback
     phase = "running";
     fireEvent.click(screen.getByRole("button", { name: /刷新状态/ }));
     await waitFor(() => {
       expect(screen.getByTestId("computer-status-pill")).toHaveTextContent("运行中");
     });
+    expect(onStatusChange).toHaveBeenCalledTimes(2);
+    expect(onStatusChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        container: expect.objectContaining({ status: "running" }),
+      }),
+    );
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  test("wakes stopped/sleeping sandbox via openAgent and handles 402/503 errors gracefully", async () => {
+    let phase: "stopped" | "running" = "stopped";
+    let openStatus = 202;
+
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url === "/api/agent/status" && method === "GET") {
+        return okJson(makeWireStatus(phase));
+      }
+      if (url === "/api/agent/open" && method === "POST") {
+        if (openStatus === 402) {
+          return okJson({ error: { message: "insufficient balance" } }, 402);
+        }
+        if (openStatus === 503) {
+          return okJson({ error: { message: "service unavailable" } }, 503);
+        }
+        phase = "running";
+        return okJson(
+          {
+            subscription_id: "sub-1",
+            container_id: "cnt-1",
+            status: "provisioning",
+            start_at: "2026-10-21T08:30:00.000Z",
+            end_at: "2026-11-21T08:30:00.000Z",
+            balance_after: "100",
+            ledger_id: "l-1",
+            docker_name: "oc-u1-sandbox",
+            workspace_volume: "vol-w",
+            home_volume: "vol-h",
+          },
+          202,
+        );
+      }
+      return okJson({ error: { message: "not found" } }, 404);
+    });
+
+    render(<ComputerStatusView auth={AUTH} baseDomain="studio.example.com" />);
+
+    expect(await screen.findByTestId("computer-wake-btn")).toBeInTheDocument();
+    // Respects injected baseDomain prop
+    expect(screen.getByText("*.studio.example.com")).toBeInTheDocument();
+
+    // 402 error shows friendly billing notice
+    openStatus = 402;
+    fireEvent.click(screen.getByTestId("computer-wake-btn"));
+    expect(await screen.findByTestId("computer-wake-notice")).toHaveTextContent("余额或积分不足");
+
+    // 503 error shows friendly unavailable notice
+    openStatus = 503;
+    fireEvent.click(screen.getByTestId("computer-wake-btn"));
+    expect(await screen.findByTestId("computer-wake-notice")).toHaveTextContent("暂时繁忙或未就绪");
+
+    // 202 success refreshes status to running and hides wake button
+    openStatus = 202;
+    fireEvent.click(screen.getByTestId("computer-wake-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("computer-status-pill")).toHaveTextContent("运行中");
+    });
+    expect(screen.queryByTestId("computer-wake-btn")).not.toBeInTheDocument();
   });
 
   test("renders 6 scenario cards and invokes sites, automation, and chat prompt callbacks", async () => {

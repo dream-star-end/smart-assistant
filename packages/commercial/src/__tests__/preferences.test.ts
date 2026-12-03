@@ -178,3 +178,31 @@ describe('system assistant consent', () => {
     }
   })
 })
+
+describe("running_send_behavior (OCV5-997)", () => {
+  test("full schema accepts steer/queue/interrupt and rejects legacy or unknown values", () => {
+    for (const v of ["steer", "queue", "interrupt"] as const) {
+      assert.equal(PreferencesSchema.safeParse({ running_send_behavior: v }).success, true, v);
+    }
+    assert.equal(
+      PreferencesSchema.safeParse({ running_send_behavior: "send-without-interrupting" }).success,
+      false,
+    );
+    assert.equal(PreferencesSchema.safeParse({ running_send_behavior: "explode" }).success, false);
+  });
+
+  test("patch schema accepts steer/queue/interrupt/null and rejects invalid values", () => {
+    for (const v of ["steer", "queue", "interrupt", null] as const) {
+      assert.equal(
+        PreferencesPatchSchema.safeParse({ running_send_behavior: v }).success,
+        true,
+        String(v),
+      );
+    }
+    assert.equal(
+      PreferencesPatchSchema.safeParse({ running_send_behavior: "send-without-interrupting" }).success,
+      false,
+    );
+    assert.equal(PreferencesPatchSchema.safeParse({ running_send_behavior: 123 }).success, false);
+  });
+});

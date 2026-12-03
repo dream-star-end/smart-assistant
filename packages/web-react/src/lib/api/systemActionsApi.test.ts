@@ -1,7 +1,7 @@
 import type { SystemActionDetail } from '@openclaude/protocol/browser'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryAuthSession } from '../authSession'
-import { createSystemActionsApi } from './systemActionsApi'
+import { createSystemActionsApi, createSystemReceiptObserver } from './systemActionsApi'
 const id = 'b5be0795-e604-45ee-bd8b-a519324b5cf4'
 const deviceId = 'a5be0795-e604-45ee-bd8b-a519324b5cf4'
 const nonce = 'n'.repeat(43)
@@ -93,4 +93,36 @@ it.each(['401', 'lost-response'])('reconcile is one captured request on %s and n
   expect(fetcher.mock.calls[0]?.[0]).toBe(`/api/auth/system-actions/${id}/reconcile`)
   expect(fetcher.mock.calls[0]?.[1]?.method).toBe('POST')
   expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({})
+})
+
+it('preferences.update receipt uses syncThemeFromServer with pre-fetch timestamp instead of overwriting via setTheme (OCV5-997)', async () => {
+  const applyPreferences = vi.fn()
+  const setTheme = vi.fn()
+  const syncThemeFromServer = vi.fn().mockReturnValue(false)
+  const preferencesChanged = vi.fn()
+  let resolveSnap!: (v: { theme: 'light' }) => void
+  const snapPromise = new Promise<{ theme: 'light' }>((resolve) => { resolveSnap = resolve })
+  const observer = createSystemReceiptObserver({
+    getClient: async () => ({
+      getInboxUnreadCountSnapshot: async () => 0,
+      getPreferencesSnapshot: () => snapPromise,
+      getSessionMetadataSnapshot: async () => ({ id: 's1', title: 't', pinned: false, archived: false, updatedAt: 0 }),
+    }),
+    currentUi: () => ({ applyPreferences, setTheme, syncThemeFromServer }),
+    preferencesChanged,
+    inboxChanged: vi.fn(),
+  })
+  const before = Date.now()
+  const pending = observer(
+    { ...prepared(), state: 'succeeded', result: { summary: 'ok', completion: 'done' } },
+    { assertCurrent: () => {} },
+  )
+  resolveSnap({ theme: 'light' })
+  await pending
+  expect(applyPreferences).toHaveBeenCalledTimes(1)
+  expect(setTheme).not.toHaveBeenCalled()
+  expect(syncThemeFromServer).toHaveBeenCalledTimes(1)
+  expect(syncThemeFromServer.mock.calls[0]?.[0]).toBe('light')
+  expect(syncThemeFromServer.mock.calls[0]?.[1]).toBeGreaterThanOrEqual(before)
+  expect(preferencesChanged).toHaveBeenCalledTimes(1)
 })

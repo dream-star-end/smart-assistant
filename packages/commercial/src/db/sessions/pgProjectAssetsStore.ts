@@ -272,22 +272,39 @@ async function pgResolveAssetProjectId(
   return { ok: true, projectId };
 }
 
-function buildListProjectAssetsSql(versionGroupSql: string): string {
+function buildListProjectAssetsSql(
+  versionGroupSql: string,
+  opts: { hasProjectFilter: boolean; hasSourceFilter: boolean },
+): string {
+  const whereParts = ["user_id = $1", "deleted_at IS NULL"];
+  let nextParam = 2;
+  if (opts.hasProjectFilter) {
+    whereParts.push(`project_id IS NOT DISTINCT FROM $${nextParam}`);
+    nextParam += 1;
+  }
+  if (opts.hasSourceFilter) {
+    whereParts.push(`source = $${nextParam}`);
+    nextParam += 1;
+  }
+  const limitParam = nextParam;
+  const partitionBy = opts.hasProjectFilter
+    ? versionGroupSql
+    : `project_id, ${versionGroupSql}`;
   return `SELECT id, project_id, source, session_id, name, url, container_path, mime,
           size_bytes::text AS size_bytes, digest, excerpt, pinned,
           created_at::text AS created_at, updated_at::text AS updated_at,
           version_count::text AS version_count
      FROM (
        SELECT *,
-              ROW_NUMBER() OVER (PARTITION BY ${versionGroupSql}
+              ROW_NUMBER() OVER (PARTITION BY ${partitionBy}
                                  ORDER BY created_at DESC, id DESC) AS version_rank,
-              COUNT(*) OVER (PARTITION BY ${versionGroupSql}) AS version_count
+              COUNT(*) OVER (PARTITION BY ${partitionBy}) AS version_count
          FROM project_assets
-        WHERE user_id = $1 AND deleted_at IS NULL AND project_id IS NOT DISTINCT FROM $2
+        WHERE ${whereParts.join(" AND ")}
      ) AS versioned
     WHERE version_rank = 1
-    ORDER BY created_at DESC
-    LIMIT $3`;
+    ORDER BY created_at DESC, id DESC
+    LIMIT $${limitParam}`;
 }
 
 function buildSearchProjectAssetsSql(versionGroupSql: string, hasSource: boolean): string {
@@ -363,20 +380,25 @@ async function listProjectAssetsImpl(
   pool: Pool,
   deps: PgSessionsDeps,
   userId: string,
-  opts: ListProjectAssetsOpts,
+  opts: ListProjectAssetsOpts = {},
 ): Promise<ProjectAsset[]> {
   const limit =
     typeof opts.limit === "number" && Number.isFinite(opts.limit) && opts.limit > 0
       ? Math.min(deps.storage.PROJECT_ASSET_LIST_LIMIT_MAX, Math.floor(opts.limit))
       : deps.storage.PROJECT_ASSET_LIST_LIMIT_DEFAULT;
+  const hasProjectFilter = opts.projectId !== undefined;
+  const hasSourceFilter = opts.source === "upload" || opts.source === "output";
+  const params: unknown[] = [userId];
+  if (hasProjectFilter) params.push(opts.projectId);
+  if (hasSourceFilter) params.push(opts.source);
+  params.push(limit);
   // 产出物按源路径折叠成一条(最新版本)并带版本数;与 SQLite 同一分组键。
-  const sql = buildListProjectAssetsSql(deps.storage.PROJECT_ASSET_VERSION_GROUP_SQL);
+  const sql = buildListProjectAssetsSql(deps.storage.PROJECT_ASSET_VERSION_GROUP_SQL, {
+    hasProjectFilter,
+    hasSourceFilter,
+  });
   const rows = (
-    await pool.query<PgProjectAssetRow & { version_count: string }>(sql, [
-      userId,
-      opts.projectId,
-      limit,
-    ])
+    await pool.query<PgProjectAssetRow & { version_count: string }>(sql, params)
   ).rows;
   return rows.map((r) => deps.storage.withVersionCount(mapPgProjectAssetRow(r), Number(r.version_count)));
 }
@@ -652,7 +674,7 @@ export function createPgProjectAssetsStore(ctx: PgSessionsCtx) {
   return {
     listPinnedProjectAssetsForChatProject: (userId: string, chatProjectId: string | null) =>
       listPinnedProjectAssetsForChatProjectImpl(pool, deps, userId, chatProjectId),
-    listProjectAssets: (userId: string, opts: ListProjectAssetsOpts) =>
+    listProjectAssets: (userId: string, opts?: ListProjectAssetsOpts) =>
       listProjectAssetsImpl(pool, deps, userId, opts),
     listProjectAssetVersions: (userId: string, assetId: string) =>
       listProjectAssetVersionsImpl(pool, deps, userId, assetId),

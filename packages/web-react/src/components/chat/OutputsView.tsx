@@ -1634,7 +1634,7 @@ function TurnOutputsBody({
               data-testid="outputs-empty-switch-all"
               className="oc-btn-tactile oc-btn-secondary-craft mt-1 inline-flex min-h-8 items-center gap-1.5 rounded-lg px-3 text-caption font-medium text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
             >
-              查看本次任务全部 {sessionDeliverableTotal} 项产出
+              查看本次会话全部 {sessionDeliverableTotal} 项产出
             </button>
           )}
         </div>

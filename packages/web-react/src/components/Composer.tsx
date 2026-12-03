@@ -88,24 +88,32 @@ const RUNNING_SEND_OPTIONS: ReadonlyArray<{
   label: string;
   shortLabel: string;
   desc: string;
+  btnTitle: string;
+  toastText: string;
 }> = [
   {
     value: "steer",
     label: "发送不中断",
     shortLabel: "补充发送",
-    desc: "不中断当前回合，直接补充指令",
+    desc: "不中断当前回合，走即时队列补充指令",
+    btnTitle: "发送不中断：不中断当前回合，走即时队列补充发送",
+    toastText: "已补充发送，不中断当前回合",
   },
   {
     value: "queue",
     label: "排队等待",
     shortLabel: "排队发送",
-    desc: "加入队列，本轮结束后自动发送",
+    desc: "加入等待队列，待当前回合结束后自动发送",
+    btnTitle: "排队等待：当前回合结束后自动发送",
+    toastText: "已加入队列，本轮结束后发送",
   },
   {
     value: "interrupt",
     label: "打断立即发送",
     shortLabel: "打断并发送",
-    desc: "先停止当前回合，再立即发送新消息",
+    desc: "先停止当前回合，再立即发送这条新消息",
+    btnTitle: "打断立即发送：先停止当前回合再立即发送",
+    toastText: "已打断当前回合并立即发送",
   },
 ];
 
@@ -344,6 +352,8 @@ export function Composer({
   const effectiveAuth = auth ?? contextAuth;
   const localPrefs = useLocalComposerPrefs();
   const runningSendBehavior = runningSendBehaviorProp ?? localPrefs.runningSendBehavior;
+  const activeRunningSendOption =
+    RUNNING_SEND_OPTIONS.find((o) => o.value === runningSendBehavior) ?? RUNNING_SEND_OPTIONS[1];
   const [internalWebsiteMode, setInternalWebsiteMode] = useState(false);
   const effectiveWebsiteMode = websiteMode ?? internalWebsiteMode;
   const handleToggleWebsiteMode = useCallback(() => {
@@ -750,7 +760,7 @@ export function Composer({
     }
     if (selectedTasks.length > 0) {
       contextLines.push(
-        `[引用最近任务] ${selectedTasks.map((t) => `《${t.title || "未命名任务"}》(id:${t.id})`).join("、")}`,
+        `[引用最近任务] ${selectedTasks.map((t) => `《${t.title || "未命名会话"}》(id:${t.id})`).join("、")}`,
       );
     }
     if (selectedLibraryFiles.length > 0) {
@@ -820,21 +830,21 @@ export function Composer({
     }
   };
 
-  /** 任务运行中按用户选定策略发送（排队等待 / 发送不中断 / 打断立即发送）。 */
+  /** 会话运行中按用户选定策略发送（发送不中断 / 排队等待 / 打断立即发送）。 */
   const submitRunningAction = () => {
     if (disabled || !canSend || stopping) return;
     if (runningSendBehavior === "interrupt") {
       captureInterruptedComposerPrompt(draftKey, lastUserText);
       bumpSteeringTick((n) => n + 1);
       onStop?.();
-      submit(false, () => toast("已打断当前回合并立即发送", "info"));
+      submit(false, () => toast(activeRunningSendOption.toastText, "info"));
       return;
     }
     if (runningSendBehavior === "steer") {
-      submit(false, () => toast("已补充发送，不中断当前回合", "info"));
+      submit(false, () => toast(activeRunningSendOption.toastText, "info"));
       return;
     }
-    submit(false, () => toast("已加入队列，本轮结束后发送", "info"));
+    submit(false, () => toast(activeRunningSendOption.toastText, "info"));
   };
 
   // 单文件上传（首传与「重试」共用）：置 uploading（清旧错误）→ onUpload → done / error。
@@ -1128,10 +1138,10 @@ export function Composer({
               className="inline-flex max-w-[220px] items-center gap-1 rounded-full border border-border bg-bg py-0.5 pl-2.5 pr-1 text-caption font-medium text-fg"
             >
               <History size={12} strokeWidth={1.75} aria-hidden className="shrink-0 text-muted" />
-              <span className="truncate">{task.title || "未命名任务"}</span>
+              <span className="truncate">{task.title || "未命名会话"}</span>
               <button
                 type="button"
-                aria-label={`移除引用任务 ${task.title || task.id}`}
+                aria-label={`移除引用会话 ${task.title || task.id}`}
                 onClick={() => toggleSelectedTask(task)}
                 className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
@@ -1439,16 +1449,17 @@ export function Composer({
           {effectiveWebsiteMode && (
             <span
               data-testid="composer-website-mode-pill"
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-info/30 bg-info-soft pl-2.5 pr-1.5 text-caption font-medium text-info"
+              title="网站构建模式"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-info/30 bg-info-soft pl-2.5 pr-1.5 text-caption font-medium text-info max-[480px]:gap-0.5 max-[480px]:pl-2 max-[480px]:pr-1"
             >
               <Globe size={13} strokeWidth={1.75} aria-hidden className="shrink-0" />
-              <span>网站</span>
+              <span className="max-[480px]:sr-only">网站</span>
               <button
                 type="button"
                 aria-label="关闭网站构建模式"
                 title="关闭网站构建模式"
                 onClick={handleToggleWebsiteMode}
-                className="inline-flex size-4 items-center justify-center rounded-full text-info/80 transition-colors hover:bg-info/15 hover:text-info focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="inline-flex size-4 items-center justify-center rounded-full text-info/80 transition-colors hover:bg-info/15 hover:text-info focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-7"
               >
                 <X size={11} strokeWidth={2} />
               </button>
@@ -1469,20 +1480,8 @@ export function Composer({
                 data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}
                 data-testid="composer-running-send-btn"
                 data-running-behavior={runningSendBehavior}
-                aria-label={
-                  runningSendBehavior === "steer"
-                    ? "补充发送"
-                    : runningSendBehavior === "interrupt"
-                      ? "打断并发送"
-                      : "排队发送"
-                }
-                title={
-                  runningSendBehavior === "steer"
-                    ? "发送不中断：直接补充发送"
-                    : runningSendBehavior === "interrupt"
-                      ? "打断当前回合并立即发送"
-                      : "本轮结束后自动发送"
-                }
+                aria-label={activeRunningSendOption.shortLabel}
+                title={activeRunningSendOption.btnTitle}
                 className={cn(
                   "oc-btn-tactile oc-spring-press size-8 shrink-0 rounded-full border bg-surface [@media(hover:none)]:size-11",
                   runningSendBehavior === "interrupt"
@@ -1715,15 +1714,11 @@ export function Composer({
                     <button
                       type="button"
                       data-testid="composer-running-send-mode"
-                      aria-label={`运行中发送策略：${
-                        RUNNING_SEND_OPTIONS.find((o) => o.value === runningSendBehavior)?.label ?? "排队等待"
-                      }`}
-                      title="切换任务运行时的默认发送策略"
-                      className="oc-btn-tactile inline-flex h-6 items-center gap-1 rounded-full border border-border/70 bg-surface/85 px-2 text-micro font-medium text-muted transition-colors hover:border-border-strong hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      aria-label={`运行中发送策略：${activeRunningSendOption.label}`}
+                      title="切换会话运行时的默认发送策略"
+                      className="oc-btn-tactile inline-flex h-6 items-center gap-1 rounded-full border border-border/70 bg-surface/85 px-2 text-micro font-medium text-muted transition-colors hover:border-border-strong hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-auto [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
                     >
-                      <span>
-                        {RUNNING_SEND_OPTIONS.find((o) => o.value === runningSendBehavior)?.label ?? "排队等待"}
-                      </span>
+                      <span>{activeRunningSendOption.label}</span>
                       <ChevronDown size={11} strokeWidth={1.8} aria-hidden className="shrink-0 text-faint" />
                     </button>
                   </DropdownMenuTrigger>
@@ -1731,7 +1726,8 @@ export function Composer({
                     align="end"
                     side="top"
                     sideOffset={6}
-                    className="w-60 rounded-xl border border-border bg-surface p-1 shadow-lg"
+                    data-testid="composer-running-send-popover"
+                    className="oc-surface-popover w-64 rounded-xl p-1"
                   >
                     {RUNNING_SEND_OPTIONS.map((opt) => {
                       const active = runningSendBehavior === opt.value;
@@ -1739,6 +1735,7 @@ export function Composer({
                         <DropdownMenuItem
                           key={opt.value}
                           data-testid={`composer-running-mode-${opt.value}`}
+                          data-active={active ? "true" : undefined}
                           onSelect={() => localPrefs.setRunningSendBehavior(opt.value)}
                           className="flex items-start gap-2 rounded-lg px-2.5 py-2"
                         >

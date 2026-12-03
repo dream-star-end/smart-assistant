@@ -12,6 +12,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileArchive,
   FileCode2,
   FileJson,
   FileText,
@@ -232,6 +233,45 @@ export type SkillFileTreeNode = {
   path: string;
   children?: SkillFileTreeNode[];
 };
+
+type SkillFileResponse = {
+  path: string;
+  content?: string;
+  isBinary?: boolean;
+  truncated?: boolean;
+  size?: number;
+};
+
+type SkillFileEntry = {
+  content: string;
+  isBinary: boolean;
+  truncated: boolean;
+  size?: number;
+};
+
+function normalizeSkillFileEntry(res: SkillFileResponse | null | undefined): SkillFileEntry {
+  return {
+    content: typeof res?.content === "string" ? res.content : "",
+    isBinary: Boolean(res?.isBinary),
+    truncated: Boolean(res?.truncated),
+    size: typeof res?.size === "number" && Number.isFinite(res.size) ? res.size : undefined,
+  };
+}
+
+function flattenSkillFileTree(nodes: readonly SkillFileTreeNode[]): SkillFileTreeNode[] {
+  const out: SkillFileTreeNode[] = [];
+  const walk = (list: readonly SkillFileTreeNode[]) => {
+    for (const node of list) {
+      if (node.type === "file") {
+        out.push(node);
+      } else if (node.children) {
+        walk(node.children);
+      }
+    }
+  };
+  walk(nodes);
+  return out;
+}
 
 /** 将扁平相对路径列表解析为嵌套目录树（SKILL.md 置顶，目录在前、文件在后）。 */
 export function buildSkillFileTree(files: readonly string[] | undefined): SkillFileTreeNode[] {
@@ -494,11 +534,12 @@ export function SkillDetailModal({
   // 二级文件树 & 阅读器状态
   const [rootExpanded, setRootExpanded] = useState(true);
   const [expandedDirs, setExpandedDirs] = useState<ReadonlySet<string>>(() => new Set());
+  const [mobileFilesOpen, setMobileFilesOpen] = useState(false);
   const [selectedFile, setSelectedFile] = useState<string>(SKILL_MD);
-  const [fileContent, setFileContent] = useState<string | null>(null);
+  const [fileEntry, setFileEntry] = useState<SkillFileEntry | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
-  const fileCacheRef = useRef<Map<string, string>>(new Map());
+  const fileCacheRef = useRef<Map<string, SkillFileEntry>>(new Map());
 
   // 同步外部 skill.agentIds
   useEffect(() => {
@@ -517,7 +558,8 @@ export function SkillDetailModal({
     setSelectedFile(SKILL_MD);
     setRootExpanded(true);
     setExpandedDirs(new Set());
-    setFileContent(null);
+    setMobileFilesOpen(false);
+    setFileEntry(null);
     setFileError(null);
     setDetail(null);
     setEvalCases([]);
@@ -544,9 +586,9 @@ export function SkillDetailModal({
           setEvalCases(cases);
         } else if (d?.files?.includes("evals/evals.json") && typeof api.getSkillFile === "function") {
           try {
-            const raw = await api.getSkillFile(auth, skill.name, "evals/evals.json");
-            if (!alive) return;
-            const parsed = JSON.parse(raw.content) as { cases?: SkillEvalCase[] };
+            const raw = (await api.getSkillFile(auth, skill.name, "evals/evals.json")) as SkillFileResponse;
+            if (!alive || raw?.isBinary) return;
+            const parsed = JSON.parse(raw.content ?? "") as { cases?: SkillEvalCase[] };
             if (Array.isArray(parsed?.cases)) {
               setEvalCases(parsed.cases);
             }
@@ -570,7 +612,7 @@ export function SkillDetailModal({
     const cacheKey = `${skill.name}:${selectedFile}`;
     const cached = fileCacheRef.current.get(cacheKey);
     if (cached !== undefined) {
-      setFileContent(cached);
+      setFileEntry(cached);
       setFileError(null);
       setFileLoading(false);
       return;
@@ -579,22 +621,26 @@ export function SkillDetailModal({
     let alive = true;
     setFileLoading(true);
     setFileError(null);
-    setFileContent(null);
+    setFileEntry(null);
 
     const loadFile = async () => {
       try {
-        const res = await api.getSkillFile(auth, skill.name, selectedFile);
+        const res = (await api.getSkillFile(auth, skill.name, selectedFile)) as SkillFileResponse;
         if (!alive) return;
-        const content = res?.content ?? "";
-        fileCacheRef.current.set(cacheKey, content);
-        setFileContent(content);
+        const entry = normalizeSkillFileEntry(res);
+        fileCacheRef.current.set(cacheKey, entry);
+        setFileEntry(entry);
       } catch (e) {
         if (!alive) return;
         // 若读取 SKILL.md 失败但已有 getSkill 的正文，则优雅降级拼出完整 Frontmatter + 正文
         if (selectedFile === SKILL_MD && (detail?.body || skill.description)) {
-          const fallback = synthesizeSkillMarkdown(skill, detail);
+          const fallback: SkillFileEntry = {
+            content: synthesizeSkillMarkdown(skill, detail),
+            isBinary: false,
+            truncated: false,
+          };
           fileCacheRef.current.set(cacheKey, fallback);
-          setFileContent(fallback);
+          setFileEntry(fallback);
         } else {
           setFileError(apiErrorMessage(e, `读取 ${selectedFile} 失败`));
         }
@@ -635,6 +681,7 @@ export function SkillDetailModal({
     () => buildSkillFileTree(detail?.files),
     [detail?.files],
   );
+  const flatFiles = useMemo(() => flattenSkillFileTree(fileTree), [fileTree]);
 
   const handleToggleEnable = useCallback(
     async (checked: boolean) => {
@@ -707,32 +754,41 @@ export function SkillDetailModal({
         uniquePaths.map(async (relPath) => {
           const cacheKey = `${skill.name}:${relPath}`;
           const cached = fileCacheRef.current.get(cacheKey);
-          if (cached !== undefined) return { path: relPath, content: cached };
+          if (cached !== undefined) return { path: relPath, ...cached };
           try {
-            const res = await api.getSkillFile(auth, skill.name, relPath);
-            const content = res?.content ?? "";
-            fileCacheRef.current.set(cacheKey, content);
-            return { path: relPath, content };
+            const res = (await api.getSkillFile(auth, skill.name, relPath)) as SkillFileResponse;
+            const entry = normalizeSkillFileEntry(res);
+            fileCacheRef.current.set(cacheKey, entry);
+            return { path: relPath, ...entry };
           } catch {
             if (relPath === SKILL_MD) {
-              return { path: relPath, content: synthesizeSkillMarkdown(skill, resolvedDetail) };
+              return {
+                path: relPath,
+                content: synthesizeSkillMarkdown(skill, resolvedDetail),
+                isBinary: false,
+                truncated: false,
+              };
             }
             return null;
           }
         }),
       );
 
-      const loadedFiles = results.filter((r): r is { path: string; content: string } => r !== null);
+      const loadedEntries = results.filter(
+        (r): r is { path: string } & SkillFileEntry => r !== null,
+      );
+      const textFiles = loadedEntries.filter((f) => !f.isBinary);
+      const skippedBinaryFiles = loadedEntries.filter((f) => f.isBinary);
       const safeName = skill.name.replace(/[^a-zA-Z0-9._\u4e00-\u9fa5-]/g, "_") || "skill";
       let bundleText = "";
       let filename = `${safeName}.md`;
 
-      if (loadedFiles.length <= 1) {
-        bundleText = loadedFiles[0]?.content ?? synthesizeSkillMarkdown(skill, resolvedDetail);
+      if (textFiles.length <= 1 && skippedBinaryFiles.length === 0) {
+        bundleText = textFiles[0]?.content ?? synthesizeSkillMarkdown(skill, resolvedDetail);
       } else {
         filename = `${safeName}-bundle.md`;
-        const primary = loadedFiles.find((f) => f.path === SKILL_MD);
-        const aux = loadedFiles.filter((f) => f.path !== SKILL_MD);
+        const primary = textFiles.find((f) => f.path === SKILL_MD);
+        const aux = textFiles.filter((f) => f.path !== SKILL_MD);
         const sections: string[] = [];
         if (primary) {
           sections.push(primary.content.trimEnd());
@@ -741,6 +797,15 @@ export function SkillDetailModal({
           const lang = isMarkdownPath(file.path) ? "markdown" : detectCodeLanguage(file.path).toLowerCase();
           sections.push(
             `\n\n---\n\n## File: \`${file.path}\`\n\n\`\`\`${lang}\n${file.content.trimEnd()}\n\`\`\``,
+          );
+        }
+        if (skippedBinaryFiles.length > 0) {
+          const skippedLines = skippedBinaryFiles.map((file) => {
+            const sz = formatBytes(file.size);
+            return sz ? `- \`${file.path}\` (${sz})` : `- \`${file.path}\``;
+          });
+          sections.push(
+            `\n\n---\n\n## 已跳过的二进制文件\n\n以下二进制资源已自动跳过，未内联到 Markdown 导出包中：\n${skippedLines.join("\n")}\n`,
           );
         }
         bundleText = sections.join("");
@@ -756,7 +821,12 @@ export function SkillDetailModal({
       anchor.click();
       document.body.removeChild(anchor);
       URL.revokeObjectURL(url);
-      toast(`已导出 ${filename}`, "success");
+      toast(
+        skippedBinaryFiles.length > 0
+          ? `已导出 ${filename}（已跳过 ${skippedBinaryFiles.length} 个二进制文件）`
+          : `已导出 ${filename}`,
+        "success",
+      );
     } catch (e) {
       toast(apiErrorMessage(e, "导出技能文件失败"), "error");
     } finally {
@@ -873,9 +943,10 @@ export function SkillDetailModal({
     });
 
   const parsedMarkdown = useMemo(() => {
-    if (fileContent === null || !isMarkdownPath(selectedFile)) return null;
-    return splitYamlFrontmatter(fileContent);
-  }, [fileContent, selectedFile]);
+    if (!fileEntry || fileEntry.isBinary || !isMarkdownPath(selectedFile)) return null;
+    return splitYamlFrontmatter(fileEntry.content);
+  }, [fileEntry, selectedFile]);
+  const fileSizeLabel = formatBytes(fileEntry?.size);
 
   const switchControl = canToggleEnable ? (
     <Tooltip content={isEnabled ? "停用此技能" : "启用此技能"} side="bottom">
@@ -930,7 +1001,7 @@ export function SkillDetailModal({
           {downloading ? <Spinner size={14} /> : <Download size={15} strokeWidth={1.75} />}
         </IconButton>
       </Tooltip>
-      <DropdownMenu>
+      <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
           <IconButton
             size="sm"
@@ -997,7 +1068,7 @@ export function SkillDetailModal({
       size="xl"
       mobile="center"
       hideClose
-      className="h-[min(84dvh,600px)] w-[min(94vw,800px)] max-w-[800px] rounded-2xl border border-border bg-surface p-0 shadow-float"
+      className="oc-surface-popover h-[min(84dvh,600px)] w-[min(94vw,800px)] max-w-[800px] rounded-2xl border border-border p-0"
       bodyClassName="flex min-h-0 flex-1 flex-col overflow-hidden p-0"
     >
       {view === "overview" ? (
@@ -1155,7 +1226,7 @@ export function SkillDetailModal({
                   <ArrowUpRight
                     size={14}
                     strokeWidth={1.75}
-                    className="shrink-0 text-faint opacity-0 transition-opacity group-hover:opacity-100"
+                    className="shrink-0 text-faint opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 [@media(hover:none)]:opacity-55"
                     aria-hidden="true"
                   />
                 </button>
@@ -1164,12 +1235,12 @@ export function SkillDetailModal({
           </div>
 
           {/* 底部安静快捷入口：直通编辑工作台 / 评测与训练 / 删除（零功能损失） */}
-          <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-bg/40 px-7 py-2.5 text-caption text-muted max-sm:px-5">
-            <div className="flex flex-wrap items-center gap-3">
+          <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-bg/40 px-7 py-2 text-caption text-muted max-sm:px-5">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => handleOpenWorkbench("body")}
-                className="inline-flex items-center gap-1 font-medium text-muted transition-colors hover:text-fg"
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 font-medium text-muted transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
               >
                 <Pencil size={12} strokeWidth={1.75} aria-hidden="true" />
                 <span>{isWritable ? "编辑技能" : "工作台查看"}</span>
@@ -1178,7 +1249,7 @@ export function SkillDetailModal({
               <button
                 type="button"
                 onClick={() => handleOpenWorkbench("evals")}
-                className="inline-flex items-center gap-1 font-medium text-muted transition-colors hover:text-fg"
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 font-medium text-muted transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
               >
                 <FlaskConical size={12} strokeWidth={1.75} aria-hidden="true" />
                 <span>评测与训练</span>
@@ -1188,7 +1259,7 @@ export function SkillDetailModal({
               <button
                 type="button"
                 onClick={() => void handleDeleteClick()}
-                className="inline-flex items-center gap-1 font-medium text-faint transition-colors hover:text-danger"
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 font-medium text-faint transition-colors hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
               >
                 <Trash2 size={12} strokeWidth={1.75} aria-hidden="true" />
                 <span>删除技能</span>
@@ -1203,7 +1274,10 @@ export function SkillDetailModal({
             <div className="flex min-w-0 items-center gap-2">
               <button
                 type="button"
-                onClick={() => setView("overview")}
+                onClick={() => {
+                  setMobileFilesOpen(false);
+                  setView("overview");
+                }}
                 className="oc-btn-tactile inline-flex items-center gap-1 rounded-lg px-2 py-1 text-section font-medium text-fg transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <ChevronLeft size={16} strokeWidth={1.85} aria-hidden="true" />
@@ -1216,12 +1290,12 @@ export function SkillDetailModal({
             {sharedToolbarRight}
           </div>
 
-          {/* 二级双栏内容：左 210px 文件树 + 右 YAML/Markdown/代码阅读器 */}
+          {/* 二级双栏内容：桌面端左 210px 文件树 + 右阅读器；移动端 <640px 隐藏左侧树并改用顶部文件选择胶囊 */}
           <div className="flex min-h-0 flex-1 overflow-hidden">
-            {/* 左侧文件树 */}
+            {/* 左侧文件树（桌面端 >=640px 显示） */}
             <aside
               aria-label="技能文件目录"
-              className="flex w-[210px] shrink-0 flex-col border-r border-border bg-bg/50 max-sm:w-[156px]"
+              className="hidden w-[210px] shrink-0 flex-col border-r border-border bg-bg/50 sm:flex"
             >
               <div className="px-3.5 pb-1.5 pt-3 text-caption font-medium text-faint">文件</div>
               <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
@@ -1237,7 +1311,7 @@ export function SkillDetailModal({
                       type="button"
                       onClick={() => setRootExpanded((prev) => !prev)}
                       aria-expanded={rootExpanded}
-                      className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-meta font-medium text-fg transition-colors hover:bg-hover"
+                      className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-meta font-medium text-fg transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       {rootExpanded ? (
                         <ChevronDown size={13} className="shrink-0 text-faint" aria-hidden="true" />
@@ -1266,6 +1340,74 @@ export function SkillDetailModal({
               aria-label="文件内容阅读器"
               className="flex min-w-0 flex-1 flex-col overflow-hidden bg-surface"
             >
+              {/* 移动端 <640px 顶部全宽文件选择胶囊 */}
+              <div
+                data-testid="skill-mobile-file-picker"
+                className="shrink-0 border-b border-border/75 bg-bg/50 px-4 py-2.5 sm:hidden"
+              >
+                <button
+                  type="button"
+                  data-testid="skill-mobile-file-trigger"
+                  aria-expanded={mobileFilesOpen}
+                  aria-label={`切换技能文件，当前：${selectedFile}`}
+                  onClick={() => setMobileFilesOpen((v) => !v)}
+                  className="flex min-h-11 w-full items-center justify-between gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-left text-meta text-fg transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <FolderOpen size={14} className="shrink-0 text-muted" aria-hidden="true" />
+                    <span className="truncate font-mono text-caption font-medium text-fg">
+                      {selectedFile}
+                    </span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1.5 text-caption text-faint">
+                    <span className="tabular-nums">{flatFiles.length} 个文件</span>
+                    <ChevronDown
+                      size={14}
+                      className={cn("transition-transform", mobileFilesOpen && "rotate-180")}
+                      aria-hidden="true"
+                    />
+                  </span>
+                </button>
+
+                {mobileFilesOpen && (
+                  <div
+                    data-testid="skill-mobile-file-list"
+                    className="mt-2 max-h-52 space-y-0.5 overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-soft"
+                  >
+                    {flatFiles.map((node) => {
+                      const active = selectedFile === node.path;
+                      const isJson = node.name.toLowerCase().endsWith(".json");
+                      const isMd = isMarkdownPath(node.name);
+                      return (
+                        <button
+                          key={node.path}
+                          type="button"
+                          onClick={() => {
+                            setSelectedFile(node.path);
+                            setMobileFilesOpen(false);
+                          }}
+                          className={cn(
+                            "flex min-h-10 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-caption transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                            active
+                              ? "bg-sidebar-active font-medium text-fg"
+                              : "text-muted hover:bg-hover hover:text-fg",
+                          )}
+                        >
+                          {isMd ? (
+                            <FileText size={13} className="shrink-0 text-muted" aria-hidden="true" />
+                          ) : isJson ? (
+                            <FileJson size={13} className="shrink-0 text-muted" aria-hidden="true" />
+                          ) : (
+                            <FileCode2 size={13} className="shrink-0 text-muted" aria-hidden="true" />
+                          )}
+                          <span className="min-w-0 truncate">{node.path}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 max-sm:px-4">
                 {fileLoading ? (
                   <div className="flex flex-col gap-3">
@@ -1278,88 +1420,123 @@ export function SkillDetailModal({
                   <Alert tone="danger" density="compact">
                     {fileError}
                   </Alert>
-                ) : parsedMarkdown ? (
-                  <div>
-                    {parsedMarkdown.frontmatter !== null && (
+                ) : fileEntry?.isBinary ? (
+                  <div
+                    data-testid="skill-binary-file-card"
+                    className="oc-surface-recessed flex flex-col items-center justify-center gap-3 rounded-xl border border-border/80 px-6 py-12 text-center"
+                  >
+                    <span className="oc-icon-badge size-11 rounded-xl text-muted" aria-hidden="true">
+                      <FileArchive size={20} strokeWidth={1.75} />
+                    </span>
+                    <div className="space-y-1">
+                      <p className="break-all font-mono text-section font-semibold text-fg">
+                        {selectedFile}
+                      </p>
+                      {fileSizeLabel && (
+                        <p className="text-caption tabular-nums text-muted">
+                          二进制文件 · {fileSizeLabel}
+                        </p>
+                      )}
+                    </div>
+                    <p className="max-w-sm text-meta leading-relaxed text-muted">
+                      该文件为二进制资源（如图片、字体或压缩包），为避免乱码暂不在代码阅读器中直接展开文本。
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {fileEntry?.truncated && (
                       <div
-                        data-yaml-frontmatter=""
-                        className="mb-6 overflow-hidden rounded-xl border border-border bg-code"
+                        data-testid="skill-truncated-banner"
+                        className="rounded-xl border border-warning/30 bg-warning-soft/70 px-3.5 py-2 text-caption text-warning"
                       >
-                        <div className="flex items-center justify-between border-b border-border/75 px-4 py-2">
-                          <span className="text-caption font-medium tracking-wide text-muted">YAML</span>
+                        文件内容较长{fileSizeLabel ? `（共 ${fileSizeLabel}）` : ""}，当前已截断展示前段文本，完整内容请前往编辑工作台查看。
+                      </div>
+                    )}
+
+                    {parsedMarkdown ? (
+                      <div>
+                        {parsedMarkdown.frontmatter !== null && (
+                          <div
+                            data-yaml-frontmatter=""
+                            className="mb-6 overflow-hidden rounded-xl border border-border bg-code"
+                          >
+                            <div className="flex items-center justify-between border-b border-border/75 px-4 py-2">
+                              <span className="text-caption font-medium tracking-wide text-muted">YAML</span>
+                              <IconButton
+                                size="sm"
+                                shape="square"
+                                aria-label="复制 YAML"
+                                onClick={() => void handleCopyYaml(parsedMarkdown.frontmatter ?? "")}
+                                className="size-7 text-muted hover:text-fg"
+                              >
+                                {copiedYaml ? (
+                                  <Check size={13} className="text-success" />
+                                ) : (
+                                  <Copy size={13} strokeWidth={1.75} />
+                                )}
+                              </IconButton>
+                            </div>
+                            <pre className="overflow-x-auto px-4 py-3.5 font-mono text-body leading-relaxed">
+                              <code>
+                                {parsedMarkdown.frontmatter.split(/\r?\n/).map((line, i) => (
+                                  <div key={i} className="min-h-[1.5em]">
+                                    <YamlHighlightedLine line={line} />
+                                  </div>
+                                ))}
+                              </code>
+                            </pre>
+                          </div>
+                        )}
+                        <div className="text-body text-fg">
+                          <Markdown readOnly autoDetectCode={false}>
+                            {parsedMarkdown.body.trim() || "（该文档暂无正文内容）"}
+                          </Markdown>
+                        </div>
+                      </div>
+                    ) : (
+                      <div
+                        data-code-file-viewer=""
+                        className="overflow-hidden rounded-xl border border-border bg-code"
+                      >
+                        <div className="flex items-center justify-between gap-2 border-b border-border/75 px-4 py-2">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="truncate font-mono text-caption font-medium text-fg">
+                              {selectedFile}
+                            </span>
+                            <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-micro font-medium text-muted">
+                              {detectCodeLanguage(selectedFile)}
+                            </span>
+                          </div>
                           <IconButton
                             size="sm"
                             shape="square"
-                            aria-label="复制 YAML"
-                            onClick={() => void handleCopyYaml(parsedMarkdown.frontmatter ?? "")}
-                            className="size-7 text-muted hover:text-fg"
+                            aria-label="复制文件内容"
+                            onClick={() => void handleCopyCode(fileEntry?.content ?? "")}
+                            className="size-7 shrink-0 text-muted hover:text-fg"
                           >
-                            {copiedYaml ? (
+                            {copiedCode ? (
                               <Check size={13} className="text-success" />
                             ) : (
                               <Copy size={13} strokeWidth={1.75} />
                             )}
                           </IconButton>
                         </div>
-                        <pre className="overflow-x-auto px-4 py-3.5 font-mono text-body leading-relaxed">
-                          <code>
-                            {parsedMarkdown.frontmatter.split(/\r?\n/).map((line, i) => (
-                              <div key={i} className="min-h-[1.5em]">
-                                <YamlHighlightedLine line={line} />
-                              </div>
-                            ))}
-                          </code>
+                        <pre className="overflow-x-auto px-4 py-3.5 font-mono text-body leading-relaxed text-fg">
+                          <code>{fileEntry?.content || "（空文件）"}</code>
                         </pre>
                       </div>
                     )}
-                    <div className="text-body text-fg">
-                      <Markdown readOnly autoDetectCode={false}>
-                        {parsedMarkdown.body.trim() || "（该文档暂无正文内容）"}
-                      </Markdown>
-                    </div>
-                  </div>
-                ) : (
-                  <div
-                    data-code-file-viewer=""
-                    className="overflow-hidden rounded-xl border border-border bg-code"
-                  >
-                    <div className="flex items-center justify-between gap-2 border-b border-border/75 px-4 py-2">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="truncate font-mono text-caption font-medium text-fg">
-                          {selectedFile}
-                        </span>
-                        <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-micro font-medium text-muted">
-                          {detectCodeLanguage(selectedFile)}
-                        </span>
-                      </div>
-                      <IconButton
-                        size="sm"
-                        shape="square"
-                        aria-label="复制文件内容"
-                        onClick={() => void handleCopyCode(fileContent ?? "")}
-                        className="size-7 shrink-0 text-muted hover:text-fg"
-                      >
-                        {copiedCode ? (
-                          <Check size={13} className="text-success" />
-                        ) : (
-                          <Copy size={13} strokeWidth={1.75} />
-                        )}
-                      </IconButton>
-                    </div>
-                    <pre className="overflow-x-auto px-4 py-3.5 font-mono text-body leading-relaxed text-fg">
-                      <code>{fileContent || "（空文件）"}</code>
-                    </pre>
                   </div>
                 )}
               </div>
 
               {/* 底部跳转编辑工作台条 */}
-              <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border/70 bg-bg/40 px-5 py-2.5 text-caption text-muted">
+              <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border/70 bg-bg/40 px-5 py-2 text-caption text-muted">
                 <span className="truncate font-mono text-faint">{selectedFile}</span>
                 <button
                   type="button"
                   onClick={() => handleOpenWorkbench(selectedFile === SKILL_MD ? "body" : "files")}
-                  className="inline-flex shrink-0 items-center gap-1 font-medium text-fg transition-opacity hover:opacity-80"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 font-medium text-fg transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
                 >
                   <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
                   <span>{isWritable ? "在编辑工作台中修改" : "在编辑工作台中查看"}</span>

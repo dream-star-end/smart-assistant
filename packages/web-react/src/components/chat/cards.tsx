@@ -10,7 +10,10 @@ import {
   ChevronRight,
   Check,
   Copy,
+  FileText,
+  Globe,
   Hash,
+  History,
   Info,
   ListTodo,
   RotateCcw,
@@ -94,6 +97,12 @@ import {
   TokenUsageBadge,
   type DisplayTokenUsage,
 } from "./tokenUsage";
+import {
+  parseUserContextChips,
+  type UserContextChip,
+} from "./userContextChips";
+
+export { parseUserContextChips, type ParsedUserContext, type UserContextChip, type UserContextChipKind } from "./userContextChips";
 
 /** 渲染上下文。turnActivity=当前活跃会话本轮活动快照（流式空正文分支的阶段反馈源）。*/
 export type RenderCtx = {
@@ -709,6 +718,53 @@ const USER_STATUS_LABEL: Record<string, string> = {
   error: "发送失败",
 };
 
+function UserContextChipsRow({
+  chips,
+  hasBody,
+}: {
+  chips: readonly UserContextChip[];
+  hasBody: boolean;
+}) {
+  return (
+    <div
+      data-testid="user-context-chips"
+      className={cn("flex flex-wrap items-center gap-1.5", hasBody && "mb-2")}
+    >
+      {chips.map((chip, idx) => {
+        const toneClass =
+          chip.kind === "website"
+            ? "border-info/30 bg-info-soft/80 text-info"
+            : chip.kind === "skill"
+              ? "border-accent/25 bg-accent-soft/80 text-accent"
+              : "border-border/80 bg-surface/80 text-fg/85";
+        return (
+          <span
+            key={`${chip.kind}:${chip.label}:${idx}`}
+            data-testid="user-context-chip"
+            data-chip-kind={chip.kind}
+            title={chip.label}
+            className={cn(
+              "inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-caption font-medium leading-snug",
+              toneClass,
+            )}
+          >
+            {chip.kind === "website" ? (
+              <Globe size={11} strokeWidth={1.75} aria-hidden className="shrink-0" />
+            ) : chip.kind === "skill" ? (
+              <Sparkles size={11} strokeWidth={1.75} aria-hidden className="shrink-0" />
+            ) : chip.kind === "session" ? (
+              <History size={11} strokeWidth={1.75} aria-hidden className="shrink-0 text-muted" />
+            ) : (
+              <FileText size={11} strokeWidth={1.75} aria-hidden className="shrink-0 text-muted" />
+            )}
+            <span className="truncate">{chip.label}</span>
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
 function ReplyQuoteBlock({
   role,
   text,
@@ -716,6 +772,11 @@ function ReplyQuoteBlock({
   role: "user" | "assistant";
   text: string;
 }) {
+  const parsed = role === "user" ? parseUserContextChips(text) : null;
+  const quoteText =
+    parsed && parsed.chips.length > 0
+      ? parsed.body || parsed.chips.map((c) => c.label).join(" · ")
+      : text;
   return (
     <div
       className="mb-2 rounded-lg border-l-2 border-accent/55 bg-surface/55 px-2.5 py-1.5 text-left text-fg/80"
@@ -725,7 +786,7 @@ function ReplyQuoteBlock({
         {role === "assistant" ? BRAND.name : "你"}
       </div>
       <div className="line-clamp-2 whitespace-pre-wrap break-words text-meta leading-5 [overflow-wrap:anywhere]">
-        {text}
+        {quoteText}
       </div>
     </div>
   );
@@ -811,6 +872,10 @@ export function UserCard({
     (!cb?.resolveInterruptedContinuation || !!cb.resolveInterruptedContinuation(msg));
   const canQuote = !readOnly && status !== "error" && Boolean(cb?.onQuote);
   const canEdit = !readOnly && Boolean(cb?.onEditResend);
+  const parsedContext = parseUserContextChips(msg.text || "");
+  const hasContextChips = parsedContext.chips.length > 0;
+  const displayBody = hasContextChips ? parsedContext.body : msg.text;
+  const copyText = hasContextChips && parsedContext.body ? parsedContext.body : (msg.text || "");
   return (
     // OCV5-307 节奏:每轮从用户提问开始,上方多留一点呼吸(pt-3),问与答之间收紧。
     // 桌面(hover:hover)上动作条贴在气泡左侧底边、绝对定位不占高度 —— 原先它在气泡下方
@@ -827,11 +892,18 @@ export function UserCard({
           {msg._replyTo && (
             <ReplyQuoteBlock role={msg._replyTo.role} text={msg._replyTo.text} />
           )}
-          {msg.text}
+          {hasContextChips ? (
+            <>
+              <UserContextChipsRow chips={parsedContext.chips} hasBody={Boolean(displayBody)} />
+              {displayBody && <div data-testid="user-message-body">{displayBody}</div>}
+            </>
+          ) : (
+            msg.text
+          )}
         </div>
         {status !== "sending" && status !== "queued" && (
           <TouchActionRow className="mt-1 [@media(hover:hover)]:absolute [@media(hover:hover)]:bottom-0.5 [@media(hover:hover)]:right-full [@media(hover:hover)]:mr-2 [@media(hover:hover)]:mt-0">
-            <CopyIconButton getText={() => msg.text || ""} label="复制" icon={<Copy size={15} strokeWidth={1.75} />} />
+            <CopyIconButton getText={() => copyText} label="复制" icon={<Copy size={15} strokeWidth={1.75} />} />
             {canQuote && (
               <IconButton
                 aria-label="引用"

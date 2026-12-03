@@ -43,6 +43,7 @@ export type AppDeepLinksInput = {
   setPreferenceEffort: React.Dispatch<React.SetStateAction<PreferenceEffort | undefined>>;
   setPublicCfg: React.Dispatch<React.SetStateAction<PublicConfig | null>>;
   setPublicCfgRetryNonce: React.Dispatch<React.SetStateAction<number>>;
+  syncThemeFromServer?: (serverTheme: unknown, fetchedAtMs?: number) => boolean;
   toast: ToastFn;
   user: User | null;
   view: "home" | "app";
@@ -72,6 +73,7 @@ export function useAppDeepLinks({
   setPreferenceEffort,
   setPublicCfg,
   setPublicCfgRetryNonce,
+  syncThemeFromServer,
   toast,
   user,
   view,
@@ -219,7 +221,7 @@ export function useAppDeepLinks({
   // Per-account model visibility and preference effects share the verified identity fence.
   useIdentityModelCatalog({ auth, authRef, demo, resolvedIdentity, setCatalogOwner,
     setModels, setLockedModels, setModelPrefs, setPreferenceEffort, setModelsLoading,
-    setTeamLeaderModelId });
+    setTeamLeaderModelId, syncThemeFromServer });
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); authRef is App useState setter/useRef passed in, stable
   const fetchMyAgents = useCallback(async (): Promise<Agent[]> => {

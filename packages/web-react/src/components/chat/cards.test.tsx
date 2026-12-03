@@ -16,6 +16,7 @@ import {
   type RenderCtx,
   ThinkingCard,
   UserCard,
+  parseUserContextChips,
 } from "./cards";
 import { prefetchMarkdownImpl } from "../Markdown";
 import { loadBeforeAll } from "../../test/moduleLoad";
@@ -1725,5 +1726,105 @@ describe("OCV5-940 存量 visible-fallback 归一化与 _emptyTurn 正文抑制"
     expect(screen.getByTestId("empty-turn-notice")).toHaveTextContent("模型本轮没有产生新内容，可直接继续对话。");
     expect(screen.queryByText("这段空轮内部文案不应在蓝框上方重复渲染")).toBeNull();
     expect(screen.queryByTestId("assistant-actions")).toBeNull();
+  });
+});
+
+describe("OCV5-997 parseUserContextChips & UserCard 上下文胶囊渲染", () => {
+  test("parseUserContextChips 解析四类上下文前缀并剥离内部 id 与容器路径，保留多行正文", () => {
+    const raw = [
+      "[网站构建模式] 请以可预览、可发布的现代 Web 站点方式设计与实现以下需求。",
+      "[使用技能] /web-design、/seo-audit — 请按对应技能规范执行。",
+      "[引用最近任务] 《竞品分析报告》(id:sess-1)、《A、B 方案对比》(id:sess-2)",
+      "[引用资料库文件] Q4-report.pdf (/api/media/q4.pdf)、design (v2).png (/home/agent/.openclaude/workspace/uploads/design (v2).png)、readme.md",
+      "",
+      "请帮我做一个产品官网。",
+      "",
+      "第二段补充需求。",
+    ].join("\n");
+
+    const parsed = parseUserContextChips(raw);
+    expect(parsed.chips).toEqual([
+      { kind: "website", label: "网站构建模式" },
+      { kind: "skill", label: "/web-design" },
+      { kind: "skill", label: "/seo-audit" },
+      { kind: "session", label: "竞品分析报告" },
+      { kind: "session", label: "A、B 方案对比" },
+      { kind: "library", label: "Q4-report.pdf" },
+      { kind: "library", label: "design (v2).png" },
+      { kind: "library", label: "readme.md" },
+    ]);
+    expect(parsed.body).toBe("请帮我做一个产品官网。\n\n第二段补充需求。");
+  });
+
+  test("parseUserContextChips 支持仅发上下文无正文、CRLF 换行、新旧会话前缀与普通消息透传", () => {
+    const contextOnly =
+      "[引用最近会话] 《移动端改版》(id:sess-9)\r\n[使用技能] /ui-polish — 请按对应技能规范执行。";
+    expect(parseUserContextChips(contextOnly)).toEqual({
+      chips: [
+        { kind: "session", label: "移动端改版" },
+        { kind: "skill", label: "/ui-polish" },
+      ],
+      body: "",
+    });
+
+    const normal = "普通问题\n[使用技能] /not-a-prefix 不应被剥离";
+    expect(parseUserContextChips(normal)).toEqual({
+      chips: [],
+      body: normal,
+    });
+
+    // 非路径括号（如版本号）保留在文件名内
+    expect(parseUserContextChips("[引用资料库文件] spec (final).pdf")).toEqual({
+      chips: [{ kind: "library", label: "spec (final).pdf" }],
+      body: "",
+    });
+  });
+
+  test("UserCard 将上下文前缀渲染为只读引用 Chip 胶囊并隐藏 id 与容器路径", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const raw = [
+      "[网站构建模式] 请以可预览、可发布的现代 Web 站点方式设计与实现以下需求。",
+      "[使用技能] /web-design — 请按对应技能规范执行。",
+      "[引用最近任务] 《竞品分析报告》(id:sess-42)",
+      "[引用资料库文件] Q4-report.pdf (/var/lib/docker/volumes/oc/_data/q4.pdf)",
+      "",
+      "生成一个现代科技落地页",
+    ].join("\n");
+
+    render(<UserCard msg={userMsg({ status: "replied", text: raw })} cb={{}} />);
+    const bubble = screen.getByTestId("message-text");
+    const chips = screen.getAllByTestId("user-context-chip");
+    expect(chips).toHaveLength(4);
+    expect(chips.map((el) => [el.getAttribute("data-chip-kind"), el.textContent])).toEqual([
+      ["website", "网站构建模式"],
+      ["skill", "/web-design"],
+      ["session", "竞品分析报告"],
+      ["library", "Q4-report.pdf"],
+    ]);
+    expect(screen.getByTestId("user-message-body")).toHaveTextContent("生成一个现代科技落地页");
+    // 不暴露内部 id 与容器路径
+    expect(bubble.textContent).not.toContain("id:sess-42");
+    expect(bubble.textContent).not.toContain("/var/lib/docker");
+    expect(bubble.textContent).not.toContain("[引用最近任务]");
+
+    // 复制按钮复制纯净正文而非内部前缀
+    fireEvent.click(screen.getByRole("button", { name: "复制" }));
+    expect(writeText).toHaveBeenCalledWith("生成一个现代科技落地页");
+  });
+
+  test("UserCard 仅发上下文无正文时只渲染引用 Chip 行不留空正文块", () => {
+    render(
+      <UserCard
+        msg={userMsg({
+          status: "replied",
+          text: "[引用资料库文件] brief.md (/workspace/brief.md)",
+        })}
+        cb={{}}
+      />,
+    );
+    expect(screen.getByTestId("user-context-chips")).toBeInTheDocument();
+    expect(screen.getByTestId("user-context-chip")).toHaveTextContent("brief.md");
+    expect(screen.queryByTestId("user-message-body")).toBeNull();
   });
 });

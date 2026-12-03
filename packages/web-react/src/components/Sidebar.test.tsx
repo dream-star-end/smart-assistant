@@ -2248,6 +2248,8 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     });
 
     expect(screen.getByTestId("sidebar-new-shortcut")).toBeInTheDocument();
+    // 非 Mac（Linux/Windows）使用完整 Shift 文本，避免 Linux 缺字方块 Ctrl+▯+O
+    expect(screen.getByTestId("sidebar-new-shortcut")).toHaveTextContent("Ctrl+Shift+O");
     const libBtn = screen.getByTestId("library-nav");
     expect(libBtn).toHaveAttribute("aria-current", "true");
     fireEvent.click(libBtn);
@@ -2255,6 +2257,7 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
 
     const compBtn = screen.getByTestId("computer-nav");
     expect(compBtn).toHaveAttribute("data-container-status", "running");
+    expect(compBtn).toHaveAttribute("title", "云端电脑：运行中");
     expect(screen.getByTestId("computer-status-dot")).toBeInTheDocument();
     fireEvent.click(compBtn);
     expect(onOpenComputer).toHaveBeenCalledTimes(1);
@@ -2264,8 +2267,11 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     expect(onOpenSkills).toHaveBeenCalledTimes(1);
     expect(onOpenAutomation).toHaveBeenCalledTimes(1);
 
-    // 折叠「我的工作台」分组并持久化到 localStorage
+    // 折叠「我的工作台」分组并持久化到 localStorage；分组头字号 text-caption + 触屏最小高度
     const workspaceToggle = screen.getByRole("button", { name: "我的工作台" });
+    expect(workspaceToggle).toHaveClass("text-caption", "[@media(hover:none)]:min-h-10");
+    const exploreToggle = screen.getByRole("button", { name: "探索" });
+    expect(exploreToggle).toHaveClass("text-caption", "[@media(hover:none)]:min-h-10");
     expect(workspaceToggle).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(workspaceToggle);
     expect(workspaceToggle).toHaveAttribute("aria-expanded", "false");
@@ -2274,8 +2280,40 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
       workspace: true,
     });
 
-    // 展开后容器切为休眠态
+    // 展开后验证四态容器映射（启动中 / 异常 / 休眠中）
     fireEvent.click(workspaceToggle);
+    rerender(
+      <Sidebar
+        sessions={sessions}
+        user={user}
+        onSelect={() => {}}
+        onNew={() => {}}
+        onRename={() => {}}
+        onDelete={() => {}}
+        onOpenComputer={onOpenComputer}
+        containerStatus="provisioning"
+        onOpenPreferences={onOpenPreferences}
+      />,
+    );
+    expect(screen.getByTestId("computer-nav")).toHaveAttribute("data-container-status", "starting");
+    expect(screen.getByTestId("computer-nav")).toHaveAttribute("title", "云端电脑：启动中");
+
+    rerender(
+      <Sidebar
+        sessions={sessions}
+        user={user}
+        onSelect={() => {}}
+        onNew={() => {}}
+        onRename={() => {}}
+        onDelete={() => {}}
+        onOpenComputer={onOpenComputer}
+        containerStatus="error"
+        onOpenPreferences={onOpenPreferences}
+      />,
+    );
+    expect(screen.getByTestId("computer-nav")).toHaveAttribute("data-container-status", "error");
+    expect(screen.getByTestId("computer-nav")).toHaveAttribute("title", "云端电脑：状态异常");
+
     rerender(
       <Sidebar
         sessions={sessions}
@@ -2291,12 +2329,13 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
       />,
     );
     expect(screen.getByTestId("computer-nav")).toHaveAttribute("data-container-status", "sleeping");
+    expect(screen.getByTestId("computer-nav")).toHaveAttribute("title", "云端电脑：休眠中");
     expect(screen.getByTestId("computer-nav")).toHaveAttribute("aria-current", "true");
 
-    // 账号菜单「设置」行展示快捷键提示且不破坏可访问名称
+    // 账号菜单「设置」行展示快捷键提示且不破坏可访问名称（非 Mac 使用 Ctrl+Shift+,）
     openAccountMenu();
     expect(screen.getByRole("menuitem", { name: "设置" })).toBeInTheDocument();
-    expect(screen.getByTestId("account-menu-settings-shortcut")).toBeInTheDocument();
+    expect(screen.getByTestId("account-menu-settings-shortcut")).toHaveTextContent("Ctrl+Shift+,");
   });
 
   it("项目超过 5 条时末尾「查看全部 N 条」打开项目主页", () => {

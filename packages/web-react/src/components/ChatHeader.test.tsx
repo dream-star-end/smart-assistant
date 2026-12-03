@@ -310,6 +310,13 @@ describe("ChatHeader 极简左侧与顶栏订阅入口（OCV5-844）", () => {
     expect(subBtn).toHaveAttribute("aria-label", "查看订阅套餐与积分");
     expect(subBtn).toHaveAttribute("title", "查看订阅套餐与积分");
     expect(subBtn).toHaveTextContent("订阅");
+    // OCV5-997: 移动端右上角未付费皇冠按钮使用极简柔和胶囊/圆形描边，去除突兀亮蓝硬方框，保留触屏热区与焦点环
+    expect(subBtn.className).toContain("rounded-full");
+    expect(subBtn.className).toContain("border-border/70");
+    expect(subBtn.className).toContain("min-h-11");
+    expect(subBtn.className).toContain("focus-visible:ring-2");
+    expect(subBtn.className).not.toContain("border-accent/20");
+    expect(subBtn.className).not.toContain("bg-accent-soft/80");
 
     // 位于右侧工作台按钮左侧
     const rightGroup = subBtn.parentElement!;

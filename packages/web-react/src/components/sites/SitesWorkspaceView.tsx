@@ -1,14 +1,18 @@
 import "../../styles/containerWebPreview.css";
 import {
   ArrowUpRight,
+  Check,
   ChevronDown,
+  Copy,
   Database,
+  ExternalLink,
   Globe,
   LayoutGrid,
   List,
   Lock,
   PauseCircle,
   Search,
+  Settings2,
   Sparkles,
   Users,
   X,
@@ -192,10 +196,10 @@ function SitesFeaturedBanner({
         <div className="flex flex-col items-start gap-3.5 pr-6 lg:pr-2">
           <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-bg px-2.5 py-0.5 text-caption font-medium text-muted">
             <Sparkles size={11} className="text-accent" aria-hidden="true" />
-            全栈站点托管 · *.{baseDomain}
+            全栈网站托管 · *.{baseDomain}
           </span>
           <h2 className="font-serif text-2xl font-normal leading-snug tracking-tight text-fg sm:text-3xl">
-            用内置 AI 与持久化数据库让你的站点更聪明
+            用内置 AI 与持久化数据库让你的网站更聪明
           </h2>
           <p className="max-w-lg text-body leading-relaxed text-muted">
             自动配置独立 HTTPS 子域名（<code className="font-mono text-fg">*.{baseDomain}</code>）、SQLite 数据表、定时任务与内置 AI 代理接口，一句话从构想到上线。
@@ -204,7 +208,7 @@ function SitesFeaturedBanner({
             <button
               type="button"
               onClick={onCreateNew}
-              className="oc-btn-primary-craft oc-btn-tactile inline-flex h-10 items-center gap-2 rounded-full bg-primary px-5 text-body font-medium text-primary-fg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="oc-btn-primary-craft oc-btn-tactile inline-flex h-10 items-center gap-2 rounded-full bg-primary px-5 text-body font-medium text-primary-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
             >
               创建新网站
               <ArrowUpRight size={15} aria-hidden="true" />
@@ -290,7 +294,7 @@ function TemplateThumb({ kind }: { kind: TemplateVisualKind }) {
   return (
     <div
       aria-hidden="true"
-      className="flex aspect-[16/9] w-full flex-col justify-between overflow-hidden rounded-md border border-border/70 bg-bg/75 p-2.5"
+      className="flex aspect-[16/9] w-full flex-col justify-between overflow-hidden rounded-xl border border-border/70 bg-bg/75 p-2.5"
     >
       {kind === "dashboard" && (
         <div className="flex h-full flex-col gap-1.5">
@@ -449,6 +453,7 @@ export function SitesWorkspaceView({
   const [filter, setFilter] = useState<SiteFilter>("all");
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
   const [bannerCollapsed, setBannerCollapsed] = useState(false);
+  const [copiedSiteId, setCopiedSiteId] = useState<string | null>(null);
 
   const [inviteToken, setInviteToken] = useState<string | null>(() => readSiteInviteParam());
   const [invitePreview, setInvitePreview] = useState<SiteInvitePreview | null>(null);
@@ -466,7 +471,7 @@ export function SitesWorkspaceView({
       setSummary(res);
     } catch (e) {
       if (authIdentityRef.current !== reqIdentity) return;
-      setErr(apiErrorMessage(e, "加载站点列表失败"));
+      setErr(apiErrorMessage(e, "加载网站列表失败"));
     } finally {
       if (authIdentityRef.current === reqIdentity) {
         setLoading(false);
@@ -527,8 +532,8 @@ export function SitesWorkspaceView({
       await loadSites();
       toast(
         res.alreadyMember
-          ? `你已在站点「${res.site.title}」中（${roleLabel(res.role)}）`
-          : `已加入协作站点「${res.site.title}」（${roleLabel(res.role)}）`,
+          ? `你已在网站「${res.site.title}」中（${roleLabel(res.role)}）`
+          : `已加入协作网站「${res.site.title}」（${roleLabel(res.role)}）`,
         "success",
       );
       onSelectSlug(res.site.slug);
@@ -619,7 +624,11 @@ export function SitesWorkspaceView({
         if (navigator.clipboard?.writeText) {
           await navigator.clipboard.writeText(targetUrl);
         }
-        toast("已复制站点链接", "success");
+        setCopiedSiteId(site.id);
+        setTimeout(() => {
+          setCopiedSiteId((cur) => (cur === site.id ? null : cur));
+        }, 1800);
+        toast("已复制网站链接", "success");
       } catch {
         toast("复制链接失败", "error");
       }
@@ -650,7 +659,7 @@ export function SitesWorkspaceView({
           onReloadForUpdate={onReloadForUpdate}
           className={cn(!(sidebarCollapsed && onExpandSidebar) && !(updateAvailable && onReloadForUpdate) && "md:hidden")}
         >
-          <span className="text-section font-semibold text-fg md:hidden">站点</span>
+          <span className="text-section font-semibold text-fg md:hidden">网站</span>
         </WorkspaceShellHeader>
       )}
 
@@ -670,23 +679,26 @@ export function SitesWorkspaceView({
           onLeftSite={(leftSlug) => handleSiteDeleted(leftSlug, authIdentityKey)}
         />
       ) : (
-        <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-6 sm:px-8 sm:py-8">
-          {/* 页面标题与顶栏 */}
+        <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-6 sm:px-8 sm:py-7">
+          {/* 统一页头骨架：徽标 + 标题 + 计数 + 主操作 */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <span className="oc-icon-badge oc-icon-badge-accent size-10 rounded-xl" aria-hidden="true">
-                <AtelierIcon name="sites" size={20} />
+              <span
+                className="oc-icon-badge oc-icon-badge-accent size-9 shrink-0 rounded-xl sm:size-10"
+                aria-hidden="true"
+              >
+                <AtelierIcon name="sites" size={19} />
               </span>
               <div>
                 <div className="flex items-center gap-2">
-                  <h1 className="text-2xl font-semibold tracking-tight text-fg sm:text-3xl">站点</h1>
+                  <h1 className="text-xl font-semibold tracking-tight text-fg sm:text-2xl">网站</h1>
                   {allSites.length > 0 && (
                     <span className="oc-badge-craft rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium tabular-nums text-muted">
                       {allSites.length}
                     </span>
                   )}
                 </div>
-                <p className="text-caption text-muted">静态与全栈应用持久托管工作区</p>
+                <p className="text-caption text-muted">静态与全栈网站持久托管工作区</p>
               </div>
             </div>
 
@@ -694,7 +706,7 @@ export function SitesWorkspaceView({
               <DropdownMenuTrigger asChild>
                 <button
                   type="button"
-                  className="oc-btn-primary-craft oc-btn-tactile inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-primary px-4 text-body font-medium text-primary-fg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="oc-btn-primary-craft oc-btn-tactile inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-primary px-4 text-body font-medium text-primary-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
                 >
                   创建
                   <ChevronDown size={14} aria-hidden="true" />
@@ -708,7 +720,7 @@ export function SitesWorkspaceView({
                     )
                   }
                 >
-                  用 AI 创建静态 / 展示站点
+                  用 AI 创建静态 / 展示网站
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   onSelect={() =>
@@ -717,7 +729,7 @@ export function SitesWorkspaceView({
                     )
                   }
                 >
-                  创建带内置数据库的全栈站点
+                  创建带内置数据库的全栈网站
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   onSelect={() =>
@@ -744,14 +756,14 @@ export function SitesWorkspaceView({
             }
           />
 
-          {/* 「继续创作」区块：搜索 + 状态筛选 + 视图切换 + 站点画廊 */}
+          {/* 「继续创作」区块：搜索 + 状态筛选 + 视图切换 + 网站画廊 */}
           <section aria-label="继续创作" className="flex flex-col gap-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <h2 className="text-title font-semibold text-fg">继续创作</h2>
                 {allSites.length > 0 && (
                   <span className="text-caption tabular-nums text-faint">
-                    共 {allSites.length} 个站点
+                    共 {allSites.length} 个网站
                   </span>
                 )}
               </div>
@@ -759,22 +771,22 @@ export function SitesWorkspaceView({
               <label className="relative w-full min-w-[200px] sm:w-64">
                 <Search
                   size={15}
-                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-faint"
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint"
                   aria-hidden="true"
                 />
                 <input
                   type="search"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="搜索站点"
-                  aria-label="搜索站点"
-                  className="oc-field-control h-9 w-full rounded-full border border-border-control pl-9 pr-4 text-base text-fg placeholder:text-faint outline-none md:text-sm"
+                  placeholder="搜索网站…"
+                  aria-label="搜索网站"
+                  className="oc-field-control h-9 w-full rounded-xl border border-border-control pl-9 pr-4 text-base text-fg placeholder:text-faint outline-none focus-visible:ring-2 focus-visible:ring-ring md:text-sm [@media(hover:none)]:min-h-11"
                 />
               </label>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="oc-surface-recessed flex flex-wrap items-center gap-1 rounded-full p-1">
+              <div className="oc-surface-recessed flex flex-wrap items-center gap-1 rounded-xl p-1">
                 {(
                   [
                     { id: "all", label: "全部" },
@@ -792,7 +804,7 @@ export function SitesWorkspaceView({
                     type="button"
                     onClick={() => setFilter(item.id)}
                     className={cn(
-                      "oc-btn-tactile rounded-full px-3.5 py-1.5 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      "oc-btn-tactile inline-flex h-8 items-center rounded-lg px-3 text-meta transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
                       filter === item.id
                         ? "oc-segmented-thumb font-medium text-fg"
                         : "text-muted hover:text-fg",
@@ -803,29 +815,39 @@ export function SitesWorkspaceView({
                 ))}
               </div>
 
-              <div className="oc-surface-recessed inline-flex items-center gap-1 rounded-full p-1">
-                <IconButton
-                  variant={viewMode === "grid" ? "subtle" : "ghost"}
-                  size="sm"
-                  shape="round"
+              <div
+                role="group"
+                aria-label="视图切换"
+                className="oc-surface-recessed inline-flex h-9 items-center gap-0.5 rounded-xl p-0.5 [@media(hover:none)]:min-h-11"
+              >
+                <button
+                  type="button"
                   aria-label="网格视图"
                   aria-pressed={viewMode === "grid"}
                   onClick={() => setViewMode("grid")}
-                  className={viewMode === "grid" ? "oc-segmented-thumb text-fg" : undefined}
+                  className={cn(
+                    "inline-flex h-full items-center justify-center rounded-lg px-2.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    viewMode === "grid"
+                      ? "oc-segmented-thumb text-fg"
+                      : "text-muted hover:text-fg",
+                  )}
                 >
                   <LayoutGrid size={15} />
-                </IconButton>
-                <IconButton
-                  variant={viewMode === "list" ? "subtle" : "ghost"}
-                  size="sm"
-                  shape="round"
+                </button>
+                <button
+                  type="button"
                   aria-label="列表视图"
                   aria-pressed={viewMode === "list"}
                   onClick={() => setViewMode("list")}
-                  className={viewMode === "list" ? "oc-segmented-thumb text-fg" : undefined}
+                  className={cn(
+                    "inline-flex h-full items-center justify-center rounded-lg px-2.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    viewMode === "list"
+                      ? "oc-segmented-thumb text-fg"
+                      : "text-muted hover:text-fg",
+                  )}
                 >
                   <List size={15} />
-                </IconButton>
+                </button>
               </div>
             </div>
 
@@ -843,8 +865,8 @@ export function SitesWorkspaceView({
             {summary && !summary.enabled ? (
               <EmptyState
                 icon={Globe}
-                title="持久化站点托管尚未开启"
-                hint="请联系管理员配置站点边缘节点后即可一键将作品发布到独立公网域名。"
+                title="持久化网站托管尚未开启"
+                hint="请联系管理员配置网站边缘节点后即可一键将作品发布到独立公网域名。"
               />
             ) : loading && !summary ? (
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -857,14 +879,14 @@ export function SitesWorkspaceView({
                 icon={filter === "shared" ? Users : Globe}
                 title={
                   filter === "shared"
-                    ? "还没有别人共享给你的站点"
+                    ? "还没有别人共享给你的网站"
                     : allSites.length === 0
-                      ? "还没有发布过持久站点"
-                      : "没有匹配的站点"
+                      ? "还没有发布过持久网站"
+                      : "没有匹配的网站"
                 }
                 hint={
                   filter === "shared"
-                    ? "当其他人在站点的「共享」页签添加你的邮箱或发给你邀请链接后，协作站点会显示在这里。"
+                    ? "当其他人在网站的「共享」页签添加你的邮箱或发给你邀请链接后，协作网站会显示在这里。"
                     : allSites.length === 0
                       ? `在对话中让助手帮你构建静态或全栈应用并发布上线，即可持久托管在 *.${baseDomain}。`
                       : "尝试更换搜索关键词或切换筛选条件。"
@@ -879,7 +901,7 @@ export function SitesWorkspaceView({
                         )
                       }
                     >
-                      用 AI 创建第一个站点
+                      用 AI 创建第一个网站
                     </Button>
                   ) : undefined
                 }
@@ -901,12 +923,13 @@ export function SitesWorkspaceView({
                       }
                     }}
                     tabIndex={0}
-                    className="oc-surface-card oc-surface-card-hover group flex cursor-pointer flex-col overflow-hidden rounded-2xl text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="oc-surface-card oc-surface-card-hover group flex cursor-pointer flex-col overflow-hidden rounded-2xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <div className="p-2.5 pb-0">
                       <SitePreviewThumb
                         site={site}
                         baseDomain={baseDomain}
+                        copied={copiedSiteId === site.id}
                         onVisit={() => handleVisitSite(site)}
                         onCopyUrl={() => void handleCopySiteUrl(site)}
                         onManage={() => onSelectSlug(site.slug)}
@@ -940,61 +963,103 @@ export function SitesWorkspaceView({
               </div>
             ) : (
               <div data-testid="sites-list-view" className="oc-surface-card overflow-hidden rounded-2xl">
-                <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-4 border-b border-border/70 bg-bg/60 px-4 py-2.5 text-caption font-medium text-faint sm:grid-cols-[minmax(0,1fr)_190px]">
-                  <span>站点</span>
-                  <span>共享对象</span>
+                <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-4 border-b border-border/70 bg-bg/60 px-4 py-2.5 text-caption font-medium text-faint sm:grid-cols-[minmax(0,1fr)_140px_auto]">
+                  <span>网站</span>
+                  <span className="hidden sm:inline">共享对象</span>
+                  <span className="text-right">操作</span>
                 </div>
                 <div className="divide-y divide-border/60">
-                  {filtered.map((site) => (
-                    <button
-                      key={site.id}
-                      type="button"
-                      onClick={() => onSelectSlug(site.slug)}
-                      className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-4 py-3.5 text-left transition-colors hover:bg-hover/50 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:grid-cols-[minmax(0,1fr)_190px]"
-                    >
-                      <div className="flex min-w-0 items-center gap-3.5">
-                        <div className="w-20 shrink-0 sm:w-24">
-                          <SitePreviewThumb site={site} baseDomain={baseDomain} compact />
-                        </div>
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <p className="truncate text-section font-semibold text-fg">{site.title}</p>
-                            {(site.accessRole ?? "owner") !== "owner" && (
-                              <span className="oc-badge-craft inline-flex items-center gap-1 rounded-full bg-info-soft px-2 py-0.5 text-micro font-medium text-info">
-                                <Users size={11} aria-hidden="true" />
-                                共享 · {roleLabel(site.accessRole ?? "editor")}
-                              </span>
-                            )}
-                            {site.customDomain && (
-                              <span className="oc-badge-craft hidden truncate rounded-full bg-hover px-2 py-0.5 font-mono text-micro text-muted sm:inline">
-                                {site.customDomain}
-                              </span>
-                            )}
+                  {filtered.map((site) => {
+                    const isDisabled = site.visibility === "disabled";
+                    const isCopied = copiedSiteId === site.id;
+                    return (
+                      <div
+                        key={site.id}
+                        data-testid="site-list-row"
+                        className="flex flex-col gap-3 px-4 py-3.5 transition-colors hover:bg-hover/40 sm:grid sm:grid-cols-[minmax(0,1fr)_140px_auto] sm:items-center sm:gap-4"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onSelectSlug(site.slug)}
+                          className="flex min-w-0 flex-1 items-center gap-3.5 rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <div className="w-20 shrink-0 sm:w-24">
+                            <SitePreviewThumb site={site} baseDomain={baseDomain} compact />
                           </div>
-                          <p className="text-caption text-muted">
-                            {formatMonthDay(site.updatedAt)} ·{" "}
-                            <span className="font-mono">{site.slug}</span>
-                            {(site.accessRole ?? "owner") !== "owner" && site.ownerEmail && (
-                              <span> · 来自 {site.ownerEmail}</span>
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="truncate text-section font-semibold text-fg">{site.title}</p>
+                              {(site.accessRole ?? "owner") !== "owner" && (
+                                <span className="oc-badge-craft inline-flex items-center gap-1 rounded-full bg-info-soft px-2 py-0.5 text-micro font-medium text-info">
+                                  <Users size={11} aria-hidden="true" />
+                                  共享 · {roleLabel(site.accessRole ?? "editor")}
+                                </span>
+                              )}
+                              {site.customDomain && (
+                                <span className="oc-badge-craft hidden truncate rounded-full bg-hover px-2 py-0.5 font-mono text-micro text-muted sm:inline">
+                                  {site.customDomain}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-caption text-muted">
+                              {formatMonthDay(site.updatedAt)} ·{" "}
+                              <span className="font-mono">{site.slug}</span>
+                              {(site.accessRole ?? "owner") !== "owner" && site.ownerEmail && (
+                                <span> · 来自 {site.ownerEmail}</span>
+                              )}
+                            </p>
+                          </div>
+                        </button>
+
+                        <div className="flex flex-wrap items-center gap-1.5 text-meta text-muted sm:flex-col sm:items-start sm:gap-1">
+                          <span className="oc-badge-craft inline-flex items-center gap-1.5 rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium text-muted">
+                            <VisibilityIcon visibility={site.visibility} />
+                            <span>{sharingLabel(site.visibility)}</span>
+                          </span>
+                          {(site.accessRole ?? "owner") === "owner" &&
+                            (site.collaboratorCount ?? 0) > 0 && (
+                              <span className="inline-flex items-center gap-1 pl-1 text-caption tabular-nums text-faint">
+                                <Users size={12} aria-hidden="true" />
+                                协作 {site.collaboratorCount} 人
+                              </span>
                             )}
-                          </p>
+                        </div>
+
+                        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                          {!isDisabled && (
+                            <button
+                              type="button"
+                              onClick={() => handleVisitSite(site)}
+                              className="inline-flex h-8 items-center gap-1 rounded-xl border border-border bg-surface px-2.5 text-caption font-medium text-fg transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                            >
+                              <ExternalLink size={12} aria-hidden="true" />
+                              访问网站
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleCopySiteUrl(site)}
+                            className="inline-flex h-8 items-center gap-1 rounded-xl border border-border bg-surface px-2.5 text-caption font-medium text-fg transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                          >
+                            {isCopied ? (
+                              <Check size={12} className="text-success" aria-hidden="true" />
+                            ) : (
+                              <Copy size={12} aria-hidden="true" />
+                            )}
+                            {isCopied ? "已复制" : "复制链接"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onSelectSlug(site.slug)}
+                            className="inline-flex h-8 items-center gap-1 rounded-xl bg-primary px-2.5 text-caption font-medium text-primary-fg transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                          >
+                            <Settings2 size={12} aria-hidden="true" />
+                            管理详情
+                          </button>
                         </div>
                       </div>
-                      <div className="flex flex-col items-end gap-1 text-meta text-muted sm:items-start">
-                        <span className="oc-badge-craft inline-flex items-center gap-1.5 rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium text-muted">
-                          <VisibilityIcon visibility={site.visibility} />
-                          <span>{sharingLabel(site.visibility)}</span>
-                        </span>
-                        {(site.accessRole ?? "owner") === "owner" &&
-                          (site.collaboratorCount ?? 0) > 0 && (
-                            <span className="inline-flex items-center gap-1 pl-1 text-caption tabular-nums text-faint">
-                              <Users size={12} aria-hidden="true" />
-                              协作 {site.collaboratorCount} 人
-                            </span>
-                          )}
-                      </div>
-                    </button>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -1019,7 +1084,7 @@ export function SitesWorkspaceView({
                   type="button"
                   data-testid={`site-template-${tpl.id}`}
                   onClick={() => onCreateInChat(tpl.prompt)}
-                  className="oc-surface-card oc-surface-card-hover group flex flex-col gap-3 rounded-2xl p-3.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="oc-surface-card oc-surface-card-hover group flex flex-col gap-3 rounded-2xl p-3.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <TemplateThumb kind={tpl.id} />
                   <div className="flex flex-1 flex-col justify-between gap-2 px-0.5">
@@ -1049,7 +1114,7 @@ export function SitesWorkspaceView({
       <Modal
         open={Boolean(inviteToken)}
         onOpenChange={(next) => !next && dismissInvite()}
-        title="接受站点协作邀请"
+        title="接受网站协作邀请"
         size="sm"
       >
         <div className="space-y-4">
@@ -1062,12 +1127,12 @@ export function SitesWorkspaceView({
               <p className="font-semibold text-fg">{invitePreview.site.title}</p>
               <p className="font-mono text-caption text-muted">{invitePreview.site.url}</p>
               <p className="text-caption text-muted">
-                邀请人：{invitePreview.ownerDisplayName || invitePreview.ownerEmail || "站点所有者"} ·
+                邀请人：{invitePreview.ownerDisplayName || invitePreview.ownerEmail || "网站所有者"} ·
                 授予角色：<strong className="text-fg">{roleLabel(invitePreview.role)}</strong>
               </p>
               {invitePreview.alreadyRole && (
                 <p className="text-caption text-success">
-                  你当前已是该站点的「{roleLabel(invitePreview.alreadyRole)}」。
+                  你当前已是该网站的「{roleLabel(invitePreview.alreadyRole)}」。
                 </p>
               )}
             </div>

@@ -436,10 +436,10 @@ export const ChatHeader = memo(function ChatHeader({
             aria-label={subscriptionMeta.detailLabel}
             title={subscriptionMeta.detailLabel}
             className={cn(
-              "oc-btn-tactile inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border text-caption font-medium leading-none outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg sm:h-8 sm:min-h-0 sm:w-auto sm:min-w-0 sm:gap-1.5 sm:rounded-full sm:px-3 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11",
+              "oc-btn-tactile inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full border text-caption font-medium leading-none outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg sm:h-8 sm:min-h-0 sm:w-auto sm:min-w-0 sm:gap-1.5 sm:px-3 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11",
               subscriptionMeta.paid
                 ? "border-warning/25 bg-warning-soft/75 text-warning hover:border-warning/45 hover:bg-warning-soft"
-                : "border-accent/20 bg-accent-soft/80 text-accent hover:border-accent/40 hover:bg-accent-soft",
+                : "border-border/70 bg-surface/80 text-muted hover:border-border hover:bg-hover hover:text-fg",
             )}
           >
             <Crown size={14} strokeWidth={1.65} aria-hidden className="shrink-0" />

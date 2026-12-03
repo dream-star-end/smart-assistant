@@ -218,7 +218,7 @@ type ReportResponse = {
     cache_write_tokens: string;
     credits: string;
   };
-  trend: Array<{ bucket: string; requests: string; credits: string }>;
+  trend: Array<{ bucket: string; date?: string; requests: string; credits: string }>;
   models: Array<{
     model: string;
     requests: string;
@@ -288,6 +288,15 @@ describe("GET /api/me/usage/report(integ)", () => {
     const lastUsage = body.trend[6]!;
     assert.equal(lastUsage.requests, "4");
     assert.equal(lastUsage.credits, "65");
+    assert.equal(lastUsage.date, lastUsage.bucket);
+    assert.equal(
+      body.trend.reduce((acc, p) => acc + BigInt(p.requests), 0n).toString(),
+      body.summary.requests,
+    );
+    assert.equal(
+      body.trend.reduce((acc, p) => acc + BigInt(p.credits), 0n).toString(),
+      body.summary.credits,
+    );
     // 升序:bucket label 单调不减
     const labels = body.trend.map((p) => p.bucket);
     assert.deepEqual(labels, [...labels].sort());

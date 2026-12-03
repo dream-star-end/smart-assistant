@@ -229,7 +229,7 @@ describe("SitesWorkspaceView", () => {
     expect(screen.getByText("私人笔记站")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "全部" }));
-    fireEvent.change(screen.getByPlaceholderText("搜索站点"), { target: { value: "demo" } });
+    fireEvent.change(screen.getByPlaceholderText("搜索网站…"), { target: { value: "demo" } });
     expect(screen.getByText("知行实验室")).toBeInTheDocument();
     expect(screen.queryByText("私人笔记站")).not.toBeInTheDocument();
 
@@ -609,9 +609,10 @@ describe("SitesWorkspaceView", () => {
     expect(document.querySelectorAll("iframe")).toHaveLength(0);
     expect(screen.getByRole("button", { name: "网格视图" })).toHaveAttribute("aria-pressed", "true");
 
-    // Collapsible featured promo banner
+    // Collapsible featured promo banner with unified "网站" terminology
+    expect(screen.getByRole("heading", { level: 1, name: "网站" })).toBeInTheDocument();
     const banner = screen.getByTestId("sites-featured-banner");
-    expect(within(banner).getByText("用内置 AI 与持久化数据库让你的站点更聪明")).toBeInTheDocument();
+    expect(within(banner).getByText("用内置 AI 与持久化数据库让你的网站更聪明")).toBeInTheDocument();
     fireEvent.click(within(banner).getByRole("button", { name: /创建新网站/ }));
     expect(onCreateInChat).toHaveBeenCalledWith(expect.stringContaining("congjianai.com"));
 
@@ -627,7 +628,7 @@ describe("SitesWorkspaceView", () => {
       "data-site-kind",
       "fullstack",
     );
-    fireEvent.click(within(cards[0]!).getByRole("button", { name: "访问站点" }));
+    fireEvent.click(within(cards[0]!).getByRole("button", { name: "访问网站" }));
     expect(openSpy).toHaveBeenCalledWith(
       "https://demo-app.congjianai.com",
       "_blank",
@@ -638,12 +639,33 @@ describe("SitesWorkspaceView", () => {
     fireEvent.click(within(cards[0]!).getByRole("button", { name: "复制链接" }));
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith("https://demo-app.congjianai.com");
 
-    fireEvent.click(within(cards[0]!).getByRole("button", { name: "进入管理" }));
+    fireEvent.click(within(cards[0]!).getByRole("button", { name: "管理详情" }));
     expect(onSelectSlug).toHaveBeenCalledWith("demo-app");
 
-    // Switch to list view
+    // Switch to list view and test parity quick actions (without nested <button>)
+    onSelectSlug.mockClear();
+    openSpy.mockClear();
     fireEvent.click(screen.getByRole("button", { name: "列表视图" }));
-    expect(screen.getByTestId("sites-list-view")).toBeInTheDocument();
+    const listView = screen.getByTestId("sites-list-view");
+    expect(listView).toBeInTheDocument();
+    expect(listView.querySelector("button button")).toBeNull();
+
+    const listRows = within(listView).getAllByTestId("site-list-row");
+    expect(listRows).toHaveLength(2);
+    fireEvent.click(within(listRows[0]!).getByRole("button", { name: "访问网站" }));
+    expect(openSpy).toHaveBeenCalledWith(
+      "https://demo-app.congjianai.com",
+      "_blank",
+      "noopener,noreferrer",
+    );
+    expect(onSelectSlug).not.toHaveBeenCalled();
+
+    fireEvent.click(within(listRows[0]!).getByRole("button", { name: /复制链接|已复制/ }));
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith("https://demo-app.congjianai.com");
+    expect(await within(listRows[0]!).findByRole("button", { name: "已复制" })).toBeInTheDocument();
+
+    fireEvent.click(within(listRows[0]!).getByRole("button", { name: "管理详情" }));
+    expect(onSelectSlug).toHaveBeenCalledWith("demo-app");
 
     // 6 template inspiration cards trigger onCreateInChat
     const templatesGrid = screen.getByTestId("sites-templates-grid");
@@ -652,5 +674,19 @@ describe("SitesWorkspaceView", () => {
     expect(onCreateInChat).toHaveBeenLastCalledWith(expect.stringContaining("数据仪表盘"));
 
     openSpy.mockRestore();
+  });
+
+  test("renders unified 网站 empty state CTA when user has no sites", async () => {
+    const onCreateInChat = vi.fn();
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/sites") return okJson({ ...SUMMARY, sites: [] });
+      return okJson({ error: { message: "not found" } }, 404);
+    });
+
+    renderWorkspace({ onCreateInChat });
+    expect(await screen.findByText("还没有发布过持久网站")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "用 AI 创建第一个网站" }));
+    expect(onCreateInChat).toHaveBeenCalledTimes(1);
   });
 });

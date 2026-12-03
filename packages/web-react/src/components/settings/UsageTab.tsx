@@ -54,13 +54,79 @@ const WINDOWS: { value: UsageReportWindow; label: string }[] = [
   { value: "30d", label: "30 天" },
 ];
 
-type UsageView = "overview" | "by-model" | "daily";
+export type UsageView = "overview" | "by-model" | "daily";
 
 const VIEWS: { value: UsageView; label: string }[] = [
   { value: "overview", label: "总览" },
   { value: "by-model", label: "按模型" },
   { value: "daily", label: "按日明细" },
 ];
+
+export type DailyReportBucket = {
+  bucket: string;
+  label: string;
+  requests: string;
+  credits: string;
+};
+
+type RawDailyBucket = {
+  bucket?: unknown;
+  date?: unknown;
+  day?: unknown;
+  requests?: unknown;
+  credits?: unknown;
+};
+
+function toBigIntStr(v: unknown): string {
+  if (typeof v === "string" && /^-?\d+$/.test(v.trim())) return v.trim();
+  if (typeof v === "number" && Number.isFinite(v)) return String(Math.trunc(v));
+  return "0";
+}
+
+/**
+ * 优先消费 `report.series` / `report.buckets`（真实按自然日聚合的每日积分与请求数），
+ * 若后端仅返回 `report.trend` 则回落到 `report.trend`（7d/30d 为自然日桶，24h 为小时桶）。
+ */
+export function extractDailyReportBuckets(
+  report: UsageReport | null,
+  window: UsageReportWindow,
+  now: Date = new Date(),
+): { rows: DailyReportBucket[]; isCalendarDaily: boolean; totalBuckets: number } {
+  if (!report) return { rows: [], isCalendarDaily: window !== "24h", totalBuckets: 0 };
+  const ext = report as UsageReport & {
+    series?: readonly RawDailyBucket[];
+    buckets?: readonly RawDailyBucket[];
+  };
+  const explicit =
+    Array.isArray(ext.series) && ext.series.length > 0
+      ? ext.series
+      : Array.isArray(ext.buckets) && ext.buckets.length > 0
+        ? ext.buckets
+        : null;
+  const source: readonly RawDailyBucket[] = explicit ?? report.trend;
+  const isCalendarDaily = explicit !== null || window !== "24h";
+  const rows: DailyReportBucket[] = [];
+  for (const item of source) {
+    const rawBucket =
+      typeof item.bucket === "string"
+        ? item.bucket
+        : typeof item.date === "string"
+          ? item.date
+          : typeof item.day === "string"
+            ? item.day
+            : "";
+    if (!rawBucket) continue;
+    const requests = toBigIntStr(item.requests);
+    const credits = toBigIntStr(item.credits);
+    if (requests === "0" && credits === "0") continue;
+    const label = /^\d{4}-\d{2}-\d{2}$/.test(rawBucket)
+      ? formatDayGroupLabel(rawBucket, now)
+      : formatReportBucket(rawBucket, window);
+    rows.push({ bucket: rawBucket, label, requests, credits });
+  }
+  rows.reverse();
+  return { rows, isCalendarDaily, totalBuckets: source.length };
+}
 
 /** 安全求和字符串大数（BigInt 精确，非法项跳过）。 */
 function sumBig(...vals: string[]): string {
@@ -148,9 +214,12 @@ export function topModelsWithOther(
 export function UsageTab({
   auth,
   onOpenProjectSettings,
+  requestedView,
 }: {
   auth: AuthSession;
   onOpenProjectSettings?: () => void;
+  /** 由设置中心搜索直达触发的子视图切换请求。 */
+  requestedView?: { view: UsageView; nonce: number } | null;
 }) {
   const { scope } = useProjectScope();
   const scopeQuery = boardProjectQuery(scope.kind, scope.workProject?.id);
@@ -163,7 +232,8 @@ export function UsageTab({
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [usageReloadTick, setUsageReloadTick] = useState(0);
-  const [usageView, setUsageView] = useState<UsageView>("overview");
+  const [usageView, setUsageView] = useState<UsageView>(requestedView?.view ?? "overview");
+  const lastRequestedNonceRef = useRef<number | null>(requestedView?.nonce ?? null);
   const viewTabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [expandedDelegates, setExpandedDelegates] = useState<ReadonlySet<string>>(
     () => new Set<string>(),
@@ -177,6 +247,12 @@ export function UsageTab({
   const [reportLoading, setReportLoading] = useState(true);
   const [reportErr, setReportErr] = useState<string | null>(null);
   const [reportReloadTick, setReportReloadTick] = useState(0);
+
+  useEffect(() => {
+    if (!requestedView || requestedView.nonce === lastRequestedNonceRef.current) return;
+    lastRequestedNonceRef.current = requestedView.nonce;
+    setUsageView(requestedView.view);
+  }, [requestedView]);
 
   const toggleDelegates = useCallback((sessionId: string) => {
     setExpandedDelegates((prev) => {
@@ -286,6 +362,7 @@ export function UsageTab({
   };
 
   const dailyGroups = useMemo(() => groupSessionsByDay(sessions), [sessions]);
+  const dailyReport = useMemo(() => extractDailyReportBuckets(report, window), [report, window]);
 
   const rs = report?.summary ?? null;
   const trendLabels = report ? report.trend.map((p) => formatReportBucket(p.bucket, window)) : [];
@@ -386,9 +463,9 @@ export function UsageTab({
 
   return (
     <div className="flex flex-col">
-      {/* 顶部 Manus 2.0 极简底线 Tab + 范围/窗口控件 */}
-      <div className="flex flex-col gap-3 px-5 pt-4 md:px-7">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* 顶部 Manus 2.0 极简底线 Tab + 范围/窗口控件（1440×900 弹窗紧凑排版，保证两张趋势图首屏完整可见） */}
+      <div className="flex flex-col gap-2 px-5 pt-3 md:px-7">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
             <BarChart3 size={15} strokeWidth={1.75} className="text-muted" aria-hidden />
             <div className="text-section font-semibold text-fg">用量统计</div>
@@ -397,7 +474,7 @@ export function UsageTab({
         </div>
 
         {/* 极简底线 Tab（总览 | 按模型 | 按日明细） */}
-        <div className="flex flex-wrap items-end justify-between gap-3 border-b border-border">
+        <div className="flex flex-wrap items-end justify-between gap-2.5 border-b border-border">
           <div
             role="tablist"
             aria-label="用量视图"
@@ -426,16 +503,14 @@ export function UsageTab({
             })}
           </div>
 
-          {usageView !== "daily" && (
-            <div className="pb-1.5">
-              <Tabs
-                aria-label="统计窗口"
-                value={window}
-                onValueChange={(v) => setWindow(v as UsageReportWindow)}
-                items={WINDOWS}
-              />
-            </div>
-          )}
+          <div className="pb-1.5">
+            <Tabs
+              aria-label="统计窗口"
+              value={window}
+              onValueChange={(v) => setWindow(v as UsageReportWindow)}
+              items={WINDOWS}
+            />
+          </div>
         </div>
 
         {scopeNotice ? (
@@ -459,106 +534,188 @@ export function UsageTab({
         ) : null}
       </div>
 
-      {/* 按日明细视图（对标 Manus 2.0 图 2 积分历史质感） */}
+      {/* 按日明细视图：上方优先展示真实自然日聚合汇总，下方明确标注按会话最近活跃日分组 */}
       {usageView === "daily" ? (
-        <div className="px-5 py-5 md:px-7" data-testid="usage-daily-view">
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <h3 className="text-section font-semibold text-fg">按日明细</h3>
-            <span className="text-caption tabular-nums text-faint">
-              共 {sessions.length} 条会话消耗
-            </span>
-          </div>
-
-          {dailyGroups.length === 0 ? (
-            <div className="oc-surface-recessed rounded-xl py-10 text-center text-meta text-faint">
-              暂无会话维度用量{data.cutoff_started_at ? "" : "（功能上线后开始记录）"}。
-            </div>
-          ) : (
-            <div className="flex flex-col gap-6">
-              {dailyGroups.map((group) => (
-                <section key={group.dateKey} data-testid={`daily-group-${group.dateKey}`}>
-                  <div className="flex items-center justify-between border-b border-border pb-2 text-caption">
-                    <span className="font-medium text-muted">{group.label}</span>
-                    <span className="font-mono tabular-nums text-faint">
-                      -{formatCredits(group.totalCredits)} 积分
-                    </span>
-                  </div>
-                  <ul className="divide-y divide-border/50">
-                    {group.rows.map((row) => {
-                      const tok = sumBig(row.input_tokens, row.output_tokens);
-                      const title = sessionTitles.get(row.session_id);
-                      return (
-                        <li
-                          key={row.session_id}
-                          className="flex items-center justify-between gap-4 py-3 transition-colors hover:bg-hover/40"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
-                              {title ? (
-                                <span className="truncate text-body font-medium text-fg">
-                                  {title}
-                                </span>
-                              ) : (
-                                <span className="truncate font-mono text-meta text-fg">
-                                  {row.session_id}
-                                </span>
-                              )}
-                              {row.delegate_only && (
-                                <Badge tone="neutral" size="sm" className="shrink-0">
-                                  组队
-                                </Badge>
-                              )}
-                            </div>
-                            <div className="mt-0.5 text-caption tabular-nums text-faint">
-                              {groupDigits(row.requests)} 次 · {formatCompactCount(tok)} token ·{" "}
-                              {shortTime(row.last_used_at)}
-                            </div>
-                          </div>
-                          <div className="shrink-0 text-right font-mono text-body font-semibold tabular-nums text-fg">
-                            -{formatCredits(row.billed_credits)}
-                            <span className="ml-1 font-sans text-caption font-normal text-faint">
-                              积分
-                            </span>
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </section>
-              ))}
-
-              {hasMore && (
-                <div className="pt-1 text-center">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={loadMore}
-                    disabled={loadingMore}
-                  >
-                    {loadingMore ? "加载中…" : "加载更多"}
-                  </Button>
-                </div>
+        <div
+          id="settings-usage-daily"
+          className="scroll-mt-4 flex flex-col gap-5 px-5 py-4 md:px-7"
+          data-testid="usage-daily-view"
+        >
+          <section
+            className="rounded-xl border border-border bg-surface p-4"
+            data-testid="usage-daily-summary"
+          >
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h3 className="text-section font-semibold text-fg">
+                  {dailyReport.isCalendarDaily ? "每日用量汇总" : "分时段用量汇总"} · 近{" "}
+                  {REPORT_WINDOW_NOUN[window]}
+                </h3>
+                {dailyReport.isCalendarDaily && (
+                  <Badge tone="neutral" size="sm">
+                    按自然日聚合
+                  </Badge>
+                )}
+              </div>
+              {dailyReport.rows.length > 0 && (
+                <span className="text-caption tabular-nums text-faint">
+                  共 {dailyReport.rows.length} {dailyReport.isCalendarDaily ? "个有消耗日" : "个时段"}
+                </span>
               )}
             </div>
-          )}
+
+            {reportLoading ? (
+              <div className="space-y-2">
+                {[0, 1, 2].map((i) => (
+                  <Skeleton key={i} className="h-10 rounded-lg" />
+                ))}
+              </div>
+            ) : reportErr ? (
+              <div>
+                <Alert tone="danger" className="text-meta">
+                  {reportErr}
+                </Alert>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="mt-2"
+                  onClick={() => setReportReloadTick((t) => t + 1)}
+                >
+                  重试
+                </Button>
+              </div>
+            ) : dailyReport.rows.length === 0 ? (
+              <div className="oc-surface-recessed rounded-xl py-6 text-center text-meta text-faint">
+                该时段暂无按日用量记录。
+              </div>
+            ) : (
+              <ul className="divide-y divide-border/60">
+                {dailyReport.rows.map((day) => (
+                  <li
+                    key={day.bucket}
+                    data-testid={`daily-bucket-${day.bucket}`}
+                    className="flex items-center justify-between gap-4 py-2.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-body font-medium text-fg">{day.label}</div>
+                      <div className="text-caption tabular-nums text-faint">
+                        {groupDigits(day.requests)} 次请求
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-right font-mono text-body font-semibold tabular-nums text-fg">
+                      -{formatCredits(day.credits)}
+                      <span className="ml-1 font-sans text-caption font-normal text-faint">积分</span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section data-testid="usage-daily-sessions">
+            <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-section font-semibold text-fg">
+                按会话最近活跃日分组（已加载前 {sessions.length} 条）
+              </h3>
+              <span className="text-caption tabular-nums text-faint">
+                共 {sessions.length} 条会话
+              </span>
+            </div>
+            <p className="mb-3 text-caption leading-relaxed text-muted">
+              以下按会话累计消耗归入其最近活跃日，便于定位高消耗会话；精准每日扣费以上方汇总为准。
+            </p>
+
+            {dailyGroups.length === 0 ? (
+              <div className="oc-surface-recessed rounded-xl py-8 text-center text-meta text-faint">
+                暂无会话维度用量{data.cutoff_started_at ? "" : "（功能上线后开始记录）"}。
+              </div>
+            ) : (
+              <div className="flex flex-col gap-5">
+                {dailyGroups.map((group) => (
+                  <section key={group.dateKey} data-testid={`daily-group-${group.dateKey}`}>
+                    <div className="flex items-center justify-between border-b border-border pb-2 text-caption">
+                      <span className="font-medium text-muted">{group.label}</span>
+                      <span className="font-mono tabular-nums text-faint">
+                        会话合计 -{formatCredits(group.totalCredits)} 积分
+                      </span>
+                    </div>
+                    <ul className="divide-y divide-border/50">
+                      {group.rows.map((row) => {
+                        const tok = sumBig(row.input_tokens, row.output_tokens);
+                        const title = sessionTitles.get(row.session_id);
+                        return (
+                          <li
+                            key={row.session_id}
+                            className="flex items-center justify-between gap-4 py-3 transition-colors hover:bg-hover/40"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2">
+                                {title ? (
+                                  <span className="truncate text-body font-medium text-fg">
+                                    {title}
+                                  </span>
+                                ) : (
+                                  <span className="truncate font-mono text-meta text-fg">
+                                    {row.session_id}
+                                  </span>
+                                )}
+                                {row.delegate_only && (
+                                  <Badge tone="neutral" size="sm" className="shrink-0">
+                                    组队
+                                  </Badge>
+                                )}
+                              </div>
+                              <div className="mt-0.5 text-caption tabular-nums text-faint">
+                                {groupDigits(row.requests)} 次 · {formatCompactCount(tok)} token ·{" "}
+                                {shortTime(row.last_used_at)}
+                              </div>
+                            </div>
+                            <div className="shrink-0 text-right font-mono text-body font-semibold tabular-nums text-fg">
+                              -{formatCredits(row.billed_credits)}
+                              <span className="ml-1 font-sans text-caption font-normal text-faint">
+                                积分
+                              </span>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </section>
+                ))}
+
+                {hasMore && (
+                  <div className="pt-1 text-center">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={loadMore}
+                      disabled={loadingMore}
+                    >
+                      {loadingMore ? "加载中…" : "加载更多"}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
         </div>
       ) : (
         <>
           {reportLoading ? (
-            <div className="px-5 py-4 md:px-7">
-              <div className="grid grid-cols-2 gap-2">
+            <div className="px-5 py-3 md:px-7">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 {[0, 1, 2, 3].map((i) => (
                   <Skeleton key={i} className="h-[58px] rounded-xl" />
                 ))}
               </div>
-              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 {[0, 1, 2, 3].map((i) => (
-                  <Skeleton key={i} className="h-[220px] rounded-xl" />
+                  <Skeleton key={i} className="h-[196px] rounded-xl" />
                 ))}
               </div>
             </div>
           ) : reportErr ? (
-            <div className="px-5 py-4 md:px-7">
+            <div className="px-5 py-3 md:px-7">
               <Alert tone="danger" className="text-meta">
                 {reportErr}
               </Alert>
@@ -575,11 +732,11 @@ export function UsageTab({
             report &&
             rs && (
               <>
-                <div className="px-5 py-4 md:px-7">
-                  <div className="pb-2 text-caption font-medium uppercase tracking-wide text-faint">
+                <div className="px-5 py-3 md:px-7">
+                  <div className="pb-1.5 text-caption font-medium uppercase tracking-wide text-faint">
                     近 {REPORT_WINDOW_NOUN[window]}
                   </div>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                     <StatTile label="请求数" value={groupDigits(rs.requests)} />
                     <StatTile label="消耗积分" value={formatCredits(rs.credits)} unit="积分" accent />
                     <StatTile label="输入 token" value={formatCompactCount(rs.input_tokens)} />
@@ -588,7 +745,7 @@ export function UsageTab({
                 </div>
 
                 {usageView === "by-model" ? (
-                  <div className="px-5 pb-4 md:px-7">
+                  <div id="settings-usage-by-model" className="scroll-mt-4 px-5 pb-3 md:px-7">
                     {report.models.length === 0 ? (
                       <div className="oc-surface-recessed rounded-xl py-8 text-center text-meta text-faint">
                         该时段暂无模型用量。
@@ -633,10 +790,10 @@ export function UsageTab({
                     )}
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 gap-3 px-5 pb-4 sm:grid-cols-2 md:px-7">
+                  <div className="grid grid-cols-1 gap-2.5 px-5 pb-3 sm:grid-cols-2 md:px-7">
                     <ChartCard
                       title="积分消耗趋势"
-                      height={200}
+                      height={164}
                       ariaLabel={`积分消耗趋势，近 ${REPORT_WINDOW_NOUN[window]}`}
                       dataTable={{
                         columns: ["时间", "消耗积分"],
@@ -657,7 +814,7 @@ export function UsageTab({
                     </ChartCard>
                     <ChartCard
                       title="请求次数"
-                      height={200}
+                      height={164}
                       ariaLabel={`请求次数趋势，近 ${REPORT_WINDOW_NOUN[window]}`}
                       dataTable={{
                         columns: ["时间", "请求次数"],
@@ -679,7 +836,7 @@ export function UsageTab({
                     <ChartCard
                       title="按模型积分构成"
                       hint="消耗最高的 5 个模型，其余合并为「其他」"
-                      height={220}
+                      height={188}
                       ariaLabel={`按模型积分构成，近 ${REPORT_WINDOW_NOUN[window]}`}
                       dataTable={{
                         columns: ["模型", "消耗积分"],
@@ -700,7 +857,7 @@ export function UsageTab({
                     </ChartCard>
                     <ChartCard
                       title="Token 构成"
-                      height={220}
+                      height={188}
                       ariaLabel={`Token 构成，近 ${REPORT_WINDOW_NOUN[window]}`}
                       dataTable={{
                         columns: ["类型", "Token 数"],
@@ -780,7 +937,7 @@ export function UsageTab({
                   <button
                     type="button"
                     onClick={() => setUsageView("daily")}
-                    className="text-caption font-medium text-muted transition-colors hover:text-fg"
+                    className="inline-flex items-center rounded-md px-1.5 text-caption font-medium text-muted transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
                   >
                     按日查看 →
                   </button>
