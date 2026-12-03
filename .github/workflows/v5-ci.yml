@@ -241,7 +241,7 @@ jobs:
            && (needs.changes.result != 'success'
             || (matrix.name == 'gateway' && needs.changes.outputs.gateway != 'false')
             || (matrix.name == 'storage' && needs.changes.outputs.storage != 'false')
-            || (matrix.name == 'web-react' && needs.changes.outputs.web_react != 'false')) }}
+            || (matrix.name == 'web-react' && (needs.changes.outputs.web_react != 'false' || needs.changes.outputs.incidents != 'false'))) }}
         run: command -v rg >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep)
 
       - name: Setup Bun for gateway's real CCB catalog identity
