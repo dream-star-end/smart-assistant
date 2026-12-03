@@ -1256,6 +1256,137 @@ describe('OCV5-890 Wave 1B: PgLogicalModelBindingStore', () => {
       /MOCK_PG_BINDING_READ_ERROR/,
     )
   })
+
+  it('OCV5-1006 SSOT: read-side LEFT JOIN model_catalog honors NOT admin_disabled AND mc.state=active even when stale b.enabled lags', async () => {
+    const executedSqls: string[] = []
+    const catalogStates = new Map<string, string>([
+      ['antigravity-gemini-4-neon-remote', 'active'],
+      ['antigravity-gemini-4-carbon-remote', 'active'],
+      ['antigravity-gemini-4-hydrogen-remote', 'disabled'],
+    ])
+    const rows = [
+      {
+        logical_model_id: 'antigravity-gemini-4-neon',
+        pool_kind: 'remote_pool',
+        driver_id: 'antigravity',
+        canonical_model_id: 'antigravity-gemini-4-neon-remote',
+        priority: 100,
+        capabilities_json: SAMPLE_CAPS,
+        // Simulates background sync lag: b.enabled is stale FALSE while catalog is active and admin_disabled=false
+        enabled: false,
+        binding_enabled: false,
+        admin_disabled: false,
+      },
+      {
+        logical_model_id: 'antigravity-gemini-4-carbon',
+        pool_kind: 'remote_pool',
+        driver_id: 'antigravity',
+        canonical_model_id: 'antigravity-gemini-4-carbon-remote',
+        priority: 100,
+        capabilities_json: SAMPLE_CAPS,
+        // Explicit admin disable MUST win even if catalog is active and b.enabled is stale TRUE
+        enabled: true,
+        binding_enabled: true,
+        admin_disabled: true,
+      },
+      {
+        logical_model_id: 'antigravity-gemini-4-hydrogen',
+        pool_kind: 'remote_pool',
+        driver_id: 'antigravity',
+        canonical_model_id: 'antigravity-gemini-4-hydrogen-remote',
+        priority: 100,
+        capabilities_json: SAMPLE_CAPS,
+        // Catalog is disabled -> MUST block even if b.enabled is stale TRUE
+        enabled: true,
+        binding_enabled: true,
+        admin_disabled: false,
+      },
+      {
+        logical_model_id: 'unmanaged-custom',
+        pool_kind: 'local_pool',
+        driver_id: 'local-cc',
+        canonical_model_id: 'unmanaged-custom',
+        priority: 50,
+        capabilities_json: SAMPLE_CAPS,
+        // Not in model_catalog -> safe fallback to b.enabled
+        enabled: true,
+        binding_enabled: true,
+        admin_disabled: false,
+      },
+    ]
+
+    const ssotPool = {
+      async query<R extends Record<string, unknown> = Record<string, unknown>>(
+        sql: string,
+        params: unknown[] = [],
+      ): Promise<PgQueryResult<R>> {
+        executedSqls.push(sql)
+        const hasLogicalWhere = sql.includes('WHERE logical_model_id = $1')
+        const remoteOnly = sql.includes("pool_kind = 'remote_pool'")
+        const enabledOnly = sql.includes(') = TRUE')
+        const projected = rows
+          .filter((r) => (!hasLogicalWhere ? true : r.logical_model_id === params[0]))
+          .filter((r) => (!remoteOnly ? true : r.pool_kind === 'remote_pool'))
+          .map((r) => {
+            const catalogState = catalogStates.get(r.canonical_model_id) ?? null
+            const effectiveEnabled = r.admin_disabled
+              ? false
+              : catalogState !== null
+                ? catalogState === 'active'
+                : r.enabled
+            return {
+              ...r,
+              enabled: effectiveEnabled,
+              binding_enabled: r.binding_enabled,
+              admin_disabled: r.admin_disabled,
+              catalog_state: catalogState,
+            }
+          })
+          .filter((r) => (!enabledOnly ? true : r.enabled === true))
+        return { rows: projected as unknown as R[], rowCount: projected.length }
+      },
+    }
+
+    const store = new PgLogicalModelBindingStore(ssotPool)
+
+    // 1) Stale b.enabled=false with catalog=active & admin_disabled=false -> ALLOWED!
+    const neonInspected = await store.inspectLogicalModelBindings('antigravity-gemini-4-neon-remote', {
+      forShare: true,
+    })
+    assert.equal(neonInspected.enabledBindings.length, 1)
+    assert.equal(neonInspected.enabledBindings[0]!.canonicalModelId, 'antigravity-gemini-4-neon-remote')
+    assert.equal(neonInspected.bindingDiagnostics[0]!.bindingEnabled, false)
+    assert.equal(neonInspected.bindingDiagnostics[0]!.adminDisabled, false)
+    assert.equal(neonInspected.bindingDiagnostics[0]!.catalogState, 'active')
+    assert.equal(neonInspected.bindingDiagnostics[0]!.effectiveEnabled, true)
+
+    const neonResolved = await store.resolveBindingsForModel('antigravity-gemini-4-neon-remote')
+    assert.equal(neonResolved.bindings.length, 1)
+
+    // 2) Explicit admin_disabled=true -> REJECTED even when catalog=active & b.enabled=true
+    const carbonInspected = await store.inspectLogicalModelBindings('antigravity-gemini-4-carbon-remote')
+    assert.equal(carbonInspected.enabledBindings.length, 0)
+    assert.equal(carbonInspected.bindingDiagnostics[0]!.adminDisabled, true)
+    assert.equal(carbonInspected.bindingDiagnostics[0]!.effectiveEnabled, false)
+
+    // 3) catalog=disabled -> REJECTED even when admin_disabled=false & b.enabled=true
+    const hydrogenInspected = await store.inspectLogicalModelBindings('antigravity-gemini-4-hydrogen-remote')
+    assert.equal(hydrogenInspected.enabledBindings.length, 0)
+    assert.equal(hydrogenInspected.bindingDiagnostics[0]!.catalogState, 'disabled')
+    assert.equal(hydrogenInspected.bindingDiagnostics[0]!.effectiveEnabled, false)
+
+    // 4) listAllEnabledBindings includes stale-but-active neon + unmanaged-custom, excludes admin_disabled & catalog=disabled
+    const allEnabled = await store.listAllEnabledBindings()
+    assert.deepEqual(
+      allEnabled.map((b) => b.canonicalModelId).sort(),
+      ['antigravity-gemini-4-neon-remote', 'unmanaged-custom'],
+    )
+
+    // Verify SQL contract uses LEFT JOIN LATERAL model_catalog and FOR SHARE OF model_logical_pool_bindings
+    assert.ok(executedSqls[0]!.includes('LEFT JOIN LATERAL'))
+    assert.ok(executedSqls[0]!.includes('FROM model_catalog'))
+    assert.ok(executedSqls[0]!.includes('FOR SHARE OF model_logical_pool_bindings'))
+  })
 })
 
 describe('OCV5-890 Wave 1B: PgArtifactBlobMetaStore', () => {

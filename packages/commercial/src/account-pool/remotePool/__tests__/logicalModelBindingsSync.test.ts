@@ -15,6 +15,7 @@ import {
   DEFAULT_REMOTE_POOL_PRIORITY,
   attachCatalogRebuildBindingsSync,
   deriveLogicalModelBindingsFromCatalog,
+  getLogicalModelResolutionDiagnostics,
   resolveSelfhostLogicalModelPoolTarget,
   selectPeekBindingCandidate,
   syncLogicalModelPoolBindingsFromCatalog,
@@ -70,6 +71,7 @@ interface StoredRow {
 
 class InMemoryBindingPool implements PgQueryable {
   readonly rows = new Map<string, StoredRow>()
+  readonly catalogStates = new Map<string, string>()
   failNextRead = false
   queryCount = 0
 
@@ -204,8 +206,23 @@ class InMemoryBindingPool implements PgQueryable {
       const hasLogicalWhere = sql.includes('WHERE logical_model_id = $1')
       const logicalModelId = hasLogicalWhere ? (params[0] as string) : null
       const remoteOnly = sql.includes("pool_kind = 'remote_pool'")
-      const enabledOnly = sql.includes('enabled = TRUE')
-      const matched = [...this.rows.values()]
+      const enabledOnly = sql.includes('enabled = TRUE') || sql.includes(') = TRUE')
+      const joined = [...this.rows.values()].map((r) => {
+        const catalogState = this.catalogStates.get(r.canonical_model_id) ?? null
+        const effectiveEnabled = r.admin_disabled
+          ? false
+          : catalogState !== null
+            ? catalogState === 'active'
+            : r.enabled
+        return {
+          ...r,
+          enabled: effectiveEnabled,
+          binding_enabled: r.enabled,
+          admin_disabled: r.admin_disabled,
+          catalog_state: catalogState,
+        }
+      })
+      const matched = joined
         .filter((r) => (logicalModelId === null ? true : r.logical_model_id === logicalModelId))
         .filter((r) => (!remoteOnly ? true : r.pool_kind === 'remote_pool'))
         .filter((r) => (!enabledOnly ? true : r.enabled === true))
@@ -1553,5 +1570,87 @@ describe('resolveSelfhostLogicalModelPoolTarget', () => {
       catalogSnapshot: makeCatalog(['gpt-6.2-astra-remote']),
     })
     assert.deepEqual(rLegacy, { ok: false, code: 'MODEL_POOL_BINDING_READ_FAILED' })
+  })
+
+  it('OCV5-1006 SSOT: allows catalog=active + admin_disabled=false despite stale b.enabled=false; rejects admin_disabled=true and catalog!=active with structured diagnostics', async () => {
+    const pool = new InMemoryBindingPool()
+    const store = new PgLogicalModelBindingStore(pool)
+
+    // Case 1: catalog=active, admin_disabled=false, stale b.enabled=false (sync lag) -> MUST ALLOW!
+    pool.catalogStates.set('gpt-6.2-astra-remote', 'active')
+    pool.seed({
+      logical_model_id: 'gpt-6.2-astra',
+      pool_kind: 'remote_pool',
+      driver_id: 'codex',
+      canonical_model_id: 'gpt-6.2-astra-remote',
+      priority: 100,
+      capabilities_json: {},
+      enabled: false,
+      admin_disabled: false,
+    })
+    const staleRecoveryRes = await resolveSelfhostLogicalModelPoolTarget({
+      rawModelId: 'gpt-6.2-astra-remote',
+      bindingStore: store,
+      catalogSnapshot: makeCatalog(['gpt-6.2-astra-remote']),
+    })
+    assert.deepEqual(staleRecoveryRes, {
+      ok: true,
+      canonicalModelId: 'gpt-6.2-astra-remote',
+      poolKind: 'remote_pool',
+      driverId: 'codex',
+      logicalModelId: 'gpt-6.2-astra',
+      source: 'legacy_remote_alias',
+    })
+
+    // Case 2: catalog=active, admin_disabled=true (even if b.enabled=true) -> MUST REJECT with admin_disabled diagnostic
+    pool.seed({
+      logical_model_id: 'gpt-6.2-astra',
+      pool_kind: 'remote_pool',
+      driver_id: 'codex',
+      canonical_model_id: 'gpt-6.2-astra-remote',
+      priority: 100,
+      capabilities_json: {},
+      enabled: true,
+      admin_disabled: true,
+    })
+    const adminDisabledRes = await resolveSelfhostLogicalModelPoolTarget({
+      rawModelId: 'gpt-6.2-astra-remote',
+      bindingStore: store,
+      catalogSnapshot: makeCatalog(['gpt-6.2-astra-remote']),
+    })
+    assert.deepEqual(adminDisabledRes, { ok: false, code: 'MODEL_POOL_BINDING_DISABLED' })
+    const adminDiag = getLogicalModelResolutionDiagnostics(adminDisabledRes)
+    assert.ok(adminDiag)
+    assert.equal(adminDiag.catalogState, 'active')
+    assert.equal(adminDiag.bindingEnabled, true)
+    assert.equal(adminDiag.adminDisabled, true)
+    assert.equal(adminDiag.poolKind, 'remote_pool')
+    assert.equal(adminDiag.reason, 'admin_disabled')
+
+    // Case 3: catalog=disabled, admin_disabled=false, stale b.enabled=true -> MUST REJECT with catalog_not_active diagnostic
+    pool.catalogStates.set('gpt-6.2-astra-remote', 'disabled')
+    pool.seed({
+      logical_model_id: 'gpt-6.2-astra',
+      pool_kind: 'remote_pool',
+      driver_id: 'codex',
+      canonical_model_id: 'gpt-6.2-astra-remote',
+      priority: 100,
+      capabilities_json: {},
+      enabled: true,
+      admin_disabled: false,
+    })
+    const catDisabledRes = await resolveSelfhostLogicalModelPoolTarget({
+      rawModelId: 'gpt-6.2-astra-remote',
+      bindingStore: store,
+      catalogSnapshot: makeCatalog([]),
+    })
+    assert.deepEqual(catDisabledRes, { ok: false, code: 'MODEL_POOL_BINDING_DISABLED' })
+    const catDiag = getLogicalModelResolutionDiagnostics(catDisabledRes)
+    assert.ok(catDiag)
+    assert.equal(catDiag.catalogState, 'disabled')
+    assert.equal(catDiag.bindingEnabled, true)
+    assert.equal(catDiag.adminDisabled, false)
+    assert.equal(catDiag.poolKind, 'remote_pool')
+    assert.equal(catDiag.reason, 'catalog_not_active')
   })
 })

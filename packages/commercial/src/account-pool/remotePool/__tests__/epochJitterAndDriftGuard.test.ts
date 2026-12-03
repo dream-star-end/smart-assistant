@@ -9,6 +9,7 @@ import {
 } from '../driftScheduler.js'
 import type { ExecuteLiveRemoteDriverProbeResult } from '../liveProbe.js'
 import { loadRemoteDriverRegistry } from '../registry.js'
+import { isPureRemoteAutoRecoveryTransition, publishRemoteModelOffers } from '../../remoteBrainPool.js'
 import { syncProfileOffersCatalogState } from '../verificationCatalog.js'
 
 const PROFILE_ID = '2eba9f14-b00c-4335-b846-20bcc682c6dc'
@@ -209,6 +210,7 @@ interface MockEpochDb {
   readonly profile: Record<string, any>
   readonly verificationRuns: Array<Record<string, any>>
   readonly catalogUpdateSqls: string[]
+  readonly notifications: string[]
   epoch: number
   txCount: number
 }
@@ -279,6 +281,7 @@ function createMockEpochDb(options: {
 
   const verificationRuns: Array<Record<string, any>> = []
   const catalogUpdateSqls: string[] = []
+  const notifications: string[] = []
   const db: MockEpochDb = {
     pool: null as unknown as Pool,
     catalog,
@@ -286,13 +289,14 @@ function createMockEpochDb(options: {
     profile,
     verificationRuns,
     catalogUpdateSqls,
+    notifications,
     epoch: 522,
     txCount: 0,
   }
 
   // Models PG `fn_model_catalog_after()` + `fn_model_security_epoch_bump()` exact semantics:
   // - epoch bumps only when `NEW.state IS DISTINCT FROM OLD.state`
-  // - `set_config('openclaude.epoch_bumped', '1', true)` deduplicates bumps within ONE transaction,
+  // - `set_config('openclaude.epoch_bumped', '1', true)` deduplicates/suppresses bumps within ONE transaction,
   //   while separate auto-commit queries bump once per statement.
   const executeQuery = async (
     rawSql: string,
@@ -311,6 +315,17 @@ function createMockEpochDb(options: {
       txState.inTx = false
       txState.epochBumpedInTx = false
       return { rows: [], rowCount: 0 } as unknown as QueryResult<any>
+    }
+    if (sql.includes("set_config('openclaude.epoch_bumped', '1', true)")) {
+      if (txState.inTx) {
+        txState.epochBumpedInTx = true
+      }
+      return { rows: [{ set_config: '1' }], rowCount: 1 } as unknown as QueryResult<any>
+    }
+    if (sql.includes('pg_notify(')) {
+      if (sql.includes("'model_catalog_changed'")) notifications.push('model_catalog_changed')
+      if (sql.includes("'pricing_changed'")) notifications.push('pricing_changed')
+      return { rows: [], rowCount: 1 } as unknown as QueryResult<any>
     }
 
     // Reap expired verification runs
@@ -583,14 +598,18 @@ test('syncProfileOffersCatalogState batches all 5 model transitions into ONE tra
   assert.equal(db.catalogUpdateSqls.length, 5)
   assert.equal(db.epoch, 523)
 
-  // Profile becomes ready again => all 5 disabled -> active in ONE transaction => +1 epoch bump (523 -> 524),
-  // auto-disabled bindings recover to enabled=true, while admin_disabled binding stays enabled=false!
+  // Profile becomes ready again => all 5 auto-disabled -> active in ONE transaction:
+  // OCV5-961: pure remote auto-recovery MUST NOT bump global `model_security_epoch` (stays 523),
+  // emits `model_catalog_changed` + `pricing_changed`, recovers auto-disabled bindings to enabled=true,
+  // and preserves explicit admin_disabled binding as enabled=false!
   db.profile.execution_ready = true
   const activeRes = await syncProfileOffersCatalogState(db.pool, PROFILE_ID)
   assert.equal(activeRes.length, 5)
   assert.ok(activeRes.every((r) => r.catalogState === 'active'))
   assert.equal(db.catalogUpdateSqls.length, 10)
-  assert.equal(db.epoch, 524)
+  assert.equal(db.epoch, 523)
+  assert.ok(db.notifications.includes('model_catalog_changed'))
+  assert.ok(db.notifications.includes('pricing_changed'))
   assert.equal(db.bindings.get('antigravity-gemini-4-neon-remote')?.enabled, true)
   assert.equal(db.bindings.get('antigravity-gemini-4-carbon-remote')?.enabled, true)
   assert.equal(db.bindings.get('antigravity-gemini-4-hydrogen-remote')?.enabled, true)
@@ -752,4 +771,215 @@ test('driftScheduler still triggers fail-closed drift and single-tx catalog disa
     assert.equal(row.state, 'disabled')
     assert.equal(row.pool_auto_disabled, true)
   }
+})
+
+test('OCV5-961: isPureRemoteAutoRecoveryTransition strictly distinguishes pure auto-recovery from tightening or drift', () => {
+  assert.equal(
+    isPureRemoteAutoRecoveryTransition({
+      prevState: 'disabled',
+      nextState: 'active',
+      poolAutoDisabled: true,
+    }),
+    true,
+  )
+  // Global admin disable recovery is NOT an auto-recovery
+  assert.equal(
+    isPureRemoteAutoRecoveryTransition({
+      prevState: 'disabled',
+      nextState: 'active',
+      poolAutoDisabled: false,
+    }),
+    false,
+  )
+  // Disable/tightening is NEVER a pure recovery
+  assert.equal(
+    isPureRemoteAutoRecoveryTransition({
+      prevState: 'active',
+      nextState: 'disabled',
+      poolAutoDisabled: false,
+    }),
+    false,
+  )
+  // Staged first-time activation or execution drift must still bump epoch
+  assert.equal(
+    isPureRemoteAutoRecoveryTransition({
+      prevState: 'staged',
+      nextState: 'active',
+      poolAutoDisabled: false,
+    }),
+    false,
+  )
+  assert.equal(
+    isPureRemoteAutoRecoveryTransition({
+      prevState: 'disabled',
+      nextState: 'active',
+      poolAutoDisabled: true,
+      executionDrift: true,
+    }),
+    false,
+  )
+})
+
+test('OCV5-961: publishRemoteModelOffers suppresses global epoch bump on pure remote auto-recovery but bumps on tightening', async () => {
+  let epoch = 600
+  const notifications: string[] = []
+  let catalogState: 'active' | 'disabled' = 'disabled'
+  let poolAutoDisabled = true
+  let activeOffers = 0
+  let catalogSyncGuc = false
+  let epochBumpedInTx = false
+
+  const baseCapabilityProfile = {
+    supports_vision: false,
+    reasoning: { supported: ['low', 'medium', 'high'], codex_model_default: null },
+    ccb: { capability_zero: true, supports_thinking: false, context_owner: 'box-native-v1' },
+  }
+
+  const mockPool = {
+    connect: async () => {
+      epochBumpedInTx = false
+      catalogSyncGuc = false
+      return {
+        query: async (rawSql: string, params: unknown[] = []) => {
+          const sql = rawSql.replace(/\s+/g, ' ').trim()
+          if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') {
+            epochBumpedInTx = false
+            return { rows: [], rowCount: 0 }
+          }
+          if (sql.includes("set_config('openclaude.catalog_sync', '1', true)")) {
+            catalogSyncGuc = true
+            return { rows: [], rowCount: 1 }
+          }
+          if (sql.includes("set_config('openclaude.catalog_sync', '0', true)")) {
+            catalogSyncGuc = false
+            return { rows: [], rowCount: 1 }
+          }
+          if (sql.includes("set_config('openclaude.epoch_bumped', '1', true)")) {
+            epochBumpedInTx = true
+            return { rows: [], rowCount: 1 }
+          }
+          if (sql.includes('pg_notify(')) {
+            if (sql.includes("'model_catalog_changed'")) notifications.push('model_catalog_changed')
+            if (sql.includes("'pricing_changed'")) notifications.push('pricing_changed')
+            return { rows: [], rowCount: 1 }
+          }
+          if (sql.includes('FROM remote_agent_profiles p')) {
+            return {
+              rows: [
+                {
+                  id: PROFILE_ID,
+                  node_id: NODE_ID,
+                  node_label: 'node-1',
+                  node_status: 'active',
+                  engine: 'cc',
+                  runner_mode: 'interactive',
+                  profile_name: 'default',
+                  probe_snapshot: null,
+                },
+              ],
+              rowCount: 1,
+            }
+          }
+          if (sql.startsWith('SELECT COUNT(*)::text AS cnt FROM remote_model_offers')) {
+            return { rows: [{ cnt: String(activeOffers) }], rowCount: 1 }
+          }
+          if (sql.startsWith('SELECT p.*, o.upstream_model_id FROM remote_model_offers')) {
+            return { rows: [], rowCount: 0 }
+          }
+          if (sql.startsWith('SELECT entry_id, state, engine, provider_id')) {
+            return {
+              rows: [
+                {
+                  entry_id: 901,
+                  state: catalogState,
+                  engine: 'ccb',
+                  provider_id: 'remote_pool',
+                  upstream_model_id: 'claude-opus-5',
+                  capability_profile: baseCapabilityProfile,
+                  pool_auto_disabled: poolAutoDisabled,
+                  updated_by: null,
+                },
+              ],
+              rowCount: 1,
+            }
+          }
+          if (sql.startsWith('INSERT INTO remote_model_offers')) {
+            activeOffers = params[4] === true ? 1 : 0
+            return {
+              rows: [
+                {
+                  id: 'offer-1',
+                  profile_id: PROFILE_ID,
+                  created_at: new Date().toISOString(),
+                  updated_at: new Date().toISOString(),
+                },
+              ],
+              rowCount: 1,
+            }
+          }
+          if (sql.startsWith('SELECT input_per_mtok')) {
+            return { rows: [], rowCount: 0 }
+          }
+          if (sql.startsWith('SELECT context_window, capability_profile FROM model_catalog')) {
+            return {
+              rows: [{ context_window: 200000, capability_profile: baseCapabilityProfile }],
+              rowCount: 1,
+            }
+          }
+          if (sql.startsWith('INSERT INTO model_pricing')) {
+            if (!catalogSyncGuc && !epochBumpedInTx) {
+              epoch += 1
+              epochBumpedInTx = true
+            }
+            return { rows: [], rowCount: 1 }
+          }
+          if (sql.startsWith('UPDATE model_catalog')) {
+            const nextState = String(params[1]) as 'active' | 'disabled'
+            const nextAutoDisabled = Boolean(params[2])
+            if (catalogState !== nextState && !epochBumpedInTx) {
+              epoch += 1
+              epochBumpedInTx = true
+            }
+            catalogState = nextState
+            poolAutoDisabled = nextAutoDisabled
+            return { rows: [], rowCount: 1 }
+          }
+          if (sql.startsWith('UPDATE model_logical_pool_bindings')) {
+            return { rows: [], rowCount: 1 }
+          }
+          throw new Error(`Unexpected SQL in publishRemoteModelOffers mock: ${sql}`)
+        },
+        release: () => {},
+      }
+    },
+  } as unknown as Pool
+
+  // 1) Pure remote auto-recovery (disabled + pool_auto_disabled=true -> active): ZERO epoch bump!
+  const recovered = await publishRemoteModelOffers(
+    {
+      profile_id: PROFILE_ID,
+      allowActivateExecution: true,
+      offers: [{ upstream_model_id: 'claude-opus-5', base_display_name: 'Claude Opus 5', enabled: true }],
+    },
+    mockPool,
+  )
+  assert.equal(recovered[0]?.catalog_state, 'active')
+  assert.equal(catalogState, 'active')
+  assert.equal(poolAutoDisabled, false)
+  assert.equal(epoch, 600)
+  assert.ok(notifications.includes('model_catalog_changed'))
+
+  // 2) Tightening disable (active -> disabled): MUST bump epoch immediately (600 -> 601)!
+  const disabled = await publishRemoteModelOffers(
+    {
+      profile_id: PROFILE_ID,
+      allowActivateExecution: true,
+      offers: [{ upstream_model_id: 'claude-opus-5', base_display_name: 'Claude Opus 5', enabled: false }],
+    },
+    mockPool,
+  )
+  assert.equal(disabled[0]?.catalog_state, 'disabled')
+  assert.equal(catalogState, 'disabled')
+  assert.equal(poolAutoDisabled, true)
+  assert.equal(epoch, 601)
 })
