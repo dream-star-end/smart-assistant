@@ -1,10 +1,12 @@
 import { isClientMessageId, type OutboundAck } from '@openclaude/protocol'
 import { bindActiveDispatchTurnKey, TURN_KEY_RE } from '../billing/openTurnAttribution.js'
 import { rejectedDispatchFailureCode } from '../dispatch/attachmentTotalFailure.js'
+import { markContainerCrashFenced } from '../dispatch/containerStopFence.js'
 import type { Pool } from 'pg'
 import { casAdmittedToAccepted, casToTerminal, getDispatchByLogicalKey } from '../dispatch/turnDispatchStore.js'
 import { markRecoveryContainerReceipt, type ClaimedRecoveryJob } from '../dispatch/turnRecoveryStore.js'
 import { recoveryRunningFrame } from './recoveryPresentation.js'
+import { clearRemoteNativeErrorFrameDebounce } from './userErrorFrames.js'
 
 const ACTIVE_RECEIPT_STATES = new Set([
   'queued',
@@ -92,6 +94,14 @@ export function handleTurnDispatchReceipt<R extends ReceiptRecord, E extends { r
     context.agentContainerId > 0
       ? context.agentContainerId
       : undefined
+  if (
+    verifiedContainerId !== undefined &&
+    context.runtimeKind !== 'desktop' &&
+    receipt.state === 'terminal' &&
+    receipt.outcome === 'crashed'
+  ) {
+    markContainerCrashFenced(verifiedContainerId, 'receipt_crashed')
+  }
   const bindReceiptTurnKey = (
     targetPool: Pool,
     target: { dispatchId: string; attemptNo: number; sessionId: string; clientMessageId: string },
@@ -221,6 +231,7 @@ export function handleTurnDispatchReceipt<R extends ReceiptRecord, E extends { r
   }
   // Claim the enrichment fence synchronously, before the PG await or a close.
   if (!context.acceptEnrichmentReceipt(rec)) return true
+  clearRemoteNativeErrorFrameDebounce(rec.sessionId)
   context.noteDispatchStreamFrame(rec.sessionId, rec.clientMessageId, false)
   const acceptedFrame = (): OutboundAck => ({
     type: 'outbound.ack', peer: { id: rec.sessionId, kind: 'dm' },

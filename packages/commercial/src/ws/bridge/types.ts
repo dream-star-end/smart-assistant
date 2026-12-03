@@ -95,6 +95,8 @@ export type InboundTurnIdentity = {
   peerId: string | null;
   clientMessageId: string | null;
   sessionKey?: string;
+  isAutomaticRecovery?: boolean;
+  recoveryRootClientMessageId?: string | null;
 };
 
 export type AgentModelResolverHandle = {

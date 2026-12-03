@@ -362,7 +362,13 @@ async function sealBindAndForwardCcbTurn(args: {
         inboundFrame: enrichedParsed,
         log: turnLogCapture,
         onReject: onSealReject,
-        turn: ccbTurnIdentity,
+        turn: lane.recoveryJob
+          ? {
+              ...ccbTurnIdentity,
+              isAutomaticRecovery: true,
+              recoveryRootClientMessageId: lane.recoveryJob.rootClientMessageId,
+            }
+          : ccbTurnIdentity,
         ...(ccbTurnIdentity.peerId ? { sessionId: ccbTurnIdentity.peerId } : {}),
         historicalMessages: Array.isArray(enrichedParsed._masterHistoricalMessages)
           ? (enrichedParsed._masterHistoricalMessages as readonly unknown[])

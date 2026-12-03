@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  isContainerCrashFenced,
   isContainerStopFenced,
   markContainerStopTainted,
 } from "../../dispatch/containerStopFence.js";
@@ -473,7 +474,9 @@ function handleNonAdmittedDispatchResult(args: {
 }): void {
   const { ctx, admit, frameObj, peerId, clientMessageId, turnLog } = args;
   if (admit.kind === "retiring_container") {
-    markContainerStopTainted(admit.containerId);
+    if (!isContainerCrashFenced(admit.containerId)) {
+      markContainerStopTainted(admit.containerId);
+    }
     args.onReject?.("SERVER_RESTART");
     closeWsSafely(ctx.userWs, CLOSE_BRIDGE.SERVER_RESTART, "runtime_recycle");
     ctx.cleanup("container_close", true);

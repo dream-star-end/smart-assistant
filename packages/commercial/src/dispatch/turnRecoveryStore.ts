@@ -1,9 +1,18 @@
 import type { Pool, PoolClient } from 'pg'
 
-import { AUTOMATIC_TURN_RETRY_MAX } from '@openclaude/protocol'
+import { AUTOMATIC_TURN_RETRY_MAX, normalizeTurnErrorCode } from '@openclaude/protocol'
 
+import {
+  isContainerStopFenced,
+  listAllFencedContainerIds,
+  listCrashFencedContainerIds,
+  markContainerCrashFenced,
+} from './containerStopFence.js'
 import { durableRetryDelayMs } from './turnControlStore.js'
 import type { Queryable } from './turnDispatchStore.js'
+
+/** Fast retry cap when waiting for a crash-fenced container replacement to come online. */
+export const CRASH_FENCE_RECOVERY_WAIT_MAX_MS = 5_000
 
 /** Due recovery wakes only an active carrier of a live, same-owner session.
  * Keep the tombstone/tenant JOIN in this recovery-store read, not in WS transport.
@@ -14,11 +23,14 @@ import type { Queryable } from './turnDispatchStore.js'
 export async function listDueRecoveryCarrierContainers(
   q: Queryable, userId: bigint, channel: string,
 ): Promise<Array<{ container_id: number }>> {
+  const fencedIds = listAllFencedContainerIds().map(String)
   const result = await q.query<{ container_id: number }>(
     `WITH eligible_carriers AS (
        SELECT id,user_id,runtime_kind FROM agent_containers
         WHERE user_id=$1 AND state='active' AND runtime_channel=$2
           AND runtime_kind IN ('docker','desktop')
+          AND (runtime_kind <> 'docker' OR update_required = false)
+          AND NOT (runtime_kind = 'docker' AND id = ANY($3::bigint[]))
      ) SELECT DISTINCT ac.id::int AS container_id
                FROM turn_recovery_jobs r
                JOIN client_sessions s ON s.id=r.session_id AND s.user_id='c:' || r.user_id::text AND s.deleted_at IS NULL
@@ -42,9 +54,68 @@ export async function listDueRecoveryCarrierContainers(
                 AND (r.status='queued' OR r.lease_until<NOW())
                 AND r.dispatch_id IS NULL
               LIMIT 5`,
-    [userId.toString(), channel],
+    [userId.toString(), channel, fencedIds],
   )
-  return result.rows ?? []
+  return (result.rows ?? []).filter((row) => !isContainerStopFenced(row.container_id))
+}
+
+/**
+ * OCV5-995: Immediately fence a docker container that suffered `RUNNER_CRASHED`
+ * so subsequent admissions, recovery jobs, and carrier probes never re-bind to
+ * the dead `agent_container_id`. Desktop virtual containers are never fenced.
+ */
+export async function fenceCrashedDockerContainerForTurn(
+  q: Queryable,
+  input: { uid: bigint; sessionId: string; clientMessageId: string; errorCode: string },
+): Promise<number | null> {
+  if (normalizeTurnErrorCode(input.errorCode) !== 'runner_crashed') return null
+  const row = (
+    await q.query<{ agent_container_id: string | number | null; runtime_kind: string | null }>(
+      `SELECT d.agent_container_id, d.runtime_kind
+         FROM turn_dispatches d
+        WHERE d.user_id = $1 AND d.session_id = $2 AND d.client_message_id = $3
+          AND d.agent_container_id IS NOT NULL
+        ORDER BY d.admitted_at DESC, d.attempt_no DESC, d.dispatch_id DESC
+        LIMIT 1`,
+      [input.uid.toString(), input.sessionId, input.clientMessageId],
+    )
+  ).rows[0]
+  if (!row || row.runtime_kind === 'desktop') return null
+  const containerId = Number(row.agent_container_id)
+  if (!Number.isInteger(containerId) || containerId <= 0) return null
+  markContainerCrashFenced(containerId, 'runner_crashed')
+  return containerId
+}
+
+/**
+ * OCV5-995: Returns true when the user has a due recovery job blocked because
+ * their active docker container is currently crash-fenced, allowing the
+ * recovery scheduler to trigger fast replacement provisioning.
+ */
+export async function hasCrashFencedDueRecoveryCarrier(
+  q: Queryable,
+  userId: bigint,
+  channel: string,
+): Promise<boolean> {
+  const crashedIds = listCrashFencedContainerIds()
+  if (crashedIds.length === 0) return false
+  const result = await q.query<{ ok: number }>(
+    `SELECT 1 AS ok
+       FROM turn_recovery_jobs r
+       JOIN client_sessions s
+         ON s.id=r.session_id AND s.user_id='c:' || r.user_id::text AND s.deleted_at IS NULL
+      WHERE r.user_id=$1 AND r.status IN ('queued','leased') AND r.next_attempt_at<=NOW()
+        AND (r.status='queued' OR r.lease_until<NOW())
+        AND r.dispatch_id IS NULL
+        AND EXISTS (
+          SELECT 1 FROM agent_containers ac
+           WHERE ac.user_id=$1 AND ac.state='active' AND ac.runtime_channel=$2
+             AND ac.runtime_kind='docker' AND ac.id = ANY($3::bigint[])
+        )
+      LIMIT 1`,
+    [userId.toString(), channel, crashedIds.map(String)],
+  )
+  return (result.rowCount ?? 0) > 0
 }
 
 export interface AutomaticRecoveryJobInput {
@@ -376,8 +447,12 @@ export async function releaseRecoveryForTransportWait(
   pool: Pool,
   job: Pick<ClaimedRecoveryJob, 'jobId' | 'leaseOwner' | 'leaseEpoch' | 'transportWaitAttempt'>,
   retryAfterMs = 0,
+  maxDelayMs?: number,
 ): Promise<boolean> {
   const waitAttempt = job.transportWaitAttempt + 1
+  const rawDelay = durableRetryDelayMs(waitAttempt, retryAfterMs)
+  const delayMs =
+    maxDelayMs !== undefined ? Math.min(rawDelay, Math.max(500, Math.trunc(maxDelayMs))) : rawDelay
   const result = await pool.query(
     `UPDATE turn_recovery_jobs
         SET status='queued',lease_owner=NULL,lease_until=NULL,
@@ -385,7 +460,7 @@ export async function releaseRecoveryForTransportWait(
             next_attempt_at=NOW()+($4::bigint * INTERVAL '1 millisecond'),updated_at=NOW()
       WHERE job_id=$1 AND status='leased' AND lease_owner=$2 AND lease_epoch=$3
         AND dispatch_id IS NULL`,
-    [job.jobId, job.leaseOwner, job.leaseEpoch, durableRetryDelayMs(waitAttempt, retryAfterMs)],
+    [job.jobId, job.leaseOwner, job.leaseEpoch, delayMs],
   )
   return result.rowCount === 1
 }
@@ -428,10 +503,15 @@ export async function releaseRecoveryPreReceipt(
     dispatchOwner: string
     dispatchLeaseEpoch: number
     retryAfterMs?: number
+    maxDelayMs?: number
   },
 ): Promise<boolean> {
   const waitAttempt = input.job.transportWaitAttempt + 1
-  const delayMs = durableRetryDelayMs(waitAttempt, input.retryAfterMs ?? 0)
+  const rawDelay = durableRetryDelayMs(waitAttempt, input.retryAfterMs ?? 0)
+  const delayMs =
+    input.maxDelayMs !== undefined
+      ? Math.min(rawDelay, Math.max(500, Math.trunc(input.maxDelayMs)))
+      : rawDelay
   const result = await pool.query(
     `WITH released AS (
        UPDATE turn_dispatches
@@ -576,10 +656,15 @@ export async function settleRecoveryJobForTape(
                 THEN 'automatic_retry_exhausted'
               ELSE pause_reason
             END,
+            lease_owner=NULL,
+            lease_until=NULL,
             updated_at=NOW()
       WHERE user_id=$1 AND session_id=$2
-        AND request_json->>'clientMessageId'=$3
-        AND status IN ('leased','sent','forwarded')
+        AND (
+          request_json->>'clientMessageId'=$3
+          OR ($4='completed' AND source_client_message_id<>$3)
+        )
+        AND status IN ('queued','leased','sent','forwarded')
       RETURNING root_client_message_id, error_code, semantic_recovery_attempt, status, pause_reason`,
     [input.userId.toString(), input.sessionId, input.clientMessageId, input.outcome, AUTOMATIC_TURN_RETRY_MAX],
   )

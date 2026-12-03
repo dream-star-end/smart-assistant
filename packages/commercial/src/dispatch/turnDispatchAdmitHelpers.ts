@@ -6,7 +6,9 @@
  */
 import type { Pool, PoolClient } from 'pg'
 import {
+  clearContainerCrashFence,
   clearContainerStopTaint,
+  isContainerCrashFenced,
   isContainerStopFenced,
   markContainerStopTainted,
 } from './containerStopFence.js'
@@ -221,11 +223,14 @@ export async function lockActiveContainerForDispatch(
   if (rec.runtime_kind === 'docker') {
     if (rec.state !== 'active') {
       clearContainerStopTaint(agentContainerId)
+      clearContainerCrashFence(agentContainerId)
       return { kind: 'ready', id: null, vanishedDocker: true }
     }
     const updReq: unknown = rec.update_required
     if (updReq === true || updReq === 't' || isContainerStopFenced(agentContainerId)) {
-      markContainerStopTainted(agentContainerId)
+      if (updReq === true || updReq === 't' || !isContainerCrashFenced(agentContainerId)) {
+        markContainerStopTainted(agentContainerId)
+      }
       return { kind: 'retiring', containerId: agentContainerId }
     }
   }

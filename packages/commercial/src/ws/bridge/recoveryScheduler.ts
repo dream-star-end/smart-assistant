@@ -1,5 +1,6 @@
 import {
   claimDueRecoveryJobs,
+  hasCrashFencedDueRecoveryCarrier,
   listDueRecoveryCarrierContainers,
   releaseRecoveryForTransportWait,
   type ClaimedRecoveryJob,
@@ -8,6 +9,13 @@ import { availableExecutors } from "../bridgeExecutorRegistration.js";
 import { boundedMapSet, pruneTimestampMap } from "../outboundFrameDecode.js";
 import { RECOVERY_LEASE_MS } from "./constants.js";
 import type { BridgeSharedState } from "./types.js";
+
+const CRASH_REPROVISION_COOLDOWN_MS = 5_000;
+const crashReprovisionLastAttemptAt = new Map<string, number>();
+
+export function _resetCrashReprovisionCooldownForTest(): void {
+  crashReprovisionLastAttemptAt.clear();
+}
 
 const DUE_RECOVERY_USERS_SQL = `SELECT user_id
            FROM (
@@ -32,6 +40,50 @@ const DUE_RECOVERY_USERS_SQL = `SELECT user_id
               LIMIT 20
            ) due_users`;
 
+async function triggerReplacementProvisionForCrashFencedUser(
+  shared: BridgeSharedState,
+  uid: bigint,
+  key: string,
+  channel: string,
+  epoch: number,
+): Promise<void> {
+  if (!shared.deps.pgPool || !shared.deps.resolveContainerEndpoint || !shared.recovery || !shared.links) {
+    return;
+  }
+  const blocked = await hasCrashFencedDueRecoveryCarrier(shared.deps.pgPool, uid, channel);
+  if (!blocked || !shared.isBackgroundCurrent(epoch)) return;
+  const nowMs = Date.now();
+  const lastAt = crashReprovisionLastAttemptAt.get(key) ?? 0;
+  if (nowMs - lastAt < CRASH_REPROVISION_COOLDOWN_MS) return;
+  boundedMapSet(crashReprovisionLastAttemptAt, key, nowMs, 2048);
+  if (crashReprovisionLastAttemptAt.size > 512) {
+    pruneTimestampMap(crashReprovisionLastAttemptAt, nowMs, 5 * 60_000, 2048);
+  }
+  void shared.deps
+    .resolveContainerEndpoint(uid)
+    .then((endpoint) => {
+      if (!shared.isBackgroundCurrent(epoch) || !endpoint.containerId) return;
+      if (shared.links!.retainKeepAliveConsumer(uid, endpoint.containerId)) {
+        void shared.drainDurableRecoveryForUser(uid);
+        return;
+      }
+      return shared.recovery!.wake({ uid: key, containerId: endpoint.containerId }).then(() => {
+        const live = availableExecutors(shared.uidToRecoveryExecutors.get(key));
+        if (shared.isBackgroundCurrent(epoch) && live.length > 0) {
+          void shared.drainDurableRecoveryForUser(uid);
+        }
+      });
+    })
+    .catch((err) => {
+      if (shared.isBackgroundCurrent(epoch)) {
+        shared.log?.warn("user-chat-bridge: crash-fenced replacement container provision failed", {
+          uid: key,
+          error: err,
+        });
+      }
+    });
+}
+
 async function wakeRecoveryCarriersForUser(
   shared: BridgeSharedState,
   uid: bigint,
@@ -43,6 +95,10 @@ async function wakeRecoveryCarriersForUser(
     const channel = shared.deps.containerLinkRecovery?.channel ?? "v5";
     const carriers = await listDueRecoveryCarrierContainers(shared.deps.pgPool, uid, channel);
     if (!shared.isBackgroundCurrent(epoch)) return;
+    if (carriers.length === 0) {
+      await triggerReplacementProvisionForCrashFencedUser(shared, uid, key, channel, epoch);
+      return;
+    }
     for (const row of carriers) {
       if (!shared.isBackgroundCurrent(epoch)) return;
       if (shared.links.retainKeepAliveConsumer(uid, row.container_id)) continue;
