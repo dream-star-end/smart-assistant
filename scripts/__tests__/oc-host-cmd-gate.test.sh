@@ -1222,7 +1222,7 @@ FAKE_CG_12="${T12}/cgroup"
 SLICE_12="oc-host-cmd.slice"
 SC_LOG_12="${T12}/systemctl.log"
 
-# Mock systemd-run that parses --unit=<scope>, creates fake cgroup.procs, and runs child
+# Mock systemd-run that parses --unit=<scope>, creates fake hierarchical dashed-slice cgroup.procs, and runs child
 MOCK_SR_12="${T12}/mock-systemd-run"
 cat > "$MOCK_SR_12" <<EOF
 #!/usr/bin/env bash
@@ -1234,7 +1234,7 @@ while [[ \$# -gt 0 ]]; do
     *) shift ;;
   esac
 done
-cg_dir="${FAKE_CG_12}/${SLICE_12}/\${unit}.scope"
+cg_dir="${FAKE_CG_12}/oc.slice/oc-host.slice/${SLICE_12}/\${unit}.scope"
 mkdir -p "\$cg_dir"
 : > "\${cg_dir}/cgroup.procs"
 export OC_TEST_CG_PROCS="\${cg_dir}/cgroup.procs"
@@ -1249,7 +1249,7 @@ cat > "$MOCK_SC_12" <<EOF
 printf '%s\n' "\$*" >> "${SC_LOG_12}"
 if [[ "\${1:-}" == "is-active" ]]; then
   unit="\${3:-}"
-  cg_procs="${FAKE_CG_12}/${SLICE_12}/\${unit}/cgroup.procs"
+  cg_procs="${FAKE_CG_12}/oc.slice/oc-host.slice/${SLICE_12}/\${unit}/cgroup.procs"
   if [[ -r "\$cg_procs" ]]; then
     while IFS= read -r p; do
       if [[ "\$p" =~ ^[0-9]+\$ ]] && kill -0 "\$p" 2>/dev/null; then
@@ -1271,7 +1271,7 @@ if [[ "\${1:-}" == "kill" ]]; then
     esac
   done
   [[ "\$unit" == *.scope ]] || unit="\${unit}.scope"
-  cg_procs="${FAKE_CG_12}/${SLICE_12}/\${unit}/cgroup.procs"
+  cg_procs="${FAKE_CG_12}/oc.slice/oc-host.slice/${SLICE_12}/\${unit}/cgroup.procs"
   if [[ -r "\$cg_procs" ]]; then
     alive_list=""
     while IFS= read -r p; do

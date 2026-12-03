@@ -1256,6 +1256,37 @@ elif [[ -d /run/systemd/system ]]; then
   _SYSTEMCTL_BIN="$(command -v systemctl 2>/dev/null || true)"
 fi
 
+# Resolve cgroup.procs for a systemd scope unit, handling BOTH flat paths and
+# systemd hierarchical dashed slices (e.g. oc-host-cmd.slice ->
+# /sys/fs/cgroup/oc.slice/oc-host.slice/oc-host-cmd.slice/<scope>.scope/cgroup.procs).
+_scope_cgroup_procs_path() {
+  local scope="$1"
+  [[ -n "$scope" ]] || return 1
+  local flat="${CGROUP_ROOT}/${HOST_SLICE}/${scope}.scope/cgroup.procs"
+  if [[ -r "$flat" ]]; then
+    printf '%s\n' "$flat"
+    return 0
+  fi
+  if [[ "$HOST_SLICE" == *-* && "$HOST_SLICE" == *.slice ]]; then
+    local base="${HOST_SLICE%.slice}"
+    local hier="" acc="" seg=""
+    local _old_ifs="$IFS"
+    IFS='-'
+    for seg in $base; do
+      [[ -n "$seg" ]] || continue
+      acc="${acc:+${acc}-}${seg}"
+      hier="${hier}/${acc}.slice"
+    done
+    IFS="$_old_ifs"
+    local nested="${CGROUP_ROOT}${hier}/${scope}.scope/cgroup.procs"
+    if [[ -r "$nested" ]]; then
+      printf '%s\n' "$nested"
+      return 0
+    fi
+  fi
+  return 1
+}
+
 # Check whether the task recorded in a slot .meta file is STILL alive
 # (protects quota across gate SIGKILL and OC_HOST_DETACH=1).
 _slot_task_is_alive() {
@@ -1274,8 +1305,8 @@ _slot_task_is_alive() {
 
   # 1. Check systemd scope unit (cgroup.procs non-empty OR systemctl is-active)
   if [[ -n "$m_scope" ]]; then
-    local cg_procs="${CGROUP_ROOT}/${HOST_SLICE}/${m_scope}.scope/cgroup.procs"
-    if [[ -r "$cg_procs" ]]; then
+    local cg_procs=""
+    if cg_procs="$(_scope_cgroup_procs_path "$m_scope")"; then
       local first_pid=""
       IFS= read -r first_pid < "$cg_procs" || true
       if [[ "$first_pid" =~ ^[0-9]+$ ]]; then
@@ -1346,8 +1377,8 @@ _write_slot_meta() {
 
 _scope_has_live_procs() {
   (( _USED_SYSTEMD_SCOPE )) && [[ -n "$_SCOPE_UNIT" ]] || return 1
-  local cg_procs="${CGROUP_ROOT}/${HOST_SLICE}/${_SCOPE_UNIT}.scope/cgroup.procs"
-  if [[ -r "$cg_procs" ]]; then
+  local cg_procs=""
+  if cg_procs="$(_scope_cgroup_procs_path "$_SCOPE_UNIT")"; then
     local first_pid=""
     IFS= read -r first_pid < "$cg_procs" || true
     if [[ "$first_pid" =~ ^[0-9]+$ ]]; then
