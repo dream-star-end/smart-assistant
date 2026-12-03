@@ -238,11 +238,13 @@ function projectHostPathDir(launchHome: string, hostBin: string | null | undefin
   const linkPath = join(privateDir(dir), 'host')
   rmSync(linkPath, { force: true })
   symlinkSync(hostBin, linkPath)
-  const pathGuard = `case ":\${PATH:-}:" in *":${dir}:"*) ;; *) export PATH='${dir}':"\${PATH:-/usr/local/bin:/usr/bin:/bin}" ;; esac\n`
-  // Cover login shells (.profile), non-login bash -c via BASH_ENV (.profile),
-  // and socket/SSH-stdin non-login bash -c where Debian/Ubuntu bash sources ~/.bashrc instead of BASH_ENV (OCV5-974).
-  writePrivate(join(launchHome, '.profile'), pathGuard)
-  writePrivate(join(launchHome, '.bashrc'), pathGuard)
+  // Keep exact .profile line for OCV5-530 contract (antigravityAdapter.test.ts) while also
+  // writing .bashrc for socket/SSH-stdin non-login bash -c where Debian/Ubuntu bash ignores BASH_ENV (OCV5-974).
+  writePrivate(join(launchHome, '.profile'), `export PATH='${dir}':"$PATH"\n`)
+  writePrivate(
+    join(launchHome, '.bashrc'),
+    `case ":\${PATH:-}:" in *":${dir}:"*) ;; *) export PATH='${dir}':"\${PATH:-/usr/local/bin:/usr/bin:/bin}" ;; esac\n`,
+  )
   return dir
 }
 
