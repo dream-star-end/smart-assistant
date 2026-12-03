@@ -30,6 +30,7 @@ export type SitesErrorCode =
   | 'FORBIDDEN' | 'INVITE_INVALID' | 'USER_NOT_FOUND' | 'QUOTA_EXCEEDED' | 'INVALID_BUNDLE'
   | 'PASSWORD_REQUIRED' | 'INVALID_INPUT' | 'EDGE_UNAVAILABLE' | 'STALE_REVISION'
   | 'SLUG_BUSY' | 'DOMAIN_TAKEN' | 'API_TIMEOUT' | 'SITE_DB_NOT_FOUND'
+  | 'SITE_DISABLED' | 'THUMBNAIL_BROWSER_UNAVAILABLE' | 'THUMBNAIL_CAPTURE_FAILED' | 'THUMBNAIL_TIMEOUT'
   | 'RATE_LIMITED' | 'VISITOR_AI_UPSTREAM_UNAVAILABLE' | 'INTERNAL'
 
 export class SitesError extends Error {
@@ -776,9 +777,42 @@ export interface UserSiteDto {
   sizeBytes: number
   contentSha256: string
   edgeRevision: number
+  hasThumbnail?: boolean
+  thumbnailUpdatedAt?: string | null
   createdAt: string
   updatedAt: string
   lastPublishedAt: string
+}
+
+export interface SiteThumbnailMetaDto {
+  revision: number
+  capturedAt: string
+  sha256: string
+  contentType: 'image/webp'
+  sizeBytes: number
+}
+
+export type SiteThumbnailLookupResult =
+  | {
+      status: 'ready'
+      buffer: Buffer
+      contentType: 'image/webp'
+      etag: string
+      meta: SiteThumbnailMetaDto
+    }
+  | {
+      status: 'pending'
+      revision: number
+    }
+  | {
+      status: 'unavailable'
+    }
+
+export interface SiteThumbnailRefreshDto {
+  ok: true
+  capturedAt: string
+  revision: number
+  sha256: string
 }
 
 export interface SiteCollaboratorDto {

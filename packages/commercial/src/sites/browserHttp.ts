@@ -94,6 +94,18 @@ function decodePathSegment(raw: string): string {
   }
 }
 
+function matchesIfNoneMatch(header: string | undefined, etag: string): boolean {
+  if (!header) return false
+  const normalizedTarget = etag.replace(/^W\//i, '').trim()
+  for (const part of header.split(',')) {
+    const token = part.trim()
+    if (!token) continue
+    if (token === '*') return true
+    if (token.replace(/^W\//i, '').trim() === normalizedTarget) return true
+  }
+  return false
+}
+
 async function readJsonObject(req: IncomingMessage): Promise<Record<string, unknown>> {
   const body = await readJsonBody(req)
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -178,6 +190,55 @@ export async function dispatchSitesBrowserRoute(
       const preview = await deps.sites.createPreviewSession(userId, slug, parentOrigin)
       sendJson(res, 200, { preview })
       return
+    }
+
+    const thumbnailRefreshMatch = /^\/api\/sites\/([^/]+)\/thumbnail\/refresh$/.exec(pathname)
+    if (thumbnailRefreshMatch) {
+      if (method !== 'POST') {
+        throw new HttpError(405, 'METHOD_NOT_ALLOWED', `method ${method} not allowed`, {
+          extraHeaders: { Allow: 'POST' },
+        })
+      }
+      const slug = decodePathSegment(thumbnailRefreshMatch[1]!)
+      const refreshed = await deps.sites.refreshSiteThumbnail(userId, slug)
+      sendJson(res, 200, refreshed)
+      return
+    }
+
+    const thumbnailMatch = /^\/api\/sites\/([^/]+)\/thumbnail$/.exec(pathname)
+    if (thumbnailMatch) {
+      if (method !== 'GET') {
+        throw new HttpError(405, 'METHOD_NOT_ALLOWED', `method ${method} not allowed`, {
+          extraHeaders: { Allow: 'GET' },
+        })
+      }
+      const slug = decodePathSegment(thumbnailMatch[1]!)
+      const result = await deps.sites.getSiteThumbnail(userId, slug)
+      if (result.status === 'ready') {
+        const ifNoneMatch =
+          typeof req.headers['if-none-match'] === 'string' ? req.headers['if-none-match'] : undefined
+        res.setHeader('ETag', result.etag)
+        res.setHeader('Cache-Control', 'private, max-age=300')
+        res.setHeader('X-Content-Type-Options', 'nosniff')
+        res.setHeader('X-Thumbnail-Status', 'ready')
+        if (matchesIfNoneMatch(ifNoneMatch, result.etag)) {
+          res.statusCode = 304
+          res.end()
+          return
+        }
+        res.statusCode = 200
+        res.setHeader('Content-Type', result.contentType)
+        res.setHeader('Content-Length', String(result.buffer.length))
+        res.end(result.buffer)
+        return
+      }
+      if (result.status === 'pending') {
+        res.setHeader('Cache-Control', 'no-store')
+        res.setHeader('X-Thumbnail-Status', 'pending')
+        sendJson(res, 202, { status: 'pending', revision: result.revision })
+        return
+      }
+      throw new HttpError(404, 'THUMBNAIL_NOT_FOUND', '站点暂无可用封面')
     }
 
     const sharingMatch = /^\/api\/sites\/([^/]+)\/sharing$/.exec(pathname)

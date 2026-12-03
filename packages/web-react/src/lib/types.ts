@@ -2453,6 +2453,8 @@ export type UserSiteItem = {
   sizeBytes: number;
   contentSha256: string;
   edgeRevision: number;
+  hasThumbnail?: boolean;
+  thumbnailUpdatedAt?: string | null;
   createdAt: string;
   updatedAt: string;
   lastPublishedAt: string;

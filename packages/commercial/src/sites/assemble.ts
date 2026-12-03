@@ -5,6 +5,7 @@ import { createPgSitesRepo } from './repo.js'
 import { SitesService } from './service.js'
 import { createPgSitesOverhaulRepo } from './siteOverhaulRepo.js'
 import type { SiteVisitorAiPort } from './siteOverhaulTypes.js'
+import { SiteThumbnailService } from './siteThumbnailService.js'
 
 export interface CreateSitesOptions {
   visitorAiPort?: SiteVisitorAiPort
@@ -56,6 +57,7 @@ export function createSitesFromConfig(
     repo: enabled ? createPgSitesRepo(pool) : undefined,
     overhaulRepo: enabled ? createPgSitesOverhaulRepo(pool) : undefined,
     visitorAiPort: opts.visitorAiPort,
+    thumbnailService: enabled ? new SiteThumbnailService({ baseDomain: cfg.OC_SITES_BASE_DOMAIN }) : undefined,
     edge:
       enabled && cfg.OC_SITES_EDGE_PUSH_URL && cfg.OC_SITES_EDGE_SECRET
         ? createHttpSitesEdgeClient({

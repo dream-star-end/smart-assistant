@@ -6,13 +6,14 @@ import {
   Monitor,
   PauseCircle,
   Pencil,
+  RefreshCw,
   Users,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
 import { type SiteEnvVarItem, type SiteItem, sitesApi } from "../../lib/sitesApi";
 import type { AuthSession, UserSiteItem } from "../../lib/types";
-import { Alert, Button, Skeleton, type TabItem, Tabs, WorkspacePageShell } from "../ui";
+import { Alert, Button, Skeleton, type TabItem, Tabs, WorkspacePageShell, useToast } from "../ui";
 import { SiteAnalyticsTab } from "./SiteAnalyticsTab";
 import { SiteCronTab } from "./SiteCronTab";
 import { SiteDatabaseTab } from "./SiteDatabaseTab";
@@ -149,12 +150,20 @@ export function SiteDetailView({
   onExpandSidebar,
   sessionUnreadCount,
 }: SiteDetailViewProps) {
+  const toast = useToast();
   const [tab, setTab] = useState<SiteDetailTab>("settings");
   const [site, setSite] = useState<SiteItem | null>(initialSite);
   const [envVars, setEnvVars] = useState<SiteEnvVarItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [liveEditOpen, setLiveEditOpen] = useState(false);
+  const [thumbVersion, setThumbVersion] = useState(0);
+  const [refreshingThumb, setRefreshingThumb] = useState(false);
+
+  useEffect(() => {
+    setThumbVersion(0);
+    setRefreshingThumb(false);
+  }, [slug]);
 
   useEffect(() => {
     setLiveEditOpen(false);
@@ -194,6 +203,27 @@ export function SiteDetailView({
   const mutationsDisabled = !detailReady || loading;
   const accessRole = site?.accessRole ?? "owner";
   const canEdit = accessRole === "owner" || accessRole === "editor";
+
+  async function handleRefreshThumbnail() {
+    if (!site || refreshingThumb || mutationsDisabled || !canEdit || site.visibility === "disabled") {
+      return;
+    }
+    setRefreshingThumb(true);
+    try {
+      const res = await sitesApi.refreshSiteThumbnail(auth, site.slug);
+      setThumbVersion((v) => v + 1);
+      setSite((cur) =>
+        cur && cur.slug === site.slug
+          ? { ...cur, hasThumbnail: true, thumbnailUpdatedAt: res.capturedAt }
+          : cur,
+      );
+      toast("网站封面已刷新", "success");
+    } catch (e) {
+      toast(apiErrorMessage(e, "刷新网站封面失败"), "error");
+    } finally {
+      setRefreshingThumb(false);
+    }
+  }
 
   const visibilityStatus =
     site?.visibility === "public"
@@ -297,8 +327,29 @@ export function SiteDetailView({
       ) : site ? (
         <>
           <div className="oc-surface-card flex flex-col gap-4 rounded-2xl p-5 sm:flex-row sm:items-center sm:gap-5">
-            <div className="w-32 shrink-0 sm:w-40">
-              <SitePreviewThumb site={site} baseDomain={baseDomain} />
+            <div className="flex w-32 shrink-0 flex-col gap-1.5 sm:w-40">
+              <SitePreviewThumb
+                site={site}
+                baseDomain={baseDomain}
+                auth={auth}
+                thumbnailVersion={thumbVersion}
+              />
+              {canEdit && site.visibility !== "disabled" && (
+                <button
+                  type="button"
+                  data-testid="refresh-site-thumbnail-btn"
+                  disabled={mutationsDisabled || refreshingThumb}
+                  onClick={() => void handleRefreshThumbnail()}
+                  className="inline-flex h-7 items-center justify-center gap-1 rounded-lg border border-border/80 bg-surface px-2 text-micro font-medium text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+                >
+                  <RefreshCw
+                    size={11}
+                    aria-hidden="true"
+                    className={refreshingThumb ? "animate-spin" : undefined}
+                  />
+                  {refreshingThumb ? "刷新封面中…" : "刷新封面"}
+                </button>
+              )}
             </div>
             <div className="min-w-0 flex-1 space-y-2">
               <div className="flex flex-wrap items-center gap-2">

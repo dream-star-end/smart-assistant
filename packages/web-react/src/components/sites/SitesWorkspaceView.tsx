@@ -1006,6 +1006,7 @@ export function SitesWorkspaceView({
                       <SitePreviewThumb
                         site={site}
                         baseDomain={baseDomain}
+                        auth={auth}
                         copied={copiedSiteId === site.id}
                         onVisit={() => handleVisitSite(site)}
                         onCopyUrl={() => void handleCopySiteUrl(site)}
@@ -1061,7 +1062,7 @@ export function SitesWorkspaceView({
                           className="flex min-w-0 flex-1 items-center gap-3.5 rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
                           <div className="w-20 shrink-0 sm:w-24">
-                            <SitePreviewThumb site={site} baseDomain={baseDomain} compact />
+                            <SitePreviewThumb site={site} baseDomain={baseDomain} auth={auth} compact />
                           </div>
                           <div className="min-w-0 space-y-1">
                             <div className="flex flex-wrap items-center gap-2">

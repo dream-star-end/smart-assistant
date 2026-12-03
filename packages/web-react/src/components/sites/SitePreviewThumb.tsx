@@ -9,9 +9,14 @@ import {
   PauseCircle,
   Settings2,
 } from "lucide-react";
-import type { UserSiteItem } from "../../lib/types";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { sitesApi } from "../../lib/sitesApi";
+import type { AuthSession, UserSiteItem } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { StatusPill } from "../ui";
+
+const THUMBNAIL_PENDING_RETRY_DELAY_MS = 3000;
+const THUMBNAIL_PENDING_MAX_RETRIES = 2;
 
 /**
  * 网站列表/画廊/详情轻量静态预览缩略图（零 iframe 开销）：
@@ -56,6 +61,8 @@ export function resolveSitePreviewKind(site: Pick<UserSiteItem, "hasServerApi" |
 export function SitePreviewThumb({
   site,
   baseDomain,
+  auth,
+  thumbnailVersion,
   className,
   compact = false,
   copied = false,
@@ -65,6 +72,8 @@ export function SitePreviewThumb({
 }: {
   site: UserSiteItem;
   baseDomain: string;
+  auth?: AuthSession;
+  thumbnailVersion?: number | string;
   className?: string;
   compact?: boolean;
   copied?: boolean;
@@ -82,6 +91,118 @@ export function SitePreviewThumb({
   const isPassword = site.visibility === "password";
   const hasQuickActions = !compact && Boolean(onVisit || onCopyUrl || onManage);
 
+  const hasIO = typeof IntersectionObserver !== "undefined";
+  const [inView, setInView] = useState<boolean>(() => !hasIO);
+  const [thumbUrl, setThumbUrl] = useState<string | null>(null);
+  const [imgError, setImgError] = useState(false);
+
+  const observerRef = useRef<IntersectionObserver | null>(null);
+  const ownedUrlRef = useRef<string | null>(null);
+  const lastSlugRef = useRef<string>(site.slug);
+
+  const revokeOwnedUrl = useCallback(() => {
+    if (ownedUrlRef.current) {
+      URL.revokeObjectURL(ownedUrlRef.current);
+      ownedUrlRef.current = null;
+    }
+  }, []);
+
+  const containerRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (observerRef.current) {
+        observerRef.current.disconnect();
+        observerRef.current = null;
+      }
+      if (!node || !auth || !hasIO) return;
+      const io = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            setInView(true);
+            io.disconnect();
+            observerRef.current = null;
+          }
+        },
+        { rootMargin: "240px" },
+      );
+      io.observe(node);
+      observerRef.current = io;
+    },
+    [auth, hasIO],
+  );
+
+  useEffect(() => {
+    return () => {
+      observerRef.current?.disconnect();
+      observerRef.current = null;
+      revokeOwnedUrl();
+    };
+  }, [revokeOwnedUrl]);
+
+  const revKey =
+    thumbnailVersion !== undefined && thumbnailVersion !== ""
+      ? `${site.edgeRevision}-${thumbnailVersion}`
+      : String(site.edgeRevision);
+
+  useEffect(() => {
+    if (lastSlugRef.current !== site.slug) {
+      lastSlugRef.current = site.slug;
+      revokeOwnedUrl();
+      setThumbUrl(null);
+      setImgError(false);
+    }
+    if (!auth || !inView) return;
+
+    let alive = true;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let controller: AbortController | null = null;
+
+    const load = async (attempt: number) => {
+      controller = new AbortController();
+      try {
+        const result = await sitesApi.fetchSiteThumbnail(
+          auth,
+          site.slug,
+          revKey,
+          controller.signal,
+        );
+        if (!alive) return;
+        if (result.status === "ready") {
+          const nextUrl = URL.createObjectURL(result.blob);
+          revokeOwnedUrl();
+          ownedUrlRef.current = nextUrl;
+          setImgError(false);
+          setThumbUrl(nextUrl);
+          return;
+        }
+        if (result.status === "pending") {
+          if (attempt < THUMBNAIL_PENDING_MAX_RETRIES) {
+            retryTimer = setTimeout(() => {
+              retryTimer = null;
+              if (alive) {
+                void load(attempt + 1);
+              }
+            }, THUMBNAIL_PENDING_RETRY_DELAY_MS);
+          }
+          return;
+        }
+        revokeOwnedUrl();
+        setThumbUrl(null);
+      } catch {
+        // 加载失败、取消或鉴权异常时静默保留线框骨架，避免卡片白屏闪烁
+      }
+    };
+
+    void load(0);
+
+    return () => {
+      alive = false;
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+      }
+      controller?.abort();
+    };
+  }, [auth, inView, site.slug, revKey, revokeOwnedUrl]);
+
   const statusTone =
     site.visibility === "public"
       ? "done"
@@ -89,10 +210,14 @@ export function SitePreviewThumb({
         ? "attention"
         : "idle";
 
+  const showRealImage = Boolean(thumbUrl && !imgError);
+
   return (
     <div
+      ref={containerRef}
       data-testid="site-preview-thumb"
       data-site-kind={kind}
+      data-has-cover={showRealImage ? "true" : "false"}
       className={cn(
         "relative flex aspect-[16/10] w-full flex-col overflow-hidden rounded-xl border border-border/80 bg-surface shadow-2xs",
         className,
@@ -233,9 +358,24 @@ export function SitePreviewThumb({
           )}
         </div>
 
+        {/* 真实首页封面（覆盖在线框骨架之上；加载中/缺失/失败无缝回落线框） */}
+        {showRealImage && thumbUrl && (
+          <img
+            data-testid="site-preview-image"
+            src={thumbUrl}
+            alt={`${site.title} 首页封面`}
+            decoding="async"
+            onError={() => setImgError(true)}
+            className={cn(
+              "pointer-events-none absolute inset-0 z-[1] h-full w-full select-none object-cover object-top",
+              (isPassword || isDisabled) && "opacity-45",
+            )}
+          />
+        )}
+
         {/* 右下角类型角标（非紧凑态且公开态展示） */}
         {!compact && site.visibility === "public" && (
-          <span className="pointer-events-none absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-full border border-border/80 bg-surface/92 px-2 py-0.5 text-micro font-medium text-muted shadow-2xs backdrop-blur-xs">
+          <span className="pointer-events-none absolute bottom-2 right-2 z-10 inline-flex items-center gap-1 rounded-full border border-border/80 bg-surface/92 px-2 py-0.5 text-micro font-medium text-muted shadow-2xs backdrop-blur-xs">
             {kind === "fullstack" ? (
               <>
                 <Database size={10} className="text-accent" aria-hidden="true" />
@@ -257,7 +397,7 @@ export function SitePreviewThumb({
 
         {/* 口令保护 / 已下线居中遮罩 */}
         {!compact && (isPassword || isDisabled) && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-bg/35 backdrop-blur-[1px]">
+          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-bg/35 backdrop-blur-[1px]">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface/95 px-2.5 py-1 text-caption font-medium text-muted shadow-soft">
               {isPassword ? (
                 <>
@@ -278,7 +418,7 @@ export function SitePreviewThumb({
         {hasQuickActions && (
           <div
             data-testid="site-thumb-actions"
-            className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1.5 bg-gradient-to-t from-surface/95 via-surface/88 to-transparent px-2 pb-2 pt-5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
+            className="absolute inset-x-0 bottom-0 z-20 flex items-center justify-center gap-1.5 bg-gradient-to-t from-surface/95 via-surface/88 to-transparent px-2 pb-2 pt-5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
           >
             {onVisit && !isDisabled && (
               <button
