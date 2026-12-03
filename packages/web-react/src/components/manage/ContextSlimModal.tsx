@@ -115,9 +115,17 @@ export type ContextSlimModalProps = {
   auth: AuthSession;
   agentId: string;
   report: ContextHealthReport | null;
+  /** `memory` 时仅展示记忆相关整理项，彻底剥离技能清理。 */
+  scope?: "memory" | "all";
   onSlimmed: () => void;
   onOpenArchive?: () => void;
 };
+
+const SKILL_CANDIDATE_KINDS = new Set<ContextSlimCandidateKind>([
+  "cold_skill",
+  "oversized_skill",
+  "skill_history",
+]);
 
 /**
  * 手动整理向导（React.lazy 独立分块，零首屏开销；退居低调次入口）。
@@ -130,12 +138,17 @@ export function ContextSlimModal({
   auth,
   agentId,
   report,
+  scope = "all",
   onSlimmed,
   onOpenArchive,
 }: ContextSlimModalProps) {
   const toast = useToast();
   const [confirmPermanent, confirmPermanentEl] = useConfirm();
-  const candidates = useMemo(() => report?.slimCandidates ?? [], [report]);
+  const memoryOnly = scope === "memory";
+  const candidates = useMemo(() => {
+    const raw = report?.slimCandidates ?? [];
+    return memoryOnly ? raw.filter((c) => !SKILL_CANDIDATE_KINDS.has(c.kind)) : raw;
+  }, [report, memoryOnly]);
   const actionable = useMemo(() => candidates.filter((c) => c.actionable), [candidates]);
 
   const reversibleCandidates = useMemo(
@@ -438,7 +451,9 @@ export function ContextSlimModal({
             ，随时可恢复原样；
             {permanentCandidates.length > 0
               ? "「永久清理」项不进已收纳记录且不可撤销，默认不勾选。"
-              : "绝不会误删你的记忆与技能。"}
+              : memoryOnly
+                ? "绝不会误删你的长期记忆。"
+                : "绝不会误删你的记忆与技能。"}
           </span>
         </div>
 
@@ -452,7 +467,7 @@ export function ContextSlimModal({
           <div className="oc-surface-card rounded-2xl">
             <EmptyState
               icon={CheckCircle2}
-              title="记忆与技能非常干净"
+              title={memoryOnly ? "长期记忆非常干净" : "记忆与技能非常干净"}
               hint="后台自动整理运行良好，目前没有需要手动处理的项目。"
             />
           </div>

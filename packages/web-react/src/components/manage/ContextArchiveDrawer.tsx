@@ -48,12 +48,14 @@ export type ContextArchiveDrawerProps = {
   auth: AuthSession;
   agentId: string;
   initialTab?: "memory" | "skills";
+  /** `memory` 仅展示并拉取已收纳记忆（不加载/展示技能）；`skills` 仅技能；默认 `all` 兼容旧调用方。 */
+  scope?: "memory" | "skills" | "all";
   onRestored: () => void;
 };
 
 /**
  * 「已收纳记录 · 随时可恢复」（React.lazy 独立分块，零首屏开销）。
- * 展示后台自动合并原件、到期收纳记忆与久未使用技能，支持单条「恢复原样」与整批「撤销本次自动整理」。
+ * 展示后台自动合并原件、到期收纳记忆（及在全量/技能视图下的久未使用技能），支持单条「恢复原样」与整批「撤销本次自动整理」。
  */
 export function ContextArchiveDrawer({
   open,
@@ -61,10 +63,12 @@ export function ContextArchiveDrawer({
   auth,
   agentId,
   initialTab = "memory",
+  scope = "all",
   onRestored,
 }: ContextArchiveDrawerProps) {
   const toast = useToast();
-  const [tab, setTab] = useState<"memory" | "skills">(initialTab);
+  const effectiveInitialTab = scope === "skills" ? "skills" : scope === "memory" ? "memory" : initialTab;
+  const [tab, setTab] = useState<"memory" | "skills">(effectiveInitialTab);
   const [memories, setMemories] = useState<ArchivedMemoryEntry[]>([]);
   const [skills, setSkills] = useState<ArchivedSkillEntry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -73,8 +77,8 @@ export function ContextArchiveDrawer({
   const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
-    if (open) setTab(initialTab);
-  }, [open, initialTab]);
+    if (open) setTab(effectiveInitialTab);
+  }, [open, effectiveInitialTab]);
 
   useEffect(() => {
     void reloadKey;
@@ -82,10 +86,15 @@ export function ContextArchiveDrawer({
     let alive = true;
     setLoading(true);
     setErr(null);
-    Promise.all([
-      api.listArchivedMemories(auth, agentId).then((r) => r.items ?? []),
-      api.listArchivedSkills(auth).then((r) => r.items ?? []),
-    ])
+    const loadMemories =
+      scope === "skills"
+        ? Promise.resolve<ArchivedMemoryEntry[]>([])
+        : api.listArchivedMemories(auth, agentId).then((r) => r.items ?? []);
+    const loadSkills =
+      scope === "memory"
+        ? Promise.resolve<ArchivedSkillEntry[]>([])
+        : api.listArchivedSkills(auth).then((r) => r.items ?? []);
+    Promise.all([loadMemories, loadSkills])
       .then(([m, s]) => {
         if (!alive) return;
         setMemories(m);
@@ -100,7 +109,7 @@ export function ContextArchiveDrawer({
     return () => {
       alive = false;
     };
-  }, [open, auth, agentId, reloadKey]);
+  }, [open, auth, agentId, reloadKey, scope]);
 
   const memoryBatches = useMemo(() => {
     const map = new Map<string, ArchivedMemoryEntry[]>();
@@ -189,17 +198,19 @@ export function ContextArchiveDrawer({
     >
       <div className="space-y-4" data-testid="context-archive-drawer">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Tabs
-            aria-label="已收纳分类"
-            idBase="context-archive-tab"
-            value={tab}
-            onValueChange={(v) => setTab(v === "skills" ? "skills" : "memory")}
-            className="oc-surface-recessed"
-            items={[
-              { value: "memory", label: `长期记忆（${memories.length}）` },
-              { value: "skills", label: `技能（${skills.length}）` },
-            ]}
-          />
+          {scope === "all" && (
+            <Tabs
+              aria-label="已收纳分类"
+              idBase="context-archive-tab"
+              value={tab}
+              onValueChange={(v) => setTab(v === "skills" ? "skills" : "memory")}
+              className="oc-surface-recessed"
+              items={[
+                { value: "memory", label: `长期记忆（${memories.length}）` },
+                { value: "skills", label: `技能（${skills.length}）` },
+              ]}
+            />
+          )}
           <p className="text-caption text-faint">已收纳的内容不会打扰日常对话，需要时随时可以恢复原样。</p>
         </div>
 

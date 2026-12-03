@@ -279,18 +279,68 @@ export const memorySkillsLazyImpl = {
     return out.deleted ?? out.ok ?? true;
   },
 
+  /**
+   * 批量永久删除核心记忆文件（POST /api/agents/:id/memory/files/batch-delete）。
+   * 滚动升级或旧网关/代理未开放 batch-delete 时（403/404/405）自动回落逐条 DELETE。
+   */
+  batchDeleteMemoryFiles: async (
+    a: AuthSession,
+    agentId: string,
+    files: string[],
+  ): Promise<{ deleted: string[]; failed: Array<{ file: string; error: string }> }> => {
+    const res = await callWithRefresh(a, (t) =>
+      fetchWithExecutionGuard(
+        `/api/agents/${encodeURIComponent(agentId)}/memory/files/batch-delete`,
+        {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify({ files }),
+        },
+      ),
+    );
+    if (res.status === 403 || res.status === 404 || res.status === 405) {
+      assertAuthResponseCurrent(res);
+      const deleted: string[] = [];
+      const failed: Array<{ file: string; error: string }> = [];
+      for (const file of files) {
+        try {
+          await memorySkillsLazyImpl.deleteMemoryFile(a, agentId, file);
+          deleted.push(file);
+        } catch (err) {
+          failed.push({
+            file,
+            error: err instanceof Error ? err.message : "delete failed",
+          });
+        }
+      }
+      return { deleted, failed };
+    }
+    const out = await jsonOrThrow<{
+      ok?: boolean;
+      deleted?: string[];
+      failed?: Array<{ file: string; error: string }>;
+    }>(res);
+    return {
+      deleted: Array.isArray(out.deleted) ? out.deleted : [],
+      failed: Array.isArray(out.failed) ? out.failed : [],
+    };
+  },
+
   // ── OCV5-840: 上下文健康体检、确定性清理与可逆归档箱 ────────────────────────
 
-  /** 常驻上下文健康体检报告（GET /api/agents/:id/context-health）。 */
-  getContextHealth: (a: AuthSession, agentId: string) =>
-    jsonOrThrow<ContextHealthReport>(
+  /** 常驻上下文健康体检报告（GET /api/agents/:id/context-health[?scope=memory]）。 */
+  getContextHealth: (a: AuthSession, agentId: string, opts?: { scope?: "memory" | "all" }) => {
+    const qs = opts?.scope === "memory" ? "?scope=memory" : "";
+    return jsonOrThrow<ContextHealthReport>(
       callWithRefresh(a, (t) =>
-        fetchWithExecutionGuard(`/api/agents/${encodeURIComponent(agentId)}/context-health`, {
+        fetchWithExecutionGuard(`/api/agents/${encodeURIComponent(agentId)}/context-health${qs}`, {
           credentials: "include",
           headers: bearerHeaders(t),
         }),
       ),
-    ),
+    );
+  },
 
   /**
    * 立即执行一次确定性上下文体检/安全归档清理（POST /api/agents/:id/context-hygiene/run）。

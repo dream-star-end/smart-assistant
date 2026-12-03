@@ -16,6 +16,7 @@ import {
   type AgentDef,
   MemoryDir,
   MEMORY_FILE_RE,
+  parseMemoryFrontmatter,
   readUserProfile,
   writeUserProfile,
   buildAgentSkillStore,
@@ -316,6 +317,88 @@ export async function handlePersona(
   this.sendError(res, 405, 'method not allowed')
 }
 
+function quoteYamlScalar(v: string): string {
+  if (v === '') return '""'
+  if (/^\s|\s$/.test(v) || /^[-?:,[\]{}#&*!|>'"%@`]/.test(v) || /:\s|\s#/.test(v)) {
+    return `"${v.replace(/([\\"])/g, '\\$1')}"`
+  }
+  return v
+}
+
+/**
+ * Derive a concise summary (≤ maxChars) from the first meaningful line/sentence of a memory body.
+ * Used as automatic fallback when a caller omits or sends an empty `description`.
+ */
+export function deriveMemoryDescription(body: string, maxChars = 120): string {
+  const lines = body.replace(/\r\n/g, '\n').split('\n')
+  let first = ''
+  for (const rawLine of lines) {
+    const cleaned = rawLine
+      .trim()
+      .replace(/^#{1,6}\s+/, '')
+      .replace(/^[-*+]\s+/, '')
+      .replace(/^\d+\.\s+/, '')
+      .replace(/^>\s*/, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (cleaned) {
+      first = cleaned
+      break
+    }
+  }
+  if (!first) return ''
+  // Prefer the first sentence when it ends cleanly within budget.
+  const sentMatch = first.match(/^(.+?[。！？!?]|.+?\.(?=\s|$))/)
+  const candidate = sentMatch && sentMatch[1].length >= 6 ? sentMatch[1].trim() : first
+  if (candidate.length <= maxChars) return candidate
+  return `${candidate.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`
+}
+
+/**
+ * Ensure frontmatter `description` is populated when missing or empty.
+ * Leaves non-frontmatter files untouched so legacy plain-markdown files keep their format.
+ */
+export function ensureMemoryContentDescription(
+  rawContent: string,
+  explicitDescription?: string,
+): string {
+  const normalized = rawContent.replace(/\r\n/g, '\n')
+  const lines = normalized.split('\n')
+  if (lines[0]?.trim() !== '---') return rawContent
+  let closeIdx = -1
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i].trim() === '---') {
+      closeIdx = i
+      break
+    }
+  }
+  if (closeIdx < 0) return rawContent
+
+  const { fm, body } = parseMemoryFrontmatter(normalized)
+  const existingDesc = (fm.description ?? '').trim()
+  if (existingDesc) return rawContent
+
+  const fallback =
+    (typeof explicitDescription === 'string' && explicitDescription.trim()
+      ? explicitDescription.trim().slice(0, 120)
+      : deriveMemoryDescription(body, 120)) || ''
+  if (!fallback) return rawContent
+
+  const descLine = `description: ${quoteYamlScalar(fallback)}`
+  let replaced = false
+  const fmLines = lines.slice(1, closeIdx).map((line) => {
+    if (/^description\s*:/i.test(line)) {
+      replaced = true
+      return descLine
+    }
+    return line
+  })
+  if (!replaced) {
+    fmLines.push(descLine)
+  }
+  return ['---', ...fmLines, '---', ...lines.slice(closeIdx + 1)].join('\n')
+}
+
 // memdir 范式下的记忆读写面(单一权威在 storage 的 MemoryDir / userProfile):
 //   - target='user'  : GET/PUT 共享用户画像 user.md(单文本编辑,语义与结构不变)。
 //   - target='memory': GET 返回 MEMORY.md 索引 + 逐文件元信息(供 UI 渲染文件列表);
@@ -393,9 +476,10 @@ export async function handleMemory(
     // reconcileIndex 锁内双向对账后返回索引文本;list 逐文件解析 frontmatter。
     const [text, rawFiles] = await Promise.all([md.reconcileIndex(), md.list()])
     const today = memoryCalendarDate()
-    // Fail-open 30d core_read hit counts from memory_usage_events.
+    // Fail-open 30d core_read hit counts & latest write source metadata from memory_usage_events.
     let hmacKey: string | null = null
     const hitByHash = new Map<string, number>()
+    const provenanceByHash = new Map<string, { source?: string; sourceSessionId?: string }>()
     try {
       const db = await getSessionsDb()
       const keyRow = db.prepare("SELECT value FROM memory_usage_kv WHERE key='hmac_key'").get() as
@@ -416,25 +500,73 @@ export async function handleMemory(
         for (const r of rows) {
           if (typeof r.h === 'string') hitByHash.set(r.h, Number(r.cnt ?? 0))
         }
+        const writeRows = db
+          .prepare(
+            `SELECT top_match_hash AS h, operation, session_key AS sessionKey, metadata_json AS metadataJson
+               FROM memory_usage_events
+              WHERE agent_id = ? AND operation IN ('core_write', 'core_update', 'auto_add')
+                AND outcome = 'success' AND top_match_hash IS NOT NULL
+              ORDER BY timestamp DESC`,
+          )
+          .all(agentId) as Array<{
+          h?: string
+          operation?: string
+          sessionKey?: string | null
+          metadataJson?: string | null
+        }>
+        for (const r of writeRows) {
+          if (typeof r.h !== 'string' || provenanceByHash.has(r.h)) continue
+          let metaSource: string | undefined
+          try {
+            const parsed = JSON.parse(r.metadataJson ?? '{}') as { source?: unknown }
+            if (typeof parsed.source === 'string' && parsed.source.trim()) {
+              metaSource = parsed.source.trim()
+            }
+          } catch {
+            // ignore malformed metadata
+          }
+          const derivedSource =
+            r.operation === 'auto_add'
+              ? 'auto_dream'
+              : metaSource === 'ui'
+                ? 'manual'
+                : metaSource || (r.sessionKey ? 'chat' : undefined)
+          provenanceByHash.set(r.h, {
+            ...(derivedSource ? { source: derivedSource } : {}),
+            ...(r.sessionKey ? { sourceSessionId: r.sessionKey } : {}),
+          })
+        }
       }
     } catch {
       // fail-open
     }
     const files = await Promise.all(
       rawFiles.map(async (f) => {
+        const filePath = paths.agentMemoryFile(agentId, f.file)
         let bytes = 0
+        let fmSource = typeof f.source === 'string' && f.source.trim() ? f.source.trim() : undefined
+        let fmSessionId: string | undefined
         try {
-          const st = await stat(paths.agentMemoryFile(agentId, f.file))
+          const [st, raw] = await Promise.all([stat(filePath), readFile(filePath, 'utf-8')])
           bytes = st.size
+          const { fm } = parseMemoryFrontmatter(raw)
+          if (!fmSource && fm.source?.trim()) fmSource = fm.source.trim()
+          const rawSession =
+            fm.sourcesessionid || fm.source_session_id || fm.source_session || fm.session_id
+          if (rawSession?.trim()) fmSessionId = rawSession.trim()
         } catch {
           // fail-open
         }
         let hitCount30d = 0
+        let eventProv: { source?: string; sourceSessionId?: string } | undefined
         if (hmacKey) {
           const h1 = createHmac('sha256', hmacKey).update(f.file.normalize('NFKC').trim()).digest('hex')
           const h2 = createHmac('sha256', hmacKey).update(`memory/${f.file}`.normalize('NFKC').trim()).digest('hex')
           hitCount30d = (hitByHash.get(h1) ?? 0) + (hitByHash.get(h2) ?? 0)
+          eventProv = provenanceByHash.get(h1) ?? provenanceByHash.get(h2)
         }
+        const source = fmSource ?? eventProv?.source
+        const sourceSessionId = fmSessionId ?? eventProv?.sourceSessionId
         const expiresAt = f.expires ?? null
         const expired = Boolean(f.expires && isMemoryExpired(f.expires, today))
         return {
@@ -443,6 +575,8 @@ export async function handleMemory(
           expiresAt,
           expired,
           hitCount30d,
+          ...(source ? { source } : {}),
+          ...(sourceSessionId ? { sourceSessionId } : {}),
         }
       }),
     )
@@ -577,9 +711,10 @@ export async function handleMemoryFile(
     return
   }
   if (req.method === 'PUT') {
-    const body = await this.readJsonBody<{ content?: string; version?: string }>(req)
+    const body = await this.readJsonBody<{ content?: string; version?: string; description?: string }>(req)
     const existed = Boolean(await md.read(safe))
-    const r = await md.write(safe, body.content ?? '', body.version)
+    const finalContent = ensureMemoryContentDescription(body.content ?? '', body.description)
+    const r = await md.write(safe, finalContent, body.version)
     if (r.ok) {
       await recordMemoryUsageEvent({
         agentId,

@@ -184,7 +184,20 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
         match: (_req: { method?: string }, url: URL) => /^\/api\/agents\/([a-zA-Z0-9_-]+)\/context-hygiene\/history$/.test(url.pathname) },
     ]
     const withAgentGov = [...withBrowser.slice(0, at), memoryContext, ...agentContextGovRoutes, ...withBrowser.slice(at)]
-    const afterSkills = withAgentGov.findIndex((r) => r.id === '/api/skills') + 1
+    const beforeMemoryFile = withAgentGov.findIndex((r) => r.id === '/api/agents/:1/memory/files/:2')
+    const batchDeleteRoute = {
+      id: '/api/agents/:1/memory/files/batch-delete',
+      line: 0,
+      calls: ['handleAgentMemoryFilesBatchDelete'],
+      match: (_req: { method?: string }, url: URL) =>
+        /^\/api\/agents\/([a-zA-Z0-9_-]+)\/memory\/files\/batch-delete$/.test(url.pathname),
+    }
+    const withBatchDelete = [
+      ...withAgentGov.slice(0, beforeMemoryFile),
+      batchDeleteRoute,
+      ...withAgentGov.slice(beforeMemoryFile),
+    ]
+    const afterSkills = withBatchDelete.findIndex((r) => r.id === '/api/skills') + 1
     const skillArchiveRoutes = [
       { id: '/api/skills/archive', line: 0, calls: ['handleSkillsArchiveList'],
         match: (_req: { method?: string }, url: URL) => url.pathname === '/api/skills/archive' },
@@ -195,7 +208,7 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
     ]
     return {
       ...agents,
-      routes: [...withAgentGov.slice(0, afterSkills), ...skillArchiveRoutes, ...withAgentGov.slice(afterSkills)],
+      routes: [...withBatchDelete.slice(0, afterSkills), ...skillArchiveRoutes, ...withBatchDelete.slice(afterSkills)],
       samples: [
         ...agents.samples,
         '/api/agents/a/browser/live',
@@ -206,6 +219,7 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
         '/api/agents/aaa/memory/context',
         '/api/agents/a/memory/archive/restore',
         '/api/agents/a/memory/archive',
+        '/api/agents/a/memory/files/batch-delete',
         '/api/agents/a/context-health',
         '/api/agents/a/context-hygiene/run',
         '/api/agents/a/context-hygiene/history',

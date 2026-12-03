@@ -7,12 +7,12 @@ import {
   PROJECT_KEY_RE,
   type Project,
   type ProjectCreateInput,
-  type ProjectMemoryItem,
   type ProjectPatchInput,
   taskboardApi,
   taskboardErrorMessage,
 } from '../../lib/taskboard'
 import type { AuthSession } from '../../lib/types'
+import { ProjectMemorySection } from '../manage/MemoryProjectTab'
 import { Badge, Button, Field, IconButton, Input, Textarea, useConfirm, useToast } from '../ui'
 import { PanelSheet } from './PanelSheet'
 import { StageAgentSelect } from './StageAgentSelect'
@@ -445,7 +445,23 @@ export function ProjectSettings({
         {mode === 'edit' && current && (
           <>
             <ProjectContextPanel auth={auth} project={current} />
-            <ProjectMemoryReview auth={auth} project={current} confirm={confirm} />
+            <div className="oc-surface-card flex flex-col gap-2.5 rounded-xl p-3.5">
+              <div className="flex items-center gap-2">
+                <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-lg" aria-hidden>
+                  <Brain size={14} />
+                </span>
+                <h3 className="text-section font-semibold tracking-tight text-fg">项目记忆</h3>
+              </div>
+              <p className="text-caption leading-relaxed text-muted">
+                可在左侧「记忆 → 项目记忆」集中管理所有项目的记忆与待确认建议，也可直接在此处理当前项目条目。
+              </p>
+              <ProjectMemorySection
+                auth={auth}
+                projectId={current.id}
+                projectName={current.name}
+                compact
+              />
+            </div>
           </>
         )}
         {mode === 'edit' && archived.length > 0 && (
@@ -614,145 +630,6 @@ function ProjectContextPanel({ auth, project }: { auth: AuthSession; project: Pr
             ),
           )}
         </ul>
-      )}
-    </div>
-  )
-}
-
-function ProjectMemoryReview({
-  auth,
-  project,
-  confirm,
-}: {
-  auth: AuthSession
-  project: Project
-  confirm: ReturnType<typeof useConfirm>[0]
-}) {
-  const toast = useToast()
-  const [items, setItems] = useState<{ official: ProjectMemoryItem[]; candidates: ProjectMemoryItem[] } | null>(
-    null,
-  )
-  useEffect(() => {
-    let cancelled = false
-    void taskboardApi
-      .listProjectMemories(auth, project.id)
-      .then((res) => {
-        if (!cancelled) setItems({ official: res.official, candidates: res.candidates })
-      })
-      .catch((e) => {
-        if (!cancelled) toast(taskboardErrorMessage(e, '加载项目记忆失败'), 'error')
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [auth, project.id, toast])
-
-  const refresh = () =>
-    taskboardApi.listProjectMemories(auth, project.id).then((res) => {
-      setItems({ official: res.official, candidates: res.candidates })
-    })
-
-  const deprecate = async (o: ProjectMemoryItem) => {
-    // 界面上没有反向操作,废弃前二次确认(审计 T-23)。
-    const ok = await confirm({
-      title: `废弃记忆「${o.slug}」？`,
-      body: '废弃后这条记忆不再注入 agent，界面上不能恢复。',
-      confirmText: '废弃',
-      cancelText: '返回',
-      danger: true,
-    })
-    if (!ok) return
-    try {
-      await taskboardApi.deprecateProjectMemory(auth, project.id, o.slug, o.version)
-      await refresh()
-    } catch (e) {
-      toast(taskboardErrorMessage(e, '废弃失败'), 'error')
-    }
-  }
-
-  if (!items) return null
-  // 候选队列只剩存量:自动晋升之前写下的 pending/conflict 还需要人工消化,之后这一段消失。
-  const leftover = items.candidates.filter((c) => c.status === 'pending' || c.status === 'conflict')
-  return (
-    <div className="oc-surface-card flex flex-col gap-2.5 rounded-xl p-3.5" data-testid="project-memory-review">
-      <div className="flex items-center gap-2">
-        <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-lg" aria-hidden>
-          <Brain size={14} />
-        </span>
-        <h3 className="text-section font-semibold tracking-tight text-fg">项目记忆</h3>
-      </div>
-      <p className="text-caption leading-relaxed text-muted">
-        agent 整理出的项目记忆会在下一次执行时自动带上；不再需要的可以在下方废弃。
-      </p>
-      {leftover.length > 0 && (
-        <p className="text-caption text-muted">以下条目写于改为自动生效之前，还没有生效：</p>
-      )}
-      {leftover.map((c) => (
-        <div key={c.id ?? c.file} className="oc-surface-recessed flex flex-col gap-2 rounded-xl p-3 text-body">
-          <div className="font-medium text-fg">{c.slug}</div>
-          <pre className="oc-code-shell max-h-32 overflow-auto p-2.5 whitespace-pre-wrap text-caption text-muted">
-            {(c.content ?? '').slice(0, 800)}
-          </pre>
-          <div className="flex gap-1.5">
-            <Button
-              type="button"
-              size="sm"
-              variant="primary"
-              data-testid={`project-memory-promote-${c.id}`}
-              onClick={() => {
-                void taskboardApi
-                  .promoteProjectMemory(auth, project.id, c.id ?? '', c.version)
-                  .then(() => refresh())
-                  .catch((e) => toast(taskboardErrorMessage(e, '采纳失败'), 'error'))
-              }}
-            >
-              采纳
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              onClick={() => {
-                void taskboardApi
-                  .rejectProjectMemory(auth, project.id, c.id ?? '', c.version)
-                  .then(() => refresh())
-                  .catch((e) => toast(taskboardErrorMessage(e, '忽略失败'), 'error'))
-              }}
-            >
-              忽略
-            </Button>
-          </div>
-        </div>
-      ))}
-      <h4 className="pt-1 text-meta font-semibold text-fg">生效中的记忆</h4>
-      {items.official.length === 0 ? (
-        <p className="text-caption text-muted">还没有项目记忆。</p>
-      ) : (
-        <div className="flex flex-col gap-1.5">
-          {items.official.map((o) => (
-            <div
-              key={o.slug}
-              className="oc-surface-recessed flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-body"
-            >
-              <span className="min-w-0 truncate text-fg">
-                {o.slug}
-                {o.deprecated ? '（已废弃）' : ''}
-                {o.tampered ? '（文件被改动过，未注入）' : ''}
-              </span>
-              {!o.deprecated && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  data-testid={`project-memory-deprecate-${o.slug}`}
-                  onClick={() => void deprecate(o)}
-                >
-                  废弃
-                </Button>
-              )}
-            </div>
-          ))}
-        </div>
       )}
     </div>
   )
