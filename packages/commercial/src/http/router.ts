@@ -34,6 +34,7 @@ import { verifyCommercialJwtSync } from '../auth/jwtSync.js'
 import { dialTunnelSocket as defaultTunnelDial } from '../compute-pool/nodeAgentClient.js'
 import { getHostById as computePoolGetHostById } from '../compute-pool/queries.js'
 import { dispatchConnectorsRoute } from '../connectors/handlers.js'
+import { dispatchRemoteMcpRoute } from '../mcp/http.js'
 import { dispatchSystemActionsBrowserRoute } from '../system-assistant/browserHttp.js'
 import { dispatchMediaGenerationRoute } from '../media-generation/http.js'
 import { dispatchSitesBrowserRoute } from '../sites/browserHttp.js'
@@ -932,6 +933,9 @@ export function buildCommercialRoutes(deps: CommercialHttpDeps): Route[] {
     // (handler 内自调 requireAuth;oauth/callback 是浏览器导航例外,身份由 state 行推导)。
     { method: ANY_METHOD, path: '/api/connectors', handler: dispatchConnectorsRoute },
     { method: ANY_METHOD, pathPrefix: '/api/connectors/', handler: dispatchConnectorsRoute },
+    // Remote MCP (Streamable HTTP / SSE) user server management (OCV5-1008).
+    { method: ANY_METHOD, path: '/api/mcp/servers', handler: dispatchRemoteMcpRoute },
+    { method: ANY_METHOD, pathPrefix: '/api/mcp/servers/', handler: dispatchRemoteMcpRoute },
     // Plugin management + official managed login; method/subroute authority lives in dispatcher.
     { method: ANY_METHOD, path: '/api/plugins', handler: dispatchPluginsRoute },
     { method: ANY_METHOD, pathPrefix: '/api/plugins/', handler: dispatchPluginsRoute },
@@ -1754,6 +1758,7 @@ export const COMMERCIAL_ROUTE_PREFIXES: readonly string[] = [
     // + 本 prefixes 所有权清单;漏本处 → commercialHandler 不认领 → fall through gateway → 浏览器
     // 401/404("not found")。2026-07-11 连接器目录 not found 事故根因即漏登本处。
     '/api/connectors',
+    '/api/mcp/',
     '/api/plugins',
     '/api/media-generation',
     '/api/sites',

@@ -410,6 +410,10 @@ import {
   makeResearchProxyHandler,
   type ResearchProxyHandler,
 } from "../research/researchProxy.js";
+import {
+  REMOTE_MCP_INTERNAL_PREFIX,
+  makeRemoteMcpInternalHandler,
+} from "../mcp/http.js";
 import type { createSitesFromConfig } from "../sites/assemble.js";
 import { makeSitesInternalHandler } from "../sites/internalHttp.js";
 import type { assembleSystemActions } from "../system-assistant/assemble.js";
@@ -668,6 +672,9 @@ export async function bootstrapInternalProxyAndListeners(
       const sitesInternalHandler = makeSitesInternalHandler({
         identityRepo,
         sites: deps.sitesService,
+      });
+      const remoteMcpInternalHandler = makeRemoteMcpInternalHandler({
+        identityRepo,
       });
       const containerRequestVerifier = makeContainerRequestVerifier(identityRepo);
       const authorityStateHandler = makeInternalAuthorityStateHandler({
@@ -1131,6 +1138,9 @@ export async function bootstrapInternalProxyAndListeners(
         if (path === LITERATURE_SEARCH_PATH) return literatureProxyHandler(req, res, ctx);
         if (path.startsWith(CONNECTORS_RPC_PREFIX) || path.startsWith(PLUGINS_RPC_PREFIX)) {
           return connectorsRpcHandler(req, res, ctx);
+        }
+        if (path.startsWith(REMOTE_MCP_INTERNAL_PREFIX)) {
+          return remoteMcpInternalHandler(req, res, ctx);
         }
         if (path.startsWith(RESEARCH_PREFIX)) return researchProxyHandler(req, res, ctx);
         if (path.startsWith(OCR_PREFIX)) return ocrProxyHandler(req, res, ctx);

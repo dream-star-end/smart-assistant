@@ -1,11 +1,13 @@
 import {
   ChevronDown,
   CircleHelp,
+  FileCode2,
   FilePlus2,
   LogIn,
   MessageSquarePlus,
   Plug,
   Search,
+  Server,
   Store,
   X,
 } from "lucide-react";
@@ -80,6 +82,8 @@ export function PluginsSkillsWorkspaceView({
   const [pluginsConnectedOnly, setPluginsConnectedOnly] = useState(false);
   const [skillsMineOnly, setSkillsMineOnly] = useState(false);
   const [skillCreateModalOpen, setSkillCreateModalOpen] = useState(false);
+  const [remoteMcpCreateOpen, setRemoteMcpCreateOpen] = useState(false);
+  const [openApiImportOpen, setOpenApiImportOpen] = useState(false);
 
   // 支持外部深链/路由切换时同步当前 Tab
   useEffect(() => {
@@ -98,7 +102,7 @@ export function PluginsSkillsWorkspaceView({
     ? PRODUCT_CAPABILITIES.connectors.id
     : PRODUCT_CAPABILITIES.skills.id;
 
-  const hasPluginCreateItems = Boolean(onAskInChat || onOpenMarketplace);
+  const hasPluginCreateItems = Boolean(auth || onAskInChat || onOpenMarketplace);
   const hasSkillCreateItems = Boolean(auth || onAskInChat || onOpenMarketplace);
   const showCreateMenu = Boolean(auth) && (isPlugins ? hasPluginCreateItems : hasSkillCreateItems);
 
@@ -197,6 +201,14 @@ export function PluginsSkillsWorkspaceView({
               <DropdownMenuContent align="end" className="min-w-[13rem]">
                 {isPlugins ? (
                   <>
+                    <DropdownMenuItem onSelect={() => setRemoteMcpCreateOpen(true)}>
+                      <Server size={14} aria-hidden="true" />
+                      <span>添加 Remote MCP 服务</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setOpenApiImportOpen(true)}>
+                      <FileCode2 size={14} aria-hidden="true" />
+                      <span>导入 OpenAPI 3.x</span>
+                    </DropdownMenuItem>
                     {onAskInChat && (
                       <DropdownMenuItem
                         onSelect={() => onAskInChat(CHAT_CREATE_TEMPLATES.connector)}
@@ -320,6 +332,10 @@ export function PluginsSkillsWorkspaceView({
                 onOpenMarketplace ? () => onOpenMarketplace("connector") : undefined
               }
               onAskInChat={onAskInChat}
+              remoteMcpCreateOpen={remoteMcpCreateOpen}
+              onRemoteMcpCreateOpenChange={setRemoteMcpCreateOpen}
+              openApiImportOpen={openApiImportOpen}
+              onOpenApiImportOpenChange={setOpenApiImportOpen}
             />
           ) : null
         ) : (

@@ -14,6 +14,7 @@ import { LiteratureSetupDialog } from './plugins/LiteratureSetupDialog'
 import { ProviderCard } from './plugins/ProviderCard'
 import { DisabledNote, LocalPluginDetail, PluginDetailBar, PluginRow, type PluginRowModel } from './plugins/PluginList'
 import { RuntimePluginCard } from './plugins/RuntimePluginCard'
+import { RemoteMcpSection } from './plugins/RemoteMcpSection'
 import { type CardNotice, type UnifiedConnection, errText } from './plugins/shared'
 
 const PLUGIN_CATEGORY_HUE: Record<string, string> = {
@@ -107,6 +108,10 @@ export function ConnectorsTab({
   onExternalSearchChange,
   connectedOnly = false,
   onResetExternalFilters,
+  remoteMcpCreateOpen,
+  onRemoteMcpCreateOpenChange,
+  openApiImportOpen,
+  onOpenApiImportOpenChange,
 }: {
   auth: AuthSession;
   /** panel = 管理中心/设置中心传统列表态；workspace = Manus 2.0 全屏工作区宽画布态 */
@@ -122,6 +127,10 @@ export function ConnectorsTab({
   /** workspace 态仅查看已连接/已就绪插件（由顶栏「已连接」按钮控制） */
   connectedOnly?: boolean;
   onResetExternalFilters?: () => void;
+  remoteMcpCreateOpen?: boolean;
+  onRemoteMcpCreateOpenChange?: (open: boolean) => void;
+  openApiImportOpen?: boolean;
+  onOpenApiImportOpenChange?: (open: boolean) => void;
 }) {
   const isWorkspace = layout === 'workspace'
   const [workspaceFilterId, setWorkspaceFilterId] = useState<string>('all')
@@ -1289,6 +1298,17 @@ export function ConnectorsTab({
           </>
         )}
 
+        <RemoteMcpSection
+          auth={auth}
+          searchNeedle={externalSearch ?? ""}
+          connectedOnly={connectedOnly}
+          externalAddOpen={remoteMcpCreateOpen}
+          onExternalAddOpenChange={onRemoteMcpCreateOpenChange}
+          externalOpenApiOpen={openApiImportOpen}
+          onExternalOpenApiOpenChange={onOpenApiImportOpenChange}
+          onConnectorPublished={retry}
+        />
+
         {dialogs}
       </div>
     )
@@ -1390,6 +1410,15 @@ export function ConnectorsTab({
             )}
           </>
         )}
+
+        <RemoteMcpSection
+          auth={auth}
+          externalAddOpen={remoteMcpCreateOpen}
+          onExternalAddOpenChange={onRemoteMcpCreateOpenChange}
+          externalOpenApiOpen={openApiImportOpen}
+          onExternalOpenApiOpenChange={onOpenApiImportOpenChange}
+          onConnectorPublished={retry}
+        />
       </div>
 
       {dialogs}
