@@ -11,6 +11,8 @@
 
 import { RUNTIME_RECYCLE_DRAIN_PATH } from "@openclaude/protocol";
 import {
+  clearContainerCrashFence,
+  isContainerCrashFenced,
   isContainerStopInFlight,
   isContainerStopTainted,
 } from "../dispatch/containerStopFence.js";
@@ -659,6 +661,25 @@ export function makeV3EnsureRunning(
     }
     if (status && isContainerStopInFlight(status.containerId)) {
       throw new ContainerUnreadyError(2, "starting");
+    }
+    if (
+      status
+      && status.state !== "provisioning"
+      && isContainerCrashFenced(status.containerId)
+    ) {
+      // OCV5-995: crash-fenced container (RUNNER_CRASHED / dead carrier) must be
+      // torn down and replaced immediately instead of blocking on a graceful drain
+      // handshake to an unresponsive gateway.
+      try {
+        await stopAndRemoveV3Container(deps, {
+          id: status.containerId,
+          container_internal_id: status.dockerContainerId || null,
+        });
+      } catch {
+        throw new ContainerUnreadyError(RETRY_AFTER_PROVISIONING_SEC, "supervisor_error");
+      }
+      clearContainerCrashFence(status.containerId);
+      status = null;
     }
     if (
       status

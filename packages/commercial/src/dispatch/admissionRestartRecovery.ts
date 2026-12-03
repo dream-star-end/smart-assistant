@@ -9,6 +9,7 @@ import {
 } from '@openclaude/protocol'
 import type { MessageLike } from '@openclaude/storage'
 import { getDispatch, getDispatchForUpdate, type TurnDispatchRow } from './turnDispatchStore.js'
+import { markContainerCrashFenced } from './containerStopFence.js'
 import { abortNeverExecutedJournalForDispatch, assessDispatchBilling,
   type AbortedJournalRef } from './turnDispatchReconciler.js'
 import { enqueueAutomaticRecoveryJob, lockRecoveryRoot } from './turnRecoveryStore.js'
@@ -188,6 +189,17 @@ export async function recoverAdmissionAfterRestart(pool: Pool, dispatchId: strin
     client.release()
   }
   if (committed) {
+    // OCV5-995 safety net: repeated not_accepted on the same docker container in
+    // one recovery chain proves the carrier is unable to accept turns; fence it
+    // immediately so subsequent attempts switch to a fresh replacement container.
+    if (
+      original.runtimeKind !== 'desktop' &&
+      original.agentContainerId !== null &&
+      original.agentContainerId !== undefined &&
+      initialLineage.attempt >= 2
+    ) {
+      markContainerCrashFenced(original.agentContainerId, 'admission_restart_not_accepted')
+    }
     // A pre-check can precede journal creation; its stable reservation must
     // also be released when the old request has no journal row at all.
     const refs = new Map(reservations.map(ref => [ref.requestId, ref]))

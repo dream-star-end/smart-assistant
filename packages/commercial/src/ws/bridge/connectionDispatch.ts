@@ -12,7 +12,9 @@ import {
   DISPATCH_LEASE_TTL_MS,
   heartbeatLease,
 } from "../../dispatch/turnDispatchStore.js";
+import { isContainerCrashFenced } from "../../dispatch/containerStopFence.js";
 import {
+  CRASH_FENCE_RECOVERY_WAIT_MAX_MS,
   pauseRecoveryPreReceipt,
   releaseRecoveryPreReceipt,
   type ClaimedRecoveryJob,
@@ -193,7 +195,12 @@ async function resolveRecoveryPreReceiptFailure(
       opts?.onTerminal?.();
     }
   } else {
-    await releaseRecoveryPreReceipt(pool, fenced);
+    await releaseRecoveryPreReceipt(pool, {
+      ...fenced,
+      ...(isContainerCrashFenced(ctx.containerId)
+        ? { maxDelayMs: CRASH_FENCE_RECOVERY_WAIT_MAX_MS }
+        : {}),
+    });
   }
 }
 
@@ -478,7 +485,14 @@ export function failDispatchPreForward(
           void err;
         });
     } else {
-      ctx.shared.trackRecoveryPromise(releaseRecoveryPreReceipt(pool, fenced));
+      ctx.shared.trackRecoveryPromise(
+        releaseRecoveryPreReceipt(pool, {
+          ...fenced,
+          ...(isContainerCrashFenced(ctx.containerId)
+            ? { maxDelayMs: CRASH_FENCE_RECOVERY_WAIT_MAX_MS }
+            : {}),
+        }),
+      );
     }
     return;
   }

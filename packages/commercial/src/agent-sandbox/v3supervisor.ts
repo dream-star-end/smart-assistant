@@ -11,7 +11,7 @@ import type { Cc5PreparedContainer } from "@openclaude/gateway/cc5-container-run
 import { canUseCc5TestModel, canUseRemotePoolV4, serverFeatureContainerEnv } from "@openclaude/protocol";
 import { computeInboundNonce } from "../bridgeSecret.js";
 import { DEFAULT_V3_CODEX_CONTAINER_DIR } from "../codex-auth/constants.js";
-import { clearContainerStopTaint } from "../dispatch/containerStopFence.js";
+import { clearContainerCrashFence, clearContainerStopTaint } from "../dispatch/containerStopFence.js";
 import { boxGptWebContainerEnv, isCursorCredentialMember } from "../cursor/access.js";
 import {
   buildCodexRelayLocalBaseUrl,
@@ -776,5 +776,6 @@ export async function stopAndRemoveV3Container(
   }
   await cleanupV3ContainerDocker(deps, containerRow, timeoutSec, vanished.hostUuid);
   clearContainerStopTaint(containerRow.id);
+  clearContainerCrashFence(containerRow.id);
   return true;
 }

@@ -31,6 +31,7 @@ import { type Logger, rootLogger } from '../logging/logger.js'
 import { type ProductFrictionEvent, recordProductFrictionEvent } from '../productFriction/events.js'
 import { rejectedDispatchFailureCode } from './attachmentTotalFailure.js'
 import type { ContainerCallResult, DispatchIdentity } from './containerDispatchClient.js'
+import { isContainerStopFenced, markContainerCrashFenced } from './containerStopFence.js'
 import {
   DISPATCH_OPEN_ALERT_AGE_MS,
   DISPATCH_REJECT_MIN_AGE_MS,
@@ -492,6 +493,11 @@ export async function runReconcileTick(
       continue
     }
     if (res.state === 'terminal' && res.outcome === 'crashed') {
+      // OCV5-995: immediately fence crashed docker container so no subsequent
+      // admission or recovery attempt binds back to the dead container ID.
+      if (row.runtimeKind !== 'desktop' && row.agentContainerId != null) {
+        markContainerCrashFenced(row.agentContainerId, 'reconciler_crashed')
+      }
       // 容器只证明执行进程结束,不证明原因。有停机证据才允许 SERVICE_RESTART;
       // 无证据回到 RESULT_RECOVERY_PENDING(第 1 批前 sentinel)。真实重启 tape
       // 自带 errorCode:'SERVICE_RESTART',由 converge 透传到 failure_code,reconciler
@@ -1431,13 +1437,16 @@ async function closeAcceptedAsServiceRestart(
 
 async function resolveCarrierDeadDispatchIds(
   deps: TurnDispatchReconcilerDeps,
-  rows: Array<Pick<TurnDispatchRow, 'dispatchId' | 'shutdownCtx'>>,
+  rows: Array<Pick<TurnDispatchRow, 'dispatchId' | 'shutdownCtx' | 'agentContainerId' | 'runtimeKind'>>,
 ): Promise<string[]> {
   const fromRows = rows.filter(dispatchHasShutdownEvidence).map((r) => r.dispatchId)
+  const fromFenced = rows
+    .filter((r) => r.runtimeKind !== 'desktop' && isContainerStopFenced(r.agentContainerId))
+    .map((r) => r.dispatchId)
   if (deps.listCarrierDeadDispatchIds) {
-    return [...new Set([...fromRows, ...(await deps.listCarrierDeadDispatchIds())])]
+    return [...new Set([...fromRows, ...fromFenced, ...(await deps.listCarrierDeadDispatchIds())])]
   }
-  return [...new Set([...fromRows, ...(await loadGatewayExitDispatchIds(deps.pool, rows))])]
+  return [...new Set([...fromRows, ...fromFenced, ...(await loadGatewayExitDispatchIds(deps.pool, rows))])]
 }
 
 /**

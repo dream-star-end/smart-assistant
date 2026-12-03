@@ -41,7 +41,9 @@ import { ContainerUnreadyError } from "../ws/userChatBridge.js";
 import {
   _resetContainerStopFenceForTest,
   acquireContainerStopInFlight,
+  isContainerCrashFenced,
   isContainerStopFenced,
+  markContainerCrashFenced,
   markContainerStopTainted,
 } from "../dispatch/containerStopFence.js";
 import {
@@ -1483,6 +1485,45 @@ describe("makeV3EnsureRunning", () => {
       assert.equal(seeded.state, "vanished");
       assert.ok(slowDocker.captured.removed >= 1);
       assert.equal(isContainerStopFenced(seeded.id), false, "收敛完成后必须清除 tainted 围栏");
+    } finally {
+      _resetContainerStopFenceForTest();
+      if (prevOptional === undefined) Reflect.deleteProperty(process.env, "OC_V3_CCB_BASELINE_OPTIONAL");
+      else process.env.OC_V3_CCB_BASELINE_OPTIONAL = prevOptional;
+    }
+  });
+
+  test("OCV5-995 崩溃围栏:RUNNER_CRASHED 标记旧容器后 ensureRunning 跳过 drain 握手立即 stopAndRemove 并 provision 新容器且清围栏", async () => {
+    const prevOptional = process.env.OC_V3_CCB_BASELINE_OPTIONAL;
+    process.env.OC_V3_CCB_BASELINE_OPTIONAL = "1";
+    try {
+      const pool = new FakePool();
+      const crashed = pool.preInsertActive(995, "172.31.9.95", "dockerid-crashed-7439");
+      const { docker, captured } = makeDocker({ inspectState: "running" });
+      let drainCalled = false;
+      const ensureRunning = makeV3EnsureRunning(makeDeps(docker, pool as unknown as Pool), {
+        probeHealthz: async () => true,
+        probeWsUpgrade: async () => true,
+        sleep: noSleep,
+        now: fixedNow,
+        runtimeChannelForTest: "v5",
+        requestRuntimeRecycleDrain: async () => {
+          drainCalled = true;
+          return "failed";
+        },
+      });
+
+      markContainerCrashFenced(crashed.id, "runner_crashed");
+      assert.equal(isContainerCrashFenced(crashed.id), true);
+
+      const endpoint = await ensureRunning(995n);
+      assert.equal(drainCalled, false, "crash-fenced container must skip graceful drain handshake");
+      assert.equal(captured.stopped, 1, "crashed container stopped");
+      assert.equal(captured.removed, 1, "crashed container removed");
+      assert.equal(captured.containersCreated, 1, "replacement container provisioned");
+      assert.notEqual(endpoint.containerId, crashed.id, "never returns crashed containerId");
+      assert.equal(endpoint.coldStart, true);
+      assert.equal(crashed.state, "vanished");
+      assert.equal(isContainerCrashFenced(crashed.id), false, "crash fence cleared after vanish");
     } finally {
       _resetContainerStopFenceForTest();
       if (prevOptional === undefined) Reflect.deleteProperty(process.env, "OC_V3_CCB_BASELINE_OPTIONAL");
