@@ -809,3 +809,28 @@ test.each([
   expect(screen.getAllByText(expected).length).toBeGreaterThanOrEqual(2);
   expect(screen.queryByText(forbidden)).not.toBeInTheDocument();
 });
+
+test("默认以右侧 Sheet 抽屉承载详情（消除弹窗套弹窗），并保留 presentation=modal 向后兼容", async () => {
+  getMarketplaceDetail.mockResolvedValue(detail());
+  listMyAgents.mockResolvedValue([]);
+
+  const { rerender } = render(
+    <DetailModal slug="academic-translate" auth={auth} onClose={() => {}} onInstalled={() => {}} />,
+  );
+  expect(await screen.findByText("学术翻译")).toBeInTheDocument();
+  const sheetDialog = screen.getByRole("dialog");
+  expect(sheetDialog).toHaveClass("marketplace-detail", "right-0");
+  expect(sheetDialog).not.toHaveClass("oc-center-dialog");
+
+  rerender(
+    <DetailModal
+      slug="academic-translate"
+      auth={auth}
+      presentation="modal"
+      onClose={() => {}}
+      onInstalled={() => {}}
+    />,
+  );
+  const modalDialog = screen.getByRole("dialog");
+  expect(modalDialog).toHaveClass("marketplace-detail", "oc-center-dialog");
+});

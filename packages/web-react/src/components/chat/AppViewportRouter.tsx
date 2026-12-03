@@ -11,6 +11,7 @@ import type { LibraryWorkspaceView } from "../library/LibraryWorkspaceView";
 import type { AutomationsWorkspaceView } from "../manage/AutomationsWorkspaceView";
 import type { MemoryWorkspaceView } from "../manage/MemoryWorkspaceView";
 import type { PluginsSkillsWorkspaceView } from "../manage/PluginsSkillsWorkspaceView";
+import type { MarketplaceKind, MarketplaceTab, MarketplaceWorkspaceView } from "../MarketplaceCenter";
 import type { ProjectHome } from "../project/ProjectHome";
 import type { SitesWorkspaceView } from "../sites/SitesWorkspaceView";
 import type { StudioApp } from "../studio/StudioApp";
@@ -57,6 +58,7 @@ export type AppRouterViews = {
   PluginsSkillsWorkspaceView: ComponentType<ComponentProps<typeof PluginsSkillsWorkspaceView>>;
   AutomationsWorkspaceView: ComponentType<ComponentProps<typeof AutomationsWorkspaceView>>;
   MemoryWorkspaceView: ComponentType<ComponentProps<typeof MemoryWorkspaceView>>;
+  MarketplaceWorkspaceView: ComponentType<ComponentProps<typeof MarketplaceWorkspaceView>>;
   ProjectHome: ComponentType<ComponentProps<typeof ProjectHome>>;
   InspectorPanel: ComponentType<ComponentProps<typeof InspectorPanel>>;
   InspectorPanelContent: ComponentType<ComponentProps<typeof InspectorPanelContent>>;
@@ -353,6 +355,15 @@ export type AppWorkspaceMainBranchProps = {
   pluginsSkillsTab?: PluginsSkillsRouteTab;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
+  marketOpen?: boolean;
+  marketTab?: MarketplaceTab;
+  marketBrowseKind?: MarketplaceKind;
+  isAdmin?: boolean;
+  onMarketTabChange?: (tab: MarketplaceTab) => void;
+  onMarketCreateInChat?: (kind: MarketplaceKind) => void;
+  onMarketAskAiInChat?: (text: string) => void;
+  onMarketOpenConnectors?: (pluginSlug?: string) => void;
+  onOpenPluginsSkills?: (tab?: PluginsSkillsRouteTab) => void;
   agentId?: string;
   agents?: { id: string; name: string }[];
   autoAuthorizePluginSlug?: string | null;
@@ -582,6 +593,28 @@ export function AppWorkspaceMainBranch(props: AppWorkspaceMainBranchProps) {
           onExpandSidebar={() => props.setCollapsed(false)}
           sessionUnreadCount={props.unreadCount}
           onOpenHelp={props.onOpenHelp}
+          onRequireLogin={props.onRequireLogin}
+        />
+      </LazyBoundary>
+    );
+  }
+  if (props.marketOpen && !demo) {
+    return (
+      <LazyBoundary fallback={<views.SplashFallback />}>
+        <views.MarketplaceWorkspaceView
+          tab={props.marketTab ?? "browse"}
+          auth={auth}
+          isAdmin={Boolean(props.isAdmin)}
+          initialBrowseKind={props.marketBrowseKind}
+          onTabChange={(next) => props.onMarketTabChange?.(next)}
+          onOpenMobileNav={() => props.setMobileNavOpen(true)}
+          sidebarCollapsed={props.collapsed}
+          onExpandSidebar={() => props.setCollapsed(false)}
+          sessionUnreadCount={props.unreadCount}
+          onCreateInChat={props.onMarketCreateInChat}
+          onAskAiInChat={props.onMarketAskAiInChat}
+          onOpenConnectors={props.onMarketOpenConnectors}
+          onOpenPluginsSkills={props.onOpenPluginsSkills}
           onRequireLogin={props.onRequireLogin}
         />
       </LazyBoundary>

@@ -42,16 +42,19 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  EmptyState,
   IconButton,
   ListSkeleton,
   Modal,
   Skeleton,
   Spinner,
+  type TabItem,
+  Tabs,
+  WorkspacePageShell,
   useConfirm,
   usePrompt,
   useToast,
 } from "../ui";
-import { WorkspaceShellHeader } from "../ui/WorkspaceShellHeader";
 
 export interface LibraryWorkspaceViewProps {
   auth: AuthSession;
@@ -1448,267 +1451,280 @@ export function LibraryWorkspaceView({
     setCategoryFilter("all");
   };
 
-  return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-bg">
-      {(onOpenMobileNav || (sidebarCollapsed && onExpandSidebar)) && (
-        <WorkspaceShellHeader
-          onOpenMobileNav={onOpenMobileNav}
-          sidebarCollapsed={sidebarCollapsed}
-          onExpandSidebar={onExpandSidebar}
-          sessionUnreadCount={sessionUnreadCount}
-          className={cn(!(sidebarCollapsed && onExpandSidebar) && "md:hidden")}
-        >
-          <span className="text-section font-semibold text-fg md:hidden">资料库</span>
-        </WorkspaceShellHeader>
-      )}
+  const categoryTabItems = useMemo<TabItem[]>(
+    () =>
+      CATEGORY_TABS.map((tab) => {
+        const count = categoryCounts[tab.id];
+        return {
+          value: tab.id,
+          label: (
+            <>
+              <span>{tab.label}</span>
+              {tab.id !== "all" && count > 0 && (
+                <span className="text-caption tabular-nums text-faint">{count}</span>
+              )}
+            </>
+          ),
+        };
+      }),
+    [categoryCounts],
+  );
 
-      <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-5 px-4 py-6 sm:px-8 sm:py-7">
-        {/* 统一页头骨架：左徽标+标题+计数；右搜索框+来源筛选+视图切换+上传入口 */}
-        <header className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            {onBackToChat && (
-              <IconButton
-                aria-label="返回对话"
-                title="返回对话"
-                variant="ghost"
-                size="sm"
-                shape="square"
-                onClick={onBackToChat}
-              >
-                <ArrowLeft size={16} />
-              </IconButton>
-            )}
-            <span
-              className="oc-icon-badge oc-icon-badge-accent size-9 shrink-0 rounded-xl sm:size-10"
-              aria-hidden="true"
+  return (
+    <WorkspacePageShell
+      data-testid="library-workspace"
+      maxWidth="wide"
+      onOpenMobileNav={onOpenMobileNav}
+      sidebarCollapsed={sidebarCollapsed}
+      onExpandSidebar={onExpandSidebar}
+      sessionUnreadCount={sessionUnreadCount}
+      title={
+        <>
+          {onBackToChat && (
+            <IconButton
+              aria-label="返回对话"
+              title="返回对话"
+              variant="ghost"
+              size="sm"
+              shape="square"
+              onClick={onBackToChat}
+              className="size-8 shrink-0 rounded-lg text-muted hover:bg-hover hover:text-fg"
             >
-              <FolderOpen size={19} strokeWidth={1.75} />
+              <ArrowLeft size={16} />
+            </IconButton>
+          )}
+          <h1 className="truncate text-title font-semibold tracking-tight text-fg">资料库</h1>
+        </>
+      }
+      count={
+        <>
+          <span
+            data-testid="library-total-badge"
+            className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-hover px-2 text-caption font-medium tabular-nums text-muted"
+          >
+            {filteredAssets.length}
+          </span>
+          {copiedId && (
+            <span className="hidden items-center gap-1 text-caption text-success sm:inline-flex">
+              <Check size={12} aria-hidden="true" />
+              已复制
             </span>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-xl font-semibold tracking-tight text-fg sm:text-2xl">资料库</h1>
-                <span
-                  data-testid="library-total-badge"
-                  className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-hover px-2 text-caption font-medium tabular-nums text-muted"
-                >
-                  {filteredAssets.length}
-                </span>
-                {copiedId && (
-                  <span className="inline-flex items-center gap-1 text-caption text-success">
-                    <Check size={12} aria-hidden="true" />
-                    已复制
-                  </span>
-                )}
-              </div>
-              <p className="text-caption text-muted">会话产出与手动上传参考资料统一归档</p>
-            </div>
+          )}
+        </>
+      }
+      headerRight={
+        <>
+          <input
+            ref={uploadInputRef}
+            type="file"
+            multiple
+            data-testid="library-upload-input"
+            aria-label="选择上传文件"
+            className="hidden"
+            onChange={(e) => void handleUploadInputChange(e)}
+          />
+
+          {/* 桌面搜索框（移动端下沉至内容区首行） */}
+          <div className="relative hidden w-48 sm:block md:w-60">
+            <Search
+              size={14}
+              strokeWidth={1.75}
+              aria-hidden="true"
+              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint"
+            />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索文件…"
+              aria-label="搜索文件"
+              className="h-8 w-full rounded-lg border border-border bg-surface pl-8 pr-7 text-body text-fg outline-none transition-colors placeholder:text-faint hover:border-border-strong focus:border-border-strong focus-visible:ring-2 focus-visible:ring-ring"
+            />
+            {query && (
+              <button
+                type="button"
+                aria-label="清空搜索"
+                onClick={() => {
+                  setQuery("");
+                  setDebouncedQuery("");
+                }}
+                className="absolute right-1.5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded text-faint hover:bg-hover hover:text-fg"
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              ref={uploadInputRef}
-              type="file"
-              multiple
-              data-testid="library-upload-input"
-              aria-label="选择上传文件"
-              className="hidden"
-              onChange={(e) => void handleUploadInputChange(e)}
-            />
+          {/* 上传参考资料主入口 */}
+          <Button
+            variant="primary"
+            size="sm"
+            loading={uploading}
+            onClick={() => uploadInputRef.current?.click()}
+            className="shrink-0 gap-1.5"
+          >
+            {!uploading && <Upload size={14} aria-hidden="true" />}
+            <span>{uploading ? "上传中…" : "上传文件"}</span>
+          </Button>
+        </>
+      }
+    >
+      {/* 移动端 <640px 独立全宽搜索框 */}
+      <div className="relative sm:hidden">
+        <Search
+          size={15}
+          strokeWidth={1.75}
+          aria-hidden="true"
+          className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint"
+        />
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="搜索文件名…"
+          aria-label="移动端搜索文件"
+          className="h-11 w-full rounded-xl border border-border bg-surface pl-9 pr-9 text-base text-fg outline-none transition-colors placeholder:text-faint focus:border-border-strong focus-visible:ring-2 focus-visible:ring-ring"
+        />
+        {query && (
+          <button
+            type="button"
+            aria-label="清空移动端搜索"
+            onClick={() => {
+              setQuery("");
+              setDebouncedQuery("");
+            }}
+            className="absolute right-2 top-1/2 flex size-8 -translate-y-1/2 items-center justify-center rounded-lg text-faint hover:bg-hover hover:text-fg"
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
+        )}
+      </div>
 
-            {/* 统一 h-9 rounded-xl 搜索框 */}
-            <label className="relative w-full sm:w-[220px]">
-              <Search
-                size={14}
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint"
-                aria-hidden="true"
-              />
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="搜索文件…"
-                aria-label="搜索文件"
-                className="oc-field-control h-9 w-full rounded-xl border border-border-control pl-8 pr-7 text-base text-fg placeholder:text-faint outline-none transition-colors focus:border-accent focus-visible:ring-2 focus-visible:ring-ring md:text-sm [@media(hover:none)]:min-h-11"
-              />
-              {query && (
-                <button
-                  type="button"
-                  aria-label="清空搜索"
-                  onClick={() => {
-                    setQuery("");
-                    setDebouncedQuery("");
-                  }}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-faint hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <X size={13} />
-                </button>
+      {/* 分类底线页签 + 来源筛选与视图切换工具条 */}
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-border/75">
+        <Tabs
+          variant="underline"
+          size="md"
+          bordered={false}
+          aria-label="文件分类筛选"
+          value={categoryFilter}
+          onValueChange={(next) => setCategoryFilter(next as LibraryCategory)}
+          items={categoryTabItems}
+          className="-mb-px"
+        />
+
+        <div className="mb-1.5 flex shrink-0 flex-wrap items-center gap-2">
+          {/* 来源过滤 */}
+          <div
+            role="group"
+            aria-label="文件来源筛选"
+            className="oc-surface-recessed inline-flex h-8 items-center rounded-lg p-0.5 [@media(hover:none)]:min-h-11"
+          >
+            {SOURCE_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                aria-pressed={sourceFilter === opt.id}
+                onClick={() => setSourceFilter(opt.id)}
+                className={cn(
+                  "h-full rounded-md px-2.5 text-caption transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  sourceFilter === opt.id
+                    ? "oc-segmented-thumb font-medium text-fg"
+                    : "text-muted hover:text-fg",
+                )}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {/* 列表 / 网格视图切换器 */}
+          <div
+            role="group"
+            aria-label="视图切换"
+            className="oc-surface-recessed inline-flex h-8 items-center rounded-lg p-0.5 [@media(hover:none)]:min-h-11"
+          >
+            <button
+              type="button"
+              aria-label="网格视图"
+              aria-pressed={viewMode === "grid"}
+              onClick={() => setViewMode("grid")}
+              className={cn(
+                "inline-flex h-full items-center justify-center rounded-md px-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                viewMode === "grid"
+                  ? "oc-segmented-thumb text-fg"
+                  : "text-muted hover:text-fg",
               )}
-            </label>
-
-            {/* 来源过滤 */}
-            <div
-              role="group"
-              aria-label="文件来源筛选"
-              className="oc-surface-recessed inline-flex h-9 items-center rounded-xl p-0.5 [@media(hover:none)]:min-h-11"
             >
-              {SOURCE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  aria-pressed={sourceFilter === opt.id}
-                  onClick={() => setSourceFilter(opt.id)}
-                  className={cn(
-                    "h-full rounded-lg px-2.5 text-meta transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    sourceFilter === opt.id
-                      ? "oc-segmented-thumb font-medium text-fg"
-                      : "text-muted hover:text-fg",
-                  )}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-
-            {/* 列表 / 网格视图切换器 */}
-            <div
-              role="group"
-              aria-label="视图切换"
-              className="oc-surface-recessed inline-flex h-9 items-center rounded-xl p-0.5 [@media(hover:none)]:min-h-11"
+              <LayoutGrid size={14} />
+            </button>
+            <button
+              type="button"
+              aria-label="列表视图"
+              aria-pressed={viewMode === "list"}
+              onClick={() => setViewMode("list")}
+              className={cn(
+                "inline-flex h-full items-center justify-center rounded-md px-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                viewMode === "list"
+                  ? "oc-segmented-thumb text-fg"
+                  : "text-muted hover:text-fg",
+              )}
             >
-              <button
-                type="button"
-                aria-label="网格视图"
-                aria-pressed={viewMode === "grid"}
-                onClick={() => setViewMode("grid")}
-                className={cn(
-                  "inline-flex h-full items-center justify-center rounded-lg px-2.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  viewMode === "grid"
-                    ? "oc-segmented-thumb text-fg"
-                    : "text-muted hover:text-fg",
-                )}
-              >
-                <LayoutGrid size={14} />
-              </button>
-              <button
-                type="button"
-                aria-label="列表视图"
-                aria-pressed={viewMode === "list"}
-                onClick={() => setViewMode("list")}
-                className={cn(
-                  "inline-flex h-full items-center justify-center rounded-lg px-2.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  viewMode === "list"
-                    ? "oc-segmented-thumb text-fg"
-                    : "text-muted hover:text-fg",
-                )}
-              >
-                <List size={14} />
-              </button>
-            </div>
+              <List size={14} />
+            </button>
+          </div>
+        </div>
+      </div>
 
-            {/* 上传参考资料入口 */}
+      {/* 错误提示 */}
+      {error && (
+        <Alert tone="danger">
+          <div className="flex items-center justify-between gap-3">
+            <span>{error}</span>
             <Button
-              variant="primary"
               size="sm"
-              disabled={uploading}
-              onClick={() => uploadInputRef.current?.click()}
-              className="h-9 rounded-xl px-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+              variant="secondary"
+              onClick={() => setReloadNonce((n) => n + 1)}
             >
-              {uploading ? (
-                <Spinner size={14} className="mr-1.5" />
-              ) : (
-                <Upload size={14} className="mr-1.5" aria-hidden="true" />
-              )}
-              {uploading ? "上传中…" : "上传文件"}
+              <RefreshCw size={13} className="mr-1.5" />
+              重试
             </Button>
           </div>
-        </header>
+        </Alert>
+      )}
 
-        {/* 分类筛选胶囊栏 */}
-        <nav
-          aria-label="文件分类筛选"
-          className="-mx-1 flex items-center gap-1.5 overflow-x-auto px-1 pb-1"
+      {/* 主内容区 */}
+      {loading ? (
+        <div className="py-2">
+          <ListSkeleton rows={6} />
+        </div>
+      ) : filteredAssets.length === 0 ? (
+        <div
+          data-testid="library-empty-state"
+          className="rounded-2xl border border-border bg-surface py-4"
         >
-          {CATEGORY_TABS.map((tab) => {
-            const active = categoryFilter === tab.id;
-            const count = categoryCounts[tab.id];
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setCategoryFilter(tab.id)}
-                className={cn(
-                  "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-3 text-meta transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
-                  active
-                    ? "bg-active font-medium text-fg"
-                    : "text-muted hover:bg-hover hover:text-fg",
-                )}
-              >
-                <span>{tab.label}</span>
-                {tab.id !== "all" && count > 0 && (
-                  <span className="text-caption tabular-nums text-faint">{count}</span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* 错误提示 */}
-        {error && (
-          <Alert tone="danger">
-            <div className="flex items-center justify-between gap-3">
-              <span>{error}</span>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => setReloadNonce((n) => n + 1)}
-              >
-                <RefreshCw size={13} className="mr-1.5" />
-                重试
-              </Button>
-            </div>
-          </Alert>
-        )}
-
-        {/* 主内容区 */}
-        {loading ? (
-          <div className="py-2">
-            <ListSkeleton rows={6} />
-          </div>
-        ) : filteredAssets.length === 0 ? (
-          <div
-            data-testid="library-empty-state"
-            className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-border-strong/60 bg-surface/60 px-6 py-16 text-center"
-          >
-            <div className="relative mb-4 flex size-14 items-center justify-center rounded-2xl border border-border bg-surface shadow-soft">
-              <FolderOpen size={24} strokeWidth={1.6} className="text-muted" />
-              <span className="absolute -right-1.5 -top-1.5 flex size-6 items-center justify-center rounded-full bg-primary text-primary-fg shadow-soft">
-                <Sparkles size={12} />
-              </span>
-            </div>
-            <h2 className="text-title font-semibold text-fg">
-              {hasActiveFilter ? "没有匹配的文件" : "资料库还是空的"}
-            </h2>
-            <p className="mt-1.5 max-w-md text-body text-muted">
-              {hasActiveFilter
+          <EmptyState
+            icon={FolderOpen}
+            title={hasActiveFilter ? "没有匹配的文件" : "资料库还是空的"}
+            hint={
+              hasActiveFilter
                 ? "尝试更换搜索关键词，或切换来源与文件分类筛选条件。"
-                : "点击「上传文件」添加参考资料，或在会话中让助手生成报告、图表、网页与代码，所有文件都会自动沉淀到这里。"}
-            </p>
-            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-              {hasActiveFilter ? (
+                : "点击「上传文件」添加参考资料，或在会话中让助手生成报告、图表、网页与代码，所有文件都会自动沉淀到这里。"
+            }
+            action={
+              hasActiveFilter ? (
                 <Button variant="secondary" size="sm" onClick={clearAllFilters}>
                   清除筛选
                 </Button>
               ) : (
-                <>
+                <div className="flex flex-wrap items-center justify-center gap-2">
                   <Button
                     variant="secondary"
                     size="sm"
-                    disabled={uploading}
+                    loading={uploading}
                     onClick={() => uploadInputRef.current?.click()}
-                    className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
                   >
-                    <Upload size={14} className="mr-1.5" />
+                    {!uploading && <Upload size={14} aria-hidden="true" />}
                     上传文件
                   </Button>
                   {(onStartChatWithPrompt || onBackToChat) && (
@@ -1724,17 +1740,17 @@ export function LibraryWorkspaceView({
                           onBackToChat?.();
                         }
                       }}
-                      className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
                     >
-                      <Sparkles size={14} className="mr-1.5" />
+                      <Sparkles size={14} aria-hidden="true" />
                       新建会话
                     </Button>
                   )}
-                </>
-              )}
-            </div>
-          </div>
-        ) : viewMode === "list" ? (
+                </div>
+              )
+            }
+          />
+        </div>
+      ) : viewMode === "list" ? (
           <div className="flex flex-col gap-6" data-testid="library-list-view">
             {dateGroups.map((group) => (
               <section key={group.key} aria-label={`${group.label} (${group.items.length})`}>
@@ -1790,7 +1806,6 @@ export function LibraryWorkspaceView({
             ))}
           </div>
         )}
-      </div>
 
       <AssetPreviewModal
         asset={previewTarget?.asset ?? null}
@@ -1804,7 +1819,7 @@ export function LibraryWorkspaceView({
       />
       {promptEl}
       {confirmEl}
-    </div>
+    </WorkspacePageShell>
   );
 }
 

@@ -26,6 +26,7 @@ export type AppSidebarPropsInput = {
   pluginsSkillsOpen?: boolean;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
+  marketOpen?: boolean;
   projects: ChatProject[];
   collapsedProjectIds: Set<string>;
   models: PublicModel[];
@@ -192,13 +193,13 @@ function buildSidebarBoardOpener(input: AppSidebarPropsInput) {
 }
 
 export function buildAppSidebarProps(input: AppSidebarPropsInput) {
-  const { demo, homeProject, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, setMobileNavOpen } = input;
+  const { demo, homeProject, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, marketOpen, setMobileNavOpen } = input;
   const nav = buildSidebarNavCallbacks(input);
   return {
     ...nav,
     sessions: input.sessions,
     activeId:
-      homeProject || sitesOpen || libraryOpen || pluginsSkillsOpen || automationsOpen || memoryOpen
+      homeProject || sitesOpen || libraryOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || marketOpen
         ? undefined
         : input.activeId,
     activeProjectId: homeProject ? homeProject.id : null,
@@ -263,6 +264,7 @@ export function buildAppSidebarProps(input: AppSidebarPropsInput) {
     isPluginsSkillsActive: Boolean(pluginsSkillsOpen),
     isAutomationsActive: Boolean(automationsOpen),
     isMemoryActive: Boolean(memoryOpen),
+    isMarketActive: Boolean(marketOpen),
     unreadIds: input.unreadIds,
     swarmSessionIds: input.swarmSessionIds,
     onMarkRead: input.onMarkRead,

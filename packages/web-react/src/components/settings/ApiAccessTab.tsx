@@ -1,6 +1,6 @@
 import { publicCursorModelId } from "@openclaude/protocol/browser";
-import { Activity, ArrowUpRight, FileSearch, FileText, Lock } from "lucide-react";
-import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUpRight, Lock } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiError,
   api,
@@ -20,7 +20,7 @@ import type {
 } from "../../lib/types";
 import { formatCompactCount, formatCredits, groupDigits } from "../../lib/utils";
 import { ChartCard, chartNum, lineConfig, useChart } from "../charts";
-import { Alert, Badge, Button, Select, Skeleton, Switch, Tabs } from "../ui";
+import { Alert, Badge, Button, SegmentedControl, Select, Skeleton, Switch, Tabs } from "../ui";
 import { ApiKeysSection } from "./ApiKeysSection";
 import { apiRequestStatusLabel, formatReportBucket, REPORT_WINDOW_NOUN, shortTime } from "./labels";
 import { StatTile } from "./StatTile";
@@ -179,7 +179,6 @@ export function ApiAccessTab({
   const [keys, setKeys] = useState<ApiKeySummary[]>([]);
   const [activeTab, setActiveTab] = useState<DeveloperTab>("keys");
   const [adminDenied, setAdminDenied] = useState(false);
-  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const keysHostRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -215,70 +214,28 @@ export function ApiAccessTab({
     }
   }, [isAdmin, activeTab]);
 
-  const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
-    const last = tabs.length - 1;
-    let next = -1;
-    if (e.key === "ArrowRight") next = idx === last ? 0 : idx + 1;
-    else if (e.key === "ArrowLeft") next = idx === 0 ? last : idx - 1;
-    else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = last;
-    if (next < 0) return;
-    e.preventDefault();
-    setActiveTab(tabs[next]!.value);
-    tabRefs.current[next]?.focus();
-  };
-
   if (!isAdmin || adminDenied) {
     return <AdminOnlyNoticeCard />;
   }
 
   return (
     <div className="flex min-w-0 flex-col">
-      {/* 顶部 Manus 2.0 极简底线 Tab */}
+      {/* 精简顶栏：2px 极简底线 Tab + 右侧接入文档快捷入口，扩大首屏表格与图表可视区 */}
       <div className="px-5 pt-2 md:px-7">
-        <div
-          role="tablist"
-          aria-label="开发者视图"
-          aria-orientation="horizontal"
-          className="oc-underline-tabs"
-        >
-          {tabs.map((tab, idx) => {
-            const selected = activeTab === tab.value;
-            return (
-              <button
-                key={tab.value}
-                ref={(el) => {
-                  tabRefs.current[idx] = el;
-                }}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                tabIndex={selected ? 0 : -1}
-                onClick={() => setActiveTab(tab.value)}
-                onKeyDown={(e) => onTabKeyDown(e, idx)}
-                className="oc-underline-tab"
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* 顶部浅灰圆角提示条（说明 + 文档链接） */}
-      <div className="px-5 pt-4 md:px-7">
-        <div
-          className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/70 bg-bg/80 px-4 py-2.5 text-meta"
-          data-testid="developer-hint-banner"
-        >
-          <div className="flex min-w-0 items-center gap-2 text-fg">
-            <FileText size={15} strokeWidth={1.7} className="shrink-0 text-muted" aria-hidden />
-            <span className="truncate">
-              管理 API 密钥以接入 Claude Code、CC Switch 或其他工具，沿用本站模型与积分。
-            </span>
-          </div>
+        <div className="flex flex-wrap items-end justify-between gap-3 border-b border-border">
+          <Tabs
+            variant="underline"
+            size="md"
+            bordered={false}
+            aria-label="开发者视图"
+            value={activeTab}
+            onValueChange={(v) => setActiveTab(v as DeveloperTab)}
+            items={tabs}
+            className="-mb-px"
+          />
           <a
             href="#api-quick-guide"
+            data-testid="developer-hint-banner"
             onClick={(e) => {
               e.preventDefault();
               setActiveTab("keys");
@@ -288,9 +245,9 @@ export function ApiAccessTab({
                 el.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
               }
             }}
-            className="inline-flex shrink-0 items-center gap-1 text-caption font-medium text-muted underline decoration-border-strong underline-offset-4 transition-colors hover:text-fg"
+            className="inline-flex shrink-0 items-center gap-1 pb-2 text-caption font-medium text-muted transition-colors hover:text-fg focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            文档
+            接入文档
             <ArrowUpRight size={13} strokeWidth={1.75} aria-hidden />
           </a>
         </div>
@@ -474,22 +431,15 @@ export function ApiKeyUsagePanel({
   if (forbidden) return <AdminOnlyNoticeCard />;
 
   return (
-    <div className="min-w-0 border-t border-border px-5 py-5" data-api-key-usage>
-      <div className="flex flex-wrap items-center gap-2.5 pb-3">
-        <div className="flex items-center gap-2">
-          <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-md" aria-hidden>
-            <Activity size={14} strokeWidth={1.75} />
-          </span>
-          <div className="text-section font-semibold text-fg">
-            消耗统计 · 近 {REPORT_WINDOW_NOUN[window]}
-          </div>
-        </div>
-        <div className="flex w-full flex-wrap items-center gap-2">
-          <Tabs
+    <div className="min-w-0 px-5 py-4 md:px-7" data-api-key-usage>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <SegmentedControl<UsageReportWindow>
             aria-label="统计窗口"
+            size="sm"
             value={window}
-            onValueChange={(v) => setWindow(v as UsageReportWindow)}
-            items={WINDOWS}
+            onValueChange={setWindow}
+            options={WINDOWS}
           />
           <Select
             aria-label="按密钥过滤"
@@ -500,11 +450,10 @@ export function ApiKeyUsagePanel({
             className="w-40"
           />
         </div>
+        <span className="text-caption text-faint">
+          仅统计外部 API 请求 · 近 {REPORT_WINDOW_NOUN[window]}
+        </span>
       </div>
-
-      <p className="mb-3 text-caption text-muted">
-        仅统计外部 API 请求，不含网页对话。可按时间与密钥筛选。
-      </p>
 
       {loading ? (
         <div>
@@ -879,15 +828,9 @@ export function ApiKeyAuditPanel({
   if (hidden) return null;
 
   return (
-    <div className="min-w-0 border-t border-border px-5 py-5" data-api-key-audit>
-      <div className="flex flex-wrap items-center gap-2.5 pb-1.5">
-        <div className="flex items-center gap-2">
-          <span className="oc-icon-badge size-7 rounded-md" aria-hidden>
-            <FileSearch size={14} strokeWidth={1.75} />
-          </span>
-          <div className="text-section font-semibold text-fg">请求审计</div>
-        </div>
-        <div className="flex w-full flex-wrap items-center gap-3">
+    <div className="min-w-0 px-5 py-4 md:px-7" data-api-key-audit>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-3">
           <Select
             aria-label="审计按密钥过滤"
             value={keyId}
@@ -907,11 +850,10 @@ export function ApiKeyAuditPanel({
             只看失败
           </span>
         </div>
+        <span className="text-caption text-faint">
+          仅管理员可见，展示每条外接请求的最后一条用户输入与结果
+        </span>
       </div>
-
-      <p className="mb-3 text-caption text-muted">
-        每条外接请求的最后一条用户输入（服务端已截断）与结果。仅管理员可见，用于排查失败与滥用。
-      </p>
 
       {loading ? (
         <div className="space-y-2">

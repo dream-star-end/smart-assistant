@@ -34,10 +34,9 @@ import {
   Modal,
   Skeleton,
   StatusPill,
+  WorkspacePageShell,
   useToast,
 } from "../ui";
-import { AtelierIcon } from "../ui/AtelierIcons";
-import { WorkspaceShellHeader } from "../ui/WorkspaceShellHeader";
 import { SiteDetailView } from "./SiteDetailView";
 import { SitePreviewThumb } from "./SitePreviewThumb";
 import { sharingLabel } from "./SiteSettingsTab";
@@ -205,14 +204,10 @@ function SitesFeaturedBanner({
             自动配置独立 HTTPS 子域名（<code className="font-mono text-fg">*.{baseDomain}</code>）、SQLite 数据表、定时任务与内置 AI 代理接口，一句话从构想到上线。
           </p>
           <div className="mt-1 flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={onCreateNew}
-              className="oc-btn-primary-craft oc-btn-tactile inline-flex h-10 items-center gap-2 rounded-full bg-primary px-5 text-body font-medium text-primary-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
-            >
+            <Button variant="primary" size="md" onClick={onCreateNew}>
               创建新网站
               <ArrowUpRight size={15} aria-hidden="true" />
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -647,23 +642,57 @@ export function SitesWorkspaceView({
     [baseDomain],
   );
 
-  return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-bg">
-      {(onOpenMobileNav || (sidebarCollapsed && onExpandSidebar) || (updateAvailable && onReloadForUpdate)) && (
-        <WorkspaceShellHeader
-          onOpenMobileNav={onOpenMobileNav}
-          sidebarCollapsed={sidebarCollapsed}
-          onExpandSidebar={onExpandSidebar}
-          sessionUnreadCount={sessionUnreadCount}
-          updateAvailable={updateAvailable}
-          onReloadForUpdate={onReloadForUpdate}
-          className={cn(!(sidebarCollapsed && onExpandSidebar) && !(updateAvailable && onReloadForUpdate) && "md:hidden")}
-        >
-          <span className="text-section font-semibold text-fg md:hidden">网站</span>
-        </WorkspaceShellHeader>
-      )}
+  void updateAvailable;
+  void onReloadForUpdate;
 
-      {activeSlug ? (
+  const inviteModal = (
+    <Modal
+      open={Boolean(inviteToken)}
+      onOpenChange={(next) => !next && dismissInvite()}
+      title="接受网站协作邀请"
+      size="sm"
+    >
+      <div className="space-y-4">
+        {inviteLoading ? (
+          <Skeleton className="h-20 w-full rounded-xl" />
+        ) : inviteErr ? (
+          <Alert tone="danger">{inviteErr}</Alert>
+        ) : invitePreview ? (
+          <div className="oc-surface-recessed space-y-2 rounded-xl p-4 text-body">
+            <p className="font-semibold text-fg">{invitePreview.site.title}</p>
+            <p className="font-mono text-caption text-muted">{invitePreview.site.url}</p>
+            <p className="text-caption text-muted">
+              邀请人：{invitePreview.ownerDisplayName || invitePreview.ownerEmail || "网站所有者"} ·
+              授予角色：<strong className="text-fg">{roleLabel(invitePreview.role)}</strong>
+            </p>
+            {invitePreview.alreadyRole && (
+              <p className="text-caption text-success">
+                你当前已是该网站的「{roleLabel(invitePreview.alreadyRole)}」。
+              </p>
+            )}
+          </div>
+        ) : null}
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={dismissInvite}>
+            取消
+          </Button>
+          {invitePreview && (
+            <Button
+              variant="primary"
+              disabled={acceptingInvite}
+              onClick={() => void handleAcceptInvite()}
+            >
+              {acceptingInvite ? "加入中…" : "加入协作"}
+            </Button>
+          )}
+        </div>
+      </div>
+    </Modal>
+  );
+
+  if (activeSlug) {
+    return (
+      <>
         <SiteDetailView
           key={`${authIdentityKey}:${activeSlug}`}
           auth={auth}
@@ -677,40 +706,70 @@ export function SitesWorkspaceView({
           onSiteRenamed={(oldSlug, updated) => handleSiteRenamed(oldSlug, updated, authIdentityKey)}
           onSiteDeleted={(deletedSlug) => handleSiteDeleted(deletedSlug, authIdentityKey)}
           onLeftSite={(leftSlug) => handleSiteDeleted(leftSlug, authIdentityKey)}
+          onOpenMobileNav={onOpenMobileNav}
+          sidebarCollapsed={sidebarCollapsed}
+          onExpandSidebar={onExpandSidebar}
+          sessionUnreadCount={sessionUnreadCount}
         />
-      ) : (
-        <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-6 sm:px-8 sm:py-7">
-          {/* 统一页头骨架：徽标 + 标题 + 计数 + 主操作 */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <span
-                className="oc-icon-badge oc-icon-badge-accent size-9 shrink-0 rounded-xl sm:size-10"
+        {inviteModal}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <WorkspacePageShell
+        data-testid="sites-workspace"
+        title="网站"
+        count={
+          allSites.length > 0 ? (
+            <span className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-hover px-2 text-caption font-medium tabular-nums text-muted">
+              {allSites.length}
+            </span>
+          ) : undefined
+        }
+        onOpenMobileNav={onOpenMobileNav}
+        sidebarCollapsed={sidebarCollapsed}
+        onExpandSidebar={onExpandSidebar}
+        sessionUnreadCount={sessionUnreadCount}
+        maxWidth="wide"
+        contentClassName="gap-6"
+        headerRight={
+          <>
+            {/* 桌面搜索框（移动端下沉至内容区首行） */}
+            <div className="relative hidden w-48 sm:block md:w-60">
+              <Search
+                size={14}
+                strokeWidth={1.75}
                 aria-hidden="true"
-              >
-                <AtelierIcon name="sites" size={19} />
-              </span>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h1 className="text-xl font-semibold tracking-tight text-fg sm:text-2xl">网站</h1>
-                  {allSites.length > 0 && (
-                    <span className="oc-badge-craft rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium tabular-nums text-muted">
-                      {allSites.length}
-                    </span>
-                  )}
-                </div>
-                <p className="text-caption text-muted">静态与全栈网站持久托管工作区</p>
-              </div>
+                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint"
+              />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="搜索网站…"
+                aria-label="搜索网站"
+                className="h-8 w-full rounded-lg border border-border bg-surface pl-8 pr-7 text-body text-fg outline-none transition-colors placeholder:text-faint hover:border-border-strong focus:border-border-strong focus-visible:ring-2 focus-visible:ring-ring"
+              />
+              {query && (
+                <button
+                  type="button"
+                  aria-label="清空搜索"
+                  onClick={() => setQuery("")}
+                  className="absolute right-1.5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded text-faint hover:bg-hover hover:text-fg"
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              )}
             </div>
 
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  className="oc-btn-primary-craft oc-btn-tactile inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-primary px-4 text-body font-medium text-primary-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
-                >
-                  创建
+                <Button variant="primary" size="sm" className="shrink-0 gap-1.5">
+                  <span>新建网站</span>
                   <ChevronDown size={14} aria-hidden="true" />
-                </button>
+                </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-64">
                 <DropdownMenuItem
@@ -742,139 +801,155 @@ export function SitesWorkspaceView({
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
+          </>
+        }
+      >
+        {/* 移动端 <640px 独立全宽搜索框 */}
+        <div className="relative sm:hidden">
+          <Search
+            size={15}
+            strokeWidth={1.75}
+            aria-hidden="true"
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint"
+          />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="搜索网站名称或域名…"
+            aria-label="移动端搜索网站"
+            className="h-11 w-full rounded-xl border border-border bg-surface pl-9 pr-9 text-base text-fg outline-none transition-colors placeholder:text-faint focus:border-border-strong focus-visible:ring-2 focus-visible:ring-ring"
+          />
+          {query && (
+            <button
+              type="button"
+              aria-label="清空移动端搜索"
+              onClick={() => setQuery("")}
+              className="absolute right-2 top-1/2 flex size-8 -translate-y-1/2 items-center justify-center rounded-lg text-faint hover:bg-hover hover:text-fg"
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+
+        {/* 顶部可折叠 Manus 2.0 风格推荐横幅卡 */}
+        <SitesFeaturedBanner
+          baseDomain={baseDomain}
+          collapsed={bannerCollapsed}
+          onToggleCollapse={() => setBannerCollapsed((v) => !v)}
+          onCreateNew={() =>
+            onCreateInChat(
+              `请帮我创建一个带内置 AI 能力与 SQLite 持久化数据库的全栈网站，并直接发布到 *.${baseDomain}。`,
+            )
+          }
+        />
+
+        {/* 「继续创作」区块：状态筛选 + 视图切换 + 网站画廊 */}
+        <section aria-label="继续创作" className="flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <h2 className="text-title font-semibold text-fg">继续创作</h2>
+              {allSites.length > 0 && (
+                <span className="text-caption tabular-nums text-faint">
+                  共 {allSites.length} 个网站
+                </span>
+              )}
+            </div>
           </div>
 
-          {/* 顶部可折叠 Manus 2.0 风格推荐横幅卡 */}
-          <SitesFeaturedBanner
-            baseDomain={baseDomain}
-            collapsed={bannerCollapsed}
-            onToggleCollapse={() => setBannerCollapsed((v) => !v)}
-            onCreateNew={() =>
-              onCreateInChat(
-                `请帮我创建一个带内置 AI 能力与 SQLite 持久化数据库的全栈网站，并直接发布到 *.${baseDomain}。`,
-              )
-            }
-          />
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="oc-surface-recessed flex flex-wrap items-center gap-0.5 rounded-lg p-0.5">
+              {(
+                [
+                  { id: "all", label: "全部" },
+                  {
+                    id: "shared",
+                    label: sharedCount > 0 ? `共享给我 (${sharedCount})` : "共享给我",
+                  },
+                  { id: "public", label: "公开" },
+                  { id: "password", label: "口令保护" },
+                  { id: "disabled", label: "已下线" },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setFilter(item.id)}
+                  className={cn(
+                    "oc-btn-tactile inline-flex h-8 items-center rounded-md px-3 text-meta transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
+                    filter === item.id
+                      ? "oc-segmented-thumb font-medium text-fg"
+                      : "text-muted hover:text-fg",
+                  )}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
 
-          {/* 「继续创作」区块：搜索 + 状态筛选 + 视图切换 + 网站画廊 */}
-          <section aria-label="继续创作" className="flex flex-col gap-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <h2 className="text-title font-semibold text-fg">继续创作</h2>
-                {allSites.length > 0 && (
-                  <span className="text-caption tabular-nums text-faint">
-                    共 {allSites.length} 个网站
-                  </span>
+            <div
+              role="group"
+              aria-label="视图切换"
+              className="oc-surface-recessed inline-flex h-8 items-center gap-0.5 rounded-lg p-0.5 [@media(hover:none)]:min-h-11"
+            >
+              <button
+                type="button"
+                aria-label="网格视图"
+                aria-pressed={viewMode === "grid"}
+                onClick={() => setViewMode("grid")}
+                className={cn(
+                  "inline-flex h-full items-center justify-center rounded-md px-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  viewMode === "grid"
+                    ? "oc-segmented-thumb text-fg"
+                    : "text-muted hover:text-fg",
                 )}
-              </div>
-
-              <label className="relative w-full min-w-[200px] sm:w-64">
-                <Search
-                  size={15}
-                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint"
-                  aria-hidden="true"
-                />
-                <input
-                  type="search"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="搜索网站…"
-                  aria-label="搜索网站"
-                  className="oc-field-control h-9 w-full rounded-xl border border-border-control pl-9 pr-4 text-base text-fg placeholder:text-faint outline-none focus-visible:ring-2 focus-visible:ring-ring md:text-sm [@media(hover:none)]:min-h-11"
-                />
-              </label>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="oc-surface-recessed flex flex-wrap items-center gap-1 rounded-xl p-1">
-                {(
-                  [
-                    { id: "all", label: "全部" },
-                    {
-                      id: "shared",
-                      label: sharedCount > 0 ? `共享给我 (${sharedCount})` : "共享给我",
-                    },
-                    { id: "public", label: "公开" },
-                    { id: "password", label: "口令保护" },
-                    { id: "disabled", label: "已下线" },
-                  ] as const
-                ).map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setFilter(item.id)}
-                    className={cn(
-                      "oc-btn-tactile inline-flex h-8 items-center rounded-lg px-3 text-meta transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
-                      filter === item.id
-                        ? "oc-segmented-thumb font-medium text-fg"
-                        : "text-muted hover:text-fg",
-                    )}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-
-              <div
-                role="group"
-                aria-label="视图切换"
-                className="oc-surface-recessed inline-flex h-9 items-center gap-0.5 rounded-xl p-0.5 [@media(hover:none)]:min-h-11"
               >
-                <button
-                  type="button"
-                  aria-label="网格视图"
-                  aria-pressed={viewMode === "grid"}
-                  onClick={() => setViewMode("grid")}
-                  className={cn(
-                    "inline-flex h-full items-center justify-center rounded-lg px-2.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    viewMode === "grid"
-                      ? "oc-segmented-thumb text-fg"
-                      : "text-muted hover:text-fg",
-                  )}
-                >
-                  <LayoutGrid size={15} />
-                </button>
-                <button
-                  type="button"
-                  aria-label="列表视图"
-                  aria-pressed={viewMode === "list"}
-                  onClick={() => setViewMode("list")}
-                  className={cn(
-                    "inline-flex h-full items-center justify-center rounded-lg px-2.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    viewMode === "list"
-                      ? "oc-segmented-thumb text-fg"
-                      : "text-muted hover:text-fg",
-                  )}
-                >
-                  <List size={15} />
-                </button>
-              </div>
+                <LayoutGrid size={15} />
+              </button>
+              <button
+                type="button"
+                aria-label="列表视图"
+                aria-pressed={viewMode === "list"}
+                onClick={() => setViewMode("list")}
+                className={cn(
+                  "inline-flex h-full items-center justify-center rounded-md px-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  viewMode === "list"
+                    ? "oc-segmented-thumb text-fg"
+                    : "text-muted hover:text-fg",
+                )}
+              >
+                <List size={15} />
+              </button>
             </div>
+          </div>
 
-            {err && (
-              <Alert tone="danger">
-                <div className="flex items-center justify-between gap-3">
-                  <span>{err}</span>
-                  <Button size="sm" variant="secondary" onClick={() => void loadSites()}>
-                    重试
-                  </Button>
-                </div>
-              </Alert>
-            )}
+          {err && (
+            <Alert tone="danger">
+              <div className="flex items-center justify-between gap-3">
+                <span>{err}</span>
+                <Button size="sm" variant="secondary" onClick={() => void loadSites()}>
+                  重试
+                </Button>
+              </div>
+            </Alert>
+          )}
 
-            {summary && !summary.enabled ? (
+          {summary && !summary.enabled ? (
+            <div className="rounded-2xl border border-border bg-surface py-4">
               <EmptyState
                 icon={Globe}
                 title="持久化网站托管尚未开启"
                 hint="请联系管理员配置网站边缘节点后即可一键将作品发布到独立公网域名。"
               />
-            ) : loading && !summary ? (
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                <Skeleton className="h-52 w-full rounded-2xl" />
-                <Skeleton className="h-52 w-full rounded-2xl" />
-                <Skeleton className="h-52 w-full rounded-2xl" />
-              </div>
-            ) : filtered.length === 0 ? (
+            </div>
+          ) : loading && !summary ? (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <Skeleton className="h-52 w-full rounded-2xl" />
+              <Skeleton className="h-52 w-full rounded-2xl" />
+              <Skeleton className="h-52 w-full rounded-2xl" />
+            </div>
+          ) : filtered.length === 0 ? (
+            <div className="rounded-2xl border border-border bg-surface py-4">
               <EmptyState
                 icon={filter === "shared" ? Users : Globe}
                 title={
@@ -895,6 +970,7 @@ export function SitesWorkspaceView({
                   allSites.length === 0 && filter !== "shared" ? (
                     <Button
                       variant="primary"
+                      size="sm"
                       onClick={() =>
                         onCreateInChat(
                           "帮我创建一个现代化的个人展示网页并直接发布上线。",
@@ -906,7 +982,8 @@ export function SitesWorkspaceView({
                   ) : undefined
                 }
               />
-            ) : viewMode === "grid" ? (
+            </div>
+          ) : viewMode === "grid" ? (
               <div
                 data-testid="sites-grid-view"
                 className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
@@ -1027,19 +1104,21 @@ export function SitesWorkspaceView({
 
                         <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
                           {!isDisabled && (
-                            <button
-                              type="button"
+                            <Button
+                              variant="secondary"
+                              size="sm"
                               onClick={() => handleVisitSite(site)}
-                              className="inline-flex h-8 items-center gap-1 rounded-xl border border-border bg-surface px-2.5 text-caption font-medium text-fg transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                              className="gap-1 px-2.5 text-caption"
                             >
                               <ExternalLink size={12} aria-hidden="true" />
                               访问网站
-                            </button>
+                            </Button>
                           )}
-                          <button
-                            type="button"
+                          <Button
+                            variant="secondary"
+                            size="sm"
                             onClick={() => void handleCopySiteUrl(site)}
-                            className="inline-flex h-8 items-center gap-1 rounded-xl border border-border bg-surface px-2.5 text-caption font-medium text-fg transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                            className="gap-1 px-2.5 text-caption"
                           >
                             {isCopied ? (
                               <Check size={12} className="text-success" aria-hidden="true" />
@@ -1047,15 +1126,16 @@ export function SitesWorkspaceView({
                               <Copy size={12} aria-hidden="true" />
                             )}
                             {isCopied ? "已复制" : "复制链接"}
-                          </button>
-                          <button
-                            type="button"
+                          </Button>
+                          <Button
+                            variant="primary"
+                            size="sm"
                             onClick={() => onSelectSlug(site.slug)}
-                            className="inline-flex h-8 items-center gap-1 rounded-xl bg-primary px-2.5 text-caption font-medium text-primary-fg transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                            className="gap-1 px-2.5 text-caption"
                           >
                             <Settings2 size={12} aria-hidden="true" />
                             管理详情
-                          </button>
+                          </Button>
                         </div>
                       </div>
                     );
@@ -1108,51 +1188,8 @@ export function SitesWorkspaceView({
               ))}
             </div>
           </section>
-        </div>
-      )}
-
-      <Modal
-        open={Boolean(inviteToken)}
-        onOpenChange={(next) => !next && dismissInvite()}
-        title="接受网站协作邀请"
-        size="sm"
-      >
-        <div className="space-y-4">
-          {inviteLoading ? (
-            <Skeleton className="h-20 w-full rounded-xl" />
-          ) : inviteErr ? (
-            <Alert tone="danger">{inviteErr}</Alert>
-          ) : invitePreview ? (
-            <div className="oc-surface-recessed space-y-2 rounded-xl p-4 text-body">
-              <p className="font-semibold text-fg">{invitePreview.site.title}</p>
-              <p className="font-mono text-caption text-muted">{invitePreview.site.url}</p>
-              <p className="text-caption text-muted">
-                邀请人：{invitePreview.ownerDisplayName || invitePreview.ownerEmail || "网站所有者"} ·
-                授予角色：<strong className="text-fg">{roleLabel(invitePreview.role)}</strong>
-              </p>
-              {invitePreview.alreadyRole && (
-                <p className="text-caption text-success">
-                  你当前已是该网站的「{roleLabel(invitePreview.alreadyRole)}」。
-                </p>
-              )}
-            </div>
-          ) : null}
-          <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={dismissInvite}>
-              取消
-            </Button>
-            {invitePreview && (
-              <Button
-                variant="primary"
-                disabled={acceptingInvite}
-                onClick={() => void handleAcceptInvite()}
-              >
-                {acceptingInvite ? "加入中…" : "加入协作"}
-              </Button>
-            )}
-          </div>
-        </div>
-      </Modal>
-    </div>
+      </WorkspacePageShell>
+      {inviteModal}
+    </>
   );
 }

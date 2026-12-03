@@ -37,10 +37,9 @@ import {
   taskboardErrorMessage,
 } from '../../lib/taskboard'
 import type { AuthSession } from '../../lib/types'
-import { cn } from '../../lib/utils'
-import { Markdown } from '../Markdown'
-import { Badge, Button, Field, IconButton, Input, ListSkeleton, Select, Sheet, useToast } from '../ui'
-import { ticketTypeBadgeClass, ticketTypeIcon } from './TicketCard'
+import { Markdown } from "../Markdown";
+import { Badge, Button, Field, IconButton, Input, ListSkeleton, Select, Sheet, useToast } from "../ui";
+import { ticketTypeIcon } from "./TicketCard";
 import { LOCAL_COMMENT_ID_PREFIX, TicketTimeline } from './TicketTimeline'
 import { useTimelineHistory } from './timelineHistory'
 
@@ -124,12 +123,10 @@ function DrawerBar({
 }) {
   const Icon = ticketType ? ticketTypeIcon(ticketType) : null
   return (
-    <div className="oc-surface-glass sticky top-0 z-10 flex shrink-0 items-center justify-between gap-2 border-x-0 border-t-0 border-b border-border/70 px-4 py-2.5">
+    <div className="sticky top-0 z-10 flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-surface px-4 py-2.5">
       <div className="flex min-w-0 items-center gap-2">
         {ticketType && Icon ? (
-          <span className={cn('size-6 rounded-md', ticketTypeBadgeClass(ticketType))} aria-hidden>
-            <Icon size={12} />
-          </span>
+          <Icon size={14} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
         ) : null}
         <p className="inline-flex min-w-0 items-center truncate rounded-md bg-hover px-2 py-0.5 font-mono text-caption font-medium tracking-tight text-muted tabular-nums">
           {label}
@@ -146,7 +143,7 @@ function DrawerBar({
         <X size={16} />
       </IconButton>
     </div>
-  )
+  );
 }
 
 export function TicketDrawer({
@@ -847,10 +844,10 @@ export function TicketDrawer({
           ref={scrollContainer}
           className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-4 pt-3 pb-5"
         >
-          <div>
+          <div className="border-b border-border/60 pb-3.5">
             {editing ? (
               <div
-                className="oc-surface-card flex flex-col gap-3 rounded-xl p-3.5"
+                className="flex flex-col gap-3"
                 data-testid="ticket-drawer-edit-form"
               >
                 <Field label="标题" required>
@@ -894,7 +891,7 @@ export function TicketDrawer({
                     任务已被更新，当前草稿已保留。保存时会检查冲突；可放弃修改后重新编辑最新内容。
                   </output>
                 )}
-                <div className="flex flex-wrap gap-1.5 border-t border-border/60 pt-2.5">
+                <div className="flex flex-wrap gap-1.5 pt-1">
                   <Button
                     type="button"
                     size="sm"
@@ -911,7 +908,7 @@ export function TicketDrawer({
                 </div>
               </div>
             ) : (
-              <div className="oc-surface-card flex flex-col gap-2.5 rounded-xl p-3.5">
+              <div className="flex flex-col gap-2.5">
                 <h2 className="text-title font-semibold leading-snug tracking-tight text-fg">
                   {current.title}
                 </h2>
@@ -924,26 +921,16 @@ export function TicketDrawer({
                   {stageName && (<><span className="sr-only"> · </span><Badge tone="info" size="sm">{stageName}</Badge></>)}
                 </div>
                 {(assigneeLabel(current.assignee) || current.approvedBy) && (
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-caption text-muted">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-caption text-muted">
                     {assigneeLabel(current.assignee) && (
                       <span className="inline-flex items-center gap-1.5">
-                        <span
-                          className="oc-avatar-ring inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent"
-                          aria-hidden
-                        >
-                          <Bot size={10} />
-                        </span>
+                        <Bot size={12} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
                         <span>{assigneeLabel(current.assignee)}</span>
                       </span>
                     )}
                     {current.approvedBy && (
                       <span className="inline-flex items-center gap-1.5">
-                        <span
-                          className="oc-avatar-ring inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-hover text-muted"
-                          aria-hidden
-                        >
-                          <UserCheck size={10} />
-                        </span>
+                        <UserCheck size={12} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
                         <span>批准人 {assigneeLabel(current.approvedBy) ?? current.approvedBy}</span>
                       </span>
                     )}
@@ -958,9 +945,9 @@ export function TicketDrawer({
               <details
                 open={descriptionOpen}
                 onToggle={(event) => setDescriptionOpen(event.currentTarget.open)}
-                className="oc-surface-card group rounded-xl px-3.5 py-2"
+                className="group border-b border-border/60 pb-3"
               >
-                <summary className="flex min-h-11 cursor-pointer select-none items-center justify-between gap-2 text-caption font-medium text-muted [&::-webkit-details-marker]:hidden">
+                <summary className="flex min-h-9 cursor-pointer select-none items-center justify-between gap-2 text-caption font-medium text-muted [&::-webkit-details-marker]:hidden">
                   <span>任务说明</span>
                   <ChevronDown
                     size={14}
@@ -969,18 +956,18 @@ export function TicketDrawer({
                   />
                 </summary>
                 {descriptionOpen && (
-                  <div className="mt-1 border-t border-border/60 pt-2.5 pb-1">
+                  <div className="pt-2">
                     <TicketMarkdown testId="ticket-body-md">{current.body}</TicketMarkdown>
                   </div>
                 )}
               </details>
             ) : (
-              <p className="oc-surface-recessed rounded-xl px-3.5 py-2.5 text-meta text-faint">
+              <p className="border-b border-border/60 pb-3 text-meta text-faint">
                 还没有描述
               </p>
             ))}
 
-          {current.status === 'blocked' && current.blockedReason && (
+          {current.status === "blocked" && current.blockedReason && (
             <p className="oc-callout oc-callout-danger rounded-xl px-3.5 py-2.5 text-body text-danger">
               受阻：{current.blockedReason}
             </p>
@@ -988,10 +975,8 @@ export function TicketDrawer({
 
           {needsSetup && (
             <div className="oc-callout oc-callout-warning flex flex-col gap-2 rounded-xl px-3.5 py-3 text-body">
-              <div className="flex items-start gap-2.5">
-                <span className="oc-icon-badge oc-icon-badge-warning mt-0.5 size-7 rounded-lg" aria-hidden>
-                  <Wrench size={14} />
-                </span>
+              <div className="flex items-start gap-2">
+                <Wrench size={14} strokeWidth={1.75} className="mt-0.5 shrink-0 text-warning" aria-hidden />
                 <p className="min-w-0 flex-1 text-fg">执行助手待配置，请先选择已安装且可用的助手。</p>
               </div>
               {onConfigureStage && (
@@ -1010,7 +995,7 @@ export function TicketDrawer({
             </div>
           )}
 
-          <div className="oc-surface-recessed flex flex-wrap items-center gap-1.5 rounded-xl p-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             {actions}
             {!editing && current.status !== 'done' && current.status !== 'canceled' && (
               <Button

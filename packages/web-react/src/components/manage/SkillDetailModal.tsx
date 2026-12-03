@@ -305,7 +305,7 @@ export function SkillBookCover({
         "relative flex flex-col justify-between overflow-hidden border border-fg/10 select-none dark:border-fg/15",
         isMini
           ? "oc-manus-skill-cover h-[142px] w-[114px] rounded-t-xl rounded-b-sm p-2.5"
-          : "h-[146px] w-[122px] rounded-r-xl rounded-l-[4px] p-3 shadow-[0_12px_26px_-12px_rgba(0,0,0,0.22),0_3px_8px_-2px_rgba(0,0,0,0.08),inset_0_1px_0_rgba(255,255,255,0.65)] transition-transform duration-200 ease-out group-hover:-translate-y-1 dark:shadow-[0_14px_28px_-10px_rgba(0,0,0,0.62),0_4px_10px_-2px_rgba(0,0,0,0.38),inset_0_1px_0_rgba(255,255,255,0.08)]",
+          : "h-[146px] w-[122px] rounded-r-xl rounded-l-sm p-3 shadow-[0_12px_26px_-12px_rgba(0,0,0,0.22),0_3px_8px_-2px_rgba(0,0,0,0.08),inset_0_1px_0_rgba(255,255,255,0.65)] transition-transform duration-200 ease-out group-hover:-translate-y-1 dark:shadow-[0_14px_28px_-10px_rgba(0,0,0,0.62),0_4px_10px_-2px_rgba(0,0,0,0.38),inset_0_1px_0_rgba(255,255,255,0.08)]",
         className,
       )}
     >
@@ -315,13 +315,13 @@ export function SkillBookCover({
 
       {/* 顶部标题区 */}
       <div className="relative z-[1] pl-2">
-        <span className="inline-block font-mono text-[9.5px] font-medium tracking-wider uppercase opacity-60">
+        <span className="inline-block font-mono text-caption font-medium tracking-wider uppercase opacity-60">
           {theme.category}
         </span>
         <div
           className={cn(
             "mt-0.5 line-clamp-2 font-serif font-semibold leading-snug tracking-tight",
-            isMini ? "text-[11.5px]" : "text-[12.5px]",
+            isMini ? "text-caption" : "text-meta",
           )}
         >
           {title}

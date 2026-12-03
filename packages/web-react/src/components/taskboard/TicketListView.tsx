@@ -1,4 +1,4 @@
-import { Bot, ListFilter, Plus, SlidersHorizontal, X } from 'lucide-react'
+import { Bot, ListFilter, Plus, Search, SlidersHorizontal, X } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useMdViewport } from '../../hooks/useMdViewport'
 import {
@@ -17,7 +17,7 @@ import {
 } from '../../lib/taskboard'
 import { cn } from '../../lib/utils'
 import { Badge, Button, EmptyState, Input, Select, TimeAgo } from '../ui'
-import { TicketCard, ticketTypeBadgeClass, ticketTypeIcon } from './TicketCard'
+import { TicketCard, ticketTypeIcon } from "./TicketCard";
 
 function ticketStatusTone(status: TicketStatus): 'danger' | 'success' | 'warning' | 'info' | 'accent' | 'neutral' {
   if (status === 'blocked') return 'danger'
@@ -177,33 +177,33 @@ export function TicketListView({
     <div
       id="ticket-list-advanced-filters"
       data-testid="ticket-list-advanced-filters"
-      className="grid grid-cols-2 gap-2 md:flex md:flex-wrap md:items-end"
+      className="grid grid-cols-2 gap-2 md:flex md:flex-wrap md:items-center"
     >
       <Select
         aria-label="按类型筛选"
-        className="w-full md:w-36"
+        className="w-full md:w-28"
         inputSize="sm"
-        value={query.type ?? ''}
+        value={query.type ?? ""}
         onValueChange={(type) => onQueryChange({ ...query, type: type || undefined })}
         options={[
-          { value: '', label: '全部类型' },
+          { value: "", label: "全部类型" },
           ...TICKET_TYPES.map((t) => ({ value: t, label: TICKET_TYPE_LABEL[t] })),
         ]}
       />
       <Select
         aria-label="按优先级筛选"
-        className="w-full md:w-36"
+        className="w-full md:w-32"
         inputSize="sm"
-        value={query.priority ?? ''}
+        value={query.priority ?? ""}
         onValueChange={(priority) => onQueryChange({ ...query, priority: priority || undefined })}
         options={[
-          { value: '', label: '全部优先级' },
+          { value: "", label: "全部优先级" },
           ...TICKET_PRIORITIES.map((p) => ({ value: p, label: PRIORITY_LABEL[p] })),
         ]}
       />
       <Select
         aria-label="按状态筛选"
-        className="w-full md:w-44"
+        className="w-full md:w-40"
         inputSize="sm"
         value={statusValue}
         onValueChange={(status) => onQueryChange({ ...query, status: status || undefined })}
@@ -211,21 +211,21 @@ export function TicketListView({
       />
       <Select
         aria-label="按执行者筛选"
-        className="w-full md:w-40"
+        className="w-full md:w-36"
         inputSize="sm"
-        value={query.assignee ?? ''}
+        value={query.assignee ?? ""}
         onValueChange={(assignee) => onQueryChange({ ...query, assignee: assignee || undefined })}
         options={agentOptions}
       />
       <Input
         aria-label="按标签筛选"
         inputSize="sm"
-        className="col-span-2 w-full md:w-36"
+        className="col-span-2 w-full md:w-32"
         placeholder="输入标签"
         value={labelDraft}
         onChange={(e) => {
-          setLabelDraft(e.target.value)
-          scheduleQuery({ label: e.target.value || undefined })
+          setLabelDraft(e.target.value);
+          scheduleQuery({ label: e.target.value || undefined });
         }}
         {...compositionHandlers}
       />
@@ -242,7 +242,7 @@ export function TicketListView({
         </Button>
       )}
     </div>
-  )
+  );
 
   const renderEmpty = () => {
     const searching = !!query.q
@@ -284,34 +284,45 @@ export function TicketListView({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 px-4 pb-4">
+    <div className="flex min-h-0 flex-1 flex-col gap-3 px-4 pb-4 sm:px-6">
       {hideFilters ? null : (
-        <div className="oc-surface-card flex flex-col gap-2.5 rounded-xl p-3">
-          <div className="flex items-center gap-2">
-            <Input
-              aria-label="搜索单据"
-              inputSize="sm"
-              className="min-w-0 flex-1"
-              placeholder="搜索标题 / 编号"
-              value={qDraft}
-              onChange={(e) => {
-                setQDraft(e.target.value)
-                scheduleQuery({ q: e.target.value || undefined })
-              }}
-              {...compositionHandlers}
-            />
+        <div
+          data-testid="ticket-list-toolbar"
+          className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center"
+        >
+          <div className="flex min-w-0 items-center gap-2 md:w-60 md:shrink-0">
+            <div className="relative min-w-0 flex-1">
+              <Search
+                size={14}
+                strokeWidth={1.75}
+                aria-hidden="true"
+                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint"
+              />
+              <Input
+                aria-label="搜索单据"
+                inputSize="sm"
+                className="w-full pl-8"
+                placeholder="搜索标题 / 编号"
+                value={qDraft}
+                onChange={(e) => {
+                  setQDraft(e.target.value);
+                  scheduleQuery({ q: e.target.value || undefined });
+                }}
+                {...compositionHandlers}
+              />
+            </div>
             {!desktop && (
               <Button
                 type="button"
                 size="sm"
-                variant={filtersOpen || activeFilters > 0 ? 'secondary' : 'ghost'}
+                variant={filtersOpen || activeFilters > 0 ? "secondary" : "ghost"}
                 aria-expanded={filtersOpen}
                 // 面板收起时不落 aria-controls:指向不存在的节点在读屏上是静默失败(审计 T-17)。
-                aria-controls={filtersOpen ? 'ticket-list-advanced-filters' : undefined}
+                aria-controls={filtersOpen ? "ticket-list-advanced-filters" : undefined}
                 onClick={() => setFiltersOpen((open) => !open)}
               >
                 <SlidersHorizontal size={14} />
-                筛选{activeFilters > 0 ? ` ${activeFilters}` : ''}
+                筛选{activeFilters > 0 ? ` ${activeFilters}` : ""}
               </Button>
             )}
           </div>
@@ -379,9 +390,7 @@ export function TicketListView({
                         </td>
                         <td className="px-3 py-2.5 whitespace-nowrap">
                           <span className="inline-flex items-center gap-1.5 text-meta text-muted">
-                            <span className={cn('size-5 rounded-md', ticketTypeBadgeClass(ticket.type))} aria-hidden>
-                              <Icon size={11} />
-                            </span>
+                            <Icon size={14} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
                             {TICKET_TYPE_LABEL[ticket.type]}
                           </span>
                         </td>
@@ -398,12 +407,7 @@ export function TicketListView({
                         <td className="max-w-[10rem] truncate px-3 py-2.5 text-muted">
                           {agent ? (
                             <span className="inline-flex min-w-0 items-center gap-1.5">
-                              <span
-                                className="oc-avatar-ring inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent"
-                                aria-hidden
-                              >
-                                <Bot size={10} />
-                              </span>
+                              <Bot size={13} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
                               <span className="truncate">{agent}</span>
                             </span>
                           ) : (

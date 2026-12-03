@@ -86,8 +86,8 @@ const SEARCH_EXAMPLES: Record<BrowseKind, string> = {
   connector: "「文档」「代码」",
 };
 
-/** 卡片网格:手机单列,平板两列,桌面三列。分区视图与平铺视图共用。 */
-const GRID = "marketplace-grid grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3";
+/** 卡片网格:手机单列,平板两列,桌面三列,宽画布四列。分区视图与平铺视图共用。 */
+const GRID = "marketplace-grid grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4";
 
 function builtinPluginCard(entry: PluginEntry): MarketplaceCard {
   return {
@@ -411,6 +411,7 @@ export function BrowsePanel({
   onCreateInChat,
   onGoPublish,
   onOpenConnectors,
+  detailPresentation = "sheet",
 }: {
   auth: AuthSession;
   /** 仅展示该类目（存储层 kind；connector 在产品层显示为「插件」）。 */
@@ -430,6 +431,8 @@ export function BrowsePanel({
   /** 空目录时的出口:去发布自己的作品。 */
   onGoPublish?: () => void;
   onOpenConnectors?: (pluginSlug?: string) => void;
+  /** 详情视图呈现形态：sheet(默认右侧抽屉，工作区无弹窗嵌套) 或 modal。 */
+  detailPresentation?: "sheet" | "modal";
 }) {
   const toast = useToast();
   const narrow = useNarrowViewport();
@@ -750,7 +753,7 @@ export function BrowsePanel({
           </section>
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-linear-to-l from-elevated to-transparent sm:hidden"
+            className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-linear-to-l from-bg to-transparent sm:hidden"
           />
         </div>
       )}
@@ -936,6 +939,7 @@ export function BrowsePanel({
         slug={active}
         auth={auth}
         installed={active ? installed.get(active) : undefined}
+        presentation={detailPresentation}
         onClose={() => setActive(null)}
         onInstalled={onInstalled}
         onAskAiInChat={onAskAiInChat}

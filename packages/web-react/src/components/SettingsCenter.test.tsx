@@ -129,7 +129,7 @@ test('md 以上用 228px 统一分组竖导航（含账号卡、搜索框、图�
   expect(dialog).toHaveClass(
     'rounded-2xl',
     'md:max-w-[min(1040px,calc(100vw-2rem))]',
-    'md:h-[min(86dvh,680px)]',
+    'md:h-[min(88dvh,760px)]',
   )
 
   const desktopNav = screen.getByRole('tablist', { name: '设置分区' })

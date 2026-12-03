@@ -12,6 +12,7 @@ import {
   Terminal,
   ThumbsUp,
   Users,
+  X,
 } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { api, apiErrorMessage } from '../../lib/api'
@@ -36,7 +37,7 @@ import type {
 import { cn } from '../../lib/utils'
 import { AgentScopePicker, agentScopeLabels, normalizeAgentScope } from '../AgentScopePicker'
 import { Markdown } from '../Markdown'
-import { Alert, Badge, Button, EmptyState, Modal, Skeleton, StatusPill, Tooltip, cardVariants } from '../ui'
+import { Alert, Badge, Button, EmptyState, IconButton, Modal, Sheet, Skeleton, StatusPill, Tooltip, cardVariants } from '../ui'
 import { CardMark } from './CardMark'
 
 const ARTIFACT_LABEL = { skill: '技能', agent: '智能体', plugin: '插件' } as const
@@ -464,6 +465,7 @@ export function DetailModal({
   slug,
   auth,
   installed,
+  presentation = 'sheet',
   onClose,
   onInstalled,
   onAskAiInChat,
@@ -473,6 +475,8 @@ export function DetailModal({
   auth: AuthSession
   /** 已安装行(含 pin 的版本);未安装为 undefined。 */
   installed?: MarketplaceInstalled
+  /** 承载形态：sheet = 右侧滑出抽屉（默认，消除弹窗套弹窗）；modal = 居中弹窗（向后兼容）。 */
+  presentation?: 'sheet' | 'modal'
   onClose: () => void
   onInstalled: () => void
   /** AI 导购(批3):「在对话中试用」——关市场 → 新会话 → 预填安装+上手示例;缺省不渲染。 */
@@ -760,68 +764,61 @@ export function DetailModal({
     )
   }
 
-  return (
-    <Modal
-      open={!!slug}
-      onOpenChange={(o) => !o && onClose()}
-      // 全站信息密度最高的弹层之一(富介绍 + 徽章行 + 双栏 manifest + 代码块),
-      // 与同为「浏览并选择」的 AgentPicker 对齐到 lg(max-w-2xl)。
-      size="lg"
-      className="marketplace-detail"
-      // 头部与卡片同一枚首字方块(UI-5,不再是青柠底星芒);副标题说种类和版本,slug 这类内部标识不上头部。
-      title={
-        detail ? (
-          <span className="flex min-w-0 items-center gap-3">
-            <CardMark name={detail.name} category={detail.category} size="lg" />
-            <span className="min-w-0 break-words">{detail.name}</span>
-          </span>
-        ) : (
-          '市场详情'
-        )
-      }
-      description={detail ? `${ARTIFACT_LABEL[marketplaceArtifactKind(detail)]} · v${detail.version}` : undefined}
-      footer={
-        // 单个 flex item 拿满宽后可在内部分两行:第一行是就近的失败提示,第二行才是动作组。
-        <div className="flex w-full flex-col gap-2">
-          {actionErr && (
-            <Alert
-              tone="danger"
-              density="compact"
-              title="操作没有完成"
-              action={
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => (actionErr.retry === 'scope' ? saveScope() : install())}
-                >
-                  重试
-                </Button>
-              }
-              onDismiss={() => setActionErr(null)}
+  const titleNode = detail ? (
+    <span className="flex min-w-0 items-center gap-3">
+      <CardMark name={detail.name} category={detail.category} size="lg" />
+      <span className="min-w-0 break-words">{detail.name}</span>
+    </span>
+  ) : (
+    '市场详情'
+  )
+  const descriptionText = detail
+    ? `${ARTIFACT_LABEL[marketplaceArtifactKind(detail)]} · v${detail.version}`
+    : undefined
+  const footerNode = (
+    // 单个 flex item 拿满宽后可在内部分两行:第一行是就近的失败提示,第二行才是动作组。
+    <div className="flex w-full flex-col gap-2">
+      {actionErr && (
+        <Alert
+          tone="danger"
+          density="compact"
+          title="操作没有完成"
+          action={
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => (actionErr.retry === 'scope' ? saveScope() : install())}
             >
-              {actionErr.message}
-            </Alert>
-          )}
-          {/* 窄屏:「关闭」让位给右上 ✕,剩下的动作并排各占一半(改造前三枚全宽按钮竖着堆约 200px,
-              吃掉 ¼ 视口);只把 Button 拉满,Badge 类结果保持自身宽度,不再被拉成一枚假按钮(K-04 / K-20)。 */}
-          <div className="flex flex-wrap items-center justify-end gap-2 max-sm:flex-nowrap max-sm:[&>button]:flex-1">
-            <Button variant="ghost" onClick={onClose} className="max-sm:hidden">
-              关闭
+              重试
             </Button>
-            {/* AI 导购次级入口:关市场 → 新会话 → 预填「装好并给上手示例」,发送权仍在用户。 */}
-            {onAskAiInChat && detail && detail.kind !== 'connector' && (
-              <Button
-                variant="secondary"
-                onClick={() => onAskAiInChat(marketTrySkillPrefill(detail.name, detail.slug))}
-              >
-                在对话中试用
-              </Button>
-            )}
-            {primaryAction()}
-          </div>
-        </div>
-      }
-    >
+          }
+          onDismiss={() => setActionErr(null)}
+        >
+          {actionErr.message}
+        </Alert>
+      )}
+      {/* 窄屏:「关闭」让位给右上 ✕,剩下的动作并排各占一半(改造前三枚全宽按钮竖着堆约 200px,
+          吃掉 ¼ 视口);只把 Button 拉满,Badge 类结果保持自身宽度,不再被拉成一枚假按钮(K-04 / K-20)。 */}
+      <div className="flex flex-wrap items-center justify-end gap-2 max-sm:flex-nowrap max-sm:[&>button]:flex-1">
+        <Button variant="ghost" onClick={onClose} className="max-sm:hidden">
+          关闭
+        </Button>
+        {/* AI 导购次级入口:关市场 → 新会话 → 预填「装好并给上手示例」,发送权仍在用户。 */}
+        {onAskAiInChat && detail && detail.kind !== 'connector' && (
+          <Button
+            variant="secondary"
+            onClick={() => onAskAiInChat(marketTrySkillPrefill(detail.name, detail.slug))}
+          >
+            在对话中试用
+          </Button>
+        )}
+        {primaryAction()}
+      </div>
+    </div>
+  )
+
+  const bodyNode = (
+    <>
       {!detail && !loadErr ? (
         <DetailSkeleton />
       ) : loadErr && !detail ? (
@@ -1171,6 +1168,60 @@ export function DetailModal({
           ) : null}
         </div>
       ) : null}
+    </>
+  )
+
+  if (presentation === 'sheet') {
+    return (
+      <Sheet
+        open={!!slug}
+        onOpenChange={(o) => !o && onClose()}
+        side="right"
+        srTitle={detail ? `${detail.name} 详情` : '能力市场详情'}
+        className="marketplace-detail w-full max-w-none bg-elevated sm:w-[min(92vw,680px)]"
+      >
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-border/80 px-5 py-4">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-title font-semibold tracking-tight text-fg">{titleNode}</h2>
+            {descriptionText && (
+              <p className="mt-1 text-meta text-muted">{descriptionText}</p>
+            )}
+          </div>
+          <IconButton
+            aria-label="关闭"
+            title="关闭"
+            variant="muted"
+            size="sm"
+            onClick={onClose}
+            className="shrink-0 [@media(hover:none)]:size-11"
+          >
+            <X size={18} strokeWidth={1.75} />
+          </IconButton>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
+          {bodyNode}
+        </div>
+        <div className="shrink-0 border-t border-border/80 bg-surface/65 px-5 py-3.5">
+          {footerNode}
+        </div>
+      </Sheet>
+    )
+  }
+
+  return (
+    <Modal
+      open={!!slug}
+      onOpenChange={(o) => !o && onClose()}
+      // 全站信息密度最高的弹层之一(富介绍 + 徽章行 + 双栏 manifest + 代码块),
+      // 与同为「浏览并选择」的 AgentPicker 对齐到 lg(max-w-2xl)。
+      size="lg"
+      className="marketplace-detail"
+      // 头部与卡片同一枚首字方块(UI-5,不再是青柠底星芒);副标题说种类和版本,slug 这类内部标识不上头部。
+      title={titleNode}
+      description={descriptionText}
+      footer={footerNode}
+    >
+      {bodyNode}
     </Modal>
   )
 }

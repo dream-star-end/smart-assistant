@@ -605,12 +605,14 @@ describe('T-15 卡片语义', () => {
     expect(screen.getByTestId('ticket-assignee')).toHaveTextContent('coding-assistant')
   })
 
-  test('紧凑态隐藏状态徽章（列名已表达），受阻仍保留', () => {
+  test('紧凑态隐藏状态徽章（列名已表达），受阻仅渲染 1 个标签且带 shrink-0', () => {
     wrap(<TicketCard ticket={ticket({ status: 'ready' })} compact hideStatus />)
     expect(screen.queryByText('待执行')).not.toBeInTheDocument()
+    expect(screen.getByTestId('ticket-card').className).toMatch(/\bshrink-0\b/)
     cleanup()
     wrap(<TicketCard ticket={ticket({ status: 'blocked', blockedReason: '等文案' })} compact hideStatus />)
-    expect(screen.getAllByText('受阻').length).toBeGreaterThan(0)
+    expect(screen.getByTestId('ticket-card').className).toMatch(/\bshrink-0\b/)
+    expect(screen.getAllByText('受阻')).toHaveLength(1)
   })
 })
 
@@ -808,3 +810,69 @@ describe('T-14 / T-21 成本与周报', () => {
     expect(screen.getByRole('button', { name: '刷新' })).toBeDisabled()
   })
 })
+
+describe("OCV5-1003 任务面板 P0/P1 视觉与结构回归", () => {
+  test("桌面端与移动端统一使用顶栏 ⋯ 更多菜单访问 5 个配置项，且切换器展示干净项目名与 2px 底线 Tabs", async () => {
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes("min-width"),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    try {
+      const p1 = project({ id: "p1", key: "OCV5", name: "V5个人版和商业版任务系统" });
+      const p2 = project({ id: "p2", key: "DOCS", name: "产品文档站" });
+      vi.spyOn(taskboardApi, "listProjects").mockResolvedValue([p1, p2]);
+      vi.spyOn(taskboardApi, "listAgents").mockResolvedValue([{ id: "coding-assistant", name: "编码助手" }]);
+      vi.spyOn(taskboardApi, "listTickets").mockResolvedValue({ items: [ticket()], total: 1 });
+      vi.spyOn(taskboardApi, "getProjectBoard").mockResolvedValue({
+        project: p1,
+        pipeline,
+        ticketType: "bug",
+        columns: [{ stage: stage(), tickets: [] }],
+        inbox: [],
+        backlog: { tickets: [ticket({ status: "blocked", blockedReason: "等待评审" })] },
+      });
+      renderBoard();
+
+      const select = (await screen.findByTestId("taskboard-project-select")) as HTMLSelectElement;
+      expect([...select.options].map((o) => o.textContent)).toEqual([
+        "V5个人版和商业版任务系统",
+        "产品文档站",
+      ]);
+
+      // 桌面端顶栏不铺开 5 个低频配置按钮，统一收进 ⋯ 更多菜单
+      const toolbar = screen.getByTestId("taskboard-responsive-toolbar");
+      expect(within(toolbar).queryByTestId("stage-settings-open")).toBeNull();
+      expect(within(toolbar).queryByTestId("board-settings-open")).toBeNull();
+      expect(within(toolbar).getByTestId("ticket-create-toggle")).toBeInTheDocument();
+      expect(within(toolbar).getByTestId("taskboard-config-menu")).toBeInTheDocument();
+
+      // 一级页签采用统一 underline 变体
+      const tablist = screen.getByRole("tablist", { name: "任务面板功能" });
+      expect(tablist).toHaveAttribute("data-tabs-variant", "underline");
+
+      // 空列外框不带 border-dashed（避免双层虚线套娃），受阻卡片仅 1 个「受阻」标签且带 shrink-0
+      const emptyCol = await screen.findByTestId("taskboard-column");
+      expect(emptyCol.className).not.toMatch(/\bborder-dashed\b/);
+      const card = await screen.findByTestId("ticket-card");
+      expect(card.className).toMatch(/\bshrink-0\b/);
+      expect(within(card).getAllByText("受阻")).toHaveLength(1);
+
+      // 打开 ⋯ 更多菜单验证 5 个配置项完整可达
+      await openConfigMenu();
+      expect(await screen.findByTestId("project-edit-open")).toHaveTextContent("管理项目");
+      expect(screen.getByTestId("project-create-open")).toHaveTextContent("新建工作项目");
+      expect(screen.getByTestId("stage-settings-open")).toHaveTextContent("流水线配置");
+      expect(screen.getByTestId("template-library-open")).toHaveTextContent("流水线模板");
+      expect(screen.getByTestId("board-settings-open")).toHaveTextContent("护栏设置");
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
+});

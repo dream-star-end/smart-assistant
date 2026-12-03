@@ -21,7 +21,7 @@ import type {
   User,
 } from "../../lib/types";
 import { cn, formatCredits } from "../../lib/utils";
-import { Alert, Badge, Button, Progress, Skeleton, Spinner, Tabs } from "../ui";
+import { Alert, Badge, Button, Progress, SegmentedControl, Skeleton, Spinner } from "../ui";
 import { insufficientCreditsCopy } from "../../lib/chat/pure";
 import { CreateOrgDialog } from "../org/CreateOrgWizard";
 import { rememberSubscriptionPaid, requestSubscribeIntent } from "./SubscriptionDialog";
@@ -337,7 +337,7 @@ export function AccountTab({
                   套餐信息加载失败 · 重试
                 </button>
               ) : (
-                <span className="font-serif text-xl font-semibold tracking-tight text-fg">
+                <span className="text-xl font-semibold tracking-tight text-fg">
                   {sub?.planName ?? "免费版"}
                 </span>
               )}
@@ -592,11 +592,12 @@ export function AccountTab({
             <TrendingUp size={15} strokeWidth={1.75} className="text-muted" aria-hidden />
             <div className="text-section font-semibold text-fg">积分收支</div>
           </div>
-          <Tabs
+          <SegmentedControl<UsageReportWindow>
             aria-label="收支统计窗口"
+            size="sm"
             value={acctWindow}
-            onValueChange={(v) => setAcctWindow(v as UsageReportWindow)}
-            items={ACCT_WINDOWS}
+            onValueChange={setAcctWindow}
+            options={ACCT_WINDOWS}
           />
         </div>
         <div className="pb-2 text-caption font-medium uppercase tracking-wide text-faint">

@@ -255,13 +255,14 @@ describe("LibraryWorkspaceView", () => {
     expect(screen.getByTestId("library-total-badge")).toHaveTextContent("5");
 
     // Category filter: 图片
-    fireEvent.click(screen.getByRole("button", { name: /^图片/ }));
+    const categoryTabs = screen.getByRole("tablist", { name: "文件分类筛选" });
+    expect(categoryTabs).toHaveAttribute("data-tabs-variant", "underline");
+    fireEvent.click(within(categoryTabs).getByRole("tab", { name: /^图片/ }));
     expect(screen.getByText("architecture-diagram.png")).toBeInTheDocument();
     expect(screen.queryByText("Q4市场调研报告.pdf")).not.toBeInTheDocument();
 
     // Reset category to 全部
-    const categoryNav = screen.getByRole("navigation", { name: "文件分类筛选" });
-    fireEvent.click(within(categoryNav).getByRole("button", { name: /^全部/ }));
+    fireEvent.click(within(categoryTabs).getByRole("tab", { name: /^全部/ }));
     expect(screen.getByText("Q4市场调研报告.pdf")).toBeInTheDocument();
 
     // Source filter: 会话产出 triggers backend query with source=output

@@ -32,6 +32,8 @@ import type { AuthSession, ChatProject, LockedPublicModel, Message, PublicModel,
 import {
   activePanelOf,
   type BoardViewParam,
+  type MarketRouteKind,
+  type MarketRouteTab,
   type PluginsSkillsRouteTab,
   type ProjectRoute,
   type WorkspaceView,
@@ -540,6 +542,7 @@ export function isDraftPreparationEnabled(input: {
   pluginsSkillsOpen?: boolean;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
+  marketOpen?: boolean;
   collabMode: CollabMode;
   modelId: string | undefined;
   serviceTier: ServiceTier | null;
@@ -555,7 +558,8 @@ export function isDraftPreparationEnabled(input: {
     input.libraryOpen ||
     input.pluginsSkillsOpen ||
     input.automationsOpen ||
-    input.memoryOpen
+    input.memoryOpen ||
+    input.marketOpen
   )
     return false;
   if (input.collabMode !== "solo" || !input.modelId) return false;
@@ -632,6 +636,10 @@ export function useAppRouteSync(input: {
   setAutomationsOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
   memoryOpen?: boolean;
   setMemoryOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
+  marketOpen?: boolean;
+  setMarketOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
+  marketTab?: MarketRouteTab;
+  openMarket?: (tab?: MarketRouteTab, kind?: MarketRouteKind) => void;
   projectHome: ProjectRoute | null;
   setProjectHome: React.Dispatch<React.SetStateAction<ProjectRoute | null>>;
   pendingRouteProject: ProjectRoute | null;
@@ -649,7 +657,7 @@ export function useAppRouteSync(input: {
   const activePanel = activePanelOf({
     help: overlays.tutorialOpen,
     settings: overlays.settingsOpen,
-    market: overlays.marketplaceOpen,
+    market: false,
     manage: false,
     org: overlays.orgOpen,
   });
@@ -667,9 +675,11 @@ export function useAppRouteSync(input: {
               ? "automations"
               : input.memoryOpen
                 ? "memory"
-                : input.projectHome
-                  ? "project"
-                  : "chat";
+                : input.marketOpen
+                  ? "market"
+                  : input.projectHome
+                    ? "project"
+                    : "chat";
 
   useAppRoute({
     enabled: input.routingEnabled,
@@ -706,12 +716,15 @@ export function useAppRouteSync(input: {
       input.setPluginsSkillsOpenState?.(false);
       input.setAutomationsOpenState?.(false);
       input.setMemoryOpenState?.(false);
+      input.setMarketOpenState?.(false);
       input.setProjectHome(route);
     },
     siteSlug: input.activeSiteSlug,
     onOpenSites: (slug) => input.openSites(slug),
     pluginsTab: input.pluginsSkillsTab,
     onOpenPluginsSkills: (tab) => input.openPluginsSkills?.(tab),
+    marketTab: input.marketTab,
+    onOpenMarket: (tab, kind) => input.openMarket?.(tab, kind),
     onPopWorkspace: (ws) => {
       input.setBoardOpenState(TASKBOARD_ENABLED && ws === "board");
       if (ws !== "sites") {
@@ -722,6 +735,7 @@ export function useAppRouteSync(input: {
       input.setPluginsSkillsOpenState?.(ws === "plugins");
       input.setAutomationsOpenState?.(ws === "automations");
       input.setMemoryOpenState?.(ws === "memory");
+      input.setMarketOpenState?.(ws === "market");
       if (ws !== "project") input.setProjectHome(null);
     },
     onPopBoardParams: (nextView, ticket, ticketType) => {

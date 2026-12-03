@@ -422,79 +422,76 @@ function BoardColumnFrame({
   const canDrop = !isOrigin && (allowed?.has(dropId) ?? false)
   const forbidden = dragging && !isOrigin && !canDrop
   const hover = dragging && canDrop && hoverDropId === dropId
-  const backlog = variant === 'backlog'
-  const inbox = variant === 'inbox'
-  const empty = count === 0
+  const backlog = variant === "backlog";
+  const inbox = variant === "inbox";
 
   useEffect(() => {
-    if (!dragging) dragDepth.current = 0
-  }, [dragging])
+    if (!dragging) dragDepth.current = 0;
+  }, [dragging]);
 
   const handleDragEnter = (e: DragEvent<HTMLElement>) => {
-    dragDepth.current += 1
-    onDragOver(dropId, e)
-  }
+    dragDepth.current += 1;
+    onDragOver(dropId, e);
+  };
 
   const handleDragLeave = (e: DragEvent<HTMLElement>) => {
-    dragDepth.current -= 1
-    if (dragDepth.current > 0) return
-    dragDepth.current = 0
-    const related = e.relatedTarget
+    dragDepth.current -= 1;
+    if (dragDepth.current > 0) return;
+    dragDepth.current = 0;
+    const related = e.relatedTarget;
     if (related instanceof Node && e.currentTarget.contains(related)) {
-      dragDepth.current = 1
-      return
+      dragDepth.current = 1;
+      return;
     }
-    onDragLeave(dropId)
-  }
+    onDragLeave(dropId);
+  };
 
   const handleDrop = (e: DragEvent<HTMLElement>) => {
-    dragDepth.current = 0
-    onDrop(dropId, e)
-  }
+    dragDepth.current = 0;
+    onDrop(dropId, e);
+  };
 
-  const columnBadge = backlog
-    ? { cls: 'oc-icon-badge', icon: <Archive size={13} aria-hidden /> }
-    : inbox
-      ? { cls: 'oc-icon-badge oc-icon-badge-warning', icon: <Inbox size={13} aria-hidden /> }
-      : kind === 'ai'
-        ? { cls: 'oc-icon-badge oc-icon-badge-info', icon: <AtelierIcon name="agent" size={13} /> }
-        : kind === 'human'
-          ? { cls: 'oc-icon-badge oc-icon-badge-accent', icon: <UserCheck size={13} aria-hidden /> }
-          : kind === 'gate'
-            ? { cls: 'oc-icon-badge oc-icon-badge-success', icon: <AtelierIcon name="shield" size={13} /> }
-            : { cls: 'oc-icon-badge', icon: <Columns3 size={13} aria-hidden /> }
+  const columnIcon = backlog ? (
+    <Archive size={14} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
+  ) : inbox ? (
+    <Inbox size={14} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
+  ) : kind === "ai" ? (
+    <AtelierIcon name="agent" size={14} className="shrink-0 text-faint" />
+  ) : kind === "human" ? (
+    <UserCheck size={14} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
+  ) : kind === "gate" ? (
+    <AtelierIcon name="shield" size={14} className="shrink-0 text-faint" />
+  ) : (
+    <Columns3 size={14} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
+  );
 
   return (
     <section
       data-testid={
-        backlog ? 'taskboard-backlog-column' : inbox ? 'taskboard-inbox-column' : 'taskboard-column'
+        backlog ? "taskboard-backlog-column" : inbox ? "taskboard-inbox-column" : "taskboard-column"
       }
       data-stage-id={backlog ? BACKLOG_DROP_ID : inbox ? INBOX_DROP_ID : stageId}
       data-drop-id={dropId}
-      data-drop-allowed={dragging && canDrop ? 'true' : undefined}
-      data-drop-source={isOrigin ? 'true' : undefined}
-      data-drop-disabled={forbidden ? 'true' : undefined}
-      data-drop-hover={hover ? 'true' : undefined}
+      data-drop-allowed={dragging && canDrop ? "true" : undefined}
+      data-drop-source={isOrigin ? "true" : undefined}
+      data-drop-disabled={forbidden ? "true" : undefined}
+      data-drop-hover={hover ? "true" : undefined}
       aria-disabled={forbidden || undefined}
       onDragEnter={handleDragEnter}
       onDragOver={(e) => onDragOver(dropId, e)}
       onDrop={handleDrop}
       onDragLeave={handleDragLeave}
       className={cn(
-        // 桌面列宽随容器伸缩(14–18rem):1440px 视口下六列尽量排开,不再固定 288px 把最后一列
-        // 整个推到视口外(审计 T-24);仍溢出时右侧有渐隐 + 箭头提示。
-        'oc-surface-recessed flex w-[calc(100vw-2rem)] max-w-[20rem] shrink-0 snap-start flex-col rounded-2xl p-2 transition-[border-color,background-color,box-shadow,opacity] duration-150 md:w-[clamp(14rem,calc((100%_-_5.75rem)/6),18rem)] md:max-w-none md:snap-none',
-        (backlog || inbox || empty) && 'border-dashed',
-        dragging && canDrop && 'border-solid border-accent/70 bg-accent-soft/60',
-        hover && 'border-accent ring-2 ring-accent/50',
-        forbidden && 'opacity-40',
+        // 移动端列宽 86vw 露出下一列一角增强可横滑感知；桌面列宽随容器伸缩(14–18rem)。
+        "oc-surface-recessed flex w-[86vw] max-w-[21rem] shrink-0 snap-start flex-col rounded-2xl p-2 transition-[border-color,background-color,box-shadow,opacity] duration-150 md:w-[clamp(14rem,calc((100%_-_5.75rem)/6),18rem)] md:max-w-none md:snap-none",
+        dragging && canDrop && "border-solid border-accent/70 bg-accent-soft/60",
+        hover && "border-accent ring-2 ring-accent/50",
+        forbidden && "opacity-40",
       )}
     >
       <header className="sticky top-0 z-10 rounded-t-xl px-1.5 pt-1 pb-2">
         <h3 className="flex min-w-0 items-center gap-1.5 text-section font-semibold tracking-tight text-fg">
-          <span className={cn('size-6 rounded-md', columnBadge.cls)} aria-hidden>
-            {columnBadge.icon}
-          </span>
+          {columnIcon}
           <span className="truncate">{title}</span>
           {typeLabel && (
             <span data-testid="column-type-filter" className="shrink-0 text-caption font-normal text-faint">
@@ -502,7 +499,7 @@ function BoardColumnFrame({
             </span>
           )}
           <Badge
-            tone={inbox && count > 0 ? 'warning' : 'neutral'}
+            tone={inbox && count > 0 ? "warning" : "neutral"}
             size="sm"
             data-testid="column-count"
             className="ml-auto tabular-nums"
@@ -520,14 +517,14 @@ function BoardColumnFrame({
         )}
         {!backlog && !inbox && kind && (
           <p className="mt-1 text-caption leading-snug text-faint">
-            {kind === 'ai' ? 'AI 站' : kind === 'human' ? '人工站' : '闸门'}
+            {kind === "ai" ? "AI 站" : kind === "human" ? "人工站" : "闸门"}
           </p>
         )}
       </header>
-      <div className="flex min-h-[12rem] min-w-0 flex-1 flex-col gap-2 overflow-y-auto px-0.5 pb-0.5">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-y-auto px-0.5 pb-0.5">
         {hover && <DropPlaceholder />}
         {children}
       </div>
     </section>
-  )
+  );
 }

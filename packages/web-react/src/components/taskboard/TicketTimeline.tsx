@@ -536,8 +536,8 @@ function TimelineGroupView({
         <div
           className={
             richCard
-              ? 'oc-surface-card mt-1.5 rounded-xl px-3.5 py-2.5'
-              : 'oc-surface-recessed mt-1.5 rounded-xl px-3 py-2'
+              ? "mt-1.5 rounded-lg border border-border/70 bg-surface px-3.5 py-2.5"
+              : "mt-1.5 rounded-lg bg-hover/40 px-3 py-2"
           }
         >
           <GroupBodies group={group} stageById={stageById} stageName={stageName} />

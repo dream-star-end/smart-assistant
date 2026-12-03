@@ -82,9 +82,7 @@ export type AppNavigationActionsInput = {
   openMemory: () => void;
   openPluginsSkills: (tab?: PluginsSkillsRouteTab) => void;
   openAutomations: () => void;
-  setMarketplaceBrowseKind: React.Dispatch<React.SetStateAction<MarketplaceKind>>;
-  setMarketplaceOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setMarketplaceTab: React.Dispatch<React.SetStateAction<MarketplaceTab>>;
+  openMarket: (tab?: MarketplaceTab, kind?: MarketplaceKind) => void;
   setMobileNavOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setModelPrefs: React.Dispatch<React.SetStateAction<PrefsView>>;
   setOrgOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -137,9 +135,7 @@ export function useAppNavigationActions({
   openMemory,
   openPluginsSkills,
   openAutomations,
-  setMarketplaceBrowseKind,
-  setMarketplaceOpen,
-  setMarketplaceTab,
+  openMarket,
   setMobileNavOpen,
   setModelPrefs,
   setOrgOpen,
@@ -310,13 +306,18 @@ export function useAppNavigationActions({
     [openMemory, openPluginsSkills, openAutomations],
   );
 
-  // 打开 AI 市场到指定分区（侧栏入口 / 「从市场添加智能体」)。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setMarketplaceBrowseKind, setMarketplaceOpen, setMarketplaceTab are App useState setter/useRef passed in, stable
-  const openMarketplace = useCallback((tab: MarketplaceTab, kind: MarketplaceKind = "skill") => {
-    setMarketplaceTab(tab);
-    setMarketplaceBrowseKind(kind);
-    setMarketplaceOpen(true);
-  }, []);
+  // 打开能力市场独立全屏工作区到指定分区（侧栏入口 / 「从市场添加智能体」 / 插件与技能空态 / 教程 CTA）。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: setMobileNavOpen, setOrgOpen, setPickerOpen, setSettingsOpen are App useState setters, stable
+  const openMarketplace = useCallback(
+    (tab: MarketplaceTab, kind: MarketplaceKind = "skill") => {
+      setPickerOpen(false);
+      setMobileNavOpen(false);
+      setSettingsOpen(false);
+      setOrgOpen(false);
+      openMarket(tab, kind);
+    },
+    [openMarket],
+  );
 
   // 打开组织中心(企业版第四中心;仅 owner/admin 有入口)。顺带刷新余额/归属。
   // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setOrgOpen, setOrgSection are App useState setter/useRef passed in, stable
@@ -326,11 +327,10 @@ export function useAppNavigationActions({
     setOrgOpen(true);
   }, [refreshMe]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setMarketplaceOpen, setOrgOpen, setSettingsOpen, setTutorialCase, setTutorialCommunity, setTutorialOpen, setTutorialStep, setTutorialTab, setTutorialTopic, setTutorialWork are App useState setter/useRef passed in, stable
+  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setOrgOpen, setSettingsOpen, setTutorialCase, setTutorialCommunity, setTutorialOpen, setTutorialStep, setTutorialTab, setTutorialTopic, setTutorialWork are App useState setter/useRef passed in, stable
   const openTutorial = useCallback((id?: ProductFeatureId) => {
     // 教程是单一顶层中心：打开前收起其他中心，避免多层 Radix Dialog 叠加与焦点陷阱互抢。
     setSettingsOpen(false);
-    setMarketplaceOpen(false);
     setOrgOpen(false);
     setTutorialTopic(id ?? null);
     setTutorialCase(null);

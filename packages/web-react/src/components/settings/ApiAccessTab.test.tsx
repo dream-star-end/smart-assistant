@@ -501,6 +501,10 @@ describe("ApiAccessTab · 非管理员零 403 与密钥列表自管", () => {
 
   test("渲染列表:上限进度、已禁用徽标、接入教程", async () => {
     render(<ApiAccessTab auth={auth} isAdmin />);
+    expect(screen.getByRole("tablist", { name: "开发者视图" })).toHaveAttribute(
+      "data-tabs-variant",
+      "underline",
+    );
     const row = await keyRow("11");
     expect(within(row).getByText("my-cli")).toBeInTheDocument();
     expect(within(await keyRow("12")).getByText("paused")).toBeInTheDocument();
@@ -860,7 +864,7 @@ describe("ApiKeyUsagePanel · 消耗统计", () => {
     render(<ApiKeyUsagePanel auth={auth} keys={KEYS} />);
     await waitFor(() => expect(api.getApiKeyUsage).toHaveBeenCalledTimes(1));
 
-    fireEvent.click(screen.getByRole("tab", { name: "24 小时" }));
+    fireEvent.click(screen.getByRole("radio", { name: "24 小时" }));
     await waitFor(() => expect(api.getApiKeyUsage).toHaveBeenCalledWith(auth, "24h", undefined));
 
     const select = screen.getByRole("combobox", { name: "按密钥过滤" });
@@ -931,7 +935,7 @@ describe("ApiKeyUsagePanel · 消耗统计", () => {
     expect(screen.getByText("已显示 52 条")).toBeInTheDocument();
 
     // 换窗口 → 重置分页,不再残留上一窗口翻出来的行。
-    fireEvent.click(screen.getByRole("tab", { name: "24 小时" }));
+    fireEvent.click(screen.getByRole("radio", { name: "24 小时" }));
     await waitFor(() => expect(screen.getByText("已显示 50 条")).toBeInTheDocument());
   });
 

@@ -1,7 +1,7 @@
 /* 工作台活态指挥区（Sidebar Live Strip）：Codex 级极简无卡发丝分区，全部走语义 token。 */
 
 .oc-live-strip {
-  padding: 0.375rem 0.5rem;
+  padding: 0.375rem 0.625rem;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
 

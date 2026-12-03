@@ -172,7 +172,7 @@ describe("ProjectHome（Manus 2.0 轻项目空间）", () => {
 
     // 极简底线 Tab：默认 4 项（概览 / 会话 / 文件 / 产出）
     const tablist = screen.getByRole("tablist", { name: "项目页签" });
-    expect(tablist).toHaveClass("oc-underline-tabs");
+    expect(tablist).toHaveAttribute("data-tabs-variant", "underline");
     const tabs = within(tablist).getAllByRole("tab");
     expect(tabs.map((t) => t.id)).toEqual([
       "project-home-tab-overview",

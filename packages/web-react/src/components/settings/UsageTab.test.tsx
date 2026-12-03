@@ -213,11 +213,15 @@ describe("UsageTab 图表化窗口口径", () => {
     expect(within(trendTable).getByRole("cell", { name: "688 积分" })).toBeInTheDocument();
   });
 
-  test("切换窗口 pill → 以新窗口重拉 getMyUsageReport", async () => {
+  test("切换窗口分段控件 → 以新窗口重拉 getMyUsageReport；主视图走 underline Tabs", async () => {
     render(<UsageTab auth={auth} />);
     await screen.findByText("42");
+    expect(screen.getByRole("tablist", { name: "用量视图" })).toHaveAttribute(
+      "data-tabs-variant",
+      "underline",
+    );
     mockedGetReport.mockResolvedValue(makeReport("30d"));
-    fireEvent.click(screen.getByRole("tab", { name: "30 天" }));
+    fireEvent.click(screen.getByRole("radio", { name: "30 天" }));
     await waitFor(() => expect(mockedGetReport).toHaveBeenCalledWith(auth, "30d"));
   });
 

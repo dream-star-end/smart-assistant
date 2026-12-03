@@ -75,6 +75,11 @@ describe("InboxDialog", () => {
 
     const title1 = await screen.findByText("标题1");
     expect(screen.getByText("标题2")).toBeInTheDocument();
+    expect(screen.getByRole("tablist", { name: "站内信筛选" })).toHaveAttribute(
+      "data-tabs-variant",
+      "underline",
+    );
+    expect(title1.closest("li")).toHaveClass("rounded-xl");
 
     // 摘要剥掉 Markdown 标记与 ob 防重发 marker（不出现原始 ** 或 <!-- ob -->）。
     expect(screen.getByText("加粗 摘要一")).toBeInTheDocument();

@@ -742,137 +742,155 @@ export function BuiltinHotkeysTable({
 
   return (
     <div id="settings-pref-hotkeys" className="scroll-mt-4 max-w-2xl px-5 py-4 md:px-7 md:py-5" data-testid="hotkeys-editor">
-      <p className="mb-4 text-meta text-muted">
-        个性化你的快捷键 — 点击任意动作右侧的按键框，按下新的组合键即可保存。
-      </p>
+      {/* 分区 1：可自定义快捷键 */}
+      <section aria-labelledby="hotkeys-customizable-heading" data-testid="hotkeys-customizable-section">
+        <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h3 id="hotkeys-customizable-heading" className="text-section font-semibold text-fg">
+              可自定义快捷键
+            </h3>
+            <p className="mt-0.5 text-caption text-muted">
+              点击动作右侧按键框，按下新的组合键即可保存（Backspace / Delete 清除）。
+            </p>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={!hasCustomOverrides || saving}
+            onClick={() => {
+              setRecordingAction(null)
+              setConflictMsg(null)
+              void commitOverrides({})
+            }}
+            className="shrink-0 rounded-lg"
+          >
+            重置为默认值
+          </Button>
+        </div>
 
-      {conflictMsg && (
-        <Alert tone="danger" className="mb-3 text-meta" data-testid="hotkey-conflict-alert">
-          {conflictMsg}
-        </Alert>
-      )}
-      {saveErr && (
-        <Alert tone="danger" className="mb-3 text-meta">
-          {saveErr}
-        </Alert>
-      )}
+        {conflictMsg && (
+          <Alert tone="danger" className="mb-3 text-meta" data-testid="hotkey-conflict-alert">
+            {conflictMsg}
+          </Alert>
+        )}
+        {saveErr && (
+          <Alert tone="danger" className="mb-3 text-meta">
+            {saveErr}
+          </Alert>
+        )}
 
-      <ul className="flex flex-col divide-y divide-border">
-        {HOTKEY_ACTION_META.map((meta) => {
-          const combo = effectiveCombo(meta.action)
-          const caps = formatHotkeyDisplay(combo, isMac)
-          const isRecording = recordingAction === meta.action
-          const isCustomized = Object.prototype.hasOwnProperty.call(overrides, meta.action)
-          const hasConflict = isRecording && Boolean(conflictMsg)
+        <ul className="flex flex-col divide-y divide-border rounded-xl border border-border bg-surface px-4">
+          {HOTKEY_ACTION_META.map((meta) => {
+            const combo = effectiveCombo(meta.action)
+            const caps = formatHotkeyDisplay(combo, isMac)
+            const isRecording = recordingAction === meta.action
+            const isCustomized = Object.prototype.hasOwnProperty.call(overrides, meta.action)
+            const hasConflict = isRecording && Boolean(conflictMsg)
 
-          return (
-            <li
-              key={meta.action}
-              className="flex flex-wrap items-center justify-between gap-4 py-3.5"
-              data-hotkey-action={meta.action}
-            >
-              <div className="min-w-0 flex-1">
-                <div className="text-body font-medium text-fg">{meta.label}</div>
-                {meta.description && (
-                  <div className="mt-0.5 text-caption text-faint">{meta.description}</div>
-                )}
-              </div>
-
-              <div
-                data-conflict={hasConflict || undefined}
-                className={cn(
-                  "flex h-9 min-w-[184px] shrink-0 items-center justify-between gap-2 rounded-lg border bg-surface px-2.5 transition-colors focus-within:border-border-strong focus-within:ring-2 focus-within:ring-ring/30 [@media(hover:none)]:h-11",
-                  hasConflict
-                    ? "oc-callout-danger ring-2 ring-danger/25"
-                    : isRecording
-                      ? "border-fg ring-2 ring-fg/15"
-                      : "border-border hover:border-border-strong",
-                )}
+            return (
+              <li
+                key={meta.action}
+                className="flex flex-wrap items-center justify-between gap-4 py-3"
+                data-hotkey-action={meta.action}
               >
-                <button
-                  type="button"
-                  disabled={saving}
-                  aria-label={`录制快捷键：${meta.label}`}
-                  onClick={() => {
-                    setConflictMsg(null)
-                    setRecordingAction(isRecording ? null : meta.action)
-                  }}
-                  className="flex min-w-0 flex-1 items-center gap-1 text-left outline-none"
+                <div className="min-w-0 flex-1">
+                  <div className="text-body font-medium text-fg">{meta.label}</div>
+                  {meta.description && (
+                    <div className="mt-0.5 text-caption text-faint">{meta.description}</div>
+                  )}
+                </div>
+
+                <div
+                  data-conflict={hasConflict || undefined}
+                  className={cn(
+                    "flex h-9 min-w-[184px] shrink-0 items-center justify-between gap-2 rounded-lg border bg-surface px-2.5 transition-colors focus-within:border-border-strong focus-within:ring-2 focus-within:ring-ring/30 [@media(hover:none)]:h-11",
+                    hasConflict
+                      ? "oc-callout-danger ring-2 ring-danger/25"
+                      : isRecording
+                        ? "border-fg ring-2 ring-fg/15"
+                        : "border-border hover:border-border-strong",
+                  )}
                 >
-                  {isRecording ? (
-                    <span className="truncate text-caption font-medium text-fg">
-                      按下新组合键…（Esc 取消）
-                    </span>
-                  ) : caps.length > 0 ? (
-                    <>
-                      <span className="sr-only">{caps.join('+')}</span>
-                      <span aria-hidden="true" className="inline-flex items-center gap-1">
-                        {caps.map((cap, idx) => (
-                          <kbd
-                            key={`${meta.action}-${idx}`}
-                            className="oc-kbd-cap"
-                          >
-                            {cap}
-                          </kbd>
-                        ))}
+                  <button
+                    type="button"
+                    disabled={saving}
+                    aria-label={`录制快捷键：${meta.label}`}
+                    onClick={() => {
+                      setConflictMsg(null)
+                      setRecordingAction(isRecording ? null : meta.action)
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-1 text-left outline-none"
+                  >
+                    {isRecording ? (
+                      <span className="truncate text-caption font-medium text-fg">
+                        按下新组合键…（Esc 取消）
                       </span>
-                    </>
-                  ) : (
-                    <span className="text-caption text-faint">点击录制</span>
-                  )}
-                </button>
+                    ) : caps.length > 0 ? (
+                      <>
+                        <span className="sr-only">{caps.join('+')}</span>
+                        <span aria-hidden="true" className="inline-flex items-center gap-1">
+                          {caps.map((cap, idx) => (
+                            <kbd
+                              key={`${meta.action}-${idx}`}
+                              className="oc-kbd-cap"
+                            >
+                              {cap}
+                            </kbd>
+                          ))}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-caption text-faint">点击录制</span>
+                    )}
+                  </button>
 
-                <button
-                  type="button"
-                  disabled={saving}
-                  aria-label={isCustomized ? `重置 ${meta.label} 为默认` : `清除 ${meta.label}`}
-                  title={isCustomized ? '恢复默认' : '清除快捷键'}
-                  onClick={() => {
-                    setConflictMsg(null)
-                    setRecordingAction(null)
-                    if (isCustomized) {
-                      const next = { ...overrides }
-                      delete next[meta.action]
-                      void commitOverrides(next)
-                    } else {
-                      void commitOverrides({ ...overrides, [meta.action]: '' })
-                    }
-                  }}
-                  className="flex size-5 shrink-0 items-center justify-center rounded text-faint transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-9"
-                >
-                  {isCustomized ? (
-                    <RotateCcw size={12} strokeWidth={1.8} />
-                  ) : (
-                    <X size={13} strokeWidth={1.8} />
-                  )}
-                </button>
-              </div>
-            </li>
-          )
-        })}
-      </ul>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    aria-label={isCustomized ? `重置 ${meta.label} 为默认` : `清除 ${meta.label}`}
+                    title={isCustomized ? '恢复默认' : '清除快捷键'}
+                    onClick={() => {
+                      setConflictMsg(null)
+                      setRecordingAction(null)
+                      if (isCustomized) {
+                        const next = { ...overrides }
+                        delete next[meta.action]
+                        void commitOverrides(next)
+                      } else {
+                        void commitOverrides({ ...overrides, [meta.action]: '' })
+                      }
+                    }}
+                    className="flex size-5 shrink-0 items-center justify-center rounded text-faint transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-9"
+                  >
+                    {isCustomized ? (
+                      <RotateCcw size={12} strokeWidth={1.8} />
+                    ) : (
+                      <X size={13} strokeWidth={1.8} />
+                    )}
+                  </button>
+                </div>
+              </li>
+            )
+          })}
+        </ul>
+      </section>
 
-      <div className="mt-4 flex justify-end border-t border-border pt-4">
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          disabled={!hasCustomOverrides || saving}
-          onClick={() => {
-            setRecordingAction(null)
-            setConflictMsg(null)
-            void commitOverrides({})
-          }}
-          className="rounded-lg"
-        >
-          重置为默认值
-        </Button>
-      </div>
-
-      {/* 固定交互快捷键说明 */}
-      <div className="mt-6 border-t border-border pt-5">
-        <div className="mb-2 text-caption font-medium text-faint">内置快捷键</div>
-        <ul className="flex flex-col divide-y divide-border/70">
+      {/* 分区 2：系统保留快捷键 */}
+      <section
+        aria-labelledby="hotkeys-reserved-heading"
+        data-testid="hotkeys-reserved-section"
+        className="mt-6"
+      >
+        <div className="mb-2.5">
+          <h3 id="hotkeys-reserved-heading" className="text-section font-semibold text-fg">
+            系统保留快捷键
+          </h3>
+          <p className="mt-0.5 text-caption text-muted">
+            用于对话输入与生成控制的系统固定绑定，暂不支持修改。
+          </p>
+        </div>
+        <ul className="flex flex-col divide-y divide-border/70 rounded-xl border border-border/80 bg-bg/50 px-4">
           {fixedRows.map((row) => (
             <li
               key={row.action}
@@ -883,7 +901,7 @@ export function BuiltinHotkeysTable({
             </li>
           ))}
         </ul>
-      </div>
+      </section>
     </div>
   )
 }

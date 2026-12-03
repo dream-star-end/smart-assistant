@@ -44,12 +44,14 @@ import {
   Modal,
   StatusDot,
   Switch,
+  type TabItem,
+  Tabs,
   TimeAgo,
   Tooltip,
+  WorkspacePageShell,
   useConfirm,
   useToast,
 } from "../ui";
-import { WorkspaceShellHeader } from "../ui/WorkspaceShellHeader";
 import {
   CronForm,
   FALLBACK_DELIVER_SELECT,
@@ -76,11 +78,11 @@ export interface AutomationsWorkspaceViewProps {
 
 type AutomationFilter = "all" | "active" | "paused" | "templates";
 
-const FILTER_TABS: ReadonlyArray<{ id: AutomationFilter; label: string }> = [
-  { id: "all", label: "全部" },
-  { id: "active", label: "启用中" },
-  { id: "paused", label: "已停用" },
-  { id: "templates", label: "场景模板" },
+const FILTER_TABS: TabItem[] = [
+  { value: "all", label: "全部" },
+  { value: "active", label: "启用中" },
+  { value: "paused", label: "已停用" },
+  { value: "templates", label: "场景模板" },
 ];
 
 const SMART_FLOW_PROMPT = `我想创建一个自然语言自动化任务，请你用工具（如 create_reminder）帮我一步编排并确认：
@@ -205,7 +207,7 @@ function AutomationOnboardingGallery({
   return (
     <div data-testid="automations-onboarding-gallery" className="flex flex-col items-center gap-7 py-2 sm:py-4">
       <div className="max-w-xl text-center">
-        <h2 className="font-serif text-2xl font-normal tracking-tight text-fg sm:text-[28px] sm:leading-tight">
+        <h2 className="font-serif text-2xl font-normal tracking-tight text-fg sm:text-3xl sm:leading-tight">
           创建你的第一个自动化
         </h2>
         <p className="mt-2 text-body leading-relaxed text-muted">
@@ -232,7 +234,7 @@ function AutomationOnboardingGallery({
               <div className="mt-2 grid grid-cols-7 gap-1 text-center">
                 {week.days.map((d) => (
                   <div key={d.weekday} className="flex flex-col items-center gap-1">
-                    <span className="text-[10px] text-faint">{d.weekday}</span>
+                    <span className="text-caption text-faint">{d.weekday}</span>
                     <span
                       className={cn(
                         "flex size-6 items-center justify-center rounded-full text-caption tabular-nums",
@@ -258,7 +260,7 @@ function AutomationOnboardingGallery({
               </div>
               <div className="mt-2 inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-bg/70 px-2 py-1 text-caption text-muted">
                 <FileText size={11} className="shrink-0 text-accent" aria-hidden="true" />
-                <span className="truncate font-mono text-[11px]">每周进展汇总.md</span>
+                <span className="truncate font-mono text-caption">每周进展汇总.md</span>
               </div>
             </div>
           </div>
@@ -286,7 +288,7 @@ function AutomationOnboardingGallery({
                   <Activity size={12} strokeWidth={2} aria-hidden="true" />
                 </span>
                 <span className="text-caption font-semibold text-fg">发现目标更新</span>
-                <span className="size-1.5 rounded-full bg-danger" aria-hidden="true" />
+                <StatusDot tone="danger" />
               </div>
               <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg/70 px-2 py-1 text-caption text-muted">
                 <Radar size={11} className="shrink-0 text-muted" aria-hidden="true" />
@@ -327,7 +329,7 @@ function AutomationOnboardingGallery({
           <div className="flex flex-1 flex-col items-center justify-center gap-2.5 border-b border-border/60 bg-bg/85 p-5 dark:bg-bg/60">
             {/* 顶部自定义条件白话规则卡 */}
             <div className="w-full max-w-[260px] rounded-xl border border-border bg-surface p-3 shadow-xs transition-transform duration-200 group-hover:-translate-y-0.5">
-              <span className="inline-flex items-center gap-1 rounded-md bg-hover px-2 py-0.5 text-[10.5px] font-medium text-muted">
+              <span className="inline-flex items-center gap-1 rounded-md bg-hover px-2 py-0.5 text-caption font-medium text-muted">
                 <GitBranch size={10} aria-hidden="true" />
                 自定义条件
               </span>
@@ -340,7 +342,7 @@ function AutomationOnboardingGallery({
 
             {/* 底部 4 节点微型流程图（监测更新 → 识别变化 ↓ 对比分析 → 推送简报） */}
             <div className="w-full max-w-[260px] rounded-xl border border-border bg-surface p-3 shadow-xs">
-              <div className="flex flex-col gap-1.5 text-[10.5px] font-medium">
+              <div className="flex flex-col gap-1.5 text-caption font-medium">
                 <div className="flex items-center justify-between gap-1">
                   <span className="flex-1 rounded-md border border-border bg-bg/80 px-2 py-1 text-center text-fg">
                     监测更新
@@ -418,11 +420,7 @@ function AutomationOnboardingGallery({
       </div>
 
       {showStartCta && (
-        <Button
-          variant="primary"
-          onClick={onCreateBlank}
-          className="oc-btn-tactile h-10 rounded-xl px-6 text-body font-medium"
-        >
+        <Button variant="primary" size="md" onClick={onCreateBlank}>
           <Plus size={15} strokeWidth={2} aria-hidden="true" />
           开始创建自动化
         </Button>
@@ -665,66 +663,29 @@ export function AutomationsWorkspaceView({
   const showGallery = filter === "templates" || (!loading && !err && total === 0);
 
   return (
-    <div
+    <WorkspacePageShell
       data-testid="automations-workspace"
       data-product-feature={PRODUCT_CAPABILITIES.schedules.id}
-      className="flex min-h-0 flex-1 flex-col bg-bg"
-    >
-      {confirmDialogEl}
-
-      <WorkspaceShellHeader
-        onOpenMobileNav={onOpenMobileNav}
-        sidebarCollapsed={sidebarCollapsed}
-        onExpandSidebar={onExpandSidebar}
-        sessionUnreadCount={sessionUnreadCount}
-        contentClassName="gap-x-3"
-      >
-        {/* 左侧：自动化标题 + 轻计数 */}
-        <div className="flex min-w-0 items-center gap-2">
-          <h1 className="truncate text-title font-semibold tracking-tight text-fg">自动化</h1>
-          {auth && !loading && total > 0 && (
-            <span
-              data-testid="automations-count-badge"
-              className="hidden shrink-0 items-center rounded-full bg-hover px-2 py-0.5 text-caption font-medium tabular-nums text-muted sm:inline-flex"
-            >
-              {activeCount > 0 ? `${activeCount} 个启用中` : `共 ${total} 个`}
-            </span>
-          )}
-        </div>
-
-        {/* 右侧：分段筛选（lg+）+ 搜索（md+）+ 对话创建 + 深色「+ 新建自动化」+ 帮助 */}
-        <div className="ml-auto flex min-w-0 items-center gap-2">
+      title="自动化"
+      count={
+        auth && !loading && total > 0 ? (
+          <span
+            data-testid="automations-count-badge"
+            className="hidden shrink-0 items-center rounded-full bg-hover px-2 py-0.5 text-caption font-medium tabular-nums text-muted sm:inline-flex"
+          >
+            {activeCount > 0 ? `${activeCount} 个启用中` : `共 ${total} 个`}
+          </span>
+        ) : undefined
+      }
+      onOpenMobileNav={onOpenMobileNav}
+      sidebarCollapsed={sidebarCollapsed}
+      onExpandSidebar={onExpandSidebar}
+      sessionUnreadCount={sessionUnreadCount}
+      maxWidth="wide"
+      headerRight={
+        <>
           {auth && (
-            <div
-              role="tablist"
-              aria-label="自动化视图筛选"
-              className="hidden items-center gap-0.5 rounded-lg border border-border/80 bg-surface p-0.5 lg:flex"
-            >
-              {FILTER_TABS.map((t) => {
-                const selected = filter === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    onClick={() => setFilter(t.id)}
-                    className={cn(
-                      "rounded-md px-2.5 py-1 text-caption font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
-                      selected
-                        ? "bg-sidebar-active text-fg"
-                        : "text-muted hover:text-fg",
-                    )}
-                  >
-                    {t.label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {auth && (
-            <div className="relative hidden w-44 md:block xl:w-52">
+            <div className="relative hidden w-48 md:block xl:w-56">
               <Search
                 size={14}
                 strokeWidth={1.75}
@@ -756,26 +717,28 @@ export function AutomationsWorkspaceView({
           )}
 
           {auth && onAskInChat && (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               onClick={handleSmartFlow}
-              className="oc-btn-tactile hidden h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-body font-medium text-fg outline-none transition-colors hover:border-border-strong hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring sm:inline-flex"
+              className="hidden shrink-0 gap-1.5 px-2.5 sm:inline-flex"
             >
               <MessageSquarePlus size={14} strokeWidth={1.75} aria-hidden="true" />
               <span>用对话创建</span>
-            </button>
+            </Button>
           )}
 
           {auth && (
-            <button
-              type="button"
+            <Button
+              variant="primary"
+              size="sm"
               data-testid="automations-create-btn"
               onClick={() => openCreateModal()}
-              className="oc-btn-tactile inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 text-body font-medium text-primary-fg shadow-xs outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+              className="shrink-0 gap-1.5"
             >
               <Plus size={14} strokeWidth={2} aria-hidden="true" />
               <span>新建自动化</span>
-            </button>
+            </Button>
           )}
 
           {onOpenHelp && (
@@ -791,99 +754,84 @@ export function AutomationsWorkspaceView({
               </IconButton>
             </Tooltip>
           )}
+        </>
+      }
+    >
+      {confirmDialogEl}
+
+      {!auth ? (
+        <div className="mx-auto mt-6 w-full max-w-md rounded-2xl border border-border bg-surface p-2">
+          <EmptyState
+            icon={LogIn}
+            title="登录后即可创建与管理自动化"
+            hint="定时日程、周期巡检与自动提醒都需要登录后才能配置与执行。"
+            action={
+              onRequireLogin ? (
+                <Button variant="primary" size="sm" onClick={onRequireLogin}>
+                  去登录
+                </Button>
+              ) : undefined
+            }
+          />
         </div>
-      </WorkspaceShellHeader>
+      ) : (
+        <>
+          {/* 统一一级底线页签（桌面与移动端共用同一套底线切换语言） */}
+          <div className="flex flex-wrap items-end justify-between gap-3 border-b border-border/75">
+            <Tabs
+              variant="underline"
+              size="md"
+              bordered={false}
+              aria-label="自动化视图筛选"
+              value={filter}
+              onValueChange={(next) => setFilter(next as AutomationFilter)}
+              items={FILTER_TABS}
+              className="-mb-px"
+            />
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-[1080px] flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6">
-          {!auth ? (
-            <div className="mx-auto mt-6 w-full max-w-md rounded-2xl border border-border bg-surface p-2">
-              <EmptyState
-                icon={LogIn}
-                title="登录后即可创建与管理自动化"
-                hint="定时日程、周期巡检与自动提醒都需要登录后才能配置与执行。"
-                action={
-                  onRequireLogin ? (
-                    <Button variant="primary" onClick={onRequireLogin}>
-                      去登录
-                    </Button>
-                  ) : undefined
-                }
-              />
-            </div>
-          ) : (
-            <>
-              {/* 紧凑工具条：中小屏分段筛选 & 搜索（确保 375px 零横向溢出） */}
-              <div className="flex flex-wrap items-center justify-between gap-2.5 lg:hidden">
-                <div
-                  role="tablist"
-                  aria-label="移动端自动化视图筛选"
-                  className="flex flex-wrap items-center gap-1"
-                >
-                  {FILTER_TABS.map((t) => {
-                    const selected = filter === t.id;
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={selected}
-                        onClick={() => setFilter(t.id)}
-                        className={cn(
-                          "oc-btn-tactile min-h-8 rounded-lg px-2.5 py-1 text-body outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
-                          selected
-                            ? "bg-sidebar-active font-medium text-fg"
-                            : "text-muted hover:bg-hover hover:text-fg",
-                        )}
-                      >
-                        {t.label}
-                      </button>
-                    );
-                  })}
-                </div>
+            {onAskInChat && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={handleSmartFlow}
+                className="mb-1.5 gap-1 px-2.5 text-caption sm:hidden"
+              >
+                <MessageSquarePlus size={13} aria-hidden="true" />
+                <span>对话创建</span>
+              </Button>
+            )}
+          </div>
 
-                {onAskInChat && (
-                  <button
-                    type="button"
-                    onClick={handleSmartFlow}
-                    className="oc-btn-tactile inline-flex min-h-8 items-center gap-1 rounded-lg border border-border bg-surface px-2.5 text-caption font-medium text-fg sm:hidden [@media(hover:none)]:min-h-11"
-                  >
-                    <MessageSquarePlus size={13} aria-hidden="true" />
-                    <span>对话创建</span>
-                  </button>
-                )}
-
-                {/* 移动端/平板 <md 全宽搜索框 */}
-                <div className="relative w-full md:hidden">
-                  <Search
-                    size={15}
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint"
-                  />
-                  <input
-                    type="search"
-                    value={query}
-                    onChange={(e) => {
-                      setQuery(e.target.value);
-                      if (filter === "templates" && e.target.value.trim()) setFilter("all");
-                    }}
-                    placeholder="搜索自动化标题或指令"
-                    aria-label="移动端搜索自动化"
-                    className="h-11 w-full rounded-xl border border-border bg-surface pl-9 pr-9 text-base text-fg outline-none transition-colors placeholder:text-faint focus:border-border-strong focus-visible:ring-2 focus-visible:ring-ring"
-                  />
-                  {query && (
-                    <button
-                      type="button"
-                      aria-label="清空移动端搜索"
-                      onClick={() => setQuery("")}
-                      className="absolute right-2 top-1/2 flex size-8 -translate-y-1/2 items-center justify-center rounded-lg text-faint hover:bg-hover hover:text-fg"
-                    >
-                      <X size={14} aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-              </div>
+          {/* 移动端/平板 <md 全宽搜索框 */}
+          <div className="relative w-full md:hidden">
+            <Search
+              size={15}
+              strokeWidth={1.75}
+              aria-hidden="true"
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint"
+            />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                if (filter === "templates" && e.target.value.trim()) setFilter("all");
+              }}
+              placeholder="搜索自动化标题或指令"
+              aria-label="移动端搜索自动化"
+              className="h-11 w-full rounded-xl border border-border bg-surface pl-9 pr-9 text-base text-fg outline-none transition-colors placeholder:text-faint focus:border-border-strong focus-visible:ring-2 focus-visible:ring-ring"
+            />
+            {query && (
+              <button
+                type="button"
+                aria-label="清空移动端搜索"
+                onClick={() => setQuery("")}
+                className="absolute right-2 top-1/2 flex size-8 -translate-y-1/2 items-center justify-center rounded-lg text-faint hover:bg-hover hover:text-fg"
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            )}
+          </div>
 
               {err && jobs === null ? (
                 <Alert
@@ -1105,8 +1053,6 @@ export function AutomationsWorkspaceView({
               )}
             </>
           )}
-        </div>
-      </div>
 
       {/* 新建 / 编辑自动化弹窗（100% 复用 CronForm 校验与提交逻辑） */}
       {auth && modalState.open && (
@@ -1133,6 +1079,6 @@ export function AutomationsWorkspaceView({
           />
         </Modal>
       )}
-    </div>
+    </WorkspacePageShell>
   );
 }

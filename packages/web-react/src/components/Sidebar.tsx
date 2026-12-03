@@ -134,7 +134,7 @@ const EMPTY_HINT_CTA_HEIGHT = 108;
 /** 零会话零项目的引导空态（图标 + 标题 + 两行说明 + 两个按钮，S-13）。 */
 const EMPTY_ALL_HEIGHT = 200;
 const NAV_ITEM_BASE =
-  "oc-spring-press oc-icon-nudge group relative flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-left text-section outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-11 [@media(hover:none)]:min-h-11";
+  "oc-spring-press oc-icon-nudge group relative flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-left text-section outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-11 [@media(hover:none)]:min-h-11";
 const NAV_ITEM_ACTIVE = "bg-sidebar-active font-medium text-fg shadow-sidebar-active";
 const NAV_ITEM_IDLE = "text-muted hover:bg-hover/75 hover:text-fg";
 
@@ -286,6 +286,7 @@ export type SidebarProps = {
   /** 移动端抽屉实例标识：显式启用移动端默认折叠分组与独立持久化键。 */
   mobile?: boolean;
   onOpenMarketplace?: () => void;
+  isMarketActive?: boolean;
   onOpenTutorial?: () => void;
   /** @deprecated OCV5-843 已并入账号菜单「帮助与案例」，保留可选以向后兼容。 */
   onOpenBlog?: () => void;
@@ -398,6 +399,7 @@ export const Sidebar = memo(function Sidebar({
   isLibraryActive,
   mobile = false,
   onOpenMarketplace,
+  isMarketActive,
   onOpenTutorial,
   onOpenOrg,
   onOpenBoard,
@@ -465,6 +467,27 @@ export const Sidebar = memo(function Sidebar({
       return next;
     });
   };
+  // 顶部导航区溢出检测：小屏/矮视口内容超出 max-h 时在底缘展示柔和渐隐提示，避免静默裁切。
+  const primaryNavRef = useRef<HTMLDivElement | null>(null);
+  const [primaryHasMoreBelow, setPrimaryHasMoreBelow] = useState(false);
+  const syncPrimaryScrollHint = () => {
+    const el = primaryNavRef.current;
+    if (!el) {
+      setPrimaryHasMoreBelow(false);
+      return;
+    }
+    const more = el.scrollHeight - el.clientHeight - el.scrollTop > 4;
+    setPrimaryHasMoreBelow((prev) => (prev === more ? prev : more));
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: navSectionsCollapsed 变化会改变顶部导航区内容高度
+  useEffect(() => {
+    syncPrimaryScrollHint();
+    const el = primaryNavRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(syncPrimaryScrollHint);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [navSectionsCollapsed]);
   const coarse = useCoarsePointer();
   const userId = user?.id;
   const sessions = useMemo(
@@ -865,10 +888,10 @@ export const Sidebar = memo(function Sidebar({
       return (
         <h2
           className={cn(
-            "m-0 flex h-full items-center pl-2.5 pr-1 text-caption font-medium text-faint",
+            "m-0 flex h-full items-center pl-2.5 pr-1 text-caption font-medium tracking-wide text-faint",
             // 桌面 32px 行：文字压在下部、贴近其所属分组；触屏带按钮的标题行升到 44px（拍平层同步加高），
             // 文字与 44px 按钮垂直居中对齐（S-04）。
-            !(withAction && coarse) && "pt-2.5",
+            !(withAction && coarse) && "pt-3",
           )}
         >
           {isProjectsHeader ? (
@@ -1039,7 +1062,7 @@ export const Sidebar = memo(function Sidebar({
       const p = item.project;
       const isDefault = p.id === DEFAULT_PROJECT_ID;
       const idx = orderedProjects.findIndex((x) => x.id === p.id);
-      return (
+      const rowEl = (
         <ProjectRow
           project={p}
           count={item.count}
@@ -1090,6 +1113,19 @@ export const Sidebar = memo(function Sidebar({
           }}
         />
       );
+      if (item.separated) {
+        return (
+          <div className="flex h-full flex-col justify-end">
+            <div
+              aria-hidden="true"
+              data-testid="sidebar-projects-sessions-divider"
+              className="mx-2.5 mb-1.5 border-t border-border/60"
+            />
+            <div className="min-h-0 flex-1">{rowEl}</div>
+          </div>
+        );
+      }
+      return rowEl;
     }
     if (item.kind === "searchHit") {
       const hit = item.hit;
@@ -1186,7 +1222,9 @@ export const Sidebar = memo(function Sidebar({
         />
       )}
       <div
-        className="no-scrollbar flex max-h-[55%] shrink-0 flex-col overflow-y-auto overscroll-contain border-b border-border/60 px-2.5 pb-2.5 sidebar-head-safe-t"
+        ref={primaryNavRef}
+        onScroll={syncPrimaryScrollHint}
+        className="relative flex max-h-[62%] shrink-0 flex-col overflow-y-auto overscroll-contain border-b border-border/60 px-2.5 pb-2.5 [scrollbar-width:thin] sidebar-head-safe-t"
         data-product-entry-scope="sidebar-primary"
       >
         <div className="mb-2.5 flex h-9 items-center justify-between pl-1.5 pr-0.5">
@@ -1261,30 +1299,6 @@ export const Sidebar = memo(function Sidebar({
             </>
           )}
         </div>
-
-        {onOpenLibrary && (
-          <div className="mb-2 flex flex-col gap-0.5">
-            <button
-              type="button"
-              data-product-control
-              data-testid="library-nav"
-              onClick={onOpenLibrary}
-              aria-current={isLibraryActive ? "true" : undefined}
-              className={cn(NAV_ITEM_BASE, isLibraryActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
-            >
-              <FolderOpen
-                size={16}
-                strokeWidth={1.65}
-                aria-hidden
-                className={cn(
-                  "shrink-0 transition-colors",
-                  isLibraryActive ? "text-fg" : "text-faint group-hover:text-fg",
-                )}
-              />
-              <span className="truncate">资料库</span>
-            </button>
-          </div>
-        )}
 
         {/* 搜索条：轻柔微凹槽，图标与快捷键轻盈协调；使用 div 容器避免点右侧清除/命令面板/多选按钮时误触关联聚焦弹起软键盘。 */}
         <div className="group/search flex h-9 min-w-0 items-center gap-2.5 rounded-lg border border-border/40 bg-fg/[0.045] pl-2.5 pr-1 text-muted transition-colors duration-150 hover:border-border/70 focus-within:border-border-strong focus-within:bg-surface [@media(hover:none)]:min-h-11">
@@ -1363,8 +1377,10 @@ export const Sidebar = memo(function Sidebar({
           const openSkills = onOpenSkills ?? (onOpenManage ? () => onOpenManage("skills") : undefined);
           const openAutomation = onOpenAutomation ?? (onOpenManage ? () => onOpenManage("cron") : undefined);
           const openMemory = onOpenMemory ?? (onOpenManage ? () => onOpenManage("memory") : undefined);
-          const hasWorkspaceGroup = Boolean(openSkills || openAutomation || openMemory);
-          const hasExploreGroup = Boolean(onOpenSites || onOpenBoard || onOpenMarketplace);
+          const hasWorkspaceGroup = Boolean(
+            onOpenLibrary || onOpenBoard || onOpenSites || openSkills || openAutomation || openMemory,
+          );
+          const hasExploreGroup = Boolean(onOpenMarketplace);
           if (!hasWorkspaceGroup && !hasExploreGroup) return null;
           return (
             <div className="mt-2.5 flex flex-col gap-2">
@@ -1374,7 +1390,7 @@ export const Sidebar = memo(function Sidebar({
                     type="button"
                     aria-expanded={!navSectionsCollapsed.workspace}
                     onClick={() => toggleNavSection("workspace")}
-                    className="group/sec flex min-h-7 items-center gap-1 rounded-md px-2 text-left text-caption font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-10"
+                    className="group/sec flex min-h-7 items-center gap-1 rounded-md px-2.5 text-left text-caption font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-10"
                   >
                     <span>我的工作台</span>
                     <ChevronDown
@@ -1389,6 +1405,67 @@ export const Sidebar = memo(function Sidebar({
                   </button>
                   {!navSectionsCollapsed.workspace && (
                     <div className="flex flex-col gap-0.5">
+                      {onOpenLibrary && (
+                        <button
+                          type="button"
+                          data-product-control
+                          data-testid="library-nav"
+                          onClick={onOpenLibrary}
+                          aria-current={isLibraryActive ? "true" : undefined}
+                          className={cn(NAV_ITEM_BASE, isLibraryActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
+                        >
+                          <FolderOpen
+                            size={16}
+                            strokeWidth={1.65}
+                            aria-hidden
+                            className={cn(
+                              "shrink-0 transition-colors",
+                              isLibraryActive ? "text-fg" : "text-faint group-hover:text-fg",
+                            )}
+                          />
+                          <span className="truncate">资料库</span>
+                        </button>
+                      )}
+                      {onOpenBoard && (
+                        <button
+                          type="button"
+                          data-product-feature={PRODUCT_CAPABILITIES.taskboard.id}
+                          data-testid="taskboard-nav"
+                          onClick={() => onOpenBoard()}
+                          aria-current={boardActive ? "true" : undefined}
+                          className={cn(NAV_ITEM_BASE, boardActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
+                        >
+                          <AtelierIcon
+                            name="tasks"
+                            size={16}
+                            className={cn(
+                              "shrink-0 transition-colors",
+                              boardActive ? "text-fg" : "text-faint group-hover:text-fg",
+                            )}
+                          />
+                          <span className="truncate">任务面板</span>
+                        </button>
+                      )}
+                      {onOpenSites && (
+                        <button
+                          type="button"
+                          data-product-control
+                          data-testid="sites-nav"
+                          onClick={onOpenSites}
+                          aria-current={sitesActive ? "true" : undefined}
+                          className={cn(NAV_ITEM_BASE, sitesActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
+                        >
+                          <AtelierIcon
+                            name="sites"
+                            size={16}
+                            className={cn(
+                              "shrink-0 transition-colors",
+                              sitesActive ? "text-fg" : "text-faint group-hover:text-fg",
+                            )}
+                          />
+                          <span className="truncate">网站</span>
+                        </button>
+                      )}
                       {openSkills && (
                         <button
                           type="button"
@@ -1466,7 +1543,7 @@ export const Sidebar = memo(function Sidebar({
                     type="button"
                     aria-expanded={!navSectionsCollapsed.explore}
                     onClick={() => toggleNavSection("explore")}
-                    className="group/sec flex min-h-7 items-center gap-1 rounded-md px-2 text-left text-caption font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-10"
+                    className="group/sec flex min-h-7 items-center gap-1 rounded-md px-2.5 text-left text-caption font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-10"
                   >
                     <span>探索</span>
                     <ChevronDown
@@ -1481,59 +1558,23 @@ export const Sidebar = memo(function Sidebar({
                   </button>
                   {!navSectionsCollapsed.explore && (
                     <div className="flex flex-col gap-0.5">
-                      {onOpenSites && (
-                        <button
-                          type="button"
-                          data-product-control
-                          data-testid="sites-nav"
-                          onClick={onOpenSites}
-                          aria-current={sitesActive ? "true" : undefined}
-                          className={cn(NAV_ITEM_BASE, sitesActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
-                        >
-                          <AtelierIcon
-                            name="sites"
-                            size={16}
-                            className={cn(
-                              "shrink-0 transition-colors",
-                              sitesActive ? "text-fg" : "text-faint group-hover:text-fg",
-                            )}
-                          />
-                          <span className="truncate">网站</span>
-                        </button>
-                      )}
-                      {onOpenBoard && (
-                        <button
-                          type="button"
-                          data-product-feature={PRODUCT_CAPABILITIES.taskboard.id}
-                          data-testid="taskboard-nav"
-                          onClick={() => onOpenBoard()}
-                          aria-current={boardActive ? "true" : undefined}
-                          className={cn(NAV_ITEM_BASE, boardActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
-                        >
-                          <AtelierIcon
-                            name="tasks"
-                            size={16}
-                            className={cn(
-                              "shrink-0 transition-colors",
-                              boardActive ? "text-fg" : "text-faint group-hover:text-fg",
-                            )}
-                          />
-                          <span className="truncate">任务面板</span>
-                        </button>
-                      )}
                       {onOpenMarketplace && (
                         <button
                           type="button"
                           data-product-feature={PRODUCT_CAPABILITIES.marketplace.id}
                           data-testid="marketplace-nav"
                           onClick={onOpenMarketplace}
-                          className={cn(NAV_ITEM_BASE, NAV_ITEM_IDLE)}
+                          aria-current={isMarketActive ? "page" : undefined}
+                          className={cn(NAV_ITEM_BASE, isMarketActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
                         >
                           <Store
                             size={16}
                             strokeWidth={1.65}
                             aria-hidden
-                            className="shrink-0 text-faint transition-colors group-hover:text-fg"
+                            className={cn(
+                              "shrink-0 transition-colors",
+                              isMarketActive ? "text-fg" : "text-faint group-hover:text-fg",
+                            )}
                           />
                           <span className="truncate">能力市场</span>
                         </button>
@@ -1545,6 +1586,13 @@ export const Sidebar = memo(function Sidebar({
             </div>
           );
         })()}
+        {primaryHasMoreBelow && (
+          <div
+            aria-hidden="true"
+            data-testid="sidebar-primary-scroll-hint"
+            className="pointer-events-none sticky bottom-0 -mx-2.5 -mb-2.5 -mt-5 h-5 shrink-0 bg-linear-to-t from-sidebar via-sidebar/85 to-transparent"
+          />
+        )}
       </div>
 
       {showLiveActivityStrip && !searching && !multiSelect && (hasLiveCandidate || Boolean(optionalAuth)) && (
@@ -1591,7 +1639,7 @@ export const Sidebar = memo(function Sidebar({
           threshold={virtualizeThreshold}
           onEndReached={hasMore && !searching ? onLoadMore : undefined}
           renderItem={renderFlat}
-          className="no-scrollbar sidebar-scroll-fade flex-1 overflow-y-auto px-2 pb-3"
+          className="no-scrollbar sidebar-scroll-fade flex-1 overflow-y-auto px-2.5 pb-3"
         />
       </nav>
       {loadingMore ? (

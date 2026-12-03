@@ -23,9 +23,11 @@ import {
   DropdownMenuTrigger,
   EmptyState,
   IconButton,
+  type TabItem,
+  Tabs,
   Tooltip,
+  WorkspacePageShell,
 } from "../ui";
-import { WorkspaceShellHeader } from "../ui/WorkspaceShellHeader";
 import { SkillsPanel } from "./SkillsPanel";
 
 export type PluginsSkillsTab = "plugins" | "skills";
@@ -47,9 +49,9 @@ export interface PluginsSkillsWorkspaceViewProps {
   ConnectorsComponent?: ComponentType<ComponentProps<typeof ConnectorsTabComponent>>;
 }
 
-const TAB_ITEMS: ReadonlyArray<{ id: PluginsSkillsTab; label: string }> = [
-  { id: "plugins", label: "插件" },
-  { id: "skills", label: "技能" },
+const TAB_ITEMS: TabItem[] = [
+  { value: "plugins", label: "插件" },
+  { value: "skills", label: "技能" },
 ];
 
 /**
@@ -107,58 +109,29 @@ export function PluginsSkillsWorkspaceView({
   };
 
   return (
-    <div
+    <WorkspacePageShell
       data-testid="plugins-skills-workspace"
       data-product-feature={helpFeatureId}
-      className="flex min-h-0 flex-1 flex-col bg-bg"
-    >
-      <WorkspaceShellHeader
-        onOpenMobileNav={onOpenMobileNav}
-        sidebarCollapsed={sidebarCollapsed}
-        onExpandSidebar={onExpandSidebar}
-        sessionUnreadCount={sessionUnreadCount}
-        contentClassName="gap-x-3 py-0 sm:py-0 min-h-12 sm:min-h-[52px]"
-      >
-        {/* 左侧：极简底线分段 Tab（选中态 2px 粗黑底线，无杂乱大色块） */}
-        <div
-          role="tablist"
+      onOpenMobileNav={onOpenMobileNav}
+      sidebarCollapsed={sidebarCollapsed}
+      onExpandSidebar={onExpandSidebar}
+      sessionUnreadCount={sessionUnreadCount}
+      maxWidth="wide"
+      headerContentClassName="py-0 sm:py-0 min-h-12 sm:min-h-[52px]"
+      contentClassName="gap-4"
+      headerLeft={
+        <Tabs
+          variant="underline"
+          size="header"
+          idBase="ps"
           aria-label="插件与技能切换"
-          className="flex h-12 shrink-0 items-stretch gap-5 sm:h-[52px]"
-        >
-          {TAB_ITEMS.map((item) => {
-            const selected = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                id={`ps-tab-${item.id}`}
-                aria-selected={selected}
-                aria-controls={selected ? `ps-panel-${item.id}` : undefined}
-                data-active={selected ? "true" : undefined}
-                onClick={() => handleTabChange(item.id)}
-                className={cn(
-                  "relative inline-flex items-center px-0.5 text-title outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
-                  selected
-                    ? "font-semibold text-fg"
-                    : "font-medium text-muted hover:text-fg",
-                )}
-              >
-                <span>{item.label}</span>
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "pointer-events-none absolute inset-x-0 bottom-0 h-[2px] rounded-full transition-opacity duration-150",
-                    selected ? "bg-fg opacity-100" : "bg-transparent opacity-0",
-                  )}
-                />
-              </button>
-            );
-          })}
-        </div>
-
-        {/* 右侧工具条：搜索框（sm+ 展示，移动端下沉到内容顶行）+ 次筛选钮 + 深色「新建 ▾」+ 帮助 */}
-        <div className="ml-auto flex min-w-0 items-center gap-2">
+          value={activeTab}
+          onValueChange={(next) => handleTabChange(next as PluginsSkillsTab)}
+          items={TAB_ITEMS}
+        />
+      }
+      headerRight={
+        <>
           {auth && (
             <div className="relative hidden w-48 sm:block md:w-60">
               <Search
@@ -189,8 +162,9 @@ export function PluginsSkillsWorkspaceView({
           )}
 
           {auth && (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               aria-pressed={isPlugins ? pluginsConnectedOnly : skillsMineOnly}
               onClick={() =>
                 isPlugins
@@ -198,27 +172,27 @@ export function PluginsSkillsWorkspaceView({
                   : setSkillsMineOnly((v) => !v)
               }
               className={cn(
-                "oc-btn-tactile inline-flex h-8 shrink-0 items-center rounded-lg border px-2.5 text-body font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
-                (isPlugins ? pluginsConnectedOnly : skillsMineOnly)
-                  ? "border-fg/35 bg-sidebar-active text-fg"
-                  : "border-border bg-surface text-fg hover:border-border-strong hover:bg-hover",
+                "shrink-0 px-2.5",
+                (isPlugins ? pluginsConnectedOnly : skillsMineOnly) &&
+                  "border-fg/35 bg-sidebar-active text-fg",
               )}
             >
               {isPlugins ? "管理" : "我的技能"}
-            </button>
+            </Button>
           )}
 
           {showCreateMenu && (
             <DropdownMenu modal={false}>
               <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
+                <Button
+                  variant="primary"
+                  size="sm"
                   data-testid="ps-create-trigger"
-                  className="oc-btn-tactile inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-primary px-3 text-body font-medium text-primary-fg shadow-xs outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                  className="shrink-0 gap-1"
                 >
                   <span>新建</span>
                   <ChevronDown size={13} strokeWidth={2} aria-hidden="true" />
-                </button>
+                </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="min-w-[13rem]">
                 {isPlugins ? (
@@ -277,96 +251,94 @@ export function PluginsSkillsWorkspaceView({
               </IconButton>
             </Tooltip>
           )}
-        </div>
-      </WorkspaceShellHeader>
-
+        </>
+      }
+    >
       <div
         role="tabpanel"
         id={`ps-panel-${activeTab}`}
         aria-labelledby={`ps-tab-${activeTab}`}
-        className="min-h-0 flex-1 overflow-y-auto"
+        className="flex flex-col gap-4"
       >
-        <div className="mx-auto flex w-full max-w-[1080px] flex-col gap-4 px-4 py-5 sm:px-6 sm:py-6">
-          {/* 移动端 <640px 独立全宽搜索框（确保 375px 无横向溢出且字号 text-base 防 iOS 缩放） */}
-          {auth && (
-            <div className="relative sm:hidden">
-              <Search
-                size={15}
-                strokeWidth={1.75}
-                aria-hidden="true"
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint"
-              />
-              <input
-                type="search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={isPlugins ? "搜索插件" : "搜索技能"}
-                aria-label={isPlugins ? "移动端搜索插件" : "移动端搜索技能"}
-                className="h-11 w-full rounded-xl border border-border bg-surface pl-9 pr-9 text-base text-fg outline-none transition-colors placeholder:text-faint focus:border-border-strong focus-visible:ring-2 focus-visible:ring-ring"
-              />
-              {search && (
-                <button
-                  type="button"
-                  aria-label="清空移动端搜索"
-                  onClick={() => setSearch("")}
-                  className="absolute right-2 top-1/2 flex size-8 -translate-y-1/2 items-center justify-center rounded-lg text-faint hover:bg-hover hover:text-fg"
-                >
-                  <X size={14} aria-hidden="true" />
-                </button>
-              )}
-            </div>
-          )}
+        {/* 移动端 <640px 独立全宽搜索框（确保 375px 无横向溢出且字号 text-base 防 iOS 缩放） */}
+        {auth && (
+          <div className="relative sm:hidden">
+            <Search
+              size={15}
+              strokeWidth={1.75}
+              aria-hidden="true"
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint"
+            />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={isPlugins ? "搜索插件" : "搜索技能"}
+              aria-label={isPlugins ? "移动端搜索插件" : "移动端搜索技能"}
+              className="h-11 w-full rounded-xl border border-border bg-surface pl-9 pr-9 text-base text-fg outline-none transition-colors placeholder:text-faint focus:border-border-strong focus-visible:ring-2 focus-visible:ring-ring"
+            />
+            {search && (
+              <button
+                type="button"
+                aria-label="清空移动端搜索"
+                onClick={() => setSearch("")}
+                className="absolute right-2 top-1/2 flex size-8 -translate-y-1/2 items-center justify-center rounded-lg text-faint hover:bg-hover hover:text-fg"
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
 
-          {!auth ? (
-            <div className="mx-auto mt-6 w-full max-w-md rounded-2xl border border-border bg-surface p-2">
-              <EmptyState
-                icon={isPlugins ? Plug : LogIn}
-                title="登录后即可管理插件与技能"
-                hint="绑定外部应用账号、查看技能目录与评测优化都需要登录后才能访问。"
-                action={
-                  onRequireLogin ? (
-                    <Button variant="primary" onClick={onRequireLogin}>
-                      去登录
-                    </Button>
-                  ) : undefined
-                }
-              />
-            </div>
-          ) : isPlugins ? (
-            ConnectorsComponent ? (
-              <ConnectorsComponent
-                auth={auth}
-                layout="workspace"
-                externalSearch={search}
-                onExternalSearchChange={setSearch}
-                connectedOnly={pluginsConnectedOnly}
-                onResetExternalFilters={() => setPluginsConnectedOnly(false)}
-                autoAuthorizePluginSlug={autoAuthorizePluginSlug}
-                onAutoAuthorizeConsumed={onAutoAuthorizeConsumed}
-                onOpenMarketplace={
-                  onOpenMarketplace ? () => onOpenMarketplace("connector") : undefined
-                }
-                onAskInChat={onAskInChat}
-              />
-            ) : null
-          ) : (
-            <SkillsPanel
+        {!auth ? (
+          <div className="mx-auto mt-6 w-full max-w-md rounded-2xl border border-border bg-surface p-2">
+            <EmptyState
+              icon={isPlugins ? Plug : LogIn}
+              title="登录后即可管理插件与技能"
+              hint="绑定外部应用账号、查看技能目录与评测优化都需要登录后才能访问。"
+              action={
+                onRequireLogin ? (
+                  <Button variant="primary" size="sm" onClick={onRequireLogin}>
+                    去登录
+                  </Button>
+                ) : undefined
+              }
+            />
+          </div>
+        ) : isPlugins ? (
+          ConnectorsComponent ? (
+            <ConnectorsComponent
               auth={auth}
               layout="workspace"
               externalSearch={search}
               onExternalSearchChange={setSearch}
-              sourceFilter={skillsMineOnly ? "mine" : "all"}
-              onResetExternalFilters={() => setSkillsMineOnly(false)}
-              createModalOpen={skillCreateModalOpen}
-              onCreateModalOpenChange={setSkillCreateModalOpen}
+              connectedOnly={pluginsConnectedOnly}
+              onResetExternalFilters={() => setPluginsConnectedOnly(false)}
+              autoAuthorizePluginSlug={autoAuthorizePluginSlug}
+              onAutoAuthorizeConsumed={onAutoAuthorizeConsumed}
               onOpenMarketplace={
-                onOpenMarketplace ? () => onOpenMarketplace("skill") : undefined
+                onOpenMarketplace ? () => onOpenMarketplace("connector") : undefined
               }
               onAskInChat={onAskInChat}
             />
-          )}
-        </div>
+          ) : null
+        ) : (
+          <SkillsPanel
+            auth={auth}
+            layout="workspace"
+            externalSearch={search}
+            onExternalSearchChange={setSearch}
+            sourceFilter={skillsMineOnly ? "mine" : "all"}
+            onResetExternalFilters={() => setSkillsMineOnly(false)}
+            createModalOpen={skillCreateModalOpen}
+            onCreateModalOpenChange={setSkillCreateModalOpen}
+            onOpenMarketplace={
+              onOpenMarketplace ? () => onOpenMarketplace("skill") : undefined
+            }
+            onAskInChat={onAskInChat}
+          />
+        )}
       </div>
-    </div>
+    </WorkspacePageShell>
   );
 }

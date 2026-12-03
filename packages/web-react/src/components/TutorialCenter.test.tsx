@@ -120,6 +120,7 @@ describe("TutorialCenter 新版极简三页签壳层", () => {
     const tablist = screen.getByRole("tablist", { name: "帮助与经验导航" });
     const tabs = screen.getAllByRole("tab");
     expect(tablist).toBeInTheDocument();
+    expect(tablist).toHaveAttribute("data-tabs-variant", "underline");
     expect(tabs.map((tab) => tab.textContent?.trim())).toEqual([
       "经验分享",
       "实战指南",
@@ -159,7 +160,7 @@ describe("TutorialCenter 新版极简三页签壳层", () => {
     expect(screen.queryByRole("combobox", { name: "选择教程" })).not.toBeInTheDocument();
 
     // 键盘方向键切换回「经验分享」
-    fireEvent.keyDown(screen.getByRole("tablist"), { key: "ArrowRight" });
+    fireEvent.keyDown(lookupTab, { key: "ArrowRight" });
     expect(screen.getByRole("tab", { name: "经验分享" })).toHaveAttribute("aria-selected", "true");
   });
 

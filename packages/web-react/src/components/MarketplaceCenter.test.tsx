@@ -84,7 +84,7 @@ vi.mock("./marketplace/PublishPanel", () => ({
 }));
 vi.mock("./marketplace/ReviewPanel", () => ({ ReviewPanel: () => <div>review</div> }));
 
-import { MarketplaceCenter } from "./MarketplaceCenter";
+import { MarketplaceCenter, MarketplaceWorkspaceView } from "./MarketplaceCenter";
 
 const auth: AuthSession = createMemoryAuthSession(() => {}, "tok");
 
@@ -305,4 +305,93 @@ test("发布通知:留在滚动区外、多条时给剩余计数、可逐条关�
   fireEvent.click(screen.getByRole("button", { name: "关闭提示" }));
   expect(screen.getByText("插件未通过审核")).toBeInTheDocument();
   expect(screen.queryByText("还有 1 条")).not.toBeInTheDocument();
+});
+
+test("MarketplaceWorkspaceView：使用统一 WorkspacePageShell 与顶栏底线 Tabs，无弹窗壳，保留 feature 契约", () => {
+  const onTabChange = vi.fn();
+  const onOpenPluginsSkills = vi.fn();
+  render(
+    <MarketplaceWorkspaceView
+      tab="browse"
+      auth={auth}
+      isAdmin={false}
+      onTabChange={onTabChange}
+      onOpenPluginsSkills={onOpenPluginsSkills}
+    />,
+  );
+
+  expect(screen.getByTestId("marketplace-workspace")).toBeInTheDocument();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  const tablist = screen.getByRole("tablist", { name: "市场分区" });
+  expect(tablist).toHaveAttribute("data-tabs-variant", "underline");
+  expect(screen.getByRole("tab", { name: "发现" })).toHaveAttribute(
+    "data-product-feature",
+    "marketplace-discovery",
+  );
+  expect(screen.getByRole("tab", { name: "发布" })).toHaveAttribute(
+    "data-product-feature",
+    "marketplace-publishing",
+  );
+  expect(screen.queryByRole("tab", { name: "审核" })).not.toBeInTheDocument();
+  expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "marketplace-tab-browse");
+  expectAriaControlsResolvable();
+
+  fireEvent.click(screen.getByRole("button", { name: /插件与技能配置/ }));
+  expect(onOpenPluginsSkills).toHaveBeenCalledWith("skills");
+
+  fireEvent.click(screen.getByRole("button", { name: "发布" }));
+  expect(onTabChange).toHaveBeenCalledWith("publish");
+});
+
+test("MarketplaceWorkspaceView：非管理员访问 review 时安全回落到发现页；管理员可正常切换审核页", () => {
+  const { rerender } = render(
+    <MarketplaceWorkspaceView
+      tab="review"
+      auth={auth}
+      isAdmin={false}
+      onTabChange={() => {}}
+    />,
+  );
+  expect(screen.queryByRole("tab", { name: "审核" })).not.toBeInTheDocument();
+  expect(screen.getByTestId("browse-props")).toBeInTheDocument();
+
+  rerender(
+    <MarketplaceWorkspaceView
+      tab="review"
+      auth={auth}
+      isAdmin
+      onTabChange={() => {}}
+    />,
+  );
+  expect(screen.getByRole("tab", { name: "审核" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByText("review")).toBeInTheDocument();
+});
+
+test("MarketplaceWorkspaceView：发布结果通知吸顶在顶栏下方（tabpanel 外），未登录态走 onRequireLogin", () => {
+  const onRequireLogin = vi.fn();
+  const { rerender } = render(
+    <MarketplaceWorkspaceView
+      tab="browse"
+      auth={auth}
+      isAdmin={false}
+      onTabChange={() => {}}
+      onRequireLogin={onRequireLogin}
+    />,
+  );
+  act(() => monitor.emit?.({ previousStatus: "pending", publish: publish("approved") }));
+  const noticeTitle = screen.getByText("插件已实时上架");
+  expect(noticeTitle).toBeInTheDocument();
+  expect(screen.getByRole("tabpanel")).not.toContainElement(noticeTitle);
+
+  rerender(
+    <MarketplaceWorkspaceView
+      tab="browse"
+      auth={null}
+      isAdmin={false}
+      onTabChange={() => {}}
+      onRequireLogin={onRequireLogin}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "去登录" }));
+  expect(onRequireLogin).toHaveBeenCalledTimes(1);
 });

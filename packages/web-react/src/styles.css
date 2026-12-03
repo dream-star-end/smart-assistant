@@ -406,7 +406,7 @@ body { background: var(--bg); color: var(--fg); font-family: var(--font-sans); f
 @layer utilities {
   .no-scrollbar::-webkit-scrollbar { display: none; }
   .no-scrollbar { scrollbar-width: none; }
-  .sidebar-scroll-fade { mask-image: linear-gradient(to bottom, transparent 0, #000 8px, #000 calc(100% - 16px), transparent 100%); }
+  .sidebar-scroll-fade { mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 14px), transparent 100%); -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 14px), transparent 100%); }
   .chat-scroll-area { overflow-anchor: none; }
   .delegate-process-scroller { overflow-anchor: none; }
   .delegate-process-child { content-visibility: visible; }

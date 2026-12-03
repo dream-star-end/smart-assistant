@@ -299,6 +299,10 @@ describe('PreferencesTab · 主题同步与无障碍锚点', () => {
 
     const hotkeysView = render(<BuiltinHotkeysTable />)
     expect(hotkeysView.container.querySelector('#settings-pref-hotkeys')).not.toBeNull()
+    expect(hotkeysView.getByRole('heading', { name: '可自定义快捷键' })).toBeInTheDocument()
+    expect(hotkeysView.getByRole('heading', { name: '系统保留快捷键' })).toBeInTheDocument()
+    expect(hotkeysView.getByTestId('hotkeys-customizable-section')).toBeInTheDocument()
+    expect(hotkeysView.getByTestId('hotkeys-reserved-section')).toBeInTheDocument()
     const recordBtn = hotkeysView.getByRole('button', { name: '录制快捷键：新建会话' })
     expect(recordBtn.parentElement).toHaveClass('focus-within:border-border-strong', 'focus-within:ring-2')
     const clearBtn = hotkeysView.getByRole('button', { name: '清除 新建会话' })

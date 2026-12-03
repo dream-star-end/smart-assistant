@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ImageAnnotationSource } from "../components/ImageAnnotationEditor";
-import type { MarketplaceKind, MarketplaceTab } from "../components/MarketplaceCenter";
 import type { OrgSection } from "../components/OrgCenter";
 import type { SettingsSection } from "../components/SettingsCenter";
 import type { FeedbackContext } from "../components/chat/cards";
@@ -213,9 +212,6 @@ function usePanelToggleStates(urlRoute: AppUrlRouteInit) {
   const [repoModalOpen, setRepoModalOpen] = useState(false);
   const repoModalMounted = useMountedOnceFlag(repoModalOpen);
   const [manageAutoAuthorizePluginSlug, setManageAutoAuthorizePluginSlug] = useState<string | null>(null);
-  const [marketplaceOpen, setMarketplaceOpen] = useState(urlRoute.panel === "market");
-  const [marketplaceTab, setMarketplaceTab] = useState<MarketplaceTab>("browse");
-  const [marketplaceBrowseKind, setMarketplaceBrowseKind] = useState<MarketplaceKind>("skill");
   const [orgOpen, setOrgOpen] = useState(urlRoute.panel === "org");
   const [orgSection, setOrgSection] = useState<OrgSection>("overview");
   return {
@@ -228,8 +224,7 @@ function usePanelToggleStates(urlRoute: AppUrlRouteInit) {
     mediaTasksOpen, setMediaTasksOpen, chatGptProxyOpen, setChatGptProxyOpen,
     repoModalOpen, setRepoModalOpen, repoModalMounted,
     manageAutoAuthorizePluginSlug, setManageAutoAuthorizePluginSlug,
-    marketplaceOpen, setMarketplaceOpen, marketplaceTab, setMarketplaceTab,
-    marketplaceBrowseKind, setMarketplaceBrowseKind, orgOpen, setOrgOpen, orgSection, setOrgSection,
+    orgOpen, setOrgOpen, orgSection, setOrgSection,
   };
 }
 
@@ -293,12 +288,11 @@ export function useCentersOverlayState(urlRoute: AppUrlRouteInit, isMdViewport: 
     ) => {
       panels.setSubscribeOpenSignal(0);
       panels.setSettingsOpen(panel === "settings");
-      panels.setMarketplaceOpen(panel === "market");
       panels.setOrgOpen(panel === "org");
       tutorial.applyTutorialPopPanel(panel === "help", topic, caseId, communityId, extras);
     },
     [
-      panels.setSubscribeOpenSignal, panels.setSettingsOpen, panels.setMarketplaceOpen,
+      panels.setSubscribeOpenSignal, panels.setSettingsOpen,
       panels.setOrgOpen, tutorial.applyTutorialPopPanel,
     ],
   );
@@ -379,6 +373,7 @@ export function useDetailPaneSync(input: {
   pluginsSkillsOpen?: boolean;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
+  marketOpen?: boolean;
   projectHome: ProjectRoute | null;
   demo: boolean;
   auth: AuthSession | null;
@@ -400,7 +395,7 @@ export function useDetailPaneSync(input: {
   resolveRequestForSession: (req: PaneRequest | null, sid: string | undefined) => PaneRequest | null;
 }) {
   const {
-    activeId, boardOpen, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, projectHome, demo, auth, agentId, wsMessageCount,
+    activeId, boardOpen, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, marketOpen, projectHome, demo, auth, agentId, wsMessageCount,
     viewportClass, isWideViewport, paneOpen, paneSheetOpen, paneRequest,
     setPaneRequest, setPaneActive, setPaneSheetOpen, setPaneOpen, setCollapsed,
     closePaneSheet, openPane, paneToggleRef, resolveRequestForSession,
@@ -414,11 +409,12 @@ export function useDetailPaneSync(input: {
     void pluginsSkillsOpen;
     void automationsOpen;
     void memoryOpen;
+    void marketOpen;
     void projectHome;
     setPaneRequest(null);
     setPaneActive(null);
     setPaneSheetOpen(false);
-  }, [activeId, boardOpen, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, projectHome, setPaneRequest, setPaneActive, setPaneSheetOpen]);
+  }, [activeId, boardOpen, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, marketOpen, projectHome, setPaneRequest, setPaneActive, setPaneSheetOpen]);
 
   const paneAvailable =
     !boardOpen &&
@@ -427,6 +423,7 @@ export function useDetailPaneSync(input: {
     !pluginsSkillsOpen &&
     !automationsOpen &&
     !memoryOpen &&
+    !marketOpen &&
     !projectHome &&
     (demo ? !!paneRequest?.message : (!!activeId && wsMessageCount > 0) || Boolean(auth && agentId));
   const paneRequestHere = resolveRequestForSession(paneRequest, activeId);

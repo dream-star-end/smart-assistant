@@ -56,12 +56,14 @@ import {
   Modal,
   Skeleton,
   Spinner,
+  type TabItem,
+  Tabs,
   TimeAgo,
+  WorkspacePageShell,
   useConfirm,
   usePrompt,
   useToast,
 } from "../ui";
-import { WorkspaceShellHeader } from "../ui/WorkspaceShellHeader";
 import { OutputRow, OutputViewer } from "./OutputViewer";
 import { ProjectFolderBrowser } from "./ProjectFolderBrowser";
 import {
@@ -292,38 +294,38 @@ export function ProjectHome(props: ProjectHomeProps) {
     return base;
   }, [assetsReady, outputs.length, projectSessions.length, referenceFiles.length, tab]);
 
-  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
-    const last = tabItems.length - 1;
-    let next = -1;
-    if (e.key === "ArrowRight") next = idx === last ? 0 : idx + 1;
-    else if (e.key === "ArrowLeft") next = idx === 0 ? last : idx - 1;
-    else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = last;
-    if (next < 0) return;
-    e.preventDefault();
-    const target = tabItems[next];
-    if (target) {
-      onTabChange(target.value);
-      tabRefs.current[next]?.focus();
-    }
-  };
+  const underlineTabItems = useMemo<TabItem[]>(
+    () =>
+      tabItems.map((item) => ({
+        value: item.value,
+        label: (
+          <>
+            <span>{item.label}</span>
+            {typeof item.count === "number" && (
+              <span className="text-caption tabular-nums text-faint">{item.count}</span>
+            )}
+          </>
+        ),
+      })),
+    [tabItems],
+  );
+
+  void updateAvailable;
+  void onReloadForUpdate;
 
   return (
-    <div data-testid="project-home" className="flex h-full min-h-0 flex-col bg-bg">
-      {confirmEl}
-      {promptEl}
-
-      <WorkspaceShellHeader
-        onOpenMobileNav={onOpenMobileNav}
-        sidebarCollapsed={sidebarCollapsed}
-        onExpandSidebar={onExpandSidebar}
-        sessionUnreadCount={sessionUnreadCount}
-        updateAvailable={updateAvailable}
-        onReloadForUpdate={onReloadForUpdate}
-        contentClassName="gap-2.5"
-      >
-        {/* 左侧：项目色点/图标 + 项目名 */}
+    <WorkspacePageShell
+      data-testid="project-home"
+      className="h-full"
+      maxWidth="narrow"
+      onOpenMobileNav={onOpenMobileNav}
+      sidebarCollapsed={sidebarCollapsed}
+      onExpandSidebar={onExpandSidebar}
+      sessionUnreadCount={sessionUnreadCount}
+      headerContentClassName="gap-2.5"
+      scrollClassName="overscroll-contain"
+      contentClassName="@container pb-12 sm:pt-7"
+      title={
         <div className="flex min-w-0 items-center gap-2.5">
           <span
             className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-surface"
@@ -339,9 +341,9 @@ export function ProjectHome(props: ProjectHomeProps) {
             {project.name}
           </h1>
         </div>
-
-        {/* 右侧：轻量操作（更多菜单：设置/重命名/删除 + 新建会话按钮） */}
-        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+      }
+      headerRight={
+        <>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <IconButton
@@ -370,20 +372,15 @@ export function ProjectHome(props: ProjectHomeProps) {
             </DropdownMenuContent>
           </DropdownMenu>
 
-          <Button
-            size="sm"
-            variant="primary"
-            onClick={onNewSession}
-            className="oc-btn-tactile h-8 rounded-lg px-3 [@media(hover:none)]:min-h-11"
-          >
+          <Button size="sm" variant="primary" onClick={onNewSession}>
             <Plus size={14} strokeWidth={2} aria-hidden />
             <span>新建会话</span>
           </Button>
-        </div>
-      </WorkspaceShellHeader>
-
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <div className="@container mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 pb-12 pt-5 sm:px-6 sm:pt-7">
+        </>
+      }
+    >
+      {confirmEl}
+      {promptEl}
           {/* 核心区域 1：专属项目发起输入舱 + 轻摘要与快捷开始 */}
           <section className="flex flex-col gap-2.5" aria-label="在项目中发起新对话">
             <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
@@ -546,38 +543,15 @@ export function ProjectHome(props: ProjectHomeProps) {
 
           {/* 核心区域 3：极简底线 Tab 切换 + 本项目会话 / 文件 / 产出 */}
           <div className="flex flex-col gap-4">
-            <div
-              role="tablist"
+            <Tabs
+              variant="underline"
+              size="md"
+              idBase="project-home"
               aria-label="项目页签"
-              aria-orientation="horizontal"
-              className="oc-underline-tabs"
-            >
-              {tabItems.map((item, idx) => {
-                const active = tab === item.value;
-                return (
-                  <button
-                    key={item.value}
-                    ref={(el) => {
-                      tabRefs.current[idx] = el;
-                    }}
-                    id={`project-home-tab-${item.value}`}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    aria-controls={`project-home-panel-${item.value}`}
-                    tabIndex={active ? 0 : -1}
-                    onClick={() => onTabChange(item.value)}
-                    onKeyDown={(e) => onTabKeyDown(e, idx)}
-                    className="oc-underline-tab [@media(hover:none)]:min-h-11"
-                  >
-                    <span>{item.label}</span>
-                    {typeof item.count === "number" && (
-                      <span className="text-caption tabular-nums text-faint">{item.count}</span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+              value={tab}
+              onValueChange={(next) => onTabChange(next as ProjectTab)}
+              items={underlineTabItems}
+            />
 
             <div
               id={`project-home-panel-${tab}`}
@@ -681,9 +655,7 @@ export function ProjectHome(props: ProjectHomeProps) {
               onRestored={reloadAssets}
             />
           )}
-        </div>
-      </div>
-    </div>
+    </WorkspacePageShell>
   );
 }
 

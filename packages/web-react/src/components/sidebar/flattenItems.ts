@@ -39,6 +39,8 @@ export type FlatItem =
       count: number;
       collapsed: boolean;
       runningCount: number;
+      /** 是否在行顶绘制「项目 / 历史会话」分区发丝分隔线（与项目区拉开视觉层次）。 */
+      separated?: boolean;
       height: number;
     }
   | {
@@ -229,6 +231,7 @@ export function flattenSidebarItems(input: FlattenInput): FlatItem[] {
   if (!brandNew) {
     const defaultKids = input.ungroupedGroups.flatMap(([, list]) => list);
     const defaultCollapsed = input.collapsedProjectIds?.has(DEFAULT_PROJECT_ID) ?? false;
+    const separated = Boolean(input.showProjects);
     items.push({
       kind: "project",
       key: `p-${DEFAULT_PROJECT_ID}`,
@@ -236,7 +239,8 @@ export function flattenSidebarItems(input: FlattenInput): FlatItem[] {
       count: defaultKids.length,
       collapsed: defaultCollapsed,
       runningCount: runningIn(defaultKids, input.isRunning),
-      height: PROJECT_H,
+      separated,
+      height: separated ? PROJECT_H + 12 : PROJECT_H,
     });
     if (!defaultCollapsed) {
       if (listEmpty) {

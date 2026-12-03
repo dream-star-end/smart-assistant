@@ -2253,7 +2253,20 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
 
     // 顶区具备最大高度与内部滚动保护，避免窄矮屏展开分组时挤出下方会话列表
     const primary = document.querySelector("[data-product-entry-scope='sidebar-primary']")!;
-    expect(primary).toHaveClass("max-h-[55%]", "overflow-y-auto");
+    expect(primary).toHaveClass("max-h-[62%]", "overflow-y-auto");
+
+    // 分组语义归位：资料库 / 任务面板 / 网站 / 插件与技能 / 自动化 / 记忆 归入「我的工作台」；「探索」仅保留「能力市场」
+    const workspaceGroup = screen.getByTestId("sidebar-group-workspace");
+    const exploreGroup = screen.getByTestId("sidebar-group-explore");
+    expect(within(workspaceGroup).getByTestId("library-nav")).toBeInTheDocument();
+    expect(within(workspaceGroup).getByTestId("taskboard-nav")).toBeInTheDocument();
+    expect(within(workspaceGroup).getByTestId("sites-nav")).toBeInTheDocument();
+    expect(within(workspaceGroup).getByTestId("manage-nav")).toBeInTheDocument();
+    expect(within(workspaceGroup).getByTestId("automation-nav")).toBeInTheDocument();
+    expect(within(workspaceGroup).getByTestId("memory-nav")).toBeInTheDocument();
+    expect(within(exploreGroup).getByTestId("marketplace-nav")).toBeInTheDocument();
+    expect(within(exploreGroup).queryByTestId("sites-nav")).toBeNull();
+    expect(within(exploreGroup).queryByTestId("taskboard-nav")).toBeNull();
 
     fireEvent.click(screen.getByTestId("manage-nav"));
     fireEvent.click(screen.getByTestId("automation-nav"));
@@ -2336,6 +2349,24 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     expect(screen.getByTestId("automation-nav")).not.toHaveAttribute("aria-current");
     expect(screen.getByTestId("memory-nav")).toHaveAttribute("aria-current", "true");
 
+    // 能力市场独立工作区激活态（aria-current="page" + 高亮样式）
+    rerender(
+      <Sidebar
+        sessions={sessions}
+        user={user}
+        onSelect={() => {}}
+        onNew={() => {}}
+        onRename={() => {}}
+        onDelete={() => {}}
+        onOpenMarketplace={() => {}}
+        isMarketActive
+        onOpenPreferences={onOpenPreferences}
+      />,
+    );
+    const activeMarket = screen.getByTestId("marketplace-nav");
+    expect(activeMarket).toHaveAttribute("aria-current", "page");
+    expect(activeMarket).toHaveClass("bg-sidebar-active", "shadow-sidebar-active");
+
     // 账号菜单「设置」行展示快捷键提示且不破坏可访问名称（非 Mac 使用 Ctrl+Shift+,）
     openAccountMenu();
     expect(screen.getByRole("menuitem", { name: "设置" })).toBeInTheDocument();
@@ -2376,9 +2407,12 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     // 移动端点击展开「我的工作台」，只写入移动端独立存储键，不污染桌面键
     fireEvent.click(workspaceToggle);
     expect(workspaceToggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("sites-nav")).toBeInTheDocument();
+    expect(screen.getByTestId("taskboard-nav")).toBeInTheDocument();
     expect(screen.getByTestId("manage-nav")).toBeInTheDocument();
     expect(screen.getByTestId("automation-nav")).toBeInTheDocument();
     expect(screen.getByTestId("memory-nav")).toBeInTheDocument();
+    expect(screen.queryByTestId("marketplace-nav")).toBeNull();
     expect(exploreToggle).toHaveAttribute("aria-expanded", "false");
     expect(
       JSON.parse(localStorage.getItem("oc_v5_sidebar_nav_sections_mobile_v1") ?? "{}"),
@@ -2435,6 +2469,7 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
         onOpenSkills: () => {},
         onOpenAutomation: () => {},
         onOpenSites: () => {},
+        onOpenMarketplace: () => {},
       });
       expect(screen.getByRole("button", { name: "我的工作台" })).toHaveAttribute("aria-expanded", "false");
       expect(screen.getByRole("button", { name: "探索" })).toHaveAttribute("aria-expanded", "false");

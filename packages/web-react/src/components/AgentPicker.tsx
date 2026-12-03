@@ -1,4 +1,4 @@
-import { Check, KeyRound, ShieldCheck, Store, Users } from 'lucide-react'
+import { Check, Info, KeyRound, ShieldCheck, Store, Users } from 'lucide-react'
 import { useEffect, useId, useState } from 'react'
 import { DEFAULT_CODEX_ENGINE_MODEL_DISPLAY_NAME } from '@openclaude/protocol/browser'
 import { type Agent, MAIN_AGENT, agentFromApiRow } from '../lib/agents'
@@ -13,7 +13,38 @@ import { PRODUCT_CAPABILITIES } from '../lib/productCapabilities'
 import type { AuthSession } from '../lib/types'
 import { cn } from '../lib/utils'
 import { AgentAvatar } from './AgentAvatar'
-import { Badge, Button, ListSkeleton, Modal, Select, Switch } from './ui'
+import { Badge, Button, Checkbox, ListSkeleton, Modal, Select, Switch, Tooltip } from './ui'
+
+const TEAM_MODE_SUMMARY = `队长切换为 ${DEFAULT_CODEX_ENGINE_MODEL_DISPLAY_NAME}（计费高于默认模型），按需委派协作。`
+const TEAM_MODE_DETAIL = `开启后队长引擎将切换为 ${DEFAULT_CODEX_ENGINE_MODEL_DISPLAY_NAME}（计费高于默认模型），并按需委派已安装智能体组队协作。每次委派按对应智能体的模型计费。`
+const ADVISOR_MODE_SUMMARY = '顾问只出主意不改文件，主模型验证后交付，按实际顾问型号计费。'
+const ADVISOR_MODE_DETAIL =
+  '顾问只出主意，不能改文件、跑命令或再派人。主模型必须用证据验证建议后再交付。用户说不要改文件时，这一轮主模型也不会写。此时只用只读工具验证并在回复中交付。咨询按实际顾问型号计费，不承诺更省。'
+
+function CollabModeHint({
+  summary,
+  detail,
+  detailLabel,
+}: {
+  summary: string
+  detail: string
+  detailLabel: string
+}) {
+  return (
+    <div className="flex items-start gap-1.5 text-caption leading-snug text-muted">
+      <span className="min-w-0 flex-1">{summary}</span>
+      <Tooltip content={detail} side="top">
+        <button
+          type="button"
+          aria-label={detailLabel}
+          className="inline-flex size-4 shrink-0 items-center justify-center rounded text-faint outline-none transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-8"
+        >
+          <Info size={13} strokeWidth={1.75} aria-hidden="true" />
+        </button>
+      </Tooltip>
+    </div>
+  )
+}
 
 /**
  * B-positioning agent picker: lists the user's agents from /api/marketplace/my-agents
@@ -246,9 +277,11 @@ export function AgentPicker({
               </button>
             </div>
             {mode === 'team' && (
-              <span className="text-caption leading-snug text-muted">
-                开启后队长引擎将切换为 {DEFAULT_CODEX_ENGINE_MODEL_DISPLAY_NAME}（计费高于默认模型），并按需委派已安装智能体组队协作。每次委派按对应智能体的模型计费。
-              </span>
+              <CollabModeHint
+                summary={TEAM_MODE_SUMMARY}
+                detail={TEAM_MODE_DETAIL}
+                detailLabel="查看团队模式详细说明"
+              />
             )}
             {mode === 'advisor' && (
               <div className="flex flex-col gap-1.5">
@@ -293,24 +326,22 @@ export function AgentPicker({
                     {advisorUnavailableReason || ADVISOR_UNAVAILABLE_REASON}
                   </span>
                 )}
-                <span className="text-caption leading-snug text-muted">
-                  顾问只出主意，不能改文件、跑命令或再派人。主模型必须用证据验证建议后再交付。用户说不要改文件时，这一轮主模型也不会写。此时只用只读工具验证并在回复中交付。咨询按实际顾问型号计费，不承诺更省。
-                </span>
+                <CollabModeHint
+                  summary={ADVISOR_MODE_SUMMARY}
+                  detail={ADVISOR_MODE_DETAIL}
+                  detailLabel="查看顾问模式详细说明"
+                />
               </div>
             )}
             {onAsDefaultChange && (
-              // 保持原生 checkbox(App.test / ocv5-210 真浏览器用例按 checkbox 契约 check/isChecked),
-              // 只把控件尺寸与触控行高对齐设计系统(C-33)。
-              <label className="flex items-center gap-2 text-caption text-muted [@media(hover:none)]:min-h-11">
-                <input
-                  type="checkbox"
-                  checked={!!asDefault}
-                  onChange={(e) => onAsDefaultChange(e.target.checked)}
-                  data-product-control
-                  className="size-4 shrink-0 cursor-pointer rounded border-border accent-accent"
-                />
-                同时设为新对话的默认协作方式
-              </label>
+              // 使用设计系统 Checkbox 原语（底层仍为原生 <input type="checkbox">，兼容 App.test / ocv5-210 契约）。
+              <Checkbox
+                checked={!!asDefault}
+                onChange={(e) => onAsDefaultChange(e.target.checked)}
+                data-product-control
+                label="同时设为新对话的默认协作方式"
+                className="items-center text-caption text-muted"
+              />
             )}
             {collabSaveError && (
               <span className="text-caption leading-snug text-danger">{collabSaveError}</span>
@@ -318,14 +349,18 @@ export function AgentPicker({
           </div>
         ) : onToggleTeamMode ? (
           <div className="flex items-center justify-between gap-3 border-t border-accent/20 bg-surface/70 px-3.5 py-2.5">
-            <span className="flex min-w-0 flex-col">
+            <div className="flex min-w-0 flex-1 flex-col">
               <span className="flex items-center gap-1.5 text-meta font-semibold text-fg">
                 <Users size={13} className="text-accent" /> 团队模式
               </span>
-              <span className="mt-0.5 text-caption leading-snug text-muted">
-                开启后队长引擎将切换为 {DEFAULT_CODEX_ENGINE_MODEL_DISPLAY_NAME}（计费高于默认模型），并按需委派已安装智能体组队协作。每次委派按对应智能体的模型计费。
-              </span>
-            </span>
+              <div className="mt-0.5">
+                <CollabModeHint
+                  summary={TEAM_MODE_SUMMARY}
+                  detail={TEAM_MODE_DETAIL}
+                  detailLabel="查看团队模式详细说明"
+                />
+              </div>
+            </div>
             <Switch
               data-product-feature={PRODUCT_CAPABILITIES.teamMode.id}
               checked={teamMode}

@@ -6,10 +6,9 @@ import {
   CircleHelp,
   MoreHorizontal,
 } from "lucide-react";
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { PRODUCT_CAPABILITIES, type ProductFeatureId } from "../../lib/productCapabilities";
 import type { AuthSession } from "../../lib/types";
-import { cn } from "../../lib/utils";
 import {
   Button,
   DropdownMenu,
@@ -21,9 +20,11 @@ import {
   InlineSelect,
   ListSkeleton,
   Modal,
+  type TabItem,
+  Tabs,
   Tooltip,
+  WorkspacePageShell,
 } from "../ui";
-import { WorkspaceShellHeader } from "../ui/WorkspaceShellHeader";
 import { IdentityManual, useIdentityManualAuthority } from "./IdentityManual";
 import {
   CoreMemorySection,
@@ -46,73 +47,62 @@ export interface MemoryWorkspaceViewProps {
   onRequireLogin?: () => void;
 }
 
-const MEMORY_TABS: ReadonlyArray<{ id: MemoryWorkspaceTab; label: string }> = [
-  { id: "core", label: "核心记忆" },
-  { id: "profile", label: "用户画像" },
+const MEMORY_TABS: TabItem[] = [
+  { value: "core", label: "核心记忆" },
+  { value: "profile", label: "用户画像" },
 ];
 
 type SecondaryModal = "usage" | "manual" | null;
 
 /**
  * 「记忆」独立全屏工作区（OCV5-1001，对标 Manus 2.0 极简底线页签壳层）：
- * - 顶栏：`WorkspaceShellHeader`（标题「记忆」+ 移动端抽屉/侧栏展开钮；右侧多智能体 `InlineSelect` + `更多 ⋯` + 帮助钮）；
- * - 主画布：居中宽画布，仅保留「核心记忆」|「用户画像」2 个一级底线 Tab（彻底移除项目范围耦合与重复的「用量」一级页签）；
+ * - 顶栏：`WorkspacePageShell`（标题「记忆」+ 移动端抽屉/侧栏展开钮；右侧多智能体 `InlineSelect` + `更多 ⋯` + 帮助钮）；
+ * - 主画布：居中阅读画布（960px），仅保留「核心记忆」|「用户画像」2 个一级底线 Tab；
  * - 低频能力（「记忆命中统计」「本实例运行手册」）收进 `更多 ⋯` 弹窗，按需打开不丢能力。
  */
 export function MemoryWorkspaceView(props: MemoryWorkspaceViewProps) {
   if (!props.auth) {
     return (
-      <div
+      <WorkspacePageShell
         data-testid="memory-workspace"
         data-product-feature={PRODUCT_CAPABILITIES.memory.id}
-        className="flex min-h-0 flex-1 flex-col bg-bg"
+        title="记忆"
+        maxWidth="reading"
+        onOpenMobileNav={props.onOpenMobileNav}
+        sidebarCollapsed={props.sidebarCollapsed}
+        onExpandSidebar={props.onExpandSidebar}
+        sessionUnreadCount={props.sessionUnreadCount}
+        headerRight={
+          props.onOpenHelp ? (
+            <Tooltip content="怎么用" side="bottom">
+              <IconButton
+                size="sm"
+                shape="square"
+                aria-label="怎么用"
+                onClick={() => props.onOpenHelp?.(PRODUCT_CAPABILITIES.memory.id)}
+                className="size-8 shrink-0 rounded-lg text-muted hover:bg-hover hover:text-fg"
+              >
+                <CircleHelp size={16} strokeWidth={1.65} aria-hidden="true" />
+              </IconButton>
+            </Tooltip>
+          ) : undefined
+        }
       >
-        <WorkspaceShellHeader
-          onOpenMobileNav={props.onOpenMobileNav}
-          sidebarCollapsed={props.sidebarCollapsed}
-          onExpandSidebar={props.onExpandSidebar}
-          sessionUnreadCount={props.sessionUnreadCount}
-          contentClassName="gap-x-3"
-        >
-          <div className="flex min-w-0 items-center gap-2">
-            <h1 className="truncate text-title font-semibold tracking-tight text-fg">记忆</h1>
-          </div>
-          {props.onOpenHelp && (
-            <div className="ml-auto flex shrink-0 items-center gap-2">
-              <Tooltip content="怎么用" side="bottom">
-                <IconButton
-                  size="sm"
-                  shape="square"
-                  aria-label="怎么用"
-                  onClick={() => props.onOpenHelp?.(PRODUCT_CAPABILITIES.memory.id)}
-                  className="size-8 shrink-0 rounded-lg text-muted hover:bg-hover hover:text-fg"
-                >
-                  <CircleHelp size={16} strokeWidth={1.65} aria-hidden="true" />
-                </IconButton>
-              </Tooltip>
-            </div>
-          )}
-        </WorkspaceShellHeader>
-
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto flex w-full max-w-[960px] flex-col px-4 py-8 sm:px-6">
-            <div className="mx-auto mt-4 w-full max-w-md rounded-2xl border border-border bg-surface p-2">
-              <EmptyState
-                icon={Brain}
-                title="登录后即可管理长期记忆"
-                hint="查看与编辑智能体的核心记忆、Auto-Dream 梦境报告和个人用户画像，都需要登录后才能访问。"
-                action={
-                  props.onRequireLogin ? (
-                    <Button variant="primary" onClick={props.onRequireLogin}>
-                      去登录
-                    </Button>
-                  ) : undefined
-                }
-              />
-            </div>
-          </div>
+        <div className="mx-auto mt-4 w-full max-w-md rounded-2xl border border-border bg-surface p-2">
+          <EmptyState
+            icon={Brain}
+            title="登录后即可管理长期记忆"
+            hint="查看与编辑智能体的核心记忆、Auto-Dream 梦境报告和个人用户画像，都需要登录后才能访问。"
+            action={
+              props.onRequireLogin ? (
+                <Button variant="primary" size="sm" onClick={props.onRequireLogin}>
+                  去登录
+                </Button>
+              ) : undefined
+            }
+          />
         </div>
-      </div>
+      </WorkspacePageShell>
     );
   }
 
@@ -132,7 +122,6 @@ function AuthenticatedMemoryWorkspace({
   const [activeTab, setActiveTab] = useState<MemoryWorkspaceTab>("core");
   const [selectedAgentId, setSelectedAgentId] = useState(agentId);
   const [secondaryModal, setSecondaryModal] = useState<SecondaryModal>(null);
-  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   // 外部切换默认智能体时同步选择态
   useEffect(() => {
@@ -153,38 +142,18 @@ function AuthenticatedMemoryWorkspace({
     ),
   );
 
-  const handleTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
-    const last = MEMORY_TABS.length - 1;
-    let next = -1;
-    if (e.key === "ArrowRight") next = idx === last ? 0 : idx + 1;
-    else if (e.key === "ArrowLeft") next = idx === 0 ? last : idx - 1;
-    else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = last;
-    if (next === -1) return;
-    e.preventDefault();
-    setActiveTab(MEMORY_TABS[next].id);
-    tabRefs.current[next]?.focus();
-  };
-
   return (
-    <div
+    <WorkspacePageShell
       data-testid="memory-workspace"
       data-product-feature={PRODUCT_CAPABILITIES.memory.id}
-      className="flex min-h-0 flex-1 flex-col bg-bg"
-    >
-      <WorkspaceShellHeader
-        onOpenMobileNav={onOpenMobileNav}
-        sidebarCollapsed={sidebarCollapsed}
-        onExpandSidebar={onExpandSidebar}
-        sessionUnreadCount={sessionUnreadCount}
-        contentClassName="gap-x-3"
-      >
-        <div className="flex min-w-0 items-center gap-2">
-          <h1 className="truncate text-title font-semibold tracking-tight text-fg">记忆</h1>
-        </div>
-
-        {/* 右侧动作栏：多智能体轻量切换器 + 更多 ⋯（命中统计/运行手册）+ 怎么用 */}
-        <div className="ml-auto flex min-w-0 items-center gap-1.5 sm:gap-2">
+      title="记忆"
+      maxWidth="reading"
+      onOpenMobileNav={onOpenMobileNav}
+      sidebarCollapsed={sidebarCollapsed}
+      onExpandSidebar={onExpandSidebar}
+      sessionUnreadCount={sessionUnreadCount}
+      headerRight={
+        <>
           {showAgentPicker && (
             <InlineSelect
               icon={Bot}
@@ -233,84 +202,49 @@ function AuthenticatedMemoryWorkspace({
               </IconButton>
             </Tooltip>
           )}
-        </div>
-      </WorkspaceShellHeader>
+        </>
+      }
+    >
+      {/* 极简 2 个一级底线页签：核心记忆 | 用户画像 */}
+      <div className="flex items-end justify-between gap-4 border-b border-border/75">
+        <Tabs
+          variant="underline"
+          size="md"
+          bordered={false}
+          idBase="memory-ws"
+          aria-label="记忆视图切换"
+          value={activeTab}
+          onValueChange={(next) => setActiveTab(next as MemoryWorkspaceTab)}
+          items={MEMORY_TABS}
+          className="-mb-px"
+        />
+        <span className="hidden pb-2.5 text-caption text-faint sm:inline">
+          {activeTab === "core"
+            ? "长期记忆在每次对话中按需生效"
+            : "关于你的背景信息，所有智能体共享"}
+        </span>
+      </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-[960px] flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6">
-          {/* 极简 2 个一级底线页签：核心记忆 | 用户画像 */}
-          <div className="flex items-end justify-between gap-4 border-b border-border/75">
-            <div
-              role="tablist"
-              aria-label="记忆视图切换"
-              aria-orientation="horizontal"
-              className="flex items-stretch gap-6"
-            >
-              {MEMORY_TABS.map((item, idx) => {
-                const selected = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    ref={(el) => {
-                      tabRefs.current[idx] = el;
-                    }}
-                    type="button"
-                    role="tab"
-                    id={`memory-ws-tab-${item.id}`}
-                    aria-selected={selected}
-                    aria-controls={selected ? `memory-ws-panel-${item.id}` : undefined}
-                    tabIndex={selected ? 0 : -1}
-                    data-active={selected ? "true" : undefined}
-                    onClick={() => setActiveTab(item.id)}
-                    onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                    className={cn(
-                      "relative inline-flex items-center pb-2.5 text-section outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
-                      selected
-                        ? "font-semibold text-fg"
-                        : "font-medium text-muted hover:text-fg",
-                    )}
-                  >
-                    <span>{item.label}</span>
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        "pointer-events-none absolute inset-x-0 -bottom-px h-[2px] rounded-full transition-opacity duration-150",
-                        selected ? "bg-fg opacity-100" : "bg-transparent opacity-0",
-                      )}
-                    />
-                  </button>
-                );
-              })}
-            </div>
-            <span className="hidden pb-2.5 text-caption text-faint sm:inline">
-              {activeTab === "core"
-                ? "长期记忆在每次对话中按需生效"
-                : "关于你的背景信息，所有智能体共享"}
-            </span>
-          </div>
-
-          <div
-            role="tabpanel"
-            id={`memory-ws-panel-${activeTab}`}
-            aria-labelledby={`memory-ws-tab-${activeTab}`}
-          >
-            {activeTab === "core" ? (
-              <CoreMemorySection
-                key={`core:${effectiveAgentId}`}
-                auth={auth}
-                agentId={effectiveAgentId}
-                className="px-0 pt-0"
-              />
-            ) : (
-              <UserProfileSection
-                key="shared:user"
-                auth={auth}
-                agentId={agentId}
-                className="px-0 pt-0"
-              />
-            )}
-          </div>
-        </div>
+      <div
+        role="tabpanel"
+        id={`memory-ws-panel-${activeTab}`}
+        aria-labelledby={`memory-ws-tab-${activeTab}`}
+      >
+        {activeTab === "core" ? (
+          <CoreMemorySection
+            key={`core:${effectiveAgentId}`}
+            auth={auth}
+            agentId={effectiveAgentId}
+            className="px-0 pt-0"
+          />
+        ) : (
+          <UserProfileSection
+            key="shared:user"
+            auth={auth}
+            agentId={agentId}
+            className="px-0 pt-0"
+          />
+        )}
       </div>
 
       {/* 低频二级能力弹窗：记忆命中统计（原用量） */}
@@ -372,6 +306,6 @@ function AuthenticatedMemoryWorkspace({
           </div>
         )}
       </Modal>
-    </div>
+    </WorkspacePageShell>
   );
 }

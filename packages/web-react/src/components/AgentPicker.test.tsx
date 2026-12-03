@@ -42,11 +42,14 @@ function renderPicker(
 }
 
 describe("AgentPicker 团队模式开关文案（知情同意）", () => {
-  it("描述明确告知：队长切换 GPT-6.2-Astra 引擎、计费高于默认模型、委派按对应模型计费", async () => {
+  it("精简核心句 + Tooltip 详述明确告知：队长切换 GPT-6.2-Astra 引擎、计费高于默认模型、委派按对应模型计费", async () => {
     renderPicker();
-    const desc = await screen.findByText(/开启后队长引擎将切换为 GPT-6\.2-Astra/);
+    const desc = await screen.findByText(/队长切换为 GPT-6\.2-Astra/);
     expect(desc.textContent).toContain("计费高于默认模型");
-    expect(desc.textContent).toContain("每次委派按对应智能体的模型计费");
+    fireEvent.focus(screen.getByRole("button", { name: "查看团队模式详细说明" }));
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip.textContent).toContain("开启后队长引擎将切换为 GPT-6.2-Astra");
+    expect(tooltip.textContent).toContain("每次委派按对应智能体的模型计费");
   });
 
   it("开关翻转经 onToggleTeamMode 上抛（App 的全局 flag 是唯一权威）", async () => {
@@ -66,16 +69,35 @@ describe("AgentPicker 团队模式开关文案（知情同意）", () => {
 });
 
 describe("AgentPicker 三态协作", () => {
-  it("顾问说明明确主模型也遵守本轮用户禁写，并保留验证和计费说明", async () => {
+  it("顾问说明采用精简核心句 + Tooltip 详述，明示主模型禁写、验证与计费规则", async () => {
     renderPicker({
       onCollabModeChange: () => {},
       collabMode: "advisor",
       advisorModels: [{ id: "gpt-6-astra", label: "GPT-6-Astra", engine: "codex" }],
     });
-    const explanation = await screen.findByText(/用户说不要改文件时，这一轮主模型也不会写。/);
+    const summary = await screen.findByText(/顾问只出主意不改文件/);
+    expect(summary.textContent).toContain("按实际顾问型号计费");
+    fireEvent.focus(screen.getByRole("button", { name: "查看顾问模式详细说明" }));
+    const explanation = await screen.findByRole("tooltip");
+    expect(explanation.textContent).toContain("用户说不要改文件时，这一轮主模型也不会写。");
     expect(explanation.textContent).toContain("顾问只出主意，不能改文件、跑命令或再派人。");
     expect(explanation.textContent).toContain("只读工具验证");
     expect(explanation.textContent).toContain("咨询按实际顾问型号计费");
+  });
+
+  it("页脚「同时设为默认」使用设计系统 Checkbox 原语并触发 onAsDefaultChange", async () => {
+    const onAsDefaultChange = vi.fn();
+    renderPicker({
+      onCollabModeChange: () => {},
+      collabMode: "solo",
+      asDefault: false,
+      onAsDefaultChange,
+    });
+    const checkbox = await screen.findByLabelText("同时设为新对话的默认协作方式");
+    expect(checkbox).toHaveAttribute("data-ui", "checkbox");
+    expect(checkbox).not.toBeChecked();
+    fireEvent.click(checkbox);
+    expect(onAsDefaultChange).toHaveBeenCalledWith(true);
   });
 
   it("onCollabModeChange 时渲染单人/顾问/团队三选一", async () => {

@@ -46,7 +46,7 @@ export function parseSessionPath(pathname: string): string | null {
   return m ? m[1] : null
 }
 
-/** 工作区视图：对话主区 vs 任务面板全屏主区 vs 项目主页 vs 站点工作区 vs 资料库 vs 插件与技能 vs 自动化 vs 记忆。 */
+/** 工作区视图：对话主区 vs 任务面板全屏主区 vs 项目主页 vs 站点工作区 vs 资料库 vs 插件与技能 vs 自动化 vs 记忆 vs 能力市场。 */
 export type WorkspaceView =
   | 'chat'
   | 'board'
@@ -56,6 +56,39 @@ export type WorkspaceView =
   | 'plugins'
   | 'automations'
   | 'memory'
+  | 'market'
+
+export type MarketRouteTab = 'browse' | 'installed' | 'publish' | 'review'
+export type MarketRouteKind = 'skill' | 'agent' | 'connector'
+
+/** `/market` → 'browse'，`/market/installed|publish|review` → 对应分区；其余返回 null。 */
+export function parseMarketPath(pathname: string): MarketRouteTab | null {
+  if (pathname === '/market') return 'browse'
+  if (pathname === '/market/installed') return 'installed'
+  if (pathname === '/market/publish') return 'publish'
+  if (pathname === '/market/review') return 'review'
+  return null
+}
+
+/** 能力市场工作区路径（默认发现页为 `/market`）。 */
+export function marketPath(tab?: MarketRouteTab | null): string {
+  if (tab === 'installed') return '/market/installed'
+  if (tab === 'publish') return '/market/publish'
+  if (tab === 'review') return '/market/review'
+  return '/market'
+}
+
+/** 旧 `?panel=market&tab=` 参数归一化。 */
+export function parseLegacyMarketTab(raw: string | null): MarketRouteTab {
+  if (raw === 'installed' || raw === 'publish' || raw === 'review') return raw
+  return 'browse'
+}
+
+/** 旧 `?panel=market&kind=` 或 `/market?kind=` 类目参数解析。 */
+export function parseLegacyMarketKind(raw: string | null): MarketRouteKind | null {
+  if (raw === 'skill' || raw === 'agent' || raw === 'connector') return raw
+  return null
+}
 
 /** `/library` → true。只认精确路径，不吃 `/library/` 或子路径。 */
 export function parseLibraryPath(pathname: string): boolean {
@@ -142,6 +175,7 @@ export function workspaceWantPath(
   project?: ProjectRoute | null,
   siteSlug?: string | null,
   pluginsTab?: PluginsSkillsRouteTab | null,
+  marketTab?: MarketRouteTab | null,
 ): string {
   if (workspace === 'board') return '/board'
   if (workspace === 'sites') return sitesPath(siteSlug)
@@ -149,6 +183,7 @@ export function workspaceWantPath(
   if (workspace === 'plugins') return pluginsSkillsPath(pluginsTab)
   if (workspace === 'automations') return '/automations'
   if (workspace === 'memory') return '/memory'
+  if (workspace === 'market') return marketPath(marketTab)
   // project 工作区缺位置（不应发生）时按对话处理，不产出无效的 `/p/`。
   if (workspace === 'project' && project) return projectPath(project)
   return activeId && !isEmptyDraft ? `/s/${activeId}` : '/'
@@ -529,6 +564,10 @@ export type UseAppRouteOptions = {
   pluginsTab?: PluginsSkillsRouteTab | null
   /** 打开/切换插件与技能工作区（popstate 反灌）。 */
   onOpenPluginsSkills?: (tab: PluginsSkillsRouteTab) => void
+  /** market 工作区当前页签（`/market` | `/market/installed` | `/market/publish` | `/market/review`）。 */
+  marketTab?: MarketRouteTab | null
+  /** 打开/切换能力市场工作区（popstate 反灌或旧 `?panel=market` 归一化）。 */
+  onOpenMarket?: (tab: MarketRouteTab, kind?: MarketRouteKind) => void
   /** popstate 反灌 board 的 view/ticket/ticketType。 */
   onPopBoardParams?: (
     view: BoardViewParam,
@@ -554,8 +593,11 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
       // 用户前进/后退即放弃未决的 /p/<id> 启动恢复：列表迟到后不能再把人拽回项目主页。
       if (cbRef.current.pendingProject) cbRef.current.clearPendingProject?.()
       const query = new URLSearchParams(location.search)
+      const poppedPanel = parsePanelParam(query)
+      const poppedMarketTab = parseMarketPath(location.pathname)
+      const legacyMarketPop = !poppedMarketTab && poppedPanel === 'market'
       cbRef.current.onPopPanel?.(
-        parsePanelParam(query),
+        legacyMarketPop || poppedPanel === 'market' ? null : poppedPanel,
         parseTutorialTopic(query),
         parseTutorialCase(query),
         parseTutorialCommunity(query),
@@ -569,7 +611,27 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
       const poppedProject = parseProjectPath(location.pathname)
       const poppedSites = parseSitesPath(location.pathname)
       const poppedPluginsTab = parsePluginsSkillsPath(location.pathname)
-      if (id) {
+      if (legacyMarketPop) {
+        const legacyTab = parseLegacyMarketTab(query.get('tab'))
+        const legacyKind = parseLegacyMarketKind(query.get('kind')) ?? undefined
+        cbRef.current.onPopWorkspace?.('market')
+        cbRef.current.onOpenMarket?.(legacyTab, legacyKind)
+        const cleaned = new URLSearchParams(query)
+        cleaned.delete('panel')
+        cleaned.delete('tab')
+        cleaned.delete('kind')
+        const q = cleaned.toString()
+        history.replaceState({}, '', marketPath(legacyTab) + (q ? `?${q}` : '') + location.hash)
+      } else if (poppedMarketTab) {
+        cbRef.current.onPopWorkspace?.('market')
+        cbRef.current.onOpenMarket?.(poppedMarketTab)
+        if (poppedPanel === 'market') {
+          const cleaned = new URLSearchParams(query)
+          cleaned.delete('panel')
+          const q = cleaned.toString()
+          history.replaceState({}, '', location.pathname + (q ? `?${q}` : '') + location.hash)
+        }
+      } else if (id) {
         cbRef.current.onPopWorkspace?.('chat')
         if (cbRef.current.sessions.some((s) => s.id === id)) {
           cbRef.current.selectSession(id)
@@ -657,6 +719,7 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
   const projectRoute = workspace === 'project' ? (opts.projectRoute ?? null) : null
   const siteSlug = workspace === 'sites' ? (opts.siteSlug ?? null) : null
   const pluginsTab = workspace === 'plugins' ? (opts.pluginsTab ?? 'plugins') : null
+  const marketTab = workspace === 'market' ? (opts.marketTab ?? 'browse') : null
   const wantPath = workspaceWantPath(
     workspace,
     activeId,
@@ -664,6 +727,7 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
     projectRoute,
     siteSlug,
     pluginsTab,
+    marketTab,
   )
   const routeProjectId = projectRoute?.projectId
   const prevIdRef = useRef<string | undefined>(undefined)
@@ -686,6 +750,11 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
     const suffix = location.search + location.hash
     // 插件与技能工作区内切换页签（/plugins ↔ /skills）：同一工作区换视角，replace（不压栈）。
     if (workspace === 'plugins' && prevWorkspace === 'plugins') {
+      history.replaceState({}, '', wantPath + suffix)
+      return
+    }
+    // 能力市场工作区内切换页签（/market ↔ /market/installed|publish|review）：同一工作区换视角，replace（不压栈）。
+    if (workspace === 'market' && prevWorkspace === 'market') {
       history.replaceState({}, '', wantPath + suffix)
       return
     }
@@ -742,11 +811,13 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
   useEffect(() => {
     if (!enabled) return
     const current = new URLSearchParams(location.search)
+    const hadLegacyMarket = current.get('panel') === 'market' && activePanel !== 'market'
     const next = withPanelParams(current, activePanel, activeTopic, activeCase, activeCommunity, {
       tab: activeTutorialTab,
       work: activeTutorialWork,
       step: activeTutorialStep,
     })
+    if (hadLegacyMarket) next.delete('kind')
     const q = next.toString()
     if (q === current.toString()) return
     history.replaceState({}, '', location.pathname + (q ? `?${q}` : '') + location.hash)

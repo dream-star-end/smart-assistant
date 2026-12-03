@@ -257,7 +257,7 @@ describe('TicketCard 类型 / 优先级映射', () => {
     expect(screen.getByText('需求单')).toBeInTheDocument()
     expect(screen.getByText('P1')).toBeInTheDocument()
     expect(screen.getByText('research')).toHaveAttribute('title', 'research')
-    expect(screen.getAllByText('受阻').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('受阻')).toHaveLength(1)
     // 类型图标对读屏隐藏(类型由徽章表达),不再是一个无 role 的带 aria-label 的 span(审计 T-17 ⑤)。
     expect(screen.getByTitle('需求单')).toHaveAttribute('aria-hidden', 'true')
   })

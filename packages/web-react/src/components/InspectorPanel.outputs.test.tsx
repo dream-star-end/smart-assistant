@@ -398,11 +398,10 @@ describe("产出页", () => {
     render(<InspectorPanelContent messages={multiTurnMsgs} onClose={() => {}} />);
     await outputsReady();
 
-    // 顶栏采用 Manus 2.0 底线 Tab 风格，无厚重套盒
+    // 顶栏采用全站统一底线 Tab 原语，无厚重套盒
     const tablist = screen.getByRole("tablist", { name: "工作台分区" });
-    expect(tablist.className).toContain("oc-underline-tabs");
+    expect(tablist).toHaveAttribute("data-tabs-variant", "underline");
     const outputsTab = screen.getByRole("tab", { name: "产出" });
-    expect(outputsTab.className).toContain("oc-underline-tab");
     expect(outputsTab).toHaveAttribute("data-active", "true");
 
     // 跨多轮存在多个产出时展示「全部产出 (4) / 按轮次」切换开关（index.html 跨第 1/3 轮自动去重）

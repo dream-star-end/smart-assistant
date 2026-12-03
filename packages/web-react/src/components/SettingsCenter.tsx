@@ -703,7 +703,7 @@ export function SettingsCenter({
         size="xl"
         fixedHeight
         mobile="center"
-        className="oc-surface-popover rounded-2xl bg-surface md:h-[min(86dvh,680px)] md:max-w-[min(1040px,calc(100vw-2rem))]"
+        className="oc-surface-popover rounded-2xl bg-surface md:h-[min(88dvh,760px)] md:max-w-[min(1040px,calc(100vw-2rem))]"
         bodyClassName="flex min-h-0 flex-1 flex-col overflow-hidden p-0"
       >
         <div className={cn("flex min-h-0 min-w-0 flex-1", desktop ? "flex-row" : "flex-col")}>

@@ -21,6 +21,7 @@ function makeBaseInput(overrides: Partial<Parameters<typeof isDraftPreparationEn
     pluginsSkillsOpen: false,
     automationsOpen: false,
     memoryOpen: false,
+    marketOpen: false,
     collabMode: "solo" as const,
     modelId: "gpt-6.2-astra",
     serviceTier: null,
@@ -34,10 +35,11 @@ describe("isDraftPreparationEnabled (OCV5-998)", () => {
     expect(isDraftPreparationEnabled(makeBaseInput())).toBe(true);
   });
 
-  it("进入资料库、插件与技能、自动化或记忆全屏工作区时暂停预热", () => {
+  it("进入资料库、插件与技能、自动化、记忆或能力市场全屏工作区时暂停预热", () => {
     expect(isDraftPreparationEnabled(makeBaseInput({ libraryOpen: true }))).toBe(false);
     expect(isDraftPreparationEnabled(makeBaseInput({ pluginsSkillsOpen: true }))).toBe(false);
     expect(isDraftPreparationEnabled(makeBaseInput({ automationsOpen: true }))).toBe(false);
     expect(isDraftPreparationEnabled(makeBaseInput({ memoryOpen: true }))).toBe(false);
+    expect(isDraftPreparationEnabled(makeBaseInput({ marketOpen: true }))).toBe(false);
   });
 });

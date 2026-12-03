@@ -292,7 +292,7 @@ export function InboxDialog({
     >
       {/* 头部：铃铛徽章 + 标题 + 未读数 + 全部已读 + 关闭 */}
       <div className="flex items-center gap-2.5 border-b border-border px-4 py-3.5">
-        <span className="oc-icon-badge oc-icon-badge-accent h-8 w-8 rounded-md" aria-hidden>
+        <span className="oc-icon-badge oc-icon-badge-accent h-8 w-8 rounded-lg" aria-hidden>
           <Bell size={15} strokeWidth={1.75} />
         </span>
         <span className="text-title font-semibold text-fg">站内信</span>
@@ -323,8 +323,11 @@ export function InboxDialog({
       )}
 
       {/* Tabs：全部 / 未读（切换重拉，unread_only 跟随）；「未读」带数量，切 Tab 前就知道有几条（IB-03） */}
-      <div className="border-b border-border px-4 py-2.5">
+      <div className="border-b border-border px-4 pt-2.5">
         <Tabs
+          variant="underline"
+          size="sm"
+          bordered={false}
           value={tab}
           onValueChange={(v) => setTab(v as InboxTab)}
           items={TAB_ITEMS.map((t) =>
@@ -467,7 +470,7 @@ function InboxItem({
   return (
     <li
       className={cn(
-        "oc-surface-card relative overflow-hidden rounded-2xl transition-[border-color,box-shadow,transform]",
+        "oc-surface-card relative overflow-hidden rounded-xl transition-[border-color,box-shadow,transform]",
         expanded
           ? "border-border-strong shadow-float"
           : "oc-surface-card-hover",
@@ -485,7 +488,7 @@ function InboxItem({
       >
         <span
           className={cn(
-            "mt-0.5 h-9 w-9 rounded-md",
+            "mt-0.5 h-9 w-9 rounded-lg",
             LEVEL_ICON_CLASS[meta.tone],
           )}
           title={meta.label}
@@ -586,9 +589,9 @@ function SkeletonRows() {
       {[0, 1, 2, 3].map((i) => (
         <li
           key={i}
-          className="oc-surface-card flex gap-3 rounded-2xl px-4 py-4"
+          className="oc-surface-card flex gap-3 rounded-xl px-4 py-4"
         >
-          <Skeleton className="size-9 shrink-0 rounded-md" />
+          <Skeleton className="size-9 shrink-0 rounded-lg" />
           <div className="min-w-0 flex-1">
             <Skeleton className="h-3.5 w-1/2" />
             <Skeleton className="mt-2 h-3 w-full" />

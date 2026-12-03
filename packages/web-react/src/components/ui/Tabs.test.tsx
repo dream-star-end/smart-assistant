@@ -141,4 +141,29 @@ describe("Tabs aria-controls 只指向真实挂载的面板", () => {
     expect(labelSpan).not.toBeNull();
     expect(labelSpan).toHaveClass("relative", "z-10", "min-w-0", "truncate");
   });
+
+  it("underline 变体渲染极简 2px 底线页签，支持 header/md 档位与未测量回退底线", () => {
+    const { container, rerender } = render(
+      <Tabs value="a" onValueChange={() => {}} items={ITEMS} variant="underline" aria-label="底线演示" />,
+    );
+    const tablist = screen.getByRole("tablist", { name: "底线演示" });
+    expect(tablist).toHaveAttribute("data-tabs-variant", "underline");
+    expect(tablist).toHaveClass("border-b");
+    expect(tablist).not.toHaveClass("oc-surface-recessed");
+    expect(container.querySelector("[data-tab-static-underline]")).not.toBeNull();
+
+    // header 档位默认不画外层底线，高度对齐 52px 顶栏
+    rerender(
+      <Tabs
+        value="b"
+        onValueChange={() => {}}
+        items={ITEMS}
+        variant="underline"
+        size="header"
+        aria-label="底线演示"
+      />,
+    );
+    expect(screen.getByRole("tablist", { name: "底线演示" })).not.toHaveClass("border-b");
+    expect(screen.getByRole("tab", { name: "账单" })).toHaveAttribute("data-active", "true");
+  });
 });

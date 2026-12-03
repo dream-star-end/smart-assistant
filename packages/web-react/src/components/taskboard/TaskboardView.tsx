@@ -1,6 +1,7 @@
 import {
   ArrowRightLeft,
   FolderCog,
+  FolderKanban,
   FolderPlus,
   Kanban,
   Library,
@@ -8,10 +9,9 @@ import {
   MoreHorizontal,
   Plus,
   Settings,
-  Settings2,
   Workflow,
   X,
-} from 'lucide-react'
+} from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import type { BoardViewParam } from '../../hooks/useAppRoute'
 import { useMdViewport } from '../../hooks/useMdViewport'
@@ -53,9 +53,8 @@ import {
 import { BoardColumns } from './BoardColumns'
 import { BoardSettingsPanel } from './BoardSettingsPanel'
 import { CostStatsView } from './CostStatsView'
-import { ProjectSettings } from './ProjectSettings'
-import { AtelierIcon } from '../ui/AtelierIcons'
-import { WorkspaceShellHeader } from '../ui/WorkspaceShellHeader'
+import { ProjectSettings } from "./ProjectSettings";
+import { WorkspaceShellHeader } from "../ui/WorkspaceShellHeader";
 import { StageSettings } from './StageSettings'
 import { TemplateLibrary } from './TemplateLibrary'
 import { TicketDrawer } from './TicketDrawer'
@@ -180,9 +179,9 @@ export function TaskboardView({
   const [lastTaskView, setLastTaskView] = useState<'board' | 'list'>(
     view === 'list' ? 'list' : 'board',
   )
-  // 四个配置面板由本组件受控打开:桌面用各自的按钮,移动端收进一个「配置」菜单,
-  // 看板空态里的「配置流水线 / 套用模板 / 新建项目」也从这里进(审计 T-10 / T-16)。
-  const [projectMode, setProjectMode] = useState<ProjectPanelMode>(null)
+  // 四个配置面板统一收进右上角 ⋯ 更多菜单受控打开（桌面与移动端一致），
+  // 看板空态里的「配置流水线 / 套用模板 / 新建项目」也从这里进。
+  const [projectMode, setProjectMode] = useState<ProjectPanelMode>(null);
   const [stageSettingsOpen, setStageSettingsOpen] = useState(false)
   const [templatesOpen, setTemplatesOpen] = useState(false)
   const [guardrailsOpen, setGuardrailsOpen] = useState(false)
@@ -769,30 +768,30 @@ export function TaskboardView({
   )
 
   const configMenu = (
-    <DropdownMenu>
+    <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
-        <Button
+        <IconButton
           type="button"
           size="sm"
-          variant="secondary"
+          shape="square"
           data-testid="taskboard-config-menu"
-          aria-label="配置"
-          className="shrink-0"
+          aria-label="更多配置"
+          title="更多"
+          className="size-8 shrink-0 rounded-lg text-muted hover:bg-hover hover:text-fg"
         >
-          <Settings2 size={15} />
-          配置
-        </Button>
+          <MoreHorizontal size={16} strokeWidth={1.75} aria-hidden="true" />
+        </IconButton>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
+      <DropdownMenuContent align="end" className="min-w-[12.5rem]">
         {currentProject ? (
-          <DropdownMenuItem data-testid="project-edit-open" onSelect={() => setProjectMode('edit')}>
-            <FolderCog size={14} />
-            管理项目
+          <DropdownMenuItem data-testid="project-edit-open" onSelect={() => setProjectMode("edit")}>
+            <FolderCog size={14} strokeWidth={1.75} aria-hidden="true" />
+            <span>管理项目</span>
           </DropdownMenuItem>
         ) : null}
-        <DropdownMenuItem data-testid="project-create-open" onSelect={() => setProjectMode('create')}>
-          <FolderPlus size={14} />
-          新建工作项目
+        <DropdownMenuItem data-testid="project-create-open" onSelect={() => setProjectMode("create")}>
+          <FolderPlus size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span>新建工作项目</span>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem
@@ -800,20 +799,20 @@ export function TaskboardView({
           disabled={!board.projectId}
           onSelect={() => setStageSettingsOpen(true)}
         >
-          <Workflow size={14} />
-          流水线配置
+          <Workflow size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span>流水线配置</span>
         </DropdownMenuItem>
         <DropdownMenuItem data-testid="template-library-open" onSelect={() => setTemplatesOpen(true)}>
-          <Library size={14} />
-          流水线模板
+          <Library size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span>流水线模板</span>
         </DropdownMenuItem>
         <DropdownMenuItem data-testid="board-settings-open" onSelect={() => setGuardrailsOpen(true)}>
-          <Settings size={14} />
-          护栏设置
+          <Settings size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span>护栏设置</span>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
-  )
+  );
 
   const panelId = `taskboard-section-panel-${sectionView}`
 
@@ -917,140 +916,74 @@ export function TaskboardView({
         sessionUnreadCount={sessionUnreadCount}
         updateAvailable={updateAvailable}
         onReloadForUpdate={onReloadForUpdate}
-        className="oc-surface-glass border-x-0 border-t-0"
-        contentClassName="flex-wrap gap-2 px-3 py-2 md:flex-nowrap md:px-4"
+        contentClassName="gap-x-3"
       >
-        <div className="order-1 flex min-w-0 items-center gap-2.5">
-          <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-lg" aria-hidden>
-            <AtelierIcon name="tasks" size={15} />
-          </span>
+        <div className="flex min-w-0 items-center gap-2">
           <h1 className="truncate text-title font-semibold tracking-tight text-fg">任务面板</h1>
         </div>
         <div
           data-testid="taskboard-responsive-toolbar"
-          className="order-3 flex w-full min-w-0 items-center gap-2 md:order-2 md:ml-auto md:w-auto"
+          className="ml-auto flex min-w-0 items-center gap-1.5 sm:gap-2"
         >
           {activeProjects.length >= 2 && (
-            <Select
-              id="taskboard-project-select"
-              data-testid="taskboard-project-select"
-              aria-label="切换看板项目"
-              inputSize="sm"
-              value={activeBoardProjectId ?? ''}
-              onValueChange={(nextId) => {
-                setActiveBoardProjectId(nextId || null)
-                if (nextId) writeLastProjectId(nextId)
-              }}
-              options={activeProjects.map((p) => ({
-                value: p.id,
-                label: p.name ? `${p.key} · ${p.name}` : p.key,
-              }))}
-              className="min-w-0 flex-1 md:w-52 md:max-w-[15rem] md:flex-none"
-            />
+            <span className="oc-inline-select flex min-w-0 max-w-[10.5rem] items-center gap-1 sm:max-w-[16rem] md:max-w-[20rem]">
+              <FolderKanban
+                size={14}
+                strokeWidth={1.75}
+                aria-hidden="true"
+                className="shrink-0 text-faint"
+              />
+              <Select
+                id="taskboard-project-select"
+                data-testid="taskboard-project-select"
+                aria-label="切换看板项目"
+                title={
+                  currentProject?.name
+                    ? `${currentProject.name} (${currentProject.key})`
+                    : currentProject?.key
+                }
+                inputSize="sm"
+                value={activeBoardProjectId ?? ""}
+                onValueChange={(nextId) => {
+                  setActiveBoardProjectId(nextId || null);
+                  if (nextId) writeLastProjectId(nextId);
+                }}
+                options={activeProjects.map((p) => {
+                  const baseLabel = p.name || p.key;
+                  const duplicated =
+                    Boolean(p.name) &&
+                    activeProjects.some((other) => other.id !== p.id && other.name === p.name);
+                  return {
+                    value: p.id,
+                    label: duplicated ? `${baseLabel} (${p.key})` : baseLabel,
+                  };
+                })}
+                className="w-auto min-w-0 max-w-full"
+              />
+            </span>
           )}
-          {/* 移动端:四个配置入口收进一个菜单,不再是四个带 10px 标签的图标(审计 T-10)。
-              面板组件只挂一份:桌面显示它们自带的按钮,移动端隐藏按钮、由菜单受控打开
-              (Sheet 走 Portal,父级 display:none 不影响)。 */}
-          {!desktop && configMenu}
-          <div className={desktop ? 'flex shrink-0 items-center gap-1.5' : 'hidden'}>
-            <ProjectSettings
-              auth={auth}
-              agents={board.agents}
-              current={currentProject}
-              mode={projectMode}
-              onModeChange={setProjectMode}
-              hideTrigger={!desktop}
-              onCreate={async (input) => {
-                const created = await board.createProject(input)
-                if (created) {
-                  setBootstrapProjects((prev) => {
-                    const list = prev ?? []
-                    return list.some((p) => p.id === created.id) ? list : [...list, created]
-                  })
-                  setActiveBoardProjectId(created.id)
-                  writeLastProjectId(created.id)
-                }
-                return created
-              }}
-              onPatch={async (id, input) => {
-                const updated = await board.patchProject(id, input)
-                if (updated) {
-                  setBootstrapProjects((prev) =>
-                    prev ? prev.map((p) => (p.id === updated.id ? updated : p)) : prev,
-                  )
-                }
-                return updated
-              }}
-              onArchive={async (id) => {
-                const archived = await board.archiveProject(id)
-                if (archived) {
-                  setBootstrapProjects((prev) =>
-                    prev ? prev.map((p) => (p.id === id ? { ...p, archivedAt: Date.now() } : p)) : prev,
-                  )
-                  if (activeBoardProjectId === id) {
-                    const next = activeProjects.find((p) => p.id !== id)
-                    setActiveBoardProjectId(next?.id ?? null)
-                    if (next) writeLastProjectId(next.id)
-                  }
-                }
-                return archived
-              }}
-              onUnarchive={async (id) => {
-                const restored = await board.unarchiveProject(id)
-                if (restored) {
-                  setBootstrapProjects((prev) => {
-                    const list = prev ?? []
-                    const exists = list.some((p) => p.id === restored.id)
-                    return exists
-                      ? list.map((p) => (p.id === restored.id ? restored : p))
-                      : [...list, restored]
-                  })
-                }
-                return Boolean(restored)
-              }}
-            />
-            <StageSettings
-              auth={auth}
-              projectId={board.projectId}
-              onChanged={() => void board.reconcile()}
-              open={stageSettingsOpen}
-              onOpenChange={setStageSettingsOpen}
-              hideTrigger={!desktop}
-            />
-            <TemplateLibrary
-              auth={auth}
-              agents={board.agents}
-              projectId={board.projectId}
-              onChanged={() => void board.reconcile()}
-              open={templatesOpen}
-              onOpenChange={setTemplatesOpen}
-              hideTrigger={!desktop}
-            />
-            <BoardSettingsPanel
-              auth={auth}
-              open={guardrailsOpen}
-              onOpenChange={setGuardrailsOpen}
-              hideTrigger={!desktop}
-            />
-          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="primary"
+            className="shrink-0"
+            data-testid="ticket-create-toggle"
+            disabled={!board.projectId}
+            aria-expanded={creating}
+            onClick={() => setCreating((v) => !v)}
+          >
+            <Plus size={14} />
+            新建单据
+          </Button>
+          {configMenu}
         </div>
-        <Button
-          type="button"
-          size="sm"
-          variant="primary"
-          className="order-2 ml-auto shrink-0 md:order-3 md:ml-0"
-          data-testid="ticket-create-toggle"
-          disabled={!board.projectId}
-          aria-expanded={creating}
-          onClick={() => setCreating((v) => !v)}
-        >
-          <Plus size={14} />
-          新建单据
-        </Button>
       </WorkspaceShellHeader>
 
-      <div className="flex flex-wrap items-center gap-2 border-b border-border/60 bg-surface/40 px-4 py-2">
+      <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 border-b border-border/75 px-4 pt-2 sm:px-6">
         <Tabs
+          variant="underline"
+          size="md"
+          bordered={false}
           value={sectionView}
           onValueChange={switchSection}
           layout="scroll"
@@ -1058,54 +991,56 @@ export function TaskboardView({
           mountedPanels={[sectionView]}
           aria-label="任务面板功能"
           items={[
-            { value: 'tasks', label: '任务' },
-            { value: 'cost', label: '成本' },
-            { value: 'weekly', label: '周报' },
+            { value: "tasks", label: "任务" },
+            { value: "cost", label: "成本" },
+            { value: "weekly", label: "周报" },
           ]}
         />
         {taskView && (
-          <div className="ml-auto flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2 pb-1.5">
             <button
               type="button"
               data-testid="taskboard-layout-toggle"
-              aria-label={effectiveTaskView === 'board' ? '切换到列表展示' : '切换到看板展示'}
-              title={effectiveTaskView === 'board' ? '切换到列表展示' : '切换到看板展示'}
+              aria-label={effectiveTaskView === "board" ? "切换到列表展示" : "切换到看板展示"}
+              title={effectiveTaskView === "board" ? "切换到列表展示" : "切换到看板展示"}
               onClick={toggleTaskView}
-              className="oc-surface-recessed oc-btn-tactile inline-flex shrink-0 items-center gap-0.5 rounded-full p-0.5 text-caption font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg [@media(hover:none)]:min-h-11"
+              className="oc-btn-tactile inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-border/75 bg-bg p-0.5 text-caption font-medium outline-none transition-colors hover:border-border-strong focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg [@media(hover:none)]:min-h-11"
             >
               <span
                 aria-hidden
                 className={
-                  effectiveTaskView === 'board'
-                    ? 'oc-segmented-thumb inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-fg'
-                    : 'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-muted'
+                  effectiveTaskView === "board"
+                    ? "inline-flex items-center gap-1 rounded-md bg-hover px-2 py-1 text-fg"
+                    : "inline-flex items-center gap-1 rounded-md px-2 py-1 text-muted"
                 }
               >
-                <Kanban size={13} />
+                <Kanban size={13} strokeWidth={1.75} />
                 <span className="hidden md:inline">看板</span>
               </span>
               <span
                 aria-hidden
                 className={
-                  effectiveTaskView === 'list'
-                    ? 'oc-segmented-thumb inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-fg'
-                    : 'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-muted'
+                  effectiveTaskView === "list"
+                    ? "inline-flex items-center gap-1 rounded-md bg-hover px-2 py-1 text-fg"
+                    : "inline-flex items-center gap-1 rounded-md px-2 py-1 text-muted"
                 }
               >
-                <List size={13} />
+                <List size={13} strokeWidth={1.75} />
                 <span className="hidden md:inline">列表</span>
               </span>
             </button>
-            {effectiveTaskView === 'board' && (
-              <Select
-                aria-label="看板类型"
-                className="w-24 md:w-36"
-                inputSize="sm"
-                value={shownType}
-                onValueChange={(v) => switchTicketType(v as TicketType)}
-                options={TICKET_TYPES.map((t) => ({ value: t, label: TICKET_TYPE_LABEL[t] }))}
-                placeholder="单据类型"
-              />
+            {effectiveTaskView === "board" && (
+              <span className="oc-inline-select flex min-w-0 items-center">
+                <Select
+                  aria-label="看板类型"
+                  className="w-auto min-w-0"
+                  inputSize="sm"
+                  value={shownType}
+                  onValueChange={(v) => switchTicketType(v as TicketType)}
+                  options={TICKET_TYPES.map((t) => ({ value: t, label: TICKET_TYPE_LABEL[t] }))}
+                  placeholder="单据类型"
+                />
+              </span>
             )}
           </div>
         )}
@@ -1117,16 +1052,96 @@ export function TaskboardView({
         id={panelId}
         role="tabpanel"
         aria-labelledby={`taskboard-section-tab-${sectionView}`}
-        className="flex min-h-0 flex-1 flex-col pt-3"
+        className={taskView ? "flex min-h-0 flex-1 flex-col pt-3" : "flex min-h-0 flex-1 flex-col"}
       >
-        {view === 'cost' ? (
+        {view === "cost" ? (
           <CostStatsView auth={auth} projectId={activeBoardProjectId} />
-        ) : view === 'weekly' ? (
+        ) : view === "weekly" ? (
           <WeeklyReportView auth={auth} projectId={activeBoardProjectId} />
         ) : (
           renderTaskContent()
         )}
       </div>
+
+      <ProjectSettings
+        auth={auth}
+        agents={board.agents}
+        current={currentProject}
+        mode={projectMode}
+        onModeChange={setProjectMode}
+        hideTrigger
+        onCreate={async (input) => {
+          const created = await board.createProject(input);
+          if (created) {
+            setBootstrapProjects((prev) => {
+              const list = prev ?? [];
+              return list.some((p) => p.id === created.id) ? list : [...list, created];
+            });
+            setActiveBoardProjectId(created.id);
+            writeLastProjectId(created.id);
+          }
+          return created;
+        }}
+        onPatch={async (id, input) => {
+          const updated = await board.patchProject(id, input);
+          if (updated) {
+            setBootstrapProjects((prev) =>
+              prev ? prev.map((p) => (p.id === updated.id ? updated : p)) : prev,
+            );
+          }
+          return updated;
+        }}
+        onArchive={async (id) => {
+          const archived = await board.archiveProject(id);
+          if (archived) {
+            setBootstrapProjects((prev) =>
+              prev ? prev.map((p) => (p.id === id ? { ...p, archivedAt: Date.now() } : p)) : prev,
+            );
+            if (activeBoardProjectId === id) {
+              const next = activeProjects.find((p) => p.id !== id);
+              setActiveBoardProjectId(next?.id ?? null);
+              if (next) writeLastProjectId(next.id);
+            }
+          }
+          return archived;
+        }}
+        onUnarchive={async (id) => {
+          const restored = await board.unarchiveProject(id);
+          if (restored) {
+            setBootstrapProjects((prev) => {
+              const list = prev ?? [];
+              const exists = list.some((p) => p.id === restored.id);
+              return exists
+                ? list.map((p) => (p.id === restored.id ? restored : p))
+                : [...list, restored];
+            });
+          }
+          return Boolean(restored);
+        }}
+      />
+      <StageSettings
+        auth={auth}
+        projectId={board.projectId}
+        onChanged={() => void board.reconcile()}
+        open={stageSettingsOpen}
+        onOpenChange={setStageSettingsOpen}
+        hideTrigger
+      />
+      <TemplateLibrary
+        auth={auth}
+        agents={board.agents}
+        projectId={board.projectId}
+        onChanged={() => void board.reconcile()}
+        open={templatesOpen}
+        onOpenChange={setTemplatesOpen}
+        hideTrigger
+      />
+      <BoardSettingsPanel
+        auth={auth}
+        open={guardrailsOpen}
+        onOpenChange={setGuardrailsOpen}
+        hideTrigger
+      />
 
       {!desktop && (
         <Sheet

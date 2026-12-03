@@ -10,7 +10,6 @@ import { LazyBoundary } from "./ChunkErrorBoundary";
 import { DialogFallback } from "./DialogFallback";
 import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
 import { taskContinuationPrompt } from "../lib/chat/manualTaskContinuation";
-import { DEFAULT_AGENT } from "../lib/agents";
 import { createRetryableLazy } from "./ui/retryableLazy";
 import type { ChatMessage, ChatSession } from "../lib/chat/model";
 import type { Agent } from "../lib/agents";
@@ -93,10 +92,6 @@ const GithubRepoModal = createRetryableLazy(() =>
   import("./github/GithubRepoModal").then((m) => ({ default: m.GithubRepoModal })),
 );
 
-const MarketplaceCenter = createRetryableLazy(() =>
-  import("./MarketplaceCenter").then((m) => ({ default: m.MarketplaceCenter })),
-);
-
 // 企业版(P3.1)第四中心。仅 org owner/admin 有入口(成员在设置·账户页只读展示)。
 const OrgCenter = createRetryableLazy(() => import("./OrgCenter").then((m) => ({ default: m.OrgCenter })));
 
@@ -131,9 +126,6 @@ export type AppDialogsProps = {
   inboxOpen: boolean;
   listDeletedProjects: () => Promise<DeletedChatProject[]>;
   liveMediaJob: { prompt?: string | undefined; sessionId?: string | null | undefined; projectId?: string | null | undefined; projectShotId?: string | null | undefined; durationSeconds?: number | undefined; aspect?: string | undefined; currentStep?: number | null | undefined; totalSteps?: number | null | undefined; queuePosition?: number | null | undefined; resultUrl?: string | null | undefined; resultSha256?: string | null | undefined; resultSize?: number | null | undefined; errorCode?: string | null | undefined; errorMessage?: string | null | undefined; id: string; requestId: string; kind: "h3_generate" | "video_compose"; resourceClass: "gpu-h3" | "cpu-compose"; status: "queued" | "dispatching" | "running" | "reconnecting" | "completed" | "failed" | "canceled"; phase: string; createdAt: string; updatedAt: string; } | null;
-  marketplaceBrowseKind: MarketplaceKind;
-  marketplaceOpen: boolean;
-  marketplaceTab: MarketplaceTab;
   mediaTasksOpen: boolean;
   messageFeedback: FeedbackContext | null;
   messageFeedbackMounted: boolean;
@@ -189,8 +181,6 @@ export type AppDialogsProps = {
   setDraftProject: (projectId: string | null) => void;
   setInboxOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setManageAutoAuthorizePluginSlug: React.Dispatch<React.SetStateAction<string | null>>;
-  setMarketplaceOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setMarketplaceTab: React.Dispatch<React.SetStateAction<MarketplaceTab>>;
   setMediaTasksOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setMessageFeedback: React.Dispatch<React.SetStateAction<FeedbackContext | null>>;
   setMyAgents: React.Dispatch<React.SetStateAction<Agent[]>>;
@@ -220,6 +210,7 @@ export type AppDialogsProps = {
   pluginsSkillsOpen?: boolean;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
+  marketOpen?: boolean;
   subscribeOpenSignal: number;
   teamMode: boolean;
   theme: Theme;
@@ -265,9 +256,6 @@ export function AppDialogs({
   inboxOpen,
   listDeletedProjects,
   liveMediaJob,
-  marketplaceBrowseKind,
-  marketplaceOpen,
-  marketplaceTab,
   mediaTasksOpen,
   messageFeedback,
   messageFeedbackMounted,
@@ -323,8 +311,6 @@ export function AppDialogs({
   setDraftProject,
   setInboxOpen,
   setManageAutoAuthorizePluginSlug,
-  setMarketplaceOpen,
-  setMarketplaceTab,
   setMediaTasksOpen,
   setMessageFeedback,
   setMyAgents,
@@ -354,6 +340,7 @@ export function AppDialogs({
   pluginsSkillsOpen = false,
   automationsOpen = false,
   memoryOpen = false,
+  marketOpen = false,
   subscribeOpenSignal,
   preferencesRevision,
   inboxRevision,
@@ -522,7 +509,7 @@ export function AppDialogs({
             sessions={sessions}
             currentProjectId={
               homeProject?.id ??
-              (boardOpen || sitesOpen || libraryOpen || pluginsSkillsOpen || automationsOpen || memoryOpen
+              (boardOpen || sitesOpen || libraryOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || marketOpen
                 ? null
                 : ((chatViewActiveId ? sessions.find((x) => x.id === chatViewActiveId)?.projectId : null) ??
                   draftProjectId))
@@ -753,70 +740,6 @@ export function AppDialogs({
             onUnbind={repo.unbind}
             onAccountUnlinked={repo.refresh}
             toast={toast}
-          />
-        </LazyBoundary>
-      )}
-
-      {marketplaceOpen && (
-        <LazyBoundary fallback={<DialogFallback />}>
-          <MarketplaceCenter
-            open={marketplaceOpen}
-            tab={marketplaceTab}
-            auth={auth}
-            isAdmin={user?.role === "admin"}
-            initialBrowseKind={marketplaceBrowseKind}
-            onCreateInChat={(kind) => {
-              void import("../lib/chatCreateTemplates")
-                .then(({ CHAT_CREATE_TEMPLATES }) => {
-                  setMarketplaceOpen(false);
-                  newSession();
-                  setComposerPrefill({ text: CHAT_CREATE_TEMPLATES[kind], nonce: Date.now() });
-                })
-                .catch(() => {
-                  toast("创建模板加载失败，请重试", "error");
-                });
-            }}
-            onAskAiInChat={(text) => {
-              // AI 导购入口(批3):与 onCreateInChat 同构——关市场 → 新会话 → 预填输入框。
-              // text 已由 lib/marketplace 纯函数拼好(找并装好 / 在对话中试用);不 autoSend。
-              setMarketplaceOpen(false);
-              newSession();
-              setComposerPrefill({ text, nonce: Date.now() });
-            }}
-            onOpenConnectors={(pluginSlug) => {
-              setMarketplaceOpen(false);
-              setManageAutoAuthorizePluginSlug(pluginSlug ?? null);
-              openManage("connectors");
-            }}
-            onRequireLogin={() => {
-              // market K-24 / X-01:未登录空态「去登录」真的去登录,与 ManageCenter 同款契约
-              //(回调自己负责关市场 + 切登录;正常路径进不来,属深链兜底)。
-              setMarketplaceOpen(false);
-              if (demo) {
-                window.location.href = "/";
-                return;
-              }
-              setAuthMode("login");
-              setView("app");
-            }}
-            onTabChange={setMarketplaceTab}
-            onClose={() => {
-              setMarketplaceOpen(false);
-              // 市场关闭后刷新已装目录(装/卸都会变);若当前选中的市场 agent 刚被卸载,
-              // 回落全能助手,header/composer 不显示 stale agent。
-              if (!demo && auth) {
-                refreshMyAgents()
-                  .then((rows) => {
-                    if (
-                      agent.id !== "main" &&
-                      !rows.some((r) => r.id === agent.id && r.ready !== false)
-                    ) {
-                      setAgent(DEFAULT_AGENT);
-                    }
-                  })
-                  .catch(() => {});
-              }
-            }}
           />
         </LazyBoundary>
       )}

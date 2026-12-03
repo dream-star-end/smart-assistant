@@ -535,6 +535,8 @@ export function ApiKeysSection({
           </div>
         </div>
         <Tabs
+          variant="underline"
+          size="sm"
           aria-label="密钥来源"
           value={keySource}
           onValueChange={(value) => {

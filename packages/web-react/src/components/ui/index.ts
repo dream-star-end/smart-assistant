@@ -75,7 +75,13 @@ export { Skeleton } from "./Skeleton";
 export { Spinner } from "./Spinner";
 export { StatCard, StatCardRow, type StatDelta, type StatTone } from "./StatCard";
 export { Switch } from "./Switch";
-export { Tabs, type TabItem, type TabsLayout } from "./Tabs";
+export { Tabs, type TabItem, type TabsLayout, type TabsSize, type TabsVariant } from "./Tabs";
+export {
+  WorkspacePageShell,
+  type WorkspaceCanvasWidth,
+  type WorkspacePageShellProps,
+} from "./WorkspacePageShell";
+export { HeaderCountBadge, WorkspaceShellHeader } from "./WorkspaceShellHeader";
 export { Textarea } from "./Textarea";
 export {
   TimeAgo,

@@ -12,8 +12,7 @@ import { useEffect, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
 import { type SiteEnvVarItem, type SiteItem, sitesApi } from "../../lib/sitesApi";
 import type { AuthSession, UserSiteItem } from "../../lib/types";
-import { cn } from "../../lib/utils";
-import { Alert, Button, Skeleton } from "../ui";
+import { Alert, Button, Skeleton, type TabItem, Tabs, WorkspacePageShell } from "../ui";
 import { SiteAnalyticsTab } from "./SiteAnalyticsTab";
 import { SiteCronTab } from "./SiteCronTab";
 import { SiteDatabaseTab } from "./SiteDatabaseTab";
@@ -31,13 +30,13 @@ export type SiteDetailTab =
   | "logs"
   | "cron";
 
-const DETAIL_TABS: ReadonlyArray<{ id: SiteDetailTab; label: string }> = [
-  { id: "settings", label: "设置" },
-  { id: "share", label: "共享" },
-  { id: "analytics", label: "分析" },
-  { id: "database", label: "数据库" },
-  { id: "logs", label: "运行日志" },
-  { id: "cron", label: "定时任务" },
+const DETAIL_TABS: TabItem[] = [
+  { value: "settings", label: "设置" },
+  { value: "share", label: "共享" },
+  { value: "analytics", label: "分析" },
+  { value: "database", label: "数据库" },
+  { value: "logs", label: "运行日志" },
+  { value: "cron", label: "定时任务" },
 ];
 
 function resolveSiteHostDisplay(site: SiteItem | null, slug: string, baseDomain: string) {
@@ -127,6 +126,10 @@ type SiteDetailViewProps = {
   onSiteRenamed: (oldSlug: string, updated: UserSiteItem) => void;
   onSiteDeleted: (slug: string) => void;
   onLeftSite?: (slug: string) => void;
+  onOpenMobileNav?: () => void;
+  sidebarCollapsed?: boolean;
+  onExpandSidebar?: () => void;
+  sessionUnreadCount?: number;
 };
 
 export function SiteDetailView({
@@ -141,6 +144,10 @@ export function SiteDetailView({
   onSiteRenamed,
   onSiteDeleted,
   onLeftSite,
+  onOpenMobileNav,
+  sidebarCollapsed,
+  onExpandSidebar,
+  sessionUnreadCount,
 }: SiteDetailViewProps) {
   const [tab, setTab] = useState<SiteDetailTab>("settings");
   const [site, setSite] = useState<SiteItem | null>(initialSite);
@@ -188,26 +195,60 @@ export function SiteDetailView({
   const accessRole = site?.accessRole ?? "owner";
   const canEdit = accessRole === "owner" || accessRole === "editor";
 
-  return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-6 sm:px-8 sm:py-8">
-      <div className="oc-surface-glass sticky top-3 z-10 flex flex-wrap items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5">
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={onBack}
-          className="gap-1.5 text-muted hover:text-fg"
-        >
-          <ArrowLeft size={15} aria-hidden="true" />
-          站点
-        </Button>
+  const visibilityStatus =
+    site?.visibility === "public"
+      ? { label: "公开", icon: <Globe size={12} className="shrink-0 text-success" aria-hidden="true" /> }
+      : site?.visibility === "password"
+        ? { label: "口令保护", icon: <Lock size={12} className="shrink-0 text-warning" aria-hidden="true" /> }
+        : site
+          ? { label: "已下线", icon: <PauseCircle size={12} className="shrink-0 text-faint" aria-hidden="true" /> }
+          : null;
 
-        {site && (
-          <div className="flex flex-wrap items-center gap-2">
+  return (
+    <WorkspacePageShell
+      data-testid="site-detail-workspace"
+      maxWidth="reading"
+      onOpenMobileNav={onOpenMobileNav}
+      sidebarCollapsed={sidebarCollapsed}
+      onExpandSidebar={onExpandSidebar}
+      sessionUnreadCount={sessionUnreadCount}
+      headerLeft={
+        <div className="flex min-w-0 items-center gap-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={onBack}
+            className="shrink-0 gap-1.5 px-2 text-muted hover:text-fg"
+          >
+            <ArrowLeft size={15} aria-hidden="true" />
+            站点
+          </Button>
+          {site && (
+            <>
+              <span aria-hidden="true" className="text-border-strong">
+                /
+              </span>
+              <h1 className="truncate text-title font-semibold tracking-tight text-fg">
+                {site.title}
+              </h1>
+              {visibilityStatus && (
+                <span className="hidden shrink-0 items-center gap-1 rounded-full bg-hover px-2 py-0.5 text-caption font-medium text-muted sm:inline-flex">
+                  {visibilityStatus.icon}
+                  <span>{visibilityStatus.label}</span>
+                </span>
+              )}
+            </>
+          )}
+        </div>
+      }
+      headerRight={
+        site ? (
+          <>
             <a
               href={visitHref}
               target="_blank"
               rel="noopener noreferrer"
-              className="oc-btn-secondary-craft oc-btn-tactile inline-flex h-8 items-center gap-1.5 rounded-full px-3.5 text-body font-medium text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="oc-btn-secondary-craft oc-btn-tactile inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-surface px-3 text-body font-medium text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
             >
               <ExternalLink size={14} aria-hidden="true" />
               访问
@@ -217,9 +258,9 @@ export function SiteDetailView({
                 <Button
                   variant="primary"
                   size="sm"
-                  className="rounded-full"
                   disabled={!detailReady}
                   onClick={() => setLiveEditOpen(true)}
+                  className="shrink-0"
                 >
                   <Monitor size={14} aria-hidden="true" />
                   实时编辑
@@ -227,18 +268,18 @@ export function SiteDetailView({
                 <Button
                   variant="secondary"
                   size="sm"
-                  className="rounded-full"
                   onClick={() => onEditSite(site)}
+                  className="shrink-0"
                 >
                   <Pencil size={14} aria-hidden="true" />
                   编辑
                 </Button>
               </>
             )}
-          </div>
-        )}
-      </div>
-
+          </>
+        ) : undefined
+      }
+    >
       {err ? (
         <Alert tone="danger">
           <div className="flex items-center justify-between gap-3">
@@ -261,9 +302,9 @@ export function SiteDetailView({
             </div>
             <div className="min-w-0 flex-1 space-y-2">
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="truncate text-2xl font-semibold tracking-tight text-fg sm:text-3xl">
+                <p className="truncate text-lg font-semibold tracking-tight text-fg sm:text-xl">
                   {site.title}
-                </h1>
+                </p>
                 {site.hasServerApi && (
                   <span className="oc-badge-craft rounded-full bg-accent-soft px-2.5 py-0.5 text-caption font-medium text-accent">
                     全栈 API
@@ -294,63 +335,52 @@ export function SiteDetailView({
             </div>
           </div>
 
-          <div
-            role="tablist"
+          <Tabs
+            variant="underline"
+            size="md"
+            idBase="site-detail"
             aria-label="站点详情标签页"
-            className="oc-surface-recessed inline-flex w-fit flex-wrap items-center gap-1 rounded-full p-1"
-          >
-            {DETAIL_TABS.map((item) => {
-              const selected = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  onClick={() => setTab(item.id)}
-                  className={cn(
-                    "oc-btn-tactile rounded-full px-4 py-1.5 text-body transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    selected
-                      ? "oc-segmented-thumb font-medium text-fg"
-                      : "text-muted hover:text-fg",
-                  )}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <SiteDetailActivePanel
-            tab={tab}
-            auth={auth}
-            site={site}
-            baseDomain={baseDomain}
-            envVars={envVars}
-            mutationsDisabled={mutationsDisabled}
-            canEdit={canEdit}
-            onSiteUpdated={(updated) => {
-              if (updated.slug !== slug) return;
-              setSite(updated);
-              onSiteUpdated(updated);
-            }}
-            onSiteRenamed={(oldSlug, updated) => {
-              if (oldSlug !== slug) return;
-              setSite(updated);
-              onSiteRenamed(oldSlug, updated);
-            }}
-            onEnvVarsChange={setEnvVars}
-            onSiteDeleted={onSiteDeleted}
-            onCollaboratorCountChange={(count) => {
-              if (!site || site.collaboratorCount === count) return;
-              const next = { ...site, collaboratorCount: count };
-              setSite(next);
-              onSiteUpdated(next);
-            }}
-            onLeftSite={(leftSlug) => {
-              onLeftSite?.(leftSlug);
-            }}
+            value={tab}
+            onValueChange={(next) => setTab(next as SiteDetailTab)}
+            items={DETAIL_TABS}
           />
+
+          <div
+            role="tabpanel"
+            id={`site-detail-panel-${tab}`}
+            aria-labelledby={`site-detail-tab-${tab}`}
+          >
+            <SiteDetailActivePanel
+              tab={tab}
+              auth={auth}
+              site={site}
+              baseDomain={baseDomain}
+              envVars={envVars}
+              mutationsDisabled={mutationsDisabled}
+              canEdit={canEdit}
+              onSiteUpdated={(updated) => {
+                if (updated.slug !== slug) return;
+                setSite(updated);
+                onSiteUpdated(updated);
+              }}
+              onSiteRenamed={(oldSlug, updated) => {
+                if (oldSlug !== slug) return;
+                setSite(updated);
+                onSiteRenamed(oldSlug, updated);
+              }}
+              onEnvVarsChange={setEnvVars}
+              onSiteDeleted={onSiteDeleted}
+              onCollaboratorCountChange={(count) => {
+                if (!site || site.collaboratorCount === count) return;
+                const next = { ...site, collaboratorCount: count };
+                setSite(next);
+                onSiteUpdated(next);
+              }}
+              onLeftSite={(leftSlug) => {
+                onLeftSite?.(leftSlug);
+              }}
+            />
+          </div>
 
           {liveEditOpen && canEdit && (
             <SiteLiveEditModal
@@ -370,6 +400,6 @@ export function SiteDetailView({
           )}
         </>
       ) : null}
-    </div>
+    </WorkspacePageShell>
   );
 }

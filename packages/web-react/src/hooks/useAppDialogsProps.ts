@@ -14,7 +14,7 @@ export type AppDialogsPropsInput = Pick<
   | "newSessionInProject" | "prepareProjectBoard" | "projects" | "refreshMe" | "refreshMyAgents"
   | "repo" | "selectSession" | "sending" | "sessions" | "setAgent" | "setAuthMode" | "setBoardOpen"
   | "setBoardOpenState" | "setChatError" | "setDraftProject" | "setMyAgents" | "setPendingRouteProject"
-  | "setProjectHome" | "setTheme" | "setView" | "sitesOpen" | "libraryOpen" | "pluginsSkillsOpen" | "automationsOpen" | "memoryOpen" | "theme" | "toast" | "user" | "wsMessages"
+  | "setProjectHome" | "setTheme" | "setView" | "sitesOpen" | "libraryOpen" | "pluginsSkillsOpen" | "automationsOpen" | "memoryOpen" | "marketOpen" | "theme" | "toast" | "user" | "wsMessages"
   | "liveTerminal" | "sessionNeedsYou" | "unreadIds" | "swarmSessionIds" | "onMarkRead"
   | "contextHealthOpen" | "onContextHealthOpenChange"
 > & {
@@ -47,9 +47,6 @@ function buildOverlayDialogFields(
     chatGptProxyOpen: overlays.chatGptProxyOpen,
     inboxMounted: overlays.inboxMounted,
     inboxOpen: overlays.inboxOpen,
-    marketplaceBrowseKind: overlays.marketplaceBrowseKind,
-    marketplaceOpen: overlays.marketplaceOpen,
-    marketplaceTab: overlays.marketplaceTab,
     mediaTasksOpen: overlays.mediaTasksOpen,
     messageFeedback: overlays.messageFeedback,
     messageFeedbackMounted: overlays.messageFeedbackMounted,
@@ -69,8 +66,6 @@ function buildOverlayDialogFields(
     setComposerPrefill: overlays.setComposerPrefill,
     setInboxOpen: overlays.setInboxOpen,
     setManageAutoAuthorizePluginSlug: overlays.setManageAutoAuthorizePluginSlug,
-    setMarketplaceOpen: overlays.setMarketplaceOpen,
-    setMarketplaceTab: overlays.setMarketplaceTab,
     setMediaTasksOpen: overlays.setMediaTasksOpen,
     setMessageFeedback: overlays.setMessageFeedback,
     setOrgOpen: overlays.setOrgOpen,

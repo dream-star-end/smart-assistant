@@ -1,5 +1,5 @@
 import { BarChart3, History } from "lucide-react";
-import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChartCard, barConfig, chartNum, donutConfig, lineConfig, useChart } from "../charts";
 import { api, apiErrorMessage } from "../../lib/api";
 import type {
@@ -12,7 +12,7 @@ import type {
 } from "../../lib/types";
 import { cn, formatCompactCount, formatCredits, groupDigits } from "../../lib/utils";
 import { agentDisplayName } from "../chat/agentNames";
-import { Alert, Badge, Button, Progress, Skeleton, Spinner, Tabs } from "../ui";
+import { Alert, Badge, Button, Progress, SegmentedControl, Skeleton, Spinner, Tabs } from "../ui";
 import { AtelierIcon } from "../ui/AtelierIcons";
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
 import { formatReportBucket, REPORT_WINDOW_NOUN, shortTime } from "./labels";
@@ -219,7 +219,6 @@ export function UsageTab({
   const [usageReloadTick, setUsageReloadTick] = useState(0);
   const [usageView, setUsageView] = useState<UsageView>(requestedView?.view ?? "overview");
   const lastRequestedNonceRef = useRef<number | null>(requestedView?.nonce ?? null);
-  const viewTabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [expandedDelegates, setExpandedDelegates] = useState<ReadonlySet<string>>(
     () => new Set<string>(),
   );
@@ -330,19 +329,6 @@ export function UsageTab({
     }
   }, [auth, hasMore, loadingMore, offset]);
 
-  const onViewKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
-    const last = VIEWS.length - 1;
-    let next = -1;
-    if (e.key === "ArrowRight") next = idx === last ? 0 : idx + 1;
-    else if (e.key === "ArrowLeft") next = idx === 0 ? last : idx - 1;
-    else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = last;
-    if (next < 0) return;
-    e.preventDefault();
-    setUsageView(VIEWS[next]!.value);
-    viewTabRefs.current[next]?.focus();
-  };
-
   const dailyGroups = useMemo(() => groupSessionsByDay(sessions), [sessions]);
   const dailyReport = useMemo(() => extractDailyReportBuckets(report, window), [report, window]);
 
@@ -452,42 +438,26 @@ export function UsageTab({
           </div>
         </div>
 
-        {/* 极简底线 Tab（总览 | 按模型 | 按日明细） */}
+        {/* 极简底线 Tab（总览 | 按模型 | 按日明细）+ 右侧克制紧凑时间窗分段控件 */}
         <div className="flex flex-wrap items-end justify-between gap-2.5 border-b border-border">
-          <div
-            role="tablist"
+          <Tabs
+            variant="underline"
+            size="md"
+            bordered={false}
             aria-label="用量视图"
-            aria-orientation="horizontal"
-            className="oc-underline-tabs border-b-0"
-          >
-            {VIEWS.map((view, idx) => {
-              const active = usageView === view.value;
-              return (
-                <button
-                  key={view.value}
-                  ref={(el) => {
-                    viewTabRefs.current[idx] = el;
-                  }}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  tabIndex={active ? 0 : -1}
-                  onClick={() => setUsageView(view.value)}
-                  onKeyDown={(e) => onViewKeyDown(e, idx)}
-                  className="oc-underline-tab"
-                >
-                  {view.label}
-                </button>
-              );
-            })}
-          </div>
+            value={usageView}
+            onValueChange={(v) => setUsageView(v as UsageView)}
+            items={VIEWS}
+            className="-mb-px"
+          />
 
           <div className="pb-1.5">
-            <Tabs
+            <SegmentedControl<UsageReportWindow>
               aria-label="统计窗口"
+              size="sm"
               value={window}
-              onValueChange={(v) => setWindow(v as UsageReportWindow)}
-              items={WINDOWS}
+              onValueChange={setWindow}
+              options={WINDOWS}
             />
           </div>
         </div>
