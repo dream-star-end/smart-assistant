@@ -136,29 +136,82 @@ function isNonSubstantiveContinuationRow(message: ChatMessage): boolean {
 }
 
 /**
- * OCV5-307: errored assistant rows followed by a later non-empty assistant reply
- * in the same user turn fold into the process instead of staying top-level.
+ * OCV5-307 / OCV5-1015: errored assistant rows followed by a later substantive
+ * continuation in the same user turn fold into the process instead of staying
+ * top-level:
+ * - Non-held errored rows fold once a later non-empty assistant reply arrives,
+ *   or once a later recovery attempt (different `_clientMessageId`) starts
+ *   foldable work steps (while keeping same-attempt trailing tools on a
+ *   terminal error uncontinued, preserving OCV5-307 webmuqjhduqb0ifd9).
+ * - Held-for-recovery errored rows (`isErrorCardHeldWithAnswer`) fold when
+ *   their own attempt (`_clientMessageId`) already ran foldable work steps
+ *   after that text — proving it was mid-turn narration before tool execution,
+ *   not a final partial answer saved before manual continuation.
  */
 function continuedErrorIds(messages: ChatMessage[]): Set<string> {
   const ids = new Set<string>();
-  let pending: string[] = [];
+  let pending: Array<{ id: string; clientMessageId?: string }> = [];
+  let pendingHeld: Array<{ id: string; clientMessageId?: string }> = [];
   for (const message of messages) {
     if (message.role === "user") {
       pending = [];
+      pendingHeld = [];
       continue;
     }
     if (isNonSubstantiveContinuationRow(message)) continue;
-    const isWork =
+    const isAssistantReply =
       message.role === "assistant" &&
       !message.cronPush &&
       !isErroredAssistant(message) &&
       (message.text ?? "").trim().length > 0;
-    if (isWork && pending.length > 0) {
-      for (const id of pending) ids.add(id);
+    if (isAssistantReply && pending.length > 0) {
+      for (const entry of pending) ids.add(entry.id);
       pending = [];
     }
-    if (isErroredAssistant(message) && !isErrorCardHeldWithAnswer(message) && message.id) {
-      pending.push(message.id);
+    if (isFoldableWorkRole(message)) {
+      const workCmid =
+        typeof message._clientMessageId === "string" && message._clientMessageId
+          ? message._clientMessageId
+          : undefined;
+      if (workCmid && pending.length > 0) {
+        const remaining: typeof pending = [];
+        for (const entry of pending) {
+          if (entry.clientMessageId && entry.clientMessageId !== workCmid) {
+            ids.add(entry.id);
+          } else {
+            remaining.push(entry);
+          }
+        }
+        pending = remaining;
+      }
+      if (pendingHeld.length > 0) {
+        const remainingHeld: typeof pendingHeld = [];
+        for (const entry of pendingHeld) {
+          const sameAttempt =
+            (entry.clientMessageId && workCmid && entry.clientMessageId === workCmid) ||
+            (!entry.clientMessageId && !workCmid);
+          if (sameAttempt) {
+            ids.add(entry.id);
+          } else {
+            remainingHeld.push(entry);
+          }
+        }
+        pendingHeld = remainingHeld;
+      }
+    }
+    if (isErroredAssistant(message) && message.id) {
+      const entry = {
+        id: message.id,
+        clientMessageId:
+          typeof message._clientMessageId === "string" && message._clientMessageId
+            ? message._clientMessageId
+            : undefined,
+      };
+      if (isErrorCardHeldWithAnswer(message)) {
+        pendingHeld.push(entry);
+      } else {
+        pending.push(entry);
+      }
     }
   }
   return ids;
@@ -300,12 +353,18 @@ function handleUnfoldedDisclosureItem(
 ): void {
   sealProcessGroup(acc, acc.group, acc.boundary);
   const crossedAnswer = rows.some((message) => answerIds.has(message.id));
+  const heldPartialAnswer = rows.some(isErrorCardHeldWithAnswer);
   if (crossedAnswer) {
     acc.beforeAnswer.delete(acc.boundary);
     const answerRow = rows.find((message) => answerIds.has(message.id));
     const answerOwner = explicitRowTurnRoot(answerRow, rootOf);
     const kept = acc.group ?? (acc.carry?.boundary === nextBoundary ? acc.carry.group : undefined);
     acc.carry = { boundary: nextBoundary, answerOwner, group: kept, answerIndex: acc.out.length };
+  } else if (heldPartialAnswer) {
+    // OCV5-1015: a held partial answer kept outside the fold must not pull
+    // subsequent recovery tools back above it and invert the timeline.
+    acc.beforeAnswer.delete(acc.boundary);
+    acc.carry = undefined;
   } else if (acc.group && acc.out.includes(acc.group)) {
     acc.beforeAnswer.set(acc.boundary, acc.group);
     acc.carry = undefined;
@@ -411,6 +470,19 @@ export function discloseProcess(
   }
 
   flushAllBoundaryQueues(acc);
+  // At most one ProcessDisclosure shell can be live at once: when an unfolded
+  // item (e.g. a held partial answer) separates earlier work from a newer
+  // active recovery shell, only the latest shell remains active.
+  let seenActiveProcess = false;
+  for (let i = acc.out.length - 1; i >= 0; i -= 1) {
+    const item = acc.out[i];
+    if (!item || item.kind !== "process" || !item.active) continue;
+    if (seenActiveProcess) {
+      item.active = false;
+    } else {
+      seenActiveProcess = true;
+    }
+  }
   return withActiveSwarm(acc.out, messages, activeStart, sending);
 }
 

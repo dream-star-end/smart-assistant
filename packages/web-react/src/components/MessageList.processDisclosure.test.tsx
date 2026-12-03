@@ -3437,3 +3437,239 @@ test("OCV5-868: 跨 tab/分页尚缺新轮 user 行时，前轮已落盘终答�
     answer.compareDocumentPosition(activeStage) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
 });
+
+test("OCV5-1015: 崩溃前已继续跑工具的中间叙述在自动断点恢复期间留在过程时间轴内，不倒置、不露动作条", async () => {
+  const user = row("m-t4", "user", "迁移远端反重力账号并验证", { status: "sent", _source: "server", ts: 1_700_000_000_000 });
+  const t1 = row("t4-tool-1", "tool", "", {
+    _source: "server",
+    _clientMessageId: "m-t4",
+    toolName: "mcp__openclaude-memory__oc_bash",
+    inputJson: { command: "echo step3" },
+    _completed: true,
+    output: "ok",
+    ts: 1_700_000_001_000,
+  });
+  const step3 = row("t4-s2", "assistant", "已完成第三步：OAuth 凭证已迁入。", {
+    _source: "server",
+    _clientMessageId: "m-t4",
+    ts: 1_700_000_002_000,
+  });
+  const t2 = row("t4-tool-2", "tool", "", {
+    _source: "server",
+    _clientMessageId: "m-t4",
+    toolName: "mcp__openclaude-memory__oc_bash",
+    inputJson: { command: "echo step4-prep" },
+    _completed: true,
+    output: "ok",
+    ts: 1_700_000_003_000,
+  });
+  // 网关把 503 upstream_failed 盖章在本轮最后一段叙述上，但其后同轮又跑了工具才崩溃
+  const step4 = row("t4-s3", "assistant", "已完成第四步：远端节点已注册，接下来刷新通道并核验。", {
+    _source: "server",
+    _clientMessageId: "m-t4",
+    _errorCode: "upstream_failed",
+    _errorHeldForRecovery: true,
+    usage: { costCredits: "88", traceId: "trace-t4-503" },
+    ts: 1_700_000_004_000,
+  });
+  const t3AfterStep4 = row("t4-tool-3", "tool", "", {
+    _source: "server",
+    _clientMessageId: "m-t4",
+    toolName: "mcp__openclaude-memory__oc_bash",
+    inputJson: { command: "echo after-step4" },
+    _completed: true,
+    output: "ok",
+    ts: 1_700_000_005_000,
+  });
+  const recoveryChild = row("m-rec-5", "user", "↻ 自动从断点继续", {
+    status: "sent",
+    _source: "server",
+    _isAutoRetry: true,
+    _automaticRecovery: true,
+    _recoveryOfClientMessageId: "m-t4",
+    ts: 1_700_000_006_000,
+  });
+  const t5Running = row("t5-tool-1", "tool", "", {
+    _source: "server",
+    _clientMessageId: "m-rec-5",
+    toolName: "mcp__openclaude-memory__oc_bash",
+    inputJson: { command: "echo verifying-node" },
+    _completed: false,
+    ts: 1_700_000_007_000,
+  });
+
+  const liveMessages = [user, t1, step3, t2, step4, t3AfterStep4, recoveryChild, t5Running];
+  const cb = { onQuote: vi.fn(), onRegenerate: vi.fn() };
+  const view = render(
+    <MessageList
+      processDisclosure
+      messages={liveMessages}
+      sending
+      sessionId="webmx7qyp3aflbrmn"
+      cb={cb}
+      onRespondPermission={() => {}}
+    />,
+  );
+
+  // 1) 自动恢复进行中：唯一过程壳、第四步留在过程内、且位于运行中工具之前（不倒置）、无错误卡/动作条
+  expect(screen.getAllByTestId("process-disclosure")).toHaveLength(1);
+  const shell = screen.getByTestId("process-disclosure");
+  expect(shell).toHaveAttribute("data-process-active", "true");
+  const step4Node = await screen.findByText(/已完成第四步：远端节点已注册/);
+  expect(step4Node.closest("[data-testid=process-disclosure]")).toBe(shell);
+  const liveGroup = within(shell).getAllByTestId("process-step-group").at(-1)!;
+  expect(step4Node.compareDocumentPosition(liveGroup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByTestId("assistant-actions")).toBeNull();
+  expect(screen.queryByTestId("assistant-meta")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  // 2) 恢复轮输出终答收口后：第四步随前几步一同收进折叠过程，不悬在终答外
+  const finalAnswer = row("t5-final", "assistant", "已完成断点后的排查与修复，节点探测全绿。", {
+    _source: "server",
+    _clientMessageId: "m-rec-5",
+    ts: 1_700_000_020_000,
+  });
+  view.rerender(
+    <MessageList
+      processDisclosure
+      messages={[
+        { ...user, status: "replied" },
+        t1,
+        step3,
+        t2,
+        step4,
+        t3AfterStep4,
+        { ...recoveryChild, status: "replied" },
+        { ...t5Running, _completed: true, output: "ok" },
+        finalAnswer,
+      ]}
+      sending={false}
+      sessionId="webmx7qyp3aflbrmn"
+      cb={cb}
+      onRespondPermission={() => {}}
+    />,
+  );
+
+  expect(await screen.findByText(/已完成断点后的排查与修复/)).toBeVisible();
+  expect(screen.getAllByTestId("process-disclosure")).toHaveLength(1);
+  expect(screen.queryByText(/已完成第四步：远端节点已注册/)).toBeNull();
+  // 展开过程后第四步可见，但作为过程步骤不带动作条或时间戳
+  fireEvent.click(screen.getByTestId("process-toggle"));
+  const card = screen.getByTestId("process-card");
+  expect(within(card).getByText(/已完成第四步：远端节点已注册/)).toBeVisible();
+  expect(within(card).queryByTestId("assistant-actions")).toBeNull();
+  expect(within(card).queryByTestId("assistant-meta")).toBeNull();
+});
+
+test("OCV5-1015: 挂起部分回答后无同轮工具时，恢复子轮运行中工具留在其下方不倒置，且运行中不露动作条", async () => {
+  const user = row("u-held-order", "user", "继续生成报告", { status: "sent", _source: "server", ts: 1_700_000_000_000 });
+  const t1 = row("t-before", "tool", "", {
+    _source: "server",
+    _clientMessageId: user.id,
+    toolName: "Read",
+    inputJson: { file_path: "a.md" },
+    _completed: true,
+    output: "ok",
+    ts: 1_700_000_001_000,
+  });
+  const partial = row("a-held-partial", "assistant", "已先整理出前半部分结论。", {
+    _source: "server",
+    _clientMessageId: user.id,
+    _errorCode: "upstream_failed",
+    _errorHeldForRecovery: true,
+    usage: { costCredits: "33", traceId: "trace-held-order" },
+    ts: 1_700_000_002_000,
+  });
+  const child = row("u-held-child", "user", "↻ 自动从断点继续", {
+    status: "sent",
+    _source: "server",
+    _isAutoRetry: true,
+    _automaticRecovery: true,
+    _recoveryOfClientMessageId: user.id,
+    ts: 1_700_000_003_000,
+  });
+  const t2 = row("t-child-running", "tool", "", {
+    _source: "server",
+    _clientMessageId: child.id,
+    toolName: "Bash",
+    inputJson: { command: "echo continuing" },
+    _completed: false,
+    ts: 1_700_000_004_000,
+  });
+
+  render(
+    <MessageList
+      processDisclosure
+      messages={[user, t1, partial, child, t2]}
+      sending
+      sessionId="session-held-order"
+      cb={{ onQuote: vi.fn(), onRegenerate: vi.fn() }}
+      onRespondPermission={() => {}}
+    />,
+  );
+
+  const partialNode = await screen.findByText("已先整理出前半部分结论。");
+  const shells = screen.getAllByTestId("process-disclosure");
+  const activeShell = shells.find((node) => node.getAttribute("data-process-active") === "true");
+  if (!activeShell) throw new Error("missing active recovery process shell");
+  expect(partialNode.compareDocumentPosition(activeShell) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByTestId("assistant-actions")).toBeNull();
+});
+
+test("OCV5-1015: 非挂起错误后恢复子轮已开始跑工具时，旧错误行直接折叠进过程不再悬在底部", async () => {
+  const user = row("u-rec-tool", "user", "排查故障", { status: "sent", _source: "server", ts: 1_700_000_000_000 });
+  const t1 = row("t-rec-1", "tool", "", {
+    _source: "server",
+    _clientMessageId: user.id,
+    toolName: "Bash",
+    inputJson: { command: "echo probe" },
+    _completed: true,
+    output: "ok",
+    ts: 1_700_000_001_000,
+  });
+  const errRow = row("a-rec-err", "assistant", "正在切到备用节点排查。", {
+    _source: "server",
+    _clientMessageId: user.id,
+    _errorCode: "upstream_failed",
+    _errorCardSnapshot: {
+      disposition: "card",
+      tone: "red",
+      title: "请求出错了",
+      message: "上游连接中断",
+    },
+    ts: 1_700_000_002_000,
+  });
+  const child = row("u-rec-child", "user", "↻ 自动从断点继续", {
+    status: "sent",
+    _source: "server",
+    _isAutoRetry: true,
+    _automaticRecovery: true,
+    _recoveryOfClientMessageId: user.id,
+    ts: 1_700_000_003_000,
+  });
+  const t2 = row("t-rec-2", "tool", "", {
+    _source: "server",
+    _clientMessageId: child.id,
+    toolName: "Bash",
+    inputJson: { command: "echo recover" },
+    _completed: false,
+    ts: 1_700_000_004_000,
+  });
+
+  render(
+    <MessageList
+      processDisclosure
+      messages={[user, t1, errRow, child, t2]}
+      sending
+      sessionId="session-rec-tool"
+      cb={{ onQuote: vi.fn(), onRegenerate: vi.fn() }}
+      onRespondPermission={() => {}}
+    />,
+  );
+
+  const shell = screen.getByTestId("process-disclosure");
+  const errText = await screen.findByText("正在切到备用节点排查。");
+  expect(errText.closest("[data-testid=process-disclosure]")).toBe(shell);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByTestId("assistant-actions")).toBeNull();
+});

@@ -1375,11 +1375,14 @@ export function AssistantCard({
             (ctx.turnFinalAssistant ?? ctx.isLast ?? true);
           // OCV5-459: a user-stop row whose text went into the steps keeps copy / more like any
           // finished message; copy takes the turn's last text (_stopCopyText, view-only).
+          // OCV5-1015: never show minimal actions on recovered steps inside ProcessDisclosure or
+          // while the active turn is still running (e.g. automatic/manual recovery in flight).
           const minimalText = presentedError?.bodyText || (isUserCancelled ? msg._stopCopyText : undefined);
-          const showMinimalActions = !live && hasError && !!minimalText;
+          const showMinimalActions =
+            !live && hasError && !!minimalText && !recoveredStep && !(ctx.sending && ctx.inActiveTurn);
           // 中断轮仍要露出 requestId / 积分：这是 server usage 上的持久字段，
           // 刷新后跟 server-wins 回显，不能因为 stopped 就整行藏掉。
-          const showMeta = metaVisible && !hideOrphanSilentMeta;
+          const showMeta = metaVisible && !hideOrphanSilentMeta && !recoveredStep;
           // 逐条评价(👍👎):仅对有正文、非 error 的 assistant 回复出现,且**只挂在所在轮的末条
           // assistant 正文上**(turnFinalAssistant,轮边界判定在 turnSegment.ts)—— 一轮里穿插的
           // 中间文本回复不各自带评价(boss 07-11)。流式中 / 团队编排未终态时不出;历史各轮末条各自可评。

@@ -13,6 +13,7 @@ import {
   COPY_FAILED_TOAST,
   DelegateProgressCard,
   GoalCard,
+  RecoveredStepContext,
   type RenderCtx,
   ThinkingCard,
   UserCard,
@@ -1826,5 +1827,65 @@ describe("OCV5-997 parseUserContextChips & UserCard 上下文胶囊渲染", () =
     expect(screen.getByTestId("user-context-chips")).toBeInTheDocument();
     expect(screen.getByTestId("user-context-chip")).toHaveTextContent("brief.md");
     expect(screen.queryByTestId("user-message-body")).toBeNull();
+  });
+});
+
+describe("OCV5-1015 精简动作条在活跃进行中轮与已恢复过程步骤内隐藏", () => {
+  test("活跃进行中轮（sending=true, inActiveTurn=true）带部分正文的错误行不提前露出复制/引用/更多", () => {
+    const partial = errMsg({
+      id: "a-active-held",
+      text: "已完成第四步，正在继续核验。",
+      _errorCode: "upstream_failed",
+      _errorHeldForRecovery: true,
+      usage: { costCredits: "12", traceId: "trace-active-held" },
+    });
+    const { rerender } = render(
+      <ToastProvider>
+        <AssistantCard
+          msg={partial}
+          ctx={{ isLast: false, sending: true, inActiveTurn: true }}
+          cb={{ onQuote: vi.fn(), onRegenerate: vi.fn() }}
+        />
+      </ToastProvider>,
+    );
+    expect(screen.getByText("已完成第四步，正在继续核验。")).toBeInTheDocument();
+    expect(screen.queryByTestId("assistant-actions")).toBeNull();
+    expect(screen.queryByTestId("assistant-meta")).toBeNull();
+
+    // 对照：本轮收口后（sending=false）恢复显示精简动作条
+    rerender(
+      <ToastProvider>
+        <AssistantCard
+          msg={partial}
+          ctx={{ isLast: true, sending: false, inActiveTurn: true }}
+          cb={{ onQuote: vi.fn(), onRegenerate: vi.fn() }}
+        />
+      </ToastProvider>,
+    );
+    expect(screen.getByTestId("assistant-actions")).toBeInTheDocument();
+  });
+
+  test("折叠过程内的已恢复步骤（RecoveredStepContext）不显示精简动作条与元数据行", () => {
+    const recovered = errMsg({
+      id: "a-recovered-step",
+      text: "已完成第四步，正在继续核验。",
+      _errorCode: "upstream_failed",
+      _errorHeldForRecovery: true,
+      usage: { costCredits: "12", traceId: "trace-recovered-step" },
+    });
+    render(
+      <ToastProvider>
+        <RecoveredStepContext.Provider value>
+          <AssistantCard
+            msg={recovered}
+            ctx={{ isLast: false, sending: false, inActiveTurn: false }}
+            cb={{ onQuote: vi.fn(), onRegenerate: vi.fn() }}
+          />
+        </RecoveredStepContext.Provider>
+      </ToastProvider>,
+    );
+    expect(screen.getByText("已完成第四步，正在继续核验。")).toBeInTheDocument();
+    expect(screen.queryByTestId("assistant-actions")).toBeNull();
+    expect(screen.queryByTestId("assistant-meta")).toBeNull();
   });
 });
