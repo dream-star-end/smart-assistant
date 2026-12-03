@@ -607,8 +607,10 @@ describe('SitesService + browserHttp thumbnail routes', () => {
       assert.equal(pendingJson.status, 'pending')
       assert.equal(pendingJson.revision, 2)
 
-      // Wait for background capture to finish
-      await delay(80)
+      // Wait deterministically for background capture to finish (tolerant under heavy CI load)
+      for (let i = 0; i < 100 && !existsSync(join(dir, 'site_demo.meta.json')); i += 1) {
+        await delay(25)
+      }
 
       // Verify capture used signed preview bootstrap URL (bypasses password gate & skips PV analytics)
       assert.ok(mock.capturedUrls.length >= 1)
@@ -694,7 +696,9 @@ describe('SitesService + browserHttp thumbnail routes', () => {
         gzippedBundle: bundle.gzipped,
       })
       assert.equal(pubDto.slug, 'fresh-pub')
-      await delay(80)
+      for (let i = 0; i < 100 && !existsSync(join(dir, `${pubDto.id}.meta.json`)); i += 1) {
+        await delay(25)
+      }
       assert.equal(existsSync(join(dir, `${pubDto.id}.webp`)), true)
       assert.equal(existsSync(join(dir, `${pubDto.id}.meta.json`)), true)
 
