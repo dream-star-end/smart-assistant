@@ -13,10 +13,12 @@ import {
 import {
   DEFAULT_LOCAL_POOL_PRIORITY,
   DEFAULT_REMOTE_POOL_PRIORITY,
+  attachCatalogRebuildBindingsSync,
   deriveLogicalModelBindingsFromCatalog,
   resolveSelfhostLogicalModelPoolTarget,
   selectPeekBindingCandidate,
   syncLogicalModelPoolBindingsFromCatalog,
+  syncPoolBindingEnabledForCanonicalModel,
   validateExecutableBindingTuple,
   type CatalogBindingSourceEntry,
 } from '../logicalModelBindingsSync.js'
@@ -62,6 +64,7 @@ interface StoredRow {
   priority: number
   capabilities_json: unknown
   enabled: boolean
+  admin_disabled: boolean
   updated_at: string
 }
 
@@ -74,9 +77,10 @@ class InMemoryBindingPool implements PgQueryable {
     return `${logicalModelId}|${poolKind}|${driverId}`
   }
 
-  seed(row: Omit<StoredRow, 'updated_at'>): void {
+  seed(row: Omit<StoredRow, 'updated_at' | 'admin_disabled'> & { admin_disabled?: boolean }): void {
     this.rows.set(this.key(row.logical_model_id, row.pool_kind, row.driver_id), {
       ...row,
+      admin_disabled: row.admin_disabled ?? false,
       updated_at: '2026-01-01T00:00:00.000Z',
     })
   }
@@ -111,6 +115,7 @@ class InMemoryBindingPool implements PgQueryable {
           priority,
           capabilities_json: JSON.parse(capabilitiesJson),
           enabled,
+          admin_disabled: false,
           updated_at: new Date().toISOString(),
         }
       } else if (preservesOverrides) {
@@ -118,7 +123,11 @@ class InMemoryBindingPool implements PgQueryable {
         next = {
           ...existing,
           capabilities_json: sameTarget ? JSON.parse(capabilitiesJson) : existing.capabilities_json,
-          enabled: sameTarget && enabled === false ? false : existing.enabled,
+          enabled: sameTarget
+            ? enabled === false
+              ? false
+              : !existing.admin_disabled
+            : existing.enabled,
           updated_at: new Date().toISOString(),
         }
       } else {
@@ -128,6 +137,7 @@ class InMemoryBindingPool implements PgQueryable {
           priority,
           capabilities_json: JSON.parse(capabilitiesJson),
           enabled,
+          admin_disabled: false,
           updated_at: new Date().toISOString(),
         }
       }
@@ -136,6 +146,24 @@ class InMemoryBindingPool implements PgQueryable {
     }
 
     if (sql.includes('UPDATE model_logical_pool_bindings')) {
+      if (sql.includes('WHERE canonical_model_id = $1')) {
+        const [canonicalModelId, catalogActive] = params as [string, boolean]
+        let count = 0
+        for (const [k, existing] of this.rows.entries()) {
+          if (existing.canonical_model_id !== canonicalModelId) continue
+          const targetEnabled = catalogActive === false ? false : !existing.admin_disabled
+          if (existing.enabled !== targetEnabled) {
+            this.rows.set(k, {
+              ...existing,
+              enabled: targetEnabled,
+              updated_at: new Date().toISOString(),
+            })
+            count += 1
+          }
+        }
+        return { rows: [], rowCount: count }
+      }
+
       const [logicalModelId, poolKind, driverId, capabilitiesJson, enabled, expectedCanonicalModelId] =
         params as [string, string, string, string, boolean, string?]
       const k = this.key(logicalModelId, poolKind, driverId)
@@ -149,11 +177,15 @@ class InMemoryBindingPool implements PgQueryable {
       ) {
         return { rows: [], rowCount: 0 }
       }
-      const nextEnabled = sql.includes('CASE WHEN $5 = FALSE THEN FALSE ELSE enabled END')
+      const nextEnabled = sql.includes('ELSE NOT admin_disabled END')
         ? enabled === false
           ? false
-          : existing.enabled
-        : enabled
+          : !existing.admin_disabled
+        : sql.includes('CASE WHEN $5 = FALSE THEN FALSE ELSE enabled END')
+          ? enabled === false
+            ? false
+            : existing.enabled
+          : enabled
       const next: StoredRow = {
         ...existing,
         capabilities_json: JSON.parse(capabilitiesJson),
@@ -438,6 +470,7 @@ describe('syncLogicalModelPoolBindingsFromCatalog', () => {
       priority: 25,
       capabilities_json: {},
       enabled: false,
+      admin_disabled: true,
     })
     // 2. Previously enabled local_pool binding whose catalog entry is now disabled.
     pool.seed({
@@ -642,7 +675,7 @@ describe('syncLogicalModelPoolBindingsFromCatalog', () => {
           racedOnce = true
           // Replace rows with fresh objects (like PG MVCC) so SELECT's snapshot still sees pre-race state
           const k1 = basePool.key('team-disabled-custom', 'local_pool', 'local-codex')
-          basePool.rows.set(k1, { ...basePool.rows.get(k1)!, enabled: false })
+          basePool.rows.set(k1, { ...basePool.rows.get(k1)!, enabled: false, admin_disabled: true })
           const k2 = basePool.key('team-cas-custom', 'local_pool', 'local-codex')
           basePool.rows.set(k2, {
             ...basePool.rows.get(k2)!,
@@ -686,6 +719,172 @@ describe('syncLogicalModelPoolBindingsFromCatalog', () => {
       999_000,
       'stale UPDATE MUST skip row whose canonical_model_id changed concurrently',
     )
+  })
+
+  it('OCV5-1005: recovers transient catalog auto-disable back to enabled=true on normal sync while preserving admin_disabled=true overrides', async () => {
+    const pool = new InMemoryBindingPool()
+    // 1. Remote antigravity neon was disabled transiently during a verification failure (admin_disabled=false)
+    pool.seed({
+      logical_model_id: 'antigravity-gemini-4-neon',
+      pool_kind: 'remote_pool',
+      driver_id: 'antigravity',
+      canonical_model_id: 'antigravity-gemini-4-neon-remote',
+      priority: 100,
+      capabilities_json: {},
+      enabled: false,
+      admin_disabled: false,
+    })
+    // 2. Remote antigravity carbon was explicitly disabled by an admin PUT (admin_disabled=true)
+    pool.seed({
+      logical_model_id: 'antigravity-gemini-4-carbon',
+      pool_kind: 'remote_pool',
+      driver_id: 'antigravity',
+      canonical_model_id: 'antigravity-gemini-4-carbon-remote',
+      priority: 75,
+      capabilities_json: {},
+      enabled: false,
+      admin_disabled: true,
+    })
+
+    const recoveredEntries: CatalogBindingSourceEntry[] = [
+      {
+        modelId: 'antigravity-gemini-4-neon-remote',
+        engine: 'antigravity',
+        contextWindow: 1_048_576,
+        capabilityProfile: makeProfile(),
+        state: 'active',
+        placement: 'remote_pool',
+      },
+      {
+        modelId: 'antigravity-gemini-4-carbon-remote',
+        engine: 'antigravity',
+        contextWindow: 1_048_576,
+        capabilityProfile: makeProfile(),
+        state: 'active',
+        placement: 'remote_pool',
+      },
+    ]
+
+    // Normal sync (overwriteAdminOverrides=false) MUST restore neon to enabled=true,
+    // while keeping admin-disabled carbon at enabled=false & priority=75.
+    const stats = await syncLogicalModelPoolBindingsFromCatalog(pool, recoveredEntries)
+    assert.deepEqual(stats, { synced: 2, enabled: 1, disabled: 1, skipped: 0 })
+
+    const neon = pool.rows.get(pool.key('antigravity-gemini-4-neon', 'remote_pool', 'antigravity'))!
+    assert.equal(neon.enabled, true)
+    assert.equal(neon.admin_disabled, false)
+
+    const carbon = pool.rows.get(pool.key('antigravity-gemini-4-carbon', 'remote_pool', 'antigravity'))!
+    assert.equal(carbon.enabled, false)
+    assert.equal(carbon.admin_disabled, true)
+    assert.equal(carbon.priority, 75)
+  })
+
+  it('OCV5-1005: syncPoolBindingEnabledForCanonicalModel flips binding enabled on catalog disable/recovery while honoring admin_disabled', async () => {
+    const pool = new InMemoryBindingPool()
+    pool.seed({
+      logical_model_id: 'antigravity-gemini-4-neon',
+      pool_kind: 'remote_pool',
+      driver_id: 'antigravity',
+      canonical_model_id: 'antigravity-gemini-4-neon-remote',
+      priority: 100,
+      capabilities_json: {},
+      enabled: true,
+      admin_disabled: false,
+    })
+    pool.seed({
+      logical_model_id: 'custom-admin-off',
+      pool_kind: 'remote_pool',
+      driver_id: 'antigravity',
+      canonical_model_id: 'antigravity-gemini-4-neon-remote',
+      priority: 100,
+      capabilities_json: {},
+      enabled: false,
+      admin_disabled: true,
+    })
+
+    // Verification failure -> catalog disabled
+    const disabledCount = await syncPoolBindingEnabledForCanonicalModel(
+      pool,
+      'antigravity-gemini-4-neon-remote',
+      false,
+    )
+    assert.equal(disabledCount, 1)
+    assert.equal(
+      pool.rows.get(pool.key('antigravity-gemini-4-neon', 'remote_pool', 'antigravity'))?.enabled,
+      false,
+    )
+    assert.equal(
+      pool.rows.get(pool.key('custom-admin-off', 'remote_pool', 'antigravity'))?.enabled,
+      false,
+    )
+
+    // Verification passes -> catalog active: auto-disabled row recovers, admin_disabled row stays false
+    const recoveredCount = await syncPoolBindingEnabledForCanonicalModel(
+      pool,
+      'antigravity-gemini-4-neon-remote',
+      true,
+    )
+    assert.equal(recoveredCount, 1)
+    assert.equal(
+      pool.rows.get(pool.key('antigravity-gemini-4-neon', 'remote_pool', 'antigravity'))?.enabled,
+      true,
+    )
+    assert.equal(
+      pool.rows.get(pool.key('custom-admin-off', 'remote_pool', 'antigravity'))?.enabled,
+      false,
+    )
+  })
+
+  it('OCV5-1005: attachCatalogRebuildBindingsSync preserves previous onRebuild hook and coalesces rapid rebuild bursts', async () => {
+    const prevSeen: number[] = []
+    const syncSeen: number[] = []
+    let releaseFirstSync!: () => void
+    let firstSyncBlocked = true
+
+    const catalogCache = {
+      onRebuild(snap: { readonly entries: readonly CatalogBindingSourceEntry[] }) {
+        prevSeen.push(snap.entries.length)
+      },
+    }
+
+    const handle = attachCatalogRebuildBindingsSync({
+      catalogCache,
+      sync: async (entries) => {
+        syncSeen.push(entries.length)
+        if (firstSyncBlocked) {
+          firstSyncBlocked = false
+          await new Promise<void>((resolve) => {
+            releaseFirstSync = resolve
+          })
+        }
+      },
+    })
+
+    const makeEntry = (id: string): CatalogBindingSourceEntry => ({
+      modelId: id,
+      engine: 'antigravity',
+      capabilityProfile: makeProfile(),
+      state: 'active',
+      placement: 'remote_pool',
+    })
+
+    // Fire 3 rapid rebuilds while the first sync is still in flight:
+    // sync should run for #1, coalesce #2 and #3 into a single trailing run with #3's latest entries.
+    catalogCache.onRebuild({ entries: [makeEntry('m-1')] })
+    catalogCache.onRebuild({ entries: [makeEntry('m-1'), makeEntry('m-2')] })
+    catalogCache.onRebuild({ entries: [makeEntry('m-1'), makeEntry('m-2'), makeEntry('m-3')] })
+
+    releaseFirstSync()
+    await handle.flush()
+
+    assert.deepEqual(prevSeen, [1, 2, 3])
+    assert.deepEqual(syncSeen, [1, 3])
+
+    handle.detach()
+    catalogCache.onRebuild({ entries: [makeEntry('m-4')] })
+    assert.deepEqual(prevSeen, [1, 2, 3, 1])
+    assert.deepEqual(syncSeen, [1, 3])
   })
 })
 

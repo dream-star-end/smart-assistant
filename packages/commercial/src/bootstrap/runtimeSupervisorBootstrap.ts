@@ -22,7 +22,10 @@ import {
   AccountPoolUnavailableError,
   type AccountScheduler,
 } from "../account-pool/scheduler.js";
-import { syncLogicalModelPoolBindingsFromCatalog } from "../account-pool/remotePool/logicalModelBindingsSync.js";
+import {
+  attachCatalogRebuildBindingsSync,
+  syncLogicalModelPoolBindingsFromCatalog,
+} from "../account-pool/remotePool/logicalModelBindingsSync.js";
 import { bootstrapLegacyRetirementGate, type LegacyTrackRetirementGate } from "../account-pool/remotePool/legacyRetirementRuntime.js";
 import type { LocalCasArtifactBlobStore } from "../agent-sandbox/artifactBlobStore.js";
 import {
@@ -570,6 +573,27 @@ export function assembleV3SupervisorCore(deps: {
           { error: err instanceof Error ? err.message : String(err) },
         );
       });
+
+    attachCatalogRebuildBindingsSync({
+      catalogCache,
+      sync: async (entries) => {
+        const stats = await syncLogicalModelPoolBindingsFromCatalog(getPool(), entries, {
+          overwriteAdminOverrides: false,
+        });
+        rootLogger.info("[commercial] selfhost logical model pool bindings synced on catalog rebuild", {
+          synced: stats.synced,
+          enabled: stats.enabled,
+          disabled: stats.disabled,
+          skipped: stats.skipped,
+        });
+      },
+      onError: (err) => {
+        rootLogger.warn(
+          "[commercial] selfhost logical model pool bindings catalog-rebuild sync failed (fail-open)",
+          { error: err instanceof Error ? err.message : String(err) },
+        );
+      },
+    });
   }
 
   const legacyRetirementGate = bootstrapLegacyRetirementGate({ queryable: getPool(), rawFlag: deps.env.OC_LEGACY_REMOTE_TRACKS_RETIRED, isSelfhostV5, log: rootLogger });

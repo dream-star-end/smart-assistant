@@ -196,9 +196,16 @@ interface CatalogRowState {
   lock_version: number
 }
 
+interface BindingRowState {
+  canonical_model_id: string
+  enabled: boolean
+  admin_disabled: boolean
+}
+
 interface MockEpochDb {
   pool: Pool
   readonly catalog: Map<string, CatalogRowState>
+  readonly bindings: Map<string, BindingRowState>
   readonly profile: Record<string, any>
   readonly verificationRuns: Array<Record<string, any>>
   readonly catalogUpdateSqls: string[]
@@ -208,6 +215,7 @@ interface MockEpochDb {
 
 function createMockEpochDb(options: {
   initialCatalogStates?: Partial<Record<string, Partial<CatalogRowState>>>
+  initialBindingStates?: Partial<Record<string, Partial<BindingRowState>>>
   initialProfileReady?: boolean
   initialSnapshot?: RemoteProbeSnapshot
 }): MockEpochDb {
@@ -220,15 +228,23 @@ function createMockEpochDb(options: {
   })
 
   const catalog = new Map<string, CatalogRowState>()
+  const bindings = new Map<string, BindingRowState>()
   let nextEntryId = 351
   for (const offer of ANTIGRAVITY_OFFERS) {
     const custom = options.initialCatalogStates?.[offer.canonical]
+    const state = custom?.state ?? 'active'
     catalog.set(offer.canonical, {
       entry_id: nextEntryId++,
       model_id: offer.canonical,
-      state: custom?.state ?? 'active',
+      state,
       pool_auto_disabled: custom?.pool_auto_disabled ?? false,
       lock_version: custom?.lock_version ?? 5,
+    })
+    const customBinding = options.initialBindingStates?.[offer.canonical]
+    bindings.set(offer.canonical, {
+      canonical_model_id: offer.canonical,
+      enabled: customBinding?.enabled ?? state === 'active',
+      admin_disabled: customBinding?.admin_disabled ?? false,
     })
   }
 
@@ -266,6 +282,7 @@ function createMockEpochDb(options: {
   const db: MockEpochDb = {
     pool: null as unknown as Pool,
     catalog,
+    bindings,
     profile,
     verificationRuns,
     catalogUpdateSqls,
@@ -454,6 +471,20 @@ function createMockEpochDb(options: {
       return { rows: [], rowCount: 1 } as unknown as QueryResult<any>
     }
 
+    // syncPoolBindingEnabledForCanonicalModel: same-tx binding sync
+    if (sql.startsWith('UPDATE model_logical_pool_bindings')) {
+      const canonicalModelId = String(params[0])
+      const catalogActive = Boolean(params[1])
+      const row = bindings.get(canonicalModelId)
+      if (!row) return { rows: [], rowCount: 0 } as unknown as QueryResult<any>
+      const nextEnabled = catalogActive === false ? false : !row.admin_disabled
+      if (row.enabled === nextEnabled) {
+        return { rows: [], rowCount: 0 } as unknown as QueryResult<any>
+      }
+      row.enabled = nextEnabled
+      return { rows: [], rowCount: 1 } as unknown as QueryResult<any>
+    }
+
     throw new Error(`Unexpected SQL in mock DB: ${sql}`)
   }
 
@@ -526,8 +557,14 @@ test('syncProfileOffersCatalogState issues zero UPDATEs and zero epoch bumps whe
   }
 })
 
-test('syncProfileOffersCatalogState batches all 5 model transitions into ONE transaction (+1 epoch bump per sync, not +5)', async () => {
-  const db = createMockEpochDb({ initialProfileReady: false })
+test('syncProfileOffersCatalogState batches all 5 model transitions into ONE transaction (+1 epoch bump per sync, not +5) and keeps model_logical_pool_bindings in sync (OCV5-1005)', async () => {
+  const db = createMockEpochDb({
+    initialProfileReady: false,
+    initialBindingStates: {
+      // Simulate admin explicitly disabling one binding via PUT
+      'antigravity-orchestrator-carbon-remote': { enabled: false, admin_disabled: true },
+    },
+  })
 
   // All 5 active -> disabled in a single transaction => +1 epoch bump (522 -> 523)
   const disabledRes = await syncProfileOffersCatalogState(db.pool, PROFILE_ID)
@@ -536,6 +573,9 @@ test('syncProfileOffersCatalogState batches all 5 model transitions into ONE tra
   assert.equal(db.catalogUpdateSqls.length, 5)
   assert.ok(db.catalogUpdateSqls.every((sql) => sql.includes('AND state IS DISTINCT FROM $2')))
   assert.equal(db.epoch, 523)
+  for (const row of db.bindings.values()) {
+    assert.equal(row.enabled, false)
+  }
 
   // Re-running while still disabled => 0 UPDATEs, 0 epoch bumps
   const noopRes = await syncProfileOffersCatalogState(db.pool, PROFILE_ID)
@@ -543,13 +583,19 @@ test('syncProfileOffersCatalogState batches all 5 model transitions into ONE tra
   assert.equal(db.catalogUpdateSqls.length, 5)
   assert.equal(db.epoch, 523)
 
-  // Profile becomes ready again => all 5 disabled -> active in ONE transaction => +1 epoch bump (523 -> 524)
+  // Profile becomes ready again => all 5 disabled -> active in ONE transaction => +1 epoch bump (523 -> 524),
+  // auto-disabled bindings recover to enabled=true, while admin_disabled binding stays enabled=false!
   db.profile.execution_ready = true
   const activeRes = await syncProfileOffersCatalogState(db.pool, PROFILE_ID)
   assert.equal(activeRes.length, 5)
   assert.ok(activeRes.every((r) => r.catalogState === 'active'))
   assert.equal(db.catalogUpdateSqls.length, 10)
   assert.equal(db.epoch, 524)
+  assert.equal(db.bindings.get('antigravity-gemini-4-neon-remote')?.enabled, true)
+  assert.equal(db.bindings.get('antigravity-gemini-4-carbon-remote')?.enabled, true)
+  assert.equal(db.bindings.get('antigravity-gemini-4-hydrogen-remote')?.enabled, true)
+  assert.equal(db.bindings.get('antigravity-orchestrator-neon-remote')?.enabled, true)
+  assert.equal(db.bindings.get('antigravity-orchestrator-carbon-remote')?.enabled, false)
 })
 
 test('syncProfileOffersCatalogState preserves staged & global admin disables and batches staged+disabled->active in one tx', async () => {

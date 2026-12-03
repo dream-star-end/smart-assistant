@@ -38,6 +38,7 @@ import {
 } from './policy/registry.js'
 import { healthWeight, rankWRH } from './policy/select.js'
 import { DEFAULT_MAX_PROBE_AGE_MS, verifyProfileReadyForV4 } from './remotePool/driftCoordinator.js'
+import { syncPoolBindingEnabledForCanonicalModel } from './remotePool/logicalModelBindingsSync.js'
 import { resolveProbedUpstreamModel } from './remotePool/modelResolution.js'
 import { loadRemoteDriverRegistry } from './remotePool/registry.js'
 
@@ -1594,8 +1595,11 @@ export async function applyRemoteNodeProbeResult(
     JOIN remote_agent_profiles p ON p.id=o.profile_id WHERE p.node_id=$1 AND p.engine='codex' AND p.driver_id IS NULL`, [nodeId], runner)
   for (const offer of affected.rows) {
     if (await countEligibleEnabledRemoteOffers(offer.canonical_model_id,runner) !== 0) continue
-    await query(`UPDATE model_catalog SET state='disabled',pool_auto_disabled=TRUE
+    const upd = await query(`UPDATE model_catalog SET state='disabled',pool_auto_disabled=TRUE
       WHERE model_id=$1 AND engine='codex' AND placement='remote_pool' AND state='active'`, [offer.canonical_model_id], runner)
+    if ((upd.rowCount ?? 0) > 0) {
+      await syncPoolBindingEnabledForCanonicalModel(runner ?? getPool(), String(offer.canonical_model_id), false)
+    }
   }
 
   return { node: mapNodeRow(nodeRes.rows[0]!), profiles: upserted }
@@ -2008,6 +2012,14 @@ export async function publishRemoteModelOffers(
             [entryId, nextPoolAutoDisabled],
           )
         }
+      }
+
+      if (aggregated.catalogState === 'active' || aggregated.catalogState === 'disabled') {
+        await syncPoolBindingEnabledForCanonicalModel(
+          client,
+          canonicalModelId,
+          aggregated.catalogState === 'active',
+        )
       }
 
       const r = offerRes.rows[0]!

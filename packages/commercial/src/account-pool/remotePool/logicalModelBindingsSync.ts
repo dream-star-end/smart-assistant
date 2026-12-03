@@ -461,6 +461,7 @@ interface ExistingBindingDbRow extends Record<string, unknown> {
   priority: string | number
   capabilities_json: unknown
   enabled: boolean
+  admin_disabled?: boolean
 }
 
 const SELECT_EXISTING_BINDINGS_SQL = `
@@ -470,14 +471,15 @@ SELECT logical_model_id,
        canonical_model_id,
        priority,
        capabilities_json,
-       enabled
+       enabled,
+       admin_disabled
   FROM model_logical_pool_bindings`
 
 const UPSERT_PRESERVE_ADMIN_OVERRIDES_SQL = `
 INSERT INTO model_logical_pool_bindings (
   logical_model_id, pool_kind, driver_id, canonical_model_id,
-  priority, capabilities_json, enabled
-) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
+  priority, capabilities_json, enabled, admin_disabled
+) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, FALSE)
 ON CONFLICT (logical_model_id, pool_kind, driver_id) DO UPDATE SET
   capabilities_json = CASE
     WHEN model_logical_pool_bindings.canonical_model_id = EXCLUDED.canonical_model_id
@@ -486,8 +488,10 @@ ON CONFLICT (logical_model_id, pool_kind, driver_id) DO UPDATE SET
   END,
   enabled = CASE
     WHEN model_logical_pool_bindings.canonical_model_id = EXCLUDED.canonical_model_id
-         AND EXCLUDED.enabled = FALSE
-    THEN FALSE
+    THEN CASE
+      WHEN EXCLUDED.enabled = FALSE THEN FALSE
+      ELSE NOT model_logical_pool_bindings.admin_disabled
+    END
     ELSE model_logical_pool_bindings.enabled
   END,
   updated_at = NOW()
@@ -496,7 +500,7 @@ RETURNING enabled`
 const UPDATE_EXISTING_PRESERVE_TARGET_SQL = `
 UPDATE model_logical_pool_bindings
    SET capabilities_json = $4::jsonb,
-       enabled = CASE WHEN $5 = FALSE THEN FALSE ELSE enabled END,
+       enabled = CASE WHEN $5 = FALSE THEN FALSE ELSE NOT admin_disabled END,
        updated_at = NOW()
  WHERE logical_model_id = $1
    AND pool_kind = $2
@@ -507,15 +511,23 @@ RETURNING enabled`
 const UPSERT_OVERWRITE_ADMIN_OVERRIDES_SQL = `
 INSERT INTO model_logical_pool_bindings (
   logical_model_id, pool_kind, driver_id, canonical_model_id,
-  priority, capabilities_json, enabled
-) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
+  priority, capabilities_json, enabled, admin_disabled
+) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, FALSE)
 ON CONFLICT (logical_model_id, pool_kind, driver_id) DO UPDATE SET
   canonical_model_id = EXCLUDED.canonical_model_id,
   priority = EXCLUDED.priority,
   capabilities_json = EXCLUDED.capabilities_json,
   enabled = EXCLUDED.enabled,
+  admin_disabled = FALSE,
   updated_at = NOW()
 RETURNING enabled`
+
+const SYNC_ENABLED_FOR_CANONICAL_MODEL_SQL = `
+UPDATE model_logical_pool_bindings
+   SET enabled = CASE WHEN $2 = FALSE THEN FALSE ELSE NOT admin_disabled END,
+       updated_at = NOW()
+ WHERE canonical_model_id = $1
+   AND enabled IS DISTINCT FROM (CASE WHEN $2 = FALSE THEN FALSE ELSE NOT admin_disabled END)`
 
 function bindingTupleKey(logicalModelId: string, poolKind: string, driverId: string): string {
   return `${logicalModelId}\u0000${poolKind}\u0000${driverId}`
@@ -587,7 +599,8 @@ function evaluateExistingBindingAgainstCatalog(
           ),
         )
       : serializeCapabilitiesJson(existing.capabilities_json)
-  const nextEnabled = isActiveAndValid ? Boolean(existing.enabled) : false
+  const isAdminDisabled = Boolean(existing.admin_disabled)
+  const nextEnabled = isActiveAndValid ? !isAdminDisabled : false
   return { nextCapabilitiesJson, nextEnabled, isActiveAndValid }
 }
 
@@ -673,8 +686,9 @@ export async function syncLogicalModelPoolBindingsFromCatalog(
         ])
       } else {
         // Same canonical_model_id: refresh capabilities with canonical CAS, preserve priority,
-        // force enabled=FALSE if catalog is disabled, and NEVER re-enable a concurrently disabled row.
-        fallbackEnabled = binding.enabled ? Boolean(existing.enabled) : false
+        // force enabled=FALSE if catalog is disabled, and restore enabled=TRUE on catalog
+        // recovery unless explicitly disabled by an admin PUT (`admin_disabled = TRUE`).
+        fallbackEnabled = binding.enabled ? !Boolean(existing.admin_disabled) : false
         res = await pool.query<{ enabled?: boolean }>(UPDATE_EXISTING_PRESERVE_TARGET_SQL, [
           binding.logicalModelId,
           binding.poolKind,
@@ -716,6 +730,89 @@ export async function syncLogicalModelPoolBindingsFromCatalog(
   }
 
   return Object.freeze({ synced, enabled, disabled, skipped })
+}
+
+/**
+ * Synchronizes `model_logical_pool_bindings.enabled` for all bindings pointing at a single
+ * `canonical_model_id` inside the same DB transaction/session that updates `model_catalog.state`.
+ *
+ * - `catalogActive === false`: forces `enabled = FALSE` (preserving `admin_disabled`).
+ * - `catalogActive === true`: restores `enabled = NOT admin_disabled` so transient auto-disables
+ *   (e.g. remote verification failures) recover automatically while explicit admin PUT disables
+ *   remain respected.
+ */
+export async function syncPoolBindingEnabledForCanonicalModel(
+  pool: PgQueryable,
+  canonicalModelId: string,
+  catalogActive: boolean,
+): Promise<number> {
+  const trimmed = canonicalModelId.trim()
+  if (!trimmed) return 0
+  const res = await pool.query(SYNC_ENABLED_FOR_CANONICAL_MODEL_SQL, [trimmed, catalogActive])
+  return res.rowCount ?? res.rows.length
+}
+
+export interface CatalogRebuildBindingsSyncHandle {
+  readonly flush: () => Promise<void>
+  readonly detach: () => void
+}
+
+/**
+ * Chains a coalesced, single-flight pool-binding sync onto `ModelCatalogCache.onRebuild` so any
+ * runtime `model_catalog` mutation (remote verification, pool failover, admin ops, or SQL ops)
+ * automatically reconciles `model_logical_pool_bindings` without losing the previous listener.
+ */
+export function attachCatalogRebuildBindingsSync<
+  TSnap extends { readonly entries: readonly CatalogBindingSourceEntry[] },
+>(input: {
+  readonly catalogCache: { onRebuild: (snapshot: TSnap) => void }
+  readonly sync: (entries: readonly CatalogBindingSourceEntry[]) => Promise<unknown>
+  readonly onError?: (err: unknown) => void
+}): CatalogRebuildBindingsSyncHandle {
+  const prevOnRebuild = input.catalogCache.onRebuild
+  let inFlight: Promise<void> | null = null
+  let pendingEntries: readonly CatalogBindingSourceEntry[] | null = null
+
+  const pump = (): Promise<void> => {
+    if (inFlight) return inFlight
+    inFlight = (async () => {
+      while (pendingEntries !== null) {
+        const batch = pendingEntries
+        pendingEntries = null
+        try {
+          await input.sync(batch)
+        } catch (err) {
+          input.onError?.(err)
+        }
+      }
+    })().finally(() => {
+      inFlight = null
+      if (pendingEntries !== null) {
+        void pump()
+      }
+    })
+    return inFlight
+  }
+
+  const wrappedOnRebuild = (snapshot: TSnap): void => {
+    prevOnRebuild(snapshot)
+    pendingEntries = snapshot.entries
+    void pump()
+  }
+  input.catalogCache.onRebuild = wrappedOnRebuild
+
+  return {
+    flush: async () => {
+      while (inFlight || pendingEntries !== null) {
+        await (inFlight ?? pump())
+      }
+    },
+    detach: () => {
+      if (input.catalogCache.onRebuild === wrappedOnRebuild) {
+        input.catalogCache.onRebuild = prevOnRebuild
+      }
+    },
+  }
 }
 
 function safeResolveCatalogDescriptor(

@@ -3,6 +3,7 @@ import { Readable } from 'node:stream'
 import { describe, it } from 'node:test'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { signAccess } from '../../../auth/jwt.js'
+import type { CatalogBindingSourceEntry } from '../../../account-pool/remotePool/logicalModelBindingsSync.js'
 import type { ModelCapabilityProfile } from '../../../billing/modelCatalog.js'
 import type { PgQueryResult, PgQueryable } from '../../../db/threeLayerStateStore.js'
 import type { CommercialHttpDeps, RequestContext } from '../../handlers.js'
@@ -113,6 +114,7 @@ interface StoredBindingRow {
   priority: number
   capabilities_json: unknown
   enabled: boolean
+  admin_disabled: boolean
   created_at: string
   updated_at: string
 }
@@ -137,11 +139,16 @@ class MockAdminBindingsPool implements PgQueryable {
     return `${logicalModelId}|${poolKind}|${driverId}`
   }
 
-  seedBinding(row: Omit<StoredBindingRow, 'binding_id' | 'created_at' | 'updated_at'>): void {
+  seedBinding(
+    row: Omit<StoredBindingRow, 'binding_id' | 'created_at' | 'updated_at' | 'admin_disabled'> & {
+      admin_disabled?: boolean
+    },
+  ): void {
     const id = String(this.nextId++)
     this.bindings.set(this.key(row.logical_model_id, row.pool_kind, row.driver_id), {
       binding_id: id,
       ...row,
+      admin_disabled: row.admin_disabled ?? false,
       created_at: '2026-01-01T00:00:00.000Z',
       updated_at: '2026-01-01T00:00:00.000Z',
     })
@@ -203,11 +210,15 @@ class MockAdminBindingsPool implements PgQueryable {
       ) {
         return { rows: [], rowCount: 0 }
       }
-      const nextEnabled = sql.includes('CASE WHEN $5 = FALSE THEN FALSE ELSE enabled END')
+      const nextEnabled = sql.includes('ELSE NOT admin_disabled END')
         ? enabled === false
           ? false
-          : existing.enabled
-        : enabled
+          : !existing.admin_disabled
+        : sql.includes('CASE WHEN $5 = FALSE THEN FALSE ELSE enabled END')
+          ? enabled === false
+            ? false
+            : existing.enabled
+          : enabled
       const next: StoredBindingRow = {
         ...existing,
         capabilities_json: JSON.parse(capabilitiesJson),
@@ -227,12 +238,15 @@ class MockAdminBindingsPool implements PgQueryable {
         priority,
         capabilitiesJson,
         enabled,
-      ] = params as [string, string, string, string, number, string, boolean]
+        adminDisabledParam,
+      ] = params as [string, string, string, string, number, string, boolean, boolean?]
       const k = this.key(logicalModelId, poolKind, driverId)
       const existing = this.bindings.get(k)
       const preservesOverrides = sql.includes(
         'WHEN model_logical_pool_bindings.canonical_model_id = EXCLUDED.canonical_model_id',
       )
+      const explicitAdminDisabled =
+        typeof adminDisabledParam === 'boolean' ? adminDisabledParam : false
       const nowIso = new Date().toISOString()
       let next: StoredBindingRow
       if (!existing) {
@@ -245,6 +259,7 @@ class MockAdminBindingsPool implements PgQueryable {
           priority,
           capabilities_json: JSON.parse(capabilitiesJson),
           enabled,
+          admin_disabled: explicitAdminDisabled,
           created_at: nowIso,
           updated_at: nowIso,
         }
@@ -253,7 +268,11 @@ class MockAdminBindingsPool implements PgQueryable {
         next = {
           ...existing,
           capabilities_json: sameTarget ? JSON.parse(capabilitiesJson) : existing.capabilities_json,
-          enabled: sameTarget && enabled === false ? false : existing.enabled,
+          enabled: sameTarget
+            ? enabled === false
+              ? false
+              : !existing.admin_disabled
+            : existing.enabled,
           updated_at: nowIso,
         }
       } else {
@@ -263,6 +282,7 @@ class MockAdminBindingsPool implements PgQueryable {
           priority,
           capabilities_json: JSON.parse(capabilitiesJson),
           enabled,
+          admin_disabled: explicitAdminDisabled,
           updated_at: nowIso,
         }
       }
@@ -417,6 +437,7 @@ describe('admin model pool bindings GET / POST sync / PUT business rules', () =>
       priority: 15,
       capabilities_json: {},
       enabled: false,
+      admin_disabled: true,
     })
 
     const audits: Array<{ action: string; target: string | null; after: unknown }> = []
@@ -906,5 +927,107 @@ describe('admin model pool bindings GET / POST sync / PUT business rules', () =>
     assert.equal(row3.canonical_model_id, 'gpt-6.2-astra')
     assert.equal(row3.priority, 50)
     assert.equal(row3.enabled, true)
+  })
+
+  it('OCV5-1005: PUT enabled=false marks admin_disabled=true so normal sync preserves it, while transient catalog disable recovers once active', async () => {
+    const pool = new MockAdminBindingsPool()
+    let remoteCatalogState: 'active' | 'disabled' = 'active'
+    const baseEntries = (): CatalogBindingSourceEntry[] => [
+      {
+        modelId: 'antigravity-gemini-4-neon-remote',
+        engine: 'antigravity',
+        upstreamModelId: 'gemini-4-neon-high',
+        contextWindow: 1_048_576,
+        capabilityProfile: makeProfile(),
+        state: remoteCatalogState,
+        placement: 'remote_pool',
+      },
+      {
+        modelId: 'antigravity-gemini-4-carbon-remote',
+        engine: 'antigravity',
+        upstreamModelId: 'gemini-4-carbon-high',
+        contextWindow: 1_048_576,
+        capabilityProfile: makeProfile(),
+        state: remoteCatalogState,
+        placement: 'remote_pool',
+      },
+    ]
+    pool.seedCatalog({
+      model_id: 'antigravity-gemini-4-neon-remote',
+      engine: 'antigravity',
+      upstream_model_id: 'gemini-4-neon-high',
+      context_window: 1_048_576,
+      capability_profile: { supports_vision: true, reasoning: { supported: ['high'] } },
+      state: 'active',
+      placement: 'remote_pool',
+      default_effort: 'high',
+    })
+    pool.seedCatalog({
+      model_id: 'antigravity-gemini-4-carbon-remote',
+      engine: 'antigravity',
+      upstream_model_id: 'gemini-4-carbon-high',
+      context_window: 1_048_576,
+      capability_profile: { supports_vision: true, reasoning: { supported: ['high'] } },
+      state: 'active',
+      placement: 'remote_pool',
+      default_effort: 'high',
+    })
+
+    const handlers = createAdminModelPoolBindingsHandlers({
+      getPool: () => pool,
+      loadCatalogEntries: async () => baseEntries(),
+      writeAudit: async () => {},
+    })
+
+    // 1. Initial sync enables both bindings
+    const sync0 = makeReq('POST', '/api/admin/pools/model-bindings/sync')
+    setVerifiedAdminForRequest(sync0, { id: '3', role: 'admin', jti: 'test-jti-admin' })
+    await handlers.handleSync(sync0, makeRes().res, TEST_CTX, TEST_DEPS)
+    assert.equal(pool.bindings.get(pool.key('antigravity-gemini-4-neon', 'remote_pool', 'antigravity'))?.enabled, true)
+    assert.equal(pool.bindings.get(pool.key('antigravity-gemini-4-carbon', 'remote_pool', 'antigravity'))?.enabled, true)
+
+    // 2. Admin explicitly disables carbon via PUT -> admin_disabled=true
+    const disableCarbon = makeReq('PUT', '/api/admin/pools/model-bindings', {
+      logical_model_id: 'antigravity-gemini-4-carbon',
+      pool_kind: 'remote_pool',
+      driver_id: 'antigravity',
+      enabled: false,
+    })
+    setVerifiedAdminForRequest(disableCarbon, { id: '3', role: 'admin', jti: 'test-jti-admin' })
+    await handlers.handlePut(disableCarbon, makeRes().res, TEST_CTX, TEST_DEPS)
+    const carbonAfterPut = pool.bindings.get(pool.key('antigravity-gemini-4-carbon', 'remote_pool', 'antigravity'))!
+    assert.equal(carbonAfterPut.enabled, false)
+    assert.equal(carbonAfterPut.admin_disabled, true)
+
+    // 3. Transient remote verification failure disables both in model_catalog -> sync disables neon too
+    remoteCatalogState = 'disabled'
+    const syncDown = makeReq('POST', '/api/admin/pools/model-bindings/sync')
+    setVerifiedAdminForRequest(syncDown, { id: '3', role: 'admin', jti: 'test-jti-admin' })
+    await handlers.handleSync(syncDown, makeRes().res, TEST_CTX, TEST_DEPS)
+    const neonDown = pool.bindings.get(pool.key('antigravity-gemini-4-neon', 'remote_pool', 'antigravity'))!
+    assert.equal(neonDown.enabled, false)
+    assert.equal(neonDown.admin_disabled, false)
+
+    // 4. Remote verification recovers -> normal sync restores neon (enabled=true) while keeping admin-disabled carbon false!
+    remoteCatalogState = 'active'
+    const syncUp = makeReq('POST', '/api/admin/pools/model-bindings/sync')
+    setVerifiedAdminForRequest(syncUp, { id: '3', role: 'admin', jti: 'test-jti-admin' })
+    await handlers.handleSync(syncUp, makeRes().res, TEST_CTX, TEST_DEPS)
+    assert.equal(pool.bindings.get(pool.key('antigravity-gemini-4-neon', 'remote_pool', 'antigravity'))?.enabled, true)
+    assert.equal(pool.bindings.get(pool.key('antigravity-gemini-4-carbon', 'remote_pool', 'antigravity'))?.enabled, false)
+    assert.equal(pool.bindings.get(pool.key('antigravity-gemini-4-carbon', 'remote_pool', 'antigravity'))?.admin_disabled, true)
+
+    // 5. Admin re-enables carbon via PUT -> clears admin_disabled back to false
+    const enableCarbon = makeReq('PUT', '/api/admin/pools/model-bindings', {
+      logical_model_id: 'antigravity-gemini-4-carbon',
+      pool_kind: 'remote_pool',
+      driver_id: 'antigravity',
+      enabled: true,
+    })
+    setVerifiedAdminForRequest(enableCarbon, { id: '3', role: 'admin', jti: 'test-jti-admin' })
+    await handlers.handlePut(enableCarbon, makeRes().res, TEST_CTX, TEST_DEPS)
+    const carbonReenabled = pool.bindings.get(pool.key('antigravity-gemini-4-carbon', 'remote_pool', 'antigravity'))!
+    assert.equal(carbonReenabled.enabled, true)
+    assert.equal(carbonReenabled.admin_disabled, false)
   })
 })

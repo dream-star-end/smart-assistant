@@ -70,6 +70,7 @@ interface BindingDbRow extends Record<string, unknown> {
   priority: string | number
   capabilities_json: unknown
   enabled: boolean
+  admin_disabled?: boolean
   created_at?: unknown
   updated_at?: unknown
 }
@@ -335,6 +336,7 @@ export function createAdminModelPoolBindingsHandlers(overrides?: ModelPoolBindin
               priority,
               capabilities_json,
               enabled,
+              admin_disabled,
               created_at,
               updated_at
          FROM model_logical_pool_bindings
@@ -358,6 +360,8 @@ export function createAdminModelPoolBindingsHandlers(overrides?: ModelPoolBindin
       poolKind === 'remote_pool' ? DEFAULT_REMOTE_POOL_PRIORITY : DEFAULT_LOCAL_POOL_PRIORITY
     const targetPriority = priority ?? (existing ? Number(existing.priority) : defaultPriority)
     const targetEnabled = enabled ?? (existing ? Boolean(existing.enabled) : true)
+    const targetAdminDisabled =
+      enabled !== undefined ? !enabled : existing ? Boolean(existing.admin_disabled) : false
 
     let targetCapabilities: unknown = existing ? parseJsonObject(existing.capabilities_json) : {}
 
@@ -436,13 +440,14 @@ export function createAdminModelPoolBindingsHandlers(overrides?: ModelPoolBindin
     const savedRes = await pool.query<BindingDbRow>(
       `INSERT INTO model_logical_pool_bindings (
          logical_model_id, pool_kind, driver_id, canonical_model_id,
-         priority, capabilities_json, enabled
-       ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
+         priority, capabilities_json, enabled, admin_disabled
+       ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
        ON CONFLICT (logical_model_id, pool_kind, driver_id) DO UPDATE SET
          canonical_model_id = EXCLUDED.canonical_model_id,
          priority = EXCLUDED.priority,
          capabilities_json = EXCLUDED.capabilities_json,
          enabled = EXCLUDED.enabled,
+         admin_disabled = EXCLUDED.admin_disabled,
          updated_at = NOW()
        RETURNING binding_id::text AS binding_id,
                  logical_model_id,
@@ -452,6 +457,7 @@ export function createAdminModelPoolBindingsHandlers(overrides?: ModelPoolBindin
                  priority,
                  capabilities_json,
                  enabled,
+                 admin_disabled,
                  created_at,
                  updated_at`,
       [
@@ -462,6 +468,7 @@ export function createAdminModelPoolBindingsHandlers(overrides?: ModelPoolBindin
         targetPriority,
         JSON.stringify(targetCapabilities),
         targetEnabled,
+        targetAdminDisabled,
       ],
     )
 

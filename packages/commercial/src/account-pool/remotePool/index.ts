@@ -122,6 +122,7 @@ export {
   DEFAULT_LOCAL_POOL_PRIORITY,
   DEFAULT_REMOTE_POOL_PRIORITY,
   ENGINE_FAMILY_BY_AUTHORITY,
+  attachCatalogRebuildBindingsSync,
   deriveLogicalModelBindingsFromCatalog,
   deriveLogicalModelCapabilityFromCatalogEntry,
   loadCatalogBindingSourceEntriesFromDb,
@@ -129,12 +130,14 @@ export {
   resolveSelfhostLogicalModelPoolTarget,
   selectPeekBindingCandidate,
   syncLogicalModelPoolBindingsFromCatalog,
+  syncPoolBindingEnabledForCanonicalModel,
   validateExecutableBindingTuple,
 } from './logicalModelBindingsSync.js'
 export type {
   BindingTupleValidationFailureCode,
   CatalogBindingSourceEntry,
   CatalogBindingSourceInput,
+  CatalogRebuildBindingsSyncHandle,
   DeriveLogicalModelBindingsOptions,
   ExecutableInferencePoolKind,
   PoolTransitionRequirement,

@@ -25,6 +25,7 @@ import {
 } from '../remoteBrainPool.js'
 import { resolveProbedUpstreamModel } from './modelResolution.js'
 import { loadRemoteDriverRegistry } from './registry.js'
+import { syncPoolBindingEnabledForCanonicalModel } from './logicalModelBindingsSync.js'
 
 function need(condition: unknown, code = 'REMOTE_VERIFICATION_CATALOG_INVALID'): asserts condition {
   if (!condition) throw new Error(code)
@@ -278,6 +279,13 @@ export async function syncProfileOffersCatalogState(
               WHERE entry_id = $1
                 AND state IS DISTINCT FROM $2`,
             [entryId, agg.catalogState],
+          )
+        }
+        if (agg.catalogState === 'active' || agg.catalogState === 'disabled') {
+          await syncPoolBindingEnabledForCanonicalModel(
+            runner,
+            canonicalModelId,
+            agg.catalogState === 'active',
           )
         }
       }
