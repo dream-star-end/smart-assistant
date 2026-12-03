@@ -665,7 +665,9 @@ function createTwoClientModelLockHarness(nowMs: number) {
         }
         if (norm.includes('FROM model_logical_pool_bindings')) {
           const curEnabled = txEnabled ?? bindingEnabled
-          if (norm.includes('enabled = TRUE') && !curEnabled) return { rows: [], rowCount: 0 }
+          if ((norm.includes('enabled = TRUE') || norm.includes(') = TRUE')) && !curEnabled) {
+            return { rows: [], rowCount: 0 }
+          }
           return {
             rows: [{ logical_model_id: 'claude-sonnet-4-6', pool_kind: 'remote_pool', driver_id: 'cc', canonical_model_id: 'claude-sonnet-4-6-remote', priority: 10, enabled: curEnabled, capabilities_json: {} }],
             rowCount: 1,
@@ -712,6 +714,9 @@ function createTwoClientModelLockHarness(nowMs: number) {
 }
 
 const PLACEMENT_SERIALIZATION_DDL = `
+  CREATE TABLE model_catalog (
+    entry_id BIGSERIAL PRIMARY KEY, model_id TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'active'
+  );
   CREATE TABLE model_logical_pool_bindings (
     binding_id BIGSERIAL PRIMARY KEY, logical_model_id TEXT NOT NULL, pool_kind TEXT NOT NULL, driver_id TEXT NOT NULL,
     canonical_model_id TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 100, capabilities_json JSONB NOT NULL DEFAULT '{}'::jsonb,

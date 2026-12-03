@@ -70,6 +70,28 @@ describe("table", () => {
     });
     expect(writeText.mock.calls[0]![0]).toContain("| 型号 | 重量(kg) | 价格 |");
   });
+
+  it("renders object rows keyed by column.key instead of empty dashes", () => {
+    const keyedCode = j({
+      type: "table",
+      columns: [
+        { key: "item", label: "检查项" },
+        { key: "status", label: "当前状态" },
+        { key: "detail", label: "实测依据" },
+      ],
+      rows: [
+        { item: "CI 补修", status: "全部转绿", detail: "gates/web-react 通过" },
+        { item: "发布列车", status: "待发", detail: "等待合流" },
+      ],
+    });
+    render(<IuiBlock code={keyedCode} />);
+    const table = screen.getByRole("table");
+    expect(within(table).getByText("CI 补修")).toBeInTheDocument();
+    expect(within(table).getByText("全部转绿")).toBeInTheDocument();
+    expect(within(table).getByText("gates/web-react 通过")).toBeInTheDocument();
+    expect(within(table).getByText("发布列车")).toBeInTheDocument();
+    expect(within(table).queryByText("—")).toBeNull();
+  });
 });
 
 describe("chart", () => {

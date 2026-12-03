@@ -69,6 +69,7 @@ function isLiveTurnMessageAt(
 ): boolean {
   if (!sending || index < activeStart) return false;
   const message = messages[index];
+  if (message?.cronPush) return false;
   // OCV5-868: 跨 tab 尚缺新轮 user 行或分页截断场景，已完整落盘的前轮 tape 终答
   // 若后方已出现另一轮的活跃行，绝不视为当前活跃轮的中间叙述。
   if (message?._turnTapeComplete === true) {
@@ -103,7 +104,7 @@ function disclosureAnswerIds(
       segment = message.id;
       continue;
     }
-    if (message.role === "assistant") {
+    if (message.role === "assistant" && !message.cronPush) {
       lastAssistant.set(message._clientMessageId || segment, i);
     }
   }
@@ -149,6 +150,7 @@ function continuedErrorIds(messages: ChatMessage[]): Set<string> {
     if (isNonSubstantiveContinuationRow(message)) continue;
     const isWork =
       message.role === "assistant" &&
+      !message.cronPush &&
       !isErroredAssistant(message) &&
       (message.text ?? "").trim().length > 0;
     if (isWork && pending.length > 0) {
@@ -456,7 +458,7 @@ export function turnHasVisibleWork(
   if (processDisclosure && items.some((item) => item.kind === "process" && item.active)) return true;
   for (let i = Math.max(0, turnStart); i < messages.length; i += 1) {
     const message = messages[i];
-    if (message && isPlatedAssistantMessage(message)) return true;
+    if (message && !message.cronPush && isPlatedAssistantMessage(message)) return true;
   }
   return false;
 }

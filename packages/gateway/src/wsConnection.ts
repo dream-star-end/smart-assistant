@@ -985,9 +985,18 @@ export async function autoResumeFromHello(
           outboundRingReplayHitTotal.inc()
           for (const f of replay.sent) {
             try {
-              const parsed = JSON.parse(f.data) as { type?: unknown; clientMessageId?: unknown }
+              const parsed = JSON.parse(f.data) as {
+                type?: unknown
+                clientMessageId?: unknown
+                cronJob?: unknown
+              }
+              const allowUnboundCronReplay =
+                !activeReplayClientMessageId &&
+                parsed.type === 'outbound.message' &&
+                Boolean(parsed.cronJob)
               if (
                 !isClientMessageId(parsed.clientMessageId) &&
+                !allowUnboundCronReplay &&
                 (parsed.type === 'outbound.message' || parsed.type === 'outbound.error')
               ) {
                 continue
@@ -1493,6 +1502,8 @@ export function deliver(
   // values locally lets WS branch still route per-user.
   const { wire: strippedWire, userId: stampedUserId } = _stripPrivateRoutingFields(out)
   const wire = withUserError(strippedWire)
+  const isCronSideband =
+    wire.type === 'outbound.message' && Boolean((wire as { cronJob?: unknown }).cronJob)
   if (wire.type === 'outbound.message' || wire.type === 'outbound.error') {
     const sessionKey =
       typeof (wire as { sessionKey?: unknown }).sessionKey === 'string'
@@ -1507,16 +1518,17 @@ export function deliver(
       Array.isArray(blocks) &&
       blocks.length > 0 &&
       blocks.every((b) => b?.kind === 'delegate_progress')
-    const rebound = isUnboundDelegateProgressOnly
-      ? undefined
-      : rebindOutboundClientMessageId({
-          clientMessageId: typeof current === 'string' ? current : undefined,
-          sessionKey,
-          isFenced: (sk, cmid) => this._outboundRing?.isTurnFenced(sk, cmid) === true,
-          openTurnClientMessageId: sessionKey
-            ? this._outboundRing?.activeTurnClientMessageId(sessionKey)
-            : undefined,
-        })
+    const rebound =
+      isUnboundDelegateProgressOnly || isCronSideband
+        ? undefined
+        : rebindOutboundClientMessageId({
+            clientMessageId: typeof current === 'string' ? current : undefined,
+            sessionKey,
+            isFenced: (sk, cmid) => this._outboundRing?.isTurnFenced(sk, cmid) === true,
+            openTurnClientMessageId: sessionKey
+              ? this._outboundRing?.activeTurnClientMessageId(sessionKey)
+              : undefined,
+          })
     if (rebound) (wire as { clientMessageId?: string }).clientMessageId = rebound
     // biome-ignore lint/performance/noDelete: moved verbatim from server.ts (OCV5-483); pre-existing there
     else delete (wire as { clientMessageId?: string }).clientMessageId
@@ -1620,6 +1632,7 @@ export function deliver(
       now,
       data,
       isProgressFrame ? 'progress' : 'content',
+      isCronSideband ? { cronSideband: true } : undefined,
     )
     this._recordRingEvictions(evicted)
   } else {

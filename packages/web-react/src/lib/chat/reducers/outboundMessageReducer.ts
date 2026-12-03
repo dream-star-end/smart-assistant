@@ -55,6 +55,7 @@ function checkCrossTurnMismatch(
   frame: OutboundMessageWire,
   effects: FrameEffects,
 ): boolean {
+  if (frame.cronJob) return false;
   if (
     frame.clientMessageId &&
     sess._activeClientMessageId &&
@@ -234,7 +235,10 @@ function classifyOutboundLifecycleFrame(
   lifecycleSidebandFrame: boolean;
   frameTurnOwnerId: string | undefined;
 } {
-  let frameTurnOwnerId = frame.clientMessageId ?? sess._activeClientMessageId;
+  const isCronSideband = Boolean(frame.cronJob);
+  let frameTurnOwnerId = isCronSideband
+    ? undefined
+    : (frame.clientMessageId ?? sess._activeClientMessageId);
   const hasBlocks = Array.isArray(frame.blocks) && frame.blocks.length > 0;
   const nonFinalBlocks =
     !frame.isFinal && hasBlocks ? (frame.blocks as Array<{ kind?: string }>) : null;
@@ -249,7 +253,7 @@ function classifyOutboundLifecycleFrame(
   return {
     hasBlocks,
     progressOnlyFrame,
-    lifecycleSidebandFrame: tailOnlyFrame || leftoverProgressSideband,
+    lifecycleSidebandFrame: isCronSideband || tailOnlyFrame || leftoverProgressSideband,
     frameTurnOwnerId,
   };
 }
@@ -441,7 +445,7 @@ function markTruncatedFinalAssistant(sess: ChatSession, stopReason: string | und
   for (let i = sess.messages.length - 1; i >= 0; i--) {
     const m = sess.messages[i];
     if (m.role === "user") break;
-    if (m.role === "assistant" && m.text?.trim()) {
+    if (m.role === "assistant" && !m.cronPush && m.text?.trim()) {
       m._truncated = truncatedReason;
       break;
     }
@@ -482,7 +486,7 @@ function flushPendingCostCreditsToTurnAssistant(sess: ChatSession): void {
     for (let k = sess.messages.length - 1; k >= 0; k--) {
       const m = sess.messages[k];
       if (m.role === "user") break;
-      if (m.role === "assistant") {
+      if (m.role === "assistant" && !m.cronPush) {
         lastAsst = m;
         break;
       }
@@ -504,6 +508,10 @@ function finalizeOutboundTurn(
   isCronOrHeartbeat: boolean,
   effects: FrameEffects,
 ): void {
+  if (isCronOrHeartbeat) {
+    effects.onFinal?.(sess, frame, true, undefined);
+    return;
+  }
   if (deferredEmptyNotice) {
     settleDeferredEmptyTurnNotice(sess, deferredEmptyNotice, frameTurnOwnerId, effects);
   }
@@ -589,7 +597,7 @@ export function applyOutboundMessage(
 
   const { hasBlocks, progressOnlyFrame, lifecycleSidebandFrame, frameTurnOwnerId } =
     classifyOutboundLifecycleFrame(sess, frame);
-  if (hasBlocks || frame.isFinal) markFrameReceived(sess);
+  if ((hasBlocks || frame.isFinal) && !frame.cronJob) markFrameReceived(sess);
 
   let deferredEmptyNotice: DeferredEmptyNotice | null = null;
   if (!lifecycleSidebandFrame) {
