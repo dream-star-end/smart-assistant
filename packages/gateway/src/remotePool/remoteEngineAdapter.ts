@@ -67,6 +67,12 @@ import { CREDIT_EXHAUSTED_DETAIL, CreditBudgetGuard } from '../creditExhaustion.
 import { classifyRunError } from '../errorClassify.js'
 import { RemoteContainerLane, type RemoteContainerLaneOptions } from './containerLane.js'
 import {
+  isContractRemoteSwarmToolName,
+  lookupRemoteDriverErrorSpec,
+  lookupUsagePolicyBySemanticsId,
+  resolveRemoteDriverCapabilities,
+} from './driverContract.js'
+import {
   extractPortableNativeSessionId,
   parseRemoteV4ResumeId,
   remoteV4ResumeId,
@@ -80,14 +86,8 @@ import { remotePoolNeed } from './types.js'
 
 const DEFAULT_PHANTOM_SIGNALS: PhantomSignals = { apiState: 'called', skipReason: null }
 
-const REMOTE_SWARM_TOOL_NAMES = new Set(['swarm', 'post_message', 'read_board', 'swarm_wait'])
-
 function isRemoteSwarmToolName(toolName: string): boolean {
-  if (REMOTE_SWARM_TOOL_NAMES.has(toolName)) return true
-  if (toolName.startsWith('mcp__openclaude-memory__')) {
-    return REMOTE_SWARM_TOOL_NAMES.has(toolName.slice('mcp__openclaude-memory__'.length))
-  }
-  return false
+  return isContractRemoteSwarmToolName(toolName)
 }
 
 function renderToolResultText(content: unknown): string {
@@ -268,28 +268,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
       optsWithAuthority.executionAuthority?.supportsVision === true ||
       bindingVision === true
 
-    const isCodexAuthority = backend.authorityEngine === 'codex'
-    const isAntigravityAuthority = backend.authorityEngine === 'antigravity'
-    const needsServerReqId =
-      isCodexAuthority || isAntigravityAuthority ||
-      backend.authorityEngine === 'grok' || backend.authorityEngine === 'cursor' || backend.authorityEngine === 'zcode'
-    this.capabilities = {
-      billingMode: isCodexAuthority ? 'engine-reported' : 'proxy',
-      supportsEffort: true,
-      resumeKind: isAntigravityAuthority
-        ? 'antigravity-session'
-        : isCodexAuthority
-          ? 'codex-thread'
-          : 'ccb-session',
-      needsServerRequestId: needsServerReqId,
-      historyMode: 'native-resume',
-      permissionModel: 'native',
-      emitsCallUsage: true,
-      emitsToolInputDeltas: false,
-      supportsNativeCompact: false,
-      multimodalInput: supportsVision ? 'native' : 'text-only',
-      supportsDisconnectedAskUserDetach: !needsServerReqId,
-    }
+    this.capabilities = resolveRemoteDriverCapabilities(backend.authorityEngine, supportsVision)
   }
 
   get fenceReason(): string | undefined {
@@ -625,13 +604,18 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
         terminalErrorCode = payload.errorCode
       }
       if (payload.kind === 'usage') {
+        const contractPolicy = lookupUsagePolicyBySemanticsId(payload.semanticsId)
         const isCumulative =
-          this.capabilities.billingMode === 'engine-reported' ||
-          payload.semanticsId.startsWith('codex-') ||
-          payload.semanticsId.includes('cumulative')
+          contractPolicy !== undefined
+            ? contractPolicy.mode === 'cumulative'
+            : this.capabilities.billingMode === 'engine-reported' ||
+              payload.semanticsId.startsWith('codex-') ||
+              payload.semanticsId.includes('cumulative')
         const inputIncludesCacheRead =
-          isCumulative ||
-          Object.prototype.hasOwnProperty.call(payload.rawCounters, 'cachedInputTokens')
+          contractPolicy !== undefined
+            ? contractPolicy.inputIncludesCacheRead
+            : isCumulative ||
+              Object.prototype.hasOwnProperty.call(payload.rawCounters, 'cachedInputTokens')
         const rawCounters = rawUsageFromCounters(payload.rawCounters)
         if (payload.scopeId === 'resume_replay') {
           if (isCumulative) {
@@ -907,12 +891,17 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
         isError && !isInterrupted
           ? classifyRunError([effectiveErrorCode, presentationErrorText].filter(Boolean).join('\n') || rawErrorText)
           : { code: 'unknown' as const, message: '' }
+      const contractError = lookupRemoteDriverErrorSpec(effectiveErrorCode)
       const isAuthError =
         isError &&
         !isInterrupted &&
-        (classified.code === 'auth_error' ||
-          effectiveErrorCode === 'CC_AUTH_ERROR' ||
-          effectiveErrorCode === 'CC_ACCOUNT_VERIFICATION_REQUIRED')
+        (classified.code === 'auth_error' || contractError?.category === 'auth')
+      const resolvedErrorClass =
+        classified.code !== 'unknown'
+          ? classified.code
+          : contractError && contractError.errorClass !== 'engine_error'
+            ? contractError.errorClass
+            : undefined
 
       if (creditGuard.isExhausted) {
         params.onEvent({
@@ -932,8 +921,8 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
           error: rawErrorText,
           ...(isAuthError
             ? { errorCode: 'auth_error' as const, errorClass: 'auth_error' as const }
-            : classified.code !== 'unknown'
-              ? { errorClass: classified.code }
+            : resolvedErrorClass !== undefined
+              ? { errorClass: resolvedErrorClass }
               : { errorCode: 'engine_error' as const }),
         })
       } else {
@@ -975,7 +964,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
         ...(isError && !isInterrupted
           ? {
               errorKind: isAuthError ? ('auth' as const) : ('other' as const),
-              ...(classified.code !== 'unknown' ? { errorClass: classified.code } : {}),
+              ...(resolvedErrorClass !== undefined ? { errorClass: resolvedErrorClass } : {}),
               errorDetail: rawErrorText,
             }
           : {}),

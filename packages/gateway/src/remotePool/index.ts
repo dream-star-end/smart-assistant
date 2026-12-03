@@ -1,4 +1,5 @@
 export * from './types.js'
+export * from './driverContract.js'
 export * from './driverWorkerClient.js'
 export * from './observationGate.js'
 export * from './sshMuxPool.js'

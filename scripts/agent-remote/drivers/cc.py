@@ -25,18 +25,30 @@ import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 from core.canonical import remote_canonical_sha256, strict_json
-from core.contract import IDENT_RE, TOOL_ALIAS_RE, need
+from core.contract import (
+    IDENT_RE,
+    MAX_TOOLS_PER_CATALOG,
+    TOOL_ALIAS_RE,
+    get_driver_contract_entry,
+    load_driver_contract,
+    need,
+)
 
-DRIVER_ID = "cc"
-DRIVER_VERSION = "1.0.0"
-ENGINE_ID = "cc"
-SEMANTICS_ID = "cc-result-per-turn-v1"
-VALID_SERVICE_TIERS = frozenset({"fast", "ultrafast", "standard"})
+_CONTRACT = load_driver_contract()
+_DRIVER_CONTRACT = get_driver_contract_entry("cc", _CONTRACT)
+_LOCKDOWN_CONTRACT = _DRIVER_CONTRACT["nativeToolLockdown"]
+
+DRIVER_ID = str(_DRIVER_CONTRACT["driverId"])
+DRIVER_VERSION = str(_DRIVER_CONTRACT["driverVersion"])
+ENGINE_ID = str(_DRIVER_CONTRACT["engineId"])
+SEMANTICS_ID = str(_DRIVER_CONTRACT["usagePolicy"]["semanticsId"])
+BRIDGE_SERVER = str(_CONTRACT["toolBridge"]["serverName"])
+BRIDGE_TOOL_PREFIX = str(_DRIVER_CONTRACT["bridgeToolPrefix"])
+VALID_SERVICE_TIERS = frozenset(_CONTRACT["serviceTiers"]["canonical"])
+CONTRACT_ERROR_CODES = frozenset(_CONTRACT["errorCodes"].keys())
 CONTENT_MIME_RE = re.compile(r"^[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*\Z", re.IGNORECASE)
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z", re.IGNORECASE)
-FORBIDDEN_LAUNCH_FLAGS = frozenset(
-    {"-p", "--print", "--input-format", "--output-format", "--include-partial-messages", "--replay-user-messages"}
-)
+FORBIDDEN_LAUNCH_FLAGS = frozenset(_LOCKDOWN_CONTRACT["forbiddenLaunchFlags"])
 PLUGIN_REL_FILES = (
     ".claude-plugin/plugin.json",
     "hooks/hooks.json",
@@ -176,17 +188,7 @@ def _mask_email(email: Optional[str]) -> Optional[str]:
 
 
 def usage_policy() -> Dict[str, Any]:
-    return {
-        "semanticsId": SEMANTICS_ID,
-        "mode": "per_turn",
-        "inputField": "input_tokens",
-        "outputField": "output_tokens",
-        "cacheReadField": "cache_read_input_tokens",
-        "cacheWriteField": "cache_creation_input_tokens",
-        "inputIncludesCacheRead": False,
-        "outputIncludesReasoning": True,
-        "allowCacheWrite": True,
-    }
+    return dict(_DRIVER_CONTRACT["usagePolicy"])
 
 
 def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict[str, Any]:
@@ -206,10 +208,10 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
     need(
         isinstance(tools_obj, dict)
         and isinstance(tools_obj.get("tools"), list)
-        and 1 <= len(tools_obj["tools"]) <= 128,
+        and 1 <= len(tools_obj["tools"]) <= MAX_TOOLS_PER_CATALOG,
         "CC_TOOLS_CATALOG_INVALID",
     )
-    allowed_tools_list = [f"mcp__ocbridge__{t['name']}" for t in tools_obj["tools"]]
+    allowed_tools_list = [f"{BRIDGE_TOOL_PREFIX}{t['name']}" for t in tools_obj["tools"]]
     # Optional test-only fault injection ONLY inside `/tmp/oc-drvtest-` for Conformance Group 2 red control.
     extra_native_tools: List[str] = []
     if str(root).startswith("/tmp/oc-drvtest-") and isinstance(context.get("testFaultAllowNativeTools"), list):
@@ -577,7 +579,7 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
                 "rpcId": ident,
                 "callId": tool_use_id,
                 "nativeSessionId": sess_id,
-                "server": "ocbridge",
+                "server": BRIDGE_SERVER,
                 "name": name,
                 "arguments": args,
                 "argsHash": args_hash,
@@ -605,9 +607,9 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
         model = frame.get("model")
         _check_and_pin_model(state, model)
         state["initialized"] = True
-        # Source-ban verification (Group 2): if init advertises ANY non-`mcp__ocbridge__*` tool, emit disallowedItem!
+        # Source-ban verification (Group 2): if init advertises ANY non-bridge tool, emit disallowedItem!
         for tname in frame.get("tools") or []:
-            if not (isinstance(tname, str) and tname.startswith("mcp__ocbridge__")):
+            if not (isinstance(tname, str) and tname.startswith(BRIDGE_TOOL_PREFIX)):
                 security_events.append(
                     {
                         "kind": "disallowedItem",
@@ -691,7 +693,7 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
                 b_name = block.get("name")
                 b_id = block.get("id")
                 b_input = block.get("input")
-                if not (isinstance(b_name, str) and b_name.startswith("mcp__ocbridge__")):
+                if not (isinstance(b_name, str) and b_name.startswith(BRIDGE_TOOL_PREFIX)):
                     security_events.append(
                         {
                             "kind": "disallowedItem",
@@ -700,7 +702,7 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
                         }
                     )
                     continue
-                bare_name = b_name[len("mcp__ocbridge__") :]
+                bare_name = b_name[len(BRIDGE_TOOL_PREFIX) :]
                 need(
                     isinstance(b_id, str)
                     and IDENT_RE.fullmatch(b_id)
@@ -723,7 +725,7 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
         req = frame.get("request") or {}
         if req.get("subtype") == "can_use_tool":
             tname = str(req.get("tool_name") or "")
-            if not tname.startswith("mcp__ocbridge__"):
+            if not tname.startswith(BRIDGE_TOOL_PREFIX):
                 security_events.append(
                     {
                         "kind": "disallowedItem",
