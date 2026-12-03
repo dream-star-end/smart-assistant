@@ -445,6 +445,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       ...isolatedEnv,
       NODE_OPTIONS: antigravityNodeOptions(isolatedEnv.NODE_OPTIONS),
       PATH: antigravitySpawnPath(projection.hostPathDir), HOME: projection.launchHome, XDG_CACHE_HOME: projection.cacheDir,
+      ...(projection.hostPathDir ? { BASH_ENV: join(projection.launchHome, '.profile') } : {}),
       OC_AGENT_ID: this.opts.agentId, OPENCLAUDE_AGENT_ID: this.opts.agentId, ...identityCompatEnvironment(this.opts.identityCompat),
       OC_SESSION_KEY: this.opts.sessionKey, OPENCLAUDE_SESSION_KEY: this.opts.sessionKey, OPENCLAUDE_ENGINE: 'antigravity',
       [TURN_REAP_TAG_ENV]: turnReapTag,

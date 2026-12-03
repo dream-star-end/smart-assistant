@@ -235,8 +235,14 @@ function projectHostPathDir(launchHome: string, hostBin: string | null | undefin
   if (!hostBin || !isAbsolute(hostBin)) return null
   const dir = join(launchHome, '.oc-host-bin')
   if (!SAFE_PATH_DIR_RE.test(dir)) return null
-  symlinkSync(hostBin, join(privateDir(dir), 'host'))
-  writePrivate(join(launchHome, '.profile'), `export PATH='${dir}':"$PATH"\n`)
+  const linkPath = join(privateDir(dir), 'host')
+  rmSync(linkPath, { force: true })
+  symlinkSync(hostBin, linkPath)
+  const pathGuard = `case ":\${PATH:-}:" in *":${dir}:"*) ;; *) export PATH='${dir}':"\${PATH:-/usr/local/bin:/usr/bin:/bin}" ;; esac\n`
+  // Cover login shells (.profile), non-login bash -c via BASH_ENV (.profile),
+  // and socket/SSH-stdin non-login bash -c where Debian/Ubuntu bash sources ~/.bashrc instead of BASH_ENV (OCV5-974).
+  writePrivate(join(launchHome, '.profile'), pathGuard)
+  writePrivate(join(launchHome, '.bashrc'), pathGuard)
   return dir
 }
 
@@ -778,10 +784,11 @@ function projectDisabledAuxiliarySwarmSkills(configDir: string): void {
 
 function buildAntigravityMcpServerEntry(params: {
   readonly input: AntigravityPlatformInput; readonly mcpLaunch: { readonly command: string; readonly args: readonly string[] }
-  readonly openClaudeHome: string; readonly tokenFile: string; readonly delegateContextFile: string
+  readonly openClaudeHome: string; readonly launchHome: string; readonly hostPathDir: string | null
+  readonly tokenFile: string; readonly delegateContextFile: string
   readonly readOnly: boolean; readonly mcpBrokerEnv: Readonly<Record<string, string>>; readonly baselineSkillsDir?: string
 }): Record<string, unknown> {
-  const { input, mcpLaunch, openClaudeHome, tokenFile, delegateContextFile, readOnly, mcpBrokerEnv, baselineSkillsDir } = params
+  const { input, mcpLaunch, openClaudeHome, launchHome, hostPathDir, tokenFile, delegateContextFile, readOnly, mcpBrokerEnv, baselineSkillsDir } = params
   const eagerTools: Record<string, { eager: true }> = {}
   for (const toolName of readOnly ? ANTIGRAVITY_READ_ONLY_EAGER_MCP_TOOLS : ANTIGRAVITY_EAGER_MCP_TOOLS) eagerTools[toolName] = { eager: true }
   return {
@@ -793,6 +800,7 @@ function buildAntigravityMcpServerEntry(params: {
       OPENCLAUDE_HOME: openClaudeHome, OPENCLAUDE_SESSION_KEY: input.sessionKey, ...systemHelpEnvironment(input.systemHelpContextFile, input.gatewayPort),
       OPENCLAUDE_GATEWAY_PORT: String(input.gatewayPort), OPENCLAUDE_GATEWAY_TOKEN_FILE: tokenFile, OPENCLAUDE_DELEGATE_CONTEXT_FILE: delegateContextFile,
       OPENCLAUDE_DELEGATION_DEPTH: String(input.delegationDepth), OPENCLAUDE_ENGINE: 'antigravity', ...mcpBrokerEnv,
+      ...(!readOnly && hostPathDir ? { BASH_ENV: join(launchHome, '.profile') } : {}),
       ...(readOnly ? { OC_READ_ONLY_TURN: '1', OPENCLAUDE_ADVISOR_READ_ONLY: '1' } : {}),
       ...(baselineSkillsDir ? { OPENCLAUDE_BASELINE_SKILLS_DIR: baselineSkillsDir } : {}),
       ...(input.skillEvalMode ? { OPENCLAUDE_SKILL_EVAL_MODE: '1' } : {}),
@@ -890,7 +898,7 @@ export function projectAntigravityPlatform(input: AntigravityPlatformInput): Ant
       writePrivate(tokenFile, input.gatewayToken)
       writePrivate(delegateContextFile, `${initialDelegateToken}\n`)
       servers[ANTIGRAVITY_MCP_SERVER] = buildAntigravityMcpServerEntry({
-        input, mcpLaunch, openClaudeHome, tokenFile, delegateContextFile,
+        input, mcpLaunch, openClaudeHome, launchHome, hostPathDir, tokenFile, delegateContextFile,
         readOnly, mcpBrokerEnv: turnHooks.mcpBrokerEnv, baselineSkillsDir,
       })
       advertisedMcpTools.push(...(readOnly ? ANTIGRAVITY_READ_ONLY_MCP_TOOLS : ANTIGRAVITY_MEMORY_MCP_TOOLS))

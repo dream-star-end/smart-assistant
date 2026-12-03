@@ -560,6 +560,19 @@ export class OcBashJobManager {
     }
     this.jobs.set(jobId, meta)
 
+    const baseEnv: Record<string, string> = { ...sanitizeEnvRecord(this.env), OC_BASH_TIMEOUT_MS: String(spec.timeoutMs) }
+    const initPath = baseEnv.PATH?.trim()
+    const command = initPath
+      ? [
+          '/bin/bash',
+          '-lc',
+          '__oc_p="${__OC_BASH_INIT_PATH:-}"; unset __OC_BASH_INIT_PATH; if [ -n "$__oc_p" ]; then set -f; __oc_merged=""; __oc_ifs="$IFS"; IFS=":"; __oc_all="${__oc_p}:${PATH:-}"; for __oc_d in $__oc_all; do [ -n "$__oc_d" ] || continue; case ":${__oc_merged}:" in *":${__oc_d}:"*) ;; *) __oc_merged="${__oc_merged:+${__oc_merged}:}${__oc_d}" ;; esac; done; IFS="$__oc_ifs"; unset __oc_ifs __oc_d __oc_all; [ -n "$__oc_merged" ] && export PATH="$__oc_merged"; unset __oc_merged; fi; unset __oc_p; exec /bin/bash -c "$1" /bin/bash',
+          '/bin/bash',
+          spec.command,
+        ]
+      : ['/bin/bash', '-lc', spec.command]
+    const spawnEnv = initPath ? { ...baseEnv, __OC_BASH_INIT_PATH: initPath } : baseEnv
+
     let res: ExecEnvJobStartResult
     try {
       res = await this.registry.startJob({
@@ -568,9 +581,9 @@ export class OcBashJobManager {
         sessionKey: sessionKey || undefined,
         lifecycleClass,
         label: meta.commandPreview,
-        command: ['/bin/bash', '-lc', spec.command],
+        command,
         cwd: spec.cwd,
-        env: { ...sanitizeEnvRecord(this.env), OC_BASH_TIMEOUT_MS: String(spec.timeoutMs) },
+        env: spawnEnv,
         yieldAfterMs: spec.timeoutMs,
         killOnTimeout: spec.killOnTimeout,
         maxLifetimeMs: lifecycleClass === 'daemon_service' ? undefined : this.maxJobLifetimeMs,

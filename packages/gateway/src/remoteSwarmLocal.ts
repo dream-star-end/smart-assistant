@@ -81,8 +81,10 @@ export function isGatewayToolBrokerSelfhostEnabled(explicit?: boolean): boolean 
 export function createGatewayToolBrokerRuntime(
   opts: GatewayToolBrokerRuntimeOptions = {},
 ): GatewayToolBrokerRuntime {
+  const hostBin = opts.hostBin !== undefined ? opts.hostBin : probeEnvFacts().hostBin
   return new GatewayToolBrokerRuntime({
     shellHookGuardMode: resolveGuardMode(),
+    hostBin,
     ...opts,
   })
 }
