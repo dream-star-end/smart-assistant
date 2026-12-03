@@ -9,6 +9,7 @@ import {
   cursorModelSupportsContextTier,
   codexServiceTierBillingMultiplier,
   resolveEffectiveTurnServiceTier,
+  resolveLogicalModelId,
   type ModelSwitchCostRequest,
   type ModelSwitchCostQuote,
   type ModelSwitchUnitPrice,
@@ -70,6 +71,30 @@ interface Grant {
   expiresAt: number
 }
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+function isSameLogicalModel(a: string, b: string): boolean {
+  try {
+    return resolveLogicalModelId(a).logicalModel === resolveLogicalModelId(b).logicalModel
+  } catch {
+    return false
+  }
+}
+function isSameModelRoute(
+  sourceModel: string | null,
+  sourceRequestedModel: string | null | undefined,
+  sourceAgent: string,
+  targetAgent: string,
+  canonicalTarget: string,
+  canonicalize: (model: string) => string,
+): boolean {
+  if (sourceModel === null || sourceAgent !== targetAgent) return false
+  const canonicalSource = canonicalize(sourceModel)
+  if (canonicalSource === canonicalTarget) return true
+  if (!sourceRequestedModel) return false
+  return (
+    canonicalize(sourceRequestedModel) === canonicalTarget &&
+    isSameLogicalModel(canonicalSource, canonicalTarget)
+  )
+}
 const priceBasis = (p: ModelPricing) => [
   p.model_id,
   p.input_per_mtok.toString(),
@@ -256,14 +281,19 @@ export class ModelSwitchCostService {
       canConfirm: true,
       expiresAt: this.now() + this.policy.ttlMs,
     }
+    const canonicalizeSource = (model: string) =>
+      target.canonicalize?.(model) ?? this.deps.pricing.get(model)?.model_id ?? model
     if (
       ctx.source === 'empty' ||
       (ctx.source === 'unchanged' && ctx.sourceAgent === input.agentId) ||
-      (ctx.sourceModel !== null &&
-        ctx.sourceAgent === input.agentId &&
-        (target.canonicalize?.(ctx.sourceModel) ??
-          this.deps.pricing.get(ctx.sourceModel)?.model_id ??
-          ctx.sourceModel) === canonical)
+      isSameModelRoute(
+        ctx.sourceModel,
+        ctx.sourceRequestedModel,
+        ctx.sourceAgent,
+        input.agentId,
+        canonical,
+        canonicalizeSource,
+      )
     )
       return { quote: base }
     const rawSource = ctx.sourceModel

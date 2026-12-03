@@ -2,10 +2,21 @@
  * Contracts, constants, and dependency-injection ports for the master `remote-driver-v4`
  * lane runtime. Pure types + constants: zero `syncIo`, zero `R3-*`, zero `rt-cc5` imports.
  */
-import type {
-  AuthorityKeyring,
-  RemoteExecutionBackend,
-  RequiredTurnCapabilities,
+import {
+  INFERENCE_SERVICE_TIERS,
+  PLATFORM_REASONING_EFFORTS,
+  authorityEngineToInferenceFamily,
+  checkCapabilitySuperset,
+  resolveLogicalModelId,
+  supportedServiceTiers as protocolSupportedServiceTiers,
+  validateDriverCapabilityManifest,
+  validateRemoteProbeSnapshot,
+  type AuthorityKeyring,
+  type InferenceServiceTier,
+  type PlatformReasoningEffort,
+  type RemoteExecutionBackend,
+  type RemoteProbeSnapshot,
+  type RequiredTurnCapabilities,
 } from '@openclaude/protocol'
 import type {
   LaneOwnerMetadata,
@@ -219,6 +230,7 @@ export interface ActiveLane {
   readonly generation: string
   readonly relay: RemotePoolRelay
   binding: Readonly<RemotePoolBinding>
+  readonly verifiedProbe?: RemoteProbeSnapshot
   readonly isV4: true
   unregisterDrain?: () => void
   stopping?: Promise<void>
@@ -226,7 +238,7 @@ export interface ActiveLane {
   admitReservationUntil: number
   activeControlRequests: number
   creationFailed?: boolean
-  verifiedCapabilityKeys?: ReadonlySet<string>
+  verifiedCapabilityKeys?: Set<string>
 }
 
 export interface ContainerState {
@@ -258,4 +270,113 @@ export function canonicalLaneCapabilityKey(
     .filter(([, v]) => v !== undefined && v !== false)
     .sort(([a], [b]) => a.localeCompare(b))
   return entries.length > 0 ? JSON.stringify(entries) : null
+}
+
+const LANE_EFFORT_SET: ReadonlySet<string> = new Set<string>(PLATFORM_REASONING_EFFORTS)
+const LANE_TIER_SET: ReadonlySet<string> = new Set<string>(INFERENCE_SERVICE_TIERS)
+
+function deriveSupportedTiersForLiveLane(
+  canonicalOrLogicalModel: string,
+  matchedModelRaw: unknown,
+): readonly InferenceServiceTier[] {
+  const probeTiers =
+    matchedModelRaw &&
+    typeof matchedModelRaw === 'object' &&
+    'supportedServiceTiers' in matchedModelRaw
+      ? (matchedModelRaw as { readonly supportedServiceTiers?: unknown }).supportedServiceTiers
+      : undefined
+  if (Array.isArray(probeTiers)) {
+    const valid = probeTiers.filter(
+      (t): t is InferenceServiceTier => typeof t === 'string' && LANE_TIER_SET.has(t),
+    )
+    return Object.freeze(['standard', ...valid.filter((t) => t !== 'standard')] as const)
+  }
+  const extra: InferenceServiceTier[] = []
+  for (const tier of protocolSupportedServiceTiers(canonicalOrLogicalModel)) {
+    const tierName: string = tier
+    if (LANE_TIER_SET.has(tierName) && tierName !== 'standard') {
+      extra.push(tier)
+    }
+  }
+  return Object.freeze(['standard', ...extra] as const)
+}
+
+/**
+ * Verifies whether a live v4 lane's `verifiedProbe` natively satisfies a turn's
+ * `requiredCapabilities` (e.g., changing `reasoningEffort` from `high` -> `xhigh`
+ * within the same model's probed `supportedEfforts`) without tearing down and
+ * cold-restarting the remote lane. Fails closed (`false`) if probe metadata is
+ * absent, malformed, or lacks any requested capability (such as `needsVision`).
+ */
+export function doesLiveLaneSatisfyCapabilities(
+  lane: ActiveLane,
+  requiredCapabilities: RequiredTurnCapabilities | undefined,
+): boolean {
+  if (!requiredCapabilities || Object.keys(requiredCapabilities).length === 0) {
+    return true
+  }
+  if (!lane.verifiedProbe) {
+    return false
+  }
+  try {
+    const snap = validateRemoteProbeSnapshot(lane.verifiedProbe)
+    const { logicalModel } = resolveLogicalModelId(lane.canonicalModel)
+    const normalizedUpstream =
+      lane.binding.upstreamModel.trim().length > 0
+        ? lane.binding.upstreamModel.trim().toLowerCase()
+        : logicalModel
+    const rawModels = Array.isArray((lane.verifiedProbe as { readonly models?: unknown }).models)
+      ? (lane.verifiedProbe as { readonly models: readonly unknown[] }).models
+      : []
+    const exactUpstreamIdx = snap.models.findIndex((m) => m.upstreamModelId === normalizedUpstream)
+    const logicalIdx =
+      exactUpstreamIdx >= 0
+        ? exactUpstreamIdx
+        : snap.models.findIndex((m) => m.upstreamModelId === logicalModel)
+    const matchedIdx = logicalIdx >= 0 ? logicalIdx : 0
+    const matched = snap.models[matchedIdx]
+    if (!matched) {
+      return false
+    }
+    const validEfforts = matched.supportedEfforts.filter((e): e is PlatformReasoningEffort =>
+      LANE_EFFORT_SET.has(e),
+    )
+    const defaultEffort: PlatformReasoningEffort | null =
+      matched.defaultEffort !== null &&
+      LANE_EFFORT_SET.has(matched.defaultEffort) &&
+      validEfforts.includes(matched.defaultEffort as PlatformReasoningEffort)
+        ? (matched.defaultEffort as PlatformReasoningEffort)
+        : (validEfforts[0] ?? null)
+    const manifest = validateDriverCapabilityManifest({
+      schemaVersion: 5,
+      poolKind: 'remote_pool',
+      engineFamily: authorityEngineToInferenceFamily(lane.binding.authorityEngine),
+      authorityEngine: lane.binding.authorityEngine,
+      driverId: lane.binding.driverId,
+      driverVersion: lane.binding.driverVersion,
+      observedAt: snap.observedAt || '2026-01-01T00:00:00.000Z',
+      models: [
+        Object.freeze({
+          logicalModel,
+          upstreamModelId: normalizedUpstream,
+          supportsVision: matched.supportsVision,
+          supportedEfforts: Object.freeze(validEfforts),
+          defaultEffort,
+          supportedServiceTiers: deriveSupportedTiersForLiveLane(
+            lane.canonicalModel,
+            rawModels[matchedIdx],
+          ),
+          supportsReadOnly: true,
+          supportsConsultTurn: true,
+          supportsHermeticNoTools: true,
+          supportsSwarm: true,
+          supportsAdaptiveThinking: matched.supportsAdaptiveThinking,
+        }),
+      ],
+    })
+    return checkCapabilitySuperset(manifest, logicalModel, requiredCapabilities).satisfied
+  } catch (err) {
+    void err
+    return false
+  }
 }

@@ -385,3 +385,69 @@ test('unknown hot user row not backed by a same-model failed dispatch still fail
   assert.equal(ctx.source, 'unknown')
   assert.equal(ctx.sourceModel, null)
 })
+
+test('cross-pool automatic fallback to local same-logical model stays unchanged on next turn (OCV5-1010)', async () => {
+  const localTape = {
+    ...tape('2', 'antigravity-gemini-4-neon'),
+    dispatch_id: '73d43d47-52e8-4564-b08b-73a2c5eb4f2a',
+    client_message_id: 'm-1',
+  }
+  const makePool = (dispatchModel: string, dispatchAgent = 'main') => {
+    let fallbackQueries = 0
+    const base = db([localTape])
+    const pool = {
+      query: async (sql: string, params: unknown[]) => {
+        if (sql.includes('model-switch-fallback-dispatch')) {
+          fallbackQueries++
+          return {
+            rows: [
+              {
+                model: dispatchModel,
+                agent_id: dispatchAgent,
+                dispatch_id: localTape.dispatch_id,
+              },
+            ],
+          }
+        }
+        return base.query(sql, params)
+      },
+    } as unknown as Pool
+    return { pool, getFallbackQueries: () => fallbackQueries }
+  }
+
+  // Turn 1 requested -remote, automatically fell back to local; Turn 2 still sends -remote -> unchanged.
+  const autoFallback = makePool('antigravity-gemini-4-neon-remote')
+  const unchanged = await readSwitchContext(autoFallback.pool, '3', 'own', 'm-2', {
+    targetModel: 'antigravity-gemini-4-neon-remote',
+    targetAgent: 'main',
+  })
+  assert.equal(unchanged.source, 'unchanged')
+  assert.equal(unchanged.sourceModel, 'antigravity-gemini-4-neon')
+  assert.equal(unchanged.sourceRequestedModel, 'antigravity-gemini-4-neon-remote')
+  assert.equal(autoFallback.getFallbackQueries(), 1)
+
+  // Manual switch from local -> remote (Turn 1 dispatch was actually local) MUST NOT be exempt.
+  const manualSwitch = makePool('antigravity-gemini-4-neon')
+  const manual = await readSwitchContext(manualSwitch.pool, '3', 'own', 'm-2', {
+    targetModel: 'antigravity-gemini-4-neon-remote',
+    targetAgent: 'main',
+  })
+  assert.equal(manual.source, 'last-call')
+  assert.equal(manual.sourceRequestedModel, 'antigravity-gemini-4-neon')
+
+  // Agent change after cross-pool fallback MUST NOT be exempt.
+  const agentChange = await readSwitchContext(autoFallback.pool, '3', 'own', 'm-2', {
+    targetModel: 'antigravity-gemini-4-neon-remote',
+    targetAgent: 'research-assistant',
+  })
+  assert.equal(agentChange.source, 'last-call')
+
+  // Switching to a different logical model skips fallback lookup and stays chargeable.
+  const otherModel = makePool('antigravity-gemini-4-neon-remote')
+  const switched = await readSwitchContext(otherModel.pool, '3', 'own', 'm-2', {
+    targetModel: 'antigravity-gemini-4-carbon-remote',
+    targetAgent: 'main',
+  })
+  assert.equal(switched.source, 'last-call')
+  assert.equal(otherModel.getFallbackQueries(), 0)
+})

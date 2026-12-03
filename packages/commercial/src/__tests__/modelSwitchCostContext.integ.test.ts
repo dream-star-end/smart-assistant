@@ -524,3 +524,109 @@ test('the real batched tape writer produces an eligible failed-start anchor', as
     } else process.env.LOSSLESS_TURN_TAPE_RUNTIME_BATCHING = old
   }
 })
+
+test('cross-pool fallback executed turn and 0-token crash stay unchanged without waiving manual switch (OCV5-1010)', async (t) => {
+  if (!ready) return t.skip('Postgres test fixture unavailable')
+
+  // 1) Executed turn: Turn 1 requested -remote, fell back to local.
+  await makeSession('915', 's-crosspool-exec', [{ role: 'user', id: 'm-1' }])
+  await addTape({
+    uid: '915',
+    sid: 's-crosspool-exec',
+    tapeId: 'tape-cp-1',
+    status: 'completed',
+    usage: JSON.stringify({
+      model: 'antigravity-gemini-4-neon',
+      inputTokens: 135666,
+      outputTokens: 19442,
+      cacheReadTokens: 1972843,
+      cacheCreationTokens: 0,
+      totalTokens: 2127951,
+    }),
+    createdAt: 1,
+    finalizedAt: 2,
+    clientMessageId: 'm-1',
+  })
+  const d1 = await addDispatch({
+    uid: '915',
+    sid: 's-crosspool-exec',
+    clientMessageId: 'm-1',
+    model: 'antigravity-gemini-4-neon-remote',
+    outcome: 'completed',
+  })
+  await query(
+    'UPDATE client_session_turn_tapes SET dispatch_id=$2::uuid,attempt_no=1 WHERE session_id=$1 AND tape_id=$3',
+    ['s-crosspool-exec', d1, 'tape-cp-1'],
+  )
+  const unchanged = await context('915', 's-crosspool-exec', 'antigravity-gemini-4-neon-remote', 'm-2')
+  assert.equal(unchanged.source, 'unchanged')
+  assert.equal(unchanged.sourceRequestedModel, 'antigravity-gemini-4-neon-remote')
+
+  // Switching to a different logical model is NOT unchanged.
+  const otherLogical = await context('915', 's-crosspool-exec', 'antigravity-gemini-4-carbon-remote', 'm-2')
+  assert.notEqual(otherLogical.source, 'unchanged')
+
+  // 2) Manual local->remote switch: Turn 1 dispatch was local -> NOT unchanged.
+  await makeSession('915', 's-crosspool-manual', [{ role: 'user', id: 'm-1' }])
+  await addTape({
+    uid: '915',
+    sid: 's-crosspool-manual',
+    tapeId: 'tape-cp-2',
+    status: 'completed',
+    usage: JSON.stringify({
+      model: 'antigravity-gemini-4-neon',
+      inputTokens: 135666,
+      outputTokens: 19442,
+      cacheReadTokens: 1972843,
+      cacheCreationTokens: 0,
+      totalTokens: 2127951,
+    }),
+    createdAt: 1,
+    finalizedAt: 2,
+    clientMessageId: 'm-1',
+  })
+  const d2 = await addDispatch({
+    uid: '915',
+    sid: 's-crosspool-manual',
+    clientMessageId: 'm-1',
+    model: 'antigravity-gemini-4-neon',
+    outcome: 'completed',
+  })
+  await query(
+    'UPDATE client_session_turn_tapes SET dispatch_id=$2::uuid,attempt_no=1 WHERE session_id=$1 AND tape_id=$3',
+    ['s-crosspool-manual', d2, 'tape-cp-2'],
+  )
+  const manual = await context('915', 's-crosspool-manual', 'antigravity-gemini-4-neon-remote', 'm-2')
+  assert.notEqual(manual.source, 'unchanged')
+
+  // 3) 0-token crashed first turn after cross-pool fallback -> still unchanged on retry.
+  await makeSession('915', 's-crosspool-fail', [
+    { role: 'user', id: 'msg-1' },
+    ANCHOR,
+    { role: 'user', id: 'req-next' },
+  ])
+  await addTape({
+    uid: '915',
+    sid: 's-crosspool-fail',
+    tapeId: 'tape-1',
+    status: 'crashed',
+    usage: ZERO_USAGE('antigravity-gemini-4-neon'),
+    createdAt: 1,
+    finalizedAt: 2,
+    clientMessageId: 'msg-1',
+  })
+  const d3 = await addDispatch({
+    uid: '915',
+    sid: 's-crosspool-fail',
+    clientMessageId: 'msg-1',
+    model: 'antigravity-gemini-4-neon-remote',
+    outcome: 'crashed',
+  })
+  await query(
+    'UPDATE client_session_turn_tapes SET dispatch_id=$2::uuid,attempt_no=1 WHERE session_id=$1 AND tape_id=$3',
+    ['s-crosspool-fail', d3, 'tape-1'],
+  )
+  const failedRetry = await context('915', 's-crosspool-fail', 'antigravity-gemini-4-neon-remote', 'req-next')
+  assert.equal(failedRetry.source, 'unchanged')
+  assert.equal(failedRetry.sourceModel, 'antigravity-gemini-4-neon-remote')
+})
