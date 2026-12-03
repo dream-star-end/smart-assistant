@@ -20,12 +20,14 @@ import {
   SITE_MAX_ENV_VALUE_BYTES, SITE_MAX_ENV_VARS, SITE_PREVIEW_BOOT_TTL_SEC, SITE_PREVIEW_TTL_SEC,
   type SiteAccessRole, type SiteAnalyticsResponse, type SiteCollaboratorDto, type SiteCollaboratorRole,
   type SiteDbInspectResponse, type SiteDbQueryResponse, type SiteEnvVarDto, type SiteInviteDto,
-  type SiteInvitePreviewDto, type SitePreviewSessionDto, type SiteVisibility, SitesError,
+  type SiteInvitePreviewDto, type SitePreviewSessionDto, type SiteThumbnailLookupResult,
+  type SiteThumbnailRefreshDto, type SiteVisibility, SitesError,
   type UserSiteDto, type UserSiteRow, customDomainTxtValueFor, decodeSiteBundle,
   generateRandomSiteSlug, hashSiteInviteToken, hashSitePassword, normalizePreviewParentOrigin,
   normalizeSiteTitle, parseSiteCollaboratorRole, parseSiteVisibility, signSitePreviewToken,
   toUserSiteDto, validateCustomDomain, validateEnvVarKey, validateSitePasswordInput, validateSiteSlug,
 } from './types.js'
+import { type SiteThumbnailCaptureTarget, SiteThumbnailService } from './siteThumbnailService.js'
 
 export interface SitesServiceConfig {
   enabled: boolean
@@ -41,6 +43,7 @@ export interface SitesServiceConfig {
   visitorAiSitePerMin?: number
   allowLoopbackRedirect?: boolean
   resolveTxt?: (hostname: string) => Promise<string[][]>
+  thumbnailService?: SiteThumbnailService | null
 }
 
 export interface PublishSiteInput {
@@ -170,6 +173,7 @@ export class SitesService {
   private readonly resolveTxt: (hostname: string) => Promise<string[][]>
   private readonly slugLocks = new Map<string, Promise<void>>()
   private readonly overhaul: SitesOverhaulService
+  private readonly thumbnails?: SiteThumbnailService
 
   constructor(cfg: SitesServiceConfig) {
     this.enabled = cfg.enabled
@@ -181,6 +185,18 @@ export class SitesService {
     this.repo = cfg.repo
     this.edge = cfg.edge
     this.resolveTxt = cfg.resolveTxt ?? defaultResolveTxtWithTimeout
+    const isTestRunner = Boolean(
+      process.env.VITEST ||
+        process.env.NODE_ENV === 'test' ||
+        process.env.NODE_TEST_CONTEXT ||
+        process.execArgv.includes('--test'),
+    )
+    this.thumbnails =
+      cfg.thumbnailService !== undefined
+        ? (cfg.thumbnailService ?? undefined)
+        : !isTestRunner
+          ? new SiteThumbnailService({ baseDomain: this.baseDomain })
+          : undefined
     this.overhaul = new SitesOverhaulService({
       baseDomain: this.baseDomain,
       getSecret: () => this.edgeSecret,
@@ -603,12 +619,15 @@ export class SitesService {
     }
     await this.reconcilePendingByUser(userId)
     const rows = await this.repo.listByUser(userId)
+    const sites = await Promise.all(
+      rows.map((r) => this.attachThumbnailMeta(toUserSiteDto(r, this.baseDomain))),
+    )
     return {
       enabled: true,
       baseDomain: this.baseDomain,
       maxPerUser: this.maxPerUser,
       maxSiteBytes: this.maxSiteBytes,
-      sites: rows.map((r) => toUserSiteDto(r, this.baseDomain)),
+      sites,
     }
   }
 
@@ -620,7 +639,7 @@ export class SitesService {
     if (!row) {
       throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
     }
-    return toUserSiteDto(row, this.baseDomain)
+    return await this.attachThumbnailMeta(toUserSiteDto(row, this.baseDomain))
   }
 
   async publishSite(userId: number, input: PublishSiteInput): Promise<UserSiteDto> {
@@ -942,6 +961,7 @@ export class SitesService {
 
     if (explicitSlug) {
       const row = await attemptPublish(explicitSlug)
+      this.scheduleThumbnailCapture(row)
       return toUserSiteDto(row, this.baseDomain)
     }
 
@@ -949,6 +969,7 @@ export class SitesService {
       const candidate = generateRandomSiteSlug()
       try {
         const row = await attemptPublish(candidate)
+        this.scheduleThumbnailCapture(row)
         return toUserSiteDto(row, this.baseDomain)
       } catch (err) {
         if (err instanceof SitesError && err.code === 'SLUG_TAKEN' && i < 2) continue
@@ -1732,6 +1753,120 @@ export class SitesService {
     }
   }
 
+  private async attachThumbnailMeta(dto: UserSiteDto): Promise<UserSiteDto> {
+    if (!this.thumbnails) return dto
+    const meta = await this.thumbnails.readThumbnailMeta(dto.id)
+    return {
+      ...dto,
+      hasThumbnail: Boolean(meta),
+      thumbnailUpdatedAt: meta?.capturedAt ?? null,
+    }
+  }
+
+  private buildThumbnailCaptureTarget(row: UserSiteRow): SiteThumbnailCaptureTarget {
+    const siteOrigin = `https://${row.slug}.${this.baseDomain}`
+    let targetUrl = `${siteOrigin}/`
+    if (this.edgeSecret) {
+      const nowSec = Math.floor(Date.now() / 1000)
+      const bootCode = signSitePreviewToken({
+        secret: this.edgeSecret,
+        kind: 'boot',
+        siteId: row.id,
+        slug: row.slug,
+        parentOrigin: siteOrigin,
+        aclVersion: Math.max(1, row.previewAclVersion ?? 1, row.previewAclTargetVersion ?? 1),
+        nonce: randomBytes(16).toString('hex'),
+        expSec: nowSec + SITE_PREVIEW_BOOT_TTL_SEC,
+      })
+      targetUrl = `${siteOrigin}/__oc_site_preview_bootstrap?code=${encodeURIComponent(bootCode)}`
+    } else if (row.customDomain && row.customDomainVerified) {
+      targetUrl = `https://${row.customDomain}/`
+    }
+    return {
+      siteId: row.id,
+      slug: row.slug,
+      revision: row.edgeRevision,
+      targetUrl,
+      customDomain: row.customDomain,
+      customDomainVerified: row.customDomainVerified,
+    }
+  }
+
+  private scheduleThumbnailCapture(row: UserSiteRow, opts?: { force?: boolean }): void {
+    if (!this.thumbnails || row.visibility === 'disabled') return
+    try {
+      this.thumbnails.enqueueBackground(this.buildThumbnailCaptureTarget(row), opts)
+    } catch (err) {
+      sitesLog.warn('failed to enqueue site thumbnail capture', {
+        siteId: row.id,
+        slug: row.slug,
+        err: err instanceof Error ? err.message : String(err),
+      })
+    }
+  }
+
+  async getSiteThumbnail(userId: number, rawSlug: string): Promise<SiteThumbnailLookupResult> {
+    const { repo } = this.requireReady()
+    const slug = validateSiteSlug(rawSlug)
+    await this.reconcilePendingByUser(userId)
+    const row = await repo.getByUserAndSlug(userId, slug)
+    if (!row) {
+      throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
+    }
+    if (!this.thumbnails) {
+      return { status: 'unavailable' }
+    }
+    const cached = await this.thumbnails.readThumbnail(row.id)
+    if (cached) {
+      if (cached.meta.revision < row.edgeRevision && row.visibility !== 'disabled') {
+        this.scheduleThumbnailCapture(row)
+      }
+      return {
+        status: 'ready',
+        buffer: cached.buffer,
+        contentType: 'image/webp',
+        etag: `"${cached.meta.sha256}"`,
+        meta: cached.meta,
+      }
+    }
+    if (row.visibility === 'disabled') {
+      return { status: 'unavailable' }
+    }
+    this.scheduleThumbnailCapture(row)
+    return { status: 'pending', revision: row.edgeRevision }
+  }
+
+  async refreshSiteThumbnail(
+    userId: number,
+    rawSlug: string,
+    opts?: { timeoutMs?: number },
+  ): Promise<SiteThumbnailRefreshDto> {
+    const { repo } = this.requireReady()
+    const slug = validateSiteSlug(rawSlug)
+    await this.reconcilePendingByUser(userId)
+    const row = await repo.getByUserAndSlug(userId, slug)
+    if (!row) {
+      throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
+    }
+    this.assertCanEdit(row, '刷新站点封面')
+    if (row.visibility === 'disabled') {
+      throw new SitesError('SITE_DISABLED', '已下线站点无法刷新封面，请先恢复上线', 409)
+    }
+    if (!this.thumbnails) {
+      throw new SitesError('THUMBNAIL_BROWSER_UNAVAILABLE', '站点封面截图服务暂不可用', 503)
+    }
+    const meta = await this.thumbnails.capture(this.buildThumbnailCaptureTarget(row), {
+      force: true,
+      timeoutMs: opts?.timeoutMs ?? 15_000,
+    })
+    return {
+      ok: true,
+      capturedAt: meta.capturedAt,
+      revision: meta.revision,
+      sha256: meta.sha256,
+    }
+  }
+
   async getSharingState(
     userId: number,
     rawSlug: string,
@@ -2057,6 +2192,7 @@ export class SitesService {
         if (!deletedOnEdge) throw err
       }
       await repo.commitDelete(site.id, userId, leaseId, deleteRevision)
+      void this.thumbnails?.deleteThumbnail(site.id).catch(() => undefined)
     })
     return { ok: true, slug }
   }

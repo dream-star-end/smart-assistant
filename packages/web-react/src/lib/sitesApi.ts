@@ -202,6 +202,18 @@ export type SitePreviewSession = {
   expiresAt: string;
 };
 
+export type SiteThumbnailFetchResult =
+  | { status: "ready"; blob: Blob; etag: string | null }
+  | { status: "pending" }
+  | { status: "unavailable" };
+
+export type SiteThumbnailRefreshResult = {
+  ok: boolean;
+  capturedAt: string;
+  revision: number;
+  sha256?: string;
+};
+
 export const sitesApi = {
   listSites: (a: AuthSession): Promise<SitesSummaryResponse & { sites: SiteItem[] }> =>
     jsonOrThrow<SitesSummaryResponse & { sites: SiteItem[] }>(
@@ -632,6 +644,66 @@ export const sitesApi = {
     jsonOrThrow<{ preview: SitePreviewSession }>(
       callWithRefresh(a, (t) =>
         fetch(`/api/sites/${encodeURIComponent(slug)}/preview-session`, {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: "{}",
+        }),
+      ),
+    ),
+
+  fetchSiteThumbnail: async (
+    a: AuthSession,
+    slug: string,
+    rev?: number | string,
+    signal?: AbortSignal,
+  ): Promise<SiteThumbnailFetchResult> => {
+    const qs =
+      rev !== undefined && rev !== null && String(rev).length > 0
+        ? `?rev=${encodeURIComponent(String(rev))}`
+        : "";
+    const res = await callWithRefresh(a, (t) =>
+      fetch(`/api/sites/${encodeURIComponent(slug)}/thumbnail${qs}`, {
+        credentials: "include",
+        signal,
+        headers: {
+          Authorization: `Bearer ${t}`,
+          Accept: "image/webp, image/*, application/json",
+        },
+      }),
+    );
+    assertAuthResponseCurrent(res);
+    if (res.status === 202) {
+      return { status: "pending" };
+    }
+    if (res.status === 404) {
+      return { status: "unavailable" };
+    }
+    if (!res.ok) {
+      await throwApi(res);
+    }
+    const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
+    if (contentType && !contentType.startsWith("image/")) {
+      return { status: "unavailable" };
+    }
+    const blob =
+      typeof res.blob === "function"
+        ? await res.blob()
+        : new Blob([await res.arrayBuffer()], { type: "image/webp" });
+    assertAuthResponseCurrent(res);
+    if (blob.size === 0) {
+      return { status: "unavailable" };
+    }
+    return { status: "ready", blob, etag: res.headers.get("etag") };
+  },
+
+  refreshSiteThumbnail: (
+    a: AuthSession,
+    slug: string,
+  ): Promise<SiteThumbnailRefreshResult> =>
+    jsonOrThrow<SiteThumbnailRefreshResult>(
+      callWithRefresh(a, (t) =>
+        fetch(`/api/sites/${encodeURIComponent(slug)}/thumbnail/refresh`, {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(t, true),
