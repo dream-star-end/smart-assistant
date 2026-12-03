@@ -21,9 +21,9 @@ export type RemoteMcpTransport = 'streamable-http' | 'sse'
 export type RemoteMcpAuthType = 'none' | 'bearer' | 'headers'
 
 export type RemoteMcpCredentials =
-  | { authType: 'none' }
-  | { authType: 'bearer'; token: string }
-  | { authType: 'headers'; headers: Record<string, string> }
+  | { authType: 'none'; queryParams?: Record<string, string> }
+  | { authType: 'bearer'; token: string; queryParams?: Record<string, string> }
+  | { authType: 'headers'; headers: Record<string, string>; queryParams?: Record<string, string> }
 
 export interface RemoteMcpToolSummary {
   name: string
@@ -109,6 +109,8 @@ export const MAX_MCP_TOOLS = 200
 const MAX_TOOL_PAGES = 10
 const MAX_URL_LENGTH = 1024
 const MAX_CUSTOM_HEADERS = 20
+const MAX_CUSTOM_QUERY_PARAMS = 10
+const MAX_QUERY_PARAM_VALUE_LENGTH = 512
 
 const RESERVED_OUTBOUND_HEADERS = new Set([
   'host',
@@ -123,6 +125,7 @@ const RESERVED_OUTBOUND_HEADERS = new Set([
 ])
 
 const HEADER_NAME_RE = /^[A-Za-z0-9-]{1,64}$/
+const QUERY_PARAM_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/
 
 export interface RemoteMcpClientDeps {
   resolver?: DnsResolver
@@ -251,6 +254,109 @@ export function buildAuthHeaders(credentials?: RemoteMcpCredentials): Record<str
     out[key] = rawVal
   }
   return out
+}
+
+/** Sanitize and build auth query parameters from credentials without ever echoing values. */
+export function buildAuthQueryParams(credentials?: RemoteMcpCredentials): Record<string, string> {
+  if (!credentials || credentials.queryParams === undefined) return {}
+  if (
+    typeof credentials.queryParams !== 'object' ||
+    credentials.queryParams === null ||
+    Array.isArray(credentials.queryParams)
+  ) {
+    throw new RemoteMcpError('BAD_REQUEST', 'Query parameters must be a key-value object')
+  }
+  const entries = Object.entries(credentials.queryParams)
+  if (entries.length === 0) return {}
+  if (entries.length > MAX_CUSTOM_QUERY_PARAMS) {
+    throw new RemoteMcpError(
+      'BAD_REQUEST',
+      `Query parameters exceed maximum of ${MAX_CUSTOM_QUERY_PARAMS}`,
+    )
+  }
+  const out: Record<string, string> = {}
+  for (const [rawKey, rawVal] of entries) {
+    const key = rawKey.trim()
+    if (!QUERY_PARAM_NAME_RE.test(key)) {
+      throw new RemoteMcpError('BAD_REQUEST', `Invalid query parameter name: ${key.slice(0, 64)}`)
+    }
+    if (typeof rawVal !== 'string') {
+      throw new RemoteMcpError('BAD_REQUEST', `Query parameter '${key}' value must be a string`)
+    }
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: block control character injection
+    if (/[\x00-\x1f\x7f]/.test(rawVal)) {
+      throw new RemoteMcpError(
+        'BAD_REQUEST',
+        `Query parameter '${key}' contains invalid control characters`,
+      )
+    }
+    const val = rawVal.trim()
+    if (!val) {
+      throw new RemoteMcpError('BAD_REQUEST', `Query parameter '${key}' must not be empty`)
+    }
+    if (rawVal.length > MAX_QUERY_PARAM_VALUE_LENGTH) {
+      throw new RemoteMcpError(
+        'BAD_REQUEST',
+        `Query parameter '${key}' exceeds maximum length of ${MAX_QUERY_PARAM_VALUE_LENGTH}`,
+      )
+    }
+    out[key] = val
+  }
+  return out
+}
+
+/**
+ * Clone `baseUrl` and attach validated auth query parameters via `searchParams.set`,
+ * preserving any existing non-secret query parameters (e.g. `format=0`).
+ */
+export function applyAuthQueryParams(baseUrl: URL, queryParams: Record<string, string>): URL {
+  const next = new URL(baseUrl.toString())
+  for (const [k, v] of Object.entries(queryParams)) {
+    next.searchParams.set(k, v)
+  }
+  return next
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function redactQueryParamValues(message: string, queryParams: Record<string, string>): string {
+  const entries = Object.entries(queryParams)
+  if (entries.length === 0 || !message) return message
+  let out = message
+  for (const [k, v] of entries) {
+    if (!v) continue
+    const encodedKey = encodeURIComponent(k)
+    const encodedVal = encodeURIComponent(v)
+    for (const keyVariant of k === encodedKey ? [k] : [k, encodedKey]) {
+      for (const valVariant of v === encodedVal ? [v] : [v, encodedVal]) {
+        const pairRe = new RegExp(
+          `([?&]${escapeRegExp(keyVariant)}=)${escapeRegExp(valVariant)}(?=[&#\\s"')\\]]|$)`,
+          'g',
+        )
+        out = out.replace(pairRe, '$1[REDACTED]')
+      }
+    }
+    if (v.length >= 4) {
+      out = out.split(v).join('[REDACTED]')
+      if (encodedVal !== v && encodedVal.length >= 4) {
+        out = out.split(encodedVal).join('[REDACTED]')
+      }
+    }
+  }
+  return out
+}
+
+function redactError(err: unknown, authQueryParams: Record<string, string>): unknown {
+  if (Object.keys(authQueryParams).length === 0) return err
+  if (err instanceof RemoteMcpError) {
+    const cleanMsg = redactQueryParamValues(err.message, authQueryParams)
+    if (cleanMsg !== err.message) {
+      return new RemoteMcpError(err.code, cleanMsg, err.httpStatus)
+    }
+  }
+  return err
 }
 
 async function performGuardedFetch(
@@ -856,13 +962,21 @@ async function openInitializedSession(
   transport: McpSessionTransport
   protocolVersion: string
   serverInfo?: RemoteMcpServerInfo
+  authQueryParams: Record<string, string>
 }> {
   const { url, allowPlainHttp } = validateRemoteMcpUrl(target.url, deps)
   const authHeaders = buildAuthHeaders(target.credentials)
-  const transport =
-    target.transport === 'sse'
-      ? await createLegacySseTransport(url, allowPlainHttp, authHeaders, deps, signal)
-      : createStreamableHttpTransport(url, allowPlainHttp, authHeaders, deps, signal)
+  const authQueryParams = buildAuthQueryParams(target.credentials)
+  const requestUrl = applyAuthQueryParams(url, authQueryParams)
+  let transport: McpSessionTransport
+  try {
+    transport =
+      target.transport === 'sse'
+        ? await createLegacySseTransport(requestUrl, allowPlainHttp, authHeaders, deps, signal)
+        : createStreamableHttpTransport(requestUrl, allowPlainHttp, authHeaders, deps, signal)
+  } catch (err) {
+    throw redactError(err, authQueryParams)
+  }
 
   try {
     const initResult = (await transport.request(
@@ -895,10 +1009,10 @@ async function openInitializedSession(
                 : undefined,
           }
         : undefined
-    return { transport, protocolVersion, serverInfo }
+    return { transport, protocolVersion, serverInfo, authQueryParams }
   } catch (err) {
     await transport.close().catch(() => {})
-    throw err
+    throw redactError(err, authQueryParams)
   }
 }
 
@@ -947,6 +1061,8 @@ export async function probeRemoteMcpServer(
       tools,
       latencyMs: Math.max(0, Date.now() - startedAt),
     }
+  } catch (err) {
+    throw redactError(err, session.authQueryParams)
   } finally {
     await session.transport.close().catch(() => {})
   }
@@ -987,6 +1103,8 @@ export async function callRemoteMcpTool(
       ...(raw.structuredContent !== undefined ? { structuredContent: raw.structuredContent } : {}),
       ...(typeof raw.isError === 'boolean' ? { isError: raw.isError } : {}),
     }
+  } catch (err) {
+    throw redactError(err, session.authQueryParams)
   } finally {
     await session.transport.close().catch(() => {})
   }

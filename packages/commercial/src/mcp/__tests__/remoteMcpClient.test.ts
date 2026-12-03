@@ -3,7 +3,9 @@ import { describe, test } from 'node:test'
 import type { DnsResolver } from '../../connectors/outboundPolicy.js'
 import {
   RemoteMcpError,
+  applyAuthQueryParams,
   buildAuthHeaders,
+  buildAuthQueryParams,
   callRemoteMcpTool,
   parseSseEvents,
   probeRemoteMcpServer,
@@ -289,5 +291,215 @@ describe('remoteMcpClient', () => {
     assert.equal(events.length, 2)
     assert.equal(events[1]!.event, 'endpoint')
     assert.equal(events[1]!.data, '/msg')
+  })
+
+  test('buildAuthQueryParams validates names, limits, control chars and never echoes secret values', () => {
+    assert.deepEqual(buildAuthQueryParams(undefined), {})
+    assert.deepEqual(buildAuthQueryParams({ authType: 'none' }), {})
+    assert.deepEqual(buildAuthQueryParams({ authType: 'none', queryParams: {} }), {})
+
+    // Valid on all credential variants
+    assert.deepEqual(
+      buildAuthQueryParams({ authType: 'none', queryParams: { ' key ': ' amap-val-123 ', 'ak.v1_a-b': 'ok' } }),
+      { key: 'amap-val-123', 'ak.v1_a-b': 'ok' },
+    )
+    assert.deepEqual(
+      buildAuthQueryParams({ authType: 'bearer', token: 'tok', queryParams: { key: 'k1' } }),
+      { key: 'k1' },
+    )
+    assert.deepEqual(
+      buildAuthQueryParams({
+        authType: 'headers',
+        headers: { 'X-Api': 'v' },
+        queryParams: { ak: 'v2' },
+      }),
+      { ak: 'v2' },
+    )
+
+    // Invalid parameter name
+    assert.throws(
+      () => buildAuthQueryParams({ authType: 'none', queryParams: { 'bad=name': 'secret-val-abc' } }),
+      (e: unknown) =>
+        e instanceof RemoteMcpError &&
+        e.code === 'BAD_REQUEST' &&
+        !e.message.includes('secret-val-abc'),
+    )
+    assert.throws(
+      () => buildAuthQueryParams({ authType: 'none', queryParams: { ['a'.repeat(65)]: 'secret-val-abc' } }),
+      (e: unknown) =>
+        e instanceof RemoteMcpError &&
+        e.code === 'BAD_REQUEST' &&
+        !e.message.includes('secret-val-abc'),
+    )
+
+    // Exceeds max 10 params
+    const elevenParams: Record<string, string> = {}
+    for (let i = 0; i < 11; i++) elevenParams[`k${i}`] = `secret-${i}`
+    assert.throws(
+      () => buildAuthQueryParams({ authType: 'none', queryParams: elevenParams }),
+      (e: unknown) =>
+        e instanceof RemoteMcpError &&
+        e.code === 'BAD_REQUEST' &&
+        !e.message.includes('secret-0'),
+    )
+
+    // Empty / whitespace value
+    assert.throws(
+      () => buildAuthQueryParams({ authType: 'none', queryParams: { key: '   ' } }),
+      (e: unknown) => e instanceof RemoteMcpError && e.code === 'BAD_REQUEST',
+    )
+
+    // Length > 512
+    const longSecret = `secret-${'x'.repeat(510)}`
+    assert.throws(
+      () => buildAuthQueryParams({ authType: 'none', queryParams: { key: longSecret } }),
+      (e: unknown) =>
+        e instanceof RemoteMcpError &&
+        e.code === 'BAD_REQUEST' &&
+        !e.message.includes(longSecret),
+    )
+
+    // Control characters (including trailing CRLF before trim)
+    assert.throws(
+      () => buildAuthQueryParams({ authType: 'none', queryParams: { key: 'secret-crlf\r\n' } }),
+      (e: unknown) =>
+        e instanceof RemoteMcpError &&
+        e.code === 'BAD_REQUEST' &&
+        !e.message.includes('secret-crlf'),
+    )
+    assert.throws(
+      () => buildAuthQueryParams({ authType: 'none', queryParams: { key: 'secret\x00null' } }),
+      (e: unknown) =>
+        e instanceof RemoteMcpError &&
+        e.code === 'BAD_REQUEST' &&
+        !e.message.includes('secret'),
+    )
+  })
+
+  test('applyAuthQueryParams clones URL, preserves existing params, and injects on Streamable HTTP & SSE without leaking on error', async () => {
+    const base = new URL('https://mcp.map.qq.com/mcp?format=0')
+    const applied = applyAuthQueryParams(base, { key: 'qq-secret-123' })
+    assert.equal(base.toString(), 'https://mcp.map.qq.com/mcp?format=0')
+    assert.equal(applied.toString(), 'https://mcp.map.qq.com/mcp?format=0&key=qq-secret-123')
+
+    // Streamable HTTP preserves format=0 and attaches encrypted queryParams
+    const seenUrls: string[] = []
+    const httpFetch = async (input: string, init: Record<string, unknown>): Promise<Response> => {
+      seenUrls.push(input)
+      const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>
+      if (body.method === 'initialize') {
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: { protocolVersion: '2025-03-26', serverInfo: { name: 'tencent-map' } },
+        })
+      }
+      if (body.method === 'notifications/initialized') {
+        return new Response('', { status: 202 })
+      }
+      if (body.method === 'tools/list') {
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: { tools: [{ name: 'geocoder', description: 'Geocode address' }] },
+        })
+      }
+      throw new Error(`unexpected ${String(body.method)}`)
+    }
+
+    const httpRes = await probeRemoteMcpServer(
+      {
+        url: 'https://mcp.map.qq.com/mcp?format=0',
+        transport: 'streamable-http',
+        credentials: { authType: 'none', queryParams: { key: 'qq-secret-123' } },
+      },
+      { resolver: PUBLIC_DNS, fetchImpl: httpFetch },
+    )
+    assert.equal(httpRes.tools[0]?.name, 'geocoder')
+    assert.ok(seenUrls.length >= 3)
+    for (const u of seenUrls) {
+      assert.equal(u, 'https://mcp.map.qq.com/mcp?format=0&key=qq-secret-123')
+    }
+
+    // Legacy SSE attaches queryParams on initial GET
+    const encoder = new TextEncoder()
+    let sseController!: ReadableStreamDefaultController<Uint8Array>
+    const sseStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        sseController = controller
+        controller.enqueue(encoder.encode('event: endpoint\ndata: /messages?session=99\n\n'))
+      },
+    })
+    const sseGetUrls: string[] = []
+    const sseFetch = async (input: string, init: Record<string, unknown>): Promise<Response> => {
+      if (init.method === 'GET') {
+        sseGetUrls.push(input)
+        return new Response(sseStream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      }
+      const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>
+      if (body.method === 'initialize') {
+        sseController.enqueue(
+          encoder.encode(
+            `event: message\ndata: ${JSON.stringify({
+              jsonrpc: '2.0',
+              id: body.id,
+              result: { protocolVersion: '2024-11-05', serverInfo: { name: 'amap-sse' } },
+            })}\n\n`,
+          ),
+        )
+        return new Response('', { status: 202 })
+      }
+      if (body.method === 'notifications/initialized') {
+        return new Response('', { status: 202 })
+      }
+      if (body.method === 'tools/list') {
+        sseController.enqueue(
+          encoder.encode(
+            `event: message\ndata: ${JSON.stringify({
+              jsonrpc: '2.0',
+              id: body.id,
+              result: { tools: [{ name: 'maps_weather', description: 'Weather' }] },
+            })}\n\n`,
+          ),
+        )
+        return new Response('', { status: 202 })
+      }
+      throw new Error(`unexpected ${String(body.method)}`)
+    }
+
+    const sseRes = await probeRemoteMcpServer(
+      {
+        url: 'https://mcp.amap.com/sse',
+        transport: 'sse',
+        credentials: { authType: 'none', queryParams: { key: 'amap-secret-456' } },
+      },
+      { resolver: PUBLIC_DNS, fetchImpl: sseFetch },
+    )
+    assert.equal(sseRes.tools[0]?.name, 'maps_weather')
+    assert.equal(sseGetUrls[0], 'https://mcp.amap.com/sse?key=amap-secret-456')
+
+    // Upstream error message echoing query secret MUST be redacted
+    const secretVal = 'super-secret-amap-key-999'
+    const leakyFetch = async (input: string): Promise<Response> =>
+      new Response(`Upstream error for ${input}`, { status: 500 })
+    await assert.rejects(
+      () =>
+        probeRemoteMcpServer(
+          {
+            url: 'https://mcp.amap.com/mcp',
+            transport: 'streamable-http',
+            credentials: { authType: 'none', queryParams: { key: secretVal } },
+          },
+          { resolver: PUBLIC_DNS, fetchImpl: leakyFetch },
+        ),
+      (e: unknown) =>
+        e instanceof RemoteMcpError &&
+        e.code === 'UPSTREAM_ERROR' &&
+        !e.message.includes(secretVal) &&
+        e.message.includes('[REDACTED]'),
+    )
   })
 })

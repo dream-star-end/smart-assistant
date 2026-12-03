@@ -94,6 +94,21 @@ function extractHeadersMap(raw: unknown): Record<string, string> | undefined {
   return out
 }
 
+function extractQueryParamsMap(raw: unknown): Record<string, string> | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new HttpError(400, 'BAD_REQUEST', 'queryParams must be a key-value object')
+  }
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v !== 'string') {
+      throw new HttpError(400, 'BAD_REQUEST', `query parameter '${k}' must be a string`)
+    }
+    out[k] = v
+  }
+  return out
+}
+
 function parseCreateBody(body: Record<string, unknown>) {
   return {
     name: typeof body.name === 'string' ? body.name : '',
@@ -103,6 +118,7 @@ function parseCreateBody(body: Record<string, unknown>) {
     authType: body.authType as RemoteMcpAuthType | undefined,
     bearerToken: typeof body.bearerToken === 'string' ? body.bearerToken : undefined,
     headers: extractHeadersMap(body.headers),
+    queryParams: extractQueryParamsMap(body.queryParams),
     enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
     autoProbe: typeof body.autoProbe === 'boolean' ? body.autoProbe : true,
   }
@@ -116,6 +132,9 @@ function parseUpdateBody(body: Record<string, unknown>) {
     ...(body.authType !== undefined ? { authType: body.authType as RemoteMcpAuthType } : {}),
     ...(body.bearerToken !== undefined ? { bearerToken: String(body.bearerToken) } : {}),
     ...(body.headers !== undefined ? { headers: extractHeadersMap(body.headers) } : {}),
+    ...(body.queryParams !== undefined
+      ? { queryParams: extractQueryParamsMap(body.queryParams) }
+      : {}),
     ...(typeof body.clearCredentials === 'boolean'
       ? { clearCredentials: body.clearCredentials }
       : {}),
@@ -174,6 +193,7 @@ export function createRemoteMcpRouteDispatcher(service: RemoteMcpService = defau
           authType: body.authType as RemoteMcpAuthType | undefined,
           bearerToken: typeof body.bearerToken === 'string' ? body.bearerToken : undefined,
           headers: extractHeadersMap(body.headers),
+          queryParams: extractQueryParamsMap(body.queryParams),
         })
         sendJson(res, 200, probe)
         return

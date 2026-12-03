@@ -2,12 +2,12 @@
  * Master-side Remote MCP server persistence, credential encryption, and tool execution service.
  *
  * Security invariants ("credentials never enter containers"):
- * - Credentials (Bearer token or custom headers) are encrypted with AES-256-GCM via
- *   `crypto/aead.ts` + `OPENCLAUDE_KMS_KEY`, bound with per-write AAD
+ * - Credentials (Bearer token, custom headers, or query parameters) are encrypted with
+ *   AES-256-GCM via `crypto/aead.ts` + `OPENCLAUDE_KMS_KEY`, bound with per-write AAD
  *   `remote-mcp:{aadSeed}:{userId}:{serverId}`.
  * - Plaintext credentials and KMS key buffers are zeroed in `finally` blocks after use.
  * - Public API projections NEVER return ciphertext or decrypted secrets; they expose only
- *   `hasCredentials: boolean` and non-secret `headerKeys: string[]`.
+ *   `hasCredentials: boolean`, non-secret `headerKeys: string[]`, and `queryParamKeys: string[]`.
  * - Container internal proxy (`listEnabledForContainer` / `callTool`) strictly checks
  *   ownership (`user_id = $userId`) and `enabled = TRUE`.
  */
@@ -27,6 +27,7 @@ import {
   type RemoteMcpToolSummary,
   type RemoteMcpTransport,
   buildAuthHeaders,
+  buildAuthQueryParams,
   callRemoteMcpTool,
   probeRemoteMcpServer,
   validateRemoteMcpUrl,
@@ -35,6 +36,7 @@ import {
 const MAX_SERVERS_PER_USER = 50
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const QUERY_PARAM_KEY_PREFIX = 'query:'
 
 export interface RemoteMcpQueryPool {
   query<T extends QueryResultRow = QueryResultRow>(
@@ -73,6 +75,7 @@ export interface RemoteMcpServerView {
   authType: RemoteMcpAuthType
   hasCredentials: boolean
   headerKeys: string[]
+  queryParamKeys: string[]
   enabled: boolean
   tools: RemoteMcpToolSummary[]
   toolCount: number
@@ -99,6 +102,7 @@ export interface CreateRemoteMcpServerInput {
   authType?: RemoteMcpAuthType
   bearerToken?: string
   headers?: Record<string, string>
+  queryParams?: Record<string, string>
   enabled?: boolean
   autoProbe?: boolean
 }
@@ -110,6 +114,7 @@ export interface UpdateRemoteMcpServerInput {
   authType?: RemoteMcpAuthType
   bearerToken?: string
   headers?: Record<string, string>
+  queryParams?: Record<string, string>
   clearCredentials?: boolean
   enabled?: boolean
 }
@@ -120,6 +125,7 @@ export interface ProbePreviewInput {
   authType?: RemoteMcpAuthType
   bearerToken?: string
   headers?: Record<string, string>
+  queryParams?: Record<string, string>
 }
 
 export interface RemoteMcpServiceDeps {
@@ -156,18 +162,36 @@ function validateAuthType(raw: unknown): RemoteMcpAuthType {
   throw new RemoteMcpError('BAD_REQUEST', "authType must be 'none', 'bearer', or 'headers'")
 }
 
+function normalizeQueryParamsInput(
+  queryParams: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  if (queryParams === undefined) return undefined
+  if (typeof queryParams !== 'object' || queryParams === null || Array.isArray(queryParams)) {
+    throw new RemoteMcpError('BAD_REQUEST', 'queryParams must be a key-value object')
+  }
+  const clean = buildAuthQueryParams({ authType: 'none', queryParams })
+  return Object.keys(clean).length > 0 ? clean : undefined
+}
+
+function hasNonEmptyQueryParams(creds: RemoteMcpCredentials): boolean {
+  return Boolean(creds.queryParams && Object.keys(creds.queryParams).length > 0)
+}
+
 function buildCredentialsFromInput(
   authType: RemoteMcpAuthType,
   bearerToken: string | undefined,
   headers: Record<string, string> | undefined,
+  queryParams?: Record<string, string>,
 ): RemoteMcpCredentials {
-  if (authType === 'none') return { authType: 'none' }
+  const cleanQueryParams = normalizeQueryParamsInput(queryParams)
+  const queryPart = cleanQueryParams ? { queryParams: cleanQueryParams } : {}
+  if (authType === 'none') return { authType: 'none', ...queryPart }
   if (authType === 'bearer') {
     const token = typeof bearerToken === 'string' ? bearerToken.trim() : ''
     if (!token) {
       throw new RemoteMcpError('BAD_REQUEST', 'bearerToken is required when authType is bearer')
     }
-    const creds: RemoteMcpCredentials = { authType: 'bearer', token }
+    const creds: RemoteMcpCredentials = { authType: 'bearer', token, ...queryPart }
     buildAuthHeaders(creds) // validate no CRLF / control chars
     return creds
   }
@@ -181,15 +205,24 @@ function buildCredentialsFromInput(
     }
     clean[k.trim()] = v
   }
-  const creds: RemoteMcpCredentials = { authType: 'headers', headers: clean }
+  const creds: RemoteMcpCredentials = { authType: 'headers', headers: clean, ...queryPart }
   buildAuthHeaders(creds)
   return creds
 }
 
 function headerKeysOf(creds: RemoteMcpCredentials): string[] {
-  if (creds.authType === 'none') return []
-  if (creds.authType === 'bearer') return ['Authorization']
-  return Object.keys(creds.headers).sort()
+  const headerKeys =
+    creds.authType === 'none'
+      ? []
+      : creds.authType === 'bearer'
+        ? ['Authorization']
+        : Object.keys(creds.headers).sort()
+  const queryKeys = creds.queryParams
+    ? Object.keys(creds.queryParams)
+        .sort()
+        .map((k) => `${QUERY_PARAM_KEY_PREFIX}${k}`)
+    : []
+  return [...headerKeys, ...queryKeys]
 }
 
 function encryptCredentialsForRow(
@@ -203,7 +236,7 @@ function encryptCredentialsForRow(
   aadSeed: string | null
   headerKeys: string[]
 } {
-  if (creds.authType === 'none') {
+  if (creds.authType === 'none' && !hasNonEmptyQueryParams(creds)) {
     return { encrypted: null, nonce: null, aadSeed: null, headerKeys: [] }
   }
   const aadSeed = randomBytes(16).toString('hex')
@@ -227,7 +260,7 @@ function decryptCredentialsFromRow(
   row: RemoteMcpServerRow,
   env: NodeJS.ProcessEnv,
 ): RemoteMcpCredentials {
-  if (row.auth_type === 'none' || !row.encrypted_credentials || !row.credentials_nonce) {
+  if (!row.encrypted_credentials || !row.credentials_nonce) {
     return { authType: 'none' }
   }
   if (!row.credentials_aad_seed) {
@@ -282,7 +315,23 @@ function parseToolsSnapshot(raw: unknown): RemoteMcpToolSummary[] {
 
 function parseHeaderKeys(raw: unknown): string[] {
   if (!Array.isArray(raw)) return []
-  return raw.filter((v): v is string => typeof v === 'string' && v.length > 0)
+  return raw.filter(
+    (v): v is string =>
+      typeof v === 'string' && v.length > 0 && !v.startsWith(QUERY_PARAM_KEY_PREFIX),
+  )
+}
+
+function parseQueryParamKeys(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter(
+      (v): v is string =>
+        typeof v === 'string' &&
+        v.startsWith(QUERY_PARAM_KEY_PREFIX) &&
+        v.length > QUERY_PARAM_KEY_PREFIX.length,
+    )
+    .map((v) => v.slice(QUERY_PARAM_KEY_PREFIX.length))
+    .sort()
 }
 
 export function toPublicServerView(row: RemoteMcpServerRow): RemoteMcpServerView {
@@ -296,6 +345,7 @@ export function toPublicServerView(row: RemoteMcpServerRow): RemoteMcpServerView
     authType: row.auth_type,
     hasCredentials: Boolean(row.encrypted_credentials && row.credentials_nonce),
     headerKeys: parseHeaderKeys(row.credential_header_keys),
+    queryParamKeys: parseQueryParamKeys(row.credential_header_keys),
     enabled: Boolean(row.enabled),
     tools,
     toolCount: tools.length,
@@ -373,7 +423,12 @@ export class RemoteMcpService {
     const transport = validateTransport(input.transport)
     const authType = validateAuthType(input.authType)
     const { url } = validateRemoteMcpUrl(input.url, this.clientDeps)
-    const creds = buildCredentialsFromInput(authType, input.bearerToken, input.headers)
+    const creds = buildCredentialsFromInput(
+      authType,
+      input.bearerToken,
+      input.headers,
+      input.queryParams,
+    )
 
     const countRes = await this.db.query<{ cnt: string | number }>(
       `SELECT COUNT(*)::int AS cnt FROM user_remote_mcp_servers WHERE user_id = $1`,
@@ -473,14 +528,63 @@ export class RemoteMcpService {
       headerKeys: string[]
     } | null = null
 
-    const hasNewCredInput =
+    const hasNewHeaderAuthInput =
       patch.bearerToken !== undefined || patch.headers !== undefined
+    const hasNewQueryInput = patch.queryParams !== undefined
 
-    if (nextAuthType === 'none' || patch.clearCredentials) {
+    if (patch.clearCredentials) {
       encPayload = { encrypted: null, nonce: null, aadSeed: null, headerKeys: [] }
-    } else if (hasNewCredInput) {
-      const creds = buildCredentialsFromInput(nextAuthType, patch.bearerToken, patch.headers)
-      encPayload = encryptCredentialsForRow(creds, userId, existing.id, this.env)
+    } else if (
+      patch.authType === 'none' &&
+      existing.auth_type !== 'none' &&
+      !hasNewQueryInput
+    ) {
+      encPayload = { encrypted: null, nonce: null, aadSeed: null, headerKeys: [] }
+    } else if (hasNewHeaderAuthInput || hasNewQueryInput) {
+      if (nextAuthType === 'none') {
+        if (hasNewQueryInput) {
+          const creds = buildCredentialsFromInput('none', undefined, undefined, patch.queryParams)
+          encPayload = encryptCredentialsForRow(creds, userId, existing.id, this.env)
+        }
+      } else if (nextAuthType === existing.auth_type) {
+        let nextBearerToken = patch.bearerToken
+        let nextHeaders = patch.headers
+        let nextQueryParams = patch.queryParams
+        if (!hasNewHeaderAuthInput || !hasNewQueryInput) {
+          const existingCreds = decryptCredentialsFromRow(existing, this.env)
+          if (!hasNewHeaderAuthInput) {
+            if (existingCreds.authType === 'bearer') {
+              nextBearerToken = existingCreds.token
+            } else if (existingCreds.authType === 'headers') {
+              nextHeaders = existingCreds.headers
+            }
+          }
+          if (!hasNewQueryInput) {
+            nextQueryParams = existingCreds.queryParams
+          }
+        }
+        const creds = buildCredentialsFromInput(
+          nextAuthType,
+          nextBearerToken,
+          nextHeaders,
+          nextQueryParams,
+        )
+        encPayload = encryptCredentialsForRow(creds, userId, existing.id, this.env)
+      } else {
+        if (!hasNewHeaderAuthInput) {
+          throw new RemoteMcpError(
+            'BAD_REQUEST',
+            `Credentials must be provided when switching authType to '${nextAuthType}'`,
+          )
+        }
+        const creds = buildCredentialsFromInput(
+          nextAuthType,
+          patch.bearerToken,
+          patch.headers,
+          patch.queryParams,
+        )
+        encPayload = encryptCredentialsForRow(creds, userId, existing.id, this.env)
+      }
     } else if (nextAuthType !== existing.auth_type) {
       // Switching authType to bearer/headers requires providing credentials for that mode.
       throw new RemoteMcpError(
@@ -541,7 +645,12 @@ export class RemoteMcpService {
     const transport = validateTransport(input.transport)
     const authType = validateAuthType(input.authType)
     const { url } = validateRemoteMcpUrl(input.url, this.clientDeps)
-    const credentials = buildCredentialsFromInput(authType, input.bearerToken, input.headers)
+    const credentials = buildCredentialsFromInput(
+      authType,
+      input.bearerToken,
+      input.headers,
+      input.queryParams,
+    )
     return probeRemoteMcpServer({ url: url.toString(), transport, credentials }, this.clientDeps)
   }
 

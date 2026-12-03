@@ -4,8 +4,11 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 import { describe, test } from 'node:test'
 import { type ContainerIdentityRepo, hashSecret } from '../../auth/containerIdentity.js'
+import { signAccess } from '../../auth/jwt.js'
 import type { DnsResolver } from '../../connectors/outboundPolicy.js'
-import { makeRemoteMcpInternalHandler } from '../http.js'
+import type { CommercialHttpDeps, RequestContext } from '../../http/handlers.js'
+import { HttpError } from '../../http/util.js'
+import { createRemoteMcpRouteDispatcher, makeRemoteMcpInternalHandler } from '../http.js'
 import { RemoteMcpError } from '../remoteMcpClient.js'
 import {
   type RemoteMcpQueryPool,
@@ -204,10 +207,14 @@ function makeMemoryPool(): { pool: RemoteMcpQueryPool; rows: RemoteMcpServerRow[
   return { pool, rows }
 }
 
-function makeFakeMcpFetch(seenHeaders: Array<Record<string, string>>) {
-  return async (_url: string, init: Record<string, unknown>): Promise<Response> => {
+function makeFakeMcpFetch(
+  seenHeaders: Array<Record<string, string>>,
+  seenUrls?: string[],
+) {
+  return async (url: string, init: Record<string, unknown>): Promise<Response> => {
     const headers = (init.headers ?? {}) as Record<string, string>
     seenHeaders.push(headers)
+    seenUrls?.push(url)
     const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>
     if (body.method === 'initialize') {
       return new Response(
@@ -426,5 +433,264 @@ describe('RemoteMcpService & Internal Proxy', () => {
     assert.equal(called.status, 200)
     assert.equal(called.body.ok, true)
     assert.equal(seenHeaders[0]?.['X-Secret'], 'alpha-key-123')
+  })
+
+  test('zero-DDL encrypted queryParams: encrypts on authType=none, preserves/merges/clears on update, and masks views', async () => {
+    const { pool, rows } = makeMemoryPool()
+    const seenHeaders: Array<Record<string, string>> = []
+    const seenUrls: string[] = []
+    const svc = new RemoteMcpService({
+      pool,
+      env: TEST_ENV,
+      clientDeps: {
+        resolver: PUBLIC_DNS,
+        fetchImpl: makeFakeMcpFetch(seenHeaders, seenUrls),
+      },
+    })
+
+    // 1. probePreview with queryParams injects onto URL while preserving existing non-secret params
+    const preview = await svc.probePreview({
+      url: 'https://mcp.map.qq.com/mcp?format=0',
+      transport: 'streamable-http',
+      authType: 'none',
+      queryParams: { key: 'qq-preview-key-111' },
+    })
+    assert.equal(preview.ok, true)
+    assert.equal(seenUrls[0], 'https://mcp.map.qq.com/mcp?format=0&key=qq-preview-key-111')
+    seenUrls.length = 0
+    seenHeaders.length = 0
+
+    // 2. createServer with authType='none' + queryParams encrypts credentials and records query:key
+    const secretKey = 'amap-secret-key-xyz-999'
+    const created = await svc.createServer(301, {
+      name: 'Tencent Map',
+      slug: 'tencent-map',
+      url: 'https://mcp.map.qq.com/mcp?format=0',
+      transport: 'streamable-http',
+      authType: 'none',
+      queryParams: { key: secretKey },
+      autoProbe: true,
+    })
+
+    const publicJson = JSON.stringify(created.server)
+    assert.equal(publicJson.includes(secretKey), false)
+    assert.equal(created.server.authType, 'none')
+    assert.equal(created.server.hasCredentials, true)
+    assert.deepEqual(created.server.headerKeys, [])
+    assert.deepEqual(created.server.queryParamKeys, ['key'])
+    assert.equal(created.server.url, 'https://mcp.map.qq.com/mcp?format=0')
+
+    // Stored row uses AES-256-GCM ciphertext and query: prefix in credential_header_keys
+    assert.equal(rows.length, 1)
+    assert.ok(Buffer.isBuffer(rows[0]!.encrypted_credentials))
+    assert.equal(rows[0]!.encrypted_credentials!.toString('utf8').includes(secretKey), false)
+    assert.deepEqual(rows[0]!.credential_header_keys, ['query:key'])
+    assert.equal(seenUrls[0], `https://mcp.map.qq.com/mcp?format=0&key=${secretKey}`)
+
+    // 3. callTool decrypts queryParams even though auth_type === 'none'
+    seenUrls.length = 0
+    const callRes = await svc.callTool(301, 'tencent-map', 'gnss_time', {})
+    assert.deepEqual(callRes.content, [{ type: 'text', text: 'ran:gnss_time' }])
+    assert.equal(seenUrls[0], `https://mcp.map.qq.com/mcp?format=0&key=${secretKey}`)
+
+    // 4. Updating non-credential fields (even with authType: 'none') preserves encrypted queryParams
+    const renamed = await svc.updateServer(301, created.server.id, {
+      name: 'Tencent Map v2',
+      authType: 'none',
+    })
+    assert.equal(renamed.name, 'Tencent Map v2')
+    assert.equal(renamed.hasCredentials, true)
+    assert.deepEqual(renamed.queryParamKeys, ['key'])
+    seenUrls.length = 0
+    await svc.callTool(301, 'tencent-map', 'gnss_time', {})
+    assert.equal(seenUrls[0], `https://mcp.map.qq.com/mcp?format=0&key=${secretKey}`)
+
+    // 5. Rotating queryParams updates ciphertext and outbound URL
+    const rotatedKey = 'amap-rotated-key-888'
+    const rotated = await svc.updateServer(301, created.server.id, {
+      queryParams: { key: rotatedKey },
+    })
+    assert.equal(rotated.hasCredentials, true)
+    assert.deepEqual(rotated.queryParamKeys, ['key'])
+    seenUrls.length = 0
+    await svc.callTool(301, 'tencent-map', 'gnss_time', {})
+    assert.equal(seenUrls[0], `https://mcp.map.qq.com/mcp?format=0&key=${rotatedKey}`)
+
+    // 6. Setting queryParams: {} when authType === 'none' clears credentials
+    const clearedByEmpty = await svc.updateServer(301, created.server.id, {
+      queryParams: {},
+    })
+    assert.equal(clearedByEmpty.hasCredentials, false)
+    assert.deepEqual(clearedByEmpty.queryParamKeys, [])
+    assert.equal(rows[0]!.encrypted_credentials, null)
+
+    // 7. Mixed bearer + queryParams: headerKeys excludes query: prefix, queryParamKeys sorted, partial updates merge
+    const mixed = await svc.createServer(301, {
+      name: 'Hybrid MCP',
+      slug: 'hybrid-mcp',
+      url: 'https://hybrid.example.com/mcp',
+      authType: 'bearer',
+      bearerToken: 'bearer-tok-1',
+      queryParams: { z_key: 'vz-1', a_key: 'va-1' },
+      autoProbe: false,
+    })
+    assert.deepEqual(mixed.server.headerKeys, ['Authorization'])
+    assert.deepEqual(mixed.server.queryParamKeys, ['a_key', 'z_key'])
+    assert.equal(mixed.server.hasCredentials, true)
+
+    // Update only queryParams -> preserves bearerToken
+    const mergedQuery = await svc.updateServer(301, mixed.server.id, {
+      queryParams: { ak: 'baidu-ak-1' },
+    })
+    assert.deepEqual(mergedQuery.headerKeys, ['Authorization'])
+    assert.deepEqual(mergedQuery.queryParamKeys, ['ak'])
+    seenHeaders.length = 0
+    seenUrls.length = 0
+    await svc.callTool(301, 'hybrid-mcp', 'gnss_time', {})
+    assert.equal(seenHeaders[0]?.Authorization, 'Bearer bearer-tok-1')
+    assert.equal(seenUrls[0], 'https://hybrid.example.com/mcp?ak=baidu-ak-1')
+
+    // Update only bearerToken -> preserves queryParams
+    const mergedBearer = await svc.updateServer(301, mixed.server.id, {
+      bearerToken: 'bearer-tok-2',
+    })
+    assert.deepEqual(mergedBearer.headerKeys, ['Authorization'])
+    assert.deepEqual(mergedBearer.queryParamKeys, ['ak'])
+    seenHeaders.length = 0
+    seenUrls.length = 0
+    await svc.callTool(301, 'hybrid-mcp', 'gnss_time', {})
+    assert.equal(seenHeaders[0]?.Authorization, 'Bearer bearer-tok-2')
+    assert.equal(seenUrls[0], 'https://hybrid.example.com/mcp?ak=baidu-ak-1')
+
+    // Switching authType from bearer -> none without queryParams clears all credentials
+    const switchedNone = await svc.updateServer(301, mixed.server.id, {
+      authType: 'none',
+    })
+    assert.equal(switchedNone.authType, 'none')
+    assert.equal(switchedNone.hasCredentials, false)
+    assert.deepEqual(switchedNone.headerKeys, [])
+    assert.deepEqual(switchedNone.queryParamKeys, [])
+
+    // clearCredentials: true clears queryParams credentials
+    await svc.updateServer(301, mixed.server.id, {
+      queryParams: { ak: 'temp-ak' },
+    })
+    const clearedFlag = await svc.updateServer(301, mixed.server.id, {
+      clearCredentials: true,
+    })
+    assert.equal(clearedFlag.hasCredentials, false)
+    assert.deepEqual(clearedFlag.queryParamKeys, [])
+
+    // Container view exposes zero credential keys
+    const containerList = await svc.listEnabledForContainer(301)
+    assert.equal('queryParamKeys' in (containerList[0] as unknown as Record<string, unknown>), false)
+  })
+
+  test('browser HTTP routes forward queryParams on create, probe-preview, and update and reject invalid shapes', async () => {
+    const { pool } = makeMemoryPool()
+    const seenHeaders: Array<Record<string, string>> = []
+    const seenUrls: string[] = []
+    const svc = new RemoteMcpService({
+      pool,
+      env: TEST_ENV,
+      clientDeps: {
+        resolver: PUBLIC_DNS,
+        fetchImpl: makeFakeMcpFetch(seenHeaders, seenUrls),
+      },
+    })
+
+    const jwtSecret = 'test-jwt-secret-must-be-at-least-32-bytes-long!'
+    const { token } = await signAccess({ sub: '404', role: 'user' }, jwtSecret)
+    const dispatch = createRemoteMcpRouteDispatcher(svc)
+    const deps = { jwtSecret } as unknown as CommercialHttpDeps
+    const ctx = {} as RequestContext
+
+    const invokeBrowser = async (
+      method: string,
+      url: string,
+      body?: unknown,
+    ): Promise<{ status: number; body: Record<string, unknown> }> => {
+      const rawBody = body !== undefined ? JSON.stringify(body) : ''
+      const req = Readable.from(rawBody ? [Buffer.from(rawBody)] : []) as unknown as IncomingMessage
+      req.method = method
+      req.url = url
+      req.headers = {
+        host: 'localhost',
+        authorization: `Bearer ${token}`,
+      }
+      let status = 200
+      let payload = ''
+      const res = {
+        setHeader() {},
+        get statusCode() {
+          return status
+        },
+        set statusCode(code: number) {
+          status = code
+        },
+        end(chunk?: string | Buffer) {
+          if (chunk) payload += chunk.toString()
+        },
+      } as unknown as ServerResponse
+
+      await dispatch(req, res, ctx, deps)
+      return { status, body: JSON.parse(payload) as Record<string, unknown> }
+    }
+
+    // 1. POST /api/mcp/servers/probe-preview forwards queryParams
+    const previewResp = await invokeBrowser('POST', '/api/mcp/servers/probe-preview', {
+      url: 'https://mcp.amap.com/mcp',
+      transport: 'streamable-http',
+      authType: 'none',
+      queryParams: { key: 'http-preview-key' },
+    })
+    assert.equal(previewResp.status, 200)
+    assert.equal(seenUrls[0], 'https://mcp.amap.com/mcp?key=http-preview-key')
+
+    // 2. POST /api/mcp/servers forwards queryParams
+    seenUrls.length = 0
+    const createResp = await invokeBrowser('POST', '/api/mcp/servers', {
+      name: 'Amap Official',
+      slug: 'amap-maps',
+      url: 'https://mcp.amap.com/mcp',
+      transport: 'streamable-http',
+      authType: 'none',
+      queryParams: { key: 'http-amap-secret' },
+      autoProbe: true,
+    })
+    assert.equal(createResp.status, 201)
+    const server = createResp.body.server as Record<string, unknown>
+    assert.equal(server.hasCredentials, true)
+    assert.deepEqual(server.headerKeys, [])
+    assert.deepEqual(server.queryParamKeys, ['key'])
+    assert.equal(JSON.stringify(createResp.body).includes('http-amap-secret'), false)
+    assert.equal(seenUrls[0], 'https://mcp.amap.com/mcp?key=http-amap-secret')
+
+    // 3. PATCH /api/mcp/servers/:id forwards queryParams (empty clears)
+    const patchResp = await invokeBrowser('PATCH', `/api/mcp/servers/${String(server.id)}`, {
+      queryParams: {},
+    })
+    assert.equal(patchResp.status, 200)
+    const patchedServer = patchResp.body.server as Record<string, unknown>
+    assert.equal(patchedServer.hasCredentials, false)
+    assert.deepEqual(patchedServer.queryParamKeys, [])
+
+    // 4. Invalid queryParams shape -> 400 BAD_REQUEST
+    await assert.rejects(
+      () =>
+        invokeBrowser('POST', '/api/mcp/servers/probe-preview', {
+          url: 'https://mcp.amap.com/mcp',
+          queryParams: ['not-an-object'],
+        }),
+      (e: unknown) => e instanceof HttpError && e.status === 400 && e.code === 'BAD_REQUEST',
+    )
+    await assert.rejects(
+      () =>
+        invokeBrowser('POST', '/api/mcp/servers/probe-preview', {
+          url: 'https://mcp.amap.com/mcp',
+          queryParams: { key: 12345 },
+        }),
+      (e: unknown) => e instanceof HttpError && e.status === 400 && e.code === 'BAD_REQUEST',
+    )
   })
 })
