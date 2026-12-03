@@ -99,7 +99,8 @@ async function makeGrokSelectable() {
 describe("0297 points what used to name MiniMax-M3 at grok-build", () => {
   test("the seed agents' models and the requirement the full chain ends with agree", async (t) => {
     if (db.skipIfUnavailable(t)) return;
-    assert.ok(PLATFORM_SEED_AGENT_MODEL_IDS.includes("grok-build"), PLATFORM_SEED_AGENT_MODEL_IDS.join());
+    assert.ok(PLATFORM_SEED_AGENT_MODEL_IDS.includes("deepseek-v4-flash"), PLATFORM_SEED_AGENT_MODEL_IDS.join());
+    assert.ok(!PLATFORM_SEED_AGENT_MODEL_IDS.includes("grok-build"), PLATFORM_SEED_AGENT_MODEL_IDS.join());
     assert.ok(!PLATFORM_SEED_AGENT_MODEL_IDS.includes("MiniMax-M3"));
     const req = await requirements();
     assert.ok(req.includes(GROK_REQ) && req.includes("deepseek-v4-flash:official_seed_agent"), req.join());

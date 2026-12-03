@@ -23,11 +23,12 @@ import {
 import {
   PLATFORM_SEED_AGENT_DEFS,
   PLATFORM_SEED_AGENT_MODEL_IDS,
+  requiredPlatformSeedAgentModelIds,
 } from '../marketplace/seedPlatformAgents.js'
 import { scanSkillArtifact } from '../marketplace/skillScanner.js'
 
 const PINNED: Record<string, string> = {
-  'office-assistant@1.0.3': '932778674a9a5579f16f3ead635d86db214d6970478d24c9e61157c1038bba1e',
+  'office-assistant@1.0.4': '751e69f2727a7c0111da562b041eed2a5d80723b77c1a7d0b3a59c85290be12a',
   'coding-assistant@1.0.5': 'c327ca5291da19a59293dd0fbbc6100603fe511c0be556dabb85c295d2a9c5c7',
   'general-assistant@1.0.1': '396cc0515cae85f424992c650625c3dfdf1eec856e24e6888499643a94269c3b',
   'research-assistant@1.0.3': '5871a75c342d5e6e8831b2a6abcae9fca864e5b9e4774fb1be85ff05b8ccc61a',
@@ -87,4 +88,13 @@ test('OCV5-865: research-assistant binds flagship model, documents full research
     body: persona,
   })
   assert.equal(scan.blocked, false, `scanner blocked research-assistant: ${JSON.stringify(scan.flags)}`)
+})
+
+test('OCV5-954: office-assistant binds deepseek-v4-flash and platform seed models no longer depend on grok-build', () => {
+  const def = PLATFORM_SEED_AGENT_DEFS.find((item) => item.slug === 'office-assistant')
+  assert.ok(def)
+  assert.equal(def.body.version, '1.0.4')
+  assert.equal(def.body.model, 'deepseek-v4-flash')
+  assert.ok(!PLATFORM_SEED_AGENT_MODEL_IDS.includes('grok-build'))
+  assert.ok(!requiredPlatformSeedAgentModelIds().includes('grok-build'))
 })

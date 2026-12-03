@@ -463,8 +463,23 @@ describe("internalModelCatalog — seed 完整性(全局断言)", () => {
     assert.deepEqual(new Set(PLATFORM_SEED_MODEL_IDS), expected);
     assert.equal(PLATFORM_SEED_MODEL_IDS.length, expected.size, "seed 清单必须去重");
     assert.ok(PLATFORM_SEED_MODEL_IDS.includes("deepseek-v4-flash"));
+    assert.ok(!PLATFORM_SEED_MODEL_IDS.includes("grok-build"));
     assert.ok(!PLATFORM_SEED_MODEL_IDS.includes("glm-5.3-zai"));
     assert.ok(!PLATFORM_SEED_MODEL_IDS.includes("glm-5.3"));
+  });
+
+  test("OCV5-954: grok-build 禁用或缺失时 assertSeedModelsActive 不再阻塞商业版启动", () => {
+    const entries = [
+      ...PLATFORM_SEED_MODEL_IDS.map((id, i) => entry({ entryId: i + 1, modelId: id })),
+      entry({ entryId: 189, modelId: "grok-build", engine: "grok", state: "disabled" }),
+    ];
+    const snap = new ModelCatalogSnapshot({
+      entries,
+      aliases: new Map(),
+      pricing: new Map(entries.map((e) => [e.modelId, price(e.modelId)])),
+      securityEpoch: 1n,
+    });
+    assert.doesNotThrow(() => assertSeedModelsActive(snap));
   });
 });
 
