@@ -37,6 +37,7 @@ import { isAllowedDelegateModel, isAntigravityEngineModel } from '@openclaude/pr
 import {
   AntigravityAdmissionError,
   admitAntigravityTurn,
+  describeAntigravityAdmissionError,
 } from '../account-pool/antigravityAdmission.js'
 import { releaseInflight, renewInflight } from '../account-pool/policy/affinity.js'
 import {
@@ -392,6 +393,7 @@ export function makeDelegateAntigravityRouteHandler(
             userId: String(identity.userId),
             containerId: identity.containerId,
             modelId,
+            ...describeAntigravityAdmissionError(err),
             code,
           })
           sendJson(res, 503, { error: { code, message: code } })

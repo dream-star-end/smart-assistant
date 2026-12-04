@@ -123,17 +123,44 @@ export function collectTurnStatusRecordTurnIds(
 }
 
 export function isErrorCardSupersededByTurnStatus(
-  m: Pick<ChatMessage, "role" | "_errorCode" | "_clientMessageId" | "_turnStatusRecord" | "text">,
+  m: Pick<
+    ChatMessage,
+    | "role"
+    | "_errorCode"
+    | "_errorDetail"
+    | "_clientMessageId"
+    | "_turnStatusRecord"
+    | "text"
+    | "usage"
+    | "_turnTapeComplete"
+    | "_dispatchOutcome"
+  >,
   statusTurnIds: Set<string>,
 ): boolean {
-  return (
-    m.role === "assistant" &&
-    m._turnStatusRecord !== true &&
-    !!m._errorCode &&
-    typeof m._clientMessageId === "string" &&
-    statusTurnIds.has(m._clientMessageId) &&
-    !(m.text ?? "").trim()
+  if (
+    m.role !== "assistant" ||
+    m._turnStatusRecord === true ||
+    !m._errorCode ||
+    typeof m._clientMessageId !== "string" ||
+    !statusTurnIds.has(m._clientMessageId)
+  ) {
+    return false;
+  }
+  if (!(m.text ?? "").trim()) return true;
+  // Live bridge error cards store the fallback/code error copy in `m.text`
+  // without any model-authored prose; only keep the assistant error row when
+  // `errorPresentation` actually extracts a partial model answer (`bodyText`).
+  const presented = errorPresentation(
+    m._errorCode,
+    m.text,
+    m._errorDetail,
+    m.usage?.waived === true,
+    {
+      turnTapeComplete: m._turnTapeComplete,
+      dispatchOutcome: m._dispatchOutcome,
+    },
   );
+  return !presented.bodyText;
 }
 
 // ═══════════════ immutable turn tape lazy process controls ═══════════════

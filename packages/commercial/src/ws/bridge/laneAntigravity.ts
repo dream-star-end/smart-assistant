@@ -1,5 +1,6 @@
 import { WebSocket } from "ws";
 import { isAntigravityEngineModel, parseSwarmSlashCommand } from "@openclaude/protocol";
+import { describeAntigravityAdmissionError } from "../../account-pool/antigravityAdmission.js";
 import { resolveLocalSwarmAllowedAntigravityModels } from "../../billing/antigravityRouteContext.js";
 import {
   abandonAntigravityTurn,
@@ -196,12 +197,18 @@ async function mintAndForwardAntigravityTurn(args: {
       ...(swarmCfg.swarmAllowedModelIds ? { allowedModelIds: swarmCfg.swarmAllowedModelIds } : {}),
     });
   } catch (err) {
+    const isCooling = err instanceof Error && err.message === "ANTIGRAVITY_MODEL_COOLING_DOWN";
     logCapture?.error("user-chat-bridge: Antigravity admission failed", {
-      code: err instanceof Error ? err.message : "unknown",
+      ...describeAntigravityAdmissionError(err),
+      modelId: activeAgyModel,
     });
-    failDispatchPreForward(ctx, dispatchRecord, "antigravity_admission_failed");
+    failDispatchPreForward(
+      ctx,
+      dispatchRecord,
+      isCooling ? "MODEL_CAPACITY" : "ANTIGRAVITY_UNAVAILABLE",
+    );
     args.unavailable(
-      err instanceof Error && err.message === "ANTIGRAVITY_MODEL_COOLING_DOWN"
+      isCooling
         ? "This Antigravity model has no upstream capacity right now; retry in a few minutes or pick another model"
         : "Antigravity is temporarily unavailable",
     );
@@ -383,8 +390,11 @@ export async function executeAntigravityTurnLane(args: AntigravityLaneArgs): Pro
       unavailable,
     });
   } catch (err) {
-    logCapture?.error("user-chat-bridge: Antigravity admission threw", { err });
-    failDispatchPreForward(ctx, dispatchRecord, "antigravity_admission_failed");
+    logCapture?.error("user-chat-bridge: Antigravity admission threw", {
+      ...describeAntigravityAdmissionError(err),
+      err,
+    });
+    failDispatchPreForward(ctx, dispatchRecord, "ANTIGRAVITY_UNAVAILABLE");
     dropMinted();
     unavailable("Antigravity is temporarily unavailable");
   }

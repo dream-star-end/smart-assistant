@@ -40,6 +40,11 @@ export const ANTIGRAVITY_LIMITED_SCOPES = [
 const REFRESH_SKEW_MS = 5 * 60_000
 /** Limited tokens are minted per turn; reuse one while it has this much left. */
 const LIMITED_MIN_REMAINING_MS = 20 * 60_000
+/** If a proactive limited-token refresh hits a transient network blip, reuse cached token while >=2m left. */
+const LIMITED_FALLBACK_MIN_REMAINING_MS = 2 * 60_000
+const DEFAULT_REFRESH_MAX_ATTEMPTS = 3
+const DEFAULT_OAUTH_ATTEMPT_TIMEOUT_MS = 8_000
+const DEFAULT_REFRESH_RETRY_BASE_MS = 250
 
 export class AntigravityOAuthError extends Error {
   readonly statusCode: number
@@ -69,6 +74,31 @@ export interface AntigravityOAuthDeps {
   requestFn?: typeof request
   dispatcher?: Dispatcher
   now?: () => number
+  /** Max attempts for idempotent refresh_token grants (default 3). */
+  maxAttempts?: number
+  /** Per-attempt timeout in ms for OAuth token HTTP calls (default 8_000; <=0 disables). */
+  attemptTimeoutMs?: number
+  /** Injectable sleep between retry attempts (tests override to 0ms). */
+  sleepFn?: (ms: number) => Promise<void>
+}
+
+export function isTransientOAuthRefreshError(err: unknown): boolean {
+  if (err instanceof AntigravityOAuthError) {
+    if (err.authInvalid) return false
+    return err.statusCode === 408 || err.statusCode === 429 || err.statusCode >= 500
+  }
+  if (!(err instanceof Error)) return false
+  if (err instanceof SyntaxError || err.message === 'ANTIGRAVITY_OAUTH_INVALID_RESPONSE') {
+    return false
+  }
+  return true
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    timer.unref?.()
+  })
 }
 
 async function postToken(
@@ -76,17 +106,50 @@ async function postToken(
   form: Record<string, string>,
 ): Promise<AntigravityTokenGrant> {
   const now = deps.now ?? Date.now
-  const response = await (deps.requestFn ?? request)(ANTIGRAVITY_OAUTH_TOKEN_ENDPOINT, {
-    method: 'POST',
-    dispatcher: deps.dispatcher ?? directEgressDispatcher(),
-    headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-    body: new URLSearchParams({
-      ...form,
-      client_id: ANTIGRAVITY_OAUTH_CLIENT_ID,
-      client_secret: deps.clientSecret,
-    }).toString(),
-  })
-  const raw = await response.body.text()
+  const timeoutMs = deps.attemptTimeoutMs ?? DEFAULT_OAUTH_ATTEMPT_TIMEOUT_MS
+  const ac = timeoutMs > 0 ? new AbortController() : null
+  let timedOut = false
+  const timer =
+    ac !== null
+      ? setTimeout(() => {
+          timedOut = true
+          ac.abort(
+            Object.assign(new Error(`ANTIGRAVITY_OAUTH_TIMEOUT:${timeoutMs}ms`), {
+              code: 'ANTIGRAVITY_OAUTH_TIMEOUT',
+            }),
+          )
+        }, timeoutMs)
+      : null
+  let response: Awaited<ReturnType<typeof request>>
+  let raw: string
+  try {
+    response = await (deps.requestFn ?? request)(ANTIGRAVITY_OAUTH_TOKEN_ENDPOINT, {
+      method: 'POST',
+      dispatcher: deps.dispatcher ?? directEgressDispatcher(),
+      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+      body: new URLSearchParams({
+        ...form,
+        client_id: ANTIGRAVITY_OAUTH_CLIENT_ID,
+        client_secret: deps.clientSecret,
+      }).toString(),
+      ...(timeoutMs > 0
+        ? { headersTimeout: timeoutMs, bodyTimeout: timeoutMs, signal: ac!.signal }
+        : {}),
+    })
+    raw = await response.body.text()
+  } catch (err) {
+    if (timedOut) {
+      const reason = ac?.signal.reason
+      if (reason instanceof Error) throw reason
+      throw Object.assign(new Error(`ANTIGRAVITY_OAUTH_TIMEOUT:${timeoutMs}ms`), {
+        code: 'ANTIGRAVITY_OAUTH_TIMEOUT',
+        cause: err,
+      })
+    }
+    throw err
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+  }
   if (response.statusCode < 200 || response.statusCode >= 300) {
     let oauthCode: string | null = null
     try {
@@ -127,16 +190,31 @@ export function exchangeAntigravityAuthCode(
   })
 }
 
-export function refreshAntigravityGrant(
+export async function refreshAntigravityGrant(
   deps: AntigravityOAuthDeps,
   refreshToken: string,
   scopes?: readonly string[],
 ): Promise<AntigravityTokenGrant> {
-  return postToken(deps, {
+  const maxAttempts = Math.max(1, Math.floor(deps.maxAttempts ?? DEFAULT_REFRESH_MAX_ATTEMPTS))
+  const sleep = deps.sleepFn ?? defaultSleep
+  const form: Record<string, string> = {
     grant_type: 'refresh_token',
     refresh_token: refreshToken,
     ...(scopes ? { scope: scopes.join(' ') } : {}),
-  })
+  }
+  let lastErr: unknown
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await postToken(deps, form)
+    } catch (err) {
+      lastErr = err
+      if (attempt >= maxAttempts || !isTransientOAuthRefreshError(err)) {
+        throw err
+      }
+      await sleep(DEFAULT_REFRESH_RETRY_BASE_MS * attempt)
+    }
+  }
+  throw lastErr
 }
 
 /** Google account email for an access token (userinfo scope). */
@@ -355,8 +433,19 @@ export async function mintAntigravityLimitedToken(
         ANTIGRAVITY_LIMITED_SCOPES,
       )
     } catch (err) {
-      if (err instanceof AntigravityOAuthError && err.authInvalid && deps.onAuthFailure) {
-        await deps.onAuthFailure(accountId, err).catch(() => {})
+      if (err instanceof AntigravityOAuthError && err.authInvalid) {
+        limitedCache.delete(cacheKey)
+        if (deps.onAuthFailure) {
+          await deps.onAuthFailure(accountId, err).catch(() => {})
+        }
+        throw err
+      }
+      if (
+        cached &&
+        isTransientOAuthRefreshError(err) &&
+        cached.expiresAt.getTime() - now() >= LIMITED_FALLBACK_MIN_REMAINING_MS
+      ) {
+        return cached
       }
       throw err
     }
