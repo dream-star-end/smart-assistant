@@ -5,7 +5,9 @@
 # scripts/deploy-v5-selfhost.sh 共用。
 #
 # 规则（fail-closed）：
-#   - 命中以下任一高危路径模式 → full：
+#   - 纯文档（*.md / *.mdx）与纯测试文件（*/__tests__/*、__tests__/*、*.test.*、*.spec.*，
+#     严禁排除 *.sql / *.json / *.yml / *.yaml / 非 .test.sh 的 *.sh）允许走 fast。
+#   - 其余命中以下任一高危路径模式 → full：
 #       * migrations/**（含 packages/*/migrations/**、packages/commercial/src/db/migrations/** 等）
 #       * packages/protocol/**
 #       * package-lock.json、bun.lock（含子目录 lockfile）、claude-code-best/package.json
@@ -49,6 +51,17 @@ selfhost_path_requires_full_lane() { # <repo-relative-path>
   local p="${1:-}"
   p="${p#./}"
   [[ -n "$p" ]] || return 1
+
+  # 纯文档与纯测试文件不进入生产运行时，也不改变迁移/协议线缆/部署配置；
+  # 显式守护 *.sql（即使命名含 .test.sql 或位于 __tests__ 下也绝不豁免），
+  # 且不豁免 .json / .yml / .yaml / 非 .test.sh 的 .sh 等生产配置。
+  case "$p" in
+    *.sql)
+      ;;
+    *.md|*.mdx|*/__tests__/*|__tests__/*|*.test.ts|*.test.tsx|*.test.js|*.test.mjs|*.test.cjs|*.test.sh|*.test.py|*.spec.ts|*.spec.tsx|*.spec.js|*.spec.mjs)
+      return 1 ;;
+  esac
+
   case "$p" in
     migrations/*|*/migrations/*)
       return 0 ;;

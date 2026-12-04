@@ -109,12 +109,16 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-  commercial-unit:
+  commercial-unit-shard:
     needs: scope
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run_commercial != 'false') }}
-    name: selfhost-commercial-unit (known-failures diff gate)
+    name: selfhost-commercial-unit shard ${{ matrix.shard }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/4', '2/4', '3/4', '4/4']
 
     # PG/Redis service 配置照抄 v3 ci.yml(fix/v3-test-gate):
     # 商业 unit 套件里有 DB 门控测试(REQUIRE_TEST_DB / CI=true 时缺 DB 直接 throw,
@@ -148,7 +152,8 @@ jobs:
       REQUIRE_TEST_DB: '1'
       TEST_DATABASE_URL: postgres://test:test@127.0.0.1:55432/openclaude_test
       TEST_REDIS_URL: redis://127.0.0.1:56379/0
-      COMMERCIAL_UNIT_TAP: commercial-unit.tap
+      COMMERCIAL_UNIT_SHARD: ${{ matrix.shard }}
+      COMMERCIAL_UNIT_TAP: commercial-unit-shard-${{ strategy.job-index }}.tap
       # 挂死止损预算必须都小于 timeout-minutes(30):否则 GitHub 先 cancel,TAP 产物
       # 和 JS 栈全丢(2026-09-06 #557 两轮各盲等 30 min)。
       # - OC_TEST_MUTEX_TIMEOUT:test-mutex 的执行总预算(默认 3600 > 1800,在 CI 形同没有)
@@ -207,7 +212,7 @@ jobs:
             sleep 2
           done
 
-      - name: Run commercial unit tests (baseline diff gate)
+      - name: Run commercial unit tests (shard ${{ matrix.shard }}, baseline diff gate)
         env:
           TAP_OUT: ${{ env.COMMERCIAL_UNIT_TAP }}
         # v5 master 生产 unit 以 User=root 运行;provision 契约会创建并 chown
@@ -221,9 +226,109 @@ jobs:
             "TEST_DATABASE_URL=$TEST_DATABASE_URL" \
             "TEST_REDIS_URL=$TEST_REDIS_URL" \
             "TAP_OUT=$TAP_OUT" \
+            "COMMERCIAL_UNIT_SHARD=${{ matrix.shard }}" \
             "OC_TEST_MUTEX_TIMEOUT=$OC_TEST_MUTEX_TIMEOUT" \
             "COMMERCIAL_UNIT_IDLE_TIMEOUT=$COMMERCIAL_UNIT_IDLE_TIMEOUT" \
             npm run test:commercial:unit:gate
+
+      - name: Explain missing TAP
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          tap="${COMMERCIAL_UNIT_TAP:-commercial-unit-shard.tap}"
+          if [[ ! -s "$tap" ]]; then
+            echo "::error::${tap} was not produced for shard ${{ matrix.shard }}. The known-failures gate did not run. Diagnose the first failed step (usually npm ci or Wait for test fixtures), not TAP parsing."
+          else
+            echo "TAP present: $tap ($(wc -c < "$tap") bytes)"
+          fi
+
+      - name: Upload TAP output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: commercial-unit-shard-${{ strategy.job-index }}-tap
+          path: ${{ env.COMMERCIAL_UNIT_TAP }}
+          # error (check:ci-parity contract): missing TAP must keep the job red.
+          # The "Explain missing TAP" step above already surfaces the real cause before this fails.
+          if-no-files-found: error
+          retention-days: 14
+
+  commercial-pg-proofs:
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run_commercial != 'false') }}
+    name: selfhost-commercial-pg-proofs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: openclaude_test
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U test -d openclaude_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 12
+      redis:
+        image: redis:7
+        ports:
+          - 56379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 12
+
+    env:
+      CI: 'true'
+      REQUIRE_TEST_DB: '1'
+      TEST_DATABASE_URL: postgres://test:test@127.0.0.1:55432/openclaude_test
+      TEST_REDIS_URL: redis://127.0.0.1:56379/0
+      OC_TEST_MUTEX_TIMEOUT: '1500'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Wait for test fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          for i in {1..30}; do
+            if docker exec '${{ job.services.postgres.id }}' pg_isready -U test -d openclaude_test; then
+              break
+            fi
+            if [[ "$i" == 30 ]]; then
+              echo 'Postgres did not become ready in time' >&2
+              exit 1
+            fi
+            sleep 2
+          done
+          for i in {1..30}; do
+            if docker exec '${{ job.services.redis.id }}' redis-cli ping; then
+              break
+            fi
+            if [[ "$i" == 30 ]]; then
+              echo 'Redis did not become ready in time' >&2
+              exit 1
+            fi
+            sleep 2
+          done
 
       - name: Verify normal registration in private PG
         shell: bash
@@ -267,30 +372,6 @@ jobs:
             bash scripts/test-mutex.sh commercial 'node --import tsx scripts/check-v5-system-pg-receipt-proofs.ts' \
             > system-pg-receipts.tap
 
-      - name: Explain missing TAP
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          tap="${COMMERCIAL_UNIT_TAP:-commercial-unit.tap}"
-          if [[ ! -s "$tap" ]]; then
-            echo "::error::commercial-unit.tap was not produced. The known-failures gate did not run. Diagnose the first failed step (usually npm ci or Wait for test fixtures), not TAP parsing. 2026-09-05 run 33948677980 attempt 1 was npm ci ECONNRESET downloading onnxruntime, then this upload step masked it as missing TAP."
-          else
-            echo "TAP present: $tap ($(wc -c < "$tap") bytes)"
-          fi
-
-      - name: Upload TAP output
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: commercial-unit-tap
-          path: ${{ env.COMMERCIAL_UNIT_TAP }}
-          # error (check:ci-parity contract): missing TAP must keep the job red.
-          # The "Explain missing TAP" step above already surfaces the real cause
-          # (e.g. npm ci ECONNRESET in run 33948677980 attempt 1) before this fails.
-          if-no-files-found: error
-          retention-days: 14
-
       - name: Upload system PG receipt proof
         if: always() && steps.system_pg_receipts.outcome != 'skipped'
         uses: actions/upload-artifact@v4
@@ -299,6 +380,37 @@ jobs:
           path: system-pg-receipts.tap
           if-no-files-found: error
           retention-days: 14
+
+  # 汇总门禁 job:保留原 check 名,显式校验全部 4 个 unit 分片与 PG 证明均为 success,
+  # 并强制执行 known-failures admission policy(零削弱)。
+  commercial-unit:
+    needs: [scope, commercial-unit-shard, commercial-pg-proofs]
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run_commercial != 'false') }}
+    name: selfhost-commercial-unit (known-failures diff gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Verify all commercial shards and PG proofs succeeded
+        shell: bash
+        env:
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          SHARD_RESULT: ${{ needs.commercial-unit-shard.result }}
+          PG_PROOFS_RESULT: ${{ needs.commercial-pg-proofs.result }}
+        run: |
+          set -euo pipefail
+          echo "[commercial-unit-gate] scope=${SCOPE_RESULT} commercial-unit-shard=${SHARD_RESULT} commercial-pg-proofs=${PG_PROOFS_RESULT}"
+          if [[ "$SHARD_RESULT" != "success" || "$PG_PROOFS_RESULT" != "success" ]]; then
+            echo "::error::commercial-unit gate failed: commercial-unit-shard=${SHARD_RESULT}, commercial-pg-proofs=${PG_PROOFS_RESULT} (both must be success)" >&2
+            exit 1
+          fi
 
       - name: known-failures admission policy
         if: always()

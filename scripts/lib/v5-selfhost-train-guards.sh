@@ -15,6 +15,8 @@ RUNTIME_IMAGE_PIN_CLI_VERSIONS="${RUNTIME_IMAGE_PIN_CLI_VERSIONS:-{}}"
 RUNTIME_IMAGE_PIN_SHA256="${RUNTIME_IMAGE_PIN_SHA256:-}"
 RUNTIME_IMAGE_PIN_COMMIT="${RUNTIME_IMAGE_PIN_COMMIT:-}"
 RUNTIME_IMAGE_PIN_SOURCE="${RUNTIME_IMAGE_PIN_SOURCE:-fallback-default}"
+# Same-process forward guard memoization key; never inherit from external env.
+_V5_FORWARD_GUARDS_VERIFIED_KEY=""
 
 _v5_tg_log() {
   if declare -F log >/dev/null 2>&1; then
@@ -885,6 +887,7 @@ v5_selfhost_verify_ci_green() { # <40-hex-sha>
   local sha="$1" bg_reason="" gh_bin="${OC_V5_GH_BIN:-gh}" gh_repo="" req_csv="" report=""
   local resp_tmp="" fb_tmp="" merged_tmp="" eval_tmp="" gh_err=""
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || _v5_tg_die "[ci-green] 目标 SHA 非法: $sha"
+  export OC_V5_CI_GREEN_SHA=""
   if [[ "${OC_V5_SKIP_CI_GATE:-0}" == 1 ]]; then
     _v5_tg_die "禁止通过环境变量 OC_V5_SKIP_CI_GATE=1 绕过 CI 绿灯前置硬门！仅 --rollback 或宿主机 root 文件 $(v5_selfhost_governor_control_dir)/ci-breakglass-${sha} 可豁免。"
   fi
@@ -933,6 +936,7 @@ $report
 仅限紧急止血: 由宿主机 root 写原因至 $(v5_selfhost_governor_control_dir)/ci-breakglass-${sha}"
   fi
   rm -f "$resp_tmp" "$fb_tmp" "$merged_tmp" 2>/dev/null || true
+  export OC_V5_CI_GREEN_SHA="$sha"
   tsum_note ciGreen "passed:${sha:0:12}" 2>/dev/null || :
   _v5_tg_log "  ✓ [ci-green] 全部必需可信 workflow 绿灯: $report"
 }
@@ -968,7 +972,7 @@ v5_selfhost_preflight_retention_runner() {
 # 在持 deploy.lock 且尚未修改 live 之前，由 cmd_deploy 与独立正向 cmd_cutover 共同强制调用！
 # 仅已验证回滚血缘 (CUTOVER_ROLLBACK=1) 走应急豁免。
 v5_selfhost_enforce_forward_cutover_guards() { # <target-sha> [base-ref] [target-branch]
-  local sha="$1" base_ref="${2:-}" branch="${3:-}"
+  local sha="$1" base_ref="${2:-}" branch="${3:-}" _guard_key=""
   if [[ "${CUTOVER_ROLLBACK:-0}" == 1 ]]; then
     _v5_tg_log "  ⚠ [forward-guards] --rollback 已验证回滚血缘，放行应急回滚豁免 (${sha:0:12})"
     return 0
@@ -979,11 +983,20 @@ v5_selfhost_enforce_forward_cutover_guards() { # <target-sha> [base-ref] [target
       _v5_tg_die "[expected-head] 目标提交已漂移 (target=${sha:0:12}, expected=${OC_V5_EXPECTED_HEAD:0:12})，拒绝执行正向切流！"
     fi
   fi
+  _guard_key="${sha}:${SELFHOST_EFFECTIVE_LANE:-auto}:${base_ref}:${branch}:${OC_V5_TARGET_BRANCH:-}:${DRY:-0}"
+  if [[ "${OC_V5_SKIP_CI_GATE:-0}" != 1 \
+     && "${OC_V5_FORCE_FORWARD_GUARDS:-0}" != 1 \
+     && -n "${_V5_FORWARD_GUARDS_VERIFIED_KEY:-}" \
+     && "$_V5_FORWARD_GUARDS_VERIFIED_KEY" == "$_guard_key" ]]; then
+    _v5_tg_log "  ✓ [forward-guards] 同进程已验证 (${sha:0:12}, lane=${SELFHOST_EFFECTIVE_LANE:-auto}), 跳过重复 governor/CI 远端查询"
+    return 0
+  fi
   v5_selfhost_check_governor_mode "$sha" "$base_ref"
   v5_selfhost_check_cost_breaker
   v5_selfhost_check_blast_radius "$sha" "$base_ref" "$branch"
   v5_selfhost_verify_ci_green "$sha"
   v5_selfhost_preflight_retention_runner
+  _V5_FORWARD_GUARDS_VERIFIED_KEY="$_guard_key"
 }
 
 # ── 8. Incident Trailer 物理豁免校验 ────────────────────────────────────────

@@ -135,6 +135,8 @@ LEASE_TARGET_SHA=""
 # OCV5-957: Fast / Full 双车道参数（--lane=auto|fast|full 或 OC_V5_SELFHOST_LANE）。
 SELFHOST_LANE_ARG=""
 SELFHOST_EFFECTIVE_LANE=""
+# Internal same-process CI-green provenance (set only by v5_selfhost_verify_ci_green); never inherit from env.
+OC_V5_CI_GREEN_SHA=""
 RELEASE_POLICY_RESUME=0
 RELEASE_POLICY_SAMPLER_RESTORE=0
 LEASE_LIB="$SCRIPT_DIR/v5-lease-lib.sh"

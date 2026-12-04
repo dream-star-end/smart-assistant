@@ -26,6 +26,9 @@ source "$SCRIPT_DIR/lib/v5-lease-train-debounce.sh"
 # OCV5-957: Fast / Full 双车道唯一权威判定库。
 # shellcheck source=scripts/lib/v5-selfhost-lane-policy.sh
 source "$SCRIPT_DIR/lib/v5-selfhost-lane-policy.sh"
+# 前置 DDL / 爆破半径独立审计门复用库（v5_selfhost_check_blast_radius 等）。
+# shellcheck source=scripts/lib/v5-selfhost-train-guards.sh
+source "$SCRIPT_DIR/lib/v5-selfhost-train-guards.sh"
 
 WORKER_LOCK="${OC_V5_LEASE_WORKER_LOCK:-/run/openclaude-v5-selfhost/lease-worker.lock}"
 WORKER_LOG_DIR="${OC_V5_LEASE_LOG_DIR:-/opt/openclaude/tmp/lease-trains}"
@@ -298,13 +301,26 @@ SQL
   return 1
 }
 
-# OCV5-957: 结合 live..tip 真实 diff 与 pending leases 决定本班列车车道（设置 TRAIN_LANE 与 TRAIN_LANE_REASON）。
+# OCV5-957: 结合 live..tip 真实 diff 与 pending leases 决定本班列车车道（设置 TRAIN_LANE、TRAIN_LANE_REASON 与 TRAIN_BASE_SHA）。
 # 规则：任一 pending ride 指定 full，或 live..tip diff 命中高危路径（migrations/protocol/lock/pin/deploy），
 # 或无法可靠获取 diff → full；否则 → fast。支持 OC_V5_SELFHOST_LANE=fast|full 显式覆盖。
 worker_resolve_train_lane() { # <40-hex-tip>
   local tip="$1" env_lane="" full_cnt="0" base_sha="" live_root="" diff_lane=""
   TRAIN_LANE="full"
   TRAIN_LANE_REASON="fail-closed"
+  TRAIN_BASE_SHA=""
+
+  base_sha="$(lease_live_committed_sha 2>/dev/null || true)"
+  if [[ -z "$base_sha" && -L "$LEASE_LIVE_LINK" ]]; then
+    live_root="$(readlink -f -- "$LEASE_LIVE_LINK" 2>/dev/null || true)"
+    if [[ -n "$live_root" && -f "$live_root/.complete" ]]; then
+      base_sha="$(jq -er '.sourceCommit | select(test("^[0-9a-f]{40}$"))' "$live_root/.complete" 2>/dev/null || true)"
+    fi
+  fi
+  if [[ -z "$base_sha" ]]; then
+    base_sha="$(git -C "$LEASE_REPO_ROOT" rev-parse --verify HEAD 2>/dev/null || true)"
+  fi
+  TRAIN_BASE_SHA="$base_sha"
 
   if [[ -n "${OC_V5_SELFHOST_LANE:-}" ]]; then
     if env_lane="$(selfhost_lane_normalize "$OC_V5_SELFHOST_LANE" 2>/dev/null)"; then
@@ -332,17 +348,6 @@ worker_resolve_train_lane() { # <40-hex-tip>
     return 0
   fi
 
-  base_sha="$(lease_live_committed_sha 2>/dev/null || true)"
-  if [[ -z "$base_sha" && -L "$LEASE_LIVE_LINK" ]]; then
-    live_root="$(readlink -f -- "$LEASE_LIVE_LINK" 2>/dev/null || true)"
-    if [[ -n "$live_root" && -f "$live_root/.complete" ]]; then
-      base_sha="$(jq -er '.sourceCommit | select(test("^[0-9a-f]{40}$"))' "$live_root/.complete" 2>/dev/null || true)"
-    fi
-  fi
-  if [[ -z "$base_sha" ]]; then
-    base_sha="$(git -C "$LEASE_REPO_ROOT" rev-parse --verify HEAD 2>/dev/null || true)"
-  fi
-
   diff_lane="$(OC_V5_SELFHOST_LANE="" selfhost_classify_lane_range "$LEASE_REPO_ROOT" "$base_sha" "$tip" 2>/dev/null || echo full)"
   if [[ "$diff_lane" == "fast" ]]; then
     TRAIN_LANE="fast"
@@ -353,12 +358,96 @@ worker_resolve_train_lane() { # <40-hex-tip>
   fi
 }
 
+# 前置 DDL / 爆破半径审计门（在防抖之后、等 GitHub CI 之前执行）：
+# - 通过：签发的绑定 voucher 已落盘，后续 tick 与 deploy-v5-selfhost.sh 自动毫秒级复用，零重复审计，返回 0 继续流程。
+# - 拒绝：绝不杀死 worker 进程，立即把当前所有 pending rides 转为 failed（附原因与审计详情）并写入 outbox，返回 1 让 dispatch_train 退出并由同 tick deliver_outbox 立即通知，下个 tick pending=0 不死循环。
+# - DRY=1 或宿主 oc-governor 不可执行（且未显式设 OC_V5_WORKER_PRE_CI_GOVERNOR=1）：记录日志跳过返回 0，兼容离线沙箱单测。
+worker_pre_ci_blast_radius_gate() { # <40-hex-tip> [base-sha]
+  local tip="$1" base_sha="${2:-}"
+  local force_gate="${OC_V5_WORKER_PRE_CI_GOVERNOR:-0}"
+  local gov_root="${OC_GOVERNOR_ROOT:-/opt/openclaude/harness-gate}"
+  local gov_bin="${OC_V5_GOVERNOR_BIN:-${gov_root}/bin/oc-governor}"
+
+  if [[ "$DRY" == 1 && "$force_gate" != 1 ]]; then
+    wlog "· [pre-ci-governor] DRY=1 且未设 OC_V5_WORKER_PRE_CI_GOVERNOR=1，跳过前置 DDL/爆破半径审计 (tip=${tip:0:12})"
+    return 0
+  fi
+  if [[ ! -x "$gov_bin" && "$force_gate" != 1 ]]; then
+    wlog "· [pre-ci-governor] 未检测到可执行宿主裁判 $gov_bin（且未设 OC_V5_WORKER_PRE_CI_GOVERNOR=1），跳过前置 DDL/爆破半径审计 (tip=${tip:0:12})"
+    return 0
+  fi
+  if ! declare -F v5_selfhost_check_blast_radius >/dev/null 2>&1; then
+    wlog "· [pre-ci-governor] v5_selfhost_check_blast_radius 未加载，跳过前置审计 (tip=${tip:0:12})"
+    return 0
+  fi
+
+  # 安全核验并回退 base_sha：仅接受合法 40-hex、不等于 tip 且为 tip 祖先的提交；
+  # 否则依次回退至 live/.complete 合法祖先 -> tip^ -> 空串（由 v5_selfhost_check_blast_radius 走 diff-tree --root，绝不拼出 git diff ..tip）。
+  if [[ -n "$base_sha" ]]; then
+    if [[ ! "$base_sha" =~ ^[0-9a-f]{40}$ || "$base_sha" == "$tip" ]] \
+      || ! git -C "$LEASE_REPO_ROOT" merge-base --is-ancestor "$base_sha" "$tip" 2>/dev/null; then
+      base_sha=""
+    fi
+  fi
+  if [[ -z "$base_sha" && -L "$LEASE_LIVE_LINK" ]]; then
+    local live_root="" live_sha=""
+    live_root="$(readlink -f -- "$LEASE_LIVE_LINK" 2>/dev/null || true)"
+    if [[ -n "$live_root" && -f "$live_root/.complete" ]]; then
+      live_sha="$(jq -er '.sourceCommit | select(test("^[0-9a-f]{40}$"))' "$live_root/.complete" 2>/dev/null || true)"
+      if [[ -n "$live_sha" && "$live_sha" != "$tip" ]] \
+        && git -C "$LEASE_REPO_ROOT" merge-base --is-ancestor "$live_sha" "$tip" 2>/dev/null; then
+        base_sha="$live_sha"
+      fi
+    fi
+  fi
+  if [[ -z "$base_sha" ]]; then
+    base_sha="$(git -C "$LEASE_REPO_ROOT" rev-parse --verify --quiet "${tip}^^{commit}" 2>/dev/null || true)"
+  fi
+
+  local first_ticket="" blast_out="" blast_rc=0
+  first_ticket="$(lease_sql "SELECT ticket_ref FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride' AND ticket_ref IS NOT NULL AND ticket_ref <> '' ORDER BY seq ASC LIMIT 1;" 2>/dev/null || true)"
+
+  blast_out="$(
+    export REPO_ROOT="$LEASE_REPO_ROOT"
+    export MASTER_LIVE_LINK="$LEASE_LIVE_LINK"
+    export OC_V5_TARGET_BRANCH="$LEASE_BRANCH"
+    if [[ -n "$first_ticket" ]]; then
+      export OC_V5_TICKET_ID="$first_ticket"
+    fi
+    v5_selfhost_check_blast_radius "$tip" "$base_sha" "$LEASE_BRANCH" 2>&1
+  )" || blast_rc=$?
+
+  if (( blast_rc == 0 )); then
+    local blast_summary=""
+    blast_summary="$(printf '%s\n' "$blast_out" | awk 'NF{line=$0} END{print line}' | tr '\r\t' '  ' | cut -c1-300)"
+    wlog "✓ [pre-ci-governor] tip ${tip:0:12} 前置 DDL/爆破半径审计通过 (base=${base_sha:+${base_sha:0:12}}${base_sha:-<root>})${blast_summary:+: $blast_summary}"
+    return 0
+  fi
+
+  local evidence="" max_chars=1500
+  evidence="$(printf '%s' "$blast_out" | tr -d '\r')"
+  if [[ -z "$evidence" ]]; then
+    evidence="v5_selfhost_check_blast_radius exit=${blast_rc} (无详细输出)"
+  elif (( ${#evidence} > max_chars )); then
+    evidence="${evidence:0:$max_chars}...(truncated, total=${#evidence} chars)"
+  fi
+
+  wlog "✗ [pre-ci-governor] tip ${tip:0:12} 前置 DDL/爆破半径审计拒绝 (rc=${blast_rc}, base=${base_sha:+${base_sha:0:12}}${base_sha:-<root>})，立即将待发 rides 转为 failed 并写入 outbox"
+  local rid=""
+  while read -r rid; do
+    [[ -n "$rid" ]] || continue
+    transition_with_outbox "$rid" registered failed "pre-ci-blast-radius-rejected(${tip:0:12})" \
+      "$(lease_body_failed "$rid" "前置 DDL/爆破半径审计拒绝 (tip ${tip:0:12})" "$evidence")" || true
+  done < <(lease_sql "SELECT id FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride' ORDER BY seq ASC;")
+  return 1
+}
+
 dispatch_train() {
   lease_release_policy_held && { wlog "unresolved release policy blocks dispatch"; return 0; }
   if declare -F worker_governor_blocks_dispatch >/dev/null 2>&1 && worker_governor_blocks_dispatch; then
     return 0
   fi
-  local pending open tip miss id now logf TRAIN_LANE TRAIN_LANE_REASON
+  local pending open tip miss id now logf TRAIN_LANE TRAIN_LANE_REASON TRAIN_BASE_SHA
   pending="$(lease_sql "SELECT COUNT(*) FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride';")"
   [[ "$pending" -gt 0 ]] || return 0
   open="$(lease_sql "SELECT id FROM train WHERE resource='$RESOURCE' AND status NOT IN ('committed','failed') LIMIT 1;")"
@@ -374,12 +463,17 @@ dispatch_train() {
           | while read -r w; do lease_sha_contained "$w" "$tip" || echo "$w"; done)"
   [[ -z "$miss" ]] || { wlog "tip ${tip:0:12} 不含 pending sha: $miss;不发车"; return 0; }
 
-  TRAIN_LANE="full"; TRAIN_LANE_REASON="default-full"
+  TRAIN_LANE="full"; TRAIN_LANE_REASON="default-full"; TRAIN_BASE_SHA=""
   if declare -F worker_resolve_train_lane >/dev/null 2>&1; then
     worker_resolve_train_lane "$tip"
   fi
   if declare -F worker_train_debounce_waiting >/dev/null 2>&1 && worker_train_debounce_waiting "$TRAIN_LANE"; then
     return 0
+  fi
+
+  # 前置 DDL / 爆破半径审计门：在等 GitHub CI 之前执行；拒绝立即转 failed 并通知，通过签发 voucher 零重复复用。
+  if declare -F worker_pre_ci_blast_radius_gate >/dev/null 2>&1; then
+    worker_pre_ci_blast_radius_gate "$tip" "${TRAIN_BASE_SHA:-}" || return 0
   fi
 
   # OCV5-957: Fast Lane 跳过前置 GitHub Actions CI 阻塞门（改为 Post-push 异步巡检）；

@@ -55,17 +55,24 @@ p0web_build() { # <sha> <live-rel>
   P0WEB_BUILD_DIR="$WEB_OVERLAY_ROOT/.build.${sha:0:12}.$$"
   rm -rf -- "$P0WEB_BUILD_DIR"
   mkdir -p -- "$P0WEB_BUILD_DIR" || die "无法创建构建目录 $P0WEB_BUILD_DIR"
-  git -C "$REPO_ROOT" archive "$sha" -- "${paths[@]}" | tar -x -C "$P0WEB_BUILD_DIR" \
+  chmod 0755 -- "$P0WEB_BUILD_DIR" || die "无法收敛构建目录权限 $P0WEB_BUILD_DIR"
+  git -C "$REPO_ROOT" archive "$sha" -- "${paths[@]}" | ( umask 022 && tar --no-same-permissions --no-same-owner -x -C "$P0WEB_BUILD_DIR" ) \
     || die "git archive $sha 前端构建输入失败"
   ln -s -- "$live/node_modules" "$P0WEB_BUILD_DIR/node_modules"
+  if declare -F master_seed_frontend_buildinfo >/dev/null 2>&1; then
+    master_seed_frontend_buildinfo "$live" "$P0WEB_BUILD_DIR" 1 || true
+  fi
   # 与 package.json "build"(tsc -b && vite build)同两步;tsconfig noEmit,vite 不读 tsc 产物,
   # 两步并行跑,两步都过才算构建通过。
   log "  构建 web-react @ ${sha:0:12}(tsc -b ∥ vite build,node_modules=live)"
   local tsc_rc=0 vite_rc=0 tsc_pid
-  ( cd "$P0WEB_BUILD_DIR/packages/web-react" && NODE_OPTIONS='--max-old-space-size=4096' "$P0WEB_BUILD_DIR/node_modules/.bin/tsc" -b ) &
+  ( umask 022 && cd "$P0WEB_BUILD_DIR/packages/web-react" && NODE_OPTIONS='--max-old-space-size=4096' "$P0WEB_BUILD_DIR/node_modules/.bin/tsc" -b ) &
   tsc_pid=$!
-  ( cd "$P0WEB_BUILD_DIR/packages/web-react" && "$P0WEB_BUILD_DIR/node_modules/.bin/vite" build ) || vite_rc=$?
+  ( umask 022 && cd "$P0WEB_BUILD_DIR/packages/web-react" && "$P0WEB_BUILD_DIR/node_modules/.bin/vite" build ) || vite_rc=$?
   wait "$tsc_pid" || tsc_rc=$?
+  if [[ "$tsc_rc" == 0 ]] && declare -F master_save_frontend_buildinfo >/dev/null 2>&1; then
+    master_save_frontend_buildinfo "$P0WEB_BUILD_DIR" || true
+  fi
   [[ "$tsc_rc" == 0 && "$vite_rc" == 0 ]] || die "web-react 构建失败 tsc=$tsc_rc vite=$vite_rc(线上未变)"
   P0WEB_DIST="$P0WEB_BUILD_DIR/packages/web-react/dist"
 }

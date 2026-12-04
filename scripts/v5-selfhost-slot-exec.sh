@@ -36,4 +36,8 @@ if [[ -n "${OC_SLOT_EXEC_OVERRIDE:-}" ]]; then
   exec "$OC_SLOT_EXEC_OVERRIDE"
 fi
 
-exec /usr/bin/npx tsx packages/cli/src/index.ts gateway
+if [[ -f "dist/master.mjs" ]]; then
+  exec /usr/bin/node dist/master.mjs gateway
+else
+  exec /usr/bin/npx tsx packages/cli/src/index.ts gateway
+fi

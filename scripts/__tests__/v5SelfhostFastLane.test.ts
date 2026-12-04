@@ -94,15 +94,23 @@ describe('1. v5-selfhost-lane-policy.sh classification matrix', () => {
 
     const fullPaths = [
       'migrations/001_init.sql',
+      'migrations/0361.test.sql',
+      'migrations/0361_test.sql',
+      'migrations/__tests__/0361.sql',
       'packages/commercial/src/db/migrations/0300_add_index.sql',
       'packages/storage/migrations/002_sessions.sql',
       'packages/protocol/src/frames.ts',
+      'packages/protocol/src/bar.ts',
+      'packages/protocol/rest-contract-snapshot.json',
       'package-lock.json',
       'bun.lock',
       'claude-code-best/bun.lock',
       'claude-code-best/package.json',
       'runtime-image-pin.json',
       'deploy/v5/runtime-image-pin.json',
+      'deploy/v5/selfhost-release-gates.json',
+      'deploy/v5/harness/cron-recommended-cadence.yaml',
+      'deploy/v5-selfhost/sshgate-insert.sh',
       'deploy/v5-selfhost/openclaude-v5-selfhost.service',
     ]
 
@@ -120,6 +128,14 @@ describe('1. v5-selfhost-lane-policy.sh classification matrix', () => {
       'packages/commercial/src/ws/handler.ts',
       'packages/gateway/src/router.ts',
       'packages/commercial/src/db/migrationHelper.ts',
+      'packages/protocol/src/__tests__/foo.test.ts',
+      'packages/protocol/src/agentRemote.test.ts',
+      'packages/protocol/src/foo.spec.ts',
+      'packages/protocol/README.md',
+      'deploy/v5/P0-RUNBOOK.md',
+      'deploy/v5/README.md',
+      'deploy/v5/guide.mdx',
+      'deploy/v5-selfhost/sshgate.test.sh',
       'scripts/oc-selfhost-land.sh',
       'docs/V5_SELFHOST_PLAYBOOK.md',
       'README.md',
@@ -573,6 +589,8 @@ describe('3. oc-lease & v5-lease-worker Fast Lane vs Full Lane scheduling', () =
       OC_V5_LEASE_BRANCH: 'feat/v5-selfhost',
       OC_V5_LEASE_LOG_DIR: logs,
       OC_V5_LEASE_DEPLOY_BIN: fakeDeploy,
+      OC_V5_GOVERNOR_BIN: join(sb.dir, 'no-governor'),
+      OC_GOVERNOR_ROOT: join(sb.dir, 'no-governor-root'),
       OC_V5_TRAIN_DEBOUNCE_SEC: '45',
       OC_V5_GH_REPO: 'dream-star-end/openclaude',
       OC_USER_ID: '3',
@@ -919,5 +937,106 @@ describe('4. Fast Lane deterministic smoke (skips external LLM canary) & Full La
     }
     assert.deepEqual(receiptsDoc.on.push?.branches, ['feat/v5-selfhost'])
     assert.ok(receiptsDoc.on.merge_group)
+
+    // Verify v5-selfhost-commercial.yml 4-shard parallel topology & zero-weakening gate contract
+    const commRaw = readFileSync(
+      join(REPO_ROOT, '.github/workflows/v5-selfhost-commercial.yml'),
+      'utf8',
+    )
+    const commDoc = parseYaml(commRaw) as {
+      name: string
+      jobs: Record<
+        string,
+        {
+          name?: string
+          needs?: string | string[]
+          if?: string
+          strategy?: { 'fail-fast'?: boolean; matrix?: { shard?: string[] } }
+          services?: Record<string, unknown>
+          steps?: Array<{
+            name?: string
+            uses?: string
+            run?: string
+            with?: Record<string, unknown>
+          }>
+        }
+      >
+    }
+    assert.equal(commDoc.name, 'V5 selfhost commercial')
+    assert.ok(commDoc.jobs.scope, 'scope job must remain')
+    assert.ok(commDoc.jobs.typecheck, 'typecheck job must remain')
+
+    const shardJob = commDoc.jobs['commercial-unit-shard']
+    assert.ok(shardJob, 'commercial-unit-shard job must exist')
+    assert.equal(shardJob.strategy?.['fail-fast'], false)
+    assert.deepEqual(shardJob.strategy?.matrix?.shard, ['1/4', '2/4', '3/4', '4/4'])
+    assert.ok(shardJob.services?.postgres && shardJob.services?.redis)
+    const shardSteps = shardJob.steps ?? []
+    assert.ok(
+      shardSteps.some(
+        (s) =>
+          typeof s.run === 'string' &&
+          s.run.includes('COMMERCIAL_UNIT_SHARD=${{ matrix.shard }}') &&
+          s.run.includes('npm run test:commercial:unit:gate'),
+      ),
+      'commercial-unit-shard must pass COMMERCIAL_UNIT_SHARD=${{ matrix.shard }} to test:commercial:unit:gate',
+    )
+    assert.ok(
+      shardSteps.some(
+        (s) =>
+          typeof s.run === 'string' &&
+          s.run.includes('libreoffice-writer') &&
+          s.run.includes('fonts-noto-cjk'),
+      ),
+      'commercial-unit-shard must keep isolated proof runtimes',
+    )
+    const shardUpload = shardSteps.find((s) => s.uses === 'actions/upload-artifact@v4')
+    assert.equal(shardUpload?.with?.['if-no-files-found'], 'error')
+
+    const pgJob = commDoc.jobs['commercial-pg-proofs']
+    assert.ok(pgJob, 'commercial-pg-proofs job must exist')
+    assert.ok(pgJob.services?.postgres && pgJob.services?.redis)
+    const pgSteps = pgJob.steps ?? []
+    for (const needle of [
+      'register.integ.test.ts',
+      'finalizeJournalReconciler.integ.test.ts',
+      'pgSessionsBackend.integ.test.ts',
+      'check-v5-system-pg-receipt-proofs.ts',
+    ]) {
+      assert.ok(
+        pgSteps.some((s) => typeof s.run === 'string' && s.run.includes(needle)),
+        `commercial-pg-proofs must include ${needle}`,
+      )
+    }
+    const pgUpload = pgSteps.find((s) => s.uses === 'actions/upload-artifact@v4')
+    assert.equal(pgUpload?.with?.name, 'system-pg-receipts-tap')
+    assert.equal(pgUpload?.with?.['if-no-files-found'], 'error')
+
+    const gateJob = commDoc.jobs['commercial-unit']
+    assert.ok(gateJob, 'commercial-unit summary gate job must remain')
+    assert.equal(gateJob.name, 'selfhost-commercial-unit (known-failures diff gate)')
+    assert.deepEqual(gateJob.needs, ['scope', 'commercial-unit-shard', 'commercial-pg-proofs'])
+    assert.match(
+      gateJob.if ?? '',
+      /!cancelled\(\)\s*&&\s*\(needs\.scope\.result != 'success' \|\| needs\.scope\.outputs\.run_commercial != 'false'\)/,
+    )
+    const gateSteps = gateJob.steps ?? []
+    assert.ok(
+      gateSteps.some(
+        (s) =>
+          typeof s.run === 'string' &&
+          s.run.includes('SHARD_RESULT') &&
+          s.run.includes('PG_PROOFS_RESULT'),
+      ),
+      'commercial-unit must explicitly assert both upstream jobs succeeded',
+    )
+    assert.ok(
+      gateSteps.some(
+        (s) =>
+          typeof s.run === 'string' &&
+          s.run.includes('node .github/scripts/check-known-failures-policy.mjs'),
+      ),
+      'commercial-unit must run known-failures admission policy',
+    )
   })
 })
