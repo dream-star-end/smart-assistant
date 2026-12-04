@@ -119,6 +119,7 @@ const TOOL_IDLE_MS = 20
 const DEFAULT_EXECUTION_ROOT = '/home/agent/.openclaude/.cc5-native-tools'
 const LEASE_RENEW_RETRY_MS = 60_000
 const inferredMimeBlocks = new WeakSet<RemoteDriverTurnContentBlock>()
+const optionalImageBlocks = new WeakSet<RemoteDriverTurnContentBlock>()
 
 function normalizeRemoteServiceTier(
   tier: unknown,
@@ -183,6 +184,9 @@ function extractRemoteTurnContent(
       }
       if (explicitMime === undefined && path !== undefined) {
         inferredMimeBlocks.add(normalizedBlock)
+      }
+      if (block.optional === true) {
+        optionalImageBlocks.add(normalizedBlock)
       }
       blocks.push(normalizedBlock)
     }
@@ -1216,6 +1220,7 @@ export class RemoteContainerLane {
       typeof params.input === 'string'
         ? params.input
         : params.input
+            .filter((block) => !(block.optional === true && block.type !== 'text'))
             .map((block) => (typeof block.text === 'string' ? block.text : `[${block.type}]`))
             .join('\n')
     remotePoolNeed(prompt.trim().length > 0, 'REMOTE_PROMPT_EMPTY')
@@ -1266,6 +1271,7 @@ export class RemoteContainerLane {
       maxImageBytes: this.laneOptions.maxImageBytes ?? DEFAULT_MAX_IMAGE_BYTES,
       blobResolver: this.laneOptions.blobResolver,
       isInferredMimeBlock: (block) => inferredMimeBlocks.has(block),
+      isOptionalBlock: (block) => optionalImageBlocks.has(block),
     })
   }
 
@@ -1316,6 +1322,8 @@ export class RemoteContainerLane {
       const epochAtStart = this.configEpoch
       const supportsVision = validated.payload.executionDescriptor.supportsVision
       const hasImageContent = validated.content?.some((b) => b.type === 'image') === true
+      const hasRequiredImageContent =
+        validated.content?.some((b) => b.type === 'image' && !optionalImageBlocks.has(b)) === true
       let resolvedContent: RemoteDriverTurnContentBlock[] | undefined = validated.content
         ? [...validated.content]
         : undefined
@@ -1323,8 +1331,13 @@ export class RemoteContainerLane {
         const visionTransportSupported =
           supportsVision === true &&
           isVisionTransportSupportedForDriver(this.binding.driverId, this.binding.authorityEngine)
-        remotePoolNeed(visionTransportSupported, 'REMOTE_VISION_CONTENT_UNSUPPORTED')
-        resolvedContent = await this.resolveTurnContentBlocks(validated.content!)
+        if (!visionTransportSupported) {
+          remotePoolNeed(!hasRequiredImageContent, 'REMOTE_VISION_CONTENT_UNSUPPORTED')
+          resolvedContent = undefined
+        } else {
+          const materialized = await this.resolveTurnContentBlocks(validated.content!)
+          resolvedContent = materialized.some((b) => b.type === 'image') ? materialized : undefined
+        }
       }
       const desiredFingerprint = frozenPolicy
         ? promptPrivacyFingerprint(frozenPolicy, this.opts.sessionId)

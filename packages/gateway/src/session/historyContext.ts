@@ -27,7 +27,7 @@ function isServerNoticeAssistantId(id: string): boolean {
 }
 
 /** Index of the latest assistant row an engine turn produced (server notices skipped). */
-function latestEngineAssistantIndex(messages: unknown[]): number {
+export function latestEngineAssistantIndex(messages: unknown[]): number {
   for (let i = messages.length - 1; i >= 0; i--) {
     const raw = messages[i]
     if (!raw || typeof raw !== 'object') continue
@@ -122,7 +122,7 @@ function isTrailingCurrentUserRow(raw: unknown, currentNorm: string): boolean {
   )
 }
 
-function trimTrailingCurrentUserMessages(messages: unknown[], currentUserText: string): unknown[] {
+export function trimTrailingCurrentUserMessages(messages: unknown[], currentUserText: string): unknown[] {
   const currentNorm = normForCompare(currentUserText)
   let end = messages.length
   while (end > 0 && isTrailingCurrentUserRow(messages[end - 1], currentNorm)) {
