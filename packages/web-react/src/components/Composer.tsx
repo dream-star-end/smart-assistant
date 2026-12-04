@@ -1153,14 +1153,10 @@ export function Composer({
           ))}
         </div>
       )}
-      {/* 输入区上方轻提示条：承接触屏「填入建议」、停止/上传状态、超长草稿与字数，确保 375px 底栏发送键永不溢出。 */}
+      {/* 输入区上方轻提示条：承接停止/上传状态、超长草稿与字数，确保 375px 底栏发送键永不溢出。 */}
       <ComposerStatusStrip
         steering={steering}
         onRecoverInterrupted={handleRecoverInterrupted}
-        coarsePointer={coarsePointer}
-        ghostRest={ghostRest}
-        busy={busy}
-        onAcceptPrediction={acceptPrediction}
         stopping={stopping}
         attachFailed={attachFailed}
         uploading={uploading}

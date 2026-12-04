@@ -51,10 +51,6 @@ describe("composerSteeringHelper", () => {
       createElement(ComposerStatusStrip, {
         steering: view,
         onRecoverInterrupted: () => {},
-        coarsePointer: false,
-        ghostRest: null,
-        busy: true,
-        onAcceptPrediction: () => {},
         stopping: false,
         attachFailed: false,
         uploading: false,
@@ -65,6 +61,40 @@ describe("composerSteeringHelper", () => {
     expect(container.firstChild).toBeNull();
     expect(screen.queryByTestId("composer-status-strip")).toBeNull();
     expect(screen.queryByTestId("composer-inflight-steering-hint")).toBeNull();
+    expect(screen.queryByTestId("composer-accept-prediction-touch")).toBeNull();
+  });
+
+  it("does not render touch 填入建议 button when prediction is present on coarse pointer", () => {
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(pointer: coarse)",
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    try {
+      render(
+        createElement(Composer, {
+          draftKey: "sess-touch-prediction",
+          busy: false,
+          stopping: false,
+          onSend: () => {},
+          prediction: {
+            next: { text: "帮我看下移动端抽屉里的滑块宽度是否够宽", source: "agent" },
+            candidates: [],
+          },
+        }),
+      );
+      expect(screen.queryByTestId("composer-accept-prediction-touch")).toBeNull();
+      expect(screen.queryByText("填入建议")).toBeNull();
+      expect(screen.queryByTestId("composer-status-strip")).toBeNull();
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
   });
 
   it("keeps Composer status strip unmounted while busy without notices and preserves Stop recovery capsule", () => {

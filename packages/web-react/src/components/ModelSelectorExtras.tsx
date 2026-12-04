@@ -241,7 +241,6 @@ export type ModelSelectorExtrasProps = {
   effortSupported?: readonly string[]
   effortActive?: PreferenceEffort | null
   showSwarmMode?: boolean
-  showSwarmUnsupportedHint?: boolean
   swarmMode?: boolean
   swarmRunning?: boolean
   onOpenChange: (open: boolean) => void
@@ -283,14 +282,12 @@ function computeExtrasSpeedSummary(opts: {
 function SwarmCollaborationExtrasSection({
   compact,
   showSwarmMode,
-  showSwarmUnsupportedHint,
   swarmMode,
   swarmRunning,
   onSelectSwarmMode,
 }: {
   compact: boolean
   showSwarmMode: boolean
-  showSwarmUnsupportedHint: boolean
   swarmMode: boolean
   swarmRunning: boolean
   onSelectSwarmMode?: (enabled: boolean) => void
@@ -352,16 +349,7 @@ function SwarmCollaborationExtrasSection({
       </div>
     )
   }
-  if (!showSwarmUnsupportedHint) return null
-  return (
-    <div
-      data-testid="model-picker-swarm-hint"
-      className="flex items-start gap-2 rounded-lg border border-border/70 bg-surface/70 px-2.5 py-2 text-caption text-muted"
-    >
-      <AtelierIcon name="swarm" size={13} className="mt-0.5 shrink-0 text-accent/80" />
-      <span className="leading-relaxed">当前模型不支持蜂群；切至带蜂群星轨徽标的模型即可启用蜂群协作。</span>
-    </div>
-  )
+  return null
 }
 
 /**
@@ -397,7 +385,6 @@ export function ModelSelectorExtras({
   effortSupported,
   effortActive,
   showSwarmMode = false,
-  showSwarmUnsupportedHint = false,
   swarmMode = false,
   swarmRunning = false,
   onOpenChange,
@@ -822,7 +809,6 @@ export function ModelSelectorExtras({
         <SwarmCollaborationExtrasSection
           compact={compact}
           showSwarmMode={showSwarmMode}
-          showSwarmUnsupportedHint={showSwarmUnsupportedHint}
           swarmMode={swarmMode}
           swarmRunning={swarmRunning}
           onSelectSwarmMode={onSelectSwarmMode}

@@ -1685,8 +1685,8 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     }
   })
 
-  it('非支持蜂群的模型在面板内展示触屏可读引导（品牌中性文案，不暴露内部代号）', async () => {
-    render(
+  it('非支持蜂群的模型在单栏与双栏执行参数面板内均不展示「不支持蜂群」引导条', async () => {
+    const { rerender } = render(
       <ModelSelector
         models={SWARM_MODELS}
         selectedId="claude-opus-5-5-native"
@@ -1698,9 +1698,24 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     )
     const trigger = screen.getByRole('button', { name: '选择对话模型' })
     openMenu(trigger)
-    const hint = await screen.findByTestId('model-picker-swarm-hint')
-    expect(hint.textContent).toContain('切至带蜂群星轨徽标的模型即可启用蜂群协作')
-    expect(hint.textContent).not.toContain('Antigravity')
+    await screen.findByTestId('model-picker-single-col')
+    expect(screen.queryByTestId('model-picker-swarm-hint')).toBeNull()
+
+    rerender(
+      <ModelSelector
+        models={SWARM_MODELS}
+        selectedId="claude-opus-5-5-native"
+        onSelect={() => {}}
+        effortSupported={['low', 'medium', 'high']}
+        effortActive="high"
+        onSelectEffort={() => {}}
+        swarmSupported={false}
+        swarmMode={false}
+        onSelectSwarmMode={() => {}}
+      />,
+    )
+    await screen.findByTestId('model-picker-two-col')
+    expect(screen.queryByTestId('model-picker-swarm-hint')).toBeNull()
   })
 
   it('OCV5-872: placement="composer" 渲染输入坞融合胶囊且桌面弹层向上右对齐展开', async () => {
