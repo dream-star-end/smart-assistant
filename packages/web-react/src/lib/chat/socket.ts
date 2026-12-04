@@ -829,6 +829,10 @@ export class ChatSocket implements SocketCtx {
     if (!sess) return false;
     const clientMessageId = paint.clientMessageId ?? sess._activeClientMessageId;
     if (!isClientMessageId(clientMessageId)) return false;
+    // CCB local background-task callbacks (`ccb-tn-*`) are not durable user dispatches
+    // and never receive server turn_recovery_jobs; deferring them leaves the UI stuck
+    // on 「正在自动重试…」 until grace timeout.
+    if (clientMessageId.startsWith("ccb-tn-")) return false;
     if (clientMessageId && sess._cancelledAutomaticRecoveryIds?.[clientMessageId] === true) {
       return false;
     }

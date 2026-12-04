@@ -249,6 +249,44 @@ describe('SubprocessRunner bounded shutdown', () => {
     assert.deepEqual(exits, [])
     assert.equal((runner as any).proc, newProc)
   })
+
+  it('suppresses drained exit emission when shutdown({ suppressExit: true }) recycles a pre-turn process via SIGKILL', async () => {
+    const runner = createRunner()
+    const proc = new EventEmitter() as EventEmitter & {
+      pid: number
+      stdin: { end: () => void }
+      kill: (sig?: string) => boolean
+    }
+    proc.pid = 999998
+    proc.stdin = { end: () => undefined }
+    proc.kill = () => {
+      queueMicrotask(() => proc.emit('close'))
+      return true
+    }
+    ;(runner as any).proc = proc
+    const exits: unknown[] = []
+    runner.on('exit', (info) => exits.push(info))
+
+    const oldGrace = process.env.OPENCLAUDE_RUNNER_SHUTDOWN_GRACE_MS
+    const oldFinal = process.env.OPENCLAUDE_RUNNER_SHUTDOWN_FINAL_DRAIN_MS
+    process.env.OPENCLAUDE_RUNNER_SHUTDOWN_GRACE_MS = '5'
+    process.env.OPENCLAUDE_RUNNER_SHUTDOWN_FINAL_DRAIN_MS = '50'
+    try {
+      await runner.shutdown({ suppressExit: true })
+      const forwarded = (runner as any)._forwardDrainedExitForProcess(proc, {
+        code: null,
+        signal: 'SIGKILL',
+        crashed: false,
+      })
+      assert.equal(forwarded, false)
+      assert.deepEqual(exits, [])
+    } finally {
+      if (oldGrace === undefined) delete process.env.OPENCLAUDE_RUNNER_SHUTDOWN_GRACE_MS
+      else process.env.OPENCLAUDE_RUNNER_SHUTDOWN_GRACE_MS = oldGrace
+      if (oldFinal === undefined) delete process.env.OPENCLAUDE_RUNNER_SHUTDOWN_FINAL_DRAIN_MS
+      else process.env.OPENCLAUDE_RUNNER_SHUTDOWN_FINAL_DRAIN_MS = oldFinal
+    }
+  })
 })
 
 describe('SubprocessRunner lossless stdout', () => {

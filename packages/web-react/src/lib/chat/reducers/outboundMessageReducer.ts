@@ -85,9 +85,6 @@ function isSuppressibleLegacyErrorTextFrame(
   frame: OutboundMessageWire,
 ): boolean {
   if (
-    sess._suppressErrorBubbleAtSeq === undefined ||
-    typeof frame.frameSeq !== "number" ||
-    frame.frameSeq !== sess._suppressErrorBubbleAtSeq ||
     !frame.isFinal ||
     !Array.isArray(frame.blocks) ||
     frame.blocks.length !== 1
@@ -97,7 +94,21 @@ function isSuppressibleLegacyErrorTextFrame(
   const first = frame.blocks[0];
   if (first?.kind !== "text") return false;
   const text = (first as { text?: unknown }).text;
-  return typeof text === "string" && text.startsWith("[error]");
+  if (typeof text !== "string" || !text.startsWith("[error]")) return false;
+  if (
+    sess._suppressErrorBubbleAtSeq !== undefined &&
+    typeof frame.frameSeq === "number" &&
+    frame.frameSeq === sess._suppressErrorBubbleAtSeq
+  ) {
+    return true;
+  }
+  // Defense-in-depth: CCB background-task callback turns (`ccb-tn-*`) never have a
+  // legacy-only consumer; suppress their bare `[error]` compat terminator even on
+  // replay when the paired `outbound.error` was already filtered or dropped.
+  if (typeof frame.clientMessageId === "string" && frame.clientMessageId.startsWith("ccb-tn-")) {
+    return true;
+  }
+  return false;
 }
 
 function resolveLegacyErrorTextSuppression(

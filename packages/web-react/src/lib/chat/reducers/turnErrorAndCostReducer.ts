@@ -431,13 +431,29 @@ function dispatchTerminalErrorPaint(
   if (canRecover) effects.scheduleAutomaticRecovery?.(sess.id, clientMessageId);
 }
 
+function isCcbTaskNotificationCmid(cmid: string | undefined): boolean {
+  return typeof cmid === "string" && cmid.startsWith("ccb-tn-");
+}
+
+const CCB_TASK_NOTIFICATION_INTERRUPTED_TEXT =
+  "后台任务回传时执行中断，请发送消息继续后续步骤。";
+
 export function applyOutboundError(
   sess: ChatSession,
   frame: OutboundErrorWire,
   effects: FrameEffects = {},
 ): void {
   if (isCutoverFencingBridgeError(frame.code, frame.message)) return;
-  if (shouldSuppressStaleOutboundError(sess, frame)) return;
+  if (shouldSuppressStaleOutboundError(sess, frame)) {
+    // Still suppress the paired compat `[error] ...` text final at frameSeq + 1
+    // so stale/suppressed errors never leak raw `[error]` prose into chat.
+    if (typeof frame.frameSeq === "number" && frame.frameSeq > 0) {
+      if (acceptFrameSeq(sess, frame)) {
+        sess._suppressErrorBubbleAtSeq = frame.frameSeq + 1;
+      }
+    }
+    return;
+  }
   if (typeof frame.frameSeq === "number" && frame.frameSeq > 0) {
     if (!acceptFrameSeq(sess, frame)) return;
     sess._suppressErrorBubbleAtSeq = frame.frameSeq + 1;
@@ -446,12 +462,20 @@ export function applyOutboundError(
     normalizeBridgeErrorCode(frame.code) === "upstream_failed" && frame.detail === "本轮已由用户停止。"
       ? "user_cancelled"
       : normalizeBridgeErrorCode(frame.code);
-  const userError = readUserError(frame.userError);
+  const rawUserError = readUserError(frame.userError);
+  const isCcbCallback = isCcbTaskNotificationCmid(frame.clientMessageId);
+  const text = isCcbCallback
+    ? CCB_TASK_NOTIFICATION_INTERRUPTED_TEXT
+    : friendlyBridgeErrorMessage(normalized, frame.message || "出错了");
+  const userError =
+    rawUserError && isCcbCallback
+      ? { ...rawUserError, message: CCB_TASK_NOTIFICATION_INTERRUPTED_TEXT }
+      : rawUserError;
   dispatchTerminalErrorPaint(
     sess,
     {
       normalized,
-      text: friendlyBridgeErrorMessage(normalized, frame.message || "出错了"),
+      text,
       detail: safeBridgeErrorDetail(normalized, frame.traceId),
       ...(frame.clientMessageId ? { clientMessageId: frame.clientMessageId } : {}),
       ...(typeof frame.traceId === "string" && frame.traceId ? { traceId: frame.traceId } : {}),

@@ -22,6 +22,7 @@ import {
 } from "../billing/finalizeJournalReconciler.js";
 import type { PreCheckRedis } from "../billing/preCheck.js";
 import { recoverRemoteNativeTurnBilling } from "../billing/remoteNativeTurnBilling.js";
+import { reclaimVanishedContainerOrphans } from "../billing/remoteOrphanReclaimer.js";
 import type { CommercialConfig } from "../config.js";
 import { startConnectorSweeper } from "../connectors/sweeper.js";
 import { getPool } from "../db/index.js";
@@ -276,6 +277,10 @@ function registerFinalizeAndLiveFrameMembers(deps: CoreOpsLeaderMembersDeps): vo
                   { pool: getPool(), preCheckRedis, log: rootLogger.child({ subsys: "remoteNativeBillingRecovery" }) },
                   { limit: 20 },
                 ),
+                reclaimVanishedContainerOrphans({
+                  pool: getPool(),
+                  log: rootLogger.child({ subsys: "remoteOrphanReclaimer" }),
+                }),
               ]);
               if (results.some((result) => result.status === "rejected")) {
                 throw new Error("BOX_RECOVERY_PARTIAL_FAILURE");

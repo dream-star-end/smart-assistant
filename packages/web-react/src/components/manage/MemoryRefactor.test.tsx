@@ -359,4 +359,57 @@ describe("MemoryAutomationModal & scope=memory 技能彻底剥离", () => {
     await waitFor(() => expect(restoreSpy).toHaveBeenCalledWith(auth, "main", { id: "arch-m1" }));
     expect(onChanged).toHaveBeenCalled();
   });
+
+  test("全面优化模式不再展示永远不会更新的旧版失败回执", async () => {
+    vi.spyOn(api, "getPreferences").mockResolvedValue({
+      prefs: { auto_dream_enabled: true },
+      features: {
+        auto_dream: {
+          eligible: true,
+          available: true,
+          enabled: true,
+          effective: true,
+          legacy_enabled: true,
+          minimum_plan_code: "pro",
+          min_interval_hours: 24,
+          min_new_sessions: 3,
+        },
+      },
+    });
+    const reportSpy = vi.spyOn(api, "getAutoDreamReport").mockResolvedValue({
+      status: "failed",
+      mode: "optimizer_v2",
+      pendingSessions: 5,
+      lastReport: {
+        status: "failed",
+        finishedAt: new Date().toISOString(),
+        sessionsReviewed: 5,
+        summary: "本次整理未完成，没有改动记忆。",
+        created: [],
+        updated: [],
+        deleted: [],
+      },
+    });
+    vi.spyOn(api, "getContextHealth").mockResolvedValue(MIXED_REPORT);
+    vi.spyOn(api, "listArchivedMemories").mockResolvedValue({ items: [] });
+
+    render(
+      <TooltipProvider>
+        <ToastProvider>
+          <MemoryAutomationModal
+            open
+            onOpenChange={vi.fn()}
+            auth={auth}
+            agentId="main"
+            onChanged={vi.fn()}
+          />
+        </ToastProvider>
+      </TooltipProvider>,
+    );
+
+    expect(await screen.findByTestId("memory-automation-modal")).toBeInTheDocument();
+    await waitFor(() => expect(reportSpy).toHaveBeenCalled());
+    expect(screen.queryByText("最近一次自动学习回执")).not.toBeInTheDocument();
+    expect(screen.queryByText(/本次整理未完成/)).not.toBeInTheDocument();
+  });
 });

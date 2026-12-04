@@ -285,6 +285,10 @@ export class SubprocessRunner extends EventEmitter {
   private starting = false
   private closed = false
   private shuttingDown = false
+  /** Processes intentionally recycled before a new turn starts in submit(); their
+   * shutdown exit (including SIGKILL escalation) must not emit `'exit'` onto the
+   * new turn's already-attached listener as a fake `SERVICE_RESTART`. */
+  private readonly suppressedExitProcs = new WeakSet<ChildProcessWithoutNullStreams>()
   /** Current process generation's stdout-close barrier. A bounded shutdown
    * may return while an escaped descendant still owns the pipe; persistence
    * awaits this promise so those late paid bytes remain part of the turn. */
@@ -1374,11 +1378,11 @@ export class SubprocessRunner extends EventEmitter {
       shouldRecycleForVisionCapability(this.spawnedExecutionDescriptor, runtime.descriptor)
     ) {
       // vision 决定 spawn-time prompt/upload fallback；长驻进程不能只靠 stdin env 热改。
-      await this.shutdown()
+      await this.shutdown({ suppressExit: true })
     }
     if (this.pendingConsultRespawn) {
       this.pendingConsultRespawn = false
-      await this.shutdown()
+      await this.shutdown({ suppressExit: true })
     }
     this.currentExecutionDescriptor = runtime.descriptor
     this.currentExecutionDescriptorEnv = runtime.descriptor
@@ -1399,7 +1403,7 @@ export class SubprocessRunner extends EventEmitter {
       })
       const fingerprint = officialCcProxySpawnFingerprint(spawnEnv, this.opts.traceId)
       if (this.proc && this.spawnedOfficialHeaderFingerprint !== fingerprint) {
-        await this.shutdown()
+        await this.shutdown({ suppressExit: true })
       }
       this.pendingOfficialSpawnEnv = spawnEnv
     }
@@ -2282,6 +2286,11 @@ export class SubprocessRunner extends EventEmitter {
     proc: ChildProcessWithoutNullStreams,
     info: RunnerExitInfo,
   ): boolean {
+    if (this.suppressedExitProcs.has(proc)) {
+      this.suppressedExitProcs.delete(proc)
+      if (this.proc === proc) this.proc = null
+      return false
+    }
     if (this.proc !== proc) {
       runnerLog.info('stale drained subprocess exit ignored', {
         sessionKey: this.opts.sessionKey,
@@ -2295,7 +2304,7 @@ export class SubprocessRunner extends EventEmitter {
     return true
   }
 
-  async shutdown(): Promise<void> {
+  async shutdown(opts?: { suppressExit?: boolean }): Promise<void> {
     this.currentTurnHeaders = undefined
     // Drop shared in-flight start so a hung preheat cannot be reused by submit().
     this._startEpoch += 1
@@ -2314,6 +2323,9 @@ export class SubprocessRunner extends EventEmitter {
       this._boundRepoBinding = null
       this.cleanupSessionDir()
       return
+    }
+    if (opts?.suppressExit === true) {
+      this.suppressedExitProcs.add(this.proc)
     }
     this.shuttingDown = true
     // Who is recycling a live engine process is the single most useful fact

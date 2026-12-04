@@ -3568,6 +3568,68 @@ describe("applyOutboundError double-frame suppression (§11)", () => {
     expect(s.messages.filter((m) => m._errorCode)).toHaveLength(0);
   });
 
+  test("suppressed stale outbound.error still arms _suppressErrorBubbleAtSeq so trailing [error] text never leaks into chat", () => {
+    const s = sess();
+    const user = addMessage(s, "user", "hi", { status: "replied", ts: 1 });
+    addMessage(s, "assistant", "done", { _clientMessageId: user.id, _turnTapeComplete: true, ts: 2 });
+    s._sendingInFlight = false;
+    s._activeClientMessageId = undefined;
+
+    applyOutboundError(s, {
+      type: "outbound.error",
+      sessionKey: "k",
+      channel: "webchat",
+      peer: { id: "s1", kind: "dm" },
+      clientMessageId: "ccb-tn-bwwpm2hx7",
+      code: "upstream_failed",
+      message: "任务执行暂时中断，请直接重试本条消息",
+      isFinal: false,
+      frameSeq: 17526,
+      ts: 10,
+    } as never);
+    expect(s._suppressErrorBubbleAtSeq).toBe(17527);
+
+    applyOutboundMessage(s, msgFrame({
+      clientMessageId: "ccb-tn-bwwpm2hx7",
+      frameSeq: 17527,
+      ts: 11,
+      isFinal: true,
+      blocks: [{ kind: "text", text: "[error] 任务执行暂时中断，请直接重试本条消息" }],
+    }));
+    expect(s.messages.some((m) => m.text.startsWith("[error]"))).toBe(false);
+  });
+
+  test("active ccb-tn-* callback error uses friendly continuation copy and skips deferred automatic retry", () => {
+    const s = sess();
+    s._sendingInFlight = true;
+    s._activeClientMessageId = "ccb-tn-b025jhv1i";
+    applyOutboundError(s, {
+      type: "outbound.error",
+      sessionKey: "k",
+      channel: "webchat",
+      peer: { id: "s1", kind: "dm" },
+      clientMessageId: "ccb-tn-b025jhv1i",
+      code: "upstream_failed",
+      message: "任务执行暂时中断，请直接重试本条消息",
+      isFinal: false,
+      frameSeq: 17618,
+      ts: 20,
+    } as never);
+    const errRow = s.messages.find((m) => m._errorCode === "upstream_failed");
+    expect(errRow).toBeDefined();
+    expect(errRow?.text).toBe("后台任务回传时执行中断，请发送消息继续后续步骤。");
+    expect(errRow?.text).not.toContain("请直接重试本条消息");
+
+    const sock = makeSocket();
+    sock.sessions.set("s1", s);
+    expect(sock.deferTerminalErrorForRecovery("s1", {
+      normalized: "service_restart",
+      text: "后台任务回传时执行中断，请发送消息继续后续步骤。",
+      clientMessageId: "ccb-tn-b025jhv1i",
+    }, true)).toBe(false);
+    sock.stop();
+  });
+
   test("legacy bridge error 无 final：本地收尾后立即 persist false", () => {
     const s = sess();
     addMessage(s, "user", "hi", { status: "sent", ts: 1 });
