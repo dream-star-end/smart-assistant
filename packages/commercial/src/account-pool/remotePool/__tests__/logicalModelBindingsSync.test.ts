@@ -1658,16 +1658,14 @@ describe('resolveSelfhostLogicalModelPoolTarget', () => {
       {
         modelId: 'MiniMax-M4',
         engine: 'ccb',
-        providerId: 'minimax',
         upstreamModelId: 'MiniMax-M4',
         contextWindow: 1000000,
         placement: 'local',
         state: 'active',
-        capabilityProfile: {
-          supports_vision: true,
-          reasoning: { supported: ['low', 'medium', 'high', 'xhigh', 'max'], codex_model_default: null },
-          ccb: { capability_zero: true, supports_thinking: true },
-        },
+        capabilityProfile: makeProfile({
+          reasoning: { supported: ['low', 'medium', 'high', 'xhigh', 'max'], codexModelDefault: null },
+          ccb: { capabilityZero: true, supportsThinking: true },
+        }),
         defaultEffort: 'high',
       },
     ])
