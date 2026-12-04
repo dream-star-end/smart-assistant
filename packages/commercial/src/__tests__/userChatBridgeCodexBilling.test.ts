@@ -2848,7 +2848,7 @@ describe("userChatBridge / codex relay — route expiry", () => {
     });
   });
   after(async () => {
-    delete process.env.DRAIN_BILLING_MS;
+    Reflect.deleteProperty(process.env, "DRAIN_BILLING_MS");
     await stopRig(rig);
   });
   beforeEach(() => {

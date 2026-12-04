@@ -2706,7 +2706,7 @@ describe('OCV5-1019: remote-native-v4 delegate liveness protection in turnDispat
       false,
     )
     const scanSql = pool.queries.find((q) => q.includes('-- closeVisibleOrphans') && !q.includes('lock'))
-    assert.ok(scanSql && scanSql.includes('remote_v4_alive_at'), 'scan SQL must select remote_v4_alive_at')
+    assert.ok(scanSql?.includes('remote_v4_alive_at'), 'scan SQL must select remote_v4_alive_at')
   })
 
   test('16min tapeless remote-v4 delegate whose remote_v4_alive_at is stale (>15min) and container_running=false still converges', async () => {

@@ -395,7 +395,7 @@ export function applyServiceRestartFold(
       }
       if (completedTs > maxEventTs) maxEventTs = completedTs;
     } else if (!tool.completed) {
-      delete tool.ts;
+      Reflect.deleteProperty(tool, "ts");
     }
   }
 

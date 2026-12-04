@@ -1001,7 +1001,7 @@ describe('OCV5-926: terminal no-billing durable Codex journal reconciliation (in
       stage: 'billing_recovery',
     })
     const fr = await query<{ outcome: string }>(
-      `SELECT outcome FROM product_friction_events WHERE event_key = $1`,
+      'SELECT outcome FROM product_friction_events WHERE event_key = $1',
       [frictionKey],
     )
     assert.equal(fr.rows[0]?.outcome, 'abandoned')
