@@ -1,9 +1,9 @@
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { Composer } from "../Composer";
 import { ModelSelector } from "../ModelSelector";
 import { Alert, Button, useToast } from "../ui";
 import { QueuedSendListLazy } from "./lazyTimelineCards";
-import { deriveComposerTurnPulse } from "./composerPulse";
+import { buildAppChatTrayItems, resolveAdvisorModelLabel } from "./composerTrayProviders";
 import type { AppChatViewportProps } from "./AppChatViewport";
 import { type BannerKind, collapsedBannersLabel, resolveBanners } from "../../lib/bannerStack";
 import {
@@ -304,9 +304,11 @@ function buildComposerHandlers(props: AppChatViewportProps) {
 }
 
 export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTopUp: () => void }) {
-  const { demo, gated, activeId, activeSess, chat } = props;
+  const { demo, gated, activeId, activeSess, chat, setSwarmMode, setCollabMode } = props;
+  const { latestSwarm, latestCard, openBoard } = props.swarmUi;
   const handlers = buildComposerHandlers(props);
   const environmentPreparing = !demo && chat.provisioning;
+  const [playbookOpenNonce, setPlaybookOpenNonce] = useState(0);
   const recentSessions = useMemo(
     () =>
       props.sessions
@@ -315,16 +317,53 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
         .map((s) => ({ id: s.id, title: s.title, updatedAt: s.updatedAt })),
     [props.sessions],
   );
-  // 订阅 chat.version 与 sending，在运行中从已有实时内存状态派生单行脉搏条。
-  const turnPulse = useMemo(() => {
-    if (!props.sending) return null;
-    void chat.version;
-    return deriveComposerTurnPulse({
-      activeSess,
-      timelineMessages: props.timelineMessages,
-      environmentPreparing,
-    });
-  }, [props.sending, chat.version, activeSess, props.timelineMessages, environmentPreparing]);
+  const contextCompactBusy = Boolean(activeSess?._compactingManual || activeSess?._turnStatus === "compacting");
+  const advisorModelLabel = resolveAdvisorModelLabel(props.collabUi.advisorModel, props.collabUi.advisorModels);
+  const latestSwarmCardId = latestCard?.messageId;
+  const latestSwarmBlockId = latestCard?.blockId;
+  const trayItems = useMemo(
+    () =>
+      buildAppChatTrayItems({
+        demo,
+        isMainAgent: props.agent.id === "main",
+        sending: props.sending,
+        swarmSupported: props.swarmSupported,
+        swarmMode: props.swarmMode,
+        latestSwarm,
+        onOpenSwarmBoard: latestSwarm
+          ? () =>
+              openBoard({
+                snapshot: latestSwarm,
+                cardId: latestSwarmCardId,
+                blockId: latestSwarmBlockId,
+              })
+          : undefined,
+        onOpenPlaybooks: () => setPlaybookOpenNonce((n) => n + 1),
+        onExitSwarmMode: () => setSwarmMode(false, { persistDefault: false }),
+        collabMode: props.collabMode,
+        advisorModelLabel,
+        onExitCollabMode: () => setCollabMode("solo"),
+        contextCompactBusy,
+        onOpenContextHealth: handlers.onOpenContextHealth,
+      }),
+    [
+      demo,
+      props.agent.id,
+      props.sending,
+      props.swarmSupported,
+      props.swarmMode,
+      latestSwarm,
+      latestSwarmCardId,
+      latestSwarmBlockId,
+      openBoard,
+      setSwarmMode,
+      props.collabMode,
+      advisorModelLabel,
+      setCollabMode,
+      contextCompactBusy,
+      handlers.onOpenContextHealth,
+    ],
+  );
 
   // OCV5-1040: 非默认全能助手或召唤了专家团时在输入卡左上方呈现圆润专家药丸（参考图 6）。
   const activeExpertPill = useMemo(() => {
@@ -362,10 +401,6 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
         onSend={props.guardAndSend}
         busy={props.sending}
         stopping={activeSess?._recoveryStatus?.kind === "stopping"}
-        turnPhaseLabel={turnPulse?.phaseLabel}
-        turnSummary={turnPulse?.summary}
-        todoProgress={turnPulse?.todoProgress}
-        turnStartedAt={turnPulse?.turnStartedAt}
         onStop={props.stopTurn}
         disabled={gated}
         environmentPreparing={environmentPreparing}
@@ -391,8 +426,10 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
         sendKey={props.composerPrefs.sendKey}
         fontSize={props.composerPrefs.fontSize}
         goalOpenRequest={props.goalOpenNonce}
+        playbookOpenRequest={playbookOpenNonce}
+        trayItems={trayItems}
         contextPressure={demo ? null : (activeSess?._contextPressure ?? null)}
-        contextCompactBusy={Boolean(activeSess?._compactingManual || activeSess?._turnStatus === "compacting")}
+        contextCompactBusy={contextCompactBusy}
         hasActiveSession={Boolean(activeId && !demo)}
         {...handlers}
         modelSlot={<AppChatModelSelectorSlot {...props} />}

@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { BRAND } from "../lib/brand";
+import { COMPOSER_TRAY_PRIORITY } from "./chat/composerTray";
 import { Composer, ENV_PREP_EXPECTED_MS, SWARM_PLACEHOLDER, WEBSITE_MODE_PLACEHOLDER } from "./Composer";
 import { ToastProvider } from "./ui";
 
@@ -41,15 +42,15 @@ describe("Composer 两行式布局", () => {
     expect(inputRow.compareDocumentPosition(toolRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // 已彻底消灭 <640px 独立底部悬浮废行 composer-repo-slot-mobile。
     expect(screen.queryByTestId("composer-repo-slot-mobile")).toBeNull();
-    // 未绑定仓库且无项目时：顶部微上下文条不占位；全端统一将「关联 GitHub 仓库」收进「+」菜单，底栏不再重复展示（OCV5-861）。
-    expect(screen.queryByTestId("composer-context-bar")).toBeNull();
+    // 未绑定仓库且无项目时：顶部通用托盘不占位；全端统一将「关联 GitHub 仓库」收进「+」菜单，底栏不再重复展示（OCV5-861）。
+    expect(screen.queryByTestId("composer-tray-header")).toBeNull();
     expect(screen.queryByTestId("composer-repo-slot")).toBeNull();
     expect(screen.queryByRole("button", { name: "关联 GitHub 仓库" })).toBeNull();
     // 守住 <768px 16px (text-base) 防 iOS 缩放红线。
     expect(textarea).toHaveClass("text-base", "md:text-sm");
   });
 
-  test("已绑定仓库或项目时在卡片顶部微上下文条展示紧凑 chips，且未绑定仓库可通过「+」菜单触发", () => {
+  test("已绑定仓库或项目时在顶部通用托盘展示（默认收折多条支持展开），且未绑定仓库可通过「+」菜单触发", () => {
     const onOpenRepo = vi.fn();
     const { rerender } = render(
       <Composer
@@ -82,11 +83,15 @@ describe("Composer 两行式布局", () => {
         projectSlot={<span data-testid="fake-project">项目 A</span>}
       />,
     );
-    const contextBar = screen.getByTestId("composer-context-bar");
+    const trayHeader = screen.getByTestId("composer-tray-header");
     const shell = screen.getByTestId("composer-shell");
-    expect(shell).toContainElement(contextBar);
-    expect(contextBar).toContainElement(screen.getByTestId("fake-project"));
-    expect(contextBar).toContainElement(screen.getByTestId("composer-repo-slot"));
+    expect(shell).toContainElement(trayHeader);
+    expect(trayHeader).toContainElement(screen.getByTestId("fake-project"));
+    // 默认 maxVisible=1 收折低优先级仓库条目为 +1，展开后完整可见
+    const overflowToggle = screen.getByTestId("composer-tray-overflow-toggle");
+    expect(overflowToggle).toHaveTextContent("+1");
+    fireEvent.click(overflowToggle);
+    expect(trayHeader).toContainElement(screen.getByTestId("composer-repo-slot"));
     expect(screen.getByTestId("composer-tool-row")).not.toContainElement(screen.getByTestId("composer-repo-slot"));
     expect(screen.queryByTestId("composer-repo-slot-mobile")).toBeNull();
   });
@@ -199,9 +204,9 @@ describe("Composer environment preparing", () => {
   });
 });
 
-// OCV5-998: 运行中主圆钮「停止 ⇄ 发送」智能切换 + 顶栏逃生停止钮 + 零冗余排队入口。
-describe("Composer 生成中主圆钮停止⇄发送切换与逃生停止", () => {
-  test("busy 空输入框显示停止钮、无多余排队入口；输入文字后主圆钮切换为发送，顶栏浮现唯一逃生停止钮，发送清空后切回停止", () => {
+// OCV5-998 / OCV5-1044: 运行中主圆钮「停止 ⇄ 发送」智能切换 + 底栏紧邻次级停止钮 + 零冗余排队入口。
+describe("Composer 生成中主圆钮停止⇄发送切换与底栏次级停止", () => {
+  test("busy 空输入框显示停止钮、无多余排队入口；输入文字后主圆钮切换为发送，紧左侧浮现唯一次级停止钮，发送清空后切回停止", () => {
     const onSend = vi.fn();
     const onStop = vi.fn();
     render(
@@ -209,10 +214,10 @@ describe("Composer 生成中主圆钮停止⇄发送切换与逃生停止", () =
         <Composer busy onSend={onSend} onStop={onStop} />
       </ToastProvider>,
     );
-    // 态 A：运行中且空输入框 -> 主圆钮为停止，无策略下拉、无独立排队钮、无顶栏逃生停止钮
+    // 态 A：运行中且空输入框 -> 主圆钮为停止，无策略下拉、无独立排队钮、无次级停止钮
     expect(screen.queryByTestId("composer-running-send-mode")).toBeNull();
     expect(screen.queryByTestId("composer-running-send-btn")).toBeNull();
-    expect(screen.queryByTestId("composer-tray-stop-btn")).toBeNull();
+    expect(screen.queryByTestId("composer-inline-stop-btn")).toBeNull();
     const stopOnly = screen.getByRole("button", { name: "停止" });
     expect(stopOnly).toHaveAttribute("title", "停止生成");
     expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
@@ -220,29 +225,30 @@ describe("Composer 生成中主圆钮停止⇄发送切换与逃生停止", () =
     // 仅输入空白仍维持停止态
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "   " } });
     expect(screen.getByRole("button", { name: "停止" })).toBe(stopOnly);
-    expect(screen.queryByTestId("composer-tray-stop-btn")).toBeNull();
+    expect(screen.queryByTestId("composer-inline-stop-btn")).toBeNull();
 
-    // 态 B：输入文字 -> 主圆钮切为发送，顶栏出现逃生停止钮，全屏仍仅唯一 Stop 控件（T35）
+    // 态 B：输入文字 -> 主圆钮切为发送，紧左侧出现次级停止钮，全屏仍仅唯一 Stop 控件（T35）
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "生成中先排上这一条" } });
     const sendBtn = screen.getByRole("button", { name: "发送" });
     expect(sendBtn).not.toBeDisabled();
     expect(sendBtn).toHaveAttribute("title", "加入待发送队列，可在上方卡片中立即发送或编辑");
-    const trayStop = screen.getByTestId("composer-tray-stop-btn");
-    expect(trayStop).toHaveTextContent("停止");
-    expect(screen.getAllByRole("button", { name: "停止" })).toEqual([trayStop]);
+    const inlineStop = screen.getByTestId("composer-inline-stop-btn");
+    expect(screen.getByTestId("composer-tool-row")).toContainElement(inlineStop);
+    expect(inlineStop.compareDocumentPosition(sendBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "停止" })).toEqual([inlineStop]);
 
-    // 点击发送入队并清空输入 -> 主圆钮自动切回停止，逃生停止钮消失
+    // 点击发送入队并清空输入 -> 主圆钮自动切回停止，次级停止钮消失
     fireEvent.click(sendBtn);
     expect(onSend).toHaveBeenCalledWith("生成中先排上这一条", undefined, undefined);
     expect(onStop).not.toHaveBeenCalled();
     expect(screen.getByRole("textbox")).toHaveValue("");
     expect(screen.getByRole("status")).toHaveTextContent("已加入队列，本轮结束后发送");
-    expect(screen.queryByTestId("composer-tray-stop-btn")).toBeNull();
+    expect(screen.queryByTestId("composer-inline-stop-btn")).toBeNull();
     expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
     expect(screen.getByRole("button", { name: "停止" })).toHaveAttribute("title", "停止生成");
   });
 
-  test("busy 输入一半时点击顶栏逃生停止钮直接停止，且不丢失用户刚输入的草稿", () => {
+  test("busy 输入一半时点击次级停止钮直接停止，且不丢失用户刚输入的草稿", () => {
     const onStop = vi.fn();
     render(
       <ToastProvider>
@@ -251,7 +257,7 @@ describe("Composer 生成中主圆钮停止⇄发送切换与逃生停止", () =
     );
     const textbox = screen.getByRole("textbox");
     fireEvent.change(textbox, { target: { value: "我还没打完的话" } });
-    fireEvent.click(screen.getByTestId("composer-tray-stop-btn"));
+    fireEvent.click(screen.getByTestId("composer-inline-stop-btn"));
     expect(onStop).toHaveBeenCalledTimes(1);
     expect(textbox).toHaveValue("我还没打完的话");
   });
@@ -275,11 +281,11 @@ describe("Composer 生成中主圆钮停止⇄发送切换与逃生停止", () =
     Object.defineProperty(fileInput, "files", { value: [file], configurable: true });
     fireEvent.change(fileInput);
 
-    // 上传中：主圆钮切为发送但禁用并给出清晰提示，顶栏逃生停止钮可用
+    // 上传中：主圆钮切为发送但禁用并给出清晰提示，次级停止钮可用
     const sendBtn = await screen.findByRole("button", { name: "发送" });
     expect(sendBtn).toBeDisabled();
     expect(sendBtn).toHaveAttribute("title", "附件上传中");
-    expect(screen.getByTestId("composer-tray-stop-btn")).toBeInTheDocument();
+    expect(screen.getByTestId("composer-inline-stop-btn")).toBeInTheDocument();
 
     await act(async () => {
       resolveUpload({ kind: "file", url: "/api/media/spec.md", filename: "spec.md" });
@@ -288,7 +294,7 @@ describe("Composer 生成中主圆钮停止⇄发送切换与逃生停止", () =
     await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).not.toBeDisabled());
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     expect(onSend).toHaveBeenCalledWith("", [{ kind: "file", url: "/api/media/spec.md", filename: "spec.md" }], undefined);
-    expect(screen.queryByTestId("composer-tray-stop-btn")).toBeNull();
+    expect(screen.queryByTestId("composer-inline-stop-btn")).toBeNull();
     expect(screen.getByRole("button", { name: "停止" })).toBeInTheDocument();
   });
 
@@ -309,7 +315,7 @@ describe("Composer 生成中主圆钮停止⇄发送切换与逃生停止", () =
       </ToastProvider>,
     );
     expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
-    expect(screen.queryByTestId("composer-tray-stop-btn")).toBeNull();
+    expect(screen.queryByTestId("composer-inline-stop-btn")).toBeNull();
     const stopBtn = screen.getByRole("button", { name: "停止" });
     fireEvent.click(stopBtn);
     expect(onStop).toHaveBeenCalledTimes(1);
@@ -332,11 +338,11 @@ describe("Composer 生成中主圆钮停止⇄发送切换与逃生停止", () =
     expect(screen.queryByText("已加入队列，本轮结束后发送")).toBeNull();
   });
 
-  test("stopping 态即使有草稿也保持「正在停止」禁用态且不出现逃生停止钮", () => {
+  test("stopping 态即使有草稿也保持「正在停止」禁用态且不出现次级停止钮", () => {
     render(<Composer busy stopping onSend={() => {}} onStop={() => {}} />);
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "x" } });
     expect(screen.getByRole("button", { name: "正在停止" })).toBeDisabled();
-    expect(screen.queryByTestId("composer-tray-stop-btn")).toBeNull();
+    expect(screen.queryByTestId("composer-inline-stop-btn")).toBeNull();
     expect(screen.queryByTestId("composer-running-send-btn")).toBeNull();
     expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
   });
@@ -695,10 +701,14 @@ describe("OCV5-992 Composer + 全能上下文菜单 / 网站模式 / 运行中�
     fireEvent.click(libOpt);
     expect(screen.getByTestId("composer-library-chip-asset-1")).toBeInTheDocument();
 
-    // 4) 开启网站构建模式，验证底部高亮「网站」胶囊与占位符
+    // 4) 开启网站构建模式，验证迁入顶部通用托盘且底栏无旧胶囊
     openPlusMenu();
     fireEvent.click(screen.getByTestId("composer-menu-website-mode"));
-    expect(screen.getByTestId("composer-website-mode-pill")).toHaveTextContent("网站");
+    const websiteTray = screen.getByTestId("composer-website-mode-tray");
+    expect(screen.getByTestId("composer-tray-header")).toContainElement(websiteTray);
+    expect(websiteTray).toHaveTextContent("网站构建模式");
+    expect(websiteTray).toHaveTextContent("按站点工程规范构建与预览");
+    expect(screen.queryByTestId("composer-website-mode-pill")).toBeNull();
     expect(screen.getByLabelText("消息输入框")).toHaveAttribute("placeholder", WEBSITE_MODE_PLACEHOLDER);
 
     // 5) 发送后附带清晰上下文提示并清空已挂载胶囊
@@ -713,9 +723,10 @@ describe("OCV5-992 Composer + 全能上下文菜单 / 网站模式 / 运行中�
     expect(sentText).toContain("生成一个产品落地页");
     expect(screen.queryByTestId("composer-context-chips")).toBeNull();
 
-    // 6) 点胶囊关闭按钮退出网站构建模式
+    // 6) 点托盘关闭按钮退出网站构建模式，无其他条目时托盘整体隐藏
     fireEvent.click(screen.getByRole("button", { name: "关闭网站构建模式" }));
-    expect(screen.queryByTestId("composer-website-mode-pill")).toBeNull();
+    expect(screen.queryByTestId("composer-website-mode-tray")).toBeNull();
+    expect(screen.queryByTestId("composer-tray-header")).toBeNull();
   });
 
   test("OCV5-998: 运行中回车按 sendKey 规则入队发送并切回停止，顶栏不渲染多余策略菜单", () => {
@@ -740,100 +751,107 @@ describe("OCV5-992 Composer + 全能上下文菜单 / 网站模式 / 运行中�
     fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
     expect(onSend).toHaveBeenCalledWith("补充约束", undefined, undefined);
     expect(onStop).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("composer-tray-stop-btn")).toBeNull();
+    expect(screen.queryByTestId("composer-inline-stop-btn")).toBeNull();
     expect(screen.getByRole("button", { name: "停止" })).toBeInTheDocument();
   });
+});
 
-  test("OCV5-997: 网站构建模式胶囊在窄屏自动收窄且关闭热区适配触屏与聚焦环", () => {
+describe("OCV5-1044 通用输入托盘架构与可插拔功能条", () => {
+  test("运行中无激活功能条目时托盘整体隐藏，仅渲染纯圆角 oc-composer-dock", () => {
     render(
       <ToastProvider>
-        <Composer onSend={() => {}} websiteMode onToggleWebsiteMode={() => {}} />
+        <Composer busy onSend={() => {}} onStop={() => {}} />
       </ToastProvider>,
     );
 
-    const pill = screen.getByTestId("composer-website-mode-pill");
-    expect(pill.className).toContain("max-[480px]:");
-    expect(pill.querySelector("span")?.className).toContain("max-[480px]:sr-only");
-
-    const closeBtn = screen.getByRole("button", { name: "关闭网站构建模式" });
-    expect(closeBtn.className).toContain("[@media(hover:none)]:size-7");
-    expect(closeBtn.className).toContain("focus-visible:ring-2");
+    const shell = screen.getByTestId("composer-shell");
+    expect(shell.className).toContain("oc-composer-dock");
+    expect(shell.className).not.toContain("oc-composer-tray");
+    expect(screen.queryByTestId("composer-tray-header")).toBeNull();
+    expect(screen.queryByTestId("composer-pulse-bar")).toBeNull();
   });
 
-  test("OCV5-1007: 运行中托盘渲染单行实况脉搏条（阶段标签、截断微摘要、计划进度、上下文水位胶囊与每秒耗时）", () => {
-    vi.useFakeTimers();
-    try {
-      const startMs = 1_700_000_000_000;
-      vi.setSystemTime(startMs + 42_000);
-      const onOpenContextHealth = vi.fn();
+  test("外部 trayItems 渲染自定义功能条并支持按 id 覆盖内置条目", () => {
+    const onAction = vi.fn();
+    const onCustomDismiss = vi.fn();
+    render(
+      <ToastProvider>
+        <Composer
+          onSend={() => {}}
+          websiteMode
+          onToggleWebsiteMode={() => {}}
+          trayItems={[
+            {
+              id: "swarm-mode",
+              priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE,
+              tone: "accent",
+              label: "蜂群模式",
+              detail: "多成员并行协作",
+              action: { label: "剧本模板", onClick: onAction, testId: "tray-swarm-playbook" },
+            },
+            {
+              id: "website-mode",
+              priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE - 5,
+              tone: "info",
+              label: "自定义站点模式",
+              detail: "外部覆盖内置条目",
+              onDismiss: onCustomDismiss,
+              testId: "overridden-website-tray",
+            },
+          ]}
+        />
+      </ToastProvider>,
+    );
 
-      const { rerender } = render(
-        <ToastProvider>
-          <Composer
-            busy
-            onSend={() => {}}
-            onStop={() => {}}
-            turnPhaseLabel="工作中"
-            turnSummary="正在核对接口字段与返回类型"
-            todoProgress={{ done: 3, total: 6 }}
-            turnStartedAt={startMs}
-            contextPressure={{
-              engine: "ccb",
-              scope: "native_context",
-              dimension: "tokens",
-              level: "warning",
-              usedRatio: 0.72,
-              updatedAt: startMs + 42_000,
-            }}
-            onOpenContextHealth={onOpenContextHealth}
-          />
-        </ToastProvider>,
-      );
+    const shell = screen.getByTestId("composer-shell");
+    expect(shell.className).toContain("oc-composer-tray");
+    // 优先级更高的蜂群模式位于主行，覆盖后的 website-mode 折叠在 +1 中
+    expect(screen.getByTestId("composer-tray-item-swarm-mode")).toHaveTextContent("蜂群模式");
+    fireEvent.click(screen.getByTestId("tray-swarm-playbook"));
+    expect(onAction).toHaveBeenCalledTimes(1);
 
-      expect(screen.getByTestId("composer-pulse-phase")).toHaveTextContent("工作中");
-      const summary = screen.getByTestId("composer-pulse-summary");
-      expect(summary).toHaveTextContent("正在核对接口字段与返回类型");
-      expect(summary).toHaveClass("min-w-0", "flex-1", "truncate");
-      expect(screen.getByTestId("composer-pulse-todos")).toHaveTextContent("3/6");
-      expect(screen.getByTestId("composer-pulse-elapsed")).toHaveTextContent("0:42");
-      expect(screen.getByTestId("composer-pulse-elapsed")).toHaveClass("tabular-nums");
+    fireEvent.click(screen.getByTestId("composer-tray-overflow-toggle"));
+    expect(screen.queryByTestId("composer-website-mode-tray")).toBeNull();
+    const overridden = screen.getByTestId("overridden-website-tray");
+    expect(overridden).toHaveTextContent("自定义站点模式");
+    fireEvent.click(screen.getByRole("button", { name: "关闭 自定义站点模式" }));
+    expect(onCustomDismiss).toHaveBeenCalledTimes(1);
+  });
 
-      const ctxPill = screen.getByTestId("composer-tray-context-pill");
-      expect(ctxPill).toHaveTextContent("72%");
-      fireEvent.click(ctxPill);
-      expect(onOpenContextHealth).toHaveBeenCalledTimes(1);
+  test("网站构建模式迁入顶部托盘且底栏无旧 pill，关闭热区具备触屏与聚焦环样式", () => {
+    const onToggleWebsiteMode = vi.fn();
+    render(
+      <ToastProvider>
+        <Composer onSend={() => {}} websiteMode onToggleWebsiteMode={onToggleWebsiteMode} />
+      </ToastProvider>,
+    );
 
-      act(() => {
-        vi.advanceTimersByTime(1000);
-      });
-      expect(screen.getByTestId("composer-pulse-elapsed")).toHaveTextContent("0:43");
+    expect(screen.queryByTestId("composer-website-mode-pill")).toBeNull();
+    const tray = screen.getByTestId("composer-website-mode-tray");
+    expect(screen.getByTestId("composer-tray-header")).toContainElement(tray);
+    expect(tray).toHaveTextContent("网站构建模式");
 
-      // 低水位 (< 60%) 隐藏上下文胶囊
-      rerender(
-        <ToastProvider>
-          <Composer
-            busy
-            onSend={() => {}}
-            onStop={() => {}}
-            turnPhaseLabel="正在压缩上下文"
-            turnStartedAt={startMs}
-            contextPressure={{
-              engine: "ccb",
-              scope: "native_context",
-              dimension: "tokens",
-              level: "warning",
-              usedRatio: 0.45,
-              updatedAt: startMs + 43_000,
-            }}
-            onOpenContextHealth={onOpenContextHealth}
-          />
-        </ToastProvider>,
-      );
-      expect(screen.getByTestId("composer-pulse-phase")).toHaveTextContent("正在压缩上下文");
-      expect(screen.queryByTestId("composer-tray-context-pill")).toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
+    const closeBtn = screen.getByRole("button", { name: "关闭网站构建模式" });
+    expect(closeBtn.className).toContain("[@media(hover:none)]:size-9");
+    expect(closeBtn.className).toContain("focus-visible:ring-2");
+    fireEvent.click(closeBtn);
+    expect(onToggleWebsiteMode).toHaveBeenCalledTimes(1);
+  });
+
+  test("playbookOpenRequest nonce 递增且 swarmSupported 时打开剧本模板弹层", async () => {
+    const { rerender } = render(
+      <ToastProvider>
+        <Composer onSend={() => {}} swarmSupported swarmMode />
+      </ToastProvider>,
+    );
+    expect(screen.queryByTestId("swarm-playbook-popover")).toBeNull();
+
+    rerender(
+      <ToastProvider>
+        <Composer onSend={() => {}} swarmSupported swarmMode playbookOpenRequest={1} />
+      </ToastProvider>,
+    );
+    expect(await screen.findByTestId("swarm-playbook-popover")).toBeInTheDocument();
   });
 });
 

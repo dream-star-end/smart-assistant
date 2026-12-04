@@ -52,11 +52,12 @@ import {
   type ComposerSkillRef,
 } from "./ComposerPlusMenu";
 import { ComposerStatusStrip } from "./chat/ComposerSteeringBars";
+import { ComposerTrayBar } from "./chat/ComposerTrayBar";
 import {
-  formatPulseElapsed,
-  resolveContextPressureBadge,
-  type ComposerTodoProgress,
-} from "./chat/composerPulse";
+  COMPOSER_TRAY_PRIORITY,
+  resolveComposerTrayItems,
+  type ComposerTrayItem,
+} from "./chat/composerTray";
 import {
   availableSlashCommands,
   captureInterruptedComposerPrompt,
@@ -73,7 +74,7 @@ import {
 } from "./chat/composerSteeringHelper";
 import { preloadSwarmViews, SwarmPlaybookPopoverLazy } from "./chat/lazyTimelineCards";
 import { RepoPill } from "./github/RepoPill";
-import { Badge, badgeVariants, IconButton, useToast } from "./ui";
+import { IconButton, useToast } from "./ui";
 import { ExpertAvatar } from "./ui/ExpertAvatar";
 
 export type ComposerActiveExpert = {
@@ -202,10 +203,6 @@ export function Composer({
   onSend,
   busy,
   stopping,
-  turnPhaseLabel,
-  turnSummary,
-  todoProgress,
-  turnStartedAt,
   onStop,
   disabled,
   banner,
@@ -226,6 +223,8 @@ export function Composer({
   lastUserText,
   draftKey,
   goalOpenRequest,
+  playbookOpenRequest,
+  trayItems,
   projectSlot,
   modelSlot,
   prediction, onQuickAskCommand,
@@ -251,14 +250,6 @@ export function Composer({
   busy?: boolean;
   /** The same send/stop control is settling an acknowledged Stop. */
   stopping?: boolean;
-  /** 运行中托盘主阶段标签（缺省按 stopping/工作中 回落）。 */
-  turnPhaseLabel?: string;
-  /** 运行中托盘单行动态微摘要（活跃工具短语 / progressHint / 当前计划步骤）。 */
-  turnSummary?: string | null;
-  /** 运行中计划步骤进度胶囊 `{ done, total }`。 */
-  todoProgress?: ComposerTodoProgress | null;
-  /** 本轮开始时刻（epoch ms），用于托盘右侧每秒刷新实时耗时。 */
-  turnStartedAt?: number | null;
   onStop?: () => void;
   disabled?: boolean;
   /** 状态横幅插槽(渲染在输入框上方,Composer 根容器内)。移动端软键盘压缩视口时,
@@ -297,7 +288,11 @@ export function Composer({
   draftKey?: string;
   /** 外部请求打开目标对话框：nonce 变化即打开（与 prefill 同模式）。 */
   goalOpenRequest?: number;
-  /** 项目标识(ComposerProjectPill)。sm+ 在工具行,窄屏在底栏(与仓库入口同排)。 */
+  /** 外部请求打开蜂群剧本模板弹层：nonce 变化且 swarmSupported 时预热并打开。 */
+  playbookOpenRequest?: number;
+  /** 外部各功能模块声明的输入框上方托盘条目（与 Composer 内置条目按 id 合并、按 priority 排序；全空时托盘隐藏）。 */
+  trayItems?: readonly (ComposerTrayItem | null | undefined | false)[];
+  /** 项目标识(ComposerProjectPill)。统一进入输入舱上方通用托盘。 */
   projectSlot?: ReactNode;
   /** 模型选择器插槽（OCV5-872：渲染在输入坞底栏右侧、语音与发送按钮左侧）。 */
   modelSlot?: ReactNode;
@@ -422,6 +417,16 @@ export function Composer({
   // (卸载会杀掉 label 的原生激活,见附件项注释),菜单关闭改由我们在宏任务里手动触发。
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [playbookOpen, setPlaybookOpen] = useState(false);
+  const lastPlaybookReqRef = useRef(0);
+  useEffect(() => {
+    const req = playbookOpenRequest ?? 0;
+    if (req <= 0 || req === lastPlaybookReqRef.current) return;
+    lastPlaybookReqRef.current = req;
+    if (!swarmSupported) return;
+    setPlusMenuOpen(false);
+    preloadSwarmViews().catch(() => {});
+    setPlaybookOpen(true);
+  }, [playbookOpenRequest, swarmSupported]);
   const plusAnchorRef = useRef<HTMLSpanElement>(null);
   const playbookOpenTimerRef = useRef<number | null>(null);
   const playbookFocusRafRef = useRef<number | null>(null);
@@ -922,19 +927,11 @@ export function Composer({
   const isFileDrag = (e: { dataTransfer: DataTransfer | null }) =>
     Array.from(e.dataTransfer?.types ?? []).includes("Files");
 
-  // OCV5-841 + OCV5-1007: 空闲态不渲染 80% 催促横幅或常驻水位胶囊；仅在运行中脉搏条达到水位阈值时克制呈现。
+  // OCV5-841 + OCV5-1044: Composer 内部不硬编码上下文水位横幅或常驻胶囊；由外部功能按需提交托盘条目。
+  void contextPressure;
   void contextCompactBusy;
   void hasActiveSession;
   void onStartNewSession;
-
-  const hasRunningClock = Boolean(busy) && typeof turnStartedAt === "number" && Number.isFinite(turnStartedAt);
-  const [pulseNow, setPulseNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!hasRunningClock) return;
-    setPulseNow(Date.now());
-    const id = window.setInterval(() => setPulseNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [hasRunningClock, turnStartedAt]);
 
   const slashQuery =
     !disabled && value.startsWith("/") && !value.includes("\n") && !/\s/.test(value) ? value.toLowerCase() : null;
@@ -984,19 +981,77 @@ export function Composer({
       : effectiveWebsiteMode
         ? WEBSITE_MODE_PLACEHOLDER
         : `给${BRAND.name}发消息…`);
-  const hasContextBar = Boolean(hasBoundRepo || projectSlot);
-  const hasGoalChip = Boolean(visibleGoal && canGoal);
-  const showRunningTray = Boolean(busy);
-  const hasTray = Boolean(hasContextBar || hasGoalChip || showRunningTray);
-  const hasGuaranteedTray = Boolean(hasBoundRepo || hasGoalChip || showRunningTray);
-  const resolvedPhaseLabel = turnPhaseLabel?.trim() || (stopping ? "正在中断" : "工作中");
-  const resolvedTurnSummary =
-    turnSummary?.trim() && turnSummary.trim() !== resolvedPhaseLabel ? turnSummary.trim() : null;
-  const contextPressureBadge = showRunningTray ? resolveContextPressureBadge(contextPressure) : null;
-  const elapsedLabel =
-    hasRunningClock && turnStartedAt != null
-      ? formatPulseElapsed(Math.max(0, pulseNow - turnStartedAt))
-      : null;
+  const resolvedTrayItems = useMemo(() => {
+    const builtinTrayItems: (ComposerTrayItem | null)[] = [
+      effectiveWebsiteMode
+        ? {
+            id: "website-mode",
+            priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE - 5,
+            tone: "info",
+            icon: <Globe size={13} strokeWidth={1.75} aria-hidden />,
+            label: "网站构建模式",
+            detail: "按站点工程规范构建与预览",
+            onDismiss: handleToggleWebsiteMode,
+            dismissLabel: "关闭网站构建模式",
+            testId: "composer-website-mode-tray",
+          }
+        : null,
+      visibleGoal && canGoal
+        ? {
+            id: "goal",
+            priority: COMPOSER_TRAY_PRIORITY.GOAL,
+            tone: goalNearBudget(visibleGoal) ? "warning" : "accent",
+            icon: <Target size={13} strokeWidth={1.65} aria-hidden />,
+            label: visibleGoal.objective,
+            detail: STATUS_LABEL[visibleGoal.status],
+            ariaLabel: `会话目标：${visibleGoal.objective}`,
+            title: visibleGoal.objective,
+            onClick: () => setGoalOpen(true),
+            testId: "composer-goal-chip",
+          }
+        : null,
+      projectSlot
+        ? {
+            id: "project",
+            priority: COMPOSER_TRAY_PRIORITY.CONTEXT + 5,
+            label: "项目",
+            render: () => (
+              <span
+                className="inline-flex min-w-0 max-w-full items-center empty:hidden"
+                data-testid="composer-project-slot"
+              >
+                {projectSlot}
+              </span>
+            ),
+          }
+        : null,
+      hasBoundRepo && onOpenRepo
+        ? {
+            id: "repo",
+            priority: COMPOSER_TRAY_PRIORITY.CONTEXT,
+            label: "GitHub 仓库",
+            render: () => (
+              <span className="inline-flex min-w-0 max-w-full items-center" data-testid="composer-repo-slot">
+                <RepoPill selection={repoSelection ?? null} onClick={onOpenRepo} compact />
+              </span>
+            ),
+          }
+        : null,
+    ];
+    return resolveComposerTrayItems(builtinTrayItems, trayItems);
+  }, [
+    canGoal,
+    effectiveWebsiteMode,
+    handleToggleWebsiteMode,
+    hasBoundRepo,
+    onOpenRepo,
+    projectSlot,
+    repoSelection,
+    trayItems,
+    visibleGoal,
+  ]);
+  const hasTray = resolvedTrayItems.length > 0;
+  const hasGuaranteedTray = resolvedTrayItems.some((item) => item.id !== "project");
 
   const shellDragProps = {
     onDragEnter: (e: DragEvent<HTMLDivElement>) => {
@@ -1489,25 +1544,6 @@ export function Composer({
               <Paperclip size={15} strokeWidth={1.65} />
             </label>
           )}
-          {effectiveWebsiteMode && (
-            <span
-              data-testid="composer-website-mode-pill"
-              title="网站构建模式"
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-info/30 bg-info-soft pl-2.5 pr-1.5 text-caption font-medium text-info max-[480px]:gap-0.5 max-[480px]:pl-2 max-[480px]:pr-1"
-            >
-              <Globe size={13} strokeWidth={1.75} aria-hidden className="shrink-0" />
-              <span className="max-[480px]:sr-only">网站</span>
-              <button
-                type="button"
-                aria-label="关闭网站构建模式"
-                title="关闭网站构建模式"
-                onClick={handleToggleWebsiteMode}
-                className="inline-flex size-4 items-center justify-center rounded-full text-info/80 transition-colors hover:bg-info/15 hover:text-info focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-7"
-              >
-                <X size={11} strokeWidth={2} />
-              </button>
-            </span>
-          )}
           <div className={composerActionsBarClass(Boolean(modelSlot))}>
             {modelSlot && (
               <div
@@ -1540,6 +1576,19 @@ export function Composer({
                 <Mic size={16} strokeWidth={1.65} />
               )}
             </IconButton>
+            {showRunningSend && !disabled && (
+              <button
+                type="button"
+                data-product-control
+                data-testid="composer-inline-stop-btn"
+                aria-label="停止"
+                title="停止生成"
+                onClick={handleStopTurn}
+                className="oc-btn-tactile oc-spring-press inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-muted outline-none transition-colors hover:border-danger/35 hover:bg-danger-soft/80 hover:text-danger active:bg-danger-soft focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface [@media(hover:none)]:size-11"
+              >
+                <Square size={10} strokeWidth={2} aria-hidden className="shrink-0 fill-current" />
+              </button>
+            )}
             <button
               type="button"
               data-product-control
@@ -1666,172 +1715,10 @@ export function Composer({
           )}
           {...shellDragProps}
         >
-          <div
-            data-testid="composer-tray-header"
-            className={cn(
-              "flex items-center gap-x-2.5 gap-y-1 px-3 py-1.5 text-caption text-muted sm:px-3.5",
-              (hasContextBar || hasGoalChip) && "flex-wrap",
-              !hasGuaranteedTray && "has-[[data-testid=composer-project-slot]:empty]:hidden",
-            )}
-          >
-            {showRunningTray && (
-              <div
-                data-testid="composer-pulse-bar"
-                className={cn(
-                  "flex min-w-0 flex-1 items-center justify-between gap-2",
-                  (hasContextBar || hasGoalChip) && "basis-full",
-                )}
-              >
-                <div
-                  data-testid="composer-running-indicator"
-                  className="flex min-w-0 flex-1 items-center gap-1.5 font-medium text-fg"
-                >
-                  <span
-                    className={cn("oc-manus-orb shrink-0", stopping && "opacity-55")}
-                    aria-hidden="true"
-                  />
-                  <span className="shrink-0 whitespace-nowrap" data-testid="composer-pulse-phase">
-                    {resolvedPhaseLabel}
-                  </span>
-                  {resolvedTurnSummary && (
-                    <>
-                      <span aria-hidden="true" className="shrink-0 text-faint">·</span>
-                      <span
-                        data-testid="composer-pulse-summary"
-                        title={resolvedTurnSummary}
-                        className="min-w-0 flex-1 truncate font-normal text-muted"
-                      >
-                        {resolvedTurnSummary}
-                      </span>
-                    </>
-                  )}
-                </div>
-                <div
-                  data-testid="composer-pulse-telemetry"
-                  className="flex shrink-0 items-center gap-1.5"
-                >
-                  {todoProgress && todoProgress.total > 0 && (
-                    <span
-                      data-testid="composer-pulse-todos"
-                      aria-label={`计划进度 ${todoProgress.done}/${todoProgress.total}`}
-                      title={`已完成 ${todoProgress.done} / ${todoProgress.total} 步`}
-                      className="inline-flex h-5 shrink-0 items-center rounded-full border border-border/80 bg-surface/80 px-1.5 font-mono text-micro tabular-nums text-muted"
-                    >
-                      {todoProgress.done}/{todoProgress.total}
-                    </span>
-                  )}
-                  {contextPressureBadge &&
-                    (onOpenContextHealth ? (
-                      <button
-                        type="button"
-                        data-testid="composer-tray-context-pill"
-                        aria-label={`上下文水位 ${contextPressureBadge.pct}%`}
-                        title="查看上下文使用情况"
-                        onClick={onOpenContextHealth}
-                        className={cn(
-                          badgeVariants({
-                            tone:
-                              contextPressureBadge.tone === "critical"
-                                ? "danger"
-                                : contextPressureBadge.tone === "warning"
-                                  ? "warning"
-                                  : "neutral",
-                            size: "sm",
-                          }),
-                          "oc-btn-tactile h-5 gap-0.5 px-1.5 font-mono text-micro transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                        )}
-                      >
-                        <span className="hidden font-sans sm:inline">上下文</span>
-                        <span>{contextPressureBadge.pct}%</span>
-                      </button>
-                    ) : (
-                      <Badge
-                        data-testid="composer-tray-context-pill"
-                        aria-label={`上下文水位 ${contextPressureBadge.pct}%`}
-                        tone={
-                          contextPressureBadge.tone === "critical"
-                            ? "danger"
-                            : contextPressureBadge.tone === "warning"
-                              ? "warning"
-                              : "neutral"
-                        }
-                        size="sm"
-                        className="h-5 gap-0.5 px-1.5 font-mono text-micro"
-                      >
-                        <span className="hidden font-sans sm:inline">上下文</span>
-                        <span>{contextPressureBadge.pct}%</span>
-                      </Badge>
-                    ))}
-                  {elapsedLabel && (
-                    <span
-                      data-testid="composer-pulse-elapsed"
-                      aria-hidden="true"
-                      className="shrink-0 font-mono text-micro tabular-nums text-faint"
-                    >
-                      {elapsedLabel}
-                    </span>
-                  )}
-                  {showRunningSend && !disabled && (
-                    <button
-                      type="button"
-                      data-product-control
-                      data-testid="composer-tray-stop-btn"
-                      aria-label="停止"
-                      title="停止生成"
-                      onClick={handleStopTurn}
-                      className="oc-btn-tactile inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-micro font-medium text-muted transition-colors hover:bg-danger-soft/75 hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-auto [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
-                    >
-                      <Square size={9} strokeWidth={2} aria-hidden className="shrink-0 fill-current" />
-                      <span>停止</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-            {hasContextBar && (
-              <div
-                data-testid="composer-context-bar"
-                className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 empty:hidden"
-              >
-                {projectSlot && (
-                  <span
-                    className="inline-flex min-w-0 max-w-full items-center empty:hidden"
-                    data-testid="composer-project-slot"
-                  >
-                    {projectSlot}
-                  </span>
-                )}
-                {hasBoundRepo && onOpenRepo && (
-                  <span className="inline-flex min-w-0 max-w-full items-center" data-testid="composer-repo-slot">
-                    <RepoPill selection={repoSelection ?? null} onClick={onOpenRepo} compact />
-                  </span>
-                )}
-              </div>
-            )}
-            {hasGoalChip && visibleGoal && (
-              <button
-                type="button"
-                data-testid="composer-goal-chip"
-                aria-label={`会话目标：${visibleGoal.objective}`}
-                title={visibleGoal.objective}
-                onClick={() => setGoalOpen(true)}
-                className="oc-btn-tactile inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-caption text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
-              >
-                <Target
-                  size={13}
-                  strokeWidth={1.65}
-                  aria-hidden
-                  className={cn(
-                    "shrink-0",
-                    goalNearBudget(visibleGoal) ? "text-warning" : "text-accent",
-                  )}
-                />
-                <span className="min-w-0 truncate font-medium text-fg">{visibleGoal.objective}</span>
-                <span aria-hidden className="text-faint">·</span>
-                <span className="shrink-0 text-faint">{STATUS_LABEL[visibleGoal.status]}</span>
-              </button>
-            )}
-          </div>
+          <ComposerTrayBar
+            items={resolvedTrayItems}
+            className={!hasGuaranteedTray ? "has-[[data-testid=composer-project-slot]:empty]:hidden" : undefined}
+          />
           <div
             data-swarm={swarmMode ? "true" : undefined}
             className="oc-composer-dock rounded-2xl bg-surface"
