@@ -161,10 +161,13 @@ describe('sanitizeToolFailureErrorMsg', () => {
     })
   })
 
-  test('allowlist command-not-found passes without redacted_reason', () => {
+  test('allowlist command-not-found normalizes to constant sentinel without redacted_reason', () => {
     const result = sanitizeToolFailureErrorMsg('/bin/sh: file: command not found')
-    assert.equal(result.errorMsg.includes('command not found'), true)
+    assert.equal(result.errorMsg, 'tool_failed:command_not_found')
     assert.equal(result.redactedReason, undefined)
+    assert.deepEqual(sanitizeToolFailureErrorMsg('command not found'), {
+      errorMsg: 'command not found',
+    })
   })
 
   test('truncated PEM without END is fully redacted and never stores key material', () => {
@@ -201,10 +204,15 @@ describe('sanitizeToolFailureErrorMsg', () => {
     assert.equal(dump.errorMsg.includes('core file'), false)
   })
 
-  test('home paths are always redacted', () => {
+  test('home paths and customer PII are never persisted verbatim', () => {
     const result = sanitizeToolFailureErrorMsg('command not found /home/alice/.ssh/id_rsa')
+    assert.equal(result.errorMsg, 'tool_failed:command_not_found')
     assert.equal(result.errorMsg.includes('/home/alice'), false)
-    assert.match(result.errorMsg, /\/home\/\[user\]/)
+    assert.equal(result.errorMsg.includes('id_rsa'), false)
+
+    const permEmail = sanitizeToolFailureErrorMsg('permission denied for alice@example.com')
+    assert.deepEqual(permEmail, { errorMsg: 'tool_failed:permission_denied' })
+    assert.equal(permEmail.errorMsg.includes('alice@example.com'), false)
   })
 
   test('counts length in Unicode code points; 120/121 emoji do not truncate, 241 does', () => {
@@ -219,9 +227,8 @@ describe('sanitizeToolFailureErrorMsg', () => {
 
     const longAllowlist = `command not found ${emoji.repeat(250)}`
     const sanitized = sanitizeToolFailureErrorMsg(longAllowlist)
-    assert.equal(codePointLength(sanitized.errorMsg), 240)
-    assert.ok(sanitized.errorMsg.endsWith('…[truncated]'))
-    assert.equal(sanitized.errorMsg.includes('command not found'), true)
+    assert.equal(sanitized.errorMsg, 'tool_failed:command_not_found')
+    assert.equal(codePointLength(sanitized.errorMsg) <= 240, true)
   })
 
   test('synthesized TaskOutput empty-failed preview stays empty_output, not task_dead', () => {
@@ -239,7 +246,7 @@ describe('sanitizeToolFailureErrorMsg', () => {
     assert.equal(preview.includes('not across turns'), false)
     assert.equal(classifyToolFailureError(preview), 'empty_output')
     const sanitized = sanitizeToolFailureErrorMsg(preview)
-    assert.equal(sanitized.errorMsg, preview)
+    assert.equal(sanitized.errorMsg, TOOL_FAILED_EMPTY_SENTINEL)
     assert.equal(sanitized.redactedReason, undefined)
   })
 
@@ -283,13 +290,14 @@ describe('sanitizeToolFailureErrorMsg', () => {
     assert.equal(isDir.errorMsg.includes('/secret/dir'), false)
 
     const enoent = sanitizeToolFailureErrorMsg('ENOENT: no such file or directory, open /home/bob/a.txt')
-    assert.equal(enoent.redactedReason, undefined)
+    assert.deepEqual(enoent, { errorMsg: 'tool_failed:file_not_found' })
     assert.equal(enoent.errorMsg.includes('/home/bob'), false)
-    assert.match(enoent.errorMsg, /ENOENT/)
+    assert.equal(classifyToolFailureError(enoent.errorMsg), 'file_not_found')
 
     const eacces = sanitizeToolFailureErrorMsg('EACCES: permission denied, open /etc/shadow')
-    assert.equal(eacces.redactedReason, undefined)
-    assert.match(eacces.errorMsg, /EACCES/)
+    assert.deepEqual(eacces, { errorMsg: 'tool_failed:permission_denied' })
+    assert.equal(eacces.errorMsg.includes('/etc/shadow'), false)
+    assert.equal(classifyToolFailureError(eacces.errorMsg), 'permission_denied')
 
     const bashExit1 = sanitizeToolFailureErrorMsg('Command failed with exit code 1\nnpm ERR! private stack')
     assert.deepEqual(bashExit1, { errorMsg: 'tool_failed:bash_exit_code:1' })

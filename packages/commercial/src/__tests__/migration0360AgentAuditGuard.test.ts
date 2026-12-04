@@ -132,6 +132,11 @@ describe('0360_agent_audit_privacy_guard_sentinels', () => {
       false,
       'must not use open format regex for tool_failed:* allowlist',
     )
+    assert.equal(
+      up0360Sql.includes('ELSIF char_length(v_msg) > 240 THEN'),
+      false,
+      'must not persist arbitrary free-text error messages verbatim',
+    )
 
     // Parity check: SQL closed allowlist must match ALLOWED_TOOL_FAILURE_SENTINELS exactly
     const inBlockMatch = up0360Sql.match(/IF v_msg NOT IN \(([\s\S]*?)\)\s+AND v_msg !~/)
@@ -177,6 +182,9 @@ describe('0360_agent_audit_privacy_guard_sentinels', () => {
     // 3. GREEN: privacy-safe constant sentinels persist intact with accurate fallback error_class
     const validSentinels: Array<[string, string, string]> = [
       ['s-file', 'tool_failed:file_not_found', 'file_not_found'],
+      ['s-perm', 'tool_failed:permission_denied', 'permission_denied'],
+      ['s-to', 'tool_failed:timeout', 'timeout'],
+      ['s-val', 'tool_failed:validation_error', 'validation_error'],
       ['s-bash1', 'tool_failed:bash_exit_code:1', 'process_exit'],
       ['s-bash127', 'tool_failed:bash_exit_code:127', 'command_not_found'],
       ['s-bash126', 'tool_failed:bash_exit_code:126', 'not_executable'],
@@ -187,6 +195,7 @@ describe('0360_agent_audit_privacy_guard_sentinels', () => {
       ['s-tool', 'tool_failed:tool_not_available', 'validation_error'],
       ['s-empty', 'tool_failed:empty_output', 'empty_output'],
       ['s-redacted', 'tool_failed:redacted_output', 'other'],
+      ['s-exact-cmd', 'command not found', 'command_not_found'],
     ]
     for (const [sid, sentinel] of validSentinels) {
       await pool.query(
@@ -211,6 +220,89 @@ describe('0360_agent_audit_privacy_guard_sentinels', () => {
       assert.equal('input_preview' in validById[sid].input_meta, false, sid)
     }
 
+    // 3b. Zero free-text pass-through: customer PII (email, paths, IDs) embedded in
+    //     template-matching errors MUST be normalized to constant sentinels and NEVER stored raw
+    const normalizedFreeTextCases: Array<[string, string, string, string, string]> = [
+      [
+        'n-perm-email',
+        'permission denied for alice@example.com',
+        'tool_failed:permission_denied',
+        'permission_denied',
+        'alice@example.com',
+      ],
+      [
+        'n-enoent-path',
+        'ENOENT: no such file or directory, open /srv/customers/acme/payroll.xlsx',
+        'tool_failed:file_not_found',
+        'file_not_found',
+        'payroll.xlsx',
+      ],
+      [
+        'n-cmd-home',
+        'command not found /home/alice/.ssh/id_rsa',
+        'tool_failed:command_not_found',
+        'command_not_found',
+        'id_rsa',
+      ],
+      [
+        'n-val-pii',
+        'validation error for customer_id=99881 email=bob@corp.io',
+        'tool_failed:validation_error',
+        'validation_error',
+        'bob@corp.io',
+      ],
+      [
+        'n-timeout-url',
+        'request timed out calling https://tenant-a.internal/billing',
+        'tool_failed:timeout',
+        'timeout',
+        'tenant-a',
+      ],
+      [
+        'n-task-email',
+        'No task found with ID: alice@example.com',
+        'tool_failed:task_not_found',
+        'task_not_found',
+        'alice@example.com',
+      ],
+      [
+        'n-task-dead',
+        'task alice@example.com already killed',
+        'tool_failed:task_dead',
+        'task_dead',
+        'alice@example.com',
+      ],
+      [
+        'n-taskout',
+        'TaskOutput: empty failed output task_id=alice@example.com engine=cursor status=failed',
+        'tool_failed:empty_output',
+        'empty_output',
+        'alice@example.com',
+      ],
+    ]
+    for (const [sid, raw] of normalizedFreeTextCases) {
+      await pool.query(
+        `INSERT INTO agent_audit(user_id,session_id,tool,input_meta,duration_ms,success,error_msg)
+         VALUES (1,$1,'Bash','{}',1,false,$2)`,
+        [sid, raw],
+      )
+    }
+    const postNorm = await pool.query<{
+      session_id: string
+      error_msg: string | null
+      input_meta: Record<string, unknown>
+    }>(
+      'SELECT session_id,error_msg,input_meta FROM agent_audit WHERE session_id = ANY($1)',
+      [normalizedFreeTextCases.map(([sid]) => sid)],
+    )
+    const normById = Object.fromEntries(postNorm.rows.map((r) => [r.session_id, r]))
+    for (const [sid, _raw, expectedSentinel, expectedClass, forbiddenNeedle] of normalizedFreeTextCases) {
+      assert.equal(normById[sid].error_msg, expectedSentinel, sid)
+      assert.equal(normById[sid].input_meta.error_class, expectedClass, sid)
+      assert.equal(String(normById[sid].error_msg).includes(forbiddenNeedle), false, `${sid} leaked ${forbiddenNeedle}`)
+      assert.equal('redacted_reason' in normById[sid].input_meta, false, sid)
+    }
+
     // 4. Fail-closed: secrets, unlisted tool_failed:* customer identifiers, out-of-range exit codes,
     //    and raw/malformed strings MUST still be redacted
     const blockedCases: Array<[string, string, string]> = [
@@ -230,6 +322,7 @@ describe('0360_agent_audit_privacy_guard_sentinels', () => {
       ['b-ghp', 'tool_failed:ghp_1234567890abcdef', 'secret_pattern'],
       ['b-xai', 'tool_failed:xai-secretkey', 'secret_pattern'],
       ['b-bearer', 'Authorization: Bearer super-secret', 'secret_pattern'],
+      ['b-perm-sec', 'permission denied Authorization: Bearer sk-1234567890abcdef', 'secret_pattern'],
       ['b-pem', '-----BEGIN RSA PRIVATE KEY----- MIIEvQIBADAN', 'secret_pattern'],
     ]
     for (const [sid, raw] of blockedCases) {
