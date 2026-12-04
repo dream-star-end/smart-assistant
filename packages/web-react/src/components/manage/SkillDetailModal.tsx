@@ -558,10 +558,12 @@ function SkillMarkdownPreview({ content }: { content: string }) {
           : level === 2
             ? "text-title font-semibold tracking-tight text-fg"
             : "text-section font-semibold text-fg";
+      const HeadingTag =
+        level === 1 ? "h2" : level === 2 ? "h3" : level === 3 ? "h4" : "h5";
       blocks.push(
-        <div key={blockKey++} role="heading" aria-level={level + 1} className={cn("pt-1", headingClass)}>
+        <HeadingTag key={blockKey++} className={cn("pt-1", headingClass)}>
           {renderInlineMarkdown(text)}
-        </div>,
+        </HeadingTag>,
       );
       i += 1;
       continue;
@@ -581,10 +583,11 @@ function SkillMarkdownPreview({ content }: { content: string }) {
         items.push((lines[i] ?? "").trim().replace(/^[-*+]\s+/, ""));
         i += 1;
       }
+      const ulKey = blockKey++;
       blocks.push(
-        <ul key={blockKey++} className="list-disc space-y-1 pl-5 text-body leading-relaxed text-fg/90">
+        <ul key={ulKey} className="list-disc space-y-1 pl-5 text-body leading-relaxed text-fg/90">
           {items.map((item, idx) => (
-            <li key={idx}>{renderInlineMarkdown(item)}</li>
+            <li key={`${ulKey}-${idx}-${item.slice(0, 16)}`}>{renderInlineMarkdown(item)}</li>
           ))}
         </ul>,
       );
@@ -598,10 +601,11 @@ function SkillMarkdownPreview({ content }: { content: string }) {
         items.push((lines[i] ?? "").trim().replace(/^\d+\.\s+/, ""));
         i += 1;
       }
+      const olKey = blockKey++;
       blocks.push(
-        <ol key={blockKey++} className="list-decimal space-y-1 pl-5 text-body leading-relaxed text-fg/90">
+        <ol key={olKey} className="list-decimal space-y-1 pl-5 text-body leading-relaxed text-fg/90">
           {items.map((item, idx) => (
-            <li key={idx}>{renderInlineMarkdown(item)}</li>
+            <li key={`${olKey}-${idx}-${item.slice(0, 16)}`}>{renderInlineMarkdown(item)}</li>
           ))}
         </ol>,
       );
@@ -774,11 +778,13 @@ export function SkillDetailModal({
   const fileCacheRef = useRef<Map<string, SkillFileEntry>>(new Map());
 
   useEffect(() => {
+    if (!skill.name) return;
     setInstalledState(isInstalled);
   }, [isInstalled, skill.name]);
 
   // 同步外部 skill.agentIds
   useEffect(() => {
+    if (!skill.name) return;
     const normalized = normalizeAgentScope(skill.agentIds);
     setAgentIds(normalized);
     if (normalized.length > 0) {
@@ -1592,7 +1598,7 @@ export function SkillDetailModal({
                 <Lightbulb size={16} strokeWidth={1.9} className="shrink-0 text-fg/80" aria-hidden="true" />
                 <span>试试这样问我</span>
               </h3>
-              <div className="mt-3 flex flex-col gap-2.5" role="group" aria-label="示例指令">
+              <fieldset className="mt-3 m-0 flex min-w-0 flex-col gap-2.5 border-0 p-0" aria-label="示例指令">
                 {examplePrompts.map((prompt, idx) => (
                   <button
                     key={`${idx}-${prompt.slice(0, 24)}`}
@@ -1610,7 +1616,7 @@ export function SkillDetailModal({
                     />
                   </button>
                 ))}
-              </div>
+              </fieldset>
             </section>
 
             {/* 克制的高级能力次级入口：文件树/YAML、编辑工作台、评测训练、适用专家分配（零能力丢失） */}
@@ -1962,7 +1968,7 @@ export function SkillDetailModal({
                             <pre className="overflow-x-auto px-4 py-3.5 font-mono text-body leading-relaxed">
                               <code>
                                 {parsedMarkdown.frontmatter.split(/\r?\n/).map((line, i) => (
-                                  <div key={i} className="min-h-[1.5em]">
+                                  <div key={`${i}-${line.slice(0, 24)}`} className="min-h-[1.5em]">
                                     <YamlHighlightedLine line={line} />
                                   </div>
                                 ))}

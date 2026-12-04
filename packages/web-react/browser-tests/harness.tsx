@@ -3704,8 +3704,9 @@ createRoot(document.getElementById("codex-density-root")!).render(
         onNew={() => {}}
         onRename={() => {}}
         onDelete={() => {}}
-        onOpenManage={() => {}}
-        onOpenMarketplace={() => {}}
+        onOpenExperts={() => {}}
+        onOpenSkills={() => {}}
+        onOpenPlugins={() => {}}
         onOpenTutorial={() => {
           (window as unknown as { __densityGalleryOpens: number }).__densityGalleryOpens += 1;
         }}

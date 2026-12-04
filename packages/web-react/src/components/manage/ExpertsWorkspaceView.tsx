@@ -243,7 +243,7 @@ function buildExpertStoreItems(
 function matchesQuery(query: string, fields: readonly (string | undefined)[]): boolean {
   if (!query) return true;
   const q = query.toLowerCase();
-  return fields.some((field) => field && field.toLowerCase().includes(q));
+  return fields.some((field) => Boolean(field?.toLowerCase().includes(q)));
 }
 
 export function ExpertsWorkspaceView({
@@ -830,10 +830,9 @@ export function ExpertsWorkspaceView({
             </div>
 
             {availableCategories.length > 0 && (
-              <div
-                role="group"
+              <fieldset
                 aria-label="专家分类筛选"
-                className="expert-category-pills"
+                className="expert-category-pills m-0 min-w-0 border-0 p-0"
               >
                 <button
                   type="button"
@@ -856,7 +855,7 @@ export function ExpertsWorkspaceView({
                     {cat.label}
                   </button>
                 ))}
-              </div>
+              </fieldset>
             )}
           </section>
 

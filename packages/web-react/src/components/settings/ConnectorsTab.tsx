@@ -426,7 +426,7 @@ export function ConnectorsTab({
 
     setPendingAuthAfterInstallSlug(null);
     setSelected(targetSlug);
-    if (plugin && plugin.installedCurrent && plugin.available) {
+    if (plugin?.installedCurrent && plugin.available) {
       setSetupRuntimeAccountId(null);
       setSetupRuntimeFor(plugin);
       return;
@@ -1108,10 +1108,11 @@ export function ConnectorsTab({
 
   const existingPluginSlugSet = useMemo(() => {
     const out = new Set<string>();
-    for (const c of allCards) out.add(c.key);
+    for (const p of runtimeCatalog) out.add(p.slug);
+    for (const u of unified) out.add(u.slug);
     for (const p of localPlugins) out.add(p.name);
     return out;
-  }, [allCards, localPlugins]);
+  }, [runtimeCatalog, unified, localPlugins]);
 
   const consumerStorePresets = useMemo(
     () => getConsumerStorePresets(existingPluginSlugSet),
@@ -1150,7 +1151,7 @@ export function ConnectorsTab({
     ? consumerStorePresets.find((p) => p.slug === selected)
     : undefined;
   const selectedCustomServer =
-    selected && selected.startsWith(CUSTOM_REMOTE_KEY_PREFIX)
+    selected?.startsWith(CUSTOM_REMOTE_KEY_PREFIX)
       ? remoteMcpServers.find((s) => s.id === selected.slice(CUSTOM_REMOTE_KEY_PREFIX.length))
       : undefined;
   const selectedMarketCard =

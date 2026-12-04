@@ -1,5 +1,5 @@
 import { Sparkles } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { cn } from "../../lib/utils";
 
 export interface ExpertAvatarProps {
@@ -73,13 +73,9 @@ export function ExpertAvatar({
   shape = "circle",
   className,
 }: ExpertAvatarProps) {
-  const resolvedUrl =
-    avatarUrl && avatarUrl.trim() ? avatarUrl.trim() : resolveDefaultAssetUrl(slug);
-  const [imgFailed, setImgFailed] = useState(false);
-
-  useEffect(() => {
-    setImgFailed(false);
-  }, [resolvedUrl]);
+  const resolvedUrl = avatarUrl?.trim() || resolveDefaultAssetUrl(slug);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const imgFailed = Boolean(resolvedUrl) && failedUrl === resolvedUrl;
 
   const showImage = Boolean(resolvedUrl) && !imgFailed;
   const initial = extractInitial(name);
@@ -113,7 +109,7 @@ export function ExpertAvatar({
           height={size}
           loading="lazy"
           decoding="async"
-          onError={() => setImgFailed(true)}
+          onError={() => setFailedUrl(resolvedUrl)}
           className="size-full object-cover"
         />
       ) : initial ? (

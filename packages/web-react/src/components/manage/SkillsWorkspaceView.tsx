@@ -318,7 +318,7 @@ export function SkillsWorkspaceView({
 
   // 并行拉取本地技能 + 社区市场技能 + 已安装列表 + 专家列表
   useEffect(() => {
-    if (!auth) {
+    if (!auth || reloadTick < 0) {
       setLoading(false);
       return;
     }
@@ -1196,6 +1196,12 @@ export function SkillsWorkspaceView({
                         data-featured-skill={item.slug}
                         data-interactive="true"
                         onClick={() => setSelectedItemId(item.id)}
+                        onKeyDown={(e) => {
+                          if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+                            e.preventDefault();
+                            setSelectedItemId(item.id);
+                          }
+                        }}
                         className="oc-skill-store-card oc-skill-featured-card cursor-pointer p-4"
                       >
                         <div className="flex items-center gap-3">
@@ -1233,10 +1239,9 @@ export function SkillsWorkspaceView({
                 </div>
 
                 {/* 分类胶囊（动态隐藏空类目） */}
-                <div
-                  role="group"
+                <fieldset
                   aria-label="技能分类筛选"
-                  className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5"
+                  className="no-scrollbar m-0 flex min-w-0 items-center gap-1.5 overflow-x-auto border-0 p-0 pb-0.5"
                 >
                   <button
                     type="button"
@@ -1262,7 +1267,7 @@ export function SkillsWorkspaceView({
                       </button>
                     );
                   })}
-                </div>
+                </fieldset>
 
                 {recommendedItems.length === 0 ? (
                   <div className="oc-skill-store-card py-8">
@@ -1299,6 +1304,12 @@ export function SkillsWorkspaceView({
                         data-recommended-skill={item.slug}
                         data-interactive="true"
                         onClick={() => setSelectedItemId(item.id)}
+                        onKeyDown={(e) => {
+                          if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+                            e.preventDefault();
+                            setSelectedItemId(item.id);
+                          }
+                        }}
                         className="oc-skill-store-card flex cursor-pointer items-center gap-3.5 px-4 py-3.5"
                       >
                         <SkillAppIcon skill={item.metaInput} size="md" />

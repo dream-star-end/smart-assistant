@@ -24,8 +24,8 @@ export async function waitForAnimationsSettled(locator) {
 }
 
 /**
- * OCV5-998：390 视口下等待 matchMedia("(max-width: 767.98px)") change 事件与 React 提交完成，
- * 断言「我的工作台」「探索」分组默认折叠（避免 setViewportSize 后首拍竞态，不放松断言）。
+ * OCV5-998 / OCV5-1040：390 视口下等待 matchMedia("(max-width: 767.98px)") change 事件与 React 提交完成，
+ * 断言「我的工作台」分组默认折叠（避免 setViewportSize 后首拍竞态，不放松断言）。
  */
 export async function assertMobileNavSectionsCollapsed(page) {
   try {
@@ -34,8 +34,7 @@ export async function assertMobileNavSectionsCollapsed(page) {
       if (!root) return false;
       const buttons = Array.from(root.querySelectorAll("button"));
       const ws = buttons.find((b) => b.textContent?.trim() === "我的工作台");
-      const ex = buttons.find((b) => b.textContent?.trim() === "探索");
-      return ws?.getAttribute("aria-expanded") === "false" && ex?.getAttribute("aria-expanded") === "false";
+      return ws?.getAttribute("aria-expanded") === "false";
     }, null, { timeout: 3000 });
   } catch {
     throw new Error("390 视口下侧栏主导航分组默认应折叠(OCV5-998)");
@@ -145,38 +144,39 @@ export async function assertCodexDensityTheme(page, theme, { mobile = false } = 
   if (!createClass.includes("text-section") || !createClass.includes("border-border") || !createClass.includes("bg-surface")) {
     throw new Error(`新建会话未保持 secondary(${theme}): ${createClass}`);
   }
-  // SIDEBAR-R1 / OCV5-998 / OCV5-1025：一级主导航按「我的工作台」「探索」分组；
-  // 桌面默认展开，移动端（<768px）默认折叠可展开；包含「插件与技能」「能力市场」，移除已迁走的「自动化」「记忆」。
+  // SIDEBAR-R1 / OCV5-998 / OCV5-1025 / OCV5-1040：一级主导航收敛为「我的工作台」分组，
+  // 桌面默认展开，移动端（<768px）默认折叠可展开；平铺「专家」「技能」「插件」，移除独立「探索 / 能力市场」「插件与技能」「自动化」「记忆」。
   const workspaceToggle = sidebar.getByRole("button", { name: "我的工作台", exact: true });
-  const exploreToggle = sidebar.getByRole("button", { name: "探索", exact: true });
   if (mobile) {
     if ((await workspaceToggle.getAttribute("aria-expanded")) === "false") {
       await workspaceToggle.click();
-    }
-    if ((await exploreToggle.getAttribute("aria-expanded")) === "false") {
-      await exploreToggle.click();
     }
   } else {
     if ((await workspaceToggle.getAttribute("aria-expanded")) !== "true") {
       throw new Error(`桌面侧栏「我的工作台」默认应展开(${theme})`);
     }
-    if ((await exploreToggle.getAttribute("aria-expanded")) !== "true") {
-      throw new Error(`桌面侧栏「探索」默认应展开(${theme})`);
+  }
+  if ((await sidebar.getByRole("button", { name: "探索", exact: true }).count()) !== 0) {
+    throw new Error(`侧栏仍残留已取消的「探索」分组(${theme})`);
+  }
+  for (const [testId, expectedLabel] of [
+    ["experts-nav", "专家"],
+    ["skills-nav", "技能"],
+    ["plugins-nav", "插件"],
+  ]) {
+    const nav = sidebar.getByTestId(testId);
+    if ((await nav.count()) !== 1) {
+      throw new Error(`侧栏一级主导航缺少「${expectedLabel}」(${theme})`);
+    }
+    if (((await nav.textContent()) ?? "").trim() !== expectedLabel) {
+      throw new Error(`侧栏 ${testId} 文案漂移(${theme}): ${await nav.textContent()}`);
     }
   }
-  const manageNav = sidebar.getByTestId("manage-nav");
-  if ((await manageNav.count()) !== 1) {
-    throw new Error(`侧栏一级主导航缺少「插件与技能」(${theme})`);
+  if ((await sidebar.getByTestId("manage-nav").count()) !== 0) {
+    throw new Error(`侧栏一级主导航仍残留已拆分的「插件与技能」(${theme})`);
   }
-  if (((await manageNav.textContent()) ?? "").trim() !== "插件与技能") {
-    throw new Error(`侧栏 manage-nav 文案漂移(${theme}): ${await manageNav.textContent()}`);
-  }
-  const marketNav = sidebar.getByTestId("marketplace-nav");
-  if ((await marketNav.count()) !== 1) {
-    throw new Error(`侧栏一级主导航缺少「能力市场」(${theme})`);
-  }
-  if (((await marketNav.textContent()) ?? "").trim() !== "能力市场") {
-    throw new Error(`侧栏 marketplace-nav 文案漂移(${theme}): ${await marketNav.textContent()}`);
+  if ((await sidebar.getByTestId("marketplace-nav").count()) !== 0) {
+    throw new Error(`侧栏一级主导航仍残留已取消的「能力市场」(${theme})`);
   }
   if ((await sidebar.getByTestId("automation-nav").count()) !== 0) {
     throw new Error(`侧栏一级主导航仍残留已迁走的「自动化」(${theme})`);

@@ -41,7 +41,7 @@ import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import { build as viteBuild } from "vite";
@@ -302,7 +302,17 @@ const harnessUrl = "http://127.0.0.1/__openclaude_browser_tests__";
 // 不服务它们就会打到 127.0.0.1:80 → ERR_CONNECTION_REFUSED → 被上面的 console.error
 // 门判红,而那是 harness 缺资源不是产品缺陷。按 basename 回源到构建目录;**未登记的
 // 外部请求一律 404**(不 abort、不放行),让真正的意外外联仍然以 console.error 变红。
-const ASSET_MIME = { ".woff2": "font/woff2", ".woff": "font/woff", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" };
+const ASSET_MIME = {
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".css": "text/css",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".webp": "image/webp",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+};
+const PUBLIC_ASSET_DIR = resolve(HERE, "..", "public");
 // 组件真实发出的遥测信标(succeeded 级 UX 事件也走这个出口)。harness 没有后端,
 // 显式 204 挡掉;不 stub 就会 404 → console.error → 用例被自己的埋点判红。
 const STUBBED_ENDPOINTS = new Set(["/api/client-errors"]);
@@ -325,6 +335,12 @@ const serveBuiltAsset = (route, request) => {
   const file = join(previewCssDir, name);
   if (name && ASSET_MIME[ext] && existsSync(file)) {
     return route.fulfill({ status: 200, contentType: ASSET_MIME[ext], body: readFileSync(file) });
+  }
+  if (url.pathname.startsWith("/assets/") && ASSET_MIME[ext]) {
+    const publicFile = resolve(PUBLIC_ASSET_DIR, `.${url.pathname}`);
+    if (publicFile.startsWith(`${PUBLIC_ASSET_DIR}/`) && existsSync(publicFile)) {
+      return route.fulfill({ status: 200, contentType: ASSET_MIME[ext], body: readFileSync(publicFile) });
+    }
   }
   console.error(`[browser-tests] 未登记的外部请求(已 404): ${request.url()}`);
   return route.fulfill({ status: 404, contentType: "text/plain", body: "not a browser-tests asset" });
@@ -3494,7 +3510,7 @@ await check("T41 Codex 密度 token：Composer/ToolCard/Sidebar 在 1440 与 390
     await assertCodexDensityTheme(page, "dark", { mobile: false });
 
     await page.setViewportSize({ width: 390, height: 844 });
-    // OCV5-998：视口 <768px 时「我的工作台」「探索」分组默认折叠以省出移动会话空间，随后展开核验入口。
+    // OCV5-998 / OCV5-1040：视口 <768px 时「我的工作台」分组默认折叠以省出移动会话空间，随后展开核验专家/技能/插件入口。
     await assertMobileNavSectionsCollapsed(page);
     await assertCodexDensityTheme(page, "light", { mobile: true });
     await assertCodexDensityTheme(page, "dark", { mobile: true });
