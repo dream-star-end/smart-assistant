@@ -188,7 +188,8 @@ describe("SkillDetailModal 视图 A（概览浮窗）", () => {
     );
 
     await screen.findByRole("heading", { name: "美股与财报深度分析" });
-    expect(document.querySelector('[data-skill-book-cover="mini"]')).not.toBeNull();
+    expect(document.querySelector('[data-skill-icon-badge="lg"]')).not.toBeNull();
+    expect(document.querySelector("[data-skill-book-cover]")).toBeNull();
     const rows = document.querySelectorAll("[data-skill-example-prompt]");
     expect(rows).toHaveLength(3);
     expect(rows[0].textContent).toContain("美股与财报深度分析");

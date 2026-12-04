@@ -26,8 +26,8 @@ import {
   useToast,
 } from "../ui";
 import {
-  SkillBookCover,
   SkillDetailModal,
+  SkillIconBadge,
   resolveSkillTheme,
   type SkillCategoryKey,
 } from "./SkillDetailModal";
@@ -106,7 +106,7 @@ function buildCategoryPills(skills: readonly SkillSummary[]): CategoryPill[] {
 
 export interface SkillsPanelProps {
   auth: AuthSession;
-  /** panel = 管理中心抽屉传统双列态；workspace = Manus 2.0 宽画布 3 列实体书册封面网格态 */
+  /** panel = 管理中心抽屉传统双列态；workspace = 宽画布 3 列极简圆角微章工具卡网格态 */
   layout?: "panel" | "workspace";
   /** 市场入口(外层持有)。缺省时不渲染相关 CTA —— 与 ConnectorsTab 同约定。 */
   onOpenMarketplace?: () => void;
@@ -385,11 +385,11 @@ export function SkillsPanel({
       {loading ? (
         <div className={cn(isWorkspace ? "pb-4" : "px-4 pb-4")}>
           {isWorkspace ? (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
               {[0, 1, 2, 3, 4, 5].map((i) => (
                 <div
                   key={i}
-                  className="h-[296px] animate-pulse rounded-2xl border border-border bg-surface/80"
+                  className="h-[172px] animate-pulse rounded-2xl border border-border bg-surface/80"
                 />
               ))}
             </div>
@@ -447,9 +447,9 @@ export function SkillsPanel({
           )}
 
           {isWorkspace ? (
-            <div className="mb-5 flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
               <div
-                className="flex min-w-0 flex-wrap items-center gap-1"
+                className="no-scrollbar flex min-w-0 max-w-full flex-nowrap items-center gap-1 overflow-x-auto sm:flex-wrap sm:overflow-visible"
                 role="group"
                 aria-label="技能分类筛选"
               >
@@ -462,7 +462,7 @@ export function SkillsPanel({
                       aria-pressed={active}
                       onClick={() => setActiveFilterId(pill.id)}
                       className={cn(
-                        "oc-btn-tactile min-h-8 rounded-lg px-3 py-1 text-body outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
+                        "oc-btn-tactile min-h-8 shrink-0 whitespace-nowrap rounded-lg px-3 py-1 text-body outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-10",
                         active
                           ? "bg-sidebar-active font-medium text-fg"
                           : "text-muted hover:bg-hover hover:text-fg",
@@ -550,7 +550,7 @@ export function SkillsPanel({
           ) : isWorkspace ? (
             <ul
               data-testid="skills-workspace-grid"
-              className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
+              className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3"
             >
               {visible.map(renderRow)}
             </ul>
@@ -641,7 +641,6 @@ function SkillRow({
   const isHub = skill.layer === "hub";
   const display = skillDisplayTitle(skill);
   const theme = resolveSkillTheme(skill);
-  const ThemeIcon = theme.icon;
   const tags = skill.tags ?? [];
   const enabled = normalizeAgentScope(skill.agentIds).length > 0;
   const scope = agentScopeLabels(skill.agentIds, agents);
@@ -651,6 +650,7 @@ function SkillRow({
       : scope.length <= 2
         ? scope.join("、")
         : `${scope.slice(0, 2).join("、")} 等 ${scope.length} 个`;
+  const visibleTags = tags.filter((t) => t !== theme.category);
 
   return (
     <li
@@ -667,74 +667,79 @@ function SkillRow({
           aria-haspopup="dialog"
           aria-label={`${skill.writable ? "打开" : "查看"} ${display.title}`}
           aria-describedby={descId}
-          className="flex w-full min-w-0 flex-1 flex-col text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="flex w-full min-w-0 flex-1 flex-col gap-3 rounded-2xl p-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
-          {/* 上半区：暖灰柔底展示台 + 居中实体书册感技能封面（对标 Manus 2.0 04b-skills-list.png） */}
-          <span className="relative flex h-[176px] w-full items-center justify-center border-b border-border/60 bg-bg/85 px-6 py-4 dark:bg-bg/60">
-            <SkillBookCover title={display.title} theme={theme} size="card" />
+          {/* 顶部同行区：36px 精致圆角微章 + 标题与轻副标 */}
+          <span className={cn("flex w-full min-w-0 items-center gap-3", onArchive && "pr-8")}>
+            <SkillIconBadge theme={theme} size="md" />
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span
+                  data-skill-title=""
+                  className="min-w-0 flex-1 truncate text-section font-semibold leading-snug tracking-tight text-fg"
+                >
+                  {display.title}
+                </span>
+                <span
+                  aria-hidden="true"
+                  title={enabled ? "已启用" : "暂未启用"}
+                  className="inline-flex shrink-0 items-center"
+                >
+                  <StatusDot tone={enabled ? "success" : "neutral"} />
+                </span>
+                {skill.writable === false && (
+                  <Lock size={12.5} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden="true" />
+                )}
+              </span>
+              <span className="flex min-w-0 items-center gap-1.5 text-caption text-faint">
+                <span className="shrink-0">{isHub ? "市场" : "自建"}</span>
+                {theme.category !== "通用" && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="shrink-0">{theme.category}</span>
+                  </>
+                )}
+              </span>
+            </span>
           </span>
 
-          {/* 下半区：纯白卡片正文（标题 + 2 行描述 + 来源/分类小胶囊 + 状态与作用范围） */}
-          <span id={descId} className="flex min-w-0 flex-1 flex-col gap-2 bg-surface px-4 pb-4 pt-3.5">
-            <span className="flex min-w-0 items-center gap-2">
-              <span
-                data-skill-title=""
-                className="min-w-0 flex-1 truncate text-section font-semibold leading-5 tracking-tight text-fg"
-              >
-                {display.title}
-              </span>
-              <span
-                aria-hidden="true"
-                title={enabled ? "已启用" : "暂未启用"}
-                className="inline-flex shrink-0 items-center"
-              >
-                <StatusDot tone={enabled ? "success" : "neutral"} />
-              </span>
-              {skill.writable === false && (
-                <Lock size={13} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden="true" />
-              )}
-            </span>
-
+          {/* 中部：2 行简介 + 轻标签胶囊 */}
+          <span id={descId} className="flex min-w-0 flex-1 flex-col gap-2.5">
             <span
               data-skill-desc=""
-              className="line-clamp-2 min-h-[2.25rem] text-meta leading-relaxed text-muted"
+              className="line-clamp-2 min-h-[2.375rem] text-meta leading-relaxed text-muted"
             >
               {display.rest || skill.description || "点击查看技能规范、文件目录与示例指令。"}
             </span>
 
-            {/* 来源 / 分类 / 标签小胶囊 */}
-            <span className="mt-0.5 flex flex-wrap items-center gap-1.5">
-              <span className="inline-flex items-center rounded-md bg-hover px-2 py-0.5 text-caption font-medium text-muted">
-                {isHub ? "市场" : "自建"}
+            {visibleTags.length > 0 && (
+              <span className="flex flex-wrap items-center gap-1.5">
+                {visibleTags.slice(0, META_TAGS).map((t) => (
+                  <span
+                    key={t}
+                    className="inline-flex items-center rounded-md bg-hover px-2 py-0.5 text-caption font-medium text-muted"
+                  >
+                    {t}
+                  </span>
+                ))}
+                {visibleTags.length > META_TAGS && (
+                  <span className="text-caption tabular-nums text-faint">+{visibleTags.length - META_TAGS}</span>
+                )}
               </span>
-              {theme.category !== "通用" && !tags.includes(theme.category) && (
-                <span className="inline-flex items-center rounded-md bg-hover px-2 py-0.5 text-caption font-medium text-muted">
-                  {theme.category}
-                </span>
-              )}
-              {tags.slice(0, META_TAGS).map((t) => (
-                <span
-                  key={t}
-                  className="inline-flex items-center rounded-md bg-hover px-2 py-0.5 text-caption font-medium text-muted"
-                >
-                  {t}
-                </span>
-              ))}
-              {tags.length > META_TAGS && (
-                <span className="text-caption tabular-nums text-faint">+{tags.length - META_TAGS}</span>
-              )}
-            </span>
+            )}
 
             {/* 底部轻元信息：启停与作用智能体 + 30天使用 */}
             <span
               data-skill-meta=""
-              className={cn(META_CLASS, "mt-auto flex-nowrap overflow-hidden whitespace-nowrap pt-1.5")}
+              className="mt-auto flex min-w-0 items-center justify-between gap-2 border-t border-border/55 pt-2.5 text-caption tabular-nums text-faint"
             >
               <span className="min-w-0 truncate">{scopeLabel}</span>
-              {typeof skill.useCount30d === "number" && skill.useCount30d > 0 && (
-                <span className="shrink-0 tabular-nums">近30天 {skill.useCount30d} 次</span>
-              )}
-              {skill.writable === false && <span className="shrink-0">只读</span>}
+              <span className="flex shrink-0 items-center gap-2">
+                {typeof skill.useCount30d === "number" && skill.useCount30d > 0 && (
+                  <span>近30天 {skill.useCount30d} 次</span>
+                )}
+                {skill.writable === false && <span>只读</span>}
+              </span>
             </span>
           </span>
         </button>
@@ -748,15 +753,7 @@ function SkillRow({
           className="flex min-h-32 w-full min-w-0 flex-1 flex-col gap-2.5 rounded-2xl p-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <span className={cn("flex w-full min-w-0 items-center gap-2.5", onArchive && "pr-8")}>
-            <span
-              aria-hidden="true"
-              className={cn(
-                "flex size-8 shrink-0 items-center justify-center rounded-lg",
-                theme.badgeClass,
-              )}
-            >
-              <ThemeIcon size={15} strokeWidth={1.8} />
-            </span>
+            <SkillIconBadge theme={theme} size="sm" />
             <span
               data-skill-title=""
               className="min-w-0 flex-1 truncate text-section font-medium leading-5 tracking-tight text-fg"
@@ -805,7 +802,7 @@ function SkillRow({
       {onArchive && (
         <div
           className={cn(
-            "absolute right-2.5 top-2.5",
+            "absolute right-3 top-3",
             layout === "workspace" &&
               "opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100",
           )}
@@ -815,10 +812,7 @@ function SkillRow({
             aria-label={`归档技能 ${display.title}`}
             title="移入已收纳记录（随时可恢复）"
             disabled={archiving}
-            className={cn(
-              "oc-icon-btn-tactile shrink-0 text-faint hover:text-fg",
-              layout === "workspace" && "bg-surface/90 shadow-xs backdrop-blur-xs",
-            )}
+            className="oc-icon-btn-tactile shrink-0 text-faint hover:text-fg"
             onClick={(e) => {
               e.stopPropagation();
               onArchive();

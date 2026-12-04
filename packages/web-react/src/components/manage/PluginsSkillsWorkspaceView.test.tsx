@@ -170,7 +170,8 @@ describe("PluginsSkillsWorkspaceView", () => {
 
     expect(screen.getByRole("tab", { name: "技能" })).toHaveAttribute("aria-selected", "true");
     const skillGrid = await screen.findByTestId("skills-workspace-grid");
-    expect(skillGrid.querySelectorAll('[data-skill-book-cover="card"]')).toHaveLength(2);
+    expect(skillGrid.querySelectorAll('[data-skill-icon-badge="md"]')).toHaveLength(2);
+    expect(skillGrid.querySelectorAll("[data-skill-book-cover]")).toHaveLength(0);
 
     // 顶栏「我的技能」过滤掉 hub 市场技能
     fireEvent.click(screen.getByRole("button", { name: "我的技能" }));
