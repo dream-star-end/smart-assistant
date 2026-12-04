@@ -18,7 +18,7 @@ import {
   imageByteCache,
 } from "../../lib/chat/imageBytes";
 import { ImageEditActionsContext } from "./imageEditActions";
-import { Media, MediaSignProvider, SignedFileCard, SignedVideo, ZoomableImage } from "./media";
+import { Media, MediaSignProvider, SignedFileCard, SignedVideo, useSignedSrc, ZoomableImage } from "./media";
 import { loadBeforeAll } from "../../test/moduleLoad";
 
 // 点开图片/视频后断言查看器与活跃播放器内容:懒加载 chunk 先在用例窗口外取好(src/test/moduleLoad.ts)。
@@ -636,5 +636,33 @@ describe("ImageViewer 开启/下载时刷新签名(点击时签名不回归)", (
     } finally {
       window.removeEventListener("oc:open-workbench", onOpen);
     }
+  });
+
+  test("MediaSignProvider 同轮超过 32 条路径自动拆批签名（不触发 /api/media-sign 400 上限）", async () => {
+    const batchSizes: number[] = [];
+    const sign = vi.fn(async (paths: string[]) => {
+      batchSizes.push(paths.length);
+      return Object.fromEntries(paths.map((p, idx) => [p, `/api/media-signed?t=ok-${paths.length}-${idx}`]));
+    });
+
+    function Probe({ path }: { path: string }) {
+      const { url } = useSignedSrc(path);
+      return <span data-testid={`probe-${path}`}>{url ?? "pending"}</span>;
+    }
+
+    const paths = Array.from({ length: 40 }, (_, i) => `/api/media/img-${i}.png`);
+    render(
+      <MediaSignProvider sign={sign}>
+        {paths.map((p) => (
+          <Probe key={p} path={p} />
+        ))}
+      </MediaSignProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("probe-/api/media/img-39.png").textContent).toContain("/api/media-signed?t=ok-");
+    });
+    expect(batchSizes).toEqual([32, 8]);
+    expect(screen.getByTestId("probe-/api/media/img-0.png").textContent).toContain("/api/media-signed?t=ok-");
   });
 });

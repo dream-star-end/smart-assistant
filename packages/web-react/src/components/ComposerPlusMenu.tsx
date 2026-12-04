@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   Check,
   ChevronRight,
-  FileText,
   FolderOpen,
   Globe,
   History,
@@ -19,6 +18,7 @@ import { goalNearBudget } from "../lib/goalPresentation";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
 import type { AuthSession, ProjectAsset, RepoSelection, SkillSummary } from "../lib/types";
 import { cn } from "../lib/utils";
+import { LibraryFileTile } from "./library/LibraryFileVisual";
 import { GithubMark } from "./github/RepoPill";
 import {
   DropdownMenu,
@@ -738,12 +738,7 @@ export function ComposerPlusMenu({
                       }}
                       className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-hover focus-visible:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                     >
-                      <FileText
-                        size={14}
-                        strokeWidth={1.65}
-                        aria-hidden
-                        className={cn("mt-0.5 shrink-0", active ? "text-accent" : "text-muted")}
-                      />
+                      <LibraryFileTile asset={asset} size="xs" showImageThumb className="mt-0.5" />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-body font-medium text-fg">{asset.name}</span>
                         <span className="mt-0.5 flex items-center gap-1.5 text-micro text-faint">

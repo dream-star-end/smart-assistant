@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api } from "../../lib/api";
 import type { AuthSession, ProjectAsset } from "../../lib/types";
+import { MediaSignProvider } from "../chat/media";
 import { ToastProvider } from "../ui";
 import {
   classifyAssetCategory,
@@ -146,6 +147,7 @@ describe("LibraryWorkspaceView", () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    window.localStorage.removeItem("oc:library:view-mode");
     let assetsState = SAMPLE_ASSETS.map((a) => ({ ...a }));
     fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -442,5 +444,94 @@ describe("LibraryWorkspaceView", () => {
     fireEvent.click(screen.getByRole("button", { name: "huge.txt" }));
     expect(await screen.findByTestId("asset-preview-truncated-notice")).toHaveTextContent("200 KB");
     expect(screen.getByTestId("asset-text-preview")).toBeInTheDocument();
+  });
+
+  test("renders white-background semantic file tiles, direct signed image thumbnails in list & gallery & grid, persists grid view, and plays videos in modal", async () => {
+    const signMock = vi.fn(async (paths: string[]) =>
+      Object.fromEntries(paths.map((p, idx) => [p, `/api/media-signed?t=sig-${idx}`])),
+    );
+    const signedImageAsset: ProjectAsset = {
+      id: "asset-signed-img",
+      projectId: null,
+      source: "output",
+      sessionId: null,
+      name: "crane-moon.png",
+      url: "/api/media/abc123.png",
+      containerPath: "/home/agent/.openclaude/generated/crane-moon.png",
+      mime: "image/png",
+      sizeBytes: 185_000,
+      excerpt: null,
+      pinned: false,
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+    const origImpl = fetchMock.getMockImplementation() as (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/project-assets?")) {
+        return okJson({ assets: [signedImageAsset, SAMPLE_ASSETS[0]!, SAMPLE_ASSETS[4]!] });
+      }
+      return origImpl(input, init);
+    });
+
+    const { unmount } = render(
+      <MediaSignProvider sign={signMock} authKey="u3">
+        <ToastProvider>
+          <LibraryWorkspaceView auth={AUTH} />
+        </ToastProvider>
+      </MediaSignProvider>,
+    );
+
+    expect(await screen.findByText("crane-moon.png")).toBeInTheDocument();
+
+    // 1) White-background icon tiles for non-image files (PDF, MP4)
+    const pdfRow = screen.getByText("Q4市场调研报告.pdf").closest("li")!;
+    const pdfTile = pdfRow.querySelector('[data-icon-surface="white"]');
+    expect(pdfTile).not.toBeNull();
+    expect(pdfTile?.className).toContain("bg-white");
+
+    // 2) Direct image thumbnail directly visible in List View using ?w=640 signed thumbnail
+    const imgRow = screen.getByText("crane-moon.png").closest("li")!;
+    await waitFor(() => {
+      const thumbImg = within(imgRow).getByRole("img", { name: "crane-moon.png" });
+      expect(thumbImg).toHaveAttribute("src", "/api/media-signed?t=sig-0&w=640");
+    });
+
+    // 3) Switching to 「图片」 tab opens visual gallery grid automatically
+    const categoryTabs = screen.getByRole("tablist", { name: "文件分类筛选" });
+    fireEvent.click(within(categoryTabs).getByRole("tab", { name: /^图片/ }));
+    const galleryGrid = screen.getByTestId("library-grid-view");
+    expect(galleryGrid.className).toContain("grid-cols-2");
+    expect(within(galleryGrid).getByTestId("library-grid-image-preview")).toHaveAttribute(
+      "src",
+      "/api/media-signed?t=sig-0&w=640",
+    );
+
+    // 4) Switch back to 全部, toggle Grid View -> persisted to localStorage
+    fireEvent.click(within(categoryTabs).getByRole("tab", { name: /^全部/ }));
+    expect(screen.getByTestId("library-list-view")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "网格视图" }));
+    expect(screen.getByTestId("library-grid-view")).toBeInTheDocument();
+    expect(window.localStorage.getItem("oc:library:view-mode")).toBe("grid");
+
+    // 5) Clicking video opens playable video preview in modal
+    fireEvent.click(screen.getByRole("button", { name: "打开 product-demo.mp4" }));
+    const videoEl = await screen.findByTestId("asset-video-preview");
+    expect(videoEl.tagName).toBe("VIDEO");
+    expect(videoEl).toHaveAttribute("src", "https://cdn.example.com/demo.mp4");
+
+    // 6) Re-mounting restores persisted Grid View
+    unmount();
+    render(
+      <MediaSignProvider sign={signMock} authKey="u3">
+        <ToastProvider>
+          <LibraryWorkspaceView auth={AUTH} />
+        </ToastProvider>
+      </MediaSignProvider>,
+    );
+    expect(await screen.findByTestId("library-grid-view")).toBeInTheDocument();
   });
 });

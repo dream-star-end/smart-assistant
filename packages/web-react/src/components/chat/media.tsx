@@ -59,6 +59,8 @@ type SignFn = (paths: string[]) => Promise<Record<string, string>>;
 // 签名 URL 服务端有效期 5min(bearerless)。缓存按 4min 过期 —— 留 1min 余量,避免把
 // "还差几秒就失效"的 URL 交给刚挂载的 <img>(挂载+网络请求期间过期 → 403 裂图)。
 const SIGN_TTL_MS = 4 * 60_000;
+/** 对齐服务端 /api/media-sign 单批上限（MEDIA_SIGN_BATCH_MAX = 32），防超批整批 400。 */
+const MEDIA_SIGN_BATCH_MAX = 32;
 
 type CacheEntry = { url: string; expiresAt: number };
 type SignBatch = {
@@ -128,17 +130,21 @@ export function MediaSignProvider({
         const scheduled = batch;
         queueMicrotask(() => {
           if (batchRef.current === scheduled) batchRef.current = null;
-          const paths = [...scheduled.requests.keys()];
-          void scheduled.sign(paths).then(
-            (urls) => {
-              for (const [pendingPath, request] of scheduled.requests) {
-                request.resolve(urls?.[pendingPath] ?? null);
-              }
-            },
-            (error) => {
-              for (const request of scheduled.requests.values()) request.reject(error);
-            },
-          );
+          const entries = [...scheduled.requests.entries()];
+          for (let i = 0; i < entries.length; i += MEDIA_SIGN_BATCH_MAX) {
+            const chunk = entries.slice(i, i + MEDIA_SIGN_BATCH_MAX);
+            const chunkPaths = chunk.map(([pendingPath]) => pendingPath);
+            void scheduled.sign(chunkPaths).then(
+              (urls) => {
+                for (const [pendingPath, request] of chunk) {
+                  request.resolve(urls?.[pendingPath] ?? null);
+                }
+              },
+              (error) => {
+                for (const [, request] of chunk) request.reject(error);
+              },
+            );
+          }
         });
       }
       batch.requests.set(path, { resolve, reject });
@@ -202,9 +208,9 @@ export function useSignedSrc(src: string | null | undefined): {
   url: string | null;
   onError: () => void;
 } {
-  const { resolve, invalidate } = useContext(Ctx);
+  const { resolve, invalidate, peek, authKey } = useContext(Ctx);
   const [url, setUrl] = useState<string | null>(() =>
-    src && !needsSignedSrc(src) ? src : null,
+    !src ? null : needsSignedSrc(src) ? peek(src) : src,
   );
   const [attempt, setAttempt] = useState(0);
   const retriedRef = useRef(false);
@@ -218,6 +224,11 @@ export function useSignedSrc(src: string | null | undefined): {
       setUrl(src);
       return;
     }
+    const cached = peek(src);
+    if (cached) {
+      setUrl(cached);
+      return;
+    }
     setUrl(null);
     void resolve(src).then((u) => {
       if (alive) setUrl(u);
@@ -225,7 +236,7 @@ export function useSignedSrc(src: string | null | undefined): {
     return () => {
       alive = false;
     };
-  }, [src, resolve, attempt]);
+  }, [src, resolve, peek, authKey, attempt]);
   // src 变化重置一次性重试额度。
   useEffect(() => {
     retriedRef.current = false;

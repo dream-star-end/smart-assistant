@@ -1,22 +1,14 @@
 import {
   ArrowLeft,
   Check,
-  Code2,
   Copy,
   Download,
   ExternalLink,
-  File,
-  FileArchive,
-  FileSpreadsheet,
-  FileText,
-  Film,
   FolderOpen,
-  Image as ImageIcon,
   LayoutGrid,
   List,
   MessageSquareQuote,
   MoreHorizontal,
-  Music,
   Pencil,
   Pin,
   RefreshCw,
@@ -55,6 +47,17 @@ import {
   usePrompt,
   useToast,
 } from "../ui";
+import {
+  extractAssetExtension,
+  formatFileKindLabel,
+  isAudioAsset,
+  isPdfAsset,
+  isVideoAsset,
+  LibraryFileGlyph,
+  LibraryFileTile,
+  resolveAssetSources,
+  useAssetThumbnailUrl,
+} from "./LibraryFileVisual";
 
 export interface LibraryWorkspaceViewProps {
   auth: AuthSession;
@@ -162,27 +165,35 @@ const TEXT_PREVIEW_EXTS = new Set([
   ...CODE_EXTS,
 ]);
 
-function extractExtension(name: string): string {
-  const base = name.split(/[\\/]/).pop() ?? name;
-  const dot = base.lastIndexOf(".");
-  if (dot <= 0) return "";
-  return base.slice(dot + 1).toLowerCase();
+const VIEW_MODE_STORAGE_KEY = "oc:library:view-mode";
+
+function readStoredViewMode(): ViewMode {
+  try {
+    const raw = window.localStorage.getItem(VIEW_MODE_STORAGE_KEY);
+    if (raw === "grid" || raw === "list") return raw;
+  } catch {
+    // ignore storage access errors
+  }
+  return "list";
 }
 
-function isPdfAsset(asset: Pick<ProjectAsset, "mime" | "name">): boolean {
-  const mime = (asset.mime ?? "").toLowerCase().trim();
-  return mime === "application/pdf" || extractExtension(asset.name) === "pdf";
+function writeStoredViewMode(mode: ViewMode): void {
+  try {
+    window.localStorage.setItem(VIEW_MODE_STORAGE_KEY, mode);
+  } catch {
+    // ignore storage access errors
+  }
 }
 
 function isMarkdownAsset(asset: Pick<ProjectAsset, "mime" | "name">): boolean {
   const mime = (asset.mime ?? "").toLowerCase().trim();
-  const ext = extractExtension(asset.name);
+  const ext = extractAssetExtension(asset.name);
   return mime === "text/markdown" || ext === "md" || ext === "markdown" || ext === "mdx";
 }
 
 function isTextPreviewableAsset(asset: Pick<ProjectAsset, "mime" | "name">): boolean {
   const mime = (asset.mime ?? "").toLowerCase().trim();
-  const ext = extractExtension(asset.name);
+  const ext = extractAssetExtension(asset.name);
   return (
     mime.startsWith("text/") ||
     mime === "application/json" ||
@@ -195,7 +206,7 @@ function isTextPreviewableAsset(asset: Pick<ProjectAsset, "mime" | "name">): boo
 
 export function classifyAssetCategory(asset: Pick<ProjectAsset, "mime" | "name">): Exclude<LibraryCategory, "all"> {
   const mime = (asset.mime ?? "").toLowerCase().trim();
-  const ext = extractExtension(asset.name);
+  const ext = extractAssetExtension(asset.name);
 
   if (mime.startsWith("image/") || IMAGE_EXTS.has(ext)) return "image";
   if (mime.startsWith("video/") || mime.startsWith("audio/") || MEDIA_EXTS.has(ext)) return "media";
@@ -306,9 +317,7 @@ function formatTimeHm(ts: number): string {
 }
 
 function resolveAssetSrc(asset: ProjectAsset): string | null {
-  return asset.source === "output"
-    ? asset.url || asset.containerPath
-    : asset.containerPath || asset.url;
+  return resolveAssetSources(asset).primary;
 }
 
 function buildQuotePrompt(asset: ProjectAsset): string {
@@ -320,102 +329,107 @@ function buildQuotePrompt(asset: ProjectAsset): string {
   return `请参考资料库中的文件「${asset.name}」${location}，帮我继续分析并处理：`;
 }
 
-function CategoryBadgeIcon({
-  category,
-  asset,
-  size = 16,
-}: {
-  category: Exclude<LibraryCategory, "all">;
-  asset: Pick<ProjectAsset, "mime" | "name">;
-  size?: number;
-}) {
-  const ext = extractExtension(asset.name);
-  const mime = (asset.mime ?? "").toLowerCase();
-
-  const styleMap: Record<Exclude<LibraryCategory, "all">, string> = {
-    document: "oc-icon-badge oc-icon-badge-danger",
-    image: "oc-icon-badge oc-icon-badge-accent",
-    code: "oc-icon-badge oc-icon-badge-info",
-    spreadsheet: "oc-icon-badge oc-icon-badge-success",
-    media: "oc-icon-badge oc-icon-badge-warning",
-    other: "oc-icon-badge",
-  };
-
-  let icon: ReactElement;
-  if (category === "image") {
-    icon = <ImageIcon size={size} strokeWidth={1.8} />;
-  } else if (category === "code") {
-    icon = <Code2 size={size} strokeWidth={1.8} />;
-  } else if (category === "spreadsheet") {
-    icon = <FileSpreadsheet size={size} strokeWidth={1.8} />;
-  } else if (category === "media") {
-    icon =
-      mime.startsWith("audio/") || ["mp3", "wav", "ogg", "m4a", "flac", "aac"].includes(ext) ? (
-        <Music size={size} strokeWidth={1.8} />
-      ) : (
-        <Film size={size} strokeWidth={1.8} />
-      );
-  } else if (category === "document") {
-    icon = <FileText size={size} strokeWidth={1.8} />;
-  } else if (["zip", "tar", "gz", "tgz", "7z", "rar"].includes(ext) || mime.includes("zip")) {
-    icon = <FileArchive size={size} strokeWidth={1.8} />;
-  } else {
-    icon = <File size={size} strokeWidth={1.8} />;
-  }
-
-  return (
-    <span aria-hidden="true" className={cn("size-8 shrink-0 rounded-md", styleMap[category])}>
-      {icon}
-    </span>
-  );
-}
-
 function LibraryCardPreview({
   asset,
   category,
+  galleryMode = false,
   onPreview,
 }: {
   asset: ProjectAsset;
   category: Exclude<LibraryCategory, "all">;
+  galleryMode?: boolean;
   onPreview: (asset: ProjectAsset, resolvedUrl: string | null) => void;
 }) {
-  const src = resolveAssetSrc(asset);
-  const { url: signedUrl, onError } = useSignedSrc(category === "image" ? src : null);
-  const [imgFailed, setImgFailed] = useState(false);
-  const ext = (extractExtension(asset.name) || category).toUpperCase();
+  const isImage = category === "image";
+  const isVideo = isVideoAsset(asset);
+  const { primary } = resolveAssetSources(asset);
+  const { thumbUrl, fullUrl, failed, handleImgError } = useAssetThumbnailUrl(asset, isImage);
+  const aspectClass = galleryMode ? "aspect-[4/3]" : "aspect-[16/11]";
 
-  useEffect(() => {
-    setImgFailed(false);
-  }, [signedUrl]);
-
-  if (category === "image") {
+  if (isImage) {
     return (
       <button
         type="button"
-        onClick={() => onPreview(asset, signedUrl)}
-        className="group/preview relative flex aspect-[16/10] w-full items-center justify-center overflow-hidden bg-hover/70 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        onClick={() => onPreview(asset, fullUrl)}
+        className={cn(
+          "group/preview relative flex w-full items-center justify-center overflow-hidden bg-white outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:bg-surface",
+          aspectClass,
+        )}
         aria-label={`预览图片 ${asset.name}`}
       >
-        {signedUrl && !imgFailed ? (
+        {thumbUrl && !failed ? (
           <img
-            src={signedUrl}
+            data-testid="library-grid-image-preview"
+            src={thumbUrl}
             alt={asset.name}
             loading="lazy"
-            onError={() => {
-              setImgFailed(true);
-              onError();
-            }}
+            decoding="async"
+            onError={handleImgError}
             className="h-full w-full object-cover transition-transform duration-300 group-hover/preview:scale-[1.03]"
+          />
+        ) : primary && !failed ? (
+          <div
+            aria-hidden="true"
+            className="h-full w-full animate-pulse bg-hover/65"
           />
         ) : (
           <div className="flex flex-col items-center gap-1.5 text-faint">
-            <ImageIcon size={22} strokeWidth={1.6} />
-            <span className="font-mono text-micro uppercase">{ext}</span>
+            <LibraryFileGlyph asset={asset} category={category} size={34} />
           </div>
         )}
-        <span className="pointer-events-none absolute right-2 top-2 rounded-md bg-primary/80 px-1.5 py-0.5 font-mono text-micro font-medium text-primary-fg backdrop-blur-xs">
+      </button>
+    );
+  }
+
+  if (isVideo) {
+    const ext = (extractAssetExtension(asset.name) || "VIDEO").toUpperCase();
+    return (
+      <button
+        type="button"
+        onClick={() => onPreview(asset, null)}
+        className={cn(
+          "group/preview relative flex w-full items-center justify-center overflow-hidden bg-gradient-to-b from-[#1a2434] via-[#131b27] to-[#0d131d] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          aspectClass,
+        )}
+        aria-label={`打开 ${asset.name}`}
+      >
+        <span
+          aria-hidden="true"
+          className="flex size-12 items-center justify-center rounded-full border-2 border-white/90 bg-black/25 text-white shadow-sm backdrop-blur-[2px] transition-transform duration-200 group-hover/preview:scale-105"
+        >
+          <svg viewBox="0 0 16 16" fill="currentColor" className="size-5 translate-x-[1.5px]">
+            <path d="M4.5 3.1a.8.8 0 0 1 1.24-.67l7.3 4.9a.8.8 0 0 1 0 1.34l-7.3 4.9A.8.8 0 0 1 4.5 12.9V3.1Z" />
+          </svg>
+        </span>
+        <span className="pointer-events-none absolute bottom-2 right-2 rounded-md bg-black/50 px-1.5 py-0.5 font-mono text-micro font-medium text-white/90 backdrop-blur-xs">
           {ext}
         </span>
+      </button>
+    );
+  }
+
+  const excerptText = asset.excerpt?.trim() || "";
+  const showPageExcerpt =
+    Boolean(excerptText) && (category === "document" || category === "code") && !isPdfAsset(asset);
+
+  if (showPageExcerpt) {
+    return (
+      <button
+        type="button"
+        onClick={() => onPreview(asset, null)}
+        className={cn(
+          "group/preview relative flex w-full flex-col justify-start overflow-hidden bg-white px-3.5 py-3 text-left transition-colors hover:bg-neutral-50/70 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:bg-surface dark:hover:bg-hover/35",
+          aspectClass,
+        )}
+        aria-label={`打开 ${asset.name}`}
+      >
+        <p className="line-clamp-6 whitespace-pre-wrap break-words text-[11px] leading-[1.55] text-neutral-700 dark:text-neutral-300">
+          {excerptText}
+        </p>
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-white to-transparent dark:from-surface"
+        />
       </button>
     );
   }
@@ -424,70 +438,15 @@ function LibraryCardPreview({
     <button
       type="button"
       onClick={() => onPreview(asset, null)}
-      className="group/preview relative flex aspect-[16/10] w-full flex-col justify-between overflow-hidden bg-bg/75 p-3.5 text-left transition-colors hover:bg-hover/60 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      className={cn(
+        "group/preview relative flex w-full items-center justify-center overflow-hidden bg-white transition-colors hover:bg-neutral-50/70 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:bg-surface dark:hover:bg-hover/35",
+        aspectClass,
+      )}
       aria-label={`打开 ${asset.name}`}
     >
-      <div className="flex items-center justify-between gap-2">
-        <CategoryBadgeIcon category={category} asset={asset} size={15} />
-        <span className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-micro font-medium uppercase text-muted">
-          {ext}
-        </span>
-      </div>
-
-      {/* 精致文档 / 代码 / 表格微缩预览骨架 */}
-      {category === "spreadsheet" ? (
-        <div className="mt-2 grid grid-cols-3 gap-1 rounded-xl border border-border/70 bg-surface p-2">
-          <span className="h-1.5 rounded-xs bg-success/40" />
-          <span className="h-1.5 rounded-xs bg-success/25" />
-          <span className="h-1.5 rounded-xs bg-success/25" />
-          <span className="h-1.5 rounded-xs bg-border-strong/60" />
-          <span className="h-1.5 rounded-xs bg-border-strong/40" />
-          <span className="h-1.5 rounded-xs bg-border-strong/50" />
-          <span className="h-1.5 rounded-xs bg-border-strong/40" />
-          <span className="h-1.5 rounded-xs bg-border-strong/60" />
-          <span className="h-1.5 rounded-xs bg-border-strong/35" />
-        </div>
-      ) : category === "code" ? (
-        <div className="mt-2 space-y-1.5 rounded-xl border border-border/70 bg-code px-2.5 py-2 font-mono">
-          <div className="flex items-center gap-1.5">
-            <span className="h-1.5 w-8 rounded-xs bg-info/50" />
-            <span className="h-1.5 w-14 rounded-xs bg-border-strong/60" />
-          </div>
-          <div className="flex items-center gap-1.5 pl-2.5">
-            <span className="h-1.5 w-12 rounded-xs bg-border-strong/55" />
-            <span className="h-1.5 w-9 rounded-xs bg-accent/40" />
-          </div>
-          <div className="flex items-center gap-1.5 pl-2.5">
-            <span className="h-1.5 w-16 rounded-xs bg-border-strong/45" />
-          </div>
-        </div>
-      ) : category === "media" ? (
-        <div className="mt-2 flex items-center gap-2 rounded-xl border border-border/70 bg-surface px-2.5 py-2">
-          <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-warning-soft text-warning">
-            <svg viewBox="0 0 12 12" fill="currentColor" className="size-2.5 translate-x-[0.5px]" aria-hidden="true">
-              <path d="M3 2.2a.6.6 0 0 1 .93-.5l5.4 3.8a.6.6 0 0 1 0 .99l-5.4 3.8A.6.6 0 0 1 3 9.8V2.2Z" />
-            </svg>
-          </span>
-          <div className="flex-1 space-y-1">
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-hover">
-              <div className="h-full w-2/5 rounded-full bg-warning/50" />
-            </div>
-            <div className="h-1 w-1/2 rounded-full bg-border-strong/50" />
-          </div>
-        </div>
-      ) : (
-        <div className="mt-2 space-y-1.5 rounded-xl border border-border/70 bg-surface px-2.5 py-2">
-          <p className="line-clamp-2 text-micro leading-relaxed text-muted">
-            {asset.excerpt?.trim() || "点击查看文件详情、下载或引用到新对话。"}
-          </p>
-          {!asset.excerpt?.trim() && (
-            <div className="space-y-1 pt-0.5">
-              <div className="h-1.5 w-4/5 rounded-full bg-border-strong/55" />
-              <div className="h-1.5 w-3/5 rounded-full bg-border-strong/35" />
-            </div>
-          )}
-        </div>
-      )}
+      <span className="transition-transform duration-200 group-hover/preview:scale-105">
+        <LibraryFileGlyph asset={asset} category={category} size={36} />
+      </span>
     </button>
   );
 }
@@ -525,6 +484,7 @@ function LibraryListRow({
   const { state, start, cancel } = useSignedDownload(src, asset.name);
   const timeLabel = formatTimeHm(asset.updatedAt || asset.createdAt);
   const sizeLabel = formatBytes(asset.sizeBytes);
+  const kindLabel = formatFileKindLabel(asset, category);
   const sourceLabel = asset.source === "upload" ? "手动上传" : "会话产出";
   const pathValue = asset.containerPath || asset.url;
 
@@ -532,16 +492,16 @@ function LibraryListRow({
     <li
       data-testid="library-list-row"
       data-asset-id={asset.id}
-      className="group flex items-center justify-between gap-3 border-b border-border/60 py-3 transition-colors last:border-b-0 hover:bg-hover/40 sm:rounded-md sm:border-b-0 sm:px-2 sm:hover:bg-hover/55"
+      className="group flex items-center justify-between gap-3 border-b border-border/60 py-3 transition-colors last:border-b-0 hover:bg-hover/40 sm:rounded-xl sm:border-b-0 sm:px-2.5 sm:hover:bg-hover/55"
     >
-      <div className="flex min-w-0 flex-1 items-center gap-3">
+      <div className="flex min-w-0 flex-1 items-center gap-3.5">
         <button
           type="button"
           onClick={() => onPreview(asset)}
-          className="shrink-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="shrink-0 rounded-[11px] outline-none transition-transform duration-150 hover:scale-[1.03] focus-visible:ring-2 focus-visible:ring-ring"
           aria-label={`预览 ${asset.name}`}
         >
-          <CategoryBadgeIcon category={category} asset={asset} />
+          <LibraryFileTile asset={asset} category={category} size="md" showImageThumb />
         </button>
 
         <div className="min-w-0 flex-1">
@@ -564,6 +524,8 @@ function LibraryListRow({
             )}
           </div>
           <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-faint">
+            <span>{kindLabel}</span>
+            <span aria-hidden="true">·</span>
             <span>{sourceLabel}</span>
             {sizeLabel && (
               <>
@@ -716,6 +678,7 @@ function LibraryListRow({
 function LibraryGridCard({
   asset,
   category,
+  galleryMode = false,
   sessionTitle,
   pinning,
   mutating = false,
@@ -726,27 +689,37 @@ function LibraryGridCard({
   onTogglePin,
   onRename,
   onDelete,
-}: AssetActionProps) {
+}: AssetActionProps & { galleryMode?: boolean }) {
   const src = resolveAssetSrc(asset);
   const { state, start, cancel } = useSignedDownload(src, asset.name);
   const sizeLabel = formatBytes(asset.sizeBytes);
-  const sourceLabel = asset.source === "upload" ? "手动上传" : "会话产出";
+  const kindLabel = formatFileKindLabel(asset, category);
   const pathValue = asset.containerPath || asset.url;
 
   return (
     <article
       data-testid="library-grid-card"
       data-asset-id={asset.id}
-      className="oc-surface-card oc-surface-card-hover group flex flex-col overflow-hidden rounded-2xl"
+      className="group flex flex-col overflow-hidden rounded-2xl border border-black/[0.07] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.04)] transition-all duration-150 hover:border-black/[0.14] hover:shadow-[0_6px_20px_-6px_rgba(0,0,0,0.10)] dark:border-white/[0.09] dark:bg-surface dark:hover:border-white/[0.18]"
     >
-      <LibraryCardPreview asset={asset} category={category} onPreview={onPreview} />
+      <LibraryCardPreview
+        asset={asset}
+        category={category}
+        galleryMode={galleryMode}
+        onPreview={onPreview}
+      />
 
-      <div className="flex flex-1 flex-col justify-between gap-2 p-3.5">
+      <div className="flex flex-1 flex-col justify-between gap-2 border-t border-black/[0.06] bg-white px-3 py-2.5 dark:border-white/[0.08] dark:bg-surface sm:px-3.5 sm:py-3">
         <div className="min-w-0">
           <div className="flex items-start justify-between gap-1.5">
-            <p className="truncate text-body font-medium text-fg" title={asset.name}>
+            <button
+              type="button"
+              onClick={() => onPreview(asset)}
+              className="truncate rounded text-left text-[13px] font-medium text-fg hover:underline outline-none focus-visible:ring-2 focus-visible:ring-ring sm:text-body"
+              title={asset.name}
+            >
               {asset.name}
-            </p>
+            </button>
             {asset.pinned && (
               <Star
                 size={13}
@@ -756,13 +729,13 @@ function LibraryGridCard({
             )}
           </div>
           <p className="mt-0.5 truncate text-caption text-faint">
-            {sourceLabel}
+            {kindLabel}
             {sizeLabel ? ` · ${sizeLabel}` : ""}
             {sessionTitle ? ` · ${sessionTitle}` : ""}
           </p>
         </div>
 
-        <div className="flex items-center justify-between gap-1 border-t border-border/50 pt-2">
+        <div className="flex items-center justify-between gap-0.5 pt-1 text-faint opacity-80 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
           <div className="flex items-center gap-0.5">
             {onQuoteInChat && (
               <IconButton
@@ -889,9 +862,13 @@ function AssetPreviewModal({
   const displayUrl = initialUrl || signedUrl;
   const category = asset ? classifyAssetCategory(asset) : "other";
   const isPdf = asset ? isPdfAsset(asset) : false;
+  const isVideo = asset ? isVideoAsset(asset) : false;
+  const isAudio = asset ? isAudioAsset(asset) : false;
   const isMd = asset ? isMarkdownAsset(asset) : false;
-  const canPreviewText = Boolean(asset && category !== "image" && !isPdf && isTextPreviewableAsset(asset));
-  const extLabel = asset ? (extractExtension(asset.name) || category).toUpperCase() : "FILE";
+  const canPreviewText = Boolean(
+    asset && category !== "image" && !isPdf && !isVideo && !isAudio && isTextPreviewableAsset(asset),
+  );
+  const extLabel = asset ? (extractAssetExtension(asset.name) || category).toUpperCase() : "FILE";
 
   const [textLoading, setTextLoading] = useState(false);
   const [textContent, setTextContent] = useState<string | null>(null);
@@ -971,6 +948,30 @@ function AssetPreviewModal({
                 className="max-h-[56vh] max-w-full rounded-md object-contain"
               />
             </div>
+          ) : isVideo && displayUrl ? (
+            <div className="overflow-hidden rounded-xl border border-border bg-black">
+              <video
+                data-testid="asset-video-preview"
+                src={displayUrl}
+                controls
+                playsInline
+                className="max-h-[60vh] w-full"
+              />
+            </div>
+          ) : isAudio && displayUrl ? (
+            <div className="oc-surface-recessed space-y-3 rounded-xl p-4">
+              <div className="flex items-center gap-3">
+                <LibraryFileTile asset={asset} category={category} size="lg" showImageThumb={false} />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-section font-semibold text-fg">{asset.name}</p>
+                  <p className="text-caption text-muted">
+                    {formatFileKindLabel(asset, category)}
+                    {asset.sizeBytes != null ? ` · ${formatBytes(asset.sizeBytes)}` : ""}
+                  </p>
+                </div>
+              </div>
+              <audio data-testid="asset-audio-preview" src={displayUrl} controls className="w-full" />
+            </div>
           ) : isPdf && displayUrl ? (
             <div className="space-y-2">
               <iframe
@@ -1043,7 +1044,7 @@ function AssetPreviewModal({
           ) : (
             <div className="oc-surface-recessed space-y-2 rounded-xl p-4">
               <div className="flex items-center gap-3">
-                <CategoryBadgeIcon category={category} asset={asset} size={18} />
+                <LibraryFileTile asset={asset} category={category} size="lg" showImageThumb={false} />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-section font-semibold text-fg">{asset.name}</p>
                   <p className="text-caption text-muted">
@@ -1191,7 +1192,22 @@ export function LibraryWorkspaceView({
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState<LibrarySourceFilter>("all");
   const [categoryFilter, setCategoryFilter] = useState<LibraryCategory>("all");
-  const [viewMode, setViewMode] = useState<ViewMode>("list");
+  const [viewMode, setViewModeState] = useState<ViewMode>(readStoredViewMode);
+  const [forceListInImageTab, setForceListInImageTab] = useState(false);
+
+  const setViewMode = useCallback(
+    (next: ViewMode) => {
+      setViewModeState(next);
+      writeStoredViewMode(next);
+      if (categoryFilter === "image") {
+        setForceListInImageTab(next === "list");
+      }
+    },
+    [categoryFilter],
+  );
+
+  const effectiveViewMode: ViewMode =
+    categoryFilter === "image" && !forceListInImageTab ? "grid" : viewMode;
   const [pinningIds, setPinningIds] = useState<Set<string>>(() => new Set());
   const [mutatingIds, setMutatingIds] = useState<Set<string>>(() => new Set());
   const [previewTarget, setPreviewTarget] = useState<{
@@ -1608,7 +1624,11 @@ export function LibraryWorkspaceView({
           bordered={false}
           aria-label="文件分类筛选"
           value={categoryFilter}
-          onValueChange={(next) => setCategoryFilter(next as LibraryCategory)}
+          onValueChange={(next) => {
+            const nextCat = next as LibraryCategory;
+            setCategoryFilter(nextCat);
+            if (nextCat === "image") setForceListInImageTab(false);
+          }}
           items={categoryTabItems}
           className="-mb-px"
         />
@@ -1647,30 +1667,34 @@ export function LibraryWorkspaceView({
             <button
               type="button"
               aria-label="网格视图"
-              aria-pressed={viewMode === "grid"}
+              title="网格视图"
+              aria-pressed={effectiveViewMode === "grid"}
               onClick={() => setViewMode("grid")}
               className={cn(
-                "inline-flex h-full items-center justify-center rounded-md px-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                viewMode === "grid"
-                  ? "oc-segmented-thumb text-fg"
+                "inline-flex h-full items-center justify-center gap-1 rounded-md px-2 text-caption transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                effectiveViewMode === "grid"
+                  ? "oc-segmented-thumb font-medium text-fg"
                   : "text-muted hover:text-fg",
               )}
             >
-              <LayoutGrid size={14} />
+              <LayoutGrid size={14} aria-hidden="true" />
+              <span className="hidden sm:inline">网格</span>
             </button>
             <button
               type="button"
               aria-label="列表视图"
-              aria-pressed={viewMode === "list"}
+              title="列表视图"
+              aria-pressed={effectiveViewMode === "list"}
               onClick={() => setViewMode("list")}
               className={cn(
-                "inline-flex h-full items-center justify-center rounded-md px-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                viewMode === "list"
-                  ? "oc-segmented-thumb text-fg"
+                "inline-flex h-full items-center justify-center gap-1 rounded-md px-2 text-caption transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                effectiveViewMode === "list"
+                  ? "oc-segmented-thumb font-medium text-fg"
                   : "text-muted hover:text-fg",
               )}
             >
-              <List size={14} />
+              <List size={14} aria-hidden="true" />
+              <span className="hidden sm:inline">列表</span>
             </button>
           </div>
         </div>
@@ -1750,7 +1774,7 @@ export function LibraryWorkspaceView({
             }
           />
         </div>
-      ) : viewMode === "list" ? (
+      ) : effectiveViewMode === "list" ? (
           <div className="flex flex-col gap-6" data-testid="library-list-view">
             {dateGroups.map((group) => (
               <section key={group.key} aria-label={`${group.label} (${group.items.length})`}>
@@ -1785,13 +1809,14 @@ export function LibraryWorkspaceView({
         ) : (
           <div
             data-testid="library-grid-view"
-            className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+            className="grid grid-cols-2 gap-3 sm:gap-3.5 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5"
           >
             {filteredAssets.map((asset) => (
               <LibraryGridCard
                 key={asset.id}
                 asset={asset}
                 category={classifyAssetCategory(asset)}
+                galleryMode={categoryFilter === "image"}
                 sessionTitle={asset.sessionId ? sessionTitleMap.get(asset.sessionId) : undefined}
                 pinning={pinningIds.has(asset.id)}
                 mutating={mutatingIds.has(asset.id)}
