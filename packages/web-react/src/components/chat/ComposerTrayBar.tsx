@@ -20,7 +20,7 @@ const TONE_ACTION_CLASS: Record<ComposerTrayTone, string> = {
   accent: "border-accent/25 bg-accent-soft/75 text-accent hover:bg-accent-soft",
   info: "border-info/25 bg-info-soft/75 text-info hover:bg-info-soft",
   warning: "border-warning/25 bg-warning-soft/75 text-warning hover:bg-warning-soft",
-  danger: "border-danger/25 bg-danger-soft/75 text-danger hover:bg-danger-soft",
+  danger: "border-border bg-surface/80 text-danger hover:border-border-strong hover:bg-hover",
 };
 
 export function ComposerTrayBar({
