@@ -706,86 +706,107 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
       this.log.warn('webhook hidden system agent rejected', { agentId, webhookId })
       return
     }
-    const { resolvedPrompt } = payload as any
+    const { resolvedPrompt, deliver: payloadDeliver } = (payload as any) ?? {}
     ;(async () => {
-      const cfg = await this._getAgentsConfig()
-      const agent = cfg.agents.find((a) => a.id === agentId)
-      if (!agent) {
-        this.log.warn('webhook agent not found', { agentId, webhookId })
-        return
-      }
-      const sessionKey = `agent:${agentId}:webhook:${webhookId}:${Date.now()}`
-      // 合成首帧路由字段补齐(同 cron):webhook 触发的会话首帧绕过 master bridge
-      // 计费编排,落 codex 会被 CODEX_BILLING_GUARD 拒 → 解析为非 codex 执行模型。
-      const _whRoute = resolveSyntheticTurnModel(agent, this.deps.config.defaults.model)
-      // 模型权威 §3(无 envelope 的本地路径):flag 开 → 判定源换成 master catalog 投影
-      // (归一 / 可用性 / engine 全取投影;拉不到 → 抛 → 本次 webhook 执行失败并记日志,
-      // 不回落 baked)。flag 未开 → undefined,沿用上面的 baked 合成降级,零变化。
-      const _whExec = await resolveLocalExecutionIfEnforced({
-        agent,
-        kind: 'synthetic',
-        model: _whRoute?.model,
-        defaultModel: this.deps.config.defaults.model,
-      })
-      const _whModel = _whExec?.canonicalModel ?? _whRoute?.model
-      const session = await this.sessions.getOrCreate({
-        sessionKey,
-        agent,
-        ...(_whModel ? { model: _whModel } : {}),
-        ...localExecutionOverride(_whExec),
-        channel: 'webhook',
-        peerId: webhookId,
-        title: `[webhook] ${webhookId}`,
-      })
-      // MAJOR-2 透明化:降级不静默 —— effective_model 落 runLog(doctor 面可见)。
-      const _whRun = this._runLog.start({
-        agentId,
-        sessionKey,
-        taskType: 'webhook',
-        ...(_whRoute ? { effectiveModel: _whRoute.model } : {}),
-      })
-      let output = ''
-      let _whError = ''
       try {
-        await this.sessions.submit(
-          session,
-          resolvedPrompt,
-          (e) => {
-            if (e.kind === 'block' && e.block.kind === 'text') output += (e.block as any).text
-            if (e.kind === 'error') _whError = e.error
-          },
-          undefined,
-          _whModel,
-        )
-        this._runLog.complete(_whRun, {
-          status: _whError ? 'failed' : 'completed',
-          error: _whError || undefined,
-        })
-      } catch (err: any) {
-        _whError = _whError || String(err)
-        this._runLog.complete(_whRun, { status: 'failed', error: _whError })
-      }
-      // Deliver to last active webchat
-      if (output.trim()) {
-        const lastActive = this.lastActiveChannel.get(agentId) || this.lastActiveChannel.get('main')
-        if (lastActive) {
-          // Route through deliver() so the server-assigned ts gets stamped —
-          // otherwise the web client's stale-final guard has nothing to compare
-          // against and every webhook-delivered isFinal bypasses the guard.
-          this.deliver({
-            type: 'outbound.message' as const,
-            sessionKey: lastActive.sessionKey,
-            channel: 'webchat' as const,
-            peer: { id: lastActive.peerId, kind: 'dm' as const },
-            blocks: [
-              { kind: 'text' as const, text: `🔔 **Webhook ${webhookId}**\n\n${output.trim()}` },
-            ],
-            isFinal: true,
-            _userId: lastActive.userId,
-          } as OutboundMessage)
+        const cfg = await this._getAgentsConfig()
+        const agent = cfg.agents.find((a) => a.id === agentId)
+        if (!agent) {
+          this.log.warn('webhook agent not found', { agentId, webhookId })
+          await this.webhookRouter?.recordExecutionResult(
+            webhookId,
+            'error',
+            `agent not found: ${agentId}`,
+          )
+          return
         }
+        const sessionKey = `agent:${agentId}:webhook:${webhookId}:${Date.now()}`
+        // 合成首帧路由字段补齐(同 cron):webhook 触发的会话首帧绕过 master bridge
+        // 计费编排,落 codex 会被 CODEX_BILLING_GUARD 拒 → 解析为非 codex 执行模型。
+        const _whRoute = resolveSyntheticTurnModel(agent, this.deps.config.defaults.model)
+        // 模型权威 §3(无 envelope 的本地路径):flag 开 → 判定源换成 master catalog 投影
+        // (归一 / 可用性 / engine 全取投影;拉不到 → 抛 → 本次 webhook 执行失败并记日志,
+        // 不回落 baked)。flag 未开 → undefined,沿用上面的 baked 合成降级,零变化。
+        const _whExec = await resolveLocalExecutionIfEnforced({
+          agent,
+          kind: 'synthetic',
+          model: _whRoute?.model,
+          defaultModel: this.deps.config.defaults.model,
+        })
+        const _whModel = _whExec?.canonicalModel ?? _whRoute?.model
+        const session = await this.sessions.getOrCreate({
+          sessionKey,
+          agent,
+          ...(_whModel ? { model: _whModel } : {}),
+          ...localExecutionOverride(_whExec),
+          channel: 'webhook',
+          peerId: webhookId,
+          title: `[webhook] ${webhookId}`,
+        })
+        // MAJOR-2 透明化:降级不静默 —— effective_model 落 runLog(doctor 面可见)。
+        const _whRun = this._runLog.start({
+          agentId,
+          sessionKey,
+          taskType: 'webhook',
+          ...(_whRoute ? { effectiveModel: _whRoute.model } : {}),
+        })
+        let output = ''
+        let _whError = ''
+        try {
+          await this.sessions.submit(
+            session,
+            resolvedPrompt,
+            (e) => {
+              if (e.kind === 'block' && e.block.kind === 'text') output += (e.block as any).text
+              if (e.kind === 'error') _whError = e.error
+            },
+            undefined,
+            _whModel,
+          )
+          this._runLog.complete(_whRun, {
+            status: _whError ? 'failed' : 'completed',
+            error: _whError || undefined,
+          })
+        } catch (err: any) {
+          _whError = _whError || String(err)
+          this._runLog.complete(_whRun, { status: 'failed', error: _whError })
+        }
+        await this.webhookRouter?.recordExecutionResult(
+          webhookId,
+          _whError ? 'error' : 'ok',
+          _whError || undefined,
+        )
+        // Deliver to last active webchat unless webhook.deliver === 'local'
+        const deliverTarget =
+          payloadDeliver ?? this.webhookRouter?.get(webhookId)?.deliver ?? 'webchat'
+        if (deliverTarget !== 'local' && output.trim()) {
+          const lastActive = this.lastActiveChannel.get(agentId) || this.lastActiveChannel.get('main')
+          if (lastActive) {
+            // Route through deliver() so the server-assigned ts gets stamped —
+            // otherwise the web client's stale-final guard has nothing to compare
+            // against and every webhook-delivered isFinal bypasses the guard.
+            this.deliver({
+              type: 'outbound.message' as const,
+              sessionKey: lastActive.sessionKey,
+              channel: 'webchat' as const,
+              peer: { id: lastActive.peerId, kind: 'dm' as const },
+              blocks: [
+                { kind: 'text' as const, text: `🔔 **Webhook ${webhookId}**\n\n${output.trim()}` },
+              ],
+              isFinal: true,
+              _userId: lastActive.userId,
+            } as OutboundMessage)
+          }
+        }
+      } catch (err) {
+        this.log.error('webhook execution failed', { webhookId, agentId }, err)
+        await this.webhookRouter?.recordExecutionResult(
+          webhookId,
+          'error',
+          (err as Error)?.message ?? String(err),
+        )
       }
-    })().catch((err) => this.log.error('webhook execution failed', { webhookId, agentId }, err))
+    })()
   })
 
   // TaskStore: schedule-triggered tasks run alongside cron (check every 60s)

@@ -57,7 +57,7 @@ import {
 import { WorkspaceShellHeader } from "../ui/WorkspaceShellHeader";
 import { BoardColumns } from "./BoardColumns";
 import { CostStatsView } from "./CostStatsView";
-import { EventTasksTab, isEventMonitorCronJob } from "./EventTasksTab";
+import { EventTasksTab } from "./EventTasksTab";
 import { ProjectSettings } from "./ProjectSettings";
 import { ScheduledTasksTab } from "./ScheduledTasksTab";
 import { TicketDrawer } from "./TicketDrawer";
@@ -163,29 +163,27 @@ export function TaskboardView({
     };
   }, [auth, bootstrapReloadTick]);
 
-  // 静默拉取定时任务与事件源计数，让 3 个分区 Tab 首屏就能看到真实活跃数
+  // 静默拉取定时任务与事件触发计数，让 3 个分区 Tab 首屏就能看到真实活跃数且不重复计数
   useEffect(() => {
     let alive = true;
     Promise.all([
       api.listCron(auth).catch(() => null),
+      api.listWebhooks(auth).catch(() => null),
       api.getPluginManagement(auth).catch(() => null),
-    ]).then(([jobs, pluginMgmt]) => {
+    ]).then(([jobs, webhooks, pluginMgmt]) => {
       if (!alive) return;
       if (Array.isArray(jobs)) {
         const activeCron = jobs.filter((j) => jobStatus(j) === "active").length;
-        const activeMonitors = jobs.filter(
-          (j) => isEventMonitorCronJob(j) && jobStatus(j) === "active",
-        ).length;
+        setScheduledActiveCount(activeCron);
+      }
+      if (Array.isArray(webhooks) || pluginMgmt) {
+        const activeWebhooks = Array.isArray(webhooks)
+          ? webhooks.filter((w) => w.enabled !== false).length
+          : 0;
         const activeEventPlugins = (pluginMgmt?.accounts ?? []).filter(
           (acc) => acc.provider === "knowledge_planet" && acc.status === "active",
         ).length;
-        setScheduledActiveCount(activeCron);
-        setEventsActiveCount(activeMonitors + activeEventPlugins);
-      } else if (pluginMgmt) {
-        const activeEventPlugins = (pluginMgmt.accounts ?? []).filter(
-          (acc) => acc.provider === "knowledge_planet" && acc.status === "active",
-        ).length;
-        setEventsActiveCount(activeEventPlugins);
+        setEventsActiveCount(activeWebhooks + activeEventPlugins);
       }
     });
     return () => {

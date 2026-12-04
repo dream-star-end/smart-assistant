@@ -1,122 +1,228 @@
 import {
+  AlertTriangle,
   ArrowRight,
   BellRing,
+  Bot,
+  Check,
+  Code2,
+  Copy,
   ExternalLink,
+  GitBranch,
+  Link2,
   MessageSquarePlus,
   Pencil,
+  Play,
   Plug,
-  Radar,
+  Plus,
+  Send,
   Settings2,
+  ShieldCheck,
   Trash2,
   Webhook,
+  X,
   Zap,
 } from "lucide-react";
 import { type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, apiErrorMessage } from "../../lib/api";
 import type { RuntimePluginAccount } from "../../lib/connectors";
-import { cronHuman } from "../../lib/cron";
 import type { Ticket } from "../../lib/taskboard";
-import type { AuthSession, CronJob } from "../../lib/types";
+import type { AuthSession, MarketplaceMyAgent, WebhookItem } from "../../lib/types";
 import { cn } from "../../lib/utils";
-import {
-  CronForm,
-  FALLBACK_DELIVER_SELECT,
-  NextRunMeta,
-  deliverCopy,
-  deliverLabel,
-  jobStatus,
-  jobTitle,
-  shortTitle,
-  type FormSeed,
-} from "../manage/CronPanel";
 import { KnowledgePlanetAutomationPanel } from "../settings/KnowledgePlanetAutomationPanel";
 import {
   Alert,
   Badge,
   Button,
-  Modal,
+  EmptyState,
   StatusDot,
   Switch,
+  Textarea,
   TimeAgo,
   useConfirm,
   useToast,
 } from "../ui";
+import {
+  type WebhookAgentOption,
+  WebhookFormModal,
+  type WebhookFormSeed,
+  webhookDeliverLabel,
+  webhookNeedsSignature,
+} from "./WebhookFormModal";
 import { humanizeTicketStatus } from "./fourColumnModel";
 
-const EVENT_MONITOR_KEYWORD_RE =
-  /监测|监控|变化|变更|更新时|当.+时|触发|巡检|差异|告警|波动|新主题|新提问|条件满足/;
+export const fullWebhookUrl = (wh: WebhookItem): string =>
+  (typeof window !== "undefined" ? window.location.origin : "") + (wh.ingressPath || wh.endpoint);
 
-/**
- * 识别以「变更监测 / 条件触发」为目的的真实自动化规则。
- */
-export function isEventMonitorCronJob(job: CronJob): boolean {
-  if (job.heartbeat) return true;
-  const text = `${job.label ?? ""} ${job.prompt ?? ""}`;
-  return EVENT_MONITOR_KEYWORD_RE.test(text);
-}
+const DEFAULT_AGENT_OPTIONS: ReadonlyArray<WebhookAgentOption> = [{ id: "main", name: "全能助手" }];
 
-const EVENT_CHAT_PROMPT = `我想创建一个事件/条件触发任务，请你帮我用自然语言编排并确认：
+const EVENT_CHAT_PROMPT = `我想创建一个事件/Webhook 触发器，请你帮我用自然语言编排并确认：
 
-1. 问清楚触发条件（When）：当什么网页/动态发生变化、或满足什么条件时触发。
-2. 问清楚执行动作（Then）：触发后需要你分析整理什么内容、推送到哪里。
-3. 确认后帮我创建好对应的监测与触发规则。
+1. 问清楚触发来源（When）：例如 GitHub 推送、监控告警、iOS 快捷指令、n8n 或其他外部系统的 JSON 推送。
+2. 问清楚执行动作（Then）：收到事件后需要你提取哪些字段、分析整理什么内容、推送到哪里。
+3. 确认后告诉我推荐的触发器配置和指令模板。
 
-我想设置的触发场景：【例如：当关注的竞品发布新版本或价格变动时，自动对比差异并推送要点给我】`;
+我想接入的事件场景：【例如：当线上服务触发告警 Webhook 时，自动归类原因并推送排查建议给我】`;
 
-interface EventTemplateItem {
+interface WebhookTemplateItem {
   id: string;
   title: string;
-  whenLabel: string;
-  thenLabel: string;
+  sourceTag: string;
   description: string;
-  icon: typeof Radar;
+  icon: typeof GitBranch;
   kind: "seed" | "chat";
-  seed?: FormSeed;
+  seed?: WebhookFormSeed;
 }
 
-const EVENT_TEMPLATES: ReadonlyArray<EventTemplateItem> = [
+const WEBHOOK_TEMPLATES: ReadonlyArray<WebhookTemplateItem> = [
   {
-    id: "change-monitor",
-    title: "网页 / 动态变更监测",
-    whenLabel: "发现内容更新时",
-    thenLabel: "分析差异并通知",
-    description: "定期检查目标页面或信息源，无变化静默跳过，发现实质变化时立即提醒。",
-    icon: Radar,
+    id: "github-push",
+    title: "GitHub 代码推送 / PR 通知",
+    sourceTag: "GitHub Webhook",
+    description: "代码推送或 Pull Request 触发时，自动汇总改动仓库、分支与提交摘要。",
+    icon: GitBranch,
     kind: "seed",
     seed: {
-      mode: "advanced",
-      cron: "*/30 * * * *",
-      label: "网页动态变更监测",
-      prompt: "监测我关注的网页与动态更新，对比上次状态；仅当发现实质变化时整理差异并通知我。",
+      label: "GitHub 代码推送总结",
+      description: "接收 GitHub push / PR 事件并输出简明变更摘要",
+      prompt: `收到 GitHub 代码推送事件：
+- 仓库：{{repository.full_name}}
+- 分支：{{ref}}
+- 推送人：{{pusher.name}}
+- 提交数：{{commits.length}}
+
+请用简洁要点总结本次推送的主要变更，并指出值得关注的风险或待办。`,
       deliver: "webchat",
+      requireSignature: true,
     },
   },
   {
-    id: "condition-alert",
-    title: "指定条件满足时通知",
-    whenLabel: "满足设定条件时",
-    thenLabel: "立即推送提醒",
-    description: "持续跟踪特定指标、状态或关键词，一旦达到你设定的条件立刻推送摘要。",
+    id: "monitor-alert",
+    title: "监控告警 / 服务异常响应",
+    sourceTag: "告警回调",
+    description: "监控系统发出异常 Webhook 时，自动分析告警级别与根因并给排查建议。",
     icon: BellRing,
     kind: "seed",
     seed: {
-      mode: "advanced",
-      cron: "0 * * * *",
-      label: "条件满足提醒",
-      prompt: "检查指定条件是否满足（如关键指标波动或目标状态变更）；当条件满足时整理结论并立即通知我。",
+      label: "监控告警自动响应",
+      description: "接收监控告警 JSON 并快速输出排查建议",
+      prompt: `收到服务监控告警：
+- 服务：{{service}}
+- 级别：{{level}}
+- 详情：{{message}}
+
+请快速判断告警严重程度、列举最可能的 2-3 个根因，并给出优先排查步骤。`,
       deliver: "webchat",
+      requireSignature: false,
+    },
+  },
+  {
+    id: "generic-json",
+    title: "通用 JSON 推送 / 快捷指令",
+    sourceTag: "iOS 快捷指令 / n8n",
+    description: "任意脚本、iOS 快捷指令或自动化流程 POST 一段 JSON 即可驱动智能体。",
+    icon: Send,
+    kind: "seed",
+    seed: {
+      label: "通用事件推送处理",
+      description: "兼容 iOS 快捷指令、n8n 与自定义脚本的通用 JSON Webhook",
+      prompt: `收到外部推送事件：
+- 标题：{{title}}
+- 内容：{{content}}
+
+请根据以上内容提炼核心信息，给出清晰结论或下一步行动建议。`,
+      deliver: "webchat",
+      requireSignature: false,
     },
   },
   {
     id: "natural-event",
-    title: "对话编排触发条件",
-    whenLabel: "自然语言描述条件",
-    thenLabel: "智能体自动配置",
-    description: "用日常白话说出“当什么发生时，帮我做什么”，在对话中一步生成规则。",
+    title: "对话编排触发器",
+    sourceTag: "自然语言配置",
+    description: "用日常白话说明接入来源与处理要求，在对话中一步梳理出触发方案。",
     icon: MessageSquarePlus,
     kind: "chat",
   },
 ];
+
+function shortWebhookName(wh: WebhookItem): string {
+  const raw = (wh.label || wh.id).trim();
+  return raw.length > 28 ? `${raw.slice(0, 28)}…` : raw;
+}
+
+/** 根据指令里的 `{{a.b}}` 变量生成一份易读的默认测试 JSON。 */
+function buildSamplePayload(wh: WebhookItem): Record<string, unknown> {
+  const matches = Array.from(wh.prompt.matchAll(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g));
+  if (matches.length === 0) {
+    return {
+      event: "test",
+      title: "测试事件通知",
+      content: "来自 OpenClaude 控制台的一次测试触发",
+    };
+  }
+  const root: Record<string, unknown> = {};
+  for (const m of matches) {
+    const rawPath = m[1];
+    if (!rawPath) continue;
+    const parts = rawPath.split(".").filter(Boolean);
+    if (parts.length === 0) continue;
+    // 特判常见数组长度字段如 commits.length
+    if (parts.length === 2 && parts[0] === "commits" && parts[1] === "length") {
+      root.commits = [{ message: "feat: 示例提交" }];
+      continue;
+    }
+    let cursor = root;
+    for (let i = 0; i < parts.length; i += 1) {
+      const key = parts[i];
+      if (!key) continue;
+      if (i === parts.length - 1) {
+        if (cursor[key] === undefined) {
+          cursor[key] = sampleValueForKey(key);
+        }
+      } else {
+        if (typeof cursor[key] !== "object" || cursor[key] === null || Array.isArray(cursor[key])) {
+          cursor[key] = {};
+        }
+        cursor = cursor[key] as Record<string, unknown>;
+      }
+    }
+  }
+  return root;
+}
+
+function sampleValueForKey(key: string): string {
+  switch (key) {
+    case "full_name":
+      return "acme/openclaude-demo";
+    case "ref":
+      return "refs/heads/main";
+    case "name":
+      return "alice";
+    case "service":
+      return "api-gateway";
+    case "level":
+      return "critical";
+    case "message":
+      return "HTTP 5xx 错误率超过 5%";
+    case "title":
+      return "示例推送标题";
+    case "content":
+      return "这是一条来自外部系统的测试内容";
+    default:
+      return `示例_${key}`;
+  }
+}
+
+function buildWebhookCurl(wh: WebhookItem, url: string): string {
+  const sampleJson = JSON.stringify(buildSamplePayload(wh));
+  const needsSig = webhookNeedsSignature(wh);
+  const lines = [`curl -X POST "${url}" \\`, `  -H "Content-Type: application/json" \\`];
+  if (needsSig) {
+    const secretPlaceholder = wh.secret || "<your-webhook-secret>";
+    lines.push(`  -H "X-Webhook-Secret: ${secretPlaceholder}" \\`);
+  }
+  lines.push(`  -d '${sampleJson.replace(/'/g, "'\\''")}'`);
+  return lines.join("\n");
+}
 
 export interface EventTasksTabProps {
   auth: AuthSession;
@@ -137,18 +243,25 @@ export function EventTasksTab({
   onOpenPlugins,
   onActiveCountChange,
 }: EventTasksTabProps) {
-  const [jobs, setJobs] = useState<CronJob[] | null>(null);
+  const [webhooks, setWebhooks] = useState<WebhookItem[] | null>(null);
   const [pluginAccounts, setPluginAccounts] = useState<RuntimePluginAccount[]>([]);
+  const [agents, setAgents] = useState<WebhookAgentOption[]>([...DEFAULT_AGENT_OPTIONS]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
-  const [deliverSelect, setDeliverSelect] = useState(FALLBACK_DELIVER_SELECT);
   const [pendingIds, setPendingIds] = useState<string[]>([]);
+  const [testingIds, setTestingIds] = useState<string[]>([]);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedCurlId, setCopiedCurlId] = useState<string | null>(null);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const [expandedExampleId, setExpandedExampleId] = useState<string | null>(null);
+  const [customJsonMap, setCustomJsonMap] = useState<Record<string, string>>({});
+  const [customJsonErrMap, setCustomJsonErrMap] = useState<Record<string, string | null>>({});
   const [expandedAccountId, setExpandedAccountId] = useState<string | null>(null);
   const [modalState, setModalState] = useState<{
     open: boolean;
-    job?: CronJob;
-    seed?: FormSeed | null;
+    webhook?: WebhookItem;
+    seed?: WebhookFormSeed | null;
     nonce: number;
   }>({ open: false, nonce: 0 });
 
@@ -157,17 +270,26 @@ export function EventTasksTab({
   const mounted = useRef(true);
   const epoch = useRef(0);
   const lastCreateNonce = useRef(createNonce);
+  const copyTimers = useRef<{
+    url: ReturnType<typeof setTimeout> | null;
+    curl: ReturnType<typeof setTimeout> | null;
+  }>({
+    url: null,
+    curl: null,
+  });
 
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      if (copyTimers.current.url) clearTimeout(copyTimers.current.url);
+      if (copyTimers.current.curl) clearTimeout(copyTimers.current.curl);
     };
   }, []);
 
-  const commitJobs = useCallback((next: SetStateAction<CronJob[] | null>) => {
+  const commitWebhooks = useCallback((next: SetStateAction<WebhookItem[] | null>) => {
     epoch.current += 1;
-    setJobs(next);
+    setWebhooks(next);
   }, []);
 
   useEffect(() => {
@@ -177,8 +299,8 @@ export function EventTasksTab({
     setErr(null);
 
     Promise.all([
-      api.listCron(auth).catch((e) => {
-        if (alive) setErr(apiErrorMessage(e, "加载事件触发规则失败"));
+      api.listWebhooks(auth).catch((e) => {
+        if (alive) setErr(apiErrorMessage(e, "加载 Webhook 触发器失败"));
         return null;
       }),
       api
@@ -186,19 +308,24 @@ export function EventTasksTab({
         .then((res) => res.accounts ?? [])
         .catch(() => [] as RuntimePluginAccount[]),
       api
-        .listCronChannels(auth)
-        .then((channels) =>
-          channels
-            .filter((c) => c.available)
-            .map((c) => ({ value: c.value, label: deliverCopy(c.value).label })),
+        .listMyAgents(auth)
+        .then((rows: MarketplaceMyAgent[]) =>
+          rows.map((row) => ({
+            id: row.id,
+            name: row.name || row.id,
+          })),
         )
-        .catch(() => FALLBACK_DELIVER_SELECT),
+        .catch(() => [] as WebhookAgentOption[]),
     ])
-      .then(([cronList, accounts, channels]) => {
+      .then(([webhookList, accounts, agentList]) => {
         if (!alive) return;
-        if (cronList !== null) commitJobs(cronList);
+        if (webhookList !== null) commitWebhooks(webhookList);
         setPluginAccounts(accounts);
-        if (channels.length > 0) setDeliverSelect(channels);
+        if (agentList.length > 0) {
+          setAgents(agentList);
+        } else {
+          setAgents([...DEFAULT_AGENT_OPTIONS]);
+        }
       })
       .finally(() => {
         if (alive) setLoading(false);
@@ -207,7 +334,7 @@ export function EventTasksTab({
     return () => {
       alive = false;
     };
-  }, [auth, commitJobs, reloadTick]);
+  }, [auth, commitWebhooks, reloadTick]);
 
   const eventPluginAccounts = useMemo(
     () =>
@@ -217,15 +344,19 @@ export function EventTasksTab({
     [pluginAccounts],
   );
 
-  const monitorJobs = useMemo(
-    () => (jobs ?? []).filter((j) => isEventMonitorCronJob(j)),
-    [jobs],
-  );
+  const agentNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of agents) {
+      map.set(item.id, item.name);
+    }
+    if (!map.has("main")) map.set("main", "全能助手");
+    return map;
+  }, [agents]);
 
   const activeEventRuleCount = useMemo(() => {
-    const activeMonitors = monitorJobs.filter((j) => jobStatus(j) === "active").length;
-    return activeMonitors + eventPluginAccounts.length;
-  }, [eventPluginAccounts.length, monitorJobs]);
+    const enabledWebhooks = (webhooks ?? []).filter((w) => w.enabled !== false).length;
+    return enabledWebhooks + eventPluginAccounts.length;
+  }, [eventPluginAccounts.length, webhooks]);
 
   useEffect(() => {
     if (!loading) {
@@ -233,19 +364,19 @@ export function EventTasksTab({
     }
   }, [activeEventRuleCount, loading, onActiveCountChange]);
 
-  const openCreateModal = useCallback((seed?: FormSeed) => {
+  const openCreateModal = useCallback((seed?: WebhookFormSeed | null) => {
     setModalState((cur) => ({
       open: true,
-      job: undefined,
-      seed: seed ?? EVENT_TEMPLATES[0].seed ?? null,
+      webhook: undefined,
+      seed: seed ?? null,
       nonce: cur.nonce + 1,
     }));
   }, []);
 
-  const openEditModal = useCallback((job: CronJob) => {
+  const openEditModal = useCallback((webhook: WebhookItem) => {
     setModalState((cur) => ({
       open: true,
-      job,
+      webhook,
       seed: null,
       nonce: cur.nonce + 1,
     }));
@@ -254,15 +385,15 @@ export function EventTasksTab({
   useEffect(() => {
     if (createNonce > lastCreateNonce.current) {
       lastCreateNonce.current = createNonce;
-      openCreateModal(EVENT_TEMPLATES[0].seed);
+      openCreateModal(null);
     }
   }, [createNonce, openCreateModal]);
 
   const reconcile = useCallback(async () => {
     const ticket = (epoch.current += 1);
     try {
-      const fresh = await api.listCron(auth);
-      if (mounted.current && epoch.current === ticket) setJobs(fresh);
+      const fresh = await api.listWebhooks(auth);
+      if (mounted.current && epoch.current === ticket) setWebhooks(fresh);
     } catch {
       // 后台静默对账
     }
@@ -274,84 +405,210 @@ export function EventTasksTab({
     );
   }, []);
 
-  const patchJob = useCallback(
-    (id: string, patch: Partial<CronJob>) => {
-      commitJobs((cur) => cur?.map((j) => (j.id === id ? { ...j, ...patch } : j)) ?? cur);
+  const markTesting = useCallback((id: string, on: boolean) => {
+    setTestingIds((cur) =>
+      on ? (cur.includes(id) ? cur : [...cur, id]) : cur.filter((x) => x !== id),
+    );
+  }, []);
+
+  const upsertWebhook = useCallback(
+    (item: WebhookItem) => {
+      commitWebhooks((cur) => {
+        if (!cur) return [item];
+        const exists = cur.some((w) => w.id === item.id);
+        return exists ? cur.map((w) => (w.id === item.id ? { ...w, ...item } : w)) : [item, ...cur];
+      });
     },
-    [commitJobs],
+    [commitWebhooks],
+  );
+
+  const patchWebhook = useCallback(
+    (id: string, patch: Partial<WebhookItem>) => {
+      commitWebhooks((cur) => cur?.map((w) => (w.id === id ? { ...w, ...patch } : w)) ?? cur);
+    },
+    [commitWebhooks],
+  );
+
+  const handleCopyUrl = useCallback(
+    async (wh: WebhookItem) => {
+      const url = fullWebhookUrl(wh);
+      try {
+        await navigator.clipboard.writeText(url);
+        setCopiedId(wh.id);
+        toast("已复制回调链接", "success");
+        if (copyTimers.current.url) clearTimeout(copyTimers.current.url);
+        copyTimers.current.url = setTimeout(() => {
+          if (mounted.current) setCopiedId((cur) => (cur === wh.id ? null : cur));
+        }, 1600);
+      } catch {
+        toast("复制失败，请手动选中链接复制", "error");
+      }
+    },
+    [toast],
+  );
+
+  const handleCopyCurl = useCallback(
+    async (wh: WebhookItem) => {
+      const snippet = buildWebhookCurl(wh, fullWebhookUrl(wh));
+      try {
+        await navigator.clipboard.writeText(snippet);
+        setCopiedCurlId(wh.id);
+        toast("已复制 curl 示例", "success");
+        if (copyTimers.current.curl) clearTimeout(copyTimers.current.curl);
+        copyTimers.current.curl = setTimeout(() => {
+          if (mounted.current) setCopiedCurlId((cur) => (cur === wh.id ? null : cur));
+        }, 1600);
+      } catch {
+        toast("复制失败，请手动选中复制", "error");
+      }
+    },
+    [toast],
   );
 
   const handleToggle = useCallback(
-    async (job: CronJob) => {
-      const next = job.enabled === false;
-      const name = shortTitle(jobTitle(job));
-      markPending(job.id, true);
-      patchJob(job.id, { enabled: next, nextRunAt: next ? undefined : null });
+    async (wh: WebhookItem) => {
+      const next = wh.enabled === false;
+      const name = shortWebhookName(wh);
+      markPending(wh.id, true);
+      patchWebhook(wh.id, { enabled: next });
       try {
-        await api.updateCron(auth, job.id, { enabled: next });
+        const updated = await api.updateWebhook(auth, wh.id, { enabled: next });
+        if (updated) upsertWebhook(updated);
         toast(next ? `已启用「${name}」` : `已暂停「${name}」`, "success");
-        void reconcile();
       } catch (e) {
-        patchJob(job.id, { enabled: job.enabled, nextRunAt: job.nextRunAt });
-        toast(apiErrorMessage(e, "操作失败"), "error");
+        patchWebhook(wh.id, { enabled: wh.enabled });
+        toast(apiErrorMessage(e, "更新触发器状态失败"), "error");
       } finally {
-        if (mounted.current) markPending(job.id, false);
+        if (mounted.current) markPending(wh.id, false);
       }
     },
-    [auth, markPending, patchJob, reconcile, toast],
+    [auth, markPending, patchWebhook, toast, upsertWebhook],
+  );
+
+  const handleTest = useCallback(
+    async (wh: WebhookItem, customPayload?: unknown) => {
+      if (testingIds.includes(wh.id)) return;
+      const name = shortWebhookName(wh);
+      markTesting(wh.id, true);
+      try {
+        const res = await api.testWebhook(auth, wh.id, customPayload);
+        if (res.webhook) {
+          upsertWebhook(res.webhook);
+        } else {
+          patchWebhook(wh.id, {
+            lastFiredAt: Date.now(),
+            lastStatus: "ok",
+            lastError: undefined,
+            fireCount: (wh.fireCount ?? 0) + 1,
+          });
+        }
+        toast(`已向「${name}」发送测试事件`, "success");
+      } catch (e) {
+        toast(apiErrorMessage(e, "发送测试事件失败"), "error");
+      } finally {
+        if (mounted.current) markTesting(wh.id, false);
+      }
+    },
+    [auth, markTesting, patchWebhook, testingIds, toast, upsertWebhook],
+  );
+
+  const handleCustomTest = useCallback(
+    async (wh: WebhookItem) => {
+      const raw = (customJsonMap[wh.id] ?? JSON.stringify(buildSamplePayload(wh), null, 2)).trim();
+      let parsed: unknown;
+      try {
+        parsed = raw ? JSON.parse(raw) : {};
+      } catch {
+        setCustomJsonErrMap((cur) => ({ ...cur, [wh.id]: "JSON 格式有误，请检查括号与引号" }));
+        return;
+      }
+      setCustomJsonErrMap((cur) => ({ ...cur, [wh.id]: null }));
+      await handleTest(wh, parsed);
+    },
+    [customJsonMap, handleTest],
   );
 
   const handleDelete = useCallback(
-    async (job: CronJob) => {
-      const name = shortTitle(jobTitle(job));
+    async (wh: WebhookItem) => {
+      const name = shortWebhookName(wh);
       const ok = await confirmDialog({
-        title: `删除触发任务「${name}」？`,
-        body: "删除后将停止该条件的自动监测与触发，且无法恢复。",
+        title: `删除触发器「${name}」？`,
+        body: "删除后对应的回调链接将立即失效，外部系统推送的事件不再触发智能体。",
         confirmText: "删除",
         danger: true,
       });
       if (!ok) return;
-      markPending(job.id, true);
+      markPending(wh.id, true);
       try {
-        await api.deleteCron(auth, job.id);
-        commitJobs((cur) => cur?.filter((j) => j.id !== job.id) ?? cur);
-        setModalState((cur) => (cur.job?.id === job.id ? { open: false, nonce: cur.nonce } : cur));
+        await api.deleteWebhook(auth, wh.id);
+        commitWebhooks((cur) => cur?.filter((w) => w.id !== wh.id) ?? cur);
+        setModalState((cur) =>
+          cur.webhook?.id === wh.id ? { open: false, nonce: cur.nonce } : cur,
+        );
+        setHighlightedId((cur) => (cur === wh.id ? null : cur));
+        setExpandedExampleId((cur) => (cur === wh.id ? null : cur));
         toast(`已删除「${name}」`, "success");
       } catch (e) {
-        toast(apiErrorMessage(e, "删除失败"), "error");
+        toast(apiErrorMessage(e, "删除触发器失败"), "error");
       } finally {
-        if (mounted.current) markPending(job.id, false);
+        if (mounted.current) markPending(wh.id, false);
       }
     },
-    [auth, commitJobs, confirmDialog, markPending, toast],
+    [auth, commitWebhooks, confirmDialog, markPending, toast],
   );
 
   const handleSaved = useCallback(
-    (saved: CronJob | null, isEdit: boolean) => {
+    (saved: WebhookItem, isEdit: boolean) => {
       setModalState((cur) => ({ open: false, nonce: cur.nonce }));
-      if (isEdit && saved) {
-        patchJob(saved.id, saved);
-        toast("已保存触发规则", "success");
+      upsertWebhook(saved);
+      if (isEdit) {
+        toast("已保存触发器修改", "success");
       } else {
-        if (saved) commitJobs((cur) => (cur ? [...cur, saved] : [saved]));
-        toast("已创建事件触发任务", "success");
+        setHighlightedId(saved.id);
+        toast("已创建 Webhook 触发器，可直接复制回调链接使用", "success");
       }
       void reconcile();
     },
-    [commitJobs, patchJob, reconcile, toast],
+    [reconcile, toast, upsertWebhook],
   );
 
-  const handleTemplateSelect = (tpl: EventTemplateItem) => {
+  const handleSecretRotated = useCallback(
+    (updated: WebhookItem) => {
+      upsertWebhook(updated);
+      setModalState((cur) => (cur.webhook?.id === updated.id ? { ...cur, webhook: updated } : cur));
+    },
+    [upsertWebhook],
+  );
+
+  const handleTemplateSelect = (tpl: WebhookTemplateItem) => {
     if (tpl.kind === "chat") {
       if (onAskInChat) {
         onAskInChat(EVENT_CHAT_PROMPT);
       } else {
-        openCreateModal(EVENT_TEMPLATES[0].seed);
+        openCreateModal(null);
       }
       return;
     }
-    openCreateModal(tpl.seed);
+    openCreateModal(tpl.seed ?? null);
   };
+
+  const toggleExamplePanel = (wh: WebhookItem) => {
+    setExpandedExampleId((cur) => {
+      const next = cur === wh.id ? null : wh.id;
+      if (next && customJsonMap[wh.id] === undefined) {
+        setCustomJsonMap((prev) => ({
+          ...prev,
+          [wh.id]: JSON.stringify(buildSamplePayload(wh), null, 2),
+        }));
+      }
+      return next;
+    });
+  };
+
+  const webhookList = webhooks ?? [];
+  const highlightedWebhook = highlightedId
+    ? (webhookList.find((w) => w.id === highlightedId) ?? null)
+    : null;
 
   return (
     <div
@@ -360,7 +617,7 @@ export function EventTasksTab({
     >
       {confirmDialogEl}
       <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
-        {err && jobs === null && (
+        {err && webhooks === null && (
           <Alert
             tone="danger"
             density="compact"
@@ -374,7 +631,423 @@ export function EventTasksTab({
           </Alert>
         )}
 
-        {/* 1. 外部事件源自动触发（真实插件账号，如知识星球新主题/新提问） */}
+        {/* 1. Webhook 触发器（核心板块，首屏可见） */}
+        <section aria-label="Webhook 触发器" className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-section font-semibold tracking-tight text-fg">Webhook 触发器</h2>
+              <p className="mt-0.5 text-caption text-muted">
+                为外部系统生成专属回调地址，收到 JSON 推送后自动唤醒智能体执行指令。
+              </p>
+            </div>
+            {webhookList.length > 0 && (
+              <span className="text-caption tabular-nums text-faint">
+                共 {webhookList.length} 个 · {webhookList.filter((w) => w.enabled !== false).length}{" "}
+                个监听中
+              </span>
+            )}
+          </div>
+
+          {/* 新建成功后的快速复制引导条 */}
+          {highlightedWebhook && (
+            <div
+              data-testid="webhook-created-banner"
+              className="flex flex-col gap-2.5 rounded-xl border border-accent/35 bg-accent-soft/60 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="text-body font-semibold text-fg">
+                  触发器「{highlightedWebhook.label || highlightedWebhook.id}」已就绪
+                </div>
+                <p className="mt-0.5 truncate font-mono text-caption text-muted">
+                  {fullWebhookUrl(highlightedWebhook)}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="accent"
+                  data-testid="webhook-created-copy-url"
+                  onClick={() => void handleCopyUrl(highlightedWebhook)}
+                  className="gap-1.5 [@media(hover:none)]:min-h-11"
+                >
+                  {copiedId === highlightedWebhook.id ? (
+                    <>
+                      <Check size={13} aria-hidden="true" />
+                      已复制链接
+                    </>
+                  ) : (
+                    <>
+                      <Copy size={13} aria-hidden="true" />
+                      复制回调链接
+                    </>
+                  )}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  aria-label="关闭提示"
+                  onClick={() => setHighlightedId(null)}
+                  className="size-8 p-0 text-muted hover:text-fg"
+                >
+                  <X size={14} aria-hidden="true" />
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {loading && webhooks === null ? (
+            <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
+              {[0, 1].map((i) => (
+                <div
+                  key={i}
+                  className="h-44 animate-pulse rounded-xl border border-border bg-surface/80"
+                />
+              ))}
+            </div>
+          ) : webhookList.length === 0 ? (
+            <div className="flex flex-col gap-4">
+              <div
+                data-testid="webhook-empty"
+                className="oc-surface-card rounded-2xl p-6 text-center"
+              >
+                <EmptyState
+                  icon={Webhook}
+                  title="还没有 Webhook 触发器"
+                  hint="创建一个专属回调链接，将 GitHub、监控告警、iOS 快捷指令或 n8n 的事件实时交给智能体处理。"
+                  action={
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      data-testid="webhook-empty-create"
+                      onClick={() => openCreateModal(null)}
+                    >
+                      <Plus size={14} aria-hidden="true" />
+                      新建 Webhook 触发器
+                    </Button>
+                  }
+                />
+              </div>
+
+              <WebhookTemplateStrip onSelect={handleTemplateSelect} />
+            </div>
+          ) : (
+            <>
+              <ul
+                data-testid="webhook-list-grid"
+                className="grid grid-cols-1 gap-3.5 lg:grid-cols-2"
+              >
+                {webhookList.map((wh) => {
+                  const enabled = wh.enabled !== false;
+                  const title = wh.label || wh.id;
+                  const name = shortWebhookName(wh);
+                  const url = fullWebhookUrl(wh);
+                  const needsSig = webhookNeedsSignature(wh);
+                  const busy = pendingIds.includes(wh.id);
+                  const testing = testingIds.includes(wh.id);
+                  const isHighlighted = highlightedId === wh.id;
+                  const exampleOpen = expandedExampleId === wh.id;
+                  const agentLabel = agentNameById.get(wh.agent) ?? wh.agent;
+                  const fireCount = wh.fireCount ?? 0;
+
+                  return (
+                    <li
+                      key={wh.id}
+                      data-webhook-card={wh.id}
+                      className={cn(
+                        "oc-surface-card oc-surface-card-hover flex flex-col gap-3 rounded-xl p-4 transition-shadow",
+                        isHighlighted && "border-accent/45 ring-2 ring-accent/30",
+                      )}
+                    >
+                      {/* 顶部：图标 + 标题 + 启停开关 */}
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex min-w-0 flex-1 items-start gap-3">
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              "oc-icon-badge mt-0.5 size-9 shrink-0 rounded-lg",
+                              enabled ? "oc-icon-badge-accent" : "",
+                            )}
+                          >
+                            <Webhook size={16} strokeWidth={1.75} />
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex min-w-0 flex-wrap items-center gap-2">
+                              <span
+                                className={cn(
+                                  "truncate text-section font-semibold tracking-tight",
+                                  enabled ? "text-fg" : "text-muted",
+                                )}
+                              >
+                                {title}
+                              </span>
+                            </div>
+
+                            {/* 状态行：监听中/已暂停 + 安全模式 + 智能体 + 通知方式 */}
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-caption">
+                              <span
+                                data-webhook-status={enabled ? "active" : "paused"}
+                                className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-hover px-2 py-0.5 font-medium text-muted"
+                              >
+                                <StatusDot tone={enabled ? "success" : "neutral"} />
+                                <span>{enabled ? "监听中" : "已暂停"}</span>
+                              </span>
+
+                              <Badge tone={needsSig ? "accent" : "neutral"} size="sm">
+                                {needsSig ? (
+                                  <span className="inline-flex items-center gap-1">
+                                    <ShieldCheck size={11} aria-hidden="true" />
+                                    签名校验
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1">
+                                    <Link2 size={11} aria-hidden="true" />
+                                    专属链接
+                                  </span>
+                                )}
+                              </Badge>
+
+                              <span className="inline-flex items-center gap-1 rounded-md bg-hover px-2 py-0.5 font-medium text-muted">
+                                <Bot size={11} aria-hidden="true" className="text-faint" />
+                                {agentLabel}
+                              </span>
+
+                              <span className="inline-flex items-center rounded-md bg-hover px-2 py-0.5 font-medium text-muted">
+                                {webhookDeliverLabel(wh.deliver)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <Switch
+                          checked={enabled}
+                          disabled={busy}
+                          onCheckedChange={() => void handleToggle(wh)}
+                          aria-label={`启用「${name}」`}
+                        />
+                      </div>
+
+                      {/* 回调 URL 展示行 */}
+                      <div className="oc-surface-recessed flex items-center gap-2 rounded-lg px-2.5 py-1.5">
+                        <span
+                          title={url}
+                          data-testid={`webhook-url-${wh.id}`}
+                          className="min-w-0 flex-1 truncate font-mono text-caption text-muted select-all"
+                        >
+                          {url}
+                        </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          data-testid={`webhook-copy-url-${wh.id}`}
+                          onClick={() => void handleCopyUrl(wh)}
+                          className="h-7 shrink-0 gap-1 rounded-md px-2 text-caption text-fg hover:bg-surface [@media(hover:none)]:min-h-11"
+                        >
+                          {copiedId === wh.id ? (
+                            <>
+                              <Check size={12} className="text-success" aria-hidden="true" />
+                              已复制
+                            </>
+                          ) : (
+                            <>
+                              <Copy size={12} aria-hidden="true" />
+                              复制链接
+                            </>
+                          )}
+                        </Button>
+                      </div>
+
+                      {/* 指令摘要 */}
+                      <p className="line-clamp-2 text-meta leading-relaxed text-muted">
+                        {wh.prompt}
+                      </p>
+
+                      {/* 运行元数据 */}
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-faint tabular-nums">
+                        <span>触发 {fireCount} 次</span>
+                        <span>
+                          {wh.lastFiredAt ? (
+                            <>
+                              上次触发 <TimeAgo value={wh.lastFiredAt} />
+                            </>
+                          ) : (
+                            "尚未触发"
+                          )}
+                        </span>
+                        {wh.lastStatus === "error" && (
+                          <span
+                            title={wh.lastError || "上次执行异常"}
+                            className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md bg-danger-soft px-2 py-0.5 font-medium text-danger"
+                          >
+                            <AlertTriangle size={11} className="shrink-0" aria-hidden="true" />
+                            <span className="truncate">
+                              {wh.lastError ? `失败：${wh.lastError}` : "上次执行失败"}
+                            </span>
+                          </span>
+                        )}
+                      </div>
+
+                      {/* 展开的接入示例 & 自定义 JSON 测试面板 */}
+                      {exampleOpen && (
+                        <div
+                          data-testid={`webhook-example-panel-${wh.id}`}
+                          className="oc-surface-recessed flex flex-col gap-3 rounded-xl p-3"
+                        >
+                          <div className="flex flex-col gap-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-caption font-semibold text-fg">
+                                cURL 接入示例
+                              </span>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                data-testid={`webhook-copy-curl-${wh.id}`}
+                                onClick={() => void handleCopyCurl(wh)}
+                                className="h-7 gap-1 px-2 text-caption text-muted hover:text-fg"
+                              >
+                                {copiedCurlId === wh.id ? (
+                                  <>
+                                    <Check size={12} className="text-success" aria-hidden="true" />
+                                    已复制
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy size={12} aria-hidden="true" />
+                                    复制命令
+                                  </>
+                                )}
+                              </Button>
+                            </div>
+                            <pre className="overflow-x-auto rounded-lg border border-border/70 bg-surface p-2.5 font-mono text-caption leading-relaxed text-fg">
+                              <code>{buildWebhookCurl(wh, url)}</code>
+                            </pre>
+                            {needsSig && (
+                              <p className="text-caption text-muted">
+                                支持 <code className="font-mono">X-Webhook-Secret</code> 或 GitHub
+                                风格的{" "}
+                                <code className="font-mono">
+                                  X-Hub-Signature-256: sha256=&lt;hmac&gt;
+                                </code>
+                                。
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="flex flex-col gap-1.5 border-t border-border/60 pt-2.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-caption font-semibold text-fg">
+                                自定义测试 JSON
+                              </span>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                data-testid={`webhook-custom-test-send-${wh.id}`}
+                                loading={testing}
+                                disabled={testing || busy}
+                                onClick={() => void handleCustomTest(wh)}
+                                className="h-7 gap-1 px-2.5 text-caption"
+                              >
+                                <Play size={11} aria-hidden="true" />
+                                发送此 JSON
+                              </Button>
+                            </div>
+                            <Textarea
+                              aria-label={`「${name}」测试 JSON`}
+                              data-testid={`webhook-custom-json-${wh.id}`}
+                              rows={3}
+                              value={
+                                customJsonMap[wh.id] ??
+                                JSON.stringify(buildSamplePayload(wh), null, 2)
+                              }
+                              onChange={(e) => {
+                                setCustomJsonMap((cur) => ({ ...cur, [wh.id]: e.target.value }));
+                                setCustomJsonErrMap((cur) => ({ ...cur, [wh.id]: null }));
+                              }}
+                              className="font-mono text-caption md:text-caption"
+                            />
+                            {customJsonErrMap[wh.id] && (
+                              <p className="text-caption text-danger">{customJsonErrMap[wh.id]}</p>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* 底部操作条 */}
+                      <div className="mt-auto flex flex-wrap items-center justify-between gap-1.5 border-t border-border/60 pt-3">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            loading={testing}
+                            disabled={testing || busy}
+                            data-testid={`webhook-test-${wh.id}`}
+                            aria-label={`测试触发「${name}」`}
+                            onClick={() => void handleTest(wh)}
+                            className="h-7 gap-1 rounded-lg px-2.5 text-caption [@media(hover:none)]:min-h-11"
+                          >
+                            <Play size={11} strokeWidth={1.85} aria-hidden="true" />
+                            测试触发
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            aria-expanded={exampleOpen}
+                            data-testid={`webhook-example-${wh.id}`}
+                            onClick={() => toggleExamplePanel(wh)}
+                            className="h-7 gap-1 rounded-lg px-2 text-caption text-muted hover:text-fg [@media(hover:none)]:min-h-11"
+                          >
+                            <Code2 size={12} strokeWidth={1.75} aria-hidden="true" />
+                            {exampleOpen ? "收起示例" : "接入示例"}
+                          </Button>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={busy}
+                            data-testid={`webhook-edit-${wh.id}`}
+                            aria-label={`编辑「${name}」`}
+                            onClick={() => openEditModal(wh)}
+                            className="h-7 gap-1 rounded-lg px-2 text-caption text-muted hover:text-fg [@media(hover:none)]:min-h-11"
+                          >
+                            <Pencil size={12} strokeWidth={1.75} aria-hidden="true" />
+                            编辑
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={busy}
+                            data-testid={`webhook-delete-${wh.id}`}
+                            aria-label={`删除「${name}」`}
+                            onClick={() => void handleDelete(wh)}
+                            className="h-7 gap-1 rounded-lg px-2 text-caption text-faint hover:bg-danger-soft hover:text-danger [@media(hover:none)]:min-h-11"
+                          >
+                            <Trash2 size={12} strokeWidth={1.75} aria-hidden="true" />
+                            删除
+                          </Button>
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+
+              <WebhookTemplateStrip compact onSelect={handleTemplateSelect} />
+            </>
+          )}
+        </section>
+
+        {/* 2. 外部事件源自动触发（真实插件账号，如知识星球新主题/新提问） */}
         <section aria-label="外部事件源触发" className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -431,12 +1104,15 @@ export function EventTasksTab({
                               <span>已连接</span>
                             </span>
                           </div>
-                          {/* When -> Then 流程图式摘要 */}
                           <div className="mt-2 flex flex-wrap items-center gap-1.5 text-caption">
                             <span className="inline-flex items-center rounded-md border border-border/80 bg-bg px-2 py-0.5 font-medium text-fg">
                               当：收到新主题 / 新提问
                             </span>
-                            <ArrowRight size={12} className="shrink-0 text-faint" aria-hidden="true" />
+                            <ArrowRight
+                              size={12}
+                              className="shrink-0 text-faint"
+                              aria-hidden="true"
+                            />
                             <span className="inline-flex items-center rounded-md border border-accent/25 bg-accent-soft/75 px-2 py-0.5 font-medium text-accent">
                               执行：按规则筛选并自动回复
                             </span>
@@ -475,7 +1151,10 @@ export function EventTasksTab({
               className="oc-surface-card flex flex-col items-start justify-between gap-4 rounded-xl p-4 sm:flex-row sm:items-center"
             >
               <div className="flex min-w-0 items-start gap-3">
-                <span aria-hidden="true" className="oc-icon-badge mt-0.5 size-9 shrink-0 rounded-lg">
+                <span
+                  aria-hidden="true"
+                  className="oc-icon-badge mt-0.5 size-9 shrink-0 rounded-lg"
+                >
                   <Plug size={16} strokeWidth={1.75} />
                 </span>
                 <div className="min-w-0">
@@ -500,176 +1179,6 @@ export function EventTasksTab({
               )}
             </div>
           )}
-        </section>
-
-        {/* 2. 条件与变更触发任务（真实监测类定时规则） */}
-        <section aria-label="条件与变更触发任务" className="flex flex-col gap-3">
-          <div>
-            <h2 className="text-section font-semibold tracking-tight text-fg">
-              条件与变更触发任务
-            </h2>
-            <p className="mt-0.5 text-caption text-muted">
-              当关注的网页、动态或指标满足设定条件时自动分析并通知你。
-            </p>
-          </div>
-
-          {!loading && monitorJobs.length > 0 && (
-            <ul
-              data-testid="event-monitor-grid"
-              className="grid grid-cols-1 gap-3.5 lg:grid-cols-2"
-            >
-              {monitorJobs.map((job) => {
-                const status = jobStatus(job);
-                const active = status === "active";
-                const title = jobTitle(job);
-                const name = shortTitle(title);
-                const cadence = job.schedule ? cronHuman(job.schedule) : "按设定检测";
-                const busy = pendingIds.includes(job.id);
-
-                return (
-                  <li
-                    key={job.id}
-                    data-event-monitor-card={job.id}
-                    className="oc-surface-card oc-surface-card-hover flex flex-col justify-between gap-3 rounded-xl p-4"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex min-w-0 flex-1 items-start gap-3">
-                        <span
-                          aria-hidden="true"
-                          className={cn(
-                            "oc-icon-badge mt-0.5 size-9 shrink-0 rounded-lg",
-                            active ? "oc-icon-badge-info" : "",
-                          )}
-                        >
-                          <Radar size={16} strokeWidth={1.75} />
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span
-                              className={cn(
-                                "truncate text-section font-semibold tracking-tight",
-                                active ? "text-fg" : "text-muted",
-                              )}
-                            >
-                              {title}
-                            </span>
-                            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-hover px-2 py-0.5 text-caption font-medium text-muted">
-                              <StatusDot tone={active ? "success" : "neutral"} />
-                              <span>{active ? "监听中" : "已暂停"}</span>
-                            </span>
-                          </div>
-
-                          {/* When -> Then 流程图式摘要 */}
-                          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-caption">
-                            <span className="inline-flex items-center rounded-md border border-border/80 bg-bg px-2 py-0.5 font-medium text-fg">
-                              当：{cadence}检测变更
-                            </span>
-                            <ArrowRight size={12} className="shrink-0 text-faint" aria-hidden="true" />
-                            <span className="inline-flex items-center rounded-md border border-accent/25 bg-accent-soft/75 px-2 py-0.5 font-medium text-accent">
-                              执行：{job.deliver ? `${deliverLabel(job.deliver)}通知` : "分析并提醒"}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <Switch
-                        checked={active}
-                        disabled={busy}
-                        onCheckedChange={() => void handleToggle(job)}
-                        aria-label={`启用「${name}」`}
-                      />
-                    </div>
-
-                    {job.label && job.prompt && job.prompt !== job.label && (
-                      <p className="line-clamp-2 text-meta leading-relaxed text-muted">
-                        {job.prompt}
-                      </p>
-                    )}
-
-                    <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
-                      <div className="flex min-w-0 flex-wrap items-center gap-2 text-caption text-faint tabular-nums">
-                        {active && <NextRunMeta nextRunAt={job.nextRunAt} />}
-                        <span>
-                          {job.lastRunAt ? (
-                            <>
-                              上次检测 <TimeAgo value={job.lastRunAt} />
-                            </>
-                          ) : (
-                            "等待首次检测"
-                          )}
-                        </span>
-                      </div>
-
-                      <div className="flex shrink-0 items-center gap-1">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={busy}
-                          aria-label={`编辑「${name}」`}
-                          onClick={() => openEditModal(job)}
-                          className="h-7 gap-1 rounded-lg px-2 text-caption text-muted hover:text-fg [@media(hover:none)]:min-h-11"
-                        >
-                          <Pencil size={12} strokeWidth={1.75} aria-hidden="true" />
-                          编辑
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={busy}
-                          aria-label={`删除「${name}」`}
-                          onClick={() => void handleDelete(job)}
-                          className="h-7 gap-1 rounded-lg px-2 text-caption text-faint hover:bg-danger-soft hover:text-danger [@media(hover:none)]:min-h-11"
-                        >
-                          <Trash2 size={12} strokeWidth={1.75} aria-hidden="true" />
-                          删除
-                        </Button>
-                      </div>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-
-          {/* 事件触发快捷创建模板（When -> Then 可读卡片） */}
-          <div
-            data-testid="event-quick-templates"
-            className="grid grid-cols-1 gap-3 md:grid-cols-3"
-          >
-            {EVENT_TEMPLATES.map((tpl) => {
-              const Icon = tpl.icon;
-              return (
-                <button
-                  key={tpl.id}
-                  type="button"
-                  data-testid={`event-template-${tpl.id}`}
-                  onClick={() => handleTemplateSelect(tpl)}
-                  className="oc-surface-card oc-surface-card-hover flex flex-col gap-2.5 rounded-xl p-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <span className="oc-icon-badge size-8 shrink-0 rounded-lg" aria-hidden="true">
-                      <Icon size={15} strokeWidth={1.75} />
-                    </span>
-                    <span className="text-body font-semibold text-fg">{tpl.title}</span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5 text-caption">
-                    <span className="rounded-md bg-hover px-2 py-0.5 font-medium text-fg">
-                      {tpl.whenLabel}
-                    </span>
-                    <ArrowRight size={11} className="shrink-0 text-faint" aria-hidden="true" />
-                    <span className="rounded-md bg-accent-soft px-2 py-0.5 font-medium text-accent">
-                      {tpl.thenLabel}
-                    </span>
-                  </div>
-                  <p className="line-clamp-2 text-caption leading-relaxed text-muted">
-                    {tpl.description}
-                  </p>
-                </button>
-              );
-            })}
-          </div>
         </section>
 
         {/* 3. 来自外部事件/Webhook 触发的真实近期记录（无数据时不渲染假占位） */}
@@ -717,32 +1226,72 @@ export function EventTasksTab({
         )}
       </div>
 
-      {/* 新建 / 编辑事件触发规则弹窗 */}
+      {/* 新建 / 编辑 Webhook 触发器弹窗 */}
       {modalState.open && (
-        <Modal
+        <WebhookFormModal
+          key={`${modalState.webhook?.id ?? "new-webhook"}-${modalState.nonce}`}
           open={modalState.open}
           onOpenChange={(next) => {
             if (!next) setModalState((cur) => ({ open: false, nonce: cur.nonce }));
           }}
-          title={modalState.job ? "编辑触发任务" : "新建事件触发任务"}
-          description="设置监测频率、触发条件与提醒方式，仅在满足条件或发现变化时通知你。"
-          size="lg"
-          bodyClassName="p-0"
-        >
-          <CronForm
-            key={`${modalState.job?.id ?? "new-event"}-${modalState.nonce}`}
-            auth={auth}
-            job={modalState.job}
-            seed={modalState.seed}
-            deliverSelect={deliverSelect}
-            simplified
-            onCancel={() => setModalState((cur) => ({ open: false, nonce: cur.nonce }))}
-            onSaved={(saved) => handleSaved(saved, Boolean(modalState.job))}
-            onDelete={modalState.job ? () => void handleDelete(modalState.job!) : undefined}
-            deleteDisabled={modalState.job ? pendingIds.includes(modalState.job.id) : false}
-          />
-        </Modal>
+          auth={auth}
+          webhook={modalState.webhook}
+          seed={modalState.seed}
+          agents={agents}
+          onSaved={handleSaved}
+          onSecretRotated={handleSecretRotated}
+          onDelete={modalState.webhook ? (wh) => void handleDelete(wh) : undefined}
+          deleteDisabled={modalState.webhook ? pendingIds.includes(modalState.webhook.id) : false}
+        />
       )}
+    </div>
+  );
+}
+
+function WebhookTemplateStrip({
+  compact = false,
+  onSelect,
+}: {
+  compact?: boolean;
+  onSelect: (tpl: WebhookTemplateItem) => void;
+}) {
+  return (
+    <div data-testid="event-quick-templates" className="flex flex-col gap-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-meta font-semibold text-muted">
+          {compact ? "从常用场景快速新建" : "选择常见事件场景，一键预填配置"}
+        </h3>
+        <span className="text-caption text-faint">点击直接预填</span>
+      </div>
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+        {WEBHOOK_TEMPLATES.map((tpl) => {
+          const Icon = tpl.icon;
+          return (
+            <button
+              key={tpl.id}
+              type="button"
+              data-testid={`event-template-${tpl.id}`}
+              onClick={() => onSelect(tpl)}
+              className="oc-surface-card oc-surface-card-hover flex flex-col gap-1.5 rounded-xl p-3.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="oc-icon-badge size-7 shrink-0 rounded-lg" aria-hidden="true">
+                  <Icon size={14} strokeWidth={1.75} />
+                </span>
+                <span className="truncate rounded-md bg-hover px-1.5 py-0.5 text-caption font-medium text-muted">
+                  {tpl.sourceTag}
+                </span>
+              </div>
+              <div className="mt-0.5 text-body font-semibold text-fg">{tpl.title}</div>
+              {!compact && (
+                <p className="line-clamp-2 text-caption leading-relaxed text-muted">
+                  {tpl.description}
+                </p>
+              )}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }

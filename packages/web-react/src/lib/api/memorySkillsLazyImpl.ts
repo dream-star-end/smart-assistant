@@ -7,6 +7,9 @@ import type {
   AuthSession,
   CronCreateInput,
   CronJob,
+  WebhookCreateInput,
+  WebhookItem,
+  WebhookUpdateInput,
   SkillDetail,
   SkillFileResponse,
   ResearchLibraryDoc,
@@ -512,6 +515,72 @@ export const memorySkillsLazyImpl = {
           method: "DELETE",
           credentials: "include",
           headers: bearerHeaders(t),
+        }),
+      ),
+    ),
+
+  /** Webhook 触发器列表（GET /api/webhooks）。 */
+  listWebhooks: (a: AuthSession): Promise<WebhookItem[]> =>
+    jsonOrThrow<{ webhooks?: WebhookItem[] }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard("/api/webhooks", {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
+      ),
+    ).then((b) => b.webhooks ?? []),
+
+  /** 新建 Webhook 触发器（POST /api/webhooks）。 */
+  createWebhook: (a: AuthSession, body: WebhookCreateInput): Promise<WebhookItem> =>
+    jsonOrThrow<{ ok?: boolean; webhook: WebhookItem }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard("/api/webhooks", {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify(body),
+        }),
+      ),
+    ).then((b) => b.webhook),
+
+  /** 更新 Webhook 触发器（PUT /api/webhooks/:id）。 */
+  updateWebhook: (a: AuthSession, id: string, body: WebhookUpdateInput): Promise<WebhookItem> =>
+    jsonOrThrow<{ ok?: boolean; webhook: WebhookItem }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard(`/api/webhooks/${encodeURIComponent(id)}`, {
+          method: "PUT",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify(body),
+        }),
+      ),
+    ).then((b) => b.webhook),
+
+  /** 删除 Webhook 触发器（DELETE /api/webhooks/:id）。 */
+  deleteWebhook: (a: AuthSession, id: string): Promise<void> =>
+    jsonOrThrow<{ ok?: boolean }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard(`/api/webhooks/${encodeURIComponent(id)}`, {
+          method: "DELETE",
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
+      ),
+    ).then(() => undefined),
+
+  /** 发送测试事件到指定 Webhook 触发器（POST /api/webhooks/:id/test）。 */
+  testWebhook: (
+    a: AuthSession,
+    id: string,
+    payload?: unknown,
+  ): Promise<{ ok: boolean; webhook?: WebhookItem }> =>
+    jsonOrThrow<{ ok: boolean; webhook?: WebhookItem }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard(`/api/webhooks/${encodeURIComponent(id)}/test`, {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify(payload !== undefined ? { payload } : {}),
         }),
       ),
     ),

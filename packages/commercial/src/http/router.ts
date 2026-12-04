@@ -422,6 +422,10 @@ import {
   handleCommercialSessionBackgroundTasks,
   isSessionBackgroundTasksPath,
 } from './sessionBackgroundTasksProxy.js'
+import {
+  handlePublicWebhookIngress,
+  isPublicWebhookIngressPath,
+} from './webhooksProxy.js'
 
 /**
  * **P0 — v3 multi-tenant leak firewall** (2026-04-22)
@@ -579,6 +583,7 @@ const BLOCKED_FOR_USER_RULES: readonly BlockedForUserRule[] = [
   { re: /^\/api\/tasks(\/[A-Za-z0-9_\-]+)?$/, label: '/api/tasks' },
   { re: /^\/api\/tasks-executions$/, label: '/api/tasks-executions' },
   { re: /^\/api\/webhooks$/, label: '/api/webhooks' }, // GET 列表 leak secret
+  { re: /^\/api\/webhooks\/[A-Za-z0-9_\-]+\/test$/, label: '/api/webhooks/:id/test' },
   { re: /^\/api\/webhooks\/[A-Za-z0-9_\-]+$/, label: '/api/webhooks/:id' }, // POST = host prompt 执行,DELETE = 删除 host webhook
 
   // ─── 全局 host 信息泄漏面 ───
@@ -1780,6 +1785,7 @@ export const COMMERCIAL_ROUTE_PREFIXES: readonly string[] = [
     '/api/board',
     '/api/tasks',
     '/api/tasks-executions',
+    '/api/webhooks',
     // P1-2 (2026-04-25):commercial 接管 /api/feedback POST,阻止 fall through
     // 到 gateway/server.ts:1325 的文件落盘 handler
     '/api/feedback',
@@ -1843,9 +1849,13 @@ export const COMMERCIAL_PRE_ROUTE_PATHS: readonly {
   { path: '/api/file', kind: 'prefix', requiresPrefix: false },
   { path: '/api/media/', kind: 'prefix', requiresPrefix: false },
   { path: '/api/sessions/:id/swarm/command', kind: 'exact', requiresPrefix: false },
+  { path: '/api/webhooks/in/', kind: 'prefix', requiresPrefix: true },
 ]
 
 export function sanitizeCommercialLogPath(pathname: string): string {
+  if (pathname.startsWith('/api/webhooks/in/')) {
+    return '/api/webhooks/in/:uid/:id/:token'
+  }
   if (/^\/api\/site-invites\/[^/]+\/accept\/?$/.test(pathname)) {
     return '/api/site-invites/:token/accept'
   }
@@ -2051,15 +2061,19 @@ export function createCommercialHandler(
       return true
     }
 
-    // ── 预路由直发（Swarm 指令 OCV5-828、会话后台任务 OCV5-844、实时浏览器 WS 票据 OCV5-857）──
-    // 不将 /api/sessions/ 或 /api/agents/ 加入 COMMERCIAL_ROUTE_PREFIXES（避免吞掉容器代理与 gateway 路由）。
-    const preRoute = isSwarmCommandPath
-      ? { route: '/api/sessions/:id/swarm/command', handler: handleCommercialSwarmCommand }
-      : isSessionBgTasksPath
-        ? { route: '/api/sessions/:id/background-tasks', handler: handleCommercialSessionBackgroundTasks }
-        : isLiveBrowserTicketPath
-          ? { route: '/api/agents/:id/browser/stream-ticket', handler: handleCreateLiveBrowserStreamTicket }
-          : null
+    // ── 预路由直发（公开 Webhook 入站、Swarm 指令 OCV5-828、会话后台任务 OCV5-844、实时浏览器 WS 票据 OCV5-857）──
+    // 公开 Webhook 入站(/api/webhooks/in/:uid/:id/:token)在 JWT 鉴权之前，由 HMAC capability token + DB active 校验护航，
+    // 维护期仍受上方 maintenance gate 统一保护。
+    const isPublicWebhookIngress = isPublicWebhookIngressPath(path)
+    const preRoute = isPublicWebhookIngress
+      ? { route: '/api/webhooks/in/:uid/:id/:token', handler: handlePublicWebhookIngress }
+      : isSwarmCommandPath
+        ? { route: '/api/sessions/:id/swarm/command', handler: handleCommercialSwarmCommand }
+        : isSessionBgTasksPath
+          ? { route: '/api/sessions/:id/background-tasks', handler: handleCommercialSessionBackgroundTasks }
+          : isLiveBrowserTicketPath
+            ? { route: '/api/agents/:id/browser/stream-ticket', handler: handleCreateLiveBrowserStreamTicket }
+            : null
     if (preRoute) {
       setSecurityHeaders(res)
       const requestId = ensureRequestId(req)

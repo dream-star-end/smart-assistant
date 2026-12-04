@@ -49,6 +49,7 @@ import {
   localExecutionOverride,
 } from './server.js'
 import type { Gateway } from './server.js'
+import { WebhookValidationError } from './webhooks.js'
 
 export interface CronTaskWebhookHost {
   _delegateJobs: Gateway['_delegateJobs']
@@ -117,14 +118,77 @@ export async function _drainFlagOffCronOriginNotifies(
   }
 }
 
+function headerStr(v: string | string[] | undefined): string {
+  if (Array.isArray(v)) return String(v[0] ?? '').trim()
+  return typeof v === 'string' ? v.trim() : ''
+}
+
+export async function _handleWebhooksApi(
+  this: CronTaskWebhookHost,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  if (!this.webhookRouter) {
+    this.sendError(res, 503, 'webhooks not initialized')
+    return
+  }
+  if (req.method === 'GET') {
+    const list = filterUserVisibleByAgentField(this.webhookRouter?.list() ?? [])
+    this.sendJson(res, 200, { webhooks: list })
+    return
+  }
+  if (req.method === 'POST') {
+    const body = await this.readBody(req)
+    let parsed: any
+    try {
+      parsed = JSON.parse(body)
+    } catch {
+      return this.sendError(res, 400, 'invalid JSON')
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return this.sendError(res, 400, 'invalid JSON object')
+    }
+    const whAgent = typeof parsed.agent === 'string' && parsed.agent.trim() ? parsed.agent.trim() : 'main'
+    if (isHiddenSystemAgentId(whAgent)) {
+      return this.sendError(res, 404, 'agent not found')
+    }
+    try {
+      const webhook = await this.webhookRouter.create({
+        id: parsed.id,
+        label: parsed.label,
+        description: parsed.description,
+        secret: parsed.secret,
+        requireSignature: parsed.requireSignature,
+        agent: whAgent,
+        prompt: parsed.prompt,
+        deliver: parsed.deliver,
+        enabled: parsed.enabled,
+      })
+      this.sendJson(res, 201, { ok: true, webhook })
+    } catch (err) {
+      if (err instanceof WebhookValidationError) {
+        this.sendError(res, err.status, err.message)
+        return
+      }
+      throw err
+    }
+    return
+  }
+  this.sendError(res, 405, 'method not allowed')
+}
+
 export async function _handleWebhook(
   this: CronTaskWebhookHost,
   req: IncomingMessage,
   res: ServerResponse,
   whId: string,
 ): Promise<void> {
+  if (!this.webhookRouter) {
+    this.sendError(res, 503, 'webhooks not initialized')
+    return
+  }
   if (req.method === 'POST') {
-    const wh = this.webhookRouter?.find(whId)
+    const wh = this.webhookRouter.find(whId)
     if (!wh) {
       this.sendError(res, 404, 'webhook not found')
       return
@@ -134,17 +198,118 @@ export async function _handleWebhook(
       return
     }
     const body = await this.readBody(req)
-    const sig = (req.headers['x-hub-signature-256'] || req.headers['x-signature'] || '') as string
-    const result = await this.webhookRouter!.process(wh, body, sig)
+    const signature = headerStr(req.headers['x-hub-signature-256'] ?? req.headers['x-signature'])
+    const secretHeader = headerStr(req.headers['x-webhook-secret'])
+    const authorization = headerStr(req.headers['authorization'])
+    const result = await this.webhookRouter.process(wh, body, {
+      ...(signature ? { signature } : {}),
+      ...(secretHeader ? { secretHeader } : {}),
+      ...(authorization ? { authorization } : {}),
+    })
     this.sendJson(res, result.ok ? 200 : 403, result)
     return
   }
+  if (req.method === 'PUT' || req.method === 'PATCH') {
+    const body = await this.readBody(req)
+    let parsed: any
+    try {
+      parsed = JSON.parse(body)
+    } catch {
+      return this.sendError(res, 400, 'invalid JSON')
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return this.sendError(res, 400, 'invalid JSON object')
+    }
+    if (parsed.agent !== undefined && isHiddenSystemAgentId(parsed.agent)) {
+      return this.sendError(res, 404, 'agent not found')
+    }
+    const existing = this.webhookRouter.get(whId)
+    if (!existing || isHiddenSystemAgentId(existing.agent)) {
+      this.sendError(res, 404, 'webhook not found')
+      return
+    }
+    try {
+      const webhook = await this.webhookRouter.update(whId, {
+        label: parsed.label,
+        description: parsed.description,
+        agent: parsed.agent,
+        prompt: parsed.prompt,
+        deliver: parsed.deliver,
+        enabled: parsed.enabled,
+        requireSignature: parsed.requireSignature,
+        rotateSecret: parsed.rotateSecret,
+      })
+      if (!webhook) {
+        this.sendError(res, 404, 'webhook not found')
+        return
+      }
+      this.sendJson(res, 200, { ok: true, webhook })
+    } catch (err) {
+      if (err instanceof WebhookValidationError) {
+        this.sendError(res, err.status, err.message)
+        return
+      }
+      throw err
+    }
+    return
+  }
   if (req.method === 'DELETE') {
-    const removed = await this.webhookRouter?.remove(whId)
+    const existing = this.webhookRouter.get(whId)
+    if (existing && isHiddenSystemAgentId(existing.agent)) {
+      this.sendError(res, 404, 'webhook not found')
+      return
+    }
+    const removed = await this.webhookRouter.remove(whId)
     this.sendJson(res, removed ? 200 : 404, { ok: !!removed })
     return
   }
   this.sendError(res, 405, 'method not allowed')
+}
+
+export async function _handleWebhookTest(
+  this: CronTaskWebhookHost,
+  req: IncomingMessage,
+  res: ServerResponse,
+  whId: string,
+): Promise<void> {
+  if (!this.webhookRouter) {
+    this.sendError(res, 503, 'webhooks not initialized')
+    return
+  }
+  if (req.method !== 'POST') {
+    this.sendError(res, 405, 'method not allowed')
+    return
+  }
+  const existing = this.webhookRouter.get(whId)
+  if (!existing || isHiddenSystemAgentId(existing.agent)) {
+    this.sendError(res, 404, 'webhook not found')
+    return
+  }
+  const body = await this.readBody(req)
+  let payload: unknown = undefined
+  if (body.trim().length > 0) {
+    let parsed: any
+    try {
+      parsed = JSON.parse(body)
+    } catch {
+      return this.sendError(res, 400, 'invalid JSON')
+    }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      if ('payload' in parsed) {
+        payload = parsed.payload
+      } else if (Object.keys(parsed).length > 0) {
+        payload = parsed
+      }
+    } else if (parsed !== undefined && parsed !== null) {
+      payload = parsed
+    }
+  }
+  const result = await this.webhookRouter.test(whId, payload)
+  if (!result.ok) {
+    this.sendError(res, result.notFound ? 404 : 400, result.error)
+    return
+  }
+  this.sendJson(res, 200, { ok: true, webhook: result.webhook })
 }
 
 export async function _handleTasksApi(

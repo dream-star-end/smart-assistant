@@ -28,7 +28,9 @@ export interface WorkspaceApiRoutesIo {
   _getAgentsConfigUserView(): Promise<AgentsConfig>
   _handleTaskItem(req: IncomingMessage, res: ServerResponse, taskId: string): Promise<void>
   _handleTasksApi(req: IncomingMessage, res: ServerResponse): Promise<void>
+  _handleWebhooksApi(req: IncomingMessage, res: ServerResponse): Promise<void>
   _handleWebhook(req: IncomingMessage, res: ServerResponse, whId: string): Promise<void>
+  _handleWebhookTest(req: IncomingMessage, res: ServerResponse, whId: string): Promise<void>
   _handleWechat(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<void>
   checkBridgeBypass(req: IncomingMessage, url: URL): boolean
   getUserId(req: IncomingMessage): string
@@ -274,6 +276,24 @@ export const WORKSPACE_API_ROUTES: readonly HttpRoute<WorkspaceApiRoutesIo>[] = 
     (io, _req, res, _url) => {
       const list = filterUserVisibleByAgentField(io.webhookRouter?.list() ?? [])
       io.sendJson(res, 200, { webhooks: list })
+      return true
+    },
+  ),
+  predicateRoute(
+    'POST /api/webhooks',
+    (req, url) => url.pathname === '/api/webhooks' && req.method === 'POST',
+    (io, req, res, _url) => {
+      io._handleWebhooksApi(req, res).catch((err) => io.sendInternalError(res, err))
+      return true
+    },
+  ),
+  regexRoute(
+    '/api/webhooks/:1/test',
+    (_req, url) => url.pathname.match(/^\/api\/webhooks\/([a-zA-Z0-9_-]+)\/test$/),
+    (io, req, res, _url, webhookTestMatch) => {
+      io._handleWebhookTest(req, res, webhookTestMatch[1]).catch((err) =>
+        io.sendInternalError(res, err),
+      )
       return true
     },
   ),

@@ -1055,6 +1055,52 @@ export type CronCreateInput = {
   originSessionKey?: string;
 };
 
+/** Webhook 触发器（GET /api/webhooks 返回项）。 */
+export interface WebhookItem {
+  id: string;
+  label?: string;
+  description?: string;
+  agent: string;
+  prompt: string;
+  deliver?: "local" | "webchat" | "telegram";
+  enabled?: boolean;
+  requireSignature?: boolean;
+  secret?: string;
+  endpoint: string;
+  ingressPath?: string;
+  createdAt?: number;
+  updatedAt?: number;
+  lastFiredAt?: number;
+  lastStatus?: "ok" | "error";
+  lastError?: string;
+  fireCount?: number;
+}
+
+/** 新建 Webhook 触发器入参（POST /api/webhooks）。 */
+export interface WebhookCreateInput {
+  id?: string;
+  label?: string;
+  description?: string;
+  agent?: string;
+  prompt: string;
+  deliver?: "local" | "webchat" | "telegram";
+  enabled?: boolean;
+  requireSignature?: boolean;
+  secret?: string;
+}
+
+/** 更新 Webhook 触发器入参（PUT /api/webhooks/:id）。 */
+export interface WebhookUpdateInput {
+  label?: string;
+  description?: string;
+  agent?: string;
+  prompt?: string;
+  deliver?: "local" | "webchat" | "telegram";
+  enabled?: boolean;
+  requireSignature?: boolean;
+  rotateSecret?: boolean;
+}
+
 // ── 用户画像文档（GET/PUT /api/agents/:id/memory/user） ─────────────────────
 //
 // 用户画像 = 共享的 `~/.openclaude/user.md`(所有智能体通用),去 § 化后是单文档纯

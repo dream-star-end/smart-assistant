@@ -42,6 +42,7 @@ import type { ResearchLibraryRouteDeps } from "../../research/libraryRoutes.js";
 import type { CommercialOfficePreviewDeps } from "../containerOfficePreviewProxy.js";
 import type { CommercialSwarmCommandDeps } from "../containerSwarmCommandProxy.js";
 import type { CommercialSessionBackgroundTasksDeps } from "../sessionBackgroundTasksProxy.js";
+import type { CommercialWebhookIngressDeps } from "../webhooksProxy.js";
 import type { ThumbnailDiskCache } from "../mediaThumbnail.js";
 import {
   checkRateLimit,
@@ -82,6 +83,7 @@ export interface CommercialHttpDeps {
   officePreviewRouteDeps?: CommercialOfficePreviewDeps;
   swarmCommandRouteDeps?: CommercialSwarmCommandDeps;
   sessionBackgroundTasksRouteDeps?: CommercialSessionBackgroundTasksDeps;
+  webhookIngressRouteDeps?: CommercialWebhookIngressDeps;
   verifyActiveAccount?: (userId: string) => Promise<boolean>;
   containerPreviewTickets?: ContainerPreviewTicketStore;
   containerPreviewAvailable?: () => boolean;

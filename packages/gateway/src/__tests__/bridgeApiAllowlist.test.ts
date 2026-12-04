@@ -348,6 +348,24 @@ describe('bridge API allowlist', () => {
       matchCommercialContainerApiProxy('/api/tasks-executions', 'GET')?.label,
       '/api/tasks-executions',
     )
+    // Webhooks management + test + inbound trigger
+    assert.equal(matchCommercialContainerApiProxy('/api/webhooks', 'GET')?.label, '/api/webhooks')
+    assert.equal(matchCommercialContainerApiProxy('/api/webhooks', 'POST')?.label, '/api/webhooks')
+    assert.equal(matchCommercialContainerApiProxy('/api/webhooks', 'DELETE'), null)
+    for (const m of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
+      assert.equal(
+        matchCommercialContainerApiProxy('/api/webhooks/gh-push', m)?.label,
+        '/api/webhooks/:id',
+        `webhook item ${m} must be allowed`,
+      )
+    }
+    assert.equal(matchCommercialContainerApiProxy('/api/webhooks/gh-push', 'GET'), null)
+    assert.equal(
+      matchCommercialContainerApiProxy('/api/webhooks/gh-push/test', 'POST')?.label,
+      '/api/webhooks/:id/test',
+    )
+    assert.equal(matchCommercialContainerApiProxy('/api/webhooks/gh-push/test', 'GET'), null)
+    assert.equal(matchCommercialContainerApiProxy('/api/webhooks/a/b/test', 'POST'), null)
     // v5 轻量组队重构:旧「团队」重后端(/api/agent-teams、/api/team-runs*)已从产品面移除,
     // 从容器代理 allowlist 删除 → 浏览器→商业宿主→用户容器 这条唯一外部可达路径关闭(默认拒绝)。
     for (const [p, m] of [

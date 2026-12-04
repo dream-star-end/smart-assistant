@@ -4,33 +4,41 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api } from "../../lib/api";
 import { createMemoryAuthSession } from "../../lib/authSession";
 import type { Ticket } from "../../lib/taskboard";
-import type { AuthSession, CronJob } from "../../lib/types";
+import type { AuthSession, WebhookItem } from "../../lib/types";
 import { ToastProvider, TooltipProvider } from "../ui";
-import {
-  EventTasksTab,
-  type EventTasksTabProps,
-  isEventMonitorCronJob,
-} from "./EventTasksTab";
+import { EventTasksTab, type EventTasksTabProps, fullWebhookUrl } from "./EventTasksTab";
 
 const auth: AuthSession = createMemoryAuthSession(() => {}, "tok-events");
 
-const MONITOR_JOB: CronJob = {
-  id: "m1",
-  label: "竞品动态变更监测",
-  prompt: "监测竞品发布动态，有实质变化时整理差异并通知我",
-  schedule: "*/30 * * * *",
+const ACTIVE_WEBHOOK: WebhookItem = {
+  id: "github-push",
+  label: "GitHub 推送总结",
+  agent: "main",
+  prompt: "收到仓库 {{repository.full_name}} 的 {{ref}} 分支推送，请汇总改动。",
   deliver: "webchat",
   enabled: true,
-  nextRunAt: new Date(Date.now() + 1_800_000).toISOString(),
+  requireSignature: true,
+  secret: "whsec_secret_1234567890",
+  endpoint: "/api/webhooks/github-push",
+  ingressPath: "/api/wh/tok_abc123/github-push",
+  fireCount: 7,
+  lastFiredAt: Date.now() - 120_000,
+  lastStatus: "ok",
 };
 
-const REGULAR_JOB: CronJob = {
-  id: "r1",
-  label: "每日早报",
-  prompt: "汇总昨日待办",
-  schedule: "0 9 * * *",
-  deliver: "webchat",
-  enabled: true,
+const PAUSED_ERROR_WEBHOOK: WebhookItem = {
+  id: "ops-alert",
+  label: "监控告警响应",
+  agent: "ops-bot",
+  prompt: "处理来自 {{service}} 的告警：{{message}}",
+  deliver: "local",
+  enabled: false,
+  requireSignature: false,
+  endpoint: "/api/webhooks/ops-alert",
+  fireCount: 2,
+  lastFiredAt: Date.now() - 300_000,
+  lastStatus: "error",
+  lastError: "目标智能体执行超时",
 };
 
 const WEBHOOK_TICKET: Ticket = {
@@ -70,10 +78,30 @@ function renderTab(props: Partial<EventTasksTabProps> = {}) {
   );
 }
 
+let writeTextMock: ReturnType<typeof vi.fn>;
+
 beforeEach(() => {
-  vi.spyOn(api, "listCronChannels").mockResolvedValue([
-    { value: "webchat", available: true },
-    { value: "local", available: true },
+  writeTextMock = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: writeTextMock },
+  });
+  vi.spyOn(api, "listMyAgents").mockResolvedValue([
+    {
+      id: "main",
+      slug: "main",
+      name: "全能助手",
+      description: "默认助手",
+      installed: true,
+      isDefault: true,
+    },
+    {
+      id: "ops-bot",
+      slug: "ops-bot",
+      name: "运维助手",
+      description: "监控与排查",
+      installed: true,
+    },
   ]);
 });
 
@@ -82,51 +110,259 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("isEventMonitorCronJob", () => {
-  test("准确区分变更监测/条件触发任务与普通日程", () => {
-    expect(isEventMonitorCronJob(MONITOR_JOB)).toBe(true);
-    expect(isEventMonitorCronJob({ ...REGULAR_JOB, heartbeat: true })).toBe(true);
-    expect(isEventMonitorCronJob(REGULAR_JOB)).toBe(false);
-  });
-});
-
 describe("EventTasksTab", () => {
-  test("未连接外部事件源时诚实提示并引导跳转插件页；仅展示真实监测任务与真实 webhook 记录", async () => {
-    vi.spyOn(api, "listCron").mockResolvedValue([MONITOR_JOB, REGULAR_JOB]);
+  test("空态展示引导与 3 个 Webhook 模板 + 对话编排入口，绝不拉取 Cron 定时任务", async () => {
+    const listCronSpy = vi.spyOn(api, "listCron").mockResolvedValue([]);
+    vi.spyOn(api, "listWebhooks").mockResolvedValue([]);
     vi.spyOn(api, "getPluginManagement").mockResolvedValue({ catalog: [], accounts: [] });
     const onOpenPlugins = vi.fn();
     const onOpenTicket = vi.fn();
     const onAskInChat = vi.fn();
+    const onActiveCountChange = vi.fn();
 
     renderTab({
       webhookTickets: [WEBHOOK_TICKET],
       onOpenPlugins,
       onOpenTicket,
       onAskInChat,
+      onActiveCountChange,
     });
 
-    expect(await screen.findByTestId("event-plugin-empty")).toBeInTheDocument();
+    expect(await screen.findByTestId("webhook-empty")).toBeInTheDocument();
+    expect(screen.getByTestId("event-template-github-push")).toBeInTheDocument();
+    expect(screen.getByTestId("event-template-monitor-alert")).toBeInTheDocument();
+    expect(screen.getByTestId("event-template-generic-json")).toBeInTheDocument();
+    expect(screen.getByTestId("event-template-natural-event")).toBeInTheDocument();
+
+    // 不再调用 listCron
+    expect(listCronSpy).not.toHaveBeenCalled();
+
+    // 未连接外部事件源引导跳转插件页
+    expect(screen.getByTestId("event-plugin-empty")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("event-connect-plugin-btn"));
     expect(onOpenPlugins).toHaveBeenCalledTimes(1);
-
-    // 仅展示监测型任务，不混入普通早报
-    const monitorGrid = await screen.findByTestId("event-monitor-grid");
-    expect(monitorGrid.querySelectorAll("[data-event-monitor-card]")).toHaveLength(1);
-    expect(within(monitorGrid).getByText("竞品动态变更监测")).toBeInTheDocument();
-    expect(within(monitorGrid).queryByText("每日早报")).not.toBeInTheDocument();
 
     // 真实 webhook 触发记录可直达任务详情
     const webhookSection = screen.getByTestId("event-webhook-records");
     fireEvent.click(within(webhookSection).getByRole("button", { name: /GitHub Release/ }));
     expect(onOpenTicket).toHaveBeenCalledWith(WEBHOOK_TICKET);
 
-    // 对话编排触发条件
+    // 对话编排触发器
     fireEvent.click(screen.getByTestId("event-template-natural-event"));
-    expect(onAskInChat).toHaveBeenCalledWith(expect.stringContaining("触发条件"));
+    expect(onAskInChat).toHaveBeenCalledWith(expect.stringContaining("Webhook"));
+
+    await waitFor(() => expect(onActiveCountChange).toHaveBeenCalledWith(0));
   });
 
-  test("无 webhook 记录时不渲染假占位；已连接知识星球账号展示外部事件源卡片与配置入口", async () => {
-    vi.spyOn(api, "listCron").mockResolvedValue([]);
+  test("展示 Webhook 卡片、完整回调 URL 复制、启停开关、测试触发、接入示例与自定义 JSON 测试", async () => {
+    vi.spyOn(api, "listWebhooks").mockResolvedValue([ACTIVE_WEBHOOK, PAUSED_ERROR_WEBHOOK]);
+    vi.spyOn(api, "getPluginManagement").mockResolvedValue({ catalog: [], accounts: [] });
+    const updateSpy = vi.spyOn(api, "updateWebhook").mockResolvedValue({
+      ...ACTIVE_WEBHOOK,
+      enabled: false,
+    });
+    const testSpy = vi.spyOn(api, "testWebhook").mockResolvedValue({
+      ok: true,
+      webhook: {
+        ...ACTIVE_WEBHOOK,
+        fireCount: 8,
+        lastFiredAt: Date.now(),
+        lastStatus: "ok",
+      },
+    });
+    const onActiveCountChange = vi.fn();
+
+    renderTab({ onActiveCountChange });
+
+    const grid = await screen.findByTestId("webhook-list-grid");
+    const cards = grid.querySelectorAll("[data-webhook-card]");
+    expect(cards).toHaveLength(2);
+    // 只有 1 个启用中的 Webhook
+    await waitFor(() => expect(onActiveCountChange).toHaveBeenCalledWith(1));
+
+    const firstCard = grid.querySelector('[data-webhook-card="github-push"]') as HTMLElement;
+    expect(within(firstCard).getByText("GitHub 推送总结")).toBeInTheDocument();
+    expect(within(firstCard).getByText("监听中")).toBeInTheDocument();
+    expect(within(firstCard).getByText("签名校验")).toBeInTheDocument();
+    expect(within(firstCard).getByText("全能助手")).toBeInTheDocument();
+    expect(within(firstCard).getByText("网页对话通知")).toBeInTheDocument();
+    expect(within(firstCard).getByText("触发 7 次")).toBeInTheDocument();
+
+    const expectedUrl = fullWebhookUrl(ACTIVE_WEBHOOK);
+    expect(screen.getByTestId("webhook-url-github-push")).toHaveTextContent(expectedUrl);
+
+    // 第二张卡片展示暂停态、专属链接、仅后台记录、失败错误态
+    const secondCard = grid.querySelector('[data-webhook-card="ops-alert"]') as HTMLElement;
+    expect(within(secondCard).getByText("已暂停")).toBeInTheDocument();
+    expect(within(secondCard).getByText("专属链接")).toBeInTheDocument();
+    expect(within(secondCard).getByText("运维助手")).toBeInTheDocument();
+    expect(within(secondCard).getByText("仅后台记录")).toBeInTheDocument();
+    expect(within(secondCard).getByText(/目标智能体执行超时/)).toBeInTheDocument();
+
+    // 一键复制回调 URL
+    fireEvent.click(screen.getByTestId("webhook-copy-url-github-push"));
+    await waitFor(() => expect(writeTextMock).toHaveBeenCalledWith(expectedUrl));
+
+    // 一键测试触发
+    fireEvent.click(screen.getByTestId("webhook-test-github-push"));
+    await waitFor(() => expect(testSpy).toHaveBeenCalledWith(auth, "github-push", undefined));
+    expect(await within(firstCard).findByText("触发 8 次")).toBeInTheDocument();
+
+    // 展开接入示例并复制 curl、测试自定义 JSON
+    fireEvent.click(screen.getByTestId("webhook-example-github-push"));
+    const examplePanel = await screen.findByTestId("webhook-example-panel-github-push");
+    expect(examplePanel).toHaveTextContent("X-Webhook-Secret: whsec_secret_1234567890");
+    expect(examplePanel).toHaveTextContent(expectedUrl);
+
+    fireEvent.click(screen.getByTestId("webhook-copy-curl-github-push"));
+    await waitFor(() =>
+      expect(writeTextMock).toHaveBeenCalledWith(
+        expect.stringContaining(`curl -X POST "${expectedUrl}"`),
+      ),
+    );
+
+    const jsonInput = screen.getByTestId("webhook-custom-json-github-push");
+    fireEvent.change(jsonInput, { target: { value: "{ invalid json" } });
+    fireEvent.click(screen.getByTestId("webhook-custom-test-send-github-push"));
+    expect(await within(examplePanel).findByText(/JSON 格式有误/)).toBeInTheDocument();
+
+    fireEvent.change(jsonInput, { target: { value: '{"ref":"refs/heads/release"}' } });
+    fireEvent.click(screen.getByTestId("webhook-custom-test-send-github-push"));
+    await waitFor(() =>
+      expect(testSpy).toHaveBeenCalledWith(auth, "github-push", { ref: "refs/heads/release" }),
+    );
+
+    // 启停开关切换
+    fireEvent.click(within(firstCard).getByRole("switch", { name: /启用「GitHub 推送总结」/ }));
+    await waitFor(() =>
+      expect(updateSpy).toHaveBeenCalledWith(auth, "github-push", { enabled: false }),
+    );
+  });
+
+  test("通过模板新建 Webhook 后高亮卡片并展示复制回调链接提示条", async () => {
+    const created: WebhookItem = {
+      id: "alert-hook",
+      label: "监控告警自动响应",
+      agent: "main",
+      prompt: "收到服务监控告警：{{service}} {{level}} {{message}}",
+      deliver: "webchat",
+      enabled: true,
+      requireSignature: false,
+      endpoint: "/api/webhooks/alert-hook",
+      ingressPath: "/api/wh/tok_new/alert-hook",
+      fireCount: 0,
+    };
+    vi.spyOn(api, "listWebhooks").mockResolvedValueOnce([]).mockResolvedValueOnce([created]);
+    vi.spyOn(api, "getPluginManagement").mockResolvedValue({ catalog: [], accounts: [] });
+    const createSpy = vi.spyOn(api, "createWebhook").mockResolvedValue(created);
+
+    renderTab();
+
+    // 点击告警模板，弹窗预填内容
+    fireEvent.click(await screen.findByTestId("event-template-monitor-alert"));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("新建 Webhook 触发器")).toBeInTheDocument();
+    expect(screen.getByTestId("webhook-form-label")).toHaveValue("监控告警自动响应");
+    expect((screen.getByTestId("webhook-form-prompt") as HTMLTextAreaElement).value).toContain(
+      "{{service}}",
+    );
+
+    fireEvent.change(screen.getByTestId("webhook-form-id"), { target: { value: "alert-hook" } });
+    fireEvent.click(screen.getByTestId("webhook-form-submit"));
+
+    await waitFor(() =>
+      expect(createSpy).toHaveBeenCalledWith(
+        auth,
+        expect.objectContaining({
+          id: "alert-hook",
+          label: "监控告警自动响应",
+          agent: "main",
+          deliver: "webchat",
+          enabled: true,
+          requireSignature: false,
+        }),
+      ),
+    );
+
+    // 展示新建成功引导条并可一键复制链接
+    const banner = await screen.findByTestId("webhook-created-banner");
+    expect(banner).toHaveTextContent("/api/wh/tok_new/alert-hook");
+    fireEvent.click(screen.getByTestId("webhook-created-copy-url"));
+    await waitFor(() => expect(writeTextMock).toHaveBeenCalledWith(fullWebhookUrl(created)));
+  });
+
+  test("编辑 Webhook（查看/重置密钥、保存修改）与确认删除全流程正常", async () => {
+    const rotated: WebhookItem = {
+      ...ACTIVE_WEBHOOK,
+      secret: "whsec_rotated_999999",
+    };
+    const updated: WebhookItem = {
+      ...rotated,
+      label: "GitHub PR 与推送总览",
+    };
+    vi.spyOn(api, "listWebhooks")
+      .mockResolvedValueOnce([ACTIVE_WEBHOOK])
+      .mockResolvedValueOnce([updated]);
+    vi.spyOn(api, "getPluginManagement").mockResolvedValue({ catalog: [], accounts: [] });
+    const updateSpy = vi
+      .spyOn(api, "updateWebhook")
+      .mockResolvedValueOnce(rotated)
+      .mockResolvedValueOnce(updated);
+    const deleteSpy = vi.spyOn(api, "deleteWebhook").mockResolvedValue(undefined);
+
+    renderTab();
+
+    fireEvent.click(await screen.findByTestId("webhook-edit-github-push"));
+    expect(await screen.findByText("编辑 Webhook 触发器")).toBeInTheDocument();
+    expect(screen.getByTestId("webhook-form-readonly-id")).toHaveTextContent("github-push");
+
+    // 显示/复制/重置密钥
+    expect(screen.getByTestId("webhook-secret-value")).not.toHaveTextContent(
+      "whsec_secret_1234567890",
+    );
+    fireEvent.click(screen.getByTestId("webhook-secret-toggle"));
+    expect(screen.getByTestId("webhook-secret-value")).toHaveTextContent("whsec_secret_1234567890");
+
+    fireEvent.click(screen.getByTestId("webhook-secret-copy"));
+    await waitFor(() => expect(writeTextMock).toHaveBeenCalledWith("whsec_secret_1234567890"));
+
+    fireEvent.click(screen.getByTestId("webhook-secret-rotate"));
+    const confirmRotate = await screen.findByRole("button", { name: "确认重置" });
+    fireEvent.click(confirmRotate);
+    await waitFor(() =>
+      expect(updateSpy).toHaveBeenNthCalledWith(1, auth, "github-push", { rotateSecret: true }),
+    );
+    expect(await screen.findByTestId("webhook-secret-value")).toHaveTextContent(
+      "whsec_rotated_999999",
+    );
+
+    // 保存编辑
+    fireEvent.change(screen.getByTestId("webhook-form-label"), {
+      target: { value: "GitHub PR 与推送总览" },
+    });
+    fireEvent.click(screen.getByTestId("webhook-form-submit"));
+    await waitFor(() =>
+      expect(updateSpy).toHaveBeenNthCalledWith(
+        2,
+        auth,
+        "github-push",
+        expect.objectContaining({
+          label: "GitHub PR 与推送总览",
+        }),
+      ),
+    );
+    expect(await screen.findByText("GitHub PR 与推送总览")).toBeInTheDocument();
+
+    // 确认删除
+    fireEvent.click(screen.getByTestId("webhook-delete-github-push"));
+    const confirmDelete = await screen.findByRole("button", { name: "删除" });
+    fireEvent.click(confirmDelete);
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith(auth, "github-push"));
+    expect(await screen.findByTestId("webhook-empty")).toBeInTheDocument();
+  });
+
+  test("保留已连接知识星球外部事件源卡片与准确计数（启用 Webhook + 活跃插件账号），无记录不渲染假占位", async () => {
+    vi.spyOn(api, "listWebhooks").mockResolvedValue([ACTIVE_WEBHOOK, PAUSED_ERROR_WEBHOOK]);
     vi.spyOn(api, "getPluginManagement").mockResolvedValue({
       catalog: [],
       accounts: [
@@ -158,6 +394,7 @@ describe("EventTasksTab", () => {
     expect(await screen.findByTestId("event-plugin-sources")).toBeInTheDocument();
     expect(screen.getByText(/知识星球 · AI 研究星球/)).toBeInTheDocument();
     expect(screen.queryByTestId("event-webhook-records")).not.toBeInTheDocument();
-    await waitFor(() => expect(onActiveCountChange).toHaveBeenCalledWith(1));
+    // 1 enabled webhook + 1 active knowledge_planet plugin = 2
+    await waitFor(() => expect(onActiveCountChange).toHaveBeenCalledWith(2));
   });
 });

@@ -231,7 +231,29 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
   })(),
   WORKSPACE_API_ROUTES: (() => {
     const group = LEGACY_HTTP_DISPATCH.WORKSPACE_API_ROUTES
-    const at = group.routes.findIndex((r) => r.id === 'POST /api/uploads')
+    const afterWebhooksGet = group.routes.findIndex((r) => r.id === 'GET /api/webhooks') + 1
+    const webhookRoutes = [
+      {
+        id: 'POST /api/webhooks',
+        line: 0,
+        calls: ['_handleWebhooksApi', 'sendInternalError'],
+        match: (req: { method?: string }, url: URL) =>
+          url.pathname === '/api/webhooks' && req.method === 'POST',
+      },
+      {
+        id: '/api/webhooks/:1/test',
+        line: 0,
+        calls: ['_handleWebhookTest', 'sendInternalError'],
+        match: (_req: { method?: string }, url: URL) =>
+          /^\/api\/webhooks\/([a-zA-Z0-9_-]+)\/test$/.test(url.pathname),
+      },
+    ]
+    const withWebhooks = [
+      ...group.routes.slice(0, afterWebhooksGet),
+      ...webhookRoutes,
+      ...group.routes.slice(afterWebhooksGet),
+    ]
+    const at = withWebhooks.findIndex((r) => r.id === 'POST /api/uploads')
     const hex = 'a'.repeat(32)
     const chunkRoutes = [
       { id: 'POST /api/uploads/init', line: 0, calls: ['handleChunkedUpload', 'sendInternalError'],
@@ -245,8 +267,9 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
     ]
     return {
       ...group,
-      routes: [...group.routes.slice(0, at), ...chunkRoutes, ...group.routes.slice(at)],
+      routes: [...withWebhooks.slice(0, at), ...chunkRoutes, ...withWebhooks.slice(at)],
       samples: [
+        '/api/webhooks/gh-push/test',
         '/api/uploads/init',
         `/api/uploads/${hex}/chunks/0`,
         `/api/uploads/${'b'.repeat(32)}`,

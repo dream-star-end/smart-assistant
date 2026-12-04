@@ -31,6 +31,7 @@ import {
   readBodyChunked,
   readResponseHead,
 } from './tunnelHttpReader.js'
+import { decorateWebhookProxyJson } from './webhooksProxy.js'
 
 const CONNECT_MS = 3_000
 const IDLE_MS = 60_000
@@ -195,6 +196,27 @@ async function readTunnelBody(
   return await readBodyCapped(socket, head.leftover, IDLE_MS, MAX_RESPONSE_BODY_BYTES)
 }
 
+function maybeDecorateWebhookResponse(
+  pathname: string,
+  statusCode: number,
+  upstreamHeaders: Record<string, string | string[] | undefined>,
+  rawBody: Buffer,
+  bridgeSecret: string,
+  uid: bigint,
+): Buffer {
+  if (statusCode < 200 || statusCode >= 300) return rawBody
+  if (pathname !== '/api/webhooks' && !pathname.startsWith('/api/webhooks/')) return rawBody
+  let contentType = ''
+  for (const [k, v] of Object.entries(upstreamHeaders)) {
+    if (k.toLowerCase() === 'content-type') {
+      contentType = Array.isArray(v) ? v.join(', ') : (v ?? '')
+      break
+    }
+  }
+  if (!contentType.toLowerCase().includes('application/json')) return rawBody
+  return decorateWebhookProxyJson(rawBody, bridgeSecret, uid)
+}
+
 async function dispatchLocal(
   req: IncomingMessage,
   res: ServerResponse,
@@ -202,6 +224,7 @@ async function dispatchLocal(
   deps: ContainerApiProxyDeps,
   status: V3ContainerStatus,
   body: Buffer,
+  uid: bigint,
   collabParent?: { sessionId: string; agentId: string; modelId?: string },
 ): Promise<void> {
   const host = req.headers.host ?? 'x.invalid'
@@ -274,9 +297,17 @@ async function dispatchLocal(
           return
         }
         const outHeaders = responseHeadersFrom(r.headers)
-        const outBody = Buffer.concat(chunks, total)
+        const statusCode = r.statusCode ?? 502
+        const outBody = maybeDecorateWebhookResponse(
+          reqUrl.pathname,
+          statusCode,
+          r.headers,
+          Buffer.concat(chunks, total),
+          deps.bridgeSecret,
+          uid,
+        )
         outHeaders['Content-Length'] = String(outBody.length)
-        res.writeHead(r.statusCode ?? 502, outHeaders)
+        res.writeHead(statusCode, outHeaders)
         res.end(outBody)
         finish()
       })
@@ -299,6 +330,7 @@ async function dispatchTunnel(
   deps: ContainerApiProxyDeps,
   status: V3ContainerStatus,
   body: Buffer,
+  uid: bigint,
   collabParent?: { sessionId: string; agentId: string; modelId?: string },
 ): Promise<void> {
   if (!deps.tunnelDial || !deps.getHostById || !status.hostId || !status.dockerContainerId) {
@@ -356,9 +388,18 @@ async function dispatchTunnel(
         return
       }
       const outHeaders = responseHeadersFrom(head.headers)
-      outHeaders['Content-Length'] = String(respBody.length)
-      res.writeHead(head.statusCode || 502, outHeaders)
-      res.end(respBody)
+      const statusCode = head.statusCode || 502
+      const outBody = maybeDecorateWebhookResponse(
+        reqUrl.pathname,
+        statusCode,
+        head.headers,
+        respBody,
+        deps.bridgeSecret,
+        uid,
+      )
+      outHeaders['Content-Length'] = String(outBody.length)
+      res.writeHead(statusCode, outHeaders)
+      res.end(outBody)
     } finally {
       try {
         socket.destroy()
@@ -477,8 +518,8 @@ export async function containerApiProxy(
   ctx.log.info('container_api_proxy_dispatch', { uid: String(uid), route: rule.label })
   const remote = Boolean(status.hostId && deps.selfHostId && status.hostId !== deps.selfHostId)
   if (remote) {
-    await dispatchTunnel(req, res, ctx, deps, status, body, collabParent)
+    await dispatchTunnel(req, res, ctx, deps, status, body, uid, collabParent)
   } else {
-    await dispatchLocal(req, res, ctx, deps, status, body, collabParent)
+    await dispatchLocal(req, res, ctx, deps, status, body, uid, collabParent)
   }
 }

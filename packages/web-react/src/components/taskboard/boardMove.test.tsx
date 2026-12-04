@@ -154,6 +154,7 @@ function renderBoard(over: Partial<ComponentProps<typeof TaskboardView>> = {}) {
 
 function stubFourColumnBoard(tickets: Ticket[]) {
   vi.spyOn(api, "listCron").mockResolvedValue([]);
+  vi.spyOn(api, "listWebhooks").mockResolvedValue([]);
   vi.spyOn(api, "getPluginManagement").mockResolvedValue({ catalog: [], accounts: [] });
   vi.spyOn(taskboardApi, "listProjects").mockResolvedValue([sampleProject()]);
   vi.spyOn(taskboardApi, "listAgents").mockResolvedValue([]);
@@ -435,6 +436,67 @@ describe("极简新建任务与 3 分区切换", () => {
     );
     expect(await screen.findByTestId("event-tasks-tab")).toBeInTheDocument();
     expect(screen.getByTestId("events-create-toggle")).toBeInTheDocument();
+  });
+
+  test("定时任务与事件触发任务计数严格分离，监测类 Cron 不再出现在事件触发页签", async () => {
+    stubFourColumnBoard([]);
+    vi.spyOn(api, "listCron").mockResolvedValue([
+      {
+        id: "cron-monitor",
+        label: "竞品动态变更监测",
+        prompt: "监测竞品发布变化并告警通知我",
+        schedule: "*/30 * * * *",
+        deliver: "webchat",
+        enabled: true,
+      },
+      {
+        id: "cron-daily",
+        label: "每日早报",
+        prompt: "汇总昨日待办",
+        schedule: "0 9 * * *",
+        deliver: "webchat",
+        enabled: true,
+      },
+    ]);
+    vi.spyOn(api, "listWebhooks").mockResolvedValue([
+      {
+        id: "wh-live",
+        label: "GitHub 推送监听",
+        agent: "main",
+        prompt: "总结 {{repository.full_name}} 推送",
+        deliver: "webchat",
+        enabled: true,
+        requireSignature: false,
+        endpoint: "/api/webhooks/wh-live",
+        ingressPath: "/api/wh/tok_live/wh-live",
+      },
+      {
+        id: "wh-paused",
+        label: "已暂停告警",
+        agent: "main",
+        prompt: "告警 {{message}}",
+        deliver: "local",
+        enabled: false,
+        requireSignature: false,
+        endpoint: "/api/webhooks/wh-paused",
+      },
+    ]);
+    vi.spyOn(api, "listMyAgents").mockResolvedValue([]);
+
+    renderBoard({ view: "events" });
+
+    // 定时任务 Tab 计数 = 2（两个活跃 Cron），事件触发任务 Tab 计数 = 1（仅 1 个启用中 Webhook，不含 Cron）
+    const scheduledTab = await screen.findByRole("tab", { name: /定时任务/ });
+    const eventsTab = screen.getByRole("tab", { name: /事件触发任务/ });
+    await waitFor(() => {
+      expect(scheduledTab).toHaveTextContent("2");
+      expect(eventsTab).toHaveTextContent("1");
+    });
+
+    const eventsPanel = await screen.findByTestId("event-tasks-tab");
+    expect(await within(eventsPanel).findByText("GitHub 推送监听")).toBeInTheDocument();
+    expect(within(eventsPanel).queryByText("竞品动态变更监测")).not.toBeInTheDocument();
+    expect(within(eventsPanel).queryByText("每日早报")).not.toBeInTheDocument();
   });
 });
 

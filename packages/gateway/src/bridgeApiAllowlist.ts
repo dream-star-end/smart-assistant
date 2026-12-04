@@ -606,6 +606,27 @@ export const BRIDGE_API_ALLOWLIST: readonly BridgeApiAllowRule[] = [
     methods: M('GET'),
     proxyFromCommercial: true,
   },
+  // Webhooks management + test trigger + bridge-authenticated inbound trigger.
+  // External inbound hits commercial master's HMAC-signed `/api/webhooks/in/:uid/:id/:token`,
+  // which verifies token + active account before forwarding here with bridge HMAC.
+  {
+    label: '/api/webhooks',
+    re: /^\/api\/webhooks$/,
+    methods: M('GET', 'POST'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/webhooks/:id/test',
+    re: /^\/api\/webhooks\/[a-zA-Z0-9_-]+\/test$/,
+    methods: M('POST'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/webhooks/:id',
+    re: /^\/api\/webhooks\/[a-zA-Z0-9_-]+$/,
+    methods: M('POST', 'PUT', 'PATCH', 'DELETE'),
+    proxyFromCommercial: true,
+  },
 ]
 
 export function matchBridgeApiAllowlist(path: string, method: string): BridgeApiAllowRule | null {
