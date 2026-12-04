@@ -11,7 +11,8 @@ import {
 } from './antigravitySwarmBgTasks.js'
 import {
   analyzeTurnWindow, findActiveNonBoardToolInTurn, findTurnStartIndex, firstNonBoardToolCall,
-  getTurnReductionCandidateVisitsForTests, getTurnReductionMetricsForTests, resetTurnReductionCandidateVisitsForTests,
+  getTurnReductionCandidateVisitsForTests, getTurnReductionMetricsForTests,
+  isSequentialActiveOnlyToolStream, resetTurnReductionCandidateVisitsForTests,
   type TurnReductionResult,
 } from './antigravitySwarmTurnReducer.js'
 
@@ -19,21 +20,46 @@ export {
   analyzeBackgroundTasksInSteps, createBackgroundTaskState, mergeBackgroundTaskStates,
   type BackgroundTaskState, type BackgroundTaskTelemetrySummary, type MergedBackgroundTaskState, type TrackedBackgroundTask,
   analyzeTurnWindow, findActiveNonBoardToolInTurn, findTurnStartIndex, firstNonBoardToolCall,
-  getTurnReductionCandidateVisitsForTests, getTurnReductionMetricsForTests, resetTurnReductionCandidateVisitsForTests,
+  getTurnReductionCandidateVisitsForTests, getTurnReductionMetricsForTests,
+  isSequentialActiveOnlyToolStream, resetTurnReductionCandidateVisitsForTests,
   type TurnReductionResult,
 }
 
-const SWARM_MCP_TOOL_PREFIX = 'mcp_openclaude-memory_'
+const SWARM_MCP_TOOL_PREFIX_RE = /^(?:mcp__?ocbridge__?)?mcp__?openclaude-memory__?/i
+const EXECUTE_EXTRA_TOOL_RE = /^(?:mcp__?ocbridge__?)?executeextratool$/i
 const MAX_SUB_SUMMARY_CHARS = 26
 const MAX_INTERRUPTED_ACTIVITY_CHARS = 48
 
 function strOf(v: unknown): string { return typeof v === 'string' ? v.trim() : '' }
+function recOf(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
+}
 
-/** Strip the container MCP prefix (`mcp_openclaude-memory_`) so remote swarm tools
- *  normalize to the same canonical names as native Antigravity CLI tools. */
-export function normalizeSwarmToolName(raw: string): string {
+/** Strip container/ocbridge MCP prefixes (`mcp_openclaude-memory_`, `mcp__openclaude-memory__`)
+ *  and unwrap `ExecuteExtraTool` deferred-tool envelopes so remote swarm tools normalize to
+ *  the same canonical names as native Antigravity CLI tools. */
+export function normalizeSwarmToolName(raw: string, args?: Record<string, unknown> | null): string {
   const trimmed = raw.trim()
-  return trimmed.toLowerCase().startsWith(SWARM_MCP_TOOL_PREFIX) ? trimmed.slice(SWARM_MCP_TOOL_PREFIX.length) : trimmed
+  if (EXECUTE_EXTRA_TOOL_RE.test(trimmed) && args) {
+    const inner = strOf(args.tool_name) || strOf(args.toolName)
+    if (inner) return normalizeSwarmToolName(inner)
+  }
+  return trimmed.replace(SWARM_MCP_TOOL_PREFIX_RE, '')
+}
+
+export function unwrapSwarmToolCall(
+  rawName: string,
+  args: Record<string, unknown> | null,
+): { name: string; args: Record<string, unknown> | null } {
+  const trimmed = rawName.trim()
+  if (EXECUTE_EXTRA_TOOL_RE.test(trimmed) && args) {
+    const innerName = strOf(args.tool_name) || strOf(args.toolName)
+    if (innerName) {
+      const innerArgs = recOf(args.params) ?? recOf(args.arguments) ?? recOf(args.args)
+      return { name: normalizeSwarmToolName(innerName), args: innerArgs }
+    }
+  }
+  return { name: normalizeSwarmToolName(trimmed), args }
 }
 
 function compactSummaryToken(raw: string, maxChars = MAX_SUB_SUMMARY_CHARS): string {
@@ -179,18 +205,20 @@ function describeDynamicToolActivity(
 }
 
 export function describeToolActivity(toolName: string, args: Record<string, unknown> | null): string {
-  const rawName = toolName.trim()
-  const name = normalizeSwarmToolName(rawName)
+  const unwrapped = unwrapSwarmToolCall(toolName, args)
+  const rawName = unwrapped.name || toolName.trim()
+  const name = unwrapped.name
+  const effectiveArgs = unwrapped.args
   const fileVerb = FILE_VERB_BY_TOOL[name]
   if (fileVerb) {
-    const target = shortFileTarget(args)
+    const target = shortFileTarget(effectiveArgs)
     return target ? `${fileVerb[0]}${target}` : fileVerb[1]
   }
-  const dynamic = describeDynamicToolActivity(name, args)
+  const dynamic = describeDynamicToolActivity(name, effectiveArgs)
   if (dynamic) return dynamic
   const staticLabel = STATIC_LABEL_BY_TOOL[name]
   if (staticLabel) return staticLabel
-  if (name === 'swarm') return describeSwarmAction(args)
+  if (name === 'swarm') return describeSwarmAction(effectiveArgs)
   if (rawName.startsWith('mcp_')) return `调用 ${rawName.split('_').slice(-1)[0] || rawName}`
   return name ? `执行 ${name}` : '处理中…'
 }

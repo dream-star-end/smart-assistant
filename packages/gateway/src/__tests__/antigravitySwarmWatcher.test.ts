@@ -3590,3 +3590,224 @@ test('OCV5-945: skips fork:"coordinator" ghost swarm dirs, caches unchanged tran
     await rm(repoDir, { recursive: true, force: true })
   }
 })
+
+test('OCV5-1018: killed member cancellation ERROR does not trigger false failed, and remote sequential TOOL_CALL ACTIVE ending in swarm_wait does not stick on Bash/working', async () => {
+  const brainDir = await mkdtemp(path.join(tmpdir(), 'oc-swarm-1018-'))
+  try {
+    const swarmDir = path.join(brainDir, COORD_CONV, '.system_generated', 'swarm')
+    const coordLogs = path.join(brainDir, COORD_CONV, '.system_generated', 'logs')
+    const killedLogs = path.join(brainDir, WORKER_CONV, '.system_generated', 'logs')
+    const phaseKilledLogs = path.join(brainDir, VERIFIER_CONV, '.system_generated', 'logs')
+    const activeWorkerConv = '55555555-6666-4777-8888-999999999999'
+    const failedWorkerConv = '66666666-7777-4888-8999-aaaaaaaaaaaa'
+    const activeWorkerLogs = path.join(brainDir, activeWorkerConv, '.system_generated', 'logs')
+    const failedWorkerLogs = path.join(brainDir, failedWorkerConv, '.system_generated', 'logs')
+    await Promise.all([
+      mkdir(swarmDir, { recursive: true }),
+      mkdir(coordLogs, { recursive: true }),
+      mkdir(killedLogs, { recursive: true }),
+      mkdir(phaseKilledLogs, { recursive: true }),
+      mkdir(activeWorkerLogs, { recursive: true }),
+      mkdir(failedWorkerLogs, { recursive: true }),
+    ])
+
+    await writeFile(
+      path.join(swarmDir, 'members.json'),
+      JSON.stringify({
+        title: 'OCV5-1018 远端遥测回归',
+        runtime: 'remote',
+        members: {
+          coordinator: {
+            conversation_id: COORD_CONV,
+            role: 'coordinator',
+            phase: 'WAITING',
+            wake_mode: 'mentions',
+            last_read_seq: 4,
+            killed: false,
+            workspace: { mode: 'inherit' },
+          },
+          'author-audit': {
+            conversation_id: WORKER_CONV,
+            role: 'verifier',
+            phase: 'KILLED',
+            wake_mode: 'mentions',
+            last_read_seq: 2,
+            killed: true,
+            workspace: { mode: 'inherit' },
+          },
+          'phase-killed-only': {
+            conversation_id: VERIFIER_CONV,
+            role: 'worker',
+            phase: 'KILLED',
+            wake_mode: 'mentions',
+            last_read_seq: 1,
+            killed: false,
+            workspace: { mode: 'inherit' },
+          },
+          'active-worker': {
+            conversation_id: activeWorkerConv,
+            role: 'worker',
+            phase: 'RUNNING',
+            wake_mode: 'mentions',
+            last_read_seq: 4,
+            killed: false,
+            workspace: { mode: 'share' },
+          },
+          'real-failed-worker': {
+            conversation_id: failedWorkerConv,
+            role: 'worker',
+            phase: 'WAITING',
+            wake_mode: 'mentions',
+            last_read_seq: 4,
+            killed: false,
+            workspace: { mode: 'share' },
+          },
+        },
+      }),
+    )
+
+    // 1. Exact production coordinator transcript from s-0a1adedfa307fd39:
+    //    append-only TOOL_CALL status:"ACTIVE" without DONE/TOOL_RESULT, ending in ExecuteExtraTool(swarm_wait) + swarm_wait
+    const coordTranscript = `${[
+      JSON.stringify({
+        step_index: 88,
+        type: 'TOOL_CALL',
+        status: 'ACTIVE',
+        tool_calls: [{ name: 'ExecuteExtraTool', arguments: { params: { action: 'status' }, tool_name: 'mcp__openclaude-memory__swarm' } }],
+      }),
+      JSON.stringify({
+        step_index: 89,
+        type: 'TOOL_CALL',
+        status: 'ACTIVE',
+        tool_calls: [{ name: 'swarm', arguments: { action: 'status' } }],
+      }),
+      JSON.stringify({
+        step_index: 90,
+        type: 'TOOL_CALL',
+        status: 'ACTIVE',
+        tool_calls: [{ name: 'Bash', arguments: { command: "host 'git status'" } }],
+      }),
+      JSON.stringify({
+        step_index: 91,
+        type: 'TOOL_CALL',
+        status: 'ACTIVE',
+        tool_calls: [{ name: 'ExecuteExtraTool', arguments: { params: { since: 4 }, tool_name: 'mcp__openclaude-memory__swarm_wait' } }],
+      }),
+      JSON.stringify({
+        step_index: 92,
+        type: 'TOOL_CALL',
+        status: 'ACTIVE',
+        tool_calls: [{ name: 'swarm_wait', arguments: { since: 4 } }],
+      }),
+    ].join('\n')}\n`
+    await writeFile(path.join(coordLogs, 'transcript.jsonl'), coordTranscript)
+
+    // 2. Killed worker with cancellation ERROR at tail (as emitted by swarm kill cancelling in-flight turn)
+    await writeFile(
+      path.join(killedLogs, 'transcript.jsonl'),
+      `${[
+        JSON.stringify({ step_index: 2, type: 'TOOL_CALL', status: 'ACTIVE', tool_calls: [{ name: 'Bash', arguments: { command: 'npm test' } }] }),
+        JSON.stringify({ step_index: 3, type: 'ERROR', status: 'ERROR', content: 'Turn cancelled by user' }),
+      ].join('\n')}\n`,
+    )
+    // Member with phase=KILLED (killed flag false) and aborted error
+    await writeFile(
+      path.join(phaseKilledLogs, 'transcript.jsonl'),
+      `${JSON.stringify({ step_index: 1, type: 'ERROR', status: 'ERROR', content: 'aborted' })}\n`,
+    )
+
+    // 3. Active remote worker still running Bash after an earlier swarm status call
+    await writeFile(
+      path.join(activeWorkerLogs, 'transcript.jsonl'),
+      `${[
+        JSON.stringify({ step_index: 1, type: 'TOOL_CALL', status: 'ACTIVE', tool_calls: [{ name: 'swarm', arguments: { action: 'status' } }] }),
+        JSON.stringify({ step_index: 2, type: 'TOOL_CALL', status: 'ACTIVE', tool_calls: [{ name: 'Bash', arguments: { command: 'npx tsx --test' } }] }),
+      ].join('\n')}\n`,
+    )
+
+    // 4. Non-killed remote worker with a genuine failure after a Bash tool call must still surface failed=true
+    await writeFile(
+      path.join(failedWorkerLogs, 'transcript.jsonl'),
+      `${[
+        JSON.stringify({ step_index: 1, type: 'TOOL_CALL', status: 'ACTIVE', tool_calls: [{ name: 'Bash', arguments: { command: 'git diff' } }] }),
+        JSON.stringify({ step_index: 2, type: 'ERROR', status: 'ERROR', content: 'quota exceeded' }),
+      ].join('\n')}\n`,
+    )
+
+    const snap = readAntigravitySwarmSnapshot({
+      brainDir,
+      conversationId: COORD_CONV,
+      phase: 'running',
+      revision: 1,
+      now: 10_000,
+    })
+    assert.ok(snap)
+
+    const coord = snap.members.find((m) => m.name === 'coordinator')!
+    assert.equal(coord.status, 'waiting', 'remote coordinator at swarm_wait must not stick in working')
+    assert.equal(coord.activity, '等待讨论板消息')
+    assert.equal(coord.waitingOnBoard, true)
+
+    const killed = snap.members.find((m) => m.name === 'author-audit')!
+    assert.equal(killed.status, 'killed')
+    assert.equal(killed.activity, '已回收')
+    assert.equal(killed.failed, undefined, 'killed member with Turn cancelled by user must NOT set failed=true')
+    assert.equal(killed.lastError, undefined, 'killed member must NOT carry misleading lastError')
+    assert.equal(killed.unreadCount, 0)
+
+    const phaseKilled = snap.members.find((m) => m.name === 'phase-killed-only')!
+    assert.equal(phaseKilled.status, 'killed')
+    assert.equal(phaseKilled.activity, '已回收')
+    assert.equal(phaseKilled.failed, undefined)
+    assert.equal(phaseKilled.lastError, undefined)
+
+    const active = snap.members.find((m) => m.name === 'active-worker')!
+    assert.equal(active.status, 'working')
+    assert.equal(active.activity, '执行 Bash', 'active remote worker should reflect latest sequential tool call')
+
+    const realFailed = snap.members.find((m) => m.name === 'real-failed-worker')!
+    assert.equal(realFailed.status, 'waiting')
+    assert.equal(realFailed.failed, true, 'genuine non-cancellation error on live member must still surface failed=true')
+    assert.equal(realFailed.lastError, 'quota exceeded')
+
+    // 5. Direct parseMemberTranscriptTail with ExecuteExtraTool(swarm_wait) as the LAST step (no raw swarm_wait after it)
+    const executeExtraWaitOnly = `${[
+      JSON.stringify({ step_index: 1, type: 'USER_INPUT', status: 'DONE' }),
+      JSON.stringify({ step_index: 2, type: 'TOOL_CALL', status: 'ACTIVE', tool_calls: [{ name: 'Bash', arguments: { command: 'ls' } }] }),
+      JSON.stringify({ step_index: 3, type: 'PLANNER_RESPONSE', status: 'DONE', usage: { input_tokens: 100, output_tokens: 20 } }),
+      JSON.stringify({
+        step_index: 4,
+        type: 'TOOL_CALL',
+        status: 'ACTIVE',
+        tool_calls: [{ name: 'ExecuteExtraTool', arguments: { params: { since: 4 }, tool_name: 'mcp__openclaude-memory__swarm_wait' } }],
+      }),
+    ].join('\n')}\n`
+    const parsedExtraWait = parseMemberTranscriptTail(executeExtraWaitOnly)
+    assert.equal(parsedExtraWait.status, 'waiting')
+    assert.equal(parsedExtraWait.activity, '等待讨论板消息')
+    assert.equal(parsedExtraWait.waitingOnBoard, true)
+    assert.equal(parsedExtraWait.hasActiveNonWaitTool, undefined)
+
+    // 6. Anti-fake-sleep contract preserved: same-batch PLANNER_RESPONSE [run_command, ExecuteExtraTool(swarm_wait)]
+    //    MUST still stay working + hasActiveNonWaitTool=true + waitingOnBoard=false!
+    const concurrentBatchWithExtraWait = `${[
+      JSON.stringify({
+        step_index: 0,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        tool_calls: [
+          { name: 'run_command', args: { CommandLine: 'python3 train.py' } },
+          { name: 'ExecuteExtraTool', arguments: { params: { since: 1 }, tool_name: 'mcp__openclaude-memory__swarm_wait' } },
+        ],
+      }),
+      JSON.stringify({ step_index: 1, type: 'GENERIC', status: 'DONE', content: 'Waiting...' }),
+    ].join('\n')}\n`
+    const parsedConcurrent = parseMemberTranscriptTail(concurrentBatchWithExtraWait)
+    assert.equal(parsedConcurrent.status, 'working', 'same-batch concurrent run_command + swarm_wait must stay working')
+    assert.equal(parsedConcurrent.hasActiveNonWaitTool, true)
+    assert.equal(parsedConcurrent.waitingOnBoard, false)
+  } finally {
+    await rm(brainDir, { recursive: true, force: true })
+  }
+})
+

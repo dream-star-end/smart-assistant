@@ -104,16 +104,34 @@ function resolveMemberStatusFromRoster(
   return resolveActiveMemberStatus(remoteRoster, rawPhase, wakeMode, wakeModeLower, transcript)
 }
 
+const CANCELLATION_ERROR_RE =
+  /\bcancell?ed\s+by\s+user\b|^(?:turn\s+cancell?ed(?:\s+before\s+dispatch)?|(?:turn\s+)?aborted)$/i
+
+function isCancellationError(err: string | undefined): boolean {
+  return Boolean(err && CANCELLATION_ERROR_RE.test(err.trim()))
+}
+
 function resolveMemberActivityAndBoardWait(
-  killed: boolean,
+  isKilled: boolean,
   status: SwarmMemberStatus,
+  remoteRoster: boolean,
+  rawPhase: string,
   wakeModeLower: string | undefined,
+  suppressError: boolean,
   transcript: TranscriptSummary,
 ): { activity: string; waitingOnBoardProp: { waitingOnBoard?: boolean } } {
-  const activity = killed
+  const fallbackActivity =
+    wakeModeLower === 'mentions' ? '等待 @提及' : status === 'waiting' ? '待命中' : '工作中…'
+  const suppressStaleTranscriptActivity =
+    (suppressError && transcript.activity === '步骤异常') ||
+    (remoteRoster &&
+      rawPhase === 'WAITING' &&
+      status === 'waiting' &&
+      !transcript.hasActiveNonWaitTool &&
+      transcript.status === 'working')
+  const activity = isKilled
     ? '已回收'
-    : transcript.activity ||
-      (wakeModeLower === 'mentions' ? '等待 @提及' : status === 'waiting' ? '待命中' : '工作中…')
+    : (!suppressStaleTranscriptActivity && transcript.activity) || fallbackActivity
   const waitingOnBoard =
     !transcript.hasActiveNonWaitTool &&
     status !== 'killed' &&
@@ -210,9 +228,13 @@ function buildMemberSnapshot(
   for (const ch of new Set(['main', ...effectiveChannels])) {
     ctx.memberCountByChannel.set(ch, (ctx.memberCountByChannel.get(ch) ?? 0) + 1)
   }
-  const unreadCount = killed ? 0 : Math.max(0, ctx.headSeq - asNonNegInt(m.last_read_seq))
+  const isKilled = status === 'killed'
+  const suppressError = isKilled || isCancellationError(transcript.lastError)
+  const unreadCount = isKilled ? 0 : Math.max(0, ctx.headSeq - asNonNegInt(m.last_read_seq))
   const lastPostSeq = ctx.lastPostByAgent.get(name.toLowerCase())
-  const { activity, waitingOnBoardProp } = resolveMemberActivityAndBoardWait(killed, status, wakeModeLower, transcript)
+  const { activity, waitingOnBoardProp } = resolveMemberActivityAndBoardWait(
+    isKilled, status, ctx.remoteRoster, rawPhase, wakeModeLower, suppressError, transcript,
+  )
   return {
     name,
     role: inferRole(name, m.role),
@@ -224,8 +246,8 @@ function buildMemberSnapshot(
     stepCount: transcript.stepCount,
     activity,
     ...waitingOnBoardProp,
-    ...(transcript.failed ? { failed: true } : {}),
-    ...(transcript.lastError ? { lastError: transcript.lastError } : {}),
+    ...(!suppressError && transcript.failed ? { failed: true } : {}),
+    ...(!suppressError && transcript.lastError ? { lastError: transcript.lastError } : {}),
     unreadCount,
     ...(lastPostSeq !== undefined ? { lastPostSeq } : {}),
     ...resolveMemberTelemetryFields(data, transcript, status, ctx.snapshotNow),

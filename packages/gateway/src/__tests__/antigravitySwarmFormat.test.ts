@@ -22,6 +22,42 @@ test('describeToolActivity covers all swarm actions including title/models/model
   assert.equal(describeToolActivity('swarm', { action: 'kill', name: 'worker-1' }), '回收蜂群成员 · @worker-1')
   assert.equal(describeToolActivity('swarm', { action: 'status' }), '检查蜂群状态')
   assert.equal(describeToolActivity('mcp_openclaude-memory_swarm', { action: 'channel' }), '管理讨论频道')
+  assert.equal(normalizeSwarmToolName('mcp__openclaude-memory__swarm_wait'), 'swarm_wait')
+  assert.equal(
+    normalizeSwarmToolName('ExecuteExtraTool', {
+      tool_name: 'mcp__openclaude-memory__swarm_wait',
+      params: { since: 4 },
+    }),
+    'swarm_wait',
+  )
+  assert.equal(
+    normalizeSwarmToolName('mcp_ocbridge_ExecuteExtraTool', {
+      tool_name: 'mcp__openclaude-memory__swarm',
+      params: { action: 'status' },
+    }),
+    'swarm',
+  )
+  assert.equal(
+    describeToolActivity('ExecuteExtraTool', {
+      tool_name: 'mcp__openclaude-memory__swarm_wait',
+      params: { since: 4 },
+    }),
+    '等待讨论板消息',
+  )
+  assert.equal(
+    describeToolActivity('ExecuteExtraTool', {
+      tool_name: 'mcp__openclaude-memory__swarm',
+      params: { action: 'status' },
+    }),
+    '检查蜂群状态',
+  )
+  assert.equal(
+    describeToolActivity('ExecuteExtraTool', {
+      tool_name: 'mcp__openclaude-memory__post_message',
+      params: { text: '[done]' },
+    }),
+    '发送讨论消息',
+  )
 })
 
 test('describeToolActivity extracts concise sub-summaries for commands, search, and files while filtering long paths', () => {

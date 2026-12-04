@@ -17,6 +17,7 @@ import {
   analyzeTurnWindow,
   createBackgroundTaskState,
   describeToolActivity,
+  isSequentialActiveOnlyToolStream,
   mergeBackgroundTaskStates,
   normalizeSwarmToolName,
   type BackgroundTaskTelemetrySummary,
@@ -121,7 +122,11 @@ export function inferRole(name: string, rawRole: unknown): SwarmMemberRole {
 }
 
 function hasSwarmWaitCall(calls: readonly unknown[]): boolean {
-  return calls.some((c) => normalizeSwarmToolName(asStr(recordOf(c)?.name)).toLowerCase() === 'swarm_wait')
+  return calls.some((c) => {
+    const obj = recordOf(c)
+    const name = normalizeSwarmToolName(asStr(obj?.name || obj?.tool_name), recordOf(obj?.arguments ?? obj?.args))
+    return name.toLowerCase() === 'swarm_wait'
+  })
 }
 
 function findLastPlannerInTurn(turnSteps: readonly Record<string, unknown>[]): {
@@ -277,7 +282,10 @@ function isSwarmWaitBatchDone(
 ): boolean {
   if (lastStatus !== 'DONE') return false
   const explicitDone = turnSteps.slice(-6).some((step) => {
-    const name = normalizeSwarmToolName(asStr(step.tool_name || step.name)).toLowerCase()
+    const name = normalizeSwarmToolName(
+      asStr(step.tool_name || step.name),
+      recordOf(step.arguments ?? step.args),
+    ).toLowerCase()
     return name === 'swarm_wait' && asStr(step.status).toUpperCase() === 'DONE'
   })
   return explicitDone || (lastPlannerCalls.length > 0 && hasSwarmWaitCall(lastPlannerCalls))
@@ -289,12 +297,13 @@ function classifyDirectToolStep(
   directTool: string,
   last: Record<string, unknown>,
 ): TranscriptSummary {
-  const isWait = normalizeSwarmToolName(directTool).toLowerCase() === 'swarm_wait'
+  const args = recordOf(last.arguments ?? last.args)
+  const isWait = normalizeSwarmToolName(directTool, args).toLowerCase() === 'swarm_wait'
   return {
     ...telBase,
     stepCount: maxStepIndex,
     status: isWait ? 'waiting' : 'working',
-    activity: describeToolActivity(directTool, recordOf(last.arguments ?? last.args)),
+    activity: describeToolActivity(directTool, args),
     ...(isWait ? { waitingOnBoard: true } : {}),
   }
 }
@@ -384,7 +393,7 @@ export function parseMemberTranscriptTail(
   }
 
   const { lastPlanner, lastPlannerCalls } = findLastPlannerInTurn(turnSteps)
-  if (activeNonBoardTool) {
+  if (activeNonBoardTool && !isSequentialActiveOnlyToolStream(turnSteps)) {
     return {
       ...telBase,
       stepCount: maxStepIndex,
