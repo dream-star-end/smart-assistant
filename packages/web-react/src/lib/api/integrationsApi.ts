@@ -25,7 +25,7 @@ const LITERATURE_AND_MARKETPLACE_KEYS: readonly (keyof IntegrationsLazyImpl)[] =
 ];
 
 const INBOX_AND_CONNECTOR_KEYS: readonly (keyof IntegrationsLazyImpl)[] = [
-  "listInboxMessages", "markInboxRead", "appealContentStrike", "markAllInboxRead",
+  "listInboxMessages", "markInboxRead", "markInboxUnread", "appealContentStrike", "markAllInboxRead",
   "startGithubOAuth", "getGithubLink", "unlinkGithub", "listGithubRepos",
   "listGithubBranches", "getRepoSelection", "putRepoSelection", "deleteRepoSelection",
   "getConnectors", "bindConnector", "startConnectorOAuth", "renameConnector", "deleteConnector",

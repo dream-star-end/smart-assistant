@@ -51,6 +51,7 @@ import {
   listMyInbox,
   countMyUnread,
   markRead,
+  markUnread,
   readAll,
   createInboxMessage,
   createCronDeliveryInboxMessage,
@@ -472,6 +473,41 @@ describe("inbox DB ops (integ)", () => {
     if (skipIfNoPg(t)) return;
     await assert.rejects(
       () => markRead(alice, "abc"),
+      (err: unknown) => err instanceof InboxError && err.code === "NOT_FOUND",
+    );
+  });
+
+  test("markUnread 已读转未读 + 幂等 + 不可见 NOT_FOUND", async (t) => {
+    if (skipIfNoPg(t)) return;
+    const m = await createInboxMessage(admin, {
+      audience: "user",
+      user_id: alice.toString(),
+      title: "toggle-unread",
+      body_md: "body",
+    });
+    await markRead(alice, m.id);
+    assert.equal(await countMyUnread(alice), 0);
+
+    const u1 = await markUnread(alice, m.id);
+    assert.equal(u1.already, false);
+    assert.equal(await countMyUnread(alice), 1);
+    const list = await listMyInbox({ userId: alice });
+    assert.equal(list.messages[0]!.read, false);
+
+    // 重复标未读 → already=true
+    const u2 = await markUnread(alice, m.id);
+    assert.equal(u2.already, true);
+    assert.equal(await countMyUnread(alice), 1);
+
+    // bob 不可见 → NOT_FOUND
+    await assert.rejects(
+      () => markUnread(bob, m.id),
+      (err: unknown) => err instanceof InboxError && err.code === "NOT_FOUND",
+    );
+
+    // 非法 id → NOT_FOUND
+    await assert.rejects(
+      () => markUnread(alice, "abc"),
       (err: unknown) => err instanceof InboxError && err.code === "NOT_FOUND",
     );
   });
@@ -940,6 +976,62 @@ describe("inbox HTTP (integ)", () => {
       headers: { authorization: `Bearer ${aliceToken}` },
     });
     assert.equal(r.status, 404);
+  });
+
+  test("POST /api/me/messages/:id/unread 已读→标未读 unread_count+1、重复标未读 already=true、不可见返回 404", async (t) => {
+    if (skipIfNoPg(t) || !redis || !server) { t.skip("fixtures"); return; }
+    const m = await createInboxMessage(admin, {
+      audience: "user",
+      user_id: alice.toString(),
+      title: "for-unread",
+      body_md: "content",
+    });
+
+    // 先标已读
+    const readRes = await fetch(`${baseUrl}/api/me/messages/${m.id}/read`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${aliceToken}` },
+    });
+    assert.equal(readRes.status, 200);
+    const cAfterRead = await fetch(`${baseUrl}/api/me/messages/unread_count`, {
+      headers: { authorization: `Bearer ${aliceToken}` },
+    });
+    assert.equal(((await cAfterRead.json()) as { unread_count: number }).unread_count, 0);
+
+    // 标为未读 → already=false, unread_count=1
+    const unread1 = await fetch(`${baseUrl}/api/me/messages/${m.id}/unread`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${aliceToken}` },
+    });
+    assert.equal(unread1.status, 200);
+    assert.deepEqual(await unread1.json(), { ok: true, already: false });
+
+    const cAfterUnread = await fetch(`${baseUrl}/api/me/messages/unread_count`, {
+      headers: { authorization: `Bearer ${aliceToken}` },
+    });
+    assert.equal(((await cAfterUnread.json()) as { unread_count: number }).unread_count, 1);
+
+    // 重复标未读 → already=true
+    const unread2 = await fetch(`${baseUrl}/api/me/messages/${m.id}/unread`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${aliceToken}` },
+    });
+    assert.equal(unread2.status, 200);
+    assert.deepEqual(await unread2.json(), { ok: true, already: true });
+
+    // 不可见消息 → 404
+    const bob = await makeUser(`bob-u-${Date.now()}@inbox.test`);
+    const bobMsg = await createInboxMessage(admin, {
+      audience: "user",
+      user_id: bob.toString(),
+      title: "bob-only",
+      body_md: "secret",
+    });
+    const denied = await fetch(`${baseUrl}/api/me/messages/${bobMsg.id}/unread`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${aliceToken}` },
+    });
+    assert.equal(denied.status, 404);
   });
 
   test("POST /api/me/messages/read_all → unread 归 0", async (t) => {

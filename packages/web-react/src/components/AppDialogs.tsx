@@ -689,6 +689,12 @@ export function AppDialogs({
             auth={auth}
             onClose={() => setInboxOpen(false)}
             onUnreadChange={inbox.refreshUnread}
+            onAskAssistant={(prompt) => {
+              setInboxOpen(false);
+              setBoardOpen(false);
+              setProjectHome(null);
+              setComposerPrefill({ text: prompt, nonce: Date.now() });
+            }}
           />
         </LazyBoundary>
       )}

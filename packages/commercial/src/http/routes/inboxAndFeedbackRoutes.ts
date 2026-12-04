@@ -173,14 +173,15 @@ export async function serveMarkInboxRead(
   user: AuthenticatedHttpUser,
 ): Promise<void> {
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
-  const m = url.pathname.match(/^\/api\/me\/messages\/([1-9][0-9]{0,19})\/read$/);
+  const m = url.pathname.match(/^\/api\/me\/messages\/([1-9][0-9]{0,19})\/(read|unread)$/);
   if (!m) {
-    throw new HttpError(404, "NOT_FOUND", "expected /api/me/messages/:id/read");
+    throw new HttpError(404, "NOT_FOUND", "expected /api/me/messages/:id/read or /unread");
   }
   const id = m[1]!;
-  const { markRead, InboxError } = await import("../../inbox/inbox.js");
+  const action = m[2]!;
+  const { markRead, markUnread, InboxError } = await import("../../inbox/inbox.js");
   try {
-    const r = await markRead(user.id, id);
+    const r = action === "unread" ? await markUnread(user.id, id) : await markRead(user.id, id);
     sendJson(res, 200, { ok: true, already: r.already });
   } catch (err) {
     if (err instanceof InboxError && err.code === "NOT_FOUND") {

@@ -301,20 +301,14 @@ export async function countMyUnread(userId: string | bigint): Promise<number> {
 }
 
 /**
- * 标记单条消息为已读。消息不可见或不存在 → 抛 InboxError(NOT_FOUND)。
- * 可见但已读 → noop(ON CONFLICT DO NOTHING),返 already=true。
+ * 校验消息 id 合法且对当前用户可见(未过期、单发归属或注册后广播);不可见 → InboxError(NOT_FOUND)。
  */
-export async function markRead(
-  userId: string | bigint,
-  messageId: string | bigint,
-): Promise<{ already: boolean }> {
-  const uid = String(userId);
-  const mid = String(messageId);
+async function assertMessageVisible(uid: string, mid: string): Promise<void> {
   if (!/^[1-9]\d{0,19}$/.test(mid)) {
     throw new InboxError("NOT_FOUND", "message not found");
   }
 
-  // 可见性预检(避免给"我看不见"的 message 写 read 记录)
+  // 可见性预检(避免给"我看不见"的 message 读写 read 记录)
   const visSql = `
     SELECT 1
       FROM inbox_messages m
@@ -330,12 +324,46 @@ export async function markRead(
   if (vis.rows.length === 0) {
     throw new InboxError("NOT_FOUND", "message not found");
   }
+}
+
+/**
+ * 标记单条消息为已读。消息不可见或不存在 → 抛 InboxError(NOT_FOUND)。
+ * 可见但已读 → noop(ON CONFLICT DO NOTHING),返 already=true。
+ */
+export async function markRead(
+  userId: string | bigint,
+  messageId: string | bigint,
+): Promise<{ already: boolean }> {
+  const uid = String(userId);
+  const mid = String(messageId);
+  await assertMessageVisible(uid, mid);
 
   const r = await query<{ inserted: boolean }>(
     `INSERT INTO inbox_message_reads (user_id, message_id)
      VALUES ($1::bigint, $2::bigint)
      ON CONFLICT (user_id, message_id) DO NOTHING
      RETURNING TRUE AS inserted`,
+    [uid, mid],
+  );
+  return { already: r.rows.length === 0 };
+}
+
+/**
+ * 标记单条消息为未读。消息不可见或不存在 → 抛 InboxError(NOT_FOUND)。
+ * 可见但本就未读 → noop,返 already=true。
+ */
+export async function markUnread(
+  userId: string | bigint,
+  messageId: string | bigint,
+): Promise<{ already: boolean }> {
+  const uid = String(userId);
+  const mid = String(messageId);
+  await assertMessageVisible(uid, mid);
+
+  const r = await query<{ deleted: boolean }>(
+    `DELETE FROM inbox_message_reads
+      WHERE user_id = $1::bigint AND message_id = $2::bigint
+      RETURNING TRUE AS deleted`,
     [uid, mid],
   );
   return { already: r.rows.length === 0 };

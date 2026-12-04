@@ -2226,6 +2226,12 @@ export type InboxMessage = {
   created_at: string;
   expires_at: string | null;
   read: boolean;
+  category?: string;
+  thread_key?: string | null;
+  thread_count?: number;
+  source_type?: string | null;
+  source_id?: string | null;
+  source_phase?: string | null;
 };
 
 // ── GitHub 仓库绑定 ──────────────────────────────────────────────────

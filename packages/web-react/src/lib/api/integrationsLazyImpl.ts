@@ -363,6 +363,18 @@ export const integrationsLazyImpl = {
       ),
     ),
 
+  /** 标记单条未读（POST /api/me/messages/:id/unread，Bearer，幂等）。 */
+  markInboxUnread: (a: AuthSession, id: string): Promise<{ ok: boolean; already: boolean }> =>
+    jsonOrThrow<{ ok: boolean; already: boolean }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard(`/api/me/messages/${encodeURIComponent(id)}/unread`, {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
+      ),
+    ),
+
   /** 对一条违规记录申诉（POST /api/me/content-appeals）。 */
   appealContentStrike: (
     a: AuthSession,
