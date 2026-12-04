@@ -25,6 +25,7 @@ import {
   runShutdownDispatchHandoff,
 } from '../dispatch/turnDispatchReconciler.js'
 import { markOpenDispatchShutdownEvidence } from '../dispatch/turnDispatchStore.js'
+import { emitClosedVisibleOrphanSideEffects } from '../dispatch/visibleFallbackProjection.js'
 import { createLogger } from '../logging/logger.js'
 
 /** OCV5-567: capture the reconciler's transition log lines. */
@@ -2825,5 +2826,176 @@ describe('OCV5-1019: remote-native-v4 delegate liveness protection in turnDispat
       pool.writes.some((sql) => sql.includes("status = 'terminal'") || sql.includes("status = 'manual_reconcile'")),
       false,
     )
+  })
+})
+
+describe('OCV5-1016 headless internal sessions skip visible_fallback & friction', () => {
+  const nowMs = 1_700_000_000_000
+
+  function tapelessDeadRow(sessionId: string, dispatchId: string): Raw {
+    return {
+      trace_id: '60500000000000000000000000001016',
+      dispatch_id: dispatchId,
+      attempt_no: 1,
+      user_id: '3',
+      session_id: sessionId,
+      client_message_id: `cm-${dispatchId}`,
+      status: 'accepted',
+      admitted_at: new Date(nowMs - 16 * 60_000),
+      accepted_at: new Date(nowMs - 16 * 60_000),
+      tape_visible_at: null,
+      tape_part_count: null,
+      tape_id: null,
+      tape_parts_rows: '0',
+      last_frame_at: null,
+      first_visible_at: null,
+      container_running: false,
+      agent_container_id: null,
+      runtime_kind: null,
+    }
+  }
+
+  for (const [label, sessionId] of [
+    ['swarm dm', 'agent:main:swarm:dm:0f147057c340_worker-zombie-tickets_g1_rw_w1_17ab9f41'],
+    ['delegate', 'agent:coding-assistant:delegate:main:1763719200000-a1b2c3d4'],
+    ['cron dm', 'agent:main:cron:dm:hourly-audit:deliv1'],
+  ] as const) {
+    test(`${label}: converges to terminal + fences producer without visible_fallback, friction, or nudge`, async () => {
+      resetProducerFenceForTests()
+      _resetVisibleOrphanScanOffset()
+      const friction: unknown[] = []
+      const nudges: unknown[] = []
+      const dispatchId = `d-headless-${label.replace(/\s+/g, '-')}`
+      const pool = makeFakePool({
+        visibleOrphans: [tapelessDeadRow(sessionId, dispatchId)],
+        clientSessionMessages: [{ id: `cm-${dispatchId}`, role: 'user', text: 'internal' }],
+      })
+      const counts = await runReconcileTick({
+        pool: pool as unknown as Pool,
+        container: noContainer,
+        now: () => nowMs,
+        listCarrierDeadDispatchIds: async () => [],
+        recordFriction: (event) => {
+          friction.push(event)
+        },
+        nudgeClient: (uid, sid, cmid, reconcile) => {
+          nudges.push({ uid, sid, cmid, reconcile })
+        },
+      })
+      assert.equal(counts.visibleOrphans, 1)
+      assert.ok(pool.writes.includes('COMMIT'))
+      assert.ok(
+        pool.writes.some((sql) => sql.includes('producer_fenced_at')),
+        'headless orphan must still fence dead producer',
+      )
+      assert.ok(
+        pool.writes.some((sql) => sql.includes("status = 'terminal'")),
+        'headless orphan must still converge to terminal',
+      )
+      assert.equal(
+        isProducerFenced({
+          dispatchId,
+          sessionId,
+          clientMessageId: `cm-${dispatchId}`,
+        }),
+        true,
+        'in-memory producer fence must be registered',
+      )
+      assert.equal(
+        pool.writes.some(
+          (sql) =>
+            sql.includes('SET visible_head=') ||
+            sql.includes('visible-fallback') ||
+            sql.includes('UPDATE client_sessions'),
+        ),
+        false,
+        'headless orphan must not write visible_fallback projection',
+      )
+      assert.equal(
+        pool.queries.some(
+          (sql) =>
+            sql.includes('SELECT f.payload') && sql.includes('FROM client_session_live_streams'),
+        ),
+        false,
+        'headless orphan skips live text aggregation for fallback',
+      )
+      assert.equal(friction.length, 0, 'headless orphan must not emit visible_fallback friction')
+      assert.equal(nudges.length, 0, 'headless orphan must not nudge webchat client')
+    })
+  }
+
+  for (const sessionId of ['sess-vis', 'agent:main:webchat:dm:webchat-peer-01']) {
+    test(`control (${sessionId}): normal webchat still writes projectFallback, visible_fallback friction, and nudge`, async () => {
+      resetProducerFenceForTests()
+      _resetVisibleOrphanScanOffset()
+      const friction: unknown[] = []
+      const nudges: unknown[] = []
+      const dispatchId = 'd-webchat-ctrl'
+      const pool = makeFakePool({
+        visibleOrphans: [tapelessDeadRow(sessionId, dispatchId)],
+        clientSessionMessages: [{ id: `cm-${dispatchId}`, role: 'user', text: 'hello' }],
+      })
+      const counts = await runReconcileTick({
+        pool: pool as unknown as Pool,
+        container: noContainer,
+        now: () => nowMs,
+        listCarrierDeadDispatchIds: async () => [],
+        recordFriction: (event) => {
+          friction.push(event)
+        },
+        nudgeClient: (uid, sid, cmid, reconcile) => {
+          nudges.push({ uid, sid, cmid, reconcile })
+        },
+      })
+      assert.equal(counts.visibleOrphans, 1)
+      assert.ok(pool.writes.includes('COMMIT'))
+      assert.ok(pool.writes.some((sql) => sql.includes('producer_fenced_at')))
+      assert.ok(pool.writes.some((sql) => sql.includes("status = 'terminal'")))
+      assert.ok(pool.writes.some((sql) => sql.includes('SET visible_head=$2::jsonb')))
+      assert.ok(pool.writes.some((sql) => sql.includes('UPDATE client_sessions SET messages=$3')))
+      assert.deepEqual(friction, [
+        {
+          correlation: dispatchId,
+          userId: 3n,
+          surface: 'chat',
+          stage: 'visible_fallback',
+          code: 'interrupted',
+          outcome: 'failed',
+          path: 'reconciler',
+          reason: 'interrupt_tapeless',
+          sessionId,
+        },
+      ])
+      assert.deepEqual(nudges, [
+        {
+          uid: 3n,
+          sid: sessionId,
+          cmid: `cm-${dispatchId}`,
+          reconcile: 'interrupted',
+        },
+      ])
+    })
+  }
+
+  test('emitClosedVisibleOrphanSideEffects defense-in-depth skips friction/nudge for swarm session even if projectFallback=true', () => {
+    const friction: unknown[] = []
+    const nudges: unknown[] = []
+    emitClosedVisibleOrphanSideEffects({
+      dispatchId: 'd-swarm-direct',
+      userId: '3',
+      sessionId: 'agent:main:swarm:dm:0f147057c340_worker-zombie-tickets_g1_rw_w1_17ab9f41',
+      clientMessageId: 'cm-swarm-direct',
+      outcome: 'interrupted',
+      action: 'interrupt_tapeless',
+      projectFallback: true,
+      writeFriction: (event) => {
+        friction.push(event)
+      },
+      nudgeClient: (uid, sid, cmid, reason) => {
+        nudges.push({ uid, sid, cmid, reason })
+      },
+    })
+    assert.equal(friction.length, 0)
+    assert.equal(nudges.length, 0)
   })
 })

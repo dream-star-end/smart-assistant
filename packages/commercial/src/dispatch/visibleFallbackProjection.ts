@@ -1,5 +1,9 @@
 import type { Pool } from 'pg'
-import type { TraceFirstVisibleRow, VisibleOrphanAction } from './visibleOrphan.js'
+import {
+  type TraceFirstVisibleRow,
+  type VisibleOrphanAction,
+  isHeadlessInternalSession,
+} from './visibleOrphan.js'
 
 /** Canonical empty-completed-turn notice (aligned with gateway EMPTY_COMPLETED_TURN_NOTICE). */
 export const EMPTY_COMPLETED_TURN_NOTICE = '本轮未能产出可见回复，已结束，可重试或继续'
@@ -281,6 +285,7 @@ export function emitClosedVisibleOrphanSideEffects(input: {
   outcome: 'completed' | 'interrupted'
   action: VisibleOrphanAction
   projectFallback: boolean
+  headlessInternal?: boolean
   writeFriction: (event: {
     correlation: string
     userId: bigint
@@ -299,6 +304,8 @@ export function emitClosedVisibleOrphanSideEffects(input: {
     reason: 'turn_completed' | 'interrupted',
   ) => void
 }): void {
+  const headlessInternal = input.headlessInternal ?? isHeadlessInternalSession(input.sessionId)
+  if (headlessInternal) return
   const uid = BigInt(input.userId)
   if (input.projectFallback) {
     const reason = /^[a-z0-9_]{1,48}$/.test(input.action) ? input.action : undefined

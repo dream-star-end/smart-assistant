@@ -68,6 +68,7 @@ import {
   HARD_CAP_AGE_MS,
   classifyVisibleOrphan,
   firstVisibleAtMsForDispatch,
+  isHeadlessInternalSession,
   shouldFenceProducer,
 } from './visibleOrphan.js'
 
@@ -96,6 +97,21 @@ function logTransition(
     clientMessageId: row.clientMessageId,
     ...fields,
   })
+}
+
+function maybeNudgeClient(
+  deps: Pick<TurnDispatchReconcilerDeps, 'nudgeClient'>,
+  userId: bigint | string,
+  sessionId: string,
+  clientMessageId: string,
+  reconcile?: 'turn_completed' | 'interrupted' | 'turn_state_unknown',
+): void {
+  if (!deps.nudgeClient || isHeadlessInternalSession(sessionId)) return
+  try {
+    deps.nudgeClient(BigInt(userId), sessionId, clientMessageId, reconcile)
+  } catch {
+    /* status is durable; live nudge is best-effort */
+  }
 }
 
 export function buildTurnDispatchReconcileFrame(input: {
@@ -514,11 +530,7 @@ export async function runReconcileTick(
         counts.visibleFailures++
         counts.notified++
         await clearExitMark(deps, row)
-        try {
-          deps.nudgeClient?.(row.userId, row.sessionId, row.clientMessageId)
-        } catch {
-          /* status is durable; live nudge is best-effort */
-        }
+        maybeNudgeClient(deps, row.userId, row.sessionId, row.clientMessageId)
       }
       continue
     }
@@ -534,11 +546,7 @@ export async function runReconcileTick(
           counts.visibleFailures++
           counts.notified++
           await clearExitMark(deps, row)
-          try {
-            deps.nudgeClient?.(row.userId, row.sessionId, row.clientMessageId)
-          } catch {
-            /* status is durable; live nudge is best-effort */
-          }
+          maybeNudgeClient(deps, row.userId, row.sessionId, row.clientMessageId)
         }
       }
       continue
@@ -592,11 +600,7 @@ export async function runReconcileTick(
         counts.visibleFailures++
         counts.notified++
         await clearExitMark(deps, row)
-        try {
-          deps.nudgeClient?.(row.userId, row.sessionId, row.clientMessageId)
-        } catch {
-          /* status is durable; live nudge is best-effort */
-        }
+        maybeNudgeClient(deps, row.userId, row.sessionId, row.clientMessageId)
       }
     } else if (res.state === 'sink_stage_failed' || res.state === 'absent') {
       const held = await casToManualReconcile(deps.pool, {
@@ -1130,19 +1134,17 @@ async function closeVisibleOrphans(
         continue
       }
       closed++
-      try {
-        deps.nudgeClient?.(
-          BigInt(row.user_id),
-          row.session_id,
-          row.client_message_id,
-          'turn_completed',
-        )
-      } catch {
-        /* best-effort */
-      }
+      maybeNudgeClient(
+        deps,
+        row.user_id,
+        row.session_id,
+        row.client_message_id,
+        'turn_completed',
+      )
       continue
     }
-    const projectFallback = !hasTape
+    const headlessInternal = isHeadlessInternalSession(row.session_id)
+    const projectFallback = !hasTape && !headlessInternal
     if (
       hasTape &&
       !projectFallback &&
@@ -1180,7 +1182,13 @@ async function closeVisibleOrphans(
     logTransition(
       deps,
       ok.terminal,
-      { to: 'terminal', outcome: ok.terminal.outcome, via: 'visible_orphan', action },
+      {
+        to: 'terminal',
+        outcome: ok.terminal.outcome,
+        via: 'visible_orphan',
+        action,
+        ...(headlessInternal ? { headlessInternal: true } : {}),
+      },
       'info',
     )
     emitClosedVisibleOrphanSideEffects({
@@ -1191,6 +1199,7 @@ async function closeVisibleOrphans(
       outcome,
       action,
       projectFallback,
+      headlessInternal,
       writeFriction: deps.recordFriction ?? recordProductFrictionEvent,
       nudgeClient: deps.nudgeClient,
     })
@@ -1206,6 +1215,7 @@ async function advanceVisibleTimelineIdentity(
   q: Queryable,
   row: Pick<TurnDispatchRow, 'sessionId' | 'userId'>,
 ): Promise<void> {
+  if (isHeadlessInternalSession(row.sessionId)) return
   await advanceClientTimelineIdentityInTransaction(q, row.sessionId, `c:${row.userId}`)
 }
 
@@ -1352,11 +1362,7 @@ function finalizeSettlePost(
   }
   // 状态已持久 → 用户在线则推一条轻量 nudge 触发前端 reconcile。
   if (post.notified) {
-    try {
-      deps.nudgeClient?.(row.userId, row.sessionId, row.clientMessageId)
-    } catch {
-      /* nudge 是 best-effort,失败无害(状态已持久) */
-    }
+    maybeNudgeClient(deps, row.userId, row.sessionId, row.clientMessageId)
   }
 }
 
