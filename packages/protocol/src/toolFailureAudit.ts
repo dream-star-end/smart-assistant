@@ -197,7 +197,7 @@ function classifyToolFailureText(value: string | undefined): ToolFailureErrorCla
     return 'network_error'
   }
   if (
-    /validation|invalid (?:input|argument|request)|schema error|bad request|expectedversion\s*(?:必填|缺失|is required)|(?:^|[\s:：])id\s*(?:必填|缺失)|projectid.*必填|body\s*必填|没有要修改的字段|编号由服务端生成|不能为空|无效的\s*(?:action|lifecycle_class)|不能同时传入|不能指定\s*action|不能修改\s*lifecycle_class|delegate_model_family_not_allowed|delegate_model_unknown|delegate_codex_unsupported|model_not_available|不能把任务委派给自己|cursor mcp 已不再提供 delegate_task|goal required|缺少\s*goal|agentid\s*(?:必须是字符串|只能是平台成员)|model\s*(?:必须是字符串|无效)|tasks\s*必填|delegate_tasks\s*单次最多|no such tool available|not been discovered yet|deferred tool.*not (?:loaded|discovered)|regex parse error|error parsing glob|invalid regex|^tool_failed:(?:taskboard_(?:[a-z_]+_)?validation_400|taskboard_missing_(?:expected_version|id)|skill_validation_400|mcp_validation_400|delegate_(?:model_family_not_allowed|model_invalid|self_not_allowed|unsupported|validation_400)|tool_not_available|grep_invalid_pattern)$/.test(
+    /validation|invalid (?:input|argument|request)|schema error|bad request|expectedversion\s*(?:必填|缺失|is required)|(?:^|[\s:：])id\s*(?:必填|缺失)|projectid.*必填|body\s*必填|没有要修改的字段|编号由服务端生成|不能为空|无效的\s*(?:action|lifecycle_class)|不能同时传入|不能指定\s*action|不能修改\s*lifecycle_class|delegate_model_family_not_allowed|delegate_model_unknown|delegate_codex_unsupported|model_not_available|不能把任务委派给自己|cursor mcp 已不再提供 delegate_task|goal required|缺少\s*goal|agentid\s*(?:必须是字符串|只能是平台成员)|model\s*(?:必须是字符串|无效)|tasks\s*必填|delegate_tasks\s*单次最多|no such tool available|not been discovered yet|deferred tool.*not (?:loaded|discovered)|regex parse error|error parsing glob|invalid regex|^tool_failed:(?:taskboard_(?:(?:read|update|create|approve|comment|list)_)?validation_400|taskboard_missing_(?:expected_version|id)|skill_validation_400|mcp_validation_400|delegate_(?:model_family_not_allowed|model_invalid|self_not_allowed|unsupported|validation_400)|tool_not_available|grep_invalid_pattern)$/.test(
       text,
     )
   ) {
@@ -327,8 +327,83 @@ const SECRET_RULES: Array<{ re: RegExp; replace: string | ((match: string, ...ar
 
 const HOME_PATH_RE = /\/home\/[^/\s]+/g
 
+/**
+ * Closed allowlist of privacy-safe constant `tool_failed:*` sentinels.
+ * Must stay strictly in sync with `agent_audit_privacy_guard()` in
+ * `packages/commercial/src/db/migrations/0360_agent_audit_privacy_guard_sentinels.sql`.
+ * Never widen to an open format regex, which would allow arbitrary identifiers
+ * such as `tool_failed:other:customer_12345` to bypass audit redaction.
+ */
+export const ALLOWED_TOOL_FAILURE_SENTINELS = [
+  TOOL_FAILED_EMPTY_SENTINEL,
+  TOOL_FAILED_REDACTED_SENTINEL,
+  'tool_failed:taskboard_read_not_found',
+  'tool_failed:taskboard_read_version_conflict_409',
+  'tool_failed:taskboard_read_forbidden',
+  'tool_failed:taskboard_read_validation_400',
+  'tool_failed:taskboard_read_generic',
+  'tool_failed:taskboard_update_not_found',
+  'tool_failed:taskboard_update_version_conflict_409',
+  'tool_failed:taskboard_update_forbidden',
+  'tool_failed:taskboard_update_validation_400',
+  'tool_failed:taskboard_update_generic',
+  'tool_failed:taskboard_create_not_found',
+  'tool_failed:taskboard_create_version_conflict_409',
+  'tool_failed:taskboard_create_forbidden',
+  'tool_failed:taskboard_create_validation_400',
+  'tool_failed:taskboard_create_generic',
+  'tool_failed:taskboard_approve_not_found',
+  'tool_failed:taskboard_approve_version_conflict_409',
+  'tool_failed:taskboard_approve_forbidden',
+  'tool_failed:taskboard_approve_validation_400',
+  'tool_failed:taskboard_approve_generic',
+  'tool_failed:taskboard_comment_not_found',
+  'tool_failed:taskboard_comment_version_conflict_409',
+  'tool_failed:taskboard_comment_forbidden',
+  'tool_failed:taskboard_comment_validation_400',
+  'tool_failed:taskboard_comment_generic',
+  'tool_failed:taskboard_list_not_found',
+  'tool_failed:taskboard_list_version_conflict_409',
+  'tool_failed:taskboard_list_forbidden',
+  'tool_failed:taskboard_list_validation_400',
+  'tool_failed:taskboard_list_generic',
+  'tool_failed:taskboard_version_conflict_409',
+  'tool_failed:taskboard_missing_expected_version',
+  'tool_failed:taskboard_missing_id',
+  'tool_failed:taskboard_validation_400',
+  'tool_failed:skill_not_found',
+  'tool_failed:skill_validation_400',
+  'tool_failed:container_path_mismatch',
+  'tool_failed:delegate_model_family_not_allowed',
+  'tool_failed:delegate_model_invalid',
+  'tool_failed:model_catalog_unavailable',
+  'tool_failed:delegate_self_not_allowed',
+  'tool_failed:delegate_unsupported',
+  'tool_failed:delegate_queue_full',
+  'tool_failed:delegate_validation_400',
+  'tool_failed:tool_not_available',
+  'tool_failed:mcp_validation_400',
+  'tool_failed:mcp_spawn_error',
+  'tool_failed:task_not_found',
+  'tool_failed:grep_invalid_pattern',
+  'tool_failed:grep_no_matches',
+  'tool_failed:file_not_found',
+  'tool_failed:file_is_directory',
+  'tool_failed:file_not_a_directory',
+  'tool_failed:edit_file_unread',
+  'tool_failed:command_not_found',
+] as const
+
+const ALLOWED_TOOL_FAILURE_SENTINEL_SET = new Set<string>(ALLOWED_TOOL_FAILURE_SENTINELS)
+
+export const BASH_EXIT_CODE_SENTINEL_RE =
+  /^tool_failed:bash_exit_code:(?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-5])$/
+
+export function isAllowedToolFailureSentinel(text: string): boolean {
+  return ALLOWED_TOOL_FAILURE_SENTINEL_SET.has(text) || BASH_EXIT_CODE_SENTINEL_RE.test(text)
+}
+
 const ALLOWED_ERROR_TEMPLATES: RegExp[] = [
-  /^tool_failed:[a-z0-9_]+(?::[a-z0-9_.-]+)?$/,
   /unknown skill/i,
   /command not found|not recognized as (?:an internal|a) command/i,
   /cannot execute|not executable/i,
@@ -374,6 +449,9 @@ function stillLooksSecret(text: string): boolean {
 }
 
 function matchesAllowedErrorTemplate(text: string): boolean {
+  if (/^tool_failed:/i.test(text)) {
+    return isAllowedToolFailureSentinel(text)
+  }
   return ALLOWED_ERROR_TEMPLATES.some((re) => re.test(text))
 }
 

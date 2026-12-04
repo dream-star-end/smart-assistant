@@ -1,13 +1,16 @@
 -- order-dependency: 0359_user_remote_mcp_servers
--- OCV5-925: Widen agent_audit_privacy_guard() sentinel allowlist to align with
--- packages/protocol/src/toolFailureAudit.ts (^tool_failed:[a-z0-9_]+(:[a-z0-9_.-]+)?$)
--- so privacy-safe constant sentinels (e.g. tool_failed:file_not_found,
--- tool_failed:bash_exit_code:1, tool_failed:taskboard_approve_validation_400,
--- tool_failed:skill_not_found, tool_failed:container_path_mismatch) persist intact
--- instead of being rewritten to tool_failed:redacted_output + unmatched_template.
+-- OCV5-925 / OCV5-1028: Allow the closed set of privacy-safe constant sentinels
+-- produced by packages/protocol/src/toolFailureAudit.ts (plus strictly bounded
+-- POSIX non-zero exit codes tool_failed:bash_exit_code:1..255) in
+-- agent_audit_privacy_guard() so deterministic MCP/Taskboard/Read/Bash failure
+-- categories persist intact instead of being rewritten to
+-- tool_failed:redacted_output + unmatched_template.
+-- Any other tool_failed:* string (including arbitrary suffixes such as
+-- tool_failed:other:customer_12345 or tool_failed:timeout:customer_12345) is
+-- fail-closed redacted to tool_failed:redacted_output.
 -- Purely online-compatible function replacement (zero DROP / table locks).
 
--- compat: widens agent_audit_privacy_guard() error_msg sentinel allowlist to ^tool_failed:[a-z0-9_]+(:[a-z0-9_.-]+)?$ matching toolFailureAudit.ts while keeping v_secret fail-closed redaction first; old reads/writes and existing columns/constraints are unaffected
+-- compat: updates agent_audit_privacy_guard() with a closed exact allowlist of constant tool_failed:* sentinels and strictly bounded tool_failed:bash_exit_code:1..255 matching toolFailureAudit.ts, while keeping v_secret fail-closed redaction first and rejecting any unlisted tool_failed:* payload; old reads/writes and existing columns/constraints are unaffected
 CREATE OR REPLACE FUNCTION agent_audit_privacy_guard()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -57,7 +60,7 @@ BEGIN
         OR COALESCE(NEW.error_msg, '') = 'tool_failed:model_catalog_unavailable' THEN 'service_unavailable'
       WHEN COALESCE(NEW.error_msg, '') ~* '\mECONN(REFUSED|RESET|ABORTED)\M|\mENOTFOUND\M|network error|fetch failed|socket hang up|\mDNS\M' THEN 'network_error'
       WHEN COALESCE(NEW.error_msg, '') ~* 'validation|invalid (input|argument|request)|schema error|bad request'
-        OR COALESCE(NEW.error_msg, '') ~ '^tool_failed:(taskboard_([a-z_]+_)?validation_400|taskboard_missing_(expected_version|id)|skill_validation_400|mcp_validation_400|delegate_(model_family_not_allowed|model_invalid|self_not_allowed|unsupported|validation_400)|tool_not_available|grep_invalid_pattern)$' THEN 'validation_error'
+        OR COALESCE(NEW.error_msg, '') ~ '^tool_failed:(taskboard_((read|update|create|approve|comment|list)_)?validation_400|taskboard_missing_(expected_version|id)|skill_validation_400|mcp_validation_400|delegate_(model_family_not_allowed|model_invalid|self_not_allowed|unsupported|validation_400)|tool_not_available|grep_invalid_pattern)$' THEN 'validation_error'
       WHEN btrim(COALESCE(NEW.error_msg, '')) = ''
         OR COALESCE(NEW.error_msg, '') = 'tool_failed:empty_output' THEN 'empty_output'
       WHEN COALESCE(NEW.error_msg, '') ~* '^No task found with ID:'
@@ -89,8 +92,10 @@ BEGIN
            OR v_msg ~* 'Authorization:';
 
   -- Fail-closed: home paths are always stripped, then secret detection runs first,
-  -- then only privacy-safe constant sentinels or SQL-provable allowlist templates
-  -- may persist. Unknown text becomes the redacted sentinel — never raw dump.
+  -- then tool_failed:* values are checked exclusively against the closed sentinel
+  -- enum (never falling through to loose keyword templates), and finally non-sentinel
+  -- text must match a SQL-provable allowlist template. Unknown text becomes the
+  -- redacted sentinel — never raw dump.
   v_msg := regexp_replace(v_msg, '/home/[^/[:space:]]+', '/home/[user]', 'g');
 
   IF v_msg = '' THEN
@@ -101,8 +106,74 @@ BEGIN
   ELSIF v_secret THEN
     v_msg := 'tool_failed:redacted_output';
     v_reason := 'secret_pattern';
-  ELSIF v_msg !~ '^tool_failed:[a-z0-9_]+(:[a-z0-9_.-]+)?$'
-    AND v_msg !~* 'unknown skill'
+  ELSIF v_msg ~* '^tool_failed:' THEN
+    IF v_msg NOT IN (
+      'tool_failed:empty_output',
+      'tool_failed:redacted_output',
+      'tool_failed:taskboard_read_not_found',
+      'tool_failed:taskboard_read_version_conflict_409',
+      'tool_failed:taskboard_read_forbidden',
+      'tool_failed:taskboard_read_validation_400',
+      'tool_failed:taskboard_read_generic',
+      'tool_failed:taskboard_update_not_found',
+      'tool_failed:taskboard_update_version_conflict_409',
+      'tool_failed:taskboard_update_forbidden',
+      'tool_failed:taskboard_update_validation_400',
+      'tool_failed:taskboard_update_generic',
+      'tool_failed:taskboard_create_not_found',
+      'tool_failed:taskboard_create_version_conflict_409',
+      'tool_failed:taskboard_create_forbidden',
+      'tool_failed:taskboard_create_validation_400',
+      'tool_failed:taskboard_create_generic',
+      'tool_failed:taskboard_approve_not_found',
+      'tool_failed:taskboard_approve_version_conflict_409',
+      'tool_failed:taskboard_approve_forbidden',
+      'tool_failed:taskboard_approve_validation_400',
+      'tool_failed:taskboard_approve_generic',
+      'tool_failed:taskboard_comment_not_found',
+      'tool_failed:taskboard_comment_version_conflict_409',
+      'tool_failed:taskboard_comment_forbidden',
+      'tool_failed:taskboard_comment_validation_400',
+      'tool_failed:taskboard_comment_generic',
+      'tool_failed:taskboard_list_not_found',
+      'tool_failed:taskboard_list_version_conflict_409',
+      'tool_failed:taskboard_list_forbidden',
+      'tool_failed:taskboard_list_validation_400',
+      'tool_failed:taskboard_list_generic',
+      'tool_failed:taskboard_version_conflict_409',
+      'tool_failed:taskboard_missing_expected_version',
+      'tool_failed:taskboard_missing_id',
+      'tool_failed:taskboard_validation_400',
+      'tool_failed:skill_not_found',
+      'tool_failed:skill_validation_400',
+      'tool_failed:container_path_mismatch',
+      'tool_failed:delegate_model_family_not_allowed',
+      'tool_failed:delegate_model_invalid',
+      'tool_failed:model_catalog_unavailable',
+      'tool_failed:delegate_self_not_allowed',
+      'tool_failed:delegate_unsupported',
+      'tool_failed:delegate_queue_full',
+      'tool_failed:delegate_validation_400',
+      'tool_failed:tool_not_available',
+      'tool_failed:mcp_validation_400',
+      'tool_failed:mcp_spawn_error',
+      'tool_failed:task_not_found',
+      'tool_failed:grep_invalid_pattern',
+      'tool_failed:grep_no_matches',
+      'tool_failed:file_not_found',
+      'tool_failed:file_is_directory',
+      'tool_failed:file_not_a_directory',
+      'tool_failed:edit_file_unread',
+      'tool_failed:command_not_found'
+    )
+      AND v_msg !~ '^tool_failed:bash_exit_code:([1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])$'
+    THEN
+      v_msg := 'tool_failed:redacted_output';
+      IF v_reason IS NULL THEN
+        v_reason := 'unmatched_template';
+      END IF;
+    END IF;
+  ELSIF v_msg !~* 'unknown skill'
     AND v_msg !~* 'command not found|not recognized as (an internal|a) command'
     AND v_msg !~* 'cannot execute|not executable'
     AND v_msg !~* 'old_string.*not found|string to replace.*not found|file (was|has been) modified'

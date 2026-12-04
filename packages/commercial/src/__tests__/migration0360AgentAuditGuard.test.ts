@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { ALLOWED_TOOL_FAILURE_SENTINELS } from '@openclaude/protocol'
 import { Pool } from 'pg'
 
 const TEST_DB_URL =
@@ -123,11 +124,24 @@ describe('0360_agent_audit_privacy_guard_sentinels', () => {
     assert.match(rollback0360Sql, /CREATE OR REPLACE FUNCTION agent_audit_privacy_guard\(\)/)
 
     const secretBranchIdx = up0360Sql.indexOf('ELSIF v_secret THEN')
-    const sentinelBranchIdx = up0360Sql.indexOf(
-      "ELSIF v_msg !~ '^tool_failed:[a-z0-9_]+(:[a-z0-9_.-]+)?$'",
-    )
+    const sentinelBranchIdx = up0360Sql.indexOf("ELSIF v_msg ~* '^tool_failed:' THEN")
     assert.ok(secretBranchIdx > 0, 'v_secret branch must exist')
     assert.ok(sentinelBranchIdx > secretBranchIdx, 'v_secret check must precede sentinel allowlist')
+    assert.equal(
+      up0360Sql.includes("'^tool_failed:[a-z0-9_]+(:[a-z0-9_.-]+)?$'"),
+      false,
+      'must not use open format regex for tool_failed:* allowlist',
+    )
+
+    // Parity check: SQL closed allowlist must match ALLOWED_TOOL_FAILURE_SENTINELS exactly
+    const inBlockMatch = up0360Sql.match(/IF v_msg NOT IN \(([\s\S]*?)\)\s+AND v_msg !~/)
+    assert.ok(inBlockMatch, 'SQL closed sentinel NOT IN block must exist')
+    const sqlSentinels = Array.from(inBlockMatch[1].matchAll(/'(tool_failed:[^']+)'/g), (m) => m[1])
+    assert.deepEqual(
+      [...sqlSentinels].sort(),
+      [...ALLOWED_TOOL_FAILURE_SENTINELS].sort(),
+      'SQL closed sentinel allowlist must stay strictly in sync with protocol ALLOWED_TOOL_FAILURE_SENTINELS',
+    )
 
     const meta = JSON.parse(await readFile(RELEASE_METADATA, 'utf8')) as {
       requiredMigrations: string[]
@@ -197,9 +211,18 @@ describe('0360_agent_audit_privacy_guard_sentinels', () => {
       assert.equal('input_preview' in validById[sid].input_meta, false, sid)
     }
 
-    // 4. Fail-closed: secrets (even disguised as tool_failed:*) and raw/malformed strings MUST still be redacted
+    // 4. Fail-closed: secrets, unlisted tool_failed:* customer identifiers, out-of-range exit codes,
+    //    and raw/malformed strings MUST still be redacted
     const blockedCases: Array<[string, string, string]> = [
       ['b-dump', 'random dump from a core file with no known template', 'unmatched_template'],
+      ['b-cust', 'tool_failed:other:customer_12345', 'unmatched_template'],
+      ['b-cust-to', 'tool_failed:timeout:customer_12345', 'unmatched_template'],
+      ['b-cust-val', 'tool_failed:validation:customer_12345', 'unmatched_template'],
+      ['b-cust-uc', 'Tool_Failed:timeout:customer_12345', 'unmatched_template'],
+      ['b-unknown', 'tool_failed:unknown_custom_code', 'unmatched_template'],
+      ['b-exit0', 'tool_failed:bash_exit_code:0', 'unmatched_template'],
+      ['b-exit256', 'tool_failed:bash_exit_code:256', 'unmatched_template'],
+      ['b-exitstr', 'tool_failed:bash_exit_code:1_customer', 'unmatched_template'],
       ['b-space', 'tool_failed:file_not_found leaked raw text', 'unmatched_template'],
       ['b-upper', 'tool_failed:File_Not_Found', 'unmatched_template'],
       ['b-3seg', 'tool_failed:a:b:c', 'unmatched_template'],

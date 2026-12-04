@@ -488,4 +488,27 @@ describe('sanitizeToolFailureErrorMsg', () => {
       assert.equal(classifyToolFailureError(expectedSentinel), expectedClass, `sentinel class: ${expectedSentinel}`)
     }
   })
+
+  test('OCV5-1028: rejects unlisted tool_failed:* identifiers and out-of-range exit codes fail-closed', () => {
+    const blockedSentinels = [
+      'tool_failed:other:customer_12345',
+      'tool_failed:user:alice.smith',
+      'tool_failed:timeout:customer_12345',
+      'tool_failed:validation:customer_12345',
+      'Tool_Failed:timeout:customer_12345',
+      'tool_failed:unknown_custom_code',
+      'tool_failed:bash_exit_code:0',
+      'tool_failed:bash_exit_code:256',
+      'tool_failed:bash_exit_code:1_customer',
+      'tool_failed:file_not_found:customer_12345',
+      'tool_failed:file_not_found leaked raw text',
+    ]
+    for (const raw of blockedSentinels) {
+      assert.deepEqual(
+        sanitizeToolFailureErrorMsg(raw),
+        { errorMsg: TOOL_FAILED_REDACTED_SENTINEL, redactedReason: 'unmatched_template' },
+        `must redact unlisted sentinel: ${raw}`,
+      )
+    }
+  })
 })
