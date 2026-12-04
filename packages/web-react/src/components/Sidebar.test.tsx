@@ -2432,6 +2432,53 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     }
   });
 
+  it("桌面视口动态缩窄至 <768px 时（matchMedia change）立即同步折叠主导航分组，回到桌面恢复展开（OCV5-998 / OCV5-1032）", () => {
+    const originalMatchMedia = window.matchMedia;
+    let isBelowMd = false;
+    const listeners = new Set<() => void>();
+    window.matchMedia = vi.fn((query: string) => ({
+      get matches() {
+        return query === "(max-width: 767.98px)" ? isBelowMd : false;
+      },
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: (_type: string, cb: () => void) => {
+        if (query === "(max-width: 767.98px)") listeners.add(cb);
+      },
+      removeEventListener: (_type: string, cb: () => void) => {
+        listeners.delete(cb);
+      },
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+    try {
+      renderSidebar({
+        onOpenSkills: () => {},
+        onOpenSites: () => {},
+        onOpenMarketplace: () => {},
+      });
+      expect(screen.getByRole("button", { name: "我的工作台" })).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByRole("button", { name: "探索" })).toHaveAttribute("aria-expanded", "true");
+
+      act(() => {
+        isBelowMd = true;
+        for (const cb of listeners) cb();
+      });
+      expect(screen.getByRole("button", { name: "我的工作台" })).toHaveAttribute("aria-expanded", "false");
+      expect(screen.getByRole("button", { name: "探索" })).toHaveAttribute("aria-expanded", "false");
+
+      act(() => {
+        isBelowMd = false;
+        for (const cb of listeners) cb();
+      });
+      expect(screen.getByRole("button", { name: "我的工作台" })).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByRole("button", { name: "探索" })).toHaveAttribute("aria-expanded", "true");
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
   it("项目超过 5 条时末尾「查看全部 N 条」打开项目主页", () => {
     const onOpenProject = vi.fn();
     const kids = Array.from({ length: 7 }, (_, i) =>

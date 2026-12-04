@@ -46,7 +46,7 @@ import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import { build as viteBuild } from "vite";
 import { resolveBrowserExecutable } from "../../../scripts/lib/resolve-browser.mjs";
-import { assertCodexDensityTheme, waitForAnimationsSettled } from "./densityHelpers.mjs";
+import { assertCodexDensityTheme, assertMobileNavSectionsCollapsed, waitForAnimationsSettled } from "./densityHelpers.mjs";
 
 // 与 src/components/chat/stickToBottom.ts WHEEL_FENCE_QUIET_MS 同值(run.mjs 不 import TS)。
 const WHEEL_QUIET_MS = 200;
@@ -3495,11 +3495,7 @@ await check("T41 Codex 密度 token：Composer/ToolCard/Sidebar 在 1440 与 390
 
     await page.setViewportSize({ width: 390, height: 844 });
     // OCV5-998：视口 <768px 时「我的工作台」「探索」分组默认折叠以省出移动会话空间，随后展开核验入口。
-    const sidebar = page.locator("#codex-density-root");
-    if ((await sidebar.getByRole("button", { name: "我的工作台", exact: true }).getAttribute("aria-expanded")) !== "false" ||
-        (await sidebar.getByRole("button", { name: "探索", exact: true }).getAttribute("aria-expanded")) !== "false") {
-      throw new Error("390 视口下侧栏主导航分组默认应折叠(OCV5-998)");
-    }
+    await assertMobileNavSectionsCollapsed(page);
     await assertCodexDensityTheme(page, "light", { mobile: true });
     await assertCodexDensityTheme(page, "dark", { mobile: true });
     const composerOverflow = await page.locator("#root").evaluate((el) => el.scrollWidth > el.clientWidth + 1);

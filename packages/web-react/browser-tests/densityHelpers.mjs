@@ -24,6 +24,25 @@ export async function waitForAnimationsSettled(locator) {
 }
 
 /**
+ * OCV5-998：390 视口下等待 matchMedia("(max-width: 767.98px)") change 事件与 React 提交完成，
+ * 断言「我的工作台」「探索」分组默认折叠（避免 setViewportSize 后首拍竞态，不放松断言）。
+ */
+export async function assertMobileNavSectionsCollapsed(page) {
+  try {
+    await page.waitForFunction(() => {
+      const root = document.querySelector("#codex-density-root");
+      if (!root) return false;
+      const buttons = Array.from(root.querySelectorAll("button"));
+      const ws = buttons.find((b) => b.textContent?.trim() === "我的工作台");
+      const ex = buttons.find((b) => b.textContent?.trim() === "探索");
+      return ws?.getAttribute("aria-expanded") === "false" && ex?.getAttribute("aria-expanded") === "false";
+    }, null, { timeout: 3000 });
+  } catch {
+    throw new Error("390 视口下侧栏主导航分组默认应折叠(OCV5-998)");
+  }
+}
+
+/**
  * T41 Codex 密度 token 明暗主题断言（Composer / ToolCard / Sidebar / 账号菜单）。
  */
 export async function assertCodexDensityTheme(page, theme, { mobile = false } = {}) {

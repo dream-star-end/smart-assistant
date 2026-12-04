@@ -452,12 +452,12 @@ export const Sidebar = memo(function Sidebar({
   const [accountMenuOpened, setAccountMenuOpened] = useState(false);
   const belowMd = useBelowMdViewport();
   const isMobileNav = Boolean(mobile) || belowMd;
-  const [navSectionsCollapsed, setNavSectionsCollapsed] = useState<SidebarNavSectionsCollapsed>(
-    () => readNavSectionsCollapsed(isMobileNav),
-  );
-  useEffect(() => {
+  const [navMode, setNavMode] = useState(isMobileNav);
+  const [navSectionsCollapsed, setNavSectionsCollapsed] = useState(() => readNavSectionsCollapsed(isMobileNav));
+  if (navMode !== isMobileNav) {
+    setNavMode(isMobileNav);
     setNavSectionsCollapsed(readNavSectionsCollapsed(isMobileNav));
-  }, [isMobileNav]);
+  }
   const toggleNavSection = (key: keyof SidebarNavSectionsCollapsed) => {
     setNavSectionsCollapsed((prev) => {
       const next = { ...prev, [key]: !prev[key] };
