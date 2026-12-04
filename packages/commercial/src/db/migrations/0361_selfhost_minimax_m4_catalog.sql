@@ -1,5 +1,5 @@
 -- order-dependency: 0360_agent_audit_privacy_guard_sentinels
--- compat: purely additive staged model_catalog and disabled public-visibility model_pricing row for MiniMax-M4; pre-0361 binaries ignore staged/disabled entries.
+-- compat: purely additive staged model_catalog and disabled admin-visibility model_pricing row for MiniMax-M4; pre-0361 binaries ignore staged/disabled entries.
 -- Official MiniMax CN API pricing (1M context): input 5.00 CNY, output 20.00 CNY, cache read 0.30 CNY per MTok.
 -- Stored fen/MTok (multiplier=1): 500 / 2000 / 30 / 0.
 INSERT INTO model_catalog (
@@ -27,6 +27,6 @@ INSERT INTO model_pricing (
 )
 VALUES (
   'MiniMax-M4', 'MiniMax M4', 500, 2000, 30, 0, '1', FALSE,
-  125, 'public', NULL, 'high', 0
+  125, 'admin', NULL, 'high', 0
 )
 ON CONFLICT (model_id) DO NOTHING;

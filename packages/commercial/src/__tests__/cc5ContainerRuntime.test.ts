@@ -863,14 +863,26 @@ test('a container released while its lane is being prepared never ends up servin
 })
 
 test('two different models queued for one chat each get their own lane in order', async () => {
-  const f = await fixture()
+  let open!: () => void
+  const f = await fixture({
+    holdPlace: new Promise<void>((resolve) => {
+      open = resolve
+    }),
+  })
   try {
     const handle = await f.container()
-    const [opus, haiku] = await Promise.all([
-      f.lane(SESSION, MODEL),
-      f.lane(SESSION, 'claude-haiku-5-5-remote'),
-    ])
+    const first = f.lane(SESSION, MODEL)
+    while (f.places.length === 0) await new Promise((resolve) => setTimeout(resolve, 5))
+    const second = f.lane(SESSION, 'claude-haiku-5-5-remote')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    open()
+    const [opus, haiku] = await Promise.all([first, second])
     assert.equal(opus.operationId, haiku.operationId)
+    assert.deepEqual(
+      f.places.map((p) => p.canonicalModel),
+      [MODEL, 'claude-haiku-5-5-remote'],
+    )
+    assert.ok(f.events.includes(`stop:${opus.operationId}`))
     const b = JSON.parse(
       readFileSync(join(handle.mountSource, haiku.operationId, 'binding.json'), 'utf8'),
     )
