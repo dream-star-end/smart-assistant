@@ -902,6 +902,7 @@ export function SettingsCenter({
                 </button>
               </div>
               <span
+                id="settings-mobile-detail-title"
                 data-testid="settings-mobile-detail-title"
                 className="truncate text-title font-semibold tracking-tight text-fg"
               >
@@ -917,7 +918,6 @@ export function SettingsCenter({
               role="tabpanel"
               id={`settings-panel-${section}`}
               aria-labelledby="settings-mobile-detail-title"
-              tabIndex={0}
               className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface outline-none"
             >
               <SettingsPanel

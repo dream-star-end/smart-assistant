@@ -305,7 +305,7 @@ export function useCentersOverlayState(
       tutorial.applyTutorialPopPanel(panel === "help", topic, caseId, communityId, extras);
     },
     [
-      panels.setSubscribeOpenSignal, panels.setSettingsOpen,
+      panels.setSubscribeOpenSignal, panels.setSettingsMobileLanding, panels.setSettingsOpen,
       panels.setOrgOpen, tutorial.applyTutorialPopPanel,
     ],
   );
