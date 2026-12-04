@@ -19,6 +19,7 @@ import { AntigravityToolBackfiller, isBackfillableAntigravityFileTool } from '..
 import { buildAntigravityTurnBillingPair } from '../antigravityDeadlockGuard.js'
 import { recoverAntigravityNativeTrajectory } from '../antigravityNativeTrajectory.js'
 import { reconcileAndCleanupNativeSwarmOnTurnEndAsync } from '../antigravitySwarmAsyncCleanup.js'
+import { isSwarmActivatingToolCall } from '../antigravitySwarmFormat.js'
 import {
   ANTIGRAVITY_ERROR_STEP,
   BOUNDED_FILE_TOOLS,
@@ -271,7 +272,12 @@ function handleToolStep(ctx: TurnContext, step: Record<string, unknown>, state: 
     ctx.boundedFileToolStartedAt.set(id, Date.now())
   }
   if (!ctx.tools.has(id)) registerNewToolStep(ctx, id, nativeName, info.parameters ?? {}, stepIndex)
-  if (SWARM_NATIVE_TOOLS.has(nativeName)) ctx.swarmWatcher?.activateTurnSwarm()
+  if (
+    SWARM_NATIVE_TOOLS.has(nativeName) &&
+    isSwarmActivatingToolCall(nativeName, info.parameters ?? ctx.tools.get(id)?.inputJson)
+  ) {
+    ctx.swarmWatcher?.activateTurnSwarm()
+  }
   if (state === 'DONE' || state === 'ERROR') completeToolStep(ctx, id, nativeName, info, state, stepIndex)
 }
 

@@ -36,11 +36,14 @@ import {
   compactSwarmSnapshotForPersistence,
   formatSwarmWorkingDetail,
   getSwarmRealRootResolveCount,
+  isSwarmActivatingToolCall,
   parseMemberTranscriptTail,
   readAntigravitySwarmSnapshot,
   resetSwarmRealRootCache,
   settleSwarmSnapshotTerminal,
 } from '../engine/antigravitySwarmWatcher.js'
+import { handleAntigravityLine, type AntigravityStreamHost } from '../engine/antigravity/streamProtocol.js'
+import type { TurnContext } from '../engine/antigravity/types.js'
 import {
   readBoundedFileWithinRoot,
   readBoundedFileWithinRootAsync,
@@ -3806,6 +3809,231 @@ test('OCV5-1018: killed member cancellation ERROR does not trigger false failed,
     assert.equal(parsedConcurrent.status, 'working', 'same-batch concurrent run_command + swarm_wait must stay working')
     assert.equal(parsedConcurrent.hasActiveNonWaitTool, true)
     assert.equal(parsedConcurrent.waitingOnBoard, false)
+  } finally {
+    await rm(brainDir, { recursive: true, force: true })
+  }
+})
+
+test('OCV5-1033: isSwarmActivatingToolCall ignores read-only swarm queries across native, MCP, and ExecuteExtraTool calls', () => {
+  // Read-only inspections must never activate a dormant SwarmBoard
+  assert.equal(isSwarmActivatingToolCall('swarm', { action: 'status' }), false)
+  assert.equal(isSwarmActivatingToolCall('swarm', { action: ' STATUS ' }), false)
+  assert.equal(isSwarmActivatingToolCall('swarm', { action: 'models' }), false)
+  assert.equal(isSwarmActivatingToolCall('swarm', {}), false)
+  assert.equal(isSwarmActivatingToolCall('swarm', undefined), false)
+  assert.equal(isSwarmActivatingToolCall('read_board', { since: 0 }), false)
+  assert.equal(isSwarmActivatingToolCall('mcp__openclaude-memory__swarm', { action: 'status' }), false)
+  assert.equal(isSwarmActivatingToolCall('mcp__openclaude-memory__swarm', { action: 'models' }), false)
+  assert.equal(isSwarmActivatingToolCall('mcp__openclaude-memory__swarm', { action: 'channel' }), false)
+  assert.equal(isSwarmActivatingToolCall('mcp__openclaude-memory__swarm', { action: 'channel', op: 'list' }), false)
+  assert.equal(isSwarmActivatingToolCall('mcp__openclaude-memory__read_board', { since: 0 }), false)
+  assert.equal(isSwarmActivatingToolCall('swarm', JSON.stringify({ action: 'status' })), false)
+  assert.equal(
+    isSwarmActivatingToolCall('ExecuteExtraTool', {
+      tool_name: 'mcp__openclaude-memory__swarm',
+      arguments: { action: 'status' },
+    }),
+    false,
+  )
+  assert.equal(isSwarmActivatingToolCall('Bash', { command: 'ls' }), false)
+
+  // Mutating / active coordination calls must activate
+  assert.equal(isSwarmActivatingToolCall('swarm', { action: 'add', name: 'scout', brief: 'check' }), true)
+  assert.equal(isSwarmActivatingToolCall('swarm', { action: 'title', title: 'New Task' }), true)
+  assert.equal(isSwarmActivatingToolCall('swarm', { action: 'model', name: 'scout', model: 'm' }), true)
+  assert.equal(isSwarmActivatingToolCall('swarm', { action: 'kill', name: 'scout' }), true)
+  assert.equal(isSwarmActivatingToolCall('post_message', { text: '@scout go' }), true)
+  assert.equal(isSwarmActivatingToolCall('swarm_wait', { since: 1 }), true)
+  assert.equal(isSwarmActivatingToolCall('mcp__openclaude-memory__swarm', { action: 'add', name: 'w' }), true)
+  assert.equal(isSwarmActivatingToolCall('mcp__openclaude-memory__swarm', { action: 'channel', op: 'create', channel: 'ui' }), true)
+  assert.equal(isSwarmActivatingToolCall('mcp__openclaude-memory__post_message', { text: 'hi' }), true)
+  assert.equal(isSwarmActivatingToolCall('mcp__openclaude-memory__swarm_wait', { since: 2 }), true)
+  assert.equal(isSwarmActivatingToolCall('swarm', JSON.stringify({ action: 'title', title: 'JSON string args' })), true)
+  assert.equal(
+    isSwarmActivatingToolCall('ExecuteExtraTool', {
+      tool_name: 'mcp__openclaude-memory__swarm',
+      arguments: { action: 'add', name: 'w', brief: 'go' },
+    }),
+    true,
+  )
+})
+
+test('OCV5-1033: dormant all-killed historical SwarmBoard is not resurrected by read-only stream steps or unchanged activateTurnSwarm, but activates on real new swarm writes', async () => {
+  const brainDir = await mkdtemp(path.join(tmpdir(), 'oc-swarm-ocv5-1033-'))
+  try {
+    const swarmDir = path.join(brainDir, COORD_CONV, '.system_generated', 'swarm')
+    await mkdir(swarmDir, { recursive: true })
+    const oldMembers = {
+      title: 'MATLAB V5 瘦身重构与 30/30 封版',
+      members: {
+        coordinator: { conversation_id: COORD_CONV, role: 'coordinator', model: 'MODEL_PLACEHOLDER_M1' },
+        'matlab-1': { conversation_id: WORKER_CONV, role: 'worker', phase: 'KILLED', killed: true },
+        'matlab-2': { conversation_id: VERIFIER_CONV, role: 'worker', phase: 'KILLED', killed: true },
+      },
+    }
+    await writeFile(path.join(swarmDir, 'members.json'), JSON.stringify(oldMembers), 'utf8')
+    await writeFile(
+      path.join(swarmDir, 'board.jsonl'),
+      `${JSON.stringify({ seq: 1, agent: 'coordinator', text: '[done] MATLAB 封版完成', time: '2026-12-04T09:36:00Z' })}\n`,
+      'utf8',
+    )
+
+    // Part A: Watcher-level guard — activateTurnSwarm() on dormant all-killed baseline
+    // without disk mutation must NOT emit or mark turnActive.
+    const emittedWatcher: SwarmSnapshot[] = []
+    const watcher = new AntigravitySwarmWatcher({
+      brainDir,
+      conversationId: COORD_CONV,
+      pollMs: 60_000,
+      seedBaselineOnStart: true,
+      onSnapshot: (snap) => emittedWatcher.push(snap),
+    })
+    watcher.start()
+    watcher.activateTurnSwarm()
+    assert.equal(emittedWatcher.length, 0, 'all-killed historical board must not be resurrected without disk change')
+    assert.equal(watcher.hasTurnActivity(), false)
+    assert.equal(watcher.stopAndReadFinal('completed'), null)
+
+    // Part B: Real streamProtocol path — resumed turn invokes read-only swarm(status),
+    // swarm(models), and read_board. Must emit zero swarm snapshots and persist nothing.
+    const emittedStream: SwarmSnapshot[] = []
+    const streamWatcher = new AntigravitySwarmWatcher({
+      brainDir,
+      conversationId: COORD_CONV,
+      pollMs: 60_000,
+      seedBaselineOnStart: true,
+      onSnapshot: (snap) => emittedStream.push(snap),
+    })
+    streamWatcher.start()
+    const makeCtx = (w: AntigravitySwarmWatcher): TurnContext =>
+      ({
+        terminal: false,
+        abandoned: false,
+        stdoutEvents: 0,
+        stepEvents: 0,
+        conversationId: COORD_CONV,
+        requestedConversationId: COORD_CONV,
+        resumedLaunch: true,
+        nativeBinding: { baseline: 10 },
+        firstOwnStepIndex: null,
+        lastWasText: false,
+        sawOutput: false,
+        trailingErrorStep: false,
+        trailingErrorDetail: null,
+        tools: new Map(),
+        toolStartedAt: new Map(),
+        pendingToolIds: new Set(),
+        boundedFileToolStartedAt: new Map(),
+        swarmWatcher: w,
+        params: {
+          onEvent: () => {},
+          toolUseIdToName: new Map(),
+        },
+        timing: { once: () => {} },
+      }) as unknown as TurnContext
+    const host = {
+      sessionKey: 'agent:main:webchat:dm:ocv5-1033-test',
+      ensureSwarmWatcher: () => {},
+      emitAdapterEvent: () => {},
+    } as unknown as AntigravityStreamHost
+
+    const ctx = makeCtx(streamWatcher)
+    handleAntigravityLine(
+      ctx,
+      JSON.stringify({
+        event: 'step_update',
+        step_update: { conversation_id: COORD_CONV, step_index: 11, step_type: 'user_input', state: 'DONE' },
+      }),
+      host,
+    )
+    for (const [idx, toolInfo] of [
+      [12, { name: 'swarm', parameters: { action: 'status' }, output: 'matlab-1: killed\nmatlab-2: killed' }],
+      [13, { name: 'swarm', parameters: { action: 'models' }, output: 'gemini-4-neon-high' }],
+      [14, { name: 'read_board', parameters: { since: 0 }, output: '#1 [done]' }],
+    ] as const) {
+      handleAntigravityLine(
+        ctx,
+        JSON.stringify({
+          event: 'step_update',
+          step_update: { conversation_id: COORD_CONV, step_index: idx, step_type: 'tool', state: 'ACTIVE', tool_info: { name: toolInfo.name, parameters: toolInfo.parameters } },
+        }),
+        host,
+      )
+      handleAntigravityLine(
+        ctx,
+        JSON.stringify({
+          event: 'step_update',
+          step_update: { conversation_id: COORD_CONV, step_index: idx, step_type: 'tool', state: 'DONE', tool_info: toolInfo },
+        }),
+        host,
+      )
+    }
+    assert.equal(emittedStream.length, 0, 'read-only swarm calls in resumed turn must never emit stale SwarmBoard')
+    assert.equal(streamWatcher.hasTurnActivity(), false)
+    assert.equal(streamWatcher.stopAndReadFinal('completed'), null)
+
+    // Part C: Same resumed turn now actually starts a NEW swarm via swarm(title) + disk write.
+    // On ACTIVE (before disk write), stale MATLAB board must NOT flash; on DONE (after disk write),
+    // the new PPT board emits cleanly.
+    const emittedNew: SwarmSnapshot[] = []
+    const newWatcher = new AntigravitySwarmWatcher({
+      brainDir,
+      conversationId: COORD_CONV,
+      pollMs: 60_000,
+      seedBaselineOnStart: true,
+      onSnapshot: (snap) => emittedNew.push(snap),
+    })
+    newWatcher.start()
+    const ctx2 = makeCtx(newWatcher)
+    handleAntigravityLine(
+      ctx2,
+      JSON.stringify({
+        event: 'step_update',
+        step_update: { conversation_id: COORD_CONV, step_index: 11, step_type: 'user_input', state: 'DONE' },
+      }),
+      host,
+    )
+    handleAntigravityLine(
+      ctx2,
+      JSON.stringify({
+        event: 'step_update',
+        step_update: {
+          conversation_id: COORD_CONV,
+          step_index: 12,
+          step_type: 'tool',
+          state: 'ACTIVE',
+          tool_info: { name: 'swarm', parameters: { action: 'title', title: 'PPT 终稿润色' } },
+        },
+      }),
+      host,
+    )
+    assert.equal(emittedNew.length, 0, 'stale all-killed MATLAB board must not flash before disk update lands')
+
+    await writeFile(
+      path.join(swarmDir, 'members.json'),
+      JSON.stringify({ ...oldMembers, title: 'PPT 终稿润色' }),
+      'utf8',
+    )
+    handleAntigravityLine(
+      ctx2,
+      JSON.stringify({
+        event: 'step_update',
+        step_update: {
+          conversation_id: COORD_CONV,
+          step_index: 12,
+          step_type: 'tool',
+          state: 'DONE',
+          tool_info: { name: 'swarm', parameters: { action: 'title', title: 'PPT 终稿润色' }, output: 'ok' },
+        },
+      }),
+      host,
+    )
+    assert.equal(emittedNew.length, 1, 'real swarm title update must emit the fresh board immediately')
+    assert.equal(emittedNew[0]!.title, 'PPT 终稿润色')
+    assert.equal(newWatcher.hasTurnActivity(), true)
+    const finalNew = newWatcher.stopAndReadFinal('completed')
+    assert.ok(finalNew)
+    assert.equal(finalNew.title, 'PPT 终稿润色')
   } finally {
     await rm(brainDir, { recursive: true, force: true })
   }

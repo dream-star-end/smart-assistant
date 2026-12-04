@@ -36,6 +36,7 @@ import {
   AntigravitySwarmWatcher,
   buildDurableSwarmBoardInput,
   formatSwarmWorkingDetail,
+  isSwarmActivatingToolCall,
   settleSwarmSnapshotTerminal,
 } from '../engine/antigravitySwarmWatcher.js'
 import { buildCodexBillingEvent } from '../engine/codexAdapter.js'
@@ -703,6 +704,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
         const toolName = this.lane.resolveClientToolName(payload.name)
         if (
           isRemoteSwarmToolName(toolName) &&
+          isSwarmActivatingToolCall(toolName, payload.arguments) &&
           lookupRemoteSwarmMcpContext(this.executionBackend.sessionKey) !== undefined
         ) {
           swarmWatcher?.activateTurnSwarm()

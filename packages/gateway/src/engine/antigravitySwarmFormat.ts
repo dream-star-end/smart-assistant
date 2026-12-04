@@ -62,6 +62,48 @@ export function unwrapSwarmToolCall(
   return { name: normalizeSwarmToolName(trimmed), args }
 }
 
+const SWARM_READ_ONLY_ACTIONS = new Set(['status', 'models'])
+
+function parseSwarmToolArgs(rawArgs: unknown): Record<string, unknown> | null {
+  const direct = recOf(rawArgs)
+  if (direct) return direct
+  if (typeof rawArgs === 'string') {
+    const trimmed = rawArgs.trim()
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        return recOf(JSON.parse(trimmed))
+      } catch {
+        return null
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * Return true only when a swarm tool call actually mutates or actively engages
+ * the swarm (`post_message`, `swarm_wait`, or mutating `swarm` actions such as
+ * `add` / `title` / `model` / `kill` / non-`list` `channel`).
+ *
+ * Pure inspection calls (`swarm({action:"status"|"models"})`,
+ * `swarm({action:"channel", op:"list"})`, `read_board`, or empty/unparseable
+ * `swarm` action) must NOT resurrect a dormant historical SwarmBoard on a
+ * resumed turn (OCV5-1033).
+ */
+export function isSwarmActivatingToolCall(rawName: string, rawArgs?: unknown): boolean {
+  const { name, args } = unwrapSwarmToolCall(rawName, parseSwarmToolArgs(rawArgs))
+  if (name === 'post_message' || name === 'swarm_wait') return true
+  if (name === 'read_board') return false
+  if (name !== 'swarm') return false
+  const action = strOf(args?.action).toLowerCase()
+  if (!action || SWARM_READ_ONLY_ACTIONS.has(action)) return false
+  if (action === 'channel') {
+    const op = strOf(args?.op).toLowerCase() || 'list'
+    return op !== 'list'
+  }
+  return true
+}
+
 function compactSummaryToken(raw: string, maxChars = MAX_SUB_SUMMARY_CHARS): string {
   const collapsed = raw
     .replace(/(?:\/[A-Za-z0-9._-]+){2,}\/([A-Za-z0-9._-]+)/g, '$1')
