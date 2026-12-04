@@ -1653,4 +1653,48 @@ describe('resolveSelfhostLogicalModelPoolTarget', () => {
     assert.equal(catDiag.poolKind, 'remote_pool')
     assert.equal(catDiag.reason, 'catalog_not_active')
   })
+  it('OCV5-1027: derives and resolves mixed-case logical model IDs such as MiniMax-M4', async () => {
+    const derived = deriveLogicalModelBindingsFromCatalog([
+      {
+        modelId: 'MiniMax-M4',
+        engine: 'ccb',
+        providerId: 'minimax',
+        upstreamModelId: 'MiniMax-M4',
+        contextWindow: 1000000,
+        placement: 'local',
+        state: 'active',
+        capabilityProfile: {
+          supports_vision: true,
+          reasoning: { supported: ['low', 'medium', 'high', 'xhigh', 'max'], codex_model_default: null },
+          ccb: { capability_zero: true, supports_thinking: true },
+        },
+        defaultEffort: 'high',
+      },
+    ])
+    assert.equal(derived.length, 1)
+    assert.equal(derived[0].logicalModelId, 'MiniMax-M4')
+    assert.equal(derived[0].canonicalModelId, 'MiniMax-M4')
+    assert.equal(derived[0].poolKind, 'local_pool')
+    assert.equal(derived[0].driverId, 'local-cc')
+    assert.equal(derived[0].enabled, true)
+
+    const pool = new InMemoryBindingPool()
+    const store = new PgLogicalModelBindingStore(pool)
+    pool.catalogStates.set('MiniMax-M4', 'active')
+    await store.upsertPoolBinding(derived[0])
+
+    const resolved = await resolveSelfhostLogicalModelPoolTarget({
+      rawModelId: 'MiniMax-M4',
+      bindingStore: store,
+      catalogSnapshot: makeCatalog([], { 'MiniMax-M4': makeDescriptor('MiniMax-M4', { engine: 'ccb', providerId: 'minimax', placement: 'local' }) }),
+    })
+    assert.equal(resolved.ok, true)
+    if (resolved.ok) {
+      assert.equal(resolved.logicalModelId, 'MiniMax-M4')
+      assert.equal(resolved.canonicalModelId, 'MiniMax-M4')
+      assert.equal(resolved.poolKind, 'local_pool')
+      assert.equal(resolved.driverId, 'local-cc')
+    }
+  })
+
 })

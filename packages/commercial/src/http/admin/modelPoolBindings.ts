@@ -34,7 +34,7 @@ import type { AuthedUser } from '../auth.js'
 import type { CommercialHttpDeps, RequestContext } from '../handlers.js'
 import { HttpError, readJsonBody, sendJson } from '../util.js'
 
-const MODEL_ID_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/
+const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 const DRIVER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const INFERENCE_POOL_SET: ReadonlySet<string> = new Set<string>(INFERENCE_POOL_KINDS)
 const PRIORITY_MIN = 0
