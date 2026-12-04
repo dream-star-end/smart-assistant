@@ -144,11 +144,15 @@ describe("SkillDetailModal 纯函数解析工具", () => {
   });
 });
 
-describe("SkillDetailModal 视图 A（概览浮窗）", () => {
-  test("展示标签、标题、元信息、简介及 3 条真实评测示例 Prompt，点击可立刻试用", async () => {
+describe("SkillDetailModal 视图 A（参考图 3 消费级技能详情）", () => {
+  test("展示 64px App 图标、标题、版本胶囊、技能介绍、擅长领域与 3 条真实评测示例 Prompt，点击可立刻试用", async () => {
     const { onAskInChat, onClose } = mountModal();
 
     expect(await screen.findByRole("heading", { name: "美股与财报深度分析" })).toBeInTheDocument();
+    expect(document.querySelector('[data-skill-icon-badge="xl"]')).not.toBeNull();
+    expect(screen.getByText("技能介绍")).toBeInTheDocument();
+    expect(screen.getByText("擅长领域")).toBeInTheDocument();
+    expect(screen.getByText("试试这样问我")).toBeInTheDocument();
     expect(screen.getByText("自建")).toBeInTheDocument();
     expect(screen.getByText("金融")).toBeInTheDocument();
     expect(screen.getAllByText("数据").length).toBeGreaterThanOrEqual(1);
@@ -168,7 +172,7 @@ describe("SkillDetailModal 视图 A（概览浮窗）", () => {
     expect(onAskInChat).toHaveBeenCalledWith("帮我分析苹果近四个季度的营收与毛利率变化");
   });
 
-  test("无评测用例时自动回退生成 3 条自然中文示例 Prompt；点击「在对话中试用」发起对话", async () => {
+  test("无评测用例时自动回退目录真实中文示例 Prompt；图标加载失败时无缝回落矢量徽章；点击吸底「去使用」发起对话", async () => {
     const onAskInChat = vi.fn();
     const onClose = vi.fn();
     vi.spyOn(api, "getSkill").mockResolvedValue({ ...SAMPLE_DETAIL, files: ["SKILL.md"] });
@@ -188,20 +192,30 @@ describe("SkillDetailModal 视图 A（概览浮窗）", () => {
     );
 
     await screen.findByRole("heading", { name: "美股与财报深度分析" });
-    expect(document.querySelector('[data-skill-icon-badge="lg"]')).not.toBeNull();
+    const appIcon = document.querySelector('[data-skill-icon-badge="xl"]');
+    expect(appIcon).not.toBeNull();
+    // 模拟 WebP 图片加载失败 → 优雅回落到 SkillIconBadge 矢量徽章
+    const img = appIcon?.querySelector("img");
+    expect(img).not.toBeNull();
+    fireEvent.error(img!);
+    expect(document.querySelector('[data-skill-icon-badge="xl"]')).toHaveAttribute("data-skill-category");
+
     expect(document.querySelector("[data-skill-book-cover]")).toBeNull();
     const rows = document.querySelectorAll("[data-skill-example-prompt]");
     expect(rows).toHaveLength(3);
-    expect(rows[0].textContent).toContain("美股与财报深度分析");
 
-    fireEvent.click(screen.getByRole("button", { name: "在对话中试用" }));
+    fireEvent.click(screen.getByRole("button", { name: "去使用" }));
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onAskInChat).toHaveBeenCalledWith(expect.stringContaining("/stock-analysis"));
   });
 
-  test("右上角启用开关对可写技能调用 updateSkill，对只读市场技能展示只读状态不报错", async () => {
+  test("右上角启用开关对可写技能调用 updateSkill，高级设置可展开适用专家选择器，对只读市场技能展示只读状态", async () => {
     const { updateSkill, onChanged } = mountModal();
     await screen.findByRole("heading", { name: "美股与财报深度分析" });
+
+    // 展开高级设置露出 AgentScopePicker
+    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    expect(await screen.findByText("适用专家分配（高级）")).toBeInTheDocument();
 
     const toggle = screen.getByRole("switch");
     expect(toggle).toHaveAttribute("aria-checked", "true");
@@ -280,7 +294,7 @@ describe("SkillDetailModal 视图 B（二级文件树 + YAML/Markdown 阅读器�
 
     // 点击 `< 技能详情` 返回概览视图，再切回二级阅读器跳转工作台
     fireEvent.click(backBtn);
-    expect(await screen.findByRole("button", { name: "在对话中试用" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "去使用" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "查看详情" }));
     expect(await screen.findByRole("button", { name: "技能详情" })).toBeInTheDocument();
 

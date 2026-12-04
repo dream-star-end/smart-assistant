@@ -1,4 +1,5 @@
-import { ArrowUpRight, Sparkles, Store } from "lucide-react";
+import { ArrowUpRight, Sparkles, Upload } from "lucide-react";
+import { CHAT_CREATE_TEMPLATES } from "../../../lib/chatCreateTemplates";
 import type { RemoteMcpServerView } from "../../../lib/remoteMcpApi";
 import type { AuthSession } from "../../../lib/types";
 import { cn } from "../../../lib/utils";
@@ -12,7 +13,7 @@ export interface PluginDeveloperDrawerProps {
   onServersChange?: (servers: RemoteMcpServerView[]) => void;
   onConnectorPublished?: () => void;
   onAskInChat?: (text: string) => void;
-  onOpenMarketplace?: () => void;
+  onOpenPublish?: (kind: "connector") => void;
   initialAddOpen?: boolean;
   initialOpenApiOpen?: boolean;
 }
@@ -24,19 +25,19 @@ export function PluginDeveloperDrawer({
   onServersChange,
   onConnectorPublished,
   onAskInChat,
-  onOpenMarketplace,
+  onOpenPublish,
   initialAddOpen,
   initialOpenApiOpen,
 }: PluginDeveloperDrawerProps) {
-  const showQuickActions = Boolean(onAskInChat || onOpenMarketplace);
-  const bothQuickActions = Boolean(onAskInChat && onOpenMarketplace);
+  const showQuickActions = Boolean(onAskInChat || onOpenPublish);
+  const bothQuickActions = Boolean(onAskInChat && onOpenPublish);
 
   return (
     <Sheet
       open={open}
       onOpenChange={onOpenChange}
       side="right"
-      srTitle="插件高级与开发者配置"
+      srTitle="插件开发者配置"
       closeButton
       className="w-[38rem] max-w-[95vw] bg-bg"
     >
@@ -46,10 +47,10 @@ export function PluginDeveloperDrawer({
       >
         <header className="shrink-0 border-b border-border bg-surface px-5 pb-4 pr-12 pt-5">
           <h2 className="text-title font-semibold tracking-tight text-fg">
-            高级与开发者配置
+            开发者配置
           </h2>
           <p className="mt-1 text-meta leading-relaxed text-muted">
-            自定义 Remote MCP 服务、导入 OpenAPI 接口与底层协议调试。普通使用直接返回插件商店即可。
+            接入自定义 Remote MCP 服务、导入 OpenAPI 3.x 接口，或将自建插件发布到社区。
           </p>
         </header>
 
@@ -64,9 +65,10 @@ export function PluginDeveloperDrawer({
               {onAskInChat && (
                 <button
                   type="button"
+                  data-testid="developer-drawer-chat-create"
                   onClick={() => {
                     onOpenChange(false);
-                    onAskInChat("帮我搭建一个自定义插件并接入当前工作区");
+                    onAskInChat(CHAT_CREATE_TEMPLATES.connector);
                   }}
                   className="oc-surface-card oc-surface-card-hover group flex items-start justify-between gap-3 rounded-xl p-3.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
@@ -77,7 +79,7 @@ export function PluginDeveloperDrawer({
                         className="shrink-0 text-accent"
                         aria-hidden="true"
                       />
-                      <span className="truncate">让助手帮你搭建自定义插件</span>
+                      <span className="truncate">对话创建自定义插件</span>
                     </div>
                     <p className="mt-1 text-caption text-muted">
                       描述接口或场景，由助手协助生成配置
@@ -91,26 +93,27 @@ export function PluginDeveloperDrawer({
                 </button>
               )}
 
-              {onOpenMarketplace && (
+              {onOpenPublish && (
                 <button
                   type="button"
+                  data-testid="developer-drawer-publish-plugin"
                   onClick={() => {
                     onOpenChange(false);
-                    onOpenMarketplace();
+                    onOpenPublish("connector");
                   }}
                   className="oc-surface-card oc-surface-card-hover group flex items-start justify-between gap-3 rounded-xl p-3.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 text-body font-medium text-fg">
-                      <Store
+                      <Upload
                         size={15}
                         className="shrink-0 text-accent"
                         aria-hidden="true"
                       />
-                      <span className="truncate">打开能力市场</span>
+                      <span className="truncate">发布插件到社区</span>
                     </div>
                     <p className="mt-1 text-caption text-muted">
-                      浏览更多官方与团队共享的扩展能力
+                      将自建插件提交发布，供团队与社区用户一键安装
                     </p>
                   </div>
                   <ArrowUpRight

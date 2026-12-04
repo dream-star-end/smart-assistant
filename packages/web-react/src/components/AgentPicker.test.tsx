@@ -49,7 +49,7 @@ describe("AgentPicker 团队模式开关文案（知情同意）", () => {
     fireEvent.focus(screen.getByRole("button", { name: "查看团队模式详细说明" }));
     const tooltip = await screen.findByRole("tooltip");
     expect(tooltip.textContent).toContain("开启后队长引擎将切换为 GPT-6.2-Astra");
-    expect(tooltip.textContent).toContain("每次委派按对应智能体的模型计费");
+    expect(tooltip.textContent).toContain("每次委派按对应专家的模型计费");
   });
 
   it("开关翻转经 onToggleTeamMode 上抛（App 的全局 flag 是唯一权威）", async () => {
@@ -290,7 +290,7 @@ describe("AgentPicker 加载骨架", () => {
       <AgentPicker open current={MAIN_AGENT} auth={auth}
         knownAgents={READINESS_ROWS.map(agentFromApiRow)} onClose={() => {}} onPick={() => {}} />,
     );
-    expect(await screen.findByRole("alert")).toHaveTextContent("智能体加载失败");
+    expect(await screen.findByRole("alert")).toHaveTextContent("专家列表加载失败");
     expect(screen.getByRole("button", { name: /科研助手/ })).toBeInTheDocument();
     listMyAgents.mockResolvedValueOnce([
       ...READINESS_ROWS,

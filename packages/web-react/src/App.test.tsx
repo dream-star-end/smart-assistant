@@ -320,7 +320,7 @@ function requestToken(init?: RequestInit): string {
 async function openAgentPicker() {
   const chip = await screen.findByTestId('chat-agent-chip')
   fireEvent.click(chip)
-  await screen.findByRole('dialog', { name: '选择智能体' })
+  await screen.findByRole('dialog', { name: '选择专家' })
 }
 
 function teamChoice() {
@@ -2271,10 +2271,13 @@ describe('经验分享入口跟随 feature_community_blog（OCV5-577）', () => 
     render(<App />)
   }
 
-  test('已登录（静默续期）且开关打开：经验分享收口至帮助与案例，侧栏一级导航不重复渲染 blog-nav', async () => {
+  test('已登录（静默续期）且开关打开：经验分享收口至帮助与案例，侧栏一级导航平铺专家/技能/插件且不重复渲染 blog-nav', async () => {
     bootLoggedIn(true)
-    expect(await screen.findByTestId('manage-nav')).toBeInTheDocument()
-    expect(screen.getByTestId('marketplace-nav')).toBeInTheDocument()
+    expect(await screen.findByTestId('experts-nav')).toBeInTheDocument()
+    expect(screen.getByTestId('skills-nav')).toBeInTheDocument()
+    expect(screen.getByTestId('plugins-nav')).toBeInTheDocument()
+    expect(screen.queryByTestId('manage-nav')).toBeNull()
+    expect(screen.queryByTestId('marketplace-nav')).toBeNull()
     expect(screen.queryByTestId('blog-nav')).toBeNull()
     const accountTrigger = screen.getByRole('button', { name: '账号菜单' })
     fireEvent.pointerDown(accountTrigger, { button: 0, pointerType: 'mouse' })

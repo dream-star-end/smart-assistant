@@ -9,8 +9,11 @@ import type { InspectorPanel, InspectorPanelContent } from "../InspectorPanel";
 import type { Landing } from "../Landing";
 import type { LibraryWorkspaceView } from "../library/LibraryWorkspaceView";
 import type { AutomationsWorkspaceView } from "../manage/AutomationsWorkspaceView";
+import type { ExpertsWorkspaceView, SummonExpertPayload } from "../manage/ExpertsWorkspaceView";
 import type { MemoryWorkspaceView } from "../manage/MemoryWorkspaceView";
 import type { PluginsSkillsWorkspaceView } from "../manage/PluginsSkillsWorkspaceView";
+import type { PluginsWorkspaceView } from "../manage/PluginsWorkspaceView";
+import type { SkillsWorkspaceView } from "../manage/SkillsWorkspaceView";
 import type { MarketplaceKind, MarketplaceTab, MarketplaceWorkspaceView } from "../MarketplaceCenter";
 import type { ProjectHome } from "../project/ProjectHome";
 import type { SitesWorkspaceView } from "../sites/SitesWorkspaceView";
@@ -34,7 +37,7 @@ import type { useModelSwitchCost } from "../../hooks/useModelSwitchCost";
 import type { useResizableWidth } from "../../hooks/useResizableWidth";
 import type { useSwarmBoard } from "../../hooks/useSwarmUi";
 import type { Theme } from "../../hooks/useTheme";
-import type { Agent } from "../../lib/agents";
+import { DEFAULT_AGENT, type Agent } from "../../lib/agents";
 import type { ChatMessage, ChatSession } from "../../lib/chat/model";
 import type { ManageTab } from "../../lib/manageTabs";
 import type { ProductCapability, ProductFeatureId } from "../../lib/productCapabilities";
@@ -61,6 +64,11 @@ export type AppRouterViews = {
   >;
   SitesWorkspaceView: ComponentType<ComponentProps<typeof SitesWorkspaceView>>;
   LibraryWorkspaceView: ComponentType<ComponentProps<typeof LibraryWorkspaceView>>;
+  ExpertsWorkspaceView: ComponentType<ComponentProps<typeof ExpertsWorkspaceView>>;
+  SkillsWorkspaceView: ComponentType<ComponentProps<typeof SkillsWorkspaceView>>;
+  PluginsWorkspaceView: ComponentType<
+    Omit<ComponentProps<typeof PluginsWorkspaceView>, "ConnectorsComponent">
+  >;
   PluginsSkillsWorkspaceView: ComponentType<ComponentProps<typeof PluginsSkillsWorkspaceView>>;
   AutomationsWorkspaceView: ComponentType<ComponentProps<typeof AutomationsWorkspaceView>>;
   MemoryWorkspaceView: ComponentType<ComponentProps<typeof MemoryWorkspaceView>>;
@@ -357,6 +365,13 @@ export type AppWorkspaceMainBranchProps = {
   openSites?: (slug?: string | null) => void;
   openLibrary?: () => void;
   libraryOpen?: boolean;
+  expertsOpen?: boolean;
+  currentAgent?: Agent;
+  knownAgents?: readonly Agent[];
+  onSummonExpert?: (payload: SummonExpertPayload) => void;
+  onAgentsChanged?: () => void;
+  onOpenPluginAuth?: (pluginSlug: string) => void;
+  onOpenPublish?: (kind: "agent" | "skill" | "connector") => void;
   pluginsSkillsOpen?: boolean;
   pluginsSkillsTab?: PluginsSkillsRouteTab;
   automationsOpen?: boolean;
@@ -554,24 +569,67 @@ export function AppWorkspaceMainBranch(props: AppWorkspaceMainBranchProps) {
       </LazyBoundary>
     );
   }
-  if (props.pluginsSkillsOpen && !demo && auth) {
+  if (props.expertsOpen && !demo && auth) {
     return (
       <LazyBoundary fallback={<views.SplashFallback />}>
-        <views.PluginsSkillsWorkspaceView
+        <views.ExpertsWorkspaceView
           auth={auth}
-          initialTab={props.pluginsSkillsTab}
-          autoAuthorizePluginSlug={props.autoAuthorizePluginSlug}
-          onAutoAuthorizeConsumed={props.onAutoAuthorizeConsumed}
-          onOpenMobileNav={() => props.setMobileNavOpen(true)}
-          sidebarCollapsed={props.collapsed}
-          onExpandSidebar={() => props.setCollapsed(false)}
-          sessionUnreadCount={props.unreadCount}
-          onOpenMarketplace={props.onOpenMarketplace}
+          currentAgent={props.currentAgent ?? DEFAULT_AGENT}
+          knownAgents={props.knownAgents}
+          onSummonExpert={(payload) => props.onSummonExpert?.(payload)}
+          onAgentsChanged={props.onAgentsChanged}
+          onOpenPluginAuth={props.onOpenPluginAuth}
+          onOpenPublish={(kind) => props.onOpenPublish?.(kind)}
           onAskInChat={(text) => {
             props.setBoardOpen(false);
             props.handleNew();
             props.setComposerPrefill({ text, nonce: Date.now() });
           }}
+          onOpenMobileNav={() => props.setMobileNavOpen(true)}
+          sidebarCollapsed={props.collapsed}
+          onExpandSidebar={() => props.setCollapsed(false)}
+          sessionUnreadCount={props.unreadCount}
+          onOpenHelp={props.onOpenHelp}
+          onRequireLogin={props.onRequireLogin}
+        />
+      </LazyBoundary>
+    );
+  }
+  if (props.pluginsSkillsOpen && !demo && auth) {
+    const askInChat = (text: string) => {
+      props.setBoardOpen(false);
+      props.handleNew();
+      props.setComposerPrefill({ text, nonce: Date.now() });
+    };
+    if (props.pluginsSkillsTab === "skills") {
+      return (
+        <LazyBoundary fallback={<views.SplashFallback />}>
+          <views.SkillsWorkspaceView
+            auth={auth}
+            onAskInChat={askInChat}
+            onOpenPublish={(kind) => props.onOpenPublish?.(kind)}
+            onOpenMobileNav={() => props.setMobileNavOpen(true)}
+            sidebarCollapsed={props.collapsed}
+            onExpandSidebar={() => props.setCollapsed(false)}
+            sessionUnreadCount={props.unreadCount}
+            onOpenHelp={props.onOpenHelp}
+            onRequireLogin={props.onRequireLogin}
+          />
+        </LazyBoundary>
+      );
+    }
+    return (
+      <LazyBoundary fallback={<views.SplashFallback />}>
+        <views.PluginsWorkspaceView
+          auth={auth}
+          autoAuthorizePluginSlug={props.autoAuthorizePluginSlug}
+          onAutoAuthorizeConsumed={props.onAutoAuthorizeConsumed}
+          onAskInChat={askInChat}
+          onOpenPublish={(kind) => props.onOpenPublish?.(kind)}
+          onOpenMobileNav={() => props.setMobileNavOpen(true)}
+          sidebarCollapsed={props.collapsed}
+          onExpandSidebar={() => props.setCollapsed(false)}
+          sessionUnreadCount={props.unreadCount}
           onOpenHelp={props.onOpenHelp}
           onRequireLogin={props.onRequireLogin}
         />

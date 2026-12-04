@@ -58,16 +58,26 @@ export interface PluginStoreFallback {
   description?: string;
   developer?: string;
   section?: PluginStoreSectionId;
+  category?: string | null;
+  useCases?: readonly string[];
   connectActionLabel?: string;
 }
 
 export const PLUGIN_STORE_SECTIONS: ReadonlyArray<{ id: PluginStoreSectionId; label: string }> = [
   { id: "popular", label: "热门" },
-  { id: "office", label: "效率与办公" },
+  { id: "office", label: "效率办公" },
   { id: "travel-search", label: "出行与搜索" },
-  { id: "social", label: "内容与社媒" },
-  { id: "dev-data", label: "开发与研究" },
+  { id: "social", label: "社区内容" },
+  { id: "dev-data", label: "研发与数据" },
 ];
+
+const SECTION_LABEL_MAP: Readonly<Record<PluginStoreSectionId, string>> = Object.fromEntries(
+  PLUGIN_STORE_SECTIONS.map((s) => [s.id, s.label]),
+) as Readonly<Record<PluginStoreSectionId, string>>;
+
+export function getPluginSectionLabel(section: PluginStoreSectionId): string {
+  return SECTION_LABEL_MAP[section] ?? "实用插件";
+}
 
 // Curated everyday consumer presets from REMOTE_MCP_PRESETS to fold into the unified Plugin Store
 // (exclude bailian-custom & bailian-amap-maps to avoid clutter/duplication; deduplicate feishu-official-mcp if built-in feishu exists)
@@ -89,7 +99,8 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
     slug: "github",
     displayName: "GitHub",
     tagline: "检索代码仓库、梳理变更记录与协作进度",
-    description: "连接 GitHub 账号后，可直接在对话中浏览仓库代码、追踪 Issue 讨论并总结最近的 Pull Request 变更。",
+    description:
+      "连接 GitHub 账号后，可直接在对话中浏览仓库代码、追踪 Issue 讨论并总结最近的 Pull Request 变更。",
     developer: "GitHub",
     section: "dev-data",
     brandKey: "github",
@@ -107,7 +118,8 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
     slug: "notion",
     displayName: "Notion",
     tagline: "搜索笔记、整理知识库并自动沉淀会议纪要",
-    description: "连接 Notion 工作区，让助手快速查找历史文档、汇总多维数据库，并把对话结论整理成结构化页面。",
+    description:
+      "连接 Notion 工作区，让助手快速查找历史文档、汇总多维数据库，并把对话结论整理成结构化页面。",
     developer: "Notion",
     section: "office",
     brandKey: "notion",
@@ -119,13 +131,14 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
       { mention: "Notion", prompt: "搜索知识库里关于新员工入职的文档，汇总成一份快速指南" },
     ],
     popular: true,
-    connectActionLabel: "安装插件",
+    connectActionLabel: "安装并连接",
   },
   {
     slug: "feishu",
     displayName: "飞书",
     tagline: "联动飞书文档、日程与表格，团队协作更省心",
-    description: "连接飞书后，助手可帮你检索云文档与知识库、整理多维表格数据，并快速梳理近期会议安排。",
+    description:
+      "连接飞书后，助手可帮你检索云文档与知识库、整理多维表格数据，并快速梳理近期会议安排。",
     developer: "飞书",
     section: "office",
     brandKey: "feishu",
@@ -137,13 +150,14 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
       { mention: "飞书", prompt: "结合今天的日程和相关飞书文档，帮我准备下午会议的开场提纲" },
     ],
     popular: true,
-    connectActionLabel: "安装插件",
+    connectActionLabel: "安装并连接",
   },
   {
     slug: "imap",
     displayName: "邮箱",
     tagline: "智能整理收件箱、提炼重要邮件并起草回复",
-    description: "连接个人或工作邮箱后，可快速汇总未读重要邮件、查找历史往来与附件线索，并帮你起草得体的回复。",
+    description:
+      "连接个人或工作邮箱后，可快速汇总未读重要邮件、查找历史往来与附件线索，并帮你起草得体的回复。",
     developer: "邮件服务",
     section: "office",
     brandKey: "mail",
@@ -155,13 +169,14 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
       { mention: "邮箱", prompt: "根据客户刚发来的需求变更邮件，帮我起草一封礼貌清晰的确认回复" },
     ],
     popular: true,
-    connectActionLabel: "安装插件",
+    connectActionLabel: "安装并连接",
   },
   {
     slug: "webdav",
     displayName: "网盘与云存储",
     tagline: "浏览云端文件夹，随时查找并整理常用资料",
-    description: "接入个人云盘或私有存储目录，在对话中直接查找文件、归纳资料目录并辅助整理学习与工作素材。",
+    description:
+      "接入个人云盘或私有存储目录，在对话中直接查找文件、归纳资料目录并辅助整理学习与工作素材。",
     developer: "云存储",
     section: "office",
     brandKey: "webdav",
@@ -173,13 +188,14 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
       { mention: "网盘与云存储", prompt: "梳理一下我的学习资料目录，给出一套更清晰的分类整理建议" },
     ],
     popular: false,
-    connectActionLabel: "安装插件",
+    connectActionLabel: "安装并连接",
   },
   {
     slug: "knowledge-planet",
     displayName: "知识星球",
     tagline: "沉淀星球精华帖，高效梳理圈子问答与观点",
-    description: "授权知识星球账号后，可浏览已加入的星球动态、提炼高价值精华帖与问答讨论，帮你更快吸收圈内干货。",
+    description:
+      "授权知识星球账号后，可浏览已加入的星球动态、提炼高价值精华帖与问答讨论，帮你更快吸收圈内干货。",
     developer: "知识星球",
     section: "social",
     brandKey: "zsxq",
@@ -197,7 +213,8 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
     slug: "weibo",
     displayName: "微博",
     tagline: "追踪实时热点话题，速览关注动态与舆论风向",
-    description: "连接微博账号后，可快速了解当下热搜脉络、梳理关注博主的近期分享，并帮你提炼话题讨论焦点。",
+    description:
+      "连接微博账号后，可快速了解当下热搜脉络、梳理关注博主的近期分享，并帮你提炼话题讨论焦点。",
     developer: "微博",
     section: "social",
     brandKey: "weibo",
@@ -215,7 +232,8 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
     slug: "zhihu",
     displayName: "知乎",
     tagline: "检索高赞深度回答，快速梳理专业问答与见解",
-    description: "连接知乎账号后，可围绕关心的问题收集多方高赞回答、整理收藏夹干货，帮你更全面地理解复杂话题。",
+    description:
+      "连接知乎账号后，可围绕关心的问题收集多方高赞回答、整理收藏夹干货，帮你更全面地理解复杂话题。",
     developer: "知乎",
     section: "social",
     brandKey: "zhihu",
@@ -233,7 +251,8 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
     slug: "bili-account",
     displayName: "哔哩哔哩",
     tagline: "同步 B 站收藏与动态，快速提炼长视频看点",
-    description: "扫码连接哔哩哔哩账号后，可查阅关注 UP 主更新与个人收藏夹，并帮你提炼长视频的核心内容与章节重点。",
+    description:
+      "扫码连接哔哩哔哩账号后，可查阅关注 UP 主更新与个人收藏夹，并帮你提炼长视频的核心内容与章节重点。",
     developer: "哔哩哔哩",
     section: "social",
     brandKey: "bili",
@@ -251,7 +270,8 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
     slug: "bili",
     displayName: "哔哩哔哩视频助手",
     tagline: "提取 B 站视频字幕与要点，长视频几分钟读完",
-    description: "快速读取哔哩哔哩视频信息与字幕内容，将一小时的课程、访谈或评测整理成清晰易读的文字笔记。",
+    description:
+      "快速读取哔哩哔哩视频信息与字幕内容，将一小时的课程、访谈或评测整理成清晰易读的文字笔记。",
     developer: "哔哩哔哩",
     section: "social",
     brandKey: "bili",
@@ -263,13 +283,14 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
       { mention: "哔哩哔哩视频助手", prompt: "把这期播客视频改写成一篇结构清晰、方便复盘的文字笔记" },
     ],
     popular: false,
-    connectActionLabel: "安装插件",
+    connectActionLabel: "安装并连接",
   },
   {
     slug: "douyin",
     displayName: "抖音",
     tagline: "洞察短视频流行趋势，提炼热门灵感与评论",
-    description: "扫码连接抖音账号后，可浏览热门话题与创作者动态，快速梳理爆款内容结构与观众讨论焦点。",
+    description:
+      "扫码连接抖音账号后，可浏览热门话题与创作者动态，快速梳理爆款内容结构与观众讨论焦点。",
     developer: "抖音",
     section: "social",
     brandKey: "douyin",
@@ -287,7 +308,8 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
     slug: "literature-db",
     displayName: "学术文献库",
     tagline: "一站式检索中英文论文，快速梳理研究脉络",
-    description: "连接个人机构或学术文献库账号后，可按主题查找核心期刊与学位论文，辅助归纳摘要与综述框架。",
+    description:
+      "连接个人机构或学术文献库账号后，可按主题查找核心期刊与学位论文，辅助归纳摘要与综述框架。",
     developer: "学术文献服务",
     section: "dev-data",
     brandKey: "literature",
@@ -299,13 +321,14 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
       { mention: "学术文献库", prompt: "围绕新能源储能材料方向，梳理一份入门必读文献清单" },
     ],
     popular: false,
-    connectActionLabel: "安装插件",
+    connectActionLabel: "安装并连接",
   },
   {
     slug: "tonghuashun",
     displayName: "同花顺行情",
     tagline: "查看实时行情、财报要点与板块异动解读",
-    description: "获取股票行情、公司公告与财务指标概览，帮你更高效地跟踪关注板块和梳理企业基本面信息。",
+    description:
+      "获取股票行情、公司公告与财务指标概览，帮你更高效地跟踪关注板块和梳理企业基本面信息。",
     developer: "同花顺",
     section: "dev-data",
     brandKey: "finance",
@@ -317,13 +340,14 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
       { mention: "同花顺行情", prompt: "整理我关注清单里这几家公司本周发布的重要公告摘要" },
     ],
     popular: false,
-    connectActionLabel: "安装插件",
+    connectActionLabel: "安装并连接",
   },
   {
     slug: "linear",
     displayName: "Linear",
     tagline: "跟进研发任务与迭代节奏，快速整理项目进度",
-    description: "连接 Linear 团队空间后，可快速检索任务状态、汇总当前迭代进度并辅助拆分需求与排查阻塞项。",
+    description:
+      "连接 Linear 团队空间后，可快速检索任务状态、汇总当前迭代进度并辅助拆分需求与排查阻塞项。",
     developer: "Linear",
     section: "dev-data",
     brandKey: "linear",
@@ -335,13 +359,14 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
       { mention: "Linear", prompt: "根据上周完成的任务记录，帮我写一份简洁的团队研发周报" },
     ],
     popular: false,
-    connectActionLabel: "安装插件",
+    connectActionLabel: "安装并连接",
   },
   {
     slug: "amap-maps",
     displayName: "高德地图",
     tagline: "查实时天气、找周边好去处与精准路线规划",
-    description: "接入高德地图出行服务，在对话中随时查询城市天气、搜索高分餐厅与景点，并规划驾车、公交或步行路线。",
+    description:
+      "接入高德地图出行服务，在对话中随时查询城市天气、搜索高分餐厅与景点，并规划驾车、公交或步行路线。",
     developer: "高德地图",
     section: "travel-search",
     brandKey: "amap",
@@ -353,13 +378,14 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
       { mention: "高德地图", prompt: "找一下杭州西湖附近适合亲子游玩的景点，排一条顺路半日游路线" },
     ],
     popular: true,
-    connectActionLabel: "安装插件",
+    connectActionLabel: "安装并连接",
   },
   {
     slug: "bocha-search",
     displayName: "博查联网搜索",
     tagline: "面向中文场景的实时全网搜索与信息精炼",
-    description: "为日常问答和资料调研提供实时中文全网检索，快速抓取最新资讯、行业动态并提炼清晰可靠的参考要点。",
+    description:
+      "为日常问答和资料调研提供实时中文全网检索，快速抓取最新资讯、行业动态并提炼清晰可靠的参考要点。",
     developer: "博查 AI",
     section: "travel-search",
     brandKey: "bocha",
@@ -371,13 +397,14 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
       { mention: "博查联网搜索", prompt: "搜一下近期各地家电以旧换新补贴的最新申请条件和截止时间" },
     ],
     popular: true,
-    connectActionLabel: "安装插件",
+    connectActionLabel: "安装并连接",
   },
   {
     slug: "bailian-websearch",
     displayName: "百炼联网搜索",
     tagline: "一键联网查实时资讯、百科事实与最新动态",
-    description: "由阿里云百炼提供的实时联网搜索能力，适合快速核查最新政策、赛事结果、生活百科与行业趋势。",
+    description:
+      "由阿里云百炼提供的实时联网搜索能力，适合快速核查最新政策、赛事结果、生活百科与行业趋势。",
     developer: "阿里云百炼",
     section: "travel-search",
     brandKey: "bailian",
@@ -389,13 +416,14 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
       { mention: "百炼联网搜索", prompt: "查一下去日本自由行最新的电子签证办理流程和所需材料" },
     ],
     popular: true,
-    connectActionLabel: "安装插件",
+    connectActionLabel: "安装并连接",
   },
   {
     slug: "bailian-webfetch",
     displayName: "百炼网页精读",
     tagline: "读取长文网页并提炼重点，告别冗长排版",
-    description: "把冗长的文章、公告或研报页面整理成干净易读的摘要与要点清单，帮你几秒抓住文章核心。",
+    description:
+      "把冗长的文章、公告或研报页面整理成干净易读的摘要与要点清单，帮你几秒抓住文章核心。",
     developer: "阿里云百炼",
     section: "travel-search",
     brandKey: "bailian",
@@ -407,13 +435,14 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
       { mention: "百炼网页精读", prompt: "把这篇长攻略提炼成按天排列的行程清单和注意事项" },
     ],
     popular: false,
-    connectActionLabel: "安装插件",
+    connectActionLabel: "安装并连接",
   },
   {
     slug: "baidu-maps",
     displayName: "百度地图",
     tagline: "查地点、看天气与多城出行路线轻松安排",
-    description: "接入百度地图出行服务，快速搜索地标商户、查询多日天气并生成省时顺路的出行建议。",
+    description:
+      "接入百度地图出行服务，快速搜索地标商户、查询多日天气并生成省时顺路的出行建议。",
     developer: "百度地图",
     section: "travel-search",
     brandKey: "baidu",
@@ -425,13 +454,14 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
       { mention: "百度地图", prompt: "规划从深圳北站到南山科技园的公共交通路线并估算时间" },
     ],
     popular: false,
-    connectActionLabel: "安装插件",
+    connectActionLabel: "安装并连接",
   },
   {
     slug: "tencent-maps",
     displayName: "腾讯地图",
     tagline: "精准查找周边地点与商圈，规划舒心出行路线",
-    description: "由腾讯位置服务提供的地点搜索与路径规划能力，帮你轻松探索周边商圈、测算通勤时间并规划日常出行。",
+    description:
+      "由腾讯位置服务提供的地点搜索与路径规划能力，帮你轻松探索周边商圈、测算通勤时间并规划日常出行。",
     developer: "腾讯位置服务",
     section: "travel-search",
     brandKey: "tencent",
@@ -443,13 +473,14 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
       { mention: "腾讯地图", prompt: "规划一条南京夫子庙到老门东的顺路散步游览路线" },
     ],
     popular: false,
-    connectActionLabel: "安装插件",
+    connectActionLabel: "安装并连接",
   },
   {
     slug: "dingtalk-mcp-plaza",
     displayName: "钉钉",
     tagline: "衔接日程、待办与审批表格，让办公更顺手",
-    description: "连接钉钉办公服务，在对话里直接梳理日程待办、查看表格记录并协同跟进日常办公审批事项。",
+    description:
+      "连接钉钉办公服务，在对话里直接梳理日程待办、查看表格记录并协同跟进日常办公审批事项。",
     developer: "钉钉",
     section: "office",
     brandKey: "dingtalk",
@@ -461,13 +492,14 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
       { mention: "钉钉", prompt: "查一下项目进度表里最近更新的记录，汇总成简短的同步消息" },
     ],
     popular: false,
-    connectActionLabel: "安装插件",
+    connectActionLabel: "安装并连接",
   },
   {
     slug: "wecom-official-mcp",
     displayName: "企业微信",
     tagline: "联动企微文档、日程、会议与微盘高效协同",
-    description: "连接企业微信办公能力，在对话中随时查阅文档与微盘文件、跟进日程会议并整理团队协作信息。",
+    description:
+      "连接企业微信办公能力，在对话中随时查阅文档与微盘文件、跟进日程会议并整理团队协作信息。",
     developer: "企业微信",
     section: "office",
     brandKey: "wecom",
@@ -479,13 +511,14 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
       { mention: "企业微信", prompt: "整理智能表里本周新增的客户反馈，归纳出前三类高频问题" },
     ],
     popular: false,
-    connectActionLabel: "安装插件",
+    connectActionLabel: "安装并连接",
   },
   {
     slug: "modelscope-hosted",
     displayName: "魔搭工具箱",
     tagline: "按需接入魔搭社区精选中文工具，开箱即用",
-    description: "连接魔搭社区托管的各类实用工具服务，无需繁琐本地配置即可为助手扩展更多中文效率与创作能力。",
+    description:
+      "连接魔搭社区托管的各类实用工具服务，无需繁琐本地配置即可为助手扩展更多中文效率与创作能力。",
     developer: "魔搭 ModelScope",
     section: "dev-data",
     brandKey: "modelscope",
@@ -497,13 +530,14 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
       { mention: "魔搭工具箱", prompt: "结合刚接入的工具能力，帮我一步步完成今天的素材处理" },
     ],
     popular: false,
-    connectActionLabel: "安装插件",
+    connectActionLabel: "安装并连接",
   },
   {
     slug: "feishu-official-mcp",
     displayName: "飞书云文档",
     tagline: "直连飞书文档、多维表格与知识库高效协同",
-    description: "接入飞书云文档与知识库服务，方便助手直接检索文档内容、整理多维表格并沉淀会议记录。",
+    description:
+      "接入飞书云文档与知识库服务，方便助手直接检索文档内容、整理多维表格并沉淀会议记录。",
     developer: "飞书",
     section: "office",
     brandKey: "feishu",
@@ -515,7 +549,7 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
       { mention: "飞书云文档", prompt: "根据知识库里的项目背景资料，起草一份简洁的对外介绍" },
     ],
     popular: false,
-    connectActionLabel: "安装插件",
+    connectActionLabel: "安装并连接",
   },
 ];
 
@@ -572,6 +606,7 @@ const EXACT_BRAND_BY_SLUG: Readonly<Record<string, PluginBrandKey>> = {
   cnki: "literature",
   scholar: "literature",
   tonghuashun: "finance",
+  ths: "finance",
   finance: "finance",
   stock: "finance",
   eastmoney: "finance",
@@ -602,6 +637,15 @@ const BRAND_KEYWORD_RULES: ReadonlyArray<readonly [RegExp, PluginBrandKey]> = [
   [/imap|smtp|mail|email|邮箱|邮件/, "mail"],
 ];
 
+const MARKETPLACE_CATEGORY_TO_SECTION: Readonly<Record<string, PluginStoreSectionId>> = {
+  "office-docs": "office",
+  "coding-dev": "dev-data",
+  "data-analysis": "dev-data",
+  "research-academic": "dev-data",
+  "finance-business": "dev-data",
+  "design-creative": "social",
+};
+
 export function resolvePluginBrandKey(slug: string, label?: string): PluginBrandKey {
   const normalizedSlug = slug.trim().toLowerCase();
   const exact = EXACT_BRAND_BY_SLUG[normalizedSlug];
@@ -616,7 +660,14 @@ export function resolvePluginBrandKey(slug: string, label?: string): PluginBrand
   return "generic";
 }
 
-function inferSectionFromBrand(brand: PluginBrandKey, haystack: string): PluginStoreSectionId {
+function inferSectionFromBrand(
+  brand: PluginBrandKey,
+  haystack: string,
+  category?: string | null,
+): PluginStoreSectionId {
+  if (category && MARKETPLACE_CATEGORY_TO_SECTION[category]) {
+    return MARKETPLACE_CATEGORY_TO_SECTION[category];
+  }
   switch (brand) {
     case "amap":
     case "baidu":
@@ -703,14 +754,17 @@ function sanitizeConsumerLabel(rawLabel: string, slug: string): string {
   return cleaned || rawLabel.trim() || slug;
 }
 
+const TECHNICAL_JARGON_RE =
+  /\b(?:MCP|SSE|Streamable\s*HTTP|Bearer|Query\s*Key)\b|声明式|受管浏览器/i;
+
 function sanitizeConsumerTagline(rawDescription: string | undefined, displayName: string): string {
   const fallbackText = `连接${displayName}，在对话中随时获取所需信息`;
   const trimmed = rawDescription?.trim();
   if (!trimmed) return fallbackText;
-  if (/\b(?:MCP|SSE|Streamable\s*HTTP|Bearer|Query\s*Key)\b|声明式|受管浏览器/i.test(trimmed)) {
+  if (TECHNICAL_JARGON_RE.test(trimmed)) {
     return fallbackText;
   }
-  return trimmed.length > 26 ? `${trimmed.slice(0, 25)}…` : trimmed;
+  return trimmed.length > 42 ? `${trimmed.slice(0, 41)}…` : trimmed;
 }
 
 export function getPluginStoreMeta(slug: string, fallback?: PluginStoreFallback): PluginStoreMeta {
@@ -721,15 +775,27 @@ export function getPluginStoreMeta(slug: string, fallback?: PluginStoreFallback)
   const displayName = sanitizeConsumerLabel(fallback?.label ?? "", slug.trim() || "插件");
   const brandKey = resolvePluginBrandKey(normalizedSlug, fallback?.label);
   const haystack = `${normalizedSlug} ${displayName} ${fallback?.description ?? ""}`.toLowerCase();
-  const section = fallback?.section ?? inferSectionFromBrand(brandKey, haystack);
+  const section = fallback?.section ?? inferSectionFromBrand(brandKey, haystack, fallback?.category);
   const heroTheme = inferHeroTheme(brandKey, section);
   const tagline = sanitizeConsumerTagline(fallback?.description, displayName);
   const rawDescription = fallback?.description?.trim();
   const description =
-    rawDescription &&
-    !/\b(?:MCP|SSE|Streamable\s*HTTP|Bearer|Query\s*Key)\b|声明式|受管浏览器/i.test(rawDescription)
+    rawDescription && !TECHNICAL_JARGON_RE.test(rawDescription)
       ? rawDescription
       : `接入${displayName}后，可在对话中直接查询相关数据、整理重点并辅助完成日常任务。`;
+
+  const cleanUseCases = (fallback?.useCases ?? [])
+    .map((u) => u.trim())
+    .filter((u) => u.length > 0 && !TECHNICAL_JARGON_RE.test(u));
+
+  const samplePrompts: PluginSamplePrompt[] =
+    cleanUseCases.length > 0
+      ? cleanUseCases.slice(0, 3).map((prompt) => ({ mention: displayName, prompt }))
+      : [
+          { mention: displayName, prompt: `帮我查看${displayName}里的最新动态，并整理出重点摘要` },
+          { mention: displayName, prompt: `在${displayName}中按主题检索相关资料，列出最值得关注的内容` },
+          { mention: displayName, prompt: `结合${displayName}的信息，帮我梳理一份清晰的行动清单` },
+        ];
 
   return {
     slug: slug.trim() || normalizedSlug,
@@ -740,14 +806,10 @@ export function getPluginStoreMeta(slug: string, fallback?: PluginStoreFallback)
     section,
     brandKey,
     heroTheme,
-    capabilities: ["对话直连调用", "智能信息整理", "常用任务提效"],
-    samplePrompts: [
-      { mention: displayName, prompt: `帮我查看${displayName}里的最新动态，并整理出重点摘要` },
-      { mention: displayName, prompt: `在${displayName}中按主题检索相关资料，列出最值得关注的内容` },
-      { mention: displayName, prompt: `结合${displayName}的信息，帮我梳理一份清晰的行动清单` },
-    ],
+    capabilities: [getPluginSectionLabel(section), "对话直连调用", "智能信息整理"],
+    samplePrompts,
     popular: false,
-    connectActionLabel: fallback?.connectActionLabel ?? "安装插件",
+    connectActionLabel: fallback?.connectActionLabel ?? "安装并连接",
   };
 }
 

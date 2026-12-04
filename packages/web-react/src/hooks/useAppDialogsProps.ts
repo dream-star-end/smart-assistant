@@ -14,9 +14,9 @@ export type AppDialogsPropsInput = Pick<
   | "newSessionInProject" | "prepareProjectBoard" | "projects" | "refreshMe" | "refreshMyAgents"
   | "repo" | "selectSession" | "sending" | "sessions" | "setAgent" | "setAuthMode" | "setBoardOpen"
   | "setBoardOpenState" | "setChatError" | "setDraftProject" | "setMyAgents" | "setPendingRouteProject"
-  | "setProjectHome" | "setTheme" | "setView" | "sitesOpen" | "libraryOpen" | "pluginsSkillsOpen" | "automationsOpen" | "memoryOpen" | "marketOpen" | "theme" | "toast" | "user" | "wsMessages"
+  | "setProjectHome" | "setTheme" | "setView" | "sitesOpen" | "libraryOpen" | "expertsOpen" | "pluginsSkillsOpen" | "automationsOpen" | "memoryOpen" | "marketOpen" | "theme" | "toast" | "user" | "wsMessages"
   | "liveTerminal" | "sessionNeedsYou" | "unreadIds" | "swarmSessionIds" | "onMarkRead"
-  | "contextHealthOpen" | "onContextHealthOpenChange"
+  | "contextHealthOpen" | "onContextHealthOpenChange" | "onClearExpertTeam"
 > & {
   overlays: ReturnType<typeof useCentersOverlayState>;
   projectOverlays: ReturnType<typeof useProjectOverlayState>;
@@ -32,6 +32,7 @@ export type AppDialogsPropsInput = Pick<
   chatGptProxyEnabled: boolean;
   gated: boolean;
   openSites: (slug?: string | null) => void;
+  openExperts: () => void;
   swarmUi: ReturnType<typeof useSwarmBoard>;
   swarmSupported: boolean;
   swarmMode: boolean;
@@ -96,7 +97,7 @@ function buildOverlayDialogFields(
 export function buildAppDialogsProps(input: AppDialogsPropsInput): AppDialogsProps {
   const {
     overlays, projectOverlays, modelCollab, chatProjects, sessionList, navActions,
-    palette, chatGptProxyEnabled, gated, openSites, swarmUi,
+    palette, chatGptProxyEnabled, gated, openSites, openExperts, swarmUi,
     swarmSupported, swarmMode, toggleSwarmMode, handleCompactSession,
     ...rest
   } = input;
@@ -110,6 +111,7 @@ export function buildAppDialogsProps(input: AppDialogsPropsInput): AppDialogsPro
     openMarketplace: navActions.openMarketplace,
     openRepo: navActions.openRepo,
     openSites: rest.demo ? undefined : (slug) => openSites(slug ?? null),
+    openExperts: rest.demo ? undefined : openExperts,
     openTutorial: navActions.openTutorial,
     settingsFeedbackContext: navActions.settingsFeedbackContext,
     collabAsDefault: modelCollab.collabAsDefault,

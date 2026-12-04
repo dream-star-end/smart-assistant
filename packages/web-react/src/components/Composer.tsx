@@ -74,6 +74,15 @@ import {
 import { preloadSwarmViews, SwarmPlaybookPopoverLazy } from "./chat/lazyTimelineCards";
 import { RepoPill } from "./github/RepoPill";
 import { Badge, badgeVariants, IconButton, useToast } from "./ui";
+import { ExpertAvatar } from "./ui/ExpertAvatar";
+
+export type ComposerActiveExpert = {
+  slug: string;
+  name: string;
+  avatarUrl?: string | null;
+  avatarEmoji?: string | null;
+  isTeam?: boolean;
+};
 
 export const WEBSITE_MODE_PLACEHOLDER = "描述你想构建的网站，功能、风格或参考…";
 
@@ -233,6 +242,9 @@ export function Composer({
   auth,
   websiteMode,
   onToggleWebsiteMode,
+  activeExpert,
+  onClickExpertPill,
+  onClearExpert,
 }: {
   /** 发送：当前正文 + 可选已上传媒体 + 可选精确引用快照。 */
   onSend: (text: string, media?: MediaRef[], replyTo?: MessageReplyQuote) => unknown;
@@ -311,6 +323,12 @@ export function Composer({
   /** 可选受控网站构建模式；省略时由输入舱内部自管开关态。 */
   websiteMode?: boolean;
   onToggleWebsiteMode?: () => void;
+  /** OCV5-1040: 当前激活的非默认专家或专家团，在输入卡左上方渲染圆润专家药丸（参考图 6）。 */
+  activeExpert?: ComposerActiveExpert | null;
+  /** 点击专家药丸主体（打开专家选择器或跳转专家页切换）。 */
+  onClickExpertPill?: () => void;
+  /** 点击专家药丸 `×`（立即切回默认全能助手并清除专家团状态）。 */
+  onClearExpert?: () => void;
 }) {
   // 图片编辑入口收口到 ImageEditActionsContext 单一权威(与聊天内图同源门控),
   // 不再经 App→Composer prop 平行下传 onAnnotateImage/reason(消除并行机制)。
@@ -1169,6 +1187,53 @@ export function Composer({
         data-product-entry-scope="composer-primary"
         data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}
       >
+        {activeExpert && (
+          <div className="mb-2 flex items-center" data-testid="composer-expert-pill-row">
+            <span
+              data-testid="composer-expert-pill"
+              className="oc-composer-expert-pill inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/60 bg-hover/80 py-0.5 pl-1 pr-2 text-body font-medium text-fg transition-colors hover:border-border-strong hover:bg-hover"
+            >
+              <button
+                type="button"
+                data-testid="composer-expert-pill-trigger"
+                disabled={disabled}
+                onClick={onClickExpertPill}
+                aria-label={`当前专家：${activeExpert.name}，点击切换`}
+                title={`当前专家：${activeExpert.name}（点击切换）`}
+                className="inline-flex min-w-0 items-center gap-1.5 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60"
+              >
+                <ExpertAvatar
+                  slug={activeExpert.slug}
+                  name={activeExpert.name}
+                  avatarUrl={activeExpert.avatarUrl}
+                  fallbackEmoji={activeExpert.avatarEmoji}
+                  size={22}
+                  shape="circle"
+                  className="shrink-0 ring-1 ring-black/5 dark:ring-white/10"
+                />
+                <span className="max-w-[12rem] truncate text-[13px] font-medium leading-tight text-fg">
+                  {activeExpert.name}
+                </span>
+              </button>
+              {onClearExpert && (
+                <button
+                  type="button"
+                  data-testid="composer-expert-pill-clear"
+                  aria-label={`取消专家 ${activeExpert.name}，切回全能助手`}
+                  title="切回全能助手"
+                  disabled={disabled}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onClearExpert();
+                  }}
+                  className="oc-composer-expert-pill-close inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-fg/20 text-surface transition-colors hover:bg-fg/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-6"
+                >
+                  <X size={10} strokeWidth={2.5} aria-hidden="true" />
+                </button>
+              )}
+            </span>
+          </div>
+        )}
         <div className="relative flex" data-testid="composer-input-row">
           <textarea
             data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}

@@ -78,6 +78,28 @@ export const LibraryWorkspaceView = createRetryableLazy(() =>
     default: m.LibraryWorkspaceView,
   })),
 );
+export const ExpertsWorkspaceView = createRetryableLazy(() =>
+  import("./components/manage/ExpertsWorkspaceView").then((m) => ({
+    default: m.ExpertsWorkspaceView,
+  })),
+);
+export const SkillsWorkspaceView = createRetryableLazy(() =>
+  import("./components/manage/SkillsWorkspaceView").then((m) => ({
+    default: m.SkillsWorkspaceView,
+  })),
+);
+export const PluginsWorkspaceView = createRetryableLazy(() =>
+  Promise.all([
+    import("./components/manage/PluginsWorkspaceView"),
+    import("./components/settings/ConnectorsTab"),
+  ]).then(([ws, conn]) => ({
+    default: function BoundPluginsWorkspaceView(
+      props: Omit<ComponentProps<typeof ws.PluginsWorkspaceView>, "ConnectorsComponent">,
+    ) {
+      return <ws.PluginsWorkspaceView {...props} ConnectorsComponent={conn.ConnectorsTab} />;
+    },
+  })),
+);
 export const PluginsSkillsWorkspaceView = createRetryableLazy(() =>
   Promise.all([
     import("./components/manage/PluginsSkillsWorkspaceView"),
@@ -163,7 +185,9 @@ export function prefetchLazyCentersOnIdle(): () => void {
       .catch(() => {});
     void import("./components/sites/SitesWorkspaceView").catch(() => {});
     void import("./components/library/LibraryWorkspaceView").catch(() => {});
-    void import("./components/manage/PluginsSkillsWorkspaceView").catch(() => {});
+    void import("./components/manage/ExpertsWorkspaceView").catch(() => {});
+    void import("./components/manage/SkillsWorkspaceView").catch(() => {});
+    void import("./components/manage/PluginsWorkspaceView").catch(() => {});
     void import("./components/manage/AutomationsWorkspaceView").catch(() => {});
     void import("./components/manage/MemoryWorkspaceView").catch(() => {});
     if (TASKBOARD_ENABLED) {

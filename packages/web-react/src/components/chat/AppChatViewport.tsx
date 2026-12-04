@@ -28,6 +28,7 @@ import type { useSessionBackgroundTasks } from "../../hooks/useSessionBackground
 import type { SubscriptionSummary } from "../../hooks/useSubscriptionSummary";
 import type { useSwarmBoard } from "../../hooks/useSwarmUi";
 import type { Agent } from "../../lib/agents";
+import type { ExpertTeamPreset } from "../../lib/expertCatalog";
 import type { MediaRef } from "../../lib/chat/frames";
 import type { ChatMessage, ChatSession } from "../../lib/chat/model";
 import type { ConnBanner } from "../../lib/chat/pure";
@@ -81,6 +82,8 @@ export type AppChatViewportProps = {
   retryBoot: () => void;
   user: User | null;
   agent: Agent;
+  activeExpertTeam?: ExpertTeamPreset | null;
+  onClearExpert?: () => void;
   sessions: Session[];
   activeId: string | undefined;
   activeSess: ChatSession | undefined;

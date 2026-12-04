@@ -9,12 +9,14 @@ import {
   parseProjectPath,
   parseSitesPath,
   parseLibraryPath,
+  parseExpertsPath,
   parsePluginsSkillsPath,
   parseAutomationsPath,
   parseMemoryPath,
   parseMarketPath,
   parseLegacyMarketTab,
   parseLegacyMarketKind,
+  resolveLegacyMarketRedirect,
   parseBoardView,
   preferredBoardView,
   parseBoardTicket,
@@ -39,6 +41,7 @@ export function useAppWorkspaceState() {
       parseSitesPath(location.pathname) !== null ||
       hasSiteInvite ||
       parseLibraryPath(location.pathname) ||
+      parseExpertsPath(location.pathname) ||
       parsePluginsSkillsPath(location.pathname) !== null ||
       parseAutomationsPath(location.pathname) ||
       parseMemoryPath(location.pathname) ||
@@ -49,9 +52,13 @@ export function useAppWorkspaceState() {
     routingEnabled && !hasExplicitWorkspacePath && urlRoute.panel === "manage"
       ? normalizeManageTab(params.get("tab"))
       : null;
-  // 旧启动深链 ?panel=market 自动归一化进入 /market 独立全屏工作区。
+  // 旧 /market 或 ?panel=market (非 publish/review/installed) 自动重定向到 /experts | /skills | /plugins。
+  const legacyMarketRedirect = routingEnabled
+    ? resolveLegacyMarketRedirect(location.pathname, params)
+    : null;
+  // 旧启动深链 ?panel=market&tab=publish|review|installed 自动归一化进入能力发布/审核工坊。
   const legacyMarket =
-    routingEnabled && !hasExplicitWorkspacePath && urlRoute.panel === "market";
+    routingEnabled && !hasExplicitWorkspacePath && !legacyMarketRedirect && urlRoute.panel === "market";
   // OCV5-1025：直接访问 /memory 或旧 ?panel=manage&tab=memory 统一打开设置中心「记忆」分区；
   // 直接访问 /automations 或旧 ?panel=manage&tab=cron 统一打开「我的任务」定时任务页（/board?view=scheduled）。
   const initialSettingsMemory =
@@ -61,7 +68,9 @@ export function useAppWorkspaceState() {
   // 会话深链恢复未决标记：resolve 前 useSessionList 暂停"自动选中上次会话"
   // （URL 指定 > 最近会话）；resolve/放弃后置 null。
   const [pendingRouteSession, setPendingRouteSession] = useState<string | null>(() =>
-    routingEnabled && !legacyManageTab && !legacyMarket ? parseSessionPath(location.pathname) : null,
+    routingEnabled && !legacyManageTab && !legacyMarket && !legacyMarketRedirect
+      ? parseSessionPath(location.pathname)
+      : null,
   );
   // 「我的任务」并列工作区（整段替换 <main>）。boot 自 /board 或旧 /automations 定时入口。
   const [boardOpen, setBoardOpenState] = useState(
@@ -77,17 +86,24 @@ export function useAppWorkspaceState() {
   const [activeSiteSlug, setActiveSiteSlug] = useState<string | null>(() =>
     routingEnabled ? (parseSitesPath(location.pathname)?.slug ?? null) : null,
   );
-  // 资料库（/library）、插件与技能（/plugins | /skills）：并列全屏工作区。
+  // 资料库（/library）、专家（/experts）、插件/技能（/plugins | /skills）：并列全屏工作区。
   const [libraryOpen, setLibraryOpenState] = useState(
     () => routingEnabled && parseLibraryPath(location.pathname),
   );
+  const [expertsOpen, setExpertsOpenState] = useState(
+    () => routingEnabled && (parseExpertsPath(location.pathname) || legacyMarketRedirect === "experts"),
+  );
   const initialPluginsTab: PluginsSkillsRouteTab | null = routingEnabled
     ? (parsePluginsSkillsPath(location.pathname) ??
-      (legacyManageTab === "skills"
+      (legacyMarketRedirect === "skills"
         ? "skills"
-        : legacyManageTab === "connectors"
+        : legacyMarketRedirect === "plugins"
           ? "plugins"
-          : null))
+          : legacyManageTab === "skills"
+            ? "skills"
+            : legacyManageTab === "connectors"
+              ? "plugins"
+              : null))
     : null;
   const [pluginsSkillsOpen, setPluginsSkillsOpenState] = useState(() => initialPluginsTab !== null);
   const [pluginsSkillsTab, setPluginsSkillsTab] = useState<PluginsSkillsRouteTab>(
@@ -97,10 +113,11 @@ export function useAppWorkspaceState() {
     () => !TASKBOARD_ENABLED && legacyAutomationsEntry,
   );
   const [memoryOpen, setMemoryOpenState] = useState(false);
-  const initialMarketTab: MarketRouteTab | null = routingEnabled
-    ? (parseMarketPath(location.pathname) ??
-      (legacyMarket ? parseLegacyMarketTab(params.get("tab")) : null))
-    : null;
+  const initialMarketTab: MarketRouteTab | null =
+    routingEnabled && !legacyMarketRedirect
+      ? (parseMarketPath(location.pathname) ??
+        (legacyMarket ? parseLegacyMarketTab(params.get("tab")) : null))
+      : null;
   const [marketOpen, setMarketOpenState] = useState(() => initialMarketTab !== null);
   const [marketTab, setMarketTab] = useState<MarketRouteTab>(() => initialMarketTab ?? "browse");
   const [marketBrowseKind, setMarketBrowseKind] = useState<MarketRouteKind>(
@@ -119,6 +136,7 @@ export function useAppWorkspaceState() {
     setSitesOpenState(false);
     setActiveSiteSlug(null);
     setLibraryOpenState(false);
+    setExpertsOpenState(false);
     setPluginsSkillsOpenState(false);
     setAutomationsOpenState(false);
     setMemoryOpenState(false);
@@ -131,6 +149,7 @@ export function useAppWorkspaceState() {
     setActiveSiteSlug(slug);
     setBoardOpenState(false);
     setLibraryOpenState(false);
+    setExpertsOpenState(false);
     setPluginsSkillsOpenState(false);
     setAutomationsOpenState(false);
     setMemoryOpenState(false);
@@ -140,6 +159,20 @@ export function useAppWorkspaceState() {
   }, []);
   const openLibrary = useCallback(() => {
     setLibraryOpenState(true);
+    setExpertsOpenState(false);
+    setPluginsSkillsOpenState(false);
+    setAutomationsOpenState(false);
+    setMemoryOpenState(false);
+    setMarketOpenState(false);
+    setBoardOpenState(false);
+    setSitesOpenState(false);
+    setActiveSiteSlug(null);
+    setProjectHome(null);
+    setPendingRouteProject(null);
+  }, []);
+  const openExperts = useCallback(() => {
+    setExpertsOpenState(true);
+    setLibraryOpenState(false);
     setPluginsSkillsOpenState(false);
     setAutomationsOpenState(false);
     setMemoryOpenState(false);
@@ -153,6 +186,7 @@ export function useAppWorkspaceState() {
   const openPluginsSkills = useCallback((tab: PluginsSkillsRouteTab = "plugins") => {
     setPluginsSkillsTab(tab);
     setPluginsSkillsOpenState(true);
+    setExpertsOpenState(false);
     setAutomationsOpenState(false);
     setMemoryOpenState(false);
     setMarketOpenState(false);
@@ -177,6 +211,7 @@ export function useAppWorkspaceState() {
       return;
     }
     setAutomationsOpenState(true);
+    setExpertsOpenState(false);
     setPluginsSkillsOpenState(false);
     setMemoryOpenState(false);
     setMarketOpenState(false);
@@ -189,6 +224,7 @@ export function useAppWorkspaceState() {
   }, [setBoardOpen]);
   const openMemory = useCallback(() => {
     setMemoryOpenState(true);
+    setExpertsOpenState(false);
     setAutomationsOpenState(false);
     setPluginsSkillsOpenState(false);
     setMarketOpenState(false);
@@ -203,6 +239,7 @@ export function useAppWorkspaceState() {
     setMarketTab(tab);
     if (kind) setMarketBrowseKind(kind);
     setMarketOpenState(true);
+    setExpertsOpenState(false);
     setMemoryOpenState(false);
     setAutomationsOpenState(false);
     setPluginsSkillsOpenState(false);
@@ -232,6 +269,7 @@ export function useAppWorkspaceState() {
     pendingRouteSession, setPendingRouteSession, boardOpen, setBoardOpen, setBoardOpenState,
     sitesOpen, setSitesOpenState, activeSiteSlug, setActiveSiteSlug, openSites,
     libraryOpen, setLibraryOpenState, openLibrary,
+    expertsOpen, setExpertsOpenState, openExperts,
     pluginsSkillsOpen, setPluginsSkillsOpenState, pluginsSkillsTab, setPluginsSkillsTab, openPluginsSkills,
     automationsOpen, setAutomationsOpenState, openAutomations,
     memoryOpen, setMemoryOpenState, openMemory,

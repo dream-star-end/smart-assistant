@@ -3,6 +3,7 @@ import {
   CONSUMER_STORE_PRESET_SLUGS,
   formatPluginPromptText,
   getConsumerStorePresets,
+  getPluginSectionLabel,
   getPluginStoreMeta,
   PLUGIN_STORE_CATALOG,
   PLUGIN_STORE_SECTIONS,
@@ -99,14 +100,16 @@ describe("pluginStoreCatalog", () => {
     }
   });
 
-  it("uses expected consumer display names and tailored connect action labels", () => {
-    expect(PLUGIN_STORE_SECTIONS.map((s) => s.id)).toEqual([
-      "popular",
-      "office",
-      "travel-search",
-      "social",
-      "dev-data",
+  it("uses expected unified consumer section labels and tailored connect action labels", () => {
+    expect(PLUGIN_STORE_SECTIONS).toEqual([
+      { id: "popular", label: "热门" },
+      { id: "office", label: "效率办公" },
+      { id: "travel-search", label: "出行与搜索" },
+      { id: "social", label: "社区内容" },
+      { id: "dev-data", label: "研发与数据" },
     ]);
+    expect(getPluginSectionLabel("office")).toBe("效率办公");
+    expect(getPluginSectionLabel("social")).toBe("社区内容");
 
     expect(getPluginStoreMeta("amap-maps").displayName).toBe("高德地图");
     expect(getPluginStoreMeta("bocha-search").displayName).toBe("博查联网搜索");
@@ -123,8 +126,8 @@ describe("pluginStoreCatalog", () => {
     for (const qrSlug of ["knowledge-planet", "weibo", "zhihu", "bili-account", "douyin"]) {
       expect(getPluginStoreMeta(qrSlug).connectActionLabel).toBe("扫码授权安装");
     }
-    expect(getPluginStoreMeta("notion").connectActionLabel).toBe("安装插件");
-    expect(getPluginStoreMeta("amap-maps").connectActionLabel).toBe("安装插件");
+    expect(getPluginStoreMeta("notion").connectActionLabel).toBe("安装并连接");
+    expect(getPluginStoreMeta("amap-maps").connectActionLabel).toBe("安装并连接");
   });
 
   it("getConsumerStorePresets skips feishu-official-mcp when feishu exists and keeps it otherwise", () => {
@@ -151,6 +154,7 @@ describe("pluginStoreCatalog", () => {
     expect(resolvePluginBrandKey("knowledge-planet")).toBe("zsxq");
     expect(resolvePluginBrandKey("bili-account")).toBe("bili");
     expect(resolvePluginBrandKey("tonghuashun")).toBe("finance");
+    expect(resolvePluginBrandKey("ths")).toBe("finance");
     expect(resolvePluginBrandKey("amap-maps")).toBe("amap");
 
     expect(resolvePluginBrandKey("custom-stock-feed", "美股行情助手")).toBe("finance");
@@ -160,27 +164,36 @@ describe("pluginStoreCatalog", () => {
     expect(resolvePluginBrandKey("unknown-custom-tool", "自定义书签")).toBe("generic");
   });
 
-  it("getPluginStoreMeta handles known slugs and builds clean fallbacks for unknown plugins", () => {
+  it("getPluginStoreMeta handles known slugs, community categories, useCases, and jargon-free fallbacks", () => {
     expect(getPluginStoreMeta("GitHub").displayName).toBe("GitHub");
 
     const custom = getPluginStoreMeta("my-bookmarks-mcp", {
       label: "个人书签 官方 MCP",
       description: "通过 Streamable HTTP Bearer 接入个人收藏夹",
+      category: "office-docs",
     });
     expect(custom.displayName).toBe("个人书签");
+    expect(custom.section).toBe("office");
     expect(custom.displayName).not.toMatch(JARGON_PATTERN);
     expect(custom.tagline).not.toMatch(JARGON_PATTERN);
     expect(custom.brandKey).toBe("generic");
     expect(custom.samplePrompts).toHaveLength(3);
     expect(custom.samplePrompts.every((p) => p.mention === "个人书签")).toBe(true);
 
-    const cleanCustom = getPluginStoreMeta("daily-notes", {
-      label: "每日灵感本",
-      description: "随时记录和回顾灵感碎片",
+    const community = getPluginStoreMeta("hubspot-crm", {
+      label: "HubSpot",
+      description: "读取与检索 HubSpot CRM 联系人、公司、商机与跟进清单",
+      category: "office-docs",
+      developer: "社区插件",
+      useCases: ["看下 Acme 这家公司在 HubSpot 里的情况", "我名下本月要关单的商机有哪些"],
     });
-    expect(cleanCustom.displayName).toBe("每日灵感本");
-    expect(cleanCustom.tagline).toBe("随时记录和回顾灵感碎片");
-    expect(cleanCustom.samplePrompts).toHaveLength(3);
+    expect(community.displayName).toBe("HubSpot");
+    expect(community.section).toBe("office");
+    expect(community.developer).toBe("社区插件");
+    expect(community.samplePrompts).toEqual([
+      { mention: "HubSpot", prompt: "看下 Acme 这家公司在 HubSpot 里的情况" },
+      { mention: "HubSpot", prompt: "我名下本月要关单的商机有哪些" },
+    ]);
   });
 
   it("formatPluginPromptText formats mention and prompt with leading @", () => {

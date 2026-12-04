@@ -9,6 +9,7 @@ import {
   parseBoardTicket,
   parseBoardTicketType,
   parseBoardView,
+  parseExpertsPath,
   parseLegacyMarketKind,
   parseLegacyMarketTab,
   parseLibraryPath,
@@ -29,6 +30,7 @@ import {
   projectPath,
   readLocationRoute,
   replaceSearchParams,
+  resolveLegacyMarketRedirect,
   sitesPath,
   tutorialHref,
   type UseAppRouteOptions,
@@ -944,5 +946,88 @@ describe('能力市场 /market 深链与旧 ?panel=market 归一化（OCV5-1003�
     expect(onOpenMarket).toHaveBeenLastCalledWith('publish', 'agent')
     expect(window.location.pathname).toBe('/market/publish')
     expect(window.location.search).toBe('?campaign=summer')
+  })
+})
+
+describe('专家工作区 /experts 与旧 /market 兼容重定向（OCV5-1040）', () => {
+  afterEach(() => {
+    cleanup()
+    window.history.replaceState({}, '', '/')
+  })
+
+  it('parseExpertsPath / workspaceWantPath / resolveLegacyMarketRedirect 精确映射', () => {
+    expect(parseExpertsPath('/experts')).toBe(true)
+    expect(parseExpertsPath('/experts/')).toBe(false)
+    expect(parseExpertsPath('/experts/1')).toBe(false)
+    expect(workspaceWantPath('experts', 's1', false)).toBe('/experts')
+
+    expect(resolveLegacyMarketRedirect('/market', new URLSearchParams())).toBe('experts')
+    expect(resolveLegacyMarketRedirect('/market', new URLSearchParams('kind=agent'))).toBe('experts')
+    expect(resolveLegacyMarketRedirect('/market', new URLSearchParams('kind=skill'))).toBe('skills')
+    expect(resolveLegacyMarketRedirect('/market', new URLSearchParams('kind=connector'))).toBe('plugins')
+    expect(resolveLegacyMarketRedirect('/', new URLSearchParams('panel=market&kind=agent'))).toBe('experts')
+    expect(resolveLegacyMarketRedirect('/', new URLSearchParams('panel=market&kind=skill'))).toBe('skills')
+    expect(resolveLegacyMarketRedirect('/', new URLSearchParams('panel=market&kind=connector'))).toBe('plugins')
+    // /market/publish 与 /market/review 继续保留在发布/审核工坊
+    expect(resolveLegacyMarketRedirect('/market/publish', new URLSearchParams())).toBeNull()
+    expect(resolveLegacyMarketRedirect('/market/review', new URLSearchParams())).toBeNull()
+    expect(resolveLegacyMarketRedirect('/', new URLSearchParams('panel=market&tab=publish&kind=skill'))).toBeNull()
+  })
+
+  it('popstate 访问 /experts 与旧 /market?kind=... 时正确反灌并 replaceState 保留无关 query', () => {
+    window.history.replaceState({}, '', '/')
+    const onPopWorkspace = vi.fn()
+    const onOpenPluginsSkills = vi.fn()
+    const onOpenMarket = vi.fn()
+    renderHook(() =>
+      useAppRoute({
+        enabled: true,
+        inWorkspace: true,
+        activeId: undefined,
+        sessions: [],
+        serverListSettled: true,
+        pendingSessionId: null,
+        clearPendingSession: () => {},
+        selectSession: () => {},
+        onPopToRoot: () => {},
+        activePanel: null,
+        workspace: 'chat',
+        onPopWorkspace,
+        onOpenPluginsSkills,
+        onOpenMarket,
+      }),
+    )
+
+    act(() => {
+      window.history.pushState({}, '', '/experts')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(onPopWorkspace).toHaveBeenLastCalledWith('experts')
+
+    act(() => {
+      window.history.pushState({}, '', '/market?campaign=spring&kind=skill')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(onPopWorkspace).toHaveBeenLastCalledWith('plugins')
+    expect(onOpenPluginsSkills).toHaveBeenLastCalledWith('skills')
+    expect(window.location.pathname).toBe('/skills')
+    expect(window.location.search).toBe('?campaign=spring')
+
+    act(() => {
+      window.history.pushState({}, '', '/market?kind=connector')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(onPopWorkspace).toHaveBeenLastCalledWith('plugins')
+    expect(onOpenPluginsSkills).toHaveBeenLastCalledWith('plugins')
+    expect(window.location.pathname).toBe('/plugins')
+    expect(window.location.search).toBe('')
+
+    act(() => {
+      window.history.pushState({}, '', '/market')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(onPopWorkspace).toHaveBeenLastCalledWith('experts')
+    expect(window.location.pathname).toBe('/experts')
+    expect(onOpenMarket).not.toHaveBeenCalled()
   })
 })

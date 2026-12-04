@@ -2,7 +2,7 @@ import type { JSX } from "react";
 import { type PluginBrandKey, resolvePluginBrandKey } from "../../../lib/pluginStoreCatalog";
 import { cn } from "../../../lib/utils";
 
-export type PluginBrandIconSize = "sm" | "md" | "lg" | "xl";
+export type PluginBrandIconSize = "xs" | "sm" | "md" | "lg" | "xl";
 
 const BRAND_TILE_CLASS: Readonly<Record<PluginBrandKey, string>> = {
   github: "oc-brand-github",
@@ -30,8 +30,9 @@ const BRAND_TILE_CLASS: Readonly<Record<PluginBrandKey, string>> = {
 };
 
 const SIZE_CONFIG: Readonly<Record<PluginBrandIconSize, { box: string; svg: number }>> = {
+  xs: { box: "size-7 rounded-lg", svg: 15 },
   sm: { box: "size-9 rounded-lg", svg: 20 },
-  md: { box: "size-12 rounded-xl", svg: 24 },
+  md: { box: "size-12 rounded-xl", svg: 25 },
   lg: { box: "size-14 rounded-2xl", svg: 28 },
   xl: { box: "size-16 rounded-2xl", svg: 32 },
 };

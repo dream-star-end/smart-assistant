@@ -80,6 +80,7 @@ export type AppNavigationActionsInput = {
   setComposerPrefill: React.Dispatch<React.SetStateAction<{ text: string; nonce: number; } | null>>;
   setInboxOpen: React.Dispatch<React.SetStateAction<boolean>>;
   openMemory: () => void;
+  openExperts: () => void;
   openPluginsSkills: (tab?: PluginsSkillsRouteTab) => void;
   openAutomations: () => void;
   openMarket: (tab?: MarketplaceTab, kind?: MarketplaceKind) => void;
@@ -133,6 +134,7 @@ export function useAppNavigationActions({
   setComposerPrefill,
   setInboxOpen,
   openMemory,
+  openExperts,
   openPluginsSkills,
   openAutomations,
   openMarket,
@@ -310,17 +312,29 @@ export function useAppNavigationActions({
   );
   void openMemory;
 
-  // 打开能力市场独立全屏工作区到指定分区（侧栏入口 / 「从市场添加智能体」 / 插件与技能空态 / 教程 CTA）。
+  // 打开能力发现或发布/审核工坊：
+  // - browse 态直接路由到对应一级独立工作区（agent→/experts、skill→/skills、connector→/plugins）；
+  // - publish / review / installed 继续进入 MarketplaceWorkspaceView（零功能丢失）。
   // biome-ignore lint/correctness/useExhaustiveDependencies: setMobileNavOpen, setOrgOpen, setPickerOpen, setSettingsOpen are App useState setters, stable
   const openMarketplace = useCallback(
-    (tab: MarketplaceTab, kind: MarketplaceKind = "skill") => {
+    (tab: MarketplaceTab, kind: MarketplaceKind = "agent") => {
       setPickerOpen(false);
       setMobileNavOpen(false);
       setSettingsOpen(false);
       setOrgOpen(false);
+      if (tab === "browse") {
+        if (kind === "skill") {
+          openPluginsSkills("skills");
+        } else if (kind === "connector") {
+          openPluginsSkills("plugins");
+        } else {
+          openExperts();
+        }
+        return;
+      }
       openMarket(tab, kind);
     },
-    [openMarket],
+    [openMarket, openExperts, openPluginsSkills],
   );
 
   // 打开组织中心(企业版第四中心;仅 owner/admin 有入口)。顺带刷新余额/归属。

@@ -23,7 +23,9 @@ export type AppSidebarPropsInput = {
   sitesOpen: boolean;
   boardOpen: boolean;
   libraryOpen?: boolean;
+  expertsOpen?: boolean;
   pluginsSkillsOpen?: boolean;
+  pluginsSkillsTab?: PluginsSkillsRouteTab;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
   marketOpen?: boolean;
@@ -56,6 +58,7 @@ export type AppSidebarPropsInput = {
   setBoardView: React.Dispatch<React.SetStateAction<BoardViewParam>>;
   openSites: (slug?: string | null) => void;
   openLibrary?: () => void;
+  openExperts?: () => void;
   openPluginsSkills?: (tab?: PluginsSkillsRouteTab) => void;
   openAutomations?: () => void;
   openMemory?: () => void;
@@ -118,10 +121,18 @@ function buildSidebarNavCallbacks(input: AppSidebarPropsInput) {
     onOpenInbox: demo ? undefined : closeMobileThen(() => input.setInboxOpen(true)),
     onLogout: demo ? undefined : closeMobileThen(input.logout),
     onOpenManage: demo ? undefined : closeMobileThen(() => input.openManage(DEFAULT_MANAGE_TAB)),
+    onOpenExperts: demo || !input.openExperts ? undefined : closeMobileThen(input.openExperts),
     onOpenSkills: demo
       ? undefined
       : closeMobileThen(() =>
-          input.openPluginsSkills ? input.openPluginsSkills("plugins") : input.openManage("skills"),
+          input.openPluginsSkills ? input.openPluginsSkills("skills") : input.openManage("skills"),
+        ),
+    onOpenPlugins: demo
+      ? undefined
+      : closeMobileThen(() =>
+          input.openPluginsSkills
+            ? input.openPluginsSkills("plugins")
+            : input.openManage("connectors"),
         ),
     onOpenAutomation: demo
       ? undefined
@@ -197,13 +208,13 @@ function buildSidebarBoardOpener(input: AppSidebarPropsInput) {
 }
 
 export function buildAppSidebarProps(input: AppSidebarPropsInput) {
-  const { demo, homeProject, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, marketOpen, setMobileNavOpen } = input;
+  const { demo, homeProject, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, pluginsSkillsTab, automationsOpen, memoryOpen, marketOpen, setMobileNavOpen } = input;
   const nav = buildSidebarNavCallbacks(input);
   return {
     ...nav,
     sessions: input.sessions,
     activeId:
-      homeProject || sitesOpen || libraryOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || marketOpen
+      homeProject || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || marketOpen
         ? undefined
         : input.activeId,
     activeProjectId: homeProject ? homeProject.id : null,
@@ -265,6 +276,9 @@ export function buildAppSidebarProps(input: AppSidebarPropsInput) {
     boardActive: TASKBOARD_ENABLED && input.boardOpen,
     sitesActive: sitesOpen,
     isLibraryActive: Boolean(libraryOpen),
+    isExpertsActive: Boolean(expertsOpen),
+    isSkillsActive: Boolean(pluginsSkillsOpen && pluginsSkillsTab === "skills"),
+    isPluginsActive: Boolean(pluginsSkillsOpen && pluginsSkillsTab !== "skills"),
     isPluginsSkillsActive: Boolean(pluginsSkillsOpen),
     isAutomationsActive: Boolean(automationsOpen),
     isMemoryActive: Boolean(memoryOpen),

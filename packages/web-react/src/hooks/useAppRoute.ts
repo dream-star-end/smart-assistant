@@ -46,13 +46,14 @@ export function parseSessionPath(pathname: string): string | null {
   return m ? m[1] : null
 }
 
-/** 工作区视图：对话主区 vs 任务面板全屏主区 vs 项目主页 vs 站点工作区 vs 资料库 vs 插件与技能 vs 自动化 vs 记忆 vs 能力市场。 */
+/** 工作区视图：对话主区 vs 任务面板全屏主区 vs 项目主页 vs 站点工作区 vs 资料库 vs 专家 vs 插件/技能 vs 自动化 vs 记忆 vs 发布/审核工坊。 */
 export type WorkspaceView =
   | 'chat'
   | 'board'
   | 'project'
   | 'sites'
   | 'library'
+  | 'experts'
   | 'plugins'
   | 'automations'
   | 'memory'
@@ -88,6 +89,42 @@ export function parseLegacyMarketTab(raw: string | null): MarketRouteTab {
 export function parseLegacyMarketKind(raw: string | null): MarketRouteKind | null {
   if (raw === 'skill' || raw === 'agent' || raw === 'connector') return raw
   return null
+}
+
+/** `/experts` → true。只认精确路径，不吃 `/experts/` 或子路径。 */
+export function parseExpertsPath(pathname: string): boolean {
+  return pathname === '/experts'
+}
+
+export type LegacyMarketRedirectTarget = 'experts' | 'skills' | 'plugins'
+
+/**
+ * 旧 `/market` 与 `?panel=market` 兼容重定向映射：
+ * - `/market` 或 `/market?kind=agent` 或 `?panel=market&kind=agent` → `/experts`
+ * - `/market?kind=skill` 或 `?panel=market&kind=skill` → `/skills`
+ * - `/market?kind=connector` 或 `?panel=market&kind=connector` → `/plugins`
+ * - `/market/publish`、`/market/review`、`/market/installed` 与对应 `?panel=market&tab=` 保持在能力发布/审核工坊。
+ */
+export function resolveLegacyMarketRedirect(
+  pathname: string,
+  params: URLSearchParams,
+): LegacyMarketRedirectTarget | null {
+  const isBrowsePath = pathname === '/market'
+  const isLegacyPanelBrowse =
+    parseMarketPath(pathname) === null &&
+    parsePanelParam(params) === 'market' &&
+    parseLegacyMarketTab(params.get('tab')) === 'browse'
+  if (!isBrowsePath && !isLegacyPanelBrowse) return null
+  const kind = parseLegacyMarketKind(params.get('kind'))
+  if (kind === 'skill') return 'skills'
+  if (kind === 'connector') return 'plugins'
+  return 'experts'
+}
+
+export function legacyMarketRedirectPath(target: LegacyMarketRedirectTarget): string {
+  if (target === 'skills') return '/skills'
+  if (target === 'plugins') return '/plugins'
+  return '/experts'
 }
 
 /** `/library` → true。只认精确路径，不吃 `/library/` 或子路径。 */
@@ -188,6 +225,7 @@ export function workspaceWantPath(
   if (workspace === 'board') return '/board'
   if (workspace === 'sites') return sitesPath(siteSlug)
   if (workspace === 'library') return '/library'
+  if (workspace === 'experts') return '/experts'
   if (workspace === 'plugins') return pluginsSkillsPath(pluginsTab)
   if (workspace === 'automations') return '/automations'
   if (workspace === 'memory') return '/memory'
@@ -604,10 +642,11 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
       if (cbRef.current.pendingProject) cbRef.current.clearPendingProject?.()
       const query = new URLSearchParams(location.search)
       const poppedPanel = parsePanelParam(query)
-      const poppedMarketTab = parseMarketPath(location.pathname)
-      const legacyMarketPop = !poppedMarketTab && poppedPanel === 'market'
+      const legacyMarketRedirect = resolveLegacyMarketRedirect(location.pathname, query)
+      const poppedMarketTab = legacyMarketRedirect ? null : parseMarketPath(location.pathname)
+      const legacyMarketPop = !legacyMarketRedirect && !poppedMarketTab && poppedPanel === 'market'
       cbRef.current.onPopPanel?.(
-        legacyMarketPop || poppedPanel === 'market' ? null : poppedPanel,
+        legacyMarketRedirect || legacyMarketPop || poppedPanel === 'market' ? null : poppedPanel,
         parseTutorialTopic(query),
         parseTutorialCase(query),
         parseTutorialCommunity(query),
@@ -621,7 +660,24 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
       const poppedProject = parseProjectPath(location.pathname)
       const poppedSites = parseSitesPath(location.pathname)
       const poppedPluginsTab = parsePluginsSkillsPath(location.pathname)
-      if (legacyMarketPop) {
+      if (legacyMarketRedirect) {
+        if (legacyMarketRedirect === 'experts') {
+          cbRef.current.onPopWorkspace?.('experts')
+        } else {
+          cbRef.current.onPopWorkspace?.('plugins')
+          cbRef.current.onOpenPluginsSkills?.(legacyMarketRedirect)
+        }
+        const cleaned = new URLSearchParams(query)
+        cleaned.delete('panel')
+        cleaned.delete('tab')
+        cleaned.delete('kind')
+        const q = cleaned.toString()
+        history.replaceState(
+          {},
+          '',
+          legacyMarketRedirectPath(legacyMarketRedirect) + (q ? `?${q}` : '') + location.hash,
+        )
+      } else if (legacyMarketPop) {
         const legacyTab = parseLegacyMarketTab(query.get('tab'))
         const legacyKind = parseLegacyMarketKind(query.get('kind')) ?? undefined
         cbRef.current.onPopWorkspace?.('market')
@@ -663,6 +719,8 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
         )
       } else if (parseLibraryPath(location.pathname)) {
         cbRef.current.onPopWorkspace?.('library')
+      } else if (parseExpertsPath(location.pathname)) {
+        cbRef.current.onPopWorkspace?.('experts')
       } else if (poppedPluginsTab) {
         cbRef.current.onPopWorkspace?.('plugins')
         cbRef.current.onOpenPluginsSkills?.(poppedPluginsTab)
@@ -757,7 +815,15 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
     prevProjectIdRef.current = routeProjectId
     prevSiteSlugRef.current = siteSlug
     if (location.pathname === wantPath) return // popstate 反灌/深链恢复:URL 已是权威
-    const suffix = location.search + location.hash
+    let suffix = location.search + location.hash
+    if (location.pathname === '/market' && wantPath !== '/market') {
+      const cleaned = new URLSearchParams(location.search)
+      cleaned.delete('panel')
+      cleaned.delete('tab')
+      cleaned.delete('kind')
+      const q = cleaned.toString()
+      suffix = (q ? `?${q}` : '') + location.hash
+    }
     // 插件与技能工作区内切换页签（/plugins ↔ /skills）：同一工作区换视角，replace（不压栈）。
     if (workspace === 'plugins' && prevWorkspace === 'plugins') {
       history.replaceState({}, '', wantPath + suffix)

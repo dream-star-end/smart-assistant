@@ -46,6 +46,8 @@ vi.mock("../../lib/api", async (importOriginal) => {
       getDeclarativeCatalog: vi.fn(),
       getDeclarativeConnections: vi.fn(),
       getDeclarativeManagement: vi.fn(),
+      searchMarketplace: vi.fn(),
+      getMarketplaceDetail: vi.fn(),
       installMarketplace: vi.fn(),
       uninstallMarketplace: vi.fn(),
       bindDeclarativeConnector: vi.fn(),
@@ -93,6 +95,8 @@ const mockedDelete = vi.mocked(api.deleteConnector)
 const mockedDeclCatalog = vi.mocked(api.getDeclarativeCatalog)
 const mockedDeclConnections = vi.mocked(api.getDeclarativeConnections)
 const mockedDeclManagement = vi.mocked(api.getDeclarativeManagement)
+const mockedSearchMarketplace = vi.mocked(api.searchMarketplace)
+const mockedGetMarketplaceDetail = vi.mocked(api.getMarketplaceDetail)
 const mockedInstallMarketplace = vi.mocked(api.installMarketplace)
 const mockedUninstallMarketplace = vi.mocked(api.uninstallMarketplace)
 const mockedDeclBind = vi.mocked(api.bindDeclarativeConnector)
@@ -132,6 +136,7 @@ beforeEach(() => {
   mockedDeclCatalog.mockResolvedValue({ connectors: [] })
   mockedDeclConnections.mockResolvedValue({ connections: [] })
   mockedPluginManagement.mockResolvedValue({ catalog: [], accounts: [] })
+  mockedSearchMarketplace.mockResolvedValue({ results: [], method: "all" })
   mockedGetKnowledgePlanetAutomation.mockResolvedValue({
     control: {
       available: true,
@@ -3134,3 +3139,207 @@ describe('插件连接简化', () => {
     expect(screen.queryByRole('button', { name: '连接「GitHub」' })).not.toBeInTheDocument()
   })
 })
+
+describe("ConnectorsTab 消费级插件商店（OCV5-1036 + OCV5-1040）", () => {
+  test("兼容 layout='settings' 设置中心抽屉调用不报错", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog([conn()]));
+    render(
+      <ToastProvider>
+        <ConnectorsTab auth={auth} layout="settings" />
+      </ToastProvider>,
+    );
+    expect(await screen.findByRole("button", { name: "邮箱：已连接，打开设置" })).toBeInTheDocument();
+  });
+
+  test("workspace 首页渲染「我的插件」入口卡、分类胶囊与纯白卡片流，且彻底去除「去能力市场看看」旧文案", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog([conn()]));
+    const onConnectedOnlyChange = vi.fn();
+    render(
+      <ToastProvider>
+        <ConnectorsTab
+          auth={auth}
+          layout="workspace"
+          onConnectedOnlyChange={onConnectedOnlyChange}
+        />
+      </ToastProvider>,
+    );
+
+    const myPluginsEntry = await screen.findByTestId("my-plugins-entry-card");
+    expect(myPluginsEntry).toHaveTextContent("我的插件");
+    expect(myPluginsEntry).toHaveTextContent("已连接和启用的插件");
+    expect(screen.getByTestId("plugins-installed-strip")).toBeInTheDocument();
+    expect(screen.queryByText(/去能力市场/)).not.toBeInTheDocument();
+
+    // 分类胶囊：全部、热门、效率办公、出行与搜索、社区内容、研发与数据
+    const filterGroup = screen.getByRole("group", { name: "插件分类筛选" });
+    expect(within(filterGroup).getByRole("button", { name: "全部" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(within(filterGroup).getByRole("button", { name: "热门" })).toBeInTheDocument();
+    expect(within(filterGroup).getByRole("button", { name: "效率办公" })).toBeInTheDocument();
+    expect(within(filterGroup).getByRole("button", { name: "出行与搜索" })).toBeInTheDocument();
+
+    // 切换分类筛选到「出行与搜索」，仅展示高德/博查/百炼等出行与搜索插件
+    fireEvent.click(within(filterGroup).getByRole("button", { name: "出行与搜索" }));
+    expect(screen.getByRole("button", { name: /^高德地图：/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^GitHub：/ })).not.toBeInTheDocument();
+
+    // 点击顶部「我的插件」入口卡触发切换二级视图
+    fireEvent.click(myPluginsEntry);
+    expect(onConnectedOnlyChange).toHaveBeenCalledWith(true);
+  });
+
+  test("「我的插件」二级视图展示绿色拨动开关，支持一键启停并返回全部插件", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog([conn()]));
+    vi.mocked(api.patchPreferences).mockResolvedValue({ prefs: {} });
+    const onConnectedOnlyChange = vi.fn();
+    render(
+      <ToastProvider>
+        <ConnectorsTab
+          auth={auth}
+          layout="workspace"
+          connectedOnly={true}
+          onConnectedOnlyChange={onConnectedOnlyChange}
+        />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByTestId("my-plugins-view")).toBeInTheDocument();
+    const toggle = screen.getByRole("switch", { name: "启用「邮箱」" });
+    expect(toggle).toBeChecked();
+    expect(toggle).toHaveClass("oc-plugin-switch");
+
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(api.patchPreferences).toHaveBeenCalledWith(auth, { disabled_plugins: ["imap"] }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "返回全部插件" }));
+    expect(onConnectedOnlyChange).toHaveBeenCalledWith(false);
+  });
+
+  test("市场社区 connector 自动合并进推荐流，点 + 一键静默安装并自动拉起授权", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    mockedSearchMarketplace.mockResolvedValue({
+      method: "all",
+      results: [
+        {
+          slug: "hubspot",
+          kind: "connector",
+          name: "HubSpot",
+          description: "读取与检索 HubSpot CRM 联系人、公司与商机阶段",
+          tags: ["CRM"],
+          category: "office-docs",
+          useCases: ["看下 Acme 这家公司在 HubSpot 里的情况"],
+        },
+      ],
+    });
+    mockedGetMarketplaceDetail.mockResolvedValue({
+      slug: "hubspot",
+      kind: "connector",
+      state: "active",
+      ownerUserId: "u1",
+      version: "1.2.4",
+      versionId: "v-hubspot-124",
+      name: "HubSpot",
+      description: "读取与检索 HubSpot CRM 联系人、公司与商机阶段",
+      tags: ["CRM"],
+      artifactHash: "hash",
+      rawArtifact: "",
+      installCount: 42,
+    });
+    mockedInstallMarketplace.mockImplementation(async () => {
+      mockedDeclManagement.mockResolvedValue({
+        connectors: [
+          managementEntry({
+            slug: "hubspot",
+            label: "HubSpot",
+            description: "读取与检索 HubSpot CRM 联系人、公司与商机阶段",
+            contract: declEntry({
+              versionId: 99,
+              slug: "hubspot",
+              label: "HubSpot",
+              description: "读取与检索 HubSpot CRM 联系人、公司与商机阶段",
+            }),
+          }),
+        ],
+        connections: [],
+      });
+      return {
+        ok: true,
+        slug: "hubspot",
+        kind: "connector",
+        version: "1.2.4",
+        note: "installed",
+        installedDeps: 0,
+        installedCapabilities: [],
+        skippedOptional: [],
+        needsAuthorization: ["hubspot"],
+        ready: false,
+      };
+    });
+
+    render(
+      <ToastProvider>
+        <ConnectorsTab auth={auth} layout="workspace" />
+      </ToastProvider>,
+    );
+
+    const installBtn = await screen.findByRole("button", { name: "安装「HubSpot」" });
+    fireEvent.click(installBtn);
+
+    await waitFor(() => expect(mockedGetMarketplaceDetail).toHaveBeenCalledWith(auth, "hubspot"));
+    await waitFor(() =>
+      expect(mockedInstallMarketplace).toHaveBeenCalledWith(auth, "v-hubspot-124"),
+    );
+    // 安装后自动打开详情并拉起声明式绑定弹层
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/HubSpot/)).toBeInTheDocument();
+  });
+
+  test("插件详情页对齐图 3 结构（插件介绍 / 擅长领域 / 试试这样问我 / 吸底按钮）并支持点击问句发回对话", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog([conn()]));
+    const onAskInChat = vi.fn();
+    render(
+      <ToastProvider>
+        <ConnectorsTab auth={auth} layout="workspace" onAskInChat={onAskInChat} />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /^邮箱：/ }));
+    expect(await screen.findByTestId("plugin-detail")).toBeInTheDocument();
+    expect(screen.getByText("插件详情")).toBeInTheDocument();
+    expect(screen.getByText("插件介绍")).toBeInTheDocument();
+    expect(screen.getByText("擅长领域")).toBeInTheDocument();
+    expect(screen.getByText("试试这样问我")).toBeInTheDocument();
+
+    const promptsSection = screen.getByTestId("plugin-store-prompts");
+    const firstPromptBtn = within(promptsSection).getAllByRole("button")[0];
+    fireEvent.click(firstPromptBtn);
+    expect(onAskInChat).toHaveBeenCalledWith(expect.stringContaining("@邮箱 "));
+
+    // 已连接插件底部显示「去使用」
+    const ctaSection = screen.getByTestId("plugin-detail-cta");
+    expect(within(ctaSection).getByRole("button", { name: "去使用" })).toBeInTheDocument();
+  });
+
+  test("开发者配置抽屉支持发布插件到社区回调", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    const onOpenPublish = vi.fn();
+    render(
+      <ToastProvider>
+        <ConnectorsTab
+          auth={auth}
+          layout="workspace"
+          developerDrawerOpen={true}
+          onOpenPublish={onOpenPublish}
+        />
+      </ToastProvider>,
+    );
+
+    const publishBtn = await screen.findByTestId("developer-drawer-publish-plugin");
+    fireEvent.click(publishBtn);
+    expect(onOpenPublish).toHaveBeenCalledWith("connector");
+  });
+});

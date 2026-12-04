@@ -326,6 +326,29 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
     });
   }, [props.sending, chat.version, activeSess, props.timelineMessages, environmentPreparing]);
 
+  // OCV5-1040: 非默认全能助手或召唤了专家团时在输入卡左上方呈现圆润专家药丸（参考图 6）。
+  const activeExpertPill = useMemo(() => {
+    if (props.activeExpertTeam) {
+      return {
+        slug: props.activeExpertTeam.id,
+        name: props.activeExpertTeam.name,
+        avatarUrl: props.activeExpertTeam.avatarUrl,
+        avatarEmoji: null,
+        isTeam: true,
+      };
+    }
+    if (props.agent.id !== "main") {
+      return {
+        slug: props.agent.id,
+        name: props.agent.name,
+        avatarUrl: props.agent.avatarUrl ?? null,
+        avatarEmoji: props.agent.avatarEmoji ?? null,
+        isTeam: false,
+      };
+    }
+    return null;
+  }, [props.activeExpertTeam, props.agent]);
+
   return (
     <div className="shrink-0 composer-safe-b">
       <AppChatPinnedHud {...props} />
@@ -333,6 +356,9 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
       <Composer
         auth={demo ? null : props.auth}
         recentSessions={recentSessions}
+        activeExpert={activeExpertPill}
+        onClickExpertPill={() => props.setPickerOpen(true)}
+        onClearExpert={props.onClearExpert}
         onSend={props.guardAndSend}
         busy={props.sending}
         stopping={activeSess?._recoveryStatus?.kind === "stopping"}
@@ -344,7 +370,13 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
         disabled={gated}
         environmentPreparing={environmentPreparing}
         banner={buildMobileConnBanner(props)}
-        placeholder={props.swarmMode ? undefined : `和「${props.agent.name}」对话…`}
+        placeholder={
+          props.swarmMode
+            ? undefined
+            : props.activeExpertTeam
+              ? `向「${props.activeExpertTeam.name}」布置任务…`
+              : `和「${props.agent.name}」对话…`
+        }
         swarmSupported={props.swarmSupported}
         swarmMode={props.swarmMode}
         onToggleSwarmMode={() => props.toggleSwarmMode({ persistDefault: false })}

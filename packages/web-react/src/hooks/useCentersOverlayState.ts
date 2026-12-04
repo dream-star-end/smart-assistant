@@ -378,6 +378,7 @@ export function useDetailPaneSync(input: {
   boardOpen: boolean;
   sitesOpen: boolean;
   libraryOpen?: boolean;
+  expertsOpen?: boolean;
   pluginsSkillsOpen?: boolean;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
@@ -403,7 +404,7 @@ export function useDetailPaneSync(input: {
   resolveRequestForSession: (req: PaneRequest | null, sid: string | undefined) => PaneRequest | null;
 }) {
   const {
-    activeId, boardOpen, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, marketOpen, projectHome, demo, auth, agentId, wsMessageCount,
+    activeId, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, marketOpen, projectHome, demo, auth, agentId, wsMessageCount,
     viewportClass, isWideViewport, paneOpen, paneSheetOpen, paneRequest,
     setPaneRequest, setPaneActive, setPaneSheetOpen, setPaneOpen, setCollapsed,
     closePaneSheet, openPane, paneToggleRef, resolveRequestForSession,
@@ -414,6 +415,7 @@ export function useDetailPaneSync(input: {
     void boardOpen;
     void sitesOpen;
     void libraryOpen;
+    void expertsOpen;
     void pluginsSkillsOpen;
     void automationsOpen;
     void memoryOpen;
@@ -422,12 +424,13 @@ export function useDetailPaneSync(input: {
     setPaneRequest(null);
     setPaneActive(null);
     setPaneSheetOpen(false);
-  }, [activeId, boardOpen, sitesOpen, libraryOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, marketOpen, projectHome, setPaneRequest, setPaneActive, setPaneSheetOpen]);
+  }, [activeId, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, marketOpen, projectHome, setPaneRequest, setPaneActive, setPaneSheetOpen]);
 
   const paneAvailable =
     !boardOpen &&
     !sitesOpen &&
     !libraryOpen &&
+    !expertsOpen &&
     !pluginsSkillsOpen &&
     !automationsOpen &&
     !memoryOpen &&

@@ -140,6 +140,8 @@ export type AppDialogsProps = {
   openMarketplace: (tab: MarketplaceTab, kind?: MarketplaceKind) => void;
   openRepo: () => void;
   openSites?: (slug?: string | null) => void;
+  openExperts?: () => void;
+  onClearExpertTeam?: () => void;
   openTutorial: (id?: "preferences" | "connectors" | "chat-basics" | "inbox" | "taskboard" | "session-goal" | "sessions-history" | "models-reasoning" | "files-media" | "voice-input" | "web-research" | "artifacts-download" | "container-web-preview" | "image-create-edit" | "github-repository" | "agents" | "team-mode" | "advisor-mode" | "memory-auto-dream" | "schedules-reminders" | "skills-training" | "marketplace-discovery" | "marketplace-publishing" | "billing-usage" | "organization" | "feedback-support" | undefined) => void;
   orgOpen: boolean;
   orgSection: OrgSection;
@@ -207,6 +209,7 @@ export type AppDialogsProps = {
   shareOpen: boolean;
   sitesOpen?: boolean;
   libraryOpen?: boolean;
+  expertsOpen?: boolean;
   pluginsSkillsOpen?: boolean;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
@@ -270,6 +273,8 @@ export function AppDialogs({
   openMarketplace,
   openRepo,
   openSites,
+  openExperts,
+  onClearExpertTeam,
   openTutorial,
   orgOpen,
   orgSection,
@@ -337,6 +342,7 @@ export function AppDialogs({
   shareOpen,
   sitesOpen = false,
   libraryOpen = false,
+  expertsOpen = false,
   pluginsSkillsOpen = false,
   automationsOpen = false,
   memoryOpen = false,
@@ -391,7 +397,8 @@ export function AppDialogs({
             ? undefined
             : () => {
                 setPickerOpen(false);
-                openMarketplace("browse", "agent");
+                if (openExperts) openExperts();
+                else openMarketplace("browse", "agent");
               }
         }
         onOpenPluginAuth={
@@ -417,6 +424,7 @@ export function AppDialogs({
               : [...current, a],
           );
           if (!demo && activeId && a.id !== agent.id) chat.switchAgent(activeId, a.id);
+          onClearExpertTeam?.();
           setAgent(a);
           setPickerOpen(false);
           setChatError(null);
@@ -511,7 +519,7 @@ export function AppDialogs({
             sessions={sessions}
             currentProjectId={
               homeProject?.id ??
-              (boardOpen || sitesOpen || libraryOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || marketOpen
+              (boardOpen || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || marketOpen
                 ? null
                 : ((chatViewActiveId ? sessions.find((x) => x.id === chatViewActiveId)?.projectId : null) ??
                   draftProjectId))
@@ -547,6 +555,7 @@ export function AppDialogs({
             onMoveSession={(sess, projectId) => void moveSessionToProject(sess, projectId)}
             onOpenBoard={demo || !TASKBOARD_ENABLED ? undefined : () => setBoardOpen(true)}
             onOpenSites={demo || !openSites ? undefined : () => openSites(null)}
+            onOpenExperts={demo || !openExperts ? undefined : () => openExperts()}
             isSending={(id) => !demo && chat.isSending(id)}
             liveTerminal={liveTerminal}
             sessionNeedsYou={sessionNeedsYou}

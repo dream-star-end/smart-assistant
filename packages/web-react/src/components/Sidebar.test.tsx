@@ -94,25 +94,34 @@ describe("Sidebar 账号菜单（平台超管 / 反馈）", () => {
   });
 });
 
-describe("Sidebar 管理中心与市场一级导航（OCV5-843 / OCV5-1025 精简）", () => {
-  it("插件与技能与能力市场位于侧栏一级工作区导航，记忆与自动化已移除且不再藏在账号菜单", () => {
-    const onOpenManage = vi.fn();
-    const onOpenMarketplace = vi.fn();
-    renderSidebar({ onOpenManage, onOpenMarketplace, onOpenAccount: () => {} });
+describe("Sidebar 专家/技能/插件一级导航（OCV5-1040 能力中心化）", () => {
+  it("专家、技能、插件三入口平铺在「我的工作台」，移除「探索 / 能力市场」与旧「插件与技能」", () => {
+    const onOpenExperts = vi.fn();
+    const onOpenSkills = vi.fn();
+    const onOpenPlugins = vi.fn();
+    renderSidebar({ onOpenExperts, onOpenSkills, onOpenPlugins, onOpenAccount: () => {} });
     const primary = document.querySelector("[data-product-entry-scope='sidebar-primary']")!;
-    const manageBtn = screen.getByTestId("manage-nav");
-    const marketBtn = screen.getByTestId("marketplace-nav");
-    expect(primary.contains(manageBtn)).toBe(true);
-    expect(primary.contains(marketBtn)).toBe(true);
-    expect(manageBtn).toHaveTextContent("插件与技能");
-    expect(marketBtn).toHaveTextContent("能力市场");
+    const expertsBtn = screen.getByTestId("experts-nav");
+    const skillsBtn = screen.getByTestId("skills-nav");
+    const pluginsBtn = screen.getByTestId("plugins-nav");
+    expect(primary.contains(expertsBtn)).toBe(true);
+    expect(primary.contains(skillsBtn)).toBe(true);
+    expect(primary.contains(pluginsBtn)).toBe(true);
+    expect(expertsBtn).toHaveTextContent("专家");
+    expect(skillsBtn).toHaveTextContent("技能");
+    expect(pluginsBtn).toHaveTextContent("插件");
+    expect(screen.queryByTestId("manage-nav")).toBeNull();
+    expect(screen.queryByTestId("marketplace-nav")).toBeNull();
+    expect(screen.queryByTestId("sidebar-group-explore")).toBeNull();
     expect(screen.queryByTestId("automation-nav")).toBeNull();
     expect(screen.queryByTestId("memory-nav")).toBeNull();
 
-    fireEvent.click(manageBtn);
-    fireEvent.click(marketBtn);
-    expect(onOpenManage).toHaveBeenCalledWith("skills");
-    expect(onOpenMarketplace).toHaveBeenCalledTimes(1);
+    fireEvent.click(expertsBtn);
+    fireEvent.click(skillsBtn);
+    fireEvent.click(pluginsBtn);
+    expect(onOpenExperts).toHaveBeenCalledTimes(1);
+    expect(onOpenSkills).toHaveBeenCalledTimes(1);
+    expect(onOpenPlugins).toHaveBeenCalledTimes(1);
 
     openAccountMenu();
     expect(screen.queryByRole("menuitem", { name: /管理中心/ })).toBeNull();
@@ -195,8 +204,8 @@ describe("Sidebar 会话列表", () => {
     const onSetTheme = vi.fn();
     renderSidebar({
       credits: "1696777",
+      onOpenExperts: () => {},
       onOpenManage: () => {},
-      onOpenMarketplace: () => {},
       onOpenTutorial,
       onOpenOrg: () => {},
       onOpenStudio,
@@ -219,9 +228,12 @@ describe("Sidebar 会话列表", () => {
     expect(createCard!.className).toMatch(/border-border/);
     expect(createCard!.className).toMatch(/bg-surface/);
 
-    // 管理中心与市场在一级主导航区；组织/后台/退出不在主导航区
-    expect(screen.getByTestId("manage-nav")).toBeInTheDocument();
-    expect(screen.getByTestId("marketplace-nav")).toBeInTheDocument();
+    // 专家/技能/插件在一级主导航区；组织/后台/退出不在主导航区
+    expect(screen.getByTestId("experts-nav")).toBeInTheDocument();
+    expect(screen.getByTestId("skills-nav")).toBeInTheDocument();
+    expect(screen.getByTestId("plugins-nav")).toBeInTheDocument();
+    expect(screen.queryByTestId("manage-nav")).toBeNull();
+    expect(screen.queryByTestId("marketplace-nav")).toBeNull();
     expect(screen.queryByRole("button", { name: /^组织/ })).toBeNull();
     expect(screen.queryByRole("link", { name: /管理后台/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "退出登录" })).toBeNull();
@@ -1553,19 +1565,19 @@ describe("HighlightedText", () => {
   });
 });
 
-describe("Sidebar 选择智能体后新建", () => {
+describe("Sidebar 选择专家后新建", () => {
   it("传入 onNewWithAgent 时渲染 split 按钮，点击右侧触发回调", () => {
     const onNewWithAgent = vi.fn();
     renderSidebar({ onNewWithAgent });
-    const split = screen.getByRole("button", { name: "选择智能体后新建" });
+    const split = screen.getByRole("button", { name: "选择专家后新建" });
     expect(split).toBeInTheDocument();
     fireEvent.click(split);
     expect(onNewWithAgent).toHaveBeenCalledTimes(1);
   });
 
-  it("不传 onNewWithAgent 时不渲染「选择智能体后新建」", () => {
+  it("不传 onNewWithAgent 时不渲染「选择专家后新建」", () => {
     renderSidebar();
-    expect(screen.queryByRole("button", { name: "选择智能体后新建" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "选择专家后新建" })).toBeNull();
   });
 });
 
@@ -2189,12 +2201,13 @@ describe("Sidebar 项目归档/置顶（P2）", () => {
 
 
 describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
-  it("我的工作台/探索分组位于一级主导航；站内信铃铛在账号行右侧；案例与主题收进账号菜单", () => {
+  it("我的工作台分组位于一级主导航；站内信铃铛在账号行右侧；案例与主题收进账号菜单", () => {
     renderSidebar({
       onOpenBoard: () => {},
       onOpenSites: () => {},
-      onOpenManage: () => {},
-      onOpenMarketplace: () => {},
+      onOpenExperts: () => {},
+      onOpenSkills: () => {},
+      onOpenPlugins: () => {},
       onOpenTutorial: () => {},
       onOpenInbox: () => {},
       theme: "light",
@@ -2203,11 +2216,14 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     const primary = document.querySelector("[data-product-entry-scope='sidebar-primary']")!;
     const account = document.querySelector("[data-product-entry-scope='sidebar-account']")!;
     expect(document.querySelector("[data-product-entry-scope='sidebar-nav']")).toBeNull();
-    for (const name of ["插件与技能", "网站", "我的任务", "能力市场"]) {
+    for (const name of ["我的任务", "网站", "专家", "技能", "插件"]) {
       const btn = screen.getByRole("button", { name });
       expect(primary.contains(btn)).toBe(true);
       expect(btn).toHaveTextContent(name);
     }
+    expect(screen.queryByTestId("manage-nav")).toBeNull();
+    expect(screen.queryByTestId("marketplace-nav")).toBeNull();
+    expect(screen.queryByTestId("sidebar-group-explore")).toBeNull();
     expect(screen.queryByTestId("automation-nav")).toBeNull();
     expect(screen.queryByTestId("memory-nav")).toBeNull();
     const inbox = screen.getByTestId("sidebar-inbox-btn");
@@ -2217,9 +2233,11 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     expect(screen.queryByRole("button", { name: /切换主题/ })).toBeNull();
   });
 
-  it("OCV5-1025 顶区含新建任务快捷键角标与资料库；我的工作台仅保留资料库/我的任务/网站/插件与技能，移除自动化与记忆", () => {
+  it("OCV5-1040 顶区含新建任务快捷键角标与资料库；我的工作台平铺资料库/我的任务/网站/专家/技能/插件，取消探索与能力市场", () => {
     const onOpenLibrary = vi.fn();
+    const onOpenExperts = vi.fn();
     const onOpenSkills = vi.fn();
+    const onOpenPlugins = vi.fn();
     const onOpenAutomation = vi.fn();
     const onOpenMemory = vi.fn();
     const onOpenPreferences = vi.fn();
@@ -2227,15 +2245,18 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     const { rerender } = renderSidebar({
       onOpenLibrary,
       isLibraryActive: true,
+      onOpenExperts,
+      isExpertsActive: false,
       onOpenSkills,
-      isPluginsSkillsActive: false,
+      isSkillsActive: false,
+      onOpenPlugins,
+      isPluginsActive: false,
       onOpenAutomation,
       isAutomationsActive: false,
       onOpenMemory,
       isMemoryActive: false,
       onOpenSites: () => {},
       onOpenBoard: () => {},
-      onOpenMarketplace: () => {},
       onOpenPreferences,
     });
 
@@ -2247,46 +2268,49 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     fireEvent.click(libBtn);
     expect(onOpenLibrary).toHaveBeenCalledTimes(1);
 
-    // 云端电脑、自动化、记忆入口已从左侧导航移除
+    // 云端电脑、自动化、记忆、旧插件与技能、能力市场入口均已移除
     expect(screen.queryByTestId("computer-nav")).toBeNull();
     expect(screen.queryByText("云端电脑")).toBeNull();
     expect(screen.queryByTestId("automation-nav")).toBeNull();
     expect(screen.queryByTestId("memory-nav")).toBeNull();
+    expect(screen.queryByTestId("manage-nav")).toBeNull();
+    expect(screen.queryByTestId("marketplace-nav")).toBeNull();
+    expect(screen.queryByTestId("sidebar-group-explore")).toBeNull();
 
     // 顶区具备最大高度与内部滚动保护，避免窄矮屏展开分组时挤出下方会话列表
     const primary = document.querySelector("[data-product-entry-scope='sidebar-primary']")!;
     expect(primary).toHaveClass("max-h-[62%]", "overflow-y-auto");
 
-    // 分组语义归位：资料库 / 我的任务 / 网站 / 插件与技能 归入「我的工作台」；「探索」仅保留「能力市场」
+    // 分组语义归位：资料库 / 我的任务 / 网站 / 专家 / 技能 / 插件 平铺归入「我的工作台」
     const workspaceGroup = screen.getByTestId("sidebar-group-workspace");
-    const exploreGroup = screen.getByTestId("sidebar-group-explore");
     expect(within(workspaceGroup).getByTestId("library-nav")).toBeInTheDocument();
     expect(within(workspaceGroup).getByTestId("taskboard-nav")).toHaveTextContent("我的任务");
     expect(within(workspaceGroup).getByTestId("sites-nav")).toBeInTheDocument();
-    expect(within(workspaceGroup).getByTestId("manage-nav")).toBeInTheDocument();
-    expect(within(workspaceGroup).queryByTestId("automation-nav")).toBeNull();
-    expect(within(workspaceGroup).queryByTestId("memory-nav")).toBeNull();
-    expect(within(exploreGroup).getByTestId("marketplace-nav")).toBeInTheDocument();
-    expect(within(exploreGroup).queryByTestId("sites-nav")).toBeNull();
-    expect(within(exploreGroup).queryByTestId("taskboard-nav")).toBeNull();
+    expect(within(workspaceGroup).getByTestId("experts-nav")).toHaveTextContent("专家");
+    expect(within(workspaceGroup).getByTestId("skills-nav")).toHaveTextContent("技能");
+    expect(within(workspaceGroup).getByTestId("plugins-nav")).toHaveTextContent("插件");
 
-    fireEvent.click(screen.getByTestId("manage-nav"));
+    fireEvent.click(screen.getByTestId("experts-nav"));
+    fireEvent.click(screen.getByTestId("skills-nav"));
+    fireEvent.click(screen.getByTestId("plugins-nav"));
+    expect(onOpenExperts).toHaveBeenCalledTimes(1);
     expect(onOpenSkills).toHaveBeenCalledTimes(1);
+    expect(onOpenPlugins).toHaveBeenCalledTimes(1);
 
     // 折叠「我的工作台」分组并持久化到桌面 localStorage；分组头字号 text-caption + 触屏最小高度
     const workspaceToggle = screen.getByRole("button", { name: "我的工作台" });
     expect(workspaceToggle).toHaveClass("text-caption", "[@media(hover:none)]:min-h-10");
-    const exploreToggle = screen.getByRole("button", { name: "探索" });
-    expect(exploreToggle).toHaveClass("text-caption", "[@media(hover:none)]:min-h-10");
     expect(workspaceToggle).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(workspaceToggle);
     expect(workspaceToggle).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByTestId("manage-nav")).toBeNull();
+    expect(screen.queryByTestId("experts-nav")).toBeNull();
+    expect(screen.queryByTestId("skills-nav")).toBeNull();
+    expect(screen.queryByTestId("plugins-nav")).toBeNull();
     expect(JSON.parse(localStorage.getItem("oc_v5_sidebar_nav_sections_v1") ?? "{}")).toMatchObject({
       workspace: true,
     });
 
-    // 展开后验证「插件与技能」全屏工作区高亮态
+    // 展开后验证「专家」「技能」「插件」独立工作区激活态
     fireEvent.click(workspaceToggle);
     rerender(
       <Sidebar
@@ -2296,14 +2320,17 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
         onNew={() => {}}
         onRename={() => {}}
         onDelete={() => {}}
+        onOpenExperts={onOpenExperts}
+        isExpertsActive
         onOpenSkills={onOpenSkills}
-        isPluginsSkillsActive
+        onOpenPlugins={onOpenPlugins}
         onOpenPreferences={onOpenPreferences}
       />,
     );
-    expect(screen.getByTestId("manage-nav")).toHaveAttribute("aria-current", "true");
+    const activeExperts = screen.getByTestId("experts-nav");
+    expect(activeExperts).toHaveAttribute("aria-current", "page");
+    expect(activeExperts).toHaveClass("bg-sidebar-active", "shadow-sidebar-active");
 
-    // 能力市场独立工作区激活态（aria-current="page" + 高亮样式）
     rerender(
       <Sidebar
         sessions={sessions}
@@ -2312,14 +2339,33 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
         onNew={() => {}}
         onRename={() => {}}
         onDelete={() => {}}
-        onOpenMarketplace={() => {}}
-        isMarketActive
+        onOpenExperts={onOpenExperts}
+        onOpenSkills={onOpenSkills}
+        isSkillsActive
+        onOpenPlugins={onOpenPlugins}
         onOpenPreferences={onOpenPreferences}
       />,
     );
-    const activeMarket = screen.getByTestId("marketplace-nav");
-    expect(activeMarket).toHaveAttribute("aria-current", "page");
-    expect(activeMarket).toHaveClass("bg-sidebar-active", "shadow-sidebar-active");
+    expect(screen.getByTestId("skills-nav")).toHaveAttribute("aria-current", "page");
+    expect(screen.getByTestId("plugins-nav")).not.toHaveAttribute("aria-current");
+
+    rerender(
+      <Sidebar
+        sessions={sessions}
+        user={user}
+        onSelect={() => {}}
+        onNew={() => {}}
+        onRename={() => {}}
+        onDelete={() => {}}
+        onOpenExperts={onOpenExperts}
+        onOpenSkills={onOpenSkills}
+        onOpenPlugins={onOpenPlugins}
+        isPluginsActive
+        onOpenPreferences={onOpenPreferences}
+      />,
+    );
+    expect(screen.getByTestId("plugins-nav")).toHaveAttribute("aria-current", "page");
+    expect(screen.getByTestId("skills-nav")).not.toHaveAttribute("aria-current");
 
     // 账号菜单「设置」行展示快捷键提示且不破坏可访问名称（非 Mac 使用 Ctrl+Shift+,）
     openAccountMenu();
@@ -2327,32 +2373,34 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     expect(screen.getByTestId("account-menu-settings-shortcut")).toHaveTextContent("Ctrl+Shift+,");
   });
 
-  it("移动端默认折叠「我的工作台」「探索」「项目」，与桌面端 localStorage 严格隔离，并支持点击展开（OCV5-998 / OCV5-1001）", () => {
+  it("移动端默认折叠「我的工作台」「项目」，与桌面端 localStorage 严格隔离，并支持点击展开（OCV5-998 / OCV5-1040）", () => {
     // 即使桌面端已持久化为全部展开，移动端首次打开仍必须默认折叠
     localStorage.setItem(
       "oc_v5_sidebar_nav_sections_v1",
-      JSON.stringify({ workspace: false, explore: false, projects: false }),
+      JSON.stringify({ workspace: false, projects: false }),
     );
 
     const { unmount } = renderSidebar({
       mobile: true,
       projects: [project({ id: "p-mob", name: "移动端项目" })],
       onCreateProject: () => {},
+      onOpenExperts: () => {},
       onOpenSkills: () => {},
+      onOpenPlugins: () => {},
       onOpenAutomation: () => {},
       onOpenMemory: () => {},
       onOpenSites: () => {},
       onOpenBoard: () => {},
-      onOpenMarketplace: () => {},
     });
 
     const workspaceToggle = screen.getByRole("button", { name: "我的工作台" });
-    const exploreToggle = screen.getByRole("button", { name: "探索" });
     const projectsToggle = screen.getByTestId("sidebar-projects-toggle");
     expect(workspaceToggle).toHaveAttribute("aria-expanded", "false");
-    expect(exploreToggle).toHaveAttribute("aria-expanded", "false");
     expect(projectsToggle).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByTestId("manage-nav")).toBeNull();
+    expect(screen.queryByTestId("sidebar-group-explore")).toBeNull();
+    expect(screen.queryByTestId("experts-nav")).toBeNull();
+    expect(screen.queryByTestId("skills-nav")).toBeNull();
+    expect(screen.queryByTestId("plugins-nav")).toBeNull();
     expect(screen.queryByTestId("automation-nav")).toBeNull();
     expect(screen.queryByTestId("memory-nav")).toBeNull();
     expect(screen.queryByTestId("sites-nav")).toBeNull();
@@ -2363,17 +2411,18 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     expect(workspaceToggle).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByTestId("sites-nav")).toBeInTheDocument();
     expect(screen.getByTestId("taskboard-nav")).toBeInTheDocument();
-    expect(screen.getByTestId("manage-nav")).toBeInTheDocument();
+    expect(screen.getByTestId("experts-nav")).toBeInTheDocument();
+    expect(screen.getByTestId("skills-nav")).toBeInTheDocument();
+    expect(screen.getByTestId("plugins-nav")).toBeInTheDocument();
     expect(screen.queryByTestId("automation-nav")).toBeNull();
     expect(screen.queryByTestId("memory-nav")).toBeNull();
     expect(screen.queryByTestId("marketplace-nav")).toBeNull();
-    expect(exploreToggle).toHaveAttribute("aria-expanded", "false");
     expect(
       JSON.parse(localStorage.getItem("oc_v5_sidebar_nav_sections_mobile_v1") ?? "{}"),
-    ).toEqual({ workspace: false, explore: true, projects: true });
+    ).toEqual({ workspace: false, projects: true });
     expect(
       JSON.parse(localStorage.getItem("oc_v5_sidebar_nav_sections_v1") ?? "{}"),
-    ).toEqual({ workspace: false, explore: false, projects: false });
+    ).toEqual({ workspace: false, projects: false });
 
     // 移动端点击展开「项目」大组即可显示项目行
     fireEvent.click(projectsToggle);
@@ -2393,7 +2442,7 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
       onOpenMarketplace: () => {},
     });
     expect(screen.getByRole("button", { name: "我的工作台" })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: "探索" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByRole("button", { name: "探索" })).toBeNull();
     expect(screen.getByTestId("sites-nav")).toBeInTheDocument();
     const deskProjectsToggle = screen.getByTestId("sidebar-projects-toggle");
     expect(deskProjectsToggle).toHaveAttribute("aria-expanded", "true");
@@ -2426,7 +2475,7 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
         onOpenMarketplace: () => {},
       });
       expect(screen.getByRole("button", { name: "我的工作台" })).toHaveAttribute("aria-expanded", "false");
-      expect(screen.getByRole("button", { name: "探索" })).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByRole("button", { name: "探索" })).toBeNull();
     } finally {
       window.matchMedia = originalMatchMedia;
     }
@@ -2459,21 +2508,21 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
         onOpenMarketplace: () => {},
       });
       expect(screen.getByRole("button", { name: "我的工作台" })).toHaveAttribute("aria-expanded", "true");
-      expect(screen.getByRole("button", { name: "探索" })).toHaveAttribute("aria-expanded", "true");
+      expect(screen.queryByRole("button", { name: "探索" })).toBeNull();
 
       act(() => {
         isBelowMd = true;
         for (const cb of listeners) cb();
       });
       expect(screen.getByRole("button", { name: "我的工作台" })).toHaveAttribute("aria-expanded", "false");
-      expect(screen.getByRole("button", { name: "探索" })).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByRole("button", { name: "探索" })).toBeNull();
 
       act(() => {
         isBelowMd = false;
         for (const cb of listeners) cb();
       });
       expect(screen.getByRole("button", { name: "我的工作台" })).toHaveAttribute("aria-expanded", "true");
-      expect(screen.getByRole("button", { name: "探索" })).toHaveAttribute("aria-expanded", "true");
+      expect(screen.queryByRole("button", { name: "探索" })).toBeNull();
     } finally {
       window.matchMedia = originalMatchMedia;
     }

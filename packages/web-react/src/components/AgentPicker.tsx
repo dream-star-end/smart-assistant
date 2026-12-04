@@ -1,4 +1,4 @@
-import { Check, Info, KeyRound, ShieldCheck, Store, Users } from 'lucide-react'
+import { Check, Info, KeyRound, ShieldCheck, Users } from 'lucide-react'
 import { useEffect, useId, useState } from 'react'
 import { DEFAULT_CODEX_ENGINE_MODEL_DISPLAY_NAME } from '@openclaude/protocol/browser'
 import { type Agent, MAIN_AGENT, agentFromApiRow } from '../lib/agents'
@@ -16,7 +16,7 @@ import { AgentAvatar } from './AgentAvatar'
 import { Badge, Button, Checkbox, ListSkeleton, Modal, Select, Switch, Tooltip } from './ui'
 
 const TEAM_MODE_SUMMARY = `队长切换为 ${DEFAULT_CODEX_ENGINE_MODEL_DISPLAY_NAME}（计费高于默认模型），按需委派协作。`
-const TEAM_MODE_DETAIL = `开启后队长引擎将切换为 ${DEFAULT_CODEX_ENGINE_MODEL_DISPLAY_NAME}（计费高于默认模型），并按需委派已安装智能体组队协作。每次委派按对应智能体的模型计费。`
+const TEAM_MODE_DETAIL = `开启后队长引擎将切换为 ${DEFAULT_CODEX_ENGINE_MODEL_DISPLAY_NAME}（计费高于默认模型），并按需委派已安装专家组队协作。每次委派按对应专家的模型计费。`
 const ADVISOR_MODE_SUMMARY = '顾问只出主意不改文件，主模型验证后交付，按实际顾问型号计费。'
 const ADVISOR_MODE_DETAIL =
   '顾问只出主意，不能改文件、跑命令或再派人。主模型必须用证据验证建议后再交付。用户说不要改文件时，这一轮主模型也不会写。此时只用只读工具验证并在回复中交付。咨询按实际顾问型号计费，不承诺更省。'
@@ -164,8 +164,8 @@ export function AgentPicker({
     <Modal
       open={open}
       onOpenChange={(o) => !o && onClose()}
-      title="选择智能体"
-      description="全能助手与官方预设助手开箱即用，更多智能体可从市场安装。"
+      title="选择专家"
+      description="全能助手与官方预设专家开箱即用，更多专家可前往专家页发现与召唤。"
       className="max-w-2xl"
     >
       {/* 已有列表时后台重拉不插提示行(插在最上面会把整块往下推,数据回来又弹回去,OCV5-639);
@@ -188,7 +188,7 @@ export function AgentPicker({
         >
           <AgentAvatar
             agent={defaultAgent}
-            className="size-10 rounded-lg shadow-sm"
+            className="size-10 rounded-full shadow-sm"
             iconSize={19}
           />
           <span className="min-w-0 flex-1">
@@ -272,7 +272,7 @@ export function AgentPicker({
                 {/* 审计 C-32:副标题不再手抄内部代号,引擎展示名与下方说明 / ModelSelector 同源
                     (@openclaude/protocol DEFAULT_CODEX_ENGINE_MODEL_DISPLAY_NAME)。 */}
                 <span className="mt-0.5 block text-caption leading-snug">
-                  队长切换为 {DEFAULT_CODEX_ENGINE_MODEL_DISPLAY_NAME} 并委派已安装智能体
+                  队长切换为 {DEFAULT_CODEX_ENGINE_MODEL_DISPLAY_NAME} 并委派已安装专家
                 </span>
               </button>
             </div>
@@ -373,7 +373,7 @@ export function AgentPicker({
 
       {loadFailed && (
         <p role="alert" className="mb-2 text-caption text-warning">
-          智能体加载失败。
+          专家列表加载失败。
           <button type="button" className="ml-2 underline" onClick={() => setLoading(true)}>重试</button>
         </p>
       )}
@@ -411,7 +411,7 @@ export function AgentPicker({
                     onOpenPluginAuth ? 'hover:bg-warning-soft/60' : 'cursor-default',
                   )}
                 >
-                  <AgentAvatar agent={a} className="size-10 rounded-lg opacity-80 shadow-sm" iconSize={19} />
+                  <AgentAvatar agent={a} className="size-10 rounded-full opacity-80 shadow-sm" iconSize={19} />
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-1.5">
                       <span className="text-title font-semibold text-fg">{a.name}</span>
@@ -464,7 +464,7 @@ export function AgentPicker({
                     : 'border-border bg-surface hover:-translate-y-0.5 hover:border-border-strong hover:shadow-soft',
               )}
             >
-              <AgentAvatar agent={a} className="size-10 rounded-lg shadow-sm" iconSize={19} />
+              <AgentAvatar agent={a} className="size-10 rounded-full shadow-sm" iconSize={19} />
               <span className="min-w-0 flex-1">
                 <span className="flex items-center gap-1.5">
                   <span className="text-title font-semibold text-fg">{a.name}</span>
@@ -482,12 +482,12 @@ export function AgentPicker({
         {onAddFromMarket && (
           <button
             type="button"
-            data-product-feature={PRODUCT_CAPABILITIES.marketplace.id}
+            data-product-feature={PRODUCT_CAPABILITIES.agents.id}
             onClick={onAddFromMarket}
             className="group flex items-center justify-center gap-2 rounded-xl border border-dashed border-border p-3.5 text-section text-muted outline-none transition-colors hover:border-accent/50 hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <Store size={16} />
-            从市场添加更多智能体
+            <Users size={16} />
+            去专家页发现更多专家
           </button>
         )}
       </div>

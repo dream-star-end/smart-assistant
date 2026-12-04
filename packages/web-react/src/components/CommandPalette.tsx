@@ -90,6 +90,7 @@ export type CommandPaletteProps = {
   onMoveSession?: (session: Session, projectId: string | null) => void;
   onOpenBoard?: () => void;
   onOpenSites?: () => void;
+  onOpenExperts?: () => void;
   /** 可选：活态会话状态（与 Sidebar LiveActivityStrip 同源）。 */
   isSending?: (id: string) => boolean;
   liveTerminal?: (
@@ -245,6 +246,7 @@ export function CommandPalette(props: CommandPaletteProps) {
         canOpenHome: !props.onProjectHome,
         canOpenBoard: !!props.onOpenBoard,
         canOpenSites: !!props.onOpenSites,
+        canOpenExperts: !!props.onOpenExperts,
         canOpenManage: !!props.onOpenManage,
         canOpenQuickAsk: !!props.onOpenQuickAsk,
         canOpenSettings: !!props.onOpenSettings,
@@ -290,6 +292,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     props.onProjectHome,
     props.onOpenBoard,
     props.onOpenSites,
+    props.onOpenExperts,
     props.onOpenManage,
     props.onOpenQuickAsk,
     props.onOpenSettings,
@@ -642,7 +645,7 @@ export function CommandPalette(props: CommandPaletteProps) {
                 <kbd className="oc-kbd">&gt;</kbd> 命令
               </span>
               <span className="hidden items-center gap-1 lg:inline-flex">
-                <kbd className="oc-kbd">@</kbd> 模型/智能体
+                <kbd className="oc-kbd">@</kbd> 模型/专家
               </span>
             </span>
             <span className="inline-flex items-center gap-1">
@@ -671,6 +674,7 @@ function runSimplePaletteCallback(id: PaletteActionId, props: CommandPaletteProp
     case "new-session": props.onNewSession(); return true;
     case "open-board": props.onOpenBoard?.(); return true;
     case "open-sites": props.onOpenSites?.(); return true;
+    case "open-experts": props.onOpenExperts?.(); return true;
     case "open-quick-ask": props.onOpenQuickAsk?.(); return true;
     case "open-settings": props.onOpenSettings?.(); return true;
     case "toggle-theme": props.onToggleTheme?.(); return true;
@@ -690,6 +694,7 @@ function ProjectDot({ color }: { color?: string | null }) {
 const ATELIER_ICON_BY_ACTION: Partial<Record<PaletteActionId, "tasks" | "sites" | "skills" | "sparkles" | "workbench" | "swarm" | "agent">> = {
   "open-board": "tasks",
   "open-sites": "sites",
+  "open-experts": "agent",
   "open-skills": "skills",
   "open-quick-ask": "sparkles",
   "toggle-pane": "workbench",
@@ -737,6 +742,7 @@ function liveIndicator(bucket: "needs_you" | "running" | "unread_done") {
 function actionBadgeTone(id: PaletteActionId): string {
   switch (id) {
     case "open-quick-ask":
+    case "open-experts":
     case "toggle-swarm":
     case "open-swarm-board":
     case "new-session":

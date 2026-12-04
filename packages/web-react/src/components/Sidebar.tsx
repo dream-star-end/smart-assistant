@@ -11,7 +11,8 @@ import {
   Plus,
   Puzzle,
   Search,
-  Store,
+  Sparkles,
+  Users,
   X,
 } from "lucide-react";
 import {
@@ -141,7 +142,6 @@ export const SIDEBAR_MOBILE_NAV_SECTIONS_STORAGE_KEY = "oc_v5_sidebar_nav_sectio
 
 type SidebarNavSectionsCollapsed = {
   workspace: boolean;
-  explore: boolean;
   projects: boolean;
 };
 
@@ -151,8 +151,8 @@ function navSectionsStorageKey(isMobile: boolean): string {
 
 function defaultNavSectionsCollapsed(isMobile: boolean): SidebarNavSectionsCollapsed {
   return isMobile
-    ? { workspace: true, explore: true, projects: true }
-    : { workspace: false, explore: false, projects: false };
+    ? { workspace: true, projects: true }
+    : { workspace: false, projects: false };
 }
 
 function readNavSectionsCollapsed(isMobile: boolean): SidebarNavSectionsCollapsed {
@@ -163,7 +163,6 @@ function readNavSectionsCollapsed(isMobile: boolean): SidebarNavSectionsCollapse
     const parsed = JSON.parse(raw) as Partial<SidebarNavSectionsCollapsed>;
     return {
       workspace: typeof parsed.workspace === "boolean" ? parsed.workspace : fallback.workspace,
-      explore: typeof parsed.explore === "boolean" ? parsed.explore : fallback.explore,
       projects: typeof parsed.projects === "boolean" ? parsed.projects : fallback.projects,
     };
   } catch {
@@ -273,7 +272,13 @@ export type SidebarProps = {
   onOpenPreferences?: () => void;
   onOpenFeedback?: () => void;
   onOpenManage?: (tab?: ManageTab) => void;
+  onOpenExperts?: () => void;
+  isExpertsActive?: boolean;
   onOpenSkills?: () => void;
+  isSkillsActive?: boolean;
+  onOpenPlugins?: () => void;
+  isPluginsActive?: boolean;
+  /** @deprecated OCV5-1040 已拆分为独立「技能」「插件」入口，保留可选 prop 兼容旧调用方。 */
   isPluginsSkillsActive?: boolean;
   /** @deprecated OCV5-1025 自动化已收归「我的任务」定时/事件分区，保留可选 prop 兼容旧调用方。 */
   onOpenAutomation?: () => void;
@@ -287,7 +292,9 @@ export type SidebarProps = {
   isLibraryActive?: boolean;
   /** 移动端抽屉实例标识：显式启用移动端默认折叠分组与独立持久化键。 */
   mobile?: boolean;
+  /** @deprecated OCV5-1040 能力市场已拆解融入专家/技能/插件三大工作区，保留可选 prop 兼容旧调用方。 */
   onOpenMarketplace?: () => void;
+  /** @deprecated OCV5-1040 保留可选 prop 兼容旧调用方。 */
   isMarketActive?: boolean;
   onOpenTutorial?: () => void;
   /** @deprecated OCV5-843 已并入账号菜单「帮助与案例」，保留可选以向后兼容。 */
@@ -391,13 +398,16 @@ export const Sidebar = memo(function Sidebar({
   onOpenPreferences,
   onOpenFeedback,
   onOpenManage,
+  onOpenExperts,
+  isExpertsActive,
   onOpenSkills,
+  isSkillsActive,
+  onOpenPlugins,
+  isPluginsActive,
   isPluginsSkillsActive,
   onOpenLibrary,
   isLibraryActive,
   mobile = false,
-  onOpenMarketplace,
-  isMarketActive,
   onOpenTutorial,
   onOpenOrg,
   onOpenBoard,
@@ -1287,8 +1297,8 @@ export const Sidebar = memo(function Sidebar({
               <button
                 type="button"
                 data-product-feature={PRODUCT_CAPABILITIES.agents.id}
-                aria-label="选择智能体后新建"
-                title="选择智能体后新建"
+                aria-label="选择专家后新建"
+                title="选择专家后新建"
                 onClick={onNewWithAgent}
                 className="flex w-8 shrink-0 items-center justify-center rounded-r-lg text-faint outline-none transition-colors duration-150 hover:bg-hover/60 hover:text-fg focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [@media(hover:none)]:w-11 max-sm:w-11"
               >
@@ -1373,170 +1383,166 @@ export const Sidebar = memo(function Sidebar({
 
         {(() => {
           const openSkills = onOpenSkills ?? (onOpenManage ? () => onOpenManage("skills") : undefined);
+          const openPlugins = onOpenPlugins ?? (onOpenManage ? () => onOpenManage("connectors") : undefined);
+          const skillsActive = Boolean(isSkillsActive);
+          const pluginsActive = Boolean(isPluginsActive ?? (!isSkillsActive && isPluginsSkillsActive));
           const hasWorkspaceGroup = Boolean(
-            onOpenLibrary || onOpenBoard || onOpenSites || openSkills,
+            onOpenLibrary || onOpenBoard || onOpenSites || onOpenExperts || openSkills || openPlugins,
           );
-          const hasExploreGroup = Boolean(onOpenMarketplace);
-          if (!hasWorkspaceGroup && !hasExploreGroup) return null;
+          if (!hasWorkspaceGroup) return null;
           return (
             <div className="mt-2.5 flex flex-col gap-2">
-              {hasWorkspaceGroup && (
-                <div className="flex flex-col gap-0.5" data-testid="sidebar-group-workspace">
-                  <button
-                    type="button"
-                    data-product-control
-                    aria-expanded={!navSectionsCollapsed.workspace}
-                    onClick={() => toggleNavSection("workspace")}
-                    className="group/sec flex min-h-7 items-center gap-1 rounded-md px-2.5 text-left text-caption font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-10"
-                  >
-                    <span>我的工作台</span>
-                    <ChevronDown
-                      size={11}
-                      strokeWidth={1.8}
-                      aria-hidden
-                      className={cn(
-                        "shrink-0 opacity-70 transition-transform duration-150",
-                        navSectionsCollapsed.workspace && "-rotate-90",
-                      )}
-                    />
-                  </button>
-                  {!navSectionsCollapsed.workspace && (
-                    <div className="flex flex-col gap-0.5">
-                      {onOpenLibrary && (
-                        <button
-                          type="button"
-                          data-product-control
-                          data-testid="library-nav"
-                          onClick={onOpenLibrary}
-                          aria-current={isLibraryActive ? "true" : undefined}
-                          className={cn(NAV_ITEM_BASE, isLibraryActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
-                        >
-                          <FolderOpen
-                            size={16}
-                            strokeWidth={1.65}
-                            aria-hidden
-                            className={cn(
-                              "shrink-0 transition-colors",
-                              isLibraryActive ? "text-fg" : "text-faint group-hover:text-fg",
-                            )}
-                          />
-                          <span className="truncate">资料库</span>
-                        </button>
-                      )}
-                      {onOpenBoard && (
-                        <button
-                          type="button"
-                          data-product-feature={PRODUCT_CAPABILITIES.taskboard.id}
-                          data-testid="taskboard-nav"
-                          onClick={() => onOpenBoard()}
-                          aria-current={boardActive ? "true" : undefined}
-                          className={cn(NAV_ITEM_BASE, boardActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
-                        >
-                          <AtelierIcon
-                            name="tasks"
-                            size={16}
-                            className={cn(
-                              "shrink-0 transition-colors",
-                              boardActive ? "text-fg" : "text-faint group-hover:text-fg",
-                            )}
-                          />
-                          <span className="truncate">我的任务</span>
-                        </button>
-                      )}
-                      {onOpenSites && (
-                        <button
-                          type="button"
-                          data-product-control
-                          data-testid="sites-nav"
-                          onClick={onOpenSites}
-                          aria-current={sitesActive ? "true" : undefined}
-                          className={cn(NAV_ITEM_BASE, sitesActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
-                        >
-                          <AtelierIcon
-                            name="sites"
-                            size={16}
-                            className={cn(
-                              "shrink-0 transition-colors",
-                              sitesActive ? "text-fg" : "text-faint group-hover:text-fg",
-                            )}
-                          />
-                          <span className="truncate">网站</span>
-                        </button>
-                      )}
-                      {openSkills && (
-                        <button
-                          type="button"
-                          data-product-feature={PRODUCT_CAPABILITIES.skills.id}
-                          data-testid="manage-nav"
-                          title="插件与技能"
-                          onClick={openSkills}
-                          aria-current={isPluginsSkillsActive ? "true" : undefined}
-                          className={cn(NAV_ITEM_BASE, isPluginsSkillsActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
-                        >
-                          <Puzzle
-                            size={16}
-                            strokeWidth={1.65}
-                            aria-hidden
-                            className={cn(
-                              "shrink-0 transition-colors",
-                              isPluginsSkillsActive ? "text-fg" : "text-faint group-hover:text-fg",
-                            )}
-                          />
-                          <span className="truncate">插件与技能</span>
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {hasExploreGroup && (
-                <div className="flex flex-col gap-0.5" data-testid="sidebar-group-explore">
-                  <button
-                    type="button"
-                    data-product-control
-                    aria-expanded={!navSectionsCollapsed.explore}
-                    onClick={() => toggleNavSection("explore")}
-                    className="group/sec flex min-h-7 items-center gap-1 rounded-md px-2.5 text-left text-caption font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-10"
-                  >
-                    <span>探索</span>
-                    <ChevronDown
-                      size={11}
-                      strokeWidth={1.8}
-                      aria-hidden
-                      className={cn(
-                        "shrink-0 opacity-70 transition-transform duration-150",
-                        navSectionsCollapsed.explore && "-rotate-90",
-                      )}
-                    />
-                  </button>
-                  {!navSectionsCollapsed.explore && (
-                    <div className="flex flex-col gap-0.5">
-                      {onOpenMarketplace && (
-                        <button
-                          type="button"
-                          data-product-feature={PRODUCT_CAPABILITIES.marketplace.id}
-                          data-testid="marketplace-nav"
-                          onClick={onOpenMarketplace}
-                          aria-current={isMarketActive ? "page" : undefined}
-                          className={cn(NAV_ITEM_BASE, isMarketActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
-                        >
-                          <Store
-                            size={16}
-                            strokeWidth={1.65}
-                            aria-hidden
-                            className={cn(
-                              "shrink-0 transition-colors",
-                              isMarketActive ? "text-fg" : "text-faint group-hover:text-fg",
-                            )}
-                          />
-                          <span className="truncate">能力市场</span>
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
+              <div className="flex flex-col gap-0.5" data-testid="sidebar-group-workspace">
+                <button
+                  type="button"
+                  data-product-control
+                  aria-expanded={!navSectionsCollapsed.workspace}
+                  onClick={() => toggleNavSection("workspace")}
+                  className="group/sec flex min-h-7 items-center gap-1 rounded-md px-2.5 text-left text-caption font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-10"
+                >
+                  <span>我的工作台</span>
+                  <ChevronDown
+                    size={11}
+                    strokeWidth={1.8}
+                    aria-hidden
+                    className={cn(
+                      "shrink-0 opacity-70 transition-transform duration-150",
+                      navSectionsCollapsed.workspace && "-rotate-90",
+                    )}
+                  />
+                </button>
+                {!navSectionsCollapsed.workspace && (
+                  <div className="flex flex-col gap-0.5">
+                    {onOpenLibrary && (
+                      <button
+                        type="button"
+                        data-product-control
+                        data-testid="library-nav"
+                        onClick={onOpenLibrary}
+                        aria-current={isLibraryActive ? "true" : undefined}
+                        className={cn(NAV_ITEM_BASE, isLibraryActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
+                      >
+                        <FolderOpen
+                          size={16}
+                          strokeWidth={1.65}
+                          aria-hidden
+                          className={cn(
+                            "shrink-0 transition-colors",
+                            isLibraryActive ? "text-fg" : "text-faint group-hover:text-fg",
+                          )}
+                        />
+                        <span className="truncate">资料库</span>
+                      </button>
+                    )}
+                    {onOpenBoard && (
+                      <button
+                        type="button"
+                        data-product-feature={PRODUCT_CAPABILITIES.taskboard.id}
+                        data-testid="taskboard-nav"
+                        onClick={() => onOpenBoard()}
+                        aria-current={boardActive ? "true" : undefined}
+                        className={cn(NAV_ITEM_BASE, boardActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
+                      >
+                        <AtelierIcon
+                          name="tasks"
+                          size={16}
+                          className={cn(
+                            "shrink-0 transition-colors",
+                            boardActive ? "text-fg" : "text-faint group-hover:text-fg",
+                          )}
+                        />
+                        <span className="truncate">我的任务</span>
+                      </button>
+                    )}
+                    {onOpenSites && (
+                      <button
+                        type="button"
+                        data-product-control
+                        data-testid="sites-nav"
+                        onClick={onOpenSites}
+                        aria-current={sitesActive ? "true" : undefined}
+                        className={cn(NAV_ITEM_BASE, sitesActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
+                      >
+                        <AtelierIcon
+                          name="sites"
+                          size={16}
+                          className={cn(
+                            "shrink-0 transition-colors",
+                            sitesActive ? "text-fg" : "text-faint group-hover:text-fg",
+                          )}
+                        />
+                        <span className="truncate">网站</span>
+                      </button>
+                    )}
+                    {onOpenExperts && (
+                      <button
+                        type="button"
+                        data-product-feature={PRODUCT_CAPABILITIES.agents.id}
+                        data-testid="experts-nav"
+                        title="专家"
+                        onClick={onOpenExperts}
+                        aria-current={isExpertsActive ? "page" : undefined}
+                        className={cn(NAV_ITEM_BASE, isExpertsActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
+                      >
+                        <Users
+                          size={16}
+                          strokeWidth={1.65}
+                          aria-hidden
+                          className={cn(
+                            "shrink-0 transition-colors",
+                            isExpertsActive ? "text-fg" : "text-faint group-hover:text-fg",
+                          )}
+                        />
+                        <span className="truncate">专家</span>
+                      </button>
+                    )}
+                    {openSkills && (
+                      <button
+                        type="button"
+                        data-product-feature={PRODUCT_CAPABILITIES.skills.id}
+                        data-testid="skills-nav"
+                        title="技能"
+                        onClick={openSkills}
+                        aria-current={skillsActive ? "page" : undefined}
+                        className={cn(NAV_ITEM_BASE, skillsActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
+                      >
+                        <Sparkles
+                          size={16}
+                          strokeWidth={1.65}
+                          aria-hidden
+                          className={cn(
+                            "shrink-0 transition-colors",
+                            skillsActive ? "text-fg" : "text-faint group-hover:text-fg",
+                          )}
+                        />
+                        <span className="truncate">技能</span>
+                      </button>
+                    )}
+                    {openPlugins && (
+                      <button
+                        type="button"
+                        data-product-feature={PRODUCT_CAPABILITIES.connectors.id}
+                        data-testid="plugins-nav"
+                        title="插件"
+                        onClick={openPlugins}
+                        aria-current={pluginsActive ? "page" : undefined}
+                        className={cn(NAV_ITEM_BASE, pluginsActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
+                      >
+                        <Puzzle
+                          size={16}
+                          strokeWidth={1.65}
+                          aria-hidden
+                          className={cn(
+                            "shrink-0 transition-colors",
+                            pluginsActive ? "text-fg" : "text-faint group-hover:text-fg",
+                          )}
+                        />
+                        <span className="truncate">插件</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           );
         })()}

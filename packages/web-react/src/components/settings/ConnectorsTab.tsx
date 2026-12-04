@@ -1,34 +1,83 @@
-import { loadPluginManagement } from '../../lib/pluginManagementLoader'
-import { ChevronRight, ExternalLink, Plug, RefreshCw, SlidersHorizontal, Store, Trash2 } from 'lucide-react'
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
-import { api } from '../../lib/api'
-import { type ConnectorConnection, type ConnectorProvider, type ConnectorsResponse, type DeclarativeCatalogEntry, type DeclarativeConnection, type DeclarativeManagementConnector, type LocalPlugin, type RuntimePluginAccount, type RuntimePluginCatalogEntry, connectorCapabilityLabel, declarativeCapabilityLabel, disabledPluginsOf, enabledPluginsOf, isOauthAuthMode, isPublicAuthMode } from '../../lib/connectors'
-import { type PluginStoreSectionId, getConsumerStorePresets, getPluginStoreMeta } from '../../lib/pluginStoreCatalog'
-import { type RemoteMcpServerView, remoteMcpApi } from '../../lib/remoteMcpApi'
-import { type RemoteMcpPreset, findMatchingServerForPreset } from '../../lib/remoteMcpPresets'
-import type { AuthSession } from '../../lib/types'
-import { Alert, Button, EmptyState, ListSkeleton, PanelHeader, StatusDot, useConfirm, useToast } from '../ui'
-import { managedPluginProvider } from '../../lib/managedPluginProviders'
-import { buildPluginDirectory, pluginAccountState, type UnifiedProvider, unifyProviders } from '../../lib/pluginDirectory'
-import { BindDialog, DeclarativeBindDialog } from './plugins/BindDialogs'
-import { ManagedBrowserSetupDialog } from './plugins/ManagedBrowserSetupDialog'
-import { LiteratureSetupDialog } from './plugins/LiteratureSetupDialog'
-import { ProviderCard } from './plugins/ProviderCard'
-import { DisabledNote, LocalPluginDetail, PluginDetailBar, PluginRow, type PluginRowModel } from './plugins/PluginList'
-import { PluginDeveloperDrawer } from './plugins/PluginDeveloperDrawer'
-import { PluginStoreDetail } from './plugins/PluginStoreDetail'
-import { PluginStoreHome, type StoreHomeItem } from './plugins/PluginStoreHome'
-import { RuntimePluginCard } from './plugins/RuntimePluginCard'
-import { SimplePresetConnectModal } from './plugins/SimplePresetConnectModal'
-import { type CardNotice, type UnifiedConnection, errText } from './plugins/shared'
+import {
+  ChevronRight,
+  ExternalLink,
+  Plug,
+  RefreshCw,
+  SlidersHorizontal,
+  Store,
+  Trash2,
+} from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { api } from "../../lib/api";
+import {
+  type ConnectorConnection,
+  type ConnectorProvider,
+  type ConnectorsResponse,
+  type DeclarativeCatalogEntry,
+  type DeclarativeConnection,
+  type DeclarativeManagementConnector,
+  type LocalPlugin,
+  type RuntimePluginAccount,
+  type RuntimePluginCatalogEntry,
+  connectorCapabilityLabel,
+  declarativeCapabilityLabel,
+  disabledPluginsOf,
+  enabledPluginsOf,
+  isOauthAuthMode,
+  isPublicAuthMode,
+} from "../../lib/connectors";
+import { managedPluginProvider } from "../../lib/managedPluginProviders";
+import {
+  type UnifiedProvider,
+  buildPluginDirectory,
+  pluginAccountState,
+  unifyProviders,
+} from "../../lib/pluginDirectory";
+import { loadPluginManagement } from "../../lib/pluginManagementLoader";
+import {
+  type PluginStoreSectionId,
+  getConsumerStorePresets,
+  getPluginStoreMeta,
+} from "../../lib/pluginStoreCatalog";
+import { type RemoteMcpServerView, remoteMcpApi } from "../../lib/remoteMcpApi";
+import { type RemoteMcpPreset, findMatchingServerForPreset } from "../../lib/remoteMcpPresets";
+import type { AuthSession, MarketplaceCard } from "../../lib/types";
+import {
+  Alert,
+  Button,
+  EmptyState,
+  ListSkeleton,
+  PanelHeader,
+  StatusDot,
+  useConfirm,
+  useToast,
+} from "../ui";
+import { BindDialog, DeclarativeBindDialog } from "./plugins/BindDialogs";
+import { LiteratureSetupDialog } from "./plugins/LiteratureSetupDialog";
+import { ManagedBrowserSetupDialog } from "./plugins/ManagedBrowserSetupDialog";
+import { PluginDeveloperDrawer } from "./plugins/PluginDeveloperDrawer";
+import {
+  DisabledNote,
+  LocalPluginDetail,
+  PluginDetailBar,
+  PluginRow,
+  type PluginRowModel,
+} from "./plugins/PluginList";
+import { PluginStoreDetail } from "./plugins/PluginStoreDetail";
+import { PluginStoreHome, type StoreHomeItem } from "./plugins/PluginStoreHome";
+import { ProviderCard } from "./plugins/ProviderCard";
+import { RuntimePluginCard } from "./plugins/RuntimePluginCard";
+import { SimplePresetConnectModal } from "./plugins/SimplePresetConnectModal";
+import { type CardNotice, type UnifiedConnection, errText } from "./plugins/shared";
 
-const CUSTOM_REMOTE_KEY_PREFIX = 'rmcp:'
+const CUSTOM_REMOTE_KEY_PREFIX = "rmcp:";
 
 /** Plugin settings consume one loader; adapters remain responsible for credential-specific setup. */
 export function ConnectorsTab({
   auth,
-  layout = 'panel',
+  layout = "panel",
   onOpenMarketplace,
+  onOpenPublish,
   autoAuthorizePluginSlug,
   onAutoAuthorizeConsumed,
   onAskInChat,
@@ -45,21 +94,23 @@ export function ConnectorsTab({
   onOpenApiImportOpenChange,
 }: {
   auth: AuthSession;
-  /** panel = 管理中心/设置中心传统列表态；workspace = Codex 风格消费级插件商店态 */
-  layout?: 'panel' | 'workspace';
+  /** panel / settings = 设置中心抽屉紧凑列表态；workspace = 消费级插件商店全屏态 */
+  layout?: "panel" | "workspace" | "settings";
   onOpenMarketplace?: () => void;
+  /** 打开发布插件到社区工坊（供开发者配置抽屉调用） */
+  onOpenPublish?: (kind: "connector") => void;
   autoAuthorizePluginSlug?: string | null;
   onAutoAuthorizeConsumed?: () => void;
-  /** 在新对话里预填一句话（商店详情页「试试这样问」/ 本机插件「在对话中登录」）。 */
+  /** 在新对话里预填一句话（商店详情页「试试这样问我」/ 本机插件「在对话中登录」）。 */
   onAskInChat?: (text: string) => void;
   /** workspace 态受控搜索词（由顶栏搜索框驱动） */
   externalSearch?: string;
   onExternalSearchChange?: (q: string) => void;
-  /** workspace 态仅查看已安装插件（由顶栏「已安装」按钮或顶部横栏控制） */
+  /** workspace 态仅查看「我的插件」二级视图 */
   connectedOnly?: boolean;
   onConnectedOnlyChange?: (next: boolean) => void;
   onResetExternalFilters?: () => void;
-  /** 外部受控打开右上角 ⚙ 高级与开发者配置抽屉 */
+  /** 外部受控打开右上角「开发者配置」抽屉 */
   developerDrawerOpen?: boolean;
   onDeveloperDrawerOpenChange?: (open: boolean) => void;
   remoteMcpCreateOpen?: boolean;
@@ -67,75 +118,82 @@ export function ConnectorsTab({
   openApiImportOpen?: boolean;
   onOpenApiImportOpenChange?: (open: boolean) => void;
 }) {
-  const isWorkspace = layout === 'workspace'
-  const [storeSection, setStoreSection] = useState<PluginStoreSectionId | 'all'>('all')
-  const [internalDevDrawerOpen, setInternalDevDrawerOpen] = useState(false)
-  const [remoteMcpServers, setRemoteMcpServers] = useState<RemoteMcpServerView[]>([])
+  const isWorkspace = layout === "workspace";
+  const [storeSection, setStoreSection] = useState<PluginStoreSectionId | "all">("all");
+  const [internalDevDrawerOpen, setInternalDevDrawerOpen] = useState(false);
+  const [remoteMcpServers, setRemoteMcpServers] = useState<RemoteMcpServerView[]>([]);
+  const [marketConnectors, setMarketConnectors] = useState<MarketplaceCard[]>([]);
+  const [installingMarketSlug, setInstallingMarketSlug] = useState<string | null>(null);
+  const [pendingAuthAfterInstallSlug, setPendingAuthAfterInstallSlug] = useState<string | null>(
+    null,
+  );
   const [presetConnectTarget, setPresetConnectTarget] = useState<{
-    preset: RemoteMcpPreset
-    editingServer: RemoteMcpServerView | null
-  } | null>(null)
-  const [probingRemoteId, setProbingRemoteId] = useState<string | null>(null)
-  const [togglingRemoteId, setTogglingRemoteId] = useState<string | null>(null)
-  const [data, setData] = useState<ConnectorsResponse | null>(null)
-  const [declConnections, setDeclConnections] = useState<DeclarativeConnection[]>([])
-  const [management, setManagement] = useState<DeclarativeManagementConnector[]>([])
-  const [runtimeCatalog, setRuntimeCatalog] = useState<RuntimePluginCatalogEntry[]>([])
-  const [runtimeAccounts, setRuntimeAccounts] = useState<RuntimePluginAccount[]>([])
-  const [loading, setLoading] = useState(true)
+    preset: RemoteMcpPreset;
+    editingServer: RemoteMcpServerView | null;
+  } | null>(null);
+  const [probingRemoteId, setProbingRemoteId] = useState<string | null>(null);
+  const [togglingRemoteId, setTogglingRemoteId] = useState<string | null>(null);
+  const [data, setData] = useState<ConnectorsResponse | null>(null);
+  const [declConnections, setDeclConnections] = useState<DeclarativeConnection[]>([]);
+  const [management, setManagement] = useState<DeclarativeManagementConnector[]>([]);
+  const [runtimeCatalog, setRuntimeCatalog] = useState<RuntimePluginCatalogEntry[]>([]);
+  const [runtimeAccounts, setRuntimeAccounts] = useState<RuntimePluginAccount[]>([]);
+  const [loading, setLoading] = useState(true);
   /** 顶部 Alert 只承载「整表读不到」这一类全局态；其余反馈就地渲染在卡片内。 */
-  const [err, setErr] = useState<string | null>(null)
+  const [err, setErr] = useState<string | null>(null);
   /** 增量目录（声明式 / 运行时 Plugin）降级为空 —— 列表不完整这件事必须对用户可见（M-20）。 */
-  const [degraded, setDegraded] = useState(false)
-  const [preferencesKnown, setPreferencesKnown] = useState(false)
-  const [cardNotice, setCardNotice] = useState<CardNotice | null>(null)
+  const [degraded, setDegraded] = useState(false);
+  const [preferencesKnown, setPreferencesKnown] = useState(false);
+  const [cardNotice, setCardNotice] = useState<CardNotice | null>(null);
   /** 打开 v1 绑定弹层的 provider（github 不走弹层，直接跳 OAuth）。 */
   const [bindFor, setBindFor] = useState<ConnectorProvider | null>(null);
   /** 打开声明式绑定弹层的 catalog 条目。 */
-  const [bindDeclFor, setBindDeclFor] = useState<DeclarativeCatalogEntry | null>(null)
-  const [setupRuntimeFor, setSetupRuntimeFor] = useState<RuntimePluginCatalogEntry | null>(null)
-  const [setupRuntimeAccountId, setSetupRuntimeAccountId] = useState<string | null>(null)
+  const [bindDeclFor, setBindDeclFor] = useState<DeclarativeCatalogEntry | null>(null);
+  const [setupRuntimeFor, setSetupRuntimeFor] = useState<RuntimePluginCatalogEntry | null>(null);
+  const [setupRuntimeAccountId, setSetupRuntimeAccountId] = useState<string | null>(null);
   /** 本机插件（随平台基线下发，如同花顺行情）。读失败降级为空，不影响其余插件。 */
-  const [localPlugins, setLocalPlugins] = useState<LocalPlugin[]>([])
+  const [localPlugins, setLocalPlugins] = useState<LocalPlugin[]>([]);
   /** 已停用的插件（偏好 disabled_plugins）；开关乐观更新，失败回滚。 */
-  const [storedDisabled, setStoredDisabled] = useState<ReadonlySet<string>>(new Set())
+  const [storedDisabled, setStoredDisabled] = useState<ReadonlySet<string>>(new Set());
   /** 用户打开过的默认关闭插件（偏好 enabled_plugins，OCV5-388）。 */
-  const [optedIn, setOptedIn] = useState<ReadonlySet<string>>(new Set())
+  const [optedIn, setOptedIn] = useState<ReadonlySet<string>>(new Set());
   /** 显示用：偏好里停用的 + 默认关闭且没打开过的。默认关闭不写进 disabled_plugins。 */
   const disabled = useMemo(() => {
-    const out = new Set(storedDisabled)
-    for (const p of localPlugins) if (p.defaultEnabled === false && !optedIn.has(p.name)) out.add(p.name)
-    return out
-  }, [storedDisabled, optedIn, localPlugins])
-  const [toggling, setToggling] = useState<string | null>(null)
+    const out = new Set(storedDisabled);
+    for (const p of localPlugins) {
+      if (p.defaultEnabled === false && !optedIn.has(p.name)) out.add(p.name);
+    }
+    return out;
+  }, [storedDisabled, optedIn, localPlugins]);
+  const [toggling, setToggling] = useState<string | null>(null);
   /** 当前打开的插件详情（null = 一级列表）。OCV5-383：一级只留启用开关，设置都在详情里。 */
-  const [selected, setSelected] = useState<string | null>(null)
-  const [confirm, confirmEl] = useConfirm()
-  const toast = useToast()
+  const [selected, setSelected] = useState<string | null>(null);
+  const [confirm, confirmEl] = useConfirm();
+  const toast = useToast();
   const noticeFor = useCallback(
     (slug: string) => (cardNotice?.slug === slug ? cardNotice : null),
     [cardNotice],
-  )
-  const dismissNotice = useCallback(() => setCardNotice(null), [])
+  );
+  const dismissNotice = useCallback(() => setCardNotice(null), []);
 
   const reload = useCallback(() => {
     let alive = true;
     setErr(null);
-    setDegraded(false)
-    setPreferencesKnown(false)
+    setDegraded(false);
+    setPreferencesKnown(false);
     loadPluginManagement(api, auth)
       .then((result) => {
-        if (!alive) return
-        setLocalPlugins(result.local)
-        setStoredDisabled(new Set(disabledPluginsOf(result.preferences)))
-        setOptedIn(new Set(enabledPluginsOf(result.preferences)))
-        setPreferencesKnown(result.preferencesKnown)
-        setDegraded(result.degraded)
-        setData(result.v1)
-        setManagement(result.declarative.connectors)
-        setDeclConnections(result.declarative.connections)
-        setRuntimeCatalog(result.runtime.catalog)
-        setRuntimeAccounts(result.runtime.accounts)
+        if (!alive) return;
+        setLocalPlugins(result.local);
+        setStoredDisabled(new Set(disabledPluginsOf(result.preferences)));
+        setOptedIn(new Set(enabledPluginsOf(result.preferences)));
+        setPreferencesKnown(result.preferencesKnown);
+        setDegraded(result.degraded);
+        setData(result.v1);
+        setManagement(result.declarative.connectors);
+        setDeclConnections(result.declarative.connections);
+        setRuntimeCatalog(result.runtime.catalog);
+        setRuntimeAccounts(result.runtime.accounts);
       })
       .catch((e) => {
         // 所有插件来源都失败时才显示整页错误。
@@ -151,106 +209,126 @@ export function ConnectorsTab({
 
   /** 目录或偏好读失败时的重试。 */
   const retry = useCallback(() => {
-    setLoading(true)
-    reload()
-  }, [reload])
+    setLoading(true);
+    reload();
+  }, [reload]);
 
   useEffect(() => reload(), [reload]);
 
   const loadRemoteServers = useCallback(() => {
-    let alive = true
+    let alive = true;
     remoteMcpApi
       .listServers(auth)
       .then((res) => {
-        if (alive) setRemoteMcpServers(Array.isArray(res?.servers) ? res.servers : [])
+        if (alive) setRemoteMcpServers(Array.isArray(res?.servers) ? res.servers : []);
       })
       .catch(() => {
-        if (alive) setRemoteMcpServers([])
-      })
+        if (alive) setRemoteMcpServers([]);
+      });
     return () => {
-      alive = false
-    }
-  }, [auth])
+      alive = false;
+    };
+  }, [auth]);
 
-  useEffect(() => loadRemoteServers(), [loadRemoteServers])
+  useEffect(() => loadRemoteServers(), [loadRemoteServers]);
+
+  // workspace 态自动拉取市场社区 connector，并入统一发现流（不再引导跳出到能力市场）
+  useEffect(() => {
+    if (!isWorkspace || typeof api.searchMarketplace !== "function") return;
+    let alive = true;
+    Promise.resolve(api.searchMarketplace(auth, "", "connector", 50))
+      .then((res) => {
+        if (alive) setMarketConnectors(Array.isArray(res?.results) ? res.results : []);
+      })
+      .catch(() => {
+        if (alive) setMarketConnectors([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [auth, isWorkspace]);
 
   const effectiveDevDrawerOpen = Boolean(
     developerDrawerOpen || internalDevDrawerOpen || remoteMcpCreateOpen || openApiImportOpen,
-  )
+  );
 
   const setDevDrawerOpen = useCallback(
     (open: boolean) => {
-      setInternalDevDrawerOpen(open)
-      onDeveloperDrawerOpenChange?.(open)
+      setInternalDevDrawerOpen(open);
+      onDeveloperDrawerOpenChange?.(open);
       if (!open) {
-        onRemoteMcpCreateOpenChange?.(false)
-        onOpenApiImportOpenChange?.(false)
+        onRemoteMcpCreateOpenChange?.(false);
+        onOpenApiImportOpenChange?.(false);
       }
     },
     [onDeveloperDrawerOpenChange, onRemoteMcpCreateOpenChange, onOpenApiImportOpenChange],
-  )
+  );
 
   const handleToggleRemoteEnabled = useCallback(
     async (srv: RemoteMcpServerView, nextEnabled: boolean) => {
-      if (togglingRemoteId === srv.id) return
-      setTogglingRemoteId(srv.id)
+      if (togglingRemoteId === srv.id) return;
+      setTogglingRemoteId(srv.id);
       setRemoteMcpServers((prev) =>
         prev.map((item) => (item.id === srv.id ? { ...item, enabled: nextEnabled } : item)),
-      )
+      );
       try {
-        const res = await remoteMcpApi.updateServer(auth, srv.id, { enabled: nextEnabled })
-        setRemoteMcpServers((prev) => prev.map((item) => (item.id === srv.id ? res.server : item)))
-        toast(nextEnabled ? `已启用「${res.server.name}」` : `已停用「${res.server.name}」`, 'success')
+        const res = await remoteMcpApi.updateServer(auth, srv.id, { enabled: nextEnabled });
+        setRemoteMcpServers((prev) =>
+          prev.map((item) => (item.id === srv.id ? res.server : item)),
+        );
+        toast(nextEnabled ? `已启用「${res.server.name}」` : `已停用「${res.server.name}」`, "success");
       } catch (e) {
         setRemoteMcpServers((prev) =>
           prev.map((item) => (item.id === srv.id ? { ...item, enabled: srv.enabled } : item)),
-        )
-        toast(errText(e, '更新插件状态失败，请重试'), 'error')
+        );
+        toast(errText(e, "更新插件状态失败，请重试"), "error");
       } finally {
-        setTogglingRemoteId(null)
+        setTogglingRemoteId(null);
       }
     },
     [auth, toast, togglingRemoteId],
-  )
+  );
 
   const handleProbeRemoteServer = useCallback(
     async (srv: RemoteMcpServerView) => {
-      if (probingRemoteId === srv.id) return
-      setProbingRemoteId(srv.id)
+      if (probingRemoteId === srv.id) return;
+      setProbingRemoteId(srv.id);
       try {
-        const res = await remoteMcpApi.probeServer(auth, srv.id)
-        setRemoteMcpServers((prev) => prev.map((item) => (item.id === srv.id ? res.server : item)))
-        toast(`「${res.server.name}」连接正常，可用 ${res.probe.tools.length} 项能力`, 'success')
+        const res = await remoteMcpApi.probeServer(auth, srv.id);
+        setRemoteMcpServers((prev) =>
+          prev.map((item) => (item.id === srv.id ? res.server : item)),
+        );
+        toast(`「${res.server.name}」连接正常，可用 ${res.probe.tools.length} 项能力`, "success");
       } catch (e) {
-        toast(errText(e, `检测「${srv.name}」连接失败`), 'error')
-        loadRemoteServers()
+        toast(errText(e, `检测「${srv.name}」连接失败`), "error");
+        loadRemoteServers();
       } finally {
-        setProbingRemoteId(null)
+        setProbingRemoteId(null);
       }
     },
     [auth, loadRemoteServers, probingRemoteId, toast],
-  )
+  );
 
   const handleDeleteRemoteServer = useCallback(
     async (srv: RemoteMcpServerView, displayName: string) => {
       const ok = await confirm({
         title: `移除「${displayName}」?`,
-        body: '移除后助手将不再使用该插件，已加密保存的凭据会被同步清理。之后随时可以重新安装。',
-        confirmText: '移除',
+        body: "移除后助手将不再使用该插件，已加密保存的凭据会被同步清理。之后随时可以重新安装。",
+        confirmText: "移除",
         danger: true,
-      })
-      if (!ok) return
+      });
+      if (!ok) return;
       try {
-        await remoteMcpApi.deleteServer(auth, srv.id)
-        setRemoteMcpServers((prev) => prev.filter((item) => item.id !== srv.id))
-        toast(`已移除「${displayName}」`, 'success')
-        setSelected((prev) => (prev === `${CUSTOM_REMOTE_KEY_PREFIX}${srv.id}` ? null : prev))
+        await remoteMcpApi.deleteServer(auth, srv.id);
+        setRemoteMcpServers((prev) => prev.filter((item) => item.id !== srv.id));
+        toast(`已移除「${displayName}」`, "success");
+        setSelected((prev) => (prev === `${CUSTOM_REMOTE_KEY_PREFIX}${srv.id}` ? null : prev));
       } catch (e) {
-        toast(errText(e, `移除「${displayName}」失败`), 'error')
+        toast(errText(e, `移除「${displayName}」失败`), "error");
       }
     },
     [auth, confirm, toast],
-  )
+  );
 
   /** slug 去重、声明式优先，合并成统一卡片列表（声明式在前，各自保持插入序，渲染稳定）。 */
   const unified = useMemo<UnifiedProvider[]>(
@@ -291,110 +369,174 @@ export function ConnectorsTab({
 
   const startBind = useCallback(
     (u: UnifiedProvider) => {
-      if (u.slug === 'github' && data?.providers.some((p) => p.id === 'github')) {
-        api.startGithubOAuth(auth)
-          .then((r) => { window.location.href = r.authorizeUrl })
-          .catch((e) => setCardNotice({ slug: u.slug, tone: 'danger', text: errText(e, '发起 GitHub 授权失败') }))
-        return
+      if (u.slug === "github" && data?.providers.some((p) => p.id === "github")) {
+        api
+          .startGithubOAuth(auth)
+          .then((r) => {
+            window.location.href = r.authorizeUrl;
+          })
+          .catch((e) =>
+            setCardNotice({ slug: u.slug, tone: "danger", text: errText(e, "发起 GitHub 授权失败") }),
+          );
+        return;
       }
-      if (u.system === 'declarative') {
-        if (u.management.canBind && u.decl) setBindDeclFor(u.decl)
-        return
+      if (u.system === "declarative") {
+        if (u.management.canBind && u.decl) setBindDeclFor(u.decl);
+        return;
       }
-      const p = u.v1
+      const p = u.v1;
       setBindFor(p);
     },
     [auth, data],
   );
 
+  const handleInstallMarketConnector = useCallback(
+    async (card: MarketplaceCard) => {
+      if (installingMarketSlug) return;
+      setInstallingMarketSlug(card.slug);
+      try {
+        const detail = await api.getMarketplaceDetail(auth, card.slug);
+        await api.installMarketplace(auth, detail.versionId);
+        const meta = getPluginStoreMeta(card.slug, {
+          label: card.name,
+          description: card.description,
+          category: card.category,
+          useCases: card.useCases,
+        });
+        toast(`已安装「${meta.displayName}」，正在为你打开授权配置`, "success");
+        setMarketConnectors((prev) => prev.filter((item) => item.slug !== card.slug));
+        setPendingAuthAfterInstallSlug(card.slug);
+        reload();
+      } catch (e) {
+        toast(errText(e, `安装「${card.name}」失败，请稍后重试`), "error");
+      } finally {
+        setInstallingMarketSlug(null);
+      }
+    },
+    [auth, installingMarketSlug, reload, toast],
+  );
+
+  // 社区插件静默安装并 reload 后，自动打开详情并拉起对应授权弹层
   useEffect(() => {
-    if (loading || !autoAuthorizePluginSlug) return
-    // 定位到的插件直接打开它的详情页（提示 / 绑定弹层都在详情里）。
-    setSelected(autoAuthorizePluginSlug)
-    if (localPlugins.some((p) => p.name === autoAuthorizePluginSlug)) {
-      onAutoAuthorizeConsumed?.()
-      return
+    if (loading || !pendingAuthAfterInstallSlug) return;
+    const targetSlug = pendingAuthAfterInstallSlug;
+    const plugin = runtimeCatalog.find((item) => item.slug === targetSlug);
+    const providerCard = plugin ? undefined : unified.find((u) => u.slug === targetSlug);
+    if (!plugin && !providerCard) return;
+
+    setPendingAuthAfterInstallSlug(null);
+    setSelected(targetSlug);
+    if (plugin && plugin.installedCurrent && plugin.available) {
+      setSetupRuntimeAccountId(null);
+      setSetupRuntimeFor(plugin);
+      return;
     }
-    const plugin = runtimeCatalog.find((item) => item.slug === autoAuthorizePluginSlug)
+    if (providerCard) {
+      const canLaunchBind =
+        providerCard.slug !== "github" &&
+        (providerCard.system === "v1" || (providerCard.management.canBind && !!providerCard.decl));
+      if (canLaunchBind) {
+        startBind(providerCard);
+      }
+    }
+  }, [loading, pendingAuthAfterInstallSlug, runtimeCatalog, startBind, unified]);
+
+  useEffect(() => {
+    if (loading || !autoAuthorizePluginSlug) return;
+    // 定位到的插件直接打开它的详情页（提示 / 绑定弹层都在详情里）。
+    setSelected(autoAuthorizePluginSlug);
+    if (localPlugins.some((p) => p.name === autoAuthorizePluginSlug)) {
+      onAutoAuthorizeConsumed?.();
+      return;
+    }
+    const plugin = runtimeCatalog.find((item) => item.slug === autoAuthorizePluginSlug);
     const account = runtimeAccounts.find(
       (item) => item.provider === autoAuthorizePluginSlug && item.executable,
-    )
+    );
     const staleAccount = runtimeAccounts.find(
       (item) => item.provider === autoAuthorizePluginSlug && !item.executable,
-    )
-    onAutoAuthorizeConsumed?.()
-    setCardNotice(null)
-    setErr(null)
-    // API 插件（v1 / 声明式）也能被定位（OCV5-379）：AI 市场里点内置插件、已安装页「去绑定」都走这里。
-    // 改造前这里只认浏览器插件，API 插件会落到下面「尚未安装到当前版本」的误报。
-    const providerCard = plugin ? undefined : unified.find((u) => u.slug === autoAuthorizePluginSlug)
+    );
+    onAutoAuthorizeConsumed?.();
+    setCardNotice(null);
+    setErr(null);
+    // API 插件（v1 / 声明式）也能被定位（OCV5-379）：点击内置插件、已安装页「去绑定」都走这里。
+    const providerCard = plugin ? undefined : unified.find((u) => u.slug === autoAuthorizePluginSlug);
     if (providerCard) {
       const count =
         (v1ConnsBySlug.get(providerCard.slug)?.length ?? 0) +
-        (providerCard.system === 'declarative'
+        (providerCard.system === "declarative"
           ? (declConnsBySlug.get(providerCard.slug)?.length ?? 0)
-          : 0)
+          : 0);
       if (count > 0) {
         const isPublic =
-          providerCard.system === 'declarative' &&
-          isPublicAuthMode(providerCard.management.contract?.authMode)
+          providerCard.system === "declarative" &&
+          isPublicAuthMode(providerCard.management.contract?.authMode);
         setCardNotice({
           slug: providerCard.slug,
-          tone: 'success',
+          tone: "success",
           text: isPublic
             ? `${providerCard.label}已启用，可以直接让助手使用。`
             : `${providerCard.label}已连接 ${count} 个账号；需要再绑一个时点「绑定」。`,
-        })
-        return
+        });
+        return;
       }
-      const bindable = providerCard.slug !== 'github' && (
-        providerCard.system === 'v1'
+      const bindable =
+        providerCard.slug !== "github" &&
+        (providerCard.system === "v1"
           ? // GitHub v1 绑定是整页跳转 OAuth —— 不在用户没点「绑定」时自动离开页面。
-            providerCard.slug !== 'github'
-          : providerCard.management.canBind && !!providerCard.decl)
+            providerCard.slug !== "github"
+          : providerCard.management.canBind && !!providerCard.decl);
       if (bindable) {
-        startBind(providerCard)
-        return
+        startBind(providerCard);
+        return;
       }
       setCardNotice({
         slug: providerCard.slug,
-        tone: providerCard.slug === 'github' || providerCard.system === 'v1' ? 'success' : 'warning',
+        tone: providerCard.slug === "github" || providerCard.system === "v1" ? "success" : "warning",
         text:
-          providerCard.slug === 'github' || providerCard.system === 'v1'
+          providerCard.slug === "github" || providerCard.system === "v1"
             ? `点「绑定」即可连接${providerCard.label}账号。`
             : `${providerCard.label}当前不可用，请稍后重试。`,
-      })
-      return
+      });
+      return;
     }
     if (account) {
       setCardNotice({
         slug: autoAuthorizePluginSlug,
-        tone: 'success',
-        text: plugin?.slug === 'literature-db' ? '文献数据库账号已连接。' : `${plugin?.label ?? '插件'}账号已授权，无需重复扫码。`,
-      })
-      return
+        tone: "success",
+        text:
+          plugin?.slug === "literature-db"
+            ? "文献数据库账号已连接。"
+            : `${plugin?.label ?? "插件"}账号已授权，无需重复扫码。`,
+      });
+      return;
     }
     if (staleAccount) {
       // 失效不再让用户先走一遍破坏性解绑：账号行内就有「重新扫码授权」，这里只做定位指引。
       setCardNotice({
         slug: autoAuthorizePluginSlug,
-        tone: 'warning',
-        text: plugin?.slug === 'literature-db' ? (pluginAccountState(staleAccount, plugin).needsReauth ? '文献数据库登录已失效，请点击账号行上的「重新登录」。' : '文献数据库登录已保存，检索暂未启用。') : `${plugin?.label ?? '插件'}账号的登录已失效，点击账号行上的「重新扫码授权」即可恢复。`,
-      })
-      return
+        tone: "warning",
+        text:
+          plugin?.slug === "literature-db"
+            ? pluginAccountState(staleAccount, plugin).needsReauth
+              ? "文献数据库登录已失效，请点击账号行上的「重新登录」。"
+              : "文献数据库登录已保存，检索暂未启用。"
+            : `${plugin?.label ?? "插件"}账号的登录已失效，点击账号行上的「重新扫码授权」即可恢复。`,
+      });
+      return;
     }
     if (plugin?.installedCurrent && plugin.available) {
-      setSetupRuntimeAccountId(null)
-      setSetupRuntimeFor(plugin)
-      return
+      setSetupRuntimeAccountId(null);
+      setSetupRuntimeFor(plugin);
+      return;
     }
     // 「这一个 Plugin 没装到当前版本」是单卡问题，不该占用为「整表读不到」保留的顶层 err
     // 通道 —— 反馈要渲染在发起它的容器里（承接 manage 审计 M-20）。
     setCardNotice({
       slug: autoAuthorizePluginSlug,
-      tone: 'warning',
-      text: `${plugin?.label ?? '插件'}尚未安装到当前版本，请返回市场完成安装或更新后重试。`,
-    })
+      tone: "warning",
+      text: `${plugin?.label ?? "插件"}尚未安装到当前版本，请返回市场完成安装或更新后重试。`,
+    });
   }, [
     autoAuthorizePluginSlug,
     declConnsBySlug,
@@ -406,7 +548,7 @@ export function ConnectorsTab({
     startBind,
     unified,
     v1ConnsBySlug,
-  ])
+  ]);
 
   const unbind = useCallback(
     async (conn: UnifiedConnection) => {
@@ -421,11 +563,9 @@ export function ConnectorsTab({
       try {
         if (conn.system === "declarative") await api.unbindDeclarativeConnector(auth, conn.id);
         else await api.deleteConnector(auth, conn.id);
-        // 行会消失 → 反馈不能留在原地，走 toast。
         toast(`已解绑「${name}」`, "success");
         reload();
       } catch (e) {
-        // 失败时行还在 → 就地渲染在这张卡片里。
         setCardNotice({ slug: conn.provider, tone: "danger", text: errText(e, "解绑失败") });
       }
     },
@@ -456,7 +596,6 @@ export function ConnectorsTab({
       try {
         await api.renameConnector(auth, conn.id, displayName);
         reload();
-        // 改完只 reload 的话，用户看不出到底改没改（承接 manage 审计 M-21）。
         toast(displayName ? "已改名" : "已清空备注名", "success");
       } catch (e) {
         setCardNotice({ slug: conn.provider, tone: "danger", text: errText(e, "重命名失败") });
@@ -485,7 +624,7 @@ export function ConnectorsTab({
       if (c.installation !== "marketplace" || c.connectionCount > 0) return;
       const ok = await confirm({
         title: `卸载插件「${c.label}」?`,
-        body: "卸载后不能再绑定或执行；以后仍可从 AI 市场重新安装。",
+        body: "卸载后不能再绑定或执行；以后仍可重新安装。",
         confirmText: "卸载",
         danger: true,
       });
@@ -504,166 +643,155 @@ export function ConnectorsTab({
 
   const revokeRuntimeAccount = useCallback(
     async (account: RuntimePluginAccount) => {
-      const name = account.displayName || account.accountHint || account.provider
+      const name = account.displayName || account.accountHint || account.provider;
       const ok = await confirm({
         title: `解绑「${name}」?`,
-        body: '解绑后插件将立即无法访问该账号，加密保存的登录状态会被销毁。此操作不可撤销。',
-        confirmText: '解绑',
+        body: "解绑后插件将立即无法访问该账号，加密保存的登录状态会被销毁。此操作不可撤销。",
+        confirmText: "解绑",
         danger: true,
-      })
-      if (!ok) return
-      setCardNotice(null)
-      setErr(null)
+      });
+      if (!ok) return;
+      setCardNotice(null);
+      setErr(null);
       try {
-        await api.revokePluginAccount(auth, account.id)
-        toast(`已解绑「${name}」`, 'success')
-        reload()
+        await api.revokePluginAccount(auth, account.id);
+        toast(`已解绑「${name}」`, "success");
+        reload();
       } catch (e) {
         setCardNotice({
           slug: account.provider,
-          tone: 'danger',
-          text: errText(e, '解绑插件账号失败'),
-        })
+          tone: "danger",
+          text: errText(e, "解绑插件账号失败"),
+        });
       }
     },
     [auth, confirm, reload, toast],
-  )
+  );
 
-  /**
-   * 微博当前版本账号直接原位换新登录状态：新扫码成功前旧连接仍可用；失败或取消不动旧状态。
-   * 旧版本账号与知识星球继续走原有解绑后重建，避免把跨版本迁移混进本次修复。
-   */
   const reauthorizeRuntimeAccount = useCallback(
     async (account: RuntimePluginAccount, plugin: RuntimePluginCatalogEntry) => {
-      if (plugin.slug === 'literature-db') {
-        setCardNotice(null)
-        setErr(null)
-        setSetupRuntimeAccountId(account.id)
-        setSetupRuntimeFor(plugin)
-        return
+      if (plugin.slug === "literature-db") {
+        setCardNotice(null);
+        setErr(null);
+        setSetupRuntimeAccountId(account.id);
+        setSetupRuntimeFor(plugin);
+        return;
       }
       const relinkInPlace =
         managedPluginProvider(plugin.slug).qrRelink &&
         plugin.installedCurrent &&
-        account.versionId === plugin.versionId
+        account.versionId === plugin.versionId;
       const ok = await confirm({
         title: `重新登录「${plugin.label}」?`,
         body: relinkInPlace
-          ? '新扫码成功前会保留当前登录状态；成功后将替换登录，并自动关闭写入能力和免逐次确认，需重新手动开启。'
-          : '将销毁当前登录状态并打开扫码弹层，扫码完成后重新绑定。',
-        confirmText: '重新扫码登录',
-      })
-      if (!ok) return
-      setCardNotice(null)
-      setErr(null)
+          ? "新扫码成功前会保留当前登录状态；成功后将替换登录，并自动关闭写入能力和免逐次确认，需重新手动开启。"
+          : "将销毁当前登录状态并打开扫码弹层，扫码完成后重新绑定。",
+        confirmText: "重新扫码登录",
+      });
+      if (!ok) return;
+      setCardNotice(null);
+      setErr(null);
       if (relinkInPlace) {
-        setSetupRuntimeAccountId(account.id)
-        setSetupRuntimeFor(plugin)
-        return
+        setSetupRuntimeAccountId(account.id);
+        setSetupRuntimeFor(plugin);
+        return;
       }
       try {
-        await api.revokePluginAccount(auth, account.id)
-        setSetupRuntimeAccountId(null)
-        setSetupRuntimeFor(plugin)
-        reload()
+        await api.revokePluginAccount(auth, account.id);
+        setSetupRuntimeAccountId(null);
+        setSetupRuntimeFor(plugin);
+        reload();
       } catch (e) {
         setCardNotice({
           slug: plugin.slug,
-          tone: 'danger',
-          text: errText(e, '重新授权失败，请稍后重试'),
-        })
+          tone: "danger",
+          text: errText(e, "重新授权失败，请稍后重试"),
+        });
       }
     },
     [auth, confirm, reload],
-  )
+  );
 
   const updateRuntimePlugin = useCallback(
     async (plugin: RuntimePluginCatalogEntry, accountCount: number) => {
-      if (!plugin.latestVersionId || !plugin.updateAvailable || accountCount > 0) return
-      setCardNotice(null)
-      setErr(null)
+      if (!plugin.latestVersionId || !plugin.updateAvailable || accountCount > 0) return;
+      setCardNotice(null);
+      setErr(null);
       try {
-        await api.installMarketplace(auth, plugin.latestVersionId)
+        await api.installMarketplace(auth, plugin.latestVersionId);
         toast(
           plugin.installed
-            ? `「${plugin.label}」已更新到 v${plugin.latestVersion ?? ''}`.trim()
+            ? `「${plugin.label}」已更新到 v${plugin.latestVersion ?? ""}`.trim()
             : `「${plugin.label}」已重新安装`,
-          'success',
-        )
-        reload()
+          "success",
+        );
+        reload();
       } catch (e) {
         setCardNotice({
           slug: plugin.slug,
-          tone: 'danger',
-          text: errText(e, plugin.installed ? '更新插件失败' : '重新安装插件失败'),
-        })
+          tone: "danger",
+          text: errText(e, plugin.installed ? "更新插件失败" : "重新安装插件失败"),
+        });
       }
     },
     [auth, reload, toast],
-  )
+  );
 
   const uninstallRuntimePlugin = useCallback(
     async (plugin: RuntimePluginCatalogEntry, accountCount: number) => {
-      if (!plugin.installed || accountCount > 0) return
+      if (!plugin.installed || accountCount > 0) return;
       const ok = await confirm({
         title: `卸载插件「${plugin.label}」?`,
-        body: '卸载后不能再执行该插件；以后仍可从 AI 市场重新安装。',
-        confirmText: '卸载',
+        body: "卸载后不能再执行该插件；以后仍可重新安装。",
+        confirmText: "卸载",
         danger: true,
-      })
-      if (!ok) return
-      setCardNotice(null)
-      setErr(null)
+      });
+      if (!ok) return;
+      setCardNotice(null);
+      setErr(null);
       try {
-        await api.uninstallMarketplace(auth, plugin.slug)
-        toast(`已卸载「${plugin.label}」`, 'success')
-        reload()
+        await api.uninstallMarketplace(auth, plugin.slug);
+        toast(`已卸载「${plugin.label}」`, "success");
+        reload();
       } catch (e) {
-        setCardNotice({ slug: plugin.slug, tone: 'danger', text: errText(e, '卸载插件失败') })
+        setCardNotice({ slug: plugin.slug, tone: "danger", text: errText(e, "卸载插件失败") });
       }
     },
     [auth, confirm, reload, toast],
-  )
+  );
 
-  /**
-   * 卡片按**连接状态**分两组，而不是按后端分层（运行时 / 声明式 / v1）。
-   * 后端分层对用户没有意义；用户心里只有"哪些已经能用了 / 还能加什么"。
-   * 已连接组内失效的排最前 —— 需要处理的东西必须先被看见。
-   */
   const pluginCards = runtimeCatalog.map((plugin) => {
-    const accounts = runtimeAccounts.filter((account) => account.provider === plugin.slug)
+    const accounts = runtimeAccounts.filter((account) => account.provider === plugin.slug);
     return {
-      kind: 'plugin' as const,
+      kind: "plugin" as const,
       key: plugin.slug,
       plugin,
       accounts,
       connected: accounts.length > 0,
-      broken: accounts.filter((account) => pluginAccountState(account, plugin).tone !== 'success')
+      broken: accounts.filter((account) => pluginAccountState(account, plugin).tone !== "success")
         .length,
-    }
-  })
+    };
+  });
   const providerCards = unified.map((u) => {
     const connections =
-      u.system === 'declarative'
+      u.system === "declarative"
         ? [...(declConnsBySlug.get(u.slug) ?? []), ...(v1ConnsBySlug.get(u.slug) ?? [])]
-        : (v1ConnsBySlug.get(u.slug) ?? [])
+        : (v1ConnsBySlug.get(u.slug) ?? []);
     return {
-      kind: 'provider' as const,
+      kind: "provider" as const,
       key: u.slug,
       u,
       connections,
       connected: connections.length > 0,
-      broken: connections.filter((c) => c.status === 'error').length,
-    }
-  })
-  type CatalogCard = (typeof pluginCards)[number] | (typeof providerCards)[number]
-  const allCards: CatalogCard[] = [...pluginCards, ...providerCards]
-  const connectedCards = allCards.filter((c) => c.connected).sort((a, b) => b.broken - a.broken)
-  const availableCards = allCards.filter((c) => !c.connected)
-  // 只有两组都非空才出组标题 —— 单组时标题是纯噪音。
-  const grouped = connectedCards.length + localPlugins.length > 0 && availableCards.length > 0
+      broken: connections.filter((c) => c.status === "error").length,
+    };
+  });
+  type CatalogCard = (typeof pluginCards)[number] | (typeof providerCards)[number];
+  const allCards: CatalogCard[] = [...pluginCards, ...providerCards];
+  const connectedCards = allCards.filter((c) => c.connected).sort((a, b) => b.broken - a.broken);
+  const availableCards = allCards.filter((c) => !c.connected);
+  const grouped = connectedCards.length + localPlugins.length > 0 && availableCards.length > 0;
 
-  // 一级列表每行的状态与 AI 市场同一判据（OCV5-379 插件目录）。
   const directory = useMemo(
     () =>
       new Map(
@@ -675,80 +803,92 @@ export function ConnectorsTab({
         }).map((e) => [e.slug, e]),
       ),
     [data, management, declConnections, runtimeCatalog, runtimeAccounts, localPlugins],
-  )
+  );
+
   const rowOf = (key: string): PluginRowModel => {
-    const e = directory.get(key)
+    const e = directory.get(key);
     return {
       key,
       label: e?.label ?? localPlugins.find((p) => p.name === key)?.displayName ?? key,
-      status: e?.stateLabel ?? '',
-      tone: e?.tone ?? 'neutral',
-      runtime: e?.runtime ?? 'api',
+      status: e?.stateLabel ?? "",
+      tone: e?.tone ?? "neutral",
+      runtime: e?.runtime ?? "api",
       enabled: !disabled.has(key),
       enablementKnown: preferencesKnown,
-    }
-  }
+    };
+  };
 
   /** 启用开关：乐观更新，PATCH 偏好失败就回滚并提示。 */
   const setEnabled = async (key: string, label: string, enabled: boolean) => {
-    if (!preferencesKnown) return
-    const prev = storedDisabled
-    const prevOptedIn = optedIn
-    const next = new Set(prev)
-    if (enabled) next.delete(key)
-    else next.add(key)
-    // 默认关闭的插件：打开 = 记进 enabled_plugins，关掉 = 移出（OCV5-388）。
-    const defaultOff = localPlugins.some((p) => p.name === key && p.defaultEnabled === false)
-    const nextOptedIn = new Set(prevOptedIn)
-    if (enabled) nextOptedIn.add(key)
-    else nextOptedIn.delete(key)
-    setStoredDisabled(next)
-    if (defaultOff) setOptedIn(nextOptedIn)
-    setToggling(key)
+    if (!preferencesKnown) return;
+    const prev = storedDisabled;
+    const prevOptedIn = optedIn;
+    const next = new Set(prev);
+    if (enabled) next.delete(key);
+    else next.add(key);
+    const defaultOff = localPlugins.some((p) => p.name === key && p.defaultEnabled === false);
+    const nextOptedIn = new Set(prevOptedIn);
+    if (enabled) nextOptedIn.add(key);
+    else nextOptedIn.delete(key);
+    setStoredDisabled(next);
+    if (defaultOff) setOptedIn(nextOptedIn);
+    setToggling(key);
     try {
       await api.patchPreferences(auth, {
         disabled_plugins: [...next].sort(),
         ...(defaultOff ? { enabled_plugins: [...nextOptedIn].sort() } : {}),
-      })
-      toast(enabled ? `已启用「${label}」` : `已停用「${label}」，助手暂时不会调用它`, 'success')
+      });
+      toast(enabled ? `已启用「${label}」` : `已停用「${label}」，助手暂时不会调用它`, "success");
     } catch (e) {
-      setStoredDisabled(prev)
-      setOptedIn(prevOptedIn)
-      toast(errText(e, enabled ? '启用失败，请重试' : '停用失败，请重试'), 'error')
+      setStoredDisabled(prev);
+      setOptedIn(prevOptedIn);
+      toast(errText(e, enabled ? "启用失败，请重试" : "停用失败，请重试"), "error");
     } finally {
-      setToggling(null)
+      setToggling(null);
     }
-  }
+  };
 
   const renderRow = (key: string) => {
-    const row = rowOf(key)
-    const card = allCards.find((item) => item.key === key)
-    const canConnect = preferencesKnown && row.enabled && card && !card.connected && (
-      card.kind === 'provider'
-        ? card.u.slug === 'github' && data?.providers.some((p) => p.id === 'github') ||
-          card.u.system === 'v1' || card.u.management.canBind
-        : card.plugin.installedCurrent && card.plugin.available)
+    const row = rowOf(key);
+    const card = allCards.find((item) => item.key === key);
+    const canConnect =
+      preferencesKnown &&
+      row.enabled &&
+      card &&
+      !card.connected &&
+      (card.kind === "provider"
+        ? (card.u.slug === "github" && data?.providers.some((p) => p.id === "github")) ||
+          card.u.system === "v1" ||
+          card.u.management.canBind
+        : card.plugin.installedCurrent && card.plugin.available);
     return (
       <PluginRow
         key={key}
-        // 本机插件没有卡片(不需要账号),按已连接处理。
         row={{ ...row, connected: card ? card.connected : true }}
         busy={!preferencesKnown || toggling === key}
         onOpen={() => setSelected(key)}
-        onConnect={canConnect ? () => {
-          setSelected(key)
-          if (card.kind === 'provider') startBind(card.u)
-          else { setSetupRuntimeAccountId(null); setSetupRuntimeFor(card.plugin) }
-        } : undefined}
+        onConnect={
+          canConnect
+            ? () => {
+                setSelected(key);
+                if (card.kind === "provider") startBind(card.u);
+                else {
+                  setSetupRuntimeAccountId(null);
+                  setSetupRuntimeFor(card.plugin);
+                }
+              }
+            : undefined
+        }
         onToggle={(on) => void setEnabled(key, row.label, on)}
       />
-    )
-  }
-  const selectedCard = selected ? allCards.find((c) => c.key === selected) : undefined
-  const selectedLocal = selected ? localPlugins.find((p) => p.name === selected) : undefined
+    );
+  };
+
+  const selectedCard = selected ? allCards.find((c) => c.key === selected) : undefined;
+  const selectedLocal = selected ? localPlugins.find((p) => p.name === selected) : undefined;
 
   const renderCard = (card: CatalogCard) => {
-    if (card.kind !== 'plugin') return renderProviderCard(card)
+    if (card.kind !== "plugin") return renderProviderCard(card);
     return (
       <RuntimePluginCard
         key={card.key}
@@ -758,59 +898,59 @@ export function ConnectorsTab({
         notice={noticeFor(card.plugin.slug)}
         onDismissNotice={dismissNotice}
         onAuthorize={() => {
-          setCardNotice(null)
-          setErr(null)
-          setSetupRuntimeAccountId(null)
-          setSetupRuntimeFor(card.plugin)
+          setCardNotice(null);
+          setErr(null);
+          setSetupRuntimeAccountId(null);
+          setSetupRuntimeFor(card.plugin);
         }}
         onUpdate={() => updateRuntimePlugin(card.plugin, card.accounts.length)}
         onUninstall={() => uninstallRuntimePlugin(card.plugin, card.accounts.length)}
         onRevoke={(account) => revokeRuntimeAccount(account)}
         onReauthorize={(account) => reauthorizeRuntimeAccount(account, card.plugin)}
         onWriteAccessChanged={(enabled) => {
-          setErr(null)
+          setErr(null);
           setCardNotice({
             slug: card.plugin.slug,
-            tone: 'success',
+            tone: "success",
             text: enabled
-              ? `${card.plugin.label}写入能力已开启；默认仍需在对话中逐次确认，免逐次确认需另行同意。${card.plugin.slug === 'knowledge-planet' ? '无人值守自动回复仍由独立开关控制。' : ''}`
+              ? `${card.plugin.label}写入能力已开启；默认仍需在对话中逐次确认，免逐次确认需另行同意。${card.plugin.slug === "knowledge-planet" ? "无人值守自动回复仍由独立开关控制。" : ""}`
               : `${card.plugin.label}写入能力已关闭。`,
-          })
-          reload()
+          });
+          reload();
         }}
         onWriteAccessError={(error) =>
           setCardNotice({
             slug: card.plugin.slug,
-            tone: 'danger',
-            text: errText(error, '切换插件写入能力失败'),
+            tone: "danger",
+            text: errText(error, "切换插件写入能力失败"),
           })
         }
         onWritePreapprovalChanged={(enabled) => {
-          setErr(null)
+          setErr(null);
           setCardNotice({
             slug: card.plugin.slug,
-            tone: 'success',
+            tone: "success",
             text: enabled
-              ? `${card.plugin.label}“免逐次确认”已开启；Agent 可直接执行所有已开放写入动作，不再展示确认卡。${card.plugin.slug === 'knowledge-planet' ? '无人值守自动回复仍由独立开关控制。' : ''}`
+              ? `${card.plugin.label}“免逐次确认”已开启；Agent 可直接执行所有已开放写入动作，不再展示确认卡。${card.plugin.slug === "knowledge-planet" ? "无人值守自动回复仍由独立开关控制。" : ""}`
               : `${card.plugin.label}“免逐次确认”已关闭；后续写入恢复逐次确认。`,
-          })
-          reload()
+          });
+          reload();
         }}
         onWritePreapprovalError={(error) =>
           setCardNotice({
             slug: card.plugin.slug,
-            tone: 'danger',
-            text: errText(error, '切换插件免逐次确认失败'),
+            tone: "danger",
+            text: errText(error, "切换插件免逐次确认失败"),
           })
         }
       />
-    )
-  }
+    );
+  };
 
-  const renderProviderCard = (card: Extract<CatalogCard, { kind: 'provider' }>) => {
-    const u = card.u
-    const githubOauth = u.slug === 'github' && data?.providers.some((p) => p.id === 'github')
-    const management = u.system === 'declarative' ? u.management : undefined
+  const renderProviderCard = (card: Extract<CatalogCard, { kind: "provider" }>) => {
+    const u = card.u;
+    const githubOauth = u.slug === "github" && data?.providers.some((p) => p.id === "github");
+    const managementMeta = u.system === "declarative" ? u.management : undefined;
     return (
       <ProviderCard
         key={card.key}
@@ -818,35 +958,49 @@ export function ConnectorsTab({
         label={u.label}
         description={u.description}
         capabilityLabel={
-          u.system === 'declarative'
+          u.system === "declarative"
             ? u.decl
               ? declarativeCapabilityLabel(u.decl.actions)
-              : '当前不可用'
+              : "当前不可用"
             : connectorCapabilityLabel(u.slug)
         }
         connections={card.connections}
         notice={noticeFor(u.slug)}
         onDismissNotice={dismissNotice}
         onBind={() => startBind(u)}
-        canBind={githubOauth || (management ? management.canBind : true)}
-        onBindToken={githubOauth && u.system === 'declarative' && u.management.canBind && u.decl
-          ? () => setBindDeclFor(u.decl) : undefined}
-        management={management}
-        onOpenMarketplace={onOpenMarketplace}
-        onUpdate={management ? () => updateMarketConnector(management) : undefined}
-        onUninstallMarket={management ? () => uninstallMarketConnector(management) : undefined}
+        canBind={githubOauth || (managementMeta ? managementMeta.canBind : true)}
+        onBindToken={
+          githubOauth && u.system === "declarative" && u.management.canBind && u.decl
+            ? () => setBindDeclFor(u.decl)
+            : undefined
+        }
+        management={managementMeta}
+        onOpenMarketplace={isWorkspace ? undefined : onOpenMarketplace}
+        onUpdate={managementMeta ? () => updateMarketConnector(managementMeta) : undefined}
+        onUninstallMarket={
+          managementMeta ? () => uninstallMarketConnector(managementMeta) : undefined
+        }
         onUnbind={unbind}
         onRename={rename}
         onRelink={(c) => relink(u, c)}
       />
-    )
-  }
+    );
+  };
 
-  const preferencesNotice = !loading && !preferencesKnown ? (
-    <Alert tone="info" density="compact" action={<Button size="sm" variant="secondary" onClick={retry}>重试</Button>}>
-      暂时读不到插件启用状态，恢复后才能修改开关。
-    </Alert>
-  ) : null
+  const preferencesNotice =
+    !loading && !preferencesKnown ? (
+      <Alert
+        tone="info"
+        density="compact"
+        action={
+          <Button size="sm" variant="secondary" onClick={retry}>
+            重试
+          </Button>
+        }
+      >
+        暂时读不到插件启用状态，恢复后才能修改开关。
+      </Alert>
+    ) : null;
 
   const dialogs = (
     <>
@@ -868,42 +1022,56 @@ export function ConnectorsTab({
           reload();
         }}
       />
-      {setupRuntimeFor?.slug === 'literature-db' ? <LiteratureSetupDialog
-        key={`${setupRuntimeFor.versionId}:${setupRuntimeAccountId ?? 'new'}`}
-        auth={auth}
-        plugin={setupRuntimeFor}
-        relinkAccountId={setupRuntimeAccountId}
-        onClose={() => { setSetupRuntimeFor(null); setSetupRuntimeAccountId(null); reload() }}
-        onBound={(agentReady) => {
-          setCardNotice({ slug: 'literature-db', tone: 'success', text: agentReady ? '文献数据库登录已保存，可以检索文献。' : '登录信息已加密保存，检索尚未启用。' })
-          reload()
-        }}
-      /> : <ManagedBrowserSetupDialog
-        key={`${setupRuntimeFor?.versionId ?? 'closed'}:${setupRuntimeAccountId ?? 'new'}`}
-        auth={auth}
-        plugin={setupRuntimeFor}
-        relinkAccountId={setupRuntimeAccountId}
-        onClose={() => {
-          setSetupRuntimeFor(null)
-          setSetupRuntimeAccountId(null)
-        }}
-        onBound={(agentReady) => {
-          setErr(null)
-          const label = setupRuntimeFor?.label ?? '插件'
-          // 授权结果落在**那张卡片上**：弹层关掉后用户回到列表，提示就在他刚授权的那张卡里。
-          if (setupRuntimeFor)
+      {setupRuntimeFor?.slug === "literature-db" ? (
+        <LiteratureSetupDialog
+          key={`${setupRuntimeFor.versionId}:${setupRuntimeAccountId ?? "new"}`}
+          auth={auth}
+          plugin={setupRuntimeFor}
+          relinkAccountId={setupRuntimeAccountId}
+          onClose={() => {
+            setSetupRuntimeFor(null);
+            setSetupRuntimeAccountId(null);
+            reload();
+          }}
+          onBound={(agentReady) => {
             setCardNotice({
-              slug: setupRuntimeFor.slug,
-              tone: 'success',
-              text: setupRuntimeAccountId
-                ? `${label}登录已更新；为保护新账号，写入能力和免逐次确认均已关闭，可按需重新开启。`
-                : agentReady
-                  ? `${label}账号已授权，Agent 现在可以直接读取相关内容；写入能力默认关闭。`
-                  : `${label}登录信息已加密保存；系统完成插件升级后会自动启用。`,
-            })
-          reload()
-        }}
-      />}
+              slug: "literature-db",
+              tone: "success",
+              text: agentReady
+                ? "文献数据库登录已保存，可以检索文献。"
+                : "登录信息已加密保存，检索尚未启用。",
+            });
+            reload();
+          }}
+        />
+      ) : (
+        <ManagedBrowserSetupDialog
+          key={`${setupRuntimeFor?.versionId ?? "closed"}:${setupRuntimeAccountId ?? "new"}`}
+          auth={auth}
+          plugin={setupRuntimeFor}
+          relinkAccountId={setupRuntimeAccountId}
+          onClose={() => {
+            setSetupRuntimeFor(null);
+            setSetupRuntimeAccountId(null);
+          }}
+          onBound={(agentReady) => {
+            setErr(null);
+            const label = setupRuntimeFor?.label ?? "插件";
+            if (setupRuntimeFor) {
+              setCardNotice({
+                slug: setupRuntimeFor.slug,
+                tone: "success",
+                text: setupRuntimeAccountId
+                  ? `${label}登录已更新；为保护新账号，写入能力和免逐次确认均已关闭，可按需重新开启。`
+                  : agentReady
+                    ? `${label}账号已授权，Agent 现在可以直接读取相关内容；写入能力默认关闭。`
+                    : `${label}登录信息已加密保存；系统完成插件升级后会自动启用。`,
+              });
+            }
+            reload();
+          }}
+        />
+      )}
       <SimplePresetConnectModal
         auth={auth}
         open={presetConnectTarget != null}
@@ -912,15 +1080,15 @@ export function ConnectorsTab({
         onClose={() => setPresetConnectTarget(null)}
         onSaved={(saved) => {
           setRemoteMcpServers((prev) => {
-            const exists = prev.some((s) => s.id === saved.id)
-            return exists ? prev.map((s) => (s.id === saved.id ? saved : s)) : [saved, ...prev]
-          })
+            const exists = prev.some((s) => s.id === saved.id);
+            return exists ? prev.map((s) => (s.id === saved.id ? saved : s)) : [saved, ...prev];
+          });
           toast(
             presetConnectTarget?.editingServer
               ? `已更新「${saved.name}」`
               : `「${saved.name}」已安装并连接就绪`,
-            'success',
-          )
+            "success",
+          );
         }}
       />
       <PluginDeveloperDrawer
@@ -930,64 +1098,82 @@ export function ConnectorsTab({
         onServersChange={setRemoteMcpServers}
         onConnectorPublished={retry}
         onAskInChat={onAskInChat}
-        onOpenMarketplace={onOpenMarketplace}
+        onOpenPublish={onOpenPublish}
         initialAddOpen={remoteMcpCreateOpen}
         initialOpenApiOpen={openApiImportOpen}
       />
       {confirmEl}
     </>
-  )
+  );
 
   const existingPluginSlugSet = useMemo(() => {
-    const out = new Set<string>()
-    for (const c of allCards) out.add(c.key)
-    for (const p of localPlugins) out.add(p.name)
-    return out
-  }, [allCards, localPlugins])
+    const out = new Set<string>();
+    for (const c of allCards) out.add(c.key);
+    for (const p of localPlugins) out.add(p.name);
+    return out;
+  }, [allCards, localPlugins]);
 
   const consumerStorePresets = useMemo(
     () => getConsumerStorePresets(existingPluginSlugSet),
     [existingPluginSlugSet],
-  )
+  );
+
+  const presetSlugSet = useMemo(
+    () => new Set(consumerStorePresets.map((p) => p.slug)),
+    [consumerStorePresets],
+  );
+
+  // 未安装的市场社区 connector（自动去重内置/预设插件，直融推荐流）
+  const discoverableMarketConnectors = useMemo(
+    () =>
+      marketConnectors.filter(
+        (card) => !existingPluginSlugSet.has(card.slug) && !presetSlugSet.has(card.slug),
+      ),
+    [existingPluginSlugSet, marketConnectors, presetSlugSet],
+  );
 
   const matchedServerByPresetSlug = useMemo(() => {
-    const map = new Map<string, RemoteMcpServerView>()
+    const map = new Map<string, RemoteMcpServerView>();
     for (const preset of consumerStorePresets) {
-      const matched = findMatchingServerForPreset(preset, remoteMcpServers)
-      if (matched) map.set(preset.slug, matched)
+      const matched = findMatchingServerForPreset(preset, remoteMcpServers);
+      if (matched) map.set(preset.slug, matched);
     }
-    return map
-  }, [consumerStorePresets, remoteMcpServers])
+    return map;
+  }, [consumerStorePresets, remoteMcpServers]);
 
   const customRemoteServers = useMemo(() => {
-    const matchedIds = new Set(Array.from(matchedServerByPresetSlug.values()).map((s) => s.id))
-    return remoteMcpServers.filter((srv) => !matchedIds.has(srv.id))
-  }, [matchedServerByPresetSlug, remoteMcpServers])
+    const matchedIds = new Set(Array.from(matchedServerByPresetSlug.values()).map((s) => s.id));
+    return remoteMcpServers.filter((srv) => !matchedIds.has(srv.id));
+  }, [matchedServerByPresetSlug, remoteMcpServers]);
 
   const selectedPreset = selected
     ? consumerStorePresets.find((p) => p.slug === selected)
-    : undefined
+    : undefined;
   const selectedCustomServer =
     selected && selected.startsWith(CUSTOM_REMOTE_KEY_PREFIX)
       ? remoteMcpServers.find((s) => s.id === selected.slice(CUSTOM_REMOTE_KEY_PREFIX.length))
-      : undefined
+      : undefined;
+  const selectedMarketCard =
+    selected && !selectedCard && !selectedLocal && !selectedPreset && !selectedCustomServer
+      ? discoverableMarketConnectors.find((c) => c.slug === selected)
+      : undefined;
 
-  // workspace 态详情页：复刻 Codex 消费级商店详情页（品牌大图标 + 柔和渐变示例卡 + 吸底安装胶囊）
+  // workspace 态详情页（对齐参考图 3）
   if (isWorkspace && selected && !loading) {
     if (selectedCard || selectedLocal) {
-      const row = rowOf(selected)
-      const dirEntry = directory.get(selected)
+      const row = rowOf(selected);
+      const dirEntry = directory.get(selected);
       const rawDescription = selectedLocal
         ? selectedLocal.description
         : dirEntry?.description ||
-          (selectedCard?.kind === 'plugin'
+          (selectedCard?.kind === "plugin"
             ? selectedCard.plugin.description
             : selectedCard?.u.description) ||
-          ''
+          "";
       const baseMeta = getPluginStoreMeta(selected, {
         label: row.label,
         description: rawDescription,
-      })
+      });
       const meta =
         selectedLocal && selectedLocal.useCases.length > 0
           ? {
@@ -999,48 +1185,47 @@ export function ConnectorsTab({
                 prompt: u,
               })),
             }
-          : baseMeta
-      const connected = selectedLocal ? true : Boolean(selectedCard?.connected)
+          : baseMeta;
+      const connected = selectedLocal ? true : Boolean(selectedCard?.connected);
       const canConnect =
         !selectedLocal &&
         Boolean(selectedCard) &&
         preferencesKnown &&
         row.enabled &&
-        (selectedCard!.kind === 'provider'
-          ? (selectedCard!.u.slug === 'github' &&
-              Boolean(data?.providers.some((p) => p.id === 'github'))) ||
-            selectedCard!.u.system === 'v1' ||
+        (selectedCard!.kind === "provider"
+          ? (selectedCard!.u.slug === "github" &&
+              Boolean(data?.providers.some((p) => p.id === "github"))) ||
+            selectedCard!.u.system === "v1" ||
             selectedCard!.u.management.canBind
-          : selectedCard!.plugin.installedCurrent && selectedCard!.plugin.available)
+          : selectedCard!.plugin.installedCurrent && selectedCard!.plugin.available);
 
-      let primaryActionLabel = meta.connectActionLabel ?? '安装插件'
-      if (selectedCard?.kind === 'provider') {
-        const u = selectedCard.u
+      let primaryActionLabel = meta.connectActionLabel ?? "安装并连接";
+      if (selectedCard?.kind === "provider") {
+        const u = selectedCard.u;
         const isGithubOauth =
-          u.slug === 'github' && Boolean(data?.providers.some((p) => p.id === 'github'))
+          u.slug === "github" && Boolean(data?.providers.some((p) => p.id === "github"));
         const isPlatformOauth =
-          u.system === 'declarative' &&
+          u.system === "declarative" &&
           u.decl != null &&
           isOauthAuthMode(u.decl.authMode) &&
-          u.decl.clientProvisioning === 'platform'
-        const isPublic =
-          u.system === 'declarative' && isPublicAuthMode(u.decl?.authMode)
-        if (isGithubOauth || isPlatformOauth) primaryActionLabel = '一键授权安装'
-        else if (isPublic) primaryActionLabel = '一键启用插件'
-        else primaryActionLabel = '安装插件'
-      } else if (selectedCard?.kind === 'plugin') {
+          u.decl.clientProvisioning === "platform";
+        const isPublic = u.system === "declarative" && isPublicAuthMode(u.decl?.authMode);
+        if (isGithubOauth || isPlatformOauth) primaryActionLabel = "一键授权安装";
+        else if (isPublic) primaryActionLabel = "一键启用插件";
+        else primaryActionLabel = "安装并连接";
+      } else if (selectedCard?.kind === "plugin") {
         primaryActionLabel =
-          selectedCard.plugin.slug === 'literature-db' ? '连接账号' : '扫码授权安装'
+          selectedCard.plugin.slug === "literature-db" ? "连接账号" : "扫码授权安装";
       }
 
       const handleDetailPrimaryAction = () => {
-        if (!selectedCard) return
-        if (selectedCard.kind === 'provider') startBind(selectedCard.u)
+        if (!selectedCard) return;
+        if (selectedCard.kind === "provider") startBind(selectedCard.u);
         else {
-          setSetupRuntimeAccountId(null)
-          setSetupRuntimeFor(selectedCard.plugin)
+          setSetupRuntimeAccountId(null);
+          setSetupRuntimeFor(selectedCard.plugin);
         }
-      }
+      };
 
       return (
         <div data-testid="plugin-detail">
@@ -1054,14 +1239,14 @@ export function ConnectorsTab({
             toggling={toggling === selected}
             statusText={
               !preferencesKnown
-                ? '状态读取中'
+                ? "状态读取中"
                 : !row.enabled
-                  ? '已停用'
+                  ? "已停用"
                   : connected
-                    ? row.status || '已连接'
+                    ? row.status || "已连接"
                     : undefined
             }
-            statusTone={row.enabled ? row.tone : 'neutral'}
+            statusTone={row.enabled ? row.tone : "neutral"}
             showEnableToggle={connected || !row.enabled}
             primaryActionLabel={primaryActionLabel}
             canConnect={canConnect}
@@ -1086,26 +1271,26 @@ export function ConnectorsTab({
           />
           {dialogs}
         </div>
-      )
+      );
     }
 
     if (selectedPreset) {
-      const matchedServer = matchedServerByPresetSlug.get(selectedPreset.slug) ?? null
+      const matchedServer = matchedServerByPresetSlug.get(selectedPreset.slug) ?? null;
       const meta = getPluginStoreMeta(selectedPreset.slug, {
         label: selectedPreset.shortName,
         description: selectedPreset.summary,
         developer: selectedPreset.vendor,
-      })
-      const connected = Boolean(matchedServer)
-      const enabled = matchedServer ? matchedServer.enabled : true
-      const broken = Boolean(matchedServer?.lastProbeError)
+      });
+      const connected = Boolean(matchedServer);
+      const enabled = matchedServer ? matchedServer.enabled : true;
+      const broken = Boolean(matchedServer?.lastProbeError);
       const capabilities =
         matchedServer && matchedServer.tools.length > 0
           ? matchedServer.tools
               .map((t) => (t.description || t.name).trim())
               .filter(Boolean)
-              .slice(0, 6)
-          : meta.capabilities
+              .slice(0, 5)
+          : meta.capabilities;
 
       return (
         <div data-testid="plugin-detail">
@@ -1117,42 +1302,34 @@ export function ConnectorsTab({
             enabled={enabled}
             toggling={Boolean(matchedServer && togglingRemoteId === matchedServer.id)}
             statusText={
-              connected
-                ? broken
-                  ? '连接异常'
-                  : enabled
-                    ? '已连接'
-                    : '已停用'
-                : undefined
+              connected ? (broken ? "连接异常" : enabled ? "已连接" : "已停用") : undefined
             }
-            statusTone={broken ? 'warning' : enabled ? 'success' : 'neutral'}
+            statusTone={broken ? "warning" : enabled ? "success" : "neutral"}
             showEnableToggle={connected}
-            primaryActionLabel={meta.connectActionLabel ?? '安装插件'}
+            primaryActionLabel={meta.connectActionLabel ?? "安装并连接"}
             canConnect={!connected}
             onPrimaryAction={() =>
               setPresetConnectTarget({ preset: selectedPreset, editingServer: matchedServer })
             }
             onBack={() => setSelected(null)}
             onToggleEnabled={
-              matchedServer
-                ? (on) => void handleToggleRemoteEnabled(matchedServer, on)
-                : undefined
+              matchedServer ? (on) => void handleToggleRemoteEnabled(matchedServer, on) : undefined
             }
             onAskInChat={onAskInChat}
             managementHeading="连接与凭据管理"
             managementContent={
               matchedServer ? (
-                <div className="oc-surface-card flex flex-col gap-3 rounded-2xl p-4">
+                <div className="flex flex-col gap-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-body font-medium text-fg">
                       <StatusDot
-                        tone={!matchedServer.enabled ? 'neutral' : broken ? 'warning' : 'success'}
+                        tone={!matchedServer.enabled ? "neutral" : broken ? "warning" : "success"}
                       />
                       <span>
                         {!matchedServer.enabled
-                          ? '已暂时停用'
+                          ? "已暂时停用"
                           : broken
-                            ? '最近检测连接异常，建议检查密钥或重测'
+                            ? "最近检测连接异常，建议检查密钥或重测"
                             : `连接正常 · 已就绪 ${matchedServer.toolCount} 项能力`}
                       </span>
                     </div>
@@ -1216,54 +1393,55 @@ export function ConnectorsTab({
           />
           {dialogs}
         </div>
-      )
+      );
     }
 
     if (selectedCustomServer) {
       const meta = getPluginStoreMeta(selectedCustomServer.slug, {
         label: selectedCustomServer.name,
-        developer: '自定义扩展',
-      })
-      const broken = Boolean(selectedCustomServer.lastProbeError)
+        developer: "自定义扩展",
+      });
+      const broken = Boolean(selectedCustomServer.lastProbeError);
       const capabilities =
         selectedCustomServer.tools.length > 0
           ? selectedCustomServer.tools
               .map((t) => (t.description || t.name).trim())
               .filter(Boolean)
-              .slice(0, 6)
-          : meta.capabilities
+              .slice(0, 5)
+          : meta.capabilities;
 
       return (
         <div data-testid="plugin-detail">
           <PluginStoreDetail
             slug={selectedCustomServer.slug}
             meta={{ ...meta, displayName: selectedCustomServer.name, capabilities }}
-            description={meta.description || `已接入的自定义扩展插件，当前可用 ${selectedCustomServer.toolCount} 项能力。`}
+            description={
+              meta.description ||
+              `已接入的自定义扩展插件，当前可用 ${selectedCustomServer.toolCount} 项能力。`
+            }
             connected={true}
             enabled={selectedCustomServer.enabled}
             toggling={togglingRemoteId === selectedCustomServer.id}
-            statusText={
-              broken ? '连接异常' : selectedCustomServer.enabled ? '已连接' : '已停用'
-            }
-            statusTone={broken ? 'warning' : selectedCustomServer.enabled ? 'success' : 'neutral'}
+            statusText={broken ? "连接异常" : selectedCustomServer.enabled ? "已连接" : "已停用"}
+            statusTone={broken ? "warning" : selectedCustomServer.enabled ? "success" : "neutral"}
             showEnableToggle={true}
             onBack={() => setSelected(null)}
             onToggleEnabled={(on) => void handleToggleRemoteEnabled(selectedCustomServer, on)}
             onAskInChat={onAskInChat}
             managementHeading="连接与配置"
             managementContent={
-              <div className="oc-surface-card flex flex-col gap-3 rounded-2xl p-4">
+              <div className="flex flex-col gap-3">
                 <div className="flex items-center gap-2 text-body font-medium text-fg">
                   <StatusDot
                     tone={
-                      !selectedCustomServer.enabled ? 'neutral' : broken ? 'warning' : 'success'
+                      !selectedCustomServer.enabled ? "neutral" : broken ? "warning" : "success"
                     }
                   />
                   <span>
                     {!selectedCustomServer.enabled
-                      ? '已暂时停用'
+                      ? "已暂时停用"
                       : broken
-                        ? '最近检测连接异常'
+                        ? "最近检测连接异常"
                         : `连接正常 · 可用 ${selectedCustomServer.toolCount} 项能力`}
                   </span>
                 </div>
@@ -1273,12 +1451,8 @@ export function ConnectorsTab({
                   </Alert>
                 )}
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setDevDrawerOpen(true)}
-                  >
-                    在高级设置中编辑
+                  <Button variant="secondary" size="sm" onClick={() => setDevDrawerOpen(true)}>
+                    在开发者配置中编辑
                   </Button>
                   <Button
                     variant="ghost"
@@ -1309,12 +1483,42 @@ export function ConnectorsTab({
           />
           {dialogs}
         </div>
-      )
+      );
+    }
+
+    if (selectedMarketCard) {
+      const meta = getPluginStoreMeta(selectedMarketCard.slug, {
+        label: selectedMarketCard.name,
+        description: selectedMarketCard.description,
+        developer: selectedMarketCard.official ? "官方插件" : "社区插件",
+        category: selectedMarketCard.category,
+        useCases: selectedMarketCard.useCases,
+      });
+
+      return (
+        <div data-testid="plugin-detail">
+          <PluginStoreDetail
+            slug={selectedMarketCard.slug}
+            meta={meta}
+            description={meta.description || selectedMarketCard.description}
+            connected={false}
+            enabled={true}
+            installing={installingMarketSlug === selectedMarketCard.slug}
+            primaryActionLabel="安装并连接"
+            canConnect={true}
+            onPrimaryAction={() => void handleInstallMarketConnector(selectedMarketCard)}
+            onBack={() => setSelected(null)}
+            onAskInChat={onAskInChat}
+          />
+          {dialogs}
+        </div>
+      );
     }
   }
 
+  // panel / settings 态详情页
   if (!isWorkspace && selected && !loading && (selectedCard || selectedLocal)) {
-    const row = rowOf(selected)
+    const row = rowOf(selected);
     return (
       <div className="flex flex-col px-4 pb-4 pt-3" data-testid="plugin-detail">
         <PluginDetailBar
@@ -1332,185 +1536,227 @@ export function ConnectorsTab({
         )}
         {dialogs}
       </div>
-    )
+    );
   }
 
+  // workspace 态主推荐流 + 「我的插件」二级视图
   if (isWorkspace) {
-    const cardByKey = new Map<string, CatalogCard>(allCards.map((c) => [c.key, c]))
+    const cardByKey = new Map<string, CatalogCard>(allCards.map((c) => [c.key, c]));
     const presetByKey = new Map<string, RemoteMcpPreset>(
       consumerStorePresets.map((p) => [p.slug, p]),
-    )
+    );
     const customServerByKey = new Map<string, RemoteMcpServerView>(
       customRemoteServers.map((s) => [`${CUSTOM_REMOTE_KEY_PREFIX}${s.id}`, s]),
-    )
+    );
+    const marketCardByKey = new Map<string, MarketplaceCard>(
+      discoverableMarketConnectors.map((c) => [c.slug, c]),
+    );
 
     const storeItems: StoreHomeItem[] = [
       ...connectedCards.map((c): StoreHomeItem => {
-        const row = rowOf(c.key)
-        const dirEntry = directory.get(c.key)
+        const row = rowOf(c.key);
+        const dirEntry = directory.get(c.key);
         const rawDesc =
           dirEntry?.description ||
-          (c.kind === 'plugin' ? c.plugin.description : c.u.description) ||
-          ''
-        const meta = getPluginStoreMeta(c.key, { label: row.label, description: rawDesc })
+          (c.kind === "plugin" ? c.plugin.description : c.u.description) ||
+          "";
+        const meta = getPluginStoreMeta(c.key, { label: row.label, description: rawDesc });
         return {
           key: c.key,
           meta,
           label: meta.displayName,
           tagline: meta.tagline,
+          description: meta.description || meta.tagline,
           searchHaystack: `${meta.displayName} ${row.label} ${c.key} ${meta.tagline} ${rawDesc} ${meta.developer}`.toLowerCase(),
           connected: true,
           enabled: row.enabled,
           enablementKnown: preferencesKnown,
           canConnect: false,
           broken: c.broken > 0,
-          statusLabel: row.enabled ? row.status || '已连接' : '已停用',
-          statusTone: row.enabled ? row.tone : 'neutral',
+          statusLabel: row.enabled ? row.status || "已连接" : "已停用",
+          statusTone: row.enabled ? row.tone : "neutral",
           canToggle: true,
-        }
+        };
       }),
       ...localPlugins.map((p): StoreHomeItem => {
-        const row = rowOf(p.name)
+        const row = rowOf(p.name);
         const meta = getPluginStoreMeta(p.name, {
           label: row.label,
           description: p.description,
           developer: p.author.name,
-        })
+        });
         return {
           key: p.name,
           meta,
           label: meta.displayName,
           tagline: meta.tagline,
+          description: meta.description || meta.tagline,
           searchHaystack: `${meta.displayName} ${row.label} ${p.name} ${meta.tagline} ${p.description} ${meta.developer}`.toLowerCase(),
           connected: true,
           enabled: row.enabled,
           enablementKnown: preferencesKnown,
           canConnect: false,
           broken: false,
-          statusLabel: row.enabled ? row.status || '可直接使用' : '已停用',
-          statusTone: row.enabled ? row.tone : 'neutral',
+          statusLabel: row.enabled ? row.status || "可直接使用" : "已停用",
+          statusTone: row.enabled ? row.tone : "neutral",
           canToggle: true,
-        }
+        };
       }),
       ...availableCards.map((c): StoreHomeItem => {
-        const row = rowOf(c.key)
-        const dirEntry = directory.get(c.key)
+        const row = rowOf(c.key);
+        const dirEntry = directory.get(c.key);
         const rawDesc =
           dirEntry?.description ||
-          (c.kind === 'plugin' ? c.plugin.description : c.u.description) ||
-          ''
-        const meta = getPluginStoreMeta(c.key, { label: row.label, description: rawDesc })
+          (c.kind === "plugin" ? c.plugin.description : c.u.description) ||
+          "";
+        const meta = getPluginStoreMeta(c.key, { label: row.label, description: rawDesc });
         const canConnect =
           preferencesKnown &&
           row.enabled &&
-          (c.kind === 'provider'
-            ? (c.u.slug === 'github' && Boolean(data?.providers.some((p) => p.id === 'github'))) ||
-              c.u.system === 'v1' ||
+          (c.kind === "provider"
+            ? (c.u.slug === "github" && Boolean(data?.providers.some((p) => p.id === "github"))) ||
+              c.u.system === "v1" ||
               c.u.management.canBind
-            : c.plugin.installedCurrent && c.plugin.available)
+            : c.plugin.installedCurrent && c.plugin.available);
         return {
           key: c.key,
           meta,
           label: meta.displayName,
           tagline: meta.tagline,
+          description: meta.description || meta.tagline,
           searchHaystack: `${meta.displayName} ${row.label} ${c.key} ${meta.tagline} ${rawDesc} ${meta.developer}`.toLowerCase(),
           connected: false,
           enabled: row.enabled,
           enablementKnown: preferencesKnown,
           canConnect,
           broken: false,
-          statusLabel: row.status || '未连接',
-          statusTone: row.enabled ? row.tone : 'neutral',
+          statusLabel: row.status || "未连接",
+          statusTone: row.enabled ? row.tone : "neutral",
           canToggle: true,
-        }
+        };
       }),
       ...consumerStorePresets.map((preset): StoreHomeItem => {
-        const matched = matchedServerByPresetSlug.get(preset.slug)
+        const matched = matchedServerByPresetSlug.get(preset.slug);
         const meta = getPluginStoreMeta(preset.slug, {
           label: preset.shortName,
           description: preset.summary,
           developer: preset.vendor,
-        })
-        const connected = Boolean(matched)
-        const enabled = matched ? matched.enabled : true
-        const broken = Boolean(matched?.lastProbeError)
+        });
+        const connected = Boolean(matched);
+        const enabled = matched ? matched.enabled : true;
+        const broken = Boolean(matched?.lastProbeError);
         return {
           key: preset.slug,
           meta,
           label: meta.displayName,
           tagline: meta.tagline,
-          searchHaystack: `${meta.displayName} ${preset.name} ${preset.shortName} ${preset.slug} ${meta.tagline} ${preset.summary} ${preset.vendor} ${preset.keywords.join(' ')}`.toLowerCase(),
+          description: meta.description || meta.tagline,
+          searchHaystack: `${meta.displayName} ${preset.name} ${preset.shortName} ${preset.slug} ${meta.tagline} ${preset.summary} ${preset.vendor} ${preset.keywords.join(" ")}`.toLowerCase(),
           connected,
           enabled,
           enablementKnown: true,
           canConnect: !connected,
           broken,
-          statusLabel: connected ? (broken ? '连接异常' : enabled ? '已连接' : '已停用') : '未连接',
-          statusTone: broken ? 'warning' : connected && enabled ? 'success' : 'neutral',
+          statusLabel: connected ? (broken ? "连接异常" : enabled ? "已连接" : "已停用") : "未连接",
+          statusTone: broken ? "warning" : connected && enabled ? "success" : "neutral",
           canToggle: connected,
-        }
+        };
       }),
       ...customRemoteServers.map((srv): StoreHomeItem => {
-        const key = `${CUSTOM_REMOTE_KEY_PREFIX}${srv.id}`
+        const key = `${CUSTOM_REMOTE_KEY_PREFIX}${srv.id}`;
         const meta = getPluginStoreMeta(srv.slug, {
           label: srv.name,
-          developer: '自定义扩展',
-        })
-        const broken = Boolean(srv.lastProbeError)
+          developer: "自定义扩展",
+        });
+        const broken = Boolean(srv.lastProbeError);
+        const desc =
+          srv.tools.length > 0
+            ? `已接入 ${srv.toolCount} 项能力，可在对话中直接调用`
+            : meta.tagline;
         return {
           key,
           meta: { ...meta, displayName: srv.name },
           label: srv.name,
-          tagline:
-            srv.tools.length > 0
-              ? `已接入 ${srv.toolCount} 项能力，可在对话中直接调用`
-              : meta.tagline,
-          searchHaystack: `${srv.name} ${srv.slug} ${srv.tools.map((t) => `${t.name} ${t.description ?? ''}`).join(' ')}`.toLowerCase(),
+          tagline: desc,
+          description: desc,
+          searchHaystack: `${srv.name} ${srv.slug} ${srv.tools.map((t) => `${t.name} ${t.description ?? ""}`).join(" ")}`.toLowerCase(),
           connected: true,
           enabled: srv.enabled,
           enablementKnown: true,
           canConnect: false,
           broken,
-          statusLabel: broken ? '连接异常' : srv.enabled ? '已连接' : '已停用',
-          statusTone: broken ? 'warning' : srv.enabled ? 'success' : 'neutral',
+          statusLabel: broken ? "连接异常" : srv.enabled ? "已连接" : "已停用",
+          statusTone: broken ? "warning" : srv.enabled ? "success" : "neutral",
           canToggle: true,
-        }
+        };
       }),
-    ]
+      ...discoverableMarketConnectors.map((card): StoreHomeItem => {
+        const meta = getPluginStoreMeta(card.slug, {
+          label: card.name,
+          description: card.description,
+          developer: card.official ? "官方插件" : "社区插件",
+          category: card.category,
+          useCases: card.useCases,
+        });
+        return {
+          key: card.slug,
+          meta,
+          label: meta.displayName,
+          tagline: meta.tagline,
+          description: meta.description || meta.tagline,
+          searchHaystack: `${meta.displayName} ${card.name} ${card.slug} ${card.description} ${card.tags.join(" ")}`.toLowerCase(),
+          connected: false,
+          enabled: true,
+          enablementKnown: true,
+          canConnect: true,
+          broken: false,
+          statusLabel: "可安装",
+          statusTone: "neutral",
+          canToggle: false,
+          isCommunity: !card.official,
+          installing: installingMarketSlug === card.slug,
+        };
+      }),
+    ];
 
     const handleStoreQuickConnect = (item: StoreHomeItem) => {
-      const preset = presetByKey.get(item.key)
+      const marketCard = marketCardByKey.get(item.key);
+      if (marketCard) {
+        void handleInstallMarketConnector(marketCard);
+        return;
+      }
+      const preset = presetByKey.get(item.key);
       if (preset) {
         setPresetConnectTarget({
           preset,
           editingServer: matchedServerByPresetSlug.get(preset.slug) ?? null,
-        })
-        return
+        });
+        return;
       }
-      const card = cardByKey.get(item.key)
-      setSelected(item.key)
-      if (!card) return
-      if (card.kind === 'provider') startBind(card.u)
+      const card = cardByKey.get(item.key);
+      setSelected(item.key);
+      if (!card) return;
+      if (card.kind === "provider") startBind(card.u);
       else {
-        setSetupRuntimeAccountId(null)
-        setSetupRuntimeFor(card.plugin)
+        setSetupRuntimeAccountId(null);
+        setSetupRuntimeFor(card.plugin);
       }
-    }
+    };
 
     const handleStoreToggleEnabled = (item: StoreHomeItem, nextEnabled: boolean) => {
-      const preset = presetByKey.get(item.key)
+      const preset = presetByKey.get(item.key);
       if (preset) {
-        const matched = matchedServerByPresetSlug.get(preset.slug)
-        if (matched) void handleToggleRemoteEnabled(matched, nextEnabled)
-        return
+        const matched = matchedServerByPresetSlug.get(preset.slug);
+        if (matched) void handleToggleRemoteEnabled(matched, nextEnabled);
+        return;
       }
-      const customSrv = customServerByKey.get(item.key)
+      const customSrv = customServerByKey.get(item.key);
       if (customSrv) {
-        void handleToggleRemoteEnabled(customSrv, nextEnabled)
-        return
+        void handleToggleRemoteEnabled(customSrv, nextEnabled);
+        return;
       }
-      void setEnabled(item.key, item.label, nextEnabled)
-    }
+      void setEnabled(item.key, item.label, nextEnabled);
+    };
 
     return (
       <div className="flex flex-col gap-5" data-testid="plugins-workspace">
@@ -1522,10 +1768,6 @@ export function ConnectorsTab({
               data === null ? (
                 <Button size="sm" variant="secondary" onClick={retry}>
                   重试
-                </Button>
-              ) : onOpenMarketplace ? (
-                <Button size="sm" variant="secondary" onClick={onOpenMarketplace}>
-                  <Store size={13} /> 去市场
                 </Button>
               ) : undefined
             }
@@ -1554,36 +1796,34 @@ export function ConnectorsTab({
         <PluginStoreHome
           items={storeItems}
           loading={loading}
-          searchQuery={externalSearch ?? ''}
+          searchQuery={externalSearch ?? ""}
           installedOnly={connectedOnly}
           activeSection={storeSection}
           onSectionChange={setStoreSection}
           onToggleInstalledOnly={(next) => {
-            if (onConnectedOnlyChange) onConnectedOnlyChange(next)
-            else if (!next) onResetExternalFilters?.()
+            if (onConnectedOnlyChange) onConnectedOnlyChange(next);
+            else if (!next) onResetExternalFilters?.();
           }}
           onResetFilters={() => {
-            setStoreSection('all')
-            onExternalSearchChange?.('')
-            if (onConnectedOnlyChange) onConnectedOnlyChange(false)
-            else onResetExternalFilters?.()
+            setStoreSection("all");
+            onExternalSearchChange?.("");
+            if (onConnectedOnlyChange) onConnectedOnlyChange(false);
+            else onResetExternalFilters?.();
           }}
           onOpenDetail={(key) => setSelected(key)}
           onQuickConnect={handleStoreQuickConnect}
           onToggleEnabled={handleStoreToggleEnabled}
-          onOpenMarketplace={onOpenMarketplace}
           onOpenDeveloperDrawer={() => setDevDrawerOpen(true)}
         />
 
         {dialogs}
       </div>
-    )
+    );
   }
 
+  // panel / settings 态（设置中心抽屉兼容模式）
   return (
     <div className="flex flex-col">
-      {/* 「插件」是唯一对用户的名词（与分区名一致）。窄屏标题/说明只留给读屏，
-          「添加」portal 进上下文行右侧；它是本分区唯一的头部动作。 */}
       <PanelHeader
         title="插件"
         hint="连上账号、打开开关就能在对话里用；点插件进入设置（账号、权限、各项开关）。"
@@ -1619,7 +1859,6 @@ export function ConnectorsTab({
         )}
 
         {preferencesNotice}
-        {/* 增量目录降级：卡片少一半时说清是「读不到」而不是「没装」，并给重试（M-20）。 */}
         {degraded && !loading && (
           <Alert
             tone="info"
@@ -1639,21 +1878,20 @@ export function ConnectorsTab({
           <ListSkeleton rows={3} />
         ) : (
           <>
-            {/* 每个插件是一段「标题 + 说明 + 元信息 + 它的账号列表」，段与段之间一条发丝线；
-                不再是「每个插件一张卡、卡里再套账号卡」。两组都非空时才出组标题。 */}
-            {/* OCV5-383：一级列表每个插件一行「图标 + 名称 + 状态 + 连接或启用开关」，点行进入详情。
-                已连接与本机插件（不用账号）在前，未连接在后；两组都非空时才出组标题。 */}
             {connectedCards.length + localPlugins.length > 0 && (
-              <ConnectorGroup label={grouped ? '已连接' : undefined} count={connectedCards.length + localPlugins.length}>
+              <ConnectorGroup
+                label={grouped ? "已连接" : undefined}
+                count={connectedCards.length + localPlugins.length}
+              >
                 {connectedCards.map((c) => renderRow(c.key))}
                 {localPlugins.map((p) => renderRow(p.name))}
               </ConnectorGroup>
             )}
             {availableCards.length > 0 && (
               <ConnectorGroup
-                label={grouped ? '可添加' : undefined}
+                label={grouped ? "可添加" : undefined}
                 count={availableCards.length}
-                className={grouped ? 'mt-6' : undefined}
+                className={grouped ? "mt-6" : undefined}
               >
                 {availableCards.map((c) => renderRow(c.key))}
               </ConnectorGroup>
@@ -1663,11 +1901,11 @@ export function ConnectorsTab({
                 <EmptyState
                   icon={Plug}
                   title="还没有插件"
-                  hint="从市场安装后，就能把邮箱、网盘、笔记等账号交给助手使用。"
+                  hint="连上邮箱、网盘、笔记等账号或自定义扩展后，就能在对话中直接调用。"
                   action={
                     onOpenMarketplace && (
                       <Button size="sm" variant="secondary" onClick={onOpenMarketplace}>
-                        <Store size={14} strokeWidth={1.75} /> 去市场看看
+                        <Store size={14} strokeWidth={1.75} /> 去浏览插件
                       </Button>
                     )
                   }
@@ -1688,13 +1926,11 @@ export function ConnectorsTab({
               <SlidersHorizontal size={16} strokeWidth={1.75} />
             </span>
             <span className="min-w-0">
-              <span className="block truncate text-body font-medium text-fg">
-                高级与开发者配置
-              </span>
+              <span className="block truncate text-body font-medium text-fg">开发者配置</span>
               <span className="block truncate text-caption text-muted">
                 {remoteMcpServers.length > 0
                   ? `已配置 ${remoteMcpServers.length} 个自定义扩展，点此管理 MCP 与 OpenAPI`
-                  : '管理自定义 MCP 服务或导入 OpenAPI 接口'}
+                  : "管理自定义 MCP 服务、导入 OpenAPI 或发布插件"}
               </span>
             </span>
           </span>
@@ -1714,10 +1950,10 @@ function ConnectorGroup({
   className,
   children,
 }: {
-  label?: string
-  count: number
-  className?: string
-  children: ReactNode
+  label?: string;
+  count: number;
+  className?: string;
+  children: ReactNode;
 }) {
   return (
     <div className={className}>
@@ -1733,5 +1969,5 @@ function ConnectorGroup({
         {children}
       </ul>
     </div>
-  )
+  );
 }

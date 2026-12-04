@@ -836,3 +836,42 @@ describe("OCV5-992 Composer + 全能上下文菜单 / 网站模式 / 运行中�
     }
   });
 });
+
+describe("Composer 专家药丸（OCV5-1040 参考图 6）", () => {
+  test("传入 activeExpert 时在输入框左上方渲染圆润专家药丸，支持点击切换与点击 × 切回默认助手", () => {
+    const onClickExpertPill = vi.fn();
+    const onClearExpert = vi.fn();
+    const { rerender } = render(
+      <ToastProvider>
+        <Composer
+          onSend={() => {}}
+          activeExpert={{
+            slug: "coding-assistant",
+            name: "编程专家",
+            avatarUrl: "/assets/experts/coding-assistant.webp",
+          }}
+          onClickExpertPill={onClickExpertPill}
+          onClearExpert={onClearExpert}
+        />
+      </ToastProvider>,
+    );
+
+    const pill = screen.getByTestId("composer-expert-pill");
+    expect(pill).toHaveTextContent("编程专家");
+
+    fireEvent.click(screen.getByTestId("composer-expert-pill-trigger"));
+    expect(onClickExpertPill).toHaveBeenCalledTimes(1);
+    expect(onClearExpert).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("composer-expert-pill-clear"));
+    expect(onClearExpert).toHaveBeenCalledTimes(1);
+    expect(onClickExpertPill).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ToastProvider>
+        <Composer onSend={() => {}} activeExpert={null} />
+      </ToastProvider>,
+    );
+    expect(screen.queryByTestId("composer-expert-pill")).toBeNull();
+  });
+});

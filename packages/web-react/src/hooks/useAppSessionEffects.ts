@@ -539,6 +539,7 @@ export function isDraftPreparationEnabled(input: {
   boardOpen: boolean;
   sitesOpen: boolean;
   libraryOpen?: boolean;
+  expertsOpen?: boolean;
   pluginsSkillsOpen?: boolean;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
@@ -556,6 +557,7 @@ export function isDraftPreparationEnabled(input: {
     input.boardOpen ||
     input.sitesOpen ||
     input.libraryOpen ||
+    input.expertsOpen ||
     input.pluginsSkillsOpen ||
     input.automationsOpen ||
     input.memoryOpen ||
@@ -628,6 +630,8 @@ export function useAppRouteSync(input: {
   openSites: (slug?: string | null) => void;
   libraryOpen?: boolean;
   setLibraryOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
+  expertsOpen?: boolean;
+  setExpertsOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
   pluginsSkillsOpen?: boolean;
   setPluginsSkillsOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
   pluginsSkillsTab?: PluginsSkillsRouteTab;
@@ -669,17 +673,19 @@ export function useAppRouteSync(input: {
         ? "sites"
         : input.libraryOpen
           ? "library"
-          : input.pluginsSkillsOpen
-            ? "plugins"
-            : input.automationsOpen
-              ? "automations"
-              : input.memoryOpen
-                ? "memory"
-                : input.marketOpen
-                  ? "market"
-                  : input.projectHome
-                    ? "project"
-                    : "chat";
+          : input.expertsOpen
+            ? "experts"
+            : input.pluginsSkillsOpen
+              ? "plugins"
+              : input.automationsOpen
+                ? "automations"
+                : input.memoryOpen
+                  ? "memory"
+                  : input.marketOpen
+                    ? "market"
+                    : input.projectHome
+                      ? "project"
+                      : "chat";
 
   useAppRoute({
     enabled: input.routingEnabled,
@@ -713,6 +719,7 @@ export function useAppRouteSync(input: {
       input.setSitesOpenState(false);
       input.setActiveSiteSlug(null);
       input.setLibraryOpenState?.(false);
+      input.setExpertsOpenState?.(false);
       input.setPluginsSkillsOpenState?.(false);
       input.setAutomationsOpenState?.(false);
       input.setMemoryOpenState?.(false);
@@ -731,6 +738,7 @@ export function useAppRouteSync(input: {
         input.setSitesOpenState(false);
         input.setActiveSiteSlug(null);
         input.setLibraryOpenState?.(false);
+        input.setExpertsOpenState?.(false);
         input.setPluginsSkillsOpenState?.(false);
         input.setAutomationsOpenState?.(false);
         input.setMemoryOpenState?.(false);
@@ -747,6 +755,7 @@ export function useAppRouteSync(input: {
         input.setSitesOpenState(false);
         input.setActiveSiteSlug(null);
         input.setLibraryOpenState?.(false);
+        input.setExpertsOpenState?.(false);
         input.setPluginsSkillsOpenState?.(false);
         input.setAutomationsOpenState?.(false);
         input.setMemoryOpenState?.(false);
@@ -760,6 +769,7 @@ export function useAppRouteSync(input: {
         input.setActiveSiteSlug(null);
       }
       input.setLibraryOpenState?.(ws === "library");
+      input.setExpertsOpenState?.(ws === "experts");
       input.setPluginsSkillsOpenState?.(ws === "plugins");
       input.setAutomationsOpenState?.(ws === "automations");
       input.setMemoryOpenState?.(false);

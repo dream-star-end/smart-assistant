@@ -66,6 +66,7 @@ export type PaletteActionId =
   | "open-home"
   | "open-board"
   | "open-sites"
+  | "open-experts"
   | "open-memory"
   | "open-skills"
   | "open-cron"
@@ -87,6 +88,7 @@ export type PaletteActionId =
 const WORKSPACE_ACTION_IDS: ReadonlySet<PaletteActionId> = new Set([
   "open-board",
   "open-sites",
+  "open-experts",
   "open-memory",
   "open-skills",
   "open-cron",
@@ -107,6 +109,7 @@ const WORKSPACE_ACTION_IDS: ReadonlySet<PaletteActionId> = new Set([
 ]);
 
 const UPGRADED_WORKSPACE_ACTION_IDS: ReadonlySet<PaletteActionId> = new Set([
+  "open-experts",
   "open-memory",
   "open-skills",
   "open-cron",
@@ -483,7 +486,7 @@ function buildAgentItems(
     agent,
     idx,
     isCurrent: Boolean(activeAgentId && agent.id === activeAgentId),
-    score: q ? fuzzyMatchScore(`${agent.name} ${agent.id} ${agent.description ?? ""} 智能体 agent`, q) : 1,
+    score: q ? fuzzyMatchScore(`${agent.name} ${agent.id} ${agent.description ?? ""} 专家 智能体 agent`, q) : 1,
   }));
   return list
     .filter((entry) => entry.score > 0)
@@ -571,7 +574,7 @@ export function buildPaletteGroups(input: BuildPaletteInput): PaletteGroup[] {
       q,
     );
     if (agentItems.length) {
-      groups.push({ id: "agents", label: "智能体", items: agentItems });
+      groups.push({ id: "agents", label: "专家", items: agentItems });
     }
     const switchAgentAction = input.actions.find(
       (a) =>
@@ -581,7 +584,7 @@ export function buildPaletteGroups(input: BuildPaletteInput): PaletteGroup[] {
     if (switchAgentAction && agentItems.length === 0) {
       groups.push({
         id: "agents",
-        label: "智能体",
+        label: "专家",
         items: [{ kind: "action", key: `action:${switchAgentAction.id}`, action: switchAgentAction }],
       });
     }
@@ -752,7 +755,7 @@ export function buildPaletteGroups(input: BuildPaletteInput): PaletteGroup[] {
     if (q) {
       const agentItems = buildAgentItems(input.agents, input.activeAgentId, input.canSelectAgent, q);
       if (agentItems.length) {
-        groups.push({ id: "agents", label: "智能体", items: agentItems });
+        groups.push({ id: "agents", label: "专家", items: agentItems });
       }
     }
 
@@ -829,6 +832,7 @@ export function paletteActions(opts: {
   canOpenHome: boolean;
   canOpenBoard: boolean;
   canOpenSites?: boolean;
+  canOpenExperts?: boolean;
   canOpenManage?: boolean;
   canOpenQuickAsk?: boolean;
   canOpenSettings?: boolean;
@@ -878,6 +882,14 @@ export function paletteActions(opts: {
       hint: "站点工作区",
     });
   }
+  if (opts.canOpenExperts) {
+    out.push({
+      id: "open-experts",
+      label: "专家",
+      keywords: "experts agents 专家 专家团 助手 智能体 发现 召唤",
+      hint: "专家",
+    });
+  }
   if (opts.canOpenManage) {
     out.push(
       {
@@ -888,9 +900,9 @@ export function paletteActions(opts: {
       },
       {
         id: "open-skills",
-        label: "技能库",
-        keywords: "skills 技能 插件与技能 工作流",
-        hint: "插件与技能",
+        label: "技能",
+        keywords: "skills 技能 技能库 工作流",
+        hint: "技能",
       },
       {
         id: "open-cron",
@@ -900,9 +912,9 @@ export function paletteActions(opts: {
       },
       {
         id: "open-connectors",
-        label: "插件与连接器",
+        label: "插件",
         keywords: "connectors plugins 插件 连接器 mcp",
-        hint: "插件与技能",
+        hint: "插件",
       },
     );
   }
@@ -911,7 +923,7 @@ export function paletteActions(opts: {
   }
   appendSwarmAndContextActions(out, opts);
   if (opts.canSwitchAgent) {
-    out.push({ id: "switch-agent", label: "切换智能体", keywords: "agent switch 智能体 助手 角色", hint: "@" });
+    out.push({ id: "switch-agent", label: "切换专家", keywords: "agent expert switch 专家 智能体 助手 角色", hint: "@" });
   }
   if (opts.canFindInSession) {
     out.push({ id: "find-in-session", label: "会话内查找", keywords: "find search ctrl+f cmd+f 查找 搜索 消息", hint: "⌘F" });

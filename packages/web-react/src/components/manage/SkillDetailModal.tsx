@@ -1,7 +1,7 @@
 import {
   Activity,
   Archive,
-  ArrowUpRight,
+  ArrowDownRight,
   BarChart3,
   BookOpen,
   Check,
@@ -20,12 +20,13 @@ import {
   Folder,
   FolderOpen,
   History,
+  Lightbulb,
   Lock,
-  MessageCircle,
   MoreHorizontal,
   Palette,
   Pencil,
   Play,
+  Settings2,
   Share2,
   Shield,
   Sparkles,
@@ -33,14 +34,29 @@ import {
   Trash2,
   Workflow,
   X,
+  Zap,
   type LucideIcon,
 } from "lucide-react";
-import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, apiErrorMessage } from "../../lib/api";
-import type { AuthSession, MarketplaceMyAgent, SkillDetail, SkillEvalCase, SkillSummary } from "../../lib/types";
+import {
+  buildCatalogSamplePrompts,
+  resolveSkillCatalogMeta,
+  resolveSkillCategory,
+  resolveSkillIconAsset,
+  type SkillMetaInput,
+} from "../../lib/skillCatalogMeta";
+import type {
+  AuthSession,
+  MarketplaceCard,
+  MarketplaceDetail,
+  MarketplaceMyAgent,
+  SkillDetail,
+  SkillEvalCase,
+  SkillSummary,
+} from "../../lib/types";
 import { cn } from "../../lib/utils";
-import { agentScopeLabels, normalizeAgentScope } from "../AgentScopePicker";
-import { Markdown } from "../Markdown";
+import { AgentScopePicker, agentScopeLabels, normalizeAgentScope } from "../AgentScopePicker";
 import {
   Alert,
   DropdownMenu,
@@ -166,12 +182,15 @@ export function resolveSkillTheme(skill: Pick<SkillSummary, "name" | "descriptio
 
 const SKILL_BADGE_SIZE = {
   sm: { box: "size-8 rounded-lg", icon: 15, stroke: 1.85 },
-  md: { box: "size-9 rounded-[10px]", icon: 17, stroke: 1.8 },
+  md: { box: "size-11 rounded-xl", icon: 19, stroke: 1.8 },
   lg: { box: "size-12 rounded-2xl", icon: 22, stroke: 1.75 },
+  xl: { box: "size-16 rounded-2xl", icon: 28, stroke: 1.7 },
 } as const;
 
+export type SkillBadgeSize = keyof typeof SKILL_BADGE_SIZE;
+
 /**
- * 技能精致圆角微章（Raycast / Linear 风格，与插件页 WorkspacePluginMark 视觉统一）：
+ * 技能精致圆角微章（矢量降级兜底）：
  * 低饱和柔彩纵深底 + 1px 细腻内描边 + 顶部微高光 + 清晰分类线性图标，浅暗双模式自适应。
  */
 export function SkillIconBadge({
@@ -180,7 +199,7 @@ export function SkillIconBadge({
   className,
 }: {
   theme: SkillVisualTheme;
-  size?: keyof typeof SKILL_BADGE_SIZE;
+  size?: SkillBadgeSize;
   className?: string;
 }) {
   const Icon = theme.icon;
@@ -198,6 +217,46 @@ export function SkillIconBadge({
       )}
     >
       <Icon size={spec.icon} strokeWidth={spec.stroke} aria-hidden="true" />
+    </span>
+  );
+}
+
+/**
+ * 消费级 App 质感技能图标（优先渲染 `/assets/skills/<key>.webp`，加载失败时无缝回落到精致矢量 SkillIconBadge）。
+ */
+export function SkillAppIcon({
+  skill,
+  size = "md",
+  className,
+}: {
+  skill: SkillMetaInput;
+  size?: SkillBadgeSize;
+  className?: string;
+}) {
+  const asset = useMemo(() => resolveSkillIconAsset(skill), [skill]);
+  const theme = useMemo(() => resolveSkillTheme(skill), [skill]);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const spec = SKILL_BADGE_SIZE[size];
+
+  if (failedUrl === asset.url) {
+    return <SkillIconBadge theme={theme} size={size} className={className} />;
+  }
+
+  return (
+    <span
+      aria-hidden="true"
+      data-skill-icon-badge={size}
+      data-skill-app-icon={asset.key}
+      className={cn("oc-skill-app-icon select-none", spec.box, className)}
+    >
+      <img
+        src={asset.url}
+        alt=""
+        loading="lazy"
+        decoding="async"
+        onError={() => setFailedUrl(asset.url)}
+        className="size-full object-cover"
+      />
     </span>
   );
 }
@@ -370,9 +429,9 @@ export function buildSkillFileTree(files: readonly string[] | undefined): SkillF
   return rootChildren;
 }
 
-/** 优先使用评测真实用例，不足 3 条时基于技能名称/简介/分类生成自然地道的中文试跑示例。 */
+/** 优先使用评测真实用例，不足 3 条时结合目录真实场景示例句补足至 3 条。 */
 export function buildSkillExamplePrompts(
-  skill: SkillSummary,
+  skill: SkillSummary & { category?: string | null; useCases?: readonly string[] | null },
   displayTitle: string,
   evalCases: readonly SkillEvalCase[],
 ): string[] {
@@ -391,54 +450,8 @@ export function buildSkillExamplePrompts(
   }
 
   if (prompts.length < 3) {
-    const { category } = resolveSkillTheme(skill);
-    const shortTitle = displayTitle.length > 22 ? `${displayTitle.slice(0, 22)}…` : displayTitle;
-    const tagHint = (skill.tags ?? []).slice(0, 2).join("、");
-    const fallbacksByCategory: Record<SkillCategoryKey, string[]> = {
-      开发: [
-        `请使用「${shortTitle}」帮我审查当前模块的实现，指出潜在边界问题并给出修改方案`,
-        `基于「${shortTitle}」的规范，为我起草一份清晰的开发实现步骤与自检清单`,
-        `帮我用「${shortTitle}」排查最近遇到的报错日志，并输出可直接执行的修复代码`,
-      ],
-      数据: [
-        `请使用「${shortTitle}」分析我接下来提供的核心数据，提炼关键趋势与异常波动`,
-        `按「${shortTitle}」的标准框架，生成一份面向管理层的结构化数据简报`,
-        `帮我用「${shortTitle}」对比近两个周期的核心指标变化，并给出下一步优化建议`,
-      ],
-      科研: [
-        `请使用「${shortTitle}」梳理该研究方向的最新进展，整理核心方法对比表`,
-        `按「${shortTitle}」的方法论，帮我精读这篇论文并提炼创新点、局限与复现要点`,
-        `用「${shortTitle}」帮我拟定一份结构严谨的研究综述大纲与检索关键词`,
-      ],
-      设计: [
-        `请使用「${shortTitle}」为我规划一套清晰的信息层级与视觉排版方案`,
-        `结合「${shortTitle}」的设计原则，评审当前页面并给出 3 条高优先级体验优化建议`,
-        `帮我用「${shortTitle}」生成一版可直接落地的结构草图与文案规范`,
-      ],
-      自动化: [
-        `请使用「${shortTitle}」把这项重复性流程拆解为可自动执行的步骤与触发条件`,
-        `用「${shortTitle}」帮我检查当前自动化规则的异常兜底与通知策略是否完善`,
-        `按「${shortTitle}」的最佳实践，设计一条从采集、处理到归档的端到端自动化链路`,
-      ],
-      系统: [
-        `请使用「${shortTitle}」对当前环境配置做一次全面体检，列出高风险项与修复顺序`,
-        `基于「${shortTitle}」输出一份可直接照做的发布与回滚操作清单（Runbook）`,
-        `用「${shortTitle}」帮我定位服务延迟升高的根因，并给出可验证的排查命令`,
-      ],
-      办公: [
-        `请使用「${shortTitle}」帮我把下面的零散要点整理成逻辑清晰、可直接发出的成稿`,
-        `按「${shortTitle}」的表达规范，润色这段文稿并提炼 3 条核心结论`,
-        `用「${shortTitle}」帮我起草一份结构完整的工作汇报模板，重点突出产出与下一步计划`,
-      ],
-      通用: [
-        `请使用「${shortTitle}」帮我完成一个典型场景演示，并说明每一步的执行要点`,
-        tagHint
-          ? `结合「${shortTitle}」（${tagHint}），帮我梳理当前任务的执行方案与注意事项`
-          : `结合「${shortTitle}」的工作方法，帮我梳理当前任务的执行方案与注意事项`,
-        `用「${shortTitle}」对我接下来提供的内容做一次结构化梳理并输出最终交付件`,
-      ],
-    };
-    for (const candidate of fallbacksByCategory[category]) {
+    const catalogPrompts = buildCatalogSamplePrompts(skill, displayTitle);
+    for (const candidate of catalogPrompts) {
       if (prompts.length >= 3) break;
       pushUnique(candidate);
     }
@@ -453,6 +466,169 @@ function classifyYamlValue(val: string): string {
   if (/^(?:true|false|null|~)$/i.test(t)) return "text-warning";
   if (/^-?\d+(?:\.\d+)*(?:[eE][+-]?\d+)?$/.test(t)) return "text-warning";
   return "text-success";
+}
+
+function renderInlineMarkdown(text: string): ReactNode[] {
+  const parts: ReactNode[] = [];
+  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null = tokenRe.exec(text);
+  let key = 0;
+  while (match !== null) {
+    if (match.index > lastIndex) {
+      parts.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    if (token.startsWith("**") && token.endsWith("**")) {
+      parts.push(
+        <strong key={key++} className="font-semibold text-fg">
+          {token.slice(2, -2)}
+        </strong>,
+      );
+    } else if (token.startsWith("`") && token.endsWith("`")) {
+      parts.push(
+        <code
+          key={key++}
+          className="rounded bg-code px-1.5 py-0.5 font-mono text-caption text-fg"
+        >
+          {token.slice(1, -1)}
+        </code>,
+      );
+    }
+    lastIndex = match.index + token.length;
+    match = tokenRe.exec(text);
+  }
+  if (lastIndex < text.length) {
+    parts.push(text.slice(lastIndex));
+  }
+  return parts;
+}
+
+/** 轻量安全的技能 Markdown 文档预览器（零跨模块依赖，严格保持 web-domain-manage 边界纯净）。 */
+function SkillMarkdownPreview({ content }: { content: string }) {
+  const lines = content.split(/\r?\n/);
+  const blocks: ReactNode[] = [];
+  let i = 0;
+  let blockKey = 0;
+
+  while (i < lines.length) {
+    const line = lines[i] ?? "";
+    const trimmed = line.trim();
+    if (!trimmed) {
+      i += 1;
+      continue;
+    }
+
+    // 围栏代码块
+    const fenceMatch = /^(`{3,}|~{3,})\s*(\S*)/.exec(trimmed);
+    if (fenceMatch) {
+      const fenceChar = fenceMatch[1][0];
+      const fenceLen = fenceMatch[1].length;
+      const codeLines: string[] = [];
+      i += 1;
+      while (i < lines.length) {
+        const curr = lines[i] ?? "";
+        const closeMatch = /^(`{3,}|~{3,})\s*$/.exec(curr.trim());
+        if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
+          i += 1;
+          break;
+        }
+        codeLines.push(curr);
+        i += 1;
+      }
+      blocks.push(
+        <pre
+          key={blockKey++}
+          className="overflow-x-auto rounded-xl border border-border bg-code px-4 py-3 font-mono text-meta leading-relaxed text-fg"
+        >
+          <code>{codeLines.join("\n")}</code>
+        </pre>,
+      );
+      continue;
+    }
+
+    // 标题
+    const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const text = headingMatch[2].replace(/\s+#+$/, "");
+      const headingClass =
+        level === 1
+          ? "text-lg font-semibold tracking-tight text-fg"
+          : level === 2
+            ? "text-title font-semibold tracking-tight text-fg"
+            : "text-section font-semibold text-fg";
+      blocks.push(
+        <div key={blockKey++} role="heading" aria-level={level + 1} className={cn("pt-1", headingClass)}>
+          {renderInlineMarkdown(text)}
+        </div>,
+      );
+      i += 1;
+      continue;
+    }
+
+    // 分隔线
+    if (/^(?:[-*_]\s*){3,}$/.test(trimmed)) {
+      blocks.push(<hr key={blockKey++} className="border-border" />);
+      i += 1;
+      continue;
+    }
+
+    // 无序列表
+    if (/^[-*+]\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length && /^[-*+]\s+/.test((lines[i] ?? "").trim())) {
+        items.push((lines[i] ?? "").trim().replace(/^[-*+]\s+/, ""));
+        i += 1;
+      }
+      blocks.push(
+        <ul key={blockKey++} className="list-disc space-y-1 pl-5 text-body leading-relaxed text-fg/90">
+          {items.map((item, idx) => (
+            <li key={idx}>{renderInlineMarkdown(item)}</li>
+          ))}
+        </ul>,
+      );
+      continue;
+    }
+
+    // 有序列表
+    if (/^\d+\.\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\d+\.\s+/.test((lines[i] ?? "").trim())) {
+        items.push((lines[i] ?? "").trim().replace(/^\d+\.\s+/, ""));
+        i += 1;
+      }
+      blocks.push(
+        <ol key={blockKey++} className="list-decimal space-y-1 pl-5 text-body leading-relaxed text-fg/90">
+          {items.map((item, idx) => (
+            <li key={idx}>{renderInlineMarkdown(item)}</li>
+          ))}
+        </ol>,
+      );
+      continue;
+    }
+
+    // 普通段落
+    const paraLines: string[] = [];
+    while (i < lines.length) {
+      const curr = (lines[i] ?? "").trim();
+      if (
+        !curr ||
+        /^(?:`{3,}|~{3,}|#{1,4}\s+|[-*+]\s+|\d+\.\s+|(?:[-*_]\s*){3,}$)/.test(curr)
+      ) {
+        break;
+      }
+      paraLines.push(curr);
+      i += 1;
+    }
+    blocks.push(
+      <p key={blockKey++} className="text-body leading-relaxed text-fg/90">
+        {renderInlineMarkdown(paraLines.join(" "))}
+      </p>,
+    );
+  }
+
+  return <div className="space-y-3">{blocks}</div>;
 }
 
 function YamlHighlightedLine({ line }: { line: string }) {
@@ -529,10 +705,18 @@ export type SkillDetailModalProps = {
   onClose: () => void;
   onChanged: () => void;
   onAskInChat?: (text: string) => void;
-  onOpenEditor: (initialTab?: WorkbenchTab) => void;
+  onOpenEditor?: (initialTab?: WorkbenchTab) => void;
   onArchive?: () => void;
   archiving?: boolean;
   onDelete?: () => Promise<boolean>;
+  /** 社区市场技能信息（可选，用于未安装市场技能的一键静默安装与详情展示）。 */
+  marketplaceCard?: MarketplaceCard | null;
+  /** 是否已在本地安装（默认 true；未安装的市场技能传 false）。 */
+  isInstalled?: boolean;
+  /** 外层接管一键安装回调（不传时由组件自动调 getMarketplaceDetail + installMarketplace）。 */
+  onInstall?: () => Promise<boolean>;
+  /** 卸载市场技能回调（已安装市场技能可用）。 */
+  onUninstall?: () => Promise<boolean>;
 };
 
 export function SkillDetailModal({
@@ -547,12 +731,21 @@ export function SkillDetailModal({
   onArchive,
   archiving = false,
   onDelete,
+  marketplaceCard,
+  isInstalled = true,
+  onInstall,
+  onUninstall,
 }: SkillDetailModalProps) {
   const toast = useToast();
   const [view, setView] = useState<"overview" | "details">("overview");
   const [detail, setDetail] = useState<SkillDetail | null>(null);
+  const [marketDetail, setMarketDetail] = useState<MarketplaceDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [evalCases, setEvalCases] = useState<SkillEvalCase[]>([]);
+  const [installedState, setInstalledState] = useState<boolean>(isInstalled);
+  const [installing, setInstalling] = useState(false);
+  const [uninstalling, setUninstalling] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   // 启用/停用开关态（可写技能通过 PUT /api/skills/:name 更新 agentIds）
   const [agentIds, setAgentIds] = useState<string[]>(() => normalizeAgentScope(skill.agentIds));
@@ -562,6 +755,7 @@ export function SkillDetailModal({
       : [agents[0]?.id ?? "main"],
   );
   const [toggling, setToggling] = useState(false);
+  const [savingScope, setSavingScope] = useState(false);
 
   // 复制 & 下载反馈
   const [copiedShare, setCopiedShare] = useState(false);
@@ -578,6 +772,10 @@ export function SkillDetailModal({
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const fileCacheRef = useRef<Map<string, SkillFileEntry>>(new Map());
+
+  useEffect(() => {
+    setInstalledState(isInstalled);
+  }, [isInstalled, skill.name]);
 
   // 同步外部 skill.agentIds
   useEffect(() => {
@@ -597,12 +795,32 @@ export function SkillDetailModal({
     setRootExpanded(true);
     setExpandedDirs(new Set());
     setMobileFilesOpen(false);
+    setAdvancedOpen(false);
     setFileEntry(null);
     setFileError(null);
     setDetail(null);
+    setMarketDetail(null);
     setEvalCases([]);
     setDetailLoading(true);
     fileCacheRef.current = new Map();
+
+    if (!isInstalled && marketplaceCard) {
+      const mReq =
+        typeof api.getMarketplaceDetail === "function"
+          ? api.getMarketplaceDetail(auth, marketplaceCard.slug).catch(() => null)
+          : Promise.resolve(null);
+      void mReq
+        .then((md) => {
+          if (!alive) return;
+          if (md) setMarketDetail(md);
+        })
+        .finally(() => {
+          if (alive) setDetailLoading(false);
+        });
+      return () => {
+        alive = false;
+      };
+    }
 
     const detailReq = api.getSkill(auth, skill.name).catch(() => null);
     const evalsReq =
@@ -631,7 +849,7 @@ export function SkillDetailModal({
               setEvalCases(parsed.cases);
             }
           } catch {
-            // 静默回退智能生成的示例 Prompt
+            // 静默回退目录精选示例 Prompt
           }
         }
       })
@@ -642,15 +860,29 @@ export function SkillDetailModal({
     return () => {
       alive = false;
     };
-  }, [open, auth, skill.name]);
+  }, [open, auth, skill.name, isInstalled, marketplaceCard]);
 
-  // 进入二级「查看详情」后按需加载当前选中的真实文件
+  // 进入二级「查看文件」后按需加载当前选中的真实文件
   useEffect(() => {
     if (!open || view !== "details" || !selectedFile) return;
     const cacheKey = `${skill.name}:${selectedFile}`;
     const cached = fileCacheRef.current.get(cacheKey);
     if (cached !== undefined) {
       setFileEntry(cached);
+      setFileError(null);
+      setFileLoading(false);
+      return;
+    }
+
+    // 未安装市场技能：直接从 marketDetail.rawSkillMd / rawBundle 渲染
+    if (!installedState && marketDetail) {
+      const content =
+        selectedFile === SKILL_MD
+          ? marketDetail.rawSkillMd || marketDetail.rawArtifact || ""
+          : marketDetail.rawBundle?.[selectedFile] ?? "";
+      const entry: SkillFileEntry = { content, isBinary: false, truncated: false };
+      fileCacheRef.current.set(cacheKey, entry);
+      setFileEntry(entry);
       setFileError(null);
       setFileLoading(false);
       return;
@@ -670,7 +902,6 @@ export function SkillDetailModal({
         setFileEntry(entry);
       } catch (e) {
         if (!alive) return;
-        // 若读取 SKILL.md 失败但已有 getSkill 的正文，则优雅降级拼出完整 Frontmatter + 正文
         if (selectedFile === SKILL_MD && (detail?.body || skill.description)) {
           const fallback: SkillFileEntry = {
             content: synthesizeSkillMarkdown(skill, detail),
@@ -691,33 +922,83 @@ export function SkillDetailModal({
     return () => {
       alive = false;
     };
-  }, [open, view, selectedFile, auth, skill, detail]);
+  }, [open, view, selectedFile, auth, skill, detail, installedState, marketDetail]);
 
-  const display = useMemo(() => skillDisplayTitle(skill), [skill]);
-  const title = useMemo(
-    () => skillHeading(detail?.body) ?? display.title,
-    [detail?.body, display.title],
+  const metaInput: SkillMetaInput = useMemo(
+    () => ({
+      slug: marketplaceCard?.slug ?? skill.name,
+      name: skill.name,
+      description: detail?.description ?? marketDetail?.description ?? skill.description ?? marketplaceCard?.description,
+      tags: detail?.tags ?? marketDetail?.tags ?? skill.tags ?? marketplaceCard?.tags,
+      category: marketDetail?.category ?? marketplaceCard?.category ?? null,
+      useCases: marketDetail?.useCases ?? marketplaceCard?.useCases ?? null,
+    }),
+    [marketplaceCard, skill, detail, marketDetail],
   );
-  const theme = useMemo(() => resolveSkillTheme(skill), [skill]);
 
-  const isHub = (detail?.layer ?? skill.layer) === "hub";
-  const isWritable = (detail?.writable ?? skill.writable) === true;
+  const catalogMeta = useMemo(() => resolveSkillCatalogMeta(metaInput), [metaInput]);
+  const display = useMemo(() => skillDisplayTitle(skill), [skill]);
+  const title = useMemo(() => {
+    const heading = skillHeading(detail?.body);
+    if (heading) return heading;
+    if (catalogMeta.matchedCatalog && !skill.description) return catalogMeta.displayName;
+    if (marketplaceCard?.name && !detail?.body) return marketplaceCard.name;
+    return display.title || catalogMeta.displayName;
+  }, [detail?.body, catalogMeta.matchedCatalog, catalogMeta.displayName, skill.description, marketplaceCard?.name, display.title]);
+
+  const storeCategory = useMemo(() => resolveSkillCategory(metaInput), [metaInput]);
+
+  const isHub = (detail?.layer ?? skill.layer) === "hub" || (!installedState && Boolean(marketplaceCard));
+  const isWritable = installedState && (detail?.writable ?? skill.writable) === true;
   const canToggleEnable = isWritable && !isHub;
-  const isEnabled = agentIds.length > 0;
+  const isEnabled = installedState && (isHub ? true : agentIds.length > 0);
   const scopeLabels = useMemo(() => agentScopeLabels(agentIds, agents), [agentIds, agents]);
-  const tags = detail?.tags ?? skill.tags ?? [];
+  const tags = detail?.tags ?? marketDetail?.tags ?? skill.tags ?? marketplaceCard?.tags ?? [];
+  const versionStr = detail?.version ?? marketDetail?.version ?? skill.version;
   const sizeLabel = formatBytes(detail?.bytes ?? skill.bytes);
-  const fullDescription = (detail?.description ?? skill.description ?? "").trim();
+  const fullDescription = (
+    detail?.description ??
+    marketDetail?.description ??
+    skill.description ??
+    marketplaceCard?.description ??
+    catalogMeta.summary
+  ).trim();
+
+  const domainPills = useMemo(() => {
+    const out: string[] = [storeCategory];
+    const seen = new Set<string>([storeCategory.toLowerCase()]);
+    for (const raw of tags) {
+      const t = raw.trim();
+      if (!t || seen.has(t.toLowerCase())) continue;
+      seen.add(t.toLowerCase());
+      out.push(t);
+      if (out.length >= 6) break;
+    }
+    return out;
+  }, [storeCategory, tags]);
 
   const examplePrompts = useMemo(
-    () => buildSkillExamplePrompts(skill, title, evalCases),
-    [skill, title, evalCases],
+    () =>
+      buildSkillExamplePrompts(
+        {
+          ...skill,
+          category: metaInput.category,
+          useCases: metaInput.useCases,
+        },
+        title,
+        evalCases,
+      ),
+    [skill, metaInput.category, metaInput.useCases, title, evalCases],
   );
 
-  const fileTree = useMemo(
-    () => buildSkillFileTree(detail?.files),
-    [detail?.files],
-  );
+  const fileTree = useMemo(() => {
+    if (!installedState && marketDetail) {
+      const extraFiles = Object.keys(marketDetail.rawBundle ?? {});
+      return buildSkillFileTree([SKILL_MD, ...extraFiles]);
+    }
+    return buildSkillFileTree(detail?.files);
+  }, [detail?.files, installedState, marketDetail]);
+
   const flatFiles = useMemo(() => flattenSkillFileTree(fileTree), [fileTree]);
 
   const handleToggleEnable = useCallback(
@@ -745,6 +1026,81 @@ export function SkillDetailModal({
     },
     [canToggleEnable, toggling, agents, agentIds, auth, skill.name, onChanged, toast, title],
   );
+
+  const handleScopeChange = useCallback(
+    async (nextIds: string[]) => {
+      if (savingScope || !installedState) return;
+      const prevIds = agentIds;
+      setAgentIds(nextIds);
+      setSavingScope(true);
+      try {
+        if (isHub) {
+          await api.updateMarketplaceInstallAgents(auth, marketplaceCard?.slug ?? skill.name, nextIds);
+        } else if (isWritable) {
+          await api.updateSkill(auth, skill.name, { agentIds: nextIds });
+        }
+        if (nextIds.length > 0) lastActiveAgentIdsRef.current = nextIds;
+        onChanged();
+        toast("已更新适用专家范围", "success");
+      } catch (e) {
+        setAgentIds(prevIds);
+        toast(apiErrorMessage(e, "更新适用专家失败"), "error");
+      } finally {
+        setSavingScope(false);
+      }
+    },
+    [savingScope, installedState, agentIds, isHub, isWritable, auth, marketplaceCard?.slug, skill.name, onChanged, toast],
+  );
+
+  const handleInstallClick = useCallback(async () => {
+    if (installing) return;
+    setInstalling(true);
+    try {
+      if (onInstall) {
+        const ok = await onInstall();
+        if (ok) {
+          setInstalledState(true);
+          setAgentIds(["main"]);
+        }
+        return;
+      }
+      const slug = marketplaceCard?.slug ?? skill.name;
+      const resolved = marketDetail ?? (await api.getMarketplaceDetail(auth, slug));
+      await api.installMarketplace(auth, resolved.versionId, ["main"]);
+      setInstalledState(true);
+      setAgentIds(["main"]);
+      onChanged();
+      toast(`已安装技能「${title}」`, "success");
+    } catch (e) {
+      toast(apiErrorMessage(e, "安装技能失败"), "error");
+    } finally {
+      setInstalling(false);
+    }
+  }, [installing, onInstall, marketplaceCard?.slug, skill.name, marketDetail, auth, onChanged, toast, title]);
+
+  const handleUninstallClick = useCallback(async () => {
+    if (uninstalling) return;
+    setUninstalling(true);
+    try {
+      if (onUninstall) {
+        const ok = await onUninstall();
+        if (ok) {
+          setInstalledState(false);
+          onClose();
+        }
+        return;
+      }
+      await api.uninstallMarketplace(auth, marketplaceCard?.slug ?? skill.name);
+      setInstalledState(false);
+      onChanged();
+      toast(`已卸载技能「${title}」`, "success");
+      onClose();
+    } catch (e) {
+      toast(apiErrorMessage(e, "卸载失败"), "error");
+    } finally {
+      setUninstalling(false);
+    }
+  }, [uninstalling, onUninstall, auth, marketplaceCard?.slug, skill.name, onChanged, toast, title, onClose]);
 
   const handleTryPrompt = useCallback(
     (prompt: string) => {
@@ -781,7 +1137,7 @@ export function SkillDetailModal({
     if (downloading) return;
     setDownloading(true);
     try {
-      const resolvedDetail = detail ?? (await api.getSkill(auth, skill.name).catch(() => null));
+      const resolvedDetail = detail ?? (installedState ? await api.getSkill(auth, skill.name).catch(() => null) : null);
       const allPaths = (resolvedDetail?.files ?? [])
         .map((p) => p.replace(/^\.?\//, ""))
         .filter((p) => p && !p.startsWith("history/"));
@@ -801,7 +1157,10 @@ export function SkillDetailModal({
             if (relPath === SKILL_MD) {
               return {
                 path: relPath,
-                content: synthesizeSkillMarkdown(skill, resolvedDetail),
+                content:
+                  marketDetail?.rawSkillMd ??
+                  marketDetail?.rawArtifact ??
+                  synthesizeSkillMarkdown(skill, resolvedDetail),
                 isBinary: false,
                 truncated: false,
               };
@@ -869,7 +1228,7 @@ export function SkillDetailModal({
     } finally {
       setDownloading(false);
     }
-  }, [downloading, detail, auth, skill, toast]);
+  }, [downloading, detail, installedState, auth, skill, marketDetail, toast]);
 
   const handleCopyYaml = useCallback(
     async (yamlText: string) => {
@@ -897,6 +1256,7 @@ export function SkillDetailModal({
 
   const handleOpenWorkbench = useCallback(
     (initialTab: WorkbenchTab = "body") => {
+      if (!onOpenEditor) return;
       onClose();
       onOpenEditor(initialTab);
     },
@@ -993,13 +1353,13 @@ export function SkillDetailModal({
           disabled={toggling}
           onCheckedChange={(checked) => void handleToggleEnable(checked)}
           aria-label={isEnabled ? `停用技能 ${title}` : `启用技能 ${title}`}
-          className="h-5 w-9 [&>span]:size-4 [&>span]:data-[state=checked]:translate-x-4"
+          className="oc-skill-emerald-switch h-5 w-9 [&>span]:size-4 [&>span]:data-[state=checked]:translate-x-4"
         />
       </span>
     </Tooltip>
-  ) : (
+  ) : installedState ? (
     <Tooltip
-      content={isHub ? "市场只读技能（当前由安装配置管理，不支持在此停用）" : "系统只读技能，不支持修改启用状态"}
+      content={isHub ? "市场安装技能（可在下方高级设置中调整适用专家或卸载）" : "系统只读技能，不支持修改启用状态"}
       side="bottom"
     >
       <span
@@ -1010,7 +1370,7 @@ export function SkillDetailModal({
         <span>只读</span>
       </span>
     </Tooltip>
-  );
+  ) : null;
 
   const sharedToolbarRight = (
     <div className="flex shrink-0 items-center gap-1.5">
@@ -1026,63 +1386,81 @@ export function SkillDetailModal({
           {copiedShare ? <Check size={15} className="text-success" /> : <Share2 size={15} strokeWidth={1.75} />}
         </IconButton>
       </Tooltip>
-      <Tooltip content="导出技能 Markdown 文件" side="bottom">
-        <IconButton
-          size="sm"
-          shape="square"
-          aria-label="下载技能文件"
-          disabled={downloading}
-          onClick={() => void handleDownload()}
-          className="oc-icon-btn-tactile text-muted hover:text-fg"
-        >
-          {downloading ? <Spinner size={14} /> : <Download size={15} strokeWidth={1.75} />}
-        </IconButton>
-      </Tooltip>
-      <DropdownMenu modal={false}>
-        <DropdownMenuTrigger asChild>
+      {installedState && (
+        <Tooltip content="导出技能 Markdown 文件" side="bottom">
           <IconButton
             size="sm"
             shape="square"
-            aria-label="更多操作"
+            aria-label="下载技能文件"
+            disabled={downloading}
+            onClick={() => void handleDownload()}
             className="oc-icon-btn-tactile text-muted hover:text-fg"
           >
-            <MoreHorizontal size={16} strokeWidth={1.75} />
+            {downloading ? <Spinner size={14} /> : <Download size={15} strokeWidth={1.75} />}
           </IconButton>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="min-w-[12rem]">
-          <DropdownMenuItem onSelect={() => handleOpenWorkbench("body")}>
-            <Pencil size={14} aria-hidden="true" />
-            <span>{isWritable ? "进入编辑工作台" : "在工作台中查看"}</span>
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => handleOpenWorkbench("evals")}>
-            <FlaskConical size={14} aria-hidden="true" />
-            <span>评测与训练优化</span>
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => handleOpenWorkbench("history")}>
-            <History size={14} aria-hidden="true" />
-            <span>历史版本</span>
-          </DropdownMenuItem>
-          {isWritable && (onArchive || onDelete) && <DropdownMenuSeparator />}
-          {isWritable && onArchive && (
-            <DropdownMenuItem
-              disabled={archiving}
-              onSelect={() => {
-                onClose();
-                onArchive();
-              }}
+        </Tooltip>
+      )}
+      {installedState && (
+        <DropdownMenu modal={false}>
+          <DropdownMenuTrigger asChild>
+            <IconButton
+              size="sm"
+              shape="square"
+              aria-label="更多操作"
+              className="oc-icon-btn-tactile text-muted hover:text-fg"
             >
-              <Archive size={14} aria-hidden="true" />
-              <span>移入已收纳记录</span>
+              <MoreHorizontal size={16} strokeWidth={1.75} />
+            </IconButton>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-[12.5rem]">
+            <DropdownMenuItem onSelect={() => setView("details")}>
+              <FileText size={14} aria-hidden="true" />
+              <span>查看技能文件与源码</span>
             </DropdownMenuItem>
-          )}
-          {isWritable && onDelete && (
-            <DropdownMenuItem destructive onSelect={() => void handleDeleteClick()}>
-              <Trash2 size={14} aria-hidden="true" />
-              <span>删除技能</span>
-            </DropdownMenuItem>
-          )}
-        </DropdownMenuContent>
-      </DropdownMenu>
+            {onOpenEditor && (
+              <>
+                <DropdownMenuItem onSelect={() => handleOpenWorkbench("body")}>
+                  <Pencil size={14} aria-hidden="true" />
+                  <span>{isWritable ? "进入编辑工作台" : "在工作台中查看"}</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => handleOpenWorkbench("evals")}>
+                  <FlaskConical size={14} aria-hidden="true" />
+                  <span>评测与训练优化</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => handleOpenWorkbench("history")}>
+                  <History size={14} aria-hidden="true" />
+                  <span>历史版本</span>
+                </DropdownMenuItem>
+              </>
+            )}
+            {(isWritable && (onArchive || onDelete)) || (isHub && installedState) ? <DropdownMenuSeparator /> : null}
+            {isWritable && onArchive && (
+              <DropdownMenuItem
+                disabled={archiving}
+                onSelect={() => {
+                  onClose();
+                  onArchive();
+                }}
+              >
+                <Archive size={14} aria-hidden="true" />
+                <span>移入已收纳记录</span>
+              </DropdownMenuItem>
+            )}
+            {isHub && installedState && (
+              <DropdownMenuItem destructive disabled={uninstalling} onSelect={() => void handleUninstallClick()}>
+                <Trash2 size={14} aria-hidden="true" />
+                <span>卸载此市场技能</span>
+              </DropdownMenuItem>
+            )}
+            {isWritable && onDelete && (
+              <DropdownMenuItem destructive onSelect={() => void handleDeleteClick()}>
+                <Trash2 size={14} aria-hidden="true" />
+                <span>删除技能</span>
+              </DropdownMenuItem>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
       <IconButton
         size="sm"
         shape="square"
@@ -1095,6 +1473,8 @@ export function SkillDetailModal({
     </div>
   );
 
+  const canAssignScope = installedState && (isWritable || isHub) && agents.length > 0;
+
   return (
     <Modal
       open={open}
@@ -1105,173 +1485,271 @@ export function SkillDetailModal({
       size="xl"
       mobile="center"
       hideClose
-      className="oc-surface-popover h-[min(84dvh,600px)] w-[min(94vw,800px)] max-w-[800px] rounded-2xl border border-border p-0"
+      className="oc-surface-popover h-[min(88dvh,680px)] w-[min(94vw,680px)] max-w-[760px] rounded-2xl border border-border p-0"
       bodyClassName="flex min-h-0 flex-1 flex-col overflow-hidden p-0"
     >
       {view === "overview" ? (
-        <div className="flex min-h-0 flex-1 flex-col" data-skill-modal-view="overview">
-          {/* 顶栏（右上角工具条） */}
-          <div className="flex shrink-0 items-center justify-end px-5 pb-1 pt-4">
+        <div className="flex min-h-0 flex-1 flex-col bg-bg/45" data-skill-modal-view="overview">
+          {/* 参考图 3 顶部栏：左侧返回 `<` + 「技能详情」，右侧轻工具栏 */}
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border/55 bg-elevated/80 px-5 py-3 backdrop-blur-sm">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="返回"
+                className="oc-skill-circle-btn size-8"
+              >
+                <ChevronLeft size={17} strokeWidth={2} aria-hidden="true" />
+              </button>
+              <span className="truncate text-title font-semibold tracking-tight text-fg">技能详情</span>
+            </div>
             {sharedToolbarRight}
           </div>
 
-          {/* 主滚动区域 */}
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            {/* 头部：左侧 48px 精致圆角微章 + 右侧标题/元信息/操作按钮 */}
-            <div className="flex items-start gap-4 border-b border-border/75 px-7 pb-5 pt-1 max-sm:gap-3.5 max-sm:px-5">
-              <SkillIconBadge theme={theme} size="lg" className="mt-0.5" />
+          {/* 主滚动区域（参考图 3 消费级结构） */}
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-8 pt-6 max-sm:px-4">
+            {/* Hero 头部：64px 大圆角 App 图标 + 技能名 + 版本/来源胶囊 */}
+            <div className="flex items-center gap-4">
+              <SkillAppIcon skill={metaInput} size="xl" />
               <div className="min-w-0 flex-1">
-                {/* 标签胶囊 */}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="inline-flex items-center rounded-md bg-hover px-2 py-0.5 text-caption font-medium text-muted">
-                    {isHub ? "市场安装" : "自建"}
-                  </span>
-                  {theme.category !== "通用" && !tags.includes(theme.category) && (
-                    <span className="inline-flex items-center rounded-md bg-hover px-2 py-0.5 text-caption font-medium text-muted">
-                      {theme.category}
-                    </span>
-                  )}
-                  {tags.slice(0, 4).map((tag) => (
-                    <span
-                      key={tag}
-                      className="inline-flex items-center rounded-md bg-hover px-2 py-0.5 text-caption font-medium text-muted"
-                    >
-                      {tag}
-                    </span>
-                  ))}
-                </div>
-
-                {/* 20px 粗体标题 */}
-                <h2 className="mt-2 text-xl font-semibold leading-snug tracking-tight text-fg">
+                <h2 className="truncate text-xl font-semibold leading-snug tracking-tight text-fg sm:text-2xl">
                   {title}
                 </h2>
-
-                {/* 来源 / 版本 / 大小 / 30天用量元信息 */}
-                <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-muted">
-                  <span className="inline-flex items-center gap-1 font-medium text-fg/85">
-                    {isHub ? (
-                      <Store size={13} strokeWidth={1.75} aria-hidden="true" />
-                    ) : (
-                      <Sparkles size={13} strokeWidth={1.75} aria-hidden="true" />
-                    )}
-                    <span>{isHub ? "技能市场" : "我的技能"}</span>
-                  </span>
-                  {(detail?.version ?? skill.version) && (
-                    <>
-                      <span className="text-border-strong" aria-hidden="true">|</span>
-                      <span className="tabular-nums">v{detail?.version ?? skill.version}</span>
-                    </>
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  {versionStr ? (
+                    <span className="inline-flex items-center rounded-lg bg-hover px-2.5 py-0.5 text-caption font-medium tabular-nums text-muted">
+                      v{versionStr}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-lg bg-hover px-2.5 py-0.5 text-caption font-medium text-muted">
+                      {isHub ? (
+                        <Store size={11} strokeWidth={1.8} aria-hidden="true" />
+                      ) : (
+                        <Sparkles size={11} strokeWidth={1.8} aria-hidden="true" />
+                      )}
+                      <span>{isHub ? "社区技能" : "自建"}</span>
+                    </span>
+                  )}
+                  {versionStr && (
+                    <span className="inline-flex items-center rounded-lg bg-hover px-2 py-0.5 text-caption font-medium text-muted">
+                      {isHub ? "市场技能" : "自建"}
+                    </span>
                   )}
                   {sizeLabel && (
-                    <>
-                      <span className="text-border-strong" aria-hidden="true">|</span>
-                      <span className="tabular-nums">{sizeLabel}</span>
-                    </>
+                    <span className="inline-flex items-center rounded-lg bg-hover/70 px-2 py-0.5 text-caption tabular-nums text-faint">
+                      {sizeLabel}
+                    </span>
                   )}
                   {typeof skill.useCount30d === "number" && skill.useCount30d > 0 && (
-                    <>
-                      <span className="text-border-strong" aria-hidden="true">|</span>
-                      <span className="inline-flex items-center gap-1 tabular-nums">
-                        <Activity size={13} strokeWidth={1.75} aria-hidden="true" />
-                        近 30 天使用 {skill.useCount30d} 次
-                      </span>
-                    </>
+                    <span className="inline-flex items-center gap-1 rounded-lg bg-hover/70 px-2 py-0.5 text-caption tabular-nums text-faint">
+                      <Activity size={11} strokeWidth={1.75} aria-hidden="true" />
+                      近 30 天使用 {skill.useCount30d} 次
+                    </span>
                   )}
-                  <span className="text-border-strong" aria-hidden="true">|</span>
-                  <span>
-                    {scopeLabels.length > 0 ? `适用于 ${scopeLabels.slice(0, 2).join("、")}` : "暂未启用"}
-                  </span>
-                </div>
-
-                {/* 主次操作按钮：纯黑「在对话中试用」+ 白底细边「查看详情」 */}
-                <div className="mt-4 flex flex-wrap items-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={handleTrySkill}
-                    className="oc-btn-tactile inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-4 text-body font-medium text-primary-fg shadow-xs transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <Play size={13} strokeWidth={2} className="fill-current" aria-hidden="true" />
-                    <span>在对话中试用</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setView("details")}
-                    className="oc-btn-tactile inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-surface px-3.5 text-body font-medium text-fg transition-colors hover:border-border-strong hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <FileText size={14} strokeWidth={1.75} aria-hidden="true" />
-                    <span>查看详情</span>
-                  </button>
                 </div>
               </div>
             </div>
 
-            {/* 中部：完整简介 */}
-            <div className="px-7 pb-4 pt-5 max-sm:px-5">
-              <p className="text-body leading-relaxed text-fg/90">
-                {fullDescription || "暂无技能简介，点击「查看详情」阅读完整技能规范与目录文件。"}
-              </p>
-            </div>
+            {/* 区块 1：⚡ 技能介绍 */}
+            <section className="mt-7" aria-label="技能介绍">
+              <h3 className="flex items-center gap-2 text-title font-semibold text-fg">
+                <Zap size={16} strokeWidth={1.9} className="shrink-0 text-fg/80" aria-hidden="true" />
+                <span>技能介绍</span>
+              </h3>
+              {detailLoading && !detail && !marketDetail && !skill.description ? (
+                <div className="mt-3 space-y-2">
+                  <Skeleton className="h-4 w-full rounded" />
+                  <Skeleton className="h-4 w-4/5 rounded" />
+                </div>
+              ) : (
+                <p className="mt-2.5 text-section leading-relaxed text-muted">
+                  {fullDescription || "暂无技能简介，可在下方高级设置中查看完整技能规范与文件目录。"}
+                </p>
+              )}
+            </section>
 
-            {/* 下部：3 条可点击示例 Prompt 气泡行 */}
-            <div className="flex flex-col gap-2.5 px-7 pb-5 max-sm:px-5" role="group" aria-label="示例指令">
-              {examplePrompts.map((prompt, idx) => (
-                <button
-                  key={`${idx}-${prompt.slice(0, 24)}`}
-                  type="button"
-                  data-skill-example-prompt=""
-                  onClick={() => handleTryPrompt(prompt)}
-                  className="group flex w-full items-center gap-3 rounded-xl border border-border/80 bg-bg/65 px-3.5 py-3 text-left text-body text-fg transition-colors hover:border-border-strong hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <MessageCircle
-                    size={16}
-                    strokeWidth={1.65}
-                    className="shrink-0 text-faint transition-colors group-hover:text-fg"
-                    aria-hidden="true"
-                  />
-                  <span className="min-w-0 flex-1 line-clamp-2 leading-snug sm:line-clamp-1">
-                    {prompt}
+            {/* 区块 2：✨ 擅长领域 */}
+            <section className="mt-6" aria-label="擅长领域">
+              <h3 className="flex items-center gap-2 text-title font-semibold text-fg">
+                <Sparkles size={16} strokeWidth={1.9} className="shrink-0 text-fg/80" aria-hidden="true" />
+                <span>擅长领域</span>
+              </h3>
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                {domainPills.map((pill) => (
+                  <span
+                    key={pill}
+                    className="inline-flex items-center rounded-lg bg-hover px-3 py-1 text-body font-medium text-muted"
+                  >
+                    {pill}
                   </span>
-                  <ArrowUpRight
-                    size={14}
-                    strokeWidth={1.75}
-                    className="shrink-0 text-faint opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 [@media(hover:none)]:opacity-55"
-                    aria-hidden="true"
-                  />
+                ))}
+              </div>
+            </section>
+
+            {/* 区块 3：💡 试试这样问我 */}
+            <section className="mt-6" aria-label="试试这样问我">
+              <h3 className="flex items-center gap-2 text-title font-semibold text-fg">
+                <Lightbulb size={16} strokeWidth={1.9} className="shrink-0 text-fg/80" aria-hidden="true" />
+                <span>试试这样问我</span>
+              </h3>
+              <div className="mt-3 flex flex-col gap-2.5" role="group" aria-label="示例指令">
+                {examplePrompts.map((prompt, idx) => (
+                  <button
+                    key={`${idx}-${prompt.slice(0, 24)}`}
+                    type="button"
+                    data-skill-example-prompt=""
+                    onClick={() => handleTryPrompt(prompt)}
+                    className="oc-skill-prompt-card group flex min-h-12 w-full items-center justify-between gap-3 px-4 py-3 text-left text-section text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <span className="min-w-0 flex-1 leading-snug text-fg/90">{prompt}</span>
+                    <ArrowDownRight
+                      size={16}
+                      strokeWidth={1.85}
+                      className="shrink-0 text-faint transition-transform duration-150 group-hover:translate-x-0.5 group-hover:translate-y-0.5 group-hover:text-fg"
+                      aria-hidden="true"
+                    />
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            {/* 克制的高级能力次级入口：文件树/YAML、编辑工作台、评测训练、适用专家分配（零能力丢失） */}
+            <section className="mt-7 rounded-2xl border border-border/75 bg-surface/80 p-3.5" aria-label="高级设置">
+              <button
+                type="button"
+                aria-expanded={advancedOpen}
+                onClick={() => setAdvancedOpen((v) => !v)}
+                className="flex w-full items-center justify-between gap-2 text-left text-meta font-medium text-muted transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Settings2 size={14} strokeWidth={1.8} aria-hidden="true" />
+                  <span>高级设置 · 查看文件、编辑与评测</span>
+                </span>
+                <ChevronDown
+                  size={15}
+                  className={cn("shrink-0 text-faint transition-transform", advancedOpen && "rotate-180")}
+                  aria-hidden="true"
+                />
+              </button>
+
+              {/* 常用直达按钮条：始终克制露出，方便老用户和单测一步直达 */}
+              <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
+                <button
+                  type="button"
+                  onClick={() => setView("details")}
+                  className="oc-btn-tactile inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg/60 px-2.5 py-1.5 text-caption font-medium text-fg transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                >
+                  <FileText size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <span>查看详情</span>
                 </button>
-              ))}
-            </div>
+                {installedState && onOpenEditor && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenWorkbench("body")}
+                      className="oc-btn-tactile inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg/60 px-2.5 py-1.5 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                    >
+                      <Pencil size={12.5} strokeWidth={1.75} aria-hidden="true" />
+                      <span>{isWritable ? "编辑技能" : "工作台查看"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenWorkbench("evals")}
+                      className="oc-btn-tactile inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg/60 px-2.5 py-1.5 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                    >
+                      <FlaskConical size={12.5} strokeWidth={1.75} aria-hidden="true" />
+                      <span>评测与训练</span>
+                    </button>
+                  </>
+                )}
+                {isWritable && onDelete && (
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteClick()}
+                    className="oc-btn-tactile ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-caption font-medium text-faint transition-colors hover:bg-hover hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                  >
+                    <Trash2 size={12.5} strokeWidth={1.75} aria-hidden="true" />
+                    <span>删除技能</span>
+                  </button>
+                )}
+              </div>
+
+              {advancedOpen && (
+                <div className="mt-3 space-y-3 border-t border-border/60 pt-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-caption text-muted">
+                    <span>
+                      当前适用：{scopeLabels.length > 0 ? scopeLabels.join("、") : "暂未启用"}
+                    </span>
+                    <span className="font-mono text-faint">{skill.name}</span>
+                  </div>
+                  {canAssignScope && (
+                    <AgentScopePicker
+                      bare
+                      title="适用专家分配（高级）"
+                      hint="默认自动分配给全能助手；如需仅特定专家可用可在此微调。"
+                      agents={agents}
+                      selectedIds={agentIds.length > 0 ? agentIds : ["main"]}
+                      disabled={savingScope}
+                      onChange={(ids) => void handleScopeChange(ids)}
+                    />
+                  )}
+                </div>
+              )}
+            </section>
           </div>
 
-          {/* 底部安静快捷入口：直通编辑工作台 / 评测与训练 / 删除（零功能损失） */}
-          <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-bg/40 px-7 py-2 text-caption text-muted max-sm:px-5">
-            <div className="flex flex-wrap items-center gap-2">
+          {/* 参考图 3 吸底全宽主 CTA 栏 */}
+          <div className="oc-skill-detail-footer shrink-0 border-t border-border/60 px-6 pt-3 max-sm:px-4">
+            {!installedState ? (
               <button
                 type="button"
-                onClick={() => handleOpenWorkbench("body")}
-                className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 font-medium text-muted transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                disabled={installing}
+                onClick={() => void handleInstallClick()}
+                className="oc-btn-tactile flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-primary text-title font-semibold text-primary-fg shadow-soft transition-opacity hover:opacity-92 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <Pencil size={12} strokeWidth={1.75} aria-hidden="true" />
-                <span>{isWritable ? "编辑技能" : "工作台查看"}</span>
+                {installing ? <Spinner size={16} /> : null}
+                <span>{installing ? "正在安装…" : "安装"}</span>
               </button>
-              <span className="text-border-strong" aria-hidden="true">·</span>
+            ) : !isEnabled && canToggleEnable ? (
               <button
                 type="button"
-                onClick={() => handleOpenWorkbench("evals")}
-                className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 font-medium text-muted transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                disabled={toggling}
+                onClick={() => void handleToggleEnable(true)}
+                className="oc-btn-tactile flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-primary text-title font-semibold text-primary-fg shadow-soft transition-opacity hover:opacity-92 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <FlaskConical size={12} strokeWidth={1.75} aria-hidden="true" />
-                <span>评测与训练</span>
+                {toggling ? <Spinner size={16} /> : null}
+                <span>{toggling ? "正在启用…" : "启用"}</span>
               </button>
-            </div>
-            {isWritable && onDelete && (
-              <button
-                type="button"
-                onClick={() => void handleDeleteClick()}
-                className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 font-medium text-faint transition-colors hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
-              >
-                <Trash2 size={12} strokeWidth={1.75} aria-hidden="true" />
-                <span>删除技能</span>
-              </button>
+            ) : (
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleTrySkill}
+                  className="oc-btn-tactile flex h-12 flex-1 items-center justify-center gap-2 rounded-2xl bg-primary text-title font-semibold text-primary-fg shadow-soft transition-opacity hover:opacity-92 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Play size={14} strokeWidth={2.2} className="fill-current" aria-hidden="true" />
+                  <span>去使用</span>
+                </button>
+                {canToggleEnable ? (
+                  <button
+                    type="button"
+                    disabled={toggling}
+                    onClick={() => void handleToggleEnable(false)}
+                    className="oc-btn-tactile inline-flex h-12 shrink-0 items-center justify-center rounded-2xl border border-border bg-surface px-4 text-body font-medium text-muted transition-colors hover:bg-hover hover:text-fg disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    停用
+                  </button>
+                ) : isHub ? (
+                  <button
+                    type="button"
+                    disabled={uninstalling}
+                    onClick={() => void handleUninstallClick()}
+                    className="oc-btn-tactile inline-flex h-12 shrink-0 items-center justify-center rounded-2xl border border-border bg-surface px-4 text-body font-medium text-muted transition-colors hover:bg-hover hover:text-danger disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {uninstalling ? "卸载中…" : "卸载"}
+                  </button>
+                ) : null}
+              </div>
             )}
           </div>
         </div>
@@ -1298,16 +1776,15 @@ export function SkillDetailModal({
             {sharedToolbarRight}
           </div>
 
-          {/* 二级双栏内容：桌面端左 210px 文件树 + 右阅读器；移动端 <640px 隐藏左侧树并改用顶部文件选择胶囊 */}
+          {/* 二级双栏内容：桌面端左 200px 文件树 + 右阅读器；移动端 <640px 顶部全宽文件选择胶囊 */}
           <div className="flex min-h-0 flex-1 overflow-hidden">
-            {/* 左侧文件树（桌面端 >=640px 显示，200px 宽对齐 Manus 2.0） */}
             <aside
               aria-label="技能文件目录"
               className="hidden w-[200px] shrink-0 flex-col border-r border-border bg-bg/50 sm:flex"
             >
               <div className="px-3.5 pb-1.5 pt-3 text-caption font-medium text-faint">文件</div>
               <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-                {detailLoading && !detail ? (
+                {detailLoading && !detail && !marketDetail ? (
                   <div className="flex flex-col gap-2 px-1.5 pt-1">
                     <Skeleton className="h-6 w-full rounded-md" />
                     <Skeleton className="h-6 w-4/5 rounded-md" />
@@ -1343,12 +1820,10 @@ export function SkillDetailModal({
               </nav>
             </aside>
 
-            {/* 右侧文件阅读器 */}
             <section
               aria-label="文件内容阅读器"
               className="flex min-w-0 flex-1 flex-col overflow-hidden bg-surface"
             >
-              {/* 移动端 <640px 顶部全宽文件选择胶囊 */}
               <div
                 data-testid="skill-mobile-file-picker"
                 className="shrink-0 border-b border-border/75 bg-bg/50 px-4 py-2.5 sm:hidden"
@@ -1496,9 +1971,9 @@ export function SkillDetailModal({
                           </div>
                         )}
                         <div className="text-body text-fg">
-                          <Markdown readOnly autoDetectCode={false}>
-                            {parsedMarkdown.body.trim() || "（该文档暂无正文内容）"}
-                          </Markdown>
+                          <SkillMarkdownPreview
+                            content={parsedMarkdown.body.trim() || "（该文档暂无正文内容）"}
+                          />
                         </div>
                       </div>
                     ) : (
@@ -1538,18 +2013,19 @@ export function SkillDetailModal({
                 )}
               </div>
 
-              {/* 底部跳转编辑工作台条 */}
-              <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border/70 bg-bg/40 px-5 py-2 text-caption text-muted">
-                <span className="truncate font-mono text-faint">{selectedFile}</span>
-                <button
-                  type="button"
-                  onClick={() => handleOpenWorkbench(selectedFile === SKILL_MD ? "body" : "files")}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 font-medium text-fg transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
-                >
-                  <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
-                  <span>{isWritable ? "在编辑工作台中修改" : "在编辑工作台中查看"}</span>
-                </button>
-              </div>
+              {installedState && onOpenEditor && (
+                <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border/70 bg-bg/40 px-5 py-2 text-caption text-muted">
+                  <span className="truncate font-mono text-faint">{selectedFile}</span>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenWorkbench(selectedFile === SKILL_MD ? "body" : "files")}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 font-medium text-fg transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                  >
+                    <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
+                    <span>{isWritable ? "在编辑工作台中修改" : "在编辑工作台中查看"}</span>
+                  </button>
+                </div>
+              )}
             </section>
           </div>
         </div>
