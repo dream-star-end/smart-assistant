@@ -64,6 +64,7 @@ import {
   writeOrphanVisibleFallback,
 } from './visibleFallbackProjection.js'
 import {
+  ENGINE_DEAD_QUIET_MS,
   HARD_CAP_AGE_MS,
   classifyVisibleOrphan,
   firstVisibleAtMsForDispatch,
@@ -568,6 +569,18 @@ export async function runReconcileTick(
       }
       continue
     }
+    // OCV5-1019: Remote-v4 delegate/swarm turns execute via independent remote-relay and are
+    // absent from the container's webchat turn_dispatch_inbox. When an active remote-v4 inflight
+    // journal + non-released v4 binding has recent liveness, treat the turn as proven live so
+    // Branch ② neither kills it as SERVICE_RESTART nor parks it in manual_reconcile(container_absent).
+    if (
+      res.state === 'absent' &&
+      (await hasLiveRemoteV4Turn(deps.pool, row.dispatchId, now()).catch(() => false))
+    ) {
+      provenLiveDispatchIds.add(row.dispatchId)
+      if (hasDeadEvidence) await clearExitMark(deps, row)
+      continue
+    }
     // 无进程死亡证据时保持 90min 门(防误杀活流);有标记则容器已给出 rejected/absent 即可收敛。
     if (age < stuckMs && !hasDeadEvidence) continue
     if (res.state === 'absent' && hasDeadEvidence) {
@@ -655,6 +668,52 @@ export async function runReconcileTick(
 type OrphanFinalizeResult =
   | { committed: false; evidenceStale: boolean }
   | { committed: true; evidenceStale: false; terminal: TurnDispatchRow }
+
+/**
+ * OCV5-1019: Authoritative PG liveness check for active `remote-native-v4` turns
+ * (delegate/swarm/main). `remoteDriverTurnBilling` periodically renews `request_finalize_journal.updated_at`
+ * while the remote-relay holds a live v4 lane (`remote_agent_bindings.state <> 'released'`,
+ * `remote_protocol_version = 4`).
+ */
+async function hasLiveRemoteV4Turn(
+  q: Queryable,
+  dispatchId: string,
+  nowMs: number,
+  reverify = false,
+): Promise<boolean> {
+  const cutoff = new Date(nowMs - ENGINE_DEAD_QUIET_MS)
+  const sql = reverify
+    ? `SELECT -- orphanFinalizeRemoteV4Reverify
+            EXISTS (
+              SELECT 1
+                FROM request_finalize_journal j
+                JOIN remote_agent_bindings b
+                  ON b.operation_id::text = j.ctx#>>'{remoteDriverV4,scope,operationId}'
+                 AND b.generation::text = j.ctx#>>'{remoteDriverV4,scope,generation}'
+               WHERE j.dispatch_id = $1::uuid
+                 AND j.state = 'inflight'
+                 AND j.ctx->>'remoteNativeBillingRecovery' = 'remote-native-v4'
+                 AND j.updated_at >= $2
+                 AND b.state <> 'released'
+                 AND b.remote_protocol_version = 4
+            ) AS alive`
+    : `SELECT -- reconcileRemoteV4Alive
+            EXISTS (
+              SELECT 1
+                FROM request_finalize_journal j
+                JOIN remote_agent_bindings b
+                  ON b.operation_id::text = j.ctx#>>'{remoteDriverV4,scope,operationId}'
+                 AND b.generation::text = j.ctx#>>'{remoteDriverV4,scope,generation}'
+               WHERE j.dispatch_id = $1::uuid
+                 AND j.state = 'inflight'
+                 AND j.ctx->>'remoteNativeBillingRecovery' = 'remote-native-v4'
+                 AND j.updated_at >= $2
+                 AND b.state <> 'released'
+                 AND b.remote_protocol_version = 4
+            ) AS alive`
+  const r = await q.query<{ alive: boolean }>(sql, [dispatchId, cutoff])
+  return r.rows[0]?.alive === true
+}
 
 async function finalizeOrphanDispatch(input: {
   deps: TurnDispatchReconcilerDeps
@@ -753,6 +812,18 @@ async function finalizeOrphanDispatch(input: {
         return stale()
       }
     }
+    // ── 锁内重验 3/3 (OCV5-1019): remote-native-v4 活回合是否仍在续期 ──────
+    if (
+      input.outcome === 'interrupted' &&
+      (await hasLiveRemoteV4Turn(
+        client,
+        input.row.dispatch_id,
+        input.nowMs,
+        true,
+      ).catch(() => false))
+    ) {
+      return stale()
+    }
     if (input.fence) {
       await client.query(
         `UPDATE turn_dispatches SET producer_fenced_at=COALESCE(producer_fenced_at, NOW())
@@ -818,6 +889,7 @@ type VisibleOrphanScanRow = {
   tape_id: string | null
   tape_parts_rows: string
   last_frame_at: Date | null
+  remote_v4_alive_at?: Date | null
   container_running: boolean
 }
 
@@ -885,6 +957,18 @@ async function closeVisibleOrphans(
                 JOIN client_session_live_frames f ON f.stream_key = s.stream_key
                WHERE s.dispatch_id = d.dispatch_id
             ) AS last_frame_at,
+            (
+              SELECT MAX(j.updated_at)
+                FROM request_finalize_journal j
+                JOIN remote_agent_bindings b
+                  ON b.operation_id::text = j.ctx#>>'{remoteDriverV4,scope,operationId}'
+                 AND b.generation::text = j.ctx#>>'{remoteDriverV4,scope,generation}'
+               WHERE j.dispatch_id = d.dispatch_id
+                 AND j.state = 'inflight'
+                 AND j.ctx->>'remoteNativeBillingRecovery' = 'remote-native-v4'
+                 AND b.state <> 'released'
+                 AND b.remote_protocol_version = 4
+            ) AS remote_v4_alive_at,
             CASE
               WHEN d.agent_container_id IS NOT NULL THEN EXISTS (
                 SELECT 1 FROM agent_containers ac
@@ -959,10 +1043,22 @@ async function closeVisibleOrphans(
       admittedAtMs: row.admitted_at.getTime(),
     })
     const scanLastFrameAtMs = row.last_frame_at ? row.last_frame_at.getTime() : null
+    const scanRemoteV4AliveAtMs = row.remote_v4_alive_at
+      ? new Date(row.remote_v4_alive_at).getTime()
+      : null
     const cachedEngine = dispatchStates.get(JSON.stringify([row.dispatch_id, row.attempt_no]))
+    const containerEngineAliveAtMs =
+      deps.containerLinkEnabled === true &&
+      cachedEngine?.kind === 'ok' &&
+      (cachedEngine.state === 'running' || cachedEngine.state === 'sink_staged')
+        ? nowMs
+        : null
+    const lastEngineAliveAtMs =
+      containerEngineAliveAtMs !== null && scanRemoteV4AliveAtMs !== null
+        ? Math.max(containerEngineAliveAtMs, scanRemoteV4AliveAtMs)
+        : (containerEngineAliveAtMs ?? scanRemoteV4AliveAtMs)
     const action = classifyVisibleOrphan({
-      lastEngineAliveAtMs: deps.containerLinkEnabled === true && cachedEngine?.kind === 'ok' &&
-        (cachedEngine.state === 'running' || cachedEngine.state === 'sink_staged') ? nowMs : null,
+      lastEngineAliveAtMs,
       tapeVisibleAt: row.tape_visible_at === null ? null : Number(row.tape_visible_at),
       tapePartCount: row.tape_part_count,
       tapePartsRows: Number(row.tape_parts_rows ?? '0'),
@@ -973,7 +1069,16 @@ async function closeVisibleOrphans(
       containerRunning: row.container_running === true,
       nowMs,
     })
-    if (action === 'skip') continue
+    if (action === 'skip') {
+      if (
+        scanRemoteV4AliveAtMs !== null &&
+        nowMs - scanRemoteV4AliveAtMs < ENGINE_DEAD_QUIET_MS &&
+        age >= ENGINE_DEAD_QUIET_MS
+      ) {
+        skippedLive++
+      }
+      continue
+    }
     if (action === 'interrupt_tapeless' || action === 'fence_hard_cap') {
       if (!Number.isSafeInteger(row.attempt_no) || row.attempt_no < 1) continue
       const id = orphanDispatchIdentity(row)

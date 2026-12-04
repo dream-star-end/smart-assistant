@@ -327,4 +327,19 @@ describe("bindAuthorityTurnDispatch cron-origin adoption", () => {
     );
     assert.equal(store.row.agent_container_id, "9999");
   });
+
+  test("OCV5-1019: rejects invalid runtimeKind such as v5", async () => {
+    const { pool } = fakePool({ row: baseRow() });
+    await assert.rejects(
+      bindAuthorityTurnDispatch(
+        pool,
+        bindInput({
+          dispatchModel: CANONICAL,
+          agentContainerId: 7143,
+          runtimeKind: "v5",
+        }),
+      ),
+      VerificationSponsorshipInvariantError,
+    );
+  });
 });

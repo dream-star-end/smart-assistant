@@ -18,11 +18,13 @@ import {
   type AdmitDispatchInput,
   type AdmitDispatchResult,
   type DispatchOutcome,
+  type DispatchRuntimeKind,
   type DispatchStatus,
   type Queryable,
   type RawDispatchRow,
   type TransactionalPoolLike,
   type TurnDispatchRow,
+  assertValidDispatchRuntimeKind,
   insertAdmittedDispatchRow,
   isTransactionalPool,
   lockActiveContainerForDispatch,
@@ -30,10 +32,12 @@ import {
   takeoverExpiredDispatchRow,
 } from './turnDispatchAdmitHelpers.js'
 
+export { assertValidDispatchRuntimeKind }
 export type {
   AdmitDispatchInput,
   AdmitDispatchResult,
   DispatchOutcome,
+  DispatchRuntimeKind,
   DispatchStatus,
   Queryable,
   TransactionalPoolLike,
@@ -84,6 +88,7 @@ async function admitDispatchInTx(
   client: Queryable,
   input: AdmitDispatchInput,
 ): Promise<AdmitDispatchResult> {
+  const runtimeKind = assertValidDispatchRuntimeKind(input.runtimeKind)
   const now = input.now ?? Date.now()
   const leaseTtlMs = input.leaseTtlMs ?? DISPATCH_LEASE_TTL_MS
   const leaseUntil = new Date(now + leaseTtlMs)
@@ -91,7 +96,7 @@ async function admitDispatchInTx(
   const checkedContainer = await lockActiveContainerForDispatch(
     client,
     input.agentContainerId,
-    input.runtimeKind,
+    runtimeKind,
   )
 
   const existing = await client.query<RawDispatchRow>(
@@ -273,6 +278,7 @@ export async function casAdmittedToAccepted(
     runtimeKind?: string | null
   },
 ): Promise<TurnDispatchRow | null> {
+  const runtimeKind = assertValidDispatchRuntimeKind(input.runtimeKind)
   const now = input.now ?? Date.now()
   const res = await q.query<RawDispatchRow>(
     `UPDATE turn_dispatches
@@ -288,7 +294,7 @@ export async function casAdmittedToAccepted(
       input.expectedEpoch,
       new Date(now),
       input.agentContainerId ?? null,
-      input.runtimeKind ?? null,
+      runtimeKind,
     ],
   )
   return res.rows.length === 0 ? null : mapRow(res.rows[0]!)

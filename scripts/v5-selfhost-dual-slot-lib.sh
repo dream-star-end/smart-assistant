@@ -934,18 +934,31 @@ selfhost_verify_survivable_gates() { # <old_slot> <cand_slot> [fresh_old_body]
   return 0
 }
 
-selfhost_cutover_wait_for_safe_window() { # [--strict] [--slot=<A|B>] [--candidate-slot=<A|B>]
-  local force_strict=0 explicit_slot="" cand_slot="" arg
+selfhost_cutover_wait_for_safe_window() { # [--strict] [--preflight] [--timeout=<sec>] [--slot=<A|B>] [--candidate-slot=<A|B>]
+  local force_strict=0 preflight=0 explicit_timeout="" explicit_slot="" cand_slot="" arg
   for arg in "$@"; do
     case "$arg" in
       --strict) force_strict=1 ;;
+      --preflight) preflight=1 ;;
+      --timeout=*) explicit_timeout="${arg#--timeout=}" ;;
       --slot=*) explicit_slot="${arg#--slot=}" ;;
       --candidate-slot=*) cand_slot="${arg#--candidate-slot=}" ;;
     esac
   done
   local timeout_s="${OC_SELFHOST_IDLE_WAIT_TIMEOUT_SEC:-600}"
+  if [[ -n "$explicit_timeout" && "$explicit_timeout" =~ ^[0-9]+$ ]]; then
+    timeout_s="$explicit_timeout"
+  elif (( preflight == 1 )); then
+    local prefence_cap="${OC_SELFHOST_PREFENCE_WAIT_TIMEOUT_SEC:-120}"
+    if [[ "$prefence_cap" =~ ^[0-9]+$ && "$timeout_s" =~ ^[0-9]+$ ]] && (( timeout_s > prefence_cap )); then
+      timeout_s="$prefence_cap"
+    fi
+  fi
+  local stale_abort_s="${OC_SELFHOST_PREFENCE_STALE_ABORT_SEC:-30}"
+  [[ "$stale_abort_s" =~ ^[0-9]+$ ]] || stale_abort_s=30
   local poll_s="${OC_SELFHOST_IDLE_WAIT_POLL_SEC:-5}"
   local started=$SECONDS deadline=$((SECONDS + timeout_s))
+  local stale_sig="" stale_since=$SECONDS stale_polls=0
   local dual_mode=0
   if (( force_strict == 0 )) && (selfhost_master_dual_slot_active || [[ "${OC_SELFHOST_ALLOW_SURVIVABLE_CUTOVER:-0}" == "1" ]]); then
     dual_mode=1
@@ -1032,17 +1045,44 @@ selfhost_cutover_wait_for_safe_window() { # [--strict] [--slot=<A|B>] [--candida
       blocking_total=$(( SELFHOST_PG_BLOCKING + SELFHOST_PG_VERIFIED_SURV + non_surv_mem ))
     fi
 
-    selfhost_ds_log "  tiered-idle UTC=$(date -u +%FT%TZ) dual=${dual_mode} allow_surv=${allow_survivable} rem_relay_indep=${remote_relay_independent} ${SELFHOST_PG_SUMMARY} mem_probe=${readiness_state} elapsed=$((SECONDS - started))s"
+    local log_tag="tiered-idle"
+    (( preflight == 1 )) && log_tag="preflight-idle"
+    selfhost_ds_log "  ${log_tag} UTC=$(date -u +%FT%TZ) dual=${dual_mode} allow_surv=${allow_survivable} rem_relay_indep=${remote_relay_independent} ${SELFHOST_PG_SUMMARY} mem_probe=${readiness_state} elapsed=$((SECONDS - started))s"
 
     if (( blocking_total == 0 )); then
-      if (( allow_survivable == 1 && (SELFHOST_PG_VERIFIED_SURV > 0 || SELFHOST_PG_VERIFIED_REMOTE_V4_SURV > 0) )); then
+      if (( preflight == 0 && allow_survivable == 1 && (SELFHOST_PG_VERIFIED_SURV > 0 || SELFHOST_PG_VERIFIED_REMOTE_V4_SURV > 0) )); then
         selfhost_ds_log "  ✓ 分级门禁放行: ${SELFHOST_PG_VERIFIED_SURV} 个本机 Docker Running 的 v5 accepted 回合 + ${SELFHOST_PG_VERIFIED_REMOTE_V4_SURV} 个独立 remote-relay 保活的 v4 绑定/inflight 记账将无感延续 (rem_relay_indep=${remote_relay_independent}, 其余阻断项全 0)"
       fi
       return 0
     fi
 
+    # OCV5-1019: In pre-fence preflight, fast-abort when persistent PG strict blockers
+    # remain unchanged for stale_abort_s instead of opening cutover-fence or waiting 600s.
+    if (( preflight == 1 && SELFHOST_PG_BLOCKING_STRICT > 0 )); then
+      local cur_sig="${SELFHOST_PG_BLOCKING_STRICT}|${SELFHOST_PG_SUMMARY}"
+      if [[ "$cur_sig" == "$stale_sig" ]]; then
+        stale_polls=$(( stale_polls + 1 ))
+        if (( stale_polls >= 2 && (SECONDS - stale_since) >= stale_abort_s )); then
+          selfhost_ds_log "  ✗ 开围栏前预检发现持久化严格阻断项 ${stale_abort_s}s 未收敛(${SELFHOST_PG_SUMMARY});快速放弃切流,未开启 cutover-fence"
+          return 1
+        fi
+      else
+        stale_sig="$cur_sig"
+        stale_since="$SECONDS"
+        stale_polls=1
+      fi
+    else
+      stale_sig=""
+      stale_since="$SECONDS"
+      stale_polls=0
+    fi
+
     if (( SECONDS >= deadline )); then
-      selfhost_ds_log "  ✗ 分级空闲门禁 ${timeout_s}s 超时(blocking=${blocking_total});拒绝切换,旧 master 继续运行"
+      if (( preflight == 1 )); then
+        selfhost_ds_log "  ✗ 开围栏前分级空闲预检 ${timeout_s}s 超时(blocking=${blocking_total});未开启 cutover-fence,拒绝切换"
+      else
+        selfhost_ds_log "  ✗ 分级空闲门禁 ${timeout_s}s 超时(blocking=${blocking_total});拒绝切换,旧 master 继续运行"
+      fi
       return 1
     fi
     sleep "$poll_s"
@@ -1641,7 +1681,16 @@ selfhost_master_dual_slot_flip() { # <rel>
     return 1
   }
 
-  # 2) Open admission fence on @OLD + drain remote-v4 on @OLD (skip drain if independent remote-relay keeps v4 alive)
+  # 2a) OCV5-1019: Pre-fence preflight BEFORE enabling cutover-fence so persistent strict blockers
+  #     (e.g. stuck inflight journals) fast-abort without locking live users into WS 4509 loops.
+  selfhost_ds_log "  master-dual-slot: [2/5] 开围栏前分级空闲预检(旧槽 ${old_slot} 正常服务)"
+  if ! selfhost_cutover_wait_for_safe_window --preflight --slot="$old_slot" --candidate-slot="$new_slot"; then
+    selfhost_ds_log "  ✗ 开围栏前预检未通过;未开启 cutover-fence,停止 standby 槽 ${new_slot} 并取消切流"
+    systemctl stop "$new_unit" 2>/dev/null || true
+    return 1
+  fi
+
+  # 2b) Open admission fence on @OLD + drain remote-v4 on @OLD (skip drain if independent remote-relay keeps v4 alive)
   selfhost_ds_log "  master-dual-slot: [2/5] 对旧槽 ${old_slot} 开启 cutover-fence 与 remote-v4 校验"
   local fence_rc=0
   selfhost_slot_set_fence "$old_slot" true || fence_rc=$?
@@ -1664,9 +1713,15 @@ selfhost_master_dual_slot_flip() { # <rel>
     fi
   fi
 
-  # 3) Run tiered idle gate UNDER active fence (checking containerLinkEnabled on BOTH old & new slots)
-  selfhost_ds_log "  master-dual-slot: [3/5] 在 fence 生效下校验分级空闲门禁"
-  if ! selfhost_cutover_wait_for_safe_window --slot="$old_slot" --candidate-slot="$new_slot"; then
+  # 3) Run tiered idle gate UNDER active fence with a short bounded cap (OCV5-1019: never lock fence 600s)
+  local fenced_cap="${OC_SELFHOST_FENCED_WAIT_TIMEOUT_SEC:-45}"
+  local base_idle_timeout="${OC_SELFHOST_IDLE_WAIT_TIMEOUT_SEC:-600}"
+  local fenced_timeout="$base_idle_timeout"
+  if [[ "$fenced_cap" =~ ^[1-9][0-9]*$ && "$base_idle_timeout" =~ ^[1-9][0-9]*$ ]] && (( fenced_timeout > fenced_cap )); then
+    fenced_timeout="$fenced_cap"
+  fi
+  selfhost_ds_log "  master-dual-slot: [3/5] 在 fence 生效下校验分级空闲门禁(有界上限=${fenced_timeout}s)"
+  if ! selfhost_cutover_wait_for_safe_window --timeout="$fenced_timeout" --slot="$old_slot" --candidate-slot="$new_slot"; then
     _abort_before_switch "tiered_idle_gate_failed"
     return $?
   fi

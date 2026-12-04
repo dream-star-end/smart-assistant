@@ -898,6 +898,7 @@ export function createRemoteDriverTurnFinance(
           dispatch_id: string
           attempt_no: number
           session_id: string
+          owner_id?: string | null
           turn_key: string | null
           authority_turn_key: string | null
         }
@@ -932,7 +933,7 @@ export function createRemoteDriverTurnFinance(
           const selected = (
             await client.query<typeof dispatch>(
               `/* remote-driver-v4:dispatch */
-               SELECT d.dispatch_id::text, d.attempt_no, d.session_id,
+               SELECT d.dispatch_id::text, d.attempt_no, d.session_id, d.owner_id,
                       d.turn_key, atd.turn_key AS authority_turn_key
                  FROM authority_turn_dispatches atd
                  JOIN turn_dispatches d ON d.dispatch_id = atd.dispatch_id
@@ -961,6 +962,18 @@ export function createRemoteDriverTurnFinance(
               (selected.authority_turn_key === null || selected.authority_turn_key === input.turnKey),
             'REMOTE_DISPATCH_BINDING_INVALID',
           )
+          // Headless remote-v4 turns (delegate/swarm, verification, commissioning) never pass through
+          // webchat turnDispatchReceipt; promote admitted -> accepted atomically once remote-v4 billing
+          // binds the turn so dual-slot cutover classifies them as survivable instead of non_acc/strict-blocking
+          // (OCV5-1019). Normal webchat turns keep status untouched so turnDispatchReceipt broadcasts acceptedFrame.
+          const promoteHeadlessToAccepted =
+            a.billingAttribution?.mode === 'delegate' ||
+            selected.session_id.startsWith('agent:main:v4v:') ||
+            selected.session_id.startsWith('remote-driver-verify:') ||
+            selected.session_id.startsWith('agent:main:webchat:dm:commission_') ||
+            (typeof selected.owner_id === 'string' &&
+              (selected.owner_id.startsWith('delegate-remote:') ||
+                selected.owner_id.startsWith('commission-')))
           const bound = await client.query(
             `/* remote-driver-v4:bind-turn */
              WITH authority_bound AS (
@@ -975,7 +988,15 @@ export function createRemoteDriverTurnFinance(
                 RETURNING dispatch_id
              )
              UPDATE turn_dispatches
-                SET turn_key = $6
+                SET turn_key = $6,
+                    status = CASE
+                      WHEN $7::boolean AND status = 'admitted' THEN 'accepted'
+                      ELSE status
+                    END,
+                    accepted_at = CASE
+                      WHEN $7::boolean AND status = 'admitted' THEN COALESCE(accepted_at, NOW())
+                      ELSE accepted_at
+                    END
               WHERE dispatch_id = $3
                 AND user_id = $2
                 AND attempt_no = $4
@@ -989,6 +1010,7 @@ export function createRemoteDriverTurnFinance(
               selected.attempt_no,
               selected.session_id,
               input.turnKey,
+              promoteHeadlessToAccepted,
             ],
           )
           need(bound.rowCount === 1, 'REMOTE_DISPATCH_TURN_KEY_CONFLICT')

@@ -607,7 +607,7 @@ export function makeDelegateRemoteLaneHandler(
           anchorSeq: null,
           leaseTtlMs: TURN_LEASE_TTL_MS,
           agentContainerId: identity.containerId,
-          runtimeKind: 'v5',
+          runtimeKind: 'docker',
         })
         if (admit.kind !== 'admitted') {
           throw new Error(`DELEGATE_REMOTE_LANE_DISPATCH_${admit.kind.toUpperCase()}`)
@@ -657,7 +657,7 @@ export function makeDelegateRemoteLaneHandler(
           ownerId: admittedDispatch.ownerId,
           leaseEpoch: admittedDispatch.leaseEpoch,
           agentContainerId: identity.containerId,
-          runtimeKind: 'v5',
+          runtimeKind: 'docker',
         })
 
         sendJsonResponse(

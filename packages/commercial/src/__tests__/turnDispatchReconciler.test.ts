@@ -90,6 +90,10 @@ interface Canned {
   orphanFrameReverify?: Date | null
   /** 锁内 first_visible 重验返回的 turn_traces 行(扫描时没有的存活证据)。 */
   orphanFirstVisibleReverify?: Raw[]
+  /** OCV5-1019: Branch ② remote-native-v4 活回合查询结果。 */
+  remoteV4Alive?: boolean
+  /** OCV5-1019: finalize 锁内 remote-native-v4 重验结果。 */
+  orphanRemoteV4Reverify?: boolean
   /** Tapeless visible-fallback live frames (`client_session_live_frames` payload). */
   liveStreamFrames?: Array<Record<string, unknown> | string>
   /** Tapeless visible-fallback target `client_sessions.messages` JSON rows. */
@@ -151,6 +155,12 @@ function makeFakePool(canned: Canned) {
     if (s.includes('-- orphanFinalizeFirstVisibleReverify')) {
       const traces = canned.orphanFirstVisibleReverify ?? []
       return { rows: traces, rowCount: traces.length }
+    }
+    if (s.includes('-- orphanFinalizeRemoteV4Reverify')) {
+      return { rows: [{ alive: canned.orphanRemoteV4Reverify === true }], rowCount: 1 }
+    }
+    if (s.includes('-- reconcileRemoteV4Alive')) {
+      return { rows: [{ alive: canned.remoteV4Alive === true }], rowCount: 1 }
     }
     if (s.includes('SELECT f.payload FROM client_session_live_streams')) {
       const rows = (canned.liveStreamFrames ?? []).map((frame) => ({
@@ -454,6 +464,9 @@ describe('B-R1-1: not_accepted → abort pre-forward journal → durable visible
       // assess:usage_records 计数。
       if (s.includes('FROM usage_records')) {
         return { rows: [{ n: opts.hasUsage ? '1' : '0' }], rowCount: 1 }
+      }
+      if (s.includes('-- closeVisibleOrphans')) {
+        return { rows: [], rowCount: 0 }
       }
       // assess:journal 现态 —— abort 后返回永久 waiver aborted,否则 inflight(never-executed)。
       if (s.includes('FROM request_finalize_journal')) {
@@ -2641,4 +2654,176 @@ describe('OCV5-121 R4 exact-attempt liveness integration', () => {
       )
     })
   }
+})
+
+describe('OCV5-1019: remote-native-v4 delegate liveness protection in turnDispatchReconciler', () => {
+  test('16min tapeless remote-v4 delegate with fresh remote_v4_alive_at is NOT killed even if container_running=false', async () => {
+    _resetVisibleOrphanScanOffset()
+    const now = Date.now()
+    const pool = makeFakePool({
+      visibleOrphans: [
+        {
+          dispatch_id: 'd-v4-live-1',
+          trace_id: null,
+          user_id: '3',
+          session_id: 'agent:main:swarm:dm:coord_author_r1',
+          client_message_id: 'drl-live-1',
+          status: 'accepted',
+          admitted_at: new Date(now - 16 * 60_000),
+          accepted_at: new Date(now - 16 * 60_000),
+          attempt_no: 1,
+          agent_container_id: 7453,
+          runtime_kind: 'v5',
+          tape_visible_at: null,
+          tape_part_count: null,
+          tape_id: null,
+          tape_parts_rows: '0',
+          last_frame_at: null,
+          remote_v4_alive_at: new Date(now - 30_000),
+          container_running: false,
+        },
+      ],
+    })
+    let probes = 0
+    const counts = await runReconcileTick({
+      pool: pool as unknown as Pool,
+      now: () => now,
+      listCarrierDeadDispatchIds: async () => [],
+      container: {
+        ...noContainer,
+        getDispatchState: async () => {
+          probes++
+          return { kind: 'ok', state: 'absent' }
+        },
+      },
+    })
+    assert.equal(counts.visibleOrphans, 0)
+    assert.equal(counts.visibleOrphansSkippedLive, 1)
+    assert.equal(probes, 0, 'fresh remote_v4_alive_at skips before probing container inbox')
+    assert.equal(
+      pool.writes.some((sql) => sql.includes("status = 'terminal'")),
+      false,
+    )
+    const scanSql = pool.queries.find((q) => q.includes('-- closeVisibleOrphans') && !q.includes('lock'))
+    assert.ok(scanSql && scanSql.includes('remote_v4_alive_at'), 'scan SQL must select remote_v4_alive_at')
+  })
+
+  test('16min tapeless remote-v4 delegate whose remote_v4_alive_at is stale (>15min) and container_running=false still converges', async () => {
+    _resetVisibleOrphanScanOffset()
+    const now = Date.now()
+    const pool = makeFakePool({
+      visibleOrphans: [
+        {
+          dispatch_id: 'd-v4-dead-1',
+          trace_id: null,
+          user_id: '3',
+          session_id: 'agent:main:swarm:dm:coord_dead_r1',
+          client_message_id: 'drl-dead-1',
+          status: 'accepted',
+          admitted_at: new Date(now - 20 * 60_000),
+          accepted_at: new Date(now - 20 * 60_000),
+          attempt_no: 1,
+          agent_container_id: 7453,
+          runtime_kind: 'docker',
+          tape_visible_at: null,
+          tape_part_count: null,
+          tape_id: null,
+          tape_parts_rows: '0',
+          last_frame_at: null,
+          remote_v4_alive_at: new Date(now - 16 * 60_000),
+          container_running: false,
+        },
+      ],
+    })
+    const counts = await runReconcileTick({
+      pool: pool as unknown as Pool,
+      now: () => now,
+      listCarrierDeadDispatchIds: async () => [],
+      container: {
+        ...noContainer,
+        getDispatchState: async () => ({ kind: 'ok', state: 'absent' }),
+      },
+    })
+    assert.equal(counts.visibleOrphans, 1)
+    assert.ok(pool.writes.some((sql) => sql.includes("status = 'terminal'")))
+  })
+
+  test('finalizeOrphanDispatch rolls back when remote-v4 liveness appears under FOR UPDATE lock', async () => {
+    _resetVisibleOrphanScanOffset()
+    const now = Date.now()
+    const pool = makeFakePool({
+      orphanRemoteV4Reverify: true,
+      visibleOrphans: [
+        {
+          dispatch_id: 'd-v4-race-1',
+          trace_id: null,
+          user_id: '3',
+          session_id: 'agent:main:swarm:dm:coord_race_r1',
+          client_message_id: 'drl-race-1',
+          status: 'accepted',
+          admitted_at: new Date(now - 16 * 60_000),
+          accepted_at: new Date(now - 16 * 60_000),
+          attempt_no: 1,
+          agent_container_id: 7453,
+          runtime_kind: 'docker',
+          tape_visible_at: null,
+          tape_part_count: null,
+          tape_id: null,
+          tape_parts_rows: '0',
+          last_frame_at: null,
+          remote_v4_alive_at: null,
+          container_running: false,
+        },
+      ],
+    })
+    const counts = await runReconcileTick({
+      pool: pool as unknown as Pool,
+      now: () => now,
+      listCarrierDeadDispatchIds: async () => [],
+      container: {
+        ...noContainer,
+        getDispatchState: async () => ({ kind: 'ok', state: 'absent' }),
+      },
+    })
+    assert.equal(counts.visibleOrphans, 0)
+    assert.equal(counts.visibleOrphansEvidenceStale, 1)
+    assert.equal(
+      pool.writes.some((sql) => sql.includes("status = 'terminal'")),
+      false,
+    )
+  })
+
+  test('Branch ② treats container absent as proven live when remote-v4 journal+binding is alive (even with age>90m and deadEvidence)', async () => {
+    _resetVisibleOrphanScanOffset()
+    const now = Date.now()
+    const oldRow = rawRow({
+      dispatch_id: 'd-v4-stuck-1',
+      status: 'accepted',
+      admitted_at: new Date(now - 120 * 60_000),
+      accepted_at: new Date(now - 120 * 60_000),
+      agent_container_id: '7453',
+      runtime_kind: 'docker',
+      session_id: 'agent:main:swarm:dm:coord_long_r1',
+      client_message_id: 'drl-long-1',
+    })
+    const pool = makeFakePool({
+      acceptedStuck: [oldRow],
+      remoteV4Alive: true,
+    })
+    const counts = await runReconcileTick({
+      pool: pool as unknown as Pool,
+      now: () => now,
+      listCarrierDeadDispatchIds: async () => ['d-v4-stuck-1'],
+      container: {
+        ...noContainer,
+        getDispatchState: async () => ({ kind: 'ok', state: 'absent' }),
+      },
+    })
+    assert.equal(counts.visibleFailures, 0)
+    assert.equal(counts.manualReconcile, 0)
+    assert.equal(
+      pool.writes.some((sql) => sql.includes("status = 'terminal'") || sql.includes("status = 'manual_reconcile'")),
+      false,
+    )
+  })
 })

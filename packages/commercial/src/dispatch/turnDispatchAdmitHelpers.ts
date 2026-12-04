@@ -28,6 +28,23 @@ export function isTransactionalPool(q: Queryable): q is TransactionalPoolLike {
 }
 
 export type DispatchStatus = 'admitted' | 'accepted' | 'rejecting' | 'terminal' | 'manual_reconcile'
+export type DispatchRuntimeKind = 'docker' | 'desktop'
+
+/**
+ * Valid `turn_dispatches.runtime_kind` values match `agent_containers.runtime_kind`
+ * (`'docker'` | `'desktop'`), NEVER `runtime_channel` (`'v5'`, `'v3'`, etc.).
+ * Passing `'v5'` breaks `turnDispatchReconciler` `container_running` matching and
+ * dual-slot cutover survivability checks (OCV5-1019).
+ */
+export function assertValidDispatchRuntimeKind(
+  runtimeKind: string | null | undefined,
+): DispatchRuntimeKind | null {
+  if (runtimeKind === undefined || runtimeKind === null) return null
+  if (runtimeKind === 'docker' || runtimeKind === 'desktop') return runtimeKind
+  throw new Error(
+    `[turnDispatchStore] invalid runtimeKind "${runtimeKind}" (expected "docker" or "desktop"; do not pass runtime_channel)`,
+  )
+}
 export type DispatchOutcome =
   | 'completed'
   | 'interrupted'
@@ -244,6 +261,7 @@ export async function insertAdmittedDispatchRow(
   nowDate: Date,
   containerId: number | null,
 ): Promise<AdmitDispatchResult> {
+  const runtimeKind = assertValidDispatchRuntimeKind(input.runtimeKind)
   const inserted = await client.query<RawDispatchRow>(
     `INSERT INTO turn_dispatches
        (dispatch_id, user_id, session_id, client_message_id, agent_id, model,
@@ -272,7 +290,7 @@ export async function insertAdmittedDispatchRow(
       input.anchorSeq === null ? null : input.anchorSeq.toString(),
       nowDate,
       containerId,
-      input.runtimeKind ?? null,
+      runtimeKind,
       input.traceId ?? null,
     ],
   )
@@ -287,7 +305,8 @@ export async function takeoverExpiredDispatchRow(
   nowDate: Date,
   checkedContainer: { kind: 'ready'; id: number | null; vanishedDocker: boolean },
 ): Promise<AdmitDispatchResult> {
-  const effectiveKind = input.runtimeKind ?? row.runtimeKind
+  const runtimeKind = assertValidDispatchRuntimeKind(input.runtimeKind)
+  const effectiveKind = runtimeKind ?? row.runtimeKind
   const priorCheck =
     effectiveKind !== 'desktop' &&
     row.agentContainerId != null &&

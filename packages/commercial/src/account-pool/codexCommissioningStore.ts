@@ -94,7 +94,7 @@ export async function admitCommission(pool: Pool, adminId: string, profileId: st
     // Dedicated commissioning admission, not an impersonated user-chat append. Durable dispatch still owns all billing.
     const d=await admitDispatch(q,{dispatchId,userId:3n,sessionId:sessionKey,clientMessageId:id,agentId:'main',model:COMMISSION_MODEL,
       requestHash:codexManifestHash({kind:'codex-commissioning',id,probe:p.probe_snapshot}),billingRequestId:requestId,ownerId,
-      anchorSeq:null,agentContainerId:Number(c.containerDbId),runtimeKind:'v5',leaseTtlMs:12*60_000})
+      anchorSeq:null,agentContainerId:Number(c.containerDbId),runtimeKind:'docker',leaseTtlMs:12*60_000})
     requireCommission(d.kind==='admitted','DISPATCH_REJECTED')
     const run: CommissionRun={version:1,id,adminId,profileId,nodeId:String(p.node_id),probe:p.probe_snapshot,account:p.account_fingerprint,
       hostKeyFp:p.host_key_fp,previousAuthEpoch:p.auth_epoch,previousManifest:p.execution_manifest,authEpoch,expiresAt,binding,spec,target,dispatchId,requestId,ownerId,
