@@ -346,6 +346,35 @@ describe('0360_agent_audit_privacy_guard_sentinels', () => {
       assert.equal(blockedById[sid].input_meta.redacted_reason, expectedReason, sid)
     }
 
+    // 4b. Success rows MUST NEVER persist error_msg (nor input_preview / redacted_reason),
+    //     even if a caller supplies sensitive PII on INSERT or flips success=true on UPDATE.
+    await pool.query(`
+      INSERT INTO agent_audit(user_id,session_id,tool,input_meta,duration_ms,success,error_msg)
+      VALUES
+        (1,'ok-pii','Bash','{"input_preview":"secret","redacted_reason":"unmatched_template","event_id":"ok1"}',1,true,'permission denied for alice@example.com'),
+        (1,'ok-bearer','Bash','{"input_preview":"secret"}',1,true,'Authorization: Bearer sk-1234567890abcdef'),
+        (1,'ok-flip','Bash','{}',1,false,'tool_failed:permission_denied')
+    `)
+    await pool.query(
+      `UPDATE agent_audit
+          SET success = true,
+              error_msg = 'leaked bob@example.com on update',
+              input_meta = input_meta || '{"input_preview":"leaked","redacted_reason":"secret_pattern"}'::jsonb
+        WHERE session_id = 'ok-flip'`,
+    )
+    const okRows = await pool.query<{
+      session_id: string
+      error_msg: string | null
+      input_meta: Record<string, unknown>
+    }>("SELECT session_id,error_msg,input_meta FROM agent_audit WHERE session_id IN ('ok-pii','ok-bearer','ok-flip')")
+    const okById = Object.fromEntries(okRows.rows.map((r) => [r.session_id, r]))
+    for (const sid of ['ok-pii', 'ok-bearer', 'ok-flip']) {
+      assert.equal(okById[sid].error_msg, null, `${sid} must clear error_msg on success=true`)
+      assert.equal('input_preview' in okById[sid].input_meta, false, `${sid} must strip input_preview`)
+      assert.equal('redacted_reason' in okById[sid].input_meta, false, `${sid} must strip redacted_reason`)
+    }
+    assert.equal(okById['ok-pii'].input_meta.event_id, 'ok1')
+
     // 5. Rollback restores 0254 behavior cleanly in-place
     await pool.query(rollback0360Sql)
     await pool.query(`

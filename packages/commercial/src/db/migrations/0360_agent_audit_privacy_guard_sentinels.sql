@@ -11,7 +11,7 @@
 -- closed constant sentinel and all other inputs become tool_failed:redacted_output.
 -- Purely online-compatible function replacement (zero DROP / table locks).
 
--- compat: updates agent_audit_privacy_guard() to enforce zero free-text pass-through (closed exact allowlist of constant tool_failed:* sentinels, bounded tool_failed:bash_exit_code:1..255, and exact 'command not found' constant; recognized free-text templates normalize to constant sentinels and secrets/unknowns redact fail-closed); old reads/writes and existing columns/constraints are unaffected
+-- compat: updates agent_audit_privacy_guard() to enforce zero free-text pass-through on both success (always clears error_msg to NULL and strips input_preview/redacted_reason) and failure rows (closed exact allowlist of constant tool_failed:* sentinels, bounded tool_failed:bash_exit_code:1..255, and exact 'command not found' constant; recognized free-text templates normalize to constant sentinels and secrets/unknowns redact fail-closed); old reads/writes and existing columns/constraints are unaffected
 CREATE OR REPLACE FUNCTION agent_audit_privacy_guard()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -29,7 +29,8 @@ BEGIN
   END;
 
   IF NEW.success IS TRUE THEN
-    NEW.input_meta := v_meta - 'input_preview';
+    NEW.input_meta := v_meta - 'input_preview' - 'redacted_reason';
+    NEW.error_msg := NULL;
     RETURN NEW;
   END IF;
 
@@ -66,7 +67,7 @@ BEGIN
         OR COALESCE(NEW.error_msg, '') = 'tool_failed:network_error' THEN 'network_error'
       WHEN COALESCE(NEW.error_msg, '') ~* 'validation|invalid (input|argument|request)|schema error|bad request'
         OR COALESCE(NEW.error_msg, '') ~ '^tool_failed:(validation_error|taskboard_((read|update|create|approve|comment|list)_)?validation_400|taskboard_missing_(expected_version|id)|skill_validation_400|mcp_validation_400|delegate_(model_family_not_allowed|model_invalid|self_not_allowed|unsupported|validation_400)|tool_not_available|grep_invalid_pattern)$' THEN 'validation_error'
-      WHEN btrim(COALESCE(NEW.error_msg, '')) = ''
+      WHEN btrim(COALESCE(NEW.error_msg, ''), E' \t\r\n') = ''
         OR COALESCE(NEW.error_msg, '') = 'tool_failed:empty_output'
         OR COALESCE(NEW.error_msg, '') ~* '^TaskOutput: empty failed output task_id=[^[:space:]]+ engine=(cursor|grok) status=[^[:space:]]+$' THEN 'empty_output'
       WHEN COALESCE(NEW.error_msg, '') ~* '^No task found with ID:|<retrieval_status>not_found</retrieval_status>'
@@ -85,7 +86,7 @@ BEGIN
     v_reason := NULL;
   END IF;
 
-  v_msg := btrim(COALESCE(NEW.error_msg, ''));
+  v_msg := btrim(COALESCE(NEW.error_msg, ''), E' \t\r\n');
   v_secret := v_msg ~* 'BEGIN [A-Z ]*PRIVATE KEY'
            OR v_msg ~* 'BEGIN [A-Z ]+-----'
            OR v_msg ~* 'bearer '
