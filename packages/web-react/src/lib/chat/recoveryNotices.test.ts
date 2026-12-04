@@ -1,5 +1,11 @@
 import { describe, expect, test } from "vitest";
-import { recoverySkippedNotice } from "./recoveryNotices.js";
+import {
+  isModelSwitchConfirmationNotice,
+  isModelSwitchConfirmationReason,
+  MODEL_SWITCH_CONFIRMATION_CTA_LABEL,
+  modelSwitchConfirmationNotice,
+  recoverySkippedNotice,
+} from "./recoveryNotices.js";
 
 describe("recoverySkippedNotice (OCV5-970)", () => {
   test("maps MODEL_SWITCH_* pause reasons to actionable messages instead of generic security failure", () => {
@@ -11,11 +17,24 @@ describe("recoverySkippedNotice (OCV5-970)", () => {
       const msg = recoverySkippedNotice(reason);
       expect(msg).toContain("费用需要确认");
       expect(msg).not.toContain("服务端安全校验未通过");
+      expect(isModelSwitchConfirmationReason(reason)).toBe(true);
+      expect(isModelSwitchConfirmationReason(reason.toLowerCase())).toBe(true);
+      expect(isModelSwitchConfirmationNotice({ text: msg, reason })).toBe(true);
+      expect(isModelSwitchConfirmationNotice({ text: msg })).toBe(true);
+      expect(modelSwitchConfirmationNotice(reason)).toContain(MODEL_SWITCH_CONFIRMATION_CTA_LABEL);
     }
 
     const balanceMsg = recoverySkippedNotice("MODEL_SWITCH_INSUFFICIENT_BALANCE");
     expect(balanceMsg).toContain("余额不足");
     expect(balanceMsg).not.toContain("服务端安全校验未通过");
+    expect(isModelSwitchConfirmationReason("MODEL_SWITCH_INSUFFICIENT_BALANCE")).toBe(false);
+    expect(
+      isModelSwitchConfirmationNotice({
+        text: balanceMsg,
+        reason: "MODEL_SWITCH_INSUFFICIENT_BALANCE",
+      }),
+    ).toBe(false);
+    expect(isModelSwitchConfirmationNotice({ text: "重连中，正在同步进度…" })).toBe(false);
   });
 
   test("maps MODEL_AUTHORITY_REJECTED and UNRESOLVED_AGENT_MODEL to model availability notice", () => {

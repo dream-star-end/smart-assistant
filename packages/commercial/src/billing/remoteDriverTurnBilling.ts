@@ -1481,32 +1481,65 @@ async function abortDeadNullReceiptDriverV4Turn(
            WHEN NOT $5::boolean AND NOT $6::boolean
              AND (d.dispatch_id IS NULL OR d.outcome IS DISTINCT FROM 'completed')
              AND (
-               b.state = 'released' OR b.expires_at <= NOW()
+               b.state = 'released' OR b.state = 'unknown' OR b.expires_at <= NOW()
                OR ac.state = 'vanished'
                OR (d.status = 'terminal' AND d.outcome = ANY('{crashed,not_accepted,executed_error,interrupted}'::text[]))
                OR d.producer_fenced_at IS NOT NULL
              ) THEN 'remote_driver_v4_prehost_stopped'
            WHEN NOT $6::boolean
              AND (d.dispatch_id IS NULL OR d.outcome IS DISTINCT FROM 'completed')
-             AND (b.state = 'released' OR b.expires_at <= NOW() OR b.operation_id IS NULL)
              AND (
-               $7::boolean
-               OR ac.state = 'vanished'
-               OR (d.status = 'terminal' AND d.outcome = ANY('{crashed,not_accepted,executed_error,interrupted}'::text[]))
-               OR d.producer_fenced_at IS NOT NULL
-               OR COALESCE(b.updated_at, j0.created_at) <= NOW() - ($13::bigint * INTERVAL '1 millisecond')
+               (
+                 (b.state = 'released' OR b.expires_at <= NOW() OR b.operation_id IS NULL)
+                 AND (
+                   $7::boolean
+                   OR ac.state = 'vanished'
+                   OR (d.status = 'terminal' AND d.outcome = ANY('{crashed,not_accepted,executed_error,interrupted}'::text[]))
+                   OR d.producer_fenced_at IS NOT NULL
+                   OR COALESCE(b.updated_at, j0.created_at) <= NOW() - ($13::bigint * INTERVAL '1 millisecond')
+                 )
+               )
+               OR (
+                 b.state = 'unknown'
+                 AND COALESCE(b.updated_at, j0.created_at) <= NOW() - ($13::bigint * INTERVAL '1 millisecond')
+                 AND (
+                   $7::boolean
+                   OR ac.state = 'vanished'
+                   OR ac.id IS NULL
+                   OR (d.status = 'terminal' AND d.outcome = ANY('{crashed,not_accepted,executed_error,interrupted}'::text[]))
+                   OR d.producer_fenced_at IS NOT NULL
+                 )
+               )
+               OR (
+                 ac.state = 'vanished'
+                 AND COALESCE(ac.updated_at, j0.created_at) <= NOW() - ($14::bigint * INTERVAL '1 millisecond')
+               )
              ) THEN 'remote_driver_v4_pre_dispatch_stopped'
            WHEN $6::boolean
              AND (d.dispatch_id IS NULL OR d.outcome IS DISTINCT FROM 'completed')
              AND (
-               b.state = 'released' OR b.expires_at <= NOW() OR b.operation_id IS NULL
-               OR ($7::boolean AND d.status = 'terminal' AND d.outcome = ANY('{crashed,not_accepted,executed_error,interrupted}'::text[]))
-             )
-             AND (
-               $7::boolean
-               OR (d.status = 'terminal' AND d.outcome = ANY('{crashed,not_accepted,executed_error,interrupted}'::text[]))
-               OR (d.producer_fenced_at IS NOT NULL AND d.producer_fenced_at <= NOW() - ($13::bigint * INTERVAL '1 millisecond'))
-               OR (ac.state = 'vanished' AND COALESCE(ac.updated_at, j0.created_at) <= NOW() - ($14::bigint * INTERVAL '1 millisecond'))
+               (
+                 (
+                   b.state = 'released' OR b.expires_at <= NOW() OR b.operation_id IS NULL
+                   OR ($7::boolean AND d.status = 'terminal' AND d.outcome = ANY('{crashed,not_accepted,executed_error,interrupted}'::text[]))
+                 )
+                 AND (
+                   $7::boolean
+                   OR (d.status = 'terminal' AND d.outcome = ANY('{crashed,not_accepted,executed_error,interrupted}'::text[]))
+                   OR (d.producer_fenced_at IS NOT NULL AND d.producer_fenced_at <= NOW() - ($13::bigint * INTERVAL '1 millisecond'))
+                   OR (ac.state = 'vanished' AND COALESCE(ac.updated_at, j0.created_at) <= NOW() - ($14::bigint * INTERVAL '1 millisecond'))
+                 )
+               )
+               OR (
+                 d.status = 'terminal'
+                 AND d.outcome = ANY('{crashed,not_accepted,executed_error,interrupted}'::text[])
+                 AND (ac.state = 'vanished' OR ac.id IS NULL OR b.state = 'unknown')
+                 AND COALESCE(d.terminal_at, b.updated_at, ac.updated_at, j0.created_at) <= NOW() - ($13::bigint * INTERVAL '1 millisecond')
+               )
+               OR (
+                 ac.state = 'vanished'
+                 AND COALESCE(ac.updated_at, j0.created_at) <= NOW() - ($14::bigint * INTERVAL '1 millisecond')
+               )
              ) THEN 'remote_driver_v4_terminal_null_receipt'
            ELSE NULL
          END AS reason

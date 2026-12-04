@@ -23,6 +23,13 @@ import {
 } from './types.js'
 
 const MAX_BUFFER_BYTES = 32 * 1024 * 1024
+const RETRYABLE_CONTROL_ROLES = new Set(['recycle-app', 'fence-stop', 'prove-stopped'])
+const DEFAULT_CONTROL_RETRY_DELAYS_MS: readonly number[] = [250, 500, 1000]
+
+type RemoteHostControlError = Error & {
+  exitCode?: number | null
+  rowCount?: number
+}
 
 export function readJsonLines(
   child: ChildProcessWithoutNullStreams,
@@ -140,6 +147,7 @@ export class RemotePoolSshHost implements RemotePoolHostPort {
       readonly acquire: () => Promise<SshMuxLease | null>
       readonly tryAcquireReady: () => SshMuxLease | null
     },
+    private readonly controlRetryDelaysMs: readonly number[] = DEFAULT_CONTROL_RETRY_DELAYS_MS,
   ) {}
 
   static forSshTarget(
@@ -197,9 +205,14 @@ export class RemotePoolSshHost implements RemotePoolHostPort {
     return this.stopEvidence ? structuredClone(this.stopEvidence) : undefined
   }
 
-  private async control(role: string, packet?: unknown, taskRoot?: string): Promise<any> {
+  private async controlOnce(
+    role: string,
+    packet: unknown,
+    taskRoot: string | undefined,
+    allowMux: boolean,
+  ): Promise<any> {
     let lease: SshMuxLease | null = null
-    if (this.muxAcquire) {
+    if (allowMux && this.muxAcquire) {
       try {
         lease = await this.muxAcquire.acquire()
       } catch (err) {
@@ -215,7 +228,44 @@ export class RemotePoolSshHost implements RemotePoolHostPort {
       throw err
     }
     attachMuxLeaseRelease(child, lease)
-    return invokeControllerControlFrame(child, packet)
+    try {
+      return await invokeControllerControlFrame(child, packet)
+    } catch (err) {
+      const controlErr = err as RemoteHostControlError
+      if (
+        lease !== null &&
+        controlErr instanceof Error &&
+        controlErr.message === 'REMOTE_HOST_CONTROL_FAILED' &&
+        controlErr.exitCode === 255 &&
+        controlErr.rowCount === 0
+      ) {
+        return this.controlOnce(role, packet, taskRoot, false)
+      }
+      throw err
+    }
+  }
+
+  private async control(role: string, packet?: unknown, taskRoot?: string): Promise<any> {
+    const retryDelays = RETRYABLE_CONTROL_ROLES.has(role) ? this.controlRetryDelaysMs : []
+    let attempt = 0
+    while (true) {
+      try {
+        return await this.controlOnce(role, packet, taskRoot, true)
+      } catch (err) {
+        const isRetryableFailure =
+          err instanceof Error &&
+          err.message === 'REMOTE_HOST_CONTROL_FAILED' &&
+          attempt < retryDelays.length &&
+          !(role === 'recycle-app' && this.revoked)
+        if (!isRetryableFailure) throw err
+        const delayMs = Math.max(0, Math.floor(retryDelays[attempt]!))
+        attempt += 1
+        if (delayMs > 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, delayMs))
+        }
+        if (role === 'recycle-app' && this.revoked) throw err
+      }
+    }
   }
 
   private checkIdentity(row: any): void {
@@ -535,7 +585,10 @@ function invokeControllerControlFrame(
           reject(memErr)
           return
         }
-        reject(new Error('REMOTE_HOST_CONTROL_FAILED'))
+        const controlErr = new Error('REMOTE_HOST_CONTROL_FAILED') as RemoteHostControlError
+        controlErr.exitCode = code
+        controlErr.rowCount = rows.length
+        reject(controlErr)
       } else {
         resolve(rows[0])
       }

@@ -352,7 +352,7 @@ test('consecutive zero-token failed starts on the same model continue without tr
   assert.equal(ctx.source, 'unchanged')
   assert.equal(ctx.sourceModel, 'antigravity-gemini-4-neon-remote')
   assert.equal(ctx.sourceAgent, 'main')
-  assert.match(capturedSql, /d2\.outcome IN \('crashed','executed_error','not_accepted'\)/)
+  assert.match(capturedSql, /d2\.outcome IN \('crashed','interrupted','executed_error','not_accepted'\)/)
   assert.match(capturedSql, /d2\.model=f\.model AND d2\.agent_id=f\.agent_id/)
 
   // Switching to a different model still requires confirmation (fail-closed)
@@ -450,4 +450,94 @@ test('cross-pool automatic fallback to local same-logical model stays unchanged 
   })
   assert.equal(switched.source, 'last-call')
   assert.equal(otherModel.getFallbackQueries(), 0)
+})
+
+test('empty-usage crashed first turn (SERVICE_RESTART) continues on the same model without confirmation while blocking cross-model switch', async () => {
+  let capturedSql = ''
+  const emptyUsageCrashedTape = {
+    tape_id: 'ec9b3e6844e5218b10cce0a91a0955eac27a2c7d8b6997cc9bbc14c135b817cc',
+    tape_sha256: 'dfe165bb22f45d7e11fc50ceff5be8de9856e08331074e116c24ebebcb42ef23',
+    agent_id: 'main',
+    status: 'crashed',
+    usage: {},
+    finalized_at: '1796355584348',
+    created_at: '1796352718408',
+    client_message_id: 'm-mx8e0w8u-9-5na4',
+    dispatch_id: 'a31ca792-42cc-4503-a669-001283648abc',
+  }
+  const pool = {
+    query: async (sql: string) => {
+      if (sql.includes('model-switch-failed-start')) {
+        capturedSql = sql
+        return {
+          rows: [
+            {
+              dispatch_id: emptyUsageCrashedTape.dispatch_id,
+              tape_sha256: emptyUsageCrashedTape.tape_sha256,
+              model: 'antigravity-gemini-4-neon-remote',
+              agent_id: 'main',
+              messages: JSON.stringify([
+                { id: 'm-mx8e0w8u-9-5na4', role: 'user', text: '这是啥问题修一下' },
+                {
+                  id: 'srv-webmx8e0maxqkcbov-main-t1',
+                  role: 'assistant',
+                  ts: 1796352718408,
+                  _source: 'server',
+                  _turnTapeId: emptyUsageCrashedTape.tape_id,
+                  _turnTapeSha256: emptyUsageCrashedTape.tape_sha256,
+                  _turnTapeComplete: true,
+                  _turnTapeRecordCount: 114,
+                  _turnTapePhysicalRecordCount: 114,
+                  _turnTapeLogicalRecordCount: 114,
+                  _seq: 3,
+                  _orderSeq: 2,
+                },
+              ]),
+            },
+          ],
+        }
+      }
+      if (sql.includes('FROM client_sessions cs')) {
+        return {
+          rows: [
+            {
+              history_revision: '3',
+              timeline_generation: '4',
+              has_content: true,
+              deleted_at: null,
+              archived: false,
+            },
+          ],
+        }
+      }
+      if (sql.includes('FROM client_session_turn_tapes')) return { rows: [emptyUsageCrashedTape] }
+      return { rows: [] }
+    },
+  } as unknown as Pool
+
+  const sameModel = await readSwitchContext(pool, '3', 'webmx8e0maxqkcbov', 'm-next', {
+    targetModel: 'antigravity-gemini-4-neon-remote',
+    targetAgent: 'main',
+  })
+  assert.equal(sameModel.source, 'unchanged')
+  assert.equal(sameModel.sourceModel, 'antigravity-gemini-4-neon-remote')
+  assert.equal(sameModel.sourceAgent, 'main')
+  assert.equal(sameModel.tokens, null)
+  assert.match(capturedSql, /root\.usage='\{\}'::jsonb/)
+  assert.match(capturedSql, /d\.model IS NOT NULL AND d\.model<>'gpt-image-2'/)
+
+  const diffModel = await readSwitchContext(pool, '3', 'webmx8e0maxqkcbov', 'm-next', {
+    targetModel: 'box-claude-opus-5-5',
+    targetAgent: 'main',
+  })
+  assert.equal(diffModel.source, 'unknown')
+  assert.equal(diffModel.sourceModel, null)
+  assert.equal(diffModel.tokens, null)
+
+  const diffAgent = await readSwitchContext(pool, '3', 'webmx8e0maxqkcbov', 'm-next', {
+    targetModel: 'antigravity-gemini-4-neon-remote',
+    targetAgent: 'other-agent',
+  })
+  assert.equal(diffAgent.source, 'unknown')
+  assert.equal(diffAgent.sourceModel, null)
 })

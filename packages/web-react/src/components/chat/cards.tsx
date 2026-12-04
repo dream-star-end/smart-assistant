@@ -43,6 +43,11 @@ import {
   speechLangFor,
   summarizeSystemCallbackUserTurn,
 } from "../../lib/chat/pure";
+import {
+  isModelSwitchConfirmationNotice,
+  isModelSwitchConfirmationReason,
+  MODEL_SWITCH_CONFIRMATION_CTA_LABEL,
+} from "../../lib/chat/recoveryNotices";
 import { BRAND } from "../../lib/brand";
 import { STATUS } from "../../lib/ui/statusTone";
 import {
@@ -167,6 +172,11 @@ export type CardCallbacks = {
   onTimelineBlank?: (input: { sessionId?: string; report: TimelineBlankReport }) => void;
   /** 重试一条发送失败的用户消息（复用原 payload 走既有发送入口原地重发）。*/
   onRetrySend?: (msg: ChatMessage) => void;
+  /** 模型切换首轮费用确认被拒/暂停时的一键重试并确认费用入口。 */
+  onRetryModelSwitchConfirmation?: (target?: {
+    sourceClientMessageId?: string;
+    message?: ChatMessage;
+  }) => void;
   /** Resume an executed interrupted turn as one new, deduplicated user turn. */
   onContinueInterrupted?: (error: ChatMessage) => void;
   /** Truthful checkpoint gate: original routing + durable process evidence. */
@@ -868,6 +878,11 @@ export function UserCard({
       ? status === "sent" && msg._deliveryState === "accepted" ? "已送达" : USER_STATUS_LABEL[status]
       : undefined;
   const showStatus = Boolean(statusLabel) && !(status === "error" && failurePresentedBelow);
+  const needsModelSwitchConfirm = status === "error" && isModelSwitchConfirmationReason(msg._errorCode);
+  const canRetrySwitchConfirm =
+    needsModelSwitchConfirm &&
+    !failurePresentedBelow &&
+    Boolean(cb?.onRetryModelSwitchConfirmation || cb?.onRetrySend || cb?.onContinueInterrupted);
   const canContinue = status === "error" && !failurePresentedBelow && Boolean(cb?.onContinueInterrupted) &&
     (!cb?.resolveInterruptedContinuation || !!cb.resolveInterruptedContinuation(msg));
   const canQuote = !readOnly && status !== "error" && Boolean(cb?.onQuote);
@@ -960,17 +975,29 @@ export function UserCard({
               立即发送
             </button>
           )}
-          {/* 仅当前仍可恢复的来源提供同会话继续。 */}
-          {status === "error" && canContinue && (
+          {/* 仅当前仍可恢复的来源提供同会话继续；费用确认拒绝直达确认重试入口。 */}
+          {status === "error" && (canRetrySwitchConfirm || canContinue) && (
             <button
               type="button"
-              onClick={() => cb?.onContinueInterrupted?.(msg)}
+              onClick={() => {
+                if (canRetrySwitchConfirm) {
+                  if (cb?.onRetryModelSwitchConfirmation) {
+                    cb.onRetryModelSwitchConfirmation({ message: msg, sourceClientMessageId: msg.id });
+                  } else if (cb?.onRetrySend) {
+                    cb.onRetrySend(msg);
+                  } else {
+                    cb?.onContinueInterrupted?.(msg);
+                  }
+                  return;
+                }
+                cb?.onContinueInterrupted?.(msg);
+              }}
               className={cn(
                 "inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium transition-colors hover:brightness-95 [@media(hover:none)]:min-h-11",
                 cancelledByUser ? "bg-card text-fg" : "bg-danger-soft text-danger",
               )}
             >
-              <RotateCcw size={11} /> 继续
+              <RotateCcw size={11} /> {canRetrySwitchConfirm ? MODEL_SWITCH_CONFIRMATION_CTA_LABEL : "继续"}
             </button>
           )}
         </div>
@@ -1178,13 +1205,39 @@ export function AssistantCard({
       cb.getToken?.(),
     );
   }, [isInsufficient, msg.id, cb]);
+  const needsModelSwitchConfirm =
+    isModelSwitchConfirmationReason(msg._recoverySkippedReason) ||
+    isModelSwitchConfirmationReason(normalizedCode) ||
+    isModelSwitchConfirmationNotice({
+      text: msg._recoverySkippedNotice,
+      reason: msg._recoverySkippedReason,
+    });
+  const retrySwitchConfirm =
+    needsModelSwitchConfirm && isLastTurn && !ctx.sending
+      ? cb.onRetryModelSwitchConfirmation
+        ? () =>
+            cb.onRetryModelSwitchConfirmation?.({
+              message: msg,
+              sourceClientMessageId: msg._clientMessageId,
+            })
+        : showInterruptedContinuation
+          ? () => cb.onContinueInterrupted?.(msg)
+          : sourceUser && cb.onRetrySend
+            ? () => cb.onRetrySend?.(sourceUser)
+            : undefined
+      : undefined;
   const errorActions: Omit<ErrorNoticeActionsInput, "userError"> = {
       msg,
       cb,
       isLastTurn,
       waived: presentedError?.waived === true,
       editTarget: sourceUser,
-      continueInterrupted: showInterruptedContinuation ? () => cb.onContinueInterrupted?.(msg) : undefined,
+      continueInterrupted: retrySwitchConfirm
+        ? retrySwitchConfirm
+        : showInterruptedContinuation
+          ? () => cb.onContinueInterrupted?.(msg)
+          : undefined,
+      retryLabel: retrySwitchConfirm ? MODEL_SWITCH_CONFIRMATION_CTA_LABEL : undefined,
       topUp: isInsufficient && cb.onTopUp
         ? { label: creditsCopy.cta, intent: creditsCopy.intent }
         : undefined,
@@ -1332,7 +1385,13 @@ export function AssistantCard({
             tone="attention"
             className="mt-2.5 max-w-full [overflow-wrap:anywhere]"
             title="这句没有发出去"
-            actions={() => showInterruptedContinuation ? [{ label: "继续", onClick: () => cb.onContinueInterrupted?.(msg) }] : []}
+            actions={() =>
+              retrySwitchConfirm
+                ? [{ label: MODEL_SWITCH_CONFIRMATION_CTA_LABEL, onClick: retrySwitchConfirm }]
+                : showInterruptedContinuation
+                  ? [{ label: "继续", onClick: () => cb.onContinueInterrupted?.(msg) }]
+                  : []
+            }
             details={technicalDetails}
             fixedBody={msg._recoverySkippedNotice}
           />

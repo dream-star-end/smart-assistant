@@ -199,9 +199,10 @@ export async function readSwitchContext(
       !latest.continuation_of_turn_key)
   )
     sourceModel = null
-  // Nothing was executed: only then may a failed first attempt name its own
-  // route. The proof covers the whole session and never becomes a numeric
-  // context, so a real switch still quotes risk and an empty session is never
+  // No completed/non-zero executed source: only then may a finalized failed/interrupted
+  // first attempt (zero-token or empty `{}` usage backed by its authoritative terminal
+  // dispatch) name its own route. The proof covers the whole session and never becomes
+  // a numeric context, so a real switch still quotes risk and an empty session is never
   // claimed. An executed source keeps its priority over this fallback.
   const failedStart =
     !sourceTape && !accepted && root

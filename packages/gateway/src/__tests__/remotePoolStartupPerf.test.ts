@@ -303,6 +303,24 @@ function makeSignedAdmitFixtures(t: TestContext) {
     async close() {},
   } as unknown as DriverWorkerClient
 
+  const signTurn = (suffix: string) => {
+    const tid = createHash('md5').update(`perf:${operationId}:${suffix}`).digest('hex')
+    const p: ModelAuthorityPayload = {
+      ...payload,
+      authorityTurnId: tid,
+    }
+    const l: TurnLease = {
+      ...leaseObj,
+      authorityTurnId: tid,
+    }
+    return {
+      authorityTurnId: tid,
+      authority: encodeAuthorityEnvelope(p, sign(null, authoritySigningInput(p), privateKey)),
+      lease: encodeTurnLeaseEnvelope(l, sign(null, turnLeaseSigningInput(l), privateKey)),
+      turnKey: createHash('sha256').update(tid).digest('hex'),
+    }
+  }
+
   return {
     dir,
     keys,
@@ -311,6 +329,7 @@ function makeSignedAdmitFixtures(t: TestContext) {
     authority,
     lease,
     turnKey,
+    signTurn,
     finance,
     worker,
     encodedCommands,
@@ -815,4 +834,397 @@ test('RemotePoolRelay still executes host.preflight() when initialPreflightPasse
   assert.equal(preflightCalls, 1, 'stale initialPreflightPassedAt must run host.preflight()')
   assert.ok(elapsedMs < 3_000, `expected fast peer cancellation, got ${elapsedMs}ms`)
   assert.ok((appFake?.killedSignals.length ?? 0) > 0, 'silent peer launch child must be killed on sibling failure')
+})
+
+test('Bug 1B: RemotePoolSshHost retries transient exit-126 recycle-app/fence-stop/prove-stopped, falls back from dead mux on exit 255, and fails closed on persistent/proof errors', async () => {
+  const hex64 = 'e'.repeat(64)
+  const bootId = randomUUID()
+  const manifest = {
+    version: 4 as const,
+    root: '/home/box/oc-remotedrv-antigravity-bug1b1234567890abcd',
+    driverId: 'antigravity',
+    engineId: 'antigravity',
+    operationId: randomUUID(),
+    runId: randomUUID(),
+    generation: '1',
+    profileId: 'default',
+    authEpoch: hex64,
+    model: 'gemini-4-neon-high',
+    driverDigest: hex64,
+    coreDigest: hex64,
+  }
+  const spec: RemotePoolLaneSpec = {
+    controllerPath: `/opt/openclaude/remote-driver/${hex64}/core/controller.py`,
+    controllerSha256: hex64,
+    manifest,
+    driverContext: {},
+    verifiedProbe: {
+      schemaVersion: 4,
+      engineId: 'antigravity',
+      driverId: 'antigravity',
+      driverVersion: '1.0.0',
+      source: 'test:fixture',
+      freshness: 'cli-observed',
+      authPresent: true,
+      accountObserved: true,
+      cliVersion: '1.5.18',
+      cliSha256: hex64,
+      models: [],
+      rawResponseSha256: hex64,
+      observedAt: new Date().toISOString(),
+    },
+  }
+  const scopeProof = (unit: string) => ({
+    driverId: manifest.driverId,
+    engineId: manifest.engineId,
+    operationId: manifest.operationId,
+    runId: manifest.runId,
+    generation: manifest.generation,
+    profileId: manifest.profileId,
+    authEpoch: manifest.authEpoch,
+    bootId,
+    unit,
+    cgroup: `/user.slice/${unit}`,
+    populated: 0,
+    domainRemoved: true,
+    dev: 42,
+    inode: 1001,
+  })
+  const identityFields = {
+    version: 4,
+    driverId: manifest.driverId,
+    engineId: manifest.engineId,
+    operationId: manifest.operationId,
+    runId: manifest.runId,
+    generation: manifest.generation,
+    profileId: manifest.profileId,
+    authEpoch: manifest.authEpoch,
+  }
+
+  // 1. Transient exit-126 (REMOTE_SCOPE_STOP_UNKNOWN race) on recycle-app, fence-stop, and prove-stopped
+  //    PLUS dead mux exit-255 fallback to direct SSH on provision!
+  const calls: Array<{ role: string; mux: string | undefined }> = []
+  let provisionAttempts = 0
+  let recycleAttempts = 0
+  let fenceAttempts = 0
+  let proveAttempts = 0
+  let muxReleased = 0
+
+  const host = new RemotePoolSshHost(
+    spec,
+    (role, _taskRoot, muxSocketPath) => {
+      calls.push({ role, mux: muxSocketPath })
+      const fake = createFakeChild()
+      if (role === 'provision') {
+        provisionAttempts += 1
+        queueMicrotask(() => {
+          if (provisionAttempts === 1) {
+            // Simulate stale ControlMaster mux socket failing with SSH exit 255 and 0 rows
+            fake.finish(255)
+          } else {
+            fake.emitStdout(JSON.stringify({ ...identityFields, kind: 'provisioned' }))
+            fake.finish(0)
+          }
+        })
+      } else if (role === 'recycle-app') {
+        recycleAttempts += 1
+        queueMicrotask(() => {
+          if (recycleAttempts === 1) {
+            // Simulate systemd cgroup teardown lag causing controller.py exit 126
+            fake.finish(126)
+          } else {
+            fake.emitStdout(
+              JSON.stringify({
+                ...identityFields,
+                kind: 'app-recycled',
+                appStopped: true,
+                bootId,
+                scopes: [scopeProof('oc-app.scope')],
+              }),
+            )
+            fake.finish(0)
+          }
+        })
+      } else if (role === 'fence-stop') {
+        fenceAttempts += 1
+        queueMicrotask(() => {
+          if (fenceAttempts === 1) {
+            fake.finish(126)
+          } else {
+            fake.emitStdout(
+              JSON.stringify({
+                ...identityFields,
+                remoteStopped: true,
+                bootId,
+                scopes: [scopeProof('oc-app.scope')],
+              }),
+            )
+            fake.finish(0)
+          }
+        })
+      } else if (role === 'prove-stopped') {
+        proveAttempts += 1
+        queueMicrotask(() => {
+          if (proveAttempts === 1) {
+            fake.finish(126)
+          } else {
+            fake.emitStdout(
+              JSON.stringify({
+                ...identityFields,
+                remoteStopped: true,
+                bootId,
+                scopes: [scopeProof('oc-app.scope')],
+              }),
+            )
+            fake.finish(0)
+          }
+        })
+      }
+      return fake.child
+    },
+    false,
+    {
+      acquire: async () => ({
+        socketPath: '/run/test/mux-bug1b.sock',
+        release: () => {
+          muxReleased += 1
+        },
+      }),
+      tryAcquireReady: () => null,
+    },
+    [5, 5, 5],
+  )
+
+  // Provision falls back from mux exit 255 -> direct SSH (mux === undefined) and succeeds!
+  await host.provision({ tools: [] })
+  assert.deepEqual(
+    calls.filter((c) => c.role === 'provision'),
+    [
+      { role: 'provision', mux: '/run/test/mux-bug1b.sock' },
+      { role: 'provision', mux: undefined },
+    ],
+  )
+
+  const launchChild = host.open('launch')
+  // recycleApp() retries transient exit-126 once and succeeds with verified app-recycled proof!
+  const recycled = await host.recycleApp()
+  assert.equal(recycled.appStopped, true)
+  assert.equal(recycleAttempts, 2)
+
+  // stop() retries transient exit-126 on BOTH fence-stop and prove-stopped and converges cleanly!
+  const stopped = await host.stop()
+  assert.equal(stopped.remoteStopped, true)
+  assert.equal(fenceAttempts, 2)
+  assert.equal(proveAttempts, 2)
+  assert.ok(muxReleased >= 5, 'every mux lease acquired across retries must be released')
+  launchChild.kill('SIGTERM')
+
+  // 2. Persistent failure on recycle-app still fails closed with REMOTE_HOST_CONTROL_FAILED after bounded retries,
+  //    and non-retryable roles (preflight) do NOT retry exit 126.
+  let persistentRecycleAttempts = 0
+  let preflightAttempts = 0
+  const failingHost = new RemotePoolSshHost(
+    spec,
+    (role) => {
+      const fake = createFakeChild()
+      if (role === 'preflight') {
+        preflightAttempts += 1
+        queueMicrotask(() => fake.finish(126))
+      } else if (role === 'provision') {
+        queueMicrotask(() => {
+          fake.emitStdout(JSON.stringify({ ...identityFields, kind: 'provisioned' }))
+          fake.finish(0)
+        })
+      } else if (role === 'recycle-app') {
+        persistentRecycleAttempts += 1
+        queueMicrotask(() => fake.finish(126))
+      }
+      return fake.child
+    },
+    false,
+    undefined,
+    [2, 2],
+  )
+
+  await assert.rejects(() => failingHost.preflight(), /^Error: REMOTE_HOST_CONTROL_FAILED$/)
+  assert.equal(preflightAttempts, 1, 'preflight must NOT retry exit 126')
+
+  await failingHost.provision({ tools: [] })
+  const launchChild2 = failingHost.open('launch')
+  await assert.rejects(() => failingHost.recycleApp(), /^Error: REMOTE_HOST_CONTROL_FAILED$/)
+  assert.equal(persistentRecycleAttempts, 3, 'recycle-app must attempt 1 initial + 2 configured retries then fail closed')
+  launchChild2.kill('SIGTERM')
+
+  // 3. Invalid recycle proof fails closed immediately without retrying!
+  let badProofAttempts = 0
+  const badProofHost = new RemotePoolSshHost(
+    spec,
+    (role) => {
+      const fake = createFakeChild()
+      if (role === 'provision') {
+        queueMicrotask(() => {
+          fake.emitStdout(JSON.stringify({ ...identityFields, kind: 'provisioned' }))
+          fake.finish(0)
+        })
+      } else if (role === 'recycle-app') {
+        badProofAttempts += 1
+        queueMicrotask(() => {
+          fake.emitStdout(JSON.stringify({ ...identityFields, kind: 'app-recycled', appStopped: false, bootId, scopes: [] }))
+          fake.finish(0)
+        })
+      }
+      return fake.child
+    },
+    false,
+    undefined,
+    [2, 2],
+  )
+  await badProofHost.provision({ tools: [] })
+  const launchChild3 = badProofHost.open('launch')
+  await assert.rejects(() => badProofHost.recycleApp(), /REMOTE_APP_RECYCLE_PROOF_INVALID/)
+  assert.equal(badProofAttempts, 1, 'invalid app-recycled proof must fail closed without retrying')
+  launchChild3.kill('SIGTERM')
+})
+
+test('Bug 1B e2e: warm RemotePoolRelay project-switch instructions change survives transient recycle-app exit-126 via RemotePoolSshHost retry without fencing', async (t) => {
+  const fx = makeSignedAdmitFixtures(t)
+  const bootId = randomUUID()
+  const identityFields = {
+    version: REMOTE_DRIVER_PROTOCOL_VERSION,
+    driverId: fx.binding.driverId,
+    engineId: fx.binding.engineId,
+    operationId: fx.binding.operationId,
+    runId: fx.binding.runId,
+    generation: fx.binding.generation,
+    profileId: fx.binding.profileId,
+    authEpoch: fx.binding.authEpoch,
+  }
+  const scopeProof = {
+    ...identityFields,
+    bootId,
+    unit: 'oc-app.scope',
+    cgroup: '/user.slice/oc-app.scope',
+    populated: 0,
+    domainRemoved: true,
+    dev: 42,
+    inode: 2002,
+  }
+
+  let recycleAttempts = 0
+  let reprovisionAttempts = 0
+  let launchCount = 0
+  let sockFake: ReturnType<typeof createFakeChild> | undefined
+  let appFake: ReturnType<typeof createFakeChild> | undefined
+
+  const host = new RemotePoolSshHost(
+    fx.spec,
+    (role) => {
+      const fake = createFakeChild()
+      if (role === 'provision') {
+        queueMicrotask(() => {
+          fake.emitStdout(JSON.stringify({ ...identityFields, kind: 'provisioned' }))
+          fake.finish(0)
+        })
+      } else if (role === 'reprovision-app') {
+        reprovisionAttempts += 1
+        queueMicrotask(() => {
+          fake.emitStdout(JSON.stringify({ ...identityFields, kind: 'reprovisioned' }))
+          fake.finish(0)
+        })
+      } else if (role === 'recycle-app') {
+        recycleAttempts += 1
+        queueMicrotask(() => {
+          if (recycleAttempts === 1) {
+            // First recycle-app hits transient cgroup teardown race (exit 126)
+            fake.finish(126)
+          } else {
+            fake.emitStdout(
+              JSON.stringify({
+                ...identityFields,
+                kind: 'app-recycled',
+                appStopped: true,
+                bootId,
+                scopes: [scopeProof],
+              }),
+            )
+            fake.finish(0)
+          }
+        })
+      } else if (role === 'tool-socket') {
+        sockFake = fake
+        queueMicrotask(() => {
+          fake.emitStdout(JSON.stringify({ ...identityFields, kind: 'socket-ready' }))
+        })
+      } else if (role === 'launch') {
+        launchCount += 1
+        appFake = fake
+        queueMicrotask(() => {
+          fake.emitStdout(JSON.stringify({ ...identityFields, seq: 1, kind: 'ready' }))
+        })
+      } else if (role === 'fence-stop' || role === 'prove-stopped') {
+        queueMicrotask(() => {
+          fake.emitStdout(
+            JSON.stringify({
+              ...identityFields,
+              remoteStopped: true,
+              bootId,
+              scopes: [scopeProof],
+            }),
+          )
+          fake.finish(0)
+        })
+      }
+      return fake.child
+    },
+    false,
+    undefined,
+    [5, 5],
+  )
+
+  const relay = new RemotePoolRelay({
+    binding: fx.binding,
+    keys: fx.keys,
+    host,
+    spec: fx.spec,
+    journalDir: join(fx.dir, 'journal-bug1b-e2e'),
+    finance: fx.finance,
+    worker: fx.worker,
+    initialPreflightPassedAt: Date.now(),
+  })
+
+  // Turn 1: cold launch with Project A prompt instructions, then settle cleanly via abandon.
+  const admit1 = await relay.handleControl('/admit', {
+    ...fx.scope,
+    authority: fx.authority,
+    lease: fx.lease,
+    turnKey: fx.turnKey,
+    catalog: fx.catalog,
+    instructions: 'PROJECT_MEMORY: project-A',
+  })
+  assert.equal(admit1.ready, true)
+  assert.equal(launchCount, 1)
+  await relay.handleControl('/abandon', { ...fx.scope, turnKey: fx.turnKey })
+
+  // Turn 2: after session_runner_replace on project switch, warm lane receives changed instructions.
+  // Sign a fresh authorityTurnId for the same binding/lane!
+  const turn2 = fx.signTurn('turn-2')
+
+  // Turn 2 triggers recycleWarmApp(true) -> first recycle-app exits 126 -> retry succeeds -> reprovision -> launch!
+  const admit2 = await relay.handleControl('/admit', {
+    ...fx.scope,
+    authority: turn2.authority,
+    lease: turn2.lease,
+    turnKey: turn2.turnKey,
+    catalog: fx.catalog,
+    instructions: 'PROJECT_MEMORY: project-B',
+  })
+  assert.equal(admit2.ready, true, 'warm lane project switch must succeed despite transient recycle-app exit 126')
+  assert.equal(recycleAttempts, 2, 'recycle-app must recover on attempt 2')
+  assert.equal(reprovisionAttempts, 1, 'reprovision-app must run once after recycled app proof')
+  assert.equal(launchCount, 2, 'warm lane must relaunch cleanly with updated instructions')
+
+  await relay.handleControl('/abandon', { ...fx.scope, turnKey: turn2.turnKey })
+  await relay.handleControl('/stop', fx.scope)
+  sockFake?.finish(0)
+  appFake?.finish(0)
 })

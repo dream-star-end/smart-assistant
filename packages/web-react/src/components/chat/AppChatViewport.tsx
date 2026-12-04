@@ -159,7 +159,7 @@ export type AppChatViewportProps = {
   timelineMessages: ChatMessage[];
   queuedOutgoing: ChatMessage[];
   hasToolTimelineMessage: boolean;
-  transientNotice: { text: string; ts: number } | null;
+  transientNotice: import("../../lib/chat/recoveryNotices").TransientNotice | null;
   messageListArchive: MessageListArchive | undefined;
   cardCallbacks: CardCallbacks;
   onRespondPermission: ComponentProps<typeof MessageList>["onRespondPermission"];

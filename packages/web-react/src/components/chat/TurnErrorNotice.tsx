@@ -8,6 +8,11 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { parseAttachmentTotalExceeded, parseIdleRecoveryPending } from "@openclaude/protocol/browser";
 import type { ChatMessage } from "../../lib/chat/model";
+import {
+  isModelSwitchConfirmationNotice,
+  isModelSwitchConfirmationReason,
+  MODEL_SWITCH_CONFIRMATION_CTA_LABEL,
+} from "../../lib/chat/recoveryNotices";
 import { errorPresentation } from "../../lib/chat/render";
 import { readUserError, type ErrorNoticeAction, type UserError } from "../../lib/chat/userErrorView";
 import type { CardCallbacks } from "./cards";
@@ -190,9 +195,33 @@ export function TurnStatusCard({
   const attachmentTotalBlocked = parseAttachmentTotalExceeded(msg._errorCode) !== null
     || presented.code === "attachment_total_exceeded";
   const source = !attachmentTotalBlocked && !parseIdleRecoveryPending(msg._errorCode) && currentTurn ? cb.resolveInterruptedContinuation?.(msg) : undefined;
-  const retry = source && cb.onContinueInterrupted
-    ? { label: "继续", onClick: () => cb.onContinueInterrupted?.(msg) }
-    : undefined;
+  const needsModelSwitchConfirm =
+    isModelSwitchConfirmationReason(msg._recoverySkippedReason) ||
+    isModelSwitchConfirmationReason(msg._errorCode) ||
+    isModelSwitchConfirmationNotice({
+      text: msg._recoverySkippedNotice,
+      reason: msg._recoverySkippedReason,
+    });
+  const retry =
+    needsModelSwitchConfirm && currentTurn
+      ? cb.onRetryModelSwitchConfirmation
+        ? {
+            label: MODEL_SWITCH_CONFIRMATION_CTA_LABEL,
+            onClick: () =>
+              cb.onRetryModelSwitchConfirmation?.({
+                message: msg,
+                sourceClientMessageId: msg._clientMessageId,
+              }),
+          }
+        : source && cb.onContinueInterrupted
+          ? {
+              label: MODEL_SWITCH_CONFIRMATION_CTA_LABEL,
+              onClick: () => cb.onContinueInterrupted?.(msg),
+            }
+          : undefined
+      : source && cb.onContinueInterrupted
+        ? { label: "继续", onClick: () => cb.onContinueInterrupted?.(msg) }
+        : undefined;
   const details = {
     code: msg._errorCode,
     requestId: msg.usage?.traceId,
@@ -208,6 +237,13 @@ export function TurnStatusCard({
       userError={readUserError(msg._userError)}
       code={presented.code}
       fixedBody={presented.fixedMessage ? presented.message : undefined}
+      note={
+        msg._recoverySkippedNotice ? (
+          <p data-testid="recovery-skipped-notice" className="mt-1.5">
+            {msg._recoverySkippedNotice}
+          </p>
+        ) : undefined
+      }
       actions={() => (currentTurn && retry ? [retry] : [])}
       onOpenModelPicker={currentTurn ? cb.onOpenModelPicker : undefined}
       details={details}

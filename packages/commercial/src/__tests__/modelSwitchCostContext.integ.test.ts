@@ -630,3 +630,251 @@ test('cross-pool fallback executed turn and 0-token crash stay unchanged without
   assert.equal(failedRetry.source, 'unchanged')
   assert.equal(failedRetry.sourceModel, 'antigravity-gemini-4-neon-remote')
 })
+
+test('empty-usage crashed first turn (SERVICE_RESTART) continues on same model while blocking real cross-model switch', async (t) => {
+  if (!ready) return t.skip('Postgres test fixture unavailable')
+  const uid = '916'
+  const sid = 's-empty-usage-crash'
+  const model = 'antigravity-gemini-4-neon-remote'
+  await makeSession(uid, sid, [
+    { role: 'user', id: 'msg-1', text: '这是啥问题修一下' },
+    {
+      id: 'srv-main-t1',
+      role: 'assistant',
+      ts: 1796352718408,
+      _source: 'server',
+      _turnTapeId: 'tape-1',
+      _turnTapeSha256: HEX('b'),
+      _turnTapeComplete: true,
+      _turnTapeRecordCount: 114,
+      _turnTapePhysicalRecordCount: 114,
+      _turnTapeLogicalRecordCount: 114,
+      _seq: 3,
+      _orderSeq: 2,
+    },
+  ])
+  await addTape({
+    uid,
+    sid,
+    tapeId: 'tape-1',
+    status: 'crashed',
+    usage: '{}',
+    createdAt: 1,
+    finalizedAt: 2,
+    clientMessageId: 'msg-1',
+  })
+  const d1 = await addDispatch({
+    uid,
+    sid,
+    clientMessageId: 'msg-1',
+    model,
+    outcome: 'crashed',
+  })
+  await query(
+    'UPDATE client_session_turn_tapes SET dispatch_id=$2::uuid,attempt_no=1 WHERE session_id=$1 AND tape_id=$3',
+    [sid, d1, 'tape-1'],
+  )
+
+  const sameModel = await context(uid, sid, model, 'msg-2')
+  assert.equal(sameModel.source, 'unchanged')
+  assert.equal(sameModel.sourceModel, model)
+  assert.equal(sameModel.sourceAgent, 'main')
+  assert.equal(sameModel.tokens, null)
+
+  // End-to-end ModelSwitchCostService: same model passes; switching to expensive OR cheaper model blocks.
+  const pricing = new PricingCache()
+  const price = (id: string, cost: bigint) =>
+    ({
+      model_id: id,
+      display_name: id,
+      input_per_mtok: cost,
+      output_per_mtok: cost,
+      cache_read_per_mtok: cost,
+      cache_write_per_mtok: cost,
+      multiplier: '1.000',
+    }) as ModelPricing
+  pricing._setForTests([
+    price(model, 600n),
+    price('box-claude-opus-5-5', 1500n),
+    price('cheaper-model', 1n),
+  ])
+  const service = new ModelSwitchCostService({
+    pool: { query } as never,
+    pricing,
+    secret: 'offline-fixture-only',
+    balance: async () => 100000n,
+    sourceEngine: () => 'antigravity',
+    resolveTarget: async (_uid, targetModel) => ({
+      pricing: pricing.get(targetModel)!,
+      engine: 'antigravity',
+      contextWindow: 1000000,
+    }),
+  })
+  await service.assertAuthorized(uid, {
+    sessionId: sid,
+    requestId: 'msg-2',
+    targetModel: model,
+    agentId: 'main',
+  })
+  for (const [targetModel, agentId] of [
+    ['box-claude-opus-5-5', 'main'],
+    ['cheaper-model', 'main'],
+    [model, 'other-agent'],
+  ]) {
+    const q = await service.quote(uid, {
+      sessionId: sid,
+      requestId: 'msg-2',
+      targetModel,
+      agentId,
+    })
+    assert.equal(q.mode, 'risk', `${targetModel}/${agentId}`)
+    assert.equal(q.requiresConfirmation, true, `${targetModel}/${agentId}`)
+    assert.equal(q.sourceModel, null, `${targetModel}/${agentId}`)
+    await assert.rejects(
+      service.assertAuthorized(uid, {
+        sessionId: sid,
+        requestId: 'msg-2',
+        targetModel,
+        agentId,
+      }),
+      (e: unknown) =>
+        e instanceof Error && 'code' in e && (e as { code: string }).code === 'MODEL_SWITCH_CONFIRMATION_REQUIRED',
+    )
+  }
+})
+
+test('empty-usage crashed turns enforce dispatch binding, same-route history, and image-edit exclusion', async (t) => {
+  if (!ready) return t.skip('Postgres test fixture unavailable')
+  const uid = '917'
+
+  // 1) Consecutive empty-usage crashes on the SAME model stay unchanged.
+  const sidConsec = 's-empty-consec-same'
+  await makeSession(uid, sidConsec, [
+    { role: 'user', id: 'msg-1' },
+    { id: 'a-1', role: 'assistant', _source: 'server', _turnTapeId: 'tape-1', _turnTapeSha256: HEX('b'), _turnTapeComplete: true },
+    { role: 'user', id: 'msg-2' },
+    { id: 'a-2', role: 'assistant', _source: 'server', _turnTapeId: 'tape-2', _turnTapeSha256: HEX('b'), _turnTapeComplete: true },
+  ])
+  await addTape({ uid, sid: sidConsec, tapeId: 'tape-1', status: 'crashed', usage: '{}', createdAt: 1, finalizedAt: 2, clientMessageId: 'msg-1', turnIndex: 0 })
+  const d1 = await addDispatch({ uid, sid: sidConsec, clientMessageId: 'msg-1', model: 'antigravity-gemini-4-neon-remote', outcome: 'crashed' })
+  await query('UPDATE client_session_turn_tapes SET dispatch_id=$2::uuid,attempt_no=1 WHERE session_id=$1 AND tape_id=$3', [sidConsec, d1, 'tape-1'])
+  await addTape({ uid, sid: sidConsec, tapeId: 'tape-2', status: 'crashed', usage: '{}', createdAt: 3, finalizedAt: 4, clientMessageId: 'msg-2', turnIndex: 1 })
+  const d2 = await addDispatch({ uid, sid: sidConsec, clientMessageId: 'msg-2', model: 'antigravity-gemini-4-neon-remote', outcome: 'crashed' })
+  await query('UPDATE client_session_turn_tapes SET dispatch_id=$2::uuid,attempt_no=1 WHERE session_id=$1 AND tape_id=$3', [sidConsec, d2, 'tape-2'])
+  assert.equal((await context(uid, sidConsec, 'antigravity-gemini-4-neon-remote', 'msg-3')).source, 'unchanged')
+  assert.equal((await context(uid, sidConsec, 'box-claude-opus-5-5', 'msg-3')).source, 'unknown')
+
+  // 2) Turn 1 crashed on cheap (empty usage), Turn 2 crashed on expensive (empty usage) -> continuing on expensive MUST veto.
+  const sidCross = 's-empty-consec-cross'
+  await makeSession(uid, sidCross, [
+    { role: 'user', id: 'msg-1' },
+    { id: 'a-1', role: 'assistant', _source: 'server', _turnTapeId: 'tape-1', _turnTapeSha256: HEX('b'), _turnTapeComplete: true },
+    { role: 'user', id: 'msg-2' },
+    { id: 'a-2', role: 'assistant', _source: 'server', _turnTapeId: 'tape-2', _turnTapeSha256: HEX('b'), _turnTapeComplete: true },
+  ])
+  await addTape({ uid, sid: sidCross, tapeId: 'tape-1', status: 'crashed', usage: '{}', createdAt: 1, finalizedAt: 2, clientMessageId: 'msg-1', turnIndex: 0 })
+  const dc1 = await addDispatch({ uid, sid: sidCross, clientMessageId: 'msg-1', model: 'cheap', outcome: 'crashed' })
+  await query('UPDATE client_session_turn_tapes SET dispatch_id=$2::uuid,attempt_no=1 WHERE session_id=$1 AND tape_id=$3', [sidCross, dc1, 'tape-1'])
+  await addTape({ uid, sid: sidCross, tapeId: 'tape-2', status: 'crashed', usage: '{}', createdAt: 3, finalizedAt: 4, clientMessageId: 'msg-2', turnIndex: 1 })
+  const dc2 = await addDispatch({ uid, sid: sidCross, clientMessageId: 'msg-2', model: 'expensive', outcome: 'crashed' })
+  await query('UPDATE client_session_turn_tapes SET dispatch_id=$2::uuid,attempt_no=1 WHERE session_id=$1 AND tape_id=$3', [sidCross, dc2, 'tape-2'])
+  const crossCtx = await context(uid, sidCross, 'expensive', 'msg-3')
+  assert.equal(crossCtx.source, 'unknown')
+  assert.equal(crossCtx.sourceModel, null)
+
+  // 3) Empty-usage crash without dispatch binding or for gpt-image-2 MUST fail closed.
+  const sidUnbound = 's-empty-unbound'
+  await makeSession(uid, sidUnbound, [{ role: 'user', id: 'msg-1' }, ANCHOR])
+  await addTape({ uid, sid: sidUnbound, tapeId: 'tape-1', status: 'crashed', usage: '{}', createdAt: 1, finalizedAt: 2, clientMessageId: 'msg-1' })
+  await addDispatch({ uid, sid: sidUnbound, clientMessageId: 'msg-1', model: 'cheap', outcome: 'crashed' })
+  assert.equal((await context(uid, sidUnbound, 'cheap', 'msg-2')).source, 'unknown')
+
+  const sidImg = 's-empty-img'
+  await makeSession(uid, sidImg, [{ role: 'user', id: 'msg-1' }, ANCHOR])
+  await addTape({ uid, sid: sidImg, tapeId: 'tape-1', status: 'crashed', usage: '{}', createdAt: 1, finalizedAt: 2, clientMessageId: 'msg-1' })
+  const dImg = await addDispatch({ uid, sid: sidImg, clientMessageId: 'msg-1', model: 'gpt-image-2', outcome: 'crashed' })
+  await query('UPDATE client_session_turn_tapes SET dispatch_id=$2::uuid,attempt_no=1 WHERE session_id=$1 AND tape_id=$3', [sidImg, dImg, 'tape-1'])
+  assert.equal((await context(uid, sidImg, 'gpt-image-2', 'msg-2')).source, 'unknown')
+
+  // 4) Manual local->remote switch after empty-usage local crash MUST stay risk.
+  const sidManual = 's-empty-local-to-remote'
+  await makeSession(uid, sidManual, [{ role: 'user', id: 'msg-1' }, ANCHOR])
+  await addTape({ uid, sid: sidManual, tapeId: 'tape-1', status: 'crashed', usage: '{}', createdAt: 1, finalizedAt: 2, clientMessageId: 'msg-1' })
+  const dLocal = await addDispatch({ uid, sid: sidManual, clientMessageId: 'msg-1', model: 'antigravity-gemini-4-neon', outcome: 'crashed' })
+  await query('UPDATE client_session_turn_tapes SET dispatch_id=$2::uuid,attempt_no=1 WHERE session_id=$1 AND tape_id=$3', [sidManual, dLocal, 'tape-1'])
+  assert.equal((await context(uid, sidManual, 'antigravity-gemini-4-neon-remote', 'msg-2')).source, 'unknown')
+})
+
+test('interrupted first turn and same-dispatch crashed usage_records exempt same-model while vetoing foreign usage', async (t) => {
+  if (!ready) return t.skip('Postgres test fixture unavailable')
+  const uid = '918'
+  await query(
+    `INSERT INTO users (id, email, password_hash) VALUES ($1::bigint, 'u918@test.local', 'stub') ON CONFLICT (id) DO NOTHING`,
+    [uid],
+  )
+
+  // 1) Zero-token interrupted first turn continues on same model, blocks different model.
+  const sidInt = 's-interrupted-first'
+  await makeSession(uid, sidInt, [{ role: 'user', id: 'msg-1' }, ANCHOR])
+  await addTape({
+    uid,
+    sid: sidInt,
+    tapeId: 'tape-1',
+    status: 'interrupted',
+    usage: ZERO_USAGE('deepseek-v4-flash'),
+    createdAt: 1,
+    finalizedAt: 2,
+    clientMessageId: 'msg-1',
+  })
+  const dInt = await addDispatch({
+    uid,
+    sid: sidInt,
+    clientMessageId: 'msg-1',
+    model: 'deepseek-v4-flash',
+    outcome: 'interrupted',
+  })
+  await query('UPDATE client_session_turn_tapes SET dispatch_id=$2::uuid,attempt_no=1 WHERE session_id=$1 AND tape_id=$3', [sidInt, dInt, 'tape-1'])
+  assert.equal((await context(uid, sidInt, 'deepseek-v4-flash', 'msg-2')).source, 'unchanged')
+  assert.equal((await context(uid, sidInt, 'box-claude-opus-5-5', 'msg-2')).source, 'unknown')
+
+  // 2) Empty-usage crashed first turn with billed usage_records bound to the SAME dispatch & model stays unchanged on same model, blocks switch.
+  const sidUrSame = 's-empty-ur-same'
+  await makeSession(uid, sidUrSame, [{ role: 'user', id: 'msg-1' }, ANCHOR])
+  await addTape({ uid, sid: sidUrSame, tapeId: 'tape-1', status: 'crashed', usage: '{}', createdAt: 1, finalizedAt: 2, clientMessageId: 'msg-1' })
+  const dUrSame = await addDispatch({ uid, sid: sidUrSame, clientMessageId: 'msg-1', model: 'box-claude-haiku-5-5', outcome: 'crashed' })
+  await query('UPDATE client_session_turn_tapes SET dispatch_id=$2::uuid,attempt_no=1 WHERE session_id=$1 AND tape_id=$3', [sidUrSame, dUrSame, 'tape-1'])
+  await query(
+    `INSERT INTO usage_records (user_id,session_id,mode,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,price_snapshot,cost_credits,request_id,status,dispatch_id)
+     VALUES ($1::bigint,$2,'chat','box-claude-haiku-5-5',200,50,0,0,'{}'::jsonb,1,'req-ur-same','success',$3::uuid)`,
+    [uid, sidUrSame, dUrSame],
+  )
+  assert.equal((await context(uid, sidUrSame, 'box-claude-haiku-5-5', 'msg-2')).source, 'unchanged')
+  const urSwitch = await context(uid, sidUrSame, 'box-claude-opus-5-5', 'msg-2')
+  assert.equal(urSwitch.source, 'unknown')
+  assert.equal(urSwitch.sourceModel, null)
+
+  // 3) Unlinked usage_records (dispatch_id IS NULL) or different-model usage_records MUST veto even same-model continuation.
+  const sidUrUnlinked = 's-empty-ur-unlinked'
+  await makeSession(uid, sidUrUnlinked, [{ role: 'user', id: 'msg-1' }, ANCHOR])
+  await addTape({ uid, sid: sidUrUnlinked, tapeId: 'tape-1', status: 'crashed', usage: '{}', createdAt: 1, finalizedAt: 2, clientMessageId: 'msg-1' })
+  const dUrUnlinked = await addDispatch({ uid, sid: sidUrUnlinked, clientMessageId: 'msg-1', model: 'box-claude-haiku-5-5', outcome: 'crashed' })
+  await query('UPDATE client_session_turn_tapes SET dispatch_id=$2::uuid,attempt_no=1 WHERE session_id=$1 AND tape_id=$3', [sidUrUnlinked, dUrUnlinked, 'tape-1'])
+  await query(
+    `INSERT INTO usage_records (user_id,session_id,mode,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,price_snapshot,cost_credits,request_id,status,dispatch_id)
+     VALUES ($1::bigint,$2,'chat','box-claude-haiku-5-5',200,50,0,0,'{}'::jsonb,1,'req-ur-unlinked','success',NULL)`,
+    [uid, sidUrUnlinked],
+  )
+  assert.equal((await context(uid, sidUrUnlinked, 'box-claude-haiku-5-5', 'msg-2')).source, 'unknown')
+
+  const sidUrOtherModel = 's-empty-ur-other-model'
+  await makeSession(uid, sidUrOtherModel, [{ role: 'user', id: 'msg-1' }, ANCHOR])
+  await addTape({ uid, sid: sidUrOtherModel, tapeId: 'tape-1', status: 'crashed', usage: '{}', createdAt: 1, finalizedAt: 2, clientMessageId: 'msg-1' })
+  const dUrOther = await addDispatch({ uid, sid: sidUrOtherModel, clientMessageId: 'msg-1', model: 'box-claude-opus-5-5', outcome: 'crashed' })
+  await query('UPDATE client_session_turn_tapes SET dispatch_id=$2::uuid,attempt_no=1 WHERE session_id=$1 AND tape_id=$3', [sidUrOtherModel, dUrOther, 'tape-1'])
+  await query(
+    `INSERT INTO usage_records (user_id,session_id,mode,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,price_snapshot,cost_credits,request_id,status,dispatch_id)
+     VALUES ($1::bigint,$2,'chat','cheap',200,50,0,0,'{}'::jsonb,1,'req-ur-other','success',$3::uuid)`,
+    [uid, sidUrOtherModel, dUrOther],
+  )
+  assert.equal((await context(uid, sidUrOtherModel, 'box-claude-opus-5-5', 'msg-2')).source, 'unknown')
+})

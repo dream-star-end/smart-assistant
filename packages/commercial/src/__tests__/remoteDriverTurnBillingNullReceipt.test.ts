@@ -213,6 +213,7 @@ test('offline contract: recoverRemoteDriverTurnBilling rotates live turns, abort
     )
     assert.ok(lastAbortSql.includes("d.outcome IS DISTINCT FROM 'completed'"))
     assert.ok(lastAbortSql.includes('COALESCE(b.updated_at, j0.created_at)'))
+    assert.ok(lastAbortSql.includes("b.state = 'unknown'"))
     assert.ok(lastAbortSql.includes('NOT EXISTS'))
 
     // 2. Write durable 00000014-stopped.json and mark dead=true for per_turn: aborts + clears pending_request_id + releases reservation.
@@ -625,6 +626,137 @@ test(
         ).rows[0].pending_request_id,
         null,
         'matching cumulative baseline on pre-dispatch dead turn clears pending_request_id',
+      )
+
+      // 7. Bug 1A reproduction: dispatched null-receipt per_turn row with b.state='unknown',
+      //    b.expires_at 24h in the future, NO stopped.json, ac.state='vanished', and
+      //    d.status='terminal' / outcome='crashed'. Previously rotated updated_at every 60s forever.
+      const bug1aCtx = makeJournalContext({
+        requestId: 'req_pg_bug1a_unknown_vanished',
+        mode: 'per_turn',
+        dispatched: true,
+        generation: '4',
+      })
+      await real.query(
+        `UPDATE ${schema}.agent_containers SET state = 'vanished', updated_at = NOW() WHERE id = 7`,
+      )
+      await real.query(
+        `UPDATE ${schema}.turn_dispatches
+            SET status = 'terminal', outcome = 'crashed', failure_code = 'RUNNER_CRASHED',
+                terminal_at = NOW(), producer_fenced_at = NULL`,
+      )
+      await real.query(
+        `INSERT INTO ${schema}.remote_agent_bindings (operation_id, generation, remote_protocol_version, state, expires_at, updated_at)
+         VALUES ($1::uuid, 4, 4, 'unknown', NOW() + INTERVAL '24 hours', NOW())`,
+        [OPERATION_ID],
+      )
+      await real.query(
+        `UPDATE ${schema}.remote_native_threads SET pending_request_id = $2 WHERE operation_id = $1::uuid`,
+        [OPERATION_ID, bug1aCtx.requestId],
+      )
+      await real.query(
+        `INSERT INTO ${schema}.request_finalize_journal (request_id, user_id, state, ctx)
+         VALUES ($1, 42, 'inflight', $2::jsonb)`,
+        [
+          bug1aCtx.requestId,
+          JSON.stringify({
+            remoteNativeBillingRecovery: REMOTE_DRIVER_V4_BILLING_RECOVERY_VERSION,
+            remoteDriverV4: bug1aCtx,
+          }),
+        ],
+      )
+
+      // Within grace (terminal_at = NOW(), grace = 500ms): still waits for possible late spool receipt.
+      assert.deepEqual(
+        await recoverRemoteDriverTurnBilling(
+          { pool: scopedPool, preCheckRedis: redis, log },
+          { evidenceRoot: tmpRoot, nullReceiptGraceMs: 500 },
+        ),
+        { proven: 0, pending: 1 },
+      )
+
+      // Past grace: aborts cleanly at 0 credits & clears per_turn thread claim even with b.state='unknown' and no stopped.json!
+      await real.query(
+        `UPDATE ${schema}.turn_dispatches SET terminal_at = NOW() - INTERVAL '2 seconds'`,
+      )
+      assert.deepEqual(
+        await recoverRemoteDriverTurnBilling(
+          { pool: scopedPool, preCheckRedis: redis, log },
+          { evidenceRoot: tmpRoot, nullReceiptGraceMs: 500 },
+        ),
+        { proven: 1, pending: 0 },
+      )
+      const bug1aRow = (
+        await real.query(
+          `SELECT state, final_credits::text, failure_code, error_msg FROM ${schema}.request_finalize_journal WHERE request_id = $1`,
+          [bug1aCtx.requestId],
+        )
+      ).rows[0]
+      assert.deepEqual(bug1aRow, {
+        state: 'aborted',
+        final_credits: '0',
+        failure_code: 'INTERNAL_ERROR',
+        error_msg: 'remote_driver_v4_terminal_null_receipt',
+      })
+      assert.equal(
+        (
+          await real.query(
+            `SELECT pending_request_id FROM ${schema}.remote_native_threads WHERE operation_id = $1::uuid`,
+            [OPERATION_ID],
+          )
+        ).rows[0].pending_request_id,
+        null,
+        'Bug 1A per_turn abort must clear remote_native_threads.pending_request_id',
+      )
+
+      // 8. Vanished container stale fallback (non-terminal dispatch + b.state='running') waits staleVanishedMs then aborts;
+      //    active container + non-terminal dispatch + b.state='running' NEVER aborts.
+      const bug1aVanishedCtx = makeJournalContext({
+        requestId: 'req_pg_bug1a_vanished_stale',
+        mode: 'per_turn',
+        dispatched: true,
+        generation: '5',
+      })
+      await real.query(
+        `UPDATE ${schema}.turn_dispatches SET status = 'accepted', outcome = NULL, failure_code = NULL, terminal_at = NULL`,
+      )
+      await real.query(
+        `INSERT INTO ${schema}.remote_agent_bindings (operation_id, generation, remote_protocol_version, state, expires_at, updated_at)
+         VALUES ($1::uuid, 5, 4, 'running', NOW() + INTERVAL '24 hours', NOW())`,
+        [OPERATION_ID],
+      )
+      await real.query(
+        `INSERT INTO ${schema}.request_finalize_journal (request_id, user_id, state, ctx)
+         VALUES ($1, 42, 'inflight', $2::jsonb)`,
+        [
+          bug1aVanishedCtx.requestId,
+          JSON.stringify({
+            remoteNativeBillingRecovery: REMOTE_DRIVER_V4_BILLING_RECOVERY_VERSION,
+            remoteDriverV4: bug1aVanishedCtx,
+          }),
+        ],
+      )
+      // Container active -> live turn must stay pending!
+      await real.query(
+        `UPDATE ${schema}.agent_containers SET state = 'active', updated_at = NOW() - INTERVAL '10 minutes' WHERE id = 7`,
+      )
+      assert.deepEqual(
+        await recoverRemoteDriverTurnBilling(
+          { pool: scopedPool, preCheckRedis: redis, log },
+          { evidenceRoot: tmpRoot, nullReceiptGraceMs: 500 },
+        ),
+        { proven: 0, pending: 1 },
+      )
+      // Container vanished > 5 minutes -> settles cleanly!
+      await real.query(
+        `UPDATE ${schema}.agent_containers SET state = 'vanished', updated_at = NOW() - INTERVAL '6 minutes' WHERE id = 7`,
+      )
+      assert.deepEqual(
+        await recoverRemoteDriverTurnBilling(
+          { pool: scopedPool, preCheckRedis: redis, log },
+          { evidenceRoot: tmpRoot, nullReceiptGraceMs: 500 },
+        ),
+        { proven: 1, pending: 0 },
       )
     } finally {
       try {

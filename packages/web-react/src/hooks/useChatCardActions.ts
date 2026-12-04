@@ -32,6 +32,10 @@ import type { ChatError } from "../components/ErrorBanner";
 import type { SaveToProjectRequest } from "../components/project/SaveToProjectDialog";
 import type { ToastFn } from "../components/ui/Toast";
 import type { BlogDraft } from "../components/tutorials/blog/blogLib";
+import {
+  retryModelSwitchConfirmationAction,
+  type RetryModelSwitchConfirmationTarget,
+} from "./retryModelSwitchConfirmationAction";
 import { tutorialHref } from "./useAppRoute";
 
 /** 对话里的经验分享卡要打开的地方（App 负责打开教程中心的经验分享页签）。 */
@@ -435,6 +439,24 @@ export function useChatCardActions({
     [demo, activeId, agent.id, authRef, identity, loadExactOrToast, send, sockRef, toast],
   );
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: sockRef is App useRef passed in, stable
+  const retryModelSwitchConfirmation = useCallback(
+    async (target?: RetryModelSwitchConfirmationTarget) => {
+      await retryModelSwitchConfirmationAction({
+        activeId,
+        demo,
+        sockRef,
+        send,
+        agentId: agent.id,
+        target,
+        retrySend,
+        continueInterrupted,
+        loadExactOrToast,
+      });
+    },
+    [activeId, agent.id, continueInterrupted, demo, loadExactOrToast, retrySend, send],
+  );
+
   // 卡片回调集（稳定引用：作为 MessageRenderer memo 比较键之一，避免无谓重渲）。
   // True tape process paging + oversized-record loading. Hook methods are stable;
   // demo/readonly surfaces leave the cursor disabled rather than inventing content.
@@ -460,6 +482,7 @@ export function useChatCardActions({
         ? undefined
         : (payload) => reportTimelineBlankFriction(payload, authRef.current?.snapshot().token),
       onRetrySend: demo ? undefined : retrySend,
+      onRetryModelSwitchConfirmation: demo ? undefined : retryModelSwitchConfirmation,
       onEditResend: editResend,
       onEditQueued: (m) => {
         const text = activeId
@@ -540,6 +563,7 @@ export function useChatCardActions({
       hasCompactSession,
       onFeedback,
       retrySend,
+      retryModelSwitchConfirmation,
       editResend,
       continueInterrupted,
       resolveInterruptedContinuation,

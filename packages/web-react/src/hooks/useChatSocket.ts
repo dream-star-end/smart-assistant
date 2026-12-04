@@ -131,7 +131,7 @@ export type UseChatSocket = {
   /** Apply REST/WS platform goal snapshots to the live session model. */
   setGoalState: (sessId: string, goal: ChatSession["goalState"]) => void;
   /** 会话级 transient 软提示（"正在发送…"等，非持久，随 version 快照读回）。*/
-  getTransientNotice: (sessId: string | undefined) => { text: string; ts: number } | null;
+  getTransientNotice: (sessId: string | undefined) => import("../lib/chat/recoveryNotices").TransientNotice | null;
   respondPermission: (p: {
     sessId: string;
     requestId: string;

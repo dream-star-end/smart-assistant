@@ -177,7 +177,9 @@ import {
 import { SocketContextCompactManager } from "./socketContextCompact";
 import { SocketMetaTracker } from "./socketMeta";
 
-export { recoverySkippedNotice } from "./recoveryNotices.js";
+import type { TransientNotice } from "./recoveryNotices.js";
+
+export { recoverySkippedNotice, type TransientNotice } from "./recoveryNotices.js";
 export {
   automaticTurnRecoveryTarget,
   exactUserReplayPayload,
@@ -251,7 +253,7 @@ export class ChatSocket implements SocketCtx {
   policyReconnectUntilMs = 0;
   keepAliveTimer: ReturnType<typeof setInterval> | null = null;
 
-  readonly transientNotices = new Map<string, { text: string; ts: number }>();
+  readonly transientNotices = new Map<string, TransientNotice>();
   readonly firstTextPaintTraceIds = new Set<string>();
   readonly lastSyncAt = new Map<string, number>();
   readonly tapeCommitFinalTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -542,16 +544,37 @@ export class ChatSocket implements SocketCtx {
     return safeWsSendOnSocket(this, data);
   }
 
-  setTransientNotice(sessId: string, text: string): void {
+  setTransientNotice(
+    sessId: string,
+    text: string,
+    meta?: { reason?: string; sourceClientMessageId?: string },
+  ): void {
     const s = this.sessions.get(sessId);
     if (!s) return;
-    if (!s._sendingInFlight && !this.offlineQueue.some((item) => item.sessId === sessId)) return;
+    const keepWhenIdle = Boolean(meta?.reason);
+    if (
+      !keepWhenIdle &&
+      !s._sendingInFlight &&
+      !this.offlineQueue.some((item) => item.sessId === sessId)
+    ) {
+      return;
+    }
     const prev = this.transientNotices.get(sessId);
-    if (prev && prev.text === text) {
+    if (
+      prev &&
+      prev.text === text &&
+      prev.reason === meta?.reason &&
+      prev.sourceClientMessageId === meta?.sourceClientMessageId
+    ) {
       prev.ts = Date.now();
       return;
     }
-    this.transientNotices.set(sessId, { text, ts: Date.now() });
+    this.transientNotices.set(sessId, {
+      text,
+      ts: Date.now(),
+      ...(meta?.reason ? { reason: meta.reason } : {}),
+      ...(meta?.sourceClientMessageId ? { sourceClientMessageId: meta.sourceClientMessageId } : {}),
+    });
     this.scheduleNotify();
   }
 
@@ -559,7 +582,7 @@ export class ChatSocket implements SocketCtx {
     if (this.transientNotices.delete(sessId)) this.scheduleNotify();
   }
 
-  getTransientNotice(sessId: string): { text: string; ts: number } | null {
+  getTransientNotice(sessId: string): TransientNotice | null {
     return this.transientNotices.get(sessId) ?? null;
   }
 
@@ -1215,7 +1238,7 @@ export class ChatSocket implements SocketCtx {
   }
 
   continueInterruptedTurn(p: { sessId: string; errorMessageId: string; agentId: string }): void {
-    continueInterruptedTurnFlow(this, p, (s, target, agent, auto) =>
+    continueInterruptedTurnFlow(this, p, (s, target, agent, auto, consentOverride) =>
       dispatchTurnRecoveryMessage(
         this,
         s,
@@ -1224,6 +1247,7 @@ export class ChatSocket implements SocketCtx {
         auto,
         (sess, msg, payload) => dispatchInboundPayload(this, sess, msg, payload),
         ensureGenPlaceholderRow,
+        consentOverride,
       ),
     );
   }

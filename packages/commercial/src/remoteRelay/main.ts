@@ -236,16 +236,77 @@ export class OwnLaneGenerationTracker {
 
 export const OWN_UNSETTLED_JOURNALS_SQL = `SELECT DISTINCT
     CASE
-      WHEN ctx ? 'remoteDriverV4'
-        THEN ctx#>>'{remoteDriverV4,scope,operationId}' || ':' || COALESCE(ctx#>>'{remoteDriverV4,scope,generation}', '')
-      ELSE ctx#>>'{remoteNative,scope,operationId}' || ':' || COALESCE(ctx#>>'{remoteNative,scope,generation}', '')
+      WHEN j.ctx ? 'remoteDriverV4'
+        THEN j.ctx#>>'{remoteDriverV4,scope,operationId}' || ':' || COALESCE(j.ctx#>>'{remoteDriverV4,scope,generation}', '')
+      ELSE j.ctx#>>'{remoteNative,scope,operationId}' || ':' || COALESCE(j.ctx#>>'{remoteNative,scope,generation}', '')
     END AS scoped_key
-  FROM request_finalize_journal
- WHERE ctx ? 'remoteNativeBillingRecovery'
-   AND state IN ('inflight', 'finalizing')
+  FROM request_finalize_journal j
+  LEFT JOIN agent_containers ac
+    ON ac.user_id = j.user_id
+   AND ac.runtime_kind IN ('docker', 'desktop')
+   AND ac.id = CASE
+     WHEN COALESCE(j.ctx#>>'{remoteDriverV4,scope,containerDbId}', j.ctx#>>'{remoteNative,scope,containerDbId}', '') ~ '^[0-9]+$'
+       THEN COALESCE(j.ctx#>>'{remoteDriverV4,scope,containerDbId}', j.ctx#>>'{remoteNative,scope,containerDbId}')::bigint
+     ELSE NULL
+   END
+  LEFT JOIN turn_dispatches d
+    ON d.user_id = j.user_id
+   AND d.dispatch_id = CASE
+     WHEN COALESCE(j.ctx#>>'{remoteDriverV4,dispatchId}', j.ctx#>>'{remoteNative,dispatchId}', '') ~ '^[0-9a-fA-F-]{36}$'
+       THEN COALESCE(j.ctx#>>'{remoteDriverV4,dispatchId}', j.ctx#>>'{remoteNative,dispatchId}')::uuid
+     ELSE NULL
+   END
+   AND d.attempt_no = CASE
+     WHEN COALESCE(j.ctx#>>'{remoteDriverV4,attemptNo}', j.ctx#>>'{remoteNative,attemptNo}', '') ~ '^[0-9]+$'
+       THEN COALESCE(j.ctx#>>'{remoteDriverV4,attemptNo}', j.ctx#>>'{remoteNative,attemptNo}')::integer
+     ELSE NULL
+   END
+  LEFT JOIN remote_agent_bindings b
+    ON b.operation_id = CASE
+      WHEN COALESCE(j.ctx#>>'{remoteDriverV4,scope,operationId}', j.ctx#>>'{remoteNative,scope,operationId}', '') ~ '^[0-9a-fA-F-]{36}$'
+        THEN COALESCE(j.ctx#>>'{remoteDriverV4,scope,operationId}', j.ctx#>>'{remoteNative,scope,operationId}')::uuid
+      ELSE NULL
+    END
    AND (
-     (ctx#>>'{remoteDriverV4,scope,operationId}' || ':' || COALESCE(ctx#>>'{remoteDriverV4,scope,generation}', '')) = ANY($1::text[])
-     OR (ctx#>>'{remoteNative,scope,operationId}' || ':' || COALESCE(ctx#>>'{remoteNative,scope,generation}', '')) = ANY($1::text[])
+     (
+       j.ctx ? 'remoteDriverV4'
+       AND b.remote_protocol_version = 4
+       AND b.generation = CASE
+         WHEN COALESCE(j.ctx#>>'{remoteDriverV4,scope,generation}', '') ~ '^[0-9]+$'
+           THEN (j.ctx#>>'{remoteDriverV4,scope,generation}')::bigint
+         ELSE NULL
+       END
+     )
+     OR (
+       NOT (j.ctx ? 'remoteDriverV4')
+       AND b.remote_protocol_version IS DISTINCT FROM 4
+     )
+   )
+ WHERE j.ctx ? 'remoteNativeBillingRecovery'
+   AND j.state IN ('inflight', 'finalizing')
+   AND (
+     (j.ctx#>>'{remoteDriverV4,scope,operationId}' || ':' || COALESCE(j.ctx#>>'{remoteDriverV4,scope,generation}', '')) = ANY($1::text[])
+     OR (j.ctx#>>'{remoteNative,scope,operationId}' || ':' || COALESCE(j.ctx#>>'{remoteNative,scope,generation}', '')) = ANY($1::text[])
+   )
+   AND NOT (
+     j.state = 'inflight'
+     AND (
+       (j.ctx ? 'remoteDriverV4' AND COALESCE(j.ctx#>'{remoteDriverV4,receipt}', 'null'::jsonb) = 'null'::jsonb)
+       OR (NOT (j.ctx ? 'remoteDriverV4') AND COALESCE(j.ctx#>'{remoteNative,receipt}', 'null'::jsonb) = 'null'::jsonb)
+     )
+     AND (d.dispatch_id IS NULL OR d.outcome IS DISTINCT FROM 'completed')
+     AND (
+       (
+         d.status = 'terminal'
+         AND d.outcome = ANY('{crashed,not_accepted,executed_error,interrupted}'::text[])
+         AND (ac.state = 'vanished' OR ac.id IS NULL OR b.state IN ('released', 'unknown') OR b.expires_at <= NOW() OR b.operation_id IS NULL)
+         AND COALESCE(d.terminal_at, b.updated_at, ac.updated_at, j.created_at) <= NOW() - INTERVAL '60 seconds'
+       )
+       OR (
+         ac.state = 'vanished'
+         AND COALESCE(ac.updated_at, j.created_at) <= NOW() - INTERVAL '300 seconds'
+       )
+     )
    )`
 
 export async function countOwnUnsettledJournals(
@@ -864,7 +925,7 @@ export async function startRemoteRelayDaemon(): Promise<void> {
             } else {
               await recordRemoteLaneState(operationId, state, pool, generation)
             }
-            if (state === 'released') {
+            if (state === 'released' || state === 'unknown') {
               ownLaneGenerations.release(operationId, generation)
             }
           },

@@ -27,7 +27,7 @@ export type AppChatLiveTimelineProps = {
   retryHistory: (id: string) => void;
   wsMessages: ChatMessage[];
   wsSending: boolean;
-  transientNotice: { text: string; ts: number } | null;
+  transientNotice: import("../../lib/chat/recoveryNotices").TransientNotice | null;
   messageListArchive: MessageListArchive | undefined;
   cardCallbacks: CardCallbacks;
   onRespondPermission: ComponentProps<typeof MessageList>["onRespondPermission"];

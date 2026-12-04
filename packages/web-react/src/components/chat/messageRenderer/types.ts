@@ -185,7 +185,12 @@ export type MessageListProps = {
   /** 本轮活动快照（TurnActivity 阶段反馈）；null=无活跃轮。*/
   turnActivity?: TurnActivityInfo | null;
   /** 会话级 transient 软提示（非消息卡片，末尾 info 条渲染）。*/
-  transientNotice?: { text: string } | null;
+  transientNotice?: {
+    text: string;
+    ts?: number;
+    reason?: string;
+    sourceClientMessageId?: string;
+  } | null;
   /** 已有部分消息可见，但 canonical history 仍在加载。 */
   historyLoading?: boolean;
   /** 归档分页上下文；缺省=无归档(仅本地翻页)。*/

@@ -1,13 +1,18 @@
-import { Info } from "lucide-react";
+import { Info, RotateCcw } from "lucide-react";
 import { memo, type MutableRefObject, type ReactNode } from "react";
 import type { ChatMessage } from "../../../lib/chat/model";
+import {
+  isModelSwitchConfirmationNotice,
+  MODEL_SWITCH_CONFIRMATION_CTA_LABEL,
+  type TransientNotice,
+} from "../../../lib/chat/recoveryNotices";
 import { safeMessageSignature } from "../../../lib/chat/render";
 import type { UserUpwardPagingController } from "../../../lib/chat/tapePaging";
 import { PAINT_ESTIMATE_PX, PAINT_MIN_ITEMS } from "../../../lib/chat/timelinePaint";
 import { cn } from "../../../lib/utils";
 import { MessageBoundary } from "../../MessageBoundary";
 import { TaskApprovalGroupSlot } from "../../tool/taskApprovalCoalesce";
-import { Alert, Spinner } from "../../ui";
+import { Alert, Button, Spinner } from "../../ui";
 import type { CardCallbacks } from "../cards";
 import { ThinkingCard } from "../cards";
 import { PartialHistorySkeleton } from "../HistorySkeleton";
@@ -392,6 +397,7 @@ export function TimelineFooter({
   turnActivity,
   transientNotice,
   historyLoading,
+  cb,
 }: {
   processDisclosure: boolean;
   renderItems: RenderItem[];
@@ -399,11 +405,35 @@ export function TimelineFooter({
   turnStart: number;
   sending: boolean;
   turnActivity: TurnActivityInfo | null | undefined;
-  transientNotice: { text: string } | null | undefined;
+  transientNotice: (Partial<TransientNotice> & { text: string }) | null | undefined;
   historyLoading: boolean;
+  cb?: CardCallbacks;
 }) {
   const workVisible = turnHasVisibleWork(processDisclosure, renderItems, renderableMessages, turnStart);
   const showTurnActivity = sending && (!workVisible || keepDistinctActivity(turnActivity));
+  const showSwitchConfirmRetry =
+    Boolean(transientNotice) &&
+    isModelSwitchConfirmationNotice(transientNotice) &&
+    Boolean(cb?.onRetryModelSwitchConfirmation);
+  const noticeAction = showSwitchConfirmRetry ? (
+    <Button
+      type="button"
+      size="sm"
+      variant="secondary"
+      shape="pill"
+      disabled={sending}
+      className="oc-btn-tactile oc-btn-secondary-craft"
+      data-testid="transient-notice-retry-btn"
+      onClick={() =>
+        cb?.onRetryModelSwitchConfirmation?.({
+          sourceClientMessageId: transientNotice?.sourceClientMessageId,
+        })
+      }
+    >
+      <RotateCcw size={13} strokeWidth={1.75} />
+      {MODEL_SWITCH_CONFIRMATION_CTA_LABEL}
+    </Button>
+  ) : undefined;
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 pb-8 pt-4" data-testid="timeline-footer">
       <div data-testid="turn-activity-footer">
@@ -414,7 +444,12 @@ export function TimelineFooter({
         ) : null}
       </div>
       {transientNotice && (
-        <Alert tone="info" icon={<Info size={16} />}>
+        <Alert
+          tone="info"
+          icon={<Info size={16} />}
+          action={noticeAction}
+          data-testid="transient-notice-banner"
+        >
           {transientNotice.text}
         </Alert>
       )}

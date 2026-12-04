@@ -366,8 +366,9 @@ export type ChatMessage = {
       };
   /** 恢复裁决还没到。历史里的源错误行先不展示，避免抢先画卡。 */
   _errorHeldForRecovery?: true;
-  /** Browser-only: last recovery skip copy, attached to the source error card. */
+  /** Browser-only: last recovery skip copy & reason, attached to the source error card. */
   _recoverySkippedNotice?: string;
+  _recoverySkippedReason?: string;
   /** Highest gateway-local retry consumed before this terminal error. */
   _automaticRetryRootClientMessageId?: string;
   _automaticRetryAttempt?: number;

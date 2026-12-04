@@ -54,7 +54,10 @@ function fingerprintFlagsPart(m: ChatMessage): string {
     m._errorCode ?? "",
     m._emptyTurn ? 1 : 0,
     m._errorHeldForRecovery ? 1 : 0,
+    m._hideUnpublishedFallback ? 1 : 0,
     m._errorCardSnapshot?.disposition ?? "",
+    quickTextStamp(m._recoverySkippedNotice),
+    m._recoverySkippedReason ?? "",
     m._resolved ? 1 : 0,
     m._behavior ?? "",
     m._turnStatusRecord ? 1 : 0,
@@ -175,6 +178,20 @@ function isSuppressedRecoveredErrorRow(
   );
 }
 
+function isInvisibleSilentAssistantErrorRow(m: ChatMessage): boolean {
+  if (m.role !== "assistant" || !m._errorCode || m._payloadDeferred === true) return false;
+  if (isDisplayedAssistantErrorRow(m) || isErrorCardHeldWithAnswer(m)) return false;
+  if (m.cronPush || m._emptyTurn || m._truncated) return false;
+  const speakerId = (m.agentId || m._delegateAgentId || "").trim();
+  if (speakerId && speakerId !== "main") return false;
+  const positiveCharge =
+    m.usage?.waived !== true &&
+    Boolean(m.usage?.costCredits) &&
+    /^\d+$/.test(m.usage?.costCredits ?? "") &&
+    m.usage?.costCredits !== "0";
+  return !positiveCharge;
+}
+
 function isRenderableProjectedRow(
   m: ChatMessage,
   opts: {
@@ -186,6 +203,7 @@ function isRenderableProjectedRow(
   },
 ): boolean {
   if ((m as ChatMessage & { _historyProjection?: unknown })._historyProjection) return false;
+  if (m._hideUnpublishedFallback === true) return false;
   if (typeof m.id !== "string" || m.id.startsWith("projection-") || m.id.startsWith("oc-dispatch-err:")) {
     return false;
   }
@@ -197,6 +215,7 @@ function isRenderableProjectedRow(
     return false;
   }
   if (isErrorCardHeld(m) && !isErrorCardHeldWithAnswer(m)) return false;
+  if (isInvisibleSilentAssistantErrorRow(m)) return false;
   return (
     !isRedundantRuntimeEnvelope(m) &&
     !opts.recoveredStatusRecordIds.has(m.id) &&

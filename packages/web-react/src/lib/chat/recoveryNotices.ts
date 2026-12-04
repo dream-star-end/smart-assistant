@@ -1,4 +1,57 @@
 /** User-facing reasons for rejected server-authoritative recovery. */
+export const MODEL_SWITCH_CONFIRMATION_CTA_LABEL = "重试并确认费用";
+
+export type TransientNotice = {
+  text: string;
+  ts: number;
+  reason?: string;
+  sourceClientMessageId?: string;
+};
+
+const MODEL_SWITCH_CONFIRMATION_REASONS = new Set([
+  "MODEL_SWITCH_CONFIRMATION_REQUIRED",
+  "MODEL_SWITCH_QUOTE_CHANGED",
+  "MODEL_SWITCH_REQUEST_ID_REQUIRED",
+]);
+
+export function isModelSwitchConfirmationReason(code: unknown): boolean {
+  if (typeof code !== "string") return false;
+  return MODEL_SWITCH_CONFIRMATION_REASONS.has(code.trim().toUpperCase());
+}
+
+export function isModelSwitchConfirmationNotice(
+  notice: { text?: string; reason?: string } | null | undefined,
+): boolean {
+  if (!notice) return false;
+  if (isModelSwitchConfirmationReason(notice.reason)) return true;
+  return (
+    typeof notice.text === "string" &&
+    (notice.text.includes("确认费用") || notice.text.includes("首轮费用需要"))
+  );
+}
+
+export function modelSwitchConfirmationNotice(code: unknown): string {
+  const normalized = typeof code === "string" ? code.trim().toUpperCase() : "";
+  if (normalized === "MODEL_SWITCH_QUOTE_CHANGED") {
+    return "上下文或模型费用已变化，原消息已保留。请点击「重试并确认费用」重新确认后发送。";
+  }
+  if (normalized === "MODEL_SWITCH_REQUEST_ID_REQUIRED") {
+    return "模型切换首轮费用需要重新确认，原消息已保留。请点击「重试并确认费用」继续。";
+  }
+  return "模型切换首轮费用需要确认，原消息已保留。请点击「重试并确认费用」确认费用后发送。";
+}
+
+export function modelSwitchConfirmationErrorPresentation(normalized: string, ref?: string) {
+  return {
+    code: normalized,
+    fixedMessage: true,
+    title: "需要确认模型切换费用",
+    message: modelSwitchConfirmationNotice(normalized),
+    ...(ref ? { detail: `请求 ID：${ref}` } : {}),
+    waived: false,
+  };
+}
+
 /** Human feedback for a server-authoritative recovery rejection. Keep the
  * optimistic child disposable, but never make the user's click look inert. */
 export function recoverySkippedNotice(reason?: string): string {

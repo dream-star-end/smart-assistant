@@ -23,6 +23,7 @@ import { REVIEW_VERDICT_NEEDS_FIX, REVIEW_VERDICT_PASS } from "@openclaude/proto
 import { isServerAuthoredRow } from "./model";
 import type { BashTail, ChatMessage, ChildBlock } from "./model";
 import { friendlyBridgeErrorMessage, insufficientCreditsCopy, isSilentTurnErrorCode, problemCardPresentation } from "./pure";
+import { isModelSwitchConfirmationReason, modelSwitchConfirmationErrorPresentation } from "./recoveryNotices";
 import { readUserError } from "./userErrorView";
 
 /**
@@ -373,7 +374,7 @@ export function messageSignature(
         m.usage?.waived ? 1 : 0,
         m._truncated ?? "",
         m._errorCode ?? "",
-        JSON.stringify([Object.prototype.hasOwnProperty.call(m, "_recoverySkippedNotice"), m._recoverySkippedNotice ?? null]),
+        JSON.stringify([Object.prototype.hasOwnProperty.call(m, "_recoverySkippedNotice"), m._recoverySkippedNotice ?? null, m._recoverySkippedReason ?? null]),
         m._errorCardSnapshot?.disposition ?? "",
         m._errorCardSnapshot?.disposition === "card"
           ? `${m._errorCardSnapshot.tone}:${m._errorCardSnapshot.title}:${m._errorCardSnapshot.message}`
@@ -391,6 +392,7 @@ export function messageSignature(
         head,
         textSig(m.text),
         m.status ?? "",
+        m._errorCode ?? "",
         m._deliveryState ?? "",
         (m._media?.length ?? 0),
         m._replyTo
@@ -500,7 +502,7 @@ export function messageSignature(
         m._adoptedInto ?? "",
       ].join("|");
     default:
-      return [head, textSig(m.text)].join("|");
+      return [head, textSig(m.text), m._errorCode ?? "", m._recoverySkippedNotice ?? "", m._recoverySkippedReason ?? ""].join("|");
   }
 }
 
@@ -932,6 +934,9 @@ export function errorPresentation(
       ...(ref ? { detail: `请求 ID：${ref}` } : {}),
       waived: true,
     };
+  }
+  if (isModelSwitchConfirmationReason(normalized)) {
+    return modelSwitchConfirmationErrorPresentation(normalized, ref);
   }
   if (normalized === "service_restart") {
     // OCV5-646: master folds what the dispatch streamed into the restart tape;

@@ -9,6 +9,7 @@ import {
   type ChatSession,
   mintMsgId,
 } from "../model";
+import { isModelSwitchConfirmationReason } from "../recoveryNotices";
 import { isDispatchLostCode, isDispatchTerminalRow } from "../render";
 import {
   exactUserReplayPayload,
@@ -279,6 +280,14 @@ async function authorizeRetrySwitchIfNeeded(
   agentId: string,
 ): Promise<boolean> {
   if (!ctx.deps.authorizeSwitch || !routing?.model || replay.imageEdit) return true;
+  const dropStaleConsent =
+    isModelSwitchConfirmationReason(userMsg._errorCode) ||
+    sess.messages.some(
+      (m) =>
+        m.role === "assistant" &&
+        m._clientMessageId === userMsg.id &&
+        isModelSwitchConfirmationReason(m._errorCode),
+    );
   const permit = await ctx.deps.authorizeSwitch(
     {
       sessionId: sess.id,
@@ -293,7 +302,7 @@ async function authorizeRetrySwitchIfNeeded(
       ...(routing.contextTier ? { contextTier: routing.contextTier } : {}),
       ...(routing.serviceTier ? { serviceTier: routing.serviceTier } : {}),
     },
-    { consent: routing.modelSwitchConsent },
+    { consent: dropStaleConsent ? undefined : routing.modelSwitchConsent },
   );
   if (!permit || ctx.sessions.get(sess.id) !== sess || userMsg.status !== "error") return false;
   routing.modelSwitchConsent = permit.consent;
@@ -349,6 +358,8 @@ function applyRetryIdentityAndIdempotency(
     return;
   }
   payload.clientMessageId = userMsg.id;
+  userMsg._errorCode = undefined;
+  userMsg._errorDetail = undefined;
   const validPrev =
     Number.isSafeInteger(userMsg._sendAttempt) && (userMsg._sendAttempt ?? 0) >= 0;
   const nextAttempt = (validPrev ? userMsg._sendAttempt! : 0) + 1;
@@ -375,7 +386,10 @@ export async function retryUserMessageFlow(
       : userMsg;
   const agentId = sess.agentId || p.agentId;
   const replay = exactUserReplayPayload(source);
-  const routing = normalizeRetiredRouting(source._routing ?? userMsg._routing ?? sess._lastRouting);
+  const rawRouting = normalizeRetiredRouting(
+    source._routing ?? userMsg._routing ?? sess._lastRouting,
+  );
+  const routing = rawRouting ? { ...rawRouting } : undefined;
   const terminal = isDispatchTerminalFailure(sess, userMsg);
   const nextId = terminal ? mintMsgId() : userMsg.id;
 
@@ -392,7 +406,18 @@ export async function retryUserMessageFlow(
     if (!authorized) return;
   }
 
+  const prevCmid = userMsg.id;
+  sess.messages = sess.messages.filter(
+    (m) =>
+      !(
+        m &&
+        m.role === "assistant" &&
+        m._clientMessageId === prevCmid &&
+        isModelSwitchConfirmationReason(m._errorCode)
+      ),
+  );
   sess._dispatchPaused = false;
+  ctx.clearTransientNotice(sess.id);
   void ctx.ensureServerSessionOnce(sess, agentId);
   if (routing) {
     userMsg._routing = { ...routing };

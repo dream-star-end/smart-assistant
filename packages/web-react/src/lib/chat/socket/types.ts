@@ -23,6 +23,7 @@ import type {
 } from "../frames";
 import type { ChatMessage, ChatSession } from "../model";
 import type { ChatStatusClass, EmptyTurnDecision } from "../pure";
+import type { TransientNotice } from "../recoveryNotices";
 import type {
   DeferredTerminalErrorPaint,
   FrameEffects,
@@ -284,7 +285,7 @@ export interface SocketCtx {
   readonly serverSessionEnsured: Set<string>;
   readonly serverSessionInflight: Map<string, Promise<boolean>>;
   readonly automaticRecoveryPending: Set<string>;
-  readonly transientNotices: Map<string, { text: string; ts: number }>;
+  readonly transientNotices: Map<string, TransientNotice>;
   readonly firstTextPaintTraceIds: Set<string>;
   readonly lastSyncAt: Map<string, number>;
   readonly tapeCommitFinalTimers: Map<string, ReturnType<typeof setTimeout>>;
@@ -359,7 +360,11 @@ export interface SocketCtx {
   effects: () => FrameEffects;
   ensureSession: (sessId: string, agentId: string, title?: string) => ChatSession;
   setGoalState: (sessId: string, goal: ChatSession["goalState"]) => void;
-  setTransientNotice: (sessId: string, text: string) => void;
+  setTransientNotice: (
+    sessId: string,
+    text: string,
+    meta?: { reason?: string; sourceClientMessageId?: string },
+  ) => void;
   clearTransientNotice: (sessId: string) => void;
   reconcileSession: (sessId: string) => void;
   syncHistory: (sessId: string, context?: { clientMessageId?: string }, retry?: boolean) => void;

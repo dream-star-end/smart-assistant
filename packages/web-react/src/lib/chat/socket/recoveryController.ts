@@ -1,5 +1,6 @@
 import {
   AUTOMATIC_TURN_RETRY_MAX,
+  formatMessageReplyPrompt,
   isClientMessageId,
   normalizeServiceTierForModel,
 } from "@openclaude/protocol/browser";
@@ -294,6 +295,7 @@ export function dispatchTurnRecoveryMessage(
     reuse: boolean,
     anchorUserMsgId?: string,
   ) => void,
+  consentOverride?: string,
 ): boolean {
   if (sess._sendingInFlight) return false;
   if (automatic && sess._cancelledAutomaticRecoveryIds?.[target.user.id] === true) {
@@ -301,7 +303,10 @@ export function dispatchTurnRecoveryMessage(
   }
   const baseRouting = normalizeRetiredRouting(target.user._routing);
   if (!baseRouting) return false;
-  const routing = resolveRecoveryTurnRouting(sess, baseRouting, automatic);
+  const resolvedRouting = resolveRecoveryTurnRouting(sess, baseRouting, automatic);
+  const routing = consentOverride
+    ? { ...resolvedRouting, modelSwitchConsent: consentOverride }
+    : resolvedRouting;
   const resolvedAgentId = sess.agentId || agentId;
   void ctx.ensureServerSessionOnce(sess, resolvedAgentId);
   const replay = target.mode === "replay" ? exactUserReplayPayload(target.user) : null;
@@ -520,18 +525,64 @@ export function continueInterruptedTurnFlow(
     target: InterruptedContinuationTarget,
     agentId: string,
     automatic: boolean,
+    consentOverride?: string,
   ) => boolean,
 ): void {
   const sess = ctx.sessions.get(p.sessId);
   if (!sess || sess._sendingInFlight) return;
-  sess._dispatchPaused = false;
   const error = sess.messages.find(
     (message) => message.id === p.errorMessageId && message.role === "assistant",
   );
   if (!error) return;
   const target = interruptedContinuationTarget(sess.messages, error, sess.id);
   if (!target) return;
-  dispatchRecovery(sess, target, p.agentId, false);
+  const baseRouting = normalizeRetiredRouting(target.user._routing);
+  const routing = baseRouting ? resolveRecoveryTurnRouting(sess, baseRouting, false) : undefined;
+  const replay = target.mode === "replay" ? exactUserReplayPayload(target.user) : null;
+  if (!ctx.deps.authorizeSwitch || !routing?.model || replay?.imageEdit) {
+    sess._dispatchPaused = false;
+    ctx.clearTransientNotice(sess.id);
+    dispatchRecovery(sess, target, p.agentId, false);
+    return;
+  }
+  const resolvedAgentId = sess.agentId || p.agentId;
+  const modelText = replay?.text ?? INTERRUPTED_CONTINUE_PROMPT;
+  const authorizationEpoch = ctx.deps.getAuthEpoch();
+  void ctx.deps
+    .authorizeSwitch(
+      {
+        sessionId: sess.id,
+        requestId: target.clientMessageId,
+        targetModel: routing.model,
+        agentId: resolvedAgentId,
+        text: formatMessageReplyPrompt(modelText, replay?.replyTo),
+        mediaCount: replay?.media?.length ?? 0,
+        teamMode: routing.teamMode,
+        ...(routing.collabMode ? { collabMode: routing.collabMode } : {}),
+        ...(routing.advisorModel ? { advisorModel: routing.advisorModel } : {}),
+        ...(routing.contextTier ? { contextTier: routing.contextTier } : {}),
+        ...(routing.serviceTier ? { serviceTier: routing.serviceTier } : {}),
+      },
+      { consent: routing.modelSwitchConsent },
+    )
+    .then((permit) => {
+      if (!permit || ctx.deps.getAuthEpoch() !== authorizationEpoch) return;
+      const currentSess = ctx.sessions.get(p.sessId);
+      if (!currentSess || currentSess !== sess || currentSess._sendingInFlight) return;
+      const currentError = currentSess.messages.find(
+        (message) => message.id === p.errorMessageId && message.role === "assistant",
+      );
+      if (!currentError) return;
+      const currentTarget = interruptedContinuationTarget(
+        currentSess.messages,
+        currentError,
+        currentSess.id,
+      );
+      if (!currentTarget || currentTarget.clientMessageId !== target.clientMessageId) return;
+      currentSess._dispatchPaused = false;
+      ctx.clearTransientNotice(currentSess.id);
+      dispatchRecovery(currentSess, currentTarget, p.agentId, false, permit.consent);
+    });
 }
 
 export function autoContinueEmptyTurnFlow(

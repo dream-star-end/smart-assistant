@@ -556,6 +556,7 @@ export function MessageListView({
       turnActivity={turnActivity}
       transientNotice={transientNotice}
       historyLoading={historyLoading}
+      cb={props.cb}
     />
   );
   const pendingSig = core.messages

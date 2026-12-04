@@ -256,7 +256,7 @@ export function pumpPendingDispatchesFlow(ctx: SocketCtx): void {
         slots: ctx.dispatchSlots,
         sessions: ctx.sessions,
         clear: (sid, id) => ctx.clearPendingDispatch(sid, id),
-        notice: (sid, text) => ctx.setTransientNotice(sid, text),
+        notice: (sid, text, meta) => ctx.setTransientNotice(sid, text, meta),
         persist: ctx.deps.persistSession,
         notify: () => ctx.scheduleNotify(),
       }).then((ok) => {

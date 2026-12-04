@@ -33,6 +33,7 @@ import {
   genQuickAskSessionId,
   QUICK_ASK_TITLE_PREFIX,
 } from "../../lib/quickAskSession";
+import { retryQuickAskModelSwitchConfirmation } from "../../hooks/retryModelSwitchConfirmationAction";
 import type { AuthSession, PublicModel, Session, User } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { altKeyLabel, modKeyLabel } from "../ChatHeader";
@@ -801,6 +802,12 @@ export function QuickAskWindow({
         : (msg) => {
             chat.retryMessage({ sessId: qaSessId, msgId: msg.id, agentId: effectiveAgentId });
           },
+      onRetryModelSwitchConfirmation: demo ? undefined : (target) =>
+        retryQuickAskModelSwitchConfirmation({
+          rows: chat.getMessages(qaSessId), target,
+          onRetryMessage: (msgId) => chat.retryMessage({ sessId: qaSessId, msgId, agentId: effectiveAgentId }),
+          onFallbackContinue: () => { void sendQuestion(CONTINUE_PROMPT); },
+        }),
       resolveRetryTarget: demo
         ? undefined
         : (cmid) => {
