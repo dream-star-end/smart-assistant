@@ -503,7 +503,9 @@ export function buildToolFailureReportPayload(
   ev: ToolCalledEvent,
 ): ToolFailureReportPayloadV5 | null {
   if (!ev.isError) return null
-  const { errorMsg, redactedReason } = sanitizeToolFailureErrorMsg(ev.outputPreview)
+  const { errorMsg, redactedReason } = sanitizeToolFailureErrorMsg(ev.outputPreview, {
+    exitCode: ev.exitCode,
+  })
   const classification = classifyToolFailure({
     outputPreview: ev.outputPreview,
     exitCode: ev.exitCode,

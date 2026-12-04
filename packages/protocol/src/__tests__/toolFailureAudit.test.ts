@@ -340,4 +340,152 @@ describe('sanitizeToolFailureErrorMsg', () => {
       redactedReason: 'secret_pattern',
     })
   })
+
+  test('OCV5-925: classifyToolFailureText recognizes BASH_NONZERO_EXIT_RE without structured exitCode', () => {
+    assert.deepEqual(
+      classifyToolFailure({ outputPreview: 'Encountered error in tool execution: Exit code 1' }),
+      { errorClass: 'process_exit', failureKind: 'process_exit' },
+    )
+    assert.deepEqual(
+      classifyToolFailure({ outputPreview: 'exit=127\n--- stderr ---\nmissingbin' }),
+      { errorClass: 'command_not_found', failureKind: 'process_exit' },
+    )
+    assert.deepEqual(
+      classifyToolFailure({ outputPreview: 'Command failed with exit code 126' }),
+      { errorClass: 'not_executable', failureKind: 'process_exit' },
+    )
+    assert.deepEqual(
+      classifyToolFailure({ outputPreview: 'exited with 2\nsome stderr' }),
+      { errorClass: 'process_exit', failureKind: 'process_exit' },
+    )
+    assert.deepEqual(
+      classifyToolFailure({ outputPreview: 'exit=0 arbitrary unstructured dump' }),
+      { errorClass: 'other', failureKind: 'unknown' },
+    )
+  })
+
+  test('OCV5-925: sanitizeToolFailureErrorMsg supports opts.exitCode fallback without bypassing secret rules', () => {
+    assert.deepEqual(
+      sanitizeToolFailureErrorMsg('arbitrary opaque stderr line', { exitCode: 1 }),
+      { errorMsg: 'tool_failed:bash_exit_code:1' },
+    )
+    assert.deepEqual(
+      sanitizeToolFailureErrorMsg('', { exitCode: 127 }),
+      { errorMsg: 'tool_failed:bash_exit_code:127' },
+    )
+    assert.deepEqual(
+      sanitizeToolFailureErrorMsg(undefined, { exitCode: 2 }),
+      { errorMsg: 'tool_failed:bash_exit_code:2' },
+    )
+    // exitCode 0 or out-of-range must not synthesize a bash_exit_code sentinel
+    assert.deepEqual(
+      sanitizeToolFailureErrorMsg('arbitrary opaque stderr line', { exitCode: 0 }),
+      { errorMsg: TOOL_FAILED_REDACTED_SENTINEL, redactedReason: 'unmatched_template' },
+    )
+    assert.deepEqual(
+      sanitizeToolFailureErrorMsg('arbitrary opaque stderr line', { exitCode: 256 }),
+      { errorMsg: TOOL_FAILED_REDACTED_SENTINEL, redactedReason: 'unmatched_template' },
+    )
+    // More specific templates/sentinels win over generic opts.exitCode fallback
+    assert.deepEqual(
+      sanitizeToolFailureErrorMsg('File does not exist: /private/file.txt', { exitCode: 1 }),
+      { errorMsg: 'tool_failed:file_not_found' },
+    )
+    // Secrets must still be redacted even when opts.exitCode is provided
+    assert.deepEqual(
+      sanitizeToolFailureErrorMsg('Authorization: Bearer secret-tok', { exitCode: 1 }),
+      { errorMsg: TOOL_FAILED_REDACTED_SENTINEL, redactedReason: 'secret_pattern' },
+    )
+    assert.deepEqual(
+      sanitizeToolFailureErrorMsg(`opaque dump ${'B'.repeat(48)}`, { exitCode: 2 }),
+      { errorMsg: TOOL_FAILED_REDACTED_SENTINEL, redactedReason: 'secret_pattern' },
+    )
+  })
+
+  test('OCV5-925: normalizes delegate, deferred-tool, and oc_grep/rg failures to constant sentinels', () => {
+    const cases: Array<[string, string, string]> = [
+      [
+        'DELEGATE_MODEL_FAMILY_NOT_ALLOWED: model claude-secret-proj not allowed',
+        'tool_failed:delegate_model_family_not_allowed',
+        'validation_error',
+      ],
+      [
+        'DELEGATE_MODEL_UNKNOWN: unknown slug foo-bar-private',
+        'tool_failed:delegate_model_invalid',
+        'validation_error',
+      ],
+      [
+        'MODEL_CATALOG_UNAVAILABLE: upstream catalog error',
+        'tool_failed:model_catalog_unavailable',
+        'service_unavailable',
+      ],
+      [
+        '不能把任务委派给自己(agentId 与当前成员相同)。确需自调用请传 allowSelf: true',
+        'tool_failed:delegate_self_not_allowed',
+        'validation_error',
+      ],
+      [
+        'Cursor MCP 已不再提供 delegate_task（tools/call 60 秒硬超时）',
+        'tool_failed:delegate_unsupported',
+        'validation_error',
+      ],
+      [
+        'capacity_queue_full: too many pending jobs for private-user',
+        'tool_failed:delegate_queue_full',
+        'rate_limited',
+      ],
+      [
+        'goal required:唯一必填字段是 goal, 你填的 "prompt" 请改名为 "goal"',
+        'tool_failed:delegate_validation_400',
+        'validation_error',
+      ],
+      [
+        'tasks 必填,且至少 1 个子任务',
+        'tool_failed:delegate_validation_400',
+        'validation_error',
+      ],
+      [
+        'No such tool available: mcp__secret__tool',
+        'tool_failed:tool_not_available',
+        'validation_error',
+      ],
+      [
+        'Tool mcp__slack__send has not been discovered yet',
+        'tool_failed:tool_not_available',
+        'validation_error',
+      ],
+      [
+        'oc_grep: regex parse error:\n  (my_secret_pattern\n  ^\nerror: unclosed group',
+        'tool_failed:grep_invalid_pattern',
+        'validation_error',
+      ],
+      [
+        'oc_grep: no matches',
+        'tool_failed:grep_no_matches',
+        'other',
+      ],
+      [
+        'oc_bash: 启动失败: spawn EAGAIN /private/cmd',
+        'tool_failed:mcp_spawn_error',
+        'process_exit',
+      ],
+      [
+        'oc_bash: 未找到任务 job_id=secret_job_123',
+        'tool_failed:task_not_found',
+        'task_not_found',
+      ],
+    ]
+    for (const [raw, expectedSentinel, expectedClass] of cases) {
+      const sanitized = sanitizeToolFailureErrorMsg(raw)
+      assert.equal(sanitized.errorMsg, expectedSentinel, raw)
+      assert.equal(sanitized.redactedReason, undefined, raw)
+      assert.equal(sanitized.errorMsg.includes('secret'), false, raw)
+      assert.equal(sanitized.errorMsg.includes('private'), false, raw)
+      // Idempotency
+      assert.deepEqual(sanitizeToolFailureErrorMsg(sanitized.errorMsg), { errorMsg: expectedSentinel })
+      // Classification on both raw and sentinel
+      assert.equal(classifyToolFailureError(raw), expectedClass, `raw class: ${raw}`)
+      assert.equal(classifyToolFailureError(expectedSentinel), expectedClass, `sentinel class: ${expectedSentinel}`)
+    }
+  })
 })

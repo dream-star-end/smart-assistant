@@ -267,7 +267,33 @@ describe('v3ToolFailureReporter', () => {
     assert.equal(payload.failureKind, 'process_exit')
     assert.equal(payload.exitCode, 127)
     assert.equal(payload.terminationReason, 'exit_code')
+    assert.equal(payload.errorMsg, 'tool_failed:bash_exit_code:127')
+    assert.equal(payload.redactedReason, undefined)
     assert.equal(JSON.stringify(payload).includes('secret-token'), false)
+
+    // Secret in outputPreview must stay redacted even when exitCode is present
+    const secretWithExit = buildToolFailureReportPayload(
+      toolEvent({
+        exitCode: 1,
+        terminationReason: 'exit_code',
+        outputPreview: 'Authorization: Bearer leaked-secret-value',
+      }),
+    )!
+    assert.equal(secretWithExit.errorMsg, 'tool_failed:redacted_output')
+    assert.equal(secretWithExit.redactedReason, 'secret_pattern')
+    assert.equal(secretWithExit.errorMsg.includes('leaked-secret-value'), false)
+
+    // Bash exit code in text without structured ev.exitCode is classified and normalized
+    const textExit = buildToolFailureReportPayload(
+      toolEvent({
+        outputPreview: 'Encountered error in tool execution: Exit code 2\nprivate stack line',
+      }),
+    )!
+    assert.equal(textExit.errorMsg, 'tool_failed:bash_exit_code:2')
+    assert.equal(textExit.redactedReason, undefined)
+    assert.equal(textExit.errorClass, 'process_exit')
+    assert.equal(textExit.failureKind, 'process_exit')
+    assert.equal(textExit.errorMsg.includes('private stack'), false)
   })
 
   test('sender posts to master endpoint with container bearer and classifies failures', async () => {

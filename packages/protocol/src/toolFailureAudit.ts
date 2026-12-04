@@ -106,16 +106,29 @@ function kindForClass(errorClass: ToolFailureErrorClass): ToolFailureKind {
   return 'tool_error'
 }
 
+const BASH_NONZERO_EXIT_RE =
+  /(?:exit\s+code|exit_code|exited\s+with(?:\s+code)?|exit\s*=)\s*:?\s*(\d{1,3})\b/i
+
+function extractNonZeroBashExitCode(text: string): number | null {
+  const match = BASH_NONZERO_EXIT_RE.exec(text)
+  if (!match) return null
+  const code = Number(match[1])
+  return Number.isInteger(code) && code >= 1 && code <= 255 ? code : null
+}
+
 function classifyToolFailureText(value: string | undefined): ToolFailureErrorClass {
   if (!value?.trim()) return 'empty_output'
   if (
+    /^tool_failed:empty_output$/i.test(value.trim()) ||
     /^TaskOutput: empty failed output task_id=\S+ engine=(cursor|grok) status=\S+$/i.test(value)
   ) {
     return 'empty_output'
   }
   if (
     /^No task found with ID: /i.test(value) ||
-    /task (id )?(not found|does not exist)|unknown task/i.test(value)
+    /task (id )?(not found|does not exist)|unknown task/i.test(value) ||
+    /oc_bash:\s*未找到任务/i.test(value) ||
+    /^tool_failed:task_not_found$/i.test(value.trim())
   ) {
     return 'task_not_found'
   }
@@ -134,7 +147,7 @@ function classifyToolFailureText(value: string | undefined): ToolFailureErrorCla
     return 'unknown_skill'
   }
   if (
-    /command not found|not recognized as (?:an internal|a) command|^tool_failed:(?:command_not_found|bash_exit_code:127)$/.test(
+    /command not found|not recognized as (?:an internal|a) command|找不到\s*rg|^tool_failed:(?:command_not_found|bash_exit_code:127)$/.test(
       text,
     )
   ) {
@@ -162,10 +175,18 @@ function classifyToolFailureText(value: string | undefined): ToolFailureErrorCla
   }
   if (/timed? out|timeout|deadline exceeded/.test(text)) return 'timeout'
   if (/\babort(?:ed)?\b|cancelled|canceled/.test(text)) return 'cancelled'
-  if (/too many requests|rate.?limit|\bhttp\s*429\b|\bstatus\s*429\b/.test(text)) {
+  if (
+    /too many requests|rate.?limit|\bhttp\s*429\b|\bstatus\s*429\b|capacity_queue_full|委派队列已满|^tool_failed:delegate_queue_full$/.test(
+      text,
+    )
+  ) {
     return 'rate_limited'
   }
-  if (/service unavailable|bad gateway|\bhttp\s*50[23]\b|\bstatus\s*50[23]\b/.test(text)) {
+  if (
+    /service unavailable|bad gateway|\bhttp\s*50[23]\b|\bstatus\s*50[23]\b|model_catalog_unavailable|^tool_failed:model_catalog_unavailable$/.test(
+      text,
+    )
+  ) {
     return 'service_unavailable'
   }
   if (
@@ -176,15 +197,22 @@ function classifyToolFailureText(value: string | undefined): ToolFailureErrorCla
     return 'network_error'
   }
   if (
-    /validation|invalid (?:input|argument|request)|schema error|bad request|expectedversion\s*(?:必填|缺失|is required)|(?:^|[\s:：])id\s*(?:必填|缺失)|projectid.*必填|body\s*必填|没有要修改的字段|编号由服务端生成|不能为空|无效的\s*(?:action|lifecycle_class)|^tool_failed:(?:taskboard_(?:[a-z_]+_)?validation_400|taskboard_missing_(?:expected_version|id)|skill_validation_400|mcp_validation_400)$/.test(
+    /validation|invalid (?:input|argument|request)|schema error|bad request|expectedversion\s*(?:必填|缺失|is required)|(?:^|[\s:：])id\s*(?:必填|缺失)|projectid.*必填|body\s*必填|没有要修改的字段|编号由服务端生成|不能为空|无效的\s*(?:action|lifecycle_class)|不能同时传入|不能指定\s*action|不能修改\s*lifecycle_class|delegate_model_family_not_allowed|delegate_model_unknown|delegate_codex_unsupported|model_not_available|不能把任务委派给自己|cursor mcp 已不再提供 delegate_task|goal required|缺少\s*goal|agentid\s*(?:必须是字符串|只能是平台成员)|model\s*(?:必须是字符串|无效)|tasks\s*必填|delegate_tasks\s*单次最多|no such tool available|not been discovered yet|deferred tool.*not (?:loaded|discovered)|regex parse error|error parsing glob|invalid regex|^tool_failed:(?:taskboard_(?:[a-z_]+_)?validation_400|taskboard_missing_(?:expected_version|id)|skill_validation_400|mcp_validation_400|delegate_(?:model_family_not_allowed|model_invalid|self_not_allowed|unsupported|validation_400)|tool_not_available|grep_invalid_pattern)$/.test(
       text,
     )
   ) {
     return 'validation_error'
   }
+  if (/^tool_failed:mcp_spawn_error$|oc_(?:grep|glob|bash|read|find|tree):\s*启动失败/.test(text)) {
+    return 'process_exit'
+  }
   if (/^tool_failed:bash_exit_code:(?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-5])$/.test(text)) {
     return 'process_exit'
   }
+  const bashExitCode = extractNonZeroBashExitCode(text)
+  if (bashExitCode === 127) return 'command_not_found'
+  if (bashExitCode === 126) return 'not_executable'
+  if (bashExitCode !== null) return 'process_exit'
   return 'other'
 }
 
@@ -401,11 +429,56 @@ function matchPreAllowlistSentinel(text: string): string | null {
   if (/容器内仓库路径为\s*\/opt\/openclaude|非法路径穿越|路径安全校验失败/i.test(text)) {
     return 'tool_failed:container_path_mismatch'
   }
+  if (/DELEGATE_MODEL_FAMILY_NOT_ALLOWED/i.test(text)) {
+    return 'tool_failed:delegate_model_family_not_allowed'
+  }
+  if (/DELEGATE_MODEL_UNKNOWN|DELEGATE_CODEX_UNSUPPORTED|MODEL_NOT_AVAILABLE/i.test(text)) {
+    return 'tool_failed:delegate_model_invalid'
+  }
+  if (/MODEL_CATALOG_UNAVAILABLE/i.test(text)) {
+    return 'tool_failed:model_catalog_unavailable'
+  }
+  if (/不能把任务委派给自己/.test(text)) {
+    return 'tool_failed:delegate_self_not_allowed'
+  }
+  if (/Cursor MCP 已不再提供 delegate_task|delegate_task.*不支持|不支持.*delegate_task/i.test(text)) {
+    return 'tool_failed:delegate_unsupported'
+  }
+  if (/capacity_queue_full|委派队列已满/i.test(text)) {
+    return 'tool_failed:delegate_queue_full'
+  }
+  if (
+    /goal required|缺少\s*goal|agentId\s*(?:必须是字符串|只能是平台成员)|model\s*(?:必须是字符串|无效)|tasks\s*必填|delegate_tasks\s*单次最多/i.test(
+      text,
+    )
+  ) {
+    return 'tool_failed:delegate_validation_400'
+  }
+  if (/no such tool available|not been discovered yet|deferred tool.*not (?:loaded|discovered)/i.test(text)) {
+    return 'tool_failed:tool_not_available'
+  }
+  if (
+    /oc_(?:grep|glob|bash|read|find|tree):.*(?:不能为空|无效的\s*(?:action|lifecycle_class)|不能同时传入|不能指定\s*action|不能修改\s*lifecycle_class|并发上限|正在等待中)/i.test(
+      text,
+    )
+  ) {
+    return 'tool_failed:mcp_validation_400'
+  }
+  if (/oc_(?:grep|glob|bash|read|find|tree):\s*启动失败/i.test(text)) {
+    return 'tool_failed:mcp_spawn_error'
+  }
+  if (/oc_bash:\s*未找到任务/i.test(text)) {
+    return 'tool_failed:task_not_found'
+  }
+  if (
+    /regex parse error|error parsing glob|invalid regex|unclosed (?:group|character class)|(?:oc_grep|rg):.*(?:regex parse|error parsing glob|unrecognized flag|unexpected argument)/i.test(
+      text,
+    )
+  ) {
+    return 'tool_failed:grep_invalid_pattern'
+  }
   return null
 }
-
-const BASH_NONZERO_EXIT_RE =
-  /(?:exit\s+code|exit_code|exited\s+with(?:\s+code)?|exit\s*=)\s*:?\s*(\d{1,3})\b/i
 
 /**
  * Fallback sentinels for high-frequency file/directory/process errors that do not
@@ -427,18 +500,12 @@ function matchFallbackFailureSentinel(text: string): string | null {
   if (/找不到\s*rg/i.test(text)) {
     return 'tool_failed:command_not_found'
   }
-  if (/oc_(?:grep|glob|bash|read):.*(?:不能为空|无效的\s*(?:action|lifecycle_class)|不能同时传入|并发上限)/i.test(text)) {
-    return 'tool_failed:mcp_validation_400'
+  if (/^(?:(?:oc_(?:grep|glob)|rg):\s*)?(?:no matches|未找到匹配)(?:\s|$)/i.test(text)) {
+    return 'tool_failed:grep_no_matches'
   }
-  if (/oc_bash:\s*未找到任务/i.test(text)) {
-    return 'tool_failed:task_not_found'
-  }
-  const exitMatch = BASH_NONZERO_EXIT_RE.exec(text)
-  if (exitMatch) {
-    const code = Number(exitMatch[1])
-    if (Number.isInteger(code) && code >= 1 && code <= 255) {
-      return `tool_failed:bash_exit_code:${code}`
-    }
+  const code = extractNonZeroBashExitCode(text)
+  if (code !== null) {
+    return `tool_failed:bash_exit_code:${code}`
   }
   return null
 }
@@ -457,12 +524,22 @@ export function synthesizeEmptyFailedToolPreview(args: {
   return TOOL_FAILED_EMPTY_SENTINEL
 }
 
-export function sanitizeToolFailureErrorMsg(raw: string | undefined): {
+export function sanitizeToolFailureErrorMsg(
+  raw: string | undefined,
+  opts?: { exitCode?: number },
+): {
   errorMsg: string
   redactedReason?: RedactedReason
 } {
   try {
+    const nonZeroExitCode =
+      opts?.exitCode !== undefined && isToolExitCode(opts.exitCode) && opts.exitCode !== 0
+        ? opts.exitCode
+        : undefined
     if (!raw || !raw.trim()) {
+      if (nonZeroExitCode !== undefined) {
+        return { errorMsg: `tool_failed:bash_exit_code:${nonZeroExitCode}` }
+      }
       return { errorMsg: TOOL_FAILED_EMPTY_SENTINEL, redactedReason: 'empty' }
     }
     let text = stripAnsi(raw).replace(/\s+/g, ' ').trim()
@@ -486,6 +563,9 @@ export function sanitizeToolFailureErrorMsg(raw: string | undefined): {
       return hadSecret
         ? { errorMsg: fallbackSentinel, redactedReason: 'secret_pattern' }
         : { errorMsg: fallbackSentinel }
+    }
+    if (!hadSecret && nonZeroExitCode !== undefined) {
+      return { errorMsg: `tool_failed:bash_exit_code:${nonZeroExitCode}` }
     }
     return {
       errorMsg: TOOL_FAILED_REDACTED_SENTINEL,

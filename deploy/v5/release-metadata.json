@@ -222,7 +222,8 @@
     "0356_sites_overhaul_p0_p2",
     "0357_antigravity_gemini_vision",
     "0358_model_logical_pool_bindings_admin_disabled",
-    "0359_user_remote_mcp_servers"
+    "0359_user_remote_mcp_servers",
+    "0360_agent_audit_privacy_guard_sentinels"
   ],
   "capabilities": [
     "sessions-store-pg-v1",
