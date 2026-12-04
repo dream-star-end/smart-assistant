@@ -2881,6 +2881,13 @@ describe("OCV5-370 过程摘要上的详情面板入口", () => {
     );
     const chip = screen.getByTestId("process-pane-changes");
     expect(chip).toHaveTextContent("改动 1 个文件");
+    // OCV5-1043: 摘要行保持单行不折行，避免移动端把「N 个文件」挤到第二行悬空贴边，且右侧不再被 -mx-2 推出正文边缘。
+    const summaryRow = screen.getByTestId("process-summary-row");
+    expect(summaryRow).toHaveClass("flex-nowrap", "-ml-2");
+    expect(summaryRow).not.toHaveClass("flex-wrap");
+    expect(summaryRow).not.toHaveClass("-mx-2");
+    expect(summaryRow).toContainElement(screen.getByTestId("process-toggle"));
+    expect(summaryRow).toContainElement(chip);
     fireEvent.click(chip);
     // 带上这一轮的一行,面板据此定位到这一轮
     expect(openPane).toHaveBeenCalledWith("outputs", expect.objectContaining({ _clientMessageId: "u1" }));

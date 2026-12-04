@@ -1284,7 +1284,10 @@ export function ProcessDisclosure<T>({
       data-process-active={active ? "true" : "false"}
       className="min-w-0"
     >
-      <div className="group/shellrow -mx-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+      <div
+        data-testid="process-summary-row"
+        className="group/shellrow -ml-2 flex min-w-0 flex-nowrap items-center gap-2"
+      >
       <button
         type="button"
         className={shellToggleClass}
@@ -1296,7 +1299,7 @@ export function ProcessDisclosure<T>({
         }}
       >
         <ShellGlyph active={active} outcome={outcome} />
-        <span className="flex min-w-0 items-baseline gap-1.5">
+        <span className="flex min-w-0 flex-1 items-baseline gap-1.5 overflow-hidden">
           <span className="sr-only">{title}</span>
           {live && !liveInRail ? (
             <>
