@@ -327,4 +327,33 @@ describe('PreferencesTab · 主题同步与无障碍锚点', () => {
     fireEvent.click(toggle)
     await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ auto_dream_enabled: true }))
   })
+
+  test('思考深度使用药丸圆点滑块渲染并写入 default_effort', async () => {
+    vi.spyOn(api, 'getPublicModels').mockResolvedValue({
+      models: [
+        {
+          id: 'gpt-6.2-sol',
+          display_name: 'GPT-6.2 Sol',
+          supported_efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+        },
+      ],
+      lockedModels: [],
+    })
+    const onPatch = vi.fn(async () => {})
+    render(
+      <PreferencesTab
+        auth={auth}
+        prefs={{ default_model: 'gpt-6.2-sol', default_effort: 'medium' }}
+        theme="light"
+        onSetTheme={() => {}}
+        onPatch={onPatch}
+      />,
+    )
+
+    const slider = await screen.findByTestId('settings-default-effort-slider')
+    expect(slider).toHaveAttribute('data-slider-count', '6')
+    expect(slider).toHaveAttribute('data-slider-index', '2')
+    fireEvent.click(screen.getByRole('button', { name: '高' }))
+    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ default_effort: 'high' }))
+  })
 })

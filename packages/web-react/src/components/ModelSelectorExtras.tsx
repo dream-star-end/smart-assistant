@@ -5,7 +5,8 @@ import {
   type PlatformReasoningEffort,
   type ServiceTier,
 } from '@openclaude/protocol/browser'
-import type { ReactNode } from 'react'
+import { Zap } from 'lucide-react'
+import { type ReactNode, useState } from 'react'
 import {
   GROK_BUILD_FAST_MODEL_ID,
   GROK_BUILD_MODEL_ID,
@@ -21,6 +22,7 @@ import type { PreferenceEffort } from '../lib/modelPreferences'
 import type { PublicModel } from '../lib/types'
 import { cn } from '../lib/utils'
 import { EFFORT_OPTIONS } from './settings/effortOptions'
+import { SteppedLevelSlider, type SteppedLevelOption } from './ui/SteppedLevelSlider'
 import { AtelierIcon } from './ui/AtelierIcons'
 import { ModelFamilyIcon, type ModelFamilyKind, detectModelFamily } from './ui/ModelFamilyIcons'
 
@@ -169,57 +171,15 @@ export function CostMark({
   )
 }
 
-/** 底部参数坞 / 双栏右栏 / 矮屏 Tab 共用的横向分段滑块按钮：雕塑感浮起亮卡 + 弹簧触感，无生硬对勾。 */
-export function SegmentPill({
-  active,
-  disabled,
-  onClick,
-  title,
-  children,
-  ...rest
-}: {
-  active?: boolean
-  disabled?: boolean
-  onClick?: () => void
-  title?: string
-  children: ReactNode
-  'data-effort'?: string
-  'data-fast'?: string
-  'data-gpt-fast'?: string
-  'data-gpt-ultrafast'?: string
-  'data-service-tier'?: string
-  'data-cursor-context'?: string
-  'data-context'?: string
-  'data-swarm-mode'?: string
-}) {
-  return (
-    <button
-      type="button"
-      aria-pressed={active}
-      disabled={disabled}
-      title={title}
-      onClick={onClick}
-      className={cn(
-        'oc-btn-tactile oc-spring-press inline-flex min-h-9 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-sm px-2.5 py-1.5 text-caption font-medium outline-none',
-        'focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45 [@media(hover:none)]:min-h-11',
-        active
-          ? 'oc-segmented-thumb font-semibold text-accent ring-1 ring-inset ring-accent/25'
-          : 'bg-transparent text-muted hover:bg-hover/70 hover:text-fg',
-      )}
-      {...rest}
-    >
-      {children}
-    </button>
-  )
-}
-
 function SectionHeading({
   title,
+  icon,
   summary,
   summaryAccent,
   compact,
 }: {
   title: string
+  icon?: ReactNode
   summary: ReactNode
   summaryAccent?: boolean
   compact?: boolean
@@ -231,10 +191,17 @@ function SectionHeading({
         compact ? 'pb-1.5' : 'pb-2',
       )}
     >
-      <span>{title}</span>
+      {icon ? (
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          {icon}
+          <span className="truncate">{title}</span>
+        </span>
+      ) : (
+        <span className="truncate">{title}</span>
+      )}
       <span
         className={cn(
-          'shrink-0 whitespace-nowrap rounded-full px-2 py-px text-caption font-medium tabular-nums',
+          'shrink-0 whitespace-nowrap rounded-full px-2 py-px text-caption font-medium tabular-nums transition-colors',
           summaryAccent
             ? 'bg-accent-soft text-accent ring-1 ring-inset ring-accent/25'
             : 'model-picker-cost-pill text-muted',
@@ -328,29 +295,50 @@ function SwarmCollaborationExtrasSection({
   swarmRunning: boolean
   onSelectSwarmMode?: (enabled: boolean) => void
 }) {
+  const [previewLabel, setPreviewLabel] = useState<string | null>(null)
   if (showSwarmMode && onSelectSwarmMode) {
+    const swarmOptions: SteppedLevelOption<'solo' | 'swarm'>[] = [
+      {
+        value: 'solo',
+        label: '单兵',
+        summaryLabel: '单兵',
+        dataAttrs: { 'data-swarm-mode': 'solo' },
+      },
+      {
+        value: 'swarm',
+        label: (
+          <span className="inline-flex items-center gap-1">
+            <AtelierIcon name="swarm" size={12} className="shrink-0" />
+            <span>蜂群</span>
+          </span>
+        ),
+        summaryLabel: '蜂群',
+        title: '主控重推理统筹，侦察/校验自动分层轻量快模省配额',
+        dataAttrs: { 'data-swarm-mode': 'swarm' },
+      },
+    ]
     return (
       <div data-testid="model-picker-swarm-section">
-        <SectionHeading title="协作模式" summary={swarmMode ? '蜂群' : '单兵'} summaryAccent={swarmMode} compact={compact} />
+        <SectionHeading
+          title="协作模式"
+          summary={previewLabel ?? (swarmMode ? '蜂群' : '单兵')}
+          summaryAccent={previewLabel ? previewLabel === '蜂群' : swarmMode}
+          compact={compact}
+        />
         {!compact && (
-          <p data-testid="model-picker-swarm-tiering-hint" className="px-1 pb-1.5 text-caption leading-relaxed text-muted">
+          <p data-testid="model-picker-swarm-tiering-hint" className="px-1 pb-2 text-caption leading-relaxed text-muted">
             多智能体并行拆解与讨论板；主控重推理统筹，侦察/校验自动分层轻量快模省配额，按各成员档位实扣。
           </p>
         )}
-        <div role="group" aria-label="协作模式" className="oc-surface-recessed flex flex-wrap gap-1 rounded-md p-1">
-          <SegmentPill data-swarm-mode="solo" active={!swarmMode} onClick={() => onSelectSwarmMode(false)}>
-            <span>单兵</span>
-          </SegmentPill>
-          <SegmentPill
-            data-swarm-mode="swarm"
-            active={swarmMode}
-            title="主控重推理统筹，侦察/校验自动分层轻量快模省配额"
-            onClick={() => onSelectSwarmMode(true)}
-          >
-            <AtelierIcon name="swarm" size={13} className="shrink-0" />
-            <span>蜂群</span>
-          </SegmentPill>
-        </div>
+        <SteppedLevelSlider
+          ariaLabel="协作模式"
+          compact={compact}
+          options={swarmOptions}
+          value={swarmMode ? 'swarm' : 'solo'}
+          onPreviewChange={(opt) => setPreviewLabel(opt?.summaryLabel ?? null)}
+          onChange={(next) => onSelectSwarmMode(next === 'swarm')}
+          testId="model-picker-swarm-slider"
+        />
         {compact && swarmMode && (
           <p data-testid="model-picker-swarm-tiering-hint" className="mt-1.5 px-1 text-caption leading-relaxed text-muted">
             主控重推理统筹，侦察/校验分层轻量快模省配额，按各成员档位实扣。
@@ -421,6 +409,10 @@ export function ModelSelectorExtras({
   onSelectServiceTier,
   onSelectSwarmMode,
 }: ModelSelectorExtrasProps) {
+  const [speedPreview, setSpeedPreview] = useState<string | null>(null)
+  const [contextPreview, setContextPreview] = useState<string | null>(null)
+  const [effortPreview, setEffortPreview] = useState<string | null>(null)
+
   const compact = layout === 'dock'
   const cursorStdMember = selectedCursor
     ? cursorMembers.find((m) => {
@@ -445,10 +437,191 @@ export function ModelSelectorExtras({
     fastTierMult,
     ultraTierMult,
   })
+  const speedActive =
+    (showCursorFast && Boolean(selectedCursor?.fast)) ||
+    (showGrokFast && grokBuildFastSelected(selectedId)) ||
+    (showServiceTiers && effectiveServiceTier !== null)
+  const speedDisplay = speedPreview ?? speedSummary
+  const speedDisplayAccent = speedPreview ? speedPreview !== '标准' : speedActive
+  const speedIcon = (
+    <Zap
+      size={13}
+      strokeWidth={2}
+      aria-hidden="true"
+      className={cn(
+        'shrink-0 transition-colors',
+        speedDisplayAccent ? 'fill-current text-accent' : 'text-faint',
+      )}
+    />
+  )
 
   const activeCostLabel = modelCostLabel(selected, effectiveMultiplier)
   const selectedFamily = detectModelFamily(`${selectedId ?? ''} ${label}`)
   const summaryDisplay = parseModelDisplayMeta(label, selectedId, selectedFamily)
+
+  const cursorFastOptions: SteppedLevelOption<'standard' | 'fast'>[] =
+    showCursorFast && selectedCursor
+      ? [
+          {
+            value: 'standard',
+            label: '标准',
+            summaryLabel: '标准',
+            subLabel: modelCostLabel(cursorStdMember) || undefined,
+            disabled: !cursorFamilyHasStandard(cursorMembers, selectedCursor.effort),
+            dataAttrs: { 'data-fast': 'false' },
+          },
+          {
+            value: 'fast',
+            label: 'Fast',
+            summaryLabel: 'Fast',
+            subLabel: modelCostLabel(cursorFastMember) || undefined,
+            disabled: !cursorFamilyHasFast(cursorMembers, selectedCursor.effort),
+            dataAttrs: { 'data-fast': 'true' },
+          },
+        ]
+      : []
+
+  const grokFastOptions: SteppedLevelOption<'standard' | 'fast'>[] = showGrokFast
+    ? [
+        {
+          value: 'standard',
+          label: '标准',
+          summaryLabel: '标准',
+          subLabel:
+            modelCostLabel(models.find((model) => model.id === GROK_BUILD_MODEL_ID)) || undefined,
+          dataAttrs: { 'data-fast': 'false' },
+        },
+        {
+          value: 'fast',
+          label: 'Fast',
+          summaryLabel: 'Fast',
+          subLabel:
+            modelCostLabel(models.find((model) => model.id === GROK_BUILD_FAST_MODEL_ID)) ||
+            undefined,
+          dataAttrs: { 'data-fast': 'true' },
+        },
+      ]
+    : []
+
+  const serviceTierOptions: SteppedLevelOption<'standard' | 'fast' | 'ultrafast'>[] =
+    showServiceTiers && onSelectServiceTier
+      ? (() => {
+          const stdCost = modelCostLabel(selected, 1)
+          const fastCost = modelCostLabel(selected, fastTierMult)
+          const ultraCost = modelCostLabel(selected, ultraTierMult)
+          const items: SteppedLevelOption<'standard' | 'fast' | 'ultrafast'>[] = [
+            {
+              value: 'standard',
+              label: '标准',
+              summaryLabel: '标准',
+              subLabel: stdCost || undefined,
+              dataAttrs: {
+                'data-gpt-fast': 'false',
+                'data-service-tier': 'standard',
+              },
+            },
+            {
+              value: 'fast',
+              label: 'Fast',
+              summaryLabel: `Fast (${fastTierMult}×)`,
+              subLabel: fastCost ? `${fastTierMult}× · ${fastCost}` : `${fastTierMult}×`,
+              srNote: `按 ${fastTierMult}× 计费`,
+              title: `Fast（更快，按 ${fastTierMult}× 计费）`,
+              dataAttrs: {
+                'data-gpt-fast': 'true',
+                'data-service-tier': 'fast',
+              },
+            },
+          ]
+          if (availableServiceTiers.includes('ultrafast')) {
+            items.push({
+              value: 'ultrafast',
+              label: 'Ultrafast',
+              summaryLabel: `Ultrafast (${ultraTierMult}×)`,
+              subLabel: ultraCost ? `${ultraTierMult}× · ${ultraCost}` : `${ultraTierMult}×`,
+              srNote: `按 ${ultraTierMult}× 计费`,
+              title: `Ultrafast（超快，按 ${ultraTierMult}× 计费）`,
+              dataAttrs: {
+                'data-gpt-ultrafast': 'true',
+                'data-service-tier': 'ultrafast',
+              },
+            })
+          }
+          return items
+        })()
+      : []
+
+  const cursorContextOptions: SteppedLevelOption<CursorContextTier>[] =
+    showCursorContextTier && onSelectContextTier
+      ? [
+          {
+            value: '300k',
+            label: '300k',
+            summaryLabel: '300k',
+            subLabel: '默认',
+            dataAttrs: { 'data-cursor-context': '300k' },
+          },
+          {
+            value: '1m',
+            label: '1M',
+            summaryLabel: '1M',
+            subLabel: '长上下文',
+            title: '1M（更少压缩，单轮消耗更高）',
+            dataAttrs: { 'data-cursor-context': '1m' },
+          },
+        ]
+      : []
+
+  const contextTierOptions: SteppedLevelOption<'standard' | '1m'>[] =
+    showContextTier && selectedContext
+      ? [
+          {
+            value: 'standard',
+            label: '标准',
+            summaryLabel: '标准',
+            disabled: !contextFamilyHasStandard(contextMembers, selectedContext),
+            dataAttrs: { 'data-context': 'standard' },
+          },
+          {
+            value: '1m',
+            label: '1M',
+            summaryLabel: '1M',
+            subLabel: '1.5×',
+            srNote: '1.5 倍基础单价',
+            title: '1M（1.5 倍基础单价）',
+            disabled: !contextFamilyHasLong(contextMembers, selectedContext),
+            dataAttrs: { 'data-context': '1m' },
+          },
+        ]
+      : []
+
+  const cursorEffortOptions: SteppedLevelOption<PlatformReasoningEffort>[] =
+    showCursorEffort && selectedCursor
+      ? EFFORT_OPTIONS.filter((o) => cursorEfforts.includes(o.value)).map((o) => ({
+          value: o.value,
+          label: o.label,
+          summaryLabel: o.label,
+          dataAttrs: { 'data-effort': o.value },
+        }))
+      : []
+
+  const platformEffortOptions: SteppedLevelOption<'follow' | PreferenceEffort>[] =
+    showPlatformEffort && effortSupported && onSelectEffort
+      ? [
+          {
+            value: 'follow',
+            label: '默认',
+            summaryLabel: '跟随模型默认',
+            dataAttrs: { 'data-effort': 'follow' },
+          },
+          ...EFFORT_OPTIONS.filter((o) => effortSupported.includes(o.value)).map((o) => ({
+            value: o.value,
+            label: o.label,
+            summaryLabel: o.label,
+            dataAttrs: { 'data-effort': o.value },
+          })),
+        ]
+      : []
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -517,107 +690,77 @@ export function ModelSelectorExtras({
           layout === 'column'
             ? 'min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-3.5'
             : compact
-              ? 'space-y-2.5'
-              : 'space-y-3.5',
+              ? 'space-y-3'
+              : 'space-y-4',
         )}
       >
         {showCursorFast && selectedCursor && (
           <div>
-            <SectionHeading title="速度" summary={speedSummary} compact={compact} />
-            <div role="group" aria-label="速度档位" className="oc-surface-recessed flex flex-wrap gap-1 rounded-md p-1">
-              <SegmentPill
-                data-fast="false"
-                active={!selectedCursor.fast}
-                disabled={!cursorFamilyHasStandard(cursorMembers, selectedCursor.effort)}
-                onClick={() => onSelectCursor(selectedCursor.family, cursorMembers, { fast: false })}
-              >
-                <span>标准</span>
-                <CostMark model={cursorStdMember} />
-              </SegmentPill>
-              <SegmentPill
-                data-fast="true"
-                active={selectedCursor.fast}
-                disabled={!cursorFamilyHasFast(cursorMembers, selectedCursor.effort)}
-                onClick={() => onSelectCursor(selectedCursor.family, cursorMembers, { fast: true })}
-              >
-                <span>Fast</span>
-                <CostMark model={cursorFastMember} />
-              </SegmentPill>
-            </div>
+            <SectionHeading
+              title="速度"
+              icon={speedIcon}
+              summary={speedDisplay}
+              summaryAccent={speedDisplayAccent}
+              compact={compact}
+            />
+            <SteppedLevelSlider
+              ariaLabel="速度档位"
+              compact={compact}
+              options={cursorFastOptions}
+              value={selectedCursor.fast ? 'fast' : 'standard'}
+              onPreviewChange={(opt) => setSpeedPreview(opt?.summaryLabel ?? null)}
+              onChange={(next) =>
+                onSelectCursor(selectedCursor.family, cursorMembers, { fast: next === 'fast' })
+              }
+              testId="model-picker-speed-slider"
+            />
           </div>
         )}
 
         {showGrokFast && (
           <div>
-            <SectionHeading title="速度" summary={speedSummary} compact={compact} />
-            <div role="group" aria-label="速度档位" className="oc-surface-recessed flex flex-wrap gap-1 rounded-md p-1">
-              <SegmentPill
-                data-fast="false"
-                active={!grokBuildFastSelected(selectedId)}
-                onClick={() => onRememberAndSelect(GROK_BUILD_MODEL_ID)}
-              >
-                <span>标准</span>
-                <CostMark model={models.find((model) => model.id === GROK_BUILD_MODEL_ID)} />
-              </SegmentPill>
-              <SegmentPill
-                data-fast="true"
-                active={grokBuildFastSelected(selectedId)}
-                onClick={() => onRememberAndSelect(GROK_BUILD_FAST_MODEL_ID)}
-              >
-                <span>Fast</span>
-                <CostMark model={models.find((model) => model.id === GROK_BUILD_FAST_MODEL_ID)} />
-              </SegmentPill>
-            </div>
+            <SectionHeading
+              title="速度"
+              icon={speedIcon}
+              summary={speedDisplay}
+              summaryAccent={speedDisplayAccent}
+              compact={compact}
+            />
+            <SteppedLevelSlider
+              ariaLabel="速度档位"
+              compact={compact}
+              options={grokFastOptions}
+              value={grokBuildFastSelected(selectedId) ? 'fast' : 'standard'}
+              onPreviewChange={(opt) => setSpeedPreview(opt?.summaryLabel ?? null)}
+              onChange={(next) =>
+                onRememberAndSelect(next === 'fast' ? GROK_BUILD_FAST_MODEL_ID : GROK_BUILD_MODEL_ID)
+              }
+              testId="model-picker-speed-slider"
+            />
           </div>
         )}
 
         {showServiceTiers && onSelectServiceTier && (
           <div>
-            <SectionHeading title="速度" summary={speedSummary} compact={compact} />
-            <div role="group" aria-label="速度档位" className="oc-surface-recessed flex flex-wrap gap-1 rounded-md p-1">
-              <SegmentPill
-                data-gpt-fast="false"
-                data-service-tier="standard"
-                active={effectiveServiceTier === null}
-                onClick={() => {
-                  onSelectServiceTier(null)
-                  onOpenChange(false)
-                }}
-              >
-                <span>标准</span>
-                <CostMark model={selected} multiplier={1} />
-              </SegmentPill>
-              <SegmentPill
-                data-gpt-fast="true"
-                data-service-tier="fast"
-                active={effectiveServiceTier === 'fast'}
-                title={`Fast（更快，按 ${fastTierMult}× 计费）`}
-                onClick={() => {
-                  onSelectServiceTier('fast')
-                  onOpenChange(false)
-                }}
-              >
-                <span>Fast</span>
-                <span className="text-caption tabular-nums opacity-80">按 {fastTierMult}× 计费</span>
-                <CostMark model={selected} multiplier={fastTierMult} />
-              </SegmentPill>
-              {availableServiceTiers.includes('ultrafast') && (
-                <SegmentPill
-                  data-gpt-ultrafast="true"
-                  data-service-tier="ultrafast"
-                  active={effectiveServiceTier === 'ultrafast'}
-                  title={`Ultrafast（超快，按 ${ultraTierMult}× 计费）`}
-                  onClick={() => {
-                    onSelectServiceTier('ultrafast')
-                    onOpenChange(false)
-                  }}
-                >
-                  <span>Ultrafast</span>
-                  <span className="text-caption tabular-nums opacity-80">按 {ultraTierMult}× 计费</span>
-                  <CostMark model={selected} multiplier={ultraTierMult} />
-                </SegmentPill>
-              )}
-            </div>
+            <SectionHeading
+              title="速度"
+              icon={speedIcon}
+              summary={speedDisplay}
+              summaryAccent={speedDisplayAccent}
+              compact={compact}
+            />
+            <SteppedLevelSlider
+              ariaLabel="速度档位"
+              compact={compact}
+              options={serviceTierOptions}
+              value={effectiveServiceTier ?? 'standard'}
+              onPreviewChange={(opt) => setSpeedPreview(opt?.summaryLabel ?? null)}
+              onChange={(next) => {
+                onSelectServiceTier(next === 'standard' ? null : next)
+                onOpenChange(false)
+              }}
+              testId="model-picker-speed-slider"
+            />
           </div>
         )}
 
@@ -625,32 +768,24 @@ export function ModelSelectorExtras({
           <div>
             <SectionHeading
               title="上下文"
-              summary={activeCursorContextTier === '1m' ? '1M' : '300k'}
+              summary={contextPreview ?? (activeCursorContextTier === '1m' ? '1M' : '300k')}
+              summaryAccent={
+                contextPreview ? contextPreview === '1M' : activeCursorContextTier === '1m'
+              }
               compact={compact}
             />
-            <div role="group" aria-label="上下文长度" className="oc-surface-recessed flex flex-wrap gap-1 rounded-md p-1">
-              <SegmentPill
-                data-cursor-context="300k"
-                active={activeCursorContextTier === '300k'}
-                onClick={() => {
-                  onSelectContextTier('300k')
-                  onOpenChange(false)
-                }}
-              >
-                <span>300k 默认</span>
-              </SegmentPill>
-              <SegmentPill
-                data-cursor-context="1m"
-                active={activeCursorContextTier === '1m'}
-                title="1M（更少压缩，单轮消耗更高）"
-                onClick={() => {
-                  onSelectContextTier('1m')
-                  onOpenChange(false)
-                }}
-              >
-                <span>1M 长上下文</span>
-              </SegmentPill>
-            </div>
+            <SteppedLevelSlider
+              ariaLabel="上下文长度"
+              compact={compact}
+              options={cursorContextOptions}
+              value={activeCursorContextTier}
+              onPreviewChange={(opt) => setContextPreview(opt?.summaryLabel ?? null)}
+              onChange={(next) => {
+                onSelectContextTier(next)
+                onOpenChange(false)
+              }}
+              testId="model-picker-context-slider"
+            />
           </div>
         )}
 
@@ -658,33 +793,29 @@ export function ModelSelectorExtras({
           <div>
             <SectionHeading
               title="上下文"
-              summary={selectedId === selectedContext.longId ? '1M' : '标准'}
+              summary={
+                contextPreview ?? (selectedId === selectedContext.longId ? '1M' : '标准')
+              }
+              summaryAccent={
+                contextPreview
+                  ? contextPreview === '1M'
+                  : selectedId === selectedContext.longId
+              }
               compact={compact}
             />
-            <div role="group" aria-label="上下文长度" className="oc-surface-recessed flex flex-wrap gap-1 rounded-md p-1">
-              <SegmentPill
-                data-context="standard"
-                active={selectedId === selectedContext.standardId}
-                disabled={!contextFamilyHasStandard(contextMembers, selectedContext)}
-                onClick={() => {
-                  void onSelectContext(selectedContext, contextMembers, { longContext: false })
-                }}
-              >
-                <span>标准</span>
-              </SegmentPill>
-              <SegmentPill
-                data-context="1m"
-                active={selectedId === selectedContext.longId}
-                disabled={!contextFamilyHasLong(contextMembers, selectedContext)}
-                title="1M（1.5 倍基础单价）"
-                onClick={() => {
-                  void onSelectContext(selectedContext, contextMembers, { longContext: true })
-                }}
-              >
-                <span>1M</span>
-                <span className="text-caption tabular-nums opacity-80">1.5 倍基础单价</span>
-              </SegmentPill>
-            </div>
+            <SteppedLevelSlider
+              ariaLabel="上下文长度"
+              compact={compact}
+              options={contextTierOptions}
+              value={selectedId === selectedContext.longId ? '1m' : 'standard'}
+              onPreviewChange={(opt) => setContextPreview(opt?.summaryLabel ?? null)}
+              onChange={(next) => {
+                void onSelectContext(selectedContext, contextMembers, {
+                  longContext: next === '1m',
+                })
+              }}
+              testId="model-picker-context-slider"
+            />
           </div>
         )}
 
@@ -697,31 +828,30 @@ export function ModelSelectorExtras({
           onSelectSwarmMode={onSelectSwarmMode}
         />
 
-        {showCursorEffort && selectedCursor && (
+        {showCursorEffort && selectedCursor && cursorEffortOptions.length > 0 && (
           <div>
             <SectionHeading
               title="思考档位"
               summary={
+                effortPreview ??
                 EFFORT_OPTIONS.find((o) => o.value === selectedCursor.effort)?.label ??
                 selectedCursor.effort ??
                 '—'
               }
+              summaryAccent={Boolean(effortPreview || selectedCursor.effort)}
               compact={compact}
             />
-            <div role="group" aria-label="思考档位" className="oc-surface-recessed flex flex-wrap gap-1 rounded-md p-1">
-              {EFFORT_OPTIONS.filter((o) => cursorEfforts.includes(o.value)).map((o) => (
-                <SegmentPill
-                  key={o.value}
-                  data-effort={o.value}
-                  active={selectedCursor.effort === o.value}
-                  onClick={() =>
-                    onSelectCursor(selectedCursor.family, cursorMembers, { effort: o.value })
-                  }
-                >
-                  <span>{o.label}</span>
-                </SegmentPill>
-              ))}
-            </div>
+            <SteppedLevelSlider
+              ariaLabel="思考档位"
+              compact={compact}
+              options={cursorEffortOptions}
+              value={selectedCursor.effort ?? cursorEffortOptions[0]!.value}
+              onPreviewChange={(opt) => setEffortPreview(opt?.summaryLabel ?? null)}
+              onChange={(next) =>
+                onSelectCursor(selectedCursor.family, cursorMembers, { effort: next })
+              }
+              testId="model-picker-effort-slider"
+            />
           </div>
         )}
 
@@ -730,42 +860,33 @@ export function ModelSelectorExtras({
             <SectionHeading
               title="思考档位"
               summary={
-                effortActive == null
+                effortPreview ??
+                (effortActive == null
                   ? '跟随模型默认'
-                  : (EFFORT_OPTIONS.find((o) => o.value === effortActive)?.label ?? effortActive)
+                  : (EFFORT_OPTIONS.find((o) => o.value === effortActive)?.label ?? effortActive))
+              }
+              summaryAccent={
+                effortPreview ? effortPreview !== '跟随模型默认' : effortActive != null
               }
               compact={compact}
             />
             {!compact && (
-              <p className="px-1 pb-1.5 text-caption text-muted">
+              <p className="px-1 pb-2 text-caption text-muted">
                 较低档偏重响应速度，较高档偏重复杂任务。
               </p>
             )}
-            <div role="group" aria-label="思考档位" className="oc-surface-recessed flex flex-wrap gap-1 rounded-md p-1">
-              <SegmentPill
-                data-effort="follow"
-                active={effortActive == null}
-                onClick={() => {
-                  onSelectEffort(null)
-                  onOpenChange(false)
-                }}
-              >
-                <span>默认</span>
-              </SegmentPill>
-              {EFFORT_OPTIONS.filter((o) => effortSupported.includes(o.value)).map((o) => (
-                <SegmentPill
-                  key={o.value}
-                  data-effort={o.value}
-                  active={effortActive === o.value}
-                  onClick={() => {
-                    onSelectEffort(o.value)
-                    onOpenChange(false)
-                  }}
-                >
-                  <span>{o.label}</span>
-                </SegmentPill>
-              ))}
-            </div>
+            <SteppedLevelSlider
+              ariaLabel="思考档位"
+              compact={compact}
+              options={platformEffortOptions}
+              value={effortActive ?? 'follow'}
+              onPreviewChange={(opt) => setEffortPreview(opt?.summaryLabel ?? null)}
+              onChange={(next) => {
+                onSelectEffort(next === 'follow' ? null : next)
+                onOpenChange(false)
+              }}
+              testId="model-picker-effort-slider"
+            />
           </div>
         )}
       </div>

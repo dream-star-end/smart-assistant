@@ -33,7 +33,7 @@ import {
   LONG_CONTEXT_CONFIRM_TITLE,
   LongContextCostWarning,
 } from '../LongContextCostWarning'
-import { Alert, Button, Select, Switch, useConfirm, useToast } from '../ui'
+import { Alert, Button, Select, SteppedLevelSlider, Switch, useConfirm, useToast } from '../ui'
 import { QqBindingCard } from './QqBindingCard'
 import { EFFORT_OPTIONS } from './labels'
 import { AssistantPrivacyPreferences } from './AssistantPrivacyPreferences'
@@ -160,6 +160,7 @@ export function PreferencesTab({
   const [modelsErr, setModelsErr] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [savingFields, setSavingFields] = useState<ReadonlySet<string>>(() => new Set())
+  const [effortPreview, setEffortPreview] = useState<string | null>(null)
   const [optimizerClosing, setOptimizerClosing] = useState(false)
   const [confirmLongContext, confirmLongContextEl] = useConfirm()
   const toast = useToast()
@@ -284,10 +285,16 @@ export function PreferencesTab({
       : []),
     ...models.map((m) => ({ value: m.id, label: modelLabel(m) })),
   ]
-  const effortSelectOptions = [
-    { value: '', label: effortDisabled ? '当前模型不支持' : '跟随模型默认' },
-    ...effortOptions.map((o) => ({ value: o.value, label: o.label })),
+  const effortSliderOptions = [
+    { value: '' as const, label: '默认', summaryLabel: '跟随模型默认' },
+    ...effortOptions.map((o) => ({ value: o.value, label: o.label, summaryLabel: o.label })),
   ]
+  const activeEffortSummary =
+    selectedEffort === ''
+      ? effortDisabled
+        ? '当前模型不支持'
+        : '跟随模型默认'
+      : (EFFORT_OPTIONS.find((o) => o.value === selectedEffort)?.label ?? selectedEffort)
   const mod = modifierKeyLabel()
 
   return (
@@ -358,23 +365,43 @@ export function PreferencesTab({
               options={modelOptions}
             />
           </label>
-          <label className="flex items-center justify-between gap-4 py-3.5">
-            <span className="text-body font-medium text-fg">思考深度</span>
-            <Select
-              aria-label="思考深度"
-              inputSize="sm"
-              className="w-auto max-w-[55%]"
-              value={selectedEffort}
-              onValueChange={(v) =>
-                void patch(
-                  { default_effort: v === '' ? null : v },
-                  { field: 'default_effort', savedToast: '已保存思考深度' },
-                )
-              }
-              disabled={effortDisabled || savingFields.has('default_effort')}
-              options={effortSelectOptions}
-            />
-          </label>
+          <div className="py-3.5">
+            <div className="mb-2.5 flex items-center justify-between gap-4">
+              <span className="text-body font-medium text-fg">思考深度</span>
+              <span
+                className={cn(
+                  'shrink-0 rounded-full px-2.5 py-0.5 text-caption font-medium tabular-nums',
+                  effortPreview || selectedEffort !== ''
+                    ? 'bg-accent-soft text-accent ring-1 ring-inset ring-accent/25'
+                    : 'bg-bg text-muted ring-1 ring-inset ring-border',
+                )}
+              >
+                {effortPreview ?? activeEffortSummary}
+              </span>
+            </div>
+            {effortDisabled ? (
+              <p className="text-caption text-faint">当前默认模型不支持单独调节思考深度。</p>
+            ) : effortOptions.length === 0 ? (
+              <p className="text-caption text-faint">跟随模型默认思考深度。</p>
+            ) : (
+              <div className="max-w-md">
+                <SteppedLevelSlider
+                  ariaLabel="思考深度"
+                  options={effortSliderOptions}
+                  value={selectedEffort}
+                  disabled={savingFields.has('default_effort')}
+                  onPreviewChange={(opt) => setEffortPreview(opt?.summaryLabel ?? null)}
+                  onChange={(v) =>
+                    void patch(
+                      { default_effort: v === '' ? null : v },
+                      { field: 'default_effort', savedToast: '已保存思考深度' },
+                    )
+                  }
+                  testId="settings-default-effort-slider"
+                />
+              </div>
+            )}
+          </div>
         </div>
         {modelsErr && (
           <p className="mt-2 text-caption text-warning" role="status">

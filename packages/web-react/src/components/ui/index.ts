@@ -74,6 +74,11 @@ export { Sheet } from "./Sheet";
 export { Skeleton } from "./Skeleton";
 export { Spinner } from "./Spinner";
 export { StatCard, StatCardRow, type StatDelta, type StatTone } from "./StatCard";
+export {
+  SteppedLevelSlider,
+  type SteppedLevelOption,
+  type SteppedLevelSliderProps,
+} from "./SteppedLevelSlider";
 export { Switch } from "./Switch";
 export { Tabs, type TabItem, type TabsLayout, type TabsSize, type TabsVariant } from "./Tabs";
 export {
