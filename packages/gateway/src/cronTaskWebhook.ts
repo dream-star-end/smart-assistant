@@ -23,6 +23,7 @@ import { listCronDeliverChannels } from './cronChannels.js'
 import {
   deriveFixedBoardProjectId,
   filterCronJobsForBoard,
+  validateFollowSessionBoardProject,
   type CronProjectPorts,
 } from './cronProject.js'
 import {
@@ -453,14 +454,20 @@ export async function stampCronProject(
 ): Promise<
   { projectMode: 'follow_session' | 'fixed'; boardProjectId: string | null } | { error: string }
 > {
+  const ports = this.cronProjectPorts()
   const wantFixed = parsed.projectMode === 'fixed'
-  if (!wantFixed) return { projectMode: 'follow_session', boardProjectId: null }
+  if (!wantFixed) {
+    if (originPeerId) {
+      const check = await validateFollowSessionBoardProject(ports, originPeerId)
+      if (!check.ok) return { error: check.error }
+    }
+    return { projectMode: 'follow_session', boardProjectId: null }
+  }
   let candidate = typeof parsed.boardProjectId === 'string' ? parsed.boardProjectId : ''
   if (!candidate && originPeerId) {
-    const live = await resolveChatRunWorkspace({ sessionId: originPeerId })
-    candidate = live.bound && live.projectId ? live.projectId : ''
+    candidate = (await ports.getSessionBoardProject(originPeerId)) ?? ''
   }
-  const derived = await deriveFixedBoardProjectId(this.cronProjectPorts(), candidate)
+  const derived = await deriveFixedBoardProjectId(ports, candidate)
   if (!derived) return { error: 'fixed project must be a live unarchived board project' }
   return { projectMode: 'fixed', boardProjectId: derived }
 }
@@ -605,6 +612,15 @@ export async function handleCronItem(
       if ('error' in stamped) return this.sendError(res, 400, stamped.error)
       parsed.projectMode = stamped.projectMode
       parsed.boardProjectId = stamped.boardProjectId
+    } else if (existing && parsed.enabled === true) {
+      const originPeer = parseOriginWebchatSessionKey(existing.sourceSessionKey || '')?.peerId
+      if (existing.projectMode === 'fixed' || originPeer) {
+        const stamped = await this.stampCronProject(
+          { projectMode: existing.projectMode, boardProjectId: existing.boardProjectId },
+          originPeer,
+        )
+        if ('error' in stamped) return this.sendError(res, 400, stamped.error)
+      }
     }
     let nextModelForCheck = existing?.model
     if (parsed.model !== undefined) {

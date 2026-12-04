@@ -53,6 +53,7 @@ import { createLogger } from './logger.js'
 import type { SessionManager } from './sessionManager.js'
 import { isHiddenSystemAgentId } from './agentVisibility.js'
 import {
+  formatCronProjectFailClosedNotice,
   normalizeCronProject,
   resolveCronFireProject,
   type CronProjectPorts,
@@ -2380,6 +2381,36 @@ export class CronScheduler {
         projectMode: project.mode,
         board_project_id: job.boardProjectId ?? null,
       })
+      if (isUserInitiatedCronJob(job)) {
+        const shouldAutoDisable = !job.oneshot && job.enabled !== false
+        let autoDisabled = false
+        if (shouldAutoDisable) {
+          job.enabled = false
+          try {
+            await saveCronFile(await ensureCronFile(), job)
+            autoDisabled = true
+          } catch (err) {
+            logger.warn(`job ${job.id} project fail-closed disable failed`, {
+              jobId: job.id,
+              reason: project.reason,
+              errorClass: stableCronErrorClass(err),
+            })
+          }
+        }
+        try {
+          await this.onDeliver(
+            formatCronProjectFailClosedNotice(job, project.reason, autoDisabled),
+            (job.deliver ?? 'local') === 'local' ? { ...job, deliver: 'webchat' } : job,
+            deliveryContext,
+          )
+        } catch (err) {
+          logger.warn(`project fail-closed notice failed for ${job.id}`, {
+            jobId: job.id,
+            reason: project.reason,
+            errorClass: stableCronErrorClass(err),
+          })
+        }
+      }
       return { kind: 'terminal_failure', code: project.reason.toUpperCase() }
     }
     logger.info(`job ${job.id} project`, {
