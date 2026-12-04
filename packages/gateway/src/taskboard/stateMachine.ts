@@ -11,7 +11,10 @@
 //      持有 lease 的 agent),也不能关单(除非 stage 显式 auto_close)、不能取消。
 //      agent 关单(OCV5-414,用户 2026-10-13 决定):stage 未 auto_close 时必须同时给
 //      关单理由与证据链接(input.audit),由 HTTP 层落审计;缺一即 audit_required。
-//      agent 受阻(ready/waiting_human → blocked)必须给理由。重开与取消仍只属于人。
+//      agent 取消(OCV5-1024):仅个人版显式开启 allowAgentCancelWithAudit=true 时允许,
+//      必须同时给取消理由与证据链接(input.audit)并由 HTTP 层落 cancel_audit;
+//      商业版及默认上下文(allowAgentCancelWithAudit=false)仍返回 actor_denied。
+//      agent 受阻(ready/waiting_human → blocked)必须给理由。重开仍只属于人。
 //   2. autoClose 由调用方作为上下文传入(真值是 PipelineStage.autoClose,已进冻结
 //      契约)。本模块不臆造「最后一站 + !requireHumanAck = 自动关单」——那种推断在
 //      流水线被改序后会静默失效。
@@ -65,8 +68,10 @@ export interface TransitionInput {
   hasLease?: boolean
   /** 当前 stage 是否显式配置了自动关单。缺省视为 false。 */
   autoClose?: boolean
-  /** agent 关单 / 受阻时的审计材料(OCV5-414)。只看是否非空,落库由 HTTP 层负责。 */
+  /** agent 关单 / 受阻 / 个人版取消时的审计材料(OCV5-414 / OCV5-1024)。只看是否非空,落库由 HTTP 层负责。 */
   audit?: { reason?: string | null; evidence?: string | null }
+  /** 是否允许 agent 带审计取消单据(OCV5-1024 个人版)。缺省 false,保证商业版零行为变化。 */
+  allowAgentCancelWithAudit?: boolean
 }
 
 export interface TransitionRule {
@@ -83,6 +88,8 @@ export interface TransitionRule {
   requireAutoClose?: boolean
   /** 未 autoClose 时 agent 仍可走,但必须给理由 + 证据(audit)。system 不适用。 */
   agentMayCloseWithAudit?: boolean
+  /** 个人版显式开启 allowAgentCancelWithAudit 时 agent 仍可走,但必须给理由 + 证据(audit)。system 不适用。 */
+  agentMayCancelWithAudit?: boolean
   /** agent 走这条必须给理由(audit.reason)。 */
   requireReasonForAgent?: boolean
 }
@@ -104,8 +111,9 @@ function cancelRule(from: TicketStatus): TransitionRule {
   return {
     from,
     to: 'canceled',
-    actors: ['human'],
+    actors: ['human', 'agent'],
     label: '取消',
+    agentMayCancelWithAudit: true,
   }
 }
 
@@ -283,6 +291,18 @@ export function canTransition(input: TransitionInput): TransitionVerdict {
       return deny(
         'auto_close_required',
         '系统角色不能把单据标为完成（除非本阶段显式配置了 auto_close）。',
+      )
+    }
+  }
+
+  if (rule.agentMayCancelWithAudit && actor === 'agent') {
+    if (!input.allowAgentCancelWithAudit) {
+      return deny('actor_denied', actorDeniedReason(from, to, actor))
+    }
+    if (!hasText(input.audit?.reason) || !hasText(input.audit?.evidence)) {
+      return deny(
+        'audit_required',
+        'agent 取消单据必须同时给出取消理由（reason）与证据链接（evidence），会写入审计记录。',
       )
     }
   }

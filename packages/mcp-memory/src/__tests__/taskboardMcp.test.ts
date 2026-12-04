@@ -324,14 +324,15 @@ describe('服务端强制规则在 MCP 侧同样生效', () => {
 })
 
 describe('toolNames.ts ↔ toolDefs.ts 的 task_* 锁步', () => {
-  it('投卡工具说明区分人工卡片与授权 Agent 的正式审计关单', () => {
+  it('投卡工具说明区分人工卡片与授权 Agent 的正式审计关单/取消', () => {
     const tool = TOOLS.find((t) => t.name === 'present_task_approval')
     assert.ok(tool)
     assert.match(tool.description, /本工具只投卡,不代点/)
     assert.match(tool.description, /用户明确授权且当前环境正式接口已支持/)
     assert.match(tool.description, /oc-task ticket done/)
+    assert.match(tool.description, /oc-task ticket cancel/)
     assert.match(tool.description, /reason.*evidence.*写入审计/)
-    assert.match(tool.description, /取消与重开仍由人/)
+    assert.match(tool.description, /商业版取消与全环境重开仍由人操作/)
     assert.doesNotMatch(tool.description, /done.*不属于 AI/)
   })
 

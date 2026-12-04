@@ -365,7 +365,7 @@ export const TOOLS = [
     name: 'present_task_approval',
     description: [
       '向当前对话投递人工审批卡(仅 backlog/waiting_human,立刻返回并结束本回合,每回复≤4次;子 agent 返回 skipped)。本工具只投卡,不代点。',
-      '用户明确授权且当前环境正式接口已支持时,Agent 关单走 oc-task ticket done(附 reason、evidence 写入审计);取消与重开仍由人操作。',
+      '用户明确授权且当前环境正式接口已支持时,Agent 关单走 oc-task ticket done(附 reason、evidence 写入审计),个人版授权取消走 oc-task ticket cancel(附 reason、evidence 写入审计);商业版取消与全环境重开仍由人操作。',
     ].join('\n'),
     inputSchema: {
       type: 'object',

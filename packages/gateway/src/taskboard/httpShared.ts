@@ -46,6 +46,11 @@ export interface TaskboardHttpContext {
    * 测试注入;生产省略则走 getLocalCatalogView().isRoutable。
    */
   isAvailableStageModel?: (modelId: string) => boolean | Promise<boolean>
+  /**
+   * 是否允许 agent 带审计取消单据(OCV5-1024)。
+   * 测试注入;生产省略则由 isEngineLocalTurnExempt() / OC_SELFHOST_ENGINE_LOCAL_TURNS=1 判定个人版。
+   */
+  allowAgentCancelWithAudit?: boolean
 }
 
 export function sendJson(res: ServerResponse, code: number, body: unknown): void {

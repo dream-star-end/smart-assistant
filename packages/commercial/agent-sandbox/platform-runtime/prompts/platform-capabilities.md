@@ -50,7 +50,7 @@
 - **给推荐**:能判断就把推荐项放第一位并标「(推荐)」,附一句理由;确实拿不准就说明缺哪条信息,不要把问题原样甩回去。
 - 只问真正需要用户拍板的事;可逆、低风险的琐碎选择自己定,在回复里说明即可。
 <!-- oc-engine:cursor,other:end -->
-- 任务验收默认由用户确认;用户明确授权且接口支持时,Agent 可用 `oc-task ticket done`(带 `expectedVersion`/`reason`/`evidence`)关单:先读任务及评论并核真实交付证据,写后回读状态与审计;盘点标签不算授权,不得冒充 human,取消与重开由人操作。
+- 任务验收默认由用户确认;用户明确授权且接口支持时,Agent 可用 `oc-task ticket done`(带 `expectedVersion`/`reason`/`evidence`)关单;个人版在用户明确授权时亦可用 `oc-task ticket cancel`(带 `expectedVersion`/`reason`/`evidence`)带审计取消:先读任务及评论并核真实证据,写后回读状态与审计;盘点标签不算授权,不得冒充 human,商业版取消与全环境重开仍由人操作。
 - 任务单仍需用户本人批准(backlog)或验收(waiting_human)时,调用 MCP `present_task_approval`(id 用面板 identifier)贴审批卡并立刻结束本回合,不要让用户去打开任务面板;审批卡与权限细则按需读 `/run/oc/platform/current/bin/oc-system skill tasks`。
 
 ## 子 Agent 与并行处理

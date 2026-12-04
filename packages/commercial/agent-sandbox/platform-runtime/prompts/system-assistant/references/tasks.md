@@ -8,4 +8,4 @@
 - 不要让用户去打开任务面板，不要用选择题卡或 `task_approve` 代替人确认。
 - backlog 须先贴卡、等批准后再派发执行（`delegate_task`/`send_to_agent`），严禁一边已派后台开工一边又贴「批准开工」卡自相矛盾；用户已在本对话明确拍板开修时直接 `task_approve` 推进到 ready，不再重复贴卡。
 - 子 agent 环境会 skipped；一条回复最多 4 张审批卡。
-- 任务验收默认由用户确认；用户明确授权且接口支持时，Agent 可用 `oc-task ticket done`（带 `expectedVersion`/`reason`/`evidence`）关单：先读任务及评论并核真实交付证据，写后回读状态与审计；盘点标签不算授权，不得冒充 human，取消与重开由人操作。
+- 任务验收默认由用户确认；用户明确授权且接口支持时，Agent 可用 `oc-task ticket done`（带 `expectedVersion`/`reason`/`evidence`）关单；个人版（selfhost）在用户明确授权时，Agent 可用 `oc-task ticket cancel <id> --expected-version N --reason TEXT --evidence LINK` 执行带审计取消：均须先读单与评论核实依据/真实交付证据，写后回读状态与审计（`cancel_audit`），盘点标签不算授权，不得冒充 human。商业版取消与全环境重开仍只允许人操作。

@@ -21,6 +21,7 @@ import {
   writeProjectInstructions,
 } from '@openclaude/storage'
 import { verifyJwt } from '../auth.js'
+import { isEngineLocalTurnExempt } from '../modelAuthority.js'
 import { ModelCatalogUnavailableError } from '../modelCatalogClient.js'
 import { previewProjectContext, summarizeProjectContext } from '../projectContextPreview.js'
 import { createActivity, listActivities } from './db/activity.js'
@@ -476,7 +477,7 @@ function recordActivity(
   createActivity(db, { ticketId, actor, actorId, action, field, fromValue, toValue })
 }
 
-// OCV5-414:agent 关单 / 受阻的审计。一条 activity(action=close_audit|block_audit,
+// OCV5-414 / OCV5-1024:agent 关单 / 受阻 / 个人版取消的审计。一条 activity(action=close_audit|block_audit|cancel_audit,
 // to_value 为 JSON:谁、从哪个状态、理由、证据)+ 一条同作者的可见评论,与状态变更同一事务。
 const AUDIT_REASON_MAX = 2000
 const AUDIT_EVIDENCE_MAX = 4000
@@ -521,8 +522,8 @@ function recordAudit(
   ticket: Ticket,
   actor: Actor,
   who: AuditIdentity,
-  action: 'close_audit' | 'block_audit',
-  to: 'done' | 'blocked',
+  action: 'close_audit' | 'block_audit' | 'cancel_audit',
+  to: 'done' | 'blocked' | 'canceled',
   reason: string | null,
   evidence: string | null,
 ): void {
@@ -545,7 +546,7 @@ function recordAudit(
     fromValue: ticket.status,
     toValue: JSON.stringify(payload),
   })
-  const title = to === 'done' ? '关单' : '标记受阻'
+  const title = to === 'done' ? '关单' : to === 'canceled' ? '取消单据' : '标记受阻'
   createComment(db, {
     ticketId: ticket.id,
     authorKind: actor,
@@ -1586,7 +1587,13 @@ async function handleTicketAction(
   const control = activeExecution?.leaseOwner ? taskboardRunControls.get(activeExecution.id, ticket.id, activeExecution.leaseOwner) : undefined
   const runningControl = control ?? taskboardRunControls.getActiveForTicket(ticket.id)
   if (actor !== 'human' && action !== 'comment' && runningControl?.signal.aborted) return sendError(res, 409, '本次执行已停止', { code: 'USER_CANCELLED' })
-  if (actor === 'human' && !['comment', 'patrol', 'stop', 'move'].includes(action) && hasPendingTaskboardExecution(db, ticket.id)) {
+  if (
+    ((actor === 'human' && !['comment', 'patrol', 'stop', 'move'].includes(action)) ||
+      (actor === 'agent' &&
+        action === 'cancel' &&
+        (ctx.allowAgentCancelWithAudit ?? isEngineLocalTurnExempt()))) &&
+    hasPendingTaskboardExecution(db, ticket.id)
+  ) {
     return sendError(res, 409, '请先停止本次执行，收尾完成后再操作', { code: 'active_execution' })
   }
   if (action === 'comment') handleComment(res, body, db, actor, ticket)
@@ -1600,7 +1607,7 @@ async function handleTicketAction(
   else if (action === 'reject') handleReject(res, body, db, actor, ticket)
   else if (action === 'done') handleDone(res, body, db, actor, ticket)
   else if (action === 'move') handleMove(res, body, db, actor, ticket)
-  else handleCancel(res, body, db, actor, ticket)
+  else handleCancel(res, body, db, actor, ticket, ctx)
 }
 
 /**
@@ -2305,31 +2312,93 @@ function handleCancel(
   db: TaskboardDb,
   actor: Actor,
   ticket: Ticket,
+  ctx: TaskboardHttpContext,
 ): void {
   const expectedVersion = requireExpectedVersion(body)
   const stage = currentStage(db, ticket)
+  const allowAgentCancelWithAudit = ctx.allowAgentCancelWithAudit ?? isEngineLocalTurnExempt()
+  if (actor === 'agent') {
+    if (!allowAgentCancelWithAudit) {
+      assertTransition({
+        from: ticket.status,
+        to: 'canceled',
+        actor,
+        autoClose: stage?.autoClose,
+        allowAgentCancelWithAudit: false,
+      })
+    }
+    const reason = auditText(body.reason, 'reason', AUDIT_REASON_MAX)
+    const evidence = auditText(body.evidence, 'evidence', AUDIT_EVIDENCE_MAX)
+    if (!reason || !evidence) {
+      throw new TaskboardValidationError(
+        'agent 取消单据必须同时提供 reason（取消理由）与 evidence（证据链接），会写入审计记录',
+      )
+    }
+    assertTransition({
+      from: ticket.status,
+      to: 'canceled',
+      actor,
+      autoClose: stage?.autoClose,
+      allowAgentCancelWithAudit: true,
+      audit: { reason, evidence },
+    })
+    const who = auditIdentity(actor, body, stage?.agentId)
+    const updated = db.transaction(() => {
+      const next = updateTicket(db, ticket.id, expectedVersion, {
+        status: 'canceled',
+        closedAt: Date.now(),
+        blockedReason: reason,
+      })
+      recordActivity(
+        db,
+        ticket.id,
+        actor,
+        who.actorId,
+        'status_changed',
+        'status',
+        ticket.status,
+        'canceled',
+      )
+      recordAudit(db, ticket, actor, who, 'cancel_audit', 'canceled', reason, evidence)
+      return next
+    })()
+    sendJson(res, 200, { ok: true, ticket: updated })
+    return
+  }
+
+  const rawReason = asNullableString(body.reason)
+  const reason = auditText(rawReason, 'reason', AUDIT_REASON_MAX)
+  const evidence = auditText(body.evidence, 'evidence', AUDIT_EVIDENCE_MAX)
   assertTransition({
     from: ticket.status,
     to: 'canceled',
     actor,
     autoClose: stage?.autoClose,
+    allowAgentCancelWithAudit,
+    audit: { reason, evidence },
   })
-  const reason = asNullableString(body.reason)
-  const updated = updateTicket(db, ticket.id, expectedVersion, {
-    status: 'canceled',
-    closedAt: Date.now(),
-    blockedReason: reason === undefined ? ticket.blockedReason : reason,
-  })
-  recordActivity(
-    db,
-    ticket.id,
-    actor,
-    actorIdOf(actor),
-    'status_changed',
-    'status',
-    ticket.status,
-    'canceled',
-  )
+  const who = auditIdentity(actor, body, stage?.agentId)
+  const updated = db.transaction(() => {
+    const next = updateTicket(db, ticket.id, expectedVersion, {
+      status: 'canceled',
+      closedAt: Date.now(),
+      blockedReason: rawReason === undefined ? ticket.blockedReason : rawReason,
+    })
+    recordActivity(
+      db,
+      ticket.id,
+      actor,
+      who.actorId,
+      'status_changed',
+      'status',
+      ticket.status,
+      'canceled',
+    )
+    if (reason || evidence) {
+      recordAudit(db, ticket, actor, who, 'cancel_audit', 'canceled', reason, evidence)
+    }
+    return next
+  })()
   sendJson(res, 200, { ok: true, ticket: updated })
 }
 

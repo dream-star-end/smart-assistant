@@ -103,8 +103,8 @@ function humanCtx(db: TaskboardDb, over: Partial<TaskboardHttpContext> = {}): Ta
   }
 }
 
-function agentCtx(db: TaskboardDb): TaskboardHttpContext {
-  return { ...humanCtx(db), actor: 'agent' }
+function agentCtx(db: TaskboardDb, over: Partial<TaskboardHttpContext> = {}): TaskboardHttpContext {
+  return { ...humanCtx(db), actor: 'agent', ...over }
 }
 
 async function seedProject(
@@ -392,6 +392,231 @@ describe('状态机越权 403', () => {
       assert.ok(audit)
       assert.equal(JSON.parse(audit.toValue ?? '{}').evidence, 'https://example.invalid/pr/699')
     })
+    db.close()
+  })
+
+  it('OCV5-1024: 商业版/默认 allowAgentCancelWithAudit=false 时 agent 带完整审计取消仍 403 forbidden', async () => {
+    const db = freshDb()
+    let ticketId = ''
+    let version = 0
+    await withServer(humanCtx(db), async (base) => {
+      const seeded = await seedProject(base)
+      ticketId = seeded.ticket.id as string
+      version = seeded.ticket.version as number
+    })
+    const prevEnv = process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
+    Reflect.deleteProperty(process.env, 'OC_SELFHOST_ENGINE_LOCAL_TURNS')
+    try {
+      for (const ctx of [agentCtx(db), agentCtx(db, { allowAgentCancelWithAudit: false })]) {
+        await withServer(ctx, async (base) => {
+          const withAudit = await call(base, 'POST', `/api/board/tickets/${ticketId}/cancel`, {
+            expectedVersion: version,
+            owner: 'agent:main',
+            reason: '重复工单',
+            evidence: 'https://example.invalid/chat/1024',
+          })
+          assert.equal(withAudit.status, 403, JSON.stringify(withAudit.body))
+          assert.equal(withAudit.body.code, 'forbidden')
+
+          const withoutAudit = await call(base, 'POST', `/api/board/tickets/${ticketId}/cancel`, {
+            expectedVersion: version,
+          })
+          assert.equal(withoutAudit.status, 403, JSON.stringify(withoutAudit.body))
+          assert.equal(withoutAudit.body.code, 'forbidden')
+        })
+      }
+      assert.equal(
+        listActivities(db, ticketId, { limit: 50, offset: 0 }).some((a) => a.action === 'cancel_audit'),
+        false,
+      )
+    } finally {
+      if (prevEnv !== undefined) process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = prevEnv
+      else Reflect.deleteProperty(process.env, 'OC_SELFHOST_ENGINE_LOCAL_TURNS')
+      db.close()
+    }
+  })
+
+  it('OCV5-1024: 个人版 allowAgentCancelWithAudit=true / env=1 时 agent 带审计取消落 cancel_audit、拦截冒充且不能重开', async () => {
+    const db = freshDb()
+    let ticketId = ''
+    let version = 0
+    let projectId = ''
+    await withServer(humanCtx(db), async (base) => {
+      const seeded = await seedProject(base)
+      projectId = seeded.projectId
+      ticketId = seeded.ticket.id as string
+      version = seeded.ticket.version as number
+    })
+
+    await withServer(agentCtx(db, { allowAgentCancelWithAudit: true }), async (base) => {
+      const ready = await call(base, 'POST', `/api/board/tickets/${ticketId}/ready`, {
+        expectedVersion: version,
+        owner: 'agent:main',
+      })
+      assert.equal(ready.status, 200, JSON.stringify(ready.body))
+      version = (ready.body.ticket as { version: number }).version
+
+      // 缺 reason/evidence → 400
+      for (const payload of [
+        { expectedVersion: version },
+        { expectedVersion: version, reason: '仅理由' },
+        { expectedVersion: version, evidence: 'https://example.invalid/chat/1' },
+        { expectedVersion: version, reason: '   ', evidence: 'https://example.invalid/chat/1' },
+      ]) {
+        const res = await call(base, 'POST', `/api/board/tickets/${ticketId}/cancel`, payload)
+        assert.equal(res.status, 400, JSON.stringify(res.body))
+        assert.match(String(res.body.error), /reason.*evidence/)
+      }
+
+      // 超长 → 400
+      const longReason = await call(base, 'POST', `/api/board/tickets/${ticketId}/cancel`, {
+        expectedVersion: version,
+        reason: 'x'.repeat(2001),
+        evidence: 'https://example.invalid/chat/1',
+      })
+      assert.equal(longReason.status, 400, JSON.stringify(longReason.body))
+      const longEvidence = await call(base, 'POST', `/api/board/tickets/${ticketId}/cancel`, {
+        expectedVersion: version,
+        reason: '取消',
+        evidence: 'e'.repeat(4001),
+      })
+      assert.equal(longEvidence.status, 400, JSON.stringify(longEvidence.body))
+
+      // 冒充 user:* / system:* → 400
+      for (const owner of ['user:default', 'user:default ', 'system:x']) {
+        const spoof = await call(base, 'POST', `/api/board/tickets/${ticketId}/cancel`, {
+          expectedVersion: version,
+          owner,
+          reason: '用户要求取消',
+          evidence: 'https://example.invalid/chat/1024',
+        })
+        assert.equal(spoof.status, 400, `${owner}: ${JSON.stringify(spoof.body)}`)
+      }
+
+      // 合法取消 → 200 + 原子落 status/closedAt/blockedReason/status_changed/cancel_audit + 可见评论
+      const canceled = await call(base, 'POST', `/api/board/tickets/${ticketId}/cancel`, {
+        expectedVersion: version,
+        owner: 'agent:main',
+        reason: '用户确认需求作废，改走新单 OCV5-999',
+        evidence: 'https://example.invalid/chat/1024',
+      })
+      assert.equal(canceled.status, 200, JSON.stringify(canceled.body))
+      const t = canceled.body.ticket as {
+        status: string
+        closedAt: number | null
+        blockedReason: string | null
+        version: number
+      }
+      assert.equal(t.status, 'canceled')
+      assert.ok(t.closedAt && t.closedAt > 0)
+      assert.equal(t.blockedReason, '用户确认需求作废，改走新单 OCV5-999')
+
+      const acts = listActivities(db, ticketId, { limit: 50, offset: 0 })
+      const audit = acts.filter((a) => a.action === 'cancel_audit').at(-1)
+      assert.ok(audit, JSON.stringify(acts))
+      assert.equal(audit.actor, 'agent')
+      assert.equal(audit.actorId, 'agent:main')
+      assert.equal(audit.fromValue, 'ready')
+      assert.deepEqual(JSON.parse(audit.toValue ?? '{}'), {
+        actor: 'agent',
+        actorId: 'agent:main',
+        identitySource: 'client_owner',
+        from: 'ready',
+        to: 'canceled',
+        reason: '用户确认需求作废，改走新单 OCV5-999',
+        evidence: 'https://example.invalid/chat/1024',
+      })
+      const statusAct = acts
+        .filter((a) => a.action === 'status_changed' && a.toValue === 'canceled')
+        .at(-1)
+      assert.equal(statusAct?.actorId, 'agent:main')
+      const comments = listComments(db, ticketId, { limit: 50, offset: 0 })
+      const note = comments.find((c) => c.body.includes('取消单据（agent，自报身份 agent:main）'))
+      assert.ok(note, JSON.stringify(comments))
+      assert.equal(note.authorKind, 'agent')
+      assert.match(note.body, /理由：用户确认需求作废，改走新单 OCV5-999/)
+      assert.match(note.body, /证据：https:\/\/example\.invalid\/chat\/1024/)
+
+      // 取消后 agent 重开仍 403
+      const reopen = await call(base, 'POST', `/api/board/tickets/${ticketId}/ready`, {
+        expectedVersion: t.version,
+        owner: 'agent:main',
+      })
+      assert.equal(reopen.status, 403, JSON.stringify(reopen.body))
+    })
+
+    // 环境变量 OC_SELFHOST_ENGINE_LOCAL_TURNS=1 判定个人版
+    let envTicketId = ''
+    let envTicketVer = 0
+    await withServer(humanCtx(db), async (base) => {
+      const created = await call(base, 'POST', '/api/board/tickets', {
+        projectId,
+        type: 'chore',
+        title: 'env 个人版取消单',
+      })
+      assert.equal(created.status, 201)
+      envTicketId = (created.body.ticket as { id: string }).id
+      envTicketVer = (created.body.ticket as { version: number }).version
+    })
+    const prevEnv = process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
+    process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = '1'
+    try {
+      await withServer(agentCtx(db), async (base) => {
+        const res = await call(base, 'POST', `/api/board/tickets/${envTicketId}/cancel`, {
+          expectedVersion: envTicketVer,
+          owner: 'agent:coding-assistant',
+          reason: '个人版 env 开启带审计取消',
+          evidence: 'session:env-1024',
+        })
+        assert.equal(res.status, 200, JSON.stringify(res.body))
+        assert.equal((res.body.ticket as { status: string }).status, 'canceled')
+      })
+    } finally {
+      if (prevEnv !== undefined) process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = prevEnv
+      else Reflect.deleteProperty(process.env, 'OC_SELFHOST_ENGINE_LOCAL_TURNS')
+    }
+
+    // human 取消向后兼容:不传 reason/evidence 不额外写审计评论;传了则同步落 cancel_audit
+    await withServer(humanCtx(db), async (base) => {
+      const t1 = await call(base, 'POST', '/api/board/tickets', {
+        projectId,
+        type: 'bug',
+        title: '人工静默取消',
+      })
+      const id1 = (t1.body.ticket as { id: string }).id
+      const ver1 = (t1.body.ticket as { version: number }).version
+      const c1 = await call(base, 'POST', `/api/board/tickets/${id1}/cancel`, {
+        expectedVersion: ver1,
+      })
+      assert.equal(c1.status, 200, JSON.stringify(c1.body))
+      assert.equal((c1.body.ticket as { status: string }).status, 'canceled')
+      assert.equal(
+        listActivities(db, id1, { limit: 50, offset: 0 }).some((a) => a.action === 'cancel_audit'),
+        false,
+      )
+      assert.equal(listComments(db, id1, { limit: 50, offset: 0 }).length, 0)
+
+      const t2 = await call(base, 'POST', '/api/board/tickets', {
+        projectId,
+        type: 'bug',
+        title: '人工带理由取消',
+      })
+      const id2 = (t2.body.ticket as { id: string }).id
+      const ver2 = (t2.body.ticket as { version: number }).version
+      const c2 = await call(base, 'POST', `/api/board/tickets/${id2}/cancel`, {
+        expectedVersion: ver2,
+        reason: '人工确认重复',
+        evidence: 'OCV5-1',
+      })
+      assert.equal(c2.status, 200, JSON.stringify(c2.body))
+      assert.equal((c2.body.ticket as { blockedReason: string }).blockedReason, '人工确认重复')
+      const humanAudit = listActivities(db, id2, { limit: 50, offset: 0 }).find(
+        (a) => a.action === 'cancel_audit',
+      )
+      assert.ok(humanAudit)
+      assert.equal(JSON.parse(humanAudit.toValue ?? '{}').identitySource, 'server_human')
+    })
+
     db.close()
   })
 })

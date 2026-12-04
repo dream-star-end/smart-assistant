@@ -317,3 +317,22 @@ test('lease-loss abort is not a registered human stop: the later human intent st
     })
   } finally { if (taskboardRunControls.get(f.run.id, f.ticket.id, f.run.leaseOwner!)) { f.leave(); taskboardRunControls.finish(f.control) } f.db.close() }
 })
+
+test('agent cancel with audit returns 409 active_execution while a run is pending', async () => {
+  const f = fixture()
+  try {
+    await serverFor({ db: f.db, actor: 'agent', allowAgentCancelWithAudit: true }, async (base) => {
+      const result = await post(base, `/api/board/tickets/${f.ticket.id}/cancel`, {
+        expectedVersion: f.ticket.version,
+        owner: 'agent:main',
+        reason: '用户要求取消',
+        evidence: 'https://example.invalid/chat/1024',
+      })
+      assert.equal(result.status, 409, JSON.stringify(result.body))
+      assert.equal(result.body.code, 'active_execution')
+      assert.equal(getTicket(f.db, f.ticket.id)!.status, 'running')
+      assert.equal(getTicket(f.db, f.ticket.id)!.version, f.ticket.version)
+      assert.equal(getActiveLease(f.db, f.ticket.id)!.id, f.run.id)
+    })
+  } finally { f.leave(); taskboardRunControls.finish(f.control); f.db.close() }
+})

@@ -903,6 +903,9 @@ const ACTIVITY_ACTION_LABEL: Record<string, string> = {
   stage_advanced: '推进了阶段',
   field_updated: '更新了字段',
   relation_added: '添加了关联',
+  close_audit: '记录了关单审计',
+  block_audit: '记录了受阻审计',
+  cancel_audit: '记录了取消审计',
 }
 
 /** 网页对话 sessionKey：`agent:<agentId>:webchat:dm:<peerId>`，peerId = 侧栏 Session.id。 */
@@ -1151,9 +1154,42 @@ export function activityActionLabel(action: string): string {
   return ACTIVITY_ACTION_LABEL[action] ?? action
 }
 
+function formatTicketStatusOrRaw(value: string | undefined): string {
+  if (!value) return '空'
+  return TICKET_STATUS_LABEL[value as TicketStatus] ?? value
+}
+
+function parseAuditPayload(
+  raw: string | null | undefined,
+): { from?: string; to?: string; reason?: string } | null {
+  if (!raw) return null
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const rec = parsed as Record<string, unknown>
+    const from = typeof rec.from === 'string' && rec.from.trim() ? rec.from.trim() : undefined
+    const to = typeof rec.to === 'string' && rec.to.trim() ? rec.to.trim() : undefined
+    const reason =
+      typeof rec.reason === 'string' && rec.reason.trim() ? rec.reason.trim() : undefined
+    if (!from && !to && !reason) return null
+    return { from, to, reason }
+  } catch {
+    return null
+  }
+}
+
 export function formatActivityLine(activity: TicketActivity): string {
   const who = assigneeLabel(activity.actorId) ?? activity.actor
   const verb = activityActionLabel(activity.action)
+  if (activity.field === 'audit') {
+    const parsed = parseAuditPayload(activity.toValue)
+    if (parsed) {
+      const fromLabel = formatTicketStatusOrRaw(parsed.from)
+      const toLabel = formatTicketStatusOrRaw(parsed.to)
+      return `${who} ${verb}：${fromLabel} → ${toLabel}${parsed.reason ? `（理由：${parsed.reason}）` : ''}`
+    }
+    return `${who} ${verb}`
+  }
   if (activity.field && (activity.fromValue || activity.toValue)) {
     const from =
       activity.field === 'status' && activity.fromValue
