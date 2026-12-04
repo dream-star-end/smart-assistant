@@ -11,7 +11,7 @@ import {
   Trash2,
   Wrench,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type RemoteMcpServerView, remoteMcpApi } from "../../../lib/remoteMcpApi";
 import {
   REMOTE_MCP_PRESETS,
@@ -38,6 +38,7 @@ export interface RemoteMcpSectionProps {
   externalOpenApiOpen?: boolean;
   onExternalOpenApiOpenChange?: (open: boolean) => void;
   onConnectorPublished?: () => void;
+  onServersChange?: (servers: RemoteMcpServerView[]) => void;
 }
 
 const AUTH_BADGE_LABEL: Record<RemoteMcpServerView["authType"], string> = {
@@ -62,6 +63,7 @@ export function RemoteMcpSection({
   externalOpenApiOpen,
   onExternalOpenApiOpenChange,
   onConnectorPublished,
+  onServersChange,
 }: RemoteMcpSectionProps) {
   const toast = useToast();
   const [confirm, confirmEl] = useConfirm();
@@ -90,9 +92,17 @@ export function RemoteMcpSection({
     }
   }, [auth]);
 
+  const onServersChangeRef = useRef(onServersChange);
+  onServersChangeRef.current = onServersChange;
+
   useEffect(() => {
     void loadServers();
   }, [loadServers]);
+
+  useEffect(() => {
+    if (!loaded) return;
+    onServersChangeRef.current?.(servers);
+  }, [loaded, servers]);
 
   useEffect(() => {
     if (externalAddOpen) {

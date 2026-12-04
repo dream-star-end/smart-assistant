@@ -1,10 +1,12 @@
 import { loadPluginManagement } from '../../lib/pluginManagementLoader'
-import { ArrowUpRight, Check, Plug, Plus, SearchX, Store } from 'lucide-react'
-import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
+import { ChevronRight, ExternalLink, Plug, RefreshCw, SlidersHorizontal, Store, Trash2 } from 'lucide-react'
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api'
-import { type ConnectorConnection, type ConnectorProvider, type ConnectorsResponse, type DeclarativeCatalogEntry, type DeclarativeConnection, type DeclarativeManagementConnector, type LocalPlugin, type RuntimePluginAccount, type RuntimePluginCatalogEntry, connectorCapabilityLabel, declarativeCapabilityLabel, disabledPluginsOf, enabledPluginsOf, isPublicAuthMode } from '../../lib/connectors'
+import { type ConnectorConnection, type ConnectorProvider, type ConnectorsResponse, type DeclarativeCatalogEntry, type DeclarativeConnection, type DeclarativeManagementConnector, type LocalPlugin, type RuntimePluginAccount, type RuntimePluginCatalogEntry, connectorCapabilityLabel, declarativeCapabilityLabel, disabledPluginsOf, enabledPluginsOf, isOauthAuthMode, isPublicAuthMode } from '../../lib/connectors'
+import { type PluginStoreSectionId, getConsumerStorePresets, getPluginStoreMeta } from '../../lib/pluginStoreCatalog'
+import { type RemoteMcpServerView, remoteMcpApi } from '../../lib/remoteMcpApi'
+import { type RemoteMcpPreset, findMatchingServerForPreset } from '../../lib/remoteMcpPresets'
 import type { AuthSession } from '../../lib/types'
-import { cn } from '../../lib/utils'
 import { Alert, Button, EmptyState, ListSkeleton, PanelHeader, StatusDot, useConfirm, useToast } from '../ui'
 import { managedPluginProvider } from '../../lib/managedPluginProviders'
 import { buildPluginDirectory, pluginAccountState, type UnifiedProvider, unifyProviders } from '../../lib/pluginDirectory'
@@ -13,88 +15,14 @@ import { ManagedBrowserSetupDialog } from './plugins/ManagedBrowserSetupDialog'
 import { LiteratureSetupDialog } from './plugins/LiteratureSetupDialog'
 import { ProviderCard } from './plugins/ProviderCard'
 import { DisabledNote, LocalPluginDetail, PluginDetailBar, PluginRow, type PluginRowModel } from './plugins/PluginList'
+import { PluginDeveloperDrawer } from './plugins/PluginDeveloperDrawer'
+import { PluginStoreDetail } from './plugins/PluginStoreDetail'
+import { PluginStoreHome, type StoreHomeItem } from './plugins/PluginStoreHome'
 import { RuntimePluginCard } from './plugins/RuntimePluginCard'
-import { RemoteMcpSection } from './plugins/RemoteMcpSection'
+import { SimplePresetConnectModal } from './plugins/SimplePresetConnectModal'
 import { type CardNotice, type UnifiedConnection, errText } from './plugins/shared'
 
-const PLUGIN_CATEGORY_HUE: Record<string, string> = {
-  'office-docs': 'var(--iui-c5)',
-  'data-analysis': 'var(--iui-c2)',
-  'coding-dev': 'var(--iui-c6)',
-  'research-academic': 'var(--iui-c1)',
-  'design-creative': 'var(--iui-c4)',
-  'finance-business': 'var(--iui-c3)',
-  'skill-pack': 'var(--iui-c2)',
-}
-
-const BUILTIN_PLUGIN_CATEGORY: Record<string, string> = {
-  github: 'coding-dev',
-  notion: 'office-docs',
-  feishu: 'office-docs',
-  webdav: 'office-docs',
-}
-
-function WorkspacePluginMark({
-  name,
-  category,
-  className,
-}: {
-  name: string
-  category?: string | null
-  className?: string
-}) {
-  const hue = category ? PLUGIN_CATEGORY_HUE[category] : undefined
-  const glyph = (Array.from(name.trim())[0] ?? '?').toUpperCase()
-  return (
-    <span
-      aria-hidden="true"
-      data-category={category ?? undefined}
-      style={hue ? ({ '--mark-hue': hue } as CSSProperties) : undefined}
-      className={cn(
-        'oc-icon-badge size-10 select-none rounded-lg text-section font-semibold tracking-tight',
-        hue &&
-          'bg-[linear-gradient(180deg,color-mix(in_srgb,var(--mark-hue)_19%,var(--surface))_0%,color-mix(in_srgb,var(--mark-hue)_9%,var(--surface))_100%)] text-[color:color-mix(in_srgb,var(--mark-hue)_76%,var(--fg))] ring-1 ring-inset ring-[color:color-mix(in_srgb,var(--mark-hue)_26%,transparent)]',
-        className,
-      )}
-    >
-      {glyph}
-    </span>
-  )
-}
-
-type WorkspacePluginCategory = '内容与社媒' | '办公与协作' | '开发与工具' | '学术与数据' | '本机能力'
-
-const PLUGIN_CATEGORY_ORDER: WorkspacePluginCategory[] = [
-  '办公与协作',
-  '内容与社媒',
-  '开发与工具',
-  '学术与数据',
-  '本机能力',
-]
-
-function resolvePluginCategory(item: {
-  key: string
-  label: string
-  description: string
-  runtime: 'api' | 'browser' | 'cli'
-  rawCategory?: string
-}): WorkspacePluginCategory | null {
-  const hay = `${item.key} ${item.label} ${item.description} ${item.rawCategory ?? ''}`.toLowerCase()
-  if (/(?:weibo|zhihu|bili|douyin|knowledge-planet|twitter|instagram|xiaohongshu|微博|知乎|抖音|知识星球|社媒|内容)/.test(hay)) {
-    return '内容与社媒'
-  }
-  if (/(?:literature|research-academic|data-analysis|finance-business|文献|论文|学术|行情|同花顺|金融|数据)/.test(hay)) {
-    return '学术与数据'
-  }
-  if (/(?:github|linear|jira|gitlab|coding-dev|mcp|仓库|代码|开发|工单)/.test(hay)) {
-    return '开发与工具'
-  }
-  if (/(?:feishu|notion|imap|mail|email|gmail|outlook|webdav|slack|calendar|office-docs|飞书|邮箱|网盘|笔记|文档|办公|日历)/.test(hay)) {
-    return '办公与协作'
-  }
-  if (item.runtime === 'cli') return '本机能力'
-  return null
-}
+const CUSTOM_REMOTE_KEY_PREFIX = 'rmcp:'
 
 /** Plugin settings consume one loader; adapters remain responsible for credential-specific setup. */
 export function ConnectorsTab({
@@ -107,33 +35,48 @@ export function ConnectorsTab({
   externalSearch,
   onExternalSearchChange,
   connectedOnly = false,
+  onConnectedOnlyChange,
   onResetExternalFilters,
+  developerDrawerOpen,
+  onDeveloperDrawerOpenChange,
   remoteMcpCreateOpen,
   onRemoteMcpCreateOpenChange,
   openApiImportOpen,
   onOpenApiImportOpenChange,
 }: {
   auth: AuthSession;
-  /** panel = 管理中心/设置中心传统列表态；workspace = Manus 2.0 全屏工作区宽画布态 */
+  /** panel = 管理中心/设置中心传统列表态；workspace = Codex 风格消费级插件商店态 */
   layout?: 'panel' | 'workspace';
   onOpenMarketplace?: () => void;
   autoAuthorizePluginSlug?: string | null;
   onAutoAuthorizeConsumed?: () => void;
-  /** 在新对话里预填一句话（本机插件详情页「可以这样用」「在对话中登录」）。 */
+  /** 在新对话里预填一句话（商店详情页「试试这样问」/ 本机插件「在对话中登录」）。 */
   onAskInChat?: (text: string) => void;
   /** workspace 态受控搜索词（由顶栏搜索框驱动） */
   externalSearch?: string;
   onExternalSearchChange?: (q: string) => void;
-  /** workspace 态仅查看已连接/已就绪插件（由顶栏「已连接」按钮控制） */
+  /** workspace 态仅查看已安装插件（由顶栏「已安装」按钮或顶部横栏控制） */
   connectedOnly?: boolean;
+  onConnectedOnlyChange?: (next: boolean) => void;
   onResetExternalFilters?: () => void;
+  /** 外部受控打开右上角 ⚙ 高级与开发者配置抽屉 */
+  developerDrawerOpen?: boolean;
+  onDeveloperDrawerOpenChange?: (open: boolean) => void;
   remoteMcpCreateOpen?: boolean;
   onRemoteMcpCreateOpenChange?: (open: boolean) => void;
   openApiImportOpen?: boolean;
   onOpenApiImportOpenChange?: (open: boolean) => void;
 }) {
   const isWorkspace = layout === 'workspace'
-  const [workspaceFilterId, setWorkspaceFilterId] = useState<string>('all')
+  const [storeSection, setStoreSection] = useState<PluginStoreSectionId | 'all'>('all')
+  const [internalDevDrawerOpen, setInternalDevDrawerOpen] = useState(false)
+  const [remoteMcpServers, setRemoteMcpServers] = useState<RemoteMcpServerView[]>([])
+  const [presetConnectTarget, setPresetConnectTarget] = useState<{
+    preset: RemoteMcpPreset
+    editingServer: RemoteMcpServerView | null
+  } | null>(null)
+  const [probingRemoteId, setProbingRemoteId] = useState<string | null>(null)
+  const [togglingRemoteId, setTogglingRemoteId] = useState<string | null>(null)
   const [data, setData] = useState<ConnectorsResponse | null>(null)
   const [declConnections, setDeclConnections] = useState<DeclarativeConnection[]>([])
   const [management, setManagement] = useState<DeclarativeManagementConnector[]>([])
@@ -213,6 +156,101 @@ export function ConnectorsTab({
   }, [reload])
 
   useEffect(() => reload(), [reload]);
+
+  const loadRemoteServers = useCallback(() => {
+    let alive = true
+    remoteMcpApi
+      .listServers(auth)
+      .then((res) => {
+        if (alive) setRemoteMcpServers(Array.isArray(res?.servers) ? res.servers : [])
+      })
+      .catch(() => {
+        if (alive) setRemoteMcpServers([])
+      })
+    return () => {
+      alive = false
+    }
+  }, [auth])
+
+  useEffect(() => loadRemoteServers(), [loadRemoteServers])
+
+  const effectiveDevDrawerOpen = Boolean(
+    developerDrawerOpen || internalDevDrawerOpen || remoteMcpCreateOpen || openApiImportOpen,
+  )
+
+  const setDevDrawerOpen = useCallback(
+    (open: boolean) => {
+      setInternalDevDrawerOpen(open)
+      onDeveloperDrawerOpenChange?.(open)
+      if (!open) {
+        onRemoteMcpCreateOpenChange?.(false)
+        onOpenApiImportOpenChange?.(false)
+      }
+    },
+    [onDeveloperDrawerOpenChange, onRemoteMcpCreateOpenChange, onOpenApiImportOpenChange],
+  )
+
+  const handleToggleRemoteEnabled = useCallback(
+    async (srv: RemoteMcpServerView, nextEnabled: boolean) => {
+      if (togglingRemoteId === srv.id) return
+      setTogglingRemoteId(srv.id)
+      setRemoteMcpServers((prev) =>
+        prev.map((item) => (item.id === srv.id ? { ...item, enabled: nextEnabled } : item)),
+      )
+      try {
+        const res = await remoteMcpApi.updateServer(auth, srv.id, { enabled: nextEnabled })
+        setRemoteMcpServers((prev) => prev.map((item) => (item.id === srv.id ? res.server : item)))
+        toast(nextEnabled ? `已启用「${res.server.name}」` : `已停用「${res.server.name}」`, 'success')
+      } catch (e) {
+        setRemoteMcpServers((prev) =>
+          prev.map((item) => (item.id === srv.id ? { ...item, enabled: srv.enabled } : item)),
+        )
+        toast(errText(e, '更新插件状态失败，请重试'), 'error')
+      } finally {
+        setTogglingRemoteId(null)
+      }
+    },
+    [auth, toast, togglingRemoteId],
+  )
+
+  const handleProbeRemoteServer = useCallback(
+    async (srv: RemoteMcpServerView) => {
+      if (probingRemoteId === srv.id) return
+      setProbingRemoteId(srv.id)
+      try {
+        const res = await remoteMcpApi.probeServer(auth, srv.id)
+        setRemoteMcpServers((prev) => prev.map((item) => (item.id === srv.id ? res.server : item)))
+        toast(`「${res.server.name}」连接正常，可用 ${res.probe.tools.length} 项能力`, 'success')
+      } catch (e) {
+        toast(errText(e, `检测「${srv.name}」连接失败`), 'error')
+        loadRemoteServers()
+      } finally {
+        setProbingRemoteId(null)
+      }
+    },
+    [auth, loadRemoteServers, probingRemoteId, toast],
+  )
+
+  const handleDeleteRemoteServer = useCallback(
+    async (srv: RemoteMcpServerView, displayName: string) => {
+      const ok = await confirm({
+        title: `移除「${displayName}」?`,
+        body: '移除后助手将不再使用该插件，已加密保存的凭据会被同步清理。之后随时可以重新安装。',
+        confirmText: '移除',
+        danger: true,
+      })
+      if (!ok) return
+      try {
+        await remoteMcpApi.deleteServer(auth, srv.id)
+        setRemoteMcpServers((prev) => prev.filter((item) => item.id !== srv.id))
+        toast(`已移除「${displayName}」`, 'success')
+        setSelected((prev) => (prev === `${CUSTOM_REMOTE_KEY_PREFIX}${srv.id}` ? null : prev))
+      } catch (e) {
+        toast(errText(e, `移除「${displayName}」失败`), 'error')
+      }
+    },
+    [auth, confirm, toast],
+  )
 
   /** slug 去重、声明式优先，合并成统一卡片列表（声明式在前，各自保持插入序，渲染稳定）。 */
   const unified = useMemo<UnifiedProvider[]>(
@@ -866,17 +904,419 @@ export function ConnectorsTab({
           reload()
         }}
       />}
+      <SimplePresetConnectModal
+        auth={auth}
+        open={presetConnectTarget != null}
+        preset={presetConnectTarget?.preset ?? null}
+        editingServer={presetConnectTarget?.editingServer ?? null}
+        onClose={() => setPresetConnectTarget(null)}
+        onSaved={(saved) => {
+          setRemoteMcpServers((prev) => {
+            const exists = prev.some((s) => s.id === saved.id)
+            return exists ? prev.map((s) => (s.id === saved.id ? saved : s)) : [saved, ...prev]
+          })
+          toast(
+            presetConnectTarget?.editingServer
+              ? `已更新「${saved.name}」`
+              : `「${saved.name}」已安装并连接就绪`,
+            'success',
+          )
+        }}
+      />
+      <PluginDeveloperDrawer
+        auth={auth}
+        open={effectiveDevDrawerOpen}
+        onOpenChange={setDevDrawerOpen}
+        onServersChange={setRemoteMcpServers}
+        onConnectorPublished={retry}
+        onAskInChat={onAskInChat}
+        onOpenMarketplace={onOpenMarketplace}
+        initialAddOpen={remoteMcpCreateOpen}
+        initialOpenApiOpen={openApiImportOpen}
+      />
       {confirmEl}
     </>
   )
 
-  if (selected && !loading && (selectedCard || selectedLocal)) {
+  const existingPluginSlugSet = useMemo(() => {
+    const out = new Set<string>()
+    for (const c of allCards) out.add(c.key)
+    for (const p of localPlugins) out.add(p.name)
+    return out
+  }, [allCards, localPlugins])
+
+  const consumerStorePresets = useMemo(
+    () => getConsumerStorePresets(existingPluginSlugSet),
+    [existingPluginSlugSet],
+  )
+
+  const matchedServerByPresetSlug = useMemo(() => {
+    const map = new Map<string, RemoteMcpServerView>()
+    for (const preset of consumerStorePresets) {
+      const matched = findMatchingServerForPreset(preset, remoteMcpServers)
+      if (matched) map.set(preset.slug, matched)
+    }
+    return map
+  }, [consumerStorePresets, remoteMcpServers])
+
+  const customRemoteServers = useMemo(() => {
+    const matchedIds = new Set(Array.from(matchedServerByPresetSlug.values()).map((s) => s.id))
+    return remoteMcpServers.filter((srv) => !matchedIds.has(srv.id))
+  }, [matchedServerByPresetSlug, remoteMcpServers])
+
+  const selectedPreset = selected
+    ? consumerStorePresets.find((p) => p.slug === selected)
+    : undefined
+  const selectedCustomServer =
+    selected && selected.startsWith(CUSTOM_REMOTE_KEY_PREFIX)
+      ? remoteMcpServers.find((s) => s.id === selected.slice(CUSTOM_REMOTE_KEY_PREFIX.length))
+      : undefined
+
+  // workspace 态详情页：复刻 Codex 消费级商店详情页（品牌大图标 + 柔和渐变示例卡 + 吸底安装胶囊）
+  if (isWorkspace && selected && !loading) {
+    if (selectedCard || selectedLocal) {
+      const row = rowOf(selected)
+      const dirEntry = directory.get(selected)
+      const rawDescription = selectedLocal
+        ? selectedLocal.description
+        : dirEntry?.description ||
+          (selectedCard?.kind === 'plugin'
+            ? selectedCard.plugin.description
+            : selectedCard?.u.description) ||
+          ''
+      const baseMeta = getPluginStoreMeta(selected, {
+        label: row.label,
+        description: rawDescription,
+      })
+      const meta =
+        selectedLocal && selectedLocal.useCases.length > 0
+          ? {
+              ...baseMeta,
+              displayName: baseMeta.displayName || selectedLocal.displayName,
+              developer: selectedLocal.author.name || baseMeta.developer,
+              samplePrompts: selectedLocal.useCases.slice(0, 3).map((u) => ({
+                mention: baseMeta.displayName || selectedLocal.displayName,
+                prompt: u,
+              })),
+            }
+          : baseMeta
+      const connected = selectedLocal ? true : Boolean(selectedCard?.connected)
+      const canConnect =
+        !selectedLocal &&
+        Boolean(selectedCard) &&
+        preferencesKnown &&
+        row.enabled &&
+        (selectedCard!.kind === 'provider'
+          ? (selectedCard!.u.slug === 'github' &&
+              Boolean(data?.providers.some((p) => p.id === 'github'))) ||
+            selectedCard!.u.system === 'v1' ||
+            selectedCard!.u.management.canBind
+          : selectedCard!.plugin.installedCurrent && selectedCard!.plugin.available)
+
+      let primaryActionLabel = meta.connectActionLabel ?? '安装插件'
+      if (selectedCard?.kind === 'provider') {
+        const u = selectedCard.u
+        const isGithubOauth =
+          u.slug === 'github' && Boolean(data?.providers.some((p) => p.id === 'github'))
+        const isPlatformOauth =
+          u.system === 'declarative' &&
+          u.decl != null &&
+          isOauthAuthMode(u.decl.authMode) &&
+          u.decl.clientProvisioning === 'platform'
+        const isPublic =
+          u.system === 'declarative' && isPublicAuthMode(u.decl?.authMode)
+        if (isGithubOauth || isPlatformOauth) primaryActionLabel = '一键授权安装'
+        else if (isPublic) primaryActionLabel = '一键启用插件'
+        else primaryActionLabel = '安装插件'
+      } else if (selectedCard?.kind === 'plugin') {
+        primaryActionLabel =
+          selectedCard.plugin.slug === 'literature-db' ? '连接账号' : '扫码授权安装'
+      }
+
+      const handleDetailPrimaryAction = () => {
+        if (!selectedCard) return
+        if (selectedCard.kind === 'provider') startBind(selectedCard.u)
+        else {
+          setSetupRuntimeAccountId(null)
+          setSetupRuntimeFor(selectedCard.plugin)
+        }
+      }
+
+      return (
+        <div data-testid="plugin-detail">
+          <PluginStoreDetail
+            slug={selected}
+            meta={meta}
+            description={meta.description || rawDescription}
+            connected={connected}
+            enabled={row.enabled}
+            enablementKnown={preferencesKnown}
+            toggling={toggling === selected}
+            statusText={
+              !preferencesKnown
+                ? '状态读取中'
+                : !row.enabled
+                  ? '已停用'
+                  : connected
+                    ? row.status || '已连接'
+                    : undefined
+            }
+            statusTone={row.enabled ? row.tone : 'neutral'}
+            showEnableToggle={connected || !row.enabled}
+            primaryActionLabel={primaryActionLabel}
+            canConnect={canConnect}
+            onPrimaryAction={canConnect ? handleDetailPrimaryAction : undefined}
+            onBack={() => setSelected(null)}
+            onToggleEnabled={(on) => void setEnabled(selected, meta.displayName, on)}
+            onAskInChat={onAskInChat}
+            notice={
+              <>
+                {preferencesNotice}
+                {!row.enabled && <DisabledNote label={meta.displayName} />}
+              </>
+            }
+            managementContent={
+              selectedLocal ? undefined : selectedCard ? renderCard(selectedCard) : undefined
+            }
+            technicalDisclosure={
+              selectedLocal ? (
+                <LocalPluginDetail plugin={selectedLocal} onAskInChat={onAskInChat} />
+              ) : undefined
+            }
+          />
+          {dialogs}
+        </div>
+      )
+    }
+
+    if (selectedPreset) {
+      const matchedServer = matchedServerByPresetSlug.get(selectedPreset.slug) ?? null
+      const meta = getPluginStoreMeta(selectedPreset.slug, {
+        label: selectedPreset.shortName,
+        description: selectedPreset.summary,
+        developer: selectedPreset.vendor,
+      })
+      const connected = Boolean(matchedServer)
+      const enabled = matchedServer ? matchedServer.enabled : true
+      const broken = Boolean(matchedServer?.lastProbeError)
+      const capabilities =
+        matchedServer && matchedServer.tools.length > 0
+          ? matchedServer.tools
+              .map((t) => (t.description || t.name).trim())
+              .filter(Boolean)
+              .slice(0, 6)
+          : meta.capabilities
+
+      return (
+        <div data-testid="plugin-detail">
+          <PluginStoreDetail
+            slug={selectedPreset.slug}
+            meta={{ ...meta, capabilities }}
+            description={meta.description || selectedPreset.summary}
+            connected={connected}
+            enabled={enabled}
+            toggling={Boolean(matchedServer && togglingRemoteId === matchedServer.id)}
+            statusText={
+              connected
+                ? broken
+                  ? '连接异常'
+                  : enabled
+                    ? '已连接'
+                    : '已停用'
+                : undefined
+            }
+            statusTone={broken ? 'warning' : enabled ? 'success' : 'neutral'}
+            showEnableToggle={connected}
+            primaryActionLabel={meta.connectActionLabel ?? '安装插件'}
+            canConnect={!connected}
+            onPrimaryAction={() =>
+              setPresetConnectTarget({ preset: selectedPreset, editingServer: matchedServer })
+            }
+            onBack={() => setSelected(null)}
+            onToggleEnabled={
+              matchedServer
+                ? (on) => void handleToggleRemoteEnabled(matchedServer, on)
+                : undefined
+            }
+            onAskInChat={onAskInChat}
+            managementHeading="连接与凭据管理"
+            managementContent={
+              matchedServer ? (
+                <div className="oc-surface-card flex flex-col gap-3 rounded-2xl p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-body font-medium text-fg">
+                      <StatusDot
+                        tone={!matchedServer.enabled ? 'neutral' : broken ? 'warning' : 'success'}
+                      />
+                      <span>
+                        {!matchedServer.enabled
+                          ? '已暂时停用'
+                          : broken
+                            ? '最近检测连接异常，建议检查密钥或重测'
+                            : `连接正常 · 已就绪 ${matchedServer.toolCount} 项能力`}
+                      </span>
+                    </div>
+                  </div>
+                  {matchedServer.lastProbeError && (
+                    <Alert tone="warning" density="compact">
+                      {matchedServer.lastProbeError}
+                    </Alert>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() =>
+                        setPresetConnectTarget({
+                          preset: selectedPreset,
+                          editingServer: matchedServer,
+                        })
+                      }
+                    >
+                      更新密钥与设置
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      loading={probingRemoteId === matchedServer.id}
+                      onClick={() => void handleProbeRemoteServer(matchedServer)}
+                    >
+                      <RefreshCw size={13} aria-hidden="true" />
+                      <span>检测连接</span>
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="text-danger hover:text-danger"
+                      onClick={() =>
+                        void handleDeleteRemoteServer(matchedServer, meta.displayName)
+                      }
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                      <span>移除插件</span>
+                    </Button>
+                  </div>
+                </div>
+              ) : undefined
+            }
+            technicalDisclosure={
+              <div className="flex flex-col gap-2">
+                <p>通过 {meta.developer} 提供的云端能力接入，凭据仅在服务端加密托管。</p>
+                <a
+                  href={selectedPreset.consoleUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex w-fit items-center gap-1 font-medium text-accent hover:underline"
+                >
+                  <span>{selectedPreset.consoleLabel}</span>
+                  <ExternalLink size={12} aria-hidden="true" />
+                </a>
+              </div>
+            }
+          />
+          {dialogs}
+        </div>
+      )
+    }
+
+    if (selectedCustomServer) {
+      const meta = getPluginStoreMeta(selectedCustomServer.slug, {
+        label: selectedCustomServer.name,
+        developer: '自定义扩展',
+      })
+      const broken = Boolean(selectedCustomServer.lastProbeError)
+      const capabilities =
+        selectedCustomServer.tools.length > 0
+          ? selectedCustomServer.tools
+              .map((t) => (t.description || t.name).trim())
+              .filter(Boolean)
+              .slice(0, 6)
+          : meta.capabilities
+
+      return (
+        <div data-testid="plugin-detail">
+          <PluginStoreDetail
+            slug={selectedCustomServer.slug}
+            meta={{ ...meta, displayName: selectedCustomServer.name, capabilities }}
+            description={meta.description || `已接入的自定义扩展插件，当前可用 ${selectedCustomServer.toolCount} 项能力。`}
+            connected={true}
+            enabled={selectedCustomServer.enabled}
+            toggling={togglingRemoteId === selectedCustomServer.id}
+            statusText={
+              broken ? '连接异常' : selectedCustomServer.enabled ? '已连接' : '已停用'
+            }
+            statusTone={broken ? 'warning' : selectedCustomServer.enabled ? 'success' : 'neutral'}
+            showEnableToggle={true}
+            onBack={() => setSelected(null)}
+            onToggleEnabled={(on) => void handleToggleRemoteEnabled(selectedCustomServer, on)}
+            onAskInChat={onAskInChat}
+            managementHeading="连接与配置"
+            managementContent={
+              <div className="oc-surface-card flex flex-col gap-3 rounded-2xl p-4">
+                <div className="flex items-center gap-2 text-body font-medium text-fg">
+                  <StatusDot
+                    tone={
+                      !selectedCustomServer.enabled ? 'neutral' : broken ? 'warning' : 'success'
+                    }
+                  />
+                  <span>
+                    {!selectedCustomServer.enabled
+                      ? '已暂时停用'
+                      : broken
+                        ? '最近检测连接异常'
+                        : `连接正常 · 可用 ${selectedCustomServer.toolCount} 项能力`}
+                  </span>
+                </div>
+                {selectedCustomServer.lastProbeError && (
+                  <Alert tone="warning" density="compact">
+                    {selectedCustomServer.lastProbeError}
+                  </Alert>
+                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setDevDrawerOpen(true)}
+                  >
+                    在高级设置中编辑
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    loading={probingRemoteId === selectedCustomServer.id}
+                    onClick={() => void handleProbeRemoteServer(selectedCustomServer)}
+                  >
+                    <RefreshCw size={13} aria-hidden="true" />
+                    <span>检测连接</span>
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="text-danger hover:text-danger"
+                    onClick={() =>
+                      void handleDeleteRemoteServer(
+                        selectedCustomServer,
+                        selectedCustomServer.name,
+                      )
+                    }
+                  >
+                    <Trash2 size={13} aria-hidden="true" />
+                    <span>移除插件</span>
+                  </Button>
+                </div>
+              </div>
+            }
+          />
+          {dialogs}
+        </div>
+      )
+    }
+  }
+
+  if (!isWorkspace && selected && !loading && (selectedCard || selectedLocal)) {
     const row = rowOf(selected)
     return (
-      <div
-        className={cn('flex flex-col', isWorkspace ? 'mx-auto w-full max-w-3xl pb-6' : 'px-4 pb-4 pt-3')}
-        data-testid="plugin-detail"
-      >
+      <div className="flex flex-col px-4 pb-4 pt-3" data-testid="plugin-detail">
         <PluginDetailBar
           row={row}
           busy={!preferencesKnown || toggling === selected}
@@ -896,73 +1336,70 @@ export function ConnectorsTab({
   }
 
   if (isWorkspace) {
-    type WorkspacePluginItem = {
-      key: string
-      label: string
-      description: string
-      connected: boolean
-      canConnect: boolean
-      broken: boolean
-      row: PluginRowModel
-      category: WorkspacePluginCategory | null
-      cardMarkCategory?: string
-      card?: CatalogCard
-    }
+    const cardByKey = new Map<string, CatalogCard>(allCards.map((c) => [c.key, c]))
+    const presetByKey = new Map<string, RemoteMcpPreset>(
+      consumerStorePresets.map((p) => [p.slug, p]),
+    )
+    const customServerByKey = new Map<string, RemoteMcpServerView>(
+      customRemoteServers.map((s) => [`${CUSTOM_REMOTE_KEY_PREFIX}${s.id}`, s]),
+    )
 
-    const workspaceItems: WorkspacePluginItem[] = [
-      ...connectedCards.map((c) => {
+    const storeItems: StoreHomeItem[] = [
+      ...connectedCards.map((c): StoreHomeItem => {
         const row = rowOf(c.key)
         const dirEntry = directory.get(c.key)
-        const description =
+        const rawDesc =
           dirEntry?.description ||
           (c.kind === 'plugin' ? c.plugin.description : c.u.description) ||
           ''
+        const meta = getPluginStoreMeta(c.key, { label: row.label, description: rawDesc })
         return {
           key: c.key,
-          label: row.label,
-          description,
+          meta,
+          label: meta.displayName,
+          tagline: meta.tagline,
+          searchHaystack: `${meta.displayName} ${row.label} ${c.key} ${meta.tagline} ${rawDesc} ${meta.developer}`.toLowerCase(),
           connected: true,
+          enabled: row.enabled,
+          enablementKnown: preferencesKnown,
           canConnect: false,
           broken: c.broken > 0,
-          row,
-          category: resolvePluginCategory({
-            key: c.key,
-            label: row.label,
-            description,
-            runtime: row.runtime,
-            rawCategory: dirEntry?.category,
-          }),
-          cardMarkCategory: dirEntry?.category ?? BUILTIN_PLUGIN_CATEGORY[c.key],
-          card: c,
+          statusLabel: row.enabled ? row.status || '已连接' : '已停用',
+          statusTone: row.enabled ? row.tone : 'neutral',
+          canToggle: true,
         }
       }),
-      ...localPlugins.map((p) => {
+      ...localPlugins.map((p): StoreHomeItem => {
         const row = rowOf(p.name)
+        const meta = getPluginStoreMeta(p.name, {
+          label: row.label,
+          description: p.description,
+          developer: p.author.name,
+        })
         return {
           key: p.name,
-          label: row.label,
-          description: p.description || '',
+          meta,
+          label: meta.displayName,
+          tagline: meta.tagline,
+          searchHaystack: `${meta.displayName} ${row.label} ${p.name} ${meta.tagline} ${p.description} ${meta.developer}`.toLowerCase(),
           connected: true,
+          enabled: row.enabled,
+          enablementKnown: preferencesKnown,
           canConnect: false,
           broken: false,
-          row,
-          category: resolvePluginCategory({
-            key: p.name,
-            label: row.label,
-            description: p.description || '',
-            runtime: 'cli',
-            rawCategory: p.category,
-          }),
-          cardMarkCategory: p.category ?? BUILTIN_PLUGIN_CATEGORY[p.name],
+          statusLabel: row.enabled ? row.status || '可直接使用' : '已停用',
+          statusTone: row.enabled ? row.tone : 'neutral',
+          canToggle: true,
         }
       }),
-      ...availableCards.map((c) => {
+      ...availableCards.map((c): StoreHomeItem => {
         const row = rowOf(c.key)
         const dirEntry = directory.get(c.key)
-        const description =
+        const rawDesc =
           dirEntry?.description ||
           (c.kind === 'plugin' ? c.plugin.description : c.u.description) ||
           ''
+        const meta = getPluginStoreMeta(c.key, { label: row.label, description: rawDesc })
         const canConnect =
           preferencesKnown &&
           row.enabled &&
@@ -973,73 +1410,106 @@ export function ConnectorsTab({
             : c.plugin.installedCurrent && c.plugin.available)
         return {
           key: c.key,
-          label: row.label,
-          description,
+          meta,
+          label: meta.displayName,
+          tagline: meta.tagline,
+          searchHaystack: `${meta.displayName} ${row.label} ${c.key} ${meta.tagline} ${rawDesc} ${meta.developer}`.toLowerCase(),
           connected: false,
+          enabled: row.enabled,
+          enablementKnown: preferencesKnown,
           canConnect,
           broken: false,
-          row,
-          category: resolvePluginCategory({
-            key: c.key,
-            label: row.label,
-            description,
-            runtime: row.runtime,
-            rawCategory: dirEntry?.category,
-          }),
-          cardMarkCategory: dirEntry?.category ?? BUILTIN_PLUGIN_CATEGORY[c.key],
-          card: c,
+          statusLabel: row.status || '未连接',
+          statusTone: row.enabled ? row.tone : 'neutral',
+          canToggle: true,
+        }
+      }),
+      ...consumerStorePresets.map((preset): StoreHomeItem => {
+        const matched = matchedServerByPresetSlug.get(preset.slug)
+        const meta = getPluginStoreMeta(preset.slug, {
+          label: preset.shortName,
+          description: preset.summary,
+          developer: preset.vendor,
+        })
+        const connected = Boolean(matched)
+        const enabled = matched ? matched.enabled : true
+        const broken = Boolean(matched?.lastProbeError)
+        return {
+          key: preset.slug,
+          meta,
+          label: meta.displayName,
+          tagline: meta.tagline,
+          searchHaystack: `${meta.displayName} ${preset.name} ${preset.shortName} ${preset.slug} ${meta.tagline} ${preset.summary} ${preset.vendor} ${preset.keywords.join(' ')}`.toLowerCase(),
+          connected,
+          enabled,
+          enablementKnown: true,
+          canConnect: !connected,
+          broken,
+          statusLabel: connected ? (broken ? '连接异常' : enabled ? '已连接' : '已停用') : '未连接',
+          statusTone: broken ? 'warning' : connected && enabled ? 'success' : 'neutral',
+          canToggle: connected,
+        }
+      }),
+      ...customRemoteServers.map((srv): StoreHomeItem => {
+        const key = `${CUSTOM_REMOTE_KEY_PREFIX}${srv.id}`
+        const meta = getPluginStoreMeta(srv.slug, {
+          label: srv.name,
+          developer: '自定义扩展',
+        })
+        const broken = Boolean(srv.lastProbeError)
+        return {
+          key,
+          meta: { ...meta, displayName: srv.name },
+          label: srv.name,
+          tagline:
+            srv.tools.length > 0
+              ? `已接入 ${srv.toolCount} 项能力，可在对话中直接调用`
+              : meta.tagline,
+          searchHaystack: `${srv.name} ${srv.slug} ${srv.tools.map((t) => `${t.name} ${t.description ?? ''}`).join(' ')}`.toLowerCase(),
+          connected: true,
+          enabled: srv.enabled,
+          enablementKnown: true,
+          canConnect: false,
+          broken,
+          statusLabel: broken ? '连接异常' : srv.enabled ? '已连接' : '已停用',
+          statusTone: broken ? 'warning' : srv.enabled ? 'success' : 'neutral',
+          canToggle: true,
         }
       }),
     ]
 
-    const connectedCount = workspaceItems.filter((it) => it.connected).length
-    const availableCount = workspaceItems.filter((it) => !it.connected).length
-    const filterPills: Array<{ id: string; label: string; count: number }> = [
-      { id: 'all', label: '全部', count: workspaceItems.length },
-    ]
-    if (connectedCount > 0) filterPills.push({ id: 'status:connected', label: '已连接', count: connectedCount })
-    if (availableCount > 0) filterPills.push({ id: 'status:available', label: '可接入', count: availableCount })
-    for (const cat of PLUGIN_CATEGORY_ORDER) {
-      const cnt = workspaceItems.filter((it) => it.category === cat).length
-      if (cnt > 0) filterPills.push({ id: `cat:${cat}`, label: cat, count: cnt })
-    }
-
-    const effectiveFilter = filterPills.some((p) => p.id === workspaceFilterId)
-      ? workspaceFilterId
-      : 'all'
-    const searchNeedle = (externalSearch ?? '').trim().toLowerCase()
-    const visibleItems = workspaceItems.filter((it) => {
-      if (connectedOnly && !it.connected) return false
-      if (effectiveFilter === 'status:connected' && !it.connected) return false
-      if (effectiveFilter === 'status:available' && it.connected) return false
-      if (effectiveFilter.startsWith('cat:') && it.category !== effectiveFilter.slice(4)) return false
-      if (searchNeedle) {
-        const hay = `${it.label} ${it.key} ${it.description} ${it.row.status}`.toLowerCase()
-        if (!hay.includes(searchNeedle)) return false
+    const handleStoreQuickConnect = (item: StoreHomeItem) => {
+      const preset = presetByKey.get(item.key)
+      if (preset) {
+        setPresetConnectTarget({
+          preset,
+          editingServer: matchedServerByPresetSlug.get(preset.slug) ?? null,
+        })
+        return
       }
-      return true
-    })
-
-    // 顶部精选推荐横条：完全基于真实已加载插件提炼最多 3 张（绝不造假数据）
-    const featuredItems =
-      !searchNeedle && !connectedOnly && effectiveFilter === 'all' && workspaceItems.length > 0
-        ? [
-            ...workspaceItems.filter((it) => it.connected && it.row.enabled),
-            ...workspaceItems.filter((it) => !it.connected && it.canConnect),
-            ...workspaceItems,
-          ]
-            .filter((item, idx, arr) => arr.findIndex((x) => x.key === item.key) === idx)
-            .slice(0, 3)
-        : []
-
-    const handleQuickConnect = (item: WorkspacePluginItem) => {
+      const card = cardByKey.get(item.key)
       setSelected(item.key)
-      if (!item.card) return
-      if (item.card.kind === 'provider') startBind(item.card.u)
+      if (!card) return
+      if (card.kind === 'provider') startBind(card.u)
       else {
         setSetupRuntimeAccountId(null)
-        setSetupRuntimeFor(item.card.plugin)
+        setSetupRuntimeFor(card.plugin)
       }
+    }
+
+    const handleStoreToggleEnabled = (item: StoreHomeItem, nextEnabled: boolean) => {
+      const preset = presetByKey.get(item.key)
+      if (preset) {
+        const matched = matchedServerByPresetSlug.get(preset.slug)
+        if (matched) void handleToggleRemoteEnabled(matched, nextEnabled)
+        return
+      }
+      const customSrv = customServerByKey.get(item.key)
+      if (customSrv) {
+        void handleToggleRemoteEnabled(customSrv, nextEnabled)
+        return
+      }
+      void setEnabled(item.key, item.label, nextEnabled)
     }
 
     return (
@@ -1081,232 +1551,28 @@ export function ConnectorsTab({
           </Alert>
         )}
 
-        {loading ? (
-          <div className="flex flex-col gap-5">
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
-              {[0, 1, 2].map((i) => (
-                <div key={i} className="h-[118px] animate-pulse rounded-2xl border border-border bg-surface/80" />
-              ))}
-            </div>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              {[0, 1, 2, 3].map((i) => (
-                <div key={i} className="h-[88px] animate-pulse rounded-2xl border border-border bg-surface/80" />
-              ))}
-            </div>
-          </div>
-        ) : workspaceItems.length === 0 && !err ? (
-          <div className="rounded-2xl border border-border bg-surface py-6">
-            <EmptyState
-              icon={Plug}
-              title="还没有插件"
-              hint="从市场安装后，就能把邮箱、网盘、笔记等账号交给助手使用。"
-              action={
-                onOpenMarketplace && (
-                  <Button size="sm" variant="primary" onClick={onOpenMarketplace}>
-                    <Store size={14} strokeWidth={1.75} /> 去能力市场看看
-                  </Button>
-                )
-              }
-            />
-          </div>
-        ) : (
-          <>
-            {/* 顶部精选推荐横条（对标 Manus 2.0 04-plugins-skills.png：最多 3 张真实插件白底高亮卡） */}
-            {featuredItems.length > 0 && (
-              <div
-                data-testid="plugins-featured-strip"
-                className="grid grid-cols-1 gap-3.5 sm:grid-cols-3"
-              >
-                {featuredItems.map((item) => (
-                  <button
-                    key={item.key}
-                    type="button"
-                    onClick={() => setSelected(item.key)}
-                    className="oc-manus-banner group flex min-h-[118px] flex-col justify-between gap-3 p-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    data-interactive="true"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <WorkspacePluginMark
-                        name={item.label}
-                        category={item.cardMarkCategory}
-                        className="size-9 rounded-xl text-body"
-                      />
-                      <span className="inline-flex items-center gap-1 rounded-full bg-hover px-2 py-0.5 text-caption font-medium text-muted">
-                        <StatusDot tone={item.row.enabled ? item.row.tone : 'neutral'} />
-                        <span>{item.row.enabled ? (item.connected ? '已就绪' : '可接入') : '已停用'}</span>
-                      </span>
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-section font-semibold text-fg">
-                        <span className="truncate">{item.label}</span>
-                        <ArrowUpRight
-                          size={13}
-                          strokeWidth={1.8}
-                          aria-hidden="true"
-                          className="shrink-0 text-faint transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-fg"
-                        />
-                      </div>
-                      <p className="mt-1 line-clamp-2 text-meta leading-relaxed text-muted">
-                        {item.description || '点击查看授权方式、可用动作与权限开关。'}
-                      </p>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {/* 中部清爽分类筛选胶囊（动态隐藏空类） */}
-            {filterPills.length > 1 && (
-              <div
-                className="flex flex-wrap items-center gap-1"
-                role="group"
-                aria-label="插件分类筛选"
-              >
-                {filterPills.map((pill) => {
-                  const active = effectiveFilter === pill.id
-                  return (
-                    <button
-                      key={pill.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setWorkspaceFilterId(pill.id)}
-                      className={cn(
-                        'oc-btn-tactile min-h-8 rounded-lg px-3 py-1 text-body outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11',
-                        active
-                          ? 'bg-sidebar-active font-medium text-fg'
-                          : 'text-muted hover:bg-hover hover:text-fg',
-                      )}
-                    >
-                      {pill.label}
-                    </button>
-                  )
-                })}
-              </div>
-            )}
-
-            {/* 主体 2 列横向精致插件卡（对标 Manus 2.0 04-plugins-skills.png） */}
-            {visibleItems.length === 0 ? (
-              <div className="rounded-2xl border border-border bg-surface py-6">
-                <EmptyState
-                  icon={SearchX}
-                  title="没有匹配的插件"
-                  hint={
-                    searchNeedle
-                      ? `没有名称或说明包含「${(externalSearch ?? '').trim()}」的插件。`
-                      : connectedOnly
-                        ? '还没有已连接的插件，可以先选择下方插件完成授权。'
-                        : '当前分类下暂无插件。'
-                  }
-                  action={
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => {
-                        setWorkspaceFilterId('all')
-                        onExternalSearchChange?.('')
-                        onResetExternalFilters?.()
-                      }}
-                    >
-                      清除筛选
-                    </Button>
-                  }
-                />
-              </div>
-            ) : (
-              <ul
-                data-testid="plugins-workspace-grid"
-                className="grid grid-cols-1 gap-3 md:grid-cols-2"
-              >
-                {visibleItems.map((item) => (
-                  <li
-                    key={item.key}
-                    data-plugin-card={item.key}
-                    className="oc-manus-skill-card group relative flex items-center gap-3.5 p-4"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setSelected(item.key)}
-                      aria-label={`${item.label}：${item.row.status}，打开设置`}
-                      className="flex min-w-0 flex-1 items-center gap-3.5 rounded-xl text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      <WorkspacePluginMark
-                        name={item.label}
-                        category={item.cardMarkCategory}
-                        className="size-10 shrink-0 rounded-xl"
-                      />
-                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className="flex min-w-0 items-center gap-2">
-                          <span className="truncate text-section font-semibold text-fg">
-                            {item.label}
-                          </span>
-                          <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-hover px-1.5 py-0.5 text-caption font-medium text-muted">
-                            <StatusDot tone={item.row.enabled ? item.row.tone : 'neutral'} />
-                            <span>
-                              {item.row.enablementKnown === false
-                                ? '状态未知'
-                                : item.row.enabled
-                                  ? item.row.status
-                                  : '已停用'}
-                            </span>
-                          </span>
-                        </span>
-                        <span className="line-clamp-2 text-meta leading-relaxed text-muted">
-                          {item.description || '点击查看插件配置、授权账号与权限控制。'}
-                        </span>
-                      </span>
-                    </button>
-
-                    {/* 右侧极简 + / ✓ 操作钮（对标 Manus 2.0） */}
-                    {item.connected && item.row.enabled ? (
-                      <button
-                        type="button"
-                        onClick={() => setSelected(item.key)}
-                        aria-label={`管理「${item.label}」`}
-                        title="已连接，点击管理设置"
-                        className={cn(
-                          'oc-btn-tactile flex size-8 shrink-0 items-center justify-center rounded-lg border border-transparent text-muted transition-colors hover:border-border hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11',
-                          item.broken && 'text-warning',
-                        )}
-                      >
-                        <Check size={16} strokeWidth={2} aria-hidden="true" />
-                      </button>
-                    ) : item.canConnect ? (
-                      <button
-                        type="button"
-                        onClick={() => handleQuickConnect(item)}
-                        aria-label={`连接「${item.label}」`}
-                        title={`连接「${item.label}」`}
-                        className="oc-btn-tactile flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-surface text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11"
-                      >
-                        <Plus size={16} strokeWidth={1.85} aria-hidden="true" />
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setSelected(item.key)}
-                        aria-label={`配置「${item.label}」`}
-                        title="点击查看详情与开关"
-                        className="oc-btn-tactile flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/75 bg-surface text-faint transition-colors hover:border-border-strong hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11"
-                      >
-                        <Plus size={16} strokeWidth={1.75} aria-hidden="true" />
-                      </button>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </>
-        )}
-
-        <RemoteMcpSection
-          auth={auth}
-          searchNeedle={externalSearch ?? ""}
-          connectedOnly={connectedOnly}
-          externalAddOpen={remoteMcpCreateOpen}
-          onExternalAddOpenChange={onRemoteMcpCreateOpenChange}
-          externalOpenApiOpen={openApiImportOpen}
-          onExternalOpenApiOpenChange={onOpenApiImportOpenChange}
-          onConnectorPublished={retry}
+        <PluginStoreHome
+          items={storeItems}
+          loading={loading}
+          searchQuery={externalSearch ?? ''}
+          installedOnly={connectedOnly}
+          activeSection={storeSection}
+          onSectionChange={setStoreSection}
+          onToggleInstalledOnly={(next) => {
+            if (onConnectedOnlyChange) onConnectedOnlyChange(next)
+            else if (!next) onResetExternalFilters?.()
+          }}
+          onResetFilters={() => {
+            setStoreSection('all')
+            onExternalSearchChange?.('')
+            if (onConnectedOnlyChange) onConnectedOnlyChange(false)
+            else onResetExternalFilters?.()
+          }}
+          onOpenDetail={(key) => setSelected(key)}
+          onQuickConnect={handleStoreQuickConnect}
+          onToggleEnabled={handleStoreToggleEnabled}
+          onOpenMarketplace={onOpenMarketplace}
+          onOpenDeveloperDrawer={() => setDevDrawerOpen(true)}
         />
 
         {dialogs}
@@ -1411,14 +1677,29 @@ export function ConnectorsTab({
           </>
         )}
 
-        <RemoteMcpSection
-          auth={auth}
-          externalAddOpen={remoteMcpCreateOpen}
-          onExternalAddOpenChange={onRemoteMcpCreateOpenChange}
-          externalOpenApiOpen={openApiImportOpen}
-          onExternalOpenApiOpenChange={onOpenApiImportOpenChange}
-          onConnectorPublished={retry}
-        />
+        <button
+          type="button"
+          data-testid="panel-open-developer-drawer"
+          onClick={() => setDevDrawerOpen(true)}
+          className="oc-surface-card oc-surface-card-hover mt-3 flex w-full items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <span className="flex min-w-0 items-center gap-3">
+            <span className="oc-icon-badge size-9 rounded-lg" aria-hidden="true">
+              <SlidersHorizontal size={16} strokeWidth={1.75} />
+            </span>
+            <span className="min-w-0">
+              <span className="block truncate text-body font-medium text-fg">
+                高级与开发者配置
+              </span>
+              <span className="block truncate text-caption text-muted">
+                {remoteMcpServers.length > 0
+                  ? `已配置 ${remoteMcpServers.length} 个自定义扩展，点此管理 MCP 与 OpenAPI`
+                  : '管理自定义 MCP 服务或导入 OpenAPI 接口'}
+              </span>
+            </span>
+          </span>
+          <ChevronRight size={16} className="shrink-0 text-faint" aria-hidden="true" />
+        </button>
       </div>
 
       {dialogs}

@@ -396,8 +396,85 @@ body { background: var(--bg); color: var(--fg); font-family: var(--font-sans); f
     .oc-indeterminate-bar::after { transform: translateX(-105%); animation: oc-indeterminate-slide 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .oc-surface-card-hover:hover, .oc-surface-card-hover:active, .oc-btn-tactile:active:not(:disabled):not([aria-disabled="true"]), .oc-icon-btn-tactile:active:not(:disabled), .oc-spring-press:active:not(:disabled):not([aria-disabled="true"]), .oc-hover-lift:hover, .oc-icon-nudge:hover svg, .group:hover .oc-skill-badge { transform: none; }
+    .oc-surface-card-hover:hover, .oc-surface-card-hover:active, .oc-btn-tactile:active:not(:disabled):not([aria-disabled="true"]), .oc-icon-btn-tactile:active:not(:disabled), .oc-spring-press:active:not(:disabled):not([aria-disabled="true"]), .oc-hover-lift:hover, .oc-icon-nudge:hover svg, .group:hover .oc-skill-badge, .oc-plugin-installed-tile:hover { transform: none; }
   }
+  /* Codex-inspired consumer plugin store surfaces, brand tiles & pastel prompt showcase */
+  .oc-plugin-installed-tile { background-color: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-soft); transition: transform 160ms var(--ease-spring), border-color 150ms var(--ease-standard), box-shadow 180ms var(--ease-standard); }
+  @media (hover: hover) {
+    .oc-plugin-installed-tile:hover { transform: translateY(-2px); border-color: var(--border-strong); box-shadow: 0 6px 16px -6px rgba(0, 0, 0, 0.1), 0 2px 4px rgba(0, 0, 0, 0.04); }
+    .dark .oc-plugin-installed-tile:hover { border-color: color-mix(in srgb, var(--fg) 18%, transparent); box-shadow: 0 8px 20px -6px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08); }
+  }
+  .oc-plugin-installed-tile:active { transform: scale(0.96); }
+  .oc-plugin-store-row { transition: background-color 140ms var(--ease-standard), border-color 150ms var(--ease-standard); }
+  @media (hover: hover) {
+    .oc-plugin-store-row:hover { background-color: color-mix(in srgb, var(--fg) 3.2%, transparent); }
+    .dark .oc-plugin-store-row:hover { background-color: color-mix(in srgb, var(--fg) 4.8%, transparent); }
+  }
+  .oc-plugin-hero-grad-sky { background: linear-gradient(135deg, #d7ebff 0%, #e4f1fb 48%, #d2eee2 100%); }
+  .dark .oc-plugin-hero-grad-sky { background: linear-gradient(135deg, rgba(44, 118, 206, 0.28) 0%, rgba(40, 88, 138, 0.22) 50%, rgba(34, 146, 118, 0.24) 100%); }
+  .oc-plugin-hero-grad-mint { background: linear-gradient(135deg, #d6f2e7 0%, #e4f5f0 50%, #d8ebfc 100%); }
+  .dark .oc-plugin-hero-grad-mint { background: linear-gradient(135deg, rgba(28, 148, 114, 0.28) 0%, rgba(36, 114, 118, 0.2) 50%, rgba(44, 112, 194, 0.24) 100%); }
+  .oc-plugin-hero-grad-violet { background: linear-gradient(135deg, #e7e2ff 0%, #eef0ff 50%, #daeaff 100%); }
+  .dark .oc-plugin-hero-grad-violet { background: linear-gradient(135deg, rgba(110, 88, 214, 0.28) 0%, rgba(76, 86, 178, 0.22) 50%, rgba(48, 112, 198, 0.24) 100%); }
+  .oc-plugin-hero-grad-amber { background: linear-gradient(135deg, #fae8d4 0%, #fbf0e4 50%, #e8effa 100%); }
+  .dark .oc-plugin-hero-grad-amber { background: linear-gradient(135deg, rgba(196, 128, 42, 0.26) 0%, rgba(148, 98, 52, 0.2) 50%, rgba(56, 92, 152, 0.22) 100%); }
+  .oc-plugin-hero-grad-rose { background: linear-gradient(135deg, #fbe2ea 0%, #f9edf2 50%, #e6ecfc 100%); }
+  .dark .oc-plugin-hero-grad-rose { background: linear-gradient(135deg, rgba(194, 68, 110, 0.26) 0%, rgba(138, 68, 108, 0.2) 50%, rgba(58, 96, 172, 0.22) 100%); }
+  .oc-plugin-hero-grad-slate { background: linear-gradient(135deg, #e5eaf2 0%, #eef1f6 50%, #e0ecea 100%); }
+  .dark .oc-plugin-hero-grad-slate { background: linear-gradient(135deg, rgba(110, 126, 152, 0.26) 0%, rgba(86, 98, 118, 0.2) 50%, rgba(52, 114, 112, 0.22) 100%); }
+  .oc-plugin-prompt-pill { background-color: rgba(255, 255, 255, 0.84); border: 1px solid rgba(255, 255, 255, 0.72); box-shadow: 0 2px 10px -2px rgba(15, 23, 42, 0.06); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); transition: transform 150ms var(--ease-spring), background-color 140ms var(--ease-standard), box-shadow 160ms var(--ease-standard); }
+  .dark .oc-plugin-prompt-pill { background-color: rgba(30, 30, 34, 0.78); border: 1px solid rgba(255, 255, 255, 0.1); box-shadow: 0 4px 14px -2px rgba(0, 0, 0, 0.36); }
+  @media (hover: hover) {
+    .oc-plugin-prompt-pill:hover { background-color: rgba(255, 255, 255, 0.96); box-shadow: 0 6px 18px -4px rgba(15, 23, 42, 0.1); transform: translateY(-1px); }
+    .dark .oc-plugin-prompt-pill:hover { background-color: rgba(42, 42, 48, 0.9); border-color: rgba(255, 255, 255, 0.18); }
+  }
+  .oc-plugin-prompt-pill:active { transform: scale(0.99); }
+  /* Authentic brand icon palettes (centralized in styles.css so TSX stays 100% token-clean) */
+  .oc-brand-tile { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; border: 1px solid var(--border); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.65); }
+  .dark .oc-brand-tile { border-color: color-mix(in srgb, var(--fg) 12%, transparent); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.08); }
+  .oc-brand-github { background-color: #181717; color: #ffffff; border-color: rgba(0, 0, 0, 0.12); }
+  .dark .oc-brand-github { background-color: #24292f; color: #f6f8fa; }
+  .oc-brand-notion { background-color: #ffffff; color: #191919; }
+  .dark .oc-brand-notion { background-color: #26262a; color: #f5f5f4; }
+  .oc-brand-feishu { background: linear-gradient(135deg, #ebf9ff 0%, #e8f5ff 100%); color: #00b894; --brand-secondary: #2b7afb; }
+  .dark .oc-brand-feishu { background: linear-gradient(135deg, #132934 0%, #16243a 100%); color: #2ee6b8; --brand-secondary: #62a3ff; }
+  .oc-brand-mail { background: linear-gradient(135deg, #fff5f5 0%, #fee8e8 100%); color: #e03e36; --brand-secondary: #2b7afb; }
+  .dark .oc-brand-mail { background: linear-gradient(135deg, #321b1d 0%, #2b181b 100%); color: #ff6b63; --brand-secondary: #6cb0ff; }
+  .oc-brand-webdav { background: linear-gradient(135deg, #eef6ff 0%, #e1efff 100%); color: #2563eb; --brand-secondary: #0ea5e9; }
+  .dark .oc-brand-webdav { background: linear-gradient(135deg, #162338 0%, #132a3a 100%); color: #60a5fa; --brand-secondary: #38bdf8; }
+  .oc-brand-amap { background: linear-gradient(135deg, #e8f4ff 0%, #dbeeff 100%); color: #1677ff; --brand-secondary: #00b96b; }
+  .dark .oc-brand-amap { background: linear-gradient(135deg, #13253c 0%, #122c38 100%); color: #5ca5ff; --brand-secondary: #34d399; }
+  .oc-brand-baidu { background: linear-gradient(135deg, #eef2ff 0%, #e4ebff 100%); color: #2932e1; --brand-secondary: #ef4444; }
+  .dark .oc-brand-baidu { background: linear-gradient(135deg, #181e3b 0%, #201a32 100%); color: #7c8cff; --brand-secondary: #f87171; }
+  .oc-brand-tencent { background: linear-gradient(135deg, #e9f7ff 0%, #e2f5ec 100%); color: #0052d9; --brand-secondary: #00a870; }
+  .dark .oc-brand-tencent { background: linear-gradient(135deg, #13243b 0%, #122c28 100%); color: #66a3ff; --brand-secondary: #34d399; }
+  .oc-brand-bailian { background: linear-gradient(135deg, #f1edff 0%, #e6efff 100%); color: #615ced; --brand-secondary: #ff6a00; }
+  .dark .oc-brand-bailian { background: linear-gradient(135deg, #211c3c 0%, #19243d 100%); color: #a59eff; --brand-secondary: #ff944d; }
+  .oc-brand-bocha { background: linear-gradient(135deg, #eaf5ff 0%, #e8eeff 100%); color: #1d4ed8; --brand-secondary: #06b6d4; }
+  .dark .oc-brand-bocha { background: linear-gradient(135deg, #15223b 0%, #142a38 100%); color: #60a5fa; --brand-secondary: #22d3ee; }
+  .oc-brand-dingtalk { background: linear-gradient(135deg, #e7f3ff 0%, #dcedff 100%); color: #007fff; --brand-secondary: #38bdf8; }
+  .dark .oc-brand-dingtalk { background: linear-gradient(135deg, #12263d 0%, #142c44 100%); color: #54adff; --brand-secondary: #7dd3fc; }
+  .oc-brand-wecom { background: linear-gradient(135deg, #e8f4ff 0%, #e6f8ef 100%); color: #2481e8; --brand-secondary: #07c160; }
+  .dark .oc-brand-wecom { background: linear-gradient(135deg, #14243a 0%, #122c22 100%); color: #60a5fa; --brand-secondary: #34d399; }
+  .oc-brand-modelscope { background: linear-gradient(135deg, #f2edff 0%, #eae4ff 100%); color: #624aff; --brand-secondary: #a855f7; }
+  .dark .oc-brand-modelscope { background: linear-gradient(135deg, #231b3d 0%, #2a1d3e 100%); color: #a78bfa; --brand-secondary: #c084fc; }
+  .oc-brand-zsxq { background: linear-gradient(135deg, #e5f8f1 0%, #daf4ea 100%); color: #16b998; --brand-secondary: #0f766e; }
+  .dark .oc-brand-zsxq { background: linear-gradient(135deg, #122d27 0%, #102a26 100%); color: #34d399; --brand-secondary: #5eead4; }
+  .oc-brand-weibo { background: linear-gradient(135deg, #fff2f0 0%, #ffebe5 100%); color: #e6162d; --brand-secondary: #f59e0b; }
+  .dark .oc-brand-weibo { background: linear-gradient(135deg, #35181a 0%, #332016 100%); color: #fb7185; --brand-secondary: #fbbf24; }
+  .oc-brand-zhihu { background: linear-gradient(135deg, #e6f2ff 0%, #dcecff 100%); color: #056de8; --brand-secondary: #3b82f6; }
+  .dark .oc-brand-zhihu { background: linear-gradient(135deg, #12233d 0%, #162944 100%); color: #60a5fa; --brand-secondary: #93c5fd; }
+  .oc-brand-bili { background: linear-gradient(135deg, #ffedf3 0%, #e9f6ff 100%); color: #fb7299; --brand-secondary: #23ade5; }
+  .dark .oc-brand-bili { background: linear-gradient(135deg, #351b26 0%, #162838 100%); color: #ff8fb0; --brand-secondary: #56c8f5; }
+  .oc-brand-douyin { background-color: #161823; color: #ffffff; --brand-secondary: #fe2c55; --brand-tertiary: #25f4ee; border-color: rgba(0, 0, 0, 0.14); }
+  .dark .oc-brand-douyin { background-color: #202230; color: #ffffff; --brand-secondary: #ff4d72; --brand-tertiary: #4cf7f2; }
+  .oc-brand-literature { background: linear-gradient(135deg, #eef2ff 0%, #e8f5f0 100%); color: #4338ca; --brand-secondary: #0f766e; }
+  .dark .oc-brand-literature { background: linear-gradient(135deg, #1d1e3d 0%, #132c2a 100%); color: #818cf8; --brand-secondary: #2dd4bf; }
+  .oc-brand-finance { background: linear-gradient(135deg, #fff3eb 0%, #ffebd9 100%); color: #dc2626; --brand-secondary: #ea580c; }
+  .dark .oc-brand-finance { background: linear-gradient(135deg, #331c18 0%, #302016 100%); color: #f87171; --brand-secondary: #fb923c; }
+  .oc-brand-linear { background: linear-gradient(135deg, #eef0ff 0%, #e4e8ff 100%); color: #5e6ad2; --brand-secondary: #818cf8; }
+  .dark .oc-brand-linear { background: linear-gradient(135deg, #1c1e38 0%, #222442 100%); color: #8e98f5; --brand-secondary: #a5b4fc; }
+  .oc-brand-generic { background: linear-gradient(135deg, color-mix(in srgb, var(--fg) 5%, var(--surface)) 0%, color-mix(in srgb, var(--fg) 2%, var(--surface)) 100%); color: var(--fg); --brand-secondary: var(--accent); }
 }
 @media (prefers-reduced-motion: no-preference) {
   @keyframes oc-alive-ripple { 0% { transform: scale(0.95); opacity: 0.55; } 75%, 100% { transform: scale(2.35); opacity: 0; } }
