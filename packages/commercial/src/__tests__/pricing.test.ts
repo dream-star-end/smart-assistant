@@ -454,7 +454,10 @@ describe("canonicalizeModelId (边界层防御)", () => {
     assert.equal(canonicalizeModelId(""), "");
   });
 
-  test("MiniMax-M3 normalizes case to DB canonical id", () => {
+  test("MiniMax-M3 / MiniMax-M4 normalize case to DB canonical ids", () => {
+    assert.equal(canonicalizeModelId("MiniMax-M4"), "MiniMax-M4");
+    assert.equal(canonicalizeModelId("minimax-m4"), "MiniMax-M4");
+    assert.equal(canonicalizeModelId("MINIMAX-M4"), "MiniMax-M4");
     assert.equal(canonicalizeModelId("MiniMax-M3"), "MiniMax-M3");
     assert.equal(canonicalizeModelId("minimax-m3"), "MiniMax-M3");
     assert.equal(canonicalizeModelId("MINIMAX-M3"), "MiniMax-M3");

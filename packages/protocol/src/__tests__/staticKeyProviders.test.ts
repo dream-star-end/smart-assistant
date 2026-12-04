@@ -38,8 +38,11 @@ describe('staticKeyProviders — matchesRoute', () => {
   })
   it('minimax 精确,大小写不敏感', () => {
     const mm = getStaticProvider('minimax')
+    assert.equal(mm.matchesRoute('MiniMax-M4'), true)
+    assert.equal(mm.matchesRoute('minimax-m4'), true)
     assert.equal(mm.matchesRoute('MiniMax-M3'), true)
     assert.equal(mm.matchesRoute('minimax-m3'), true)
+    assert.equal(mm.matchesRoute('minimax-m4-preview'), false)
     assert.equal(mm.matchesRoute('minimax-m2'), false)
   })
   it('ark(glm-5.1 + glm-5.2)精确,大小写不敏感;glm-5.3 已迁 scnet', () => {
@@ -131,6 +134,7 @@ describe('staticKeyProviders — findRouteProviderForModel', () => {
   it('命中各 provider;非静态 → undefined', () => {
     assert.equal(findRouteProviderForModel('deepseek-v4-pro')?.id, 'deepseek')
     assert.equal(findRouteProviderForModel('deepseek-v4-flash')?.id, 'opencodego')
+    assert.equal(findRouteProviderForModel('MiniMax-M4')?.id, 'minimax')
     assert.equal(findRouteProviderForModel('MiniMax-M3')?.id, 'minimax')
     assert.equal(findRouteProviderForModel('glm-5.1')?.id, 'ark')
     assert.equal(findRouteProviderForModel('glm-5.2')?.id, 'ark')
@@ -157,7 +161,7 @@ describe('staticKeyProviders — inboundModelIds(与 route 面故意不同)', ()
     assert.deepEqual([...getStaticProvider('deepseek').inboundModelIds], ['deepseek-v4-pro'])
   })
   it('minimax 1 项 / ark 2 项 / scnet 2 项 / opencodego Flash canonical+alias + 2 个历史 Qwen + OCV5-425 -go 模型', () => {
-    assert.deepEqual([...getStaticProvider('minimax').inboundModelIds], ['MiniMax-M3'])
+    assert.deepEqual([...getStaticProvider('minimax').inboundModelIds], ['MiniMax-M4', 'MiniMax-M3'])
     assert.deepEqual([...getStaticProvider('ark').inboundModelIds], ['glm-5.2', 'glm-5.1'])
     assert.deepEqual([...getStaticProvider('zai').inboundModelIds], ['glm-5.3-zai'])
     assert.deepEqual([...getStaticProvider('scnet').inboundModelIds], ['glm-5.3', 'glm-5.3-flash'])
@@ -208,6 +212,7 @@ describe('staticKeyProviders — inboundModelIds(与 route 面故意不同)', ()
   it('STATIC_KEY_INBOUND_MODEL_IDS = 全 provider 字面量展开', () => {
     assert.deepEqual([...STATIC_KEY_INBOUND_MODEL_IDS], [
       'deepseek-v4-pro',
+      'MiniMax-M4',
       'MiniMax-M3',
       'glm-5.2',
       'glm-5.1',
@@ -267,10 +272,13 @@ describe('staticKeyProviders — canonicalizeForPricing', () => {
     assert.equal(ds.canonicalizeForPricing('deepseek-v4-pro'), null)
     assert.equal(ds.canonicalizeForPricing('deepseek-chat'), null)
   })
-  it('minimax → MiniMax-M3', () => {
+  it('minimax → MiniMax-M4 / MiniMax-M3', () => {
     const mm = getStaticProvider('minimax')
+    assert.equal(mm.canonicalizeForPricing('minimax-m4'), 'MiniMax-M4')
+    assert.equal(mm.canonicalizeForPricing('MiniMax-M4'), 'MiniMax-M4')
     assert.equal(mm.canonicalizeForPricing('minimax-m3'), 'MiniMax-M3')
     assert.equal(mm.canonicalizeForPricing('MiniMax-M3'), 'MiniMax-M3')
+    assert.equal(mm.canonicalizeForPricing('minimax-m4-preview'), null)
     assert.equal(mm.canonicalizeForPricing('claude-x'), null)
   })
   it('ark → glm-5.1 / glm-5.2(各自原样)', () => {
@@ -355,7 +363,11 @@ describe('staticKeyProviders — strip / endpoint', () => {
       'service_tier',
     ])
     assert.equal(mm.stripBodyFields.includes('thinking'), false, 'minimax 不能 strip thinking(直连验证支持)')
-    assert.equal(mm.maxInputTokens, 512_000)
+    assert.equal(mm.maxInputTokens, 1_000_000)
+    assert.deepEqual(mm.modelOutputConfigEfforts, {
+      'minimax-m4': ['low', 'medium', 'high', 'xhigh', 'max'],
+    })
+    assert.deepEqual(mm.stripDisabledThinkingModels, ['minimax-m4'])
   })
   it('ark strip anthropic-beta + 2 body 字段(output_config 改 effort 白名单不整体 strip;**保留 thinking**)', () => {
     const ark = getStaticProvider('ark')

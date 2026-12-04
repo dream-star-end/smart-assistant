@@ -301,7 +301,7 @@ describe("能力上限:catalog capability ⊆ provider 机制上限", () => {
     );
   });
 
-  test("整体 strip output_config 的 provider(minimax/kimi/opencodego)→ 机制上不支持任何 effort 档", () => {
+  test("整体 strip output_config 的 provider(minimax/kimi/opencodego)→ 机制上不支持任何 effort 档，按模型白名单的 MiniMax-M4 例外放行 5 档", () => {
     const mm = providerCapabilityCeiling(selectUpstreamRoute("MiniMax-M3"));
     assert.deepEqual([...(mm.efforts ?? [])], []);
     assert.equal(mm.supportsVision, true); // MiniMax-M3 原生多模态
@@ -311,6 +311,18 @@ describe("能力上限:catalog capability ⊆ provider 机制上限", () => {
         mm,
       ) ?? "",
       /beyond provider mechanism limit/,
+    );
+    const m4 = providerCapabilityCeiling(
+      selectUpstreamRoute("MiniMax-M4", { providerId: "minimax", upstreamModelId: "MiniMax-M4" }),
+    );
+    assert.equal(m4.supportsVision, true);
+    assert.deepEqual([...(m4.efforts ?? [])], ["low", "medium", "high", "xhigh", "max"]);
+    assert.equal(
+      checkCapabilityWithinCeiling(
+        { supportsVision: true, supportedEfforts: ["low", "medium", "high", "xhigh", "max"] },
+        m4,
+      ),
+      null,
     );
   });
 

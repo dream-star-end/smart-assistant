@@ -223,7 +223,8 @@
     "0357_antigravity_gemini_vision",
     "0358_model_logical_pool_bindings_admin_disabled",
     "0359_user_remote_mcp_servers",
-    "0360_agent_audit_privacy_guard_sentinels"
+    "0360_agent_audit_privacy_guard_sentinels",
+    "0361_selfhost_minimax_m4_catalog"
   ],
   "capabilities": [
     "sessions-store-pg-v1",

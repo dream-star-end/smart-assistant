@@ -109,7 +109,8 @@ describe('SubprocessRunner.model getter / setModel', () => {
     // direct DeepSeek anthropic-compatible 上游(在 anthropicProxy
     // isDeepseekModel 命中后切 DEEPSEEK_UPSTREAM_ENDPOINT):
     assert.ok(ALLOWED_INBOUND_MODELS.has('deepseek-v4-pro'))
-    // MiniMax-M3 Token Plan anthropic-compatible 上游:
+    // MiniMax-M4 / MiniMax-M3 Token Plan anthropic-compatible 上游:
+    assert.ok(ALLOWED_INBOUND_MODELS.has('MiniMax-M4'))
     assert.ok(ALLOWED_INBOUND_MODELS.has('MiniMax-M3'))
     // glm-5.1/5.2/5.3 火山方舟 Ark Coding Plan anthropic-compatible 上游:
     assert.ok(ALLOWED_INBOUND_MODELS.has('glm-5.1'))

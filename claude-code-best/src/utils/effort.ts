@@ -9,7 +9,7 @@ import { isEnvTruthy } from './envUtils.js'
 import type { EffortLevel } from 'src/entrypoints/sdk/runtimeTypes.js'
 import { resolveAntModel } from './model/antModels.js'
 import { getAntModelOverrideConfig } from './model/antModels.js'
-import { getAuthorityModelCapabilities, isArkGlmModel, isCapabilityZeroStaticModel, isMoonshotKimiK3Model, isZaiGlm53Model } from './model/staticKeyModels.js'
+import { getAuthorityModelCapabilities, isArkGlmModel, isCapabilityZeroStaticModel, isMiniMaxM4Model, isMoonshotKimiK3Model, isZaiGlm53Model } from './model/staticKeyModels.js'
 import {
   isChatGPTAuthMode,
   isChatGPTCodexReasoningModel,
@@ -42,7 +42,8 @@ export function modelSupportsEffort(model: string): boolean {
   if (
     isArkGlmModel(model) ||
     isZaiGlm53Model(model) ||
-    isMoonshotKimiK3Model(model)
+    isMoonshotKimiK3Model(model) ||
+    isMiniMaxM4Model(model)
   ) {
     return true
   }
@@ -96,7 +97,8 @@ export function modelSupportsMaxEffort(model: string): boolean {
   if (
     isArkGlmModel(model) ||
     isZaiGlm53Model(model) ||
-    isMoonshotKimiK3Model(model)
+    isMoonshotKimiK3Model(model) ||
+    isMiniMaxM4Model(model)
   ) {
     return true
   }
@@ -135,6 +137,9 @@ export function modelSupportsMaxEffort(model: string): boolean {
 export function modelSupportsXhighEffort(model: string): boolean {
   const authority = getAuthorityModelCapabilities(model)
   if (authority) return authority.supportedEfforts.includes('xhigh')
+  if (isMiniMaxM4Model(model)) {
+    return true
+  }
   if (isCapabilityZeroStaticModel(model)) {
     return false
   }
@@ -254,7 +259,8 @@ export function resolveAppliedEffort(
     isCapabilityZeroStaticModel(model) &&
     !isArkGlmModel(model) &&
     !isZaiGlm53Model(model) &&
-    !isMoonshotKimiK3Model(model)
+    !isMoonshotKimiK3Model(model) &&
+    !isMiniMaxM4Model(model)
   ) {
     return undefined
   }

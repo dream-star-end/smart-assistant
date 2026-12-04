@@ -427,6 +427,52 @@ describe("pickUpstream — MiniMax route", () => {
       "client-original",
     );
   });
+
+  test("MiniMax-M4: 放行 5 档 output_config.effort，剥离非法 effort 与 thinking.disabled，保留 thinking.enabled 与 image", async () => {
+    const sched = makeScheduler({});
+    const route = selectUpstreamRoute("MiniMax-M4");
+    assert.equal(route.kind, "static");
+    const res = await pickUpstream(
+      { scheduler: sched.scheduler, staticProviderKeys: { minimax: "MM-KEY" } },
+      bodyFor("MiniMax-M4"),
+      route,
+      log,
+    );
+    assert.equal(res.ok, true);
+    if (!res.ok) return;
+    const { session } = res;
+    assert.ok(session.endpoint.includes("api.minimaxi.com/anthropic/v1/messages"));
+
+    for (const effort of ["low", "medium", "high", "xhigh", "max"]) {
+      const headers: Record<string, string> = { "anthropic-beta": "effort-2025-11-24" };
+      const body = {
+        ...bodyFor("MiniMax-M4"),
+        output_config: { effort, format: { type: "json" } },
+        context_management: { edits: [] },
+        service_tier: "priority",
+        thinking: { type: "enabled", budget_tokens: 1024 },
+      } as unknown as Parameters<typeof session.applyUpstreamAuth>[1];
+      session.applyUpstreamAuth(headers, body, log);
+      assert.equal(headers.authorization, "Bearer MM-KEY");
+      assert.equal(headers["anthropic-beta"], undefined);
+      assert.deepEqual((body as { output_config?: unknown }).output_config, { effort });
+      assert.equal((body as { context_management?: unknown }).context_management, undefined);
+      assert.equal((body as { service_tier?: unknown }).service_tier, undefined);
+      assert.deepEqual((body as { thinking?: unknown }).thinking, {
+        type: "enabled",
+        budget_tokens: 1024,
+      });
+    }
+
+    const disabledBody = {
+      ...bodyFor("MiniMax-M4"),
+      output_config: { effort: "bogus" },
+      thinking: { type: "disabled" },
+    } as unknown as Parameters<typeof session.applyUpstreamAuth>[1];
+    session.applyUpstreamAuth({}, disabledBody, log);
+    assert.equal((disabledBody as { output_config?: unknown }).output_config, undefined);
+    assert.equal((disabledBody as { thinking?: unknown }).thinking, undefined);
+  });
 });
 
 // ─── pickUpstream — Ark(glm-5.1)路径(新增)──────────────────────────────
