@@ -624,6 +624,7 @@ selfhost_docker_container_running() { # <container_id_or_name>
 #   - strict COALESCE(..., FALSE) IS TRUE so NULL runtime_kind never vanishes.
 selfhost_query_tiered_idle_pg() {
   local meta_row has_rab="false" has_ac="false" has_ch="false" has_rab_v4="false" has_rab_proto="false" has_rfj_4state="false"
+  local has_rab_session_key="false" has_td_session="false"
   local host_cond="ac.host_uuid IS NULL" local_ac_cte="" open_rab_cte="" rfj_open_cond="" rfj_v4_cond="FALSE"
   meta_row="$(psql_as_postgres -d "dbname=$PG_DB connect_timeout=5" -qAt -c "
 BEGIN READ ONLY;
@@ -648,10 +649,12 @@ SELECT
        AND c.contype = 'c'
        AND c.convalidated IS TRUE
        AND pg_get_constraintdef(c.oid) = 'CHECK ((state = ANY (ARRAY[''inflight''::text, ''finalizing''::text, ''committed''::text, ''aborted''::text])))'
-  )::text;
+  )::text,
+  EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'remote_agent_bindings' AND column_name = 'session_key')::text,
+  EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'turn_dispatches' AND column_name = 'session_id')::text;
 COMMIT;" 2>/dev/null || printf 'err')"
-  IFS='|' read -r has_rab has_ac has_ch has_rab_v4 has_rab_proto has_rfj_4state <<<"$meta_row"
-  for _b in "$has_rab" "$has_ac" "$has_ch" "$has_rab_v4" "$has_rab_proto" "$has_rfj_4state"; do
+  IFS='|' read -r has_rab has_ac has_ch has_rab_v4 has_rab_proto has_rfj_4state has_rab_session_key has_td_session <<<"$meta_row"
+  for _b in "$has_rab" "$has_ac" "$has_ch" "$has_rab_v4" "$has_rab_proto" "$has_rfj_4state" "$has_rab_session_key" "$has_td_session"; do
     [[ "$_b" == "true" || "$_b" == "false" ]] || return 1
   done
 
@@ -679,8 +682,23 @@ COMMIT;" 2>/dev/null || printf 'err')"
   fi
 
   if [[ "$has_rab" == "true" && "$has_ac" == "true" && "$has_rab_v4" == "true" ]]; then
-    local proto_cond="FALSE"
+    local proto_cond="FALSE" rab_zombie_anchor="b.container_db_id IS NOT NULL" rab_session_match_sql=""
     [[ "$has_rab_proto" == "true" ]] && proto_cond="b.remote_protocol_version = 4"
+    if [[ "$has_rab_session_key" == "true" && "$has_td_session" == "true" ]]; then
+      rab_zombie_anchor="(b.container_db_id IS NOT NULL OR NULLIF(b.session_key, '') IS NOT NULL)"
+      rab_session_match_sql="
+            OR (
+              NULLIF(b.session_key, '') IS NOT NULL
+              AND NULLIF(d.session_id, '') IS NOT NULL
+              AND (
+                b.session_key = d.session_id
+                OR right(
+                  b.session_key,
+                  char_length(regexp_replace(d.session_id, '[^a-zA-Z0-9_-]', '_', 'g')) + 1
+                ) = ':' || regexp_replace(d.session_id, '[^a-zA-Z0-9_-]', '_', 'g')
+              )
+            )"
+    fi
     open_rab_cte="
   SELECT b.operation_id::text AS operation_id_text,
          b.generation::text AS generation_text,
@@ -688,7 +706,20 @@ COMMIT;" 2>/dev/null || printf 'err')"
          lac.ref AS container_ref
     FROM public.remote_agent_bindings b
     LEFT JOIN local_ac lac ON lac.id = b.container_db_id AND lac.user_id = b.uid
-   WHERE b.state <> 'released'"
+   WHERE b.state <> 'released'
+     AND NOT (
+       b.state = 'unknown'
+       AND lac.id IS NULL
+       AND ${rab_zombie_anchor}
+       AND NOT EXISTS (
+         SELECT 1 FROM turn_dispatches d
+          WHERE d.user_id = b.uid
+            AND (d.status <> 'terminal' OR d.terminal_at IS NULL)
+            AND (
+              (b.container_db_id IS NOT NULL AND d.agent_container_id = b.container_db_id)${rab_session_match_sql}
+            )
+       )
+     )"
     rfj_v4_cond="COALESCE(
       j.state = 'inflight'
       AND j.ctx->>'remoteNativeBillingRecovery' = 'remote-native-v4'
@@ -748,6 +779,14 @@ open_rab AS MATERIALIZED (
 ),
 open_rfj AS MATERIALIZED (
   SELECT j.request_id, j.state, j.dispatch_id,
+         COALESCE(
+           j.dispatch_id,
+           CASE
+             WHEN COALESCE(j.ctx#>>'{remoteDriverV4,dispatchId}', j.ctx#>>'{remoteNative,dispatchId}', '') ~ '^[0-9a-fA-F-]{36}$'
+               THEN COALESCE(j.ctx#>>'{remoteDriverV4,dispatchId}', j.ctx#>>'{remoteNative,dispatchId}')::uuid
+             ELSE NULL
+           END
+         ) AS eff_dispatch_id,
          (j.ctx ? 'remoteNativeBillingRecovery') AS has_rem_recovery,
          (${rfj_v4_cond}) AS is_v4_surv
     FROM request_finalize_journal j
@@ -760,11 +799,16 @@ SELECT
   (SELECT count(*) FROM open_rab WHERE is_v4_surv IS NOT TRUE),
   (SELECT count(*) FROM open_rfj j
     WHERE j.is_v4_surv IS NOT TRUE
+      AND NOT EXISTS (
+        SELECT 1 FROM turn_dispatches d
+         WHERE d.dispatch_id = j.eff_dispatch_id
+           AND d.status = 'terminal'
+           AND d.terminal_at IS NOT NULL
+      )
       AND ((j.has_rem_recovery AND j.state IN ('inflight','finalizing'))
         OR j.state = 'finalizing'
         OR (j.state NOT IN ('aborted','committed')
-            AND NOT EXISTS (SELECT 1 FROM open_dispatches d WHERE d.dispatch_id = j.dispatch_id AND d.is_survivable IS TRUE)
-            AND NOT EXISTS (SELECT 1 FROM turn_dispatches d WHERE d.dispatch_id = j.dispatch_id AND d.status = 'terminal' AND d.terminal_at IS NOT NULL)))),
+            AND NOT EXISTS (SELECT 1 FROM open_dispatches d WHERE d.dispatch_id = j.eff_dispatch_id AND d.is_survivable IS TRUE)))),
   COALESCE((SELECT string_agg(container_ref, ',') FROM open_dispatches WHERE is_survivable IS TRUE), ''),
   (SELECT count(*) FROM open_rab WHERE is_v4_surv IS TRUE),
   (SELECT count(*) FROM open_rfj WHERE is_v4_surv IS TRUE),

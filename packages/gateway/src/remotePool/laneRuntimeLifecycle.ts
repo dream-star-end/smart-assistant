@@ -32,9 +32,86 @@ import {
   type RemoteLaneRequest,
   type RuntimeOptions,
 } from './laneRuntimeTypes.js'
+import { DriverWorkerClient } from './driverWorkerClient.js'
 import { RemotePoolRelay } from './relay.js'
 import { RemotePoolSshHost } from './sshTransport.js'
 import type { RemotePoolFinancePort, RemotePoolHostPort } from './types.js'
+
+interface TrackedLaneStopState {
+  readonly host: RemotePoolHostPort
+  readonly worker: DriverWorkerClient
+  provisioned: boolean
+  opened: boolean
+  remoteStoppedProven: boolean
+  stopAttemptSettled: boolean
+}
+
+const trackedLaneStates = new WeakMap<ActiveLane, TrackedLaneStopState>()
+const trackedRelayStates = new WeakMap<RemotePoolRelay, TrackedLaneStopState>()
+
+function createTrackedHost(
+  rawHost: RemotePoolHostPort,
+  state: TrackedLaneStopState,
+): RemotePoolHostPort {
+  return {
+    preflight: () => rawHost.preflight(),
+    provision: (tools, defaultsContext) => {
+      state.provisioned = true
+      return rawHost.provision(tools, defaultsContext)
+    },
+    ...(rawHost.recycleApp ? { recycleApp: () => rawHost.recycleApp!() } : {}),
+    ...(rawHost.reprovisionApp
+      ? {
+          reprovisionApp: (tools, defaultsContext) =>
+            rawHost.reprovisionApp!(tools, defaultsContext),
+        }
+      : {}),
+    open: (role) => {
+      state.opened = true
+      return rawHost.open(role)
+    },
+    stop: async () => {
+      const res = await rawHost.stop()
+      if (res?.remoteStopped === true) {
+        state.remoteStoppedProven = true
+      }
+      return res
+    },
+    ...(rawHost.probe
+      ? { probe: (context, probeRoot) => rawHost.probe!(context, probeRoot) }
+      : {}),
+  }
+}
+
+async function closeTrackedWorkerQuietly(worker: DriverWorkerClient | undefined): Promise<void> {
+  if (!worker) return
+  try {
+    await worker.close()
+  } catch (err) {
+    void err
+  }
+}
+
+async function confirmRemoteStoppedFallback(
+  tracked: TrackedLaneStopState | undefined,
+): Promise<boolean> {
+  if (!tracked) return false
+  if (tracked.remoteStoppedProven) return true
+  // No remote process was ever provisioned or launched (only local idle driver_worker existed):
+  // verify directly via host.stop() before releasing ownership files.
+  if (!tracked.provisioned && !tracked.opened) {
+    try {
+      const direct = await tracked.host.stop()
+      if (direct?.remoteStopped === true) {
+        tracked.remoteStoppedProven = true
+        return true
+      }
+    } catch (err) {
+      void err
+    }
+  }
+  return false
+}
 
 function requireLane(ok: unknown): asserts ok {
   if (!ok) throw new Error(REMOTE_LANE_UNAVAILABLE)
@@ -108,27 +185,42 @@ export async function closeControlServerAsync(
 export function stopLaneAsync(ctx: LaneLifecycleContext, lane: ActiveLane): Promise<void> {
   if (lane.stopping) return lane.stopping
   lane.stopping = (async () => {
+    const tracked = trackedLaneStates.get(lane) ?? trackedRelayStates.get(lane.relay)
     let proven = false
-    try {
-      proven = (await lane.relay.stop()).remoteStopped === true
-    } catch {
-      proven = false
-    } finally {
-      lane.unregisterDrain?.()
-      lane.unregisterDrain = undefined
+    if (tracked?.remoteStoppedProven && tracked.stopAttemptSettled && lane.relay.stopped) {
+      // A prior stop attempt already proved remote stopped and waited out local stop;
+      // avoid re-waiting waitLocalStop() and finish local teardown immediately.
+      proven = true
+    } else {
+      try {
+        proven = (await lane.relay.stop()).remoteStopped === true
+      } catch {
+        proven = false
+      }
+      if (!proven) {
+        proven = await confirmRemoteStoppedFallback(tracked)
+      }
     }
-    await ctx.hooks.onState?.(
-      lane.operationId,
-      proven ? 'released' : 'unknown',
-      lane.generation,
-      true,
-    )
-    requireLane(proven)
-    await closeControlServerAsync(lane.relay.controlServer)
-    await rm(lane.view, { recursive: true, force: true })
-    if (ctx.ownerSlot) {
-      await rm(join(lane.dir, LANE_OWNER_FILENAME), { force: true })
+    if (proven) {
+      try {
+        await ctx.hooks.onState?.(lane.operationId, 'released', lane.generation, true)
+      } finally {
+        lane.unregisterDrain?.()
+        lane.unregisterDrain = undefined
+        await closeTrackedWorkerQuietly(tracked?.worker)
+        await closeControlServerAsync(lane.relay.controlServer)
+        await rm(lane.view, { recursive: true, force: true })
+        if (ctx.ownerSlot) {
+          await rm(join(lane.dir, LANE_OWNER_FILENAME), { force: true })
+        }
+      }
+      return
     }
+    // Remote stop is genuinely unproven (remote work may still be running):
+    // keep conservative protection (preserve owner.json/lane.view and drain registration)
+    // to prevent split-brain across slots.
+    await ctx.hooks.onState?.(lane.operationId, 'unknown', lane.generation, true)
+    requireLane(false)
   })()
   lane.stopping = lane.stopping.catch((error) => {
     lane.stopping = undefined
@@ -233,22 +325,38 @@ export function bindRelayDrainAndAutoStop(
       if (stopProven && activeStopHttp === 0) scheduleCleanup()
     },
   })
+  const tracked = trackedRelayStates.get(relay)
+  const markStopProven = (): void => {
+    stopProven = true
+    if (activeStopHttp === 0) {
+      if (stopRequestedByClient) {
+        scheduleCleanup()
+      } else if (!cleanupScheduled && !graceTimer) {
+        graceTimer = setTimeout(scheduleCleanup, 250)
+        graceTimer.unref()
+      }
+    }
+  }
   const rawStop = relay.stop.bind(relay)
   ;(relay as { stop: RemotePoolRelay['stop'] }).stop = () =>
-    rawStop().then((res) => {
-      if (res.remoteStopped === true) {
-        stopProven = true
-        if (activeStopHttp === 0) {
-          if (stopRequestedByClient) {
-            scheduleCleanup()
-          } else if (!cleanupScheduled && !graceTimer) {
-            graceTimer = setTimeout(scheduleCleanup, 250)
-            graceTimer.unref()
-          }
+    rawStop().then(
+      async (res) => {
+        if (tracked) tracked.stopAttemptSettled = true
+        if (res.remoteStopped === true) {
+          await closeTrackedWorkerQuietly(tracked?.worker)
+          markStopProven()
         }
-      }
-      return res
-    })
+        return res
+      },
+      async (err) => {
+        if (tracked) tracked.stopAttemptSettled = true
+        if (tracked?.remoteStoppedProven === true) {
+          await closeTrackedWorkerQuietly(tracked.worker)
+          markStopProven()
+        }
+        throw err
+      },
+    )
   const rawUnregister = ctx.hooks.registerDrainRelay?.(drainId, {
     get idle(): boolean {
       if (stopProven) return true
@@ -309,6 +417,7 @@ export async function startDriverV4LaneAsync(
   placement: RemoteLanePlacement,
 ): Promise<ActiveLane> {
   let lane: ActiveLane | undefined
+  let worker: DriverWorkerClient | undefined
   const view = join(container.handle.mountSource, placement.operationId)
   try {
     const v4 = placement.v4
@@ -333,8 +442,8 @@ export async function startDriverV4LaneAsync(
       placement.generation,
     )
     requireLane(!(await pathExistsAsync(dir)) && !(await pathExistsAsync(view)))
-    const host = createV4Host(ctx, v4)
-    const preflight = await host.preflight()
+    const rawHost = createV4Host(ctx, v4)
+    const preflight = await rawHost.preflight()
     if (!preflight.memoryOk) throw nodeMemoryError(preflight.activeSessions, preflight.code)
     const initialPreflightPassedAt = Date.now()
     const ownerMeta = ctx.buildLaneOwnerMetadata({
@@ -347,10 +456,21 @@ export async function startDriverV4LaneAsync(
     const rawFinance = ctx.financeFactory(v4.binding, { upstreamModel: v4.binding.upstreamModel })
     requireLane(rawFinance?.admitV4)
     const v4Finance: RemotePoolFinancePort = { admit: (inp) => rawFinance.admitV4!(inp) }
+    worker = new DriverWorkerClient({ registryPath: v4.spec.registryPath })
+    const trackedState: TrackedLaneStopState = {
+      host: rawHost,
+      worker,
+      provisioned: false,
+      opened: false,
+      remoteStoppedProven: false,
+      stopAttemptSettled: false,
+    }
+    const host = createTrackedHost(rawHost, trackedState)
     const relay = new RemotePoolRelay({
       binding: v4.binding,
       keys: container.keyring,
       host,
+      worker,
       spec: v4.spec,
       journalDir: join(dir, 'journal'),
       finance: v4Finance,
@@ -360,6 +480,7 @@ export async function startDriverV4LaneAsync(
       onRemoteStart: () =>
         ctx.hooks.onRemoteStart!(placement.operationId, placement.generation!, true),
     })
+    trackedRelayStates.set(relay, trackedState)
     const unregisterDrain = bindRelayDrainAndAutoStop(
       ctx,
       request.sessionKey,
@@ -385,6 +506,7 @@ export async function startDriverV4LaneAsync(
       admitReservationUntil: 0,
       activeControlRequests: 0,
     }
+    trackedLaneStates.set(lane, trackedState)
     await publishLaneViewDirAsync({
       mountSource: container.handle.mountSource,
       operationId: placement.operationId,
@@ -401,6 +523,7 @@ export async function startDriverV4LaneAsync(
     )
     return lane
   } catch (error) {
+    if (!lane) await closeTrackedWorkerQuietly(worker)
     await cleanupFailedLaneStartAsync(ctx, lane, view, request.sessionKey, placement)
     throw error
   }

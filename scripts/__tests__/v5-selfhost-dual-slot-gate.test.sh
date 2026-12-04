@@ -927,5 +927,94 @@ else
   fail "OCV5-1019: pre-fence preflight failed to fast-abort or still called cutover-fence"
 fi
 
+# ── 15. OCV5-1022: preflight-idle excludes terminal rfj & dead unknown rab zombies while blocking real in-flight ──
+if PGHOST=127.0.0.1 PGPORT=55432 PGUSER=test PGPASSWORD=test PGDATABASE=openclaude_test \
+   psql -X -qAt -c 'SELECT 1;' >/dev/null 2>&1; then
+  ZOMBIE_DB="oc_test_ocv5_1022_${BASHPID}_${RANDOM}"
+  PGHOST=127.0.0.1 PGPORT=55432 PGUSER=test PGPASSWORD=test PGDATABASE=openclaude_test \
+    psql -X -v ON_ERROR_STOP=1 -q -c "CREATE DATABASE \"$ZOMBIE_DB\";"
+  z_sql() {
+    PGHOST=127.0.0.1 PGPORT=55432 PGUSER=test PGPASSWORD=test psql -X -v ON_ERROR_STOP=1 -q -d "$ZOMBIE_DB" -c "$1"
+  }
+  z_sql "CREATE TABLE compute_hosts (id uuid PRIMARY KEY, name text NOT NULL);"
+  z_sql "CREATE TABLE agent_containers (id bigint PRIMARY KEY, user_id bigint NOT NULL, host_id bigint, host_uuid uuid, bound_ip inet, port integer, runtime_channel text NOT NULL, runtime_kind text NOT NULL, state text NOT NULL, container_internal_id text, docker_id text);"
+  z_sql "CREATE TABLE turn_dispatches (dispatch_id uuid PRIMARY KEY, user_id bigint NOT NULL, session_id text NOT NULL, status text NOT NULL, terminal_at timestamptz, agent_container_id bigint, runtime_kind text);"
+  z_sql "CREATE TABLE request_finalize_journal (request_id text PRIMARY KEY, state text NOT NULL CHECK (state IN ('inflight','finalizing','committed','aborted')), ctx jsonb NOT NULL, dispatch_id uuid);"
+  z_sql "CREATE TABLE remote_agent_bindings (id serial PRIMARY KEY, operation_id uuid NOT NULL, generation integer NOT NULL, uid bigint NOT NULL, container_db_id bigint, docker_id text, session_key text, driver_id text, remote_protocol_version integer, state text NOT NULL);"
+  z_sql "INSERT INTO compute_hosts VALUES ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa','self');"
+  # Container 7453 is active; container 7400 is vanished (NOT in local_ac)
+  z_sql "INSERT INTO agent_containers VALUES
+    (7453,3,NULL,'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa','172.31.116.99',18789,'v5','docker','active','cid_running_7453','cid_running_7453'),
+    (7400,3,NULL,'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa','172.31.116.90',18789,'v5','docker','vanished','cid_vanished_7400','cid_vanished_7400');"
+
+  (
+    unset __OC_SELFHOST_DUAL_SLOT_LIB_LOADED
+    source "$ROOT/scripts/v5-selfhost-dual-slot-lib.sh"
+    PG_DB="$ZOMBIE_DB"
+    DRY=0
+    ALLOW_INFLIGHT=0
+    export OC_SELFHOST_IDLE_WAIT_TIMEOUT_SEC=1
+    export OC_SELFHOST_IDLE_WAIT_POLL_SEC=0
+    export OC_SELFHOST_DUAL_SLOT_ACTIVE=1
+    psql_as_postgres() {
+      PGHOST=127.0.0.1 PGPORT=55432 PGUSER=test PGPASSWORD=test psql -X -v ON_ERROR_STOP=1 "$@"
+    }
+    mock_docker_1022() { [[ "$1" == "cid_running_7453" ]] && printf 'true\n' || printf 'false\n'; }
+    export OC_SELFHOST_DOCKER_INSPECT_CMD=mock_docker_1022
+    mock_priv_1022() {
+      printf '200\n{"ok":true,"slot":"A","role":"leader","vipOwner":true,"fencing":true,"containerLinkEnabled":true,"nonSurvivableInFlight":0}\n'
+    }
+    export OC_SELFHOST_PRIV_CONTROL_CMD=mock_priv_1022
+
+    # 15a) Terminal dispatches + inflight/finalizing rfj with remoteNativeBillingRecovery + dead unknown rab -> MUST PASS (strict=0)
+    z_sql "INSERT INTO turn_dispatches VALUES
+      ('10220001-1111-4111-8111-111111111111',3,'webmx8djk4znbo26k','terminal',NOW(),7400,'docker'),
+      ('10220002-1111-4111-8111-111111111111',3,'webmx8e0maxqkcbov','terminal',NOW(),7400,'docker');"
+    z_sql "INSERT INTO request_finalize_journal VALUES
+      ('req-zombie-inflight','inflight','{\"remoteNativeBillingRecovery\":\"remote-native-v4\"}'::jsonb,'10220001-1111-4111-8111-111111111111'),
+      ('req-zombie-finalizing','finalizing','{\"remoteNativeBillingRecovery\":\"remote-native-v4\",\"remoteDriverV4\":{\"dispatchId\":\"10220002-1111-4111-8111-111111111111\"}}'::jsonb,NULL);"
+    z_sql "INSERT INTO remote_agent_bindings (operation_id, generation, uid, container_db_id, docker_id, session_key, driver_id, remote_protocol_version, state) VALUES
+      ('20220001-1111-4111-8111-111111111111',1,3,7400,'cid_vanished_7400','agent:main:webchat:dm:webmx8djk4znbo26k','cc',4,'unknown'),
+      ('20220002-1111-4111-8111-111111111111',1,3,9999,'cid_deleted_9999','agent:main:webchat:dm:deleted_sess_1234','cc',4,'unknown');"
+    selfhost_eval_pg_blocking_once
+    [[ "$SELFHOST_PG_BLOCKING_STRICT" == "0" && "$SELFHOST_PG_SUMMARY" == *"remote_bind_strict=0"* && "$SELFHOST_PG_SUMMARY" == *"block_journal_strict=0"* ]] || exit 31
+    selfhost_cutover_wait_for_safe_window --slot=A || exit 32
+
+    # 15b) Counterexample: rfj with terminal_at IS NULL MUST STILL BLOCK
+    z_sql "UPDATE turn_dispatches SET terminal_at = NULL WHERE dispatch_id = '10220001-1111-4111-8111-111111111111';"
+    selfhost_eval_pg_blocking_once
+    [[ "$SELFHOST_PG_BLOCKING_STRICT" -gt 0 && "$SELFHOST_PG_SUMMARY" == *"block_journal_strict=1"* ]] || exit 33
+    z_sql "UPDATE turn_dispatches SET terminal_at = NOW() WHERE dispatch_id = '10220001-1111-4111-8111-111111111111';"
+
+    # 15c) Counterexample: rfj with manual_reconcile (non-terminal) MUST STILL BLOCK
+    z_sql "UPDATE turn_dispatches SET status = 'manual_reconcile' WHERE dispatch_id = '10220001-1111-4111-8111-111111111111';"
+    selfhost_eval_pg_blocking_once
+    [[ "$SELFHOST_PG_BLOCKING_STRICT" -gt 0 && "$SELFHOST_PG_SUMMARY" == *"block_journal_strict=1"* ]] || exit 34
+    z_sql "UPDATE turn_dispatches SET status = 'terminal', terminal_at = NOW() WHERE dispatch_id = '10220001-1111-4111-8111-111111111111';"
+
+    # 15d) Counterexample: unknown rab on vanished container BUT same session has non-terminal dispatch MUST BLOCK
+    z_sql "INSERT INTO turn_dispatches VALUES ('10220003-1111-4111-8111-111111111111',3,'webmx8djk4znbo26k','accepted',NULL,7453,'docker');"
+    selfhost_eval_pg_blocking_once
+    [[ "$SELFHOST_PG_BLOCKING_STRICT" -gt 0 && "$SELFHOST_PG_SUMMARY" == *"remote_bind_strict=1"* ]] || exit 35
+    z_sql "DELETE FROM turn_dispatches WHERE dispatch_id = '10220003-1111-4111-8111-111111111111';"
+
+    # 15e) Counterexample: non-unknown (state='running') rab on vanished container MUST STILL BLOCK
+    z_sql "UPDATE remote_agent_bindings SET state = 'running' WHERE operation_id = '20220002-1111-4111-8111-111111111111';"
+    selfhost_eval_pg_blocking_once
+    [[ "$SELFHOST_PG_BLOCKING_STRICT" -gt 0 && "$SELFHOST_PG_SUMMARY" == *"remote_bind_strict=1"* ]] || exit 36
+    z_sql "UPDATE remote_agent_bindings SET state = 'unknown' WHERE operation_id = '20220002-1111-4111-8111-111111111111';"
+
+    # 15f) Counterexample: unknown legacy rab on STILL-ACTIVE container in local_ac MUST STILL BLOCK
+    z_sql "INSERT INTO remote_agent_bindings (operation_id, generation, uid, container_db_id, docker_id, session_key, driver_id, remote_protocol_version, state) VALUES
+      ('20220003-1111-4111-8111-111111111111',1,3,7453,'cid_running_7453','agent:main:webchat:dm:live_box_legacy','cc',1,'unknown');"
+    selfhost_eval_pg_blocking_once
+    [[ "$SELFHOST_PG_BLOCKING_STRICT" -gt 0 && "$SELFHOST_PG_SUMMARY" == *"remote_bind_strict=1"* ]] || exit 37
+  ) && pass "OCV5-1022 (real PG): excludes terminal rfj & dead unknown rab zombies while preserving strict blocks for active/non-terminal rows" \
+    || fail "OCV5-1022 (real PG): preflight-idle zombie exclusion or strict protection check failed"
+
+  PGHOST=127.0.0.1 PGPORT=55432 PGUSER=test PGPASSWORD=test PGDATABASE=openclaude_test \
+    psql -X -v ON_ERROR_STOP=1 -q -c "DROP DATABASE \"$ZOMBIE_DB\";"
+fi
+
 printf 'passed=%d failed=%d\n' "$PASS" "$FAIL"
 [[ "$FAIL" == 0 ]]
