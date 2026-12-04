@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { ChatProject, Session } from "../../lib/types";
 import {
+  LIVE_BUCKET_META,
   collectLiveActivity,
   filterLiveActivityItems,
+  formatRelativeDoneTime,
   liveActivityItemLabel,
   resolveEffectiveLiveFilter,
 } from "./liveActivity";
@@ -84,11 +86,14 @@ describe("liveActivity 纯聚合模型", () => {
     ]);
     expect(summary.byBucket.running[0]!.isSwarm).toBe(true);
     expect(summary.byBucket.running[0]!.projectName).toBe("科研论文");
-    expect(liveActivityItemLabel(summary.byBucket.needs_you[0]!)).toBe("待拍板");
+    expect(liveActivityItemLabel(summary.byBucket.needs_you[0]!)).toBe("待确认");
     expect(liveActivityItemLabel(summary.byBucket.needs_you[2]!)).toBe("待回复");
     expect(liveActivityItemLabel(summary.byBucket.running[0]!)).toBe("协作中");
     expect(liveActivityItemLabel(summary.byBucket.running[1]!)).toBe("运行中");
-    expect(liveActivityItemLabel(summary.byBucket.unread_done[0]!)).toBe("已完成");
+    expect(liveActivityItemLabel(summary.byBucket.unread_done[0]!)).toBe("刚完成");
+    expect(LIVE_BUCKET_META.running.shortLabel).toBe("运行");
+    expect(LIVE_BUCKET_META.unread_done.shortLabel).toBe("完成");
+    expect(LIVE_BUCKET_META.unread_done.label).toBe("刚完成未查看");
   });
 
   it("未传 unreadIds 时回退读取 session.unread；传空 Set 时清零未读", () => {
@@ -150,5 +155,45 @@ describe("liveActivity 纯聚合模型", () => {
     expect(liveActivityItemLabel(summary.byBucket.running[0]!)).toBe("协作中");
     expect(liveActivityItemLabel(summary.byBucket.running[1]!)).toBe("协作中");
     expect(liveActivityItemLabel(summary.byBucket.running[2]!)).toBe("运行中");
+  });
+
+  it("支持可选 maxUnreadAgeMs 过滤陈年未读，缺省时保留隔夜长任务未读", () => {
+    const nowMs = Date.parse("2026-11-21T10:00:00.000Z");
+    const recentUnread = makeSession({
+      id: "s-recent",
+      updatedAt: "2026-11-21T09:50:00.000Z",
+      lastOutcome: "completed",
+      unread: true,
+    });
+    const overnightUnread = makeSession({
+      id: "s-overnight",
+      updatedAt: "2026-11-20T22:00:00.000Z",
+      lastOutcome: "completed",
+      unread: true,
+    });
+
+    const keepAll = collectLiveActivity({
+      sessions: [recentUnread, overnightUnread],
+      nowMs,
+    });
+    expect(keepAll.byBucket.unread_done.map((i) => i.session.id)).toEqual(["s-recent", "s-overnight"]);
+
+    const capped = collectLiveActivity({
+      sessions: [recentUnread, overnightUnread],
+      maxUnreadAgeMs: 60 * 60 * 1000,
+      nowMs,
+    });
+    expect(capped.byBucket.unread_done.map((i) => i.session.id)).toEqual(["s-recent"]);
+  });
+
+  it("formatRelativeDoneTime 按 <60s / <60m / <24h / >=24h 返回紧凑相对完成时间", () => {
+    const nowMs = Date.parse("2026-11-21T10:00:00.000Z");
+    expect(formatRelativeDoneTime("2026-11-21T09:59:25.000Z", nowMs)).toBe("刚刚");
+    expect(formatRelativeDoneTime("2026-11-21T10:00:05.000Z", nowMs)).toBe("刚刚");
+    expect(formatRelativeDoneTime("2026-11-21T09:57:00.000Z", nowMs)).toBe("3m前");
+    expect(formatRelativeDoneTime("2026-11-21T08:00:00.000Z", nowMs)).toBe("2h前");
+    expect(formatRelativeDoneTime("2026-11-20T09:59:59.000Z", nowMs)).toBe("更早");
+    expect(formatRelativeDoneTime(undefined, nowMs)).toBe("");
+    expect(formatRelativeDoneTime("invalid-date", nowMs)).toBe("");
   });
 });

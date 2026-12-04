@@ -3,16 +3,13 @@ import {
   Bell,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
   ChevronsUpDown,
   Command,
-  FolderOpen,
   ListChecks,
   PanelLeftClose,
   Plus,
-  Puzzle,
   Search,
-  Sparkles,
-  Users,
   X,
 } from "lucide-react";
 import {
@@ -27,14 +24,17 @@ import {
   useSyncExternalStore,
 } from "react";
 import { archivedExpandedStorageKey } from "../hooks/useChatProjects";
-import { useOptionalAuth } from "../hooks/useProjectScope";
 import { SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN } from "../hooks/useSidebarWidth";
 import type { Theme } from "../hooks/useTheme";
 import { BRAND } from "../lib/brand";
 import type { ManageTab } from "../lib/manageTabs";
 import { readNetworkInformation, shouldPrefetchCenters } from "../lib/prefetchPolicy";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
-import { type SessionNeedsYouKind, isSidebarSessionRunning } from "../lib/sessionStatus";
+import {
+  type SessionNeedsYouKind,
+  isSidebarSessionRunning,
+  resolveSidebarDot,
+} from "../lib/sessionStatus";
 import type {
   ChatProject,
   Session,
@@ -49,6 +49,7 @@ import { ProjectRow } from "./sidebar/ProjectRow";
 import type { PendingDecisionBrowserHandoffOpenOpts } from "./sidebar/PendingDecisionsDock";
 import { SessionRow } from "./sidebar/SessionRow";
 import { VirtualList } from "./sidebar/VirtualList";
+import { WorkspaceLauncher } from "./sidebar/WorkspaceLauncher";
 import {
   DEFAULT_PROJECT_ID,
   PROJECT_DRAG_TYPE,
@@ -57,14 +58,15 @@ import {
   SIDEBAR_DURATION_TICK_MS,
   VIRTUALIZE_THRESHOLD,
 } from "./sidebar/constants";
-import { type FlatItem, flattenSidebarItems } from "./sidebar/flattenItems";
+import { type FlatItem, type SidebarViewMode, flattenSidebarItems } from "./sidebar/flattenItems";
 import { HighlightedText } from "./sidebar/highlight";
 import {
   compareByUpdatedDesc,
   compareSessionsRunningThenUpdated,
-  partitionProjectsRunningFirst,
+  partitionProjectsActiveFirst,
   sortSessionsRunningThenUpdated,
 } from "./sidebar/runningOrder";
+import "./sidebar/sidebarRedesign.css";
 import {
   Avatar,
   Button,
@@ -132,13 +134,11 @@ if (typeof window !== "undefined" && shouldPrefetchCenters(readNetworkInformatio
 const EMPTY_HINT_CTA_HEIGHT = 108;
 /** 零会话零项目的引导空态（图标 + 标题 + 两行说明 + 两个按钮，S-13）。 */
 const EMPTY_ALL_HEIGHT = 200;
-const NAV_ITEM_BASE =
-  "oc-spring-press oc-icon-nudge group relative flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-left text-section outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-11 [@media(hover:none)]:min-h-11";
-const NAV_ITEM_ACTIVE = "bg-sidebar-active font-medium text-fg shadow-sidebar-active";
-const NAV_ITEM_IDLE = "text-muted hover:bg-hover/75 hover:text-fg";
 
 export const SIDEBAR_NAV_SECTIONS_STORAGE_KEY = "oc_v5_sidebar_nav_sections_v1";
 export const SIDEBAR_MOBILE_NAV_SECTIONS_STORAGE_KEY = "oc_v5_sidebar_nav_sections_mobile_v1";
+export const SIDEBAR_VIEW_MODE_STORAGE_KEY = "oc_v5_sidebar_view_mode_v1";
+export const SIDEBAR_MOBILE_VIEW_MODE_STORAGE_KEY = "oc_v5_sidebar_view_mode_mobile_v1";
 
 type SidebarNavSectionsCollapsed = {
   workspace: boolean;
@@ -151,7 +151,7 @@ function navSectionsStorageKey(isMobile: boolean): string {
 
 function defaultNavSectionsCollapsed(isMobile: boolean): SidebarNavSectionsCollapsed {
   return isMobile
-    ? { workspace: true, projects: true }
+    ? { workspace: true, projects: false }
     : { workspace: false, projects: false };
 }
 
@@ -173,6 +173,28 @@ function readNavSectionsCollapsed(isMobile: boolean): SidebarNavSectionsCollapse
 function writeNavSectionsCollapsed(isMobile: boolean, next: SidebarNavSectionsCollapsed): void {
   try {
     localStorage.setItem(navSectionsStorageKey(isMobile), JSON.stringify(next));
+  } catch {
+    /* private mode / quota */
+  }
+}
+
+function viewModeStorageKey(isMobile: boolean): string {
+  return isMobile ? SIDEBAR_MOBILE_VIEW_MODE_STORAGE_KEY : SIDEBAR_VIEW_MODE_STORAGE_KEY;
+}
+
+function readViewMode(isMobile: boolean, fallback: SidebarViewMode = "recent"): SidebarViewMode {
+  try {
+    const raw = localStorage.getItem(viewModeStorageKey(isMobile));
+    if (raw === "recent" || raw === "projects") return raw;
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeViewMode(isMobile: boolean, mode: SidebarViewMode): void {
+  try {
+    localStorage.setItem(viewModeStorageKey(isMobile), mode);
   } catch {
     /* private mode / quota */
   }
@@ -362,6 +384,8 @@ export type SidebarProps = {
   showLiveActivityStrip?: boolean;
   /** 可选：从待拍板聚合区一键直达实时浏览器接管视口。 */
   onOpenLiveBrowser?: (opts?: PendingDecisionBrowserHandoffOpenOpts) => void;
+  /** 可选：列表默认视图模式（"recent" 最近时间流 | "projects" 项目树），缺省优先读本地持久化、否则为 "recent"。 */
+  defaultViewMode?: SidebarViewMode;
 };
 
 export const Sidebar = memo(function Sidebar({
@@ -449,6 +473,7 @@ export const Sidebar = memo(function Sidebar({
   swarmSessionIds,
   showLiveActivityStrip = true,
   onOpenLiveBrowser,
+  defaultViewMode = "recent",
 }: SidebarProps) {
   const [q, setQ] = useState("");
   const [now, setNow] = useState(() => Date.now());
@@ -464,9 +489,19 @@ export const Sidebar = memo(function Sidebar({
   const isMobileNav = Boolean(mobile) || belowMd;
   const [navMode, setNavMode] = useState(isMobileNav);
   const [navSectionsCollapsed, setNavSectionsCollapsed] = useState(() => readNavSectionsCollapsed(isMobileNav));
+  const [viewMode, setViewMode] = useState<SidebarViewMode>(() => readViewMode(isMobileNav, defaultViewMode));
+  const [prevActiveProjectId, setPrevActiveProjectId] = useState(activeProjectId);
+  const [workspaceModeTick, setWorkspaceModeTick] = useState(0);
   if (navMode !== isMobileNav) {
     setNavMode(isMobileNav);
     setNavSectionsCollapsed(readNavSectionsCollapsed(isMobileNav));
+    setViewMode(readViewMode(isMobileNav, defaultViewMode));
+  }
+  if (prevActiveProjectId !== activeProjectId) {
+    setPrevActiveProjectId(activeProjectId);
+    if (activeProjectId && viewMode !== "projects") {
+      setViewMode("projects");
+    }
   }
   const toggleNavSection = (key: keyof SidebarNavSectionsCollapsed) => {
     setNavSectionsCollapsed((prev) => {
@@ -474,6 +509,10 @@ export const Sidebar = memo(function Sidebar({
       writeNavSectionsCollapsed(isMobileNav, next);
       return next;
     });
+  };
+  const selectViewMode = (next: SidebarViewMode) => {
+    setViewMode(next);
+    writeViewMode(isMobileNav, next);
   };
   // 顶部导航区溢出检测：小屏/矮视口内容超出 max-h 时在底缘展示柔和渐隐提示，避免静默裁切。
   const primaryNavRef = useRef<HTMLDivElement | null>(null);
@@ -487,7 +526,7 @@ export const Sidebar = memo(function Sidebar({
     const more = el.scrollHeight - el.clientHeight - el.scrollTop > 4;
     setPrimaryHasMoreBelow((prev) => (prev === more ? prev : more));
   };
-  // biome-ignore lint/correctness/useExhaustiveDependencies: navSectionsCollapsed 变化会改变顶部导航区内容高度
+  // biome-ignore lint/correctness/useExhaustiveDependencies: navSectionsCollapsed 与工作台形态切换会改变顶部导航区内容高度
   useEffect(() => {
     syncPrimaryScrollHint();
     const el = primaryNavRef.current;
@@ -495,7 +534,7 @@ export const Sidebar = memo(function Sidebar({
     const ro = new ResizeObserver(syncPrimaryScrollHint);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [navSectionsCollapsed]);
+  }, [navSectionsCollapsed, workspaceModeTick]);
   const coarse = useCoarsePointer();
   const userId = user?.id;
   const sessions = useMemo(
@@ -519,16 +558,23 @@ export const Sidebar = memo(function Sidebar({
     onLoadArchived?.();
   }, [archivedExpanded]);
   const searching = q.trim().length > 0;
-  const optionalAuth = useOptionalAuth();
   // 侧栏搜索始终搜全站全部会话（除非调用方显式指定 searchProjectId），不再受全局项目范围锁死。
   const activeSearchProjectId = searchProjectId;
   const showProjects = Array.isArray(projects) && Boolean(onCreateProject);
+  const effectiveViewMode: SidebarViewMode = showProjects ? viewMode : "projects";
   // 只有出现在项目列表里的 projectId 才算「有归属」。projectId 指向未知项目的会话
   // （项目列表请求失败 / 项目在他端被删）一律落回「未分类」，绝不从侧栏消失（S-12）。
   const knownProjectIds = useMemo(
     () => new Set(showProjects ? (projects ?? []).map((p) => p.id) : []),
     [showProjects, projects],
   );
+  const projectNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of projects ?? []) {
+      if (p.id && p.name) map.set(p.id, p.name);
+    }
+    return map;
+  }, [projects]);
 
   const runningIds = useMemo(() => {
     void socketVersion;
@@ -658,18 +704,46 @@ export const Sidebar = memo(function Sidebar({
     };
   }, [q, canSearchMessages, activeSearchProjectId, archivedExpanded]);
 
+  const unreadDoneIds = useMemo(() => {
+    void socketVersion;
+    const ids = new Set<string>();
+    for (const s of activeSessions) {
+      if (runningIds.has(s.id)) continue;
+      const unread = unreadIds !== undefined ? unreadIds.has(s.id) : Boolean(s.unread);
+      if (!unread) continue;
+      const live = liveTerminal?.(s.id);
+      const dot = resolveSidebarDot(
+        {
+          running: false,
+          lastOutcome: live?.lastOutcome ?? s.lastOutcome,
+          lastErrorCode: live?.lastErrorCode ?? s.lastErrorCode,
+          needsYou: sessionNeedsYou?.(s.id) ?? null,
+        },
+        true,
+      );
+      if (dot === "unread") ids.add(s.id);
+    }
+    return ids;
+  }, [activeSessions, runningIds, unreadIds, liveTerminal, sessionNeedsYou, socketVersion]);
+
   const displayProjects = useMemo(
     () =>
-      partitionProjectsRunningFirst(orderedProjects, (id) =>
-        (projectSessions.get(id) ?? []).some((s) => runningIds.has(s.id)),
-      ),
-    [orderedProjects, projectSessions, runningIds],
+      partitionProjectsActiveFirst(orderedProjects, (id) => {
+        const kids = projectSessions.get(id) ?? [];
+        let score = 0;
+        for (const s of kids) {
+          if (runningIds.has(s.id)) return 2;
+          if (unreadDoneIds.has(s.id)) score = 1;
+        }
+        return score;
+      }),
+    [orderedProjects, projectSessions, runningIds, unreadDoneIds],
   );
 
   const hasLiveCandidate = useMemo(() => {
     void socketVersion;
     if (!showLiveActivityStrip || searching || multiSelect) return false;
-    if (runningIds.size > 0 || (swarmSessionIds?.size ?? 0) > 0) return true;
+    if (runningIds.size > 0 || unreadDoneIds.size > 0 || (swarmSessionIds?.size ?? 0) > 0) return true;
     for (const s of activeSessions) {
       if (sessionNeedsYou?.(s.id)) return true;
     }
@@ -679,6 +753,7 @@ export const Sidebar = memo(function Sidebar({
     searching,
     multiSelect,
     runningIds,
+    unreadDoneIds,
     swarmSessionIds,
     activeSessions,
     sessionNeedsYou,
@@ -703,6 +778,9 @@ export const Sidebar = memo(function Sidebar({
         searchRemote,
         localEmpty: filtered.length === 0,
         isRunning: (s) => runningIds.has(s.id),
+        isUnreadDone: (s) => unreadDoneIds.has(s.id),
+        viewMode: effectiveViewMode,
+        nowMs: effectiveViewMode === "recent" ? now : undefined,
         coarsePointer: coarse,
         projectLimit: onOpenProject ? PROJECT_SESSION_LIMIT : undefined,
         activeId,
@@ -724,6 +802,9 @@ export const Sidebar = memo(function Sidebar({
       searchRemote,
       filtered.length,
       runningIds,
+      unreadDoneIds,
+      effectiveViewMode,
+      now,
       coarse,
       onOpenProject,
       activeId,
@@ -891,15 +972,12 @@ export const Sidebar = memo(function Sidebar({
 
   const renderFlat = (item: FlatItem) => {
     if (item.kind === "header") {
-      const withAction = item.label === "项目" && Boolean(onCreateProject);
       const isProjectsHeader = item.key === "h-projects" && Boolean(item.collapsible);
       return (
         <h2
           className={cn(
             "m-0 flex h-full items-center pl-2.5 pr-1 text-caption font-medium tracking-wide text-faint",
-            // 桌面 32px 行：文字压在下部、贴近其所属分组；触屏带按钮的标题行升到 44px（拍平层同步加高），
-            // 文字与 44px 按钮垂直居中对齐（S-04）。
-            !(withAction && coarse) && "pt-3",
+            !(isProjectsHeader && coarse) && "pt-3",
           )}
         >
           {isProjectsHeader ? (
@@ -926,32 +1004,6 @@ export const Sidebar = memo(function Sidebar({
             </button>
           ) : (
             item.label
-          )}
-          {withAction && (
-            <IconButton
-              aria-label="新建项目"
-              title="新建项目"
-              variant="muted"
-              size="xs"
-              shape="square"
-              className="oc-btn-tactile ml-auto rounded-md"
-              onClick={onCreateProject}
-            >
-              <Plus size={14} strokeWidth={1.65} />
-            </IconButton>
-          )}
-          {withAction && onOpenProjectArchive && (
-            <IconButton
-              aria-label="已归档和最近删除的项目"
-              title="已归档和最近删除的项目"
-              variant="muted"
-              size="xs"
-              shape="square"
-              className="oc-btn-tactile rounded-md"
-              onClick={onOpenProjectArchive}
-            >
-              <Archive size={14} strokeWidth={1.65} />
-            </IconButton>
           )}
         </h2>
       );
@@ -1059,8 +1111,8 @@ export const Sidebar = memo(function Sidebar({
           allowDrag={!coarse}
           highlightQuery={searching ? q : undefined}
           projectHint={
-            searching && s.projectId
-              ? (projects ?? []).find((p) => p.id === s.projectId)?.name
+            (searching || item.showProjectChip) && s.projectId
+              ? projectNameById.get(s.projectId)
               : undefined
           }
         />
@@ -1076,6 +1128,7 @@ export const Sidebar = memo(function Sidebar({
           count={item.count}
           collapsed={item.collapsed}
           runningCount={item.runningCount}
+          unreadDoneCount={item.unreadDoneCount ?? 0}
           dropActive={dragOverProjectId === p.id}
           allowDrag={!isDefault && !coarse && Boolean(onReorderProjects)}
           showMoveInMenu={!isDefault && Boolean(onReorderProjects)}
@@ -1386,164 +1439,23 @@ export const Sidebar = memo(function Sidebar({
           const openPlugins = onOpenPlugins ?? (onOpenManage ? () => onOpenManage("connectors") : undefined);
           const skillsActive = Boolean(isSkillsActive);
           const pluginsActive = Boolean(isPluginsActive ?? (!isSkillsActive && isPluginsSkillsActive));
-          const hasWorkspaceGroup = Boolean(
-            onOpenLibrary || onOpenBoard || onOpenSites || onOpenExperts || openSkills || openPlugins,
-          );
-          if (!hasWorkspaceGroup) return null;
           return (
-            <div className="mt-2.5 flex flex-col gap-2">
-              <div className="flex flex-col gap-0.5" data-testid="sidebar-group-workspace">
-                <button
-                  type="button"
-                  data-product-control
-                  aria-expanded={!navSectionsCollapsed.workspace}
-                  onClick={() => toggleNavSection("workspace")}
-                  className="group/sec flex min-h-7 items-center gap-1 rounded-md px-2.5 text-left text-caption font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-10"
-                >
-                  <span>我的工作台</span>
-                  <ChevronDown
-                    size={11}
-                    strokeWidth={1.8}
-                    aria-hidden
-                    className={cn(
-                      "shrink-0 opacity-70 transition-transform duration-150",
-                      navSectionsCollapsed.workspace && "-rotate-90",
-                    )}
-                  />
-                </button>
-                {!navSectionsCollapsed.workspace && (
-                  <div className="flex flex-col gap-0.5">
-                    {onOpenLibrary && (
-                      <button
-                        type="button"
-                        data-product-control
-                        data-testid="library-nav"
-                        onClick={onOpenLibrary}
-                        aria-current={isLibraryActive ? "true" : undefined}
-                        className={cn(NAV_ITEM_BASE, isLibraryActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
-                      >
-                        <FolderOpen
-                          size={16}
-                          strokeWidth={1.65}
-                          aria-hidden
-                          className={cn(
-                            "shrink-0 transition-colors",
-                            isLibraryActive ? "text-fg" : "text-faint group-hover:text-fg",
-                          )}
-                        />
-                        <span className="truncate">资料库</span>
-                      </button>
-                    )}
-                    {onOpenBoard && (
-                      <button
-                        type="button"
-                        data-product-feature={PRODUCT_CAPABILITIES.taskboard.id}
-                        data-testid="taskboard-nav"
-                        onClick={() => onOpenBoard()}
-                        aria-current={boardActive ? "true" : undefined}
-                        className={cn(NAV_ITEM_BASE, boardActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
-                      >
-                        <AtelierIcon
-                          name="tasks"
-                          size={16}
-                          className={cn(
-                            "shrink-0 transition-colors",
-                            boardActive ? "text-fg" : "text-faint group-hover:text-fg",
-                          )}
-                        />
-                        <span className="truncate">我的任务</span>
-                      </button>
-                    )}
-                    {onOpenSites && (
-                      <button
-                        type="button"
-                        data-product-control
-                        data-testid="sites-nav"
-                        onClick={onOpenSites}
-                        aria-current={sitesActive ? "true" : undefined}
-                        className={cn(NAV_ITEM_BASE, sitesActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
-                      >
-                        <AtelierIcon
-                          name="sites"
-                          size={16}
-                          className={cn(
-                            "shrink-0 transition-colors",
-                            sitesActive ? "text-fg" : "text-faint group-hover:text-fg",
-                          )}
-                        />
-                        <span className="truncate">网站</span>
-                      </button>
-                    )}
-                    {onOpenExperts && (
-                      <button
-                        type="button"
-                        data-product-feature={PRODUCT_CAPABILITIES.agents.id}
-                        data-testid="experts-nav"
-                        title="专家"
-                        onClick={onOpenExperts}
-                        aria-current={isExpertsActive ? "page" : undefined}
-                        className={cn(NAV_ITEM_BASE, isExpertsActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
-                      >
-                        <Users
-                          size={16}
-                          strokeWidth={1.65}
-                          aria-hidden
-                          className={cn(
-                            "shrink-0 transition-colors",
-                            isExpertsActive ? "text-fg" : "text-faint group-hover:text-fg",
-                          )}
-                        />
-                        <span className="truncate">专家</span>
-                      </button>
-                    )}
-                    {openSkills && (
-                      <button
-                        type="button"
-                        data-product-feature={PRODUCT_CAPABILITIES.skills.id}
-                        data-testid="skills-nav"
-                        title="技能"
-                        onClick={openSkills}
-                        aria-current={skillsActive ? "page" : undefined}
-                        className={cn(NAV_ITEM_BASE, skillsActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
-                      >
-                        <Sparkles
-                          size={16}
-                          strokeWidth={1.65}
-                          aria-hidden
-                          className={cn(
-                            "shrink-0 transition-colors",
-                            skillsActive ? "text-fg" : "text-faint group-hover:text-fg",
-                          )}
-                        />
-                        <span className="truncate">技能</span>
-                      </button>
-                    )}
-                    {openPlugins && (
-                      <button
-                        type="button"
-                        data-product-feature={PRODUCT_CAPABILITIES.connectors.id}
-                        data-testid="plugins-nav"
-                        title="插件"
-                        onClick={openPlugins}
-                        aria-current={pluginsActive ? "page" : undefined}
-                        className={cn(NAV_ITEM_BASE, pluginsActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
-                      >
-                        <Puzzle
-                          size={16}
-                          strokeWidth={1.65}
-                          aria-hidden
-                          className={cn(
-                            "shrink-0 transition-colors",
-                            pluginsActive ? "text-fg" : "text-faint group-hover:text-fg",
-                          )}
-                        />
-                        <span className="truncate">插件</span>
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
+            <WorkspaceLauncher
+              isMobile={isMobileNav}
+              onOpenLibrary={onOpenLibrary}
+              isLibraryActive={isLibraryActive}
+              onOpenBoard={onOpenBoard ? () => onOpenBoard() : undefined}
+              boardActive={boardActive}
+              onOpenSites={onOpenSites}
+              sitesActive={sitesActive}
+              onOpenExperts={onOpenExperts}
+              isExpertsActive={isExpertsActive}
+              onOpenSkills={openSkills}
+              isSkillsActive={skillsActive}
+              onOpenPlugins={openPlugins}
+              isPluginsActive={pluginsActive}
+              onModeChange={() => setWorkspaceModeTick((t) => t + 1)}
+            />
           );
         })()}
         {primaryHasMoreBelow && (
@@ -1555,7 +1467,7 @@ export const Sidebar = memo(function Sidebar({
         )}
       </div>
 
-      {showLiveActivityStrip && !searching && !multiSelect && (hasLiveCandidate || Boolean(optionalAuth)) && (
+      {showLiveActivityStrip && !searching && !multiSelect && hasLiveCandidate && (
         <LazyBoundary fallback={null}>
           <SidebarLiveActivityStrip
             sessions={activeSessions}
@@ -1567,7 +1479,6 @@ export const Sidebar = memo(function Sidebar({
             swarmSessionIds={swarmSessionIds}
             socketVersion={socketVersion}
             activeId={activeId}
-            auth={optionalAuth}
             onSelect={rowActions.select}
             onMarkRead={onMarkRead ? rowActions.markRead : undefined}
             onOpenBoard={onOpenBoard}
@@ -1594,6 +1505,87 @@ export const Sidebar = memo(function Sidebar({
 
       {/* 会话列表导航语义:读屏用户按 landmark/region 快速跳到会话区(探针:工作区 nav=0)。 */}
       <nav aria-label="会话列表" className="flex min-h-0 flex-1 flex-col">
+        {showProjects && !searching && !(activeSessions.length === 0 && displayProjects.length === 0) && (
+          <div className="flex shrink-0 items-center justify-between gap-2 px-2.5 pb-1 pt-2" data-testid="sidebar-view-bar">
+            <div role="tablist" aria-label="会话视图切换" className="oc-sb-seg-ctrl inline-flex items-center gap-0.5 rounded-lg p-[2.5px]">
+              <button
+                type="button"
+                role="tab"
+                data-testid="sidebar-view-recent"
+                aria-selected={effectiveViewMode === "recent"}
+                onClick={() => selectViewMode("recent")}
+                className={cn(
+                  "oc-sb-seg-btn inline-flex h-6 items-center justify-center rounded-md px-2.5 text-[11.5px] font-semibold leading-none whitespace-nowrap text-faint outline-none transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-7 [@media(hover:none)]:px-3",
+                  effectiveViewMode === "recent" && "is-active",
+                )}
+              >
+                最近
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="sidebar-view-projects"
+                aria-selected={effectiveViewMode === "projects"}
+                onClick={() => selectViewMode("projects")}
+                className={cn(
+                  "oc-sb-seg-btn inline-flex h-6 items-center justify-center rounded-md px-2.5 text-[11.5px] font-semibold leading-none whitespace-nowrap text-faint outline-none transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-7 [@media(hover:none)]:px-3",
+                  effectiveViewMode === "projects" && "is-active",
+                )}
+              >
+                项目
+              </button>
+            </div>
+            <div className="flex shrink-0 items-center gap-0.5">
+              {effectiveViewMode === "projects" && onToggleProjectCollapsed && displayProjects.length > 0 && (() => {
+                const expandedReal = displayProjects.filter((p) => !collapsedProjectIds?.has(p.id));
+                const allCollapsed = expandedReal.length === 0;
+                return (
+                  <IconButton
+                    aria-label={allCollapsed ? "展开全部项目" : "折叠全部项目"}
+                    title={allCollapsed ? "展开全部项目" : "折叠全部项目"}
+                    data-testid="sidebar-toggle-all-projects"
+                    variant="muted"
+                    size="xs"
+                    shape="square"
+                    className="oc-btn-tactile rounded-md"
+                    onClick={() => {
+                      const targets = allCollapsed ? displayProjects : expandedReal;
+                      for (const p of targets) onToggleProjectCollapsed(p.id);
+                    }}
+                  >
+                    <ChevronsDownUp size={13.5} strokeWidth={1.75} />
+                  </IconButton>
+                );
+              })()}
+              {onCreateProject && (
+                <IconButton
+                  aria-label="新建项目"
+                  title="新建项目"
+                  variant="muted"
+                  size="xs"
+                  shape="square"
+                  className="oc-btn-tactile rounded-md"
+                  onClick={onCreateProject}
+                >
+                  <Plus size={14} strokeWidth={1.65} />
+                </IconButton>
+              )}
+              {onOpenProjectArchive && (
+                <IconButton
+                  aria-label="已归档和最近删除的项目"
+                  title="已归档和最近删除的项目"
+                  variant="muted"
+                  size="xs"
+                  shape="square"
+                  className="oc-btn-tactile rounded-md"
+                  onClick={onOpenProjectArchive}
+                >
+                  <Archive size={14} strokeWidth={1.65} />
+                </IconButton>
+              )}
+            </div>
+          </div>
+        )}
         <VirtualList
           items={listItems}
           threshold={virtualizeThreshold}

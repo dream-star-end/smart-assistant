@@ -293,3 +293,121 @@ describe("flattenSidebarItems 触屏标题行高", () => {
     expect(items.some((i) => i.kind === "session" && i.session.id === "s-out")).toBe(true);
   });
 });
+
+describe("flattenSidebarItems 项目未读计数与「最近」时间流视图", () => {
+  const now = new Date(2026, 10, 20, 16, 0, 0);
+  const nowMs = now.getTime();
+  const base = {
+    searching: false,
+    showProjects: true,
+    pinned: [] as Session[],
+    projects: [project({ id: "p-a", name: "项目甲" })],
+    projectSessions: new Map<string, Session[]>(),
+    sessions: [] as Session[],
+    ungroupedGroups: [] as [string, Session[]][],
+    archived: [] as Session[],
+    archivedExpanded: false,
+    searchHits: [],
+    searchRemote: "idle" as const,
+    localEmpty: false,
+    nowMs,
+  };
+
+  it("projects 视图为真实项目和未分类组填充 unreadDoneCount", () => {
+    const s1 = session({ id: "s1", projectId: "p-a" });
+    const s2 = session({ id: "s2", projectId: "p-a" });
+    const s3 = session({ id: "s3" });
+    const unreadSet = new Set(["s1", "s3"]);
+    const items = flattenSidebarItems({
+      ...base,
+      projectSessions: new Map([["p-a", [s1, s2]]]),
+      sessions: [s1, s2, s3],
+      ungroupedGroups: [["", [s3]]],
+      isUnreadDone: (s) => unreadSet.has(s.id),
+    });
+
+    const pRow = items.find((i) => i.kind === "project" && i.project.id === "p-a");
+    const defRow = items.find((i) => i.kind === "project" && i.project.id === DEFAULT_PROJECT_ID);
+    expect(pRow).toMatchObject({ kind: "project", unreadDoneCount: 1 });
+    expect(defRow).toMatchObject({ kind: "project", unreadDoneCount: 1 });
+  });
+
+  it("recent 视图按 置顶 -> 今天/昨天/近7天/更早 拍平，会话无缩进且带 showProjectChip", () => {
+    const sPinned = session({
+      id: "s-pin",
+      pinned: true,
+      projectId: "p-a",
+      updatedAt: new Date(2026, 10, 10, 10, 0, 0).toISOString(),
+    });
+    const sTodayRun = session({
+      id: "s-today-run",
+      projectId: "p-a",
+      updatedAt: new Date(2026, 10, 20, 9, 0, 0).toISOString(),
+    });
+    const sTodayNew = session({
+      id: "s-today-new",
+      updatedAt: new Date(2026, 10, 20, 15, 0, 0).toISOString(),
+    });
+    const sYest = session({
+      id: "s-yest",
+      projectId: "p-a",
+      updatedAt: new Date(2026, 10, 19, 18, 0, 0).toISOString(),
+    });
+    const sOld = session({
+      id: "s-old",
+      updatedAt: new Date(2026, 10, 1, 10, 0, 0).toISOString(),
+    });
+    const sArc = session({ id: "s-arc", archived: true });
+
+    const items = flattenSidebarItems({
+      ...base,
+      viewMode: "recent",
+      pinned: [sPinned],
+      sessions: [sPinned, sTodayNew, sTodayRun, sYest, sOld],
+      archived: [sArc],
+      archivedExpanded: true,
+      isRunning: (s) => s.id === "s-today-run",
+    });
+
+    // 不出现项目树头或项目行
+    expect(items.some((i) => i.kind === "project")).toBe(false);
+    expect(items.map((i) => (i.kind === "header" ? `H:${i.label}` : i.kind === "session" ? `S:${i.session.id}` : i.kind))).toEqual([
+      "H:置顶",
+      "S:s-pin",
+      "H:今天",
+      "S:s-today-run",
+      "S:s-today-new",
+      "H:昨天",
+      "S:s-yest",
+      "H:更早",
+      "S:s-old",
+      "archivedToggle",
+      "S:s-arc",
+    ]);
+
+    const recentSessionRow = items.find((i) => i.kind === "session" && i.session.id === "s-today-run");
+    expect(recentSessionRow).toMatchObject({ indent: false, showProjectChip: true });
+  });
+
+  it("recent 视图零会话零项目走 empty-all；有项目零会话走 empty-list", () => {
+    const brandNew = flattenSidebarItems({
+      ...base,
+      viewMode: "recent",
+      projects: [],
+      sessions: [],
+      localEmpty: true,
+    });
+    expect(brandNew.map((i) => i.kind)).toEqual(["hint", "archivedToggle"]);
+    expect(brandNew[0]).toMatchObject({ variant: "empty-all" });
+
+    const hasProjectOnly = flattenSidebarItems({
+      ...base,
+      viewMode: "recent",
+      projects: [project({ id: "p-a", name: "项目甲" })],
+      sessions: [],
+      localEmpty: true,
+    });
+    expect(hasProjectOnly.map((i) => i.kind)).toEqual(["hint", "archivedToggle"]);
+    expect(hasProjectOnly[0]).toMatchObject({ variant: "empty-list" });
+  });
+});

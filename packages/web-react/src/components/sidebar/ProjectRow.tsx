@@ -35,6 +35,7 @@ export function ProjectRow({
   count,
   collapsed,
   runningCount = 0,
+  unreadDoneCount = 0,
   dropActive,
   allowDrag,
   showMoveInMenu,
@@ -66,6 +67,8 @@ export function ProjectRow({
   collapsed: boolean;
   /** 折叠时组内运行中数量；展开不展示，避免与会话行蓝点重复。 */
   runningCount?: number;
+  /** 折叠时组内刚完成未查看数量；与运行中胶囊并排展示翠绿轻量提示。 */
+  unreadDoneCount?: number;
   dropActive: boolean;
   allowDrag: boolean;
   showMoveInMenu: boolean;
@@ -135,7 +138,7 @@ export function ProjectRow({
   const trailing = (
     <span
       className={cn(
-        "flex shrink-0 items-center gap-1.5",
+        "flex shrink-0 items-center gap-1",
         // 桌面悬停 / 聚焦 / 菜单打开时把位置让给右侧操作钮：两者在同一条 flex 流里互换，
         // 名字按剩余宽度截断。以前操作钮绝对定位叠在行上，只淡出计数，长项目名会钻到「+」「⋯」底下（OCV5-364）。
         (onNewSession || showMenu) &&
@@ -152,6 +155,17 @@ export function ProjectRow({
         >
           <SessionStatusDot running />
           <span className="tabular-nums text-caption font-medium text-status-running">{runningCount}</span>
+        </span>
+      )}
+      {collapsed && unreadDoneCount > 0 && (
+        <span
+          data-project-unread-done={unreadDoneCount}
+          title={`${unreadDoneCount} 个刚完成未查看`}
+          aria-label={`${unreadDoneCount} 个刚完成未查看`}
+          className="flex shrink-0 items-center gap-1 rounded-full bg-success-soft px-1.5 py-px text-success"
+        >
+          <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-success" />
+          <span className="tabular-nums text-caption font-medium">{unreadDoneCount}</span>
         </span>
       )}
       <span className="tabular-nums text-caption text-faint">{count}</span>

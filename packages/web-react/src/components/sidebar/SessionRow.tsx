@@ -100,7 +100,7 @@ export const SessionRow = memo(function SessionRow({
   allowDrag: boolean;
   /** 搜索态：标题里的命中词与消息命中一样用 <mark> 标出（S-11）。 */
   highlightQuery?: string;
-  /** 搜索结果里显示会话所在项目(平时由分组表达,搜索结果是平铺的)。 */
+  /** 「最近」视图与搜索结果中显示会话所在项目微胶囊。 */
   projectHint?: string;
 }) {
   const title = s.title || "新对话";
@@ -236,7 +236,11 @@ export const SessionRow = memo(function SessionRow({
             )}
           </span>
           {projectHint && (
-            <span data-testid="session-row-project" className="ml-1.5 max-w-[45%] shrink-0 truncate text-caption text-faint">
+            <span
+              data-testid="session-row-project"
+              title={projectHint}
+              className="ml-1.5 max-w-[74px] shrink-0 truncate rounded bg-fg/[0.055] px-1.5 py-px text-micro text-faint"
+            >
               {projectHint}
             </span>
           )}

@@ -1,0 +1,38 @@
+/* 侧栏双态工作台柔和语义图标色盘与微投影 token */
+:root {
+  --oc-ws-shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 0 0 1px rgba(0, 0, 0, .055);
+  --oc-ws-shadow-hover: 0 2px 6px rgba(0, 0, 0, .06), 0 0 0 1px rgba(0, 0, 0, .09);
+  --oc-sb-seg-bg: color-mix(in srgb, var(--fg) 5.5%, transparent);
+  --oc-sb-seg-shadow: 0 1px 3px rgba(0, 0, 0, .08), 0 0 0 .5px rgba(0, 0, 0, .04);
+  --oc-ic-amber-bg: #fef3e2; --oc-ic-amber-fg: #b8650a;
+  --oc-ic-blue-bg: #e7f1fd; --oc-ic-blue-fg: #0b66c3;
+  --oc-ic-green-bg: #e5f5ec; --oc-ic-green-fg: #127042;
+  --oc-ic-indigo-bg: #eaeefe; --oc-ic-indigo-fg: #424ec7;
+  --oc-ic-purple-bg: #f1ebfe; --oc-ic-purple-fg: #6b3fd6;
+  --oc-ic-lime-bg: #ebf7d3; --oc-ic-lime-fg: #3b630c;
+}
+.dark {
+  --oc-ws-shadow: 0 1px 3px rgba(0, 0, 0, .35), 0 0 0 1px rgba(255, 255, 255, .075), inset 0 1px 0 rgba(255, 255, 255, .04);
+  --oc-ws-shadow-hover: 0 2px 8px rgba(0, 0, 0, .45), 0 0 0 1px rgba(255, 255, 255, .13), inset 0 1px 0 rgba(255, 255, 255, .06);
+  --oc-sb-seg-bg: rgba(255, 255, 255, .065);
+  --oc-sb-seg-shadow: 0 1px 3px rgba(0, 0, 0, .4), inset 0 1px 0 rgba(255, 255, 255, .06);
+  --oc-ic-amber-bg: rgba(245, 158, 11, .15); --oc-ic-amber-fg: #fbbf24;
+  --oc-ic-blue-bg: rgba(102, 176, 255, .15); --oc-ic-blue-fg: #7cc0ff;
+  --oc-ic-green-bg: rgba(52, 211, 153, .15); --oc-ic-green-fg: #4ade80;
+  --oc-ic-indigo-bg: rgba(129, 140, 248, .16); --oc-ic-indigo-fg: #a5b4fc;
+  --oc-ic-purple-bg: rgba(167, 139, 250, .15); --oc-ic-purple-fg: #c4b5fd;
+  --oc-ic-lime-bg: rgba(199, 255, 100, .14); --oc-ic-lime-fg: #c7ff64;
+}
+.oc-ws-tone-amber { background: var(--oc-ic-amber-bg); color: var(--oc-ic-amber-fg); }
+.oc-ws-tone-blue { background: var(--oc-ic-blue-bg); color: var(--oc-ic-blue-fg); }
+.oc-ws-tone-green { background: var(--oc-ic-green-bg); color: var(--oc-ic-green-fg); }
+.oc-ws-tone-indigo { background: var(--oc-ic-indigo-bg); color: var(--oc-ic-indigo-fg); }
+.oc-ws-tone-purple { background: var(--oc-ic-purple-bg); color: var(--oc-ic-purple-fg); }
+.oc-ws-tone-lime { background: var(--oc-ic-lime-bg); color: var(--oc-ic-lime-fg); }
+.oc-ws-card-elev { box-shadow: var(--oc-ws-shadow); }
+@media (hover: hover) {
+  .oc-ws-card-elev:hover { box-shadow: var(--oc-ws-shadow-hover); }
+}
+.oc-sb-seg-ctrl { background: var(--oc-sb-seg-bg); }
+.oc-sb-seg-btn:is(.is-active, [aria-selected="true"]) { background: var(--surface); color: var(--fg); box-shadow: var(--oc-sb-seg-shadow); }
+.dark .oc-sb-seg-btn:is(.is-active, [aria-selected="true"]) { background: var(--elevated); }

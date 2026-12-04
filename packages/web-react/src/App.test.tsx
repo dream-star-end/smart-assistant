@@ -1284,6 +1284,7 @@ describe('Aurora v5 skeleton — demo mode (no network)', () => {
     fireEvent.click(screen.getAllByRole('button', { name: '新建项目' })[0])
     fireEvent.change(await screen.findByPlaceholderText('例如：博士论文第三章'), { target: { value: '论文综述' } })
     fireEvent.click(screen.getByRole('button', { name: '创建并开始' }))
+    fireEvent.click(screen.getAllByTestId('sidebar-view-projects')[0])
     const open = await screen.findByRole('button', { name: '论文综述' })
     fireEvent.click(open)
     expect(await screen.findByTestId('project-home')).toBeInTheDocument()
@@ -2200,6 +2201,7 @@ const terra = (await screen.findAllByRole('menuitem')).find((item) => item.textC
     if (direct) await act(async () => { fireEvent.click(direct) })
     await waitFor(() => expect(trigger.textContent).toContain('GPT-5.6-Terra'))
 
+    fireEvent.click(screen.getAllByTestId('sidebar-view-projects')[0])
     fireEvent.click(await screen.findByRole('button', { name: '论文综述' }))
     const box = await screen.findByRole('textbox', { name: '在「论文综述」里开始' })
     fireEvent.change(box, { target: { value: '整理文献清单' } })
@@ -2226,6 +2228,7 @@ const terra = (await screen.findAllByRole('menuitem')).find((item) => item.textC
       resolveList(okJson(PROJECTS))
       await list
     })
+    fireEvent.click(screen.getAllByTestId('sidebar-view-projects')[0])
     await waitFor(() => expect(screen.getByRole('button', { name: '论文综述' })).toBeInTheDocument())
     expect(screen.queryByTestId('project-home')).toBeNull()
     expect(window.location.pathname).toBe('/')

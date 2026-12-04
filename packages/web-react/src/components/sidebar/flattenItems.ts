@@ -11,6 +11,9 @@ import {
   SESSION_ROW_HEIGHT,
   SESSION_ROW_HEIGHT_TOUCH,
 } from "./constants";
+import { groupSessionsByRecency, sortSessionsRunningThenUpdated } from "./runningOrder";
+
+export type SidebarViewMode = "projects" | "recent";
 
 /**
  * 空态提示行的变体：
@@ -31,7 +34,15 @@ export type FlatItem =
       collapsed?: boolean;
       count?: number;
     }
-  | { kind: "session"; key: string; session: Session; indent?: boolean; height: number }
+  | {
+      kind: "session";
+      key: string;
+      session: Session;
+      indent?: boolean;
+      /** 最近视图下平铺展示所属项目微胶囊。 */
+      showProjectChip?: boolean;
+      height: number;
+    }
   | {
       kind: "project";
       key: string;
@@ -39,6 +50,8 @@ export type FlatItem =
       count: number;
       collapsed: boolean;
       runningCount: number;
+      /** 组内刚完成未查看数量（折叠项目行绿色角标）；缺省视为 0。 */
+      unreadDoneCount?: number;
       /** 是否在行顶绘制「项目 / 历史会话」分区发丝分隔线（与项目区拉开视觉层次）。 */
       separated?: boolean;
       height: number;
@@ -73,6 +86,12 @@ export type FlattenInput = {
   localEmpty: boolean;
   /** 组内运行中计数（折叠项目行提示）；缺省视为 0。排序在调用方完成。 */
   isRunning?: (s: Session) => boolean;
+  /** 组内刚完成未查看计数（折叠项目行绿标提示）；缺省视为 0。 */
+  isUnreadDone?: (s: Session) => boolean;
+  /** 列表视图模式：「项目」树或「最近」时间流；缺省为 "projects"。 */
+  viewMode?: SidebarViewMode;
+  /** 最近视图时间分桶使用的当前时间戳（毫秒），缺省为 Date.now()。 */
+  nowMs?: number;
   /** 触屏（hover:none）：带按钮的分组标题行升到 44px，给触控靶留位（S-04）。 */
   coarsePointer?: boolean;
   /** 真实项目展开时最多列几条（其余走「查看全部」）；缺省不限（没有项目主页可去时）。 */
@@ -94,10 +113,10 @@ function virtualDefaultProject(count: number): ChatProject {
   };
 }
 
-function runningIn(list: Session[], isRunning?: (s: Session) => boolean): number {
-  if (!isRunning || list.length === 0) return 0;
+function countWhere(list: readonly Session[], pred?: (s: Session) => boolean): number {
+  if (!pred || list.length === 0) return 0;
   let n = 0;
-  for (const s of list) if (isRunning(s)) n += 1;
+  for (const s of list) if (pred(s)) n += 1;
   return n;
 }
 
@@ -164,10 +183,16 @@ export function flattenSidebarItems(input: FlattenInput): FlatItem[] {
     return items;
   }
 
+  const isRecentView = input.viewMode === "recent";
+
   if (input.pinned.length > 0) {
     items.push({ kind: "header", key: "h-pinned", label: "置顶", height: GROUP_HEADER_HEIGHT });
     for (const s of input.pinned) {
-      items.push({ kind: "session", key: `s-${s.id}`, session: s, height: SESSION_H });
+      items.push(
+        isRecentView
+          ? { kind: "session", key: `s-${s.id}`, session: s, indent: false, showProjectChip: true, height: SESSION_H }
+          : { kind: "session", key: `s-${s.id}`, session: s, height: SESSION_H },
+      );
     }
   }
 
@@ -187,7 +212,48 @@ export function flattenSidebarItems(input: FlattenInput): FlatItem[] {
     });
   }
 
-  if (!brandNew && input.showProjects) {
+  if (!brandNew && isRecentView) {
+    const pinnedIds = new Set(input.pinned.map((s) => s.id));
+    const recentRaw = input.sessions.filter((s) => !s.archived && !pinnedIds.has(s.id));
+    if (listEmpty && input.pinned.length === 0) {
+      items.push({
+        kind: "hint",
+        key: "recent-empty",
+        text: "暂无会话",
+        height: HINT_ROW_HEIGHT,
+        variant: "empty-list",
+      });
+    } else if (recentRaw.length > 0) {
+      const runningIds = new Set<string>();
+      if (input.isRunning) {
+        for (const s of recentRaw) {
+          if (input.isRunning(s)) runningIds.add(s.id);
+        }
+      }
+      const orderedRecent = sortSessionsRunningThenUpdated(recentRaw, runningIds);
+      const recencyGroups = groupSessionsByRecency(orderedRecent, input.nowMs);
+      for (const [label, list] of recencyGroups) {
+        items.push({
+          kind: "header",
+          key: `h-recent-${label}`,
+          label,
+          height: GROUP_HEADER_HEIGHT,
+        });
+        for (const s of list) {
+          items.push({
+            kind: "session",
+            key: `s-${s.id}`,
+            session: s,
+            indent: false,
+            showProjectChip: true,
+            height: SESSION_H,
+          });
+        }
+      }
+    }
+  }
+
+  if (!brandNew && !isRecentView && input.showProjects) {
     const projectsGroupCollapsed = Boolean(input.projectsSectionCollapsed);
     items.push({
       kind: "header",
@@ -210,7 +276,8 @@ export function flattenSidebarItems(input: FlattenInput): FlatItem[] {
           project: p,
           count,
           collapsed,
-          runningCount: runningIn(kids, input.isRunning),
+          runningCount: countWhere(kids, input.isRunning),
+          unreadDoneCount: countWhere(kids, input.isUnreadDone),
           height: PROJECT_H,
         });
         // 收起 = 0 条、展开 = 至多 projectLimit 条；当前会话落在外面时补在末尾。
@@ -228,7 +295,7 @@ export function flattenSidebarItems(input: FlattenInput): FlatItem[] {
     }
   }
 
-  if (!brandNew) {
+  if (!brandNew && !isRecentView) {
     const defaultKids = input.ungroupedGroups.flatMap(([, list]) => list);
     const defaultCollapsed = input.collapsedProjectIds?.has(DEFAULT_PROJECT_ID) ?? false;
     const separated = Boolean(input.showProjects);
@@ -238,7 +305,8 @@ export function flattenSidebarItems(input: FlattenInput): FlatItem[] {
       project: virtualDefaultProject(defaultKids.length),
       count: defaultKids.length,
       collapsed: defaultCollapsed,
-      runningCount: runningIn(defaultKids, input.isRunning),
+      runningCount: countWhere(defaultKids, input.isRunning),
+      unreadDoneCount: countWhere(defaultKids, input.isUnreadDone),
       separated,
       height: separated ? PROJECT_H + 12 : PROJECT_H,
     });
