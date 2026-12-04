@@ -3,6 +3,8 @@ import {
   AlertCircle,
   ArrowUpRight,
   Brain,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Code2,
   CornerDownRight,
@@ -48,7 +50,7 @@ import { BuiltinHotkeysTable, PreferencesTab } from "./settings/PreferencesTab";
 import { SubscriptionDialog } from "./settings/SubscriptionDialog";
 import { UsageTab, type UsageView } from "./settings/UsageTab";
 import { LazyBoundary } from "./ChunkErrorBoundary";
-import { Avatar, Button, Modal, SectionNav, Spinner, Tabs } from "./ui";
+import { Avatar, Button, IconButton, Modal, SectionNav, Spinner } from "./ui";
 import { AtelierIcon } from "./ui/AtelierIcons";
 import { AtelierLazyIcon } from "./ui/AtelierLazyIcons";
 import { createRetryableLazy } from "./ui/retryableLazy";
@@ -62,15 +64,22 @@ export type SettingsSection = SettingsDestinationSection;
 type SectionDef = {
   id: SettingsSection;
   label: string;
-  /** 右侧内容顶栏展示的大标题；缺省同 label。 */
+  /** 右侧内容顶栏 / 移动端二级顶栏展示的标题；缺省同 label。 */
   heading?: string;
-  /** 窄屏宫格列宽有限，长标签提供紧凑短名避免截断。 */
-  narrowLabel?: string;
   icon: ReactNode;
   keywords?: string[];
   featureId?: ProductFeatureId;
   group: "account" | "settings" | "developer" | "other";
+  /** 移动端分组列表首页归属；未设置则不在移动端首页列表中展示（如 account 走顶部主卡、hotkeys 在移动端隐藏）。 */
+  mobileGroup?: "common" | "support";
+  /** 移动端首页行左侧圆角图标块的语义色盘。 */
+  mobileIconClass?: string;
 };
+
+const MOBILE_SECTION_GROUPS: { id: NonNullable<SectionDef["mobileGroup"]>; label: string }[] = [
+  { id: "common", label: "常用设置" },
+  { id: "support", label: "开发与支持" },
+];
 
 const SECTION_GROUPS: { id: SectionDef["group"]; label: string }[] = [
   { id: "account", label: "账户" },
@@ -84,7 +93,6 @@ const SECTIONS: SectionDef[] = [
     id: "account",
     label: "账户",
     heading: "账户",
-    narrowLabel: "账户",
     icon: <UserIcon size={16} strokeWidth={1.7} />,
     keywords: ["账户", "计费", "套餐", "积分", "余额", "邮箱", "ID", "组织", "账单", "account", "billing"],
     featureId: PRODUCT_CAPABILITIES.billing.id,
@@ -94,17 +102,17 @@ const SECTIONS: SectionDef[] = [
     id: "usage",
     label: "用量与计费",
     heading: "用量与计费",
-    narrowLabel: "用量",
     icon: <Sparkles size={16} strokeWidth={1.7} />,
     keywords: ["用量", "计费", "统计", "模型", "明细", "按日", "token", "积分", "usage", "credits"],
     featureId: PRODUCT_CAPABILITIES.billing.id,
     group: "account",
+    mobileGroup: "common",
+    mobileIconClass: "bg-warning-soft text-warning",
   },
   {
     id: "preferences",
     label: "通用",
     heading: "通用",
-    narrowLabel: "偏好",
     icon: <SlidersHorizontal size={16} strokeWidth={1.7} />,
     keywords: [
       "通用",
@@ -130,12 +138,13 @@ const SECTIONS: SectionDef[] = [
     ],
     featureId: PRODUCT_CAPABILITIES.preferences.id,
     group: "settings",
+    mobileGroup: "common",
+    mobileIconClass: "bg-accent-soft text-accent",
   },
   {
     id: "memory",
     label: "记忆",
     heading: "记忆",
-    narrowLabel: "记忆",
     icon: <Brain size={16} strokeWidth={1.7} />,
     keywords: [
       "记忆",
@@ -150,12 +159,13 @@ const SECTIONS: SectionDef[] = [
     ],
     featureId: PRODUCT_CAPABILITIES.memory.id,
     group: "settings",
+    mobileGroup: "common",
+    mobileIconClass: "bg-info-soft text-info",
   },
   {
     id: "hotkeys",
     label: "快捷键",
     heading: "键盘快捷键",
-    narrowLabel: "快捷键",
     icon: <Keyboard size={16} strokeWidth={1.7} />,
     keywords: ["快捷键", "键盘", "录制", "绑定", "shortcuts", "hotkeys", "keyboard"],
     group: "settings",
@@ -163,30 +173,33 @@ const SECTIONS: SectionDef[] = [
   {
     id: "api-access",
     label: "开发者 API",
-    heading: "开发者",
-    narrowLabel: "API",
+    heading: "开发者 API",
     icon: <Code2 size={16} strokeWidth={1.7} />,
     keywords: ["开发者", "API", "密钥", "key", "token", "cc switch", "claude code", "审计", "developers"],
     group: "developer",
+    mobileGroup: "support",
+    mobileIconClass: "bg-info-soft text-info",
   },
   {
     id: "feedback",
     label: "反馈",
     heading: "反馈",
-    narrowLabel: "反馈",
     icon: <MessageSquare size={16} strokeWidth={1.7} />,
     keywords: ["反馈", "建议", "问题", "工单", "feedback"],
     featureId: PRODUCT_CAPABILITIES.feedback.id,
     group: "other",
+    mobileGroup: "support",
+    mobileIconClass: "bg-success-soft text-success",
   },
   {
     id: "about",
     label: "关于",
     heading: "关于",
-    narrowLabel: "关于",
     icon: <Info size={16} strokeWidth={1.7} />,
     keywords: ["关于", "版本", "更新", "协议", "隐私", "about"],
     group: "other",
+    mobileGroup: "support",
+    mobileIconClass: "bg-hover text-muted",
   },
 ];
 
@@ -314,6 +327,12 @@ function isAdminUser(user: User | null): boolean {
   return user?.role === "admin" || user?.roles.includes("admin") === true;
 }
 
+function themeSummaryLabel(theme: Theme): string {
+  if (theme === "dark") return "深色";
+  if (theme === "light") return "浅色";
+  return "自动";
+}
+
 function userInitial(name?: string | null): string {
   const trimmed = name?.trim();
   if (!trimmed) return "U";
@@ -336,7 +355,8 @@ function useVisibleSections(user: User | null) {
 }
 
 /**
- * 统一大设置弹窗（Manus 2.0 居中大圆角双栏浮窗 + 桌面左导航搜索/账号卡/分组图标 + 窄屏宫格 tabs）。
+ * 统一大设置中心（桌面端居中大圆角双栏浮窗 + 左导搜索/账号卡/分组图标；
+ * 移动端原生全屏「一级分组首页 → 二级详情页」钻取导航，隐藏键盘快捷键）。
  * 不是 `/settings` 路由。教程深链仍走 `openSettings(section)`。
  */
 export function SettingsCenter({
@@ -356,7 +376,8 @@ export function SettingsCenter({
   onSwitchToManage,
   onOpenHelp,
   feedbackContext,
-  initialSection = "account",
+  initialSection,
+  mobileInitialView,
   subscribeOpenSignal = 0,
   onSubscribeSignalConsumed,
   preferencesRevision = 0,
@@ -383,6 +404,8 @@ export function SettingsCenter({
   onOpenProjectSettings?: () => void;
   feedbackContext?: { sessionId: string | null; requestId: string | null };
   initialSection?: SettingsSection;
+  /** 移动端打开时的初始视图：home = 分组列表首页，detail = 直达 initialSection 二级详情页。 */
+  mobileInitialView?: "home" | "detail";
   /** Increment to programmatically open SubscriptionDialog on the account tab. */
   subscribeOpenSignal?: number;
   /** 消费完一次性 subscribeOpenSignal 后通知父级归零，避免组件卸载重挂时重复弹出订阅弹窗。 */
@@ -390,7 +413,15 @@ export function SettingsCenter({
 }) {
   const desktop = useMdViewport();
   const { sections, groups } = useVisibleSections(user);
-  const [section, setSection] = useState<SettingsSection>(initialSection);
+  const resolvedInitialSection = initialSection ?? "account";
+  const computedMobileInitialView: "home" | "detail" =
+    mobileInitialView ?? (subscribeOpenSignal > 0 || initialSection !== undefined ? "detail" : "home");
+  const [section, setSection] = useState<SettingsSection>(() =>
+    sections.some((s) => s.id === resolvedInitialSection) ? resolvedInitialSection : "account",
+  );
+  const [mobileView, setMobileView] = useState<"home" | "detail">(computedMobileInitialView);
+  const [mobileDir, setMobileDir] = useState<"none" | "in" | "back">("none");
+  const prevDesktopRef = useRef(desktop);
   const [searchQuery, setSearchQuery] = useState("");
   const [requestedUsageView, setRequestedUsageView] = useState<{ view: UsageView; nonce: number } | null>(null);
   const [pendingAnchor, setPendingAnchor] = useState<{
@@ -414,16 +445,25 @@ export function SettingsCenter({
   const [prefsReloadTick, setPrefsReloadTick] = useState(0);
 
   // 偏好页与自定义快捷键页都需要 prefs；快捷键页即使 prefs 加载中/失败也立即可渲染默认表（审计 SET-02）。
-  const needsPreferences = section === "preferences" || section === "hotkeys";
+  // 移动端停留在分组首页时不预拉取，点进对应二级详情页再按需加载。
+  const showingSectionPanel = desktop || mobileView === "detail";
+  const needsPreferences =
+    showingSectionPanel && (section === "preferences" || section === "hotkeys");
 
   const onSubscribeSignalConsumedRef = useRef(onSubscribeSignalConsumed);
   onSubscribeSignalConsumedRef.current = onSubscribeSignalConsumed;
 
   useEffect(() => {
     if (open) {
-      setSection(sections.some((s) => s.id === initialSection) ? initialSection : "account");
+      setSection(
+        sections.some((s) => s.id === resolvedInitialSection) ? resolvedInitialSection : "account",
+      );
+      setMobileView(computedMobileInitialView);
+      setMobileDir("none");
     } else {
       setSection("account");
+      setMobileView("home");
+      setMobileDir("none");
       setSearchQuery("");
       setPendingAnchor(null);
       setRequestedUsageView(null);
@@ -433,7 +473,16 @@ export function SettingsCenter({
       setPrivacySupport({ ...DEFAULT_PROMPT_PRIVACY_SUPPORT });
       setAutoDreamFeature(null);
     }
-  }, [open, initialSection, sections]);
+  }, [open, resolvedInitialSection, computedMobileInitialView, sections]);
+
+  // 桌面缩窄到移动视口时保留当前正在浏览的分区，不把编辑中的表单突然切回首页。
+  useEffect(() => {
+    if (prevDesktopRef.current && !desktop && open) {
+      setMobileView("detail");
+      setMobileDir("none");
+    }
+    prevDesktopRef.current = desktop;
+  }, [desktop, open]);
 
   // 搜索直达二级设置子区块：等待目标锚点挂载后平滑滚动居中并施加 1.5s 柔和 highlight 环反馈。
   useEffect(() => {
@@ -496,6 +545,7 @@ export function SettingsCenter({
     }
     if (subscribeOpenSignal !== lastSubscribeSignal.current) {
       lastSubscribeSignal.current = subscribeOpenSignal;
+      setMobileView("detail");
       setSubOpen(true);
       onSubscribeSignalConsumedRef.current?.();
     }
@@ -718,11 +768,33 @@ export function SettingsCenter({
     );
   }, [user, searchQuery]);
 
+  const handleMobileDrillIn = useCallback((nextSection: SettingsSection) => {
+    setSection(nextSection);
+    setMobileDir("in");
+    setMobileView("detail");
+  }, []);
+
+  const handleMobileBack = useCallback(() => {
+    setMobileDir("back");
+    setMobileView("home");
+  }, []);
+
   const currentSection = sections.find((s) => s.id === section) ?? sections[0];
   const activePrefs = prefsEpoch === currentEpoch ? prefs : null;
   const activePrivacySupport =
     prefsEpoch === currentEpoch ? privacySupport : { ...DEFAULT_PROMPT_PRIVACY_SUPPORT };
   const activeAutoDreamFeature = prefsEpoch === currentEpoch ? autoDreamFeature : null;
+  const isMobileDetail = !desktop && mobileView === "detail";
+  const isMobileHome = !desktop && mobileView === "home";
+
+  const modalTitle = (
+    <span className="inline-flex items-center gap-2.5">
+      <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-md" aria-hidden="true">
+        <AtelierLazyIcon name="settings" size={15} />
+      </span>
+      <span className="text-title font-semibold tracking-tight text-fg">设置</span>
+    </span>
+  );
 
   return (
     <>
@@ -731,22 +803,19 @@ export function SettingsCenter({
         onOpenChange={(next) => {
           if (!next) onClose();
         }}
-        title={
-          <span className="inline-flex items-center gap-2.5">
-            <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-md" aria-hidden="true">
-              <AtelierLazyIcon name="settings" size={15} />
-            </span>
-            <span className="text-title font-semibold tracking-tight text-fg">设置</span>
-          </span>
-        }
+        title={isMobileDetail ? undefined : modalTitle}
+        srTitle="设置"
         size="xl"
         fixedHeight
-        mobile="center"
-        className="oc-surface-popover rounded-2xl bg-surface md:h-[min(88dvh,760px)] md:max-w-[min(1040px,calc(100vw-2rem))]"
+        mobile="fullscreen"
+        className={cn(
+          "oc-surface-popover md:rounded-2xl md:h-[min(88dvh,760px)] md:max-w-[min(1040px,calc(100vw-2rem))]",
+          isMobileHome ? "bg-bg md:bg-surface" : "bg-surface",
+        )}
         bodyClassName="flex min-h-0 flex-1 flex-col overflow-hidden p-0"
       >
-        <div className={cn("flex min-h-0 min-w-0 flex-1", desktop ? "flex-row" : "flex-col")}>
-          {desktop ? (
+        {desktop ? (
+          <div className="flex min-h-0 min-w-0 flex-1 flex-row">
             <SectionNav
               aria-label="设置分区"
               idBase="settings-nav"
@@ -759,66 +828,127 @@ export function SettingsCenter({
               showGroupHeaders
               className="w-[228px] bg-sidebar"
             />
-          ) : (
-            <div className="shrink-0 border-b border-border bg-surface px-4 py-3">
-              <Tabs
-                aria-label="设置分区"
-                idBase="settings"
-                layout="grid"
-                value={section}
-                onValueChange={(v) => setSection(v as SettingsSection)}
-                items={sections.map((s) => ({
-                  value: s.id,
-                  label: s.narrowLabel ?? s.label,
-                  featureId: s.featureId,
-                }))}
-                className="oc-surface-recessed [&_[role=tab]]:px-2.5"
+            <div
+              role="tabpanel"
+              id={`settings-panel-${section}`}
+              aria-labelledby={`settings-nav-${section}`}
+              tabIndex={0}
+              className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface outline-none"
+            >
+              {currentSection && (
+                <div className="border-b border-border/80 px-5 pt-5 pb-3.5 md:px-7 md:pt-6">
+                  <h2 className="text-xl font-semibold tracking-tight text-fg">
+                    {currentSection.heading ?? currentSection.label}
+                  </h2>
+                </div>
+              )}
+              <SettingsPanel
+                activeSessionId={activeSessionId}
+                agentId={agentId}
+                agents={agents}
+                section={section}
+                auth={auth}
+                user={user}
+                theme={theme}
+                prefs={activePrefs}
+                privacySupport={activePrivacySupport}
+                autoDreamFeature={activeAutoDreamFeature}
+                prefsLoading={prefsLoading}
+                prefsErr={prefsErr}
+                onRetryPrefs={() => setPrefsReloadTick((tick) => tick + 1)}
+                onSetTheme={onSetTheme}
+                onPatch={patchPref}
+                onManageSub={() => setSubOpen(true)}
+                ledgerReload={ledgerReload}
+                onRefreshMe={onRefreshMe}
+                onOpenHelp={onOpenHelp}
+                feedbackContext={feedbackContext}
+                requestedUsageView={requestedUsageView}
+                onOpenProjectSettings={
+                  onOpenProjectSettings ? () => leaveTo(onOpenProjectSettings) : undefined
+                }
               />
             </div>
-          )}
-
-          <div
-            role="tabpanel"
-            id={`settings-panel-${section}`}
-            aria-labelledby={desktop ? `settings-nav-${section}` : `settings-tab-${section}`}
-            tabIndex={0}
-            className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface outline-none"
-          >
-            {currentSection && (
-              <div className="border-b border-border/80 px-5 pt-5 pb-3.5 md:px-7 md:pt-6">
-                <h2 className="text-xl font-semibold tracking-tight text-fg">
-                  {currentSection.heading ?? currentSection.label}
-                </h2>
-              </div>
-            )}
-            <SettingsPanel
-              activeSessionId={activeSessionId}
-              agentId={agentId}
-              agents={agents}
-              section={section}
-              auth={auth}
-              user={user}
-              theme={theme}
-              prefs={activePrefs}
-              privacySupport={activePrivacySupport}
-              autoDreamFeature={activeAutoDreamFeature}
-              prefsLoading={prefsLoading}
-              prefsErr={prefsErr}
-              onRetryPrefs={() => setPrefsReloadTick((tick) => tick + 1)}
-              onSetTheme={onSetTheme}
-              onPatch={patchPref}
-              onManageSub={() => setSubOpen(true)}
-              ledgerReload={ledgerReload}
-              onRefreshMe={onRefreshMe}
-              onOpenHelp={onOpenHelp}
-              feedbackContext={feedbackContext}
-              requestedUsageView={requestedUsageView}
-              onOpenProjectSettings={
-                onOpenProjectSettings ? () => leaveTo(onOpenProjectSettings) : undefined
-              }
-            />
           </div>
-        </div>
+        ) : isMobileHome ? (
+          <MobileSettingsHome
+            user={user}
+            theme={theme}
+            sections={sections}
+            animateBack={mobileDir === "back"}
+            onSelect={handleMobileDrillIn}
+          />
+        ) : (
+          <div
+            key={section}
+            className={cn(
+              "flex min-h-0 min-w-0 flex-1 flex-col bg-surface",
+              mobileDir === "in" && "oc-settings-drill-in",
+            )}
+          >
+            <header
+              data-testid="settings-mobile-detail-header"
+              className="grid h-[52px] shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 border-b border-border/80 bg-surface px-3"
+            >
+              <div className="flex items-center justify-start">
+                <button
+                  type="button"
+                  onClick={handleMobileBack}
+                  aria-label="返回设置"
+                  className="inline-flex min-h-10 items-center gap-0.5 rounded-lg px-2 text-body font-medium text-accent transition-colors hover:bg-hover active:bg-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <ChevronLeft size={18} strokeWidth={2} aria-hidden="true" />
+                  <span>返回</span>
+                </button>
+              </div>
+              <span
+                data-testid="settings-mobile-detail-title"
+                className="truncate text-title font-semibold tracking-tight text-fg"
+              >
+                {currentSection?.heading ?? currentSection?.label}
+              </span>
+              <div className="flex items-center justify-end">
+                <IconButton aria-label="关闭" size="sm" shape="square" onClick={onClose}>
+                  <X size={16} />
+                </IconButton>
+              </div>
+            </header>
+            <div
+              role="tabpanel"
+              id={`settings-panel-${section}`}
+              aria-labelledby="settings-mobile-detail-title"
+              tabIndex={0}
+              className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface outline-none"
+            >
+              <SettingsPanel
+                activeSessionId={activeSessionId}
+                agentId={agentId}
+                agents={agents}
+                section={section}
+                auth={auth}
+                user={user}
+                theme={theme}
+                prefs={activePrefs}
+                privacySupport={activePrivacySupport}
+                autoDreamFeature={activeAutoDreamFeature}
+                prefsLoading={prefsLoading}
+                prefsErr={prefsErr}
+                onRetryPrefs={() => setPrefsReloadTick((tick) => tick + 1)}
+                onSetTheme={onSetTheme}
+                onPatch={patchPref}
+                onManageSub={() => setSubOpen(true)}
+                ledgerReload={ledgerReload}
+                onRefreshMe={onRefreshMe}
+                onOpenHelp={onOpenHelp}
+                feedbackContext={feedbackContext}
+                requestedUsageView={requestedUsageView}
+                onOpenProjectSettings={
+                  onOpenProjectSettings ? () => leaveTo(onOpenProjectSettings) : undefined
+                }
+              />
+            </div>
+          </div>
+        )}
       </Modal>
 
       {auth && (
@@ -830,6 +960,139 @@ export function SettingsCenter({
         />
       )}
     </>
+  );
+}
+
+function MobileSettingsHome({
+  user,
+  theme,
+  sections,
+  animateBack,
+  onSelect,
+}: {
+  user: User | null;
+  theme: Theme;
+  sections: SectionDef[];
+  animateBack: boolean;
+  onSelect: (section: SettingsSection) => void;
+}) {
+  const displayName = user?.displayName?.trim() || "未登录";
+  const scopeLabel = user?.org ? user.org.name : "个人版";
+  const subtitle = user ? `${scopeLabel} · 管理账户与套餐` : "登录以同步账户与设置";
+  const build = currentBuildId();
+
+  const grouped = useMemo(
+    () =>
+      MOBILE_SECTION_GROUPS.map((group) => ({
+        ...group,
+        items: sections.filter((s) => s.mobileGroup === group.id),
+      })).filter((group) => group.items.length > 0),
+    [sections],
+  );
+
+  return (
+    <nav
+      aria-label="设置分区"
+      data-testid="settings-mobile-home"
+      className={cn(
+        "min-h-0 flex-1 overflow-y-auto bg-bg px-4 pt-3 pb-8",
+        animateBack && "oc-settings-drill-back",
+      )}
+    >
+      <div className="mx-auto flex max-w-lg flex-col gap-5">
+        <button
+          type="button"
+          onClick={() => onSelect("account")}
+          data-testid="settings-mobile-account-card"
+          data-mobile-section="account"
+          data-product-feature={PRODUCT_CAPABILITIES.billing.id}
+          className="flex w-full items-center gap-3.5 rounded-2xl border border-border/80 bg-surface p-3.5 text-left shadow-soft transition-colors hover:bg-hover/40 active:bg-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {user?.avatarUrl ? (
+            <img
+              src={user.avatarUrl}
+              alt={displayName}
+              className="size-11 shrink-0 rounded-full border border-border object-cover"
+            />
+          ) : (
+            <span
+              aria-hidden="true"
+              className="flex size-11 shrink-0 items-center justify-center rounded-full bg-accent text-section font-semibold text-accent-fg"
+            >
+              {userInitial(user?.displayName)}
+            </span>
+          )}
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-section font-semibold leading-tight text-fg">
+              {displayName}
+            </div>
+            <div className="mt-1 truncate text-meta leading-tight text-muted">{subtitle}</div>
+          </div>
+          <ChevronRight
+            size={17}
+            strokeWidth={1.75}
+            className="shrink-0 text-faint"
+            aria-hidden="true"
+          />
+        </button>
+
+        {grouped.map((group) => (
+          <section key={group.id} aria-label={group.label}>
+            <div className="px-3 pb-1.5 text-caption font-medium tracking-wide text-faint">
+              {group.label}
+            </div>
+            <div className="overflow-hidden rounded-2xl border border-border/80 bg-surface shadow-soft">
+              {group.items.map((item, idx) => {
+                const trailingSummary =
+                  item.id === "preferences"
+                    ? themeSummaryLabel(theme)
+                    : item.id === "about" && build
+                      ? build.slice(0, 12)
+                      : null;
+                return (
+                  <div key={item.id}>
+                    {idx > 0 && (
+                      <div className="ml-[58px] h-px bg-border/70" aria-hidden="true" />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onSelect(item.id)}
+                      data-mobile-section={item.id}
+                      data-product-feature={item.featureId}
+                      className="flex min-h-[52px] w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-hover/40 active:bg-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          "flex size-8 shrink-0 items-center justify-center rounded-xl",
+                          item.mobileIconClass ?? "bg-hover text-muted",
+                        )}
+                      >
+                        {item.icon}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-section font-medium text-fg">
+                        {item.label}
+                      </span>
+                      {trailingSummary && (
+                        <span className="max-w-[110px] shrink-0 truncate text-meta text-faint">
+                          {trailingSummary}
+                        </span>
+                      )}
+                      <ChevronRight
+                        size={16}
+                        strokeWidth={1.75}
+                        className="shrink-0 text-faint"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        ))}
+      </div>
+    </nav>
   );
 }
 

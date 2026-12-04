@@ -202,6 +202,9 @@ function usePanelToggleStates(urlRoute: AppUrlRouteInit, initialSettingsMemory =
   const [settingsSection, setSettingsSection] = useState<SettingsSection>(
     initialSettingsMemory ? "memory" : "account",
   );
+  const [settingsMobileLanding, setSettingsMobileLanding] = useState<"home" | "detail">(
+    initialSettingsMemory ? "detail" : "home",
+  );
   const [messageFeedback, setMessageFeedback] = useState<FeedbackContext | null>(null);
   const messageFeedbackTriggerRef = useRef<HTMLElement | null>(null);
   const messageFeedbackMounted = useMountedOnceFlag(messageFeedback !== null);
@@ -222,7 +225,8 @@ function usePanelToggleStates(urlRoute: AppUrlRouteInit, initialSettingsMemory =
     pickerOpen, setPickerOpen, subscribeOpenSignal, setSubscribeOpenSignal,
     bannersExpanded, setBannersExpanded, imageAnnotationSource, setImageAnnotationSource,
     containerPreviewUrl, setContainerPreviewUrl, settingsOpen, setSettingsOpen,
-    settingsSection, setSettingsSection, messageFeedback, setMessageFeedback,
+    settingsSection, setSettingsSection, settingsMobileLanding, setSettingsMobileLanding,
+    messageFeedback, setMessageFeedback,
     messageFeedbackTriggerRef, messageFeedbackMounted, inboxOpen, setInboxOpen, inboxMounted,
     findOpen, setFindOpen, shareOpen, setShareOpen, paletteOpen, setPaletteOpen, paletteMounted,
     mediaTasksOpen, setMediaTasksOpen, chatGptProxyOpen, setChatGptProxyOpen,
@@ -295,6 +299,7 @@ export function useCentersOverlayState(
       extras: { tab: TutorialTab | null; work: TutorialWorkId | null; step: number | null },
     ) => {
       panels.setSubscribeOpenSignal(0);
+      if (panel === "settings") panels.setSettingsMobileLanding("home");
       panels.setSettingsOpen(panel === "settings");
       panels.setOrgOpen(panel === "org");
       tutorial.applyTutorialPopPanel(panel === "help", topic, caseId, communityId, extras);

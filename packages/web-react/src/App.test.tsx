@@ -1449,22 +1449,23 @@ describe('Aurora v5 — P3 对话前置（模型选择器 + 订阅/容器门）'
     expect(notice.textContent).toContain('即可解锁')
     // cursor 家族锁定行上抛的是家族名(Opus 5),标题据此生成。
     expect(screen.getByText('「Opus 5」为订阅专享模型')).toBeTruthy()
-    expect(screen.queryByLabelText('设置分区')).toBeNull()
+    expect(screen.queryByRole('dialog', { name: '设置' })).toBeNull()
 
     // 2) 暂不 → 对话框关、设置中心不开。
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: '暂不' }))
     })
     await waitFor(() => expect(screen.queryByTestId('locked-model-unlock-notice')).toBeNull())
-    expect(screen.queryByLabelText('设置分区')).toBeNull()
+    expect(screen.queryByRole('dialog', { name: '设置' })).toBeNull()
 
-    // 3) 前往订阅 → 设置中心打开。
+    // 3) 前往订阅 → 设置中心打开并直达账户页。
     await openLocked()
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: '前往订阅' }))
     })
     await waitFor(() => expect(screen.queryByTestId('locked-model-unlock-notice')).toBeNull())
-    await screen.findByLabelText('设置分区')
+    expect(await screen.findByTestId('settings-mobile-detail-title')).toHaveTextContent('账户')
+    expect(screen.getByRole('heading', { name: '设置', hidden: true })).toBeInTheDocument()
   })
 })
 
@@ -1850,7 +1851,7 @@ describe('Aurora v5 — P7 最小路由', () => {
       () => expect(screen.getByRole('heading', { name: '设置' })).toBeInTheDocument(),
       { timeout: 5000 },
     )
-    expect(screen.getByRole('tab', { name: '记忆' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('settings-mobile-detail-title')).toHaveTextContent('记忆')
     await waitFor(
       () => expect(screen.getByTestId('memory-workspace')).toBeInTheDocument(),
       { timeout: 5000 },

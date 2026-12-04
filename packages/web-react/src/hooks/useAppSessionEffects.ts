@@ -745,6 +745,7 @@ export function useAppRouteSync(input: {
         input.setMarketOpenState?.(false);
         input.setProjectHome(null);
         overlays.setSubscribeOpenSignal(0);
+        overlays.setSettingsMobileLanding("detail");
         overlays.setSettingsSection("memory");
         overlays.setSettingsOpen(true);
         return;

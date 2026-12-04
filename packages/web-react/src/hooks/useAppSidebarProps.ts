@@ -66,7 +66,10 @@ export type AppSidebarPropsInput = {
   handleNew: () => void;
   newSessionInProject: (projectId: string) => void;
   setPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  openSettings: (section?: SettingsDestinationSection) => void;
+  openSettings: (
+    section?: SettingsDestinationSection,
+    options?: { mobileLanding?: "home" | "detail" },
+  ) => void;
   setInboxOpen: React.Dispatch<React.SetStateAction<boolean>>;
   logout: () => void;
   openManage: (tab: ManageTab) => void;
@@ -116,7 +119,9 @@ function buildSidebarNavCallbacks(input: AppSidebarPropsInput) {
 
   return {
     onOpenAccount: demo ? undefined : closeMobileThen(() => input.openSettings("account")),
-    onOpenPreferences: demo ? undefined : closeMobileThen(() => input.openSettings("preferences")),
+    onOpenPreferences: demo
+      ? undefined
+      : closeMobileThen(() => input.openSettings("preferences", { mobileLanding: "home" })),
     onOpenFeedback: demo ? undefined : closeMobileThen(() => input.openSettings("feedback")),
     onOpenInbox: demo ? undefined : closeMobileThen(() => input.setInboxOpen(true)),
     onLogout: demo ? undefined : closeMobileThen(input.logout),

@@ -245,9 +245,15 @@ export function App() {
   const overlays = useCentersOverlayState(urlRoute, isMdViewport, initialSettingsMemory);
   const openMemory = useCallback(() => {
     overlays.setSubscribeOpenSignal(0);
+    overlays.setSettingsMobileLanding("detail");
     overlays.setSettingsSection("memory");
     overlays.setSettingsOpen(true);
-  }, [overlays.setSubscribeOpenSignal, overlays.setSettingsSection, overlays.setSettingsOpen]);
+  }, [
+    overlays.setSubscribeOpenSignal,
+    overlays.setSettingsMobileLanding,
+    overlays.setSettingsSection,
+    overlays.setSettingsOpen,
+  ]);
   const pane = useDetailPaneState({ isWideViewport, readInitialOpen: readDetailPaneOpen, writeOpen: writeDetailPaneOpen, widthConfig: DETAIL_PANE_WIDTH });
   const { liveMediaJobs, liveMediaJob, mediaJobVersion, onMediaJob, clearLiveMediaJobs } = useLiveMediaJobStore();
   const catalog = useModelCatalogState({ demo, activeIdRef: pane.activeIdRef, setMessages });
@@ -506,7 +512,9 @@ export function App() {
     setModelPrefs: catalog.setModelPrefs, setOrgOpen: overlays.setOrgOpen, setOrgSection: overlays.setOrgSection,
     setPickerOpen: overlays.setPickerOpen, setPreferenceEffort: catalog.setPreferenceEffort,
     setRepoModalOpen: overlays.setRepoModalOpen, setSessions, setSettingsOpen: overlays.setSettingsOpen,
-    setSettingsSection: overlays.setSettingsSection, setSubscribeOpenSignal: overlays.setSubscribeOpenSignal,
+    setSettingsSection: overlays.setSettingsSection,
+    setSettingsMobileLanding: overlays.setSettingsMobileLanding,
+    setSubscribeOpenSignal: overlays.setSubscribeOpenSignal,
     setTutorialCase: overlays.setTutorialCase, setTutorialCommunity: overlays.setTutorialCommunity,
     setTutorialOpen: overlays.setTutorialOpen, setTutorialStep: overlays.setTutorialStep,
     setTutorialTab: overlays.setTutorialTab, setTutorialTopic: overlays.setTutorialTopic,

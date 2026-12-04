@@ -81,27 +81,58 @@ function stubMd(matches: boolean) {
   })) as typeof window.matchMedia
 }
 
-test('设置中心可发现反馈分区并进入真实反馈表单', () => {
+test('移动端默认进入原生全屏分组首页，可发现反馈分区并钻入真实反馈表单与返回', () => {
   render(<SettingsCenter {...base} />)
 
-  const feedbackTab = screen.getByRole('tab', { name: '反馈' })
-  expect(feedbackTab).toBeVisible()
-  expect(feedbackTab.closest('[role=tablist]')).toHaveClass('grid', 'grid-cols-3')
+  const home = screen.getByTestId('settings-mobile-home')
+  expect(home).toBeVisible()
+  expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /快捷键/ })).not.toBeInTheDocument()
+  expect(screen.getByTestId('settings-mobile-account-card')).toHaveTextContent('用户')
+  expect(screen.getByText('常用设置')).toBeInTheDocument()
+  expect(screen.getByText('开发与支持')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: /通用/ })).toHaveTextContent('浅色')
+  expect(screen.getByText('设置')).toHaveClass('text-title')
+  const dialog = screen.getByRole('dialog', { name: '设置' })
+  expect(dialog).not.toHaveClass('oc-center-dialog')
+  expect(dialog).toHaveClass('w-full', 'max-w-none')
 
-  fireEvent.click(feedbackTab)
+  const feedbackRow = screen.getByRole('button', { name: /反馈/ })
+  fireEvent.click(feedbackRow)
+
+  expect(screen.getByTestId('settings-mobile-detail-title')).toHaveTextContent('反馈')
   expect(screen.getByRole('form', { name: '反馈表单' })).toBeInTheDocument()
   expect(screen.getByRole('group', { name: '反馈类型' })).toBeInTheDocument()
   expect(screen.getByLabelText('反馈内容')).toBeInTheDocument()
   expect(screen.getByRole('button', { name: '关闭' })).toHaveClass('[@media(hover:none)]:size-11')
-  expect(screen.getByRole('dialog')).toHaveClass('oc-center-dialog', 'rounded-2xl')
-  expect(screen.getByRole('dialog').className).toMatch(/max-w-3xl/)
-  expect(screen.getByText('设置')).toHaveClass('text-title')
+
+  fireEvent.click(screen.getByRole('button', { name: '返回设置' }))
+  expect(screen.getByTestId('settings-mobile-home')).toBeVisible()
 })
 
-test('关于分区说明使用 text-caption text-faint，标题保持 text-title', () => {
+test('移动端首页不预拉取偏好接口，钻入「通用」后才按需加载，且账户主卡可钻入账户页', async () => {
+  const prefSpy = vi.spyOn(api, 'getPreferences').mockResolvedValue({ prefs: {} } as never)
+  render(<SettingsCenter {...base} theme="dark" />)
+
+  expect(prefSpy).not.toHaveBeenCalled()
+  expect(screen.getByRole('button', { name: /通用/ })).toHaveTextContent('深色')
+
+  fireEvent.click(screen.getByTestId('settings-mobile-account-card'))
+  expect(screen.getByTestId('settings-mobile-detail-title')).toHaveTextContent('账户')
+  expect(screen.getByText('账户页')).toBeInTheDocument()
+
+  fireEvent.click(screen.getByRole('button', { name: '返回设置' }))
+  fireEvent.click(screen.getByRole('button', { name: /通用/ }))
+  expect(screen.getByTestId('settings-mobile-detail-title')).toHaveTextContent('通用')
+  expect(await screen.findByText('偏好页')).toBeInTheDocument()
+  expect(prefSpy).toHaveBeenCalledTimes(1)
+})
+
+test('关于分区说明使用 text-caption text-faint，顶栏标题保持 text-title', () => {
   render(<SettingsCenter {...base} initialSection="about" />)
 
-  expect(screen.getByText('设置')).toHaveClass('text-title')
+  expect(screen.getByTestId('settings-mobile-detail-title')).toHaveTextContent('关于')
+  expect(screen.getByTestId('settings-mobile-detail-title')).toHaveClass('text-title')
   expect(screen.getByText(`${BRAND.nameEn} · ${BRAND.slogan}`)).toHaveClass(
     'text-caption',
     'text-faint',
@@ -109,10 +140,10 @@ test('关于分区说明使用 text-caption text-faint，标题保持 text-title
 })
 
 test.each([
-  ['preferences', '偏好', '偏好页'],
+  ['preferences', '通用', '偏好页'],
   ['account', '账户', '账户页'],
   ['feedback', '反馈', null],
-] as const)('教程深链 settings.section=%s 打开对应分区', async (section, tabName, panel) => {
+] as const)('教程深链 settings.section=%s 在移动端直达对应二级详情页且可返回分组首页', async (section, heading, panel) => {
   expect(PRODUCT_CAPABILITIES.preferences.destination).toEqual({
     kind: 'settings',
     section: 'preferences',
@@ -125,17 +156,20 @@ test.each([
     vi.spyOn(api, 'getPreferences').mockResolvedValue({ prefs: {} } as never)
   }
   render(<SettingsCenter {...base} initialSection={section} />)
-  expect(screen.getByRole('tab', { name: tabName })).toHaveAttribute('aria-selected', 'true')
+  expect(screen.getByTestId('settings-mobile-detail-title')).toHaveTextContent(heading)
   if (panel) expect(await screen.findByText(panel)).toBeInTheDocument()
   if (section === 'feedback') expect(screen.getByRole('form', { name: '反馈表单' })).toBeInTheDocument()
+
+  fireEvent.click(screen.getByRole('button', { name: '返回设置' }))
+  expect(screen.getByTestId('settings-mobile-home')).toBeInTheDocument()
 })
 
-test('md 以上用 228px 统一分组竖导航（含账号卡、搜索框、图标），窄屏不并排', () => {
+test('md 以上用 228px 统一分组竖导航（含账号卡、搜索框、图标），缩窄到移动端保留当前详情并可退回原生分组首页', () => {
   stubMd(true)
   const { rerender } = render(<SettingsCenter {...base} />)
   const dialog = screen.getByRole('dialog')
   expect(dialog).toHaveClass(
-    'rounded-2xl',
+    'md:rounded-2xl',
     'md:max-w-[min(1040px,calc(100vw-2rem))]',
     'md:h-[min(88dvh,760px)]',
   )
@@ -160,9 +194,11 @@ test('md 以上用 228px 统一分组竖导航（含账号卡、搜索框、图�
 
   stubMd(false)
   rerender(<SettingsCenter {...base} />)
-  const mobileNav = screen.getByRole('tablist', { name: '设置分区' })
-  expect(mobileNav).not.toHaveAttribute('aria-orientation', 'vertical')
-  expect(mobileNav).toHaveClass('grid', 'grid-cols-3')
+  expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
+  expect(screen.getByTestId('settings-mobile-detail-title')).toHaveTextContent('账户')
+  fireEvent.click(screen.getByRole('button', { name: '返回设置' }))
+  expect(screen.getByTestId('settings-mobile-home')).toBeVisible()
+  expect(screen.queryByRole('button', { name: /快捷键/ })).not.toBeInTheDocument()
 })
 
 test('桌面左导搜索实时按标签与关键词过滤，无命中显示轻提示', () => {
@@ -271,7 +307,7 @@ test('设置中心不再有 GitHub / 插件分区，未知 section 回落账户'
   expect(screen.queryByRole('tab', { name: '插件' })).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: '绑定/更换仓库' })).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: '打开插件' })).not.toBeInTheDocument()
-  expect(screen.getByRole('tab', { name: '账户' })).toHaveAttribute('aria-selected', 'true')
+  expect(screen.getByTestId('settings-mobile-detail-title')).toHaveTextContent('账户')
   expect(screen.getByText('账户页')).toBeInTheDocument()
 })
 
@@ -309,12 +345,13 @@ test('关于页显示构建号与法务入口（构建号不用 oc-kbd，法务�
   }
 })
 
-test('开发者 API 仅对管理员可见：普通用户隐藏侧栏入口且深链降级到账户页', async () => {
+test('开发者 API 仅对管理员可见：普通用户隐藏入口且深链降级到账户页', async () => {
   const first = render(<SettingsCenter {...base} initialSection="api-access" />)
-  expect(screen.queryByRole('tab', { name: 'API' })).not.toBeInTheDocument()
-  expect(screen.getByRole('tab', { name: '账户' })).toHaveAttribute('aria-selected', 'true')
+  expect(screen.getByTestId('settings-mobile-detail-title')).toHaveTextContent('账户')
   expect(screen.getByText('账户页')).toBeInTheDocument()
   expect(apiAccessProps).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: '返回设置' }))
+  expect(screen.queryByRole('button', { name: /开发者 API/ })).not.toBeInTheDocument()
   first.unmount()
 
   render(
@@ -323,9 +360,9 @@ test('开发者 API 仅对管理员可见：普通用户隐藏侧栏入口且深
       user={{ id: '2', displayName: '管理员', roles: ['admin'], role: 'admin' }}
     />,
   )
-  const tab = screen.getByRole('tab', { name: 'API' })
-  fireEvent.click(tab)
-  expect(tab).toHaveAttribute('aria-selected', 'true')
+  const apiRow = screen.getByRole('button', { name: /开发者 API/ })
+  fireEvent.click(apiRow)
+  expect(screen.getByTestId('settings-mobile-detail-title')).toHaveTextContent('开发者 API')
   expect(await screen.findByText('API 接入页')).toBeInTheDocument()
   expect(apiAccessProps).toHaveBeenLastCalledWith(expect.objectContaining({ isAdmin: true }))
 })
@@ -498,7 +535,7 @@ test('偏好首次加载失败可原地重试，成功后恢复完整偏好页',
     .mockResolvedValueOnce({ prefs: {} } as never)
   render(<SettingsCenter {...base} user={null} />)
 
-  fireEvent.click(screen.getByRole('tab', { name: '偏好' }))
+  fireEvent.click(screen.getByRole('button', { name: /通用/ }))
   expect(await screen.findByText('加载偏好失败')).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: '重试' }))
   expect(await screen.findByText('偏好页')).toBeInTheDocument()
@@ -506,6 +543,7 @@ test('偏好首次加载失败可原地重试，成功后恢复完整偏好页',
 })
 
 test('subscribeOpenSignal 是一次性信号：消费后回调归零，不重置用户所选分区且重挂不再误弹（OCV5-845）', () => {
+  stubMd(true)
   vi.spyOn(api, 'getPreferences').mockResolvedValue({ prefs: {} } as never)
   const onConsumed = vi.fn()
   const { rerender, unmount } = render(

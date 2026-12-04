@@ -94,6 +94,7 @@ export type AppNavigationActionsInput = {
   setSessions: React.Dispatch<React.SetStateAction<Session[]>>;
   setSettingsOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setSettingsSection: React.Dispatch<React.SetStateAction<SettingsDestinationSection>>;
+  setSettingsMobileLanding?: React.Dispatch<React.SetStateAction<"home" | "detail">>;
   setSubscribeOpenSignal: React.Dispatch<React.SetStateAction<number>>;
   setTutorialCase: React.Dispatch<React.SetStateAction<"research-evidence-map" | "research-bike-demand" | "research-systematic-screening" | "research-open-peer-review" | "research-replication-audit" | "coding-swe-bench-fix" | "coding-feature-delivery" | "coding-regression-rescue" | "coding-frontend-quality" | "coding-dependency-upgrade" | "general-meeting-actions" | "general-public-data-brief" | null>>;
   setTutorialCommunity: React.Dispatch<React.SetStateAction<string | null>>;
@@ -148,6 +149,7 @@ export function useAppNavigationActions({
   setSessions,
   setSettingsOpen,
   setSettingsSection,
+  setSettingsMobileLanding,
   setSubscribeOpenSignal,
   setTutorialCase,
   setTutorialCommunity,
@@ -238,13 +240,17 @@ export function useAppNavigationActions({
   // 打开设置中心并顺带刷新余额（顶栏 pill / 侧栏 / AgentGate 充值入口统一走此）。
   // 先清零旧的 subscribeOpenSignal，确保普通点「设置」不会误弹订阅弹窗；紧随其后的
   // setSubscribeOpenSignal((n) => n + 1) 在同一批里会将其置为 1（OCV5-845）。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setSettingsOpen, setSettingsSection, setSubscribeOpenSignal are App useState setter/useRef passed in, stable
-  const openSettings = useCallback((section: SettingsSection = "account") => {
-    void refreshMe();
-    setSubscribeOpenSignal(0);
-    setSettingsSection(section);
-    setSettingsOpen(true);
-  }, [refreshMe]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setSettingsOpen, setSettingsSection, setSettingsMobileLanding, setSubscribeOpenSignal are App useState setter/useRef passed in, stable
+  const openSettings = useCallback(
+    (section: SettingsSection = "account", options?: { mobileLanding?: "home" | "detail" }) => {
+      void refreshMe();
+      setSubscribeOpenSignal(0);
+      setSettingsMobileLanding?.(options?.mobileLanding ?? "detail");
+      setSettingsSection(section);
+      setSettingsOpen(true);
+    },
+    [refreshMe],
+  );
 
   // OCV5-86:锁定模型先弹说明(为什么锁、任意订阅即可解锁),用户确认后才跳订阅面板;
   // 之前一句 toast 直接跳转,用户不知道任何一档订阅都够。

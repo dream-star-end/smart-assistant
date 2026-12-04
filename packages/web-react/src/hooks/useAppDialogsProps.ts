@@ -61,6 +61,7 @@ function buildOverlayDialogFields(
     repoModalOpen: overlays.repoModalOpen,
     settingsOpen: overlays.settingsOpen,
     settingsSection: overlays.settingsSection,
+    settingsMobileLanding: overlays.settingsMobileLanding,
     shareOpen: overlays.shareOpen,
     subscribeOpenSignal: overlays.subscribeOpenSignal,
     setChatGptProxyOpen: overlays.setChatGptProxyOpen,

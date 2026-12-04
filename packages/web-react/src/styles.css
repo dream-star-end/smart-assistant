@@ -566,6 +566,10 @@ body { background: var(--bg); color: var(--fg); font-family: var(--font-sans); f
 @media (prefers-reduced-motion: no-preference) {
   @keyframes oc-manage-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
   .oc-manage-page { animation: oc-manage-in 140ms var(--ease-standard) both; }
+  @keyframes oc-settings-drill-in { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: none; } }
+  @keyframes oc-settings-drill-back { from { opacity: 0; transform: translateX(-10px); } to { opacity: 1; transform: none; } }
+  .oc-settings-drill-in { animation: oc-settings-drill-in 190ms var(--ease-spring) both; }
+  .oc-settings-drill-back { animation: oc-settings-drill-back 165ms var(--ease-standard) both; }
 }
 @media (prefers-reduced-motion: no-preference) {
   @keyframes oc-rating-nudge { 0%, 100% { box-shadow: none; } 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent, #a5421c) 18%, transparent); } }

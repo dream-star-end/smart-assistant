@@ -206,6 +206,7 @@ export type AppDialogsProps = {
   settingsFeedbackContext: { sessionId: string | null; requestId: string; } | { sessionId: string | null; requestId: null; };
   settingsOpen: boolean;
   settingsSection: SettingsDestinationSection;
+  settingsMobileLanding?: "home" | "detail";
   shareOpen: boolean;
   sitesOpen?: boolean;
   libraryOpen?: boolean;
@@ -339,6 +340,7 @@ export function AppDialogs({
   settingsFeedbackContext,
   settingsOpen,
   settingsSection,
+  settingsMobileLanding,
   shareOpen,
   sitesOpen = false,
   libraryOpen = false,
@@ -444,6 +446,7 @@ export function AppDialogs({
             agents={myAgents}
             open={settingsOpen}
             initialSection={settingsSection}
+            mobileInitialView={settingsMobileLanding}
             auth={auth}
             user={user}
             theme={theme}
