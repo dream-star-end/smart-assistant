@@ -349,7 +349,7 @@ function formatSwarmAlertSummary(
 
 /** 聚合未解决的 `[stall]` 预警与 `failed` 异常成员，供抽屉顶栏与实时胶囊一键定位。 */
 export function detectSwarmAlerts(snapshot: SwarmSnapshot): SwarmAlertSummary {
-  const failedMembers = snapshot.members.filter((m) => Boolean(m.failed));
+  const failedMembers = snapshot.members.filter((m) => m.status !== "killed" && Boolean(m.failed));
   const active = isSwarmActive(snapshot.phase);
   const memberByName = new Map(snapshot.members.map((m) => [m.name.toLowerCase(), m]));
   const latestNonStallByAgent = new Map<string, number>();
@@ -456,7 +456,7 @@ export function summarizeSwarmCounts(members: readonly SwarmMemberSnapshot[]): {
     if (m.status === "killed") killed += 1;
     else if (m.status === "working") working += 1;
     else waiting += 1;
-    if (m.failed) failed += 1;
+    if (m.status !== "killed" && m.failed) failed += 1;
     if (swarmWorkspaceBadge(m.workspace)?.isolated) {
       isolatedWorktrees += 1;
       if (m.status !== "killed") activeIsolatedWorktrees += 1;

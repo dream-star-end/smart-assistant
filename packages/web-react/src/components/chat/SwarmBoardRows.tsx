@@ -210,7 +210,7 @@ function rosterActivityColorClass(
   killed: boolean,
   working: boolean,
 ): string {
-  if (failed) return "text-danger";
+  if (failed && !killed) return "text-danger";
   if (effectivePhase === "interrupted" && !killed) return "text-warning";
   return working ? "font-medium text-accent" : "text-faint";
 }
@@ -365,7 +365,7 @@ export const RosterMemberRow = memo(function RosterMemberRow({
         </div>
         <div
           className={cn("mt-0.5 truncate text-caption", rosterActivityColorClass(member.failed, effectivePhase, killed, working))}
-          title={member.lastError || visual.activityText}
+          title={!killed && member.lastError ? member.lastError : visual.activityText}
         >
           {visual.activityText}
         </div>

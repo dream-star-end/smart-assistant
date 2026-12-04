@@ -208,6 +208,8 @@ function AppChatPinnedHud(props: AppChatViewportProps) {
           latestSwarm={swarmUi.latestSwarm}
           latestSwarmCardId={swarmUi.latestCard?.messageId}
           latestSwarmBlockId={swarmUi.latestCard?.blockId}
+          latestSwarmKey={swarmUi.latestSwarmKey}
+          chatScrollParent={props.chatScrollParent}
           onOpenSwarmBoard={swarmUi.openBoard}
           museJobs={bgTasks.museJobs}
           mediaJobs={bgTasks.mediaJobs}

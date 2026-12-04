@@ -45,6 +45,7 @@ export const SwarmMemberProfileBar = memo(function SwarmMemberProfileBar({
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const style = swarmMemberStyle(member.name, member.role);
+  const killed = member.status === "killed";
   const effectivePhase: SwarmPhase = phase ?? (activeSwarm ? "running" : "completed");
   const visual = swarmMemberVisualState(member, effectivePhase, stopRequested);
   const modelText = humanizeSwarmModel(member.model);
@@ -115,7 +116,7 @@ export const SwarmMemberProfileBar = memo(function SwarmMemberProfileBar({
       {!collapsed && (
         <div className="mt-2 space-y-2 text-caption">
           {/* Full untruncated error or activity */}
-          {member.lastError && (
+          {!killed && member.lastError && (
             <div
               data-testid="swarm-member-profile-error"
               className="oc-callout oc-callout-danger flex items-start gap-2 rounded-xl px-2.5 py-2 text-danger"

@@ -154,16 +154,20 @@ function InlineMemberCardFooter({
   startedAt?: number;
   activityText: string;
 }) {
-  const textTone = member.failed
-    ? "text-danger"
-    : phase === "interrupted" && !killed
-      ? "text-warning"
-      : working
-        ? "font-medium text-accent"
-        : "text-muted";
+  const textTone =
+    !killed && member.failed
+      ? "text-danger"
+      : phase === "interrupted" && !killed
+        ? "text-warning"
+        : working
+          ? "font-medium text-accent"
+          : "text-muted";
   return (
     <div className="flex items-center gap-2 text-caption">
-      <span className={cn("min-w-0 flex-1 truncate", textTone)} title={member.lastError || activityText}>
+      <span
+        className={cn("min-w-0 flex-1 truncate", textTone)}
+        title={!killed && member.lastError ? member.lastError : activityText}
+      >
         {activityText}
       </span>
       {hasLiveTicker && (
@@ -448,6 +452,7 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
       data-testid="swarm-inline-card"
       data-swarm-id={snapshot.swarmId}
       data-active={active ? "true" : undefined}
+      data-swarm-inline-active={active ? "true" : undefined}
       className={cn(
         "group relative overflow-hidden rounded-2xl border border-border bg-surface shadow-soft transition-[background-color,border-color,color,opacity] duration-200",
         active

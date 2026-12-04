@@ -222,20 +222,20 @@ export function swarmMemberVisualState(
   const working = member.status === "working" && active;
   const killed = member.status === "killed";
   const interrupted = phase === "interrupted" && !killed;
-  if (member.failed) {
-    return {
-      statusLabel: "异常",
-      dotClass: "bg-danger",
-      badgeTone: "danger",
-      activityText: member.lastError || "执行异常",
-    };
-  }
   if (killed) {
     return {
       statusLabel: fallbackStatusLabel,
       dotClass: "bg-faint",
       badgeTone: "neutral",
       activityText: member.activity || "已回收",
+    };
+  }
+  if (member.failed) {
+    return {
+      statusLabel: "异常",
+      dotClass: "bg-danger",
+      badgeTone: "danger",
+      activityText: member.lastError || "执行异常",
     };
   }
   if (interrupted) {

@@ -70,6 +70,7 @@ export type LiveAgentCapsuleProps = {
   dismissedSwarmKey?: string | null;
   onOpenSwarmBoard: (req: SwarmOpenRequest) => void;
   onDismissSwarm?: (key: string) => void;
+  inlineSwarmVisible?: boolean;
   museJobs?: SessionMuseJobItem[];
   mediaJobs?: MediaGenerationJob[];
   bgCommands?: SessionBgCommandItem[];
@@ -166,6 +167,7 @@ export default function LiveAgentCapsule({
   dismissedSwarmKey,
   onOpenSwarmBoard,
   onDismissSwarm,
+  inlineSwarmVisible = false,
   museJobs = [],
   mediaJobs = [],
   bgCommands = [],
@@ -293,7 +295,7 @@ export default function LiveAgentCapsule({
   );
 
   const swarmActive = latestSwarm ? isSwarmActive(latestSwarm.phase) : false;
-  const hasSwarm = swarmActive;
+  const hasSwarm = swarmActive && !inlineSwarmVisible;
   const hasDelegate = visibleDelegates.length > 0;
   const hasMedia = visibleMuseJobs.length > 0 || visibleMediaJobs.length > 0;
   const hasBgCmd = visibleBgCommands.length > 0;

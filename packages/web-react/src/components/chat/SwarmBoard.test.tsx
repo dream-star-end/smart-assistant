@@ -18,6 +18,8 @@ import {
   humanizeSwarmModel,
   humanizeSwarmPostDisplay,
   latestSwarmSnapshot,
+  summarizeSwarmCounts,
+  swarmMemberVisualState,
   tokenizeSwarmInlineText,
 } from "./swarmUtils";
 
@@ -1223,5 +1225,84 @@ describe("Antigravity native swarm reducer & UI (OCV5-809)", () => {
     expect(within(drawer).queryByTestId("swarm-member-stopping-verifier")).toBeNull();
     // Parser was targeted by trusted server `status: "requested"` -> shows stopping badge!
     expect(within(drawer).getByTestId("swarm-member-stopping-parser").textContent).toContain("请求停止中");
+  });
+
+  it("OCV5-1018: excludes killed members with failed=true from counts, alerts, and red danger styling", () => {
+    const killedWithError: SwarmSnapshot["members"][number] = {
+      name: "worker-killed",
+      role: "worker",
+      status: "killed",
+      stepCount: 5,
+      unreadCount: 0,
+      failed: true,
+      lastError: "Turn cancelled by user",
+      activity: "已回收",
+    };
+    const liveFailed: SwarmSnapshot["members"][number] = {
+      name: "worker-live-err",
+      role: "worker",
+      status: "waiting",
+      stepCount: 3,
+      unreadCount: 0,
+      failed: true,
+      lastError: "Build failed",
+      activity: "构建失败",
+    };
+    const healthySnap = makeSnapshot({
+      phase: "running",
+      members: [
+        { name: "coordinator", role: "coordinator", status: "waiting", stepCount: 4, unreadCount: 0 },
+        { name: "parser", role: "worker", status: "working", stepCount: 8, unreadCount: 0, activity: "运行中" },
+        killedWithError,
+      ],
+    });
+
+    expect(summarizeSwarmCounts(healthySnap.members).failed).toBe(0);
+    const healthyAlerts = detectSwarmAlerts(healthySnap);
+    expect(healthyAlerts.hasAlert).toBe(false);
+    expect(healthyAlerts.failedMembers).toEqual([]);
+    expect(swarmMemberVisualState(killedWithError, "running")).toMatchObject({
+      statusLabel: "已回收",
+      dotClass: "bg-faint",
+      badgeTone: "neutral",
+    });
+
+    const { rerender } = render(
+      <div>
+        <SwarmInlineCard snapshot={healthySnap} cardId="m-1018" blockId="b-1018" onOpenBoard={vi.fn()} />
+        <SwarmBoardDrawer open onOpenChange={vi.fn()} snapshot={healthySnap} />
+      </div>,
+    );
+
+    const card = screen.getByTestId("swarm-inline-card");
+    expect(card.getAttribute("data-swarm-inline-active")).toBe("true");
+    expect(card.textContent).not.toContain("异常");
+    const drawer = screen.getByTestId("swarm-board-drawer");
+    expect(within(drawer).queryByTestId("swarm-alert-banner")).toBeNull();
+    expect(within(drawer).queryByText(/成员异常/)).toBeNull();
+
+    // Expanding killed members renders neutral tone instead of red error styling
+    fireEvent.click(within(card).getByTestId("swarm-killed-toggle"));
+    expect(screen.getByTestId("swarm-member-dot-worker-killed").className).toContain("bg-faint");
+    expect(screen.getByTestId("swarm-member-dot-worker-killed").className).not.toContain("bg-danger");
+
+    // Live failed member still reports counts.failed=1 and triggers alert banner
+    const brokenSnap = makeSnapshot({
+      phase: "running",
+      members: [...healthySnap.members, liveFailed],
+    });
+    expect(summarizeSwarmCounts(brokenSnap.members).failed).toBe(1);
+    const brokenAlerts = detectSwarmAlerts(brokenSnap);
+    expect(brokenAlerts.hasAlert).toBe(true);
+    expect(brokenAlerts.failedMembers.map((m) => m.name)).toEqual(["worker-live-err"]);
+
+    rerender(
+      <div>
+        <SwarmInlineCard snapshot={brokenSnap} cardId="m-1018" blockId="b-1018" onOpenBoard={vi.fn()} />
+        <SwarmBoardDrawer open onOpenChange={vi.fn()} snapshot={brokenSnap} />
+      </div>,
+    );
+    expect(screen.getByTestId("swarm-inline-card").textContent).toContain("1 异常");
+    expect(within(screen.getByTestId("swarm-board-drawer")).getByTestId("swarm-alert-banner")).toBeTruthy();
   });
 });
