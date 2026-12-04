@@ -35,6 +35,7 @@ import { appUpdate } from "../lib/appUpdate";
 import { BRAND } from "../lib/brand";
 import { clearDraft, readDraft, draftExceedsStorage } from "../lib/composerDraft";
 import { completionFor, type InputPrediction } from "../lib/inputCompletion";
+import { findStarterPlaceholderRange } from "../lib/newSessionStarters";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
 import { useImageEditActions } from "./chat/imageEditActions";
 import {STATUS_LABEL,goalNearBudget,visibleGoalOf,type GoalSetInput} from '../lib/goalPresentation';
@@ -122,7 +123,12 @@ const ComposerImageLightbox = lazy(() => import("./ComposerImageLightbox"));
 const ComposerVoiceController = lazy(() => import("./ComposerVoiceController"));
 
 // 已经盖进输入框的预填(按对象认,跨卸载重挂保留;见预填 effect)。
-export type ComposerPrefill = { text: string; nonce: number; mode?: "replace" | "append" };
+export type ComposerPrefill = {
+  text: string;
+  nonce: number;
+  mode?: "replace" | "append";
+  selectPlaceholder?: boolean;
+};
 const appliedPrefills = new WeakSet<ComposerPrefill>();
 
 type OwnedAttach = Attach & { owner: AttachOwner };
@@ -575,7 +581,20 @@ export function Composer({
     } else {
       setValue(prefill.text);
     }
-    requestAnimationFrame(() => ref.current?.focus());
+    requestAnimationFrame(() => {
+      const el = ref.current;
+      if (!el) return;
+      el.focus();
+      if (prefill.selectPlaceholder && prefill.mode !== "append") {
+        const range = findStarterPlaceholderRange(prefill.text);
+        if (range) {
+          el.setSelectionRange(range[0], range[1]);
+        } else {
+          const end = el.value.length;
+          el.setSelectionRange(end, end);
+        }
+      }
+    });
   }, [prefill, setValue]);
 
   useEffect(() => {

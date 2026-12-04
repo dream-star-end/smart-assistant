@@ -40,9 +40,9 @@ export const MAIN_AGENT: Agent = {
   avatarUrl: '/assets/experts/main.webp',
   description: '通用全能助手，内置工具齐全，可随时召唤专家、搭配技能与插件。',
   starters: [
-    '把这段文字整理成表格：周一开会、周二写周报、周三客户拜访、周四复盘、周五总结',
-    '帮我写一封请假邮件：明天因身体不适请一天病假，收件人是直属主管',
-    '解释这段代码在做什么：const uniq = (arr) => [...new Set(arr)]',
+    '定位并修复 [报错日志或接口路径] 的根因，给出最小改动方案并补单测验证。',
+    '检索 [研究主题或技术方向] 近两年关键文献，输出带溯源引用的综述提纲。',
+    '基于 [背景材料或要点] 生成一份结构清晰的汇报文档，导出为可下载 DOCX。',
   ],
   isDefault: true,
   installed: true,

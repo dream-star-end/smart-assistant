@@ -50,6 +50,7 @@ export type ComposerPrefillState = {
   text: string;
   nonce: number;
   mode?: "replace" | "append";
+  selectPlaceholder?: boolean;
 };
 
 function useMountedOnceFlag(open: boolean): boolean {
@@ -154,7 +155,7 @@ function useProjectOverlayState(userId: string | undefined) {
 
 function useComposerOverlayState() {
   const [composerPrefill, setComposerPrefillRaw] = useState<ComposerPrefillState | null>(null);
-  const setComposerPrefill: React.Dispatch<React.SetStateAction<{ text: string; nonce: number } | null>> = useCallback(
+  const setComposerPrefill: React.Dispatch<React.SetStateAction<ComposerPrefillState | null>> = useCallback(
     (next) => setComposerPrefillRaw((prev) => (typeof next === "function" ? next(prev) : next)),
     [],
   );

@@ -893,3 +893,71 @@ describe("Composer 专家药丸（OCV5-1040 参考图 6）", () => {
     expect(screen.queryByTestId("composer-expert-pill")).toBeNull();
   });
 });
+
+describe("OCV5-1048 Composer 预填占位符自动选中", () => {
+  test("selectPlaceholder=true 且含 [占位符] 时聚焦并精准选中占位符区间", () => {
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        rafCallbacks.push(cb);
+        return rafCallbacks.length;
+      });
+    try {
+      const prompt = "定位并修复 [报错日志或接口路径] 的根因，给出最小改动方案并补单测验证。";
+      const { rerender } = render(<Composer onSend={() => {}} />);
+      const textarea = screen.getByLabelText("消息输入框") as HTMLTextAreaElement;
+
+      rerender(
+        <Composer
+          onSend={() => {}}
+          prefill={{ text: prompt, nonce: 101, selectPlaceholder: true }}
+        />,
+      );
+      expect(textarea.value).toBe(prompt);
+
+      act(() => {
+        while (rafCallbacks.length > 0) rafCallbacks.shift()?.(0);
+      });
+
+      expect(document.activeElement).toBe(textarea);
+      expect(prompt.slice(textarea.selectionStart, textarea.selectionEnd)).toBe("[报错日志或接口路径]");
+    } finally {
+      rafSpy.mockRestore();
+    }
+  });
+
+  test("selectPlaceholder=true 但无占位符时将光标置于文本末尾", () => {
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        rafCallbacks.push(cb);
+        return rafCallbacks.length;
+      });
+    try {
+      const plain = "帮我梳理本周工作进展与待办";
+      const { rerender } = render(<Composer onSend={() => {}} />);
+      const textarea = screen.getByLabelText("消息输入框") as HTMLTextAreaElement;
+
+      rerender(
+        <Composer
+          onSend={() => {}}
+          prefill={{ text: plain, nonce: 102, selectPlaceholder: true }}
+        />,
+      );
+      expect(textarea.value).toBe(plain);
+      textarea.setSelectionRange(0, 0);
+
+      act(() => {
+        while (rafCallbacks.length > 0) rafCallbacks.shift()?.(0);
+      });
+
+      expect(document.activeElement).toBe(textarea);
+      expect(textarea.selectionStart).toBe(plain.length);
+      expect(textarea.selectionEnd).toBe(plain.length);
+    } finally {
+      rafSpy.mockRestore();
+    }
+  });
+});

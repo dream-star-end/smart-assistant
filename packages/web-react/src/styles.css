@@ -288,14 +288,31 @@ body { background: var(--bg); color: var(--fg); font-family: var(--font-sans); f
   .dark .oc-composer-dock:focus-within { border-color: color-mix(in srgb, var(--accent) 42%, var(--border-strong)); box-shadow: 0 14px 36px -4px rgba(0, 0, 0, 0.58), 0 2px 6px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.07); }
   .oc-composer-dock[data-swarm="true"] { border-color: color-mix(in srgb, var(--accent) 34%, var(--border-strong)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 14%, transparent), var(--shadow-soft); }
   .dark .oc-composer-dock[data-swarm="true"] { border-color: color-mix(in srgb, var(--accent) 42%, var(--border-strong)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent), var(--shadow-soft); }
-  /* Manus 2.0 欢迎页纯白轻浮方卡与 5 枚精细语义色线框图标 */
-  .oc-manus-starter-card { background-color: var(--surface); border: 1px solid var(--border); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 12px -4px rgba(0, 0, 0, 0.04); transition: transform 180ms var(--ease-standard), border-color 160ms var(--ease-standard), box-shadow 180ms var(--ease-standard), background-color 150ms var(--ease-standard); }
-  .dark .oc-manus-starter-card { box-shadow: 0 2px 8px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.05); }
+  /* OCV5-1048 新会话方案 A · 极简聚焦：实墨微标、单色发丝意图胶囊、智能模板抽屉与移动拇指区轻卡 */
+  .oc-starter-mark { background-color: var(--primary); color: var(--primary-fg); box-shadow: 0 6px 16px -6px color-mix(in srgb, var(--fg) 26%, transparent); }
+  .dark .oc-starter-mark { box-shadow: 0 6px 18px -6px color-mix(in srgb, var(--bg) 70%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.05); }
+  .oc-starter-chip { background-color: color-mix(in srgb, var(--surface) 84%, transparent); border: 1px solid var(--border); color: var(--muted); transition: transform 150ms var(--ease-spring), border-color 150ms var(--ease-standard), background-color 150ms var(--ease-standard), color 150ms var(--ease-standard), box-shadow 160ms var(--ease-standard); }
+  .dark .oc-starter-chip { background-color: color-mix(in srgb, var(--surface) 82%, transparent); border-color: var(--border); color: var(--muted); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05); }
   @media (hover: hover) {
-    .oc-manus-starter-card:hover { transform: translateY(-2px); border-color: var(--border-strong); box-shadow: 0 10px 24px -8px rgba(0, 0, 0, 0.08), 0 2px 6px rgba(0, 0, 0, 0.04); }
-    .dark .oc-manus-starter-card:hover { border-color: color-mix(in srgb, var(--fg) 18%, transparent); box-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.54), inset 0 1px 0 rgba(255, 255, 255, 0.08); }
+    .oc-starter-chip:hover { background-color: var(--surface); border-color: var(--border-strong); color: var(--fg); box-shadow: var(--shadow-soft); }
+    .dark .oc-starter-chip:hover { background-color: var(--elevated); border-color: var(--border-strong); color: var(--fg); box-shadow: var(--shadow-soft), inset 0 1px 0 rgba(255, 255, 255, 0.06); }
   }
-  .oc-manus-starter-card:active { transform: translateY(0) scale(0.985); }
+  .oc-starter-chip:active { transform: scale(0.98); }
+  .oc-starter-chip[aria-expanded="true"], .oc-starter-chip[data-active="true"] { background-color: var(--primary); border-color: var(--primary); color: var(--primary-fg); box-shadow: var(--shadow-soft); }
+  .dark .oc-starter-chip[aria-expanded="true"], .dark .oc-starter-chip[data-active="true"] { background-color: var(--primary); border-color: var(--primary); color: var(--primary-fg); box-shadow: var(--shadow-soft); }
+  @media (hover: hover) {
+    .oc-starter-chip[aria-expanded="true"]:hover, .oc-starter-chip[data-active="true"]:hover { background-color: color-mix(in srgb, var(--primary) 90%, var(--fg)); border-color: var(--primary); color: var(--primary-fg); }
+    .dark .oc-starter-chip[aria-expanded="true"]:hover, .dark .oc-starter-chip[data-active="true"]:hover { background-color: color-mix(in srgb, var(--primary) 92%, var(--fg)); border-color: var(--primary); color: var(--primary-fg); }
+  }
+  .oc-starter-drawer { background-color: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-soft); }
+  .dark .oc-starter-drawer { background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-pop), inset 0 1px 0 rgba(255, 255, 255, 0.05); }
+  .oc-starter-mobile-card { background-color: color-mix(in srgb, var(--surface) 88%, transparent); border: 1px solid var(--border); box-shadow: 0 1px 2px color-mix(in srgb, var(--fg) 3.5%, transparent); transition: transform 150ms var(--ease-spring), border-color 150ms var(--ease-standard), background-color 150ms var(--ease-standard), box-shadow 160ms var(--ease-standard); }
+  .dark .oc-starter-mobile-card { background-color: color-mix(in srgb, var(--surface) 86%, transparent); border-color: var(--border); box-shadow: 0 2px 8px color-mix(in srgb, var(--bg) 55%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.05); }
+  @media (hover: hover) {
+    .oc-starter-mobile-card:hover { background-color: var(--surface); border-color: var(--border-strong); box-shadow: var(--shadow-soft); }
+    .dark .oc-starter-mobile-card:hover { background-color: var(--elevated); border-color: var(--border-strong); box-shadow: var(--shadow-soft), inset 0 1px 0 rgba(255, 255, 255, 0.06); }
+  }
+  .oc-starter-mobile-card:active { transform: scale(0.985); }
   .oc-settings-anchor-highlight { border-radius: var(--radius-lg); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 42%, transparent); background-color: color-mix(in srgb, var(--accent) 4.5%, transparent); transition: box-shadow 260ms var(--ease-standard), background-color 260ms var(--ease-standard); }
   /* Manus 2.0 通用基础工具类：底线 Tab / 独立键盘键帽 / 轻边推荐横幅 / 3D 微倾技能封面 */
   .oc-underline-tabs { display: flex; align-items: center; gap: 20px; min-width: 0; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
@@ -320,15 +337,6 @@ body { background: var(--bg); color: var(--fg); font-family: var(--font-sans); f
     .group:hover .oc-skill-badge { transform: scale(1.04); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--skill-hue, var(--muted)) 32%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.65); }
     .dark .group:hover .oc-skill-badge { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--skill-hue, var(--muted)) 42%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.12); }
   }
-  .oc-starter-tone-0 { color: #2b85e4; }
-  .oc-starter-tone-1 { color: #e2535c; }
-  .oc-starter-tone-2 { color: #22a055; }
-  .oc-starter-tone-3 { color: #e5930b; }
-  .oc-starter-tone-4 { color: var(--faint); }
-  .dark .oc-starter-tone-0 { color: #66b0ff; }
-  .dark .oc-starter-tone-1 { color: #f4787f; }
-  .dark .oc-starter-tone-2 { color: #45c485; }
-  .dark .oc-starter-tone-3 { color: #e5a742; }
   /* Manus 2.0 标志性澄澈蓝小光珠（仅 9px，用于思考中/工作中实况指示） */
   .oc-manus-orb { display: inline-block; width: 9px; height: 9px; border-radius: 999px; flex-shrink: 0; background: radial-gradient(circle at 35% 30%, #8cd0ff 0%, #2684ff 58%, #0b66c3 100%); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 14%, transparent); }
   .dark .oc-manus-orb { background: radial-gradient(circle at 35% 30%, #c6e6ff 0%, #66b0ff 60%, #1d74e0 100%); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent); }
@@ -399,7 +407,7 @@ body { background: var(--bg); color: var(--fg); font-family: var(--font-sans); f
     .oc-indeterminate-bar::after { transform: translateX(-105%); animation: oc-indeterminate-slide 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .oc-surface-card-hover:hover, .oc-surface-card-hover:active, .oc-btn-tactile:active:not(:disabled):not([aria-disabled="true"]), .oc-icon-btn-tactile:active:not(:disabled), .oc-spring-press:active:not(:disabled):not([aria-disabled="true"]), .oc-hover-lift:hover, .oc-icon-nudge:hover svg, .group:hover .oc-skill-badge, .oc-plugin-installed-tile:hover { transform: none; }
+    .oc-surface-card-hover:hover, .oc-surface-card-hover:active, .oc-btn-tactile:active:not(:disabled):not([aria-disabled="true"]), .oc-icon-btn-tactile:active:not(:disabled), .oc-spring-press:active:not(:disabled):not([aria-disabled="true"]), .oc-hover-lift:hover, .oc-icon-nudge:hover svg, .group:hover .oc-skill-badge, .oc-plugin-installed-tile:hover, .oc-starter-chip:active, .oc-starter-mobile-card:active { transform: none; }
   }
 }
 @media (prefers-reduced-motion: no-preference) {

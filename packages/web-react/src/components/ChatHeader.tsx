@@ -289,7 +289,7 @@ export const ChatHeader = memo(function ChatHeader({
           onClick={onAgentClick}
           aria-label={`切换智能体，当前${agent.name}`}
           title={`当前智能体：${agent.name}（点击切换）`}
-          className="oc-btn-tactile flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-full border border-border/60 bg-surface/85 px-2.5 py-1 text-section font-medium text-fg outline-none hover:border-border-strong hover:bg-surface focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg sm:h-8 sm:min-h-0 sm:rounded-lg sm:border-transparent sm:bg-transparent sm:px-2 sm:py-0 sm:hover:border-transparent sm:hover:bg-hover/75 [@media(hover:none)]:min-h-11"
+          className="oc-btn-tactile flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-transparent bg-transparent px-2 py-1 text-section font-medium text-fg outline-none hover:border-transparent hover:bg-hover/75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg sm:h-8 sm:min-h-0 sm:py-0 [@media(hover:none)]:min-h-11"
         >
           <AgentAvatar
             agent={agent}
