@@ -9,6 +9,7 @@ import { STATUS } from "../../lib/ui/statusTone";
 import { ProgressiveMarkdown, RecoveredStepContext, type CardCallbacks } from "./cards";
 import { detectShellFileWrites, normalizeToolForDisplay, parseCodexTypeName, stripShellWrapperForDisplay, type ToolInput } from "../tool/format";
 import { detectOcCli, humanStepTitle, resolveToolMeta } from "../tool/meta";
+import { extractShellStepIntent, looksLikeRawShellNoise } from "../tool/shellSummary";
 import { resolveToolStatus } from "../tool/status";
 import { FirstTextPaintCommitProbe } from "./FirstTextPaintCommitProbe";
 import { timelineMessageKey } from "./findInSession";
@@ -37,8 +38,10 @@ export {
   combineStepTimings,
   detectOcCli,
   detectShellFileWrites,
+  extractShellStepIntent,
   formatStepDuration,
   humanStepTitle,
+  looksLikeRawShellNoise,
   normalizeToolForDisplay,
   parseCodexTypeName,
   resolveToolMeta,

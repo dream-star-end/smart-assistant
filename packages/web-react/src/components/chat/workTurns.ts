@@ -6,6 +6,11 @@
  * 同时提供系统回调轮次标题人话化与宿主桥接命令噪音清洗，供右栏 Workbench 产出/过程页共用。
  */
 import type { ChatMessage } from "../../lib/chat/model";
+import {
+  describeOcBashJobAction,
+  extractCleanShellCommandLine,
+  looksLikeRawShellNoise,
+} from "../tool/shellSummary";
 
 export type WorkTurn = {
   /** 本轮 user 消息 id;会话开头没有 user 消息的那段为 "start"。 */
@@ -60,80 +65,26 @@ export function formatWorkTurnTitle(raw: string | undefined, max = 80): string {
   return cleaned.length > max ? `${cleaned.slice(0, max)}…` : cleaned;
 }
 
-const SHELL_TOOLS = new Set(["Bash", "Shell", "run_terminal_command", "run_terminal_cmd"]);
-const HOST_BRIDGE_QUOTED_RE =
-  /^\s*(?:env\s+(?:[A-Za-z_]\w*=\S+\s+)*)?(?:\/\S+\/)?host\s+(['"])([\s\S]*?)\1\s*$/;
-const HOST_BRIDGE_PREFIX_RE =
-  /^\s*(?:env\s+(?:[A-Za-z_]\w*=\S+\s+)*)?(?:\/\S+\/)?host\b\s*['"]?/;
-const SHELL_WRAPPER_RE =
-  /^\s*(?:\/(?:usr\/)?bin\/)?(?:ba|z|a|da|k)?sh\s+-(?:[a-z]*c)\s+(['"])([\s\S]*?)\1\s*$/;
-const BOILERPLATE_LINE_RE =
-  /^(?:set\s+-[a-zA-Z]+(?:\s+-o\s+\S+)*|shopt\s+.*|export\s+(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)\s*)+|cd\s+\S+|#.*|['"])$/;
-const HOST_WORKSPACE_PREFIX_RE =
-  /\/var\/lib\/docker\/volumes\/[^/\s]+\/_data\/workspace\/(?:[^/\s]+\/)?|\/home\/agent\/\.openclaude\/workspace\/(?:sessions\/[^/\s]+\/)?/g;
-const RAW_SHELL_NOISE_RE =
-  /^\s*(?:env\s+[A-Za-z_]\w*=|export\s+GIT_CONFIG_|set\s+-[a-z]*[euo]|\/home\/agent\/\.local\/bin\/host\b)/;
+const SHELL_TOOLS = new Set([
+  "Bash",
+  "Shell",
+  "run_terminal_command",
+  "run_terminal_cmd",
+  "run_command",
+  "oc_bash",
+  "mcp__openclaude-memory__oc_bash",
+  "mcp_openclaude-memory_oc_bash",
+]);
 
 function clipLine(text: string, max = 64): string {
   const s = text.replace(/\s+/g, " ").trim();
   return s.length > max ? `${s.slice(0, max)}…` : s;
 }
 
-function cleanSingleCommandLine(rawLine: string): string {
-  let line = rawLine.trim();
-  // 剥离行首 env VAR=... 前缀
-  line = line.replace(/^env\s+(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S+)\s+)+/, "");
-  // 剥离行首独立环境变量赋值（如 GIT_CONFIG_COUNT=1 ...）
-  line = line.replace(/^(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S+)\s+)+(?=\S)/, "");
-  // 简化工具二进制路径（../../node_modules/.bin/vitest → vitest，/usr/local/bin/npx → npx）
-  line = line.replace(/^(?:\.\.\/)*node_modules\/\.bin\//, "");
-  line = line.replace(/^\/(?:usr\/local\/bin|usr\/bin|bin|home\/agent\/\.local\/bin)\//, "");
-  // 简化宿主机/容器工作区长路径
-  line = line.replace(HOST_WORKSPACE_PREFIX_RE, "");
-  return line.replace(/\s+/g, " ").trim();
-}
-
-function extractMeaningfulShellSummary(rawCmd: string): string {
-  let cmd = rawCmd.trim();
-  if (!cmd) return "";
-
-  const shellWrap = SHELL_WRAPPER_RE.exec(cmd);
-  if (shellWrap?.[2]) cmd = shellWrap[2].trim();
-
-  const hostQuoted = HOST_BRIDGE_QUOTED_RE.exec(cmd);
-  if (hostQuoted?.[2]) {
-    cmd = hostQuoted[2].trim();
-  } else if (HOST_BRIDGE_PREFIX_RE.test(cmd)) {
-    cmd = cmd.replace(HOST_BRIDGE_PREFIX_RE, "").replace(/['"]\s*$/, "").trim();
-  }
-
-  // 按换行拆分，跳过 set -euo pipefail / export GIT_CONFIG_* / cd ... 等样板行
-  const lines = cmd
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-
-  for (const rawLine of lines) {
-    // 处理单行 `cd /foo && export ... && actual_cmd` 链式拼接
-    const segments = rawLine.split(/\s*(?:&&|;)\s*/).map((s) => s.trim()).filter(Boolean);
-    for (const seg of segments) {
-      if (BOILERPLATE_LINE_RE.test(seg)) continue;
-      const cleaned = cleanSingleCommandLine(seg);
-      if (!cleaned || BOILERPLATE_LINE_RE.test(cleaned) || RAW_SHELL_NOISE_RE.test(cleaned)) continue;
-      return clipLine(cleaned, 64);
-    }
-  }
-
-  // 若全是 cd / export 样板，尝试提取工单号或回退到友好提示
-  const ticket = /\b[A-Z]{2,8}-\d{2,6}\b/.exec(rawCmd)?.[0];
-  if (ticket) return `宿主机操作 · ${ticket}`;
-  return HOST_BRIDGE_PREFIX_RE.test(rawCmd) ? "宿主机命令" : "";
-}
-
 /**
  * 清洗步骤列表行副摘要：
  *  1. 优先使用人话 `toolSummary` / `description`；
- *  2. 对 Bash/Shell 自动剥离 `env HOME=... /home/agent/.local/bin/host '...'`、`set -euo pipefail`、
+ *  2. 对 Bash/Shell/oc_bash 自动剥离 `env HOME=... /home/agent/.local/bin/host '...'`、`set -euo pipefail`、
  *     `export GIT_CONFIG_COUNT=...` 等宿主桥接样板，绝不把内部环境变量代码直接甩在列表行上。
  */
 export function formatStepSummary(
@@ -143,31 +94,35 @@ export function formatStepSummary(
 ): string {
   const explicitSummary =
     typeof input?.toolSummary === "string" ? input.toolSummary.trim() : "";
-  if (explicitSummary && !RAW_SHELL_NOISE_RE.test(explicitSummary)) {
+  if (explicitSummary && !looksLikeRawShellNoise(explicitSummary)) {
     return clipLine(explicitSummary, 64);
   }
   const description =
     typeof input?.description === "string" ? input.description.trim() : "";
-  if (description && !RAW_SHELL_NOISE_RE.test(description)) {
+  if (description && !looksLikeRawShellNoise(description)) {
     return clipLine(description, 64);
   }
 
   const trimmedRaw = rawSummary.trim();
   if (SHELL_TOOLS.has(name)) {
-    const rawCmd = typeof input?.command === "string" ? input.command : "";
+    const jobAction = describeOcBashJobAction(input);
+    if (jobAction) return jobAction.label;
+    const rawCmd =
+      (typeof input?.command === "string" && input.command) ||
+      (typeof input?.CommandLine === "string" && input.CommandLine) ||
+      "";
     const needsClean =
-      RAW_SHELL_NOISE_RE.test(trimmedRaw) ||
-      RAW_SHELL_NOISE_RE.test(rawCmd) ||
-      /\/home\/agent\/\.local\/bin\/host\b/.test(rawCmd) ||
+      looksLikeRawShellNoise(trimmedRaw) ||
+      looksLikeRawShellNoise(rawCmd) ||
       /^\s*(?:set\s+-|export\s+|cd\s+\/var\/lib\/docker)/m.test(rawCmd);
     if (needsClean) {
-      const cleaned = extractMeaningfulShellSummary(rawCmd || trimmedRaw);
+      const cleaned = extractCleanShellCommandLine(rawCmd || trimmedRaw, 64);
       if (cleaned) return cleaned;
     }
   }
 
-  if (RAW_SHELL_NOISE_RE.test(trimmedRaw)) {
-    return extractMeaningfulShellSummary(trimmedRaw) || "执行命令";
+  if (looksLikeRawShellNoise(trimmedRaw)) {
+    return extractCleanShellCommandLine(trimmedRaw, 64) || "执行命令";
   }
   return trimmedRaw;
 }

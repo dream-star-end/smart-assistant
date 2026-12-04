@@ -40,16 +40,17 @@ import {
   combineStepTimings,
   countLabel,
   delegateTitle,
+  extractShellStepIntent,
   formatElapsed,
   formatStepDuration,
   hasErrorMark,
   humanStepTitle,
   isClearedGoalRecord,
   isErroredAssistant,
+  looksLikeRawShellNoise,
   normalizeToolForDisplay,
   resolveToolMeta,
   resolveToolStatus,
-  stripShellWrapperForDisplay,
   timelineMessageKey,
   toolStillRunning,
   workKind,
@@ -81,13 +82,7 @@ function groupSummary(messages: readonly ChatMessage[]): string {
   return prep ? `准备工作 ${prep} 步` : "执行记录";
 }
 
-// ── OCV5-831 步骤行人类可读副摘要提取（优先 toolSummary / id / query / 短路径 / 安全命令头）──
-const SAFE_CLI_WITH_SUB = new Set(["git", "pnpm", "npm", "yarn", "cargo", "docker", "kubectl", "gh", "npx"]);
-const SAFE_CLI_HEAD = new Set([
-  ...SAFE_CLI_WITH_SUB,
-  "vitest", "jest", "tsc", "vite", "pytest", "go", "curl", "rg", "grep", "find", "ls",
-  "node", "tsx", "python", "python3", "make", "ssh", "rsync",
-]);
+// ── OCV5-831 / OCV5-1023 步骤行人类可读副摘要提取（优先 toolSummary / id / query / 短路径 / 友好命令意图）──
 const TASK_OPS = new Set([
   "task_comment", "task_update", "task_get", "task_create", "task_approve", "present_task_approval",
 ]);
@@ -124,7 +119,7 @@ function effectiveArgs(input: ToolInput, rawMessage: ChatMessage): Record<string
 function cleanOneLine(value: unknown, max = 44): string {
   if (typeof value !== "string") return "";
   const s = value.replace(/\s+/g, " ").trim();
-  if (!s || s.startsWith("{") || s.startsWith("[") || INTERNAL_SUMMARY_RE.test(s)) return "";
+  if (!s || s.startsWith("{") || s.startsWith("[") || INTERNAL_SUMMARY_RE.test(s) || looksLikeRawShellNoise(s)) return "";
   return s.length > max ? `${s.slice(0, max)}…` : s;
 }
 
@@ -133,33 +128,7 @@ function isRedundantSubtitle(candidate: string, title: string): boolean {
   return !c || title === c || title.includes(c);
 }
 
-function extractCommandHead(command: string, allowUnknownBin: boolean): string {
-  const unwrapped = stripShellWrapperForDisplay(command);
-  const firstLine = unwrapped.split(/\r?\n/).find((line) => line.trim())?.trim() ?? "";
-  if (!firstLine) return "";
-  let rest = firstLine.replace(/^(?:cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*)+/, "");
-  while (/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+/.test(rest)) {
-    rest = rest.replace(/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+/, "");
-  }
-  const segment = rest.split(/[;&|<>]/)[0]?.trim() ?? "";
-  const tokens = segment.split(/\s+/).filter(Boolean);
-  const rawBin = (tokens[0] ?? "").replace(/^['"]|['"]$/g, "");
-  const bin = rawBin.split("/").pop() ?? "";
-  if (!bin || !/^[A-Za-z0-9._-]{1,28}$/.test(bin)) return "";
-  const lower = bin.toLowerCase();
-  if (SAFE_CLI_WITH_SUB.has(lower)) {
-    const sub = (tokens[1] ?? "").replace(/^['"]|['"]$/g, "");
-    if (sub && /^[A-Za-z0-9:_-]{1,24}$/.test(sub) && !sub.startsWith("-")) {
-      return `${bin} ${sub}`;
-    }
-    return bin;
-  }
-  if (SAFE_CLI_HEAD.has(lower)) return bin;
-  if (allowUnknownBin && lower !== "echo" && lower !== "printf" && !bin.startsWith("-")) return bin;
-  return "";
-}
-
-/** 提取步骤行轻量副摘要：优先 toolSummary，次选任务单 ID / 检索词 / 短文件名 / 安全命令首词。 */
+/** 提取步骤行轻量副摘要：优先 toolSummary，次选任务单 ID / 检索词 / 短文件名 / 人话命令意图。 */
 export function extractStepSubtitle(
   name: string,
   input: ToolInput,
@@ -210,8 +179,8 @@ export function extractStepSubtitle(
       (typeof args.cmd === "string" && args.cmd) ||
       "";
     if (rawCmd) {
-      const head = extractCommandHead(rawCmd, op === "oc_bash" || name.toLowerCase().includes("oc_bash"));
-      if (head && !isRedundantSubtitle(head, title)) return head;
+      const intent = extractShellStepIntent(rawCmd);
+      if (intent && !isRedundantSubtitle(intent, title)) return intent;
     }
   }
 

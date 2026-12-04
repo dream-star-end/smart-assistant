@@ -807,4 +807,18 @@ describe("humanStepTitle（UI-3 过程步骤的人话标题）", () => {
     expect(humanStepTitle("WebSearch", { query: "东京 商务酒店" })).toBe('网页搜索 "东京 商务酒店"');
     expect(humanStepTitle("some_raw_tool", {})).toBe("调用工具");
   });
+  test("oc_bash 支持后台续管动作标签、内嵌 oc-* CLI 识别与宿主样板摘要清洗(OCV5-1023)", () => {
+    expect(resolveToolMeta("mcp__openclaude-memory__oc_bash", { job_id: "ocb-1", action: "wait" }).label).toBe("等待后台命令");
+    expect(resolveToolMeta("mcp__openclaude-memory__oc_bash", { job_id: "ocb-1", action: "status" }).label).toBe("查看后台命令");
+    expect(resolveToolMeta("mcp__openclaude-memory__oc_bash", { job_id: "ocb-1", action: "kill" }).label).toBe("终止后台命令");
+    expect(toolSummary("mcp__openclaude-memory__oc_bash", { job_id: "ocb-1", action: "wait" })).toBe("");
+    expect(
+      resolveToolMeta("mcp__openclaude-memory__oc_bash", { command: "oc-web extract https://example.com/doc" }).label,
+    ).toBe("提取网页内容");
+    expect(
+      toolSummary("mcp__openclaude-memory__oc_bash", {
+        command: "set -euo pipefail\nenv HOME=/home/agent /home/agent/.local/bin/host 'docker ps'",
+      }),
+    ).toBe("宿主机 · 查看容器状态");
+  });
 });

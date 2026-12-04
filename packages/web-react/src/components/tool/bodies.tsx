@@ -144,6 +144,16 @@ const KV_KEY_LABELS: Record<string, string> = {
   text: "文本",
   language: "语言",
   timeout: "超时",
+  timeout_ms: "超时上限",
+  cwd: "工作目录",
+  job_id: "任务编号",
+  action: "操作",
+  kill_on_timeout: "超时终止",
+  lifecycle_class: "运行模式",
+  max_matches: "最大匹配数",
+  max_results: "最大结果数",
+  toolSummary: "步骤说明",
+  tool_summary: "步骤说明",
   glob: "文件匹配",
   size: "尺寸",
   style: "风格",
@@ -542,10 +552,49 @@ function DiffView({ oldStr, newStr, path }: { oldStr: string; newStr: string; pa
 
 type TerminalSegment = { text: string; tone: "stdout" | "stderr" | "exit" };
 
+/** 识别 oc_bash 的纯文本输出格式（`exit=N ...\n<stdout>\n--- stderr ---\n<stderr>`）。 */
+function parseOcBashOutputStreams(
+  output: string,
+): { stdout: string; stderr: string; exitCode: number | null; note: string } | null {
+  const trimmed = output.trim();
+  const m =
+    /^(?:Encountered error in tool execution:\s*)?(?:status=([a-z_]+)\s+(?:job_id=\S+\s+)?)?exit=(\d+|none)\b([^\r\n]*)(?:\r?\n([\s\S]*))?$/i.exec(
+      trimmed,
+    );
+  if (!m) return null;
+  const rawExit = m[2] ?? "";
+  const exitCode = rawExit && rawExit !== "none" ? Number(rawExit) : null;
+  const restHeader = (m[3] ?? "").trim();
+  const body = m[4] ?? "";
+  const stderrMarker = "\n--- stderr ---\n";
+  const sep = body.indexOf(stderrMarker);
+  let stdout = "";
+  let stderr = "";
+  if (sep >= 0) {
+    stdout = body.slice(0, sep);
+    stderr = body.slice(sep + stderrMarker.length);
+  } else if (body.startsWith("--- stderr ---\n")) {
+    stderr = body.slice("--- stderr ---\n".length);
+  } else {
+    stdout = body;
+  }
+  const timeoutMatch = /\btimed out after (\d+)ms\b/i.exec(restHeader);
+  const note = timeoutMatch?.[1]
+    ? `命令执行超时（超过 ${Math.max(1, Math.round(Number(timeoutMatch[1]) / 1000))} 秒）`
+    : "";
+  return {
+    stdout: stdout.trimEnd(),
+    stderr: stderr.trimEnd(),
+    exitCode: Number.isFinite(exitCode) ? exitCode : null,
+    note,
+  };
+}
+
 /**
  * 单个"终端块":`$ 命令` + 输出合一渲染在同一个 pre 内(消除"命令一框 + 输出一框"的嵌套方框感)。
  *   - Cursor 信封 `{success:{stdout,stderr,exitCode}}` 先解包(T-03):stdout 正常、stderr 危险色、
  *     非 0 退出码末行「退出码 N」—— 不再把整段 JSON 当输出裸渲染;
+ *   - oc_bash 输出同样拆分 stdout / stderr / 非 0 退出码，隐藏冗余的 `exit=0`;
  *   - 输出接 F4 展开原语(T-09):默认 2000 字 + 「展开全部 / 继续显示 / 收起」,不再是 320px 的
  *     嵌套滚动区(终端是最高频工具,却曾是唯一没有「展开全部」的体)。
  * 命令行不计入截断:审计用途下命令要完整可见(heredoc 写文件尤其如此)。
@@ -554,19 +603,40 @@ function TerminalBlock({ command, output }: { command: string; output: string | 
   const segments = useMemo<TerminalSegment[]>(() => {
     if (!output) return [];
     const env = parseShellEnvelope(output);
-    if (!env) return [{ text: output, tone: "stdout" }];
-    const segs: TerminalSegment[] = [];
-    if (env.stdout) segs.push({ text: env.stdout, tone: "stdout" });
-    if (env.stderr) {
-      const needsBreak = env.stdout && !env.stdout.endsWith("\n");
-      segs.push({ text: `${needsBreak ? "\n" : ""}${env.stderr}`, tone: "stderr" });
+    if (env) {
+      const segs: TerminalSegment[] = [];
+      if (env.stdout) segs.push({ text: env.stdout, tone: "stdout" });
+      if (env.stderr) {
+        const needsBreak = env.stdout && !env.stdout.endsWith("\n");
+        segs.push({ text: `${needsBreak ? "\n" : ""}${env.stderr}`, tone: "stderr" });
+      }
+      if (env.exitCode !== null && env.exitCode !== 0) {
+        const last = segs[segs.length - 1];
+        const needsBreak = last && !last.text.endsWith("\n");
+        segs.push({ text: `${needsBreak ? "\n" : ""}退出码 ${env.exitCode}`, tone: "exit" });
+      }
+      return segs;
     }
-    if (env.exitCode !== null && env.exitCode !== 0) {
-      const last = segs[segs.length - 1];
-      const needsBreak = last && !last.text.endsWith("\n");
-      segs.push({ text: `${needsBreak ? "\n" : ""}退出码 ${env.exitCode}`, tone: "exit" });
+    const ocBash = parseOcBashOutputStreams(output);
+    if (ocBash) {
+      const segs: TerminalSegment[] = [];
+      if (ocBash.stdout) segs.push({ text: ocBash.stdout, tone: "stdout" });
+      if (ocBash.stderr) {
+        const needsBreak = ocBash.stdout && !ocBash.stdout.endsWith("\n");
+        segs.push({ text: `${needsBreak ? "\n" : ""}${ocBash.stderr}`, tone: "stderr" });
+      }
+      if (ocBash.note) {
+        const last = segs[segs.length - 1];
+        const needsBreak = last && !last.text.endsWith("\n");
+        segs.push({ text: `${needsBreak ? "\n" : ""}${ocBash.note}`, tone: "exit" });
+      } else if (ocBash.exitCode !== null && ocBash.exitCode !== 0) {
+        const last = segs[segs.length - 1];
+        const needsBreak = last && !last.text.endsWith("\n");
+        segs.push({ text: `${needsBreak ? "\n" : ""}退出码 ${ocBash.exitCode}`, tone: "exit" });
+      }
+      return segs;
     }
-    return segs;
+    return [{ text: output, tone: "stdout" }];
   }, [output]);
   const joined = useMemo(() => segments.map((s) => s.text).join(""), [segments]);
   const slice = useExpandableSlice(joined, 2000);
@@ -1516,6 +1586,31 @@ function MemoryBody({ op, input, tool }: BodyProps & { op: string }) {
       </div>
     );
     suppressOutput = running || !!advice || !!status || !!err;
+  } else if (op === "oc_bash") {
+    const cmd = asStr(input?.command);
+    const cwd = asStr(input?.cwd);
+    const timeoutMs = typeof input?.timeout_ms === "number" && Number.isFinite(input.timeout_ms) ? input.timeout_ms : null;
+    const timeoutLabel = timeoutMs ? `超时上限 ${formatToolDuration(timeoutMs) ?? `${Math.round(timeoutMs / 1000)} 秒`}` : "";
+    const metaParts = [cwd ? `目录 ${shortPath(cwd)}` : "", timeoutLabel].filter(Boolean);
+    if (cmd) {
+      body = (
+        <>
+          {metaParts.length > 0 && <FileMeta>{metaParts.join(" · ")}</FileMeta>}
+          <BashBody input={input} tool={tool} />
+        </>
+      );
+      suppressOutput = true;
+    } else {
+      const actRaw = asStr(input?.action).toLowerCase() || "wait";
+      const actLabel = actRaw === "kill" ? "终止后台命令" : actRaw === "status" ? "查看后台命令状态" : "等待后台命令完成";
+      body = (
+        <>
+          <FileMeta>{[actLabel, ...metaParts].join(" · ")}</FileMeta>
+          <TerminalBlock command="" output={tool.output ?? null} />
+        </>
+      );
+      suppressOutput = true;
+    }
   } else {
     body = <KvList obj={input} />;
   }

@@ -47,6 +47,7 @@ import { searchExtraToolsQuery } from "../../lib/chat/extraTool";
 import { mappedLiveActivityLabel } from "../../lib/chat/liveActivityLabel";
 import { AtelierIcon } from "../ui/AtelierIcons";
 import { asArr, asStr, detectShellFileWrites, parseCodexTypeName, safeSubtaskDescription, shortPath, stripShellWrapperForDisplay } from "./format";
+import { describeOcBashJobAction, extractCleanShellCommandLine, extractShellStepIntent, looksLikeRawShellNoise } from "./shellSummary";
 
 function makeAtelierToolIcon(name: "agent" | "terminal" | "shield"): LucideIcon {
   const Icon = ({ size = 16, className }: { size?: number | string; className?: string }) =>
@@ -349,8 +350,12 @@ export function humanizeOp(op: string): string {
 /** Bash 及 Cursor/Grok 归一前的 shell 工具名。 */
 const SHELL_TOOL_NAMES = new Set(["Bash", "Shell", "run_terminal_command", "run_terminal_cmd"]);
 
+function isOcBashToolName(name: string): boolean {
+  return name === "oc_bash" || name === "mcp__openclaude-memory__oc_bash" || name === "mcp_openclaude-memory_oc_bash";
+}
+
 function isShellToolName(name: string): boolean {
-  return SHELL_TOOL_NAMES.has(name);
+  return SHELL_TOOL_NAMES.has(name) || isOcBashToolName(name);
 }
 
 function commandOp(command: string, cli: string): string {
@@ -580,7 +585,18 @@ export function resolveToolMeta(
     isAwaitingBackgroundOutput(input)) {
     return { icon: Clock, label: "等待输出", tone: "accent" };
   }
-  // Bash 命令若调用 oc-* CLI,给专属语义卡而非通用"终端"卡。
+  // oc_bash 后台续管（仅传 job_id、无 command）：给清晰中文动作标签。
+  if (isOcBashToolName(name) && input) {
+    const jobAction = describeOcBashJobAction(input);
+    if (jobAction) {
+      return {
+        icon: jobAction.tone === "warning" ? AtelierTerminalIcon : Clock,
+        label: jobAction.label,
+        tone: jobAction.tone,
+      };
+    }
+  }
+  // Bash / oc_bash 命令若调用 oc-* CLI,给专属语义卡而非通用"终端"卡。
   if (isShellToolName(name) && input) {
     // 展示层剥壳兜底(历史消息带 /bin/bash -lc 包装),否则 oc-*/写文件检测在包装内失配。
     const command = stripShellWrapperForDisplay(asStr(input.command));
@@ -650,7 +666,15 @@ export function toolSummary(name: string, input: Record<string, unknown> | null)
       // oc-* CLI 只展示解析后的动作/对象，不回显原始 shell 命令及 params。
       const cli = detectOcCli(cmd);
       if (cli) return ocCommandSummary(cli as OcCli, cmd);
-      return clipOneLine(asStr(input.description) || cmd.split("\n")[0]);
+      const desc = asStr(input.description);
+      if (desc && !looksLikeRawShellNoise(desc)) return clipOneLine(desc);
+      if (looksLikeRawShellNoise(cmd)) {
+        const intent = extractShellStepIntent(cmd);
+        if (intent) return clipOneLine(intent);
+        const cleaned = extractCleanShellCommandLine(cmd, 40);
+        if (cleaned) return clipOneLine(cleaned);
+      }
+      return clipOneLine(cmd.split("\n")[0]);
     }
     // 摘要只放对象(路径 / 模式 / 查询词),动词已由表头标签承担(T-26:「读取文件 · 读取 …」重复)。
     case "Edit":
@@ -852,7 +876,25 @@ function mcpSummary(server: string, op: string, input: Record<string, unknown>):
     if (op === "request_review" || op === "ask_user") {
       return (asStr(input.question) || asStr(input.prompt) || asStr(input.goal)).slice(0, 60);
     }
-    if (op === "oc_bash") return asStr(input.command).slice(0, 80);
+    if (op === "oc_bash") {
+      if (describeOcBashJobAction(input)) return "";
+      const cmd = stripShellWrapperForDisplay(asStr(input.command));
+      if (!cmd) return "";
+      const fileWrite = detectShellFileWrites(cmd);
+      if (fileWrite) {
+        const first = shortPath(fileWrite.paths[0]);
+        return fileWrite.paths.length > 1 ? `${first} +${fileWrite.paths.length - 1}` : first;
+      }
+      const cli = detectOcCli(cmd);
+      if (cli) return ocCommandSummary(cli as OcCli, cmd);
+      if (looksLikeRawShellNoise(cmd) || cmd.includes("\n")) {
+        const intent = extractShellStepIntent(cmd);
+        if (intent) return clipOneLine(intent, 60);
+        const cleaned = extractCleanShellCommandLine(cmd, 60);
+        if (cleaned) return cleaned;
+      }
+      return clipOneLine(cmd.replace(/\s+/g, " ").trim(), 60);
+    }
     if (op === "oc_grep") return asStr(input.pattern) || asStr(input.path);
     if (op === "oc_glob") return asStr(input.pattern);
     // 未登记 op 不直显内部标识符(T-28):标签已由 resolveToolMeta 人话化,摘要留空。canonical 这里

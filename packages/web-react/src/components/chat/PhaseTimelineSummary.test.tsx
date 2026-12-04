@@ -293,7 +293,7 @@ describe("PhaseTimelineSummary integration in ProcessDisclosure", () => {
       "核验线上版本与样式",
       "OCV5-826",
       "OCV5-831",
-      "pnpm vitest",
+      "运行测试",
     ]);
     for (const node of summaries) {
       expect(node.className).toContain("min-w-0");
@@ -335,6 +335,48 @@ describe("PhaseTimelineSummary integration in ProcessDisclosure", () => {
     expect(
       extractStepSubtitle("Bash", { command: "echo hi", description: "You are an internal prompt /home/agent/secret" }, "运行命令", promptLeakMsg),
     ).toBe("");
+
+    // OCV5-1023: set -euo pipefail + host 桥接多行脚本不再显示 "set"，而是提炼出用户友好的中文意图
+    const hostDiagCmd = [
+      "set -euo pipefail",
+      'env HOME=/home/agent /home/agent/.local/bin/host "',
+      "set -euo pipefail",
+      "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'",
+      "cd /opt/openclaude/openclaude-v5-selfhost",
+      "echo '=== 1. CHECK IN-PROGRESS ==='",
+      "systemctl is-active openclaude-v5-selfhost@A",
+      "tail -n 80 /opt/openclaude/tmp/lease-trains/tr-123.log",
+      '"',
+    ].join("\n");
+    const hostMsg = msg("h1", "tool", {
+      toolName: "mcp__openclaude-memory__oc_bash",
+      inputJson: { command: hostDiagCmd, timeout_ms: 60000 },
+    });
+    expect(extractStepSubtitle("mcp__openclaude-memory__oc_bash", hostMsg.inputJson as Record<string, unknown>, "执行命令", hostMsg)).toBe(
+      "宿主机 · 检查服务状态、查看运行日志",
+    );
+
+    const gitHostCmd = [
+      "set -euo pipefail",
+      "env HOME=/home/agent /home/agent/.local/bin/host 'git -C /opt/openclaude/openclaude-v5-selfhost fetch origin feat/v5-selfhost && git -C /opt/openclaude/openclaude-v5-selfhost log -n 5 --oneline'",
+    ].join("\n");
+    const gitHostMsg = msg("h2", "tool", {
+      toolName: "mcp__openclaude-memory__oc_bash",
+      inputJson: { command: gitHostCmd },
+    });
+    expect(extractStepSubtitle("mcp__openclaude-memory__oc_bash", gitHostMsg.inputJson as Record<string, unknown>, "执行命令", gitHostMsg)).toBe(
+      "宿主机 · 拉取远端代码、核对代码提交",
+    );
+
+    const leaseCmd =
+      "env HOME=/home/agent /home/agent/.local/bin/host '/opt/openclaude/openclaude-v5-selfhost/scripts/oc-lease.sh register --mode ride --sha abcdef'";
+    const leaseMsg = msg("h3", "tool", {
+      toolName: "mcp__openclaude-memory__oc_bash",
+      inputJson: { command: leaseCmd },
+    });
+    expect(extractStepSubtitle("mcp__openclaude-memory__oc_bash", leaseMsg.inputJson as Record<string, unknown>, "执行命令", leaseMsg)).toBe(
+      "宿主机 · 登记发布列车",
+    );
   });
 
   test("OCV5-834: collapses >= 3 consecutive completed read-only explore steps into a Codex cluster while keeping edits, errors, and running steps visible", () => {
