@@ -42,12 +42,24 @@ import type { DeferredTerminalErrorPaint, FrameEffects } from "./types";
 
 const COST_CHARGED_LAST_FINAL_TTL_MS = 60_000;
 
+function isUserStopErrorCode(code: string | undefined): boolean {
+  if (typeof code !== "string" || !code) return false;
+  const normalized = normalizeBridgeErrorCode(code);
+  return normalized === "stopped" || normalized === "user_cancelled";
+}
+
 function isCompletedTapeAssistant(m: ChatMessage): boolean {
   return m.role === "assistant" && m._turnTapeComplete === true && !m._errorCode;
 }
 
+function isStoppedTapeAssistant(m: ChatMessage): boolean {
+  return m.role === "assistant" && m._turnTapeComplete === true && isUserStopErrorCode(m._errorCode);
+}
+
 function matchesCompletedOrRecoveredCmid(m: ChatMessage, cmid: string): boolean {
-  if (m._clientMessageId === cmid && isCompletedTapeAssistant(m)) return true;
+  if (m._clientMessageId === cmid && (isCompletedTapeAssistant(m) || isStoppedTapeAssistant(m))) {
+    return true;
+  }
   return (
     m.role === "user" &&
     m._automaticRecovery === true &&
@@ -96,20 +108,34 @@ function settleOrphanProcesses(sess: ChatSession, ownerId: string | undefined): 
   }
 }
 
+function hasCommittedUserStopInTailTurn(messages: readonly ChatMessage[]): boolean {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (m?.role === "user") break;
+    if (m?.role === "assistant" && isUserStopErrorCode(m._errorCode)) return true;
+  }
+  return false;
+}
+
 function commitTerminalErrorRowIfNeeded(
   sess: ChatSession,
   paint: DeferredTerminalErrorPaint,
   silent: boolean,
   keepQuietStopLine: boolean,
 ): boolean {
+  // User-stop rows (`stopped` / `user_cancelled`) freeze with `disposition: "silent"`,
+  // so checking only `disposition === "card"` misses an already-committed stop row
+  // (e.g. from server tape hydration or an earlier stop frame) and would append a
+  // duplicate「已停止」card (OCV5-1020).
   const alreadyCommitted = paint.clientMessageId
     ? sess.messages.some(
         (m) =>
           m.role === "assistant" &&
           m._clientMessageId === paint.clientMessageId &&
-          m._errorCardSnapshot?.disposition === "card",
+          (m._errorCardSnapshot?.disposition === "card" ||
+            (keepQuietStopLine && isUserStopErrorCode(m._errorCode))),
       )
-    : false;
+    : keepQuietStopLine && hasCommittedUserStopInTailTurn(sess.messages);
   const painted = !alreadyCommitted && (!silent || keepQuietStopLine);
   if (painted) {
     const msg = addMessage(sess, "assistant", paint.displayMessage ?? paint.text, {

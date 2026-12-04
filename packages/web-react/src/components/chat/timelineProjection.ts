@@ -23,6 +23,7 @@ import {
 } from "../../lib/chat/sanitizeChatMessages";
 import { readUserError } from "../../lib/chat/userErrorView";
 import {
+  deduplicateUserStopRows,
   projectVisibleAssistantRows,
   splitStoppedNarration,
   turnLineageRoot,
@@ -278,11 +279,13 @@ export function projectTimelineMessages(
     statusRecordTurnIds,
   };
   const renderableMessages = projectVisibleAssistantRows(
-    splitStoppedNarration(
-      returnStrayRowsToOwnerTurn(
-        suppressRedundantEmptyTurnNotices(
-          continuationViewMessages.filter((m) => isRenderableProjectedRow(m, filterOpts)),
-          turnLineageParents,
+    deduplicateUserStopRows(
+      splitStoppedNarration(
+        returnStrayRowsToOwnerTurn(
+          suppressRedundantEmptyTurnNotices(
+            continuationViewMessages.filter((m) => isRenderableProjectedRow(m, filterOpts)),
+            turnLineageParents,
+          ),
         ),
       ),
     ),

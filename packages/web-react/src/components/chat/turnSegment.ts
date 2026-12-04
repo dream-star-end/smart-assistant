@@ -342,6 +342,83 @@ export function splitStoppedNarration(messages: ChatMessage[]): ChatMessage[] {
   return out;
 }
 
+function stopRowAuthorityScore(m: ChatMessage): number {
+  let score = 0;
+  if (m._source === "server") score += 4;
+  if (m._turnTapeComplete === true) score += 4;
+  if (typeof m._turnTapeId === "string" && m._turnTapeId.length > 0) score += 2;
+  if (m.usage) score += 2;
+  if (typeof m.usage?.traceId === "string" && m.usage.traceId.length > 0) score += 1;
+  return score;
+}
+
+/**
+ * OCV5-1020: collapse duplicate user-stop rows within the same visible turn segment
+ * (e.g. a server tape stop row plus a local replayed `outbound.error` stop row already
+ * cached in local persistence). Keeps one canonical stop notice per turn: if a stop
+ * row in the segment carries mid-answer body text, drop extra textless stop rows;
+ * otherwise keep the highest-authority (server/tape/usage) textless stop row and
+ * preserve `_stopCopyText` if only a dropped duplicate had it.
+ */
+export function deduplicateUserStopRows(messages: ChatMessage[]): ChatMessage[] {
+  const drop = new Set<number>();
+  const copyBackfill = new Map<number, string>();
+  let segStart = 0;
+  while (segStart < messages.length) {
+    let segEnd = segStart + 1;
+    while (segEnd < messages.length && messages[segEnd]?.role !== "user") segEnd += 1;
+    let hasBodyStop = false;
+    const textlessStopIndices: number[] = [];
+    for (let i = segStart; i < segEnd; i += 1) {
+      const m = messages[i];
+      if (m?.role !== "assistant" || !isUserStopCode(m._errorCode)) continue;
+      const bodyText = errorPresentation(
+        m._errorCode,
+        m.text,
+        m._errorDetail,
+        m.usage?.waived === true,
+      ).bodyText;
+      if (bodyText) hasBodyStop = true;
+      else textlessStopIndices.push(i);
+    }
+    if (hasBodyStop) {
+      for (const idx of textlessStopIndices) drop.add(idx);
+    } else if (textlessStopIndices.length > 1) {
+      let winner = textlessStopIndices[0]!;
+      let bestScore = stopRowAuthorityScore(messages[winner]!);
+      for (let k = 1; k < textlessStopIndices.length; k += 1) {
+        const idx = textlessStopIndices[k]!;
+        const score = stopRowAuthorityScore(messages[idx]!);
+        if (score >= bestScore) {
+          winner = idx;
+          bestScore = score;
+        }
+      }
+      let fallbackCopy = messages[winner]?._stopCopyText;
+      for (const idx of textlessStopIndices) {
+        if (idx === winner) continue;
+        if (!fallbackCopy && messages[idx]?._stopCopyText) {
+          fallbackCopy = messages[idx]!._stopCopyText;
+        }
+        drop.add(idx);
+      }
+      if (!messages[winner]?._stopCopyText && fallbackCopy) {
+        copyBackfill.set(winner, fallbackCopy);
+      }
+    }
+    segStart = segEnd;
+  }
+  if (drop.size === 0) return messages;
+  const out: ChatMessage[] = [];
+  for (let i = 0; i < messages.length; i += 1) {
+    if (drop.has(i)) continue;
+    const m = messages[i]!;
+    const copy = copyBackfill.get(i);
+    out.push(copy ? { ...m, _stopCopyText: copy } : m);
+  }
+  return out;
+}
+
 function followsInTimeline(a: ChatMessage, ai: number, b: ChatMessage, bi: number): boolean {
   const ao = a._turnTapeOrdinal ?? a._recordOrdinal;
   const bo = b._turnTapeOrdinal ?? b._recordOrdinal;

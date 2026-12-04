@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from "vitest";
 import type { ChatMessage } from "../../lib/chat/model";
-import { currentTurnSettled, currentTurnStartIndex, projectVisibleAssistantRows, splitStoppedNarration, turnFinalAssistantFlags } from "./turnSegment";
+import { currentTurnSettled, currentTurnStartIndex, deduplicateUserStopRows, projectVisibleAssistantRows, splitStoppedNarration, turnFinalAssistantFlags } from "./turnSegment";
 
 function mk(role: ChatMessage["role"], extra: Partial<ChatMessage> = {}): ChatMessage {
   return { id: Math.random().toString(36), role, text: "", ts: 1000, ...extra };
@@ -365,6 +365,39 @@ describe("stopped turn narration (OCV5-459)", () => {
       mk("assistant", { id: "stop", text: "", _clientMessageId: "u2", _errorCode: "user_cancelled" }),
     ];
     expect(finals(msgs)).toEqual([1]);
+  });
+
+  test("OCV5-1020: deduplicateUserStopRows collapses duplicate stop rows in one turn, keeping authoritative tape row and preserving separate turns", () => {
+    const msgs = [
+      mk("user", { id: "u1", text: "问1" }),
+      mk("tool", { id: "t1", toolName: "Bash", _completed: true, _clientMessageId: "u1" }),
+      mk("assistant", {
+        id: "srv-u1-stop",
+        text: "本轮已由用户停止。",
+        _errorDetail: "本轮已由用户停止。",
+        _clientMessageId: "u1",
+        _source: "server",
+        _turnTapeId: "tape-1",
+        _turnTapeComplete: true,
+        _errorCode: "USER_CANCELLED",
+        usage: { traceId: "trace-1", totalTokens: 100 },
+      }),
+      mk("assistant", {
+        id: "local-u1-stop-dup",
+        text: "本轮已取消。",
+        _clientMessageId: "u1",
+        _errorCode: "user_cancelled",
+        _stopCopyText: "之前的部分旁白",
+      }),
+      mk("user", { id: "u2", text: "问2" }),
+      mk("assistant", { id: "u2-mid", text: "答案前半段", _clientMessageId: "u2", _errorCode: "USER_CANCELLED" }),
+      mk("assistant", { id: "u2-dup", text: "本轮已取消。", _clientMessageId: "u2", _errorCode: "user_cancelled" }),
+      mk("user", { id: "u3", text: "问3" }),
+      mk("assistant", { id: "u3-stop", text: "本轮已取消。", _clientMessageId: "u3", _errorCode: "stopped" }),
+    ];
+    const out = deduplicateUserStopRows(msgs);
+    expect(out.map((m) => m.id)).toEqual(["u1", "t1", "srv-u1-stop", "u2", "u2-mid", "u3", "u3-stop"]);
+    expect(out.find((m) => m.id === "srv-u1-stop")?._stopCopyText).toBe("之前的部分旁白");
   });
 });
 

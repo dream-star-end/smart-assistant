@@ -151,4 +151,61 @@ describe("cutover-fence 切流围栏错误判定与兜底静默语义", () => {
     expect(reportProblemCard).not.toHaveBeenCalled();
     expect(reportTurnError).not.toHaveBeenCalled();
   });
+
+  test("OCV5-1020: 服务端已落终态停机 tape 行后，重放 outbound.error(user_cancelled) 不再追加第二个「已停止」行", () => {
+    const s = sess();
+    s._sendingInFlight = false;
+    s._activeClientMessageId = undefined;
+    s.messages.push({
+      id: "srv-s1-main-t1",
+      role: "assistant",
+      text: "本轮已由用户停止。",
+      ts: 100,
+      _clientMessageId: "u1",
+      _source: "server",
+      _turnTapeId: "tape-1",
+      _turnTapeComplete: true,
+      _errorCode: "USER_CANCELLED",
+      _errorCardSnapshot: { disposition: "silent" },
+    });
+
+    applyOutboundError(
+      s,
+      errorFrame({
+        code: "user_cancelled",
+        message: "本轮已由用户停止。",
+        frameSeq: 745,
+      }),
+    );
+
+    const stopRows = s.messages.filter((m) => m.role === "assistant" && m._errorCode);
+    expect(stopRows).toHaveLength(1);
+    expect(stopRows[0]?.id).toBe("srv-s1-main-t1");
+  });
+
+  test("OCV5-1020: 同轮重复收到 stopped / user_cancelled 帧（含无 clientMessageId 兜底）只保留 1 条「已停止」行", () => {
+    const s = sess();
+    applyOutboundError(
+      s,
+      errorFrame({
+        code: "user_cancelled",
+        message: "本轮已由用户停止。",
+      }),
+    );
+    applyOutboundError(
+      s,
+      errorFrame({
+        code: "stopped",
+        message: "本轮生成已停止。",
+      }),
+    );
+    applyLegacyBridgeError(s, {
+      type: "error",
+      peer: { id: "s1", kind: "dm" },
+      code: "user_cancelled",
+      message: "本轮已取消。",
+    } as never);
+
+    expect(s.messages.filter((m) => m.role === "assistant" && m._errorCode)).toHaveLength(1);
+  });
 });

@@ -294,6 +294,27 @@ describe("MessageList Manus 过程披露", () => {
     expect(screen.getAllByRole("status", { name: "已停止生成" })).toHaveLength(1);
   });
 
+  test("OCV5-1020: 同轮服务端终态停机行与重放本地停机行并存时只渲染 1 张「已停止」卡片", () => {
+    renderList([
+      row("u", "user", "接手未竟任务", { status: "sent" }),
+      row("t1", "tool", "终端", { _clientMessageId: "u", toolName: "Bash", inputJson: { command: "git status" }, _completed: true, output: "ok" }),
+      row("srv-u-t1", "assistant", "本轮已由用户停止。", {
+        _clientMessageId: "u",
+        _source: "server",
+        _turnTapeId: "tape-stop-1",
+        _turnTapeComplete: true,
+        _errorCode: "USER_CANCELLED",
+        _errorDetail: "本轮已由用户停止。",
+        usage: { traceId: "trace-stop-srv", totalTokens: 120 },
+      }),
+      row("local-u-stop-dup", "assistant", "本轮已取消。", {
+        _clientMessageId: "u",
+        _errorCode: "user_cancelled",
+      }),
+    ]);
+    expect(screen.getAllByRole("status", { name: "已停止生成" })).toHaveLength(1);
+  });
+
   // OCV5-307 回归:OCV5-308 实况 —— 中途一次 model_not_available(detail=error_during_execution JSON)
   // 之后本轮继续跑工具并给出回答,这张错误卡曾单独挂在收起的「工作过程」下面。
   const midTurnError = (code = "model_not_available") =>
@@ -1001,7 +1022,10 @@ describe("MessageList Manus 过程披露", () => {
       row("answer", "assistant", "可见的最终回答", { _clientMessageId: "u" }),
     ]);
     fireEvent.click(screen.getByTestId("process-toggle"));
-    fireEvent.click(screen.getByTestId("process-detail-toggle"));
+    for (const toggle of screen.queryAllByTestId("process-detail-toggle")) {
+      fireEvent.click(toggle);
+    }
+    expect(screen.getByTestId("process-details")).toBeInTheDocument();
     expect(screen.getByText("可见的最终回答")).toBeInTheDocument();
     expect(screen.queryByText("不该再出现的降级正文")).not.toBeInTheDocument();
   });
