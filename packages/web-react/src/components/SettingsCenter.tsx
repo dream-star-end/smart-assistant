@@ -47,9 +47,15 @@ import { FeedbackTab } from "./settings/FeedbackTab";
 import { BuiltinHotkeysTable, PreferencesTab } from "./settings/PreferencesTab";
 import { SubscriptionDialog } from "./settings/SubscriptionDialog";
 import { UsageTab, type UsageView } from "./settings/UsageTab";
+import { LazyBoundary } from "./ChunkErrorBoundary";
 import { Avatar, Button, Modal, SectionNav, Spinner, Tabs } from "./ui";
 import { AtelierIcon } from "./ui/AtelierIcons";
 import { AtelierLazyIcon } from "./ui/AtelierLazyIcons";
+import { createRetryableLazy } from "./ui/retryableLazy";
+
+const EmbeddedMemoryWorkspace = createRetryableLazy(() =>
+  import("./manage/MemoryWorkspaceView").then((m) => ({ default: m.MemoryWorkspaceView })),
+);
 
 export type SettingsSection = SettingsDestinationSection;
 
@@ -126,6 +132,26 @@ const SECTIONS: SectionDef[] = [
     group: "settings",
   },
   {
+    id: "memory",
+    label: "记忆",
+    heading: "记忆",
+    narrowLabel: "记忆",
+    icon: <Brain size={16} strokeWidth={1.7} />,
+    keywords: [
+      "记忆",
+      "长期记忆",
+      "关于我",
+      "个人画像",
+      "项目记忆",
+      "自动学习",
+      "auto-dream",
+      "memory",
+      "personalization",
+    ],
+    featureId: PRODUCT_CAPABILITIES.memory.id,
+    group: "settings",
+  },
+  {
     id: "hotkeys",
     label: "快捷键",
     heading: "键盘快捷键",
@@ -173,21 +199,15 @@ const MANAGE_SHORTCUTS: { tab: ManageTab; label: string; icon: ReactNode; keywor
   },
   {
     tab: "cron",
-    label: "自动化",
+    label: "定时任务",
     icon: <Clock size={16} strokeWidth={1.7} />,
-    keywords: ["自动化", "定时", "cron", "任务", "automations"],
+    keywords: ["定时任务", "定时", "cron", "我的任务", "自动化", "scheduled"],
   },
   {
     tab: "connectors",
     label: "插件",
     icon: <Plug size={16} strokeWidth={1.7} />,
     keywords: ["插件", "连接器", "connectors", "plugins"],
-  },
-  {
-    tab: "memory",
-    label: "记忆",
-    icon: <Brain size={16} strokeWidth={1.7} />,
-    keywords: ["记忆", "上下文", "memory", "personalization"],
   },
 ];
 
@@ -321,6 +341,8 @@ function useVisibleSections(user: User | null) {
  */
 export function SettingsCenter({
   activeSessionId,
+  agentId = "main",
+  agents = [],
   open,
   auth,
   user,
@@ -332,6 +354,7 @@ export function SettingsCenter({
   onPreferencesChange,
   onOpenProjectSettings,
   onSwitchToManage,
+  onOpenHelp,
   feedbackContext,
   initialSection = "account",
   subscribeOpenSignal = 0,
@@ -339,6 +362,8 @@ export function SettingsCenter({
   preferencesRevision = 0,
 }: {
   activeSessionId?: string;
+  agentId?: string;
+  agents?: { id: string; name: string }[];
   preferencesRevision?: number;
   open: boolean;
   auth: AuthSession | null;
@@ -350,8 +375,10 @@ export function SettingsCenter({
   onRefreshMe?: () => void;
   onPreferencesChange?: (prefs: PrefsView, patch?: Record<string, unknown>) => void;
   onOpenRepo?: () => void;
-  /** 可选直达独立全屏工作区（技能 / 自动化 / 插件 / 记忆），仅在搜索有输入时作为动态「工作区直达」结果呈现。 */
+  /** 可选直达独立全屏工作区（技能 / 定时任务 / 插件），仅在搜索有输入时作为动态「工作区直达」结果呈现。 */
   onSwitchToManage?: (tab: ManageTab) => void;
+  /** 可选打开对应能力的帮助教程（供内嵌记忆工作区使用）。 */
+  onOpenHelp?: (featureId: ProductFeatureId) => void;
   /** 用量页 facade 未绑定：关设置后打开当前聊天项目设置。 */
   onOpenProjectSettings?: () => void;
   feedbackContext?: { sessionId: string | null; requestId: string | null };
@@ -766,6 +793,8 @@ export function SettingsCenter({
             )}
             <SettingsPanel
               activeSessionId={activeSessionId}
+              agentId={agentId}
+              agents={agents}
               section={section}
               auth={auth}
               user={user}
@@ -781,6 +810,7 @@ export function SettingsCenter({
               onManageSub={() => setSubOpen(true)}
               ledgerReload={ledgerReload}
               onRefreshMe={onRefreshMe}
+              onOpenHelp={onOpenHelp}
               feedbackContext={feedbackContext}
               requestedUsageView={requestedUsageView}
               onOpenProjectSettings={
@@ -805,6 +835,8 @@ export function SettingsCenter({
 
 function SettingsPanel({
   activeSessionId,
+  agentId,
+  agents,
   section,
   auth,
   user,
@@ -820,11 +852,14 @@ function SettingsPanel({
   onManageSub,
   ledgerReload,
   onRefreshMe,
+  onOpenHelp,
   feedbackContext,
   requestedUsageView,
   onOpenProjectSettings,
 }: {
   activeSessionId?: string;
+  agentId: string;
+  agents: { id: string; name: string }[];
   section: SettingsSection;
   auth: AuthSession | null;
   user: User | null;
@@ -840,6 +875,7 @@ function SettingsPanel({
   onManageSub: () => void;
   ledgerReload: number;
   onRefreshMe?: () => void;
+  onOpenHelp?: (featureId: ProductFeatureId) => void;
   feedbackContext?: { sessionId: string | null; requestId: string | null };
   requestedUsageView?: { view: UsageView; nonce: number } | null;
   onOpenProjectSettings?: () => void;
@@ -885,6 +921,28 @@ function SettingsPanel({
 
   if (section === "api-access") {
     return <ApiAccessTab auth={auth} isAdmin={isAdminUser(user)} />;
+  }
+
+  if (section === "memory") {
+    return (
+      <LazyBoundary
+        fallback={
+          <div className="flex items-center justify-center px-5 py-14">
+            <div className="oc-surface-card inline-flex items-center gap-2.5 rounded-full px-4 py-2 text-body text-muted">
+              <Spinner /> 加载记忆…
+            </div>
+          </div>
+        }
+      >
+        <EmbeddedMemoryWorkspace
+          embedded
+          auth={auth}
+          agentId={agentId}
+          agents={agents}
+          onOpenHelp={onOpenHelp}
+        />
+      </LazyBoundary>
+    );
   }
 
   // 快捷键页立即渲染（不因 prefs 加载中/失败被挡住，审计 SET-02）；水合完成后支持写入 PATCH /api/me/preferences。

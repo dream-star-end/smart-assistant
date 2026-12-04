@@ -432,6 +432,8 @@ export function AppDialogs({
           <SettingsCenter
             preferencesRevision={preferencesRevision}
             activeSessionId={activeId}
+            agentId={agent.id}
+            agents={myAgents}
             open={settingsOpen}
             initialSection={settingsSection}
             auth={auth}
@@ -455,6 +457,7 @@ export function AppDialogs({
                     openManage(tab);
                   }
             }
+            onOpenHelp={demo ? undefined : openTutorial}
             onOpenRepo={demo ? undefined : openRepo}
             onOpenProjectSettings={() => {
               const pid = sessions.find((s) => s.id === activeId)?.projectId;

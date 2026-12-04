@@ -1,4 +1,4 @@
-import { Bug, FlaskConical, Sparkles, UserCheck, Wrench } from "lucide-react";
+import { Bug, CheckCircle2, Clock, FlaskConical, PauseCircle, Sparkles, UserCheck, Wrench } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { DragEvent, ReactNode } from "react";
 import {
@@ -14,8 +14,16 @@ import {
   latestRunHint,
 } from "../../lib/taskboard";
 import { cn } from "../../lib/utils";
-import { Badge, Card, StatusPill, TimeAgo } from "../ui";
+import { Badge, Card, StatusDot, StatusPill, TimeAgo } from "../ui";
 import { AtelierIcon } from "../ui/AtelierIcons";
+import {
+  humanizePriority,
+  humanizeTicketStatus,
+  isHighPriority,
+  isPausedInQueue,
+  isWaitingConfirmation,
+  stripMarkdownPreview,
+} from "./fourColumnModel";
 
 const TYPE_ICON: Record<TicketType, LucideIcon> = {
   bug: Bug,
@@ -55,15 +63,13 @@ export function ticketPriorityTone(priority: TicketPriority) {
 }
 
 /**
- * 工单卡片。看板紧凑态(compact)与列表卡片态共用。
- *
- * 审计 T-09 / T-15 / T-24 / OCV5-1003 之后的约定:
- * 1. 容器不再是 `role="button"`:里面还嵌着「批准」「更多操作」这些真按钮,读屏会把整张卡
- *    连同按钮文字念成一个按钮。现在**标题本身是按钮**(accessible name = 标题),承载键盘与
- *    读屏的打开动作;整卡点击仍然可用,只是不再给语义。拖拽属性留在容器上,标题按钮标了
- *    `data-drag-through`,BoardColumns 的 beginDrag 会放行它(其余按钮仍禁止起拖)。
- * 2. 根 `<Card>` 必须带 `shrink-0`:避免多卡列里结合 `overflow-hidden` 被 Flexbox 等比压扁成扁条。
- * 3. 受阻状态仅在底部信息栏渲染单一克制 `<Badge tone="danger">受阻</Badge>`,不再叠加右上角深红角标。
+ * 任务卡片：
+ * - `compact`（4 列看板卡片）：Clarvy Atelier 哑光工艺卡 + 悬停微抬；聚焦任务标题、2 行摘要、
+ *   仅高优（P0/P1）显示克制标签、运行态呼吸点、相对时间与直观单步快捷动作；
+ *   彻底去除工单类型缩写、stageId、巡检循环次数等工程噪声。
+ *   - `waiting_human` 顶部呈现暖色「等你确认」关注条，不另起第 5 列；
+ *   - `blocked` 呈现柔和「暂缓中」提示，保留一键恢复空间。
+ * - 非紧凑态（移动列表卡片）：保留完整语义与更新时间。
  */
 export function TicketCard({
   ticket,
@@ -83,7 +89,6 @@ export function TicketCard({
   onOpen?: (ticket: Ticket) => void;
   actions?: ReactNode;
   compact?: boolean;
-  /** 所在列已经表达了状态(阶段列 / 积压列 / 待确认列)时隐藏状态徽章;受阻仍显示。 */
   hideStatus?: boolean;
   showUpdatedAt?: boolean;
   draggable?: boolean;
@@ -91,8 +96,147 @@ export function TicketCard({
   onDragStart?: (e: DragEvent<HTMLDivElement>) => void;
   onDragEnd?: (e: DragEvent<HTMLDivElement>) => void;
 }) {
-  const Icon = TYPE_ICON[ticket.type] ?? Bug;
+  const waiting = isWaitingConfirmation(ticket);
+  const paused = isPausedInQueue(ticket);
   const runHint = latestRunHint(ticket.status, latestRunStatus);
+  const summary = stripMarkdownPreview(ticket.body, 110);
+  const showPriority = compact ? isHighPriority(ticket.priority) : true;
+  const isTerminal = ticket.status === "done" || ticket.status === "canceled";
+
+  const titleClass = cn(
+    ticket.status === "canceled" && "line-through text-muted",
+    ticket.status === "done" && "text-muted",
+  );
+
+  const actionSlot = actions ? (
+    <div
+      className="flex shrink-0 items-center gap-1"
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => e.stopPropagation()}
+    >
+      {actions}
+    </div>
+  ) : null;
+
+  if (compact) {
+    return (
+      <Card
+        data-testid="ticket-card"
+        data-ticket-id={ticket.id}
+        data-ticket-status={ticket.status}
+        padding="none"
+        interactive={!!onOpen}
+        className={cn(
+          "oc-surface-card oc-surface-card-hover group relative flex shrink-0 flex-col overflow-hidden rounded-xl shadow-none",
+          waiting && "border-warning/40",
+          isTerminal && "opacity-75 hover:opacity-100",
+          draggable && "cursor-grab active:cursor-grabbing",
+          dragging && "opacity-45",
+        )}
+        draggable={draggable}
+        onDragStart={onDragStart}
+        onDragEnd={onDragEnd}
+        onClick={onOpen ? () => onOpen(ticket) : undefined}
+      >
+        {waiting && (
+          <div
+            data-testid="ticket-waiting-banner"
+            className="flex items-center justify-between gap-2 border-b border-warning/20 bg-warning-soft/65 px-3 py-1.5 text-caption font-medium text-warning"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <StatusDot tone="warning" />
+              <span>等你确认</span>
+            </span>
+            <span className="text-caption font-normal opacity-80">需你拍板</span>
+          </div>
+        )}
+
+        <div className="flex flex-col gap-2 p-3">
+          <div className="flex items-start gap-2">
+            {ticket.status === "running" && (
+              <span
+                className="oc-alive-dot mt-1.5 size-2 shrink-0"
+                aria-hidden="true"
+                title="运行中"
+              />
+            )}
+            {ticket.status === "done" && (
+              <CheckCircle2
+                size={14}
+                strokeWidth={1.85}
+                className="mt-0.5 shrink-0 text-success"
+                aria-hidden="true"
+              />
+            )}
+            <p className="min-w-0 flex-1 line-clamp-2 break-words text-body font-medium leading-snug text-fg">
+              {onOpen ? (
+                <button
+                  type="button"
+                  data-testid="ticket-open"
+                  data-drag-through="true"
+                  title={ticket.title}
+                  className={cn(
+                    "w-full text-left outline-none transition-colors hover:text-accent focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring",
+                    titleClass,
+                  )}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpen(ticket);
+                  }}
+                >
+                  {ticket.title}
+                </button>
+              ) : (
+                <span title={ticket.title} className={titleClass || undefined}>
+                  {ticket.title}
+                </span>
+              )}
+            </p>
+          </div>
+
+          {summary && (
+            <p className="line-clamp-2 break-words text-meta leading-relaxed text-muted">
+              {summary}
+            </p>
+          )}
+
+          {paused && (
+            <div
+              data-testid="ticket-paused-hint"
+              title={ticket.blockedReason || "任务当前暂缓执行"}
+              className="oc-callout oc-callout-warning flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-caption text-warning"
+            >
+              <PauseCircle size={13} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
+              <span className="min-w-0 truncate">
+                {ticket.blockedReason ? `暂缓中 · ${ticket.blockedReason}` : "暂缓中"}
+              </span>
+            </div>
+          )}
+
+          <div className="flex min-w-0 items-center justify-between gap-2 border-t border-border/55 pt-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              {showPriority && (
+                <Badge tone={TICKET_PRIORITY_TONE[ticket.priority]} size="sm" className="shrink-0">
+                  {humanizePriority(ticket.priority)}
+                </Badge>
+              )}
+              {runHint === "failed" && !paused && (
+                <StatusPill status="failed" variant="dot" size="sm" label="上次执行异常" />
+              )}
+              <span className="inline-flex items-center gap-1 text-caption tabular-nums text-faint">
+                <Clock size={11} strokeWidth={1.75} aria-hidden="true" />
+                <TimeAgo value={ticket.updatedAt} format="short" />
+              </span>
+            </div>
+            {actionSlot}
+          </div>
+        </div>
+      </Card>
+    );
+  }
+
+  // 非紧凑列表卡态（移动端列表视图与兼容调用）
+  const Icon = TYPE_ICON[ticket.type] ?? Bug;
   const agent = assigneeLabel(ticket.assignee);
   const approver =
     ticket.approvedBy && ticket.status !== "backlog"
@@ -101,33 +245,7 @@ export function TicketCard({
   const showStatus = !hideStatus || ticket.status === "blocked";
   const blockedTitle =
     ticket.status === "blocked" ? ticket.blockedReason || TICKET_STATUS_LABEL.blocked : undefined;
-  const titleClass = cn(ticket.status === "canceled" && "line-through");
-  const title = (
-    <p className="mt-1 line-clamp-2 break-words text-body font-medium leading-snug text-fg">
-      {onOpen ? (
-        <button
-          type="button"
-          data-testid="ticket-open"
-          data-drag-through="true"
-          title={ticket.title}
-          className={cn(
-            "text-left outline-none transition-colors hover:text-accent focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring",
-            titleClass,
-          )}
-          onClick={(e) => {
-            e.stopPropagation();
-            onOpen(ticket);
-          }}
-        >
-          {ticket.title}
-        </button>
-      ) : (
-        <span title={ticket.title} className={titleClass || undefined}>
-          {ticket.title}
-        </span>
-      )}
-    </p>
-  );
+
   const people =
     agent || approver ? (
       <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-caption text-muted">
@@ -151,15 +269,7 @@ export function TicketCard({
         )}
       </div>
     ) : null;
-  const actionSlot = actions ? (
-    <div
-      className="flex shrink-0 items-center gap-0.5"
-      onClick={(e) => e.stopPropagation()}
-      onKeyDown={(e) => e.stopPropagation()}
-    >
-      {actions}
-    </div>
-  ) : null;
+
   return (
     <Card
       data-testid="ticket-card"
@@ -167,10 +277,8 @@ export function TicketCard({
       padding="sm"
       interactive={!!onOpen}
       className={cn(
-        "relative flex shrink-0 flex-col overflow-hidden border-border/80 bg-surface shadow-none hover:border-border-strong",
-        compact ? "gap-2 p-2.5" : "gap-2.5 p-3.5",
-        ticket.status === "blocked" && "border-l-2 border-l-danger/70",
-        (ticket.status === "canceled" || ticket.status === "done") && "opacity-60",
+        "oc-surface-card oc-surface-card-hover relative flex shrink-0 flex-col gap-2.5 overflow-hidden rounded-xl p-3.5 shadow-none",
+        isTerminal && "opacity-75",
         draggable && "cursor-grab active:cursor-grabbing",
         dragging && "opacity-50",
       )}
@@ -192,71 +300,81 @@ export function TicketCard({
             <span className="inline-flex items-center rounded-md bg-hover px-1.5 py-0.5 font-mono text-caption font-medium tracking-tight text-muted tabular-nums">
               {ticket.identifier}
             </span>
-            {/* 紧凑态没有类型徽章,类型只靠图标表达 —— 给读屏补一份文字;卡片态由徽章承载,不重复。 */}
-            {compact && <span className="sr-only">{TICKET_TYPE_LABEL[ticket.type]}</span>}
             {runHint === "running" && (
-              <StatusPill status="running" variant="dot" size="sm" label="执行中" />
+              <StatusPill status="running" variant="dot" size="sm" label="运行中" />
             )}
             {runHint === "failed" && (
-              <StatusPill status="failed" variant="dot" size="sm" label="最近执行失败" />
+              <StatusPill status="failed" variant="dot" size="sm" label="上次执行异常" />
             )}
           </div>
-          {title}
+          <p className="mt-1 line-clamp-2 break-words text-body font-medium leading-snug text-fg">
+            {onOpen ? (
+              <button
+                type="button"
+                data-testid="ticket-open"
+                data-drag-through="true"
+                title={ticket.title}
+                className={cn(
+                  "text-left outline-none transition-colors hover:text-accent focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring",
+                  titleClass,
+                )}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpen(ticket);
+                }}
+              >
+                {ticket.title}
+              </button>
+            ) : (
+              <span title={ticket.title} className={titleClass || undefined}>
+                {ticket.title}
+              </span>
+            )}
+          </p>
         </div>
       </div>
-      {compact ? (
-        <div className="flex min-w-0 items-center gap-1.5 border-t border-border/60 pt-2">
-          <Badge tone={TICKET_PRIORITY_TONE[ticket.priority]} size="sm" className="shrink-0">
-            {ticket.priority}
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Badge tone={TICKET_TYPE_TONE[ticket.type]} size="sm">
+          {TICKET_TYPE_LABEL[ticket.type]}
+        </Badge>
+        <Badge tone={TICKET_PRIORITY_TONE[ticket.priority]} size="sm">
+          {ticket.priority}
+        </Badge>
+        {showStatus && (
+          <Badge
+            tone={
+              ticket.status === "blocked"
+                ? "danger"
+                : ticket.status === "waiting_human"
+                  ? "warning"
+                  : ticket.status === "done"
+                    ? "success"
+                    : "neutral"
+            }
+            size="sm"
+            title={blockedTitle}
+          >
+            {humanizeTicketStatus(ticket.status)}
           </Badge>
-          {showStatus && (
-            <Badge
-              tone={ticket.status === "blocked" ? "danger" : "neutral"}
-              size="sm"
-              className="shrink-0"
-              title={blockedTitle}
-            >
-              {TICKET_STATUS_LABEL[ticket.status]}
-            </Badge>
+        )}
+      </div>
+
+      {people}
+
+      {(showUpdatedAt || actionSlot) && (
+        <div className="flex min-w-0 items-center justify-between gap-1.5 border-t border-border/60 pt-2">
+          {showUpdatedAt ? (
+            <TimeAgo
+              value={ticket.updatedAt}
+              format="short"
+              className="shrink-0 text-caption tabular-nums text-faint"
+            />
+          ) : (
+            <span />
           )}
-          <div className="min-w-0 flex-1">{people}</div>
           {actionSlot}
         </div>
-      ) : (
-        <>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Badge tone={TICKET_TYPE_TONE[ticket.type]} size="sm">
-              {TICKET_TYPE_LABEL[ticket.type]}
-            </Badge>
-            <Badge tone={TICKET_PRIORITY_TONE[ticket.priority]} size="sm">
-              {ticket.priority}
-            </Badge>
-            {showStatus && (
-              <Badge
-                tone={ticket.status === "blocked" ? "danger" : "neutral"}
-                size="sm"
-                title={blockedTitle}
-              >
-                {TICKET_STATUS_LABEL[ticket.status]}
-              </Badge>
-            )}
-          </div>
-          {people}
-          {(showUpdatedAt || actionSlot) && (
-            <div className="flex min-w-0 items-center justify-between gap-1.5 border-t border-border/60 pt-2">
-              {showUpdatedAt ? (
-                <TimeAgo
-                  value={ticket.updatedAt}
-                  format="short"
-                  className="shrink-0 text-caption tabular-nums text-faint"
-                />
-              ) : (
-                <span />
-              )}
-              {actionSlot}
-            </div>
-          )}
-        </>
       )}
     </Card>
   );

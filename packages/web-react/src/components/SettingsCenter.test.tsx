@@ -37,6 +37,13 @@ vi.mock('./settings/ApiAccessTab', () => ({
     return <div>API 接入页</div>
   },
 }))
+const memoryWorkspaceProps = vi.hoisted(() => vi.fn())
+vi.mock('./manage/MemoryWorkspaceView', () => ({
+  MemoryWorkspaceView: (props: unknown) => {
+    memoryWorkspaceProps(props)
+    return <div data-testid="mock-embedded-memory">内嵌记忆工作区</div>
+  },
+}))
 
 const auth: AuthSession = createMemoryAuthSession(() => {}, 'token')
 
@@ -55,6 +62,7 @@ afterEach(() => {
   preferencesProps.mockClear()
   hotkeysProps.mockClear()
   apiAccessProps.mockClear()
+  memoryWorkspaceProps.mockClear()
   window.matchMedia = originalMatchMedia
 })
 
@@ -174,20 +182,53 @@ test('桌面左导搜索实时按标签与关键词过滤，无命中显示轻�
   expect(screen.getByRole('tab', { name: '关于' })).toBeInTheDocument()
 })
 
-test('桌面左栏默认不再常驻重复的「功能」分组，仅在搜索有输入时动态呈现「工作区直达」', () => {
+test('桌面左栏「记忆」作为设置一级分区位于「通用」与「快捷键」之间，内嵌 MemoryWorkspaceView；「工作区直达」仅在搜索时动态呈现技能/插件/定时任务', async () => {
   stubMd(true)
   const onClose = vi.fn()
   const onSwitchToManage = vi.fn()
-  render(<SettingsCenter {...base} onClose={onClose} onSwitchToManage={onSwitchToManage} />)
+  const onOpenHelp = vi.fn()
+  render(
+    <SettingsCenter
+      {...base}
+      agentId="coder"
+      agents={[
+        { id: 'main', name: '全能助手' },
+        { id: 'coder', name: '编程助手' },
+      ]}
+      onClose={onClose}
+      onSwitchToManage={onSwitchToManage}
+      onOpenHelp={onOpenHelp}
+    />,
+  )
+
+  // 「记忆」位于「通用」之后、「快捷键」之前
+  const tabNames = screen.getAllByRole('tab').map((t) => t.textContent)
+  expect(tabNames.indexOf('记忆')).toBe(tabNames.indexOf('通用') + 1)
+  expect(tabNames.indexOf('快捷键')).toBe(tabNames.indexOf('记忆') + 1)
+
+  // 点击「记忆」直接内嵌渲染 MemoryWorkspaceView（embedded=true）
+  fireEvent.click(screen.getByRole('tab', { name: '记忆' }))
+  expect(await screen.findByTestId('mock-embedded-memory')).toBeInTheDocument()
+  expect(memoryWorkspaceProps).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      embedded: true,
+      auth,
+      agentId: 'coder',
+      agents: [
+        { id: 'main', name: '全能助手' },
+        { id: 'coder', name: '编程助手' },
+      ],
+      onOpenHelp,
+    }),
+  )
 
   // 空搜索态不展示重复的「功能」分组与快捷入口
   expect(screen.queryByText('功能')).not.toBeInTheDocument()
   expect(screen.queryByText('工作区直达')).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: '技能' })).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: '插件' })).not.toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: '记忆' })).not.toBeInTheDocument()
 
-  // 输入搜索词后动态出现匹配的「工作区直达」
+  // 输入搜索词后动态出现匹配的「工作区直达」（不再含旧记忆外链）
   const search = screen.getByRole('searchbox', { name: '搜索' })
   fireEvent.change(search, { target: { value: '技能' } })
   expect(screen.getByText('工作区直达')).toBeInTheDocument()
@@ -199,14 +240,17 @@ test('桌面左栏默认不再常驻重复的「功能」分组，仅在搜索�
   fireEvent.click(screen.getByRole('button', { name: '插件' }))
   expect(onSwitchToManage).toHaveBeenCalledWith('connectors')
 
+  fireEvent.change(search, { target: { value: '定时任务' } })
+  fireEvent.click(screen.getByRole('button', { name: '定时任务' }))
+  expect(onSwitchToManage).toHaveBeenCalledWith('cron')
+
   fireEvent.change(search, { target: { value: '记忆' } })
-  fireEvent.click(screen.getByRole('button', { name: '记忆' }))
-  expect(onSwitchToManage).toHaveBeenCalledWith('memory')
+  expect(screen.getByRole('tab', { name: '记忆' })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: '记忆' })).not.toBeInTheDocument()
 
   // 清空搜索后「工作区直达」再次隐藏
   fireEvent.click(screen.getByRole('button', { name: '清空搜索' }))
   expect(screen.queryByText('工作区直达')).not.toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: '记忆' })).not.toBeInTheDocument()
 })
 
 test('桌面竖导航方向键移动焦点到新 tab', () => {

@@ -257,7 +257,7 @@ describe('TicketCard 类型 / 优先级映射', () => {
     expect(screen.getByText('需求单')).toBeInTheDocument()
     expect(screen.getByText('P1')).toBeInTheDocument()
     expect(screen.getByText('research')).toHaveAttribute('title', 'research')
-    expect(screen.getAllByText('受阻')).toHaveLength(1)
+    expect(screen.getAllByText('暂缓中')).toHaveLength(1)
     // 类型图标对读屏隐藏(类型由徽章表达),不再是一个无 role 的带 aria-label 的 span(审计 T-17 ⑤)。
     expect(screen.getByTitle('需求单')).toHaveAttribute('aria-hidden', 'true')
   })
@@ -271,7 +271,7 @@ describe('TicketCard 类型 / 优先级映射', () => {
       </ToastProvider>,
     )
     const card = screen.getByTestId('ticket-card')
-    expect(card.className).toMatch(/opacity-60/)
+    expect(card.className).toMatch(/opacity-75/)
     expect(screen.getByText('已取消的空单').className).toMatch(/line-through/)
   })
 
@@ -628,7 +628,7 @@ describe('TicketDrawer 详情', () => {
     const ticket = sampleTicket({ status: 'blocked', blockedReason: '用户停止本次执行' })
     mockDrawerApis(ticket)
     renderDrawer(ticket)
-    expect(await screen.findByText('受阻：用户停止本次执行')).toBeInTheDocument()
+    expect(await screen.findByText('暂缓原因：用户停止本次执行')).toBeInTheDocument()
   })
 
   test('来源会话：列表命中才打开，传入的是 Session.id 而不是 sessionKey', async () => {
@@ -717,7 +717,7 @@ describe('TicketDrawer 详情', () => {
     // Markdown 评论块在 listTimeline 落定后才挂上，同步 getBy 会在 CI 负载下偶发 miss。
     expect((await screen.findByTestId('ticket-comment-md')).textContent).toMatch(/改了/)
     expect(screen.getByTestId('ticket-run-detail')).toBeInTheDocument()
-    expect(screen.getByText(/批准了开工/)).toBeInTheDocument()
+    expect(screen.getByText(/将任务加入排队/)).toBeInTheDocument()
     await act(async () => {
       fireEvent.click(screen.getByTestId('ticket-timeline-filter-comment'))
     })
@@ -1008,38 +1008,38 @@ function renderBoard(over: Partial<ComponentProps<typeof TaskboardView>> = {}) {
 }
 
 describe('任务展示模式切换', () => {
-  test('看板和列表收口为同一个任务入口，按钮一键切换展示', async () => {
+  test('顶层统一 3 分区（任务看板 / 定时任务 / 事件触发任务），可在更多菜单切换列表视图', async () => {
     vi.spyOn(taskboardApi, 'listProjects').mockResolvedValue([sampleProject()])
     mockEmptyBoard()
     const onViewChange = vi.fn()
     renderBoard({ onViewChange })
 
-    expect(await screen.findByRole('tab', { name: '任务' })).toHaveAttribute(
+    expect(await screen.findByRole('tab', { name: /任务看板/ })).toHaveAttribute(
       'aria-selected',
       'true',
     )
-    expect(screen.queryByRole('tab', { name: '看板' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('tab', { name: '列表' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('tab', { name: /待我确认/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('tab', { name: /积压/ })).not.toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: '成本' })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: '周报' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /定时任务/ })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /事件触发任务/ })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: '成本' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: '周报' })).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: '切换到列表展示' }))
+    await openConfigMenu()
+    fireEvent.click(await screen.findByTestId('taskboard-layout-toggle'))
     expect(onViewChange).toHaveBeenCalledWith('list')
   })
 
-  test('列表深链仍落在任务入口，并提供切回看板的按钮', async () => {
+  test('列表深链仍落在任务看板分区，并提供切回看板的菜单项', async () => {
     vi.spyOn(taskboardApi, 'listProjects').mockResolvedValue([sampleProject()])
     mockEmptyBoard()
     const onViewChange = vi.fn()
     renderBoard({ view: 'list', onViewChange })
 
-    expect(await screen.findByRole('tab', { name: '任务' })).toHaveAttribute(
+    expect(await screen.findByRole('tab', { name: /任务看板/ })).toHaveAttribute(
       'aria-selected',
       'true',
     )
-    fireEvent.click(screen.getByRole('button', { name: '切换到看板展示' }))
+    await openConfigMenu()
+    fireEvent.click(await screen.findByTestId('taskboard-layout-toggle'))
     expect(onViewChange).toHaveBeenCalledWith('board')
   })
 })
@@ -1145,7 +1145,7 @@ describe('项目管理', () => {
       })
 
     renderBoard()
-    expect(await screen.findByText('还没有项目')).toBeInTheDocument()
+    expect(await screen.findByText('还没有工作项目')).toBeInTheDocument()
     expect(screen.queryByTestId('taskboard-project-select')).toBeNull()
 
     // jsdom 是窄屏:项目 / 流水线 / 模板 / 护栏四个入口收在「配置」菜单里(审计 T-10)。
@@ -1174,7 +1174,7 @@ describe('项目管理', () => {
     await waitFor(() => {
       expect(taskboardApi.getProjectBoard).toHaveBeenCalledWith(auth, 'p-new', undefined)
     })
-    expect(screen.queryByText('还没有项目')).not.toBeInTheDocument()
+    expect(screen.queryByText('还没有工作项目')).not.toBeInTheDocument()
     // 仅有 1 个活跃项目时隐藏项目切换器
     expect(screen.queryByTestId('taskboard-project-select')).toBeNull()
   })
@@ -1469,27 +1469,22 @@ describe('流水线 / 阶段配置', () => {
   })
 })
 
-describe('TaskboardView 窄屏配置入口', () => {
-  test('窄屏下四个配置入口收进「配置」菜单，带完整文字，没有 10px 短标签（审计 T-10）', async () => {
+describe('TaskboardView 顶栏克制菜单', () => {
+  test('更多菜单仅收纳列表切换与项目管理，不暴露工程重型流水线/护栏概念', async () => {
     vi.spyOn(taskboardApi, 'listProjects').mockResolvedValue([sampleProject()])
     mockEmptyBoard()
     renderBoard()
     const toolbar = await screen.findByTestId('taskboard-responsive-toolbar')
     expect(within(toolbar).queryByText('阶段')).not.toBeInTheDocument()
-    expect(within(toolbar).queryByText('看板')).not.toBeInTheDocument()
     expect(toolbar.querySelector('.text-\\[10px\\]')).toBeNull()
     await waitFor(() => expect(screen.getByTestId('ticket-create-toggle')).toBeEnabled())
     await openConfigMenu()
-    expect(await screen.findByTestId('project-edit-open')).toHaveTextContent('管理项目')
-    expect(screen.getByTestId('project-create-open')).toHaveTextContent('新建工作项目')
-    expect(screen.getByTestId('stage-settings-open')).toHaveTextContent('流水线配置')
-    expect(screen.getByTestId('template-library-open')).toHaveTextContent('流水线模板')
-    expect(screen.getByTestId('board-settings-open')).toHaveTextContent('护栏设置')
-    // 菜单项能打开对应抽屉,抽屉自带关闭按钮(审计 T-05)。
-    fireEvent.click(screen.getByTestId('board-settings-open'))
-    expect(await screen.findByTestId('board-settings')).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId('board-settings-close'))
-    await waitFor(() => expect(screen.queryByTestId('board-settings')).not.toBeInTheDocument())
+    expect(await screen.findByTestId('taskboard-layout-toggle')).toHaveTextContent('切换为列表视图')
+    expect(screen.getByTestId('project-edit-open')).toHaveTextContent('项目管理')
+    expect(screen.getByTestId('project-create-open')).toHaveTextContent('新建项目')
+    expect(screen.queryByTestId('stage-settings-open')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('template-library-open')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('board-settings-open')).not.toBeInTheDocument()
   })
 })
 

@@ -33,6 +33,7 @@ function mockIndex(
   files: Partial<MemoryFileMetaExt>[],
   text = "<!-- oc-memdir-index v1 -->",
 ) {
+  const now = Date.now();
   return vi.spyOn(api, "getMemoryIndex").mockResolvedValue({
     kind: "index",
     text,
@@ -41,7 +42,7 @@ function mockIndex(
       name: f.name ?? "",
       description: f.description ?? "",
       type: f.type ?? "project",
-      mtimeMs: f.mtimeMs ?? Date.now(),
+      mtimeMs: f.mtimeMs ?? now - i,
       size: f.size ?? 100,
       ...(f.expiresAt !== undefined ? { expiresAt: f.expiresAt } : {}),
       ...(f.expired !== undefined ? { expired: f.expired } : {}),

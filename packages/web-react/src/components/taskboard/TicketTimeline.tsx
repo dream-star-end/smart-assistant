@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowLeftRight, BadgeCheck, Flag, History, MessageSquare, Play } from 'lucide-react'
+import { ArrowDown, ArrowLeftRight, BadgeCheck, ChevronDown, Flag, History, MessageSquare, Play } from 'lucide-react'
 import { type ReactNode, memo, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   RUN_STATUS_LABEL,
@@ -27,6 +27,7 @@ import {
 } from '../../lib/ticketTimeline'
 import { Markdown } from '../Markdown'
 import { Badge, Button, ListSkeleton } from '../ui'
+import { humanizeActivityText } from './fourColumnModel'
 
 const TicketMarkdown = memo(function TicketMarkdown({
   children,
@@ -253,11 +254,12 @@ function SystemRun({
     run.tokensIn == null && run.tokensOut == null
       ? null
       : `token ${run.tokensIn ?? '—'} / ${run.tokensOut ?? '—'}`
+  const triggerText = humanizeActivityText(RUN_TRIGGER_LABEL[run.trigger] ?? run.trigger)
   if (compact) {
     return (
       <div className="min-w-0" data-testid="ticket-run-detail">
         <p className="text-caption text-muted">
-          {RUN_TRIGGER_LABEL[run.trigger] ?? run.trigger} · 开始执行
+          {triggerText} · 开始运行
         </p>
       </div>
     )
@@ -272,36 +274,28 @@ function SystemRun({
               ? '已停止'
               : (RUN_STATUS_LABEL[run.status] ?? run.status)}
         </Badge>
-        <span className="text-body text-fg">{stageName || '未知阶段'}</span>
-        <span className="text-caption text-faint">
-          {RUN_TRIGGER_LABEL[run.trigger] ?? run.trigger}
-        </span>
+        <span className="text-caption text-faint">{triggerText}</span>
+        {duration && <span className="text-caption tabular-nums text-faint">· {duration}</span>}
       </div>
-      <p className="text-caption text-muted break-words">
-        {[duration ?? '耗时未记录', tokens ?? '用量未记录', costText].filter(Boolean).join(' · ')}
-      </p>
       {run.settling && run.status !== 'running' && run.status !== 'queued' && (
         <p className="text-caption text-muted" data-testid="ticket-run-settling">
           执行仍在收尾，结果归档后可重试。
         </p>
       )}
-      <p className="text-caption text-muted break-all" data-testid="ticket-run-models">
-        执行模型：{run.actualModels?.length ? run.actualModels.join('、') : '未记录'}
-      </p>
       {run.status === 'running' && run.preview && (
         <div
           className="oc-surface-recessed rounded-xl px-3 py-2.5"
           data-testid="ticket-run-preview"
         >
           <p className="text-caption text-muted">
-            实时预览
+            实时进展
             {run.preview.lastActivityAt
               ? ` · ${new Date(run.preview.lastActivityAt).toLocaleTimeString()}`
               : ''}
           </p>
           {run.preview.toolNames.length > 0 && (
             <p className="mt-1 break-words text-caption text-faint">
-              工具：{run.preview.toolNames.join('、')}
+              正在调用：{run.preview.toolNames.join('、')}
             </p>
           )}
           {run.preview.text && (
@@ -312,18 +306,6 @@ function SystemRun({
         </div>
       )}
       {skip && <p className="text-body text-warning">跳过：{skip}</p>}
-      {(run.contextSha256 || run.contextVersion != null) && (
-        <details className="text-caption text-muted" data-testid="ticket-run-context">
-          <summary className="cursor-pointer select-none text-faint [@media(hover:none)]:py-3.5">
-            执行时的项目信息快照
-          </summary>
-          <p className="mt-1 break-words">
-            这次执行带上的项目信息版本 v{run.contextVersion ?? '—'}
-            {run.contextSha256 ? `（指纹 ${run.contextSha256.slice(0, 12)}）` : ''}
-            。快照只用于事后对照，不能逐字还原当时的输入。
-          </p>
-        </details>
-      )}
       {(run.outputMd?.trim() || run.summary) && (
         <CollapsibleMarkdown
           testId="ticket-run-md"
@@ -335,6 +317,34 @@ function SystemRun({
           {cancelled ? '本次执行已停止，已保留生成内容和已发生用量。' : run.error}
         </p>
       )}
+      <details
+        className="group mt-0.5 rounded-lg border border-border/55 bg-bg/50 px-2.5 py-1.5 text-caption text-muted"
+        data-testid="ticket-run-tech-details"
+      >
+        <summary className="flex cursor-pointer select-none items-center justify-between gap-2 text-caption font-medium text-faint hover:text-muted [&::-webkit-details-marker]:hidden">
+          <span>查看执行明细</span>
+          <ChevronDown
+            size={12}
+            aria-hidden="true"
+            className="shrink-0 transition-transform duration-150 group-open:rotate-180"
+          />
+        </summary>
+        <div className="mt-1.5 flex flex-col gap-1 border-t border-border/50 pt-1.5">
+          {stageName && <p className="text-caption text-muted">处理环节：{stageName}</p>}
+          <p className="text-caption text-muted break-words">
+            {[duration ?? '耗时未记录', tokens ?? '用量未记录', costText].filter(Boolean).join(' · ')}
+          </p>
+          <p className="text-caption text-muted break-all" data-testid="ticket-run-models">
+            执行模型：{run.actualModels?.length ? run.actualModels.join('、') : '未记录'}
+          </p>
+          {(run.contextSha256 || run.contextVersion != null) && (
+            <p className="break-words text-caption text-faint" data-testid="ticket-run-context">
+              项目上下文版本 v{run.contextVersion ?? '—'}
+              {run.contextSha256 ? `（指纹 ${run.contextSha256.slice(0, 12)}）` : ''}
+            </p>
+          )}
+        </div>
+      </details>
     </div>
   )
 }
@@ -368,9 +378,11 @@ function activityText(node: TicketTimelineNode): string {
   if (!node.activity) return kindLabel(node.kind)
   const line = formatActivityLine(node.activity)
   const who = assigneeLabel(node.activity.actorId) ?? node.activity.actor
-  if (who !== 'unidentified' || !line.startsWith('unidentified')) return line
-  const label = timelineAuthorLabel(node.author, node.authorKind)
-  return `${label}${line.slice('unidentified'.length)}`
+  const normalized =
+    who === 'unidentified' && line.startsWith('unidentified')
+      ? `${timelineAuthorLabel(node.author, node.authorKind)}${line.slice('unidentified'.length)}`
+      : line
+  return humanizeActivityText(normalized)
 }
 
 function NodeBody({

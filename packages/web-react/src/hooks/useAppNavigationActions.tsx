@@ -284,13 +284,16 @@ export function useAppNavigationActions({
     [],
   );
 
-  // 统一全站「记忆 / 技能 / 插件 / 自动化」工作区入口：直接切到对应独立全屏工作区（彻底下线旧 ManageCenter 弹窗）。
+  // 统一全站「记忆 / 技能 / 插件 / 定时任务」入口：
+  // - memory：统一打开设置中心的「记忆」分区（OCV5-1025）；
+  // - cron：统一打开「我的任务」并切到 view="scheduled"；
+  // - skills / connectors：打开「插件与技能」独立全屏工作区。
   // 归一化：已下线分区（文献 / 优化）或未知值从旧入口进来时回落默认分区，不开空白页。
   const openManage = useCallback(
     (tab: ManageTab) => {
       switch (normalizeManageTab(tab)) {
         case "memory":
-          openMemory();
+          openSettings("memory");
           break;
         case "skills":
           openPluginsSkills("skills");
@@ -303,8 +306,9 @@ export function useAppNavigationActions({
           break;
       }
     },
-    [openMemory, openPluginsSkills, openAutomations],
+    [openSettings, openPluginsSkills, openAutomations],
   );
+  void openMemory;
 
   // 打开能力市场独立全屏工作区到指定分区（侧栏入口 / 「从市场添加智能体」 / 插件与技能空态 / 教程 CTA）。
   // biome-ignore lint/correctness/useExhaustiveDependencies: setMobileNavOpen, setOrgOpen, setPickerOpen, setSettingsOpen are App useState setters, stable

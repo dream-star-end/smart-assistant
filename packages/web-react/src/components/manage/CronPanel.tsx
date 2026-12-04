@@ -821,6 +821,7 @@ export function CronForm({
   onSaved,
   onDelete,
   deleteDisabled,
+  simplified = false,
 }: {
   auth: AuthSession;
   job?: CronJob;
@@ -832,6 +833,8 @@ export function CronForm({
   /** 编辑态的删除入口(OCV5-360:删除从行内挪进编辑表单底部,危险操作在左、保存在右)。 */
   onDelete?: () => void;
   deleteDisabled?: boolean;
+  /** 精简友好模式：用清晰胶囊切换周期并收纳次要项，适合「我的任务」新建/编辑弹窗。 */
+  simplified?: boolean;
 }) {
   const editing = !!job;
   const preset = editing ? scheduleToPreset(job?.schedule) : null;
@@ -955,16 +958,45 @@ export function CronForm({
     <form onSubmit={submit} className="flex flex-col gap-3 px-4 py-3.5">
       {/* 飞行中锁住输入：否则用户在请求途中改了字段，不知道存进去的是哪一版。 */}
       <fieldset disabled={busy} className="flex min-w-0 flex-col gap-3">
+        {simplified && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-caption font-medium text-muted">执行周期</span>
+            <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="执行周期">
+              {SCHEDULE_MODE_LABELS.map((opt) => {
+                const selected = mode === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    onClick={() => setMode(opt.value)}
+                    className={cn(
+                      "rounded-lg border px-2.5 py-1.5 text-caption font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
+                      selected
+                        ? "border-accent/40 bg-accent-soft text-accent"
+                        : "border-border bg-surface text-muted hover:border-border-strong hover:text-fg",
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
         {/* 窄屏两列网格(360px 下不横向溢出、控件等宽对齐);≥sm 回到按内容取宽的一行。 */}
         <div data-cron-schedule-fields="" className="grid grid-cols-2 items-start gap-3 sm:flex sm:flex-wrap">
-          <Field label="时间" className="min-w-0 sm:w-36">
-            <Select
-              value={mode}
-              onValueChange={(v) => setMode(v as ScheduleMode)}
-              options={SCHEDULE_MODE_LABELS}
-              inputSize="sm"
-            />
-          </Field>
+          {!simplified && (
+            <Field label="时间" className="min-w-0 sm:w-36">
+              <Select
+                value={mode}
+                onValueChange={(v) => setMode(v as ScheduleMode)}
+                options={SCHEDULE_MODE_LABELS}
+                inputSize="sm"
+              />
+            </Field>
+          )}
           {(mode === "daily" || mode === "weekly") && (
             <Field label="几点" className="min-w-0 sm:w-32" error={scheduleError}>
               <Input
@@ -1100,25 +1132,54 @@ export function CronForm({
             className="sm:w-52"
           />
         </Field>
-        <Field
-          label="项目"
-          hint={
-            projectMode === "fixed"
-              ? "固定到当前工作项目；项目被归档或删除后，任务会失败并记录原因，不会悄悄改到别的项目上。"
-              : "随会话移动：由触发它的那个会话当时所属的项目决定。"
-          }
-        >
-          <Select
-            value={projectMode}
-            onValueChange={(v) => setProjectMode(v as "follow_session" | "fixed")}
-            options={[
-              { value: "follow_session", label: "随会话移动" },
-              { value: "fixed", label: "固定当前工作项目" },
-            ]}
-            inputSize="sm"
-            className="sm:w-52"
-          />
-        </Field>
+        {simplified ? (
+          <details className="rounded-xl border border-border/65 bg-bg/45 px-3 py-2">
+            <summary className="cursor-pointer select-none text-caption font-medium text-muted">
+              更多设置（归属项目）
+            </summary>
+            <div className="pt-2.5">
+              <Field
+                label="项目归属"
+                hint={
+                  projectMode === "fixed"
+                    ? "固定到当前工作项目；项目被归档或删除后，任务会暂停并记录原因。"
+                    : "随会话移动：由触发时的当前项目决定。"
+                }
+              >
+                <Select
+                  value={projectMode}
+                  onValueChange={(v) => setProjectMode(v as "follow_session" | "fixed")}
+                  options={[
+                    { value: "follow_session", label: "随会话移动" },
+                    { value: "fixed", label: "固定当前工作项目" },
+                  ]}
+                  inputSize="sm"
+                  className="sm:w-52"
+                />
+              </Field>
+            </div>
+          </details>
+        ) : (
+          <Field
+            label="项目"
+            hint={
+              projectMode === "fixed"
+                ? "固定到当前工作项目；项目被归档或删除后，任务会失败并记录原因，不会悄悄改到别的项目上。"
+                : "随会话移动：由触发它的那个会话当时所属的项目决定。"
+            }
+          >
+            <Select
+              value={projectMode}
+              onValueChange={(v) => setProjectMode(v as "follow_session" | "fixed")}
+              options={[
+                { value: "follow_session", label: "随会话移动" },
+                { value: "fixed", label: "固定当前工作项目" },
+              ]}
+              inputSize="sm"
+              className="sm:w-52"
+            />
+          </Field>
+        )}
       </fieldset>
 
       {/* <output>(隐含 role=status)+ aria-live:改排程时读屏用户能听到预览变化。

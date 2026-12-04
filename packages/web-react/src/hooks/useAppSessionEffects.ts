@@ -726,6 +726,34 @@ export function useAppRouteSync(input: {
     marketTab: input.marketTab,
     onOpenMarket: (tab, kind) => input.openMarket?.(tab, kind),
     onPopWorkspace: (ws) => {
+      if (ws === "memory") {
+        input.setBoardOpenState(false);
+        input.setSitesOpenState(false);
+        input.setActiveSiteSlug(null);
+        input.setLibraryOpenState?.(false);
+        input.setPluginsSkillsOpenState?.(false);
+        input.setAutomationsOpenState?.(false);
+        input.setMemoryOpenState?.(false);
+        input.setMarketOpenState?.(false);
+        input.setProjectHome(null);
+        overlays.setSubscribeOpenSignal(0);
+        overlays.setSettingsSection("memory");
+        overlays.setSettingsOpen(true);
+        return;
+      }
+      if (ws === "automations" && TASKBOARD_ENABLED) {
+        input.setBoardOpenState(true);
+        input.setBoardView("scheduled");
+        input.setSitesOpenState(false);
+        input.setActiveSiteSlug(null);
+        input.setLibraryOpenState?.(false);
+        input.setPluginsSkillsOpenState?.(false);
+        input.setAutomationsOpenState?.(false);
+        input.setMemoryOpenState?.(false);
+        input.setMarketOpenState?.(false);
+        input.setProjectHome(null);
+        return;
+      }
       input.setBoardOpenState(TASKBOARD_ENABLED && ws === "board");
       if (ws !== "sites") {
         input.setSitesOpenState(false);
@@ -734,7 +762,7 @@ export function useAppRouteSync(input: {
       input.setLibraryOpenState?.(ws === "library");
       input.setPluginsSkillsOpenState?.(ws === "plugins");
       input.setAutomationsOpenState?.(ws === "automations");
-      input.setMemoryOpenState?.(ws === "memory");
+      input.setMemoryOpenState?.(false);
       input.setMarketOpenState?.(ws === "market");
       if (ws !== "project") input.setProjectHome(null);
     },

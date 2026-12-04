@@ -190,14 +190,18 @@ function useComposerOverlayState() {
   };
 }
 
-function usePanelToggleStates(urlRoute: AppUrlRouteInit) {
+function usePanelToggleStates(urlRoute: AppUrlRouteInit, initialSettingsMemory = false) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [subscribeOpenSignal, setSubscribeOpenSignal] = useState(0);
   const [bannersExpanded, setBannersExpanded] = useState(false);
   const [imageAnnotationSource, setImageAnnotationSource] = useState<ImageAnnotationSource | null>(null);
   const [containerPreviewUrl, setContainerPreviewUrl] = useState<string | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(urlRoute.panel === "settings");
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>("account");
+  const [settingsOpen, setSettingsOpen] = useState(
+    urlRoute.panel === "settings" || initialSettingsMemory,
+  );
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>(
+    initialSettingsMemory ? "memory" : "account",
+  );
   const [messageFeedback, setMessageFeedback] = useState<FeedbackContext | null>(null);
   const messageFeedbackTriggerRef = useRef<HTMLElement | null>(null);
   const messageFeedbackMounted = useMountedOnceFlag(messageFeedback !== null);
@@ -228,7 +232,11 @@ function usePanelToggleStates(urlRoute: AppUrlRouteInit) {
   };
 }
 
-export function useCentersOverlayState(urlRoute: AppUrlRouteInit, isMdViewport: boolean) {
+export function useCentersOverlayState(
+  urlRoute: AppUrlRouteInit,
+  isMdViewport: boolean,
+  initialSettingsMemory = false,
+) {
   const [collapsed, setCollapsed] = useState(() => readCollapsed());
   useEffect(() => {
     writeCollapsed(collapsed);
@@ -237,7 +245,7 @@ export function useCentersOverlayState(urlRoute: AppUrlRouteInit, isMdViewport: 
   useEffect(() => {
     if (isMdViewport) setMobileNavOpen(false);
   }, [isMdViewport]);
-  const panels = usePanelToggleStates(urlRoute);
+  const panels = usePanelToggleStates(urlRoute, initialSettingsMemory);
   const tutorial = useTutorialOverlayState(urlRoute);
   const composer = useComposerOverlayState();
 

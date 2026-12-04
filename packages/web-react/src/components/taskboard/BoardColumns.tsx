@@ -1,377 +1,304 @@
-import { Archive, Columns3, Inbox, Plus, UserCheck, Workflow } from 'lucide-react'
-import { type DragEvent, type ReactNode, useEffect, useRef, useState } from 'react'
-import type { BoardColumn, Ticket } from '../../lib/taskboard'
-import { collectInboxTickets, stageColumnTickets } from '../../lib/taskboard'
-import { cn } from '../../lib/utils'
-import { Badge, Button, EmptyState } from '../ui'
-import { AtelierIcon } from '../ui/AtelierIcons'
-import { TicketCard } from './TicketCard'
+import { ChevronRight, Plus, SearchX } from "lucide-react";
+import { type DragEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import type { Ticket } from "../../lib/taskboard";
+import { cn } from "../../lib/utils";
+import { Badge, Button, EmptyState, StatusDot, StatusPill } from "../ui";
+import { TicketCard } from "./TicketCard";
 import {
-  BACKLOG_DROP_ID,
-  INBOX_DROP_ID,
-  allowedDropIds,
-  dropIdForMove,
-  homeDropId,
-  stageIdFromDropId,
-} from './ticketMove'
+  FOUR_COLUMNS,
+  type FourColumnId,
+  canDropTicketToColumn,
+  groupTicketsIntoFourColumns,
+  mapTicketStatusToColumn,
+} from "./fourColumnModel";
+
+function ColumnHeaderDot({
+  columnId,
+  hasActiveRunning,
+}: {
+  columnId: FourColumnId;
+  hasActiveRunning: boolean;
+}) {
+  if (columnId === "todo") {
+    return <StatusDot tone="neutral" />;
+  }
+  if (columnId === "queued") {
+    return <StatusDot tone="warning" />;
+  }
+  if (columnId === "running") {
+    return hasActiveRunning ? (
+      <span className="oc-alive-dot size-2 shrink-0" aria-hidden="true" />
+    ) : (
+      <StatusPill tone="running" decorative />
+    );
+  }
+  return <StatusDot tone="success" />;
+}
 
 export function BoardColumns({
-  columns,
-  backlogTickets = [],
-  inboxTickets = [],
+  tickets,
+  searchQuery = "",
+  onClearSearch,
   onOpenTicket,
   renderActions,
-  onMove,
-  ticketTypeLabel,
+  onMoveColumn,
   onCreateTicket,
-  onOpenStageSettings,
-  onOpenTemplates,
 }: {
-  columns: BoardColumn[]
-  backlogTickets?: Ticket[]
-  inboxTickets?: Ticket[]
-  onOpenTicket?: (ticket: Ticket) => void
-  renderActions?: (ticket: Ticket) => ReactNode
-  onMove?: (ticket: Ticket, toStageId: string | null) => void
-  ticketTypeLabel?: string
-  /** 空态「新建单据」的下一步入口(审计 T-16)。 */
-  onCreateTicket?: () => void
-  /** 没有流水线时的两个下一步:去配置 / 套用模板(审计 T-03 / T-16)。 */
-  onOpenStageSettings?: () => void
-  onOpenTemplates?: () => void
+  tickets: readonly Ticket[];
+  searchQuery?: string;
+  onClearSearch?: () => void;
+  onOpenTicket?: (ticket: Ticket) => void;
+  renderActions?: (ticket: Ticket) => ReactNode;
+  onMoveColumn?: (ticket: Ticket, targetColumn: FourColumnId) => void;
+  onCreateTicket?: () => void;
 }) {
-  const [dragging, setDragging] = useState<Ticket | null>(null)
-  const [hoverDropId, setHoverDropId] = useState<string | null>(null)
-  const overflowCleanup = useRef<(() => void) | null>(null)
-  const scroller = useRef<HTMLElement | null>(null)
-  const [overflow, setOverflow] = useState({ left: false, right: false })
-  const [activeDropId, setActiveDropId] = useState(BACKLOG_DROP_ID)
+  const [dragging, setDragging] = useState<Ticket | null>(null);
+  const [hoverCol, setHoverCol] = useState<FourColumnId | null>(null);
+  const [activeCol, setActiveCol] = useState<FourColumnId>("todo");
+  const [canceledOpen, setCanceledOpen] = useState(false);
+  const scrollerRef = useRef<HTMLElement | null>(null);
 
-  const allowed = dragging ? allowedDropIds(dragging) : null
-  const originDropId = dragging ? homeDropId(dragging) : null
-  const waitingTickets = collectInboxTickets({ inbox: inboxTickets, columns })
+  const grouped = useMemo(() => groupTicketsIntoFourColumns(tickets), [tickets]);
+  const totalVisible = grouped.activeCount + grouped.columns.done.length + grouped.canceled.length;
 
-  const scrollerRef = (el: HTMLElement | null) => {
-    overflowCleanup.current?.()
-    overflowCleanup.current = null
-    scroller.current = el
-    if (!el) return
-    const update = () => {
-      const max = el.scrollWidth - el.clientWidth
-      const next = {
-        left: el.scrollLeft > 8,
-        right: max > 8 && el.scrollLeft < max - 8,
-      }
-      setOverflow((prev) => (prev.left === next.left && prev.right === next.right ? prev : next))
-      const center = el.scrollLeft + el.clientWidth / 2
-      const frames = Array.from(el.children).filter(
-        (node): node is HTMLElement => node instanceof HTMLElement && !!node.dataset.dropId,
-      )
-      const nearest = frames.reduce<HTMLElement | null>((best, frame) => {
-        if (!best) return frame
-        const distance = Math.abs(frame.offsetLeft + frame.offsetWidth / 2 - center)
-        const bestDistance = Math.abs(best.offsetLeft + best.offsetWidth / 2 - center)
-        return distance < bestDistance ? frame : best
-      }, null)
-      if (nearest?.dataset.dropId) setActiveDropId(nearest.dataset.dropId)
+  const allowedCols = useMemo(() => {
+    if (!dragging) return null;
+    const set = new Set<FourColumnId>();
+    for (const col of FOUR_COLUMNS) {
+      if (canDropTicketToColumn(dragging, col.id)) set.add(col.id);
     }
-    update()
-    const raf = requestAnimationFrame(update)
-    el.addEventListener('scroll', update, { passive: true })
-    window.addEventListener('resize', update)
-    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update)
-    ro?.observe(el)
-    overflowCleanup.current = () => {
-      cancelAnimationFrame(raf)
-      el.removeEventListener('scroll', update)
-      window.removeEventListener('resize', update)
-      ro?.disconnect()
-    }
-  }
+    return set;
+  }, [dragging]);
+
+  const originCol = dragging ? mapTicketStatusToColumn(dragging.status) : null;
 
   const beginDrag = (ticket: Ticket, e: DragEvent) => {
-    const target = e.target as HTMLElement | null
-    // 卡片标题现在是个真按钮(读屏可达,见 TicketCard),从它上面起拖仍要放行;
-    // 其余控件(批准 / 更多操作 / 下拉)保持禁止起拖。
-    if (target?.closest('select, button:not([data-drag-through]), a, input, textarea, label')) {
-      e.preventDefault()
-      return
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("select, button:not([data-drag-through]), a, input, textarea, label")) {
+      e.preventDefault();
+      return;
     }
-    e.dataTransfer.effectAllowed = 'move'
-    e.dataTransfer.setData('text/plain', ticket.id)
-    setDragging(ticket)
-    setHoverDropId(null)
-  }
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", ticket.id);
+    setDragging(ticket);
+    setHoverCol(null);
+  };
 
   const endDrag = () => {
-    setDragging(null)
-    setHoverDropId(null)
-  }
+    setDragging(null);
+    setHoverCol(null);
+  };
 
-  const jumpToColumn = (dropId: string) => {
-    const el = scroller.current
-    if (!el) return
-    const frame = Array.from(el.children).find(
-      (node): node is HTMLElement => node instanceof HTMLElement && node.dataset.dropId === dropId,
-    )
-    if (!frame) return
-    setActiveDropId(dropId)
-    const left = Math.max(0, frame.offsetLeft - 16)
-    if (typeof el.scrollTo === 'function') el.scrollTo({ left, behavior: 'smooth' })
-    else el.scrollLeft = left
-  }
-
-  const overColumn = (dropId: string, e: DragEvent) => {
-    if (!dragging || !allowed) return
-    if (allowed.has(dropId)) {
-      e.preventDefault()
-      e.dataTransfer.dropEffect = 'move'
-      if (hoverDropId !== dropId) setHoverDropId(dropId)
+  const overColumn = (colId: FourColumnId, e: DragEvent) => {
+    if (!dragging || !allowedCols) return;
+    if (allowedCols.has(colId)) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      if (hoverCol !== colId) setHoverCol(colId);
     } else {
-      e.dataTransfer.dropEffect = 'none'
-      if (hoverDropId !== null) setHoverDropId(null)
+      e.dataTransfer.dropEffect = "none";
+      if (hoverCol !== null) setHoverCol(null);
     }
-  }
+  };
 
-  const leaveColumn = (dropId: string) => {
-    setHoverDropId((cur) => (cur === dropId ? null : cur))
-  }
+  const leaveColumn = (colId: FourColumnId) => {
+    setHoverCol((cur) => (cur === colId ? null : cur));
+  };
 
-  const dropOnColumn = (dropId: string, e: DragEvent) => {
-    e.preventDefault()
-    const ticket = dragging
-    endDrag()
-    if (!ticket || !onMove) return
-    if (!allowedDropIds(ticket).has(dropId)) return
-    onMove(ticket, stageIdFromDropId(dropId))
-  }
+  const dropOnColumn = (colId: FourColumnId, e: DragEvent) => {
+    e.preventDefault();
+    const ticket = dragging;
+    endDrag();
+    if (!ticket || !onMoveColumn) return;
+    if (!canDropTicketToColumn(ticket, colId)) return;
+    onMoveColumn(ticket, colId);
+  };
 
-  // 列名已经表达了状态(积压列 / 待确认列 / 阶段列),卡片上不再重复画状态徽章;受阻仍保留。
-  const renderCard = (ticket: Ticket) => (
-    <TicketCard
-      key={ticket.id}
-      ticket={ticket}
-      compact
-      hideStatus
-      onOpen={onOpenTicket}
-      actions={renderActions?.(ticket)}
-      draggable={!!onMove && (ticket.allowedMoves?.length ?? 0) > 0}
-      dragging={dragging?.id === ticket.id}
-      onDragStart={(e) => beginDrag(ticket, e)}
-      onDragEnd={endDrag}
-    />
-  )
+  const jumpToColumn = (colId: FourColumnId) => {
+    setActiveCol(colId);
+    const el = scrollerRef.current;
+    if (!el) return;
+    const frame = Array.from(el.children).find(
+      (node): node is HTMLElement => node instanceof HTMLElement && node.dataset.columnId === colId,
+    );
+    if (!frame) return;
+    const left = Math.max(0, frame.offsetLeft - 16);
+    if (typeof el.scrollTo === "function") el.scrollTo({ left, behavior: "smooth" });
+    else el.scrollLeft = left;
+  };
 
-  if (columns.length === 0 && backlogTickets.length === 0 && waitingTickets.length === 0) {
-    // 项目已选但没有流水线:说清是「这个项目还没有 X 流水线」,并给出两个下一步,
-    // 而不是「选一个项目后…」这种与现状相反的解释(审计 T-03 / T-16 ②)。
+  if (totalVisible === 0 && searchQuery.trim()) {
     return (
-      <EmptyState
-        icon={Columns3}
-        title={`这个项目还没有${ticketTypeLabel ?? ''}流水线`}
-        hint="配置流水线或套用一条模板后，单据会按阶段分列显示。"
-        action={
-          onOpenStageSettings || onOpenTemplates ? (
-            <div className="flex flex-wrap justify-center gap-2">
-              {onOpenStageSettings && (
-                <Button type="button" data-testid="board-empty-configure" onClick={onOpenStageSettings}>
-                  <Workflow size={14} />
-                  配置流水线
-                </Button>
-              )}
-              {onOpenTemplates && (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  data-testid="board-empty-templates"
-                  onClick={onOpenTemplates}
-                >
-                  套用模板
-                </Button>
-              )}
-            </div>
-          ) : undefined
-        }
-      />
-    )
+      <div className="flex flex-1 items-center justify-center px-4 py-10">
+        <EmptyState
+          icon={SearchX}
+          title="没有找到匹配的任务"
+          hint={`没有名称或说明包含「${searchQuery.trim()}」的任务。`}
+          action={
+            onClearSearch ? (
+              <Button type="button" size="sm" variant="secondary" onClick={onClearSearch}>
+                清除搜索
+              </Button>
+            ) : undefined
+          }
+        />
+      </div>
+    );
   }
 
-  const stageTicketCount = columns.reduce(
-    (sum, col) => sum + stageColumnTickets(col.tickets).length,
-    0,
-  )
-  if (stageTicketCount === 0 && backlogTickets.length === 0 && waitingTickets.length === 0) {
-    // 项目零单据:不画 6 个空列让人对着一排最低对比度的灰框猜下一步(审计 T-16 ①)。
+  const renderCard = (ticket: Ticket) => {
+    const canDrag =
+      Boolean(onMoveColumn) && FOUR_COLUMNS.some((c) => canDropTicketToColumn(ticket, c.id));
     return (
-      <EmptyState
-        icon={Columns3}
-        title="还没有单据"
-        hint={`流水线已就位（${columns.map((c) => c.stage.name).join(' → ')}）。新建第一条单据后，它会出现在积压里或直接进入第一站。`}
-        action={
-          onCreateTicket ? (
-            <Button type="button" data-testid="board-empty-create" onClick={onCreateTicket}>
-              <Plus size={14} />
-              新建第一条单据
-            </Button>
-          ) : undefined
-        }
+      <TicketCard
+        key={ticket.id}
+        ticket={ticket}
+        compact
+        hideStatus
+        onOpen={onOpenTicket}
+        actions={renderActions?.(ticket)}
+        draggable={canDrag}
+        dragging={dragging?.id === ticket.id}
+        onDragStart={(e) => beginDrag(ticket, e)}
+        onDragEnd={endDrag}
       />
-    )
-  }
-
-  const overflowing = overflow.left || overflow.right
-  const navItems = [
-    { id: BACKLOG_DROP_ID, label: '积压', count: backlogTickets.length },
-    { id: INBOX_DROP_ID, label: '待确认', count: waitingTickets.length },
-    ...columns.map((col) => {
-      const tickets = stageColumnTickets(col.tickets)
-      return {
-        id: dropIdForMove(col.stage.id),
-        label: col.stage.name,
-        count: tickets.length,
-      }
-    }),
-  ]
+    );
+  };
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col" data-testid="board-columns-shell">
+      {/* 移动端与平板顶部 4 列快捷切换胶囊 */}
       <nav
-        aria-label="看板阶段"
+        aria-label="任务状态列导航"
         data-testid="board-mobile-stage-nav"
-        className="no-scrollbar flex shrink-0 gap-1.5 overflow-x-auto px-4 pb-2 md:hidden"
+        className="no-scrollbar flex shrink-0 gap-1.5 overflow-x-auto px-4 pb-2.5 lg:hidden"
       >
-        {navItems.map((item) => {
-          const active = activeDropId === item.id
-          // 走 Button 原语拿触控靶(触屏 ≥44px),不再手写 36px 的裸 button(审计 T-11)。
+        {FOUR_COLUMNS.map((col) => {
+          const count = grouped.columns[col.id].length;
+          const active = activeCol === col.id;
           return (
             <Button
-              key={item.id}
+              key={col.id}
               type="button"
               size="sm"
               shape="pill"
-              variant={active ? 'accent' : 'secondary'}
-              aria-current={active ? 'page' : undefined}
-              aria-label={`查看${item.label}，${item.count}条单据`}
-              className="shrink-0 gap-1 px-3 text-caption"
-              onClick={() => jumpToColumn(item.id)}
+              variant={active ? "accent" : "secondary"}
+              aria-current={active ? "page" : undefined}
+              aria-label={`查看${col.title}，${count}个任务`}
+              className="shrink-0 gap-1.5 px-3 text-caption [@media(hover:none)]:min-h-11"
+              onClick={() => jumpToColumn(col.id)}
             >
-              <span className="truncate">{item.label}</span>
+              <span className="truncate">{col.title}</span>
               <span
                 className={cn(
-                  'rounded-full px-1.5 py-0.5 text-caption font-medium tabular-nums',
-                  active ? 'bg-surface/20 text-current' : 'bg-hover text-faint',
+                  "rounded-full px-1.5 py-0.5 text-caption font-medium tabular-nums",
+                  active ? "bg-surface/20 text-current" : "bg-hover text-faint",
                 )}
               >
-                {item.count}
+                {count}
               </span>
             </Button>
-          )
+          );
         })}
       </nav>
+
+      {/* 桌面 4 等宽列 (lg/xl:grid-cols-4)，平板/手机平滑横滚 */}
       <section
         ref={scrollerRef}
         data-testid="board-columns-scroller"
-        data-overflow-left={overflow.left ? 'true' : undefined}
-        data-overflow-right={overflow.right ? 'true' : undefined}
-        aria-label={overflowing ? '看板列，可横向滚动' : '看板列'}
-        className="flex min-h-0 flex-1 snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain px-4 pb-4 md:snap-none"
+        aria-label="任务看板四列"
+        className="flex min-h-0 min-w-0 flex-1 snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain px-4 pb-4 sm:px-6 lg:grid lg:snap-none lg:grid-cols-4 lg:overflow-x-visible"
       >
-        <BoardColumnFrame
-          dropId={BACKLOG_DROP_ID}
-          title="积压"
-          typeLabel={ticketTypeLabel}
-          count={backlogTickets.length}
-          variant="backlog"
-          allowed={allowed}
-          originDropId={originDropId}
-          hoverDropId={hoverDropId}
-          onDragOver={overColumn}
-          onDrop={dropOnColumn}
-          onDragLeave={leaveColumn}
-        >
-          {backlogTickets.length === 0 && hoverDropId !== BACKLOG_DROP_ID ? (
-            <ColumnEmpty>还没有积压单。遗留问题可以先记在这里。</ColumnEmpty>
-          ) : (
-            backlogTickets.map(renderCard)
-          )}
-        </BoardColumnFrame>
-        <BoardColumnFrame
-          dropId={INBOX_DROP_ID}
-          title="待确认"
-          typeLabel={ticketTypeLabel}
-          count={waitingTickets.length}
-          variant="inbox"
-          allowed={allowed}
-          originDropId={originDropId}
-          hoverDropId={hoverDropId}
-          onDragOver={overColumn}
-          onDrop={dropOnColumn}
-          onDragLeave={leaveColumn}
-        >
-          {waitingTickets.length === 0 && hoverDropId !== INBOX_DROP_ID ? (
-            <ColumnEmpty>智能体做完等人拍板的单会出现在这里。</ColumnEmpty>
-          ) : (
-            waitingTickets.map(renderCard)
-          )}
-        </BoardColumnFrame>
-        {columns.map((col) => {
-          const dropId = dropIdForMove(col.stage.id)
-          const tickets = stageColumnTickets(col.tickets)
+        {FOUR_COLUMNS.map((col) => {
+          const colTickets = grouped.columns[col.id];
+          const isRunningCol = col.id === "running";
+          const isDoneCol = col.id === "done";
+          const hasLiveRunning =
+            isRunningCol && colTickets.some((t) => t.status === "running");
+
           return (
-            <BoardColumnFrame
-              key={col.stage.id}
-              dropId={dropId}
-              stageId={col.stage.id}
-              title={col.stage.name}
-              count={tickets.length}
-              variant="stage"
-              kind={col.stage.kind}
-              allowed={allowed}
-              originDropId={originDropId}
-              hoverDropId={hoverDropId}
+            <FourColumnFrame
+              key={col.id}
+              columnId={col.id}
+              title={col.title}
+              count={colTickets.length}
+              waitingCount={isRunningCol ? grouped.waitingCount : 0}
+              hasLiveRunning={hasLiveRunning}
+              allowed={allowedCols}
+              originCol={originCol}
+              hoverCol={hoverCol}
               onDragOver={overColumn}
               onDrop={dropOnColumn}
               onDragLeave={leaveColumn}
             >
-              {tickets.length === 0 && hoverDropId !== dropId ? (
-                <ColumnEmpty>这一列还没有单据</ColumnEmpty>
+              {colTickets.length === 0 && hoverCol !== col.id ? (
+                <ColumnEmpty
+                  hint={col.emptyHint}
+                  action={
+                    col.id === "todo" && totalVisible === 0 && onCreateTicket ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        data-testid="board-empty-create"
+                        onClick={onCreateTicket}
+                      >
+                        <Plus size={14} aria-hidden="true" />
+                        新建任务
+                      </Button>
+                    ) : undefined
+                  }
+                />
               ) : (
-                tickets.map(renderCard)
+                colTickets.map(renderCard)
               )}
-            </BoardColumnFrame>
-          )
+
+              {isDoneCol && grouped.canceled.length > 0 && (
+                <div className="mt-2 border-t border-border/60 pt-2" data-testid="board-canceled-group">
+                  <button
+                    type="button"
+                    aria-expanded={canceledOpen}
+                    data-testid="board-canceled-toggle"
+                    onClick={() => setCanceledOpen((v) => !v)}
+                    className="flex min-h-9 w-full items-center gap-1.5 rounded-lg px-2 py-1 text-caption font-medium text-faint transition-colors hover:bg-hover/70 hover:text-muted [@media(hover:none)]:min-h-11"
+                  >
+                    <ChevronRight
+                      size={13}
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                      className={cn(
+                        "shrink-0 transition-transform duration-150 motion-reduce:transition-none",
+                        canceledOpen && "rotate-90",
+                      )}
+                    />
+                    <span>已取消</span>
+                    <span className="tabular-nums">({grouped.canceled.length})</span>
+                  </button>
+                  {canceledOpen && (
+                    <div className="mt-2 flex flex-col gap-2">
+                      {grouped.canceled.map(renderCard)}
+                    </div>
+                  )}
+                </div>
+              )}
+            </FourColumnFrame>
+          );
         })}
       </section>
-      {overflow.left && (
-        <div
-          aria-hidden
-          className="pointer-events-none absolute inset-y-0 left-0 w-8 bg-gradient-to-r from-bg to-transparent"
-        />
-      )}
-      {overflow.right && (
-        <div
-          data-testid="board-overflow-hint"
-          aria-hidden
-          className="pointer-events-none absolute inset-y-0 right-0 flex w-16 items-center justify-end bg-gradient-to-l from-bg via-bg/80 to-transparent pr-2 text-muted"
-        >
-          <span className="oc-surface-glass flex size-7 items-center justify-center rounded-full text-body font-medium">
-            →
-          </span>
-        </div>
-      )}
     </div>
-  )
+  );
 }
 
-function ColumnEmpty({ children }: { children: ReactNode }) {
+function ColumnEmpty({ hint, action }: { hint: string; action?: ReactNode }) {
   return (
     <div
       data-testid="column-empty"
-      className="flex min-h-[10rem] flex-1 items-center justify-center rounded-xl border border-dashed border-border/80 bg-surface/45 px-3.5 py-6"
+      className="flex min-h-[10rem] flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border/75 bg-surface/40 px-4 py-6 text-center"
     >
-      <p className="text-center text-meta leading-relaxed text-muted">{children}</p>
+      <p className="max-w-[22ch] text-meta leading-relaxed text-faint">{hint}</p>
+      {action}
     </div>
-  )
+  );
 }
 
 function DropPlaceholder() {
@@ -379,51 +306,45 @@ function DropPlaceholder() {
     <div
       data-testid="drop-placeholder"
       data-drop-placeholder="true"
-      aria-hidden
-      className="pointer-events-none h-10 shrink-0 rounded-xl border-2 border-dashed border-accent bg-accent-soft/80"
+      aria-hidden="true"
+      className="pointer-events-none h-11 shrink-0 rounded-xl border-2 border-dashed border-accent bg-accent-soft/70"
     />
-  )
+  );
 }
 
-function BoardColumnFrame({
-  dropId,
-  stageId,
+function FourColumnFrame({
+  columnId,
   title,
-  typeLabel,
   count,
-  variant,
-  kind,
+  waitingCount,
+  hasLiveRunning,
   allowed,
-  originDropId,
-  hoverDropId,
+  originCol,
+  hoverCol,
   onDragOver,
   onDrop,
   onDragLeave,
   children,
 }: {
-  dropId: string
-  stageId?: string
-  title: string
-  typeLabel?: string
-  count: number
-  variant: 'backlog' | 'inbox' | 'stage'
-  kind?: 'ai' | 'human' | 'gate'
-  allowed: Set<string> | null
-  originDropId: string | null
-  hoverDropId: string | null
-  onDragOver: (dropId: string, e: DragEvent) => void
-  onDrop: (dropId: string, e: DragEvent) => void
-  onDragLeave: (dropId: string) => void
-  children: ReactNode
+  columnId: FourColumnId;
+  title: string;
+  count: number;
+  waitingCount: number;
+  hasLiveRunning: boolean;
+  allowed: Set<FourColumnId> | null;
+  originCol: FourColumnId | "canceled" | null;
+  hoverCol: FourColumnId | null;
+  onDragOver: (colId: FourColumnId, e: DragEvent) => void;
+  onDrop: (colId: FourColumnId, e: DragEvent) => void;
+  onDragLeave: (colId: FourColumnId) => void;
+  children: ReactNode;
 }) {
-  const dragDepth = useRef(0)
-  const dragging = allowed !== null
-  const isOrigin = originDropId !== null && originDropId === dropId
-  const canDrop = !isOrigin && (allowed?.has(dropId) ?? false)
-  const forbidden = dragging && !isOrigin && !canDrop
-  const hover = dragging && canDrop && hoverDropId === dropId
-  const backlog = variant === "backlog";
-  const inbox = variant === "inbox";
+  const dragDepth = useRef(0);
+  const dragging = allowed !== null;
+  const isOrigin = originCol === columnId;
+  const canDrop = !isOrigin && (allowed?.has(columnId) ?? false);
+  const forbidden = dragging && !isOrigin && !canDrop;
+  const hover = dragging && canDrop && hoverCol === columnId;
 
   useEffect(() => {
     if (!dragging) dragDepth.current = 0;
@@ -431,7 +352,7 @@ function BoardColumnFrame({
 
   const handleDragEnter = (e: DragEvent<HTMLElement>) => {
     dragDepth.current += 1;
-    onDragOver(dropId, e);
+    onDragOver(columnId, e);
   };
 
   const handleDragLeave = (e: DragEvent<HTMLElement>) => {
@@ -443,83 +364,51 @@ function BoardColumnFrame({
       dragDepth.current = 1;
       return;
     }
-    onDragLeave(dropId);
+    onDragLeave(columnId);
   };
 
   const handleDrop = (e: DragEvent<HTMLElement>) => {
     dragDepth.current = 0;
-    onDrop(dropId, e);
+    onDrop(columnId, e);
   };
-
-  const columnIcon = backlog ? (
-    <Archive size={14} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
-  ) : inbox ? (
-    <Inbox size={14} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
-  ) : kind === "ai" ? (
-    <AtelierIcon name="agent" size={14} className="shrink-0 text-faint" />
-  ) : kind === "human" ? (
-    <UserCheck size={14} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
-  ) : kind === "gate" ? (
-    <AtelierIcon name="shield" size={14} className="shrink-0 text-faint" />
-  ) : (
-    <Columns3 size={14} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
-  );
 
   return (
     <section
-      data-testid={
-        backlog ? "taskboard-backlog-column" : inbox ? "taskboard-inbox-column" : "taskboard-column"
-      }
-      data-stage-id={backlog ? BACKLOG_DROP_ID : inbox ? INBOX_DROP_ID : stageId}
-      data-drop-id={dropId}
+      data-testid={`taskboard-col-${columnId}`}
+      data-column-id={columnId}
       data-drop-allowed={dragging && canDrop ? "true" : undefined}
       data-drop-source={isOrigin ? "true" : undefined}
       data-drop-disabled={forbidden ? "true" : undefined}
       data-drop-hover={hover ? "true" : undefined}
       aria-disabled={forbidden || undefined}
+      aria-label={`${title}列`}
       onDragEnter={handleDragEnter}
-      onDragOver={(e) => onDragOver(dropId, e)}
+      onDragOver={(e) => onDragOver(columnId, e)}
       onDrop={handleDrop}
       onDragLeave={handleDragLeave}
       className={cn(
-        // 移动端列宽 86vw 露出下一列一角增强可横滑感知；桌面列宽随容器伸缩(14–18rem)。
-        "oc-surface-recessed flex w-[86vw] max-w-[21rem] shrink-0 snap-start flex-col rounded-2xl p-2 transition-[border-color,background-color,box-shadow,opacity] duration-150 md:w-[clamp(14rem,calc((100%_-_5.75rem)/6),18rem)] md:max-w-none md:snap-none",
-        dragging && canDrop && "border-solid border-accent/70 bg-accent-soft/60",
-        hover && "border-accent ring-2 ring-accent/50",
-        forbidden && "opacity-40",
+        "oc-surface-recessed flex min-h-[16rem] w-[84vw] max-w-[21rem] shrink-0 snap-start flex-col rounded-2xl p-2.5 transition-[border-color,background-color,box-shadow,opacity] duration-150 lg:w-auto lg:min-w-0 lg:max-w-none lg:shrink lg:snap-none",
+        dragging && canDrop && "border-accent/65 bg-accent-soft/45",
+        hover && "border-accent ring-2 ring-accent/40",
+        forbidden && "opacity-45",
       )}
     >
-      <header className="sticky top-0 z-10 rounded-t-xl px-1.5 pt-1 pb-2">
-        <h3 className="flex min-w-0 items-center gap-1.5 text-section font-semibold tracking-tight text-fg">
-          {columnIcon}
-          <span className="truncate">{title}</span>
-          {typeLabel && (
-            <span data-testid="column-type-filter" className="shrink-0 text-caption font-normal text-faint">
-              · {typeLabel}
-            </span>
-          )}
-          <Badge
-            tone={inbox && count > 0 ? "warning" : "neutral"}
-            size="sm"
-            data-testid="column-count"
-            className="ml-auto tabular-nums"
-          >
-            {count}
+      <header className="sticky top-0 z-10 flex items-center gap-2 px-1.5 pt-0.5 pb-2.5">
+        <ColumnHeaderDot columnId={columnId} hasActiveRunning={hasLiveRunning} />
+        <h3 className="truncate text-section font-semibold tracking-tight text-fg">{title}</h3>
+        {waitingCount > 0 && (
+          <Badge tone="warning" size="sm" className="shrink-0 tabular-nums">
+            {waitingCount} 待确认
           </Badge>
-        </h3>
-        {backlog && (
-          <p className="mt-1 text-caption leading-snug text-faint">
-            这里的单 AI 不会碰，拖进右边的站才会开工。
-          </p>
         )}
-        {inbox && (
-          <p className="mt-1 text-caption leading-snug text-faint">人来拍板。通过后才会继续往下走。</p>
-        )}
-        {!backlog && !inbox && kind && (
-          <p className="mt-1 text-caption leading-snug text-faint">
-            {kind === "ai" ? "AI 站" : kind === "human" ? "人工站" : "闸门"}
-          </p>
-        )}
+        <Badge
+          tone="neutral"
+          size="sm"
+          data-testid="column-count"
+          className="ml-auto shrink-0 tabular-nums"
+        >
+          {count}
+        </Badge>
       </header>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-y-auto px-0.5 pb-0.5">
         {hover && <DropPlaceholder />}

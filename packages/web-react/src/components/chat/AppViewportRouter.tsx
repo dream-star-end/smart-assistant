@@ -52,7 +52,13 @@ export type AppRouterViews = {
   DesktopEnrollPage: ComponentType<ComponentProps<typeof DesktopEnrollPage>>;
   StudioApp: ComponentType<ComponentProps<typeof StudioApp>>;
   TutorialCenter: ComponentType<ComponentProps<typeof TutorialCenter>>;
-  TaskboardView: ComponentType<ComponentProps<typeof TaskboardView>>;
+  TaskboardView: ComponentType<
+    ComponentProps<typeof TaskboardView> & {
+      onAskInChat?: (text: string) => void;
+      onOpenHelp?: (featureId: ProductFeatureId) => void;
+      onOpenPlugins?: () => void;
+    }
+  >;
   SitesWorkspaceView: ComponentType<ComponentProps<typeof SitesWorkspaceView>>;
   LibraryWorkspaceView: ComponentType<ComponentProps<typeof LibraryWorkspaceView>>;
   PluginsSkillsWorkspaceView: ComponentType<ComponentProps<typeof PluginsSkillsWorkspaceView>>;
@@ -478,6 +484,17 @@ export function AppWorkspaceMainBranch(props: AppWorkspaceMainBranchProps) {
             props.setUngroupedAssetsOpen(false);
             props.setProjectSettings(p);
           }}
+          onAskInChat={(text) => {
+            props.setBoardOpen(false);
+            props.handleNew();
+            props.setComposerPrefill({ text, nonce: Date.now() });
+          }}
+          onOpenHelp={props.onOpenHelp}
+          onOpenPlugins={
+            props.onOpenPluginsSkills
+              ? () => props.onOpenPluginsSkills?.("plugins")
+              : undefined
+          }
         />
       </LazyBoundary>
     );

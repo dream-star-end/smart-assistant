@@ -293,4 +293,16 @@ describe("MemoryWorkspaceView", () => {
     await waitFor(() => expect(putSpy).toHaveBeenCalledTimes(1));
     expect(putSpy.mock.calls[0][3]).toContain("每次提交前运行 vitest 单元测试");
   });
+
+  test("embedded=true 内嵌模式去掉 WorkspacePageShell 重复顶栏，支持 initialTab 默认打开「关于我」并保留工具条操作", async () => {
+    renderView({ embedded: true, initialTab: "about-me" });
+
+    expect(screen.getByTestId("memory-workspace")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "记忆" })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "关于我" })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByTestId("about-me-preview-card")).toBeInTheDocument();
+    expect(screen.getByTestId("memory-automation-pill")).toBeInTheDocument();
+    expect(screen.getByTestId("memory-more-trigger")).toBeInTheDocument();
+    expect(screen.getByTestId("memory-quick-add")).toBeInTheDocument();
+  });
 });

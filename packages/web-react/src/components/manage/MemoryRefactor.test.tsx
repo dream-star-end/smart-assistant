@@ -9,8 +9,11 @@ import { ToastProvider, TooltipProvider } from "../ui";
 import { ContextArchiveDrawer } from "./ContextArchiveDrawer";
 import { ContextSlimModal } from "./ContextSlimModal";
 import {
+  MemoryAboutMeTab,
   parseAboutMeProfile,
+  reconstructNotesWithSystemComments,
   serializeAboutMeProfile,
+  splitSystemCommentsFromNotes,
 } from "./MemoryAboutMeTab";
 import { MemoryAutomationModal } from "./MemoryAutomationModal";
 import { ContextHealthSummaryCard, _resetAutoDreamRunningForTest } from "./MemoryContextHealthCard";
@@ -58,6 +61,88 @@ describe("MemoryAboutMeTab · 双向无损序列化", () => {
     expect(reparsed.identity).toBe("Alice，全栈工程师");
     expect(reparsed.stack).toBe("TypeScript / React");
     expect(reparsed.notes).toContain("## 自定义习惯\n每周五不发版");
+  });
+
+  test("智能隔离系统 HTML 注释与内部路径收敛说明，保存时 100% 无损保留", () => {
+    const sysComment =
+      "<!-- 2026-11-24: 按单一权威源原则收敛至 /home/agent/.openclaude/agents/main/CLAUDE.md -->";
+    const separatedOnlyComment = splitSystemCommentsFromNotes(sysComment);
+    expect(separatedOnlyComment.userNotes).toBe("");
+    expect(separatedOnlyComment.systemComments).toEqual([sysComment]);
+    expect(reconstructNotesWithSystemComments(separatedOnlyComment, "")).toBe(sysComment);
+    expect(reconstructNotesWithSystemComments(separatedOnlyComment, "工作时区 UTC+8")).toBe(
+      `${sysComment}\n\n工作时区 UTC+8`,
+    );
+
+    const mixedNotes = `${sysComment}\n\n常驻北京时区`;
+    const separatedMixed = splitSystemCommentsFromNotes(mixedNotes);
+    expect(separatedMixed.userNotes).toBe("常驻北京时区");
+    expect(reconstructNotesWithSystemComments(separatedMixed, "常驻北京时区")).toBe(mixedNotes);
+  });
+
+  test("MemoryAboutMeTab 编辑级名片：实时预览、标签输入、偏好矩阵切换、注释隐藏与 ⌘S 保存/还原", async () => {
+    const sysComment =
+      "<!-- 2026-11-24: 按单一权威源原则收敛 /home/agent/.openclaude/agents/main/CLAUDE.md -->";
+    vi.spyOn(api, "getMemory").mockResolvedValue({
+      target: "user",
+      text: sysComment,
+      version: "v1",
+      limit: 4000,
+    });
+    const putSpy = vi.spyOn(api, "putMemory").mockResolvedValue({ ok: true, version: "v2" });
+
+    render(
+      <TooltipProvider>
+        <ToastProvider>
+          <MemoryAboutMeTab auth={auth} agentId="main" />
+        </ToastProvider>
+      </TooltipProvider>,
+    );
+
+    // 补充说明编辑框默认干净，不暴露系统 HTML 注释；注释安静收纳在折叠区
+    const notesBox = await screen.findByLabelText("关于我自由补充");
+    expect(notesBox).toHaveValue("");
+    expect(screen.getByTestId("about-me-system-comments")).toHaveTextContent(
+      "系统自动维护备注（1 条 · 保存时原样保留）",
+    );
+    // 无改动时不展示禁用态「保存更改」按钮
+    expect(screen.queryByRole("button", { name: "保存更改" })).not.toBeInTheDocument();
+
+    // 填写身份 + 点选技术栈建议 + 点选沟通偏好胶囊 → 顶部实时名片同步更新
+    fireEvent.change(screen.getByPlaceholderText(/叫我 Alice/), {
+      target: { value: "叫我小林，算法工程师" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Python" }));
+    const stackInput = screen.getByLabelText("常用领域与技术栈");
+    fireEvent.change(stackInput, { target: { value: "PyTorch" } });
+    fireEvent.keyDown(stackInput, { key: "Enter" });
+
+    const conciseBtn = screen.getByRole("button", { name: "简洁直接" });
+    fireEvent.click(conciseBtn);
+    expect(conciseBtn).toHaveAttribute("aria-pressed", "true");
+
+    const preview = screen.getByTestId("about-me-preview-card");
+    expect(preview).toHaveTextContent("叫我小林，算法工程师");
+    expect(preview).toHaveTextContent("Python");
+    expect(preview).toHaveTextContent("PyTorch");
+    expect(preview).toHaveTextContent("简洁直接");
+    expect(screen.getByTestId("about-me-sync-status")).toHaveTextContent("有未保存更改");
+
+    // ⌘S / Ctrl+S 保存，payload 完整保留被隔离的系统注释
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+    await waitFor(() => expect(putSpy).toHaveBeenCalledTimes(1));
+    const savedPayload = putSpy.mock.calls[0]![3];
+    expect(savedPayload).toContain("## 称呼与身份\n叫我小林，算法工程师");
+    expect(savedPayload).toContain("## 常用技术栈与工作领域\nPython、PyTorch");
+    expect(savedPayload).toContain("## 沟通与输出风格\n简洁直接");
+    expect(savedPayload).toContain(sysComment);
+
+    // 再次编辑后点「还原」恢复到已保存基线
+    fireEvent.change(notesBox, { target: { value: "临时备注" } });
+    expect(screen.getByRole("button", { name: "还原" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "还原" }));
+    expect(notesBox).toHaveValue("");
+    expect(screen.queryByRole("button", { name: "保存更改" })).not.toBeInTheDocument();
   });
 });
 

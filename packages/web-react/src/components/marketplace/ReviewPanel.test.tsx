@@ -2,25 +2,30 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, expect, test, vi } from "vitest";
-import type { AuthSession, MarketplaceAiReview, MarketplacePending } from "../../lib/types";
 import { createMemoryAuthSession } from "../../lib/authSession";
-import { ToastProvider, TooltipProvider } from "../ui";
+import type { AuthSession, MarketplaceAiReview, MarketplacePending } from "../../lib/types";
 import { expectAriaControlsResolvable } from "../../test/ariaControls";
+import { ToastProvider, TooltipProvider } from "../ui";
 
-// api 网络层全 mock —— 只验证 ReviewPanel 与契约交互(待审 AI 意见区 + AI 审批记录折叠区)。
 const adminMarketplacePending = vi.fn();
 const adminMarketplaceAiReviews = vi.fn();
 const adminMarketplaceReview = vi.fn();
+const adminMarketplaceReviewBatch = vi.fn();
+const adminMarketplaceRevoke = vi.fn();
 const searchMarketplace = vi.fn();
+
 vi.mock("../../lib/api", () => ({
   api: {
     adminMarketplacePending: (...a: unknown[]) => adminMarketplacePending(...a),
     adminMarketplaceAiReviews: (...a: unknown[]) => adminMarketplaceAiReviews(...a),
     adminMarketplaceReview: (...a: unknown[]) => adminMarketplaceReview(...a),
+    adminMarketplaceReviewBatch: (...a: unknown[]) => adminMarketplaceReviewBatch(...a),
+    adminMarketplaceRevoke: (...a: unknown[]) => adminMarketplaceRevoke(...a),
     searchMarketplace: (...a: unknown[]) => searchMarketplace(...a),
   },
+  apiErrorMessage: (_e: unknown, fallback: string) => fallback,
 }));
-// 富介绍走既有 <Markdown>(懒加载)。测试里用轻量桩直出文本,避免异步 chunk flake。
+
 vi.mock("../Markdown", () => ({
   Markdown: ({ children }: { children: string }) => <div data-testid="md">{children}</div>,
 }));
@@ -34,11 +39,6 @@ afterEach(() => {
 
 const auth: AuthSession = createMemoryAuthSession(() => {}, "tok");
 
-/**
- * 面板挂载在两处(用户端市场弹窗 / admin 后台),两处的根都提供了
- * ToastProvider + TooltipProvider(main.tsx、admin/main.tsx)。日期走 TimeAgo、
- * 原始工件走 CopyChip 后,单测也必须给出同样的上下文,与 admin 页测试同构。
- */
 function renderPanel(node: ReactNode) {
   return render(
     <ToastProvider>
@@ -66,6 +66,7 @@ function pending(over: Partial<MarketplacePending> = {}): MarketplacePending {
     ...over,
   };
 }
+
 function aiReview(over: Partial<MarketplaceAiReview> = {}): MarketplaceAiReview {
   return {
     versionId: "9",
@@ -80,179 +81,142 @@ function aiReview(over: Partial<MarketplaceAiReview> = {}): MarketplaceAiReview 
   };
 }
 
-test("待审展开区展示 AI 意见(供参考)", async () => {
-  adminMarketplacePending.mockResolvedValue([
-    pending({ aiNote: "AI 判为通过,但存在风险信号(read_creds),转人工复核" }),
-  ]);
-  adminMarketplaceAiReviews.mockResolvedValue([]);
-  searchMarketplace.mockResolvedValue({ results: [] });
-
-  renderPanel(<ReviewPanel auth={auth} />);
-  // 展开待审项(点击标题按钮)
-  const row = await screen.findByText("示例技能");
-  fireEvent.click(row);
-  expect(await screen.findByText(/AI 意见（供参考）/)).toBeInTheDocument();
-  expect(screen.getByText(/read_creds/)).toBeInTheDocument();
-});
-
-test("无 aiNote 的待审项不显示 AI 意见区", async () => {
-  adminMarketplacePending.mockResolvedValue([pending({ aiNote: null })]);
-  adminMarketplaceAiReviews.mockResolvedValue([]);
-  searchMarketplace.mockResolvedValue({ results: [] });
-
-  renderPanel(<ReviewPanel auth={auth} />);
-  const row = await screen.findByText("示例技能");
-  fireEvent.click(row);
-  await waitFor(() => expect(screen.getByText("一个技能")).toBeInTheDocument());
-  expect(screen.queryByText(/AI 意见（供参考）/)).not.toBeInTheDocument();
-});
-
-test("展开区展示人向元数据(分类/适用场景/效果示例/详细介绍)", async () => {
+test("主从工作台:左侧队列点击切换右侧审阅详情，展示 AI 意见与人向元数据", async () => {
   adminMarketplacePending.mockResolvedValue([
     pending({
+      versionId: "1",
+      name: "示例技能",
       category: "office-docs",
       useCases: ["把周报要点整理成 PPT"],
       outcomeExamples: ["给一段要点 → 得到成稿 PPT"],
       humanMd: "这是给人看的详细介绍",
+      aiNote: "AI 判为通过,但存在风险信号(read_creds),转人工复核",
+    }),
+    pending({
+      versionId: "2",
+      name: "第二项技能",
+      description: "第二项说明",
+      aiNote: null,
     }),
   ]);
   adminMarketplaceAiReviews.mockResolvedValue([]);
   searchMarketplace.mockResolvedValue({ results: [] });
 
   renderPanel(<ReviewPanel auth={auth} />);
-  fireEvent.click(await screen.findByText("示例技能"));
+  const detail = await screen.findByLabelText("审阅 示例技能");
+  expect(within(detail).getByText(/AI 意见（供参考）/)).toBeInTheDocument();
+  expect(within(detail).getByText(/read_creds/)).toBeInTheDocument();
+  expect(within(detail).getByText("办公文档")).toBeInTheDocument();
+  expect(within(detail).getByText("把周报要点整理成 PPT")).toBeInTheDocument();
+  expect(within(detail).getByText("给一段要点 → 得到成稿 PPT")).toBeInTheDocument();
+  expect(within(detail).getByText("这是给人看的详细介绍")).toBeInTheDocument();
 
-  expect(await screen.findByText("办公文档")).toBeInTheDocument();
-  expect(screen.getByText("把周报要点整理成 PPT")).toBeInTheDocument();
-  expect(screen.getByText("给一段要点 → 得到成稿 PPT")).toBeInTheDocument();
-  expect(screen.getByText("这是给人看的详细介绍")).toBeInTheDocument();
+  // 切换到第二项（无 aiNote）
+  fireEvent.click(screen.getByRole("button", { name: /第二项技能/ }));
+  const detail2 = await screen.findByLabelText("审阅 第二项技能");
+  expect(within(detail2).getByText("第二项说明")).toBeInTheDocument();
+  expect(within(detail2).queryByText(/AI 意见（供参考）/)).not.toBeInTheDocument();
 });
 
-test("缺 category/useCases 的存量行打「人向元数据缺失」徽章;补齐的不打", async () => {
-  adminMarketplacePending.mockResolvedValue([
-    pending({ versionId: "1", name: "存量技能", category: null, useCases: undefined }),
-    pending({ versionId: "2", name: "补齐技能", category: "office-docs", useCases: ["场景一" ] }),
-  ]);
-  adminMarketplaceAiReviews.mockResolvedValue([]);
-  searchMarketplace.mockResolvedValue({ results: [] });
-
-  renderPanel(<ReviewPanel auth={auth} />);
-  await screen.findByText("存量技能");
-  // 缺失徽章恰出现一次(仅存量行)
-  expect(screen.getAllByText("人向元数据缺失")).toHaveLength(1);
-});
-
-test("rawBundle 含 evals/ → 待审行头打「带 evals」徽章;不含则不打", async () => {
+test("筛选与搜索:支持按类型、AI 结论和关键词过滤待审队列", async () => {
   adminMarketplacePending.mockResolvedValue([
     pending({
       versionId: "1",
-      name: "带评测技能",
-      rawBundle: { "evals/evals.json": '{"version":1,"cases":[]}' },
+      kind: "skill",
+      name: "干净技能",
+      category: "office-docs",
+      useCases: ["整理周报文档"],
     }),
-    pending({ versionId: "2", name: "无评测技能", rawBundle: { "references/a.md": "x" } }),
+    pending({
+      versionId: "2",
+      kind: "agent",
+      name: "需核查智能体",
+      aiNote: "存在提示词注入风险，转人工复核",
+      category: "coding-dev",
+      useCases: ["代码审查"],
+    }),
   ]);
   adminMarketplaceAiReviews.mockResolvedValue([]);
   searchMarketplace.mockResolvedValue({ results: [] });
 
   renderPanel(<ReviewPanel auth={auth} />);
-  await screen.findByText("带评测技能");
-  // 徽章恰出现一次(仅带 evals 的行)
-  expect(screen.getAllByText("带 evals")).toHaveLength(1);
+  const queue = await screen.findByLabelText("待审队列");
+  expect(within(queue).getByText("干净技能")).toBeInTheDocument();
+  expect(within(queue).getByText("需核查智能体")).toBeInTheDocument();
+
+  // 按类型筛智能体
+  fireEvent.click(screen.getByRole("radio", { name: "智能体" }));
+  expect(within(queue).queryByText("干净技能")).not.toBeInTheDocument();
+  expect(within(queue).getByText("需核查智能体")).toBeInTheDocument();
+
+  // 切回全部 + 按 AI 结论筛「AI 建议通过」
+  fireEvent.click(screen.getByRole("radio", { name: "全部" }));
+  fireEvent.click(screen.getByRole("radio", { name: "AI 建议通过" }));
+  expect(within(queue).getByText("干净技能")).toBeInTheDocument();
+  expect(within(queue).queryByText("需核查智能体")).not.toBeInTheDocument();
+
+  // 关键词无匹配时给出重置筛选空态
+  fireEvent.change(screen.getByRole("searchbox", { name: /搜索待审/ }), {
+    target: { value: "不存在的条目" },
+  });
+  expect(await screen.findByText("没有符合筛选条件的待审投稿")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
+  expect(await screen.findByLabelText("待审队列")).toHaveTextContent("干净技能");
 });
 
-test("连接器未完成功能验收:行内不给「批准」,只给「展开审查」并写明原因", async () => {
-  adminMarketplacePending.mockResolvedValue([
-    pending({ kind: "connector", name: "某 API 插件", manifest: { proposedSecurityDecision: {} } }),
-  ]);
-  adminMarketplaceAiReviews.mockResolvedValue([]);
-  searchMarketplace.mockResolvedValue({ results: [] });
-
-  renderPanel(<ReviewPanel auth={auth} />);
-  await screen.findByText("某 API 插件");
-  // 前置条件未满足时,批准按钮根本不出现(旧实现是点了才在长列表顶部报错)
-  expect(screen.queryByRole("button", { name: "批准" })).not.toBeInTheDocument();
-  expect(screen.getByText(/需先在展开区核对安全决策/)).toBeInTheDocument();
-
-  fireEvent.click(screen.getByRole("button", { name: "展开审查" }));
-  fireEvent.click(await screen.findByRole("checkbox", { name: /真实功能验收/ }));
-  expect(screen.getByRole("button", { name: "批准" })).toBeInTheDocument();
-});
-
-test("排队超过 1 天的待审项打「等待 N 天」徽章", async () => {
-  const threeDaysAgo = new Date(Date.now() - 3 * 86_400_000).toISOString();
-  adminMarketplacePending.mockResolvedValue([
-    pending({ versionId: "1", name: "积压技能", createdAt: threeDaysAgo }),
-    pending({ versionId: "2", name: "新提交技能" }),
-  ]);
-  adminMarketplaceAiReviews.mockResolvedValue([]);
-  searchMarketplace.mockResolvedValue({ results: [] });
-
-  renderPanel(<ReviewPanel auth={auth} />);
-  await screen.findByText("积压技能");
-  expect(screen.getAllByText("等待 3 天")).toHaveLength(1);
-});
-
-test("AI 审批记录折叠区:展开后拉取并展示 approved/rejected 记录", async () => {
-  adminMarketplacePending.mockResolvedValue([]);
-  searchMarketplace.mockResolvedValue({ results: [] });
-  adminMarketplaceAiReviews.mockResolvedValue([
-    aiReview({ slug: "ok-skill", name: "通过技能", status: "approved", aiNote: "合规" }),
-    aiReview({ versionId: "10", slug: "bad-skill", name: "被拒技能", status: "rejected", aiNote: "垃圾内容" }),
-  ]);
-
-  renderPanel(<ReviewPanel auth={auth} />);
-  const header = await screen.findByText("AI 审批记录");
-  // 折叠时不应已拉取
-  expect(adminMarketplaceAiReviews).not.toHaveBeenCalled();
-  fireEvent.click(header);
-  await waitFor(() => expect(adminMarketplaceAiReviews).toHaveBeenCalled());
-  expect(await screen.findByText("通过技能")).toBeInTheDocument();
-  expect(screen.getByText("被拒技能")).toBeInTheDocument();
-  expect(screen.getByText("已批准")).toBeInTheDocument();
-  expect(screen.getByText("已拒绝")).toBeInTheDocument();
-});
-
-test("触控靶:待审勾选框、AI 记录折叠头、功能验收确认都由真正接收点击的元素撑到 44px", async () => {
+test("插件功能验收与 SecurityDecision 强不变量:未验收不可批准,验收后带 expectedSpecHash 与 functionalVerified 提交", async () => {
   adminMarketplacePending.mockResolvedValue([
     pending({
+      versionId: "p-1",
       kind: "connector",
       name: "某 API 插件",
-      manifest: { proposedSecurityDecision: {} },
-      rawBundle: { "evals/case.md": "case" },
+      artifactHash: "sha256-plugin-spec",
+      manifest: {
+        proposedSecurityDecision: {
+          audience: { apiOrigins: ["https://api.example.com:443"] },
+          actions: { list: { effect: "read" } },
+        },
+      },
     }),
   ]);
   adminMarketplaceAiReviews.mockResolvedValue([]);
+  adminMarketplaceReview.mockResolvedValue({ ok: true });
   searchMarketplace.mockResolvedValue({ results: [] });
 
   renderPanel(<ReviewPanel auth={auth} />);
+  await screen.findByLabelText("审阅 某 API 插件");
 
-  // ① 逐行勾选框:裸 input 的命中区只有十几像素,外层卡片的 px-3.5/py-3 扩的是卡片、
-  //    不是 input 自己的命中区 —— 必须由包住它的 label 撑到 44×44。
-  const box = await screen.findByRole("checkbox", { name: "选择 某 API 插件" });
-  const boxTarget = box.closest("label");
-  expect(boxTarget).not.toBeNull();
-  expect(boxTarget).toHaveClass(
-    "[@media(hover:none)]:min-h-11",
-    "[@media(hover:none)]:min-w-11",
-  );
+  // 未验收前不给「通过并上架」，给「去完成功能验收」一键切到「安全与验收」页签
+  expect(screen.queryByRole("button", { name: /通过并上架/ })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /去完成功能验收/ }));
 
-  // ② 「功能验收」确认:label 即点击目标,窄屏折行未必够 44px,显式兜底。
-  fireEvent.click(screen.getByRole("button", { name: "展开审查" }));
   const verify = await screen.findByRole("checkbox", { name: /真实功能验收/ });
+  expect(verify).toHaveAttribute("data-ui", "checkbox");
   expect(verify.closest("label")).toHaveClass("[@media(hover:none)]:min-h-11");
+  fireEvent.click(verify);
 
-  // ③ 展开区的附属文件折叠头(<summary> 无内距,只有一行 text-caption ≈16px)。
-  expect(screen.getByText(/附属文件：evals\/case\.md/).closest("summary")).toHaveClass(
-    "[@media(hover:none)]:min-h-11",
-  );
+  const approveBtn = screen.getByRole("button", { name: /通过并上架/ });
+  fireEvent.click(approveBtn);
 
-  // ④ AI 审批记录折叠头是手写 button(不是 Button 原语),原语的触控靶兜不到它。
-  expect(screen.getByRole("button", { name: /AI 审批记录/ })).toHaveClass(
-    "[@media(hover:none)]:min-h-11",
+  await waitFor(() =>
+    expect(adminMarketplaceReview).toHaveBeenCalledWith(
+      auth,
+      "p-1",
+      "approve",
+      undefined,
+      {
+        securityDecision: {
+          audience: { apiOrigins: ["https://api.example.com:443"] },
+          actions: { list: { effect: "read" } },
+        },
+        expectedSpecHash: "sha256-plugin-spec",
+        functionalVerified: true,
+      },
+    ),
   );
 });
 
-test("K-27:审核面三处勾选框都走 ui/Checkbox 原语;「全选」部分勾选时为 indeterminate(读屏 mixed)", async () => {
+test("队列批量操作 + K-27 Checkbox 原语:含插件时禁止批量批准,全选支持 indeterminate", async () => {
   adminMarketplacePending.mockResolvedValue([
     pending({ versionId: "1", name: "技能甲" }),
     pending({
@@ -260,7 +224,6 @@ test("K-27:审核面三处勾选框都走 ui/Checkbox 原语;「全选」部分�
       kind: "connector",
       name: "某 API 插件",
       manifest: { proposedSecurityDecision: {} },
-      rawBundle: { "evals/case.md": "case" },
     }),
   ]);
   adminMarketplaceAiReviews.mockResolvedValue([]);
@@ -270,114 +233,95 @@ test("K-27:审核面三处勾选框都走 ui/Checkbox 原语;「全选」部分�
   const all = (await screen.findByRole("checkbox", { name: "全选" })) as HTMLInputElement;
   const rowA = screen.getByRole("checkbox", { name: "选择 技能甲" });
   const rowB = screen.getByRole("checkbox", { name: "选择 某 API 插件" });
-  // 展开连接器审查区,把第三处(功能验收确认)也挂出来。
-  fireEvent.click(screen.getByRole("button", { name: /某 API 插件/ }));
-  const verify = await screen.findByRole("checkbox", { name: /真实功能验收/ });
-  for (const box of [all, rowA, rowB, verify]) {
-    // 原语标记:不再是裸 <input className="accent-accent">,视觉与 Switch / Chip 同一套。
+
+  for (const box of [all, rowA, rowB]) {
     expect(box).toHaveAttribute("data-ui", "checkbox");
     expect(box.className).not.toContain("accent-accent");
     expect(box.closest("label")).toHaveClass("[@media(hover:none)]:min-h-11");
   }
 
-  // 全无 → 未选;勾一行 → 部分选中(indeterminate / mixed);再勾一行 → 全选。
-  expect(all).not.toBeChecked();
-  expect(all.indeterminate).toBe(false);
+  // 勾一条 → indeterminate
   fireEvent.click(rowA);
   expect(all).toBePartiallyChecked();
   expect(all.indeterminate).toBe(true);
+  expect(screen.getByRole("button", { name: /批量批准/ })).toBeEnabled();
+
+  // 再勾插件 → 全选，但批量批准被禁用且有明文警告
   fireEvent.click(rowB);
   expect(all).toBeChecked();
   expect(all.indeterminate).toBe(false);
-  // 点「全选」文字即全部取消(label 关联由原语保证)。
-  fireEvent.click(screen.getByText("全选"));
-  expect(rowA).not.toBeChecked();
-  expect(rowB).not.toBeChecked();
-  expect(all).not.toBeChecked();
+  expect(screen.getByRole("button", { name: /批量批准/ })).toBeDisabled();
+  expect(screen.getByText(/插件需逐个核对安全决策并确认功能验收，不能批量批准/)).toBeInTheDocument();
 });
 
-test("折叠态不落悬空 aria-controls:待审详情与 AI 记录都是展开才挂载", async () => {
-  adminMarketplacePending.mockResolvedValue([pending()]);
-  adminMarketplaceAiReviews.mockResolvedValue([]);
-  searchMarketplace.mockResolvedValue({ results: [] });
-
-  renderPanel(<ReviewPanel auth={auth} />);
-  await screen.findByText("示例技能");
-
-  // 收起状态:两处折叠区的容器都不在 DOM 里,IDREF 必须一并撤掉
-  //(与 Tabs/SkillsPanel 同一条约定:悬空 IDREF 在读屏上是静默失败)。
-  expect(screen.getByRole("button", { name: /示例技能/ })).not.toHaveAttribute("aria-controls");
-  expect(screen.getByRole("button", { name: /AI 审批记录/ })).not.toHaveAttribute("aria-controls");
-  expectAriaControlsResolvable();
-
-  // 展开后 IDREF 必须补回来,并且解析得到真实节点。
-  fireEvent.click(screen.getByText("示例技能"));
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: /示例技能/ })).toHaveAttribute("aria-controls"),
-  );
-  expectAriaControlsResolvable();
-});
-
-test("拒绝理由输入框有常驻标签「拒绝原因」与说明,不再只靠 placeholder;空白不可提交,填写后原样送到 review(t-762 market#1)", async () => {
+test("改进版退回弹窗:快捷原因一键填充、实时预览「发布者将看到这条说明」、空白不可提交", async () => {
   adminMarketplacePending.mockResolvedValue([pending()]);
   adminMarketplaceAiReviews.mockResolvedValue([]);
   searchMarketplace.mockResolvedValue({ results: [] });
   adminMarketplaceReview.mockResolvedValue({ ok: true });
 
   renderPanel(<ReviewPanel auth={auth} />);
-  await screen.findByText("示例技能");
-  fireEvent.click(screen.getByRole("button", { name: "拒绝" }));
+  await screen.findByLabelText("审阅 示例技能");
+  fireEvent.click(screen.getByRole("button", { name: /退回修改/ }));
 
-  const dialog = await screen.findByRole("dialog", { name: "拒绝投稿" });
-  // 可访问名来自可见 <label>,不是 placeholder:输入后 placeholder 消失,名字仍在。
+  const dialog = await screen.findByRole("dialog", { name: "退回修改" });
   const input = within(dialog).getByRole("textbox", { name: "拒绝原因" });
-  expect(input).toHaveAttribute("placeholder", "例：正文包含内网地址，请移除后重新提交");
   expect(input).toHaveAttribute("aria-required", "true");
   expect(input).toHaveAccessibleDescription("原因会展示给发布者，请写明需要修正什么。");
 
-  const confirm = within(dialog).getByRole("button", { name: "拒绝" });
+  const confirm = within(dialog).getByRole("button", { name: "确认退回" });
   expect(confirm).toBeDisabled();
-  fireEvent.change(input, { target: { value: "  正文包含内网地址  " } });
-  expect(within(dialog).getByRole("textbox", { name: "拒绝原因" })).toBeInTheDocument();
+
+  // 点快捷原因填充并更新发布者预览
+  fireEvent.click(within(dialog).getByRole("button", { name: "存在敏感或安全风险" }));
   expect(confirm).toBeEnabled();
+  expect(within(dialog).getByText("发布者将看到这条说明")).toBeInTheDocument();
+
+  // 手动修改为自定义原因并提交
+  fireEvent.change(input, { target: { value: "  正文包含内网地址  " } });
   fireEvent.click(confirm);
   await waitFor(() =>
     expect(adminMarketplaceReview).toHaveBeenCalledWith(auth, "1", "reject", "正文包含内网地址"),
   );
 });
 
-test("kill-switch 分区窄屏默认折叠成一行,「展开」才露出输入;sm 起不受影响;slug 输入不再是裸词占位(K-13)", async () => {
+test("紧急下架改为独立 Modal 弹窗:不再常驻页顶,打开后支持目录提示与二次确认", async () => {
   adminMarketplacePending.mockResolvedValue([]);
   adminMarketplaceAiReviews.mockResolvedValue([]);
   searchMarketplace.mockResolvedValue({ results: [] });
+  adminMarketplaceRevoke.mockResolvedValue({ ok: true, affectedInstalls: 3 });
 
   renderPanel(<ReviewPanel auth={auth} />);
-  await screen.findByText(/紧急下架已上架条目/);
+  expect(await screen.findByText("暂无待审版本")).toBeInTheDocument();
+  // 默认不渲染下架输入框（不常驻霸占页顶）
+  expect(screen.queryByLabelText("要下架的条目 slug")).not.toBeInTheDocument();
 
-  const toggle = screen.getByRole("button", { name: "展开" });
-  // 切换按钮只在窄屏出现(sm:hidden);正文在窄屏默认隐藏(max-sm:hidden),桌面端照常展开
-  expect(toggle).toHaveClass("sm:hidden");
-  expect(toggle).toHaveAttribute("aria-expanded", "false");
-  const body = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
-  expect(body).not.toBeNull();
-  expect(body).toHaveClass("max-sm:hidden");
-  expectAriaControlsResolvable();
+  fireEvent.click(screen.getByRole("button", { name: /下架已上架条目/ }));
+  const dialog = await screen.findByRole("dialog");
+  const slugInput = within(dialog).getByLabelText("要下架的条目 slug");
+  expect(slugInput).toHaveAttribute("placeholder", "要下架的条目 slug，如 ppt-master");
 
-  fireEvent.click(toggle);
-  expect(screen.getByRole("button", { name: "收起" })).toHaveAttribute("aria-expanded", "true");
-  expect(body).not.toHaveClass("max-sm:hidden");
-  // placeholder 从裸词「slug」改成说人话的示例
-  expect(screen.getByLabelText("要下架的条目 slug")).toHaveAttribute(
-    "placeholder",
-    "要下架的条目 slug，如 ppt-master",
+  fireEvent.change(slugInput, { target: { value: "ppt-master" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "确认执行下架" }));
+
+  // 二次确认弹窗
+  const confirmBtn = await screen.findByRole("button", { name: "确认下架" });
+  fireEvent.click(confirmBtn);
+  await waitFor(() =>
+    expect(adminMarketplaceRevoke).toHaveBeenCalledWith(auth, "ppt-master", undefined),
   );
+  expect(await screen.findByText("已下架，影响 3 个已安装用户。")).toBeInTheDocument();
 });
 
-test("「带 evals」「自报增益存疑」的解释不再只挂 title:展开审查区第一行明文可见(K-14)", async () => {
+test("详情区完整展示等待天数、元数据缺失、evals/自报增益明文说明与附属文件触控热区", async () => {
+  const threeDaysAgo = new Date(Date.now() - 3 * 86_400_000).toISOString();
   adminMarketplacePending.mockResolvedValue([
     pending({
       versionId: "1",
       name: "带评测技能",
+      createdAt: threeDaysAgo,
+      category: null,
+      useCases: undefined,
       rawBundle: { "evals/evals.json": '{"version":1,"cases":[]}' },
       benchmark: { withPassRate: 0.4, withoutPassRate: 0.5, cases: 3 },
     }),
@@ -386,16 +330,52 @@ test("「带 evals」「自报增益存疑」的解释不再只挂 title:展开�
   searchMarketplace.mockResolvedValue({ results: [] });
 
   renderPanel(<ReviewPanel auth={auth} />);
-  await screen.findByText("带评测技能");
+  const detail = await screen.findByLabelText("审阅 带评测技能");
 
-  expect(screen.getByText("带 evals")).not.toHaveAttribute("title");
-  expect(screen.getByText("自报增益存疑")).not.toHaveAttribute("title");
-  // 收起时解释不在正文里(徽章行只放信号)
-  expect(screen.queryByText(/附带 evals\/ 评测用例/)).not.toBeInTheDocument();
-
-  fireEvent.click(screen.getByText("带评测技能"));
-  expect(await screen.findByText("附带 evals/ 评测用例（发布者提供，未复跑验证）")).toBeInTheDocument();
+  expect(within(detail).getByText("等待 3 天")).toBeInTheDocument();
+  expect(within(detail).getByText("人向元数据缺失")).toBeInTheDocument();
   expect(
-    screen.getByText("自报实测 50%→40%（3 用例）：增益≤0 或通过率<50%。发布者提供·未经平台验证"),
+    within(detail).getByText("附带 evals/ 评测用例（发布者提供，未复跑验证）"),
   ).toBeInTheDocument();
+  expect(
+    within(detail).getByText("自报实测 50%→40%（3 用例）：增益≤0 或通过率<50%。发布者提供·未经平台验证"),
+  ).toBeInTheDocument();
+
+  // 切到「能力内容」页签检查附属文件 summary 44px 触控靶
+  fireEvent.click(within(detail).getByRole("tab", { name: "能力内容" }));
+  expect(within(detail).getByText(/附属文件：evals\/evals\.json/).closest("summary")).toHaveClass(
+    "[@media(hover:none)]:min-h-11",
+  );
+  expectAriaControlsResolvable();
+});
+
+test("AI 审批记录折叠区:默认不拉取且无悬空 aria-controls,展开后展示记录", async () => {
+  adminMarketplacePending.mockResolvedValue([]);
+  searchMarketplace.mockResolvedValue({ results: [] });
+  adminMarketplaceAiReviews.mockResolvedValue([
+    aiReview({ slug: "ok-skill", name: "通过技能", status: "approved", aiNote: "合规" }),
+    aiReview({
+      versionId: "10",
+      slug: "bad-skill",
+      name: "被拒技能",
+      status: "rejected",
+      aiNote: "垃圾内容",
+    }),
+  ]);
+
+  renderPanel(<ReviewPanel auth={auth} />);
+  const toggle = await screen.findByRole("button", { name: /AI 审批记录/ });
+  expect(toggle).toHaveClass("[@media(hover:none)]:min-h-11");
+  expect(toggle).not.toHaveAttribute("aria-controls");
+  expect(adminMarketplaceAiReviews).not.toHaveBeenCalled();
+  expectAriaControlsResolvable();
+
+  fireEvent.click(toggle);
+  await waitFor(() => expect(adminMarketplaceAiReviews).toHaveBeenCalled());
+  expect(toggle).toHaveAttribute("aria-controls", "ai-review-log");
+  expect(await screen.findByText("通过技能")).toBeInTheDocument();
+  expect(screen.getByText("被拒技能")).toBeInTheDocument();
+  expect(screen.getByText("已批准")).toBeInTheDocument();
+  expect(screen.getByText("已拒绝")).toBeInTheDocument();
+  expectAriaControlsResolvable();
 });

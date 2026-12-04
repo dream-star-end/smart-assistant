@@ -866,8 +866,8 @@ export function paletteActions(opts: {
     out.push({
       id: "open-board",
       label: "打开看板",
-      keywords: "board kanban 任务看板 任务",
-      hint: "任务看板",
+      keywords: "board kanban 我的任务 任务看板 任务 定时任务 事件触发",
+      hint: "我的任务",
     });
   }
   if (opts.canOpenSites) {
@@ -883,8 +883,8 @@ export function paletteActions(opts: {
       {
         id: "open-memory",
         label: "记忆管理",
-        keywords: "memory 记忆 工作台 长期记忆",
-        hint: "记忆",
+        keywords: "memory 记忆 设置 长期记忆 关于我",
+        hint: "设置 · 记忆",
       },
       {
         id: "open-skills",
@@ -895,8 +895,8 @@ export function paletteActions(opts: {
       {
         id: "open-cron",
         label: "定时任务",
-        keywords: "cron schedule 定时 计划任务 自动运行 自动化",
-        hint: "自动化",
+        keywords: "cron schedule 定时 计划任务 自动运行 自动化 我的任务",
+        hint: "我的任务",
       },
       {
         id: "open-connectors",

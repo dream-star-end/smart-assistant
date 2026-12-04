@@ -1,11 +1,9 @@
 import {
   Archive,
   Bell,
-  Brain,
   ChevronDown,
   ChevronRight,
   ChevronsUpDown,
-  Clock,
   Command,
   FolderOpen,
   ListChecks,
@@ -277,9 +275,13 @@ export type SidebarProps = {
   onOpenManage?: (tab?: ManageTab) => void;
   onOpenSkills?: () => void;
   isPluginsSkillsActive?: boolean;
+  /** @deprecated OCV5-1025 自动化已收归「我的任务」定时/事件分区，保留可选 prop 兼容旧调用方。 */
   onOpenAutomation?: () => void;
+  /** @deprecated OCV5-1025 自动化已收归「我的任务」定时/事件分区，保留可选 prop 兼容旧调用方。 */
   isAutomationsActive?: boolean;
+  /** @deprecated OCV5-1025 记忆已移入设置中心，保留可选 prop 兼容旧调用方。 */
   onOpenMemory?: () => void;
+  /** @deprecated OCV5-1025 记忆已移入设置中心，保留可选 prop 兼容旧调用方。 */
   isMemoryActive?: boolean;
   onOpenLibrary?: () => void;
   isLibraryActive?: boolean;
@@ -391,10 +393,6 @@ export const Sidebar = memo(function Sidebar({
   onOpenManage,
   onOpenSkills,
   isPluginsSkillsActive,
-  onOpenAutomation,
-  isAutomationsActive,
-  onOpenMemory,
-  isMemoryActive,
   onOpenLibrary,
   isLibraryActive,
   mobile = false,
@@ -1375,10 +1373,8 @@ export const Sidebar = memo(function Sidebar({
 
         {(() => {
           const openSkills = onOpenSkills ?? (onOpenManage ? () => onOpenManage("skills") : undefined);
-          const openAutomation = onOpenAutomation ?? (onOpenManage ? () => onOpenManage("cron") : undefined);
-          const openMemory = onOpenMemory ?? (onOpenManage ? () => onOpenManage("memory") : undefined);
           const hasWorkspaceGroup = Boolean(
-            onOpenLibrary || onOpenBoard || onOpenSites || openSkills || openAutomation || openMemory,
+            onOpenLibrary || onOpenBoard || onOpenSites || openSkills,
           );
           const hasExploreGroup = Boolean(onOpenMarketplace);
           if (!hasWorkspaceGroup && !hasExploreGroup) return null;
@@ -1388,6 +1384,7 @@ export const Sidebar = memo(function Sidebar({
                 <div className="flex flex-col gap-0.5" data-testid="sidebar-group-workspace">
                   <button
                     type="button"
+                    data-product-control
                     aria-expanded={!navSectionsCollapsed.workspace}
                     onClick={() => toggleNavSection("workspace")}
                     className="group/sec flex min-h-7 items-center gap-1 rounded-md px-2.5 text-left text-caption font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-10"
@@ -1443,7 +1440,7 @@ export const Sidebar = memo(function Sidebar({
                               boardActive ? "text-fg" : "text-faint group-hover:text-fg",
                             )}
                           />
-                          <span className="truncate">任务面板</span>
+                          <span className="truncate">我的任务</span>
                         </button>
                       )}
                       {onOpenSites && (
@@ -1488,50 +1485,6 @@ export const Sidebar = memo(function Sidebar({
                           <span className="truncate">插件与技能</span>
                         </button>
                       )}
-                      {openAutomation && (
-                        <button
-                          type="button"
-                          data-product-feature={PRODUCT_CAPABILITIES.schedules.id}
-                          data-testid="automation-nav"
-                          title="自动化与定时任务"
-                          onClick={openAutomation}
-                          aria-current={isAutomationsActive ? "true" : undefined}
-                          className={cn(NAV_ITEM_BASE, isAutomationsActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
-                        >
-                          <Clock
-                            size={16}
-                            strokeWidth={1.65}
-                            aria-hidden
-                            className={cn(
-                              "shrink-0 transition-colors",
-                              isAutomationsActive ? "text-fg" : "text-faint group-hover:text-fg",
-                            )}
-                          />
-                          <span className="truncate">自动化</span>
-                        </button>
-                      )}
-                      {openMemory && (
-                        <button
-                          type="button"
-                          data-product-feature={PRODUCT_CAPABILITIES.memory.id}
-                          data-testid="memory-nav"
-                          title="记忆"
-                          onClick={openMemory}
-                          aria-current={isMemoryActive ? "true" : undefined}
-                          className={cn(NAV_ITEM_BASE, isMemoryActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE)}
-                        >
-                          <Brain
-                            size={16}
-                            strokeWidth={1.65}
-                            aria-hidden
-                            className={cn(
-                              "shrink-0 transition-colors",
-                              isMemoryActive ? "text-fg" : "text-faint group-hover:text-fg",
-                            )}
-                          />
-                          <span className="truncate">记忆</span>
-                        </button>
-                      )}
                     </div>
                   )}
                 </div>
@@ -1541,6 +1494,7 @@ export const Sidebar = memo(function Sidebar({
                 <div className="flex flex-col gap-0.5" data-testid="sidebar-group-explore">
                   <button
                     type="button"
+                    data-product-control
                     aria-expanded={!navSectionsCollapsed.explore}
                     onClick={() => toggleNavSection("explore")}
                     className="group/sec flex min-h-7 items-center gap-1 rounded-md px-2.5 text-left text-caption font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-10"

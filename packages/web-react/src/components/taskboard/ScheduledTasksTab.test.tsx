@@ -1,0 +1,125 @@
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { api } from "../../lib/api";
+import { createMemoryAuthSession } from "../../lib/authSession";
+import type { AuthSession, CronJob } from "../../lib/types";
+import { ToastProvider, TooltipProvider } from "../ui";
+import { ScheduledTasksTab, type ScheduledTasksTabProps } from "./ScheduledTasksTab";
+
+const auth: AuthSession = createMemoryAuthSession(() => {}, "tok-sched");
+
+const ACTIVE_JOB: CronJob = {
+  id: "s1",
+  label: "每日早报",
+  prompt: "汇总昨日进展与今日待办",
+  schedule: "0 9 * * *",
+  deliver: "webchat",
+  enabled: true,
+  nextRunAt: new Date(Date.now() + 3_600_000).toISOString(),
+  lastRunAt: new Date(Date.now() - 3_600_000).toISOString(),
+};
+
+const PAUSED_JOB: CronJob = {
+  id: "s2",
+  label: "周五复盘",
+  prompt: "整理本周工作复盘",
+  schedule: "0 18 * * 5",
+  deliver: "local",
+  enabled: false,
+};
+
+const DONE_JOB: CronJob = {
+  id: "s3",
+  label: "会前提醒",
+  prompt: "提醒我参加评审会",
+  schedule: "0 15 10 8 *",
+  deliver: "webchat",
+  oneshot: true,
+  enabled: false,
+  lastRunAt: new Date(Date.now() - 7_200_000).toISOString(),
+};
+
+function renderTab(props: Partial<ScheduledTasksTabProps> = {}) {
+  return render(
+    <ToastProvider>
+      <TooltipProvider>
+        <ScheduledTasksTab auth={auth} {...props} />
+      </TooltipProvider>
+    </ToastProvider>,
+  );
+}
+
+beforeEach(() => {
+  vi.spyOn(api, "listCronChannels").mockResolvedValue([
+    { value: "webchat", available: true },
+    { value: "local", available: true },
+  ]);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("ScheduledTasksTab", () => {
+  test("渲染 2 列定时任务卡片，支持状态筛选（全部/运行中/已暂停/已完成）、搜索、开关启停与删除", async () => {
+    vi.spyOn(api, "listCron").mockResolvedValue([ACTIVE_JOB, PAUSED_JOB, DONE_JOB]);
+    const updateCron = vi.spyOn(api, "updateCron").mockResolvedValue({ ok: true });
+    const deleteCron = vi.spyOn(api, "deleteCron").mockResolvedValue({ ok: true });
+    const onActiveCountChange = vi.fn();
+
+    renderTab({ onActiveCountChange });
+
+    const grid = await screen.findByTestId("scheduled-job-grid");
+    expect(grid.querySelectorAll("[data-scheduled-card]")).toHaveLength(3);
+    expect(onActiveCountChange).toHaveBeenCalledWith(1);
+    expect(within(grid).getByText("每天 09:00")).toBeInTheDocument();
+
+    // 状态筛选：仅看已暂停
+    fireEvent.click(screen.getByTestId("scheduled-filter-paused"));
+    expect(screen.getByTestId("scheduled-job-grid").querySelectorAll("[data-scheduled-card]")).toHaveLength(1);
+    expect(screen.getByText("周五复盘")).toBeInTheDocument();
+
+    // 切回全部并测试一键暂停开关
+    fireEvent.click(screen.getByTestId("scheduled-filter-all"));
+    fireEvent.click(screen.getByRole("switch", { name: "启用「每日早报」" }));
+    await waitFor(() => expect(updateCron).toHaveBeenCalledWith(auth, "s1", { enabled: false }));
+
+    // 删除确认
+    fireEvent.click(screen.getByRole("button", { name: "删除「周五复盘」" }));
+    const confirmModal = await screen.findByRole("dialog");
+    fireEvent.click(within(confirmModal).getByRole("button", { name: "删除" }));
+    await waitFor(() => expect(deleteCron).toHaveBeenCalledWith(auth, "s2"));
+    await waitFor(() => expect(screen.queryByText("周五复盘")).not.toBeInTheDocument());
+  });
+
+  test("空态展示快捷模板：点击每日早报预填简化表单并创建，点击自然语言创建回调 onAskInChat", async () => {
+    const created: CronJob = { ...ACTIVE_JOB, id: "new-1" };
+    vi.spyOn(api, "listCron").mockResolvedValueOnce([]).mockResolvedValueOnce([created]);
+    const createCron = vi.spyOn(api, "createCron").mockResolvedValue({ ok: true, job: created });
+    const onAskInChat = vi.fn();
+
+    renderTab({ onAskInChat });
+
+    expect(await screen.findByText("还没有定时任务")).toBeInTheDocument();
+
+    // 对话自然语言创建
+    fireEvent.click(screen.getByTestId("scheduled-template-chat-create"));
+    expect(onAskInChat).toHaveBeenCalledWith(expect.stringContaining("定时任务"));
+
+    // 每日早报模板直接预填弹窗
+    fireEvent.click(screen.getByTestId("scheduled-template-daily-brief"));
+    const dialog = await screen.findByRole("dialog", { name: "新建定时任务" });
+    expect(within(dialog).getByDisplayValue("每日早报")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "创建任务" }));
+
+    await waitFor(() =>
+      expect(createCron).toHaveBeenCalledWith(
+        auth,
+        expect.objectContaining({ schedule: "0 9 * * *", label: "每日早报" }),
+      ),
+    );
+    expect(await screen.findByTestId("scheduled-job-grid")).toBeInTheDocument();
+  });
+});

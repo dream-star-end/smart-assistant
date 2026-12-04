@@ -186,7 +186,11 @@ function buildSidebarBoardOpener(input: AppSidebarPropsInput) {
     const ref = typeof ticketRef === "string" ? ticketRef.trim() : "";
     if (ref) {
       input.setBoardTicketId(ref);
-      input.setBoardView((cur) => (cur === "cost" || cur === "weekly" ? preferredBoardView() : cur));
+      input.setBoardView((cur) =>
+        cur === "cost" || cur === "weekly" || cur === "scheduled" || cur === "events"
+          ? preferredBoardView()
+          : cur,
+      );
     }
     input.setBoardOpen(true);
   };

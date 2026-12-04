@@ -208,13 +208,13 @@ const ROUTER_VIEWS: AppRouterViews = {
 
 export function App() {
   const {
-    urlRoute, demo, resetToken, desktopEnroll, studio, routingEnabled,
+    urlRoute, demo, resetToken, desktopEnroll, studio, routingEnabled, initialSettingsMemory,
     pendingRouteSession, setPendingRouteSession, boardOpen, setBoardOpen, setBoardOpenState,
     sitesOpen, setSitesOpenState, activeSiteSlug, setActiveSiteSlug, openSites,
     libraryOpen, setLibraryOpenState, openLibrary,
     pluginsSkillsOpen, setPluginsSkillsOpenState, pluginsSkillsTab, openPluginsSkills,
     automationsOpen, setAutomationsOpenState, openAutomations,
-    memoryOpen, setMemoryOpenState, openMemory,
+    memoryOpen, setMemoryOpenState,
     marketOpen, setMarketOpenState, marketTab, setMarketTab, marketBrowseKind, openMarket,
     projectHome, setProjectHome, pendingRouteProject, setPendingRouteProject, boardView, setBoardView,
     boardTicketId, setBoardTicketId, boardTicketType, setBoardTicketType, view, setView, authMode, setAuthMode,
@@ -232,7 +232,12 @@ export function App() {
   const isMdViewport = useMdViewport();
   const viewportClass = useViewportClass();
   const isWideViewport = viewportClass === "expanded" || viewportClass === "wide";
-  const overlays = useCentersOverlayState(urlRoute, isMdViewport);
+  const overlays = useCentersOverlayState(urlRoute, isMdViewport, initialSettingsMemory);
+  const openMemory = useCallback(() => {
+    overlays.setSubscribeOpenSignal(0);
+    overlays.setSettingsSection("memory");
+    overlays.setSettingsOpen(true);
+  }, [overlays.setSubscribeOpenSignal, overlays.setSettingsSection, overlays.setSettingsOpen]);
   const pane = useDetailPaneState({ isWideViewport, readInitialOpen: readDetailPaneOpen, writeOpen: writeDetailPaneOpen, widthConfig: DETAIL_PANE_WIDTH });
   const { liveMediaJobs, liveMediaJob, mediaJobVersion, onMediaJob, clearLiveMediaJobs } = useLiveMediaJobStore();
   const catalog = useModelCatalogState({ demo, activeIdRef: pane.activeIdRef, setMessages });

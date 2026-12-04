@@ -1,5 +1,5 @@
 import { type SetStateAction, useCallback, useEffect, useRef, useState } from 'react'
-import { AuthEpochStaleError } from '../../lib/api'
+import { ApiError, AuthEpochStaleError } from '../../lib/api'
 import {
   ACTIVE_LIST_STATUSES,
   type BoardAgent,
@@ -26,6 +26,13 @@ import { useToast } from '../ui'
 
 const POLL_MS = 60_000
 const LIST_PAGE_SIZE = 200
+const TERMINAL_LIST_STATUSES = 'done,canceled'
+
+function isMissingPipelineError(err: unknown): boolean {
+  const code = boardErrorCode(err)
+  if (code === 'pipeline_not_found' || code === 'no_pipeline') return true
+  return err instanceof ApiError && err.status === 404
+}
 
 export type TicketAction =
   | { kind: 'ready' }
@@ -67,6 +74,7 @@ export function useTaskboard(
   const [ticketType, setTicketType] = useState<TicketType | ''>(ticketTypeFromUrl ?? '')
   const [listQuery, setListQuery] = useState<TicketListQuery>({ status: ACTIVE_LIST_STATUSES })
   const [backlogTickets, setBacklogTickets] = useState<Ticket[]>([])
+  const [terminalTickets, setTerminalTickets] = useState<Ticket[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState<string[]>([])
@@ -150,6 +158,7 @@ export function useTaskboard(
     (id: string, patch: Partial<Ticket>) => {
       commitTickets((cur) => cur?.map((t) => (t.id === id ? { ...t, ...patch } : t)) ?? cur)
       setBacklogTickets((cur) => cur.map((t) => (t.id === id ? { ...t, ...patch } : t)))
+      setTerminalTickets((cur) => cur.map((t) => (t.id === id ? { ...t, ...patch } : t)))
       commitBoard((cur) => {
         if (!cur) return cur
         const mapCol = (tickets: Ticket[]) =>
@@ -178,6 +187,10 @@ export function useTaskboard(
       setBacklogTickets((cur) => {
         const without = cur.filter((t) => t.id !== fresh.id)
         return fresh.status === 'backlog' ? [fresh, ...without] : without
+      })
+      setTerminalTickets((cur) => {
+        const without = cur.filter((t) => t.id !== fresh.id)
+        return fresh.status === 'done' || fresh.status === 'canceled' ? [fresh, ...without] : without
       })
       commitBoard((cur) => {
         if (!cur) return cur
@@ -257,6 +270,31 @@ export function useTaskboard(
     [],
   )
 
+  const fetchTerminal = useCallback(
+    async (a: NonNullable<AuthSession>, pid: string) => {
+      return taskboardApi.listTickets(a, {
+        projectId: pid,
+        status: TERMINAL_LIST_STATUSES,
+        limit: LIST_PAGE_SIZE,
+        offset: 0,
+      })
+    },
+    [],
+  )
+
+  const fetchBoardSoft = useCallback(
+    async (a: NonNullable<AuthSession>, pid: string, queryType?: TicketType) => {
+      try {
+        return await taskboardApi.getProjectBoard(a, pid, queryType)
+      } catch (e) {
+        // 项目尚未配置流水线时优雅降级为全量 4 列任务看板，不阻断用户
+        if (isMissingPipelineError(e)) return null
+        throw e
+      }
+    },
+    [],
+  )
+
   // HTTP and the database both cap pages at 200. Refresh the loaded window with
   // bounded real pages, not an oversized limit that an API fake might accept.
   const fetchTicketWindow = useCallback(async (
@@ -303,21 +341,24 @@ export function useTaskboard(
       }
       const pid = lockedProjectIdRef.current || projectIdRef.current || freshProjects[0]?.id
       if (pid) {
-        const [snap, backlog] = await Promise.all([
-          taskboardApi.getProjectBoard(a, pid, boardQueryType()),
+        const [snap, backlog, terminal] = await Promise.all([
+          fetchBoardSoft(a, pid, boardQueryType()),
           fetchTicketWindow(a, { projectId: pid, status: 'backlog' }, backlogRef.current.length),
+          fetchTerminal(a, pid).catch(() => ({ items: [] as Ticket[], total: 0 })),
         ])
         if (mounted.current && epoch.current === ticket && (lockedProjectIdRef.current || projectIdRef.current) === scope) {
-          applyBoardSnap(snap)
+          if (snap) applyBoardSnap(snap)
+          else setBoard(null)
           setBacklogTickets(backlog.items)
           setBacklogTotal(backlog.total)
+          setTerminalTickets(terminal.items)
         }
       }
     } catch (e) {
       if (e instanceof AuthEpochStaleError) return
       /* 后台对账失败静默，保留乐观值 */
     }
-  }, [applyBoardSnap, applyListPage, boardQueryType, fetchTicketWindow, scopedQuery])
+  }, [applyBoardSnap, applyListPage, boardQueryType, fetchBoardSoft, fetchTerminal, fetchTicketWindow, scopedQuery])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: lockedProjectId 变化必须让 loadInitial 换身份,才能驱动下面的 effect 为新项目重新加载(它是唯一的加载路径,见 TaskboardView)
   const loadInitial = useCallback(async () => {
@@ -351,6 +392,7 @@ export function useTaskboard(
         setListTotal(0)
         setBacklogTickets([])
         setBacklogTotal(0)
+        setTerminalTickets([])
         setProjectId(null)
         setBoard(null)
         return
@@ -361,16 +403,19 @@ export function useTaskboard(
       try {
         const queryType = boardQueryType()
         const scope = first.id
-        const [snap, backlog, freshList] = await Promise.all([
-          taskboardApi.getProjectBoard(a, first.id, queryType),
+        const [snap, backlog, freshList, terminal] = await Promise.all([
+          fetchBoardSoft(a, first.id, queryType),
           fetchBacklog(a, first.id).catch(() => ({ items: [] as Ticket[], total: 0 })),
           taskboardApi.listTickets(a, scopedQuery({ projectId: first.id, offset: 0 })),
+          fetchTerminal(a, first.id).catch(() => ({ items: [] as Ticket[], total: 0 })),
         ])
         if (isCurrent() && (lockedProjectIdRef.current || projectIdRef.current) === scope) {
           applyListPage(freshList.items, freshList.total, false)
-          applyBoardSnap(snap)
+          if (snap) applyBoardSnap(snap)
+          else setBoard(null)
           setBacklogTickets(backlog.items)
           setBacklogTotal(backlog.total)
+          setTerminalTickets(terminal.items)
         }
       } catch (e) {
         if (!(e instanceof AuthEpochStaleError) && isCurrent()) {
@@ -378,16 +423,17 @@ export function useTaskboard(
           // 「还没有流水线列」这种错误解释上（审计 T-03）。
           setBoard(null)
           setTickets([])
+          setTerminalTickets([])
           setError(taskboardErrorMessage(e, '加载看板失败'))
         }
       }
     } catch (e) {
       if (e instanceof AuthEpochStaleError) return
-      if (isCurrent()) setError(taskboardErrorMessage(e, '加载任务面板失败'))
+      if (isCurrent()) setError(taskboardErrorMessage(e, '加载我的任务失败'))
     } finally {
       if (ownsLoading()) setLoading(false)
     }
-  }, [applyBoardSnap, applyListPage, boardQueryType, fetchBacklog, lockedProjectId, scopedQuery])
+  }, [applyBoardSnap, applyListPage, boardQueryType, fetchBacklog, fetchBoardSoft, fetchTerminal, lockedProjectId, scopedQuery])
 
   useEffect(() => {
     if (!enabled || !auth) {
@@ -398,6 +444,7 @@ export function useTaskboard(
       setBoard(null)
       setBacklogTickets([])
       setBacklogTotal(0)
+      setTerminalTickets([])
       setProjectId(null)
       projectIdRef.current = null
       setLoading(false)
@@ -438,10 +485,11 @@ export function useTaskboard(
       setError(null)
       try {
         const queryType = type !== undefined ? type || undefined : boardQueryType()
-        const [snap, backlog, freshList] = await Promise.all([
-          taskboardApi.getProjectBoard(a, id, queryType),
+        const [snap, backlog, freshList, terminal] = await Promise.all([
+          fetchBoardSoft(a, id, queryType),
           fetchBacklog(a, id).catch(() => ({ items: [] as Ticket[], total: 0 })),
           taskboardApi.listTickets(a, scopedQuery({ projectId: id, offset: 0 })),
+          fetchTerminal(a, id).catch(() => ({ items: [] as Ticket[], total: 0 })),
         ])
         if (
           mounted.current &&
@@ -449,9 +497,11 @@ export function useTaskboard(
           projectIdRef.current === scope &&
           (lockedProjectIdRef.current == null || lockedProjectIdRef.current === scope)
         ) {
-          applyBoardSnap(snap)
+          if (snap) applyBoardSnap(snap)
+          else setBoard(null)
           setBacklogTickets(backlog.items)
           setBacklogTotal(backlog.total)
+          setTerminalTickets(terminal.items)
           applyListPage(freshList.items, freshList.total, false)
         }
       } catch (e) {
@@ -462,7 +512,7 @@ export function useTaskboard(
         }
       }
     },
-    [applyBoardSnap, applyListPage, boardQueryType, fetchBacklog, scopedQuery],
+    [applyBoardSnap, applyListPage, boardQueryType, fetchBacklog, fetchBoardSoft, fetchTerminal, scopedQuery],
   )
 
   const selectTicketType = useCallback(
@@ -786,6 +836,66 @@ export function useTaskboard(
     [markPending, reconcile, replaceTicket],
   )
 
+  const startNow = useCallback(
+    async (
+      ticket: Ticket,
+      preStep?: 'approve' | 'ready',
+    ): Promise<boolean> => {
+      const a = authRef.current
+      if (!a) return false
+      markPending(ticket.id, true)
+      let current = ticket
+      let advancedToQueue = false
+      try {
+        if (preStep === 'approve') {
+          const out = await taskboardApi.approve(a, current.id, current.version)
+          current = out.ticket
+          replaceTicket(current)
+          advancedToQueue = true
+        } else if (preStep === 'ready') {
+          const out = await taskboardApi.ready(a, current.id, current.version)
+          current = out.ticket
+          replaceTicket(current)
+          advancedToQueue = true
+        }
+        try {
+          const started = await taskboardApi.patrol(a, current.id, current.version)
+          replaceTicket(started.ticket)
+          toast('已开始运行', 'success')
+          void reconcile()
+          return true
+        } catch (patrolErr) {
+          if (patrolErr instanceof AuthEpochStaleError) return false
+          if (advancedToQueue) {
+            toast('已加入排队，等待智能体自动接手', 'success')
+            void reconcile()
+            return true
+          }
+          if (isVersionConflict(patrolErr)) {
+            toast(taskboardErrorMessage(patrolErr, '任务已被更新，已刷新'), 'error')
+            void reconcile()
+            return false
+          }
+          toast(taskboardErrorMessage(patrolErr, '暂时无法立即启动，任务仍在排队中'), 'error')
+          void reconcile()
+          return false
+        }
+      } catch (e) {
+        if (e instanceof AuthEpochStaleError) return false
+        if (isVersionConflict(e)) {
+          toast(taskboardErrorMessage(e, '任务已被更新，已刷新'), 'error')
+          void reconcile()
+          return false
+        }
+        toast(taskboardErrorMessage(e, '启动任务失败'), 'error')
+        return false
+      } finally {
+        if (mounted.current) markPending(ticket.id, false)
+      }
+    },
+    [markPending, reconcile, replaceTicket, toast],
+  )
+
   useEffect(() => {
     if (!enabled || !ticketTypeFromUrl) return
     if (explicitType.current && ticketTypeRef.current === ticketTypeFromUrl) return
@@ -812,6 +922,7 @@ export function useTaskboard(
     pending,
     inboxTickets,
     backlogTickets,
+    terminalTickets,
     selectProject,
     selectTicketType,
     setTicketType,
@@ -824,6 +935,7 @@ export function useTaskboard(
     unarchiveProject,
     createTicket,
     runAction,
+    startNow,
     moveTicket,
     replaceTicket,
     reconcile,

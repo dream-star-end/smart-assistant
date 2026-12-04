@@ -26,7 +26,7 @@ export function SkillImportPicker({ skills, importing, onSelect }: {
     <div className="marketplace-import-picker w-full min-w-0">
       <Button
         variant="secondary"
-        className="flex w-full min-w-0 justify-start gap-2.5"
+        className="flex w-full min-w-0 justify-start gap-2.5 rounded-xl bg-surface"
         aria-label="选择已有技能"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
@@ -35,7 +35,7 @@ export function SkillImportPicker({ skills, importing, onSelect }: {
         <span className="oc-icon-badge oc-icon-badge-accent size-6 rounded-md" aria-hidden="true">
           <FileCode2 size={13} strokeWidth={1.85} />
         </span>
-        <span>选择已有技能</span>
+        <span className="font-medium text-fg">选择已有技能</span>
         <span className="oc-badge-craft ml-auto rounded-full bg-hover px-2 py-0.5 text-caption font-medium tabular-nums text-muted">
           {skills.length} 项
         </span>

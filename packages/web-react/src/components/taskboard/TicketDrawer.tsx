@@ -1,5 +1,6 @@
 import {
   Bot,
+  Check,
   ChevronDown,
   ExternalLink,
   Pencil,
@@ -18,8 +19,6 @@ import {
   type PipelineStage,
   TICKET_PRIORITIES,
   TICKET_PRIORITY_TONE,
-  TICKET_STATUS_LABEL,
-  TICKET_TYPE_LABEL,
   type Ticket,
   type TicketComment,
   type TicketPriority,
@@ -37,10 +36,18 @@ import {
   taskboardErrorMessage,
 } from '../../lib/taskboard'
 import type { AuthSession } from '../../lib/types'
+import { cn } from '../../lib/utils'
 import { Markdown } from "../Markdown";
 import { Badge, Button, Field, IconButton, Input, ListSkeleton, Select, Sheet, useToast } from "../ui";
-import { ticketTypeIcon } from "./TicketCard";
 import { LOCAL_COMMENT_ID_PREFIX, TicketTimeline } from './TicketTimeline'
+import {
+  FOUR_COLUMNS,
+  type FourColumnId,
+  fourColumnStepIndex,
+  humanizePriority,
+  humanizeTicketStatus,
+  isHighPriority,
+} from './fourColumnModel'
 import { useTimelineHistory } from './timelineHistory'
 
 function drawerStatusTone(
@@ -114,20 +121,15 @@ function TicketMarkdown({
 /** 抽屉顶部常驻的一行:编号 + 关闭。移动端贴底抽屉没有 Esc,遮罩只剩顶部 15%,必须有它(审计 T-05)。 */
 function DrawerBar({
   label,
-  ticketType,
   onClose,
 }: {
   label: string
   ticketType?: TicketType
   onClose: () => void
 }) {
-  const Icon = ticketType ? ticketTypeIcon(ticketType) : null
   return (
     <div className="sticky top-0 z-10 flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-surface px-4 py-2.5">
       <div className="flex min-w-0 items-center gap-2">
-        {ticketType && Icon ? (
-          <Icon size={14} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
-        ) : null}
         <p className="inline-flex min-w-0 items-center truncate rounded-md bg-hover px-2 py-0.5 font-mono text-caption font-medium tracking-tight text-muted tabular-nums">
           {label}
         </p>
@@ -144,6 +146,62 @@ function DrawerBar({
       </IconButton>
     </div>
   );
+}
+
+/** 顶部 4 步任务进度条（待开始 → 排队中 → 运行中 → 已完成），支持点击直切状态。 */
+function TicketFourStepBar({
+  ticket,
+  onMoveColumn,
+}: {
+  ticket: Ticket
+  onMoveColumn?: (ticket: Ticket, target: FourColumnId) => void
+}) {
+  const activeIdx = fourColumnStepIndex(ticket.status)
+  const canceled = ticket.status === 'canceled'
+  return (
+    <nav
+      aria-label="任务进度"
+      data-testid="ticket-progress-steps"
+      className="oc-surface-recessed rounded-xl p-2"
+    >
+      <ol className="grid grid-cols-4 gap-1">
+        {FOUR_COLUMNS.map((step, idx) => {
+          const isCurrent = !canceled && idx === activeIdx
+          const isCompleted = !canceled && activeIdx > idx
+          const clickable = Boolean(onMoveColumn) && !isCurrent
+          return (
+            <li key={step.id} className="min-w-0">
+              <button
+                type="button"
+                disabled={!clickable}
+                aria-current={isCurrent ? 'step' : undefined}
+                data-testid={`ticket-step-${step.id}`}
+                onClick={() => {
+                  if (clickable) onMoveColumn?.(ticket, step.id)
+                }}
+                className={cn(
+                  'flex w-full items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-caption font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11',
+                  isCurrent
+                    ? 'bg-surface text-fg shadow-xs ring-1 ring-border'
+                    : isCompleted
+                      ? 'text-success hover:bg-hover/70'
+                      : 'text-faint hover:bg-hover/60 hover:text-muted',
+                  !clickable && 'cursor-default',
+                )}
+              >
+                {isCompleted ? (
+                  <Check size={12} strokeWidth={2.2} className="shrink-0" aria-hidden="true" />
+                ) : (
+                  <span className="tabular-nums opacity-70">{idx + 1}</span>
+                )}
+                <span className="truncate">{step.title}</span>
+              </button>
+            </li>
+          )
+        })}
+      </ol>
+    </nav>
+  )
 }
 
 export function TicketDrawer({
@@ -163,6 +221,7 @@ export function TicketDrawer({
   onDetailLoaded,
   onOpenSession,
   onConfigureStage,
+  onMoveColumn,
 }: {
   auth: AuthSession
   ticket: Ticket | null
@@ -184,6 +243,7 @@ export function TicketDrawer({
   onDetailLoaded?: (ticket: Ticket) => void
   onOpenSession?: (sessionId: string) => void
   onConfigureStage?: () => void
+  onMoveColumn?: (ticket: Ticket, target: FourColumnId) => void
 }) {
   const toast = useToast()
   const [descriptionOpen, setDescriptionOpen] = useState(desktop)
@@ -834,7 +894,7 @@ export function TicketDrawer({
       className={desktop ? 'w-[36rem] max-w-[96vw]' : 'h-[94dvh] max-h-[94dvh]'}
     >
       <DrawerBar
-        label={current?.identifier ?? ticketRef ?? '单据详情'}
+        label={current?.identifier ?? ticketRef ?? '任务详情'}
         ticketType={current?.type}
         onClose={onClose}
       />
@@ -844,23 +904,25 @@ export function TicketDrawer({
           ref={scrollContainer}
           className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-4 pt-3 pb-5"
         >
+          <TicketFourStepBar ticket={current} onMoveColumn={onMoveColumn} />
+
           <div className="border-b border-border/60 pb-3.5">
             {editing ? (
               <div
                 className="flex flex-col gap-3"
                 data-testid="ticket-drawer-edit-form"
               >
-                <Field label="标题" required>
+                <Field label="任务名称" required>
                   <Input
                     aria-label="单据标题"
                     value={draftTitle}
                     onChange={(e) => setDraftTitle(e.target.value)}
                   />
                 </Field>
-                <Field label="描述" hint="支持 Markdown：标题、列表、代码块、链接">
+                <Field label="补充说明" hint="支持 Markdown：背景、验收标准、注意事项">
                   <textarea
                     aria-label="单据描述"
-                    placeholder="写清复现步骤、验收标准、范围内外"
+                    placeholder="补充具体要求、验收标准或参考资料"
                     className="oc-field-control min-h-28 w-full rounded-lg border border-border-control bg-surface px-3.5 py-2.5 text-base leading-relaxed text-fg outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-ring md:text-sm"
                     value={draftBody}
                     onChange={(e) => setDraftBody(e.target.value)}
@@ -873,10 +935,13 @@ export function TicketDrawer({
                       inputSize="sm"
                       value={draftPriority}
                       onValueChange={(v) => setDraftPriority(v as TicketPriority)}
-                      options={TICKET_PRIORITIES.map((p) => ({ value: p, label: p }))}
+                      options={TICKET_PRIORITIES.map((p) => ({
+                        value: p,
+                        label: `${humanizePriority(p)} (${p})`,
+                      }))}
                     />
                   </Field>
-                  <Field label="执行者">
+                  <Field label="执行助手">
                     <Select
                       aria-label="执行者"
                       inputSize="sm"
@@ -913,12 +978,14 @@ export function TicketDrawer({
                   {current.title}
                 </h2>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge tone="neutral" size="sm">{TICKET_TYPE_LABEL[current.type]}</Badge>
-                  <span className="sr-only"> · </span>
-                  <Badge tone={TICKET_PRIORITY_TONE[current.priority]} size="sm">{current.priority}</Badge>
-                  <span className="sr-only"> · </span>
-                  <Badge tone={drawerStatusTone(current.status)} size="sm">{TICKET_STATUS_LABEL[current.status]}</Badge>
-                  {stageName && (<><span className="sr-only"> · </span><Badge tone="info" size="sm">{stageName}</Badge></>)}
+                  <Badge tone={drawerStatusTone(current.status)} size="sm">
+                    {humanizeTicketStatus(current.status)}
+                  </Badge>
+                  {isHighPriority(current.priority) && (
+                    <Badge tone={TICKET_PRIORITY_TONE[current.priority]} size="sm">
+                      {humanizePriority(current.priority)}
+                    </Badge>
+                  )}
                 </div>
                 {(assigneeLabel(current.assignee) || current.approvedBy) && (
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-caption text-muted">
@@ -931,7 +998,7 @@ export function TicketDrawer({
                     {current.approvedBy && (
                       <span className="inline-flex items-center gap-1.5">
                         <UserCheck size={12} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
-                        <span>批准人 {assigneeLabel(current.approvedBy) ?? current.approvedBy}</span>
+                        <span>确认人 {assigneeLabel(current.approvedBy) ?? current.approvedBy}</span>
                       </span>
                     )}
                   </div>
@@ -963,35 +1030,33 @@ export function TicketDrawer({
               </details>
             ) : (
               <p className="border-b border-border/60 pb-3 text-meta text-faint">
-                还没有描述
+                还没有补充说明
               </p>
             ))}
 
           {current.status === "blocked" && current.blockedReason && (
-            <p className="oc-callout oc-callout-danger rounded-xl px-3.5 py-2.5 text-body text-danger">
-              受阻：{current.blockedReason}
+            <p className="oc-callout oc-callout-warning rounded-xl px-3.5 py-2.5 text-body text-warning">
+              暂缓原因：{current.blockedReason}
             </p>
           )}
 
-          {needsSetup && (
+          {needsSetup && onConfigureStage && (
             <div className="oc-callout oc-callout-warning flex flex-col gap-2 rounded-xl px-3.5 py-3 text-body">
               <div className="flex items-start gap-2">
                 <Wrench size={14} strokeWidth={1.75} className="mt-0.5 shrink-0 text-warning" aria-hidden />
                 <p className="min-w-0 flex-1 text-fg">执行助手待配置，请先选择已安装且可用的助手。</p>
               </div>
-              {onConfigureStage && (
-                <div>
-                  <Button
-                    type="button"
-                    className="min-h-11"
-                    variant="secondary"
-                    data-testid="ticket-configure-execution"
-                    onClick={onConfigureStage}
-                  >
-                    配置执行助手
-                  </Button>
-                </div>
-              )}
+              <div>
+                <Button
+                  type="button"
+                  className="min-h-11"
+                  variant="secondary"
+                  data-testid="ticket-configure-execution"
+                  onClick={onConfigureStage}
+                >
+                  配置执行助手
+                </Button>
+              </div>
             </div>
           )}
 
@@ -1006,7 +1071,7 @@ export function TicketDrawer({
                 onClick={() => beginEdit(current)}
               >
                 <Pencil size={13} />
-                改需求
+                编辑
               </Button>
             )}
             {activeExecution && (

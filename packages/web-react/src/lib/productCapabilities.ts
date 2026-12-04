@@ -15,6 +15,7 @@ export type SettingsDestinationSection =
   | "usage"
   | "api-access"
   | "preferences"
+  | "memory"
   | "hotkeys"
   | "feedback"
   | "about";

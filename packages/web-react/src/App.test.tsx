@@ -1839,6 +1839,41 @@ describe('Aurora v5 — P7 最小路由', () => {
     expect(window.location.search).toContain('panel=settings')
   })
 
+  test('OCV5-1025 路由兼容：直接访问 /memory 自动打开设置中心「记忆」分区', async () => {
+    await preloadLazyPanels()
+    window.history.replaceState({}, '', '/memory')
+    fetchMock = routedFetchTwoSessions()
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch)
+
+    render(<App />)
+    await waitFor(
+      () => expect(screen.getByRole('heading', { name: '设置' })).toBeInTheDocument(),
+      { timeout: 5000 },
+    )
+    expect(screen.getByRole('tab', { name: '记忆' })).toHaveAttribute('aria-selected', 'true')
+    await waitFor(
+      () => expect(screen.getByTestId('memory-workspace')).toBeInTheDocument(),
+      { timeout: 5000 },
+    )
+    expect(window.location.search).toContain('panel=settings')
+  })
+
+  test('OCV5-1025 路由兼容：直接访问 /automations 自动跳转至「我的任务」定时任务页（/board?view=scheduled）', async () => {
+    await preloadLazyPanels()
+    window.history.replaceState({}, '', '/automations')
+    fetchMock = routedFetchTwoSessions()
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch)
+
+    render(<App />)
+    await waitFor(
+      () => {
+        expect(window.location.pathname).toBe('/board')
+        expect(window.location.search).toContain('view=scheduled')
+      },
+      { timeout: 5000 },
+    )
+  })
+
   test('教程深链：?panel=help&topic=<稳定 id> 打开对应教程并保留可分享 URL', async () => {
     await preloadLazyPanels()
     window.history.replaceState({}, '', '/?campaign=docs&panel=help&topic=models-reasoning')

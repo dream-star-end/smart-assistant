@@ -157,7 +157,15 @@ export function projectPath(route: ProjectRoute): string {
 }
 
 /** `/board` 视图。`inbox/backlog` 仅保留旧调用兼容，URL 读取会归一到任务列表。 */
-export type BoardViewParam = 'board' | 'list' | 'inbox' | 'backlog' | 'cost' | 'weekly'
+export type BoardViewParam =
+  | 'board'
+  | 'list'
+  | 'scheduled'
+  | 'events'
+  | 'inbox'
+  | 'backlog'
+  | 'cost'
+  | 'weekly'
 
 /** `/board` → true。只认精确路径，不吃 `/board/` 或子路径。 */
 export function parseBoardPath(pathname: string): boolean {
@@ -192,6 +200,8 @@ export function workspaceWantPath(
 const BOARD_VIEWS: ReadonlySet<string> = new Set([
   'board',
   'list',
+  'scheduled',
+  'events',
   'inbox',
   'backlog',
   'cost',

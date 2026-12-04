@@ -44,7 +44,7 @@ export function useAppWorkspaceState() {
       parseMemoryPath(location.pathname) ||
       parseMarketPath(location.pathname) !== null ||
       parseProjectPath(location.pathname) !== null);
-  // 旧启动深链 ?panel=manage 自动映射到对应独立全屏工作区（memory→/memory, skills→/skills, connectors→/plugins, cron→/automations）。
+  // 旧启动深链 ?panel=manage 自动映射到对应入口（memory→设置中心记忆, skills→/skills, connectors→/plugins, cron→我的任务定时页）。
   const legacyManageTab =
     routingEnabled && !hasExplicitWorkspacePath && urlRoute.panel === "manage"
       ? normalizeManageTab(params.get("tab"))
@@ -52,14 +52,23 @@ export function useAppWorkspaceState() {
   // 旧启动深链 ?panel=market 自动归一化进入 /market 独立全屏工作区。
   const legacyMarket =
     routingEnabled && !hasExplicitWorkspacePath && urlRoute.panel === "market";
+  // OCV5-1025：直接访问 /memory 或旧 ?panel=manage&tab=memory 统一打开设置中心「记忆」分区；
+  // 直接访问 /automations 或旧 ?panel=manage&tab=cron 统一打开「我的任务」定时任务页（/board?view=scheduled）。
+  const initialSettingsMemory =
+    routingEnabled && (parseMemoryPath(location.pathname) || legacyManageTab === "memory");
+  const legacyAutomationsEntry =
+    routingEnabled && (parseAutomationsPath(location.pathname) || legacyManageTab === "cron");
   // 会话深链恢复未决标记：resolve 前 useSessionList 暂停"自动选中上次会话"
   // （URL 指定 > 最近会话）；resolve/放弃后置 null。
   const [pendingRouteSession, setPendingRouteSession] = useState<string | null>(() =>
     routingEnabled && !legacyManageTab && !legacyMarket ? parseSessionPath(location.pathname) : null,
   );
-  // 任务面板是并列工作区（整段替换 <main>），不是管理中心 Tab。boot 自 /board。
+  // 「我的任务」并列工作区（整段替换 <main>）。boot 自 /board 或旧 /automations 定时入口。
   const [boardOpen, setBoardOpenState] = useState(
-    () => TASKBOARD_ENABLED && routingEnabled && location.pathname === "/board",
+    () =>
+      TASKBOARD_ENABLED &&
+      routingEnabled &&
+      (location.pathname === "/board" || legacyAutomationsEntry),
   );
   // 站点工作区（/sites 或 /sites/<slug>）：并列工作区。
   const [sitesOpen, setSitesOpenState] = useState(
@@ -68,7 +77,7 @@ export function useAppWorkspaceState() {
   const [activeSiteSlug, setActiveSiteSlug] = useState<string | null>(() =>
     routingEnabled ? (parseSitesPath(location.pathname)?.slug ?? null) : null,
   );
-  // 资料库（/library）、插件与技能（/plugins | /skills）、自动化（/automations）、记忆（/memory）：并列全屏工作区。
+  // 资料库（/library）、插件与技能（/plugins | /skills）：并列全屏工作区。
   const [libraryOpen, setLibraryOpenState] = useState(
     () => routingEnabled && parseLibraryPath(location.pathname),
   );
@@ -85,11 +94,9 @@ export function useAppWorkspaceState() {
     () => initialPluginsTab ?? "plugins",
   );
   const [automationsOpen, setAutomationsOpenState] = useState(
-    () => routingEnabled && (parseAutomationsPath(location.pathname) || legacyManageTab === "cron"),
+    () => !TASKBOARD_ENABLED && legacyAutomationsEntry,
   );
-  const [memoryOpen, setMemoryOpenState] = useState(
-    () => routingEnabled && (parseMemoryPath(location.pathname) || legacyManageTab === "memory"),
-  );
+  const [memoryOpen, setMemoryOpenState] = useState(false);
   const initialMarketTab: MarketRouteTab | null = routingEnabled
     ? (parseMarketPath(location.pathname) ??
       (legacyMarket ? parseLegacyMarketTab(params.get("tab")) : null))
@@ -156,7 +163,19 @@ export function useAppWorkspaceState() {
     setProjectHome(null);
     setPendingRouteProject(null);
   }, []);
+  const [boardView, setBoardView] = useState<BoardViewParam>(() =>
+    TASKBOARD_ENABLED && legacyAutomationsEntry
+      ? "scheduled"
+      : routingEnabled
+        ? parseBoardView(params, preferredBoardView())
+        : preferredBoardView(),
+  );
   const openAutomations = useCallback(() => {
+    if (TASKBOARD_ENABLED) {
+      setBoardView("scheduled");
+      setBoardOpen(true);
+      return;
+    }
     setAutomationsOpenState(true);
     setPluginsSkillsOpenState(false);
     setMemoryOpenState(false);
@@ -167,7 +186,7 @@ export function useAppWorkspaceState() {
     setActiveSiteSlug(null);
     setProjectHome(null);
     setPendingRouteProject(null);
-  }, []);
+  }, [setBoardOpen]);
   const openMemory = useCallback(() => {
     setMemoryOpenState(true);
     setAutomationsOpenState(false);
@@ -194,9 +213,6 @@ export function useAppWorkspaceState() {
     setProjectHome(null);
     setPendingRouteProject(null);
   }, []);
-  const [boardView, setBoardView] = useState<BoardViewParam>(() =>
-    routingEnabled ? parseBoardView(params, preferredBoardView()) : preferredBoardView(),
-  );
   const [boardTicketId, setBoardTicketId] = useState<string | null>(() =>
     routingEnabled ? parseBoardTicket(params) : null,
   );
@@ -212,6 +228,7 @@ export function useAppWorkspaceState() {
   const [authMode, setAuthMode] = useState<AuthMode>(resetToken ? "reset" : "login");
   return {
     urlRoute, params, demo, resetToken, desktopEnroll, studio, routingEnabled,
+    initialSettingsMemory,
     pendingRouteSession, setPendingRouteSession, boardOpen, setBoardOpen, setBoardOpenState,
     sitesOpen, setSitesOpenState, activeSiteSlug, setActiveSiteSlug, openSites,
     libraryOpen, setLibraryOpenState, openLibrary,
