@@ -26,7 +26,7 @@ export async function waitForAnimationsSettled(locator) {
 /**
  * T41 Codex 密度 token 明暗主题断言（Composer / ToolCard / Sidebar / 账号菜单）。
  */
-export async function assertCodexDensityTheme(page, theme) {
+export async function assertCodexDensityTheme(page, theme, { mobile = false } = {}) {
   await page.evaluate((next) => {
     document.documentElement.classList.toggle("dark", next === "dark");
   }, theme);
@@ -126,12 +126,44 @@ export async function assertCodexDensityTheme(page, theme) {
   if (!createClass.includes("text-section") || !createClass.includes("border-border") || !createClass.includes("bg-surface")) {
     throw new Error(`新建会话未保持 secondary(${theme}): ${createClass}`);
   }
-  // SIDEBAR-R1 / UI-1：管理中心与市场位于一级主导航；组织/管理后台/退出不在主导航；案例与主题收进账号菜单。
-  if ((await sidebar.getByTestId("manage-nav").count()) !== 1) {
-    throw new Error(`侧栏一级主导航缺少「管理中心」(${theme})`);
+  // SIDEBAR-R1 / OCV5-998 / OCV5-1025：一级主导航按「我的工作台」「探索」分组；
+  // 桌面默认展开，移动端（<768px）默认折叠可展开；包含「插件与技能」「能力市场」，移除已迁走的「自动化」「记忆」。
+  const workspaceToggle = sidebar.getByRole("button", { name: "我的工作台", exact: true });
+  const exploreToggle = sidebar.getByRole("button", { name: "探索", exact: true });
+  if (mobile) {
+    if ((await workspaceToggle.getAttribute("aria-expanded")) === "false") {
+      await workspaceToggle.click();
+    }
+    if ((await exploreToggle.getAttribute("aria-expanded")) === "false") {
+      await exploreToggle.click();
+    }
+  } else {
+    if ((await workspaceToggle.getAttribute("aria-expanded")) !== "true") {
+      throw new Error(`桌面侧栏「我的工作台」默认应展开(${theme})`);
+    }
+    if ((await exploreToggle.getAttribute("aria-expanded")) !== "true") {
+      throw new Error(`桌面侧栏「探索」默认应展开(${theme})`);
+    }
   }
-  if ((await sidebar.getByTestId("marketplace-nav").count()) !== 1) {
-    throw new Error(`侧栏一级主导航缺少「市场」(${theme})`);
+  const manageNav = sidebar.getByTestId("manage-nav");
+  if ((await manageNav.count()) !== 1) {
+    throw new Error(`侧栏一级主导航缺少「插件与技能」(${theme})`);
+  }
+  if (((await manageNav.textContent()) ?? "").trim() !== "插件与技能") {
+    throw new Error(`侧栏 manage-nav 文案漂移(${theme}): ${await manageNav.textContent()}`);
+  }
+  const marketNav = sidebar.getByTestId("marketplace-nav");
+  if ((await marketNav.count()) !== 1) {
+    throw new Error(`侧栏一级主导航缺少「能力市场」(${theme})`);
+  }
+  if (((await marketNav.textContent()) ?? "").trim() !== "能力市场") {
+    throw new Error(`侧栏 marketplace-nav 文案漂移(${theme}): ${await marketNav.textContent()}`);
+  }
+  if ((await sidebar.getByTestId("automation-nav").count()) !== 0) {
+    throw new Error(`侧栏一级主导航仍残留已迁走的「自动化」(${theme})`);
+  }
+  if ((await sidebar.getByTestId("memory-nav").count()) !== 0) {
+    throw new Error(`侧栏一级主导航仍残留已迁入设置的「记忆」(${theme})`);
   }
   if ((await sidebar.getByRole("button", { name: "打开案例展厅", exact: true }).count()) !== 0) {
     throw new Error(`底栏仍残留旧「打开案例展厅」按钮(${theme})`);

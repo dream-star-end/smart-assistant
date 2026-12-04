@@ -1074,7 +1074,9 @@ describe("ConnectorsTab 声明式连接器（统一界面）", () => {
     render(<ConnectorsTab auth={auth} />);
 
     expect(await screen.findByText('WebDAV 网盘')).toBeInTheDocument()
-    for (const p of PROVIDERS) expect(screen.getByText(p.label)).toBeInTheDocument()
+    for (const p of PROVIDERS) {
+      expect(screen.getByRole('button', { name: `${p.label}：未连接，打开设置` })).toBeInTheDocument()
+    }
     expect(screen.queryByText('加载应用连接失败')).not.toBeInTheDocument()
     warn.mockRestore()
   })
@@ -2551,7 +2553,9 @@ describe('ConnectorsTab 承接 manage 审计（M-20 目录降级可见 · M-21 �
     const degraded = await screen.findByTestId('connectors-degraded')
     expect(degraded).toHaveTextContent('部分插件目录暂时读不到，已显示可用部分。')
     // v1 目录照常渲染,且不是「整表读不到」那条 danger 提示
-    for (const p of PROVIDERS) expect(screen.getByText(p.label)).toBeInTheDocument()
+    for (const p of PROVIDERS) {
+      expect(screen.getByRole('button', { name: `${p.label}：未连接，打开设置` })).toBeInTheDocument()
+    }
     expect(screen.queryByText('加载应用连接失败')).not.toBeInTheDocument()
 
     mockedDeclManagement.mockResolvedValue({ connectors: [], connections: [] })

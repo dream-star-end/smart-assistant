@@ -955,7 +955,7 @@ describe('B5. 45s debounce, 3-state CI classification, trusted events & safe FF 
     assert.equal(sqlVal('SELECT status FROM lease;'), 'registered', 'pending timeout must stay distinct from terminal red')
     assert.equal(sqlVal('SELECT COUNT(*) FROM train;'), '0')
 
-    // Tick 4c: Terminal CI failure -> clear terminal red logged, NO doomed deploy spawned!
+    // Tick 4c: Terminal CI failure -> clear terminal red logged, outbox alert enqueued & delivered, NO doomed deploy spawned!
     setRuns([
       { id: 1, name: 'V5 selfhost gates', path: '.github/workflows/v5-selfhost-gates.yml', head_sha: c2, event: 'push', status: 'completed', conclusion: 'failure', created_at: '2026-11-26T10:03:00Z' },
       { id: 2, name: 'V5 selfhost release gates', path: '.github/workflows/v5-selfhost-release-gates.yml', head_sha: c2, event: 'push', status: 'completed', conclusion: 'success', created_at: '2026-11-26T10:01:00Z' },
@@ -965,6 +965,12 @@ describe('B5. 45s debounce, 3-state CI classification, trusted events & safe FF 
     assert.equal(r.status, 0, r.stderr)
     assert.match(r.stdout, /必需 CI 终态失败/)
     assert.equal(sqlVal('SELECT COUNT(*) FROM train;'), '0', 'terminal CI failure must NOT spawn doomed deploy')
+    assert.equal(sqlVal(`SELECT status FROM lease WHERE id='${rideId}';`), 'registered', 'terminal CI failure must keep ride registered')
+    assert.equal(
+      sqlVal(`SELECT kind||':'||status FROM outbox WHERE id='lease:${rideId}:ci-failed:${c2}';`),
+      'alert:delivered',
+      'terminal CI failure must enqueue & deliver alert outbox in the same tick',
+    )
 
     // Tick 5 (+140s): All 3 required workflows green on trusted push/pull_request -> DISPATCHED!
     setRuns([
@@ -1116,6 +1122,266 @@ describe('B5. 45s debounce, 3-state CI classification, trusted events & safe FF 
       c4,
       `next green tick must dispatch c4; stdout=${rGreenTick.stdout}\nstderr=${rGreenTick.stderr}`,
     )
+  })
+
+  test('OCV5-1029: ci-gate failed branch enqueues & delivers lease_id+tip deduplicated alert outbox for registered rides, keeps registered, and re-notifies on new failed tip', async (t) => {
+    const secretHex = 'a'.repeat(64)
+    const sessionRequests: Array<{ url: string; body: Record<string, unknown> }> = []
+    const srv = http.createServer((req, res) => {
+      let raw = ''
+      req.setEncoding('utf8')
+      req.on('data', (chunk) => { raw += chunk })
+      req.on('end', () => {
+        assert.equal(req.headers['x-oc-lease-secret'], secretHex)
+        const parsed = JSON.parse(raw) as Record<string, unknown>
+        if (req.url === '/internal/v3/lease-callback/validate') {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ kind: 'validated' }))
+          return
+        }
+        if (req.url === '/internal/v3/lease-callback') {
+          sessionRequests.push({ url: req.url, body: parsed })
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ kind: 'injected' }))
+          return
+        }
+        res.writeHead(404)
+        res.end('{}')
+      })
+    })
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve))
+    t.after(() => srv.close())
+    const addr = srv.address() as { port: number }
+    const callbackUrl = `http://127.0.0.1:${addr.port}/internal/v3/lease-callback`
+
+    const sb = makeSandbox(t, 'ocv5-1029-cigate-')
+    const origin = join(sb.dir, 'origin.git')
+    const wt = join(sb.dir, 'wt')
+    const pushWt = join(sb.dir, 'push-wt')
+    const releases = join(sb.dir, 'releases')
+    const bin = join(sb.dir, 'bin')
+    const logs = join(sb.dir, 'logs')
+    const runDir = join(sb.dir, 'run')
+    const db = join(sb.dir, 'lease.db')
+    const modeFile = join(sb.dir, 'mode.json')
+    const secretFile = join(sb.dir, 'secret.env')
+    const ticketComments = join(sb.dir, 'ticket-comments.log')
+    const startsLog = join(sb.dir, 'deploy-starts.log')
+    const ghRespFile = join(sb.dir, 'gh-runs.json')
+    const fakeDeploy = join(bin, 'fake-deploy.sh')
+    const fakeTask = join(bin, 'fake-oc-task')
+    const fakeGh = join(bin, 'gh')
+    mkdirSync(releases, { recursive: true })
+    mkdirSync(bin, { recursive: true })
+    mkdirSync(logs, { recursive: true })
+    mkdirSync(runDir, { recursive: true })
+    writeFileSync(secretFile, `OC_LEASE_CALLBACK_SECRET=${secretHex}\n`)
+
+    const g = (cwd: string, ...args: string[]) =>
+      execFileSync('git', ['-C', cwd, ...args], { env: sb.env, encoding: 'utf8' }).trim()
+    execFileSync('git', ['init', '-q', '--bare', origin], { env: sb.env })
+    execFileSync('git', ['init', '-q', '-b', 'feat/v5-selfhost', wt], { env: sb.env })
+    g(wt, 'config', 'user.name', 'cigate-test')
+    g(wt, 'config', 'user.email', 'cigate-test@example.invalid')
+    const mk = (cwd: string, name: string) => {
+      writeFileSync(join(cwd, name), `${name}\n`)
+      g(cwd, 'add', '-A')
+      g(cwd, 'commit', '-qm', `fix(v5): ${name}`)
+      return g(cwd, 'rev-parse', 'HEAD')
+    }
+    const c0 = mk(wt, 'c0')
+    const c1 = mk(wt, 'c1')
+    g(wt, 'remote', 'add', 'origin', origin)
+    g(wt, 'push', '-q', 'origin', 'feat/v5-selfhost')
+    execFileSync('git', ['clone', '-q', '-b', 'feat/v5-selfhost', origin, pushWt], { env: sb.env })
+    g(pushWt, 'config', 'user.name', 'cigate-test')
+    g(pushWt, 'config', 'user.email', 'cigate-test@example.invalid')
+
+    const rel0 = join(releases, `rel-${c0}`)
+    mkdirSync(rel0, { recursive: true })
+    writeFileSync(join(rel0, '.complete'), JSON.stringify({ sourceCommit: c0 }))
+    symlinkSync(rel0, join(sb.dir, 'live'))
+    writeFileSync(join(runDir, 'survivor.state'), 'phase=committed\n')
+    writeFileSync(join(runDir, 'survivor.committed'), 'committed_at=2026-12-04T00:00:00Z\n')
+
+    writeFileSync(
+      fakeDeploy,
+      [
+        '#!/usr/bin/env bash',
+        `echo "$*" >> ${q(startsLog)}`,
+        'target=""',
+        'for a in "$@"; do case "$a" in --target-sha=*) target="${a#*=}";; esac; done',
+        `rel=${q(releases)}/rel-$target`,
+        'mkdir -p "$rel"',
+        'jq -cn --arg s "$target" \'{sourceCommit:$s}\' >"$rel/.complete"',
+        `ln -sfn "$rel" ${q(join(sb.dir, 'live'))}`,
+        `printf 'phase=committed\\n' > ${q(join(runDir, 'survivor.state'))}`,
+        `sqlite3 -cmd ".timeout 10000" ${q(db)} "UPDATE train SET status='committed', rel_path='$rel', finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id='$OC_V5_LEASE_TRAIN_ID';"`,
+        'exit 0',
+      ].join('\n'),
+    )
+    chmodSync(fakeDeploy, 0o755)
+    writeFileSync(
+      fakeTask,
+      [
+        '#!/usr/bin/env bash',
+        'case "$1 $2" in',
+        `  "ticket get") cat ${q(ticketComments)} 2>/dev/null || true ;;`,
+        `  "ticket comment") printf '%s\\n---\\n' "$5" >> ${q(ticketComments)}; echo '{"ok":true}' ;;`,
+        '  *) exit 2 ;;',
+        'esac',
+      ].join('\n'),
+    )
+    chmodSync(fakeTask, 0o755)
+    writeFileSync(fakeGh, `#!/usr/bin/env bash\ncat ${q(ghRespFile)}\n`)
+    chmodSync(fakeGh, 0o755)
+
+    const workerEnv: NodeJS.ProcessEnv = {
+      ...sb.env,
+      OC_V5_AUTORECOVER: 'off',
+      OC_V5_LEASE_DB: db,
+      OC_V5_LEASE_LOCK: join(runDir, 'lease-db.lock'),
+      OC_V5_LEASE_WORKER_LOCK: join(runDir, 'worker.lock'),
+      OC_V5_SELFHOST_DEPLOY_LOCK: join(runDir, 'deploy.lock'),
+      OC_V5_LEASE_LIVE_LINK: join(sb.dir, 'live'),
+      OC_V5_LEASE_SURVIVOR_STATE: join(runDir, 'survivor.state'),
+      OC_V5_LEASE_SURVIVOR_COMMITTED: join(runDir, 'survivor.committed'),
+      OC_V5_LEASE_CUTOVER_GRACE_FILE: join(runDir, 'grace'),
+      OC_V5_LEASE_REPO_ROOT: wt,
+      OC_V5_LEASE_BRANCH: 'feat/v5-selfhost',
+      OC_V5_LEASE_LOG_DIR: logs,
+      OC_V5_LEASE_DEPLOY_BIN: fakeDeploy,
+      OC_V5_LEASE_TASK_CLI: fakeTask,
+      OC_V5_LEASE_CALLBACK_URL: callbackUrl,
+      OC_V5_LEASE_CALLBACK_SECRET_FILE: secretFile,
+      OC_V5_GOVERNOR_MODE_FILE: modeFile,
+      OC_V5_TRAIN_DEBOUNCE_SEC: '0',
+      OC_V5_GH_BIN: fakeGh,
+      OC_V5_GH_REPO: 'dream-star-end/openclaude',
+      OC_V5_WORKER_CI_REQUIRED: '1',
+      OC_USER_ID: '3',
+      INVOCATION_ID: '',
+    }
+
+    const execAsync = (cmd: string, args: string[], env: NodeJS.ProcessEnv) =>
+      new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+        const child = spawn(cmd, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+        let stdout = ''
+        let stderr = ''
+        child.stdout.setEncoding('utf8')
+        child.stderr.setEncoding('utf8')
+        child.stdout.on('data', (d) => { stdout += d })
+        child.stderr.on('data', (d) => { stderr += d })
+        child.on('error', reject)
+        child.on('close', (status) => resolve({ status, stdout, stderr }))
+      })
+
+    // Register two full-lane rides: one ticket-only, one session-backed
+    let r = await execAsync(
+      'bash',
+      [LEASE_CLI, 'register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--lane', 'full', '--sha', c1, '--ticket', 'OCV5-1029', '--owner', 'agent-ticket', '--callback', 'none'],
+      workerEnv,
+    )
+    assert.equal(r.status, 0, r.stderr)
+    r = await execAsync(
+      'bash',
+      [LEASE_CLI, 'register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--lane', 'full', '--sha', c1, '--ticket', 'OCV5-1029', '--owner', 'agent-session', '--callback', 'auto'],
+      { ...workerEnv, OC_SESSION_KEY: 'agent:main:webchat:dm:cigate' },
+    )
+    assert.equal(r.status, 0, r.stderr)
+
+    const sqlVal = (qStr: string) =>
+      execFileSync('sqlite3', ['-noheader', db, qStr], { encoding: 'utf8' }).trim()
+    const ticketLeaseId = sqlVal("SELECT id FROM lease WHERE owner='agent-ticket';")
+    const sessionLeaseId = sqlVal("SELECT id FROM lease WHERE owner='agent-session';")
+    assert.ok(ticketLeaseId && sessionLeaseId)
+
+    const tick = (nowEpoch: number) =>
+      runBashAsync(
+        `source ${q(LEASE_WORKER)}; lease_deploy_process_running() { return 1; }; main`,
+        { ...workerEnv, OC_V5_NOW_EPOCH: String(nowEpoch) },
+      )
+    const setRuns = (runs: Array<Record<string, unknown>>) => {
+      writeFileSync(ghRespFile, JSON.stringify({ workflow_runs: runs }))
+    }
+
+    // 1. First tick with failed CI on c1 -> 1 outbox row per registered ride, delivered in SAME tick, rides stay registered
+    setRuns([
+      { id: 1, name: 'V5 selfhost gates', path: '.github/workflows/v5-selfhost-gates.yml', head_sha: c1, event: 'push', status: 'completed', conclusion: 'failure', created_at: '2026-12-04T10:00:00Z' },
+      { id: 2, name: 'V5 selfhost release gates', path: '.github/workflows/v5-selfhost-release-gates.yml', head_sha: c1, event: 'push', status: 'completed', conclusion: 'success', created_at: '2026-12-04T10:00:00Z' },
+      { id: 3, name: 'V5 selfhost commercial', path: '.github/workflows/v5-selfhost-commercial.yml', head_sha: c1, event: 'push', status: 'completed', conclusion: 'success', created_at: '2026-12-04T10:00:00Z' },
+    ])
+    const baseEpoch = Math.floor(Date.now() / 1000)
+    r = await tick(baseEpoch)
+    assert.equal(r.status, 0, r.stderr)
+    assert.match(r.stdout, /必需 CI 终态失败/)
+    assert.equal(sqlVal('SELECT COUNT(*) FROM train;'), '0')
+    assert.equal(sqlVal("SELECT COUNT(*) FROM lease WHERE status='registered';"), '2')
+    assert.equal(sqlVal('SELECT COUNT(*) FROM outbox;'), '2')
+    assert.equal(sqlVal(`SELECT kind||':'||status FROM outbox WHERE id='lease:${ticketLeaseId}:ci-failed:${c1}';`), 'alert:delivered')
+    assert.equal(sqlVal(`SELECT kind||':'||status FROM outbox WHERE id='lease:${sessionLeaseId}:ci-failed:${c1}';`), 'alert:delivered')
+    const c1Body = sqlVal(`SELECT body FROM outbox WHERE id='lease:${ticketLeaseId}:ci-failed:${c1}';`)
+    assert.match(c1Body, new RegExp(c1.slice(0, 12)))
+    assert.match(c1Body, /必需 CI 终态失败/)
+    assert.match(c1Body, /V5 selfhost gates=completed\/failure\(push\)/)
+    assert.match(c1Body, /列车已暂缓发车/)
+    assert.match(c1Body, /registered/)
+    assert.equal(sessionRequests.length, 1)
+    assert.match(String(sessionRequests[0]?.body.clientMessageId ?? ''), /^lsc-[0-9a-f]{24}$/)
+    assert.match(readFileSync(ticketComments, 'utf8'), new RegExp(c1.slice(0, 12)))
+
+    // 2. Second & next-hour tick on SAME failed tip c1 -> strict lease_id+tip dedupe, ZERO new outbox or deliveries
+    r = await tick(baseEpoch + 60)
+    assert.equal(r.status, 0, r.stderr)
+    r = await tick(baseEpoch + 3700)
+    assert.equal(r.status, 0, r.stderr)
+    assert.equal(sqlVal('SELECT COUNT(*) FROM outbox;'), '2', 'same failed tip must NEVER spam across ticks or hours')
+    assert.equal(sessionRequests.length, 1, 'session callback must not fire twice for same failed tip')
+    assert.equal((readFileSync(ticketComments, 'utf8').match(/lease-outbox/g) ?? []).length, 1)
+
+    // 3. New failed tip c2 pushed -> new outbox row per ride for c2, delivered in same tick; repeat tick deduplicates
+    const c2 = mk(pushWt, 'c2-also-failing')
+    g(pushWt, 'push', '-q', 'origin', 'feat/v5-selfhost')
+    setRuns([
+      { id: 11, name: 'V5 selfhost gates', path: '.github/workflows/v5-selfhost-gates.yml', head_sha: c2, event: 'push', status: 'completed', conclusion: 'success', created_at: '2026-12-04T10:05:00Z' },
+      { id: 12, name: 'V5 selfhost release gates', path: '.github/workflows/v5-selfhost-release-gates.yml', head_sha: c2, event: 'push', status: 'completed', conclusion: 'timed_out', created_at: '2026-12-04T10:05:00Z' },
+      { id: 13, name: 'V5 selfhost commercial', path: '.github/workflows/v5-selfhost-commercial.yml', head_sha: c2, event: 'push', status: 'completed', conclusion: 'success', created_at: '2026-12-04T10:05:00Z' },
+    ])
+    r = await tick(baseEpoch + 3760)
+    assert.equal(r.status, 0, r.stderr)
+    assert.equal(sqlVal('SELECT COUNT(*) FROM train;'), '0')
+    assert.equal(sqlVal("SELECT COUNT(*) FROM lease WHERE status='registered';"), '2')
+    assert.equal(sqlVal('SELECT COUNT(*) FROM outbox;'), '4', 'new failed tip must emit 1 new outbox per registered ride')
+    assert.equal(sqlVal(`SELECT kind||':'||status FROM outbox WHERE id='lease:${ticketLeaseId}:ci-failed:${c2}';`), 'alert:delivered')
+    assert.equal(sqlVal(`SELECT kind||':'||status FROM outbox WHERE id='lease:${sessionLeaseId}:ci-failed:${c2}';`), 'alert:delivered')
+    const c2Body = sqlVal(`SELECT body FROM outbox WHERE id='lease:${ticketLeaseId}:ci-failed:${c2}';`)
+    assert.match(c2Body, new RegExp(c2.slice(0, 12)))
+    assert.match(c2Body, /V5 selfhost release gates=completed\/timed_out\(push\)/)
+    assert.equal(sessionRequests.length, 2)
+    assert.equal((readFileSync(ticketComments, 'utf8').match(/lease-outbox/g) ?? []).length, 2)
+
+    // Repeat tick on c2 -> still 4
+    r = await tick(baseEpoch + 3800)
+    assert.equal(r.status, 0, r.stderr)
+    assert.equal(sqlVal('SELECT COUNT(*) FROM outbox;'), '4')
+
+    // 4. c2 turns green -> dispatches train and settles BOTH existing registered rides to satisfied
+    setRuns([
+      { id: 21, name: 'V5 selfhost gates', path: '.github/workflows/v5-selfhost-gates.yml', head_sha: c2, event: 'push', status: 'completed', conclusion: 'success', created_at: '2026-12-04T10:10:00Z' },
+      { id: 22, name: 'V5 selfhost release gates', path: '.github/workflows/v5-selfhost-release-gates.yml', head_sha: c2, event: 'push', status: 'completed', conclusion: 'success', created_at: '2026-12-04T10:10:00Z' },
+      { id: 23, name: 'V5 selfhost commercial', path: '.github/workflows/v5-selfhost-commercial.yml', head_sha: c2, event: 'push', status: 'completed', conclusion: 'success', created_at: '2026-12-04T10:10:00Z' },
+    ])
+    r = await tick(baseEpoch + 3830)
+    assert.equal(r.status, 0, r.stderr)
+    assert.equal(sqlVal('SELECT COUNT(*) FROM train;'), '1')
+    for (let i = 0; i < 200; i++) {
+      if (sqlVal('SELECT status FROM train;') === 'committed') break
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    assert.equal(sqlVal('SELECT status FROM train;'), 'committed')
+    r = await tick(baseEpoch + 3860)
+    assert.equal(r.status, 0, r.stderr)
+    assert.equal(sqlVal("SELECT COUNT(*) FROM lease WHERE status='satisfied';"), '2')
   })
 })
 

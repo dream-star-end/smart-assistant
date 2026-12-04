@@ -12,6 +12,7 @@ import {
   type SetStateAction,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -307,6 +308,7 @@ export function CronPanel({ auth }: { auth: AuthSession }) {
   }, []);
 
   useEffect(() => {
+    void reload;
     let alive = true;
     setLoading(true);
     setErr(null);
@@ -837,6 +839,7 @@ export function CronForm({
   simplified?: boolean;
 }) {
   const editing = !!job;
+  const scheduleModeGroupName = useId();
   const preset = editing ? scheduleToPreset(job?.schedule) : null;
   /** 编辑态且还原不出友好预设（一次性/复杂 cron）：要给解释，不能把人直接扔进裸表达式。 */
   const unrestorable = editing && !preset;
@@ -965,21 +968,25 @@ export function CronForm({
               {SCHEDULE_MODE_LABELS.map((opt) => {
                 const selected = mode === opt.value;
                 return (
-                  <button
+                  <label
                     key={opt.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    onClick={() => setMode(opt.value)}
                     className={cn(
-                      "rounded-lg border px-2.5 py-1.5 text-caption font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
+                      "inline-flex cursor-pointer items-center rounded-lg border px-2.5 py-1.5 text-caption font-medium transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring [@media(hover:none)]:min-h-11",
                       selected
                         ? "border-accent/40 bg-accent-soft text-accent"
                         : "border-border bg-surface text-muted hover:border-border-strong hover:text-fg",
                     )}
                   >
+                    <input
+                      type="radio"
+                      name={scheduleModeGroupName}
+                      value={opt.value}
+                      checked={selected}
+                      onChange={() => setMode(opt.value)}
+                      className="sr-only"
+                    />
                     {opt.label}
-                  </button>
+                  </label>
                 );
               })}
             </div>

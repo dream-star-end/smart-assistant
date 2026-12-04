@@ -392,11 +392,29 @@ worker_sha_ci_green() { # <40-hex-sha>
   [[ "$st" == "success" ]]
 }
 
+# 将非终态 CI gate 通知按显式 dedupe_key 写入 outbox（不改变 ride 的 registered 状态；使用白名单 kind=alert）。
+_worker_enqueue_ci_gate_alert() { # <lease_id> <dedupe_key> <body>
+  local rid="$1" key="$2" body="$3" tk="" tt=""
+  if declare -F enqueue_lease_outbox >/dev/null 2>&1; then
+    enqueue_lease_outbox "$rid" alert "$body" "$key" || true
+    return 0
+  fi
+  if declare -F lease_outbox_sql >/dev/null 2>&1 && declare -F lease_callback_target >/dev/null 2>&1 && declare -F lease_tx >/dev/null 2>&1; then
+    IFS=$'\t' read -r tk tt < <(lease_callback_target "$rid")
+    lease_tx <<SQL || { wlog "_worker_enqueue_ci_gate_alert $rid 写失败"; return 0; }
+.bail on
+BEGIN IMMEDIATE;
+$(lease_outbox_sql "$key" "$rid" alert "$tk" "$tt" "$body")
+COMMIT;
+SQL
+  fi
+}
+
 # 发车前对当前远端 tip 执行三态 CI 分类门：
 # - success         → 返回 0，放行建 train / 发车
 # - pending         → 返回 1，绝不建 train、绝不结算 ride 为 failed，保持 registered 等待下一 30s tick
 # - pending_timeout → 返回 1，发告警（仍明确区分超时与真红），绝不误杀 ride 为 CI 红，等待下一 tick
-# - failed          → 返回 1，清晰记录 CI 终态红，不启动注定失败的 deploy
+# - failed          → 返回 1，清晰记录 CI 终态红并按 lease_id+tip 去重写入 alert outbox，保持 ride=registered，不启动注定失败的 deploy
 worker_pre_dispatch_ci_gate() { # <40-hex-tip-sha>
   local tip="$1" out="" st="" detail=""
   worker_ci_precheck_applicable || return 0
@@ -425,6 +443,14 @@ worker_pre_dispatch_ci_gate() { # <40-hex-tip-sha>
       ;;
     failed)
       wlog "✗ [ci-gate] tip ${tip:0:12} 必需 CI 终态失败 ($detail)，拒绝启动注定失败的 deploy（等待修复推送新 tip）"
+      if declare -F lease_sql >/dev/null 2>&1; then
+        local rid="" res="${RESOURCE:-deploy:selfhost}" detail_text="${detail:-unknown}"
+        while read -r rid; do
+          [[ -n "$rid" ]] || continue
+          _worker_enqueue_ci_gate_alert "$rid" "lease:${rid}:ci-failed:${tip}" \
+            "❌ [CI 终态失败] 远端 tip ${tip:0:12} 必需 CI 终态失败（${detail_text}），列车已暂缓发车。你的 ride(${rid}) 仍保持 registered 排队，修复并推送新 tip 过绿后自动发车。"
+        done < <(lease_sql "SELECT id FROM lease WHERE resource='$(lease_q "$res")' AND status='registered' AND mode='ride';" 2>/dev/null || true)
+      fi
       return 1
       ;;
     *)

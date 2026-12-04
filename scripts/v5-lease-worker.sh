@@ -214,12 +214,14 @@ SQL
   wlog "lease $id $from→$to: $detail"
 }
 
-enqueue_lease_outbox() { # <id> <kind> <body>  (不改状态)
-  local tk tt
+enqueue_lease_outbox() { # <id> <kind> <body> [db_key]  (不改状态)
+  local tk tt key="${4:-}"
+  [[ -n "$key" ]] || key="lease:$1:$2:$(lease_sql "SELECT strftime('%Y%m%d%H','now');")"
   IFS=$'\t' read -r tk tt < <(lease_callback_target "$1")
-  lease_tx <<SQL || true
+  lease_tx <<SQL || { wlog "enqueue_lease_outbox $1 $2 写失败"; return 0; }
+.bail on
 BEGIN IMMEDIATE;
-$(lease_outbox_sql "lease:$1:$2:$(lease_sql "SELECT strftime('%Y%m%d%H','now');")" "$1" "$2" "$tk" "$tt" "$3")
+$(lease_outbox_sql "$key" "$1" "$2" "$tk" "$tt" "$3")
 COMMIT;
 SQL
 }

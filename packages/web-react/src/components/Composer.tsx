@@ -73,7 +73,7 @@ import {
 } from "./chat/composerSteeringHelper";
 import { preloadSwarmViews, SwarmPlaybookPopoverLazy } from "./chat/lazyTimelineCards";
 import { RepoPill } from "./github/RepoPill";
-import { IconButton, useToast } from "./ui";
+import { Badge, badgeVariants, IconButton, useToast } from "./ui";
 
 export const WEBSITE_MODE_PLACEHOLDER = "描述你想构建的网站，功能、风格或参考…";
 
@@ -1668,33 +1668,38 @@ export function Composer({
                         title="查看上下文使用情况"
                         onClick={onOpenContextHealth}
                         className={cn(
-                          "oc-btn-tactile inline-flex h-5 shrink-0 items-center gap-0.5 rounded-full border px-1.5 font-mono text-micro tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                          contextPressureBadge.tone === "critical"
-                            ? "border-danger/35 bg-danger-soft/55 text-danger hover:bg-danger-soft/80"
-                            : contextPressureBadge.tone === "warning"
-                              ? "border-warning/35 bg-warning-soft/55 text-warning hover:bg-warning-soft/80"
-                              : "border-border/80 bg-surface/80 text-muted hover:border-border-strong hover:text-fg",
+                          badgeVariants({
+                            tone:
+                              contextPressureBadge.tone === "critical"
+                                ? "danger"
+                                : contextPressureBadge.tone === "warning"
+                                  ? "warning"
+                                  : "neutral",
+                            size: "sm",
+                          }),
+                          "oc-btn-tactile h-5 gap-0.5 px-1.5 font-mono text-micro transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                         )}
                       >
                         <span className="hidden font-sans sm:inline">上下文</span>
                         <span>{contextPressureBadge.pct}%</span>
                       </button>
                     ) : (
-                      <span
+                      <Badge
                         data-testid="composer-tray-context-pill"
                         aria-label={`上下文水位 ${contextPressureBadge.pct}%`}
-                        className={cn(
-                          "inline-flex h-5 shrink-0 items-center gap-0.5 rounded-full border px-1.5 font-mono text-micro tabular-nums",
+                        tone={
                           contextPressureBadge.tone === "critical"
-                            ? "border-danger/35 bg-danger-soft/55 text-danger"
+                            ? "danger"
                             : contextPressureBadge.tone === "warning"
-                              ? "border-warning/35 bg-warning-soft/55 text-warning"
-                              : "border-border/80 bg-surface/80 text-muted",
-                        )}
+                              ? "warning"
+                              : "neutral"
+                        }
+                        size="sm"
+                        className="h-5 gap-0.5 px-1.5 font-mono text-micro"
                       >
                         <span className="hidden font-sans sm:inline">上下文</span>
                         <span>{contextPressureBadge.pct}%</span>
-                      </span>
+                      </Badge>
                     ))}
                   {elapsedLabel && (
                     <span

@@ -23,7 +23,7 @@ import { Sidebar } from "../src/components/Sidebar";
 import { CommunityTutorials } from "../src/components/tutorials/CommunityTutorials";
 import { MessageFeedbackDialog } from "../src/components/chat/MessageFeedbackDialog";
 import { TurnCostReminder } from "../src/components/chat/TurnCostReminder";
-import { MemoryPanel } from "../src/components/manage/MemoryPanel";
+import { MemoryWorkspaceView } from "../src/components/manage/MemoryWorkspaceView";
 import { MediaTaskCenter } from "../src/components/MediaTaskCenter";
 import { Markdown } from "../src/components/Markdown";
 import { MessageList, MessageRenderer } from "../src/components/MessageRenderer";
@@ -590,7 +590,8 @@ createRoot(document.getElementById("memory-report-root")!).render(
   <StrictMode>
     <TooltipProvider>
       <ToastProvider>
-        <MemoryPanel
+        <MemoryWorkspaceView
+          embedded
           auth={memoryAuth}
           agentId="main"
           agents={[{ id: "main", name: "全能助手" }]}
@@ -3764,6 +3765,8 @@ function SettingsShellProbe() {
       <SettingsCenter
         open={open}
         auth={createMemoryAuthSession(() => {}, "settings-shell-token")}
+        agentId="main"
+        agents={[{ id: "main", name: "全能助手" }]}
         user={DENSITY_USER}
         theme="light"
         onClose={() => setOpen(false)}

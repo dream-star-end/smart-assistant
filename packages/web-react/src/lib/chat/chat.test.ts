@@ -6987,6 +6987,7 @@ describe("ChatSocket interrupted continuation", () => {
         ...oldRows[2],
         _errorCardSnapshot: expect.objectContaining({ disposition: "card" }),
         _recoverySkippedNotice: "未从断点继续：会话已有更新，原任务仍已保留。请在最新消息后再试。",
+        _recoverySkippedReason: "source_not_latest",
       },
     ]);
     expect(sock.getTransientNotice("s-auto-checkpoint")).toBeNull();
