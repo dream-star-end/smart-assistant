@@ -1,4 +1,6 @@
 import { WebSocket, type RawData } from "ws";
+import { reconcileDrainedCodexJournal } from "../../billing/finalizeJournalReconciler.js";
+import { releasePreCheck } from "../../billing/preCheck.js";
 import { closePendingZcodeAudits, zcodeCleanupTerminal } from "../../billing/zcodeExternalAudit.js";
 import { isContainerStopFenced } from "../../dispatch/containerStopFence.js";
 import { hasBrowserActivity } from "../containerLinkPolicy.js";
@@ -31,6 +33,7 @@ import { isGrokEngineKind } from "./enginePolicy.js";
 import type {
   AdmittedDispatch,
   BridgeConnectionCtx,
+  CodexTurnSnapshot,
   EnrichmentDispatchState,
 } from "./types.js";
 import {
@@ -365,6 +368,59 @@ export function finalCleanup(ctx: BridgeConnectionCtx, finalCause: BridgeCloseCa
   });
 }
 
+function reconcileOrFailDrainedCodexTurn(
+  ctx: BridgeConnectionCtx,
+  requestId: string,
+  snap: CodexTurnSnapshot,
+): void {
+  const pgPool = ctx.shared.deps.pgPool;
+  if (!pgPool || snap.dispatchId === null) {
+    recordBillingRecovery(ctx, requestId, "failed", snap);
+    return;
+  }
+  const dispatchId = snap.dispatchId;
+  const preCheckRedis = ctx.shared.deps.preCheckRedis;
+  ctx.shared.trackRecoveryPromise(
+    (async () => {
+      try {
+        const outcome = await reconcileDrainedCodexJournal(pgPool, {
+          requestId,
+          userId: ctx.uid,
+          dispatchId,
+          attemptNo: snap.attemptNo,
+        });
+        if (outcome.kind === "aborted" || outcome.kind === "already_aborted") {
+          if (preCheckRedis) {
+            await releasePreCheck(preCheckRedis, snap.reservation).catch((err) => {
+              void err;
+            });
+          }
+          if (outcome.kind === "aborted") {
+            ctx.bridgeLog?.info(
+              "user-chat-bridge: drain aborted terminal no-billing codex journal",
+              { requestId, dispatchId, failureCode: outcome.failureCode },
+            );
+          }
+          recordBillingRecovery(ctx, requestId, "abandoned", snap, 2);
+          return;
+        }
+        if (outcome.kind === "already_committed") {
+          recordBillingRecovery(ctx, requestId, "recovered", snap, 2);
+          return;
+        }
+        recordBillingRecovery(ctx, requestId, "failed", snap);
+      } catch (err) {
+        ctx.bridgeLog?.warn("user-chat-bridge: drain journal reconciliation failed", {
+          requestId,
+          dispatchId,
+          err: (err as Error)?.message ?? String(err),
+        });
+        recordBillingRecovery(ctx, requestId, "failed", snap);
+      }
+    })(),
+  );
+}
+
 function expireDrain(ctx: BridgeConnectionCtx, message: string): void {
   ctx.bridgeLog?.warn(message, {
     leftover: ctx.inflightCodexTurns.size,
@@ -372,8 +428,9 @@ function expireDrain(ctx: BridgeConnectionCtx, message: string): void {
     preparationLeftover: ctx.preparationInFlight,
     openStreamLeftover: ctx.linkHandle?.streams.size ?? 0,
   });
-  for (const [requestId, snap] of ctx.inflightCodexTurns) {
-    recordBillingRecovery(ctx, requestId, "failed", snap);
+  const leftoverTurns = [...ctx.inflightCodexTurns.entries()];
+  for (const [requestId, snap] of leftoverTurns) {
+    reconcileOrFailDrainedCodexTurn(ctx, requestId, snap);
   }
   terminalizeAllEnriching(ctx);
   finalCleanup(ctx, ctx.drainCause ?? "client_close");

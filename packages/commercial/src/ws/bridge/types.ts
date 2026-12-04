@@ -6,6 +6,7 @@ import type {
 } from "@openclaude/protocol";
 import type { TokenUsage } from "../../billing/calculator.js";
 import type { CodexFinalizeHandle } from "../../billing/codexFinalizer.js";
+import type { ReservationHandle } from "../../billing/preCheck.js";
 import type { ModelPricing, PricingCache } from "../../billing/pricing.js";
 import type { BillingAuthorityStamp, JournalFailureCode } from "../../billing/proxyBilling.js";
 import type { ClaimedRecoveryJob } from "../../dispatch/turnRecoveryStore.js";
@@ -84,6 +85,9 @@ export interface CodexTurnSnapshot {
   accountId: bigint;
   traceId: string;
   codexRouteToken: string | null;
+  dispatchId: string | null;
+  attemptNo: number | null;
+  reservation: ReservationHandle;
   releaseBridgeTurnState?: (reason: string) => boolean;
   authority: BillingAuthorityStamp | null;
   authorityTurnId: string | null;

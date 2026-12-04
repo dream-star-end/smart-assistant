@@ -144,6 +144,7 @@ interface FakeJournalRow {
   ctx: Record<string, unknown>;
   precheck_credits: string;
   error_msg: string | null;
+  failure_code?: string | null;
 }
 
 interface FakePoolControl {
@@ -156,6 +157,12 @@ interface FakePoolControl {
   ledgerAmounts: string[];
   /** Existing pending/component attribution visible after a committed settle. */
   attributionCredits: Map<string, string>;
+  /** Recorded product_friction_events upserts (stage/code/outcome/attempts). */
+  frictionEvents: Array<{ stage: string; code: string; outcome: string; attempts: number }>;
+  /** Simulated terminal zero-billing dispatches for OCV5-926 drain reconciliation tests. */
+  drainedTerminalDispatches: Map<string, { failureCode: "USER_CANCELLED" | "RUNNER_CRASHED" }>;
+  /** Simulated usage_records presence for OCV5-926 CAS guard tests. */
+  usageByRequestId: Set<string>;
 }
 
 function makeFakePool(opts: { userBalance?: bigint; periodCredits?: bigint | null; cursorEligible?: boolean } = {}): FakePoolControl {
@@ -165,6 +172,9 @@ function makeFakePool(opts: { userBalance?: bigint; periodCredits?: bigint | nul
   const journalRows = new Map<string, FakeJournalRow>();
   const attributionCredits = new Map<string, string>();
   const ledgerAmounts: string[] = [];
+  const frictionEvents: Array<{ stage: string; code: string; outcome: string; attempts: number }> = [];
+  const drainedTerminalDispatches = new Map<string, { failureCode: "USER_CANCELLED" | "RUNNER_CRASHED" }>();
+  const usageByRequestId = new Set<string>();
 
   function record(sql: string, params: unknown[] | undefined): void {
     queries.push({ sql, params });
@@ -335,7 +345,57 @@ function makeFakePool(opts: { userBalance?: bigint; periodCredits?: bigint | nul
           rowCount: 1,
         };
       }
+      if (trimmed.startsWith("INSERT INTO product_friction_events")) {
+        const values = params as unknown[];
+        frictionEvents.push({
+          stage: String(values[3] ?? ""),
+          code: String(values[4] ?? ""),
+          outcome: String(values[5] ?? ""),
+          attempts: Number(values[6] ?? 1),
+        });
+        return { rows: [], rowCount: 1 };
+      }
       if (trimmed.includes("UPDATE product_friction_events")) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (trimmed.startsWith("SELECT rfj.state,") && trimmed.includes("AS has_usage")) {
+        const values = params as unknown[];
+        const reqId = String(values[0] ?? "");
+        const uid = String(values[1] ?? "");
+        const row = journalRows.get(reqId);
+        if (!row || row.user_id !== uid) return { rows: [], rowCount: 0 };
+        return {
+          rows: [{ state: row.state, has_usage: usageByRequestId.has(reqId) }],
+          rowCount: 1,
+        };
+      }
+      if (
+        trimmed.startsWith("UPDATE request_finalize_journal rfj") &&
+        trimmed.includes("FROM turn_dispatches td")
+      ) {
+        const values = params as unknown[];
+        const reqId = String(values[0] ?? "");
+        const uid = String(values[1] ?? "");
+        const dispatchId = String(values[2] ?? "");
+        const userCancelledMsg = String(values[3] ?? "");
+        const terminalMsg = String(values[4] ?? "");
+        const row = journalRows.get(reqId);
+        const term = drainedTerminalDispatches.get(dispatchId);
+        if (
+          row !== undefined &&
+          row.user_id === uid &&
+          row.dispatch_id === dispatchId &&
+          row.state === "inflight" &&
+          !usageByRequestId.has(reqId) &&
+          term !== undefined
+        ) {
+          const fc = term.failureCode === "USER_CANCELLED" ? "USER_CANCELLED" : "INTERNAL_ERROR";
+          row.state = "aborted";
+          row.failure_code = fc;
+          row.error_msg = fc === "USER_CANCELLED" ? userCancelledMsg : terminalMsg;
+          delete row.ctx.settlementClaimId;
+          return { rows: [{ failure_code: fc }], rowCount: 1 };
+        }
         return { rows: [], rowCount: 0 };
       }
       if (trimmed.startsWith("SELECT state, user_id, dispatch_id, attempt_no, ctx")) {
@@ -453,7 +513,16 @@ function makeFakePool(opts: { userBalance?: bigint; periodCredits?: bigint | nul
     async end(): Promise<void> { /* noop for tests */ },
   };
 
-  return { pool: fakePool as Pool, queries, journalRows, attributionCredits, ledgerAmounts };
+  return {
+    pool: fakePool as Pool,
+    queries,
+    journalRows,
+    attributionCredits,
+    ledgerAmounts,
+    frictionEvents,
+    drainedTerminalDispatches,
+    usageByRequestId,
+  };
 }
 
 // ---------- 模型执行权威夹具(签发边界 epoch 重读 / journal 补偿用) ----------
@@ -4524,6 +4593,204 @@ describe("OCV5-798 userChatBridge Codex speed tiers (readOnly / alias / capabili
       if (prevMax === undefined) Reflect.deleteProperty(process.env, "CODEX_SESSION_MAX_MS");
       else process.env.CODEX_SESSION_MAX_MS = prevMax;
       await stopRig(rigOauth);
+    }
+  });
+});
+
+describe("OCV5-926: expireDrain reconciles terminal zero-billing Codex journals without harming active or billed turns", () => {
+  const makeAdmit = (reqId: string, dispatchId: string): NonNullable<UserChatBridgeDeps["admitUserTurn"]> =>
+    async (input) => {
+      const now = new Date();
+      return {
+        kind: "admitted",
+        workspaceMode: "legacy",
+        takeover: false,
+        dispatch: {
+          traceId: input.traceId ?? null,
+          dispatchId,
+          userId: input.uid,
+          sessionId: input.sessionId,
+          clientMessageId: input.clientMessageId,
+          agentId: input.agentId,
+          model: input.model,
+          requestHash: input.requestHash,
+          billingRequestId: reqId,
+          attemptNo: 1,
+          status: "admitted",
+          outcome: null,
+          failureCode: null,
+          conflictReason: null,
+          resolution: null,
+          resolvedAt: null,
+          clientNotified: false,
+          ownerId: input.ownerId,
+          leaseEpoch: 1,
+          leaseUntil: new Date(now.getTime() + 90_000),
+          anchorSeq: 1n,
+          admittedAt: now,
+          acceptedAt: null,
+          terminalAt: null,
+          lastAttemptAt: now,
+        },
+      };
+    };
+
+  test("USER_CANCELLED + WS close expireDrain aborts terminal zero-billing journal, releases preCheck, and records abandoned", async () => {
+    const prevDrain = process.env.DRAIN_BILLING_MS;
+    const prevDispatchDrain = process.env.OC_DISPATCH_DRAIN_MS;
+    process.env.DRAIN_BILLING_MS = "120";
+    process.env.OC_DISPATCH_DRAIN_MS = "120";
+    const reqId = "926a".repeat(8);
+    const dispatchId = "92600000-0000-4000-8000-000000000001";
+    const poolCtrl = makeFakePool({ userBalance: 1_000_000n });
+    const rig = await startRig({
+      poolCtrl,
+      modelAuthority: true,
+      admitUserTurn: makeAdmit(reqId, dispatchId),
+    });
+    try {
+      const containerOpenP = waitNextContainerSocket(rig);
+      const ws = openClient(rig.gatewayPort, await makeJwt("15"));
+      await waitOpen(ws);
+      const containerWs = await containerOpenP;
+
+      ws.send(JSON.stringify({
+        type: "inbound.message",
+        channel: "webchat",
+        peer: { id: "p-ocv5-926-cancel", kind: "dm" },
+        clientMessageId: "cmid-ocv5-926-cancel",
+        agentId: "codex",
+        model: "gpt-5.6-sol",
+        content: { text: "hello" },
+        ts: Date.now(),
+      }));
+      const fwd = JSON.parse((await waitContainerNextFrame(containerWs)).data) as Record<string, unknown>;
+      assert.equal(fwd.requestId, reqId);
+      assert.equal(poolCtrl.journalRows.get(reqId)?.state, "inflight");
+
+      // Simulate container completing early USER_CANCELLED with finalized empty-billing tape.
+      poolCtrl.drainedTerminalDispatches.set(dispatchId, { failureCode: "USER_CANCELLED" });
+      ws.close();
+
+      assert.equal(await waitContainerClose(containerWs, 2_000), true);
+      await waitUntil(() => poolCtrl.journalRows.get(reqId)?.state === "aborted", 2_000);
+      const row = poolCtrl.journalRows.get(reqId);
+      assert.equal(row?.state, "aborted");
+      assert.equal(row?.failure_code, "USER_CANCELLED");
+      assert.equal(row?.error_msg, permanentCodexWaiverReason("user_cancelled_ws_detached"));
+
+      await waitUntil(
+        () => poolCtrl.frictionEvents.some((e) => e.stage === "billing_recovery" && e.outcome === "abandoned"),
+        2_000,
+      );
+      const outcomes = poolCtrl.frictionEvents
+        .filter((e) => e.stage === "billing_recovery")
+        .map((e) => e.outcome);
+      assert.ok(outcomes.includes("abandoned"), `expected abandoned billing_recovery, got ${JSON.stringify(outcomes)}`);
+      assert.ok(!outcomes.includes("failed"), `must not record failed for proven cancelled zero-billing drain, got ${JSON.stringify(outcomes)}`);
+    } finally {
+      if (prevDrain === undefined) Reflect.deleteProperty(process.env, "DRAIN_BILLING_MS");
+      else process.env.DRAIN_BILLING_MS = prevDrain;
+      if (prevDispatchDrain === undefined) Reflect.deleteProperty(process.env, "OC_DISPATCH_DRAIN_MS");
+      else process.env.OC_DISPATCH_DRAIN_MS = prevDispatchDrain;
+      await stopRig(rig);
+    }
+  });
+
+  test("active non-terminal turn + WS close expireDrain leaves journal inflight and records failed", async () => {
+    const prevDrain = process.env.DRAIN_BILLING_MS;
+    const prevDispatchDrain = process.env.OC_DISPATCH_DRAIN_MS;
+    process.env.DRAIN_BILLING_MS = "120";
+    process.env.OC_DISPATCH_DRAIN_MS = "120";
+    const reqId = "926b".repeat(8);
+    const dispatchId = "92600000-0000-4000-8000-000000000002";
+    const poolCtrl = makeFakePool({ userBalance: 1_000_000n });
+    const rig = await startRig({
+      poolCtrl,
+      modelAuthority: true,
+      admitUserTurn: makeAdmit(reqId, dispatchId),
+    });
+    try {
+      const containerOpenP = waitNextContainerSocket(rig);
+      const ws = openClient(rig.gatewayPort, await makeJwt("15"));
+      await waitOpen(ws);
+      const containerWs = await containerOpenP;
+
+      ws.send(JSON.stringify({
+        type: "inbound.message",
+        channel: "webchat",
+        peer: { id: "p-ocv5-926-live", kind: "dm" },
+        clientMessageId: "cmid-ocv5-926-live",
+        agentId: "codex",
+        model: "gpt-5.6-sol",
+        content: { text: "still running" },
+        ts: Date.now(),
+      }));
+      await waitContainerNextFrame(containerWs);
+      ws.close();
+
+      assert.equal(await waitContainerClose(containerWs, 2_000), true);
+      await waitUntil(
+        () => poolCtrl.frictionEvents.some((e) => e.stage === "billing_recovery" && e.outcome === "failed"),
+        2_000,
+      );
+      assert.equal(poolCtrl.journalRows.get(reqId)?.state, "inflight");
+    } finally {
+      if (prevDrain === undefined) Reflect.deleteProperty(process.env, "DRAIN_BILLING_MS");
+      else process.env.DRAIN_BILLING_MS = prevDrain;
+      if (prevDispatchDrain === undefined) Reflect.deleteProperty(process.env, "OC_DISPATCH_DRAIN_MS");
+      else process.env.OC_DISPATCH_DRAIN_MS = prevDispatchDrain;
+      await stopRig(rig);
+    }
+  });
+
+  test("already-billed (usage present) turn + WS close expireDrain never aborts and records recovered", async () => {
+    const prevDrain = process.env.DRAIN_BILLING_MS;
+    const prevDispatchDrain = process.env.OC_DISPATCH_DRAIN_MS;
+    process.env.DRAIN_BILLING_MS = "120";
+    process.env.OC_DISPATCH_DRAIN_MS = "120";
+    const reqId = "926c".repeat(8);
+    const dispatchId = "92600000-0000-4000-8000-000000000003";
+    const poolCtrl = makeFakePool({ userBalance: 1_000_000n });
+    const rig = await startRig({
+      poolCtrl,
+      modelAuthority: true,
+      admitUserTurn: makeAdmit(reqId, dispatchId),
+    });
+    try {
+      const containerOpenP = waitNextContainerSocket(rig);
+      const ws = openClient(rig.gatewayPort, await makeJwt("15"));
+      await waitOpen(ws);
+      const containerWs = await containerOpenP;
+
+      ws.send(JSON.stringify({
+        type: "inbound.message",
+        channel: "webchat",
+        peer: { id: "p-ocv5-926-billed", kind: "dm" },
+        clientMessageId: "cmid-ocv5-926-billed",
+        agentId: "codex",
+        model: "gpt-5.6-sol",
+        content: { text: "already billed" },
+        ts: Date.now(),
+      }));
+      await waitContainerNextFrame(containerWs);
+      // Mark usage present (e.g. settled via durable tape before drain expired)
+      poolCtrl.usageByRequestId.add(reqId);
+      poolCtrl.drainedTerminalDispatches.set(dispatchId, { failureCode: "USER_CANCELLED" });
+      ws.close();
+
+      assert.equal(await waitContainerClose(containerWs, 2_000), true);
+      await waitUntil(
+        () => poolCtrl.frictionEvents.some((e) => e.stage === "billing_recovery" && e.outcome === "recovered"),
+        2_000,
+      );
+      assert.equal(poolCtrl.journalRows.get(reqId)?.state, "inflight", "must NEVER abort a journal with usage_records");
+    } finally {
+      if (prevDrain === undefined) Reflect.deleteProperty(process.env, "DRAIN_BILLING_MS");
+      else process.env.DRAIN_BILLING_MS = prevDrain;
+      if (prevDispatchDrain === undefined) Reflect.deleteProperty(process.env, "OC_DISPATCH_DRAIN_MS");
+      else process.env.OC_DISPATCH_DRAIN_MS = prevDispatchDrain;
+      await stopRig(rig);
     }
   });
 });
