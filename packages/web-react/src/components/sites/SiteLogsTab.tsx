@@ -44,6 +44,13 @@ function streamBadgeTone(
   return "neutral";
 }
 
+function formatStreamLabel(stream: string): string {
+  if (stream === "http") return "请求";
+  if (stream === "stdout") return "输出";
+  if (stream === "stderr") return "异常";
+  return stream;
+}
+
 function statusBadgeTone(status: number): "success" | "warning" | "danger" {
   if (status >= 500) return "danger";
   if (status >= 400) return "warning";
@@ -62,6 +69,7 @@ function filterRuntimeLogs(
     const haystack = [
       entry.message,
       entry.stream,
+      formatStreamLabel(entry.stream),
       entry.level,
       entry.method ?? "",
       entry.path ?? "",
@@ -96,7 +104,7 @@ function SiteLogsToolbar({
         <div>
           <h3 className="text-section font-semibold text-fg">运行日志</h3>
           <p className="text-caption text-muted">
-            实时采集最近 200 条服务端 stdout / stderr 与 HTTP 请求耗时状态（敏感密钥已自动脱敏）
+            查看网站最近的访问请求与异常记录（敏感信息已自动脱敏）
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -106,7 +114,7 @@ function SiteLogsToolbar({
             value={levelFilter}
             onValueChange={onLevelFilterChange}
             options={[
-              { value: "all", label: "全部日志" },
+              { value: "all", label: "全部记录" },
               { value: "error", label: "仅看错误" },
             ]}
           />
@@ -133,7 +141,7 @@ function SiteLogsToolbar({
           type="search"
           value={keyword}
           aria-label="搜索运行日志"
-          placeholder="搜索接口路径、HTTP 状态码或输出内容…"
+          placeholder="搜索页面路径、状态或日志内容…"
           className="pl-9"
           onChange={(e) => onKeywordChange(e.target.value)}
         />
@@ -150,8 +158,8 @@ function SiteLogEntryRow({ entry }: { entry: SiteRuntimeLogEntry }) {
         <span className="font-mono text-caption tabular-nums text-faint">
           {formatLogTimestamp(entry.ts)}
         </span>
-        <Badge tone={streamBadgeTone(entry)} size="sm" className="font-mono uppercase">
-          {entry.stream}
+        <Badge tone={streamBadgeTone(entry)} size="sm">
+          {formatStreamLabel(entry.stream)}
         </Badge>
       </div>
 
@@ -193,23 +201,23 @@ function SiteLogsListShell({
 }: SiteLogsListShellProps) {
   const emptyTitle =
     logs.length === 0
-      ? "暂无运行日志"
+      ? "暂无运行记录"
       : levelFilter === "error"
-        ? "当前没有错误日志"
-        : "没有匹配的日志记录";
+        ? "当前没有异常记录"
+        : "没有匹配的运行记录";
   const emptyHint =
     logs.length === 0
-      ? "当站点服务端 API 被调用、打印 console 日志或运行定时任务后，最近 200 条记录会实时呈现在此。"
-      : "尝试清空搜索关键词或切换为「全部日志」查看完整输出。";
+      ? "当访客访问网站接口、触发定时任务或产生运行输出时，最近记录会自动展示在这里。"
+      : "尝试清空搜索关键词或切换为「全部记录」查看完整内容。";
 
   return (
-    <div className="oc-code-shell">
-      <div className="oc-code-shell-header flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+    <div className="oc-surface-card overflow-hidden rounded-2xl">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-bg/50 px-4 py-3">
         <div className="flex items-center gap-2">
           <span className="oc-icon-badge oc-icon-badge-info size-6 rounded-md" aria-hidden="true">
             <Terminal size={13} strokeWidth={1.75} />
           </span>
-          <span className="text-body font-medium text-fg">边缘沙箱日志环</span>
+          <span className="text-body font-medium text-fg">最近运行记录</span>
         </div>
         <Badge tone="neutral" size="sm">
           显示 {filteredLogs.length} / {logs.length} 条
@@ -265,7 +273,7 @@ export function SiteLogsTab({ auth, slug }: { auth: AuthSession; slug: string })
         setLogs(res.logs ?? []);
       } catch (e) {
         if (slugRef.current !== reqSlug || reqIdRef.current !== reqId) return;
-        setErr(apiErrorMessage(e, "加载站点运行日志失败"));
+        setErr(apiErrorMessage(e, "加载网站运行日志失败"));
       } finally {
         if (slugRef.current === reqSlug && reqIdRef.current === reqId) setLoading(false);
       }

@@ -2,8 +2,8 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { ToastProvider } from "../ui";
 import type { AuthSession, SitesSummaryResponse, UserSiteItem } from "../../lib/types";
+import { ToastProvider } from "../ui";
 import { SitesWorkspaceView } from "./SitesWorkspaceView";
 
 const AUTH: AuthSession = {
@@ -86,6 +86,12 @@ describe("SitesWorkspaceView", () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    localStorage.clear();
+    Object.assign(navigator, {
+      clipboard: {
+        writeText: vi.fn(async () => undefined),
+      },
+    });
     fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = (init?.method ?? "GET").toUpperCase();
@@ -146,6 +152,10 @@ describe("SitesWorkspaceView", () => {
             },
           ],
         });
+      }
+      if (url === "/api/sites/demo-app" && method === "PATCH") {
+        const patch = JSON.parse(String(init?.body ?? "{}")) as Partial<UserSiteItem>;
+        return okJson({ site: { ...SITE_PUBLIC, ...patch } });
       }
       if (url === "/api/sites/demo-app/rename" && method === "POST") {
         return okJson({
@@ -238,7 +248,7 @@ describe("SitesWorkspaceView", () => {
     expect(onSelectSlug).toHaveBeenCalledWith("demo-app");
   });
 
-  test("detail view manages secret env vars, slug rename, analytics window toggle, and DB tables", async () => {
+  test("detail view covers 4 tabs, overview copy link, inline visibility, Advanced env vars, slug rename, analytics, and DB tables", async () => {
     const onSelectSlug = vi.fn();
     const onEditSite = vi.fn();
     function StatefulHost() {
@@ -261,10 +271,52 @@ describe("SitesWorkspaceView", () => {
     render(<StatefulHost />);
 
     expect(await screen.findByRole("heading", { name: "知行实验室" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    expect(screen.getByRole("button", { name: "网站" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "打开网站" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "点选修改" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "对话修改" }));
     expect(onEditSite).toHaveBeenCalledWith(expect.objectContaining({ slug: "demo-app" }));
 
-    // Secret env var masked -> 替换密钥 -> PUT /env
+    // Overview card one-click copy link
+    fireEvent.click(screen.getByRole("button", { name: "复制链接" }));
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith("https://demo-app.congjianai.com");
+    expect(await screen.findByRole("button", { name: "已复制" })).toBeInTheDocument();
+
+    // 4 main tabs
+    expect(screen.getByRole("tab", { name: "设置" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "访问数据" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "协作" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "高级" })).toBeInTheDocument();
+
+    // Inline visibility switching on Settings tab (公开访问 / 口令保护 / 暂不公开)
+    fireEvent.click(screen.getByRole("radio", { name: /口令保护/ }));
+    expect(screen.getByLabelText("访问口令")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: /暂不公开/ }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/sites/demo-app",
+        expect.objectContaining({
+          method: "PATCH",
+          body: JSON.stringify({ visibility: "disabled" }),
+        }),
+      );
+    });
+    const publicRadio = screen.getByRole("radio", { name: /公开访问/ });
+    await waitFor(() => expect(publicRadio).toBeEnabled());
+    fireEvent.click(publicRadio);
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/sites/demo-app",
+        expect.objectContaining({
+          method: "PATCH",
+          body: JSON.stringify({ visibility: "public" }),
+        }),
+      );
+    });
+
+    // Secret env var masked -> 高级 -> 密钥与变量 -> 替换密钥 -> PUT /env
+    fireEvent.click(screen.getByRole("tab", { name: "高级" }));
+    fireEvent.click(screen.getByRole("radio", { name: "密钥与变量" }));
     expect(screen.getByDisplayValue("DEEPSEEK_API_KEY")).toBeInTheDocument();
     expect(screen.getByDisplayValue("true")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "替换密钥" }));
@@ -279,25 +331,27 @@ describe("SitesWorkspaceView", () => {
       );
     });
 
-    // Rename slug via 更改 modal
-    fireEvent.click(screen.getByRole("button", { name: "更改" }));
+    // Rename slug via 修改网址 modal on Settings tab
+    fireEvent.click(screen.getByRole("tab", { name: "设置" }));
+    fireEvent.click(screen.getByRole("button", { name: "修改网址" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.change(within(dialog).getByPlaceholderText("my-awesome-site"), {
       target: { value: "demo-app-v2" },
     });
-    fireEvent.click(within(dialog).getByRole("button", { name: "确认更改" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认修改" }));
     await waitFor(() => {
       expect(onSelectSlug).toHaveBeenCalledWith("demo-app-v2");
     });
 
     // Analytics tab + 7-day toggle
-    fireEvent.click(screen.getByRole("tab", { name: "分析" }));
+    fireEvent.click(screen.getByRole("tab", { name: "访问数据" }));
     expect(await screen.findByText("33")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("radio", { name: "7 天" }));
     expect(await screen.findByText("15")).toBeInTheDocument();
 
-    // Database tab + table switching
-    fireEvent.click(screen.getByRole("tab", { name: "数据库" }));
+    // Advanced -> 数据表 + table switching
+    fireEvent.click(screen.getByRole("tab", { name: "高级" }));
+    fireEvent.click(screen.getByRole("radio", { name: "数据表" }));
     expect(await screen.findByText("req-1")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /notes/ }));
     expect(await screen.findByText("First note")).toBeInTheDocument();
@@ -323,6 +377,8 @@ describe("SitesWorkspaceView", () => {
     }
     render(<SwitchHost />);
     expect(await screen.findByRole("heading", { name: "知行实验室" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "高级" }));
+    fireEvent.click(screen.getByRole("radio", { name: "密钥与变量" }));
     fireEvent.click(screen.getByRole("button", { name: "添加变量" }));
     fireEvent.change(screen.getByLabelText("新环境变量名"), { target: { value: "LEAK_KEY" } });
     fireEvent.change(screen.getByLabelText("新环境变量值"), { target: { value: "secret-a" } });
@@ -332,11 +388,11 @@ describe("SitesWorkspaceView", () => {
     expect(screen.queryByLabelText("新环境变量名")).not.toBeInTheDocument();
     expect(screen.queryByDisplayValue("LEAK_KEY")).not.toBeInTheDocument();
 
-    expect(screen.getByText("待验证 DNS")).toBeInTheDocument();
+    expect(screen.getByText("待验证")).toBeInTheDocument();
     const verifyBtn = screen.getByRole("button", { name: "验证域名" });
     await waitFor(() => expect(verifyBtn).toBeEnabled());
     fireEvent.click(verifyBtn);
-    expect(await screen.findByText("已验证")).toBeInTheDocument();
+    expect(await screen.findByText("已启用")).toBeInTheDocument();
   });
 
   test("supports shared-with-me filter, Share tab (email + invite links), and Live Edit modal annotations", async () => {
@@ -452,8 +508,17 @@ describe("SitesWorkspaceView", () => {
     fireEvent.click(screen.getByText("知行实验室"));
     expect(await screen.findByRole("heading", { name: "知行实验室" })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("tab", { name: "共享" }));
+    fireEvent.click(screen.getByRole("tab", { name: "协作" }));
     expect(await screen.findByText("dev@example.com")).toBeInTheDocument();
+    expect(screen.getAllByText("可编辑").length).toBeGreaterThanOrEqual(1);
+
+    // 开发者终端命令 is collapsed by default
+    const cliToggle = screen.getByRole("button", { name: /开发者终端命令/ });
+    expect(cliToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText(/oc-site pull demo-app/)).not.toBeInTheDocument();
+    fireEvent.click(cliToggle);
+    expect(cliToggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText(/oc-site pull demo-app/)).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("协作者邮箱"), {
       target: { value: "newbie@example.com" },
@@ -474,7 +539,7 @@ describe("SitesWorkspaceView", () => {
     });
 
     // Open Live Edit modal -> simulate iframe ready & element selection -> add comment -> apply to chat!
-    fireEvent.click(screen.getByRole("button", { name: "实时编辑" }));
+    fireEvent.click(screen.getByRole("button", { name: "点选修改" }));
     const iframe = (await screen.findByTitle("站点实时编辑预览：知行实验室")) as HTMLIFrameElement;
 
     window.dispatchEvent(
@@ -511,6 +576,8 @@ describe("SitesWorkspaceView", () => {
       }),
     );
 
+    expect(await screen.findByText("欢迎来到知行实验室")).toBeInTheDocument();
+    expect(screen.getByText("标题")).toBeInTheDocument();
     fireEvent.change(await screen.findByLabelText("描述网页修改"), {
       target: { value: "把标题改成更醒目的渐变色" },
     });
@@ -569,14 +636,19 @@ describe("SitesWorkspaceView", () => {
     );
 
     expect(await screen.findByRole("heading", { name: "协作站点" })).toBeInTheDocument();
-    // Back button uses unified "站点" terminology and thumb mounts zero iframes
-    expect(screen.getByRole("button", { name: "站点" })).toBeInTheDocument();
+    // Back button uses unified "网站" terminology and thumb mounts zero iframes
+    expect(screen.getByRole("button", { name: "网站" })).toBeInTheDocument();
     expect(document.querySelectorAll("iframe")).toHaveLength(0);
     // Owner-only controls must be hidden for editor
-    expect(screen.queryByRole("button", { name: "删除站点" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "删除网站" })).not.toBeInTheDocument();
+
+    // Advanced -> 密钥与变量 hides owner-only add env button
+    fireEvent.click(screen.getByRole("tab", { name: "高级" }));
+    fireEvent.click(screen.getByRole("radio", { name: "密钥与变量" }));
     expect(screen.queryByRole("button", { name: "添加变量" })).not.toBeInTheDocument();
 
-    // Editor can toggle SPA mode directly in general settings
+    // Editor can switch to 高级 -> 开发与接入 and toggle SPA mode independently
+    fireEvent.click(screen.getByRole("radio", { name: "开发与接入" }));
     const spaSwitch = screen.getByRole("switch", { name: "SPA 单页应用路由开关" });
     expect(spaSwitch).not.toBeDisabled();
     fireEvent.click(spaSwitch);
@@ -609,17 +681,21 @@ describe("SitesWorkspaceView", () => {
     expect(document.querySelectorAll("iframe")).toHaveLength(0);
     expect(screen.getByRole("button", { name: "网格视图" })).toHaveAttribute("aria-pressed", "true");
 
-    // Collapsible featured promo banner with unified "网站" terminology
+    // Collapsible featured promo banner: defaults to collapsed when sites exist, remembers toggle in localStorage
     expect(screen.getByRole("heading", { level: 1, name: "网站" })).toBeInTheDocument();
+    expect(screen.getByTestId("sites-featured-banner-collapsed")).toBeInTheDocument();
+    expect(screen.queryByTestId("sites-featured-banner")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "展开横幅" }));
     const banner = screen.getByTestId("sites-featured-banner");
-    expect(within(banner).getByText("用内置 AI 与持久化数据库让你的网站更聪明")).toBeInTheDocument();
-    fireEvent.click(within(banner).getByRole("button", { name: /创建新网站/ }));
+    expect(within(banner).getByText("一句话，做出你的专属网站")).toBeInTheDocument();
+    expect(localStorage.getItem("oc.sites.bannerCollapsed")).toBe("false");
+    fireEvent.click(within(banner).getByRole("button", { name: /开始创建网站/ }));
     expect(onCreateInChat).toHaveBeenCalledWith(expect.stringContaining("congjianai.com"));
 
     fireEvent.click(screen.getByRole("button", { name: "收起推荐横幅" }));
     expect(screen.getByTestId("sites-featured-banner-collapsed")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "展开横幅" }));
-    expect(screen.getByTestId("sites-featured-banner")).toBeInTheDocument();
+    expect(localStorage.getItem("oc.sites.bannerCollapsed")).toBe("true");
 
     // Structured preview thumb & quick actions (visit / copy / manage)
     const cards = screen.getAllByTestId("site-grid-card");
@@ -639,7 +715,7 @@ describe("SitesWorkspaceView", () => {
     fireEvent.click(within(cards[0]!).getByRole("button", { name: "复制链接" }));
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith("https://demo-app.congjianai.com");
 
-    fireEvent.click(within(cards[0]!).getByRole("button", { name: "管理详情" }));
+    fireEvent.click(within(cards[0]!).getByRole("button", { name: "管理" }));
     expect(onSelectSlug).toHaveBeenCalledWith("demo-app");
 
     // Switch to list view and test parity quick actions (without nested <button>)
@@ -664,7 +740,7 @@ describe("SitesWorkspaceView", () => {
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith("https://demo-app.congjianai.com");
     expect(await within(listRows[0]!).findByRole("button", { name: "已复制" })).toBeInTheDocument();
 
-    fireEvent.click(within(listRows[0]!).getByRole("button", { name: "管理详情" }));
+    fireEvent.click(within(listRows[0]!).getByRole("button", { name: "管理" }));
     expect(onSelectSlug).toHaveBeenCalledWith("demo-app");
 
     // 6 template inspiration cards trigger onCreateInChat
@@ -685,8 +761,9 @@ describe("SitesWorkspaceView", () => {
     });
 
     renderWorkspace({ onCreateInChat });
-    expect(await screen.findByText("还没有发布过持久网站")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "用 AI 创建第一个网站" }));
+    expect(await screen.findByTestId("sites-featured-banner")).toBeInTheDocument();
+    expect(await screen.findByText("还没有发布过网站")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "创建第一个网站" }));
     expect(onCreateInChat).toHaveBeenCalledTimes(1);
   });
 });

@@ -26,10 +26,10 @@ import {
   X,
 } from "lucide-react";
 import {
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
-  type RefObject,
+  type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
+  type RefObject,
   useCallback,
   useEffect,
   useMemo,
@@ -194,7 +194,7 @@ export function SiteLiveEditModal({
           setPhase((cur) => {
             if (cur === "ready") return cur;
             setErrorMsg(
-              "实时预览通道连接超时。请确认站点可访问，或检查浏览器是否拦截了跨站 iframe Cookie（可尝试允许第三方 Cookie 或关闭隐私拦截后重试）。",
+              "实时预览连接超时。请确认网站可以正常打开；如果使用了无痕模式或隐私拦截插件，请允许当前页面的 Cookie 后重试。",
             );
             return "error";
           });
@@ -202,7 +202,7 @@ export function SiteLiveEditModal({
       })
       .catch((e) => {
         if (!alive) return;
-        setErrorMsg(apiErrorMessage(e, "无法启动站点实时编辑会话"));
+        setErrorMsg(apiErrorMessage(e, "暂时无法打开实时编辑，请稍后重试"));
         setPhase("error");
       });
 
@@ -259,7 +259,7 @@ export function SiteLiveEditModal({
           if (modeRef.current !== "comment" || surfaceRef.current === "commentsDrawer") return;
           const target = parseElementTarget(data.target);
           if (!target) {
-            setSelectionHint("这里没有可标注的网页元素，请换个位置再点一次");
+            setSelectionHint("这里没有可选中的页面内容，请换个位置再点一次");
             return;
           }
           const curDraft = draftRef.current;
@@ -388,7 +388,7 @@ export function SiteLiveEditModal({
 
   const selectAt = (point: { x: number; y: number }) => {
     sendToIframe({ type: "preview.select", ...point });
-    setSelectionHint("正在识别网页元素…");
+    setSelectionHint("正在定位选中的内容…");
   };
 
   const onOverlayPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
@@ -557,7 +557,7 @@ export function SiteLiveEditModal({
     const what =
       count > 0 ? `已写的 ${count} 条修改意见${hasDraft ? "和未保存的草稿" : ""}` : "未保存的草稿";
     void confirm({
-      title: "关闭站点实时编辑？",
+      title: "关闭实时编辑？",
       body: `${what}不会保留。想交给 AI 修改，请先点「加入输入框」。`,
       confirmText: "仍然关闭",
       cancelText: "继续标注",
@@ -756,7 +756,7 @@ export function SiteLiveEditModal({
                 type="button"
                 disabled={annotations.length === 0}
                 onClick={submitReview}
-                title="把标注加入对话输入框，交给 AI 修改并重新发布"
+                title="把修改意见带回对话，让 AI 帮你修改并更新网站"
                 className="preview-primary-button"
               >
                 <span className="hidden min-[430px]:inline">加入输入框</span>
@@ -887,10 +887,10 @@ export function SiteLiveEditModal({
                   <Loader2 className="animate-spin" size={21} />
                 </span>
                 <span className="preview-state-title">
-                  {phase === "ticket" ? "正在建立站点实时编辑授权" : "正在加载站点页面"}
+                  {phase === "ticket" ? "正在准备实时编辑环境" : "正在加载网站页面"}
                 </span>
                 <span className="preview-state-copy">
-                  加载完成后即可直接点选任意页面元素写修改意见
+                  加载完成后，点击页面上任意位置即可写下修改想法
                 </span>
               </output>
             )}
@@ -901,8 +901,8 @@ export function SiteLiveEditModal({
                   <span className="preview-error-icon">
                     <CircleAlert size={21} />
                   </span>
-                  <h2 className="preview-error-title">无法连接站点实时编辑</h2>
-                  <p className="preview-error-copy">{errorMsg || "站点加载失败，请重试。"}</p>
+                  <h2 className="preview-error-title">暂时无法连接实时预览</h2>
+                  <p className="preview-error-copy">{errorMsg || "网站加载失败，请重试。"}</p>
                   <button
                     type="button"
                     onClick={() => setReconnectKey((v) => v + 1)}
@@ -1113,6 +1113,60 @@ function DeviceBtn({
   );
 }
 
+const ELEMENT_TAG_LABELS: Record<string, string> = {
+  h1: "标题",
+  h2: "标题",
+  h3: "标题",
+  h4: "标题",
+  h5: "标题",
+  h6: "标题",
+  p: "文字",
+  span: "文字",
+  label: "文字",
+  strong: "文字",
+  em: "文字",
+  button: "按钮",
+  a: "链接",
+  img: "图片",
+  svg: "图片",
+  picture: "图片",
+  figure: "图片",
+  input: "输入框",
+  textarea: "输入框",
+  select: "输入框",
+  nav: "导航栏",
+  header: "顶部栏",
+  footer: "页脚",
+  section: "内容区",
+  article: "内容区",
+  main: "内容区",
+  aside: "内容区",
+  ul: "列表",
+  ol: "列表",
+  li: "列表",
+  form: "表单",
+  table: "表格",
+};
+
+function friendlyElementTag(tag: string): string {
+  const normalized = tag.trim().toLowerCase();
+  return ELEMENT_TAG_LABELS[normalized] ?? "页面元素";
+}
+
+function describeElementTarget(target: ContainerPreviewElementTarget): {
+  kindLabel: string;
+  readableText: string;
+  primaryLabel: string;
+} {
+  const kindLabel = friendlyElementTag(target.tag);
+  const readableText = (target.ariaLabel || target.text || "").trim();
+  return {
+    kindLabel,
+    readableText,
+    primaryLabel: readableText || kindLabel,
+  };
+}
+
 function SiteCommentEditor({
   draft,
   annotationIndex,
@@ -1138,7 +1192,7 @@ function SiteCommentEditor({
     return () => cancelAnimationFrame(frame);
   }, []);
 
-  const label = draft.target.ariaLabel || draft.target.text;
+  const { kindLabel, readableText, primaryLabel } = describeElementTarget(draft.target);
   return (
     <div className="preview-bottom-layer">
       <section className="preview-comment-editor" aria-label="编辑站点修改意见">
@@ -1147,19 +1201,20 @@ function SiteCommentEditor({
             {annotationIndex + 1}
           </span>
           <div className="min-w-0 flex-1">
-            <div className="preview-accent-text truncate text-xs font-semibold">
-              {draft.target.selector}
+            <div className="truncate text-meta font-semibold text-white/95">
+              {primaryLabel}
             </div>
-            <div className="mt-1 flex flex-wrap gap-1 text-micro text-white/75">
-              <span className="rounded-md bg-white/[0.1] px-1.5 py-0.5">
-                &lt;{draft.target.tag}&gt;
-              </span>
-              {draft.target.role && (
-                <span className="rounded-md bg-white/[0.1] px-1.5 py-0.5">
-                  role={draft.target.role}
+            <div className="mt-1 flex min-w-0 items-center gap-1.5 text-micro">
+              {readableText && (
+                <span className="shrink-0 rounded-md bg-white/[0.1] px-1.5 py-0.5 text-white/80">
+                  {kindLabel}
                 </span>
               )}
-              {label && <span className="line-clamp-1">{label}</span>}
+              {draft.target.selector && (
+                <span className="min-w-0 truncate font-mono text-white/40">
+                  {draft.target.selector}
+                </span>
+              )}
             </div>
           </div>
           <button
@@ -1203,21 +1258,21 @@ function SiteCommentEditor({
               {draft.editingId ? "取消修改" : "取消草稿"}
             </button>
           </div>
-            <button
-              type="button"
-              disabled={!canSave}
-              onClick={onSave}
-              title="⌘/Ctrl + Enter"
-              className="preview-primary-button oc-btn-tactile"
-            >
-              <Check size={15} />
-              {draft.editingId ? "保存" : "添加评论"}
-            </button>
-          </div>
-        </section>
-      </div>
-    );
-  }
+          <button
+            type="button"
+            disabled={!canSave}
+            onClick={onSave}
+            title="⌘/Ctrl + Enter"
+            className="preview-primary-button oc-btn-tactile"
+          >
+            <Check size={15} />
+            {draft.editingId ? "保存" : "添加评论"}
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
 
 function SiteCommentsDrawer({
   annotations,
@@ -1234,7 +1289,7 @@ function SiteCommentsDrawer({
     <section className="preview-comments-drawer">
       <header className="flex items-center justify-between border-b border-white/10 px-4 py-3.5">
         <div>
-          <h2 className="text-sm font-semibold tracking-tight text-white/95">站点修改意见</h2>
+          <h2 className="text-sm font-semibold tracking-tight text-white/95">修改意见</h2>
           <p className="mt-0.5 text-xs tabular-nums text-white/75">
             {annotations.length}/{MAX_ANNOTATIONS} 条
           </p>
@@ -1254,52 +1309,69 @@ function SiteCommentsDrawer({
             <span className="flex size-11 items-center justify-center rounded-2xl border border-white/15 bg-white/[0.06]">
               <MessageSquarePlus size={20} />
             </span>
-            <p className="text-sm leading-6">还没有修改意见，关闭列表后点按页面元素即可添加。</p>
+            <p className="text-sm leading-6">还没有修改意见，关闭列表后点按页面内容即可添加。</p>
           </div>
         ) : (
           <div className="space-y-2">
-            {annotations.map((annotation, index) => (
-              <div
-                key={annotation.id}
-                className="flex items-start gap-1 rounded-2xl border border-white/15 bg-white/[0.06] p-2 transition-colors hover:border-white/25 hover:bg-white/[0.08]"
-              >
-                <button
-                  type="button"
-                  onClick={() => onEdit(annotation)}
-                  className="preview-comment-item flex min-h-11 min-w-0 flex-1 items-start gap-3 rounded-xl p-2 text-left hover:bg-white/[0.05]"
+            {annotations.map((annotation, index) => {
+              const { kindLabel, readableText, primaryLabel } = describeElementTarget(
+                annotation.target,
+              );
+              return (
+                <div
+                  key={annotation.id}
+                  className="flex items-start gap-1 rounded-2xl border border-white/15 bg-white/[0.06] p-2 transition-colors hover:border-white/25 hover:bg-white/[0.08]"
                 >
-                  <span
-                    className={cn(
-                      "preview-anchor-dot static shrink-0 translate-x-0 translate-y-0 tabular-nums",
-                      annotation.missing && "preview-anchor-dot-missing",
-                    )}
+                  <button
+                    type="button"
+                    onClick={() => onEdit(annotation)}
+                    className="preview-comment-item flex min-h-11 min-w-0 flex-1 items-start gap-3 rounded-xl p-2 text-left hover:bg-white/[0.05]"
                   >
-                    {index + 1}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="preview-accent-text block truncate font-mono text-xs font-medium">
-                      {annotation.target.selector}
+                    <span
+                      className={cn(
+                        "preview-anchor-dot static shrink-0 translate-x-0 translate-y-0 tabular-nums",
+                        annotation.missing && "preview-anchor-dot-missing",
+                      )}
+                    >
+                      {index + 1}
                     </span>
-                    <span className="mt-1 line-clamp-3 block text-sm leading-5 text-white/85">
-                      {annotation.comment}
+                    <span className="min-w-0 flex-1">
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        {readableText && (
+                          <span className="shrink-0 rounded-md bg-white/[0.1] px-1.5 py-0.5 text-micro text-white/80">
+                            {kindLabel}
+                          </span>
+                        )}
+                        <span className="truncate text-meta font-semibold text-white/95">
+                          {primaryLabel}
+                        </span>
+                      </span>
+                      <span className="mt-1 line-clamp-3 block text-sm leading-5 text-white/85">
+                        {annotation.comment}
+                      </span>
+                      {annotation.target.selector && (
+                        <span className="mt-1 block truncate font-mono text-micro text-white/40">
+                          {annotation.target.selector}
+                        </span>
+                      )}
                     </span>
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  aria-label={`删除评论 ${index + 1}`}
-                  onClick={() => onDelete(annotation.id)}
-                  className="preview-icon-button preview-delete-button oc-icon-btn-tactile"
-                >
-                  <Trash2 size={15} />
-                </button>
-              </div>
-            ))}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`删除评论 ${index + 1}`}
+                    onClick={() => onDelete(annotation.id)}
+                    className="preview-icon-button preview-delete-button oc-icon-btn-tactile"
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
       <p className="border-t border-white/15 px-4 py-3 text-xs leading-5 text-white/70">
-        点击条目可修改内容；点击右上角「加入输入框」即可带回对话让 AI 改码并重新发布。
+        点击条目可修改内容；点击右上角「加入输入框」即可带回对话，让 AI 帮你修改并更新网站。
       </p>
     </section>
   );

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { AuthSession, UserSiteItem } from "../../lib/types";
 import { ToastProvider } from "../ui";
 import { SiteDetailView } from "./SiteDetailView";
-import { resolveSitePreviewKind, SitePreviewThumb } from "./SitePreviewThumb";
+import { SitePreviewThumb, resolveSitePreviewKind } from "./SitePreviewThumb";
 
 const AUTH: AuthSession = {
   snapshot: () => ({
@@ -112,7 +112,7 @@ describe("SitePreviewThumb", () => {
     expect(resolveSitePreviewKind({ hasServerApi: false, spaMode: false })).toBe("static");
   });
 
-  test("keeps quick actions visible on touch devices, uses unified 网站 terminology, and fires callbacks", () => {
+  test("keeps quick actions visible on touch devices, omits technical kind badges, and fires callbacks", () => {
     const onVisit = vi.fn();
     const onCopyUrl = vi.fn();
     const onManage = vi.fn();
@@ -127,7 +127,10 @@ describe("SitePreviewThumb", () => {
       />,
     );
 
-    expect(screen.getByText("静态网站")).toBeInTheDocument();
+    expect(screen.getByTestId("site-preview-thumb")).toHaveAttribute("data-site-kind", "static");
+    expect(screen.queryByText("静态网站")).not.toBeInTheDocument();
+    expect(screen.queryByText("SPA 应用")).not.toBeInTheDocument();
+    expect(screen.queryByText("全栈应用")).not.toBeInTheDocument();
     const actions = screen.getByTestId("site-thumb-actions");
     expect(actions.className).toContain("[@media(hover:none)]:opacity-100");
 
@@ -137,7 +140,7 @@ describe("SitePreviewThumb", () => {
     fireEvent.click(screen.getByRole("button", { name: "复制链接" }));
     expect(onCopyUrl).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "管理详情" }));
+    fireEvent.click(screen.getByRole("button", { name: "管理" }));
     expect(onManage).toHaveBeenCalledTimes(1);
   });
 
@@ -202,6 +205,8 @@ describe("SitePreviewThumb", () => {
     expect(img.className).toContain("object-cover");
     expect(img.className).toContain("object-top");
     expect(img.className).toContain("opacity-45");
+    expect(screen.getByTestId("site-preview-thumb")).toHaveAttribute("data-has-cover", "true");
+    expect(screen.queryByText("静态网站")).not.toBeInTheDocument();
     expect(screen.getByText("口令保护")).toBeInTheDocument();
     expect(disconnectSpy).toHaveBeenCalled();
 
@@ -345,6 +350,9 @@ describe("SitePreviewThumb", () => {
     });
 
     const refreshBtn = await screen.findByTestId("refresh-site-thumbnail-btn");
+    expect(refreshBtn).toHaveAttribute("aria-label", "刷新封面");
+    expect(refreshBtn.className).toContain("right-2");
+    expect(refreshBtn.className).toContain("top-2");
     await waitFor(() => {
       expect(refreshBtn).not.toBeDisabled();
     });

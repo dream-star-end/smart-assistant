@@ -1,43 +1,46 @@
 import {
   ArrowLeft,
+  Check,
+  Copy,
   ExternalLink,
   Globe,
   Lock,
-  Monitor,
+  MessageSquare,
+  MousePointerClick,
   PauseCircle,
-  Pencil,
-  RefreshCw,
   Users,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
 import { type SiteEnvVarItem, type SiteItem, sitesApi } from "../../lib/sitesApi";
 import type { AuthSession, UserSiteItem } from "../../lib/types";
-import { Alert, Button, Skeleton, type TabItem, Tabs, WorkspacePageShell, useToast } from "../ui";
+import { cn } from "../../lib/utils";
+import {
+  Alert,
+  Badge,
+  Button,
+  Skeleton,
+  StatusPill,
+  type TabItem,
+  Tabs,
+  TimeAgo,
+  WorkspacePageShell,
+  useToast,
+} from "../ui";
+import { SiteAdvancedTab } from "./SiteAdvancedTab";
 import { SiteAnalyticsTab } from "./SiteAnalyticsTab";
-import { SiteCronTab } from "./SiteCronTab";
-import { SiteDatabaseTab } from "./SiteDatabaseTab";
 import { SiteLiveEditModal } from "./SiteLiveEditModal";
-import { SiteLogsTab } from "./SiteLogsTab";
 import { SitePreviewThumb } from "./SitePreviewThumb";
-import { SiteSettingsTab } from "./SiteSettingsTab";
+import { SiteSettingsTab, sharingLabel } from "./SiteSettingsTab";
 import { SiteShareTab, roleLabel } from "./SiteShareTab";
 
-export type SiteDetailTab =
-  | "settings"
-  | "share"
-  | "analytics"
-  | "database"
-  | "logs"
-  | "cron";
+export type SiteDetailTab = "settings" | "analytics" | "share" | "advanced";
 
 const DETAIL_TABS: TabItem[] = [
   { value: "settings", label: "设置" },
-  { value: "share", label: "共享" },
-  { value: "analytics", label: "分析" },
-  { value: "database", label: "数据库" },
-  { value: "logs", label: "运行日志" },
-  { value: "cron", label: "定时任务" },
+  { value: "analytics", label: "访问数据" },
+  { value: "share", label: "协作" },
+  { value: "advanced", label: "高级" },
 ];
 
 function resolveSiteHostDisplay(site: SiteItem | null, slug: string, baseDomain: string) {
@@ -89,14 +92,15 @@ function SiteDetailActivePanel({
         auth={auth}
         site={site}
         baseDomain={baseDomain}
-        envVars={envVars}
         readOnly={mutationsDisabled}
         onSiteUpdated={onSiteUpdated}
         onSiteRenamed={onSiteRenamed}
-        onEnvVarsChange={onEnvVarsChange}
         onSiteDeleted={onSiteDeleted}
       />
     );
+  }
+  if (tab === "analytics") {
+    return <SiteAnalyticsTab auth={auth} slug={site.slug} />;
   }
   if (tab === "share") {
     return (
@@ -109,10 +113,18 @@ function SiteDetailActivePanel({
       />
     );
   }
-  if (tab === "analytics") return <SiteAnalyticsTab auth={auth} slug={site.slug} />;
-  if (tab === "database") return <SiteDatabaseTab auth={auth} slug={site.slug} />;
-  if (tab === "logs") return <SiteLogsTab auth={auth} slug={site.slug} />;
-  return <SiteCronTab auth={auth} slug={site.slug} readOnly={mutationsDisabled || !canEdit} />;
+  return (
+    <SiteAdvancedTab
+      auth={auth}
+      site={site}
+      baseDomain={baseDomain}
+      envVars={envVars}
+      readOnly={mutationsDisabled}
+      canEdit={canEdit}
+      onSiteUpdated={onSiteUpdated}
+      onEnvVarsChange={onEnvVarsChange}
+    />
+  );
 }
 
 type SiteDetailViewProps = {
@@ -151,6 +163,9 @@ export function SiteDetailView({
   sessionUnreadCount,
 }: SiteDetailViewProps) {
   const toast = useToast();
+  const mountedRef = useRef(true);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const [tab, setTab] = useState<SiteDetailTab>("settings");
   const [site, setSite] = useState<SiteItem | null>(initialSite);
   const [envVars, setEnvVars] = useState<SiteEnvVarItem[]>([]);
@@ -159,10 +174,25 @@ export function SiteDetailView({
   const [liveEditOpen, setLiveEditOpen] = useState(false);
   const [thumbVersion, setThumbVersion] = useState(0);
   const [refreshingThumb, setRefreshingThumb] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset per-site transient state when slug changes
   useEffect(() => {
     setThumbVersion(0);
     setRefreshingThumb(false);
+    setCopiedUrl(false);
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
   }, [slug]);
 
   useEffect(() => {
@@ -188,7 +218,7 @@ export function SiteDetailView({
       })
       .catch((e) => {
         if (!alive) return;
-        setErr(apiErrorMessage(e, "加载站点详情失败"));
+        setErr(apiErrorMessage(e, "加载网站详情失败"));
       })
       .finally(() => {
         if (alive) setLoading(false);
@@ -208,31 +238,47 @@ export function SiteDetailView({
     if (!site || refreshingThumb || mutationsDisabled || !canEdit || site.visibility === "disabled") {
       return;
     }
+    const targetSlug = site.slug;
     setRefreshingThumb(true);
     try {
-      const res = await sitesApi.refreshSiteThumbnail(auth, site.slug);
+      const res = await sitesApi.refreshSiteThumbnail(auth, targetSlug);
+      if (!mountedRef.current) return;
       setThumbVersion((v) => v + 1);
       setSite((cur) =>
-        cur && cur.slug === site.slug
+        cur && cur.slug === targetSlug
           ? { ...cur, hasThumbnail: true, thumbnailUpdatedAt: res.capturedAt }
           : cur,
       );
       toast("网站封面已刷新", "success");
     } catch (e) {
+      if (!mountedRef.current) return;
       toast(apiErrorMessage(e, "刷新网站封面失败"), "error");
     } finally {
-      setRefreshingThumb(false);
+      if (mountedRef.current) setRefreshingThumb(false);
     }
   }
 
-  const visibilityStatus =
+  async function handleCopySiteUrl() {
+    try {
+      await navigator.clipboard.writeText(visitHref);
+      setCopiedUrl(true);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setCopiedUrl(false);
+      }, 2000);
+      toast("已复制网站链接", "success");
+    } catch {
+      toast("复制失败，请手动复制网址", "error");
+    }
+  }
+
+  const visibilityTone =
     site?.visibility === "public"
-      ? { label: "公开", icon: <Globe size={12} className="shrink-0 text-success" aria-hidden="true" /> }
+      ? "done"
       : site?.visibility === "password"
-        ? { label: "口令保护", icon: <Lock size={12} className="shrink-0 text-warning" aria-hidden="true" /> }
-        : site
-          ? { label: "已下线", icon: <PauseCircle size={12} className="shrink-0 text-faint" aria-hidden="true" /> }
-          : null;
+        ? "attention"
+        : "idle";
+  const updatedTimestamp = site?.lastPublishedAt ?? site?.updatedAt ?? null;
 
   return (
     <WorkspacePageShell
@@ -251,7 +297,7 @@ export function SiteDetailView({
             className="shrink-0 gap-1.5 px-2 text-muted hover:text-fg"
           >
             <ArrowLeft size={15} aria-hidden="true" />
-            站点
+            网站
           </Button>
           {site && (
             <>
@@ -261,12 +307,10 @@ export function SiteDetailView({
               <h1 className="truncate text-title font-semibold tracking-tight text-fg">
                 {site.title}
               </h1>
-              {visibilityStatus && (
-                <span className="hidden shrink-0 items-center gap-1 rounded-full bg-hover px-2 py-0.5 text-caption font-medium text-muted sm:inline-flex">
-                  {visibilityStatus.icon}
-                  <span>{visibilityStatus.label}</span>
-                </span>
-              )}
+              <span className="hidden shrink-0 items-center gap-1.5 rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium text-muted sm:inline-flex">
+                <StatusPill tone={visibilityTone} variant="dot" decorative />
+                <span>{sharingLabel(site.visibility)}</span>
+              </span>
             </>
           )}
         </div>
@@ -278,10 +322,14 @@ export function SiteDetailView({
               href={visitHref}
               target="_blank"
               rel="noopener noreferrer"
-              className="oc-btn-secondary-craft oc-btn-tactile inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-surface px-3 text-body font-medium text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+              title={site.visibility === "disabled" ? "网站当前已暂停访问" : undefined}
+              className={cn(
+                "oc-btn-secondary-craft oc-btn-tactile inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-surface px-3 text-body font-medium text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
+                site.visibility === "disabled" && "opacity-60",
+              )}
             >
               <ExternalLink size={14} aria-hidden="true" />
-              访问
+              打开网站
             </a>
             {canEdit && (
               <>
@@ -292,8 +340,8 @@ export function SiteDetailView({
                   onClick={() => setLiveEditOpen(true)}
                   className="shrink-0"
                 >
-                  <Monitor size={14} aria-hidden="true" />
-                  实时编辑
+                  <MousePointerClick size={14} aria-hidden="true" />
+                  点选修改
                 </Button>
                 <Button
                   variant="secondary"
@@ -301,8 +349,8 @@ export function SiteDetailView({
                   onClick={() => onEditSite(site)}
                   className="shrink-0"
                 >
-                  <Pencil size={14} aria-hidden="true" />
-                  编辑
+                  <MessageSquare size={14} aria-hidden="true" />
+                  对话修改
                 </Button>
               </>
             )}
@@ -321,55 +369,47 @@ export function SiteDetailView({
         </Alert>
       ) : !site && loading ? (
         <div className="space-y-4">
-          <Skeleton className="h-24 w-full rounded-xl" />
+          <Skeleton className="h-28 w-full rounded-xl" />
           <Skeleton className="h-64 w-full rounded-xl" />
         </div>
       ) : site ? (
         <>
           <div className="oc-surface-card flex flex-col gap-4 rounded-2xl p-5 sm:flex-row sm:items-center sm:gap-5">
-            <div className="flex w-32 shrink-0 flex-col gap-1.5 sm:w-40">
+            <div className="w-36 shrink-0 sm:w-44">
               <SitePreviewThumb
                 site={site}
                 baseDomain={baseDomain}
                 auth={auth}
                 thumbnailVersion={thumbVersion}
+                onRefresh={
+                  canEdit && site.visibility !== "disabled" && !mutationsDisabled
+                    ? () => void handleRefreshThumbnail()
+                    : undefined
+                }
+                refreshing={refreshingThumb}
               />
-              {canEdit && site.visibility !== "disabled" && (
-                <button
-                  type="button"
-                  data-testid="refresh-site-thumbnail-btn"
-                  disabled={mutationsDisabled || refreshingThumb}
-                  onClick={() => void handleRefreshThumbnail()}
-                  className="inline-flex h-7 items-center justify-center gap-1 rounded-lg border border-border/80 bg-surface px-2 text-micro font-medium text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
-                >
-                  <RefreshCw
-                    size={11}
-                    aria-hidden="true"
-                    className={refreshingThumb ? "animate-spin" : undefined}
-                  />
-                  {refreshingThumb ? "刷新封面中…" : "刷新封面"}
-                </button>
-              )}
             </div>
-            <div className="min-w-0 flex-1 space-y-2">
+
+            <div className="min-w-0 flex-1 space-y-2.5">
               <div className="flex flex-wrap items-center gap-2">
                 <p className="truncate text-lg font-semibold tracking-tight text-fg sm:text-xl">
                   {site.title}
                 </p>
-                {site.hasServerApi && (
-                  <span className="oc-badge-craft rounded-full bg-accent-soft px-2.5 py-0.5 text-caption font-medium text-accent">
-                    全栈 API
-                  </span>
-                )}
                 {accessRole !== "owner" && (
-                  <span className="oc-badge-craft inline-flex items-center gap-1 rounded-full bg-info-soft px-2.5 py-0.5 text-caption font-medium text-info">
+                  <Badge tone="info" size="sm">
                     <Users size={12} aria-hidden="true" />
                     共享 · {roleLabel(accessRole)}
-                  </span>
+                  </Badge>
                 )}
               </div>
-              <p className="flex flex-wrap items-center gap-2 text-body text-muted">
-                <span className="oc-surface-recessed inline-flex max-w-full items-center gap-1.5 rounded-full px-3 py-1 font-mono text-meta text-fg">
+
+              <div className="flex flex-wrap items-center gap-2">
+                <a
+                  href={visitHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="oc-surface-recessed inline-flex max-w-full items-center gap-1.5 rounded-full px-3 py-1 font-mono text-meta text-fg transition-colors hover:border-border-strong hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
                   {site.visibility === "public" ? (
                     <Globe size={13} className="shrink-0 text-success" aria-hidden="true" />
                   ) : site.visibility === "password" ? (
@@ -378,11 +418,34 @@ export function SiteDetailView({
                     <PauseCircle size={13} className="shrink-0 text-faint" aria-hidden="true" />
                   )}
                   <span className="truncate">{activeHost}</span>
-                </span>
-                {accessRole !== "owner" && site.ownerEmail && (
-                  <span className="text-caption text-faint">· 所有者 {site.ownerEmail}</span>
+                </a>
+
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="rounded-full"
+                  onClick={() => void handleCopySiteUrl()}
+                >
+                  {copiedUrl ? (
+                    <Check size={13} className="text-success" aria-hidden="true" />
+                  ) : (
+                    <Copy size={13} aria-hidden="true" />
+                  )}
+                  {copiedUrl ? "已复制" : "复制链接"}
+                </Button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-faint">
+                {updatedTimestamp && (
+                  <span>
+                    最近更新 <TimeAgo value={updatedTimestamp} format="relative" />
+                  </span>
                 )}
-              </p>
+                {accessRole !== "owner" && site.ownerEmail && (
+                  <span>· 所有者 {site.ownerEmail}</span>
+                )}
+              </div>
             </div>
           </div>
 
@@ -390,7 +453,7 @@ export function SiteDetailView({
             variant="underline"
             size="md"
             idBase="site-detail"
-            aria-label="站点详情标签页"
+            aria-label="网站详情标签页"
             value={tab}
             onValueChange={(next) => setTab(next as SiteDetailTab)}
             items={DETAIL_TABS}

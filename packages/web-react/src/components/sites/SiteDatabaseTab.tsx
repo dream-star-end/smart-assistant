@@ -35,7 +35,7 @@ function SiteDatabaseRowsTable({ data }: { data: SiteDbInspectData }) {
               {col.name}
               {col.pk && (
                 <span className="oc-badge-craft ml-1.5 rounded-full bg-accent-soft px-1.5 py-0.5 font-sans text-micro font-semibold text-accent">
-                  PK
+                  主键
                 </span>
               )}
             </th>
@@ -93,8 +93,8 @@ function SiteDatabaseBrowserBody({
       <div className="bg-surface py-10">
         <EmptyState
           icon={Database}
-          title="暂无数据表"
-          hint="当站点开始保存业务数据时会自动建库建表，届时可在此实时浏览表结构与数据行。"
+          title="还没有保存任何数据"
+          hint="当访客提交表单或网站写入数据时，记录会自动展示在这里，届时也可以一键备份。"
         />
       </div>
     );
@@ -103,8 +103,8 @@ function SiteDatabaseBrowserBody({
   return (
     <div className="flex min-h-[260px] flex-col bg-surface md:flex-row">
       <div className="w-full shrink-0 border-b border-border/70 bg-bg/50 p-3 md:w-56 md:border-b-0 md:border-r">
-        <p className="mb-2 px-2 text-caption font-semibold uppercase tracking-wide text-faint">
-          表（{data.tables.length}）
+        <p className="mb-2 px-2 text-caption font-semibold text-faint">
+          数据表（{data.tables.length}）
         </p>
         <div className="flex flex-row gap-1 overflow-x-auto md:flex-col">
           {data.tables.map((tbl) => {
@@ -185,7 +185,7 @@ export function SiteDatabaseTab({
         }
       } catch (e) {
         if (slugRef.current !== reqSlug || reqIdRef.current !== reqId) return;
-        setErr(apiErrorMessage(e, "加载数据库信息失败"));
+        setErr(apiErrorMessage(e, "加载数据表失败"));
       } finally {
         if (slugRef.current === reqSlug && reqIdRef.current === reqId) {
           setLoading(false);
@@ -206,15 +206,10 @@ export function SiteDatabaseTab({
     <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h3 className="text-section font-semibold text-fg">数据库</h3>
+          <h3 className="text-section font-semibold text-fg">数据表</h3>
           <p className="text-caption text-muted">
-            浏览线上 SQLite 数据表、执行只读诊断查询或一键导出一致快照备份
+            查看网站保存的表单、预约或业务记录，支持一键备份下载
           </p>
-          {data && !data.hasDatabaseFile && (
-            <p className="mt-1 text-caption text-faint">
-              当前尚未生成 site.db 文件，待站点首次写入数据后即可下载 .sqlite 备份
-            </p>
-          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <SiteDatabaseBackupButton
@@ -238,8 +233,8 @@ export function SiteDatabaseTab({
 
       {err && <Alert tone="danger">{err}</Alert>}
 
-      <div className="oc-code-shell">
-        <div className="oc-code-shell-header flex items-center justify-between px-4 py-2.5 text-body">
+      <div className="oc-surface-card overflow-hidden rounded-2xl">
+        <div className="flex items-center justify-between border-b border-border/70 bg-bg/50 px-4 py-3 text-body">
           <div className="flex items-center gap-2.5">
             <span className="oc-icon-badge oc-icon-badge-info size-6 rounded-md" aria-hidden="true">
               <Database size={13} strokeWidth={1.75} />
@@ -247,7 +242,7 @@ export function SiteDatabaseTab({
             <StatusPill
               variant="pill"
               tone={hasDbFile ? "done" : "idle"}
-              label={hasDbFile ? "已连接" : "就绪（首次写入时自动建库）"}
+              label={hasDbFile ? "已启用" : "待写入"}
               className="font-medium text-fg"
             />
           </div>

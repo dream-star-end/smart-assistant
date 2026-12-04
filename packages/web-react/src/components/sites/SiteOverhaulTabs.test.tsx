@@ -2,17 +2,17 @@ import "@testing-library/jest-dom/vitest";
 import { CONTAINER_PREVIEW_DESKTOP_VIEWPORT } from "@openclaude/protocol/containerPreview";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { SiteCronJobItem, SiteItem } from "../../lib/sitesApi";
-import type { AuthSession } from "../../lib/types";
-import { ToastProvider } from "../ui";
-import { buildQueryResultCsv, SiteDatabaseTab } from "./SiteDatabaseTab";
-import { SiteDetailView } from "./SiteDetailView";
-import { buildSiteLiveEditPrompt } from "./siteLiveEditPrompt";
 import {
   captureLandingSiteReferralFromUrl,
   consumeSafeSsoReturnTo,
   flushAuthedSiteReferral,
 } from "../../lib/siteReferralAndSsoReturn";
+import type { SiteCronJobItem, SiteItem } from "../../lib/sitesApi";
+import type { AuthSession } from "../../lib/types";
+import { ToastProvider } from "../ui";
+import { SiteDatabaseTab, buildQueryResultCsv } from "./SiteDatabaseTab";
+import { SiteDetailView } from "./SiteDetailView";
+import { buildSiteLiveEditPrompt } from "./siteLiveEditPrompt";
 
 const AUTH: AuthSession = {
   snapshot: () => ({
@@ -161,9 +161,14 @@ describe("SiteOverhaulTabs", () => {
       </ToastProvider>,
     );
 
-    expect(await screen.findByText(/尚未生成 site\.db 文件/)).toBeInTheDocument();
-    const backupBtn = screen.getByRole("button", { name: /一键备份下载/ });
+    expect(await screen.findByText("还没有保存任何数据")).toBeInTheDocument();
+    const backupBtn = screen.getByRole("button", { name: /下载备份/ });
     expect(backupBtn).toBeDisabled();
+
+    // SQL console is collapsed by default
+    const sqlToggle = screen.getByRole("button", { name: /高级 SQL 查询/ });
+    expect(sqlToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByLabelText("只读 SQL 查询语句")).not.toBeInTheDocument();
 
     // Flip to active database file and refresh
     hasDb = true;
@@ -190,7 +195,9 @@ describe("SiteOverhaulTabs", () => {
     expect(createObjectUrlMock).toHaveBeenCalled();
     expect(clickSpy).toHaveBeenCalled();
 
-    // Execute read-only SQL via Ctrl+Enter
+    // Expand SQL console and execute read-only SQL via Ctrl+Enter
+    fireEvent.click(sqlToggle);
+    expect(sqlToggle).toHaveAttribute("aria-expanded", "true");
     const sqlBox = screen.getByLabelText("只读 SQL 查询语句");
     fireEvent.change(sqlBox, {
       target: { value: "SELECT id, note FROM users LIMIT 2;" },
@@ -203,7 +210,7 @@ describe("SiteOverhaulTabs", () => {
     expect(screen.getByText('hello, "world"')).toBeInTheDocument();
 
     // CSV export
-    fireEvent.click(screen.getByRole("button", { name: /导出 CSV/ }));
+    fireEvent.click(screen.getByRole("button", { name: "导出 CSV" }));
     expect(createObjectUrlMock).toHaveBeenCalledTimes(2);
     const csvContent = buildQueryResultCsv({
       columns: ["id", "note"],
@@ -384,10 +391,9 @@ describe("SiteOverhaulTabs", () => {
       </ToastProvider>,
     );
 
-    // 1. Settings tab: sourceDir + allowIndexing toggle + SSO/AI/Event drawer
-    expect(await screen.findByText("/workspace/projects/demo-app")).toBeInTheDocument();
-    const seoSwitch = screen.getByRole("switch", {
-      name: "搜索引擎收录（robots.txt）开关",
+    // 1. Settings tab: allowIndexing toggle
+    const seoSwitch = await screen.findByRole("switch", {
+      name: "允许搜索引擎收录开关",
     });
     expect(seoSwitch).toHaveAttribute("aria-checked", "true");
     await waitFor(() => expect(seoSwitch).toBeEnabled());
@@ -401,6 +407,29 @@ describe("SiteOverhaulTabs", () => {
         }),
       );
     });
+
+    // 2. Analytics tab: core metrics & top rankings visible; advanced section collapsed by default
+    fireEvent.click(screen.getByRole("tab", { name: "访问数据" }));
+    expect(await screen.findByText("128")).toBeInTheDocument();
+    expect(screen.getByText("/pricing")).toBeInTheDocument();
+    expect(screen.getByText("https://news.ycombinator.com")).toBeInTheDocument();
+
+    const advancedToggle = screen.getByRole("button", { name: /更多数据与引流分析/ });
+    expect(advancedToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("try_ai_demo")).not.toBeInTheDocument();
+
+    fireEvent.click(advancedToggle);
+    expect(advancedToggle).toHaveAttribute("aria-expanded", "true");
+    expect(await screen.findByText("42")).toBeInTheDocument();
+    expect(screen.getByText("try_ai_demo")).toBeInTheDocument();
+    expect(screen.getAllByText("hero_cta").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("18")).toBeInTheDocument();
+
+    // 3. Advanced tab -> 开发与接入: sourceDir, SPA switch, and SSO/AI/Event drawer
+    fireEvent.click(screen.getByRole("tab", { name: "高级" }));
+    fireEvent.click(screen.getByRole("radio", { name: "开发与接入" }));
+    expect(await screen.findByText("/workspace/projects/demo-app")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "SPA 单页应用路由开关" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /接入代码片段/ }));
     expect(await screen.findByText("平台能力一键接入指南")).toBeInTheDocument();
@@ -421,20 +450,12 @@ describe("SiteOverhaulTabs", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "关闭接入代码抽屉" }));
 
-    // 2. Analytics tab: UV vs Bot, API errors, Top Paths/Referers, Events, Attribution funnel
-    fireEvent.click(screen.getByRole("tab", { name: "分析" }));
-    expect(await screen.findByText("128")).toBeInTheDocument();
-    expect(screen.getByText("42")).toBeInTheDocument();
-    expect(screen.getByText("/pricing")).toBeInTheDocument();
-    expect(screen.getByText("https://news.ycombinator.com")).toBeInTheDocument();
-    expect(screen.getByText("try_ai_demo")).toBeInTheDocument();
-    expect(screen.getAllByText("hero_cta").length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText("18")).toBeInTheDocument();
-
-    // 3. Runtime Logs tab: search & error-only filter
-    fireEvent.click(screen.getByRole("tab", { name: "运行日志" }));
+    // 4. Advanced tab -> 运行日志: Chinese stream labels, search & error-only filter
+    fireEvent.click(screen.getByRole("radio", { name: "运行日志" }));
     expect(await screen.findByText("Health check passed")).toBeInTheDocument();
     expect(screen.getByText("Database lock timeout")).toBeInTheDocument();
+    expect(screen.getByText("请求")).toBeInTheDocument();
+    expect(screen.getByText("异常")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("radio", { name: "仅看错误" }));
     await waitFor(() => {
@@ -447,9 +468,10 @@ describe("SiteOverhaulTabs", () => {
     });
     expect(screen.queryByText("Database lock timeout")).not.toBeInTheDocument();
 
-    // 4. Cron tab: create, Run Now, and delete
-    fireEvent.click(screen.getByRole("tab", { name: "定时任务" }));
+    // 5. Advanced tab -> 定时任务: friendly schedule label, Run Now, create, and confirm delete
+    fireEvent.click(screen.getByRole("radio", { name: "定时任务" }));
     expect(await screen.findByText("同步热门文章")).toBeInTheDocument();
+    expect(screen.getByText("每 15 分钟")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "立即试跑" }));
     expect(await screen.findByText('{"refreshed":true}')).toBeInTheDocument();

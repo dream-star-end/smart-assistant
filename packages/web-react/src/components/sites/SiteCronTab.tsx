@@ -39,6 +39,65 @@ const CRON_PRESETS = [
   { label: "每周一 09:00", expr: "0 9 * * 1" },
 ] as const;
 
+const WEEKDAY_LABELS: Record<string, string> = {
+  "0": "周日",
+  "1": "周一",
+  "2": "周二",
+  "3": "周三",
+  "4": "周四",
+  "5": "周五",
+  "6": "周六",
+  "7": "周日",
+};
+
+function humanizeCronExpr(expr: string): string {
+  const trimmed = expr.trim();
+  const parts = trimmed.split(/\s+/);
+  if (parts.length !== 5) return expr;
+  const [min, hour, dom, mon, dow] = parts;
+
+  if (trimmed === "* * * * *") return "每分钟";
+
+  const everyMin = /^\*\/(\d+)$/.exec(min);
+  if (everyMin && hour === "*" && dom === "*" && mon === "*" && dow === "*") {
+    const n = Number.parseInt(everyMin[1], 10);
+    if (n === 1) return "每分钟";
+    if (n > 1 && n < 60) return `每 ${n} 分钟`;
+  }
+
+  if (min === "0" && hour === "*" && dom === "*" && mon === "*" && dow === "*") {
+    return "每小时整点";
+  }
+
+  const everyHour = /^\*\/(\d+)$/.exec(hour);
+  if (min === "0" && everyHour && dom === "*" && mon === "*" && dow === "*") {
+    const n = Number.parseInt(everyHour[1], 10);
+    if (n === 1) return "每小时整点";
+    if (n > 1 && n < 24) return `每 ${n} 小时`;
+  }
+
+  if (/^\d{1,2}$/.test(min) && hour === "*" && dom === "*" && mon === "*" && dow === "*") {
+    const m = Number.parseInt(min, 10);
+    if (m >= 0 && m <= 59) return `每小时第 ${m} 分`;
+  }
+
+  if (/^\d{1,2}$/.test(min) && /^\d{1,2}$/.test(hour) && mon === "*") {
+    const m = Number.parseInt(min, 10);
+    const h = Number.parseInt(hour, 10);
+    if (m >= 0 && m <= 59 && h >= 0 && h <= 23) {
+      const hhmm = `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+      if (dom === "*" && dow === "*") return `每天 ${hhmm}`;
+      if (dom === "*" && WEEKDAY_LABELS[dow]) return `每${WEEKDAY_LABELS[dow]} ${hhmm}`;
+      if (/^\d{1,2}$/.test(dom) && dow === "*") {
+        const d = Number.parseInt(dom, 10);
+        if (d >= 1 && d <= 31) return `每月 ${d} 日 ${hhmm}`;
+      }
+    }
+  }
+
+  return expr;
+}
+
 function formatDateTime(iso: string | null): string {
   if (!iso) return "尚未执行";
   const d = new Date(iso);
@@ -77,9 +136,15 @@ function SiteCronDraftFields({
   onCronChange,
   onPathChange,
 }: SiteCronDraftFieldsProps) {
+  const friendlySchedule = humanizeCronExpr(cronDraft);
+  const cronHint =
+    cronDraft.trim() && friendlySchedule !== cronDraft.trim()
+      ? `将按「${friendlySchedule}」自动执行`
+      : "支持标准 5 段 Cron 表达式，也可直接点选上方常用频率";
+
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-      <Field label="任务名称">
+      <Field label="任务名称" hint="起个容易识别的名字，方便日后管理">
         <Input
           aria-label="任务名称"
           value={nameDraft}
@@ -87,7 +152,7 @@ function SiteCronDraftFields({
           onChange={(e) => onNameChange(e.target.value)}
         />
       </Field>
-      <Field label="Cron 表达式（5 段标准格式）">
+      <Field label="执行频率（Cron 表达式）" hint={cronHint}>
         <Input
           aria-label="Cron 表达式"
           value={cronDraft}
@@ -96,11 +161,11 @@ function SiteCronDraftFields({
           onChange={(e) => onCronChange(e.target.value)}
         />
       </Field>
-      <Field label="触发服务端路径">
+      <Field label="触发路径" hint="到期后自动调用的网站接口路径">
         <Input
           aria-label="触发路径"
           value={pathDraft}
-          placeholder="/api/__cron/refresh"
+          placeholder="/api/refresh"
           className="font-mono"
           onChange={(e) => onPathChange(e.target.value)}
         />
@@ -145,19 +210,28 @@ function SiteCronCreateForm({ submitting, onCancel, onSubmit }: SiteCronCreateFo
       className="oc-surface-card space-y-4 rounded-2xl p-5"
       aria-label="新建站点定时任务"
     >
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h4 className="text-section font-semibold text-fg">新建定时任务</h4>
         <div className="flex flex-wrap items-center gap-1.5">
-          {CRON_PRESETS.map((preset) => (
-            <button
-              key={preset.expr}
-              type="button"
-              onClick={() => setCronDraft(preset.expr)}
-              className="oc-btn-tactile rounded-full border border-border bg-bg px-2.5 py-1 text-caption text-muted transition-colors hover:border-border-strong hover:text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {preset.label}
-            </button>
-          ))}
+          {CRON_PRESETS.map((preset) => {
+            const active = cronDraft.trim() === preset.expr;
+            return (
+              <button
+                key={preset.expr}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setCronDraft(preset.expr)}
+                className={cn(
+                  "oc-btn-tactile rounded-full border px-2.5 py-1 text-caption transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  active
+                    ? "border-accent bg-accent-soft font-medium text-accent"
+                    : "border-border bg-bg text-muted hover:border-border-strong hover:text-fg",
+                )}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -177,7 +251,7 @@ function SiteCronCreateForm({ submitting, onCancel, onSubmit }: SiteCronCreateFo
             aria-label="创建后立即启用"
             onCheckedChange={setEnabledDraft}
           />
-          <span>创建后立即启用调度</span>
+          <span>创建后立即启用</span>
         </div>
         <div className="flex items-center gap-2">
           <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
@@ -209,12 +283,15 @@ function SiteCronLatestRunCard({
 }) {
   const ok = latestRun.result.status >= 200 && latestRun.result.status < 400;
   return (
-    <section className="oc-code-shell" aria-label="最近试跑结果">
-      <div className="oc-code-shell-header flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
-        <div className="flex items-center gap-2">
-          <span className="text-body font-medium text-fg">试跑响应：{latestRun.jobName}</span>
-          <Badge tone={ok ? "success" : "danger"} size="sm" className="font-mono">
-            HTTP {latestRun.result.status}
+    <section
+      className="oc-surface-card overflow-hidden rounded-2xl"
+      aria-label="最近试跑结果"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-bg/50 px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-body font-medium text-fg">试跑结果：{latestRun.jobName}</span>
+          <Badge tone={ok ? "success" : "danger"} size="sm">
+            {ok ? "正常" : `异常 (${latestRun.result.status})`}
           </Badge>
           <Badge tone="neutral" size="sm" className="font-mono">
             {latestRun.result.durationMs} ms
@@ -225,7 +302,7 @@ function SiteCronLatestRunCard({
         </Button>
       </div>
       <pre className="max-h-40 overflow-auto bg-surface p-4 font-mono text-caption text-fg">
-        {latestRun.result.bodyPreview || "（响应体为空）"}
+        {latestRun.result.bodyPreview || "（返回内容为空）"}
       </pre>
     </section>
   );
@@ -251,14 +328,15 @@ function SiteCronJobRow({
   const okStatus = isStatusSuccess(job.lastStatus);
   const hasLastStatus = job.lastStatus !== null && job.lastStatus !== undefined;
   const hasDuration = job.lastDurationMs !== null && job.lastDurationMs !== undefined;
+  const friendlyExpr = humanizeCronExpr(job.cronExpr);
 
   return (
     <div className="oc-surface-card flex flex-col gap-3 rounded-2xl p-4 sm:flex-row sm:items-center sm:justify-between">
       <div className="min-w-0 flex-1 space-y-1.5">
         <div className="flex flex-wrap items-center gap-2">
           <p className="text-section font-semibold text-fg">{job.name}</p>
-          <Badge tone="accent" size="sm" className="font-mono">
-            {job.cronExpr}
+          <Badge tone="accent" size="sm" title={`Cron 表达式：${job.cronExpr}`}>
+            {friendlyExpr}
           </Badge>
           <StatusPill
             variant="pill"
@@ -268,12 +346,12 @@ function SiteCronJobRow({
         </div>
         <div className="flex flex-wrap items-center gap-2 text-caption text-muted">
           <span className="oc-surface-recessed rounded-md px-2 py-0.5 font-mono text-fg">
-            POST {job.path}
+            {job.path}
           </span>
           <span>· 上次执行：{formatDateTime(job.lastRunAt)}</span>
           {hasLastStatus && (
-            <Badge tone={okStatus ? "success" : "danger"} size="sm" className="font-mono">
-              状态 {job.lastStatus}
+            <Badge tone={okStatus ? "success" : "danger"} size="sm">
+              {okStatus ? "正常" : `异常 (${job.lastStatus})`}
             </Badge>
           )}
           {hasDuration && (
@@ -351,7 +429,7 @@ function SiteCronJobList({
         <EmptyState
           icon={Clock}
           title="暂未配置定时任务"
-          hint="为站点添加定时触发器（如 /api/__cron/refresh），无需常驻后台即可定期抓取数据、清理缓存或汇总日报。"
+          hint="按固定频率自动刷新网站数据、清理过期内容或生成汇总，无需手动操作。"
           action={
             !readOnly ? (
               <Button
@@ -489,8 +567,8 @@ function useSiteCronRowActions({
         const ok = res.run.status >= 200 && res.run.status < 400;
         toast(
           ok
-            ? `「${job.name}」试跑成功（HTTP ${res.run.status} · ${res.run.durationMs}ms）`
-            : `「${job.name}」返回 HTTP ${res.run.status}`,
+            ? `「${job.name}」试跑正常（耗时 ${res.run.durationMs}ms）`
+            : `「${job.name}」执行异常（状态码 ${res.run.status}）`,
           ok ? "success" : "error",
         );
       } catch (err) {
@@ -502,9 +580,10 @@ function useSiteCronRowActions({
   const deleteJob = (job: SiteCronJobItem) => {
     if (readOnly || busyJobId) return;
     const reqSlug = slug;
+    const friendlySchedule = humanizeCronExpr(job.cronExpr);
     void confirmDialog({
       title: `删除定时任务「${job.name}」？`,
-      body: `删除后平台将不再按 ${job.cronExpr} 自动请求 ${job.path}。`,
+      body: `删除后将不再按「${friendlySchedule}」自动执行 ${job.path}。`,
       confirmText: "确认删除",
       danger: true,
     }).then((ok) => {
@@ -579,7 +658,7 @@ function SiteCronHeader({
       <div>
         <h3 className="text-section font-semibold text-fg">定时任务</h3>
         <p className="text-caption text-muted">
-          可视化调度站点服务端接口（自动发送 POST 请求与 x-oc-site-cron: 1 标识头，最长 60s 超时）
+          按设定时间自动刷新网站内容或执行维护任务
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
