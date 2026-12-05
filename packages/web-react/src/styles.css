@@ -205,9 +205,9 @@
 
 * { box-sizing: border-box; }
 html { line-break: strict; overflow-wrap: break-word; }
-html, body { height: 100%; margin: 0; }
+html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; }
 :root { --oc-toast-top: calc(4.625rem + env(safe-area-inset-top, 0px)); }
-#root { position: fixed; top: var(--oc-visual-offset-top, 0px); right: 0; bottom: auto; left: 0; width: 100%; height: 100vh; height: 100dvh; height: var(--oc-visual-height, 100dvh); overflow: hidden; }
+#root { position: fixed; top: var(--oc-visual-offset-top, 0px); right: 0; bottom: auto; left: 0; width: 100%; height: 100vh; height: 100dvh; height: var(--oc-visual-height, 100dvh); overflow: hidden; overscroll-behavior: none; }
 body { background: var(--bg); color: var(--fg); font-family: var(--font-sans); font-feature-settings: "cv02", "cv03", "cv04", "cv11"; text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; overscroll-behavior: none; caret-color: var(--accent); }
 * { scrollbar-color: color-mix(in srgb, var(--fg) 18%, transparent) transparent; }
 *::-webkit-scrollbar { width: 7px; height: 7px; }

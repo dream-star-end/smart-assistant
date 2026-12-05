@@ -397,7 +397,7 @@ export function AppChatViewport(props: AppChatViewportProps) {
       <div
         className={cn(
           "flex min-h-0 flex-1 flex-col",
-          isCenteredEmpty && "sm:overflow-y-auto",
+          isCenteredEmpty && "sm:overflow-y-auto sm:overscroll-y-contain",
         )}
       >
         <div
@@ -422,7 +422,7 @@ export function AppChatViewport(props: AppChatViewportProps) {
           }}
           onKeyDown={props.markUserChatScroll}
           className={cn(
-            "chat-scroll-area min-h-0 flex-1 overflow-y-auto overflow-x-hidden",
+            "chat-scroll-area min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain",
             isCenteredEmpty && "sm:flex-none sm:overflow-visible",
           )}
           data-font-size={props.composerPrefs.fontSize}
