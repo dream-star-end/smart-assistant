@@ -18,7 +18,7 @@ import {
   imageByteCache,
 } from "../../lib/chat/imageBytes";
 import { ImageEditActionsContext } from "./imageEditActions";
-import { Media, MediaSignProvider, SignedFileCard, SignedVideo, useSignedSrc, ZoomableImage } from "./media";
+import { Media, MediaSignProvider, SignedFileCard, SignedImg, SignedVideo, useSignedSrc, ZoomableImage } from "./media";
 import { loadBeforeAll } from "../../test/moduleLoad";
 
 // 点开图片/视频后断言查看器与活跃播放器内容:懒加载 chunk 先在用例窗口外取好(src/test/moduleLoad.ts)。
@@ -664,5 +664,92 @@ describe("ImageViewer 开启/下载时刷新签名(点击时签名不回归)", (
     });
     expect(batchSizes).toEqual([32, 8]);
     expect(screen.getByTestId("probe-/api/media/img-0.png").textContent).toContain("/api/media-signed?t=ok-");
+  });
+});
+
+describe("切换会话图片不重加载与无灰骨架闪烁", () => {
+  test("Media 卸载重挂(即使超过 4min 签名 TTL)→ 零重签、零 fetch、首帧直出同一 blob URL", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const sign = makeSignMock();
+    const media: MediaRef[] = [{ kind: "image", url: "/api/media/session-pic.png", filename: "截图.png" }];
+
+    // 首次进入会话 A:签名 1 次 + 拉缩略 1 次
+    const first = render(
+      <MediaSignProvider sign={sign} authKey="u-1">
+        <Media media={media} />
+      </MediaSignProvider>,
+    );
+    const firstImg = (await screen.findByAltText("截图.png")) as HTMLImageElement;
+    await waitFor(() => expect(firstImg.getAttribute("src")?.startsWith("blob:")).toBe(true));
+    const initialBlobUrl = firstImg.getAttribute("src");
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
+
+    // 切换离开会话 A(整树卸载)并经过 6 分钟(旧签名 URL 已过 4min 本地 TTL)
+    first.unmount();
+    vi.advanceTimersByTime(6 * 60_000);
+
+    // 切回会话 A(整树重挂):零重签、零 fetch、首帧即见同一张图且无「加载中…」骨架
+    render(
+      <MediaSignProvider sign={sign} authKey="u-1">
+        <Media media={media} />
+      </MediaSignProvider>,
+    );
+    const secondImg = screen.getByAltText("截图.png") as HTMLImageElement;
+    expect(secondImg.getAttribute("src")).toBe(initialBlobUrl);
+    expect(screen.queryByText("加载中…")).not.toBeInTheDocument();
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
+  });
+
+  test("刚上传原图写入缓存后(切换会话剥离 localSrc)→ 气泡与查看器零网络直出", async () => {
+    const sign = makeSignMock();
+    const path = "/api/media/fresh-upload.png";
+    const key = byteCacheKey(authScopedImageIdentity("u-1", path), null);
+    imageByteCache.set(key, new Blob(["fresh-png-bytes"], { type: "image/png" }));
+    const cachedUrl = imageByteCache.getWithObjectUrl(key)!.objectUrl;
+
+    // 切换会话后服务端历史不再带 localSrc,仅剩 url=/api/media/...
+    render(
+      <MediaSignProvider sign={sign} authKey="u-1">
+        <Media media={[{ kind: "image", url: path, filename: "刚发的图.png" }]} />
+      </MediaSignProvider>,
+    );
+    const img = screen.getByAltText("刚发的图.png") as HTMLImageElement;
+    expect(img.getAttribute("src")).toBe(cachedUrl);
+    expect(screen.queryByText("加载中…")).not.toBeInTheDocument();
+    expect(sign).not.toHaveBeenCalled();
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+  });
+
+  test("SignedImg(Markdown 行内图)切换会话回访且签名过期 → 零重签、零 fetch、复用同 blob URL", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const sign = makeSignMock();
+    const path = "/home/agent/.openclaude/generated/plot.png";
+
+    const first = render(
+      <MediaSignProvider sign={sign} authKey="u-1">
+        <SignedImg src={path} alt="结果图" />
+      </MediaSignProvider>,
+    );
+    const firstImg = (await screen.findByAltText("结果图")) as HTMLImageElement;
+    await waitFor(() => expect(firstImg.getAttribute("src")?.startsWith("blob:")).toBe(true));
+    const initialBlobUrl = firstImg.getAttribute("src");
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
+
+    first.unmount();
+    vi.advanceTimersByTime(6 * 60_000);
+
+    render(
+      <MediaSignProvider sign={sign} authKey="u-1">
+        <SignedImg src={path} alt="结果图" />
+      </MediaSignProvider>,
+    );
+    const secondImg = screen.getByAltText("结果图") as HTMLImageElement;
+    expect(secondImg.getAttribute("src")).toBe(initialBlobUrl);
+    expect(screen.queryByText("加载中…")).not.toBeInTheDocument();
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
   });
 });

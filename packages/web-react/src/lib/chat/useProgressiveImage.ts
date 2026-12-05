@@ -18,8 +18,10 @@ import { downloadPercent } from './download'
 import { fetchProgressiveBlob } from './fetchImageProgressive'
 import {
   type ResolveSignedSrc,
-  THUMBNAIL_RENDER_WIDTHS,
   byteCacheKey,
+  byteCacheVariant,
+  findReusableCachedImageWithUrl,
+  getCachedThumbnailWithUrl,
   imageByteCache,
   isMediaSignedUrl,
 } from './imageBytes'
@@ -45,8 +47,19 @@ export interface UseProgressiveImageResult {
   reload: () => void
 }
 
+type AsyncImageState = {
+  logicalKey: string
+  epoch: number
+  status: ProgressiveStatus
+  objectUrl: string | null
+  blob: Blob | null
+  blobKey: string | null
+  percent: number | null
+  loadedBytes: number
+}
+
 export function useProgressiveImage(params: {
-  /** 基础 URL:签名 URL(需 fetch 流式)/ 直链 / 本地 blob;null → idle。 */
+  /** 基础 URL:签名 URL(需 fetch 流式)/ 直链 / 本地 blob;null → idle(除非允许直接命中缓存)。 */
   src: string | null | undefined
   /** 缩略宽度(640/1280);null = 原图(查看器/编辑器)。仅对签名 URL 生效。 */
   width?: number | null
@@ -54,26 +67,68 @@ export function useProgressiveImage(params: {
   cacheIdentity?: string | null
   /** 403/410 强制重签(来自 useFreshSignedUrl 的 get)。 */
   resolveSrc?: ResolveSignedSrc
-  /** 懒加载门控;默认 true。查看器/编辑器传 false 立即拉。 */
+  /** 懒加载门控;默认 true。查看器/编辑器传 false 立即拉。已命中内存字节缓存时直接跳过懒加载门控。 */
   lazy?: boolean
+  /** 允许 src 为空时直接命中共享字节缓存(切换会话且签名已过 4min TTL 时免等 /api/media-sign)。 */
+  allowCachedWithoutSrc?: boolean
 }): UseProgressiveImageResult {
-  const { src, width = null, cacheIdentity = null, resolveSrc, lazy = true } = params
+  const {
+    src,
+    width = null,
+    cacheIdentity = null,
+    resolveSrc,
+    lazy = true,
+    allowCachedWithoutSrc = false,
+  } = params
 
   const hasIO = typeof IntersectionObserver !== 'undefined'
-  // 立即拉:非懒 or 无 IO(SSR/jsdom)。懒加载首帧未进视口 → active=false 等 IO。
+  const directSrc = src && !isMediaSignedUrl(src) ? src : null
+  const canUseCache = Boolean(!directSrc && cacheIdentity && (src != null || allowCachedWithoutSrc))
+  const logicalKey = directSrc
+    ? `direct\u0000${directSrc}`
+    : cacheIdentity
+      ? `cache\u0000${cacheIdentity}\u0000${byteCacheVariant(width)}`
+      : src
+        ? `signed\u0000${src}\u0000${byteCacheVariant(width)}`
+        : 'empty'
+  const currentEpoch = imageByteCache.captureEpoch()
+
+  // 立即拉:非懒 or 无 IO(SSR/jsdom)。懒加载首帧未进视口 → active=false 等 IO(缓存命中不受此门控阻塞)。
   const [active, setActive] = useState<boolean>(!lazy || !hasIO)
-  const [status, setStatus] = useState<ProgressiveStatus>('idle')
-  const [objectUrl, setObjectUrl] = useState<string | null>(null)
-  // Blob 与身份必须原子提交:分成两个 state 会出现新 blob + 旧 key(或反向)的中间帧,
-  // 下载路径可能把上一张图片保存成当前文件名。
-  const [blobState, setBlobState] = useState<{ blob: Blob; key: string | null } | null>(null)
-  const [percent, setPercent] = useState<number | null>(null)
-  const [loadedBytes, setLoadedBytes] = useState(0)
+  const isActive = active || !lazy || !hasIO
   const [attempt, setAttempt] = useState(0)
 
-  // 我们自建的 objectURL(需 revoke);透传的 src 不 revoke。
+  // 首帧同步尝试命中共享字节缓存(零骨架闪、零 IO 等待、零网络请求、复用稳定 objectURL)。
+  const syncHit = canUseCache ? findReusableCachedImageWithUrl(cacheIdentity, width) : null
+  // 原图(width=null) miss 时同步铺已缓存缩略图作首帧底图(零灰屏)。
+  const syncPreview =
+    !syncHit && canUseCache && width == null ? getCachedThumbnailWithUrl(cacheIdentity) : null
+
+  const [asyncState, setAsyncState] = useState<AsyncImageState | null>(() =>
+    syncHit
+      ? {
+          logicalKey,
+          epoch: currentEpoch,
+          status: 'loaded',
+          objectUrl: syncHit.objectUrl,
+          blob: syncHit.blob,
+          blobKey: syncHit.key,
+          percent: 100,
+          loadedBytes: syncHit.blob.size,
+        }
+      : null,
+  )
+
+  // 我们自建的非缓存 objectURL(超大 >15MB 或无 cacheIdentity 时需自行 revoke);
+  // 缓存持有的共享 objectURL 与透传 src 不在此 revoke。
   const ownedUrlRef = useRef<string | null>(null)
   const observerRef = useRef<IntersectionObserver | null>(null)
+  const stateStamp = `${logicalKey}\u0000${currentEpoch}`
+  // 记录已锁存 loaded 的 stamp+attempt:避免把 asyncState.status 放进 effect deps 导致
+  // setStatus('loading') 自触发 abort + 二次 fetch。
+  const loadedStampRef = useRef<{ stamp: string; attempt: number } | null>(
+    syncHit ? { stamp: stateStamp, attempt: 0 } : null,
+  )
 
   const containerRef = useCallback(
     (node: Element | null) => {
@@ -103,80 +158,141 @@ export function useProgressiveImage(params: {
     return () => observerRef.current?.disconnect()
   }, [])
 
+  const matchedAsync =
+    asyncState && asyncState.logicalKey === logicalKey && asyncState.epoch === currentEpoch
+      ? asyncState
+      : null
+
+  let effectiveStatus: ProgressiveStatus
+  let effectiveObjectUrl: string | null
+  let effectiveBlob: Blob | null
+  let effectiveBlobKey: string | null
+  let effectivePercent: number | null
+  let effectiveLoadedBytes: number
+
+  if (directSrc) {
+    effectiveStatus = 'loaded'
+    effectiveObjectUrl = directSrc
+    effectiveBlob = null
+    effectiveBlobKey = null
+    effectivePercent = 100
+    effectiveLoadedBytes = 0
+  } else if (matchedAsync && matchedAsync.status === 'loaded') {
+    effectiveStatus = 'loaded'
+    effectiveObjectUrl = matchedAsync.objectUrl
+    effectiveBlob = matchedAsync.blob
+    effectiveBlobKey = matchedAsync.blobKey
+    effectivePercent = matchedAsync.percent
+    effectiveLoadedBytes = matchedAsync.loadedBytes
+  } else if (syncHit) {
+    effectiveStatus = 'loaded'
+    effectiveObjectUrl = syncHit.objectUrl
+    effectiveBlob = syncHit.blob
+    effectiveBlobKey = syncHit.key
+    effectivePercent = 100
+    effectiveLoadedBytes = syncHit.blob.size
+  } else if (!src) {
+    effectiveStatus = syncPreview ? 'loading' : 'idle'
+    effectiveObjectUrl = syncPreview?.objectUrl ?? null
+    effectiveBlob = null
+    effectiveBlobKey = null
+    effectivePercent = null
+    effectiveLoadedBytes = 0
+  } else if (!isActive) {
+    effectiveStatus = 'idle'
+    effectiveObjectUrl = null
+    effectiveBlob = null
+    effectiveBlobKey = null
+    effectivePercent = null
+    effectiveLoadedBytes = 0
+  } else if (matchedAsync) {
+    effectiveStatus = matchedAsync.status
+    effectiveObjectUrl = matchedAsync.objectUrl ?? syncPreview?.objectUrl ?? null
+    effectiveBlob = matchedAsync.blob
+    effectiveBlobKey = matchedAsync.blobKey
+    effectivePercent = matchedAsync.percent
+    effectiveLoadedBytes = matchedAsync.loadedBytes
+  } else {
+    effectiveStatus = 'loading'
+    effectiveObjectUrl = syncPreview?.objectUrl ?? null
+    effectiveBlob = null
+    effectiveBlobKey = null
+    effectivePercent = null
+    effectiveLoadedBytes = 0
+  }
+
+  // 对本缓存签发的 objectURL 建 pin(含刚上传复用的 localSrc 与命中缓存的缩略/原图),
+  // 防止在屏渲染期间被 LRU 淘汰提前 revoke;卸载或切图时自动 unpin。
+  const pinCandidate =
+    effectiveObjectUrl && effectiveObjectUrl !== ownedUrlRef.current ? effectiveObjectUrl : null
   useEffect(() => {
-    const revokePrev = () => {
+    if (!pinCandidate) return
+    return imageByteCache.pinObjectUrl(pinCandidate)
+  }, [pinCandidate])
+
+  useEffect(() => {
+    const revokeOwned = () => {
       if (ownedUrlRef.current) {
         URL.revokeObjectURL(ownedUrlRef.current)
         ownedUrlRef.current = null
       }
     }
-    const adoptBlob = (b: Blob, key: string | null) => {
-      revokePrev()
-      const objUrl = URL.createObjectURL(b)
-      ownedUrlRef.current = objUrl
-      setObjectUrl(objUrl)
-      setBlobState({ blob: b, key })
-      setStatus('loaded')
-      setPercent(100)
-      setLoadedBytes(b.size)
-    }
 
-    if (!src) {
-      revokePrev()
-      setObjectUrl(null)
-      setBlobState(null)
-      setStatus('idle')
-      setPercent(null)
-      setLoadedBytes(0)
+    if (directSrc || (!src && !allowCachedWithoutSrc)) {
+      revokeOwned()
+      loadedStampRef.current = null
       return
     }
 
-    // 本地字节 / 直链(data:/blob:/http)在手 → 零网络透传(localSrc 最高优先)。
-    if (!isMediaSignedUrl(src)) {
-      revokePrev()
-      setObjectUrl(src)
-      setBlobState(null)
-      setStatus('loaded')
-      setPercent(100)
-      setLoadedBytes(0)
+    // 已经在本组件固定了该 (logicalKey, epoch) 的 loaded 状态 → 即使之后被 LRU 淘汰也不重拉。
+    if (
+      loadedStampRef.current?.stamp === stateStamp &&
+      loadedStampRef.current.attempt === attempt
+    ) {
       return
     }
 
-    // 懒加载未进视口 → 保持 idle(骨架),等 active。
-    if (!active) {
-      setStatus('idle')
+    // 字节缓存命中(无论是否进视口、无论是否已重签)→ 锁存到状态,零网络请求。
+    if (canUseCache) {
+      const hit = findReusableCachedImageWithUrl(cacheIdentity, width)
+      if (hit) {
+        revokeOwned()
+        loadedStampRef.current = { stamp: stateStamp, attempt }
+        setAsyncState({
+          logicalKey,
+          epoch: currentEpoch,
+          status: 'loaded',
+          objectUrl: hit.objectUrl,
+          blob: hit.blob,
+          blobKey: hit.key,
+          percent: 100,
+          loadedBytes: hit.blob.size,
+        })
+        return
+      }
+    }
+
+    // 未命中缓存且尚未拿到签名 URL 或尚未进入懒加载视口 → 保持等待。
+    if (!src || !isActive) {
       return
     }
 
-    // 字节缓存**同步**命中 → 零请求、零 loading 闪:直接采用(查看器复用气泡、编辑器复用原图)。
     const key = byteCacheKey(cacheIdentity, width)
-    const cached = imageByteCache.get(key)
-    if (cached) {
-      adoptBlob(cached, key)
-      return
-    }
-
+    const preview = width == null && cacheIdentity ? getCachedThumbnailWithUrl(cacheIdentity) : null
     const controller = new AbortController()
     let alive = true
-    setStatus('loading')
-    setPercent(null)
-    setLoadedBytes(0)
 
-    // 原图(width=null)miss 时:若已有缩略缓存(气泡已载 w1280/w640),先把缩略 objectURL
-    // 铺上做**即时预览**(查看器点开复用气泡字节、零请求先出图,禁灰屏),后台拉原图无缝换。
-    // 不设 blob —— blob 必须是原图(编辑器上传/合成按原图自然尺寸,缩略不可用)。
-    if (width == null && cacheIdentity) {
-      let preview: Blob | null = null
-      for (let i = THUMBNAIL_RENDER_WIDTHS.length - 1; i >= 0 && !preview; i--) {
-        preview = imageByteCache.get(byteCacheKey(cacheIdentity, THUMBNAIL_RENDER_WIDTHS[i]))
-      }
-      if (preview) {
-        revokePrev()
-        const purl = URL.createObjectURL(preview)
-        ownedUrlRef.current = purl
-        setObjectUrl(purl)
-      }
-    }
+    setAsyncState({
+      logicalKey,
+      epoch: currentEpoch,
+      status: 'loading',
+      objectUrl: preview?.objectUrl ?? null,
+      blob: null,
+      blobKey: null,
+      percent: null,
+      loadedBytes: 0,
+    })
+
     void fetchProgressiveBlob({
       url: src,
       width,
@@ -185,26 +301,79 @@ export function useProgressiveImage(params: {
       signal: controller.signal,
       onProgress: (loaded, total) => {
         if (!alive) return
-        setLoadedBytes(loaded)
-        setPercent(downloadPercent(loaded, total))
+        setAsyncState((prev) => ({
+          logicalKey,
+          epoch: currentEpoch,
+          status: 'loading',
+          objectUrl:
+            prev && prev.logicalKey === logicalKey && prev.epoch === currentEpoch
+              ? prev.objectUrl
+              : (preview?.objectUrl ?? null),
+          blob: null,
+          blobKey: null,
+          percent: downloadPercent(loaded, total),
+          loadedBytes: loaded,
+        }))
       },
     })
       .then((got) => {
         if (!alive) return
-        adoptBlob(got, key)
+        const cachedAfterFetch = key ? imageByteCache.getWithObjectUrl(key) : null
+        let objUrl: string
+        if (cachedAfterFetch && cachedAfterFetch.blob === got) {
+          revokeOwned()
+          objUrl = cachedAfterFetch.objectUrl
+        } else {
+          revokeOwned()
+          objUrl = URL.createObjectURL(got)
+          ownedUrlRef.current = objUrl
+        }
+        loadedStampRef.current = { stamp: stateStamp, attempt }
+        setAsyncState({
+          logicalKey,
+          epoch: currentEpoch,
+          status: 'loaded',
+          objectUrl: objUrl,
+          blob: got,
+          blobKey: key,
+          percent: 100,
+          loadedBytes: got.size,
+        })
       })
       .catch((err) => {
         if (!alive || controller.signal.aborted || (err as Error)?.name === 'AbortError') return
-        setStatus('error')
+        setAsyncState({
+          logicalKey,
+          epoch: currentEpoch,
+          status: 'error',
+          objectUrl: preview?.objectUrl ?? null,
+          blob: null,
+          blobKey: null,
+          percent: null,
+          loadedBytes: 0,
+        })
       })
 
     return () => {
       alive = false
       controller.abort()
     }
-  }, [src, width, cacheIdentity, resolveSrc, active, attempt])
+  }, [
+    directSrc,
+    src,
+    width,
+    cacheIdentity,
+    resolveSrc,
+    isActive,
+    attempt,
+    logicalKey,
+    currentEpoch,
+    stateStamp,
+    allowCachedWithoutSrc,
+    canUseCache,
+  ])
 
-  // 卸载时 revoke 最后一个自建 URL。
+  // 卸载时仅 revoke 非缓存自建 URL(共享缓存 URL 交由 imageByteCache 生命周期管理)。
   useEffect(() => {
     return () => {
       if (ownedUrlRef.current) {
@@ -218,12 +387,12 @@ export function useProgressiveImage(params: {
 
   return {
     containerRef,
-    objectUrl,
-    blob: blobState?.blob ?? null,
-    blobKey: blobState?.key ?? null,
-    percent,
-    loadedBytes,
-    status,
+    objectUrl: effectiveObjectUrl,
+    blob: effectiveBlob,
+    blobKey: effectiveBlobKey,
+    percent: effectivePercent,
+    loadedBytes: effectiveLoadedBytes,
+    status: effectiveStatus,
     reload,
   }
 }

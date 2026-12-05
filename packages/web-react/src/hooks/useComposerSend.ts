@@ -40,6 +40,8 @@ import { writeSessionServiceTier } from "../lib/sessionServiceTier";
 import { writeSessionSwarmMode } from "../lib/sessionSwarmMode";
 import { docToUiState, keepCollabChoiceOnSaveFailure, sendCollabFields } from "../lib/collaborationConfig";
 import { apiErrorMessage, api } from "../lib/api";
+import { authScopedImageIdentity, byteCacheKey, imageByteCache, isBrowserRenderableImageMime } from "../lib/chat/imageBytes";
+import { needsSignedSrc } from "../lib/chat/media";
 import { effortForModel, effectiveEffortModelId } from "../lib/modelPreferences";
 import type { ImageEditSubmit, ImageCommentSubmit, ImageEditActions } from "../components/chat/imageEditActions";
 import type { Agent } from "../lib/agents";
@@ -578,8 +580,10 @@ export function useComposerSend({
   }, [pendingProjectStart, activeId, boardOpen, projectHome, draftProjectId, send, demo, setSessions]);
 
   // 上传单文件 → MediaRef（kind 以服务端 mimeType 为准，退回 file.type）。供 Composer 附件。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); authRef is App useState setter/useRef passed in, stable
+  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); authRef/userRef are App useRef passed in, stable
   const uploadMedia = useCallback(async (file: File, onProgress?: (sent: number, total: number) => void): Promise<MediaRef> => {
+    const cacheEpoch = imageByteCache.captureEpoch();
+    const uploadAuthKey = userRef.current?.id ?? "anon";
     const r = await api.uploadFile(authRef.current, file, { onProgress });
     const mime = r.mimeType || file.type || "";
     const kind: MediaRef["kind"] = mime.startsWith("image/")
@@ -589,12 +593,22 @@ export function useComposerSend({
         : mime.startsWith("video/")
           ? "video"
           : "file";
+    // 刚上传的浏览器可渲染图片写入共享字节缓存(orig)并复用同一 objectURL:
+    // 服务端回显/切换会话剥离 localSrc 后,气泡与查看器零请求命中同一 blob URL,
+    // 不再回落 /api/media-sign + /api/media-signed 重下刚刚上传的图片。
+    let cachedLocalSrc: string | undefined;
+    if (kind === "image" && r.url && needsSignedSrc(r.url) && isBrowserRenderableImageMime(mime)) {
+      const cacheKey = byteCacheKey(authScopedImageIdentity(uploadAuthKey, r.url), null);
+      if (cacheKey && imageByteCache.setIfCurrentEpoch(cacheKey, file, cacheEpoch)) {
+        cachedLocalSrc = imageByteCache.getWithObjectUrl(cacheKey)?.objectUrl;
+      }
+    }
     // 乐观本地渲染:上传时 File 字节在手,建 blob URL 让气泡先渲(消除服务端回显/签名前的裂图
     // 窗口)。仅可预览媒体(image/video/audio)需要;file 走下载卡无预览。localSrc 仅本机 UI:
     // socket.sendMessage 出站帧 + 跨设备持久化 + toStored(IndexedDB)都显式剥离,刷新即回落签名管线。
     const localSrc =
-      kind !== "file" ? URL.createObjectURL(file) : undefined;
-    if (localSrc) {
+      cachedLocalSrc ?? (kind !== "file" ? URL.createObjectURL(file) : undefined);
+    if (localSrc && !cachedLocalSrc) {
       blobUrlsRef.current.add(localSrc);
       if (blobUrlsRef.current.size > 48) {
         const oldest = blobUrlsRef.current.values().next().value;

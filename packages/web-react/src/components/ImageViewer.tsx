@@ -263,14 +263,18 @@ export function ImageViewer({
     percent: viewerPercent,
     status: viewerStatus,
   } = useProgressiveImage({
-    src: open ? src : null,
+    src: open ? src || null : null,
     width: null,
     cacheIdentity,
     resolveSrc: get,
     lazy: false,
+    allowCachedWithoutSrc: open && Boolean(signPath),
   })
   // 只复用同源签名媒体的原图 Blob。direct URL 没有稳定租户内 identity,维持原生下载。
-  const currentOriginalKey = isMediaSignedUrl(src) ? byteCacheKey(cacheIdentity, null) : null
+  const currentOriginalKey =
+    isMediaSignedUrl(src) || (!src && Boolean(signPath) && Boolean(cacheIdentity))
+      ? byteCacheKey(cacheIdentity, null)
+      : null
   const downloadName = deriveDownloadName(alt, signPath)
   // Radix DismissableLayer 的 onEscapeKeyDown 会绑定挂载时那一版闭包(不随 mode/moreOpen
   // 重渲刷新),直接读 state 会拿到陈旧值 → ESC 误把子模式当 view 直接关掉整个查看器。用

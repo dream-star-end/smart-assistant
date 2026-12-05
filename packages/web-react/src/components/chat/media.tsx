@@ -25,7 +25,7 @@ import {
 } from "../../lib/chat/download";
 import { reportClientFriction } from "../../lib/clientFriction";
 import { cn } from "../../lib/utils";
-import { authScopedImageIdentity, pickThumbnailWidth } from "../../lib/chat/imageBytes";
+import { authScopedImageIdentity, findReusableCachedImage, pickThumbnailWidth } from "../../lib/chat/imageBytes";
 import { useProgressiveImage } from "../../lib/chat/useProgressiveImage";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import { useTimelineEagerMedia } from "./timelineEager";
@@ -308,7 +308,7 @@ export function ZoomableImage({
   referrerPolicy,
   loading,
 }: {
-  src: string;
+  src: string | null;
   alt: string;
   /** Markdown 图片可选标题；从原生 img 路径迁移时必须保留。 */
   title?: string;
@@ -336,8 +336,8 @@ export function ZoomableImage({
   const { get, peek, cacheIdentity } = useFreshSignedUrl(signPath ?? null);
 
   // 缩略分级 + 流式进度 + 字节复用(单一 hook 收口)。签名 URL 请求 ?w=<640|1280>;
-  // 直链/本地 blob 零网络透传。懒加载:进视口才拉,避免长会话多图打爆 per-uid 6 并发闸。
-  // 初始贴底邻近视口的极少行(见 TimelineEagerMediaContext)才 lazy=false。
+  // 直链/本地 blob 零网络透传。懒加载:进视口才拉,避免长会话多图打爆 per-uid 6 并发闸;
+  // 已命中共享字节缓存时直接首帧出图,不受懒加载和旧签名 TTL 阻塞。
   const eagerMedia = useTimelineEagerMedia();
   const width = thumbWidth === undefined ? defaultThumbWidth() : thumbWidth;
   const { containerRef, objectUrl, percent, status, reload } = useProgressiveImage({
@@ -346,11 +346,12 @@ export function ZoomableImage({
     cacheIdentity,
     resolveSrc: get,
     lazy: !eagerMedia,
+    allowCachedWithoutSrc: Boolean(signPath),
   });
 
   // 灯箱内用的最新签名 URL:开灯箱那一刻刷新(挂载 >5min 后再看大图,旧 URL 已死)。
   const [freshSrc, setFreshSrc] = useState<string | null>(null);
-  const display = freshSrc ?? src;
+  const display = freshSrc ?? src ?? "";
   const signFresh = () => {
     if (signPath) void get().then((u) => u && setFreshSrc(u));
   };
@@ -459,13 +460,20 @@ export function ZoomableImage({
   );
 }
 
-/** markdown 行内 <img>：容器路径主动签名后渲染，否则直渲。签不出时显示替代文本。 */
+/** markdown 行内 <img>：容器路径主动签名后渲染，否则直渲。已命中字节缓存时免签直出。 */
 export function SignedImg(
   props: React.ImgHTMLAttributes<HTMLImageElement> & { readOnly?: boolean },
 ) {
   const { src, alt, readOnly, ...rest } = props;
-  const { url: resolved, onError } = useSignedSrc(typeof src === "string" ? src : null);
-  if (!resolved) {
+  const rawSrc = typeof src === "string" ? src : null;
+  const signPath = rawSrc && needsSignedSrc(rawSrc) ? rawSrc : null;
+  const { authKey } = useContext(Ctx);
+  const thumbWidth = defaultThumbWidth();
+  const hasCached = Boolean(
+    signPath && findReusableCachedImage(authScopedImageIdentity(authKey, signPath), thumbWidth),
+  );
+  const { url: resolved, onError } = useSignedSrc(hasCached ? null : rawSrc);
+  if (!resolved && !hasCached) {
     return (
       <span className="inline-flex items-center gap-1 rounded-md bg-hover px-2 py-1 text-xs text-faint">
         <FileText size={12} /> {alt || "媒体加载中…"}
@@ -477,7 +485,8 @@ export function SignedImg(
       src={resolved}
       alt={typeof alt === "string" ? alt : ""}
       onError={onError}
-      signPath={typeof src === "string" && needsSignedSrc(src) ? src : null}
+      signPath={signPath}
+      thumbWidth={thumbWidth}
       imgClassName={typeof rest.className === "string" ? rest.className : undefined}
       readOnly={readOnly}
     />
@@ -886,7 +895,14 @@ export function SignedFileCard({ src, filename, label }: { src?: string; filenam
 function MediaItem({ item }: { item: ResolvedMedia }) {
   const path = item.mode === "sign" && item.kind !== "video" ? item.path : null;
   const direct = item.mode === "direct" ? item.src : null;
-  const { url: signed, onError } = useSignedSrc(path);
+  const { authKey } = useContext(Ctx);
+  const thumbWidth = defaultThumbWidth();
+  const hasCachedImage = Boolean(
+    item.kind === "image" &&
+      path &&
+      findReusableCachedImage(authScopedImageIdentity(authKey, path), thumbWidth),
+  );
+  const { url: signed, onError } = useSignedSrc(hasCachedImage ? null : path);
   const url = direct ?? signed;
 
   if (item.mode === "none") {
@@ -906,22 +922,30 @@ function MediaItem({ item }: { item: ResolvedMedia }) {
     const videoSrc = item.mode === "direct" ? item.src : item.path;
     return <InlineVideoPlayer src={videoSrc} filename={item.filename} />;
   }
-  if (!url) {
-    return (
-      <div className="flex h-24 w-32 items-center justify-center rounded-lg border border-border bg-hover text-xs text-faint">
-        加载中…
-      </div>
-    );
-  }
   if (item.kind === "image") {
+    if (!url && !hasCachedImage) {
+      return (
+        <div className="flex h-24 w-32 items-center justify-center rounded-lg border border-border bg-hover text-xs text-faint">
+          加载中…
+        </div>
+      );
+    }
     return (
       <ZoomableImage
         src={url}
         alt={item.filename || "图片"}
         onError={onError}
         signPath={path}
+        thumbWidth={thumbWidth}
         imgClassName="max-h-72 max-w-full rounded-lg border border-border object-contain"
       />
+    );
+  }
+  if (!url) {
+    return (
+      <div className="flex h-24 w-32 items-center justify-center rounded-lg border border-border bg-hover text-xs text-faint">
+        加载中…
+      </div>
     );
   }
   if (item.kind === "audio") {

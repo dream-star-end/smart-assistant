@@ -204,4 +204,84 @@ describe("useProgressiveImage", () => {
     expect(result.current.blobKey).toBe(byteCacheKey("/home/agent/b.png", null));
     expect(result.current.blob?.size).toBe(7);
   });
+
+  test("切换会话重挂:复用同一稳定 objectURL,卸载不 revoke,lazy+IO 也不阻塞缓存命中", async () => {
+    const observeMock = vi.fn();
+    const disconnectMock = vi.fn();
+    class NeverIntersectingIO {
+      observe = observeMock;
+      disconnect = disconnectMock;
+      unobserve = vi.fn();
+    }
+    vi.stubGlobal("IntersectionObserver", NeverIntersectingIO);
+
+    const key = byteCacheKey("/home/agent/session-a.png", 640);
+    imageByteCache.set(key, new Blob(["thumb-bytes"]));
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    // 首次挂载(即使 lazy=true 且 IO 永不触发,命中内存缓存也首帧同步 loaded)
+    const first = renderHook(() =>
+      useProgressiveImage({
+        src: "/api/media-signed?t=v1",
+        width: 640,
+        cacheIdentity: "/home/agent/session-a.png",
+        lazy: true,
+      }),
+    );
+    expect(first.result.current.status).toBe("loaded");
+    expect(first.result.current.objectUrl).toBe("blob:mock-1");
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 模拟切走会话(卸载):共享缓存 URL 不应被 revoke
+    first.unmount();
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+
+    // 模拟切回会话(重挂,甚至旧签名已过期 src=null 但 allowCachedWithoutSrc=true):
+    // 零 createObjectURL、零 fetch、首帧直出同一个 blob URL。
+    const second = renderHook(() =>
+      useProgressiveImage({
+        src: null,
+        width: 640,
+        cacheIdentity: "/home/agent/session-a.png",
+        lazy: true,
+        allowCachedWithoutSrc: true,
+      }),
+    );
+    expect(second.result.current.status).toBe("loaded");
+    expect(second.result.current.objectUrl).toBe("blob:mock-1");
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // allowCachedWithoutSrc 默认 false 时,src=null 仍保持 idle(不破坏 ImageViewer 关闭态)
+    const closedViewer = renderHook(() =>
+      useProgressiveImage({
+        src: null,
+        width: 640,
+        cacheIdentity: "/home/agent/session-a.png",
+        lazy: false,
+      }),
+    );
+    expect(closedViewer.result.current.status).toBe("idle");
+    expect(closedViewer.result.current.objectUrl).toBeNull();
+  });
+
+  test("已缓存 orig(如刚上传图)可直接满足气泡缩略请求,零网络直出", () => {
+    imageByteCache.set(byteCacheKey("/api/media/fresh.png", null), new Blob(["orig-bytes"]));
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { result } = renderHook(() =>
+      useProgressiveImage({
+        src: null,
+        width: 1280,
+        cacheIdentity: "/api/media/fresh.png",
+        lazy: true,
+        allowCachedWithoutSrc: true,
+      }),
+    );
+    expect(result.current.status).toBe("loaded");
+    expect(result.current.objectUrl).toBe("blob:mock-1");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
