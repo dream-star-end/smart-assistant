@@ -69,6 +69,24 @@ function redactContainerToken(text: string, token: string): string {
   return text.includes(token) ? text.split(token).join('[REDACTED]') : text
 }
 
+function collapseControlCharsToSpace(input: string): string {
+  let out = ''
+  let inCtrl = false
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) {
+      if (!inCtrl) {
+        out += ' '
+        inCtrl = true
+      }
+    } else {
+      out += input[i]
+      inCtrl = false
+    }
+  }
+  return out
+}
+
 async function parseMasterErrorPayload(
   resp: Response,
   containerToken: string,
@@ -94,7 +112,7 @@ async function parseMasterErrorPayload(
         : undefined
     const remoteMessage =
       typeof rawMsg === 'string' && rawMsg.trim()
-        ? redactContainerToken(rawMsg.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 400), containerToken)
+        ? redactContainerToken(collapseControlCharsToSpace(rawMsg).trim().slice(0, 400), containerToken)
         : undefined
     return {
       ...(remoteCode ? { remoteCode } : {}),

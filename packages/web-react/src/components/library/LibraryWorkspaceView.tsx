@@ -1162,7 +1162,7 @@ function AssetPreviewModal({
     setTextError(null);
     setCopiedContent(false);
 
-    if (!asset || !canPreviewText || !displayUrl) {
+    if (attemptKey < 0 || !asset || !canPreviewText || !displayUrl) {
       setTextLoading(false);
       return;
     }
@@ -1551,7 +1551,7 @@ export function LibraryWorkspaceView({
   const [fetchedProjects, setFetchedProjects] = useState<LibraryProjectOption[]>([]);
   useEffect(() => {
     if (projects !== undefined) return;
-    const reqIdentity = authIdentityRef.current;
+    const reqIdentity = authIdentityKey;
     let cancelled = false;
     void api
       .listChatProjects(auth)
@@ -1623,7 +1623,8 @@ export function LibraryWorkspaceView({
 
   // 拉取资料库（支持按 projectId / projectId=none 服务端筛选）
   useEffect(() => {
-    const reqIdentity = authIdentityRef.current;
+    if (reloadNonce < 0) return;
+    const reqIdentity = authIdentityKey;
     const ac = new AbortController();
     const isSearch = debouncedQuery.length > 0;
     const requestLimit = isSearch ? LIBRARY_SEARCH_LIMIT : LIBRARY_LIST_LIMIT;

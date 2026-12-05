@@ -30,14 +30,7 @@ import type {
   VerifyEmailResult,
 } from "./types";
 import { assertResolvedIdentity, captureIdentityAttempt, resolveIdentity, type ResolvedIdentity } from './resolvedIdentity';
-import {
-  buildTextPreviewRangeHeader,
-  DEFAULT_TEXT_PREVIEW_MAX_BYTES,
-  parseContentRange,
-  readTextPreviewResponse,
-  TextPreviewHttpError,
-  type TextPreviewResult,
-} from "./projectAssetsTextPreview";
+import type { TextPreviewResult } from "./projectAssetsTextPreview";
 import type { ContainerPreviewViewport } from "@openclaude/protocol/containerPreview";
 import type { ModelSwitchCostQuote, ModelSwitchCostRequest } from "@openclaude/protocol/browser";
 import {
@@ -504,6 +497,13 @@ export async function fetchTextPreview(
   url: string,
   options?: AbortSignal | { signal?: AbortSignal; maxBytes?: number },
 ): Promise<TextPreviewResult> {
+  const {
+    buildTextPreviewRangeHeader,
+    DEFAULT_TEXT_PREVIEW_MAX_BYTES,
+    parseContentRange,
+    readTextPreviewResponse,
+    TextPreviewHttpError,
+  } = await import("./projectAssetsTextPreview");
   const signal = options && "aborted" in options ? options : options?.signal;
   const maxBytes =
     options && !("aborted" in options) && typeof options.maxBytes === "number"

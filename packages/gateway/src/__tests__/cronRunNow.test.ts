@@ -26,7 +26,7 @@ function writeTestAgentsConfig() {
   mkdirSync(paths.home, { recursive: true })
   writeFileSync(
     paths.agentsYaml,
-    `agents:\n  - id: main\n    name: 主助手\n    model: glm-5.2\nroutes: []\ndefault: main\n`,
+    'agents:\n  - id: main\n    name: 主助手\n    model: glm-5.2\nroutes: []\ndefault: main\n',
     'utf8',
   )
 }
@@ -81,9 +81,9 @@ describe('CronScheduler.runJobNow & HTTP /api/cron/:id/run(s)', () => {
 
   after(() => {
     setHostStaticProviderKeys(null)
-    if (ORIGINAL_OPENCLAUDE_HOME === undefined) delete process.env.OPENCLAUDE_HOME
+    if (ORIGINAL_OPENCLAUDE_HOME === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_HOME')
     else process.env.OPENCLAUDE_HOME = ORIGINAL_OPENCLAUDE_HOME
-    if (ORIGINAL_SEED_DEFAULT_CRON === undefined) delete process.env.OC_SEED_DEFAULT_CRON
+    if (ORIGINAL_SEED_DEFAULT_CRON === undefined) Reflect.deleteProperty(process.env, 'OC_SEED_DEFAULT_CRON')
     else process.env.OC_SEED_DEFAULT_CRON = ORIGINAL_SEED_DEFAULT_CRON
     rmSync(TEST_HOME, { recursive: true, force: true })
   })

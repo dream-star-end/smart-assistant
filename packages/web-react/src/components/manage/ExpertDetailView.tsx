@@ -106,15 +106,13 @@ export function ExpertDetailView({
   onExpandSidebar,
   sessionUnreadCount,
 }: ExpertDetailViewProps) {
-  const [confirmUninstall, setConfirmUninstall] = useState(false);
-  const [confirmDeletePrivate, setConfirmDeletePrivate] = useState(false);
+  const [confirmUninstallKey, setConfirmUninstallKey] = useState<string | null>(null);
+  const [confirmDeletePrivateKey, setConfirmDeletePrivateKey] = useState<string | null>(null);
 
   const isTeam = Boolean(team);
   const targetKey = team ? `team:${team.id}` : `expert:${expert?.slug ?? ""}`;
-  useEffect(() => {
-    setConfirmUninstall(false);
-    setConfirmDeletePrivate(false);
-  }, [targetKey]);
+  const confirmUninstall = confirmUninstallKey === targetKey;
+  const confirmDeletePrivate = confirmDeletePrivateKey === targetKey;
 
   const busy = summoning || updating || uninstalling;
 
@@ -241,7 +239,7 @@ export function ExpertDetailView({
                   size="sm"
                   variant="ghost"
                   disabled={uninstalling}
-                  onClick={() => setConfirmDeletePrivate(false)}
+                  onClick={() => setConfirmDeletePrivateKey(null)}
                 >
                   取消
                 </Button>
@@ -252,7 +250,7 @@ export function ExpertDetailView({
                 variant="ghost"
                 disabled={busy}
                 data-testid="expert-delete-private-trigger"
-                onClick={() => setConfirmDeletePrivate(true)}
+                onClick={() => setConfirmDeletePrivateKey(targetKey)}
                 className="text-danger hover:bg-danger-soft/50 hover:text-danger"
               >
                 <Trash2 size={13} aria-hidden="true" />
@@ -278,7 +276,7 @@ export function ExpertDetailView({
             size="sm"
             variant="ghost"
             disabled={uninstalling}
-            onClick={() => setConfirmUninstall(false)}
+            onClick={() => setConfirmUninstallKey(null)}
           >
             取消
           </Button>
@@ -289,7 +287,7 @@ export function ExpertDetailView({
           variant="ghost"
           disabled={busy}
           data-testid="expert-uninstall-trigger"
-          onClick={() => setConfirmUninstall(true)}
+          onClick={() => setConfirmUninstallKey(targetKey)}
           className="text-muted hover:bg-danger-soft/40 hover:text-danger"
         >
           <Trash2 size={13} aria-hidden="true" />

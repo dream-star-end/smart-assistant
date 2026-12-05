@@ -868,7 +868,7 @@ export function ConnectorsTab({
     const providerCard = providerCards.find((card) => card.key === key);
     let status = e?.stateLabel ?? "";
     let tone = e?.tone ?? "neutral";
-    if (providerCard && providerCard.connected) {
+    if (providerCard?.connected) {
       if (providerCard.errorCount > 0) {
         status = "连接异常";
         tone = "warning";

@@ -452,7 +452,7 @@ export function useActivePluginsList(
       setLoading(false);
       return;
     }
-    const force = forceNextRef.current;
+    const force = reloadNonce > 0 && forceNextRef.current;
     forceNextRef.current = false;
 
     let alive = true;

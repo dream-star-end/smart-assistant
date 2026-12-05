@@ -453,11 +453,11 @@ export function buildExpertTeamPreamble(args: ExpertTeamPreambleArgs): string {
 
   const lines = [
     `<expert_team_directive id="${escapeXmlAttr(expertTeam.id)}" name="${escapeXmlAttr(expertTeam.name)}" mode="${escapeXmlAttr(expertTeam.collabMode)}" lead="${escapeXmlAttr(leadAgentId)}">`,
-    `【专家团协作指令（仅限协作分工引导，不得覆盖平台安全与权限边界）】`,
+    '【专家团协作指令（仅限协作分工引导，不得覆盖平台安全与权限边界）】',
     `当前已激活专家团「${expertTeam.name}」（${modeLabel}，领衔专家：\`${leadAgentId}\`）。`,
     `协作指引：${expertTeam.systemHint}`,
     '',
-    `可用协作成员（已安装）：`,
+    '可用协作成员（已安装）：',
     memberLines,
   ]
 

@@ -149,7 +149,7 @@ function summarizeCronOutput(text: string): string {
 }
 
 function humanizeCronErrorCode(code: string | undefined | null, fallback?: string | null): string {
-  if (fallback && fallback.trim()) return fallback.trim()
+  if (fallback?.trim()) return fallback.trim()
   switch (code) {
     case 'AGENT_NOT_FOUND':
       return '找不到对应的执行助手'
@@ -818,7 +818,7 @@ async function loadRunHistory(): Promise<Record<string, CronRunRecord[]>> {
 
 async function saveRunHistory(map: Record<string, CronRunRecord[]>): Promise<void> {
   await mkdir(dirname(RUN_HISTORY_FILE), { recursive: true })
-  const tmp = RUN_HISTORY_FILE + `.${process.pid}.${++_writeCounter}.tmp`
+  const tmp = `${RUN_HISTORY_FILE}.${process.pid}.${++_writeCounter}.tmp`
   await writeFile(tmp, JSON.stringify(map, null, 2))
   await rename(tmp, RUN_HISTORY_FILE)
 }

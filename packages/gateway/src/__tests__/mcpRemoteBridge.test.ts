@@ -370,8 +370,8 @@ describe('Remote MCP bridge launcher & container engine injection', () => {
     const prevMaster = process.env.OPENCLAUDE_V3_MASTER_BASE_URL
     const prevTok = process.env.OPENCLAUDE_V3_CONTAINER_TOKEN
     process.env.OPENCLAUDE_HOME = home
-    delete process.env.OPENCLAUDE_V3_MASTER_BASE_URL
-    delete process.env.OPENCLAUDE_V3_CONTAINER_TOKEN
+    Reflect.deleteProperty(process.env, 'OPENCLAUDE_V3_MASTER_BASE_URL')
+    Reflect.deleteProperty(process.env, 'OPENCLAUDE_V3_CONTAINER_TOKEN')
 
     const secretToken = 'oc-v3.42.container-secret-must-stay-in-file'
     writeFileSync(

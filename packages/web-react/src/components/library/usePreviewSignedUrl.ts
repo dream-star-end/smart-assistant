@@ -44,6 +44,7 @@ export function usePreviewSignedUrl(asset: ProjectAsset | null): PreviewSignedUr
   const [resignCount, setResignCount] = useState(0);
 
   const generationRef = useRef(0);
+  const lastAssetIdRef = useRef<string | null>(assetId);
   const sourceIndexRef = useRef<0 | 1>(0);
   const resignCountRef = useRef(0);
   const inflightRef = useRef(false);
@@ -112,6 +113,7 @@ export function usePreviewSignedUrl(asset: ProjectAsset | null): PreviewSignedUr
   );
 
   useEffect(() => {
+    lastAssetIdRef.current = assetId;
     generationRef.current += 1;
     const gen = generationRef.current;
     setAttemptKey(0);
@@ -119,7 +121,7 @@ export function usePreviewSignedUrl(asset: ProjectAsset | null): PreviewSignedUr
     return () => {
       generationRef.current += 1;
     };
-  }, [assetId, primary, fallback, loadFromStart]);
+  }, [assetId, loadFromStart]);
 
   const handleMediaError = useCallback(() => {
     if (!primary || inflightRef.current) return;

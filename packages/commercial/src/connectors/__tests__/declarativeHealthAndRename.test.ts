@@ -463,7 +463,7 @@ describe('declarative connection health, rename & probe routes', () => {
       assert.equal(marked, true)
       assert.equal(rowState.last_error_code, 'RELINK_REQUIRED')
     } finally {
-      if (prevKms === undefined) delete process.env.OPENCLAUDE_KMS_KEY
+      if (prevKms === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_KMS_KEY')
       else process.env.OPENCLAUDE_KMS_KEY = prevKms
     }
   })

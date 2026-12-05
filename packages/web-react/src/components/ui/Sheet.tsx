@@ -214,7 +214,7 @@ export function Sheet({
         }
       }
 
-      if (nativeEvent && nativeEvent.cancelable) {
+      if (nativeEvent?.cancelable) {
         nativeEvent.preventDefault();
       }
       const dt = Math.max(1, now - drag.lastTime);

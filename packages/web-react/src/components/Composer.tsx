@@ -10,7 +10,6 @@ import {
   Loader2,
   Mic,
   Paperclip,
-  Plus,
   Sparkles,
   Square,
   Target,
@@ -40,7 +39,7 @@ import { completionFor, type InputPrediction } from "../lib/inputCompletion";
 import { findStarterPlaceholderRange } from "../lib/newSessionStarters";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
 import { useImageEditActions } from "./chat/imageEditActions";
-import { goalNearBudget, visibleGoalOf, type GoalSaveResult, type GoalSetInput } from "../lib/goalPresentation";
+import { visibleGoalOf, type GoalSaveResult, type GoalSetInput } from "../lib/goalPresentation";
 import { LazyBoundary } from "./ChunkErrorBoundary";
 import type { MediaRef } from "../lib/chat/frames";
 import type { SessionContextPressureState } from "../lib/chat/model";
@@ -48,12 +47,13 @@ import type { RepoSelection, SkillSummary } from "../lib/types";
 import { cn } from "../lib/utils";
 import type { ComposerGoalCardMode } from "./composer/ComposerGoalCard";
 import type { filterComposerSkills as FilterComposerSkillsFn } from "./composer/composerSkillsHelper";
-import type {
-  ComposerActivePluginSummary,
-  ComposerAuthInput,
-  ComposerLibraryFileRef,
-  ComposerRecentSession,
-  ComposerSkillRef,
+import {
+  ComposerPlusMenu,
+  type ComposerActivePluginSummary,
+  type ComposerAuthInput,
+  type ComposerLibraryFileRef,
+  type ComposerRecentSession,
+  type ComposerSkillRef,
 } from "./ComposerPlusMenu";
 import { ComposerStatusStrip } from "./chat/ComposerSteeringBars";
 import { ComposerTrayBar } from "./chat/ComposerTrayBar";
@@ -131,7 +131,6 @@ const AttachChip = lazy(() => import("./ComposerAttachChip").then((module) => ({
 const ComposerPrediction = lazy(() => import("./ComposerPrediction").catch(() => ({ default: NoPrediction })));
 const ComposerImageLightbox = lazy(() => import("./ComposerImageLightbox"));
 const ComposerVoiceController = lazy(() => import("./ComposerVoiceController"));
-const ComposerPlusMenu = lazy(() => import("./ComposerPlusMenu").then((m) => ({ default: m.ComposerPlusMenu })));
 
 // 已经盖进输入框的预填(按对象认,跨卸载重挂保留;见预填 effect)。
 export type ComposerPrefill = {
@@ -486,7 +485,6 @@ export function Composer({
   // 「+」菜单受控开合:附件项须在 onSelect 里 preventDefault 阻止 Radix 同步关菜单
   // (卸载会杀掉 label 的原生激活,见附件项注释),菜单关闭改由我们在宏任务里手动触发。
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
-  const [plusMenuMounted, setPlusMenuMounted] = useState(false);
   const [playbookOpen, setPlaybookOpen] = useState(false);
   const lastPlaybookReqRef = useRef(0);
   useEffect(() => {
@@ -682,12 +680,15 @@ export function Composer({
     requestAnimationFrame(() => ref.current?.focus());
   }, [replyTo]);
 
-  const onVoiceText = useCallback((text: string) => {
-    setVoiceMsg(null);
-    setValue((v) => (v.trim() ? `${v.trim()} ${text}` : text));
-    // 回填后聚焦输入框
-    setTimeout(() => ref.current?.focus(), 0);
-  }, []);
+  const onVoiceText = useCallback(
+    (text: string) => {
+      setVoiceMsg(null);
+      setValue((v) => (v.trim() ? `${v.trim()} ${text}` : text));
+      // 回填后聚焦输入框
+      setTimeout(() => ref.current?.focus(), 0);
+    },
+    [setValue],
+  );
   // 语音错误此前 3s 就消失、且不走 live region,读屏听不到、肉眼也来不及读完(C-19):
   // 改为 6s 或下一次点麦克风时清除,并在底部以 role=status 播报。
   const voiceMsgTimerRef = useRef<number | null>(null);
@@ -733,7 +734,7 @@ export function Composer({
     if (!el) return;
     el.style.height = "0px";
     // 整句预测比空输入框长时会折行:按浅色字的高度撑开,别压到下面的工具行上。
-    el.style.height = Math.min(Math.max(el.scrollHeight, ghostRest && ghostShown?.rest === ghostRest ? ghostShown.px : 0), 240) + "px";
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, ghostRest && ghostShown?.rest === ghostRest ? ghostShown.px : 0), 240)}px`;
   }, [value, ghostRest, ghostShown]);
 
   const uploading = attachments.some((a) => a.status === "uploading");
@@ -1307,7 +1308,9 @@ export function Composer({
             label: "GitHub 仓库",
             render: () => (
               <span className="inline-flex min-w-0 max-w-full items-center" data-testid="composer-repo-slot">
-                <LazyBoundary fallback={null}><RepoPill selection={repoSelection ?? null} onClick={onOpenRepo} compact /></LazyBoundary>
+                <LazyBoundary fallback={null}>
+                  <RepoPill selection={repoSelection ?? null} onClick={onOpenRepo} compact />
+                </LazyBoundary>
               </span>
             ),
           }
@@ -1776,52 +1779,6 @@ export function Composer({
             onChange={(e) => onFiles(Array.from(e.currentTarget.files ?? []))}
           />
           <span ref={plusAnchorRef} className="inline-flex shrink-0 items-center">
-            {!plusMenuMounted ? (
-              <button
-                type="button"
-                data-product-feature={PRODUCT_CAPABILITIES.files.id}
-                aria-label="更多选项"
-                title="更多选项"
-                disabled={disabled}
-                onPointerDown={(e) => {
-                  if (e.button === 0 && !e.ctrlKey) {
-                    setPlusMenuMounted(true);
-                    setPlusMenuOpen(true);
-                    if (swarmSupported) preloadSwarmViews().catch(() => {});
-                  }
-                }}
-                onClick={() => {
-                  setPlusMenuMounted(true);
-                  setPlusMenuOpen(true);
-                  if (swarmSupported) preloadSwarmViews().catch(() => {});
-                }}
-                className={cn("relative", CIRCLE_TOOL_BTN_CLASS)}
-              >
-                <Plus size={15} strokeWidth={1.65} />
-                {visibleGoal ? (
-                  <span
-                    aria-hidden
-                    data-testid="composer-goal-dot"
-                    className={cn(
-                      "absolute right-1 top-1 size-1.5 rounded-full",
-                      goalNearBudget(visibleGoal) ? "bg-warning" : "bg-accent",
-                    )}
-                  />
-                ) : null}
-              </button>
-            ) : (
-            <LazyBoundary fallback={
-              <button
-                type="button"
-                data-product-feature={PRODUCT_CAPABILITIES.files.id}
-                aria-label="更多选项"
-                title="更多选项"
-                disabled={disabled}
-                className={cn("relative", CIRCLE_TOOL_BTN_CLASS)}
-              >
-                <Plus size={15} strokeWidth={1.65} />
-              </button>
-            }>
             <ComposerPlusMenu
               open={plusMenuOpen}
               onOpenChange={(next) => {
@@ -1865,8 +1822,6 @@ export function Composer({
               onToggleWebsiteMode={handleToggleWebsiteMode}
               activePlugins={activePlugins}
             />
-            </LazyBoundary>
-            )}
             {swarmSupported && playbookOpen && (
               <SwarmPlaybookPopoverLazy
                 disabled={disabled}

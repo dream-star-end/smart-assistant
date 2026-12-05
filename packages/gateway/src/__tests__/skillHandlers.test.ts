@@ -242,9 +242,9 @@ describe('handleUserSkillsList ?sync=1 force hub cleanup on uninstall (Wave 2A)'
         false,
       )
     } finally {
-      if (prevBase === undefined) delete process.env.OPENCLAUDE_V3_MASTER_BASE_URL
+      if (prevBase === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_V3_MASTER_BASE_URL')
       else process.env.OPENCLAUDE_V3_MASTER_BASE_URL = prevBase
-      if (prevToken === undefined) delete process.env.OPENCLAUDE_V3_CONTAINER_TOKEN
+      if (prevToken === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_V3_CONTAINER_TOKEN')
       else process.env.OPENCLAUDE_V3_CONTAINER_TOKEN = prevToken
       await new Promise<void>((resolve) => srv.close(() => resolve()))
     }

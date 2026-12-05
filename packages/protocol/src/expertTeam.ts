@@ -24,15 +24,29 @@ export const ExpertTeamPayloadSchema = Type.Object(
 
 export type ExpertTeamPayload = Static<typeof ExpertTeamPayloadSchema>
 
-const CONTROL_CHARS_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g
 const BOUNDARY_TAG_RE = /<\/?\s*expert_team_directive[^>]*>/gi
+
+function stripControlChars(input: string): string {
+  let out = ''
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i)
+    if (
+      code <= 0x08 ||
+      code === 0x0b ||
+      code === 0x0c ||
+      (code >= 0x0e && code <= 0x1f) ||
+      (code >= 0x7f && code <= 0x9f)
+    ) {
+      continue
+    }
+    out += input[i]
+  }
+  return out
+}
 
 function sanitizeBoundedText(raw: unknown, maxChars: number, singleLine: boolean): string {
   if (typeof raw !== 'string') return ''
-  let text = raw
-    .replace(/\r\n?/g, '\n')
-    .replace(CONTROL_CHARS_RE, '')
-    .replace(BOUNDARY_TAG_RE, '')
+  let text = stripControlChars(raw.replace(/\r\n?/g, '\n')).replace(BOUNDARY_TAG_RE, '')
   if (singleLine) {
     text = text.replace(/\s+/g, ' ').trim()
   } else {
