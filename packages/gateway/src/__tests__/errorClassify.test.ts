@@ -12,6 +12,7 @@ import {
   classifyRunError,
 } from '../errorClassify.js'
 import { _tapeErrorCodeForGenericFailure } from '../sessionManager.js'
+import { extractTurnFailureCode } from '../turnFailureCodeExtractor.js'
 import { _buildEngineErrorFrame } from '../turnFrames.js'
 
 describe('classifyRunError', () => {
@@ -65,6 +66,33 @@ describe('classifyRunError', () => {
     const raw =
       'API Error: 409 {"error":{"code":"MODEL_CONFIG_CHANGED_RETRY_TURN_LATER","message":"different contract"}}'
     assert.equal(classifyRunError(raw).code, 'unknown')
+  })
+
+  it('model_config_changed_retry_turn: CCB-unwrapped plain-text 409 diagnostic', () => {
+    for (const raw of [
+      'API Error: 409 model configuration changed, please retry in a new turn',
+      JSON.stringify({
+        subtype: 'success',
+        result: 'API Error: 409 model configuration changed, please retry in a new turn',
+      }),
+      'API Error: 409 model configuration changed, please resend',
+      '409 MODEL_CONFIG_CHANGED_RETRY_TURN: epoch drift',
+    ]) {
+      const r = classifyRunError(raw)
+      assert.equal(r.code, 'model_config_changed_retry_turn', raw)
+      assert.equal(r.message, '模型配置已更新，请重发')
+      const frame = _buildEngineErrorFrame(
+        { sessionKey: 'sk', channel: 'webchat', peer: { id: 'u3', kind: 'dm' } },
+        { kind: 'error', error: raw },
+      )
+      assert.equal(frame.code, 'model_config_changed_retry_turn', raw)
+      assert.equal(_tapeErrorCodeForGenericFailure(raw), 'model_config_changed_retry_turn', raw)
+      assert.equal(extractTurnFailureCode(raw), 'MODEL_CONFIG_CHANGED_RETRY_TURN', raw)
+    }
+    assert.notEqual(
+      classifyRunError('API Error: 503 model configuration changed, please retry in a new turn').code,
+      'model_config_changed_retry_turn',
+    )
   })
 
   it('insufficient_credits: anthropicProxy 402 INSUFFICIENT_CREDITS', () => {

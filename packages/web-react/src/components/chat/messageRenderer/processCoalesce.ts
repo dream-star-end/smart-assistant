@@ -486,31 +486,56 @@ export function discloseProcess(
   return withActiveSwarm(acc.out, messages, activeStart, sending);
 }
 
+function processTurnRoot(
+  process: RenderItem,
+  rootOf: (id: string) => string,
+): string | undefined {
+  const rows = itemRows(process);
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const owner = explicitRowTurnRoot(rows[i], rootOf);
+    if (owner) return owner;
+  }
+  return undefined;
+}
+
 /**
  * OCV5-367: where a process shell's step timings start and end.
+ * Consecutive background callback turns (`ccb-tn-*`, etc.) share no intervening
+ * `user` row, so `following` and `endedAt` must also stop when an explicit turn
+ * lineage root changes.
  */
 export function processTimeBounds(
   items: readonly RenderItem[],
   process: RenderItem,
   knownIndex?: number,
+  turnLineageParents?: ReadonlyMap<string, string>,
 ): { startedAt: number | null; endedAt: number | null; next?: ChatMessage; following: ChatMessage[] } {
   const index = typeof knownIndex === "number" && items[knownIndex] === process ? knownIndex : items.indexOf(process);
   const time = (value: unknown) =>
     typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+  const rootOf = turnLineageRoot([], turnLineageParents);
+  const ownerRoot = processTurnRoot(process, rootOf);
   const before = index > 0 ? itemRows(items[index - 1]!).at(-1) : undefined;
-  const after = index >= 0 && index + 1 < items.length ? itemRows(items[index + 1]!)[0] : undefined;
+  const rawAfter = index >= 0 && index + 1 < items.length ? itemRows(items[index + 1]!)[0] : undefined;
+  const afterRoot = explicitRowTurnRoot(rawAfter, rootOf);
+  const after = ownerRoot && afterRoot && afterRoot !== ownerRoot ? undefined : rawAfter;
   const following: ChatMessage[] = [];
   if (index >= 0) {
     for (let cursor = index + 1; cursor < items.length; cursor += 1) {
-      let reachedUser = false;
+      let stopped = false;
       for (const message of itemRows(items[cursor]!)) {
         if (message.role === "user") {
-          reachedUser = true;
+          stopped = true;
+          break;
+        }
+        const messageRoot = explicitRowTurnRoot(message, rootOf);
+        if (ownerRoot && messageRoot && messageRoot !== ownerRoot) {
+          stopped = true;
           break;
         }
         following.push(message);
       }
-      if (reachedUser) break;
+      if (stopped) break;
     }
   }
   return {

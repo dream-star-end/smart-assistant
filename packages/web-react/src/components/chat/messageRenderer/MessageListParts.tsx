@@ -88,6 +88,7 @@ function singleRowSig(
 export type TimelineItemRenderContext = {
   renderItems: RenderItem[];
   turnStart: number;
+  turnLineageParents?: ReadonlyMap<string, string>;
   actionRowFinal: readonly boolean[];
   failureIsPresentedBelow: (m: ChatMessage) => boolean;
   sending: boolean;
@@ -139,7 +140,7 @@ function renderProcessGroupItem(
     );
   const explicit = ctx.disclosureValues[it.key];
   const open = sections.some(sectionHit) || (explicit === undefined ? it.active : explicit);
-  const bounds = processTimeBounds(ctx.renderItems, it, renderIndex);
+  const bounds = processTimeBounds(ctx.renderItems, it, renderIndex, ctx.turnLineageParents);
   const olderSteps = ctx.olderLiveStepsKey === it.key ? ctx.olderLiveStepsControl : null;
   const live = it.active || olderSteps !== null;
   const sig = live

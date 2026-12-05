@@ -480,6 +480,7 @@ function MessageListTranscript({
   );
   const renderItem = createTimelineItemRenderer({
     renderItems: pipeline.renderItems, turnStart: pipeline.turnStart,
+    turnLineageParents: projection.turnLineageParents,
     actionRowFinal: pipeline.actionRowFinal, failureIsPresentedBelow: projection.failureIsPresentedBelow,
     sending, sessionId, historyGeneration, processPaging: core.processPaging,
     turnActivity, readOnly, cb, onRespondPermission, findQuery: findState.findQuery,

@@ -7,7 +7,7 @@ import { liveUnitToMessage } from "../lib/chat/liveUnitsHydrate";
 import type { ChatMessage } from "../lib/chat/model";
 import { canonicalTaskContinuationError, manualTaskContinuationSource } from "../lib/chat/manualTaskContinuation";
 import { MessageListSkeleton, PartialHistorySkeleton } from "./chat/HistorySkeleton";
-import { preloadPhaseTimelineSummary, workSummary } from "./chat/ProcessDisclosure";
+import { preloadPhaseTimelineSummary, turnOutcome, workSummary } from "./chat/ProcessDisclosure";
 import { collectPaneSteps } from "./chat/workPane";
 import { MessageList } from "./MessageRenderer";
 import { ArtifactInspectContext } from "./tool/context";
@@ -2856,6 +2856,120 @@ describe("MessageList Manus 过程披露", () => {
     ]);
     expect(screen.getByTestId("process-title")).toHaveTextContent(/^完成 · 运行了 2 条命令$/);
     expect(screen.getByTestId("process-glyph-done")).toHaveAttribute("data-outcome", "done");
+  });
+
+  test("连续后台回调无 user 消息分隔时，后续回合报错不连坐把前面已完成回合标成没完成", () => {
+    renderList([
+      row("u1", "user", "创建 ops admin", { status: "replied", ts: 1_700_000_000_000 }),
+      row("t1-bash", "tool", "终端", {
+        _clientMessageId: "u1",
+        toolName: "Bash",
+        inputJson: { command: "echo turn1" },
+        _completed: true,
+        output: "ok",
+        ts: 1_700_000_001_000,
+      }),
+      row("a1", "assistant", "已派后台执行", {
+        _clientMessageId: "u1",
+        _turnTapeComplete: true,
+        usage: { costCredits: "10" },
+        ts: 1_700_000_002_000,
+      }),
+      // Turn 2: background callback completed
+      row("t2-bash", "tool", "终端", {
+        _clientMessageId: "ccb-tn-bx3g67syt",
+        toolName: "Bash",
+        inputJson: { command: "echo turn2-check" },
+        _completed: true,
+        output: "ok",
+        ts: 1_700_000_010_000,
+      }),
+      row("a2", "assistant", "建号脚本已完成，等待最终核验。", {
+        _clientMessageId: "ccb-tn-bx3g67syt",
+        _turnTapeComplete: true,
+        usage: { costCredits: "25" },
+        ts: 1_700_000_020_000,
+      }),
+      // Turn 3: next background callback crashed with 409 model_config_changed_retry_turn
+      row("t3-bash", "tool", "终端", {
+        _clientMessageId: "ccb-tn-bgspwa0qx",
+        toolName: "Bash",
+        inputJson: { command: "echo turn3-verify" },
+        _completed: true,
+        output: "ok",
+        ts: 1_700_000_030_000,
+      }),
+      row("err3", "assistant", "模型配置已更新，请重发", {
+        _clientMessageId: "ccb-tn-bgspwa0qx",
+        _errorCode: "model_config_changed_retry_turn",
+        usage: { costCredits: "7" },
+        ts: 1_700_000_035_000,
+      }),
+    ]);
+
+    const shells = screen.getAllByTestId("process-disclosure");
+    expect(shells).toHaveLength(3);
+    expect(within(shells[0]!).getByTestId("process-title")).toHaveTextContent(/^完成 · 运行了 1 条命令$/);
+    expect(within(shells[0]!).getByTestId("process-glyph-done")).toHaveAttribute("data-outcome", "done");
+    expect(within(shells[0]!).getByTestId("process-round-credits")).toHaveTextContent("本轮 10 积分");
+
+    expect(within(shells[1]!).getByTestId("process-title")).toHaveTextContent(/^完成 · 运行了 1 条命令$/);
+    expect(within(shells[1]!).getByTestId("process-glyph-done")).toHaveAttribute("data-outcome", "done");
+    expect(within(shells[1]!).getByTestId("process-round-credits")).toHaveTextContent("本轮 25 积分");
+
+    expect(within(shells[2]!).getByTestId("process-title")).toHaveTextContent(/^没完成 · 运行了 1 条命令$/);
+    expect(within(shells[2]!).getByTestId("process-glyph-done")).toHaveAttribute("data-outcome", "failed");
+    expect(within(shells[2]!).getByTestId("process-round-credits")).toHaveTextContent("本轮 7 积分");
+  });
+
+  test("后续无工具的后台回调直接报错时，也不会污染前轮已完成过程外壳", () => {
+    renderList([
+      row("u1", "user", "执行长任务", { status: "replied", ts: 1_700_000_000_000 }),
+      row("t2-bash", "tool", "终端", {
+        _clientMessageId: "ccb-tn-turn2",
+        toolName: "Bash",
+        inputJson: { command: "echo turn2" },
+        _completed: true,
+        output: "ok",
+        ts: 1_700_000_010_000,
+      }),
+      row("a2", "assistant", "第二轮已完成", {
+        _clientMessageId: "ccb-tn-turn2",
+        _turnTapeComplete: true,
+        ts: 1_700_000_020_000,
+      }),
+      row("err3", "assistant", "模型配置已更新，请重发", {
+        _clientMessageId: "ccb-tn-turn3",
+        _errorCode: "model_config_changed_retry_turn",
+        ts: 1_700_000_030_000,
+      }),
+    ]);
+
+    const shells = screen.getAllByTestId("process-disclosure");
+    expect(shells).toHaveLength(1);
+    expect(within(shells[0]!).getByTestId("process-title")).toHaveTextContent(/^完成 · 运行了 1 条命令$/);
+    expect(within(shells[0]!).getByTestId("process-glyph-done")).toHaveAttribute("data-outcome", "done");
+  });
+
+  test("turnOutcome 直接调用时也不跨 ccb-tn-* 后台回调边界连坐", () => {
+    expect(
+      turnOutcome([
+        row("a2", "assistant", "第二轮完成", { _clientMessageId: "ccb-tn-turn2", _turnTapeComplete: true }),
+        row("err3", "assistant", "第三轮失败", {
+          _clientMessageId: "ccb-tn-turn3",
+          _errorCode: "model_config_changed_retry_turn",
+        }),
+      ]),
+    ).toBe("done");
+    expect(
+      turnOutcome([
+        row("a1", "assistant", "同轮中间回复", { _clientMessageId: "ccb-tn-turn3" }),
+        row("err3", "assistant", "同轮终态失败", {
+          _clientMessageId: "ccb-tn-turn3",
+          _errorCode: "model_config_changed_retry_turn",
+        }),
+      ]),
+    ).toBe("failed");
   });
 });
 

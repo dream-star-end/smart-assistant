@@ -3630,6 +3630,83 @@ describe("applyOutboundError double-frame suppression (§11)", () => {
     sock.stop();
   });
 
+  test("active ccb-tn-* callback preserves specific semantic error copy and userError instead of overwriting with generic interruption text", () => {
+    const s = sess();
+    s._sendingInFlight = true;
+    s._activeClientMessageId = "ccb-tn-bgspwa0qx";
+    applyOutboundError(s, {
+      type: "outbound.error",
+      sessionKey: "k",
+      channel: "webchat",
+      peer: { id: "s1", kind: "dm" },
+      clientMessageId: "ccb-tn-bgspwa0qx",
+      code: "model_config_changed_retry_turn",
+      message: "模型配置已更新，请重发",
+      userError: {
+        code: "model_config_changed_retry_turn",
+        category: "config",
+        retryable: true,
+        userMessageKey: "errors.model_config_changed_retry_turn",
+        message: "平台的模型配置刚刚更新，本轮在这里停止。停止前已完成的调用照常计费，被拒的这一次不计费。你的消息和已有进度已保留，可以在当前会话继续。",
+        actions: ["retry"],
+      },
+      isFinal: false,
+      frameSeq: 17619,
+      ts: 30,
+    } as never);
+    const errRow = s.messages.find((m) => m._errorCode === "model_config_changed_retry_turn");
+    expect(errRow).toBeDefined();
+    expect(errRow?.text).toBe(friendlyBridgeErrorMessage("model_config_changed_retry_turn"));
+    expect(errRow?.text).toContain("模型配置刚刚更新");
+    expect(errRow?.text).not.toBe("后台任务回传时执行中断，请发送消息继续后续步骤。");
+    expect(errRow?._userError?.message).toContain("模型配置刚刚更新");
+    expect(errRow?._errorCardSnapshot?.disposition).toBe("card");
+    if (errRow?._errorCardSnapshot?.disposition === "card") {
+      expect(errRow._errorCardSnapshot.title).toBe("模型配置已更新，请重发");
+      expect(errRow._errorCardSnapshot.message).toContain("模型配置刚刚更新");
+    }
+  });
+
+  test("active ccb-tn-* callback also preserves insufficient_credits and user_cancelled copy", () => {
+    const s1 = sess();
+    s1._sendingInFlight = true;
+    s1._activeClientMessageId = "ccb-tn-credit1";
+    applyOutboundError(s1, {
+      type: "outbound.error",
+      sessionKey: "k",
+      channel: "webchat",
+      peer: { id: "s1", kind: "dm" },
+      clientMessageId: "ccb-tn-credit1",
+      code: "insufficient_credits",
+      message: "积分已耗尽，请充值",
+      isFinal: false,
+      frameSeq: 101,
+      ts: 40,
+    } as never);
+    const creditRow = s1.messages.find((m) => m._errorCode === "insufficient_credits");
+    expect(creditRow?.text).toBe(friendlyBridgeErrorMessage("insufficient_credits"));
+    expect(creditRow?.text).not.toBe("后台任务回传时执行中断，请发送消息继续后续步骤。");
+
+    const s2 = sess();
+    s2._sendingInFlight = true;
+    s2._activeClientMessageId = "ccb-tn-stop1";
+    applyOutboundError(s2, {
+      type: "outbound.error",
+      sessionKey: "k",
+      channel: "webchat",
+      peer: { id: "s2", kind: "dm" },
+      clientMessageId: "ccb-tn-stop1",
+      code: "upstream_failed",
+      detail: "本轮已由用户停止。",
+      message: "本轮已由用户停止。",
+      isFinal: false,
+      frameSeq: 102,
+      ts: 41,
+    } as never);
+    const stopRow = s2.messages.find((m) => m._errorCode === "user_cancelled");
+    expect(stopRow?.text).toBe(friendlyBridgeErrorMessage("user_cancelled"));
+  });
+
   test("legacy bridge error 无 final：本地收尾后立即 persist false", () => {
     const s = sess();
     addMessage(s, "user", "hi", { status: "sent", ts: 1 });

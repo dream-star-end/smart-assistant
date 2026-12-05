@@ -769,14 +769,37 @@ export function keepDistinctActivity(info: TurnActivityInfo | null | undefined):
   return !!info.leaderStep;
 }
 
+function messageTurnId(message: ChatMessage): string | undefined {
+  if (typeof message._turnOwnerId === "string" && message._turnOwnerId) return message._turnOwnerId;
+  if (typeof message._clientMessageId === "string" && message._clientMessageId) return message._clientMessageId;
+  return undefined;
+}
+
 /**
- * 本轮怎么收的尾。过程外壳之后、下一条用户消息之前,以最后一条助手消息为终态行:
- * 它是停止 / 错误时外壳不能写「完成」。只看外壳正后方第一行会让普通回答盖住同轮稍后的终态错误。
+ * 本轮怎么收的尾。过程外壳之后、下一条用户消息或独立后台回调回合之前,以最后一条同轮助手消息为终态行:
+ * 它是停止 / 错误时外壳不能写「完成」。只看外壳正后方第一行会让普通回答盖住同轮稍后的终态错误;
+ * 但连续的 `ccb-tn-*` 后台回调中间没有 `user` 行,不能让后一轮报错连坐把前轮已完成的折叠头标成「没完成」。
  */
-export function turnOutcome(following: readonly ChatMessage[] | undefined): "done" | "stopped" | "failed" {
+export function turnOutcome(
+  following: readonly ChatMessage[] | undefined,
+  ownerId?: string,
+): "done" | "stopped" | "failed" {
   let terminal: ChatMessage | undefined;
+  let trackedTurnId = ownerId;
   for (const message of following ?? []) {
     if (message.role === "user") break;
+    const msgTurnId = messageTurnId(message);
+    if (ownerId && msgTurnId && msgTurnId !== ownerId) break;
+    if (
+      !ownerId &&
+      trackedTurnId &&
+      msgTurnId &&
+      msgTurnId !== trackedTurnId &&
+      (msgTurnId.startsWith("ccb-tn-") || trackedTurnId.startsWith("ccb-tn-"))
+    ) {
+      break;
+    }
+    if (!trackedTurnId && msgTurnId) trackedTurnId = msgTurnId;
     if (message.role === "assistant") terminal = message;
   }
   if (!terminal || !hasErrorMark(terminal) || isErrorCardHeldWithAnswer(terminal)) return "done";

@@ -435,6 +435,22 @@ function isCcbTaskNotificationCmid(cmid: string | undefined): boolean {
   return typeof cmid === "string" && cmid.startsWith("ccb-tn-");
 }
 
+/**
+ * Only opaque/generic interruption codes on a CCB background-task callback
+ * (`ccb-tn-*`) should swap to the generic continuation prompt (replacing
+ * misleading "请直接重试本条消息" copy). Specific semantic reasons such as
+ * `model_config_changed_retry_turn`, `insufficient_credits`, `rate_limited`,
+ * `context_too_long`, `auth_error`, or `stopped` must keep their real cause.
+ */
+const CCB_TASK_NOTIFICATION_GENERIC_INTERRUPT_CODES: ReadonlySet<string> = new Set([
+  "upstream_failed",
+  "upstream_error",
+  "engine_error",
+  "internal_error",
+  "err_internal",
+  "runner_crashed",
+]);
+
 const CCB_TASK_NOTIFICATION_INTERRUPTED_TEXT =
   "后台任务回传时执行中断，请发送消息继续后续步骤。";
 
@@ -463,12 +479,14 @@ export function applyOutboundError(
       ? "user_cancelled"
       : normalizeBridgeErrorCode(frame.code);
   const rawUserError = readUserError(frame.userError);
-  const isCcbCallback = isCcbTaskNotificationCmid(frame.clientMessageId);
-  const text = isCcbCallback
+  const useGenericCcbInterruptCopy =
+    isCcbTaskNotificationCmid(frame.clientMessageId) &&
+    CCB_TASK_NOTIFICATION_GENERIC_INTERRUPT_CODES.has(normalized);
+  const text = useGenericCcbInterruptCopy
     ? CCB_TASK_NOTIFICATION_INTERRUPTED_TEXT
     : friendlyBridgeErrorMessage(normalized, frame.message || "出错了");
   const userError =
-    rawUserError && isCcbCallback
+    rawUserError && useGenericCcbInterruptCopy
       ? { ...rawUserError, message: CCB_TASK_NOTIFICATION_INTERRUPTED_TEXT }
       : rawUserError;
   dispatchTerminalErrorPaint(
