@@ -1,28 +1,36 @@
 import {
+  BarChart3,
+  Bot,
   Check,
+  ChevronDown,
   Code2,
   Copy,
   FolderGit2,
+  KeyRound,
   Route,
   Search,
   Sparkles,
+  Terminal,
 } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
 import { type SiteItem, sitesApi } from "../../lib/sitesApi";
 import type { AuthSession } from "../../lib/types";
+import { cn } from "../../lib/utils";
 import {
   Alert,
   Badge,
   Button,
   CopyChip,
   Field,
+  IconButton,
   Input,
   Modal,
   Sheet,
   Switch,
   useToast,
 } from "../ui";
+import { buildSiteAgentPrompt } from "./siteAgentPrompts";
 
 const SITE_VISITOR_AI_SNIPPET_CODE = `// 浏览器端同源调用（stream: true 时返回 text/event-stream 流）
 export async function askSiteVisitorAi(visitorToken, prompt) {
@@ -344,6 +352,7 @@ export type SiteDeveloperIntegrationSectionProps = {
   readOnly?: boolean;
   canEdit: boolean;
   onSiteUpdated: (site: SiteItem) => void;
+  onAskAgent?: (prompt: string) => void;
 };
 
 export function SiteDeveloperIntegrationSection({
@@ -353,12 +362,14 @@ export function SiteDeveloperIntegrationSection({
   readOnly = false,
   canEdit,
   onSiteUpdated,
+  onAskAgent,
 }: SiteDeveloperIntegrationSectionProps) {
   const toast = useToast();
   const mountedRef = useRef(true);
   const siteGenRef = useRef(0);
   const [savingSpa, setSavingSpa] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [cliOpen, setCliOpen] = useState(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -372,10 +383,13 @@ export function SiteDeveloperIntegrationSection({
     siteGenRef.current += 1;
     setSavingSpa(false);
     setDrawerOpen(false);
+    setCliOpen(false);
   }, [site.id, site.slug]);
 
   const sourceDir = typeof site.sourceDir === "string" ? site.sourceDir.trim() : "";
   const spaDisabled = readOnly || !canEdit || savingSpa;
+  const pullCmd = `oc-site pull ${site.slug} ./${site.slug}`;
+  const pushCmd = `oc-site publish ./${site.slug} --slug ${site.slug}`;
 
   async function toggleSpaMode(nextSpa: boolean) {
     if (spaDisabled || nextSpa === site.spaMode) return;
@@ -396,78 +410,202 @@ export function SiteDeveloperIntegrationSection({
     }
   }
 
+  async function copyCliCommand(cmd: string) {
+    try {
+      await navigator.clipboard.writeText(cmd);
+      toast("已复制终端命令", "success");
+    } catch {
+      toast("复制失败，请手动选中复制", "error");
+    }
+  }
+
   return (
     <>
-      <section className="oc-surface-card overflow-hidden rounded-2xl">
-        <div className="border-b border-border/70 bg-bg/50 px-5 py-3">
-          <h3 className="text-section font-semibold text-fg">开发与接入</h3>
-        </div>
-        <div className="divide-y divide-border/60 px-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 py-4">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <Route size={14} className="text-muted" aria-hidden="true" />
-                <p className="text-body font-medium text-fg">单页应用路由 (SPA)</p>
-              </div>
-              <p className="text-caption text-muted">
-                未匹配静态文件时回退到 index.html
-                {!canEdit ? "（仅所有者或可编辑成员可修改）" : ""}
-              </p>
-            </div>
-            <Switch
-              checked={site.spaMode}
-              disabled={spaDisabled}
-              aria-label="SPA 单页应用路由开关"
-              onCheckedChange={(checked) => void toggleSpaMode(checked)}
-            />
+      <div className="space-y-4">
+        <section className="oc-surface-card overflow-hidden rounded-2xl">
+          <div className="border-b border-border/70 bg-bg/50 px-5 py-3">
+            <h3 className="text-section font-semibold text-fg">开发与接入</h3>
           </div>
-
-          <div className="flex flex-col gap-2.5 py-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <FolderGit2 size={14} className="text-muted" aria-hidden="true" />
-                <p className="text-body font-medium text-fg">关联工程源码目录</p>
+          <div className="divide-y divide-border/60 px-5">
+            {onAskAgent && canEdit && !readOnly && (
+              <div className="space-y-3 py-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <Sparkles size={14} className="text-accent" aria-hidden="true" />
+                    <p className="text-body font-medium text-fg">一键交给 AI 接入平台能力</p>
+                  </div>
+                  <p className="text-caption text-muted">
+                    无需手动复制调试代码，直接让 AI 帮你完成接入并发布上线
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="rounded-full"
+                    onClick={() =>
+                      onAskAgent(buildSiteAgentPrompt(site, "add_visitor_sso", { baseDomain }))
+                    }
+                  >
+                    <KeyRound size={13} aria-hidden="true" />
+                    接入访客登录
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="rounded-full"
+                    onClick={() =>
+                      onAskAgent(buildSiteAgentPrompt(site, "add_visitor_ai", { baseDomain }))
+                    }
+                  >
+                    <Bot size={13} aria-hidden="true" />
+                    接入内置 AI
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="rounded-full"
+                    onClick={() =>
+                      onAskAgent(buildSiteAgentPrompt(site, "add_analytics", { baseDomain }))
+                    }
+                  >
+                    <BarChart3 size={13} aria-hidden="true" />
+                    接入事件统计
+                  </Button>
+                </div>
               </div>
-              <p className="text-caption text-muted">
-                {sourceDir
-                  ? "「点选修改」回跳对话时将直接进入该源码目录改码并重新构建，防止混淆产物覆盖源码"
-                  : "尚未记录关联源码路径 — 在容器项目目录执行 oc-site publish 后将自动记录"}
-              </p>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 py-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <Route size={14} className="text-muted" aria-hidden="true" />
+                  <p className="text-body font-medium text-fg">单页应用路由 (SPA)</p>
+                </div>
+                <p className="text-caption text-muted">
+                  未匹配静态文件时回退到 index.html
+                  {!canEdit ? "（仅所有者或可编辑成员可修改）" : ""}
+                </p>
+              </div>
+              <Switch
+                checked={site.spaMode}
+                disabled={spaDisabled}
+                aria-label="SPA 单页应用路由开关"
+                onCheckedChange={(checked) => void toggleSpaMode(checked)}
+              />
             </div>
-            <div className="shrink-0">
-              {sourceDir ? (
-                <CopyChip value={sourceDir} />
-              ) : (
-                <Badge tone="neutral" size="sm">
-                  未绑定源码目录
-                </Badge>
-              )}
+
+            <div className="flex flex-col gap-2.5 py-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <FolderGit2 size={14} className="text-muted" aria-hidden="true" />
+                  <p className="text-body font-medium text-fg">关联工程源码目录</p>
+                </div>
+                <p className="text-caption text-muted">
+                  {sourceDir
+                    ? "「点选修改」回跳对话时将直接进入该源码目录改码并重新构建，防止混淆产物覆盖源码"
+                    : "尚未记录关联源码路径 — 由 AI 创建或发布项目后将自动记录"}
+                </p>
+              </div>
+              <div className="shrink-0">
+                {sourceDir ? (
+                  <CopyChip value={sourceDir} />
+                ) : (
+                  <Badge tone="neutral" size="sm">
+                    未绑定源码目录
+                  </Badge>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 py-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <Code2 size={14} className="text-muted" aria-hidden="true" />
+                  <p className="text-body font-medium text-fg">手动接入代码片段</p>
+                </div>
+                <p className="text-caption text-muted">
+                  查看并复制轻 SSO 登录、免密钥访客 AI 对话与站内事件埋点代码
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="rounded-full"
+                onClick={() => setDrawerOpen(true)}
+              >
+                <Code2 size={14} aria-hidden="true" />
+                接入代码片段
+              </Button>
             </div>
           </div>
+        </section>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 py-4">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <Sparkles size={14} className="text-accent" aria-hidden="true" />
-                <p className="text-body font-medium text-fg">平台能力接入代码</p>
-              </div>
-              <p className="text-caption text-muted">
-                一键复制轻 SSO 登录、免密钥访客 AI 对话与站内事件埋点代码片段
-              </p>
-            </div>
-            <Button
+        {canEdit && (
+          <section className="oc-surface-card overflow-hidden rounded-2xl">
+            <button
               type="button"
-              variant="secondary"
-              size="sm"
-              className="rounded-full"
-              onClick={() => setDrawerOpen(true)}
+              aria-expanded={cliOpen}
+              onClick={() => setCliOpen((cur) => !cur)}
+              className="flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition-colors hover:bg-hover/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             >
-              <Code2 size={14} aria-hidden="true" />
-              接入代码片段
-            </Button>
-          </div>
-        </div>
-      </section>
+              <div className="flex min-w-0 items-center gap-2.5">
+                <Terminal size={15} className="shrink-0 text-muted" aria-hidden="true" />
+                <div className="min-w-0">
+                  <span className="text-body font-medium text-fg">开发者终端命令</span>
+                  <span className="ml-2 hidden text-caption text-faint sm:inline">
+                    拉取或发布网站源码（CLI）
+                  </span>
+                </div>
+              </div>
+              <ChevronDown
+                size={15}
+                aria-hidden="true"
+                className={cn(
+                  "shrink-0 text-muted transition-transform duration-150",
+                  cliOpen && "rotate-180",
+                )}
+              />
+            </button>
+
+            {cliOpen && (
+              <div className="space-y-2.5 border-t border-border/60 bg-bg/40 px-5 py-4">
+                <p className="text-caption text-muted">
+                  如需在本地或容器终端手动拉取与发布网站，可使用以下命令：
+                </p>
+                <div className="space-y-2 font-mono text-caption text-fg">
+                  <div className="oc-surface-recessed flex items-center justify-between gap-2 rounded-lg px-3 py-2">
+                    <span className="truncate">{pullCmd}</span>
+                    <IconButton
+                      variant="ghost"
+                      size="sm"
+                      aria-label="复制拉取命令"
+                      onClick={() => void copyCliCommand(pullCmd)}
+                    >
+                      <Copy size={14} aria-hidden="true" />
+                    </IconButton>
+                  </div>
+                  <div className="oc-surface-recessed flex items-center justify-between gap-2 rounded-lg px-3 py-2">
+                    <span className="truncate">{pushCmd}</span>
+                    <IconButton
+                      variant="ghost"
+                      size="sm"
+                      aria-label="复制发布命令"
+                      onClick={() => void copyCliCommand(pushCmd)}
+                    >
+                      <Copy size={14} aria-hidden="true" />
+                    </IconButton>
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+      </div>
 
       <SiteIntegrationSnippetsDrawer
         open={drawerOpen}

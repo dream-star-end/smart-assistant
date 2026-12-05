@@ -391,7 +391,9 @@ describe("SiteOverhaulTabs", () => {
       </ToastProvider>,
     );
 
-    // 1. Settings tab: allowIndexing toggle
+    // 1. Default tab is 概览; switch to 设置 tab for allowIndexing toggle
+    expect(screen.getByRole("tab", { name: "概览" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByRole("tab", { name: "设置" }));
     const seoSwitch = await screen.findByRole("switch", {
       name: "允许搜索引擎收录开关",
     });
@@ -425,13 +427,21 @@ describe("SiteOverhaulTabs", () => {
     expect(screen.getAllByText("hero_cta").length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText("18")).toBeInTheDocument();
 
-    // 3. Advanced tab -> 开发与接入: sourceDir, SPA switch, and SSO/AI/Event drawer
-    fireEvent.click(screen.getByRole("tab", { name: "高级" }));
-    fireEvent.click(screen.getByRole("radio", { name: "开发与接入" }));
-    expect(await screen.findByText("/workspace/projects/demo-app")).toBeInTheDocument();
-    expect(screen.getByRole("switch", { name: "SPA 单页应用路由开关" })).toBeInTheDocument();
+    // 3. Settings -> 开发者与运维工具抽屉 -> 开发与接入: sourceDir, SPA switch, and SSO/AI/Event drawer
+    fireEvent.click(screen.getByRole("tab", { name: "设置" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开工具" }));
+    const devDrawer = await screen.findByRole("dialog");
+    expect(within(devDrawer).getByRole("radio", { name: "数据与 SQL" })).toBeInTheDocument();
+    expect(within(devDrawer).getByRole("radio", { name: "密钥与变量" })).toBeInTheDocument();
+    expect(within(devDrawer).getByRole("radio", { name: "定时任务" })).toBeInTheDocument();
+    expect(within(devDrawer).getByRole("radio", { name: "运行日志" })).toBeInTheDocument();
+    expect(within(devDrawer).getByRole("radio", { name: "开发与接入" })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /接入代码片段/ }));
+    fireEvent.click(within(devDrawer).getByRole("radio", { name: "开发与接入" }));
+    expect(await within(devDrawer).findByText("/workspace/projects/demo-app")).toBeInTheDocument();
+    expect(within(devDrawer).getByRole("switch", { name: "SPA 单页应用路由开关" })).toBeInTheDocument();
+
+    fireEvent.click(within(devDrawer).getByRole("button", { name: /接入代码片段/ }));
     expect(await screen.findByText("平台能力一键接入指南")).toBeInTheDocument();
     expect(screen.getByText(/\/api\/sites\/oauth\/authorize/)).toBeInTheDocument();
     expect(screen.getByText(/crypto\.randomUUID\(\)/)).toBeInTheDocument();
@@ -450,48 +460,188 @@ describe("SiteOverhaulTabs", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "关闭接入代码抽屉" }));
 
-    // 4. Advanced tab -> 运行日志: Chinese stream labels, search & error-only filter
-    fireEvent.click(screen.getByRole("radio", { name: "运行日志" }));
-    expect(await screen.findByText("Health check passed")).toBeInTheDocument();
-    expect(screen.getByText("Database lock timeout")).toBeInTheDocument();
-    expect(screen.getByText("请求")).toBeInTheDocument();
-    expect(screen.getByText("异常")).toBeInTheDocument();
+    // 4. Developer drawer -> 运行日志: Chinese stream labels, search & error-only filter
+    fireEvent.click(within(devDrawer).getByRole("radio", { name: "运行日志" }));
+    expect(await within(devDrawer).findByText("Health check passed")).toBeInTheDocument();
+    expect(within(devDrawer).getByText("Database lock timeout")).toBeInTheDocument();
+    expect(within(devDrawer).getByText("请求")).toBeInTheDocument();
+    expect(within(devDrawer).getByText("异常")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("radio", { name: "仅看错误" }));
+    fireEvent.click(within(devDrawer).getByRole("radio", { name: "仅看错误" }));
     await waitFor(() => {
-      expect(screen.queryByText("Health check passed")).not.toBeInTheDocument();
+      expect(within(devDrawer).queryByText("Health check passed")).not.toBeInTheDocument();
     });
-    expect(screen.getByText("Database lock timeout")).toBeInTheDocument();
+    expect(within(devDrawer).getByText("Database lock timeout")).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText("搜索运行日志"), {
+    fireEvent.change(within(devDrawer).getByLabelText("搜索运行日志"), {
       target: { value: "non-existent-keyword" },
     });
-    expect(screen.queryByText("Database lock timeout")).not.toBeInTheDocument();
+    expect(within(devDrawer).queryByText("Database lock timeout")).not.toBeInTheDocument();
 
-    // 5. Advanced tab -> 定时任务: friendly schedule label, Run Now, create, and confirm delete
-    fireEvent.click(screen.getByRole("radio", { name: "定时任务" }));
-    expect(await screen.findByText("同步热门文章")).toBeInTheDocument();
-    expect(screen.getByText("每 15 分钟")).toBeInTheDocument();
+    // 5. Developer drawer -> 定时任务: friendly schedule label, Run Now, create, and confirm delete
+    fireEvent.click(within(devDrawer).getByRole("radio", { name: "定时任务" }));
+    expect(await within(devDrawer).findByText("同步热门文章")).toBeInTheDocument();
+    expect(within(devDrawer).getByText("每 15 分钟")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "立即试跑" }));
-    expect(await screen.findByText('{"refreshed":true}')).toBeInTheDocument();
+    fireEvent.click(within(devDrawer).getByRole("button", { name: "立即试跑" }));
+    expect(await within(devDrawer).findByText('{"refreshed":true}')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /新增定时任务/ }));
-    fireEvent.change(screen.getByLabelText("任务名称"), {
+    fireEvent.click(within(devDrawer).getByRole("button", { name: /新增定时任务/ }));
+    fireEvent.change(within(devDrawer).getByLabelText("任务名称"), {
       target: { value: "清理过期草稿" },
     });
-    fireEvent.change(screen.getByLabelText("触发路径"), {
+    fireEvent.change(within(devDrawer).getByLabelText("触发路径"), {
       target: { value: "/api/__cron/cleanup" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "保存任务" }));
-    expect(await screen.findByText("清理过期草稿")).toBeInTheDocument();
+    fireEvent.click(within(devDrawer).getByRole("button", { name: "保存任务" }));
+    expect(await within(devDrawer).findByText("清理过期草稿")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "删除定时任务 清理过期草稿" }));
-    const confirmModal = await screen.findByRole("dialog");
+    fireEvent.click(within(devDrawer).getByRole("button", { name: "删除定时任务 清理过期草稿" }));
+    const dialogs = await screen.findAllByRole("dialog");
+    const confirmModal = dialogs[dialogs.length - 1]!;
     fireEvent.click(within(confirmModal).getByRole("button", { name: "确认删除" }));
     await waitFor(() => {
-      expect(screen.queryByText("清理过期草稿")).not.toBeInTheDocument();
+      expect(within(devDrawer).queryByText("清理过期草稿")).not.toBeInTheDocument();
     });
+  });
+
+  test("Overview tab supports agent command composer, quick pills, error AI fix, data search + CSV export, and human-friendly cron tasks without /api/__cron exposure", async () => {
+    const onApplyLiveEdit = vi.fn();
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/sites/demo-app") {
+        return okJson({ site: BASE_SITE, envVars: [] });
+      }
+      if (url.startsWith("/api/sites/demo-app/analytics")) {
+        return okJson({
+          analytics: {
+            days: 7,
+            totals: { uniqueVisitors: 42, requests: 180, pageViews: 95, apiErrors: 2 },
+            series: [],
+          },
+        });
+      }
+      if (url.startsWith("/api/sites/demo-app/db")) {
+        return okJson({
+          db: {
+            connected: true,
+            hasDatabaseFile: true,
+            sizeBytes: 8192,
+            tables: [{ name: "leads", rowCount: 2 }],
+            selectedTable: "leads",
+            columns: [
+              { name: "name", type: "TEXT", pk: false, notnull: true },
+              { name: "city", type: "TEXT", pk: false, notnull: false },
+            ],
+            rows: [
+              { name: "Alice", city: "Shanghai" },
+              { name: "Bob", city: "Hangzhou" },
+            ],
+          },
+        });
+      }
+      if (url === "/api/sites/demo-app/cron") {
+        return okJson({
+          jobs: [
+            {
+              id: "cron-1",
+              slug: "demo-app",
+              name: "每日线索同步",
+              cronExpr: "0 9 * * *",
+              path: "/api/__cron/sync-leads",
+              enabled: true,
+              lastRunAt: "2026-11-28T08:00:00.000Z",
+              lastStatus: 200,
+              lastDurationMs: 45,
+              lastError: null,
+              createdAt: "2026-11-20T00:00:00.000Z",
+              updatedAt: "2026-11-28T08:00:00.000Z",
+            },
+          ],
+        });
+      }
+      if (url.startsWith("/api/sites/demo-app/logs")) {
+        return okJson({
+          logs: [
+            {
+              id: "err-1",
+              ts: "2026-11-28T08:05:00.000Z",
+              stream: "stderr",
+              level: "error",
+              method: "POST",
+              path: "/api/submit",
+              status: 500,
+              durationMs: 22,
+              message: "SQLITE_BUSY",
+            },
+          ],
+        });
+      }
+      return okJson({ error: { message: "not found" } }, 404);
+    });
+
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+
+    render(
+      <ToastProvider>
+        <SiteDetailView
+          auth={AUTH}
+          slug="demo-app"
+          initialSite={BASE_SITE}
+          baseDomain="congjianai.com"
+          onBack={vi.fn()}
+          onEditSite={vi.fn()}
+          onApplyLiveEdit={onApplyLiveEdit}
+          onSiteUpdated={vi.fn()}
+          onSiteRenamed={vi.fn()}
+          onSiteDeleted={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+
+    // 1. Free-form command composer
+    const composerInput = await screen.findByLabelText("描述你想修改的内容或新增的功能");
+    fireEvent.change(composerInput, { target: { value: "把顶部按钮改成圆角胶囊" } });
+    fireEvent.submit(composerInput.closest("form")!);
+    expect(onApplyLiveEdit).toHaveBeenCalledWith(
+      expect.objectContaining({ slug: "demo-app" }),
+      expect.stringContaining("把顶部按钮改成圆角胶囊"),
+    );
+
+    // 2. Quick capability pill
+    fireEvent.click(screen.getByRole("button", { name: "优化排版与手机端" }));
+    expect(onApplyLiveEdit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ slug: "demo-app" }),
+      expect.stringContaining("视觉设计"),
+    );
+
+    // 3. One-click error troubleshoot button
+    const fixBtn = await screen.findByRole("button", { name: /让 AI 一键排查修复/ });
+    fireEvent.click(fixBtn);
+    expect(onApplyLiveEdit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ slug: "demo-app" }),
+      expect.stringContaining("SQLITE_BUSY"),
+    );
+
+    // 4. Data table search + CSV export
+    const dataPanel = await screen.findByTestId("site-overview-data-panel");
+    expect(within(dataPanel).getByText("Alice")).toBeInTheDocument();
+    expect(within(dataPanel).getByText("Bob")).toBeInTheDocument();
+    fireEvent.change(within(dataPanel).getByLabelText("筛选当前表记录"), {
+      target: { value: "Shanghai" },
+    });
+    expect(within(dataPanel).getByText("Alice")).toBeInTheDocument();
+    expect(within(dataPanel).queryByText("Bob")).not.toBeInTheDocument();
+
+    fireEvent.click(within(dataPanel).getByRole("button", { name: "导出 CSV" }));
+    expect(createObjectUrlMock).toHaveBeenCalled();
+
+    // 5. Natural-language cron task without /api/__cron/* exposure
+    const cronPanel = await screen.findByTestId("site-overview-cron-panel");
+    expect(within(cronPanel).getByText("每日线索同步")).toBeInTheDocument();
+    expect(within(cronPanel).getByText("每天 09:00")).toBeInTheDocument();
+    expect(within(cronPanel).queryByText(/\/api\/__cron/)).not.toBeInTheDocument();
+    expect(within(cronPanel).queryByText("0 9 * * *")).not.toBeInTheDocument();
   });
 
   test("buildSiteLiveEditPrompt prioritizes sourceDir over oc-site pull and warns about dist bundles when pulling", () => {

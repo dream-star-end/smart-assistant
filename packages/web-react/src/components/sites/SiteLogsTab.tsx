@@ -1,7 +1,8 @@
-import { RefreshCw, Search, Terminal } from "lucide-react";
+import { AlertTriangle, RefreshCw, Search, Sparkles, Terminal } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
 import {
+  type SiteItem,
   type SiteRuntimeLogEntry,
   type SiteRuntimeLogLevel,
   sitesApi,
@@ -17,6 +18,20 @@ import {
   SegmentedControl,
   Skeleton,
 } from "../ui";
+import { type SitePromptTarget, buildSiteAgentPrompt } from "./siteAgentPrompts";
+
+function fallbackPromptTarget(slug: string, site?: SiteItem): SitePromptTarget {
+  return (
+    site ?? {
+      title: slug,
+      slug,
+      url: "",
+      customDomain: null,
+      customDomainStatus: "none",
+      sourceDir: null,
+    }
+  );
+}
 
 function formatLogTimestamp(iso: string): string {
   const d = new Date(iso);
@@ -243,7 +258,32 @@ function SiteLogsListShell({
   );
 }
 
-export function SiteLogsTab({ auth, slug }: { auth: AuthSession; slug: string }) {
+export type SiteLogsTabProps = {
+  auth: AuthSession;
+  slug: string;
+  site?: SiteItem;
+  onAskAgent?: (prompt: string) => void;
+};
+
+function formatErrorLogSummary(entries: SiteRuntimeLogEntry[]): string {
+  return entries
+    .slice(0, 3)
+    .map((entry) => {
+      const meta = [
+        formatLogTimestamp(entry.ts),
+        entry.method,
+        entry.path,
+        entry.status !== undefined ? `HTTP ${entry.status}` : null,
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const msg = entry.message.trim().slice(0, 200);
+      return `- [${meta}] ${msg}`;
+    })
+    .join("\n");
+}
+
+export function SiteLogsTab({ auth, slug, site, onAskAgent }: SiteLogsTabProps) {
   const [levelFilter, setLevelFilter] = useState<SiteRuntimeLogLevel>("all");
   const [keyword, setKeyword] = useState("");
   const [logs, setLogs] = useState<SiteRuntimeLogEntry[]>([]);
@@ -289,6 +329,15 @@ export function SiteLogsTab({ auth, slug }: { auth: AuthSession; slug: string })
     () => filterRuntimeLogs(logs, levelFilter, keyword),
     [keyword, levelFilter, logs],
   );
+  const errorLogs = useMemo(() => logs.filter(isErrorEntry), [logs]);
+
+  const handleTroubleshootErrors = () => {
+    if (!onAskAgent || errorLogs.length === 0) return;
+    const errorSummary = formatErrorLogSummary(errorLogs);
+    onAskAgent(
+      buildSiteAgentPrompt(fallbackPromptTarget(slug, site), "fix_errors", { errorSummary }),
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -310,6 +359,28 @@ export function SiteLogsTab({ auth, slug }: { auth: AuthSession; slug: string })
             </Button>
           </div>
         </Alert>
+      )}
+
+      {onAskAgent && errorLogs.length > 0 && (
+        <div className="oc-callout oc-callout-warning flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <AlertTriangle size={16} className="shrink-0 text-warning" aria-hidden="true" />
+            <p className="text-body text-fg">
+              最近检测到 <span className="font-semibold tabular-nums">{errorLogs.length}</span>{" "}
+              条异常记录，可直接让 AI 定位原因并修复。
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            className="shrink-0 rounded-full"
+            onClick={handleTroubleshootErrors}
+          >
+            <Sparkles size={14} aria-hidden="true" />
+            让 AI 排查最近错误
+          </Button>
+        </div>
       )}
 
       <SiteLogsListShell

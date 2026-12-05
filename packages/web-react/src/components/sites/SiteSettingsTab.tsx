@@ -1,11 +1,30 @@
-import { Check, CheckCircle2, Globe, Lock, PauseCircle, Plus, Trash2 } from "lucide-react";
+import {
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  Globe,
+  KeyRound,
+  Lock,
+  PauseCircle,
+  SlidersHorizontal,
+  Sparkles,
+} from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
 import { type SiteEnvVarItem, type SiteItem, sitesApi } from "../../lib/sitesApi";
 import type { AuthSession, UserSiteVisibility } from "../../lib/types";
 import { cn } from "../../lib/utils";
-import { Alert, Badge, Button, CopyChip, IconButton, Input, Switch, useConfirm, useToast } from "../ui";
+import { Alert, Badge, Button, CopyChip, Input, useConfirm, useToast } from "../ui";
+import {
+  type SiteAdvancedSection,
+  SiteDeveloperDrawer,
+  SiteEnvVarsSection,
+  type SiteEnvVarsSectionProps,
+} from "./SiteAdvancedTab";
 import { SiteSeoIndexingRow, SiteSettingsDialogs } from "./SiteSsoAndSeoSection";
+import { buildSiteAgentPrompt } from "./siteAgentPrompts";
+
+export { SiteEnvVarsSection, type SiteEnvVarsSectionProps };
 
 export function sharingLabel(v: UserSiteVisibility): string {
   if (v === "public") return "公开访问";
@@ -13,11 +32,12 @@ export function sharingLabel(v: UserSiteVisibility): string {
   return "已暂停";
 }
 
-const VISIBILITY_CARDS: readonly { value: UserSiteVisibility; label: string; description: string }[] = [
-  { value: "public", label: "公开访问", description: "任何人通过链接都能打开" },
-  { value: "password", label: "口令保护", description: "访客需输入口令才能查看" },
-  { value: "disabled", label: "暂不公开", description: "暂时下线，访客无法打开" },
-];
+const VISIBILITY_CARDS: readonly { value: UserSiteVisibility; label: string; description: string }[] =
+  [
+    { value: "public", label: "公开访问", description: "任何人通过链接都能打开" },
+    { value: "password", label: "口令保护", description: "访客需输入口令才能查看" },
+    { value: "disabled", label: "暂不公开", description: "暂时下线，访客无法打开" },
+  ];
 
 function VisibilityIcon({ v, className }: { v: UserSiteVisibility; className?: string }) {
   if (v === "public") return <Globe size={14} className={className} aria-hidden="true" />;
@@ -50,302 +70,101 @@ function useSiteMutationGuard(siteId: string, slug: string, onReset: () => void)
   };
 }
 
-export type SiteEnvVarsSectionProps = {
+export type SiteSettingsTabProps = {
   auth: AuthSession;
   site: SiteItem;
-  envVars: SiteEnvVarItem[];
+  baseDomain: string;
+  envVars?: SiteEnvVarItem[];
   readOnly?: boolean;
-  onEnvVarsChange: (envVars: SiteEnvVarItem[]) => void;
+  canEdit?: boolean;
+  onSiteUpdated: (site: SiteItem) => void;
+  onSiteRenamed: (oldSlug: string, updated: SiteItem) => void;
+  onEnvVarsChange?: (envVars: SiteEnvVarItem[]) => void;
+  onSiteDeleted: (slug: string) => void;
+  onAskAgent?: (prompt: string) => void;
+  developerDrawerOpen?: boolean;
+  onDeveloperDrawerOpenChange?: (open: boolean) => void;
+  developerInitialSection?: SiteAdvancedSection;
 };
-
-export function SiteEnvVarsSection({
-  auth,
-  site,
-  envVars,
-  readOnly = false,
-  onEnvVarsChange,
-}: SiteEnvVarsSectionProps) {
-  const toast = useToast();
-  const [confirmDialog, confirmDialogEl] = useConfirm();
-  const isOwner = (site.accessRole ?? "owner") === "owner";
-  const ownerMutationBlocked = readOnly || !isOwner;
-
-  const [plainEdits, setPlainEdits] = useState<Record<string, string>>({});
-  const [replacingKey, setReplacingKey] = useState<string | null>(null);
-  const [replaceValue, setReplaceValue] = useState("");
-  const [addingEnv, setAddingEnv] = useState(false);
-  const [newEnvKey, setNewEnvKey] = useState("");
-  const [newEnvVal, setNewEnvVal] = useState("");
-  const [newEnvSecret, setNewEnvSecret] = useState(true);
-  const [envBusyKey, setEnvBusyKey] = useState<string | null>(null);
-
-  const guard = useSiteMutationGuard(site.id, site.slug, () => {
-    setReplacingKey(null);
-    setReplaceValue("");
-    setAddingEnv(false);
-    setNewEnvKey("");
-    setNewEnvVal("");
-    setNewEnvSecret(true);
-    setEnvBusyKey(null);
-  });
-
-  useEffect(() => {
-    const nextPlain: Record<string, string> = {};
-    for (const v of envVars) {
-      if (!v.isSecret) nextPlain[v.key] = v.value ?? "";
-    }
-    setPlainEdits(nextPlain);
-  }, [envVars]);
-
-  async function saveEnvVar(key: string, value: string, isSecret: boolean) {
-    if (ownerMutationBlocked) return;
-    const gen = guard.currentGen();
-    setEnvBusyKey(key);
-    try {
-      const res = await sitesApi.setSiteEnvVar(auth, site.slug, { key, value, isSecret });
-      if (!guard.isCurrent(gen)) return;
-      onEnvVarsChange(res.envVars);
-      setReplacingKey((cur) => (cur === key ? null : cur));
-      setReplaceValue("");
-      if (addingEnv) {
-        setAddingEnv(false);
-        setNewEnvKey("");
-        setNewEnvVal("");
-      }
-      toast(`环境变量 ${key} 已保存`, "success");
-    } catch (err) {
-      if (!guard.isCurrent(gen)) return;
-      toast(apiErrorMessage(err, `保存环境变量 ${key} 失败`), "error");
-    } finally {
-      if (guard.isCurrent(gen)) setEnvBusyKey(null);
-    }
-  }
-
-  async function removeEnvVar(key: string, isSecret: boolean) {
-    if (ownerMutationBlocked) return;
-    const gen = guard.currentGen();
-    const ok = await confirmDialog({
-      title: `删除${isSecret ? "机密" : ""}环境变量「${key}」？`,
-      body: isSecret
-        ? "该变量为加密密钥，删除后原值无法找回，依赖它的网站接口可能会立即失效。"
-        : "删除后网站后端将无法继续读取该环境变量，确定删除吗？",
-      confirmText: "删除",
-      danger: true,
-    });
-    if (ok !== true || !guard.isCurrent(gen)) return;
-    setEnvBusyKey(key);
-    try {
-      const res = await sitesApi.deleteSiteEnvVar(auth, site.slug, key);
-      if (!guard.isCurrent(gen)) return;
-      onEnvVarsChange(res.envVars);
-      toast(`已删除 ${key}`, "info");
-    } catch (err) {
-      if (!guard.isCurrent(gen)) return;
-      toast(apiErrorMessage(err, `删除 ${key} 失败`), "error");
-    } finally {
-      if (guard.isCurrent(gen)) setEnvBusyKey(null);
-    }
-  }
-
-  if (!isOwner) {
-    return (
-      <section className="oc-surface-card space-y-2 rounded-2xl p-5">
-        <h3 className="text-section font-semibold text-fg">密钥与环境变量</h3>
-        <p className="oc-surface-recessed rounded-xl px-4 py-5 text-body text-muted">
-          环境变量与机密密钥仅归网站所有者查看和管理。如需新增接口密钥，请联系所有者配置。
-        </p>
-      </section>
-    );
-  }
-
-  return (
-    <>
-      <section className="oc-surface-card space-y-4 rounded-2xl p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-section font-semibold text-fg">密钥与环境变量</h3>
-            <p className="text-caption text-muted">配置网站所需的 API 密钥和其他环境变量</p>
-          </div>
-          <Button variant="secondary" size="sm" className="rounded-full" disabled={ownerMutationBlocked} onClick={() => setAddingEnv(true)}>
-            <Plus size={14} aria-hidden="true" />
-            添加变量
-          </Button>
-        </div>
-
-        {envVars.length === 0 && !addingEnv ? (
-          <p className="oc-surface-recessed rounded-xl px-4 py-6 text-center text-body text-muted">
-            暂无环境变量 — 点击右上角「添加变量」配置网站所需的参数或 API 密钥。
-          </p>
-        ) : (
-          <div className="space-y-2.5">
-            <div className="hidden grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_56px_40px] items-center gap-3 px-2 text-caption font-medium text-faint sm:grid">
-              <span>键</span>
-              <span>值</span>
-              <span className="text-center">机密</span>
-              <span className="sr-only">操作</span>
-            </div>
-
-            {envVars.map((envVar) => {
-              const busy = envBusyKey === envVar.key;
-              const isReplacing = replacingKey === envVar.key;
-              const commitPlain = () => {
-                const nextVal = plainEdits[envVar.key] ?? "";
-                if (nextVal !== (envVar.value ?? "")) void saveEnvVar(envVar.key, nextVal, false);
-              };
-              return (
-                <div
-                  key={envVar.key}
-                  className="oc-surface-recessed grid grid-cols-1 items-center gap-3 rounded-xl p-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_56px_40px]"
-                >
-                  <Input value={envVar.key} readOnly disabled aria-label={`环境变量名 ${envVar.key}`} className="font-mono text-body" />
-
-                  <div className="flex items-center gap-2">
-                    {envVar.isSecret ? (
-                      isReplacing ? (
-                        <>
-                          <Input
-                            type="password"
-                            value={replaceValue}
-                            placeholder="输入新的密钥值…"
-                            aria-label={`${envVar.key} 新密钥`}
-                            onChange={(e) => setReplaceValue(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" && replaceValue) {
-                                e.preventDefault();
-                                void saveEnvVar(envVar.key, replaceValue, true);
-                              }
-                            }}
-                          />
-                          <Button size="sm" variant="primary" disabled={busy || !replaceValue} onClick={() => void saveEnvVar(envVar.key, replaceValue, true)}>
-                            保存
-                          </Button>
-                          <Button size="sm" variant="ghost" onClick={() => { setReplacingKey(null); setReplaceValue(""); }}>
-                            取消
-                          </Button>
-                        </>
-                      ) : (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          className="rounded-full"
-                          disabled={readOnly || busy}
-                          onClick={() => { setReplacingKey(envVar.key); setReplaceValue(""); }}
-                        >
-                          替换密钥
-                        </Button>
-                      )
-                    ) : (
-                      <Input
-                        value={plainEdits[envVar.key] ?? envVar.value ?? ""}
-                        disabled={readOnly || busy}
-                        aria-label={`${envVar.key} 值`}
-                        onChange={(e) => setPlainEdits((prev) => ({ ...prev, [envVar.key]: e.target.value }))}
-                        onBlur={commitPlain}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            commitPlain();
-                          }
-                        }}
-                      />
-                    )}
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 sm:justify-center">
-                    <span className="text-caption text-muted sm:hidden">机密</span>
-                    <Switch
-                      checked={envVar.isSecret}
-                      disabled={readOnly || busy || envVar.isSecret}
-                      aria-label={`${envVar.key} 设为机密`}
-                      onCheckedChange={(checked) => {
-                        if (checked && !envVar.isSecret) {
-                          void saveEnvVar(envVar.key, plainEdits[envVar.key] ?? envVar.value ?? "", true);
-                        }
-                      }}
-                    />
-                  </div>
-
-                  <div className="flex justify-end sm:justify-center">
-                    <IconButton
-                      variant="ghost"
-                      size="sm"
-                      disabled={readOnly || busy}
-                      aria-label={`删除环境变量 ${envVar.key}`}
-                      onClick={() => void removeEnvVar(envVar.key, envVar.isSecret)}
-                    >
-                      <Trash2 size={15} className="text-muted" aria-hidden="true" />
-                    </IconButton>
-                  </div>
-                </div>
-              );
-            })}
-
-            {addingEnv && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (newEnvKey.trim()) void saveEnvVar(newEnvKey.trim(), newEnvVal, newEnvSecret);
-                }}
-                className="oc-surface-card grid grid-cols-1 items-center gap-3 rounded-xl p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_56px_auto]"
-              >
-                <Input value={newEnvKey} placeholder="DEEPSEEK_API_KEY" aria-label="新环境变量名" className="font-mono text-body" onChange={(e) => setNewEnvKey(e.target.value)} />
-                <Input type={newEnvSecret ? "password" : "text"} value={newEnvVal} placeholder="输入变量值…" aria-label="新环境变量值" onChange={(e) => setNewEnvVal(e.target.value)} />
-                <div className="flex items-center justify-between gap-2 sm:justify-center">
-                  <span className="text-caption text-muted sm:hidden">机密</span>
-                  <Switch checked={newEnvSecret} aria-label="新变量设为机密" onCheckedChange={setNewEnvSecret} />
-                </div>
-                <div className="flex items-center justify-end gap-1.5">
-                  <Button type="submit" size="sm" variant="primary" disabled={envBusyKey !== null || !newEnvKey.trim()}>
-                    保存
-                  </Button>
-                  <Button type="button" size="sm" variant="ghost" onClick={() => { setAddingEnv(false); setNewEnvKey(""); setNewEnvVal(""); }}>
-                    取消
-                  </Button>
-                </div>
-              </form>
-            )}
-          </div>
-        )}
-      </section>
-      {confirmDialogEl}
-    </>
-  );
-}
 
 export function SiteSettingsTab({
   auth,
   site,
   baseDomain,
+  envVars = [],
   readOnly = false,
+  canEdit,
   onSiteUpdated,
   onSiteRenamed,
+  onEnvVarsChange,
   onSiteDeleted,
-}: {
-  auth: AuthSession;
-  site: SiteItem;
-  baseDomain: string;
-  readOnly?: boolean;
-  onSiteUpdated: (site: SiteItem) => void;
-  onSiteRenamed: (oldSlug: string, updated: SiteItem) => void;
-  onSiteDeleted: (slug: string) => void;
-}) {
+  onAskAgent,
+  developerDrawerOpen,
+  onDeveloperDrawerOpenChange,
+  developerInitialSection,
+}: SiteSettingsTabProps) {
   const toast = useToast();
   const [confirmDialog, confirmDialogEl] = useConfirm();
   const accessRole = site.accessRole ?? "owner";
   const isOwner = accessRole === "owner";
-  const canEditBasic = accessRole === "owner" || accessRole === "editor";
+  const canEditBasic = canEdit ?? (accessRole === "owner" || accessRole === "editor");
   const ownerMutationBlocked = readOnly || !isOwner;
   const basicMutationBlocked = readOnly || !canEditBasic;
 
   const [titleDraft, setTitleDraft] = useState(site.title);
   const [savingTitle, setSavingTitle] = useState(false);
-  const [rename, setRename] = useState({ open: false, draft: site.slug, busy: false, err: null as string | null });
-  const [domain, setDomain] = useState({ open: false, draft: site.customDomain ?? "", busy: false, verifying: false, err: null as string | null });
+  const [rename, setRename] = useState({
+    open: false,
+    draft: site.slug,
+    busy: false,
+    err: null as string | null,
+  });
+  const [domain, setDomain] = useState({
+    open: false,
+    draft: site.customDomain ?? "",
+    busy: false,
+    verifying: false,
+    err: null as string | null,
+  });
   const [selectedVisibility, setSelectedVisibility] = useState<UserSiteVisibility>(site.visibility);
   const [passwordDraft, setPasswordDraft] = useState("");
   const [savingVisibility, setSavingVisibility] = useState(false);
   const [passwordErr, setPasswordErr] = useState<string | null>(null);
   const [deletingSite, setDeletingSite] = useState(false);
+
+  const [internalDrawerOpen, setInternalDrawerOpen] = useState(false);
+  const [internalOverrideSection, setInternalOverrideSection] =
+    useState<SiteAdvancedSection | null>(null);
+  const isDrawerControlled = developerDrawerOpen !== undefined;
+  const effectiveDrawerOpen = isDrawerControlled ? developerDrawerOpen : internalDrawerOpen;
+  const effectiveDrawerSection: SiteAdvancedSection =
+    internalOverrideSection ?? developerInitialSection ?? "database";
+
+  useEffect(() => {
+    if (!effectiveDrawerOpen) {
+      setInternalOverrideSection(null);
+    }
+  }, [effectiveDrawerOpen]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: clear local override when external initial section changes
+  useEffect(() => {
+    setInternalOverrideSection(null);
+  }, [developerInitialSection]);
+
+  const setDrawerOpen = (next: boolean) => {
+    if (!next) {
+      setInternalOverrideSection(null);
+    }
+    if (!isDrawerControlled) {
+      setInternalDrawerOpen(next);
+    }
+    onDeveloperDrawerOpenChange?.(next);
+  };
+
+  const openDeveloperDrawer = (section: SiteAdvancedSection = "database") => {
+    setInternalOverrideSection(section);
+    setDrawerOpen(true);
+  };
 
   const guard = useSiteMutationGuard(site.id, site.slug, () => {
     setRename((r) => ({ ...r, open: false, busy: false, err: null }));
@@ -355,6 +174,7 @@ export function SiteSettingsTab({
     setSavingTitle(false);
     setSavingVisibility(false);
     setDeletingSite(false);
+    setInternalDrawerOpen(false);
   });
 
   useEffect(() => {
@@ -430,7 +250,12 @@ export function SiteSettingsTab({
       if (!guard.isCurrent(gen)) return;
       setDomain((d) => ({ ...d, open: false }));
       onSiteUpdated(res.site);
-      toast(domainValue ? `已保存域名 ${res.site.customDomain}，请按提示完成 DNS 验证` : "已解绑独立域名", "success");
+      toast(
+        domainValue
+          ? `已保存域名 ${res.site.customDomain}，请按提示完成 DNS 验证`
+          : "已解绑独立域名",
+        "success",
+      );
     } catch (err) {
       if (!guard.isCurrent(gen)) return;
       setDomain((d) => ({ ...d, err: apiErrorMessage(err, "更新独立域名失败") }));
@@ -557,12 +382,13 @@ export function SiteSettingsTab({
       site.customDomainTxtName &&
       site.customDomainTxtValue,
   );
+  const handleEnvVarsChange = onEnvVarsChange ?? (() => {});
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <section className="oc-surface-card overflow-hidden rounded-2xl">
         <div className="border-b border-border/70 bg-bg/50 px-5 py-3">
-          <h3 className="text-section font-semibold text-fg">基本信息</h3>
+          <h3 className="text-section font-semibold text-fg">网站与网址</h3>
         </div>
         <div className="divide-y divide-border/60 px-5">
           <div className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
@@ -595,14 +421,18 @@ export function SiteSettingsTab({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2.5">
-              <span className="oc-surface-recessed rounded-lg px-2.5 py-1 font-mono text-meta text-fg">{primaryHost}</span>
+              <span className="oc-surface-recessed rounded-lg px-2.5 py-1 font-mono text-meta text-fg">
+                {primaryHost}
+              </span>
               {isOwner && (
                 <Button
                   variant="secondary"
                   size="sm"
                   className="rounded-full"
                   disabled={ownerMutationBlocked}
-                  onClick={() => setRename({ open: true, draft: site.slug, busy: false, err: null })}
+                  onClick={() =>
+                    setRename({ open: true, draft: site.slug, busy: false, err: null })
+                  }
                 >
                   修改网址
                 </Button>
@@ -621,19 +451,29 @@ export function SiteSettingsTab({
               <div className="flex flex-wrap items-center gap-2.5">
                 {site.customDomain && (
                   <>
-                    <span className="oc-surface-recessed rounded-lg px-2.5 py-1 font-mono text-meta text-fg">{site.customDomain}</span>
+                    <span className="oc-surface-recessed rounded-lg px-2.5 py-1 font-mono text-meta text-fg">
+                      {site.customDomain}
+                    </span>
                     {site.customDomainStatus === "verified" ? (
                       <Badge tone="success" size="sm">
                         <CheckCircle2 size={12} aria-hidden="true" />
                         已启用
                       </Badge>
                     ) : (
-                      <Badge tone="warning" size="sm">待验证</Badge>
+                      <Badge tone="warning" size="sm">
+                        待验证
+                      </Badge>
                     )}
                   </>
                 )}
                 {isOwner && site.customDomain && site.customDomainStatus !== "verified" && (
-                  <Button variant="primary" size="sm" className="rounded-full" disabled={ownerMutationBlocked || domain.verifying} onClick={() => void verifyDomainDns()}>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    className="rounded-full"
+                    disabled={ownerMutationBlocked || domain.verifying}
+                    onClick={() => void verifyDomainDns()}
+                  >
                     {domain.verifying ? "验证中…" : "验证域名"}
                   </Button>
                 )}
@@ -643,7 +483,14 @@ export function SiteSettingsTab({
                     size="sm"
                     className="rounded-full"
                     disabled={ownerMutationBlocked}
-                    onClick={() => setDomain((d) => ({ ...d, open: true, draft: site.customDomain ?? "", err: null }))}
+                    onClick={() =>
+                      setDomain((d) => ({
+                        ...d,
+                        open: true,
+                        draft: site.customDomain ?? "",
+                        err: null,
+                      }))
+                    }
                   >
                     {site.customDomain ? "更改" : "绑定域名"}
                   </Button>
@@ -651,27 +498,57 @@ export function SiteSettingsTab({
               </div>
             </div>
 
-            {showPendingDomainGuide && site.customDomain && site.customDomainTxtName && site.customDomainTxtValue && (
-              <div className="oc-callout oc-callout-info space-y-3 rounded-xl p-4 text-caption text-muted">
-                <p className="font-medium text-fg">请在你的域名服务商处完成以下两步 DNS 配置，再点击「验证域名」启用：</p>
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge tone="info" size="sm">步骤 1 · TXT</Badge>
-                    <span className="text-muted">记录名</span>
-                    <CopyChip value={site.customDomainTxtName} />
-                    <span className="text-muted">记录值</span>
-                    <CopyChip value={site.customDomainTxtValue} />
+            {showPendingDomainGuide &&
+              site.customDomain &&
+              site.customDomainTxtName &&
+              site.customDomainTxtValue && (
+                <div className="oc-callout oc-callout-info space-y-3 rounded-xl p-4 text-caption text-muted">
+                  <p className="font-medium text-fg">
+                    请在你的域名服务商处完成以下两步 DNS 配置，再点击「验证域名」启用：
+                  </p>
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge tone="info" size="sm">
+                        步骤 1 · TXT
+                      </Badge>
+                      <span className="text-muted">记录名</span>
+                      <CopyChip value={site.customDomainTxtName} />
+                      <span className="text-muted">记录值</span>
+                      <CopyChip value={site.customDomainTxtValue} />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge tone="info" size="sm">
+                        步骤 2 · CNAME
+                      </Badge>
+                      <span className="text-muted">主机名</span>
+                      <CopyChip value={site.customDomain} />
+                      <span className="text-muted">指向值</span>
+                      <CopyChip value={primaryHost} />
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge tone="info" size="sm">步骤 2 · CNAME</Badge>
-                    <span className="text-muted">主机名</span>
-                    <CopyChip value={site.customDomain} />
-                    <span className="text-muted">指向值</span>
-                    <CopyChip value={primaryHost} />
-                  </div>
+                  {onAskAgent && (
+                    <div className="border-t border-border/50 pt-2.5">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        className="rounded-full"
+                        onClick={() =>
+                          onAskAgent(
+                            buildSiteAgentPrompt(site, "guide_dns", {
+                              customDomain: site.customDomain ?? undefined,
+                              baseDomain,
+                            }),
+                          )
+                        }
+                      >
+                        <Sparkles size={14} aria-hidden="true" />
+                        不确定怎么填？让 AI 一步步教我配 DNS
+                      </Button>
+                    </div>
+                  )}
                 </div>
-              </div>
-            )}
+              )}
           </div>
         </div>
       </section>
@@ -690,7 +567,16 @@ export function SiteSettingsTab({
                 </p>
               </div>
               {!isOwner && (
-                <Badge tone={site.visibility === "public" ? "success" : site.visibility === "password" ? "warning" : "neutral"} size="sm">
+                <Badge
+                  tone={
+                    site.visibility === "public"
+                      ? "success"
+                      : site.visibility === "password"
+                        ? "warning"
+                        : "neutral"
+                  }
+                  size="sm"
+                >
                   <VisibilityIcon v={site.visibility} />
                   {sharingLabel(site.visibility)}
                 </Badge>
@@ -699,7 +585,11 @@ export function SiteSettingsTab({
 
             {isOwner && (
               <>
-                <div role="radiogroup" aria-label="网站访问权限" className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <div
+                  role="radiogroup"
+                  aria-label="网站访问权限"
+                  className="grid grid-cols-1 gap-2.5 sm:grid-cols-3"
+                >
                   {VISIBILITY_CARDS.map((opt) => {
                     const active = selectedVisibility === opt.value;
                     const iconColor = active
@@ -730,7 +620,14 @@ export function SiteSettingsTab({
                             <VisibilityIcon v={opt.value} className={iconColor} />
                             {opt.label}
                           </span>
-                          {active && <Check size={14} strokeWidth={2.25} className="shrink-0 text-accent" aria-hidden="true" />}
+                          {active && (
+                            <Check
+                              size={14}
+                              strokeWidth={2.25}
+                              className="shrink-0 text-accent"
+                              aria-hidden="true"
+                            />
+                          )}
                         </div>
                         <span className="text-caption text-muted">{opt.description}</span>
                       </button>
@@ -739,7 +636,10 @@ export function SiteSettingsTab({
                 </div>
 
                 {selectedVisibility === "password" && (
-                  <form onSubmit={(e) => void handleSavePassword(e)} className="oc-surface-recessed space-y-2.5 rounded-xl p-3.5">
+                  <form
+                    onSubmit={(e) => void handleSavePassword(e)}
+                    className="oc-surface-recessed space-y-2.5 rounded-xl p-3.5"
+                  >
                     {passwordErr && <Alert tone="danger">{passwordErr}</Alert>}
                     <p className="text-caption text-muted">
                       {site.visibility === "password"
@@ -753,12 +653,25 @@ export function SiteSettingsTab({
                           value={passwordDraft}
                           disabled={ownerMutationBlocked || savingVisibility}
                           aria-label="访问口令"
-                          placeholder={site.visibility === "password" ? "输入新口令（4–128 位，留空保持不变）" : "输入 4–128 位访问口令"}
-                          onChange={(e) => { setPasswordDraft(e.target.value); if (passwordErr) setPasswordErr(null); }}
+                          placeholder={
+                            site.visibility === "password"
+                              ? "输入新口令（4–128 位，留空保持不变）"
+                              : "输入 4–128 位访问口令"
+                          }
+                          onChange={(e) => {
+                            setPasswordDraft(e.target.value);
+                            if (passwordErr) setPasswordErr(null);
+                          }}
                         />
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
-                        <Button type="submit" variant="primary" size="sm" className="rounded-full" disabled={ownerMutationBlocked || savingVisibility}>
+                        <Button
+                          type="submit"
+                          variant="primary"
+                          size="sm"
+                          className="rounded-full"
+                          disabled={ownerMutationBlocked || savingVisibility}
+                        >
                           {savingVisibility ? "保存中…" : "保存口令"}
                         </Button>
                         {site.visibility !== "password" && (
@@ -767,7 +680,11 @@ export function SiteSettingsTab({
                             variant="ghost"
                             size="sm"
                             disabled={savingVisibility}
-                            onClick={() => { setSelectedVisibility(site.visibility); setPasswordDraft(""); setPasswordErr(null); }}
+                            onClick={() => {
+                              setSelectedVisibility(site.visibility);
+                              setPasswordDraft("");
+                              setPasswordErr(null);
+                            }}
                           >
                             取消
                           </Button>
@@ -780,9 +697,41 @@ export function SiteSettingsTab({
             )}
           </div>
 
-          <SiteSeoIndexingRow auth={auth} site={site} readOnly={readOnly} canEditBasic={canEditBasic} onSiteUpdated={onSiteUpdated} />
+          <SiteSeoIndexingRow
+            auth={auth}
+            site={site}
+            readOnly={readOnly}
+            canEditBasic={canEditBasic}
+            onSiteUpdated={onSiteUpdated}
+          />
         </div>
       </section>
+
+      {isOwner && envVars.length > 0 && (
+        <section className="oc-surface-card flex flex-wrap items-center justify-between gap-3 rounded-2xl px-5 py-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="oc-icon-badge size-8 rounded-lg" aria-hidden="true">
+              <KeyRound size={15} strokeWidth={1.75} />
+            </span>
+            <div className="min-w-0">
+              <p className="text-body font-medium text-fg">外部服务密钥</p>
+              <p className="text-caption text-muted">
+                已安全存储 <span className="font-medium tabular-nums text-fg">{envVars.length}</span>{" "}
+                项服务密钥
+              </p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            className="rounded-full"
+            onClick={() => openDeveloperDrawer("env")}
+          >
+            管理密钥
+          </Button>
+        </section>
+      )}
 
       {isOwner && (
         <section className="oc-callout oc-callout-danger space-y-3 rounded-2xl p-5">
@@ -790,14 +739,64 @@ export function SiteSettingsTab({
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
               <p className="text-body font-medium text-fg">删除网站</p>
-              <p className="text-caption text-muted">删除后网址将立即失效，网站内容与已保存数据将一并清空且无法恢复</p>
+              <p className="text-caption text-muted">
+                删除后网址将立即失效，网站内容与已保存数据将一并清空且无法恢复
+              </p>
             </div>
-            <Button variant="danger" size="sm" disabled={ownerMutationBlocked || deletingSite} onClick={() => void handleDeleteSite()} className="rounded-full">
+            <Button
+              variant="danger"
+              size="sm"
+              disabled={ownerMutationBlocked || deletingSite}
+              onClick={() => void handleDeleteSite()}
+              className="rounded-full"
+            >
               {deletingSite ? "删除中…" : "删除网站"}
             </Button>
           </div>
         </section>
       )}
+
+      <section
+        aria-label="开发者与运维工具入口"
+        className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/70 bg-bg/40 px-5 py-4"
+      >
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="oc-icon-badge size-8 rounded-lg" aria-hidden="true">
+            <SlidersHorizontal size={14} strokeWidth={1.75} />
+          </span>
+          <div className="min-w-0">
+            <p className="text-body font-medium text-fg">开发者与运维工具</p>
+            <p className="text-caption text-muted">
+              常规修改直接告诉 AI 即可；仅在需要手动查看日志、密钥、数据或接入细节时打开
+            </p>
+          </div>
+        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="shrink-0 rounded-full text-muted hover:text-fg"
+          onClick={() => openDeveloperDrawer("database")}
+        >
+          打开工具
+          <ChevronRight size={14} aria-hidden="true" />
+        </Button>
+      </section>
+
+      <SiteDeveloperDrawer
+        open={effectiveDrawerOpen}
+        onOpenChange={setDrawerOpen}
+        initialSection={effectiveDrawerSection}
+        auth={auth}
+        site={site}
+        baseDomain={baseDomain}
+        envVars={envVars}
+        readOnly={readOnly}
+        canEdit={canEditBasic}
+        onSiteUpdated={onSiteUpdated}
+        onEnvVarsChange={handleEnvVarsChange}
+        onAskAgent={onAskAgent}
+      />
 
       <SiteSettingsDialogs
         site={site}

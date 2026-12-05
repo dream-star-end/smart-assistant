@@ -19,7 +19,7 @@ const THUMBNAIL_PENDING_MAX_RETRIES = 2;
  * 网站封面缩略图（零 iframe 开销）：
  * - 有真实首页封面时，展示纯净满幅 16:10 封面截图；
  * - 无真实封面时，回落至克制的抽象编辑感微缩网页骨架（按网站形态区分微妙结构，不暴露技术标签）；
- * - 支持悬停/触屏快捷操作（访问网站 / 复制链接 / 管理）以及可选的封面右上角刷新按钮。
+ * - 桌面端悬停/聚焦时优雅浮现快捷操作条与刷新按钮，触屏移动端保持封面纯净无遮挡。
  */
 function slugPaletteIndex(slug: string): number {
   let h = 0;
@@ -213,7 +213,7 @@ export function SitePreviewThumb({
       data-site-kind={kind}
       data-has-cover={showRealImage ? "true" : "false"}
       className={cn(
-        "group/thumb relative aspect-[16/10] w-full overflow-hidden rounded-xl border border-border/75 bg-bg/65 shadow-2xs",
+        "group/thumb relative aspect-[16/10] w-full overflow-hidden rounded-xl border border-border/75 bg-bg/70 shadow-2xs transition-[border-color,box-shadow] duration-200 ease-standard",
         className,
       )}
     >
@@ -325,13 +325,13 @@ export function SitePreviewThumb({
           decoding="async"
           onError={() => setImgError(true)}
           className={cn(
-            "pointer-events-none absolute inset-0 z-[1] h-full w-full select-none object-cover object-top",
+            "pointer-events-none absolute inset-0 z-[1] h-full w-full select-none object-cover object-top transition-transform duration-300 ease-standard group-hover:scale-[1.015]",
             (isPassword || isDisabled) && "opacity-45",
           )}
         />
       )}
 
-      {/* 右上角封面刷新按钮（柔和毛玻璃风格，悬停/聚焦/触屏可见） */}
+      {/* 右上角封面刷新按钮（仅 refreshing 或桌面 hover/focus-within 时优雅浮现，触屏端不遮挡封面） */}
       {showRefreshButton && (
         <button
           type="button"
@@ -344,10 +344,10 @@ export function SitePreviewThumb({
             onRefresh?.();
           }}
           className={cn(
-            "absolute right-2 top-2 z-20 inline-flex size-7 items-center justify-center rounded-full border border-border/80 bg-surface/85 text-fg shadow-xs backdrop-blur-sm transition-all duration-150 hover:bg-surface focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-65 [@media(hover:none)]:size-8 [@media(hover:none)]:opacity-100",
+            "absolute right-2 top-2 z-20 inline-flex size-7 items-center justify-center rounded-full border border-border/80 bg-surface/90 text-fg shadow-soft backdrop-blur-md transition-all duration-150 ease-standard hover:bg-surface focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-70",
             refreshing
               ? "opacity-100"
-              : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 group-hover/thumb:opacity-100 group-focus-within/thumb:opacity-100",
+              : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 group-hover/thumb:opacity-100 group-focus-within/thumb:opacity-100 [@media(hover:none)]:hidden",
           )}
         >
           <RefreshCw
@@ -377,11 +377,11 @@ export function SitePreviewThumb({
         </div>
       )}
 
-      {/* 悬停快捷操作浮层（访问网站 / 复制链接 / 管理；触屏默认可见） */}
+      {/* 桌面端悬停快捷操作浮层（触屏移动端彻底隐藏，避免遮挡 16:10 网站封面） */}
       {hasQuickActions && (
         <div
           data-testid="site-thumb-actions"
-          className="absolute inset-x-0 bottom-0 z-20 flex items-center justify-center gap-1.5 bg-gradient-to-t from-surface/95 via-surface/85 to-transparent px-2.5 pb-2.5 pt-6 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 group-hover/thumb:opacity-100 group-focus-within/thumb:opacity-100 [@media(hover:none)]:opacity-100"
+          className="absolute inset-x-0 bottom-0 z-20 flex translate-y-1 items-center justify-center gap-1.5 bg-gradient-to-t from-surface/95 via-surface/80 to-transparent px-2.5 pb-2.5 pt-7 opacity-0 transition-all duration-200 ease-standard group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:translate-y-0 group-focus-within:opacity-100 group-hover/thumb:translate-y-0 group-hover/thumb:opacity-100 group-focus-within/thumb:translate-y-0 group-focus-within/thumb:opacity-100 [@media(hover:none)]:hidden"
         >
           {onVisit && !isDisabled && (
             <button
@@ -390,7 +390,7 @@ export function SitePreviewThumb({
                 e.stopPropagation();
                 onVisit();
               }}
-              className="inline-flex h-7 items-center gap-1 rounded-full border border-border/80 bg-surface/90 px-2.5 text-caption font-medium text-fg shadow-xs backdrop-blur-xs transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-9"
+              className="inline-flex h-7 items-center gap-1 rounded-full border border-border/80 bg-surface/95 px-2.5 text-caption font-medium text-fg shadow-soft backdrop-blur-md transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <ExternalLink size={11} aria-hidden="true" />
               访问网站
@@ -403,7 +403,7 @@ export function SitePreviewThumb({
                 e.stopPropagation();
                 onCopyUrl();
               }}
-              className="inline-flex h-7 items-center gap-1 rounded-full border border-border/80 bg-surface/90 px-2.5 text-caption font-medium text-fg shadow-xs backdrop-blur-xs transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-9"
+              className="inline-flex h-7 items-center gap-1 rounded-full border border-border/80 bg-surface/95 px-2.5 text-caption font-medium text-fg shadow-soft backdrop-blur-md transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {copied ? (
                 <Check size={11} className="text-success" aria-hidden="true" />
@@ -420,7 +420,7 @@ export function SitePreviewThumb({
                 e.stopPropagation();
                 onManage();
               }}
-              className="inline-flex h-7 items-center gap-1 rounded-full bg-primary px-2.5 text-caption font-medium text-primary-fg shadow-xs transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-9"
+              className="inline-flex h-7 items-center gap-1 rounded-full bg-primary px-2.5 text-caption font-medium text-primary-fg shadow-soft transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Settings2 size={11} aria-hidden="true" />
               管理

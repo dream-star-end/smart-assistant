@@ -6,9 +6,12 @@ import {
   Globe,
   Lock,
   MessageSquare,
+  MoreHorizontal,
   MousePointerClick,
   PauseCircle,
+  RefreshCw,
   Users,
+  Wrench,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
@@ -19,6 +22,12 @@ import {
   Alert,
   Badge,
   Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  IconButton,
   Skeleton,
   StatusPill,
   type TabItem,
@@ -27,20 +36,21 @@ import {
   WorkspacePageShell,
   useToast,
 } from "../ui";
-import { SiteAdvancedTab } from "./SiteAdvancedTab";
+import type { SiteAdvancedSection } from "./SiteAdvancedTab";
 import { SiteAnalyticsTab } from "./SiteAnalyticsTab";
 import { SiteLiveEditModal } from "./SiteLiveEditModal";
+import { SiteOverviewTab } from "./SiteOverviewTab";
 import { SitePreviewThumb } from "./SitePreviewThumb";
 import { SiteSettingsTab, sharingLabel } from "./SiteSettingsTab";
 import { SiteShareTab, roleLabel } from "./SiteShareTab";
 
-export type SiteDetailTab = "settings" | "analytics" | "share" | "advanced";
+export type SiteDetailTab = "overview" | "analytics" | "share" | "settings";
 
 const DETAIL_TABS: TabItem[] = [
-  { value: "settings", label: "设置" },
+  { value: "overview", label: "概览" },
   { value: "analytics", label: "访问数据" },
-  { value: "share", label: "协作" },
-  { value: "advanced", label: "高级" },
+  { value: "share", label: "协作者" },
+  { value: "settings", label: "设置" },
 ];
 
 function resolveSiteHostDisplay(site: SiteItem | null, slug: string, baseDomain: string) {
@@ -63,12 +73,18 @@ type SiteDetailActivePanelProps = {
   envVars: SiteEnvVarItem[];
   mutationsDisabled: boolean;
   canEdit: boolean;
+  developerDrawerOpen: boolean;
+  developerInitialSection: SiteAdvancedSection;
+  onDeveloperDrawerOpenChange: (open: boolean) => void;
   onSiteUpdated: (site: SiteItem) => void;
   onSiteRenamed: (oldSlug: string, updated: SiteItem) => void;
   onEnvVarsChange: (envVars: SiteEnvVarItem[]) => void;
   onSiteDeleted: (slug: string) => void;
   onCollaboratorCountChange: (count: number) => void;
   onLeftSite: (slug: string) => void;
+  onAskAgent: (prompt: string) => void;
+  onOpenLiveEdit: () => void;
+  onNavigateTab: (tab: SiteDetailTab) => void;
 };
 
 function SiteDetailActivePanel({
@@ -79,28 +95,42 @@ function SiteDetailActivePanel({
   envVars,
   mutationsDisabled,
   canEdit,
+  developerDrawerOpen,
+  developerInitialSection,
+  onDeveloperDrawerOpenChange,
   onSiteUpdated,
   onSiteRenamed,
   onEnvVarsChange,
   onSiteDeleted,
   onCollaboratorCountChange,
   onLeftSite,
+  onAskAgent,
+  onOpenLiveEdit,
+  onNavigateTab,
 }: SiteDetailActivePanelProps) {
-  if (tab === "settings") {
+  if (tab === "overview") {
     return (
-      <SiteSettingsTab
+      <SiteOverviewTab
         auth={auth}
         site={site}
         baseDomain={baseDomain}
+        canEdit={canEdit}
         readOnly={mutationsDisabled}
-        onSiteUpdated={onSiteUpdated}
-        onSiteRenamed={onSiteRenamed}
-        onSiteDeleted={onSiteDeleted}
+        onAskAgent={onAskAgent}
+        onOpenLiveEdit={onOpenLiveEdit}
+        onNavigateTab={(next) => onNavigateTab(next)}
       />
     );
   }
   if (tab === "analytics") {
-    return <SiteAnalyticsTab auth={auth} slug={site.slug} />;
+    return (
+      <SiteAnalyticsTab
+        auth={auth}
+        slug={site.slug}
+        site={site}
+        onAskAgent={onAskAgent}
+      />
+    );
   }
   if (tab === "share") {
     return (
@@ -110,11 +140,12 @@ function SiteDetailActivePanel({
         readOnly={mutationsDisabled}
         onCollaboratorCountChange={onCollaboratorCountChange}
         onLeftSite={onLeftSite}
+        onOpenVisibilitySettings={() => onNavigateTab("settings")}
       />
     );
   }
   return (
-    <SiteAdvancedTab
+    <SiteSettingsTab
       auth={auth}
       site={site}
       baseDomain={baseDomain}
@@ -122,12 +153,18 @@ function SiteDetailActivePanel({
       readOnly={mutationsDisabled}
       canEdit={canEdit}
       onSiteUpdated={onSiteUpdated}
+      onSiteRenamed={onSiteRenamed}
       onEnvVarsChange={onEnvVarsChange}
+      onSiteDeleted={onSiteDeleted}
+      onAskAgent={onAskAgent}
+      developerDrawerOpen={developerDrawerOpen}
+      onDeveloperDrawerOpenChange={onDeveloperDrawerOpenChange}
+      developerInitialSection={developerInitialSection}
     />
   );
 }
 
-type SiteDetailViewProps = {
+export type SiteDetailViewProps = {
   auth: AuthSession;
   slug: string;
   initialSite: SiteItem | null;
@@ -166,12 +203,15 @@ export function SiteDetailView({
   const mountedRef = useRef(true);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const [tab, setTab] = useState<SiteDetailTab>("settings");
+  const [tab, setTab] = useState<SiteDetailTab>("overview");
   const [site, setSite] = useState<SiteItem | null>(initialSite);
   const [envVars, setEnvVars] = useState<SiteEnvVarItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [liveEditOpen, setLiveEditOpen] = useState(false);
+  const [developerDrawerOpen, setDeveloperDrawerOpen] = useState(false);
+  const [developerInitialSection, setDeveloperInitialSection] =
+    useState<SiteAdvancedSection>("database");
   const [thumbVersion, setThumbVersion] = useState(0);
   const [refreshingThumb, setRefreshingThumb] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
@@ -186,6 +226,9 @@ export function SiteDetailView({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset per-site transient state when slug changes
   useEffect(() => {
+    setTab("overview");
+    setDeveloperDrawerOpen(false);
+    setDeveloperInitialSection("database");
     setThumbVersion(0);
     setRefreshingThumb(false);
     setCopiedUrl(false);
@@ -234,8 +277,29 @@ export function SiteDetailView({
   const accessRole = site?.accessRole ?? "owner";
   const canEdit = accessRole === "owner" || accessRole === "editor";
 
+  const triggerAgentPrompt = (prompt: string) => {
+    if (!site) return;
+    if (onApplyLiveEdit) {
+      onApplyLiveEdit(site, prompt);
+    } else {
+      onEditSite(site);
+    }
+  };
+
+  const openDeveloperDrawer = (section: SiteAdvancedSection = "database") => {
+    setDeveloperInitialSection(section);
+    setTab("settings");
+    setDeveloperDrawerOpen(true);
+  };
+
   async function handleRefreshThumbnail() {
-    if (!site || refreshingThumb || mutationsDisabled || !canEdit || site.visibility === "disabled") {
+    if (
+      !site ||
+      refreshingThumb ||
+      mutationsDisabled ||
+      !canEdit ||
+      site.visibility === "disabled"
+    ) {
       return;
     }
     const targetSlug = site.slug;
@@ -294,67 +358,106 @@ export function SiteDetailView({
             variant="ghost"
             size="sm"
             onClick={onBack}
-            className="shrink-0 gap-1.5 px-2 text-muted hover:text-fg"
+            className="shrink-0 gap-1.5 whitespace-nowrap px-2 text-muted hover:text-fg"
           >
             <ArrowLeft size={15} aria-hidden="true" />
             网站
           </Button>
           {site && (
-            <>
-              <span aria-hidden="true" className="text-border-strong">
+            <div className="hidden min-w-0 items-center gap-2 sm:flex">
+              <span aria-hidden="true" className="shrink-0 text-border-strong">
                 /
               </span>
-              <h1 className="truncate text-title font-semibold tracking-tight text-fg">
+              <span className="truncate text-title font-semibold tracking-tight text-fg">
                 {site.title}
-              </h1>
-              <span className="hidden shrink-0 items-center gap-1.5 rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium text-muted sm:inline-flex">
+              </span>
+              <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium text-muted">
                 <StatusPill tone={visibilityTone} variant="dot" decorative />
                 <span>{sharingLabel(site.visibility)}</span>
               </span>
-            </>
+            </div>
           )}
         </div>
       }
       headerRight={
         site ? (
-          <>
+          <div
+            data-testid="site-detail-header-actions"
+            className="flex shrink-0 items-center gap-1.5 sm:gap-2"
+          >
             <a
               href={visitHref}
               target="_blank"
               rel="noopener noreferrer"
-              title={site.visibility === "disabled" ? "网站当前已暂停访问" : undefined}
+              aria-label="打开网站"
+              title={site.visibility === "disabled" ? "网站当前已暂停访问" : "打开网站"}
               className={cn(
-                "oc-btn-secondary-craft oc-btn-tactile inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-surface px-3 text-body font-medium text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
+                "oc-btn-secondary-craft oc-btn-tactile inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-surface px-2.5 text-body font-medium text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-3 [@media(hover:none)]:min-h-10",
                 site.visibility === "disabled" && "opacity-60",
               )}
             >
               <ExternalLink size={14} aria-hidden="true" />
-              打开网站
+              <span className="hidden sm:inline">打开网站</span>
             </a>
             {canEdit && (
-              <>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  disabled={!detailReady}
-                  onClick={() => setLiveEditOpen(true)}
-                  className="shrink-0"
-                >
-                  <MousePointerClick size={14} aria-hidden="true" />
-                  点选修改
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => onEditSite(site)}
-                  className="shrink-0"
-                >
-                  <MessageSquare size={14} aria-hidden="true" />
-                  对话修改
-                </Button>
-              </>
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={!detailReady}
+                onClick={() => setLiveEditOpen(true)}
+                data-testid="site-detail-header-live-edit"
+                className="hidden shrink-0 sm:inline-flex"
+              >
+                <MousePointerClick size={14} aria-hidden="true" />
+                点选修改
+              </Button>
             )}
-          </>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  shape="square"
+                  aria-label="更多操作"
+                  title="更多操作"
+                  data-testid="site-detail-more-menu"
+                  className="size-8 rounded-lg border border-border/80 bg-surface text-muted hover:border-border-strong hover:text-fg [@media(hover:none)]:size-10"
+                >
+                  <MoreHorizontal size={16} aria-hidden="true" />
+                </IconButton>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-52">
+                {canEdit && (
+                  <DropdownMenuItem onSelect={() => onEditSite(site)}>
+                    <MessageSquare size={15} aria-hidden="true" />
+                    <span>对话修改</span>
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuItem onSelect={() => void handleCopySiteUrl()}>
+                  <Copy size={15} aria-hidden="true" />
+                  <span>复制链接</span>
+                </DropdownMenuItem>
+                {canEdit && site.visibility !== "disabled" && (
+                  <DropdownMenuItem
+                    disabled={refreshingThumb || mutationsDisabled}
+                    onSelect={() => void handleRefreshThumbnail()}
+                  >
+                    <RefreshCw
+                      size={15}
+                      aria-hidden="true"
+                      className={cn(refreshingThumb && "animate-spin")}
+                    />
+                    <span>刷新封面</span>
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => openDeveloperDrawer("database")}>
+                  <Wrench size={15} aria-hidden="true" />
+                  <span>开发者与运维工具</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         ) : undefined
       }
     >
@@ -369,13 +472,16 @@ export function SiteDetailView({
         </Alert>
       ) : !site && loading ? (
         <div className="space-y-4">
-          <Skeleton className="h-28 w-full rounded-xl" />
-          <Skeleton className="h-64 w-full rounded-xl" />
+          <Skeleton className="h-36 w-full rounded-2xl" />
+          <Skeleton className="h-64 w-full rounded-2xl" />
         </div>
       ) : site ? (
         <>
-          <div className="oc-surface-card flex flex-col gap-4 rounded-2xl p-5 sm:flex-row sm:items-center sm:gap-5">
-            <div className="w-36 shrink-0 sm:w-44">
+          <section
+            data-testid="site-detail-hero"
+            className="oc-surface-card flex flex-col gap-4 rounded-2xl p-4 sm:flex-row sm:items-center sm:gap-5 sm:p-5"
+          >
+            <div className="w-full shrink-0 sm:w-56 md:w-64">
               <SitePreviewThumb
                 site={site}
                 baseDomain={baseDomain}
@@ -390,11 +496,15 @@ export function SiteDetailView({
               />
             </div>
 
-            <div className="min-w-0 flex-1 space-y-2.5">
+            <div className="min-w-0 flex-1 space-y-3">
               <div className="flex flex-wrap items-center gap-2">
-                <p className="truncate text-lg font-semibold tracking-tight text-fg sm:text-xl">
+                <h1 className="truncate text-lg font-semibold tracking-tight text-fg sm:text-xl">
                   {site.title}
-                </p>
+                </h1>
+                <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium text-muted">
+                  <StatusPill tone={visibilityTone} variant="dot" decorative />
+                  <span>{sharingLabel(site.visibility)}</span>
+                </span>
                 {accessRole !== "owner" && (
                   <Badge tone="info" size="sm">
                     <Users size={12} aria-hidden="true" />
@@ -403,12 +513,13 @@ export function SiteDetailView({
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              {/* 一体化域名与复制条 */}
+              <div className="oc-surface-recessed inline-flex max-w-full items-center overflow-hidden rounded-full border border-border/75">
                 <a
                   href={visitHref}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="oc-surface-recessed inline-flex max-w-full items-center gap-1.5 rounded-full px-3 py-1 font-mono text-meta text-fg transition-colors hover:border-border-strong hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="inline-flex min-w-0 items-center gap-1.5 py-1.5 pl-3 pr-2 font-mono text-meta text-fg transition-colors hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   {site.visibility === "public" ? (
                     <Globe size={13} className="shrink-0 text-success" aria-hidden="true" />
@@ -419,21 +530,26 @@ export function SiteDetailView({
                   )}
                   <span className="truncate">{activeHost}</span>
                 </a>
-
-                <Button
+                <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border/80" />
+                <button
                   type="button"
-                  variant="secondary"
-                  size="sm"
-                  className="rounded-full"
                   onClick={() => void handleCopySiteUrl()}
+                  aria-label={copiedUrl ? "已复制" : "复制链接"}
+                  title={copiedUrl ? "已复制网站链接" : "复制网站链接"}
+                  className={cn(
+                    "inline-flex shrink-0 items-center gap-1 py-1.5 pl-2 pr-3 text-caption font-medium transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                    copiedUrl ? "text-success" : "text-muted hover:text-fg",
+                  )}
                 >
                   {copiedUrl ? (
-                    <Check size={13} className="text-success" aria-hidden="true" />
+                    <>
+                      <Check size={13} className="shrink-0" aria-hidden="true" />
+                      <span>已复制</span>
+                    </>
                   ) : (
-                    <Copy size={13} aria-hidden="true" />
+                    <Copy size={13} className="shrink-0" aria-hidden="true" />
                   )}
-                  {copiedUrl ? "已复制" : "复制链接"}
-                </Button>
+                </button>
               </div>
 
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-faint">
@@ -446,8 +562,34 @@ export function SiteDetailView({
                   <span>· 所有者 {site.ownerEmail}</span>
                 )}
               </div>
+
+              {canEdit && (
+                <div className="grid grid-cols-2 gap-2.5 pt-0.5 sm:flex sm:flex-wrap sm:items-center sm:gap-2">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={!detailReady}
+                    onClick={() => setLiveEditOpen(true)}
+                    data-testid="site-detail-hero-live-edit"
+                    className="w-full sm:hidden"
+                  >
+                    <MousePointerClick size={14} aria-hidden="true" />
+                    点选修改
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => onEditSite(site)}
+                    data-testid="site-detail-hero-chat-edit"
+                    className="w-full sm:w-auto"
+                  >
+                    <MessageSquare size={14} aria-hidden="true" />
+                    对话修改
+                  </Button>
+                </div>
+              )}
             </div>
-          </div>
+          </section>
 
           <Tabs
             variant="underline"
@@ -472,6 +614,9 @@ export function SiteDetailView({
               envVars={envVars}
               mutationsDisabled={mutationsDisabled}
               canEdit={canEdit}
+              developerDrawerOpen={developerDrawerOpen}
+              developerInitialSection={developerInitialSection}
+              onDeveloperDrawerOpenChange={setDeveloperDrawerOpen}
               onSiteUpdated={(updated) => {
                 if (updated.slug !== slug) return;
                 setSite(updated);
@@ -493,6 +638,9 @@ export function SiteDetailView({
               onLeftSite={(leftSlug) => {
                 onLeftSite?.(leftSlug);
               }}
+              onAskAgent={triggerAgentPrompt}
+              onOpenLiveEdit={() => setLiveEditOpen(true)}
+              onNavigateTab={(next) => setTab(next)}
             />
           </div>
 
@@ -504,11 +652,7 @@ export function SiteDetailView({
               onClose={() => setLiveEditOpen(false)}
               onApplyPrompt={(prompt) => {
                 setLiveEditOpen(false);
-                if (onApplyLiveEdit) {
-                  onApplyLiveEdit(site, prompt);
-                } else {
-                  onEditSite(site);
-                }
+                triggerAgentPrompt(prompt);
               }}
             />
           )}

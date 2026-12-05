@@ -1,10 +1,14 @@
 import {
   Check,
   ChevronDown,
+  ChevronRight,
   Copy,
+  Globe,
   Link2,
+  Lock,
   LogOut,
-  Terminal,
+  PauseCircle,
+  SlidersHorizontal,
   Trash2,
   UserPlus,
   Users,
@@ -20,6 +24,7 @@ import type {
   AuthSession,
   UserSiteCollaboratorRole,
   UserSiteItem,
+  UserSiteVisibility,
 } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import {
@@ -33,6 +38,7 @@ import {
   useConfirm,
   useToast,
 } from "../ui";
+import { sharingLabel } from "./SiteSettingsTab";
 
 const ROLE_OPTIONS: { value: UserSiteCollaboratorRole; label: string }[] = [
   { value: "editor", label: "可编辑" },
@@ -66,19 +72,35 @@ export function roleLabel(role: "owner" | "editor" | "viewer"): string {
   return "仅查看";
 }
 
+function visibilitySummaryHint(v: UserSiteVisibility): string {
+  if (v === "public") return "任何人通过链接都能打开";
+  if (v === "password") return "访客需输入口令才能查看";
+  return "暂时下线，访客无法打开";
+}
+
+function VisibilityStatusIcon({ v }: { v: UserSiteVisibility }) {
+  if (v === "public") return <Globe size={14} className="text-success" aria-hidden="true" />;
+  if (v === "password") return <Lock size={14} className="text-warning" aria-hidden="true" />;
+  return <PauseCircle size={14} className="text-faint" aria-hidden="true" />;
+}
+
+export type SiteShareTabProps = {
+  auth: AuthSession;
+  site: UserSiteItem;
+  readOnly?: boolean;
+  onCollaboratorCountChange?: (count: number) => void;
+  onLeftSite?: (slug: string) => void;
+  onOpenVisibilitySettings?: () => void;
+};
+
 export function SiteShareTab({
   auth,
   site,
   readOnly = false,
   onCollaboratorCountChange,
   onLeftSite,
-}: {
-  auth: AuthSession;
-  site: UserSiteItem;
-  readOnly?: boolean;
-  onCollaboratorCountChange?: (count: number) => void;
-  onLeftSite?: (slug: string) => void;
-}) {
+  onOpenVisibilitySettings,
+}: SiteShareTabProps) {
   const toast = useToast();
   const [confirmDialog, confirmDialogEl] = useConfirm();
   const mountedRef = useRef(true);
@@ -99,16 +121,14 @@ export function SiteShareTab({
   const [emailRole, setEmailRole] = useState<UserSiteCollaboratorRole>("editor");
   const [addingEmail, setAddingEmail] = useState(false);
 
-  // Create invite link
+  // Create invite link (simplified 1-click flow with optional custom rules)
   const [inviteRole, setInviteRole] = useState<UserSiteCollaboratorRole>("editor");
   const [inviteExpiry, setInviteExpiry] = useState("168");
   const [inviteMaxUses, setInviteMaxUses] = useState("unlimited");
+  const [inviteOptionsOpen, setInviteOptionsOpen] = useState(false);
   const [creatingInvite, setCreatingInvite] = useState(false);
   const [latestInviteUrl, setLatestInviteUrl] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
-
-  // Collapsible developer CLI commands (default collapsed)
-  const [cliOpen, setCliOpen] = useState(false);
 
   const [busyId, setBusyId] = useState<string | null>(null);
   const [leaving, setLeaving] = useState(false);
@@ -145,7 +165,7 @@ export function SiteShareTab({
     setLatestInviteUrl(null);
     setCopiedUrl(false);
     setEmailInput("");
-    setCliOpen(false);
+    setInviteOptionsOpen(false);
     void loadSharing();
   }, [loadSharing]);
 
@@ -316,8 +336,9 @@ export function SiteShareTab({
   if (loading) {
     return (
       <div className="space-y-4">
-        <Skeleton className="h-24 w-full rounded-xl" />
-        <Skeleton className="h-36 w-full rounded-xl" />
+        <Skeleton className="h-14 w-full rounded-2xl" />
+        <Skeleton className="h-32 w-full rounded-2xl" />
+        <Skeleton className="h-32 w-full rounded-2xl" />
       </div>
     );
   }
@@ -335,11 +356,48 @@ export function SiteShareTab({
     );
   }
 
-  const pullCmd = `oc-site pull ${site.slug} ./${site.slug}`;
-  const pushCmd = `oc-site publish ./${site.slug} --slug ${site.slug}`;
+  const currentRoleLabel = ROLE_OPTIONS.find((x) => x.value === inviteRole)?.label ?? "可编辑";
+  const currentExpiryLabel =
+    EXPIRY_OPTIONS.find((x) => x.value === inviteExpiry)?.label ?? "7 天有效";
+  const currentMaxUsesLabel =
+    MAX_USES_OPTIONS.find((x) => x.value === inviteMaxUses)?.label ?? "不限次数";
+  const visibilityTone =
+    site.visibility === "public"
+      ? "success"
+      : site.visibility === "password"
+        ? "warning"
+        : "neutral";
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      <section
+        aria-label="当前访问方式"
+        className="oc-surface-card flex flex-wrap items-center justify-between gap-3 rounded-2xl px-5 py-3.5"
+      >
+        <div className="flex flex-wrap items-center gap-2.5">
+          <VisibilityStatusIcon v={site.visibility} />
+          <span className="text-caption text-muted">当前访问方式</span>
+          <Badge tone={visibilityTone} size="sm">
+            {sharingLabel(site.visibility)}
+          </Badge>
+          <span className="hidden text-caption text-faint sm:inline">
+            {visibilitySummaryHint(site.visibility)}
+          </span>
+        </div>
+        {onOpenVisibilitySettings && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="rounded-full text-muted hover:text-fg"
+            onClick={onOpenVisibilitySettings}
+          >
+            去修改
+            <ChevronRight size={14} aria-hidden="true" />
+          </Button>
+        )}
+      </section>
+
       <section className="oc-surface-card space-y-4 rounded-2xl p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -432,12 +490,15 @@ export function SiteShareTab({
 
           {collaborators.length === 0 ? (
             <div className="px-4 py-5 text-center text-body text-muted">
-              暂无其他协作者{isOwner ? " — 可通过上方邮箱添加，或在下方生成邀请链接。" : ""}
+              暂无其他协作者{isOwner ? " — 可通过上方邮箱添加，或在下方一键生成邀请链接。" : ""}
             </div>
           ) : (
             collaborators.map((member) => {
               const busy = busyId === `user:${member.userId}`;
-              const initial = (member.displayName || member.email || "?").trim().charAt(0).toUpperCase();
+              const initial = (member.displayName || member.email || "?")
+                .trim()
+                .charAt(0)
+                .toUpperCase();
               return (
                 <div
                   key={member.userId}
@@ -469,10 +530,7 @@ export function SiteShareTab({
                           className="w-28"
                           options={ROLE_OPTIONS}
                           onValueChange={(val) =>
-                            void handleRoleChange(
-                              member.userId,
-                              val as UserSiteCollaboratorRole,
-                            )
+                            void handleRoleChange(member.userId, val as UserSiteCollaboratorRole)
                           }
                         />
                         <IconButton
@@ -500,57 +558,90 @@ export function SiteShareTab({
 
       {isOwner && (
         <section className="oc-surface-card space-y-4 rounded-2xl p-5">
-          <div className="flex items-center gap-2.5">
-            <span className="oc-icon-badge oc-icon-badge-info size-8 rounded-lg" aria-hidden="true">
-              <Link2 size={15} strokeWidth={1.75} />
-            </span>
-            <div>
-              <h3 className="text-section font-semibold text-fg">协作邀请链接</h3>
-              <p className="text-caption text-muted">
-                生成可随时撤销的邀请链接，伙伴打开确认后即可加入协作
-              </p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <span className="oc-icon-badge oc-icon-badge-info size-8 rounded-lg" aria-hidden="true">
+                <Link2 size={15} strokeWidth={1.75} />
+              </span>
+              <div>
+                <h3 className="text-section font-semibold text-fg">协作邀请链接</h3>
+                <p className="text-caption text-muted">
+                  生成可随时撤销的邀请链接，伙伴打开确认后即可加入协作
+                </p>
+              </div>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="w-32">
-              <Select
-                aria-label="邀请链接角色"
-                value={inviteRole}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Button
+                variant="primary"
+                size="sm"
+                className="h-9 rounded-full px-4"
                 disabled={readOnly || creatingInvite}
-                options={ROLE_OPTIONS}
-                onValueChange={(val) => setInviteRole(val as UserSiteCollaboratorRole)}
-              />
+                onClick={() => void handleCreateInvite()}
+              >
+                <Link2 size={14} aria-hidden="true" />
+                {creatingInvite ? "生成中…" : "生成邀请链接"}
+              </Button>
+              <span className="text-caption text-muted">
+                {currentRoleLabel} · {currentExpiryLabel} · {currentMaxUsesLabel}
+              </span>
             </div>
-            <div className="w-36">
-              <Select
-                aria-label="邀请链接有效期"
-                value={inviteExpiry}
-                disabled={readOnly || creatingInvite}
-                options={EXPIRY_OPTIONS}
-                onValueChange={setInviteExpiry}
-              />
-            </div>
-            <div className="w-32">
-              <Select
-                aria-label="邀请链接使用上限"
-                value={inviteMaxUses}
-                disabled={readOnly || creatingInvite}
-                options={MAX_USES_OPTIONS}
-                onValueChange={setInviteMaxUses}
-              />
-            </div>
-            <Button
-              variant="secondary"
-              size="sm"
-              className="h-10 rounded-full px-4"
-              disabled={readOnly || creatingInvite}
-              onClick={() => void handleCreateInvite()}
+
+            <button
+              type="button"
+              aria-expanded={inviteOptionsOpen}
+              onClick={() => setInviteOptionsOpen((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-caption font-medium text-muted transition-colors hover:bg-hover/60 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <Link2 size={14} aria-hidden="true" />
-              {creatingInvite ? "生成中…" : "生成邀请链接"}
-            </Button>
+              <SlidersHorizontal size={13} aria-hidden="true" />
+              自定义权限与有效期
+              <ChevronDown
+                size={13}
+                aria-hidden="true"
+                className={cn(
+                  "transition-transform duration-150",
+                  inviteOptionsOpen && "rotate-180",
+                )}
+              />
+            </button>
           </div>
+
+          {inviteOptionsOpen && (
+            <div className="oc-surface-recessed grid grid-cols-1 gap-2.5 rounded-xl p-3 sm:grid-cols-3">
+              <div className="space-y-1">
+                <span className="text-caption text-muted">加入后权限</span>
+                <Select
+                  aria-label="邀请链接角色"
+                  value={inviteRole}
+                  disabled={readOnly || creatingInvite}
+                  options={ROLE_OPTIONS}
+                  onValueChange={(val) => setInviteRole(val as UserSiteCollaboratorRole)}
+                />
+              </div>
+              <div className="space-y-1">
+                <span className="text-caption text-muted">有效期</span>
+                <Select
+                  aria-label="邀请链接有效期"
+                  value={inviteExpiry}
+                  disabled={readOnly || creatingInvite}
+                  options={EXPIRY_OPTIONS}
+                  onValueChange={setInviteExpiry}
+                />
+              </div>
+              <div className="space-y-1">
+                <span className="text-caption text-muted">使用次数上限</span>
+                <Select
+                  aria-label="邀请链接使用上限"
+                  value={inviteMaxUses}
+                  disabled={readOnly || creatingInvite}
+                  options={MAX_USES_OPTIONS}
+                  onValueChange={setInviteMaxUses}
+                />
+              </div>
+            </div>
+          )}
 
           {latestInviteUrl && (
             <div className="oc-callout oc-callout-success space-y-2 rounded-xl p-4">
@@ -614,67 +705,6 @@ export function SiteShareTab({
                   </div>
                 );
               })}
-            </div>
-          )}
-        </section>
-      )}
-
-      {(site.accessRole ?? "owner") !== "viewer" && (
-        <section className="oc-surface-card overflow-hidden rounded-2xl">
-          <button
-            type="button"
-            aria-expanded={cliOpen}
-            onClick={() => setCliOpen((cur) => !cur)}
-            className="flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition-colors hover:bg-hover/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-          >
-            <div className="flex min-w-0 items-center gap-2.5">
-              <Terminal size={15} className="shrink-0 text-muted" aria-hidden="true" />
-              <div className="min-w-0">
-                <span className="text-body font-medium text-fg">开发者终端命令</span>
-                <span className="ml-2 hidden text-caption text-faint sm:inline">
-                  拉取或发布网站源码（CLI）
-                </span>
-              </div>
-            </div>
-            <ChevronDown
-              size={15}
-              aria-hidden="true"
-              className={cn(
-                "shrink-0 text-muted transition-transform duration-150",
-                cliOpen && "rotate-180",
-              )}
-            />
-          </button>
-
-          {cliOpen && (
-            <div className="space-y-2.5 border-t border-border/60 bg-bg/40 px-5 py-4">
-              <p className="text-caption text-muted">
-                协作者可直接点击右上角「点选修改」或「对话修改」协同更新；也可在终端运行以下命令拉取或发布：
-              </p>
-              <div className="space-y-2 font-mono text-caption text-fg">
-                <div className="oc-surface-recessed flex items-center justify-between gap-2 rounded-lg px-3 py-2">
-                  <span className="truncate">{pullCmd}</span>
-                  <IconButton
-                    variant="ghost"
-                    size="sm"
-                    aria-label="复制拉取命令"
-                    onClick={() => void copyText(pullCmd)}
-                  >
-                    <Copy size={14} aria-hidden="true" />
-                  </IconButton>
-                </div>
-                <div className="oc-surface-recessed flex items-center justify-between gap-2 rounded-lg px-3 py-2">
-                  <span className="truncate">{pushCmd}</span>
-                  <IconButton
-                    variant="ghost"
-                    size="sm"
-                    aria-label="复制发布命令"
-                    onClick={() => void copyText(pushCmd)}
-                  >
-                    <Copy size={14} aria-hidden="true" />
-                  </IconButton>
-                </div>
-              </div>
             </div>
           )}
         </section>

@@ -1,8 +1,10 @@
+import { Sparkles, TrendingUp } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
 import {
   type SiteAnalyticsData,
   type SiteAttributionData,
+  type SiteItem,
   sitesApi,
 } from "../../lib/sitesApi";
 import type { AuthSession } from "../../lib/types";
@@ -13,8 +15,22 @@ import {
   SiteAnalyticsTopRankings,
   formatShortDate,
 } from "./SiteAnalyticsParts";
+import { type SitePromptTarget, buildSiteAgentPrompt } from "./siteAgentPrompts";
 
 type SeriesPoint = SiteAnalyticsData["series"][number];
+
+function fallbackPromptTarget(slug: string, site?: SiteItem): SitePromptTarget {
+  return (
+    site ?? {
+      title: slug,
+      slug,
+      url: "",
+      customDomain: null,
+      customDomainStatus: "none",
+      sourceDir: null,
+    }
+  );
+}
 
 function buildAnalyticsChart(series: SeriesPoint[]) {
   const maxRaw = series.reduce(
@@ -178,7 +194,7 @@ function SiteAnalyticsTrendSvg({
   return (
     <svg
       viewBox={`0 0 ${chart.width} ${chart.height}`}
-      className="h-56 w-full select-none"
+      className="h-48 w-full select-none sm:h-56"
       role="img"
       aria-label="网站每日访问趋势图"
       onMouseLeave={() => onHoverIdx(null)}
@@ -186,11 +202,11 @@ function SiteAnalyticsTrendSvg({
       <title>网站每日访问趋势图</title>
       <defs>
         <linearGradient id={visitorsGradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="var(--info)" stopOpacity="0.16" />
+          <stop offset="0%" stopColor="var(--info)" stopOpacity="0.18" />
           <stop offset="100%" stopColor="var(--info)" stopOpacity="0" />
         </linearGradient>
         <linearGradient id={requestsGradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.16" />
+          <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.14" />
           <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
         </linearGradient>
       </defs>
@@ -238,8 +254,8 @@ function SiteAnalyticsTrendSvg({
             x2={hoveredPoint.x}
             y1={chart.padT}
             y2={chart.baseY}
-            stroke="var(--border)"
-            strokeWidth={1.5}
+            stroke="var(--border-strong)"
+            strokeWidth={1.25}
             strokeDasharray="3 3"
           />
           <circle
@@ -287,7 +303,9 @@ function SiteAnalyticsTrendSvg({
             width={sliceWidth}
             height={chart.innerH}
             fill="transparent"
+            className="cursor-pointer"
             onMouseEnter={() => onHoverIdx(index)}
+            onPointerDown={() => onHoverIdx(hoverIdx === index ? null : index)}
           />
         </g>
       ))}
@@ -296,31 +314,61 @@ function SiteAnalyticsTrendSvg({
 }
 
 type SiteAnalyticsTrendCardProps = {
+  days: 7 | 30;
   chart: AnalyticsChartModel;
   hoverIdx: number | null;
   activePoint: SeriesPoint | null;
   initialSkeleton: boolean;
+  isEmptyTraffic: boolean;
   onHoverIdx: (idx: number | null) => void;
+  onAddAnalyticsWithAi?: () => void;
 };
 
 function SiteAnalyticsTrendCard({
+  days,
   chart,
   hoverIdx,
   activePoint,
   initialSkeleton,
+  isEmptyTraffic,
   onHoverIdx,
+  onAddAnalyticsWithAi,
 }: SiteAnalyticsTrendCardProps) {
   return (
     <div className="oc-surface-card rounded-2xl p-5">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-section font-semibold text-fg">每日趋势</h3>
-          <p className="text-caption text-muted">悬停日期可查看当日访客与浏览明细</p>
+          {!isEmptyTraffic && (
+            <p className="text-caption text-muted">悬停或轻点日期查看当日访客与浏览明细</p>
+          )}
         </div>
-        <SiteAnalyticsTrendLegend activePoint={activePoint} />
+        {!isEmptyTraffic && <SiteAnalyticsTrendLegend activePoint={activePoint} />}
       </div>
       {initialSkeleton ? (
-        <Skeleton className="h-56 w-full rounded-lg" />
+        <Skeleton className="h-48 w-full rounded-lg sm:h-56" />
+      ) : isEmptyTraffic ? (
+        <div className="oc-surface-recessed flex flex-col items-center justify-center gap-2.5 rounded-xl px-5 py-10 text-center">
+          <span className="oc-icon-badge oc-icon-badge-info size-10 rounded-xl" aria-hidden="true">
+            <TrendingUp size={18} strokeWidth={1.75} />
+          </span>
+          <p className="text-body font-medium text-fg">近 {days} 天还没有访客记录</p>
+          <p className="max-w-md text-caption text-muted">
+            将网站链接分享给朋友或开启搜索引擎收录后，每日访问趋势与热门页面会自动展示在这里。
+          </p>
+          {onAddAnalyticsWithAi && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="mt-1 rounded-full"
+              onClick={onAddAnalyticsWithAi}
+            >
+              <Sparkles size={14} aria-hidden="true" />
+              让 AI 帮我加上数据统计
+            </Button>
+          )}
+        </div>
       ) : (
         <SiteAnalyticsTrendSvg
           chart={chart}
@@ -332,13 +380,19 @@ function SiteAnalyticsTrendCard({
   );
 }
 
+export type SiteAnalyticsTabProps = {
+  auth: AuthSession;
+  slug: string;
+  site?: SiteItem;
+  onAskAgent?: (prompt: string) => void;
+};
+
 export function SiteAnalyticsTab({
   auth,
   slug,
-}: {
-  auth: AuthSession;
-  slug: string;
-}) {
+  site,
+  onAskAgent,
+}: SiteAnalyticsTabProps) {
   const [days, setDays] = useState<7 | 30>(30);
   const [data, setData] = useState<SiteAnalyticsData | null>(null);
   const [topAttribution, setTopAttribution] = useState<SiteAttributionData | null>(null);
@@ -389,6 +443,20 @@ export function SiteAnalyticsTab({
   const attribution = data?.attribution ?? topAttribution;
   const initialSkeleton = loading && !data;
 
+  const totalTraffic =
+    (data?.totals?.requests ?? 0) +
+    (data?.totals?.pageViews ?? 0) +
+    (data?.totals?.uniqueVisitors ?? 0);
+  const seriesHasTraffic =
+    data?.series.some((p) => p.requests > 0 || p.pageViews > 0 || p.uniqueVisitors > 0) ?? false;
+  const isEmptyTraffic = Boolean(!initialSkeleton && !err && data && totalTraffic === 0 && !seriesHasTraffic);
+
+  const handleAddAnalyticsWithAi = onAskAgent
+    ? () => {
+        onAskAgent(buildSiteAgentPrompt(fallbackPromptTarget(slug, site), "add_analytics"));
+      }
+    : undefined;
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -424,11 +492,14 @@ export function SiteAnalyticsTab({
       )}
 
       <SiteAnalyticsTrendCard
+        days={days}
         chart={chart}
         hoverIdx={hoverIdx}
         activePoint={activePoint}
         initialSkeleton={initialSkeleton}
+        isEmptyTraffic={isEmptyTraffic}
         onHoverIdx={setHoverIdx}
+        onAddAnalyticsWithAi={handleAddAnalyticsWithAi}
       />
 
       <SiteAnalyticsTopRankings
@@ -439,10 +510,12 @@ export function SiteAnalyticsTab({
       <SiteAnalyticsAdvancedSection
         key={slug}
         slug={slug}
+        site={site}
         totals={data?.totals}
         attribution={attribution}
         events={data?.events ?? []}
         initialSkeleton={initialSkeleton}
+        onAskAgent={onAskAgent}
       />
     </div>
   );

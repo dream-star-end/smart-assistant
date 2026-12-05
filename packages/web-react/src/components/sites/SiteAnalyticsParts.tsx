@@ -9,6 +9,7 @@ import {
   FileText,
   Layers,
   MousePointerClick,
+  Sparkles,
   TrendingUp,
   Users,
 } from "lucide-react";
@@ -16,11 +17,26 @@ import { type ReactNode, useState } from "react";
 import type {
   SiteAnalyticsData,
   SiteAttributionData,
+  SiteItem,
 } from "../../lib/sitesApi";
 import { cn } from "../../lib/utils";
-import { Badge } from "../ui";
+import { Badge, Button } from "../ui";
+import { type SitePromptTarget, buildSiteAgentPrompt } from "./siteAgentPrompts";
 
 type SiteEventStat = NonNullable<SiteAnalyticsData["events"]>[number];
+
+function fallbackPromptTarget(slug: string, site?: SiteItem): SitePromptTarget {
+  return (
+    site ?? {
+      title: slug,
+      slug,
+      url: "",
+      customDomain: null,
+      customDomainStatus: "none",
+      sourceDir: null,
+    }
+  );
+}
 
 export function formatShortDate(isoDate: string): string {
   const parts = isoDate.split("-");
@@ -37,7 +53,7 @@ export function formatRate(num: number, den: number): string {
 type StatMetricCardProps = {
   title: string;
   value: string | number;
-  subtitle: string;
+  subtitle?: string;
   badgeClassName: string;
   icon: ReactNode;
 };
@@ -50,13 +66,13 @@ function StatMetricCard({
   icon,
 }: StatMetricCardProps) {
   return (
-    <div className="oc-surface-card flex items-start justify-between gap-3 rounded-xl p-4">
+    <div className="oc-surface-card flex items-start justify-between gap-3 rounded-2xl p-4">
       <div className="min-w-0">
         <p className="text-meta font-medium text-muted">{title}</p>
-        <p className="mt-2 text-2xl font-semibold leading-none tracking-tight tabular-nums text-fg">
+        <p className="mt-2.5 text-2xl font-semibold leading-none tracking-tight tabular-nums text-fg">
           {value}
         </p>
-        <p className="mt-1.5 text-caption text-faint">{subtitle}</p>
+        {subtitle && <p className="mt-1.5 text-caption text-faint">{subtitle}</p>}
       </div>
       <span className={badgeClassName} aria-hidden="true">
         {icon}
@@ -82,21 +98,18 @@ export function SiteAnalyticsMetricsGrid({
       <StatMetricCard
         title="独立访客"
         value={metricValue(totals?.uniqueVisitors)}
-        subtitle="去重后的真实访问人数"
         badgeClassName="oc-icon-badge oc-icon-badge-info size-9 rounded-lg"
         icon={<Users size={17} strokeWidth={1.75} />}
       />
       <StatMetricCard
         title="页面浏览"
         value={metricValue(totals?.pageViews)}
-        subtitle="网页被打开的总次数"
         badgeClassName="oc-icon-badge oc-icon-badge-warning size-9 rounded-lg"
         icon={<Eye size={17} strokeWidth={1.75} />}
       />
       <StatMetricCard
         title="总访问次数"
         value={metricValue(totals?.requests)}
-        subtitle="页面与数据请求总计"
         badgeClassName="oc-icon-badge oc-icon-badge-accent size-9 rounded-lg"
         icon={<Activity size={17} strokeWidth={1.75} />}
       />
@@ -276,7 +289,7 @@ export function SiteAnalyticsFunnelSection({
   );
 }
 
-type RankingEntry = { label: string; count: number };
+type RankingEntry = { key: string; label: string; badge?: string; count: number };
 
 type RankingCardProps = {
   ariaLabel: string;
@@ -312,11 +325,22 @@ function RankingCard({
             const widthPct = Math.max(4, Math.round((item.count / maxCount) * 100));
             return (
               <div
-                key={item.label}
+                key={item.key}
                 className="oc-surface-recessed space-y-1.5 rounded-xl px-3 py-2"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="truncate font-mono text-caption text-fg">{item.label}</span>
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    {item.badge ? (
+                      <>
+                        <span className="text-caption font-medium text-fg">{item.badge}</span>
+                        <span className="truncate font-mono text-caption text-faint">
+                          {item.label}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="truncate font-mono text-caption text-fg">{item.label}</span>
+                    )}
+                  </div>
                   <span className="shrink-0 font-mono text-caption font-medium tabular-nums text-muted">
                     {item.count}
                   </span>
@@ -353,7 +377,12 @@ export function SiteAnalyticsTopRankings({
         emptyText="暂无页面访问记录"
         barClassName="bg-info"
         icon={<FileText size={15} className="text-muted" aria-hidden="true" />}
-        items={topPaths.map((item) => ({ label: item.path, count: item.count }))}
+        items={topPaths.map((item) => ({
+          key: item.path,
+          badge: item.path === "/" ? "首页" : undefined,
+          label: item.path,
+          count: item.count,
+        }))}
       />
       <RankingCard
         ariaLabel="访问来源"
@@ -361,7 +390,11 @@ export function SiteAnalyticsTopRankings({
         emptyText="暂无外部来源记录（直接打开网址访问不计入外部来源）"
         barClassName="bg-warning"
         icon={<Compass size={15} className="text-muted" aria-hidden="true" />}
-        items={topReferers.map((item) => ({ label: item.referer, count: item.count }))}
+        items={topReferers.map((item) => ({
+          key: item.referer,
+          label: item.referer,
+          count: item.count,
+        }))}
       />
     </div>
   );
@@ -374,7 +407,17 @@ function attachEventKeys(events: SiteEventStat[]) {
   }));
 }
 
-export function SiteAnalyticsEventsSection({ events }: { events: SiteEventStat[] }) {
+export function SiteAnalyticsEventsSection({
+  events,
+  slug,
+  site,
+  onAskAgent,
+}: {
+  events: SiteEventStat[];
+  slug?: string;
+  site?: SiteItem;
+  onAskAgent?: (prompt: string) => void;
+}) {
   const maxEventCount = Math.max(1, ...events.map((item) => item.count));
   const keyedEvents = attachEventKeys(events);
 
@@ -391,9 +434,30 @@ export function SiteAnalyticsEventsSection({ events }: { events: SiteEventStat[]
         <span className="text-caption text-faint">按事件名称与入口聚合</span>
       </div>
       {keyedEvents.length === 0 ? (
-        <p className="oc-surface-recessed rounded-xl px-3.5 py-5 text-center text-caption text-muted">
-          暂无自定义事件记录。可在「高级 → 开发与接入」获取事件统计代码。
-        </p>
+        <div className="oc-surface-recessed flex flex-col items-center gap-3 rounded-xl px-4 py-6 text-center">
+          <p className="text-caption text-muted">
+            还没有记录到站内行为事件，可以让 AI 自动为关键按钮和转化入口加上数据统计。
+          </p>
+          {onAskAgent && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="rounded-full"
+              onClick={() =>
+                onAskAgent(
+                  buildSiteAgentPrompt(
+                    fallbackPromptTarget(slug ?? site?.slug ?? "site", site),
+                    "add_analytics",
+                  ),
+                )
+              }
+            >
+              <Sparkles size={14} aria-hidden="true" />
+              让 AI 帮我加上数据统计
+            </Button>
+          )}
+        </div>
       ) : (
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {keyedEvents.map(({ rowKey, ev }) => {
@@ -435,18 +499,22 @@ export function SiteAnalyticsEventsSection({ events }: { events: SiteEventStat[]
 
 type SiteAnalyticsAdvancedSectionProps = {
   slug: string;
+  site?: SiteItem;
   totals: SiteAnalyticsData["totals"] | undefined;
   attribution: SiteAttributionData | null | undefined;
   events: SiteEventStat[];
   initialSkeleton: boolean;
+  onAskAgent?: (prompt: string) => void;
 };
 
 export function SiteAnalyticsAdvancedSection({
   slug,
+  site,
   totals,
   attribution,
   events,
   initialSkeleton,
+  onAskAgent,
 }: SiteAnalyticsAdvancedSectionProps) {
   const [expanded, setExpanded] = useState(false);
 
@@ -513,7 +581,12 @@ export function SiteAnalyticsAdvancedSection({
             attribution={attribution}
             initialSkeleton={initialSkeleton}
           />
-          <SiteAnalyticsEventsSection events={events} />
+          <SiteAnalyticsEventsSection
+            events={events}
+            slug={slug}
+            site={site}
+            onAskAgent={onAskAgent}
+          />
         </div>
       )}
     </section>

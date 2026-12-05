@@ -1,4 +1,4 @@
-import { Clock, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Clock, Play, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import {
   type Dispatch,
   type FormEvent,
@@ -13,6 +13,7 @@ import { apiErrorMessage } from "../../lib/api";
 import {
   type SiteCronJobItem,
   type SiteCronRunResult,
+  type SiteItem,
   sitesApi,
 } from "../../lib/sitesApi";
 import type { AuthSession } from "../../lib/types";
@@ -31,6 +32,20 @@ import {
   useConfirm,
   useToast,
 } from "../ui";
+import { type SitePromptTarget, buildSiteAgentPrompt } from "./siteAgentPrompts";
+
+function fallbackPromptTarget(slug: string, site?: SiteItem): SitePromptTarget {
+  return (
+    site ?? {
+      title: slug,
+      slug,
+      url: "",
+      customDomain: null,
+      customDomainStatus: "none",
+      sourceDir: null,
+    }
+  );
+}
 
 const CRON_PRESETS = [
   { label: "每 15 分钟", expr: "*/15 * * * *" },
@@ -315,6 +330,7 @@ type SiteCronJobRowProps = {
   onToggleEnabled: (job: SiteCronJobItem, next: boolean) => void;
   onRunNow: (job: SiteCronJobItem) => void;
   onDeleteJob: (job: SiteCronJobItem) => void;
+  onFixWithAi?: (job: SiteCronJobItem) => void;
 };
 
 function SiteCronJobRow({
@@ -324,10 +340,12 @@ function SiteCronJobRow({
   onToggleEnabled,
   onRunNow,
   onDeleteJob,
+  onFixWithAi,
 }: SiteCronJobRowProps) {
   const okStatus = isStatusSuccess(job.lastStatus);
   const hasLastStatus = job.lastStatus !== null && job.lastStatus !== undefined;
   const hasDuration = job.lastDurationMs !== null && job.lastDurationMs !== undefined;
+  const hasError = Boolean(job.lastError) || (hasLastStatus && !okStatus);
   const friendlyExpr = humanizeCronExpr(job.cronExpr);
 
   return (
@@ -362,6 +380,18 @@ function SiteCronJobRow({
       </div>
 
       <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+        {hasError && onFixWithAi && !readOnly && (
+          <Button
+            variant="secondary"
+            size="sm"
+            className="rounded-full"
+            disabled={busy}
+            onClick={() => onFixWithAi(job)}
+          >
+            <Sparkles size={13} aria-hidden="true" />
+            让 AI 排查
+          </Button>
+        )}
         <Switch
           checked={job.enabled}
           disabled={readOnly || busy}
@@ -399,10 +429,12 @@ type SiteCronJobListProps = {
   jobs: SiteCronJobItem[];
   busyJobId: string | null;
   readOnly: boolean;
+  onAskAiCreate?: () => void;
   onStartCreate: () => void;
   onToggleEnabled: (job: SiteCronJobItem, next: boolean) => void;
   onRunNow: (job: SiteCronJobItem) => void;
   onDeleteJob: (job: SiteCronJobItem) => void;
+  onFixWithAi?: (job: SiteCronJobItem) => void;
 };
 
 function SiteCronJobList({
@@ -410,10 +442,12 @@ function SiteCronJobList({
   jobs,
   busyJobId,
   readOnly,
+  onAskAiCreate,
   onStartCreate,
   onToggleEnabled,
   onRunNow,
   onDeleteJob,
+  onFixWithAi,
 }: SiteCronJobListProps) {
   if (loading && jobs.length === 0) {
     return (
@@ -429,18 +463,45 @@ function SiteCronJobList({
         <EmptyState
           icon={Clock}
           title="暂未配置定时任务"
-          hint="按固定频率自动刷新网站数据、清理过期内容或生成汇总，无需手动操作。"
+          hint={
+            onAskAiCreate
+              ? "直接告诉 AI 想定时做什么，AI 会自动写好服务端逻辑并开启调度，无需手填 Cron 表达式。"
+              : "按固定频率自动刷新网站数据、清理过期内容或生成汇总，无需手动操作。"
+          }
           action={
             !readOnly ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                className="rounded-full"
-                onClick={onStartCreate}
-              >
-                <Plus size={14} aria-hidden="true" />
-                创建第一个定时任务
-              </Button>
+              onAskAiCreate ? (
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    className="rounded-full"
+                    onClick={onAskAiCreate}
+                  >
+                    <Sparkles size={14} aria-hidden="true" />
+                    让 AI 帮我配置定时任务
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    className="rounded-full"
+                    onClick={onStartCreate}
+                  >
+                    <Plus size={14} aria-hidden="true" />
+                    手动新增
+                  </Button>
+                </div>
+              ) : (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="rounded-full"
+                  onClick={onStartCreate}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                  创建第一个定时任务
+                </Button>
+              )
             ) : undefined
           }
         />
@@ -458,6 +519,7 @@ function SiteCronJobList({
           onToggleEnabled={onToggleEnabled}
           onRunNow={onRunNow}
           onDeleteJob={onDeleteJob}
+          onFixWithAi={onFixWithAi}
         />
       ))}
     </div>
@@ -645,11 +707,13 @@ function useSiteCronLoader(auth: AuthSession, slug: string) {
 function SiteCronHeader({
   readOnly,
   loading,
+  onAskAiCreate,
   onToggleCreate,
   onRefresh,
 }: {
   readOnly: boolean;
   loading: boolean;
+  onAskAiCreate?: () => void;
   onToggleCreate: () => void;
   onRefresh: () => void;
 }) {
@@ -662,10 +726,21 @@ function SiteCronHeader({
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
+        {!readOnly && onAskAiCreate && (
+          <Button variant="primary" size="sm" className="rounded-full" onClick={onAskAiCreate}>
+            <Sparkles size={14} aria-hidden="true" />
+            让 AI 帮我配置定时任务
+          </Button>
+        )}
         {!readOnly && (
-          <Button variant="primary" size="sm" className="rounded-full" onClick={onToggleCreate}>
+          <Button
+            variant={onAskAiCreate ? "secondary" : "primary"}
+            size="sm"
+            className="rounded-full"
+            onClick={onToggleCreate}
+          >
             <Plus size={14} aria-hidden="true" />
-            新增定时任务
+            {onAskAiCreate ? "手动新增定时任务" : "新增定时任务"}
           </Button>
         )}
         <Button
@@ -683,15 +758,21 @@ function SiteCronHeader({
   );
 }
 
+export type SiteCronTabProps = {
+  auth: AuthSession;
+  slug: string;
+  site?: SiteItem;
+  readOnly?: boolean;
+  onAskAgent?: (prompt: string) => void;
+};
+
 export function SiteCronTab({
   auth,
   slug,
+  site,
   readOnly = false,
-}: {
-  auth: AuthSession;
-  slug: string;
-  readOnly?: boolean;
-}) {
+  onAskAgent,
+}: SiteCronTabProps) {
   const [creating, setCreating] = useState(false);
   const loader = useSiteCronLoader(auth, slug);
 
@@ -716,11 +797,37 @@ export function SiteCronTab({
     setJobs: loader.setJobs,
   });
 
+  const handleAskAiCreate = onAskAgent
+    ? () => {
+        onAskAgent(buildSiteAgentPrompt(fallbackPromptTarget(slug, site), "add_cron"));
+      }
+    : undefined;
+
+  const handleFixWithAi = onAskAgent
+    ? (job: SiteCronJobItem) => {
+        const errDetail = [
+          `定时任务「${job.name}」（${humanizeCronExpr(job.cronExpr)}）最近执行异常`,
+          job.lastStatus !== null && job.lastStatus !== undefined
+            ? `状态码：${job.lastStatus}`
+            : null,
+          job.lastError ? `错误信息：${job.lastError}` : null,
+        ]
+          .filter(Boolean)
+          .join("；");
+        onAskAgent(
+          buildSiteAgentPrompt(fallbackPromptTarget(slug, site), "fix_errors", {
+            errorSummary: errDetail,
+          }),
+        );
+      }
+    : undefined;
+
   return (
     <div className="space-y-4">
       <SiteCronHeader
         readOnly={readOnly}
         loading={loader.loading}
+        onAskAiCreate={handleAskAiCreate}
         onToggleCreate={() => setCreating((v) => !v)}
         onRefresh={() => void loader.loadJobs()}
       />
@@ -748,10 +855,12 @@ export function SiteCronTab({
         jobs={loader.jobs}
         busyJobId={actions.busyJobId}
         readOnly={readOnly}
+        onAskAiCreate={handleAskAiCreate}
         onStartCreate={() => setCreating(true)}
         onToggleEnabled={actions.toggleEnabled}
         onRunNow={actions.runNow}
         onDeleteJob={actions.deleteJob}
+        onFixWithAi={handleFixWithAi}
       />
 
       {actions.confirmDialogEl}

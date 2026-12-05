@@ -747,20 +747,21 @@ export function SiteLiveEditModal({
                 onClick={() => setSurface("commentsDrawer")}
                 aria-haspopup="dialog"
                 aria-expanded={surface === "commentsDrawer"}
-                className="preview-comment-count"
+                className="preview-comment-count min-w-0 truncate"
               >
-                <ListChecks size={16} />
-                <span>{annotations.length} 条评论</span>
+                <ListChecks size={16} className="shrink-0" />
+                <span className="truncate">{annotations.length} 条修改意见</span>
               </button>
               <button
                 type="button"
                 disabled={annotations.length === 0}
                 onClick={submitReview}
-                title="把修改意见带回对话，让 AI 帮你修改并更新网站"
-                className="preview-primary-button"
+                aria-label="加入输入框"
+                title="把标注好的修改意见带回对话，让 AI 自动修改并重新发布"
+                className="preview-primary-button shrink-0"
               >
                 <span className="hidden min-[430px]:inline">加入输入框</span>
-                <span className="min-[430px]:hidden">加入</span>
+                <span className="min-[430px]:hidden">发给 AI</span>
                 <Send size={15} />
               </button>
             </div>
@@ -890,7 +891,7 @@ export function SiteLiveEditModal({
                   {phase === "ticket" ? "正在准备实时编辑环境" : "正在加载网站页面"}
                 </span>
                 <span className="preview-state-copy">
-                  加载完成后，点击页面上任意位置即可写下修改想法
+                  加载完成后，点下方「评论」再点按页面任意位置，写下修改想法即可交给 AI 处理
                 </span>
               </output>
             )}
@@ -1028,8 +1029,8 @@ export function SiteLiveEditModal({
                 </>
               ) : (
                 <>
-                  <MessageSquarePlus size={16} />
-                  <span>点按任意页面元素添加修改意见，完成后点右上角「加入输入框」</span>
+                  <MessageSquarePlus size={16} className="shrink-0" />
+                  <span>点按页面上想改的位置写下想法，完成后点右上角「加入输入框」交给 AI</span>
                 </>
               )}
             </div>
@@ -1211,7 +1212,7 @@ function SiteCommentEditor({
                 </span>
               )}
               {draft.target.selector && (
-                <span className="min-w-0 truncate font-mono text-white/40">
+                <span className="hidden min-w-0 truncate font-mono text-white/40 sm:inline">
                   {draft.target.selector}
                 </span>
               )}
@@ -1371,7 +1372,7 @@ function SiteCommentsDrawer({
         )}
       </div>
       <p className="border-t border-white/15 px-4 py-3 text-xs leading-5 text-white/70">
-        点击条目可修改内容；点击右上角「加入输入框」即可带回对话，让 AI 帮你修改并更新网站。
+        点击任意条目可重新编辑；完成后点右上角「加入输入框」，AI 会帮你自动修改并发布上线。
       </p>
     </section>
   );

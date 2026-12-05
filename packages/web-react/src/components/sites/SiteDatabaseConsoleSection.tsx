@@ -33,7 +33,7 @@ export function buildQueryResultCsv(result: SiteDbQueryResult): string {
   return `\uFEFF${[header, ...lines].join("\r\n")}`;
 }
 
-function triggerBrowserDownload(blob: Blob, filename: string): void {
+export function triggerBrowserDownload(blob: Blob, filename: string): void {
   if (typeof document === "undefined" || typeof URL.createObjectURL !== "function") {
     return;
   }

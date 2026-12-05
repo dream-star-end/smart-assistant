@@ -112,10 +112,11 @@ describe("SitePreviewThumb", () => {
     expect(resolveSitePreviewKind({ hasServerApi: false, spaMode: false })).toBe("static");
   });
 
-  test("keeps quick actions visible on touch devices, omits technical kind badges, and fires callbacks", () => {
+  test("hides quick actions on touch devices so covers are unobstructed, omits technical kind badges, and fires callbacks", () => {
     const onVisit = vi.fn();
     const onCopyUrl = vi.fn();
     const onManage = vi.fn();
+    const onRefresh = vi.fn();
 
     render(
       <SitePreviewThumb
@@ -124,6 +125,7 @@ describe("SitePreviewThumb", () => {
         onVisit={onVisit}
         onCopyUrl={onCopyUrl}
         onManage={onManage}
+        onRefresh={onRefresh}
       />,
     );
 
@@ -132,7 +134,12 @@ describe("SitePreviewThumb", () => {
     expect(screen.queryByText("SPA 应用")).not.toBeInTheDocument();
     expect(screen.queryByText("全栈应用")).not.toBeInTheDocument();
     const actions = screen.getByTestId("site-thumb-actions");
-    expect(actions.className).toContain("[@media(hover:none)]:opacity-100");
+    expect(actions.className).not.toContain("[@media(hover:none)]:opacity-100");
+    expect(actions.className).toContain("[@media(hover:none)]:hidden");
+
+    const refreshBtn = screen.getByTestId("refresh-site-thumbnail-btn");
+    expect(refreshBtn.className).not.toContain("[@media(hover:none)]:opacity-100");
+    expect(refreshBtn.className).toContain("[@media(hover:none)]:hidden");
 
     fireEvent.click(screen.getByRole("button", { name: "访问网站" }));
     expect(onVisit).toHaveBeenCalledTimes(1);

@@ -1,19 +1,34 @@
-import { Database, RefreshCw } from "lucide-react";
+import { Database, FileSpreadsheet, RefreshCw, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
-import { type SiteDbInspectData, sitesApi } from "../../lib/sitesApi";
+import { type SiteDbInspectData, type SiteItem, sitesApi } from "../../lib/sitesApi";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
-import { Alert, Button, EmptyState, Skeleton, StatusPill } from "../ui";
+import { Alert, Button, EmptyState, Skeleton, StatusPill, useToast } from "../ui";
 import {
   SiteDatabaseBackupButton,
   SiteDatabaseConsoleSection,
   attachKeyedRows,
   buildQueryResultCsv,
   formatDbCell,
+  triggerBrowserDownload,
 } from "./SiteDatabaseConsoleSection";
+import { type SitePromptTarget, buildSiteAgentPrompt } from "./siteAgentPrompts";
 
 export { buildQueryResultCsv };
+
+function fallbackPromptTarget(slug: string, site?: SiteItem): SitePromptTarget {
+  return (
+    site ?? {
+      title: slug,
+      slug,
+      url: "",
+      customDomain: null,
+      customDomainStatus: "none",
+      sourceDir: null,
+    }
+  );
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -52,14 +67,18 @@ function SiteDatabaseRowsTable({ data }: { data: SiteDbInspectData }) {
         ) : (
           keyedRows.map(({ rowKey, row }) => (
             <tr key={rowKey} className="align-top transition-colors hover:bg-hover/40">
-              {data.columns.map((col) => (
-                <td
-                  key={col.name}
-                  className="max-w-[260px] break-all px-2.5 py-2.5 font-mono text-caption text-fg"
-                >
-                  {formatDbCell(row[col.name])}
-                </td>
-              ))}
+              {data.columns.map((col) => {
+                const display = formatDbCell(row[col.name]);
+                return (
+                  <td
+                    key={col.name}
+                    title={display}
+                    className="max-w-[240px] truncate whitespace-nowrap px-3 py-2.5 font-mono text-caption text-fg"
+                  >
+                    {display}
+                  </td>
+                );
+              })}
             </tr>
           ))
         )}
@@ -73,6 +92,9 @@ type SiteDatabaseBrowserBodyProps = {
   data: SiteDbInspectData | null;
   selectedTable: string | undefined;
   onSelectTable: (table: string) => void;
+  onExportTableCsv: () => void;
+  onAnalyzeWithAi?: (tableName: string | null) => void;
+  onAddFormWithAi?: () => void;
 };
 
 function SiteDatabaseBrowserBody({
@@ -80,6 +102,9 @@ function SiteDatabaseBrowserBody({
   data,
   selectedTable,
   onSelectTable,
+  onExportTableCsv,
+  onAnalyzeWithAi,
+  onAddFormWithAi,
 }: SiteDatabaseBrowserBodyProps) {
   if (loading && !data) {
     return (
@@ -94,7 +119,20 @@ function SiteDatabaseBrowserBody({
         <EmptyState
           icon={Database}
           title="还没有保存任何数据"
-          hint="当访客提交表单或网站写入数据时，记录会自动展示在这里，届时也可以一键备份。"
+          hint="当访客提交表单或网站写入数据时，记录会自动展示在这里，届时也可以一键导出或备份。"
+          action={
+            onAddFormWithAi ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                className="rounded-full"
+                onClick={onAddFormWithAi}
+              >
+                <Sparkles size={14} aria-hidden="true" />
+                让 AI 帮我添加表单与数据收集
+              </Button>
+            ) : undefined
+          }
         />
       </div>
     );
@@ -133,24 +171,61 @@ function SiteDatabaseBrowserBody({
 
       <div className="min-w-0 flex-1 overflow-x-auto p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2.5">
-          <h4 className="font-mono text-section font-semibold text-fg">{data.selectedTable}</h4>
-          <span className="oc-badge-craft rounded-full bg-hover px-2.5 py-0.5 text-caption tabular-nums text-muted">
-            显示最近 {data.rows.length} 行{data.truncated ? "（内容过大已截断）" : ""}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <h4 className="font-mono text-section font-semibold text-fg">{data.selectedTable}</h4>
+            <span className="oc-badge-craft rounded-full bg-hover px-2.5 py-0.5 text-caption tabular-nums text-muted">
+              显示最近 {data.rows.length} 行{data.truncated ? "（内容过大已截断）" : ""}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {data.columns.length > 0 && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="rounded-full"
+                onClick={onExportTableCsv}
+              >
+                <FileSpreadsheet size={14} aria-hidden="true" />
+                导出表 CSV
+              </Button>
+            )}
+            {onAnalyzeWithAi && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="rounded-full"
+                onClick={() => onAnalyzeWithAi(data.selectedTable)}
+              >
+                <Sparkles size={14} aria-hidden="true" />
+                让 AI 分析数据
+              </Button>
+            )}
+          </div>
         </div>
-        <SiteDatabaseRowsTable data={data} />
+        <div className="overflow-x-auto">
+          <SiteDatabaseRowsTable data={data} />
+        </div>
       </div>
     </div>
   );
 }
 
+export type SiteDatabaseTabProps = {
+  auth: AuthSession;
+  slug: string;
+  site?: SiteItem;
+  onAskAgent?: (prompt: string) => void;
+};
+
 export function SiteDatabaseTab({
   auth,
   slug,
-}: {
-  auth: AuthSession;
-  slug: string;
-}) {
+  site,
+  onAskAgent,
+}: SiteDatabaseTabProps) {
+  const toast = useToast();
   const [selectedTable, setSelectedTable] = useState<string | undefined>(undefined);
   const [data, setData] = useState<SiteDbInspectData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -202,13 +277,43 @@ export function SiteDatabaseTab({
   const activeTable = selectedTable ?? data?.selectedTable ?? null;
   const hasDbFile = Boolean(data?.hasDatabaseFile);
 
+  const handleExportCurrentTableCsv = () => {
+    if (!data || data.columns.length === 0) return;
+    const csv = buildQueryResultCsv({
+      columns: data.columns.map((c) => c.name),
+      rows: data.rows,
+      rowCount: data.rows.length,
+    });
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const tablePart = (data.selectedTable || "table").replace(/[^a-zA-Z0-9_-]/g, "_");
+    const filename = `${slug}-${tablePart}.csv`;
+    triggerBrowserDownload(blob, filename);
+    toast(`已导出 ${filename}`, "success");
+  };
+
+  const handleAnalyzeWithAi = onAskAgent
+    ? (tableName: string | null) => {
+        onAskAgent(
+          buildSiteAgentPrompt(fallbackPromptTarget(slug, site), "analyze_data", {
+            tableName: tableName ?? undefined,
+          }),
+        );
+      }
+    : undefined;
+
+  const handleAddFormWithAi = onAskAgent
+    ? () => {
+        onAskAgent(buildSiteAgentPrompt(fallbackPromptTarget(slug, site), "add_form_db"));
+      }
+    : undefined;
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="text-section font-semibold text-fg">数据表</h3>
           <p className="text-caption text-muted">
-            查看网站保存的表单、预约或业务记录，支持一键备份下载
+            查看网站保存的表单、预约或业务记录，支持一键导出 CSV 与备份下载
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -258,6 +363,9 @@ export function SiteDatabaseTab({
           data={data}
           selectedTable={selectedTable}
           onSelectTable={setSelectedTable}
+          onExportTableCsv={handleExportCurrentTableCsv}
+          onAnalyzeWithAi={handleAnalyzeWithAi}
+          onAddFormWithAi={handleAddFormWithAi}
         />
       </div>
 

@@ -297,16 +297,15 @@ export function resolveSiteEditTarget(
       prompt: customPrompt,
     };
   }
+  const siteRef = site.url || site.slug;
   if (!isOwner) {
     return {
       sessionId: null,
-      prompt: `请协同开发站点「${site.title}」（slug: ${site.slug}）。如当前工作区尚未拉取该站点文件，请先运行 \`oc-site pull ${site.slug} ./${site.slug}\` 获取最新线上代码，完成修改后运行 \`oc-site publish ./${site.slug} --slug ${site.slug}\` 重新发布：`,
+      prompt: `请帮我协作修改网站「${site.title}」（${siteRef}）：`,
     };
   }
   return {
     sessionId: match?.id ?? null,
-    prompt: match
-      ? `请继续修改已部署的站点「${site.title}」（${site.slug}）：`
-      : `请修改并重新发布已部署的站点「${site.title}」（slug: ${site.slug}，如需先拉取线上文件可运行 \`oc-site pull ${site.slug} ./${site.slug}\`）：`,
+    prompt: `请帮我继续修改网站「${site.title}」（${siteRef}）：`,
   };
 }
