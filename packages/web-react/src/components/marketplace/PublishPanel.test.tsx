@@ -441,3 +441,26 @@ test("从我的技能导入:只填过一句话简介也必须二次确认;大列
   expect(screen.getByDisplayValue("references/guide.md")).toBeInTheDocument();
   expect(screen.getByDisplayValue("参考文件内容")).toBeInTheDocument();
 });
+
+test("支持 initialKind 预选并在变化时同步切换发布表单类型（专家 P0-4）", async () => {
+  listSkills.mockResolvedValue([]);
+  listMarketplaceMyPublishes.mockResolvedValue([]);
+  getPublicModels.mockResolvedValue({ models: [], lockedModels: [] });
+  listMarketplaceInstalled.mockResolvedValue([]);
+
+  const { rerender } = renderPanel(<PublishPanel auth={auth} initialKind="agent" />);
+  expect(await screen.findByPlaceholderText("例：法律顾问")).toBeInTheDocument();
+  expect(screen.queryByPlaceholderText("例：学术翻译")).toBeNull();
+
+  rerender(
+    <ToastProvider>
+      <TooltipProvider>
+        <PublishPanel auth={auth} initialKind="connector" />
+      </TooltipProvider>
+    </ToastProvider>,
+  );
+  await waitFor(() => {
+    expect(screen.queryByPlaceholderText("例：法律顾问")).toBeNull();
+    expect(screen.queryByPlaceholderText("例：学术翻译")).toBeNull();
+  });
+});

@@ -32,6 +32,7 @@ import {
  */
 export function PublishPanel({
   auth,
+  initialKind = "skill",
   onCreateInChat,
   publishes = null,
   publishesLoading = false,
@@ -41,6 +42,8 @@ export function PublishPanel({
   onDirtyChange,
 }: {
   auth: AuthSession;
+  /** 入口预选的发布类型（例如从专家页打开传入 "agent"、从插件页传入 "connector"）。 */
+  initialKind?: PublishKind;
   /** 「在对话中创建」：AI 引导式创建，表单为手动精修模式。 */
   onCreateInChat?: (kind: "skill" | "agent" | "connector") => void;
   /** 市场顶层持有，确保切到发现/已安装时仍可继续追踪审核状态。 */
@@ -53,7 +56,10 @@ export function PublishPanel({
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const [view, setView] = useState<PublishView>("create");
-  const [kind, setKind] = useState<PublishKind>("skill");
+  const [kind, setKind] = useState<PublishKind>(initialKind);
+  useEffect(() => {
+    setKind(initialKind);
+  }, [initialKind]);
   const skill = useDraft(emptySkillDraft, INTERACTION_FLAGS, publishDraftStorageKey("skill"));
   const agent = useDraft(emptyAgentDraft, INTERACTION_FLAGS, publishDraftStorageKey("agent"));
   const connector = useDraft(

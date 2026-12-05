@@ -299,3 +299,124 @@ describe("SkillsWorkspaceView 二级「我的技能」与技能详情（参考�
     expect(onAskInChat).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("SkillsWorkspaceView 市场安全预检与服务端搜索（P0-6 / P0-7）", () => {
+  test("一键直装命中 precheck 风险或 scripts/ 时弹窗二次确认，取消不安装，确认后才安装（P0-6）", async () => {
+    vi.spyOn(api, "getMarketplaceDetail").mockResolvedValue({
+      slug: "hubspot-crm",
+      kind: "skill",
+      state: "active",
+      ownerUserId: "u1",
+      version: "1.2.4",
+      versionId: "ver-hubspot-script",
+      name: "HubSpot",
+      description: "带脚本的社区技能",
+      tags: ["CRM"],
+      artifactHash: "hash",
+      rawArtifact: "# HubSpot",
+      rawSkillMd: "# HubSpot",
+      rawBundle: { "scripts/sync.py": "print('hi')\n" },
+      installCount: 120,
+      precheck: {
+        passed: true,
+        riskLevel: "medium",
+        checks: [
+          {
+            id: "executable_surface",
+            passed: true,
+            severity: "medium",
+            summary: "包含脚本或命令调用面，进入人工安全复核队列",
+          },
+        ],
+      },
+    } as never);
+
+    renderWorkspace();
+    const recList = await screen.findByTestId("skills-recommended-list");
+    const hubspotBtn = within(recList).getByTestId("skill-quick-action-hubspot-crm");
+
+    // 点击 `+` 拦截并弹确认框；点「取消」不安装
+    fireEvent.click(hubspotBtn);
+    expect(await screen.findByText(/含可执行脚本：确认安装/)).toBeInTheDocument();
+    expect(screen.getByText(/scripts\/sync\.py/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByText(/含可执行脚本：确认安装/)).not.toBeInTheDocument());
+    expect(api.installMarketplace).not.toHaveBeenCalled();
+
+    // 再次点击并「确认并安装」才发起安装
+    fireEvent.click(hubspotBtn);
+    fireEvent.click(await screen.findByRole("button", { name: "确认并安装" }));
+    await waitFor(() =>
+      expect(api.installMarketplace).toHaveBeenCalledWith(auth, "ver-hubspot-script", ["main"]),
+    );
+  });
+
+  test("商店搜索 250ms 防抖触发服务端检索，合并去重第 61 条以后的长尾社区技能并防乱序回写（P0-7）", async () => {
+    let resolveSlow!: (v: { results: MarketplaceCard[]; method: "all" }) => void;
+    const slowPromise = new Promise<{ results: MarketplaceCard[]; method: "all" }>((res) => {
+      resolveSlow = res;
+    });
+
+    const searchSpy = vi.spyOn(api, "searchMarketplace").mockImplementation((_auth, query) => {
+      if (query === "") return Promise.resolve({ results: MARKET_CARDS, method: "all" });
+      if (query === "long") return slowPromise;
+      if (query === "longtail") {
+        return Promise.resolve({
+          results: [
+            // 与本地 deep-research 重复，应去重
+            MARKET_CARDS[0]!,
+            // 不在首屏 Top 60 中的长尾社区技能
+            {
+              slug: "longtail-tax-helper",
+              kind: "skill",
+              name: "长尾个税申报助手",
+              description: "第 88 条社区技能，用于年度个税汇算清缴。",
+              tags: ["财务"],
+              category: "efficiency",
+            },
+          ],
+          method: "all",
+        });
+      }
+      return Promise.resolve({ results: [], method: "all" });
+    });
+
+    renderWorkspace();
+    await screen.findByTestId("skills-recommended-list");
+
+    const searchInput = screen.getByRole("searchbox", { name: "搜索技能" });
+
+    // 第一次输入 "long" -> 等 250ms 发出慢请求
+    fireEvent.change(searchInput, { target: { value: "long" } });
+    await waitFor(() => expect(searchSpy).toHaveBeenCalledWith(auth, "long", "skill", 60), {
+      timeout: 1500,
+    });
+
+    // 第二次输入 "longtail" -> 快请求先返回长尾技能
+    fireEvent.change(searchInput, { target: { value: "longtail" } });
+    await waitFor(() => expect(searchSpy).toHaveBeenCalledWith(auth, "longtail", "skill", 60), {
+      timeout: 1500,
+    });
+
+    const recList = await screen.findByTestId("skills-recommended-list");
+    expect(await within(recList).findByText("长尾个税申报助手")).toBeInTheDocument();
+
+    // 迟到的旧请求 "long" 返回其他结果，应被请求序号丢弃，不能覆盖当前 "longtail" 结果
+    resolveSlow({
+      results: [
+        {
+          slug: "stale-result",
+          kind: "skill",
+          name: "过期的旧搜索结果",
+          description: "不应覆盖新结果",
+          tags: [],
+          category: "efficiency",
+        },
+      ],
+      method: "all",
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByText("过期的旧搜索结果")).not.toBeInTheDocument();
+    expect(within(recList).getByText("长尾个税申报助手")).toBeInTheDocument();
+  });
+});

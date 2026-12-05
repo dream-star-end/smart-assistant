@@ -117,6 +117,15 @@ describe("resolveGlobalHotkey", () => {
     expect(resolveGlobalHotkey({ ...key({ key: "k", altKey: true }), isComposing: true })).toBeNull();
   });
 
+  test("⌘/Ctrl+Shift+, 打开设置（输入框内、Shift+< 与中文标点物理键均生效）（导航 A-P0-3）", () => {
+    expect(resolveGlobalHotkey(key({ key: ",", code: "Comma", metaKey: true, shiftKey: true }))).toBe("openSettings");
+    expect(resolveGlobalHotkey(key({ key: "<", code: "Comma", ctrlKey: true, shiftKey: true }))).toBe("openSettings");
+    expect(resolveGlobalHotkey(key({ key: "<", metaKey: true, shiftKey: true }))).toBe("openSettings");
+    expect(resolveGlobalHotkey(key({ key: "《", code: "Comma", ctrlKey: true, shiftKey: true }))).toBe("openSettings");
+    const input = document.createElement("input");
+    expect(resolveGlobalHotkey(key({ key: "<", code: "Comma", metaKey: true, shiftKey: true, target: input }))).toBe("openSettings");
+  });
+
   test("支持用户自定义 overrides：优先匹配覆写、空串禁用、未覆写回退默认", () => {
     const overrides = {
       new: "mod+shift+n",
@@ -145,8 +154,20 @@ describe("hotkey helpers", () => {
   test("DEFAULT_HOTKEY_BINDINGS 与 HOTKEY_ACTION_META 完整对齐", () => {
     expect(DEFAULT_HOTKEY_BINDINGS.toggleSidebar).toBe("mod+.");
     expect(DEFAULT_HOTKEY_BINDINGS.copyLink).toBe("mod+shift+l");
+    expect(DEFAULT_HOTKEY_BINDINGS.openSettings).toBe("mod+shift+,");
     const actions = HOTKEY_ACTION_META.map((m) => m.action);
-    expect(actions).toEqual(expect.arrayContaining(["new", "search", "toggleSidebar", "copyLink", "pane", "quickAsk", "find"]));
+    expect(actions).toEqual(
+      expect.arrayContaining([
+        "new",
+        "search",
+        "toggleSidebar",
+        "copyLink",
+        "pane",
+        "quickAsk",
+        "find",
+        "openSettings",
+      ]),
+    );
   });
 
   test("normalizeHotkeyCombo 归一修饰键顺序与别名", () => {

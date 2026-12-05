@@ -26,14 +26,24 @@ import { isSecretSkill, skillDisplayTitle } from "./skillDisplay";
 export function ProjectSkillOverlay({
   auth,
   agents,
+  projectId,
+  onVersionChange,
+  className,
 }: {
   auth: AuthSession;
   /** id→名称映射（SkillsPanel 已拉取）；缺省时适用范围退化为只显示数量。 */
   agents?: MarketplaceMyAgent[];
+  /** 显式指定工作项目 id（如 ProjectSettingsDialog 中按绑定看板项目挂载）；缺省时读取全局 useProjectScope()。 */
+  projectId?: string;
+  /** 保存成功后回传最新 context.version，便于宿主弹窗同步乐观锁版本号。 */
+  onVersionChange?: (version: number) => void;
+  /** 自定义外层容器样式（嵌入弹窗时可去掉 mx-4 mb-3）。 */
+  className?: string;
 }) {
   const { scope } = useProjectScope();
   const toast = useToast();
-  const workId = scope.workProject?.id ?? "";
+  const explicitWorkId = projectId?.trim() ?? "";
+  const workId = explicitWorkId || (isWorkScope(scope) ? (scope.workProject?.id ?? "") : "");
   const [open, setOpen] = useState(false);
   const [skills, setSkills] = useState<SkillSummary[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
@@ -95,6 +105,7 @@ export function ProjectSkillOverlay({
       });
       setVersion(res.context.version);
       setBaseline(selected);
+      onVersionChange?.(res.context.version);
       toast("已保存项目技能", "success");
     } catch (e) {
       // 失败留在发起它的容器里（改造前是一条常驻说明预先解释"可能会失败"）。
@@ -104,9 +115,9 @@ export function ProjectSkillOverlay({
     } finally {
       setSaving(false);
     }
-  }, [auth, workId, version, selected, dirty, saving, toast]);
+  }, [auth, workId, version, selected, dirty, saving, onVersionChange, toast]);
 
-  if (!isWorkScope(scope) || !workId) return null;
+  if (!workId) return null;
 
   const enabledCount = selected.filter((n) => skills.some((s) => s.name === n && !isSecretSkill(s))).length;
   const summaryCount = loading ? null : enabledCount;
@@ -118,6 +129,7 @@ export function ProjectSkillOverlay({
       className={cn(
         "oc-surface-card mx-4 mb-3 rounded-xl bg-surface px-4 py-2",
         !open && "oc-surface-card-hover",
+        className,
       )}
       data-testid="project-skill-overlay"
       aria-label="项目专属技能"

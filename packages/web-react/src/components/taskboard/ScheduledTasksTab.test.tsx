@@ -122,4 +122,61 @@ describe("ScheduledTasksTab", () => {
     );
     expect(await screen.findByTestId("scheduled-job-grid")).toBeInTheDocument();
   });
+
+  test("P0-5: 选「固定工作项目」默认绑定当前看板项目并支持下拉切换；无可用项目时禁用该项", async () => {
+    const created: CronJob = {
+      ...ACTIVE_JOB,
+      id: "fixed-1",
+      projectMode: "fixed",
+      boardProjectId: "p-board-2",
+    };
+    vi.spyOn(api, "listCron").mockResolvedValueOnce([]).mockResolvedValueOnce([created]);
+    const createCron = vi.spyOn(api, "createCron").mockResolvedValue({ ok: true, job: created });
+
+    renderTab({
+      projects: [
+        { id: "p-board-1", key: "P1", name: "市场运营", archivedAt: null },
+        { id: "p-board-2", key: "P2", name: "研发主线", archivedAt: null },
+      ],
+      defaultBoardProjectId: "p-board-1",
+    });
+
+    fireEvent.click(await screen.findByTestId("scheduled-template-daily-brief"));
+    const dialog = await screen.findByRole("dialog", { name: "新建定时任务" });
+
+    // 展开更多设置并切换为固定工作项目
+    fireEvent.click(within(dialog).getByText("更多设置（归属项目）"));
+    const modeSelect = within(dialog).getByTestId("cron-project-mode-select") as HTMLSelectElement;
+    fireEvent.change(modeSelect, { target: { value: "fixed" } });
+
+    const projectSelect = (await within(dialog).findByTestId(
+      "cron-fixed-project-select",
+    )) as HTMLSelectElement;
+    expect(projectSelect.value).toBe("p-board-1");
+
+    fireEvent.change(projectSelect, { target: { value: "p-board-2" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "创建任务" }));
+
+    await waitFor(() =>
+      expect(createCron).toHaveBeenCalledWith(
+        auth,
+        expect.objectContaining({
+          projectMode: "fixed",
+          boardProjectId: "p-board-2",
+        }),
+      ),
+    );
+
+    // 无可用项目时禁用固定项目选项
+    cleanup();
+    vi.spyOn(api, "listCron").mockResolvedValue([]);
+    renderTab({ projects: [], defaultBoardProjectId: null });
+    fireEvent.click(await screen.findByTestId("scheduled-template-daily-brief"));
+    const emptyDialog = await screen.findByRole("dialog", { name: "新建定时任务" });
+    fireEvent.click(within(emptyDialog).getByText("更多设置（归属项目）"));
+    const disabledOpt = within(emptyDialog).getByRole("option", {
+      name: /固定工作项目（暂无可用项目）/,
+    }) as HTMLOptionElement;
+    expect(disabledOpt.disabled).toBe(true);
+  });
 });

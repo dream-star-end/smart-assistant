@@ -92,6 +92,12 @@ const DELETE_PROJECT_ASSET_SQL = `UPDATE project_assets
        updated_at = GREATEST(updated_at + 1, ${CLOCK_MS_SQL})
  WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`;
 
+const DELETE_OUTPUT_ASSET_VERSIONS_SQL = `UPDATE project_assets
+   SET deleted_at = ${CLOCK_MS_SQL},
+       updated_at = GREATEST(updated_at + 1, ${CLOCK_MS_SQL})
+ WHERE user_id = $1 AND deleted_at IS NULL AND source = 'output'
+   AND project_id IS NOT DISTINCT FROM $2 AND container_path = $3`;
+
 type PgProjectAssetRow = {
   id: string;
   project_id: string | null;
@@ -624,14 +630,34 @@ async function updateProjectAssetImpl(
   );
 }
 
+async function runDeleteProjectAssetTx(
+  client: PoolClient,
+  userId: string,
+  assetId: string,
+): Promise<ProjectAssetDeleteResult> {
+  // 软删只标 deleted_at,绝不 unlink 磁盘文件。
+  const existing = await readPgProjectAsset(client, userId, assetId);
+  if (!existing) return { ok: false, error: "not_found" };
+  // 与 buildListProjectAssetsSql 的折叠口径一致：删除带源路径的会话产出物时，
+  // 同一事务内软删同 (user_id, project_id, container_path) 下所有未删版本，防止旧版本复活。
+  if (existing.source === "output" && existing.containerPath) {
+    const res = await client.query(DELETE_OUTPUT_ASSET_VERSIONS_SQL, [
+      userId,
+      existing.projectId,
+      existing.containerPath,
+    ]);
+    return (res.rowCount ?? 0) === 0 ? { ok: false, error: "not_found" } : { ok: true };
+  }
+  const res = await client.query(DELETE_PROJECT_ASSET_SQL, [assetId, userId]);
+  return (res.rowCount ?? 0) === 0 ? { ok: false, error: "not_found" } : { ok: true };
+}
+
 async function deleteProjectAssetImpl(
   pool: Pool,
   userId: string,
   assetId: string,
 ): Promise<ProjectAssetDeleteResult> {
-  // 软删只标 deleted_at,绝不 unlink 磁盘文件。
-  const res = await pool.query(DELETE_PROJECT_ASSET_SQL, [assetId, userId]);
-  return (res.rowCount ?? 0) === 0 ? { ok: false, error: "not_found" } : { ok: true };
+  return withTx(pool, (client) => runDeleteProjectAssetTx(client, userId, assetId));
 }
 
 async function listPinnedProjectAssetsForSessionImpl(

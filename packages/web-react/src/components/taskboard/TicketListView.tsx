@@ -360,7 +360,7 @@ export function TicketListView({
                         data-testid="ticket-card"
                         aria-rowindex={pageStart + index + 2}
                         className={cn(
-                          'border-t border-border/65 transition-colors duration-150',
+                          'group border-t border-border/65 transition-colors duration-150',
                           (ticket.status === 'canceled' || ticket.status === 'done') && 'opacity-70',
                           onOpenTicket && 'hover:bg-hover/70',
                         )}

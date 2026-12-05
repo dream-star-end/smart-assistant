@@ -1,6 +1,6 @@
 /**
  * 「管理中心」审计补充场景（移动端视口补齐、二级交互态、工作项目作用域；原 ManageCenter 已拆分为
- * MemoryWorkspaceView / CronPanel / PluginsSkillsWorkspaceView）。二级状态由 <AutoClick> 驱动，
+ * MemoryWorkspaceView / CronPanel / PluginsWorkspaceView / SkillsWorkspaceView）。二级状态由 <AutoClick> 驱动，
  * /api/board/* 与 /api/agents 由 installBoardStub() 接管；时间字段用相对 now 固定偏移。
  */
 import { type ReactNode, useEffect } from 'react'
@@ -9,9 +9,10 @@ import { AgentProjectPreview } from '../../src/components/manage/AgentProjectPre
 import { CronPanel } from '../../src/components/manage/CronPanel'
 import { MemoryUsageSection } from '../../src/components/manage/MemoryShared'
 import { type MemoryWorkspaceTab, MemoryWorkspaceView } from '../../src/components/manage/MemoryWorkspaceView'
-import { PluginsSkillsWorkspaceView } from '../../src/components/manage/PluginsSkillsWorkspaceView'
+import { PluginsWorkspaceView } from '../../src/components/manage/PluginsWorkspaceView'
 import { ProjectAssetsManagePanel } from '../../src/components/manage/ProjectAssetsManagePanel'
 import { SkillEditor, type WorkbenchTab } from '../../src/components/manage/SkillEditor'
+import { SkillsWorkspaceView } from '../../src/components/manage/SkillsWorkspaceView'
 import { ConnectorsTab } from '../../src/components/settings/ConnectorsTab'
 import { QuietSurface } from '../../src/components/ui'
 import { ProjectScopeProvider } from '../../src/hooks/useProjectScope'
@@ -206,14 +207,10 @@ function shell(tab: ManageTab, memoryInitialTab?: MemoryWorkspaceTab): ReactNode
       </div>
     )
   }
-  return (
-    <PluginsSkillsWorkspaceView
-      auth={auth}
-      initialTab={tab === 'skills' ? 'skills' : 'plugins'}
-      ConnectorsComponent={ConnectorsTab}
-      onOpenMarketplace={() => {}}
-    />
-  )
+  if (tab === 'skills') {
+    return <SkillsWorkspaceView auth={auth} />
+  }
+  return <PluginsWorkspaceView auth={auth} ConnectorsComponent={ConnectorsTab} />
 }
 
 /** 既有场景 → 仅移动端视口的派生副本（同一份 mock，不复制数据）。 */

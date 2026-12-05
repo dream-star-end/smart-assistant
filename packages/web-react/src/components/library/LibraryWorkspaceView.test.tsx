@@ -534,4 +534,178 @@ describe("LibraryWorkspaceView", () => {
     );
     expect(await screen.findByTestId("library-grid-view")).toBeInTheDocument();
   });
+
+  test("P0-2: hides secondary grid card actions on mobile (<sm) and provides full touch-friendly More menu", async () => {
+    const onOpenSession = vi.fn();
+    const onStartChatWithPrompt = vi.fn();
+
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView
+          auth={AUTH}
+          sessions={[{ id: "sess-report", title: "Q4 竞品调研任务" }]}
+          onOpenSession={onOpenSession}
+          onStartChatWithPrompt={onStartChatWithPrompt}
+        />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("Q4市场调研报告.pdf")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "网格视图" }));
+
+    const pdfCard = screen
+      .getAllByTestId("library-grid-card")
+      .find((el) => el.getAttribute("data-asset-id") === "asset-pdf")!;
+
+    // On mobile (< sm), secondary quick actions are hidden to prevent overflow in grid-cols-2
+    expect(
+      within(pdfCard).getByRole("button", { name: "在对话中引用 Q4市场调研报告.pdf" }).className,
+    ).toContain("hidden sm:inline-flex");
+    expect(
+      within(pdfCard).getByRole("button", { name: "复制路径 Q4市场调研报告.pdf" }).className,
+    ).toContain("hidden sm:inline-flex");
+    expect(
+      within(pdfCard).getByRole("button", { name: "定位原会话 Q4市场调研报告.pdf" }).className,
+    ).toContain("hidden sm:inline-flex");
+    expect(
+      within(pdfCard).getByRole("button", { name: "取消置顶 Q4市场调研报告.pdf" }).className,
+    ).toContain("hidden sm:inline-flex");
+
+    // Download & More buttons stay visible on mobile
+    expect(
+      within(pdfCard).getByRole("button", { name: "下载 Q4市场调研报告.pdf" }).className,
+    ).not.toContain("hidden");
+    const moreBtn = within(pdfCard).getByRole("button", { name: "Q4市场调研报告.pdf 更多操作" });
+    expect(moreBtn.className).not.toContain("hidden");
+
+    // Open More menu -> all actions matching LibraryListRow with touch target class
+    fireEvent.pointerDown(moreBtn, { button: 0, ctrlKey: false });
+    fireEvent.click(moreBtn);
+
+    const expectedLabels = [
+      "预览 / 打开",
+      "下载文件",
+      "复制路径",
+      "在对话中引用",
+      "定位原会话",
+      "取消置顶常用",
+      "重命名",
+      "删除文件",
+    ];
+    for (const label of expectedLabels) {
+      const item = await screen.findByRole("menuitem", { name: label });
+      expect(item.className).toContain("[@media(hover:none)]:min-h-11");
+    }
+  });
+
+  test("P0-3: surfaces error toast on download failure in list, grid, and preview modal with retry", async () => {
+    const origImpl = fetchMock.getMockImplementation() as (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "https://cdn.example.com/report.pdf") {
+        return okJson({ error: "boom" }, 500) as unknown as Response;
+      }
+      return origImpl(input, init);
+    });
+
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView auth={AUTH} />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("Q4市场调研报告.pdf")).toBeInTheDocument();
+
+    // 1) List row download failure -> toast + retry label
+    fireEvent.click(screen.getByRole("button", { name: "下载 Q4市场调研报告.pdf" }));
+    expect(await screen.findByText("下载失败，请稍后重试")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "重试下载 Q4市场调研报告.pdf" }),
+    ).toBeInTheDocument();
+
+    // 2) Grid card download failure -> retry label
+    fireEvent.click(screen.getByRole("button", { name: "网格视图" }));
+    const pdfCard = screen
+      .getAllByTestId("library-grid-card")
+      .find((el) => el.getAttribute("data-asset-id") === "asset-pdf")!;
+    fireEvent.click(within(pdfCard).getByRole("button", { name: "下载 Q4市场调研报告.pdf" }));
+    expect(
+      await within(pdfCard).findByRole("button", { name: "重试下载 Q4市场调研报告.pdf" }),
+    ).toBeInTheDocument();
+
+    // 3) Preview modal download failure -> inline error alert + retry button
+    fireEvent.click(within(pdfCard).getByRole("button", { name: "Q4市场调研报告.pdf" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "下载" }));
+    expect(await within(dialog).findByTestId("asset-preview-download-error")).toBeInTheDocument();
+    const retryButtons = within(dialog).getAllByRole("button", { name: "重试下载" });
+    expect(retryButtons.length).toBeGreaterThanOrEqual(1);
+  });
+
+  test("P0-4: requests limit=200 for list and limit=50 for search, showing truncation notices when capped", async () => {
+    const makeBatch = (count: number, prefix: string): ProjectAsset[] =>
+      Array.from({ length: count }, (_, idx) => ({
+        id: `${prefix}-${idx}`,
+        projectId: null,
+        source: "output" as const,
+        sessionId: null,
+        name: `${prefix}-${idx}.md`,
+        url: `https://cdn.example.com/${prefix}-${idx}.md`,
+        containerPath: `/workspace/out/${prefix}-${idx}.md`,
+        mime: "text/markdown",
+        sizeBytes: 128,
+        excerpt: null,
+        pinned: false,
+        createdAt: NOW - idx * 1000,
+        updatedAt: NOW - idx * 1000,
+      }));
+
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/project-assets?")) {
+        const qs = new URLSearchParams(url.split("?")[1] ?? "");
+        const q = qs.get("q") ?? "";
+        const limit = Number(qs.get("limit") ?? 0);
+        if (q) {
+          return okJson({ assets: makeBatch(limit, "hit") });
+        }
+        return okJson({ assets: makeBatch(limit, "item") });
+      }
+      return okJson({ error: "not found" }, 404);
+    });
+
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView auth={AUTH} />
+      </ToastProvider>,
+    );
+
+    const listNotice = await screen.findByTestId("library-truncation-notice");
+    expect(listNotice).toHaveTextContent("当前仅显示最近 200 条文件");
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining("limit=200"),
+      expect.any(Object),
+    );
+
+    // Trigger search -> requests limit=50 and updates truncation notice
+    const searchInput = screen.getByRole("searchbox", { name: "搜索文件" });
+    fireEvent.change(searchInput, { target: { value: "report" } });
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("q=report"),
+        expect.any(Object),
+      );
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("limit=50"),
+        expect.any(Object),
+      );
+    });
+    expect(await screen.findByTestId("library-truncation-notice")).toHaveTextContent(
+      "当前仅显示前 50 条匹配结果",
+    );
+  });
 });

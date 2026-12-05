@@ -653,6 +653,54 @@ describe('Slice 2: Control-Plane Overhaul, Hardened SSO, Real Visitor AI Proxy, 
         body: JSON.stringify({ visibility: 'password', password: 'secret-pass' }),
       })
       assert.equal(((await p2.json()) as { site: { allowIndexing: boolean } }).site.allowIndexing, false)
+      assert.equal(harness.edgeState.lastMeta?.allowIndexing, false)
+
+      // P0-4: restoring public without re-sending allowIndexing must automatically restore persisted true
+      const p3 = await fetch(`${baseUrl}/api/sites/demo-app`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${ownerJwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ visibility: 'public' }),
+      })
+      assert.equal(((await p3.json()) as { site: { allowIndexing: boolean } }).site.allowIndexing, true)
+      assert.equal(harness.edgeState.lastMeta?.allowIndexing, true)
+
+      // P0-4: public -> disabled -> public also preserves persisted allowIndexing: true
+      const p4 = await fetch(`${baseUrl}/api/sites/demo-app`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${ownerJwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ visibility: 'disabled' }),
+      })
+      assert.equal(((await p4.json()) as { site: { allowIndexing: boolean } }).site.allowIndexing, false)
+      assert.equal(harness.edgeState.lastMeta?.allowIndexing, false)
+
+      const p5 = await fetch(`${baseUrl}/api/sites/demo-app`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${ownerJwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ visibility: 'public' }),
+      })
+      assert.equal(((await p5.json()) as { site: { allowIndexing: boolean } }).site.allowIndexing, true)
+      assert.equal(harness.edgeState.lastMeta?.allowIndexing, true)
+
+      // P0-4: explicit allowIndexing: false stays false across disabled -> public round-trip
+      const p6 = await fetch(`${baseUrl}/api/sites/demo-app`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${ownerJwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ allowIndexing: false }),
+      })
+      assert.equal(((await p6.json()) as { site: { allowIndexing: boolean } }).site.allowIndexing, false)
+
+      await fetch(`${baseUrl}/api/sites/demo-app`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${ownerJwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ visibility: 'disabled' }),
+      })
+      const p7 = await fetch(`${baseUrl}/api/sites/demo-app`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${ownerJwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ visibility: 'public' }),
+      })
+      assert.equal(((await p7.json()) as { site: { allowIndexing: boolean } }).site.allowIndexing, false)
+      assert.equal(harness.edgeState.lastMeta?.allowIndexing, false)
 
       await fetch(`${baseUrl}/api/sites/demo-app`, {
         method: 'PATCH',

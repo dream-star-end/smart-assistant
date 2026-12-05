@@ -15,7 +15,6 @@
  * 数据:消息对象由 ChatSocket 就地 mutate,App 随 version 重渲时面板自然读到最新流式内容。
  * 状态徽标与卡片共用 {@link resolveToolStatus}(T-05):卡片「受阻/未成功」面板就不会是「完成/已结束」。
  */
-import * as RD from "@radix-ui/react-dialog";
 import {
   ArrowDownToLine,
   Check,
@@ -73,6 +72,7 @@ import { CopyIconButton, FullToolBody } from "./chat/paneParts";
 import { collectWorkTurns, formatStepSummary, turnIndexOf } from "./chat/workTurns";
 import { findTurnIndexForPath } from "./chat/workbench";
 import { isBrowserStepMessage } from "./tool/browserDetect";
+import { useChatInteraction } from "./tool/context";
 import { collectPaneSteps } from "./chat/workPane";
 import {
   type DisplayTool,
@@ -745,6 +745,9 @@ export function InspectorPanelContent({
     [request, consumedHandoffNonce],
   );
 
+  const { sessionId: chatSessionId } = useChatInteraction();
+  const browserSessionKey = chatSessionId ?? "__default__";
+
   const view: PrimaryPaneTab =
     (tab === "plan" && todos.length === 0) ||
     (tab === "browser" && browserCount === 0 && !browserPending && !liveBrowserAvailable)
@@ -753,6 +756,24 @@ export function InspectorPanelContent({
   const shown: ToolLike | null = stepShown;
   const index = shown ? steps.findIndex((s) => sameMessage(s.message, shown)) : -1;
   const following = follow && running && !!latest;
+
+  // B-P0-4: 实时浏览器保活 —— 只要当前会话挂载过 BrowserView 且具备实时浏览器能力，
+  // 切去「产出 / 计划」Tab 或下钻 StepDetail 时仅用 CSS hidden 隐藏，不卸载 BrowserView，
+  // 仅在切换会话（sessionId 变化）或关闭工作台时才卸载。
+  const browserVisible = !shown && view === "browser" && !browserPending;
+  const [browserMountedFor, setBrowserMountedFor] = useState<string | null>(() =>
+    liveBrowserAvailable && browserVisible ? browserSessionKey : null,
+  );
+  useEffect(() => {
+    if (!liveBrowserAvailable) {
+      setBrowserMountedFor(null);
+    } else if (browserVisible) {
+      setBrowserMountedFor(browserSessionKey);
+    } else if (browserMountedFor !== null && browserMountedFor !== browserSessionKey) {
+      setBrowserMountedFor(null);
+    }
+  }, [liveBrowserAvailable, browserVisible, browserSessionKey, browserMountedFor]);
+  const renderBrowserView = browserVisible || (liveBrowserAvailable && browserMountedFor === browserSessionKey);
 
   const handledNonce = useRef(request?.nonce);
   // biome-ignore lint/correctness/useExhaustiveDependencies: 只响应新请求(nonce);latest / running 取请求到来那一刻
@@ -912,6 +933,35 @@ export function InspectorPanelContent({
         aria-labelledby={`${idBase}-tab-${view}`}
         className="flex min-h-0 flex-1 flex-col"
       >
+        {renderBrowserView && (
+          <div
+            className={browserVisible ? "flex min-h-0 flex-1 flex-col" : "hidden"}
+            aria-hidden={!browserVisible || undefined}
+            data-testid="pane-browser-keepalive"
+          >
+            <LazyBoundary fallback={<OutputsFallback />}>
+              <BrowserView
+                key={browserSessionKey}
+                turns={browserTurns}
+                index={outputsIndex}
+                running={liveBrowserRunning && outputsIndex === lastTurn}
+                liveRunning={liveBrowserRunning}
+                focusId={browserFocus}
+                onSelectTurn={(i) => {
+                  const t = workTurns[i];
+                  if (t) setTurnKey(i === lastTurn ? null : t.key);
+                  setBrowserFocus(null);
+                }}
+                onOpenStep={openStep}
+                liveBrowserAgentId={liveBrowserAgentId}
+                liveBrowserAuth={liveBrowserAuth}
+                liveHandoff={liveBrowserHandoff}
+                onHandoffSettled={setConsumedHandoffNonce}
+                onAnnotateToComposer={onAnnotateToComposer}
+              />
+            </LazyBoundary>
+          </div>
+        )}
         {shown ? (
           <StepDetail
             message={shown}
@@ -934,27 +984,6 @@ export function InspectorPanelContent({
             <Spinner size={13} className="text-accent" />
             正在读取这一轮的浏览器记录…
           </div>
-        ) : view === "browser" ? (
-          <LazyBoundary fallback={<OutputsFallback />}>
-            <BrowserView
-              turns={browserTurns}
-              index={outputsIndex}
-              running={liveBrowserRunning && outputsIndex === lastTurn}
-              liveRunning={liveBrowserRunning}
-              focusId={browserFocus}
-              onSelectTurn={(i) => {
-                const t = workTurns[i];
-                if (t) setTurnKey(i === lastTurn ? null : t.key);
-                setBrowserFocus(null);
-              }}
-              onOpenStep={openStep}
-              liveBrowserAgentId={liveBrowserAgentId}
-              liveBrowserAuth={liveBrowserAuth}
-              liveHandoff={liveBrowserHandoff}
-              onHandoffSettled={setConsumedHandoffNonce}
-              onAnnotateToComposer={onAnnotateToComposer}
-            />
-          </LazyBoundary>
         ) : view === "outputs" ? (
           <LazyBoundary fallback={<OutputsFallback />}>
             <OutputsView
@@ -972,9 +1001,9 @@ export function InspectorPanelContent({
               onAnnotateToComposer={onAnnotateToComposer}
             />
           </LazyBoundary>
-        ) : (
+        ) : view === "plan" ? (
           <PlanView todos={todos} />
-        )}
+        ) : null}
       </div>
     </div>
     </InspectorStopTurnContext.Provider>
@@ -1008,8 +1037,12 @@ export function InspectorPanel({
   focusNonce?: number;
 }) {
   const asideRef = useRef<HTMLElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
+  const fullscreenReturnFocusRef = useRef<HTMLElement | null>(null);
+  const prevFullscreenRef = useRef(false);
   const titleId = useId();
+  const fullscreenTitleId = useId();
   const [fullscreen, setFullscreen] = useState(false);
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth : 1440,
@@ -1031,13 +1064,44 @@ export function InspectorPanel({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // Radix 弹层(Dialog/Sheet/Popover)处理过的 Escape 会 preventDefault,不抢。
-      if (e.key !== "Escape" || e.defaultPrevented || fullscreen) return;
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (fullscreen) {
+        e.preventDefault();
+        setFullscreen(false);
+        return;
+      }
       if (!(e.target instanceof Node) || !asideRef.current?.contains(e.target)) return;
       onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose, fullscreen]);
+
+  // 全屏影院模式焦点管理：进入时记下原焦点并确保焦点落在全屏浮层内，退出时归还焦点。
+  useEffect(() => {
+    const wasFullscreen = prevFullscreenRef.current;
+    prevFullscreenRef.current = fullscreen;
+    if (fullscreen && !wasFullscreen) {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active !== document.body) {
+        fullscreenReturnFocusRef.current = active;
+      }
+      if (
+        dialogRef.current &&
+        (!(active instanceof Node) || !dialogRef.current.contains(active))
+      ) {
+        dialogRef.current.focus();
+      }
+    } else if (!fullscreen && wasFullscreen) {
+      const target = fullscreenReturnFocusRef.current;
+      fullscreenReturnFocusRef.current = null;
+      if (target?.isConnected) {
+        target.focus();
+      } else {
+        asideRef.current?.querySelector<HTMLElement>('[data-testid="pane-fullscreen-toggle"]')?.focus();
+      }
+    }
+  }, [fullscreen]);
 
   const liveBrowserFocusOwnedRef = useRef(false);
   liveBrowserFocusOwnedRef.current = Boolean(
@@ -1080,95 +1144,100 @@ export function InspectorPanel({
     [],
   );
 
+  // B-P0-1: 始终保持单一 <InspectorPanelContent> 挂载实例；切全屏时仅将外层容器切换为
+  // fixed 全屏影院浮层并在原位保留轻占位卡片，避免卸载重建子树导致轮次/文件/页码/批注草稿/StepDetail 丢失。
   return (
-    <>
-      <aside
-        ref={asideRef}
-        aria-labelledby={titleId}
-        style={width !== undefined ? { width, maxWidth: effectiveMax } : { maxWidth: effectiveMax }}
-        className={cn(
-          "relative flex min-h-0 max-w-[62vw] shrink-0 flex-col border-l border-border bg-surface",
-          width === undefined && "w-[clamp(20rem,36vw,34rem)]",
-          resizing && "select-none",
-        )}
-      >
-        {onResizeStart && (
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="调整工作台宽度"
-            aria-valuenow={width}
-            aria-valuemin={widthMin}
-            aria-valuemax={effectiveMax}
-            title="拖动调整宽度，双击复位默认宽度"
-            tabIndex={onResizeKeyDown ? 0 : undefined}
-            onKeyDown={onResizeKeyDown}
-            onPointerDown={onResizeStart}
-            data-testid="pane-resize-handle"
-            className={cn(
-              "absolute inset-y-0 left-0 z-10 w-1 -translate-x-1/2 cursor-col-resize touch-none outline-none hover:bg-accent/40 focus-visible:bg-accent/60",
-              resizing && "bg-accent/40",
-            )}
-          />
-        )}
-        {fullscreen ? (
-          <div
-            className="flex flex-1 flex-col items-center justify-center bg-bg/40 px-6 text-center"
-            data-testid="pane-fullscreen-docked"
-          >
-            <div className="oc-surface-card flex max-w-xs flex-col items-center gap-3 rounded-2xl px-6 py-7">
-              <span className="oc-icon-badge oc-icon-badge-accent size-11 rounded-xl">
-                <Maximize2 size={18} strokeWidth={1.75} aria-hidden />
-              </span>
-              <p className="text-meta leading-relaxed text-muted">正在全屏阅读</p>
-              <button
-                type="button"
-                onClick={() => setFullscreen(false)}
-                className="oc-btn-tactile oc-btn-secondary-craft inline-flex min-h-8 items-center gap-1.5 rounded-lg px-3.5 text-meta font-medium text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
-              >
-                <Minimize2 size={13} aria-hidden />
-                恢复到侧栏
-              </button>
-            </div>
+    <aside
+      ref={asideRef}
+      aria-labelledby={titleId}
+      style={width !== undefined ? { width, maxWidth: effectiveMax } : { maxWidth: effectiveMax }}
+      className={cn(
+        "relative flex min-h-0 max-w-[62vw] shrink-0 flex-col border-l border-border bg-surface",
+        width === undefined && "w-[clamp(20rem,36vw,34rem)]",
+        resizing && "select-none",
+      )}
+    >
+      {onResizeStart && !fullscreen && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整工作台宽度"
+          aria-valuenow={width}
+          aria-valuemin={widthMin}
+          aria-valuemax={effectiveMax}
+          title="拖动调整宽度，双击复位默认宽度"
+          tabIndex={onResizeKeyDown ? 0 : undefined}
+          onKeyDown={onResizeKeyDown}
+          onPointerDown={onResizeStart}
+          data-testid="pane-resize-handle"
+          className={cn(
+            "absolute inset-y-0 left-0 z-10 w-1 -translate-x-1/2 cursor-col-resize touch-none outline-none hover:bg-accent/40 focus-visible:bg-accent/60",
+            resizing && "bg-accent/40",
+          )}
+        />
+      )}
+      {fullscreen && (
+        <div
+          className="flex flex-1 flex-col items-center justify-center bg-bg/40 px-6 text-center"
+          data-testid="pane-fullscreen-docked"
+        >
+          <div className="oc-surface-card flex max-w-xs flex-col items-center gap-3 rounded-2xl px-6 py-7">
+            <span className="oc-icon-badge oc-icon-badge-accent size-11 rounded-xl">
+              <Maximize2 size={18} strokeWidth={1.75} aria-hidden />
+            </span>
+            <p className="text-meta leading-relaxed text-muted">正在全屏阅读</p>
+            <button
+              type="button"
+              onClick={() => setFullscreen(false)}
+              className="oc-btn-tactile oc-btn-secondary-craft inline-flex min-h-8 items-center gap-1.5 rounded-lg px-3.5 text-meta font-medium text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+            >
+              <Minimize2 size={13} aria-hidden />
+              恢复到侧栏
+            </button>
           </div>
-        ) : (
-          <InspectorPanelContent
-            {...content}
-            onClose={onClose}
-            fullscreen={false}
-            onToggleFullscreen={() => setFullscreen(true)}
-            titleId={titleId}
-          />
+        </div>
+      )}
+      {fullscreen && (
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label="关闭全屏遮罩"
+          data-state="open"
+          data-testid="pane-fullscreen-backdrop"
+          className="fixed inset-0 z-[var(--z-viewer)] border-0 bg-bg/75 p-0 backdrop-blur-md data-[state=open]:oc-backdrop-in"
+          onClick={() => setFullscreen(false)}
+        />
+      )}
+      <div
+        ref={dialogRef}
+        role={fullscreen ? "dialog" : undefined}
+        aria-modal={fullscreen ? true : undefined}
+        aria-labelledby={fullscreen ? fullscreenTitleId : undefined}
+        tabIndex={fullscreen ? -1 : undefined}
+        data-state={fullscreen ? "open" : undefined}
+        data-testid={fullscreen ? "pane-fullscreen-dialog" : undefined}
+        className={
+          fullscreen
+            ? "oc-surface-popover fixed left-1/2 top-1/2 z-[var(--z-viewer)] flex h-[92dvh] w-[min(94vw,90rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl outline-none data-[state=open]:oc-dialog-in"
+            : "flex min-h-0 flex-1 flex-col"
+        }
+      >
+        {fullscreen && (
+          <h2 id={fullscreenTitleId} className="sr-only text-ellipsis">
+            工作台全屏影院阅读
+          </h2>
         )}
-      </aside>
-
-      <RD.Root open={fullscreen} onOpenChange={setFullscreen}>
-        <RD.Portal>
-          <RD.Overlay
-            className="fixed inset-0 z-[var(--z-viewer)] bg-bg/75 backdrop-blur-md data-[state=open]:oc-backdrop-in"
-            data-testid="pane-fullscreen-backdrop"
-          />
-          <RD.Content
-            aria-describedby={undefined}
-            data-testid="pane-fullscreen-dialog"
-            className="oc-surface-popover fixed left-1/2 top-1/2 z-[var(--z-viewer)] flex h-[92dvh] w-[min(94vw,90rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl outline-none data-[state=open]:oc-dialog-in"
-          >
-            <RD.Title className="sr-only text-ellipsis">工作台全屏影院阅读</RD.Title>
-            {fullscreen ? (
-              <InspectorPanelContent
-                {...content}
-                onClose={() => {
-                  setFullscreen(false);
-                  onClose();
-                }}
-                fullscreen
-                onToggleFullscreen={() => setFullscreen(false)}
-                titleId={titleId}
-              />
-            ) : null}
-          </RD.Content>
-        </RD.Portal>
-      </RD.Root>
-    </>
+        <InspectorPanelContent
+          {...content}
+          onClose={() => {
+            if (fullscreen) setFullscreen(false);
+            onClose();
+          }}
+          fullscreen={fullscreen}
+          onToggleFullscreen={() => setFullscreen((prev) => !prev)}
+          titleId={titleId}
+        />
+      </div>
+    </aside>
   );
 }

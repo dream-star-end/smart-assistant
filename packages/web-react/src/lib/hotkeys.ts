@@ -7,6 +7,7 @@ export type GlobalHotkeyAction =
   | "quickAsk"
   | "toggleSidebar"
   | "copyLink"
+  | "openSettings"
   | null;
 
 export type CustomizableHotkeyAction = Exclude<GlobalHotkeyAction, null | "stop">;
@@ -27,6 +28,7 @@ export const DEFAULT_HOTKEY_BINDINGS: Readonly<Record<CustomizableHotkeyAction, 
   pane: "mod+\\",
   quickAsk: "alt+k",
   find: "mod+f",
+  openSettings: "mod+shift+,",
 };
 
 export const HOTKEY_ACTION_META: readonly HotkeyActionMeta[] = [
@@ -74,6 +76,12 @@ export const HOTKEY_ACTION_META: readonly HotkeyActionMeta[] = [
     defaultCombo: DEFAULT_HOTKEY_BINDINGS.find,
     allowInEditable: false,
   },
+  {
+    action: "openSettings",
+    label: "打开设置",
+    defaultCombo: DEFAULT_HOTKEY_BINDINGS.openSettings,
+    allowInEditable: true,
+  },
 ];
 
 const ACTION_ALLOW_EDITABLE: Readonly<Record<CustomizableHotkeyAction, boolean>> = {
@@ -84,6 +92,7 @@ const ACTION_ALLOW_EDITABLE: Readonly<Record<CustomizableHotkeyAction, boolean>>
   pane: true,
   quickAsk: true,
   find: false,
+  openSettings: true,
 };
 
 const BARE_MODIFIER_KEYS = new Set([
@@ -280,6 +289,7 @@ function keyFromEvent(e: HotkeyEventLike): string {
     if (/^Digit[0-9]$/.test(e.code)) return e.code.slice(5);
     if (CODE_TO_KEY[e.code]) return CODE_TO_KEY[e.code]!;
   }
+  if (e.shiftKey && e.key === "<") return ",";
   return normalizeMainKeyToken(e.key);
 }
 

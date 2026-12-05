@@ -185,8 +185,9 @@ function sendRedirect(res: ServerResponse, location: string): void {
   res.end(`Redirecting to ${location}\n`)
 }
 
-function connectorErrorRedirect(code: string): string {
-  return `/?connector_error=${encodeURIComponent(code)}`
+function connectorErrorRedirect(code: string, slug?: string): string {
+  const base = `/?connector_error=${encodeURIComponent(code)}`
+  return slug ? `${base}&connector_slug=${encodeURIComponent(slug)}` : base
 }
 
 function connectionWire(row: ConnectionRow): Record<string, unknown> {
@@ -579,10 +580,16 @@ async function handleOauthCallback(
     return
   }
 
-  // 用户在授权页点了拒绝(?error=...):pending 已消费(一次性),回错误 toast
+  // 用户在授权页点了拒绝(?error=access_denied)或取消授权:pending 已消费(一次性),
+  // 区分用户主动取消(OAUTH_CANCELLED)与其他换码失败(TOKEN_EXCHANGE_FAILED),并透传 slug 供前端回跳插件详情重试。
   if (providerError || !code) {
-    ctx.log.info('connector_oauth_provider_error', { provider, hasCode: !!code })
-    sendRedirect(res, connectorErrorRedirect('TOKEN_EXCHANGE_FAILED'))
+    const errorCode = providerError === 'access_denied' ? 'OAUTH_CANCELLED' : 'TOKEN_EXCHANGE_FAILED'
+    ctx.log.info('connector_oauth_provider_error', {
+      provider,
+      hasCode: !!code,
+      cancelled: providerError === 'access_denied',
+    })
+    sendRedirect(res, connectorErrorRedirect(errorCode, provider))
     return
   }
 
@@ -591,7 +598,7 @@ async function handleOauthCallback(
   if (consumed.draft.connectorVersionId !== undefined) {
     if (consumed.pins === null) {
       ctx.log.warn('connector_declarative_oauth_pins_missing', { provider })
-      sendRedirect(res, connectorErrorRedirect('CONNECTOR_UNAVAILABLE'))
+      sendRedirect(res, connectorErrorRedirect('CONNECTOR_UNAVAILABLE', provider))
       return
     }
     await completeDeclarativeOauth(res, ctx, {
@@ -675,7 +682,7 @@ async function handleOauthCallback(
       provider,
       code: err instanceof ConnectorError ? err.code : 'INTERNAL',
     })
-    sendRedirect(res, connectorErrorRedirect(codeOut))
+    sendRedirect(res, connectorErrorRedirect(codeOut, provider))
   }
 }
 
@@ -820,7 +827,7 @@ async function completeDeclarativeOauth(
       code:
         err instanceof ConnectorError || err instanceof ConnectorSpecError ? err.code : 'INTERNAL',
     })
-    sendRedirect(res, connectorErrorRedirect(codeOut))
+    sendRedirect(res, connectorErrorRedirect(codeOut, provider))
   }
 }
 

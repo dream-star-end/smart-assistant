@@ -20,7 +20,6 @@ import {
   MarketplaceWorkspaceView,
   MemoryWorkspaceView,
   PinnedHudStack,
-  PluginsSkillsWorkspaceView,
   PluginsWorkspaceView,
   ProjectHome,
   QuickAskWindow,
@@ -202,7 +201,6 @@ const ROUTER_VIEWS: AppRouterViews = {
   ExpertsWorkspaceView,
   SkillsWorkspaceView,
   PluginsWorkspaceView,
-  PluginsSkillsWorkspaceView,
   AutomationsWorkspaceView,
   MemoryWorkspaceView,
   MarketplaceWorkspaceView,
@@ -368,10 +366,17 @@ export function App() {
       writeSessionServiceTier(id, null);
       clearSessionSwarmMode(id);
     },
-    onActiveSessionDeleted: () => { setMessages([]); setChatError(null); },
+    onActiveSessionDeleted: () => { setMessages([]); setChatError(null); setActiveExpertTeam(null); },
     holdAutoSelect: pendingRouteSession !== null,
   });
-  const { sessions, setSessions, activeId, setActiveId, selectSession, newSession } = sessionList;
+  const { sessions, setSessions, activeId, setActiveId, selectSession: selectSessionRaw, newSession } = sessionList;
+  const selectSession = useCallback(
+    (id: string) => {
+      setActiveExpertTeam(null);
+      selectSessionRaw(id);
+    },
+    [selectSessionRaw],
+  );
 
   const draftProjectRef = useRef<string | null>(null);
   const [draftProjectId, setDraftProjectIdState] = useState<string | null>(null);
@@ -379,9 +384,17 @@ export function App() {
     draftProjectRef.current = projectId;
     setDraftProjectIdState(projectId);
   }, []);
-  const handleNew = useCallback(() => { setDraftProject(null); newSession(); }, [newSession, setDraftProject]);
+  const handleNew = useCallback(() => {
+    setDraftProject(null);
+    setActiveExpertTeam(null);
+    newSession();
+  }, [newSession, setDraftProject]);
   const newSessionInProject = useCallback(
-    (projectId: string) => { setDraftProject(projectId); newSession(); },
+    (projectId: string) => {
+      setDraftProject(projectId);
+      setActiveExpertTeam(null);
+      newSession();
+    },
     [newSession, setDraftProject],
   );
 
@@ -526,6 +539,7 @@ export function App() {
     demo, handleNew, inWorkspace: navActions.inWorkspace, publicCfgRetryNonce: publicFlags.publicCfgRetryNonce,
     refreshMe, routingEnabled, setComposerPrefill: overlays.setComposerPrefill,
     setLockedModels: catalog.setLockedModels, openPluginsSkills,
+    setManageAutoAuthorizePluginSlug: overlays.setManageAutoAuthorizePluginSlug,
     setModelPrefs: catalog.setModelPrefs, setModels: catalog.setModels,
     setModelsLoading: catalog.setModelsLoading, setMyAgents, setPreferenceEffort: catalog.setPreferenceEffort,
     setPublicCfg: publicFlags.setPublicCfg, setPublicCfgRetryNonce: publicFlags.setPublicCfgRetryNonce,
@@ -632,7 +646,8 @@ export function App() {
       const activeEntry = activeId ? sessions.find((s) => s.id === activeId) : undefined;
       const hasHistory = Boolean(activeEntry && activeEntry.messageCount > 0);
       if (hasHistory && (nextAgent.id !== agent.id || Boolean(teamPreset))) {
-        handleNew();
+        setDraftProject(null);
+        newSession();
       } else if (!demo && activeId && nextAgent.id !== agent.id) {
         chat.switchAgent(activeId, nextAgent.id);
       }
@@ -641,8 +656,8 @@ export function App() {
       }
     },
     [
-      activeId, agent.id, chat, demo, handleNew, modelCollab, overlays,
-      sessions, setBoardOpen, setSwarmMode, swarmMode, swarmSupported,
+      activeId, agent.id, chat, demo, modelCollab, newSession, overlays,
+      sessions, setBoardOpen, setDraftProject, setSwarmMode, swarmMode, swarmSupported,
     ],
   );
 
@@ -713,12 +728,17 @@ export function App() {
     }
   }, [activeId, toast]);
 
+  const handleOpenSettingsHotkey = useCallback(() => {
+    navActions.openSettings("preferences");
+  }, [navActions.openSettings]);
+
   useGlobalAppHotkeys({
     inWorkspace: navActions.inWorkspace, demo, gateAccess: gate.access, wsMessageCount: wsMessages.length,
     paneToggleRef: pane.paneToggleRef, handleNew, setBoardOpen, setPaletteOpen: overlays.setPaletteOpen,
     setFindOpen: overlays.setFindOpen, setQuickAsk: overlays.setQuickAsk,
     hotkeyOverrides: catalog.modelPrefs.hotkeys,
     onToggleSidebar: handleToggleSidebarHotkey, onCopyLink: handleCopyLinkHotkey,
+    onOpenSettings: handleOpenSettingsHotkey,
   });
 
   const activeSess = !demo && activeId ? chat.getSession(activeId) : undefined;
@@ -813,7 +833,7 @@ export function App() {
   useAppRouteSync({
     routingEnabled, inWorkspace: navActions.inWorkspace, activeId, sessions,
     serverListSettled: sessionList.serverListSettled, pendingRouteSession, setPendingRouteSession,
-    selectSession, onPopToRoot: () => { setActiveId(undefined); setMessages([]); setChatError(null); },
+    selectSession, onPopToRoot: () => { setActiveId(undefined); setMessages([]); setChatError(null); setActiveExpertTeam(null); },
     overlays, boardOpen, setBoardOpenState, sitesOpen, setSitesOpenState, activeSiteSlug,
     setActiveSiteSlug, openSites, libraryOpen, setLibraryOpenState,
     expertsOpen, setExpertsOpenState,
@@ -1067,6 +1087,18 @@ export function App() {
           chatGptProxyEnabled: featureProbes.chatGptProxyEnabled, gated, openSites, openExperts, swarmUi,
           swarmSupported, swarmMode, toggleSwarmMode: () => toggleSwarmMode(), handleCompactSession,
         })}
+        openLibrary={demo ? undefined : openLibrary}
+        openSettings={navActions.openSettings}
+        onToggleTheme={cycle}
+        onTogglePane={paneSync.paneAvailable && !demo ? paneSync.togglePane : undefined}
+        onFindInSession={
+          demo || wsMessages.length === 0
+            ? undefined
+            : () => {
+                setBoardOpen(false);
+                overlays.setFindOpen(true);
+              }
+        }
       />
       <AppWorkspaceOverlays
         views={ROUTER_VIEWS} tutorialProps={tutorialProps} confirmDialogEl={confirmDialogEl}

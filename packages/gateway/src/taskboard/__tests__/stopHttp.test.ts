@@ -336,3 +336,29 @@ test('agent cancel with audit returns 409 active_execution while a run is pendin
     })
   } finally { f.leave(); taskboardRunControls.finish(f.control); f.db.close() }
 })
+
+test('P0-1: human done/cancel/block with cancelRunningRun=true requests stop cleanly and returns stop_pending', async () => {
+  for (const action of ['done', 'cancel', 'block'] as const) {
+    const f = fixture()
+    try {
+      await serverFor({ db: f.db, actor: 'human' }, async (base) => {
+        const res = await post(base, `/api/board/tickets/${f.ticket.id}/${action}`, {
+          expectedVersion: f.ticket.version,
+          cancelRunningRun: true,
+          ...(action === 'block' ? { reason: '先暂停' } : {}),
+        })
+        assert.equal(res.status, 409, `${action}: ${JSON.stringify(res.body)}`)
+        assert.equal(res.body.code, 'stop_pending', action)
+        assert.equal(f.control.signal.aborted, true, action)
+        assert.equal(getTicket(f.db, f.ticket.id)!.status, 'blocked', action)
+        assert.equal(res.body.detail?.runId, f.run.id, action)
+      })
+    } finally {
+      if (taskboardRunControls.get(f.run.id, f.ticket.id, f.run.leaseOwner!)) {
+        f.leave()
+        taskboardRunControls.finish(f.control)
+      }
+      f.db.close()
+    }
+  }
+})

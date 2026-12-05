@@ -55,7 +55,14 @@ import {
   useConfirm,
   useToast,
 } from "../ui";
-import { SkillAppIcon, SkillDetailModal } from "./SkillDetailModal";
+import { ProjectSkillOverlay } from "./ProjectSkillOverlay";
+import {
+  SkillAppIcon,
+  SkillDetailModal,
+  buildInstallRiskConfirmOptions,
+  evaluateSkillInstallSafety,
+  type MarketplaceDetailWithPrecheck,
+} from "./SkillDetailModal";
 import { SkillEditor, type WorkbenchTab } from "./SkillEditor";
 import { SKILL_RUN_MODEL } from "./SkillOptPanel";
 import { CreateSkillModal } from "./SkillsPanel";
@@ -266,6 +273,8 @@ export function SkillsWorkspaceView({
 
   const [localSkills, setLocalSkills] = useState<SkillSummary[]>([]);
   const [marketplaceCards, setMarketplaceCards] = useState<MarketplaceCard[]>([]);
+  const [searchedMarketCards, setSearchedMarketCards] = useState<MarketplaceCard[]>([]);
+  const [searchingMarket, setSearchingMarket] = useState(false);
   const [installedList, setInstalledList] = useState<MarketplaceInstalled[]>([]);
   const [agents, setAgents] = useState<MarketplaceMyAgent[]>([]);
   const [rates, setRates] = useState<ModelRates | null>(null);
@@ -291,6 +300,7 @@ export function SkillsWorkspaceView({
   const [archiveOpen, setArchiveOpen] = useState(false);
 
   const mineSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchSeqRef = useRef(0);
 
   const markBusy = useCallback((key: string, busy: boolean) => {
     setBusySlugs((prev) => {
@@ -367,20 +377,78 @@ export function SkillsWorkspaceView({
     };
   }, [auth, reloadTick]);
 
+  // 商店搜索：250ms 防抖请求服务端全量市场检索（突破首屏 Top 60 限制），请求序号防乱序回写
+  useEffect(() => {
+    const q = search.trim();
+    if (!auth || subView !== "home" || !q || typeof api.searchMarketplace !== "function") {
+      searchSeqRef.current += 1;
+      setSearchedMarketCards([]);
+      setSearchingMarket(false);
+      return;
+    }
+    const seq = ++searchSeqRef.current;
+    setSearchingMarket(true);
+    const timer = setTimeout(() => {
+      void api
+        .searchMarketplace(auth, q, "skill", 60)
+        .then((res) => {
+          if (searchSeqRef.current !== seq) return;
+          setSearchedMarketCards(res.results ?? []);
+        })
+        .catch(() => {
+          if (searchSeqRef.current !== seq) return;
+          setSearchedMarketCards([]);
+        })
+        .finally(() => {
+          if (searchSeqRef.current === seq) setSearchingMarket(false);
+        });
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [auth, search, subView]);
+
   const refreshData = useCallback(() => {
     setReloadTick((n) => n + 1);
   }, []);
+
+  const effectiveMarketplaceCards = useMemo(() => {
+    if (!search.trim() || subView !== "home" || searchedMarketCards.length === 0) {
+      return marketplaceCards;
+    }
+    const bySlug = new Map<string, MarketplaceCard>();
+    for (const card of marketplaceCards) {
+      bySlug.set(card.slug.toLowerCase(), card);
+    }
+    for (const card of searchedMarketCards) {
+      const key = card.slug.toLowerCase();
+      if (!bySlug.has(key)) {
+        bySlug.set(key, card);
+      }
+    }
+    return [...bySlug.values()];
+  }, [marketplaceCards, searchedMarketCards, search, subView]);
+
+  const serverMatchedSlugs = useMemo(() => {
+    const set = new Set<string>();
+    if (subView === "home" && search.trim()) {
+      for (const card of searchedMarketCards) {
+        set.add(card.slug.toLowerCase());
+      }
+    }
+    return set;
+  }, [searchedMarketCards, search, subView]);
 
   const allItems = useMemo(
     () =>
       buildUnifiedCatalog(
         localSkills,
-        marketplaceCards,
+        effectiveMarketplaceCards,
         installedList,
         optimisticInstalled,
         optimisticEnabled,
       ),
-    [localSkills, marketplaceCards, installedList, optimisticInstalled, optimisticEnabled],
+    [localSkills, effectiveMarketplaceCards, installedList, optimisticInstalled, optimisticEnabled],
   );
 
   // 「我的技能」列表：所有本地技能 + 用户已安装的社区技能（包含当前会话中刚停用的条目，方便立刻拨回）
@@ -408,6 +476,7 @@ export function SkillsWorkspaceView({
   const matchesSearch = useCallback(
     (item: StoreSkillItem) => {
       if (!normalizedQuery) return true;
+      if (serverMatchedSlugs.has(item.id)) return true;
       return (
         item.displayName.toLowerCase().includes(normalizedQuery) ||
         item.slug.toLowerCase().includes(normalizedQuery) ||
@@ -416,7 +485,7 @@ export function SkillsWorkspaceView({
         item.tags.some((t) => t.toLowerCase().includes(normalizedQuery))
       );
     },
-    [normalizedQuery],
+    [normalizedQuery, serverMatchedSlugs],
   );
 
   // 横向精选卡行：取前 6 个高权重技能（搜索时隐藏，聚焦检索结果）
@@ -443,39 +512,57 @@ export function SkillsWorkspaceView({
     [allItems, selectedItemId],
   );
 
-  /** 一键静默安装社区技能（默认装给主助手，绝不弹选择智能体框打断用户）。 */
+  /**
+   * 安装社区技能（默认装给主助手）：
+   * - 纯文本无风险技能保持一键静默直装；
+   * - 命中安全预检风险或包含 scripts/ 可执行脚本时弹出轻量中文确认框，确认后再安装。
+   */
   const installMarketplaceSkill = useCallback(
     async (item: StoreSkillItem): Promise<boolean> => {
       if (!auth) return false;
       const key = item.id;
       if (busySlugs.has(key)) return false;
       markBusy(key, true);
-      setOptimisticInstalled((prev) => ({ ...prev, [key]: true }));
-      setOptimisticEnabled((prev) => ({ ...prev, [key]: true }));
+      let optimisticApplied = false;
       try {
-        const detail = await api.getMarketplaceDetail(auth, item.slug);
+        const detail = (await api.getMarketplaceDetail(
+          auth,
+          item.slug,
+        )) as MarketplaceDetailWithPrecheck;
+        const safety = evaluateSkillInstallSafety(detail);
+        if (safety.needsConfirm) {
+          const confirmed = await confirmDialog(
+            buildInstallRiskConfirmOptions(item.displayName, safety),
+          );
+          if (!confirmed) return false;
+        }
+        optimisticApplied = true;
+        setOptimisticInstalled((prev) => ({ ...prev, [key]: true }));
+        setOptimisticEnabled((prev) => ({ ...prev, [key]: true }));
         await api.installMarketplace(auth, detail.versionId, ["main"]);
         toast(`已安装并启用技能「${item.displayName}」`, "success");
         refreshData();
         return true;
       } catch (e) {
-        setOptimisticInstalled((prev) => {
-          const next = { ...prev };
-          delete next[key];
-          return next;
-        });
-        setOptimisticEnabled((prev) => {
-          const next = { ...prev };
-          delete next[key];
-          return next;
-        });
+        if (optimisticApplied) {
+          setOptimisticInstalled((prev) => {
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
+          setOptimisticEnabled((prev) => {
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
+        }
         toast(apiErrorMessage(e, "安装技能失败"), "error");
         return false;
       } finally {
         markBusy(key, false);
       }
     },
-    [auth, busySlugs, markBusy, toast, refreshData],
+    [auth, busySlugs, confirmDialog, markBusy, toast, refreshData],
   );
 
   /** 一键启停技能（乐观更新 + 失败自动回滚）。 */
@@ -1142,6 +1229,9 @@ export function SkillsWorkspaceView({
             </span>
           </button>
 
+          {/* 工作项目作用域下展示折叠式「项目专属技能」管理区（非工作作用域自动不渲染） */}
+          <ProjectSkillOverlay auth={auth} agents={agents} className="mx-0 mb-0" />
+
           {loading ? (
             <div className="space-y-5">
               <div className="flex gap-3 overflow-hidden">
@@ -1232,8 +1322,9 @@ export function SkillsWorkspaceView({
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="text-lg font-semibold tracking-tight text-fg">推荐</h2>
                   {normalizedQuery && (
-                    <span className="text-caption tabular-nums text-faint">
-                      匹配 {recommendedItems.length} 个技能
+                    <span className="inline-flex items-center gap-1.5 text-caption tabular-nums text-faint">
+                      {searchingMarket && <Spinner size={12} />}
+                      {searchingMarket ? "正在检索社区技能…" : `匹配 ${recommendedItems.length} 个技能`}
                     </span>
                   )}
                 </div>
@@ -1270,29 +1361,39 @@ export function SkillsWorkspaceView({
                 </fieldset>
 
                 {recommendedItems.length === 0 ? (
-                  <div className="oc-skill-store-card py-8">
-                    <EmptyState
-                      icon={SearchX}
-                      title="没有找到匹配的技能"
-                      hint={
-                        normalizedQuery
-                          ? `没有名称、简介或标签包含「${search.trim()}」的技能。`
-                          : "当前分类下暂时没有技能。"
-                      }
-                      action={
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => {
-                            setSearch("");
-                            setActiveCategory("all");
-                          }}
-                        >
-                          重置筛选
-                        </Button>
-                      }
-                    />
-                  </div>
+                  searchingMarket ? (
+                    <div
+                      data-testid="skills-search-loading"
+                      className="oc-skill-store-card flex items-center justify-center gap-2 py-8 text-body text-muted"
+                    >
+                      <Spinner size={16} />
+                      <span>正在检索社区技能…</span>
+                    </div>
+                  ) : (
+                    <div className="oc-skill-store-card py-8">
+                      <EmptyState
+                        icon={SearchX}
+                        title="没有找到匹配的技能"
+                        hint={
+                          normalizedQuery
+                            ? `没有名称、简介或标签包含「${search.trim()}」的技能。`
+                            : "当前分类下暂时没有技能。"
+                        }
+                        action={
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => {
+                              setSearch("");
+                              setActiveCategory("all");
+                            }}
+                          >
+                            重置筛选
+                          </Button>
+                        }
+                      />
+                    </div>
+                  )
                 ) : (
                   <ul
                     data-testid="skills-recommended-list"

@@ -20,6 +20,7 @@ import type { AuthSession, CronJob } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import {
   CronForm,
+  type CronProjectOption,
   FALLBACK_DELIVER_SELECT,
   NextRunMeta,
   deliverCopy,
@@ -127,6 +128,8 @@ const SCHEDULED_TEMPLATES: ReadonlyArray<QuickTemplate> = [
 
 export interface ScheduledTasksTabProps {
   auth: AuthSession;
+  projects?: ReadonlyArray<CronProjectOption>;
+  defaultBoardProjectId?: string | null;
   createNonce?: number;
   onAskInChat?: (text: string) => void;
   onActiveCountChange?: (count: number) => void;
@@ -134,6 +137,8 @@ export interface ScheduledTasksTabProps {
 
 export function ScheduledTasksTab({
   auth,
+  projects,
+  defaultBoardProjectId = null,
   createNonce = 0,
   onAskInChat,
   onActiveCountChange,
@@ -690,6 +695,8 @@ export function ScheduledTasksTab({
             job={modalState.job}
             seed={modalState.seed}
             deliverSelect={deliverSelect}
+            projects={projects}
+            defaultBoardProjectId={defaultBoardProjectId}
             simplified
             onCancel={() => setModalState((cur) => ({ open: false, nonce: cur.nonce }))}
             onSaved={(saved) => handleSaved(saved, Boolean(modalState.job))}

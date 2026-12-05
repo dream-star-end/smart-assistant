@@ -504,3 +504,63 @@ describe("技能工作台 删除入口(OCV5-360:删除从列表行挪进工作�
     expect(screen.queryByRole("button", { name: "删除技能" })).not.toBeInTheDocument();
   });
 });
+
+describe("SkillEditor 二进制与截断文件只读保护（P0-5）", () => {
+  test("isBinary 与 truncated 文件禁止进入可写 Textarea，展示安全只读占位且绝不触发误保存", async () => {
+    const detailWithUnsafeFiles: SkillDetail = {
+      ...DETAIL,
+      files: ["SKILL.md", "assets/logo.png", "references/huge.txt", "references/normal.md"],
+    };
+    const putFile = vi.spyOn(api, "putSkillFile").mockResolvedValue({ ok: true });
+    vi.spyOn(api, "getSkill").mockResolvedValue(detailWithUnsafeFiles);
+    vi.spyOn(api, "listMyAgents").mockResolvedValue([]);
+    vi.spyOn(api, "getSkillHistory").mockResolvedValue({ history: [], writable: true });
+    vi.spyOn(api, "getSkillFile").mockImplementation(async (_a, _n, path) => {
+      if (path === "assets/logo.png") {
+        return { path, content: "", size: 12288, isBinary: true };
+      }
+      if (path === "references/huge.txt") {
+        return { path, content: "前段预览文本", size: 1048576, truncated: true };
+      }
+      return { path, content: "正常文本", size: 12 };
+    });
+
+    render(
+      <SkillEditor
+        auth={auth}
+        skillName={detailWithUnsafeFiles.name}
+        open
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+      />,
+    );
+
+    await screen.findByDisplayValue("原始正文");
+
+    // 1) 二进制文件：显示只读占位卡片，不渲染可写 textarea，保存按钮保持禁用
+    await pickAux(/^logo\.png/);
+    const binaryCard = await screen.findByTestId("skill-editor-binary-file-card");
+    expect(binaryCard).toHaveTextContent("assets/logo.png");
+    expect(binaryCard).toHaveTextContent("12.0 KB");
+    expect(document.getElementById("skill-editor-aux-editor")).toBeNull();
+    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+
+    // 2) 截断文件：显示只读警告与预览，不渲染可写 textarea
+    fireEvent.click(screen.getByRole("button", { name: /^huge\.txt/ }));
+    const truncatedCard = await screen.findByTestId("skill-editor-truncated-file-card");
+    expect(truncatedCard).toHaveTextContent("1.0 MB");
+    expect(truncatedCard).toHaveTextContent("前段预览文本");
+    expect(document.getElementById("skill-editor-aux-editor")).toBeNull();
+    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+
+    // 3) 正常文本文件仍可正常编辑和保存，且 putSkillFile 绝不会写 binary/truncated 文件
+    fireEvent.click(screen.getByRole("button", { name: /^normal\.md/ }));
+    const editor = await screen.findByDisplayValue("正常文本");
+    fireEvent.change(editor, { target: { value: "更新后的正常文本" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存（1）" }));
+    await waitFor(() =>
+      expect(putFile).toHaveBeenCalledWith(auth, detailWithUnsafeFiles.name, "references/normal.md", "更新后的正常文本"),
+    );
+    expect(putFile).toHaveBeenCalledTimes(1);
+  });
+});

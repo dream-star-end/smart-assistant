@@ -538,4 +538,17 @@ describe("CommandPalette", () => {
       window.matchMedia = origMatchMedia;
     }
   });
+
+  it("支持打开资料库动作并命中中文与英文关键词（导航 A-P0-2）", () => {
+    const onOpenLibrary = vi.fn();
+    const { input } = setup({ onOpenLibrary });
+
+    type(input, ">资料库");
+    expect(keys()).toEqual(["action:open-library"]);
+    fireEvent.click(screen.getByRole("option", { name: /打开资料库/ }));
+    expect(onOpenLibrary).toHaveBeenCalledTimes(1);
+
+    type(input, ">library");
+    expect(keys()).toEqual(["action:open-library"]);
+  });
 });

@@ -5,7 +5,7 @@ import { api } from "../../lib/api";
 import { createMemoryAuthSession } from "../../lib/authSession";
 import { CHAT_CREATE_TEMPLATES } from "../../lib/chatCreateTemplates";
 import type { AuthSession, SkillDetail, SkillSummary } from "../../lib/types";
-import { SkillsPanel } from "./SkillsPanel";
+import { CreateSkillModal, SkillsPanel } from "./SkillsPanel";
 
 const auth: AuthSession = createMemoryAuthSession(() => {}, "tok");
 
@@ -229,5 +229,38 @@ describe("SkillsPanel 行(OCV5-360:整行一个点按目标)", () => {
     expect(screen.queryByRole("combobox", { name: /项目范围/ })).toBeNull();
     expect(screen.queryByText(/项目专用技能/)).toBeNull();
     expect(screen.getByRole("button", { name: /已收纳/ })).toBeInTheDocument();
+  });
+});
+
+describe("CreateSkillModal Slug 校验与后端契约对齐（P0-2）", () => {
+  test("拒绝含下划线 _ 的 slug 并禁用提交，仅允许小写字母、数字和连字符", async () => {
+    const createSkill = vi.spyOn(api, "createSkill").mockResolvedValue({ ok: true });
+    const onCreated = vi.fn();
+    render(<CreateSkillModal auth={auth} open onClose={vi.fn()} onCreated={onCreated} />);
+
+    expect(screen.getByText("小写字母、数字或连字符（如 weekly-report）")).toBeInTheDocument();
+    const slugInput = screen.getByPlaceholderText("weekly-report");
+    const descInput = screen.getByPlaceholderText(/整理本周工作进展/);
+    const submitBtn = screen.getByRole("button", { name: "创建技能" });
+
+    fireEvent.change(descInput, { target: { value: "自动生成周报" } });
+    fireEvent.change(slugInput, { target: { value: "weekly_report" } });
+
+    expect(screen.getByText("请输入 2~63 位小写字母、数字或连字符")).toBeInTheDocument();
+    expect(submitBtn).toBeDisabled();
+
+    fireEvent.change(slugInput, { target: { value: "weekly-report" } });
+    expect(screen.queryByText("请输入 2~63 位小写字母、数字或连字符")).not.toBeInTheDocument();
+    expect(submitBtn).toBeEnabled();
+
+    fireEvent.click(submitBtn);
+    await waitFor(() =>
+      expect(createSkill).toHaveBeenCalledWith(
+        auth,
+        "weekly-report",
+        expect.objectContaining({ description: "自动生成周报" }),
+      ),
+    );
+    expect(onCreated).toHaveBeenCalledTimes(1);
   });
 });

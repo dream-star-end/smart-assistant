@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { renderHook } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import type { PublicModel } from "../lib/types";
-import { isDraftPreparationEnabled } from "./useAppSessionEffects";
+import { isDraftPreparationEnabled, useGlobalAppHotkeys } from "./useAppSessionEffects";
 
 const CODEX_MODELS: PublicModel[] = [
   { id: "gpt-6.2-astra", display_name: "GPT-6.2-Astra", engine: "codex" },
@@ -41,5 +42,39 @@ describe("isDraftPreparationEnabled (OCV5-998)", () => {
     expect(isDraftPreparationEnabled(makeBaseInput({ automationsOpen: true }))).toBe(false);
     expect(isDraftPreparationEnabled(makeBaseInput({ memoryOpen: true }))).toBe(false);
     expect(isDraftPreparationEnabled(makeBaseInput({ marketOpen: true }))).toBe(false);
+  });
+});
+
+describe("useGlobalAppHotkeys（导航 A-P0-3）", () => {
+  it("⌘⇧, 仅在工作区内触发 onOpenSettings", () => {
+    const onOpenSettings = vi.fn();
+    const { rerender } = renderHook(
+      ({ inWorkspace }: { inWorkspace: boolean }) =>
+        useGlobalAppHotkeys({
+          inWorkspace,
+          demo: false,
+          gateAccess: true,
+          wsMessageCount: 0,
+          paneToggleRef: { current: null },
+          handleNew: vi.fn(),
+          setBoardOpen: vi.fn(),
+          setPaletteOpen: vi.fn(),
+          setFindOpen: vi.fn(),
+          setQuickAsk: vi.fn(),
+          onOpenSettings,
+        }),
+      { initialProps: { inWorkspace: false } },
+    );
+
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "<", code: "Comma", metaKey: true, shiftKey: true }),
+    );
+    expect(onOpenSettings).not.toHaveBeenCalled();
+
+    rerender({ inWorkspace: true });
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "<", code: "Comma", metaKey: true, shiftKey: true }),
+    );
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
 });

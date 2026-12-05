@@ -460,6 +460,7 @@ export function SiteAdvancedTab({
           auth={auth}
           slug={site.slug}
           site={site}
+          canEdit={canEdit}
           onAskAgent={onAskAgent}
         />
       )}

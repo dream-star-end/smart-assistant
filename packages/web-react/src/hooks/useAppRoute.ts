@@ -1,6 +1,10 @@
 import { useEffect, useRef } from 'react'
 import { isStudioPath } from '../lib/studio/path'
-import { type ProductFeatureId, isProductFeatureId } from '../lib/productCapabilities'
+import {
+  type ProductFeatureId,
+  type SettingsDestinationSection,
+  isProductFeatureId,
+} from '../lib/productCapabilities'
 import { TICKET_TYPES, type TicketType } from "../lib/taskboardFeature"
 import { type TutorialCaseId, parseTutorialCaseId } from '../lib/tutorialCaseId'
 import { SIGNATURE_WORK_IDS, type SignatureWorkId } from '../lib/tutorialSignatureWorkIds'
@@ -315,6 +319,24 @@ export function parsePanelParam(sp: URLSearchParams): PanelParam | null {
     : null
 }
 
+const SETTINGS_SECTIONS: ReadonlySet<string> = new Set<SettingsDestinationSection>([
+  'account',
+  'usage',
+  'api-access',
+  'preferences',
+  'memory',
+  'hotkeys',
+  'feedback',
+  'about',
+])
+
+/** `?panel=settings&section=` → 设置中心分区；非 settings 或未知分区返回 null。 */
+export function parseSettingsSection(sp: URLSearchParams): SettingsDestinationSection | null {
+  if (parsePanelParam(sp) !== 'settings') return null
+  const v = sp.get('section')
+  return v && SETTINGS_SECTIONS.has(v) ? (v as SettingsDestinationSection) : null
+}
+
 const COMMUNITY_TUTORIAL_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
 
 /** `?panel=help&community=` → 公开教程 id；非 help / 非法 id 返回 null。 */
@@ -402,6 +424,7 @@ export type LocationRoute = {
   studio: boolean
   routingEnabled: boolean
   panel: PanelParam | null
+  settingsSection: SettingsDestinationSection | null
   tutorialCommunity: string | null
   tutorialCase: TutorialCaseId | null
   tutorialTopic: ProductFeatureId | null
@@ -428,6 +451,7 @@ export function readLocationRoute(loc: { pathname: string; search: string }): Lo
     studio,
     routingEnabled,
     panel: routingEnabled ? parsePanelParam(params) : null,
+    settingsSection: routingEnabled ? parseSettingsSection(params) : null,
     tutorialCommunity,
     tutorialCase,
     tutorialTopic:
@@ -470,12 +494,13 @@ export type TutorialPanelExtras = {
   tab?: TutorialTab | null
   work?: TutorialWorkId | null
   step?: number | null
+  settingsSection?: SettingsDestinationSection | null
 }
 
 /**
  * 保留其他 query；community/case/topic 互斥；无选择即案例总览；离开 help 时全部清理。
  * `extras`：`work` 只在没有 community/case/topic 时写（作品详情本身就是案例展厅页签，故不再写 tab）；
- * `tab` 只在没有 work 时写；`step` 只跟着 topic 走。
+ * `tab` 只在没有 work 时写；`step` 只跟着 topic 走；`settingsSection` 只在 `panel=settings` 且非默认 `account` 时写。
  */
 export function withPanelParams(
   input: URLSearchParams,
@@ -491,6 +516,15 @@ export function withPanelParams(
   next.delete('tab')
   next.delete('work')
   next.delete('step')
+  next.delete('section')
+  if (
+    panel === 'settings' &&
+    extras?.settingsSection &&
+    extras.settingsSection !== 'account' &&
+    SETTINGS_SECTIONS.has(extras.settingsSection)
+  ) {
+    next.set('section', extras.settingsSection)
+  }
   if (panel === 'help' && communityId) {
     next.set('community', communityId)
     next.delete('case')
@@ -560,6 +594,8 @@ export type UseAppRouteOptions = {
   onPopToRoot: () => void
   /** 当前打开的面板（App 派生；顶层中心互斥并按单一优先级镜像）。 */
   activePanel: PanelParam | null
+  /** settings 打开时的当前分区（非默认 account 时镜像到 `?panel=settings&section=`）。 */
+  activeSettingsSection?: SettingsDestinationSection | null
   /** help 打开时的旧版功能教程；案例总览/案例详情为 null。 */
   activeTopic?: ProductFeatureId | null
   /** help 打开时的案例；功能教程/案例总览为 null。 */
@@ -572,13 +608,18 @@ export type UseAppRouteOptions = {
   activeTutorialWork?: TutorialWorkId | null
   /** help 打开某篇功能教程时的目标步骤（深链 `step=`，1 起）；无则 null。 */
   activeTutorialStep?: number | null
-  /** popstate 反灌面板/query（外部 help 深链恢复时使用）。 */
+  /** popstate 反灌面板/query（外部 help / settings 深链恢复时使用）。 */
   onPopPanel?: (
     panel: PanelParam | null,
     topic: ProductFeatureId | null,
     caseId: TutorialCaseId | null,
     communityId: string | null,
-    extras: { tab: TutorialTab | null; work: TutorialWorkId | null; step: number | null },
+    extras: {
+      tab: TutorialTab | null
+      work: TutorialWorkId | null
+      step: number | null
+      settingsSection?: SettingsDestinationSection | null
+    },
   ) => void
   /** 当前工作区。缺省 chat，保持旧调用方零改动。 */
   workspace?: WorkspaceView
@@ -626,7 +667,7 @@ export type UseAppRouteOptions = {
 
 export function useAppRoute(opts: UseAppRouteOptions): void {
   const { enabled, inWorkspace, activeId, sessions, serverListSettled, pendingSessionId } = opts
-  const { activePanel, activeTopic, activeCase, activeCommunity } = opts
+  const { activePanel, activeSettingsSection, activeTopic, activeCase, activeCommunity } = opts
   const { activeTutorialTab, activeTutorialWork, activeTutorialStep } = opts
   // 回调/最新值经 ref 镜像（App 每渲染传新闭包；popstate 监听只挂一次仍读最新）。
   const cbRef = useRef(opts)
@@ -645,6 +686,7 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
       const legacyMarketRedirect = resolveLegacyMarketRedirect(location.pathname, query)
       const poppedMarketTab = legacyMarketRedirect ? null : parseMarketPath(location.pathname)
       const legacyMarketPop = !legacyMarketRedirect && !poppedMarketTab && poppedPanel === 'market'
+      const poppedSettingsSection = parseSettingsSection(query)
       cbRef.current.onPopPanel?.(
         legacyMarketRedirect || legacyMarketPop || poppedPanel === 'market' ? null : poppedPanel,
         parseTutorialTopic(query),
@@ -654,6 +696,7 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
           tab: parseTutorialTab(query),
           work: parseTutorialWork(query),
           step: parseTutorialStep(query),
+          ...(poppedSettingsSection ? { settingsSection: poppedSettingsSection } : {}),
         },
       )
       const id = parseSessionPath(location.pathname)
@@ -728,6 +771,11 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
         cbRef.current.onPopWorkspace?.('automations')
       } else if (parseMemoryPath(location.pathname)) {
         cbRef.current.onPopWorkspace?.('memory')
+        const normalized = withPanelParams(query, 'settings', null, null, null, {
+          settingsSection: 'memory',
+        })
+        const q = normalized.toString()
+        history.replaceState({}, '', `/${q ? `?${q}` : ''}${location.hash}`)
       } else if (location.pathname === '/computer' || location.pathname.startsWith('/computer/')) {
         // 已下线的旧书签 `/computer` 安全回落至 `/`，不白屏不报错。
         cbRef.current.onPopWorkspace?.('chat')
@@ -892,6 +940,7 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
       tab: activeTutorialTab,
       work: activeTutorialWork,
       step: activeTutorialStep,
+      settingsSection: activeSettingsSection,
     })
     if (hadLegacyMarket) next.delete('kind')
     const q = next.toString()
@@ -900,6 +949,7 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
   }, [
     enabled,
     activePanel,
+    activeSettingsSection,
     activeTopic,
     activeCase,
     activeCommunity,

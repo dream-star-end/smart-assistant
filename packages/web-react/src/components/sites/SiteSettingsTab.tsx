@@ -130,7 +130,12 @@ export function SiteSettingsTab({
   const [passwordDraft, setPasswordDraft] = useState("");
   const [savingVisibility, setSavingVisibility] = useState(false);
   const [passwordErr, setPasswordErr] = useState<string | null>(null);
-  const [deletingSite, setDeletingSite] = useState(false);
+  const [deleteDialog, setDeleteDialog] = useState({
+    open: false,
+    confirmSlug: "",
+    busy: false,
+    err: null as string | null,
+  });
 
   const [internalDrawerOpen, setInternalDrawerOpen] = useState(false);
   const [internalOverrideSection, setInternalOverrideSection] =
@@ -173,7 +178,7 @@ export function SiteSettingsTab({
     setPasswordDraft("");
     setSavingTitle(false);
     setSavingVisibility(false);
-    setDeletingSite(false);
+    setDeleteDialog({ open: false, confirmSlug: "", busy: false, err: null });
     setInternalDrawerOpen(false);
   });
 
@@ -348,29 +353,32 @@ export function SiteSettingsTab({
     }
   }
 
-  async function handleDeleteSite() {
-    if (ownerMutationBlocked || deletingSite) return;
-    const gen = guard.currentGen();
+  function openDeleteSiteDialog() {
+    if (ownerMutationBlocked || deleteDialog.busy) return;
+    setDeleteDialog({ open: true, confirmSlug: "", busy: false, err: null });
+  }
+
+  async function submitDeleteSite(e: FormEvent) {
+    e.preventDefault();
+    if (ownerMutationBlocked || deleteDialog.busy) return;
     const originSlug = site.slug;
     const originTitle = site.title;
-    const choice = await confirmDialog({
-      title: `永久删除网站「${originTitle}」？`,
-      body: `删除后网址 ${originSlug}.${baseDomain} 将立即失效，网站内容与已保存数据将一并清空且无法恢复。`,
-      confirmText: "删除网站",
-      danger: true,
-    });
-    if (choice !== true || !guard.isCurrent(gen)) return;
-    setDeletingSite(true);
+    if (deleteDialog.confirmSlug.trim() !== originSlug) return;
+    const gen = guard.currentGen();
+    setDeleteDialog((d) => ({ ...d, busy: true, err: null }));
     try {
       await sitesApi.deleteSite(auth, originSlug);
       if (!guard.isCurrent(gen)) return;
+      setDeleteDialog({ open: false, confirmSlug: "", busy: false, err: null });
       toast(`已删除网站「${originTitle}」`, "success");
       onSiteDeleted(originSlug);
     } catch (err) {
       if (!guard.isCurrent(gen)) return;
-      toast(apiErrorMessage(err, "删除网站失败"), "error");
+      const message = apiErrorMessage(err, "删除网站失败");
+      setDeleteDialog((d) => ({ ...d, err: message }));
+      toast(message, "error");
     } finally {
-      if (guard.isCurrent(gen)) setDeletingSite(false);
+      if (guard.isCurrent(gen)) setDeleteDialog((d) => ({ ...d, busy: false }));
     }
   }
 
@@ -701,7 +709,7 @@ export function SiteSettingsTab({
             auth={auth}
             site={site}
             readOnly={readOnly}
-            canEditBasic={canEditBasic}
+            isOwner={isOwner}
             onSiteUpdated={onSiteUpdated}
           />
         </div>
@@ -746,11 +754,11 @@ export function SiteSettingsTab({
             <Button
               variant="danger"
               size="sm"
-              disabled={ownerMutationBlocked || deletingSite}
-              onClick={() => void handleDeleteSite()}
+              disabled={ownerMutationBlocked || deleteDialog.busy}
+              onClick={openDeleteSiteDialog}
               className="rounded-full"
             >
-              {deletingSite ? "删除中…" : "删除网站"}
+              {deleteDialog.busy ? "删除中…" : "删除网站"}
             </Button>
           </div>
         </section>
@@ -799,6 +807,7 @@ export function SiteSettingsTab({
       />
 
       <SiteSettingsDialogs
+        auth={auth}
         site={site}
         primaryHost={primaryHost}
         baseDomain={baseDomain}
@@ -816,6 +825,13 @@ export function SiteSettingsTab({
         savingDomain={domain.busy}
         domainErr={domain.err}
         onSaveCustomDomain={(val) => void saveCustomDomain(val)}
+        deleteOpen={deleteDialog.open}
+        onCloseDelete={() => setDeleteDialog((d) => ({ ...d, open: false, err: null }))}
+        deleteConfirmSlug={deleteDialog.confirmSlug}
+        onDeleteConfirmSlugChange={(confirmSlug) => setDeleteDialog((d) => ({ ...d, confirmSlug, err: null }))}
+        deletingSite={deleteDialog.busy}
+        deleteErr={deleteDialog.err}
+        onSubmitDelete={(e) => void submitDeleteSite(e)}
       />
 
       {confirmDialogEl}

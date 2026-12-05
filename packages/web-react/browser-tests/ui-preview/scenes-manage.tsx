@@ -1,13 +1,14 @@
 /**
- * 「管理中心」视觉预览场景集（OCV5-1001 / OCV5-1025 拆分后对应各独立工作区：
- * MemoryWorkspaceView / AutomationsWorkspaceView / PluginsSkillsWorkspaceView）。
+ * 「管理中心」视觉预览场景集（OCV5-1001 / OCV5-1025 / OCV5-1040 拆分后对应各独立工作区：
+ * MemoryWorkspaceView / AutomationsWorkspaceView / PluginsWorkspaceView / SkillsWorkspaceView）。
  * mock 数据贴近真实中文场景；相对时间用固定偏移，绝对时间用固定 ISO。
  */
 import type { ReactNode } from "react";
 
 import { AutomationsWorkspaceView } from "../../src/components/manage/AutomationsWorkspaceView";
 import { MemoryWorkspaceView } from "../../src/components/manage/MemoryWorkspaceView";
-import { PluginsSkillsWorkspaceView } from "../../src/components/manage/PluginsSkillsWorkspaceView";
+import { PluginsWorkspaceView } from "../../src/components/manage/PluginsWorkspaceView";
+import { SkillsWorkspaceView } from "../../src/components/manage/SkillsWorkspaceView";
 import { ConnectorsTab } from "../../src/components/settings/ConnectorsTab";
 import { ApiError } from "../../src/lib/api";
 import { createMemoryAuthSession } from "../../src/lib/authSession";
@@ -133,14 +134,8 @@ const BASE: ApiMockTable = {
 function shell(tab: ManageTab): ReactNode {
   if (tab === "memory") return <MemoryWorkspaceView auth={auth} agentId="main" agents={AGENTS} />;
   if (tab === "cron") return <AutomationsWorkspaceView auth={auth} />;
-  return (
-    <PluginsSkillsWorkspaceView
-      auth={auth}
-      initialTab={tab === "skills" ? "skills" : "plugins"}
-      ConnectorsComponent={ConnectorsTab}
-      onOpenMarketplace={() => {}}
-    />
-  );
+  if (tab === "skills") return <SkillsWorkspaceView auth={auth} />;
+  return <PluginsWorkspaceView auth={auth} ConnectorsComponent={ConnectorsTab} />;
 }
 
 // ── 记忆（memdir 文件列表 + 用户画像） ───────────────────────────────────────

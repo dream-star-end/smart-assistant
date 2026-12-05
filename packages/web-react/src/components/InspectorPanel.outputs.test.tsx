@@ -270,6 +270,52 @@ describe("产出页", () => {
     expect(screen.queryByTestId("pane-fullscreen-dialog")).toBeNull();
   });
 
+  test("B-P0-1: 切换全屏影院模式与恢复不卸载 InspectorPanelContent，保留选中轮次/文件/视图模式与 StepDetail 下钻态", async () => {
+    const onClose = vi.fn();
+    render(<InspectorPanel messages={session()} width={440} onClose={onClose} />);
+    await outputsReady();
+
+    // 1. 翻回第 1 轮（多产物默认展示目录总览）-> 选中 style.css -> 切到「改动」视图，记录当前 detail-pane 实例
+    fireEvent.click(screen.getByLabelText("上一轮"));
+    expect(screen.getByTestId("outputs-turn-counter")).toHaveTextContent("第 1 / 2 轮");
+    const files = screen.getAllByTestId("outputs-file");
+    fireEvent.click(files[1] as HTMLElement);
+    expect(screen.getByTestId("outputs-hero-name")).toHaveTextContent("style.css");
+    fireEvent.click(screen.getByRole("radio", { name: "改动 1" }));
+    expect(screen.getAllByTestId("pane-file-change")).toHaveLength(1);
+    const paneBeforeFullscreen = screen.getByTestId("detail-pane");
+
+    // 2. 切入全屏影院模式再退出 -> DOM 实例保持同一挂载，第 1 轮 / style.css / 改动视图完整保留
+    fireEvent.click(screen.getByTestId("pane-fullscreen-toggle"));
+    const dialog = screen.getByTestId("pane-fullscreen-dialog");
+    expect(screen.getByTestId("detail-pane")).toBe(paneBeforeFullscreen);
+    expect(within(dialog).getByTestId("outputs-turn-counter")).toHaveTextContent("第 1 / 2 轮");
+    expect(within(dialog).getByTestId("outputs-hero-name")).toHaveTextContent("style.css");
+    expect(within(dialog).getAllByTestId("pane-file-change")).toHaveLength(1);
+
+    fireEvent.click(within(dialog).getByTestId("pane-fullscreen-toggle"));
+    expect(screen.queryByTestId("pane-fullscreen-dialog")).toBeNull();
+    expect(screen.getByTestId("detail-pane")).toBe(paneBeforeFullscreen);
+    expect(screen.getByTestId("outputs-turn-counter")).toHaveTextContent("第 1 / 2 轮");
+    expect(screen.getByTestId("outputs-hero-name")).toHaveTextContent("style.css");
+    expect(screen.getAllByTestId("pane-file-change")).toHaveLength(1);
+
+    // 3. 再次全屏并下钻到 StepDetail，按 Escape 退出全屏 -> 不触发 onClose，且 StepDetail 下钻态完整保留
+    fireEvent.click(screen.getByTestId("pane-fullscreen-toggle"));
+    const dialog2 = screen.getByTestId("pane-fullscreen-dialog");
+    fireEvent.click(within(dialog2).getByRole("button", { name: "查看这一步" }));
+    expect(within(dialog2).getByTestId("pane-step-counter")).toHaveTextContent("4 / 5");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("pane-fullscreen-dialog")).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId("detail-pane")).toBe(paneBeforeFullscreen);
+    expect(screen.getByTestId("pane-step-counter")).toHaveTextContent("4 / 5");
+
+    // 4. 返回产出页 -> 仍然停在第 1 轮
+    fireEvent.click(screen.getByRole("button", { name: /返回产出/ }));
+    expect(await screen.findByTestId("outputs-turn-counter")).toHaveTextContent("第 1 / 2 轮");
+  });
+
   test("OCV5-997: 空产出轮次的汇总跳转按钮统一使用「会话」术语", async () => {
     const msgs: ChatMessage[] = [
       user("u1", "写文件", TS),

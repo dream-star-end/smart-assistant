@@ -208,17 +208,21 @@ describe("EventTasksTab", () => {
     await waitFor(() => expect(testSpy).toHaveBeenCalledWith(auth, "github-push", undefined));
     expect(await within(firstCard).findByText("触发 8 次")).toBeInTheDocument();
 
-    // 展开接入示例并复制 curl、测试自定义 JSON
+    // 展开接入示例并复制 curl、测试自定义 JSON（P0-6：绝不在页面裸露明文密钥）
     fireEvent.click(screen.getByTestId("webhook-example-github-push"));
     const examplePanel = await screen.findByTestId("webhook-example-panel-github-push");
-    expect(examplePanel).toHaveTextContent("X-Webhook-Secret: whsec_secret_1234567890");
+    expect(examplePanel).toHaveTextContent("X-Webhook-Secret: <your-webhook-secret>");
+    expect(examplePanel).not.toHaveTextContent("whsec_secret_1234567890");
     expect(examplePanel).toHaveTextContent(expectedUrl);
 
     fireEvent.click(screen.getByTestId("webhook-copy-curl-github-push"));
     await waitFor(() =>
       expect(writeTextMock).toHaveBeenCalledWith(
-        expect.stringContaining(`curl -X POST "${expectedUrl}"`),
+        expect.stringContaining("X-Webhook-Secret: <your-webhook-secret>"),
       ),
+    );
+    expect(writeTextMock).not.toHaveBeenCalledWith(
+      expect.stringContaining("whsec_secret_1234567890"),
     );
 
     const jsonInput = screen.getByTestId("webhook-custom-json-github-push");
@@ -396,5 +400,38 @@ describe("EventTasksTab", () => {
     expect(screen.queryByTestId("event-webhook-records")).not.toBeInTheDocument();
     // 1 enabled webhook + 1 active knowledge_planet plugin = 2
     await waitFor(() => expect(onActiveCountChange).toHaveBeenCalledWith(2));
+  });
+
+  test("P0-6: 列表接口仅返回 hasSecret + secretPreview 脱敏摘要时，编辑弹窗展示脱敏预览并支持重置后查看新密钥", async () => {
+    const redactedHook: WebhookItem = {
+      ...ACTIVE_WEBHOOK,
+      secret: undefined,
+      hasSecret: true,
+      secretPreview: "whsec_a1b2••••",
+    };
+    const rotatedHook: WebhookItem = {
+      ...redactedHook,
+      secret: "whsec_new_secret_7777",
+      secretPreview: "whsec_new_••••",
+    };
+    vi.spyOn(api, "listWebhooks").mockResolvedValue([redactedHook]);
+    vi.spyOn(api, "getPluginManagement").mockResolvedValue({ catalog: [], accounts: [] });
+    const updateSpy = vi.spyOn(api, "updateWebhook").mockResolvedValueOnce(rotatedHook);
+
+    renderTab();
+
+    fireEvent.click(await screen.findByTestId("webhook-edit-github-push"));
+    expect(await screen.findByTestId("webhook-secret-value")).toHaveTextContent("whsec_a1b2••••");
+    expect(screen.queryByTestId("webhook-secret-toggle")).not.toBeInTheDocument();
+    expect(screen.getByText(/仅在创建或重置后显示一次/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("webhook-secret-rotate"));
+    fireEvent.click(await screen.findByRole("button", { name: "确认重置" }));
+    await waitFor(() =>
+      expect(updateSpy).toHaveBeenCalledWith(auth, "github-push", { rotateSecret: true }),
+    );
+    expect(await screen.findByTestId("webhook-secret-value")).toHaveTextContent(
+      "whsec_new_secret_7777",
+    );
   });
 });

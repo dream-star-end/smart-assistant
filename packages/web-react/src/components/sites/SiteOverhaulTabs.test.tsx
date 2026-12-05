@@ -10,8 +10,11 @@ import {
 import type { SiteCronJobItem, SiteItem } from "../../lib/sitesApi";
 import type { AuthSession } from "../../lib/types";
 import { ToastProvider } from "../ui";
+import { SiteAdvancedTab } from "./SiteAdvancedTab";
+import { SiteCronTab, humanizeCronExpr } from "./SiteCronTab";
 import { SiteDatabaseTab, buildQueryResultCsv } from "./SiteDatabaseTab";
 import { SiteDetailView } from "./SiteDetailView";
+import { SiteSettingsTab } from "./SiteSettingsTab";
 import { buildSiteLiveEditPrompt } from "./siteLiveEditPrompt";
 
 const AUTH: AuthSession = {
@@ -769,5 +772,193 @@ describe("SiteOverhaulTabs", () => {
     ]) {
       expect(consumeSafeSsoReturnTo({ search: `?returnTo=${encodeURIComponent(unsafe)}` })).toBeNull();
     }
+  });
+
+  test("P0-1: SEO indexing switch is disabled for editor/viewer with owner-only hint", () => {
+    const editorSite: SiteItem = { ...BASE_SITE, accessRole: "editor" };
+    render(
+      <ToastProvider>
+        <SiteSettingsTab
+          auth={AUTH}
+          site={editorSite}
+          baseDomain="congjianai.com"
+          onSiteUpdated={vi.fn()}
+          onSiteRenamed={vi.fn()}
+          onSiteDeleted={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+
+    const seoSwitch = screen.getByRole("switch", { name: "允许搜索引擎收录开关" });
+    expect(seoSwitch).toBeDisabled();
+    expect(screen.getByText("仅网站所有者可调整搜索引擎收录设置")).toBeInTheDocument();
+
+    fireEvent.click(seoSwitch);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test("P0-2: viewer cannot click database backup download in SiteAdvancedTab/SiteDatabaseTab", async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/sites/demo-app/db")) {
+        return okJson({
+          db: {
+            connected: true,
+            hasDatabaseFile: true,
+            sizeBytes: 8192,
+            tables: [{ name: "leads", rowCount: 3 }],
+            selectedTable: "leads",
+            columns: [{ name: "id", type: "INTEGER", pk: true, notnull: true }],
+            rows: [{ id: 1 }],
+          },
+        });
+      }
+      return okJson({ error: { message: "not found" } }, 404);
+    });
+
+    const viewerSite: SiteItem = { ...BASE_SITE, accessRole: "viewer" };
+    render(
+      <ToastProvider>
+        <SiteAdvancedTab
+          auth={AUTH}
+          site={viewerSite}
+          baseDomain="congjianai.com"
+          envVars={[]}
+          canEdit={false}
+          onSiteUpdated={vi.fn()}
+          onEnvVarsChange={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByRole("heading", { name: "leads" })).toBeInTheDocument();
+    const backupBtn = screen.getByRole("button", { name: /下载备份/ });
+    expect(backupBtn).toBeDisabled();
+    expect(backupBtn).toHaveAttribute("title", "仅所有者或可编辑成员可下载数据库备份");
+    expect(screen.getByText(/仅所有者或可编辑成员可下载数据库备份/)).toBeInTheDocument();
+
+    fireEvent.click(backupBtn);
+    expect(fetchMock).not.toHaveBeenCalledWith("/api/sites/demo-app/db/backup", expect.anything());
+  });
+
+  test("P0-3: Cron expressions display explicit UTC and local equivalent time in presets, hints, and rows", async () => {
+    expect(humanizeCronExpr("0 3 * * *", 480)).toBe("每天 UTC 03:00（本地 11:00）");
+    expect(humanizeCronExpr("0 9 * * 1", 480)).toBe("每周一 UTC 09:00（本地 17:00）");
+    expect(humanizeCronExpr("0 20 * * 1", 480)).toBe("每周一 UTC 20:00（本地 周二 04:00）");
+    expect(humanizeCronExpr("0 2 15 * *", -300)).toBe("每月 15 日 UTC 02:00（本地 前一日 21:00）");
+
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/sites/demo-app/cron") {
+        return okJson({
+          jobs: [
+            {
+              id: "cron-utc-1",
+              slug: "demo-app",
+              name: "每日清理",
+              cronExpr: "0 3 * * *",
+              path: "/api/__cron/cleanup",
+              enabled: true,
+              lastRunAt: null,
+              lastStatus: null,
+              lastDurationMs: null,
+              lastError: null,
+              createdAt: "2026-11-20T00:00:00.000Z",
+              updatedAt: "2026-11-28T08:00:00.000Z",
+            },
+          ],
+        });
+      }
+      return okJson({ error: { message: "not found" } }, 404);
+    });
+
+    render(
+      <ToastProvider>
+        <SiteCronTab auth={AUTH} slug="demo-app" />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("每日清理")).toBeInTheDocument();
+    expect(screen.getByText(/每天 UTC 03:00（本地 \d{2}:\d{2}）/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /新增定时任务/ }));
+    expect(screen.getByText(/执行频率（Cron 表达式 · 按 UTC 调度）/)).toBeInTheDocument();
+    const dailyPreset = screen.getByRole("button", { name: /每天 UTC 03:00（本地 \d{2}:\d{2}）/ });
+    fireEvent.click(dailyPreset);
+    expect(screen.getByText(/将按「每天 UTC 03:00（本地 \d{2}:\d{2}）」自动执行/)).toBeInTheDocument();
+  });
+
+  test("P0-5: Delete site requires exact slug confirmation and offers DB backup download for server API sites", async () => {
+    const onSiteDeleted = vi.fn();
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url === "/api/sites/demo-app/db/backup" && method === "GET") {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/x-sqlite3" },
+          blob: async () => new Blob(["SQLite format 3\0"], { type: "application/x-sqlite3" }),
+        };
+      }
+      if (url === "/api/sites/demo-app" && method === "DELETE") {
+        return okJson({ ok: true, slug: "demo-app" });
+      }
+      return okJson({ error: { message: "not found" } }, 404);
+    });
+
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => undefined);
+
+    render(
+      <ToastProvider>
+        <SiteSettingsTab
+          auth={AUTH}
+          site={BASE_SITE}
+          baseDomain="congjianai.com"
+          onSiteUpdated={vi.fn()}
+          onSiteRenamed={vi.fn()}
+          onSiteDeleted={onSiteDeleted}
+        />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "删除网站" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("业务数据清空提醒")).toBeInTheDocument();
+
+    const confirmBtn = within(dialog).getByRole("button", { name: "确认永久删除" });
+    expect(confirmBtn).toBeDisabled();
+
+    // Download backup from delete modal
+    fireEvent.click(within(dialog).getByRole("button", { name: /先下载数据备份/ }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/sites/demo-app/db/backup",
+        expect.objectContaining({
+          headers: expect.objectContaining({ Authorization: "Bearer tok-overhaul-test" }),
+        }),
+      );
+    });
+    expect(clickSpy).toHaveBeenCalled();
+
+    // Wrong slug keeps confirm disabled
+    const slugInput = within(dialog).getByLabelText("确认网站标识");
+    fireEvent.change(slugInput, { target: { value: "wrong-slug" } });
+    expect(confirmBtn).toBeDisabled();
+
+    // Exact slug enables confirm and executes DELETE
+    fireEvent.change(slugInput, { target: { value: "demo-app" } });
+    expect(confirmBtn).toBeEnabled();
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/sites/demo-app",
+        expect.objectContaining({ method: "DELETE" }),
+      );
+    });
+    expect(onSiteDeleted).toHaveBeenCalledWith("demo-app");
   });
 });

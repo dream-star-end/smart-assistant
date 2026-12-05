@@ -827,7 +827,7 @@ export function CreateSkillModal({
   const [error, setError] = useState<string | null>(null);
 
   const normalizedSlug = slug.trim();
-  const slugValid = /^[a-z0-9][a-z0-9-_]{1,62}$/.test(normalizedSlug);
+  const slugValid = /^[a-z0-9][a-z0-9-]{1,62}$/.test(normalizedSlug);
   const canSubmit = slugValid && description.trim().length > 0 && body.trim().length > 0 && !busy;
 
   const handleSubmit = async (e: FormEvent) => {
@@ -874,7 +874,7 @@ export function CreateSkillModal({
           <Field
             label="技能标识（Slug）"
             required
-            hint="小写字母、数字、连字符或下划线（如 weekly-report）"
+            hint="小写字母、数字或连字符（如 weekly-report）"
             error={slug.trim().length > 0 && !slugValid ? "请输入 2~63 位小写字母、数字或连字符" : undefined}
           >
             <Input

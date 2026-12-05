@@ -235,7 +235,7 @@ describe("ExpertsWorkspaceView", () => {
     });
   });
 
-  test("静默安装若返回 needsAuthorization，给出 1 步去授权提示且支持继续召唤", async () => {
+  test("静默安装若返回 ready=false（必需插件未授权），禁止继续召唤并仅保留去授权主操作（专家 P0-3）", async () => {
     const onOpenPluginAuth = vi.fn();
     const { onSummonExpert } = renderView({ onOpenPluginAuth });
 
@@ -270,17 +270,64 @@ describe("ExpertsWorkspaceView", () => {
     fireEvent.click(await screen.findByTestId("expert-card-job-advisor"));
     fireEvent.click(screen.getByTestId("expert-summon-button"));
 
+    const notice = await screen.findByTestId("expert-auth-notice");
+    expect(notice).toHaveTextContent("完成必需插件授权后即可启用");
+    expect(onSummonExpert).not.toHaveBeenCalled();
+
+    // 必需插件未授权时严禁出现「继续召唤专家」，且底部召唤按钮禁用
+    expect(screen.queryByRole("button", { name: "继续召唤专家" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("expert-summon-button")).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "去授权插件" }));
+    expect(onOpenPluginAuth).toHaveBeenCalledWith("notion");
+    expect(onSummonExpert).not.toHaveBeenCalled();
+  });
+
+  test("静默安装若仅可选插件待授权（ready=true），支持去授权或继续召唤（专家 P0-3）", async () => {
+    const onOpenPluginAuth = vi.fn();
+    const { onSummonExpert } = renderView({ onOpenPluginAuth });
+
+    vi.spyOn(api, "getMarketplaceDetail").mockResolvedValue({
+      slug: "job-advisor",
+      kind: "agent",
+      state: "active",
+      ownerUserId: "u1",
+      version: "1.0.0",
+      versionId: "ver-job-3",
+      name: "求职顾问",
+      description: "自动搜索匹配职位",
+      tags: ["职位搜索"],
+      artifactHash: "hash3",
+      rawArtifact: "{}",
+      installCount: 128,
+    } as MarketplaceDetail);
+
+    vi.spyOn(api, "installMarketplace").mockResolvedValue({
+      ok: true,
+      slug: "job-advisor",
+      kind: "agent",
+      version: "1.0.0",
+      note: "ok",
+      installedDeps: 1,
+      installedCapabilities: [],
+      skippedOptional: [],
+      needsAuthorization: ["notion"],
+      ready: true,
+    } as MarketplaceInstallResult);
+
+    fireEvent.click(await screen.findByTestId("expert-card-job-advisor"));
+    fireEvent.click(screen.getByTestId("expert-summon-button"));
+
     expect(await screen.findByTestId("expert-auth-notice")).toBeInTheDocument();
     expect(onSummonExpert).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "去授权插件" }));
     expect(onOpenPluginAuth).toHaveBeenCalledWith("notion");
 
-    // 不阻塞正常使用：用户仍可直接继续召唤
     fireEvent.click(screen.getByRole("button", { name: "继续召唤专家" }));
     expect(onSummonExpert).toHaveBeenCalledWith(
       expect.objectContaining({
-        agent: expect.objectContaining({ id: "job-advisor", installed: true }),
+        agent: expect.objectContaining({ id: "job-advisor", installed: true, ready: true }),
       }),
     );
   });

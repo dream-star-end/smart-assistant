@@ -261,11 +261,6 @@ export function planFourColumnTransition(
   }
 
   if (target === "todo") {
-    if (ticket.status === "done" || ticket.status === "canceled") {
-      const reopenBacklog = ticket.allowedMoves?.find((m) => m.toStageId === null);
-      if (reopenBacklog) return { kind: "move_to_backlog" };
-      return { kind: "move_to_backlog" };
-    }
     return { kind: "move_to_backlog" };
   }
 
@@ -303,6 +298,35 @@ export function planFourColumnTransition(
 export function canDropTicketToColumn(ticket: Ticket, target: FourColumnId): boolean {
   const plan = planFourColumnTransition(ticket, target);
   return plan.kind !== "noop" && plan.kind !== "unsupported" && plan.kind !== "stop_needed";
+}
+
+export type WaitingApprovePosition = "last" | "middle" | "unknown";
+
+/**
+ * 判断处于「等你确认（waiting_human）」的任务当前是否位于流水线最终阶段：
+ * - 优先依据后端计算的 `allowedMoves`（有 `ack_advance` 必为中间阶段，无则为最终阶段）；
+ * - 其次比对当前看板已加载阶段序列；
+ * - 若跨流水线且未携带 `allowedMoves`，返回 `"unknown"` 交由后端按真实末站规则裁决。
+ */
+export function resolveWaitingApprovePosition(
+  ticket: Pick<Ticket, "pipelineId" | "stageId" | "allowedMoves">,
+  boardStages: ReadonlyArray<{ id: string; ordinal?: number }>,
+): WaitingApprovePosition {
+  if (Array.isArray(ticket.allowedMoves)) {
+    const hasAckAdvance = ticket.allowedMoves.some((m) => m.action === "ack_advance");
+    return hasAckAdvance ? "middle" : "last";
+  }
+  if (!ticket.pipelineId || !ticket.stageId) {
+    return "last";
+  }
+  if (boardStages.length > 0) {
+    const sorted = [...boardStages].sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0));
+    const idx = sorted.findIndex((s) => s.id === ticket.stageId);
+    if (idx >= 0) {
+      return idx === sorted.length - 1 ? "last" : "middle";
+    }
+  }
+  return "unknown";
 }
 
 /**

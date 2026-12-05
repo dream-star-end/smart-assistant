@@ -436,6 +436,7 @@ const CONNECTOR_ERROR_TEXT: Record<string, string> = {
   // OAuth（BYOA）
   CONNECTOR_UNAVAILABLE: "该插件暂不可用，请稍后重试或联系管理员",
   OAUTH_START_FAILED: "发起授权失败，请稍后重试",
+  OAUTH_CANCELLED: "已取消授权，随时可重新发起",
   TOKEN_EXCHANGE_FAILED: "授权失败，请重新发起授权",
   INVALID_CLIENT: "应用凭据无效，请检查 Client ID / Secret",
   STATE_MISMATCH: "授权状态校验失败，请重新发起授权",

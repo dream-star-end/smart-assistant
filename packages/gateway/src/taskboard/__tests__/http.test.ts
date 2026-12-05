@@ -1682,6 +1682,42 @@ describe('POST /tickets/:id/approve 积压批准', () => {
     })
     db.close()
   })
+
+  it('P0-3: 最后阶段 waiting_human 点 /approve 默认关闭进 done，仅显式 close=false 回到 ready', async () => {
+    const db = freshDb()
+    await withServer(humanCtx(db), async (base) => {
+      const seeded = await seedProject(base)
+      const ticket = seeded.ticket as { id: string; identifier: string; version: number; pipelineId: string }
+      const stages = listStages(db, ticket.pipelineId)
+      const lastStage = stages.at(-1)!
+      const waitingLast = updateTicket(db, ticket.id, ticket.version, {
+        status: 'waiting_human',
+        stageId: lastStage.id,
+      })
+
+      // 显式传 close: false 才走非关单路径（回到 ready）
+      const keepOpen = await call(base, 'POST', `/api/board/tickets/${ticket.identifier}/approve`, {
+        expectedVersion: waitingLast.version,
+        close: false,
+      })
+      assert.equal(keepOpen.status, 200, JSON.stringify(keepOpen.body))
+      assert.equal((keepOpen.body.ticket as { status: string }).status, 'ready')
+
+      // 重新置回 waiting_human，不传 close 时默认直接关单进入 done
+      const backToWaiting = updateTicket(db, ticket.id, (keepOpen.body.ticket as { version: number }).version, {
+        status: 'waiting_human',
+        stageId: lastStage.id,
+      })
+      const autoClose = await call(base, 'POST', `/api/board/tickets/${ticket.identifier}/approve`, {
+        expectedVersion: backToWaiting.version,
+      })
+      assert.equal(autoClose.status, 200, JSON.stringify(autoClose.body))
+      const closed = autoClose.body.ticket as { status: string; closedAt: number | null }
+      assert.equal(closed.status, 'done')
+      assert.ok(closed.closedAt && closed.closedAt > 0)
+    })
+    db.close()
+  })
 })
 
 

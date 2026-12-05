@@ -178,9 +178,19 @@ export async function runSkillImport({
       )
       .slice(0, 20);
     const loaded: Array<{ path: string; content: string }> = [];
+    const skippedBinary: string[] = [];
+    const skippedTruncated: string[] = [];
     for (const path of auxPaths) {
       try {
         const r = await api.getSkillFile(auth, sk.name, path);
+        if (r.isBinary) {
+          skippedBinary.push(path);
+          continue;
+        }
+        if (r.truncated) {
+          skippedTruncated.push(path);
+          continue;
+        }
         if (path === "evals/evals.json") {
           try {
             const parsed = JSON.parse(r.content) as { autoRegression?: boolean };
@@ -198,6 +208,41 @@ export async function runSkillImport({
     }
     loadedCount = loaded.length;
     skill.set({ body: detail.body ?? "", files: loaded });
+    const warnings: string[] = [];
+    if (skippedBinary.length > 0) {
+      warnings.push(`已跳过 ${skippedBinary.length} 个二进制文件（${skippedBinary.join("、")}）`);
+    }
+    if (skippedTruncated.length > 0) {
+      warnings.push(`已跳过 ${skippedTruncated.length} 个超长截断文件（${skippedTruncated.join("、")}）`);
+    }
+    if (failedCount > 0) {
+      warnings.push(`有 ${failedCount} 个文件读取失败`);
+    }
+    try {
+      const ev = await api.getSkillEvals(auth, sk.name);
+      const b = ev.lastRun?.benchmark;
+      if (b && b.passRate?.with !== undefined && b.passRate?.without !== undefined) {
+        skill.set({
+          benchmark: {
+            withPassRate: b.passRate.with,
+            withoutPassRate: b.passRate.without,
+            cases: Math.max(1, Math.min(5, ev.evals?.cases?.length ?? 1)),
+          },
+        });
+      }
+    } catch {
+      /* 无评测数据就不带 */
+    }
+    setImportNote(
+      warnings.length > 0
+        ? {
+            tone: "warning",
+            text: `已导入 SKILL.md 与 ${loadedCount} 个附属文件；${warnings.join("，")}，请确认是否需要手动处理。`,
+          }
+        : { tone: "info", text: `已导入 SKILL.md 与 ${loadedCount} 个附属文件。` },
+    );
+    setImporting(null);
+    return;
   } catch {
     setImportNote({
       tone: "warning",
@@ -206,30 +251,6 @@ export async function runSkillImport({
     setImporting(null);
     return;
   }
-  try {
-    const ev = await api.getSkillEvals(auth, sk.name);
-    const b = ev.lastRun?.benchmark;
-    if (b && b.passRate?.with !== undefined && b.passRate?.without !== undefined) {
-      skill.set({
-        benchmark: {
-          withPassRate: b.passRate.with,
-          withoutPassRate: b.passRate.without,
-          cases: Math.max(1, Math.min(5, ev.evals?.cases?.length ?? 1)),
-        },
-      });
-    }
-  } catch {
-    /* 无评测数据就不带 */
-  }
-  setImportNote(
-    failedCount > 0
-      ? {
-          tone: "warning",
-          text: `已导入 SKILL.md 与 ${loadedCount} 个附属文件；有 ${failedCount} 个文件读取失败，请确认是否需要手动补上。`,
-        }
-      : { tone: "info", text: `已导入 SKILL.md 与 ${loadedCount} 个附属文件。` },
-  );
-  setImporting(null);
 }
 
 export function computeMissingFields(

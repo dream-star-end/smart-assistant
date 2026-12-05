@@ -354,6 +354,119 @@ describe("4 列拖拽与内部消化状态流转", () => {
       ),
     );
   });
+
+  test("P0-1: 运行中任务主按钮为「停止执行」，拖入已完成先确认停止再流转而非乐观发 409", async () => {
+    const running = sampleTicket({ id: "t-r", title: "执行中任务", status: "running", stageId: "s1", version: 5 });
+    stubFourColumnBoard([running]);
+    const detailSpy = vi.spyOn(taskboardApi, "getTicketDetail").mockResolvedValue({
+      ticket: running,
+      stage: sampleStage(),
+      execution: {
+        id: "run-1",
+        ticketId: "t-r",
+        stageId: "s1",
+        agentId: "main",
+        trigger: "manual",
+        status: "running",
+        summary: null,
+        outputMd: null,
+        error: null,
+        skipReason: null,
+        sessionKey: null,
+        tokensIn: 0,
+        tokensOut: 0,
+        costUsd: null,
+        startedAt: 1,
+        finishedAt: null,
+        durationMs: null,
+        leaseOwner: "agent:main",
+        leaseExpiresAt: Date.now() + 60_000,
+        createdAt: 1,
+      },
+    });
+    const stopSpy = vi.spyOn(taskboardApi, "stopRun").mockResolvedValue({
+      ok: true,
+      state: "stopping",
+      ticket: { ...running, status: "blocked", version: 6 },
+      run: {} as never,
+    });
+    const doneSpy = vi.spyOn(taskboardApi, "done");
+
+    renderBoard();
+    const card = await screen.findByTestId("ticket-card");
+    expect(within(card).getByTestId("ticket-stop-run")).toHaveTextContent("停止执行");
+
+    const dt = fakeDt();
+    fireEvent.dragStart(card, { dataTransfer: dt });
+    await act(async () => {
+      fireEvent.drop(columnEl("done"), { dataTransfer: dt });
+    });
+
+    // 未直接乐观调用 done，而是弹出停止确认框
+    expect(doneSpy).not.toHaveBeenCalled();
+    const dialog = await screen.findByRole("dialog", { name: "任务正在运行中" });
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "停止并标记完成" }));
+    });
+    await waitFor(() => expect(detailSpy).toHaveBeenCalledWith(auth, "t-r"));
+    await waitFor(() => expect(stopSpy).toHaveBeenCalledWith(auth, "t-r", 5, "run-1"));
+    expect(doneSpy).not.toHaveBeenCalled();
+  });
+
+  test("P0-3: 最终阶段等你确认展示「确认并完成」并传 close=true，中间阶段传 close=false", async () => {
+    const waitingLast = sampleTicket({
+      id: "t-w-last",
+      title: "最终确认单",
+      status: "waiting_human",
+      stageId: "s1",
+      version: 2,
+    });
+    stubFourColumnBoard([waitingLast]);
+    const approveSpy = vi.spyOn(taskboardApi, "approve").mockResolvedValue({
+      ok: true,
+      ticket: { ...waitingLast, status: "done", version: 3 },
+    });
+
+    renderBoard();
+    const btn = await screen.findByTestId("inbox-approve");
+    expect(btn).toHaveTextContent("确认并完成");
+    await act(async () => {
+      fireEvent.click(btn);
+    });
+    expect(approveSpy).toHaveBeenCalledWith(auth, "t-w-last", 2, true);
+  });
+
+  test("P0-4: 桌面端列表视图表格行携带 group 类且主操作按钮不再 sm:opacity-0 永久隐身", async () => {
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: true,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+    const ready = sampleTicket({ id: "t-ready", title: "列表排队单", status: "ready", stageId: "s1" });
+    const running = sampleTicket({ id: "t-run", title: "列表运行单", status: "running", stageId: "s1" });
+    stubFourColumnBoard([ready, running]);
+
+    renderBoard({ view: "list" });
+    const rows = await screen.findAllByTestId("ticket-card");
+    expect(rows.length).toBe(2);
+    for (const row of rows) {
+      expect(row.tagName).toBe("TR");
+      expect(row.className).toContain("group");
+    }
+    const startBtn = screen.getByTestId("ticket-start-now");
+    expect(startBtn.className).not.toContain("sm:opacity-0");
+    const stopBtn = screen.getByTestId("ticket-stop-run");
+    expect(stopBtn.className).not.toContain("sm:opacity-0");
+  });
 });
 
 describe("极简新建任务与 3 分区切换", () => {

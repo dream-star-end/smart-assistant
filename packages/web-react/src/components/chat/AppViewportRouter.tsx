@@ -11,7 +11,6 @@ import type { LibraryWorkspaceView } from "../library/LibraryWorkspaceView";
 import type { AutomationsWorkspaceView } from "../manage/AutomationsWorkspaceView";
 import type { ExpertsWorkspaceView, SummonExpertPayload } from "../manage/ExpertsWorkspaceView";
 import type { MemoryWorkspaceView } from "../manage/MemoryWorkspaceView";
-import type { PluginsSkillsWorkspaceView } from "../manage/PluginsSkillsWorkspaceView";
 import type { PluginsWorkspaceView } from "../manage/PluginsWorkspaceView";
 import type { SkillsWorkspaceView } from "../manage/SkillsWorkspaceView";
 import type { MarketplaceKind, MarketplaceTab, MarketplaceWorkspaceView } from "../MarketplaceCenter";
@@ -69,7 +68,6 @@ export type AppRouterViews = {
   PluginsWorkspaceView: ComponentType<
     Omit<ComponentProps<typeof PluginsWorkspaceView>, "ConnectorsComponent">
   >;
-  PluginsSkillsWorkspaceView: ComponentType<ComponentProps<typeof PluginsSkillsWorkspaceView>>;
   AutomationsWorkspaceView: ComponentType<ComponentProps<typeof AutomationsWorkspaceView>>;
   MemoryWorkspaceView: ComponentType<ComponentProps<typeof MemoryWorkspaceView>>;
   MarketplaceWorkspaceView: ComponentType<ComponentProps<typeof MarketplaceWorkspaceView>>;

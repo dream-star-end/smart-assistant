@@ -29,6 +29,7 @@ import {
   Settings2,
   Share2,
   Shield,
+  ShieldAlert,
   Sparkles,
   Store,
   Trash2,
@@ -57,6 +58,7 @@ import type {
 } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { AgentScopePicker, agentScopeLabels, normalizeAgentScope } from "../AgentScopePicker";
+import { type FriendlyFlag, friendlyRiskFlags } from "../marketplace/riskFlags";
 import {
   Alert,
   DropdownMenu,
@@ -70,12 +72,132 @@ import {
   Spinner,
   Switch,
   Tooltip,
+  useConfirm,
   useToast,
 } from "../ui";
 import type { WorkbenchTab } from "./SkillEditor";
 import { skillDisplayTitle, skillHeading } from "./skillDisplay";
 
 const SKILL_MD = "SKILL.md";
+
+export interface MarketplacePrecheckCheck {
+  id: string;
+  passed: boolean;
+  severity: "low" | "medium" | "high";
+  summary: string;
+}
+
+export interface MarketplacePrecheckResult {
+  passed: boolean;
+  riskLevel: "low" | "medium" | "high";
+  checks: MarketplacePrecheckCheck[];
+  estimatedSlaHours?: number;
+}
+
+export type MarketplaceDetailWithPrecheck = MarketplaceDetail & {
+  precheck?: MarketplacePrecheckResult | null;
+};
+
+export interface SkillInstallSafetySummary {
+  needsConfirm: boolean;
+  hasScripts: boolean;
+  scriptPaths: string[];
+  riskLevel: "low" | "medium" | "high";
+  reasons: string[];
+  friendlyFlags: FriendlyFlag[];
+}
+
+/**
+ * 汇总市场技能安装前安全预检结果（precheck + rawBundle 可执行脚本 + riskFlags）。
+ * 纯文本且无风险项返回 needsConfirm=false（保留一键静默直装体验）；
+ * 命中风险提示或包含 scripts/ 可执行脚本时返回 needsConfirm=true，要求用户二次确认。
+ */
+export function evaluateSkillInstallSafety(
+  detail: MarketplaceDetailWithPrecheck | null | undefined,
+  hubFiles?: readonly string[],
+): SkillInstallSafetySummary {
+  const bundlePaths = Object.keys(detail?.rawBundle ?? {});
+  const allPaths = Array.from(new Set([...bundlePaths, ...(hubFiles ?? [])]));
+  const scriptPaths = allPaths.filter((p) => p.startsWith("scripts/"));
+  const hasScripts = scriptPaths.length > 0;
+  const flags = friendlyRiskFlags(detail?.riskFlags);
+  const precheck = detail?.precheck ?? null;
+  const riskyChecks = (precheck?.checks ?? []).filter(
+    (c) => !c.passed || c.severity === "high" || (c.severity === "medium" && c.id !== "metadata_completeness"),
+  );
+  const hasPrecheckRisk =
+    precheck?.passed === false ||
+    precheck?.riskLevel === "high" ||
+    riskyChecks.length > 0 ||
+    (precheck?.riskLevel === "medium" && (precheck.checks?.length ?? 0) === 0);
+
+  const needsConfirm = hasScripts || hasPrecheckRisk || flags.length > 0;
+  const riskLevel: "low" | "medium" | "high" =
+    precheck?.passed === false ||
+    precheck?.riskLevel === "high" ||
+    flags.some((f) => f.tone === "danger")
+      ? "high"
+      : needsConfirm
+        ? "medium"
+        : "low";
+
+  const reasons: string[] = [];
+  const seen = new Set<string>();
+  const pushReason = (msg: string) => {
+    const trimmed = msg.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    reasons.push(trimmed);
+  };
+
+  if (hasScripts) {
+    const preview = scriptPaths.slice(0, 3).join("、");
+    const suffix = scriptPaths.length > 3 ? ` 等 ${scriptPaths.length} 个脚本` : "";
+    const scriptMeta = friendlyRiskFlags([
+      { code: "bundle_scripts", category: "script", severity: "warn", block: false, message: "" },
+    ])[0];
+    pushReason(
+      `${scriptMeta?.label ?? "脚本风险"}：包含可执行脚本（${preview}${suffix}），安装后助手可能在执行任务时运行这些脚本。`,
+    );
+  }
+  for (const f of flags) {
+    pushReason(`${f.label}：${f.message}${f.hint ? `（${f.hint}）` : ""}`);
+  }
+  for (const check of riskyChecks) {
+    if (check.summary) pushReason(check.summary);
+  }
+  if (needsConfirm && reasons.length === 0) {
+    pushReason("安全预检提示该社区技能存在需要关注的风险项，请确认来源可信后再安装。");
+  }
+
+  return {
+    needsConfirm,
+    hasScripts,
+    scriptPaths,
+    riskLevel,
+    reasons,
+    friendlyFlags: flags,
+  };
+}
+
+export function buildInstallRiskConfirmOptions(
+  displayName: string,
+  safety: SkillInstallSafetySummary,
+) {
+  const title =
+    safety.riskLevel === "high"
+      ? `安全风险提示：确认安装「${displayName}」？`
+      : safety.hasScripts
+        ? `含可执行脚本：确认安装「${displayName}」？`
+        : `安全预检提醒：确认安装「${displayName}」？`;
+  return {
+    title,
+    body: `${safety.reasons.join("\n")}\n\n请确认来源可信后再继续安装。`,
+    confirmText: "确认并安装",
+    cancelText: "取消",
+    danger: safety.riskLevel === "high",
+  };
+}
 
 export type SkillCategoryKey = "开发" | "数据" | "科研" | "设计" | "自动化" | "系统" | "办公" | "通用";
 
@@ -741,9 +863,10 @@ export function SkillDetailModal({
   onUninstall,
 }: SkillDetailModalProps) {
   const toast = useToast();
+  const [confirmDialog, confirmDialogEl] = useConfirm();
   const [view, setView] = useState<"overview" | "details">("overview");
   const [detail, setDetail] = useState<SkillDetail | null>(null);
-  const [marketDetail, setMarketDetail] = useState<MarketplaceDetail | null>(null);
+  const [marketDetail, setMarketDetail] = useState<MarketplaceDetailWithPrecheck | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [evalCases, setEvalCases] = useState<SkillEvalCase[]>([]);
   const [installedState, setInstalledState] = useState<boolean>(isInstalled);
@@ -833,10 +956,15 @@ export function SkillDetailModal({
       typeof api.getSkillEvals === "function"
         ? api.getSkillEvals(auth, skill.name).catch(() => null)
         : Promise.resolve(null);
+    const marketReq =
+      marketplaceCard && typeof api.getMarketplaceDetail === "function"
+        ? api.getMarketplaceDetail(auth, marketplaceCard.slug).catch(() => null)
+        : Promise.resolve(null);
 
-    Promise.all([detailReq, evalsReq])
-      .then(async ([d, ev]) => {
+    Promise.all([detailReq, evalsReq, marketReq])
+      .then(async ([d, ev, md]) => {
         if (!alive) return;
+        if (md) setMarketDetail(md as MarketplaceDetailWithPrecheck);
         if (d) {
           setDetail(d);
           const normalized = normalizeAgentScope(d.agentIds);
@@ -955,6 +1083,10 @@ export function SkillDetailModal({
   const storeCategory = useMemo(() => resolveSkillCategory(metaInput), [metaInput]);
 
   const isHub = (detail?.layer ?? skill.layer) === "hub" || (!installedState && Boolean(marketplaceCard));
+  const installSafety = useMemo(
+    () => (isHub ? evaluateSkillInstallSafety(marketDetail, detail?.files) : null),
+    [isHub, marketDetail, detail?.files],
+  );
   const isWritable = installedState && (detail?.writable ?? skill.writable) === true;
   const canToggleEnable = isWritable && !isHub;
   const isEnabled = installedState && (isHub ? true : agentIds.length > 0);
@@ -1071,7 +1203,13 @@ export function SkillDetailModal({
         return;
       }
       const slug = marketplaceCard?.slug ?? skill.name;
-      const resolved = marketDetail ?? (await api.getMarketplaceDetail(auth, slug));
+      const resolved = (marketDetail ??
+        (await api.getMarketplaceDetail(auth, slug))) as MarketplaceDetailWithPrecheck;
+      const safety = evaluateSkillInstallSafety(resolved);
+      if (safety.needsConfirm) {
+        const confirmed = await confirmDialog(buildInstallRiskConfirmOptions(title, safety));
+        if (!confirmed) return;
+      }
       await api.installMarketplace(auth, resolved.versionId, ["main"]);
       setInstalledState(true);
       setAgentIds(["main"]);
@@ -1082,7 +1220,7 @@ export function SkillDetailModal({
     } finally {
       setInstalling(false);
     }
-  }, [installing, onInstall, marketplaceCard?.slug, skill.name, marketDetail, auth, onChanged, toast, title]);
+  }, [installing, onInstall, marketplaceCard?.slug, skill.name, marketDetail, auth, confirmDialog, onChanged, toast, title]);
 
   const handleUninstallClick = useCallback(async () => {
     if (uninstalling) return;
@@ -1482,6 +1620,7 @@ export function SkillDetailModal({
   const canAssignScope = installedState && (isWritable || isHub) && agents.length > 0;
 
   return (
+    <>
     <Modal
       open={open}
       onOpenChange={(nextOpen) => {
@@ -1552,9 +1691,53 @@ export function SkillDetailModal({
                       近 30 天使用 {skill.useCount30d} 次
                     </span>
                   )}
+                  {installSafety?.needsConfirm && (
+                    <span
+                      data-testid="skill-precheck-badge"
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-caption font-medium",
+                        installSafety.riskLevel === "high"
+                          ? "border-danger/30 bg-danger-soft text-danger"
+                          : "border-warning/30 bg-warning-soft text-warning",
+                      )}
+                    >
+                      <ShieldAlert size={11} strokeWidth={1.9} aria-hidden="true" />
+                      <span>
+                        {installSafety.riskLevel === "high"
+                          ? "安全风险提示"
+                          : installSafety.hasScripts
+                            ? "含可执行脚本"
+                            : "安全预检提醒"}
+                      </span>
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
+
+            {installSafety?.needsConfirm && (
+              <Alert
+                tone={installSafety.riskLevel === "high" ? "danger" : "warning"}
+                density="compact"
+                className="mt-4"
+                data-testid="skill-precheck-alert"
+              >
+                <div className="space-y-1">
+                  <div className="font-medium">
+                    {installSafety.riskLevel === "high"
+                      ? "安全预检发现高风险提示"
+                      : installSafety.hasScripts
+                        ? "该社区技能包含可执行脚本，请确认来源可信"
+                        : "安全预检提醒"}
+                  </div>
+                  <ul className="list-disc space-y-0.5 pl-4 text-caption">
+                    {installSafety.reasons.map((reason) => (
+                      <li key={reason}>{reason}</li>
+                    ))}
+                  </ul>
+                </div>
+              </Alert>
+            )}
 
             {/* 区块 1：⚡ 技能介绍 */}
             <section className="mt-7" aria-label="技能介绍">
@@ -2037,5 +2220,7 @@ export function SkillDetailModal({
         </div>
       )}
     </Modal>
+    {confirmDialogEl}
+    </>
   );
 }

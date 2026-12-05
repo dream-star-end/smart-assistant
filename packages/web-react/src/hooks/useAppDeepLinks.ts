@@ -33,7 +33,8 @@ export type AppDeepLinksInput = {
   routingEnabled: boolean;
   setComposerPrefill: React.Dispatch<React.SetStateAction<{ text: string; nonce: number; } | null>>;
   setLockedModels: React.Dispatch<React.SetStateAction<LockedPublicModel[]>>;
-  openPluginsSkills: (tab?: PluginsSkillsRouteTab) => void;
+  openPluginsSkills?: (tab?: PluginsSkillsRouteTab) => void;
+  setManageAutoAuthorizePluginSlug?: React.Dispatch<React.SetStateAction<string | null>>;
   setModelPrefs: React.Dispatch<React.SetStateAction<PrefsView>>;
   setModels: React.Dispatch<React.SetStateAction<PublicModel[]>>;
   setModelsLoading: React.Dispatch<React.SetStateAction<boolean>>;
@@ -63,6 +64,7 @@ export function useAppDeepLinks({
   setComposerPrefill,
   setLockedModels,
   openPluginsSkills,
+  setManageAutoAuthorizePluginSlug,
   setModelPrefs,
   setModels,
   setModelsLoading,
@@ -122,33 +124,64 @@ export function useAppDeepLinks({
     let touched = false;
     if (sp.has("github_linked")) {
       toast("GitHub 账号已连接", "success");
+      if (openPluginsSkills) {
+        openPluginsSkills("plugins");
+        setManageAutoAuthorizePluginSlug?.("github");
+      }
       sp.delete("github_linked");
       touched = true;
     }
     if (sp.has("github_error")) {
       toast(`GitHub 连接失败：${githubErrorText(sp.get("github_error"))}`, "error");
+      if (openPluginsSkills) {
+        openPluginsSkills("plugins");
+        setManageAutoAuthorizePluginSlug?.("github");
+      }
       sp.delete("github_error");
       touched = true;
     }
-    // 应用连接器 BYOA OAuth 回调（照 github_linked 模式）：/?connector_linked=<provider> 或
-    // /?connector_error=<code>（错误码经 connectorErrorText 映射中文，不裸露码）。
+    // 应用连接器 BYOA / 声明式 OAuth 回调：/?connector_linked=<slug> 或
+    // /?connector_error=<code>&connector_slug=<slug>（错误码经 connectorErrorText 映射中文，不裸露码）。
     if (sp.has("connector_linked")) {
-      // 用户向名词全链路统一为「插件」（市场品类 / 插件与技能页 / 本 toast 同名）。
+      const linkedSlug = sp.get("connector_linked")?.trim() || null;
+      // 用户向名词全链路统一为「插件」（市场品类 / 插件页 / 本 toast 同名）。
       toast("插件已连接", "success");
-      openPluginsSkills("plugins");
+      if (openPluginsSkills) {
+        openPluginsSkills("plugins");
+        if (linkedSlug) setManageAutoAuthorizePluginSlug?.(linkedSlug);
+      }
       sp.delete("connector_linked");
       touched = true;
     }
     if (sp.has("connector_error")) {
       const code = sp.get("connector_error");
+      const errorSlug = sp.get("connector_slug")?.trim() || null;
+      const isCancelled = code === "OAUTH_CANCELLED";
+      if (openPluginsSkills) {
+        openPluginsSkills("plugins");
+        if (errorSlug) setManageAutoAuthorizePluginSlug?.(errorSlug);
+      }
       sp.delete("connector_error");
+      sp.delete("connector_slug");
       touched = true;
       void import("../lib/connectors")
-        .then((m) => toast(`插件连接失败：${m.connectorErrorText(code)}`, "error"))
-        .catch(() => toast("插件连接失败：操作失败，请重试", "error"));
+        .then((m) => {
+          const detail = m.connectorErrorText(code);
+          if (isCancelled) {
+            toast(detail, "info");
+          } else {
+            toast(`插件连接失败：${detail}`, "error");
+          }
+        })
+        .catch(() =>
+          toast(
+            isCancelled ? "已取消授权，随时可重新发起" : "插件连接失败：操作失败，请重试",
+            isCancelled ? "info" : "error",
+          ),
+        );
     }
     if (touched) replaceSearchParams(sp);
-  }, [demo, toast, openPluginsSkills]);
+  }, [demo, toast, openPluginsSkills, setManageAutoAuthorizePluginSlug]);
 
   // 组织邀请接受流:URL 带 ?orgInvite=<token>。已登录 → 确认弹层 → accept → 刷新 /api/me;
   // 未登录 → token 留在 URL(不清),先走 AuthGate 登录/注册,进工作区后本 effect 再触发续接。

@@ -1587,7 +1587,32 @@ async function handleTicketAction(
   const control = activeExecution?.leaseOwner ? taskboardRunControls.get(activeExecution.id, ticket.id, activeExecution.leaseOwner) : undefined
   const runningControl = control ?? taskboardRunControls.getActiveForTicket(ticket.id)
   if (actor !== 'human' && action !== 'comment' && runningControl?.signal.aborted) return sendError(res, 409, '本次执行已停止', { code: 'USER_CANCELLED' })
-  if (
+  const cancelRunningRun = asBoolean(body.cancelRunningRun) ?? false
+  const canStopBeforeAction =
+    actor === 'human' && (action === 'done' || action === 'cancel' || action === 'block') && cancelRunningRun
+  if (canStopBeforeAction && hasPendingTaskboardExecution(db, ticket.id)) {
+    const expectedVersion = requireExpectedVersion(body)
+    if (expectedVersion !== ticket.version) {
+      throw new TaskboardVersionConflict(ticket.id, expectedVersion, ticket.version)
+    }
+    const activeRun = getActiveLease(db, ticket.id)
+    if (!activeRun) {
+      return sendError(res, 409, '上一轮执行仍在收尾，请稍后重试', { code: 'active_execution' })
+    }
+    const stopped = requestHumanRunStop(db, ticket.id, expectedVersion, activeRun.id)
+    if (stopped.kind === 'conflict') {
+      return sendError(res, 409, stopped.message, { code: stopped.code })
+    }
+    if (stopped.kind !== 'terminal') {
+      return sendError(res, 409, '已请求停止本次执行，收尾完成后请再次操作。', {
+        code: 'stop_pending',
+        detail: { ticket: stopped.ticket, runId: activeRun.id },
+      })
+    }
+    if (hasPendingTaskboardExecution(db, ticket.id)) {
+      return sendError(res, 409, '上一轮执行仍在收尾，请稍后重试', { code: 'active_execution' })
+    }
+  } else if (
     ((actor === 'human' && !['comment', 'patrol', 'stop', 'move'].includes(action)) ||
       (actor === 'agent' &&
         action === 'cancel' &&
@@ -1656,12 +1681,12 @@ function handleMove(
     }
   }
 
-  if (!ticket.pipelineId) {
+  if (!ticket.pipelineId && toStageId !== null) {
     throw new TaskboardMoveDenied(422, 'no_interpretable_intent', '单据未挂流水线,无法解析拖动。', {
       why: 'no_pipeline',
     })
   }
-  const stages = listStages(db, ticket.pipelineId).map(toMoveStageRef)
+  const stages = ticket.pipelineId ? listStages(db, ticket.pipelineId).map(toMoveStageRef) : []
   const parsed = interpretMove({
     status: ticket.status,
     stageId: ticket.stageId,
@@ -1982,7 +2007,10 @@ function handleReady(
     if (current.status === 'backlog') return applyBacklogApproval(db, current, expectedVersion, actor, actorId)
     const stage = currentStage(db, current)
     assertTransition({ from: current.status, to: 'ready', actor, autoClose: stage?.autoClose, stageOnSuccess: stage?.onSuccess })
-    const result = updateTicket(db, current.id, expectedVersion, { status: 'ready' })
+    const result = updateTicket(db, current.id, expectedVersion, {
+      status: 'ready',
+      ...(current.status === 'done' || current.status === 'canceled' ? { closedAt: null } : {}),
+    })
     recordActivity(db, current.id, actor, actorId, 'status_changed', 'status', current.status, 'ready')
     return result
   }).immediate()
@@ -2186,11 +2214,12 @@ function handleApprove(
     sendJson(res, 200, { ok: true, ticket: updated })
     return
   }
-  const close = asBoolean(body.close) ?? false
+  const close = asBoolean(body.close)
   const stage = currentStage(db, ticket)
   const nxt = stage ? nextStage(db, stage) : null
   const isLast = !nxt
-  if (close && isLast) {
+  const shouldClose = isLast && (close === true || (close !== false && ticket.status === 'waiting_human'))
+  if (shouldClose) {
     assertTransition({
       from: ticket.status,
       to: 'done',

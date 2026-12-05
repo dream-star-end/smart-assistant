@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Code2,
   Copy,
+  Download,
   FolderGit2,
   KeyRound,
   Route,
@@ -30,6 +31,7 @@ import {
   Switch,
   useToast,
 } from "../ui";
+import { triggerBrowserDownload } from "./SiteDatabaseConsoleSection";
 import { buildSiteAgentPrompt } from "./siteAgentPrompts";
 
 const SITE_VISITOR_AI_SNIPPET_CODE = `// 浏览器端同源调用（stream: true 时返回 text/event-stream 流）
@@ -268,7 +270,7 @@ export type SiteSeoIndexingRowProps = {
   auth: AuthSession;
   site: SiteItem;
   readOnly?: boolean;
-  canEditBasic: boolean;
+  isOwner: boolean;
   onSiteUpdated: (site: SiteItem) => void;
 };
 
@@ -276,7 +278,7 @@ export function SiteSeoIndexingRow({
   auth,
   site,
   readOnly = false,
-  canEditBasic,
+  isOwner,
   onSiteUpdated,
 }: SiteSeoIndexingRowProps) {
   const toast = useToast();
@@ -301,7 +303,7 @@ export function SiteSeoIndexingRow({
   const effectiveAllowIndexing = isPublic ? site.allowIndexing !== false : false;
 
   const handleToggleIndexing = async (nextChecked: boolean) => {
-    if (readOnly || !canEditBasic || !isPublic || savingIndexing) return;
+    if (readOnly || !isOwner || !isPublic || savingIndexing) return;
     const gen = siteGenRef.current;
     setSavingIndexing(true);
     try {
@@ -330,14 +332,18 @@ export function SiteSeoIndexingRow({
           </Badge>
         </div>
         <p className="text-caption text-muted">
-          {isPublic
-            ? "开启后，其他人可以通过 Google、百度等搜索引擎找到你的网站"
-            : "网站未公开，已自动禁止搜索引擎收录"}
+          {!isOwner
+            ? isPublic
+              ? "仅网站所有者可调整搜索引擎收录设置"
+              : "网站未公开，已自动禁止搜索引擎收录 · 仅网站所有者可调整搜索引擎收录设置"
+            : isPublic
+              ? "开启后，其他人可以通过 Google、百度等搜索引擎找到你的网站"
+              : "网站未公开，已自动禁止搜索引擎收录"}
         </p>
       </div>
       <Switch
         checked={effectiveAllowIndexing}
-        disabled={readOnly || !canEditBasic || !isPublic || savingIndexing}
+        disabled={readOnly || !isOwner || !isPublic || savingIndexing}
         aria-label="允许搜索引擎收录开关"
         onCheckedChange={(checked) => void handleToggleIndexing(checked)}
       />
@@ -751,7 +757,126 @@ function SiteCustomDomainModal({
   );
 }
 
+type SiteDeleteConfirmModalProps = {
+  auth: AuthSession;
+  site: SiteItem;
+  primaryHost: string;
+  open: boolean;
+  onClose: () => void;
+  confirmSlug: string;
+  onConfirmSlugChange: (v: string) => void;
+  deleting: boolean;
+  deleteErr: string | null;
+  onSubmitDelete: (e: FormEvent) => void;
+};
+
+function SiteDeleteConfirmModal({
+  auth,
+  site,
+  primaryHost,
+  open,
+  onClose,
+  confirmSlug,
+  onConfirmSlugChange,
+  deleting,
+  deleteErr,
+  onSubmitDelete,
+}: SiteDeleteConfirmModalProps) {
+  const toast = useToast();
+  const [downloadingBackup, setDownloadingBackup] = useState(false);
+  const slugRef = useRef(site.slug);
+  slugRef.current = site.slug;
+
+  useEffect(() => {
+    if (!open) setDownloadingBackup(false);
+  }, [open]);
+
+  const slugMatched = confirmSlug.trim() === site.slug;
+
+  const handleDownloadBackup = async () => {
+    if (deleting || downloadingBackup) return;
+    const reqSlug = site.slug;
+    setDownloadingBackup(true);
+    try {
+      const blob = await sitesApi.downloadSiteDbBackup(auth, reqSlug);
+      if (slugRef.current !== reqSlug) return;
+      const filename = `${reqSlug}-backup.sqlite`;
+      triggerBrowserDownload(blob, filename);
+      toast(`已下载数据备份 ${filename}`, "success");
+    } catch (e) {
+      if (slugRef.current === reqSlug) {
+        toast(apiErrorMessage(e, "下载数据备份失败"), "error");
+      }
+    } finally {
+      if (slugRef.current === reqSlug) setDownloadingBackup(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onOpenChange={(next) => !next && !deleting && onClose()}
+      title={`永久删除网站「${site.title}」`}
+      size="sm"
+    >
+      <form onSubmit={onSubmitDelete} className="space-y-4">
+        {deleteErr && <Alert tone="danger">{deleteErr}</Alert>}
+
+        <Alert tone="danger">
+          删除后网址 <span className="font-mono font-medium">{primaryHost}</span>{" "}
+          将立即失效，网站内容、独立域名、定时任务与已保存数据将一并永久清空且无法恢复。
+        </Alert>
+
+        {site.hasServerApi && (
+          <div className="oc-callout oc-callout-warning space-y-2.5 rounded-xl p-3.5 text-caption">
+            <p className="font-medium text-fg">业务数据清空提醒</p>
+            <p className="text-muted">
+              该网站启用了服务端接口与业务数据库，永久删除将不可逆清空所有访客表单、预约与业务记录。建议删除前先下载备份。
+            </p>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="rounded-full"
+              disabled={deleting || downloadingBackup}
+              onClick={() => void handleDownloadBackup()}
+            >
+              <Download size={14} aria-hidden="true" />
+              {downloadingBackup ? "正在打包备份…" : "先下载数据备份（.sqlite）"}
+            </Button>
+          </div>
+        )}
+
+        <Field
+          label={`请输入网站标识「${site.slug}」以确认永久删除`}
+          hint="输入完全一致后方可激活红色永久删除按钮。"
+        >
+          <Input
+            aria-label="确认网站标识"
+            value={confirmSlug}
+            onChange={(e) => onConfirmSlugChange(e.target.value)}
+            placeholder={site.slug}
+            autoComplete="off"
+            disabled={deleting}
+            className="font-mono"
+          />
+        </Field>
+
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="ghost" disabled={deleting} onClick={onClose}>
+            取消
+          </Button>
+          <Button type="submit" variant="danger" disabled={deleting || !slugMatched}>
+            {deleting ? "删除中…" : "确认永久删除"}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 type SiteSettingsDialogsProps = {
+  auth: AuthSession;
   site: SiteItem;
   primaryHost: string;
   baseDomain: string;
@@ -769,6 +894,13 @@ type SiteSettingsDialogsProps = {
   savingDomain: boolean;
   domainErr: string | null;
   onSaveCustomDomain: (val: string | null) => void;
+  deleteOpen: boolean;
+  onCloseDelete: () => void;
+  deleteConfirmSlug: string;
+  onDeleteConfirmSlugChange: (v: string) => void;
+  deletingSite: boolean;
+  deleteErr: string | null;
+  onSubmitDelete: (e: FormEvent) => void;
 };
 
 export function SiteSettingsDialogs(props: SiteSettingsDialogsProps) {
@@ -795,6 +927,18 @@ export function SiteSettingsDialogs(props: SiteSettingsDialogsProps) {
         savingDomain={props.savingDomain}
         domainErr={props.domainErr}
         onSaveCustomDomain={props.onSaveCustomDomain}
+      />
+      <SiteDeleteConfirmModal
+        auth={props.auth}
+        site={props.site}
+        primaryHost={props.primaryHost}
+        open={props.deleteOpen}
+        onClose={props.onCloseDelete}
+        confirmSlug={props.deleteConfirmSlug}
+        onConfirmSlugChange={props.onDeleteConfirmSlugChange}
+        deleting={props.deletingSite}
+        deleteErr={props.deleteErr}
+        onSubmitDelete={props.onSubmitDelete}
       />
     </>
   );

@@ -1063,6 +1063,7 @@ export async function _handleSkillTrainStart(
   const userStore = buildUserSkillStore()
   const current = await userStore.view(skillName, undefined, { includePlatform: false })
   if (!current || typeof current === 'string') return this.sendError(res, 404, 'skill not found')
+  if (current.writable !== true) return this.sendError(res, 403, 'skill is read-only')
 
   const guard = this.skillTrainJobs.canStart(skillName)
   if (!guard.ok) return this.sendError(res, 409, guard.reason ?? 'cannot start training')
@@ -1330,6 +1331,12 @@ export async function _handleSkillTrainMerge(
   if (targets.length === 0) return this.sendError(res, 404, 'no drafts to merge')
 
   const store = buildUserSkillStore()
+  for (const t of targets) {
+    const current = await store.view(t.name, undefined, { includePlatform: false })
+    if (current && typeof current !== 'string' && current.writable !== true) {
+      return this.sendError(res, 403, 'skill is read-only')
+    }
+  }
   const results: Array<{ name: string; ok: boolean; error?: string }> = []
   for (const t of targets) {
     const draft = await this.skillDrafts.readDraft(runId, t.name)

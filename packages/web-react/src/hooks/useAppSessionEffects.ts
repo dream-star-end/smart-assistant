@@ -168,6 +168,7 @@ export function useGlobalAppHotkeys(input: {
   hotkeyOverrides?: Record<string, string>;
   onToggleSidebar?: () => void;
   onCopyLink?: () => void;
+  onOpenSettings?: () => void;
 }) {
   const {
     inWorkspace,
@@ -183,6 +184,7 @@ export function useGlobalAppHotkeys(input: {
     hotkeyOverrides,
     onToggleSidebar,
     onCopyLink,
+    onOpenSettings,
   } = input;
 
   const [liveHotkeys, setLiveHotkeys] = useState<Record<string, string> | undefined>(hotkeyOverrides);
@@ -240,6 +242,11 @@ export function useGlobalAppHotkeys(input: {
         e.preventDefault();
         onCopyLink?.();
       }
+      if (action === "openSettings") {
+        if (!inWorkspace) return;
+        e.preventDefault();
+        onOpenSettings?.();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -257,6 +264,7 @@ export function useGlobalAppHotkeys(input: {
     liveHotkeys,
     onToggleSidebar,
     onCopyLink,
+    onOpenSettings,
   ]);
 }
 
@@ -699,6 +707,7 @@ export function useAppRouteSync(input: {
     selectSession: input.selectSession,
     onPopToRoot: input.onPopToRoot,
     activePanel,
+    activeSettingsSection: overlays.settingsOpen ? overlays.settingsSection : null,
     activeTopic: overlays.tutorialOpen ? overlays.tutorialTopic : null,
     activeCase: overlays.tutorialOpen ? overlays.tutorialCase : null,
     activeCommunity: overlays.tutorialOpen ? overlays.tutorialCommunity : null,

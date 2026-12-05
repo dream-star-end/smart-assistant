@@ -322,7 +322,7 @@ describe('WebhookRouter', () => {
     await router.load()
     const host = makeHost(router)
 
-    // POST /api/webhooks → 201
+    // POST /api/webhooks → 201 (returns one-time secret + metadata)
     const resCreate = makeRes()
     await _handleWebhooksApi.call(
       host,
@@ -341,6 +341,18 @@ describe('WebhookRouter', () => {
     assert.equal(resCreate.statusCode, 201)
     assert.equal(resCreate.body.ok, true)
     assert.equal(resCreate.body.webhook.id, 'ci-build')
+    assert.equal(resCreate.body.webhook.secret, 'whsec_http_secret')
+    assert.equal(resCreate.body.webhook.hasSecret, true)
+    assert.equal(resCreate.body.webhook.secretPreview, 'whsec_http••••')
+
+    // GET /api/webhooks → 200, never leaks plaintext secret
+    const resList = makeRes()
+    await _handleWebhooksApi.call(host, makeReq({ method: 'GET' }), resList)
+    assert.equal(resList.statusCode, 200)
+    assert.equal(resList.body.webhooks.length, 1)
+    assert.equal(resList.body.webhooks[0].secret, undefined)
+    assert.equal(resList.body.webhooks[0].hasSecret, true)
+    assert.equal(resList.body.webhooks[0].secretPreview, 'whsec_http••••')
 
     // Duplicate ID → 409
     const resDup = makeRes()
@@ -390,6 +402,9 @@ describe('WebhookRouter', () => {
     assert.equal(resPatch.statusCode, 200)
     assert.equal(resPatch.body.webhook.label, 'CI Build v2')
     assert.equal(resPatch.body.webhook.deliver, 'local')
+    assert.equal(resPatch.body.webhook.secret, undefined)
+    assert.equal(resPatch.body.webhook.hasSecret, true)
+    assert.equal(resPatch.body.webhook.secretPreview, 'whsec_http••••')
 
     // POST /api/webhooks/:id with X-Webhook-Secret → 200
     const resFire = makeRes()
@@ -434,6 +449,25 @@ describe('WebhookRouter', () => {
     assert.equal(resTest.statusCode, 200)
     assert.equal(resTest.body.ok, true)
     assert.equal(resTest.body.webhook.fireCount, 2)
+    assert.equal(resTest.body.webhook.secret, undefined)
+    assert.equal(resTest.body.webhook.hasSecret, true)
+
+    // PATCH /api/webhooks/:id with rotateSecret=true returns one-time new secret
+    const resRotate = makeRes()
+    await _handleWebhook.call(
+      host,
+      makeReq({
+        method: 'PATCH',
+        body: JSON.stringify({ rotateSecret: true }),
+      }),
+      resRotate,
+      'ci-build',
+    )
+    assert.equal(resRotate.statusCode, 200)
+    assert.match(resRotate.body.webhook.secret ?? '', /^whsec_[0-9a-f]{32}$/)
+    assert.notEqual(resRotate.body.webhook.secret, 'whsec_http_secret')
+    assert.equal(resRotate.body.webhook.hasSecret, true)
+    assert.match(resRotate.body.webhook.secretPreview ?? '', /^whsec_[0-9a-f]{4}••••$/)
 
     // DELETE /api/webhooks/:id → 200, then 404
     const resDel = makeRes()

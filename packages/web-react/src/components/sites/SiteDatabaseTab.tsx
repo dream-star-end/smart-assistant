@@ -216,6 +216,7 @@ export type SiteDatabaseTabProps = {
   auth: AuthSession;
   slug: string;
   site?: SiteItem;
+  canEdit?: boolean;
   onAskAgent?: (prompt: string) => void;
 };
 
@@ -223,6 +224,7 @@ export function SiteDatabaseTab({
   auth,
   slug,
   site,
+  canEdit = true,
   onAskAgent,
 }: SiteDatabaseTabProps) {
   const toast = useToast();
@@ -313,7 +315,9 @@ export function SiteDatabaseTab({
         <div>
           <h3 className="text-section font-semibold text-fg">数据表</h3>
           <p className="text-caption text-muted">
-            查看网站保存的表单、预约或业务记录，支持一键导出 CSV 与备份下载
+            {canEdit
+              ? "查看网站保存的表单、预约或业务记录，支持一键导出 CSV 与备份下载"
+              : "查看网站保存的表单、预约或业务记录，支持一键导出 CSV（仅所有者或可编辑成员可下载数据库备份）"}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -322,6 +326,7 @@ export function SiteDatabaseTab({
             slug={slug}
             hasDbFile={hasDbFile}
             loading={loading}
+            canEdit={canEdit}
           />
           <Button
             variant="secondary"

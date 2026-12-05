@@ -117,6 +117,7 @@ export interface UpdateRemoteMcpServerInput {
   queryParams?: Record<string, string>
   clearCredentials?: boolean
   enabled?: boolean
+  autoProbe?: boolean
 }
 
 export interface ProbePreviewInput {
@@ -139,7 +140,7 @@ function remoteMcpAad(aadSeed: string, userId: number, serverId: string): Buffer
 }
 
 export function normalizeRemoteMcpSlug(rawSlug: string | undefined, name: string): string {
-  const source = (rawSlug && rawSlug.trim() ? rawSlug : name)
+  const source = (rawSlug?.trim() ? rawSlug : name)
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
@@ -431,7 +432,7 @@ export class RemoteMcpService {
     )
 
     const countRes = await this.db.query<{ cnt: string | number }>(
-      `SELECT COUNT(*)::int AS cnt FROM user_remote_mcp_servers WHERE user_id = $1`,
+      'SELECT COUNT(*)::int AS cnt FROM user_remote_mcp_servers WHERE user_id = $1',
       [userId],
     )
     const count = Number(countRes.rows[0]?.cnt ?? 0)
@@ -593,6 +594,12 @@ export class RemoteMcpService {
       )
     }
 
+    const connectionConfigChanged =
+      nextUrl !== existing.url ||
+      nextTransport !== existing.transport ||
+      nextAuthType !== existing.auth_type ||
+      encPayload !== null
+
     const res = await this.db.query<RemoteMcpServerRow>(
       `UPDATE user_remote_mcp_servers
           SET name = $3,
@@ -604,6 +611,9 @@ export class RemoteMcpService {
               credentials_aad_seed = CASE WHEN $7::boolean THEN $10 ELSE credentials_aad_seed END,
               credential_header_keys = CASE WHEN $7::boolean THEN $11::jsonb ELSE credential_header_keys END,
               enabled = $12,
+              tools_snapshot_json = CASE WHEN $13::boolean THEN '[]'::jsonb ELSE tools_snapshot_json END,
+              last_probed_at = CASE WHEN $13::boolean THEN NULL ELSE last_probed_at END,
+              last_probe_error = CASE WHEN $13::boolean THEN NULL ELSE last_probe_error END,
               updated_at = NOW()
         WHERE id = $1 AND user_id = $2
         RETURNING id, user_id, name, slug, url, transport, auth_type,
@@ -623,17 +633,31 @@ export class RemoteMcpService {
         encPayload?.aadSeed ?? null,
         JSON.stringify(encPayload?.headerKeys ?? []),
         nextEnabled,
+        connectionConfigChanged,
       ],
     )
     const updated = res.rows[0]
     if (!updated) throw new RemoteMcpError('NOT_FOUND', 'Remote MCP server not found')
+
+    const shouldAutoProbe = patch.autoProbe ?? connectionConfigChanged
+    if (shouldAutoProbe) {
+      try {
+        const probed = await this.probeServer(userId, updated.id)
+        return probed.server
+      } catch {
+        // Auto-probe failure is recorded in last_probe_error; still return latest server view.
+        const fresh = await this.getRowForUser(userId, updated.id)
+        return toPublicServerView(fresh)
+      }
+    }
+
     return toPublicServerView(updated)
   }
 
   async deleteServer(userId: number, id: string): Promise<void> {
     this.assertUuid(id)
     const res = await this.db.query(
-      `DELETE FROM user_remote_mcp_servers WHERE id = $1 AND user_id = $2`,
+      'DELETE FROM user_remote_mcp_servers WHERE id = $1 AND user_id = $2',
       [id, userId],
     )
     if (!res.rowCount) {

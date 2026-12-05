@@ -1,0 +1,187 @@
+/**
+ * Gateway skillHandlers regression tests:
+ *  - P0-1: PUT /api/skills/:name { agentIds: [] } disables a writable skill and reads back as []
+ *  - P0-4: _handleSkillTrainStart & _handleSkillTrainMerge reject read-only (hub) skills with 403
+ *
+ * Run:
+ *   npx tsx --test packages/gateway/src/__tests__/skillHandlers.test.ts
+ */
+import * as assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, it } from 'node:test'
+
+const home = await mkdtemp(join(tmpdir(), 'oc-gw-skill-handlers-'))
+process.env.OPENCLAUDE_HOME = home
+
+const { paths } = await import('@openclaude/storage')
+const {
+  _handleSkillTrainMerge,
+  _handleSkillTrainStart,
+  handleUserSkillItem,
+  validateSkillAgentScopeInput,
+} = await import('../skillHandlers.js')
+
+function mockHost(bodyPayload?: unknown) {
+  let statusCode = 0
+  let responseBody: unknown = null
+  const host = {
+    syncMarketplaceHubForManagement: async () => {},
+    getUserId: () => 'u1',
+    _getAgentsConfigUserView: async () => ({
+      agents: [{ id: 'main' }, { id: 'office' }],
+      routes: [],
+      default: 'main',
+    }),
+    validateSkillAgentScopeInput(input: unknown) {
+      return validateSkillAgentScopeInput.call(this as never, input)
+    },
+    readJsonBody: async () => bodyPayload ?? {},
+    sendJson: (_res: ServerResponse, status: number, payload: unknown) => {
+      statusCode = status
+      responseBody = payload
+    },
+    sendError: (_res: ServerResponse, status: number, message: string) => {
+      statusCode = status
+      responseBody = { error: message }
+    },
+  }
+  return {
+    host,
+    result: () => ({ status: statusCode, body: responseBody }),
+  }
+}
+
+describe('handleUserSkillItem PUT { agentIds: [] } disable/enable flow (P0-1)', () => {
+  it('accepts empty agentIds [] to disable a self-authored skill and re-enables cleanly', async () => {
+    const skillDir = join(paths.sharedSkillsDir, 'my-toggle-skill')
+    await mkdir(skillDir, { recursive: true })
+    await writeFile(
+      join(skillDir, 'SKILL.md'),
+      '---\nname: my-toggle-skill\ndescription: "toggle demo"\n---\n\n# Toggle\n',
+      'utf-8',
+    )
+
+    // 1) Disable with { agentIds: [] }
+    const hDisable = mockHost({ agentIds: [] })
+    await handleUserSkillItem.call(
+      hDisable.host as never,
+      { method: 'PUT', url: '/api/skills/my-toggle-skill' } as IncomingMessage,
+      {} as ServerResponse,
+      'my-toggle-skill',
+    )
+    assert.equal(hDisable.result().status, 200)
+    assert.deepEqual(hDisable.result().body, { ok: true })
+
+    // 2) GET reads back agentIds: [] (not ["main"])
+    const hGet1 = mockHost()
+    await handleUserSkillItem.call(
+      hGet1.host as never,
+      { method: 'GET', url: '/api/skills/my-toggle-skill' } as IncomingMessage,
+      {} as ServerResponse,
+      'my-toggle-skill',
+    )
+    assert.equal(hGet1.result().status, 200)
+    assert.deepEqual((hGet1.result().body as { skill: { agentIds: string[] } }).skill.agentIds, [])
+
+    // 3) Re-enable with { agentIds: ['main'] }
+    const hEnable = mockHost({ agentIds: ['main'] })
+    await handleUserSkillItem.call(
+      hEnable.host as never,
+      { method: 'PUT', url: '/api/skills/my-toggle-skill' } as IncomingMessage,
+      {} as ServerResponse,
+      'my-toggle-skill',
+    )
+    assert.equal(hEnable.result().status, 200)
+
+    const hGet2 = mockHost()
+    await handleUserSkillItem.call(
+      hGet2.host as never,
+      { method: 'GET', url: '/api/skills/my-toggle-skill' } as IncomingMessage,
+      {} as ServerResponse,
+      'my-toggle-skill',
+    )
+    assert.equal(hGet2.result().status, 200)
+    assert.deepEqual((hGet2.result().body as { skill: { agentIds: string[] } }).skill.agentIds, [
+      'main',
+    ])
+  })
+})
+
+describe('skill training writable guards (P0-4)', () => {
+  it('_handleSkillTrainStart returns 403 for read-only hub skills without starting a job', async () => {
+    const hubSkillDir = join(paths.hubDir, 'skills', 'hub-ro-skill')
+    await mkdir(hubSkillDir, { recursive: true })
+    await writeFile(
+      join(hubSkillDir, 'SKILL.md'),
+      '---\nname: hub-ro-skill\ndescription: "readonly hub skill"\n---\n\n# Hub\n',
+      'utf-8',
+    )
+
+    let jobCreated = false
+    const h = mockHost({})
+    Object.assign(h.host, {
+      skillTrainJobs: {
+        canStart: () => {
+          jobCreated = true
+          return { ok: true }
+        },
+      },
+    })
+
+    await _handleSkillTrainStart.call(
+      h.host as never,
+      { method: 'POST', url: '/api/skills/hub-ro-skill/train' } as IncomingMessage,
+      {} as ServerResponse,
+      'hub-ro-skill',
+    )
+    assert.equal(h.result().status, 403)
+    assert.deepEqual(h.result().body, { error: 'skill is read-only' })
+    assert.equal(jobCreated, false)
+  })
+
+  it('_handleSkillTrainMerge returns 403 for read-only hub skills and does not create a shared shadow', async () => {
+    const hubSkillDir = join(paths.hubDir, 'skills', 'hub-merge-ro')
+    await mkdir(hubSkillDir, { recursive: true })
+    await writeFile(
+      join(hubSkillDir, 'SKILL.md'),
+      '---\nname: hub-merge-ro\ndescription: "readonly hub skill"\n---\n\n# Hub\n',
+      'utf-8',
+    )
+
+    let deletedDraft = false
+    const h = mockHost({})
+    Object.assign(h.host, {
+      _ownedTrainRun: () => ({ runId: 'run-ro', userId: 'u1', status: 'diff_ready' }),
+      skillDrafts: {
+        listDrafts: async () => [{ name: 'hub-merge-ro', op: 'update' }],
+        readDraft: async () => ({
+          record: { op: 'update' },
+          meta: { name: 'hub-merge-ro', description: 'hijacked' },
+          body: '# Hijacked',
+        }),
+        deleteDraft: async () => {
+          deletedDraft = true
+        },
+      },
+      skillTrainJobs: {
+        setStatus: async () => {},
+        forget: () => {},
+      },
+    })
+
+    await _handleSkillTrainMerge.call(
+      h.host as never,
+      { method: 'POST', url: '/api/skill-training/run-ro/merge' } as IncomingMessage,
+      {} as ServerResponse,
+      'run-ro',
+    )
+    assert.equal(h.result().status, 403)
+    assert.deepEqual(h.result().body, { error: 'skill is read-only' })
+    assert.equal(deletedDraft, false)
+    assert.equal(existsSync(join(paths.sharedSkillsDir, 'hub-merge-ro', 'SKILL.md')), false)
+  })
+})

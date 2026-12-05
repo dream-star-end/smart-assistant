@@ -6,6 +6,7 @@ import {
   FileText,
   Folder,
   FolderInput,
+  FolderOpen,
   Gauge,
   House,
   MessageSquare,
@@ -88,6 +89,7 @@ export type CommandPaletteProps = {
   onNewSessionInProject?: (projectId: string) => void;
   onCreateProject: (name?: string) => void;
   onMoveSession?: (session: Session, projectId: string | null) => void;
+  onOpenLibrary?: () => void;
   onOpenBoard?: () => void;
   onOpenSites?: () => void;
   onOpenExperts?: () => void;
@@ -244,6 +246,7 @@ export function CommandPalette(props: CommandPaletteProps) {
         canNewInProject: !!props.onNewSessionInProject,
         canMoveSession: !!movable,
         canOpenHome: !props.onProjectHome,
+        canOpenLibrary: !!props.onOpenLibrary,
         canOpenBoard: !!props.onOpenBoard,
         canOpenSites: !!props.onOpenSites,
         canOpenExperts: !!props.onOpenExperts,
@@ -290,6 +293,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     props.onSelectAgent,
     props.onNewSessionInProject,
     props.onProjectHome,
+    props.onOpenLibrary,
     props.onOpenBoard,
     props.onOpenSites,
     props.onOpenExperts,
@@ -298,6 +302,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     props.onOpenSettings,
     props.onToggleTheme, props.onTogglePane, props.onToggleSwarm, props.swarmModeActive, props.onOpenSwarmBoard,
     props.onOpenGoal, props.onSwitchAgent, props.onFindInSession, props.onShareSession, props.onOpenInbox,
+    props.onCompactSession, props.onOpenContextHealth,
   ]);
   const flat = useMemo(() => flattenPalette(groups), [groups]);
 
@@ -672,6 +677,7 @@ const MANAGE_TAB_BY_ACTION: Partial<Record<PaletteActionId, "memory" | "skills" 
 function runSimplePaletteCallback(id: PaletteActionId, props: CommandPaletteProps): boolean {
   switch (id) {
     case "new-session": props.onNewSession(); return true;
+    case "open-library": props.onOpenLibrary?.(); return true;
     case "open-board": props.onOpenBoard?.(); return true;
     case "open-sites": props.onOpenSites?.(); return true;
     case "open-experts": props.onOpenExperts?.(); return true;
@@ -714,6 +720,7 @@ function renderActionIcon(id: PaletteActionId): ReactNode {
     case "new-project": return <Plus size={14} strokeWidth={1.75} />;
     case "move-session": return <FolderInput size={14} strokeWidth={1.75} />;
     case "open-home": return <House size={14} strokeWidth={1.75} />;
+    case "open-library": return <FolderOpen size={14} strokeWidth={1.75} />;
     case "open-memory": return <AtelierLazyIcon name="memory" size={15} />;
     case "open-cron": return <AtelierLazyIcon name="cron" size={15} />;
     case "open-connectors": return <Plug size={14} strokeWidth={1.75} />;
@@ -750,6 +757,7 @@ function actionBadgeTone(id: PaletteActionId): string {
       return "oc-icon-badge-accent";
     case "open-goal":
       return "oc-icon-badge-warning";
+    case "open-library":
     case "open-sites":
     case "open-board":
       return "oc-icon-badge-info";

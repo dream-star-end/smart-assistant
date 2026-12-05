@@ -47,6 +47,7 @@ export interface ExpertDetailViewProps {
   summoning?: boolean;
   summonError?: string | null;
   pendingAuthPlugins?: readonly string[];
+  pendingAuthReady?: boolean;
   onBack: () => void;
   onSummon: (prompt?: string) => void;
   onContinueSummon?: () => void;
@@ -66,6 +67,7 @@ export function ExpertDetailView({
   summoning = false,
   summonError = null,
   pendingAuthPlugins = [],
+  pendingAuthReady,
   onBack,
   onSummon,
   onContinueSummon,
@@ -102,11 +104,16 @@ export function ExpertDetailView({
       ? pendingAuthPlugins
       : (!isTeam && expert?.needsAuthorization.length ? expert.needsAuthorization : []);
   const hasJustInstalledAuthNotice = pendingAuthPlugins.length > 0;
+  const authReady = hasJustInstalledAuthNotice
+    ? (pendingAuthReady ?? true)
+    : (isTeam ? true : (expert?.ready ?? true));
+  const requiresAuthBeforeSummon = authSlugs.length > 0 && !authReady;
+  const canContinueDespiteAuth = !requiresAuthBeforeSummon && hasJustInstalledAuthNotice && Boolean(onContinueSummon);
 
   const authNoticeActions = (() => {
     const firstSlug = authSlugs[0];
     if (!firstSlug) return undefined;
-    if (onOpenPluginAuth && hasJustInstalledAuthNotice && onContinueSummon) {
+    if (onOpenPluginAuth && canContinueDespiteAuth && onContinueSummon) {
       return [
         {
           label: "去授权插件",
@@ -126,7 +133,7 @@ export function ExpertDetailView({
         },
       ] as const;
     }
-    if (hasJustInstalledAuthNotice && onContinueSummon) {
+    if (canContinueDespiteAuth && onContinueSummon) {
       return [
         {
           label: "继续召唤专家",
@@ -220,14 +227,20 @@ export function ExpertDetailView({
               <Notice
                 tone="attention"
                 title={
-                  hasJustInstalledAuthNotice
-                    ? "专家已安装，还需一步插件授权"
-                    : "该专家依赖的插件尚未完成授权"
+                  requiresAuthBeforeSummon
+                    ? hasJustInstalledAuthNotice
+                      ? "专家已安装，请先完成必需插件授权"
+                      : "该专家依赖的必需插件尚未完成授权"
+                    : hasJustInstalledAuthNotice
+                      ? "专家已安装，还需一步插件授权"
+                      : "该专家依赖的插件尚未完成授权"
                 }
                 actions={authNoticeActions}
                 data-testid="expert-auth-notice"
               >
-                需要授权插件「{authSlugs.join("、")}」以解锁完整能力；未授权前你仍可先发起基础对话，不影响其他功能使用。
+                {requiresAuthBeforeSummon
+                  ? `需要授权必需插件「${authSlugs.join("、")}」，完成必需插件授权后即可启用。`
+                  : `需要授权插件「${authSlugs.join("、")}」以解锁完整能力；未授权前你仍可先发起基础对话，不影响其他功能使用。`}
               </Notice>
             )}
 
@@ -306,7 +319,7 @@ export function ExpertDetailView({
                     <button
                       key={prompt}
                       type="button"
-                      disabled={summoning}
+                      disabled={summoning || requiresAuthBeforeSummon}
                       data-testid={`expert-sample-prompt-${index}`}
                       onClick={() => onSummon(prompt)}
                       className="expert-prompt-card"
@@ -335,6 +348,7 @@ export function ExpertDetailView({
               variant="primary"
               size="lg"
               loading={summoning}
+              disabled={requiresAuthBeforeSummon}
               data-testid="expert-summon-button"
               onClick={() => onSummon()}
               className="h-12 w-full rounded-xl text-section font-semibold shadow-soft"
@@ -345,13 +359,15 @@ export function ExpertDetailView({
                 <Sparkles size={17} strokeWidth={1.9} aria-hidden="true" />
               )}
               <span>
-                {summoning
-                  ? needsAutoInstall
-                    ? "正在安装并召唤…"
-                    : "正在召唤…"
-                  : isTeam
-                    ? "召唤专家团"
-                    : "召唤专家"}
+                {requiresAuthBeforeSummon
+                  ? "完成必需插件授权后即可启用"
+                  : summoning
+                    ? needsAutoInstall
+                      ? "正在安装并召唤…"
+                      : "正在召唤…"
+                    : isTeam
+                      ? "召唤专家团"
+                      : "召唤专家"}
               </span>
             </Button>
           </div>

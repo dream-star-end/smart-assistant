@@ -285,6 +285,7 @@ function MarketplaceTabPanelBody({
             <div className="contents" data-product-feature={PRODUCT_CAPABILITIES.publish.id}>
               <PublishPanel
                 auth={auth}
+                initialKind={browseKind}
                 onCreateInChat={onCreateInChat}
                 publishes={publishes.rows}
                 publishesLoading={publishes.loading}

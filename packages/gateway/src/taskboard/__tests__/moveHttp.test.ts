@@ -347,6 +347,62 @@ describe('POST /move 动作落库', () => {
     db.close()
   })
 
+  it('P0-2: 终态 done/canceled 允许 human 移回 backlog 并清空 closedAt 记录审计，无流水线项目同样支持', async () => {
+    const db = freshDb()
+    await withServer(humanCtx(db), async (base) => {
+      const { projectId, stages } = await setup(base, db)
+      for (const terminalStatus of ['done', 'canceled'] as const) {
+        const created = await call(base, 'POST', '/api/board/tickets', {
+          projectId,
+          type: 'bug',
+          title: `终态重开-${terminalStatus}`,
+        })
+        assert.equal(created.status, 201, JSON.stringify(created.body))
+        const ticket = created.body.ticket as TicketJson
+        const closed = updateTicket(db, ticket.id, ticket.version, {
+          status: terminalStatus,
+          stageId: stages[0]!.id,
+          closedAt: Date.now(),
+        })
+        const res = await call(base, 'POST', movePath(ticket.id), {
+          toStageId: null,
+          expectedVersion: closed.version,
+        })
+        assert.equal(res.status, 200, JSON.stringify(res.body))
+        const updated = res.body.ticket as TicketJson & { closedAt: number | null }
+        assert.equal(updated.status, 'backlog')
+        assert.equal(updated.closedAt, null)
+        const acts = listActivities(db, ticket.id)
+        assert.ok(
+          acts.some((a) => a.action === 'status_changed' && a.fromValue === terminalStatus && a.toValue === 'backlog'),
+        )
+        assert.ok(acts.some((a) => a.action === 'move:return_to_backlog'))
+      }
+
+      // 无流水线项目：pipelineId === null 且 toStageId === null 应直接放行回 backlog
+      const createdNoPipe = await call(base, 'POST', '/api/board/tickets', {
+        projectId,
+        type: 'bug',
+        title: '无流水线重开',
+      })
+      assert.equal(createdNoPipe.status, 201, JSON.stringify(createdNoPipe.body))
+      const ticketNoPipe = createdNoPipe.body.ticket as TicketJson
+      const noPipe = updateTicket(db, ticketNoPipe.id, ticketNoPipe.version, {
+        status: 'done',
+        pipelineId: null,
+        stageId: null,
+        closedAt: Date.now(),
+      })
+      const resNoPipe = await call(base, 'POST', movePath(ticketNoPipe.id), {
+        toStageId: null,
+        expectedVersion: noPipe.version,
+      })
+      assert.equal(resNoPipe.status, 200, JSON.stringify(resNoPipe.body))
+      assert.equal((resNoPipe.body.ticket as TicketJson).status, 'backlog')
+    })
+    db.close()
+  })
+
   it('reopen: 终态拖到站,需确认', async () => {
     const db = freshDb()
     await withServer(humanCtx(db), async (base) => {

@@ -100,18 +100,6 @@ export const PluginsWorkspaceView = createRetryableLazy(() =>
     },
   })),
 );
-export const PluginsSkillsWorkspaceView = createRetryableLazy(() =>
-  Promise.all([
-    import("./components/manage/PluginsSkillsWorkspaceView"),
-    import("./components/settings/ConnectorsTab"),
-  ]).then(([ws, conn]) => ({
-    default: function BoundPluginsSkillsWorkspaceView(
-      props: Omit<ComponentProps<typeof ws.PluginsSkillsWorkspaceView>, "ConnectorsComponent">,
-    ) {
-      return <ws.PluginsSkillsWorkspaceView {...props} ConnectorsComponent={conn.ConnectorsTab} />;
-    },
-  })),
-);
 export const AutomationsWorkspaceView = createRetryableLazy(() =>
   import("./components/manage/AutomationsWorkspaceView").then((m) => ({
     default: m.AutomationsWorkspaceView,

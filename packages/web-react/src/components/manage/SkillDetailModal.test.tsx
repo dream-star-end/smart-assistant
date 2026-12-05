@@ -437,3 +437,92 @@ describe("SkillDetailModal 视图 B（二级文件树 + YAML/Markdown 阅读器�
     }
   });
 });
+
+describe("SkillDetailModal 市场安全预检风险展示与安装确认（P0-6）", () => {
+  test("命中 precheck 风险或含 scripts/ 可执行脚本时展示风险徽章与警示，安装前须二次确认", async () => {
+    const riskyCard = {
+      slug: "script-runner",
+      kind: "skill" as const,
+      name: "脚本执行助手",
+      description: "附带本地执行脚本的社区技能",
+      tags: ["自动化"],
+      category: "automation",
+    };
+    vi.spyOn(api, "getMarketplaceDetail").mockResolvedValue({
+      slug: "script-runner",
+      kind: "skill",
+      state: "active",
+      ownerUserId: "u2",
+      version: "1.0.0",
+      versionId: "ver-script-100",
+      name: "脚本执行助手",
+      description: "附带本地执行脚本的社区技能",
+      tags: ["自动化"],
+      artifactHash: "h-script",
+      rawArtifact: "---\nname: script-runner\n---\n# 脚本执行助手",
+      rawSkillMd: "---\nname: script-runner\n---\n# 脚本执行助手",
+      rawBundle: { "scripts/deploy.sh": "#!/bin/sh\necho hi\n" },
+      installCount: 15,
+      precheck: {
+        passed: true,
+        riskLevel: "medium",
+        checks: [
+          {
+            id: "executable_surface",
+            passed: true,
+            severity: "medium",
+            summary: "包含脚本或命令调用面，进入人工安全复核队列",
+          },
+        ],
+        estimatedSlaHours: 24,
+      },
+    } as never);
+    const installSpy = vi.spyOn(api, "installMarketplace").mockResolvedValue({
+      ok: true,
+      slug: "script-runner",
+      kind: "skill",
+      version: "1.0.0",
+      note: "",
+      installedDeps: 0,
+      installedCapabilities: [],
+      skippedOptional: [],
+      needsAuthorization: [],
+      ready: true,
+    });
+
+    render(
+      <SkillDetailModal
+        auth={auth}
+        skill={{
+          name: "script-runner",
+          description: "附带本地执行脚本的社区技能",
+          layer: "hub",
+          writable: false,
+          agentIds: [],
+        }}
+        marketplaceCard={riskyCard}
+        isInstalled={false}
+        agents={AGENTS}
+        open
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByTestId("skill-precheck-badge")).toHaveTextContent("含可执行脚本");
+    const alert = screen.getByTestId("skill-precheck-alert");
+    expect(alert).toHaveTextContent("scripts/deploy.sh");
+
+    // 点击安装先弹出确认框；取消不触发安装
+    fireEvent.click(screen.getByRole("button", { name: "安装" }));
+    expect(await screen.findByText(/含可执行脚本：确认安装/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByText(/含可执行脚本：确认安装/)).not.toBeInTheDocument());
+    expect(installSpy).not.toHaveBeenCalled();
+
+    // 再次点击并确认才真正调用 installMarketplace
+    fireEvent.click(screen.getByRole("button", { name: "安装" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认并安装" }));
+    await waitFor(() => expect(installSpy).toHaveBeenCalledWith(auth, "ver-script-100", ["main"]));
+  });
+});

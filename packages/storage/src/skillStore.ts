@@ -324,7 +324,11 @@ export function normalizeSkillAgentScope(
   input: unknown,
   fallback: readonly string[] = defaultAgentScope(),
 ): string[] {
+  // Explicit empty array [] is authoritative: it represents a disabled/dormant
+  // skill assigned to no agents, and must never silently fall back to ["main"].
+  if (Array.isArray(input) && input.length === 0) return []
   const raw = Array.isArray(input) ? input : fallback
+  if (Array.isArray(raw) && raw.length === 0) return []
   const out: string[] = []
   const seen = new Set<string>()
   for (const item of raw) {
@@ -355,7 +359,6 @@ export function validateSkillAgentScope(input: unknown): {
     seen.add(id)
     out.push(id)
   }
-  if (out.length === 0) return { ok: false, error: 'agentIds must not be empty' }
   return { ok: true, agentIds: out }
 }
 

@@ -27,6 +27,7 @@ import type {
 } from "../../lib/connectors";
 import type { AuthSession } from "../../lib/types";
 import { createMemoryAuthSession } from "../../lib/authSession";
+import { type RemoteMcpServerView, remoteMcpApi } from "../../lib/remoteMcpApi";
 import { ToastProvider } from "../ui";
 import { ConnectorsTab } from "./ConnectorsTab";
 
@@ -3341,5 +3342,187 @@ describe("ConnectorsTab 消费级插件商店（OCV5-1036 + OCV5-1040）", () =>
     const publishBtn = await screen.findByTestId("developer-drawer-publish-plugin");
     fireEvent.click(publishBtn);
     expect(onOpenPublish).toHaveBeenCalledWith("connector");
+  });
+
+  test("P0-2：预设安装探测失败时停留弹窗展示错误且不弹绿色成功提示；改密钥重试走更新并成功", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    const listSpy = vi.spyOn(remoteMcpApi, "listServers").mockResolvedValue({ servers: [] });
+    const failedServer: RemoteMcpServerView = {
+      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      name: "高德地图",
+      slug: "amap-maps",
+      url: "https://mcp.amap.com/mcp",
+      transport: "streamable-http",
+      authType: "none",
+      hasCredentials: true,
+      headerKeys: [],
+      queryParamKeys: ["key"],
+      enabled: true,
+      tools: [],
+      toolCount: 0,
+      lastProbedAt: "2026-12-05T12:00:00.000Z",
+      lastProbeError: "上游返回 401：无效的高德 Key",
+      createdAt: "2026-12-05T12:00:00.000Z",
+      updatedAt: "2026-12-05T12:00:00.000Z",
+    };
+    const healthyServer: RemoteMcpServerView = {
+      ...failedServer,
+      tools: [{ name: "maps_weather", description: "查询天气" }],
+      toolCount: 1,
+      lastProbeError: null,
+    };
+    const createSpy = vi
+      .spyOn(remoteMcpApi, "createServer")
+      .mockResolvedValue({ server: failedServer });
+    const updateSpy = vi
+      .spyOn(remoteMcpApi, "updateServer")
+      .mockResolvedValue({ server: healthyServer });
+
+    try {
+      render(
+        <ToastProvider>
+          <ConnectorsTab auth={auth} layout="workspace" />
+        </ToastProvider>,
+      );
+
+      fireEvent.click(await screen.findByRole("button", { name: /^高德地图/ }));
+      expect(await screen.findByTestId("plugin-detail")).toBeInTheDocument();
+
+      const cta = screen.getByTestId("plugin-detail-cta");
+      fireEvent.click(within(cta).getByRole("button", { name: /安装并连接|去配置|配置/ }));
+
+      const dialog = await screen.findByRole("dialog");
+      const keyInput = within(dialog).getByLabelText(/高德 Web 服务 Key/);
+      fireEvent.change(keyInput, { target: { value: "bad-amap-key" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "验证并安装" }));
+
+      await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
+      // 探测失败：弹窗保持打开、展示错误警告，且绝不弹绿色「已安装并连接就绪」Toast
+      expect(await within(dialog).findByTestId("simple-preset-probe-error")).toHaveTextContent(
+        "上游返回 401：无效的高德 Key",
+      );
+      expect(screen.queryByText(/已安装并连接就绪/)).not.toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "仍先保留" })).toBeInTheDocument();
+
+      // 修改正确密钥并点击「重新验证并保存」→ 走 updateServer（不重复 createServer）
+      fireEvent.change(keyInput, { target: { value: "good-amap-key" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "重新验证并保存" }));
+
+      await waitFor(() =>
+        expect(updateSpy).toHaveBeenCalledWith(
+          auth,
+          failedServer.id,
+          expect.objectContaining({ queryParams: { key: "good-amap-key" } }),
+        ),
+      );
+      expect(createSpy).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(await screen.findByText(/已安装并连接就绪/)).toBeInTheDocument();
+    } finally {
+      listSpy.mockRestore();
+      createSpy.mockRestore();
+      updateSpy.mockRestore();
+    }
+  });
+
+  test("P0-2：预设探测失败后点击「仍先保留」关闭弹窗并提示连接异常而非绿色就绪", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    const listSpy = vi.spyOn(remoteMcpApi, "listServers").mockResolvedValue({ servers: [] });
+    const failedServer: RemoteMcpServerView = {
+      id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      name: "高德地图",
+      slug: "amap-maps",
+      url: "https://mcp.amap.com/mcp",
+      transport: "streamable-http",
+      authType: "none",
+      hasCredentials: true,
+      headerKeys: [],
+      queryParamKeys: ["key"],
+      enabled: true,
+      tools: [],
+      toolCount: 0,
+      lastProbedAt: "2026-12-05T12:00:00.000Z",
+      lastProbeError: "HTTP 403 Forbidden",
+      createdAt: "2026-12-05T12:00:00.000Z",
+      updatedAt: "2026-12-05T12:00:00.000Z",
+    };
+    const createSpy = vi
+      .spyOn(remoteMcpApi, "createServer")
+      .mockResolvedValue({ server: failedServer });
+
+    try {
+      render(
+        <ToastProvider>
+          <ConnectorsTab auth={auth} layout="workspace" />
+        </ToastProvider>,
+      );
+
+      fireEvent.click(await screen.findByRole("button", { name: /^高德地图/ }));
+      const cta = await screen.findByTestId("plugin-detail-cta");
+      fireEvent.click(within(cta).getByRole("button"));
+
+      const dialog = await screen.findByRole("dialog");
+      fireEvent.change(within(dialog).getByLabelText(/高德 Web 服务 Key/), {
+        target: { value: "bad-key" },
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: "验证并安装" }));
+
+      await within(dialog).findByTestId("simple-preset-probe-error");
+      fireEvent.click(within(dialog).getByRole("button", { name: "仍先保留" }));
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(await screen.findByText(/但连接检测异常：HTTP 403 Forbidden/)).toBeInTheDocument();
+      expect(screen.queryByText(/已安装并连接就绪/)).not.toBeInTheDocument();
+    } finally {
+      listSpy.mockRestore();
+      createSpy.mockRestore();
+    }
+  });
+
+  test("P0-3：未连接 GitHub 详情页 OAuth 失败报错提升到顶层可见区域且不与折叠区重复", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    mockedGithubStart.mockRejectedValue(
+      new ApiError({ status: 503, code: "OAUTH_START_FAILED", message: "GitHub OAuth not configured" }),
+    );
+
+    render(
+      <ToastProvider>
+        <ConnectorsTab auth={auth} layout="workspace" />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /^GitHub/ }));
+    const detail = await screen.findByTestId("plugin-detail");
+    const cta = within(detail).getByTestId("plugin-detail-cta");
+    fireEvent.click(within(cta).getByRole("button", { name: "一键授权安装" }));
+
+    const topNotice = await within(detail).findByTestId("plugin-detail-card-notice");
+    expect(topNotice).toHaveTextContent("发起授权失败，请稍后重试");
+    // 确认报错渲染在 <details> 之外（未连接态折叠框不会吞掉它），且整页仅出现一次
+    expect(topNotice.closest("details")).toBeNull();
+    expect(within(detail).getAllByText("发起授权失败，请稍后重试")).toHaveLength(1);
+  });
+
+  test("P0-3：外部 autoAuthorizePluginSlug 跳入未连接 GitHub 详情页时，顶层直接展示指引不重复", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    const consumed = vi.fn();
+
+    render(
+      <ToastProvider>
+        <ConnectorsTab
+          auth={auth}
+          layout="workspace"
+          autoAuthorizePluginSlug="github"
+          onAutoAuthorizeConsumed={consumed}
+        />
+      </ToastProvider>,
+    );
+
+    const detail = await screen.findByTestId("plugin-detail");
+    const topNotice = await within(detail).findByTestId("plugin-detail-card-notice");
+    expect(topNotice).toHaveTextContent(/连接GitHub账号/);
+    expect(topNotice.closest("details")).toBeNull();
+    expect(within(detail).getAllByText(/连接GitHub账号/)).toHaveLength(1);
+    expect(consumed).toHaveBeenCalledTimes(1);
   });
 });

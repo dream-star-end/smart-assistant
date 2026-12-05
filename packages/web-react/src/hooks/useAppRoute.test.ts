@@ -18,6 +18,7 @@ import {
   parsePanelParam,
   parsePluginsSkillsPath,
   parseProjectPath,
+  parseSettingsSection,
   parseSitesPath,
   parseTutorialCase,
   parseTutorialCommunity,
@@ -1029,5 +1030,73 @@ describe('专家工作区 /experts 与旧 /market 兼容重定向（OCV5-1040）
     expect(onPopWorkspace).toHaveBeenLastCalledWith('experts')
     expect(window.location.pathname).toBe('/experts')
     expect(onOpenMarket).not.toHaveBeenCalled()
+  })
+
+  it('panel=settings 支持 section query，且 /memory 规范化为 /?panel=settings&section=memory（A-P0-1）', () => {
+    expect(parseSettingsSection(new URLSearchParams('panel=settings&section=memory'))).toBe('memory')
+    expect(parseSettingsSection(new URLSearchParams('panel=settings&section=unknown'))).toBeNull()
+    expect(parseSettingsSection(new URLSearchParams('panel=help&section=memory'))).toBeNull()
+
+    const route = readLocationRoute({ pathname: '/', search: '?panel=settings&section=memory' })
+    expect(route.panel).toBe('settings')
+    expect(route.settingsSection).toBe('memory')
+
+    const withMem = withPanelParams(new URLSearchParams('utm=1'), 'settings', null, null, null, {
+      settingsSection: 'memory',
+    })
+    expect(withMem.toString()).toBe('utm=1&panel=settings&section=memory')
+
+    const withDefault = withPanelParams(withMem, 'settings', null, null, null, {
+      settingsSection: 'account',
+    })
+    expect(withDefault.toString()).toBe('utm=1&panel=settings')
+
+    const closed = withPanelParams(withMem, null)
+    expect(closed.toString()).toBe('utm=1')
+
+    window.history.replaceState({}, '', '/memory?utm=1')
+    const onPopPanel = vi.fn()
+    const onPopWorkspace = vi.fn()
+    renderHook(() =>
+      useAppRoute({
+        enabled: true,
+        inWorkspace: true,
+        activeId: undefined,
+        sessions: [],
+        serverListSettled: true,
+        pendingSessionId: null,
+        clearPendingSession: () => {},
+        selectSession: () => {},
+        onPopToRoot: () => {},
+        activePanel: 'settings',
+        activeSettingsSection: 'memory',
+        onPopPanel,
+        workspace: 'chat',
+        onPopWorkspace,
+      }),
+    )
+
+    expect(window.location.pathname).toBe('/')
+    expect(window.location.search).toBe('?utm=1&panel=settings&section=memory')
+
+    act(() => {
+      window.history.pushState({}, '', '/?panel=settings&section=preferences')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(onPopPanel).toHaveBeenLastCalledWith(
+      'settings',
+      null,
+      null,
+      null,
+      expect.objectContaining({ settingsSection: 'preferences' }),
+    )
+
+    act(() => {
+      window.history.pushState({}, '', '/memory?ref=nav')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(onPopWorkspace).toHaveBeenLastCalledWith('memory')
+    expect(window.location.pathname).toBe('/')
+    expect(window.location.search).toBe('?ref=nav&panel=settings&section=memory')
   })
 })

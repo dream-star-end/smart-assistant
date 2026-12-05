@@ -24,6 +24,8 @@ export interface SimplePresetConnectModalProps {
   preset: RemoteMcpPreset | null;
   editingServer?: RemoteMcpServerView | null;
   onClose: () => void;
+  /** Silent sync callback when a record is created/updated on the backend but still failing probe. */
+  onServerChange?: (server: RemoteMcpServerView) => void;
   onSaved: (server: RemoteMcpServerView) => void;
 }
 
@@ -42,6 +44,7 @@ export function SimplePresetConnectModal({
   preset,
   editingServer = null,
   onClose,
+  onServerChange,
   onSaved,
 }: SimplePresetConnectModalProps) {
   const [name, setName] = useState("");
@@ -52,6 +55,8 @@ export function SimplePresetConnectModal({
   const [credential, setCredential] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
+  const [activeServer, setActiveServer] = useState<RemoteMcpServerView | null>(null);
+  const [probeWarning, setProbeWarning] = useState<string | null>(null);
 
   const storeMeta = preset ? getPluginStoreMeta(preset.slug) : null;
 
@@ -78,6 +83,8 @@ export function SimplePresetConnectModal({
     }
     setCredential("");
     setSaveErr(null);
+    setActiveServer(null);
+    setProbeWarning(null);
     setSaving(false);
   }, [open, preset, editingServer]);
 
@@ -85,11 +92,11 @@ export function SimplePresetConnectModal({
     return null;
   }
 
-  const existingQueryKeys = editingServer?.queryParamKeys ?? [];
+  const effectiveServer = activeServer ?? editingServer;
+  const existingQueryKeys = effectiveServer?.queryParamKeys ?? [];
   const canKeepExistingCreds = Boolean(
-    editingServer &&
-      editingServer.hasCredentials &&
-      ((preset.authMode === "bearer" && editingServer.authType === "bearer") ||
+    effectiveServer?.hasCredentials &&
+      ((preset.authMode === "bearer" && effectiveServer.authType === "bearer") ||
         (preset.authMode === "query-param" &&
           existingQueryKeys.length > 0 &&
           (queryParamName.trim() === "" || queryParamName.trim() === existingQueryKeys[0]))),
@@ -117,14 +124,27 @@ export function SimplePresetConnectModal({
     }
   };
 
+  const handleProbeResult = (server: RemoteMcpServerView) => {
+    if (server.lastProbeError) {
+      onServerChange?.(server);
+      setActiveServer(server);
+      setProbeWarning(server.lastProbeError);
+      return;
+    }
+    setProbeWarning(null);
+    onSaved(server);
+    onClose();
+  };
+
   const handleSubmit = async () => {
     if (!canSave || saving) return;
     setSaving(true);
     setSaveErr(null);
+    setProbeWarning(null);
     const authType = toApiAuthType(preset.authMode);
 
     try {
-      if (editingServer) {
+      if (effectiveServer) {
         const patch: UpdateRemoteMcpInput = {
           name: name.trim(),
           url: url.trim(),
@@ -140,9 +160,26 @@ export function SimplePresetConnectModal({
         ) {
           patch.queryParams = { [queryParamName.trim()]: credential.trim() };
         }
-        const res = await remoteMcpApi.updateServer(auth, editingServer.id, patch);
-        onSaved(res.server);
-        onClose();
+        const connectionChanged =
+          url.trim() !== effectiveServer.url ||
+          transport !== effectiveServer.transport ||
+          authType !== effectiveServer.authType ||
+          patch.bearerToken !== undefined ||
+          patch.queryParams !== undefined;
+        const res = await remoteMcpApi.updateServer(auth, effectiveServer.id, patch);
+        let savedServer = res.server;
+        if (!connectionChanged && effectiveServer.lastProbeError) {
+          try {
+            const probed = await remoteMcpApi.probeServer(auth, res.server.id);
+            savedServer = probed.server;
+          } catch (probeErr) {
+            savedServer = {
+              ...res.server,
+              lastProbeError: errText(probeErr, res.server.lastProbeError ?? "连接检测失败"),
+            };
+          }
+        }
+        handleProbeResult(savedServer);
       } else {
         const res = await remoteMcpApi.createServer(auth, {
           name: name.trim(),
@@ -160,8 +197,7 @@ export function SimplePresetConnectModal({
             : {}),
           autoProbe: true,
         });
-        onSaved(res.server);
-        onClose();
+        handleProbeResult(res.server);
       }
     } catch (e) {
       setSaveErr(errText(e, "验证连接失败，请检查凭据或服务地址后重试"));
@@ -174,6 +210,12 @@ export function SimplePresetConnectModal({
     preset.authMode === "bearer"
       ? (preset.credentialLabel ?? "访问密钥 (API Key)")
       : (preset.credentialLabel ?? "服务密钥 (Key)");
+
+  const submitLabel = probeWarning
+    ? "重新验证并保存"
+    : effectiveServer
+      ? "保存更新"
+      : "验证并安装";
 
   return (
     <Modal
@@ -189,7 +231,7 @@ export function SimplePresetConnectModal({
             size="sm"
           />
           <span className="truncate">
-            {editingServer ? `更新 ${storeMeta.displayName}` : `安装 ${storeMeta.displayName}`}
+            {effectiveServer ? `更新 ${storeMeta.displayName}` : `安装 ${storeMeta.displayName}`}
           </span>
         </span>
       }
@@ -199,6 +241,19 @@ export function SimplePresetConnectModal({
           <Button variant="ghost" size="sm" onClick={onClose}>
             取消
           </Button>
+          {probeWarning && activeServer && (
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={saving}
+              onClick={() => {
+                onSaved(activeServer);
+                onClose();
+              }}
+            >
+              仍先保留
+            </Button>
+          )}
           <Button
             variant="primary"
             size="sm"
@@ -206,7 +261,7 @@ export function SimplePresetConnectModal({
             disabled={!canSave}
             onClick={() => void handleSubmit()}
           >
-            {editingServer ? "保存更新" : "验证并安装"}
+            {submitLabel}
           </Button>
         </>
       }
@@ -243,7 +298,7 @@ export function SimplePresetConnectModal({
               。
             </li>
             <li>
-              粘贴到下方输入框，点击「{editingServer ? "保存更新" : "验证并安装"}」即可开始使用。
+              粘贴到下方输入框，点击「{submitLabel}」即可开始使用。
             </li>
           </ol>
         </div>
@@ -251,6 +306,12 @@ export function SimplePresetConnectModal({
         {saveErr && (
           <Alert tone="danger" density="compact">
             {saveErr}
+          </Alert>
+        )}
+
+        {probeWarning && (
+          <Alert tone="warning" density="compact" data-testid="simple-preset-probe-error">
+            连接验证失败：{probeWarning}。请核对密钥或服务地址后重试，或点击「仍先保留」稍后再测。
           </Alert>
         )}
 

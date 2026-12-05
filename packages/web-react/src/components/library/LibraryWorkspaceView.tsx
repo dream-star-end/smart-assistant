@@ -5,6 +5,7 @@ import {
   Download,
   ExternalLink,
   FolderOpen,
+  Info,
   LayoutGrid,
   List,
   MessageSquareQuote,
@@ -143,6 +144,8 @@ const CODE_EXTS = new Set([
 ]);
 
 const MAX_TEXT_PREVIEW_BYTES = 200 * 1024;
+const LIBRARY_LIST_LIMIT = 200;
+const LIBRARY_SEARCH_LIMIT = 50;
 const TEXT_PREVIEW_EXTS = new Set([
   "md",
   "markdown",
@@ -451,6 +454,124 @@ function LibraryCardPreview({
   );
 }
 
+const MENU_ITEM_TOUCH_CLASS = "[@media(hover:none)]:min-h-11";
+
+function useDownloadErrorToast(phase: "idle" | "downloading" | "error") {
+  const toast = useToast();
+  const prevPhaseRef = useRef(phase);
+
+  useEffect(() => {
+    if (phase === "error" && prevPhaseRef.current !== "error") {
+      toast("下载失败，请稍后重试", "error");
+    }
+    prevPhaseRef.current = phase;
+  }, [phase, toast]);
+}
+
+function LibraryAssetMenuItems({
+  asset,
+  src,
+  pathValue,
+  pinning,
+  mutating,
+  onPreview,
+  onDownload,
+  onCopyPath,
+  onQuoteInChat,
+  onOpenSession,
+  onTogglePin,
+  onRename,
+  onDelete,
+}: {
+  asset: ProjectAsset;
+  src: string | null;
+  pathValue: string | null;
+  pinning: boolean;
+  mutating: boolean;
+  onPreview: (asset: ProjectAsset) => void;
+  onDownload: () => void;
+  onCopyPath: (asset: ProjectAsset) => void;
+  onQuoteInChat?: (asset: ProjectAsset) => void;
+  onOpenSession?: (sessionId: string) => void;
+  onTogglePin: (asset: ProjectAsset) => void;
+  onRename: (asset: ProjectAsset) => void;
+  onDelete: (asset: ProjectAsset) => void;
+}) {
+  return (
+    <>
+      <DropdownMenuItem
+        disabled={!src}
+        onSelect={() => onPreview(asset)}
+        className={MENU_ITEM_TOUCH_CLASS}
+      >
+        <ExternalLink size={14} className="mr-2 text-muted" />
+        预览 / 打开
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        disabled={!src}
+        onSelect={onDownload}
+        className={MENU_ITEM_TOUCH_CLASS}
+      >
+        <Download size={14} className="mr-2 text-muted" />
+        下载文件
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        disabled={!pathValue}
+        onSelect={() => onCopyPath(asset)}
+        className={MENU_ITEM_TOUCH_CLASS}
+      >
+        <Copy size={14} className="mr-2 text-muted" />
+        复制路径
+      </DropdownMenuItem>
+      {onQuoteInChat && (
+        <DropdownMenuItem
+          onSelect={() => onQuoteInChat(asset)}
+          className={MENU_ITEM_TOUCH_CLASS}
+        >
+          <MessageSquareQuote size={14} className="mr-2 text-muted" />
+          在对话中引用
+        </DropdownMenuItem>
+      )}
+      {asset.sessionId && onOpenSession && (
+        <DropdownMenuItem
+          onSelect={() => onOpenSession(asset.sessionId!)}
+          className={MENU_ITEM_TOUCH_CLASS}
+        >
+          <FolderOpen size={14} className="mr-2 text-muted" />
+          定位原会话
+        </DropdownMenuItem>
+      )}
+      <DropdownMenuSeparator />
+      <DropdownMenuItem
+        disabled={pinning}
+        onSelect={() => onTogglePin(asset)}
+        className={MENU_ITEM_TOUCH_CLASS}
+      >
+        <Pin size={14} className="mr-2 text-muted" />
+        {asset.pinned ? "取消置顶常用" : "置顶常用"}
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        disabled={mutating}
+        onSelect={() => onRename(asset)}
+        className={MENU_ITEM_TOUCH_CLASS}
+      >
+        <Pencil size={14} className="mr-2 text-muted" />
+        重命名
+      </DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem
+        destructive
+        disabled={mutating}
+        onSelect={() => onDelete(asset)}
+        className={MENU_ITEM_TOUCH_CLASS}
+      >
+        <Trash2 size={14} className="mr-2" />
+        删除文件
+      </DropdownMenuItem>
+    </>
+  );
+}
+
 interface AssetActionProps {
   asset: ProjectAsset;
   category: Exclude<LibraryCategory, "all">;
@@ -482,6 +603,7 @@ function LibraryListRow({
 }: AssetActionProps) {
   const src = resolveAssetSrc(asset);
   const { state, start, cancel } = useSignedDownload(src, asset.name);
+  useDownloadErrorToast(state.phase);
   const timeLabel = formatTimeHm(asset.updatedAt || asset.createdAt);
   const sizeLabel = formatBytes(asset.sizeBytes);
   const kindLabel = formatFileKindLabel(asset, category);
@@ -576,14 +698,33 @@ function LibraryListRow({
           )}
           {src && (
             <IconButton
-              aria-label={state.phase === "downloading" ? "取消下载" : `下载 ${asset.name}`}
-              title={state.phase === "downloading" ? "取消下载" : "下载"}
+              aria-label={
+                state.phase === "downloading"
+                  ? "取消下载"
+                  : state.phase === "error"
+                    ? `重试下载 ${asset.name}`
+                    : `下载 ${asset.name}`
+              }
+              title={
+                state.phase === "downloading"
+                  ? "取消下载"
+                  : state.phase === "error"
+                    ? "下载失败，点击重试"
+                    : "下载"
+              }
               variant="ghost"
               size="sm"
               shape="square"
               onClick={() => (state.phase === "downloading" ? cancel() : void start())}
+              className={state.phase === "error" ? "text-danger hover:text-danger" : undefined}
             >
-              {state.phase === "downloading" ? <Spinner size={13} /> : <Download size={14} />}
+              {state.phase === "downloading" ? (
+                <Spinner size={13} />
+              ) : state.phase === "error" ? (
+                <RefreshCw size={14} />
+              ) : (
+                <Download size={14} />
+              )}
             </IconButton>
           )}
           {pathValue && (
@@ -630,44 +771,21 @@ function LibraryListRow({
             </IconButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-48">
-            <DropdownMenuItem disabled={!src} onSelect={() => onPreview(asset)}>
-              <ExternalLink size={14} className="mr-2 text-muted" />
-              预览 / 打开
-            </DropdownMenuItem>
-            <DropdownMenuItem disabled={!src} onSelect={() => void start()}>
-              <Download size={14} className="mr-2 text-muted" />
-              下载文件
-            </DropdownMenuItem>
-            <DropdownMenuItem disabled={!pathValue} onSelect={() => onCopyPath(asset)}>
-              <Copy size={14} className="mr-2 text-muted" />
-              复制路径
-            </DropdownMenuItem>
-            {onQuoteInChat && (
-              <DropdownMenuItem onSelect={() => onQuoteInChat(asset)}>
-                <MessageSquareQuote size={14} className="mr-2 text-muted" />
-                在对话中引用
-              </DropdownMenuItem>
-            )}
-            {asset.sessionId && onOpenSession && (
-              <DropdownMenuItem onSelect={() => onOpenSession(asset.sessionId!)}>
-                <FolderOpen size={14} className="mr-2 text-muted" />
-                定位原会话
-              </DropdownMenuItem>
-            )}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem disabled={pinning} onSelect={() => onTogglePin(asset)}>
-              <Pin size={14} className="mr-2 text-muted" />
-              {asset.pinned ? "取消置顶常用" : "置顶常用"}
-            </DropdownMenuItem>
-            <DropdownMenuItem disabled={mutating} onSelect={() => onRename(asset)}>
-              <Pencil size={14} className="mr-2 text-muted" />
-              重命名
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem destructive disabled={mutating} onSelect={() => onDelete(asset)}>
-              <Trash2 size={14} className="mr-2" />
-              删除文件
-            </DropdownMenuItem>
+            <LibraryAssetMenuItems
+              asset={asset}
+              src={src}
+              pathValue={pathValue}
+              pinning={pinning}
+              mutating={mutating}
+              onPreview={onPreview}
+              onDownload={() => void start()}
+              onCopyPath={onCopyPath}
+              onQuoteInChat={onQuoteInChat}
+              onOpenSession={onOpenSession}
+              onTogglePin={onTogglePin}
+              onRename={onRename}
+              onDelete={onDelete}
+            />
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
@@ -692,6 +810,7 @@ function LibraryGridCard({
 }: AssetActionProps & { galleryMode?: boolean }) {
   const src = resolveAssetSrc(asset);
   const { state, start, cancel } = useSignedDownload(src, asset.name);
+  useDownloadErrorToast(state.phase);
   const sizeLabel = formatBytes(asset.sizeBytes);
   const kindLabel = formatFileKindLabel(asset, category);
   const pathValue = asset.containerPath || asset.url;
@@ -736,7 +855,7 @@ function LibraryGridCard({
         </div>
 
         <div className="flex items-center justify-between gap-0.5 pt-1 text-faint opacity-80 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-          <div className="flex items-center gap-0.5">
+          <div className="flex min-w-0 items-center gap-0.5">
             {onQuoteInChat && (
               <IconButton
                 aria-label={`在对话中引用 ${asset.name}`}
@@ -745,20 +864,40 @@ function LibraryGridCard({
                 size="sm"
                 shape="square"
                 onClick={() => onQuoteInChat(asset)}
+                className={src ? "hidden sm:inline-flex" : undefined}
               >
                 <MessageSquareQuote size={13} />
               </IconButton>
             )}
             {src && (
               <IconButton
-                aria-label={state.phase === "downloading" ? "取消下载" : `下载 ${asset.name}`}
-                title={state.phase === "downloading" ? "取消下载" : "下载"}
+                aria-label={
+                  state.phase === "downloading"
+                    ? "取消下载"
+                    : state.phase === "error"
+                      ? `重试下载 ${asset.name}`
+                      : `下载 ${asset.name}`
+                }
+                title={
+                  state.phase === "downloading"
+                    ? "取消下载"
+                    : state.phase === "error"
+                      ? "下载失败，点击重试"
+                      : "下载"
+                }
                 variant="ghost"
                 size="sm"
                 shape="square"
                 onClick={() => (state.phase === "downloading" ? cancel() : void start())}
+                className={state.phase === "error" ? "text-danger hover:text-danger" : undefined}
               >
-                {state.phase === "downloading" ? <Spinner size={12} /> : <Download size={13} />}
+                {state.phase === "downloading" ? (
+                  <Spinner size={12} />
+                ) : state.phase === "error" ? (
+                  <RefreshCw size={13} />
+                ) : (
+                  <Download size={13} />
+                )}
               </IconButton>
             )}
             {pathValue && (
@@ -769,13 +908,14 @@ function LibraryGridCard({
                 size="sm"
                 shape="square"
                 onClick={() => onCopyPath(asset)}
+                className="hidden sm:inline-flex"
               >
                 <Copy size={13} />
               </IconButton>
             )}
           </div>
 
-          <div className="flex items-center gap-0.5">
+          <div className="flex shrink-0 items-center gap-0.5">
             {asset.sessionId && onOpenSession && (
               <IconButton
                 aria-label={`定位原会话 ${asset.name}`}
@@ -784,6 +924,7 @@ function LibraryGridCard({
                 size="sm"
                 shape="square"
                 onClick={() => onOpenSession(asset.sessionId!)}
+                className="hidden sm:inline-flex"
               >
                 <FolderOpen size={13} />
               </IconButton>
@@ -796,7 +937,7 @@ function LibraryGridCard({
               shape="square"
               disabled={pinning}
               onClick={() => onTogglePin(asset)}
-              className={asset.pinned ? "text-warning" : undefined}
+              className={cn("hidden sm:inline-flex", asset.pinned && "text-warning")}
             >
               <Star size={13} className={asset.pinned ? "fill-current" : undefined} />
             </IconButton>
@@ -812,20 +953,22 @@ function LibraryGridCard({
                   <MoreHorizontal size={14} />
                 </IconButton>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-44">
-                <DropdownMenuItem onSelect={() => onPreview(asset)}>
-                  <ExternalLink size={14} className="mr-2 text-muted" />
-                  预览 / 打开
-                </DropdownMenuItem>
-                <DropdownMenuItem disabled={mutating} onSelect={() => onRename(asset)}>
-                  <Pencil size={14} className="mr-2 text-muted" />
-                  重命名
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem destructive disabled={mutating} onSelect={() => onDelete(asset)}>
-                  <Trash2 size={14} className="mr-2" />
-                  删除文件
-                </DropdownMenuItem>
+              <DropdownMenuContent align="end" className="w-48">
+                <LibraryAssetMenuItems
+                  asset={asset}
+                  src={src}
+                  pathValue={pathValue}
+                  pinning={pinning}
+                  mutating={mutating}
+                  onPreview={onPreview}
+                  onDownload={() => void start()}
+                  onCopyPath={onCopyPath}
+                  onQuoteInChat={onQuoteInChat}
+                  onOpenSession={onOpenSession}
+                  onTogglePin={onTogglePin}
+                  onRename={onRename}
+                  onDelete={onDelete}
+                />
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
@@ -859,6 +1002,18 @@ function AssetPreviewModal({
   const { url: signedUrl } = useSignedSrc(src);
   const { get } = useFreshSignedUrl(src);
   const { state, start } = useSignedDownload(src, asset?.name ?? "file");
+  const [failedAssetId, setFailedAssetId] = useState<string | null>(null);
+  const prevDownloadPhaseRef = useRef(state.phase);
+  useEffect(() => {
+    if (state.phase === "error" && prevDownloadPhaseRef.current !== "error") {
+      setFailedAssetId(asset?.id ?? null);
+      toast("下载失败，请稍后重试", "error");
+    } else if (state.phase !== "error") {
+      setFailedAssetId(null);
+    }
+    prevDownloadPhaseRef.current = state.phase;
+  }, [state.phase, asset?.id, toast]);
+  const isDownloadError = Boolean(asset) && state.phase === "error" && failedAssetId === asset?.id;
   const displayUrl = initialUrl || signedUrl;
   const category = asset ? classifyAssetCategory(asset) : "other";
   const isPdf = asset ? isPdfAsset(asset) : false;
@@ -1070,6 +1225,26 @@ function AssetPreviewModal({
             </div>
           )}
 
+          {isDownloadError && (
+            <Alert tone="danger">
+              <div
+                data-testid="asset-preview-download-error"
+                className="flex flex-wrap items-center justify-between gap-2"
+              >
+                <span>下载失败，请检查网络或稍后重试。</span>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void start()}
+                  className="[@media(hover:none)]:min-h-11"
+                >
+                  <RefreshCw size={13} className="mr-1.5" />
+                  重试下载
+                </Button>
+              </div>
+            </Alert>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
             <div className="flex flex-wrap items-center gap-1.5">
               {onRename && (
@@ -1145,10 +1320,12 @@ function AssetPreviewModal({
                 >
                   {state.phase === "downloading" ? (
                     <Spinner size={14} className="mr-1.5" />
+                  ) : isDownloadError ? (
+                    <RefreshCw size={14} className="mr-1.5" />
                   ) : (
                     <Download size={14} className="mr-1.5" />
                   )}
-                  下载
+                  {isDownloadError ? "重试下载" : "下载"}
                 </Button>
               )}
             </div>
@@ -1185,6 +1362,8 @@ export function LibraryWorkspaceView({
   authIdentityRef.current = authIdentityKey;
 
   const [assets, setAssets] = useState<ProjectAsset[]>([]);
+  const [fetchedLimit, setFetchedLimit] = useState<number>(LIBRARY_LIST_LIMIT);
+  const [fetchedIsSearch, setFetchedIsSearch] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -1232,18 +1411,22 @@ export function LibraryWorkspaceView({
   useEffect(() => {
     const reqIdentity = authIdentityRef.current;
     const ac = new AbortController();
+    const isSearch = debouncedQuery.length > 0;
+    const requestLimit = isSearch ? LIBRARY_SEARCH_LIMIT : LIBRARY_LIST_LIMIT;
     setLoading(true);
     setError(null);
 
     void api
       .searchProjectAssets(auth, debouncedQuery, {
         source: sourceFilter === "all" ? undefined : sourceFilter,
-        limit: 100,
+        limit: requestLimit,
         signal: ac.signal,
       })
       .then((list) => {
         if (ac.signal.aborted || authIdentityRef.current !== reqIdentity) return;
         setAssets(list);
+        setFetchedLimit(requestLimit);
+        setFetchedIsSearch(isSearch);
       })
       .catch((err) => {
         if (ac.signal.aborted || authIdentityRef.current !== reqIdentity) return;
@@ -1715,6 +1898,21 @@ export function LibraryWorkspaceView({
             </Button>
           </div>
         </Alert>
+      )}
+
+      {/* 上限截断提示（无分页时明确告知当前范围） */}
+      {!loading && !error && assets.length >= fetchedLimit && (
+        <output
+          data-testid="library-truncation-notice"
+          className="flex items-center gap-2 rounded-xl border border-border/80 bg-hover/45 px-3.5 py-2 text-caption text-muted"
+        >
+          <Info size={14} className="shrink-0 text-faint" aria-hidden="true" />
+          <span>
+            {fetchedIsSearch
+              ? `当前仅显示前 ${fetchedLimit} 条匹配结果，可通过更精确的关键词或筛选缩小范围。`
+              : `当前仅显示最近 ${fetchedLimit} 条文件，可通过搜索或筛选缩小范围。`}
+          </span>
+        </output>
       )}
 
       {/* 主内容区 */}

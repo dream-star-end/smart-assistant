@@ -217,8 +217,7 @@ function buildWebhookCurl(wh: WebhookItem, url: string): string {
   const needsSig = webhookNeedsSignature(wh);
   const lines = [`curl -X POST "${url}" \\`, `  -H "Content-Type: application/json" \\`];
   if (needsSig) {
-    const secretPlaceholder = wh.secret || "<your-webhook-secret>";
-    lines.push(`  -H "X-Webhook-Secret: ${secretPlaceholder}" \\`);
+    lines.push(`  -H "X-Webhook-Secret: <your-webhook-secret>" \\`);
   }
   lines.push(`  -d '${sampleJson.replace(/'/g, "'\\''")}'`);
   return lines.join("\n");
@@ -253,7 +252,9 @@ export function EventTasksTab({
   const [testingIds, setTestingIds] = useState<string[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copiedCurlId, setCopiedCurlId] = useState<string | null>(null);
+  const [copiedCreatedSecret, setCopiedCreatedSecret] = useState(false);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const [createdSecret, setCreatedSecret] = useState<{ id: string; secret: string } | null>(null);
   const [expandedExampleId, setExpandedExampleId] = useState<string | null>(null);
   const [customJsonMap, setCustomJsonMap] = useState<Record<string, string>>({});
   const [customJsonErrMap, setCustomJsonErrMap] = useState<Record<string, string | null>>({});
@@ -453,7 +454,12 @@ export function EventTasksTab({
       try {
         await navigator.clipboard.writeText(snippet);
         setCopiedCurlId(wh.id);
-        toast("已复制 curl 示例", "success");
+        toast(
+          webhookNeedsSignature(wh)
+            ? "已复制 curl 示例（请自行替换 <your-webhook-secret> 占位符）"
+            : "已复制 curl 示例",
+          "success",
+        );
         if (copyTimers.current.curl) clearTimeout(copyTimers.current.curl);
         copyTimers.current.curl = setTimeout(() => {
           if (mounted.current) setCopiedCurlId((cur) => (cur === wh.id ? null : cur));
@@ -464,6 +470,17 @@ export function EventTasksTab({
     },
     [toast],
   );
+
+  const handleCopyCreatedSecret = useCallback(async () => {
+    if (!createdSecret?.secret) return;
+    try {
+      await navigator.clipboard.writeText(createdSecret.secret);
+      setCopiedCreatedSecret(true);
+      toast("已复制签名密钥，请妥善保存", "success");
+    } catch {
+      toast("复制失败，请在编辑弹窗中重置密钥后复制", "error");
+    }
+  }, [createdSecret, toast]);
 
   const handleToggle = useCallback(
     async (wh: WebhookItem) => {
@@ -565,6 +582,8 @@ export function EventTasksTab({
         toast("已保存触发器修改", "success");
       } else {
         setHighlightedId(saved.id);
+        setCopiedCreatedSecret(false);
+        setCreatedSecret(saved.secret ? { id: saved.id, secret: saved.secret } : null);
         toast("已创建 Webhook 触发器，可直接复制回调链接使用", "success");
       }
       void reconcile();
@@ -683,12 +702,39 @@ export function EventTasksTab({
                     </>
                   )}
                 </Button>
+                {createdSecret?.id === highlightedWebhook.id &&
+                  webhookNeedsSignature(highlightedWebhook) && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      data-testid="webhook-created-copy-secret"
+                      onClick={() => void handleCopyCreatedSecret()}
+                      className="gap-1.5 [@media(hover:none)]:min-h-11"
+                    >
+                      {copiedCreatedSecret ? (
+                        <>
+                          <Check size={13} aria-hidden="true" />
+                          已复制密钥
+                        </>
+                      ) : (
+                        <>
+                          <Copy size={13} aria-hidden="true" />
+                          复制签名密钥
+                        </>
+                      )}
+                    </Button>
+                  )}
                 <Button
                   type="button"
                   size="sm"
                   variant="ghost"
                   aria-label="关闭提示"
-                  onClick={() => setHighlightedId(null)}
+                  onClick={() => {
+                    setHighlightedId(null);
+                    setCreatedSecret(null);
+                    setCopiedCreatedSecret(false);
+                  }}
                   className="size-8 p-0 text-muted hover:text-fg"
                 >
                   <X size={14} aria-hidden="true" />
@@ -927,7 +973,10 @@ export function EventTasksTab({
                             </pre>
                             {needsSig && (
                               <p className="text-caption text-muted">
-                                支持 <code className="font-mono">X-Webhook-Secret</code> 或 GitHub
+                                示例默认使用{" "}
+                                <code className="font-mono">&lt;your-webhook-secret&gt;</code>{" "}
+                                占位符，请替换为创建或重置时保存的密钥；支持{" "}
+                                <code className="font-mono">X-Webhook-Secret</code> 或 GitHub
                                 风格的{" "}
                                 <code className="font-mono">
                                   X-Hub-Signature-256: sha256=&lt;hmac&gt;

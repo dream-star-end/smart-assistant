@@ -27,6 +27,7 @@
 import {
   ChevronRight,
   Clock,
+  FileArchive,
   FileCode2,
   FilePlus,
   FileText,
@@ -87,6 +88,20 @@ const DEFAULT_AGENT: MarketplaceMyAgent = {
   installed: true,
   isDefault: true,
 };
+
+type AuxFileMeta = {
+  isBinary: boolean;
+  truncated: boolean;
+  size?: number;
+  preview?: string;
+};
+
+function formatAuxFileSize(bytes?: number): string | null {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return null;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 export function SkillEditor({
   auth,
@@ -164,6 +179,9 @@ export function SkillEditor({
   // 两者都配 ref:effect / 异步回调要读"此刻的值",走 state 会读到闭包里的旧快照。
   const [fileDrafts, setFileDraftsState] = useState<Record<string, string>>({});
   const fileDraftsRef = useRef<Record<string, string>>({});
+  // 不可直接在线文本编辑的辅助文件元信息（二进制或超长截断）：绝不写入 fileDrafts，防止误保存损毁原文件。
+  const [fileMeta, setFileMetaState] = useState<Record<string, AuxFileMeta>>({});
+  const fileMetaRef = useRef<Record<string, AuxFileMeta>>({});
   const [dirtyPaths, setDirtyPathsState] = useState<ReadonlySet<string>>(() => new Set());
   const dirtyRef = useRef<ReadonlySet<string>>(new Set());
   const scopeDirtyRef = useRef(false);
@@ -194,11 +212,21 @@ export function SkillEditor({
     fileDraftsRef.current = { ...fileDraftsRef.current, [path]: content };
     setFileDraftsState(fileDraftsRef.current);
   }, []);
+  const putFileMeta = useCallback((path: string, meta: AuxFileMeta) => {
+    fileMetaRef.current = { ...fileMetaRef.current, [path]: meta };
+    setFileMetaState(fileMetaRef.current);
+  }, []);
   const dropDraft = useCallback((path: string) => {
     const next = { ...fileDraftsRef.current };
     delete next[path];
     fileDraftsRef.current = next;
     setFileDraftsState(next);
+    if (path in fileMetaRef.current) {
+      const nextMeta = { ...fileMetaRef.current };
+      delete nextMeta[path];
+      fileMetaRef.current = nextMeta;
+      setFileMetaState(nextMeta);
+    }
   }, []);
   const setScopeDirty = useCallback((v: boolean) => {
     scopeDirtyRef.current = v;
@@ -289,6 +317,8 @@ export function SkillEditor({
     setHistory([]);
     fileDraftsRef.current = {};
     setFileDraftsState({});
+    fileMetaRef.current = {};
+    setFileMetaState({});
     setDirtyPaths(new Set());
     setScopeDirty(false);
     load("reset");
@@ -303,18 +333,32 @@ export function SkillEditor({
     });
   }, [tab]);
 
-  // 选中辅助文件时按需拉取一次。**已有草稿的路径不重拉** —— 这正是原先"切回去内容被
+  // 选中辅助文件时按需拉取一次。**已有草稿或已识别为只读保护的文件不重拉** —— 这正是原先"切回去内容被
   // 覆盖、改动无声消失"的根因。
   useEffect(() => {
     if (!open || !selected) return;
-    if (selected in fileDraftsRef.current) return;
+    if (selected in fileDraftsRef.current || selected in fileMetaRef.current) return;
     let alive = true;
     setFileLoading(true);
     setFileErr(null);
     api
       .getSkillFile(auth, skillName, selected)
       .then((r) => {
-        if (alive) putDraft(selected, r.content);
+        if (!alive) return;
+        if (r.isBinary) {
+          putFileMeta(selected, { isBinary: true, truncated: false, size: r.size });
+          return;
+        }
+        if (r.truncated) {
+          putFileMeta(selected, {
+            isBinary: false,
+            truncated: true,
+            size: r.size,
+            preview: r.content ?? "",
+          });
+          return;
+        }
+        putDraft(selected, r.content ?? "");
       })
       .catch((e) => {
         if (alive) setFileErr(apiErrorMessage(e, "读取文件失败"));
@@ -325,7 +369,7 @@ export function SkillEditor({
     return () => {
       alive = false;
     };
-  }, [open, selected, auth, skillName, putDraft]);
+  }, [open, selected, auth, skillName, putDraft, putFileMeta]);
 
   useEffect(() => {
     if (!open || tab !== "history") return;
@@ -995,6 +1039,59 @@ export function SkillEditor({
                   <div className="flex flex-col gap-2">
                     <Skeleton className="h-3.5 w-40" />
                     <Skeleton className="h-64 rounded-lg" />
+                  </div>
+                ) : fileMeta[selected]?.isBinary ? (
+                  <div
+                    data-testid="skill-editor-binary-file-card"
+                    className="oc-surface-recessed flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-border/80 px-6 py-12 text-center"
+                  >
+                    <span className="oc-icon-badge size-11 rounded-xl text-muted" aria-hidden="true">
+                      <FileArchive size={20} strokeWidth={1.75} />
+                    </span>
+                    <div className="space-y-1">
+                      <p className="break-all font-mono text-section font-semibold text-fg">
+                        {selected}
+                      </p>
+                      <p className="text-caption tabular-nums text-muted">
+                        二进制文件
+                        {formatAuxFileSize(fileMeta[selected]?.size)
+                          ? ` · ${formatAuxFileSize(fileMeta[selected]?.size)}`
+                          : ""}
+                      </p>
+                    </div>
+                    <p className="max-w-sm text-meta leading-relaxed text-muted">
+                      该文件为二进制资源（如图片、字体或压缩包），为避免损坏原文件已锁定为只读，不支持在线文本编辑。
+                    </p>
+                    {writable && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => void removeFile(selected)}
+                        className="mt-1 gap-1.5 text-danger hover:bg-danger-soft"
+                      >
+                        <Trash2 size={13} strokeWidth={1.8} aria-hidden="true" />
+                        删除该文件
+                      </Button>
+                    )}
+                  </div>
+                ) : fileMeta[selected]?.truncated ? (
+                  <div
+                    data-testid="skill-editor-truncated-file-card"
+                    className="flex min-h-0 flex-1 flex-col gap-2.5"
+                  >
+                    <Alert tone="warning" density="compact">
+                      文件内容较长
+                      {formatAuxFileSize(fileMeta[selected]?.size)
+                        ? `（共 ${formatAuxFileSize(fileMeta[selected]?.size)}）`
+                        : ""}
+                      ，仅展示前段预览。为避免保存时用截断内容覆盖原文件，已自动锁定为只读。
+                    </Alert>
+                    <ReadOnlyText
+                      label={selected}
+                      text={fileMeta[selected]?.preview ?? ""}
+                      className="min-h-0 flex-1"
+                      mono
+                    />
                   </div>
                 ) : writable ? (
                   <div className="oc-code-shell flex min-h-0 flex-1 flex-col">

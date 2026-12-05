@@ -51,7 +51,16 @@ export interface WebhookDef {
   lastError?: string
 }
 
-export type WebhookWithEndpoint = WebhookDef & { endpoint: string }
+export type WebhookWithEndpoint = WebhookDef & {
+  endpoint: string
+  hasSecret?: boolean
+  secretPreview?: string
+}
+
+export type WebhookPublicItem = Omit<WebhookWithEndpoint, 'secret'> & {
+  hasSecret: boolean
+  secretPreview?: string
+}
 
 export interface WebhookCreateInput {
   id?: string
@@ -171,10 +180,36 @@ function extractBearerSecret(authorization?: string): string | undefined {
   return m ? m[1]!.trim() : undefined
 }
 
+export function maskWebhookSecret(secret?: string): string | undefined {
+  if (!secret) return undefined
+  const prefixLen = Math.min(secret.startsWith('whsec_') ? 10 : 6, Math.max(0, secret.length - 4))
+  if (prefixLen <= 0) return '••••••••'
+  return `${secret.slice(0, prefixLen)}••••`
+}
+
+export function redactWebhookSecret(w: WebhookWithEndpoint | WebhookPublicItem): WebhookPublicItem {
+  const { secret, ...rest } = w as WebhookWithEndpoint
+  const hasSecret =
+    typeof secret === 'string' && secret.length > 0 ? true : Boolean(w.hasSecret)
+  const secretPreview =
+    typeof secret === 'string' && secret.length > 0
+      ? maskWebhookSecret(secret)
+      : w.secretPreview
+  return {
+    ...rest,
+    hasSecret,
+    ...(secretPreview ? { secretPreview } : {}),
+  }
+}
+
 function withEndpoint(w: WebhookDef): WebhookWithEndpoint {
+  const hasSecret = typeof w.secret === 'string' && w.secret.length > 0
+  const secretPreview = hasSecret ? maskWebhookSecret(w.secret) : undefined
   return {
     ...w,
     endpoint: `/api/webhooks/${w.id}`,
+    hasSecret,
+    ...(secretPreview ? { secretPreview } : {}),
   }
 }
 
@@ -473,9 +508,9 @@ export class WebhookRouter {
     return { ok: true, webhook: withEndpoint(wh) }
   }
 
-  /** List all webhooks with status info. */
-  list(): WebhookWithEndpoint[] {
-    return this.webhooks.map(withEndpoint)
+  /** List all webhooks with status info (never returns plaintext secret). */
+  list(): WebhookPublicItem[] {
+    return this.webhooks.map((w) => redactWebhookSecret(withEndpoint(w)))
   }
 
   /** Add or replace a webhook. */

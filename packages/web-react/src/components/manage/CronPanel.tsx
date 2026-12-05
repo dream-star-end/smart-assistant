@@ -814,6 +814,13 @@ export function CronPanel({ auth }: { auth: AuthSession }) {
  * 失败一律**内联**报在本表单底部（发起它的容器内）：改造前错误被扔到面板顶部的
  * 顶层 Alert 里，列表一长就在视口之外，用户只会觉得「点了没反应」。
  */
+export interface CronProjectOption {
+  id: string;
+  name?: string | null;
+  key?: string | null;
+  archivedAt?: number | null;
+}
+
 export function CronForm({
   auth,
   job,
@@ -824,6 +831,8 @@ export function CronForm({
   onDelete,
   deleteDisabled,
   simplified = false,
+  projects,
+  defaultBoardProjectId,
 }: {
   auth: AuthSession;
   job?: CronJob;
@@ -837,6 +846,10 @@ export function CronForm({
   deleteDisabled?: boolean;
   /** 精简友好模式：用清晰胶囊切换周期并收纳次要项，适合「我的任务」新建/编辑弹窗。 */
   simplified?: boolean;
+  /** 可选的工作项目列表（用于选择「固定项目」时显式指定归属项目）。 */
+  projects?: ReadonlyArray<CronProjectOption>;
+  /** 默认选中的工作项目 ID（例如任务看板当前活跃项目，优先于聊天侧全局工作项目）。 */
+  defaultBoardProjectId?: string | null;
 }) {
   const editing = !!job;
   const scheduleModeGroupName = useId();
@@ -861,7 +874,57 @@ export function CronForm({
   const [projectMode, setProjectMode] = useState<"follow_session" | "fixed">(
     job?.projectMode === "fixed" ? "fixed" : "follow_session",
   );
-  const { scope } = useProjectScope();
+  const { scope, workProjects } = useProjectScope();
+  const availableProjects = useMemo(
+    () => (projects ?? workProjects).filter((p) => !p.archivedAt),
+    [projects, workProjects],
+  );
+  const [fixedProjectId, setFixedProjectId] = useState<string>(() => {
+    const candidates = [
+      job?.boardProjectId,
+      defaultBoardProjectId,
+      scope.workProject?.id,
+      availableProjects[0]?.id,
+    ];
+    for (const id of candidates) {
+      if (typeof id === "string" && id.trim()) return id;
+    }
+    return "";
+  });
+
+  useEffect(() => {
+    if (fixedProjectId && availableProjects.some((p) => p.id === fixedProjectId)) return;
+    if (job?.boardProjectId && fixedProjectId === job.boardProjectId) return;
+    const nextId =
+      (defaultBoardProjectId && availableProjects.some((p) => p.id === defaultBoardProjectId)
+        ? defaultBoardProjectId
+        : null) ??
+      (scope.workProject?.id && availableProjects.some((p) => p.id === scope.workProject?.id)
+        ? scope.workProject.id
+        : null) ??
+      availableProjects[0]?.id ??
+      "";
+    if (nextId !== fixedProjectId) setFixedProjectId(nextId);
+  }, [availableProjects, defaultBoardProjectId, fixedProjectId, job?.boardProjectId, scope.workProject?.id]);
+
+  const fixedProjectOptions = useMemo(() => {
+    const opts = availableProjects.map((p) => {
+      const base = p.name || p.key || p.id;
+      const duplicated =
+        Boolean(p.name) &&
+        availableProjects.some((other) => other.id !== p.id && other.name === p.name);
+      return {
+        value: p.id,
+        label: duplicated && p.key ? `${base} (${p.key})` : base,
+      };
+    });
+    if (fixedProjectId && !opts.some((o) => o.value === fixedProjectId)) {
+      opts.push({ value: fixedProjectId, label: `${fixedProjectId}（已归档或不存在）` });
+    }
+    return opts;
+  }, [availableProjects, fixedProjectId]);
+
+  const hasFixableProject = availableProjects.length > 0 || Boolean(fixedProjectId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -890,7 +953,9 @@ export function CronForm({
 
   /** 排程非法时错误贴在**出错的那个控件**下（Field.error 自动接 aria-invalid/describedby）。 */
   const scheduleError = !incomplete && !preview.ok ? preview.msg : undefined;
-  const canSubmit = prompt.trim().length > 0 && preview.ok;
+  const resolvedBoardProjectId = projectMode === "fixed" ? fixedProjectId || null : null;
+  const canSubmit =
+    prompt.trim().length > 0 && preview.ok && (projectMode !== "fixed" || Boolean(resolvedBoardProjectId));
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -898,6 +963,9 @@ export function CronForm({
     const text = prompt.trim();
     if (!text) return setError("请填写内容 / 指令");
     if (!preview.ok) return setError(preview.msg);
+    if (projectMode === "fixed" && !resolvedBoardProjectId) {
+      return setError("请选择一个未归档的工作项目");
+    }
     setBusy(true);
     setError(null);
     try {
@@ -910,7 +978,7 @@ export function CronForm({
           deliver,
           oneshot: preview.oneshot,
           projectMode,
-          boardProjectId: projectMode === "fixed" ? scope.workProject?.id ?? null : null,
+          boardProjectId: resolvedBoardProjectId,
         };
         // 停用中的一次性任务两种重新启用场景：
         //  ① 改回重复 —— 它多半是触发后被后端自动停用的（既有行为）；
@@ -928,7 +996,7 @@ export function CronForm({
           deliver,
           oneshot: preview.oneshot,
           projectMode,
-          boardProjectId: projectMode === "fixed" ? scope.workProject?.id ?? null : null,
+          boardProjectId: resolvedBoardProjectId,
           enabled: reEnable ? true : job.enabled,
           // 排程变了，旧的 nextRunAt 一定是错的；由调用方的后台对账回填。
           nextRunAt: undefined,
@@ -941,7 +1009,7 @@ export function CronForm({
           deliver,
           oneshot: preview.oneshot,
           projectMode,
-          boardProjectId: projectMode === "fixed" ? scope.workProject?.id ?? null : null,
+          boardProjectId: resolvedBoardProjectId,
         });
         onSaved(res.job ?? null);
       }
@@ -1144,48 +1212,116 @@ export function CronForm({
             <summary className="cursor-pointer select-none text-caption font-medium text-muted">
               更多设置（归属项目）
             </summary>
-            <div className="pt-2.5">
+            <div className="flex flex-col gap-3 pt-2.5">
               <Field
                 label="项目归属"
                 hint={
-                  projectMode === "fixed"
-                    ? "固定到当前工作项目；项目被归档或删除后，任务会暂停并记录原因。"
-                    : "随会话移动：由触发时的当前项目决定。"
+                  !hasFixableProject
+                    ? "当前暂无可用的工作项目，请先在任务看板创建项目后才可固定归属。"
+                    : projectMode === "fixed"
+                      ? "固定到选定工作项目；项目被归档或删除后，任务会暂停并记录原因。"
+                      : "随会话移动：由触发时的当前项目决定。"
                 }
               >
                 <Select
+                  aria-label="项目归属"
+                  data-testid="cron-project-mode-select"
                   value={projectMode}
                   onValueChange={(v) => setProjectMode(v as "follow_session" | "fixed")}
                   options={[
                     { value: "follow_session", label: "随会话移动" },
-                    { value: "fixed", label: "固定当前工作项目" },
+                    {
+                      value: "fixed",
+                      label: hasFixableProject ? "固定工作项目" : "固定工作项目（暂无可用项目）",
+                      disabled: !hasFixableProject,
+                    },
                   ]}
                   inputSize="sm"
-                  className="sm:w-52"
+                  className="sm:w-56"
                 />
               </Field>
+              {projectMode === "fixed" && (
+                <Field
+                  label="归属工作项目"
+                  hint={
+                    fixedProjectOptions.length === 0
+                      ? "暂无未归档的工作项目，请先创建项目或改用「随会话移动」。"
+                      : undefined
+                  }
+                >
+                  <Select
+                    aria-label="归属工作项目"
+                    data-testid="cron-fixed-project-select"
+                    value={fixedProjectId}
+                    onValueChange={setFixedProjectId}
+                    disabled={fixedProjectOptions.length === 0}
+                    options={
+                      fixedProjectOptions.length > 0
+                        ? fixedProjectOptions
+                        : [{ value: "", label: "暂无可用项目" }]
+                    }
+                    inputSize="sm"
+                    className="sm:w-56"
+                  />
+                </Field>
+              )}
             </div>
           </details>
         ) : (
-          <Field
-            label="项目"
-            hint={
-              projectMode === "fixed"
-                ? "固定到当前工作项目；项目被归档或删除后，任务会失败并记录原因，不会悄悄改到别的项目上。"
-                : "随会话移动：由触发它的那个会话当时所属的项目决定。"
-            }
-          >
-            <Select
-              value={projectMode}
-              onValueChange={(v) => setProjectMode(v as "follow_session" | "fixed")}
-              options={[
-                { value: "follow_session", label: "随会话移动" },
-                { value: "fixed", label: "固定当前工作项目" },
-              ]}
-              inputSize="sm"
-              className="sm:w-52"
-            />
-          </Field>
+          <div className="flex flex-col gap-3">
+            <Field
+              label="项目"
+              hint={
+                !hasFixableProject
+                  ? "当前暂无可用的工作项目，请先创建工作项目后才可固定归属。"
+                  : projectMode === "fixed"
+                    ? "固定到选定工作项目；项目被归档或删除后，任务会失败并记录原因，不会悄悄改到别的项目上。"
+                    : "随会话移动：由触发它的那个会话当时所属的项目决定。"
+              }
+            >
+              <Select
+                aria-label="项目归属"
+                data-testid="cron-project-mode-select"
+                value={projectMode}
+                onValueChange={(v) => setProjectMode(v as "follow_session" | "fixed")}
+                options={[
+                  { value: "follow_session", label: "随会话移动" },
+                  {
+                    value: "fixed",
+                    label: hasFixableProject ? "固定工作项目" : "固定工作项目（暂无可用项目）",
+                    disabled: !hasFixableProject,
+                  },
+                ]}
+                inputSize="sm"
+                className="sm:w-56"
+              />
+            </Field>
+            {projectMode === "fixed" && (
+              <Field
+                label="归属工作项目"
+                hint={
+                  fixedProjectOptions.length === 0
+                    ? "暂无未归档的工作项目，请先创建项目或改用「随会话移动」。"
+                    : undefined
+                }
+              >
+                <Select
+                  aria-label="归属工作项目"
+                  data-testid="cron-fixed-project-select"
+                  value={fixedProjectId}
+                  onValueChange={setFixedProjectId}
+                  disabled={fixedProjectOptions.length === 0}
+                  options={
+                    fixedProjectOptions.length > 0
+                      ? fixedProjectOptions
+                      : [{ value: "", label: "暂无可用项目" }]
+                  }
+                  inputSize="sm"
+                  className="sm:w-56"
+                />
+              </Field>
+            )}
+          </div>
         )}
       </fieldset>
 

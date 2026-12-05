@@ -10,12 +10,15 @@
  *   one-click "交还并继续" + session-level `BrowserHandoffBlock` sync.
  */
 import type {
+  BrowserHandoffResumeWhen,
   LiveBrowserDecodedFrame,
+  LiveBrowserHandoffReadyMessage,
   LiveBrowserMouseButton,
   LiveBrowserStatePayload,
 } from "@openclaude/protocol/browser";
 import * as RD from "@radix-ui/react-dialog";
 import {
+  Check,
   Maximize2,
   Minimize2,
   ShieldAlert,
@@ -60,6 +63,16 @@ import {
   LiveBrowserUnavailableView,
 } from "./LiveBrowserToolbar";
 import {
+  AUTO_RESUME_SAFE_CONTINUE_MESSAGE,
+  type AutoResumeBindingContext,
+  type AutoResumeSnapshot,
+  LiveBrowserAutoResumeController,
+  evaluateClientResumeWhenUrl,
+  formatAutoResumeUiFilename,
+  hasClientOnlyUrlResumeWhen,
+  sanitizeHandoffContinuePrompt,
+} from "./liveBrowserAutoResume";
+import {
   type LiveBrowserHandoffPhase,
   type LiveBrowserHandoffRequest,
   notifyLiveBrowserHandback,
@@ -72,7 +85,7 @@ import "./liveBrowser.css";
 const MAX_POLL_BACKOFF_MS = 30_000;
 const UNAVAILABLE_BASE_BACKOFF_MS = 3_000;
 const HTTP_TAKEOVER_RENEW_MS = 30_000;
-const SAFE_HANDBACK_CONTINUE_MESSAGE = "我已完成浏览器接管操作，请继续处理。";
+const SAFE_HANDBACK_CONTINUE_MESSAGE = AUTO_RESUME_SAFE_CONTINUE_MESSAGE;
 
 /** Convert native key + CDP modifier bitmask to Playwright `press` expression for HTTP fallback. */
 export function formatPlaywrightKey(key: string, modifiers = 0): string {
@@ -115,6 +128,85 @@ interface HandoffOriginMismatch {
   actualHost: string;
   continuePrompt: string | null;
   handoffId?: string | null;
+  nonce?: number | null;
+  resumeWhen?: BrowserHandoffResumeWhen;
+}
+
+function LiveBrowserAutoResumeStrip({
+  snapshot,
+  onContinueNow,
+  onWait,
+  onManualHandBack,
+}: {
+  snapshot: AutoResumeSnapshot;
+  onContinueNow: () => void;
+  onWait: () => void;
+  onManualHandBack: () => void;
+}) {
+  if (snapshot.phase === "countdown") {
+    const uiFile = formatAutoResumeUiFilename(snapshot.event?.filename);
+    const fileHint = uiFile ? `（已捕获：${uiFile}）` : "";
+    return (
+      <output
+        className="lb-autoresume-bar"
+        aria-live="polite"
+        data-testid="live-browser-autoresume-banner"
+      >
+        <span className="lb-autoresume-copy">
+          <Check size={13} className="shrink-0 text-success" aria-hidden />
+          <span>
+            检测到已完成操作{fileHint}，<strong>{snapshot.remainingSec}</strong> 秒后自动交还助手继续…
+          </span>
+        </span>
+        <div className="lb-autoresume-actions">
+          <button
+            type="button"
+            className="lb-autoresume-btn oc-btn-tactile oc-btn-accent-craft"
+            data-testid="live-browser-autoresume-now"
+            onClick={onContinueNow}
+          >
+            立即继续
+          </button>
+          <button
+            type="button"
+            className="lb-autoresume-btn oc-btn-tactile oc-btn-secondary-craft"
+            data-testid="live-browser-autoresume-wait"
+            onClick={onWait}
+          >
+            再等等
+          </button>
+        </div>
+      </output>
+    );
+  }
+
+  if (snapshot.phase === "circuit_open") {
+    return (
+      <output
+        className="lb-autoresume-bar"
+        data-mode="manual-lock"
+        aria-live="polite"
+        data-testid="live-browser-autoresume-manual-lock"
+      >
+        <span className="lb-autoresume-copy">
+          <ShieldAlert size={13} className="shrink-0 text-warning" aria-hidden />
+          <span>检测到已完成操作；连续往返保护已启用，请确认后手动交还助手。</span>
+        </span>
+        <div className="lb-autoresume-actions">
+          <button
+            type="button"
+            className="lb-autoresume-btn oc-btn-tactile oc-btn-accent-craft"
+            data-testid="live-browser-autoresume-manual-btn"
+            onClick={onManualHandBack}
+          >
+            交还并继续
+          </button>
+        </div>
+      </output>
+    );
+  }
+
+  return null;
 }
 
 interface LiveBrowserErrorState {
@@ -261,6 +353,14 @@ export function LiveBrowserStage({
   const [addressDraft, setAddressDraft] = useState("");
   const [addressEditing, setAddressEditing] = useState(false);
   const [typeDraft, setTypeDraft] = useState("");
+  const [autoResumeState, setAutoResumeState] = useState<AutoResumeSnapshot>({
+    phase: "idle",
+    event: null,
+    remainingSec: 0,
+    totalSec: 3,
+    circuitOpen: false,
+  });
+  const [resumeWatchEpoch, setResumeWatchEpoch] = useState(0);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasHandleRef = useRef<LiveBrowserCanvasHandle | null>(null);
@@ -350,9 +450,18 @@ export function LiveBrowserStage({
     url?: string;
     continuePrompt?: string | null;
     handoffId?: string | null;
+    resumeWhen?: BrowserHandoffResumeWhen;
   } | null>(null);
   const handoffContinuePromptRef = useRef<string | null>(null);
+  const handoffResumeWhenRef = useRef<BrowserHandoffResumeWhen | null>(null);
   const activeHandoffIdRef = useRef<string | null>(null);
+  const activeHandoffNonceRef = useRef<number | null>(null);
+  const clientSawUrlLeaveRef = useRef(false);
+  const clientResumeMatchedRef = useRef(false);
+  const autoResumeRef = useRef<LiveBrowserAutoResumeController | null>(null);
+  const handleAutoHandBackRef = useRef<
+    (evt: LiveBrowserHandoffReadyMessage, ctx: AutoResumeBindingContext) => void
+  >(() => {});
   const onHandoffSettledRef = useRef(onHandoffSettled);
   onHandoffSettledRef.current = onHandoffSettled;
 
@@ -405,10 +514,17 @@ export function LiveBrowserStage({
   const syncTakeoverToStream = useCallback((active: boolean) => {
     wsTakeoverRequestedRef.current = active;
     const tok = stateRef.current?.takeoverToken;
+    const resumeWhen = active ? handoffResumeWhenRef.current : null;
+    const watchId =
+      active && activeHandoffNonceRef.current !== null
+        ? `handoff-${activeHandoffNonceRef.current}`
+        : undefined;
     streamClientRef.current?.send({
       type: "takeover",
       active,
       ...(tok ? { takeoverToken: tok } : {}),
+      ...(resumeWhen ? { resumeWhen } : {}),
+      ...(watchId ? { watchId } : {}),
     });
   }, []);
 
@@ -431,7 +547,12 @@ export function LiveBrowserStage({
       prevTakeoverRef.current = false;
       const lostHandoffId = activeHandoffIdRef.current;
       activeHandoffIdRef.current = null;
+      activeHandoffNonceRef.current = null;
       handoffContinuePromptRef.current = null;
+      handoffResumeWhenRef.current = null;
+      clientSawUrlLeaveRef.current = false;
+      clientResumeMatchedRef.current = false;
+      autoResumeRef.current?.onTakeoverExited();
       clearPendingInputBuffers();
       setTakeover(false);
       setTakeoverLeaseMode("none");
@@ -574,33 +695,44 @@ export function LiveBrowserStage({
   const activateHandoffOnActivePage = useCallback(
     (
       req: {
+        nonce?: number;
         takeover?: boolean;
         expand?: boolean;
         url?: string;
         continuePrompt?: string | null;
         handoffId?: string | null;
+        resumeWhen?: BrowserHandoffResumeWhen;
       },
       actualUrl: string | undefined,
       isBusyNow: boolean,
     ) => {
       const nextHandoffId = req.handoffId ?? null;
+      const nextNonce = req.nonce ?? null;
+      const sanitizedPrompt = sanitizeHandoffContinuePrompt(req.continuePrompt);
       const expected = parseOriginAndHost(req.url);
       const actual = parseOriginAndHost(actualUrl);
       if (expected && actual && expected.origin !== actual.origin) {
         takeoverActiveRef.current = false;
+        autoResumeRef.current?.invalidatePending();
         clearPendingInputBuffers();
         setTakeover(false);
         syncTakeoverToStream(false);
         releaseHttpTakeoverLease(false);
         handoffContinuePromptRef.current = null;
+        handoffResumeWhenRef.current = null;
         activeHandoffIdRef.current = null;
+        activeHandoffNonceRef.current = null;
+        clientSawUrlLeaveRef.current = false;
+        clientResumeMatchedRef.current = false;
         setOriginMismatch({
           expectedOrigin: expected.origin,
           expectedHost: expected.host,
           actualOrigin: actual.origin,
           actualHost: actual.host,
-          continuePrompt: req.continuePrompt?.trim() || null,
+          continuePrompt: sanitizedPrompt,
           handoffId: nextHandoffId,
+          nonce: nextNonce,
+          ...(req.resumeWhen ? { resumeWhen: req.resumeWhen } : {}),
         });
         setOriginMismatchDismissed(false);
         if (req.expand) setExpanded(true);
@@ -614,7 +746,24 @@ export function LiveBrowserStage({
       setOriginMismatch(null);
       setOriginMismatchDismissed(false);
       activeHandoffIdRef.current = nextHandoffId;
-      handoffContinuePromptRef.current = req.continuePrompt?.trim() || null;
+      activeHandoffNonceRef.current = nextNonce;
+      handoffContinuePromptRef.current = sanitizedPrompt;
+      handoffResumeWhenRef.current = req.resumeWhen ?? null;
+      clientSawUrlLeaveRef.current = false;
+      clientResumeMatchedRef.current = false;
+      setResumeWatchEpoch((n) => n + 1);
+      if (takeoverActiveRef.current) {
+        autoResumeRef.current?.onHandoffContextChanged(req.resumeWhen ?? null, {
+          handoffNonce: nextNonce,
+          handoffId: nextHandoffId,
+        });
+        const nextWatchId = nextNonce !== null ? `handoff-${nextNonce}` : undefined;
+        streamClientRef.current?.send({
+          type: "handoff_watch",
+          resumeWhen: req.resumeWhen ?? null,
+          ...(nextWatchId ? { watchId: nextWatchId } : {}),
+        });
+      }
       if (req.takeover && !isBusyNow) {
         setTakeover(true);
         syncTakeoverToStream(true);
@@ -628,13 +777,90 @@ export function LiveBrowserStage({
 
   useEffect(() => {
     mountedRef.current = true;
+    const ctrl = new LiveBrowserAutoResumeController({
+      onChange: (snap) => {
+        if (mountedRef.current) setAutoResumeState(snap);
+      },
+      onAutoHandBack: (evt, ctx) => {
+        if (mountedRef.current) handleAutoHandBackRef.current(evt, ctx);
+      },
+    });
+    autoResumeRef.current = ctrl;
     return () => {
       mountedRef.current = false;
+      ctrl.dispose();
+      if (autoResumeRef.current === ctrl) autoResumeRef.current = null;
       pollAbortRef.current?.abort();
       clearPendingInputBuffers();
       releaseHttpTakeoverLease(true);
     };
   }, [clearPendingInputBuffers, releaseHttpTakeoverLease]);
+
+  // Synchronize effectiveTakeover, typing state, page loading, and HTTP-fallback URL resumeWhen with auto-resume controller.
+  const prevAutoResumeTakeoverRef = useRef(false);
+  useEffect(() => {
+    if (effectiveTakeover && !prevAutoResumeTakeoverRef.current) {
+      prevAutoResumeTakeoverRef.current = true;
+      autoResumeRef.current?.onTakeoverEntered(handoffResumeWhenRef.current, {
+        handoffNonce: activeHandoffNonceRef.current,
+        handoffId: activeHandoffIdRef.current,
+      });
+    } else if (!effectiveTakeover && prevAutoResumeTakeoverRef.current) {
+      prevAutoResumeTakeoverRef.current = false;
+      clientSawUrlLeaveRef.current = false;
+      clientResumeMatchedRef.current = false;
+      autoResumeRef.current?.onTakeoverExited();
+    }
+  }, [effectiveTakeover]);
+
+  useEffect(() => {
+    autoResumeRef.current?.setTyping(addressEditing || typeDraft.length > 0);
+  }, [addressEditing, typeDraft]);
+
+  useEffect(() => {
+    if (state?.loading) {
+      autoResumeRef.current?.onPageLoading();
+    }
+  }, [state?.loading]);
+
+  // Client-side fallback evaluation for URL-only resumeWhen rules when WS gateway stream is not connected.
+  useEffect(() => {
+    if (resumeWatchEpoch < 0) return;
+    if (wsConnected || !effectiveTakeover || !state?.active || state.loading || state.dialog) {
+      return;
+    }
+    const rw = handoffResumeWhenRef.current;
+    if (!rw || !hasClientOnlyUrlResumeWhen(rw)) return;
+    const res = evaluateClientResumeWhenUrl(rw, state.url, clientSawUrlLeaveRef.current);
+    clientSawUrlLeaveRef.current = res.sawUrlLeaveMatch;
+    if (res.matched && state.url) {
+      clientResumeMatchedRef.current = true;
+      const watchId =
+        activeHandoffNonceRef.current !== null
+          ? `handoff-${activeHandoffNonceRef.current}`
+          : undefined;
+      autoResumeRef.current?.onHandoffReady({
+        type: "handoff_ready",
+        signal: "resume_when_matched",
+        url: state.url,
+        title: state.title,
+        ...(watchId ? { watchId } : {}),
+        detectedAt: Date.now(),
+      });
+    } else if (clientResumeMatchedRef.current) {
+      clientResumeMatchedRef.current = false;
+      autoResumeRef.current?.onHandoffVetoed();
+    }
+  }, [
+    wsConnected,
+    effectiveTakeover,
+    state?.active,
+    state?.loading,
+    state?.dialog,
+    state?.url,
+    state?.title,
+    resumeWatchEpoch,
+  ]);
 
   // Synchronize HTTP fallback human-takeover lease & honest WS lease confirmation.
   const serverConfirmedHumanTakeover = state?.humanTakeover === true;
@@ -737,7 +963,13 @@ export function LiveBrowserStage({
     pendingHandoffRef.current = null;
     pendingPostOpenHandoffRef.current = null;
     handoffContinuePromptRef.current = null;
+    handoffResumeWhenRef.current = null;
     activeHandoffIdRef.current = null;
+    activeHandoffNonceRef.current = null;
+    clientSawUrlLeaveRef.current = false;
+    clientResumeMatchedRef.current = false;
+    prevAutoResumeTakeoverRef.current = false;
+    autoResumeRef.current?.resetSession();
     reqSeqRef.current += 1;
     appliedSeqRef.current = reqSeqRef.current;
     lastPollEpochRef.current = pollEpoch;
@@ -764,7 +996,13 @@ export function LiveBrowserStage({
       pendingHandoffRef.current = null;
       pendingPostOpenHandoffRef.current = null;
       handoffContinuePromptRef.current = null;
+      handoffResumeWhenRef.current = null;
       activeHandoffIdRef.current = null;
+      activeHandoffNonceRef.current = null;
+      clientSawUrlLeaveRef.current = false;
+      clientResumeMatchedRef.current = false;
+      prevAutoResumeTakeoverRef.current = false;
+      autoResumeRef.current?.resetSession();
       if (stateRef.current === null) {
         pollErrorStreakRef.current = 0;
         setInitialLoading(true);
@@ -859,12 +1097,21 @@ export function LiveBrowserStage({
           if (nextStatus === "connected") {
             clearConnectionError();
             if (takeoverActiveRef.current) {
+              const rw = handoffResumeWhenRef.current;
+              const watchId =
+                activeHandoffNonceRef.current !== null
+                  ? `handoff-${activeHandoffNonceRef.current}`
+                  : undefined;
               client.send({
                 type: "takeover",
                 active: true,
+                ...(rw ? { resumeWhen: rw } : {}),
+                ...(watchId ? { watchId } : {}),
               });
             }
           } else {
+            // B4: Invalidate any running WS auto-resume countdown on WS disconnect/reconnect/fallback.
+            autoResumeRef.current?.invalidatePending();
             // Immediately clear stale canvas frame so HTTP polling <img> renders cleanly without overlap.
             setStreamFrame(null);
             paintedNavGenRef.current = null;
@@ -891,6 +1138,7 @@ export function LiveBrowserStage({
             });
           }
           if (payload.cdpAvailable === false) {
+            autoResumeRef.current?.invalidatePending();
             setStreamFrame(null);
             paintedNavGenRef.current = null;
           }
@@ -907,6 +1155,14 @@ export function LiveBrowserStage({
           if (!mountedRef.current) return;
           setRemoteCursor(cursor || "default");
         },
+        onHandoffReady: (evt) => {
+          if (!mountedRef.current || !handoffResumeWhenRef.current) return;
+          autoResumeRef.current?.onHandoffReady(evt);
+        },
+        onHandoffVetoed: () => {
+          if (!mountedRef.current) return;
+          autoResumeRef.current?.onHandoffVetoed();
+        },
         onStats: (stats) => {
           if (!mountedRef.current) return;
           setStreamStats(stats);
@@ -915,6 +1171,7 @@ export function LiveBrowserStage({
           if (!mountedRef.current) return;
           if (code === "CDP_UNAVAILABLE") {
             // Silently fall back to HTTP polling preserving active HTTP screenshot.
+            autoResumeRef.current?.invalidatePending();
             setStreamFrame(null);
             setState((prev) => (prev ? { ...prev, cdpAvailable: false } : prev));
             setPollEpoch((n) => n + 1);
@@ -934,6 +1191,7 @@ export function LiveBrowserStage({
           }
           if (code === "ORIGIN_MISMATCH" || code === "TARGET_MISMATCH") {
             // Pause takeover immediately and demand explicit user confirmation on the new page/origin.
+            autoResumeRef.current?.invalidatePending();
             takeoverActiveRef.current = false;
             setTakeover(false);
             client.send({ type: "takeover", active: false });
@@ -947,6 +1205,8 @@ export function LiveBrowserStage({
               actualHost: actual?.host ?? "当前新页面",
               continuePrompt: handoffContinuePromptRef.current,
               handoffId: activeHandoffIdRef.current,
+              nonce: activeHandoffNonceRef.current,
+              ...(handoffResumeWhenRef.current ? { resumeWhen: handoffResumeWhenRef.current } : {}),
             });
             setOriginMismatchDismissed(false);
             toast("页面来源或标签页已变化，已暂停输入，请核对地址栏后重新确认接管", "info");
@@ -965,6 +1225,7 @@ export function LiveBrowserStage({
         },
         onFallback: () => {
           if (!mountedRef.current) return;
+          autoResumeRef.current?.invalidatePending();
           setStreamFrame(null);
         },
       },
@@ -1179,6 +1440,7 @@ export function LiveBrowserStage({
                 url: post.url,
                 continuePrompt: post.continuePrompt ?? undefined,
                 handoffId: post.handoffId ?? undefined,
+                ...(post.resumeWhen ? { resumeWhen: post.resumeWhen } : {}),
               };
               reportHandoffPhase(post.handoffId, "blocked", "助手正在执行浏览器步骤，稍候即可在右侧接管操作。");
             } else {
@@ -1382,6 +1644,11 @@ export function LiveBrowserStage({
   const handleEnterTakeover = useCallback(() => {
     if (lockedByAssistant || originMismatch) return;
     activeHandoffIdRef.current = null;
+    activeHandoffNonceRef.current = null;
+    handoffContinuePromptRef.current = null;
+    handoffResumeWhenRef.current = null;
+    clientSawUrlLeaveRef.current = false;
+    clientResumeMatchedRef.current = false;
     setTakeover(true);
     syncTakeoverToStream(true);
     focusCanvasSoon();
@@ -1390,6 +1657,7 @@ export function LiveBrowserStage({
   const handlePointerEvent = useCallback(
     (evt: { action: "move" | "down" | "up" | "click" | "dblclick"; x: number; y: number; button?: LiveBrowserMouseButton; clickCount?: number; modifiers?: number }): boolean => {
       if (!takeoverActiveRef.current) return false;
+      autoResumeRef.current?.recordUserActivity();
       if (streamClientRef.current?.isConnected()) {
         const fence = getWsInputFence();
         return fence ? streamClientRef.current.send({ type: "pointer", ...evt, ...fence }) : false;
@@ -1403,6 +1671,7 @@ export function LiveBrowserStage({
 
   const handleDragFallback = useCallback(
     (evt: { fromX: number; fromY: number; toX: number; toY: number }) => {
+      autoResumeRef.current?.recordUserActivity();
       enqueueCanvasInput({ action: "drag", ...evt, normalized: true });
     },
     [enqueueCanvasInput],
@@ -1411,6 +1680,7 @@ export function LiveBrowserStage({
   const handleWheelEvent = useCallback(
     (evt: { x?: number; y?: number; deltaX: number; deltaY: number; modifiers?: number }) => {
       if (!takeoverActiveRef.current) return;
+      autoResumeRef.current?.recordUserActivity();
       if (streamClientRef.current?.isConnected()) {
         const fence = getWsInputFence();
         if (fence) streamClientRef.current.send({ type: "wheel", ...evt, ...fence });
@@ -1424,6 +1694,7 @@ export function LiveBrowserStage({
   const handleKeyEvent = useCallback(
     (evt: { action: "down" | "up" | "press"; key: string; code?: string; modifiers?: number }) => {
       if (!takeoverActiveRef.current) return;
+      autoResumeRef.current?.recordUserActivity();
       if (streamClientRef.current?.isConnected()) {
         const fence = getWsInputFence();
         if (fence) streamClientRef.current.send({ type: "key", ...evt, ...fence });
@@ -1437,6 +1708,7 @@ export function LiveBrowserStage({
   const handleInsertText = useCallback(
     (text: string) => {
       if (!text || !takeoverActiveRef.current) return;
+      autoResumeRef.current?.recordUserActivity();
       if (streamClientRef.current?.isConnected()) {
         const fence = getWsInputFence();
         if (fence) streamClientRef.current.send({ type: "insert_text", text, ...fence });
@@ -1450,6 +1722,7 @@ export function LiveBrowserStage({
   const handlePasteText = useCallback(
     (text: string) => {
       if (!text || !takeoverActiveRef.current) return;
+      autoResumeRef.current?.recordUserActivity();
       if (streamClientRef.current?.isConnected()) {
         const fence = getWsInputFence();
         if (fence) streamClientRef.current.send({ type: "insert_text", text, ...fence });
@@ -1462,6 +1735,7 @@ export function LiveBrowserStage({
 
   const handleStagePrintableKey = useCallback(
     (char: string) => {
+      autoResumeRef.current?.recordUserActivity();
       if (streamClientRef.current?.isConnected()) {
         const fence = getWsInputFence();
         if (fence) streamClientRef.current.send({ type: "insert_text", text: char, ...fence });
@@ -1489,6 +1763,7 @@ export function LiveBrowserStage({
 
   const handleSendText = (submit: boolean) => {
     if (!typeDraft || busy || lockedByAssistant || !takeoverActiveRef.current) return;
+    autoResumeRef.current?.recordUserActivity();
     const text = typeDraft;
     setTypeDraft("");
     if (streamClientRef.current?.isConnected()) {
@@ -1508,7 +1783,11 @@ export function LiveBrowserStage({
       const clearLocal = () => {
         takeoverActiveRef.current = false;
         prevTakeoverRef.current = false;
+        prevAutoResumeTakeoverRef.current = false;
         pendingTakeoverAfterStopRef.current = false;
+        clientSawUrlLeaveRef.current = false;
+        clientResumeMatchedRef.current = false;
+        autoResumeRef.current?.onTakeoverExited();
         clearPendingInputBuffers();
         if (!mountedRef.current) return;
         setTakeover(false);
@@ -1570,10 +1849,14 @@ export function LiveBrowserStage({
       try {
         await releaseTakeoverCommon(true);
         handoffContinuePromptRef.current = null;
+        handoffResumeWhenRef.current = null;
         activeHandoffIdRef.current = null;
+        activeHandoffNonceRef.current = null;
         const canSend = Boolean(sendUserTextRef.current && !chatBusyRef.current);
         if (canSend) {
-          sendUserTextRef.current?.(req.continueMessage || SAFE_HANDBACK_CONTINUE_MESSAGE);
+          sendUserTextRef.current?.(
+            sanitizeHandoffContinuePrompt(req.continueMessage) || SAFE_HANDBACK_CONTINUE_MESSAGE,
+          );
           emitHandback(req.handoffId, true, currentSessionId);
           toast("已交还控制权并通知助手继续任务", "success");
         } else {
@@ -1595,14 +1878,17 @@ export function LiveBrowserStage({
     handbackInFlightRef.current = true;
     try {
       await releaseTakeoverCommon(true);
-      const customPrompt = handoffContinuePromptRef.current;
+      // B-P0-3: customPrompt originates strictly from trusted protocol handoffRequest.continuePrompt
+      // and is sanitized (control chars stripped, trimmed, bounded length); never interpolate untrusted page title/URL.
+      const customPrompt = sanitizeHandoffContinuePrompt(handoffContinuePromptRef.current);
       const handoffId = activeHandoffIdRef.current;
       handoffContinuePromptRef.current = null;
+      handoffResumeWhenRef.current = null;
       activeHandoffIdRef.current = null;
-      // Never interpolate untrusted external webpage title or URL (prevents token leakage & prompt injection).
+      activeHandoffNonceRef.current = null;
       const safeContinue = customPrompt || SAFE_HANDBACK_CONTINUE_MESSAGE;
       if (sendUserText && !chatBusy) {
-        sendUserText(SAFE_HANDBACK_CONTINUE_MESSAGE);
+        sendUserText(safeContinue);
         emitHandback(handoffId, true);
         toast("已交还控制权并通知助手继续任务", "success");
       } else if (onHandBackToComposer) {
@@ -1620,11 +1906,28 @@ export function LiveBrowserStage({
     }
   }, [releaseTakeoverCommon, sendUserText, chatBusy, emitHandback, onHandBackToComposer, toast]);
 
+  const handleAutoHandBack = useCallback(
+    (_evt: LiveBrowserHandoffReadyMessage, ctx: AutoResumeBindingContext) => {
+      if (!takeoverActiveRef.current) return;
+      if (
+        ctx.handoffId !== activeHandoffIdRef.current ||
+        ctx.handoffNonce !== activeHandoffNonceRef.current
+      ) {
+        return;
+      }
+      void handleHandBackAndContinue();
+    },
+    [handleHandBackAndContinue],
+  );
+  handleAutoHandBackRef.current = handleAutoHandBack;
+
   const handleHandBackOnly = useCallback(() => {
     void releaseTakeoverCommon();
     const handoffId = activeHandoffIdRef.current;
     handoffContinuePromptRef.current = null;
+    handoffResumeWhenRef.current = null;
     activeHandoffIdRef.current = null;
+    activeHandoffNonceRef.current = null;
     emitHandback(handoffId, false);
     toast("已退出人工接管，交还助手控制权", "info");
   }, [releaseTakeoverCommon, emitHandback, toast]);
@@ -1718,8 +2021,9 @@ export function LiveBrowserStage({
           takeover: req.takeover,
           expand: req.expand,
           url: normalized,
-          continuePrompt: req.continuePrompt?.trim() || null,
+          continuePrompt: sanitizeHandoffContinuePrompt(req.continuePrompt),
           handoffId: req.handoffId ?? null,
+          ...(req.resumeWhen ? { resumeWhen: req.resumeWhen } : {}),
         };
         void runAction({ action: "open", url: normalized, ifIdle: true });
         return;
@@ -1823,12 +2127,19 @@ export function LiveBrowserStage({
                   });
                   return;
                 }
-                const prompt = originMismatch.continuePrompt;
+                const prompt = sanitizeHandoffContinuePrompt(originMismatch.continuePrompt);
                 const nextHandoffId = originMismatch.handoffId ?? null;
+                const nextNonce = originMismatch.nonce ?? null;
+                const nextResumeWhen = originMismatch.resumeWhen ?? null;
                 setOriginMismatch(null);
                 setOriginMismatchDismissed(false);
                 handoffContinuePromptRef.current = prompt;
+                handoffResumeWhenRef.current = nextResumeWhen;
                 activeHandoffIdRef.current = nextHandoffId;
+                activeHandoffNonceRef.current = nextNonce;
+                clientSawUrlLeaveRef.current = false;
+                clientResumeMatchedRef.current = false;
+                setResumeWatchEpoch((n) => n + 1);
                 setTakeover(true);
                 syncTakeoverToStream(true);
                 focusCanvasSoon();
@@ -1894,6 +2205,15 @@ export function LiveBrowserStage({
           onCopyUrl={handleCopyUrl}
           onScreenshot={handleScreenshot}
         />
+
+        {effectiveTakeover && (
+          <LiveBrowserAutoResumeStrip
+            snapshot={autoResumeState}
+            onContinueNow={() => autoResumeRef.current?.triggerNow(false)}
+            onWait={() => autoResumeRef.current?.cancelByUser()}
+            onManualHandBack={() => void handleHandBackAndContinue()}
+          />
+        )}
 
         <LiveBrowserCanvas
           canvasHandleRef={canvasHandleRef}

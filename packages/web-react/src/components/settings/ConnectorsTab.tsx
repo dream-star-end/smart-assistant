@@ -887,15 +887,15 @@ export function ConnectorsTab({
   const selectedCard = selected ? allCards.find((c) => c.key === selected) : undefined;
   const selectedLocal = selected ? localPlugins.find((p) => p.name === selected) : undefined;
 
-  const renderCard = (card: CatalogCard) => {
-    if (card.kind !== "plugin") return renderProviderCard(card);
+  const renderCard = (card: CatalogCard, options?: { suppressNotice?: boolean }) => {
+    if (card.kind !== "plugin") return renderProviderCard(card, options);
     return (
       <RuntimePluginCard
         key={card.key}
         auth={auth}
         plugin={card.plugin}
         accounts={card.accounts}
-        notice={noticeFor(card.plugin.slug)}
+        notice={options?.suppressNotice ? null : noticeFor(card.plugin.slug)}
         onDismissNotice={dismissNotice}
         onAuthorize={() => {
           setCardNotice(null);
@@ -947,7 +947,10 @@ export function ConnectorsTab({
     );
   };
 
-  const renderProviderCard = (card: Extract<CatalogCard, { kind: "provider" }>) => {
+  const renderProviderCard = (
+    card: Extract<CatalogCard, { kind: "provider" }>,
+    options?: { suppressNotice?: boolean },
+  ) => {
     const u = card.u;
     const githubOauth = u.slug === "github" && data?.providers.some((p) => p.id === "github");
     const managementMeta = u.system === "declarative" ? u.management : undefined;
@@ -965,7 +968,7 @@ export function ConnectorsTab({
             : connectorCapabilityLabel(u.slug)
         }
         connections={card.connections}
-        notice={noticeFor(u.slug)}
+        notice={options?.suppressNotice ? null : noticeFor(u.slug)}
         onDismissNotice={dismissNotice}
         onBind={() => startBind(u)}
         canBind={githubOauth || (managementMeta ? managementMeta.canBind : true)}
@@ -1078,17 +1081,27 @@ export function ConnectorsTab({
         preset={presetConnectTarget?.preset ?? null}
         editingServer={presetConnectTarget?.editingServer ?? null}
         onClose={() => setPresetConnectTarget(null)}
+        onServerChange={(synced) => {
+          setRemoteMcpServers((prev) => {
+            const exists = prev.some((s) => s.id === synced.id);
+            return exists ? prev.map((s) => (s.id === synced.id ? synced : s)) : [synced, ...prev];
+          });
+        }}
         onSaved={(saved) => {
           setRemoteMcpServers((prev) => {
             const exists = prev.some((s) => s.id === saved.id);
             return exists ? prev.map((s) => (s.id === saved.id ? saved : s)) : [saved, ...prev];
           });
-          toast(
-            presetConnectTarget?.editingServer
-              ? `已更新「${saved.name}」`
-              : `「${saved.name}」已安装并连接就绪`,
-            "success",
-          );
+          if (saved.lastProbeError) {
+            toast(`已保存「${saved.name}」，但连接检测异常：${saved.lastProbeError}`, "error");
+          } else {
+            toast(
+              presetConnectTarget?.editingServer
+                ? `已更新「${saved.name}」并验证连接正常`
+                : `「${saved.name}」已安装并连接就绪`,
+              "success",
+            );
+          }
         }}
       />
       <PluginDeveloperDrawer
@@ -1228,6 +1241,8 @@ export function ConnectorsTab({
         }
       };
 
+      const selectedNotice = noticeFor(selected);
+
       return (
         <div data-testid="plugin-detail">
           <PluginStoreDetail
@@ -1256,13 +1271,29 @@ export function ConnectorsTab({
             onToggleEnabled={(on) => void setEnabled(selected, meta.displayName, on)}
             onAskInChat={onAskInChat}
             notice={
-              <>
-                {preferencesNotice}
-                {!row.enabled && <DisabledNote label={meta.displayName} />}
-              </>
+              preferencesNotice || !row.enabled || selectedNotice ? (
+                <div className="flex flex-col gap-2">
+                  {preferencesNotice}
+                  {!row.enabled && <DisabledNote label={meta.displayName} />}
+                  {selectedNotice && (
+                    <Alert
+                      tone={selectedNotice.tone}
+                      density="compact"
+                      onDismiss={dismissNotice}
+                      data-testid="plugin-detail-card-notice"
+                    >
+                      {selectedNotice.text}
+                    </Alert>
+                  )}
+                </div>
+              ) : undefined
             }
             managementContent={
-              selectedLocal ? undefined : selectedCard ? renderCard(selectedCard) : undefined
+              selectedLocal
+                ? undefined
+                : selectedCard
+                  ? renderCard(selectedCard, { suppressNotice: true })
+                  : undefined
             }
             technicalDisclosure={
               selectedLocal ? (
@@ -1293,6 +1324,8 @@ export function ConnectorsTab({
               .slice(0, 5)
           : meta.capabilities;
 
+      const selectedNotice = noticeFor(selectedPreset.slug);
+
       return (
         <div data-testid="plugin-detail">
           <PluginStoreDetail
@@ -1317,6 +1350,18 @@ export function ConnectorsTab({
               matchedServer ? (on) => void handleToggleRemoteEnabled(matchedServer, on) : undefined
             }
             onAskInChat={onAskInChat}
+            notice={
+              selectedNotice ? (
+                <Alert
+                  tone={selectedNotice.tone}
+                  density="compact"
+                  onDismiss={dismissNotice}
+                  data-testid="plugin-detail-card-notice"
+                >
+                  {selectedNotice.text}
+                </Alert>
+              ) : undefined
+            }
             managementHeading="连接与凭据管理"
             managementContent={
               matchedServer ? (
@@ -1496,6 +1541,8 @@ export function ConnectorsTab({
         useCases: selectedMarketCard.useCases,
       });
 
+      const selectedNotice = noticeFor(selectedMarketCard.slug);
+
       return (
         <div data-testid="plugin-detail">
           <PluginStoreDetail
@@ -1510,6 +1557,18 @@ export function ConnectorsTab({
             onPrimaryAction={() => void handleInstallMarketConnector(selectedMarketCard)}
             onBack={() => setSelected(null)}
             onAskInChat={onAskInChat}
+            notice={
+              selectedNotice ? (
+                <Alert
+                  tone={selectedNotice.tone}
+                  density="compact"
+                  onDismiss={dismissNotice}
+                  data-testid="plugin-detail-card-notice"
+                >
+                  {selectedNotice.text}
+                </Alert>
+              ) : undefined
+            }
           />
           {dialogs}
         </div>

@@ -73,8 +73,14 @@ vi.mock("./marketplace/BrowsePanel", () => ({
 vi.mock("./marketplace/InstalledPanel", () => ({ InstalledPanel: () => <div>installed</div> }));
 // 假发布面板暴露 onDirtyChange:验证壳层在"草稿有内容时关弹窗"给出暂存提示(K-01)。
 vi.mock("./marketplace/PublishPanel", () => ({
-  PublishPanel: ({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void }) => (
-    <div>
+  PublishPanel: ({
+    initialKind,
+    onDirtyChange,
+  }: {
+    initialKind?: string;
+    onDirtyChange?: (dirty: boolean) => void;
+  }) => (
+    <div data-testid="publish-props" data-initial-kind={initialKind ?? ""}>
       publish
       <button type="button" onClick={() => onDirtyChange?.(true)}>
         mark-dirty
@@ -394,4 +400,28 @@ test("MarketplaceWorkspaceView：发布结果通知吸顶在顶栏下方（tabpa
   );
   fireEvent.click(screen.getByRole("button", { name: "去登录" }));
   expect(onRequireLogin).toHaveBeenCalledTimes(1);
+});
+
+test("MarketplaceWorkspaceView：发布页将 initialBrowseKind 透传给 PublishPanel.initialKind（专家 P0-4）", () => {
+  const { rerender } = render(
+    <MarketplaceWorkspaceView
+      tab="publish"
+      initialBrowseKind="agent"
+      auth={auth}
+      isAdmin={false}
+      onTabChange={() => {}}
+    />,
+  );
+  expect(screen.getByTestId("publish-props")).toHaveAttribute("data-initial-kind", "agent");
+
+  rerender(
+    <MarketplaceWorkspaceView
+      tab="publish"
+      initialBrowseKind="connector"
+      auth={auth}
+      isAdmin={false}
+      onTabChange={() => {}}
+    />,
+  );
+  expect(screen.getByTestId("publish-props")).toHaveAttribute("data-initial-kind", "connector");
 });

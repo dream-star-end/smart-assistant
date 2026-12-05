@@ -83,10 +83,10 @@ export function webhookDeliverLabel(deliver?: string): string {
 }
 
 export function webhookNeedsSignature(
-  wh: Pick<WebhookItem, "requireSignature" | "secret">,
+  wh: Pick<WebhookItem, "requireSignature" | "secret" | "hasSecret">,
 ): boolean {
   if (typeof wh.requireSignature === "boolean") return wh.requireSignature;
-  return Boolean(wh.secret);
+  return Boolean(wh.hasSecret ?? wh.secret);
 }
 
 export function WebhookFormModal({
@@ -277,7 +277,11 @@ export function WebhookFormModal({
 
   const maskedSecret = currentSecret
     ? `${currentSecret.slice(0, Math.min(8, currentSecret.length))}${"•".repeat(16)}`
-    : "保存后自动生成";
+    : webhook?.secretPreview
+      ? webhook.secretPreview
+      : webhook?.hasSecret
+        ? "whsec_••••••••••••••••"
+        : "保存后自动生成";
 
   return (
     <>
@@ -513,6 +517,11 @@ export function WebhookFormModal({
                 >
                   {showSecret && currentSecret ? currentSecret : maskedSecret}
                 </div>
+                {!currentSecret && (webhook.hasSecret || webhook.secretPreview) && (
+                  <p className="text-caption text-muted">
+                    出于安全考虑，完整签名密钥仅在创建或重置后显示一次；如需重新获取，请点击「重置密钥」。
+                  </p>
+                )}
               </div>
             )}
           </div>

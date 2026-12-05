@@ -64,6 +64,7 @@ export type PaletteActionId =
   | "new-project"
   | "move-session"
   | "open-home"
+  | "open-library"
   | "open-board"
   | "open-sites"
   | "open-experts"
@@ -86,6 +87,7 @@ export type PaletteActionId =
   | "context-health";
 
 const WORKSPACE_ACTION_IDS: ReadonlySet<PaletteActionId> = new Set([
+  "open-library",
   "open-board",
   "open-sites",
   "open-experts",
@@ -109,6 +111,7 @@ const WORKSPACE_ACTION_IDS: ReadonlySet<PaletteActionId> = new Set([
 ]);
 
 const UPGRADED_WORKSPACE_ACTION_IDS: ReadonlySet<PaletteActionId> = new Set([
+  "open-library",
   "open-experts",
   "open-memory",
   "open-skills",
@@ -830,6 +833,7 @@ export function paletteActions(opts: {
   canNewInProject: boolean;
   canMoveSession: boolean;
   canOpenHome: boolean;
+  canOpenLibrary?: boolean;
   canOpenBoard: boolean;
   canOpenSites?: boolean;
   canOpenExperts?: boolean;
@@ -865,6 +869,14 @@ export function paletteActions(opts: {
   if (opts.canMoveSession) out.push({ id: "move-session", label: "移动当前会话到…", keywords: "move 项目" });
   if (opts.currentProject && opts.canOpenHome) {
     out.push({ id: "open-home", label: "打开项目主页", keywords: `home ${opts.currentProject.name}` });
+  }
+  if (opts.canOpenLibrary) {
+    out.push({
+      id: "open-library",
+      label: "打开资料库",
+      keywords: "library files outputs 资料库 文件 产出 文档",
+      hint: "资料库",
+    });
   }
   if (opts.canOpenBoard) {
     out.push({

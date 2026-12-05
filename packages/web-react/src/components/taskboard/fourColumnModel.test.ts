@@ -15,6 +15,7 @@ import {
   isWaitingConfirmation,
   mapTicketStatusToColumn,
   planFourColumnTransition,
+  resolveWaitingApprovePosition,
   stripMarkdownPreview,
 } from "./fourColumnModel";
 
@@ -166,6 +167,63 @@ describe("fourColumnModel", () => {
 
     expect(canDropTicketToColumn(makeTicket({ status: "backlog" }), "queued")).toBe(true);
     expect(canDropTicketToColumn(makeTicket({ status: "running" }), "queued")).toBe(false);
+    expect(canDropTicketToColumn(makeTicket({ status: "done" }), "todo")).toBe(true);
+    expect(canDropTicketToColumn(makeTicket({ status: "canceled" }), "todo")).toBe(true);
+  });
+
+  test("resolveWaitingApprovePosition 准确区分最终阶段、中间阶段与跨流水线未知位置", () => {
+    const stages = [
+      { id: "s1", ordinal: 0 },
+      { id: "s2", ordinal: 1 },
+    ];
+    expect(
+      resolveWaitingApprovePosition(
+        makeTicket({ status: "waiting_human", stageId: "s2", allowedMoves: undefined }),
+        stages,
+      ),
+    ).toBe("last");
+    expect(
+      resolveWaitingApprovePosition(
+        makeTicket({ status: "waiting_human", stageId: "s1", allowedMoves: undefined }),
+        stages,
+      ),
+    ).toBe("middle");
+    expect(
+      resolveWaitingApprovePosition(
+        makeTicket({
+          status: "waiting_human",
+          stageId: "other-stage",
+          allowedMoves: [
+            {
+              toStageId: "next-stage",
+              action: "ack_advance",
+              label: "确认过站",
+              requiresReason: false,
+              requiresConfirm: false,
+            },
+          ],
+        }),
+        stages,
+      ),
+    ).toBe("middle");
+    expect(
+      resolveWaitingApprovePosition(
+        makeTicket({ status: "waiting_human", stageId: "other-stage", allowedMoves: [] }),
+        stages,
+      ),
+    ).toBe("last");
+    expect(
+      resolveWaitingApprovePosition(
+        makeTicket({ status: "waiting_human", stageId: "other-stage", allowedMoves: undefined }),
+        stages,
+      ),
+    ).toBe("unknown");
+    expect(
+      resolveWaitingApprovePosition(
+        makeTicket({ status: "waiting_human", pipelineId: null, stageId: null }),
+        stages,
+      ),
+    ).toBe("last");
   });
 
   test("白话文案与 Markdown 摘要清理", () => {

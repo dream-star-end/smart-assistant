@@ -29,4 +29,8 @@ describe('connectorErrorText', () => {
     expect(connectorErrorText(undefined)).toBe('操作失败，请重试')
     expect(connectorErrorText('SOMETHING_NEW')).not.toMatch(/SOMETHING_NEW/)
   })
+
+  test('OAUTH_CANCELLED 映射为用户取消授权友好提示', () => {
+    expect(connectorErrorText('OAUTH_CANCELLED')).toBe('已取消授权，随时可重新发起')
+  })
 })

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { ChatMessage } from "../lib/chat/model";
 import { loadBeforeAll } from "../test/moduleLoad";
 import { InspectorPanelContent, PANE_TAB_STORAGE_KEY } from "./InspectorPanel";
+import { ChatInteractionContext } from "./tool/context";
 import { preloadToolBody } from "./tool/lazyToolBody";
 
 // 「详情」进步骤页会渲染工具卡展开体(懒加载);先在用例窗口外取好(src/test/moduleLoad.ts)。
@@ -345,6 +346,119 @@ describe("浏览器页", () => {
       // 切回产出 Tab 时恢复外层全屏阅读按钮
       fireEvent.click(screen.getByRole("tab", { name: /产出/ }));
       expect(screen.getByTestId("pane-fullscreen-toggle")).toBeInTheDocument();
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  test("B-P0-4: 实时浏览器启用时，切换产出/计划 Tab 与下钻 StepDetail 隐藏保活 BrowserView 不卸载，仅切会话时卸载", async () => {
+    const payload = JSON.stringify({
+      available: true,
+      active: true,
+      agentBusy: false,
+      url: "https://github.com/login",
+      title: "Sign in to GitHub",
+      viewport: { width: 1280, height: 720 },
+      tabs: [{ index: 0, title: "Sign in to GitHub", url: "https://github.com/login", active: true }],
+      imageBase64: "AAAA",
+      mimeType: "image/jpeg",
+      capturedAt: Date.now(),
+    });
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response(payload, { status: 200, headers: { "Content-Type": "application/json" } }));
+    const mockAuth = {
+      snapshot: () => ({ token: "tok", username: "u", role: "user" as const }),
+      refresh: async () => "tok",
+      logout: () => {},
+    };
+    const messages: ChatMessage[] = [
+      user("u1", "规划并打开登录页"),
+      {
+        id: "todo-1",
+        role: "tool",
+        text: "TodoWrite",
+        ts: TS,
+        toolName: "TodoWrite",
+        inputJson: { todos: [{ content: "登录并检查", status: "in_progress" }] },
+        _completed: true,
+        output: "ok",
+      },
+      bash("b1", "oc-browser open https://github.com/login && oc-browser screenshot", page("https://github.com/login", "GitHub", ".playwright-cli/login.png")),
+      assistant("a1", "已打开登录页", TS + 5_000),
+    ];
+
+    try {
+      const { rerender } = render(
+        <ChatInteractionContext.Provider value={{ sessionId: "sess-keepalive-a" }}>
+          <InspectorPanelContent
+            messages={messages}
+            liveBrowserAgentId="main"
+            liveBrowserAuth={mockAuth as never}
+            request={{ tab: "browser", message: null, nonce: 10 }}
+            onClose={() => {}}
+          />
+        </ChatInteractionContext.Provider>,
+      );
+
+      const browserViewBefore = await browserReady();
+      await screen.findByTestId("live-browser-active");
+      // 进入人工接管并在输入框写入草稿，用于验证实例与状态完全保留
+      fireEvent.click(screen.getByTestId("live-browser-takeover-btn"));
+      const typeInput = screen.getByTestId("live-browser-type-input");
+      fireEvent.change(typeInput, { target: { value: "keep-me-alive" } });
+      const keepaliveWrapper = screen.getByTestId("pane-browser-keepalive");
+      expect(keepaliveWrapper).not.toHaveClass("hidden");
+
+      // 切去「产出」Tab：BrowserView 仅被 CSS hidden 隐藏，DOM 实例与输入草稿未卸载
+      fireEvent.click(screen.getByRole("tab", { name: /产出/ }));
+      await screen.findByTestId("outputs-view");
+      expect(screen.getByTestId("pane-browser-keepalive")).toHaveClass("hidden");
+      expect(screen.getByTestId("browser-view")).toBe(browserViewBefore);
+      expect(screen.getByTestId("live-browser-type-input")).toHaveValue("keep-me-alive");
+
+      // 切去「计划」Tab：仍保持同一 BrowserView 实例
+      fireEvent.click(screen.getByRole("tab", { name: /计划/ }));
+      expect(screen.getByTestId("pane-plan")).toBeInTheDocument();
+      expect(screen.getByTestId("pane-browser-keepalive")).toHaveClass("hidden");
+      expect(screen.getByTestId("browser-view")).toBe(browserViewBefore);
+
+      // 下钻到 StepDetail：仍保持同一 BrowserView 实例
+      rerender(
+        <ChatInteractionContext.Provider value={{ sessionId: "sess-keepalive-a" }}>
+          <InspectorPanelContent
+            messages={messages}
+            liveBrowserAgentId="main"
+            liveBrowserAuth={mockAuth as never}
+            request={{ tab: "steps", message: messages[2], nonce: 11 }}
+            onClose={() => {}}
+          />
+        </ChatInteractionContext.Provider>,
+      );
+      expect(screen.getByTestId("pane-step-body")).toBeInTheDocument();
+      expect(screen.getByTestId("pane-browser-keepalive")).toHaveClass("hidden");
+      expect(screen.getByTestId("browser-view")).toBe(browserViewBefore);
+
+      // 切回「浏览器」Tab：同一实例立刻恢复可见，草稿与接管状态毫发无损
+      fireEvent.click(screen.getByRole("tab", { name: /浏览器/ }));
+      expect(screen.getByTestId("pane-browser-keepalive")).not.toHaveClass("hidden");
+      expect(screen.getByTestId("browser-view")).toBe(browserViewBefore);
+      expect(screen.getByTestId("live-browser-type-input")).toHaveValue("keep-me-alive");
+
+      // 切换会话（sessionId 变化）时通过 key={sessionId} 卸载旧实例并重新挂载干净实例
+      rerender(
+        <ChatInteractionContext.Provider value={{ sessionId: "sess-keepalive-b" }}>
+          <InspectorPanelContent
+            messages={messages}
+            liveBrowserAgentId="main"
+            liveBrowserAuth={mockAuth as never}
+            request={{ tab: "browser", message: null, nonce: 12 }}
+            onClose={() => {}}
+          />
+        </ChatInteractionContext.Provider>,
+      );
+      await waitFor(() => expect(screen.getByTestId("browser-view")).not.toBe(browserViewBefore));
+      expect(screen.queryByTestId("live-browser-takeover-dock")).toBeNull();
     } finally {
       fetchMock.mockRestore();
     }

@@ -18,7 +18,7 @@ import { join } from 'node:path'
 import { type AgentsConfig, paths } from '@openclaude/storage'
 import { filterUserVisibleByAgentField } from '../agentVisibility.js'
 import { handleTaskboardApi, resolveTaskboardActor, type TaskboardHttpContext } from '../taskboard/http.js'
-import type { WebhookRouter } from '../webhooks.js'
+import { type WebhookRouter, redactWebhookSecret } from '../webhooks.js'
 import type { Gateway, GatewayDeps } from '../server.js'
 import { type HttpRoute, predicateRoute, regexRoute } from './routeTable.js'
 
@@ -275,7 +275,7 @@ export const WORKSPACE_API_ROUTES: readonly HttpRoute<WorkspaceApiRoutesIo>[] = 
     (req, url) => url.pathname === '/api/webhooks' && req.method === 'GET',
     (io, _req, res, _url) => {
       const list = filterUserVisibleByAgentField(io.webhookRouter?.list() ?? [])
-      io.sendJson(res, 200, { webhooks: list })
+      io.sendJson(res, 200, { webhooks: list.map(redactWebhookSecret) })
       return true
     },
   ),

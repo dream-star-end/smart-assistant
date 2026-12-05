@@ -170,6 +170,7 @@ function makeMemoryPool(): { pool: RemoteMcpQueryPool; rows: RemoteMcpServerRow[
           aadSeed,
           headerKeysJson,
           enabled,
+          resetProbeState,
         ] = params as [
           string,
           number,
@@ -182,6 +183,7 @@ function makeMemoryPool(): { pool: RemoteMcpQueryPool; rows: RemoteMcpServerRow[
           Buffer | null,
           string | null,
           string,
+          boolean,
           boolean,
         ]
         const row = rows.find((r) => r.id === id && r.user_id === userId)
@@ -197,6 +199,11 @@ function makeMemoryPool(): { pool: RemoteMcpQueryPool; rows: RemoteMcpServerRow[
           row.credential_header_keys = JSON.parse(headerKeysJson)
         }
         row.enabled = enabled
+        if (resetProbeState) {
+          row.tools_snapshot_json = []
+          row.last_probed_at = null
+          row.last_probe_error = null
+        }
         row.updated_at = new Date()
         return { rows: [{ ...row }] as never, rowCount: 1 }
       }
@@ -692,5 +699,86 @@ describe('RemoteMcpService & Internal Proxy', () => {
         }),
       (e: unknown) => e instanceof HttpError && e.status === 400 && e.code === 'BAD_REQUEST',
     )
+  })
+
+  test('updateServer clears stale last_probe_error & tools and auto-probes when connection config changes', async () => {
+    const { pool } = makeMemoryPool()
+    const seenHeaders: Array<Record<string, string>> = []
+    let fetchCalls = 0
+    const baseFetch = makeFakeMcpFetch(seenHeaders)
+    const authAwareFetch = async (
+      url: string,
+      init: Record<string, unknown>,
+    ): Promise<Response> => {
+      fetchCalls += 1
+      const headers = (init.headers ?? {}) as Record<string, string>
+      if (headers.Authorization === 'Bearer bad-key-1') {
+        return new Response('Unauthorized key 1', { status: 401 })
+      }
+      if (headers.Authorization === 'Bearer bad-key-2') {
+        return new Response('Forbidden key 2', { status: 403 })
+      }
+      return baseFetch(url, init)
+    }
+
+    const svc = new RemoteMcpService({
+      pool,
+      env: TEST_ENV,
+      clientDeps: {
+        resolver: PUBLIC_DNS,
+        fetchImpl: authAwareFetch,
+      },
+    })
+
+    // 1. Create with bad key -> records lastProbeError, zero tools
+    const created = await svc.createServer(505, {
+      name: 'Bailian WebSearch',
+      slug: 'bailian-websearch',
+      url: 'https://dashscope.aliyuncs.com/api/v1/mcps/WebSearch/mcp',
+      authType: 'bearer',
+      bearerToken: 'bad-key-1',
+      autoProbe: true,
+    })
+    assert.ok(created.server.lastProbeError, 'bad key must record lastProbeError')
+    assert.equal(created.server.toolCount, 0)
+
+    // 2. Metadata-only update (name / enabled) does NOT clear error or hit upstream
+    fetchCalls = 0
+    const renamed = await svc.updateServer(505, created.server.id, {
+      name: 'Bailian Search',
+      enabled: true,
+    })
+    assert.equal(fetchCalls, 0)
+    assert.equal(renamed.name, 'Bailian Search')
+    assert.equal(renamed.lastProbeError, created.server.lastProbeError)
+
+    // 3. Updating to a valid key clears old lastProbeError and auto-probes fresh tools
+    fetchCalls = 0
+    const fixed = await svc.updateServer(505, created.server.id, {
+      bearerToken: 'valid-key-ok',
+    })
+    assert.ok(fetchCalls > 0, 'updating credentials must trigger auto-probe')
+    assert.equal(fixed.lastProbeError, null)
+    assert.equal(fixed.toolCount, 2)
+
+    // 4. Updating to another bad key clears stale tools and records new probe error safely
+    fetchCalls = 0
+    const brokenAgain = await svc.updateServer(505, created.server.id, {
+      bearerToken: 'bad-key-2',
+    })
+    assert.ok(fetchCalls > 0)
+    assert.ok(brokenAgain.lastProbeError, 'failed re-probe must write new lastProbeError')
+    assert.notEqual(brokenAgain.lastProbeError, created.server.lastProbeError)
+    assert.equal(brokenAgain.toolCount, 0, 'stale tools snapshot must be cleared on credential change')
+
+    // 5. Explicit autoProbe: false still clears stale lastProbeError without probing upstream
+    fetchCalls = 0
+    const clearedWithoutProbe = await svc.updateServer(505, created.server.id, {
+      bearerToken: 'valid-key-no-probe',
+      autoProbe: false,
+    })
+    assert.equal(fetchCalls, 0)
+    assert.equal(clearedWithoutProbe.lastProbeError, null)
+    assert.equal(clearedWithoutProbe.toolCount, 0)
   })
 })

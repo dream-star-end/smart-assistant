@@ -12,6 +12,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Square,
   X,
   Zap,
 } from "lucide-react";
@@ -70,6 +71,7 @@ import {
   groupTicketsIntoFourColumns,
   humanizePriority,
   planFourColumnTransition,
+  resolveWaitingApprovePosition,
 } from "./fourColumnModel";
 import { useTaskboard } from "./useTaskboard";
 
@@ -312,6 +314,10 @@ export function TaskboardView({
   );
 
   const currentProject = board.projects?.find((p) => p.id === board.projectId) ?? null;
+  const boardStages = useMemo(
+    () => (board.board?.columns ?? []).map((c) => c.stage).filter(Boolean),
+    [board.board],
+  );
 
   const askReason = async (title: string, confirmText: string, body?: string) => {
     return promptText({
@@ -374,6 +380,50 @@ export function TaskboardView({
     return false;
   };
 
+  const handleRunningTargetAction = async (
+    ticket: Ticket,
+    target:
+      | { kind: "stop_only" }
+      | { kind: "done" }
+      | { kind: "cancel" }
+      | { kind: "block"; reason: string },
+  ) => {
+    const copy =
+      target.kind === "stop_only"
+        ? {
+            title: `停止执行「${ticket.title}」？`,
+            body: "停止后会保留当前已有输出并收尾，任务将转为暂缓中，随时可以恢复或重新运行。",
+            confirmText: "确认停止",
+          }
+        : target.kind === "done"
+          ? {
+              title: "任务正在运行中",
+              body: `需要先停止当前执行，才能将「${ticket.title}」标记为已完成。确认停止本次执行？`,
+              confirmText: "停止并标记完成",
+            }
+          : target.kind === "cancel"
+            ? {
+                title: `取消任务「${ticket.title}」？`,
+                body: "任务正在运行中，需要先停止当前执行再取消任务，取消后会归入「已完成」底部的已取消区。",
+                confirmText: "确认取消",
+                cancelText: "返回",
+              }
+            : {
+                title: "任务正在运行中",
+                body: `需要先停止当前执行，才能暂缓「${ticket.title}」。确认停止本次执行？`,
+                confirmText: "停止并暂缓",
+              };
+    const ok = await confirm({
+      title: copy.title,
+      body: copy.body,
+      confirmText: copy.confirmText,
+      cancelText: "cancelText" in copy && copy.cancelText ? copy.cancelText : "先不动",
+      danger: true,
+    });
+    if (!ok) return;
+    await board.stopAndTransition(ticket, target);
+  };
+
   /**
    * 4 列内部消化流转入口：拖拽与快捷按钮统一走此函数，对用户彻底隐藏后端复杂状态机。
    */
@@ -409,6 +459,10 @@ export function TaskboardView({
         await board.startNow(ticket, "ready");
         return;
       case "mark_done":
+        if (ticket.status === "running") {
+          await handleRunningTargetAction(ticket, { kind: "done" });
+          return;
+        }
         await board.runAction(ticket, { kind: "done" });
         return;
       case "stop_needed":
@@ -430,6 +484,10 @@ export function TaskboardView({
   };
 
   const handleCancelTicket = async (ticket: Ticket) => {
+    if (ticket.status === "running") {
+      await handleRunningTargetAction(ticket, { kind: "cancel" });
+      return;
+    }
     const ok = await confirm({
       title: `取消任务「${ticket.title}」？`,
       body: "取消后任务会归入「已完成」底部的已取消区，不再自动执行。",
@@ -443,13 +501,17 @@ export function TaskboardView({
   };
 
   const handleBlockTicket = async (ticket: Ticket) => {
+    if (ticket.status === "running") {
+      await handleRunningTargetAction(ticket, { kind: "block", reason: "用户手动暂缓" });
+      return;
+    }
     const reason = await askReason(`暂缓任务「${ticket.title}」`, "确认暂缓");
     if (reason) {
       await board.runAction(ticket, { kind: "block", reason });
     }
   };
 
-  const renderCardActions = (ticket: Ticket, layout: "board" | "drawer" = "board") => {
+  const renderCardActions = (ticket: Ticket, layout: "board" | "list" | "drawer" = "board") => {
     const busy = board.isPending(ticket.id);
     const isPendingOne = (testId: string) =>
       busy && pendingAction?.ticketId === ticket.id && pendingAction.testId === testId;
@@ -471,7 +533,7 @@ export function TaskboardView({
             disabled={busy && !isPendingOne("ticket-approve")}
             onClick={() => triggerAction("ticket-approve", () => handleMoveColumn(ticket, "queued"))}
             className={cn(
-              layout === "board" && "h-7 px-2 text-caption [@media(hover:none)]:min-h-11",
+              layout !== "drawer" && "h-7 px-2 text-caption [@media(hover:none)]:min-h-11",
             )}
           >
             加入排队
@@ -489,7 +551,7 @@ export function TaskboardView({
             disabled={busy && !isPendingOne("ticket-resume")}
             onClick={() => triggerAction("ticket-resume", () => handleMoveColumn(ticket, "queued"))}
             className={cn(
-              layout === "board" && "h-7 px-2 text-caption [@media(hover:none)]:min-h-11",
+              layout !== "drawer" && "h-7 px-2 text-caption [@media(hover:none)]:min-h-11",
             )}
           >
             <RotateCcw size={12} aria-hidden="true" />
@@ -512,6 +574,8 @@ export function TaskboardView({
             className={cn(
               layout === "board" &&
                 "h-7 px-2 text-caption text-muted opacity-100 transition-opacity hover:text-accent sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 [@media(hover:none)]:min-h-11 [@media(hover:none)]:opacity-100",
+              layout === "list" &&
+                "h-7 px-2 text-caption text-muted opacity-85 transition-opacity hover:text-accent group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:min-h-11 [@media(hover:none)]:opacity-100",
             )}
           >
             <Play size={11} aria-hidden="true" />
@@ -520,6 +584,8 @@ export function TaskboardView({
         );
       }
       if (ticket.status === "waiting_human") {
+        const approvePos = resolveWaitingApprovePosition(ticket, boardStages);
+        const isLastStage = approvePos === "last";
         return (
           <Button
             type="button"
@@ -529,34 +595,47 @@ export function TaskboardView({
             loading={isPendingOne("inbox-approve")}
             disabled={busy && !isPendingOne("inbox-approve")}
             onClick={() =>
-              triggerAction("inbox-approve", () => board.runAction(ticket, { kind: "approve" }))
+              triggerAction("inbox-approve", () =>
+                board.runAction(ticket, {
+                  kind: "approve",
+                  close: approvePos !== "middle",
+                  optimistic: approvePos !== "unknown",
+                }),
+              )
             }
             className={cn(
-              layout === "board" && "h-7 px-2.5 text-caption [@media(hover:none)]:min-h-11",
+              layout !== "drawer" && "h-7 px-2.5 text-caption [@media(hover:none)]:min-h-11",
             )}
           >
             <Check size={12} aria-hidden="true" />
-            确认通过
+            {isLastStage ? "确认并完成" : "确认通过"}
           </Button>
         );
       }
       if (ticket.status === "running") {
+        if (layout === "drawer") return null;
         return (
           <Button
             type="button"
             size="sm"
-            variant={layout === "drawer" ? "secondary" : "ghost"}
-            data-testid="ticket-done"
-            loading={isPendingOne("ticket-done")}
-            disabled={busy && !isPendingOne("ticket-done")}
-            onClick={() => triggerAction("ticket-done", () => handleMoveColumn(ticket, "done"))}
+            variant="ghost"
+            data-testid="ticket-stop-run"
+            loading={isPendingOne("ticket-stop-run")}
+            disabled={busy && !isPendingOne("ticket-stop-run")}
+            onClick={() =>
+              triggerAction("ticket-stop-run", () =>
+                handleRunningTargetAction(ticket, { kind: "stop_only" }),
+              )
+            }
             className={cn(
               layout === "board" &&
-                "h-7 px-2 text-caption text-muted opacity-100 transition-opacity hover:text-success sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 [@media(hover:none)]:min-h-11 [@media(hover:none)]:opacity-100",
+                "h-7 px-2 text-caption text-danger/85 transition-colors hover:bg-danger-soft hover:text-danger [@media(hover:none)]:min-h-11",
+              layout === "list" &&
+                "h-7 px-2 text-caption text-danger/85 opacity-85 transition-opacity hover:bg-danger-soft hover:text-danger group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:min-h-11 [@media(hover:none)]:opacity-100",
             )}
           >
-            <Check size={12} aria-hidden="true" />
-            标记完成
+            <Square size={11} aria-hidden="true" />
+            停止执行
           </Button>
         );
       }
@@ -609,7 +688,7 @@ export function TaskboardView({
                 立即开始
               </DropdownMenuItem>
             )}
-            {ticket.status === "waiting_human" && layout === "board" && (
+            {ticket.status === "waiting_human" && layout !== "drawer" && (
               <DropdownMenuItem
                 data-testid="inbox-reject"
                 disabled={busy}
@@ -629,7 +708,7 @@ export function TaskboardView({
                 移回待开始
               </DropdownMenuItem>
             )}
-            {!isTerminal && ticket.status !== "running" && (
+            {!isTerminal && (
               <DropdownMenuItem
                 data-testid="ticket-done"
                 disabled={busy}
@@ -875,7 +954,7 @@ export function TaskboardView({
         agents={board.agents}
         onQueryChange={(q) => void board.applyListQuery(q)}
         onOpenTicket={openTicket}
-        renderActions={(ticket) => renderCardActions(ticket, "board")}
+        renderActions={(ticket) => renderCardActions(ticket, "list")}
         total={board.listTotal}
         onLoadMore={() => void board.loadMoreTickets()}
         loadingMore={board.listLoadingMore}
@@ -1150,6 +1229,8 @@ export function TaskboardView({
         ) : view === "scheduled" ? (
           <ScheduledTasksTab
             auth={auth}
+            projects={activeProjects}
+            defaultBoardProjectId={activeBoardProjectId}
             createNonce={scheduledCreateNonce}
             onAskInChat={onAskInChat}
             onActiveCountChange={setScheduledActiveCount}

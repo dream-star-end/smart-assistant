@@ -93,6 +93,7 @@ type SiteDatabaseBackupButtonProps = {
   slug: string;
   hasDbFile: boolean;
   loading: boolean;
+  canEdit?: boolean;
 };
 
 export function SiteDatabaseBackupButton({
@@ -100,6 +101,7 @@ export function SiteDatabaseBackupButton({
   slug,
   hasDbFile,
   loading,
+  canEdit = true,
 }: SiteDatabaseBackupButtonProps) {
   const toast = useToast();
   const [downloadingBackup, setDownloadingBackup] = useState(false);
@@ -112,7 +114,7 @@ export function SiteDatabaseBackupButton({
   }, [slug]);
 
   const handleDownloadBackup = async () => {
-    if (!hasDbFile || downloadingBackup) return;
+    if (!canEdit || !hasDbFile || downloadingBackup) return;
     const reqSlug = slug;
     setDownloadingBackup(true);
     try {
@@ -135,11 +137,13 @@ export function SiteDatabaseBackupButton({
       variant="primary"
       size="sm"
       className="rounded-full"
-      disabled={!hasDbFile || loading || downloadingBackup}
+      disabled={!canEdit || !hasDbFile || loading || downloadingBackup}
       title={
-        hasDbFile
-          ? `下载 ${slug} 的数据备份文件`
-          : "还没有可备份的数据，当网站开始保存记录后即可一键下载备份"
+        !canEdit
+          ? "仅所有者或可编辑成员可下载数据库备份"
+          : hasDbFile
+            ? `下载 ${slug} 的数据备份文件`
+            : "还没有可备份的数据，当网站开始保存记录后即可一键下载备份"
       }
       onClick={() => void handleDownloadBackup()}
     >

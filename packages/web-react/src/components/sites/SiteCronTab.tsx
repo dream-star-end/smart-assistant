@@ -47,11 +47,11 @@ function fallbackPromptTarget(slug: string, site?: SiteItem): SitePromptTarget {
   );
 }
 
-const CRON_PRESETS = [
-  { label: "每 15 分钟", expr: "*/15 * * * *" },
-  { label: "每小时整点", expr: "0 * * * *" },
-  { label: "每天 03:00", expr: "0 3 * * *" },
-  { label: "每周一 09:00", expr: "0 9 * * 1" },
+const CRON_PRESET_EXPRS = [
+  "*/15 * * * *",
+  "0 * * * *",
+  "0 3 * * *",
+  "0 9 * * 1",
 ] as const;
 
 const WEEKDAY_LABELS: Record<string, string> = {
@@ -65,7 +65,25 @@ const WEEKDAY_LABELS: Record<string, string> = {
   "7": "周日",
 };
 
-function humanizeCronExpr(expr: string): string {
+function formatUtcAndLocalTime(
+  hour: number,
+  minute: number,
+  offsetMinutes: number,
+): { utcHhmm: string; localHhmm: string; dayShift: number } {
+  const utcHhmm = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+  const rawLocalMin = hour * 60 + minute + offsetMinutes;
+  const dayShift = Math.floor(rawLocalMin / 1440);
+  const localMinMod = ((rawLocalMin % 1440) + 1440) % 1440;
+  const localH = Math.floor(localMinMod / 60);
+  const localM = localMinMod % 60;
+  const localHhmm = `${String(localH).padStart(2, "0")}:${String(localM).padStart(2, "0")}`;
+  return { utcHhmm, localHhmm, dayShift };
+}
+
+export function humanizeCronExpr(
+  expr: string,
+  offsetMinutes = -new Date().getTimezoneOffset(),
+): string {
   const trimmed = expr.trim();
   const parts = trimmed.split(/\s+/);
   if (parts.length !== 5) return expr;
@@ -100,12 +118,21 @@ function humanizeCronExpr(expr: string): string {
     const m = Number.parseInt(min, 10);
     const h = Number.parseInt(hour, 10);
     if (m >= 0 && m <= 59 && h >= 0 && h <= 23) {
-      const hhmm = `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
-      if (dom === "*" && dow === "*") return `每天 ${hhmm}`;
-      if (dom === "*" && WEEKDAY_LABELS[dow]) return `每${WEEKDAY_LABELS[dow]} ${hhmm}`;
+      const { utcHhmm, localHhmm, dayShift } = formatUtcAndLocalTime(h, m, offsetMinutes);
+      if (dom === "*" && dow === "*") {
+        return `每天 UTC ${utcHhmm}（本地 ${localHhmm}）`;
+      }
+      if (dom === "*" && WEEKDAY_LABELS[dow]) {
+        const localDow = ((Number.parseInt(dow, 10) % 7) + dayShift + 7) % 7;
+        const localDayPrefix = dayShift !== 0 ? `${WEEKDAY_LABELS[String(localDow)]} ` : "";
+        return `每${WEEKDAY_LABELS[dow]} UTC ${utcHhmm}（本地 ${localDayPrefix}${localHhmm}）`;
+      }
       if (/^\d{1,2}$/.test(dom) && dow === "*") {
         const d = Number.parseInt(dom, 10);
-        if (d >= 1 && d <= 31) return `每月 ${d} 日 ${hhmm}`;
+        if (d >= 1 && d <= 31) {
+          const localDayPrefix = dayShift > 0 ? "次日 " : dayShift < 0 ? "前一日 " : "";
+          return `每月 ${d} 日 UTC ${utcHhmm}（本地 ${localDayPrefix}${localHhmm}）`;
+        }
       }
     }
   }
@@ -154,8 +181,10 @@ function SiteCronDraftFields({
   const friendlySchedule = humanizeCronExpr(cronDraft);
   const cronHint =
     cronDraft.trim() && friendlySchedule !== cronDraft.trim()
-      ? `将按「${friendlySchedule}」自动执行`
-      : "支持标准 5 段 Cron 表达式，也可直接点选上方常用频率";
+      ? friendlySchedule.includes("UTC")
+        ? `将按「${friendlySchedule}」自动执行`
+        : `将按「${friendlySchedule}」自动执行（Cron 按 UTC 调度）`
+      : "支持标准 5 段 Cron 表达式（按 UTC 调度），也可直接点选上方常用频率";
 
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -167,7 +196,7 @@ function SiteCronDraftFields({
           onChange={(e) => onNameChange(e.target.value)}
         />
       </Field>
-      <Field label="执行频率（Cron 表达式）" hint={cronHint}>
+      <Field label="执行频率（Cron 表达式 · 按 UTC 调度）" hint={cronHint}>
         <Input
           aria-label="Cron 表达式"
           value={cronDraft}
@@ -228,14 +257,15 @@ function SiteCronCreateForm({ submitting, onCancel, onSubmit }: SiteCronCreateFo
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h4 className="text-section font-semibold text-fg">新建定时任务</h4>
         <div className="flex flex-wrap items-center gap-1.5">
-          {CRON_PRESETS.map((preset) => {
-            const active = cronDraft.trim() === preset.expr;
+          {CRON_PRESET_EXPRS.map((expr) => {
+            const active = cronDraft.trim() === expr;
+            const label = humanizeCronExpr(expr);
             return (
               <button
-                key={preset.expr}
+                key={expr}
                 type="button"
                 aria-pressed={active}
-                onClick={() => setCronDraft(preset.expr)}
+                onClick={() => setCronDraft(expr)}
                 className={cn(
                   "oc-btn-tactile rounded-full border px-2.5 py-1 text-caption transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   active
@@ -243,7 +273,7 @@ function SiteCronCreateForm({ submitting, onCancel, onSubmit }: SiteCronCreateFo
                     : "border-border bg-bg text-muted hover:border-border-strong hover:text-fg",
                 )}
               >
-                {preset.label}
+                {label}
               </button>
             );
           })}
@@ -347,14 +377,15 @@ function SiteCronJobRow({
   const hasDuration = job.lastDurationMs !== null && job.lastDurationMs !== undefined;
   const hasError = Boolean(job.lastError) || (hasLastStatus && !okStatus);
   const friendlyExpr = humanizeCronExpr(job.cronExpr);
+  const badgeExpr = friendlyExpr === job.cronExpr ? `${job.cronExpr} (UTC)` : friendlyExpr;
 
   return (
     <div className="oc-surface-card flex flex-col gap-3 rounded-2xl p-4 sm:flex-row sm:items-center sm:justify-between">
       <div className="min-w-0 flex-1 space-y-1.5">
         <div className="flex flex-wrap items-center gap-2">
           <p className="text-section font-semibold text-fg">{job.name}</p>
-          <Badge tone="accent" size="sm" title={`Cron 表达式：${job.cronExpr}`}>
-            {friendlyExpr}
+          <Badge tone="accent" size="sm" title={`Cron 表达式（UTC）：${job.cronExpr}`}>
+            {badgeExpr}
           </Badge>
           <StatusPill
             variant="pill"
@@ -722,7 +753,7 @@ function SiteCronHeader({
       <div>
         <h3 className="text-section font-semibold text-fg">定时任务</h3>
         <p className="text-caption text-muted">
-          按设定时间自动刷新网站内容或执行维护任务
+          按设定时间自动刷新网站内容或执行维护任务（定时表达式按 UTC 调度，已自动换算本地时间）
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">

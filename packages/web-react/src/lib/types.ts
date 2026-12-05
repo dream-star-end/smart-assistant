@@ -1065,7 +1065,12 @@ export interface WebhookItem {
   deliver?: "local" | "webchat" | "telegram";
   enabled?: boolean;
   requireSignature?: boolean;
+  /** 仅在创建或重置密钥（rotateSecret）响应中一次性返回明文，列表接口不返回。 */
   secret?: string;
+  /** 服务端是否已配置签名密钥。 */
+  hasSecret?: boolean;
+  /** 脱敏密钥前缀预览（如 whsec_a1b2••••）。 */
+  secretPreview?: string;
   endpoint: string;
   ingressPath?: string;
   createdAt?: number;

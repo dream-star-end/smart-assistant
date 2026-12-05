@@ -703,7 +703,7 @@ export class SitesService {
         const reservation = await repo.beginPublishReservation({
           userId, slug, title: hintTitle, visibility: hintVisibility,
           passwordSalt: preSalt, passwordHash: preHash, spaMode: hintSpaMode,
-          allowIndexing: effectiveAllowIndexing(hintVisibility, hintAllowIndexing),
+          allowIndexing: hintAllowIndexing,
           ...(normalizedSourceDir !== undefined ? { sourceDir: normalizedSourceDir } : {}),
           originSessionId: input.originSessionId ?? null,
           bindOriginSession: input.bindOriginSession === true,
@@ -928,7 +928,7 @@ export class SitesService {
         const committed = await repo.commitPublish({
           siteId: reservation.siteId, userId: ownerId, leaseId: reservation.leaseId,
           title: finalTitle, visibility: finalVisibility, passwordSalt: finalSalt,
-          passwordHash: finalHash, spaMode: finalSpa, allowIndexing: finalAllowIndexing,
+          passwordHash: finalHash, spaMode: finalSpa, allowIndexing: rawAllowIndexing,
           ...(accessRole === 'owner' && normalizedSourceDir !== undefined
             ? { sourceDir: normalizedSourceDir }
             : {}),
@@ -1082,9 +1082,11 @@ export class SitesService {
       const nextTitle =
         patch.title !== undefined ? normalizeSiteTitle(patch.title, slug) : site.title
       const nextSpaMode = patch.spaMode !== undefined ? Boolean(patch.spaMode) : site.spaMode
-      const nextAllowIndexing = effectiveAllowIndexing(
+      const persistedAllowIndexing =
+        patch.allowIndexing !== undefined ? Boolean(patch.allowIndexing) : site.allowIndexing
+      const nextEffectiveAllowIndexing = effectiveAllowIndexing(
         nextVisibility,
-        patch.allowIndexing !== undefined ? Boolean(patch.allowIndexing) : site.allowIndexing,
+        persistedAllowIndexing,
       )
 
       let nextCustomDomain = site.customDomain
@@ -1124,7 +1126,7 @@ export class SitesService {
       const meta = buildEdgeMetaFromSite({
         site, envDigest: envPayload.digest, customDomain: edgeCustomDomain,
         title: nextTitle, visibility: nextVisibility, passwordSalt: nextSalt,
-        passwordHash: nextHash, spaMode: nextSpaMode, allowIndexing: nextAllowIndexing,
+        passwordHash: nextHash, spaMode: nextSpaMode, allowIndexing: nextEffectiveAllowIndexing,
       })
 
       await this.pushMetaWithLeaseHandling({
@@ -1136,7 +1138,8 @@ export class SitesService {
         const committed = await repo.commitMetaUpdate({
           siteId: site.id, userId: ownerId, leaseId, title: nextTitle,
           visibility: nextVisibility, passwordSalt: nextSalt, passwordHash: nextHash,
-          spaMode: nextSpaMode, allowIndexing: nextAllowIndexing,
+          spaMode: nextSpaMode,
+          ...(patch.allowIndexing !== undefined ? { allowIndexing: persistedAllowIndexing } : {}),
           ...(normalizedSourceDir !== undefined ? { sourceDir: normalizedSourceDir } : {}),
           customDomain: nextCustomDomain, customDomainVerified: nextDomainVerified,
           customDomainToken: nextDomainToken, envDigest: envPayload.digest,

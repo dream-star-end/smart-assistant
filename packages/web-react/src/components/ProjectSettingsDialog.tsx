@@ -5,6 +5,7 @@ import { isVersionConflict, taskboardApi, type Project as BoardProject } from ".
 import type { AuthSession, ChatProject, Session } from "../lib/types";
 import { cn } from "../lib/utils";
 import { ProjectAssetsPanel } from "./ProjectAssetsPanel";
+import { ProjectSkillOverlay } from "./manage/ProjectSkillOverlay";
 import { Alert, Button, Field, Input, Modal, Select, Tabs, Textarea, useConfirm } from "./ui";
 
 // 色板定义已下沉到 lib/projectColors(侧栏首屏同步渲染要用,不能反向把本对话框拖进入口闭包);
@@ -449,6 +450,15 @@ export function ProjectSettingsDialog(props: {
             >
               所选看板项目自带的指令与当前内容不同。保存时以文本域内容为准。
             </Alert>
+          ) : null}
+
+          {authSession && boardProjectId.trim() ? (
+            <ProjectSkillOverlay
+              auth={authSession}
+              projectId={boardProjectId.trim()}
+              onVersionChange={setContextVersion}
+              className="mx-0 mb-0"
+            />
           ) : null}
 
           {error ? (

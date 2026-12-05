@@ -31,6 +31,7 @@ import type { ViewportClass } from "./useMdViewport";
 
 export type AppUrlRouteInit = {
   panel: PanelParam | null;
+  settingsSection?: SettingsSection | null;
   tutorialTopic: ProductFeatureId | null;
   tutorialCase: TutorialCaseId | null;
   tutorialCommunity: string | null;
@@ -199,14 +200,18 @@ function usePanelToggleStates(urlRoute: AppUrlRouteInit, initialSettingsMemory =
   const [bannersExpanded, setBannersExpanded] = useState(false);
   const [imageAnnotationSource, setImageAnnotationSource] = useState<ImageAnnotationSource | null>(null);
   const [containerPreviewUrl, setContainerPreviewUrl] = useState<string | null>(null);
+  const initialSection: SettingsSection = initialSettingsMemory
+    ? "memory"
+    : (urlRoute.settingsSection ?? "account");
+  const initialSectionExplicit =
+    initialSettingsMemory ||
+    (urlRoute.panel === "settings" && urlRoute.settingsSection != null);
   const [settingsOpen, setSettingsOpen] = useState(
     urlRoute.panel === "settings" || initialSettingsMemory,
   );
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>(
-    initialSettingsMemory ? "memory" : "account",
-  );
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>(initialSection);
   const [settingsMobileLanding, setSettingsMobileLanding] = useState<"home" | "detail">(
-    initialSettingsMemory ? "detail" : "home",
+    initialSectionExplicit ? "detail" : "home",
   );
   const [messageFeedback, setMessageFeedback] = useState<FeedbackContext | null>(null);
   const messageFeedbackTriggerRef = useRef<HTMLElement | null>(null);
@@ -301,17 +306,25 @@ export function useCentersOverlayState(
       topic: ProductFeatureId | null,
       caseId: TutorialCaseId | null,
       communityId: string | null,
-      extras: { tab: TutorialTab | null; work: TutorialWorkId | null; step: number | null },
+      extras: {
+        tab: TutorialTab | null;
+        work: TutorialWorkId | null;
+        step: number | null;
+        settingsSection?: SettingsSection | null;
+      },
     ) => {
       panels.setSubscribeOpenSignal(0);
-      if (panel === "settings") panels.setSettingsMobileLanding("home");
+      if (panel === "settings") {
+        panels.setSettingsSection(extras.settingsSection ?? "account");
+        panels.setSettingsMobileLanding(extras.settingsSection ? "detail" : "home");
+      }
       panels.setSettingsOpen(panel === "settings");
       panels.setOrgOpen(panel === "org");
       tutorial.applyTutorialPopPanel(panel === "help", topic, caseId, communityId, extras);
     },
     [
-      panels.setSubscribeOpenSignal, panels.setSettingsMobileLanding, panels.setSettingsOpen,
-      panels.setOrgOpen, tutorial.applyTutorialPopPanel,
+      panels.setSubscribeOpenSignal, panels.setSettingsSection, panels.setSettingsMobileLanding,
+      panels.setSettingsOpen, panels.setOrgOpen, tutorial.applyTutorialPopPanel,
     ],
   );
 
@@ -420,20 +433,35 @@ export function useDetailPaneSync(input: {
     closePaneSheet, openPane, paneToggleRef, resolveRequestForSession,
   } = input;
 
+  const paneRequestRef = useRef(paneRequest);
+  paneRequestRef.current = paneRequest;
+
   useEffect(() => {
-    void activeId;
-    void boardOpen;
-    void sitesOpen;
-    void libraryOpen;
-    void expertsOpen;
-    void pluginsSkillsOpen;
-    void automationsOpen;
-    void memoryOpen;
-    void marketOpen;
-    void projectHome;
-    setPaneRequest(null);
+    const inOtherWorkspace = Boolean(
+      boardOpen ||
+        sitesOpen ||
+        libraryOpen ||
+        expertsOpen ||
+        pluginsSkillsOpen ||
+        automationsOpen ||
+        memoryOpen ||
+        marketOpen ||
+        projectHome,
+    );
+    const keepForActiveSession =
+      !inOtherWorkspace &&
+      Boolean(
+        activeId &&
+          paneRequestRef.current &&
+          paneRequestRef.current.sessionId === activeId,
+      );
+    setPaneRequest((prev) =>
+      !inOtherWorkspace && prev && prev.sessionId === activeId ? prev : null,
+    );
     setPaneActive(null);
-    setPaneSheetOpen(false);
+    if (!keepForActiveSession) {
+      setPaneSheetOpen(false);
+    }
   }, [activeId, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, marketOpen, projectHome, setPaneRequest, setPaneActive, setPaneSheetOpen]);
 
   const paneAvailable =

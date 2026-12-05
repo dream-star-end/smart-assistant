@@ -36,11 +36,17 @@ function isMissingPipelineError(err: unknown): boolean {
 
 export type TicketAction =
   | { kind: 'ready' }
-  | { kind: 'approve'; close?: boolean }
+  | { kind: 'approve'; close?: boolean; optimistic?: boolean }
   | { kind: 'reject'; reason: string; targetStageId?: string | null }
   | { kind: 'block'; reason: string }
   | { kind: 'done' }
   | { kind: 'cancel'; reason?: string | null }
+
+export type RunningStopTarget =
+  | { kind: 'stop_only' }
+  | { kind: 'done' }
+  | { kind: 'cancel'; reason?: string | null }
+  | { kind: 'block'; reason: string }
 
 function optimisticStatus(action: TicketAction): Ticket['status'] | undefined {
   switch (action.kind) {
@@ -739,7 +745,9 @@ export function useTaskboard(
     async (ticket: Ticket, action: TicketAction) => {
       const a = authRef.current
       if (!a) return false
-      const nextStatus = optimisticStatus(action)
+      const skipOptimistic =
+        ticket.status === 'running' || (action.kind === 'approve' && action.optimistic === false)
+      const nextStatus = skipOptimistic ? undefined : optimisticStatus(action)
       markPending(ticket.id, true)
       if (nextStatus) {
         patchTicket(ticket.id, {
@@ -896,6 +904,85 @@ export function useTaskboard(
     [markPending, reconcile, replaceTicket, toast],
   )
 
+  const stopAndTransition = useCallback(
+    async (ticket: Ticket, target: RunningStopTarget): Promise<boolean> => {
+      const a = authRef.current
+      if (!a) return false
+      markPending(ticket.id, true)
+      try {
+        const detail = await taskboardApi.getTicketDetail(a, ticket.id)
+        let current = detail.ticket
+        replaceTicket(current)
+        const exec = detail.execution
+        const hasLiveRun =
+          exec != null &&
+          (exec.status === 'running' || exec.status === 'queued' || exec.settling === true)
+        if (hasLiveRun && exec) {
+          const stopped = await taskboardApi.stopRun(a, current.id, current.version, exec.id)
+          current = stopped.ticket
+          replaceTicket(current)
+          if (stopped.state === 'stopping') {
+            if (target.kind === 'stop_only') {
+              toast('已请求停止执行，正在保留输出并收尾', 'success')
+            } else if (target.kind === 'block') {
+              toast('已请求停止执行并暂缓任务，收尾完成后可随时恢复', 'success')
+            } else if (target.kind === 'done') {
+              toast('已请求停止执行，收尾完成后请再次标记完成', 'success')
+            } else {
+              toast('已请求停止执行，收尾完成后请再次取消任务', 'success')
+            }
+            void reconcile()
+            return true
+          }
+          if (target.kind === 'stop_only') {
+            toast('本次执行已结束', 'success')
+            void reconcile()
+            return true
+          }
+        } else if (target.kind === 'stop_only') {
+          toast('当前执行已结束，已刷新最新状态', 'success')
+          void reconcile()
+          return true
+        }
+
+        if (target.kind === 'done') {
+          if (current.status !== 'done') {
+            const out = await taskboardApi.done(a, current.id, current.version)
+            replaceTicket(out.ticket)
+          }
+          toast('已标记任务完成', 'success')
+        } else if (target.kind === 'cancel') {
+          if (current.status !== 'canceled') {
+            const out = await taskboardApi.cancel(a, current.id, current.version, target.reason)
+            replaceTicket(out.ticket)
+          }
+          toast('已取消任务', 'success')
+        } else if (target.kind === 'block') {
+          if (current.status !== 'blocked') {
+            const out = await taskboardApi.block(a, current.id, current.version, target.reason)
+            replaceTicket(out.ticket)
+          }
+          toast('已暂缓任务', 'success')
+        }
+        void reconcile()
+        return true
+      } catch (e) {
+        if (e instanceof AuthEpochStaleError) return false
+        if (isVersionConflict(e)) {
+          toast(taskboardErrorMessage(e, '任务已被更新，已刷新'), 'error')
+          void reconcile()
+          return false
+        }
+        toast(taskboardErrorMessage(e, '停止执行失败，请稍后重试'), 'error')
+        void reconcile()
+        return false
+      } finally {
+        if (mounted.current) markPending(ticket.id, false)
+      }
+    },
+    [markPending, reconcile, replaceTicket, toast],
+  )
+
   useEffect(() => {
     if (!enabled || !ticketTypeFromUrl) return
     if (explicitType.current && ticketTypeRef.current === ticketTypeFromUrl) return
@@ -935,6 +1022,7 @@ export function useTaskboard(
     unarchiveProject,
     createTicket,
     runAction,
+    stopAndTransition,
     startNow,
     moveTicket,
     replaceTicket,

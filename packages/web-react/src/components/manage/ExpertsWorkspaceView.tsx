@@ -79,8 +79,14 @@ type SelectedTarget =
 interface PendingAuthSummon {
   plugins: readonly string[];
   agent: Agent;
+  ready: boolean;
   prompt?: string;
   teamPreset?: ExpertTeamPreset | null;
+}
+
+interface LocalInstallState {
+  ready: boolean;
+  needsAuthorization: readonly string[];
 }
 
 const BUILTIN_SLUGS = new Set(EXPERT_CATALOG.map((item) => item.slug));
@@ -94,7 +100,7 @@ function buildExpertStoreItems(
   myAgents: readonly MarketplaceMyAgent[],
   marketCards: readonly MarketplaceCard[],
   knownAgents: readonly Agent[],
-  locallyInstalled: ReadonlySet<string>,
+  locallyInstalled: ReadonlyMap<string, LocalInstallState>,
 ): ExpertStoreItem[] {
   const myBySlug = new Map<string, MarketplaceMyAgent>();
   for (const row of myAgents) {
@@ -154,6 +160,7 @@ function buildExpertStoreItems(
       samplePrompts: knownRow?.starters?.length ? knownRow.starters : undefined,
     });
 
+    const localInstall = locallyInstalled.get(slug);
     const isDefault = slug === "main" || Boolean(myRow?.isDefault || knownRow?.isDefault);
     const preset = Boolean(
       myRow?.preset || knownRow?.preset || marketRow?.preset || (isBuiltin && !marketRow),
@@ -163,16 +170,18 @@ function buildExpertStoreItems(
         preset ||
         myRow?.installed ||
         knownRow?.installed ||
-        locallyInstalled.has(slug) ||
+        Boolean(localInstall) ||
         (isBuiltin && !marketRow),
     );
     const ready =
       myRow?.capabilityReadiness?.ready ??
       knownRow?.ready ??
+      localInstall?.ready ??
       true;
     const needsAuthorization =
       myRow?.capabilityReadiness?.needsAuthorization ??
       knownRow?.needsAuthorization ??
+      localInstall?.needsAuthorization ??
       [];
 
     const displayName = isBuiltin
@@ -265,7 +274,9 @@ export function ExpertsWorkspaceView({
   const [myAgents, setMyAgents] = useState<MarketplaceMyAgent[]>([]);
   const [marketCards, setMarketCards] = useState<MarketplaceCard[]>([]);
   const [loading, setLoading] = useState(false);
-  const [locallyInstalled, setLocallyInstalled] = useState<Set<string>>(() => new Set());
+  const [locallyInstalled, setLocallyInstalled] = useState<Map<string, LocalInstallState>>(
+    () => new Map(),
+  );
 
   const [mode, setMode] = useState<StoreMode>("experts");
   const [selectedCategory, setSelectedCategory] = useState<CategoryFilter>("all");
@@ -410,8 +421,11 @@ export function ExpertsWorkspaceView({
       const installRes = await api.installMarketplace(auth, detail.versionId);
 
       setLocallyInstalled((prev) => {
-        const next = new Set(prev);
-        next.add(item.slug);
+        const next = new Map(prev);
+        next.set(item.slug, {
+          ready: installRes.ready,
+          needsAuthorization: installRes.needsAuthorization,
+        });
         return next;
       });
       onAgentsChanged?.();
@@ -444,10 +458,11 @@ export function ExpertsWorkspaceView({
           setSummoning(true);
           try {
             const { agent, needsAuthorization } = await ensureAgentInstalled(item);
-            if (needsAuthorization.length > 0) {
+            if (needsAuthorization.length > 0 || agent.ready === false) {
               setPendingAuth({
                 plugins: needsAuthorization,
                 agent,
+                ready: agent.ready !== false,
                 prompt,
                 teamPreset: null,
               });
@@ -459,6 +474,10 @@ export function ExpertsWorkspaceView({
           } finally {
             setSummoning(false);
           }
+          return;
+        }
+
+        if (item.installed && !item.ready) {
           return;
         }
 
@@ -475,10 +494,11 @@ export function ExpertsWorkspaceView({
         setSummoning(true);
         try {
           const { agent, needsAuthorization } = await ensureAgentInstalled(leadItem);
-          if (needsAuthorization.length > 0) {
+          if (needsAuthorization.length > 0 || agent.ready === false) {
             setPendingAuth({
               plugins: needsAuthorization,
               agent,
+              ready: agent.ready !== false,
               prompt,
               teamPreset: team,
             });
@@ -490,6 +510,10 @@ export function ExpertsWorkspaceView({
         } finally {
           setSummoning(false);
         }
+        return;
+      }
+
+      if (leadItem?.installed && !leadItem.ready) {
         return;
       }
 
@@ -536,6 +560,7 @@ export function ExpertsWorkspaceView({
           summoning={summoning}
           summonError={summonError}
           pendingAuthPlugins={pendingAuth?.plugins ?? []}
+          pendingAuthReady={pendingAuth?.ready}
           onBack={() => {
             setSelectedTarget(null);
             setSummonError(null);
@@ -543,7 +568,7 @@ export function ExpertsWorkspaceView({
           }}
           onSummon={handleSummonSelected}
           onContinueSummon={
-            pendingAuth
+            pendingAuth?.ready
               ? () => {
                   onSummonExpert({
                     agent: pendingAuth.agent,

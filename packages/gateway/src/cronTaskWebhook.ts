@@ -49,7 +49,7 @@ import {
   localExecutionOverride,
 } from './server.js'
 import type { Gateway } from './server.js'
-import { WebhookValidationError } from './webhooks.js'
+import { WebhookValidationError, redactWebhookSecret } from './webhooks.js'
 
 export interface CronTaskWebhookHost {
   _delegateJobs: Gateway['_delegateJobs']
@@ -134,7 +134,7 @@ export async function _handleWebhooksApi(
   }
   if (req.method === 'GET') {
     const list = filterUserVisibleByAgentField(this.webhookRouter?.list() ?? [])
-    this.sendJson(res, 200, { webhooks: list })
+    this.sendJson(res, 200, { webhooks: list.map(redactWebhookSecret) })
     return
   }
   if (req.method === 'POST') {
@@ -243,7 +243,10 @@ export async function _handleWebhook(
         this.sendError(res, 404, 'webhook not found')
         return
       }
-      this.sendJson(res, 200, { ok: true, webhook })
+      this.sendJson(res, 200, {
+        ok: true,
+        webhook: parsed.rotateSecret === true ? webhook : redactWebhookSecret(webhook),
+      })
     } catch (err) {
       if (err instanceof WebhookValidationError) {
         this.sendError(res, err.status, err.message)
@@ -309,7 +312,7 @@ export async function _handleWebhookTest(
     this.sendError(res, result.notFound ? 404 : 400, result.error)
     return
   }
-  this.sendJson(res, 200, { ok: true, webhook: result.webhook })
+  this.sendJson(res, 200, { ok: true, webhook: redactWebhookSecret(result.webhook) })
 }
 
 export async function _handleTasksApi(
@@ -633,7 +636,7 @@ export async function stampCronProject(
     candidate = (await ports.getSessionBoardProject(originPeerId)) ?? ''
   }
   const derived = await deriveFixedBoardProjectId(ports, candidate)
-  if (!derived) return { error: 'fixed project must be a live unarchived board project' }
+  if (!derived) return { error: '请选择一个未归档的工作项目后再固定项目归属' }
   return { projectMode: 'fixed', boardProjectId: derived }
 }
 

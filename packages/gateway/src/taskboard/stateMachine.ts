@@ -192,11 +192,13 @@ export const TRANSITION_TABLE: readonly TransitionRule[] = [
   closeRule('blocked'),
   cancelRule('blocked'),
 
-  // 终态重开:仅 human。AI 站回到 ready;human 站回到 waiting_human。
+  // 终态重开:仅 human。AI 站回到 ready;human 站回到 waiting_human;移回待开始回到 backlog。
   { from: 'done', to: 'ready', actors: ['human'], label: '重开' },
   { from: 'done', to: 'waiting_human', actors: ['human'], label: '重开' },
+  { from: 'done', to: 'backlog', actors: ['human'], label: '重开回待开始' },
   { from: 'canceled', to: 'ready', actors: ['human'], label: '重开' },
   { from: 'canceled', to: 'waiting_human', actors: ['human'], label: '重开' },
+  { from: 'canceled', to: 'backlog', actors: ['human'], label: '重开回待开始' },
 ]
 
 const RULE_INDEX = new Map<string, TransitionRule>()
@@ -225,7 +227,10 @@ function actorDeniedReason(from: TicketStatus, to: TicketStatus, actor: Actor): 
   if (to === 'canceled') {
     return '取消单据只有人能做。'
   }
-  if ((from === 'done' || from === 'canceled') && (to === 'ready' || to === 'waiting_human')) {
+  if (
+    (from === 'done' || from === 'canceled') &&
+    (to === 'ready' || to === 'waiting_human' || to === 'backlog')
+  ) {
     return '重开已关闭的单据只有人能做。'
   }
   if (from === 'ready' && to === 'running' && actor === 'system') {

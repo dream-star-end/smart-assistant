@@ -30,6 +30,7 @@ import type { ChatError } from "./ErrorBanner";
 import type { ProjectRoute } from "../hooks/useAppRoute";
 import type { Theme } from "../hooks/useTheme";
 import type { SettingsDestinationSection } from "../lib/productCapabilities";
+import type { PaletteSiteItem } from "./palette/paletteModel";
 import type { ToastFn } from "./ui/Toast";
 
 const SettingsCenter = createRetryableLazy(() =>
@@ -139,8 +140,14 @@ export type AppDialogsProps = {
   openManage: (tab: ManageTab) => void;
   openMarketplace: (tab: MarketplaceTab, kind?: MarketplaceKind) => void;
   openRepo: () => void;
+  openLibrary?: () => void;
   openSites?: (slug?: string | null) => void;
   openExperts?: () => void;
+  openSettings?: (section?: SettingsDestinationSection) => void;
+  onToggleTheme?: () => void;
+  onTogglePane?: () => void;
+  onFindInSession?: () => void;
+  sites?: readonly PaletteSiteItem[];
   onClearExpertTeam?: () => void;
   openTutorial: (id?: "preferences" | "connectors" | "chat-basics" | "inbox" | "taskboard" | "session-goal" | "sessions-history" | "models-reasoning" | "files-media" | "voice-input" | "web-research" | "artifacts-download" | "container-web-preview" | "image-create-edit" | "github-repository" | "agents" | "team-mode" | "advisor-mode" | "memory-auto-dream" | "schedules-reminders" | "skills-training" | "marketplace-discovery" | "marketplace-publishing" | "billing-usage" | "organization" | "feedback-support" | undefined) => void;
   orgOpen: boolean;
@@ -273,8 +280,14 @@ export function AppDialogs({
   openManage,
   openMarketplace,
   openRepo,
+  openLibrary,
   openSites,
   openExperts,
+  openSettings,
+  onToggleTheme,
+  onTogglePane,
+  onFindInSession,
+  sites,
   onClearExpertTeam,
   openTutorial,
   orgOpen,
@@ -556,6 +569,7 @@ export function AppDialogs({
             }}
             onCreateProject={(name) => setCreateProjectFrom(name ? { title: name } : {})}
             onMoveSession={(sess, projectId) => void moveSessionToProject(sess, projectId)}
+            onOpenLibrary={demo || !openLibrary ? undefined : () => openLibrary()}
             onOpenBoard={demo || !TASKBOARD_ENABLED ? undefined : () => setBoardOpen(true)}
             onOpenSites={demo || !openSites ? undefined : () => openSites(null)}
             onOpenExperts={demo || !openExperts ? undefined : () => openExperts()}
@@ -565,12 +579,48 @@ export function AppDialogs({
             unreadIds={unreadIds}
             swarmSessionIds={swarmSessionIds}
             onMarkRead={onMarkRead}
+            sites={demo ? undefined : sites}
             onOpenSite={demo || !openSites ? undefined : (slug) => openSites(slug)}
             models={models}
             activeModelId={modelId}
             onSelectModel={selectModel}
+            agents={
+              demo
+                ? undefined
+                : myAgents
+                    .filter((a) => a.ready !== false)
+                    .map((a) => ({ id: a.id, name: a.name, description: a.description }))
+            }
+            activeAgentId={demo ? undefined : agent.id}
+            onSelectAgent={
+              demo
+                ? undefined
+                : (id) => {
+                    const target = myAgents.find((x) => x.id === id && x.ready !== false);
+                    if (!target) return;
+                    if (activeId && target.id !== agent.id) chat.switchAgent(activeId, target.id);
+                    onClearExpertTeam?.();
+                    setAgent(target);
+                    setChatError(null);
+                    setBoardOpen(false);
+                  }
+            }
             onOpenManage={demo ? undefined : (tab) => openManage(tab)}
-            onOpenQuickAsk={onOpenQuickAsk} onOpenGoal={onOpenGoal} onToggleSwarm={onToggleSwarm} swarmModeActive={swarmModeActive} onOpenSwarmBoard={onOpenSwarmBoard}
+            onOpenQuickAsk={onOpenQuickAsk}
+            onOpenSettings={
+              openSettings ? () => openSettings("preferences") : () => setSettingsOpen(true)
+            }
+            onToggleTheme={
+              onToggleTheme ?? (() => setTheme((t) => (t === "dark" ? "light" : "dark")))
+            }
+            onTogglePane={onTogglePane}
+            onToggleSwarm={onToggleSwarm}
+            swarmModeActive={swarmModeActive}
+            onOpenSwarmBoard={onOpenSwarmBoard}
+            onOpenGoal={demo ? undefined : onOpenGoal}
+            onFindInSession={demo || wsMessages.length === 0 ? undefined : onFindInSession}
+            onShareSession={demo || !chatViewActiveId ? undefined : () => setShareOpen(true)}
+            onOpenInbox={demo ? undefined : () => setInboxOpen(true)}
             onCompactSession={demo ? undefined : onCompactSession}
             onOpenContextHealth={demo || !onContextHealthOpenChange ? undefined : () => onContextHealthOpenChange(true)}
           />
