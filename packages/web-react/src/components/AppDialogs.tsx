@@ -17,7 +17,6 @@ import type { PrefsView } from "../lib/modelPreferences";
 import type { AuthSession, ChatProject, DeletedChatProject, InboxUnreadByCategory, ProjectAsset, PublicModel, RepoSelection, Session, SessionSearchHit, User } from "../lib/types";
 import type { SessionNeedsYouKind } from "../lib/sessionStatus";
 import type { UseChatSocket } from "../hooks/useChatSocket";
-import type { CollabMode, CollabUiState } from "../lib/collaborationConfig";
 import type { CreateProjectInput } from "../hooks/useChatProjects";
 import type { ManageTab } from "../lib/manageTabs";
 import type { MarketplaceKind, MarketplaceTab } from "./MarketplaceCenter";
@@ -111,10 +110,6 @@ export type AppDialogsProps = {
   chatGptProxyEnabled: boolean;
   chatGptProxyOpen: boolean;
   chatViewActiveId: string | undefined;
-  collabAsDefault: boolean;
-  collabMode: CollabMode;
-  collabSaveError: string | null;
-  collabUi: CollabUiState;
   createProject: (input: CreateProjectInput) => Promise<ChatProject | null>;
   createProjectFrom: { sessionId?: string | undefined; title?: string | undefined; } | null;
   createProjectMounted: boolean;
@@ -157,7 +152,6 @@ export type AppDialogsProps = {
   paletteSearchAssets: ((q: string, signal: AbortSignal, limit: number) => Promise<ProjectAsset[]>) | undefined;
   paletteSearchMessages: ((q: string, signal: AbortSignal) => Promise<SessionSearchHit[]>) | undefined;
   paletteUserId: string | null;
-  persistCollab: (mode: CollabMode, opts?: { advisorModel?: string | null | undefined; asDefault?: boolean | undefined; } | undefined) => Promise<void>;
   pickerOpen: boolean;
   prepareProjectBoard: (boardProjectId: string) => Promise<boolean>;
   projectArchiveMounted: boolean;
@@ -183,8 +177,6 @@ export type AppDialogsProps = {
   setBoardOpenState: React.Dispatch<React.SetStateAction<boolean>>;
   setChatError: React.Dispatch<React.SetStateAction<ChatError | null>>;
   setChatGptProxyOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setCollabAsDefault: React.Dispatch<React.SetStateAction<boolean>>;
-  setCollabMode: (mode: CollabMode) => void;
   setComposerPrefill: React.Dispatch<React.SetStateAction<{ text: string; nonce: number; } | null>>;
   setCreateProjectFrom: React.Dispatch<React.SetStateAction<{ sessionId?: string | undefined; title?: string | undefined; } | null>>;
   setDraftProject: (projectId: string | null) => void;
@@ -206,7 +198,6 @@ export type AppDialogsProps = {
   setSettingsOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setShareOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setSubscribeOpenSignal?: React.Dispatch<React.SetStateAction<number>>;
-  setTeamMode: (enabled: boolean) => void;
   setTheme: React.Dispatch<React.SetStateAction<Theme>>;
   setUngroupedAssetsOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setView: React.Dispatch<React.SetStateAction<"home" | "app">>;
@@ -223,7 +214,6 @@ export type AppDialogsProps = {
   memoryOpen?: boolean;
   marketOpen?: boolean;
   subscribeOpenSignal: number;
-  teamMode: boolean;
   theme: Theme;
   toast: ToastFn;
   ungroupedAssetsOpen: boolean;
@@ -251,10 +241,6 @@ export function AppDialogs({
   chatGptProxyEnabled,
   chatGptProxyOpen,
   chatViewActiveId,
-  collabAsDefault,
-  collabMode,
-  collabSaveError,
-  collabUi,
   createProject,
   createProjectFrom,
   createProjectMounted,
@@ -297,7 +283,6 @@ export function AppDialogs({
   paletteSearchAssets,
   paletteSearchMessages,
   paletteUserId,
-  persistCollab,
   pickerOpen,
   prepareProjectBoard,
   projectArchiveMounted,
@@ -323,8 +308,6 @@ export function AppDialogs({
   setBoardOpenState,
   setChatError,
   setChatGptProxyOpen,
-  setCollabAsDefault,
-  setCollabMode,
   setComposerPrefill,
   setCreateProjectFrom,
   setDraftProject,
@@ -346,7 +329,6 @@ export function AppDialogs({
   setSettingsOpen,
   setShareOpen,
   setSubscribeOpenSignal,
-  setTeamMode,
   setTheme,
   setUngroupedAssetsOpen,
   setView,
@@ -365,7 +347,6 @@ export function AppDialogs({
   subscribeOpenSignal,
   preferencesRevision,
   inboxRevision,
-  teamMode,
   theme,
   toast,
   ungroupedAssetsOpen,
@@ -386,27 +367,6 @@ export function AppDialogs({
         current={agent}
         auth={demo ? null : auth}
         knownAgents={myAgents}
-        teamMode={teamMode}
-        collabMode={collabMode}
-        advisorModels={collabUi.advisorModels}
-        advisorModel={collabUi.advisorModel}
-        advisorUnavailableReason={collabUi.advisorUnavailableReason}
-        advisorConsultParents={collabUi.advisorConsultParents}
-        advisorConsultParentReason={collabUi.advisorConsultParentReason}
-        advisorConsultAllowed={collabUi.advisorConsultAllowed}
-        parentEngine={models.find((row) => row.id === modelId)?.engine ?? collabUi.parentEngine}
-        collabSaveError={collabSaveError}
-        asDefault={collabAsDefault}
-        onAsDefaultChange={demo ? undefined : setCollabAsDefault}
-        onToggleTeamMode={demo ? undefined : setTeamMode}
-        onCollabModeChange={demo ? undefined : setCollabMode}
-        onAdvisorModelChange={
-          demo
-            ? undefined
-            : (id) => {
-                void persistCollab("advisor", { advisorModel: id, asDefault: collabAsDefault });
-              }
-        }
         onAddFromMarket={
           demo
             ? undefined

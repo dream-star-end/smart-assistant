@@ -9,6 +9,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { resolve } from 'node:path'
 import { type DurableCodexBilling, ADVISOR_AGENT_ID } from '@openclaude/protocol'
+import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from './agentVisibility.js'
 import {
   CONSULT_INVOCATION_HEADER,
   DELEGATE_CONTEXT_HEADER,
@@ -458,7 +459,10 @@ export async function handleConsultAdvisor(
   const parent = this.sessions?.getByKey(claims.sessionKey)
   if (
     !parent ||
-    parent.agentId !== 'main' ||
+    !isTopLevelCollabAgent(parent.agentId) ||
+    !isTopLevelInteractiveSessionKey(claims.sessionKey) ||
+    Boolean(parent.parentSessionKey) ||
+    claims.depth > 0 ||
     parent._collabModeTurn !== 'advisor' ||
     !parent._advisorTurn
   ) {

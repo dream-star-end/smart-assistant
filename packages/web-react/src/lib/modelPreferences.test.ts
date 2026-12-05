@@ -54,9 +54,10 @@ describe("model preferences", () => {
     expect(effortForModel(MODELS, "missing", "max")).toBeUndefined();
   });
 
-  test("team leader effort is resolved against the actual Astra execution model", () => {
-    expect(effectiveEffortModelId("MiniMax-M3", true)).toBe("gpt-6.2-astra");
+  test("team leader effort follows the user selected model and only falls back when none is chosen", () => {
+    expect(effectiveEffortModelId("MiniMax-M3", true)).toBe("MiniMax-M3");
     expect(effectiveEffortModelId("gpt-5.6-terra", false)).toBe("gpt-5.6-terra");
+    expect(effectiveEffortModelId(undefined, true)).toBe("gpt-6.2-astra");
   });
 
   test("无 default_model 时优先 deepseek-v4-flash（已选模型不动）", () => {

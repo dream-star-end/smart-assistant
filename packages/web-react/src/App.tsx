@@ -130,7 +130,8 @@ import { useSessionModelAndCollab } from "./hooks/useSessionModelAndCollab";
 import { useSidebarWidth } from "./hooks/useSidebarWidth";
 import { useStopShortcut } from "./hooks/useStopShortcut";
 import { useSubscriptionSummary } from "./hooks/useSubscriptionSummary";
-import { usePersistDefaultSwarmMode, useSwarmBoard, useSwarmMode } from "./hooks/useSwarmUi";
+import { useSwarmBoard } from "./hooks/useSwarmUi";
+import { isAntigravityModelForUi } from "./components/chat/swarmDetect";
 import { useSystemActionCardActions } from "./hooks/useSystemActionCardActions";
 import { useTheme } from "./hooks/useTheme";
 import { useUnreadSessions } from "./hooks/useUnreadSessions";
@@ -479,6 +480,7 @@ export function App() {
     agent, auth, confirmDialog, demo, handleNew, modelId: catalog.modelId, modelPrefs: catalog.modelPrefs,
     modelSwitchPreparing: catalog.modelSwitchPreparing, models, queueModelPatch: sessionList.queueModelPatch,
     resetSessionList: sessionList.reset, sessions, sessionsResetRef, serviceTier, setServiceTier,
+    userId: user?.id, legacyDefaultSwarmMode: catalog.modelPrefs.default_swarm_mode,
     setModelId: catalog.setModelId, setModelSwitchPreparing: catalog.setModelSwitchPreparing,
     setSessions, sockRef, toast,
   });
@@ -567,19 +569,28 @@ export function App() {
   useActiveSessionAgentSync({ demo, activeId, activeSessAgentId, agent, myAgents, chat, setAgent });
 
   const wsMessages = !demo && activeId ? chat.getMessages(activeId) : EMPTY_WS_MESSAGES;
-  const persistDefaultSwarmMode = usePersistDefaultSwarmMode({
-    demo, auth, authRef, resolvedIdentity, setModelPrefs: catalog.setModelPrefs,
-  });
-  const { swarmSupported, swarmMode, setSwarmMode, toggleSwarmMode } = useSwarmMode({
-    demo, sessionKey: activeId ?? draftSessionId, activeSessionId: activeId, userId: user?.id,
-    defaultSwarmMode: catalog.modelPrefs.default_swarm_mode, onPersistDefaultSwarmMode: persistDefaultSwarmMode,
-    wsMessages, messagesVersion: chat.version, modelId: catalog.modelId, models,
-  });
+  const swarmSupported = !demo && isAntigravityModelForUi(catalog.modelId, models);
+  const swarmMode = !demo && swarmSupported && modelCollab.collabMode === "swarm";
+  const setSwarmMode = useCallback(
+    (next: boolean, opts?: { persistDefault?: boolean }) => {
+      if (demo) return;
+      void modelCollab.persistCollab(next ? "swarm" : "solo", {
+        asDefault: opts?.persistDefault === true,
+      });
+    },
+    [demo, modelCollab.persistCollab],
+  );
+  const toggleSwarmMode = useCallback(
+    (opts?: { persistDefault?: boolean }) => {
+      setSwarmMode(!swarmMode, opts);
+    },
+    [setSwarmMode, swarmMode],
+  );
   const swarmUi = useSwarmBoard({ sessionKey: activeId ?? draftSessionId, wsMessages, messagesVersion: chat.version });
   const swarmRunning = Boolean(
     swarmUi.latestSwarm && (swarmUi.latestSwarm.phase === "starting" || swarmUi.latestSwarm.phase === "running"),
   );
-  const exitSwarmMode = useCallback(() => setSwarmMode(false), [setSwarmMode]);
+  const exitSwarmMode = useCallback(() => setSwarmMode(false, { persistDefault: false }), [setSwarmMode]);
   swarmStateRef.current = { swarmMode, swarmRunning, disableSwarm: () => setSwarmMode(false, { persistDefault: false }) };
 
   useEffect(() => {
@@ -748,7 +759,7 @@ export function App() {
     send: composerSend.send,
   });
 
-  const teamLeaderActive = !demo && modelCollab.teamMode && agent.id === "main";
+  const teamLeaderActive = !demo && modelCollab.teamMode;
   const { effortSupported, effortActive } = resolveEffortState({
     models, modelId: catalog.modelId, teamLeaderActive, teamLeaderModelId,
     sessionEffort, preferenceEffort: catalog.preferenceEffort,
@@ -914,6 +925,8 @@ export function App() {
       cancelModelSwitch={modelCollab.cancelModelSwitch} teamMode={modelCollab.teamMode}
       setTeamMode={modelCollab.setTeamMode} teamLeaderActive={teamLeaderActive} teamLeaderModelId={teamLeaderModelId}
       collabMode={modelCollab.collabMode} collabUi={modelCollab.collabUi} setCollabMode={modelCollab.setCollabMode}
+      collabAsDefault={modelCollab.collabAsDefault} setCollabAsDefault={modelCollab.setCollabAsDefault}
+      collabSaveError={modelCollab.collabSaveError} persistCollab={modelCollab.persistCollab}
       effortSupported={effortSupported} effortActive={effortActive} setSessionEffort={setSessionEffort}
       contextTier={contextTier} setContextTier={setContextTier} serviceTier={serviceTier} setServiceTier={setServiceTier}
       swarmSupported={swarmSupported} swarmMode={swarmMode} swarmRunning={swarmRunning}

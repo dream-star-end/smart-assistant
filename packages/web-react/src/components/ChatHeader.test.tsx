@@ -59,14 +59,15 @@ describe("ChatHeader 团队模式与顾问模式指示 chip", () => {
     expect(chip.textContent).toContain("团队模式");
   });
 
-  it("点击 chip 弹出说明（引擎 + 计费告知）与关闭按钮；点击关闭翻转 flag", async () => {
+  it("点击 chip 弹出说明（当前模型任队长 + 计费告知）与关闭按钮；点击关闭翻转 flag", async () => {
     const onDisableTeamMode = vi.fn();
     renderHeader({ teamModeActive: true, onDisableTeamMode });
 
     fireEvent.click(screen.getByRole("button", { name: "团队模式已开启" }));
 
-    const note = await screen.findByText(/队长引擎为 GPT-6\.2-Astra/);
-    expect(note.textContent).toContain("计费高于默认模型");
+    const note = await screen.findByText(/当前所选模型任队长/);
+    expect(note.textContent).toContain("自动跨家族审议");
+    expect(note.textContent).toContain("按对应专家模型计费");
 
     fireEvent.click(screen.getByRole("button", { name: "关闭团队模式" }));
     expect(onDisableTeamMode).toHaveBeenCalledTimes(1);

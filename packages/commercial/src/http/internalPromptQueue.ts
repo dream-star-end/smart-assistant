@@ -23,6 +23,7 @@ import {
   PROMPT_QUEUE_SNAPSHOT_PATH,
   PROMPT_QUEUE_DETAIL_PATH,
   PROMPT_QUEUE_CLAIM_PATH,
+  isCollaborationMode,
   isCursorContextTier,
   isServiceTier,
 } from '@openclaude/protocol'
@@ -240,9 +241,17 @@ function validateMutation(value: unknown, owner: PromptQueueOwner): void {
       assertOnlyKeys(value.requestedExecution, ['model', 'effortLevel', 'teamMode', 'swarmMode', 'collabMode', 'advisorModel', 'collabConfigVersion', 'contextTier', 'serviceTier'])
       assertOptionalString('model', value.requestedExecution.model, 256)
       assertOptionalString('effortLevel', value.requestedExecution.effortLevel, 64, true)
+      if (value.requestedExecution.teamMode !== undefined && typeof value.requestedExecution.teamMode !== 'boolean') {
+        throw new InvalidPromptQueueBodyError('teamMode invalid')
+      }
       if (value.requestedExecution.swarmMode !== undefined && typeof value.requestedExecution.swarmMode !== 'boolean') {
         throw new InvalidPromptQueueBodyError('swarmMode invalid')
       }
+      if (value.requestedExecution.collabMode !== undefined && !isCollaborationMode(value.requestedExecution.collabMode)) {
+        throw new InvalidPromptQueueBodyError('collabMode invalid')
+      }
+      assertOptionalString('advisorModel', value.requestedExecution.advisorModel, 128)
+      assertOptionalString('collabConfigVersion', value.requestedExecution.collabConfigVersion, 128)
       if (
         value.requestedExecution.contextTier !== undefined &&
         !isCursorContextTier(value.requestedExecution.contextTier)

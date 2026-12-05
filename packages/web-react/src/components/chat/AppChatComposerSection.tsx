@@ -261,8 +261,6 @@ function AppChatModelSelectorSlot(props: AppChatViewportProps) {
       onLockedSelect={demo ? undefined : props.handleLockedSelect}
       loading={(props.modelsLoading && props.models.length === 0) || props.modelSwitchPreparing}
       onCancelSwitch={props.modelSwitchPreparing ? props.cancelModelSwitch : undefined}
-      teamEngineActive={!demo && props.teamMode && props.agent.id === "main"}
-      teamLeaderModelId={props.teamLeaderModelId}
       effortSupported={props.effortSupported}
       effortActive={props.effortActive}
       onSelectEffort={demo ? undefined : props.setSessionEffort}
@@ -270,6 +268,30 @@ function AppChatModelSelectorSlot(props: AppChatViewportProps) {
       onSelectContextTier={demo ? undefined : props.setContextTier}
       serviceTier={props.serviceTier}
       onSelectServiceTier={demo ? undefined : props.setServiceTier}
+      collabMode={demo ? "solo" : props.collabMode}
+      onSelectCollabMode={demo ? undefined : props.setCollabMode}
+      advisorModels={props.collabUi.advisorModels}
+      advisorModel={props.collabUi.advisorModel}
+      advisorUnavailableReason={props.collabUi.advisorUnavailableReason}
+      advisorConsultParents={props.collabUi.advisorConsultParents}
+      advisorConsultParentReason={props.collabUi.advisorConsultParentReason}
+      advisorConsultAllowed={props.collabUi.advisorConsultAllowed}
+      parentEngine={
+        props.models.find((row) => row.id === props.modelId)?.engine ?? props.collabUi.parentEngine
+      }
+      onSelectAdvisorModel={
+        demo
+          ? undefined
+          : (id) => {
+              void props.persistCollab("advisor", {
+                advisorModel: id,
+                asDefault: props.collabAsDefault,
+              });
+            }
+      }
+      collabAsDefault={props.collabAsDefault}
+      onCollabAsDefaultChange={demo ? undefined : props.setCollabAsDefault}
+      collabSaveError={props.collabSaveError}
       swarmSupported={props.swarmSupported}
       swarmMode={props.swarmMode}
       swarmRunning={props.swarmRunning}
@@ -339,7 +361,6 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
     () =>
       buildAppChatTrayItems({
         demo,
-        isMainAgent: props.agent.id === "main",
         sending: props.sending,
         swarmSupported: props.swarmSupported,
         swarmMode: props.swarmMode,
@@ -362,7 +383,6 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
       }),
     [
       demo,
-      props.agent.id,
       props.sending,
       props.swarmSupported,
       props.swarmMode,

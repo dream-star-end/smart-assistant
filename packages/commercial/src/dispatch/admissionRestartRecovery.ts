@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import {
-  AUTOMATIC_TURN_RETRY_MAX, computeDispatchRequestHash, isClientMessageId,
+  AUTOMATIC_TURN_RETRY_MAX, computeDispatchRequestHash, isClientMessageId, isCollaborationMode,
   turnRecoveryAttemptIdentity, type DispatchRequestContent,
 } from '@openclaude/protocol'
 import type { MessageLike } from '@openclaude/storage'
@@ -34,7 +34,11 @@ export interface AdmissionRestartSnapshot {
  * media/quotes before any later preparation mutation. */
 export function snapshotAdmissionRequest(frame: Record<string, unknown>): AdmissionRestartSnapshot {
   const request: Record<string, unknown> = {}
-  for (const key of REQUEST_FIELDS) if (frame[key] !== undefined) request[key] = frame[key]
+  for (const key of REQUEST_FIELDS) {
+    if (frame[key] === undefined) continue
+    if (key === 'collabMode' && !isCollaborationMode(frame[key])) continue
+    request[key] = frame[key]
+  }
   const content: Record<string, unknown> = {}
   if (typeof frame.content === 'string') content.text = frame.content
   else if (record(frame.content)) {

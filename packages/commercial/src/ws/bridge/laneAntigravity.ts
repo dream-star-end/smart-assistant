@@ -1,5 +1,11 @@
 import { WebSocket } from "ws";
-import { isAntigravityEngineModel, parseSwarmSlashCommand } from "@openclaude/protocol";
+import {
+  isAntigravityEngineModel,
+  isCollaborationMode,
+  normalizeCollabMode,
+  parseSwarmSlashCommand,
+  type CollaborationMode,
+} from "@openclaude/protocol";
 import { describeAntigravityAdmissionError } from "../../account-pool/antigravityAdmission.js";
 import { resolveLocalSwarmAllowedAntigravityModels } from "../../billing/antigravityRouteContext.js";
 import {
@@ -84,15 +90,13 @@ function triggerBestEffortAntigravityReconcile(ctx: BridgeConnectionCtx): void {
     });
 }
 
-function resolveAntigravitySwarmConfig(
-  ctx: BridgeConnectionCtx,
+export function resolveAntigravitySwarmTurnPolicy(
   parsedCapture: Record<string, unknown>,
-  activeAgyModel: string,
-  recoveryJob: ClaimedRecoveryJob | undefined,
+  recoveryJob: { readonly recoveryMode?: string | undefined } | undefined,
 ): {
   allowSwarmMemberModels: boolean;
   forwardedSwarmMode: boolean | undefined;
-  swarmAllowedModelIds: readonly string[] | undefined;
+  forwardedCollabMode: CollaborationMode | undefined;
 } {
   const rawSwarmText =
     parsedCapture.content &&
@@ -101,19 +105,52 @@ function resolveAntigravitySwarmConfig(
       ? (parsedCapture.content as { text: string }).text
       : "";
   const explicitSlashSwarm = Boolean(parseSwarmSlashCommand(rawSwarmText)?.matched);
-  const isExplicitSwarmTurn = parsedCapture.swarmMode === true || explicitSlashSwarm;
+  const hasExplicitCollabMode = isCollaborationMode(parsedCapture.collabMode);
+  const normalizedCollabMode = normalizeCollabMode(parsedCapture);
+  const isExplicitSwarmTurn = normalizedCollabMode === "swarm" || explicitSlashSwarm;
   const isLegacyUnknownCheckpointRecovery =
+    !hasExplicitCollabMode &&
     typeof parsedCapture.swarmMode !== "boolean" &&
     !explicitSlashSwarm &&
     recoveryJob?.recoveryMode === "checkpoint";
   const allowSwarmMemberModels = isExplicitSwarmTurn || isLegacyUnknownCheckpointRecovery;
   const forwardedSwarmMode: boolean | undefined = isExplicitSwarmTurn
     ? true
-    : parsedCapture.swarmMode === false
+    : hasExplicitCollabMode
       ? false
-      : recoveryJob
-        ? undefined
-        : false;
+      : parsedCapture.swarmMode === false
+        ? false
+        : recoveryJob
+          ? undefined
+          : false;
+  const forwardedCollabMode: CollaborationMode | undefined = explicitSlashSwarm
+    ? "swarm"
+    : hasExplicitCollabMode
+      ? normalizedCollabMode
+      : isExplicitSwarmTurn
+        ? "swarm"
+        : isLegacyUnknownCheckpointRecovery ||
+            (recoveryJob &&
+              typeof parsedCapture.swarmMode !== "boolean" &&
+              parsedCapture.teamMode !== true)
+          ? undefined
+          : normalizedCollabMode;
+  return { allowSwarmMemberModels, forwardedSwarmMode, forwardedCollabMode };
+}
+
+function resolveAntigravitySwarmConfig(
+  ctx: BridgeConnectionCtx,
+  parsedCapture: Record<string, unknown>,
+  activeAgyModel: string,
+  recoveryJob: ClaimedRecoveryJob | undefined,
+): {
+  allowSwarmMemberModels: boolean;
+  forwardedSwarmMode: boolean | undefined;
+  forwardedCollabMode: CollaborationMode | undefined;
+  swarmAllowedModelIds: readonly string[] | undefined;
+} {
+  const { allowSwarmMemberModels, forwardedSwarmMode, forwardedCollabMode } =
+    resolveAntigravitySwarmTurnPolicy(parsedCapture, recoveryJob);
   const catalogSnapshot = ctx.authorityDeps?.catalog.peek() ?? null;
   const { deps } = ctx.shared;
   const swarmAllowedModelIds = allowSwarmMemberModels
@@ -134,7 +171,7 @@ function resolveAntigravitySwarmConfig(
         hasPricing: deps.pricing ? (id) => deps.pricing!.get(id) !== null : null,
       })
     : undefined;
-  return { allowSwarmMemberModels, forwardedSwarmMode, swarmAllowedModelIds };
+  return { allowSwarmMemberModels, forwardedSwarmMode, forwardedCollabMode, swarmAllowedModelIds };
 }
 
 async function resolveAntigravitySpendable(
@@ -268,8 +305,13 @@ async function sealAndForwardAntigravityFrame(args: {
     authorityFields = sealed;
     trackSealedMigration(ctx, dispatchRecord, antigravityTurnIdentity.sessionKey, sealed);
   }
-  const { swarmMode: _droppedSwarmMode, ...enrichedForAntigravity } = enriched;
+  const {
+    swarmMode: _droppedSwarmMode,
+    collabMode: _droppedCollabMode,
+    ...enrichedForAntigravity
+  } = enriched;
   void _droppedSwarmMode;
+  void _droppedCollabMode;
   const forwarded = {
     ...enrichedForAntigravity,
     requestId,
@@ -283,6 +325,7 @@ async function sealAndForwardAntigravityFrame(args: {
       ...(minted.idToken ? { idToken: minted.idToken } : {}),
     },
     ...(swarmCfg.forwardedSwarmMode !== undefined ? { swarmMode: swarmCfg.forwardedSwarmMode } : {}),
+    ...(swarmCfg.forwardedCollabMode !== undefined ? { collabMode: swarmCfg.forwardedCollabMode } : {}),
     ...(swarmCfg.allowSwarmMemberModels
       ? { _antigravitySwarmAllowedModels: minted.allowedModelIds ?? [args.antigravityModelId] }
       : {}),

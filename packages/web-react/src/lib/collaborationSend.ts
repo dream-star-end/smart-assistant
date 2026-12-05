@@ -3,6 +3,7 @@ import {
   type CollabUiState,
   collaborationPutBody,
   continuePrimaryWithoutAdvisor,
+  isTopLevelCollabAgent,
   recommendedAdvisorModel,
   refreshOriginalAdvisorForSend,
 } from './collaborationConfig'
@@ -20,11 +21,12 @@ export async function prepareAdvisorSend(input: {
   update: (state: CollabUiState, recovered: boolean) => void
 }): Promise<{ state: CollabUiState; recoveredAdvisor: boolean } | null> {
   const { original, auth, isCurrent } = input
+  const eligibleAgent = isTopLevelCollabAgent(input.agentId)
   let state = original
   let continueSolo = continuePrimaryWithoutAdvisor(original)
   let refreshed = false
   if (
-    input.agentId === 'main' &&
+    eligibleAgent &&
     original.mode === 'advisor' &&
     (!original.advisorCatalogResolved ||
       original.advisorModels.length === 0 ||
@@ -51,12 +53,12 @@ export async function prepareAdvisorSend(input: {
   }
   if (!isCurrent()) return null
   const blockedUnknownAdvisor =
-    input.agentId === 'main' &&
+    eligibleAgent &&
     original.mode === 'advisor' &&
     !state.advisorCatalogResolved &&
     !!state.advisorUnavailableReason
   continueSolo ||= blockedUnknownAdvisor
-  const recoveredAdvisor = input.agentId === 'main' && continueSolo
+  const recoveredAdvisor = eligibleAgent && continueSolo
   if (recoveredAdvisor) {
     state = { ...state, mode: 'solo', advisorModel: null, configVersion: '' }
     input.update(state, true)

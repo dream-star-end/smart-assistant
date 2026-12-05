@@ -12,6 +12,8 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import {
   AUTHORITY_TURN_MAX_LIFETIME_MS,
   TURN_LEASE_GRACE_MS,
+  isCollaborationMode,
+  type CollaborationMode,
 } from '@openclaude/protocol'
 
 export const DELEGATE_CONTEXT_HEADER = 'x-openclaude-delegate-context'
@@ -39,7 +41,7 @@ export type DelegateContextClaimsV2 = Omit<DelegateContextClaimsV1, 'v'> & {
   v: 2
   turnKey: string
   turnIndex: number
-  collabMode: 'solo' | 'advisor' | 'team'
+  collabMode: CollaborationMode
   configVersion: string
   /** Immutable SHA-256 hex receipt of the turn's initial v2 consult token across mid-turn renewals. */
   receipt?: string
@@ -118,7 +120,7 @@ export function issueConsultTurnToken(input: {
   traceId?: string
   turnKey: string
   turnIndex: number
-  collabMode: 'solo' | 'advisor' | 'team'
+  collabMode: CollaborationMode
   configVersion: string
   receipt?: string
   now?: number
@@ -238,7 +240,7 @@ export function matchesStoredConsultReceipt(
 function hasValidConsultFields(parsed: DelegateContextClaimsV2): boolean {
   if (typeof parsed.turnKey !== 'string' || !parsed.turnKey.trim()) return false
   if (typeof parsed.turnIndex !== 'number' || !Number.isFinite(parsed.turnIndex)) return false
-  if (parsed.collabMode !== 'solo' && parsed.collabMode !== 'advisor' && parsed.collabMode !== 'team') return false
+  if (!isCollaborationMode(parsed.collabMode)) return false
   if (typeof parsed.configVersion !== 'string' || !parsed.configVersion.trim()) return false
   if (parsed.receipt !== undefined && !isValidConsultReceipt(parsed.receipt)) return false
   return true

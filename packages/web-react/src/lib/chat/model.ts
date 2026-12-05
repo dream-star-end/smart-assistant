@@ -11,6 +11,7 @@
  */
 import type {
   AutomaticRetryStatus,
+  CollaborationMode,
   CursorContextTier,
   MessageReplyQuote,
   ServiceTier,
@@ -77,7 +78,7 @@ export type ChatRoutingSnapshot = {
   modelSwitchConsent?: string;
   teamMode?: boolean;
   swarmMode?: boolean;
-  collabMode?: "solo" | "advisor" | "team";
+  collabMode?: CollaborationMode;
   advisorModel?: string;
   collabConfigVersion?: string;
   effortLevel?: string | null;

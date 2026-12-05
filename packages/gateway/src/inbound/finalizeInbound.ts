@@ -9,6 +9,7 @@ import {
   type OutboundMessage,
 } from '@openclaude/protocol'
 import { recordAutoDreamSuccessfulSession, type AgentDef } from '@openclaude/storage'
+import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from '../agentVisibility.js'
 import type { GatewayStreamEvent } from '../ccbMessageParser.js'
 import { parseCreditBudgetFen } from '../creditExhaustion.js'
 import type { TurnExecutionDescriptor } from '../modelAuthority.js'
@@ -117,7 +118,9 @@ function buildModelAuthorityOption(turnAuthority: TurnExecutionDescriptor | unde
 
 function buildOptionalSubmitExtras(opts: {
   frame: ExtendedInboundMessage
+  adapter?: ChannelAdapter
   agent: AgentDef
+  sessionKey: string
   turnOpts: ExtractedTurnOptions
   teamMode: boolean
   antigravitySwarmCompactionCtx?: unknown
@@ -148,7 +151,10 @@ function buildOptionalSubmitExtras(opts: {
     ...(opts.grokExecutionDescriptor
       ? { grokExecutionDescriptor: opts.grokExecutionDescriptor }
       : {}),
-    ...(opts.teamMode && opts.agent.id === 'main'
+    ...(opts.teamMode &&
+    !opts.adapter &&
+    isTopLevelCollabAgent(opts.agent.id) &&
+    isTopLevelInteractiveSessionKey(opts.sessionKey)
       ? { collabAgentPolicy: 'team-mode-prefer-delegate' as const }
       : {}),
     ...(turnOpts.effectiveToolsets !== undefined ? { toolsets: turnOpts.effectiveToolsets } : {}),
@@ -161,6 +167,7 @@ function buildOptionalSubmitExtras(opts: {
 export function buildLeaderSubmitOptions(opts: {
   host: InboundDispatchHost
   frame: ExtendedInboundMessage
+  adapter?: ChannelAdapter
   agent: AgentDef
   session: AgentSession
   sessionKey: string

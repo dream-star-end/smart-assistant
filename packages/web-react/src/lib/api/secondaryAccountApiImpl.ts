@@ -721,7 +721,7 @@ export const secondaryAccountApiImpl = {
     a: AuthSession,
     body: {
       sessionId?: string;
-      mode: "solo" | "advisor" | "team";
+      mode: "solo" | "advisor" | "team" | "swarm";
       advisorModel?: string | null;
       expectedRev?: number;
       asDefault?: boolean;
@@ -729,10 +729,10 @@ export const secondaryAccountApiImpl = {
   ) =>
     jsonOrThrow<{
       rev: number;
-      defaultMode: "solo" | "advisor" | "team";
+      defaultMode: "solo" | "advisor" | "team" | "swarm";
       defaultAdvisorModel: string | null;
       session: {
-        mode: "solo" | "advisor" | "team";
+        mode: "solo" | "advisor" | "team" | "swarm";
         advisorModel: string | null;
         configVersion: string;
         source: "session" | "default";

@@ -1,6 +1,23 @@
-/** Collaboration config wire types and UI helpers for solo/advisor/team. */
+/** Collaboration config wire types and UI helpers for solo/advisor/team/swarm. */
+import {
+  ADVISOR_AGENT_ID,
+  COLLABORATION_MODES,
+  HIDDEN_REVIEWER_AGENT_ID,
+  collabModeToSwarmMode,
+  collabModeToTeamMode,
+  isCollaborationMode,
+  normalizeCollabMode,
+  type CollaborationMode,
+} from "@openclaude/protocol/browser";
 
-export type CollabMode = "solo" | "advisor" | "team";
+export {
+  COLLABORATION_MODES,
+  collabModeToSwarmMode,
+  collabModeToTeamMode,
+  normalizeCollabMode,
+};
+
+export type CollabMode = CollaborationMode;
 
 export type AdvisorModelOption = {
   id: string;
@@ -63,15 +80,24 @@ export const ADVISOR_ENABLED_HINT = "主模型不变，只多一个出主意的�
 
 export const ADVISOR_UNAVAILABLE_REASON = "暂时没有可用的顾问型号，不会自动改成别的。";
 
+export const SWARM_UNSUPPORTED_REASON =
+  "当前模型暂不支持蜂群，切换至 Antigravity 模型即可开启";
+
 export function isCollabMode(value: unknown): value is CollabMode {
-  return value === "solo" || value === "advisor" || value === "team";
+  return isCollaborationMode(value);
+}
+
+export function isTopLevelCollabAgent(agentId: string): boolean {
+  const id = agentId.trim();
+  return Boolean(id) && id !== ADVISOR_AGENT_ID && id !== HIDDEN_REVIEWER_AGENT_ID;
 }
 
 export function docToUiState(doc: CollaborationConfigDoc): CollabUiState {
+  const mode: CollabMode = isCollaborationMode(doc.session.mode) ? doc.session.mode : "solo";
   return {
     rev: doc.rev,
-    mode: doc.session.mode,
-    advisorModel: doc.session.advisorModel,
+    mode,
+    advisorModel: mode === "advisor" ? doc.session.advisorModel : null,
     configVersion: doc.session.configVersion,
     source: doc.session.source,
     advisorModels: Array.isArray(doc.advisorModels) ? doc.advisorModels : [],
@@ -85,8 +111,8 @@ export function docToUiState(doc: CollaborationConfigDoc): CollabUiState {
 }
 
 /**
- * A failed collaboration-config save must never lock the user out of solo/team.
- * Those two modes travel per turn on the send frame and need no server-side config,
+ * A failed collaboration-config save must never lock the user out of solo/team/swarm.
+ * Those modes travel per turn on the send frame and need no server-side configVersion,
  * so the user's pick stays; only advisor depends on the saved config and rolls back.
  */
 export function keepCollabChoiceOnSaveFailure(mode: CollabMode): boolean {
@@ -160,16 +186,31 @@ export function sendCollabFields(input: {
   advisorConsultParents?: readonly string[];
   advisorConsultAllowed?: boolean;
   advisorConsultParentReason?: string;
+  swarmSupported?: boolean;
 }): {
   teamMode: boolean;
+  swarmMode?: boolean;
   collabMode: CollabMode;
   advisorModel?: string;
   collabConfigVersion?: string;
   blockedReason?: string;
+  swarmFallbackToSolo?: boolean;
 } {
-  const mode: CollabMode = input.agentId === "main" ? input.mode : "solo";
+  const mode: CollabMode =
+    isTopLevelCollabAgent(input.agentId) && isCollaborationMode(input.mode) ? input.mode : "solo";
+  if (mode === "swarm") {
+    if (input.swarmSupported === false) {
+      return {
+        teamMode: false,
+        swarmMode: false,
+        collabMode: "solo",
+        swarmFallbackToSolo: true,
+      };
+    }
+    return { teamMode: false, swarmMode: true, collabMode: "swarm" };
+  }
   if (mode !== "advisor") {
-    return { teamMode: mode === "team", collabMode: mode };
+    return { teamMode: collabModeToTeamMode(mode), collabMode: mode };
   }
   const parentReason = input.advisorConsultParentReason || ADVISOR_PARENT_BLOCK_REASON;
   if (

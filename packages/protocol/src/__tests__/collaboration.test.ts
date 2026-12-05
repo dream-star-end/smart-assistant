@@ -2,25 +2,45 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  COLLABORATION_MODES,
   DEFAULT_ADVISOR_MODEL,
   collabConfigVersionOf,
+  collabModeToSwarmMode,
   collabModeToTeamMode,
+  isCollaborationMode,
   normalizeCollabMode,
 } from '../collaboration.js'
 
-test('normalizeCollabMode: explicit collabMode wins over teamMode', () => {
-  assert.equal(normalizeCollabMode({}), 'solo')
-  assert.equal(normalizeCollabMode({ teamMode: true }), 'team')
-  assert.equal(normalizeCollabMode({ collabMode: 'advisor', teamMode: true }), 'advisor')
-  assert.equal(normalizeCollabMode({ collabMode: 'solo', teamMode: true }), 'solo')
-  assert.equal(normalizeCollabMode({ collabMode: 'team' }), 'team')
-  assert.equal(normalizeCollabMode({ collabMode: 'nope', teamMode: false }), 'solo')
+test('COLLABORATION_MODES and isCollaborationMode cover all four unified modes', () => {
+  assert.deepEqual(COLLABORATION_MODES, ['solo', 'advisor', 'team', 'swarm'])
+  for (const mode of COLLABORATION_MODES) {
+    assert.equal(isCollaborationMode(mode), true)
+  }
+  assert.equal(isCollaborationMode('invalid'), false)
+  assert.equal(isCollaborationMode(undefined), false)
 })
 
-test('collabModeToTeamMode only true for team', () => {
+test('normalizeCollabMode: explicit collabMode wins over legacy teamMode/swarmMode', () => {
+  assert.equal(normalizeCollabMode({}), 'solo')
+  assert.equal(normalizeCollabMode({ teamMode: true }), 'team')
+  assert.equal(normalizeCollabMode({ swarmMode: true }), 'swarm')
+  assert.equal(normalizeCollabMode({ teamMode: true, swarmMode: true }), 'swarm')
+  assert.equal(normalizeCollabMode({ collabMode: 'advisor', teamMode: true, swarmMode: true }), 'advisor')
+  assert.equal(normalizeCollabMode({ collabMode: 'solo', teamMode: true, swarmMode: true }), 'solo')
+  assert.equal(normalizeCollabMode({ collabMode: 'team' }), 'team')
+  assert.equal(normalizeCollabMode({ collabMode: 'swarm' }), 'swarm')
+  assert.equal(normalizeCollabMode({ collabMode: 'nope', teamMode: false, swarmMode: false }), 'solo')
+})
+
+test('collabModeToTeamMode and collabModeToSwarmMode match exact modes', () => {
   assert.equal(collabModeToTeamMode('team'), true)
+  assert.equal(collabModeToTeamMode('swarm'), false)
   assert.equal(collabModeToTeamMode('advisor'), false)
   assert.equal(collabModeToTeamMode('solo'), false)
+  assert.equal(collabModeToSwarmMode('swarm'), true)
+  assert.equal(collabModeToSwarmMode('team'), false)
+  assert.equal(collabModeToSwarmMode('advisor'), false)
+  assert.equal(collabModeToSwarmMode('solo'), false)
 })
 
 test('collabConfigVersionOf is stable and ignores advisor model outside advisor mode', () => {
@@ -30,6 +50,7 @@ test('collabConfigVersionOf is stable and ignores advisor model outside advisor 
   )
   assert.equal(collabConfigVersionOf({ mode: 'solo', advisorModel: 'gpt-6-astra' }), 'v1:solo:')
   assert.equal(collabConfigVersionOf({ mode: 'team', advisorModel: 'x' }), 'v1:team:')
+  assert.equal(collabConfigVersionOf({ mode: 'swarm', advisorModel: 'x' }), 'v1:swarm:')
 })
 
 test('DEFAULT_ADVISOR_MODEL points to gpt-6.2-astra', () => {

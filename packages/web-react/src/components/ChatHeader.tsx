@@ -17,7 +17,7 @@ import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
 import type { LockedPublicModel, PublicModel } from "../lib/types";
 import { cn } from "../lib/utils";
 import { AgentAvatar } from "./AgentAvatar";
-import { type LockedSelectInfo, compactMobileModelLabel, teamEngineLabel } from "./ModelSelector";
+import { type LockedSelectInfo, compactMobileModelLabel } from "./ModelSelector";
 
 export { compactMobileModelLabel };
 import {
@@ -250,6 +250,9 @@ export const ChatHeader = memo(function ChatHeader({
   void onSelectSwarmMode;
   void modelPickerOpen;
   void onModelPickerOpenChange;
+  void models;
+  void lockedModels;
+  void teamLeaderModelId;
   const trimmedSessionTitle = typeof sessionTitle === "string" ? sessionTitle.trim() : "";
   const showSessionTitle = Boolean(trimmedSessionTitle && trimmedSessionTitle !== "新对话");
   const hasWorkspaceToggles = Boolean(onToggleQuickAsk || onTogglePane);
@@ -262,7 +265,6 @@ export const ChatHeader = memo(function ChatHeader({
   // teamModeActive 翻 false 一起卸载,不控 open 会留下无锚点的浮层）。
   const [teamPopoverOpen, setTeamPopoverOpen] = useState(false);
   const [advisorPopoverOpen, setAdvisorPopoverOpen] = useState(false);
-  const engineLabel = teamEngineLabel(models ?? [], teamLeaderModelId, lockedModels);
 
   return (
     <WorkspaceShellHeader
@@ -380,7 +382,7 @@ export const ChatHeader = memo(function ChatHeader({
                   <div className="min-w-0 flex-1">
                     <p className="text-body font-semibold text-fg">团队模式已开启</p>
                     <p className="mt-1 text-meta leading-relaxed text-muted">
-                      团队模式已开启：队长引擎为 {engineLabel}（计费高于默认模型），并会按需委派已安装智能体协作、按对应模型计费。
+                      团队模式已开启：当前所选模型任队长，自动跨家族审议并按需委派已安装专家协作，每次委派按对应专家模型计费。
                     </p>
                   </div>
                 </div>

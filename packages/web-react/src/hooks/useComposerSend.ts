@@ -37,15 +37,15 @@ function runPersistRecoveredAdvisor(
 import { writeSessionEffort } from "../lib/sessionEffort";
 import { writeContextTier } from "../lib/sessionContextTier";
 import { writeSessionServiceTier } from "../lib/sessionServiceTier";
-import { writeSessionSwarmMode } from "../lib/sessionSwarmMode";
-import { docToUiState, keepCollabChoiceOnSaveFailure, sendCollabFields } from "../lib/collaborationConfig";
+import { clearSessionSwarmMode } from "../lib/sessionSwarmMode";
+import { docToUiState, isTopLevelCollabAgent, keepCollabChoiceOnSaveFailure, sendCollabFields } from "../lib/collaborationConfig";
 import { apiErrorMessage, api } from "../lib/api";
 import { authScopedImageIdentity, byteCacheKey, imageByteCache, isBrowserRenderableImageMime } from "../lib/chat/imageBytes";
 import { needsSignedSrc } from "../lib/chat/media";
 import { effortForModel, effectiveEffortModelId } from "../lib/modelPreferences";
 import type { ImageEditSubmit, ImageCommentSubmit, ImageEditActions } from "../components/chat/imageEditActions";
 import type { Agent } from "../lib/agents";
-import type { CollabUiState, CollaborationConfigDoc } from "../lib/collaborationConfig";
+import type { CollabMode, CollabUiState, CollaborationConfigDoc } from "../lib/collaborationConfig";
 import type { AuthSession, PublicConfig, PublicModel, User } from "../lib/types";
 import type { PreferenceEffort } from "../lib/modelPreferences";
 import type { ProjectRoute } from "./useAppRoute";
@@ -55,22 +55,6 @@ import type { ChatError } from "../components/ErrorBanner";
 import type { ImageAnnotationSource } from "../components/ImageAnnotationEditor";
 import type { UseChatSocket } from "./useChatSocket";
 import type { ToastFn } from "../components/ui/Toast";
-
-function persistFirstTurnSwarmMode(opts: {
-  sessionId: string;
-  effectiveSwarmMode: boolean;
-  originalSessionId: string | undefined;
-  materializedDraft: boolean;
-  slashSwarmMatched: boolean;
-  modelIsAntigravity: boolean;
-}): void {
-  const isFirstTurnForSession = !opts.originalSessionId || opts.materializedDraft;
-  if (opts.effectiveSwarmMode && (isFirstTurnForSession || opts.slashSwarmMatched)) {
-    writeSessionSwarmMode(opts.sessionId, true);
-  } else if (isFirstTurnForSession && opts.modelIsAntigravity && !opts.effectiveSwarmMode) {
-    writeSessionSwarmMode(opts.sessionId, false);
-  }
-}
 
 export type ComposerSendInput = {
   activeId: string | undefined;
@@ -302,7 +286,7 @@ export function useComposerSend({
         writeSessionServiceTier(sessionId, normalizeServiceTierForModel(modelId, serviceTier));
         sockRef.current?.ensureSession(sessionId, agent.id, sessionTitle);
         if (modelId) sockRef.current?.setSessionModel(sessionId, modelId);
-        if (auth && agent.id === "main" && !recoveredAdvisor) {
+        if (auth && isTopLevelCollabAgent(agent.id) && !recoveredAdvisor) {
           const keepCollab = keepCollabChoiceOnSaveFailure(latestCollab.mode);
           persistInitialCollab = async () => {
             try {
@@ -311,6 +295,7 @@ export function useComposerSend({
               if (!ensured) throw new Error("会话尚未创建成功，请检查网络后重试");
               const doc = await runSaveInitialCollaboration(auth, sessionId, latestCollab, collabAsDefault, recoveryIdentity!);
               if (!doc || !recoveryIdentityIsCurrent()) return false;
+              clearSessionSwarmMode(sessionId);
               if (recoveryIsCurrent()) applyCollabDoc(doc);
               latestCollab = docToUiState(doc);
               return true;
@@ -325,20 +310,40 @@ export function useComposerSend({
           if (!keepCollab && !(await persistInitialCollab())) return false;
         }
       }
+      const slashSwarm = parseSwarmSlashCommand(text);
+      const modelIsAntigravity = isAntigravityModelForUi(modelId, models);
+      if (slashSwarm?.matched && !modelIsAntigravity) {
+        toast("蜂群模式仅支持 Antigravity 模型，请先在输入框底部切换至 Gemini 4 / Antigravity 模型", "info");
+        return false;
+      }
       const sendCollab = sendCollabFields({
-        ...latestCollab, agentId: agent.id,
+        ...latestCollab,
+        agentId: agent.id,
         parentEngine: models.find((row) => row.id === modelId)?.engine ?? latestCollab.parentEngine,
+        swarmSupported: modelIsAntigravity,
       });
       if (sendCollab.blockedReason) {
         toast(sendCollab.blockedReason, "error");
         return false;
       }
+      const activeSwarmMode = getSwarmMode ? getSwarmMode() : swarmMode;
+      const effectiveCollabMode: CollabMode =
+        slashSwarm?.matched && modelIsAntigravity
+          ? "swarm"
+          : sendCollab.collabMode === "solo" &&
+              !sendCollab.swarmFallbackToSolo &&
+              modelIsAntigravity &&
+              activeSwarmMode
+            ? "swarm"
+            : sendCollab.collabMode;
+      const teamLeaderTurn = effectiveCollabMode === "team";
+      const effectiveSwarmMode = effectiveCollabMode === "swarm";
       const promptForTurn = formatMessageReplyPrompt(text,replyTo);
       const normalizedTurnTier = normalizeServiceTierForModel(modelId, serviceTier);
       const effectiveTurnTier =
         normalizedTurnTier &&
-        agent.id === "main" &&
-        sendCollab.collabMode === "advisor" &&
+        isTopLevelCollabAgent(agent.id) &&
+        effectiveCollabMode === "advisor" &&
         Boolean(sendCollab.advisorModel?.trim())
           ? await import("../lib/modelSwitchCostClient")
               .then((m) =>
@@ -346,7 +351,7 @@ export function useComposerSend({
                   model: modelId,
                   serviceTier: normalizedTurnTier,
                   agentId: agent.id,
-                  collabMode: sendCollab.collabMode,
+                  collabMode: effectiveCollabMode,
                   advisorModel: sendCollab.advisorModel,
                   text: promptForTurn,
                 }),
@@ -355,8 +360,8 @@ export function useComposerSend({
           : normalizedTurnTier;
       if (!recoveryIdentityIsCurrent()) return false;
       const authorization=!imageEdit&&modelId&&authorizeSwitch?await authorizeSwitch({
-        sessionId,requestId:mintMsgId(),targetModel:modelId,agentId:agent.id,teamMode:sendCollab.teamMode,
-        collabMode:sendCollab.collabMode,...(sendCollab.advisorModel?{advisorModel:sendCollab.advisorModel}:{}),
+        sessionId,requestId:mintMsgId(),targetModel:modelId,agentId:agent.id,teamMode:teamLeaderTurn,
+        collabMode:effectiveCollabMode,...(effectiveCollabMode==="advisor"&&sendCollab.advisorModel?{advisorModel:sendCollab.advisorModel}:{}),
         text:promptForTurn,mediaCount:media?.length??0,
         ...(cursorModelSupportsContextTier(modelId)?{contextTier}:{}),
         ...(effectiveTurnTier?{serviceTier:effectiveTurnTier}:{}),
@@ -365,6 +370,9 @@ export function useComposerSend({
         isCurrent:()=>recoveryIdentityIsCurrent()&&(!originalSessionId||!!sockRef.current?.getSession(sessionId))}):undefined;
       if(!imageEdit&&modelId&&authorizeSwitch&&!authorization)return false;
       if (!recoveryIdentityIsCurrent()) return false;
+      if (sendCollab.swarmFallbackToSolo && !slashSwarm?.matched) {
+        toast("当前模型暂不支持蜂群模式，本次已按单人模式发送", "info");
+      }
       if (persistInitialCollab && keepCollabChoiceOnSaveFailure(latestCollab.mode)) void persistInitialCollab();
       const currentSessions = sessionsRef.current;
       const materializedDraft =
@@ -406,15 +414,6 @@ export function useComposerSend({
       if (!target || target.sessionId === selectedSessionIdRef.current) {
         sendScrollRef?.current?.();
       }
-      const teamLeaderTurn = sendCollab.teamMode;
-      const slashSwarm = parseSwarmSlashCommand(text);
-      const modelIsAntigravity = isAntigravityModelForUi(modelId, models);
-      if (slashSwarm?.matched && !modelIsAntigravity) {
-        toast("蜂群模式仅支持 Antigravity 模型，请先在输入框底部切换至 Gemini 4 / Antigravity 模型", "info");
-        return false;
-      }
-      const activeSwarmMode = getSwarmMode ? getSwarmMode() : swarmMode;
-      const effectiveSwarmMode = modelIsAntigravity && (activeSwarmMode || Boolean(slashSwarm?.matched));
       const sent=await sockRef.current?.send({
         ...(authorization?{switchAuthorization:authorization}:{}),
         sessId: sessionId,
@@ -432,8 +431,8 @@ export function useComposerSend({
         replyTo,
         teamMode: teamLeaderTurn,
         ...(effectiveSwarmMode ? { swarmMode: true } : {}),
-        collabMode: sendCollab.collabMode,
-        ...(sendCollab.collabMode === "advisor"
+        collabMode: effectiveCollabMode,
+        ...(effectiveCollabMode === "advisor"
           ? {
               advisorModel: sendCollab.advisorModel,
               collabConfigVersion: sendCollab.collabConfigVersion,
@@ -446,7 +445,6 @@ export function useComposerSend({
         ...(effectiveTurnTier ? { serviceTier: effectiveTurnTier } : {}),
       });
       if(sent===false || !recoveryIdentityIsCurrent())return false;
-      persistFirstTurnSwarmMode({ sessionId, effectiveSwarmMode, originalSessionId, materializedDraft, slashSwarmMatched: Boolean(slashSwarm?.matched), modelIsAntigravity });
       // Fee confirmation keeps ownership of the draft until the send is accepted.
       if (createdSession && recoveryIsCurrent()) {
         promoteDraftCollab(sessionId, latestCollab, false);

@@ -7,13 +7,16 @@ import type { ChannelAdapter } from '@openclaude/plugin-sdk'
 import {
   AGENT_MODEL_AUTO,
   collabConfigVersionOf,
+  collabModeToSwarmMode,
   isAntigravityEngineModel,
+  isCollaborationMode,
   isCursorEngineModel,
   isRemoteDriverExecutionBackend,
   parseSwarmSlashCommand,
   type CollaborationMode as CollabMode,
 } from '@openclaude/protocol'
 import { paths, type AgentDef, type AgentsConfig } from '@openclaude/storage'
+import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from '../agentVisibility.js'
 import {
   hasLiveCoreAntigravitySwarmWorkers,
   prepareAntigravitySwarmInboundDirective,
@@ -40,7 +43,20 @@ export interface SwarmTurnContext {
   effectiveSwarmMode: boolean
   swarmRequested: boolean
   isAntigravitySwarmActive: boolean
+  effectiveCollabMode: CollabMode
   teamMode: boolean
+}
+
+function isEligibleTopLevelCollabTurn(opts: {
+  agentId: string
+  sessionKey: string
+  adapter?: ChannelAdapter
+}): boolean {
+  return (
+    !opts.adapter &&
+    isTopLevelCollabAgent(opts.agentId) &&
+    isTopLevelInteractiveSessionKey(opts.sessionKey)
+  )
 }
 
 function resolveBoundSwarmConversationId(
@@ -62,18 +78,20 @@ function resolveBoundSwarmConversationId(
 function resolveEffectiveSwarmMode(opts: {
   frame: ExtendedInboundMessage
   sessionKey: string
-  swarmMode: boolean
+  inboundCollabMode: CollabMode
+  swarmMode?: boolean
   isAntigravityTurn: boolean
   isRemoteAntigravity: boolean
   boundSwarmConversationId: string | undefined
 }): boolean {
-  if (opts.swarmMode) return true
+  if (collabModeToSwarmMode(opts.inboundCollabMode) || opts.swarmMode === true) return true
   const rawRecovery = (
     opts.frame.content as { recovery?: { automatic?: unknown; mode?: unknown } } | undefined
   )?.recovery
   const isLegacyCheckpoint =
     opts.isAntigravityTurn &&
     typeof opts.frame.swarmMode !== 'boolean' &&
+    !isCollaborationMode(opts.frame.collabMode) &&
     rawRecovery?.automatic === true &&
     rawRecovery?.mode === 'checkpoint'
   if (!isLegacyCheckpoint) return false
@@ -94,7 +112,7 @@ export function resolveSwarmTurnContext(opts: {
   turnAuthority: TurnExecutionDescriptor | undefined
   isAntigravityAuthority: boolean
   inboundCollabMode: CollabMode
-  swarmMode: boolean
+  swarmMode?: boolean
   rawUserText: string
 }): SwarmTurnContext {
   const { host, frame, agent, session, sessionKey, turnAuthority } = opts
@@ -114,17 +132,29 @@ export function resolveSwarmTurnContext(opts: {
     isAntigravityTurn,
     isRemoteAntigravity,
   )
-  const effectiveSwarmMode = resolveEffectiveSwarmMode({
-    frame,
-    sessionKey,
-    swarmMode: opts.swarmMode,
-    isAntigravityTurn,
-    isRemoteAntigravity,
-    boundSwarmConversationId,
-  })
-  const swarmRequested = effectiveSwarmMode || Boolean(parseSwarmSlashCommand(opts.rawUserText)?.matched)
+  const topLevelCollabEligible =
+    isTopLevelCollabAgent(agent.id) && isTopLevelInteractiveSessionKey(sessionKey)
+  const effectiveSwarmMode = topLevelCollabEligible
+    ? resolveEffectiveSwarmMode({
+        frame,
+        sessionKey,
+        inboundCollabMode: opts.inboundCollabMode,
+        swarmMode: opts.swarmMode,
+        isAntigravityTurn,
+        isRemoteAntigravity,
+        boundSwarmConversationId,
+      })
+    : false
+  const slashSwarmMatched =
+    topLevelCollabEligible && Boolean(parseSwarmSlashCommand(opts.rawUserText)?.matched)
+  const swarmRequested = effectiveSwarmMode || slashSwarmMatched
   const isAntigravitySwarmActive = isAntigravityTurn && swarmRequested
-  const teamMode = opts.inboundCollabMode === 'team' && !isAntigravitySwarmActive
+  const effectiveCollabMode: CollabMode = !topLevelCollabEligible
+    ? 'solo'
+    : isAntigravitySwarmActive
+      ? 'swarm'
+      : opts.inboundCollabMode
+  const teamMode = effectiveCollabMode === 'team'
   return {
     effectiveModelForSwarm,
     isAntigravityTurn,
@@ -133,6 +163,7 @@ export function resolveSwarmTurnContext(opts: {
     effectiveSwarmMode,
     swarmRequested,
     isAntigravitySwarmActive,
+    effectiveCollabMode,
     teamMode,
   }
 }
@@ -168,8 +199,7 @@ export async function applyAdvisorPreambleIfActive(opts: {
   if (
     opts.inboundCollabMode !== 'advisor' ||
     opts.isAntigravitySwarmActive ||
-    agent.id !== 'main' ||
-    opts.adapter
+    !isEligibleTopLevelCollabTurn({ agentId: agent.id, sessionKey, adapter: opts.adapter })
   ) {
     return {
       ok: true,
@@ -246,6 +276,7 @@ async function readSingleMemberCapabilityHint(agent: AgentDef): Promise<string> 
 
 export async function applyTeamModePreambleIfActive(opts: {
   host: InboundDispatchHost
+  adapter?: ChannelAdapter
   agent: AgentDef
   sessionKey: string
   safeModelForRouting: string | undefined
@@ -258,9 +289,15 @@ export async function applyTeamModePreambleIfActive(opts: {
   ) => AgentDef[]
 }): Promise<string> {
   const { host, agent, sessionKey, teamMode, listCollaboratorAgents } = opts
-  if (teamMode && agent.id === 'main') {
+  if (
+    teamMode &&
+    isEligibleTopLevelCollabTurn({ agentId: agent.id, sessionKey, adapter: opts.adapter })
+  ) {
     const teamCfg = await host._getAgentsConfig()
-    const members = listCollaboratorAgents(teamCfg, { selfId: 'main', includeMain: false })
+    const members = listCollaboratorAgents(teamCfg, {
+      selfId: agent.id,
+      includeMain: agent.id !== 'main',
+    })
     const leaderModelForTeam =
       opts.safeModelForRouting ?? agent.model ?? host.deps.config.defaults.model
     let panel: DeliberationPanelMember[] = []
@@ -393,11 +430,15 @@ export function stashSessionTurnState(opts: {
   host._hiddenDelegateGuard.resetForParent(sessionKey)
   host._memberDelegateGuard?.resetForParent(sessionKey)
   ;(host._turnDelegatedNonHiddenByParent ??= new Set()).delete(sessionKey)
-  session._teamModeTurn = opts.teamMode && agent.id === 'main' && !opts.adapter
-  session._collabModeTurn =
-    agent.id === 'main' && !opts.adapter && !opts.isAntigravitySwarmActive
-      ? opts.inboundCollabMode
-      : 'solo'
+  const collabEligible = isEligibleTopLevelCollabTurn({
+    agentId: agent.id,
+    sessionKey,
+    adapter: opts.adapter,
+  })
+  const effectiveCollabMode: CollabMode =
+    opts.isAntigravitySwarmActive ? 'swarm' : opts.inboundCollabMode
+  session._teamModeTurn = opts.teamMode && collabEligible
+  session._collabModeTurn = collabEligible ? effectiveCollabMode : 'solo'
   const inboundConfigVersion = collabConfigVersionOf({
     mode: opts.advisorTurnAllowed ? 'advisor' : (session._collabModeTurn ?? 'solo'),
     advisorModel: opts.frozenAdvisorModel,

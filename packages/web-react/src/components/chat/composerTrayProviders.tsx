@@ -18,12 +18,19 @@ export type SwarmTrayInput = {
 
 export type CollabTrayInput = {
   demo?: boolean;
-  isMainAgent: boolean;
+  /** @deprecated OCV5-1053: 协作模式对所有顶层专家开放，保留可选字段兼容旧调用方。 */
+  isMainAgent?: boolean;
   collabMode: CollabMode;
   advisorModel?: string | null;
   advisorModels?: readonly AdvisorModelOption[];
   advisorModelLabel?: string | null;
   onExitCollabMode?: () => void;
+  swarmSupported?: boolean;
+  swarmMode?: boolean;
+  latestSwarm?: SwarmSnapshot | null;
+  onOpenSwarmBoard?: () => void;
+  onOpenPlaybooks?: () => void;
+  onExitSwarmMode?: () => void;
 };
 
 export type ContextCareTrayInput = {
@@ -49,11 +56,32 @@ export function resolveAdvisorModelLabel(
   return matched?.label.trim() || trimmed;
 }
 
+function buildRunningSwarmTrayItem(
+  swarm: SwarmSnapshot,
+  onOpenSwarmBoard?: () => void,
+): ComposerTrayItem {
+  const liveMembers = swarm.members.filter((member) => member.status !== "killed").length;
+  const title = swarm.title?.trim();
+  const detail = liveMembers > 0 ? `${liveMembers} 位成员协作中` : title || "正在编排成员";
+  return {
+    id: "swarm-mode",
+    priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE + 10,
+    tone: "accent",
+    icon: <Network size={13} strokeWidth={1.75} aria-hidden />,
+    label: "蜂群协作中",
+    detail,
+    action: onOpenSwarmBoard
+      ? {
+          label: "打开看板",
+          onClick: onOpenSwarmBoard,
+          testId: "composer-tray-swarm-board-btn",
+        }
+      : undefined,
+  };
+}
+
 /**
- * 蜂群模式托盘 Provider：
- * - 运行中（starting / running）：高亮展示活跃成员数与「打开看板」，禁用关闭按钮防误关；
- * - 空闲开启：展示「蜂群模式」、可选「剧本模板」入口与会话级关闭按钮；
- * - 未支持或未开启：返回 null。
+ * 蜂群模式托盘 Provider（兼容独立调用；主渲染链路已收敛至 buildCollabTrayItem 单一互斥输出）。
  */
 export function buildSwarmTrayItem(input: SwarmTrayInput): ComposerTrayItem | null {
   if (!input.swarmSupported || !input.swarmMode) return null;
@@ -62,24 +90,7 @@ export function buildSwarmTrayItem(input: SwarmTrayInput): ComposerTrayItem | nu
   const isRunning = Boolean(swarm && (swarm.phase === "starting" || swarm.phase === "running"));
 
   if (isRunning && swarm) {
-    const liveMembers = swarm.members.filter((member) => member.status !== "killed").length;
-    const title = swarm.title?.trim();
-    const detail = liveMembers > 0 ? `${liveMembers} 位成员协作中` : title || "正在编排成员";
-    return {
-      id: "swarm-mode",
-      priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE + 10,
-      tone: "accent",
-      icon: <Network size={13} strokeWidth={1.75} aria-hidden />,
-      label: "蜂群协作中",
-      detail,
-      action: input.onOpenSwarmBoard
-        ? {
-            label: "打开看板",
-            onClick: input.onOpenSwarmBoard,
-            testId: "composer-tray-swarm-board-btn",
-          }
-        : undefined,
-    };
+    return buildRunningSwarmTrayItem(swarm, input.onOpenSwarmBoard);
   }
 
   return {
@@ -102,11 +113,43 @@ export function buildSwarmTrayItem(input: SwarmTrayInput): ComposerTrayItem | nu
 }
 
 /**
- * 协作模式（团队 / 顾问）托盘 Provider：
- * - 仅主智能体且非演示模式生效；solo 返回 null。
+ * 统一协作模式（蜂群 / 团队 / 顾问）单一互斥托盘 Provider（OCV5-1053）：
+ * - 对所有顶层专家生效（不再限制 main）；非演示模式生效；
+ * - 同一时刻最多产出一条协作托盘（swarm / team / advisor 严格互斥）；
+ * - 保留运行中蜂群「打开看板」、空闲蜂群「剧本模板」与一键退出协作模式按钮。
  */
 export function buildCollabTrayItem(input: CollabTrayInput): ComposerTrayItem | null {
-  if (input.demo || !input.isMainAgent) return null;
+  if (input.demo) return null;
+
+  const swarm = input.latestSwarm;
+  const isSwarmRunning = Boolean(swarm && (swarm.phase === "starting" || swarm.phase === "running"));
+  const effectiveSwarmActive =
+    input.collabMode === "swarm" ||
+    (input.collabMode === "solo" && Boolean(input.swarmMode && input.swarmSupported));
+
+  if (effectiveSwarmActive) {
+    if (isSwarmRunning && swarm) {
+      return buildRunningSwarmTrayItem(swarm, input.onOpenSwarmBoard);
+    }
+    if (input.swarmSupported === false) return null;
+    return {
+      id: "swarm-mode",
+      priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE,
+      tone: "accent",
+      icon: <Network size={13} strokeWidth={1.75} aria-hidden />,
+      label: "蜂群模式",
+      detail: "多成员并行协作",
+      action: input.onOpenPlaybooks
+        ? {
+            label: "剧本模板",
+            onClick: input.onOpenPlaybooks,
+            testId: "composer-tray-swarm-playbook-btn",
+          }
+        : undefined,
+      onDismiss: input.onExitCollabMode ?? input.onExitSwarmMode,
+      dismissLabel: "关闭蜂群模式",
+    };
+  }
 
   if (input.collabMode === "team") {
     return {
@@ -115,7 +158,7 @@ export function buildCollabTrayItem(input: CollabTrayInput): ComposerTrayItem | 
       tone: "accent",
       icon: <Users size={13} strokeWidth={1.75} aria-hidden />,
       label: "团队模式",
-      detail: "多专家协同处理",
+      detail: "当前模型任队长，多专家协同",
       onDismiss: input.onExitCollabMode,
       dismissLabel: "退出团队模式",
     };
@@ -135,6 +178,10 @@ export function buildCollabTrayItem(input: CollabTrayInput): ComposerTrayItem | 
       onDismiss: input.onExitCollabMode,
       dismissLabel: "退出顾问模式",
     };
+  }
+
+  if (isSwarmRunning && swarm) {
+    return buildRunningSwarmTrayItem(swarm, input.onOpenSwarmBoard);
   }
 
   return null;
@@ -163,7 +210,6 @@ export function buildAppChatTrayItems(input: AppChatTrayInput): ComposerTrayItem
   void input.sending;
   return resolveComposerTrayItems([
     buildContextCareTrayItem(input),
-    buildSwarmTrayItem(input),
     buildCollabTrayItem(input),
   ]);
 }

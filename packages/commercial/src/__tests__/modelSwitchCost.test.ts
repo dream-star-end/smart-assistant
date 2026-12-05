@@ -11,7 +11,11 @@ import {
   expensiveSwitch,
   switchCostRange,
 } from '../billing/modelSwitchCostPolicy.js'
-import { ModelSwitchCostService, ModelSwitchCostError } from '../billing/modelSwitchCost.js'
+import {
+  effectiveSwitchCostModel,
+  ModelSwitchCostService,
+  ModelSwitchCostError,
+} from '../billing/modelSwitchCost.js'
 import type { SwitchContext } from '../billing/modelSwitchCostContext.js'
 const policy = readSwitchCostPolicy({})
 const price = (
@@ -564,4 +568,31 @@ test('same logical model cross-pool fallback exempts unchanged user selection wi
   })
   assert.equal(manualQuote.mode, 'estimate')
   assert.equal(manualQuote.requiresConfirmation, true)
+})
+
+test('teamMode and collabMode=team preserve explicit targetModel and keep unauthorized targets fail-closed', async () => {
+  assert.equal(
+    effectiveSwitchCostModel({ targetModel: 'glm-5.2', agentId: 'main', teamMode: true }),
+    'glm-5.2',
+  )
+  assert.equal(
+    effectiveSwitchCostModel({ targetModel: 'glm-5.2', agentId: 'coding-assistant', collabMode: 'team' }),
+    'glm-5.2',
+  )
+  assert.equal(
+    effectiveSwitchCostModel({ targetModel: '', agentId: 'main', collabMode: 'team' }),
+    'gpt-6.2-astra',
+  )
+
+  const f = fixture()
+  const swarmQuote = await f.service.quote('765', { ...f.request, collabMode: 'swarm' })
+  assert.equal(swarmQuote.requiresConfirmation, true)
+  const confirmed = await f.service.confirm('765', { ...f.request, collabMode: 'swarm' }, swarmQuote.quoteToken!)
+  assert.ok(confirmed.consent)
+  await f.service.assertAuthorized('765', { ...f.request, collabMode: 'swarm' }, confirmed.consent)
+  // Consent for swarm must not be reused for team mode
+  await assert.rejects(
+    f.service.assertAuthorized('765', { ...f.request, collabMode: 'team' }, confirmed.consent),
+    confirmation,
+  )
 })

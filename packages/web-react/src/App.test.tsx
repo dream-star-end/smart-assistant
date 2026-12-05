@@ -191,7 +191,10 @@ function routedFetch(over?: {
         sessionId?: string
         asDefault?: boolean
       }
-      const mode = body.mode === 'advisor' || body.mode === 'team' ? body.mode : 'solo'
+      const mode =
+        body.mode === 'advisor' || body.mode === 'team' || body.mode === 'swarm'
+          ? body.mode
+          : 'solo'
       const advisorModel = mode === 'advisor' ? body.advisorModel || 'gpt-6-astra' : null
       collab = collabDoc({
         rev: Number(collab.rev ?? 0) + 1,
@@ -324,12 +327,33 @@ async function openAgentPicker() {
   await screen.findByRole('dialog', { name: '选择专家' })
 }
 
+async function openModelCollabPanel() {
+  const trigger = await screen.findByRole('button', { name: '选择对话模型' })
+  fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+  fireEvent.click(trigger)
+  await screen.findByTestId('model-picker-collab-section')
+}
+
+async function closeModelCollabPanel() {
+  const menu =
+    screen.queryByTestId('model-picker-two-col') ??
+    screen.queryByTestId('model-picker-single-col')
+  if (menu) {
+    fireEvent.keyDown(menu, { key: 'Escape' })
+  }
+  await waitFor(() => expect(screen.queryByTestId('model-picker-collab-section')).not.toBeInTheDocument())
+}
+
 function teamChoice() {
-  return screen.getByRole('button', { name: /队长切换为/ })
+  return screen
+    .getByTestId('model-picker-collab-section')
+    .querySelector('[data-collab-mode="team"]') as HTMLButtonElement
 }
 
 function soloChoice() {
-  return screen.getByRole('button', { name: /主模型独立完成/ })
+  return screen
+    .getByTestId('model-picker-collab-section')
+    .querySelector('[data-collab-mode="solo"]') as HTMLButtonElement
 }
 
 describe('Aurora v5 skeleton — landing (de-branded)', () => {
@@ -892,7 +916,7 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     expect(screen.queryByTestId('composer-goal-draft-chip')).toBeNull()
   })
 
-  test('team mode switch persists while reopening the agent picker', async () => {
+  test('team mode switch persists while reopening the model selector and AgentPicker stays pure', async () => {
     fetchMock = routedFetch()
     vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch)
 
@@ -905,7 +929,14 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
       fireEvent.click(screen.getByRole('button', { name: '发送' }))
     })
     await waitFor(() => expect(screen.getAllByText('开场').length).toBeGreaterThan(0))
+
+    // AgentPicker 不再包含协作方式块
     await openAgentPicker()
+    expect(screen.queryByText('协作方式')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '选择专家' })).toBeNull())
+
+    await openModelCollabPanel()
     expect(teamChoice()).toHaveAttribute('aria-pressed', 'false')
 
     fireEvent.click(teamChoice())
@@ -924,11 +955,10 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
       )
     })
 
-    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
-    await waitFor(() => expect(screen.queryByRole('button', { name: /队长切换为/ })).not.toBeInTheDocument())
+    await closeModelCollabPanel()
 
-    await openAgentPicker()
-    expect(await screen.findByRole('button', { name: /队长切换为/ })).toHaveAttribute('aria-pressed', 'true')
+    await openModelCollabPanel()
+    expect(teamChoice()).toHaveAttribute('aria-pressed', 'true')
     const lastPut = [...fetchMock.mock.calls].reverse().find(
       ([url, init]) =>
         String(url).includes('/api/collaboration-config') &&
@@ -955,8 +985,8 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
         fetchMock.mock.calls.some(([url]) => String(url).includes('/api/collaboration-config')),
       ).toBe(true),
     )
-    await openAgentPicker()
-    expect(await screen.findByRole('button', { name: /队长切换为/ })).toHaveAttribute('aria-pressed', 'true')
+    await openModelCollabPanel()
+    expect(teamChoice()).toHaveAttribute('aria-pressed', 'true')
   })
 
   test('unauthenticated App does not GET collaboration-config; login then loads current identity', async () => {
@@ -992,8 +1022,8 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
         0,
       ),
     )
-    await openAgentPicker()
-    expect(await screen.findByRole('button', { name: /队长切换为/ })).toHaveAttribute('aria-pressed', 'true')
+    await openModelCollabPanel()
+    expect(teamChoice()).toHaveAttribute('aria-pressed', 'true')
   })
 
   test('logout drops in-flight collaboration GET so it cannot paint the next identity', async () => {
@@ -1044,7 +1074,7 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     await act(async () => {
       await Promise.resolve()
     })
-    await openAgentPicker()
+    await openModelCollabPanel()
     expect(soloChoice()).toHaveAttribute('aria-pressed', 'true')
     expect(teamChoice()).toHaveAttribute('aria-pressed', 'false')
   })
@@ -1142,16 +1172,15 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
       fireEvent.click(screen.getByRole('button', { name: '发送' }))
     })
     await waitFor(() => expect(screen.getAllByText('A 开场').length).toBeGreaterThan(0))
-    await openAgentPicker()
-    expect(await screen.findByRole('button', { name: /队长切换为/ })).toHaveAttribute('aria-pressed', 'true')
+    await openModelCollabPanel()
+    expect(teamChoice()).toHaveAttribute('aria-pressed', 'true')
     const asDefaultBox = screen.getByLabelText(/同时设为新对话的默认协作方式/)
     fireEvent.click(asDefaultBox)
     await waitFor(() => expect(asDefaultBox).toBeChecked())
     fireEvent.click(soloChoice())
     try {
     await waitFor(() => expect(casArmed && rereadStarted).toBe(true))
-    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
-    await waitFor(() => expect(screen.queryByRole('button', { name: /队长切换为/ })).not.toBeInTheDocument())
+    await closeModelCollabPanel()
 
     fireEvent.pointerDown(screen.getByRole('button', { name: '账号菜单' }), {
       button: 0,
@@ -1162,7 +1191,7 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     await loginViaUi('b@c.com')
     await waitFor(() => expect(screen.getAllByRole('button', { name: /新建会话/ }).length).toBeGreaterThan(0))
     await waitFor(() => expect(bLoaded).toBe(true))
-    await openAgentPicker()
+    await openModelCollabPanel()
     expect(soloChoice()).toHaveAttribute('aria-pressed', 'true')
     expect(teamChoice()).toHaveAttribute('aria-pressed', 'false')
     expect(screen.getByLabelText(/同时设为新对话的默认协作方式/)).not.toBeChecked()
@@ -1176,7 +1205,7 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     expect(teamChoice()).toHaveAttribute('aria-pressed', 'false')
     expect(screen.getByLabelText(/同时设为新对话的默认协作方式/)).not.toBeChecked()
 
-    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+    await closeModelCollabPanel()
     const tb = await screen.findByPlaceholderText('和「全能助手」对话…')
     fireEvent.change(tb, { target: { value: 'B 新消息' } })
     await act(async () => {
@@ -1187,7 +1216,7 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     expect(ordinaryBPuts).toHaveLength(1)
     expect(ordinaryBPuts[0]!.body).toEqual(expect.objectContaining({ mode: 'solo', sessionId: expect.any(String) }))
     expect(ordinaryBPuts[0]!.body.asDefault).not.toBe(true)
-    await openAgentPicker()
+    await openModelCollabPanel()
     expect(screen.getByLabelText(/同时设为新对话的默认协作方式/)).not.toBeChecked()
     fireEvent.click(teamChoice())
     await waitFor(() =>
@@ -1220,7 +1249,7 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
         fetchMock.mock.calls.some(([url]) => String(url).includes('/api/collaboration-config')),
       ).toBe(true),
     )
-    await openAgentPicker()
+    await openModelCollabPanel()
     expect(soloChoice()).toHaveAttribute('aria-pressed', 'true')
     expect(teamChoice()).toHaveAttribute('aria-pressed', 'false')
   })

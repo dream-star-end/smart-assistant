@@ -2,6 +2,7 @@ import type { PoolClient } from "pg";
 import {
   estimateModelHistoryTokens,
   getUserError,
+  isCollaborationMode,
   modelHistorySemanticText,
   parseSessionWorkspaceMode,
 } from "@openclaude/protocol";
@@ -107,12 +108,18 @@ function extractDeferredRouting(
     model?: unknown;
     teamMode?: unknown;
     swarmMode?: unknown;
+    collabMode?: unknown;
+    advisorModel?: unknown;
+    collabConfigVersion?: unknown;
     effortLevel?: unknown;
   };
   const out: Record<string, unknown> = {};
   if (typeof src.model === "string") out.model = src.model;
   if (typeof src.teamMode === "boolean") out.teamMode = src.teamMode;
   if (typeof src.swarmMode === "boolean") out.swarmMode = src.swarmMode;
+  if (isCollaborationMode(src.collabMode)) out.collabMode = src.collabMode;
+  if (typeof src.advisorModel === "string") out.advisorModel = src.advisorModel;
+  if (typeof src.collabConfigVersion === "string") out.collabConfigVersion = src.collabConfigVersion;
   if (typeof src.effortLevel === "string" || src.effortLevel === null) {
     out.effortLevel = src.effortLevel;
   }

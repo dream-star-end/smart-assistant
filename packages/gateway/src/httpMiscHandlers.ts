@@ -24,7 +24,13 @@ import {
 import { readFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename, join, resolve } from 'node:path'
-import { shouldServeInline, uploadQuotaExceeded, uploadQuotaMessage } from '@openclaude/protocol'
+import {
+  isCollaborationMode,
+  shouldServeInline,
+  uploadQuotaExceeded,
+  uploadQuotaMessage,
+} from '@openclaude/protocol'
+import { isTopLevelCollabAgent } from './agentVisibility.js'
 import { resolveOpenedPath } from './openedPath.js'
 import { localSessionDir, remoteReservationRemainder, remoteSessionDir, sumUploadReservationBytes } from './uploadChunkStore.js'
 import { paths, readConfig, searchSessions, updateConfig } from '@openclaude/storage'
@@ -1175,8 +1181,12 @@ export async function handleCollaborationConfig(
       if (sessionId) {
         const parent = await this._parentEngineForCollabSession({ sessionId, userId, req, url })
         if (parent.missing) return this.sendError(res, 404, 'session not found')
-        if (parent.agentId !== 'main')
-          return this.sendError(res, 400, 'collaboration config is main-only')
+        if (!isTopLevelCollabAgent(parent.agentId))
+          return this.sendError(
+            res,
+            400,
+            'collaboration config is not available for internal system agents',
+          )
         parentEngine = parent.engine
       }
       const resolved = resolveSessionCollab(doc, sessionId)
@@ -1224,8 +1234,8 @@ export async function handleCollaborationConfig(
   } catch {
     return this.sendError(res, 400, 'invalid JSON')
   }
-  if (parsed.mode !== 'solo' && parsed.mode !== 'advisor' && parsed.mode !== 'team') {
-    return this.sendError(res, 400, 'mode must be solo|advisor|team')
+  if (!isCollaborationMode(parsed.mode)) {
+    return this.sendError(res, 400, 'mode must be solo|advisor|team|swarm')
   }
   if (
     parsed.mode === 'advisor' &&
@@ -1242,8 +1252,12 @@ export async function handleCollaborationConfig(
   if (sessionId) {
     const parent = await this._parentEngineForCollabSession({ sessionId, userId, req, url })
     if (parent.missing) return this.sendError(res, 404, 'session not found')
-    if (parent.agentId !== 'main')
-      return this.sendError(res, 400, 'collaboration config is main-only')
+    if (!isTopLevelCollabAgent(parent.agentId))
+      return this.sendError(
+        res,
+        400,
+        'collaboration config is not available for internal system agents',
+      )
     parentEngine = parent.engine
     if (parsed.mode === 'advisor') {
       const gate = advisorConsultParentGate(parentEngine)

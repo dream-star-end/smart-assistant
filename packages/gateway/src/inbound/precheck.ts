@@ -6,6 +6,7 @@ import type { ChannelAdapter } from '@openclaude/plugin-sdk'
 import {
   PLATFORM_REASONING_EFFORTS,
   assertIdentityCompatReady,
+  collabModeToSwarmMode,
   isClientMessageId,
   isServiceTier,
   normalizeCollabMode,
@@ -278,6 +279,7 @@ export function extractTurnOptions(
   const inboundCollabMode = normalizeCollabMode({
     collabMode: frame.collabMode,
     teamMode: frame.teamMode === true,
+    swarmMode: frame.swarmMode === true,
   })
   const authorityRef =
     turnAuthority !== undefined
@@ -305,7 +307,7 @@ export function extractTurnOptions(
     safeClientMessageId,
     safeWorkspaceMode,
     inboundCollabMode,
-    swarmMode: frame.swarmMode === true,
+    swarmMode: collabModeToSwarmMode(inboundCollabMode),
     safeCodexRoute: routeBuilders.buildCodex({ ...baseRouteArgs, rawRoute: frame.__oc_codex_route }),
     safeGrokRoute: routeBuilders.buildGrok({ ...baseRouteArgs, rawRoute: frame.__oc_grok_route }),
     safeZcodeRoute: routeBuilders.buildZcode({ ...baseRouteArgs, rawRoute: frame.__oc_zcode_route }),

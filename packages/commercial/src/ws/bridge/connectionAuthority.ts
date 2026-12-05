@@ -4,7 +4,9 @@ import {
   DURABLE_TURN_DISPATCH_CAPABILITY,
   INFERENCE_SERVICE_TIERS,
   isCc5TestModel,
+  isCollaborationMode,
   MODEL_AUTHORITY_CAPABILITY,
+  normalizeCollabMode,
   PLATFORM_REASONING_EFFORTS,
   projectContextWindowForCursorTier,
   SYSTEM_HELP_CAPABILITY,
@@ -319,11 +321,24 @@ function deriveServerTrustedTurnRequirements(
   if (caps.reasoningEffort === undefined && effort !== undefined) caps.reasoningEffort = effort;
   const tier = pickServiceTierFromFrame(inboundFrame);
   if (caps.serviceTier === undefined && tier !== undefined) caps.serviceTier = tier;
+  const normalizedCollab = inboundFrame
+    ? normalizeCollabMode({
+        collabMode: inboundFrame.collabMode,
+        teamMode: inboundFrame.teamMode,
+        swarmMode: inboundFrame.swarmMode,
+      })
+    : "solo";
   const rawSwarm = inboundFrame?.swarmMode;
-  if (rawSwarm === true || (typeof rawSwarm === "string" && rawSwarm !== "" && rawSwarm !== "off")) {
+  if (
+    normalizedCollab === "swarm" ||
+    (!isCollaborationMode(inboundFrame?.collabMode) &&
+      typeof rawSwarm === "string" &&
+      rawSwarm !== "" &&
+      rawSwarm !== "off")
+  ) {
     caps.needsSwarm = true;
   }
-  if (inboundFrame?.collabMode === "advisor") caps.consultTurn = true;
+  if (normalizedCollab === "advisor") caps.consultTurn = true;
   for (const flag of ["readOnly", "consultTurn", "hermeticNoTools"] as const) {
     if (inboundFrame?.[flag] === true) caps[flag] = true;
   }

@@ -1,4 +1,10 @@
-import { formatMessageReplyPrompt, type MessageReplyQuote } from "@openclaude/protocol/browser";
+import {
+  collabModeToSwarmMode,
+  collabModeToTeamMode,
+  formatMessageReplyPrompt,
+  type CollaborationMode,
+  type MessageReplyQuote,
+} from "@openclaude/protocol/browser";
 import type { SwitchAuthorization } from "../../../hooks/useModelSwitchCost";
 import { ensureFirstTextPaintVisibilityTracking } from "../firstTextPaintVisibility";
 import type { InboundMessage } from "../frames";
@@ -35,7 +41,7 @@ export type SendMessageParams = {
   effortLevel?: InboundMessage["effortLevel"];
   teamMode?: boolean;
   swarmMode?: boolean;
-  collabMode?: "solo" | "advisor" | "team";
+  collabMode?: CollaborationMode;
   advisorModel?: string;
   collabConfigVersion?: string;
   contextTier?: InboundMessage["contextTier"];
@@ -147,12 +153,16 @@ function buildSendRoutingSnapshot(
   authorization: SwitchAuthorization | undefined,
   preparedSwitchId: string | undefined,
 ): ChatRoutingSnapshot {
+  const effectiveTeamMode =
+    p.collabMode !== undefined ? collabModeToTeamMode(p.collabMode) : Boolean(p.teamMode);
+  const effectiveSwarmMode =
+    p.collabMode !== undefined ? collabModeToSwarmMode(p.collabMode) : Boolean(p.swarmMode);
   return {
     model: p.model,
     ...(authorization?.consent ? { modelSwitchConsent: authorization.consent } : {}),
     ...(preparedSwitchId ? { modelSwitchId: preparedSwitchId } : {}),
-    teamMode: Boolean(p.teamMode),
-    ...(p.swarmMode ? { swarmMode: true } : {}),
+    teamMode: effectiveTeamMode,
+    ...(effectiveSwarmMode ? { swarmMode: true } : {}),
     ...(p.collabMode ? { collabMode: p.collabMode } : {}),
     ...(p.advisorModel ? { advisorModel: p.advisorModel } : {}),
     ...(p.collabConfigVersion ? { collabConfigVersion: p.collabConfigVersion } : {}),

@@ -1,5 +1,4 @@
 import {
-  DEFAULT_CODEX_ENGINE_MODEL,
   cursorModelSupportsContextTier,
   resolveEffectiveTurnServiceTier,
 } from '@openclaude/protocol/browser'
@@ -122,10 +121,7 @@ export function createModelSwitchCostAuthorizer({
   >()
   const flight = new Map<string, Promise<SwitchAuthorization | null>>()
   return (original, opts = {}) => {
-    const effective =
-      original.agentId === 'main' && original.teamMode
-        ? DEFAULT_CODEX_ENGINE_MODEL
-        : original.targetModel
+    const effective = original.targetModel
     original = {
       ...original,
       contextTier: cursorModelSupportsContextTier(effective) ? original.contextTier : undefined,

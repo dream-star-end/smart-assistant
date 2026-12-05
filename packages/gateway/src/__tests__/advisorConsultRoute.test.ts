@@ -2016,4 +2016,126 @@ describe('OCV5-210 M15 advisor master route', () => {
       `http://127.0.0.1:19107/internal/v3/codex-relay/route/${token}`,
     )
   })
+
+  it('non-main top-level expert can invoke consult_advisor; hidden system roles and nested delegates are 409 rejected', async () => {
+    const { gw } = await makeGateway()
+    const expertSessionKey = 'agent:coding-assistant:webchat:dm:wsess-expert-advisor'
+    const expertParent = {
+      agentId: 'coding-assistant',
+      _collabModeTurn: 'advisor',
+      _advisorTurn: { advisorModel: 'gpt-6-astra', configVersion: 'v1:advisor:gpt-6-astra' },
+      _currentTurnKey: TURN_KEY,
+      _currentTurnUserText: 'debug the race condition',
+      _injectedTurnConstraints: '',
+      sessionKey: expertSessionKey,
+      channel: 'webchat',
+      peerId: 'wsess-expert-advisor',
+      userId: '3',
+      providerTag: 'ccb',
+      runner: { getPartialSnapshot: () => ({ completedTools: [] }) },
+    }
+    const delegateSessionKey = 'agent:coding-assistant:delegate:sub-1'
+    const delegateParent = {
+      ...expertParent,
+      sessionKey: delegateSessionKey,
+      parentSessionKey: expertSessionKey,
+    }
+    const hiddenSessionKey = 'agent:hidden-reviewer:webchat:dm:wsess-hidden'
+    const hiddenParent = {
+      ...expertParent,
+      agentId: 'hidden-reviewer',
+      sessionKey: hiddenSessionKey,
+    }
+    const origGetByKey = gw.sessions.getByKey
+    gw.sessions.getByKey = (key: string) => {
+      if (key === expertSessionKey) return expertParent
+      if (key === delegateSessionKey) return delegateParent
+      if (key === hiddenSessionKey) return hiddenParent
+      return origGetByKey(key)
+    }
+
+    const expertToken = issueConsultTurnToken({
+      agentId: 'coding-assistant',
+      sessionKey: expertSessionKey,
+      depth: 0,
+      turnKey: TURN_KEY,
+      turnIndex: 1,
+      collabMode: 'advisor',
+      configVersion: 'v1:advisor:gpt-6-astra',
+    })
+    const okExpert = await http(
+      gw,
+      'POST',
+      '/api/agents/advisor/consult',
+      { question: 'check concurrency?' },
+      {
+        [DELEGATE_CONTEXT_HEADER]: expertToken,
+        [CONSULT_INVOCATION_HEADER]: 'cinv-expert-ok-1',
+      },
+    )
+    assert.equal(okExpert.status, 200, JSON.stringify(okExpert.body))
+
+    const nestedDepthToken = issueConsultTurnToken({
+      agentId: 'coding-assistant',
+      sessionKey: expertSessionKey,
+      depth: 1,
+      turnKey: TURN_KEY,
+      turnIndex: 1,
+      collabMode: 'advisor',
+      configVersion: 'v1:advisor:gpt-6-astra',
+    })
+    const deniedDepth = await http(
+      gw,
+      'POST',
+      '/api/agents/advisor/consult',
+      { question: 'nested depth?' },
+      {
+        [DELEGATE_CONTEXT_HEADER]: nestedDepthToken,
+        [CONSULT_INVOCATION_HEADER]: 'cinv-nested-depth',
+      },
+    )
+    assert.equal(deniedDepth.status, 409, JSON.stringify(deniedDepth.body))
+
+    const delegateToken = issueConsultTurnToken({
+      agentId: 'coding-assistant',
+      sessionKey: delegateSessionKey,
+      depth: 0,
+      turnKey: TURN_KEY,
+      turnIndex: 1,
+      collabMode: 'advisor',
+      configVersion: 'v1:advisor:gpt-6-astra',
+    })
+    const deniedDelegate = await http(
+      gw,
+      'POST',
+      '/api/agents/advisor/consult',
+      { question: 'delegate session?' },
+      {
+        [DELEGATE_CONTEXT_HEADER]: delegateToken,
+        [CONSULT_INVOCATION_HEADER]: 'cinv-delegate-session',
+      },
+    )
+    assert.equal(deniedDelegate.status, 409, JSON.stringify(deniedDelegate.body))
+
+    const hiddenToken = issueConsultTurnToken({
+      agentId: 'hidden-reviewer',
+      sessionKey: hiddenSessionKey,
+      depth: 0,
+      turnKey: TURN_KEY,
+      turnIndex: 1,
+      collabMode: 'advisor',
+      configVersion: 'v1:advisor:gpt-6-astra',
+    })
+    const deniedHidden = await http(
+      gw,
+      'POST',
+      '/api/agents/advisor/consult',
+      { question: 'hidden role?' },
+      {
+        [DELEGATE_CONTEXT_HEADER]: hiddenToken,
+        [CONSULT_INVOCATION_HEADER]: 'cinv-hidden-role',
+      },
+    )
+    assert.equal(deniedHidden.status, 409, JSON.stringify(deniedHidden.body))
+  })
 })

@@ -32,162 +32,22 @@ function renderPicker(
       open
       current={MAIN_AGENT}
       auth={auth}
-      teamMode={false}
       onClose={() => {}}
       onPick={() => {}}
-      onToggleTeamMode={() => {}}
       {...extra}
     />,
   );
 }
 
-describe("AgentPicker 团队模式开关文案（知情同意）", () => {
-  it("精简核心句 + Tooltip 详述明确告知：队长切换 GPT-6.2-Astra 引擎、计费高于默认模型、委派按对应模型计费", async () => {
-    renderPicker();
-    const desc = await screen.findByText(/队长切换为 GPT-6\.2-Astra/);
-    expect(desc.textContent).toContain("计费高于默认模型");
-    fireEvent.focus(screen.getByRole("button", { name: "查看团队模式详细说明" }));
-    const tooltip = await screen.findByRole("tooltip");
-    expect(tooltip.textContent).toContain("开启后队长引擎将切换为 GPT-6.2-Astra");
-    expect(tooltip.textContent).toContain("每次委派按对应专家的模型计费");
-  });
-
-  it("开关翻转经 onToggleTeamMode 上抛（App 的全局 flag 是唯一权威）", async () => {
-    const onToggleTeamMode = vi.fn();
-    renderPicker({ onToggleTeamMode });
-    const sw = await screen.findByRole("switch", { name: "启用团队模式" });
-    expect(sw).toHaveAttribute("data-state", "unchecked");
-    fireEvent.click(sw);
-    expect(onToggleTeamMode).toHaveBeenCalledWith(true);
-  });
-
-  it("teamMode 开启时开关呈选中态", async () => {
-    renderPicker({ teamMode: true });
-    const sw = await screen.findByRole("switch", { name: "启用团队模式" });
-    expect(sw).toHaveAttribute("data-state", "checked");
-  });
-});
-
-describe("AgentPicker 三态协作", () => {
-  it("顾问说明采用精简核心句 + Tooltip 详述，明示主模型禁写、验证与计费规则", async () => {
-    renderPicker({
-      onCollabModeChange: () => {},
-      collabMode: "advisor",
-      advisorModels: [{ id: "gpt-6-astra", label: "GPT-6-Astra", engine: "codex" }],
-    });
-    const summary = await screen.findByText(/顾问只出主意不改文件/);
-    expect(summary.textContent).toContain("按实际顾问型号计费");
-    fireEvent.focus(screen.getByRole("button", { name: "查看顾问模式详细说明" }));
-    const explanation = await screen.findByRole("tooltip");
-    expect(explanation.textContent).toContain("用户说不要改文件时，这一轮主模型也不会写。");
-    expect(explanation.textContent).toContain("顾问只出主意，不能改文件、跑命令或再派人。");
-    expect(explanation.textContent).toContain("只读工具验证");
-    expect(explanation.textContent).toContain("咨询按实际顾问型号计费");
-  });
-
-  it("页脚「同时设为默认」使用设计系统 Checkbox 原语并触发 onAsDefaultChange", async () => {
-    const onAsDefaultChange = vi.fn();
-    renderPicker({
-      onCollabModeChange: () => {},
-      collabMode: "solo",
-      asDefault: false,
-      onAsDefaultChange,
-    });
-    const checkbox = await screen.findByLabelText("同时设为新对话的默认协作方式");
-    expect(checkbox).toHaveAttribute("data-ui", "checkbox");
-    expect(checkbox).not.toBeChecked();
-    fireEvent.click(checkbox);
-    expect(onAsDefaultChange).toHaveBeenCalledWith(true);
-  });
-
-  it("onCollabModeChange 时渲染单人/顾问/团队三选一", async () => {
-    const onCollabModeChange = vi.fn();
-    renderPicker({ onCollabModeChange, collabMode: "solo", advisorModels: [{ id: "gpt-6-astra", label: "GPT-6-Astra", engine: "codex" }] });
-    const advisor = await screen.findByRole("button", { name: /主模型不变/ });
-    fireEvent.click(advisor);
-    expect(onCollabModeChange).toHaveBeenCalledWith("advisor");
-  });
-
-  it("点顾问只走 onCollabModeChange，不再链式 onToggleTeamMode(false) 把 App 打回 solo", async () => {
-    const onCollabModeChange = vi.fn();
-    const onToggleTeamMode = vi.fn();
-    renderPicker({ onCollabModeChange, onToggleTeamMode, collabMode: "solo", advisorModels: [{ id: "gpt-6-astra", label: "GPT-6-Astra", engine: "codex" }] });
-    fireEvent.click(await screen.findByRole("button", { name: /主模型不变/ }));
-    expect(onCollabModeChange).toHaveBeenCalledTimes(1);
-    expect(onCollabModeChange).toHaveBeenCalledWith("advisor");
-    expect(onToggleTeamMode).not.toHaveBeenCalled();
-  });
-
-  it("非 CCB 父引擎时顾问选项 disabled，点击不切换", async () => {
-    const onCollabModeChange = vi.fn();
-    renderPicker({
-      onCollabModeChange,
-      collabMode: "solo",
-      advisorConsultParents: ["ccb"],
-      parentEngine: "codex",
-      advisorConsultAllowed: false,
-      advisorConsultParentReason: "当前模型不能向顾问提问。把顶栏模型换成 GLM 或 MiniMax 后再试。",
-    });
-    const advisor = await screen.findByRole("button", { name: /换成 GLM 或 MiniMax/ });
-    expect(advisor).toBeDisabled();
-    fireEvent.click(advisor);
-    expect(onCollabModeChange).not.toHaveBeenCalled();
-  });
-
-  it("当前已选 CCB 时不因 GET allowed=false 禁用顾问", async () => {
-    const onCollabModeChange = vi.fn();
-    renderPicker({
-      onCollabModeChange,
-      collabMode: "solo",
-      advisorConsultParents: ["ccb"],
-      parentEngine: "ccb",
-      advisorModels: [{ id: "gpt-6-astra", label: "GPT-6-Astra", engine: "codex" }],
-      advisorConsultAllowed: false,
-      advisorConsultParentReason: "当前模型不能向顾问提问。把顶栏模型换成 GLM 或 MiniMax 后再试。",
-    });
-    const advisor = await screen.findByRole("button", { name: /主模型不变/ });
-    expect(advisor).not.toBeDisabled();
-    fireEvent.click(advisor);
-    expect(onCollabModeChange).toHaveBeenCalledWith("advisor");
-  });
-
-  it("顾问无可用型号时明示原因，不静默填 gpt-6-astra", async () => {
-    renderPicker({
-      onCollabModeChange: () => {},
-      collabMode: "advisor",
-      advisorModels: [],
-      advisorUnavailableReason: "顾问引擎尚未证明无工具隔离",
-    });
-    expect((await screen.findAllByText(/尚未证明无工具隔离/)).length).toBeGreaterThan(0);
+describe("AgentPicker 纯粹选专家（协作方式已迁至模型选择器，OCV5-1053）", () => {
+  it("不再在全能助手卡片内嵌协作方式或默认协作复选框，专注选择专家", async () => {
+    renderPicker({}, READINESS_ROWS);
+    await screen.findByRole("button", { name: /科研助手/ });
+    expect(screen.queryByText("协作方式")).toBeNull();
+    expect(screen.queryByLabelText("同时设为新对话的默认协作方式")).toBeNull();
+    expect(screen.queryByRole("switch", { name: "启用团队模式" })).toBeNull();
     expect(screen.queryByLabelText("选择顾问型号")).toBeNull();
-  });
-
-  it("OCV5-477: 没有顾问型号时顾问置灰并写明原因，点击不发起切换", async () => {
-    const onCollabModeChange = vi.fn();
-    renderPicker({ onCollabModeChange, collabMode: "solo", advisorModels: [] });
-    const advisor = await screen.findByRole("button", { name: /暂时没有可用的顾问型号/ });
-    expect(advisor).toBeDisabled();
-    fireEvent.click(advisor);
-    expect(onCollabModeChange).not.toHaveBeenCalled();
-  });
-
-  it("已配置顾问不在目录时警告并保持空选，不静默显示第一项", async () => {
-    const onAdvisorModelChange = vi.fn();
-    renderPicker({
-      onCollabModeChange: () => {},
-      onAdvisorModelChange,
-      collabMode: "advisor",
-      advisorModel: "MiniMax-M3",
-      advisorModels: [
-        { id: "gpt-6-astra", label: "GPT-6-Astra", engine: "codex" },
-        { id: "kimi-k2.7-code", label: "Kimi", engine: "ccb" },
-      ],
-    });
-    expect(await screen.findByText(/MiniMax-M3 当前不可用/)).toBeInTheDocument();
-    const select = screen.getByLabelText("选择顾问型号") as HTMLSelectElement;
-    expect(select.value).toBe("");
-    expect(select.value).not.toBe("gpt-6-astra");
-    expect(onAdvisorModelChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /全能助手/ })).toBeInTheDocument();
   });
 });
 

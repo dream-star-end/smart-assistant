@@ -6,8 +6,10 @@ import {
   PROMPT_QUEUE_MAX_TOTAL_CONTENT_BYTES,
   PROMPT_QUEUE_MUTATION_PATH,
   PROMPT_QUEUE_SNAPSHOT_PATH,
+  isCollaborationMode,
   isCursorContextTier,
   isServiceTier,
+  type CollaborationMode,
   type CursorContextTier,
   type ServiceTier,
   type PromptQueueMutationFrame,
@@ -67,7 +69,7 @@ export interface PromptQueueDetail {
     effortLevel?: string | null
     teamMode?: boolean
     swarmMode?: boolean
-    collabMode?: 'solo' | 'advisor' | 'team'
+    collabMode?: CollaborationMode
     advisorModel?: string
     collabConfigVersion?: string
     contextTier?: CursorContextTier
@@ -512,12 +514,7 @@ function assertRequestedExecution(value: unknown, agentId: string): void {
   if (execution.swarmMode !== undefined && typeof execution.swarmMode !== 'boolean') {
     invalidResponse('requestedExecution.swarmMode invalid')
   }
-  if (
-    execution.collabMode !== undefined &&
-    execution.collabMode !== 'solo' &&
-    execution.collabMode !== 'advisor' &&
-    execution.collabMode !== 'team'
-  ) {
+  if (execution.collabMode !== undefined && !isCollaborationMode(execution.collabMode)) {
     invalidResponse('requestedExecution.collabMode invalid')
   }
   if (execution.advisorModel !== undefined && typeof execution.advisorModel !== 'string') {

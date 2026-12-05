@@ -11,7 +11,11 @@ import {
   type DelegateFailureClass,
   type OutboundMessage,
 } from '@openclaude/protocol'
-import { isTeamReviewExecution } from '../agentVisibility.js'
+import {
+  isTeamReviewExecution,
+  isTopLevelCollabAgent,
+  isTopLevelInteractiveSessionKey,
+} from '../agentVisibility.js'
 import { resolveDelegateFlagOffModel } from '../localExecution.js'
 import { isModelAuthorityRequired } from '../modelAuthority.js'
 import { getLocalCatalogView } from '../modelCatalogClient.js'
@@ -78,7 +82,13 @@ export async function resolveTeamReviewSetup(
     typeof input.parentSessionKey === 'string' && input.parentSessionKey
       ? host.sessions.getByKey(input.parentSessionKey)
       : undefined
-  if (!parent?._teamModeTurn) {
+  if (
+    !parent?._teamModeTurn ||
+    input.depth > 0 ||
+    Boolean(parent.parentSessionKey) ||
+    !isTopLevelInteractiveSessionKey(input.parentSessionKey) ||
+    (typeof parent.agentId === 'string' && !isTopLevelCollabAgent(parent.agentId))
+  ) {
     return {
       ok: false,
       result: {

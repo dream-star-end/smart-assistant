@@ -1,10 +1,10 @@
 /**
- * Main-agent collaboration mode (solo / advisor / team).
+ * Unified top-level collaboration mode (solo / advisor / team / swarm).
  *
  * Wire name is `collabMode`, never `collaborationMode`: Codex native runtime
  * payloads use that name and pgSessionsBackend strips it as a private field.
  */
-export const COLLABORATION_MODES = ['solo', 'advisor', 'team'] as const
+export const COLLABORATION_MODES = ['solo', 'advisor', 'team', 'swarm'] as const
 export type CollaborationMode = (typeof COLLABORATION_MODES)[number]
 
 export const DEFAULT_ADVISOR_MODEL = 'gpt-6.2-astra'
@@ -14,24 +14,32 @@ export const HIDDEN_REVIEWER_AGENT_ID = 'hidden-reviewer'
 export const CONSULT_INVOCATION_HEADER = 'x-openclaude-consult-invocation'
 
 export function isCollaborationMode(value: unknown): value is CollaborationMode {
-  return value === 'solo' || value === 'advisor' || value === 'team'
+  return value === 'solo' || value === 'advisor' || value === 'team' || value === 'swarm'
 }
 
 /**
- * Single priority: explicit collabMode wins. Legacy teamMode=true maps to team
- * only when collabMode is omitted. Conflicting teamMode is ignored.
+ * Single priority: explicit collabMode wins. Legacy swarmMode=true maps to
+ * swarm and legacy teamMode=true maps to team only when collabMode is omitted
+ * (swarm takes precedence over team when both legacy booleans are true).
+ * Conflicting legacy booleans are ignored when explicit collabMode is valid.
  */
 export function normalizeCollabMode(input: {
   collabMode?: unknown
   teamMode?: unknown
+  swarmMode?: unknown
 }): CollaborationMode {
   if (isCollaborationMode(input.collabMode)) return input.collabMode
+  if (input.swarmMode === true) return 'swarm'
   if (input.teamMode === true) return 'team'
   return 'solo'
 }
 
 export function collabModeToTeamMode(mode: CollaborationMode): boolean {
   return mode === 'team'
+}
+
+export function collabModeToSwarmMode(mode: CollaborationMode): boolean {
+  return mode === 'swarm'
 }
 
 export function collabConfigVersionOf(input: {

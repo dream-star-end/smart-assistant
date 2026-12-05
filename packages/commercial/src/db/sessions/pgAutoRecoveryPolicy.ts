@@ -8,6 +8,7 @@ import {
   emptyRecoveryRepeatsModelPlaneFailure,
   hasMeaningfulAutomaticRecoveryProgress,
   isClientMessageId,
+  isCollaborationMode,
   maxAutomaticTurnRetryAttempt,
   modelPlaneFailureAfterSettledTools,
   normalizeTurnErrorCode,
@@ -18,6 +19,7 @@ import {
   shouldResetNativeSessionForRecovery,
   supportsAutomaticTurnRecovery,
   turnRecoveryAttemptIdentity,
+  type CollaborationMode,
 } from "@openclaude/protocol";
 import type { MessageLike } from "@openclaude/storage";
 import type { AdmissionRestartStorageDeps } from "../../dispatch/admissionRestartRecovery.js";
@@ -419,6 +421,10 @@ function resolveSwarmModeForRecovery(
   exactText: string,
   tools: LosslessTurnPayload["tools"],
 ): boolean | undefined {
+  if (isCollaborationMode(route.collabMode)) {
+    if (route.collabMode === "swarm") return true;
+    return parseSwarmSlashCommand(exactText)?.matched ? true : false;
+  }
   if (typeof route.swarmMode === "boolean") return route.swarmMode;
   if (parseSwarmSlashCommand(exactText)?.matched) return true;
   const usedSwarmTool = (tools ?? []).some((t) => {
@@ -530,8 +536,21 @@ function buildAutomaticRecoveryRequest(params: {
     request.effortLevel = route.effortLevel;
   }
   if (typeof route.model === "string" && route.model.length > 0) request.model = route.model;
-  if (route.teamMode === true) request.teamMode = true;
   const resolvedSwarmMode = resolveSwarmModeForRecovery(route, exactText, input.turn.payload.tools);
+  if (isCollaborationMode(route.collabMode)) {
+    const effectiveCollabMode: CollaborationMode =
+      resolvedSwarmMode === true ? "swarm" : route.collabMode;
+    request.collabMode = effectiveCollabMode;
+    if (effectiveCollabMode === "team") request.teamMode = true;
+  } else if (route.teamMode === true) {
+    request.teamMode = true;
+  }
+  if (typeof route.advisorModel === "string" && route.advisorModel.length > 0) {
+    request.advisorModel = route.advisorModel;
+  }
+  if (typeof route.collabConfigVersion === "string" && route.collabConfigVersion.length > 0) {
+    request.collabConfigVersion = route.collabConfigVersion;
+  }
   if (resolvedSwarmMode !== undefined) request.swarmMode = resolvedSwarmMode;
   return { displayText, request };
 }

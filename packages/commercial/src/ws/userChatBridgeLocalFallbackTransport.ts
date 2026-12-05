@@ -6,8 +6,8 @@
  * invariants of the native local Codex and Antigravity admission paths.
  */
 import { randomBytes, randomUUID } from "node:crypto";
-import { parseSwarmSlashCommand } from "@openclaude/protocol";
 import type { Pool } from "pg";
+import { resolveAntigravitySwarmTurnPolicy } from "./bridge/laneAntigravity.js";
 import { getAgentCostMultiplier } from "../billing/agentMultiplier.js";
 import { resolveLocalSwarmAllowedAntigravityModels } from "../billing/antigravityRouteContext.js";
 import { abandonAntigravityTurn, recordAntigravityTurn } from "../billing/antigravitySettle.js";
@@ -809,26 +809,8 @@ async function prepareAntigravityLocalFallbackTransport(
       return null;
     }
 
-    const rawSwarmText =
-      ctx.parsedCapture.content &&
-      typeof ctx.parsedCapture.content === "object" &&
-      typeof (ctx.parsedCapture.content as { text?: unknown }).text === "string"
-        ? (ctx.parsedCapture.content as { text: string }).text
-        : "";
-    const explicitSlashSwarm = Boolean(parseSwarmSlashCommand(rawSwarmText)?.matched);
-    const isExplicitSwarmTurn = ctx.parsedCapture.swarmMode === true || explicitSlashSwarm;
-    const isLegacyUnknownCheckpointRecovery =
-      typeof ctx.parsedCapture.swarmMode !== "boolean" &&
-      !explicitSlashSwarm &&
-      ctx.recoveryJob?.recoveryMode === "checkpoint";
-    const allowSwarmMemberModels = isExplicitSwarmTurn || isLegacyUnknownCheckpointRecovery;
-    const forwardedSwarmMode: boolean | undefined = isExplicitSwarmTurn
-      ? true
-      : ctx.parsedCapture.swarmMode === false
-        ? false
-        : ctx.recoveryJob
-          ? undefined
-          : false;
+    const { allowSwarmMemberModels, forwardedSwarmMode, forwardedCollabMode } =
+      resolveAntigravitySwarmTurnPolicy(ctx.parsedCapture, ctx.recoveryJob);
     const catalogSnapshot = ctx.catalogSnapshot;
     const swarmAllowedModelIds = allowSwarmMemberModels
       ? resolveLocalSwarmAllowedAntigravityModels({
@@ -928,7 +910,8 @@ async function prepareAntigravityLocalFallbackTransport(
         accessTokenExpiresAt: minted.accessTokenExpiresAt,
         ...(minted.idToken ? { idToken: minted.idToken } : {}),
       },
-      swarmMode: forwardedSwarmMode,
+      ...(forwardedSwarmMode !== undefined ? { swarmMode: forwardedSwarmMode } : {}),
+      ...(forwardedCollabMode !== undefined ? { collabMode: forwardedCollabMode } : {}),
       ...(allowSwarmMemberModels
         ? { _antigravitySwarmAllowedModels: minted.allowedModelIds ?? [antigravityModelId] }
         : {}),

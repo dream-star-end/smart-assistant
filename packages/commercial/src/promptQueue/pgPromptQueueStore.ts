@@ -2,8 +2,10 @@ import { createHash, randomBytes } from 'node:crypto'
 import {
   MAX_ATTACHMENTS_PER_MESSAGE,
   PROMPT_QUEUE_MAX_TOTAL_CONTENT_BYTES,
+  isCollaborationMode,
   isCursorContextTier,
   isServiceTier,
+  type CollaborationMode,
   type CursorContextTier,
   type ServiceTier,
   type PromptQueueAttachmentRef,
@@ -1155,6 +1157,9 @@ async function readSnapshot(
         effortLevel?: string | null
         teamMode?: boolean
         swarmMode?: boolean
+        collabMode?: CollaborationMode
+        advisorModel?: string
+        collabConfigVersion?: string
         contextTier?: CursorContextTier
         serviceTier?: ServiceTier | null
       },
@@ -1399,6 +1404,11 @@ function validateRequestedExecution(value: Record<string, unknown>): void {
   if (value.swarmMode !== undefined && typeof value.swarmMode !== 'boolean') {
     throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.swarmMode is invalid')
   }
+  if (value.collabMode !== undefined && !isCollaborationMode(value.collabMode)) {
+    throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.collabMode is invalid')
+  }
+  assertOptionalString('requestedExecution.advisorModel', value.advisorModel, 128)
+  assertOptionalString('requestedExecution.collabConfigVersion', value.collabConfigVersion, 128)
   if (value.contextTier !== undefined && !isCursorContextTier(value.contextTier)) {
     throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.contextTier is invalid')
   }

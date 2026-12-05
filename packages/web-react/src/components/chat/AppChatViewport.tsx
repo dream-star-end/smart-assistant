@@ -115,6 +115,13 @@ export type AppChatViewportProps = {
   collabMode: CollabMode;
   collabUi: CollabUiState;
   setCollabMode: (mode: CollabMode) => void;
+  collabAsDefault: boolean;
+  setCollabAsDefault: React.Dispatch<React.SetStateAction<boolean>>;
+  collabSaveError: string | null;
+  persistCollab: (
+    mode: CollabMode,
+    opts?: { advisorModel?: string | null; asDefault?: boolean },
+  ) => Promise<void>;
   effortSupported: PreferenceEffort[];
   effortActive: PreferenceEffort | null;
   setSessionEffort: (e: PreferenceEffort | null) => void;
@@ -317,7 +324,6 @@ function AppChatTimeline(
 
 function AppChatHeaderBar(props: AppChatViewportProps & { onOpenTopUp: () => void }) {
   const { demo, activeSess, agent } = props;
-  const isMainAgent = agent.id === "main";
   return (
     <>
       <h1 className="sr-only">{activeSess?.title || "新对话"}</h1>
@@ -328,11 +334,11 @@ function AppChatHeaderBar(props: AppChatViewportProps & { onOpenTopUp: () => voi
         projectBreadcrumb={null}
         models={props.models}
         lockedModels={props.lockedModels}
-        teamModeActive={!demo && props.teamMode && isMainAgent}
+        teamModeActive={!demo && props.teamMode}
         teamLeaderModelId={props.teamLeaderModelId}
         onDisableTeamMode={() => props.setTeamMode(false)}
-        advisorModeActive={!demo && props.collabMode === "advisor" && isMainAgent}
-        advisorModelLabel={props.collabMode === "advisor" && isMainAgent ? props.collabUi.advisorModel : undefined}
+        advisorModeActive={!demo && props.collabMode === "advisor"}
+        advisorModelLabel={props.collabMode === "advisor" ? props.collabUi.advisorModel : undefined}
         onDisableAdvisorMode={() => props.setCollabMode("solo")}
         sidebarCollapsed={props.collapsed}
         onExpandSidebar={() => props.setCollapsed(false)}

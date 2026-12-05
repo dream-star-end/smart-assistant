@@ -3,6 +3,7 @@ import type { Duplex } from "node:stream";
 import type { Pool } from "pg";
 import type { WebSocket } from "ws";
 import type {
+  CollaborationMode,
   GoalStateSnapshot,
   MessageReplyQuote,
   RemoteExecutionBackend,
@@ -214,6 +215,9 @@ export interface UserChatBridgeDeps {
         model?: string;
         teamMode: boolean;
         swarmMode?: boolean;
+        collabMode?: CollaborationMode;
+        advisorModel?: string;
+        collabConfigVersion?: string;
         effortLevel: string | null;
       };
     },

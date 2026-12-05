@@ -69,16 +69,21 @@ export async function continueManualTask({ activeId, demo, identity, authRef, so
       const effectiveSwarmMode = resolveContinuationSwarmMode({
         routingModel: routing.model,
         selectedModel,
-        routingSwarmMode: routing.swarmMode,
+        routingSwarmMode: routing.swarmMode || routing.collabMode === "swarm",
         explicitSessionSwarm: readSessionSwarmMode(activeId),
         uiSwarmMode: swarmMode,
       });
+      const nextCollabMode = effectiveSwarmMode
+        ? "swarm"
+        : routing.collabMode === "swarm"
+          ? "solo"
+          : routing.collabMode;
       await sock.send({
         sessId: activeId, agentId, text, media: replay.media, displayText: "继续",
-        model: selectedModel || routing.model, teamMode: routing.teamMode,
+        model: selectedModel || routing.model, teamMode: nextCollabMode ? nextCollabMode === "team" : routing.teamMode,
         ...(effectiveSwarmMode ? { swarmMode: true } : {}),
         effortLevel: routing.effortLevel === null ? null : parsePlatformReasoningEffort(routing.effortLevel),
-        collabMode: routing.collabMode, advisorModel: routing.advisorModel,
+        collabMode: nextCollabMode, advisorModel: routing.advisorModel,
         collabConfigVersion: routing.collabConfigVersion,
         contextTier: routing.contextTier, serviceTier: routing.serviceTier,
       });

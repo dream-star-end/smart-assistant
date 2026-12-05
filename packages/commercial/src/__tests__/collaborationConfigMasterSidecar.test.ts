@@ -287,8 +287,25 @@ if (ROLE === 'sidecar' || ROLE === 'master') {
           messages: [],
           _baseSyncedAt: 0,
         })
-        const notMain = await call('/api/collaboration-config?sessionId=m12-coder')
-        assert.equal(notMain.status, 400)
+        const coderGet = await call('/api/collaboration-config?sessionId=m12-coder')
+        assert.equal(coderGet.status, 200, JSON.stringify(coderGet.body))
+        const coderSwarm = await call('/api/collaboration-config', 'PUT', {
+          sessionId: 'm12-coder',
+          mode: 'swarm',
+          expectedRev: cfg.body.rev,
+        })
+        assert.equal(coderSwarm.status, 200, JSON.stringify(coderSwarm.body))
+        assert.equal(coderSwarm.body.session.mode, 'swarm')
+
+        await call('/api/sessions/m12-internal', 'PUT', {
+          agentId: 'advisor',
+          modelId: 'glm-5.2',
+          title: 'internal system agent',
+          messages: [],
+          _baseSyncedAt: 0,
+        })
+        const internalAgent = await call('/api/collaboration-config?sessionId=m12-internal')
+        assert.equal(internalAgent.status, 400)
 
         await call('/api/sessions/m12-unknown-parent', 'PUT', {
           agentId: 'main',
@@ -315,7 +332,7 @@ if (ROLE === 'sidecar' || ROLE === 'master') {
         const global = await call('/api/collaboration-config', 'PUT', {
           mode: 'solo',
           asDefault: true,
-          expectedRev: cfg.body.rev,
+          expectedRev: coderSwarm.body.rev,
         })
         assert.equal(global.status, 200, JSON.stringify(global.body))
         const overlay = await call('/api/collaboration-config?sessionId=m12-fresh-session')

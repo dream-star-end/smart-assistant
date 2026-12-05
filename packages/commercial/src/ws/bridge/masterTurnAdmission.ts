@@ -7,13 +7,17 @@ import {
 import { WebSocket } from "ws";
 import {
   AUTOMATIC_TURN_RETRY_MAX,
+  collabModeToTeamMode,
   computeDispatchRequestHash,
   isCc5TestModel,
   isClientMessageId,
+  isCollaborationMode,
+  normalizeCollabMode,
   parseSessionWorkspaceMode,
   parseSwarmSlashCommand,
   turnRecoveryAttemptIdentity,
   turnRecoveryIdentity,
+  type CollaborationMode,
   type DispatchRequestContent,
   type MessageReplyQuote,
   type SessionWorkspaceMode,
@@ -259,12 +263,17 @@ export function validateRecoveryMetadata(
 function buildMasterUserRouting(
   frameObj: Record<string, unknown>,
   persistedSwarmMode: boolean | undefined,
+  persistedCollabMode: CollaborationMode | undefined,
+  persistedTeamMode: boolean,
 ): {
   model?: string;
   modelSwitchConsent?: string;
   modelSwitchId?: string;
   teamMode: boolean;
   swarmMode?: boolean;
+  collabMode?: CollaborationMode;
+  advisorModel?: string;
+  collabConfigVersion?: string;
   effortLevel: string | null;
 } {
   return {
@@ -273,8 +282,15 @@ function buildMasterUserRouting(
       ? { modelSwitchConsent: frameObj.modelSwitchConsent }
       : {}),
     ...(typeof frameObj.modelSwitchId === "string" ? { modelSwitchId: frameObj.modelSwitchId } : {}),
-    teamMode: frameObj.teamMode === true,
+    teamMode: persistedTeamMode,
     ...(persistedSwarmMode !== undefined ? { swarmMode: persistedSwarmMode } : {}),
+    ...(persistedCollabMode !== undefined ? { collabMode: persistedCollabMode } : {}),
+    ...(typeof frameObj.advisorModel === "string" && frameObj.advisorModel !== ""
+      ? { advisorModel: frameObj.advisorModel }
+      : {}),
+    ...(typeof frameObj.collabConfigVersion === "string" && frameObj.collabConfigVersion !== ""
+      ? { collabConfigVersion: frameObj.collabConfigVersion }
+      : {}),
     effortLevel:
       typeof frameObj.effortLevel === "string" || frameObj.effortLevel === null
         ? frameObj.effortLevel
@@ -319,16 +335,32 @@ function buildMasterUserMessage(
   const { rawMedia, persistedMedia, modelText, displayText, rawImageEdit } =
     extractMasterMessageContent(frameObj);
   const slashSwarmMatched = Boolean(parseSwarmSlashCommand(modelText)?.matched);
+  const hasExplicitCollabMode = isCollaborationMode(frameObj.collabMode);
+  const normalizedCollabMode = normalizeCollabMode(frameObj);
   const persistedSwarmMode: boolean | undefined = slashSwarmMatched
     ? true
-    : typeof frameObj.swarmMode === "boolean"
-      ? frameObj.swarmMode
-      : recoveryJob
-        ? undefined
-        : false;
+    : hasExplicitCollabMode
+      ? normalizedCollabMode === "swarm"
+      : typeof frameObj.swarmMode === "boolean"
+        ? frameObj.swarmMode
+        : recoveryJob
+          ? undefined
+          : false;
+  const persistedCollabMode: CollaborationMode | undefined = hasExplicitCollabMode
+    ? slashSwarmMatched
+      ? "swarm"
+      : normalizedCollabMode
+    : undefined;
+  const persistedTeamMode = slashSwarmMatched
+    ? false
+    : collabModeToTeamMode(normalizedCollabMode);
   let snapshotFrame: Record<string, unknown>;
   if (persistedSwarmMode !== undefined) {
-    snapshotFrame = { ...frameObj, swarmMode: persistedSwarmMode };
+    snapshotFrame = {
+      ...frameObj,
+      swarmMode: persistedSwarmMode,
+      ...(persistedCollabMode !== undefined ? { collabMode: persistedCollabMode } : {}),
+    };
   } else {
     const { swarmMode: _omittedSwarmMode, ...rest } = frameObj;
     void _omittedSwarmMode;
@@ -344,7 +376,12 @@ function buildMasterUserMessage(
     ...(rawImageEdit ? { _imageEdit: rawImageEdit } : {}),
     ...(displayText !== modelText ? { _modelText: modelText } : {}),
     ...(replyTo ? { _replyTo: replyTo } : {}),
-    _routing: buildMasterUserRouting(frameObj, persistedSwarmMode),
+    _routing: buildMasterUserRouting(
+      frameObj,
+      persistedSwarmMode,
+      persistedCollabMode,
+      persistedTeamMode,
+    ),
     _admissionRestartRequest: snapshotAdmissionRequest(snapshotFrame),
   };
 }

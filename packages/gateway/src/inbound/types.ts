@@ -4,6 +4,7 @@
  */
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
 import type {
+  CollaborationMode,
   InboundFrame,
   OutboundCallUsage,
   OutboundCodexBilling,
@@ -127,7 +128,7 @@ export interface ExtractedTurnOptions {
   safeRequestId: string | undefined
   safeClientMessageId: string | undefined
   safeWorkspaceMode: ReturnType<typeof import('@openclaude/protocol').parseSessionWorkspaceMode> | undefined
-  inboundCollabMode: ReturnType<typeof import('@openclaude/protocol').normalizeCollabMode>
+  inboundCollabMode: CollaborationMode
   swarmMode: boolean
   safeCodexRoute: CodexProviderConfigOverride | null
   safeGrokRoute: ReturnType<typeof import('../routeOverrides.js')._buildSafeGrokRouteOverride>

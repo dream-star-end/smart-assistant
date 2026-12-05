@@ -5,6 +5,7 @@ import type { Pool } from "pg";
 import { WebSocket, type RawData } from "ws";
 import {
   isClientMessageId,
+  isCollaborationMode,
   isCursorContextTier,
   isServiceTier,
   modelHistorySemanticRole,
@@ -167,8 +168,7 @@ function validatePromptQueueExecutionFields(
 function validatePromptQueueExecutionOptions(raw: Record<string, unknown>): boolean {
   if (raw.teamMode !== undefined && typeof raw.teamMode !== "boolean") return false;
   if (raw.swarmMode !== undefined && typeof raw.swarmMode !== "boolean") return false;
-  const cm = raw.collabMode;
-  if (cm !== undefined && cm !== "solo" && cm !== "advisor" && cm !== "team") return false;
+  if (raw.collabMode !== undefined && !isCollaborationMode(raw.collabMode)) return false;
   if (raw.advisorModel !== undefined && typeof raw.advisorModel !== "string") return false;
   if (raw.collabConfigVersion !== undefined && typeof raw.collabConfigVersion !== "string") return false;
   if (raw.contextTier !== undefined && !isCursorContextTier(raw.contextTier)) return false;
@@ -189,9 +189,7 @@ function buildPromptQueueExecution(
   if (raw.effortLevel !== undefined) out.effortLevel = raw.effortLevel as string | null;
   if (typeof raw.teamMode === "boolean") out.teamMode = raw.teamMode;
   if (typeof raw.swarmMode === "boolean") out.swarmMode = raw.swarmMode;
-  if (raw.collabMode === "solo" || raw.collabMode === "advisor" || raw.collabMode === "team") {
-    out.collabMode = raw.collabMode;
-  }
+  if (isCollaborationMode(raw.collabMode)) out.collabMode = raw.collabMode;
   if (typeof raw.advisorModel === "string") out.advisorModel = raw.advisorModel;
   if (typeof raw.collabConfigVersion === "string") out.collabConfigVersion = raw.collabConfigVersion;
   if (isCursorContextTier(raw.contextTier)) out.contextTier = raw.contextTier;

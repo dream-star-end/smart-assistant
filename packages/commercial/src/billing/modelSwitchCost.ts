@@ -8,6 +8,7 @@ import {
   DEFAULT_CODEX_ENGINE_MODEL,
   cursorModelSupportsContextTier,
   codexServiceTierBillingMultiplier,
+  normalizeCollabMode,
   resolveEffectiveTurnServiceTier,
   resolveLogicalModelId,
   type ModelSwitchCostRequest,
@@ -104,9 +105,14 @@ const priceBasis = (p: ModelPricing) => [
   p.multiplier,
 ]
 export function effectiveSwitchCostModel(
-  p: Pick<ModelSwitchCostRequest, 'targetModel' | 'agentId' | 'teamMode'>,
+  p: Pick<ModelSwitchCostRequest, 'targetModel' | 'agentId' | 'teamMode' | 'collabMode'>,
 ): string {
-  return p.agentId === 'main' && p.teamMode ? DEFAULT_CODEX_ENGINE_MODEL : p.targetModel
+  if (typeof p.targetModel === 'string' && p.targetModel.trim() !== '') {
+    return p.targetModel
+  }
+  return normalizeCollabMode({ collabMode: p.collabMode, teamMode: p.teamMode }) === 'team'
+    ? DEFAULT_CODEX_ENGINE_MODEL
+    : p.targetModel
 }
 /** Effective token prices use the same raw credit unit as chat/ledger (not CNY /100). */
 export function switchUnitPrice(p: ModelPricing): ModelSwitchUnitPrice {
@@ -234,12 +240,19 @@ export class ModelSwitchCostService {
     uid: string,
     input: ModelSwitchCostRequest,
   ): Promise<{ quote: ModelSwitchCostQuote; grant?: Grant }> {
+    const normalizedCollabMode = normalizeCollabMode({
+      collabMode: input.collabMode,
+      teamMode: input.teamMode,
+    })
+    const allowLegacyTeamLeaderFallback =
+      normalizedCollabMode === 'team' &&
+      (typeof input.targetModel !== 'string' || input.targetModel.trim() === '')
     const requested = effectiveSwitchCostModel(input)
     const target = await this.deps.resolveTarget(
       uid,
       requested,
       cursorModelSupportsContextTier(requested) ? input.contextTier : undefined,
-      { allowLegacyTeamLeaderFallback: input.agentId === 'main' && Boolean(input.teamMode) },
+      { allowLegacyTeamLeaderFallback },
     )
     const canonical = target.pricing.model_id
     input = {
@@ -250,7 +263,7 @@ export class ModelSwitchCostService {
           model: canonical,
           serviceTier: input.serviceTier,
           agentId: input.agentId,
-          collabMode: input.collabMode,
+          collabMode: normalizedCollabMode,
           advisorModel: input.advisorModel,
           text: input.text,
         }) ?? undefined,
@@ -385,7 +398,8 @@ export class ModelSwitchCostService {
       price: hash([
         priceBasis(to),
         from ? priceBasis(from) : null,
-        input.teamMode === true,
+        normalizedCollabMode === 'team',
+        normalizedCollabMode,
         input.contextTier ?? null,
         input.serviceTier ?? null,
       ]),
@@ -398,8 +412,15 @@ export class ModelSwitchCostService {
     return { quote: { ...quote, quoteToken: this.sign(grant) }, grant }
   }
   async validateTarget(uid: string, input: ModelSwitchCostRequest): Promise<void> {
+    const normalizedCollabMode = normalizeCollabMode({
+      collabMode: input.collabMode,
+      teamMode: input.teamMode,
+    })
+    const allowLegacyTeamLeaderFallback =
+      normalizedCollabMode === 'team' &&
+      (typeof input.targetModel !== 'string' || input.targetModel.trim() === '')
     await this.deps.resolveTarget(uid, effectiveSwitchCostModel(input), input.contextTier, {
-      allowLegacyTeamLeaderFallback: input.agentId === 'main' && Boolean(input.teamMode),
+      allowLegacyTeamLeaderFallback,
     })
   }
   async quote(

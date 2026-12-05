@@ -1943,7 +1943,7 @@ describe("userChatBridge — model authorization", () => {
         { kind: "file", url: "/api/media/visible.txt" },
       ]);
       assert.deepEqual(message._routing, {
-        model: DEFAULT_CODEX_ENGINE_MODEL,
+        model: "gpt-5.6-sol",
         teamMode: true,
         swarmMode: false,
         effortLevel: "high",
@@ -1963,7 +1963,7 @@ describe("userChatBridge — model authorization", () => {
         throw new Error(`container never received the forwarded turn within 5s; browser frames=${JSON.stringify(browserFrames)}`, { cause: error });
       }
       const forwarded = findForwarded()!;
-      assert.equal(forwarded.model, DEFAULT_CODEX_ENGINE_MODEL);
+      assert.equal(forwarded.model, "gpt-5.6-sol");
       assert.deepEqual(order, ["persist", "history"]);
       assert.deepEqual(forwarded._masterHistoricalMessages, [
         { id: "u-old", role: "user", text: "older question", ts: 1 },

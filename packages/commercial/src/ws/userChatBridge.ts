@@ -1,5 +1,5 @@
 import type { Pool } from "pg";
-import { DEFAULT_CODEX_ENGINE_MODEL, type DurableCodexBilling } from "@openclaude/protocol";
+import type { DurableCodexBilling } from "@openclaude/protocol";
 import { inboundSessionKey, observeUserContentReview } from '@openclaude/gateway';
 import { OutboundRingBuffer, DEFAULT_RING_CONFIG } from "@openclaude/gateway";
 import {
@@ -172,9 +172,7 @@ function resolveTeamLeaderModel(
   pricing: PricingCache | undefined,
   checker: ModelCheckerHandle | null,
 ): string {
-  let effectiveModel = DEFAULT_CODEX_ENGINE_MODEL;
-  effectiveModel = resolveBridgeTeamLeaderModel(pricing, checker);
-  return effectiveModel;
+  return resolveBridgeTeamLeaderModel(pricing, checker);
 }
 
 function handleTurnDispatchReceiptFromBridge(

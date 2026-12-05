@@ -11,7 +11,7 @@ import { DEFAULT_AGENT, type Agent } from "../lib/agents";
 import { api } from "../lib/api";
 import type { ChatMessage, ChatSession } from "../lib/chat/model";
 import { deriveConnBanner } from "../lib/chat/pure";
-import type { CollabMode, CollabUiState } from "../lib/collaborationConfig";
+import { isTopLevelCollabAgent, type CollabMode, type CollabUiState } from "../lib/collaborationConfig";
 import type { GoalSaveResult, GoalSetInput } from "../lib/goalPresentation";
 import { createGoalStarter } from "../lib/goalStart";
 import { isDialogLayerOpen, resolveGlobalHotkey } from "../lib/hotkeys";
@@ -523,13 +523,15 @@ export function buildModelSwitchOptions(input: {
   contextTier: CursorContextTier;
   serviceTier: ServiceTier | null;
 }): Partial<Pick<ModelSwitchCostRequest, "teamMode" | "collabMode" | "advisorModel" | "contextTier" | "serviceTier">> {
-  const isMain = input.agentId === "main";
+  const collabEligible = isTopLevelCollabAgent(input.agentId);
   return {
-    teamMode: isMain && input.teamMode,
-    ...(isMain
+    teamMode: collabEligible && input.teamMode,
+    ...(collabEligible
       ? {
           collabMode: input.collabUi.mode,
-          ...(input.collabUi.advisorModel ? { advisorModel: input.collabUi.advisorModel } : {}),
+          ...(input.collabUi.mode === "advisor" && input.collabUi.advisorModel
+            ? { advisorModel: input.collabUi.advisorModel }
+            : {}),
         }
       : {}),
     contextTier: input.contextTier,

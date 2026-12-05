@@ -1,6 +1,22 @@
-import { DEFAULT_CODEX_ENGINE_MODEL, type CodexEngineModelId } from "@openclaude/protocol";
+import {
+  DEFAULT_CODEX_ENGINE_MODEL,
+  normalizeCollabMode,
+  type CodexEngineModelId,
+} from "@openclaude/protocol";
 
 export const LEGACY_TEAM_LEADER_FALLBACK_MODEL: CodexEngineModelId = "gpt-6-astra";
+
+/**
+ * Resolve whether an inbound frame requests team mode, honoring four-state
+ * `collabMode` precedence over legacy `teamMode` / `swarmMode` booleans.
+ */
+export function isTeamCollabTurn(frame: {
+  collabMode?: unknown;
+  teamMode?: unknown;
+  swarmMode?: unknown;
+}): boolean {
+  return normalizeCollabMode(frame) === "team";
+}
 
 /**
  * Prefer DEFAULT_CODEX_ENGINE_MODEL; only during staggered rollout when it is
@@ -30,14 +46,19 @@ export function resolveBridgeTeamLeaderModel(
   );
 }
 
-/** Apply only after the bridge has resolved this turn as teamModeMain. */
+/**
+ * Apply only when a team turn has neither an explicit `frame.model` nor a
+ * resolved agent/session model and therefore falls back to the authorized
+ * team leader model. Preserves any explicit `agentId` and `effortLevel`.
+ */
 export function applyTeamLeaderForwarding(
   frame: Record<string, unknown>,
   model: string = DEFAULT_CODEX_ENGINE_MODEL,
 ): void {
-  Object.assign(frame, {
-    agentId: "main",
-    model,
-    effortLevel: "high",
-  });
+  if (typeof frame.model !== "string" || frame.model.trim() === "") {
+    frame.model = model;
+  }
+  if (typeof frame.agentId !== "string" || frame.agentId.trim() === "") {
+    frame.agentId = "main";
+  }
 }

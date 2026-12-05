@@ -265,7 +265,12 @@ export const InboundMessage = Type.Object({
   // Platform collaboration mode. Wire name MUST stay `collabMode` (not
   // collaborationMode) so tape sanitizer private-field stripping cannot eat it.
   collabMode: Type.Optional(
-    Type.Union([Type.Literal('solo'), Type.Literal('advisor'), Type.Literal('team')]),
+    Type.Union([
+      Type.Literal('solo'),
+      Type.Literal('advisor'),
+      Type.Literal('team'),
+      Type.Literal('swarm'),
+    ]),
   ),
   advisorModel: Type.Optional(Type.String()),
   collabConfigVersion: Type.Optional(Type.String()),
@@ -459,7 +464,12 @@ export const PromptQueueItem = Type.Object({
     teamMode: Type.Optional(Type.Boolean()),
     swarmMode: Type.Optional(Type.Boolean()),
     collabMode: Type.Optional(
-      Type.Union([Type.Literal('solo'), Type.Literal('advisor'), Type.Literal('team')]),
+      Type.Union([
+        Type.Literal('solo'),
+        Type.Literal('advisor'),
+        Type.Literal('team'),
+        Type.Literal('swarm'),
+      ]),
     ),
     advisorModel: Type.Optional(Type.String()),
     collabConfigVersion: Type.Optional(Type.String()),
@@ -554,7 +564,12 @@ export const InboundPromptQueueEnqueue = Type.Object({
     teamMode: Type.Optional(Type.Boolean()),
     swarmMode: Type.Optional(Type.Boolean()),
     collabMode: Type.Optional(
-      Type.Union([Type.Literal('solo'), Type.Literal('advisor'), Type.Literal('team')]),
+      Type.Union([
+        Type.Literal('solo'),
+        Type.Literal('advisor'),
+        Type.Literal('team'),
+        Type.Literal('swarm'),
+      ]),
     ),
     advisorModel: Type.Optional(Type.String()),
     collabConfigVersion: Type.Optional(Type.String()),

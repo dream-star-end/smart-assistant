@@ -13,8 +13,9 @@ import {
   serviceTierBillingMultiplierNumber,
   supportedServiceTiers,
 } from '@openclaude/protocol/browser'
-import { AlertTriangle, Check, ChevronDown, ChevronRight, Lock } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, ChevronRight, Lock, Users } from 'lucide-react'
 import { type CSSProperties, type ReactNode, useEffect, useState } from 'react'
+import type { AdvisorModelOption, CollabMode } from '../lib/collaborationConfig'
 import {
   GROK_BUILD_FAST_MODEL_ID,
   GROK_BUILD_MODEL_ID,
@@ -87,6 +88,7 @@ export type ModelSelectorPanelProps = {
   selectedId?: string
   onSelect: (id: string) => void
   onLockedSelect?: (info: LockedSelectInfo) => void
+  /** @deprecated OCV5-1053: 团队模式不再锁死模型选择器；保留可选类型避免外部调用方破坏。 */
   teamEngineActive?: boolean
   effortSupported?: readonly string[]
   effortActive?: PreferenceEffort | null
@@ -95,6 +97,19 @@ export type ModelSelectorPanelProps = {
   onSelectContextTier?: (tier: CursorContextTier) => void
   serviceTier?: ServiceTier | null
   onSelectServiceTier?: (tier: ServiceTier | null) => void
+  collabMode?: CollabMode
+  onSelectCollabMode?: (mode: CollabMode) => void
+  advisorModels?: readonly AdvisorModelOption[]
+  advisorModel?: string | null
+  advisorUnavailableReason?: string
+  advisorConsultParents?: readonly string[]
+  advisorConsultParentReason?: string
+  advisorConsultAllowed?: boolean
+  parentEngine?: string | null
+  onSelectAdvisorModel?: (id: string) => void
+  collabAsDefault?: boolean
+  onCollabAsDefaultChange?: (v: boolean) => void
+  collabSaveError?: string | null
   swarmSupported?: boolean
   swarmMode?: boolean
   swarmRunning?: boolean
@@ -288,6 +303,19 @@ export function ModelSelectorPanel({
   onSelectContextTier,
   serviceTier,
   onSelectServiceTier,
+  collabMode,
+  onSelectCollabMode,
+  advisorModels,
+  advisorModel,
+  advisorUnavailableReason,
+  advisorConsultParents,
+  advisorConsultParentReason,
+  advisorConsultAllowed,
+  parentEngine,
+  onSelectAdvisorModel,
+  collabAsDefault,
+  onCollabAsDefaultChange,
+  collabSaveError,
   swarmSupported,
   swarmMode,
   swarmRunning,
@@ -299,6 +327,7 @@ export function ModelSelectorPanel({
   side = 'bottom',
   align = 'start',
 }: ModelSelectorPanelProps) {
+  void teamEngineActive
   const selected = models.find((m) => m.id === selectedId)
   const selectedCursor = cursorPickerDef(
     selected ?? (selectedId ? { id: selectedId } : null),
@@ -398,7 +427,8 @@ export function ModelSelectorPanel({
   const activeCursorContextTier: CursorContextTier = contextTier ?? DEFAULT_CURSOR_CONTEXT_TIER
   const showPlatformEffort =
     !selectedCursor && Boolean(effortSupported && effortSupported.length > 0 && onSelectEffort)
-  const showSwarmMode = Boolean(swarmSupported && onSelectSwarmMode && !teamEngineActive)
+  const showCollabMode = Boolean(onSelectCollabMode)
+  const showSwarmMode = Boolean(!showCollabMode && swarmSupported && onSelectSwarmMode)
 
   const hasExtras =
     showCursorEffort ||
@@ -408,6 +438,7 @@ export function ModelSelectorPanel({
     showCursorContextTier ||
     showContextTier ||
     showPlatformEffort ||
+    showCollabMode ||
     showSwarmMode
 
   const [shortTab, setShortTab] = useState<ShortViewportTab>('models')
@@ -721,7 +752,7 @@ export function ModelSelectorPanel({
   const familyGroups = groupUsableByFamily(usableVisibleRows)
   const showFamilyGroups = familyGroups.length >= 2 && usableVisibleRows.length >= 3
 
-  const notes = selectedDegraded && !teamEngineActive ? (
+  const notes = selectedDegraded ? (
     <div
       role="note"
       className="oc-callout oc-callout-danger mx-2 my-1.5 shrink-0 rounded-md px-3 py-2 text-caption leading-relaxed"
@@ -834,9 +865,21 @@ export function ModelSelectorPanel({
     showPlatformEffort,
     effortSupported,
     effortActive,
+    showCollabMode,
+    collabMode,
+    advisorModels,
+    advisorModel,
+    advisorUnavailableReason,
+    advisorConsultParents,
+    advisorConsultParentReason,
+    advisorConsultAllowed,
+    parentEngine,
+    collabAsDefault,
+    collabSaveError,
+    swarmSupported,
     showSwarmMode,
-    swarmMode: Boolean(swarmMode && !teamEngineActive),
-    swarmRunning: Boolean(swarmRunning && !teamEngineActive),
+    swarmMode: Boolean(swarmMode),
+    swarmRunning: Boolean(swarmRunning),
     onOpenChange,
     onRememberAndSelect: rememberAndSelect,
     onSelectCursor: selectCursor,
@@ -844,6 +887,9 @@ export function ModelSelectorPanel({
     onSelectEffort,
     onSelectContextTier,
     onSelectServiceTier,
+    onSelectCollabMode,
+    onSelectAdvisorModel,
+    onCollabAsDefaultChange,
     onSelectSwarmMode,
   }
 
@@ -900,13 +946,31 @@ export function ModelSelectorPanel({
                       {tag.label}
                     </span>
                   ))}
-                  {swarmMode && !teamEngineActive && (
+                  {(swarmMode || (collabMode === 'swarm' && swarmSupported)) && (
                     <span
                       data-testid="model-picker-sheet-swarm-tag"
                       className="model-picker-tag-accent inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-px text-micro font-medium leading-tight"
                     >
                       <AtelierIcon name="swarm" size={10} className="shrink-0" />
                       <span>蜂群</span>
+                    </span>
+                  )}
+                  {collabMode === 'team' && (
+                    <span
+                      data-testid="model-picker-sheet-collab-tag"
+                      className="model-picker-tag-accent inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-px text-micro font-medium leading-tight"
+                    >
+                      <Users size={10} className="shrink-0" />
+                      <span>团队</span>
+                    </span>
+                  )}
+                  {collabMode === 'advisor' && (
+                    <span
+                      data-testid="model-picker-sheet-collab-tag"
+                      className="model-picker-tag-info inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-px text-micro font-medium leading-tight"
+                    >
+                      <AtelierIcon name="shield" size={10} className="shrink-0" />
+                      <span>顾问</span>
                     </span>
                   )}
                   <CostMark model={selected} multiplier={effectiveMultiplier} />

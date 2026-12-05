@@ -837,7 +837,7 @@ export class Gateway {
   private advisorConsultStore(): AdvisorConsultStore { return advisorConsultStoreImpl.call(this as unknown as AdvisorHandlersHost) }
   private _ensureConsultBillingProjection(store: AdvisorConsultStore, billing: typeof defaultDelegateEngineBilling): void { _ensureConsultBillingProjectionImpl.call(this as unknown as AdvisorHandlersHost, store, billing) }
   /** @internal */ advisorConfigStore(): AdvisorConfigStore { return advisorConfigStoreImpl.call(this as unknown as AdvisorHandlersHost) }
-  private _liveMainSessionForClient(sessionId: string, userId: string): AgentSession | undefined { return _liveMainSessionForClientImpl.call(this as unknown as DelegateGuardHost, sessionId, userId) }
+  private _liveMainSessionForClient(sessionId: string, userId: string, agentId?: string): AgentSession | undefined { return _liveMainSessionForClientImpl.call(this as unknown as DelegateGuardHost, sessionId, userId, agentId) }
   private _catalogEngineForModel(modelId: string | undefined): Promise<string | undefined> { return _catalogEngineForModelImpl.call(this as unknown as DelegateGuardHost, modelId) }
   private _loadClientSession(sessionId: string, userId: string) { return _loadClientSessionImpl.call(this as unknown as DelegateGuardHost, sessionId, userId) }
   private _parentEngineForCollabSession(input: ParentEngineForCollabSessionInput): Promise<{ missing: boolean; agentId?: string; engine?: string }> { return _parentEngineForCollabSessionImpl.call(this as unknown as DelegateGuardHost, input) }

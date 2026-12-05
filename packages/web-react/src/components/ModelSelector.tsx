@@ -10,6 +10,7 @@ import {
 import { AlertTriangle, ChevronDown, Loader2, Users } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useShortViewport, useViewportClass } from '../hooks/useMdViewport'
+import type { AdvisorModelOption, CollabMode } from '../lib/collaborationConfig'
 import {
   GROK_BUILD_MODEL_ID,
   cursorPickerDef,
@@ -173,6 +174,19 @@ export function ModelSelector({
   onSelectContextTier,
   serviceTier,
   onSelectServiceTier,
+  collabMode,
+  onSelectCollabMode,
+  advisorModels,
+  advisorModel,
+  advisorUnavailableReason,
+  advisorConsultParents,
+  advisorConsultParentReason,
+  advisorConsultAllowed,
+  parentEngine,
+  onSelectAdvisorModel,
+  collabAsDefault,
+  onCollabAsDefaultChange,
+  collabSaveError,
   swarmSupported,
   swarmMode,
   swarmRunning,
@@ -188,7 +202,9 @@ export function ModelSelector({
   onSelect: (id: string) => void
   onLockedSelect?: (info: LockedSelectInfo) => void
   loading?: boolean
+  /** @deprecated OCV5-1053: 团队模式不再锁死模型选择器；保留可选类型避免外部调用方破坏。 */
   teamEngineActive?: boolean
+  /** @deprecated OCV5-1053: 团队模式不再强制覆盖为固定队长模型。 */
   teamLeaderModelId?: string
   effortSupported?: readonly string[]
   effortActive?: PreferenceEffort | null
@@ -203,6 +219,20 @@ export function ModelSelector({
    */
   serviceTier?: ServiceTier | null
   onSelectServiceTier?: (tier: ServiceTier | null) => void
+  /** OCV5-1053 统一四态协作方式（单人 / 顾问 / 团队 / 蜂群）。 */
+  collabMode?: CollabMode
+  onSelectCollabMode?: (mode: CollabMode) => void
+  advisorModels?: readonly AdvisorModelOption[]
+  advisorModel?: string | null
+  advisorUnavailableReason?: string
+  advisorConsultParents?: readonly string[]
+  advisorConsultParentReason?: string
+  advisorConsultAllowed?: boolean
+  parentEngine?: string | null
+  onSelectAdvisorModel?: (id: string) => void
+  collabAsDefault?: boolean
+  onCollabAsDefaultChange?: (v: boolean) => void
+  collabSaveError?: string | null
   /** OCV5-843 Antigravity 蜂群模式：面板内协作模式开关 + 模型胶囊激活态样式。 */
   swarmSupported?: boolean
   swarmMode?: boolean
@@ -215,25 +245,21 @@ export function ModelSelector({
   /** 渲染宿主：header = 顶栏向下左对齐；composer = 输入框底栏右侧向上右对齐（OCV5-872）。 */
   placement?: 'header' | 'composer'
 }) {
+  void teamEngineActive
+  void teamLeaderModelId
   const selected = models.find((m) => m.id === selectedId)
   const selectedCursor = cursorPickerDef(
     selected ?? (selectedId ? { id: selectedId } : null),
   )
   const selectedDegraded = selected ? isDegraded(selected) : false
-  const leaderModel = resolveTeamLeaderModel(models, teamLeaderModelId, lockedModels)
-  const engineLabel = teamEngineLabel(models, teamLeaderModelId, lockedModels)
   const effectiveServiceTier = normalizeServiceTierForModel(selectedId, serviceTier)
-  const triggerCostMultiplier = teamEngineActive
-    ? 1
-    : serviceTierBillingMultiplierNumber(selectedId, effectiveServiceTier)
-  const baseLabel = triggerLabel(models, selectedId, loading)
-  const label = teamEngineActive ? engineLabel : baseLabel
+  const triggerCostMultiplier = serviceTierBillingMultiplierNumber(selectedId, effectiveServiceTier)
+  const label = triggerLabel(models, selectedId, loading)
   const mobileLabel = compactMobileModelLabel(label)
   const hasCompactLabel = mobileLabel !== label
   const fastTierMult = serviceTierBillingMultiplierNumber(selectedId, 'fast')
   const ultraTierMult = serviceTierBillingMultiplierNumber(selectedId, 'ultrafast')
   const mobileSpeedBadge = (() => {
-    if (teamEngineActive) return null
     if (selectedCursor?.fast) return 'Fast'
     if (grokBuildFastSelected(selectedId)) return 'Fast'
     if (effectiveServiceTier === 'ultrafast') return `Ultra ${ultraTierMult}×`
@@ -241,7 +267,6 @@ export function ModelSelector({
     return null
   })()
   const tierLabel = (() => {
-    if (teamEngineActive) return null
     const parts: string[] = []
     if (selectedCursor) {
       const effort = EFFORT_OPTIONS.find((o) => o.value === selectedCursor.effort)?.label
@@ -258,31 +283,34 @@ export function ModelSelector({
     }
     return parts.length > 0 ? parts.join(' · ') : null
   })()
-  const disabled = Boolean(loading || teamEngineActive || (models.length === 0 && lockedModels.length === 0))
+  const disabled = Boolean(loading || (models.length === 0 && lockedModels.length === 0))
   const viewportClass = useViewportClass()
   const shortViewport = useShortViewport()
   const useSheet = viewportClass === 'compact' || shortViewport
   const [uncontrolledSheetOpen, setUncontrolledSheetOpen] = useState(false)
-  const sheetOpen = teamEngineActive ? false : (open ?? uncontrolledSheetOpen)
+  const sheetOpen = open ?? uncontrolledSheetOpen
   const [everOpened, setEverOpened] = useState(Boolean(open))
   useEffect(() => {
     if (sheetOpen) setEverOpened(true)
   }, [sheetOpen])
   const setSheetOpen = (next: boolean) => {
-    if (teamEngineActive && next) return
     if (next) setEverOpened(true)
     onOpenChange?.(next)
     if (open === undefined) setUncontrolledSheetOpen(next)
   }
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 进入团队态即收起既有模型弹层,避免悬挂菜单仍可点选。
-  useEffect(() => {
-    if (!teamEngineActive) return
-    onOpenChange?.(false)
-    setUncontrolledSheetOpen(false)
-  }, [teamEngineActive])
 
   const selectedPromo = promoLabelOf(selected)
-  const swarmActive = Boolean(swarmMode && !teamEngineActive)
+  const effectiveCollabMode: CollabMode = collabMode ?? (swarmMode ? 'swarm' : 'solo')
+  const swarmActive = Boolean(effectiveCollabMode === 'swarm' && swarmSupported !== false)
+  const teamActive = effectiveCollabMode === 'team'
+  const advisorActive = effectiveCollabMode === 'advisor'
+  const activeCollabBadgeMode: Exclude<CollabMode, 'solo'> | null = swarmActive
+    ? 'swarm'
+    : teamActive
+      ? 'team'
+      : advisorActive
+        ? 'advisor'
+        : null
   const swarmRunningActive = Boolean(swarmRunning && swarmActive)
   const isComposer = placement === 'composer'
 
@@ -305,20 +333,23 @@ export function ModelSelector({
       title={
         loading && selected
           ? '正在切换模型，请稍候'
-          : teamEngineActive
-            ? `团队模式固定由队长模型 ${engineLabel} 执行与计费，关闭团队模式后可切换模型`
-            : selectedDegraded
-              ? '当前模型暂不可用，点击更换'
-              : swarmActive
-                ? `${label} · 蜂群模式已开启`
-                : hasCompactLabel
-                  ? label
-                  : undefined
+          : selectedDegraded
+            ? '当前模型暂不可用，点击更换'
+            : swarmActive
+              ? `${label} · 蜂群模式已开启`
+              : teamActive
+                ? `${label} · 团队模式已开启`
+                : advisorActive
+                  ? `${label} · 顾问模式已开启`
+                  : hasCompactLabel
+                    ? label
+                    : undefined
       }
       aria-busy={loading || undefined}
-      data-degraded={selectedDegraded && !teamEngineActive ? 'true' : undefined}
+      data-degraded={selectedDegraded ? 'true' : undefined}
       data-swarm-active={swarmActive ? 'true' : undefined}
       data-swarm-running={swarmRunningActive ? 'true' : undefined}
+      data-collab-mode={activeCollabBadgeMode ?? undefined}
       className={cn(
         isComposer
           ? 'oc-btn-tactile oc-spring-press flex h-9 min-w-0 max-w-full items-center gap-1 rounded-full border border-border/70 bg-bg/70 px-2.5 text-caption font-medium text-fg outline-none sm:gap-1.5 sm:px-2.5 sm:text-meta [@media(hover:none)]:min-h-11 hover:border-border-strong hover:bg-surface hover:text-fg hover:shadow-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface'
@@ -326,7 +357,7 @@ export function ModelSelector({
         'disabled:pointer-events-none disabled:opacity-50',
         sheetOpen && 'border-accent/45 bg-surface shadow-soft',
         swarmActive && 'oc-model-trigger-swarm',
-        teamEngineActive && 'border-accent/25 bg-accent-soft/70 text-accent hover:text-accent disabled:opacity-100',
+        (teamActive || advisorActive) && 'border-accent/30 bg-accent-soft/45',
       )}
     >
       {loading ? (
@@ -337,8 +368,6 @@ export function ModelSelector({
           aria-hidden
           data-testid="model-trigger-spinner"
         />
-      ) : teamEngineActive ? (
-        <Users size={14} strokeWidth={1.75} className="shrink-0 text-accent" />
       ) : swarmActive && !selectedDegraded ? (
         <span
           className="relative inline-flex shrink-0 items-center justify-center"
@@ -346,11 +375,16 @@ export function ModelSelector({
         >
           <AtelierIcon name="swarm" size={14} className="shrink-0 text-accent" />
         </span>
+      ) : teamActive && !selectedDegraded ? (
+        <Users size={14} strokeWidth={1.75} className="shrink-0 text-accent" data-testid="model-trigger-collab-icon" />
+      ) : advisorActive && !selectedDegraded ? (
+        <span className="relative inline-flex shrink-0 items-center justify-center" data-testid="model-trigger-collab-icon">
+          <AtelierIcon name="shield" size={14} className="shrink-0 text-accent" />
+        </span>
       ) : !selectedDegraded ? (
         <AtelierIcon name="sparkles" size={14} className="hidden shrink-0 text-accent/85 sm:block" />
       ) : null}
-      {teamEngineActive && <span className="hidden sm:inline">{'队长引擎 · '}</span>}
-      {selectedDegraded && !teamEngineActive && (
+      {selectedDegraded && (
         <AlertTriangle
           size={13}
           strokeWidth={1.75}
@@ -386,7 +420,7 @@ export function ModelSelector({
           {label}
         </span>
       )}
-      {loading && selected && !teamEngineActive ? (
+      {loading && selected ? (
         <span className="shrink-0 text-faint" data-testid="model-trigger-loading">
           · 切换中…
         </span>
@@ -405,6 +439,22 @@ export function ModelSelector({
               蜂群
             </span>
           )}
+          {teamActive && (
+            <span
+              data-testid="model-trigger-collab-badge"
+              className="oc-badge-craft inline-flex shrink-0 items-center rounded-full bg-accent/14 px-1.5 py-0.5 text-micro font-semibold leading-none text-accent"
+            >
+              团队
+            </span>
+          )}
+          {advisorActive && (
+            <span
+              data-testid="model-trigger-collab-badge"
+              className="oc-badge-craft inline-flex shrink-0 items-center rounded-full bg-accent/14 px-1.5 py-0.5 text-micro font-semibold leading-none text-accent"
+            >
+              顾问
+            </span>
+          )}
           {mobileSpeedBadge && (
             <span
               data-testid="model-trigger-speed-mobile"
@@ -416,22 +466,20 @@ export function ModelSelector({
         </>
       )}
       <CostMark
-        model={teamEngineActive ? leaderModel : selected}
+        model={selected}
         multiplier={triggerCostMultiplier}
-        className={cn(isComposer && 'hidden sm:inline', swarmActive && 'text-accent/80')}
+        className={cn(isComposer && 'hidden sm:inline', activeCollabBadgeMode && 'text-accent/80')}
       />
-      {!teamEngineActive && <PromoBadge label={selectedPromo} className="hidden sm:inline-flex" />}
-      {!teamEngineActive && (
-        <ChevronDown
-          size={14}
-          strokeWidth={1.75}
-          className={cn(
-            'shrink-0 text-faint transition-transform duration-200 ease-spring',
-            swarmActive && 'text-accent/75',
-            sheetOpen && 'rotate-180 text-accent',
-          )}
-        />
-      )}
+      <PromoBadge label={selectedPromo} className="hidden sm:inline-flex" />
+      <ChevronDown
+        size={14}
+        strokeWidth={1.75}
+        className={cn(
+          'shrink-0 text-faint transition-transform duration-200 ease-spring',
+          activeCollabBadgeMode && 'text-accent/75',
+          sheetOpen && 'rotate-180 text-accent',
+        )}
+      />
     </button>
   )
 
@@ -443,7 +491,6 @@ export function ModelSelector({
     selectedId,
     onSelect,
     onLockedSelect,
-    teamEngineActive,
     effortSupported,
     effortActive,
     onSelectEffort,
@@ -451,9 +498,22 @@ export function ModelSelector({
     onSelectContextTier,
     serviceTier,
     onSelectServiceTier,
+    collabMode,
+    onSelectCollabMode,
+    advisorModels,
+    advisorModel,
+    advisorUnavailableReason,
+    advisorConsultParents,
+    advisorConsultParentReason,
+    advisorConsultAllowed,
+    parentEngine,
+    onSelectAdvisorModel,
+    collabAsDefault,
+    onCollabAsDefaultChange,
+    collabSaveError,
     swarmSupported,
     swarmMode: swarmActive,
-    swarmRunning: Boolean(swarmRunning && !teamEngineActive),
+    swarmRunning: Boolean(swarmRunning),
     onSelectSwarmMode,
     label,
     tierLabel,

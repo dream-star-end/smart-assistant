@@ -65,8 +65,8 @@ describe("buildAppChatTrayItems", () => {
     ).toEqual([]);
   });
 
-  test("orders active items by priority descending: context compacting > running swarm > collab", () => {
-    const items = buildAppChatTrayItems({
+  test("orders active items by priority descending and emits only one mutually-exclusive collab tray item", () => {
+    const swarmItems = buildAppChatTrayItems({
       demo: false,
       isMainAgent: true,
       sending: true,
@@ -74,15 +74,31 @@ describe("buildAppChatTrayItems", () => {
       swarmMode: true,
       latestSwarm: makeSwarmSnapshot({ phase: "running" }),
       onOpenSwarmBoard: vi.fn(),
-      collabMode: "team",
+      collabMode: "swarm",
       onExitCollabMode: vi.fn(),
       contextCompactBusy: true,
       onOpenContextHealth: vi.fn(),
     });
 
-    expect(items.map((item) => item.id)).toEqual([
+    expect(swarmItems.map((item) => item.id)).toEqual([
       "context-compacting",
       "swarm-mode",
+    ]);
+
+    const teamItems = buildAppChatTrayItems({
+      demo: false,
+      isMainAgent: false,
+      sending: true,
+      swarmSupported: true,
+      swarmMode: false,
+      latestSwarm: null,
+      collabMode: "team",
+      onExitCollabMode: vi.fn(),
+      contextCompactBusy: true,
+      onOpenContextHealth: vi.fn(),
+    });
+    expect(teamItems.map((item) => item.id)).toEqual([
+      "context-compacting",
       "collab-mode",
     ]);
   });
@@ -188,11 +204,11 @@ describe("buildSwarmTrayItem", () => {
 });
 
 describe("buildCollabTrayItem", () => {
-  test("renders team mode with dismiss callback for main agent", () => {
+  test("renders team mode with dismiss callback for both main and non-main experts", () => {
     const onExitCollabMode = vi.fn();
     const item = buildCollabTrayItem({
       demo: false,
-      isMainAgent: true,
+      isMainAgent: false,
       collabMode: "team",
       onExitCollabMode,
     });
@@ -202,19 +218,19 @@ describe("buildCollabTrayItem", () => {
     expect(item?.priority).toBe(COMPOSER_TRAY_PRIORITY.ACTIVE_MODE - 2);
     expect(item?.tone).toBe("accent");
     expect(item?.label).toBe("团队模式");
-    expect(item?.detail).toBe("多专家协同处理");
+    expect(item?.detail).toBe("当前模型任队长，多专家协同");
     expect(item?.dismissLabel).toBe("退出团队模式");
 
     item?.onDismiss?.();
     expect(onExitCollabMode).toHaveBeenCalledTimes(1);
   });
 
-  test("renders advisor mode with catalog model label mapping, id fallback, and default hint", () => {
+  test("renders advisor mode for non-main expert with catalog model label mapping, id fallback, and default hint", () => {
     const onExitCollabMode = vi.fn();
 
     const mapped = buildCollabTrayItem({
       demo: false,
-      isMainAgent: true,
+      isMainAgent: false,
       collabMode: "advisor",
       advisorModel: "gpt-6.2-astra",
       advisorModels: ADVISOR_MODELS,
@@ -248,12 +264,41 @@ describe("buildCollabTrayItem", () => {
     expect(defaultHint?.detail).toBe("主模型不变，附带顾问建议");
   });
 
-  test("returns null for solo mode, non-main agents, or demo sessions", () => {
+  test("renders swarm mode via unified buildCollabTrayItem (running board & idle playbook) and returns null for solo or demo", () => {
+    const onOpenSwarmBoard = vi.fn();
+    const running = buildCollabTrayItem({
+      demo: false,
+      isMainAgent: false,
+      collabMode: "swarm",
+      swarmSupported: true,
+      latestSwarm: makeSwarmSnapshot({ phase: "running" }),
+      onOpenSwarmBoard,
+    });
+    expect(running?.id).toBe("swarm-mode");
+    expect(running?.label).toBe("蜂群协作中");
+    expect(running?.action?.label).toBe("打开看板");
+
+    const onOpenPlaybooks = vi.fn();
+    const onExitCollabMode = vi.fn();
+    const idle = buildCollabTrayItem({
+      demo: false,
+      isMainAgent: false,
+      collabMode: "swarm",
+      swarmSupported: true,
+      onOpenPlaybooks,
+      onExitCollabMode,
+    });
+    expect(idle?.id).toBe("swarm-mode");
+    expect(idle?.label).toBe("蜂群模式");
+    expect(idle?.action?.label).toBe("剧本模板");
+    idle?.onDismiss?.();
+    expect(onExitCollabMode).toHaveBeenCalledTimes(1);
+
     expect(buildCollabTrayItem({ demo: false, isMainAgent: true, collabMode: "solo" })).toBeNull();
-    expect(buildCollabTrayItem({ demo: false, isMainAgent: false, collabMode: "team" })).toBeNull();
-    expect(buildCollabTrayItem({ demo: false, isMainAgent: false, collabMode: "advisor", advisorModel: "gpt-6.2-astra" })).toBeNull();
+    expect(buildCollabTrayItem({ demo: false, isMainAgent: false, collabMode: "swarm", swarmSupported: false })).toBeNull();
     expect(buildCollabTrayItem({ demo: true, isMainAgent: true, collabMode: "team" })).toBeNull();
     expect(buildCollabTrayItem({ demo: true, isMainAgent: true, collabMode: "advisor", advisorModel: "gpt-6.2-astra" })).toBeNull();
+    expect(buildCollabTrayItem({ demo: true, isMainAgent: true, collabMode: "swarm", swarmSupported: true })).toBeNull();
   });
 
   test("resolveAdvisorModelLabel handles matches, raw fallback, and empty values", () => {

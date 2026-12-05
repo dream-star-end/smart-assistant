@@ -1,5 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { isClientMessageId, isServiceTier, type ModelSwitchCostRequest } from '@openclaude/protocol'
+import {
+  isClientMessageId,
+  isCollaborationMode,
+  isServiceTier,
+  type ModelSwitchCostRequest,
+} from '@openclaude/protocol'
 import { requireAuth } from './auth.js'
 import { readJsonBody, sendJson, HttpError } from './util.js'
 import type { CommercialHttpDeps } from './handlers.js'
@@ -34,7 +39,7 @@ export async function handleModelSwitchCost(
     typeof b.agentId !== 'string' ||
     !/^[A-Za-z0-9_-]{1,128}$/.test(b.agentId) ||
     (b.teamMode !== undefined && typeof b.teamMode !== 'boolean') ||
-    (b.collabMode !== undefined && b.collabMode !== 'solo' && b.collabMode !== 'advisor' && b.collabMode !== 'team') ||
+    (b.collabMode !== undefined && !isCollaborationMode(b.collabMode)) ||
     (b.advisorModel !== undefined && (typeof b.advisorModel !== 'string' || b.advisorModel.length > 128)) ||
     (b.contextTier !== undefined && b.contextTier !== '300k' && b.contextTier !== '1m') ||
     (b.serviceTier !== undefined && !isServiceTier(b.serviceTier)) ||

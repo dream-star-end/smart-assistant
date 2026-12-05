@@ -405,13 +405,13 @@ export async function dispatchInbound(
       })
       const advisorRes = await preambleStage.applyAdvisorPreambleIfActive({
         host: this, frame: extFrame, adapter, agent, sessionKey, safeModelForRouting, turnAuthority,
-        inboundCollabMode: turnOpts.inboundCollabMode, isAntigravitySwarmActive: swarmCtx.isAntigravitySwarmActive,
+        inboundCollabMode: swarmCtx.effectiveCollabMode, isAntigravitySwarmActive: swarmCtx.isAntigravitySwarmActive,
         finalText, advisorPreamble, advisorConsultParentReason: ADVISOR_CONSULT_PARENT_REASON,
         isAdvisorConsultParentEngine, deliverEarlyReject,
       })
       if (!advisorRes.ok) return
       finalText = await preambleStage.applyTeamModePreambleIfActive({
-        host: this, agent, sessionKey, safeModelForRouting, teamMode: swarmCtx.teamMode,
+        host: this, adapter, agent, sessionKey, safeModelForRouting, teamMode: swarmCtx.teamMode,
         finalText: advisorRes.finalText, requireLocalEngines: !isEngineLocalTurnExempt(process.env),
         listCollaboratorAgents,
       })
@@ -421,7 +421,7 @@ export async function dispatchInbound(
       })
       const taskType = preambleStage.stashSessionTurnState({
         host: this, session, sessionKey, agent, effectiveAgent: turnOpts.effectiveAgent, adapter,
-        teamMode: swarmCtx.teamMode, inboundCollabMode: turnOpts.inboundCollabMode,
+        teamMode: swarmCtx.teamMode, inboundCollabMode: swarmCtx.effectiveCollabMode,
         isAntigravitySwarmActive: swarmCtx.isAntigravitySwarmActive,
         advisorTurnAllowed: advisorRes.advisorTurnAllowed, frozenAdvisorModel: advisorRes.frozenAdvisorModel,
         rawUserText, text, finalText: swarmPayload.finalText, turnTraceId, stripAdvisorPreambleFromInjected,
@@ -472,7 +472,7 @@ export async function dispatchInbound(
             )
           : undefined
       const leaderSubmitOpts = finalizeStage.buildLeaderSubmitOptions({
-        host: this, frame: extFrame, agent, session, sessionKey, turnOpts, teamMode: swarmCtx.teamMode,
+        host: this, frame: extFrame, adapter, agent, session, sessionKey, turnOpts, teamMode: swarmCtx.teamMode,
         turnReadOnly:
           (advisorRes.advisorTurnAllowed && detectAdvisorNoWrite(rawUserText)) ||
           swarmPayload.remoteCoordinatorReadOnly === true,

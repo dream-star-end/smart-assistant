@@ -28,7 +28,7 @@ const DOC: CollaborationConfigDoc = {
 };
 
 describe("sendCollabFields", () => {
-  it("non-main always solo even if UI is advisor", () => {
+  it("non-main top-level experts can use advisor, team, and swarm", () => {
     expect(
       sendCollabFields({
         agentId: "coding-assistant",
@@ -36,7 +36,67 @@ describe("sendCollabFields", () => {
         advisorModel: "gpt-6-astra",
         configVersion: "v1:advisor:gpt-6-astra",
       }),
+    ).toEqual({
+      teamMode: false,
+      collabMode: "advisor",
+      advisorModel: "gpt-6-astra",
+      collabConfigVersion: "v1:advisor:gpt-6-astra",
+    });
+
+    expect(
+      sendCollabFields({
+        agentId: "research-assistant",
+        mode: "team",
+        advisorModel: null,
+        configVersion: "v1:team:",
+      }),
+    ).toEqual({ teamMode: true, collabMode: "team" });
+
+    expect(
+      sendCollabFields({
+        agentId: "research-assistant",
+        mode: "swarm",
+        advisorModel: null,
+        configVersion: "v1:swarm:",
+        swarmSupported: true,
+      }),
+    ).toEqual({ teamMode: false, swarmMode: true, collabMode: "swarm" });
+  });
+
+  it("internal roles (advisor / hidden-reviewer) always stay solo", () => {
+    expect(
+      sendCollabFields({
+        agentId: "advisor",
+        mode: "team",
+        advisorModel: null,
+        configVersion: "v1:team:",
+      }),
     ).toEqual({ teamMode: false, collabMode: "solo" });
+    expect(
+      sendCollabFields({
+        agentId: "hidden-reviewer",
+        mode: "swarm",
+        advisorModel: null,
+        configVersion: "v1:swarm:",
+      }),
+    ).toEqual({ teamMode: false, collabMode: "solo" });
+  });
+
+  it("swarm falls back cleanly to solo without blocking when model does not support swarm", () => {
+    expect(
+      sendCollabFields({
+        agentId: "main",
+        mode: "swarm",
+        advisorModel: null,
+        configVersion: "v1:swarm:",
+        swarmSupported: false,
+      }),
+    ).toEqual({
+      teamMode: false,
+      swarmMode: false,
+      collabMode: "solo",
+      swarmFallbackToSolo: true,
+    });
   });
 
   it("advisor send uses server configVersion, never a handwritten constant", () => {
@@ -229,6 +289,7 @@ describe("keepCollabChoiceOnSaveFailure", () => {
   it("keeps solo/team after a failed save so the user is never locked into advisor", () => {
     expect(keepCollabChoiceOnSaveFailure("solo")).toBe(true);
     expect(keepCollabChoiceOnSaveFailure("team")).toBe(true);
+    expect(keepCollabChoiceOnSaveFailure("swarm")).toBe(true);
   });
 
   it("rolls advisor back: it cannot run without the saved config", () => {

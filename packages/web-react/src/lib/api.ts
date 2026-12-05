@@ -759,10 +759,10 @@ export const api = {
   getCollaborationConfig: (a: AuthSession, sessionId?: string, opts?: { signal?: AbortSignal }) =>
     jsonOrThrow<{
       rev: number
-      defaultMode: "solo" | "advisor" | "team"
+      defaultMode: "solo" | "advisor" | "team" | "swarm"
       defaultAdvisorModel: string | null
       session: {
-        mode: "solo" | "advisor" | "team"
+        mode: "solo" | "advisor" | "team" | "swarm"
         advisorModel: string | null
         configVersion: string
         source: "session" | "default"

@@ -12,10 +12,30 @@ import { useEffect, useRef, useCallback, useState } from "react";
 import { resolveNewSessionModel, resolveSessionModel } from "../lib/modelPreferences";
 import { freshSessionRequiredForSwitch, freshSessionSwitchNotice, modelSwitchCompactionReason } from "../lib/modelSwitch";
 import { readSessionServiceTier, writeSessionServiceTier } from "../lib/sessionServiceTier";
-import { writeSessionSwarmMode } from "../lib/sessionSwarmMode";
+import {
+  clearSessionSwarmMode,
+  hasMigratedLegacySwarmDefault,
+  markMigratedLegacySwarmDefault,
+  readDefaultSwarmMode,
+  readSessionSwarmMode,
+  writeDefaultSwarmMode,
+  writeSessionSwarmMode,
+} from "../lib/sessionSwarmMode";
 import { isAntigravityModelForUi } from "../components/chat/swarmDetect";
 import { MODEL_SWITCH_CANCELLED_MESSAGE } from "../lib/chat/modelSwitchCostDispatch";
-import { type CollabUiState, EMPTY_COLLAB_UI, docToUiState, type CollabMode, advisorParentCapabilityAllowed, ADVISOR_PARENT_BLOCK_REASON, recommendedAdvisorModel, keepCollabChoiceOnSaveFailure, collaborationPutBody } from "../lib/collaborationConfig";
+import {
+  type CollabUiState,
+  EMPTY_COLLAB_UI,
+  docToUiState,
+  type CollabMode,
+  advisorParentCapabilityAllowed,
+  ADVISOR_PARENT_BLOCK_REASON,
+  SWARM_UNSUPPORTED_REASON,
+  isTopLevelCollabAgent,
+  recommendedAdvisorModel,
+  keepCollabChoiceOnSaveFailure,
+  collaborationPutBody,
+} from "../lib/collaborationConfig";
 import { api, ApiError, apiErrorMessage } from "../lib/api";
 import type { Agent } from "../lib/agents";
 import type { AuthSession, PublicModel, Session } from "../lib/types";
@@ -48,6 +68,10 @@ export type SessionModelAndCollabInput = {
   onAutoDisableSwarm?: () => void;
   /** 动态读取最新蜂群态（供调用方 hook 声明晚于本 hook 时避免首帧陈旧闭包）。 */
   getSwarmState?: () => { swarmMode: boolean; swarmRunning: boolean; disableSwarm?: () => void };
+  /** 当前登录用户 id（用于一次性迁移旧账号级蜂群默认开关到 /api/collaboration-config）。 */
+  userId?: string;
+  /** 旧版 user_preferences.default_swarm_mode，用于一次性平滑迁移。 */
+  legacyDefaultSwarmMode?: boolean;
   setModelId: React.Dispatch<React.SetStateAction<string | undefined>>;
   setModelSwitchPreparing: React.Dispatch<React.SetStateAction<boolean>>;
   setSessions: React.Dispatch<React.SetStateAction<Session[]>>;
@@ -78,6 +102,8 @@ export function useSessionModelAndCollab({
   swarmRunning = false,
   onAutoDisableSwarm,
   getSwarmState,
+  userId,
+  legacyDefaultSwarmMode,
   setModelId,
   setModelSwitchPreparing,
   setSessions,
@@ -176,6 +202,10 @@ export function useSessionModelAndCollab({
   onAutoDisableSwarmRef.current = onAutoDisableSwarm;
   const getSwarmStateRef = useRef(getSwarmState);
   getSwarmStateRef.current = getSwarmState;
+  const latestCollabModeRef = useRef<CollabMode>("solo");
+  const persistCollabRef = useRef<
+    ((mode: CollabMode, opts?: { advisorModel?: string | null; asDefault?: boolean }) => Promise<void>) | null
+  >(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setModelId, setModelSwitchPreparing, sockRef are App useState setter/useRef passed in, stable
   const selectModel = useCallback(
     async (id: string) => {
@@ -193,13 +223,17 @@ export function useSessionModelAndCollab({
           setServiceTierRef.current(nextTier);
         }
         const liveSwarm = getSwarmStateRef.current?.();
-        const wasSwarmMode = liveSwarm ? liveSwarm.swarmMode : Boolean(latestSwarmModeRef.current);
+        const wasSwarmMode = liveSwarm
+          ? liveSwarm.swarmMode
+          : latestCollabModeRef.current === "swarm" || Boolean(latestSwarmModeRef.current);
         const wasSwarmRunning = liveSwarm ? liveSwarm.swarmRunning : Boolean(latestSwarmRunningRef.current);
         const disableSwarm = liveSwarm?.disableSwarm ?? onAutoDisableSwarmRef.current;
         const autoDisabledSwarm = wasSwarmMode && !isAntigravityModelForUi(id, models);
         if (autoDisabledSwarm) {
           if (disableSwarm) {
             disableSwarm();
+          } else if (latestCollabModeRef.current === "swarm" && persistCollabRef.current) {
+            void persistCollabRef.current("solo", { asDefault: false });
           } else if (!demo && sid) {
             writeSessionSwarmMode(sid, false);
           }
@@ -213,7 +247,7 @@ export function useSessionModelAndCollab({
           : `已切换到 ${displayName}`;
         const toastText = autoDisabledSwarm
           ? wasSwarmRunning
-            ? `${baseToast}（当前蜂群仍在后台运行，新消息将以单兵模式发送）`
+            ? `${baseToast}（当前蜂群仍在后台运行，新消息将以单人模式发送）`
             : `${baseToast}（已自动关闭蜂群模式）`
           : baseToast;
         toast(toastText, "success");
@@ -296,9 +330,18 @@ export function useSessionModelAndCollab({
   // unscoped across accounts and must never activate a more expensive mode.
   const [collabUi, setCollabUi] = useState<CollabUiState>(() => ({ ...EMPTY_COLLAB_UI }));
   const collabMode = collabUi.mode;
+  latestCollabModeRef.current = collabMode;
   const collabEpochRef = useRef(0);
   const [collabAsDefault, setCollabAsDefault] = useState(false);
   const [collabSaveError, setCollabSaveError] = useState<string | null>(null);
+  const latestUserIdRef = useRef(userId);
+  latestUserIdRef.current = userId;
+  const latestLegacyDefaultSwarmRef = useRef(legacyDefaultSwarmMode);
+  latestLegacyDefaultSwarmRef.current = legacyDefaultSwarmMode;
+  const latestModelIdRef = useRef(modelId);
+  latestModelIdRef.current = modelId;
+  const latestModelsRef = useRef(models);
+  latestModelsRef.current = models;
   const applyCollabDoc = useCallback((doc: Parameters<typeof docToUiState>[0]) => {
     const next = docToUiState(doc);
     setCollabUi(next);
@@ -311,7 +354,7 @@ export function useSessionModelAndCollab({
     state: CollabUiState; asDefault: boolean; persist: boolean;
   } | null>(null);
   const promoteDraftCollab = useCallback((sessionId: string, state = collabUi, persist = true) => {
-    if (!auth || agent.id !== "main") return;
+    if (!auth || !isTopLevelCollabAgent(agent.id)) return;
     promotedCollabRef.current = { sessionId, auth, identityEpoch: auth.snapshot().epoch,
       state, asDefault: collabAsDefault, persist };
   }, [agent.id, auth, collabAsDefault, collabUi]);
@@ -335,18 +378,25 @@ export function useSessionModelAndCollab({
         toast(msg, "error");
         return;
       }
+      if (
+        mode === "swarm" &&
+        modelId &&
+        models.length > 0 &&
+        !isAntigravityModelForUi(modelId, models)
+      ) {
+        setCollabSaveError(SWARM_UNSUPPORTED_REASON);
+        toast(SWARM_UNSUPPORTED_REASON, "info");
+        return;
+      }
       const advisorModel =
         mode === "advisor"
           ? (opts?.advisorModel ?? collabUi.advisorModel ?? recommendedAdvisorModel(collabUi))
           : null;
       const asDefault = opts?.asDefault === true;
-      // Leaving team must not wait on model-switch cost consent. The chip「关闭团队模式」
-      // previously called authorizeSwitch(teamMode:false) against the remembered solo
-      // model while the last turn ran as Astra; canceling "切换模型?" aborted before
-      // optimistic UI, so the session stayed on team/Astra (OCV5-623 / UX C01).
-      // Entering team (or other upgrades) still primes consent; the next solo send
-      // authorizes on its own frame.
-      const leavingTeam = collabUi.mode === "team" && mode !== "team";
+      // Leaving team/swarm must not wait on model-switch cost consent (OCV5-623 / UX C01).
+      const leavingElevated =
+        (collabUi.mode === "team" && mode !== "team") ||
+        (collabUi.mode === "swarm" && mode === "solo");
       if (
         !demo &&
         auth &&
@@ -354,7 +404,7 @@ export function useSessionModelAndCollab({
         modelId &&
         mode !== collabUi.mode &&
         authorizeSwitch &&
-        !leavingTeam
+        !leavingElevated
       ) {
         const authorization = await authorizeSwitch(
           {
@@ -382,6 +432,11 @@ export function useSessionModelAndCollab({
       // Optimistic mode only; configVersion stays empty until the server returns it.
       setCollabUi((cur) => ({ ...cur, mode, advisorModel, configVersion: "" }));
       setCollabSaveError(null);
+      if (activeId) clearSessionSwarmMode(activeId);
+      if (asDefault && latestUserIdRef.current) {
+        markMigratedLegacySwarmDefault(latestUserIdRef.current);
+        writeDefaultSwarmMode(latestUserIdRef.current, undefined);
+      }
       // useAuth.auth is null until authed; authRef always holds MemoryAuthSession.
       if (demo || !auth) return;
       const collabAuth = auth;
@@ -390,7 +445,7 @@ export function useSessionModelAndCollab({
       // Empty composer has no sessionId. Skipping PUT avoids the old asDefault/!sessionId
       // default-write path; first send persists against the minted session id.
       if (!activeId && !asDefault) return;
-      // Solo/team keep the user's pick on a failed save (see keepCollabChoiceOnSaveFailure);
+      // Solo/team/swarm keep the user's pick on a failed save (see keepCollabChoiceOnSaveFailure);
       // only advisor rolls back, so a failing save can never pin the session to advisor.
       // Inline error only (cleared on the next save): an error toast never auto-dismisses.
       const failSave = (msg: string) => {
@@ -449,6 +504,7 @@ export function useSessionModelAndCollab({
     },
     [authorizeSwitch,getSwitchOptions,activeId, agent.id, applyCollabDoc, auth, collabUi, demo, modelId, models, sessions, toast],
   );
+  persistCollabRef.current = persistCollab;
   const setCollabMode = useCallback(
     (mode: CollabMode) => {
       void persistCollab(mode, { asDefault: collabAsDefault });
@@ -496,6 +552,75 @@ export function useSessionModelAndCollab({
       .getCollaborationConfig(collabAuth, activeId)
       .then((doc) => {
         if (!isCurrent()) return;
+        const canMigrateLegacySessionSwarm =
+          Boolean(activeId) &&
+          doc.session.source === "default" &&
+          doc.session.mode === "solo" &&
+          readSessionSwarmMode(activeId) === true;
+        if (canMigrateLegacySessionSwarm && activeId) {
+          clearSessionSwarmMode(activeId);
+          const currentModelId = latestModelIdRef.current;
+          const currentModels = latestModelsRef.current;
+          if (!currentModelId || currentModels.length === 0 || isAntigravityModelForUi(currentModelId, currentModels)) {
+            applyCollabDoc({
+              ...doc,
+              session: { ...doc.session, mode: "swarm", advisorModel: null },
+            });
+            void api
+              .putCollaborationConfig(
+                collabAuth,
+                collaborationPutBody({
+                  sessionId: activeId,
+                  mode: "swarm",
+                  advisorModel: null,
+                  expectedRev: doc.rev,
+                }),
+              )
+              .then((saved) => {
+                if (isCurrent()) applyCollabDoc(saved);
+              })
+              .catch(() => {
+                /* Best-effort one-time legacy migration; keep local swarm mode. */
+              });
+            return;
+          }
+        }
+        const uid = latestUserIdRef.current;
+        const canMigrateLegacyDefaultSwarm =
+          doc.rev === 0 &&
+          doc.defaultMode === "solo" &&
+          doc.session.source === "default" &&
+          doc.session.mode === "solo" &&
+          Boolean(uid) &&
+          !hasMigratedLegacySwarmDefault(uid) &&
+          (readDefaultSwarmMode(uid) === true || latestLegacyDefaultSwarmRef.current === true);
+        if (canMigrateLegacyDefaultSwarm && uid) {
+          markMigratedLegacySwarmDefault(uid);
+          writeDefaultSwarmMode(uid, undefined);
+          applyCollabDoc({
+            ...doc,
+            defaultMode: "swarm",
+            session: { ...doc.session, mode: "swarm", advisorModel: null },
+          });
+          void api
+            .putCollaborationConfig(
+              collabAuth,
+              collaborationPutBody({
+                ...(activeId ? { sessionId: activeId } : {}),
+                mode: "swarm",
+                advisorModel: null,
+                expectedRev: doc.rev,
+                asDefault: true,
+              }),
+            )
+            .then((saved) => {
+              if (isCurrent()) applyCollabDoc(saved);
+            })
+            .catch(() => {
+              /* Best-effort one-time legacy default migration. */
+            });
+          return;
+        }
         applyCollabDoc(doc);
       })
       .catch((err) => {

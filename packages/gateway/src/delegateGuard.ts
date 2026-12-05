@@ -11,6 +11,7 @@ import type { IncomingMessage } from 'node:http'
 import { delegateConcurrencyCap, formatDelegateConcurrencyReject, getDelegateMaxPerParent } from './delegateCapacity.js'
 import type { AgentSession } from './sessionManager.js'
 import { getClientSession } from '@openclaude/storage'
+import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from './agentVisibility.js'
 import { ADVISOR_CONSULT_PARENT_ENGINES, ADVISOR_CONSULT_PARENT_REASON, advisorConsultParentGate } from './advisorMode.js'
 import { parseTrustedCollabParentHeaders } from './bridgeApiAllowlist.js'
 import { getLocalCatalogView } from './modelCatalogClient.js'
@@ -163,11 +164,49 @@ export function _interruptDelegationsForParent(this: DelegateGuardHost, parentSe
   return interrupted
 }
 
-export function _liveMainSessionForClient(this: DelegateGuardHost, sessionId: string, userId: string): AgentSession | undefined {
-  const live = this.sessions.getByKey(`agent:main:webchat:dm:${sessionId}`)
-  if (!live || live.agentId !== 'main') return undefined
-  if (String(live.userId ?? '') !== String(userId)) return undefined
-  return live
+function isEligibleLiveCollabSession(
+  live: AgentSession | undefined,
+  sessionId: string,
+  userId: string,
+  expectedAgentId?: string,
+): live is AgentSession {
+  if (!live || !isTopLevelCollabAgent(live.agentId)) return false
+  if (expectedAgentId && live.agentId !== expectedAgentId) return false
+  if (live.parentSessionKey) return false
+  if (live.sessionKey) {
+    if (!isTopLevelInteractiveSessionKey(live.sessionKey)) return false
+    if (live.sessionKey !== `agent:${live.agentId}:webchat:dm:${sessionId}`) return false
+  }
+  if (String(live.userId ?? '') !== String(userId)) return false
+  return true
+}
+
+export function _liveMainSessionForClient(
+  this: DelegateGuardHost,
+  sessionId: string,
+  userId: string,
+  agentId?: string,
+): AgentSession | undefined {
+  const preferredAgentId =
+    typeof agentId === 'string' && agentId.trim() ? agentId.trim() : undefined
+  if (preferredAgentId) {
+    if (!isTopLevelCollabAgent(preferredAgentId)) return undefined
+    const direct = this.sessions.getByKey(`agent:${preferredAgentId}:webchat:dm:${sessionId}`)
+    return isEligibleLiveCollabSession(direct, sessionId, userId, preferredAgentId)
+      ? direct
+      : undefined
+  }
+  const mainLive = this.sessions.getByKey(`agent:main:webchat:dm:${sessionId}`)
+  if (isEligibleLiveCollabSession(mainLive, sessionId, userId, 'main')) return mainLive
+  if (typeof this.sessions.list === 'function') {
+    const suffix = `:webchat:dm:${sessionId}`
+    for (const entry of this.sessions.list()) {
+      if (!entry.sessionKey.endsWith(suffix) || !isTopLevelCollabAgent(entry.agentId)) continue
+      const candidate = this.sessions.getByKey(entry.sessionKey)
+      if (isEligibleLiveCollabSession(candidate, sessionId, userId)) return candidate
+    }
+  }
+  return undefined
 }
 
 export async function _catalogEngineForModel(this: DelegateGuardHost, modelId: string | undefined): Promise<string | undefined> {
@@ -197,19 +236,22 @@ export async function _parentEngineForCollabSession(this: DelegateGuardHost, inp
   if (bridgeVerified) {
     const trusted = parseTrustedCollabParentHeaders(input.req.headers as Record<string, unknown>)
     if (!trusted || trusted.sessionId !== input.sessionId) return { missing: true }
+    if (!isTopLevelCollabAgent(trusted.agentId)) {
+      return { missing: false, agentId: trusted.agentId, engine: undefined }
+    }
     const fromCatalog = await this._catalogEngineForModel(trusted.modelId)
     return { missing: false, agentId: trusted.agentId, engine: fromCatalog }
   }
-  const live = this._liveMainSessionForClient(input.sessionId, input.userId)
   let stored: { agentId?: string; modelId?: string } | null | undefined
   try {
     stored = await this._loadClientSession(input.sessionId, input.userId)
   } catch {
     stored = undefined
   }
+  const live = this._liveMainSessionForClient(input.sessionId, input.userId, stored?.agentId)
   if (!stored && !live) return { missing: true }
   const agentId = stored?.agentId || live?.agentId
-  if (agentId !== 'main') {
+  if (!isTopLevelCollabAgent(agentId)) {
     return { missing: false, agentId, engine: undefined }
   }
   const storedModel = typeof stored?.modelId === 'string' ? stored.modelId.trim() : ''
