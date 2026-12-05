@@ -1465,8 +1465,8 @@ async function withSessionsBackend<T>(api: Api, config: unknown,
     await migrate("0066_wechat_pointer_outbox_audit.sql", "0078_wechat_outbox_backoff_hol.sql",
       "0134_sessions_master_pg.sql", "0147_lossless_turn_tapes.sql", "0159_goal_state.sql",
       "0157_lossless_runtime_batches.sql");
-    // 0170 alters three billing/observability tables this schema does not otherwise need
-    await pool.query(`CREATE TABLE request_finalize_journal (request_id TEXT PRIMARY KEY);
+    // 0170 alters three billing/observability tables; OCV5-1050 turnRecoveryStore reads request_finalize_journal.ctx
+    await pool.query(`CREATE TABLE request_finalize_journal (request_id TEXT PRIMARY KEY, ctx JSONB NOT NULL DEFAULT '{}'::jsonb);
       CREATE TABLE usage_records (id BIGSERIAL PRIMARY KEY, user_id BIGINT, turn_key TEXT, status TEXT,
         output_tokens BIGINT NOT NULL DEFAULT 0, cache_read_tokens BIGINT NOT NULL DEFAULT 0);
       CREATE TABLE turn_traces (trace_id TEXT PRIMARY KEY)`);
