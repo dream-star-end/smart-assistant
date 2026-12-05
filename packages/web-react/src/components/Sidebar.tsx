@@ -380,7 +380,7 @@ export type SidebarProps = {
   onOpenPalette?: () => void;
   /** 可选：多代理/蜂群协作运行中的会话 id 集合（供顶部活态指挥区识别协作态）。 */
   swarmSessionIds?: ReadonlySet<string>;
-  /** 可选：是否展示侧栏顶部活态指挥区；默认 true（无活态项时自动零占位折叠）。 */
+  /** 可选：是否展示侧栏顶部活态指挥区；默认 false（运行态/未读态已在下方「最近 / 项目」列表行内联展示）。 */
   showLiveActivityStrip?: boolean;
   /** 可选：从待拍板聚合区一键直达实时浏览器接管视口。 */
   onOpenLiveBrowser?: (opts?: PendingDecisionBrowserHandoffOpenOpts) => void;
@@ -471,7 +471,7 @@ export const Sidebar = memo(function Sidebar({
   virtualizeThreshold = VIRTUALIZE_THRESHOLD,
   onOpenPalette,
   swarmSessionIds,
-  showLiveActivityStrip = true,
+  showLiveActivityStrip = false,
   onOpenLiveBrowser,
   defaultViewMode = "recent",
 }: SidebarProps) {
@@ -1454,7 +1454,7 @@ export const Sidebar = memo(function Sidebar({
               isSkillsActive={skillsActive}
               onOpenPlugins={openPlugins}
               isPluginsActive={pluginsActive}
-              onModeChange={() => setWorkspaceModeTick((t) => t + 1)}
+              onCollapsedChange={() => setWorkspaceModeTick((t) => t + 1)}
             />
           );
         })()}

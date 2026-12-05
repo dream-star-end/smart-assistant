@@ -2322,21 +2322,19 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     expect(onOpenSkills).toHaveBeenCalledTimes(1);
     expect(onOpenPlugins).toHaveBeenCalledTimes(1);
 
-    // 双态工作台支持 Bento ↔ Dock 一键切换并持久化到桌面 localStorage（永不隐藏入口，1 步直达）
-    const workspaceToggle = screen.getByTestId("workspace-mode-toggle");
-    expect(workspaceGroup).toHaveAttribute("data-workspace-mode", "bento");
+    // 工作台采用与整栏统一的单色紧凑 2 列网格，支持点击标题收起/展开并持久化到桌面 localStorage
+    const workspaceToggle = screen.getByTestId("workspace-section-toggle");
+    expect(workspaceGroup).toHaveAttribute("data-workspace-collapsed", "false");
     expect(workspaceToggle).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(workspaceToggle);
-    expect(workspaceGroup).toHaveAttribute("data-workspace-mode", "dock");
+    expect(workspaceGroup).toHaveAttribute("data-workspace-collapsed", "true");
     expect(workspaceToggle).toHaveAttribute("aria-expanded", "false");
-    expect(screen.getByTestId("experts-nav")).toBeInTheDocument();
-    expect(screen.getByTestId("skills-nav")).toBeInTheDocument();
-    expect(screen.getByTestId("plugins-nav")).toBeInTheDocument();
-    expect(localStorage.getItem("oc_v5_sidebar_workspace_mode_v1")).toBe("dock");
+    expect(screen.queryByTestId("experts-nav")).toBeNull();
+    expect(localStorage.getItem("oc_v5_sidebar_workspace_collapsed_v1")).toBe("1");
 
-    // 切回 Bento 后验证「专家」「技能」「插件」独立工作区激活态
+    // 再次展开后验证「专家」「技能」「插件」独立工作区激活态
     fireEvent.click(workspaceToggle);
-    expect(workspaceGroup).toHaveAttribute("data-workspace-mode", "bento");
+    expect(workspaceGroup).toHaveAttribute("data-workspace-collapsed", "false");
     rerender(
       <Sidebar
         sessions={sessions}
@@ -2398,9 +2396,9 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     expect(screen.getByTestId("account-menu-settings-shortcut")).toHaveTextContent("Ctrl+Shift+,");
   });
 
-  it("移动端默认紧凑 Dock 态，桌面端默认 Bento 微卡态，双端 localStorage 严格隔离，支持点击一键切换（OCV5-1047）", () => {
-    // 即使桌面端已持久化为 Bento，移动端首次打开仍默认紧凑 Dock（1 步直达）
-    localStorage.setItem("oc_v5_sidebar_workspace_mode_v1", "bento");
+  it("移动端与桌面端工作台均默认展开单色紧凑网格，折叠持久化键双端严格隔离（OCV5-1051）", () => {
+    // 即使桌面端已收起工作台，移动端首次打开仍默认展开（1 步直达）
+    localStorage.setItem("oc_v5_sidebar_workspace_collapsed_v1", "1");
 
     const { unmount } = renderSidebar({
       mobile: true,
@@ -2417,12 +2415,12 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     });
 
     const workspaceGroup = screen.getByTestId("sidebar-group-workspace");
-    const workspaceToggle = screen.getByTestId("workspace-mode-toggle");
+    const workspaceToggle = screen.getByTestId("workspace-section-toggle");
     const projectsToggle = screen.getByTestId("sidebar-projects-toggle");
-    expect(workspaceGroup).toHaveAttribute("data-workspace-mode", "dock");
-    expect(workspaceToggle).toHaveAttribute("aria-expanded", "false");
+    expect(workspaceGroup).toHaveAttribute("data-workspace-collapsed", "false");
+    expect(workspaceToggle).toHaveAttribute("aria-expanded", "true");
     expect(projectsToggle).toHaveAttribute("aria-expanded", "true");
-    // 移动端紧凑 Dock 态 1 步直达，所有工作台入口可见且无探索分组
+    // 移动端工作台 1 步直达，所有工作台入口可见且无探索分组
     expect(screen.queryByTestId("sidebar-group-explore")).toBeNull();
     expect(screen.getByTestId("experts-nav")).toBeInTheDocument();
     expect(screen.getByTestId("skills-nav")).toBeInTheDocument();
@@ -2430,12 +2428,12 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     expect(screen.getByTestId("sites-nav")).toBeInTheDocument();
     expect(screen.getByText("移动端项目")).toBeInTheDocument();
 
-    // 移动端切换为 Bento 卡片，只写入移动端独立存储键，不污染桌面键
+    // 移动端收起工作台，只写入移动端独立存储键，不污染桌面键
     fireEvent.click(workspaceToggle);
-    expect(workspaceGroup).toHaveAttribute("data-workspace-mode", "bento");
-    expect(workspaceToggle).toHaveAttribute("aria-expanded", "true");
-    expect(localStorage.getItem("oc_v5_sidebar_workspace_mode_mobile_v1")).toBe("bento");
-    expect(localStorage.getItem("oc_v5_sidebar_workspace_mode_v1")).toBe("bento");
+    expect(workspaceGroup).toHaveAttribute("data-workspace-collapsed", "true");
+    expect(workspaceToggle).toHaveAttribute("aria-expanded", "false");
+    expect(localStorage.getItem("oc_v5_sidebar_workspace_collapsed_mobile_v1")).toBe("1");
+    expect(localStorage.getItem("oc_v5_sidebar_workspace_collapsed_v1")).toBe("1");
 
     // 移动端点击折叠「项目」大组
     fireEvent.click(projectsToggle);
@@ -2443,7 +2441,8 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     expect(screen.queryByText("移动端项目")).toBeNull();
     unmount();
 
-    // 桌面端依然按桌面存储键默认 Bento，不被移动端状态污染
+    // 桌面端按桌面存储键保持收起态，不被移动端操作污染
+    localStorage.setItem("oc_v5_sidebar_workspace_collapsed_v1", "0");
     renderSidebar({
       projects: [project({ id: "p-desk", name: "桌面端项目" })],
       onCreateProject: () => {},
@@ -2455,8 +2454,8 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
       onOpenMarketplace: () => {},
       defaultViewMode: "projects",
     });
-    expect(screen.getByTestId("sidebar-group-workspace")).toHaveAttribute("data-workspace-mode", "bento");
-    expect(screen.getByTestId("workspace-mode-toggle")).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("sidebar-group-workspace")).toHaveAttribute("data-workspace-collapsed", "false");
+    expect(screen.getByTestId("workspace-section-toggle")).toHaveAttribute("aria-expanded", "true");
     expect(screen.queryByRole("button", { name: "探索" })).toBeNull();
     expect(screen.getByTestId("sites-nav")).toBeInTheDocument();
     const deskProjectsToggle = screen.getByTestId("sidebar-projects-toggle");
@@ -2470,8 +2469,10 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     ).toMatchObject({ projects: true });
   });
 
-  it("视口宽度 <768px（matchMedia 命中）时未传 mobile prop 也自动默认使用紧凑 Dock 态（OCV5-1047）", () => {
+  it("视口宽度 <768px（matchMedia 命中）时未传 mobile prop 也自动读取移动端工作台折叠态（OCV5-1051）", () => {
     const originalMatchMedia = window.matchMedia;
+    localStorage.setItem("oc_v5_sidebar_workspace_collapsed_v1", "1");
+    localStorage.setItem("oc_v5_sidebar_workspace_collapsed_mobile_v1", "0");
     window.matchMedia = vi.fn((query: string) => ({
       matches: query === "(max-width: 767.98px)",
       media: query,
@@ -2489,16 +2490,18 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
         onOpenSites: () => {},
         onOpenMarketplace: () => {},
       });
-      expect(screen.getByTestId("sidebar-group-workspace")).toHaveAttribute("data-workspace-mode", "dock");
-      expect(screen.getByTestId("workspace-mode-toggle")).toHaveAttribute("aria-expanded", "false");
+      expect(screen.getByTestId("sidebar-group-workspace")).toHaveAttribute("data-workspace-collapsed", "false");
+      expect(screen.getByTestId("workspace-section-toggle")).toHaveAttribute("aria-expanded", "true");
       expect(screen.queryByRole("button", { name: "探索" })).toBeNull();
     } finally {
       window.matchMedia = originalMatchMedia;
     }
   });
 
-  it("桌面视口动态缩窄至 <768px 时（matchMedia change）立即同步切换工作台为紧凑 Dock，回到桌面恢复 Bento（OCV5-1047）", () => {
+  it("桌面视口动态缩窄至 <768px 时（matchMedia change）同步切换为移动端工作台折叠态，回到桌面恢复桌面态（OCV5-1051）", () => {
     const originalMatchMedia = window.matchMedia;
+    localStorage.setItem("oc_v5_sidebar_workspace_collapsed_v1", "0");
+    localStorage.setItem("oc_v5_sidebar_workspace_collapsed_mobile_v1", "1");
     let isBelowMd = false;
     const listeners = new Set<() => void>();
     window.matchMedia = vi.fn((query: string) => ({
@@ -2523,24 +2526,24 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
         onOpenSites: () => {},
         onOpenMarketplace: () => {},
       });
-      expect(screen.getByTestId("sidebar-group-workspace")).toHaveAttribute("data-workspace-mode", "bento");
-      expect(screen.getByTestId("workspace-mode-toggle")).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByTestId("sidebar-group-workspace")).toHaveAttribute("data-workspace-collapsed", "false");
+      expect(screen.getByTestId("workspace-section-toggle")).toHaveAttribute("aria-expanded", "true");
       expect(screen.queryByRole("button", { name: "探索" })).toBeNull();
 
       act(() => {
         isBelowMd = true;
         for (const cb of listeners) cb();
       });
-      expect(screen.getByTestId("sidebar-group-workspace")).toHaveAttribute("data-workspace-mode", "dock");
-      expect(screen.getByTestId("workspace-mode-toggle")).toHaveAttribute("aria-expanded", "false");
+      expect(screen.getByTestId("sidebar-group-workspace")).toHaveAttribute("data-workspace-collapsed", "true");
+      expect(screen.getByTestId("workspace-section-toggle")).toHaveAttribute("aria-expanded", "false");
       expect(screen.queryByRole("button", { name: "探索" })).toBeNull();
 
       act(() => {
         isBelowMd = false;
         for (const cb of listeners) cb();
       });
-      expect(screen.getByTestId("sidebar-group-workspace")).toHaveAttribute("data-workspace-mode", "bento");
-      expect(screen.getByTestId("workspace-mode-toggle")).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByTestId("sidebar-group-workspace")).toHaveAttribute("data-workspace-collapsed", "false");
+      expect(screen.getByTestId("workspace-section-toggle")).toHaveAttribute("aria-expanded", "true");
       expect(screen.queryByRole("button", { name: "探索" })).toBeNull();
     } finally {
       window.matchMedia = originalMatchMedia;
@@ -2632,8 +2635,8 @@ it("OD-P1 demo owner stays visible under the same owner filter", () => {
   expect(screen.getByRole("button", { name: "Demo visible" })).toBeInTheDocument();
 });
 
-describe("Sidebar 改版重构（OCV5-1047：去待拍板 / 双态工作台 / 刚完成停留舱 / 最近-项目双视图）", () => {
-  it("默认进入「最近」时间流并显示所属项目微胶囊，支持一键切「项目」视图并持久化，且不再渲染「待拍板」横栏", async () => {
+describe("Sidebar 改版重构（OCV5-1047 / OCV5-1051：去中间进度条 / 单色工作台 / 最近-项目双视图）", () => {
+  it("默认进入「最近」时间流并隐藏冗余中间会话进度条，支持一键切「项目」视图并持久化", async () => {
     const onSelect = vi.fn();
     const onMarkRead = vi.fn();
     const onToggleProjectCollapsed = vi.fn();
@@ -2659,26 +2662,22 @@ describe("Sidebar 改版重构（OCV5-1047：去待拍板 / 双态工作台 / �
       onMarkRead,
     });
 
-    // 1) 彻底不渲染旧「待拍板」横栏
+    // 1) 彻底不渲染旧「待拍板」横栏与冗余中间会话进度停留舱
     expect(screen.queryByTestId("pending-decisions-dock")).toBeNull();
+    expect(screen.queryByTestId("sidebar-live-strip")).toBeNull();
 
-    // 2) 刚完成未查看会话稳稳停留在顶部「动态停留舱」，可一键验收并触发 onMarkRead
-    const liveStrip = await screen.findByTestId("sidebar-live-strip");
-    expect(within(liveStrip).getByTestId("live-strip-filter-unread_done")).toBeInTheDocument();
-    expect(within(liveStrip).getByTestId("live-strip-clear-read")).toBeInTheDocument();
-    fireEvent.click(within(liveStrip).getByRole("button", { name: /刚完成 · 并行跑完的接口压测/ }));
-    expect(onMarkRead).toHaveBeenCalledWith("s-done");
-    expect(onSelect).toHaveBeenCalledWith("s-done");
-
-    // 3) 默认处于「最近」视图，展示跨项目时间分组与项目微胶囊
+    // 2) 默认处于「最近」视图，直接展示运行中/刚完成会话与项目微胶囊，点击即可验收并标已读
     expect(screen.getByTestId("sidebar-view-recent")).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("今天")).toBeInTheDocument();
     expect(screen.getByText("更早")).toBeInTheDocument();
     const projChips = screen.getAllByTestId("session-row-project").map((el) => el.textContent);
     expect(projChips).toContain("核心研发");
     expect(projChips).toContain("闲置项目");
+    fireEvent.click(screen.getByRole("button", { name: "并行跑完的接口压测" }));
+    expect(onMarkRead).toHaveBeenCalledWith("s-done");
+    expect(onSelect).toHaveBeenCalledWith("s-done");
 
-    // 4) 一键切到「项目」视图：持久化、活跃项目上浮、折叠态同时显示蓝(运行)+绿(刚完成)双角标
+    // 3) 一键切到「项目」视图：持久化、活跃项目上浮、折叠态同时显示蓝(运行)+绿(刚完成)双角标
     fireEvent.click(screen.getByTestId("sidebar-view-projects"));
     expect(screen.getByTestId("sidebar-view-projects")).toHaveAttribute("aria-selected", "true");
     expect(localStorage.getItem("oc_v5_sidebar_view_mode_v1")).toBe("projects");
@@ -2687,7 +2686,7 @@ describe("Sidebar 改版重构（OCV5-1047：去待拍板 / 双态工作台 / �
     expect(activeProjRow.querySelector("[data-project-running='1']")).not.toBeNull();
     expect(activeProjRow.querySelector("[data-project-unread-done='1']")).not.toBeNull();
 
-    // 5) 支持一键展开全部项目
+    // 4) 支持一键展开全部项目
     fireEvent.click(screen.getByTestId("sidebar-toggle-all-projects"));
     expect(onToggleProjectCollapsed).toHaveBeenCalledWith("p-done");
     expect(onToggleProjectCollapsed).toHaveBeenCalledWith("p-idle");

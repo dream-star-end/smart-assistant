@@ -247,19 +247,32 @@ describe("LiveActivityStrip", () => {
     expect(onSelect).toHaveBeenLastCalledWith("s-done");
   });
 
-  it("接入 Sidebar 后：运行中会话展示动态停留舱且不渲染待拍板横栏；搜索时自动让位隐藏", async () => {
-    // 注：Sidebar.tsx 的 hasLiveCandidate 尚未纳入 unreadIds（留待 Sidebar.tsx 集成更新），
-    // 此处锁定运行中挂载、无 pending-decisions-dock 及搜索让位契约。
+  it("接入 Sidebar 后：默认隐藏动态停留舱；显式开启 showLiveActivityStrip 时按需展示并在搜索时自动让位", async () => {
     const onSelect = vi.fn();
     const liveSessions = [
       makeSession({ id: "s-live", title: "正在编译内核", runState: "running" }),
       makeSession({ id: "s-done", title: "刚跑完的测试", lastOutcome: "completed", unread: true }),
     ];
-    render(
+    const { rerender } = render(
       <Sidebar
         sessions={liveSessions}
         unreadIds={new Set(["s-done"])}
         user={USER}
+        onSelect={onSelect}
+        onNew={vi.fn()}
+        onRename={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId("sidebar-live-strip")).toBeNull();
+    expect(screen.queryByTestId("pending-decisions-dock")).toBeNull();
+
+    rerender(
+      <Sidebar
+        sessions={liveSessions}
+        unreadIds={new Set(["s-done"])}
+        user={USER}
+        showLiveActivityStrip
         onSelect={onSelect}
         onNew={vi.fn()}
         onRename={vi.fn()}
