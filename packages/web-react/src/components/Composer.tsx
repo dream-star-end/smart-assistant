@@ -1727,9 +1727,9 @@ export function Composer({
           data-testid="composer-shell"
           data-swarm={swarmMode ? "true" : undefined}
           className={cn(
-            "oc-composer-tray rounded-xl2 p-1",
+            "oc-composer-tray rounded-[22px] p-1",
             !hasGuaranteedTray &&
-              "has-[[data-testid=composer-project-slot]:empty]:border-transparent has-[[data-testid=composer-project-slot]:empty]:bg-transparent has-[[data-testid=composer-project-slot]:empty]:p-0",
+              "has-[[data-testid=composer-project-slot]:empty]:border-transparent has-[[data-testid=composer-project-slot]:empty]:bg-transparent has-[[data-testid=composer-project-slot]:empty]:p-0 has-[[data-testid=composer-project-slot]:empty]:shadow-none",
             dragActive && "ring-2 ring-ring",
           )}
           {...shellDragProps}
@@ -1740,7 +1740,7 @@ export function Composer({
           />
           <div
             data-swarm={swarmMode ? "true" : undefined}
-            className="oc-composer-dock rounded-2xl bg-surface"
+            className="oc-composer-dock rounded-[18px] bg-surface"
           >
             {dockBody}
           </div>

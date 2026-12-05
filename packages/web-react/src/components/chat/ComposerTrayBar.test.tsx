@@ -164,4 +164,34 @@ describe("ComposerTrayBar", () => {
     expect(reopenedToggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByTestId("composer-tray-item-goal")).toBeNull();
   });
+
+  test("移动端视觉精巧守卫：action 胶囊保持紧凑高度并用伪元素扩充触屏热区，主标签优先不被副文案挤压", () => {
+    render(
+      <ComposerTrayBar
+        items={[
+          {
+            id: "swarm-mode",
+            priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE,
+            tone: "accent",
+            label: "蜂群模式",
+            detail: "多成员并行协作说明文案非常长时也不应截断主标签",
+            action: {
+              label: "剧本模板",
+              onClick: vi.fn(),
+              testId: "compact-action-btn",
+            },
+            onDismiss: vi.fn(),
+          },
+        ]}
+      />,
+    );
+
+    const actionBtn = screen.getByTestId("compact-action-btn");
+    expect(actionBtn.className).toContain("h-6");
+    expect(actionBtn.className).not.toContain("[@media(hover:none)]:min-h-9");
+    expect(actionBtn.className).toContain("[@media(hover:none)]:before:-inset-y-1.5");
+
+    const labelEl = screen.getByText("蜂群模式");
+    expect(labelEl.className).toContain("shrink-0");
+  });
 });

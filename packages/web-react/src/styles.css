@@ -279,15 +279,20 @@ body { background: var(--bg); color: var(--fg); font-family: var(--font-sans); f
   .oc-callout-danger { --_co: var(--danger); --_co-bg: 5%; --_co-bd: 22%; --_co-dbg: 9.5%; --_co-dbd: 26%; }
   .oc-callout-info, .oc-callout-success, .oc-callout-warning, .oc-callout-danger { background-color: color-mix(in srgb, var(--_co) var(--_co-bg), var(--surface)); border-color: color-mix(in srgb, var(--_co) var(--_co-bd), transparent); box-shadow: none; }
   .dark :is(.oc-callout-info, .oc-callout-success, .oc-callout-warning, .oc-callout-danger) { background-color: color-mix(in srgb, var(--_co) var(--_co-dbg), var(--surface)); border-color: color-mix(in srgb, var(--_co) var(--_co-dbd), transparent); box-shadow: none; }
-  /* Manus 2.0 双层悬浮托盘输入舱：外层柔和浅雾托盘(22px) + 内层纯白悬浮主舱(超轻多层弥散阴影) */
-  .oc-composer-tray { background-color: color-mix(in srgb, var(--fg) 3.2%, var(--bg)); border: 1px solid var(--border); border-radius: 22px; }
-  .dark .oc-composer-tray { background-color: color-mix(in srgb, var(--fg) 4%, var(--sidebar)); border-color: var(--border); }
-  .oc-composer-dock { background-color: var(--surface); border: 1px solid color-mix(in srgb, var(--fg) 8%, transparent); border-radius: 22px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.03), 0 1px 3px rgba(0, 0, 0, 0.04); transition: border-color 160ms var(--ease-standard), box-shadow 180ms var(--ease-standard), background-color 150ms var(--ease-standard); }
-  .oc-composer-dock:focus-within { border-color: color-mix(in srgb, var(--fg) 18%, transparent); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.055), 0 2px 6px rgba(0, 0, 0, 0.045); }
-  .dark .oc-composer-dock { background-color: var(--surface); border-color: color-mix(in srgb, var(--fg) 11%, transparent); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42), 0 1px 3px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.05); }
-  .dark .oc-composer-dock:focus-within { border-color: color-mix(in srgb, var(--accent) 42%, var(--border-strong)); box-shadow: 0 14px 36px -4px rgba(0, 0, 0, 0.58), 0 2px 6px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.07); }
-  .oc-composer-dock[data-swarm="true"] { border-color: color-mix(in srgb, var(--accent) 34%, var(--border-strong)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 14%, transparent), var(--shadow-soft); }
-  .dark .oc-composer-dock[data-swarm="true"] { border-color: color-mix(in srgb, var(--accent) 42%, var(--border-strong)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent), var(--shadow-soft); }
+  .oc-composer-tray{background:color-mix(in srgb,var(--fg) 2.4%,var(--bg));border:1px solid color-mix(in srgb,var(--fg) 7.5%,transparent);border-radius:22px;box-shadow:inset 0 1px 0 rgba(255,255,255,.72),0 6px 20px -10px rgba(0,0,0,.05)}
+  .dark .oc-composer-tray{background:color-mix(in srgb,var(--fg) 3.8%,var(--sidebar));border-color:color-mix(in srgb,var(--fg) 9%,transparent);box-shadow:inset 0 1px 0 rgba(255,255,255,.045)}
+  .oc-composer-tray[data-swarm="true"]{background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 6.5%,var(--surface)),color-mix(in srgb,var(--accent) 2.2%,var(--bg)));border-color:color-mix(in srgb,var(--accent) 20%,var(--border))}
+  .dark .oc-composer-tray[data-swarm="true"]{background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 12%,var(--surface)),color-mix(in srgb,var(--accent) 4.5%,var(--sidebar)));border-color:color-mix(in srgb,var(--accent) 28%,var(--border))}
+  .oc-composer-dock{background:var(--surface);border:1px solid color-mix(in srgb,var(--fg) 8%,transparent);border-radius:22px;box-shadow:0 12px 32px rgba(0,0,0,.03),0 1px 3px rgba(0,0,0,.04);transition:border-color .16s var(--ease-standard),box-shadow .18s var(--ease-standard),background-color .15s var(--ease-standard)}
+  .oc-composer-dock:focus-within{border-color:color-mix(in srgb,var(--fg) 18%,transparent);box-shadow:0 12px 32px rgba(0,0,0,.055),0 2px 6px rgba(0,0,0,.045)}
+  .dark .oc-composer-dock{border-color:color-mix(in srgb,var(--fg) 11%,transparent);box-shadow:0 12px 32px rgba(0,0,0,.42),0 1px 3px rgba(0,0,0,.34),inset 0 1px 0 rgba(255,255,255,.05)}
+  .dark .oc-composer-dock:focus-within{border-color:color-mix(in srgb,var(--accent) 42%,var(--border-strong));box-shadow:0 14px 36px -4px rgba(0,0,0,.58),0 2px 6px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.07)}
+  .oc-composer-dock[data-swarm="true"]{border-color:color-mix(in srgb,var(--accent) 34%,var(--border-strong));box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 14%,transparent),var(--shadow-soft)}
+  .dark .oc-composer-dock[data-swarm="true"]{border-color:color-mix(in srgb,var(--accent) 42%,var(--border-strong));box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 18%,transparent),var(--shadow-soft)}
+  .oc-composer-tray>.oc-composer-dock{box-shadow:0 1px 2px rgba(0,0,0,.035),0 4px 12px -4px rgba(0,0,0,.03)}
+  .oc-composer-tray>.oc-composer-dock[data-swarm="true"]{border-color:color-mix(in srgb,var(--accent) 16%,var(--border));box-shadow:0 1px 2px rgba(0,0,0,.03),0 4px 12px -4px color-mix(in srgb,var(--accent) 9%,transparent)}
+  .oc-composer-tray>.oc-composer-dock[data-swarm="true"]:focus-within{border-color:color-mix(in srgb,var(--accent) 36%,var(--border))}
+  .dark .oc-composer-tray>.oc-composer-dock[data-swarm="true"]{border-color:color-mix(in srgb,var(--accent) 24%,var(--border));box-shadow:0 2px 10px rgba(0,0,0,.34),inset 0 1px 0 rgba(255,255,255,.05)}
   /* OCV5-1048 新会话方案 A · 极简聚焦：实墨微标、单色发丝意图胶囊、智能模板抽屉与移动拇指区轻卡 */
   .oc-starter-mark { background-color: var(--primary); color: var(--primary-fg); box-shadow: 0 6px 16px -6px color-mix(in srgb, var(--fg) 26%, transparent); }
   .dark .oc-starter-mark { box-shadow: 0 6px 18px -6px color-mix(in srgb, var(--bg) 70%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.05); }
