@@ -64,16 +64,12 @@ import {
 } from "./chat/composerTray";
 import {
   availableSlashCommands,
-  captureInterruptedComposerPrompt,
   clipboardFiles,
-  consumeInterruptedComposerPromptIntoDraft,
   findPlaybookPlaceholderRange,
   finiteAttachmentBytes,
   isImeComposing,
   isVoiceRecordingSupported,
   mediaKindOf,
-  readComposerSteeringView,
-  recordComposerSubmittedPrompt,
   tryRunLocalComposerSlashCommand,
 } from "./chat/composerSteeringHelper";
 import { preloadSwarmViews, SwarmPlaybookPopoverLazy } from "./chat/lazyTimelineCards";
@@ -787,19 +783,6 @@ export function Composer({
   );
 
   const submitOwnerKey = draftKey ?? "__default__";
-  const [, bumpSteeringTick] = useState(0);
-  const steering = readComposerSteeringView({ draftKey, busy, stopping, disabled });
-  const recordSubmittedSteering = (key: string | undefined, submittedText: string) => {
-    recordComposerSubmittedPrompt(key, submittedText, { queuedWhileBusy: Boolean(busy) });
-    bumpSteeringTick((n) => n + 1);
-  };
-  const handleRecoverInterrupted = () => {
-    const res = consumeInterruptedComposerPromptIntoDraft(draftKey, value);
-    if (!res.consumed) return;
-    setValue(res.mergedDraft);
-    bumpSteeringTick((n) => n + 1);
-    requestAnimationFrame(() => ref.current?.focus());
-  };
   const submittingKeysRef = useRef<Set<string>>(new Set());
   const [submittingKeys, setSubmittingKeys] = useState<ReadonlySet<string>>(() => new Set());
   const submitting = submittingKeys.has(submitOwnerKey);
@@ -951,7 +934,6 @@ export function Composer({
     const finish = (sent: unknown) => {
       resetSubmit();
       if (sent === false) return;
-      recordSubmittedSteering(snapshot.draftKey, text);
       onAccepted?.();
       clearSubmittedDraft(true);
     };
@@ -1006,8 +988,6 @@ export function Composer({
 
   const handleStopTurn = () => {
     if (stopping || disabled) return;
-    captureInterruptedComposerPrompt(draftKey, lastUserText);
-    bumpSteeringTick((n) => n + 1);
     onStop?.();
   };
 
@@ -1511,8 +1491,6 @@ export function Composer({
       )}
       {/* 输入区上方轻提示条：承接停止/上传状态、超长草稿与字数，确保 375px 底栏发送键永不溢出。 */}
       <ComposerStatusStrip
-        steering={steering}
-        onRecoverInterrupted={handleRecoverInterrupted}
         stopping={stopping}
         attachFailed={attachFailed}
         uploading={uploading}

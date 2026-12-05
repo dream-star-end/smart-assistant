@@ -1,162 +1,10 @@
 /**
- * Pure helpers & session-scoped Stop-interrupt recovery state for
- * `Composer.tsx` (OCV5-933 / OCV5-943).
- *
- * When a user explicitly clicks Stop to interrupt an active turn, records
- * the interrupted turn's user requirement per session (`draftKey`) and
- * exposes a one-click capsule ("带入上轮未完要求") to merge it cleanly into
- * the current draft without losing prior context.
+ * Pure helpers for `Composer.tsx` (slash commands, attachment/media parsing,
+ * voice/IME detection, and playbook placeholder selection).
  */
 import type { MediaRef } from "../../lib/chat/frames";
 import { clearDraft } from "../../lib/composerDraft";
 import { parseQuickAskSlashCommand } from "../../lib/quickAskSession";
-
-export const COMPOSER_RECOVER_INTERRUPTED_LABEL = "带入上轮未完要求";
-
-const MAX_TRACKED_OWNERS = 64;
-
-interface OwnerSteeringSlot {
-  activeTurnPrompt: string | null;
-  interruptedPrompt: string | null;
-}
-
-const steeringByOwner = new Map<string, OwnerSteeringSlot>();
-
-export function normalizeComposerOwnerKey(draftKey?: string): string {
-  const trimmed = draftKey?.trim();
-  return trimmed ? trimmed : "__default__";
-}
-
-function touchSlot(ownerKey: string): OwnerSteeringSlot {
-  const existing = steeringByOwner.get(ownerKey);
-  if (existing) {
-    steeringByOwner.delete(ownerKey);
-    steeringByOwner.set(ownerKey, existing);
-    return existing;
-  }
-  const created: OwnerSteeringSlot = {
-    activeTurnPrompt: null,
-    interruptedPrompt: null,
-  };
-  steeringByOwner.set(ownerKey, created);
-  while (steeringByOwner.size > MAX_TRACKED_OWNERS) {
-    const oldest = steeringByOwner.keys().next().value;
-    if (oldest === undefined) break;
-    steeringByOwner.delete(oldest);
-  }
-  return created;
-}
-
-/**
- * Record the user prompt accepted for a turn. When `queuedWhileBusy` is true
- * and an active turn prompt already exists, keep the primary in-flight prompt
- * while appending the queued supplement so Stop captures the full intent.
- */
-export function recordComposerSubmittedPrompt(
-  draftKey: string | undefined,
-  text: string,
-  opts?: { queuedWhileBusy?: boolean },
-): void {
-  const clean = text.trim();
-  if (!clean) return;
-  const ownerKey = normalizeComposerOwnerKey(draftKey);
-  const slot = touchSlot(ownerKey);
-  if (opts?.queuedWhileBusy && slot.activeTurnPrompt) {
-    if (!slot.activeTurnPrompt.includes(clean)) {
-      slot.activeTurnPrompt = `${slot.activeTurnPrompt}\n${clean}`;
-    }
-    return;
-  }
-  slot.activeTurnPrompt = clean;
-  slot.interruptedPrompt = null;
-}
-
-/**
- * Capture the interrupted turn's user prompt when the user actively clicks Stop.
- * Prefers the tracked active-turn submission for this `draftKey`, falling back
- * to `lastUserText` from the session timeline when the page reloaded mid-turn.
- */
-export function captureInterruptedComposerPrompt(
-  draftKey: string | undefined,
-  fallbackLastUserText?: string,
-): string | null {
-  const ownerKey = normalizeComposerOwnerKey(draftKey);
-  const slot = touchSlot(ownerKey);
-  const candidate = (slot.activeTurnPrompt ?? fallbackLastUserText ?? "").trim();
-  if (!candidate) return null;
-  slot.interruptedPrompt = candidate;
-  return candidate;
-}
-
-export function peekInterruptedComposerPrompt(draftKey?: string): string | null {
-  const ownerKey = normalizeComposerOwnerKey(draftKey);
-  return steeringByOwner.get(ownerKey)?.interruptedPrompt ?? null;
-}
-
-export function dismissInterruptedComposerPrompt(draftKey?: string): void {
-  const ownerKey = normalizeComposerOwnerKey(draftKey);
-  const slot = steeringByOwner.get(ownerKey);
-  if (slot) slot.interruptedPrompt = null;
-}
-
-export function mergeInterruptedPromptIntoDraft(
-  currentDraft: string,
-  interruptedPrompt: string,
-): string {
-  const cleanInterrupted = interruptedPrompt.trim();
-  if (!cleanInterrupted) return currentDraft;
-  if (currentDraft.trim().length === 0) return cleanInterrupted;
-  if (currentDraft.includes(cleanInterrupted)) return currentDraft;
-  return `${cleanInterrupted}\n\n${currentDraft.trimStart()}`;
-}
-
-export function consumeInterruptedComposerPromptIntoDraft(
-  draftKey: string | undefined,
-  currentDraft: string,
-): { mergedDraft: string; consumed: string | null } {
-  const ownerKey = normalizeComposerOwnerKey(draftKey);
-  const slot = steeringByOwner.get(ownerKey);
-  const interrupted = slot?.interruptedPrompt?.trim() ?? "";
-  if (!interrupted) {
-    return { mergedDraft: currentDraft, consumed: null };
-  }
-  if (slot) slot.interruptedPrompt = null;
-  return {
-    mergedDraft: mergeInterruptedPromptIntoDraft(currentDraft, interrupted),
-    consumed: interrupted,
-  };
-}
-
-export function shouldShowInterruptedRecoveryPill(opts: {
-  busy?: boolean;
-  stopping?: boolean;
-  disabled?: boolean;
-  interruptedPrompt: string | null;
-}): boolean {
-  if (opts.disabled || !opts.interruptedPrompt) return false;
-  return !opts.busy || Boolean(opts.stopping);
-}
-
-export interface ComposerSteeringView {
-  interruptedPrompt: string | null;
-  showInterruptedPill: boolean;
-}
-
-export function readComposerSteeringView(opts: {
-  draftKey?: string;
-  busy?: boolean;
-  stopping?: boolean;
-  disabled?: boolean;
-}): ComposerSteeringView {
-  const interruptedPrompt = peekInterruptedComposerPrompt(opts.draftKey);
-  return {
-    interruptedPrompt,
-    showInterruptedPill: shouldShowInterruptedRecoveryPill({
-      ...opts,
-      interruptedPrompt,
-    }),
-  };
-}
 
 export function tryRunLocalComposerSlashCommand(opts: {
   typed: boolean;
@@ -202,10 +50,6 @@ export function tryRunLocalComposerSlashCommand(opts: {
     return true;
   }
   return false;
-}
-
-export function resetComposerSteeringStateForTests(): void {
-  steeringByOwner.clear();
 }
 
 export type SlashCommandDef = {

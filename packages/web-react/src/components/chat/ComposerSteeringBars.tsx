@@ -1,32 +1,4 @@
 import { cn } from "../../lib/utils";
-import {
-  COMPOSER_RECOVER_INTERRUPTED_LABEL,
-  type ComposerSteeringView,
-} from "./composerSteeringHelper";
-
-type ComposerSteeringPillsProps = {
-  steering: ComposerSteeringView;
-  onRecoverInterrupted: () => void;
-};
-
-function ComposerSteeringPills({
-  steering,
-  onRecoverInterrupted,
-}: ComposerSteeringPillsProps) {
-  if (!steering.showInterruptedPill) return null;
-  return (
-    <button
-      type="button"
-      data-product-control
-      data-testid="composer-recover-interrupted-pill"
-      title={steering.interruptedPrompt ?? undefined}
-      onClick={onRecoverInterrupted}
-      className="oc-btn-tactile oc-btn-secondary-craft oc-spring-press inline-flex min-h-7 shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-caption font-medium text-accent [@media(hover:none)]:min-h-10"
-    >
-      {COMPOSER_RECOVER_INTERRUPTED_LABEL}
-    </button>
-  );
-}
 
 type ComposerRuntimeNoticesProps = {
   stopping?: boolean;
@@ -81,8 +53,6 @@ function ComposerRuntimeNotices({
 }
 
 export type ComposerStatusStripProps = {
-  steering: ComposerSteeringView;
-  onRecoverInterrupted: () => void;
   stopping?: boolean;
   attachFailed: boolean;
   uploading: boolean;
@@ -91,8 +61,6 @@ export type ComposerStatusStripProps = {
 };
 
 export function ComposerStatusStrip({
-  steering,
-  onRecoverInterrupted,
   stopping,
   attachFailed,
   uploading,
@@ -102,7 +70,7 @@ export function ComposerStatusStrip({
   const hasRuntimeStatus = Boolean(
     stopping || attachFailed || uploading || draftVolatile || valueLength > 2000,
   );
-  if (!steering.showInterruptedPill && !hasRuntimeStatus) {
+  if (!hasRuntimeStatus) {
     return null;
   }
 
@@ -111,10 +79,6 @@ export function ComposerStatusStrip({
       data-testid="composer-status-strip"
       className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b border-border/40 px-3.5 py-1.5 text-caption"
     >
-      <ComposerSteeringPills
-        steering={steering}
-        onRecoverInterrupted={onRecoverInterrupted}
-      />
       <ComposerRuntimeNotices
         stopping={stopping}
         attachFailed={attachFailed}
