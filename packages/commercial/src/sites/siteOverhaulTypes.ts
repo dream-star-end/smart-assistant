@@ -727,6 +727,40 @@ function parseVisitorAiThinking(raw: unknown): SiteVisitorAiThinking | undefined
   throw new SitesError('INVALID_INPUT', 'thinking.type 仅支持 disabled / adaptive / enabled', 400)
 }
 
+function parseVisitorAiModel(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined
+  if (typeof raw !== 'string' || !MODEL_NAME_RE.test(raw.trim())) {
+    throw new SitesError('INVALID_INPUT', 'model 格式不合法', 400)
+  }
+  return raw.trim()
+}
+
+function parseVisitorAiMaxTokens(body: Record<string, unknown>): number | undefined {
+  const rawMax = body.maxTokens ?? body.max_tokens ?? body.max_completion_tokens
+  if (rawMax === undefined || rawMax === null) return undefined
+  if (typeof rawMax !== 'number' || !Number.isFinite(rawMax)) {
+    throw new SitesError('INVALID_INPUT', 'max_tokens 必须是数字', 400)
+  }
+  return Math.max(1, Math.min(SITE_VISITOR_MAX_TOKENS_CEILING, Math.trunc(rawMax)))
+}
+
+function parseVisitorAiTemperature(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    throw new SitesError('INVALID_INPUT', 'temperature 必须是数字', 400)
+  }
+  return Math.max(0, Math.min(2, raw))
+}
+
+function parseVisitorAiReasoningEffort(body: Record<string, unknown>): SiteVisitorAiReasoningEffort | undefined {
+  const rawEffort = body.reasoningEffort ?? body.reasoning_effort
+  if (rawEffort === undefined || rawEffort === null || rawEffort === '') return undefined
+  if (typeof rawEffort !== 'string' || !VALID_REASONING_EFFORTS.has(rawEffort.trim() as SiteVisitorAiReasoningEffort)) {
+    throw new SitesError('INVALID_INPUT', 'reasoning_effort 仅支持 low / medium / high / xhigh / max', 400)
+  }
+  return rawEffort.trim() as SiteVisitorAiReasoningEffort
+}
+
 export function parseVisitorAiParams(body: Record<string, unknown>): {
   messages: SiteVisitorAiMessage[]
   model?: string
@@ -736,37 +770,13 @@ export function parseVisitorAiParams(body: Record<string, unknown>): {
   reasoningEffort?: SiteVisitorAiReasoningEffort
   stream: boolean
 } {
-  const messages = parseVisitorAiMessages(body.messages)
-  let model: string | undefined
-  if (body.model !== undefined && body.model !== null && body.model !== '') {
-    if (typeof body.model !== 'string' || !MODEL_NAME_RE.test(body.model.trim())) {
-      throw new SitesError('INVALID_INPUT', 'model 格式不合法', 400)
-    }
-    model = body.model.trim()
+  return {
+    messages: parseVisitorAiMessages(body.messages),
+    model: parseVisitorAiModel(body.model),
+    maxTokens: parseVisitorAiMaxTokens(body),
+    temperature: parseVisitorAiTemperature(body.temperature),
+    thinking: parseVisitorAiThinking(body.thinking),
+    reasoningEffort: parseVisitorAiReasoningEffort(body),
+    stream: body.stream === true,
   }
-  let maxTokens: number | undefined
-  const rawMax = body.maxTokens ?? body.max_tokens ?? body.max_completion_tokens
-  if (rawMax !== undefined && rawMax !== null) {
-    if (typeof rawMax !== 'number' || !Number.isFinite(rawMax)) {
-      throw new SitesError('INVALID_INPUT', 'max_tokens 必须是数字', 400)
-    }
-    maxTokens = Math.max(1, Math.min(SITE_VISITOR_MAX_TOKENS_CEILING, Math.trunc(rawMax)))
-  }
-  let temperature: number | undefined
-  if (body.temperature !== undefined && body.temperature !== null) {
-    if (typeof body.temperature !== 'number' || !Number.isFinite(body.temperature)) {
-      throw new SitesError('INVALID_INPUT', 'temperature 必须是数字', 400)
-    }
-    temperature = Math.max(0, Math.min(2, body.temperature))
-  }
-  const thinking = parseVisitorAiThinking(body.thinking)
-  let reasoningEffort: SiteVisitorAiReasoningEffort | undefined
-  const rawEffort = body.reasoningEffort ?? body.reasoning_effort
-  if (rawEffort !== undefined && rawEffort !== null && rawEffort !== '') {
-    if (typeof rawEffort !== 'string' || !VALID_REASONING_EFFORTS.has(rawEffort.trim() as SiteVisitorAiReasoningEffort)) {
-      throw new SitesError('INVALID_INPUT', 'reasoning_effort 仅支持 low / medium / high / xhigh / max', 400)
-    }
-    reasoningEffort = rawEffort.trim() as SiteVisitorAiReasoningEffort
-  }
-  return { messages, model, maxTokens, temperature, thinking, reasoningEffort, stream: body.stream === true }
 }

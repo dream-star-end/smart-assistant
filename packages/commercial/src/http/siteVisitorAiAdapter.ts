@@ -52,75 +52,80 @@ interface NativeOutputLimitSpec {
   readonly contextBound?: boolean
 }
 
+const NATIVE_EXACT_OUTPUT_LIMITS: Readonly<Record<string, NativeOutputLimitSpec>> = {
+  'deepseek-chat': { maxOutput: 8_192 },
+  'deepseek-reasoner': { maxOutput: 65_536 },
+  'deepseek-flash': { maxOutput: 384_000 },
+  'kimi-k2.7-code': { maxOutput: 32_768 },
+  'kimi-k2.7-code-go': { maxOutput: 32_768 },
+  'kimi-k2.5': { maxOutput: 65_536 },
+  'k3-256k': { maxOutput: 262_144, contextBound: true },
+  'minimax-m4': { maxOutput: 262_144 },
+  'oc-catalog-canary-glm52': { maxOutput: 131_072 },
+  'box-api-claude-haiku-4-5': { maxOutput: 64_000 },
+}
+
+const NATIVE_PREFIX_OUTPUT_LIMITS: ReadonlyArray<readonly [string, NativeOutputLimitSpec]> = [
+  ['deepseek-v4-flash', { maxOutput: 384_000 }],
+  ['deepseek-v4.1-flash', { maxOutput: 384_000 }],
+  ['deepseek-v4-pro', { maxOutput: 384_000 }],
+  ['kimi-k2.6', { maxOutput: 65_536 }],
+  ['kimi-k3', { maxOutput: 1_048_576, contextBound: true }],
+  ['k3.1-pro', { maxOutput: 1_048_576, contextBound: true }],
+  ['minimax-m4-', { maxOutput: 262_144 }],
+  ['minimax-m3.1-flash', { maxOutput: 524_288 }],
+  ['minimax-m3', { maxOutput: 131_072 }],
+  ['minimax-m2', { maxOutput: 131_072 }],
+  ['glm-5', { maxOutput: 131_072 }],
+  ['qwen3.8-max', { maxOutput: 131_072 }],
+  ['qwen3.8-flash', { maxOutput: 131_072 }],
+  ['qwen3.7-plus', { maxOutput: 65_536 }],
+  ['qwen3.7-max', { maxOutput: 65_536 }],
+  ['gemini-4-', { maxOutput: 65_536 }],
+  ['gemini-3', { maxOutput: 65_536 }],
+  ['box-api-claude-', { maxOutput: 128_000 }],
+  ['box-claude-', { maxOutput: 128_000 }],
+  ['box-gpt-', { maxOutput: 128_000 }],
+  ['gpt-6', { maxOutput: 128_000 }],
+  ['gpt-5', { maxOutput: 128_000 }],
+  ['opencode-grok-', { maxOutput: 128_000 }],
+  ['grok-', { maxOutput: 128_000 }],
+]
+
+const NATIVE_SUBSTRING_OUTPUT_LIMITS: ReadonlyArray<readonly [string, NativeOutputLimitSpec]> = [
+  ['claude-opus-4-6', { maxOutput: 128_000 }],
+  ['claude-opus-4-7', { maxOutput: 128_000 }],
+  ['claude-opus-4-8', { maxOutput: 128_000 }],
+  ['claude-sonnet-4-6', { maxOutput: 128_000 }],
+  ['claude-haiku-5-5', { maxOutput: 128_000 }],
+  ['claude-opus-5', { maxOutput: 128_000 }],
+  ['claude-sonnet-5', { maxOutput: 128_000 }],
+  ['claude-opus-4-5', { maxOutput: 64_000 }],
+  ['claude-sonnet-4-5', { maxOutput: 64_000 }],
+  ['claude-haiku-4-5', { maxOutput: 64_000 }],
+  ['claude-3-7-sonnet', { maxOutput: 64_000 }],
+  ['claude-sonnet-4', { maxOutput: 64_000 }],
+  ['claude-opus-4-1', { maxOutput: 32_000 }],
+  ['claude-opus-4', { maxOutput: 32_000 }],
+  ['claude-3-5-sonnet', { maxOutput: 8_192 }],
+  ['claude-3-5-haiku', { maxOutput: 8_192 }],
+  ['claude-3-sonnet', { maxOutput: 8_192 }],
+  ['claude-3-opus', { maxOutput: 4_096 }],
+  ['claude-3-haiku', { maxOutput: 4_096 }],
+]
+
 export function resolveNativeMaxOutputTokens(model: string): NativeOutputLimitSpec | null {
   const m = model.trim().toLowerCase()
   if (!m) return null
   // Align with OpenCode Go Chat/Responses bridges so preCheck reservation matches actual upstream cap.
   if (Object.hasOwn(OPENCODE_GO_CHAT_MODELS, m)) return { maxOutput: OPENAI_CHAT_GO_MAX_TOKENS }
   if (Object.hasOwn(OPENCODE_GO_RESPONSES_MODELS, m)) return { maxOutput: OPENAI_RESPONSES_GO_MAX_TOKENS }
-  if (m === 'deepseek-chat') return { maxOutput: 8_192 }
-  if (m === 'deepseek-reasoner') return { maxOutput: 65_536 }
-  if (
-    m === 'deepseek-flash' ||
-    m.startsWith('deepseek-v4-flash') ||
-    m.startsWith('deepseek-v4.1-flash') ||
-    m.startsWith('deepseek-v4-pro')
-  ) {
-    return { maxOutput: 384_000 }
+  if (Object.hasOwn(NATIVE_EXACT_OUTPUT_LIMITS, m)) return NATIVE_EXACT_OUTPUT_LIMITS[m]!
+  for (const [prefix, spec] of NATIVE_PREFIX_OUTPUT_LIMITS) {
+    if (m.startsWith(prefix)) return spec
   }
-  if (m === 'kimi-k2.7-code' || m === 'kimi-k2.7-code-go') return { maxOutput: 32_768 }
-  if (m === 'kimi-k2.5' || m.startsWith('kimi-k2.6')) return { maxOutput: 65_536 }
-  if (m === 'k3-256k') return { maxOutput: 262_144, contextBound: true }
-  if (m.startsWith('kimi-k3') || m.startsWith('k3.1-pro')) {
-    return { maxOutput: 1_048_576, contextBound: true }
-  }
-  if (m === 'minimax-m4' || m.startsWith('minimax-m4-')) return { maxOutput: 262_144 }
-  if (m.startsWith('minimax-m3.1-flash')) return { maxOutput: 524_288 }
-  if (m.startsWith('minimax-m3') || m.startsWith('minimax-m2')) return { maxOutput: 131_072 }
-  if (m.startsWith('glm-5') || m === 'oc-catalog-canary-glm52') return { maxOutput: 131_072 }
-  if (m.startsWith('qwen3.8-max') || m.startsWith('qwen3.8-flash')) return { maxOutput: 131_072 }
-  if (m.startsWith('qwen3.7-plus') || m.startsWith('qwen3.7-max')) return { maxOutput: 65_536 }
-  if (m.startsWith('gemini-4-') || m.startsWith('gemini-3')) return { maxOutput: 65_536 }
-  if (m === 'box-api-claude-haiku-4-5') return { maxOutput: 64_000 }
-  if (m.startsWith('box-api-claude-') || m.startsWith('box-claude-') || m.startsWith('box-gpt-')) {
-    return { maxOutput: 128_000 }
-  }
-  if (
-    m.includes('claude-opus-4-6') ||
-    m.includes('claude-opus-4-7') ||
-    m.includes('claude-opus-4-8') ||
-    m.includes('claude-sonnet-4-6') ||
-    m.includes('claude-haiku-5-5') ||
-    m.includes('claude-opus-5') ||
-    m.includes('claude-sonnet-5')
-  ) {
-    return { maxOutput: 128_000 }
-  }
-  if (
-    m.includes('claude-opus-4-5') ||
-    m.includes('claude-sonnet-4-5') ||
-    m.includes('claude-haiku-4-5') ||
-    m.includes('claude-3-7-sonnet') ||
-    m.includes('claude-sonnet-4')
-  ) {
-    return { maxOutput: 64_000 }
-  }
-  if (m.includes('claude-opus-4-1') || m.includes('claude-opus-4')) return { maxOutput: 32_000 }
-  if (
-    m.includes('claude-3-5-sonnet') ||
-    m.includes('claude-3-5-haiku') ||
-    m.includes('claude-3-sonnet')
-  ) {
-    return { maxOutput: 8_192 }
-  }
-  if (m.includes('claude-3-opus') || m.includes('claude-3-haiku')) return { maxOutput: 4_096 }
-  if (
-    m.startsWith('gpt-6') ||
-    m.startsWith('gpt-5') ||
-    m.startsWith('opencode-grok-') ||
-    m.startsWith('grok-')
-  ) {
-    return { maxOutput: 128_000 }
+  for (const [substr, spec] of NATIVE_SUBSTRING_OUTPUT_LIMITS) {
+    if (m.includes(substr)) return spec
   }
   return null
 }
@@ -733,6 +738,84 @@ interface VisitorChatRuntimeOpts {
   maxJsonContentBytes: number
 }
 
+function createVisitorCallGuard(
+  fakeReq: IncomingMessage,
+  opts: VisitorChatRuntimeOpts,
+  signal?: AbortSignal,
+) {
+  const effectiveAc = new AbortController()
+  let timedOut = false
+  let cleanedUp = false
+  let idleTimer: ReturnType<typeof setTimeout> | null = null
+  let wallTimer: ReturnType<typeof setTimeout> | null = null
+  let fakeResRef: MemoryProxyResponse | null = null
+
+  const triggerAbort = () => {
+    if (!effectiveAc.signal.aborted) effectiveAc.abort()
+    Object.defineProperty(fakeReq, 'aborted', { value: true, writable: true, configurable: true })
+    fakeReq.emit('aborted')
+    fakeResRef?.destroy()
+  }
+  const triggerTimeout = () => {
+    if (cleanedUp || effectiveAc.signal.aborted) return
+    timedOut = true
+    triggerAbort()
+  }
+  const resetIdleTimer = () => {
+    if (cleanedUp || effectiveAc.signal.aborted) return
+    if (idleTimer) clearTimeout(idleTimer)
+    idleTimer = setTimeout(triggerTimeout, opts.idleTimeoutMs)
+    idleTimer.unref()
+  }
+  const fakeRes = new MemoryProxyResponse(opts.highWaterMarkBytes, resetIdleTimer)
+  fakeResRef = fakeRes
+  const onClientAbort = () => triggerAbort()
+  if (signal?.aborted) onClientAbort()
+  else signal?.addEventListener('abort', onClientAbort, { once: true })
+  const cleanup = () => {
+    cleanedUp = true
+    if (idleTimer) { clearTimeout(idleTimer); idleTimer = null }
+    if (wallTimer) { clearTimeout(wallTimer); wallTimer = null }
+    signal?.removeEventListener('abort', onClientAbort)
+  }
+  resetIdleTimer()
+  wallTimer = setTimeout(triggerTimeout, opts.maxWallMs)
+  wallTimer.unref()
+  return {
+    effectiveAc,
+    fakeRes,
+    triggerAbort,
+    resetIdleTimer,
+    cleanup,
+    isTimedOut: () => timedOut,
+  }
+}
+
+function handleVisitorProxyReject(
+  err: unknown,
+  fakeRes: MemoryProxyResponse,
+  aborted: boolean,
+  timedOut: boolean,
+  requestId: string,
+  slug: string,
+  log: Logger,
+): void {
+  if ((err instanceof IdentityError && err.code === 'CLIENT_ABORTED') || aborted) {
+    if (fakeRes.headersSent) { fakeRes.end(); return }
+    const status = timedOut ? 504 : 499
+    const body = timedOut
+      ? { error: { code: 'UPSTREAM_TIMEOUT', message: '访客 AI 响应超时' }, request_id: requestId }
+      : { error: { code: 'CLIENT_ABORTED', message: '访客请求已取消' }, request_id: requestId }
+    fakeRes.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
+    fakeRes.end(JSON.stringify(body))
+    return
+  }
+  log.warn('visitor_ai_proxy_failed', { requestId, slug, err: err instanceof Error ? err.message : String(err) })
+  if (fakeRes.headersSent) { fakeRes.end(); return }
+  fakeRes.writeHead(502, { 'content-type': 'application/json; charset=utf-8' })
+  fakeRes.end(JSON.stringify({ error: { code: 'UPSTREAM_ERROR', message: '访客 AI 上游调用失败' }, request_id: requestId }))
+}
+
 async function executeVisitorChat(
   proxyHandler: ReturnType<typeof makeAnthropicProxyHandler>,
   reqToUserId: WeakMap<IncomingMessage, number>,
@@ -749,87 +832,36 @@ async function executeVisitorChat(
   const requestId = `siteai_${randomUUID().replace(/-/g, '')}`
   const anthropicBody = buildAnthropicMessagesBody(req, opts.defaultModel)
   const fakeReq = createMemoryProxyReq(JSON.stringify(anthropicBody), requestId)
-  const effectiveAc = new AbortController()
-  let timedOut = false
-  let cleanedUp = false
-  let idleTimer: ReturnType<typeof setTimeout> | null = null
-  let wallTimer: ReturnType<typeof setTimeout> | null = null
-
-  const triggerAbort = () => {
-    if (!effectiveAc.signal.aborted) effectiveAc.abort()
-    Object.defineProperty(fakeReq, 'aborted', { value: true, writable: true, configurable: true })
-    fakeReq.emit('aborted')
-    fakeRes.destroy()
-  }
-  const triggerTimeout = () => {
-    if (cleanedUp || effectiveAc.signal.aborted) return
-    timedOut = true
-    triggerAbort()
-  }
-  const resetIdleTimer = () => {
-    if (cleanedUp || effectiveAc.signal.aborted) return
-    if (idleTimer) clearTimeout(idleTimer)
-    idleTimer = setTimeout(triggerTimeout, opts.idleTimeoutMs)
-    idleTimer.unref()
-  }
-
-  const fakeRes = new MemoryProxyResponse(opts.highWaterMarkBytes, resetIdleTimer)
+  const guard = createVisitorCallGuard(fakeReq, opts, signal)
   reqToUserId.set(fakeReq, req.visitorUserId)
-  reqToSignal.set(fakeReq, effectiveAc.signal)
-  const onClientAbort = () => triggerAbort()
-  if (signal?.aborted) onClientAbort()
-  else signal?.addEventListener('abort', onClientAbort, { once: true })
-  const cleanupAbort = () => {
-    cleanedUp = true
-    if (idleTimer) { clearTimeout(idleTimer); idleTimer = null }
-    if (wallTimer) { clearTimeout(wallTimer); wallTimer = null }
-    signal?.removeEventListener('abort', onClientAbort)
-  }
-
-  resetIdleTimer()
-  wallTimer = setTimeout(triggerTimeout, opts.maxWallMs)
-  wallTimer.unref()
+  reqToSignal.set(fakeReq, guard.effectiveAc.signal)
 
   const proxyDone = activeContextStore
-    .run({ signal: effectiveAc.signal, onActivity: resetIdleTimer }, () =>
-      proxyHandler(fakeReq, asServerResponse(fakeRes), { hostUuid: 'sites-visitor-ai', boundIp: '127.0.0.1' }),
+    .run({ signal: guard.effectiveAc.signal, onActivity: guard.resetIdleTimer }, () =>
+      proxyHandler(fakeReq, asServerResponse(guard.fakeRes), { hostUuid: 'sites-visitor-ai', boundIp: '127.0.0.1' }),
     )
-    .catch((err: unknown) => {
-      if ((err instanceof IdentityError && err.code === 'CLIENT_ABORTED') || effectiveAc.signal.aborted) {
-        if (fakeRes.headersSent) { fakeRes.end(); return }
-        if (timedOut) {
-          fakeRes.writeHead(504, { 'content-type': 'application/json; charset=utf-8' })
-          fakeRes.end(JSON.stringify({ error: { code: 'UPSTREAM_TIMEOUT', message: '访客 AI 响应超时' }, request_id: requestId }))
-          return
-        }
-        fakeRes.writeHead(499, { 'content-type': 'application/json; charset=utf-8' })
-        fakeRes.end(JSON.stringify({ error: { code: 'CLIENT_ABORTED', message: '访客请求已取消' }, request_id: requestId }))
-        return
-      }
-      log.warn('visitor_ai_proxy_failed', { requestId, slug: req.slug, err: err instanceof Error ? err.message : String(err) })
-      if (fakeRes.headersSent) { fakeRes.end(); return }
-      fakeRes.writeHead(502, { 'content-type': 'application/json; charset=utf-8' })
-      fakeRes.end(JSON.stringify({ error: { code: 'UPSTREAM_ERROR', message: '访客 AI 上游调用失败' }, request_id: requestId }))
-    })
+    .catch((err: unknown) =>
+      handleVisitorProxyReject(err, guard.fakeRes, guard.effectiveAc.signal.aborted, guard.isTimedOut(), requestId, req.slug, log),
+    )
 
-  await Promise.race([fakeRes.headersReady, proxyDone])
-  if (timedOut) {
-    cleanupAbort()
+  await Promise.race([guard.fakeRes.headersReady, proxyDone])
+  if (guard.isTimedOut()) {
+    guard.cleanup()
     await proxyDone
     return { kind: 'json', status: 504, body: { error: { code: 'UPSTREAM_TIMEOUT', message: '访客 AI 响应超时' } } }
   }
-  if (signal?.aborted || fakeRes.destroyed) {
-    cleanupAbort()
+  if (signal?.aborted || guard.fakeRes.destroyed) {
+    guard.cleanup()
     await proxyDone
     return { kind: 'json', status: 499, body: { error: { code: 'CLIENT_ABORTED', message: '访客请求已取消' } } }
   }
-  if (fakeRes.statusCode >= 400) {
-    const rawErr = await readAllBuffers(fakeRes)
-    cleanupAbort()
+  if (guard.fakeRes.statusCode >= 400) {
+    const rawErr = await readAllBuffers(guard.fakeRes)
+    guard.cleanup()
     await proxyDone
-    return { kind: 'json', status: fakeRes.statusCode, body: parseErrorJson(rawErr, fakeRes.statusCode) }
+    return { kind: 'json', status: guard.fakeRes.statusCode, body: parseErrorJson(rawErr, guard.fakeRes.statusCode) }
   }
-  resetIdleTimer()
+  guard.resetIdleTimer()
   const state: OpenAiBridgeState = {
     chatId: `chatcmpl-${requestId}`, created: Math.floor(Date.now() / 1000), model: String(anthropicBody.model),
     sentRole: false, collectParts: !req.stream, textParts: [], reasoningParts: [],
@@ -839,12 +871,12 @@ async function executeVisitorChat(
   if (req.stream) {
     return {
       kind: 'sse', status: 200,
-      stream: convertAnthropicStreamToOpenAi(fakeRes, state, proxyDone, cleanupAbort, triggerAbort, () => timedOut),
+      stream: convertAnthropicStreamToOpenAi(guard.fakeRes, state, proxyDone, guard.cleanup, guard.triggerAbort, guard.isTimedOut),
     }
   }
   return collectOpenAiJsonResult(
-    fakeRes, state, proxyDone, cleanupAbort, triggerAbort,
-    () => timedOut, () => Boolean(signal?.aborted),
+    guard.fakeRes, state, proxyDone, guard.cleanup, guard.triggerAbort,
+    guard.isTimedOut, () => Boolean(signal?.aborted),
   )
 }
 

@@ -319,6 +319,30 @@ function handleProxyUpstreamError(res: ServerResponse, err: Error): void {
 
 const DEFAULT_STREAMING_PROXY_MAX_WALL_MS = 270_000
 
+function createStreamingProxyTimers(
+  idleTimeoutMs: number,
+  maxWallMs: number,
+  onTimeout: (reason: string) => void,
+): { resetIdle: () => void; clearAll: () => void } {
+  let cleared = false
+  let idleTimer: ReturnType<typeof setTimeout> | null = null
+  const wallTimer = setTimeout(() => onTimeout('upstream AI max duration exceeded'), maxWallMs)
+  wallTimer.unref()
+  const resetIdle = () => {
+    if (cleared) return
+    if (idleTimer) clearTimeout(idleTimer)
+    idleTimer = setTimeout(() => onTimeout('upstream AI timeout'), idleTimeoutMs)
+    idleTimer.unref()
+  }
+  const clearAll = () => {
+    cleared = true
+    if (idleTimer) { clearTimeout(idleTimer); idleTimer = null }
+    clearTimeout(wallTimer)
+  }
+  resetIdle()
+  return { resetIdle, clearAll }
+}
+
 export function proxyControlPlaneStreamingPost(args: {
   targetUrl: string
   authorization: string
@@ -341,13 +365,10 @@ export function proxyControlPlaneStreamingPost(args: {
   return new Promise<number>((resolveStatus) => {
     let settled = false
     let upstreamRes: IncomingMessage | null = null
-    let idleTimer: ReturnType<typeof setTimeout> | null = null
-    let wallTimer: ReturnType<typeof setTimeout> | null = null
     const finish = (status: number) => {
       if (settled) return
       settled = true
-      if (idleTimer) { clearTimeout(idleTimer); idleTimer = null }
-      if (wallTimer) { clearTimeout(wallTimer); wallTimer = null }
+      timers.clearAll()
       args.res.removeListener('close', onClientClose)
       if (status === 499 && !upstreamReq.destroyed) {
         upstreamReq.destroy()
@@ -355,25 +376,15 @@ export function proxyControlPlaneStreamingPost(args: {
       resolveStatus(status)
     }
 
-    const abortOnTimeout = (reason: string) => {
+    const timers = createStreamingProxyTimers(idleTimeoutMs, maxWallMs, (reason) => {
       if (settled) return
       const err = new Error(reason)
-      if (upstreamRes) {
-        upstreamRes.destroy(err)
-      } else {
-        handleProxyUpstreamError(args.res, err)
-      }
+      if (upstreamRes) upstreamRes.destroy(err)
+      else handleProxyUpstreamError(args.res, err)
       upstreamReq.destroy(err)
       if (!args.res.writableEnded && !args.res.destroyed) args.res.destroy()
       finish(502)
-    }
-
-    const resetIdleTimer = () => {
-      if (settled) return
-      if (idleTimer) clearTimeout(idleTimer)
-      idleTimer = setTimeout(() => abortOnTimeout('upstream AI timeout'), idleTimeoutMs)
-      idleTimer.unref()
-    }
+    })
 
     const upstreamReq = doReq(
       {
@@ -393,8 +404,8 @@ export function proxyControlPlaneStreamingPost(args: {
       },
       (upRes) => {
         upstreamRes = upRes
-        resetIdleTimer()
-        pipeProxyUpstreamResponse(upRes, args.res, args.noIndex, finish, resetIdleTimer)
+        timers.resetIdle()
+        pipeProxyUpstreamResponse(upRes, args.res, args.noIndex, finish, timers.resetIdle)
       },
     )
 
@@ -406,10 +417,6 @@ export function proxyControlPlaneStreamingPost(args: {
       }
     }
     args.res.once('close', onClientClose)
-
-    resetIdleTimer()
-    wallTimer = setTimeout(() => abortOnTimeout('upstream AI max duration exceeded'), maxWallMs)
-    wallTimer.unref()
     upstreamReq.on('error', (err) => {
       handleProxyUpstreamError(args.res, err)
       finish(502)
