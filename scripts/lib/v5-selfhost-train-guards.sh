@@ -1249,6 +1249,21 @@ v5_selfhost_post_cutover_retention_gate() { # <release-path> <40-hex-sha>
     prev_live="$(tr -d '[:space:]' <"$MASTER_RELEASES_ROOT/.prev-release" 2>/dev/null || true)"
   fi
 
+  # 父切流仍持有同名 transient unit openclaude-v5-selfhost-cutover-watch.service；
+  # 在调用同操作子 --rollback 前必须先释放父 watch/timeout 单元（严禁写 committed marker！），
+  # 否则子 --rollback 武装 survivor 时 systemd-run 必报 Unit already loaded 而导致自动回滚失败。
+  if [[ "${CUTOVER_SURVIVOR_ARMED:-0}" == 1 ]]; then
+    local _surv_script=""
+    if declare -F cutover_survivor_script >/dev/null 2>&1; then
+      _surv_script="$(cutover_survivor_script)"
+    fi
+    if [[ -n "$_surv_script" && -x "$_surv_script" ]]; then
+      SURVIVOR_STATE="${SURVIVOR_STATE:-/run/openclaude-v5-selfhost/cutover-survivor.state}" \
+        SURVIVOR_COMMITTED="${SURVIVOR_COMMITTED:-/run/openclaude-v5-selfhost/cutover-survivor.committed}" \
+        bash "$_surv_script" --disarm-for-rollback || true
+    fi
+  fi
+
   v5_selfhost_trigger_official_rollback "$rel" "$sha" "$rc" || rb_rc=$?
   if (( rb_rc == 0 )); then
     v5_selfhost_verify_rollback_live "$prev_live" "$rel" "$healthz_url" || verify_rc=$?

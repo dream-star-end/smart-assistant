@@ -30,10 +30,10 @@
  * ## schema 校验器的单一权威
  *
  * `validatePlatformSeed` 的唯一实现在 `agent-sandbox/platform-runtime/entrypoint/platformBundle.ts`
- * (bundle 源文件,容器 entrypoint 也用它)。该文件**不进 commercial tsc 编译图**(在 agent-sandbox/
- * 而非 src/ 下,静态 import 会把它拉进编译图触发 rootDir 越界,历史 S12a MAJOR 2),故这里用
- * **非字面量 dynamic import**(tsc 视作 any;master 与测试都跑在 tsx 下,按 .ts 解析)—— 与
- * entrypointPlatform.test.ts 同款手法。
+ * (bundle 源文件,零外部依赖且无副作用,容器 entrypoint 也用它)。该文件已显式纳入 commercial
+ * `tsconfig.json` 的 include(与 src/scripts 共享 packages/commercial 根目录),此处**静态 import**
+ * 使其在 `tsx` 与预编译纯 Node bundle(`dist/master.mjs`)两种运行态下都能被直接打包执行,避免
+ * 纯 Node 运行时 dynamic import `.ts` 抛 `ERR_UNKNOWN_FILE_EXTENSION`。
  *
  * 注意:读的是 **master 自己源码树里的校验器**,不是 bundle 里的那份 —— bundle 里的 .ts 绝不
  * 在 master 进程里执行(master 持 DB 凭据/签名私钥,不给 bundle 内容任何代码执行面)。语义上
@@ -42,10 +42,11 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import { parse as parseYaml } from "yaml";
 
+// 单一权威 schema 校验器(零外部依赖、零 import 副作用;静态 import 确保预编译 bundle 直接内联)。
+import { validatePlatformSeed } from "../../agent-sandbox/platform-runtime/entrypoint/platformBundle.js";
 // 直接从 platformBundle 取(而非 agent-sandbox/index):避免为读一份 yaml 把 v3supervisor/dockerode
 // 整条依赖链拉进来 —— 校验器本身是零依赖 leaf。
 import {
@@ -127,37 +128,6 @@ function logCritical(code: SeedDeclarationErrorCode, message: string): void {
   console.error(`[seed-declaration] critical ${code}: ${message}`);
 }
 
-// ── schema 校验器(单一权威,非字面量 dynamic import;见文件头)────────────────────
-type ValidatePlatformSeedFn = (parsed: unknown) => {
-  schemaVersion: number;
-  agents: { id: string; model: string; provider: string; runnerKind?: string }[];
-};
-
-const VALIDATOR_MODULE_PATH = fileURLToPath(
-  new URL("../../agent-sandbox/platform-runtime/entrypoint/platformBundle.ts", import.meta.url),
-);
-
-let validatorPromise: Promise<ValidatePlatformSeedFn> | null = null;
-
-async function loadValidator(): Promise<ValidatePlatformSeedFn> {
-  if (validatorPromise === null) {
-    validatorPromise = (async () => {
-      // 非字面量路径 → tsc 不解析(any);tsx 运行时按 .ts 载入。
-      const mod: unknown = await import(VALIDATOR_MODULE_PATH);
-      const fn = (mod as { validatePlatformSeed?: unknown }).validatePlatformSeed;
-      if (typeof fn !== "function") {
-        throw new Error(`validatePlatformSeed not exported by ${VALIDATOR_MODULE_PATH}`);
-      }
-      return fn as ValidatePlatformSeedFn;
-    })();
-    // 加载失败不钉死(与"失败不负缓存"同精神):下次调用重试。
-    validatorPromise.catch(() => {
-      validatorPromise = null;
-    });
-  }
-  return validatorPromise;
-}
-
 /**
  * 读并校验某个 bundleRev 的 seed 声明。命中 LRU 直接返回(rev 不可变 ⇒ 恒新鲜)。
  *
@@ -203,12 +173,11 @@ export async function loadSeedDeclaration(
   // 2) seed 声明:读 + schema 校验(master 自己的校验器,未知 schemaVersion fail-loud)。
   let decl: SeedDeclaration;
   try {
-    const validate = await loadValidator();
     const raw = readFileSync(join(resolvedPath, "seed", "platform-seed.yaml"), "utf8");
-    const doc = validate(parseYaml(raw));
+    const doc = validatePlatformSeed(parseYaml(raw));
     const agents = new Map<string, SeedAgentExecution>();
     for (const a of doc.agents) {
-      // 校验器已保证形态;这里只做一次防御性收窄(dynamic import 的返回是 any 面)。
+      // 校验器已保证形态;这里保留防御性收窄以守住消费契约边界。
       if (typeof a.id !== "string" || typeof a.model !== "string" || typeof a.provider !== "string") {
         throw new Error(`agent declaration malformed: ${JSON.stringify(a)}`);
       }

@@ -322,6 +322,392 @@ export function rewriteImportMetaUrl(source, posixRelPath) {
   return out
 }
 
+function stripOuterCommentsAndSpace(text) {
+  let s = text.trim()
+  while (s.length > 0) {
+    if (s.startsWith('/*')) {
+      const end = s.indexOf('*/', 2)
+      if (end === -1) break
+      s = s.slice(end + 2).trim()
+      continue
+    }
+    if (s.startsWith('//')) {
+      const nl = s.indexOf('\n', 2)
+      s = nl === -1 ? '' : s.slice(nl + 1).trim()
+      continue
+    }
+    if (s.endsWith('*/')) {
+      const start = s.lastIndexOf('/*')
+      if (start === -1) break
+      s = s.slice(0, start).trim()
+      continue
+    }
+    break
+  }
+  return s
+}
+
+function parseStaticStringLiteral(expr) {
+  const s = stripOuterCommentsAndSpace(expr)
+  if (s.length < 2) return null
+  const q = s[0]
+  if (q !== "'" && q !== '"' && q !== '`') return null
+  let out = ''
+  for (let i = 1; i < s.length; i += 1) {
+    const ch = s[i]
+    if (ch === '\\') {
+      if (i + 1 >= s.length) return null
+      out += s[i + 1]
+      i += 1
+      continue
+    }
+    if (q === '`' && ch === '$' && s[i + 1] === '{') {
+      return null
+    }
+    if (ch === q) {
+      return i === s.length - 1 ? out : null
+    }
+    out += ch
+  }
+  return null
+}
+
+/**
+ * Scan bundled ESM JavaScript for dynamic `import(...)` calls that plain Node v20
+ * cannot safely execute from a precompiled single-file bundle:
+ *   - non-literal expressions (e.g. `import(VALIDATOR_MODULE_PATH)`), which esbuild leaves unbundled
+ *   - static string literals targeting TypeScript extensions (`.ts`/`.tsx`/`.mts`/`.cts`)
+ */
+export function findUnsafeDynamicImports(source) {
+  if (!source.includes('import')) {
+    return []
+  }
+  const hits = []
+  const len = source.length
+  let i = 0
+  let line = 1
+  let prevToken = ''
+  const templateBraceStack = []
+
+  const advance = (count = 1) => {
+    for (let k = 0; k < count && i < len; k += 1) {
+      if (source[i] === '\n') line += 1
+      i += 1
+    }
+  }
+
+  const scanTemplateChunk = () => {
+    while (i < len) {
+      const ch = source[i]
+      if (ch === '\\') {
+        advance(2)
+        continue
+      }
+      if (ch === '`') {
+        advance(1)
+        prevToken = '`str`'
+        return
+      }
+      if (ch === '$' && source[i + 1] === '{') {
+        advance(2)
+        templateBraceStack.push(0)
+        prevToken = '{'
+        return
+      }
+      advance(1)
+    }
+  }
+
+  const skipSpaceAndCommentsAt = (pos) => {
+    let j = pos
+    while (j < len) {
+      if (isWhitespace(source[j])) {
+        j += 1
+        continue
+      }
+      if (source[j] === '/' && source[j + 1] === '/') {
+        j += 2
+        while (j < len && source[j] !== '\n') j += 1
+        continue
+      }
+      if (source[j] === '/' && source[j + 1] === '*') {
+        j += 2
+        while (j < len && !(source[j] === '*' && source[j + 1] === '/')) j += 1
+        if (j < len) j += 2
+        continue
+      }
+      break
+    }
+    return j
+  }
+
+  const scanImportCallArgs = (openParenPos) => {
+    let j = openParenPos + 1
+    let depth = 1
+    let firstArgEnd = -1
+    const innerTplStack = []
+    while (j < len && depth > 0) {
+      const ch = source[j]
+      const next = source[j + 1]
+      if (ch === '/' && next === '/') {
+        j += 2
+        while (j < len && source[j] !== '\n') j += 1
+        continue
+      }
+      if (ch === '/' && next === '*') {
+        j += 2
+        while (j < len && !(source[j] === '*' && source[j + 1] === '/')) j += 1
+        if (j < len) j += 2
+        continue
+      }
+      if (ch === "'" || ch === '"') {
+        const quote = ch
+        j += 1
+        while (j < len) {
+          if (source[j] === '\\') {
+            j += 2
+            continue
+          }
+          if (source[j] === quote) {
+            j += 1
+            break
+          }
+          j += 1
+        }
+        continue
+      }
+      if (ch === '`') {
+        j += 1
+        while (j < len) {
+          if (source[j] === '\\') {
+            j += 2
+            continue
+          }
+          if (source[j] === '`') {
+            j += 1
+            break
+          }
+          if (source[j] === '$' && source[j + 1] === '{') {
+            j += 2
+            innerTplStack.push(0)
+            break
+          }
+          j += 1
+        }
+        continue
+      }
+      if (innerTplStack.length > 0) {
+        if (ch === '{') {
+          innerTplStack[innerTplStack.length - 1] += 1
+          j += 1
+          continue
+        }
+        if (ch === '}') {
+          if (innerTplStack[innerTplStack.length - 1] === 0) {
+            innerTplStack.pop()
+            j += 1
+            while (j < len) {
+              if (source[j] === '\\') {
+                j += 2
+                continue
+              }
+              if (source[j] === '`') {
+                j += 1
+                break
+              }
+              if (source[j] === '$' && source[j + 1] === '{') {
+                j += 2
+                innerTplStack.push(0)
+                break
+              }
+              j += 1
+            }
+            continue
+          }
+          innerTplStack[innerTplStack.length - 1] -= 1
+          j += 1
+          continue
+        }
+      }
+      if (ch === '(' || ch === '[' || ch === '{') {
+        depth += 1
+        j += 1
+        continue
+      }
+      if (ch === ')' || ch === ']' || ch === '}') {
+        depth -= 1
+        if (depth === 0) {
+          if (firstArgEnd === -1) firstArgEnd = j
+          return { firstArg: source.slice(openParenPos + 1, firstArgEnd), closeParenPos: j }
+        }
+        j += 1
+        continue
+      }
+      if (ch === ',' && depth === 1 && firstArgEnd === -1) {
+        firstArgEnd = j
+      }
+      j += 1
+    }
+    return null
+  }
+
+  while (i < len) {
+    const ch = source[i]
+    const next = source[i + 1]
+
+    if (ch === '/' && next === '/') {
+      advance(2)
+      while (i < len && source[i] !== '\n') advance(1)
+      continue
+    }
+    if (ch === '/' && next === '*') {
+      advance(2)
+      while (i < len && !(source[i] === '*' && source[i + 1] === '/')) advance(1)
+      if (i < len) advance(2)
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      const quote = ch
+      advance(1)
+      while (i < len) {
+        if (source[i] === '\\') {
+          advance(2)
+          continue
+        }
+        if (source[i] === quote) {
+          advance(1)
+          break
+        }
+        advance(1)
+      }
+      prevToken = '"str"'
+      continue
+    }
+    if (ch === '`') {
+      advance(1)
+      scanTemplateChunk()
+      continue
+    }
+    if (ch === '{') {
+      if (templateBraceStack.length > 0) {
+        templateBraceStack[templateBraceStack.length - 1] += 1
+      }
+      advance(1)
+      prevToken = '{'
+      continue
+    }
+    if (ch === '}') {
+      if (templateBraceStack.length > 0) {
+        if (templateBraceStack[templateBraceStack.length - 1] === 0) {
+          templateBraceStack.pop()
+          advance(1)
+          scanTemplateChunk()
+          continue
+        }
+        templateBraceStack[templateBraceStack.length - 1] -= 1
+      }
+      advance(1)
+      prevToken = '}'
+      continue
+    }
+    if (ch === '/' && canPrecedeRegex(prevToken)) {
+      const savedI = i
+      const savedLine = line
+      advance(1)
+      let inClass = false
+      let closed = false
+      while (i < len) {
+        const rc = source[i]
+        if (rc === '\\') {
+          advance(2)
+          continue
+        }
+        if (rc === '\n' || rc === '\r') break
+        if (rc === '[') {
+          inClass = true
+          advance(1)
+          continue
+        }
+        if (rc === ']') {
+          inClass = false
+          advance(1)
+          continue
+        }
+        if (rc === '/' && !inClass) {
+          advance(1)
+          while (i < len && /[a-z]/i.test(source[i])) advance(1)
+          closed = true
+          break
+        }
+        advance(1)
+      }
+      if (closed) {
+        prevToken = '/re/'
+        continue
+      }
+      i = savedI
+      line = savedLine
+      advance(1)
+      prevToken = '/'
+      continue
+    }
+    if (isIdentChar(ch) && !(ch >= '0' && ch <= '9')) {
+      const idStart = i
+      const idLine = line
+      while (i < len && isIdentChar(source[i])) advance(1)
+      const ident = source.slice(idStart, i)
+      if (ident === 'import' && prevToken !== '.') {
+        const afterIdent = skipSpaceAndCommentsAt(i)
+        if (source[afterIdent] === '(') {
+          const parsed = scanImportCallArgs(afterIdent)
+          if (parsed) {
+            const afterClose = skipSpaceAndCommentsAt(parsed.closeParenPos + 1)
+            // Ignore method definitions like `import(x) { ... }`
+            if (source[afterClose] !== '{') {
+              const expr = stripOuterCommentsAndSpace(parsed.firstArg)
+              const literal = parseStaticStringLiteral(expr)
+              if (literal === null) {
+                hits.push({
+                  line: idLine,
+                  expression: expr,
+                  reason: 'non-literal-dynamic-import',
+                })
+              } else if (/\.[cm]?tsx?$/i.test(literal)) {
+                hits.push({
+                  line: idLine,
+                  expression: expr,
+                  reason: 'ts-extension-dynamic-import',
+                })
+              }
+            }
+          }
+        }
+      }
+      prevToken = ident
+      continue
+    }
+    if (isWhitespace(ch)) {
+      advance(1)
+      continue
+    }
+    if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
+      advance(2)
+      prevToken = ch + next
+      continue
+    }
+    if (ch >= '0' && ch <= '9') {
+      const numStart = i
+      while (i < len && (isIdentChar(source[i]) || source[i] === '.')) advance(1)
+      prevToken = source.slice(numStart, i)
+      continue
+    }
+    advance(1)
+    prevToken = ch
+  }
+
+  return hits
+}
+
 function toPosixPath(p) {
   return p.split(path.sep).join('/')
 }
@@ -506,6 +892,20 @@ function makeDaemonWrapperSource(targetImportPath, exportFnName, tag) {
   ].join('\n')
 }
 
+function verifyNoUnsafeDynamicImports(filePath) {
+  const source = readFileSync(filePath, 'utf8')
+  const hits = findUnsafeDynamicImports(source)
+  if (hits.length > 0) {
+    const detail = hits
+      .slice(0, 10)
+      .map((h) => `line ${h.line} [${h.reason}]: import(${h.expression})`)
+      .join('; ')
+    throw new Error(
+      `unsafe unbundled dynamic import(s) in ${filePath} (plain Node cannot import .ts or unresolved dynamic paths; use static ESM import so esbuild bundles it): ${detail}`,
+    )
+  }
+}
+
 function verifyNodeSyntax(filePath) {
   try {
     execFileSync(process.execPath, ['--check', filePath], {
@@ -622,6 +1022,7 @@ export async function buildSelfhostBundles(rawStageDir = process.cwd(), opts = {
         throw new Error(`esbuild ${t.name} produced empty output: ${t.outfile}`)
       }
       verifyNodeSyntax(t.outfile)
+      verifyNoUnsafeDynamicImports(t.outfile)
       return {
         name: t.name,
         outfile: t.outfile,

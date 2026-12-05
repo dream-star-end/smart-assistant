@@ -32,9 +32,12 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const bundlerModuleUrl = pathToFileURL(
   path.join(root, 'scripts/build-v5-selfhost-bundles.mjs'),
 ).href
-const { rewriteImportMetaUrl, computeDeterministicHash, buildSelfhostBundles } = await import(
-  bundlerModuleUrl
-)
+const {
+  rewriteImportMetaUrl,
+  findUnsafeDynamicImports,
+  computeDeterministicHash,
+  buildSelfhostBundles,
+} = await import(bundlerModuleUrl)
 
 const cleanupDirs: string[] = []
 function makeTempDir(prefix: string): string {
@@ -699,5 +702,104 @@ describe('v5-release-gc.sh protects remote-relay@A and @B cwd', () => {
         /* already exited */
       }
     }
+  })
+})
+describe('findUnsafeDynamicImports & seedDeclarationLoader plain-Node bundle contract', () => {
+  test('allows static non-ts literals, ignores comments/strings/regex/templates/methods, rejects non-literal & .ts imports', () => {
+    const safeSample = [
+      'const a = await import("node:fs/promises")',
+      "const b = await import('undici')",
+      'const c = await import(`mammoth`)',
+      'const d = await import(/* webpackIgnore: true */ "pdf-parse", { with: { type: "json" } })',
+      '// await import(DYNAMIC_IN_COMMENT)',
+      '/* await import("./ignored.ts") */',
+      'const s = "import(IN_STRING) import(\'./x.ts\')"',
+      'const tpl = `prefix import(IN_TEMPLATE) ${1 + 1}`',
+      'const re = /import\\(IN_REGEX\\)/',
+      'const obj = { import(x) { return x } }',
+      'obj.import(DYNAMIC_METHOD_CALL)',
+      'const u = import.meta.url',
+    ].join('\n')
+    assert.deepEqual(findUnsafeDynamicImports(safeSample), [])
+
+    const unsafeSample = [
+      'const ok = await import("undici")',
+      'const bad1 = await import(VALIDATOR_MODULE_PATH)',
+      'const bad2 = await import("./platformBundle.ts")',
+      'const bad3 = await import(`./foo/${name}.js`)',
+    ].join('\n')
+    const hits = findUnsafeDynamicImports(unsafeSample)
+    assert.equal(hits.length, 3)
+    assert.deepEqual(
+      hits.map((h: { line: number; reason: string }) => ({ line: h.line, reason: h.reason })),
+      [
+        { line: 2, reason: 'non-literal-dynamic-import' },
+        { line: 3, reason: 'ts-extension-dynamic-import' },
+        { line: 4, reason: 'non-literal-dynamic-import' },
+      ],
+    )
+  })
+
+  test('buildSelfhostBundles fails closed when a bundled entry retains an unsafe dynamic import', async () => {
+    const stage = createMiniStageFixture('v5-bundle-unsafe-import-')
+    const entryPath = path.join(stage, 'packages/cli/src/index.ts')
+    const orig = readFileSync(entryPath, 'utf8')
+    writeFileSync(
+      entryPath,
+      `${orig}\nexport async function loadBroken(p: string) { return import(p) }\n`,
+    )
+    await assert.rejects(
+      () => buildSelfhostBundles(stage, { quiet: true }),
+      /unsafe unbundled dynamic import/,
+    )
+  })
+
+  test('seedDeclarationLoader bundles validatePlatformSeed statically and runs under plain node (no tsx)', async () => {
+    const { createRequire } = await import('node:module')
+    const req = createRequire(path.join(root, 'package.json'))
+    const esbuild = req(path.join(root, 'node_modules/esbuild'))
+    const outDir = makeTempDir('v5-seed-loader-plain-node-')
+    symlinkSync(path.join(root, 'node_modules'), path.join(outDir, 'node_modules'))
+    const outFile = path.join(outDir, 'seedDeclarationLoader.mjs')
+
+    await esbuild.build({
+      entryPoints: [path.join(root, 'packages/commercial/src/ws/seedDeclarationLoader.ts')],
+      bundle: true,
+      platform: 'node',
+      format: 'esm',
+      target: 'node20',
+      outfile: outFile,
+      external: ['yaml'],
+      logLevel: 'silent',
+    })
+
+    const bundled = readFileSync(outFile, 'utf8')
+    assert.deepEqual(
+      findUnsafeDynamicImports(bundled),
+      [],
+      'seedDeclarationLoader bundle must have zero unbundled dynamic imports',
+    )
+    assert.ok(
+      bundled.includes('validatePlatformSeed'),
+      'validatePlatformSeed must be statically bundled into seedDeclarationLoader output',
+    )
+
+    // Execute directly with plain Node (NO tsx loader!) to guarantee zero ERR_UNKNOWN_FILE_EXTENSION.
+    const probe = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        [
+          `import { loadSeedDeclaration, SeedDeclarationError } from ${JSON.stringify(pathToFileURL(outFile).href)};`,
+          'let code = null;',
+          `try { await loadSeedDeclaration('/nonexistent', 'not-a-rev'); } catch (e) { code = e instanceof SeedDeclarationError ? e.code : String(e); }`,
+          'console.log(JSON.stringify({ ok: true, code }));',
+        ].join('\n'),
+      ],
+      { cwd: root, encoding: 'utf8' },
+    )
+    assert.equal(probe.status, 0, `plain node execution failed: ${probe.stderr}`)
+    assert.deepEqual(JSON.parse(probe.stdout.trim()), { ok: true, code: 'SeedRevInvalid' })
   })
 })
