@@ -656,59 +656,21 @@ function buildVisitorProxyHandler(
   })
 }
 
-async function collectOpenAiJsonResult(
-  fakeRes: MemoryProxyResponse,
+function buildOpenAiJsonResponse(
   state: OpenAiBridgeState,
-  proxyDone: Promise<void>,
-  cleanupAbort: () => void,
-  abortInternal: () => void,
-  isTimedOut: () => boolean,
-  isClientAborted: () => boolean,
-): Promise<SiteVisitorAiResult> {
-  const decoder = new TextDecoder('utf-8')
-  const frameBuf = { buf: '', pendingCr: false }
-  try {
-    for await (const chunk of fakeRes) {
-      if (!appendNormalizedSseChunk(frameBuf, decoder.decode(chunk, { stream: true }))) {
-        state.streamError = 'upstream SSE frame exceeded size limit'
-        abortInternal()
-        break
-      }
-      let sep = frameBuf.buf.indexOf('\n\n')
-      while (sep >= 0) {
-        const parsed = parseAnthropicSseBlock(frameBuf.buf.slice(0, sep))
-        frameBuf.buf = frameBuf.buf.slice(sep + 2)
-        if (parsed) {
-          applyAnthropicEvent(state, parsed)
-          if (state.contentLimitExceeded || state.streamError) {
-            abortInternal()
-            break
-          }
-        }
-        sep = frameBuf.buf.indexOf('\n\n')
-      }
-      if (state.contentLimitExceeded || state.streamError) break
-    }
-    if (!state.contentLimitExceeded && !state.streamError && !isTimedOut() && !isClientAborted() && !fakeRes.destroyed) {
-      const tail = `${frameBuf.buf}${frameBuf.pendingCr ? '\r' : ''}${decoder.decode()}`.replace(/\r\n/g, '\n').trim()
-      const last = tail ? parseAnthropicSseBlock(tail) : null
-      if (last) applyAnthropicEvent(state, last)
-    }
-  } finally {
-    if (!fakeRes.writableEnded && !fakeRes.destroyed) abortInternal()
-    cleanupAbort()
-    await proxyDone
-  }
+  timedOut: boolean,
+  clientAborted: boolean,
+): SiteVisitorAiResult {
   if (state.contentLimitExceeded) {
     return {
       kind: 'json', status: 502,
       body: { error: { code: 'VISITOR_AI_RESPONSE_TOO_LARGE', message: '非流式响应内容超过大小上限，请改用 stream: true' } },
     }
   }
-  if (isTimedOut()) {
+  if (timedOut) {
     return { kind: 'json', status: 504, body: { error: { code: 'UPSTREAM_TIMEOUT', message: '访客 AI 响应超时' } } }
   }
-  if (isClientAborted()) {
+  if (clientAborted) {
     return { kind: 'json', status: 499, body: { error: { code: 'CLIENT_ABORTED', message: '访客请求已取消' } } }
   }
   if (state.streamError) {
@@ -728,6 +690,61 @@ async function collectOpenAiJsonResult(
       usage: { prompt_tokens: state.inputTokens, completion_tokens: state.outputTokens, total_tokens: state.inputTokens + state.outputTokens },
     },
   }
+}
+
+function consumeSseBlocksForJson(
+  frameBuf: { buf: string; pendingCr: boolean },
+  state: OpenAiBridgeState,
+  abortInternal: () => void,
+): boolean {
+  let sep = frameBuf.buf.indexOf('\n\n')
+  while (sep >= 0) {
+    const parsed = parseAnthropicSseBlock(frameBuf.buf.slice(0, sep))
+    frameBuf.buf = frameBuf.buf.slice(sep + 2)
+    if (parsed) {
+      applyAnthropicEvent(state, parsed)
+      if (state.contentLimitExceeded || state.streamError) {
+        abortInternal()
+        return true
+      }
+    }
+    sep = frameBuf.buf.indexOf('\n\n')
+  }
+  return false
+}
+
+async function collectOpenAiJsonResult(
+  fakeRes: MemoryProxyResponse,
+  state: OpenAiBridgeState,
+  proxyDone: Promise<void>,
+  cleanupAbort: () => void,
+  abortInternal: () => void,
+  isTimedOut: () => boolean,
+  isClientAborted: () => boolean,
+): Promise<SiteVisitorAiResult> {
+  const decoder = new TextDecoder('utf-8')
+  const frameBuf = { buf: '', pendingCr: false }
+  try {
+    for await (const chunk of fakeRes) {
+      if (!appendNormalizedSseChunk(frameBuf, decoder.decode(chunk, { stream: true }))) {
+        state.streamError = 'upstream SSE frame exceeded size limit'
+        abortInternal()
+        break
+      }
+      if (consumeSseBlocksForJson(frameBuf, state, abortInternal)) break
+    }
+    const stopped = Boolean(state.contentLimitExceeded || state.streamError || isTimedOut() || isClientAborted() || fakeRes.destroyed)
+    if (!stopped) {
+      const tail = `${frameBuf.buf}${frameBuf.pendingCr ? '\r' : ''}${decoder.decode()}`.replace(/\r\n/g, '\n').trim()
+      const last = tail ? parseAnthropicSseBlock(tail) : null
+      if (last) applyAnthropicEvent(state, last)
+    }
+  } finally {
+    if (!fakeRes.writableEnded && !fakeRes.destroyed) abortInternal()
+    cleanupAbort()
+    await proxyDone
+  }
+  return buildOpenAiJsonResponse(state, isTimedOut(), isClientAborted())
 }
 
 interface VisitorChatRuntimeOpts {
