@@ -2766,4 +2766,47 @@ describe("Sidebar 改版重构（OCV5-1047 / OCV5-1051：去中间进度条 / �
     expect(onToggleProjectCollapsed).toHaveBeenCalledWith("p-done");
     expect(onToggleProjectCollapsed).toHaveBeenCalledWith("p-idle");
   });
+
+  it("项目视图锁定横向滚动并防止长项目名双角标与视图工具栏在窄抽屉溢出", () => {
+    const nowIso = new Date().toISOString();
+    const projects = [
+      project({ id: "p-long", name: "V5个人版和商业版超长项目名称测试", sortOrder: 0 }),
+    ];
+    const items: Session[] = [
+      session({ id: "s-run", title: "后台运行会话", projectId: "p-long", updatedAt: nowIso, runState: "running" }),
+      session({ id: "s-done", title: "未读完成会话", projectId: "p-long", updatedAt: nowIso, lastOutcome: "completed", unread: true }),
+    ];
+    const { container } = renderSidebar({
+      mobile: true,
+      defaultViewMode: "projects",
+      sessions: items,
+      projects,
+      unreadIds: new Set(["s-done"]),
+      collapsedProjectIds: new Set(["p-long"]),
+      onToggleProjectCollapsed: () => {},
+      onOpenProject: () => {},
+      onCreateProject: () => {},
+      onOpenProjectArchive: () => {},
+      onBatch: () => {},
+    });
+
+    const aside = container.querySelector("aside")!;
+    const nav = screen.getByRole("navigation", { name: "会话列表" });
+    const list = container.querySelector("[data-sidebar-list]")!;
+    expect(aside.className).toContain("overflow-x-hidden");
+    expect(nav.className).toContain("overflow-x-hidden");
+    expect(list.className).toContain("overflow-x-hidden");
+    expect(list.className).toContain("touch-pan-y");
+
+    const row = container.querySelector("[data-project-row]")!;
+    expect(row.firstElementChild?.className).toContain("overflow-hidden");
+    const trailingArea = row.querySelector("[data-project-trailing-area]")!;
+    expect(trailingArea.className).toContain("grow");
+    expect(trailingArea.className).toContain("shrink-0");
+    expect(trailingArea.className).not.toContain("flex-1");
+
+    const viewBar = screen.getByTestId("sidebar-view-bar");
+    const archiveBtn = within(viewBar).getByRole("button", { name: "已归档和最近删除的项目" });
+    expect(archiveBtn.className).toContain("[@media(hover:none)]:w-8");
+  });
 });

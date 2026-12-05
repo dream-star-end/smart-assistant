@@ -199,11 +199,11 @@ export function ProjectRow({
       }}
       style={{ height: "100%" }}
       data-project-row
-      className="relative [@media(hover:hover)]:py-px"
+      className="relative w-full min-w-0 [@media(hover:hover)]:py-px"
     >
       <div
         className={cn(
-          "group relative flex h-full items-center rounded-lg text-section transition-colors duration-150 ease-standard",
+          "group relative flex h-full w-full min-w-0 items-center overflow-hidden rounded-lg text-section transition-colors duration-150 ease-standard",
           dropActive
             ? "bg-accent-soft text-fg ring-1 ring-accent/40"
             : active
@@ -219,7 +219,7 @@ export function ProjectRow({
               onClick={() => onOpen(p.id)}
               aria-current={active ? "page" : undefined}
               title="打开项目主页"
-              className="flex h-full min-w-0 shrink items-center gap-2.5 rounded-lg pl-2.5 pr-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex h-full min-w-0 shrink items-center gap-2 rounded-lg pl-2.5 pr-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {icon}
               <span className="min-w-0 truncate font-medium">{p.name}</span>
@@ -230,16 +230,16 @@ export function ProjectRow({
               onClick={() => onToggle?.(p.id)}
               aria-expanded={!collapsed}
               aria-label={collapsed ? `展开 ${p.name} 的会话` : `收起 ${p.name} 的会话`}
-              className="flex h-full shrink-0 items-center justify-center rounded-md px-1 text-faint outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-w-11"
+              className="flex h-full shrink-0 items-center justify-center rounded-md px-1 text-faint outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-w-8"
             >
               {chevron}
             </button>
-            {/* 右侧留白 + 计数：鼠标点到也算打开主页（键盘走左侧名字按钮，不重复进 Tab 序）。 */}
+            {/* 右侧留白 + 计数：grow shrink-0 保留 trailing 固有宽度防止与右侧「…」重叠溢出，项目名按钮负责截断。 */}
             <span
+              data-project-trailing-area
               onClick={() => onOpen(p.id)}
-              className="flex h-full min-w-0 flex-1 cursor-pointer items-center pr-2.5"
+              className="flex h-full grow shrink-0 cursor-pointer items-center justify-end pr-2.5 [@media(hover:none)]:pr-0.5"
             >
-              <span className="min-w-0 flex-1" />
               {trailing}
             </span>
           </>
@@ -289,7 +289,7 @@ export function ProjectRow({
                   variant="muted"
                   size="xs"
                   shape="square"
-                  className="oc-btn-tactile rounded-md"
+                  className="oc-btn-tactile rounded-md [@media(hover:none)]:h-11 [@media(hover:none)]:w-9"
                 >
                   <MoreHorizontal size={14} strokeWidth={1.65} />
                 </IconButton>

@@ -86,9 +86,14 @@ export function VirtualList({
         maybeLoadMore(el.scrollTop, el.clientHeight);
       }}
     >
-      <div style={{ paddingTop, paddingBottom }}>
+      <div className="w-full min-w-0" style={{ paddingTop, paddingBottom }}>
         {visible.map((item) => (
-          <div key={item.key} data-flat-kind={item.kind} style={{ height: item.height }}>
+          <div
+            key={item.key}
+            data-flat-kind={item.kind}
+            className="w-full min-w-0"
+            style={{ height: item.height }}
+          >
             {renderItem(item)}
           </div>
         ))}

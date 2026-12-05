@@ -1294,7 +1294,7 @@ export const Sidebar = memo(function Sidebar({
     <aside
       className={cn(
         // 桌面加一道发丝分隔线与主区切开（移动抽屉自带遮罩，不需要）。
-        "relative flex h-full min-h-0 shrink-0 flex-col bg-sidebar md:border-r md:border-border/70",
+        "relative flex h-full min-h-0 shrink-0 flex-col overflow-x-hidden bg-sidebar md:border-r md:border-border/70",
         width == null && "w-[268px]",
         resizing && "select-none",
       )}
@@ -1324,7 +1324,7 @@ export const Sidebar = memo(function Sidebar({
       <div
         ref={primaryNavRef}
         onScroll={syncPrimaryScrollHint}
-        className="relative flex max-h-[62%] shrink-0 flex-col overflow-y-auto overscroll-contain px-2.5 pb-1.5 [scrollbar-width:thin] sidebar-head-safe-t"
+        className="relative flex max-h-[62%] shrink-0 flex-col overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 pb-1.5 [scrollbar-width:thin] sidebar-head-safe-t"
         data-product-entry-scope="sidebar-primary"
       >
         <div className="mb-2 flex h-9 items-center justify-between pl-1.5 pr-0.5">
@@ -1588,10 +1588,10 @@ export const Sidebar = memo(function Sidebar({
       )}
 
       {/* 会话列表导航语义:读屏用户按 landmark/region 快速跳到会话区(探针:工作区 nav=0)。 */}
-      <nav aria-label="会话列表" className="flex min-h-0 flex-1 flex-col">
+      <nav aria-label="会话列表" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden">
         {showViewBar && (
-          <div className="flex shrink-0 items-center justify-between gap-2 px-2.5 pb-1 pt-2" data-testid="sidebar-view-bar">
-            <div role="tablist" aria-label="会话视图切换" className="oc-sb-seg-ctrl inline-flex items-center gap-0.5 rounded-lg p-[2.5px]">
+          <div className="flex min-w-0 shrink-0 items-center justify-between gap-1.5 px-2.5 pb-1 pt-2" data-testid="sidebar-view-bar">
+            <div role="tablist" aria-label="会话视图切换" className="oc-sb-seg-ctrl inline-flex shrink-0 items-center gap-0.5 rounded-lg p-[2.5px]">
               <button
                 type="button"
                 role="tab"
@@ -1599,7 +1599,7 @@ export const Sidebar = memo(function Sidebar({
                 aria-selected={effectiveViewMode === "recent"}
                 onClick={() => selectViewMode("recent")}
                 className={cn(
-                  "oc-sb-seg-btn inline-flex h-6 items-center justify-center rounded-md px-2.5 text-[11.5px] font-semibold leading-none whitespace-nowrap text-faint outline-none transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-7 [@media(hover:none)]:px-3",
+                  "oc-sb-seg-btn inline-flex h-6 items-center justify-center rounded-md px-2.5 text-[11.5px] font-semibold leading-none whitespace-nowrap text-faint outline-none transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-7 [@media(hover:none)]:px-2.5",
                   effectiveViewMode === "recent" && "is-active",
                 )}
               >
@@ -1612,14 +1612,14 @@ export const Sidebar = memo(function Sidebar({
                 aria-selected={effectiveViewMode === "projects"}
                 onClick={() => selectViewMode("projects")}
                 className={cn(
-                  "oc-sb-seg-btn inline-flex h-6 items-center justify-center rounded-md px-2.5 text-[11.5px] font-semibold leading-none whitespace-nowrap text-faint outline-none transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-7 [@media(hover:none)]:px-3",
+                  "oc-sb-seg-btn inline-flex h-6 items-center justify-center rounded-md px-2.5 text-[11.5px] font-semibold leading-none whitespace-nowrap text-faint outline-none transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-7 [@media(hover:none)]:px-2.5",
                   effectiveViewMode === "projects" && "is-active",
                 )}
               >
                 项目
               </button>
             </div>
-            <div className="flex shrink-0 items-center gap-0.5">
+            <div className="flex shrink-0 items-center gap-0.5 [@media(hover:none)]:gap-0">
               {effectiveViewMode === "projects" && onToggleProjectCollapsed && displayProjects.length > 0 && (() => {
                 const expandedReal = displayProjects.filter((p) => !collapsedProjectIds?.has(p.id));
                 const allCollapsed = expandedReal.length === 0;
@@ -1631,7 +1631,7 @@ export const Sidebar = memo(function Sidebar({
                     variant="muted"
                     size="xs"
                     shape="square"
-                    className="oc-btn-tactile rounded-md"
+                    className="oc-btn-tactile rounded-md [@media(hover:none)]:h-10 [@media(hover:none)]:w-8"
                     onClick={() => {
                       const targets = allCollapsed ? displayProjects : expandedReal;
                       for (const p of targets) onToggleProjectCollapsed(p.id);
@@ -1650,7 +1650,7 @@ export const Sidebar = memo(function Sidebar({
                   variant="muted"
                   size="xs"
                   shape="square"
-                  className="oc-btn-tactile rounded-md"
+                  className="oc-btn-tactile rounded-md [@media(hover:none)]:h-10 [@media(hover:none)]:w-8"
                   onClick={() => setMultiSelect(true)}
                 >
                   <ListChecks size={14} strokeWidth={1.65} />
@@ -1663,7 +1663,7 @@ export const Sidebar = memo(function Sidebar({
                   variant="muted"
                   size="xs"
                   shape="square"
-                  className="oc-btn-tactile rounded-md"
+                  className="oc-btn-tactile rounded-md [@media(hover:none)]:h-10 [@media(hover:none)]:w-8"
                   onClick={onCreateProject}
                 >
                   <Plus size={14} strokeWidth={1.65} />
@@ -1676,7 +1676,7 @@ export const Sidebar = memo(function Sidebar({
                   variant="muted"
                   size="xs"
                   shape="square"
-                  className="oc-btn-tactile rounded-md"
+                  className="oc-btn-tactile rounded-md [@media(hover:none)]:h-10 [@media(hover:none)]:w-8"
                   onClick={onOpenProjectArchive}
                 >
                   <Archive size={14} strokeWidth={1.65} />
@@ -1690,7 +1690,7 @@ export const Sidebar = memo(function Sidebar({
           threshold={virtualizeThreshold}
           onEndReached={hasMore && !searching ? onLoadMore : undefined}
           renderItem={renderFlat}
-          className="no-scrollbar sidebar-scroll-fade flex-1 overflow-y-auto px-2.5 pb-3"
+          className="no-scrollbar sidebar-scroll-fade flex-1 overflow-x-hidden overflow-y-auto overscroll-contain touch-pan-y px-2.5 pb-3"
         />
       </nav>
       {loadingMore ? (
