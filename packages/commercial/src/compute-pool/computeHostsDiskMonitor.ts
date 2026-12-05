@@ -15,7 +15,7 @@
  *   - 单 host 失败被隔离:Promise.allSettled 包裹,不影响其他 host tick。
  *   - all-or-nothing 解析:4 行任一失败 → 跳过 UPDATE 与 disk 告警(下一轮再试)。
  *   - 不发 resolved 通知(磁盘从 90% → 70% 是日常,刷 resolved 制造噪音)。
- *   - dedupe_key 按 host + severity + 1h 桶,同一 host 同一严重度 1h 内只 1 条。
+ *   - dedupe_key 按 host + severity + 1d(UTC) 桶 + dedupe_all_statuses=true,同一 host 同一严重度每日最多 1 条。
  *
  * 阈值由 system_settings 控:
  *   - alerts_disk_high_warn_pct(默认 85)
@@ -167,9 +167,9 @@ export function decideSeverity(
   return null;
 }
 
-/** 1 小时桶,用于 dedupe_key。 */
-function hourBucket(now: number = Date.now()): string {
-  return new Date(now).toISOString().slice(0, 13);
+/** 1 天(UTC)桶,用于 dedupe_key(YYYY-MM-DD)。 */
+function dayBucket(now: number = Date.now()): string {
+  return new Date(now).toISOString().slice(0, 10);
 }
 
 /**
@@ -389,7 +389,8 @@ async function checkOneHost(
           critical_pct: critPct,
           mount: "/",
         },
-        dedupe_key: `health.compute_host_disk_high:${row.id}:${severity}:${hourBucket()}`,
+        dedupe_key: `health.compute_host_disk_high:${row.id}:${severity}:${dayBucket()}`,
+        dedupe_all_statuses: true,
       });
     } catch (err) {
       logger.warn?.("[metrics-monitor] enqueue alert failed", {

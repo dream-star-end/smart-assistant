@@ -107,6 +107,26 @@ describe('postInboxMessage — 离线兜底站内信', () => {
     assert.deepEqual(Object.keys(body).sort(), ['bodyMd', 'title'])
   })
 
+  test('Auto-Dream 传入 category=automation 与 threadKey=auto-dream 时透传到 POST body', async () => {
+    const captured: Captured[] = []
+    await postInboxMessage(
+      {
+        title: 'Auto‑Dream 梦境报告',
+        bodyMd: '本次参考了 3 个近期会话。',
+        category: 'automation',
+        threadKey: 'auto-dream',
+      },
+      { config: CONFIG, fetcher: mockFetcher(captured) },
+    )
+    assert.equal(captured.length, 1)
+    const body = JSON.parse(captured[0].init.body as string)
+    assert.equal(body.title, 'Auto‑Dream 梦境报告')
+    assert.equal(body.bodyMd, '本次参考了 3 个近期会话。')
+    assert.equal(body.category, 'automation')
+    assert.equal(body.threadKey, 'auto-dream')
+    assert.deepEqual(Object.keys(body).sort(), ['bodyMd', 'category', 'threadKey', 'title'])
+  })
+
   test('bodyMd 超 4096 字符 → 截断', async () => {
     const captured: Captured[] = []
     const huge = 'x'.repeat(5000)

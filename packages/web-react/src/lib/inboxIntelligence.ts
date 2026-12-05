@@ -1058,8 +1058,8 @@ function buildGroup(
 /**
  * 将站内信列表按智能聚合开关分组：
  * - `smartMerge === false` 时每条消息单独成组，`mergedCount = 0`。
- * - `smartMerge === true` 时把同自然日且同 `clusterKey` 的同类告警/线程消息合并为叠卡，
- *   并计算磁盘使用率变化 `deltaText`。
+ * - `smartMerge === true` 时：有非空 `thread_key` 的消息跨自然日按 `thread:<thread_key>`
+ *   合并为同一叠卡；其余消息按同自然日 + `clusterKey` 合并，并计算磁盘使用率变化 `deltaText`。
  */
 export function groupInboxMessages(
   messages: InboxMessage[],
@@ -1085,7 +1085,10 @@ export function groupInboxMessages(
   for (let i = 0; i < messages.length; i++) {
     const message = messages[i]!;
     const parsed = parseInboxMessage(message);
-    const key = `${localDayKey(message.created_at)}::${parsed.clusterKey}`;
+    const threadKey = message.thread_key?.trim();
+    const key = threadKey
+      ? `thread:${threadKey}`
+      : `${localDayKey(message.created_at)}::${parsed.clusterKey}`;
     let list = bucketMap.get(key);
     if (!list) {
       list = [];

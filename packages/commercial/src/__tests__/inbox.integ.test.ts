@@ -50,6 +50,7 @@ import { deriveMediaSignKey } from "../http/mediaSign.js";
 import {
   listMyInbox,
   countMyUnread,
+  countMyUnreadSummary,
   markRead,
   markUnread,
   readAll,
@@ -527,6 +528,65 @@ describe("inbox DB ops (integ)", () => {
     assert.equal(await countMyUnread(alice), 0);
     // bob 未受影响
     assert.equal(await countMyUnread(bob), 2);
+  });
+
+  test("listMyInbox category filter + countMyUnreadSummary + readAll(category) + thread_key", async (t) => {
+    if (skipIfNoPg(t)) return;
+    const autoMsg = await createInboxMessage(admin, {
+      audience: "user",
+      user_id: alice.toString(),
+      title: "Auto-Dream 报告",
+      body_md: "summary",
+      category: "automation",
+      thread_key: `auto-dream:user:${alice.toString()}`,
+    });
+    const billMsg = await createInboxMessage(admin, {
+      audience: "user",
+      user_id: alice.toString(),
+      title: "账单提醒",
+      body_md: "bill",
+      category: "billing",
+    });
+    await createInboxMessage(admin, {
+      audience: "user",
+      user_id: alice.toString(),
+      title: "普通通知",
+      body_md: "hello",
+    });
+
+    const summary = await countMyUnreadSummary(alice);
+    assert.deepEqual(summary, {
+      unread_count: 3,
+      unread_by_category: {
+        user: 1,
+        automation: 1,
+        billing: 1,
+        operations: 0,
+        marketing: 0,
+      },
+    });
+
+    const autoOnly = await listMyInbox({ userId: alice, category: "automation" });
+    assert.equal(autoOnly.messages.length, 1);
+    assert.equal(autoOnly.messages[0]!.id, autoMsg.id);
+    assert.equal(autoOnly.messages[0]!.thread_key, `auto-dream:user:${alice.toString()}`);
+
+    const readAuto = await readAll(alice, "automation");
+    assert.equal(readAuto.inserted, 1);
+    assert.deepEqual(await countMyUnreadSummary(alice), {
+      unread_count: 2,
+      unread_by_category: {
+        user: 1,
+        automation: 0,
+        billing: 1,
+        operations: 0,
+        marketing: 0,
+      },
+    });
+
+    const billOnly = await listMyInbox({ userId: alice, category: "billing", unreadOnly: true });
+    assert.equal(billOnly.messages.length, 1);
+    assert.equal(billOnly.messages[0]!.id, billMsg.id);
   });
 
   test("createInboxMessage USER_NOT_FOUND", async (t) => {
@@ -1049,7 +1109,107 @@ describe("inbox HTTP (integ)", () => {
     const c = await fetch(`${baseUrl}/api/me/messages/unread_count`, {
       headers: { authorization: `Bearer ${aliceToken}` },
     });
-    assert.equal(((await c.json()) as { unread_count: number }).unread_count, 0);
+    assert.deepEqual(await c.json(), {
+      unread_count: 0,
+      unread_by_category: {
+        user: 0,
+        automation: 0,
+        billing: 0,
+        operations: 0,
+        marketing: 0,
+      },
+    });
+  });
+
+  test("GET /api/me/messages?category=... + unread_by_category + POST read_all { category }", async (t) => {
+    if (skipIfNoPg(t) || !redis || !server) { t.skip("fixtures"); return; }
+    await createInboxMessage(admin, {
+      audience: "user",
+      user_id: alice.toString(),
+      title: "auto",
+      body_md: "a",
+      category: "automation",
+      thread_key: `auto-dream:user:${alice.toString()}`,
+    });
+    await createInboxMessage(admin, {
+      audience: "user",
+      user_id: alice.toString(),
+      title: "bill",
+      body_md: "b",
+      category: "billing",
+    });
+
+    const badList = await fetch(`${baseUrl}/api/me/messages?category=bogus`, {
+      headers: { authorization: `Bearer ${aliceToken}` },
+    });
+    assert.equal(badList.status, 400);
+
+    const autoList = await fetch(`${baseUrl}/api/me/messages?category=automation`, {
+      headers: { authorization: `Bearer ${aliceToken}` },
+    });
+    assert.equal(autoList.status, 200);
+    const autoJson = (await autoList.json()) as { messages: Array<{ category: string; thread_key: string | null }> };
+    assert.equal(autoJson.messages.length, 1);
+    assert.equal(autoJson.messages[0]!.category, "automation");
+    assert.equal(autoJson.messages[0]!.thread_key, `auto-dream:user:${alice.toString()}`);
+
+    const allList = await fetch(`${baseUrl}/api/me/messages?category=all`, {
+      headers: { authorization: `Bearer ${aliceToken}` },
+    });
+    assert.equal(allList.status, 200);
+    assert.equal(((await allList.json()) as { messages: unknown[] }).messages.length, 2);
+
+    const unreadRes = await fetch(`${baseUrl}/api/me/messages/unread_count`, {
+      headers: { authorization: `Bearer ${aliceToken}` },
+    });
+    assert.equal(unreadRes.status, 200);
+    assert.deepEqual(await unreadRes.json(), {
+      unread_count: 2,
+      unread_by_category: {
+        user: 0,
+        automation: 1,
+        billing: 1,
+        operations: 0,
+        marketing: 0,
+      },
+    });
+
+    const badReadAll = await fetch(`${baseUrl}/api/me/messages/read_all`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${aliceToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ category: "invalid" }),
+    });
+    assert.equal(badReadAll.status, 400);
+
+    const readAutoRes = await fetch(`${baseUrl}/api/me/messages/read_all`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${aliceToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ category: "automation" }),
+    });
+    assert.equal(readAutoRes.status, 200);
+    assert.deepEqual(await readAutoRes.json(), { ok: true, inserted: 1 });
+
+    const unreadAfter = await fetch(`${baseUrl}/api/me/messages/unread_count`, {
+      headers: { authorization: `Bearer ${aliceToken}` },
+    });
+    assert.deepEqual(await unreadAfter.json(), {
+      unread_count: 1,
+      unread_by_category: {
+        user: 0,
+        automation: 0,
+        billing: 1,
+        operations: 0,
+        marketing: 0,
+      },
+    });
+
+    const readRestRes = await fetch(`${baseUrl}/api/me/messages/read_all`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${aliceToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ category: "all" }),
+    });
+    assert.equal(readRestRes.status, 200);
+    assert.deepEqual(await readRestRes.json(), { ok: true, inserted: 1 });
   });
 
   test("GET /api/admin/messages → total + read_count", async (t) => {

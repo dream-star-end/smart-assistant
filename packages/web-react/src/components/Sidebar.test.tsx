@@ -332,6 +332,41 @@ describe("Sidebar 会话列表", () => {
     expect(screen.getByTestId("sidebar-inbox-btn")).toHaveAttribute("aria-label", "站内信（3 条未读）");
   });
 
+  it("仅运维告警未读时铃铛点降为中性色调并标注运维告警文案，有个人/账单/自动化未读时保持主未读点", () => {
+    const { rerender } = renderSidebar({
+      onOpenInbox: () => {},
+      unreadCount: 12,
+      inboxUnreadByCategory: { operations: 12 },
+    });
+    const btn = screen.getByTestId("sidebar-inbox-btn");
+    const badge = screen.getByTestId("sidebar-inbox-badge");
+    expect(btn).toHaveAttribute("aria-label", "站内信（12 条运维告警未读）");
+    expect(btn).toHaveAttribute("title", "站内信（12 条运维告警未读）");
+    expect(badge).toHaveAttribute("data-tone", "idle");
+    expect(badge).toHaveAttribute("data-unread-scope", "operations");
+
+    rerender(
+      <Sidebar
+        sessions={sessions}
+        user={user}
+        onSelect={() => {}}
+        onNew={() => {}}
+        onRename={() => {}}
+        onDelete={() => {}}
+        onOpenInbox={() => {}}
+        unreadCount={14}
+        inboxUnreadByCategory={{ operations: 12, user: 2 }}
+      />,
+    );
+    const updatedBtn = screen.getByTestId("sidebar-inbox-btn");
+    const updatedBadge = screen.getByTestId("sidebar-inbox-badge");
+    expect(updatedBtn).toHaveAttribute("aria-label", "站内信（14 条未读）");
+    expect(updatedBtn).toHaveAttribute("title", "站内信（14 条未读）");
+    expect(updatedBadge).toHaveAttribute("data-status", "unread");
+    expect(updatedBadge).toHaveAttribute("data-tone", "done");
+    expect(updatedBadge).not.toHaveAttribute("data-unread-scope");
+  });
+
   it("「ChatGPT 直连」只在 App 传入回调时出现在账号菜单的「管理与接入」分组，未授权不渲染", () => {
     renderSidebar({ onOpenAccount: () => {}, onOpenMediaTasks: () => {} });
     openAccountMenu();

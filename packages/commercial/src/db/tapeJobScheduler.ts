@@ -58,16 +58,41 @@ export function startTapeJobScheduler(deps: TapeJobSchedulerDeps): TapeJobSchedu
     if (now() < nextAlertScanAt) return;
     try {
       const candidates = await listTapeJobAlertCandidates(deps.pool);
-      const day = new Date(now()).toISOString().slice(0, 10);
-      for (const job of candidates) {
+      if (candidates.length > 0) {
+        const day = new Date(now()).toISOString().slice(0, 10);
+        const byErrorClass: Record<string, number> = {};
+        for (const job of candidates) {
+          byErrorClass[job.error_class] = (byErrorClass[job.error_class] ?? 0) + 1;
+        }
+        const summaryParts = Object.entries(byErrorClass)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([cls, count]) => `${cls}=${count}`);
+        const sampleLimit = 10;
+        const sampleLines = candidates
+          .slice(0, sampleLimit)
+          .map(
+            (job) =>
+              `session=${job.session_id} tape=${job.tape_id.slice(0, 12)} attempt=${job.attempt} error_class=${job.error_class}`,
+          );
+        const omitted = candidates.length - sampleLines.length;
+        const body = [
+          `异常分布: ${summaryParts.join(", ")}`,
+          ...sampleLines,
+          ...(omitted > 0 ? [`(另略 ${omitted} 条)`] : []),
+        ].join("\n");
         try {
           await enqueue({
             event_type: EVENTS.OPS_TAPE_JOB_STUCK,
             severity: "warning",
-            dedupe_key: `${EVENTS.OPS_TAPE_JOB_STUCK}:${job.job_id}:${day}`,
+            dedupe_key: `${EVENTS.OPS_TAPE_JOB_STUCK}:summary:${day}`,
             dedupe_all_statuses: true,
-            title: "turn_tape 作业需要检查",
-            body: `session=${job.session_id} tape=${job.tape_id.slice(0, 12)} attempt=${job.attempt} error_class=${job.error_class}`,
+            title: `turn_tape 作业需要检查（${candidates.length} 个异常）`,
+            body,
+            payload: {
+              count: candidates.length,
+              by_error_class: byErrorClass,
+              sample_job_ids: candidates.slice(0, sampleLimit).map((c) => c.job_id),
+            },
           });
         } catch (err) {
           onError(err);

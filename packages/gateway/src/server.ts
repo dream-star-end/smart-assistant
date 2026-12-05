@@ -428,7 +428,12 @@ export class Gateway {
   private _createAutoDreamService(): AutoDreamService {
     return new AutoDreamService({
       runModel: (input) => this._runAutoDreamModel(input),
-      notifyResult: (report) => postInboxMessage(formatAutoDreamReceipt(report)),
+      notifyResult: (report) =>
+        postInboxMessage({
+          ...formatAutoDreamReceipt(report),
+          category: 'automation',
+          threadKey: 'auto-dream',
+        }),
       runRuntimeGc: (nowMs) =>
         runRuntimeHygieneGc({
           nowMs,

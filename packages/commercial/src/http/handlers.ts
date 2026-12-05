@@ -275,7 +275,7 @@ export async function handleReadAllInbox(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   const user = await requireAuth(req, deps.jwtSecret);
-  await serveReadAllInbox(res, user);
+  await serveReadAllInbox(req, res, user);
 }
 
 // ─── /api/media-signed ──────────────────────────────────────────────

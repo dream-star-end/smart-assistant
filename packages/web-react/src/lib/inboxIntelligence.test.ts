@@ -322,6 +322,31 @@ describe("groupInboxMessages", () => {
     expect(groups).toHaveLength(1);
     expect(groups[0]!.totalCount).toBe(2);
   });
+
+  test("跨自然日同 thread_key 合并为同一线程组", () => {
+    const day2 = makeMsg("td2", {
+      level: "warning",
+      thread_key: "disk-alert:self",
+      title: "compute_host 磁盘告警 — self 88%",
+      body_md: `host=self(${uuid})根分区 \`/\` 使用率 **88%** (阈值 warn=85% / critical=95%)。`,
+      created_at: "2026-12-05T05:00:00.000Z",
+      read: false,
+    });
+    const day1 = makeMsg("td1", {
+      level: "warning",
+      thread_key: "disk-alert:self",
+      title: "compute_host 磁盘告警 — self 85%",
+      body_md: `host=self(${uuid})根分区 \`/\` 使用率 **85%** (阈值 warn=85% / critical=95%)。`,
+      created_at: "2026-12-03T05:00:00.000Z",
+      read: false,
+    });
+    const { groups, mergedCount } = groupInboxMessages([day2, day1], true);
+    expect(mergedCount).toBe(1);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]!.lead.id).toBe("td2");
+    expect(groups[0]!.totalCount).toBe(2);
+    expect(groups[0]!.unreadCount).toBe(2);
+  });
 });
 
 describe("matchesInboxFilter & bucketInboxGroupsByDate", () => {

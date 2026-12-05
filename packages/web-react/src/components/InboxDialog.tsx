@@ -25,7 +25,13 @@ import {
   type InboxGroup,
 } from "../lib/inboxIntelligence";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
-import type { AuthSession, InboxMessage } from "../lib/types";
+import type {
+  AuthSession,
+  InboxCategory,
+  InboxCategoryFilter,
+  InboxMessage,
+  InboxUnreadByCategory,
+} from "../lib/types";
 import { cn } from "../lib/utils";
 import { InboxDetailPane } from "./inbox/InboxDetailPane";
 import { InboxRowCard } from "./inbox/InboxRowCard";
@@ -52,6 +58,31 @@ const FILTER_ORDER: readonly InboxFilterKind[] = [
   "system",
 ];
 
+const CATEGORY_TABS: readonly { key: InboxCategoryFilter; label: string }[] = [
+  { key: "all", label: "全部" },
+  { key: "user", label: "个人" },
+  { key: "operations", label: "运维" },
+  { key: "automation", label: "自动化" },
+  { key: "billing", label: "账单" },
+];
+
+function matchesInboxCategory(m: InboxMessage, cat: InboxCategory): boolean {
+  return m.category ? m.category === cat : cat === "user";
+}
+
+function normalizeMessageCategory(m: InboxMessage): InboxCategory {
+  switch (m.category) {
+    case "user":
+    case "automation":
+    case "billing":
+    case "operations":
+    case "marketing":
+      return m.category;
+    default:
+      return "user";
+  }
+}
+
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
@@ -71,7 +102,7 @@ type BucketSegment =
 function partitionBucketGroups(groups: InboxGroup[]): BucketSegment[] {
   const segments: BucketSegment[] = [];
   for (const g of groups) {
-    if (g.totalCount > 1) {
+    if (Math.max(g.totalCount, g.lead.thread_count ?? 1) > 1) {
       segments.push({ kind: "stacked", group: g });
     } else {
       const prev = segments[segments.length - 1];
@@ -92,6 +123,8 @@ export interface InboxDialogProps {
   onClose: () => void;
   /** 标记已读/未读后通知父层回拉未读真值，刷新顶栏铃铛红点。 */
   onUnreadChange: () => void;
+  /** 可选：按分类未读计数，用于在分类标签上展示细微未读角标。 */
+  unreadByCategory?: InboxUnreadByCategory;
   /** 点击「带入对话让助手排查」时的回调，传入生成好的排查提示词。 */
   onAskAssistant?: (prompt: string) => void;
 }
@@ -108,15 +141,20 @@ export function InboxDialog({
   auth,
   onClose,
   onUnreadChange,
+  unreadByCategory,
   refreshRevision = 0,
   onAskAssistant,
 }: InboxDialogProps) {
+  const [category, setCategory] = useState<InboxCategoryFilter>("all");
   const [filter, setFilter] = useState<InboxFilterKind>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [smartMerge, setSmartMerge] = useState(true);
   const [messages, setMessages] = useState<InboxMessage[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [localUnreadByCategory, setLocalUnreadByCategory] = useState<
+    InboxUnreadByCategory | undefined
+  >(unreadByCategory);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(false);
@@ -130,6 +168,11 @@ export function InboxDialog({
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const categoryTabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  useEffect(() => {
+    setLocalUnreadByCategory(unreadByCategory);
+  }, [unreadByCategory]);
 
   const unreadOnly = filter === "unread";
   const accessGeneration = useAuthAccessGeneration(auth);
@@ -138,11 +181,12 @@ export function InboxDialog({
       open,
       auth,
       unreadOnly,
+      category,
       reloadTick,
       refreshRevision,
       accessGeneration,
     }),
-    [open, auth, unreadOnly, reloadTick, refreshRevision, accessGeneration],
+    [open, auth, unreadOnly, category, reloadTick, refreshRevision, accessGeneration],
   );
   const latestList = useRef(listIdentity);
   latestList.current = listIdentity;
@@ -153,9 +197,10 @@ export function InboxDialog({
     [auth, listIdentity],
   );
 
-  // 关闭时复位到初始筛选 / 搜索 / 未选中态，下次打开是干净状态。
+  // 关闭时复位到初始分类 / 筛选 / 搜索 / 未选中态，下次打开是干净状态。
   useEffect(() => {
     if (!open) {
+      setCategory("all");
       setFilter("all");
       setSearchQuery("");
       setMobileSearchOpen(false);
@@ -163,7 +208,7 @@ export function InboxDialog({
     }
   }, [open]);
 
-  // 首屏 / 切入或切出未读 Tab / 重试 / refreshRevision 变化：拉第一页。
+  // 首屏 / 切分类 / 切入或切出未读 Tab / 重试 / refreshRevision 变化：拉第一页。
   useEffect(() => {
     if (!open || !auth || !auth.snapshot().token) return;
     let alive = true;
@@ -174,8 +219,12 @@ export function InboxDialog({
     setMarkAllErr(null);
     setMoreErr(false);
     setSelectedGroupId(null);
+    const reqOpts =
+      category !== "all"
+        ? { limit: LIMIT, unreadOnly, category }
+        : { limit: LIMIT, unreadOnly };
     api
-      .listInboxMessages(auth, { limit: LIMIT, unreadOnly })
+      .listInboxMessages(auth, reqOpts)
       .then((r) => {
         if (!alive || !isCurrentList()) return;
         setMessages(r.messages);
@@ -193,7 +242,7 @@ export function InboxDialog({
     return () => {
       alive = false;
     };
-  }, [open, auth, unreadOnly, isCurrentList]);
+  }, [open, auth, unreadOnly, category, isCurrentList]);
 
   const loadMore = useCallback(async () => {
     if (!open || !auth?.snapshot().token || loading || loadingMore) return;
@@ -205,11 +254,11 @@ export function InboxDialog({
       const offset = unreadOnly
         ? messages.filter((m) => !m.read).length
         : messages.length;
-      const r = await api.listInboxMessages(auth, {
-        limit: LIMIT,
-        offset,
-        unreadOnly,
-      });
+      const reqOpts =
+        category !== "all"
+          ? { limit: LIMIT, offset, unreadOnly, category }
+          : { limit: LIMIT, offset, unreadOnly };
+      const r = await api.listInboxMessages(auth, reqOpts);
       if (!isCurrentList()) return;
       setMessages((cur) => [...cur, ...r.messages]);
       setUnreadCount(r.unread_count);
@@ -219,7 +268,7 @@ export function InboxDialog({
     } finally {
       if (isCurrentList()) setLoadingMore(false);
     }
-  }, [open, auth, loading, loadingMore, messages, unreadOnly, isCurrentList]);
+  }, [open, auth, loading, loadingMore, messages, unreadOnly, category, isCurrentList]);
 
   // 聚合与筛选：在 unread Tab 下保留本地刚点开变已读的条目（避免阅读中瞬间消失）。
   const { groups: allGroups, mergedCount } = useMemo(
@@ -266,10 +315,22 @@ export function InboxDialog({
     (ids: string[]) => {
       if (!auth || ids.length === 0) return;
       const idSet = new Set(ids);
+      const affected = messages.filter((x) => !x.read && idSet.has(x.id));
       setMessages((cur) =>
         cur.map((x) => (idSet.has(x.id) ? { ...x, read: true } : x)),
       );
       setUnreadCount((c) => Math.max(0, c - idSet.size));
+      if (affected.length > 0) {
+        setLocalUnreadByCategory((cur) => {
+          if (!cur) return cur;
+          const next = { ...cur };
+          for (const msg of affected) {
+            const cat = normalizeMessageCategory(msg);
+            next[cat] = Math.max(0, (next[cat] ?? 0) - 1);
+          }
+          return next;
+        });
+      }
       void Promise.allSettled(
         ids.map((id) => api.markInboxRead(auth, id)),
       ).then((results) => {
@@ -279,7 +340,7 @@ export function InboxDialog({
         }
       });
     },
-    [auth, isCurrentList, onUnreadChange],
+    [auth, messages, isCurrentList, onUnreadChange],
   );
 
   const markGroupRead = useCallback(
@@ -294,13 +355,23 @@ export function InboxDialog({
     (group: InboxGroup) => {
       const markUnreadFn = api.markInboxUnread;
       if (!auth || typeof markUnreadFn !== "function") return;
-      const readIds = group.items.filter((m) => m.read).map((m) => m.id);
+      const readItems = group.items.filter((m) => m.read);
+      const readIds = readItems.map((m) => m.id);
       if (readIds.length === 0) return;
       const idSet = new Set(readIds);
       setMessages((cur) =>
         cur.map((x) => (idSet.has(x.id) ? { ...x, read: false } : x)),
       );
       setUnreadCount((c) => c + idSet.size);
+      setLocalUnreadByCategory((cur) => {
+        if (!cur) return cur;
+        const next = { ...cur };
+        for (const msg of readItems) {
+          const cat = normalizeMessageCategory(msg);
+          next[cat] = (next[cat] ?? 0) + 1;
+        }
+        return next;
+      });
       void Promise.allSettled(
         readIds.map((id) => markUnreadFn(auth, id)),
       ).then((results) => {
@@ -334,24 +405,74 @@ export function InboxDialog({
     [markIdsRead],
   );
 
+  const categoryLocalUnread = useMemo(
+    () =>
+      category === "all"
+        ? messages.filter((m) => !m.read).length
+        : messages.filter((m) => !m.read && matchesInboxCategory(m, category))
+            .length,
+    [messages, category],
+  );
+
+  const currentScopeUnread =
+    category === "all"
+      ? unreadCount
+      : Math.max(localUnreadByCategory?.[category] ?? 0, categoryLocalUnread);
+
   const markAll = useCallback(async () => {
-    if (!auth || markingAll || unreadCount === 0) return;
+    if (!auth || markingAll || currentScopeUnread === 0) return;
     setMarkingAll(true);
     setMarkAllErr(null);
     try {
-      await api.markAllInboxRead(auth);
-      if (!isCurrentList()) return;
-      setMessages((cur) => cur.map((m) => (m.read ? m : { ...m, read: true })));
-      setUnreadCount(0);
+      if (category !== "all") {
+        const res = await api.markAllInboxRead(auth, { category });
+        if (!isCurrentList()) return;
+        const markedLocal = messages.filter(
+          (m) => !m.read && matchesInboxCategory(m, category),
+        ).length;
+        setMessages((cur) =>
+          cur.map((m) =>
+            !m.read && matchesInboxCategory(m, category)
+              ? { ...m, read: true }
+              : m,
+          ),
+        );
+        const serverInserted =
+          typeof res?.inserted === "number" ? res.inserted : 0;
+        const delta = markedLocal > 0 ? markedLocal : serverInserted;
+        setUnreadCount((c) => Math.max(0, c - delta));
+        setLocalUnreadByCategory((cur) =>
+          cur ? { ...cur, [category]: 0 } : cur,
+        );
+      } else {
+        await api.markAllInboxRead(auth);
+        if (!isCurrentList()) return;
+        setMessages((cur) => cur.map((m) => (m.read ? m : { ...m, read: true })));
+        setUnreadCount(0);
+        setLocalUnreadByCategory((cur) => (cur ? {} : cur));
+      }
       onUnreadChange();
     } catch (e) {
       if (isCurrentList()) {
-        setMarkAllErr(apiErrorMessage(e, "全部已读失败，请重试"));
+        setMarkAllErr(
+          apiErrorMessage(
+            e,
+            category !== "all" ? "本类已读失败，请重试" : "全部已读失败，请重试",
+          ),
+        );
       }
     } finally {
       if (isCurrentList()) setMarkingAll(false);
     }
-  }, [auth, markingAll, unreadCount, onUnreadChange, isCurrentList]);
+  }, [
+    auth,
+    markingAll,
+    currentScopeUnread,
+    category,
+    messages,
+    onUnreadChange,
+    isCurrentList,
+  ]);
 
   const retry = useCallback(() => setReloadTick((n) => n + 1), []);
 
@@ -424,6 +545,22 @@ export function InboxDialog({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open]);
+
+  const onCategoryKeyDown = (
+    e: ReactKeyboardEvent<HTMLButtonElement>,
+    idx: number,
+  ) => {
+    const last = CATEGORY_TABS.length - 1;
+    let next = -1;
+    if (e.key === "ArrowRight") next = idx === last ? 0 : idx + 1;
+    else if (e.key === "ArrowLeft") next = idx === 0 ? last : idx - 1;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = last;
+    if (next === -1) return;
+    e.preventDefault();
+    setCategory(CATEGORY_TABS[next].key);
+    categoryTabRefs.current[next]?.focus();
+  };
 
   const onTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>, idx: number) => {
     const last = FILTER_ORDER.length - 1;
@@ -572,11 +709,11 @@ export function InboxDialog({
               variant="subtle"
               size="sm"
               onClick={markAll}
-              disabled={markingAll || unreadCount === 0}
+              disabled={markingAll || currentScopeUnread === 0}
               className="h-8 gap-1.5 px-2.5 text-meta"
             >
               <CheckCheck size={14} strokeWidth={2} aria-hidden />
-              全部已读
+              {category === "all" ? "全部已读" : "本类已读"}
             </Button>
 
             <IconButton
@@ -588,6 +725,54 @@ export function InboxDialog({
             >
               <X size={17} strokeWidth={2} />
             </IconButton>
+          </div>
+        </div>
+
+        {/* 分类栏 */}
+        <div className="border-b border-border bg-surface px-4 lg:px-4.5">
+          <div
+            role="tablist"
+            aria-label="站内信分类"
+            aria-orientation="horizontal"
+            data-inbox-categories="tabs"
+            className="no-scrollbar flex min-w-0 items-center gap-1 overflow-x-auto"
+          >
+            {CATEGORY_TABS.map((item, idx) => {
+              const active = category === item.key;
+              const catUnread =
+                item.key === "all"
+                  ? 0
+                  : (localUnreadByCategory?.[item.key] ?? 0);
+              return (
+                <button
+                  key={item.key}
+                  ref={(el) => {
+                    categoryTabRefs.current[idx] = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-active={active ? "true" : undefined}
+                  data-category={item.key}
+                  tabIndex={active ? 0 : -1}
+                  onClick={() => setCategory(item.key)}
+                  onKeyDown={(e) => onCategoryKeyDown(e, idx)}
+                  className={cn(
+                    "relative inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 text-meta outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                    active
+                      ? "font-semibold text-fg after:pointer-events-none after:absolute after:inset-x-2 after:bottom-0 after:h-[2px] after:rounded-full after:bg-fg"
+                      : "font-medium text-muted hover:text-fg",
+                  )}
+                >
+                  <span>{item.label}</span>
+                  {catUnread > 0 && (
+                    <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-hover px-1 text-[11px] font-medium tabular-nums text-muted">
+                      {catUnread > 99 ? "99+" : catUnread}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -801,6 +986,7 @@ export function InboxDialog({
                         onClick={() => {
                           setSearchQuery("");
                           if (filter !== "all") setFilter("all");
+                          if (category !== "all") setCategory("all");
                         }}
                       >
                         查看全部消息

@@ -511,6 +511,110 @@ describe("InboxDialog", () => {
     expect(prompt).toContain("连接数达到上限 95%");
     expect(prompt).not.toContain("ob:hidden-marker");
   });
+
+  test("分类标签切换触发服务端按 category 拉取，并展示分类未读计数", async () => {
+    listInboxMessages
+      .mockResolvedValueOnce({
+        messages: [mk("all-1", { category: "user", read: false })],
+        unread_count: 6,
+      })
+      .mockResolvedValueOnce({
+        messages: [mk("op-1", { category: "operations", title: "节点磁盘巡检", read: false })],
+        unread_count: 6,
+      });
+
+    render(
+      <InboxDialog
+        open
+        auth={auth}
+        onClose={() => {}}
+        onUnreadChange={() => {}}
+        unreadByCategory={{ user: 1, operations: 5, billing: 0 }}
+      />,
+    );
+
+    await screen.findByText("标题all-1");
+    const catBar = screen.getByRole("tablist", { name: "站内信分类" });
+    expect(catBar).toHaveAttribute("data-inbox-categories", "tabs");
+
+    const opsTab = screen.getByRole("tab", { name: /运维/ });
+    expect(opsTab).toHaveTextContent("5");
+    fireEvent.click(opsTab);
+
+    await waitFor(() =>
+      expect(listInboxMessages).toHaveBeenLastCalledWith(auth, {
+        limit: 30,
+        unreadOnly: false,
+        category: "operations",
+      }),
+    );
+    expect(await screen.findByText("节点磁盘巡检")).toBeInTheDocument();
+  });
+
+  test("分类视图下的「本类已读」带 category 调用 markAllInboxRead，仅标本类已读并按本类扣减未读数", async () => {
+    listInboxMessages
+      .mockResolvedValueOnce({
+        messages: [mk("init-1", { category: "user", read: false })],
+        unread_count: 3,
+      })
+      .mockResolvedValueOnce({
+        messages: [
+          mk("op-1", { category: "operations", title: "运维告警 A", read: false }),
+          mk("usr-1", { category: "user", title: "个人通知 B", read: false }),
+        ],
+        unread_count: 3,
+      });
+    markAllInboxRead.mockResolvedValue({ ok: true, inserted: 1 });
+    const onUnreadChange = vi.fn();
+
+    render(
+      <InboxDialog
+        open
+        auth={auth}
+        onClose={() => {}}
+        onUnreadChange={onUnreadChange}
+        unreadByCategory={{ operations: 1, user: 2 }}
+      />,
+    );
+
+    await screen.findByText("标题init-1");
+    fireEvent.click(screen.getByRole("tab", { name: /运维/ }));
+    const opTitle = await screen.findByText("运维告警 A");
+    const userTitle = screen.getByText("个人通知 B");
+
+    const scopedBtn = screen.getByRole("button", { name: /本类已读/ });
+    expect(scopedBtn).toBeEnabled();
+    fireEvent.click(scopedBtn);
+
+    await waitFor(() =>
+      expect(markAllInboxRead).toHaveBeenCalledWith(auth, { category: "operations" }),
+    );
+    await waitFor(() => expect(onUnreadChange).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(opTitle).toHaveClass("font-medium"));
+    expect(userTitle).toHaveClass("font-semibold");
+    expect(screen.getByText("2 未读")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /本类已读/ })).toBeDisabled();
+  });
+
+  test("服务端折叠单行（thread_count > 1）仍渲染同类合并角标", async () => {
+    listInboxMessages.mockResolvedValue({
+      messages: [
+        mk("collapsed-1", {
+          category: "operations",
+          level: "warning",
+          title: "compute_host 磁盘告警 — self 86%",
+          thread_key: "disk-alert:self",
+          thread_count: 7,
+          read: false,
+        }),
+      ],
+      unread_count: 1,
+    });
+
+    render(<InboxDialog open auth={auth} onClose={() => {}} onUnreadChange={() => {}} />);
+
+    expect(await screen.findByText("×7 条同类合并")).toBeInTheDocument();
+  });
 });
 
 test("a committed-action revision refreshes the existing open list using reads without marking new arrivals", async () => {

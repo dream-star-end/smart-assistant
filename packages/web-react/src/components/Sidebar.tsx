@@ -37,6 +37,7 @@ import {
 } from "../lib/sessionStatus";
 import type {
   ChatProject,
+  InboxUnreadByCategory,
   Session,
   SessionBatchAction,
   SessionSearchHit,
@@ -340,6 +341,8 @@ export type SidebarProps = {
   onCycleTheme?: () => void;
   /** 站内信未读数（侧栏左下角全局铃铛按钮 6px 状态点 + aria-label/title 精确计数）。 */
   unreadCount?: number;
+  /** 站内信按分类未读计数（可选；仅运维告警未读时铃铛点降为中性色调）。 */
+  inboxUnreadByCategory?: InboxUnreadByCategory;
   /** 打开全局站内信抽屉。 */
   onOpenInbox?: () => void;
   unreadIds?: Set<string>;
@@ -446,6 +449,7 @@ export const Sidebar = memo(function Sidebar({
   onSetTheme,
   onCycleTheme,
   unreadCount,
+  inboxUnreadByCategory,
   onOpenInbox,
   unreadIds,
   onMarkRead,
@@ -930,6 +934,23 @@ export const Sidebar = memo(function Sidebar({
   // 底栏余额：默认 268px 下完整千分位数字已被截成「1,234,56…」（S-09），底栏一律用
   // 万 / 亿 缩写（formatCompactCount），精确值放 title 悬浮；账号菜单里空间充足仍显完整数字。
   const hasUnreadInbox = Boolean(unreadCount && unreadCount > 0);
+  const operationsUnread = inboxUnreadByCategory?.operations ?? 0;
+  const primaryUnread =
+    (inboxUnreadByCategory?.user ?? 0) +
+    (inboxUnreadByCategory?.billing ?? 0) +
+    (inboxUnreadByCategory?.automation ?? 0) +
+    (inboxUnreadByCategory?.marketing ?? 0);
+  const operationsOnlyUnread = Boolean(
+    hasUnreadInbox &&
+      inboxUnreadByCategory &&
+      operationsUnread > 0 &&
+      primaryUnread === 0,
+  );
+  const inboxButtonLabel = !hasUnreadInbox
+    ? "站内信"
+    : operationsOnlyUnread
+      ? `站内信（${unreadCount} 条运维告警未读）`
+      : `站内信（${unreadCount} 条未读）`;
   const creditsExact = credits != null ? `${formatCredits(credits)} 积分` : null;
   // 无余额（个人版 / 自托管未接计费、demo、未登录）时副标题此前写死「多模型 · 计量计费」——
   // 商业化营销文案出现在不计费的部署形态里（S-14）。改为有邮箱显邮箱、没有就不占这一行；
@@ -1740,20 +1761,31 @@ export const Sidebar = memo(function Sidebar({
                 data-product-feature={PRODUCT_CAPABILITIES.inbox.id}
                 data-testid="sidebar-inbox-btn"
                 onClick={onOpenInbox}
-                aria-label={hasUnreadInbox ? `站内信（${unreadCount} 条未读）` : "站内信"}
-                title={hasUnreadInbox ? `站内信（${unreadCount} 条未读）` : "站内信"}
+                aria-label={inboxButtonLabel}
+                title={inboxButtonLabel}
                 className="oc-btn-tactile oc-spring-press rounded-lg hover:text-fg"
               >
                 <Bell size={16} strokeWidth={1.65} />
               </IconButton>
               {hasUnreadInbox && (
-                <StatusPill
-                  status="unread"
-                  decorative
-                  data-testid="sidebar-inbox-badge"
-                  data-unread-count={unreadCount}
-                  className="pointer-events-none absolute right-1 top-1 ring-2 ring-sidebar [@media(hover:none)]:right-2.5 [@media(hover:none)]:top-2.5"
-                />
+                operationsOnlyUnread ? (
+                  <StatusPill
+                    tone="idle"
+                    decorative
+                    data-testid="sidebar-inbox-badge"
+                    data-unread-count={unreadCount}
+                    data-unread-scope="operations"
+                    className="pointer-events-none absolute right-1 top-1 ring-2 ring-sidebar [@media(hover:none)]:right-2.5 [@media(hover:none)]:top-2.5"
+                  />
+                ) : (
+                  <StatusPill
+                    status="unread"
+                    decorative
+                    data-testid="sidebar-inbox-badge"
+                    data-unread-count={unreadCount}
+                    className="pointer-events-none absolute right-1 top-1 ring-2 ring-sidebar [@media(hover:none)]:right-2.5 [@media(hover:none)]:top-2.5"
+                  />
+                )
               )}
             </div>
           )}

@@ -14,7 +14,7 @@ import { createRetryableLazy } from "./ui/retryableLazy";
 import type { ChatMessage, ChatSession } from "../lib/chat/model";
 import type { Agent } from "../lib/agents";
 import type { PrefsView } from "../lib/modelPreferences";
-import type { AuthSession, ChatProject, DeletedChatProject, ProjectAsset, PublicModel, RepoSelection, Session, SessionSearchHit, User } from "../lib/types";
+import type { AuthSession, ChatProject, DeletedChatProject, InboxUnreadByCategory, ProjectAsset, PublicModel, RepoSelection, Session, SessionSearchHit, User } from "../lib/types";
 import type { SessionNeedsYouKind } from "../lib/sessionStatus";
 import type { UseChatSocket } from "../hooks/useChatSocket";
 import type { CollabMode, CollabUiState } from "../lib/collaborationConfig";
@@ -121,7 +121,7 @@ export type AppDialogsProps = {
   draftProjectId: string | null;
   handleNew: () => void;
   homeProject: ChatProject | undefined;
-  inbox: { unreadCount: number; refreshUnread: () => Promise<void>; setUnreadCount: React.Dispatch<React.SetStateAction<number>>; };
+  inbox: { unreadCount: number; unreadByCategory?: InboxUnreadByCategory; refreshUnread: () => Promise<void>; setUnreadCount: React.Dispatch<React.SetStateAction<number>>; };
   inboxMounted: boolean;
   inboxOpen: boolean;
   listDeletedProjects: () => Promise<DeletedChatProject[]>;
@@ -687,6 +687,7 @@ export function AppDialogs({
             refreshRevision={inboxRevision}
             open={inboxOpen}
             auth={auth}
+            unreadByCategory={inbox.unreadByCategory}
             onClose={() => setInboxOpen(false)}
             onUnreadChange={inbox.refreshUnread}
             onAskAssistant={(prompt) => {

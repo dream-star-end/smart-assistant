@@ -32,6 +32,16 @@ export type Audience = "all" | "user";
 export type Level = "info" | "notice" | "promo" | "warning";
 export const LEVELS: readonly Level[] = ["info", "notice", "promo", "warning"];
 export type InboxCategory = "user" | "automation" | "billing" | "operations" | "marketing";
+export const INBOX_CATEGORIES: readonly InboxCategory[] = [
+  "user",
+  "automation",
+  "billing",
+  "operations",
+  "marketing",
+];
+export function isInboxCategory(v: unknown): v is InboxCategory {
+  return typeof v === "string" && (INBOX_CATEGORIES as readonly string[]).includes(v);
+}
 
 export interface InboxMessage {
   id: string;
@@ -106,6 +116,10 @@ const createSchema = z
     category: z
       .enum(["user", "automation", "billing", "operations", "marketing"])
       .optional(),
+    thread_key: z
+      .string()
+      .regex(/^[a-z0-9:_-]{1,160}$/)
+      .optional(),
     expires_at: z.string().datetime({ offset: true }).optional(),
     // Plan C:勾选后同事务给 audience 对应的 active+email_verified 用户写
     // inbox_email_jobs 快照,worker drain 后异步发邮件。详见 0065 migration 注释。
@@ -156,6 +170,7 @@ export type CreateInboxInput = z.infer<typeof createSchema>;
 export interface ListMyInboxInput {
   userId: string | bigint;
   unreadOnly?: boolean;
+  category?: InboxCategory;
   limit?: number;
   offset?: number;
 }
@@ -163,6 +178,13 @@ export interface ListMyInboxInput {
 export interface ListMyInboxResult {
   messages: InboxMessageView[];
   unread_count: number;
+}
+
+export type UnreadByCategory = Record<InboxCategory, number>;
+
+export interface UnreadSummary {
+  unread_count: number;
+  unread_by_category: UnreadByCategory;
 }
 
 const DEFAULT_LIMIT = 20;
@@ -193,6 +215,12 @@ export async function listMyInbox(input: ListMyInboxInput): Promise<ListMyInboxR
   `;
 
   const filterSql = unreadOnly ? "AND r.user_id IS NULL" : "";
+  const listParams: unknown[] = [userId, limit, offset];
+  let categorySql = "";
+  if (input.category) {
+    listParams.push(input.category);
+    categorySql = `AND m.category = $${listParams.length}`;
+  }
 
   const listSql = `
     SELECT m.id::text AS id,
@@ -223,6 +251,7 @@ export async function listMyInbox(input: ListMyInboxInput): Promise<ListMyInboxR
         ON r.message_id = m.id AND r.user_id = $1::bigint
      WHERE ${visibilitySql}
        ${filterSql}
+       ${categorySql}
      ORDER BY m.created_at DESC, m.id DESC
      LIMIT $2 OFFSET $3
   `;
@@ -244,7 +273,7 @@ export async function listMyInbox(input: ListMyInboxInput): Promise<ListMyInboxR
     source_id: string | null;
     source_phase: string | null;
     read: boolean;
-  }>(listSql, [userId, limit, offset]);
+  }>(listSql, listParams);
 
   // 未读数(独立查询,与分页解耦 — 不管 unreadOnly 都是全量未读总数)
   const countSql = `
@@ -298,6 +327,45 @@ export async function countMyUnread(userId: string | bigint): Promise<number> {
   `;
   const r = await query<{ n: number }>(sql, [String(userId)]);
   return r.rows[0]?.n ?? 0;
+}
+
+/**
+ * 返未读总数 + 按 category 分组的未读数(5 个分类键恒初始化为 0)。
+ */
+export async function countMyUnreadSummary(userId: string | bigint): Promise<UnreadSummary> {
+  const sql = `
+    SELECT m.category, COUNT(*)::int AS n
+      FROM inbox_messages m
+      LEFT JOIN inbox_message_reads r
+        ON r.message_id = m.id AND r.user_id = $1::bigint
+     WHERE (
+        (m.audience = 'user' AND m.user_id = $1::bigint)
+        OR (m.audience = 'all' AND m.created_at >= (SELECT created_at FROM users WHERE id = $1::bigint))
+       )
+       AND (m.expires_at IS NULL OR m.expires_at > NOW())
+       AND r.user_id IS NULL
+     GROUP BY m.category
+  `;
+  const r = await query<{ category: InboxCategory; n: number }>(sql, [String(userId)]);
+  const unreadByCategory: UnreadByCategory = {
+    user: 0,
+    automation: 0,
+    billing: 0,
+    operations: 0,
+    marketing: 0,
+  };
+  let total = 0;
+  for (const row of r.rows) {
+    const count = Number(row.n ?? 0);
+    if (row.category in unreadByCategory) {
+      unreadByCategory[row.category] = count;
+    }
+    total += count;
+  }
+  return {
+    unread_count: total,
+    unread_by_category: unreadByCategory,
+  };
 }
 
 /**
@@ -370,10 +438,19 @@ export async function markUnread(
 }
 
 /**
- * 一次把当前用户所有可见未读批量标记为已读。返插入行数。
+ * 一次把当前用户所有可见未读(或指定分类下的可见未读)批量标记为已读。返插入行数。
  */
-export async function readAll(userId: string | bigint): Promise<{ inserted: number }> {
+export async function readAll(
+  userId: string | bigint,
+  category?: InboxCategory,
+): Promise<{ inserted: number }> {
   const uid = String(userId);
+  const params: unknown[] = [uid];
+  let categorySql = "";
+  if (category) {
+    params.push(category);
+    categorySql = `AND m.category = $${params.length}`;
+  }
   const sql = `
     INSERT INTO inbox_message_reads (user_id, message_id)
     SELECT $1::bigint, m.id
@@ -386,9 +463,10 @@ export async function readAll(userId: string | bigint): Promise<{ inserted: numb
        )
        AND (m.expires_at IS NULL OR m.expires_at > NOW())
        AND r.user_id IS NULL
+       ${categorySql}
     ON CONFLICT (user_id, message_id) DO NOTHING
   `;
-  const r = await query(sql, [uid]);
+  const r = await query(sql, params);
   return { inserted: r.rowCount ?? 0 };
 }
 
@@ -524,11 +602,11 @@ export async function createInboxMessage(
       expires_at: Date | null;
     }>(
       `INSERT INTO inbox_messages
-         (audience, user_id, title, body_md, level, category, created_by, expires_at)
+         (audience, user_id, title, body_md, level, category, thread_key, created_by, expires_at)
        VALUES (
          $1, $2::bigint, $3, $4, COALESCE($5, 'info'),
          COALESCE($6, CASE WHEN $5='promo' THEN 'marketing' ELSE 'user' END),
-         $7::bigint, $8::timestamptz
+         $7, $8::bigint, $9::timestamptz
        )
        RETURNING id::text AS id, audience, user_id::text AS user_id, title, body_md, level,
                  created_by::text AS created_by, created_at, expires_at`,
@@ -539,6 +617,7 @@ export async function createInboxMessage(
         richBody.bodyMd,
         v.level ?? null,
         v.category ?? null,
+        v.thread_key ?? null,
         String(adminId),
         v.expires_at ?? null,
       ],
@@ -575,11 +654,11 @@ export async function createInboxMessage(
       expires_at: Date | null;
     }>(
       `INSERT INTO inbox_messages
-         (audience, user_id, title, body_md, level, category, created_by, expires_at, notify_email)
+         (audience, user_id, title, body_md, level, category, thread_key, created_by, expires_at, notify_email)
        VALUES (
          $1, $2::bigint, $3, $4, COALESCE($5, 'info'),
          COALESCE($6, CASE WHEN $5='promo' THEN 'marketing' ELSE 'user' END),
-         $7::bigint, $8::timestamptz, $9
+         $7, $8::bigint, $9::timestamptz, $10
        )
        RETURNING id::text AS id, audience, user_id::text AS user_id, title, body_md, level,
                  created_by::text AS created_by, created_at, expires_at`,
@@ -590,6 +669,7 @@ export async function createInboxMessage(
         richBody.bodyMd,
         v.level ?? null,
         v.category ?? null,
+        v.thread_key ?? null,
         String(adminId),
         v.expires_at ?? null,
         notifyEmail,

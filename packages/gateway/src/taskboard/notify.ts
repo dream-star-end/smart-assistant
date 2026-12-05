@@ -23,10 +23,10 @@ import { queryCostStats, type CostTotals } from './db/costStats.js'
 
 import type { TaskboardDb } from './db/index.js'
 import { getStage } from './db/pipelines.js'
-import { type TaskboardSettings, getSettings } from './db/settings.js'
+import { type TaskboardSettings, getSettings, getStageCircuitSnapshot } from './db/settings.js'
 import { getTicket } from './db/tickets.js'
 import type { PipelineStage, Ticket, TicketRun } from './domain.js'
-import type { GuardrailAlert } from './guardrails.js'
+import { type GuardrailAlert, evaluateCircuit } from './guardrails.js'
 import { isInQuietHours, zonedDateParts } from './patrolWindow.js'
 
 /** 与种子流水线 / 静默时段同一套本地时区。 */
@@ -120,7 +120,7 @@ export interface DigestStats {
   created: number
   waitingHuman: number
   blocked: { identifier: string; title: string }[]
-  fusedStages: { id: string; name: string }[]
+  fusedStages: { id: string; name: string; projectKey?: string; projectName?: string }[]
   runs: number
   /** null = 当日 run 全部没有成本字段,文案降级为「成本未统计」。 */
   costUsd: number | null
@@ -284,7 +284,7 @@ export class TaskboardNotifier implements TaskboardNotifyHooks {
     // 面板从未用过(一张票都没有)就没有可汇报的东西:不发 0/0/0 简报,也不标 sent
     // (当天稍后建了票仍可正常出简报)。商业版另有 OC_TASKBOARD_ENABLED=0 整体关闭。
     if (!boardHasTickets(db)) return
-    const stats = collectDigestStats(db, date, this.timezone)
+    const stats = collectDigestStats(db, date, this.timezone, this.nowFn())
     const copy = formatDigestMessage(stats)
     await this.deliver({
       outboundId,
@@ -401,6 +401,20 @@ export function formatAwaitMessage(
   }
 }
 
+function formatFusedStages(stages: DigestStats['fusedStages']): string {
+  if (stages.length === 0) return '无'
+  const labels: string[] = []
+  const seen = new Set<string>()
+  for (const s of stages) {
+    const prefix = s.projectKey || s.projectName
+    const label = prefix ? `${prefix}/${s.name}` : s.name
+    if (seen.has(label)) continue
+    seen.add(label)
+    labels.push(label)
+  }
+  return labels.join('、')
+}
+
 export function formatDigestMessage(stats: DigestStats): { title: string; bodyMd: string } {
   const [, month, day] = stats.date.split('-')
   const title = `任务面板每日简报（${Number(month)}月${Number(day)}日）`
@@ -408,8 +422,7 @@ export function formatDigestMessage(stats: DigestStats): { title: string; bodyMd
     stats.blocked.length === 0
       ? '无'
       : stats.blocked.map((t) => t.identifier).join('、') + (stats.blocked.length >= 8 ? ' 等' : '')
-  const fused =
-    stats.fusedStages.length === 0 ? '无' : stats.fusedStages.map((s) => s.name).join('、')
+  const fused = formatFusedStages(stats.fusedStages)
   const cost = stats.cost
     ? stats.cost.priced.runCount > 0
       ? `${formatRecordedCostTotal(stats.cost.costUsd, stats.cost.amounts)}${stats.cost.unpriced.runCount > 0 ? `；另有 ${stats.cost.unpriced.runCount} 次有用量但无金额` : ''}${stats.cost.unknownRunCount > 0 ? `；${stats.cost.unknownRunCount} 次费用未记录` : ''}`
@@ -438,6 +451,7 @@ export function collectDigestStats(
   db: TaskboardDb,
   date: string,
   timeZone: string = NOTIFY_TIMEZONE,
+  now: number = Date.now(),
 ): DigestStats {
   const { start, end } = zonedDayRangeMs(date, timeZone)
   const completed = (
@@ -470,14 +484,47 @@ export function collectDigestStats(
         LIMIT 8`,
     )
     .all() as { identifier: string; title: string }[]
-  const fusedStages = db
+  const settings = getSettings(db)
+  const patrolledStages = db
     .prepare(
-      `SELECT id, name FROM tb_pipeline_stage
-        WHERE patrol_enabled = 0
-        ORDER BY name ASC
-        LIMIT 12`,
+      `SELECT s.id, s.name, s.circuit_breaker_threshold,
+              p.key AS project_key, p.name AS project_name
+         FROM tb_pipeline_stage s
+         JOIN tb_pipeline pl ON pl.id = s.pipeline_id
+         JOIN tb_project p ON p.id = pl.project_id
+        WHERE s.patrol_enabled = 1
+          AND p.archived_at IS NULL
+        ORDER BY p.key ASC, s.name ASC`,
     )
-    .all() as { id: string; name: string }[]
+    .all() as {
+    id: string
+    name: string
+    circuit_breaker_threshold: number
+    project_key: string
+    project_name: string
+  }[]
+  const fusedStages: DigestStats['fusedStages'] = []
+  for (const stage of patrolledStages) {
+    const snap = getStageCircuitSnapshot(db, stage.id)
+    const threshold = stage.circuit_breaker_threshold || settings.circuitBreakerThreshold
+    const circuit = evaluateCircuit({
+      consecutiveFailures: snap.consecutiveFailures,
+      threshold,
+      stageId: stage.id,
+      now,
+      lastFailureAt: snap.lastFailureAt,
+      halfOpenInFlight: snap.runningCount > 0,
+    })
+    if (!circuit.ok) {
+      fusedStages.push({
+        id: stage.id,
+        name: stage.name,
+        projectKey: stage.project_key,
+        projectName: stage.project_name,
+      })
+      if (fusedStages.length >= 12) break
+    }
+  }
   const cost = queryCostStats(db, { fromMs: start, toMs: end, timeZone }).totals
   return {
     date,

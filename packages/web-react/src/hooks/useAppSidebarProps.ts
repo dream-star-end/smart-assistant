@@ -6,7 +6,7 @@ import { DEFAULT_MANAGE_TAB, type ManageTab } from "../lib/manageTabs";
 import type { SettingsDestinationSection } from "../lib/productCapabilities";
 import type { SessionNeedsYouKind } from "../lib/sessionStatus";
 import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
-import type { ChatProject, PublicModel, Session, User } from "../lib/types";
+import type { ChatProject, InboxUnreadByCategory, PublicModel, Session, User } from "../lib/types";
 import { type BoardViewParam, type PluginsSkillsRouteTab, preferredBoardView } from "./useAppRoute";
 import type { UseChatSocket } from "./useChatSocket";
 import type { useLiveTerminals } from "../lib/liveTerminals";
@@ -37,6 +37,7 @@ export type AppSidebarPropsInput = {
   cycle: () => void;
   chat: UseChatSocket;
   inboxUnreadCount: number;
+  inboxUnreadByCategory?: InboxUnreadByCategory;
   mediaTasksAvailable: boolean | null;
   studioAvailable: boolean;
   chatGptProxyEnabled: boolean;
@@ -236,6 +237,7 @@ export function buildAppSidebarProps(input: AppSidebarPropsInput) {
     user: input.user,
     credits: input.user?.credits ?? null,
     unreadCount: input.inboxUnreadCount,
+    inboxUnreadByCategory: input.inboxUnreadByCategory,
     onNew: () => {
       input.setBoardOpen(false);
       input.handleNew();

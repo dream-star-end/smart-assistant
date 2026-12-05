@@ -152,13 +152,14 @@ export function InboxRowCard({
       : null;
 
   const previewDiffLines = parsed.diffPreview?.lines.slice(0, 2) ?? [];
+  const displayCount = Math.max(group.totalCount, group.lead.thread_count ?? 1);
 
   return (
     <li
       data-inbox-row={group.id}
       data-severity={severity}
       data-unread={isUnread ? "true" : "false"}
-      data-stacked={group.totalCount > 1 ? "true" : undefined}
+      data-stacked={displayCount > 1 ? "true" : undefined}
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
@@ -323,9 +324,9 @@ export function InboxRowCard({
 
             {/* 元信息行：叠卡标签 + 迷你磁盘进度条 + 语义标签 + 富媒体标记 */}
             <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
-              {group.totalCount > 1 && (
+              {displayCount > 1 && (
                 <span className="inline-flex h-5 items-center rounded-md border border-border-strong bg-surface px-1.5 text-caption font-semibold tabular-nums text-fg">
-                  ×{group.totalCount} 条同类合并
+                  ×{displayCount} 条同类合并
                 </span>
               )}
 

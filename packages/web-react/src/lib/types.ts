@@ -2213,6 +2213,14 @@ export type MarketplacePublishResult = {
 // ── 站内信（inbox） ──────────────────────────────────────────────────
 export type InboxLevel = "info" | "notice" | "promo" | "warning";
 
+export type InboxCategory = "user" | "automation" | "billing" | "operations" | "marketing";
+export type InboxCategoryFilter = "all" | InboxCategory;
+export type InboxUnreadByCategory = Partial<Record<InboxCategory, number>>;
+export type InboxUnreadSnapshot = {
+  unreadCount: number;
+  unreadByCategory?: InboxUnreadByCategory;
+};
+
 /** 站内信一条消息（GET /api/me/messages，后端 InboxMessageView 原样 wire）。 */
 export type InboxMessage = {
   id: string;
@@ -2226,7 +2234,7 @@ export type InboxMessage = {
   created_at: string;
   expires_at: string | null;
   read: boolean;
-  category?: string;
+  category?: InboxCategory | string;
   thread_key?: string | null;
   thread_count?: number;
   source_type?: string | null;

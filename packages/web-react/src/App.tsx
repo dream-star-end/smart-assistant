@@ -854,7 +854,7 @@ export function App() {
   const sidebarProps = buildAppSidebarProps({
     demo, user, sessions, activeId, homeProject, sitesOpen, boardOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, pluginsSkillsTab, automationsOpen, memoryOpen, marketOpen, projects,
     collapsedProjectIds: chatProjects.collapsedIds, models, theme, setTheme, cycle, chat,
-    inboxUnreadCount: inbox.unreadCount, mediaTasksAvailable: featureProbes.mediaTasksAvailable,
+    inboxUnreadCount: inbox.unreadCount, inboxUnreadByCategory: inbox.unreadByCategory, mediaTasksAvailable: featureProbes.mediaTasksAvailable,
     studioAvailable: featureProbes.studioAvailable, chatGptProxyEnabled: featureProbes.chatGptProxyEnabled,
     liveTerminal, sessionNeedsYou, unreadIds: unreadSessions.unreadIds, swarmSessionIds,
     onMarkRead: unreadSessions.markRead, sidebarWidth, hasMoreSessions: sessionList.hasMoreSessions,

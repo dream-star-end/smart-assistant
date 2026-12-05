@@ -236,6 +236,7 @@ import {
   INBOX_POST_PATH,
   makeInboxPostHandler,
   type InboxPostHandler,
+  type InboxPostMessage,
 } from "../http/internalInboxPost.js";
 import {
   LEASE_CALLBACK_PATH,
@@ -967,10 +968,7 @@ export async function bootstrapInternalProxyAndListeners(
             : Promise.resolve({ kind: "no_transport" as const });
         },
       });
-      const postInboxToUser = async (
-        uid: number,
-        msg: { title: string; bodyMd: string; level: "info" | "warning"; deliveryKey?: string },
-      ) => {
+      const postInboxToUser = async (uid: number, msg: InboxPostMessage) => {
         const adminRow = await getPool().query<{ id: string }>(
           `SELECT id::text AS id FROM users WHERE role = 'admin' AND status = 'active' ORDER BY id ASC LIMIT 1`,
         );
@@ -993,6 +991,8 @@ export async function bootstrapInternalProxyAndListeners(
           title: msg.title,
           body_md: msg.bodyMd,
           level: msg.level,
+          category: msg.category ?? "user",
+          ...(msg.threadKey ? { thread_key: `${msg.threadKey}:user:${uid}` } : {}),
         });
       };
       const inboxPostHandler: InboxPostHandler = makeInboxPostHandler({

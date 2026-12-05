@@ -563,6 +563,127 @@ describe('每日简报', () => {
     assert.equal(cap.wechat.length, 2)
     db.close()
   })
+
+  it('patrol_enabled=0 的阶段绝不会误报为熔断站点', () => {
+    const db = freshDb()
+    const now = WORK.getTime()
+    const day = zonedYmd(WORK)
+    for (const [key, name] of [
+      ['PRJA', '项目甲'],
+      ['PRJB', '项目乙'],
+    ] as const) {
+      const project = createProject(db, { key, name })
+      const pipeline = createPipeline(db, {
+        projectId: project.id,
+        name: '默认',
+        ticketType: 'bug',
+        isDefault: true,
+      })
+      createStage(db, {
+        pipelineId: pipeline.id,
+        ordinal: 0,
+        name: '修复',
+        kind: 'ai',
+        patrolEnabled: false,
+        onSuccess: 'advance',
+        onFailure: 'retry',
+      })
+      createStage(db, {
+        pipelineId: pipeline.id,
+        ordinal: 1,
+        name: '复现确认',
+        kind: 'ai',
+        patrolEnabled: false,
+        onSuccess: 'advance',
+        onFailure: 'retry',
+      })
+    }
+    const stats = collectDigestStats(db, day, undefined, now)
+    assert.deepEqual(stats.fusedStages, [])
+    const copy = formatDigestMessage(stats)
+    assert.match(copy.bodyMd, /熔断站点：无。/)
+    assert.match(copy.bodyMd, /没有受阻或熔断，自动化运转正常。/)
+    db.close()
+  })
+
+  it('仅上报巡检开启且处于熔断冷却内的阶段，跨项目同名阶段带项目前缀消歧', () => {
+    const db = freshDb()
+    const now = WORK.getTime()
+    const day = zonedYmd(WORK)
+
+    const insertFailedRuns = (ticketId: string, stageId: string, count: number, atMs: number) => {
+      const stmt = db.prepare(
+        `INSERT INTO tb_ticket_run (
+           id, ticket_id, stage_id, agent_id, trigger, status,
+           started_at, finished_at, duration_ms, error, created_at
+         ) VALUES (?, ?, ?, 'coding-assistant', 'patrol', 'failed', ?, ?, 100, 'boom', ?)`,
+      )
+      for (let i = 0; i < count; i++) {
+        const ts = atMs + i
+        stmt.run(`run-${stageId}-${i}-${ts}`, ticketId, stageId, ts, ts, ts)
+      }
+    }
+
+    const setupStage = (key: string, stageName: string, patrolEnabled: boolean, threshold = 3) => {
+      const project = createProject(db, { key, name: `项目${key}` })
+      const pipeline = createPipeline(db, {
+        projectId: project.id,
+        name: '缺陷线',
+        ticketType: 'bug',
+        isDefault: true,
+      })
+      const stage = createStage(db, {
+        pipelineId: pipeline.id,
+        ordinal: 0,
+        name: stageName,
+        kind: 'ai',
+        patrolEnabled,
+        circuitBreakerThreshold: threshold,
+        onSuccess: 'advance',
+        onFailure: 'retry',
+      })
+      const ticket = createTicket(db, {
+        projectId: project.id,
+        type: 'bug',
+        title: `${key} 缺陷`,
+        reporter: 'user:default',
+        pipelineId: pipeline.id,
+        stageId: stage.id,
+        status: 'ready',
+      })
+      return { stage, ticket }
+    }
+
+    // 两个跨项目同名阶段均开启巡检且连败达阈值（冷却内）→ 均上报且消歧
+    const alpha = setupStage('ALPHA', '修复', true, 3)
+    insertFailedRuns(alpha.ticket.id, alpha.stage.id, 3, now - 60_000)
+
+    const beta = setupStage('BETA', '修复', true, 3)
+    insertFailedRuns(beta.ticket.id, beta.stage.id, 3, now - 30_000)
+
+    // 巡检开启但连败未达阈值 → 不上报
+    const gamma = setupStage('GAMMA', '修复', true, 3)
+    insertFailedRuns(gamma.ticket.id, gamma.stage.id, 2, now - 30_000)
+
+    // 巡检开启但已过冷却期且无在途试探 → 半开可放行，不上报
+    const delta = setupStage('DELTA', '修复', true, 3)
+    insertFailedRuns(delta.ticket.id, delta.stage.id, 3, now - 24 * 3600_000)
+
+    // 巡检关闭即使有失败历史 → 不上报
+    const off = setupStage('OFF', '修复', false, 3)
+    insertFailedRuns(off.ticket.id, off.stage.id, 5, now - 10_000)
+
+    const stats = collectDigestStats(db, day, undefined, now)
+    assert.deepEqual(
+      stats.fusedStages.map((s) => `${s.projectKey}/${s.name}`),
+      ['ALPHA/修复', 'BETA/修复'],
+    )
+    const copy = formatDigestMessage(stats)
+    assert.match(copy.bodyMd, /熔断站点：ALPHA\/修复、BETA\/修复。/)
+    assert.doesNotMatch(copy.bodyMd, /熔断站点：修复、修复/)
+    assert.match(copy.bodyMd, /有站点出事，请打开任务面板处理。/)
+    db.close()
+  })
 })
 
 describe('通知抛异常不影响 run 收尾', () => {
