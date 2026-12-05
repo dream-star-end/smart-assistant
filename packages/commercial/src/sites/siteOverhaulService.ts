@@ -744,6 +744,8 @@ export class SitesOverhaulService {
         messages: params.messages, stream: params.stream,
         ...(params.maxTokens !== undefined ? { maxTokens: params.maxTokens } : {}),
         ...(params.temperature !== undefined ? { temperature: params.temperature } : {}),
+        ...(params.thinking !== undefined ? { thinking: params.thinking } : {}),
+        ...(params.reasoningEffort !== undefined ? { reasoningEffort: params.reasoningEffort } : {}),
       },
       args.signal,
     )

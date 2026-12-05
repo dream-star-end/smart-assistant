@@ -420,10 +420,12 @@ export const DEFAULT_MAX_CONCURRENT_PER_UID = 4;
  * messages / tools / system 用 z.unknown() 不深入校验内容(由上游 Anthropic 自己拒,
  * 我们只控大小),否则 schema 维护成本巨大。
  */
+export const PROXY_MAX_OUTPUT_TOKENS = 1_048_576;
+
 export const proxyBodySchema = z
   .object({
     model: z.string().min(1).max(128),
-    max_tokens: z.number().int().positive().max(200_000),
+    max_tokens: z.number().int().positive().max(PROXY_MAX_OUTPUT_TOKENS),
     /** Private Box lossless transport; stripped before native/history handling. */
     oc_context_transport: z.object({
       version: z.literal(1),
