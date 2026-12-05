@@ -144,9 +144,26 @@ export interface SitesEdgeClient {
 
 const EDGE_REQUEST_TIMEOUT_MS = 30_000
 const EDGE_CRON_REQUEST_TIMEOUT_MS = 65_000
+export const EDGE_BUNDLE_PUSH_MIN_TIMEOUT_MS = 120_000
+export const EDGE_BUNDLE_PUSH_MAX_TIMEOUT_MS = 210_000
+export const EDGE_TRANSFER_REQUEST_TIMEOUT_MS = 120_000
 const MAX_RESPONSE_BODY_BYTES = 1024 * 1024
 const MAX_BUNDLE_RESPONSE_BYTES = 32 * 1024 * 1024
 const MAX_DB_BACKUP_RESPONSE_BYTES = 64 * 1024 * 1024
+
+export function computeEdgeBundlePushTimeoutMs(bundleBytes: number): number {
+  const safeBytes = Number.isFinite(bundleBytes) && bundleBytes > 0 ? bundleBytes : 0
+  const estimatedMs = 60_000 + Math.ceil((safeBytes / (1024 * 1024)) * 45_000)
+  return Math.max(EDGE_BUNDLE_PUSH_MIN_TIMEOUT_MS, Math.min(EDGE_BUNDLE_PUSH_MAX_TIMEOUT_MS, estimatedMs))
+}
+
+function resolveEdgeTransferTimeoutMs(
+  opts: { timeoutMs?: number; transferTimeoutMs?: number },
+  computedMs: number,
+): number {
+  if (opts.transferTimeoutMs !== undefined) return opts.transferTimeoutMs
+  return opts.timeoutMs ?? computedMs
+}
 
 function makeIdentityMeta(args: { siteId?: string; expectedRevision?: number; envDigest?: string }): EdgeMetaEnvelope | undefined {
   if (!args.siteId && args.expectedRevision === undefined && args.envDigest === undefined) {
@@ -467,6 +484,7 @@ async function fetchEdgeSiteLogs(
 async function fetchEdgeDbBackup(
   sendSignedBuffer: SendSignedBufferFn,
   args: { slug: string; siteId?: string; expectedRevision?: number },
+  requestTimeoutMs?: number,
 ): Promise<Buffer> {
   return sendSignedBuffer({
     method: 'GET',
@@ -475,6 +493,7 @@ async function fetchEdgeDbBackup(
     body: Buffer.alloc(0),
     meta: makeIdentityMeta({ siteId: args.siteId, expectedRevision: args.expectedRevision }),
     maxResponseBytes: MAX_DB_BACKUP_RESPONSE_BYTES,
+    ...(requestTimeoutMs !== undefined ? { requestTimeoutMs } : {}),
   })
 }
 
@@ -566,6 +585,7 @@ export function createHttpSitesEdgeClient(opts: {
   baseUrl: string
   secret: string
   timeoutMs?: number
+  transferTimeoutMs?: number
 }): SitesEdgeClient {
   const baseUrl = new URL(opts.baseUrl)
   const basePath = baseUrl.pathname.replace(/\/+$/, '')
@@ -630,6 +650,7 @@ export function createHttpSitesEdgeClient(opts: {
         body: gzippedBundle,
         contentType: 'application/x-oc-site-bundle',
         meta,
+        requestTimeoutMs: resolveEdgeTransferTimeoutMs(opts, computeEdgeBundlePushTimeoutMs(gzippedBundle.length)),
       })
       try {
         const parsed = JSON.parse(raw) as { needsEnvSync?: boolean; envDigest?: string }
@@ -649,6 +670,7 @@ export function createHttpSitesEdgeClient(opts: {
         body: Buffer.alloc(0),
         meta: makeIdentityMeta({ siteId, expectedRevision }),
         maxResponseBytes: MAX_BUNDLE_RESPONSE_BYTES,
+        requestTimeoutMs: resolveEdgeTransferTimeoutMs(opts, EDGE_TRANSFER_REQUEST_TIMEOUT_MS),
       })
     },
     async updateMeta({ slug, revision, meta, encryptedEnvB64 }) {
@@ -764,7 +786,8 @@ export function createHttpSitesEdgeClient(opts: {
     },
     getHealthz: (args) => probeEdgeHealthz(sendSigned, args),
     getSiteLogs: (args) => fetchEdgeSiteLogs(sendSigned, args),
-    downloadDbBackup: (args) => fetchEdgeDbBackup(sendSignedBuffer, args),
+    downloadDbBackup: (args) =>
+      fetchEdgeDbBackup(sendSignedBuffer, args, resolveEdgeTransferTimeoutMs(opts, EDGE_TRANSFER_REQUEST_TIMEOUT_MS)),
     invokeSiteCron: (args) => triggerEdgeSiteCron(sendSigned, args),
   }
 }
