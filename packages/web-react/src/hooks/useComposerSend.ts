@@ -37,8 +37,21 @@ function runPersistRecoveredAdvisor(
 import { writeSessionEffort } from "../lib/sessionEffort";
 import { writeContextTier } from "../lib/sessionContextTier";
 import { writeSessionServiceTier } from "../lib/sessionServiceTier";
-import { clearSessionSwarmMode } from "../lib/sessionSwarmMode";
-import { docToUiState, isTopLevelCollabAgent, keepCollabChoiceOnSaveFailure, sendCollabFields } from "../lib/collaborationConfig";
+import {
+  clearSessionSwarmMode,
+  writeDefaultSwarmMode,
+  writePendingSwarmDefaultFallback,
+  writeSessionSwarmMode,
+} from "../lib/sessionSwarmMode";
+import {
+  LEGACY_EXPERT_ADVISOR_UPGRADE_NOTICE,
+  docToUiState,
+  isLegacyMainOnlyCollabError,
+  isLegacySwarmModeUnsupportedError,
+  isTopLevelCollabAgent,
+  keepCollabChoiceOnSaveFailure,
+  sendCollabFields,
+} from "../lib/collaborationConfig";
 import type { ExpertTeamPreset } from "../lib/expertCatalog";
 import { apiErrorMessage, api } from "../lib/api";
 import { authScopedImageIdentity, byteCacheKey, imageByteCache, isBrowserRenderableImageMime } from "../lib/chat/imageBytes";
@@ -301,11 +314,35 @@ export function useComposerSend({
               const doc = await runSaveInitialCollaboration(auth, sessionId, latestCollab, collabAsDefault, recoveryIdentity!);
               if (!doc || !recoveryIdentityIsCurrent()) return false;
               clearSessionSwarmMode(sessionId);
+              if (collabAsDefault && currentUser?.id) {
+                writeDefaultSwarmMode(currentUser.id, undefined);
+                writePendingSwarmDefaultFallback(currentUser.id, false);
+              }
               if (recoveryIsCurrent()) applyCollabDoc(doc);
               latestCollab = docToUiState(doc);
               return true;
             } catch (err) {
               if (!recoveryIdentityIsCurrent()) return false;
+              const isSwarmSkew =
+                latestCollab.mode === "swarm" && isLegacySwarmModeUnsupportedError(err);
+              const isExpertSkew =
+                agent.id !== "main" && isLegacyMainOnlyCollabError(err);
+              if (isSwarmSkew || isExpertSkew) {
+                if (latestCollab.mode === "swarm") {
+                  writeSessionSwarmMode(sessionId, true);
+                  if (collabAsDefault && currentUser?.id) {
+                    writeDefaultSwarmMode(currentUser.id, true);
+                    writePendingSwarmDefaultFallback(currentUser.id, true);
+                  }
+                }
+                if (keepCollab) {
+                  if (recoveryIsCurrent()) setCollabSaveError(null);
+                  return true;
+                }
+                if (recoveryIsCurrent()) setCollabSaveError(LEGACY_EXPERT_ADVISOR_UPGRADE_NOTICE);
+                toast(LEGACY_EXPERT_ADVISOR_UPGRADE_NOTICE, "error");
+                return false;
+              }
               const msg = apiErrorMessage(err, "协作配置保存失败，请重新选择后重试");
               if (recoveryIsCurrent()) setCollabSaveError(msg);
               toast(msg, "error");

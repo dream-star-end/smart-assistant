@@ -1531,11 +1531,12 @@ export function Composer({
               >
                 <button
                   type="button"
+                  data-product-feature={PRODUCT_CAPABILITIES.agents.id}
                   data-testid="composer-expert-pill-trigger"
                   disabled={disabled}
                   onClick={onClickExpertPill}
-                  aria-label={`当前专家：${activeExpert.name}，点击切换`}
-                  title={`当前专家：${activeExpert.name}（点击切换）`}
+                  aria-label={`当前专家：${activeExpert.name}，点击前往专家页切换`}
+                  title={`当前专家：${activeExpert.name}（点击前往专家页切换）`}
                   className="inline-flex min-w-0 items-center gap-1.5 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60"
                 >
                   <ExpertAvatar
@@ -1554,6 +1555,7 @@ export function Composer({
                 {onClearExpert && (
                   <button
                     type="button"
+                    data-product-control
                     data-testid="composer-expert-pill-clear"
                     aria-label={`取消专家 ${activeExpert.name}，切回全能助手`}
                     title="切回全能助手"

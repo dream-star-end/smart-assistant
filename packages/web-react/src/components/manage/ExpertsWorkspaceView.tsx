@@ -3,6 +3,7 @@ import {
   ChevronDown,
   CircleHelp,
   LogIn,
+  MessageSquare,
   MessageSquarePlus,
   Plus,
   Search,
@@ -47,6 +48,7 @@ import {
   EmptyState,
   IconButton,
   Notice,
+  Spinner,
   Tooltip,
   WorkspacePageShell,
   useToast,
@@ -351,6 +353,25 @@ function matchesQuery(query: string, fields: readonly (string | undefined)[]): b
   return fields.some((field) => Boolean(field?.toLowerCase().includes(q)));
 }
 
+const QUICK_CHAT_BTN_CLASS =
+  "expert-quick-chat-btn ml-auto inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-full border border-border bg-hover px-2.5 text-caption font-medium leading-none text-fg transition-[transform,background-color,border-color,color] duration-150 hover:enabled:border-fg hover:enabled:bg-fg hover:enabled:text-bg active:enabled:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-55 data-[loading=true]:disabled:cursor-wait data-[active=true]:border-accent/25 data-[active=true]:bg-accent-soft data-[active=true]:text-accent data-[active=true]:hover:enabled:border-accent data-[active=true]:hover:enabled:bg-accent data-[active=true]:hover:enabled:text-accent-fg [@media(hover:none)]:min-h-8 [@media(hover:none)]:px-3";
+
+function isExpertQuickChatReady(item: ExpertStoreItem): boolean {
+  return Boolean(
+    item.installed && item.ready !== false && item.needsAuthorization.length === 0,
+  );
+}
+
+function isTeamQuickChatReady(
+  team: ExpertTeamPreset,
+  expertsBySlug: ReadonlyMap<string, ExpertStoreItem>,
+): boolean {
+  const leadSlug = team.memberSlugs[0] ?? "main";
+  const leadItem = expertsBySlug.get(leadSlug);
+  if (!leadItem) return true;
+  return isExpertQuickChatReady(leadItem);
+}
+
 export function ExpertsWorkspaceView({
   auth,
   currentAgent,
@@ -388,6 +409,7 @@ export function ExpertsWorkspaceView({
   const [summoning, setSummoning] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [uninstalling, setUninstalling] = useState(false);
+  const [summoningTargetKey, setSummoningTargetKey] = useState<string | null>(null);
   const [summonError, setSummonError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [pendingAuth, setPendingAuth] = useState<PendingAuthSummon | null>(null);
@@ -633,19 +655,26 @@ export function ExpertsWorkspaceView({
     [auth, loadCatalog, onAgentsChanged],
   );
 
-  const handleSummonSelected = useCallback(
-    async (prompt?: string) => {
-      if (!selectedTarget || summoning) return;
+  const summonTarget = useCallback(
+    async (
+      target: NonNullable<SelectedTarget>,
+      prompt?: string,
+      options?: { openDetailOnFallback?: boolean },
+    ) => {
+      if (summoning) return;
+      const openDetailOnFallback = Boolean(options?.openDetailOnFallback);
+      const targetKey = `${target.kind}:${target.kind === "expert" ? target.slug : target.id}`;
       setSummonError(null);
       setActionError(null);
       setPendingAuth(null);
 
-      if (selectedTarget.kind === "expert") {
-        const item = expertsBySlug.get(selectedTarget.slug);
+      if (target.kind === "expert") {
+        const item = expertsBySlug.get(target.slug);
         if (!item) return;
 
         if (!item.installed && item.fromMarketplace && auth) {
           setSummoning(true);
+          setSummoningTargetKey(targetKey);
           try {
             const { agent, needsAuthorization } = await ensureAgentInstalled(item);
             if (needsAuthorization.length > 0 || agent.ready === false) {
@@ -656,18 +685,28 @@ export function ExpertsWorkspaceView({
                 prompt,
                 teamPreset: null,
               });
+              if (openDetailOnFallback) {
+                setSelectedTarget(target);
+              }
               return;
             }
             onSummonExpert({ agent, prompt, teamPreset: null });
           } catch (err) {
             setSummonError(errorMessageOf(err, "自动安装专家失败，请稍后重试"));
+            if (openDetailOnFallback) {
+              setSelectedTarget(target);
+            }
           } finally {
             setSummoning(false);
+            setSummoningTargetKey(null);
           }
           return;
         }
 
         if (item.installed && !item.ready) {
+          if (openDetailOnFallback) {
+            setSelectedTarget(target);
+          }
           return;
         }
 
@@ -675,13 +714,14 @@ export function ExpertsWorkspaceView({
         return;
       }
 
-      const team = availableTeamsById.get(selectedTarget.id);
+      const team = availableTeamsById.get(target.id);
       if (!team) return;
       const leadSlug = team.memberSlugs[0] ?? "main";
       const leadItem = expertsBySlug.get(leadSlug);
 
       if (leadItem && !leadItem.installed && leadItem.fromMarketplace && auth) {
         setSummoning(true);
+        setSummoningTargetKey(targetKey);
         try {
           const { agent, needsAuthorization } = await ensureAgentInstalled(leadItem);
           if (needsAuthorization.length > 0 || agent.ready === false) {
@@ -692,18 +732,37 @@ export function ExpertsWorkspaceView({
               prompt,
               teamPreset: team,
             });
+            if (openDetailOnFallback) {
+              setSelectedTarget(target);
+            }
             return;
           }
           onSummonExpert({ agent, prompt, teamPreset: team });
         } catch (err) {
           setSummonError(errorMessageOf(err, "准备专家团成员失败，请稍后重试"));
+          if (openDetailOnFallback) {
+            setSelectedTarget(target);
+          }
         } finally {
           setSummoning(false);
+          setSummoningTargetKey(null);
         }
         return;
       }
 
       if (leadItem?.installed && !leadItem.ready) {
+        if (openDetailOnFallback) {
+          if (leadItem.needsAuthorization.length > 0) {
+            setPendingAuth({
+              plugins: leadItem.needsAuthorization,
+              agent: leadItem.agent,
+              ready: false,
+              prompt,
+              teamPreset: team,
+            });
+          }
+          setSelectedTarget(target);
+        }
         return;
       }
 
@@ -720,9 +779,34 @@ export function ExpertsWorkspaceView({
       ensureAgentInstalled,
       expertsBySlug,
       onSummonExpert,
-      selectedTarget,
       summoning,
     ],
+  );
+
+  const handleSummonSelected = useCallback(
+    async (prompt?: string) => {
+      if (!selectedTarget) return;
+      await summonTarget(selectedTarget, prompt);
+    },
+    [selectedTarget, summonTarget],
+  );
+
+  const handleQuickChatExpert = useCallback(
+    (slug: string) => {
+      void summonTarget({ kind: "expert", slug }, undefined, {
+        openDetailOnFallback: true,
+      });
+    },
+    [summonTarget],
+  );
+
+  const handleQuickChatTeam = useCallback(
+    (teamId: string) => {
+      void summonTarget({ kind: "team", id: teamId }, undefined, {
+        openDetailOnFallback: true,
+      });
+    },
+    [summonTarget],
   );
 
   const handleUpdateExpert = useCallback(
@@ -853,7 +937,6 @@ export function ExpertsWorkspaceView({
       onDeleted={handlePrivateModalDeleted}
     />
   ) : null;
-
   // Detail View
   if (selectedTarget && auth) {
     const detailExpert =
@@ -1260,14 +1343,23 @@ export function ExpertsWorkspaceView({
                 >
                   {filteredExperts.map((item) => {
                     const isActive = item.slug === currentAgent.id;
+                    const canQuickChat = isExpertQuickChatReady(item);
+                    const isSummoningThis =
+                      summoning && summoningTargetKey === `expert:${item.slug}`;
+                    const quickChatLabel = isActive ? "继续对话" : "对话";
                     return (
-                      <button
+                      <article
                         key={item.slug}
-                        type="button"
                         data-testid={`expert-card-${item.slug}`}
                         data-expert-card="true"
                         onClick={() => openExpertDetail(item.slug)}
-                        className="expert-store-card"
+                        onKeyDown={(e) => {
+                          if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+                            e.preventDefault();
+                            openExpertDetail(item.slug);
+                          }
+                        }}
+                        className="expert-store-card cursor-pointer"
                       >
                         <div className="flex flex-col gap-3">
                           <div className="flex items-start gap-3">
@@ -1281,9 +1373,16 @@ export function ExpertsWorkspaceView({
                             />
                             <div className="min-w-0 flex-1 pt-0.5">
                               <div className="flex items-center gap-1.5">
-                                <span className="line-clamp-2 text-section font-semibold leading-snug text-fg">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openExpertDetail(item.slug);
+                                  }}
+                                  className="expert-card-title-btn line-clamp-2 text-left text-section font-semibold leading-snug text-fg outline-none focus-visible:underline"
+                                >
                                   {item.name}
-                                </span>
+                                </button>
                               </div>
                               <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                                 <span className="truncate text-meta text-faint">
@@ -1313,8 +1412,8 @@ export function ExpertsWorkspaceView({
                           </p>
                         </div>
 
-                        <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
-                          <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                             {item.capabilities.slice(0, 2).map((cap) => (
                               <span key={cap} className="expert-cap-tag">
                                 {cap}
@@ -1325,17 +1424,39 @@ export function ExpertsWorkspaceView({
                                 待授权
                               </span>
                             )}
+                            {typeof item.installCount === "number" &&
+                              item.installCount > 0 &&
+                              !item.preset &&
+                              !item.isDefault && (
+                                <span className="text-micro text-faint">
+                                  {formatInstallCount(item.installCount)} 安装
+                                </span>
+                              )}
                           </div>
-                          {typeof item.installCount === "number" &&
-                            item.installCount > 0 &&
-                            !item.preset &&
-                            !item.isDefault && (
-                              <span className="text-micro text-faint">
-                                {formatInstallCount(item.installCount)} 安装
-                              </span>
-                            )}
+                          {canQuickChat && (
+                            <button
+                              type="button"
+                              disabled={summoning}
+                              data-active={isActive ? "true" : undefined}
+                              data-loading={isSummoningThis ? "true" : undefined}
+                              data-testid={`expert-quick-chat-${item.slug}`}
+                              aria-label={`${quickChatLabel}：${item.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleQuickChatExpert(item.slug);
+                              }}
+                              className={QUICK_CHAT_BTN_CLASS}
+                            >
+                              {isSummoningThis ? (
+                                <Spinner size={12} />
+                              ) : (
+                                <MessageSquare size={12} strokeWidth={2} aria-hidden="true" />
+                              )}
+                              <span>{isSummoningThis ? "召唤中…" : quickChatLabel}</span>
+                            </button>
+                          )}
                         </div>
-                      </button>
+                      </article>
                     );
                   })}
                 </section>
@@ -1367,73 +1488,113 @@ export function ExpertsWorkspaceView({
                 data-testid="expert-teams-grid"
                 className="grid grid-cols-2 gap-3 sm:gap-3.5 md:grid-cols-3 xl:grid-cols-4"
               >
-                {filteredTeams.map((team) => (
-                  <button
-                    key={team.id}
-                    type="button"
-                    data-testid={`expert-team-card-${team.id}`}
-                    data-expert-team-card="true"
-                    onClick={() => openTeamDetail(team.id)}
-                    className="expert-store-card"
-                  >
-                    <div className="flex flex-col gap-3">
-                      <div className="flex items-start gap-3">
-                        <ExpertAvatar
-                          slug={team.id}
-                          name={team.name}
-                          avatarUrl={team.avatarUrl}
-                          size={48}
-                          shape="circle"
-                        />
-                        <div className="min-w-0 flex-1 pt-0.5">
-                          <span className="line-clamp-2 text-section font-semibold leading-snug text-fg">
-                            {team.name}
-                          </span>
-                          <div className="mt-0.5 flex items-center gap-1.5">
-                            <span className="truncate text-meta text-faint">
-                              {team.nickname}
-                            </span>
+                {filteredTeams.map((team) => {
+                  const canQuickChat = isTeamQuickChatReady(team, expertsBySlug);
+                  const isSummoningThis =
+                    summoning && summoningTargetKey === `team:${team.id}`;
+                  return (
+                    <article
+                      key={team.id}
+                      data-testid={`expert-team-card-${team.id}`}
+                      data-expert-team-card="true"
+                      onClick={() => openTeamDetail(team.id)}
+                      onKeyDown={(e) => {
+                        if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+                          e.preventDefault();
+                          openTeamDetail(team.id);
+                        }
+                      }}
+                      className="expert-store-card cursor-pointer"
+                    >
+                      <div className="flex flex-col gap-3">
+                        <div className="flex items-start gap-3">
+                          <ExpertAvatar
+                            slug={team.id}
+                            name={team.name}
+                            avatarUrl={team.avatarUrl}
+                            size={48}
+                            shape="circle"
+                          />
+                          <div className="min-w-0 flex-1 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openTeamDetail(team.id);
+                              }}
+                              className="expert-card-title-btn line-clamp-2 text-left text-section font-semibold leading-snug text-fg outline-none focus-visible:underline"
+                            >
+                              {team.name}
+                            </button>
+                            <div className="mt-0.5 flex items-center gap-1.5">
+                              <span className="truncate text-meta text-faint">
+                                {team.nickname}
+                              </span>
+                            </div>
                           </div>
                         </div>
+
+                        <p className="line-clamp-2 text-meta leading-relaxed text-muted">
+                          {team.description}
+                        </p>
                       </div>
 
-                      <p className="line-clamp-2 text-meta leading-relaxed text-muted">
-                        {team.description}
-                      </p>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {team.capabilities.slice(0, 2).map((cap) => (
-                          <span key={cap} className="expert-cap-tag">
-                            {cap}
-                          </span>
-                        ))}
+                      <div className="flex flex-col gap-2 pt-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {team.capabilities.slice(0, 2).map((cap) => (
+                            <span key={cap} className="expert-cap-tag">
+                              {cap}
+                            </span>
+                          ))}
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <div
+                            className="flex shrink-0 items-center -space-x-1.5"
+                            aria-label={`${team.memberSlugs.length} 位成员`}
+                          >
+                            {team.memberSlugs.map((memberSlug) => {
+                              const member = expertsBySlug.get(memberSlug);
+                              const meta = resolveExpertMeta(memberSlug);
+                              return (
+                                <ExpertAvatar
+                                  key={memberSlug}
+                                  slug={memberSlug}
+                                  name={member?.name ?? meta.displayName}
+                                  avatarUrl={member?.avatarUrl ?? meta.avatarUrl}
+                                  fallbackEmoji={member?.avatarEmoji}
+                                  size={20}
+                                  shape="circle"
+                                  className="ring-2 ring-surface"
+                                />
+                              );
+                            })}
+                          </div>
+                          {canQuickChat && (
+                            <button
+                              type="button"
+                              disabled={summoning}
+                              data-loading={isSummoningThis ? "true" : undefined}
+                              data-testid={`expert-team-quick-chat-${team.id}`}
+                              aria-label={`与专家团对话：${team.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleQuickChatTeam(team.id);
+                              }}
+                              className={QUICK_CHAT_BTN_CLASS}
+                            >
+                              {isSummoningThis ? (
+                                <Spinner size={12} />
+                              ) : (
+                                <MessageSquare size={12} strokeWidth={2} aria-hidden="true" />
+                              )}
+                              <span>{isSummoningThis ? "召唤中…" : "对话"}</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <div
-                        className="flex shrink-0 items-center -space-x-1.5"
-                        aria-label={`${team.memberSlugs.length} 位成员`}
-                      >
-                        {team.memberSlugs.map((memberSlug) => {
-                          const member = expertsBySlug.get(memberSlug);
-                          const meta = resolveExpertMeta(memberSlug);
-                          return (
-                            <ExpertAvatar
-                              key={memberSlug}
-                              slug={memberSlug}
-                              name={member?.name ?? meta.displayName}
-                              avatarUrl={member?.avatarUrl ?? meta.avatarUrl}
-                              fallbackEmoji={member?.avatarEmoji}
-                              size={20}
-                              shape="circle"
-                              className="ring-2 ring-surface"
-                            />
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </button>
-                ))}
+                    </article>
+                  );
+                })}
               </section>
             ) : (
               <div className="rounded-2xl border border-border bg-surface p-2">

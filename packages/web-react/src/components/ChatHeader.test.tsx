@@ -92,17 +92,19 @@ describe("ChatHeader 团队模式与顾问模式指示 chip", () => {
     expect(screen.queryByRole("button", { name: "选择对话模型" })).toBeNull();
   });
 
-  it("teamModeActive=true 时顶栏展示团队模式 chip 且与常驻智能体按钮同排", () => {
-    renderHeader({ teamModeActive: true, onDisableTeamMode: () => {} });
-    const row = screen.getByTestId("chat-agent-row");
-    expect(row).toContainElement(screen.getByTestId("chat-agent-chip"));
+  it("teamModeActive=true 时顶栏展示团队模式 chip 且位于主位（不再渲染顶栏专家选择按钮）", () => {
+    renderHeader({ teamModeActive: true, onDisableTeamMode: () => {}, sessionTitle: "多专家调研" });
+    const row = screen.getByTestId("chat-header-primary");
+    expect(screen.queryByTestId("chat-agent-chip")).toBeNull();
+    expect(row).toContainElement(screen.getByTestId("chat-session-title"));
     expect(row).toContainElement(screen.getByRole("button", { name: "团队模式已开启" }));
     expect(screen.queryByRole("button", { name: "选择对话模型" })).toBeNull();
   });
 
-  it("常态下顶栏常驻智能体选择器，不渲染对话模型选择器", () => {
+  it("常态下顶栏不渲染专家选择按钮与对话模型选择器，新对话时主位干净留白", () => {
     renderHeader();
-    expect(screen.getByTestId("chat-agent-chip")).toHaveTextContent(MAIN_AGENT.name);
+    expect(screen.queryByTestId("chat-agent-chip")).toBeNull();
+    expect(screen.queryByTestId("chat-session-title")).toBeNull();
     expect(screen.queryByRole("button", { name: "选择对话模型" })).toBeNull();
   });
 });
@@ -274,9 +276,9 @@ describe("ChatHeader 极简左侧与顶栏订阅入口（OCV5-844）", () => {
       sessionTitle: "性能回归排查",
     });
 
-    const headerRow = screen.getByTestId("chat-agent-row").parentElement;
+    const headerRow = screen.getByTestId("chat-header-primary").parentElement;
     expect(headerRow).toHaveClass("flex-nowrap", "min-h-12");
-    expect(screen.getByTestId("chat-agent-row")).toHaveClass("justify-center", "sm:justify-start");
+    expect(screen.getByTestId("chat-header-primary")).toHaveClass("justify-center", "sm:justify-start");
 
     const mobileLeft = screen.getByTestId("shell-mobile-left");
     const collapsedLeft = screen.getByTestId("shell-collapsed-left");
@@ -370,7 +372,7 @@ describe("ChatHeader 极简左侧与顶栏订阅入口（OCV5-844）", () => {
     expect(onOpenSubscription).toHaveBeenCalledTimes(1);
   });
 
-  it("默认全能助手与专职智能体均在顶栏主位常驻可点（桌面与移动均可一键切换）", () => {
+  it("无论传入默认全能助手还是专职智能体与旧 onAgentClick，顶栏均不再展示专家选择按钮（OCV5-1068）", () => {
     const onAgentClick = vi.fn();
     const { rerender } = render(
       <ChatHeader
@@ -381,11 +383,7 @@ describe("ChatHeader 极简左侧与顶栏订阅入口（OCV5-844）", () => {
         onSelectModel={() => {}}
       />,
     );
-    const mainChip = screen.getByTestId("chat-agent-chip");
-    expect(mainChip).not.toHaveClass("hidden");
-    expect(mainChip).toHaveTextContent(MAIN_AGENT.name);
-    fireEvent.click(mainChip);
-    expect(onAgentClick).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("chat-agent-chip")).toBeNull();
 
     rerender(
       <ChatHeader
@@ -396,20 +394,19 @@ describe("ChatHeader 极简左侧与顶栏订阅入口（OCV5-844）", () => {
         onSelectModel={() => {}}
       />,
     );
-    const chip = screen.getByTestId("chat-agent-chip");
-    expect(chip).not.toHaveClass("hidden");
-    expect(chip).toHaveTextContent("代码专家");
-    fireEvent.click(chip);
-    expect(onAgentClick).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId("chat-agent-chip")).toBeNull();
+    expect(onAgentClick).not.toHaveBeenCalled();
   });
 
-  it("即使传入已废弃的 projectBreadcrumb / onOpenProjectScope，顶栏不再渲染项目面包屑胶囊（OCV5-1001）", () => {
+  it("即使传入已废弃的 projectBreadcrumb / onOpenProjectScope，顶栏不再渲染项目面包屑胶囊与专家选择按钮（OCV5-1001 / OCV5-1068）", () => {
     renderHeader({
       projectBreadcrumb: { chatName: "设计系统" },
       onOpenProjectScope: vi.fn(),
+      sessionTitle: "架构设计评审",
     });
     expect(screen.queryByTestId("chat-project-breadcrumb")).toBeNull();
-    expect(screen.getByTestId("chat-agent-chip")).toHaveTextContent(MAIN_AGENT.name);
+    expect(screen.queryByTestId("chat-agent-chip")).toBeNull();
+    expect(screen.getByTestId("chat-session-title")).toHaveTextContent("架构设计评审");
   });
 });
 
@@ -441,7 +438,7 @@ describe("ChatHeader 顶栏精简（无全宽版本通栏、无项目胶囊、�
     expect(screen.queryByTestId("chat-project-breadcrumb")).toBeNull();
   });
 
-  it("展示可选会话标题与常驻智能体选择器，不再渲染纯展示型运行中胶囊", () => {
+  it("会话标题扶正到顶栏主位（无前导斜杠、支持截断），不再渲染专家选择与运行中胶囊", () => {
     renderHeader({
       sessionTitle: "性能回归排查",
       running: true,
@@ -450,39 +447,46 @@ describe("ChatHeader 顶栏精简（无全宽版本通栏、无项目胶囊、�
       onTogglePane: vi.fn(),
       paneOpen: true,
     });
-    expect(screen.getByTestId("chat-session-title")).toHaveTextContent("性能回归排查");
+    const title = screen.getByTestId("chat-session-title");
+    expect(title).toHaveTextContent("性能回归排查");
+    expect(title.textContent).toBe("性能回归排查");
+    expect(title).toHaveClass("truncate");
+    expect(title).not.toHaveClass("hidden");
+    expect(screen.queryByTestId("chat-agent-chip")).toBeNull();
     expect(screen.queryByTestId("header-running-badge")).toBeNull();
-    expect(screen.getByTestId("chat-agent-row")).toContainElement(
-      screen.getByTestId("chat-agent-chip"),
-    );
+    expect(screen.getByTestId("chat-header-primary")).toContainElement(title);
     expect(screen.getByTestId("header-workspace-toggles")).toContainElement(
       screen.getByTestId("detail-pane-toggle"),
     );
   });
 
-  it("默认标题「新对话」与 running=false 时不额外渲染噪声标题", () => {
-    renderHeader({ sessionTitle: "新对话", running: false });
+  it("默认标题「新对话」、空串或纯空白时不额外渲染占位标题（干净留白）", () => {
+    const { rerender } = renderHeader({ sessionTitle: "新对话", running: false });
     expect(screen.queryByTestId("chat-session-title")).toBeNull();
     expect(screen.queryByTestId("header-running-badge")).toBeNull();
+
+    rerender(<ChatHeader sessionTitle="   " />);
+    expect(screen.queryByTestId("chat-session-title")).toBeNull();
+
+    rerender(<ChatHeader sessionTitle="" />);
+    expect(screen.queryByTestId("chat-session-title")).toBeNull();
   });
 });
 
-describe("OCV5-831 / OCV5-998 ChatHeader 顶栏暖纸视觉统一与手机模型名去括号", () => {
-  it("顶栏具备暖纸毛砂遮挡、克制发丝底线与克制智能体头像（OCV5-998）", () => {
+describe("OCV5-831 / OCV5-998 / OCV5-1068 ChatHeader 顶栏暖纸视觉统一与手机模型名去括号", () => {
+  it("顶栏具备暖纸毛砂遮挡、克制发丝底线，且彻底移除顶栏专家芯片与项目面包屑", () => {
     const { container } = renderHeader({
       projectBreadcrumb: { chatName: "前端重构" },
       onOpenProjectScope: vi.fn(),
+      sessionTitle: "视觉走查",
     });
     const header = container.querySelector("header");
     expect(header).toHaveClass("bg-bg/92", "backdrop-blur-md", "border-b", "border-border/50");
     expect(header).not.toHaveClass("shadow-xs");
 
-    const agentChip = screen.getByTestId("chat-agent-chip");
-    const avatar = agentChip.querySelector("[data-avatar-tone]");
-    expect(avatar).toHaveAttribute("data-avatar-tone", "subtle");
-    expect(avatar?.className).not.toContain("from-emerald-500");
-
+    expect(screen.queryByTestId("chat-agent-chip")).toBeNull();
     expect(screen.queryByTestId("chat-project-breadcrumb")).toBeNull();
+    expect(screen.getByTestId("chat-session-title")).toHaveTextContent("视觉走查");
   });
 
   it("compactMobileModelLabel 去除末尾括号平台后缀并保留核心名，纯括号文案兜底返回原串", () => {
@@ -494,18 +498,24 @@ describe("OCV5-831 / OCV5-998 ChatHeader 顶栏暖纸视觉统一与手机模型
   });
 });
 
-describe("ChatHeader compact navigation (INC-20260908-CHAT-NAVIGATION)", () => {
-  it("keeps the agent directly accessible in the primary slot and independent of actions", async () => {
-    const onAgentClick = vi.fn();
-    renderHeader({ onOpenMobileNav: vi.fn(), onOpenFind: vi.fn(), onAgentClick });
-    const row = screen.getByTestId("chat-agent-row");
-    const chip = screen.getByTestId("chat-agent-chip");
-    expect(row).toContainElement(chip);
+describe("ChatHeader compact navigation (INC-20260908-CHAT-NAVIGATION / OCV5-1068)", () => {
+  it("keeps the session title and collaboration chips in the primary slot independent of right actions", async () => {
+    renderHeader({
+      onOpenMobileNav: vi.fn(),
+      onOpenFind: vi.fn(),
+      sessionTitle: "移动端适配排查",
+      advisorModeActive: true,
+      onDisableAdvisorMode: vi.fn(),
+    });
+    const row = screen.getByTestId("chat-header-primary");
+    const title = screen.getByTestId("chat-session-title");
+    const advisorChip = screen.getByRole("button", { name: "顾问模式已开启" });
+    expect(row).toHaveClass("min-w-0", "flex-1", "justify-center", "sm:justify-start");
+    expect(row).toContainElement(title);
+    expect(row).toContainElement(advisorChip);
     expect(row).not.toContainElement(screen.getByTestId("header-overflow-trigger"));
     expect(row).not.toHaveClass("bg-hover/50");
     expect(row).not.toHaveClass("rounded-xl");
-    expect(chip).toHaveTextContent(MAIN_AGENT.name);
-    fireEvent.click(chip);
-    expect(onAgentClick).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("chat-agent-chip")).toBeNull();
   });
 });

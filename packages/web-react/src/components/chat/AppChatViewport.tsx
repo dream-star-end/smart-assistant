@@ -139,7 +139,7 @@ export type AppChatViewportProps = {
   setCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
   handleNew: () => void;
   setMobileNavOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  openExperts?: () => void;
   setFindOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setShareOpen: React.Dispatch<React.SetStateAction<boolean>>;
   quickAsk: QuickAskState;
@@ -272,7 +272,6 @@ function AppChatTimeline(
           agent={props.agent}
           user={props.demo ? null : props.user}
           onPrefill={props.onPrefillStarter}
-          onChangeAgent={() => props.setPickerOpen(true)}
           onOpenGoal={props.demo ? undefined : props.requestGoalIntent}
           desktopHideStarters={props.isCenteredEmpty}
         />
@@ -323,14 +322,12 @@ function AppChatTimeline(
 }
 
 function AppChatHeaderBar(props: AppChatViewportProps & { onOpenTopUp: () => void }) {
-  const { demo, activeSess, agent } = props;
+  const { demo, activeSess } = props;
   return (
     <>
       <h1 className="sr-only">{activeSess?.title || "新对话"}</h1>
       <ChatHeader
-        agent={agent}
         sessionTitle={activeSess?.title}
-        onAgentClick={() => props.setPickerOpen(true)}
         projectBreadcrumb={null}
         models={props.models}
         lockedModels={props.lockedModels}

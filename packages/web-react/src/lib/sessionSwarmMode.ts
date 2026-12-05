@@ -10,6 +10,7 @@ const EVT = "oc:swarm-mode";
 const DEFAULT_PREFIX = "oc_v5_swarm_mode_default:";
 const DEFAULT_EVT = "oc:swarm-mode-default";
 const MIGRATED_DEFAULT_PREFIX = "oc_v5_swarm_collab_migrated:";
+const PENDING_DEFAULT_SKEW_PREFIX = "oc_v5_swarm_default_skew:";
 
 export function swarmModeSessionKey(sessionId: string): string {
   return `${PREFIX}${sessionId}`;
@@ -27,6 +28,16 @@ export function hasMigratedLegacySwarmDefault(userId: string | undefined): boole
 export function markMigratedLegacySwarmDefault(userId: string | undefined): void {
   if (!userId) return;
   writeStorageFlag(MIGRATED_DEFAULT_PREFIX + userId, true);
+}
+
+export function hasPendingSwarmDefaultFallback(userId: string | undefined): boolean {
+  if (!userId) return false;
+  return readStorageFlag(PENDING_DEFAULT_SKEW_PREFIX + userId) === true;
+}
+
+export function writePendingSwarmDefaultFallback(userId: string | undefined, pending: boolean): void {
+  if (!userId) return;
+  writeStorageFlag(PENDING_DEFAULT_SKEW_PREFIX + userId, pending ? true : undefined);
 }
 
 function readStorageFlag(key: string): boolean | undefined {

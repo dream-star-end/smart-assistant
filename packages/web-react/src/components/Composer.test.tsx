@@ -54,7 +54,7 @@ describe("Composer 两行式布局", () => {
     expect(textarea).toHaveClass("text-base", "md:text-sm");
   });
 
-  test("已绑定仓库或项目时在顶部通用托盘展示（默认收折多条支持展开），且未绑定仓库可通过「+」菜单触发", () => {
+  test("已绑定仓库或项目时在顶部通用托盘展示（默认收折多条支持展开），且未绑定仓库可通过「+」菜单触发", async () => {
     const onOpenRepo = vi.fn();
     const { rerender } = render(
       <Composer
@@ -67,7 +67,7 @@ describe("Composer 两行式布局", () => {
     const plusBtn = screen.getByRole("button", { name: "更多选项" });
     fireEvent.pointerDown(plusBtn, { button: 0, pointerType: "mouse" });
     fireEvent.click(plusBtn);
-    const menuRepo = screen.getByTestId("composer-menu-repo");
+    const menuRepo = await screen.findByTestId("composer-menu-repo");
     expect(menuRepo).toHaveTextContent("关联 GitHub 仓库");
     fireEvent.click(menuRepo);
     expect(onOpenRepo).toHaveBeenCalledTimes(1);
@@ -1089,11 +1089,17 @@ describe("Composer 专家药丸（OCV5-1040 参考图 6）", () => {
     const pill = screen.getByTestId("composer-expert-pill");
     expect(pill).toHaveTextContent("编程专家");
 
-    fireEvent.click(screen.getByTestId("composer-expert-pill-trigger"));
+    const trigger = screen.getByTestId("composer-expert-pill-trigger");
+    expect(trigger).toHaveAttribute("aria-label", "当前专家：编程专家，点击前往专家页切换");
+    expect(trigger).toHaveAttribute("title", "当前专家：编程专家（点击前往专家页切换）");
+    expect(trigger).toHaveAttribute("data-product-feature", "agents");
+    fireEvent.click(trigger);
     expect(onClickExpertPill).toHaveBeenCalledTimes(1);
     expect(onClearExpert).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByTestId("composer-expert-pill-clear"));
+    const clearBtn = screen.getByTestId("composer-expert-pill-clear");
+    expect(clearBtn).toHaveAttribute("data-product-control");
+    fireEvent.click(clearBtn);
     expect(onClearExpert).toHaveBeenCalledTimes(1);
     expect(onClickExpertPill).toHaveBeenCalledTimes(1);
 

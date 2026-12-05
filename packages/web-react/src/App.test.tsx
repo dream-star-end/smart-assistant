@@ -23,7 +23,6 @@ loadBeforeAll(() =>
   Promise.all([
     prefetchMarkdownImpl(),
     import('./lib/modelSwitchCostClient'),
-    import('./components/AgentPicker'),
     import('./components/composer/ComposerGoalCard'),
     import('./components/Landing'),
     import('./components/AuthGate'),
@@ -319,12 +318,6 @@ function requestToken(init?: RequestInit): string {
     ?? (init?.headers as Record<string, string> | undefined)?.Authorization
     ?? ''
   return String(raw).replace(/^Bearer\s+/i, '')
-}
-
-async function openAgentPicker() {
-  const chip = await screen.findByTestId('chat-agent-chip')
-  fireEvent.click(chip)
-  await screen.findByRole('dialog', { name: '选择专家' })
 }
 
 async function openModelCollabPanel() {
@@ -916,7 +909,7 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     expect(screen.queryByTestId('composer-goal-draft-chip')).toBeNull()
   })
 
-  test('team mode switch persists while reopening the model selector and AgentPicker stays pure', async () => {
+  test('team mode switch persists while reopening the model selector and legacy AgentPicker entry points are retired', async () => {
     fetchMock = routedFetch()
     vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch)
 
@@ -930,11 +923,10 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     })
     await waitFor(() => expect(screen.getAllByText('开场').length).toBeGreaterThan(0))
 
-    // AgentPicker 不再包含协作方式块
-    await openAgentPicker()
-    expect(screen.queryByText('协作方式')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '选择专家' })).toBeNull())
+    // OCV5-1068: 顶栏不再渲染专家选择芯片、侧栏不再渲染「选择专家后新建」split 箭头、聊天页不唤起旧 AgentPicker 弹窗
+    expect(screen.queryByTestId('chat-agent-chip')).toBeNull()
+    expect(screen.queryByRole('button', { name: '选择专家后新建' })).toBeNull()
+    expect(screen.queryByRole('dialog', { name: '选择专家' })).toBeNull()
 
     await openModelCollabPanel()
     expect(teamChoice()).toHaveAttribute('aria-pressed', 'false')

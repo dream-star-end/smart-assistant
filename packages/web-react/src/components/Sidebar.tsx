@@ -275,7 +275,7 @@ export type SidebarProps = {
   onDeleteProject?: (p: ChatProject) => void;
   /** 在指定项目下直接新建会话（真实项目组专用，default 未分类走顶部 onNew）。 */
   onNewInProject?: (projectId: string) => void;
-  /** 先选智能体再新建。传入时顶部「新建会话」改成 split（右侧打开 AgentPicker）。 */
+  /** @deprecated OCV5-1068 侧栏「新建会话」已移除 split 专家弹窗箭头，统一从一级导航「专家」进入，保留可选类型兼容旧调用方。 */
   onNewWithAgent?: () => void;
   isSending?: (id: string) => boolean;
   liveTerminal?: (
@@ -413,7 +413,6 @@ export const Sidebar = memo(function Sidebar({
   onRenameProject,
   onDeleteProject,
   onNewInProject,
-  onNewWithAgent,
   isSending,
   liveTerminal,
   sessionNeedsYou,
@@ -1480,10 +1479,7 @@ export const Sidebar = memo(function Sidebar({
               type="button"
               data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}
               onClick={onNew}
-              className={cn(
-                "oc-icon-nudge flex min-w-0 flex-1 items-center gap-2.5 px-2.5 text-left font-medium text-fg outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                onNewWithAgent ? "rounded-l-lg" : "rounded-lg",
-              )}
+              className="oc-icon-nudge flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 text-left font-medium text-fg outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             >
               <AtelierIcon
                 name="newChat"
@@ -1499,21 +1495,6 @@ export const Sidebar = memo(function Sidebar({
                 {newTaskKeyLabel()}
               </kbd>
             </button>
-            {onNewWithAgent && (
-              <>
-                <span aria-hidden className="my-2 w-px shrink-0 bg-transparent transition-colors duration-150 group-hover/new:bg-border/70" />
-                <button
-                  type="button"
-                  data-product-feature={PRODUCT_CAPABILITIES.agents.id}
-                  aria-label="选择专家后新建"
-                  title="选择专家后新建"
-                  onClick={onNewWithAgent}
-                  className="flex w-8 shrink-0 items-center justify-center rounded-r-lg text-faint/80 outline-none transition-colors duration-150 hover:text-fg focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [@media(hover:none)]:w-11 max-sm:w-11"
-                >
-                  <ChevronDown size={14} strokeWidth={1.65} />
-                </button>
-              </>
-            )}
           </div>
 
           {(() => {

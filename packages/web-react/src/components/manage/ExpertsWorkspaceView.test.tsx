@@ -663,4 +663,153 @@ describe("ExpertsWorkspaceView", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: "发布专家到社区" }));
     expect(onOpenPublish).toHaveBeenCalledWith("agent");
   });
+
+  test("已就绪专家卡片渲染一键开聊按钮且无嵌套 button，点击直接触发 onSummonExpert 且不进详情页", async () => {
+    const { onSummonExpert } = renderView();
+
+    const mainQuickChat = await screen.findByTestId("expert-quick-chat-main");
+    const codingQuickChat = screen.getByTestId("expert-quick-chat-coding-assistant");
+    const researchQuickChat = screen.getByTestId("expert-quick-chat-research-assistant");
+
+    expect(mainQuickChat).toHaveTextContent("继续对话");
+    expect(codingQuickChat).toHaveTextContent("对话");
+    expect(researchQuickChat).toHaveTextContent("对话");
+
+    // 卡片外层为语义化容器（严禁 button 嵌套 button）
+    const codingCard = screen.getByTestId("expert-card-coding-assistant");
+    expect(codingCard.tagName).toBe("ARTICLE");
+    expect(codingQuickChat.closest("button")?.parentElement?.closest("button")).toBeNull();
+
+    // 点击一键开聊直接召唤，不进入详情页
+    fireEvent.click(codingQuickChat);
+    expect(onSummonExpert).toHaveBeenCalledTimes(1);
+    expect(onSummonExpert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agent: expect.objectContaining({ id: "coding-assistant" }),
+        teamPreset: null,
+      }),
+    );
+    expect(screen.queryByTestId("expert-detail-view")).not.toBeInTheDocument();
+
+    // 点击卡片主体仍正常打开详情页
+    fireEvent.click(codingCard);
+    expect(await screen.findByTestId("expert-detail-view")).toBeInTheDocument();
+  });
+
+  test("未安装、待授权或 ready=false 的专家卡片不渲染一键开聊按钮，点击卡片仍可进入详情页", async () => {
+    vi.spyOn(api, "listMyAgents").mockResolvedValue([
+      ...MY_AGENTS,
+      {
+        id: "pending-auth-expert",
+        slug: "pending-auth-expert",
+        name: "待授权专家",
+        description: "需要插件授权后才能一键开聊",
+        installed: true,
+        capabilityReadiness: {
+          installed: true,
+          ready: true,
+          requirements: [],
+          needsAuthorization: ["notion"],
+        },
+      },
+      {
+        id: "unready-expert",
+        slug: "unready-expert",
+        name: "不可用专家",
+        description: "必需能力尚未就绪",
+        installed: true,
+        capabilityReadiness: {
+          installed: true,
+          ready: false,
+          requirements: [],
+          needsAuthorization: ["github"],
+        },
+      },
+    ]);
+
+    const { onSummonExpert } = renderView();
+
+    // 等待列表数据加载完毕
+    const jobCard = await screen.findByTestId("expert-card-job-advisor");
+    const pendingAuthCard = await screen.findByTestId("expert-card-pending-auth-expert");
+    const unreadyCard = await screen.findByTestId("expert-card-unready-expert");
+
+    // 三类未就绪/未安装/待授权卡片均不展示一键开聊按钮
+    expect(screen.queryByTestId("expert-quick-chat-job-advisor")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("expert-quick-chat-pending-auth-expert")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("expert-quick-chat-unready-expert")).not.toBeInTheDocument();
+
+    // 点击未安装卡片正常进入详情页
+    fireEvent.click(jobCard);
+    expect(await screen.findByTestId("expert-detail-view")).toBeInTheDocument();
+    expect(onSummonExpert).not.toHaveBeenCalled();
+
+    // 返回列表后，点击待授权卡片与不可用卡片同样进入详情页
+    fireEvent.click(screen.getByTestId("expert-detail-back"));
+    fireEvent.click(await screen.findByTestId("expert-card-pending-auth-expert"));
+    expect(await screen.findByTestId("expert-auth-notice")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("expert-detail-back"));
+    fireEvent.click(await screen.findByTestId("expert-card-unready-expert"));
+    expect(await screen.findByTestId("expert-auth-notice")).toBeInTheDocument();
+    expect(screen.getByTestId("expert-summon-button")).toBeDisabled();
+    expect(pendingAuthCard).not.toBeInTheDocument();
+    expect(unreadyCard).not.toBeInTheDocument();
+  });
+
+  test("已就绪专家团卡片一键开聊直接触发 onSummonExpert 带 teamPreset，队长待授权时不渲染快捷按钮", async () => {
+    const { onSummonExpert } = renderView();
+
+    fireEvent.click(screen.getByTestId("experts-tab-teams"));
+    const teamQuickChat = await screen.findByTestId("expert-team-quick-chat-team-research");
+    const teamCard = screen.getByTestId("expert-team-card-team-research");
+    expect(teamCard.tagName).toBe("ARTICLE");
+
+    fireEvent.click(teamQuickChat);
+    expect(onSummonExpert).toHaveBeenCalledTimes(1);
+    expect(onSummonExpert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agent: expect.objectContaining({ id: "research-assistant" }),
+        teamPreset: expect.objectContaining({
+          id: "team-research",
+          collabMode: "swarm",
+        }),
+      }),
+    );
+    expect(screen.queryByTestId("expert-detail-view")).not.toBeInTheDocument();
+
+    // 重新渲染：队长专家处于待授权状态时，该团队卡片不显示一键开聊，点击卡片仍可进详情
+    cleanup();
+    vi.spyOn(api, "listMyAgents").mockResolvedValue([
+      ...MY_AGENTS,
+      {
+        id: "research-assistant",
+        slug: "research-assistant",
+        name: "科研专家",
+        description: "待授权状态",
+        installed: true,
+        preset: true,
+        capabilityReadiness: {
+          installed: true,
+          ready: false,
+          requirements: [],
+          needsAuthorization: ["zotero"],
+        },
+      },
+    ]);
+
+    renderView();
+    fireEvent.click(screen.getByTestId("experts-tab-teams"));
+    const gatedTeamCard = await screen.findByTestId("expert-team-card-team-research");
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("expert-team-quick-chat-team-research"),
+      ).not.toBeInTheDocument();
+    });
+    // 其他队长就绪的团队仍提供一键开聊
+    expect(screen.getByTestId("expert-team-quick-chat-team-engineering")).toBeInTheDocument();
+
+    fireEvent.click(gatedTeamCard);
+    expect(await screen.findByTestId("expert-detail-view")).toBeInTheDocument();
+  });
 });

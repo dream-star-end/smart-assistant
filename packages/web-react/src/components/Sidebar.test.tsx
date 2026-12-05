@@ -1655,19 +1655,30 @@ describe("HighlightedText", () => {
   });
 });
 
-describe("Sidebar 选择专家后新建", () => {
-  it("传入 onNewWithAgent 时渲染 split 按钮，点击右侧触发回调", () => {
+describe("Sidebar 新建会话整条圆角按钮（OCV5-1068 移除 split 专家弹窗箭头）", () => {
+  it("即使传入已废弃的 onNewWithAgent，也不再渲染「选择专家后新建」split 小箭头，保持整条圆角新建按钮", () => {
+    const onNew = vi.fn();
     const onNewWithAgent = vi.fn();
-    renderSidebar({ onNewWithAgent });
-    const split = screen.getByRole("button", { name: "选择专家后新建" });
-    expect(split).toBeInTheDocument();
-    fireEvent.click(split);
-    expect(onNewWithAgent).toHaveBeenCalledTimes(1);
+    renderSidebar({ onNew, onNewWithAgent });
+    expect(screen.queryByRole("button", { name: "选择专家后新建" })).toBeNull();
+    const newContainer = document.querySelector("[data-sidebar-new]") as HTMLElement;
+    expect(newContainer).toBeTruthy();
+    const buttons = newContainer.querySelectorAll("button");
+    expect(buttons).toHaveLength(1);
+    const newBtn = buttons[0]!;
+    expect(newBtn).toHaveClass("rounded-lg");
+    expect(newBtn).not.toHaveClass("rounded-l-lg");
+    fireEvent.click(newBtn);
+    expect(onNew).toHaveBeenCalledTimes(1);
+    expect(onNewWithAgent).not.toHaveBeenCalled();
   });
 
-  it("不传 onNewWithAgent 时不渲染「选择专家后新建」", () => {
+  it("不传 onNewWithAgent 时同样不渲染「选择专家后新建」", () => {
     renderSidebar();
     expect(screen.queryByRole("button", { name: "选择专家后新建" })).toBeNull();
+    const buttons = document.querySelectorAll("[data-sidebar-new] button");
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]).toHaveClass("rounded-lg");
   });
 });
 

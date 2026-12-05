@@ -80,7 +80,7 @@ export type AppNavigationActionsInput = {
   setComposerPrefill: React.Dispatch<React.SetStateAction<{ text: string; nonce: number; } | null>>;
   setInboxOpen: React.Dispatch<React.SetStateAction<boolean>>;
   openMemory: () => void;
-  openExperts: () => void;
+  openExperts?: () => void;
   openPluginsSkills: (tab?: PluginsSkillsRouteTab) => void;
   openAutomations: () => void;
   openMarket: (tab?: MarketplaceTab, kind?: MarketplaceKind) => void;
@@ -88,7 +88,6 @@ export type AppNavigationActionsInput = {
   setModelPrefs: React.Dispatch<React.SetStateAction<PrefsView>>;
   setOrgOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setOrgSection: React.Dispatch<React.SetStateAction<OrgSection>>;
-  setPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setPreferenceEffort: React.Dispatch<React.SetStateAction<PreferenceEffort | undefined>>;
   setRepoModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setSessions: React.Dispatch<React.SetStateAction<Session[]>>;
@@ -143,7 +142,6 @@ export function useAppNavigationActions({
   setModelPrefs,
   setOrgOpen,
   setOrgSection,
-  setPickerOpen,
   setPreferenceEffort,
   setRepoModalOpen,
   setSessions,
@@ -321,10 +319,9 @@ export function useAppNavigationActions({
   // 打开能力发现或发布/审核工坊：
   // - browse 态直接路由到对应一级独立工作区（agent→/experts、skill→/skills、connector→/plugins）；
   // - publish / review / installed 继续进入 MarketplaceWorkspaceView（零功能丢失）。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: setMobileNavOpen, setOrgOpen, setPickerOpen, setSettingsOpen are App useState setters, stable
+  // biome-ignore lint/correctness/useExhaustiveDependencies: setMobileNavOpen, setOrgOpen, setSettingsOpen are App useState setters, stable
   const openMarketplace = useCallback(
     (tab: MarketplaceTab, kind: MarketplaceKind = "agent") => {
-      setPickerOpen(false);
       setMobileNavOpen(false);
       setSettingsOpen(false);
       setOrgOpen(false);
@@ -333,8 +330,10 @@ export function useAppNavigationActions({
           openPluginsSkills("skills");
         } else if (kind === "connector") {
           openPluginsSkills("plugins");
-        } else {
+        } else if (openExperts) {
           openExperts();
+        } else {
+          openMarket(tab, kind);
         }
         return;
       }
@@ -426,7 +425,7 @@ export function useAppNavigationActions({
     requestAnimationFrame(() => requestAnimationFrame(() => window.setTimeout(() => focus(), 120)));
   }, []);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setCollapsed, setInboxOpen, setMobileNavOpen, setPickerOpen, setTutorialOpen are App useState setter/useRef passed in, stable
+  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setCollapsed, setInboxOpen, setMobileNavOpen, setTutorialOpen are App useState setter/useRef passed in, stable
   const runTutorialAction = useCallback(
     (feature: ProductCapability) => {
       const resolved = resolveTutorialAction(feature, tutorialActionContext);
@@ -446,7 +445,8 @@ export function useAppNavigationActions({
           focusProductFeature(destination.target);
           break;
         case "agent-picker":
-          setPickerOpen(true);
+          if (openExperts) openExperts();
+          else openMarketplace("browse", "agent");
           break;
         case "settings":
           openSettings(destination.section);
@@ -478,6 +478,7 @@ export function useAppNavigationActions({
       tutorialActionContext,
       handleNew,
       focusProductFeature,
+      openExperts,
       openSettings,
       openManage,
       openMarketplace,

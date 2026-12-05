@@ -5,7 +5,12 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { api, ApiError } from '../lib/api'
 import { createMemoryAuthSession } from '../lib/authSession'
 import { readSessionServiceTier, writeSessionServiceTier } from '../lib/sessionServiceTier'
-import { readSessionSwarmMode, writeSessionSwarmMode } from '../lib/sessionSwarmMode'
+import {
+  hasPendingSwarmDefaultFallback,
+  readDefaultSwarmMode,
+  readSessionSwarmMode,
+  writeSessionSwarmMode,
+} from '../lib/sessionSwarmMode'
 import { useSessionEngineOptions } from './useSessionEngineOptions'
 import { EMPTY_COLLAB_UI, type CollaborationConfigDoc, type CollabMode, type CollabUiState } from '../lib/collaborationConfig'
 import type { ExpertTeamPreset } from '../lib/expertCatalog'
@@ -1314,4 +1319,247 @@ test('useSessionModelAndCollab ignores persistCollab on hidden system roles whil
   })
   expect(putCollabSpy).not.toHaveBeenCalled()
   expect(result.current.collabMode).toBe('solo')
+})
+
+test('OCV5-1068: selecting swarm against pre-OCV5-1053 container falls back locally without save error, survives reload, and migrates after upgrade', async () => {
+  localStorage.clear()
+  const legacySwarmErr = new ApiError({
+    status: 400,
+    requestId: '669b9cb3000da0f481f3180d4a1e03ba',
+    message: 'mode must be solo|advisor|team（追踪号 669b9cb3000da0f481f3180d4a1e03ba）',
+    body: { error: 'mode must be solo|advisor|team' },
+  })
+  const getCollab = vi.spyOn(api, 'getCollaborationConfig').mockResolvedValue({
+    rev: 3,
+    defaultMode: 'solo',
+    defaultAdvisorModel: null,
+    session: { mode: 'team', advisorModel: null, configVersion: 'v3:team:', source: 'session' },
+  })
+  let containerUpgraded = false
+  const putCollab = vi.spyOn(api, 'putCollaborationConfig').mockImplementation(async (_auth, body) => {
+    if (body.mode === 'swarm' && !containerUpgraded) throw legacySwarmErr
+    return {
+      rev: 4,
+      defaultMode: body.asDefault ? body.mode : 'solo',
+      defaultAdvisorModel: null,
+      session: { mode: body.mode, advisorModel: null, configVersion: `v4:${body.mode}:`, source: 'session' },
+    }
+  })
+  const auth = createMemoryAuthSession(() => {}, 'fixture')
+  const noop = () => {}
+  const models: PublicModel[] = [
+    { id: 'antigravity-gemini-4-neon', display_name: 'Gemini 4 Neon', engine: 'antigravity' },
+  ]
+  const makeProps = (activeId: string | undefined) => ({
+    activeId,
+    modelId: 'antigravity-gemini-4-neon',
+    auth,
+    userId: 'u3',
+    agent: { id: 'main', name: 'Main', description: '' },
+    demo: false,
+    models,
+    modelPrefs: {},
+    modelSwitchPreparing: false,
+    sessions: activeId ? [{ id: activeId, title: 'S', ownerUserId: 'u3', updatedAt: '', messageCount: 1 }] : [],
+    confirmDialog: async () => true,
+    handleNew: noop,
+    queueModelPatch: noop,
+    resetSessionList: noop,
+    sessionsResetRef: { current: noop },
+    setModelId: noop,
+    setModelSwitchPreparing: noop,
+    setSessions: noop,
+    sockRef: { current: null },
+    toast: noop,
+  })
+
+  // 1) Switch team -> swarm with asDefault against pre-OCV5-1053 container: no error, local fallback saved, server downgraded to solo.
+  const first = renderHook(() => useSessionModelAndCollab(makeProps('skew-s1')))
+  await waitFor(() => expect(first.result.current.collabMode).toBe('team'))
+  await act(async () => {
+    await first.result.current.persistCollab('swarm', { asDefault: true })
+  })
+  await waitFor(() => expect(putCollab).toHaveBeenCalledTimes(2))
+  expect(putCollab.mock.calls[0]?.[1]).toMatchObject({ sessionId: 'skew-s1', mode: 'swarm', asDefault: true })
+  expect(putCollab.mock.calls[1]?.[1]).toMatchObject({ sessionId: 'skew-s1', mode: 'solo', asDefault: true })
+  expect(first.result.current.collabMode).toBe('swarm')
+  expect(first.result.current.collabSaveError).toBeNull()
+  expect(readSessionSwarmMode('skew-s1')).toBe(true)
+  expect(readDefaultSwarmMode('u3')).toBe(true)
+  expect(hasPendingSwarmDefaultFallback('u3')).toBe(true)
+  first.unmount()
+
+  // 2) Reload while container is STILL pre-OCV5-1053: restores swarm and preserves local fallback across reloads.
+  getCollab.mockResolvedValue({
+    rev: 4,
+    defaultMode: 'solo',
+    defaultAdvisorModel: null,
+    session: { mode: 'solo', advisorModel: null, configVersion: 'v4:solo:', source: 'session' },
+  })
+  const reloadedStillOld = renderHook(() => useSessionModelAndCollab(makeProps('skew-s1')))
+  await waitFor(() => expect(reloadedStillOld.result.current.collabMode).toBe('swarm'))
+  await waitFor(() => expect(readSessionSwarmMode('skew-s1')).toBe(true))
+  expect(reloadedStillOld.result.current.collabSaveError).toBeNull()
+  reloadedStillOld.unmount()
+
+  // 3) New draft session while still old: default swarm fallback restores swarm even when doc.rev > 0.
+  getCollab.mockResolvedValue({
+    rev: 4,
+    defaultMode: 'solo',
+    defaultAdvisorModel: null,
+    session: { mode: 'solo', advisorModel: null, configVersion: 'v4:solo:', source: 'default' },
+  })
+  const draftStillOld = renderHook(() => useSessionModelAndCollab(makeProps(undefined)))
+  await waitFor(() => expect(draftStillOld.result.current.collabMode).toBe('swarm'))
+  await waitFor(() => expect(hasPendingSwarmDefaultFallback('u3')).toBe(true))
+  draftStillOld.unmount()
+
+  // 4) After container recycles to OCV5-1053+, reload migrates seamlessly and clears local fallback.
+  containerUpgraded = true
+  getCollab.mockResolvedValue({
+    rev: 4,
+    defaultMode: 'solo',
+    defaultAdvisorModel: null,
+    session: { mode: 'solo', advisorModel: null, configVersion: 'v4:solo:', source: 'session' },
+  })
+  const afterUpgrade = renderHook(() => useSessionModelAndCollab(makeProps('skew-s1')))
+  await waitFor(() => expect(afterUpgrade.result.current.collabMode).toBe('swarm'))
+  await waitFor(() => expect(afterUpgrade.result.current.collabUi.configVersion).toBe('v4:swarm:'))
+  expect(readSessionSwarmMode('skew-s1')).toBeUndefined()
+  expect(afterUpgrade.result.current.collabSaveError).toBeNull()
+  localStorage.clear()
+})
+
+test('OCV5-1068: non-main expert session handles pre-OCV5-1053 main-only 400 on GET/PUT and first send without save error', async () => {
+  localStorage.clear()
+  const mainOnlyErr = new ApiError({
+    status: 400,
+    requestId: 'req-main-only',
+    message: 'collaboration config is main-only（追踪号 req-main-only）',
+    body: { error: 'collaboration config is main-only' },
+  })
+  const getCollab = vi.spyOn(api, 'getCollaborationConfig').mockImplementation(async (_auth, sid) => {
+    if (sid) throw mainOnlyErr
+    return {
+      rev: 2,
+      defaultMode: 'solo',
+      defaultAdvisorModel: null,
+      session: { mode: 'solo', advisorModel: null, configVersion: 'v2:solo:', source: 'default' },
+    }
+  })
+  vi.spyOn(api, 'putCollaborationConfig').mockRejectedValue(mainOnlyErr)
+  const auth = createMemoryAuthSession(() => {}, 'fixture')
+  const noop = () => {}
+  const toast = vi.fn()
+  const models: PublicModel[] = [
+    { id: 'antigravity-gemini-4-neon', display_name: 'Gemini 4 Neon', engine: 'antigravity' },
+  ]
+  const expertAgent = { id: 'coding-assistant', name: '编程助手', description: '' }
+
+  const hook = renderHook(() =>
+    useSessionModelAndCollab({
+      activeId: 'exp-s1',
+      modelId: 'antigravity-gemini-4-neon',
+      auth,
+      userId: 'u3',
+      agent: expertAgent,
+      demo: false,
+      models,
+      modelPrefs: {},
+      modelSwitchPreparing: false,
+      sessions: [{ id: 'exp-s1', title: 'S', ownerUserId: 'u3', updatedAt: '', messageCount: 1 }],
+      confirmDialog: async () => true,
+      handleNew: noop,
+      queueModelPatch: noop,
+      resetSessionList: noop,
+      sessionsResetRef: { current: noop },
+      setModelId: noop,
+      setModelSwitchPreparing: noop,
+      setSessions: noop,
+      sockRef: { current: null },
+      toast,
+    }),
+  )
+  await waitFor(() => expect(getCollab).toHaveBeenCalledWith(auth, undefined))
+  expect(hook.result.current.collabSaveError).toBeNull()
+
+  await act(async () => {
+    await hook.result.current.persistCollab('swarm')
+  })
+  expect(hook.result.current.collabMode).toBe('swarm')
+  expect(hook.result.current.collabSaveError).toBeNull()
+  expect(readSessionSwarmMode('exp-s1')).toBe(true)
+
+  // First send on draft with swarm against pre-OCV5-1053 container: sends swarmMode=true, zero error toast.
+  const send = vi.fn().mockResolvedValue(true)
+  const ensureServerSession = vi.fn().mockResolvedValue(true)
+  const DRAFT = '11111111-1111-4111-8111-111111111198'
+  const sendHook = renderHook(() => {
+    const [activeId, setActiveId] = useState<string | undefined>(undefined)
+    const [sessions, setSessions] = useState<Session[]>([])
+    const [collabSaveError, setCollabSaveError] = useState<string | null>(null)
+    const composer = useComposerSend({
+      activeId,
+      agent: expertAgent,
+      applyCollabDoc: noop,
+      auth,
+      authRef: { current: auth },
+      boardOpen: false,
+      collabAsDefault: false,
+      collabEpochRef: { current: 1 },
+      collabUi: { ...EMPTY_COLLAB_UI, mode: 'swarm', rev: 2, source: 'session' },
+      promoteDraftCollab: noop,
+      contextTier: '300k',
+      demo: false,
+      draftProjectId: null,
+      draftProjectRef: { current: null },
+      draftSessionId: DRAFT,
+      modelId: 'antigravity-gemini-4-neon',
+      models,
+      newSessionInProject: noop,
+      preferenceEffort: undefined,
+      projectHome: null,
+      publicCfg: { auth: true } as never,
+      queueModelPatch: noop,
+      selectedSessionIdRef: { current: activeId },
+      sendImplicitRatingRef: { current: null },
+      sendScrollRef: { current: null },
+      serviceTier: null,
+      sessionEffort: undefined,
+      sessions,
+      setActiveId,
+      setBoardOpen: noop,
+      setBusy: noop,
+      setChatError: noop,
+      setCollabSaveError,
+      setCollabUi: noop,
+      setDraftProject: noop,
+      setImageAnnotationSource: noop,
+      setMessages: noop,
+      setSessions,
+      setStreamText: noop,
+      sockRef: {
+        current: {
+          send,
+          ensureSession: noop,
+          setSessionModel: noop,
+          ensureServerSession,
+          getMessages: () => [],
+        } as unknown as UseChatSocket,
+      },
+      stopPreparing: noop,
+      stopRef: { current: false },
+      toast,
+      user: { id: 'u3', displayName: 'U3', roles: ['user'] },
+    })
+    return { composer, collabSaveError }
+  })
+  await act(async () => {
+    expect(await sendHook.result.current.composer.send('帮我并行排查')).toBe(true)
+  })
+  await waitFor(() => expect(readSessionSwarmMode(DRAFT)).toBe(true))
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ swarmMode: true, collabMode: 'swarm' }))
+  expect(sendHook.result.current.collabSaveError).toBeNull()
+  expect(toast).not.toHaveBeenCalled()
+  localStorage.clear()
 })

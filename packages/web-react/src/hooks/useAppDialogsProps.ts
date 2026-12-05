@@ -11,9 +11,9 @@ export type AppDialogsPropsInput = Pick<
   | "preferencesRevision" | "inboxRevision" | "activeId" | "activeSess" | "agent" | "auth" | "authRef"
   | "authed" | "boardOpen" | "chat" | "chatViewActiveId" | "demo" | "draftProjectId" | "handleNew"
   | "homeProject" | "inbox" | "liveMediaJob" | "modelId" | "models" | "myAgents" | "newSession"
-  | "newSessionInProject" | "prepareProjectBoard" | "projects" | "refreshMe" | "refreshMyAgents"
+  | "newSessionInProject" | "prepareProjectBoard" | "projects" | "refreshMe"
   | "repo" | "selectSession" | "sending" | "sessions" | "setAgent" | "setAuthMode" | "setBoardOpen"
-  | "setBoardOpenState" | "setChatError" | "setDraftProject" | "setMyAgents" | "setPendingRouteProject"
+  | "setBoardOpenState" | "setChatError" | "setDraftProject" | "setPendingRouteProject"
   | "setProjectHome" | "setTheme" | "setView" | "sitesOpen" | "libraryOpen" | "expertsOpen" | "pluginsSkillsOpen" | "automationsOpen" | "memoryOpen" | "marketOpen" | "theme" | "toast" | "user" | "wsMessages"
   | "liveTerminal" | "sessionNeedsYou" | "unreadIds" | "swarmSessionIds" | "onMarkRead"
   | "contextHealthOpen" | "onContextHealthOpenChange" | "onClearExpertTeam"
@@ -56,7 +56,6 @@ function buildOverlayDialogFields(
     orgSection: overlays.orgSection,
     paletteMounted: overlays.paletteMounted,
     paletteOpen: overlays.paletteOpen,
-    pickerOpen: overlays.pickerOpen,
     repoModalMounted: overlays.repoModalMounted,
     repoModalOpen: overlays.repoModalOpen,
     settingsOpen: overlays.settingsOpen,
@@ -67,12 +66,10 @@ function buildOverlayDialogFields(
     setChatGptProxyOpen: overlays.setChatGptProxyOpen,
     setComposerPrefill: overlays.setComposerPrefill,
     setInboxOpen: overlays.setInboxOpen,
-    setManageAutoAuthorizePluginSlug: overlays.setManageAutoAuthorizePluginSlug,
     setMediaTasksOpen: overlays.setMediaTasksOpen,
     setMessageFeedback: overlays.setMessageFeedback,
     setOrgOpen: overlays.setOrgOpen,
     setPaletteOpen: overlays.setPaletteOpen,
-    setPickerOpen: overlays.setPickerOpen,
     setRepoModalOpen: overlays.setRepoModalOpen,
     setSettingsOpen: overlays.setSettingsOpen,
     setShareOpen: overlays.setShareOpen,
@@ -109,7 +106,6 @@ export function buildAppDialogsProps(input: AppDialogsPropsInput): AppDialogsPro
     chatGptProxyEnabled,
     applyConversationPreferences: navActions.applyConversationPreferences,
     openManage: navActions.openManage,
-    openMarketplace: navActions.openMarketplace,
     openRepo: navActions.openRepo,
     openSites: rest.demo ? undefined : (slug) => openSites(slug ?? null),
     openExperts: rest.demo ? undefined : openExperts,

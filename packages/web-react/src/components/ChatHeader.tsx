@@ -1,6 +1,5 @@
 import type { CursorContextTier, ServiceTier } from "@openclaude/protocol/browser";
 import {
-  ChevronDown,
   Crown,
   Loader2,
   MessageCircleQuestion,
@@ -16,7 +15,6 @@ import type { PreferenceEffort } from "../lib/modelPreferences";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
 import type { LockedPublicModel, PublicModel } from "../lib/types";
 import { cn } from "../lib/utils";
-import { AgentAvatar } from "./AgentAvatar";
 import { type LockedSelectInfo, compactMobileModelLabel } from "./ModelSelector";
 
 export { compactMobileModelLabel };
@@ -84,8 +82,10 @@ function buildSubscriptionEntryMeta(summary?: SubscriptionSummary | null): {
 }
 
 export type ChatHeaderProps = {
-  agent: Agent;
-  onAgentClick: () => void;
+  /** @deprecated OCV5-1068 顶栏不再展示专家选择按钮，保留可选类型兼容旧调用方。 */
+  agent?: Agent;
+  /** @deprecated OCV5-1068 顶栏不再展示专家选择按钮，保留可选类型兼容旧调用方。 */
+  onAgentClick?: () => void;
   /** 对话模型列表（GET /api/public/models 驱动；省略则不渲染选择器）。 */
   models?: PublicModel[];
   /** 订阅门槛锁定行；永不并入 models。 */
@@ -228,6 +228,8 @@ export const ChatHeader = memo(function ChatHeader({
   updateAvailable = false,
   onReloadForUpdate,
 }: ChatHeaderProps) {
+  void agent;
+  void onAgentClick;
   void projectBreadcrumb;
   void projectSuggestion;
   void onOpenProjectScope;
@@ -278,32 +280,21 @@ export const ChatHeader = memo(function ChatHeader({
       className="relative z-[var(--z-header)] border-x-0 border-t-0 border-b border-border/50 bg-bg/92 backdrop-blur-md"
       contentClassName="h-12 min-h-12 flex-nowrap items-center gap-1 px-2 py-1 sm:h-[52px] sm:min-h-[52px] sm:gap-1.5 sm:px-5 sm:py-1.5"
     >
-      {/* 智能体与协作态核心区（OCV5-872 / OCV5-998）：模型选择迁至输入坞底栏后，智能体常驻顶栏原模型位置；
-          手机 <640px 居中紧凑胶囊（对称留白），桌面 sm+ 左对齐并与会话标题/项目标签形成自然编辑风面包屑。 */}
+      {/* 顶栏主位（OCV5-1068）：移除顶栏专家选择后扶正会话标题，并承接顾问/团队模式状态胶囊；
+          移动端 <640px 居中展示并截断，桌面 sm+ 左对齐；新对话/空标题时干净留白，绝不挤压右侧操作区。 */}
       <div
-        className="flex min-w-0 flex-1 items-center justify-center gap-0.5 sm:flex-initial sm:justify-start sm:gap-1.5"
-        data-testid="chat-agent-row"
+        className="flex min-w-0 flex-1 items-center justify-center gap-1.5 sm:justify-start sm:gap-2"
+        data-testid="chat-header-primary"
       >
-        <button
-          type="button"
-          data-product-feature={PRODUCT_CAPABILITIES.agents.id}
-          data-testid="chat-agent-chip"
-          onClick={onAgentClick}
-          aria-label={`切换智能体，当前${agent.name}`}
-          title={`当前智能体：${agent.name}（点击切换）`}
-          className="oc-btn-tactile flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-transparent bg-transparent px-2 py-1 text-section font-medium text-fg outline-none hover:border-transparent hover:bg-hover/75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg sm:h-8 sm:min-h-0 sm:py-0 [@media(hover:none)]:min-h-11"
-        >
-          <AgentAvatar
-            agent={agent}
-            tone="subtle"
-            className="size-5 shrink-0 rounded-md"
-            iconSize={12}
-          />
-          <span className="min-w-0 max-w-[8.75rem] truncate font-medium min-[430px]:max-w-[10.5rem] sm:max-w-[14rem]">
-            {agent.name}
+        {showSessionTitle && (
+          <span
+            data-testid="chat-session-title"
+            title={trimmedSessionTitle}
+            className="min-w-0 truncate text-section font-medium text-fg"
+          >
+            {trimmedSessionTitle}
           </span>
-          <ChevronDown size={14} strokeWidth={1.65} className="shrink-0 text-faint" />
-        </button>
+        )}
         {advisorModeActive && (
             <Popover open={advisorPopoverOpen} onOpenChange={setAdvisorPopoverOpen}>
               <PopoverTrigger asChild>
@@ -404,18 +395,6 @@ export const ChatHeader = memo(function ChatHeader({
             </Popover>
           )}
       </div>
-
-      {/* 次级上下文区（桌面宽屏）：会话标题，细斜杠收口消除尴尬空白。 */}
-      {showSessionTitle && (
-        <span
-          data-testid="chat-session-title"
-          title={trimmedSessionTitle}
-          className="hidden h-8 min-w-0 max-w-[14rem] shrink items-center gap-1.5 text-body font-normal text-muted @[880px]:inline-flex"
-        >
-          <span aria-hidden className="select-none text-border-strong">/</span>
-          <span className="truncate">{trimmedSessionTitle}</span>
-        </span>
-      )}
 
       {/* 右侧当前会话操作区：桌面 [订阅] | [快问] [◫ 工作台] [···]；移动 [订阅] [◫ 工作台(对话态)] [···]（零红点）。 */}
       <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">

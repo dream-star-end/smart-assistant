@@ -525,7 +525,7 @@ export function App() {
     openMemory, openExperts, openPluginsSkills, openAutomations, openMarket,
     setMobileNavOpen: overlays.setMobileNavOpen,
     setModelPrefs: catalog.setModelPrefs, setOrgOpen: overlays.setOrgOpen, setOrgSection: overlays.setOrgSection,
-    setPickerOpen: overlays.setPickerOpen, setPreferenceEffort: catalog.setPreferenceEffort,
+    setPreferenceEffort: catalog.setPreferenceEffort,
     setRepoModalOpen: overlays.setRepoModalOpen, setSessions, setSettingsOpen: overlays.setSettingsOpen,
     setSettingsSection: overlays.setSettingsSection,
     setSettingsMobileLanding: overlays.setSettingsMobileLanding,
@@ -882,7 +882,7 @@ export function App() {
     loadingMoreSessions: sessionList.loadingMoreSessions, loadMoreError: sessionList.loadMoreError,
     loadingArchived: sessionList.loadingArchived, setMobileNavOpen: overlays.setMobileNavOpen,
     openProject, setDraftProject, setBoardOpen, setBoardTicketId, setBoardView, openSites, openLibrary, openExperts, openPluginsSkills, openAutomations, openMemory,
-    selectSession, handleNew, newSessionInProject, setPickerOpen: overlays.setPickerOpen,
+    selectSession, handleNew, newSessionInProject,
     openSettings: navActions.openSettings, setInboxOpen: overlays.setInboxOpen, logout,
     openManage: navActions.openManage, openMarketplace: navActions.openMarketplace,
     openTutorial: navActions.openTutorial, setMediaTasksOpen: overlays.setMediaTasksOpen,
@@ -922,7 +922,7 @@ export function App() {
       swarmSupported={swarmSupported} swarmMode={swarmMode} swarmRunning={swarmRunning}
       setSwarmMode={setSwarmMode} toggleSwarmMode={toggleSwarmMode} swarmUi={swarmUi}
       collapsed={overlays.collapsed} setCollapsed={overlays.setCollapsed} handleNew={handleNew}
-      setMobileNavOpen={overlays.setMobileNavOpen} setPickerOpen={overlays.setPickerOpen}
+      setMobileNavOpen={overlays.setMobileNavOpen} openExperts={demo ? undefined : openExperts}
       setFindOpen={overlays.setFindOpen} setShareOpen={overlays.setShareOpen}
       quickAsk={overlays.quickAsk} setQuickAsk={overlays.setQuickAsk} quickAskSeedRef={overlays.quickAskSeedRef}
       paneAvailable={paneSync.paneAvailable} paneShown={paneSync.paneShown} togglePane={paneSync.togglePane}
@@ -1077,9 +1077,9 @@ export function App() {
           preferencesRevision, inboxRevision, activeId, activeSess, agent, auth, authRef, authed,
           boardOpen, chat, chatViewActiveId, demo, draftProjectId, handleNew, homeProject, inbox,
           liveMediaJob, modelId: catalog.modelId, models, myAgents, newSession, newSessionInProject,
-          prepareProjectBoard, projects, refreshMe: refreshMeWithSub, refreshMyAgents, repo,
+          prepareProjectBoard, projects, refreshMe: refreshMeWithSub, repo,
           selectSession, sending, sessions, setAgent, setAuthMode, setBoardOpen, setBoardOpenState,
-          setChatError, setDraftProject, setMyAgents, setPendingRouteProject, setProjectHome,
+          setChatError, setDraftProject, setPendingRouteProject, setProjectHome,
           setTheme, setView, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, marketOpen, theme, toast, user, wsMessages, liveTerminal,
           sessionNeedsYou, unreadIds: unreadSessions.unreadIds, swarmSessionIds,
           onMarkRead: unreadSessions.markRead, contextHealthOpen,

@@ -85,6 +85,41 @@ export const ADVISOR_UNAVAILABLE_REASON = "暂时没有可用的顾问型号，�
 export const SWARM_UNSUPPORTED_REASON =
   "当前模型暂不支持蜂群，切换至 Antigravity 模型即可开启";
 
+export const LEGACY_EXPERT_ADVISOR_UPGRADE_NOTICE =
+  "当前运行环境正在升级，非默认专家的顾问模式将在本轮对话结束后自动生效";
+
+const LEGACY_REQ_ID_SUFFIX_RE = /（追踪号\s+[^）]+）$/;
+
+function legacyCollabApiErrorText(err: unknown): string | null {
+  if (!err || typeof err !== "object") return null;
+  const e = err as { status?: unknown; body?: unknown; message?: unknown };
+  if (e.status !== 400) return null;
+  const body = e.body as { error?: unknown } | null | undefined;
+  if (typeof body?.error === "string") return body.error.trim();
+  if (body?.error && typeof body.error === "object") {
+    const nested = (body.error as { message?: unknown }).message;
+    if (typeof nested === "string") return nested.trim();
+  }
+  if (typeof e.message === "string") {
+    return e.message.replace(LEGACY_REQ_ID_SUFFIX_RE, "").trim();
+  }
+  return null;
+}
+
+/**
+ * Rolling-upgrade skew detection: host frontend (OCV5-1053+) talking to a live container
+ * gateway still pinned to a pre-OCV5-1053 release (deferred recycle during active turns).
+ */
+export function isLegacySwarmModeUnsupportedError(err: unknown): boolean {
+  const text = legacyCollabApiErrorText(err);
+  return text !== null && /^mode must be solo\|advisor\|team$/i.test(text);
+}
+
+export function isLegacyMainOnlyCollabError(err: unknown): boolean {
+  const text = legacyCollabApiErrorText(err);
+  return text !== null && /^collaboration config is main-only$/i.test(text);
+}
+
 export function isCollabMode(value: unknown): value is CollabMode {
   return isCollaborationMode(value);
 }

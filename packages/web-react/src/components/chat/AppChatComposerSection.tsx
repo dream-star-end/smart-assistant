@@ -439,7 +439,7 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
         activePlugins={activePlugins}
         recentSessions={recentSessions}
         activeExpert={activeExpertPill}
-        onClickExpertPill={() => props.setPickerOpen(true)}
+        onClickExpertPill={props.openExperts}
         onClearExpert={props.onClearExpert}
         onSend={props.guardAndSend}
         busy={props.sending}

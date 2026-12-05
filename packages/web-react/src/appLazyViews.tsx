@@ -158,7 +158,6 @@ export function prefetchLazyCentersOnIdle(): () => void {
     fired = true;
     // 省流量模式 / 2G 下不在后台下完全部中心(shell 审计 S-16);API 缺席的浏览器照常预取。
     if (!shouldPrefetchCenters(readNetworkInformation())) return;
-    void import("./components/AgentPicker").catch(() => {});
     void import("./components/SettingsCenter").catch(() => {});
     void import("./components/MarketplaceCenter").catch(() => {});
     void import("./components/OrgCenter").catch(() => {});

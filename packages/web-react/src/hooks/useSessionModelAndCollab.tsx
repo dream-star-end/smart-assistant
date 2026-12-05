@@ -15,10 +15,12 @@ import { readSessionServiceTier, writeSessionServiceTier } from "../lib/sessionS
 import {
   clearSessionSwarmMode,
   hasMigratedLegacySwarmDefault,
+  hasPendingSwarmDefaultFallback,
   markMigratedLegacySwarmDefault,
   readDefaultSwarmMode,
   readSessionSwarmMode,
   writeDefaultSwarmMode,
+  writePendingSwarmDefaultFallback,
   writeSessionSwarmMode,
 } from "../lib/sessionSwarmMode";
 import { isAntigravityModelForUi } from "../components/chat/swarmDetect";
@@ -28,9 +30,13 @@ import {
   EMPTY_COLLAB_UI,
   docToUiState,
   type CollabMode,
+  type CollaborationConfigDoc,
   advisorParentCapabilityAllowed,
   ADVISOR_PARENT_BLOCK_REASON,
+  LEGACY_EXPERT_ADVISOR_UPGRADE_NOTICE,
   SWARM_UNSUPPORTED_REASON,
+  isLegacyMainOnlyCollabError,
+  isLegacySwarmModeUnsupportedError,
   isTopLevelCollabAgent,
   recommendedAdvisorModel,
   keepCollabChoiceOnSaveFailure,
@@ -336,6 +342,8 @@ export function useSessionModelAndCollab({
   const [collabSaveError, setCollabSaveError] = useState<string | null>(null);
   const latestUserIdRef = useRef(userId);
   latestUserIdRef.current = userId;
+  const latestAgentIdRef = useRef(agent.id);
+  latestAgentIdRef.current = agent.id;
   const latestLegacyDefaultSwarmRef = useRef(legacyDefaultSwarmMode);
   latestLegacyDefaultSwarmRef.current = legacyDefaultSwarmMode;
   const latestModelIdRef = useRef(modelId);
@@ -435,11 +443,17 @@ export function useSessionModelAndCollab({
       // Optimistic mode only; configVersion stays empty until the server returns it.
       setCollabUi((cur) => ({ ...cur, mode, advisorModel, configVersion: "" }));
       setCollabSaveError(null);
-      if (activeId) clearSessionSwarmMode(activeId);
-      if (asDefault && latestUserIdRef.current) {
-        markMigratedLegacySwarmDefault(latestUserIdRef.current);
-        writeDefaultSwarmMode(latestUserIdRef.current, undefined);
-      }
+      const clearLocalSwarmMirrors = () => {
+        if (activeId) clearSessionSwarmMode(activeId);
+        if (asDefault && latestUserIdRef.current) {
+          markMigratedLegacySwarmDefault(latestUserIdRef.current);
+          writeDefaultSwarmMode(latestUserIdRef.current, undefined);
+          writePendingSwarmDefaultFallback(latestUserIdRef.current, false);
+        }
+      };
+      // Non-swarm choices clear local legacy swarm mirrors immediately; swarm waits until
+      // server PUT succeeds so a pre-OCV5-1053 container rejecting mode="swarm" never wipes fallback.
+      if (mode !== "swarm") clearLocalSwarmMirrors();
       // useAuth.auth is null until authed; authRef always holds MemoryAuthSession.
       if (demo || !auth) return;
       const collabAuth = auth;
@@ -480,9 +494,56 @@ export function useSessionModelAndCollab({
           }),
         );
         if (!isCurrent()) return;
+        clearLocalSwarmMirrors();
         applyCollabDoc(doc);
       } catch (err) {
         if (!isCurrent()) return;
+        const uid = latestUserIdRef.current;
+        if (mode === "swarm" && isLegacySwarmModeUnsupportedError(err)) {
+          if (activeId) writeSessionSwarmMode(activeId, true);
+          if (asDefault && uid) {
+            writeDefaultSwarmMode(uid, true);
+            writePendingSwarmDefaultFallback(uid, true);
+          }
+          setCollabSaveError(null);
+          if (previous.mode === "team" || previous.mode === "advisor" || asDefault) {
+            void api
+              .putCollaborationConfig(
+                collabAuth,
+                collaborationPutBody({
+                  sessionId: activeId,
+                  mode: "solo",
+                  advisorModel: null,
+                  expectedRev: previous.rev,
+                  asDefault,
+                }),
+              )
+              .then((downgraded) => {
+                if (!isCurrent()) return;
+                setCollabUi((cur) =>
+                  cur.mode === "swarm"
+                    ? { ...docToUiState(downgraded), mode: "swarm", advisorModel: null, configVersion: "" }
+                    : docToUiState(downgraded),
+                );
+              })
+              .catch(() => {
+                /* Best-effort reset of old container team/advisor state; local swarm fallback active. */
+              });
+          }
+          return;
+        }
+        if (agent.id !== "main" && isLegacyMainOnlyCollabError(err)) {
+          if (mode === "swarm") {
+            if (activeId) writeSessionSwarmMode(activeId, true);
+            if (asDefault && uid) {
+              writeDefaultSwarmMode(uid, true);
+              writePendingSwarmDefaultFallback(uid, true);
+            }
+          }
+          if (keepCollabChoiceOnSaveFailure(mode)) setCollabSaveError(null);
+          else failSave(LEGACY_EXPERT_ADVISOR_UPGRADE_NOTICE);
+          return;
+        }
         if (err instanceof ApiError && err.status === 409) {
           try {
             const fresh = await api.getCollaborationConfig(collabAuth, activeId);
@@ -493,6 +554,7 @@ export function useSessionModelAndCollab({
                 sessionId: activeId, mode, advisorModel: null, expectedRev: fresh.rev, asDefault,
               }));
               if (!isCurrent()) return;
+              clearLocalSwarmMirrors();
               applyCollabDoc(saved);
             } else applyCollabDoc(fresh);
             return;
@@ -553,11 +615,10 @@ export function useSessionModelAndCollab({
     }
     void api
       .getCollaborationConfig(collabAuth, activeId)
-      .then((doc) => {
+      .then((doc: CollaborationConfigDoc) => {
         if (!isCurrent()) return;
         const canMigrateLegacySessionSwarm =
           Boolean(activeId) &&
-          doc.session.source === "default" &&
           doc.session.mode === "solo" &&
           readSessionSwarmMode(activeId) === true;
         if (canMigrateLegacySessionSwarm && activeId) {
@@ -582,24 +643,32 @@ export function useSessionModelAndCollab({
               .then((saved) => {
                 if (isCurrent()) applyCollabDoc(saved);
               })
-              .catch(() => {
-                /* Best-effort one-time legacy migration; keep local swarm mode. */
+              .catch((putErr) => {
+                // Keep local fallback across reloads while container is still pre-OCV5-1053.
+                if (
+                  isCurrent() &&
+                  (isLegacySwarmModeUnsupportedError(putErr) || isLegacyMainOnlyCollabError(putErr))
+                ) {
+                  writeSessionSwarmMode(activeId, true);
+                }
               });
             return;
           }
         }
         const uid = latestUserIdRef.current;
+        const pendingDefaultSkew = Boolean(uid) && hasPendingSwarmDefaultFallback(uid);
         const canMigrateLegacyDefaultSwarm =
-          doc.rev === 0 &&
+          (doc.rev === 0 || pendingDefaultSkew) &&
           doc.defaultMode === "solo" &&
           doc.session.source === "default" &&
           doc.session.mode === "solo" &&
           Boolean(uid) &&
-          !hasMigratedLegacySwarmDefault(uid) &&
+          (pendingDefaultSkew || !hasMigratedLegacySwarmDefault(uid)) &&
           (readDefaultSwarmMode(uid) === true || latestLegacyDefaultSwarmRef.current === true);
         if (canMigrateLegacyDefaultSwarm && uid) {
           markMigratedLegacySwarmDefault(uid);
           writeDefaultSwarmMode(uid, undefined);
+          writePendingSwarmDefaultFallback(uid, false);
           applyCollabDoc({
             ...doc,
             defaultMode: "swarm",
@@ -619,8 +688,14 @@ export function useSessionModelAndCollab({
             .then((saved) => {
               if (isCurrent()) applyCollabDoc(saved);
             })
-            .catch(() => {
-              /* Best-effort one-time legacy default migration. */
+            .catch((putErr) => {
+              if (
+                isCurrent() &&
+                (isLegacySwarmModeUnsupportedError(putErr) || isLegacyMainOnlyCollabError(putErr))
+              ) {
+                writeDefaultSwarmMode(uid, true);
+                writePendingSwarmDefaultFallback(uid, true);
+              }
             });
           return;
         }
@@ -628,6 +703,39 @@ export function useSessionModelAndCollab({
       })
       .catch((err) => {
         if (!isCurrent()) return;
+        if (activeId && latestAgentIdRef.current !== "main" && isLegacyMainOnlyCollabError(err)) {
+          void api
+            .getCollaborationConfig(collabAuth, undefined)
+            .then((fallbackDoc) => {
+              if (!isCurrent()) return;
+              const localSwarm = readSessionSwarmMode(activeId) === true;
+              const currentModelId = latestModelIdRef.current;
+              const currentModels = latestModelsRef.current;
+              const swarmAllowed =
+                !currentModelId ||
+                currentModels.length === 0 ||
+                isAntigravityModelForUi(currentModelId, currentModels);
+              applyCollabDoc(
+                localSwarm && swarmAllowed
+                  ? {
+                      ...fallbackDoc,
+                      session: {
+                        ...fallbackDoc.session,
+                        mode: "swarm",
+                        advisorModel: null,
+                        configVersion: "",
+                        source: "session",
+                      },
+                    }
+                  : fallbackDoc,
+              );
+            })
+            .catch(() => {
+              if (!isCurrent()) return;
+              setCollabSaveError(null);
+            });
+          return;
+        }
         setCollabSaveError(apiErrorMessage(err, "协作配置读取失败"));
       });
   }, [activeId, applyCollabDoc, auth, demo]);

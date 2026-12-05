@@ -26,7 +26,7 @@ function destinationLabel(feature: ProductCapability): string {
     case 'focus':
       return '回到功能位置'
     case 'agent-picker':
-      return '打开智能体选择'
+      return '打开专家页'
     case 'settings':
       return '打开设置'
     case 'manage': {

@@ -4,6 +4,8 @@ import {
   collaborationPutBody,
   continuePrimaryWithoutAdvisor,
   docToUiState,
+  isLegacyMainOnlyCollabError,
+  isLegacySwarmModeUnsupportedError,
   isStaleCollabEpoch,
   keepCollabChoiceOnSaveFailure,
   recommendedAdvisorModel,
@@ -392,5 +394,50 @@ describe("refreshOriginalAdvisorForSend", () => {
     expect(restored.state.advisorModel).toBe("gpt-6-astra");
     expect(restored.state.configVersion).toBe(DOC.session.configVersion);
     expect(original.advisorModels).toEqual([]);
+  });
+});
+
+describe("legacy container rolling-upgrade skew classifiers", () => {
+  it("matches exact 400 pre-OCV5-1053 mode and main-only validation errors without swallowing other errors", () => {
+    expect(
+      isLegacySwarmModeUnsupportedError({
+        status: 400,
+        body: { error: "mode must be solo|advisor|team" },
+        message: "mode must be solo|advisor|team（追踪号 669b9cb3000da0f481f3180d4a1e03ba）",
+      }),
+    ).toBe(true);
+    expect(
+      isLegacySwarmModeUnsupportedError({
+        status: 400,
+        message: "mode must be solo|advisor|team（追踪号 abc123）",
+      }),
+    ).toBe(true);
+    expect(
+      isLegacySwarmModeUnsupportedError({
+        status: 400,
+        body: { error: "advisorModel required" },
+        message: "advisorModel required",
+      }),
+    ).toBe(false);
+    expect(
+      isLegacySwarmModeUnsupportedError({
+        status: 500,
+        body: { error: "mode must be solo|advisor|team" },
+      }),
+    ).toBe(false);
+
+    expect(
+      isLegacyMainOnlyCollabError({
+        status: 400,
+        body: { error: "collaboration config is main-only" },
+        message: "collaboration config is main-only（追踪号 req-1）",
+      }),
+    ).toBe(true);
+    expect(
+      isLegacyMainOnlyCollabError({
+        status: 400,
+        body: { error: "collaboration config is not available for internal system agents" },
+      }),
+    ).toBe(false);
   });
 });

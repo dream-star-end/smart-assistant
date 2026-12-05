@@ -274,11 +274,12 @@
   }
 }
 
-.expert-store-card:active {
+.expert-store-card:active:not(:has(button:active)) {
   transform: translateY(0) scale(0.996);
 }
 
-.expert-store-card:focus-visible {
+.expert-store-card:focus-visible,
+.expert-store-card:has(button:focus-visible) {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }

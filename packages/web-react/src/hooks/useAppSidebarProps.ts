@@ -66,7 +66,6 @@ export type AppSidebarPropsInput = {
   selectSession: (id: string) => void;
   handleNew: () => void;
   newSessionInProject: (projectId: string) => void;
-  setPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
   openSettings: (
     section?: SettingsDestinationSection,
     options?: { mobileLanding?: "home" | "detail" },
@@ -243,14 +242,6 @@ export function buildAppSidebarProps(input: AppSidebarPropsInput) {
       input.handleNew();
       setMobileNavOpen(false);
     },
-    onNewWithAgent: demo
-      ? undefined
-      : () => {
-          input.setBoardOpen(false);
-          input.handleNew();
-          input.setPickerOpen(true);
-          setMobileNavOpen(false);
-        },
     onNewInProject: (projectId: string) => {
       input.setBoardOpen(false);
       input.newSessionInProject(projectId);

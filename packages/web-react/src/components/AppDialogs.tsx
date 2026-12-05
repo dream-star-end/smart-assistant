@@ -4,7 +4,6 @@
  * Moved verbatim out of App() (App.tsx) — FINDINGS §10, OCV5-472. App calls this hook at the
  * exact position the statements had, so React hook order and every value are unchanged.
  */
-import { LazyAgentPicker } from "./LazyAgentPicker";
 import { PendingPaymentRecovery } from "./payment/PendingPaymentRecovery";
 import { LazyBoundary } from "./ChunkErrorBoundary";
 import { DialogFallback } from "./DialogFallback";
@@ -19,7 +18,6 @@ import type { SessionNeedsYouKind } from "../lib/sessionStatus";
 import type { UseChatSocket } from "../hooks/useChatSocket";
 import type { CreateProjectInput } from "../hooks/useChatProjects";
 import type { ManageTab } from "../lib/manageTabs";
-import type { MarketplaceKind, MarketplaceTab } from "./MarketplaceCenter";
 import type { FeedbackContext } from "./chat/cards";
 import type { OrgSection } from "./OrgCenter";
 import type { RepoBindErrorWire, RepoStatusWire } from "../lib/chat/frames";
@@ -133,7 +131,6 @@ export type AppDialogsProps = {
   newSession: () => void;
   newSessionInProject: (projectId: string) => void;
   openManage: (tab: ManageTab) => void;
-  openMarketplace: (tab: MarketplaceTab, kind?: MarketplaceKind) => void;
   openRepo: () => void;
   openLibrary?: () => void;
   openSites?: (slug?: string | null) => void;
@@ -152,7 +149,6 @@ export type AppDialogsProps = {
   paletteSearchAssets: ((q: string, signal: AbortSignal, limit: number) => Promise<ProjectAsset[]>) | undefined;
   paletteSearchMessages: ((q: string, signal: AbortSignal) => Promise<SessionSearchHit[]>) | undefined;
   paletteUserId: string | null;
-  pickerOpen: boolean;
   prepareProjectBoard: (boardProjectId: string) => Promise<boolean>;
   projectArchiveMounted: boolean;
   projectArchiveOpen: boolean;
@@ -161,7 +157,6 @@ export type AppDialogsProps = {
   projectSettingsOpen: boolean;
   projects: ChatProject[];
   refreshMe: () => Promise<void>;
-  refreshMyAgents: () => Promise<Agent[]>;
   repo: { selection: RepoSelection | null; progressPct: number; showBanner: boolean; confirm: (owner: string, repo: string, branch: string) => Promise<void>; unbind: () => Promise<void>; refresh: () => void; dismissBanner: () => void; onRepoStatus: (frame: RepoStatusWire) => void; onRepoBindError: (frame: RepoBindErrorWire) => void; };
   repoModalMounted: boolean;
   repoModalOpen: boolean;
@@ -181,14 +176,11 @@ export type AppDialogsProps = {
   setCreateProjectFrom: React.Dispatch<React.SetStateAction<{ sessionId?: string | undefined; title?: string | undefined; } | null>>;
   setDraftProject: (projectId: string | null) => void;
   setInboxOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setManageAutoAuthorizePluginSlug: React.Dispatch<React.SetStateAction<string | null>>;
   setMediaTasksOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setMessageFeedback: React.Dispatch<React.SetStateAction<FeedbackContext | null>>;
-  setMyAgents: React.Dispatch<React.SetStateAction<Agent[]>>;
   setOrgOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setPaletteOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setPendingRouteProject: React.Dispatch<React.SetStateAction<ProjectRoute | null>>;
-  setPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setProjectArchiveOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setProjectArchived: (p: ChatProject, archived: boolean) => Promise<void>;
   setProjectHome: React.Dispatch<React.SetStateAction<ProjectRoute | null>>;
@@ -264,7 +256,6 @@ export function AppDialogs({
   newSession,
   newSessionInProject,
   openManage,
-  openMarketplace,
   openRepo,
   openLibrary,
   openSites,
@@ -283,7 +274,6 @@ export function AppDialogs({
   paletteSearchAssets,
   paletteSearchMessages,
   paletteUserId,
-  pickerOpen,
   prepareProjectBoard,
   projectArchiveMounted,
   projectArchiveOpen,
@@ -292,7 +282,6 @@ export function AppDialogs({
   projectSettingsOpen,
   projects,
   refreshMe,
-  refreshMyAgents,
   repo,
   repoModalMounted,
   repoModalOpen,
@@ -312,14 +301,11 @@ export function AppDialogs({
   setCreateProjectFrom,
   setDraftProject,
   setInboxOpen,
-  setManageAutoAuthorizePluginSlug,
   setMediaTasksOpen,
   setMessageFeedback,
-  setMyAgents,
   setOrgOpen,
   setPaletteOpen,
   setPendingRouteProject,
-  setPickerOpen,
   setProjectArchiveOpen,
   setProjectArchived,
   setProjectHome,
@@ -362,50 +348,6 @@ export function AppDialogs({
   const mediaAuthEpoch = auth?.snapshot().epoch;
   return (
     <>
-      <LazyAgentPicker
-        open={pickerOpen}
-        current={agent}
-        auth={demo ? null : auth}
-        knownAgents={myAgents}
-        onAddFromMarket={
-          demo
-            ? undefined
-            : () => {
-                setPickerOpen(false);
-                if (openExperts) openExperts();
-                else openMarketplace("browse", "agent");
-              }
-        }
-        onOpenPluginAuth={
-          demo
-            ? undefined
-            : (a) => {
-                // composer C-06:未就绪智能体「去授权」→ 管理中心「插件」页;带上第一枚待授权的
-                // Plugin slug 让 ConnectorsTab 直接进入授权(与市场 onOpenConnectors 同一条路)。
-                setPickerOpen(false);
-                setManageAutoAuthorizePluginSlug(a.needsAuthorization?.[0] ?? null);
-                openManage("connectors");
-              }
-        }
-        onClose={() => setPickerOpen(false)}
-        onPick={(a) => {
-          // 切 agent：若当前会话已在 WS service 注册，打跨-agent 污染守卫戳（§11），
-          // 让旧 agent 的 late frames 被 drop、stop/hello 默认 agent 跟新选一致。
-          // Picker 自己刚拉过最新 readiness；先把这条写回 App 目录，避免旧的 ready=false
-          // 在同一轮 render 后触发会话归属 effect，把用户刚选中的 Agent 立刻切回 main。
-          setMyAgents((current) =>
-            current.some((item) => item.id === a.id)
-              ? current.map((item) => (item.id === a.id ? a : item))
-              : [...current, a],
-          );
-          if (!demo && activeId && a.id !== agent.id) chat.switchAgent(activeId, a.id);
-          onClearExpertTeam?.();
-          setAgent(a);
-          setPickerOpen(false);
-          setChatError(null);
-        }}
-      />
-
       {!demo && authed && auth && <PendingPaymentRecovery auth={auth} onPaid={refreshMe} />}
 
       {/* 仅在打开时挂载 → 懒块首屏零下载;Dialog 无 exit 动画(仅 data-[state=open]),
