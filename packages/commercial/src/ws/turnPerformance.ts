@@ -526,8 +526,42 @@ function classifyErrorCodeOutcome(code: unknown): "error" | "aborted" {
 export class RemoteUpstreamPerformanceTracker {
   private readonly entries = new Map<string, RemoteUpstreamTurnEntry>();
   private readonly byClientMessageId = new Map<string, string>();
+  private readonly knownRemoteClientMessageIds = new Set<string>();
+  private readonly knownRemoteDispatchIds = new Set<string>();
 
   constructor(private readonly maxEntries = 512) {}
+
+  private rememberRemoteId(target: Set<string>, id: string | null): void {
+    if (id === null) return;
+    if (target.has(id)) {
+      target.delete(id);
+    } else if (target.size >= this.maxEntries) {
+      const oldest = target.values().next().value as string | undefined;
+      if (oldest !== undefined) target.delete(oldest);
+    }
+    target.add(id);
+  }
+
+  isTrackedRemoteTurn(ref: {
+    clientMessageId?: string | null;
+    dispatchId?: string | null;
+  }): boolean {
+    if (
+      typeof ref.dispatchId === "string" &&
+      ref.dispatchId.length > 0 &&
+      this.knownRemoteDispatchIds.has(ref.dispatchId)
+    ) {
+      return true;
+    }
+    if (
+      typeof ref.clientMessageId === "string" &&
+      ref.clientMessageId.length > 0 &&
+      this.knownRemoteClientMessageIds.has(ref.clientMessageId)
+    ) {
+      return true;
+    }
+    return false;
+  }
 
   begin(input: {
     traceId: string;
@@ -588,6 +622,8 @@ export class RemoteUpstreamPerformanceTracker {
     if (clientMessageId !== null) {
       this.byClientMessageId.set(clientMessageId, input.traceId);
     }
+    this.rememberRemoteId(this.knownRemoteClientMessageIds, clientMessageId);
+    this.rememberRemoteId(this.knownRemoteDispatchIds, dispatchId);
   }
 
   private lookup(
@@ -644,7 +680,15 @@ export class RemoteUpstreamPerformanceTracker {
         ? key.clientMessageId
         : null;
     const entry = this.lookup(traceId, clientMessageId);
-    if (entry) this.remove(entry);
+    if (entry) {
+      if (entry.clientMessageId !== null) {
+        this.knownRemoteClientMessageIds.delete(entry.clientMessageId);
+      }
+      if (entry.dispatchId !== null) {
+        this.knownRemoteDispatchIds.delete(entry.dispatchId);
+      }
+      this.remove(entry);
+    }
   }
 
   observeOutboundFrame(

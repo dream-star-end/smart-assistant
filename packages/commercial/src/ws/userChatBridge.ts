@@ -208,6 +208,7 @@ function handleTurnDispatchReceiptFromBridge(
       agentContainerId: containerId,
       runtimeKind: endpoint.desktop ? "desktop" : "docker",
     } : {}),
+    isRemoteExecution: (ref) => ctx.remoteUpstreamPerformanceTracker.isTrackedRemoteTurn(ref),
     claimEnrichmentTerminalization, acceptEnrichmentReceipt, dropAdmittedDispatch,
     settleCronOriginClaim, noteDispatchStreamFrame,
     onDispatchAccepted: (rec, state, outcome) => {

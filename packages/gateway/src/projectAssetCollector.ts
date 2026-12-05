@@ -65,7 +65,15 @@ const COPY_CHUNK_BYTES = 1024 * 1024
 const EXCERPT_PARSE_TIMEOUT_MS = 8_000
 const EXCERPT_TEXT_BYTES_MAX = 16 * 1024
 
-const TRAILING_PUNCT_RE = /[.,;:!?。，、)\]}>]+$/u
+const TRAILING_PUNCT_CHARS = new Set([
+  '.', ',', ';', ':', '!', '?', '。', '，', '、', ')', ']', '}', '>',
+])
+
+function stripTrailingAssetPunct(raw: string): string {
+  let end = raw.length
+  while (end > 0 && TRAILING_PUNCT_CHARS.has(raw[end - 1]!)) end -= 1
+  return end === raw.length ? raw : raw.slice(0, end)
+}
 
 const EXT_MIME: Record<string, string> = {
   pdf: 'application/pdf',
@@ -100,7 +108,7 @@ export function extractGeneratedOutputPaths(text: string): string[] {
   const seen = new Set<string>()
   const out: string[] = []
   for (const match of text.matchAll(GENERATED_OUTPUT_PATH_RE)) {
-    const raw = match[0].replace(TRAILING_PUNCT_RE, '')
+    const raw = stripTrailingAssetPunct(match[0])
     const parsed = parseProjectAssetContainerPath(raw)
     if (!parsed || !parsed.startsWith('/home/agent/.openclaude/generated/')) continue
     if (seen.has(parsed)) continue

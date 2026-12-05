@@ -69,8 +69,12 @@ function strOf(v: unknown): string {
   return typeof v === 'string' ? v.trim() : ''
 }
 
+const BG_TASK_ID_TRAILING_PUNCT = new Set(['.', ',', ':', ';', '!', '?'])
+
 function cleanBgTaskId(raw: string): string {
-  return raw.replace(/[.,:;!?]+$/, '')
+  let end = raw.length
+  while (end > 0 && BG_TASK_ID_TRAILING_PUNCT.has(raw[end - 1]!)) end -= 1
+  return end === raw.length ? raw : raw.slice(0, end)
 }
 
 function addBoundedSet(set: Set<string>, id: string, limit: number): void {

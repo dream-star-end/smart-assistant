@@ -163,6 +163,7 @@ export type ScheduleAutoRecoveryInput = {
       | "clientMessageId"
       | "status"
       | "errorCode"
+      | "errorDetail"
       | "waiveReason"
       | "agentId"
       | "turnKey"
@@ -701,6 +702,20 @@ async function enqueueAndFinalizeRecovery(
   };
 }
 
+function collectTurnErrorSignals(input: ScheduleAutoRecoveryInput): string[] {
+  const details: string[] = [];
+  if (typeof input.turn.payload.errorDetail === "string" && input.turn.payload.errorDetail.trim()) {
+    details.push(input.turn.payload.errorDetail);
+  }
+  for (const record of input.turn.records) {
+    const p = record.payload as Record<string, unknown>;
+    if (typeof p._errorCode === "string" && p._errorCode.trim()) details.push(p._errorCode);
+    if (typeof p._errorDetail === "string" && p._errorDetail.trim()) details.push(p._errorDetail);
+    if (p._isError === true && typeof p.text === "string" && p.text.trim()) details.push(p.text);
+  }
+  return details;
+}
+
 export async function scheduleAutomaticRecoveryForFinalizedTurn(
   client: PoolClient,
   input: ScheduleAutoRecoveryInput,
@@ -736,6 +751,8 @@ export async function scheduleAutomaticRecoveryForFinalizedTurn(
     sessionId: input.sessionId,
     clientMessageId,
     errorCode,
+    errorDetail: input.turn.payload.errorDetail,
+    errorDetails: collectTurnErrorSignals(input),
   });
   if (!supportsAutomaticTurnRecovery(errorCode)) {
     return {

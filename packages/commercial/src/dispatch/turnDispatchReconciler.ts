@@ -31,7 +31,11 @@ import { type Logger, rootLogger } from '../logging/logger.js'
 import { type ProductFrictionEvent, recordProductFrictionEvent } from '../productFriction/events.js'
 import { rejectedDispatchFailureCode } from './attachmentTotalFailure.js'
 import type { ContainerCallResult, DispatchIdentity } from './containerDispatchClient.js'
-import { isContainerStopFenced, markContainerCrashFenced } from './containerStopFence.js'
+import {
+  isContainerStopFenced,
+  isRemoteCarrierFault,
+  markContainerCrashFenced,
+} from './containerStopFence.js'
 import {
   DISPATCH_OPEN_ALERT_AGE_MS,
   DISPATCH_REJECT_MIN_AGE_MS,
@@ -54,7 +58,10 @@ import {
   scanRejecting,
   scanTerminalUnnotified,
 } from './turnDispatchStore.js'
-import { pauseRecoveryJobsForRefusedDispatches } from './turnRecoveryStore.js'
+import {
+  isRemoteCarrierDispatch,
+  pauseRecoveryJobsForRefusedDispatches,
+} from './turnRecoveryStore.js'
 import {
   type VisibleFallbackErrorCode,
   aggregateDispatchLiveText,
@@ -510,10 +517,22 @@ export async function runReconcileTick(
       continue
     }
     if (res.state === 'terminal' && res.outcome === 'crashed') {
-      // OCV5-995: immediately fence crashed docker container so no subsequent
-      // admission or recovery attempt binds back to the dead container ID.
-      if (row.runtimeKind !== 'desktop' && row.agentContainerId != null) {
-        markContainerCrashFenced(row.agentContainerId, 'reconciler_crashed')
+      // OCV5-995 / OCV5-1050: immediately fence a crashed local docker container
+      // so no subsequent admission or recovery attempt binds back to a dead container ID,
+      // while NEVER fencing on remote-carrier / remote-channel failures.
+      if (
+        row.runtimeKind !== 'desktop' &&
+        row.agentContainerId != null &&
+        !isRemoteCarrierFault(res.userFailureCode, row.failureCode)
+      ) {
+        const remoteCarrier = await isRemoteCarrierDispatch(
+          deps.pool,
+          row.dispatchId,
+          row.model,
+        ).catch(() => false)
+        if (!remoteCarrier) {
+          markContainerCrashFenced(row.agentContainerId, 'reconciler_crashed')
+        }
       }
       // 容器只证明执行进程结束,不证明原因。有停机证据才允许 SERVICE_RESTART;
       // 无证据回到 RESULT_RECOVERY_PENDING(第 1 批前 sentinel)。真实重启 tape

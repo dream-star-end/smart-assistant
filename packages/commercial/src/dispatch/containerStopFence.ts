@@ -23,6 +23,40 @@
 
 const MAX_TAINTED_CONTAINERS = 4_096
 
+const REMOTE_CARRIER_ERROR_TOKEN_RE = /\bREMOTE_[A-Z0-9_]+\b/
+const REMOTE_CARRIER_ERROR_CODE_RE =
+  /^remote_(?:host|relay|lane|pool|driver|native|app|node|turn|session|observation|tool|interrupt|detach|permission|vision|image|content|prompt|http|output|finance|cumulative|read_only|config|ssh|transport)(?:_[a-z0-9]+)*$/i
+const REMOTE_POOL_MODEL_ID_RE = /^[a-z0-9][a-z0-9._-]{0,56}-remote$/i
+
+/**
+ * OCV5-1050: Returns true when an error code or error detail originates from a
+ * remote execution carrier / relay / host control channel (e.g.
+ * `REMOTE_HOST_CONTROL_FAILED`, `REMOTE_RELAY_FENCED`, `REMOTE_LANE_*`,
+ * `remote_native_unavailable`). Such faults indicate remote lane trouble, NOT
+ * local Docker container death, and MUST NOT trigger local container crash fencing.
+ */
+export function isRemoteCarrierFault(
+  ...signals: Array<string | null | undefined>
+): boolean {
+  for (const raw of signals) {
+    if (typeof raw !== 'string') continue
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    if (REMOTE_CARRIER_ERROR_TOKEN_RE.test(trimmed)) return true
+    const normalized = trimmed.toLowerCase().replace(/[\s-]+/g, '_')
+    if (REMOTE_CARRIER_ERROR_CODE_RE.test(normalized)) return true
+  }
+  return false
+}
+
+/**
+ * OCV5-1050: Returns true when a canonical model ID targets the remote pool
+ * (`*-remote`, matching `REMOTE_CANONICAL_MODEL_RE` in `@openclaude/protocol`).
+ */
+export function isRemotePoolModelId(model: string | null | undefined): boolean {
+  return typeof model === 'string' && REMOTE_POOL_MODEL_ID_RE.test(model.trim())
+}
+
 export interface ContainerCrashFenceInfo {
   readonly fencedAtMs: number
   readonly reason: string

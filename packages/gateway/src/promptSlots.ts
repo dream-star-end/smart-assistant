@@ -225,6 +225,22 @@ export function resolvePromptUserRole(ctx?: { userRole?: string }): 'user' | 'ad
   return process.env.OC_USER_ROLE === 'admin' ? 'admin' : 'user'
 }
 
+function stripTrailingHorizontalWhitespacePerLine(text: string): string {
+  // Linear O(n) replacement for `/[^\S\n]+$/gm` (eliminates quadratic V8 backtracking on wide space-padded lines).
+  const parts = text.split(/([\n\r\u2028\u2029])/)
+  for (let i = 0; i < parts.length; i += 2) {
+    const seg = parts[i]!
+    let end = seg.length
+    while (end > 0) {
+      const ch = seg[end - 1]!
+      if (ch === '\n' || !/\s/.test(ch)) break
+      end -= 1
+    }
+    if (end !== seg.length) parts[i] = seg.slice(0, end)
+  }
+  return parts.join('')
+}
+
 export function stripBaselineRestrictions(text: string): string {
   if (!text.includes(BASELINE_RESTRICT_START) && !text.includes(BASELINE_RESTRICT_END)) {
     return text
@@ -236,7 +252,10 @@ export function stripBaselineRestrictions(text: string): string {
     /<!-- oc-baseline-restrict:start -->[\s\S]*?<!-- oc-baseline-restrict:end -->/g,
     '',
   )
-  return stripped.replace(/\n{3,}/g, '\n\n').replace(/[^\S\n]+$/gm, '').trimEnd() + (text.endsWith('\n') ? '\n' : '')
+  return (
+    stripTrailingHorizontalWhitespacePerLine(stripped.replace(/\n{3,}/g, '\n\n')).trimEnd() +
+    (text.endsWith('\n') ? '\n' : '')
+  )
 }
 
 export interface PromptSlotContext {

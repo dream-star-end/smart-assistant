@@ -4,6 +4,8 @@ import { AUTOMATIC_TURN_RETRY_MAX, normalizeTurnErrorCode } from '@openclaude/pr
 
 import {
   isContainerStopFenced,
+  isRemoteCarrierFault,
+  isRemotePoolModelId,
   listAllFencedContainerIds,
   listCrashFencedContainerIds,
   markContainerCrashFenced,
@@ -60,18 +62,108 @@ export async function listDueRecoveryCarrierContainers(
 }
 
 /**
- * OCV5-995: Immediately fence a docker container that suffered `RUNNER_CRASHED`
- * so subsequent admissions, recovery jobs, and carrier probes never re-bind to
- * the dead `agent_container_id`. Desktop virtual containers are never fenced.
+ * OCV5-1050: Determines whether a `turn_dispatches` row executed on a remote
+ * carrier (`remote-native-v4` / `remoteDriverV4` / `remoteNative`, or a
+ * `*-remote` model without a local fallback journal) rather than a local
+ * runner inside the user's Docker container.
+ */
+export async function isRemoteCarrierDispatch(
+  q: Queryable,
+  dispatchId: string,
+  fallbackModel?: string | null,
+): Promise<boolean> {
+  const row = (
+    await q.query<{
+      model?: string | null
+      is_remote_carrier?: boolean | null
+      has_local_journal?: boolean | null
+    }>(
+      `SELECT d.model,
+              EXISTS (
+                SELECT 1
+                  FROM request_finalize_journal j
+                 WHERE j.dispatch_id = d.dispatch_id
+                   AND (
+                     j.ctx ? 'remoteNativeBillingRecovery'
+                     OR j.ctx ? 'remoteDriverV4'
+                     OR j.ctx ? 'remoteNative'
+                   )
+              ) AS is_remote_carrier,
+              EXISTS (
+                SELECT 1
+                  FROM request_finalize_journal j
+                 WHERE j.dispatch_id = d.dispatch_id
+                   AND NOT (
+                     j.ctx ? 'remoteNativeBillingRecovery'
+                     OR j.ctx ? 'remoteDriverV4'
+                     OR j.ctx ? 'remoteNative'
+                   )
+              ) AS has_local_journal
+         FROM turn_dispatches d
+        WHERE d.dispatch_id = $1::uuid
+        LIMIT 1`,
+      [dispatchId],
+    )
+  ).rows[0]
+  if (row?.is_remote_carrier === true) return true
+  if (row?.has_local_journal === true) return false
+  return isRemotePoolModelId(row?.model ?? fallbackModel)
+}
+
+/**
+ * OCV5-995 / OCV5-1050: Immediately fence a docker container that suffered a
+ * local `RUNNER_CRASHED` so subsequent admissions, recovery jobs, and carrier
+ * probes never re-bind to the dead `agent_container_id`. Desktop virtual
+ * containers and remote-carrier/remote-channel failures (e.g.
+ * `REMOTE_HOST_CONTROL_FAILED`, `REMOTE_RELAY_FENCED`, or remote-pool turns)
+ * are never crash-fenced.
  */
 export async function fenceCrashedDockerContainerForTurn(
   q: Queryable,
-  input: { uid: bigint; sessionId: string; clientMessageId: string; errorCode: string },
+  input: {
+    uid: bigint
+    sessionId: string
+    clientMessageId: string
+    errorCode: string
+    errorDetail?: string | null
+    errorDetails?: ReadonlyArray<string | null | undefined>
+  },
 ): Promise<number | null> {
   if (normalizeTurnErrorCode(input.errorCode) !== 'runner_crashed') return null
+  if (isRemoteCarrierFault(input.errorCode, input.errorDetail, ...(input.errorDetails ?? []))) {
+    return null
+  }
   const row = (
-    await q.query<{ agent_container_id: string | number | null; runtime_kind: string | null }>(
-      `SELECT d.agent_container_id, d.runtime_kind
+    await q.query<{
+      agent_container_id: string | number | null
+      runtime_kind: string | null
+      model?: string | null
+      is_remote_carrier?: boolean | null
+      has_local_journal?: boolean | null
+    }>(
+      `SELECT d.agent_container_id,
+              d.runtime_kind,
+              d.model,
+              EXISTS (
+                SELECT 1
+                  FROM request_finalize_journal j
+                 WHERE j.dispatch_id = d.dispatch_id
+                   AND (
+                     j.ctx ? 'remoteNativeBillingRecovery'
+                     OR j.ctx ? 'remoteDriverV4'
+                     OR j.ctx ? 'remoteNative'
+                   )
+              ) AS is_remote_carrier,
+              EXISTS (
+                SELECT 1
+                  FROM request_finalize_journal j
+                 WHERE j.dispatch_id = d.dispatch_id
+                   AND NOT (
+                     j.ctx ? 'remoteNativeBillingRecovery'
+                     OR j.ctx ? 'remoteDriverV4'
+                     OR j.ctx ? 'remoteNative'
+                   )
+              ) AS has_local_journal
          FROM turn_dispatches d
         WHERE d.user_id = $1 AND d.session_id = $2 AND d.client_message_id = $3
           AND d.agent_container_id IS NOT NULL
@@ -81,6 +173,8 @@ export async function fenceCrashedDockerContainerForTurn(
     )
   ).rows[0]
   if (!row || row.runtime_kind === 'desktop') return null
+  if (row.is_remote_carrier === true) return null
+  if (isRemotePoolModelId(row.model) && row.has_local_journal !== true) return null
   const containerId = Number(row.agent_container_id)
   if (!Number.isInteger(containerId) || containerId <= 0) return null
   markContainerCrashFenced(containerId, 'runner_crashed')

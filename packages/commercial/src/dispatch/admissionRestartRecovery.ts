@@ -9,7 +9,7 @@ import {
 } from '@openclaude/protocol'
 import type { MessageLike } from '@openclaude/storage'
 import { getDispatch, getDispatchForUpdate, type TurnDispatchRow } from './turnDispatchStore.js'
-import { markContainerCrashFenced } from './containerStopFence.js'
+import { isRemoteCarrierFault, markContainerCrashFenced } from './containerStopFence.js'
 import { abortNeverExecutedJournalForDispatch, assessDispatchBilling,
   type AbortedJournalRef } from './turnDispatchReconciler.js'
 import { enqueueAutomaticRecoveryJob, lockRecoveryRoot } from './turnRecoveryStore.js'
@@ -196,7 +196,8 @@ export async function recoverAdmissionAfterRestart(pool: Pool, dispatchId: strin
       original.runtimeKind !== 'desktop' &&
       original.agentContainerId !== null &&
       original.agentContainerId !== undefined &&
-      initialLineage.attempt >= 2
+      initialLineage.attempt >= 2 &&
+      !isRemoteCarrierFault(original.failureCode)
     ) {
       markContainerCrashFenced(original.agentContainerId, 'admission_restart_not_accepted')
     }

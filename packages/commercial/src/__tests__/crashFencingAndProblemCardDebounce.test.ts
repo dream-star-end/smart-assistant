@@ -24,6 +24,8 @@ import {
   isContainerCrashFenced,
   isContainerStopFenced,
   isContainerStopTainted,
+  isRemoteCarrierFault,
+  isRemotePoolModelId,
   markContainerCrashFenced,
 } from "../dispatch/containerStopFence.js";
 import { resolveDispatchEndpoint } from "../dispatch/resolveDispatchEndpoint.js";
@@ -48,6 +50,7 @@ import {
 } from "../productFriction/events.js";
 import { resolveContainerLinkEndpoint } from "../ws/containerLinkEndpoint.js";
 import { handleTurnDispatchReceipt } from "../ws/turnDispatchReceipt.js";
+import { RemoteUpstreamPerformanceTracker } from "../ws/turnPerformance.js";
 import {
   _resetRemoteNativeErrorFrameDebounceForTest,
   clearRemoteNativeErrorFrameDebounce,
@@ -89,9 +92,9 @@ describe("OCV5-995 dead container crash fencing", () => {
     const userMsg: MessageLike = {
       id: "m-ocv5-995-root",
       role: "user",
-      text: "run remote gemini task",
+      text: "run local task",
       ts: 1_796_000_000_000,
-      _routing: { model: "antigravity-gemini-4-neon-remote", effortLevel: "high" },
+      _routing: { model: "claude-sonnet-4-6", effortLevel: "high" },
     };
 
     await scheduleAutomaticRecoveryForFinalizedTurn(
@@ -350,7 +353,7 @@ describe("OCV5-995 dead container crash fencing", () => {
       session_id: "sess-995-acc",
       client_message_id: "m-995-acc",
       agent_id: "main",
-      model: "antigravity-gemini-4-neon-remote",
+      model: "claude-sonnet-4-6",
       request_hash: "hash-acc",
       billing_request_id: "br-acc",
       attempt_no: 1,
@@ -406,6 +409,390 @@ describe("OCV5-995 dead container crash fencing", () => {
 
     assert.equal(isContainerCrashFenced(7439), true);
     assert.equal(getContainerCrashFenceInfo(7439)?.reason, "reconciler_crashed");
+  });
+
+  test("OCV5-1050: REMOTE_HOST_CONTROL_FAILED / REMOTE_RELAY_FENCED / remote carrier turns NEVER crash-fence healthy local docker containers", async () => {
+    assert.equal(isRemoteCarrierFault("REMOTE_HOST_CONTROL_FAILED"), true);
+    assert.equal(isRemoteCarrierFault("REMOTE_RELAY_FENCED"), true);
+    assert.equal(isRemoteCarrierFault("lane failed: REMOTE_LANE_CLOSED"), true);
+    assert.equal(isRemoteCarrierFault("remote_native_unavailable"), true);
+    assert.equal(isRemoteCarrierFault("RUNNER_CRASHED", "子进程异常退出 (code 1)"), false);
+    assert.equal(isRemotePoolModelId("antigravity-gemini-4-neon-remote"), true);
+    assert.equal(isRemotePoolModelId("claude-sonnet-4-6"), false);
+
+    const makeDeps = () =>
+      ({
+        dispatch: {
+          async cancelPendingPermissionPromptsForTurn() { return 0; },
+          async settleStopControlsForTurn() { return 0; },
+          async settleRecoveryJobForTape() { return []; },
+          async enqueueAutomaticRecoveryJob() { return true; },
+          async pauseSilentRecoveryLineage() { return []; },
+        },
+      }) as unknown as PgSessionsDeps;
+
+    // 1) Finalized turn with REMOTE_HOST_CONTROL_FAILED in payload.errorDetail must not fence
+    let dispatchQueried = false;
+    await scheduleAutomaticRecoveryForFinalizedTurn(
+      {
+        async query(sql: string) {
+          if (sql.includes("FROM turn_dispatches d")) {
+            dispatchQueried = true;
+            return { rows: [{ agent_container_id: "7453", runtime_kind: "docker", model: "antigravity-gemini-4-neon-remote" }], rowCount: 1 };
+          }
+          return { rows: [], rowCount: 0 };
+        },
+      } as unknown as PoolClient,
+      {
+        uid: 3n,
+        sessionUserId: "c:3",
+        sessionId: "sess-1050-host-ctl",
+        clientMessageId: "m-1050-host-ctl",
+        tapeSha256: "a".repeat(64),
+        currentMessages: [],
+        turn: {
+          payload: {
+            clientMessageId: "m-1050-host-ctl",
+            status: "crashed",
+            errorCode: "RUNNER_CRASHED",
+            errorDetail: "REMOTE_HOST_CONTROL_FAILED",
+            agentId: "main",
+            turnKey: "b".repeat(64),
+          },
+          records: [],
+        },
+      },
+      makeDeps(),
+    );
+    assert.equal(dispatchQueried, false, "remote errorDetail short-circuits before DB lookup");
+    assert.equal(isContainerCrashFenced(7453), false);
+
+    // 2) Finalized turn with REMOTE_RELAY_FENCED in error record payload must not fence
+    await scheduleAutomaticRecoveryForFinalizedTurn(
+      {
+        async query(sql: string) {
+          if (sql.includes("FROM turn_dispatches d")) {
+            return { rows: [{ agent_container_id: "7454", runtime_kind: "docker", model: "claude-sonnet-4-6" }], rowCount: 1 };
+          }
+          return { rows: [], rowCount: 0 };
+        },
+      } as unknown as PoolClient,
+      {
+        uid: 3n,
+        sessionUserId: "c:3",
+        sessionId: "sess-1050-relay",
+        clientMessageId: "m-1050-relay",
+        tapeSha256: "a".repeat(64),
+        currentMessages: [],
+        turn: {
+          payload: {
+            clientMessageId: "m-1050-relay",
+            status: "crashed",
+            errorCode: "RUNNER_CRASHED",
+            agentId: "main",
+            turnKey: "b".repeat(64),
+          },
+          records: [
+            {
+              payload: {
+                id: "err-1",
+                role: "assistant",
+                text: "REMOTE_RELAY_FENCED",
+                ts: 1,
+                _isError: true,
+                _errorCode: "RUNNER_CRASHED",
+                _errorDetail: "REMOTE_RELAY_FENCED",
+              },
+            },
+          ],
+        },
+      },
+      makeDeps(),
+    );
+    assert.equal(isContainerCrashFenced(7454), false);
+
+    // 3) Remote-driver-v4 journal (is_remote_carrier=true) without REMOTE_* errorDetail must not fence
+    await scheduleAutomaticRecoveryForFinalizedTurn(
+      {
+        async query(sql: string) {
+          if (sql.includes("FROM turn_dispatches d")) {
+            return {
+              rows: [{
+                agent_container_id: "7455",
+                runtime_kind: "docker",
+                model: "antigravity-gemini-4-neon-remote",
+                is_remote_carrier: true,
+                has_local_journal: false,
+              }],
+              rowCount: 1,
+            };
+          }
+          return { rows: [], rowCount: 0 };
+        },
+      } as unknown as PoolClient,
+      {
+        uid: 3n,
+        sessionUserId: "c:3",
+        sessionId: "sess-1050-v4",
+        clientMessageId: "m-1050-v4",
+        tapeSha256: "a".repeat(64),
+        currentMessages: [],
+        turn: {
+          payload: {
+            clientMessageId: "m-1050-v4",
+            status: "crashed",
+            errorCode: "RUNNER_CRASHED",
+            agentId: "main",
+            turnKey: "b".repeat(64),
+          },
+          records: [],
+        },
+      },
+      makeDeps(),
+    );
+    assert.equal(isContainerCrashFenced(7455), false);
+
+    // 4) Local fallback of a -remote model (has_local_journal=true, is_remote_carrier=false, local error) STILL fences
+    await scheduleAutomaticRecoveryForFinalizedTurn(
+      {
+        async query(sql: string) {
+          if (sql.includes("FROM turn_dispatches d")) {
+            return {
+              rows: [{
+                agent_container_id: "7456",
+                runtime_kind: "docker",
+                model: "antigravity-gemini-4-neon-remote",
+                is_remote_carrier: false,
+                has_local_journal: true,
+              }],
+              rowCount: 1,
+            };
+          }
+          return { rows: [], rowCount: 0 };
+        },
+      } as unknown as PoolClient,
+      {
+        uid: 3n,
+        sessionUserId: "c:3",
+        sessionId: "sess-1050-local-fb",
+        clientMessageId: "m-1050-local-fb",
+        tapeSha256: "a".repeat(64),
+        currentMessages: [],
+        turn: {
+          payload: {
+            clientMessageId: "m-1050-local-fb",
+            status: "crashed",
+            errorCode: "RUNNER_CRASHED",
+            errorDetail: "子进程异常退出 (code 137)",
+            agentId: "main",
+            turnKey: "b".repeat(64),
+          },
+          records: [],
+        },
+      },
+      makeDeps(),
+    );
+    assert.equal(isContainerCrashFenced(7456), true);
+
+    // 5) handleTurnDispatchReceipt ignores remote terminal crashed receipts (tracked remote turn, even after outbound.message settled)
+    const tracker = new RemoteUpstreamPerformanceTracker();
+    tracker.begin({
+      traceId: "a".repeat(32),
+      clientMessageId: "m-1050-rcpt-remote",
+      sessionId: "sess-1050-rcpt",
+      requestId: "req-1050-1",
+      dispatchId: "66666666-6666-4666-8666-666666666666",
+      userId: 3n,
+      model: "antigravity-gemini-4-neon-remote",
+      startedAtMs: 1_000,
+    });
+    tracker.observeOutboundFrame(
+      {
+        type: "outbound.message",
+        traceId: "a".repeat(32),
+        clientMessageId: "m-1050-rcpt-remote",
+        peer: { id: "sess-1050-rcpt" },
+        isFinal: true,
+        isError: true,
+        errorCode: "runner_crashed",
+      },
+      undefined,
+      undefined,
+      2_000,
+    );
+    assert.equal(
+      tracker.isTrackedRemoteTurn({
+        clientMessageId: "m-1050-rcpt-remote",
+        dispatchId: "66666666-6666-4666-8666-666666666666",
+      }),
+      true,
+    );
+
+    handleTurnDispatchReceipt(
+      JSON.stringify({
+        type: "outbound.control.turn_dispatch_receipt",
+        dispatchId: "66666666-6666-4666-8666-666666666666",
+        attemptNo: 1,
+        sessionId: "sess-1050-rcpt",
+        clientMessageId: "m-1050-rcpt-remote",
+        state: "terminal",
+        outcome: "crashed",
+        userFailureCode: "RUNNER_CRASHED",
+      }),
+      {
+        pool: null,
+        uid: 3n,
+        agentContainerId: 7457,
+        runtimeKind: "docker",
+        isRemoteExecution: (ref) => tracker.isTrackedRemoteTurn(ref),
+        admittedDispatches: new Map(),
+        enrichmentDispatches: new Map(),
+        claimEnrichmentTerminalization: () => true,
+        acceptEnrichmentReceipt: () => true,
+        dropAdmittedDispatch: () => {},
+        settleCronOriginClaim: () => {},
+        hasCronOriginClaim: () => false,
+        noteDispatchStreamFrame: () => {},
+        broadcast: () => {},
+        warn: () => {},
+      },
+    );
+    assert.equal(isContainerCrashFenced(7457), false, "tracked remote turn receipt must not fence local container");
+
+    // 6) handleTurnDispatchReceipt with PG lookup after reconnect skips remote dispatch and fences local dispatch
+    handleTurnDispatchReceipt(
+      JSON.stringify({
+        type: "outbound.control.turn_dispatch_receipt",
+        dispatchId: "77777777-7777-4777-8777-777777777777",
+        attemptNo: 1,
+        sessionId: "sess-1050-rcpt-pg",
+        clientMessageId: "m-1050-rcpt-pg-remote",
+        state: "terminal",
+        outcome: "crashed",
+      }),
+      {
+        pool: {
+          async query() {
+            return { rows: [{ model: "antigravity-gemini-4-neon-remote", is_remote_carrier: true, has_local_journal: false }], rowCount: 1 };
+          },
+        } as unknown as Pool,
+        uid: 3n,
+        agentContainerId: 7458,
+        runtimeKind: "docker",
+        admittedDispatches: new Map(),
+        enrichmentDispatches: new Map(),
+        claimEnrichmentTerminalization: () => true,
+        acceptEnrichmentReceipt: () => true,
+        dropAdmittedDispatch: () => {},
+        settleCronOriginClaim: () => {},
+        hasCronOriginClaim: () => false,
+        noteDispatchStreamFrame: () => {},
+        broadcast: () => {},
+        warn: () => {},
+      },
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(isContainerCrashFenced(7458), false, "PG-attributed remote dispatch receipt must not fence");
+
+    handleTurnDispatchReceipt(
+      JSON.stringify({
+        type: "outbound.control.turn_dispatch_receipt",
+        dispatchId: "88888888-8888-4888-8888-888888888888",
+        attemptNo: 1,
+        sessionId: "sess-1050-rcpt-pg-local",
+        clientMessageId: "m-1050-rcpt-pg-local",
+        state: "terminal",
+        outcome: "crashed",
+      }),
+      {
+        pool: {
+          async query() {
+            return { rows: [{ model: "claude-sonnet-4-6", is_remote_carrier: false, has_local_journal: true }], rowCount: 1 };
+          },
+        } as unknown as Pool,
+        uid: 3n,
+        agentContainerId: 7459,
+        runtimeKind: "docker",
+        admittedDispatches: new Map(),
+        enrichmentDispatches: new Map(),
+        claimEnrichmentTerminalization: () => true,
+        acceptEnrichmentReceipt: () => true,
+        dropAdmittedDispatch: () => {},
+        settleCronOriginClaim: () => {},
+        hasCronOriginClaim: () => false,
+        noteDispatchStreamFrame: () => {},
+        broadcast: () => {},
+        warn: () => {},
+      },
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(isContainerCrashFenced(7459), true, "PG-attributed local dispatch crashed receipt must still fence");
+
+    // 7) Reconciler branch ② must NOT crash-fence local container for a remote-pool dispatch
+    const nowMs = Date.now();
+    const remoteAcceptedRow = {
+      trace_id: "60500000000000000000000000000105",
+      dispatch_id: "99999999-9999-4999-8999-999999999999",
+      user_id: "3",
+      session_id: "sess-1050-reconciler",
+      client_message_id: "m-1050-reconciler",
+      agent_id: "main",
+      model: "antigravity-gemini-4-neon-remote",
+      request_hash: "hash-rec-1050",
+      billing_request_id: "br-rec-1050",
+      attempt_no: 1,
+      status: "accepted",
+      outcome: null,
+      failure_code: null,
+      conflict_reason: null,
+      resolution: null,
+      resolved_at: null,
+      client_notified: false,
+      owner_id: "bridge-1",
+      lease_epoch: "1",
+      lease_until: null,
+      anchor_seq: "9",
+      admitted_at: new Date(nowMs - 60_000),
+      accepted_at: new Date(nowMs - 55_000),
+      terminal_at: null,
+      last_attempt_at: new Date(nowMs - 55_000),
+      visible_head: null,
+      visible_at: null,
+      producer_fenced_at: null,
+      shutdown_ctx: null,
+      agent_container_id: "7460",
+      runtime_kind: "docker",
+    };
+    const fakePool = {
+      async query(sql: string) {
+        if (sql.includes("status = 'accepted'") && sql.includes("ORDER BY")) {
+          return { rows: [remoteAcceptedRow], rowCount: 1 };
+        }
+        if (sql.includes("WHERE d.dispatch_id = $1::uuid")) {
+          return {
+            rows: [{ model: "antigravity-gemini-4-neon-remote", is_remote_carrier: true, has_local_journal: false }],
+            rowCount: 1,
+          };
+        }
+        if (sql.includes("SET status = 'terminal'")) {
+          return { rows: [{ ...remoteAcceptedRow, status: "terminal", outcome: "executed_error" }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+      async connect() {
+        return { query: fakePool.query, release: () => {} };
+      },
+    } as unknown as Pool;
+
+    await runReconcileTick({
+      pool: fakePool,
+      now: () => nowMs,
+      container: {
+        rejectIfAbsent: async () => ({ kind: "ok", state: "absent" }),
+        getDispatchState: async () => ({ kind: "ok", state: "terminal", outcome: "crashed" }),
+      },
+    });
+    assert.equal(isContainerCrashFenced(7460), false, "reconciler must not crash-fence local container on remote-carrier turn crash");
   });
 });
 
