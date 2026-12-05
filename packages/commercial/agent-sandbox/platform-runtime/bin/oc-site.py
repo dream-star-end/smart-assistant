@@ -30,6 +30,8 @@ SITE_BUNDLE_MAGIC_V2 = b"OCSB2\n"
 MAX_FILES = 500
 MAX_SINGLE_FILE_BYTES = 10 * 1024 * 1024
 MAX_TOTAL_BYTES = 25 * 1024 * 1024
+PUBLISH_TIMEOUT_SEC = 240
+TRANSFER_TIMEOUT_SEC = 180
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".oc-site-dev"}
 STATE_FILE_NAME = ".oc-site-state.json"
 SKIP_FILES = {".DS_Store", STATE_FILE_NAME, ".oc-site-dev"}
@@ -108,7 +110,7 @@ def _ext():
     return oc_site_ext
 
 
-def call_raw(method: str, path: str, *, timeout: int = 90, accept: str = "application/x-oc-site-bundle, application/json", max_bytes: int | None = None, sink=None) -> tuple[bytes, dict[str, str]]:
+def call_raw(method: str, path: str, *, timeout: int = TRANSFER_TIMEOUT_SEC, accept: str = "application/x-oc-site-bundle, application/json", max_bytes: int | None = None, sink=None) -> tuple[bytes, dict[str, str]]:
     base, token = auth()
     limit = MAX_TOTAL_BYTES + 4 * 1024 * 1024 if max_bytes is None else max_bytes
     headers = {"Authorization": f"Bearer {token}", "Accept": accept}
@@ -402,7 +404,7 @@ def cmd_publish(ns: argparse.Namespace) -> int:
             if isinstance(existing_state.get("contentSha256"), str) and len(existing_state["contentSha256"]) == 64:
                 meta["expectedBaseContentSha256"] = existing_state["contentSha256"]
     headers = _ext().build_publish_headers(target_path, ns, meta)
-    res = call("POST", "/publish", raw_body=gzipped, extra_headers=headers, timeout=90)
+    res = call("POST", "/publish", raw_body=gzipped, extra_headers=headers, timeout=PUBLISH_TIMEOUT_SEC)
     site_obj = res.get("site") if isinstance(res, dict) else None
     if isinstance(site_obj, dict) and target_path.is_dir():
         write_site_state(target_path.resolve(), {"siteId": site_obj.get("id"), "slug": site_obj.get("slug"), "edgeRevision": site_obj.get("edgeRevision"), "contentSha256": site_obj.get("contentSha256")})

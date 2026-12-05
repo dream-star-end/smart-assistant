@@ -8,8 +8,8 @@ import {
   type SiteVisibility,
   type UserSiteRow,
 } from './types.js'
-
 const OP_LEASE_TTL_MS = 60_000
+export const PUBLISH_OP_LEASE_TTL_MS = 240_000
 
 export interface PublishReservationInput {
   userId: number
@@ -643,7 +643,7 @@ export function createPgSitesRepo(pool: Pool): SitesRepo {
         )
         const existingRaw = existingRes.rows[0] ?? null
         const leaseId = randomUUID()
-        const leaseUntil = new Date(Date.now() + OP_LEASE_TTL_MS)
+        const leaseUntil = new Date(Date.now() + PUBLISH_OP_LEASE_TTL_MS)
         const hasExpectedBase = Boolean(
           input.expectedSiteId ||
             input.expectedBaseRevision !== undefined ||
