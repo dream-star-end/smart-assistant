@@ -1,4 +1,4 @@
-import { ChevronDown, LayoutGrid, Library, Users } from "lucide-react";
+import { ChevronDown, Library, Puzzle, Sparkles, Users } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import { cn } from "../../lib/utils";
@@ -8,7 +8,7 @@ export const SIDEBAR_WORKSPACE_COLLAPSED_STORAGE_KEY = "oc_v5_sidebar_more_tools
 export const SIDEBAR_MOBILE_WORKSPACE_COLLAPSED_STORAGE_KEY =
   "oc_v5_sidebar_more_tools_collapsed_mobile_v2";
 
-type WorkspaceItemId = "library" | "tasks" | "plugins-skills" | "sites" | "experts";
+type WorkspaceItemId = "library" | "tasks" | "plugins" | "skills" | "sites" | "experts";
 
 type WorkspaceLauncherItem = {
   id: WorkspaceItemId;
@@ -71,8 +71,10 @@ function renderWorkspaceIcon(id: WorkspaceItemId, size: number): ReactNode {
       return <Library size={size} strokeWidth={1.65} aria-hidden />;
     case "tasks":
       return <AtelierIcon name="tasks" size={size} />;
-    case "plugins-skills":
-      return <LayoutGrid size={size} strokeWidth={1.65} aria-hidden />;
+    case "plugins":
+      return <Puzzle size={size} strokeWidth={1.65} aria-hidden />;
+    case "skills":
+      return <Sparkles size={size} strokeWidth={1.65} aria-hidden />;
     case "sites":
       return <AtelierIcon name="sites" size={size} />;
     case "experts":
@@ -116,7 +118,7 @@ function WorkspaceNavRow({ item }: { item: WorkspaceLauncherItem }) {
 /**
  * 侧栏 Manus 极简单列导航区（方案 C）：
  * - 高频入口「资料库」「我的任务」直接与「新建会话」无缝衔接为单列无框行；
- * - 低频入口「插件与技能（合并 1 行）」「网站」「专家」收进默认折叠的「更多工具」轻分组，
+ * - 低频入口「插件」「技能」「网站」「专家」收进默认折叠的「更多工具」轻分组，
  *   收起态保留当前页提示，最大化释放下方「最近 / 项目」会话列表空间。
  */
 export function WorkspaceLauncher({
@@ -180,18 +182,26 @@ export function WorkspaceLauncher({
   }
 
   const secondaryItems: WorkspaceLauncherItem[] = [];
-  const openPluginsOrSkills = isSkillsActive
-    ? (onOpenSkills ?? onOpenPlugins)
-    : (onOpenPlugins ?? onOpenSkills);
-  if (openPluginsOrSkills) {
+  if (onOpenPlugins) {
     secondaryItems.push({
-      id: "plugins-skills",
-      testId: "plugins-skills-nav",
-      fullName: "插件与技能",
+      id: "plugins",
+      testId: "plugins-nav",
+      fullName: "插件",
       productFeature: PRODUCT_CAPABILITIES.connectors.id,
       activeAria: "page",
-      onClick: openPluginsOrSkills,
-      active: Boolean(isPluginsActive || isSkillsActive || isPluginsSkillsActive),
+      onClick: onOpenPlugins,
+      active: Boolean(isPluginsActive ?? (!isSkillsActive && isPluginsSkillsActive)),
+    });
+  }
+  if (onOpenSkills) {
+    secondaryItems.push({
+      id: "skills",
+      testId: "skills-nav",
+      fullName: "技能",
+      productFeature: PRODUCT_CAPABILITIES.skills.id,
+      activeAria: "page",
+      onClick: onOpenSkills,
+      active: Boolean(isSkillsActive),
     });
   }
   if (onOpenSites) {

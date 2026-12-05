@@ -71,12 +71,14 @@ describe("WorkspaceLauncher（Manus 极简单列 + 低频入口默认折叠）",
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(toggle).toHaveTextContent("更多工具");
     expect(toggle).toHaveTextContent("专家");
+    expect(screen.queryByTestId("plugins-nav")).toBeNull();
+    expect(screen.queryByTestId("skills-nav")).toBeNull();
     expect(screen.queryByTestId("plugins-skills-nav")).toBeNull();
     expect(screen.queryByTestId("sites-nav")).toBeNull();
     expect(screen.queryByTestId("experts-nav")).toBeNull();
   });
 
-  it("点击「更多工具」展开为单列「插件与技能 / 网站 / 专家」并持久化，再点击收起", () => {
+  it("点击「更多工具」展开为单列「插件 / 技能 / 网站 / 专家」并持久化，再点击收起", () => {
     const cbs = makeCallbacks();
     const onCollapsedChange = vi.fn();
     const { unmount } = render(
@@ -99,11 +101,15 @@ describe("WorkspaceLauncher（Manus 极简单列 + 低频入口默认折叠）",
     expect(onCollapsedChange).toHaveBeenCalledTimes(1);
     expect(onCollapsedChange).toHaveBeenLastCalledWith(false);
 
-    const pluginsSkills = screen.getByTestId("plugins-skills-nav");
+    const plugins = screen.getByTestId("plugins-nav");
+    const skills = screen.getByTestId("skills-nav");
     const sites = screen.getByTestId("sites-nav");
     const experts = screen.getByTestId("experts-nav");
-    expect(pluginsSkills).toHaveTextContent("插件与技能");
-    expect(pluginsSkills).toHaveAttribute("data-product-feature", PRODUCT_CAPABILITIES.connectors.id);
+    expect(screen.queryByTestId("plugins-skills-nav")).toBeNull();
+    expect(plugins).toHaveTextContent("插件");
+    expect(plugins).toHaveAttribute("data-product-feature", PRODUCT_CAPABILITIES.connectors.id);
+    expect(skills).toHaveTextContent("技能");
+    expect(skills).toHaveAttribute("data-product-feature", PRODUCT_CAPABILITIES.skills.id);
     expect(sites).toHaveTextContent("网站");
     expect(sites).toHaveAttribute("data-product-control");
     expect(experts).toHaveTextContent("专家");
@@ -127,7 +133,7 @@ describe("WorkspaceLauncher（Manus 极简单列 + 低频入口默认折叠）",
     expect(onCollapsedChange).toHaveBeenLastCalledWith(true);
   });
 
-  it("「插件与技能」合并为 1 行：覆盖插件/技能任一激活态与回调分派", () => {
+  it("「插件」与「技能」拆分为独立两行：各自维护激活态、收起态提示与回调分派", () => {
     writeWorkspaceCollapsed(false, false);
     const onOpenPlugins = vi.fn();
     const onOpenSkills = vi.fn();
@@ -140,11 +146,14 @@ describe("WorkspaceLauncher（Manus 极简单列 + 低频入口默认折叠）",
         isPluginsActive
       />,
     );
-    const btn = screen.getByTestId("plugins-skills-nav");
-    expect(btn).toHaveAttribute("aria-current", "page");
-    expect(btn).toHaveClass("bg-sidebar-active", "shadow-sidebar-active");
-    fireEvent.click(btn);
+    const pluginsBtn = screen.getByTestId("plugins-nav");
+    const skillsBtn = screen.getByTestId("skills-nav");
+    expect(pluginsBtn).toHaveAttribute("aria-current", "page");
+    expect(pluginsBtn).toHaveClass("bg-sidebar-active", "shadow-sidebar-active");
+    expect(skillsBtn).not.toHaveAttribute("aria-current");
+    fireEvent.click(pluginsBtn);
     expect(onOpenPlugins).toHaveBeenCalledTimes(1);
+    expect(onOpenSkills).toHaveBeenCalledTimes(0);
 
     rerender(
       <WorkspaceLauncher
@@ -154,9 +163,15 @@ describe("WorkspaceLauncher（Manus 极简单列 + 低频入口默认折叠）",
         isSkillsActive
       />,
     );
-    expect(screen.getByTestId("plugins-skills-nav")).toHaveAttribute("aria-current", "page");
-    fireEvent.click(screen.getByTestId("plugins-skills-nav"));
+    expect(screen.getByTestId("skills-nav")).toHaveAttribute("aria-current", "page");
+    expect(screen.getByTestId("skills-nav")).toHaveClass("bg-sidebar-active", "shadow-sidebar-active");
+    expect(screen.getByTestId("plugins-nav")).not.toHaveAttribute("aria-current");
+    fireEvent.click(screen.getByTestId("skills-nav"));
     expect(onOpenSkills).toHaveBeenCalledTimes(1);
+
+    // 收起态应精准提示当前激活的独立子项「技能」
+    fireEvent.click(screen.getByTestId("workspace-section-toggle"));
+    expect(screen.getByTestId("workspace-section-toggle")).toHaveTextContent("· 技能");
   });
 
   it("移动端与桌面端折叠态存储键严格隔离，动态切换 isMobile 自动同步", () => {
@@ -199,13 +214,15 @@ describe("WorkspaceLauncher（Manus 极简单列 + 低频入口默认折叠）",
 
     fireEvent.click(screen.getByTestId("library-nav"));
     fireEvent.click(screen.getByTestId("taskboard-nav"));
-    fireEvent.click(screen.getByTestId("plugins-skills-nav"));
+    fireEvent.click(screen.getByTestId("plugins-nav"));
+    fireEvent.click(screen.getByTestId("skills-nav"));
     fireEvent.click(screen.getByTestId("sites-nav"));
     fireEvent.click(screen.getByTestId("experts-nav"));
 
     expect(cbs.onOpenLibrary).toHaveBeenCalledTimes(1);
     expect(cbs.onOpenBoard).toHaveBeenCalledTimes(1);
     expect(cbs.onOpenPlugins).toHaveBeenCalledTimes(1);
+    expect(cbs.onOpenSkills).toHaveBeenCalledTimes(1);
     expect(cbs.onOpenSites).toHaveBeenCalledTimes(1);
     expect(cbs.onOpenExperts).toHaveBeenCalledTimes(1);
   });

@@ -102,8 +102,8 @@ describe("Sidebar 账号菜单（平台超管 / 反馈）", () => {
   });
 });
 
-describe("Sidebar 专家/插件与技能单列轻分组（OCV5-1052 Manus 方案 C）", () => {
-  it("低频入口默认收起在「更多工具」轻分组，展开后单列展示专家与合并后的插件与技能", () => {
+describe("Sidebar 专家/插件/技能单列轻分组（OCV5-1052 / OCV5-1064）", () => {
+  it("低频入口默认收起在「更多工具」轻分组，展开后单列分别展示插件、技能与专家", () => {
     const onOpenExperts = vi.fn();
     const onOpenSkills = vi.fn();
     const onOpenPlugins = vi.fn();
@@ -112,15 +112,21 @@ describe("Sidebar 专家/插件与技能单列轻分组（OCV5-1052 Manus 方案
     const toggle = screen.getByTestId("workspace-section-toggle");
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByTestId("experts-nav")).toBeNull();
+    expect(screen.queryByTestId("plugins-nav")).toBeNull();
+    expect(screen.queryByTestId("skills-nav")).toBeNull();
     expect(screen.queryByTestId("plugins-skills-nav")).toBeNull();
 
     fireEvent.click(toggle);
     const expertsBtn = screen.getByTestId("experts-nav");
-    const pluginsSkillsBtn = screen.getByTestId("plugins-skills-nav");
+    const pluginsBtn = screen.getByTestId("plugins-nav");
+    const skillsBtn = screen.getByTestId("skills-nav");
     expect(primary.contains(expertsBtn)).toBe(true);
-    expect(primary.contains(pluginsSkillsBtn)).toBe(true);
+    expect(primary.contains(pluginsBtn)).toBe(true);
+    expect(primary.contains(skillsBtn)).toBe(true);
     expect(expertsBtn).toHaveTextContent("专家");
-    expect(pluginsSkillsBtn).toHaveTextContent("插件与技能");
+    expect(pluginsBtn).toHaveTextContent("插件");
+    expect(skillsBtn).toHaveTextContent("技能");
+    expect(screen.queryByTestId("plugins-skills-nav")).toBeNull();
     expect(screen.queryByTestId("manage-nav")).toBeNull();
     expect(screen.queryByTestId("marketplace-nav")).toBeNull();
     expect(screen.queryByTestId("sidebar-group-explore")).toBeNull();
@@ -128,9 +134,11 @@ describe("Sidebar 专家/插件与技能单列轻分组（OCV5-1052 Manus 方案
     expect(screen.queryByTestId("memory-nav")).toBeNull();
 
     fireEvent.click(expertsBtn);
-    fireEvent.click(pluginsSkillsBtn);
+    fireEvent.click(pluginsBtn);
+    fireEvent.click(skillsBtn);
     expect(onOpenExperts).toHaveBeenCalledTimes(1);
     expect(onOpenPlugins).toHaveBeenCalledTimes(1);
+    expect(onOpenSkills).toHaveBeenCalledTimes(1);
 
     openAccountMenu();
     expect(screen.queryByRole("menuitem", { name: /管理中心/ })).toBeNull();
@@ -236,10 +244,12 @@ describe("Sidebar 会话列表", () => {
     expect(createRow!.className).not.toMatch(/border-border/);
     expect(createRow!.className).not.toMatch(/bg-surface/);
 
-    // 专家/插件与技能默认收进「更多工具」轻分组，展开后可见；组织/后台/退出不在主导航区
+    // 专家/插件/技能默认收进「更多工具」轻分组，展开后可见；组织/后台/退出不在主导航区
     fireEvent.click(screen.getByTestId("workspace-section-toggle"));
     expect(screen.getByTestId("experts-nav")).toBeInTheDocument();
-    expect(screen.getByTestId("plugins-skills-nav")).toBeInTheDocument();
+    expect(screen.getByTestId("plugins-nav")).toBeInTheDocument();
+    expect(screen.getByTestId("skills-nav")).toBeInTheDocument();
+    expect(screen.queryByTestId("plugins-skills-nav")).toBeNull();
     expect(screen.queryByTestId("manage-nav")).toBeNull();
     expect(screen.queryByTestId("marketplace-nav")).toBeNull();
     expect(screen.queryByRole("button", { name: /^组织/ })).toBeNull();
@@ -2307,7 +2317,7 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     expect(primary.contains(screen.getByRole("button", { name: "我的任务" }))).toBe(true);
     expect(screen.queryByRole("button", { name: "网站" })).toBeNull();
     fireEvent.click(screen.getByTestId("workspace-section-toggle"));
-    for (const name of ["我的任务", "插件与技能", "网站", "专家"]) {
+    for (const name of ["我的任务", "插件", "技能", "网站", "专家"]) {
       const btn = screen.getByRole("button", { name });
       expect(primary.contains(btn)).toBe(true);
       expect(btn).toHaveTextContent(name);
@@ -2324,7 +2334,7 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     expect(screen.queryByRole("button", { name: /切换主题/ })).toBeNull();
   });
 
-  it("OCV5-1052 顶区常驻新建会话/资料库/我的任务单列无框行；低频入口默认折叠进「更多工具」并合并「插件与技能」", () => {
+  it("OCV5-1052 / OCV5-1064 顶区常驻新建会话/资料库/我的任务单列无框行；低频入口默认折叠进「更多工具」并拆分为独立「插件」「技能」", () => {
     const onOpenLibrary = vi.fn();
     const onOpenExperts = vi.fn();
     const onOpenSkills = vi.fn();
@@ -2373,7 +2383,7 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     const primary = document.querySelector("[data-product-entry-scope='sidebar-primary']")!;
     expect(primary).toHaveClass("max-h-[62%]", "overflow-y-auto");
 
-    // 低频轻分组默认折叠，点击展开后单列展示「插件与技能 / 网站 / 专家」并持久化到桌面 localStorage
+    // 低频轻分组默认折叠，点击展开后单列展示「插件 / 技能 / 网站 / 专家」并持久化到桌面 localStorage
     const workspaceGroup = screen.getByTestId("sidebar-group-workspace");
     const workspaceToggle = screen.getByTestId("workspace-section-toggle");
     expect(workspaceGroup).toHaveAttribute("data-workspace-collapsed", "true");
@@ -2384,16 +2394,20 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     expect(workspaceGroup).toHaveAttribute("data-workspace-collapsed", "false");
     expect(workspaceToggle).toHaveAttribute("aria-expanded", "true");
     expect(localStorage.getItem("oc_v5_sidebar_more_tools_collapsed_v2")).toBe("0");
-    expect(within(workspaceGroup).getByTestId("plugins-skills-nav")).toHaveTextContent("插件与技能");
+    expect(within(workspaceGroup).getByTestId("plugins-nav")).toHaveTextContent("插件");
+    expect(within(workspaceGroup).getByTestId("skills-nav")).toHaveTextContent("技能");
     expect(within(workspaceGroup).getByTestId("sites-nav")).toBeInTheDocument();
     expect(within(workspaceGroup).getByTestId("experts-nav")).toHaveTextContent("专家");
+    expect(screen.queryByTestId("plugins-skills-nav")).toBeNull();
 
     fireEvent.click(screen.getByTestId("experts-nav"));
-    fireEvent.click(screen.getByTestId("plugins-skills-nav"));
+    fireEvent.click(screen.getByTestId("plugins-nav"));
+    fireEvent.click(screen.getByTestId("skills-nav"));
     expect(onOpenExperts).toHaveBeenCalledTimes(1);
     expect(onOpenPlugins).toHaveBeenCalledTimes(1);
+    expect(onOpenSkills).toHaveBeenCalledTimes(1);
 
-    // 验证「专家」「插件与技能（技能/插件任一激活）」激活态
+    // 验证「专家」「技能」「插件」各自独立的激活态
     rerender(
       <Sidebar
         sessions={sessions}
@@ -2428,7 +2442,8 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
         onOpenPreferences={onOpenPreferences}
       />,
     );
-    expect(screen.getByTestId("plugins-skills-nav")).toHaveAttribute("aria-current", "page");
+    expect(screen.getByTestId("skills-nav")).toHaveAttribute("aria-current", "page");
+    expect(screen.getByTestId("plugins-nav")).not.toHaveAttribute("aria-current");
 
     rerender(
       <Sidebar
@@ -2445,7 +2460,8 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
         onOpenPreferences={onOpenPreferences}
       />,
     );
-    expect(screen.getByTestId("plugins-skills-nav")).toHaveAttribute("aria-current", "page");
+    expect(screen.getByTestId("plugins-nav")).toHaveAttribute("aria-current", "page");
+    expect(screen.getByTestId("skills-nav")).not.toHaveAttribute("aria-current");
 
     // 账号菜单「设置」行展示快捷键提示且不破坏可访问名称（非 Mac 使用 Ctrl+Shift+,）
     openAccountMenu();
@@ -2486,7 +2502,9 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     fireEvent.click(workspaceToggle);
     expect(workspaceGroup).toHaveAttribute("data-workspace-collapsed", "false");
     expect(workspaceToggle).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByTestId("plugins-skills-nav")).toBeInTheDocument();
+    expect(screen.getByTestId("plugins-nav")).toBeInTheDocument();
+    expect(screen.getByTestId("skills-nav")).toBeInTheDocument();
+    expect(screen.queryByTestId("plugins-skills-nav")).toBeNull();
     expect(screen.getByTestId("sites-nav")).toBeInTheDocument();
     expect(screen.getByTestId("experts-nav")).toBeInTheDocument();
     expect(localStorage.getItem("oc_v5_sidebar_more_tools_collapsed_mobile_v2")).toBe("0");
