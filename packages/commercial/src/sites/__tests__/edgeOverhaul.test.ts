@@ -1333,6 +1333,21 @@ export default async function handler(ctx) {
         res.write('data: {"step":1}\n\n')
         return
       }
+      if (req.url?.startsWith('/active-long-sse')) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
+        let step = 0
+        const iv = setInterval(() => {
+          if (res.writableEnded || res.destroyed) { clearInterval(iv); return }
+          step += 1
+          res.write(`data: {"step":${step}}\n\n`)
+          if (step >= 5) {
+            clearInterval(iv)
+            res.end('data: [DONE]\n\n')
+          }
+        }, 30)
+        res.on('close', () => clearInterval(iv))
+        return
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(Buffer.alloc(1_200_000, 0x61))
     })
@@ -1344,14 +1359,16 @@ export default async function handler(ctx) {
       let proxyPromise!: Promise<number>
       downstreamSrv = createServer((req, res) => {
         req.resume()
+        const isActive = req.url?.startsWith('/active')
         proxyPromise = proxyControlPlaneStreamingPost({
-          targetUrl: `http://127.0.0.1:${upPort}/slow-partial-sse`,
+          targetUrl: `http://127.0.0.1:${upPort}${isActive ? '/active-long-sse' : '/slow-partial-sse'}`,
           authorization: 'Bearer test',
           body: Buffer.from('{}'),
           slug: 't-sse',
           origin: 'https://t-sse.congjianai.com',
           res,
-          timeoutMs: 40,
+          timeoutMs: isActive ? 80 : 40,
+          maxWallMs: 5_000,
         })
       })
       await new Promise<void>((r) => downstreamSrv!.listen(0, '127.0.0.1', () => r()))
@@ -1369,6 +1386,17 @@ export default async function handler(ctx) {
         assert.ok(Date.now() - t0 < 500, 'partial SSE timeout must settle promptly')
       } finally {
         sseClient.close()
+      }
+
+      // Active streaming exceeding idle timeoutMs (5 chunks * 30ms = 150ms > 80ms) must stay alive and return 200
+      const activeClient = await openSseStream({ port: downPort, path: '/active', host: 't-sse.congjianai.com' })
+      try {
+        const activeBody = await activeClient.waitEnd(2_000)
+        const activeStatus = await proxyPromise
+        assert.equal(activeStatus, 200, 'active SSE stream resetting idle timer must complete with 200')
+        assert.ok(activeBody.includes('"step":5') && activeBody.includes('data: [DONE]'))
+      } finally {
+        activeClient.close()
       }
 
       const oversizeClient = createHttpSitesEdgeClient({

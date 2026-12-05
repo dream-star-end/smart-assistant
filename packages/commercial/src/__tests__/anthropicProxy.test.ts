@@ -143,13 +143,22 @@ describe("proxyBodySchema — 数值/数组边界", () => {
     assert.equal(r.success, false);
   });
 
-  test("max_tokens > 200_000 → fail", () => {
+  test("max_tokens > 1_048_576 → fail", () => {
     const r = proxyBodySchema.safeParse({
       model: "claude-sonnet-4-6",
-      max_tokens: 1_000_000,
+      max_tokens: 1_048_577,
       messages: [{ role: "user", content: "hi" }],
     });
     assert.equal(r.success, false);
+  });
+
+  test("max_tokens = 384_000 (native 1M model output cap) → pass", () => {
+    const r = proxyBodySchema.safeParse({
+      model: "deepseek-v4-flash",
+      max_tokens: 384_000,
+      messages: [{ role: "user", content: "hi" }],
+    });
+    assert.equal(r.success, true);
   });
 
   test("messages 空数组 → fail", () => {

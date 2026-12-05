@@ -559,7 +559,7 @@ async function runTask(initMsg) {
         const fallbackTok = reqAuth.toLowerCase().startsWith('bearer ') ? reqAuth.slice(7).trim() : '';
         const visitorToken = typeof cfg.visitorToken === 'string' && cfg.visitorToken.trim() ? cfg.visitorToken.trim() : fallbackTok;
         const stream = Boolean(cfg.stream);
-        const body = { messages: Array.isArray(cfg.messages) ? cfg.messages : [], ...(typeof cfg.model === 'string' && cfg.model ? { model: cfg.model } : {}), ...(typeof cfg.temperature === 'number' ? { temperature: cfg.temperature } : {}), ...(typeof cfg.max_tokens === 'number' ? { max_tokens: cfg.max_tokens } : {}), stream };
+        const body = { messages: Array.isArray(cfg.messages) ? cfg.messages : [], ...(typeof cfg.model === 'string' && cfg.model ? { model: cfg.model } : {}), ...(typeof cfg.temperature === 'number' ? { temperature: cfg.temperature } : {}), ...(typeof cfg.max_tokens === 'number' ? { max_tokens: cfg.max_tokens } : {}), ...(typeof cfg.max_completion_tokens === 'number' ? { max_completion_tokens: cfg.max_completion_tokens } : {}), ...(cfg.thinking !== undefined ? { thinking: cfg.thinking } : {}), ...(typeof cfg.reasoning_effort === 'string' && cfg.reasoning_effort ? { reasoning_effort: cfg.reasoning_effort } : {}), stream };
         return new Promise((resolve, reject) => {
           const id = ++fetchSeq;
           if (stream) {

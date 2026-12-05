@@ -3,7 +3,11 @@ import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { PassThrough, Readable } from 'node:stream'
-import type { StaticProviderKeys } from '@openclaude/protocol'
+import {
+  OPENCODE_GO_CHAT_MODELS,
+  OPENCODE_GO_RESPONSES_MODELS,
+  type StaticProviderKeys,
+} from '@openclaude/protocol'
 import type { Pool } from 'pg'
 import { listEnabledGroupsForModel } from '../account-pool/groups.js'
 import type { AccountHealthTracker } from '../account-pool/health.js'
@@ -20,14 +24,128 @@ import type { PlatformContextLoader } from '../platform/platformContextLoader.js
 import type { SiteVisitorAiPort, SiteVisitorAiRequest, SiteVisitorAiResult } from '../sites/siteOverhaulTypes.js'
 import { SitesError } from '../sites/types.js'
 import { makeAnthropicProxyHandler } from './proxy/index.js'
-import { ANTHROPIC_VERSION, type AnthropicProxyDeps } from './proxy/shared.js'
+import { OPENAI_CHAT_GO_MAX_TOKENS } from './proxy/openAiChatGoBridge.js'
+import { OPENAI_RESPONSES_GO_MAX_TOKENS } from './proxy/openAiResponsesGoBridge.js'
+import {
+  ANTHROPIC_VERSION,
+  type AnthropicProxyDeps,
+  PROXY_MAX_OUTPUT_TOKENS,
+  estimateInputTokens,
+} from './proxy/shared.js'
 import { staticProviderKeysFromConfig } from './proxy/staticProviderMeta.js'
 
 export const DEFAULT_VISITOR_AI_MODEL = 'deepseek-v4-flash' // oc-model-chore: hosted-site visitor AI default when caller omits model
-const DEFAULT_VISITOR_MAX_TOKENS = 1024
+const DEFAULT_UNKNOWN_MODEL_MAX_TOKENS = 65_536
+export const VISITOR_AI_IDLE_TIMEOUT_MS = 120_000
+/** Strictly below preCheck's 300s default reservation TTL so credit holds stay valid for the full call. */
+export const VISITOR_AI_MAX_WALL_MS = 270_000
+export const VISITOR_AI_MAX_JSON_CONTENT_BYTES = 4 * 1024 * 1024
+const MAX_SSE_EVENT_BUFFER_BYTES = 2 * 1024 * 1024
 const ISOLATED_SITE_CONTEXT_LOADER: PlatformContextLoader = {
   async load() { return null },
   invalidate() {},
+}
+
+interface NativeOutputLimitSpec {
+  readonly maxOutput: number
+  /** Models whose upstream max_tokens shares the full context window (input + output <= maxOutput). */
+  readonly contextBound?: boolean
+}
+
+export function resolveNativeMaxOutputTokens(model: string): NativeOutputLimitSpec | null {
+  const m = model.trim().toLowerCase()
+  if (!m) return null
+  // Align with OpenCode Go Chat/Responses bridges so preCheck reservation matches actual upstream cap.
+  if (Object.hasOwn(OPENCODE_GO_CHAT_MODELS, m)) return { maxOutput: OPENAI_CHAT_GO_MAX_TOKENS }
+  if (Object.hasOwn(OPENCODE_GO_RESPONSES_MODELS, m)) return { maxOutput: OPENAI_RESPONSES_GO_MAX_TOKENS }
+  if (m === 'deepseek-chat') return { maxOutput: 8_192 }
+  if (m === 'deepseek-reasoner') return { maxOutput: 65_536 }
+  if (
+    m === 'deepseek-flash' ||
+    m.startsWith('deepseek-v4-flash') ||
+    m.startsWith('deepseek-v4.1-flash') ||
+    m.startsWith('deepseek-v4-pro')
+  ) {
+    return { maxOutput: 384_000 }
+  }
+  if (m === 'kimi-k2.7-code' || m === 'kimi-k2.7-code-go') return { maxOutput: 32_768 }
+  if (m === 'kimi-k2.5' || m.startsWith('kimi-k2.6')) return { maxOutput: 65_536 }
+  if (m === 'k3-256k') return { maxOutput: 262_144, contextBound: true }
+  if (m.startsWith('kimi-k3') || m.startsWith('k3.1-pro')) {
+    return { maxOutput: 1_048_576, contextBound: true }
+  }
+  if (m === 'minimax-m4' || m.startsWith('minimax-m4-')) return { maxOutput: 262_144 }
+  if (m.startsWith('minimax-m3.1-flash')) return { maxOutput: 524_288 }
+  if (m.startsWith('minimax-m3') || m.startsWith('minimax-m2')) return { maxOutput: 131_072 }
+  if (m.startsWith('glm-5') || m === 'oc-catalog-canary-glm52') return { maxOutput: 131_072 }
+  if (m.startsWith('qwen3.8-max') || m.startsWith('qwen3.8-flash')) return { maxOutput: 131_072 }
+  if (m.startsWith('qwen3.7-plus') || m.startsWith('qwen3.7-max')) return { maxOutput: 65_536 }
+  if (m.startsWith('gemini-4-') || m.startsWith('gemini-3')) return { maxOutput: 65_536 }
+  if (m === 'box-api-claude-haiku-4-5') return { maxOutput: 64_000 }
+  if (m.startsWith('box-api-claude-') || m.startsWith('box-claude-') || m.startsWith('box-gpt-')) {
+    return { maxOutput: 128_000 }
+  }
+  if (
+    m.includes('claude-opus-4-6') ||
+    m.includes('claude-opus-4-7') ||
+    m.includes('claude-opus-4-8') ||
+    m.includes('claude-sonnet-4-6') ||
+    m.includes('claude-haiku-5-5') ||
+    m.includes('claude-opus-5') ||
+    m.includes('claude-sonnet-5')
+  ) {
+    return { maxOutput: 128_000 }
+  }
+  if (
+    m.includes('claude-opus-4-5') ||
+    m.includes('claude-sonnet-4-5') ||
+    m.includes('claude-haiku-4-5') ||
+    m.includes('claude-3-7-sonnet') ||
+    m.includes('claude-sonnet-4')
+  ) {
+    return { maxOutput: 64_000 }
+  }
+  if (m.includes('claude-opus-4-1') || m.includes('claude-opus-4')) return { maxOutput: 32_000 }
+  if (
+    m.includes('claude-3-5-sonnet') ||
+    m.includes('claude-3-5-haiku') ||
+    m.includes('claude-3-sonnet')
+  ) {
+    return { maxOutput: 8_192 }
+  }
+  if (m.includes('claude-3-opus') || m.includes('claude-3-haiku')) return { maxOutput: 4_096 }
+  if (
+    m.startsWith('gpt-6') ||
+    m.startsWith('gpt-5') ||
+    m.startsWith('opencode-grok-') ||
+    m.startsWith('grok-')
+  ) {
+    return { maxOutput: 128_000 }
+  }
+  return null
+}
+
+export function resolveVisitorMaxTokens(
+  model: string,
+  requestedMaxTokens?: number,
+  estimatedInputTokens = 0,
+): number {
+  const nativeSpec = resolveNativeMaxOutputTokens(model)
+  if (nativeSpec) {
+    const safeInput = Math.max(0, Math.trunc(estimatedInputTokens))
+    const nativeCap = nativeSpec.contextBound
+      ? Math.max(1, nativeSpec.maxOutput - Math.min(safeInput, nativeSpec.maxOutput - 1))
+      : nativeSpec.maxOutput
+    const boundedNativeCap = Math.min(nativeCap, PROXY_MAX_OUTPUT_TOKENS)
+    if (requestedMaxTokens !== undefined) {
+      return Math.max(1, Math.min(Math.trunc(requestedMaxTokens), boundedNativeCap))
+    }
+    return boundedNativeCap
+  }
+  if (requestedMaxTokens !== undefined) {
+    return Math.max(1, Math.min(Math.trunc(requestedMaxTokens), PROXY_MAX_OUTPUT_TOKENS))
+  }
+  return DEFAULT_UNKNOWN_MODEL_MAX_TOKENS
 }
 
 export interface SiteVisitorAiAdapterDeps {
@@ -49,6 +167,9 @@ export interface SiteVisitorAiAdapterDeps {
   defaultModel?: string
   maxConcurrentPerUid?: number
   responseHighWaterMarkBytes?: number
+  idleTimeoutMs?: number
+  maxWallMs?: number
+  maxJsonContentBytes?: number
   logger?: Logger
 }
 
@@ -61,12 +182,14 @@ class MemoryProxyResponse extends EventEmitter {
   destroyed = false
   private readonly headers = new Map<string, string | number | readonly string[]>()
   private readonly bodyStream: PassThrough
+  private readonly onActivity?: () => void
   private closed = false
   private resolveHeadersReady!: () => void
   readonly headersReady: Promise<void>
 
-  constructor(highWaterMark = DEFAULT_PROXY_RESPONSE_HWM_BYTES) {
+  constructor(highWaterMark = DEFAULT_PROXY_RESPONSE_HWM_BYTES, onActivity?: () => void) {
     super()
+    this.onActivity = onActivity
     this.bodyStream = new PassThrough({ highWaterMark })
     this.bodyStream.on('drain', () => this.emit('drain'))
     this.bodyStream.on('error', (err) => {
@@ -96,6 +219,7 @@ class MemoryProxyResponse extends EventEmitter {
       })
       return false
     }
+    this.onActivity?.()
     const buf = Buffer.isBuffer(chunk) ? chunk : typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : Buffer.from(chunk)
     return this.bodyStream.write(buf)
   }
@@ -177,22 +301,43 @@ function buildAnthropicMessagesBody(req: SiteVisitorAiRequest, defaultModel: str
   if (chatMessages.length === 0) {
     throw new SitesError('INVALID_INPUT', 'messages 至少需要包含一条 user 对话消息', 400)
   }
+  const model = req.model || defaultModel
+  const system = systemParts.length > 0 ? systemParts.join('\n\n') : undefined
+  const estimatedInputTokens = estimateInputTokens({
+    model,
+    max_tokens: 1,
+    messages: chatMessages,
+    ...(system !== undefined ? { system } : {}),
+  })
   const body: Record<string, unknown> = {
-    model: req.model || defaultModel,
-    max_tokens: req.maxTokens ?? DEFAULT_VISITOR_MAX_TOKENS,
+    model,
+    max_tokens: resolveVisitorMaxTokens(model, req.maxTokens, estimatedInputTokens),
     messages: chatMessages,
     stream: true,
     metadata: { session_id: `site:${req.slug}` },
   }
-  if (systemParts.length > 0) body.system = systemParts.join('\n\n')
+  if (system !== undefined) body.system = system
   if (req.temperature !== undefined) body.temperature = req.temperature
+  if (req.thinking !== undefined) {
+    body.thinking = req.thinking
+  } else if (!req.model && !req.reasoningEffort) {
+    // Visitor AI default route (deepseek-v4-flash) disables hidden deep thinking by default
+    // so ordinary site chat returns low-latency direct answers instead of burning tokens on CoT.
+    body.thinking = { type: 'disabled' }
+  }
+  if (req.reasoningEffort !== undefined) {
+    body.output_config = { effort: req.reasoningEffort }
+  }
   return body
 }
 
 interface ParsedSseEvent { event: string; data: Record<string, unknown> }
 interface OpenAiBridgeState {
   chatId: string; created: number; model: string; sentRole: boolean
-  textParts: string[]; finishReason: string; inputTokens: number; outputTokens: number; streamError?: string
+  collectParts: boolean
+  textParts: string[]; reasoningParts: string[]
+  collectedBytes: number; maxJsonContentBytes?: number; contentLimitExceeded?: boolean
+  finishReason: string; inputTokens: number; outputTokens: number; streamError?: string
 }
 
 function mapStopReason(raw: unknown): string {
@@ -258,13 +403,39 @@ function applyMessageStart(state: OpenAiBridgeState, data: Record<string, unknow
   return [formatOpenAiChunk(state, { role: 'assistant', content: '' }, null)]
 }
 
+function recordCollectedPart(state: OpenAiBridgeState, bucket: string[], chunk: string): void {
+  if (!state.collectParts) return
+  state.collectedBytes += Buffer.byteLength(chunk, 'utf8')
+  if (state.maxJsonContentBytes !== undefined && state.collectedBytes > state.maxJsonContentBytes) {
+    state.contentLimitExceeded = true
+    return
+  }
+  bucket.push(chunk)
+}
+
 function applyContentDelta(state: OpenAiBridgeState, data: Record<string, unknown>): string[] {
   const delta = data.delta as Record<string, unknown> | undefined
-  if (delta?.type !== 'text_delta' || typeof delta.text !== 'string' || !delta.text) return []
-  state.textParts.push(delta.text)
-  const chunkDelta = state.sentRole ? { content: delta.text } : { role: 'assistant', content: delta.text }
-  state.sentRole = true
-  return [formatOpenAiChunk(state, chunkDelta, null)]
+  if (delta?.type === 'text_delta' && typeof delta.text === 'string' && delta.text) {
+    recordCollectedPart(state, state.textParts, delta.text)
+    if (!state.collectParts) {
+      const chunkDelta = state.sentRole ? { content: delta.text } : { role: 'assistant', content: delta.text }
+      state.sentRole = true
+      return [formatOpenAiChunk(state, chunkDelta, null)]
+    }
+    return []
+  }
+  if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string' && delta.thinking) {
+    recordCollectedPart(state, state.reasoningParts, delta.thinking)
+    if (!state.collectParts) {
+      const chunkDelta = state.sentRole
+        ? { reasoning_content: delta.thinking }
+        : { role: 'assistant', reasoning_content: delta.thinking }
+      state.sentRole = true
+      return [formatOpenAiChunk(state, chunkDelta, null)]
+    }
+    return []
+  }
+  return []
 }
 
 function applyMessageDelta(state: OpenAiBridgeState, data: Record<string, unknown>): void {
@@ -304,44 +475,83 @@ function parseErrorJson(raw: Buffer, status: number): Record<string, unknown> {
   }
 }
 
+interface ActiveVisitorCallContext {
+  signal: AbortSignal
+  onActivity: () => void
+}
+
+function appendNormalizedSseChunk(
+  state: { buf: string; pendingCr: boolean },
+  decoded: string,
+): boolean {
+  const combined = state.pendingCr ? `\r${decoded}` : decoded
+  if (combined.endsWith('\r')) {
+    state.pendingCr = true
+    state.buf += combined.slice(0, -1).replace(/\r\n/g, '\n')
+  } else {
+    state.pendingCr = false
+    state.buf += combined.replace(/\r\n/g, '\n')
+  }
+  return Buffer.byteLength(state.buf, 'utf8') <= MAX_SSE_EVENT_BUFFER_BYTES
+}
+
 async function* convertAnthropicStreamToOpenAi(
   res: MemoryProxyResponse,
   state: OpenAiBridgeState,
   proxyDone: Promise<void>,
   cleanupAbort: () => void,
+  abortInternal: () => void,
+  isTimedOut: () => boolean,
 ): AsyncGenerator<string> {
   const decoder = new TextDecoder('utf-8')
-  let buf = ''
+  const frameBuf = { buf: '', pendingCr: false }
   try {
     for await (const chunk of res) {
-      buf += decoder.decode(chunk, { stream: true }).replace(/\r\n/g, '\n')
-      let sep = buf.indexOf('\n\n')
+      if (!appendNormalizedSseChunk(frameBuf, decoder.decode(chunk, { stream: true }))) {
+        state.streamError = 'upstream SSE frame exceeded size limit'
+        abortInternal()
+        yield `event: error\ndata: ${JSON.stringify({ error: { code: 'UPSTREAM_STREAM_INTERRUPTED', message: state.streamError } })}\n\n`
+        return
+      }
+      let sep = frameBuf.buf.indexOf('\n\n')
       while (sep >= 0) {
-        const parsed = parseAnthropicSseBlock(buf.slice(0, sep))
-        buf = buf.slice(sep + 2)
+        const parsed = parseAnthropicSseBlock(frameBuf.buf.slice(0, sep))
+        frameBuf.buf = frameBuf.buf.slice(sep + 2)
         if (parsed) {
           for (const frame of applyAnthropicEvent(state, parsed)) yield frame
           if (state.streamError) {
+            abortInternal()
             yield `event: error\ndata: ${JSON.stringify({ error: { code: 'UPSTREAM_STREAM_INTERRUPTED', message: state.streamError } })}\n\n`
             return
           }
         }
-        sep = buf.indexOf('\n\n')
+        sep = frameBuf.buf.indexOf('\n\n')
       }
     }
-    const tail = (buf + decoder.decode()).trim()
+    if (isTimedOut()) {
+      yield `event: error\ndata: ${JSON.stringify({ error: { code: 'UPSTREAM_TIMEOUT', message: '访客 AI 响应超时' } })}\n\n`
+      return
+    }
+    if (res.destroyed) return
+    const tail = `${frameBuf.buf}${frameBuf.pendingCr ? '\r' : ''}${decoder.decode()}`.replace(/\r\n/g, '\n').trim()
     const last = tail ? parseAnthropicSseBlock(tail) : null
     if (last) {
       for (const frame of applyAnthropicEvent(state, last)) yield frame
       if (state.streamError) {
+        abortInternal()
         yield `event: error\ndata: ${JSON.stringify({ error: { code: 'UPSTREAM_STREAM_INTERRUPTED', message: state.streamError } })}\n\n`
         return
       }
+    }
+    if (isTimedOut()) {
+      yield `event: error\ndata: ${JSON.stringify({ error: { code: 'UPSTREAM_TIMEOUT', message: '访客 AI 响应超时' } })}\n\n`
+      return
     }
     if (res.destroyed) return
     yield formatOpenAiChunk(state, {}, state.finishReason, true)
     yield 'data: [DONE]\n\n'
   } finally {
+    if (!res.writableEnded && !res.destroyed) abortInternal()
     cleanupAbort()
     await proxyDone.catch(() => undefined)
   }
@@ -351,7 +561,7 @@ function buildVisitorProxyHandler(
   deps: SiteVisitorAiAdapterDeps,
   reqToUserId: WeakMap<IncomingMessage, number>,
   reqToSignal: WeakMap<IncomingMessage, AbortSignal>,
-  activeSignalStore: AsyncLocalStorage<AbortSignal | undefined>,
+  activeContextStore: AsyncLocalStorage<ActiveVisitorCallContext | undefined>,
   log: Logger,
 ) {
   const identityToAbort = new WeakMap<ProxyIdentity, { req: IncomingMessage; signal?: AbortSignal }>()
@@ -384,15 +594,36 @@ function buildVisitorProxyHandler(
     },
   }
   const baseFetch = deps.fetchImpl ?? fetch
-  const abortAwareFetch: typeof fetch = (input, init) => {
-    const extSignal = activeSignalStore.getStore()
+  const abortAwareFetch: typeof fetch = async (input, init) => {
+    const ctx = activeContextStore.getStore()
+    const extSignal = ctx?.signal
     if (extSignal?.aborted) {
-      return Promise.reject(new DOMException('The operation was aborted', 'AbortError'))
+      throw new DOMException('The operation was aborted', 'AbortError')
     }
-    if (!extSignal) return baseFetch(input, init)
-    const signals = [init?.signal, extSignal].filter((s): s is AbortSignal => Boolean(s))
-    const mergedSignal = signals.length > 1 ? AbortSignal.any(signals) : signals[0]
-    return baseFetch(input, { ...init, signal: mergedSignal })
+    const resp = !extSignal
+      ? await baseFetch(input, init)
+      : await baseFetch(input, {
+        ...init,
+        signal: (() => {
+          const signals = [init?.signal, extSignal].filter((s): s is AbortSignal => Boolean(s))
+          return signals.length > 1 ? AbortSignal.any(signals) : signals[0]
+        })(),
+      })
+    if (!ctx?.onActivity) return resp
+    ctx.onActivity()
+    if (!resp.body) return resp
+    const onActivity = ctx.onActivity
+    const tapped = resp.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        onActivity()
+        controller.enqueue(chunk)
+      },
+    }))
+    return new Response(tapped, {
+      status: resp.status,
+      statusText: resp.statusText,
+      headers: resp.headers,
+    })
   }
   const staticKeys = deps.staticProviderKeys ?? (deps.cfg ? staticProviderKeysFromConfig(deps.cfg) : undefined)
   const platformSecret = deps.cfg?.PLATFORM_HMAC_SECRET
@@ -425,37 +656,89 @@ async function collectOpenAiJsonResult(
   state: OpenAiBridgeState,
   proxyDone: Promise<void>,
   cleanupAbort: () => void,
+  abortInternal: () => void,
+  isTimedOut: () => boolean,
+  isClientAborted: () => boolean,
 ): Promise<SiteVisitorAiResult> {
+  const decoder = new TextDecoder('utf-8')
+  const frameBuf = { buf: '', pendingCr: false }
   try {
-    const rawSse = (await readAllBuffers(fakeRes)).toString('utf8').replace(/\r\n/g, '\n')
-    for (const block of rawSse.split('\n\n')) {
-      const parsed = parseAnthropicSseBlock(block)
-      if (parsed) applyAnthropicEvent(state, parsed)
+    for await (const chunk of fakeRes) {
+      if (!appendNormalizedSseChunk(frameBuf, decoder.decode(chunk, { stream: true }))) {
+        state.streamError = 'upstream SSE frame exceeded size limit'
+        abortInternal()
+        break
+      }
+      let sep = frameBuf.buf.indexOf('\n\n')
+      while (sep >= 0) {
+        const parsed = parseAnthropicSseBlock(frameBuf.buf.slice(0, sep))
+        frameBuf.buf = frameBuf.buf.slice(sep + 2)
+        if (parsed) {
+          applyAnthropicEvent(state, parsed)
+          if (state.contentLimitExceeded || state.streamError) {
+            abortInternal()
+            break
+          }
+        }
+        sep = frameBuf.buf.indexOf('\n\n')
+      }
+      if (state.contentLimitExceeded || state.streamError) break
+    }
+    if (!state.contentLimitExceeded && !state.streamError && !isTimedOut() && !isClientAborted() && !fakeRes.destroyed) {
+      const tail = `${frameBuf.buf}${frameBuf.pendingCr ? '\r' : ''}${decoder.decode()}`.replace(/\r\n/g, '\n').trim()
+      const last = tail ? parseAnthropicSseBlock(tail) : null
+      if (last) applyAnthropicEvent(state, last)
     }
   } finally {
+    if (!fakeRes.writableEnded && !fakeRes.destroyed) abortInternal()
     cleanupAbort()
     await proxyDone
   }
+  if (state.contentLimitExceeded) {
+    return {
+      kind: 'json', status: 502,
+      body: { error: { code: 'VISITOR_AI_RESPONSE_TOO_LARGE', message: '非流式响应内容超过大小上限，请改用 stream: true' } },
+    }
+  }
+  if (isTimedOut()) {
+    return { kind: 'json', status: 504, body: { error: { code: 'UPSTREAM_TIMEOUT', message: '访客 AI 响应超时' } } }
+  }
+  if (isClientAborted()) {
+    return { kind: 'json', status: 499, body: { error: { code: 'CLIENT_ABORTED', message: '访客请求已取消' } } }
+  }
   if (state.streamError) {
     return { kind: 'json', status: 502, body: { error: { code: 'UPSTREAM_STREAM_INTERRUPTED', message: state.streamError } } }
+  }
+  const reasoningContent = state.reasoningParts.join('')
+  const message: Record<string, unknown> = {
+    role: 'assistant',
+    content: state.textParts.join(''),
+    ...(reasoningContent ? { reasoning_content: reasoningContent } : {}),
   }
   return {
     kind: 'json', status: 200,
     body: {
       id: state.chatId, object: 'chat.completion', created: state.created, model: state.model,
-      choices: [{ index: 0, message: { role: 'assistant', content: state.textParts.join('') }, finish_reason: state.finishReason }],
+      choices: [{ index: 0, message, finish_reason: state.finishReason }],
       usage: { prompt_tokens: state.inputTokens, completion_tokens: state.outputTokens, total_tokens: state.inputTokens + state.outputTokens },
     },
   }
+}
+
+interface VisitorChatRuntimeOpts {
+  defaultModel: string
+  highWaterMarkBytes?: number
+  idleTimeoutMs: number
+  maxWallMs: number
+  maxJsonContentBytes: number
 }
 
 async function executeVisitorChat(
   proxyHandler: ReturnType<typeof makeAnthropicProxyHandler>,
   reqToUserId: WeakMap<IncomingMessage, number>,
   reqToSignal: WeakMap<IncomingMessage, AbortSignal>,
-  activeSignalStore: AsyncLocalStorage<AbortSignal | undefined>,
-  defaultModel: string,
-  highWaterMarkBytes: number | undefined,
+  activeContextStore: AsyncLocalStorage<ActiveVisitorCallContext | undefined>,
+  opts: VisitorChatRuntimeOpts,
   log: Logger,
   req: SiteVisitorAiRequest,
   signal?: AbortSignal,
@@ -464,27 +747,61 @@ async function executeVisitorChat(
     return { kind: 'json', status: 499, body: { error: { code: 'CLIENT_ABORTED', message: '访客请求已取消' } } }
   }
   const requestId = `siteai_${randomUUID().replace(/-/g, '')}`
-  const anthropicBody = buildAnthropicMessagesBody(req, defaultModel)
+  const anthropicBody = buildAnthropicMessagesBody(req, opts.defaultModel)
   const fakeReq = createMemoryProxyReq(JSON.stringify(anthropicBody), requestId)
-  const fakeRes = new MemoryProxyResponse(highWaterMarkBytes)
-  reqToUserId.set(fakeReq, req.visitorUserId)
-  if (signal) reqToSignal.set(fakeReq, signal)
-  const onAbort = () => {
+  const effectiveAc = new AbortController()
+  let timedOut = false
+  let cleanedUp = false
+  let idleTimer: ReturnType<typeof setTimeout> | null = null
+  let wallTimer: ReturnType<typeof setTimeout> | null = null
+
+  const triggerAbort = () => {
+    if (!effectiveAc.signal.aborted) effectiveAc.abort()
     Object.defineProperty(fakeReq, 'aborted', { value: true, writable: true, configurable: true })
     fakeReq.emit('aborted')
     fakeRes.destroy()
   }
-  if (signal?.aborted) onAbort()
-  else signal?.addEventListener('abort', onAbort, { once: true })
-  const cleanupAbort = () => { signal?.removeEventListener('abort', onAbort) }
+  const triggerTimeout = () => {
+    if (cleanedUp || effectiveAc.signal.aborted) return
+    timedOut = true
+    triggerAbort()
+  }
+  const resetIdleTimer = () => {
+    if (cleanedUp || effectiveAc.signal.aborted) return
+    if (idleTimer) clearTimeout(idleTimer)
+    idleTimer = setTimeout(triggerTimeout, opts.idleTimeoutMs)
+    idleTimer.unref()
+  }
 
-  const proxyDone = activeSignalStore
-    .run(signal, () =>
+  const fakeRes = new MemoryProxyResponse(opts.highWaterMarkBytes, resetIdleTimer)
+  reqToUserId.set(fakeReq, req.visitorUserId)
+  reqToSignal.set(fakeReq, effectiveAc.signal)
+  const onClientAbort = () => triggerAbort()
+  if (signal?.aborted) onClientAbort()
+  else signal?.addEventListener('abort', onClientAbort, { once: true })
+  const cleanupAbort = () => {
+    cleanedUp = true
+    if (idleTimer) { clearTimeout(idleTimer); idleTimer = null }
+    if (wallTimer) { clearTimeout(wallTimer); wallTimer = null }
+    signal?.removeEventListener('abort', onClientAbort)
+  }
+
+  resetIdleTimer()
+  wallTimer = setTimeout(triggerTimeout, opts.maxWallMs)
+  wallTimer.unref()
+
+  const proxyDone = activeContextStore
+    .run({ signal: effectiveAc.signal, onActivity: resetIdleTimer }, () =>
       proxyHandler(fakeReq, asServerResponse(fakeRes), { hostUuid: 'sites-visitor-ai', boundIp: '127.0.0.1' }),
     )
     .catch((err: unknown) => {
-      if ((err instanceof IdentityError && err.code === 'CLIENT_ABORTED') || signal?.aborted) {
+      if ((err instanceof IdentityError && err.code === 'CLIENT_ABORTED') || effectiveAc.signal.aborted) {
         if (fakeRes.headersSent) { fakeRes.end(); return }
+        if (timedOut) {
+          fakeRes.writeHead(504, { 'content-type': 'application/json; charset=utf-8' })
+          fakeRes.end(JSON.stringify({ error: { code: 'UPSTREAM_TIMEOUT', message: '访客 AI 响应超时' }, request_id: requestId }))
+          return
+        }
         fakeRes.writeHead(499, { 'content-type': 'application/json; charset=utf-8' })
         fakeRes.end(JSON.stringify({ error: { code: 'CLIENT_ABORTED', message: '访客请求已取消' }, request_id: requestId }))
         return
@@ -496,6 +813,11 @@ async function executeVisitorChat(
     })
 
   await Promise.race([fakeRes.headersReady, proxyDone])
+  if (timedOut) {
+    cleanupAbort()
+    await proxyDone
+    return { kind: 'json', status: 504, body: { error: { code: 'UPSTREAM_TIMEOUT', message: '访客 AI 响应超时' } } }
+  }
   if (signal?.aborted || fakeRes.destroyed) {
     cleanupAbort()
     await proxyDone
@@ -507,28 +829,43 @@ async function executeVisitorChat(
     await proxyDone
     return { kind: 'json', status: fakeRes.statusCode, body: parseErrorJson(rawErr, fakeRes.statusCode) }
   }
+  resetIdleTimer()
   const state: OpenAiBridgeState = {
     chatId: `chatcmpl-${requestId}`, created: Math.floor(Date.now() / 1000), model: String(anthropicBody.model),
-    sentRole: false, textParts: [], finishReason: 'stop', inputTokens: 0, outputTokens: 0,
+    sentRole: false, collectParts: !req.stream, textParts: [], reasoningParts: [],
+    collectedBytes: 0, maxJsonContentBytes: opts.maxJsonContentBytes,
+    finishReason: 'stop', inputTokens: 0, outputTokens: 0,
   }
   if (req.stream) {
-    return { kind: 'sse', status: 200, stream: convertAnthropicStreamToOpenAi(fakeRes, state, proxyDone, cleanupAbort) }
+    return {
+      kind: 'sse', status: 200,
+      stream: convertAnthropicStreamToOpenAi(fakeRes, state, proxyDone, cleanupAbort, triggerAbort, () => timedOut),
+    }
   }
-  return collectOpenAiJsonResult(fakeRes, state, proxyDone, cleanupAbort)
+  return collectOpenAiJsonResult(
+    fakeRes, state, proxyDone, cleanupAbort, triggerAbort,
+    () => timedOut, () => Boolean(signal?.aborted),
+  )
 }
 
 export function createSiteVisitorAiPort(deps: SiteVisitorAiAdapterDeps): SiteVisitorAiPort {
   const log = (deps.logger ?? rootLogger).child({ subsys: 'siteVisitorAi' })
-  const defaultModel = deps.defaultModel ?? DEFAULT_VISITOR_AI_MODEL
+  const opts: VisitorChatRuntimeOpts = {
+    defaultModel: deps.defaultModel ?? DEFAULT_VISITOR_AI_MODEL,
+    highWaterMarkBytes: deps.responseHighWaterMarkBytes,
+    idleTimeoutMs: deps.idleTimeoutMs ?? VISITOR_AI_IDLE_TIMEOUT_MS,
+    maxWallMs: deps.maxWallMs ?? VISITOR_AI_MAX_WALL_MS,
+    maxJsonContentBytes: deps.maxJsonContentBytes ?? VISITOR_AI_MAX_JSON_CONTENT_BYTES,
+  }
   const reqToUserId = new WeakMap<IncomingMessage, number>()
   const reqToSignal = new WeakMap<IncomingMessage, AbortSignal>()
-  const activeSignalStore = new AsyncLocalStorage<AbortSignal | undefined>()
-  const proxyHandler = buildVisitorProxyHandler(deps, reqToUserId, reqToSignal, activeSignalStore, log)
+  const activeContextStore = new AsyncLocalStorage<ActiveVisitorCallContext | undefined>()
+  const proxyHandler = buildVisitorProxyHandler(deps, reqToUserId, reqToSignal, activeContextStore, log)
   return {
     invokeChat: (req, signal) =>
       executeVisitorChat(
-        proxyHandler, reqToUserId, reqToSignal, activeSignalStore,
-        defaultModel, deps.responseHighWaterMarkBytes, log, req, signal,
+        proxyHandler, reqToUserId, reqToSignal, activeContextStore,
+        opts, log, req, signal,
       ),
   }
 }

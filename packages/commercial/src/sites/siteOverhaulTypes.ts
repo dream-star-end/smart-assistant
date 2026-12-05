@@ -166,6 +166,15 @@ export interface SiteVisitorAiMessage {
   content: string
 }
 
+export type SiteVisitorAiReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+
+export type SiteVisitorAiThinking =
+  | { type: 'disabled' }
+  | { type: 'adaptive' }
+  | { type: 'enabled'; budget_tokens?: number }
+
+export const SITE_VISITOR_MAX_TOKENS_CEILING = 1_048_576
+
 export interface SiteVisitorAiRequest {
   slug: string
   siteId: string
@@ -176,6 +185,8 @@ export interface SiteVisitorAiRequest {
   stream?: boolean
   maxTokens?: number
   temperature?: number
+  thinking?: SiteVisitorAiThinking
+  reasoningEffort?: SiteVisitorAiReasoningEffort
 }
 
 export type SiteVisitorAiResult =
@@ -691,11 +702,38 @@ export function parseVisitorAiMessages(raw: unknown): SiteVisitorAiMessage[] {
   return out
 }
 
+const VALID_REASONING_EFFORTS = new Set<SiteVisitorAiReasoningEffort>(['low', 'medium', 'high', 'xhigh', 'max'])
+
+function parseVisitorAiThinking(raw: unknown): SiteVisitorAiThinking | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new SitesError('INVALID_INPUT', 'thinking 必须是对象', 400)
+  }
+  const obj = raw as Record<string, unknown>
+  if (obj.type === 'disabled') return { type: 'disabled' }
+  if (obj.type === 'adaptive') return { type: 'adaptive' }
+  if (obj.type === 'enabled') {
+    if (obj.budget_tokens === undefined || obj.budget_tokens === null) {
+      return { type: 'enabled' }
+    }
+    if (typeof obj.budget_tokens !== 'number' || !Number.isFinite(obj.budget_tokens) || obj.budget_tokens < 1) {
+      throw new SitesError('INVALID_INPUT', 'thinking.budget_tokens 必须是正数', 400)
+    }
+    return {
+      type: 'enabled',
+      budget_tokens: Math.max(1, Math.min(SITE_VISITOR_MAX_TOKENS_CEILING, Math.trunc(obj.budget_tokens))),
+    }
+  }
+  throw new SitesError('INVALID_INPUT', 'thinking.type 仅支持 disabled / adaptive / enabled', 400)
+}
+
 export function parseVisitorAiParams(body: Record<string, unknown>): {
   messages: SiteVisitorAiMessage[]
   model?: string
   maxTokens?: number
   temperature?: number
+  thinking?: SiteVisitorAiThinking
+  reasoningEffort?: SiteVisitorAiReasoningEffort
   stream: boolean
 } {
   const messages = parseVisitorAiMessages(body.messages)
@@ -707,12 +745,12 @@ export function parseVisitorAiParams(body: Record<string, unknown>): {
     model = body.model.trim()
   }
   let maxTokens: number | undefined
-  const rawMax = body.maxTokens ?? body.max_tokens
+  const rawMax = body.maxTokens ?? body.max_tokens ?? body.max_completion_tokens
   if (rawMax !== undefined && rawMax !== null) {
     if (typeof rawMax !== 'number' || !Number.isFinite(rawMax)) {
       throw new SitesError('INVALID_INPUT', 'max_tokens 必须是数字', 400)
     }
-    maxTokens = Math.max(1, Math.min(4096, Math.trunc(rawMax)))
+    maxTokens = Math.max(1, Math.min(SITE_VISITOR_MAX_TOKENS_CEILING, Math.trunc(rawMax)))
   }
   let temperature: number | undefined
   if (body.temperature !== undefined && body.temperature !== null) {
@@ -721,5 +759,14 @@ export function parseVisitorAiParams(body: Record<string, unknown>): {
     }
     temperature = Math.max(0, Math.min(2, body.temperature))
   }
-  return { messages, model, maxTokens, temperature, stream: body.stream === true }
+  const thinking = parseVisitorAiThinking(body.thinking)
+  let reasoningEffort: SiteVisitorAiReasoningEffort | undefined
+  const rawEffort = body.reasoningEffort ?? body.reasoning_effort
+  if (rawEffort !== undefined && rawEffort !== null && rawEffort !== '') {
+    if (typeof rawEffort !== 'string' || !VALID_REASONING_EFFORTS.has(rawEffort.trim() as SiteVisitorAiReasoningEffort)) {
+      throw new SitesError('INVALID_INPUT', 'reasoning_effort 仅支持 low / medium / high / xhigh / max', 400)
+    }
+    reasoningEffort = rawEffort.trim() as SiteVisitorAiReasoningEffort
+  }
+  return { messages, model, maxTokens, temperature, thinking, reasoningEffort, stream: body.stream === true }
 }
