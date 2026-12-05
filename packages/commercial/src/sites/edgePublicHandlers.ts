@@ -16,7 +16,6 @@ import type { EdgeRealtimeHub } from './edgeRealtimeHub.js'
 import { sharedSandboxAdmission } from './edgeSandbox.js'
 import type { StoredSiteMeta } from './edgeServerHandlers.js'
 import {
-  SANDBOX_MAX_API_TIMEOUT_MS,
   buildRobotsTxtContent,
   isInternalCronApiPath,
   renderStatusHtml,
@@ -28,6 +27,18 @@ import { type SitePreviewTokenPayload, SitesError } from './types.js'
 
 const MAX_EVENT_BODY_BYTES = 4 * 1024
 const MAX_VISITOR_AI_BODY_BYTES = 256 * 1024
+const VISITOR_AI_IDLE_TIMEOUT_MS = 120_000
+/** Strictly below control-plane preCheck's 300s default reservation TTL. */
+const VISITOR_AI_MAX_WALL_TIMEOUT_MS = 270_000
+
+function isVisitorAiStreamRequest(body: Buffer): boolean {
+  try {
+    const parsed = JSON.parse(body.toString('utf8')) as { stream?: unknown }
+    return parsed?.stream === true
+  } catch {
+    return false
+  }
+}
 
 export interface PublicSiteRequestCtx {
   slug: string
@@ -118,6 +129,7 @@ async function handlePublicVisitorAiProxy(
     return
   }
   const aiBody = await readBodyLimited(req, MAX_VISITOR_AI_BODY_BYTES)
+  const wantStream = isVisitorAiStreamRequest(aiBody)
   const startedAt = Date.now()
   const upstreamStatus = await proxyControlPlaneStreamingPost({
     targetUrl: `${ctx.controlPlaneOrigin}/api/sites/${encodeURIComponent(ctx.slug)}/visitor-ai`,
@@ -128,7 +140,9 @@ async function handlePublicVisitorAiProxy(
     origin: `https://${ctx.slug}.${ctx.baseDomain}`,
     res,
     noIndex: ctx.noIndex,
-    timeoutMs: SANDBOX_MAX_API_TIMEOUT_MS,
+    // Non-streaming JSON waits for control-plane completion before first byte; control-plane enforces real model-activity idle timeout (120s) + 270s wall cap.
+    timeoutMs: wantStream ? VISITOR_AI_IDLE_TIMEOUT_MS : VISITOR_AI_MAX_WALL_TIMEOUT_MS + 10_000,
+    maxWallMs: wantStream ? VISITOR_AI_MAX_WALL_TIMEOUT_MS : VISITOR_AI_MAX_WALL_TIMEOUT_MS + 10_000,
   })
   ctx.logsRing.recordHttp({
     slug: ctx.slug,

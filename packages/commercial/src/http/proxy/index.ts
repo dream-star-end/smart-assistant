@@ -328,6 +328,12 @@ export function buildProxyJournalCtxJson(args: {
   };
 }
 
+function computeReservationTtlSec(routeKind: string, maxTokens: number): number | undefined {
+  if (routeKind === "box") return BOX_TOOL_MAX_WALL_MS / 1000 + 300;
+  if (maxTokens > 200_000) return 900;
+  return undefined;
+}
+
 // ─── handler 工厂 ─────────────────────────────────────────────────────────
 
 export function makeAnthropicProxyHandler(
@@ -1452,12 +1458,12 @@ export function makeAnthropicProxyHandler(
         // balance > 0 即放行;余额 < 估算 cost 时 cap 到 balance(drain-to-zero by cap-to-balance)。
         // 真实 cost 由 finalize 阶段已有的 clamp 路径吃(settleUsageAndLedger)。
         stageTiming("precheck_started");
+        const reservationTtlSec = computeReservationTtlSec(route.kind, body.max_tokens);
         settlement = await openSettlementUnit(deps.preCheckRedis, {
           userId: uid,
           requestId,
           maxCost: totalMaxCost,
-          ...(route.kind === "box"
-            ? { ttlSeconds: BOX_TOOL_MAX_WALL_MS / 1000 + 300 } : {}),
+          ...(reservationTtlSec !== undefined ? { ttlSeconds: reservationTtlSec } : {}),
         }, userLog);
         openedSettlement = settlement;
       } catch (err) {

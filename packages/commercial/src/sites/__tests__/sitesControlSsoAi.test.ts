@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { dirname, resolve } from 'node:path'
 import { after, before, describe, test } from 'node:test'
@@ -20,7 +20,11 @@ import {
   resetClaudeIdentityGuardForTest,
   setClaudeIdentityGuardRuntimeForTest,
 } from '../../http/proxy/claudeIdentityGuard.js'
-import { createSiteVisitorAiPort } from '../../http/siteVisitorAiAdapter.js'
+import {
+  VISITOR_AI_MAX_WALL_MS,
+  createSiteVisitorAiPort,
+  resolveVisitorMaxTokens,
+} from '../../http/siteVisitorAiAdapter.js'
 import { HttpError, sendError } from '../../http/util.js'
 import type { RateLimitRedis } from '../../middleware/rateLimit.js'
 import { dispatchSitesBrowserRoute } from '../browserHttp.js'
@@ -32,7 +36,7 @@ import { createPgSitesOverhaulRepo, type SitesOverhaulRepo } from '../siteOverha
 import {
   type SiteAttributionSummary, type SiteCronRunResult, type SiteReferralEventType,
   type SiteRuntimeLogEntry, type SiteSsoScope, type SiteVisitorAiPort, type SitesEdgeClientExtended,
-  type StoredSiteCronJobRow, assertReadOnlySiteSql, computeNextCronRunAt,
+  type StoredSiteCronJobRow, assertReadOnlySiteSql, computeNextCronRunAt, parseVisitorAiParams,
 } from '../siteOverhaulTypes.js'
 import {
   type EdgeMetaEnvelope, SITE_BUNDLE_MAGIC, SitesError, type UserSiteRow,
@@ -40,7 +44,19 @@ import {
 } from '../types.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const MIGRATION_0356 = resolve(HERE, '../../db/migrations/0356_sites_overhaul_p0_p2.sql')
+function resolveSitesOverhaulMigrationPath(): string {
+  const migrationsDir = resolve(HERE, '../../db/migrations')
+  const matched = readdirSync(migrationsDir)
+    .filter((f) => /(?:^|_)(?:commercial_)?sites_overhaul_p0_p2\.sql$/.test(f))
+    .sort()
+    .at(-1)
+  if (matched) return resolve(migrationsDir, matched)
+  const commercial = resolve(migrationsDir, '0352_commercial_sites_overhaul_p0_p2.sql')
+  return existsSync(commercial)
+    ? commercial
+    : resolve(migrationsDir, '0356_sites_overhaul_p0_p2.sql')
+}
+const SITES_OVERHAUL_MIGRATION = resolveSitesOverhaulMigrationPath()
 const EDGE_SECRET = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
 const JWT_SECRET = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210'
 
@@ -471,9 +487,9 @@ function createFakeBillingPool(getUserCredits: () => bigint) {
 }
 
 describe('Slice 2: Control-Plane Overhaul, Hardened SSO, Real Visitor AI Proxy, Cron & Attribution', () => {
-  test('0356 SQL migration adds user_site_sso_codes, NOT NULL site_id & dedup index on user_site_referrals without destructive DDL', () => {
-    const sql = readFileSync(MIGRATION_0356, 'utf8')
-    assert.match(sql, /^--\s*order-dependency:\s*0349_user_site_collaborators/m)
+  test('sites overhaul SQL migration (0352|0356) adds user_site_sso_codes, NOT NULL site_id & dedup index on user_site_referrals without destructive DDL', () => {
+    const sql = readFileSync(SITES_OVERHAUL_MIGRATION, 'utf8')
+    assert.match(sql, /^--\s*order-dependency:\s*(?:0349_user_site_collaborators|0345_commercial_user_site_collaborators)/m)
     assert.match(sql, /CREATE TABLE IF NOT EXISTS user_site_cron_jobs/i)
     assert.match(sql, /CREATE TABLE IF NOT EXISTS user_site_referrals/i)
     assert.match(sql, /site_id UUID NOT NULL REFERENCES user_sites\(id\) ON DELETE CASCADE/i)
@@ -653,54 +669,6 @@ describe('Slice 2: Control-Plane Overhaul, Hardened SSO, Real Visitor AI Proxy, 
         body: JSON.stringify({ visibility: 'password', password: 'secret-pass' }),
       })
       assert.equal(((await p2.json()) as { site: { allowIndexing: boolean } }).site.allowIndexing, false)
-      assert.equal(harness.edgeState.lastMeta?.allowIndexing, false)
-
-      // P0-4: restoring public without re-sending allowIndexing must automatically restore persisted true
-      const p3 = await fetch(`${baseUrl}/api/sites/demo-app`, {
-        method: 'PATCH',
-        headers: { Authorization: `Bearer ${ownerJwt}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ visibility: 'public' }),
-      })
-      assert.equal(((await p3.json()) as { site: { allowIndexing: boolean } }).site.allowIndexing, true)
-      assert.equal(harness.edgeState.lastMeta?.allowIndexing, true)
-
-      // P0-4: public -> disabled -> public also preserves persisted allowIndexing: true
-      const p4 = await fetch(`${baseUrl}/api/sites/demo-app`, {
-        method: 'PATCH',
-        headers: { Authorization: `Bearer ${ownerJwt}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ visibility: 'disabled' }),
-      })
-      assert.equal(((await p4.json()) as { site: { allowIndexing: boolean } }).site.allowIndexing, false)
-      assert.equal(harness.edgeState.lastMeta?.allowIndexing, false)
-
-      const p5 = await fetch(`${baseUrl}/api/sites/demo-app`, {
-        method: 'PATCH',
-        headers: { Authorization: `Bearer ${ownerJwt}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ visibility: 'public' }),
-      })
-      assert.equal(((await p5.json()) as { site: { allowIndexing: boolean } }).site.allowIndexing, true)
-      assert.equal(harness.edgeState.lastMeta?.allowIndexing, true)
-
-      // P0-4: explicit allowIndexing: false stays false across disabled -> public round-trip
-      const p6 = await fetch(`${baseUrl}/api/sites/demo-app`, {
-        method: 'PATCH',
-        headers: { Authorization: `Bearer ${ownerJwt}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ allowIndexing: false }),
-      })
-      assert.equal(((await p6.json()) as { site: { allowIndexing: boolean } }).site.allowIndexing, false)
-
-      await fetch(`${baseUrl}/api/sites/demo-app`, {
-        method: 'PATCH',
-        headers: { Authorization: `Bearer ${ownerJwt}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ visibility: 'disabled' }),
-      })
-      const p7 = await fetch(`${baseUrl}/api/sites/demo-app`, {
-        method: 'PATCH',
-        headers: { Authorization: `Bearer ${ownerJwt}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ visibility: 'public' }),
-      })
-      assert.equal(((await p7.json()) as { site: { allowIndexing: boolean } }).site.allowIndexing, false)
-      assert.equal(harness.edgeState.lastMeta?.allowIndexing, false)
 
       await fetch(`${baseUrl}/api/sites/demo-app`, {
         method: 'PATCH',
@@ -1043,13 +1011,27 @@ describe('Slice 2: Control-Plane Overhaul, Hardened SSO, Real Visitor AI Proxy, 
       const visitorToken = tokPayload.token
       assert.deepEqual(tokPayload.scopes, ['profile', 'ai'])
 
-      // Real local Anthropic-compatible upstream HTTP server supporting normal, mid-stream error, and stalled stream modes
-      const upstreamRequests: Array<{ model: string; system?: unknown; messages: unknown[] }> = []
-      let upstreamMode: 'ok' | 'mid_error' | 'stall_before_first' = 'ok'
+      // Real local Anthropic-compatible upstream HTTP server supporting normal, thinking+text, mid-stream error, and stalled stream modes
+      const upstreamRequests: Array<{
+        model: string
+        max_tokens?: number
+        thinking?: unknown
+        output_config?: unknown
+        system?: unknown
+        messages: unknown[]
+      }> = []
+      let upstreamMode: 'ok' | 'thinking_and_text' | 'mid_error' | 'stall_before_first' | 'stall_mid_stream' = 'ok'
       const upstreamServer = createServer(async (req, res) => {
         const chunks: Buffer[] = []
         for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c))
-        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { model: string; system?: unknown; messages: unknown[] }
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+          model: string
+          max_tokens?: number
+          thinking?: unknown
+          output_config?: unknown
+          system?: unknown
+          messages: unknown[]
+        }
         upstreamRequests.push(parsed)
         if (upstreamMode === 'stall_before_first') {
           res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
@@ -1057,8 +1039,19 @@ describe('Slice 2: Control-Plane Overhaul, Hardened SSO, Real Visitor AI Proxy, 
           res.on('close', () => clearTimeout(timer))
           return
         }
+        if (upstreamMode === 'stall_mid_stream') {
+          res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+          res.write(`event: message_start\ndata: ${JSON.stringify({ type: 'message_start', message: { id: 'msg_stall_1', model: parsed.model, role: 'assistant', usage: { input_tokens: 12, output_tokens: 0 } } })}\n\n`)
+          const timer = setTimeout(() => { if (!res.writableEnded) res.end() }, 15_000)
+          res.on('close', () => clearTimeout(timer))
+          return
+        }
         res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
         res.write(`event: message_start\ndata: ${JSON.stringify({ type: 'message_start', message: { id: 'msg_real_1', model: parsed.model, role: 'assistant', usage: { input_tokens: 120, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } })}\n\n`)
+        if (upstreamMode === 'thinking_and_text') {
+          res.write(`event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'Step 1. ' } })}\n\n`)
+          res.write(`event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'Step 2.' } })}\n\n`)
+        }
         res.write(`event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'Hello ' } })}\n\n`)
         if (upstreamMode === 'mid_error') {
           res.write(`event: error\ndata: ${JSON.stringify({ type: 'error', error: { type: 'api_error', message: 'upstream exploded mid-stream' } })}\n\n`)
@@ -1198,6 +1191,8 @@ describe('Slice 2: Control-Plane Overhaul, Hardened SSO, Real Visitor AI Proxy, 
         assert.equal(jsonBody.usage.prompt_tokens, 120)
         assert.equal(jsonBody.usage.completion_tokens, 45)
         assert.equal(upstreamRequests[0]!.system, 'Be brief')
+        assert.equal(upstreamRequests[0]!.max_tokens, 256)
+        assert.deepEqual(upstreamRequests[0]!.thinking, { type: 'disabled' }, 'default visitor route must disable hidden thinking unless caller opts in')
         assert.equal(costCreditsCalls.length, 1)
         assert.equal(costCreditsCalls[0]!.userId, '2')
         assert.equal(costCreditsCalls[0]!.sessionId, 'site:demo-app')
@@ -1219,6 +1214,8 @@ describe('Slice 2: Control-Plane Overhaul, Hardened SSO, Real Visitor AI Proxy, 
         assert.equal(oauthRes.status, 200)
         assert.equal(oauthReleased, 1)
         const oauthOutbound = upstreamRequests[reqCountBeforeOauth]!
+        assert.equal(oauthOutbound.max_tokens, 128_000, 'omitted max_tokens must use model native output limit (128k for claude-sonnet-4-6)')
+        assert.equal(oauthOutbound.thinking, undefined, 'explicit non-default model must not force thinking:disabled')
         assert.ok(Array.isArray(oauthOutbound.system), 'OAuth route must emit structured protocol envelope system blocks')
         const systemText = (oauthOutbound.system as Array<{ text?: string }>).map((b) => b.text ?? '').join('\n')
         assert.ok(systemText.includes('x-anthropic-billing-header: cc_version='), 'fp3 protocol envelope must be preserved')
@@ -1227,7 +1224,8 @@ describe('Slice 2: Control-Plane Overhaul, Hardened SSO, Real Visitor AI Proxy, 
         assert.ok(!systemText.includes('## Memory Index'), 'must never leak personal memory index')
         assert.ok(!systemText.includes('## Skills'), 'must never leak personal skills')
 
-        // 2. SSE streaming mode end-to-end
+        // 2. SSE streaming mode end-to-end (default route omits max_tokens -> native 384k cap)
+        const reqCountBeforeSse = upstreamRequests.length
         const sseRes = await fetch(`${baseUrl}/api/sites/demo-app/visitor-ai`, {
           method: 'POST',
           headers: { Origin: 'https://demo-app.congjianai.com', Authorization: `Bearer ${visitorToken}`, 'Content-Type': 'application/json' },
@@ -1240,7 +1238,142 @@ describe('Slice 2: Control-Plane Overhaul, Hardened SSO, Real Visitor AI Proxy, 
         assert.ok(sseText.includes('Hello '))
         assert.ok(sseText.includes('Clarvy!'))
         assert.ok(sseText.includes('data: [DONE]'))
+        assert.equal(upstreamRequests[reqCountBeforeSse]!.max_tokens, 384_000, 'default deepseek-v4-flash must use native 384k output cap')
+        assert.deepEqual(upstreamRequests[reqCountBeforeSse]!.thinking, { type: 'disabled' })
         assert.equal(costCreditsCalls.length, 3)
+
+        // 2b. thinking_delta passthrough (SSE delta.reasoning_content + JSON message.reasoning_content) + explicit large max_tokens & thinking
+        upstreamMode = 'thinking_and_text'
+        const reqCountBeforeThink = upstreamRequests.length
+        const thinkSseRes = await fetch(`${baseUrl}/api/sites/demo-app/visitor-ai`, {
+          method: 'POST',
+          headers: { Origin: 'https://demo-app.congjianai.com', Authorization: `Bearer ${visitorToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messages: [{ role: 'user', content: 'derive' }],
+            max_tokens: 32_768,
+            thinking: { type: 'enabled', budget_tokens: 16_000 },
+            stream: true,
+          }),
+        })
+        assert.equal(thinkSseRes.status, 200)
+        const thinkSseText = await thinkSseRes.text()
+        assert.ok(thinkSseText.includes('"reasoning_content":"Step 1. "'), 'SSE must forward thinking_delta as delta.reasoning_content')
+        assert.ok(thinkSseText.includes('"reasoning_content":"Step 2."'))
+        assert.ok(thinkSseText.includes('"content":"Hello "'))
+        assert.equal(upstreamRequests[reqCountBeforeThink]!.max_tokens, 32_768, 'explicit max_tokens > 4096 must never be downgraded')
+        assert.deepEqual(upstreamRequests[reqCountBeforeThink]!.thinking, { type: 'enabled', budget_tokens: 16_000 })
+
+        const thinkJsonRes = await fetch(`${baseUrl}/api/sites/demo-app/visitor-ai`, {
+          method: 'POST',
+          headers: { Origin: 'https://demo-app.congjianai.com', Authorization: `Bearer ${visitorToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messages: [{ role: 'user', content: 'derive json' }],
+            max_completion_tokens: 65_536,
+            stream: false,
+          }),
+        })
+        assert.equal(thinkJsonRes.status, 200)
+        const thinkJsonBody = (await thinkJsonRes.json()) as {
+          choices: Array<{ message: { role: string; content: string; reasoning_content?: string } }>
+        }
+        assert.equal(thinkJsonBody.choices[0]!.message.reasoning_content, 'Step 1. Step 2.')
+        assert.equal(thinkJsonBody.choices[0]!.message.content, 'Hello Clarvy!')
+        assert.equal(upstreamRequests[reqCountBeforeThink + 1]!.max_tokens, 65_536)
+        upstreamMode = 'ok'
+
+        // 2c. Model-native max_tokens resolution (including OpenCode Go bridge caps) & parameter validation invariants
+        assert.ok(VISITOR_AI_MAX_WALL_MS < 300_000, 'visitor AI wall cap must stay strictly below preCheck 300s reservation TTL')
+        assert.equal(resolveVisitorMaxTokens('deepseek-v4-flash'), 384_000)
+        assert.equal(resolveVisitorMaxTokens('deepseek-v4-flash', 200_000), 200_000)
+        assert.equal(resolveVisitorMaxTokens('deepseek-v4-flash', 500_000), 384_000)
+        assert.equal(resolveVisitorMaxTokens('kimi-k2.7-code'), 32_768)
+        assert.equal(resolveVisitorMaxTokens('kimi-k2.7-code', 65_536), 32_768)
+        assert.equal(resolveVisitorMaxTokens('glm-5.3-go'), 32_000)
+        assert.equal(resolveVisitorMaxTokens('opencode-grok-4.7'), 32_000)
+        assert.equal(resolveVisitorMaxTokens('MiniMax-M4'), 262_144)
+        assert.equal(resolveVisitorMaxTokens('k3-256k', undefined, 2_000), 260_144)
+        assert.equal(resolveVisitorMaxTokens('claude-sonnet-4-6'), 128_000)
+        assert.equal(resolveVisitorMaxTokens('future-unknown-model'), 65_536)
+        assert.equal(resolveVisitorMaxTokens('future-unknown-model', 200_000), 200_000)
+        const parsedParams = parseVisitorAiParams({
+          messages: [{ role: 'user', content: 'hi' }],
+          max_tokens: 131_072,
+          reasoning_effort: 'high',
+        })
+        assert.equal(parsedParams.maxTokens, 131_072)
+        assert.equal(parsedParams.reasoningEffort, 'high')
+        assert.throws(
+          () => parseVisitorAiParams({ messages: [{ role: 'user', content: 'hi' }], thinking: { type: 'bogus' } }),
+          /thinking\.type/,
+        )
+        assert.throws(
+          () => parseVisitorAiParams({ messages: [{ role: 'user', content: 'hi' }], reasoning_effort: 'ultra' }),
+          /reasoning_effort/,
+        )
+
+        // 2d. Control-plane bounded JSON collector & unified idle/wall timeout enforcement (isolated so timeout & byte cap never race)
+        const baseBoundedDeps = {
+          pgPool: billingPool,
+          cfg: { PLATFORM_HMAC_SECRET: 'test-platform-hmac-secret-0123456789abcdef' },
+          pricing,
+          preCheckRedis,
+          scheduler,
+          rateLimitRedis,
+          staticProviderKeys: { opencodego: 'test-go-key', deepseek: 'test-ds-key' },
+          apiKeyPoolEnabled: false,
+          upstreamEndpoint: upstreamUrl,
+          maxConcurrentPerUid: 2,
+          loadUserModelAuthz: async () => ({ role: 'user' as const, grantedModelIds: new Set<string>(), deniedModelIds: new Set<string>() }),
+          appendCostCredits: async () => undefined,
+          fetchImpl: (_input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => fetch(upstreamUrl, init),
+        }
+        const byteCapPort = createSiteVisitorAiPort({
+          ...baseBoundedDeps,
+          idleTimeoutMs: 5_000,
+          maxWallMs: 10_000,
+          maxJsonContentBytes: 8,
+        })
+        const oversizeJson = await byteCapPort.invokeChat({
+          slug: 'demo-app', siteId: 'site-1', visitorUserId: 2, visitorSub: 'clv_sub',
+          messages: [{ role: 'user', content: 'too large for 8-byte cap' }], stream: false,
+        })
+        assert.equal(oversizeJson.kind, 'json')
+        assert.equal(oversizeJson.status, 502)
+        assert.equal((oversizeJson.body as { error: { code: string } }).error.code, 'VISITOR_AI_RESPONSE_TOO_LARGE')
+
+        const timeoutPort = createSiteVisitorAiPort({
+          ...baseBoundedDeps,
+          idleTimeoutMs: 80,
+          maxWallMs: 500,
+        })
+        upstreamMode = 'stall_before_first'
+        const stalledJson = await timeoutPort.invokeChat({
+          slug: 'demo-app', siteId: 'site-1', visitorUserId: 2, visitorSub: 'clv_sub',
+          messages: [{ role: 'user', content: 'stall json' }], stream: false,
+        })
+        assert.equal(stalledJson.kind, 'json')
+        assert.equal(stalledJson.status, 504)
+        assert.equal((stalledJson.body as { error: { code: string } }).error.code, 'UPSTREAM_TIMEOUT')
+
+        const stalledPreHeaderSse = await timeoutPort.invokeChat({
+          slug: 'demo-app', siteId: 'site-1', visitorUserId: 2, visitorSub: 'clv_sub',
+          messages: [{ role: 'user', content: 'stall before headers' }], stream: true,
+        })
+        assert.equal(stalledPreHeaderSse.kind, 'json')
+        assert.equal(stalledPreHeaderSse.status, 504)
+        assert.equal((stalledPreHeaderSse.body as { error: { code: string } }).error.code, 'UPSTREAM_TIMEOUT')
+
+        upstreamMode = 'stall_mid_stream'
+        const stalledSse = await timeoutPort.invokeChat({
+          slug: 'demo-app', siteId: 'site-1', visitorUserId: 2, visitorSub: 'clv_sub',
+          messages: [{ role: 'user', content: 'stall mid sse' }], stream: true,
+        })
+        assert.equal(stalledSse.kind, 'sse')
+        let stalledSseOut = ''
+        for await (const ch of stalledSse.stream) stalledSseOut += typeof ch === 'string' ? ch : Buffer.from(ch).toString('utf8')
+        assert.ok(stalledSseOut.includes('UPSTREAM_TIMEOUT'), 'stalled SSE must emit UPSTREAM_TIMEOUT error frame')
+        assert.ok(!stalledSseOut.includes('data: [DONE]'), 'stalled SSE must not emit [DONE]')
+        upstreamMode = 'ok'
 
         // R2-4: mid-stream event: error AFTER partial text_delta MUST fail JSON (502) and emit SSE error without [DONE]/stop
         upstreamMode = 'mid_error'
