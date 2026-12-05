@@ -423,7 +423,7 @@ function resolveSwarmModeForRecovery(
 ): boolean | undefined {
   if (isCollaborationMode(route.collabMode)) {
     if (route.collabMode === "swarm") return true;
-    return parseSwarmSlashCommand(exactText)?.matched ? true : false;
+    return Boolean(parseSwarmSlashCommand(exactText)?.matched);
   }
   if (typeof route.swarmMode === "boolean") return route.swarmMode;
   if (parseSwarmSlashCommand(exactText)?.matched) return true;

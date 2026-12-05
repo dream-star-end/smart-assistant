@@ -53,14 +53,25 @@ export async function proveTapeJobTerminals(candidate: string, db: Db): Promise<
     assert.deepEqual(await jobs.claimDueSettlementJobs(db, { ownerId: "next" }), []);
     const old = (await db.query("SELECT status,attempt FROM turn_tape_materialization_jobs WHERE session_id='old'")).rows[0]!;
     assert.deepEqual(old, { status: "failed", attempt: 1355 });
-    assert.equal(alerts.length, 5);
-    assert.ok(alerts.every((ev) => ev.dedupe_all_statuses === true && ev.payload === undefined));
-    assert.ok(alerts.every((ev) => !ev.body.includes("hook missing") && !ev.body.includes("a".repeat(64))));
-    const keys = alerts.map((ev) => ev.dedupe_key).sort();
-    assert.equal(new Set(keys).size, 5);
+    // OCV5-1058: stuck tape jobs aggregate into one daily summary alert with bounded samples.
+    assert.equal(alerts.length, 1);
+    const summary = alerts[0]!;
+    assert.equal(summary.event_type, "ops.tape_job_stuck");
+    assert.equal(summary.dedupe_key, "ops.tape_job_stuck:summary:2026-10-30");
+    assert.equal(summary.dedupe_all_statuses, true);
+    assert.ok(!summary.body.includes("hook missing") && !summary.body.includes("a".repeat(64)));
+    const payload = summary.payload as {
+      count?: number;
+      by_error_class?: Record<string, number>;
+      sample_job_ids?: string[];
+    } | undefined;
+    assert.equal(payload?.count, 5);
+    assert.equal(payload?.sample_job_ids?.length, 5);
+    assert.equal(new Set(payload?.sample_job_ids).size, 5);
     now += 60_000;
     await handle.runNow();
-    assert.deepEqual(alerts.slice(5).map((ev) => ev.dedupe_key).sort(), keys);
+    assert.equal(alerts.length, 2);
+    assert.equal(alerts[1]!.dedupe_key, summary.dedupe_key);
     const held = await db.query("SELECT status,attempt FROM turn_tape_settlement_jobs WHERE session_id IN ('await','late')");
     assert.ok(held.rows.every((row) => row.status === "held" && row.attempt === 0));
     return "[ocv5-663-tape-job-terminals] PASS — failed tape jobs stop at 8/30, held jobs stay fenced and alerts share one daily job key";

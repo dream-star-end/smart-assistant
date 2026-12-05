@@ -1,9 +1,9 @@
-import {
-  type ContextTierFamily,
-  type CursorContextTier,
-  type CursorEngineFamilyId,
-  type PlatformReasoningEffort,
-  type ServiceTier,
+import type {
+  ContextTierFamily,
+  CursorContextTier,
+  CursorEngineFamilyId,
+  PlatformReasoningEffort,
+  ServiceTier,
 } from '@openclaude/protocol/browser'
 import { Info, Users, Zap } from 'lucide-react'
 import { type ReactNode, useId, useState } from 'react'
@@ -420,11 +420,10 @@ function CollaborationExtrasSection({
           summaryAccent={mode !== 'solo'}
           compact={compact}
         />
-        <div
-          role="group"
+        <fieldset
           aria-label="协作方式"
           data-testid="model-picker-collab-segments"
-          className="oc-surface-recessed grid grid-cols-4 gap-1 rounded-md p-1"
+          className="oc-surface-recessed m-0 grid min-w-0 grid-cols-4 gap-1 rounded-md border-0 p-1"
         >
           <button
             type="button"
@@ -485,7 +484,7 @@ function CollaborationExtrasSection({
             <AtelierIcon name="swarm" size={11} className="shrink-0" />
             <span className="truncate">蜂群</span>
           </button>
-        </div>
+        </fieldset>
 
         {mode === 'solo' && !compact && (
           <p className="px-1 text-caption leading-snug text-muted">

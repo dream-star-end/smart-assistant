@@ -1977,6 +1977,48 @@ describe("userChatBridge — model authorization", () => {
     }
   });
 
+  test("teamMode without explicit model falls back to DEFAULT_CODEX_ENGINE_MODEL", async () => {
+    const persisted: Array<Parameters<NonNullable<UserChatBridgeDeps["persistMasterUserMessage"]>>> = [];
+    const rig = await startRig({
+      persistMasterUserMessage: async (uid, sessionId, message) => {
+        persisted.push([uid, sessionId, structuredClone(message)]);
+        return { applied: true };
+      },
+    });
+    try {
+      const containerOpenP = waitNextContainerSocket(rig);
+      const ws = openClient(rig.gatewayPort, await makeJwt("206"));
+      await new Promise<void>((resolve) => ws.once("open", () => resolve()));
+      await containerOpenP;
+      const seenBefore = rig.containerSeen.length;
+      ws.send(JSON.stringify({
+        type: "inbound.message",
+        channel: "webchat",
+        peer: { id: "sess-team-fallback", kind: "dm" },
+        clientMessageId: "m-team-fallback",
+        teamMode: true,
+        content: { text: "team fallback without explicit model" },
+      }));
+      await waitFor(() => persisted.length === 1);
+      const [, , message] = persisted[0]!;
+      assert.deepEqual(message._routing, {
+        model: DEFAULT_CODEX_ENGINE_MODEL,
+        teamMode: true,
+        swarmMode: false,
+        effortLevel: null,
+      });
+      const findForwarded = () => rig.containerSeen.slice(seenBefore)
+        .map(({ data }) => JSON.parse(data.toString()) as Record<string, unknown>)
+        .find((frame) => frame.clientMessageId === "m-team-fallback");
+      await waitFor(() => findForwarded() !== undefined, 5000);
+      assert.equal(findForwarded()!.model, DEFAULT_CODEX_ENGINE_MODEL);
+      ws.close();
+      await waitClose(ws);
+    } finally {
+      await stopRig(rig);
+    }
+  });
+
   test("browser workspace mode is stripped and replaced with the database authority", async () => {
     const workspaceCalls: Array<{ uid: bigint; sessionId: string }> = [];
     const rig = await startRig({
