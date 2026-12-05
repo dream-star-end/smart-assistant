@@ -10559,6 +10559,150 @@ describe("ChatSocket 正在恢复上一轮 banner self-clear", () => {
     expect(sock.getSnapshot().status).toEqual({ label: "连接中…", cls: "connecting" });
     sock.stop();
   });
+
+  test("单会话忙碌排队或暂停排队不阻塞全局 connected，也不触发 30s 恢复横幅", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+    const sock = makeSocket();
+    sock.setGateReady(true);
+    const ws = FakeWS.instances.at(-1)!;
+
+    // 1) s-busy 正在跑上一轮，同时用户在该会话排了一条跟进消息
+    const busySess = sock.ensureSession("s-busy", "main");
+    busySess._sendingInFlight = true;
+    busySess._activeClientMessageId = "u-inflight";
+    await sock.sendMessage({ sessId: "s-busy", agentId: "main", text: "queued behind running turn" });
+
+    // 2) s-paused 存在 _dispatchPaused 暂停中的排队消息（例如 Stop 暂停或存储恢复后的待发送队列）
+    const pausedSess = sock.ensureSession("s-paused", "main");
+    await sock.sendMessage({ sessId: "s-paused", agentId: "main", text: "paused follow-up" });
+    pausedSess._dispatchPaused = true;
+
+    expect(sock.offlineQueue).toHaveLength(2);
+    ws.open();
+    await flushStatus();
+
+    expect(sock.getSnapshot().status).toEqual({ label: "已连接", cls: "connected" });
+    expect(sock.getSnapshot().transportPendingSessionIds.size).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await flushStatus();
+    expect(sock.getSnapshot().status).toEqual({ label: "已连接", cls: "connected" });
+    expect(sock.getSnapshot().restoreBannerSessionIds).toBeNull();
+    sock.stop();
+  });
+
+  test("同会话断网连发两条消息：仅首条计入待补发，首条 ack 后立即升为 connected", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+    const sock = makeSocket();
+    sock.setGateReady(true);
+    const ws = FakeWS.instances.at(-1)!;
+
+    await sock.sendMessage({ sessId: "s-same", agentId: "main", text: "first offline" });
+    await sock.sendMessage({ sessId: "s-same", agentId: "main", text: "second queued behind first" });
+    const firstId = sock.sessions.get("s-same")!.messages.find((m) => m.role === "user")!.id;
+
+    ws.open();
+    await flushStatus();
+    expect(sock.getSnapshot().status).toEqual({ label: "补发离线消息… (1)", cls: "connecting" });
+    expect([...sock.getSnapshot().transportPendingSessionIds]).toEqual(["s-same"]);
+
+    ws.onmessage?.({
+      data: JSON.stringify({
+        type: "outbound.ack",
+        admitted: true,
+        peer: { id: "s-same", kind: "dm" },
+        clientMessageId: firstId,
+      }),
+    });
+    await flushStatus();
+
+    // 第二条仍在 offlineQueue 中等待首条回合结束，但连接已畅通，必须升为 connected
+    expect(sock.offlineQueue).toHaveLength(1);
+    expect(sock.getSnapshot().status).toEqual({ label: "已连接", cls: "connected" });
+    expect(sock.getSnapshot().transportPendingSessionIds.size).toBe(0);
+    sock.stop();
+  });
+
+  test("恢复横幅按归属会话隔离：空对话页和其他会话不显示，归属会话收尾后立即摘除", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+    const sock = makeSocket();
+    sock.setGateReady(true);
+    const ws = FakeWS.instances.at(-1)!;
+    const a = sock.ensureSession("s-bg-a", "main");
+    a._sendingInFlight = true;
+    a._activeClientMessageId = "u-a";
+    const b = sock.ensureSession("s-bg-b", "main");
+    b._sendingInFlight = true;
+    b._activeClientMessageId = "u-b";
+    ws.open();
+    await flushStatus();
+    (sock as unknown as { setStatus(label: string, cls: string): void })
+      .setStatus("会话续期中…", "connecting");
+    await vi.advanceTimersByTimeAsync(30_000);
+    await flushStatus();
+
+    const snapBoth = sock.getSnapshot();
+    expect([...(snapBoth.restoreBannerSessionIds ?? [])].sort()).toEqual(["s-bg-a", "s-bg-b"]);
+    expect(
+      deriveConnBanner({
+        cls: snapBoth.status.cls,
+        label: snapBoth.status.label,
+        browserOnline: snapBoth.browserOnline,
+        provisioning: snapBoth.provisioning,
+        activeSessionId: null,
+        restoreBannerSessionIds: snapBoth.restoreBannerSessionIds,
+        transportPendingSessionIds: snapBoth.transportPendingSessionIds,
+      }),
+    ).toBeNull();
+    expect(
+      deriveConnBanner({
+        cls: snapBoth.status.cls,
+        label: snapBoth.status.label,
+        browserOnline: snapBoth.browserOnline,
+        provisioning: snapBoth.provisioning,
+        activeSessionId: "s-bg-a",
+        restoreBannerSessionIds: snapBoth.restoreBannerSessionIds,
+        transportPendingSessionIds: snapBoth.transportPendingSessionIds,
+      }),
+    ).toEqual({ tone: "info", text: "正在同步最新进展…" });
+
+    // s-bg-a 率先收尾：s-bg-a 立即摘除横幅，s-bg-b 仍保留
+    (sock as unknown as { clearSendingState(sess: typeof a): void }).clearSendingState(a);
+    await flushStatus();
+    const snapOnlyB = sock.getSnapshot();
+    expect([...(snapOnlyB.restoreBannerSessionIds ?? [])]).toEqual(["s-bg-b"]);
+    expect(
+      deriveConnBanner({
+        cls: snapOnlyB.status.cls,
+        label: snapOnlyB.status.label,
+        browserOnline: snapOnlyB.browserOnline,
+        provisioning: snapOnlyB.provisioning,
+        activeSessionId: "s-bg-a",
+        restoreBannerSessionIds: snapOnlyB.restoreBannerSessionIds,
+        transportPendingSessionIds: snapOnlyB.transportPendingSessionIds,
+      }),
+    ).toBeNull();
+    expect(
+      deriveConnBanner({
+        cls: snapOnlyB.status.cls,
+        label: snapOnlyB.status.label,
+        browserOnline: snapOnlyB.browserOnline,
+        provisioning: snapOnlyB.provisioning,
+        activeSessionId: "s-bg-b",
+        restoreBannerSessionIds: snapOnlyB.restoreBannerSessionIds,
+        transportPendingSessionIds: snapOnlyB.transportPendingSessionIds,
+      }),
+    ).toEqual({ tone: "info", text: "正在同步最新进展…" });
+
+    (sock as unknown as { clearSendingState(sess: typeof b): void }).clearSendingState(b);
+    await flushStatus();
+    expect(sock.getSnapshot().status).toEqual({ label: "已连接", cls: "connected" });
+    expect(sock.getSnapshot().restoreBannerSessionIds).toBeNull();
+    sock.stop();
+  });
 });
 
 // ═══════════════ 鉴权契约：bearer 子协议（非 ?token= 非 header，§auth）═══════════════

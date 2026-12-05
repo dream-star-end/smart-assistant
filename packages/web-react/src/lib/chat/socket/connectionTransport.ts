@@ -182,7 +182,7 @@ function armReconnectInFlightSafetyNet(ctx: SocketCtx): void {
     if (!stillWaiting) {
       ctx.dismissStaleRestoreBanner();
       if (ctx.statusCls !== "connected" && ctx.ws?.readyState === 1) {
-        const [label, cls] = onopenSetInitialStatus(ctx.offlineQueue.length);
+        const [label, cls] = onopenSetInitialStatus(ctx.countTransportPendingOfflineItems());
         ctx.setStatus(label, cls);
       }
       return;
@@ -227,7 +227,7 @@ function handleSocketOpen(ctx: SocketCtx): void {
     ctx.reconnectCountdown = null;
   }
   ctx.setProvisioningBanner(false);
-  const [lbl, cls] = onopenSetInitialStatus(ctx.offlineQueue.length);
+  const [lbl, cls] = onopenSetInitialStatus(ctx.countTransportPendingOfflineItems());
   ctx.setStatus(lbl, cls);
 
   armReconnectInFlightSafetyNet(ctx);

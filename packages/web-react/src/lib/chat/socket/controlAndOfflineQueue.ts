@@ -117,6 +117,7 @@ function revertCrossTabConflictedDispatch(
     const idx = ctx.offlineQueue.indexOf(item);
     if (idx >= 0) ctx.offlineQueue.splice(idx, 1);
     if (sess) sess.messages = sess.messages.filter((m) => m.id !== item.msgId);
+    ctx.maybePromoteToConnected();
     ctx.scheduleNotify();
     return;
   }
@@ -128,6 +129,7 @@ function revertCrossTabConflictedDispatch(
     if (sess) sess._dispatchPaused = true;
   }
   setUserRowStatus(ctx, item, "queued");
+  ctx.maybePromoteToConnected();
   ctx.scheduleNotify();
 }
 
@@ -234,6 +236,43 @@ export function hasSessionSteerHold(ctx: SocketCtx, sessId: string): boolean {
   return ctx.offlineQueue.some(
     (item) => item.sessId === sessId && item.state === "queued" && Boolean(item._steerPendingKey),
   );
+}
+
+/**
+ * 统计 `offlineQueue` 中真正属于「等待重连/准入补发」而非「单会话自身忙碌/暂停/steer-hold 排队」的条目。
+ * 与 `pumpPendingDispatchesFlow` 派发条件严格同源，避免单个会话的排队消息卡住全局连接态晋升。
+ */
+export function collectTransportPendingOfflineSummary(ctx: SocketCtx): {
+  count: number;
+  sessionIds: ReadonlySet<string>;
+} {
+  let count = 0;
+  const sessionIds = new Set<string>();
+  const countedQueuedSessionIds = new Set<string>();
+  for (const item of ctx.offlineQueue) {
+    if (item.state === "persisting" || item.state === "awaiting_admission") {
+      count += 1;
+      sessionIds.add(item.sessId);
+      continue;
+    }
+    if (item.state !== "queued" || item._steerPendingKey) continue;
+    if (countedQueuedSessionIds.has(item.sessId)) continue;
+    const sess = ctx.sessions.get(item.sessId);
+    if (!sess || sess._dispatchPaused || hasSessionSteerHold(ctx, item.sessId)) continue;
+    const user = sess.messages.find((m) => m.role === "user" && m.id === item.msgId);
+    if (user?._steerPendingKey || user?._steerClaimed) continue;
+    const slot = ctx.dispatchSlots.get(item.sessId);
+    if (slot !== undefined && slot !== item.msgId) continue;
+    if (sess._sendingInFlight && sess._activeClientMessageId !== item.msgId) continue;
+    countedQueuedSessionIds.add(item.sessId);
+    sessionIds.add(item.sessId);
+    count += 1;
+  }
+  return { count, sessionIds };
+}
+
+export function countTransportPendingOfflineItems(ctx: SocketCtx): number {
+  return collectTransportPendingOfflineSummary(ctx).count;
 }
 
 export function pumpPendingDispatchesFlow(ctx: SocketCtx): void {
@@ -457,6 +496,7 @@ function stopDeferredRecoverySoftState(
   }
   ctx.deps.persistSession?.(sess.id);
   ctx.clearTransientNotice(sess.id);
+  ctx.maybePromoteToConnected();
   ctx.scheduleNotify();
 }
 
@@ -666,6 +706,7 @@ export function stopTurnFlow(
     sess._recoveryStatus = { kind: "completed" };
   }
   ctx.clearTransientNotice(sess.id);
+  ctx.maybePromoteToConnected();
   ctx.scheduleNotify();
 }
 

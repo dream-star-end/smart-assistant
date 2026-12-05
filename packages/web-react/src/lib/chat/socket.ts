@@ -66,6 +66,8 @@ import {
   teardownSocketOnStop,
 } from "./socket/connectionTransport";
 import {
+  collectTransportPendingOfflineSummary,
+  countTransportPendingOfflineItems,
   enqueueControlItem,
   flushAllRepoBindsOnSocket,
   kickControlPumpFlow,
@@ -314,6 +316,8 @@ export class ChatSocket implements SocketCtx {
       version: 0,
       metaVersion: 0,
       status: { label: this.statusLabel, cls: this.statusCls },
+      restoreBannerSessionIds: null,
+      transportPendingSessionIds: new Set<string>(),
       provisioning: this.provisioning,
       browserOnline: this.isBrowserOnline,
       sessions: this.sessions,
@@ -381,6 +385,8 @@ export class ChatSocket implements SocketCtx {
       version: this.version,
       metaVersion: this.metaTracker.metaVersion,
       status: { label: this.statusLabel, cls: this.statusCls },
+      restoreBannerSessionIds: this.restoreBannerOwners ? new Set(this.restoreBannerOwners) : null,
+      transportPendingSessionIds: collectTransportPendingOfflineSummary(this).sessionIds,
       provisioning: this.provisioning,
       browserOnline: this.isBrowserOnline,
       sessions: this.sessions,
@@ -660,9 +666,23 @@ export class ChatSocket implements SocketCtx {
     resetUnadmittedDispatchesForReplayInSocket(this);
   }
 
+  countTransportPendingOfflineItems(): number {
+    return countTransportPendingOfflineItems(this);
+  }
+
+  private hasLiveRestoreBannerOwner(): boolean {
+    const owners = this.restoreBannerOwners;
+    if (!owners || owners.size === 0) return false;
+    for (const sessId of owners) {
+      if (this.sessions.get(sessId)?._sendingInFlight) return true;
+    }
+    return false;
+  }
+
   maybePromoteToConnected(): void {
     if (!this.ws || this.ws.readyState !== 1 || !this.relayReady) return;
-    if (this.offlineQueue.length > 0) return;
+    if (this.countTransportPendingOfflineItems() > 0) return;
+    if (this.statusLabel === "正在恢复上一轮…" && this.hasLiveRestoreBannerOwner()) return;
     this.setStatus("已连接", "connected");
   }
 
@@ -670,14 +690,21 @@ export class ChatSocket implements SocketCtx {
     if (this.statusLabel !== "正在恢复上一轮…") return;
     const owners = this.restoreBannerOwners;
     if (owners) {
+      let changed = false;
       for (const sessId of [...owners]) {
-        if (!this.sessions.get(sessId)?._sendingInFlight) owners.delete(sessId);
+        if (!this.sessions.get(sessId)?._sendingInFlight) {
+          owners.delete(sessId);
+          changed = true;
+        }
       }
-      if (owners.size > 0) return;
+      if (owners.size > 0) {
+        if (changed) this.scheduleNotify();
+        return;
+      }
       this.restoreBannerOwners = null;
     }
     if (this.ws?.readyState === 1) {
-      const [label, cls] = onopenSetInitialStatus(this.offlineQueue.length);
+      const [label, cls] = onopenSetInitialStatus(this.countTransportPendingOfflineItems());
       this.setStatus(label, cls);
       return;
     }

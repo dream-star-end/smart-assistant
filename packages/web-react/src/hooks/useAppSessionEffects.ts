@@ -465,6 +465,9 @@ export function useAppDerivedChatState(input: {
           label: chat.status.label,
           browserOnline: chat.browserOnline,
           provisioning: chat.provisioning,
+          activeSessionId: activeId,
+          restoreBannerSessionIds: chat.restoreBannerSessionIds,
+          transportPendingSessionIds: chat.transportPendingSessionIds,
         });
   const connBanner = useDelayedConnBanner(rawConnBanner);
   const canRetryConnect =

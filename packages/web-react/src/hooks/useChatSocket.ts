@@ -58,6 +58,8 @@ function persistSignature(s: StoredSession): string {
  */
 export type UseChatSocket = {
   status: ChatSnapshot["status"];
+  restoreBannerSessionIds?: ChatSnapshot["restoreBannerSessionIds"];
+  transportPendingSessionIds?: ChatSnapshot["transportPendingSessionIds"];
   provisioning: boolean;
   browserOnline: boolean;
   /** 快照单调版本号:消息数组是就地 mutation 的同一引用,version 才是变更的权威信号
@@ -1172,6 +1174,8 @@ export function useChatSocket(opts: {
   return useMemo(
     () => ({
       status: snap.status,
+      restoreBannerSessionIds: snap.restoreBannerSessionIds,
+      transportPendingSessionIds: snap.transportPendingSessionIds,
       provisioning: snap.provisioning,
       browserOnline: snap.browserOnline,
       version: snap.version,

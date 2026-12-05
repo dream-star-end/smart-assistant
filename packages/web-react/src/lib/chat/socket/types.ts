@@ -201,6 +201,8 @@ export type ChatSnapshot = {
   version: number;
   metaVersion: number;
   status: { label: string; cls: ChatStatusClass };
+  restoreBannerSessionIds: ReadonlySet<string> | null;
+  transportPendingSessionIds: ReadonlySet<string>;
   provisioning: boolean;
   browserOnline: boolean;
   sessions: Map<string, ChatSession>;
@@ -369,6 +371,7 @@ export interface SocketCtx {
   reconcileSession: (sessId: string) => void;
   syncHistory: (sessId: string, context?: { clientMessageId?: string }, retry?: boolean) => void;
   syncSessionAndSettleStop: (sessId: string, context?: { clientMessageId?: string }) => void;
+  countTransportPendingOfflineItems: () => number;
   maybePromoteToConnected: () => void;
   dismissStaleRestoreBanner: () => void;
   clearPendingDispatch: (

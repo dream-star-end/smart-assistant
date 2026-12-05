@@ -811,16 +811,41 @@ const FRIENDLY_CONN_BANNER_LABELS: Record<string, string> = {
   "会话续期中…": "正在重新连接…",
   "正在恢复上一轮…": "正在同步最新进展…",
 };
+const OFFLINE_REPLAY_BANNER_PREFIX = "补发离线消息…";
 
 export function deriveConnBanner(input: {
   cls: ChatStatusClass;
   label: string;
   browserOnline: boolean;
   provisioning: boolean;
+  activeSessionId?: string | null;
+  restoreBannerSessionIds?: ReadonlySet<string> | null;
+  transportPendingSessionIds?: ReadonlySet<string> | null;
 }): ConnBanner {
   if (input.cls === "connected") return null;
   if (!input.browserOnline) return { tone: "warning", text: "网络已断开，恢复后自动重连" };
   if (input.provisioning) return { tone: "info", text: "环境启动中，正在为你准备工作区…" };
+  if (input.label === "正在恢复上一轮…" && input.restoreBannerSessionIds !== undefined) {
+    if (
+      !input.activeSessionId ||
+      !input.restoreBannerSessionIds ||
+      !input.restoreBannerSessionIds.has(input.activeSessionId)
+    ) {
+      return null;
+    }
+  }
+  if (
+    input.label.startsWith(OFFLINE_REPLAY_BANNER_PREFIX) &&
+    input.transportPendingSessionIds !== undefined
+  ) {
+    if (
+      !input.activeSessionId ||
+      !input.transportPendingSessionIds ||
+      !input.transportPendingSessionIds.has(input.activeSessionId)
+    ) {
+      return null;
+    }
+  }
   const text = FRIENDLY_CONN_BANNER_LABELS[input.label] ?? input.label;
   return { tone: input.cls === "disconnected" ? "warning" : "info", text };
 }
