@@ -7,6 +7,7 @@ import { SysMediaJob } from './mediaGeneration.js'
 import { ContextPressure, ContextCompaction } from './contextPressure.js'
 import { UserErrorSchema } from './userErrorSchema.js'
 import { AUTOMATIC_TURN_RETRY_MAX } from './turnErrorTaxonomy.js'
+import { ExpertTeamPayloadSchema } from './expertTeam.js'
 
 // ───────────────────────────────────────────────
 // V3 S12e — trace id schema fragment
@@ -274,6 +275,8 @@ export const InboundMessage = Type.Object({
   ),
   advisorModel: Type.Optional(Type.String()),
   collabConfigVersion: Type.Optional(Type.String()),
+  /** Structured expert-team collaboration metadata (sanitized on both bridge and gateway). */
+  expertTeam: Type.Optional(ExpertTeamPayloadSchema),
   // Codex-native app-server conversation mode. `plan` asks Codex to produce a
   // reviewable read-only plan; `default` runs the implementation turn. Omitted
   // means runner default (commercial UI normally omits this; autonomous plan
@@ -473,6 +476,7 @@ export const PromptQueueItem = Type.Object({
     ),
     advisorModel: Type.Optional(Type.String()),
     collabConfigVersion: Type.Optional(Type.String()),
+    expertTeam: Type.Optional(ExpertTeamPayloadSchema),
     contextTier: Type.Optional(
       Type.Union(CURSOR_CONTEXT_TIERS.map((tier) => Type.Literal(tier))),
     ),
@@ -573,6 +577,7 @@ export const InboundPromptQueueEnqueue = Type.Object({
     ),
     advisorModel: Type.Optional(Type.String()),
     collabConfigVersion: Type.Optional(Type.String()),
+    expertTeam: Type.Optional(ExpertTeamPayloadSchema),
     contextTier: Type.Optional(
       Type.Union(CURSOR_CONTEXT_TIERS.map((tier) => Type.Literal(tier))),
     ),

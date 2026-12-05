@@ -7,6 +7,7 @@ import type {
   AuthSession,
   CronCreateInput,
   CronJob,
+  CronRunRecord,
   WebhookCreateInput,
   WebhookItem,
   WebhookUpdateInput,
@@ -518,6 +519,32 @@ export const memorySkillsLazyImpl = {
         }),
       ),
     ),
+
+  /** 立即试跑定时任务（POST /api/cron/:id/run）。 */
+  runCronNow: (a: AuthSession, id: string) =>
+    jsonOrThrow<{ ok: boolean; run: CronRunRecord }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard(`/api/cron/${encodeURIComponent(id)}/run`, {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: "{}",
+        }),
+      ),
+    ),
+
+  /** 查询定时任务历史执行记录（GET /api/cron/:id/runs）。 */
+  listCronRuns: (a: AuthSession, id: string, limit = 20): Promise<CronRunRecord[]> => {
+    const qs = `?limit=${encodeURIComponent(String(limit))}`;
+    return jsonOrThrow<{ runs?: CronRunRecord[] }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard(`/api/cron/${encodeURIComponent(id)}/runs${qs}`, {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
+      ),
+    ).then((b) => b.runs ?? []);
+  },
 
   /** Webhook 触发器列表（GET /api/webhooks）。 */
   listWebhooks: (a: AuthSession): Promise<WebhookItem[]> =>

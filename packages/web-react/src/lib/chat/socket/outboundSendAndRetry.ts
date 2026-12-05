@@ -3,6 +3,7 @@ import {
   collabModeToTeamMode,
   formatMessageReplyPrompt,
   type CollaborationMode,
+  type ExpertTeamPayload,
   type MessageReplyQuote,
 } from "@openclaude/protocol/browser";
 import type { SwitchAuthorization } from "../../../hooks/useModelSwitchCost";
@@ -44,6 +45,7 @@ export type SendMessageParams = {
   collabMode?: CollaborationMode;
   advisorModel?: string;
   collabConfigVersion?: string;
+  expertTeam?: ExpertTeamPayload;
   contextTier?: InboundMessage["contextTier"];
   serviceTier?: InboundMessage["serviceTier"];
 };
@@ -166,6 +168,7 @@ function buildSendRoutingSnapshot(
     ...(p.collabMode ? { collabMode: p.collabMode } : {}),
     ...(p.advisorModel ? { advisorModel: p.advisorModel } : {}),
     ...(p.collabConfigVersion ? { collabConfigVersion: p.collabConfigVersion } : {}),
+    ...(p.expertTeam ? { expertTeam: p.expertTeam } : {}),
     effortLevel: p.effortLevel ?? null,
     ...(p.contextTier ? { contextTier: p.contextTier } : {}),
     ...(p.serviceTier ? { serviceTier: p.serviceTier } : {}),

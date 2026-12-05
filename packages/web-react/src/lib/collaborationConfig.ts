@@ -7,7 +7,9 @@ import {
   collabModeToTeamMode,
   isCollaborationMode,
   normalizeCollabMode,
+  sanitizeExpertTeamPayload,
   type CollaborationMode,
+  type ExpertTeamPayload,
 } from "@openclaude/protocol/browser";
 
 export {
@@ -186,6 +188,10 @@ export function sendCollabFields(input: {
   advisorConsultParents?: readonly string[];
   advisorConsultAllowed?: boolean;
   advisorConsultParentReason?: string;
+  expertTeam?: (Pick<
+    ExpertTeamPayload,
+    "id" | "name" | "collabMode" | "systemHint"
+  > & { memberSlugs: readonly string[]; leadAgentId?: string }) | null;
   swarmSupported?: boolean;
 }): {
   teamMode: boolean;
@@ -193,9 +199,35 @@ export function sendCollabFields(input: {
   collabMode: CollabMode;
   advisorModel?: string;
   collabConfigVersion?: string;
+  expertTeam?: ExpertTeamPayload;
   blockedReason?: string;
   swarmFallbackToSolo?: boolean;
 } {
+  if (input.expertTeam && isTopLevelCollabAgent(input.agentId)) {
+    const safeTeam = sanitizeExpertTeamPayload({
+      id: input.expertTeam.id,
+      name: input.expertTeam.name,
+      leadAgentId: input.agentId || input.expertTeam.leadAgentId,
+      memberSlugs: input.expertTeam.memberSlugs,
+      collabMode: input.expertTeam.collabMode,
+      systemHint: input.expertTeam.systemHint,
+    });
+    if (safeTeam) {
+      const useNativeSwarm =
+        safeTeam.collabMode === "swarm" && input.swarmSupported === true;
+      if (useNativeSwarm) {
+        return {
+          teamMode: false,
+          swarmMode: true,
+          collabMode: "swarm",
+          expertTeam: safeTeam,
+        };
+      }
+      // Active expert team explicitly runs real team collaboration (or falls back from
+      // swarm to team on non-Antigravity models), scoped to the turn without mutating global prefs.
+      return { teamMode: true, collabMode: "team", expertTeam: safeTeam };
+    }
+  }
   const mode: CollabMode =
     isTopLevelCollabAgent(input.agentId) && isCollaborationMode(input.mode) ? input.mode : "solo";
   if (mode === "swarm") {

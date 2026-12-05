@@ -11,7 +11,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename, dirname, resolve } from 'node:path'
-import type { DurableCodexBilling } from '@openclaude/protocol'
+import { AGENT_MODEL_AUTO, type DurableCodexBilling } from '@openclaude/protocol'
 import {
   type AgentDef,
   MemoryDir,
@@ -37,6 +37,7 @@ import {
   isMarketplacePersonaTarget,
 } from '@openclaude/storage'
 import { isHiddenSystemAgentId } from './agentVisibility.js'
+import { ALLOWED_INBOUND_MODELS } from './delegatePolicy.js'
 import type { CronJob } from './cron.js'
 import { USER_PROFILE_INJECT_MAX_CHARS } from './promptSlots.js'
 import { buildMemoryContextView } from './contextFacade.js'
@@ -104,8 +105,43 @@ function splitAuditEvidence(label: string, content: string, chunkChars = 96_000)
   )
 }
 
+const PRIVATE_AGENT_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/
+const MAX_DISPLAY_NAME_CHARS = 60
+const MAX_DESCRIPTION_CHARS = 300
+const MAX_AVATAR_EMOJI_CHARS = 16
+const MAX_GREETING_CHARS = 300
+const MAX_PERSONA_TEXT_CHARS = 32_000
+
+function isBridgeProxiedAgentRequest(req: IncomingMessage): boolean {
+  const headers = req.headers as Record<string, unknown> | undefined
+  if (!headers) return false
+  return Boolean(headers['x-openclaude-container-id'] || headers['x-openclaude-bridge-nonce'])
+}
+
+function sanitizeOptionalAgentText(raw: unknown, maxChars: number): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  return trimmed.length > maxChars ? trimmed.slice(0, maxChars) : trimmed
+}
+
+function normalizePrivateAgentModel(
+  raw: unknown,
+  requireAllowlist: boolean,
+): { ok: true; value: string | undefined } | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true, value: undefined }
+  if (raw === null || raw === '') return { ok: true, value: AGENT_MODEL_AUTO }
+  if (typeof raw !== 'string') return { ok: false, error: 'invalid model' }
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed === AGENT_MODEL_AUTO) return { ok: true, value: AGENT_MODEL_AUTO }
+  if (requireAllowlist && !ALLOWED_INBOUND_MODELS.has(trimmed)) {
+    return { ok: false, error: 'unsupported model' }
+  }
+  return { ok: true, value: trimmed }
+}
+
 // GET /api/agents         → { agents, default }
-// POST /api/agents        → create { id, model?, persona? }
+// POST /api/agents        → create { id, displayName?, description?, avatarEmoji?, greeting?, model?, personaText? }
 export async function handleAgentsCollection(
   this: AgentHandlersHost,
   req: IncomingMessage,
@@ -125,16 +161,31 @@ export async function handleAgentsCollection(
   if (req.method === 'POST') {
     // 建 agent 是 mutation 面:必须读/写全量 config(不能用投影视图,否则写回
     // agents.yaml 会把隐藏系统 agent 一并删掉)。保留 id 拒绝仍用 predicate 看全量。
-    const body = await this.readJsonBody<Partial<AgentDef>>(req)
-    if (!body.id || !/^[a-zA-Z0-9_-]+$/.test(body.id)) {
-      this.sendError(res, 400, 'invalid agent id (use only a-z 0-9 _ -)')
+    const body = await this.readJsonBody<Partial<AgentDef> & { personaText?: unknown }>(req)
+    if (!body.id || typeof body.id !== 'string' || !PRIVATE_AGENT_ID_RE.test(body.id.trim())) {
+      this.sendError(res, 400, 'invalid agent id (use 1-64 chars of a-z 0-9 _ -)')
       return
     }
+    body.id = body.id.trim()
     if (isHiddenSystemAgentId(body.id)) {
       this.sendError(res, 403, 'agent id is reserved')
       return
     }
     const id = body.id
+    const bridgeProxied = isBridgeProxiedAgentRequest(req)
+    const modelRes = normalizePrivateAgentModel(body.model, bridgeProxied)
+    if (!modelRes.ok) {
+      this.sendError(res, 400, modelRes.error)
+      return
+    }
+    const displayName = sanitizeOptionalAgentText(body.displayName, MAX_DISPLAY_NAME_CHARS)
+    const description = sanitizeOptionalAgentText(body.description, MAX_DESCRIPTION_CHARS)
+    const avatarEmoji = sanitizeOptionalAgentText(body.avatarEmoji, MAX_AVATAR_EMOJI_CHARS)
+    const greeting = sanitizeOptionalAgentText(body.greeting, MAX_GREETING_CHARS)
+    const personaText =
+      typeof body.personaText === 'string'
+        ? body.personaText.slice(0, MAX_PERSONA_TEXT_CHARS)
+        : undefined
     const identityProjection = await fetchIdentityCompatProjection()
     if (
       identityProjection?.profiles.some(
@@ -150,30 +201,44 @@ export async function handleAgentsCollection(
       if (cfg.agents.find((a) => a.id === id)) {
         return null
       }
-      // Inherit provider/permissionMode/cwd from request or sensible defaults
+      // Inherit provider/permissionMode/cwd from request (only non-bridged) or sensible defaults.
       const defaultAgent = cfg.agents.find((a) => a.id === cfg.default)
       const agent: AgentDef = {
-        id: id,
-        model: body.model ?? this.deps.config.defaults.model,
+        id,
+        source: 'private',
+        model: modelRes.value ?? this.deps.config.defaults.model,
         persona: paths.agentClaudeMd(id),
         permissionMode:
-          body.permissionMode ??
+          (!bridgeProxied ? body.permissionMode : undefined) ??
           defaultAgent?.permissionMode ??
           this.deps.config.defaults.permissionMode,
-        provider: body.provider ?? defaultAgent?.provider,
-        cwd: body.cwd ?? defaultAgent?.cwd,
-        toolsets: body.toolsets,
+        provider: (!bridgeProxied ? body.provider : undefined) ?? defaultAgent?.provider,
+        cwd: (!bridgeProxied ? body.cwd : undefined) ?? defaultAgent?.cwd,
+        toolsets: bridgeProxied ? ['core'] : body.toolsets,
+        ...(displayName ? { displayName } : {}),
+        ...(description ? { description } : {}),
+        ...(avatarEmoji ? { avatarEmoji } : {}),
+        ...(greeting ? { greeting } : {}),
+        updatedAt: new Date().toISOString(),
       }
       cfg.agents.push(agent)
       return agent
     })
     if (!agent) return this.sendError(res, 409, 'agent already exists')
     this.deps.agentsConfig = cfg
-    await mkdir(paths.agentSessionsDir(body.id), { recursive: true })
-    // Seed an empty persona file if missing
-    try {
-      await writeFile(paths.agentClaudeMd(body.id), `# Agent: ${body.id}\n\n`, { flag: 'wx' })
-    } catch {}
+    await mkdir(paths.agentSessionsDir(id), { recursive: true })
+    await mkdir(dirname(paths.agentClaudeMd(id)), { recursive: true })
+    if (personaText !== undefined) {
+      await writeFile(paths.agentClaudeMd(id), personaText, { mode: 0o600 })
+    } else {
+      // Seed an empty persona file if missing
+      try {
+        await writeFile(paths.agentClaudeMd(id), `# Agent: ${displayName || id}\n\n`, {
+          flag: 'wx',
+          mode: 0o600,
+        })
+      } catch {}
+    }
     // 热更新路由
     this.router.reload(cfg)
     this.sendJson(res, 201, { agent })
@@ -183,8 +248,8 @@ export async function handleAgentsCollection(
 }
 
 // GET /api/agents/:id    → { agent }
-// PUT /api/agents/:id    → update model | persona
-// DELETE /api/agents/:id → remove (cannot remove default)
+// PUT /api/agents/:id    → update model | persona | displayName | description | avatarEmoji | greeting
+// DELETE /api/agents/:id → remove (cannot remove default or marketplace)
 export async function handleAgentItem(
   this: AgentHandlersHost,
   req: IncomingMessage,
@@ -207,7 +272,23 @@ export async function handleAgentItem(
         code: 'IDENTITY_COMPAT_MANAGED',
       })
     }
-    const body = req.method === 'PUT' ? await this.readJsonBody<Partial<AgentDef>>(req) : {}
+    const bridgeProxied = isBridgeProxiedAgentRequest(req)
+    const body =
+      req.method === 'PUT'
+        ? await this.readJsonBody<Partial<AgentDef> & { personaText?: unknown }>(req)
+        : {}
+    const modelRes =
+      req.method === 'PUT'
+        ? normalizePrivateAgentModel(body.model, bridgeProxied)
+        : ({ ok: true, value: undefined } as const)
+    if (!modelRes.ok) {
+      this.sendError(res, 400, modelRes.error)
+      return
+    }
+    const personaText =
+      req.method === 'PUT' && typeof body.personaText === 'string'
+        ? body.personaText.slice(0, MAX_PERSONA_TEXT_CHARS)
+        : undefined
     const { config: cfg, result } = await updateAgentsConfig(async (cfg) => {
       const idx = cfg.agents.findIndex((a) => a.id === id)
       if (idx < 0) return { status: 404, body: { error: 'agent not found' } }
@@ -228,7 +309,7 @@ export async function handleAgentItem(
         cfg.agents.splice(idx, 1)
         return { status: 200, body: { ok: true } }
       }
-      if (body.persona !== undefined && (await isMarketplacePersonaTarget(cfg, body.persona))) {
+      if (!bridgeProxied && body.persona !== undefined && (await isMarketplacePersonaTarget(cfg, body.persona))) {
         return {
           status: 409,
           body: {
@@ -238,16 +319,39 @@ export async function handleAgentItem(
           },
         }
       }
-      if (body.model !== undefined) agent.model = body.model
-      if (body.persona !== undefined) agent.persona = body.persona
-      if (body.cwd !== undefined) agent.cwd = body.cwd
-      if (body.permissionMode !== undefined) agent.permissionMode = body.permissionMode
-      if (body.displayName !== undefined) agent.displayName = body.displayName
-      if (body.avatarEmoji !== undefined) agent.avatarEmoji = body.avatarEmoji
-      if (body.greeting !== undefined) agent.greeting = body.greeting
-      if (body.provider !== undefined) agent.provider = body.provider
-      if (body.toolsets !== undefined) agent.toolsets = body.toolsets
-      if (body.mcpServers !== undefined) agent.mcpServers = body.mcpServers
+      if (modelRes.value !== undefined) agent.model = modelRes.value
+      const nextDisplayName = sanitizeOptionalAgentText(body.displayName, MAX_DISPLAY_NAME_CHARS)
+      if (nextDisplayName !== undefined) agent.displayName = nextDisplayName || undefined
+      const nextDescription = sanitizeOptionalAgentText(body.description, MAX_DESCRIPTION_CHARS)
+      if (nextDescription !== undefined) agent.description = nextDescription || undefined
+      const nextAvatarEmoji = sanitizeOptionalAgentText(body.avatarEmoji, MAX_AVATAR_EMOJI_CHARS)
+      if (nextAvatarEmoji !== undefined) agent.avatarEmoji = nextAvatarEmoji || undefined
+      const nextGreeting = sanitizeOptionalAgentText(body.greeting, MAX_GREETING_CHARS)
+      if (nextGreeting !== undefined) agent.greeting = nextGreeting || undefined
+      if (!bridgeProxied) {
+        if (body.persona !== undefined) agent.persona = body.persona
+        if (body.cwd !== undefined) agent.cwd = body.cwd
+        if (body.permissionMode !== undefined) agent.permissionMode = body.permissionMode
+        if (body.provider !== undefined) agent.provider = body.provider
+        if (body.toolsets !== undefined) agent.toolsets = body.toolsets
+        if (body.mcpServers !== undefined) agent.mcpServers = body.mcpServers
+      }
+      if (personaText !== undefined) {
+        const currentPath = agent.persona ?? paths.agentClaudeMd(id)
+        if (await isMarketplacePersonaTarget(cfg, currentPath)) {
+          return {
+            status: 409,
+            body: {
+              error: '人格文件由 AI 市场管理，不能作为本地编辑目标。',
+              code: 'MARKETPLACE_AGENT_MANAGED',
+              authority: 'marketplace',
+            },
+          }
+        }
+        await mkdir(dirname(currentPath), { recursive: true })
+        await writeFile(currentPath, personaText, { mode: 0o600 })
+      }
+      agent.updatedAt = new Date().toISOString()
       return { status: 200, body: { agent } }
     })
     if (result.status === 200) {

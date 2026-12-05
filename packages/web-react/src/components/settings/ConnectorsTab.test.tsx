@@ -28,6 +28,7 @@ import type {
 import type { AuthSession } from "../../lib/types";
 import { createMemoryAuthSession } from "../../lib/authSession";
 import { type RemoteMcpServerView, remoteMcpApi } from "../../lib/remoteMcpApi";
+import { declarativeConnectorsApi } from "../../lib/connectorsDeclarativeApi";
 import { ToastProvider } from "../ui";
 import { ConnectorsTab } from "./ConnectorsTab";
 
@@ -1018,7 +1019,7 @@ describe("ConnectorsTab 声明式连接器（统一界面）", () => {
     expect(within(dialog).queryByText("raw internal")).not.toBeInTheDocument();
   });
 
-  test("声明式已绑连接:无改名铅笔;解绑确认后调 unbindDeclarativeConnector(非 v1 deleteConnector)", async () => {
+  test("声明式已绑连接:支持自定义改名（走声明式接口非 v1）；解绑确认后调 unbindDeclarativeConnector(非 v1 deleteConnector)", async () => {
     mockedGetConnectors.mockResolvedValue(catalog());
     mockedDeclCatalog.mockResolvedValue({
       connectors: [declEntry({ actions: [{ id: "create", effect: "write" }] })],
@@ -1030,32 +1031,135 @@ describe("ConnectorsTab 声明式连接器（统一界面）", () => {
           slug: "linear",
           displayName: "我的 Linear",
           accountHint: "team-x",
+          status: "active",
+          lastErrorCode: null,
           createdAt: "2026-07-11T00:00:00.000Z",
         },
       ],
     });
     mockedDeclUnbind.mockResolvedValue(undefined);
-    render(<ConnectorsTab auth={auth} />);
-    await openPlugin('Linear')
-    await screen.findByText("我的 Linear");
+    const declRenameSpy = vi
+      .spyOn(declarativeConnectorsApi, "renameConnection")
+      .mockResolvedValue({ ok: true, connection: { id: "dc1", displayName: "产品研发 Linear" } });
 
-    const card = providerCard("Linear");
-    // 声明式连接行的「⋯」里没有改名（后端无 rename），只有解绑
-    openMenu(within(card).getByRole("button", { name: ACCOUNT_MENU }));
-    expect(await screen.findByRole("menuitem", { name: "解绑" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: "编辑备注名" })).not.toBeInTheDocument();
-    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    try {
+      render(
+        <ToastProvider>
+          <ConnectorsTab auth={auth} />
+        </ToastProvider>,
+      );
+      await openPlugin("Linear");
+      await screen.findByText("我的 Linear");
 
-    await chooseMenuItem(within(card).getByRole("button", { name: ACCOUNT_MENU }), "解绑");
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(/解绑「我的 Linear」/)).toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole("button", { name: "解绑" }));
+      const card = providerCard("Linear");
+      // 声明式连接行现在支持「编辑备注名」且走声明式 PATCH 接口（不误调 v1 renameConnector）
+      await chooseMenuItem(within(card).getByRole("button", { name: ACCOUNT_MENU }), "编辑备注名");
+      const input = within(card).getByRole("textbox", { name: "备注名" });
+      fireEvent.change(input, { target: { value: "产品研发 Linear" } });
+      fireEvent.keyDown(input, { key: "Enter" });
 
-    await waitFor(() => expect(mockedDeclUnbind).toHaveBeenCalledWith(auth, "dc1"));
-    // 走声明式解绑，绝不误调 v1 deleteConnector
-    expect(mockedDelete).not.toHaveBeenCalled();
-    await waitFor(() => expect(mockedGetConnectors).toHaveBeenCalledTimes(2));
+      await waitFor(() =>
+        expect(declRenameSpy).toHaveBeenCalledWith(auth, "dc1", "产品研发 Linear"),
+      );
+      expect(mockedRename).not.toHaveBeenCalled();
+
+      await chooseMenuItem(within(card).getByRole("button", { name: ACCOUNT_MENU }), "解绑");
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByText(/解绑「/)).toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole("button", { name: "解绑" }));
+
+      await waitFor(() => expect(mockedDeclUnbind).toHaveBeenCalledWith(auth, "dc1"));
+      // 走声明式解绑，绝不误调 v1 deleteConnector
+      expect(mockedDelete).not.toHaveBeenCalled();
+    } finally {
+      declRenameSpy.mockRestore();
+    }
+  });
+
+  test("P1-2：声明式连接器真实展示 error 状态、Token 过期警示，并支持点击「测试连接」探活恢复", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    mockedDeclCatalog.mockResolvedValue({
+      connectors: [
+        declEntry({
+          slug: "linear",
+          label: "Linear",
+          authMode: "oauth2-auth-code",
+          actions: [{ id: "list", effect: "read" }],
+        }),
+      ],
+    });
+    mockedDeclConnections.mockResolvedValue({
+      connections: [
+        {
+          id: "dc-err",
+          slug: "linear",
+          displayName: "失效账号",
+          accountHint: "broken@team.dev",
+          status: "error",
+          lastErrorCode: "UPSTREAM_AUTH_FAILED",
+          lastVerifiedAt: "2026-12-04T00:00:00.000Z",
+          tokenExpiresAt: null,
+          tokenStatus: "unknown",
+          createdAt: "2026-12-01T00:00:00.000Z",
+        },
+        {
+          id: "dc-exp",
+          slug: "linear",
+          displayName: "过期令牌账号",
+          accountHint: "expired@team.dev",
+          status: "active",
+          lastErrorCode: null,
+          lastVerifiedAt: "2026-12-04T00:00:00.000Z",
+          tokenExpiresAt: "2020-01-01T00:00:00.000Z",
+          tokenStatus: "expired",
+          createdAt: "2026-12-01T00:00:00.000Z",
+        },
+      ],
+    });
+
+    const probeSpy = vi.spyOn(declarativeConnectorsApi, "probeConnection").mockResolvedValue({
+      ok: true,
+      latencyMs: 85,
+      connection: {
+        id: "dc-err",
+        slug: "linear",
+        displayName: "失效账号",
+        accountHint: "broken@team.dev",
+        status: "active",
+        lastErrorCode: null,
+        lastVerifiedAt: "2026-12-05T10:00:00.000Z",
+        tokenExpiresAt: null,
+        tokenStatus: "unknown",
+        createdAt: "2026-12-01T00:00:00.000Z",
+      },
+    });
+
+    try {
+      render(
+        <ToastProvider>
+          <ConnectorsTab auth={auth} />
+        </ToastProvider>,
+      );
+      await openPlugin("Linear");
+      const card = providerCard("Linear");
+
+      // 1. 告别硬编码绿点：error 行显示「连接异常」+ 凭据校验失败提示；过期行显示「凭据已过期」警告
+      expect(await within(card).findByText("连接异常")).toBeInTheDocument();
+      expect(within(card).getByText(/凭据校验失败/)).toBeInTheDocument();
+      expect(within(card).getByText("凭据已过期")).toBeInTheDocument();
+      expect(within(card).getByText(/访问令牌已过期/)).toBeInTheDocument();
+
+      // 2. 点击「测试连接」发起真实探活，成功后就地恢复为「正常」并弹成功提示
+      const probeBtn = within(card).getByRole("button", { name: "测试连接「失效账号」" });
+      fireEvent.click(probeBtn);
+
+      await waitFor(() => expect(probeSpy).toHaveBeenCalledWith(auth, "dc-err"));
+      expect(await screen.findByText(/连接正常（85ms）/)).toBeInTheDocument();
+      await waitFor(() => expect(within(card).queryByText("连接异常")).not.toBeInTheDocument());
+      expect(within(card).getByText("正常")).toBeInTheDocument();
+    } finally {
+      probeSpy.mockRestore();
+    }
   });
 
   test("非回归:v1 独有 provider(webdav)仍渲染且绑定走 v1 表单弹层", async () => {

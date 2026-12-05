@@ -505,4 +505,50 @@ describe("CronPanel 行(OCV5-360:整行一个点按目标,开关是唯一行内�
     const bar = document.querySelector("[data-cron-form-actions]") as HTMLElement;
     expect(bar).toHaveClass("max-md:sticky", "max-md:bottom-0");
   });
+
+  test("支持立即试跑并自动展开执行历史记录，点击记录按钮懒加载历史列表", async () => {
+    vi.spyOn(api, "listCron").mockResolvedValue([ACTIVE]);
+    const now = Date.now();
+    const runNow = vi.spyOn(api, "runCronNow").mockResolvedValue({
+      ok: true,
+      run: {
+        id: "manual-cp-1",
+        jobId: "j1",
+        trigger: "manual",
+        status: "succeeded",
+        startedAt: now - 800,
+        finishedAt: now,
+        durationMs: 800,
+        summary: "今日早报已生成并推送",
+        error: null,
+        delivered: true,
+      },
+    });
+    const listRuns = vi.spyOn(api, "listCronRuns").mockResolvedValue([
+      {
+        id: "sched-cp-1",
+        jobId: "j1",
+        trigger: "scheduled",
+        status: "failed",
+        startedAt: now - 5000,
+        finishedAt: now - 4500,
+        durationMs: 500,
+        summary: null,
+        error: "积分余额不足，执行中止",
+      },
+    ]);
+    mountPanel();
+
+    fireEvent.click(await screen.findByRole("button", { name: "立即试跑「每日早报」" }));
+    await waitFor(() => expect(runNow).toHaveBeenCalledWith(auth, "j1"));
+    expect(await screen.findByText("试跑「每日早报」完成")).toBeInTheDocument();
+    const panel = await screen.findByTestId("cron-history-panel-j1");
+    expect(within(panel).getByText("今日早报已生成并推送")).toBeInTheDocument();
+    expect(within(panel).getByText(/800ms/)).toBeInTheDocument();
+
+    // 刷新执行记录拉取后端完整列表
+    fireEvent.click(within(panel).getByRole("button", { name: "刷新执行记录" }));
+    await waitFor(() => expect(listRuns).toHaveBeenCalledWith(auth, "j1"));
+    expect(await within(panel).findByText("积分余额不足，执行中止")).toBeInTheDocument();
+  });
 });

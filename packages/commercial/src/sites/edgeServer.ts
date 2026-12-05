@@ -1,35 +1,14 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http'
 import { join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { recordDeploymentAndPruneReleases } from './edgeDeployments.js'
 import {
-  DEFAULT_SITE_MAX_TOTAL_BYTES,
-  SITE_AUTH_COOKIE_NAME,
-  SITE_EDGE_PREFIX,
-  SITE_EDGE_V2_PREFIX,
-  SITE_EDGE_SIGNATURE_WINDOW_SEC,
-  SITE_PREVIEW_COOKIE_NAME,
-  SITE_PREVIEW_TTL_SEC,
-  SITE_SERVER_API_PATH,
-  type SitePreviewTokenPayload,
-  SitesError,
-  decodeSiteBundle,
-  signSitePreviewToken,
-  validateSiteSlug,
-  verifyEdgeHeaders,
-  verifySitePassword,
-  verifySitePreviewToken,
+  DEFAULT_SITE_MAX_TOTAL_BYTES, SITE_AUTH_COOKIE_NAME, SITE_EDGE_PREFIX, SITE_EDGE_V2_PREFIX,
+  SITE_EDGE_SIGNATURE_WINDOW_SEC, SITE_PREVIEW_COOKIE_NAME, SITE_PREVIEW_TTL_SEC, SITE_SERVER_API_PATH,
+  type SitePreviewTokenPayload, SitesError, decodeSiteBundle, signSitePreviewToken, validateSiteSlug,
+  verifyEdgeHeaders, verifySitePassword, verifySitePreviewToken,
 } from './types.js'
 import { EdgeAnalyticsStore } from './edgeAnalytics.js'
 import {
@@ -722,6 +701,7 @@ export function createSitesEdgeServer(opts: SitesEdgeServerOptions): {
           rmSync(join(dir, 'data'), { recursive: true, force: true })
           rmSync(diskEnvPath, { force: true })
           rmSync(join(dir, 'analytics.json'), { force: true })
+          rmSync(join(dir, 'deployments.json'), { force: true })
           analytics.deleteSlug(slug)
           logsRing.deleteSlug(slug)
           realtimeHub.disconnectSlug(slug)
@@ -809,11 +789,24 @@ export function createSitesEdgeServer(opts: SitesEdgeServerOptions): {
           renameSync(tmpLink, join(dir, 'current'))
           rmSync(join(dir, 'tombstone.json'), { force: true })
 
-          for (const entry of readdirSync(join(dir, 'releases'))) {
-            if (entry !== revName && entry !== serverRevName) {
-              rmSync(join(dir, 'releases', entry), { recursive: true, force: true })
-            }
-          }
+          await recordDeploymentAndPruneReleases({
+            siteDir: dir,
+            isSameLiveOwner,
+            entry: {
+              revision: verified.revision,
+              siteId: nextMeta.siteId ?? null,
+              contentSha256: decoded.contentSha256,
+              fileCount: decoded.fileCount,
+              sizeBytes: decoded.sizeBytes,
+              hasServerApi: Boolean(serverFile),
+              serverApiSha256: decoded.serverApiSha256,
+              publishedAt: nextMeta.updatedAt,
+              actorUserId: envelope.deployActorId ?? null,
+              actorLabel: envelope.deployActorLabel ?? null,
+              note: envelope.deployNote ?? null,
+              rollbackFromRevision: envelope.rollbackFromRevision ?? null,
+            },
+          })
         } catch (err) {
           rmSync(tmpRelease, { recursive: true, force: true })
           rmSync(tmpServerDir, { recursive: true, force: true })

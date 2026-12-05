@@ -185,6 +185,7 @@ function buildPromptQueueInboundFrame(request: PromptQueueDispatchRequest): Reco
     ...(execution.collabConfigVersion !== undefined
       ? { collabConfigVersion: execution.collabConfigVersion }
       : {}),
+    ...(execution.expertTeam !== undefined ? { expertTeam: execution.expertTeam } : {}),
     ...(execution.contextTier !== undefined ? { contextTier: execution.contextTier } : {}),
     [PROMPT_QUEUE_GRANT_FIELD]: {
       grantId: request.grantId,

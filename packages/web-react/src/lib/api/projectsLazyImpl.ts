@@ -140,11 +140,18 @@ export const projectsLazyImpl = {
   searchProjectAssets: (
     a: AuthSession,
     q: string,
-    opts?: { source?: "upload" | "output"; limit?: number; signal?: AbortSignal },
+    opts?: {
+      source?: "upload" | "output";
+      projectId?: string | null;
+      limit?: number;
+      signal?: AbortSignal;
+    },
   ): Promise<ProjectAsset[]> => {
     const params = new URLSearchParams();
     params.set("q", q);
     if (opts?.source) params.set("source", opts.source);
+    if (opts?.projectId === null) params.set("projectId", "none");
+    else if (opts?.projectId) params.set("projectId", opts.projectId);
     if (opts?.limit) params.set("limit", String(opts.limit));
     return jsonOrThrow<{ assets: ProjectAsset[] }>(
       callWithRefresh(a, (t) =>

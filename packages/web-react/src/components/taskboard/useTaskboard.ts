@@ -44,6 +44,7 @@ export type TicketAction =
 
 export type RunningStopTarget =
   | { kind: 'stop_only' }
+  | { kind: 'ready' }
   | { kind: 'done' }
   | { kind: 'cancel'; reason?: string | null }
   | { kind: 'block'; reason: string }
@@ -924,6 +925,8 @@ export function useTaskboard(
           if (stopped.state === 'stopping') {
             if (target.kind === 'stop_only') {
               toast('已请求停止执行，正在保留输出并收尾', 'success')
+            } else if (target.kind === 'ready') {
+              toast('已请求停止执行，收尾完成后请再次移回排队中', 'success')
             } else if (target.kind === 'block') {
               toast('已请求停止执行并暂缓任务，收尾完成后可随时恢复', 'success')
             } else if (target.kind === 'done') {
@@ -945,7 +948,13 @@ export function useTaskboard(
           return true
         }
 
-        if (target.kind === 'done') {
+        if (target.kind === 'ready') {
+          if (current.status !== 'ready') {
+            const out = await taskboardApi.ready(a, current.id, current.version)
+            replaceTicket(out.ticket)
+          }
+          toast('已移回排队中', 'success')
+        } else if (target.kind === 'done') {
           if (current.status !== 'done') {
             const out = await taskboardApi.done(a, current.id, current.version)
             replaceTicket(out.ticket)

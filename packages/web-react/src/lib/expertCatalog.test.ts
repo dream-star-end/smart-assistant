@@ -4,26 +4,31 @@ import {
   EXPERT_CATEGORIES,
   EXPERT_SCENARIOS,
   EXPERT_TEAMS,
+  buildExpertTeamWirePayload,
   normalizeExpertCategory,
+  resolveAvailableExpertTeams,
   resolveExpertAvatarUrl,
   resolveExpertMeta,
   resolveExpertTeam,
 } from "./expertCatalog";
 
 describe("expertCatalog", () => {
-  test("covers all 8 built-in/seed experts with expected avatar paths and metadata", () => {
+  test("only includes the 5 real backend-seeded experts and zero unseeded ghost presets", () => {
     const expected: Array<[string, string, string]> = [
       ["main", "全能助手", "全能搭档"],
       ["coding-assistant", "编程专家", "代码匠"],
       ["research-assistant", "科研专家", "学术通"],
       ["office-assistant", "办公专家", "效率官"],
       ["general-assistant", "通用专家", "灵感手"],
-      ["auditor", "审查专家", "火眼眼"],
-      ["explorer", "探索专家", "探索者"],
-      ["personal-butler", "个人管家", "大总管"],
     ];
 
-    expect(EXPERT_CATALOG.map((e) => e.slug)).toEqual(expected.map(([slug]) => slug));
+    const slugs = EXPERT_CATALOG.map((e) => e.slug);
+    expect(slugs).toEqual(expected.map(([slug]) => slug));
+
+    // Retired ghost presets without backend seeds must never exist in EXPERT_CATALOG
+    expect(slugs).not.toContain("auditor");
+    expect(slugs).not.toContain("explorer");
+    expect(slugs).not.toContain("personal-butler");
 
     for (const [slug, displayName, nickname] of expected) {
       const meta = resolveExpertMeta(slug);
@@ -36,7 +41,7 @@ describe("expertCatalog", () => {
     }
   });
 
-  test("covers 4 ready-to-use expert teams referencing valid members and collab modes", () => {
+  test("covers 4 expert teams referencing only real seeded members and valid collab modes", () => {
     const knownSlugs = new Set(EXPERT_CATALOG.map((e) => e.slug));
     expect(EXPERT_TEAMS.map((t) => t.id)).toEqual([
       "team-research",
@@ -49,14 +54,14 @@ describe("expertCatalog", () => {
     expect(byId["team-research"].collabMode).toBe("swarm");
     expect(byId["team-research"].memberSlugs).toEqual([
       "research-assistant",
-      "auditor",
-      "explorer",
+      "general-assistant",
+      "office-assistant",
     ]);
     expect(byId["team-engineering"].collabMode).toBe("swarm");
     expect(byId["team-engineering"].memberSlugs).toEqual([
       "coding-assistant",
-      "explorer",
-      "auditor",
+      "general-assistant",
+      "main",
     ]);
     expect(byId["team-office"].collabMode).toBe("team");
     expect(byId["team-office"].memberSlugs).toEqual([
@@ -65,7 +70,10 @@ describe("expertCatalog", () => {
       "general-assistant",
     ]);
     expect(byId["team-review"].collabMode).toBe("team");
-    expect(byId["team-review"].memberSlugs).toEqual(["auditor", "coding-assistant"]);
+    expect(byId["team-review"].memberSlugs).toEqual([
+      "coding-assistant",
+      "general-assistant",
+    ]);
 
     for (const team of EXPERT_TEAMS) {
       expect(team.avatarUrl).toBe(`/assets/experts/${team.id}.webp`);
@@ -74,10 +82,37 @@ describe("expertCatalog", () => {
       for (const memberSlug of team.memberSlugs) {
         expect(knownSlugs.has(memberSlug)).toBe(true);
       }
+      const wire = buildExpertTeamWirePayload(team);
+      expect(wire).toEqual({
+        id: team.id,
+        name: team.name,
+        leadAgentId: team.memberSlugs[0],
+        memberSlugs: [...team.memberSlugs],
+        collabMode: team.collabMode,
+        systemHint: team.systemHint,
+      });
     }
   });
 
-  test("covers 4 scenario collections each promoting 3 valid experts or team refs", () => {
+  test("resolveAvailableExpertTeams hides teams whose lead is gated off and trims unavailable members", () => {
+    // Simulate research_config.enabled === false (no research-assistant)
+    const available = new Set([
+      "main",
+      "coding-assistant",
+      "office-assistant",
+      "general-assistant",
+    ]);
+    const teams = resolveAvailableExpertTeams(available);
+    expect(teams.map((t) => t.id)).toEqual([
+      "team-engineering",
+      "team-office",
+      "team-review",
+    ]);
+    const officeTeam = teams.find((t) => t.id === "team-office");
+    expect(officeTeam?.memberSlugs).toEqual(["office-assistant", "general-assistant"]);
+  });
+
+  test("covers 4 scenario collections each promoting 3 real experts or team refs", () => {
     const knownSlugs = new Set(EXPERT_CATALOG.map((e) => e.slug));
     expect(EXPERT_SCENARIOS.map((s) => s.id)).toEqual([
       "scene-research",

@@ -1,7 +1,9 @@
 import { AlertCircle } from "lucide-react";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, Suspense, lazy, useMemo, useState } from "react";
 import { Composer } from "../Composer";
 import { ModelSelector } from "../ModelSelector";
+import type { ActivePluginSummary } from "../../hooks/useActivePluginsList";
+const ActivePluginsBridge = lazy(() => import("./ActivePluginsBridge"));
 import { Button, useToast } from "../ui";
 import { ConnectionStatusBanner } from "./ConnectionStatusBanner";
 import { QueuedSendListLazy } from "./lazyTimelineCards";
@@ -342,6 +344,7 @@ function buildComposerHandlers(props: AppChatViewportProps) {
 export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTopUp: () => void }) {
   const { demo, gated, activeId, activeSess, chat, setSwarmMode, setCollabMode } = props;
   const { latestSwarm, latestCard, openBoard } = props.swarmUi;
+  const [activePlugins, setActivePlugins] = useState<ActivePluginSummary[]>([]);
   const handlers = buildComposerHandlers(props);
   const environmentPreparing = !demo && chat.provisioning;
   const [playbookOpenNonce, setPlaybookOpenNonce] = useState(0);
@@ -424,10 +427,16 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
 
   return (
     <div className="shrink-0 composer-safe-b">
+      {!demo && !gated && (
+        <Suspense fallback={null}>
+          <ActivePluginsBridge enabled={!demo && !gated} auth={props.auth} onChange={setActivePlugins} />
+        </Suspense>
+      )}
       <AppChatPinnedHud {...props} />
       <AppChatBannerStack {...props} />
       <Composer
         auth={demo ? null : props.auth}
+        activePlugins={activePlugins}
         recentSessions={recentSessions}
         activeExpert={activeExpertPill}
         onClickExpertPill={() => props.setPickerOpen(true)}
@@ -440,10 +449,12 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
         environmentPreparing={environmentPreparing}
         banner={buildMobileConnBanner(props)}
         placeholder={
-          props.swarmMode
-            ? undefined
-            : props.activeExpertTeam
-              ? `向「${props.activeExpertTeam.name}」布置任务…`
+          props.activeExpertTeam
+            ? props.activeExpertTeam.collabMode === "swarm" && props.swarmSupported
+              ? `向「${props.activeExpertTeam.name}」布置蜂群协作任务…`
+              : `向「${props.activeExpertTeam.name}」布置团队协作任务…`
+            : props.swarmMode
+              ? undefined
               : `和「${props.agent.name}」对话…`
         }
         swarmSupported={props.swarmSupported}

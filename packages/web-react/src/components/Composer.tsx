@@ -3,12 +3,14 @@ import type { MessageReplyQuote } from "@openclaude/protocol/browser";
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import {
   ArrowUp,
+  Check,
   FileText,
   Globe,
   History,
   Loader2,
   Mic,
   Paperclip,
+  Plus,
   Sparkles,
   Square,
   Target,
@@ -38,19 +40,20 @@ import { completionFor, type InputPrediction } from "../lib/inputCompletion";
 import { findStarterPlaceholderRange } from "../lib/newSessionStarters";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
 import { useImageEditActions } from "./chat/imageEditActions";
-import { visibleGoalOf, type GoalSaveResult, type GoalSetInput } from "../lib/goalPresentation";
+import { goalNearBudget, visibleGoalOf, type GoalSaveResult, type GoalSetInput } from "../lib/goalPresentation";
 import { LazyBoundary } from "./ChunkErrorBoundary";
 import type { MediaRef } from "../lib/chat/frames";
 import type { SessionContextPressureState } from "../lib/chat/model";
-import type { RepoSelection } from "../lib/types";
+import type { RepoSelection, SkillSummary } from "../lib/types";
 import { cn } from "../lib/utils";
 import type { ComposerGoalCardMode } from "./composer/ComposerGoalCard";
-import {
-  ComposerPlusMenu,
-  type ComposerAuthInput,
-  type ComposerLibraryFileRef,
-  type ComposerRecentSession,
-  type ComposerSkillRef,
+import type { filterComposerSkills as FilterComposerSkillsFn } from "./composer/composerSkillsHelper";
+import type {
+  ComposerActivePluginSummary,
+  ComposerAuthInput,
+  ComposerLibraryFileRef,
+  ComposerRecentSession,
+  ComposerSkillRef,
 } from "./ComposerPlusMenu";
 import { ComposerStatusStrip } from "./chat/ComposerSteeringBars";
 import { ComposerTrayBar } from "./chat/ComposerTrayBar";
@@ -74,7 +77,7 @@ import {
   tryRunLocalComposerSlashCommand,
 } from "./chat/composerSteeringHelper";
 import { preloadSwarmViews, SwarmPlaybookPopoverLazy } from "./chat/lazyTimelineCards";
-import { RepoPill } from "./github/RepoPill";
+const RepoPill = lazy(() => import("./github/RepoPill").then((m) => ({ default: m.RepoPill })));
 import { IconButton, useToast } from "./ui";
 import { ExpertAvatar } from "./ui/ExpertAvatar";
 
@@ -128,6 +131,7 @@ const AttachChip = lazy(() => import("./ComposerAttachChip").then((module) => ({
 const ComposerPrediction = lazy(() => import("./ComposerPrediction").catch(() => ({ default: NoPrediction })));
 const ComposerImageLightbox = lazy(() => import("./ComposerImageLightbox"));
 const ComposerVoiceController = lazy(() => import("./ComposerVoiceController"));
+const ComposerPlusMenu = lazy(() => import("./ComposerPlusMenu").then((m) => ({ default: m.ComposerPlusMenu })));
 
 // 已经盖进输入框的预填(按对象认,跨卸载重挂保留;见预填 effect)。
 export type ComposerPrefill = {
@@ -135,6 +139,7 @@ export type ComposerPrefill = {
   nonce: number;
   mode?: "replace" | "append";
   selectPlaceholder?: boolean;
+  libraryFiles?: ComposerLibraryFileRef[];
 };
 const appliedPrefills = new WeakSet<ComposerPrefill>();
 
@@ -258,6 +263,7 @@ export function Composer({
   activeExpert,
   onClickExpertPill,
   onClearExpert,
+  activePlugins,
 }: {
   /** 发送：当前正文 + 可选已上传媒体 + 可选精确引用快照 + 可选物化目标会话。 */
   onSend: (
@@ -345,6 +351,8 @@ export function Composer({
   onClickExpertPill?: () => void;
   /** 点击专家药丸 `×`（立即切回默认全能助手并清除专家团状态）。 */
   onClearExpert?: () => void;
+  /** 当前已启用的插件 / Remote MCP / 连接器摘要（透传至「+」菜单展示）。 */
+  activePlugins?: readonly ComposerActivePluginSummary[];
 }) {
   // 图片编辑入口收口到 ImageEditActionsContext 单一权威(与聊天内图同源门控),
   // 不再经 App→Composer prop 平行下传 onAnnotateImage/reason(消除并行机制)。
@@ -367,6 +375,13 @@ export function Composer({
     setSelectedSkills((prev) =>
       prev.some((s) => s.name === skill.name)
         ? prev.filter((s) => s.name !== skill.name)
+        : [...prev, skill],
+    );
+  }, []);
+  const addSelectedSkill = useCallback((skill: ComposerSkillRef) => {
+    setSelectedSkills((prev) =>
+      prev.some((s) => s.name === skill.name)
+        ? prev.map((s) => (s.name === skill.name ? { ...s, ...skill } : s))
         : [...prev, skill],
     );
   }, []);
@@ -471,6 +486,7 @@ export function Composer({
   // 「+」菜单受控开合:附件项须在 onSelect 里 preventDefault 阻止 Radix 同步关菜单
   // (卸载会杀掉 label 的原生激活,见附件项注释),菜单关闭改由我们在宏任务里手动触发。
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [plusMenuMounted, setPlusMenuMounted] = useState(false);
   const [playbookOpen, setPlaybookOpen] = useState(false);
   const lastPlaybookReqRef = useRef(0);
   useEffect(() => {
@@ -625,9 +641,24 @@ export function Composer({
   useLayoutEffect(() => {
     if (!prefill || appliedPrefills.has(prefill)) return;
     appliedPrefills.add(prefill);
+    if (prefill.libraryFiles?.length) {
+      setSelectedLibraryFiles((prev) => {
+        const existingIds = new Set(prev.map((f) => f.id));
+        const next = [...prev];
+        for (const file of prefill.libraryFiles ?? []) {
+          if (!existingIds.has(file.id)) {
+            existingIds.add(file.id);
+            next.push(file);
+          }
+        }
+        return next;
+      });
+    }
     if (prefill.mode === "append") {
-      setValue((cur) => (cur.trim() ? `${cur}\n\n${prefill.text}` : prefill.text));
-    } else {
+      if (prefill.text) {
+        setValue((cur) => (cur.trim() ? `${cur}\n\n${prefill.text}` : prefill.text));
+      }
+    } else if (prefill.text || !prefill.libraryFiles?.length) {
       setValue(prefill.text);
     }
     requestAnimationFrame(() => {
@@ -1081,16 +1112,100 @@ export function Composer({
 
   const slashQuery =
     !disabled && value.startsWith("/") && !value.includes("\n") && !/\s/.test(value) ? value.toLowerCase() : null;
-  const slashMatches =
-    slashQuery !== null && slashDismissedFor !== value
-      ? availableSlashCommands({
-          hasQuickAsk: Boolean(onQuickAskCommand),
-          swarmSupported,
-          hasCompact: Boolean(onCompactCommand),
-          hasContextHealth: Boolean(onOpenContextHealth),
-          hasGoal: canGoal,
-        }).filter((item) => item.cmd.startsWith(slashQuery))
-      : [];
+  const slashActive = slashQuery !== null;
+
+  const [composerSkills, setComposerSkills] = useState<SkillSummary[]>([]);
+  const composerSkillsReqIdRef = useRef(0);
+  const slashActiveRef = useRef(slashActive);
+  slashActiveRef.current = slashActive;
+  const prevSlashActiveRef = useRef(false);
+  const filterSkillsRef = useRef<typeof FilterComposerSkillsFn | null>(null);
+
+  const refreshComposerSkills = useCallback(() => {
+    if (!effectiveAuth) {
+      setComposerSkills([]);
+      return;
+    }
+    const reqId = ++composerSkillsReqIdRef.current;
+    void import("./composer/composerSkillsHelper")
+      .then(async (mod) => {
+        filterSkillsRef.current = mod.filterComposerSkills;
+        const list = await mod.fetchComposerSkillsWithAuth(effectiveAuth);
+        if (composerSkillsReqIdRef.current !== reqId) return;
+        setComposerSkills(list);
+      })
+      .catch(() => {
+        // Fail-soft: slash built-in commands stay usable even if skills endpoint fails
+      });
+  }, [effectiveAuth]);
+
+  useEffect(() => () => {
+    composerSkillsReqIdRef.current += 1;
+  }, []);
+
+  useEffect(() => {
+    if (!effectiveAuth) {
+      setComposerSkills([]);
+      return;
+    }
+    if (slashActive && !prevSlashActiveRef.current) {
+      refreshComposerSkills();
+    }
+    prevSlashActiveRef.current = slashActive;
+  }, [effectiveAuth, slashActive, refreshComposerSkills]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handler = () => {
+      if (effectiveAuth) {
+        refreshComposerSkills();
+      }
+    };
+    window.addEventListener("openclaude:skills-changed", handler);
+    return () => window.removeEventListener("openclaude:skills-changed", handler);
+  }, [effectiveAuth, refreshComposerSkills]);
+
+  type ComposerSlashItem =
+    | { kind: "command"; cmd: string; label: string; desc: string }
+    | { kind: "skill"; cmd: string; slug: string; title: string; summary: string; skill: SkillSummary };
+
+  const slashMatches: ComposerSlashItem[] = useMemo(() => {
+    if (slashQuery === null || slashDismissedFor === value) return [];
+    const commands: ComposerSlashItem[] = availableSlashCommands({
+      hasQuickAsk: Boolean(onQuickAskCommand),
+      swarmSupported,
+      hasCompact: Boolean(onCompactCommand),
+      hasContextHealth: Boolean(onOpenContextHealth),
+      hasGoal: canGoal,
+    })
+      .filter((item) => item.cmd.startsWith(slashQuery))
+      .map((item) => ({ kind: "command", ...item }));
+
+    const skills: ComposerSlashItem[] = (filterSkillsRef.current
+      ? filterSkillsRef.current(composerSkills, slashQuery, { onlyEnabled: true })
+      : [])
+      .slice(0, 8)
+      .map((item) => ({
+        kind: "skill",
+        cmd: `/${item.slug}`,
+        slug: item.slug,
+        title: item.title,
+        summary: item.summary,
+        skill: item.skill,
+      }));
+
+    return [...commands, ...skills];
+  }, [
+    slashQuery,
+    slashDismissedFor,
+    value,
+    onQuickAskCommand,
+    swarmSupported,
+    onCompactCommand,
+    onOpenContextHealth,
+    canGoal,
+    composerSkills,
+  ]);
   const slashMenuOpen = slashMatches.length > 0;
   const activeSlashIndex = slashMenuOpen ? Math.min(slashIndex, slashMatches.length - 1) : 0;
 
@@ -1114,6 +1229,26 @@ export function Composer({
       el.focus();
       el.setSelectionRange(next.length, next.length);
     });
+  };
+
+  const applySlashItem = (item: ComposerSlashItem) => {
+    if (item.kind === "skill") {
+      addSelectedSkill({
+        name: item.slug,
+        displayName: item.title,
+        description: item.skill.description,
+      });
+      setValue("");
+      setSlashDismissedFor(null);
+      requestAnimationFrame(() => {
+        const el = ref.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(0, 0);
+      });
+      return;
+    }
+    applySlashCommand(item.cmd);
   };
 
   const voiceStatus =
@@ -1172,7 +1307,7 @@ export function Composer({
             label: "GitHub 仓库",
             render: () => (
               <span className="inline-flex min-w-0 max-w-full items-center" data-testid="composer-repo-slot">
-                <RepoPill selection={repoSelection ?? null} onClick={onOpenRepo} compact />
+                <LazyBoundary fallback={null}><RepoPill selection={repoSelection ?? null} onClick={onOpenRepo} compact /></LazyBoundary>
               </span>
             ),
           }
@@ -1317,7 +1452,12 @@ export function Composer({
               className="inline-flex max-w-full items-center gap-1 rounded-full border border-accent/25 bg-accent-soft/70 py-0.5 pl-2.5 pr-1 text-caption font-medium text-accent"
             >
               <Sparkles size={12} strokeWidth={1.75} aria-hidden className="shrink-0" />
-              <span className="truncate">/{skill.name}</span>
+              <span className="truncate">
+                {skill.displayName && skill.displayName !== skill.name ? skill.displayName : `/${skill.name}`}
+              </span>
+              {skill.displayName && skill.displayName !== skill.name && (
+                <span className="shrink-0 font-mono text-micro opacity-75">/{skill.name}</span>
+              )}
               <button
                 type="button"
                 aria-label={`移除技能 ${skill.name}`}
@@ -1508,14 +1648,19 @@ export function Composer({
                 }
                 if ((e.key === "Tab" || e.key === "Enter") && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
                   const hit = slashMatches[activeSlashIndex];
+                  if (hit?.kind === "skill") {
+                    e.preventDefault();
+                    applySlashItem(hit);
+                    return;
+                  }
                   if (hit && hit.cmd !== value.toLowerCase()) {
                     e.preventDefault();
-                    applySlashCommand(hit.cmd);
+                    applySlashItem(hit);
                     return;
                   }
                   if (e.key === "Tab" && hit) {
                     e.preventDefault();
-                    applySlashCommand(hit.cmd);
+                    applySlashItem(hit);
                     return;
                   }
                 }
@@ -1629,6 +1774,52 @@ export function Composer({
             onChange={(e) => onFiles(Array.from(e.currentTarget.files ?? []))}
           />
           <span ref={plusAnchorRef} className="inline-flex shrink-0 items-center">
+            {!plusMenuMounted ? (
+              <button
+                type="button"
+                data-product-feature={PRODUCT_CAPABILITIES.files.id}
+                aria-label="更多选项"
+                title="更多选项"
+                disabled={disabled}
+                onPointerDown={(e) => {
+                  if (e.button === 0 && !e.ctrlKey) {
+                    setPlusMenuMounted(true);
+                    setPlusMenuOpen(true);
+                    if (swarmSupported) preloadSwarmViews().catch(() => {});
+                  }
+                }}
+                onClick={() => {
+                  setPlusMenuMounted(true);
+                  setPlusMenuOpen(true);
+                  if (swarmSupported) preloadSwarmViews().catch(() => {});
+                }}
+                className={cn("relative", CIRCLE_TOOL_BTN_CLASS)}
+              >
+                <Plus size={15} strokeWidth={1.65} />
+                {visibleGoal ? (
+                  <span
+                    aria-hidden
+                    data-testid="composer-goal-dot"
+                    className={cn(
+                      "absolute right-1 top-1 size-1.5 rounded-full",
+                      goalNearBudget(visibleGoal) ? "bg-warning" : "bg-accent",
+                    )}
+                  />
+                ) : null}
+              </button>
+            ) : (
+            <LazyBoundary fallback={
+              <button
+                type="button"
+                data-product-feature={PRODUCT_CAPABILITIES.files.id}
+                aria-label="更多选项"
+                title="更多选项"
+                disabled={disabled}
+                className={cn("relative", CIRCLE_TOOL_BTN_CLASS)}
+              >
+                <Plus size={15} strokeWidth={1.65} />
+              </button>
+            }>
             <ComposerPlusMenu
               open={plusMenuOpen}
               onOpenChange={(next) => {
@@ -1670,7 +1861,10 @@ export function Composer({
               onSelectLibraryFile={toggleSelectedLibraryFile}
               websiteMode={effectiveWebsiteMode}
               onToggleWebsiteMode={handleToggleWebsiteMode}
+              activePlugins={activePlugins}
             />
+            </LazyBoundary>
+            )}
             {swarmSupported && playbookOpen && (
               <SwarmPlaybookPopoverLazy
                 disabled={disabled}
@@ -1837,15 +2031,67 @@ export function Composer({
         <div
           id={slashMenuId}
           role="listbox"
-          aria-label="快捷指令"
+          aria-label="快捷指令与技能"
           data-testid="composer-slash-menu"
-          className="oc-surface-popover absolute inset-x-0 bottom-full z-[var(--z-popover-inline)] mb-2 overflow-hidden rounded-2xl p-1.5 animate-in"
+          className="oc-surface-popover absolute inset-x-0 bottom-full z-[var(--z-popover-inline)] mb-2 max-h-72 overflow-y-auto rounded-2xl p-1.5 animate-in"
         >
           {slashMatches.map((item, idx) => {
             const active = idx === activeSlashIndex;
+            if (item.kind === "skill") {
+              const alreadySelected = selectedSkillNames.has(item.slug);
+              return (
+                <button
+                  key={`skill:${item.slug}`}
+                  id={`${slashMenuId}-opt-${idx}`}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  data-slash-cmd={item.cmd}
+                  data-slash-skill={item.slug}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onMouseEnter={() => setSlashIndex(idx)}
+                  onClick={() => applySlashItem(item)}
+                  className={cn(
+                    "flex min-h-9 w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-meta transition-colors [@media(hover:none)]:min-h-11",
+                    active
+                      ? "bg-hover text-fg"
+                      : "text-muted hover:bg-hover/70 hover:text-fg",
+                  )}
+                >
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "oc-icon-badge size-6 shrink-0 rounded-md",
+                      active && "oc-icon-badge-accent",
+                    )}
+                  >
+                    <Sparkles size={13} strokeWidth={1.75} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-baseline gap-1.5">
+                      <span className="truncate font-semibold text-fg">{item.title}</span>
+                      <span className="shrink-0 font-mono text-caption text-accent">{item.cmd}</span>
+                    </span>
+                    {item.summary && (
+                      <span className="mt-0.5 block truncate text-caption text-muted">
+                        {item.summary}
+                      </span>
+                    )}
+                  </span>
+                  {alreadySelected && (
+                    <Check size={13} strokeWidth={2} aria-hidden className="shrink-0 text-accent" />
+                  )}
+                  {active && (
+                    <kbd aria-hidden className="oc-kbd hidden shrink-0 sm:inline-flex">
+                      ↵
+                    </kbd>
+                  )}
+                </button>
+              );
+            }
             return (
               <button
-                key={item.cmd}
+                key={`cmd:${item.cmd}`}
                 id={`${slashMenuId}-opt-${idx}`}
                 type="button"
                 role="option"
@@ -1853,7 +2099,7 @@ export function Composer({
                 data-slash-cmd={item.cmd}
                 onMouseDown={(e) => e.preventDefault()}
                 onMouseEnter={() => setSlashIndex(idx)}
-                onClick={() => applySlashCommand(item.cmd)}
+                onClick={() => applySlashItem(item)}
                 className={cn(
                   "flex min-h-9 w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-meta transition-colors [@media(hover:none)]:min-h-11",
                   active

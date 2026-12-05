@@ -173,6 +173,8 @@ export function buildWorkspaceApiRoutesIo(
     handleCronApi: (...args) => gw.handleCronApi(...args),
     handleCronChannels: (...args) => gw.handleCronChannels(...args),
     handleCronItem: (...args) => gw.handleCronItem(...args),
+    handleCronRun: (...args) => gw.handleCronRun(...args),
+    handleCronRuns: (...args) => gw.handleCronRuns(...args),
     handleMediaGet: (...args) => gw.handleMediaGet(...args),
     handleOAuthCallback: (...args) => gw.handleOAuthCallback(...args),
     handleOAuthStart: (...args) => gw.handleOAuthStart(...args),

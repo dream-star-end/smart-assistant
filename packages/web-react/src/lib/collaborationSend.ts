@@ -1,4 +1,5 @@
 import { api, ApiError } from './api'
+import type { ExpertTeamPreset } from './expertCatalog'
 import {
   type CollabUiState,
   collaborationPutBody,
@@ -10,6 +11,31 @@ import {
 
 type Auth = Parameters<typeof api.getCollaborationConfig>[0]
 
+/**
+ * Turn-scoped routing rules when an expert team is active:
+ * - Swarm-preferred expert teams auto-enable Antigravity native swarm when the selected model supports it
+ *   (and otherwise run team-mode delegation via `sendCollabFields`).
+ * - Active expert team turns must never persist into session/global collaboration-config preferences.
+ */
+export function resolveExpertTeamTurnRouting(input: {
+  activeExpertTeam?: ExpertTeamPreset | null
+  modelIsAntigravity: boolean
+  activeSwarmMode: boolean
+  slashSwarmMatched: boolean
+}): {
+  effectiveSwarmMode: boolean
+  shouldPersistSessionCollab: boolean
+} {
+  const teamWantsSwarm = input.activeExpertTeam?.collabMode === 'swarm'
+  const effectiveSwarmMode =
+    input.modelIsAntigravity &&
+    (input.activeSwarmMode || input.slashSwarmMatched || teamWantsSwarm)
+  return {
+    effectiveSwarmMode,
+    shouldPersistSessionCollab: !input.activeExpertTeam,
+  }
+}
+
 /** Bounded recovery of this send's original advisor; never adopt another send's intent. */
 export async function prepareAdvisorSend(input: {
   agentId: string
@@ -17,9 +43,13 @@ export async function prepareAdvisorSend(input: {
   auth: Auth | null
   sessionId: string | null | undefined
   parentEngine?: string
+  activeExpertTeam?: ExpertTeamPreset | null
   isCurrent: () => boolean
   update: (state: CollabUiState, recovered: boolean) => void
 }): Promise<{ state: CollabUiState; recoveredAdvisor: boolean } | null> {
+  if (input.activeExpertTeam) {
+    return { state: input.original, recoveredAdvisor: false }
+  }
   const { original, auth, isCurrent } = input
   const eligibleAgent = isTopLevelCollabAgent(input.agentId)
   let state = original

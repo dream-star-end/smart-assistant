@@ -526,3 +526,144 @@ describe("SkillDetailModal 市场安全预检风险展示与安装确认（P0-6�
     await waitFor(() => expect(installSpy).toHaveBeenCalledWith(auth, "ver-script-100", ["main"]));
   });
 });
+
+describe("SkillDetailModal 市场版本升级与已下架/撤销警示（Wave 2A）", () => {
+  test("已安装市场技能存在新版本时展示「有新版本可更新」标识并支持保留专家归属一键升级", async () => {
+    const installSpy = vi.spyOn(api, "installMarketplace").mockResolvedValue({
+      ok: true,
+      slug: "deep-research",
+      kind: "skill",
+      version: "2.3.0",
+      note: "",
+      installedDeps: 0,
+      installedCapabilities: [],
+      skippedOptional: [],
+      needsAuthorization: [],
+      ready: true,
+    });
+    vi.spyOn(api, "getSkill").mockResolvedValue({
+      name: "deep-research",
+      description: "多源深度调研与论文检索",
+      version: "2.1.0",
+      layer: "hub",
+      writable: false,
+      agentIds: ["main", "analyst"],
+      body: "# 深度研究",
+      files: ["SKILL.md"],
+    } as SkillDetail);
+    vi.spyOn(api, "getMarketplaceDetail").mockResolvedValue({
+      slug: "deep-research",
+      kind: "skill",
+      state: "active",
+      ownerUserId: "u1",
+      version: "2.3.0",
+      versionId: "ver-dr-230",
+      name: "深度研究与调研",
+      description: "新版支持多语种检索",
+      tags: ["科研"],
+      artifactHash: "h2",
+      rawArtifact: "# 深度研究",
+      rawSkillMd: "# 深度研究",
+      installCount: 200,
+    } as never);
+
+    const onChanged = vi.fn();
+    render(
+      <SkillDetailModal
+        auth={auth}
+        skill={{
+          name: "deep-research",
+          description: "多源深度调研与论文检索",
+          version: "2.1.0",
+          layer: "hub",
+          writable: false,
+          agentIds: ["main", "analyst"],
+        }}
+        installedRecord={{
+          slug: "deep-research",
+          kind: "skill",
+          version: "2.1.0",
+          versionId: "ver-dr-210",
+          latestVersion: "2.3.0",
+          latestVersionId: "ver-dr-230",
+          name: "深度研究与调研",
+          artifactHash: "h1",
+          agentIds: ["main", "analyst"],
+          installedAt: "2026-08-01T00:00:00Z",
+          listingState: "active",
+        }}
+        isInstalled
+        agents={AGENTS}
+        open
+        onClose={vi.fn()}
+        onChanged={onChanged}
+      />,
+    );
+
+    expect(await screen.findByTestId("skill-detail-update-badge")).toHaveTextContent("有新版本可更新 · v2.3.0");
+    expect(screen.getByTestId("skill-detail-update-alert")).toHaveTextContent("v2.1.0");
+
+    fireEvent.click(screen.getByTestId("skill-detail-upgrade-btn"));
+    await waitFor(() => {
+      expect(installSpy).toHaveBeenCalledWith(auth, "ver-dr-230", ["main", "analyst"], true);
+      expect(onChanged).toHaveBeenCalled();
+    });
+  });
+
+  test("已撤销市场技能在详情弹窗展示高危警示并提供确认卸载入口", async () => {
+    const uninstallSpy = vi.spyOn(api, "uninstallMarketplace").mockResolvedValue({ ok: true });
+    vi.spyOn(api, "getSkill").mockResolvedValue({
+      name: "revoked-skill",
+      description: "已撤销的社区技能",
+      version: "1.0.0",
+      layer: "hub",
+      writable: false,
+      agentIds: ["main"],
+      body: "# 已撤销技能",
+      files: ["SKILL.md"],
+    } as SkillDetail);
+    const onClose = vi.fn();
+    const onChanged = vi.fn();
+
+    render(
+      <SkillDetailModal
+        auth={auth}
+        skill={{
+          name: "revoked-skill",
+          description: "已撤销的社区技能",
+          version: "1.0.0",
+          layer: "hub",
+          writable: false,
+          agentIds: ["main"],
+        }}
+        installedRecord={{
+          slug: "revoked-skill",
+          kind: "skill",
+          version: "1.0.0",
+          versionId: "ver-rev-1",
+          name: "已撤销的社区技能",
+          artifactHash: "h-rev",
+          agentIds: ["main"],
+          installedAt: "2026-07-01T00:00:00Z",
+          listingState: "revoked",
+        }}
+        isInstalled
+        agents={AGENTS}
+        open
+        onClose={onClose}
+        onChanged={onChanged}
+      />,
+    );
+
+    expect(await screen.findByTestId("skill-detail-listing-badge")).toHaveTextContent("已撤销");
+    expect(screen.getByTestId("skill-detail-listing-alert")).toHaveTextContent("安全或合规风险");
+
+    fireEvent.click(screen.getByTestId("skill-detail-warning-uninstall-btn"));
+    fireEvent.click(await screen.findByRole("button", { name: "确认卸载" }));
+    await waitFor(() => {
+      expect(uninstallSpy).toHaveBeenCalledWith(auth, "revoked-skill");
+      expect(onChanged).toHaveBeenCalled();
+      expect(onClose).toHaveBeenCalled();
+    });
+  });
+});

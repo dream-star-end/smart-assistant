@@ -43,7 +43,9 @@ import { LOCAL_COMMENT_ID_PREFIX, TicketTimeline } from './TicketTimeline'
 import {
   FOUR_COLUMNS,
   type FourColumnId,
+  canDropTicketToColumn,
   fourColumnStepIndex,
+  getColumnTransitionDisabledReason,
   humanizePriority,
   humanizeTicketStatus,
   isHighPriority,
@@ -148,7 +150,7 @@ function DrawerBar({
   );
 }
 
-/** 顶部 4 步任务进度条（待开始 → 排队中 → 运行中 → 已完成），支持点击直切状态。 */
+/** 顶部 4 步任务进度条（待开始 → 排队中 → 运行中 → 已完成），仅开放后端状态机允许可达的目标列。 */
 function TicketFourStepBar({
   ticket,
   onMoveColumn,
@@ -168,13 +170,18 @@ function TicketFourStepBar({
         {FOUR_COLUMNS.map((step, idx) => {
           const isCurrent = !canceled && idx === activeIdx
           const isCompleted = !canceled && activeIdx > idx
-          const clickable = Boolean(onMoveColumn) && !isCurrent
+          const reachable = canDropTicketToColumn(ticket, step.id)
+          const disabledReason =
+            !isCurrent && !reachable ? getColumnTransitionDisabledReason(ticket, step.id) : null
+          const clickable = Boolean(onMoveColumn) && !isCurrent && reachable
           return (
             <li key={step.id} className="min-w-0">
               <button
                 type="button"
                 disabled={!clickable}
                 aria-current={isCurrent ? 'step' : undefined}
+                aria-disabled={!clickable && !isCurrent ? true : undefined}
+                title={disabledReason ?? undefined}
                 data-testid={`ticket-step-${step.id}`}
                 onClick={() => {
                   if (clickable) onMoveColumn?.(ticket, step.id)
@@ -183,10 +190,12 @@ function TicketFourStepBar({
                   'flex w-full items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-caption font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11',
                   isCurrent
                     ? 'bg-surface text-fg shadow-xs ring-1 ring-border'
-                    : isCompleted
-                      ? 'text-success hover:bg-hover/70'
-                      : 'text-faint hover:bg-hover/60 hover:text-muted',
-                  !clickable && 'cursor-default',
+                    : !reachable
+                      ? 'cursor-not-allowed text-faint/55 opacity-60'
+                      : isCompleted
+                        ? 'text-success hover:bg-hover/70'
+                        : 'text-faint hover:bg-hover/60 hover:text-muted',
+                  !clickable && reachable && 'cursor-default',
                 )}
               >
                 {isCompleted ? (
@@ -361,8 +370,10 @@ export function TicketDrawer({
       ? detailStage
       : (stages.find((stage) => stage.id === current?.stageId) ?? null)
   const needsSetup = currentStage?.kind === 'ai' && (!currentStage.agentId || executionNeedsSetup)
+  const hasExternalReadyStart = Boolean(actions) && current?.status === 'ready'
   const canRetry =
     !needsSetup &&
+    !hasExternalReadyStart &&
     !activeExecution &&
     !!execution &&
     !!current &&
@@ -373,6 +384,7 @@ export function TicketDrawer({
     currentStage?.kind === 'ai'
   const canStart =
     !needsSetup &&
+    !hasExternalReadyStart &&
     !canRetry &&
     !activeExecution &&
     !!current &&

@@ -278,6 +278,10 @@ describe("产物详情列(inspector)", () => {
     fireEvent.keyDown(input, { key: "Escape" });
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(onClose).not.toHaveBeenCalled();
+    // B-P1-5: 处于单步下钻态时，首次 Escape 优先退回分区而非直接关闭面板；再次 Escape 才关闭面板
+    fireEvent.keyDown(screen.getByLabelText("关闭工作台"), { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.queryByRole("heading", { level: 3, name: "编辑文件" })).not.toBeInTheDocument();
     fireEvent.keyDown(screen.getByLabelText("关闭工作台"), { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
     unmount();

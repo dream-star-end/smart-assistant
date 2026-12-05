@@ -1,7 +1,9 @@
 import {
   Activity,
+  AlertTriangle,
   Archive,
   ArrowDownRight,
+  ArrowUpCircle,
   BarChart3,
   BookOpen,
   Check,
@@ -40,6 +42,7 @@ import {
 } from "lucide-react";
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, apiErrorMessage } from "../../lib/api";
+import { updateAvailable } from "../../lib/marketplace";
 import {
   buildCatalogSamplePrompts,
   resolveSkillCatalogMeta,
@@ -51,6 +54,7 @@ import type {
   AuthSession,
   MarketplaceCard,
   MarketplaceDetail,
+  MarketplaceInstalled,
   MarketplaceMyAgent,
   SkillDetail,
   SkillEvalCase,
@@ -58,9 +62,14 @@ import type {
 } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { AgentScopePicker, agentScopeLabels, normalizeAgentScope } from "../AgentScopePicker";
+import {
+  notifySkillsCatalogChanged,
+  syncContainerHubSkills,
+} from "../composer/composerSkillsHelper";
 import { type FriendlyFlag, friendlyRiskFlags } from "../marketplace/riskFlags";
 import {
   Alert,
+  Button,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -823,6 +832,71 @@ function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
+export interface MarketplaceSkillLifecycle {
+  listingState: string;
+  isRevoked: boolean;
+  isUnlisted: boolean;
+  isRemovedFromStore: boolean;
+  hasUpdate: boolean;
+  installedVersion: string | null;
+  latestVersion: string | null;
+  latestVersionId: string | null;
+}
+
+/**
+ * 统一解析已安装市场技能的生命周期状态（版本可升级 / 已下架 / 已被管理员撤销）。
+ * - `revoked` / `unlisted` / `delisted` 均视为已从商店移除，不再提示可更新，而是展示风险警示与卸载入口。
+ */
+export function resolveMarketplaceSkillLifecycle(
+  installedRecord?: MarketplaceInstalled | null,
+  marketDetail?: Pick<MarketplaceDetail, "state" | "version" | "versionId"> | null,
+): MarketplaceSkillLifecycle {
+  const rawState = (installedRecord?.listingState ?? marketDetail?.state ?? "active").trim().toLowerCase();
+  const isRevoked = rawState === "revoked";
+  const isUnlisted = rawState === "unlisted" || rawState === "delisted";
+  const isRemovedFromStore = isRevoked || isUnlisted;
+
+  const installedVersion = installedRecord?.version ?? null;
+  const recordHasUpdate =
+    !isRemovedFromStore &&
+    Boolean(
+      installedRecord &&
+        (updateAvailable(installedRecord) ||
+          (rawState === "active" &&
+            Boolean(installedRecord.latestVersion) &&
+            Boolean(installedRecord.version) &&
+            installedRecord.latestVersion !== installedRecord.version)),
+    );
+  const detailHasUpdate =
+    !isRemovedFromStore &&
+    Boolean(
+      installedRecord &&
+        marketDetail &&
+        (marketDetail.state ?? "active").toLowerCase() === "active" &&
+        Boolean(marketDetail.versionId) &&
+        marketDetail.versionId !== installedRecord.versionId,
+    );
+  const hasUpdate = recordHasUpdate || detailHasUpdate;
+
+  const latestVersion = hasUpdate
+    ? installedRecord?.latestVersion || marketDetail?.version || null
+    : installedRecord?.latestVersion ?? null;
+  const latestVersionId = hasUpdate
+    ? installedRecord?.latestVersionId || marketDetail?.versionId || null
+    : installedRecord?.latestVersionId ?? null;
+
+  return {
+    listingState: rawState,
+    isRevoked,
+    isUnlisted,
+    isRemovedFromStore,
+    hasUpdate,
+    installedVersion,
+    latestVersion,
+    latestVersionId,
+  };
+}
+
 export type SkillDetailModalProps = {
   auth: AuthSession;
   skill: SkillSummary;
@@ -837,10 +911,14 @@ export type SkillDetailModalProps = {
   onDelete?: () => Promise<boolean>;
   /** 社区市场技能信息（可选，用于未安装市场技能的一键静默安装与详情展示）。 */
   marketplaceCard?: MarketplaceCard | null;
+  /** 已安装市场技能记录（含 latestVersion/latestVersionId/listingState，用于版本升级与下架/撤销警示）。 */
+  installedRecord?: MarketplaceInstalled | null;
   /** 是否已在本地安装（默认 true；未安装的市场技能传 false）。 */
   isInstalled?: boolean;
   /** 外层接管一键安装回调（不传时由组件自动调 getMarketplaceDetail + installMarketplace）。 */
   onInstall?: () => Promise<boolean>;
+  /** 一键升级市场技能回调（不传时由组件自动调 installMarketplace 保留归属并同步容器）。 */
+  onUpgrade?: () => Promise<boolean>;
   /** 卸载市场技能回调（已安装市场技能可用）。 */
   onUninstall?: () => Promise<boolean>;
 };
@@ -858,8 +936,10 @@ export function SkillDetailModal({
   archiving = false,
   onDelete,
   marketplaceCard,
+  installedRecord,
   isInstalled = true,
   onInstall,
+  onUpgrade,
   onUninstall,
 }: SkillDetailModalProps) {
   const toast = useToast();
@@ -871,7 +951,9 @@ export function SkillDetailModal({
   const [evalCases, setEvalCases] = useState<SkillEvalCase[]>([]);
   const [installedState, setInstalledState] = useState<boolean>(isInstalled);
   const [installing, setInstalling] = useState(false);
+  const [upgrading, setUpgrading] = useState(false);
   const [uninstalling, setUninstalling] = useState(false);
+  const [upgradedVersion, setUpgradedVersion] = useState<string | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   // 启用/停用开关态（可写技能通过 PUT /api/skills/:name 更新 agentIds）
@@ -929,6 +1011,7 @@ export function SkillDetailModal({
     setFileError(null);
     setDetail(null);
     setMarketDetail(null);
+    setUpgradedVersion(null);
     setEvalCases([]);
     setDetailLoading(true);
     fileCacheRef.current = new Map();
@@ -1082,7 +1165,21 @@ export function SkillDetailModal({
 
   const storeCategory = useMemo(() => resolveSkillCategory(metaInput), [metaInput]);
 
-  const isHub = (detail?.layer ?? skill.layer) === "hub" || (!installedState && Boolean(marketplaceCard));
+  const isHub =
+    (detail?.layer ?? skill.layer) === "hub" ||
+    Boolean(installedRecord) ||
+    (!installedState && Boolean(marketplaceCard));
+  const lifecycle = useMemo(() => {
+    const raw = resolveMarketplaceSkillLifecycle(installedRecord, marketDetail);
+    if (upgradedVersion) {
+      return {
+        ...raw,
+        hasUpdate: false,
+        installedVersion: upgradedVersion,
+      };
+    }
+    return raw;
+  }, [installedRecord, marketDetail, upgradedVersion]);
   const installSafety = useMemo(
     () => (isHub ? evaluateSkillInstallSafety(marketDetail, detail?.files) : null),
     [isHub, marketDetail, detail?.files],
@@ -1092,7 +1189,9 @@ export function SkillDetailModal({
   const isEnabled = installedState && (isHub ? true : agentIds.length > 0);
   const scopeLabels = useMemo(() => agentScopeLabels(agentIds, agents), [agentIds, agents]);
   const tags = detail?.tags ?? marketDetail?.tags ?? skill.tags ?? marketplaceCard?.tags ?? [];
-  const versionStr = detail?.version ?? marketDetail?.version ?? skill.version;
+  const versionStr =
+    upgradedVersion ?? installedRecord?.version ?? detail?.version ?? marketDetail?.version ?? skill.version;
+  const sourceLabel = isHub ? "市场技能" : isWritable ? "自建" : "系统内置";
   const sizeLabel = formatBytes(detail?.bytes ?? skill.bytes);
   const fullDescription = (
     detail?.description ??
@@ -1153,6 +1252,7 @@ export function SkillDetailModal({
       try {
         await api.updateSkill(auth, skill.name, { agentIds: nextIds });
         if (nextIds.length > 0) lastActiveAgentIdsRef.current = nextIds;
+        notifySkillsCatalogChanged();
         onChanged();
         toast(checked ? `已启用技能「${title}」` : `已停用技能「${title}」`, "success");
       } catch (e) {
@@ -1178,6 +1278,7 @@ export function SkillDetailModal({
           await api.updateSkill(auth, skill.name, { agentIds: nextIds });
         }
         if (nextIds.length > 0) lastActiveAgentIdsRef.current = nextIds;
+        notifySkillsCatalogChanged();
         onChanged();
         toast("已更新适用专家范围", "success");
       } catch (e) {
@@ -1211,16 +1312,95 @@ export function SkillDetailModal({
         if (!confirmed) return;
       }
       await api.installMarketplace(auth, resolved.versionId, ["main"]);
+      await syncContainerHubSkills(auth);
       setInstalledState(true);
       setAgentIds(["main"]);
+      notifySkillsCatalogChanged();
       onChanged();
-      toast(`已安装技能「${title}」`, "success");
+      toast(
+        `已安装技能「${title}」，对话中自动生效，输入 /${skill.name} 也可直接指定`,
+        "success",
+        onAskInChat
+          ? {
+              actionLabel: "去对话里试试",
+              onAction: () => {
+                onClose();
+                onAskInChat(`请使用技能「${title}」（/${skill.name}）帮我处理接下来的任务：`);
+              },
+            }
+          : undefined,
+      );
     } catch (e) {
       toast(apiErrorMessage(e, "安装技能失败"), "error");
     } finally {
       setInstalling(false);
     }
-  }, [installing, onInstall, marketplaceCard?.slug, skill.name, marketDetail, auth, confirmDialog, onChanged, toast, title]);
+  }, [installing, onInstall, marketplaceCard?.slug, skill.name, marketDetail, auth, confirmDialog, onChanged, toast, title, onAskInChat, onClose]);
+
+  const handleUpgradeClick = useCallback(async () => {
+    if (upgrading || !installedState || !lifecycle.hasUpdate) return;
+    setUpgrading(true);
+    try {
+      if (onUpgrade) {
+        const ok = await onUpgrade();
+        if (ok && lifecycle.latestVersion) {
+          setUpgradedVersion(lifecycle.latestVersion);
+        }
+        return;
+      }
+      const slug = marketplaceCard?.slug ?? installedRecord?.slug ?? skill.name;
+      const resolved =
+        typeof api.getMarketplaceDetail === "function"
+          ? ((await api.getMarketplaceDetail(auth, slug).catch(() => marketDetail)) as MarketplaceDetailWithPrecheck | null)
+          : marketDetail;
+      if (resolved) {
+        const safety = evaluateSkillInstallSafety(resolved);
+        if (safety.needsConfirm) {
+          const confirmed = await confirmDialog(buildInstallRiskConfirmOptions(title, safety));
+          if (!confirmed) return;
+        }
+      }
+      const targetVersionId = lifecycle.latestVersionId ?? resolved?.versionId;
+      if (!targetVersionId) {
+        toast("未获取到最新版本信息，请刷新后重试", "error");
+        return;
+      }
+      const currentScope = normalizeAgentScope(installedRecord?.agentIds ?? agentIds);
+      const scopeForUpgrade = currentScope.length > 0 ? currentScope : ["main"];
+      const res = await api.installMarketplace(auth, targetVersionId, scopeForUpgrade, true);
+      await syncContainerHubSkills(auth);
+      const nextVer = res?.version ?? lifecycle.latestVersion ?? resolved?.version ?? null;
+      if (nextVer) setUpgradedVersion(nextVer);
+      notifySkillsCatalogChanged();
+      onChanged();
+      toast(
+        nextVer ? `已将技能「${title}」更新至 v${nextVer}` : `已更新技能「${title}」`,
+        "success",
+      );
+    } catch (e) {
+      toast(apiErrorMessage(e, "更新技能失败"), "error");
+    } finally {
+      setUpgrading(false);
+    }
+  }, [
+    upgrading,
+    installedState,
+    lifecycle.hasUpdate,
+    lifecycle.latestVersion,
+    lifecycle.latestVersionId,
+    onUpgrade,
+    marketplaceCard?.slug,
+    installedRecord?.slug,
+    installedRecord?.agentIds,
+    skill.name,
+    auth,
+    marketDetail,
+    confirmDialog,
+    title,
+    agentIds,
+    onChanged,
+    toast,
+  ]);
 
   const handleUninstallClick = useCallback(async () => {
     if (uninstalling) return;
@@ -1234,17 +1414,28 @@ export function SkillDetailModal({
         }
         return;
       }
-      await api.uninstallMarketplace(auth, marketplaceCard?.slug ?? skill.name);
+      const confirmed = await confirmDialog({
+        title: `卸载市场技能「${title}」？`,
+        body: lifecycle.isRemovedFromStore
+          ? "该技能已下架或被撤销，卸载后将立即清理容器本地文件且无法再次重新安装。"
+          : "卸载后将移除该市场技能及其适用专家分配，并立即清理容器本地文件；后续可随时在技能商店重新安装。",
+        confirmText: "确认卸载",
+        danger: true,
+      });
+      if (!confirmed) return;
+      await api.uninstallMarketplace(auth, marketplaceCard?.slug ?? installedRecord?.slug ?? skill.name);
+      await syncContainerHubSkills(auth);
       setInstalledState(false);
+      notifySkillsCatalogChanged();
       onChanged();
-      toast(`已卸载技能「${title}」`, "success");
+      toast(`已卸载市场技能「${title}」`, "success");
       onClose();
     } catch (e) {
       toast(apiErrorMessage(e, "卸载失败"), "error");
     } finally {
       setUninstalling(false);
     }
-  }, [uninstalling, onUninstall, auth, marketplaceCard?.slug, skill.name, onChanged, toast, title, onClose]);
+  }, [uninstalling, onUninstall, confirmDialog, title, lifecycle.isRemovedFromStore, auth, marketplaceCard?.slug, installedRecord?.slug, skill.name, onChanged, toast, onClose]);
 
   const handleTryPrompt = useCallback(
     (prompt: string) => {
@@ -1672,12 +1863,37 @@ export function SkillDetailModal({
                       ) : (
                         <Sparkles size={11} strokeWidth={1.8} aria-hidden="true" />
                       )}
-                      <span>{isHub ? "社区技能" : "自建"}</span>
+                      <span>{isHub ? "社区技能" : sourceLabel}</span>
                     </span>
                   )}
                   {versionStr && (
                     <span className="inline-flex items-center rounded-lg bg-hover px-2 py-0.5 text-caption font-medium text-muted">
-                      {isHub ? "市场技能" : "自建"}
+                      {sourceLabel}
+                    </span>
+                  )}
+                  {installedState && lifecycle.hasUpdate && (
+                    <span
+                      data-testid="skill-detail-update-badge"
+                      className="inline-flex items-center gap-1 rounded-lg border border-accent/30 bg-accent-soft px-2 py-0.5 text-caption font-medium text-accent"
+                    >
+                      <ArrowUpCircle size={11} strokeWidth={1.9} aria-hidden="true" />
+                      <span>
+                        有新版本可更新{lifecycle.latestVersion ? ` · v${lifecycle.latestVersion}` : ""}
+                      </span>
+                    </span>
+                  )}
+                  {installedState && lifecycle.isRemovedFromStore && (
+                    <span
+                      data-testid="skill-detail-listing-badge"
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-caption font-medium",
+                        lifecycle.isRevoked
+                          ? "border-danger/30 bg-danger-soft text-danger"
+                          : "border-warning/30 bg-warning-soft text-warning",
+                      )}
+                    >
+                      <AlertTriangle size={11} strokeWidth={1.9} aria-hidden="true" />
+                      <span>{lifecycle.isRevoked ? "已撤销" : "已下架"}</span>
                     </span>
                   )}
                   {sizeLabel && (
@@ -1714,6 +1930,72 @@ export function SkillDetailModal({
                 </div>
               </div>
             </div>
+
+            {installedState && lifecycle.isRemovedFromStore && (
+              <Alert
+                tone={lifecycle.isRevoked ? "danger" : "warning"}
+                density="compact"
+                className="mt-4"
+                data-testid="skill-detail-listing-alert"
+                action={
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={uninstalling}
+                    data-testid="skill-detail-warning-uninstall-btn"
+                    onClick={() => void handleUninstallClick()}
+                    className={cn(lifecycle.isRevoked && "text-danger hover:text-danger")}
+                  >
+                    {uninstalling ? "卸载中…" : "立即卸载"}
+                  </Button>
+                }
+              >
+                <div className="space-y-0.5">
+                  <div className="font-medium">
+                    {lifecycle.isRevoked
+                      ? "该市场技能已被撤销，存在安全或合规风险"
+                      : "该市场技能已从商店下架"}
+                  </div>
+                  <p className="text-caption opacity-90">
+                    {lifecycle.isRevoked
+                      ? "管理员已撤销该技能的上架状态，建议立即卸载以停止使用并清理容器本地目录。"
+                      : "作者已将该技能下架，不再提供版本更新或维护；如不再需要建议卸载清理。"}
+                  </p>
+                </div>
+              </Alert>
+            )}
+
+            {installedState && lifecycle.hasUpdate && (
+              <Alert
+                tone="info"
+                density="compact"
+                className="mt-4"
+                data-testid="skill-detail-update-alert"
+                action={
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    loading={upgrading}
+                    disabled={upgrading}
+                    data-testid="skill-detail-upgrade-btn"
+                    onClick={() => void handleUpgradeClick()}
+                  >
+                    {upgrading ? "更新中…" : "一键更新"}
+                  </Button>
+                }
+              >
+                <div className="space-y-0.5">
+                  <div className="font-medium">
+                    有新版本可更新{lifecycle.latestVersion ? `（v${lifecycle.latestVersion}）` : ""}
+                  </div>
+                  <p className="text-caption opacity-90">
+                    {versionStr
+                      ? `当前已安装 v${versionStr}，升级后将保留你的适用专家配置。`
+                      : "升级后将自动同步至当前环境并保留适用专家配置。"}
+                  </p>
+                </div>
+              </Alert>
+            )}
 
             {installSafety?.needsConfirm && (
               <Alert

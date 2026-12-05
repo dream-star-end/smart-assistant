@@ -14,6 +14,7 @@ import {
   isRemoteDriverExecutionBackend,
   parseSwarmSlashCommand,
   type CollaborationMode as CollabMode,
+  type ExpertTeamPayload,
 } from '@openclaude/protocol'
 import { paths, type AgentDef, type AgentsConfig } from '@openclaude/storage'
 import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from '../agentVisibility.js'
@@ -28,6 +29,7 @@ import { buildRemoteInboundTurnPayload } from '../remotePool/remoteInboundMultim
 import { prepareRemoteSwarmInboundTurn } from '../remoteSwarmLocal.js'
 import type { AgentSession } from '../sessionManager.js'
 import {
+  buildExpertTeamPreamble,
   buildTeamPreamble,
   pickDeliberationPanel,
   type DeliberationPanelMember,
@@ -281,6 +283,8 @@ export async function applyTeamModePreambleIfActive(opts: {
   sessionKey: string
   safeModelForRouting: string | undefined
   teamMode: boolean
+  expertTeam?: ExpertTeamPayload
+  isAntigravitySwarmActive?: boolean
   finalText: string
   requireLocalEngines: boolean
   listCollaboratorAgents: (
@@ -288,7 +292,11 @@ export async function applyTeamModePreambleIfActive(opts: {
     opts: { selfId: string; includeMain: boolean },
   ) => AgentDef[]
 }): Promise<string> {
-  const { host, agent, sessionKey, teamMode, listCollaboratorAgents } = opts
+  const { host, agent, sessionKey, teamMode, expertTeam, listCollaboratorAgents } = opts
+  const leaderModelForTeam =
+    opts.safeModelForRouting ?? agent.model ?? host.deps.config.defaults.model
+  const cursorEngine =
+    typeof leaderModelForTeam === 'string' && isCursorEngineModel(leaderModelForTeam)
   if (
     teamMode &&
     isEligibleTopLevelCollabTurn({ agentId: agent.id, sessionKey, adapter: opts.adapter })
@@ -298,8 +306,6 @@ export async function applyTeamModePreambleIfActive(opts: {
       selfId: agent.id,
       includeMain: agent.id !== 'main',
     })
-    const leaderModelForTeam =
-      opts.safeModelForRouting ?? agent.model ?? host.deps.config.defaults.model
     let panel: DeliberationPanelMember[] = []
     if (isModelAuthorityRequired()) {
       try {
@@ -319,8 +325,6 @@ export async function applyTeamModePreambleIfActive(opts: {
       members.map(async (m) => [m.id, await readSingleMemberCapabilityHint(m)] as const),
     )
     const hintById = new Map<string, string>(hintEntries)
-    const cursorEngine =
-      typeof leaderModelForTeam === 'string' && isCursorEngineModel(leaderModelForTeam)
     const teamPreamble = buildTeamPreamble({
       members,
       memberHint: (a) => hintById.get(a.id) ?? '',
@@ -329,14 +333,62 @@ export async function applyTeamModePreambleIfActive(opts: {
       leaderModel: leaderModelForTeam,
       cursorEngine,
     })
+    const expertTeamPreamble = expertTeam
+      ? buildExpertTeamPreamble({
+          expertTeam,
+          leadAgentId: agent.id,
+          availableCollaborators: members,
+          memberHint: (a) => hintById.get(a.id) ?? '',
+          autoModelToken: AGENT_MODEL_AUTO,
+          cursorEngine,
+          teamDelegationActive: true,
+        })
+      : ''
     host.log.info('team_mode_turn', {
       sessionKey,
       leaderModel: leaderModelForTeam,
       panel: panel.map((p) => p.modelId),
       members: members.map((m) => m.id),
+      ...(expertTeam ? { expertTeamId: expertTeam.id } : {}),
     })
-    return teamPreamble + opts.finalText
+    return expertTeamPreamble + teamPreamble + opts.finalText
   }
+
+  if (
+    expertTeam &&
+    isEligibleTopLevelCollabTurn({ agentId: agent.id, sessionKey, adapter: opts.adapter })
+  ) {
+    const teamCfg = await host._getAgentsConfig()
+    const collaborators = listCollaboratorAgents(teamCfg, {
+      selfId: agent.id,
+      includeMain: agent.id !== 'main',
+    })
+    const hintEntries = await Promise.all(
+      collaborators.map(async (m) => [m.id, await readSingleMemberCapabilityHint(m)] as const),
+    )
+    const hintById = new Map<string, string>(hintEntries)
+    const teamDelegationActive = teamMode && !opts.isAntigravitySwarmActive
+    const expertTeamPreamble = buildExpertTeamPreamble({
+      expertTeam,
+      leadAgentId: agent.id,
+      availableCollaborators: collaborators,
+      memberHint: (a) => hintById.get(a.id) ?? '',
+      autoModelToken: AGENT_MODEL_AUTO,
+      cursorEngine,
+      teamDelegationActive,
+    })
+    host.log.info('expert_team_turn', {
+      sessionKey,
+      expertTeamId: expertTeam.id,
+      leadAgentId: agent.id,
+      leaderModel: leaderModelForTeam,
+      collabMode: expertTeam.collabMode,
+      teamDelegationActive,
+      members: collaborators.map((m) => m.id),
+    })
+    return expertTeamPreamble + opts.finalText
+  }
+
   return opts.finalText
 }
 
@@ -417,6 +469,7 @@ export function stashSessionTurnState(opts: {
   adapter?: ChannelAdapter
   teamMode: boolean
   inboundCollabMode: CollabMode
+  expertTeam?: ExpertTeamPayload
   isAntigravitySwarmActive: boolean
   advisorTurnAllowed: boolean
   frozenAdvisorModel: string

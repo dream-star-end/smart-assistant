@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { type ReactElement, useEffect, useState } from "react";
 import { appendThumbnailWidth } from "../../lib/chat/imageBytes";
+import { needsSignedSrc } from "../../lib/chat/media";
 import type { ProjectAsset } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { useSignedSrc } from "../chat/media";
@@ -146,11 +147,13 @@ export function useAssetThumbnailUrl(
   const { primary, fallback } = resolveAssetSources(asset);
   const [useFallback, setUseFallback] = useState(false);
   const [resignedPrimary, setResignedPrimary] = useState(false);
+  const [resignedFallback, setResignedFallback] = useState(false);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     setUseFallback(false);
     setResignedPrimary(false);
+    setResignedFallback(false);
     setFailed(false);
   }, [primary, fallback, enabled]);
 
@@ -162,18 +165,18 @@ export function useAssetThumbnailUrl(
   }, [signedUrl]);
 
   const handleImgError = () => {
-    if (!useFallback && !resignedPrimary) {
+    if (!useFallback && !resignedPrimary && primary && needsSignedSrc(primary)) {
       setResignedPrimary(true);
       resign();
-      if (fallback) {
-        setUseFallback(true);
-        return;
-      }
-      setFailed(true);
       return;
     }
     if (!useFallback && fallback) {
       setUseFallback(true);
+      return;
+    }
+    if (useFallback && !resignedFallback && fallback && needsSignedSrc(fallback)) {
+      setResignedFallback(true);
+      resign();
       return;
     }
     setFailed(true);

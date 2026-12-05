@@ -1,21 +1,27 @@
 import {
+  ArrowUpCircle,
   ArrowUpRight,
   ChevronLeft,
   Lightbulb,
+  Lock,
+  Pencil,
   Sparkles,
+  Trash2,
   Users,
   Zap,
 } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import type { Agent } from "../../lib/agents";
 import type {
   ExpertCategoryId,
   ExpertTeamPreset,
 } from "../../lib/expertCatalog";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
+import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { Button, IconButton, Notice, WorkspacePageShell } from "../ui";
 import { ExpertAvatar } from "../ui/ExpertAvatar";
+import { ExpertManifestSection } from "./ExpertManifestSection";
 
 export interface ExpertStoreItem {
   slug: string;
@@ -34,18 +40,28 @@ export interface ExpertStoreItem {
   ready: boolean;
   needsAuthorization: readonly string[];
   fromMarketplace: boolean;
+  source?: "default" | "preset" | "marketplace" | "private";
+  model?: string | null;
+  version?: string | null;
+  latestVersion?: string | null;
+  latestVersionId?: string | null;
+  hasUpdate?: boolean;
   installCount?: number;
   users30d?: number;
   agent: Agent;
 }
 
 export interface ExpertDetailViewProps {
+  auth?: AuthSession | null;
   expert?: ExpertStoreItem | null;
   team?: ExpertTeamPreset | null;
   teamMembers?: readonly ExpertStoreItem[];
   isCurrent?: boolean;
   summoning?: boolean;
+  updating?: boolean;
+  uninstalling?: boolean;
   summonError?: string | null;
+  actionError?: string | null;
   pendingAuthPlugins?: readonly string[];
   pendingAuthReady?: boolean;
   onBack: () => void;
@@ -53,6 +69,10 @@ export interface ExpertDetailViewProps {
   onContinueSummon?: () => void;
   onOpenPluginAuth?: (pluginSlug: string) => void;
   onSelectMember?: (member: ExpertStoreItem) => void;
+  onUpdate?: (expert: ExpertStoreItem) => void;
+  onUninstall?: (expert: ExpertStoreItem) => void;
+  onEditPrivate?: (expert: ExpertStoreItem) => void;
+  onDeletePrivate?: (expert: ExpertStoreItem) => void;
   onOpenMobileNav?: () => void;
   sidebarCollapsed?: boolean;
   onExpandSidebar?: () => void;
@@ -60,12 +80,16 @@ export interface ExpertDetailViewProps {
 }
 
 export function ExpertDetailView({
+  auth = null,
   expert,
   team,
   teamMembers = [],
   isCurrent = false,
   summoning = false,
+  updating = false,
+  uninstalling = false,
   summonError = null,
+  actionError = null,
   pendingAuthPlugins = [],
   pendingAuthReady,
   onBack,
@@ -73,22 +97,37 @@ export function ExpertDetailView({
   onContinueSummon,
   onOpenPluginAuth,
   onSelectMember,
+  onUpdate,
+  onUninstall,
+  onEditPrivate,
+  onDeletePrivate,
   onOpenMobileNav,
   sidebarCollapsed,
   onExpandSidebar,
   sessionUnreadCount,
 }: ExpertDetailViewProps) {
+  const [confirmUninstall, setConfirmUninstall] = useState(false);
+  const [confirmDeletePrivate, setConfirmDeletePrivate] = useState(false);
+
+  const isTeam = Boolean(team);
+  const targetKey = team ? `team:${team.id}` : `expert:${expert?.slug ?? ""}`;
+  useEffect(() => {
+    setConfirmUninstall(false);
+    setConfirmDeletePrivate(false);
+  }, [targetKey]);
+
+  const busy = summoning || updating || uninstalling;
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !summoning) {
+      if (e.key === "Escape" && !busy) {
         onBack();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onBack, summoning]);
+  }, [onBack, busy]);
 
-  const isTeam = Boolean(team);
   const titleText = isTeam ? "专家团详情" : "专家详情";
   const displayName = team ? team.name : (expert?.name ?? "");
   const nickname = team ? team.nickname : (expert?.nickname ?? "");
@@ -97,18 +136,44 @@ export function ExpertDetailView({
   const description = team ? team.description : (expert?.description ?? "");
   const capabilities = team ? team.capabilities : (expert?.capabilities ?? []);
   const samplePrompts = team ? team.samplePrompts : (expert?.samplePrompts ?? []);
-  const needsAutoInstall = Boolean(!isTeam && expert && !expert.installed && expert.fromMarketplace);
+  const isPrivate = Boolean(!isTeam && expert?.source === "private");
+  const needsAutoInstall = Boolean(
+    !isTeam && expert && !expert.installed && expert.fromMarketplace && !isPrivate,
+  );
+  const canUninstallCommunity = Boolean(
+    !isTeam &&
+      expert &&
+      expert.installed &&
+      !expert.preset &&
+      !expert.isDefault &&
+      !isPrivate &&
+      onUninstall,
+  );
+  const canUpdateCommunity = Boolean(
+    !isTeam &&
+      expert &&
+      expert.installed &&
+      !isPrivate &&
+      expert.hasUpdate &&
+      expert.latestVersionId &&
+      onUpdate,
+  );
 
   const authSlugs =
     pendingAuthPlugins.length > 0
       ? pendingAuthPlugins
-      : (!isTeam && expert?.needsAuthorization.length ? expert.needsAuthorization : []);
+      : !isTeam && expert?.needsAuthorization.length
+        ? expert.needsAuthorization
+        : [];
   const hasJustInstalledAuthNotice = pendingAuthPlugins.length > 0;
   const authReady = hasJustInstalledAuthNotice
     ? (pendingAuthReady ?? true)
-    : (isTeam ? true : (expert?.ready ?? true));
+    : isTeam
+      ? true
+      : (expert?.ready ?? true);
   const requiresAuthBeforeSummon = authSlugs.length > 0 && !authReady;
-  const canContinueDespiteAuth = !requiresAuthBeforeSummon && hasJustInstalledAuthNotice && Boolean(onContinueSummon);
+  const canContinueDespiteAuth =
+    !requiresAuthBeforeSummon && hasJustInstalledAuthNotice && Boolean(onContinueSummon);
 
   const authNoticeActions = (() => {
     const firstSlug = authSlugs[0];
@@ -144,6 +209,97 @@ export function ExpertDetailView({
     return undefined;
   })();
 
+  const headerRight = (() => {
+    if (isPrivate && expert) {
+      return (
+        <div className="flex items-center gap-1.5">
+          {onEditPrivate && (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              data-testid="expert-edit-private-button"
+              onClick={() => onEditPrivate(expert)}
+            >
+              <Pencil size={13} aria-hidden="true" />
+              编辑
+            </Button>
+          )}
+          {onDeletePrivate &&
+            (confirmDeletePrivate ? (
+              <div className="flex items-center gap-1">
+                <Button
+                  size="sm"
+                  variant="danger"
+                  loading={uninstalling}
+                  data-testid="expert-delete-private-confirm"
+                  onClick={() => onDeletePrivate(expert)}
+                >
+                  确认删除
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={uninstalling}
+                  onClick={() => setConfirmDeletePrivate(false)}
+                >
+                  取消
+                </Button>
+              </div>
+            ) : (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                data-testid="expert-delete-private-trigger"
+                onClick={() => setConfirmDeletePrivate(true)}
+                className="text-danger hover:bg-danger-soft/50 hover:text-danger"
+              >
+                <Trash2 size={13} aria-hidden="true" />
+                删除
+              </Button>
+            ))}
+        </div>
+      );
+    }
+    if (canUninstallCommunity && expert) {
+      return confirmUninstall ? (
+        <div className="flex items-center gap-1.5">
+          <Button
+            size="sm"
+            variant="danger"
+            loading={uninstalling}
+            data-testid="expert-uninstall-confirm"
+            onClick={() => onUninstall?.(expert)}
+          >
+            确认卸载
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={uninstalling}
+            onClick={() => setConfirmUninstall(false)}
+          >
+            取消
+          </Button>
+        </div>
+      ) : (
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={busy}
+          data-testid="expert-uninstall-trigger"
+          onClick={() => setConfirmUninstall(true)}
+          className="text-muted hover:bg-danger-soft/40 hover:text-danger"
+        >
+          <Trash2 size={13} aria-hidden="true" />
+          卸载专家
+        </Button>
+      );
+    }
+    return undefined;
+  })();
+
   return (
     <WorkspacePageShell
       data-testid="expert-detail-view"
@@ -173,6 +329,7 @@ export function ExpertDetailView({
           </h1>
         </div>
       }
+      headerRight={headerRight}
     >
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="min-h-0 flex-1 overflow-y-auto">
@@ -200,7 +357,13 @@ export function ExpertDetailView({
                 )}
                 {isTeam && team && (
                   <span className="rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium text-muted">
-                    {team.collabMode === "swarm" ? "蜂群协作" : "团队协作"}
+                    {team.collabMode === "swarm" ? "蜂群 / 团队协作" : "团队协作"}
+                  </span>
+                )}
+                {isPrivate && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-0.5 text-caption font-medium text-accent">
+                    <Lock size={11} aria-hidden="true" />
+                    个人私用
                   </span>
                 )}
                 {isCurrent && !isTeam && (
@@ -216,7 +379,37 @@ export function ExpertDetailView({
               </div>
             </section>
 
+            {/* Update banner for installed community experts with newer version */}
+            {canUpdateCommunity && expert && (
+              <Notice
+                tone="info"
+                title={`发现新版本 v${expert.latestVersion}`}
+                data-testid="expert-update-notice"
+                actions={[
+                  {
+                    label: updating ? "正在更新…" : "立即更新",
+                    onClick: () => {
+                      if (!updating) onUpdate?.(expert);
+                    },
+                  },
+                ]}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <ArrowUpCircle size={14} aria-hidden="true" className="shrink-0 text-accent" />
+                  <span>
+                    当前已安装 {expert.version ? `v${expert.version}` : "旧版本"}，更新后即可获得最新能力与修复。
+                  </span>
+                </span>
+              </Notice>
+            )}
+
             {/* Error or plugin authorization guidance */}
+            {actionError && (
+              <Notice tone="failed" title="操作失败" data-testid="expert-action-error">
+                {actionError}
+              </Notice>
+            )}
+
             {summonError && (
               <Notice tone="failed" title="召唤专家失败" data-testid="expert-summon-error">
                 {summonError}
@@ -255,7 +448,7 @@ export function ExpertDetailView({
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {teamMembers.map((member) => (
+                  {teamMembers.map((member, index) => (
                     <button
                       key={member.slug}
                       type="button"
@@ -270,11 +463,18 @@ export function ExpertDetailView({
                         slug={member.slug}
                         name={member.name}
                         avatarUrl={member.avatarUrl}
+                        fallbackEmoji={member.avatarEmoji}
                         size={24}
                         shape="circle"
                       />
                       <span className="font-medium">{member.name}</span>
-                      <span className="text-caption text-faint">{member.nickname}</span>
+                      {index === 0 ? (
+                        <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-medium text-accent">
+                          领衔
+                        </span>
+                      ) : (
+                        <span className="text-caption text-faint">{member.nickname}</span>
+                      )}
                     </button>
                   ))}
                 </div>
@@ -307,6 +507,9 @@ export function ExpertDetailView({
               </section>
             )}
 
+            {/* 配置清单 / 审核背书 / 模型与工具权限 / 人设摘要 */}
+            {!isTeam && expert && <ExpertManifestSection auth={auth} expert={expert} />}
+
             {/* 试试这样问我 */}
             {samplePrompts.length > 0 && (
               <section className="flex flex-col gap-3" aria-label="试试这样问我">
@@ -319,7 +522,7 @@ export function ExpertDetailView({
                     <button
                       key={prompt}
                       type="button"
-                      disabled={summoning || requiresAuthBeforeSummon}
+                      disabled={busy || requiresAuthBeforeSummon}
                       data-testid={`expert-sample-prompt-${index}`}
                       onClick={() => onSummon(prompt)}
                       className="expert-prompt-card"
@@ -348,7 +551,7 @@ export function ExpertDetailView({
               variant="primary"
               size="lg"
               loading={summoning}
-              disabled={requiresAuthBeforeSummon}
+              disabled={busy || requiresAuthBeforeSummon}
               data-testid="expert-summon-button"
               onClick={() => onSummon()}
               className="h-12 w-full rounded-xl text-section font-semibold shadow-soft"

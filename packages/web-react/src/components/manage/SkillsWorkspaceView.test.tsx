@@ -420,3 +420,143 @@ describe("SkillsWorkspaceView 市场安全预检与服务端搜索（P0-6 / P0-7
     expect(within(recList).getByText("长尾个税申报助手")).toBeInTheDocument();
   });
 });
+
+describe("SkillsWorkspaceView Wave 2A（装/建后引导、市场技能卸载同步、版本更新与下架撤销警示）", () => {
+  test("安装市场技能与从零新建技能成功后均提供「去对话里试试」引导并可跳转对话", async () => {
+    const onAskInChat = vi.fn();
+    vi.spyOn(api, "createSkill").mockResolvedValue({ ok: true });
+    renderWorkspace({ onAskInChat });
+
+    const recList = await screen.findByTestId("skills-recommended-list");
+    fireEvent.click(within(recList).getByTestId("skill-quick-action-hubspot-crm"));
+
+    const banner = await screen.findByTestId("skill-ready-guidance-banner");
+    expect(banner).toHaveTextContent("HubSpot");
+    expect(banner).toHaveTextContent("/hubspot-crm");
+    fireEvent.click(screen.getByTestId("skill-ready-try-in-chat-btn"));
+    expect(onAskInChat).toHaveBeenCalledWith(expect.stringContaining("/hubspot-crm"));
+
+    // 新建技能成功后切换到「我的技能」并展示「去对话里试试」引导
+    openDropdown(screen.getByTestId("skills-create-manage-trigger"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "从零新建技能" }));
+    fireEvent.change(screen.getByPlaceholderText("weekly-report"), { target: { value: "daily-brief" } });
+    fireEvent.change(screen.getByPlaceholderText("整理本周工作进展并输出结构化周报时使用。"), {
+      target: { value: "每日工作早报整理助手" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "创建技能" }));
+
+    await waitFor(() => expect(api.createSkill).toHaveBeenCalled());
+    const createBanner = await screen.findByTestId("skill-ready-guidance-banner");
+    expect(createBanner).toHaveTextContent("每日工作早报整理助手");
+    expect(createBanner).toHaveTextContent("/daily-brief");
+    expect(await screen.findByRole("heading", { name: "我的技能" })).toBeInTheDocument();
+  });
+
+  test("我的技能明确区分自建停用开关与市场技能卸载按钮：市场技能卸载需二次确认、强制同步容器 hub 并刷新数据", async () => {
+    const fetchSpy = vi.fn(async () => ({ ok: true, json: async () => ({ skills: [] }) }) as Response);
+    vi.stubGlobal("fetch", fetchSpy);
+    const listSkillsSpy = vi.spyOn(api, "listSkills");
+
+    renderWorkspace();
+    fireEvent.click(await screen.findByTestId("my-skills-entry-card"));
+    await screen.findByTestId("my-skills-list");
+
+    // 市场技能 deep-research 不展示误导性的启用开关，而是明确展示「卸载」按钮
+    const drCard = document.querySelector('[data-my-skill-card="deep-research"]') as HTMLElement;
+    expect(within(drCard).queryByRole("switch")).toBeNull();
+    const uninstallBtn = within(drCard).getByTestId("my-skill-uninstall-deep-research");
+    expect(uninstallBtn).toHaveTextContent("卸载");
+
+    // 取消确认不触发卸载
+    fireEvent.click(uninstallBtn);
+    expect(await screen.findByText(/卸载市场技能「/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByText(/卸载市场技能「/)).not.toBeInTheDocument());
+    expect(api.uninstallMarketplace).not.toHaveBeenCalled();
+
+    // 确认卸载后：调用 uninstallMarketplace、强制同步 /api/skills?sync=1 并触发 refreshData
+    const listCountBefore = listSkillsSpy.mock.calls.length;
+    fireEvent.click(uninstallBtn);
+    fireEvent.click(await screen.findByRole("button", { name: "确认卸载" }));
+    await waitFor(() => {
+      expect(api.uninstallMarketplace).toHaveBeenCalledWith(auth, "deep-research");
+    });
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "/api/skills?sync=1",
+        expect.objectContaining({ credentials: "include" }),
+      );
+      expect(listSkillsSpy.mock.calls.length).toBeGreaterThan(listCountBefore);
+    });
+    vi.unstubAllGlobals();
+  });
+
+  test("我的技能展示市场技能「有新版本可更新」与一键升级按钮，以及已撤销/已下架风险警示与卸载入口", async () => {
+    vi.spyOn(api, "listMarketplaceInstalled").mockResolvedValue([
+      {
+        slug: "deep-research",
+        kind: "skill",
+        version: "2.1.0",
+        versionId: "ver-dr-210",
+        latestVersion: "2.3.0",
+        latestVersionId: "ver-dr-230",
+        name: "深度研究与调研",
+        artifactHash: "h1",
+        agentIds: ["main", "analyst"],
+        installedAt: "2026-08-01T00:00:00Z",
+        listingState: "active",
+      },
+      {
+        slug: "revoked-crawler",
+        kind: "skill",
+        version: "1.0.0",
+        versionId: "ver-revoked-1",
+        name: "已撤销爬虫技能",
+        artifactHash: "h2",
+        agentIds: ["main"],
+        installedAt: "2026-07-01T00:00:00Z",
+        listingState: "revoked",
+      },
+      {
+        slug: "delisted-helper",
+        kind: "skill",
+        version: "1.1.0",
+        versionId: "ver-unlisted-1",
+        name: "已下架旧助手",
+        artifactHash: "h3",
+        agentIds: ["main"],
+        installedAt: "2026-07-02T00:00:00Z",
+        listingState: "unlisted",
+      },
+    ]);
+
+    renderWorkspace();
+
+    // 首页入口卡提示可更新与需关注计数
+    expect(await screen.findByTestId("my-skills-update-count")).toHaveTextContent("1 可更新");
+    expect(screen.getByTestId("my-skills-warning-count")).toHaveTextContent("2 需关注");
+
+    // 已撤销/已下架技能不会混入商店推荐列表
+    const recList = screen.getByTestId("skills-recommended-list");
+    expect(recList.querySelector('[data-recommended-skill="revoked-crawler"]')).toBeNull();
+
+    // 进入「我的技能」核验更新标识、一键升级与下架/撤销警示
+    fireEvent.click(screen.getByTestId("my-skills-entry-card"));
+    await screen.findByTestId("my-skills-list");
+
+    expect(screen.getByTestId("skill-update-badge-deep-research")).toHaveTextContent("有新版本 v2.3.0");
+    fireEvent.click(screen.getByTestId("skill-update-btn-deep-research"));
+    await waitFor(() => {
+      expect(api.installMarketplace).toHaveBeenCalledWith(auth, "ver-dr-230", ["main", "analyst"], true);
+    });
+
+    // 已撤销与已下架技能展示明确风险警示与卸载入口
+    expect(screen.getByTestId("skill-listing-warning-badge-revoked-crawler")).toHaveTextContent("已撤销");
+    expect(screen.getByTestId("skill-listing-warning-revoked-crawler")).toHaveTextContent("管理员撤销");
+    expect(screen.getByTestId("my-skill-uninstall-revoked-crawler")).toBeInTheDocument();
+
+    expect(screen.getByTestId("skill-listing-warning-badge-delisted-helper")).toHaveTextContent("已下架");
+    expect(screen.getByTestId("skill-listing-warning-delisted-helper")).toHaveTextContent("作者下架");
+    expect(screen.getByTestId("my-skill-uninstall-delisted-helper")).toBeInTheDocument();
+  });
+});

@@ -291,6 +291,7 @@ export async function purgeSiteRuntimeArtifacts(dir: string): Promise<void> {
     ['analytics.json', false],
     ['data', true],
     ['releases', true],
+    ['deployments.json', false],
     ['meta.json', false],
   ] as const) {
     await rm(join(dir, name), { recursive, force: true })

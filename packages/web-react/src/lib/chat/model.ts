@@ -13,6 +13,7 @@ import type {
   AutomaticRetryStatus,
   CollaborationMode,
   CursorContextTier,
+  ExpertTeamPayload,
   MessageReplyQuote,
   ServiceTier,
   SwarmSnapshot,
@@ -81,6 +82,7 @@ export type ChatRoutingSnapshot = {
   collabMode?: CollaborationMode;
   advisorModel?: string;
   collabConfigVersion?: string;
+  expertTeam?: ExpertTeamPayload;
   effortLevel?: string | null;
   /** Cursor Opus/Fable 上下文档位(300k / 1m);非分档模型不带。重试/合成续写原样复用。 */
   contextTier?: CursorContextTier;

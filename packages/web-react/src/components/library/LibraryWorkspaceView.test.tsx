@@ -6,6 +6,7 @@ import type { AuthSession, ProjectAsset } from "../../lib/types";
 import { MediaSignProvider } from "../chat/media";
 import { ToastProvider } from "../ui";
 import {
+  buildQuotePrompt,
   classifyAssetCategory,
   groupAssetsByDate,
   LibraryWorkspaceView,
@@ -157,8 +158,11 @@ describe("LibraryWorkspaceView", () => {
         const qs = new URLSearchParams(url.split("?")[1] ?? "");
         const q = (qs.get("q") ?? "").toLowerCase();
         const source = qs.get("source");
+        const projectId = qs.get("projectId");
         const matched = assetsState.filter((item) => {
           if (source && item.source !== source) return false;
+          if (projectId === "none" && item.projectId !== null) return false;
+          if (projectId && projectId !== "none" && item.projectId !== projectId) return false;
           if (q && !item.name.toLowerCase().includes(q)) return false;
           return true;
         });
@@ -706,6 +710,352 @@ describe("LibraryWorkspaceView", () => {
     });
     expect(await screen.findByTestId("library-truncation-notice")).toHaveTextContent(
       "当前仅显示前 50 条匹配结果",
+    );
+  });
+
+  test("W2A-1: filters by projectId (including none) and displays project ownership badges in list & grid views", async () => {
+    const projects = [
+      { id: "proj-1", name: "架构演进", color: "info" },
+      { id: "proj-2", name: "市场增长", color: "success" },
+    ];
+
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView auth={AUTH} projects={projects} />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("architecture-diagram.png")).toBeInTheDocument();
+
+    // List row shows project ownership badge for assigned asset and 未归属 for unassigned
+    const imgRow = screen.getByText("architecture-diagram.png").closest("li")!;
+    expect(within(imgRow).getByTestId("library-asset-project-badge")).toHaveTextContent("架构演进");
+    const pdfRow = screen.getByText("Q4市场调研报告.pdf").closest("li")!;
+    expect(within(pdfRow).getByTestId("library-asset-project-badge")).toHaveTextContent("未归属");
+
+    // Grid card also displays project ownership badge
+    fireEvent.click(screen.getByRole("button", { name: "网格视图" }));
+    const imgCard = screen
+      .getAllByTestId("library-grid-card")
+      .find((el) => el.getAttribute("data-asset-id") === "asset-img")!;
+    expect(within(imgCard).getByTestId("library-asset-project-badge")).toHaveTextContent("架构演进");
+
+    // Filter by specific project -> sends projectId=proj-1 and filters list
+    const projectSelect = screen.getByTestId("library-project-filter");
+    fireEvent.change(projectSelect, { target: { value: "proj-1" } });
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("projectId=proj-1"),
+        expect.any(Object),
+      );
+    });
+    expect(screen.getByText("architecture-diagram.png")).toBeInTheDocument();
+    expect(screen.queryByText("Q4市场调研报告.pdf")).not.toBeInTheDocument();
+    expect(screen.getByTestId("library-total-badge")).toHaveTextContent("1");
+
+    // Filter by unassigned -> sends projectId=none
+    fireEvent.change(projectSelect, { target: { value: "none" } });
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("projectId=none"),
+        expect.any(Object),
+      );
+    });
+    expect(screen.getByText("Q4市场调研报告.pdf")).toBeInTheDocument();
+    expect(screen.queryByText("architecture-diagram.png")).not.toBeInTheDocument();
+    expect(screen.getByTestId("library-total-badge")).toHaveTextContent("4");
+  });
+
+  test("W2A-1b: self-fetches chat projects when projects prop is omitted", async () => {
+    const origImpl = fetchMock.getMockImplementation() as (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/chat-projects") {
+        return okJson({
+          projects: [
+            {
+              id: "proj-1",
+              name: "自拉项目A",
+              color: "accent",
+              sortOrder: 0,
+              createdAt: NOW,
+              updatedAt: NOW,
+              sessionCount: 2,
+            },
+          ],
+        }) as unknown as Response;
+      }
+      return origImpl(input, init);
+    });
+
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView auth={AUTH} />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("architecture-diagram.png")).toBeInTheDocument();
+    const imgRow = screen.getByText("architecture-diagram.png").closest("li")!;
+    await waitFor(() => {
+      expect(within(imgRow).getByTestId("library-asset-project-badge")).toHaveTextContent("自拉项目A");
+    });
+    const projectSelect = screen.getByTestId("library-project-filter");
+    expect(within(projectSelect).getByRole("option", { name: "自拉项目A" })).toBeInTheDocument();
+  });
+
+  test("W2A-2: preview modal signs fresh URL on open, auto-resigns on <img>/<video>/<audio> error, and caps retries", async () => {
+    let signCounter = 0;
+    const signMock = vi.fn(async (paths: string[]) =>
+      Object.fromEntries(
+        paths.map((p) => {
+          signCounter += 1;
+          return [p, `/api/media-signed?t=fresh-${signCounter}`];
+        }),
+      ),
+    );
+    const signedImage: ProjectAsset = {
+      id: "asset-exp-img",
+      projectId: null,
+      source: "output",
+      sessionId: null,
+      name: "expired-hero.png",
+      url: "/api/media/expired-hero.png",
+      containerPath: null,
+      mime: "image/png",
+      sizeBytes: 64_000,
+      excerpt: null,
+      pinned: false,
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+    const signedAudio: ProjectAsset = {
+      id: "asset-exp-audio",
+      projectId: null,
+      source: "output",
+      sessionId: null,
+      name: "voice-note.mp3",
+      url: "/api/media/voice-note.mp3",
+      containerPath: null,
+      mime: "audio/mpeg",
+      sizeBytes: 128_000,
+      excerpt: null,
+      pinned: false,
+      createdAt: NOW - 1000,
+      updatedAt: NOW - 1000,
+    };
+
+    const origImpl = fetchMock.getMockImplementation() as (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/project-assets?")) {
+        return okJson({ assets: [signedImage, signedAudio] }) as unknown as Response;
+      }
+      return origImpl(input, init);
+    });
+
+    render(
+      <MediaSignProvider sign={signMock} authKey="u3">
+        <ToastProvider>
+          <LibraryWorkspaceView auth={AUTH} />
+        </ToastProvider>
+      </MediaSignProvider>,
+    );
+
+    expect(await screen.findByText("expired-hero.png")).toBeInTheDocument();
+    // Wait for list thumbnail initial sign (fresh-1)
+    await waitFor(() => {
+      expect(screen.getByRole("img", { name: "expired-hero.png" })).toHaveAttribute(
+        "src",
+        "/api/media-signed?t=fresh-1&w=640",
+      );
+    });
+
+    // 1) Open image preview -> MUST force fresh sign (fresh-2), NOT reuse stale mount URL fresh-1
+    fireEvent.click(screen.getByRole("button", { name: "expired-hero.png" }));
+    const previewImg = await screen.findByTestId("asset-image-preview");
+    expect(previewImg).toHaveAttribute("src", "/api/media-signed?t=fresh-2");
+
+    // 2) First onError -> auto-resigns to fresh-3
+    fireEvent.error(previewImg);
+    await waitFor(() => {
+      expect(screen.getByTestId("asset-image-preview")).toHaveAttribute(
+        "src",
+        "/api/media-signed?t=fresh-3",
+      );
+    });
+
+    // 3) Second onError -> auto-resigns to fresh-4 (reaches cap=2)
+    fireEvent.error(screen.getByTestId("asset-image-preview"));
+    await waitFor(() => {
+      expect(screen.getByTestId("asset-image-preview")).toHaveAttribute(
+        "src",
+        "/api/media-signed?t=fresh-4",
+      );
+    });
+
+    // 4) Third onError -> stops auto-retrying (no infinite loop!) and shows manual reload fallback
+    const callsBeforeExhaust = signMock.mock.calls.length;
+    fireEvent.error(screen.getByTestId("asset-image-preview"));
+    expect(await screen.findByTestId("asset-preview-media-error")).toBeInTheDocument();
+    expect(signMock.mock.calls.length).toBe(callsBeforeExhaust);
+
+    // 5) Manual reload resets retry budget and signs fresh-5
+    fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("asset-image-preview")).toHaveAttribute(
+        "src",
+        "/api/media-signed?t=fresh-5",
+      );
+    });
+
+    // 6) Close and test <audio> onError auto-resign
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("asset-image-preview")).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "voice-note.mp3" }));
+    const audioEl = await screen.findByTestId("asset-audio-preview");
+    const firstAudioSrc = audioEl.getAttribute("src");
+    expect(firstAudioSrc).toMatch(/^\/api\/media-signed\?t=fresh-/);
+    fireEvent.error(audioEl);
+    await waitFor(() => {
+      const updated = screen.getByTestId("asset-audio-preview").getAttribute("src");
+      expect(updated).not.toBe(firstAudioSrc);
+      expect(updated).toMatch(/^\/api\/media-signed\?t=fresh-/);
+    });
+  });
+
+  test("W2A-3: large text preview sends Range: bytes=0-204799 and displays truncation notice on 206 Partial Content", async () => {
+    const bigCsv: ProjectAsset = {
+      id: "asset-big-csv",
+      projectId: null,
+      source: "output",
+      sessionId: null,
+      name: "events-30mb.csv",
+      url: "https://cdn.example.com/events-30mb.csv",
+      containerPath: "/workspace/out/events-30mb.csv",
+      mime: "text/csv",
+      sizeBytes: 31_457_280,
+      excerpt: null,
+      pinned: false,
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+
+    let receivedRangeHeader: string | null = null;
+    const origImpl = fetchMock.getMockImplementation() as (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/project-assets?")) {
+        return okJson({ assets: [bigCsv] }) as unknown as Response;
+      }
+      if (url === "https://cdn.example.com/events-30mb.csv") {
+        receivedRangeHeader = new Headers(init?.headers).get("Range");
+        return new Response("id,name\n1,alpha\n2,beta\n", {
+          status: 206,
+          headers: {
+            "Content-Type": "text/csv",
+            "Content-Range": "bytes 0-204799/31457280",
+          },
+        });
+      }
+      return origImpl(input, init);
+    });
+
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView auth={AUTH} />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("events-30mb.csv")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "events-30mb.csv" }));
+
+    expect(await screen.findByTestId("asset-text-preview")).toHaveTextContent("id,name");
+    expect(receivedRangeHeader).toBe("bytes=0-204799");
+    const notice = screen.getByTestId("asset-preview-truncated-notice");
+    expect(notice).toHaveTextContent("200 KB");
+    expect(notice).toHaveTextContent("30.0 MB");
+  });
+
+  test("W2A-4: quotes assets as structured file chips into current session by default, with secondary new-chat option", async () => {
+    const uploadedOnlyAsset: ProjectAsset = {
+      id: "asset-upload-only",
+      projectId: "proj-1",
+      source: "upload",
+      sessionId: null,
+      name: "产品需求文档.pdf",
+      url: "/api/media/deadbeef1234",
+      containerPath: null,
+      mime: "application/pdf",
+      sizeBytes: 98_304,
+      excerpt: null,
+      pinned: false,
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+    // Legacy prompt fallback must never leak internal /api/media/... path
+    expect(buildQuotePrompt(uploadedOnlyAsset)).not.toContain("/api/media/");
+
+    const origImpl = fetchMock.getMockImplementation() as (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/project-assets?")) {
+        return okJson({ assets: [uploadedOnlyAsset, SAMPLE_ASSETS[0]!] }) as unknown as Response;
+      }
+      return origImpl(input, init);
+    });
+
+    const onAttachAssetToChat = vi.fn();
+    const onStartChatWithPrompt = vi.fn();
+
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView
+          auth={AUTH}
+          onAttachAssetToChat={onAttachAssetToChat}
+          onStartChatWithPrompt={onStartChatWithPrompt}
+        />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("产品需求文档.pdf")).toBeInTheDocument();
+
+    // Primary quick action -> structured LibraryChatFileRef attached to CURRENT session
+    fireEvent.click(screen.getByRole("button", { name: "在对话中引用 产品需求文档.pdf" }));
+    expect(onStartChatWithPrompt).not.toHaveBeenCalled();
+    expect(onAttachAssetToChat).toHaveBeenCalledWith(
+      {
+        id: "asset-upload-only",
+        name: "产品需求文档.pdf",
+        url: "/api/media/deadbeef1234",
+        mime: "application/pdf",
+        source: "upload",
+        sizeBytes: 98_304,
+      },
+      { target: "current" },
+    );
+
+    // Secondary action in More menu -> 新建会话并引用 passes target: "new"
+    const moreBtn = screen.getByRole("button", { name: "产品需求文档.pdf 更多操作" });
+    fireEvent.pointerDown(moreBtn, { button: 0, ctrlKey: false });
+    fireEvent.click(moreBtn);
+    const newChatQuoteItem = await screen.findByRole("menuitem", { name: "新建会话并引用" });
+    fireEvent.click(newChatQuoteItem);
+    expect(onAttachAssetToChat).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: "asset-upload-only", name: "产品需求文档.pdf" }),
+      { target: "new" },
     );
   });
 });

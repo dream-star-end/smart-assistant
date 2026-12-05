@@ -4,7 +4,9 @@ import { rootLogger } from '../logging/logger.js'
 import type { SitesEdgeClient } from './edgeClient.js'
 const sitesLog = rootLogger.child({ module: 'sites.service' })
 import { computeEnvMapDigest, decryptSiteSecretFromDb, deriveSiteDbEnvKey, encryptSiteSecretForDb, sealEdgeEnvMap } from './envCrypto.js'
+import type { SiteDeploymentsListDto } from './edgeDeployments.js'
 import type { SitesRepo, StoredSiteCollaboratorRow, StoredSiteEnvVarRow, StoredSiteInviteRow } from './repo.js'
+import { type SiteRollbackResultDto, listSiteDeploymentsWithDeps, rollbackSiteDeploymentWithDeps } from './siteDeploymentsService.js'
 import type { SitesOverhaulRepo } from './siteOverhaulRepo.js'
 import { SitesOverhaulService } from './siteOverhaulService.js'
 import {
@@ -30,47 +32,23 @@ import {
 import { type SiteThumbnailCaptureTarget, SiteThumbnailService } from './siteThumbnailService.js'
 
 export interface SitesServiceConfig {
-  enabled: boolean
-  baseDomain: string
-  maxPerUser?: number
-  maxSiteBytes?: number
-  edgeSecret?: string
-  repo?: SitesRepo
-  edge?: SitesEdgeClientExtended
-  overhaulRepo?: SitesOverhaulRepo
-  visitorAiPort?: SiteVisitorAiPort
-  visitorAiUserPerMin?: number
-  visitorAiSitePerMin?: number
-  allowLoopbackRedirect?: boolean
-  resolveTxt?: (hostname: string) => Promise<string[][]>
+  enabled: boolean; baseDomain: string; maxPerUser?: number; maxSiteBytes?: number; edgeSecret?: string
+  repo?: SitesRepo; edge?: SitesEdgeClientExtended; overhaulRepo?: SitesOverhaulRepo
+  visitorAiPort?: SiteVisitorAiPort; visitorAiUserPerMin?: number; visitorAiSitePerMin?: number
+  allowLoopbackRedirect?: boolean; resolveTxt?: (hostname: string) => Promise<string[][]>
   thumbnailService?: SiteThumbnailService | null
 }
 
 export interface PublishSiteInput {
-  slug?: string
-  title?: string
-  visibility?: SiteVisibility
-  password?: string
-  spaMode?: boolean
-  allowIndexing?: boolean
-  sourceDir?: string | null
-  originSessionId?: string | null
-  bindOriginSession?: boolean
-  expectedSiteId?: string
-  expectedBaseRevision?: number
-  expectedBaseContentSha256?: string
-  forceOverwrite?: boolean
-  gzippedBundle: Buffer
+  slug?: string; title?: string; visibility?: SiteVisibility; password?: string; spaMode?: boolean
+  allowIndexing?: boolean; sourceDir?: string | null; originSessionId?: string | null; bindOriginSession?: boolean
+  expectedSiteId?: string; expectedBaseRevision?: number; expectedBaseContentSha256?: string; forceOverwrite?: boolean
+  deployNote?: string; rollbackFromRevision?: number; gzippedBundle: Buffer
 }
 
 export interface UpdateSiteInput {
-  title?: string
-  visibility?: SiteVisibility
-  password?: string
-  spaMode?: boolean
-  allowIndexing?: boolean
-  sourceDir?: string | null
-  customDomain?: string | null
+  title?: string; visibility?: SiteVisibility; password?: string; spaMode?: boolean
+  allowIndexing?: boolean; sourceDir?: string | null; customDomain?: string | null
 }
 
 function effectiveAllowIndexing(visibility: SiteVisibility, allowIndexing?: boolean): boolean {
@@ -131,18 +109,10 @@ function buildEdgeMetaFromSite(args: {
   }
 }
 
-export interface SetSiteEnvVarInput {
-  key: string
-  value: string
-  isSecret?: boolean
-}
+export interface SetSiteEnvVarInput { key: string; value: string; isSecret?: boolean }
 
 export interface SitesSummaryResponse {
-  enabled: boolean
-  baseDomain: string
-  maxPerUser: number
-  maxSiteBytes: number
-  sites: UserSiteDto[]
+  enabled: boolean; baseDomain: string; maxPerUser: number; maxSiteBytes: number; sites: UserSiteDto[]
 }
 
 async function defaultResolveTxtWithTimeout(hostname: string, timeoutMs = 5_000): Promise<string[][]> {
@@ -172,6 +142,7 @@ export class SitesService {
   private readonly edge?: SitesEdgeClientExtended
   private readonly resolveTxt: (hostname: string) => Promise<string[][]>
   private readonly slugLocks = new Map<string, Promise<void>>()
+  private readonly overhaulRepo?: SitesOverhaulRepo
   private readonly overhaul: SitesOverhaulService
   private readonly thumbnails?: SiteThumbnailService
 
@@ -184,6 +155,7 @@ export class SitesService {
     this.dbEnvKey = this.edgeSecret ? deriveSiteDbEnvKey(this.edgeSecret) : null
     this.repo = cfg.repo
     this.edge = cfg.edge
+    this.overhaulRepo = cfg.overhaulRepo
     this.resolveTxt = cfg.resolveTxt ?? defaultResolveTxtWithTimeout
     const isTestRunner = Boolean(
       process.env.VITEST ||
@@ -815,13 +787,20 @@ export class SitesService {
         const effectiveAclVersion = Math.max(
           1, lockedExisting?.previewAclVersion ?? 1, lockedExisting?.previewAclTargetVersion ?? 1,
         )
+        const actorProfile =
+          userId === ownerId && (preHint?.ownerDisplayName || preHint?.ownerEmail)
+            ? (preHint.ownerDisplayName || preHint.ownerEmail)
+            : await this.overhaulRepo?.getActiveUserProfile(userId).then((u) => u?.displayName || u?.email || null).catch(() => null)
         const meta: EdgeMetaEnvelope = {
           siteId: reservation.siteId, title: finalTitle, visibility: finalVisibility,
           passwordSalt: finalSalt, passwordHash: finalHash, spaMode: finalSpa,
           allowIndexing: finalAllowIndexing, customDomain: activeVerifiedDomain,
           hasServerApi: decoded.hasServerApi, envDigest: envPayload.digest,
           contentSha256: decoded.contentSha256, previewAclVersion: effectiveAclVersion,
-          expectedBaseRevision: reservation.baseRevision,
+          expectedBaseRevision: reservation.baseRevision, deployActorId: userId,
+          ...(actorProfile ? { deployActorLabel: actorProfile } : {}),
+          ...(input.deployNote ? { deployNote: input.deployNote } : {}),
+          ...(input.rollbackFromRevision ? { rollbackFromRevision: input.rollbackFromRevision } : {}),
         }
 
         let committedOnEdge = false
@@ -2145,6 +2124,23 @@ export class SitesService {
       role: result.role,
       alreadyMember: result.alreadyMember,
     }
+  }
+
+  private getDeploymentsDeps() {
+    return {
+      requireReady: () => this.requireReady(),
+      reconcilePendingByUser: (uid: number) => this.reconcilePendingByUser(uid),
+      assertCanEdit: (row: UserSiteRow, label: string) => this.assertCanEdit(row, label),
+      publishRollbackBundle: (uid: number, args: Parameters<typeof this.publishSite>[1]) => this.publishSite(uid, args),
+    }
+  }
+
+  listDeployments(userId: number, rawSlug: string): Promise<SiteDeploymentsListDto> {
+    return listSiteDeploymentsWithDeps(this.getDeploymentsDeps(), userId, rawSlug)
+  }
+
+  rollbackDeployment(userId: number, rawSlug: string, input: { targetRevision: number; expectedRevision?: number }): Promise<SiteRollbackResultDto> {
+    return rollbackSiteDeploymentWithDeps(this.getDeploymentsDeps(), userId, rawSlug, input)
   }
 
   async deleteSite(userId: number, rawSlug: string): Promise<{ ok: true; slug: string }> {

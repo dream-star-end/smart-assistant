@@ -463,4 +463,57 @@ describe("浏览器页", () => {
       fetchMock.mockRestore();
     }
   });
+
+  test("B-P1-2: 最新轮无浏览器步骤但历史轮有记录时，保留模式切换条与翻轮条并可随时翻回前几轮查看截图", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response(JSON.stringify({ available: true, active: false }), { status: 200 }));
+    const mockAuth = {
+      snapshot: () => ({ token: "tok", username: "u", role: "user" as const }),
+      refresh: async () => "tok",
+      logout: () => {},
+    };
+
+    try {
+      // session() 第 1 轮有 3 个浏览器步骤，第 2 轮（最新轮）无浏览器步骤
+      render(
+        <InspectorPanelContent
+          messages={session()}
+          liveBrowserAgentId="main"
+          liveBrowserAuth={mockAuth as never}
+          request={{ tab: "browser", message: null, nonce: 42 }}
+          onClose={() => {}}
+        />,
+      );
+
+      await browserReady();
+      // 最新轮虽然 0 步，仍保留「实时视口 / 步骤记录」切换条（显示历史共 3 步）与翻轮条（第 2 / 2 轮）
+      const switcher = screen.getByTestId("browser-mode-switcher");
+      expect(within(switcher).getByTestId("browser-mode-steps")).toHaveTextContent("3");
+      expect(screen.getByTestId("outputs-turn-counter")).toHaveTextContent("第 2 / 2 轮");
+
+      // 在实时视口下直接点「上一轮」翻回第 1 轮：自动切到步骤记录并展示第 1 轮截图与 3 条操作记录
+      fireEvent.click(screen.getByRole("button", { name: "上一轮" }));
+      expect(screen.getByTestId("outputs-turn-counter")).toHaveTextContent("第 1 / 2 轮");
+      expect(await screen.findByTestId("browser-window")).toBeInTheDocument();
+      expect(screen.getAllByTestId("browser-log-row")).toHaveLength(3);
+
+      // 翻回第 2 轮（无浏览器步骤）：保持在步骤记录视图且不隐藏翻轮条，提供直达第 1 轮记录按钮
+      fireEvent.click(screen.getByRole("button", { name: "下一轮" }));
+      expect(screen.getByTestId("outputs-turn-counter")).toHaveTextContent("第 2 / 2 轮");
+      expect(screen.getByTestId("browser-empty")).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId("browser-jump-latest-steps"));
+      expect(screen.getByTestId("outputs-turn-counter")).toHaveTextContent("第 1 / 2 轮");
+      expect(screen.getAllByTestId("browser-log-row")).toHaveLength(3);
+
+      // 回到第 2 轮并切到「实时视口」，再点「步骤记录」自动定位到含记录的第 1 轮
+      fireEvent.click(screen.getByRole("button", { name: "下一轮" }));
+      fireEvent.click(screen.getByTestId("browser-mode-live"));
+      fireEvent.click(screen.getByTestId("browser-mode-steps"));
+      expect(screen.getByTestId("outputs-turn-counter")).toHaveTextContent("第 1 / 2 轮");
+      expect(screen.getAllByTestId("browser-log-row")).toHaveLength(3);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
 });

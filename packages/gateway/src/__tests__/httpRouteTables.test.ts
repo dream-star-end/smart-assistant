@@ -231,7 +231,29 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
   })(),
   WORKSPACE_API_ROUTES: (() => {
     const group = LEGACY_HTTP_DISPATCH.WORKSPACE_API_ROUTES
-    const afterWebhooksGet = group.routes.findIndex((r) => r.id === 'GET /api/webhooks') + 1
+    const afterCronItem = group.routes.findIndex((r) => r.id === '/api/cron/:1') + 1
+    const cronExtraRoutes = [
+      {
+        id: '/api/cron/:1/run',
+        line: 0,
+        calls: ['handleCronRun', 'sendInternalError'],
+        match: (_req: { method?: string }, url: URL) =>
+          /^\/api\/cron\/([a-zA-Z0-9_-]+)\/run$/.test(url.pathname),
+      },
+      {
+        id: '/api/cron/:1/runs',
+        line: 0,
+        calls: ['handleCronRuns', 'sendInternalError'],
+        match: (_req: { method?: string }, url: URL) =>
+          /^\/api\/cron\/([a-zA-Z0-9_-]+)\/runs$/.test(url.pathname),
+      },
+    ]
+    const withCronExtras = [
+      ...group.routes.slice(0, afterCronItem),
+      ...cronExtraRoutes,
+      ...group.routes.slice(afterCronItem),
+    ]
+    const afterWebhooksGet = withCronExtras.findIndex((r) => r.id === 'GET /api/webhooks') + 1
     const webhookRoutes = [
       {
         id: 'POST /api/webhooks',
@@ -249,9 +271,9 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
       },
     ]
     const withWebhooks = [
-      ...group.routes.slice(0, afterWebhooksGet),
+      ...withCronExtras.slice(0, afterWebhooksGet),
       ...webhookRoutes,
-      ...group.routes.slice(afterWebhooksGet),
+      ...withCronExtras.slice(afterWebhooksGet),
     ]
     const at = withWebhooks.findIndex((r) => r.id === 'POST /api/uploads')
     const hex = 'a'.repeat(32)
@@ -269,6 +291,8 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
       ...group,
       routes: [...withWebhooks.slice(0, at), ...chunkRoutes, ...withWebhooks.slice(at)],
       samples: [
+        '/api/cron/remind-1/run',
+        '/api/cron/remind-1/runs',
         '/api/webhooks/gh-push/test',
         '/api/uploads/init',
         `/api/uploads/${hex}/chunks/0`,

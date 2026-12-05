@@ -1,9 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { ComposerLibraryFileRef } from "../components/ComposerPlusMenu";
 import type { ImageAnnotationSource } from "../components/ImageAnnotationEditor";
 import type { OrgSection } from "../components/OrgCenter";
 import type { SettingsSection } from "../components/SettingsCenter";
 import type { FeedbackContext } from "../components/chat/cards";
-import type { PaneRequest, PaneTab } from "../components/chat/inspectorState";
+import {
+  type PaneRequest,
+  type PaneTab,
+  computeDynamicPaneMaxWidth,
+  measureDesktopSidebarWidth,
+} from "../components/chat/inspectorState";
 import type { SaveToProjectRequest } from "../components/project/SaveToProjectDialog";
 import type { ToolLike } from "../components/tool/format";
 import type { BlogViewRequest } from "../components/tutorials/blog/CommunityBlog";
@@ -26,7 +32,13 @@ import {
   parseTutorialTopic,
   parseTutorialWork,
 } from "./useAppRoute";
-import { type ResizableWidthOptions, useResizableWidth } from "./useResizableWidth";
+import {
+  type ResizableWidthOptions,
+  getLiveResizableWidth,
+  subscribeResizableWidth,
+  useResizableWidth,
+} from "./useResizableWidth";
+import { SIDEBAR_WIDTH_STORAGE_KEY } from "./useSidebarWidth";
 import type { ViewportClass } from "./useMdViewport";
 
 export type AppUrlRouteInit = {
@@ -52,6 +64,7 @@ export type ComposerPrefillState = {
   nonce: number;
   mode?: "replace" | "append";
   selectPlaceholder?: boolean;
+  libraryFiles?: ComposerLibraryFileRef[];
 };
 
 function useMountedOnceFlag(open: boolean): boolean {
@@ -244,6 +257,26 @@ function usePanelToggleStates(urlRoute: AppUrlRouteInit, initialSettingsMemory =
   };
 }
 
+// 轻量侧栏折叠态订阅：让同页的 useDetailPaneState 在不改动 App.tsx 接线的前提下，
+// 实时感知桌面侧栏展开/折叠切换并同步收敛右侧工作台最大宽度。
+let liveDesktopSidebarCollapsed: boolean | undefined;
+const sidebarCollapsedListeners = new Set<() => void>();
+
+function publishDesktopSidebarCollapsed(next: boolean | undefined): void {
+  if (liveDesktopSidebarCollapsed === next) return;
+  liveDesktopSidebarCollapsed = next;
+  for (const listener of sidebarCollapsedListeners) {
+    listener();
+  }
+}
+
+function subscribeDesktopSidebarCollapsed(listener: () => void): () => void {
+  sidebarCollapsedListeners.add(listener);
+  return () => {
+    sidebarCollapsedListeners.delete(listener);
+  };
+}
+
 export function useCentersOverlayState(
   urlRoute: AppUrlRouteInit,
   isMdViewport: boolean,
@@ -253,6 +286,15 @@ export function useCentersOverlayState(
   useEffect(() => {
     writeCollapsed(collapsed);
   }, [collapsed]);
+  useEffect(() => {
+    publishDesktopSidebarCollapsed(collapsed);
+  }, [collapsed]);
+  useEffect(
+    () => () => {
+      publishDesktopSidebarCollapsed(undefined);
+    },
+    [],
+  );
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   useEffect(() => {
     if (isMdViewport) setMobileNavOpen(false);
@@ -342,20 +384,96 @@ export type DetailPaneStateInput = {
   readInitialOpen: () => boolean;
   writeOpen: (open: boolean) => void;
   widthConfig: ResizableWidthOptions;
+  /** 可选：显式传入真实侧栏宽度（折叠时传 0）；缺省自动同步侧栏实时拖宽与折叠态。 */
+  sidebarWidth?: number;
+  /** 可选：显式传入侧栏折叠态。 */
+  sidebarCollapsed?: boolean;
 };
+
+function getDesktopSidebarCollapsedSnapshot(): boolean | undefined {
+  return liveDesktopSidebarCollapsed;
+}
+
+function getSidebarWidthSnapshot(): number | undefined {
+  return getLiveResizableWidth(SIDEBAR_WIDTH_STORAGE_KEY);
+}
+
+function subscribeSidebarWidthSnapshot(listener: () => void): () => void {
+  return subscribeResizableWidth(SIDEBAR_WIDTH_STORAGE_KEY, listener);
+}
+
+function resolveEffectiveSidebarWidth(
+  explicitWidth: number | undefined,
+  explicitCollapsed: boolean | undefined,
+  liveCollapsed: boolean | undefined,
+  liveWidth: number | undefined,
+): number {
+  if (explicitCollapsed === true) return 0;
+  if (typeof explicitWidth === "number" && Number.isFinite(explicitWidth)) {
+    return Math.max(0, Math.round(explicitWidth));
+  }
+  if (liveCollapsed === true) return 0;
+  if (liveCollapsed === false && typeof liveWidth === "number") {
+    return Math.max(0, liveWidth);
+  }
+  const domWidth = measureDesktopSidebarWidth();
+  if (domWidth > 0) return domWidth;
+  if (liveCollapsed === undefined && typeof liveWidth === "number") {
+    return Math.max(0, liveWidth);
+  }
+  return 0;
+}
 
 export function useDetailPaneState({
   isWideViewport,
   readInitialOpen,
   writeOpen,
   widthConfig,
+  sidebarWidth: explicitSidebarWidth,
+  sidebarCollapsed: explicitSidebarCollapsed,
 }: DetailPaneStateInput) {
   const [paneOpen, setPaneOpenState] = useState(readInitialOpen);
   const [paneSheetOpen, setPaneSheetOpen] = useState(false);
   const [paneSheetFull, setPaneSheetFull] = useState(false);
   const [paneRequest, setPaneRequest] = useState<PaneRequest | null>(null);
   const [paneActive, setPaneActive] = useState<ToolLike | null>(null);
-  const paneWidth = useResizableWidth(widthConfig);
+
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1440,
+  );
+  const liveCollapsed = useSyncExternalStore(
+    subscribeDesktopSidebarCollapsed,
+    getDesktopSidebarCollapsedSnapshot,
+    () => undefined,
+  );
+  const liveSidebarWidth = useSyncExternalStore(
+    subscribeSidebarWidthSnapshot,
+    getSidebarWidthSnapshot,
+    () => undefined,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize, { passive: true });
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const effectiveSidebarWidth = resolveEffectiveSidebarWidth(
+    explicitSidebarWidth,
+    explicitSidebarCollapsed,
+    liveCollapsed,
+    liveSidebarWidth,
+  );
+  const dynamicMax =
+    viewportWidth >= 1024
+      ? Math.min(widthConfig.max, computeDynamicPaneMaxWidth(viewportWidth, effectiveSidebarWidth))
+      : widthConfig.max;
+  const syncedWidthConfig = useMemo<ResizableWidthOptions>(
+    () => ({ ...widthConfig, max: Math.max(widthConfig.min, dynamicMax) }),
+    [widthConfig, dynamicMax],
+  );
+  const paneWidth = useResizableWidth(syncedWidthConfig);
   const writeOpenRef = useRef(writeOpen);
   writeOpenRef.current = writeOpen;
   const setPaneOpen = useCallback((open: boolean) => {

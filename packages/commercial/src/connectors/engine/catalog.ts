@@ -17,7 +17,7 @@ import {
   isAcceptedFunctionalVerificationState,
   loadVerifiedContractWithMeta,
 } from '../spec/review.js'
-import { listDeclarativeConnections } from './binding.js'
+import { type ConnectorTokenStatus, listDeclarativeConnections } from './binding.js'
 import { oauth2ClientProvisioning, requiredBindSources } from './credentialBag.js'
 
 export interface CatalogEntry {
@@ -139,6 +139,11 @@ export interface DeclarativeManagement {
     displayName: string
     connectorVersionId: string | null
     accountHint?: string
+    status: 'active' | 'error'
+    lastErrorCode: string | null
+    lastVerifiedAt: string | null
+    tokenExpiresAt: string | null
+    tokenStatus: ConnectorTokenStatus
     createdAt: string
   }>
 }
@@ -288,6 +293,11 @@ export async function listDeclarativeManagement(
     displayName: r.displayName,
     connectorVersionId: r.connectorVersionId,
     ...(typeof r.meta.account_hint === 'string' ? { accountHint: r.meta.account_hint } : {}),
+    status: r.status,
+    lastErrorCode: r.lastErrorCode,
+    lastVerifiedAt: r.lastVerifiedAt ? r.lastVerifiedAt.toISOString() : null,
+    tokenExpiresAt: r.tokenExpiresAt ? r.tokenExpiresAt.toISOString() : null,
+    tokenStatus: r.tokenStatus,
     createdAt: r.createdAt.toISOString(),
   }))
   return { connectors, connections }

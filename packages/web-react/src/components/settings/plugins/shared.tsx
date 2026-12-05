@@ -2,7 +2,11 @@
 import { MoreHorizontal } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { ApiError, apiErrorMessage } from '../../../lib/api'
-import { type ConnectorConnection, connectorErrorText } from '../../../lib/connectors'
+import {
+  type ConnectorConnection,
+  type ConnectorTokenStatus,
+  connectorErrorText,
+} from '../../../lib/connectors'
 import {
   Alert,
   DropdownMenu,
@@ -32,7 +36,12 @@ export function errText(e: unknown, fallback: string): string {
  */
 export type CardNotice = { slug: string; tone: 'success' | 'warning' | 'danger'; text: string }
 
-export type UnifiedConnection = ConnectorConnection & { system: 'v1' | 'declarative' }
+export type UnifiedConnection = ConnectorConnection & {
+  system: 'v1' | 'declarative'
+  lastVerifiedAt?: string | null
+  tokenExpiresAt?: string | null
+  tokenStatus?: ConnectorTokenStatus
+}
 
 /**
  * 插件段的头部（第 4 轮，手机优先）：

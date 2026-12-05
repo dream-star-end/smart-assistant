@@ -14,7 +14,9 @@ import { loadBeforeAll } from "../../test/moduleLoad";
 import { InspectorPanelContent } from "../InspectorPanel";
 import { prefetchMarkdownImpl } from "../Markdown";
 import { ToastProvider } from "../ui";
-import { DeliverableRichPreview } from "./DeliverableRichPreview";
+import { DeliverableRichPreview, isIosSafariOrMobilePdfHost } from "./DeliverableRichPreview";
+import { MediaSignProvider } from "./media";
+import { WorkbenchSheetContext } from "./WorkbenchBottomBar";
 
 loadBeforeAll(prefetchMarkdownImpl);
 
@@ -176,6 +178,69 @@ describe("DeliverableRichPreview · 幻灯片与二进制 Office", () => {
     expect(screen.queryByTestId("deliverable-annotate-trigger")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "返回文件列表" }));
     expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  test("B-P1-5: PDF 就绪态提供「新窗口打开 / 下载 PDF」快捷入口，并在 iOS Safari / 移动端展示多页引导", async () => {
+    expect(
+      isIosSafariOrMobilePdfHost({
+        userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1",
+        platform: "iPhone",
+        maxTouchPoints: 5,
+      }),
+    ).toBe(true);
+    expect(
+      isIosSafariOrMobilePdfHost({
+        userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15",
+        platform: "MacIntel",
+        maxTouchPoints: 5,
+      }),
+    ).toBe(true);
+    expect(
+      isIosSafariOrMobilePdfHost({
+        userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/126.0.0.0 Safari/537.36",
+        platform: "MacIntel",
+        maxTouchPoints: 0,
+      }),
+    ).toBe(false);
+
+    const pdfBytes = new TextEncoder().encode("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(pdfBytes, { status: 200, headers: { "Content-Type": "application/pdf" } }),
+    );
+    const createUrlSpy = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:https://app.test/pdf-1");
+    const revokeUrlSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+
+    try {
+      render(
+        <ToastProvider>
+          <WorkbenchSheetContext.Provider value={true}>
+            <MediaSignProvider
+              sign={async (paths) => Object.fromEntries(paths.map((p) => [p, "https://signed.test/report.pdf"]))}
+            >
+              <DeliverableRichPreview path="/w/report.pdf" />
+            </MediaSignProvider>
+          </WorkbenchSheetContext.Provider>
+        </ToastProvider>,
+      );
+
+      expect(await screen.findByTestId("deliverable-pdf")).toBeInTheDocument();
+      const toolbar = screen.getByTestId("deliverable-pdf-toolbar");
+      expect(toolbar).toHaveAttribute("data-mobile-hint", "true");
+      expect(toolbar).toHaveTextContent("移动端内嵌 PDF 可能仅显示首页");
+
+      const openLink = screen.getByTestId("deliverable-pdf-open");
+      expect(openLink).toHaveAttribute("href", "blob:https://app.test/pdf-1");
+      expect(openLink).toHaveAttribute("target", "_blank");
+      expect(openLink).toHaveAttribute("rel", "noopener noreferrer");
+
+      const downloadBtn = screen.getByTestId("deliverable-pdf-download");
+      expect(downloadBtn).toBeEnabled();
+      expect(downloadBtn).toHaveTextContent("下载 PDF");
+    } finally {
+      fetchSpy.mockRestore();
+      createUrlSpy.mockRestore();
+      revokeUrlSpy.mockRestore();
+    }
   });
 });
 

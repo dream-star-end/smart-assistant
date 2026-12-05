@@ -147,6 +147,8 @@ function normalizePath(p: string): string {
     .replace(/\/api\/skills\/[a-z0-9-]+/, '/api/skills/:name')
     .replace(/\/api\/agents\/[a-zA-Z0-9_-]+\/([a-z]+)/, '/api/agents/:id/$1')
     .replace(/\/api\/agents\/[a-zA-Z0-9_-]+/, '/api/agents/:id')
+    .replace(/\/api\/cron\/[a-zA-Z0-9_-]+\/runs$/, '/api/cron/:id/runs')
+    .replace(/\/api\/cron\/[a-zA-Z0-9_-]+\/run$/, '/api/cron/:id/run')
     .replace(/\/api\/cron\/[a-zA-Z0-9_-]+/, '/api/cron/:id')
     .replace(/\/api\/chat-projects\/[a-zA-Z0-9_-]+\/restore/, '/api/chat-projects/:id/restore')
     .replace(/\/api\/chat-projects\/[a-zA-Z0-9_-]+/, '/api/chat-projects/:id')

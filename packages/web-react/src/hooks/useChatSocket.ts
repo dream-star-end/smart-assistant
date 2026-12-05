@@ -1,6 +1,6 @@
 import type {AuthorizeSwitch,SwitchAuthorization} from './useModelSwitchCost';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { CollaborationMode, MessageReplyQuote } from "@openclaude/protocol/browser";
+import type { CollaborationMode, ExpertTeamPayload, MessageReplyQuote } from "@openclaude/protocol/browser";
 import { ApiError, api } from "../lib/api";
 import { reportClientFriction } from "../lib/clientFriction";
 import type { ChatMessage, ChatSession } from "../lib/chat/model";
@@ -101,6 +101,7 @@ export type UseChatSocket = {
     collabMode?: CollaborationMode;
     advisorModel?: string;
     collabConfigVersion?: string;
+    expertTeam?: ExpertTeamPayload;
     contextTier?: InboundMessage["contextTier"];
     serviceTier?: InboundMessage["serviceTier"];
   }) => unknown;

@@ -119,6 +119,7 @@ function SiteDetailActivePanel({
         onAskAgent={onAskAgent}
         onOpenLiveEdit={onOpenLiveEdit}
         onNavigateTab={(next) => onNavigateTab(next)}
+        onSiteUpdated={onSiteUpdated}
       />
     );
   }
@@ -352,26 +353,34 @@ export function SiteDetailView({
       sidebarCollapsed={sidebarCollapsed}
       onExpandSidebar={onExpandSidebar}
       sessionUnreadCount={sessionUnreadCount}
+      headerContentClassName="gap-x-1.5 sm:gap-x-3"
       headerLeft={
-        <div className="flex min-w-0 items-center gap-2">
+        <div
+          data-testid="site-detail-header-left"
+          className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2"
+        >
           <Button
             variant="ghost"
             size="sm"
             onClick={onBack}
-            className="shrink-0 gap-1.5 whitespace-nowrap px-2 text-muted hover:text-fg"
+            aria-label="网站"
+            className="shrink-0 gap-1.5 whitespace-nowrap px-1.5 text-muted hover:text-fg sm:px-2"
           >
             <ArrowLeft size={15} aria-hidden="true" />
-            网站
+            <span className="hidden sm:inline">网站</span>
           </Button>
           {site && (
-            <div className="hidden min-w-0 items-center gap-2 sm:flex">
-              <span aria-hidden="true" className="shrink-0 text-border-strong">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
+              <span aria-hidden="true" className="hidden shrink-0 text-border-strong sm:inline">
                 /
               </span>
-              <span className="truncate text-title font-semibold tracking-tight text-fg">
+              <span
+                data-testid="site-detail-header-title"
+                className="min-w-0 truncate text-body font-semibold tracking-tight text-fg sm:text-title"
+              >
                 {site.title}
               </span>
-              <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium text-muted">
+              <span className="hidden shrink-0 items-center gap-1.5 rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium text-muted sm:inline-flex">
                 <StatusPill tone={visibilityTone} variant="dot" decorative />
                 <span>{sharingLabel(site.visibility)}</span>
               </span>
@@ -383,7 +392,7 @@ export function SiteDetailView({
         site ? (
           <div
             data-testid="site-detail-header-actions"
-            className="flex shrink-0 items-center gap-1.5 sm:gap-2"
+            className="flex shrink-0 items-center gap-1 sm:gap-2"
           >
             <a
               href={visitHref}
@@ -392,7 +401,7 @@ export function SiteDetailView({
               aria-label="打开网站"
               title={site.visibility === "disabled" ? "网站当前已暂停访问" : "打开网站"}
               className={cn(
-                "oc-btn-secondary-craft oc-btn-tactile inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-surface px-2.5 text-body font-medium text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-3 [@media(hover:none)]:min-h-10",
+                "oc-btn-secondary-craft oc-btn-tactile inline-flex size-8 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-surface text-body font-medium text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring sm:w-auto sm:px-3 [@media(hover:none)]:size-10 sm:[@media(hover:none)]:h-10 sm:[@media(hover:none)]:w-auto",
                 site.visibility === "disabled" && "opacity-60",
               )}
             >
@@ -427,6 +436,16 @@ export function SiteDetailView({
                 </IconButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-52">
+                {canEdit && (
+                  <DropdownMenuItem
+                    disabled={!detailReady}
+                    onSelect={() => setLiveEditOpen(true)}
+                    className="sm:hidden"
+                  >
+                    <MousePointerClick size={15} aria-hidden="true" />
+                    <span>点选修改</span>
+                  </DropdownMenuItem>
+                )}
                 {canEdit && (
                   <DropdownMenuItem onSelect={() => onEditSite(site)}>
                     <MessageSquare size={15} aria-hidden="true" />
@@ -619,7 +638,12 @@ export function SiteDetailView({
               onDeveloperDrawerOpenChange={setDeveloperDrawerOpen}
               onSiteUpdated={(updated) => {
                 if (updated.slug !== slug) return;
-                setSite(updated);
+                setSite((prev) => {
+                  if (prev && updated.edgeRevision !== prev.edgeRevision) {
+                    setThumbVersion((v) => v + 1);
+                  }
+                  return updated;
+                });
                 onSiteUpdated(updated);
               }}
               onSiteRenamed={(oldSlug, updated) => {

@@ -869,3 +869,33 @@ describe('新建单据 status', () => {
     db.close()
   })
 })
+
+describe('confirm_required 保护中间人工审核阶段', () => {
+  it('跳过中间 human/requireHumanAck 阶段未传 confirmSkippedStages 时 422 返回 humanReviewSkippedStages', async () => {
+    const db = freshDb()
+    await withServer(humanCtx(db), async (base) => {
+      const { ticket, stages } = await setup(base, db)
+      const lastStage = stages[stages.length - 1]!
+      const ready = updateTicket(db, ticket.id, ticket.version, {
+        status: 'ready',
+        stageId: stages[0]!.id,
+      })
+      const denied = await call(base, 'POST', movePath(ticket.id), {
+        toStageId: lastStage.id,
+        expectedVersion: ready.version,
+      })
+      assert.equal(denied.status, 422, JSON.stringify(denied.body))
+      assert.equal(denied.body.code, 'confirm_required')
+      const detail = denied.body.detail as {
+        humanReviewSkippedStages: Array<{ name: string; kind: string; requireHumanAck?: boolean }>
+        warning: string | null
+      }
+      assert.ok(detail.humanReviewSkippedStages.length > 0)
+      assert.ok(
+        detail.humanReviewSkippedStages.some((s) => s.kind === 'human' || s.requireHumanAck === true),
+      )
+      assert.ok(detail.warning && detail.warning.length > 0)
+    })
+    db.close()
+  })
+})

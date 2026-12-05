@@ -20,8 +20,9 @@ describe('bridge API allowlist', () => {
       matchCommercialContainerApiProxy('/api/collaboration-config', 'PUT')?.label,
       '/api/collaboration-config',
     )
-    // v5 纯市场:不允许经容器代理创建容器内 agent(其它 agent 一律走市场安装)。POST 被砍。
-    assert.equal(matchCommercialContainerApiProxy('/api/agents', 'POST'), null)
+    // Personal private experts can be created via POST /api/agents inside the user's isolated container
+    // (server stamps source='private' and enforces bridge-safe field sanitization).
+    assert.equal(matchCommercialContainerApiProxy('/api/agents', 'POST')?.label, '/api/agents')
     assert.equal(
       matchCommercialContainerApiProxy('/api/agents/main', 'PUT')?.label,
       '/api/agents/:id',
@@ -140,6 +141,16 @@ describe('bridge API allowlist', () => {
       matchCommercialContainerApiProxy('/api/cron/job-1', 'DELETE')?.label,
       '/api/cron/:id',
     )
+    assert.equal(
+      matchCommercialContainerApiProxy('/api/cron/job-1/run', 'POST')?.label,
+      '/api/cron/:id/run',
+    )
+    assert.equal(matchCommercialContainerApiProxy('/api/cron/job-1/run', 'GET'), null)
+    assert.equal(
+      matchCommercialContainerApiProxy('/api/cron/job-1/runs', 'GET')?.label,
+      '/api/cron/:id/runs',
+    )
+    assert.equal(matchCommercialContainerApiProxy('/api/cron/job-1/runs', 'POST'), null)
     // Taskboard `/api/board/*` —— 契约里每个端点都能被商业代理命中。
     assert.equal(
       matchCommercialContainerApiProxy('/api/board/projects', 'GET')?.label,

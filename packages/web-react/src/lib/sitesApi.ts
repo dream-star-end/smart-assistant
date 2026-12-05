@@ -214,6 +214,34 @@ export type SiteThumbnailRefreshResult = {
   sha256?: string;
 };
 
+export type SiteDeploymentItem = {
+  revision: number;
+  contentSha256: string;
+  fileCount: number;
+  sizeBytes: number;
+  hasServerApi: boolean;
+  publishedAt: string;
+  actorUserId: number | null;
+  actorLabel: string | null;
+  note: string | null;
+  rollbackFromRevision: number | null;
+  isCurrent: boolean;
+  canRollback: boolean;
+  rollbackBlockedReason: string | null;
+};
+
+export type SiteDeploymentsResponse = {
+  activeRevision: number;
+  currentRevision: number;
+  deployments: SiteDeploymentItem[];
+};
+
+export type SiteRollbackResponse = {
+  site: SiteItem;
+  rolledBackFromRevision: number;
+  deployments: SiteDeploymentItem[];
+};
+
 export const sitesApi = {
   listSites: (a: AuthSession): Promise<SitesSummaryResponse & { sites: SiteItem[] }> =>
     jsonOrThrow<SitesSummaryResponse & { sites: SiteItem[] }>(
@@ -708,6 +736,32 @@ export const sitesApi = {
           credentials: "include",
           headers: bearerHeaders(t, true),
           body: "{}",
+        }),
+      ),
+    ),
+
+  listSiteDeployments: (a: AuthSession, slug: string): Promise<SiteDeploymentsResponse> =>
+    jsonOrThrow<SiteDeploymentsResponse>(
+      callWithRefresh(a, (t) =>
+        fetch(`/api/sites/${encodeURIComponent(slug)}/deployments`, {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
+      ),
+    ),
+
+  rollbackSiteDeployment: (
+    a: AuthSession,
+    slug: string,
+    input: { revision: number; expectedRevision?: number },
+  ): Promise<SiteRollbackResponse> =>
+    jsonOrThrow<SiteRollbackResponse>(
+      callWithRefresh(a, (t) =>
+        fetch(`/api/sites/${encodeURIComponent(slug)}/deployments/rollback`, {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify(input),
         }),
       ),
     ),

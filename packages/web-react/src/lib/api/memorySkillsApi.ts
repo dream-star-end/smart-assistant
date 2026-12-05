@@ -33,6 +33,8 @@ const memorySkillsLazyProxy = createLazyApiDomain<MemorySkillsLazyImpl>(
     "createCron",
     "updateCron",
     "deleteCron",
+    "runCronNow",
+    "listCronRuns",
     "listWebhooks",
     "createWebhook",
     "updateWebhook",

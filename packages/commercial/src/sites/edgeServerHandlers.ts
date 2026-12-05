@@ -1,5 +1,6 @@
 import type { ServerResponse } from 'node:http'
 import type { EdgeAnalyticsStore } from './edgeAnalytics.js'
+import { collectDeploymentSnapshotBundle, listAvailableDeployments } from './edgeDeployments.js'
 import {
   type RetiredSiteRecord,
   collectBundleFromRelease,
@@ -65,6 +66,8 @@ export type ControlApiRouteKind =
   | 'db'
   | 'db-sql'
   | 'db-backup'
+  | 'deployments'
+  | 'deployment-bundle'
 
 export interface MatchedControlRoute {
   kind: ControlApiRouteKind
@@ -114,6 +117,8 @@ const CONTROL_ROUTE_SUFFIXES: ReadonlyArray<{ suffix: string; kind: ControlApiRo
   { suffix: '/db', kind: 'db' },
   { suffix: '/db/sql', kind: 'db-sql' },
   { suffix: '/db/backup', kind: 'db-backup' },
+  { suffix: '/deployments', kind: 'deployments' },
+  { suffix: '/deployments/bundle', kind: 'deployment-bundle' },
 ]
 
 export function matchControlApiRoute(pathname: string): MatchedControlRoute | null {
@@ -418,6 +423,43 @@ async function tryHandleControlGet(
   }
   if (kind === 'db-backup') {
     await handleControlDbBackup(deps, slug, res, verified)
+    return true
+  }
+  if (kind === 'deployments') {
+    const result = await deps.withSlugLock(slug, async () => {
+      const curMeta = await loadLiveSiteForControl(
+        deps,
+        slug,
+        verified.meta?.siteId,
+        verified.meta?.expectedBaseRevision,
+      )
+      return listAvailableDeployments({ siteDir: deps.siteDirOf(slug), curMeta })
+    })
+    sendJsonResponse(res, 200, result)
+    return true
+  }
+  if (kind === 'deployment-bundle') {
+    const revRaw = Number.parseInt(url.searchParams.get('revision') ?? '', 10)
+    const gzipped = await deps.withSlugLock(slug, async () => {
+      const curMeta = await loadLiveSiteForControl(
+        deps,
+        slug,
+        verified.meta?.siteId,
+        verified.meta?.expectedBaseRevision,
+      )
+      const collected = await collectDeploymentSnapshotBundle({
+        siteDir: deps.siteDirOf(slug),
+        curMeta,
+        targetRevision: revRaw,
+        maxSiteBytes: deps.maxSiteBytes,
+      })
+      return collected.gzipped
+    })
+    res.statusCode = 200
+    res.setHeader('Content-Type', 'application/x-oc-site-bundle')
+    res.setHeader('Cache-Control', 'no-store')
+    res.setHeader('Content-Length', String(gzipped.length))
+    res.end(gzipped)
     return true
   }
   if (kind === 'db') {

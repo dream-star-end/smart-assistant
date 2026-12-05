@@ -2,7 +2,10 @@ import {
   CalendarCheck,
   ChevronRight,
   Clock,
+  History,
+  Play,
   Plus,
+  RefreshCw,
   RotateCcw,
   Trash2,
   X,
@@ -28,7 +31,7 @@ import {
   WEEKDAY_OPTIONS,
 } from "../../lib/cron";
 import { useProjectScope } from "../../hooks/useProjectScope";
-import type { AuthSession, CronJob } from "../../lib/types";
+import type { AuthSession, CronJob, CronRunRecord, CronRunStatus } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import {
   Alert,
@@ -180,6 +183,131 @@ export function deliverLabel(v: string): string {
   return deliverCopy(v).label;
 }
 
+export const CRON_RUN_STATUS_META: Record<
+  CronRunStatus,
+  { label: string; shortLabel: string; tone: "success" | "neutral" | "danger" }
+> = {
+  succeeded: { label: "成功", shortLabel: "最近成功", tone: "success" },
+  silent: { label: "静默完成", shortLabel: "最近静默", tone: "neutral" },
+  failed: { label: "执行失败", shortLabel: "最近失败", tone: "danger" },
+};
+
+export function formatCronDuration(ms?: number | null): string {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return "—";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const sec = ms / 1000;
+  if (sec < 60) return `${sec.toFixed(sec < 10 ? 1 : 0)}s`;
+  const mins = Math.floor(sec / 60);
+  const rem = Math.round(sec % 60);
+  return rem > 0 ? `${mins}分${rem}秒` : `${mins}分`;
+}
+
+function formatRunClock(ts: number): string {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return "";
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+export interface CronRunHistoryState {
+  loading: boolean;
+  error: string | null;
+  runs: CronRunRecord[] | null;
+}
+
+export function CronRunHistoryPanel({
+  jobId,
+  state,
+  onRefresh,
+  testId,
+}: {
+  jobId: string;
+  state: CronRunHistoryState;
+  onRefresh: () => void;
+  testId?: string;
+}) {
+  return (
+    <div
+      data-testid={testId ?? `cron-history-panel-${jobId}`}
+      className="flex flex-col gap-2 rounded-xl border border-border/70 bg-bg/60 p-3 text-caption"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-medium text-muted">最近执行记录</span>
+        <button
+          type="button"
+          onClick={onRefresh}
+          disabled={state.loading}
+          aria-label="刷新执行记录"
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-caption text-faint transition-colors hover:bg-hover hover:text-fg disabled:opacity-50"
+        >
+          <RefreshCw size={11} className={cn(state.loading && "animate-spin")} aria-hidden="true" />
+          刷新
+        </button>
+      </div>
+      {state.loading && state.runs === null ? (
+        <div className="flex flex-col gap-1.5">
+          <div className="h-8 animate-pulse rounded-lg bg-hover/70" />
+          <div className="h-8 animate-pulse rounded-lg bg-hover/50" />
+        </div>
+      ) : state.error ? (
+        <div className="flex items-center justify-between gap-2 rounded-lg bg-danger-soft/60 px-2.5 py-2 text-danger">
+          <span className="min-w-0 truncate">{state.error}</span>
+          <button
+            type="button"
+            onClick={onRefresh}
+            className="shrink-0 font-medium underline underline-offset-2"
+          >
+            重试
+          </button>
+        </div>
+      ) : !state.runs || state.runs.length === 0 ? (
+        <p className="py-1 text-faint">暂无执行记录，可点击「立即试跑」验证指令效果。</p>
+      ) : (
+        <ul className="flex flex-col gap-1.5">
+          {state.runs.map((run) => {
+            const stMeta = CRON_RUN_STATUS_META[run.status] ?? CRON_RUN_STATUS_META.failed;
+            return (
+              <li
+                key={run.id}
+                data-cron-run-item={run.id}
+                className="flex flex-col gap-1 rounded-lg border border-border/60 bg-surface/90 px-2.5 py-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                  <div className="flex items-center gap-1.5">
+                    <StatusDot tone={stMeta.tone} />
+                    <span
+                      className={cn(
+                        "font-medium",
+                        run.status === "failed" ? "text-danger" : "text-fg",
+                      )}
+                    >
+                      {stMeta.label}
+                    </span>
+                    <span className="rounded bg-hover px-1.5 py-0.5 text-[11px] text-muted">
+                      {run.trigger === "manual" ? "试跑" : "定时"}
+                    </span>
+                    <span className="tabular-nums text-faint">
+                      耗时 {formatCronDuration(run.durationMs)}
+                    </span>
+                  </div>
+                  <span className="tabular-nums text-faint">
+                    <TimeAgo value={run.finishedAt} /> · {formatRunClock(run.finishedAt)}
+                  </span>
+                </div>
+                {run.status === "failed" && run.error ? (
+                  <p className="line-clamp-2 break-words text-danger">{run.error}</p>
+                ) : run.summary ? (
+                  <p className="line-clamp-2 break-words text-muted">{run.summary}</p>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 /** `datetime-local` 的 `min`：设备本地此刻，`YYYY-MM-DDTHH:mm`（该控件不认时区与秒）。 */
 function localDateTimeMin(now = new Date()): string {
   const p = (n: number) => String(n).padStart(2, "0");
@@ -267,6 +395,11 @@ export function CronPanel({ auth }: { auth: AuthSession }) {
   const [formNonce, setFormNonce] = useState(0);
   /** 请求飞行中的行：该行的开关/删除禁用，防连点重复发 PUT。 */
   const [pending, setPending] = useState<string[]>([]);
+  /** 正在「立即试跑」中的行。 */
+  const [runningIds, setRunningIds] = useState<string[]>([]);
+  /** 已展开「执行记录」的行。 */
+  const [openHistoryIds, setOpenHistoryIds] = useState<string[]>([]);
+  const [historyByJob, setHistoryByJob] = useState<Record<string, CronRunHistoryState>>({});
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [showRest, setShowRest] = useState(false);
@@ -380,11 +513,93 @@ export function CronPanel({ auth }: { auth: AuthSession }) {
     );
   }, []);
 
+  const loadHistory = useCallback(
+    async (jobId: string) => {
+      setHistoryByJob((cur) => ({
+        ...cur,
+        [jobId]: { loading: true, error: null, runs: cur[jobId]?.runs ?? null },
+      }));
+      try {
+        const runs = await api.listCronRuns(auth, jobId);
+        if (!mounted.current) return;
+        setHistoryByJob((cur) => ({
+          ...cur,
+          [jobId]: { loading: false, error: null, runs },
+        }));
+      } catch (e) {
+        if (!mounted.current) return;
+        setHistoryByJob((cur) => ({
+          ...cur,
+          [jobId]: {
+            loading: false,
+            error: apiErrorMessage(e, "加载执行记录失败"),
+            runs: cur[jobId]?.runs ?? null,
+          },
+        }));
+      }
+    },
+    [auth],
+  );
+
+  const toggleHistory = useCallback(
+    (jobId: string) => {
+      const opening = !openHistoryIds.includes(jobId);
+      setOpenHistoryIds((cur) =>
+        opening ? [...cur, jobId] : cur.filter((x) => x !== jobId),
+      );
+      if (opening) void loadHistory(jobId);
+    },
+    [loadHistory, openHistoryIds],
+  );
+
   const patchJob = useCallback(
     (id: string, patch: Partial<CronJob>) => {
       commitJobs((cur) => cur?.map((j) => (j.id === id ? { ...j, ...patch } : j)) ?? cur);
     },
     [commitJobs],
+  );
+
+  const runNow = useCallback(
+    async (job: CronJob) => {
+      if (runningIds.includes(job.id)) return;
+      const name = shortTitle(jobTitle(job));
+      setRunningIds((cur) => (cur.includes(job.id) ? cur : [...cur, job.id]));
+      try {
+        const res = await api.runCronNow(auth, job.id);
+        if (!mounted.current) return;
+        const run = res.run;
+        setHistoryByJob((cur) => {
+          const prev = cur[job.id]?.runs ?? [];
+          const merged = [run, ...prev.filter((r) => r.id !== run.id)].slice(0, 20);
+          return {
+            ...cur,
+            [job.id]: { loading: false, error: null, runs: merged },
+          };
+        });
+        setOpenHistoryIds((cur) => (cur.includes(job.id) ? cur : [...cur, job.id]));
+        patchJob(job.id, {
+          lastRunStatus: run.status,
+          lastRunDurationMs: run.durationMs,
+          lastRunSummary: run.summary ?? null,
+          lastRunError: run.error ?? null,
+          lastRunTrigger: run.trigger,
+          lastRunFinishedAt: new Date(run.finishedAt).toISOString(),
+        });
+        if (run.status === "failed") {
+          toast(`试跑「${name}」失败：${run.error || "请查看执行记录"}`, "error");
+        } else if (run.status === "silent") {
+          toast(`试跑「${name}」完成（无新内容需推送）`, "success");
+        } else {
+          toast(`试跑「${name}」完成`, "success");
+        }
+        void reconcile();
+      } catch (e) {
+        if (mounted.current) toast(apiErrorMessage(e, "立即试跑失败"), "error");
+      } finally {
+        if (mounted.current) setRunningIds((cur) => cur.filter((x) => x !== job.id));
+      }
+    },
+    [auth, patchJob, reconcile, runningIds, toast],
   );
 
   const toggle = useCallback(
@@ -500,6 +715,14 @@ export function CronPanel({ auth }: { auth: AuthSession }) {
     const title = jobTitle(job);
     const name = shortTitle(title);
     const rowBusy = pending.includes(job.id);
+    const rowRunning = runningIds.includes(job.id);
+    const historyOpen = openHistoryIds.includes(job.id);
+    const historyState: CronRunHistoryState = historyByJob[job.id] ?? {
+      loading: false,
+      error: null,
+      runs: null,
+    };
+    const latestRunMeta = job.lastRunStatus ? CRON_RUN_STATUS_META[job.lastRunStatus] : null;
     const human = job.schedule ? cronHuman(job.schedule) : "";
     // 翻得出中文就只显示中文;翻不出来时原串本身才是唯一信息,原样显示(不再用等宽字体)。
     const descId = `cron-row-${job.id}-desc`;
@@ -584,11 +807,47 @@ export function CronPanel({ auth }: { auth: AuthSession }) {
                 ) : (
                   <span>尚未执行过</span>
                 )}
+                {latestRunMeta && (
+                  <span className="inline-flex items-center gap-1">
+                    <StatusDot tone={latestRunMeta.tone} />
+                    <span>{latestRunMeta.shortLabel}</span>
+                    {job.lastRunDurationMs != null && (
+                      <span>({formatCronDuration(job.lastRunDurationMs)})</span>
+                    )}
+                  </span>
+                )}
               </span>
             </span>
           </button>
-          {/* 唯一的行内控件:右对齐,与标题行垂直居中(44px 高的盒子中线 = 标题行中线)。 */}
-          <div className="mt-1 flex min-h-11 shrink-0 items-center pr-4">
+          {/* 行内操作区:立即试跑 / 执行记录 / 启停开关（或再跑一次）。 */}
+          <div className="mt-1 flex min-h-11 shrink-0 items-center gap-1 pr-4">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              loading={rowRunning}
+              disabled={rowBusy || rowRunning}
+              aria-label={`立即试跑「${name}」`}
+              data-cron-run-now={job.id}
+              onClick={() => void runNow(job)}
+              className="oc-btn-tactile h-8 gap-1 rounded-lg px-2 text-caption font-normal text-muted hover:text-fg [@media(hover:none)]:min-h-11"
+            >
+              {!rowRunning && <Play size={12} strokeWidth={1.75} aria-hidden="true" />}
+              {rowRunning ? "试跑中…" : "立即试跑"}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-expanded={historyOpen}
+              aria-label={`查看「${name}」执行记录`}
+              data-cron-history-toggle={job.id}
+              onClick={() => toggleHistory(job.id)}
+              className="oc-btn-tactile h-8 gap-1 rounded-lg px-2 text-caption font-normal text-muted hover:text-fg [@media(hover:none)]:min-h-11"
+            >
+              <History size={12} strokeWidth={1.75} aria-hidden="true" />
+              记录
+            </Button>
             {status === "done" ? (
               // 已完成的一次性任务:把开关拨回去毫无意义(那个时刻已经过去),
               // 给一条真出口 —— 打开编辑表单并切到「某时一次」,选个新时间即可重跑。
@@ -611,6 +870,15 @@ export function CronPanel({ auth }: { auth: AuthSession }) {
             )}
           </div>
         </div>
+        {historyOpen && (
+          <div className="border-t border-border/60 bg-bg/40 px-4 py-3">
+            <CronRunHistoryPanel
+              jobId={job.id}
+              state={historyState}
+              onRefresh={() => void loadHistory(job.id)}
+            />
+          </div>
+        )}
         {editing && (
           <div className="border-t border-border bg-bg/55">
             <CronForm

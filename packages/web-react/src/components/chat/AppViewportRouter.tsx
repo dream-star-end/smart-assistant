@@ -28,6 +28,7 @@ import type { ImageEditSubmit } from "./imageEditActions";
 import { SwarmBoardDrawer } from "./lazyTimelineCards";
 import type { QuickAskWindow } from "./QuickAskWindow";
 import type { ToolLike } from "../tool/format";
+import type { ComposerPrefillState } from "../../hooks/useCentersOverlayState";
 import type { BoardViewParam, PluginsSkillsRouteTab, ProjectRoute, TutorialTab, TutorialWorkId } from "../../hooks/useAppRoute";
 import { resolveSiteEditTarget, type useAppWorkspaceState } from "../../hooks/useAppWorkspaceState";
 import type { QuickAskState } from "../../hooks/useCentersOverlayState";
@@ -404,7 +405,7 @@ export type AppWorkspaceMainBranchProps = {
   newSessionInProject: (projectId: string) => void;
   startInProject: (projectId: string, text: string) => void;
   setDraftProject: (projectId: string | null) => void;
-  setComposerPrefill: React.Dispatch<React.SetStateAction<{ text: string; nonce: number } | null>>;
+  setComposerPrefill: React.Dispatch<React.SetStateAction<ComposerPrefillState | null>>;
   setUngroupedAssetsOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setProjectSettings: React.Dispatch<React.SetStateAction<ChatProject | null>>;
   renameProjectPrompt: (project: ChatProject) => Promise<void>;
@@ -531,6 +532,10 @@ export function AppWorkspaceMainBranch(props: AppWorkspaceMainBranchProps) {
             props.handleNew();
             props.setComposerPrefill({ text: prompt, nonce: Date.now() });
           }}
+          onSendToCurrentChat={(prompt) => {
+            props.setBoardOpen(false);
+            props.setComposerPrefill({ text: prompt, nonce: Date.now() });
+          }}
           onEditSite={(site) => openSiteEdit(site)}
           onApplyLiveEdit={(site, livePrompt) => openSiteEdit(site, livePrompt)}
           onOpenMobileNav={() => props.setMobileNavOpen(true)}
@@ -546,7 +551,13 @@ export function AppWorkspaceMainBranch(props: AppWorkspaceMainBranchProps) {
       <LazyBoundary fallback={<views.SplashFallback />}>
         <views.LibraryWorkspaceView
           auth={auth}
+          projects={projects}
           sessions={sessions}
+          onAttachAssetToChat={(file, opts) => {
+            props.setBoardOpen(false);
+            if (opts?.target === "new") props.handleNew();
+            props.setComposerPrefill({ text: "", nonce: Date.now(), mode: "append", libraryFiles: [file] });
+          }}
           onOpenSession={(id) => {
             if (!id || !sessions.some((s) => s.id === id)) return;
             props.setDraftProject(null);
@@ -758,8 +769,8 @@ export function AppDetailInspectorPane(props: AppDetailInspectorPaneProps) {
             onClose={() => props.setPaneOpen(false)}
             width={paneWidth.width}
             resizing={paneWidth.resizing}
-            widthMin={props.widthMin}
-            widthMax={props.widthMax}
+            widthMin={paneWidth.min ?? props.widthMin}
+            widthMax={paneWidth.max ?? props.widthMax}
             onResizeStart={paneWidth.onResizeStart}
             onResizeKeyDown={paneWidth.onResizeKeyDown}
             onAnnotateToComposer={props.appendToComposer}
@@ -773,10 +784,12 @@ export function AppDetailInspectorPane(props: AppDetailInspectorPaneProps) {
         }}
         side="bottom"
         srTitle="详情面板"
+        swipeToDismiss={!props.paneSheetFull}
+        hideHandle={props.paneSheetFull}
         className={
           props.paneSheetFull
-            ? "h-[100dvh] max-h-[100dvh] overflow-hidden rounded-none pb-0 [&>div:first-of-type]:hidden"
-            : "h-[92dvh] max-h-[92dvh] overflow-hidden pb-0"
+            ? "h-[100dvh] max-h-[100dvh] overflow-hidden rounded-none"
+            : "h-[92dvh] max-h-[92dvh] overflow-hidden"
         }
       >
         {props.paneSheetOpen && (

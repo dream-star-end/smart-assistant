@@ -25,6 +25,7 @@ import {
   type DeclarativeConnectionRow,
   decryptBagFromRow,
   getDeclarativeConnection,
+  markDeclarativeConnectionHealth,
 } from './binding.js'
 import { type EngineHttpDeps, engineHttpRequest } from './driver.js'
 import { validateDeclarativeParams } from './params.js'
@@ -109,22 +110,44 @@ export async function executeDeclarativeAction(
   const params = validateDeclarativeParams(action, input.params)
 
   const bag = decryptBagFromRow(row, contract)
-  // connection 传下去 → token-exchange 走加密缓存;oauth2 过期时自动 refresh 轮换(行锁串行化)。
-  const resolvedCreds = await resolveApiCredentials({
-    contract,
-    bag,
-    deps: input.deps,
-    connection: { row, pool },
-  })
-  const targetOrigin = soleApiOrigin(contract)
+  try {
+    // connection 传下去 → token-exchange 走加密缓存;oauth2 过期时自动 refresh 轮换(行锁串行化)。
+    const resolvedCreds = await resolveApiCredentials({
+      contract,
+      bag,
+      deps: input.deps,
+      connection: { row, pool },
+    })
+    const targetOrigin = soleApiOrigin(contract)
 
-  return engineHttpRequest({
-    contract,
-    action,
-    credentialAudience: 'api',
-    targetOrigin,
-    resolvedCreds,
-    params,
-    deps: input.deps,
-  })
+    const result = await engineHttpRequest({
+      contract,
+      action,
+      credentialAudience: 'api',
+      targetOrigin,
+      resolvedCreds,
+      params,
+      deps: input.deps,
+    })
+    await markDeclarativeConnectionHealth(
+      row.id,
+      row.user_id,
+      { status: 'active', lastErrorCode: null, verified: true },
+      pool,
+    ).catch(() => {})
+    return result
+  } catch (err) {
+    if (
+      err instanceof ConnectorError &&
+      (err.code === 'UPSTREAM_AUTH_FAILED' || err.code === 'RELINK_REQUIRED')
+    ) {
+      await markDeclarativeConnectionHealth(
+        row.id,
+        row.user_id,
+        { status: 'error', lastErrorCode: err.code, verified: false },
+        pool,
+      ).catch(() => {})
+    }
+    throw err
+  }
 }

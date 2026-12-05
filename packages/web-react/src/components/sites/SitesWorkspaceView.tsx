@@ -468,24 +468,19 @@ function TemplateThumb({ kind }: { kind: TemplateVisualKind }) {
   );
 }
 
+const PUBLISH_WORKSPACE_PROMPT =
+  "请查看当前工作区的网页项目，构建并发布上线，给我可分享的专属网址。";
+
 export function SitesWorkspaceView({
-  auth,
-  activeSlug,
-  onSelectSlug,
-  onCreateInChat,
-  onEditSite,
-  onApplyLiveEdit,
-  onOpenMobileNav,
-  sidebarCollapsed,
-  onExpandSidebar,
-  sessionUnreadCount,
-  updateAvailable,
-  onReloadForUpdate,
+  auth, activeSlug, onSelectSlug, onCreateInChat, onSendToCurrentChat,
+  onEditSite, onApplyLiveEdit, onOpenMobileNav, sidebarCollapsed,
+  onExpandSidebar, sessionUnreadCount, updateAvailable, onReloadForUpdate,
 }: {
   auth: AuthSession;
   activeSlug: string | null;
   onSelectSlug: (slug: string | null) => void;
   onCreateInChat: (prompt: string) => void;
+  onSendToCurrentChat?: (prompt: string) => void;
   onEditSite: (site: UserSiteItem) => void;
   onApplyLiveEdit?: (site: UserSiteItem, prompt: string) => void;
   onOpenMobileNav?: () => void;
@@ -934,9 +929,7 @@ export function SitesWorkspaceView({
                 <DropdownMenuItem
                   className="items-start py-2.5"
                   onSelect={() =>
-                    onCreateInChat(
-                      "请查看当前工作区的网页项目，构建并发布上线，给我可分享的专属网址。",
-                    )
+                    (onSendToCurrentChat ?? onCreateInChat)(PUBLISH_WORKSPACE_PROMPT)
                   }
                 >
                   <ArrowUpRight size={15} className="mt-0.5 text-muted" aria-hidden="true" />

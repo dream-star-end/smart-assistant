@@ -30,6 +30,14 @@ import type {
   VerifyEmailResult,
 } from "./types";
 import { assertResolvedIdentity, captureIdentityAttempt, resolveIdentity, type ResolvedIdentity } from './resolvedIdentity';
+import {
+  buildTextPreviewRangeHeader,
+  DEFAULT_TEXT_PREVIEW_MAX_BYTES,
+  parseContentRange,
+  readTextPreviewResponse,
+  TextPreviewHttpError,
+  type TextPreviewResult,
+} from "./projectAssetsTextPreview";
 import type { ContainerPreviewViewport } from "@openclaude/protocol/containerPreview";
 import type { ModelSwitchCostQuote, ModelSwitchCostRequest } from "@openclaude/protocol/browser";
 import {
@@ -487,11 +495,34 @@ export async function getExactDeferredPayload(
   );
 }
 
-/** Fetch raw text from an asset/blob URL (e.g. Library text preview) via the registered net authority. */
-export async function fetchTextPreview(url: string, signal?: AbortSignal): Promise<string> {
-  const res = await fetchWithExecutionGuard(url, { signal });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.text();
+/**
+ * Fetch text preview from an asset/blob URL via the registered net authority.
+ * Requests `Range: bytes=0-204799` by default and cancels the `ReadableStream`
+ * early at `maxBytes` so multi-megabyte files are never downloaded in full.
+ */
+export async function fetchTextPreview(
+  url: string,
+  options?: AbortSignal | { signal?: AbortSignal; maxBytes?: number },
+): Promise<TextPreviewResult> {
+  const signal = options && "aborted" in options ? options : options?.signal;
+  const maxBytes =
+    options && !("aborted" in options) && typeof options.maxBytes === "number"
+      ? options.maxBytes
+      : DEFAULT_TEXT_PREVIEW_MAX_BYTES;
+
+  let res = await fetchWithExecutionGuard(url, {
+    signal,
+    headers: { Range: buildTextPreviewRangeHeader(maxBytes) },
+  });
+  if (res.status === 416) {
+    const contentRange = parseContentRange(res.headers?.get?.("content-range"));
+    if (contentRange?.total === 0) {
+      return { text: "", truncated: false, bytesRead: 0, totalBytes: 0 };
+    }
+    res = await fetchWithExecutionGuard(url, { signal });
+  }
+  if (!res.ok) throw new TextPreviewHttpError(res.status);
+  return readTextPreviewResponse(res, maxBytes);
 }
 
 /** Fetch JSON with cookie credentials and optional static headers (e.g. ComposerPlusMenu fallback). */

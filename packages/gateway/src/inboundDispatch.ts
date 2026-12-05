@@ -412,6 +412,7 @@ export async function dispatchInbound(
       if (!advisorRes.ok) return
       finalText = await preambleStage.applyTeamModePreambleIfActive({
         host: this, adapter, agent, sessionKey, safeModelForRouting, teamMode: swarmCtx.teamMode,
+        expertTeam: turnOpts.safeExpertTeam, isAntigravitySwarmActive: swarmCtx.isAntigravitySwarmActive,
         finalText: advisorRes.finalText, requireLocalEngines: !isEngineLocalTurnExempt(process.env),
         listCollaboratorAgents,
       })
@@ -422,6 +423,7 @@ export async function dispatchInbound(
       const taskType = preambleStage.stashSessionTurnState({
         host: this, session, sessionKey, agent, effectiveAgent: turnOpts.effectiveAgent, adapter,
         teamMode: swarmCtx.teamMode, inboundCollabMode: swarmCtx.effectiveCollabMode,
+        expertTeam: turnOpts.safeExpertTeam,
         isAntigravitySwarmActive: swarmCtx.isAntigravitySwarmActive,
         advisorTurnAllowed: advisorRes.advisorTurnAllowed, frozenAdvisorModel: advisorRes.frozenAdvisorModel,
         rawUserText, text, finalText: swarmPayload.finalText, turnTraceId, stripAdvisorPreambleFromInjected,

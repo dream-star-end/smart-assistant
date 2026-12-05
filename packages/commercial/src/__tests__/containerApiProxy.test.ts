@@ -108,8 +108,8 @@ describe('containerApiProxy', () => {
     assert.equal(matchContainerApiProxyRoute('/api/tasks', 'POST'), true)
     assert.equal(matchContainerApiProxyRoute('/api/tasks-executions', 'GET'), true)
     assert.equal(matchContainerApiProxyRoute('/api/agents', 'GET'), true)
-    // v5 纯市场:不允许经容器代理创建容器内 agent(POST 已砍,其它 agent 走市场安装)。
-    assert.equal(matchContainerApiProxyRoute('/api/agents', 'POST'), false)
+    // Personal private experts can be created inside the user's own container via POST /api/agents.
+    assert.equal(matchContainerApiProxyRoute('/api/agents', 'POST'), true)
     assert.equal(matchContainerApiProxyRoute('/api/agents/main/memory/user', 'PUT'), true)
     assert.equal(matchContainerApiProxyRoute('/api/agents/main/memory/usage', 'GET'), true)
     assert.equal(matchContainerApiProxyRoute('/api/agents/main/memory/usage', 'POST'), false)

@@ -39,6 +39,7 @@ import { writeContextTier } from "../lib/sessionContextTier";
 import { writeSessionServiceTier } from "../lib/sessionServiceTier";
 import { clearSessionSwarmMode } from "../lib/sessionSwarmMode";
 import { docToUiState, isTopLevelCollabAgent, keepCollabChoiceOnSaveFailure, sendCollabFields } from "../lib/collaborationConfig";
+import type { ExpertTeamPreset } from "../lib/expertCatalog";
 import { apiErrorMessage, api } from "../lib/api";
 import { authScopedImageIdentity, byteCacheKey, imageByteCache, isBrowserRenderableImageMime } from "../lib/chat/imageBytes";
 import { needsSignedSrc } from "../lib/chat/media";
@@ -57,6 +58,7 @@ import type { UseChatSocket } from "./useChatSocket";
 import type { ToastFn } from "../components/ui/Toast";
 
 export type ComposerSendInput = {
+  activeExpertTeam?: ExpertTeamPreset | null;
   activeId: string | undefined;
   authorizeSwitch?: AuthorizeSwitch;
   agent: Agent;
@@ -108,6 +110,7 @@ export type ComposerSendInput = {
 };
 
 export function useComposerSend({
+  activeExpertTeam = null,
   activeId,
   authorizeSwitch,
   agent,
@@ -252,17 +255,19 @@ export function useComposerSend({
         (!target || target.sessionId === recoverySelection) &&
         recoveryIdentityIsCurrent();
       if (!originalSessionId) stopPreparing();
-      const recovery = await runPrepareAdvisorSend({
-        agentId: agent.id, original: collabUi, auth, sessionId: originalSessionId,
-        parentEngine: models.find((row) => row.id === modelId)?.engine ?? collabUi.parentEngine,
-        isCurrent: recoveryIdentityIsCurrent,
-        update: (state, recovered) => {
-          if (!recoveryIsCurrent()) return false;
-          setCollabUi(state);
-          setCollabSaveError(null);
-          if (recovered) toast("顾问暂不可用，已由当前主模型继续处理", "info");
-        },
-      });
+      const recovery = activeExpertTeam
+        ? { state: collabUi, recoveredAdvisor: false }
+        : await runPrepareAdvisorSend({
+            agentId: agent.id, original: collabUi, auth, sessionId: originalSessionId,
+            parentEngine: models.find((row) => row.id === modelId)?.engine ?? collabUi.parentEngine,
+            isCurrent: recoveryIdentityIsCurrent,
+            update: (state, recovered) => {
+              if (!recoveryIsCurrent()) return false;
+              setCollabUi(state);
+              setCollabSaveError(null);
+              if (recovered) toast("顾问暂不可用，已由当前主模型继续处理", "info");
+            },
+          });
       if (!recovery || !recoveryIdentityIsCurrent()) return false;
       let latestCollab = recovery.state;
       const recoveredAdvisor = recovery.recoveredAdvisor;
@@ -286,7 +291,7 @@ export function useComposerSend({
         writeSessionServiceTier(sessionId, normalizeServiceTierForModel(modelId, serviceTier));
         sockRef.current?.ensureSession(sessionId, agent.id, sessionTitle);
         if (modelId) sockRef.current?.setSessionModel(sessionId, modelId);
-        if (auth && isTopLevelCollabAgent(agent.id) && !recoveredAdvisor) {
+        if (auth && isTopLevelCollabAgent(agent.id) && !recoveredAdvisor && !activeExpertTeam) {
           const keepCollab = keepCollabChoiceOnSaveFailure(latestCollab.mode);
           persistInitialCollab = async () => {
             try {
@@ -320,6 +325,7 @@ export function useComposerSend({
         ...latestCollab,
         agentId: agent.id,
         parentEngine: models.find((row) => row.id === modelId)?.engine ?? latestCollab.parentEngine,
+        expertTeam: activeExpertTeam,
         swarmSupported: modelIsAntigravity,
       });
       if (sendCollab.blockedReason) {
@@ -432,6 +438,7 @@ export function useComposerSend({
         teamMode: teamLeaderTurn,
         ...(effectiveSwarmMode ? { swarmMode: true } : {}),
         collabMode: effectiveCollabMode,
+        ...(sendCollab.expertTeam ? { expertTeam: sendCollab.expertTeam } : {}),
         ...(effectiveCollabMode === "advisor"
           ? {
               advisorModel: sendCollab.advisorModel,
@@ -497,6 +504,7 @@ export function useComposerSend({
     // teamMode 不再入依赖:自 08326136f 起 send 只从 collabUi/collabMode 取模式(sendCollabFields),
     // 不读 teamMode 本身(OCV5-376)。user / sessions 经 ref 读取以稳定 send 与下游 cardCallbacks 引用。
     [
+      activeExpertTeam,
       activeId,
       authorizeSwitch,
       draftSessionId,

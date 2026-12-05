@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'vitest'
-import { connectorErrorText } from './connectors'
+import {
+  CONNECTOR_TOKEN_EXPIRING_SOON_MS,
+  computeConnectorTokenStatus,
+  connectionHasTokenWarning,
+  connectorErrorText,
+} from './connectors'
 
 describe('connectorErrorText', () => {
   test('通用错误码不写死「微博」：知乎 / 知识星球账号出这些码时不能被告知是微博', () => {
@@ -32,5 +37,35 @@ describe('connectorErrorText', () => {
 
   test('OAUTH_CANCELLED 映射为用户取消授权友好提示', () => {
     expect(connectorErrorText('OAUTH_CANCELLED')).toBe('已取消授权，随时可重新发起')
+  })
+
+  test('声明式探测与过期错误码均映射为中文提示', () => {
+    expect(connectorErrorText('UPSTREAM_TIMEOUT')).toMatch(/超时/)
+    expect(connectorErrorText('TOKEN_EXPIRED')).toMatch(/过期/)
+    expect(connectorErrorText('OAUTH_NOT_CONFIGURED')).toMatch(/OAuth/)
+  })
+})
+
+describe('declarative token health helpers', () => {
+  test('computeConnectorTokenStatus 准确区分 unknown / valid / expiring_soon / expired', () => {
+    const now = Date.parse('2026-12-05T12:00:00.000Z')
+    expect(computeConnectorTokenStatus(null, now)).toBe('unknown')
+    expect(computeConnectorTokenStatus(undefined, now)).toBe('unknown')
+    expect(computeConnectorTokenStatus('invalid-date', now)).toBe('unknown')
+    expect(computeConnectorTokenStatus(new Date(now - 1000).toISOString(), now)).toBe('expired')
+    expect(computeConnectorTokenStatus(new Date(now + 60_000).toISOString(), now)).toBe('expiring_soon')
+    expect(
+      computeConnectorTokenStatus(
+        new Date(now + CONNECTOR_TOKEN_EXPIRING_SOON_MS + 60_000).toISOString(),
+        now,
+      ),
+    ).toBe('valid')
+  })
+
+  test('connectionHasTokenWarning 在 expired 或 expiring_soon 时返回 true', () => {
+    expect(connectionHasTokenWarning({ tokenStatus: 'expired' })).toBe(true)
+    expect(connectionHasTokenWarning({ tokenStatus: 'expiring_soon' })).toBe(true)
+    expect(connectionHasTokenWarning({ tokenStatus: 'valid' })).toBe(false)
+    expect(connectionHasTokenWarning({ tokenStatus: 'unknown' })).toBe(false)
   })
 })

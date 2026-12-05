@@ -38,6 +38,8 @@ export interface WorkspaceApiRoutesIo {
   handleCronApi(req: IncomingMessage, res: ServerResponse): Promise<void>
   handleCronChannels(req: IncomingMessage, res: ServerResponse): Promise<void>
   handleCronItem(req: IncomingMessage, res: ServerResponse, id: string): Promise<void>
+  handleCronRun(req: IncomingMessage, res: ServerResponse, id: string): Promise<void>
+  handleCronRuns(req: IncomingMessage, res: ServerResponse, id: string): Promise<void>
   handleMediaGet(req: IncomingMessage, res: ServerResponse, rawFilename: string): Promise<void>
   handleOAuthCallback(req: IncomingMessage, res: ServerResponse): Promise<void>
   handleOAuthStart(req: IncomingMessage, res: ServerResponse): Promise<void>
@@ -169,6 +171,22 @@ export const WORKSPACE_API_ROUTES: readonly HttpRoute<WorkspaceApiRoutesIo>[] = 
     (_req, url) => url.pathname.match(/^\/api\/cron\/([a-zA-Z0-9_-]+)$/),
     (io, req, res, _url, cronItemMatch) => {
       io.handleCronItem(req, res, cronItemMatch[1]).catch((err) => io.sendInternalError(res, err))
+      return true
+    },
+  ),
+  regexRoute(
+    '/api/cron/:1/run',
+    (_req, url) => url.pathname.match(/^\/api\/cron\/([a-zA-Z0-9_-]+)\/run$/),
+    (io, req, res, _url, cronRunMatch) => {
+      io.handleCronRun(req, res, cronRunMatch[1]).catch((err) => io.sendInternalError(res, err))
+      return true
+    },
+  ),
+  regexRoute(
+    '/api/cron/:1/runs',
+    (_req, url) => url.pathname.match(/^\/api\/cron\/([a-zA-Z0-9_-]+)\/runs$/),
+    (io, req, res, _url, cronRunsMatch) => {
+      io.handleCronRuns(req, res, cronRunsMatch[1]).catch((err) => io.sendInternalError(res, err))
       return true
     },
   ),

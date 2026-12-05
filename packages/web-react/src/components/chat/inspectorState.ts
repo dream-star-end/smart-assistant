@@ -260,21 +260,41 @@ export const DETAIL_PANE_WIDTH = {
 } as const;
 
 const MIN_MAIN_CHAT_WIDTH = 420;
-const DEFAULT_SIDEBAR_WIDTH = 268;
 const MAX_VIEWPORT_RATIO = 0.62;
+const SIDEBAR_RESIZE_HANDLE_SELECTOR = '[data-testid="sidebar-resize-handle"]';
 
 /**
- * 按当前视口与侧栏宽度动态计算右侧 Workbench 最大允许宽度：
+ * 动态读取当前桌面左侧栏实际占用宽度（折叠或移动端未挂载时返回 0），
+ * 消除 268px 硬编码，避免侧栏拉宽时挤压主对话或折叠后白白浪费空间。
+ */
+export function measureDesktopSidebarWidth(): number {
+  if (typeof document === "undefined") return 0;
+  const handle = document.querySelector<HTMLElement>(SIDEBAR_RESIZE_HANDLE_SELECTOR);
+  const aside = handle?.closest("aside");
+  if (!aside) return 0;
+  const rectWidth = aside.getBoundingClientRect().width;
+  if (Number.isFinite(rectWidth) && rectWidth > 0) return Math.round(rectWidth);
+  const inlineWidth = Number.parseFloat(aside.style.width);
+  if (Number.isFinite(inlineWidth) && inlineWidth > 0) return Math.round(inlineWidth);
+  const ariaVal = Number(handle?.getAttribute("aria-valuenow"));
+  if (Number.isFinite(ariaVal) && ariaVal > 0) return Math.round(ariaVal);
+  return 0;
+}
+
+/**
+ * 按当前视口与真实侧栏宽度动态计算右侧 Workbench 最大允许宽度：
  *  - 大屏（1920px+）可放宽至 62vw（最高 DETAIL_PANE_WIDTH.max = 1120px），方便看宽表 / PDF / Diff；
- *  - 1100–1280px 窄宽屏严格为中间主对话保底 420px，防止三栏互相挤压。
+ *  - 1100–1280px 窄宽屏严格为中间主对话保底 420px，防止三栏互相挤压；
+ *  - 侧栏折叠时传入 0，完全释放被侧栏占用的宽度；侧栏拉宽时相应收敛上限。
  */
 export function computeDynamicPaneMaxWidth(
   viewportWidth: number,
-  sidebarWidth = DEFAULT_SIDEBAR_WIDTH,
+  sidebarWidth = 0,
 ): number {
   if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) return 720;
+  const effectiveSidebar = Number.isFinite(sidebarWidth) ? Math.max(0, sidebarWidth) : 0;
   const ratioCap = Math.floor(viewportWidth * MAX_VIEWPORT_RATIO);
-  const remainCap = Math.floor(viewportWidth - Math.max(0, sidebarWidth) - MIN_MAIN_CHAT_WIDTH);
+  const remainCap = Math.floor(viewportWidth - effectiveSidebar - MIN_MAIN_CHAT_WIDTH);
   return Math.max(DETAIL_PANE_WIDTH.min, Math.min(DETAIL_PANE_WIDTH.max, ratioCap, remainCap));
 }
 

@@ -438,6 +438,52 @@ export async function dispatchSitesBrowserRoute(
       return
     }
 
+    const deploymentsRollbackMatch = /^\/api\/sites\/([^/]+)\/deployments\/rollback$/.exec(pathname)
+    if (deploymentsRollbackMatch) {
+      if (method !== 'POST') {
+        throw new HttpError(405, 'METHOD_NOT_ALLOWED', `method ${method} not allowed`, {
+          extraHeaders: { Allow: 'POST' },
+        })
+      }
+      const slug = decodePathSegment(deploymentsRollbackMatch[1]!)
+      const body = await readJsonObject(req)
+      const revision = typeof body.revision === 'number' ? body.revision : Number.NaN
+      if (!Number.isSafeInteger(revision) || revision <= 0) {
+        throw new HttpError(400, 'INVALID_INPUT', 'revision must be a positive integer')
+      }
+      const expectedRevision =
+        body.expectedRevision === undefined
+          ? undefined
+          : typeof body.expectedRevision === 'number' &&
+              Number.isSafeInteger(body.expectedRevision) &&
+              body.expectedRevision > 0
+            ? body.expectedRevision
+            : (() => {
+                throw new HttpError(400, 'INVALID_INPUT', 'expectedRevision must be a positive integer')
+              })()
+      sendJson(
+        res,
+        200,
+        await deps.sites.rollbackDeployment(userId, slug, {
+          targetRevision: revision,
+          expectedRevision,
+        }),
+      )
+      return
+    }
+
+    const deploymentsMatch = /^\/api\/sites\/([^/]+)\/deployments$/.exec(pathname)
+    if (deploymentsMatch) {
+      if (method !== 'GET') {
+        throw new HttpError(405, 'METHOD_NOT_ALLOWED', `method ${method} not allowed`, {
+          extraHeaders: { Allow: 'GET' },
+        })
+      }
+      const slug = decodePathSegment(deploymentsMatch[1]!)
+      sendJson(res, 200, await deps.sites.listDeployments(userId, slug))
+      return
+    }
+
     const dbMatch = /^\/api\/sites\/([^/]+)\/db$/.exec(pathname)
     if (dbMatch) {
       if (method !== 'GET') {

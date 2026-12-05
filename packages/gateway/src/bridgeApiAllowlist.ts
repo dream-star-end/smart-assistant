@@ -74,13 +74,12 @@ export const BRIDGE_API_ALLOWLIST: readonly BridgeApiAllowRule[] = [
   // only when served by the master singleton; proxied to a user's own container they
   // operate on that user's isolated volume/session state.
   {
-    // v5 纯市场模型:用户不能自建容器内 agent(其它 agent 一律走市场安装,由
-    // syncMarketplaceHub 直写 agents.yaml)。故砍掉唯一的创建路径 POST /api/agents,
-    // 只保留 GET(列表)。这样容器里无 source 标记的非 main agent 只可能是已退役的平台
-    // 幽灵 seed → listCollaboratorAgents 的 marketplace-source 过滤可证明完备。
+    // 用户在自己隔离容器内列举与创建个人私用专家（POST 由 agentHandlers 严格白名单校验
+    // 并强制打上 source:'private'，且剥离 cwd/permissionMode/mcpServers/toolsets 等高危字段；
+    // 无 source 的已退役幽灵 seed 仍被 listCollaboratorAgents 排除）。
     label: '/api/agents',
     re: /^\/api\/agents$/,
-    methods: M('GET'),
+    methods: M('GET', 'POST'),
     proxyFromCommercial: true,
   },
   {
@@ -376,6 +375,18 @@ export const BRIDGE_API_ALLOWLIST: readonly BridgeApiAllowRule[] = [
     label: '/api/cron/:id',
     re: /^\/api\/cron\/[^/]+$/,
     methods: M('GET', 'PUT', 'DELETE'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/cron/:id/run',
+    re: /^\/api\/cron\/[^/]+\/run$/,
+    methods: M('POST'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/cron/:id/runs',
+    re: /^\/api\/cron\/[^/]+\/runs$/,
+    methods: M('GET'),
     proxyFromCommercial: true,
   },
 

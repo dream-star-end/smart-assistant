@@ -11,6 +11,7 @@ import {
   SitesError,
   signEdgeHeaders,
 } from './types.js'
+import type { EdgeDeploymentListResponse } from './edgeDeployments.js'
 import type {
   EdgeHealthzResponse,
   EnhancedSiteAnalyticsResponse,
@@ -140,6 +141,17 @@ export interface SitesEdgeClient {
     path: string
     jobId?: string
   }): Promise<SiteCronInvokeResult>
+  listDeployments?(args: {
+    slug: string
+    siteId?: string
+    expectedRevision?: number
+  }): Promise<EdgeDeploymentListResponse>
+  pullDeploymentBundle?(args: {
+    slug: string
+    siteId?: string
+    expectedRevision?: number
+    targetRevision: number
+  }): Promise<Buffer>
 }
 
 const EDGE_REQUEST_TIMEOUT_MS = 30_000
@@ -766,5 +778,26 @@ export function createHttpSitesEdgeClient(opts: {
     getSiteLogs: (args) => fetchEdgeSiteLogs(sendSigned, args),
     downloadDbBackup: (args) => fetchEdgeDbBackup(sendSignedBuffer, args),
     invokeSiteCron: (args) => triggerEdgeSiteCron(sendSigned, args),
+    async listDeployments({ slug, siteId, expectedRevision }) {
+      const raw = await sendSigned({
+        method: 'GET',
+        subPath: `/sites/${encodeURIComponent(slug)}/deployments`,
+        revision: 1,
+        body: Buffer.alloc(0),
+        meta: makeIdentityMeta({ siteId, expectedRevision }),
+      })
+      return JSON.parse(raw) as EdgeDeploymentListResponse
+    },
+    async pullDeploymentBundle({ slug, siteId, expectedRevision, targetRevision }) {
+      return sendSignedBuffer({
+        method: 'GET',
+        subPath: `/sites/${encodeURIComponent(slug)}/deployments/bundle`,
+        query: `revision=${Math.max(1, Math.trunc(targetRevision))}`,
+        revision: 1,
+        body: Buffer.alloc(0),
+        meta: makeIdentityMeta({ siteId, expectedRevision }),
+        maxResponseBytes: MAX_BUNDLE_RESPONSE_BYTES,
+      })
+    },
   }
 }

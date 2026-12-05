@@ -5,6 +5,7 @@ import {
   isCollaborationMode,
   isCursorContextTier,
   isServiceTier,
+  sanitizeExpertTeamPayload,
   type CollaborationMode,
   type CursorContextTier,
   type ServiceTier,
@@ -1414,6 +1415,13 @@ function validateRequestedExecution(value: Record<string, unknown>): void {
   }
   if (value.serviceTier !== undefined && value.serviceTier !== null && !isServiceTier(value.serviceTier)) {
     throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.serviceTier is invalid')
+  }
+  if (value.expertTeam !== undefined) {
+    const safeExpertTeam = sanitizeExpertTeamPayload(value.expertTeam)
+    if (!safeExpertTeam) {
+      throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.expertTeam is invalid')
+    }
+    value.expertTeam = safeExpertTeam
   }
 }
 

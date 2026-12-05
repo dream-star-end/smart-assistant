@@ -232,6 +232,7 @@ export type FourColumnTransitionPlan =
   | { kind: "move_to_backlog" }
   | { kind: "approve_to_queue" }
   | { kind: "resume_to_queue" }
+  | { kind: "stop_to_queue" }
   | { kind: "reopen_to_queue"; toStageId: string | null }
   | { kind: "start_now" }
   | { kind: "approve_and_start" }
@@ -269,10 +270,7 @@ export function planFourColumnTransition(
     if (ticket.status === "blocked") return { kind: "resume_to_queue" };
     if (ticket.status === "waiting_human") return { kind: "resume_to_queue" };
     if (ticket.status === "running") {
-      return {
-        kind: "stop_needed",
-        message: "任务正在运行中，请先在详情里停止本次执行，再调整回排队中。",
-      };
+      return { kind: "stop_to_queue" };
     }
     // done / canceled → 尝试通过 allowedMoves 中的 reopen 恢复
     const reopen = ticket.allowedMoves?.find((m) => m.action === "reopen" && m.toStageId !== null);
@@ -298,6 +296,17 @@ export function planFourColumnTransition(
 export function canDropTicketToColumn(ticket: Ticket, target: FourColumnId): boolean {
   const plan = planFourColumnTransition(ticket, target);
   return plan.kind !== "noop" && plan.kind !== "unsupported" && plan.kind !== "stop_needed";
+}
+
+export function getColumnTransitionDisabledReason(
+  ticket: Ticket,
+  target: FourColumnId,
+): string | null {
+  const plan = planFourColumnTransition(ticket, target);
+  if (plan.kind === "unsupported" || plan.kind === "stop_needed") {
+    return plan.message;
+  }
+  return null;
 }
 
 export type WaitingApprovePosition = "last" | "middle" | "unknown";

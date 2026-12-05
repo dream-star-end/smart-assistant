@@ -22,10 +22,12 @@ import type { CommercialHttpDeps } from '../http/handlers.js'
 import { HttpError, readJsonBody, sendJson } from '../http/util.js'
 import { bindDeclarativeConnector } from './engine/bind.js'
 import {
-  getDeclarativeConnection,
+  getDeclarativeConnectionAnyStatus,
   listDeclarativeConnections,
+  renameDeclarativeConnection,
   revokeDeclarativeConnection,
 } from './engine/binding.js'
+import { probeDeclarativeConnection } from './engine/probe.js'
 import { listDeclarativeCatalog, listDeclarativeManagement } from './engine/catalog.js'
 import { oauth2ClientProvisioning } from './engine/credentialBag.js'
 import { buildAuthorizeUrl } from './engine/oauth2.js'
@@ -225,7 +227,7 @@ async function handleOauthStart(
   sendJson(res, 200, { authorizeUrl })
 }
 
-/** GET declarative/connections —— 已绑声明式连接列表。 */
+/** GET declarative/connections —— 已绑声明式连接列表（含真实健康态与 Token 过期态）。 */
 async function handleList(
   req: IncomingMessage,
   res: ServerResponse,
@@ -239,10 +241,62 @@ async function handleList(
       id: r.id,
       slug: r.slug,
       displayName: r.displayName,
+      connectorVersionId: r.connectorVersionId,
       accountHint: typeof r.meta.account_hint === 'string' ? r.meta.account_hint : undefined,
+      status: r.status,
+      lastErrorCode: r.lastErrorCode,
+      lastVerifiedAt: r.lastVerifiedAt ? r.lastVerifiedAt.toISOString() : null,
+      tokenExpiresAt: r.tokenExpiresAt ? r.tokenExpiresAt.toISOString() : null,
+      tokenStatus: r.tokenStatus,
       createdAt: r.createdAt.toISOString(),
     })),
   })
+}
+
+/** PATCH declarative/connections/:id —— 自定义改名（displayName: 0..64 字符，空串清空回退默认提示）。 */
+async function handleRename(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: CommercialHttpDeps,
+  pool: Pool,
+  id: string,
+): Promise<void> {
+  const user = await requireAuth(req, deps.jwtSecret)
+  const userId = Number(user.id)
+  if (!/^\d+$/.test(id)) throw new HttpError(404, 'CONNECTION_NOT_FOUND', 'CONNECTION_NOT_FOUND')
+  const body = asRecord(await readJsonBody(req))
+  if (typeof body.displayName !== 'string') {
+    throw new HttpError(400, 'BAD_REQUEST', 'displayName must be a string')
+  }
+  const trimmed = body.displayName.trim()
+  if (trimmed.length > 64) {
+    throw new HttpError(400, 'BAD_REQUEST', 'displayName must be at most 64 characters')
+  }
+  const updated = await renameDeclarativeConnection(id, userId, trimmed, pool)
+  if (!updated) throw new HttpError(404, 'CONNECTION_NOT_FOUND', 'CONNECTION_NOT_FOUND')
+  sendJson(res, 200, { ok: true, connection: updated })
+}
+
+/** POST declarative/connections/:id/probe —— 真实探活与凭据健康检测（含 OAuth 自动续期尝试）。 */
+async function handleProbe(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: CommercialHttpDeps,
+  pool: Pool,
+  id: string,
+): Promise<void> {
+  const user = await requireAuth(req, deps.jwtSecret)
+  const userId = Number(user.id)
+  if (!/^\d+$/.test(id)) throw new HttpError(404, 'CONNECTION_NOT_FOUND', 'CONNECTION_NOT_FOUND')
+  const result = await probeDeclarativeConnection(
+    {
+      connectionId: id,
+      userId,
+      ...(deps.connectorEngineDeps ? { deps: deps.connectorEngineDeps } : {}),
+    },
+    pool,
+  )
+  sendJson(res, 200, result)
 }
 
 /** DELETE declarative/connections/:id —— 解绑(撤销连接 + 清 token 缓存)。 */
@@ -256,8 +310,8 @@ async function handleUnbind(
   const user = await requireAuth(req, deps.jwtSecret)
   const userId = Number(user.id)
   if (!/^\d+$/.test(id)) throw new HttpError(404, 'CONNECTION_NOT_FOUND', 'CONNECTION_NOT_FOUND')
-  // 确认归属(存在且属于本人)。
-  const row = await getDeclarativeConnection(id, userId, pool)
+  // 确认归属(存在且属于本人,含 error 态连接也可正常解绑)。
+  const row = await getDeclarativeConnectionAnyStatus(id, userId, pool)
   const ok = await revokeDeclarativeConnection(id, userId, pool)
   if (!ok && row === null) throw new HttpError(404, 'CONNECTION_NOT_FOUND', 'CONNECTION_NOT_FOUND')
   await clearTokenCache(id, pool)
@@ -302,8 +356,21 @@ export async function dispatchDeclarativeConnectors(
       await handleList(req, res, deps, pool)
       return
     }
+    if (subSegs.length === 2 && subSegs[0] === 'connections' && method === 'PATCH') {
+      await handleRename(req, res, deps, pool, subSegs[1]!)
+      return
+    }
     if (subSegs.length === 2 && subSegs[0] === 'connections' && method === 'DELETE') {
       await handleUnbind(req, res, deps, pool, subSegs[1]!)
+      return
+    }
+    if (
+      subSegs.length === 3 &&
+      subSegs[0] === 'connections' &&
+      subSegs[2] === 'probe' &&
+      method === 'POST'
+    ) {
+      await handleProbe(req, res, deps, pool, subSegs[1]!)
       return
     }
     throw new HttpError(404, 'NOT_FOUND', 'unknown declarative connector route')

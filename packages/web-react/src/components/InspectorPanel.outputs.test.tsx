@@ -253,21 +253,58 @@ describe("产出页", () => {
   test("宽屏动态上限计算与全屏影院阅读模式切换", async () => {
     expect(computeDynamicPaneMaxWidth(1920, 268)).toBe(1120);
     expect(computeDynamicPaneMaxWidth(1200, 268)).toBe(512);
+    // B-P1-3: 不再硬编码 268px —— 侧栏折叠(0)释放空间，侧栏拉宽(420)收敛上限保护 420px 主对话
+    expect(computeDynamicPaneMaxWidth(1280)).toBe(793);
+    expect(computeDynamicPaneMaxWidth(1280, 0)).toBe(793);
+    expect(computeDynamicPaneMaxWidth(1280, 420)).toBe(440);
 
-    render(<InspectorPanel messages={session()} width={440} onClose={() => {}} />);
-    await outputsReady();
-    fireEvent.click(screen.getByTestId("pane-fullscreen-toggle"));
-    const dialog = screen.getByTestId("pane-fullscreen-dialog");
-    const backdrop = screen.getByTestId("pane-fullscreen-backdrop");
-    const docked = screen.getByTestId("pane-fullscreen-docked");
-    expect(dialog).toBeInTheDocument();
-    expect(dialog.className).toContain("data-[state=open]:oc-dialog-in");
-    expect(backdrop.className).toContain("data-[state=open]:oc-backdrop-in");
-    expect(docked).toHaveTextContent("正在全屏阅读");
-    expect(docked).not.toHaveTextContent("工作台正在全屏影院阅读模式中打开");
-    expect(docked.querySelector(".oc-icon-badge.oc-icon-badge-accent")).not.toBeNull();
-    fireEvent.click(within(dialog).getByTestId("pane-fullscreen-toggle"));
-    expect(screen.queryByTestId("pane-fullscreen-dialog")).toBeNull();
+    const prevInnerWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true, writable: true });
+    try {
+      const { rerender } = render(
+        <InspectorPanel
+          messages={session()}
+          width={700}
+          sidebarWidth={420}
+          onResizeStart={() => {}}
+          onClose={() => {}}
+        />,
+      );
+      await outputsReady();
+      // 侧栏宽 420px 时，1280px 视口上限严格收敛到 440px，不挤压中间对话
+      expect(screen.getByRole("separator", { name: "调整工作台宽度" })).toHaveAttribute("aria-valuemax", "440");
+      expect(screen.getByRole("separator", { name: "调整工作台宽度" })).toHaveAttribute("aria-valuenow", "440");
+      expect(screen.getByRole("complementary")).toHaveStyle({ width: "440px", maxWidth: "440px" });
+
+      // 侧栏折叠（sidebarWidth=0）后，放开上限到 793px，width=700px 立即恢复
+      rerender(
+        <InspectorPanel
+          messages={session()}
+          width={700}
+          sidebarWidth={0}
+          onResizeStart={() => {}}
+          onClose={() => {}}
+        />,
+      );
+      expect(screen.getByRole("separator", { name: "调整工作台宽度" })).toHaveAttribute("aria-valuemax", "793");
+      expect(screen.getByRole("separator", { name: "调整工作台宽度" })).toHaveAttribute("aria-valuenow", "700");
+      expect(screen.getByRole("complementary")).toHaveStyle({ width: "700px", maxWidth: "793px" });
+
+      fireEvent.click(screen.getByTestId("pane-fullscreen-toggle"));
+      const dialog = screen.getByTestId("pane-fullscreen-dialog");
+      const backdrop = screen.getByTestId("pane-fullscreen-backdrop");
+      const docked = screen.getByTestId("pane-fullscreen-docked");
+      expect(dialog).toBeInTheDocument();
+      expect(dialog.className).toContain("data-[state=open]:oc-dialog-in");
+      expect(backdrop.className).toContain("data-[state=open]:oc-backdrop-in");
+      expect(docked).toHaveTextContent("正在全屏阅读");
+      expect(docked).not.toHaveTextContent("工作台正在全屏影院阅读模式中打开");
+      expect(docked.querySelector(".oc-icon-badge.oc-icon-badge-accent")).not.toBeNull();
+      fireEvent.click(within(dialog).getByTestId("pane-fullscreen-toggle"));
+      expect(screen.queryByTestId("pane-fullscreen-dialog")).toBeNull();
+    } finally {
+      Object.defineProperty(window, "innerWidth", { value: prevInnerWidth, configurable: true, writable: true });
+    }
   });
 
   test("B-P0-1: 切换全屏影院模式与恢复不卸载 InspectorPanelContent，保留选中轮次/文件/视图模式与 StepDetail 下钻态", async () => {

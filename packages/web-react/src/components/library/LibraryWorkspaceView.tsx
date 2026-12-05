@@ -23,9 +23,11 @@ import {
 import { type ChangeEvent, type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, apiErrorMessage, fetchTextPreview } from "../../lib/api";
 import { formatBytes, openInNewTab } from "../../lib/chat/download";
+import { PROJECT_COLORS } from "../../lib/projectColors";
+import { DEFAULT_TEXT_PREVIEW_MAX_BYTES, TextPreviewHttpError } from "../../lib/projectAssetsTextPreview";
 import type { AuthSession, ProjectAsset, Session } from "../../lib/types";
 import { cn } from "../../lib/utils";
-import { useFreshSignedUrl, useSignedDownload, useSignedSrc } from "../chat/media";
+import { useFreshSignedUrl, useSignedDownload } from "../chat/media";
 import { Markdown } from "../Markdown";
 import {
   Alert,
@@ -39,6 +41,8 @@ import {
   IconButton,
   ListSkeleton,
   Modal,
+  Select,
+  type SelectOption,
   Skeleton,
   Spinner,
   type TabItem,
@@ -59,11 +63,41 @@ import {
   resolveAssetSources,
   useAssetThumbnailUrl,
 } from "./LibraryFileVisual";
+import { usePreviewSignedUrl } from "./usePreviewSignedUrl";
+
+export interface LibraryProjectOption {
+  id: string;
+  name: string;
+  color?: string | null;
+}
+
+/** 结构化资料库文件引用（与 ComposerLibraryFileRef 同构，供输入框直接挂载文件 Chip）。 */
+export interface LibraryChatFileRef {
+  id: string;
+  name: string;
+  url?: string;
+  containerPath?: string;
+  mime?: string;
+  source?: "upload" | "output";
+  sizeBytes?: number;
+}
+
+export interface LibraryAttachToChatOptions {
+  /** "current"（默认）附加到当前活跃会话保留上下文；"new" 新建会话并附加。 */
+  target?: "current" | "new";
+}
 
 export interface LibraryWorkspaceViewProps {
   auth: AuthSession;
   sessions?: Pick<Session, "id" | "title">[];
+  /** 可选项目列表（用于项目筛选与归属标签）；未传时组件自动调用 listChatProjects 拉取。 */
+  projects?: ReadonlyArray<LibraryProjectOption>;
   onOpenSession?: (sessionId: string) => void;
+  /** 将资料库文件以结构化文件 Chip 附加到对话输入框（默认附加到当前会话，不丢上下文）。 */
+  onAttachAssetToChat?: (
+    file: LibraryChatFileRef,
+    options?: LibraryAttachToChatOptions,
+  ) => void;
   onStartChatWithPrompt?: (prompt: string) => void;
   onBackToChat?: () => void;
   onOpenMobileNav?: () => void;
@@ -82,6 +116,7 @@ export type LibraryCategory =
   | "other";
 
 export type LibrarySourceFilter = "all" | "output" | "upload";
+export type LibraryProjectFilter = "all" | "none" | (string & {});
 type ViewMode = "list" | "grid";
 
 const CATEGORY_TABS: ReadonlyArray<{ id: LibraryCategory; label: string }> = [
@@ -143,7 +178,7 @@ const CODE_EXTS = new Set([
   "graphql",
 ]);
 
-const MAX_TEXT_PREVIEW_BYTES = 200 * 1024;
+const MAX_TEXT_PREVIEW_BYTES = DEFAULT_TEXT_PREVIEW_MAX_BYTES;
 const LIBRARY_LIST_LIMIT = 200;
 const LIBRARY_SEARCH_LIMIT = 50;
 const TEXT_PREVIEW_EXTS = new Set([
@@ -323,13 +358,60 @@ function resolveAssetSrc(asset: ProjectAsset): string | null {
   return resolveAssetSources(asset).primary;
 }
 
-function buildQuotePrompt(asset: ProjectAsset): string {
-  const location = asset.containerPath
-    ? `（路径：${asset.containerPath}）`
-    : asset.url
-      ? `（链接：${asset.url}）`
-      : "";
+export function toLibraryChatFileRef(asset: ProjectAsset): LibraryChatFileRef {
+  return {
+    id: asset.id,
+    name: asset.name,
+    ...(asset.url ? { url: asset.url } : {}),
+    ...(asset.containerPath ? { containerPath: asset.containerPath } : {}),
+    ...(asset.mime ? { mime: asset.mime } : {}),
+    source: asset.source,
+    ...(asset.sizeBytes != null ? { sizeBytes: asset.sizeBytes } : {}),
+  };
+}
+
+export function buildQuotePrompt(asset: ProjectAsset): string {
+  const location = asset.containerPath ? `（路径：${asset.containerPath}）` : "";
   return `请参考资料库中的文件「${asset.name}」${location}，帮我继续分析并处理：`;
+}
+
+function projectColorDotClass(color?: string | null): string {
+  return PROJECT_COLORS.find((c) => c.key === color)?.dotClass ?? "bg-accent/70";
+}
+
+function ProjectOwnershipBadge({
+  project,
+  showUnassigned = false,
+}: {
+  project?: LibraryProjectOption | null;
+  showUnassigned?: boolean;
+}) {
+  if (project) {
+    return (
+      <span
+        data-testid="library-asset-project-badge"
+        data-project-id={project.id}
+        title={`所属项目：${project.name}`}
+        className="inline-flex max-w-[140px] shrink-0 items-center gap-1 rounded-full border border-border/75 bg-hover/65 px-2 py-0.5 text-micro font-medium text-muted"
+      >
+        <span
+          aria-hidden="true"
+          className={cn("size-1.5 shrink-0 rounded-full", projectColorDotClass(project.color))}
+        />
+        <span className="truncate">{project.name}</span>
+      </span>
+    );
+  }
+  if (!showUnassigned) return null;
+  return (
+    <span
+      data-testid="library-asset-project-badge"
+      data-project-id="none"
+      className="inline-flex shrink-0 items-center rounded-full border border-border/55 bg-hover/35 px-1.5 py-0.5 text-micro text-faint"
+    >
+      未归属
+    </span>
+  );
 }
 
 function LibraryCardPreview({
@@ -341,19 +423,19 @@ function LibraryCardPreview({
   asset: ProjectAsset;
   category: Exclude<LibraryCategory, "all">;
   galleryMode?: boolean;
-  onPreview: (asset: ProjectAsset, resolvedUrl: string | null) => void;
+  onPreview: (asset: ProjectAsset) => void;
 }) {
   const isImage = category === "image";
   const isVideo = isVideoAsset(asset);
   const { primary } = resolveAssetSources(asset);
-  const { thumbUrl, fullUrl, failed, handleImgError } = useAssetThumbnailUrl(asset, isImage);
+  const { thumbUrl, failed, handleImgError } = useAssetThumbnailUrl(asset, isImage);
   const aspectClass = galleryMode ? "aspect-[4/3]" : "aspect-[16/11]";
 
   if (isImage) {
     return (
       <button
         type="button"
-        onClick={() => onPreview(asset, fullUrl)}
+        onClick={() => onPreview(asset)}
         className={cn(
           "group/preview relative flex w-full items-center justify-center overflow-hidden bg-white outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:bg-surface",
           aspectClass,
@@ -389,7 +471,7 @@ function LibraryCardPreview({
     return (
       <button
         type="button"
-        onClick={() => onPreview(asset, null)}
+        onClick={() => onPreview(asset)}
         className={cn(
           "group/preview relative flex w-full items-center justify-center overflow-hidden bg-gradient-to-b from-[#1a2434] via-[#131b27] to-[#0d131d] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
           aspectClass,
@@ -419,7 +501,7 @@ function LibraryCardPreview({
     return (
       <button
         type="button"
-        onClick={() => onPreview(asset, null)}
+        onClick={() => onPreview(asset)}
         className={cn(
           "group/preview relative flex w-full flex-col justify-start overflow-hidden bg-white px-3.5 py-3 text-left transition-colors hover:bg-neutral-50/70 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:bg-surface dark:hover:bg-hover/35",
           aspectClass,
@@ -440,7 +522,7 @@ function LibraryCardPreview({
   return (
     <button
       type="button"
-      onClick={() => onPreview(asset, null)}
+      onClick={() => onPreview(asset)}
       className={cn(
         "group/preview relative flex w-full items-center justify-center overflow-hidden bg-white transition-colors hover:bg-neutral-50/70 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:bg-surface dark:hover:bg-hover/35",
         aspectClass,
@@ -478,6 +560,7 @@ function LibraryAssetMenuItems({
   onDownload,
   onCopyPath,
   onQuoteInChat,
+  onQuoteInNewChat,
   onOpenSession,
   onTogglePin,
   onRename,
@@ -492,6 +575,7 @@ function LibraryAssetMenuItems({
   onDownload: () => void;
   onCopyPath: (asset: ProjectAsset) => void;
   onQuoteInChat?: (asset: ProjectAsset) => void;
+  onQuoteInNewChat?: (asset: ProjectAsset) => void;
   onOpenSession?: (sessionId: string) => void;
   onTogglePin: (asset: ProjectAsset) => void;
   onRename: (asset: ProjectAsset) => void;
@@ -530,6 +614,15 @@ function LibraryAssetMenuItems({
         >
           <MessageSquareQuote size={14} className="mr-2 text-muted" />
           在对话中引用
+        </DropdownMenuItem>
+      )}
+      {onQuoteInNewChat && (
+        <DropdownMenuItem
+          onSelect={() => onQuoteInNewChat(asset)}
+          className={MENU_ITEM_TOUCH_CLASS}
+        >
+          <Sparkles size={14} className="mr-2 text-muted" />
+          新建会话并引用
         </DropdownMenuItem>
       )}
       {asset.sessionId && onOpenSession && (
@@ -576,11 +669,14 @@ interface AssetActionProps {
   asset: ProjectAsset;
   category: Exclude<LibraryCategory, "all">;
   sessionTitle?: string;
+  project?: LibraryProjectOption | null;
+  showUnassignedProject?: boolean;
   pinning: boolean;
   mutating?: boolean;
-  onPreview: (asset: ProjectAsset, resolvedUrl?: string | null) => void;
+  onPreview: (asset: ProjectAsset) => void;
   onCopyPath: (asset: ProjectAsset) => void;
   onQuoteInChat?: (asset: ProjectAsset) => void;
+  onQuoteInNewChat?: (asset: ProjectAsset) => void;
   onOpenSession?: (sessionId: string) => void;
   onTogglePin: (asset: ProjectAsset) => void;
   onRename: (asset: ProjectAsset) => void;
@@ -591,11 +687,14 @@ function LibraryListRow({
   asset,
   category,
   sessionTitle,
+  project,
+  showUnassignedProject = false,
   pinning,
   mutating = false,
   onPreview,
   onCopyPath,
   onQuoteInChat,
+  onQuoteInNewChat,
   onOpenSession,
   onTogglePin,
   onRename,
@@ -644,6 +743,10 @@ function LibraryListRow({
                 常用
               </span>
             )}
+            <ProjectOwnershipBadge
+              project={project}
+              showUnassigned={showUnassignedProject && !asset.projectId}
+            />
           </div>
           <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-faint">
             <span>{kindLabel}</span>
@@ -781,6 +884,7 @@ function LibraryListRow({
               onDownload={() => void start()}
               onCopyPath={onCopyPath}
               onQuoteInChat={onQuoteInChat}
+              onQuoteInNewChat={onQuoteInNewChat}
               onOpenSession={onOpenSession}
               onTogglePin={onTogglePin}
               onRename={onRename}
@@ -798,11 +902,14 @@ function LibraryGridCard({
   category,
   galleryMode = false,
   sessionTitle,
+  project,
+  showUnassignedProject = false,
   pinning,
   mutating = false,
   onPreview,
   onCopyPath,
   onQuoteInChat,
+  onQuoteInNewChat,
   onOpenSession,
   onTogglePin,
   onRename,
@@ -852,6 +959,14 @@ function LibraryGridCard({
             {sizeLabel ? ` · ${sizeLabel}` : ""}
             {sessionTitle ? ` · ${sessionTitle}` : ""}
           </p>
+          {(project || (showUnassignedProject && !asset.projectId)) && (
+            <div className="mt-1.5 flex items-center">
+              <ProjectOwnershipBadge
+                project={project}
+                showUnassigned={showUnassignedProject && !asset.projectId}
+              />
+            </div>
+          )}
         </div>
 
         <div className="flex items-center justify-between gap-0.5 pt-1 text-faint opacity-80 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
@@ -964,6 +1079,7 @@ function LibraryGridCard({
                   onDownload={() => void start()}
                   onCopyPath={onCopyPath}
                   onQuoteInChat={onQuoteInChat}
+                  onQuoteInNewChat={onQuoteInNewChat}
                   onOpenSession={onOpenSession}
                   onTogglePin={onTogglePin}
                   onRename={onRename}
@@ -980,7 +1096,7 @@ function LibraryGridCard({
 
 function AssetPreviewModal({
   asset,
-  initialUrl,
+  project,
   mutating = false,
   onClose,
   onQuoteInChat,
@@ -989,7 +1105,7 @@ function AssetPreviewModal({
   onDelete,
 }: {
   asset: ProjectAsset | null;
-  initialUrl: string | null;
+  project?: LibraryProjectOption | null;
   mutating?: boolean;
   onClose: () => void;
   onQuoteInChat?: (asset: ProjectAsset) => void;
@@ -999,7 +1115,14 @@ function AssetPreviewModal({
 }) {
   const toast = useToast();
   const src = asset ? resolveAssetSrc(asset) : null;
-  const { url: signedUrl } = useSignedSrc(src);
+  const {
+    url: displayUrl,
+    loading: previewSigning,
+    failed: previewMediaFailed,
+    attemptKey,
+    handleMediaError,
+    retry: retryPreviewSign,
+  } = usePreviewSignedUrl(asset);
   const { get } = useFreshSignedUrl(src);
   const { state, start } = useSignedDownload(src, asset?.name ?? "file");
   const [failedAssetId, setFailedAssetId] = useState<string | null>(null);
@@ -1014,26 +1137,28 @@ function AssetPreviewModal({
     prevDownloadPhaseRef.current = state.phase;
   }, [state.phase, asset?.id, toast]);
   const isDownloadError = Boolean(asset) && state.phase === "error" && failedAssetId === asset?.id;
-  const displayUrl = initialUrl || signedUrl;
   const category = asset ? classifyAssetCategory(asset) : "other";
   const isPdf = asset ? isPdfAsset(asset) : false;
   const isVideo = asset ? isVideoAsset(asset) : false;
   const isAudio = asset ? isAudioAsset(asset) : false;
   const isMd = asset ? isMarkdownAsset(asset) : false;
+  const isRichMedia = category === "image" || isVideo || isAudio || isPdf;
   const canPreviewText = Boolean(
-    asset && category !== "image" && !isPdf && !isVideo && !isAudio && isTextPreviewableAsset(asset),
+    asset && !isRichMedia && isTextPreviewableAsset(asset),
   );
   const extLabel = asset ? (extractAssetExtension(asset.name) || category).toUpperCase() : "FILE";
 
   const [textLoading, setTextLoading] = useState(false);
   const [textContent, setTextContent] = useState<string | null>(null);
   const [textTruncated, setTextTruncated] = useState(false);
+  const [textTotalBytes, setTextTotalBytes] = useState<number | null>(null);
   const [textError, setTextError] = useState<string | null>(null);
   const [copiedContent, setCopiedContent] = useState(false);
 
   useEffect(() => {
     setTextContent(null);
     setTextTruncated(false);
+    setTextTotalBytes(null);
     setTextError(null);
     setCopiedContent(false);
 
@@ -1045,19 +1170,26 @@ function AssetPreviewModal({
     const ac = new AbortController();
     setTextLoading(true);
 
-    void fetchTextPreview(displayUrl, ac.signal)
-      .then((raw) => {
+    void fetchTextPreview(displayUrl, {
+      signal: ac.signal,
+      maxBytes: MAX_TEXT_PREVIEW_BYTES,
+    })
+      .then((result) => {
         if (ac.signal.aborted) return;
-        if (raw.length > MAX_TEXT_PREVIEW_BYTES) {
-          setTextContent(raw.slice(0, MAX_TEXT_PREVIEW_BYTES));
-          setTextTruncated(true);
-        } else {
-          setTextContent(raw);
-          setTextTruncated(false);
-        }
+        setTextContent(result.text);
+        setTextTruncated(result.truncated);
+        setTextTotalBytes(result.totalBytes ?? asset.sizeBytes ?? null);
       })
       .catch((err) => {
         if (ac.signal.aborted) return;
+        if (
+          err instanceof TextPreviewHttpError &&
+          (err.status === 403 || err.status === 410) &&
+          !previewMediaFailed
+        ) {
+          handleMediaError();
+          return;
+        }
         setTextError(apiErrorMessage(err, "加载文本预览失败"));
       })
       .finally(() => {
@@ -1065,10 +1197,10 @@ function AssetPreviewModal({
       });
 
     return () => ac.abort();
-  }, [asset, canPreviewText, displayUrl]);
+  }, [asset, canPreviewText, displayUrl, attemptKey, previewMediaFailed, handleMediaError]);
 
   const handleOpenNewTab = async () => {
-    const resolved = (await get()) || displayUrl;
+    const resolved = (await get({ forceResign: true })) || displayUrl;
     if (resolved) openInNewTab(resolved);
   };
 
@@ -1095,21 +1227,64 @@ function AssetPreviewModal({
     >
       {asset && (
         <div className="space-y-4">
-          {category === "image" && displayUrl ? (
+          {project && (
+            <div className="flex items-center gap-2 text-caption text-muted">
+              <span>所属项目</span>
+              <ProjectOwnershipBadge project={project} />
+            </div>
+          )}
+
+          {previewSigning && (isRichMedia || canPreviewText) ? (
+            <div
+              data-testid="asset-preview-loading"
+              className="space-y-2 rounded-xl border border-border bg-surface p-4"
+            >
+              <Skeleton className="h-4 w-2/3 rounded-md" />
+              <Skeleton className="h-4 w-full rounded-md" />
+              <Skeleton className="h-40 w-full rounded-xl" />
+            </div>
+          ) : previewMediaFailed && isRichMedia ? (
+            <div
+              data-testid="asset-preview-media-error"
+              className="oc-surface-recessed flex flex-col items-center justify-center gap-3 rounded-xl px-4 py-8 text-center"
+            >
+              <LibraryFileTile asset={asset} category={category} size="lg" showImageThumb={false} />
+              <div className="space-y-1">
+                <p className="text-body font-medium text-fg">预览加载失败</p>
+                <p className="text-caption text-muted">
+                  媒体签名可能已过期或网络波动，可尝试重新加载或下载查看。
+                </p>
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={retryPreviewSign}
+                className="[@media(hover:none)]:min-h-11"
+              >
+                <RefreshCw size={13} className="mr-1.5" />
+                重新加载
+              </Button>
+            </div>
+          ) : category === "image" && displayUrl ? (
             <div className="flex max-h-[60vh] items-center justify-center overflow-hidden rounded-xl border border-border bg-bg p-2">
               <img
+                key={`${asset.id}-img-${attemptKey}`}
+                data-testid="asset-image-preview"
                 src={displayUrl}
                 alt={asset.name}
+                onError={handleMediaError}
                 className="max-h-[56vh] max-w-full rounded-md object-contain"
               />
             </div>
           ) : isVideo && displayUrl ? (
             <div className="overflow-hidden rounded-xl border border-border bg-black">
               <video
+                key={`${asset.id}-video-${attemptKey}`}
                 data-testid="asset-video-preview"
                 src={displayUrl}
                 controls
                 playsInline
+                onError={handleMediaError}
                 className="max-h-[60vh] w-full"
               />
             </div>
@@ -1125,11 +1300,19 @@ function AssetPreviewModal({
                   </p>
                 </div>
               </div>
-              <audio data-testid="asset-audio-preview" src={displayUrl} controls className="w-full" />
+              <audio
+                key={`${asset.id}-audio-${attemptKey}`}
+                data-testid="asset-audio-preview"
+                src={displayUrl}
+                controls
+                onError={handleMediaError}
+                className="w-full"
+              />
             </div>
           ) : isPdf && displayUrl ? (
             <div className="space-y-2">
               <iframe
+                key={`${asset.id}-pdf-${attemptKey}`}
                 data-testid="asset-pdf-preview"
                 src={displayUrl}
                 title={`PDF 预览：${asset.name}`}
@@ -1146,7 +1329,9 @@ function AssetPreviewModal({
                   data-testid="asset-preview-truncated-notice"
                   className="rounded-xl border border-warning/30 bg-warning-soft/70 px-3.5 py-2 text-caption text-warning"
                 >
-                  文件较大，当前仅在线展示前 200 KB 内容；如需查看完整内容请下载文件。
+                  {textTotalBytes && textTotalBytes > MAX_TEXT_PREVIEW_BYTES
+                    ? `文件较大（共 ${formatBytes(textTotalBytes)}），当前仅流式加载前 200 KB 内容；如需查看完整内容请下载文件。`
+                    : "文件较大，当前仅在线展示前 200 KB 内容；如需查看完整内容请下载文件。"}
                 </div>
               )}
               {textLoading ? (
@@ -1339,7 +1524,9 @@ function AssetPreviewModal({
 export function LibraryWorkspaceView({
   auth,
   sessions,
+  projects,
   onOpenSession,
+  onAttachAssetToChat,
   onStartChatWithPrompt,
   onBackToChat,
   onOpenMobileNav,
@@ -1361,6 +1548,35 @@ export function LibraryWorkspaceView({
   const authIdentityRef = useRef(authIdentityKey);
   authIdentityRef.current = authIdentityKey;
 
+  const [fetchedProjects, setFetchedProjects] = useState<LibraryProjectOption[]>([]);
+  useEffect(() => {
+    if (projects !== undefined) return;
+    const reqIdentity = authIdentityRef.current;
+    let cancelled = false;
+    void api
+      .listChatProjects(auth)
+      .then((list) => {
+        if (cancelled || authIdentityRef.current !== reqIdentity) return;
+        setFetchedProjects(
+          list
+            .filter((p) => !p.archivedAt)
+            .map((p) => ({ id: p.id, name: p.name, color: p.color ?? null })),
+        );
+      })
+      .catch(() => {
+        // 项目列表接口不可用或离线时静默降级，不影响资料库主流程
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [auth, authIdentityKey, projects]);
+
+  const effectiveProjects = projects ?? fetchedProjects;
+  const projectMap = useMemo(
+    () => new Map(effectiveProjects.map((p) => [p.id, p])),
+    [effectiveProjects],
+  );
+
   const [assets, setAssets] = useState<ProjectAsset[]>([]);
   const [fetchedLimit, setFetchedLimit] = useState<number>(LIBRARY_LIST_LIMIT);
   const [fetchedIsSearch, setFetchedIsSearch] = useState(false);
@@ -1370,6 +1586,7 @@ export function LibraryWorkspaceView({
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState<LibrarySourceFilter>("all");
+  const [projectFilter, setProjectFilter] = useState<LibraryProjectFilter>("all");
   const [categoryFilter, setCategoryFilter] = useState<LibraryCategory>("all");
   const [viewMode, setViewModeState] = useState<ViewMode>(readStoredViewMode);
   const [forceListInImageTab, setForceListInImageTab] = useState(false);
@@ -1389,10 +1606,7 @@ export function LibraryWorkspaceView({
     categoryFilter === "image" && !forceListInImageTab ? "grid" : viewMode;
   const [pinningIds, setPinningIds] = useState<Set<string>>(() => new Set());
   const [mutatingIds, setMutatingIds] = useState<Set<string>>(() => new Set());
-  const [previewTarget, setPreviewTarget] = useState<{
-    asset: ProjectAsset;
-    url: string | null;
-  } | null>(null);
+  const [previewAsset, setPreviewAsset] = useState<ProjectAsset | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
 
@@ -1407,18 +1621,21 @@ export function LibraryWorkspaceView({
     return () => clearTimeout(timer);
   }, [query]);
 
-  // 拉取全局资料库（不传 projectId）
+  // 拉取资料库（支持按 projectId / projectId=none 服务端筛选）
   useEffect(() => {
     const reqIdentity = authIdentityRef.current;
     const ac = new AbortController();
     const isSearch = debouncedQuery.length > 0;
     const requestLimit = isSearch ? LIBRARY_SEARCH_LIMIT : LIBRARY_LIST_LIMIT;
+    const apiProjectId =
+      projectFilter === "all" ? undefined : projectFilter === "none" ? null : projectFilter;
     setLoading(true);
     setError(null);
 
     void api
       .searchProjectAssets(auth, debouncedQuery, {
         source: sourceFilter === "all" ? undefined : sourceFilter,
+        projectId: apiProjectId,
         limit: requestLimit,
         signal: ac.signal,
       })
@@ -1439,16 +1656,23 @@ export function LibraryWorkspaceView({
       });
 
     return () => ac.abort();
-  }, [auth, authIdentityKey, debouncedQuery, sourceFilter, reloadNonce]);
+  }, [auth, authIdentityKey, debouncedQuery, sourceFilter, projectFilter, reloadNonce]);
 
   const sessionTitleMap = useMemo(
     () => new Map((sessions ?? []).map((s) => [s.id, s.title])),
     [sessions],
   );
 
+  // 服务端全文搜索（q 非空）跨项目检索，前端同步按 projectFilter 兜底收窄，保证列表与分类计数严格一致
+  const projectScopedAssets = useMemo(() => {
+    if (projectFilter === "all") return assets;
+    if (projectFilter === "none") return assets.filter((asset) => !asset.projectId);
+    return assets.filter((asset) => asset.projectId === projectFilter);
+  }, [assets, projectFilter]);
+
   const categoryCounts = useMemo(() => {
     const counts: Record<LibraryCategory, number> = {
-      all: assets.length,
+      all: projectScopedAssets.length,
       document: 0,
       image: 0,
       code: 0,
@@ -1456,18 +1680,29 @@ export function LibraryWorkspaceView({
       media: 0,
       other: 0,
     };
-    for (const asset of assets) {
+    for (const asset of projectScopedAssets) {
       counts[classifyAssetCategory(asset)] += 1;
     }
     return counts;
-  }, [assets]);
+  }, [projectScopedAssets]);
 
   const filteredAssets = useMemo(() => {
-    if (categoryFilter === "all") return assets;
-    return assets.filter((asset) => classifyAssetCategory(asset) === categoryFilter);
-  }, [assets, categoryFilter]);
+    if (categoryFilter === "all") return projectScopedAssets;
+    return projectScopedAssets.filter((asset) => classifyAssetCategory(asset) === categoryFilter);
+  }, [projectScopedAssets, categoryFilter]);
 
   const dateGroups = useMemo(() => groupAssetsByDate(filteredAssets), [filteredAssets]);
+
+  const projectFilterOptions = useMemo<SelectOption[]>(
+    () => [
+      { value: "all", label: "全部项目" },
+      ...effectiveProjects.map((p) => ({ value: p.id, label: p.name })),
+      { value: "none", label: "未归属" },
+    ],
+    [effectiveProjects],
+  );
+
+  const showUnassignedProjectBadge = effectiveProjects.length > 0 || projectFilter === "none";
 
   const handleCopyPath = useCallback(
     async (asset: ProjectAsset) => {
@@ -1488,11 +1723,24 @@ export function LibraryWorkspaceView({
     [toast],
   );
 
+  const canQuoteInChat = Boolean(onAttachAssetToChat || onStartChatWithPrompt);
+
   const handleQuoteInChat = useCallback(
     (asset: ProjectAsset) => {
+      if (onAttachAssetToChat) {
+        onAttachAssetToChat(toLibraryChatFileRef(asset), { target: "current" });
+        return;
+      }
       onStartChatWithPrompt?.(buildQuotePrompt(asset));
     },
-    [onStartChatWithPrompt],
+    [onAttachAssetToChat, onStartChatWithPrompt],
+  );
+
+  const handleQuoteInNewChat = useCallback(
+    (asset: ProjectAsset) => {
+      onAttachAssetToChat?.(toLibraryChatFileRef(asset), { target: "new" });
+    },
+    [onAttachAssetToChat],
   );
 
   const handleTogglePin = useCallback(
@@ -1529,6 +1777,8 @@ export function LibraryWorkspaceView({
       if (files.length === 0 || uploading) return;
 
       const reqIdentity = authIdentityRef.current;
+      const uploadProjectId =
+        projectFilter !== "all" && projectFilter !== "none" ? projectFilter : null;
       setUploading(true);
       setError(null);
       let successCount = 0;
@@ -1541,7 +1791,7 @@ export function LibraryWorkspaceView({
             const uploaded = await api.uploadFile(auth, file);
             if (authIdentityRef.current !== reqIdentity) return;
             await api.createProjectAsset(auth, {
-              projectId: null,
+              projectId: uploadProjectId,
               source: "upload",
               name: file.name,
               url: uploaded.url,
@@ -1578,7 +1828,7 @@ export function LibraryWorkspaceView({
         }
       }
     },
-    [auth, toast, uploading],
+    [auth, projectFilter, toast, uploading],
   );
 
   const handleRename = useCallback(
@@ -1590,15 +1840,14 @@ export function LibraryWorkspaceView({
         confirmText: "保存",
         maxLength: 180,
       });
-      if (!nextName || nextName === asset.name) return;
+      const trimmed = nextName?.trim();
+      if (!trimmed || trimmed === asset.name) return;
 
       setMutatingIds((prev) => new Set(prev).add(asset.id));
       try {
-        const updated = await api.patchProjectAsset(auth, asset.id, { name: nextName });
+        const updated = await api.patchProjectAsset(auth, asset.id, { name: trimmed });
         setAssets((cur) => cur.map((item) => (item.id === asset.id ? updated : item)));
-        setPreviewTarget((cur) =>
-          cur && cur.asset.id === asset.id ? { ...cur, asset: updated } : cur,
-        );
+        setPreviewAsset((cur) => (cur && cur.id === asset.id ? updated : cur));
         toast(`已重命名为「${updated.name}」`, "success");
       } catch (err) {
         toast(apiErrorMessage(err, "重命名文件失败"), "error");
@@ -1627,7 +1876,7 @@ export function LibraryWorkspaceView({
       try {
         await api.deleteProjectAsset(auth, asset.id);
         setAssets((cur) => cur.filter((item) => item.id !== asset.id));
-        setPreviewTarget((cur) => (cur && cur.asset.id === asset.id ? null : cur));
+        setPreviewAsset((cur) => (cur && cur.id === asset.id ? null : cur));
         toast(`已删除「${asset.name}」`, "success");
       } catch (err) {
         toast(apiErrorMessage(err, "删除文件失败"), "error");
@@ -1642,11 +1891,16 @@ export function LibraryWorkspaceView({
     [auth, confirm, toast],
   );
 
-  const hasActiveFilter = Boolean(query.trim()) || sourceFilter !== "all" || categoryFilter !== "all";
+  const hasActiveFilter =
+    Boolean(query.trim()) ||
+    sourceFilter !== "all" ||
+    projectFilter !== "all" ||
+    categoryFilter !== "all";
   const clearAllFilters = () => {
     setQuery("");
     setDebouncedQuery("");
     setSourceFilter("all");
+    setProjectFilter("all");
     setCategoryFilter("all");
   };
 
@@ -1817,6 +2071,18 @@ export function LibraryWorkspaceView({
         />
 
         <div className="mb-1.5 flex shrink-0 flex-wrap items-center gap-2">
+          {/* 项目筛选（支持全部项目 / 具体项目 / 未归属） */}
+          <Select
+            aria-label="按项目筛选"
+            data-testid="library-project-filter"
+            value={projectFilter}
+            onValueChange={(next) => setProjectFilter(next as LibraryProjectFilter)}
+            options={projectFilterOptions}
+            inputSize="sm"
+            className="w-auto min-w-[116px] max-w-[180px]"
+            selectClassName="h-8 rounded-lg pl-2.5 pr-8 text-caption [@media(hover:none)]:min-h-11"
+          />
+
           {/* 来源过滤 */}
           <div
             role="group"
@@ -1989,11 +2255,14 @@ export function LibraryWorkspaceView({
                       asset={asset}
                       category={classifyAssetCategory(asset)}
                       sessionTitle={asset.sessionId ? sessionTitleMap.get(asset.sessionId) : undefined}
+                      project={asset.projectId ? (projectMap.get(asset.projectId) ?? null) : null}
+                      showUnassignedProject={showUnassignedProjectBadge}
                       pinning={pinningIds.has(asset.id)}
                       mutating={mutatingIds.has(asset.id)}
-                      onPreview={(a, u) => setPreviewTarget({ asset: a, url: u ?? null })}
+                      onPreview={(a) => setPreviewAsset(a)}
                       onCopyPath={(a) => void handleCopyPath(a)}
-                      onQuoteInChat={onStartChatWithPrompt ? handleQuoteInChat : undefined}
+                      onQuoteInChat={canQuoteInChat ? handleQuoteInChat : undefined}
+                      onQuoteInNewChat={onAttachAssetToChat ? handleQuoteInNewChat : undefined}
                       onOpenSession={onOpenSession}
                       onTogglePin={(a) => void handleTogglePin(a)}
                       onRename={(a) => void handleRename(a)}
@@ -2016,11 +2285,14 @@ export function LibraryWorkspaceView({
                 category={classifyAssetCategory(asset)}
                 galleryMode={categoryFilter === "image"}
                 sessionTitle={asset.sessionId ? sessionTitleMap.get(asset.sessionId) : undefined}
+                project={asset.projectId ? (projectMap.get(asset.projectId) ?? null) : null}
+                showUnassignedProject={showUnassignedProjectBadge}
                 pinning={pinningIds.has(asset.id)}
                 mutating={mutatingIds.has(asset.id)}
-                onPreview={(a, u) => setPreviewTarget({ asset: a, url: u ?? null })}
+                onPreview={(a) => setPreviewAsset(a)}
                 onCopyPath={(a) => void handleCopyPath(a)}
-                onQuoteInChat={onStartChatWithPrompt ? handleQuoteInChat : undefined}
+                onQuoteInChat={canQuoteInChat ? handleQuoteInChat : undefined}
+                onQuoteInNewChat={onAttachAssetToChat ? handleQuoteInNewChat : undefined}
                 onOpenSession={onOpenSession}
                 onTogglePin={(a) => void handleTogglePin(a)}
                 onRename={(a) => void handleRename(a)}
@@ -2031,11 +2303,11 @@ export function LibraryWorkspaceView({
         )}
 
       <AssetPreviewModal
-        asset={previewTarget?.asset ?? null}
-        initialUrl={previewTarget?.url ?? null}
-        mutating={previewTarget ? mutatingIds.has(previewTarget.asset.id) : false}
-        onClose={() => setPreviewTarget(null)}
-        onQuoteInChat={onStartChatWithPrompt ? handleQuoteInChat : undefined}
+        asset={previewAsset}
+        project={previewAsset?.projectId ? (projectMap.get(previewAsset.projectId) ?? null) : null}
+        mutating={previewAsset ? mutatingIds.has(previewAsset.id) : false}
+        onClose={() => setPreviewAsset(null)}
+        onQuoteInChat={canQuoteInChat ? handleQuoteInChat : undefined}
         onCopyPath={(a) => void handleCopyPath(a)}
         onRename={(a) => void handleRename(a)}
         onDelete={(a) => void handleDelete(a)}

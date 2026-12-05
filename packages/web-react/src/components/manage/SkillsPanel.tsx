@@ -12,6 +12,7 @@ import type { AuthSession, MarketplaceMyAgent, SkillSummary } from "../../lib/ty
 import { cn } from "../../lib/utils";
 import { agentScopeLabels, normalizeAgentScope } from "../AgentScopePicker";
 import { LazyBoundary } from "../ChunkErrorBoundary";
+import { notifySkillsCatalogChanged } from "../composer/composerSkillsHelper";
 import {
   Alert,
   Button,
@@ -810,11 +811,13 @@ export function CreateSkillModal({
   open,
   onClose,
   onCreated,
+  onAskInChat,
 }: {
   auth: AuthSession;
   open: boolean;
   onClose: () => void;
-  onCreated: () => void;
+  onCreated: (created?: { slug: string; description: string }) => void;
+  onAskInChat?: (text: string) => void;
 }) {
   const toast = useToast();
   const [slug, setSlug] = useState("");
@@ -846,8 +849,20 @@ export function CreateSkillModal({
         body: body.trim(),
         ...(tags.length > 0 ? { tags } : {}),
       });
-      toast(`已创建技能「${normalizedSlug}」`, "success");
-      onCreated();
+      notifySkillsCatalogChanged();
+      const createdTitle = skillDisplayTitle({ name: normalizedSlug, description: description.trim() }).title || normalizedSlug;
+      toast(
+        `已创建技能「${createdTitle}」，对话中自动生效，输入 /${normalizedSlug} 也可直接指定`,
+        "success",
+        onAskInChat
+          ? {
+              actionLabel: "去对话里试试",
+              onAction: () =>
+                onAskInChat(`请使用技能「${createdTitle}」（/${normalizedSlug}）帮我处理接下来的任务：`),
+            }
+          : undefined,
+      );
+      onCreated({ slug: normalizedSlug, description: description.trim() });
     } catch (err) {
       if (err instanceof ApiError && err.status === 412) {
         setError(`技能标识「${normalizedSlug}」已存在，请换一个名称。`);

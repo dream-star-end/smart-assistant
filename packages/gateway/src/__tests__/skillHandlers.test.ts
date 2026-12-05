@@ -9,7 +9,8 @@
 import * as assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
-import type { IncomingMessage, ServerResponse } from 'node:http'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -17,11 +18,12 @@ import { describe, it } from 'node:test'
 const home = await mkdtemp(join(tmpdir(), 'oc-gw-skill-handlers-'))
 process.env.OPENCLAUDE_HOME = home
 
-const { paths } = await import('@openclaude/storage')
+const { marketplaceArtifactHash, paths, syncMarketplaceHub } = await import('@openclaude/storage')
 const {
   _handleSkillTrainMerge,
   _handleSkillTrainStart,
   handleUserSkillItem,
+  handleUserSkillsList,
   validateSkillAgentScopeInput,
 } = await import('../skillHandlers.js')
 
@@ -183,5 +185,68 @@ describe('skill training writable guards (P0-4)', () => {
     assert.deepEqual(h.result().body, { error: 'skill is read-only' })
     assert.equal(deletedDraft, false)
     assert.equal(existsSync(join(paths.sharedSkillsDir, 'hub-merge-ro', 'SKILL.md')), false)
+  })
+})
+
+describe('handleUserSkillsList ?sync=1 force hub cleanup on uninstall (Wave 2A)', () => {
+  it('bypasses sync TTL and removes uninstalled hub skill directory from container disk', async () => {
+    const rawMd = '---\nname: hub-uninstall-sync\ndescription: "hub skill to uninstall"\n---\n\n# Hub Sync\n'
+    let installedSkills: Array<{
+      slug: string
+      version: string
+      rawSkillMd: string
+      artifactHash: string
+      agentIds: string[]
+    }> = [
+      {
+        slug: 'hub-uninstall-sync',
+        version: '1.0.0',
+        rawSkillMd: rawMd,
+        artifactHash: marketplaceArtifactHash(rawMd),
+        agentIds: ['main'],
+      },
+    ]
+
+    const srv = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ skills: installedSkills, agents: [] }))
+    })
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve))
+    const { port } = srv.address() as AddressInfo
+    const prevBase = process.env.OPENCLAUDE_V3_MASTER_BASE_URL
+    const prevToken = process.env.OPENCLAUDE_V3_CONTAINER_TOKEN
+    process.env.OPENCLAUDE_V3_MASTER_BASE_URL = `http://127.0.0.1:${port}`
+    process.env.OPENCLAUDE_V3_CONTAINER_TOKEN = 'test-container-token'
+
+    try {
+      // 1) Initial sync materializes hub skill on disk and warms the 5s SYNC_TTL_MS cache
+      await syncMarketplaceHub({ force: true })
+      const hubSkillPath = join(paths.hubDir, 'skills', 'hub-uninstall-sync', 'SKILL.md')
+      assert.equal(existsSync(hubSkillPath), true)
+
+      // 2) Master records uninstall immediately (<5s later)
+      installedSkills = []
+
+      // 3) GET /api/skills?sync=1 forces hub reconcile, removes disk residue, and omits skill from list
+      const h = mockHost()
+      await handleUserSkillsList.call(
+        h.host as never,
+        { method: 'GET', url: '/api/skills?sync=1' } as IncomingMessage,
+        {} as ServerResponse,
+      )
+      assert.equal(h.result().status, 200)
+      assert.equal(existsSync(hubSkillPath), false)
+      const list = (h.result().body as { skills: Array<{ name: string }> }).skills
+      assert.equal(
+        list.some((s) => s.name === 'hub-uninstall-sync'),
+        false,
+      )
+    } finally {
+      if (prevBase === undefined) delete process.env.OPENCLAUDE_V3_MASTER_BASE_URL
+      else process.env.OPENCLAUDE_V3_MASTER_BASE_URL = prevBase
+      if (prevToken === undefined) delete process.env.OPENCLAUDE_V3_CONTAINER_TOKEN
+      else process.env.OPENCLAUDE_V3_CONTAINER_TOKEN = prevToken
+      await new Promise<void>((resolve) => srv.close(() => resolve()))
+    }
   })
 })

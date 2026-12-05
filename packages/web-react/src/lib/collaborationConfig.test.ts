@@ -206,6 +206,69 @@ describe("sendCollabFields", () => {
       }),
     ).toEqual({ teamMode: true, collabMode: "team" });
   });
+
+  it("allows non-main expert team lead to run real team collaboration with sanitized expertTeam payload", () => {
+    const sent = sendCollabFields({
+      agentId: "office-assistant",
+      mode: "solo",
+      advisorModel: null,
+      configVersion: "",
+      expertTeam: {
+        id: "team-office",
+        name: "商业研报办公团",
+        memberSlugs: ["office-assistant", "research-assistant", "general-assistant"],
+        collabMode: "team",
+        systemHint: "启用「商业研报办公团」：办公专家牵头统筹交付。",
+      },
+      swarmSupported: false,
+    });
+    expect(sent.teamMode).toBe(true);
+    expect(sent.collabMode).toBe("team");
+    expect(sent.expertTeam).toEqual({
+      id: "team-office",
+      name: "商业研报办公团",
+      leadAgentId: "office-assistant",
+      memberSlugs: ["office-assistant", "research-assistant", "general-assistant"],
+      collabMode: "team",
+      systemHint: "启用「商业研报办公团」：办公专家牵头统筹交付。",
+    });
+  });
+
+  it("routes swarm-preferred expert team to native swarm when supported and falls back to real team delegation otherwise", () => {
+    const team = {
+      id: "team-engineering",
+      name: "全栈研发攻坚团",
+      memberSlugs: ["coding-assistant", "general-assistant", "main"],
+      collabMode: "swarm" as const,
+      systemHint: "由编程专家牵头实现与测试。",
+    };
+
+    const nativeSwarm = sendCollabFields({
+      agentId: "coding-assistant",
+      mode: "solo",
+      advisorModel: null,
+      configVersion: "",
+      expertTeam: team,
+      swarmSupported: true,
+    });
+    expect(nativeSwarm.teamMode).toBe(false);
+    expect(nativeSwarm.swarmMode).toBe(true);
+    expect(nativeSwarm.collabMode).toBe("swarm");
+    expect(nativeSwarm.expertTeam?.id).toBe("team-engineering");
+    expect(nativeSwarm.expertTeam?.leadAgentId).toBe("coding-assistant");
+
+    const fallbackTeam = sendCollabFields({
+      agentId: "coding-assistant",
+      mode: "solo",
+      advisorModel: null,
+      configVersion: "",
+      expertTeam: team,
+      swarmSupported: false,
+    });
+    expect(fallbackTeam.teamMode).toBe(true);
+    expect(fallbackTeam.collabMode).toBe("team");
+    expect(fallbackTeam.expertTeam?.id).toBe("team-engineering");
+  });
 });
 
 describe("collaborationPutBody", () => {

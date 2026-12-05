@@ -179,4 +179,61 @@ describe("ScheduledTasksTab", () => {
     }) as HTMLOptionElement;
     expect(disabledOpt.disabled).toBe(true);
   });
+
+  test("P1-4: 立即试跑触发真实执行并展示结果，展开执行记录展示历史时间、状态、耗时与摘要/错误", async () => {
+    vi.spyOn(api, "listCron").mockResolvedValue([ACTIVE_JOB, PAUSED_JOB]);
+    const now = Date.now();
+    const runCronNow = vi.spyOn(api, "runCronNow").mockResolvedValue({
+      ok: true,
+      run: {
+        id: "manual-1",
+        jobId: "s1",
+        trigger: "manual",
+        status: "succeeded",
+        startedAt: now - 1200,
+        finishedAt: now,
+        durationMs: 1200,
+        summary: "已汇总昨日 3 条进展与今日 2 项待办",
+        error: null,
+        delivered: true,
+      },
+    });
+    const listCronRuns = vi.spyOn(api, "listCronRuns").mockResolvedValue([
+      {
+        id: "sched-err-1",
+        jobId: "s2",
+        trigger: "scheduled",
+        status: "failed",
+        startedAt: now - 60_000,
+        finishedAt: now - 59_550,
+        durationMs: 450,
+        summary: null,
+        error: "所绑定的工作项目已归档",
+        code: "FIXED_PROJECT_ARCHIVED",
+      },
+    ]);
+
+    renderTab();
+    const runBtn = await screen.findByTestId("scheduled-run-now-s1");
+    fireEvent.click(runBtn);
+
+    await waitFor(() => expect(runCronNow).toHaveBeenCalledWith(auth, "s1"));
+    expect(await screen.findByText("试跑「每日早报」完成")).toBeInTheDocument();
+
+    // 试跑后自动展开执行记录，展示状态、试跑标记、耗时与摘要
+    const history1 = await screen.findByTestId("scheduled-history-s1");
+    expect(within(history1).getByText("成功")).toBeInTheDocument();
+    expect(within(history1).getByText("试跑")).toBeInTheDocument();
+    expect(within(history1).getByText(/1\.2s/)).toBeInTheDocument();
+    expect(within(history1).getByText("已汇总昨日 3 条进展与今日 2 项待办")).toBeInTheDocument();
+
+    // 点击第二张卡的「执行记录」懒加载历史失败记录
+    fireEvent.click(screen.getByTestId("scheduled-history-toggle-s2"));
+    await waitFor(() => expect(listCronRuns).toHaveBeenCalledWith(auth, "s2"));
+    const history2 = await screen.findByTestId("scheduled-history-s2");
+    expect(await within(history2).findByText("执行失败")).toBeInTheDocument();
+    expect(within(history2).getByText("定时")).toBeInTheDocument();
+    expect(within(history2).getByText(/450ms/)).toBeInTheDocument();
+    expect(within(history2).getByText("所绑定的工作项目已归档")).toBeInTheDocument();
+  });
 });

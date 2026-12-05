@@ -8,6 +8,7 @@ import { readSessionServiceTier, writeSessionServiceTier } from '../lib/sessionS
 import { readSessionSwarmMode, writeSessionSwarmMode } from '../lib/sessionSwarmMode'
 import { useSessionEngineOptions } from './useSessionEngineOptions'
 import { EMPTY_COLLAB_UI, type CollaborationConfigDoc, type CollabMode, type CollabUiState } from '../lib/collaborationConfig'
+import type { ExpertTeamPreset } from '../lib/expertCatalog'
 import type { AuthorizeSwitch } from '../lib/modelSwitchCostTypes'
 import type { PublicModel, Session } from '../lib/types'
 import type { UseChatSocket } from './useChatSocket'
@@ -1122,4 +1123,195 @@ test('OCV5-1053: legacy sessionSwarmMode=1 migrates once into /api/collaboration
   )
   expect(readSessionSwarmMode('legacy-s1')).toBeUndefined()
   localStorage.clear()
+})
+
+test('useComposerSend carries expertTeam and enables team/swarm collaboration without polluting collaboration config', async () => {
+  const putCollabSpy = vi.spyOn(api, 'putCollaborationConfig')
+  const sendSpy = vi.fn().mockResolvedValue(true)
+  const auth = createMemoryAuthSession(() => {}, 'fixture')
+  const noop = () => {}
+  const models: PublicModel[] = [
+    { id: 'glm-5.3-zai', display_name: 'GLM 5.3', engine: 'ccb' },
+    { id: 'antigravity-gemini-4-neon', display_name: 'Gemini 4 Neon', engine: 'antigravity' },
+  ]
+  const officeTeam = {
+    id: 'team-office',
+    name: '商业研报办公团',
+    nickname: '商策精锐组',
+    avatarUrl: '/assets/experts/team-office.webp',
+    category: 'office-docs' as const,
+    description: '办公专家牵头协作',
+    capabilities: ['行业洞察', '团队协作'],
+    memberSlugs: ['office-assistant', 'research-assistant', 'general-assistant'],
+    collabMode: 'team' as const,
+    samplePrompts: ['写一份研报'],
+    systemHint: '启用「商业研报办公团」：办公专家统筹最终文档，按需委派科研专家核查数据。',
+  }
+  const sockRef = {
+    current: {
+      ensureSession: noop,
+      ensureServerSession: vi.fn().mockResolvedValue(true),
+      setSessionModel: noop,
+      renameSession: noop,
+      getMessages: () => [],
+      getSession: () => undefined,
+      send: sendSpy,
+    } as unknown as UseChatSocket,
+  }
+
+  const { result, rerender } = renderHook(
+    ({
+      team,
+      modelId,
+      agentId,
+    }: {
+      team: ExpertTeamPreset
+      modelId: string
+      agentId: string
+    }) =>
+      useComposerSend({
+        activeExpertTeam: team,
+        activeId: undefined,
+        agent: { id: agentId, name: agentId, description: '' },
+        applyCollabDoc: noop,
+        auth,
+        authRef: { current: auth },
+        boardOpen: false,
+        collabAsDefault: true,
+        collabEpochRef: { current: 0 },
+        collabUi: { ...EMPTY_COLLAB_UI, mode: 'solo' },
+        contextTier: '300k',
+        demo: false,
+        draftProjectId: null,
+        draftProjectRef: { current: null },
+        draftSessionId: 'draft-expert-team-1',
+        modelId,
+        models,
+        newSessionInProject: noop,
+        preferenceEffort: undefined,
+        projectHome: null,
+        promoteDraftCollab: noop,
+        publicCfg: null,
+        queueModelPatch: noop,
+        selectedSessionIdRef: { current: undefined },
+        sendImplicitRatingRef: { current: null },
+        serviceTier: null,
+        sessionEffort: undefined,
+        sessions: [],
+        setActiveId: noop,
+        setBoardOpen: noop,
+        setBusy: noop,
+        setChatError: noop,
+        setCollabSaveError: noop,
+        setCollabUi: noop,
+        setDraftProject: noop,
+        setImageAnnotationSource: noop,
+        setMessages: noop,
+        setSessions: noop,
+        setStreamText: noop,
+        sockRef,
+        stopPreparing: noop,
+        stopRef: { current: false },
+        toast: noop,
+        user: { id: 'u1', displayName: 'U', roles: ['user'] },
+      } as ComposerSendInput),
+    {
+      initialProps: {
+        team: officeTeam as ExpertTeamPreset,
+        modelId: 'glm-5.3-zai',
+        agentId: 'office-assistant',
+      },
+    },
+  )
+
+  await act(async () => {
+    await result.current.send('请产出 Q3 AI 办公工具行业研报')
+  })
+
+  expect(sendSpy).toHaveBeenCalledTimes(1)
+  const sent = sendSpy.mock.calls[0][0]
+  expect(sent.agentId).toBe('office-assistant')
+  expect(sent.teamMode).toBe(true)
+  expect(sent.collabMode).toBe('team')
+  expect(sent.swarmMode).toBeUndefined()
+  expect(sent.expertTeam).toEqual({
+    id: 'team-office',
+    name: '商业研报办公团',
+    leadAgentId: 'office-assistant',
+    memberSlugs: ['office-assistant', 'research-assistant', 'general-assistant'],
+    collabMode: 'team',
+    systemHint: officeTeam.systemHint,
+  })
+  // Never pollutes global or session collaboration preferences
+  expect(putCollabSpy).not.toHaveBeenCalled()
+
+  // Swarm-preferred expert team on Antigravity sends unified collabMode: 'swarm' + swarmMode: true + expertTeam
+  sendSpy.mockClear()
+  const engTeam = {
+    id: 'team-engineering',
+    name: '全栈研发攻坚团',
+    nickname: '工程突击队',
+    avatarUrl: '/assets/experts/team-engineering.webp',
+    category: 'coding-dev' as const,
+    description: '编程专家领衔',
+    capabilities: ['并行研发'],
+    memberSlugs: ['coding-assistant', 'general-assistant', 'main'],
+    collabMode: 'swarm' as const,
+    samplePrompts: ['端到端交付'],
+    systemHint: '启用「全栈研发攻坚团」：编程专家领衔推进实现与验证。',
+  }
+  rerender({ team: engTeam, modelId: 'antigravity-gemini-4-neon', agentId: 'coding-assistant' })
+  await act(async () => {
+    await result.current.send('端到端交付新特性')
+  })
+  expect(sendSpy).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      agentId: 'coding-assistant',
+      collabMode: 'swarm',
+      swarmMode: true,
+      teamMode: false,
+      expertTeam: expect.objectContaining({
+        id: 'team-engineering',
+        leadAgentId: 'coding-assistant',
+        systemHint: engTeam.systemHint,
+      }),
+    }),
+  )
+  expect(putCollabSpy).not.toHaveBeenCalled()
+})
+
+test('useSessionModelAndCollab ignores persistCollab on hidden system roles while allowing top-level experts', async () => {
+  vi.spyOn(api, 'getCollaborationConfig').mockResolvedValue(doc('solo', 1))
+  const putCollabSpy = vi.spyOn(api, 'putCollaborationConfig')
+  const auth = createMemoryAuthSession(() => {}, 'fixture')
+  const noop = () => {}
+  const { result } = renderHook(() =>
+    useSessionModelAndCollab({
+      activeId: 'sess-hidden',
+      modelId: 'glm-5.3-zai',
+      auth,
+      agent: { id: 'hidden-reviewer', name: 'Hidden', description: '' },
+      demo: false,
+      models: [],
+      modelPrefs: {},
+      modelSwitchPreparing: false,
+      sessions: [],
+      confirmDialog: vi.fn(),
+      handleNew: noop,
+      queueModelPatch: noop,
+      resetSessionList: noop,
+      sessionsResetRef: { current: noop },
+      setModelId: noop,
+      setModelSwitchPreparing: noop,
+      setSessions: noop,
+      sockRef: { current: null },
+      toast: noop,
+    }),
+  )
+  await waitFor(() => expect(result.current.collabUi.rev).toBe(1))
+  await act(async () => {
+    await result.current.persistCollab('team', { asDefault: true })
+  })
+  expect(putCollabSpy).not.toHaveBeenCalled()
+  expect(result.current.collabMode).toBe('solo')
 })

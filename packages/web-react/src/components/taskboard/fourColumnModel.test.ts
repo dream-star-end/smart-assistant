@@ -6,6 +6,7 @@ import {
   canDropTicketToColumn,
   filterFourColumnTickets,
   fourColumnStepIndex,
+  getColumnTransitionDisabledReason,
   groupTicketsIntoFourColumns,
   humanizeActivityText,
   humanizePriority,
@@ -156,7 +157,7 @@ describe("fourColumnModel", () => {
     expect(planFourColumnTransition(makeTicket({ status: "ready" }), "running").kind).toBe("start_now");
     expect(planFourColumnTransition(makeTicket({ status: "ready" }), "todo").kind).toBe("move_to_backlog");
 
-    expect(planFourColumnTransition(makeTicket({ status: "running" }), "queued").kind).toBe("stop_needed");
+    expect(planFourColumnTransition(makeTicket({ status: "running" }), "queued").kind).toBe("stop_to_queue");
     expect(planFourColumnTransition(makeTicket({ status: "running" }), "done").kind).toBe("mark_done");
 
     expect(planFourColumnTransition(makeTicket({ status: "done", stageId: "s1" }), "queued")).toEqual({
@@ -166,9 +167,18 @@ describe("fourColumnModel", () => {
     expect(planFourColumnTransition(makeTicket({ status: "canceled" }), "done").kind).toBe("unsupported");
 
     expect(canDropTicketToColumn(makeTicket({ status: "backlog" }), "queued")).toBe(true);
-    expect(canDropTicketToColumn(makeTicket({ status: "running" }), "queued")).toBe(false);
+    expect(canDropTicketToColumn(makeTicket({ status: "running" }), "queued")).toBe(true);
     expect(canDropTicketToColumn(makeTicket({ status: "done" }), "todo")).toBe(true);
+    expect(canDropTicketToColumn(makeTicket({ status: "done" }), "running")).toBe(false);
     expect(canDropTicketToColumn(makeTicket({ status: "canceled" }), "todo")).toBe(true);
+    expect(canDropTicketToColumn(makeTicket({ status: "canceled" }), "done")).toBe(false);
+    expect(getColumnTransitionDisabledReason(makeTicket({ status: "done" }), "running")).toContain(
+      "重新打开",
+    );
+    expect(getColumnTransitionDisabledReason(makeTicket({ status: "canceled" }), "done")).toContain(
+      "已取消",
+    );
+    expect(getColumnTransitionDisabledReason(makeTicket({ status: "running" }), "queued")).toBeNull();
   });
 
   test("resolveWaitingApprovePosition 准确区分最终阶段、中间阶段与跨流水线未知位置", () => {

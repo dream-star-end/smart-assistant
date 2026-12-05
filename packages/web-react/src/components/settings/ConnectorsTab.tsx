@@ -10,7 +10,6 @@ import {
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../../lib/api";
 import {
-  type ConnectorConnection,
   type ConnectorProvider,
   type ConnectorsResponse,
   type DeclarativeCatalogEntry,
@@ -19,13 +18,18 @@ import {
   type LocalPlugin,
   type RuntimePluginAccount,
   type RuntimePluginCatalogEntry,
+  connectionHasTokenWarning,
   connectorCapabilityLabel,
+  connectorErrorText,
   declarativeCapabilityLabel,
   disabledPluginsOf,
   enabledPluginsOf,
   isOauthAuthMode,
   isPublicAuthMode,
+  resolveConnectionTokenStatus,
 } from "../../lib/connectors";
+import { declarativeConnectorsApi } from "../../lib/connectorsDeclarativeApi";
+import { notifyActivePluginsChanged } from "../../hooks/useActivePluginsList";
 import { managedPluginProvider } from "../../lib/managedPluginProviders";
 import {
   type UnifiedProvider,
@@ -132,6 +136,7 @@ export function ConnectorsTab({
     editingServer: RemoteMcpServerView | null;
   } | null>(null);
   const [probingRemoteId, setProbingRemoteId] = useState<string | null>(null);
+  const [probingDeclId, setProbingDeclId] = useState<string | null>(null);
   const [togglingRemoteId, setTogglingRemoteId] = useState<string | null>(null);
   const [data, setData] = useState<ConnectorsResponse | null>(null);
   const [declConnections, setDeclConnections] = useState<DeclarativeConnection[]>([]);
@@ -277,6 +282,7 @@ export function ConnectorsTab({
           prev.map((item) => (item.id === srv.id ? res.server : item)),
         );
         toast(nextEnabled ? `已启用「${res.server.name}」` : `已停用「${res.server.name}」`, "success");
+        notifyActivePluginsChanged();
       } catch (e) {
         setRemoteMcpServers((prev) =>
           prev.map((item) => (item.id === srv.id ? { ...item, enabled: srv.enabled } : item)),
@@ -322,6 +328,7 @@ export function ConnectorsTab({
         await remoteMcpApi.deleteServer(auth, srv.id);
         setRemoteMcpServers((prev) => prev.filter((item) => item.id !== srv.id));
         toast(`已移除「${displayName}」`, "success");
+        notifyActivePluginsChanged();
         setSelected((prev) => (prev === `${CUSTOM_REMOTE_KEY_PREFIX}${srv.id}` ? null : prev));
       } catch (e) {
         toast(errText(e, `移除「${displayName}」失败`), "error");
@@ -347,7 +354,7 @@ export function ConnectorsTab({
     return m;
   }, [data]);
 
-  /** 声明式 slug → 已绑连接（无 status，映射为 active 形状喂给 ConnectionRow）。 */
+  /** 声明式 slug → 已绑连接（接入后端真实健康态、最近检测时间与 Token 过期态）。 */
   const declConnsBySlug = useMemo(() => {
     const m = new Map<string, UnifiedConnection[]>();
     for (const c of declConnections) {
@@ -357,8 +364,11 @@ export function ConnectorsTab({
         provider: c.slug,
         displayName: c.displayName,
         accountHint: c.accountHint ?? "",
-        status: "active",
-        lastErrorCode: null,
+        status: c.status === "error" ? "error" : "active",
+        lastErrorCode: c.lastErrorCode ?? null,
+        lastVerifiedAt: c.lastVerifiedAt ?? null,
+        tokenExpiresAt: c.tokenExpiresAt ?? null,
+        tokenStatus: resolveConnectionTokenStatus(c),
         createdAt: c.createdAt,
         system: "declarative",
       });
@@ -564,6 +574,7 @@ export function ConnectorsTab({
         if (conn.system === "declarative") await api.unbindDeclarativeConnector(auth, conn.id);
         else await api.deleteConnector(auth, conn.id);
         toast(`已解绑「${name}」`, "success");
+        notifyActivePluginsChanged();
         reload();
       } catch (e) {
         setCardNotice({ slug: conn.provider, tone: "danger", text: errText(e, "解绑失败") });
@@ -592,16 +603,56 @@ export function ConnectorsTab({
   );
 
   const rename = useCallback(
-    async (conn: ConnectorConnection, displayName: string) => {
+    async (conn: UnifiedConnection, displayName: string) => {
       try {
-        await api.renameConnector(auth, conn.id, displayName);
+        if (conn.system === "declarative") {
+          const res = await declarativeConnectorsApi.renameConnection(auth, conn.id, displayName);
+          setDeclConnections((prev) =>
+            prev.map((item) =>
+              item.id === conn.id ? { ...item, displayName: res.connection.displayName } : item,
+            ),
+          );
+        } else {
+          await api.renameConnector(auth, conn.id, displayName);
+        }
         reload();
+        notifyActivePluginsChanged();
         toast(displayName ? "已改名" : "已清空备注名", "success");
       } catch (e) {
         setCardNotice({ slug: conn.provider, tone: "danger", text: errText(e, "重命名失败") });
       }
     },
     [auth, reload, toast],
+  );
+
+  const probeDeclConnection = useCallback(
+    async (conn: UnifiedConnection) => {
+      if (conn.system !== "declarative" || probingDeclId === conn.id) return;
+      setProbingDeclId(conn.id);
+      setCardNotice(null);
+      try {
+        const res = await declarativeConnectorsApi.probeConnection(auth, conn.id);
+        setDeclConnections((prev) =>
+          prev.map((item) => (item.id === conn.id ? { ...item, ...res.connection } : item)),
+        );
+        const label = conn.displayName || conn.accountHint || conn.provider;
+        if (res.ok) {
+          toast(`「${label}」连接正常（${res.latencyMs}ms）`, "success");
+        } else {
+          const reason = connectorErrorText(res.connection.lastErrorCode);
+          setCardNotice({ slug: conn.provider, tone: "danger", text: reason });
+          toast(`「${label}」检测失败：${reason}`, "error");
+        }
+        notifyActivePluginsChanged();
+      } catch (e) {
+        const msg = errText(e, "测试连接失败，请稍后重试");
+        setCardNotice({ slug: conn.provider, tone: "danger", text: msg });
+        toast(msg, "error");
+      } finally {
+        setProbingDeclId(null);
+      }
+    },
+    [auth, probingDeclId, toast],
   );
 
   const updateMarketConnector = useCallback(
@@ -656,6 +707,7 @@ export function ConnectorsTab({
       try {
         await api.revokePluginAccount(auth, account.id);
         toast(`已解绑「${name}」`, "success");
+        notifyActivePluginsChanged();
         reload();
       } catch (e) {
         setCardNotice({
@@ -777,13 +829,19 @@ export function ConnectorsTab({
       u.system === "declarative"
         ? [...(declConnsBySlug.get(u.slug) ?? []), ...(v1ConnsBySlug.get(u.slug) ?? [])]
         : (v1ConnsBySlug.get(u.slug) ?? []);
+    const broken = connections.filter((c) => c.status === "error").length;
+    const tokenWarnings = connections.filter(
+      (c) => c.status !== "error" && connectionHasTokenWarning(c),
+    ).length;
     return {
       kind: "provider" as const,
       key: u.slug,
       u,
       connections,
       connected: connections.length > 0,
-      broken: connections.filter((c) => c.status === "error").length,
+      broken: broken + tokenWarnings,
+      errorCount: broken,
+      tokenWarnings,
     };
   });
   type CatalogCard = (typeof pluginCards)[number] | (typeof providerCards)[number];
@@ -807,11 +865,23 @@ export function ConnectorsTab({
 
   const rowOf = (key: string): PluginRowModel => {
     const e = directory.get(key);
+    const providerCard = providerCards.find((card) => card.key === key);
+    let status = e?.stateLabel ?? "";
+    let tone = e?.tone ?? "neutral";
+    if (providerCard && providerCard.connected) {
+      if (providerCard.errorCount > 0) {
+        status = "连接异常";
+        tone = "warning";
+      } else if (providerCard.tokenWarnings > 0) {
+        status = "凭据需关注";
+        tone = "warning";
+      }
+    }
     return {
       key,
       label: e?.label ?? localPlugins.find((p) => p.name === key)?.displayName ?? key,
-      status: e?.stateLabel ?? "",
-      tone: e?.tone ?? "neutral",
+      status,
+      tone,
       runtime: e?.runtime ?? "api",
       enabled: !disabled.has(key),
       enablementKnown: preferencesKnown,
@@ -839,6 +909,7 @@ export function ConnectorsTab({
         ...(defaultOff ? { enabled_plugins: [...nextOptedIn].sort() } : {}),
       });
       toast(enabled ? `已启用「${label}」` : `已停用「${label}」，助手暂时不会调用它`, "success");
+      notifyActivePluginsChanged();
     } catch (e) {
       setStoredDisabled(prev);
       setOptedIn(prevOptedIn);
@@ -986,6 +1057,8 @@ export function ConnectorsTab({
         onUnbind={unbind}
         onRename={rename}
         onRelink={(c) => relink(u, c)}
+        onProbe={probeDeclConnection}
+        probingConnectionId={probingDeclId}
       />
     );
   };
@@ -1013,6 +1086,7 @@ export function ConnectorsTab({
         onClose={() => setBindFor(null)}
         onBound={() => {
           setBindFor(null);
+          notifyActivePluginsChanged();
           reload();
         }}
       />
@@ -1022,6 +1096,7 @@ export function ConnectorsTab({
         onClose={() => setBindDeclFor(null)}
         onBound={() => {
           setBindDeclFor(null);
+          notifyActivePluginsChanged();
           reload();
         }}
       />
@@ -1092,6 +1167,7 @@ export function ConnectorsTab({
             const exists = prev.some((s) => s.id === saved.id);
             return exists ? prev.map((s) => (s.id === saved.id ? saved : s)) : [saved, ...prev];
           });
+          notifyActivePluginsChanged();
           if (saved.lastProbeError) {
             toast(`已保存「${saved.name}」，但连接检测异常：${saved.lastProbeError}`, "error");
           } else {
@@ -1108,7 +1184,10 @@ export function ConnectorsTab({
         auth={auth}
         open={effectiveDevDrawerOpen}
         onOpenChange={setDevDrawerOpen}
-        onServersChange={setRemoteMcpServers}
+        onServersChange={(next) => {
+          setRemoteMcpServers(next);
+          notifyActivePluginsChanged();
+        }}
         onConnectorPublished={retry}
         onAskInChat={onAskInChat}
         onOpenPublish={onOpenPublish}

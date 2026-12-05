@@ -1,5 +1,7 @@
 import {
+  AlertTriangle,
   Archive,
+  ArrowUpCircle,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -8,11 +10,13 @@ import {
   FilePlus2,
   LogIn,
   MessageSquarePlus,
+  Play,
   Plus,
   Search,
   SearchX,
   Share2,
   Sparkles,
+  Trash2,
   X,
 } from "lucide-react";
 import { lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -39,6 +43,10 @@ import { cn } from "../../lib/utils";
 import { normalizeAgentScope } from "../AgentScopePicker";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import {
+  notifySkillsCatalogChanged,
+  syncContainerHubSkills,
+} from "../composer/composerSkillsHelper";
+import {
   Alert,
   Button,
   DropdownMenu,
@@ -61,6 +69,7 @@ import {
   SkillDetailModal,
   buildInstallRiskConfirmOptions,
   evaluateSkillInstallSafety,
+  resolveMarketplaceSkillLifecycle,
   type MarketplaceDetailWithPrecheck,
 } from "./SkillDetailModal";
 import { SkillEditor, type WorkbenchTab } from "./SkillEditor";
@@ -103,6 +112,13 @@ interface StoreSkillItem {
   writable: boolean;
   isHub: boolean;
   isMine: boolean;
+  hasUpdate: boolean;
+  latestVersion: string | null;
+  latestVersionId: string | null;
+  listingState: string;
+  isRevoked: boolean;
+  isUnlisted: boolean;
+  isRemovedFromStore: boolean;
   featuredScore: number;
 }
 
@@ -157,6 +173,7 @@ function buildUnifiedCatalog(
     const baseInstalled = optimisticInstalled[key] ?? true;
     const baseEnabled =
       optimisticEnabled[key] ?? (baseInstalled && (isHub ? true : normalizeAgentScope(sk.agentIds).length > 0));
+    const lifecycle = resolveMarketplaceSkillLifecycle(inst);
 
     merged.set(key, {
       id: key,
@@ -165,7 +182,7 @@ function buildUnifiedCatalog(
       summary,
       category: meta.category,
       tags: metaInput.tags ?? [],
-      version: sk.version ?? inst?.version,
+      version: inst?.version ?? sk.version,
       metaInput,
       localSkill: sk,
       marketplaceCard: card,
@@ -175,6 +192,13 @@ function buildUnifiedCatalog(
       writable: sk.writable === true,
       isHub,
       isMine: true,
+      hasUpdate: baseInstalled && lifecycle.hasUpdate,
+      latestVersion: lifecycle.latestVersion,
+      latestVersionId: lifecycle.latestVersionId,
+      listingState: lifecycle.listingState,
+      isRevoked: baseInstalled && lifecycle.isRevoked,
+      isUnlisted: baseInstalled && lifecycle.isUnlisted,
+      isRemovedFromStore: baseInstalled && lifecycle.isRemovedFromStore,
       featuredScore: getSkillFeaturedWeight({
         ...metaInput,
         featuredRank: card?.featuredRank,
@@ -196,6 +220,7 @@ function buildUnifiedCatalog(
     const meta = resolveSkillCatalogMeta(metaInput);
     const installed = optimisticInstalled[key] ?? Boolean(inst);
     const enabled = optimisticEnabled[key] ?? installed;
+    const lifecycle = resolveMarketplaceSkillLifecycle(inst);
 
     merged.set(key, {
       id: key,
@@ -214,6 +239,13 @@ function buildUnifiedCatalog(
       writable: false,
       isHub: true,
       isMine: installed,
+      hasUpdate: installed && lifecycle.hasUpdate,
+      latestVersion: lifecycle.latestVersion,
+      latestVersionId: lifecycle.latestVersionId,
+      listingState: lifecycle.listingState,
+      isRevoked: installed && lifecycle.isRevoked,
+      isUnlisted: installed && lifecycle.isUnlisted,
+      isRemovedFromStore: installed && lifecycle.isRemovedFromStore,
       featuredScore: getSkillFeaturedWeight({
         ...metaInput,
         featuredRank: card.featuredRank,
@@ -222,6 +254,53 @@ function buildUnifiedCatalog(
         installCount: card.installCount,
         official: card.official,
       }),
+    });
+  }
+
+  // 3. 补充已安装但已下架/撤销（不在推荐流或本地目录中）的市场技能，确保用户在「我的技能」中可见警示并卸载
+  for (const inst of installedMap.values()) {
+    const key = inst.slug.toLowerCase();
+    if (merged.has(key)) continue;
+    const metaInput: SkillMetaInput = {
+      slug: inst.slug,
+      name: inst.name || inst.slug,
+      description: "",
+      tags: [],
+    };
+    const meta = resolveSkillCatalogMeta(metaInput);
+    const installed = optimisticInstalled[key] ?? true;
+    const enabled = optimisticEnabled[key] ?? installed;
+    const lifecycle = resolveMarketplaceSkillLifecycle(inst);
+
+    merged.set(key, {
+      id: key,
+      slug: inst.slug,
+      displayName: inst.name || meta.displayName || inst.slug,
+      summary: lifecycle.isRevoked
+        ? "该市场技能已被管理员撤销，建议立即卸载。"
+        : lifecycle.isUnlisted
+          ? "该市场技能已被作者下架，不再提供更新。"
+          : meta.summary,
+      category: meta.category,
+      tags: [],
+      version: inst.version,
+      metaInput,
+      localSkill: null,
+      marketplaceCard: null,
+      installedRecord: inst,
+      installed,
+      enabled,
+      writable: false,
+      isHub: true,
+      isMine: installed,
+      hasUpdate: installed && lifecycle.hasUpdate,
+      latestVersion: lifecycle.latestVersion,
+      latestVersionId: lifecycle.latestVersionId,
+      listingState: lifecycle.listingState,
+      isRevoked: installed && lifecycle.isRevoked,
+      isUnlisted: installed && lifecycle.isUnlisted,
+      isRemovedFromStore: installed && lifecycle.isRemovedFromStore,
+      featuredScore: getSkillFeaturedWeight(metaInput),
     });
   }
 
@@ -298,6 +377,11 @@ export function SkillsWorkspaceView({
   } | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const [readyGuidance, setReadyGuidance] = useState<{
+    slug: string;
+    displayName: string;
+    kind: "installed" | "created";
+  } | null>(null);
 
   const mineSearchInputRef = useRef<HTMLInputElement | null>(null);
   const searchSeqRef = useRef(0);
@@ -451,20 +535,35 @@ export function SkillsWorkspaceView({
     [localSkills, effectiveMarketplaceCards, installedList, optimisticInstalled, optimisticEnabled],
   );
 
-  // 「我的技能」列表：所有本地技能 + 用户已安装的社区技能（包含当前会话中刚停用的条目，方便立刻拨回）
+  // 「我的技能」列表：所有本地技能 + 用户已安装的社区技能（含已下架/撤销警示条目）
   const myItems = useMemo(
     () => allItems.filter((item) => item.isMine || item.localSkill !== null || item.installedRecord !== null),
+    [allItems],
+  );
+
+  const mineUpdateCount = useMemo(
+    () => myItems.filter((item) => item.hasUpdate).length,
+    [myItems],
+  );
+  const mineWarningCount = useMemo(
+    () => myItems.filter((item) => item.isRemovedFromStore).length,
+    [myItems],
+  );
+
+  // 商店展示列表：剔除已下架/已撤销的孤立安装记录（仅保留在「我的技能」中警示并引导卸载）
+  const storeItems = useMemo(
+    () => allItems.filter((item) => !item.isRemovedFromStore),
     [allItems],
   );
 
   // 动态分类胶囊（隐藏空类目）
   const availableCategories = useMemo(() => {
     const counts = new Map<SkillStoreCategory, number>();
-    for (const item of allItems) {
+    for (const item of storeItems) {
       counts.set(item.category, (counts.get(item.category) ?? 0) + 1);
     }
     return SKILL_STORE_CATEGORIES.filter((cat) => (counts.get(cat) ?? 0) > 0);
-  }, [allItems]);
+  }, [storeItems]);
 
   const effectiveCategory = useMemo(
     () => (activeCategory === "all" || availableCategories.includes(activeCategory) ? activeCategory : "all"),
@@ -491,17 +590,17 @@ export function SkillsWorkspaceView({
   // 横向精选卡行：取前 6 个高权重技能（搜索时隐藏，聚焦检索结果）
   const featuredItems = useMemo(() => {
     if (normalizedQuery) return [];
-    return allItems.slice(0, 6);
-  }, [allItems, normalizedQuery]);
+    return storeItems.slice(0, 6);
+  }, [storeItems, normalizedQuery]);
 
   // 「推荐」区块过滤列表
   const recommendedItems = useMemo(
     () =>
-      allItems.filter((item) => {
+      storeItems.filter((item) => {
         if (effectiveCategory !== "all" && item.category !== effectiveCategory) return false;
         return matchesSearch(item);
       }),
-    [allItems, effectiveCategory, matchesSearch],
+    [storeItems, effectiveCategory, matchesSearch],
   );
 
   // 「我的技能」过滤列表
@@ -512,10 +611,19 @@ export function SkillsWorkspaceView({
     [allItems, selectedItemId],
   );
 
+  const trySkillInChat = useCallback(
+    (slug: string, displayName: string) => {
+      if (!onAskInChat) return;
+      onAskInChat(`请使用技能「${displayName}」（/${slug}）帮我处理接下来的任务：`);
+    },
+    [onAskInChat],
+  );
+
   /**
    * 安装社区技能（默认装给主助手）：
    * - 纯文本无风险技能保持一键静默直装；
-   * - 命中安全预检风险或包含 scripts/ 可执行脚本时弹出轻量中文确认框，确认后再安装。
+   * - 命中安全预检风险或包含 scripts/ 可执行脚本时弹出轻量中文确认框，确认后再安装；
+   * - 安装后强制同步容器 `hub` 目录并通知对话 Composer 刷新 `/` 与 `+` 菜单，同时给出「去对话里试试」引导。
    */
   const installMarketplaceSkill = useCallback(
     async (item: StoreSkillItem): Promise<boolean> => {
@@ -540,7 +648,19 @@ export function SkillsWorkspaceView({
         setOptimisticInstalled((prev) => ({ ...prev, [key]: true }));
         setOptimisticEnabled((prev) => ({ ...prev, [key]: true }));
         await api.installMarketplace(auth, detail.versionId, ["main"]);
-        toast(`已安装并启用技能「${item.displayName}」`, "success");
+        await syncContainerHubSkills(auth);
+        notifySkillsCatalogChanged();
+        setReadyGuidance({ slug: item.slug, displayName: item.displayName, kind: "installed" });
+        toast(
+          `已安装技能「${item.displayName}」，对话中自动生效，输入 /${item.slug} 也可直接指定`,
+          "success",
+          onAskInChat
+            ? {
+                actionLabel: "去对话里试试",
+                onAction: () => trySkillInChat(item.slug, item.displayName),
+              }
+            : undefined,
+        );
         refreshData();
         return true;
       } catch (e) {
@@ -562,10 +682,97 @@ export function SkillsWorkspaceView({
         markBusy(key, false);
       }
     },
+    [auth, busySlugs, confirmDialog, markBusy, toast, refreshData, onAskInChat, trySkillInChat],
+  );
+
+  /** 卸载市场技能（带明确确认 + 强制触发容器 hub 磁盘同步清理 + 刷新列表与对话菜单）。 */
+  const uninstallMarketplaceSkill = useCallback(
+    async (item: StoreSkillItem): Promise<boolean> => {
+      if (!auth) return false;
+      const key = item.id;
+      if (busySlugs.has(key)) return false;
+      const confirmed = await confirmDialog({
+        title: `卸载市场技能「${item.displayName}」？`,
+        body: item.isRemovedFromStore
+          ? "该技能已下架或被撤销，卸载后将立即清理容器本地文件且无法再次重新安装。"
+          : "卸载后将移除该市场技能及其自定义专家分配，并立即清理容器本地文件；后续可随时在技能商店重新安装。",
+        confirmText: "确认卸载",
+        danger: true,
+      });
+      if (!confirmed) return false;
+      markBusy(key, true);
+      setOptimisticEnabled((prev) => ({ ...prev, [key]: false }));
+      setOptimisticInstalled((prev) => ({ ...prev, [key]: false }));
+      try {
+        await api.uninstallMarketplace(auth, item.slug);
+        await syncContainerHubSkills(auth);
+        notifySkillsCatalogChanged();
+        toast(`已卸载市场技能「${item.displayName}」`, "success");
+        refreshData();
+        return true;
+      } catch (e) {
+        setOptimisticEnabled((prev) => ({ ...prev, [key]: true }));
+        setOptimisticInstalled((prev) => ({ ...prev, [key]: true }));
+        toast(apiErrorMessage(e, "卸载失败"), "error");
+        return false;
+      } finally {
+        markBusy(key, false);
+      }
+    },
     [auth, busySlugs, confirmDialog, markBusy, toast, refreshData],
   );
 
-  /** 一键启停技能（乐观更新 + 失败自动回滚）。 */
+  /** 一键升级已安装市场技能（安全预检 + 保留手动适用专家配置 + 同步容器 hub）。 */
+  const upgradeMarketplaceSkill = useCallback(
+    async (item: StoreSkillItem): Promise<boolean> => {
+      if (!auth) return false;
+      const key = item.id;
+      if (busySlugs.has(key)) return false;
+      markBusy(key, true);
+      try {
+        const detail =
+          typeof api.getMarketplaceDetail === "function"
+            ? ((await api.getMarketplaceDetail(auth, item.slug).catch(() => null)) as MarketplaceDetailWithPrecheck | null)
+            : null;
+        if (detail) {
+          const safety = evaluateSkillInstallSafety(detail);
+          if (safety.needsConfirm) {
+            const confirmed = await confirmDialog(
+              buildInstallRiskConfirmOptions(item.displayName, safety),
+            );
+            if (!confirmed) return false;
+          }
+        }
+        const targetVersionId = item.latestVersionId ?? detail?.versionId;
+        if (!targetVersionId) {
+          toast("未获取到最新版本信息，请刷新后重试", "error");
+          return false;
+        }
+        const currentScope = normalizeAgentScope(item.installedRecord?.agentIds ?? item.localSkill?.agentIds);
+        const scopeForUpgrade = currentScope.length > 0 ? currentScope : ["main"];
+        const res = await api.installMarketplace(auth, targetVersionId, scopeForUpgrade, true);
+        await syncContainerHubSkills(auth);
+        notifySkillsCatalogChanged();
+        const nextVer = res?.version ?? item.latestVersion ?? detail?.version ?? null;
+        toast(
+          nextVer
+            ? `已将技能「${item.displayName}」更新至 v${nextVer}`
+            : `已更新技能「${item.displayName}」`,
+          "success",
+        );
+        refreshData();
+        return true;
+      } catch (e) {
+        toast(apiErrorMessage(e, "更新技能失败"), "error");
+        return false;
+      } finally {
+        markBusy(key, false);
+      }
+    },
+    [auth, busySlugs, confirmDialog, markBusy, toast, refreshData],
+  );
+
+  /** 一键启停技能（仅自建可写技能走真停用/启用；市场技能明确区分卸载）。 */
   const toggleSkillEnabled = useCallback(
     async (item: StoreSkillItem, nextChecked: boolean): Promise<boolean> => {
       if (!auth) return false;
@@ -578,7 +785,7 @@ export function SkillsWorkspaceView({
         return installMarketplaceSkill(item);
       }
 
-      // 本地可写技能 → 直接 PUT agentIds
+      // 本地可写技能 → 直接 PUT agentIds（真正停用/启用）
       if (item.writable && !item.isHub) {
         const prevEnabled = item.enabled;
         markBusy(key, true);
@@ -591,6 +798,7 @@ export function SkillsWorkspaceView({
               : [defaultAgentId]
             : [];
           await api.updateSkill(auth, item.slug, { agentIds: nextAgentIds });
+          notifySkillsCatalogChanged();
           toast(
             nextChecked ? `已启用技能「${item.displayName}」` : `已停用技能「${item.displayName}」`,
             "success",
@@ -608,33 +816,17 @@ export function SkillsWorkspaceView({
         }
       }
 
-      // 市场已安装技能 → 停用走卸载，重新开启走静默重装
+      // 市场已安装技能 → 明确走卸载确认闭环，重新开启走安装
       if (item.isHub) {
-        markBusy(key, true);
         if (!nextChecked) {
-          setOptimisticEnabled((prev) => ({ ...prev, [key]: false }));
-          setOptimisticInstalled((prev) => ({ ...prev, [key]: false }));
-          try {
-            await api.uninstallMarketplace(auth, item.slug);
-            toast(`已停用市场技能「${item.displayName}」`, "success");
-            return true;
-          } catch (e) {
-            setOptimisticEnabled((prev) => ({ ...prev, [key]: true }));
-            setOptimisticInstalled((prev) => ({ ...prev, [key]: true }));
-            toast(apiErrorMessage(e, "停用失败"), "error");
-            return false;
-          } finally {
-            markBusy(key, false);
-          }
-        } else {
-          markBusy(key, false);
-          return installMarketplaceSkill(item);
+          return uninstallMarketplaceSkill(item);
         }
+        return installMarketplaceSkill(item);
       }
 
       return false;
     },
-    [auth, busySlugs, installMarketplaceSkill, markBusy, agents, toast],
+    [auth, busySlugs, installMarketplaceSkill, uninstallMarketplaceSkill, markBusy, agents, toast],
   );
 
   /** 首页卡片右侧 `+` / `✓` 快捷按钮动作（零弹窗直装/启用）。 */
@@ -665,6 +857,7 @@ export function SkillsWorkspaceView({
       if (!ok) return false;
       try {
         await api.deleteSkill(auth, item.slug);
+        notifySkillsCatalogChanged();
         toast(`已删除技能「${item.displayName}」`, "success");
         refreshData();
         return true;
@@ -681,6 +874,7 @@ export function SkillsWorkspaceView({
       if (!auth || typeof api.archiveSkill !== "function") return;
       try {
         await api.archiveSkill(auth, item.slug, "manual_archive");
+        notifySkillsCatalogChanged();
         toast(`已收纳技能「${item.displayName}」，随时可在已归档技能中恢复`, "success");
         refreshData();
       } catch (e) {
@@ -689,6 +883,58 @@ export function SkillsWorkspaceView({
     },
     [auth, toast, refreshData],
   );
+
+  const renderReadyGuidanceBanner = () => {
+    if (!readyGuidance) return null;
+    const { slug, displayName, kind } = readyGuidance;
+    return (
+      <Alert
+        tone="info"
+        density="compact"
+        data-testid="skill-ready-guidance-banner"
+        onDismiss={() => setReadyGuidance(null)}
+        action={
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onAskInChat && (
+              <Button
+                size="sm"
+                variant="primary"
+                data-testid="skill-ready-try-in-chat-btn"
+                onClick={() => {
+                  trySkillInChat(slug, displayName);
+                  setReadyGuidance(null);
+                }}
+              >
+                <Play size={12} strokeWidth={2.2} className="fill-current" aria-hidden="true" />
+                <span>去对话里试试</span>
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                setSelectedItemId(slug.toLowerCase());
+                setReadyGuidance(null);
+              }}
+            >
+              查看详情
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-0.5">
+          <div className="font-medium">
+            {kind === "created"
+              ? `新技能「${displayName}」已创建并启用`
+              : `技能「${displayName}」已安装并启用`}
+          </div>
+          <p className="text-caption opacity-90">
+            对话中会自动触发，在聊天框键入 <code className="font-mono">/{slug}</code> 或点击「+」菜单也可手动指定使用。
+          </p>
+        </div>
+      </Alert>
+    );
+  };
 
   const renderManageMenu = (trigger: "home" | "mine") => (
     <DropdownMenu modal={false}>
@@ -888,6 +1134,8 @@ export function SkillsWorkspaceView({
           </div>
         )}
 
+        {renderReadyGuidanceBanner()}
+
         {visibleMyItems.length === 0 ? (
           <div className="oc-skill-store-card py-8">
             <EmptyState
@@ -923,54 +1171,140 @@ export function SkillsWorkspaceView({
           >
             {visibleMyItems.map((item) => {
               const busy = busySlugs.has(item.id);
-              const canSwitch = item.writable || item.isHub;
+              const isWritableLocal = item.writable && !item.isHub;
               return (
                 <li
                   key={item.id}
                   data-my-skill-card={item.slug}
                   data-interactive="true"
-                  className="oc-skill-store-card flex items-center gap-3.5 px-4 py-3.5"
+                  className={cn(
+                    "oc-skill-store-card flex flex-col gap-2.5 px-4 py-3.5",
+                    item.isRevoked && "border-danger/35",
+                    item.isUnlisted && "border-warning/35",
+                  )}
                 >
-                  <button
-                    type="button"
-                    onClick={() => setSelectedItemId(item.id)}
-                    aria-haspopup="dialog"
-                    aria-label={`查看 ${item.displayName}`}
-                    className="flex min-w-0 flex-1 items-center gap-3.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-xl"
-                  >
-                    <SkillAppIcon skill={item.metaInput} size="md" />
-                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="truncate text-title font-semibold leading-snug tracking-tight text-fg">
-                        {item.displayName}
-                      </span>
-                      <span className="line-clamp-2 text-meta leading-relaxed text-muted">
-                        {item.summary}
-                      </span>
-                    </span>
-                  </button>
-
-                  <div className="shrink-0 pl-1">
-                    {canSwitch ? (
-                      <Switch
-                        checked={item.enabled}
-                        disabled={busy}
-                        onCheckedChange={(checked) => void toggleSkillEnabled(item, checked)}
-                        aria-label={item.enabled ? `停用 ${item.displayName}` : `启用 ${item.displayName}`}
-                        className="oc-skill-emerald-switch"
-                      />
-                    ) : (
-                      <Tooltip content="系统内置技能，默认可用" side="left">
-                        <span className="inline-flex items-center">
-                          <Switch
-                            checked={item.enabled}
-                            disabled
-                            aria-label={`${item.displayName}（系统内置）`}
-                            className="oc-skill-emerald-switch"
-                          />
+                  <div className="flex items-center gap-3.5">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedItemId(item.id)}
+                      aria-haspopup="dialog"
+                      aria-label={`查看 ${item.displayName}`}
+                      className="flex min-w-0 flex-1 items-center gap-3.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-xl"
+                    >
+                      <SkillAppIcon skill={item.metaInput} size="md" />
+                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-title font-semibold leading-snug tracking-tight text-fg">
+                            {item.displayName}
+                          </span>
+                          {item.hasUpdate && (
+                            <span
+                              data-testid={`skill-update-badge-${item.slug}`}
+                              className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-accent/30 bg-accent-soft px-2 py-0.5 text-micro font-medium text-accent"
+                            >
+                              <ArrowUpCircle size={10} strokeWidth={2} aria-hidden="true" />
+                              <span>
+                                有新版本{item.latestVersion ? ` v${item.latestVersion}` : ""}
+                              </span>
+                            </span>
+                          )}
+                          {item.isRemovedFromStore && (
+                            <span
+                              data-testid={`skill-listing-warning-badge-${item.slug}`}
+                              className={cn(
+                                "inline-flex shrink-0 items-center gap-0.5 rounded-full border px-2 py-0.5 text-micro font-medium",
+                                item.isRevoked
+                                  ? "border-danger/30 bg-danger-soft text-danger"
+                                  : "border-warning/30 bg-warning-soft text-warning",
+                              )}
+                            >
+                              <AlertTriangle size={10} strokeWidth={2} aria-hidden="true" />
+                              <span>{item.isRevoked ? "已撤销" : "已下架"}</span>
+                            </span>
+                          )}
                         </span>
-                      </Tooltip>
-                    )}
+                        <span className="line-clamp-2 text-meta leading-relaxed text-muted">
+                          {item.summary}
+                        </span>
+                      </span>
+                    </button>
+
+                    <div className="flex shrink-0 items-center gap-1.5 pl-1">
+                      {isWritableLocal ? (
+                        <Switch
+                          checked={item.enabled}
+                          disabled={busy}
+                          onCheckedChange={(checked) => void toggleSkillEnabled(item, checked)}
+                          aria-label={item.enabled ? `停用 ${item.displayName}` : `启用 ${item.displayName}`}
+                          className="oc-skill-emerald-switch"
+                        />
+                      ) : item.isHub ? (
+                        <>
+                          {item.hasUpdate && (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              disabled={busy}
+                              data-testid={`skill-update-btn-${item.slug}`}
+                              aria-label={`更新 ${item.displayName}`}
+                              onClick={() => void upgradeMarketplaceSkill(item)}
+                              className="h-7 gap-1 rounded-full px-2.5 text-caption"
+                            >
+                              {busy ? <Spinner size={12} /> : <ArrowUpCircle size={12} aria-hidden="true" />}
+                              <span>更新</span>
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={busy}
+                            data-testid={`my-skill-uninstall-${item.slug}`}
+                            aria-label={`卸载 ${item.displayName}`}
+                            onClick={() => void uninstallMarketplaceSkill(item)}
+                            className={cn(
+                              "h-7 gap-1 rounded-full px-2.5 text-caption",
+                              item.isRemovedFromStore
+                                ? "border-danger/35 text-danger hover:bg-danger-soft/70 hover:text-danger"
+                                : "text-muted hover:text-danger",
+                            )}
+                          >
+                            {busy ? <Spinner size={12} /> : <Trash2 size={12} aria-hidden="true" />}
+                            <span>卸载</span>
+                          </Button>
+                        </>
+                      ) : (
+                        <Tooltip content="系统内置技能，默认可用" side="left">
+                          <span className="inline-flex items-center">
+                            <Switch
+                              checked={item.enabled}
+                              disabled
+                              aria-label={`${item.displayName}（系统内置）`}
+                              className="oc-skill-emerald-switch"
+                            />
+                          </span>
+                        </Tooltip>
+                      )}
+                    </div>
                   </div>
+
+                  {item.isRemovedFromStore && (
+                    <div
+                      data-testid={`skill-listing-warning-${item.slug}`}
+                      className={cn(
+                        "flex items-center gap-2 rounded-xl border px-3 py-1.5 text-caption",
+                        item.isRevoked
+                          ? "border-danger/25 bg-danger-soft/60 text-danger"
+                          : "border-warning/25 bg-warning-soft/60 text-warning",
+                      )}
+                    >
+                      <AlertTriangle size={13} strokeWidth={1.9} className="shrink-0" aria-hidden="true" />
+                      <span className="min-w-0 flex-1">
+                        {item.isRevoked
+                          ? "该技能已被管理员撤销（可能存在安全或合规风险），建议立即卸载。"
+                          : "该技能已被作者下架，不再提供更新与维护，建议评估后卸载。"}
+                      </span>
+                    </div>
+                  )}
                 </li>
               );
             })}
@@ -991,6 +1325,7 @@ export function SkillsWorkspaceView({
             auth={auth}
             skill={toDetailSkillSummary(selectedItem)}
             marketplaceCard={selectedItem.marketplaceCard}
+            installedRecord={selectedItem.installedRecord}
             isInstalled={selectedItem.installed}
             agents={agents}
             open={Boolean(selectedItem)}
@@ -998,9 +1333,14 @@ export function SkillsWorkspaceView({
             onChanged={refreshData}
             onAskInChat={onAskInChat}
             onInstall={() => installMarketplaceSkill(selectedItem)}
+            onUpgrade={
+              selectedItem.hasUpdate
+                ? () => upgradeMarketplaceSkill(selectedItem)
+                : undefined
+            }
             onUninstall={
               selectedItem.isHub && selectedItem.installed
-                ? () => toggleSkillEnabled(selectedItem, false)
+                ? () => uninstallMarketplaceSkill(selectedItem)
                 : undefined
             }
             onOpenEditor={
@@ -1048,8 +1388,16 @@ export function SkillsWorkspaceView({
             auth={auth}
             open={createOpen}
             onClose={() => setCreateOpen(false)}
-            onCreated={() => {
+            onAskInChat={onAskInChat}
+            onCreated={(created) => {
               setCreateOpen(false);
+              if (created) {
+                const title =
+                  skillDisplayTitle({ name: created.slug, description: created.description }).title ||
+                  created.slug;
+                setReadyGuidance({ slug: created.slug, displayName: title, kind: "created" });
+                setSubView("mine");
+              }
               refreshData();
             }}
           />
@@ -1063,7 +1411,10 @@ export function SkillsWorkspaceView({
               auth={auth}
               agentId={agents[0]?.id ?? "main"}
               initialTab="skills"
-              onRestored={refreshData}
+              onRestored={() => {
+                notifySkillsCatalogChanged();
+                refreshData();
+              }}
             />
           </LazyBoundary>
         )}
@@ -1193,6 +1544,8 @@ export function SkillsWorkspaceView({
             </Alert>
           )}
 
+          {renderReadyGuidanceBanner()}
+
           {/* 顶部独立入口卡：`[ + ] 我的技能`（参考图 1） */}
           <button
             type="button"
@@ -1217,6 +1570,24 @@ export function SkillsWorkspaceView({
               <span className="truncate text-meta text-muted">使用过和我创建的技能</span>
             </span>
             <span className="flex shrink-0 items-center gap-1.5 text-muted">
+              {!loading && mineWarningCount > 0 && (
+                <span
+                  data-testid="my-skills-warning-count"
+                  className="inline-flex items-center gap-0.5 rounded-full bg-danger-soft px-2 py-0.5 text-caption font-medium tabular-nums text-danger"
+                >
+                  <AlertTriangle size={11} aria-hidden="true" />
+                  <span>{mineWarningCount} 需关注</span>
+                </span>
+              )}
+              {!loading && mineUpdateCount > 0 && (
+                <span
+                  data-testid="my-skills-update-count"
+                  className="inline-flex items-center gap-0.5 rounded-full bg-accent-soft px-2 py-0.5 text-caption font-medium tabular-nums text-accent"
+                >
+                  <ArrowUpCircle size={11} aria-hidden="true" />
+                  <span>{mineUpdateCount} 可更新</span>
+                </span>
+              )}
               {!loading && (
                 <span
                   data-testid="my-skills-count"

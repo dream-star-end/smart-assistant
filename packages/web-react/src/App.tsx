@@ -502,7 +502,7 @@ export function App() {
   selectedSessionIdRef.current = activeId;
 
   const composerSend = useComposerSend({
-    activeId, authorizeSwitch, agent, applyCollabDoc: modelCollab.applyCollabDoc, auth, authRef,
+    activeExpertTeam, activeId, authorizeSwitch, agent, applyCollabDoc: modelCollab.applyCollabDoc, auth, authRef,
     boardOpen: boardOpen || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || marketOpen, collabAsDefault: modelCollab.collabAsDefault,
     collabEpochRef: modelCollab.collabEpochRef, collabUi: modelCollab.collabUi,
     promoteDraftCollab: modelCollab.promoteDraftCollab, contextTier, demo, draftProjectId,
@@ -648,11 +648,6 @@ export function App() {
       setAgent(nextAgent);
       setActiveExpertTeam(teamPreset ?? null);
       setChatError(null);
-      if (teamPreset?.collabMode === "swarm") {
-        if (swarmSupported && !swarmMode) setSwarmMode(true, { persistDefault: false });
-      } else if (teamPreset?.collabMode === "team") {
-        if (!demo) modelCollab.setCollabMode("team");
-      }
       setBoardOpen(false);
       const activeEntry = activeId ? sessions.find((s) => s.id === activeId) : undefined;
       const hasHistory = Boolean(activeEntry && activeEntry.messageCount > 0);
@@ -667,24 +662,18 @@ export function App() {
       }
     },
     [
-      activeId, agent.id, chat, demo, modelCollab, newSession, overlays,
-      sessions, setBoardOpen, setDraftProject, setSwarmMode, swarmMode, swarmSupported,
+      activeId, agent.id, chat, demo, newSession, overlays,
+      sessions, setBoardOpen, setDraftProject,
     ],
   );
 
   const handleClearExpert = useCallback(() => {
-    const prevTeam = activeExpertTeam;
     setActiveExpertTeam(null);
-    if (prevTeam?.collabMode === "swarm" && swarmMode) {
-      setSwarmMode(false, { persistDefault: false });
-    } else if (prevTeam?.collabMode === "team" && !demo) {
-      modelCollab.setCollabMode("solo");
-    }
     if (agent.id !== DEFAULT_AGENT.id) {
       if (!demo && activeId) chat.switchAgent(activeId, DEFAULT_AGENT.id);
       setAgent(DEFAULT_AGENT);
     }
-  }, [activeExpertTeam, activeId, agent.id, chat, demo, modelCollab, setSwarmMode, swarmMode]);
+  }, [activeId, agent.id, chat, demo]);
 
   const paneSync = useDetailPaneSync({
     activeId, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, marketOpen, projectHome, demo, auth, agentId: agent.id,

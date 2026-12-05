@@ -10,6 +10,7 @@ import {
   isServiceTier,
   modelHistorySemanticRole,
   modelHistorySemanticText,
+  sanitizeExpertTeamPayload,
   type GoalStateSnapshot,
 } from "@openclaude/protocol";
 import type { AccessClaims } from "../../auth/jwt.js";
@@ -111,7 +112,7 @@ export function isValidatedAnnotatedImageInbound(frame: Record<string, unknown>)
 
 const PQ_EXECUTION_KEYS = [
   "agentId", "model", "modelSwitchId", "modelSwitchConsent", "effortLevel", "teamMode",
-  "swarmMode", "collabMode", "advisorModel", "collabConfigVersion", "contextTier", "serviceTier",
+  "swarmMode", "collabMode", "advisorModel", "collabConfigVersion", "expertTeam", "contextTier", "serviceTier",
 ];
 
 function parsePromptQueueOwner(owner: unknown): PromptQueueDispatchRequest["owner"] | null {
@@ -171,6 +172,7 @@ function validatePromptQueueExecutionOptions(raw: Record<string, unknown>): bool
   if (raw.collabMode !== undefined && !isCollaborationMode(raw.collabMode)) return false;
   if (raw.advisorModel !== undefined && typeof raw.advisorModel !== "string") return false;
   if (raw.collabConfigVersion !== undefined && typeof raw.collabConfigVersion !== "string") return false;
+  if (raw.expertTeam !== undefined && sanitizeExpertTeamPayload(raw.expertTeam) === undefined) return false;
   if (raw.contextTier !== undefined && !isCursorContextTier(raw.contextTier)) return false;
   if (raw.serviceTier !== undefined && raw.serviceTier !== null && !isServiceTier(raw.serviceTier)) {
     return false;
@@ -192,6 +194,10 @@ function buildPromptQueueExecution(
   if (isCollaborationMode(raw.collabMode)) out.collabMode = raw.collabMode;
   if (typeof raw.advisorModel === "string") out.advisorModel = raw.advisorModel;
   if (typeof raw.collabConfigVersion === "string") out.collabConfigVersion = raw.collabConfigVersion;
+  if (raw.expertTeam !== undefined) {
+    const safeExpertTeam = sanitizeExpertTeamPayload(raw.expertTeam);
+    if (safeExpertTeam) out.expertTeam = safeExpertTeam;
+  }
   if (isCursorContextTier(raw.contextTier)) out.contextTier = raw.contextTier;
   if (raw.serviceTier === null || isServiceTier(raw.serviceTier)) out.serviceTier = raw.serviceTier;
   return out;

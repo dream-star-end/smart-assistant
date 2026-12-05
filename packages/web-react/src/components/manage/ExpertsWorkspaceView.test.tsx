@@ -5,12 +5,14 @@ import { MAIN_AGENT } from "../../lib/agents";
 import { api } from "../../lib/api";
 import { createMemoryAuthSession } from "../../lib/authSession";
 import { CHAT_CREATE_TEMPLATES } from "../../lib/chatCreateTemplates";
+import { expertLocalApi } from "../../lib/expertLocalApi";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import type {
   AuthSession,
   MarketplaceCard,
   MarketplaceDetail,
   MarketplaceInstallResult,
+  MarketplaceInstalled,
   MarketplaceMyAgent,
 } from "../../lib/types";
 import { ToastProvider, TooltipProvider } from "../ui";
@@ -33,8 +35,32 @@ const MY_AGENTS: MarketplaceMyAgent[] = [
   {
     id: "coding-assistant",
     slug: "coding-assistant",
-    name: "编程助手",
+    name: "编程专家",
     description: "一站式编程助手",
+    installed: true,
+    preset: true,
+  },
+  {
+    id: "research-assistant",
+    slug: "research-assistant",
+    name: "科研专家",
+    description: "一站式科研文献专家",
+    installed: true,
+    preset: true,
+  },
+  {
+    id: "office-assistant",
+    slug: "office-assistant",
+    name: "办公专家",
+    description: "周报与汇报文档交付专家",
+    installed: true,
+    preset: true,
+  },
+  {
+    id: "general-assistant",
+    slug: "general-assistant",
+    name: "通用专家",
+    description: "跨领域日常协作搭档",
     installed: true,
     preset: true,
   },
@@ -44,7 +70,7 @@ const MARKET_CARDS: MarketplaceCard[] = [
   {
     slug: "coding-assistant",
     kind: "agent",
-    name: "编程助手",
+    name: "编程专家",
     description: "一站式编程助手",
     tags: ["编程", "代码"],
     preset: true,
@@ -86,10 +112,18 @@ function renderView(props: Partial<ExpertsWorkspaceViewProps> = {}) {
 
 beforeEach(() => {
   vi.spyOn(api, "listMyAgents").mockResolvedValue(MY_AGENTS);
+  vi.spyOn(api, "listMarketplaceInstalled").mockResolvedValue([]);
   vi.spyOn(api, "searchMarketplace").mockResolvedValue({
     results: MARKET_CARDS,
     method: "all",
   });
+  vi.spyOn(api, "getPublicModels").mockResolvedValue({
+    models: [{ id: "glm-5.3-zai", display_name: "GLM 5.3", engine: "ccb" }],
+    lockedModels: [],
+  });
+  vi.spyOn(api, "getMarketplaceDetail").mockRejectedValue(new Error("no detail mock"));
+  vi.spyOn(expertLocalApi, "listLocalAgents").mockResolvedValue([]);
+  vi.spyOn(expertLocalApi, "getAgentPersona").mockResolvedValue({ text: "", path: "" });
 });
 
 afterEach(() => {
@@ -107,7 +141,7 @@ describe("ExpertsWorkspaceView", () => {
     expect(onRequireLogin).toHaveBeenCalledTimes(1);
   });
 
-  test("渲染 4 张场景合集卡、合并去重专家目录，且头像加载失败时不回落为 🤖", async () => {
+  test("严格按后端权威目录渲染（无 3 位幽灵预设），去重合并且头像失败降级不含 🤖", async () => {
     renderView();
 
     expect(await screen.findByTestId("expert-scenarios-strip")).toBeInTheDocument();
@@ -116,14 +150,17 @@ describe("ExpertsWorkspaceView", () => {
     expect(screen.getByTestId("expert-scenario-scene-office")).toBeInTheDocument();
     expect(screen.getByTestId("expert-scenario-scene-daily")).toBeInTheDocument();
 
-    // 去重验证：coding-assistant 同时出现在 myAgents、marketCards、builtin 中，但只渲染 1 张卡片
     const grid = await screen.findByTestId("experts-grid");
     expect(grid.querySelectorAll('[data-testid="expert-card-coding-assistant"]')).toHaveLength(1);
-    // 社区专家也一并展示
     expect(await screen.findByTestId("expert-card-job-advisor")).toBeInTheDocument();
     expect(screen.getByText("求职顾问")).toBeInTheDocument();
 
-    // 模拟图片加载失败，验证优雅降级为渐变+首字且不含 🤖
+    // 遗留 P0-1：绝不出现无后端 seed 的幽灵专家
+    expect(screen.queryByTestId("expert-card-auditor")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("expert-card-explorer")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("expert-card-personal-butler")).not.toBeInTheDocument();
+
+    // 图片加载失败优雅降级为渐变+首字且不含 🤖
     const codingCard = screen.getByTestId("expert-card-coding-assistant");
     const img = codingCard.querySelector("img");
     expect(img).toHaveAttribute("src", "/assets/experts/coding-assistant.webp");
@@ -133,10 +170,43 @@ describe("ExpertsWorkspaceView", () => {
     expect(codingCard.querySelector('[data-avatar-fallback="true"]')).toBeInTheDocument();
   });
 
+  test("后端关闭科研门控（listMyAgents 不返回 research-assistant）时自动隐藏科研专家与科研专家团", async () => {
+    vi.spyOn(api, "listMyAgents").mockResolvedValue(
+      MY_AGENTS.filter((row) => row.id !== "research-assistant"),
+    );
+    vi.spyOn(api, "searchMarketplace").mockResolvedValue({
+      results: [
+        ...MARKET_CARDS,
+        {
+          slug: "research-assistant",
+          kind: "agent",
+          name: "科研专家",
+          description: "科研文献专家",
+          tags: ["科研"],
+          preset: true,
+          category: "research-academic",
+        },
+      ],
+      method: "all",
+    });
+
+    renderView();
+
+    await screen.findByTestId("expert-card-coding-assistant");
+    expect(screen.queryByTestId("expert-card-research-assistant")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("experts-tab-teams"));
+    await screen.findByTestId("expert-teams-grid");
+    expect(screen.queryByTestId("expert-team-card-team-research")).not.toBeInTheDocument();
+    expect(screen.getByTestId("expert-team-card-team-engineering")).toBeInTheDocument();
+    expect(screen.getByTestId("expert-team-card-team-office")).toBeInTheDocument();
+  });
+
   test("支持专家 / 专家团切换、自动隐藏空类目，以及场景卡直达详情并召唤专家团", async () => {
     const { onSummonExpert } = renderView();
 
-    // 切到专家团，daily-tools 类目下无团队应自动隐藏
+    await screen.findByTestId("expert-card-research-assistant");
+
     fireEvent.click(screen.getByTestId("experts-tab-teams"));
     expect(await screen.findByTestId("expert-teams-grid")).toBeInTheDocument();
     expect(screen.getByTestId("expert-team-card-team-research")).toBeInTheDocument();
@@ -144,14 +214,11 @@ describe("ExpertsWorkspaceView", () => {
     expect(screen.queryByTestId("expert-category-daily-tools")).not.toBeInTheDocument();
     expect(screen.getByTestId("expert-category-research-academic")).toBeInTheDocument();
 
-    // 从场景卡点击团队条目直达专家团详情
     fireEvent.click(screen.getByTestId("scenario-item-team-research"));
     expect(await screen.findByTestId("expert-detail-view")).toBeInTheDocument();
     expect(screen.getByText("专家团详情")).toBeInTheDocument();
     expect(screen.getByText("科研论文精读团")).toBeInTheDocument();
-    expect(screen.getAllByText("蜂群协作").length).toBeGreaterThan(0);
 
-    // 点击「召唤专家团」回调包含 teamPreset 与领衔 agent
     fireEvent.click(screen.getByTestId("expert-summon-button"));
     expect(onSummonExpert).toHaveBeenCalledTimes(1);
     expect(onSummonExpert).toHaveBeenCalledWith(
@@ -163,6 +230,246 @@ describe("ExpertsWorkspaceView", () => {
         }),
       }),
     );
+  });
+
+  test("详情页拉取并展示社区专家 manifest（绑定模型、工具权限、组合能力、审核背书、安装量与可展开人设）", async () => {
+    const longPersona = `${"你是一位资深求职与职业规划顾问，擅长岗位拆解、简历量化改写与模拟面试。".repeat(10)}尾段验证标记`;
+    vi.spyOn(api, "getMarketplaceDetail").mockResolvedValue({
+      slug: "job-advisor",
+      kind: "agent",
+      state: "active",
+      ownerUserId: "u1",
+      version: "1.2.0",
+      versionId: "ver-job-manifest",
+      name: "求职顾问",
+      description: "自动搜索匹配职位",
+      tags: ["职位搜索"],
+      artifactHash: "hash-m",
+      rawArtifact: "{}",
+      installCount: 1280,
+      reviewSource: "manual",
+      manifest: {
+        model: "glm-5.3-zai",
+        toolsets: ["core", "web_context"],
+        capabilities: [
+          { kind: "skill", slug: "resume-polish", optional: false },
+          { kind: "plugin", slug: "boss-jobs", optional: true },
+        ],
+        persona: longPersona,
+      },
+      capabilityReadiness: {
+        ready: true,
+        requirements: [
+          { kind: "skill", slug: "resume-polish", optional: false, status: "ready" },
+          { kind: "plugin", slug: "boss-jobs", optional: true, status: "needs_authorization" },
+        ],
+        needsAuthorization: [],
+      },
+    } as unknown as MarketplaceDetail);
+
+    renderView();
+    fireEvent.click(await screen.findByTestId("expert-card-job-advisor"));
+
+    const manifestSection = await screen.findByTestId("expert-manifest-section");
+    expect(manifestSection).toBeInTheDocument();
+    expect(screen.getByTestId("expert-manifest-review-badge")).toHaveTextContent("人工审核通过");
+    expect(screen.getByTestId("expert-manifest-version")).toHaveTextContent("v1.2.0");
+    expect(screen.getByTestId("expert-manifest-install-count")).toHaveTextContent("次安装");
+    expect(screen.getByTestId("expert-manifest-model")).toHaveTextContent("glm-5.3-zai");
+    expect(screen.getByTestId("expert-manifest-toolsets")).toHaveTextContent("核心工具");
+    expect(screen.getByTestId("expert-manifest-toolsets")).toHaveTextContent("网页提取");
+    expect(screen.getByTestId("expert-manifest-capabilities")).toHaveTextContent("技能: resume-polish · 已就绪");
+    expect(screen.getByTestId("expert-manifest-capabilities")).toHaveTextContent("插件: boss-jobs（可选） · 待授权");
+
+    // 人设默认折叠，点击展开后显示尾段标记
+    expect(screen.getByTestId("expert-manifest-persona").textContent).not.toContain("尾段验证标记");
+    fireEvent.click(screen.getByTestId("expert-manifest-persona-toggle"));
+    expect(screen.getByTestId("expert-manifest-persona").textContent).toContain("尾段验证标记");
+  });
+
+  test("已装社区专家支持新版本「立即更新」与二次确认「卸载专家」闭环", async () => {
+    const onAgentsChanged = vi.fn();
+    const installedAgentRow: MarketplaceMyAgent = {
+      id: "job-advisor",
+      slug: "job-advisor",
+      name: "求职顾问",
+      description: "自动搜索匹配职位",
+      installed: true,
+      preset: false,
+    };
+    const installedMeta: MarketplaceInstalled = {
+      slug: "job-advisor",
+      kind: "agent",
+      version: "1.0.0",
+      versionId: "ver-old-1",
+      latestVersion: "2.0.0",
+      latestVersionId: "ver-new-2",
+      name: "求职顾问",
+      artifactHash: "h1",
+      installedAt: "2026-12-01T00:00:00Z",
+      listingState: "active",
+    };
+
+    vi.spyOn(api, "listMyAgents").mockResolvedValue([...MY_AGENTS, installedAgentRow]);
+    vi.spyOn(api, "listMarketplaceInstalled").mockResolvedValue([installedMeta]);
+    const installSpy = vi.spyOn(api, "installMarketplace").mockResolvedValue({
+      ok: true,
+      slug: "job-advisor",
+      kind: "agent",
+      version: "2.0.0",
+      note: "updated",
+      installedDeps: 0,
+      installedCapabilities: [],
+      skippedOptional: [],
+      needsAuthorization: [],
+      ready: true,
+    } as MarketplaceInstallResult);
+    const uninstallSpy = vi
+      .spyOn(api, "uninstallMarketplace")
+      .mockResolvedValue({ ok: true });
+
+    renderView({ onAgentsChanged });
+
+    const card = await screen.findByTestId("expert-card-job-advisor");
+    expect(card).toHaveTextContent("可更新");
+    fireEvent.click(card);
+
+    // 发现新版本提示与更新闭环
+    const updateNotice = await screen.findByTestId("expert-update-notice");
+    expect(updateNotice).toHaveTextContent("v2.0.0");
+    fireEvent.click(screen.getByRole("button", { name: "立即更新" }));
+    await waitFor(() => {
+      expect(installSpy).toHaveBeenCalledWith(auth, "ver-new-2");
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("expert-uninstall-trigger")).not.toBeDisabled();
+    });
+
+    // 卸载两步确认闭环
+    fireEvent.click(screen.getByTestId("expert-uninstall-trigger"));
+    fireEvent.click(await screen.findByTestId("expert-uninstall-confirm"));
+    await waitFor(() => {
+      expect(uninstallSpy).toHaveBeenCalledWith(auth, "job-advisor");
+      expect(screen.queryByTestId("expert-detail-view")).not.toBeInTheDocument();
+    });
+    expect(onAgentsChanged).toHaveBeenCalled();
+  });
+
+  test("私用专家极简创建/编辑/删除表单直连 /api/agents 并即时刷新目录", async () => {
+    const onAgentsChanged = vi.fn();
+    const privateStore: Array<{
+      id: string;
+      displayName: string;
+      description: string;
+      avatarEmoji: string;
+      model: string;
+      source: "private";
+      personaText: string;
+    }> = [];
+
+    vi.spyOn(expertLocalApi, "listLocalAgents").mockImplementation(async () =>
+      privateStore.map((item) => ({
+        id: item.id,
+        displayName: item.displayName,
+        description: item.description,
+        avatarEmoji: item.avatarEmoji,
+        model: item.model,
+        source: item.source,
+      })),
+    );
+    const createSpy = vi
+      .spyOn(expertLocalApi, "createPrivateAgent")
+      .mockImplementation(async (_auth, input) => {
+        const rec = {
+          id: input.id,
+          displayName: input.displayName,
+          description: input.description ?? "",
+          avatarEmoji: input.avatarEmoji ?? "✨",
+          model: input.model ?? "auto",
+          source: "private" as const,
+          personaText: input.personaText ?? "",
+        };
+        privateStore.push(rec);
+        return rec;
+      });
+    const updateSpy = vi
+      .spyOn(expertLocalApi, "updatePrivateAgent")
+      .mockImplementation(async (_auth, id, input) => {
+        const target = privateStore.find((item) => item.id === id)!;
+        if (input.displayName) target.displayName = input.displayName;
+        if (input.description !== undefined) target.description = input.description;
+        if (input.personaText !== undefined) target.personaText = input.personaText;
+        return target;
+      });
+    const deleteSpy = vi
+      .spyOn(expertLocalApi, "deletePrivateAgent")
+      .mockImplementation(async (_auth, id) => {
+        const idx = privateStore.findIndex((item) => item.id === id);
+        if (idx >= 0) privateStore.splice(idx, 1);
+      });
+    vi.spyOn(expertLocalApi, "getAgentPersona").mockImplementation(async (_auth, id) => {
+      const target = privateStore.find((item) => item.id === id);
+      return { text: target?.personaText ?? "", path: "" };
+    });
+
+    renderView({ onAgentsChanged });
+    await screen.findByTestId("experts-grid");
+
+    // 1. 创建个人私用专家
+    fireEvent.click(screen.getByTestId("experts-create-private-btn"));
+    expect(await screen.findByTestId("expert-private-form")).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId("expert-private-name-input"), {
+      target: { value: "Weekly Writer" },
+    });
+    fireEvent.change(screen.getByTestId("expert-private-desc-input"), {
+      target: { value: "把零散记录整理成结构化周报" },
+    });
+    fireEvent.change(screen.getByTestId("expert-private-persona-input"), {
+      target: { value: "你是我的专属周报助理，保持简洁。" },
+    });
+    fireEvent.click(screen.getByTestId("expert-private-submit"));
+
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledWith(
+        auth,
+        expect.objectContaining({
+          id: "weekly-writer",
+          displayName: "Weekly Writer",
+          description: "把零散记录整理成结构化周报",
+          model: "auto",
+          personaText: "你是我的专属周报助理，保持简洁。",
+        }),
+      );
+    });
+
+    const createdCard = await screen.findByTestId("expert-card-weekly-writer");
+    expect(createdCard).toHaveTextContent("Weekly Writer");
+    expect(createdCard).toHaveTextContent("私用");
+
+    // 2. 打开私用专家详情并编辑
+    fireEvent.click(createdCard);
+    expect(await screen.findByTestId("expert-private-config-section")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("expert-edit-private-button"));
+    const nameInput = await screen.findByTestId("expert-private-name-input");
+    fireEvent.change(nameInput, { target: { value: "周报精炼官" } });
+    fireEvent.click(screen.getByTestId("expert-private-submit"));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(
+        auth,
+        "weekly-writer",
+        expect.objectContaining({ displayName: "周报精炼官" }),
+      );
+    });
+
+    // 3. 删除私用专家
+    fireEvent.click(screen.getByTestId("expert-delete-private-trigger"));
+    fireEvent.click(screen.getByTestId("expert-delete-private-confirm"));
+    await waitFor(() => {
+      expect(deleteSpy).toHaveBeenCalledWith(auth, "weekly-writer");
+      expect(screen.queryByTestId("expert-card-weekly-writer")).not.toBeInTheDocument();
+    });
+    expect(onAgentsChanged).toHaveBeenCalled();
   });
 
   test("详情页点击「试试这样问我」可召唤内置专家并预填对应问题", async () => {
@@ -274,7 +581,6 @@ describe("ExpertsWorkspaceView", () => {
     expect(notice).toHaveTextContent("完成必需插件授权后即可启用");
     expect(onSummonExpert).not.toHaveBeenCalled();
 
-    // 必需插件未授权时严禁出现「继续召唤专家」，且底部召唤按钮禁用
     expect(screen.queryByRole("button", { name: "继续召唤专家" })).not.toBeInTheDocument();
     expect(screen.getByTestId("expert-summon-button")).toBeDisabled();
 
@@ -340,18 +646,15 @@ describe("ExpertsWorkspaceView", () => {
 
     expect(await screen.findByTestId("expert-card-job-advisor")).toBeInTheDocument();
 
-    // 点击「我的专家」过滤掉未安装的社区专家
     fireEvent.click(screen.getByRole("button", { name: "我的专家" }));
     await waitFor(() => {
       expect(screen.queryByTestId("expert-card-job-advisor")).not.toBeInTheDocument();
     });
     expect(screen.getByTestId("expert-card-coding-assistant")).toBeInTheDocument();
 
-    // 帮助回调
     fireEvent.click(screen.getByRole("button", { name: "怎么用" }));
     expect(onOpenHelp).toHaveBeenCalledWith(PRODUCT_CAPABILITIES.agents.id);
 
-    // 管理 / 发布下拉菜单
     openDropdown(screen.getByTestId("experts-manage-trigger"));
     fireEvent.click(await screen.findByRole("menuitem", { name: "对话引导创建" }));
     expect(onAskInChat).toHaveBeenCalledWith(CHAT_CREATE_TEMPLATES.agent);

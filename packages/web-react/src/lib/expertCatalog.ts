@@ -1,3 +1,8 @@
+import {
+  type ExpertTeamPayload,
+  sanitizeExpertTeamPayload,
+} from "@openclaude/protocol/browser";
+
 export type ExpertCategoryId =
   | "coding-dev"
   | "research-academic"
@@ -99,6 +104,13 @@ const TONE_CYCLE: readonly ExpertAccentTone[] = [
   "teal",
 ];
 
+/**
+ * Pure display metadata enhancement layer for platform-seeded experts
+ * (avatars, taglines, capability tags, sample prompts).
+ *
+ * Authoritative availability MUST come from `/api/marketplace/my-agents` and
+ * `/api/agents`; never synthesize installed experts from this catalog alone.
+ */
 export const EXPERT_CATALOG: readonly ExpertDisplayMeta[] = [
   {
     slug: "main",
@@ -190,60 +202,6 @@ export const EXPERT_CATALOG: readonly ExpertDisplayMeta[] = [
     fallbackGradient: FALLBACK_GRADIENTS.teal,
     accentTone: "teal",
   },
-  {
-    slug: "auditor",
-    displayName: "审查专家",
-    nickname: "火眼眼",
-    avatarUrl: "/assets/experts/auditor.webp",
-    category: "coding-dev",
-    tagline: "以鹰眼标准审查代码与方案，在缺陷到达生产前精准拦截",
-    description:
-      "专注安全漏洞、并发竞态、边界退化、架构越界与逻辑漏洞审查，按严重度分级输出可验证的复现路径与最小修复建议。",
-    capabilities: ["代码审查", "质量把关", "安全体检", "边界核验"],
-    samplePrompts: [
-      "帮我逐文件审查这次改动，重点排查权限绕过、空指针、竞态和性能回退",
-      "对照这份接口设计文档，检查是否存在向后不兼容变更或遗漏的异常分支",
-      "帮我给上线前的核心支付链路做一轮风险清点，按 P0/P1/P2 给出核查清单",
-    ],
-    fallbackGradient: FALLBACK_GRADIENTS.rose,
-    accentTone: "rose",
-  },
-  {
-    slug: "explorer",
-    displayName: "探索专家",
-    nickname: "探索者",
-    avatarUrl: "/assets/experts/explorer.webp",
-    category: "research-academic",
-    tagline: "高速信息侦察与代码探索专家，先查明真相再做关键决策",
-    description:
-      "擅长在庞大代码库与多源公开资料中快速定位关键线索、绘制依赖关系图谱、交叉核验事实来源，为后续执行扫清盲区。",
-    capabilities: ["情报调研", "源码定位", "竞品拆解", "脉络梳理"],
-    samplePrompts: [
-      "帮我快速摸清这个系统的核心调用链路，列出关键入口文件和数据流向",
-      "调研市面上 5 款同类产品在定价和核心体验上的差异，整理成对比矩阵",
-      "沿着这个配置项在仓库里全量追踪它的默认值、覆盖来源和所有消费点",
-    ],
-    fallbackGradient: FALLBACK_GRADIENTS.violet,
-    accentTone: "violet",
-  },
-  {
-    slug: "personal-butler",
-    displayName: "个人管家",
-    nickname: "大总管",
-    avatarUrl: "/assets/experts/personal-butler.webp",
-    category: "daily-tools",
-    tagline: "贴心细致的个人事务管家，统筹日程、行程、清单与生活决策",
-    description:
-      "帮你管理日常待办、差旅行程、学习计划与长期习惯追踪，擅长把琐碎事项排程有序，并在关键节点主动提醒取舍。",
-    capabilities: ["日程规划", "差旅行程", "清单统筹", "生活参谋"],
-    samplePrompts: [
-      "帮我规划一次 4 天 3 晚的 Kyoto 自由行，兼顾路线顺畅、美食预订和节奏松弛",
-      "把我本周的工作截止项和个人安排排成一份张弛有度的时间块计划表",
-      "我要筹备一场 15 人的家庭聚餐，帮我列一份采购清单、预算表和提前准备节奏",
-    ],
-    fallbackGradient: FALLBACK_GRADIENTS.amber,
-    accentTone: "amber",
-  },
 ];
 
 export const EXPERT_TEAMS: readonly ExpertTeamPreset[] = [
@@ -254,9 +212,9 @@ export const EXPERT_TEAMS: readonly ExpertTeamPreset[] = [
     avatarUrl: "/assets/experts/team-research.webp",
     category: "research-academic",
     description:
-      "由科研专家牵头，联动探索专家与审查专家并行检索、精读原文并交叉核验引用与方法学严谨性，端到端产出高可信研究综述。",
-    capabilities: ["并行检索", "交叉核验", "综述成稿", "蜂群协作"],
-    memberSlugs: ["research-assistant", "auditor", "explorer"],
+      "由科研专家牵头，联动通用专家与办公专家分工检索、精读对比并产出结构化文献综述与可交付报告。",
+    capabilities: ["并行检索", "交叉核验", "综述成稿", "专家团协作"],
+    memberSlugs: ["research-assistant", "general-assistant", "office-assistant"],
     collabMode: "swarm",
     samplePrompts: [
       "围绕「大模型推理加速」近两年顶会论文，分工检索、精读方法并输出带溯源引用的对比综述",
@@ -264,7 +222,7 @@ export const EXPERT_TEAMS: readonly ExpertTeamPreset[] = [
       "针对我的开题方向，并行梳理国内外研究现状、技术瓶颈和 3 个可落地的创新切入点",
     ],
     systemHint:
-      "启用「科研论文精读团」蜂群协作：由科研专家统筹综述结构，探索专家负责多源文献线索扩展，审查专家独立核验方法学假设与引用接地。",
+      "启用「科研论文精读团」协作：由科研专家统筹文献检索、证据分级与方法学批判，委派通用专家提炼观点差异与结构大纲，委派办公专家整理最终可交付文档与表格。",
   },
   {
     id: "team-engineering",
@@ -273,9 +231,9 @@ export const EXPERT_TEAMS: readonly ExpertTeamPreset[] = [
     avatarUrl: "/assets/experts/team-engineering.webp",
     category: "coding-dev",
     description:
-      "编程专家、探索专家与审查专家协同作战：先由探索专家摸清仓库脉络，再并行推进实现与自审，确保复杂需求一次交付到位。",
-    capabilities: ["并行研发", "脉络探索", "上线把关", "蜂群协作"],
-    memberSlugs: ["coding-assistant", "explorer", "auditor"],
+      "编程专家领衔，协同通用专家与全能助手分工拆解需求、推进代码实现与边界验证，确保复杂需求一次交付到位。",
+    capabilities: ["并行研发", "方案拆解", "上线把关", "专家团协作"],
+    memberSlugs: ["coding-assistant", "general-assistant", "main"],
     collabMode: "swarm",
     samplePrompts: [
       "帮我端到端交付这个跨前后端的新功能：先摸清现有架构，再分工实现并通过审查与测试",
@@ -283,7 +241,7 @@ export const EXPERT_TEAMS: readonly ExpertTeamPreset[] = [
       "帮我对这个老旧模块做渐进式重构：拆分职责、补齐测试，并逐项做上线前审查",
     ],
     systemHint:
-      "启用「全栈研发攻坚团」蜂群协作：探索专家先行绘制代码上下文，编程专家负责精确实现与测试，审查专家对 diff 进行安全与边界复核。",
+      "启用「全栈研发攻坚团」协作：由编程专家牵头分析代码上下文、负责精确实现与测试验证，按需委派通用专家梳理设计方案与边界清单，交付前执行严格复核。",
   },
   {
     id: "team-office",
@@ -302,7 +260,7 @@ export const EXPERT_TEAMS: readonly ExpertTeamPreset[] = [
       "围绕新品发布筹备全套对外材料：核心卖点梳理、新闻通稿与内部宣讲提纲",
     ],
     systemHint:
-      "启用「商业研报办公团」团队协作：科研专家负责事实与数据核查，通用专家打磨叙事与表达，办公专家统筹最终文档、表格与 PPT 成品交付。",
+      "启用「商业研报办公团」团队协作：由办公专家统筹最终文档、表格与 PPT 成品交付，按需委派科研专家完成事实与数据核查、通用专家打磨叙事结构与表达。",
   },
   {
     id: "team-review",
@@ -311,9 +269,9 @@ export const EXPERT_TEAMS: readonly ExpertTeamPreset[] = [
     avatarUrl: "/assets/experts/team-review.webp",
     category: "coding-dev",
     description:
-      "审查专家与编程专家双人互审机制：审查专家负责深挖安全、边界与架构隐患，编程专家即时落地最小修复并补齐回归测试。",
-    capabilities: ["红蓝互审", "漏洞拦截", "回归测试", "团队协作"],
-    memberSlugs: ["auditor", "coding-assistant"],
+      "编程专家领衔、通用专家协同复核：深挖安全、并发与边界缺陷，按严重度分级输出修复补丁并补齐回归测试。",
+    capabilities: ["深度审计", "漏洞拦截", "回归测试", "团队协作"],
+    memberSlugs: ["coding-assistant", "general-assistant"],
     collabMode: "team",
     samplePrompts: [
       "对当前分支的 PR 做一轮严格代码审计，标出所有阻断级问题并直接给出修复补丁与测试",
@@ -321,7 +279,7 @@ export const EXPERT_TEAMS: readonly ExpertTeamPreset[] = [
       "审阅这段高频核心逻辑的并发安全性与内存开销，完成优化并给出压测验证",
     ],
     systemHint:
-      "启用「代码质量审计团」团队协作：审查专家按严重度列出全部缺陷与复现路径，编程专家负责修复并补齐验证证据。",
+      "启用「代码质量审计团」团队协作：由编程专家领衔逐项排查安全、并发与边界缺陷并落地最小修复与测试，委派通用专家交叉梳理风险分级与验收清单，必要时发起独立审查。",
   },
 ];
 
@@ -332,7 +290,7 @@ export const EXPERT_SCENARIOS: readonly ExpertScenarioCollection[] = [
     subtitle: "文献检索、论文精读与严谨溯源",
     backdropUrl: "/assets/experts/scene-research.webp",
     themeClass: "expert-scene--research",
-    itemSlugs: ["research-assistant", "explorer", "team:team-research"],
+    itemSlugs: ["research-assistant", "general-assistant", "team:team-research"],
   },
   {
     id: "scene-coding",
@@ -340,7 +298,7 @@ export const EXPERT_SCENARIOS: readonly ExpertScenarioCollection[] = [
     subtitle: "源码理解、功能研发与代码审计",
     backdropUrl: "/assets/experts/scene-coding.webp",
     themeClass: "expert-scene--coding",
-    itemSlugs: ["coding-assistant", "auditor", "team:team-engineering"],
+    itemSlugs: ["coding-assistant", "team:team-engineering", "team:team-review"],
   },
   {
     id: "scene-office",
@@ -353,10 +311,10 @@ export const EXPERT_SCENARIOS: readonly ExpertScenarioCollection[] = [
   {
     id: "scene-daily",
     title: "日常全能",
-    subtitle: "事务统筹、灵感协作与质量把关",
+    subtitle: "事务统筹、灵感协作与文档交付",
     backdropUrl: "/assets/experts/scene-daily.webp",
     themeClass: "expert-scene--daily",
-    itemSlugs: ["main", "personal-butler", "team:team-review"],
+    itemSlugs: ["main", "general-assistant", "office-assistant"],
   },
 ];
 
@@ -423,6 +381,43 @@ export function normalizeExpertCategory(raw?: string | null): ExpertCategoryId {
 export function resolveExpertTeam(idOrRef: string): ExpertTeamPreset | undefined {
   const normalized = idOrRef.replace(/^team:/, "").trim();
   return TEAM_MAP.get(normalized);
+}
+
+/**
+ * Filter preset expert teams against authoritative available agent slugs:
+ * - Hide any team whose lead expert (`memberSlugs[0]`) is unavailable (e.g. research disabled).
+ * - Strip unavailable non-lead members so team cards never advertise unseeded/gated agents.
+ */
+export function resolveAvailableExpertTeams(
+  availableSlugs: ReadonlySet<string>,
+): ExpertTeamPreset[] {
+  const out: ExpertTeamPreset[] = [];
+  for (const team of EXPERT_TEAMS) {
+    const leadSlug = team.memberSlugs[0];
+    if (!leadSlug || !availableSlugs.has(leadSlug)) continue;
+    const filteredMembers = team.memberSlugs.filter((slug) => availableSlugs.has(slug));
+    if (filteredMembers.length === 0) continue;
+    out.push({
+      ...team,
+      memberSlugs: filteredMembers,
+    });
+  }
+  return out;
+}
+
+/** Build the sanitized wire payload for an active expert team turn. */
+export function buildExpertTeamWirePayload(
+  team: ExpertTeamPreset,
+  leadAgentId?: string,
+): ExpertTeamPayload | undefined {
+  return sanitizeExpertTeamPayload({
+    id: team.id,
+    name: team.name,
+    leadAgentId: leadAgentId?.trim() || team.memberSlugs[0],
+    memberSlugs: [...team.memberSlugs],
+    collabMode: team.collabMode,
+    systemHint: team.systemHint,
+  });
 }
 
 export function resolveExpertAvatarUrl(slug: string): string {

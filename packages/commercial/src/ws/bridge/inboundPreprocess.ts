@@ -9,6 +9,7 @@ import {
   isZcodeEngineModel,
   newTraceId,
   parseTraceIdCandidate,
+  sanitizeExpertTeamPayload,
   type TraceIdIssue,
 } from "@openclaude/protocol";
 import { backfillDispatchTraceId } from "../../dispatch/turnDispatchStore.js";
@@ -89,13 +90,22 @@ function sanitizeInboundMessageObject(
   isCronOriginDispatch: boolean,
 ): Record<string, unknown> {
   const dropClientTrace = rawClientTrace !== undefined && !clientHintOk;
+  const hasExpertTeam = Object.prototype.hasOwnProperty.call(parsed, "expertTeam");
   const hasStripKey =
     Object.prototype.hasOwnProperty.call(parsed, "_creditBudget") ||
     CLIENT_STRIP_INBOUND_KEYS.some((k) => Object.prototype.hasOwnProperty.call(parsed, k));
   let sanitizedParsed = parsed;
-  if (dropClientTrace || hasStripKey || usedTeamLeaderFallback) {
+  if (dropClientTrace || hasStripKey || usedTeamLeaderFallback || hasExpertTeam) {
     sanitizedParsed = { ...parsed };
     if (dropClientTrace) Reflect.deleteProperty(sanitizedParsed, "clientTraceId");
+    if (hasExpertTeam) {
+      const safeExpertTeam = sanitizeExpertTeamPayload(sanitizedParsed.expertTeam);
+      if (safeExpertTeam) {
+        sanitizedParsed.expertTeam = safeExpertTeam;
+      } else {
+        Reflect.deleteProperty(sanitizedParsed, "expertTeam");
+      }
+    }
     ctx.shared.adapters.stripClientCreditBudget(sanitizedParsed);
     if (Object.prototype.hasOwnProperty.call(sanitizedParsed, "__oc_antigravity_route")) {
       const { __oc_antigravity_route: _discard, ...withoutAntigravityRoute } = sanitizedParsed;
@@ -287,7 +297,10 @@ function resolveInboundTeamModeAndSession(
   parsed: Record<string, unknown>,
   frameAgentId: string | null,
 ): { isTeamTurn: boolean; effectiveFrameAgentId: string | null; sessionKey: string } {
-  const isTeamTurn = isTeamCollabTurn(parsed);
+  const hasValidExpertTeam = sanitizeExpertTeamPayload(parsed.expertTeam) !== undefined;
+  const isTeamTurn =
+    isTeamCollabTurn(parsed) ||
+    (hasValidExpertTeam && parsed.collabMode === undefined && parsed.swarmMode !== true);
   const effectiveFrameAgentId = frameAgentId;
   const sessionKey = ctx.shared.adapters.inboundSessionKey({
     ...parsed,

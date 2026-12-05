@@ -43,6 +43,7 @@ import {
   InspectorStopTurnContext,
   PANE_TAB_STORAGE_KEY,
   computeDynamicPaneMaxWidth,
+  measureDesktopSidebarWidth,
   type DeferredPayloadLoader,
   type PaneRequest,
   type PaneTab,
@@ -54,6 +55,7 @@ export {
   PANE_OPEN_STORAGE_KEY,
   PANE_TAB_STORAGE_KEY,
   computeDynamicPaneMaxWidth,
+  measureDesktopSidebarWidth,
   paneRequestForSession,
   readDetailPaneOpen,
   writeDetailPaneOpen,
@@ -64,6 +66,8 @@ export {
   type PrimaryPaneTab,
   type TargetOutputRequest,
 } from "./chat/inspectorState";
+import { subscribeResizableWidth } from "../hooks/useResizableWidth";
+import { SIDEBAR_WIDTH_STORAGE_KEY } from "../hooks/useSidebarWidth";
 import type { ChatMessage } from "../lib/chat/model";
 import type { AuthSession } from "../lib/types";
 import { cn } from "../lib/utils";
@@ -364,7 +368,13 @@ function StepDetail({
   return (
     <>
       <div className="flex shrink-0 items-center gap-1.5 border-b border-border bg-surface px-3 py-1.5" data-testid="pane-stepper">
-        <button type="button" className={navButtonClass} onClick={onBack} data-testid="pane-step-back">
+        <button
+          type="button"
+          className={navButtonClass}
+          onClick={onBack}
+          title={`返回${backLabel} (Esc)`}
+          data-testid="pane-step-back"
+        >
           <ChevronLeft size={14} strokeWidth={1.65} aria-hidden />
           返回{backLabel}
         </button>
@@ -819,6 +829,29 @@ export function InspectorPanelContent({
     setFollow(false);
   };
 
+  const detailPaneRef = useRef<HTMLDivElement>(null);
+
+  // B-P1-5: 在捕获阶段拦截单步下钻态的 Escape，确保优先于 Radix Sheet(DismissableLayer)
+  // 与外层 InspectorPanel 顶层关闭监听器，逐级退回所属分区而非直接关闭整个右侧工作台或抽屉；
+  // 全屏影院阅读模式仍优先退出全屏（保留下钻上下文），再按一次 Esc 退出下钻。
+  useEffect(() => {
+    if (!shown || fullscreen) return;
+    const onEscapeCapture = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (!(e.target instanceof Node) || !detailPaneRef.current?.contains(e.target)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setSelected(null);
+      setFollow(false);
+      requestAnimationFrame(() => {
+        detailPaneRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+      });
+    };
+    window.addEventListener("keydown", onEscapeCapture, true);
+    return () => window.removeEventListener("keydown", onEscapeCapture, true);
+  }, [shown, fullscreen]);
+
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (!shown || index < 0) return;
     if (e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented) return;
@@ -878,7 +911,7 @@ export function InspectorPanelContent({
   return (
     <WorkbenchSheetContext.Provider value={sheet}>
     <InspectorStopTurnContext.Provider value={onStopTurn}>
-    <div className="flex min-h-0 flex-1 flex-col bg-surface" onKeyDown={onKeyDown} data-testid="detail-pane">
+    <div ref={detailPaneRef} className="flex min-h-0 flex-1 flex-col bg-surface" onKeyDown={onKeyDown} data-testid="detail-pane">
       <header
         data-testid="pane-header"
         className={cn(
@@ -1022,6 +1055,7 @@ export function InspectorPanel({
   resizing = false,
   widthMin,
   widthMax,
+  sidebarWidth,
   onResizeStart,
   onResizeKeyDown,
   focusNonce,
@@ -1032,6 +1066,8 @@ export function InspectorPanel({
   resizing?: boolean;
   widthMin?: number;
   widthMax?: number;
+  /** 可选：显式传入当前真实左侧栏宽度（折叠态为 0）；缺省自动观测桌面侧栏实时宽度，不再硬编码 268px。 */
+  sidebarWidth?: number;
   onResizeStart?: (e: ReactPointerEvent) => void;
   onResizeKeyDown?: (e: ReactKeyboardEvent) => void;
   focusNonce?: number;
@@ -1047,6 +1083,9 @@ export function InspectorPanel({
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth : 1440,
   );
+  const [observedSidebarWidth, setObservedSidebarWidth] = useState<number>(() =>
+    sidebarWidth !== undefined ? Math.max(0, Math.round(sidebarWidth)) : measureDesktopSidebarWidth(),
+  );
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -1055,11 +1094,56 @@ export function InspectorPanel({
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
+  useEffect(() => {
+    if (sidebarWidth !== undefined) {
+      setObservedSidebarWidth(Math.max(0, Math.round(sidebarWidth)));
+      return;
+    }
+    const sync = () => setObservedSidebarWidth(measureDesktopSidebarWidth());
+    sync();
+    const unsubWidth = subscribeResizableWidth(SIDEBAR_WIDTH_STORAGE_KEY, sync);
+    let resizeObserver: ResizeObserver | null = null;
+    const attachSidebarObserver = () => {
+      resizeObserver?.disconnect();
+      const sidebarAside = document
+        .querySelector<HTMLElement>('[data-testid="sidebar-resize-handle"]')
+        ?.closest("aside");
+      if (sidebarAside && typeof ResizeObserver !== "undefined") {
+        resizeObserver = new ResizeObserver(sync);
+        resizeObserver.observe(sidebarAside);
+      }
+    };
+    attachSidebarObserver();
+    const parent = asideRef.current?.parentElement;
+    const mutationObserver =
+      parent && typeof MutationObserver !== "undefined"
+        ? new MutationObserver(() => {
+            sync();
+            attachSidebarObserver();
+          })
+        : null;
+    if (parent && mutationObserver) {
+      mutationObserver.observe(parent, { childList: true });
+    }
+    return () => {
+      unsubWidth();
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+    };
+  }, [sidebarWidth]);
+
+  const effectiveMin = widthMin ?? DETAIL_PANE_WIDTH.min;
   const configuredMax = widthMax ?? DETAIL_PANE_WIDTH.max;
-  const effectiveMax =
+  const resolvedSidebarWidth =
+    sidebarWidth !== undefined ? Math.max(0, Math.round(sidebarWidth)) : observedSidebarWidth;
+  const effectiveMax = Math.max(
+    effectiveMin,
     viewportWidth >= 1024
-      ? Math.min(configuredMax, computeDynamicPaneMaxWidth(viewportWidth))
-      : configuredMax;
+      ? Math.min(configuredMax, computeDynamicPaneMaxWidth(viewportWidth, resolvedSidebarWidth))
+      : configuredMax,
+  );
+  const effectiveWidth =
+    width !== undefined ? Math.min(effectiveMax, Math.max(effectiveMin, Math.round(width))) : undefined;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1150,10 +1234,10 @@ export function InspectorPanel({
     <aside
       ref={asideRef}
       aria-labelledby={titleId}
-      style={width !== undefined ? { width, maxWidth: effectiveMax } : { maxWidth: effectiveMax }}
+      style={effectiveWidth !== undefined ? { width: effectiveWidth, maxWidth: effectiveMax } : { maxWidth: effectiveMax }}
       className={cn(
         "relative flex min-h-0 max-w-[62vw] shrink-0 flex-col border-l border-border bg-surface",
-        width === undefined && "w-[clamp(20rem,36vw,34rem)]",
+        effectiveWidth === undefined && "w-[clamp(20rem,36vw,34rem)]",
         resizing && "select-none",
       )}
     >
@@ -1162,8 +1246,8 @@ export function InspectorPanel({
           role="separator"
           aria-orientation="vertical"
           aria-label="调整工作台宽度"
-          aria-valuenow={width}
-          aria-valuemin={widthMin}
+          aria-valuenow={effectiveWidth}
+          aria-valuemin={effectiveMin}
           aria-valuemax={effectiveMax}
           title="拖动调整宽度，双击复位默认宽度"
           tabIndex={onResizeKeyDown ? 0 : undefined}

@@ -5,6 +5,7 @@
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
 import type {
   CollaborationMode,
+  ExpertTeamPayload,
   InboundFrame,
   OutboundCallUsage,
   OutboundCodexBilling,
@@ -105,6 +106,7 @@ export interface InboundFrameInternals {
   swarmMode?: unknown
   collabMode?: unknown
   advisorModel?: unknown
+  expertTeam?: unknown
 }
 
 export type ExtendedInboundMessage = InboundMessageFrame & InboundFrameInternals
@@ -130,6 +132,7 @@ export interface ExtractedTurnOptions {
   safeWorkspaceMode: ReturnType<typeof import('@openclaude/protocol').parseSessionWorkspaceMode> | undefined
   inboundCollabMode: CollaborationMode
   swarmMode: boolean
+  safeExpertTeam: ExpertTeamPayload | undefined
   safeCodexRoute: CodexProviderConfigOverride | null
   safeGrokRoute: ReturnType<typeof import('../routeOverrides.js')._buildSafeGrokRouteOverride>
   safeZcodeRoute: ReturnType<typeof import('../routeOverrides.js')._buildSafeZcodeRouteOverride>

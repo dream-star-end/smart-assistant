@@ -512,7 +512,7 @@ async function handleList(
       provider: c.slug,
       displayName: c.displayName || c.slug,
       accountHint: typeof c.meta.account_hint === 'string' ? c.meta.account_hint : '',
-      status: 'active',
+      status: c.status,
       descriptionsByAuthor: true,
       actions,
     })

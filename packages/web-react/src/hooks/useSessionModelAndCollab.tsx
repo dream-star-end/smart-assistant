@@ -361,6 +361,9 @@ export function useSessionModelAndCollab({
   // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); sockRef is App useState setter/useRef passed in, stable
   const persistCollab = useCallback(
     async (mode: CollabMode, opts?: { advisorModel?: string | null; asDefault?: boolean }) => {
+      // Hidden system roles never own user collaboration preferences; all user-visible
+      // top-level experts follow OCV5-1053 4-state collabMode.
+      if (!isTopLevelCollabAgent(agent.id)) return;
       const epoch = ++collabEpochRef.current;
       const previous = collabUi;
       const parentEngineForGate =

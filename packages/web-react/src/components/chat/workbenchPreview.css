@@ -82,8 +82,8 @@
   flex-wrap: nowrap;
   align-items: center;
   gap: 0.375rem;
-  min-height: calc(2.75rem + env(safe-area-inset-bottom, 0px));
-  padding: 0.375rem 0.75rem calc(0.375rem + env(safe-area-inset-bottom, 0px));
+  min-height: calc(2.75rem + var(--oc-sheet-safe-b, env(safe-area-inset-bottom, 0px)));
+  padding: 0.375rem 0.75rem calc(0.375rem + var(--oc-sheet-safe-b, env(safe-area-inset-bottom, 0px)));
 }
 
 .wb-annotate-header {
@@ -430,7 +430,23 @@
   margin-top: 0.25rem;
 }
 
-/* ── PDF 预览容器 ───────────────────────────────────────────────────── */
+/* PDF 预览与操作条 */
+.wb-pdf-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--fg) 2%, var(--surface));
+}
+
+.wb-pdf-toolbar[data-mobile-hint="true"] {
+  background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface));
+  border-bottom-color: color-mix(in srgb, var(--accent) 22%, var(--border));
+}
+
 .wb-pdf-frame {
   display: block;
   width: 100%;

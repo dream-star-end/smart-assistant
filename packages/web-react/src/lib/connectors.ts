@@ -132,15 +132,65 @@ export type DeclarativeCatalogEntry = {
 /** GET /api/connectors/declarative/catalog 回包。 */
 export type DeclarativeCatalogResponse = { connectors: DeclarativeCatalogEntry[] };
 
-/** 一条已绑声明式连接（无 status，视为 active）。 */
+/** 声明式连接 OAuth / 访问令牌过期健康态（由后端 meta.token_expires_at 派生）。 */
+export type ConnectorTokenStatus = "valid" | "expiring_soon" | "expired" | "unknown";
+
+/** 24 小时内过期视为即将过期，主动预警。 */
+export const CONNECTOR_TOKEN_EXPIRING_SOON_MS = 24 * 60 * 60 * 1000;
+
+/** 一条已绑声明式连接（含后端真实健康态、最近探测时间与 Token 过期态）。 */
 export type DeclarativeConnection = {
   id: string;
   slug: string;
   displayName: string;
   accountHint?: string;
   connectorVersionId?: string | null;
+  status?: "active" | "error";
+  lastErrorCode?: string | null;
+  lastVerifiedAt?: string | null;
+  tokenExpiresAt?: string | null;
+  tokenStatus?: ConnectorTokenStatus;
   createdAt: string;
 };
+
+/** POST /api/connectors/declarative/connections/:id/probe 回包。 */
+export type DeclarativeProbeResult = {
+  ok: boolean;
+  latencyMs: number;
+  connection: DeclarativeConnection;
+};
+
+/** 根据 ISO 过期时间计算 Token 健康态（无过期时间 = unknown，不误报过期）。 */
+export function computeConnectorTokenStatus(
+  tokenExpiresAt: string | null | undefined,
+  nowMs: number = Date.now(),
+): ConnectorTokenStatus {
+  if (!tokenExpiresAt) return "unknown";
+  const ts = Date.parse(tokenExpiresAt);
+  if (!Number.isFinite(ts)) return "unknown";
+  const remaining = ts - nowMs;
+  if (remaining <= 0) return "expired";
+  if (remaining <= CONNECTOR_TOKEN_EXPIRING_SOON_MS) return "expiring_soon";
+  return "valid";
+}
+
+/** 该声明式连接是否存在 Token 已过期或即将过期预警。 */
+export function resolveConnectionTokenStatus(
+  conn: Pick<DeclarativeConnection, "tokenStatus" | "tokenExpiresAt">,
+  nowMs: number = Date.now(),
+): ConnectorTokenStatus {
+  if (conn.tokenStatus) return conn.tokenStatus;
+  return computeConnectorTokenStatus(conn.tokenExpiresAt, nowMs);
+}
+
+/** 该声明式连接是否处于异常或凭据需关注态（error / token expired / expiring_soon）。 */
+export function connectionHasTokenWarning(
+  conn: Pick<DeclarativeConnection, "tokenStatus" | "tokenExpiresAt">,
+  nowMs: number = Date.now(),
+): boolean {
+  const st = resolveConnectionTokenStatus(conn, nowMs);
+  return st === "expired" || st === "expiring_soon";
+}
 
 /** GET /api/connectors/declarative/connections 回包。 */
 export type DeclarativeConnectionsResponse = { connections: DeclarativeConnection[] };
@@ -449,6 +499,11 @@ const CONNECTOR_ERROR_TEXT: Record<string, string> = {
   // 声明式引擎（/api/connectors/declarative/* 经 HttpError 抛的 code）
   // 上游拒绝凭据（401/403、IMAP 登录失败、换 token 失败，或探针在 2xx 里报错）；措辞不假设鉴权方式。
   UPSTREAM_AUTH_FAILED: '凭据校验失败：请检查 Token / 凭据是否有效、额度或配额是否用完后重试',
+  UPSTREAM_TIMEOUT: '连接检测超时，上游服务响应过慢，请稍后重试',
+  UPSTREAM_RATE_LIMITED: '上游服务触发限流，请稍后再试',
+  OAUTH_NOT_CONFIGURED: '平台暂未配置该应用的 OAuth 授权参数，请联系管理员',
+  TOKEN_EXPIRED: '访问令牌已过期，请点击「测试连接」续期或重新绑定',
+  CONNECTION_REVOKED: '连接已被解绑或撤销，请重新绑定',
   IDENTITY_INVALID: '账号身份校验失败，请稍后重试',
   BAD_REQUEST: '请求参数有误，请检查后重试',
   CONNECTION_NOT_FOUND: '连接不存在或已解绑',

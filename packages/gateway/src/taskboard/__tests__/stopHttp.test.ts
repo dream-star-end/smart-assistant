@@ -337,8 +337,8 @@ test('agent cancel with audit returns 409 active_execution while a run is pendin
   } finally { f.leave(); taskboardRunControls.finish(f.control); f.db.close() }
 })
 
-test('P0-1: human done/cancel/block with cancelRunningRun=true requests stop cleanly and returns stop_pending', async () => {
-  for (const action of ['done', 'cancel', 'block'] as const) {
+test('P0-1 / P1-7: human done/cancel/block/ready with cancelRunningRun=true requests stop cleanly and returns stop_pending', async () => {
+  for (const action of ['done', 'cancel', 'block', 'ready'] as const) {
     const f = fixture()
     try {
       await serverFor({ db: f.db, actor: 'human' }, async (base) => {

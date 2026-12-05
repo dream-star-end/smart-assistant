@@ -816,3 +816,35 @@ export async function handleCronItem(
   }
   this.sendError(res, 405, 'method not allowed')
 }
+
+export async function handleCronRun(
+  this: CronTaskWebhookHost,
+  req: IncomingMessage,
+  res: ServerResponse,
+  id: string,
+): Promise<void> {
+  if (req.method !== 'POST') return this.sendError(res, 405, 'method not allowed')
+  if (!this.cron) return this.sendError(res, 503, 'cron not initialized')
+  const result = await this.cron.runJobNow(id)
+  if (!result.ok) {
+    if (result.reason === 'not_found') return this.sendError(res, 404, 'cron job not found')
+    return this.sendError(res, 409, '该定时任务正在试跑中，请稍候')
+  }
+  this.sendJson(res, 200, { ok: true, run: result.run })
+}
+
+export async function handleCronRuns(
+  this: CronTaskWebhookHost,
+  req: IncomingMessage,
+  res: ServerResponse,
+  id: string,
+): Promise<void> {
+  if (req.method !== 'GET') return this.sendError(res, 405, 'method not allowed')
+  if (!this.cron) return this.sendError(res, 503, 'cron not initialized')
+  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`)
+  const limitRaw = Number(url.searchParams.get('limit') ?? '20')
+  const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 20
+  const runs = await this.cron.listJobRuns(id, limit)
+  if (runs === null) return this.sendError(res, 404, 'cron job not found')
+  this.sendJson(res, 200, { runs })
+}

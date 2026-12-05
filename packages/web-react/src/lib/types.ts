@@ -1023,6 +1023,25 @@ export type ResearchLibraryUploadResult = {
 
 // ─── 容器内管理（记忆 / 定时任务 / 技能；经 commercial router 代理进用户容器） ──
 
+export type CronRunStatus = "succeeded" | "silent" | "failed";
+export type CronRunTrigger = "scheduled" | "manual";
+
+/** 定时任务单次执行记录（GET /api/cron/:id/runs 与 POST /api/cron/:id/run）。 */
+export type CronRunRecord = {
+  id: string;
+  jobId: string;
+  trigger: CronRunTrigger;
+  status: CronRunStatus;
+  startedAt: number;
+  finishedAt: number;
+  durationMs: number;
+  summary?: string | null;
+  error?: string | null;
+  code?: string | null;
+  delivered?: boolean;
+  outputFile?: string | null;
+};
+
 /** 定时任务（GET /api/cron 的 jobs 项；字段宽松，按容器 gateway 实际返回。 */
 export type CronJob = {
   id: string;
@@ -1035,6 +1054,12 @@ export type CronJob = {
   label?: string;
   nextRunAt?: string | number | null;
   lastRunAt?: string | number | null;
+  lastRunStatus?: CronRunStatus;
+  lastRunDurationMs?: number;
+  lastRunSummary?: string | null;
+  lastRunError?: string | null;
+  lastRunTrigger?: CronRunTrigger;
+  lastRunFinishedAt?: string | number | null;
   heartbeat?: boolean;
   resume?: "isolated" | "origin-session";
   projectMode?: "follow_session" | "fixed";

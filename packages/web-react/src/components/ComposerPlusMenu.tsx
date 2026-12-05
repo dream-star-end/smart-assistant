@@ -18,6 +18,11 @@ import { goalNearBudget } from "../lib/goalPresentation";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
 import type { AuthSession, ProjectAsset, RepoSelection, SkillSummary } from "../lib/types";
 import { cn } from "../lib/utils";
+import {
+  fetchComposerSkillsWithAuth,
+  filterComposerSkills,
+  subscribeSkillsCatalogChanged,
+} from "./composer/composerSkillsHelper";
 import { GithubMark } from "./github/RepoPill";
 import {
   DropdownMenu,
@@ -46,7 +51,16 @@ export type ComposerRecentSession = {
 
 export type ComposerSkillRef = {
   name: string;
+  displayName?: string;
   description?: string;
+};
+
+export type ComposerActivePluginSummary = {
+  id: string;
+  name: string;
+  kind: "mcp" | "connector" | "plugin";
+  status: "active" | "degraded" | "error";
+  toolCount?: number;
 };
 
 export type ComposerLibraryFileRef = {
@@ -90,13 +104,22 @@ function formatShortTime(updatedAt?: number | string): string {
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
-async function fetchSkillsWithAuth(auth: ComposerAuthInput): Promise<SkillSummary[]> {
-  if (isAuthSession(auth)) {
-    return api.listSkills(auth);
-  }
-  const headers = auth && typeof auth === "object" ? auth : undefined;
-  const data = await fetchJsonWithCredentials<{ skills?: SkillSummary[] }>("/api/skills", headers);
-  return Array.isArray(data?.skills) ? data.skills : [];
+function formatPluginKindLabel(kind: ComposerActivePluginSummary["kind"]): string {
+  if (kind === "mcp") return "MCP";
+  if (kind === "connector") return "连接器";
+  return "插件";
+}
+
+function pluginStatusDotClass(status: ComposerActivePluginSummary["status"]): string {
+  if (status === "error") return "bg-danger";
+  if (status === "degraded") return "bg-warning";
+  return "bg-success";
+}
+
+function pluginStatusTitle(status: ComposerActivePluginSummary["status"]): string {
+  if (status === "error") return "连接异常";
+  if (status === "degraded") return "状态降级";
+  return "运行正常";
 }
 
 async function fetchLibraryAssetsWithAuth(auth: ComposerAuthInput): Promise<ProjectAsset[]> {
@@ -133,6 +156,7 @@ export function ComposerPlusMenu({
   onSelectLibraryFile,
   websiteMode = false,
   onToggleWebsiteMode,
+  activePlugins,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -156,6 +180,8 @@ export function ComposerPlusMenu({
   onSelectLibraryFile?: (file: ComposerLibraryFileRef) => void;
   websiteMode?: boolean;
   onToggleWebsiteMode?: () => void;
+  /** 当前已启用的插件 / Remote MCP / 连接器摘要（可选，传入时在「+」菜单展示状态区块）。 */
+  activePlugins?: readonly ComposerActivePluginSummary[];
 }) {
   const hasBoundRepo = Boolean(onOpenRepo && repoSelection?.selected);
   const showSwarmPlaybooks = Boolean(hasSwarmPlaybooks && onOpenSwarmPlaybooks);
@@ -175,26 +201,37 @@ export function ComposerPlusMenu({
 
   const [skills, setSkills] = useState<SkillSummary[]>([]);
   const [skillsStatus, setSkillsStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const skillsStatusRef = useRef(skillsStatus);
+  skillsStatusRef.current = skillsStatus;
   const skillsReqIdRef = useRef(0);
+  const openRef = useRef(open);
+  openRef.current = open;
 
   const [assets, setAssets] = useState<ProjectAsset[]>([]);
   const [assetsStatus, setAssetsStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const assetsReqIdRef = useRef(0);
 
-  const loadSkills = useCallback(() => {
-    const reqId = ++skillsReqIdRef.current;
-    setSkillsStatus("loading");
-    void fetchSkillsWithAuth(auth)
-      .then((list) => {
-        if (skillsReqIdRef.current !== reqId) return;
-        setSkills(list);
-        setSkillsStatus("ready");
-      })
-      .catch(() => {
-        if (skillsReqIdRef.current !== reqId) return;
-        setSkillsStatus("error");
-      });
-  }, [auth]);
+  const loadSkills = useCallback(
+    (opts?: { silent?: boolean }) => {
+      const reqId = ++skillsReqIdRef.current;
+      if (!opts?.silent) {
+        setSkillsStatus("loading");
+      }
+      void fetchComposerSkillsWithAuth(auth)
+        .then((list) => {
+          if (skillsReqIdRef.current !== reqId) return;
+          setSkills(list);
+          setSkillsStatus("ready");
+        })
+        .catch(() => {
+          if (skillsReqIdRef.current !== reqId) return;
+          if (!opts?.silent || skillsStatusRef.current !== "ready") {
+            setSkillsStatus("error");
+          }
+        });
+    },
+    [auth],
+  );
 
   const loadAssets = useCallback(() => {
     const reqId = ++assetsReqIdRef.current;
@@ -217,14 +254,25 @@ export function ComposerPlusMenu({
     assetsReqIdRef.current += 1;
   }, []);
 
+  // 监听技能安装/卸载/新建/切换事件：当前已打开技能面板则静默热刷新，否则置回 idle 下次即拉最新。
+  useEffect(() => {
+    return subscribeSkillsCatalogChanged(() => {
+      if (openRef.current && panelRef.current === "skills") {
+        loadSkills({ silent: skillsStatusRef.current === "ready" });
+      } else {
+        setSkillsStatus("idle");
+      }
+    });
+  }, [loadSkills]);
+
   useEffect(() => {
     if (!open) {
       setPanel("root");
       setQuery("");
       return;
     }
-    if (panel === "skills" && skillsStatus === "idle") {
-      loadSkills();
+    if (panel === "skills") {
+      loadSkills({ silent: skillsStatusRef.current === "ready" });
     } else if (panel === "library" && assetsStatus === "idle") {
       loadAssets();
     }
@@ -234,7 +282,7 @@ export function ComposerPlusMenu({
       });
       return () => window.cancelAnimationFrame(raf);
     }
-  }, [open, panel, skillsStatus, assetsStatus, loadSkills, loadAssets]);
+  }, [open, panel, assetsStatus, loadSkills, loadAssets]);
 
   const handleSubPanelKeyDown = useCallback((e: ReactKeyboardEvent<HTMLElement>) => {
     if (e.key === "Escape") {
@@ -275,15 +323,15 @@ export function ComposerPlusMenu({
     target?.scrollIntoView?.({ block: "nearest" });
   }, []);
 
-  const filteredSkills = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return skills;
-    return skills.filter(
-      (s) =>
-        s.name.toLowerCase().includes(q) ||
-        (s.description ?? "").toLowerCase().includes(q),
-    );
-  }, [skills, query]);
+  const enabledSkillsCount = useMemo(
+    () => filterComposerSkills(skills, "", { onlyEnabled: true }).length,
+    [skills],
+  );
+
+  const filteredSkills = useMemo(
+    () => filterComposerSkills(skills, query, { onlyEnabled: true }),
+    [skills, query],
+  );
 
   const recentTaskList = useMemo(() => {
     const top = recentSessions.slice(0, 8);
@@ -575,6 +623,44 @@ export function ComposerPlusMenu({
                 <span className="flex-1 font-medium">蜂群剧本模板</span>
               </DropdownMenuItem>
             )}
+
+            {activePlugins && activePlugins.length > 0 && (
+              <>
+                <DropdownMenuSeparator className="my-1.5" />
+                <DropdownMenuLabel className="flex items-center justify-between px-2.5 pb-1 pt-0.5 text-micro font-medium tracking-wide text-faint">
+                  <span>当前已启用插件 / MCP</span>
+                  <span className="tabular-nums">{activePlugins.length}</span>
+                </DropdownMenuLabel>
+                <div
+                  data-testid="composer-menu-active-plugins"
+                  className="max-h-32 space-y-0.5 overflow-y-auto px-1 pb-0.5"
+                >
+                  {activePlugins.map((plugin) => (
+                    <div
+                      key={plugin.id}
+                      data-testid={`composer-active-plugin-${plugin.id}`}
+                      data-plugin-status={plugin.status}
+                      title={`${plugin.name} · ${formatPluginKindLabel(plugin.kind)} · ${pluginStatusTitle(plugin.status)}`}
+                      className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-caption text-fg"
+                    >
+                      <span
+                        aria-label={pluginStatusTitle(plugin.status)}
+                        className={cn("size-2 shrink-0 rounded-full", pluginStatusDotClass(plugin.status))}
+                      />
+                      <span className="min-w-0 flex-1 truncate font-medium">{plugin.name}</span>
+                      <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-micro text-muted">
+                        {formatPluginKindLabel(plugin.kind)}
+                      </span>
+                      {typeof plugin.toolCount === "number" && (
+                        <span className="shrink-0 text-micro tabular-nums text-faint">
+                          {plugin.toolCount} 工具
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
           </>
         )}
 
@@ -597,7 +683,7 @@ export function ComposerPlusMenu({
                   <span>暂未获取到技能列表</span>
                   <button
                     type="button"
-                    onClick={() => setSkillsStatus("idle")}
+                    onClick={() => loadSkills({ silent: false })}
                     className="rounded-md px-2 py-1 text-caption font-medium text-accent hover:bg-hover"
                   >
                     重试
@@ -606,20 +692,24 @@ export function ComposerPlusMenu({
               )}
               {skillsStatus === "ready" && filteredSkills.length === 0 && (
                 <div className="py-6 text-center text-caption text-faint">
-                  {skills.length === 0 ? "暂无已安装技能" : "没有匹配的技能"}
+                  {enabledSkillsCount === 0 ? "暂无已启用技能" : "没有匹配的技能"}
                 </div>
               )}
               {skillsStatus === "ready" &&
-                filteredSkills.map((skill) => {
-                  const active = selectedSkillNames?.has(skill.name) ?? false;
+                filteredSkills.map((item) => {
+                  const active = selectedSkillNames?.has(item.slug) ?? false;
                   return (
                     <button
-                      key={skill.name}
+                      key={item.slug}
                       type="button"
                       data-plus-menu-option="true"
-                      data-testid={`composer-skill-option-${skill.name}`}
+                      data-testid={`composer-skill-option-${item.slug}`}
                       onClick={() => {
-                        onSelectSkill?.({ name: skill.name, description: skill.description });
+                        onSelectSkill?.({
+                          name: item.slug,
+                          displayName: item.title,
+                          description: item.skill.description,
+                        });
                         onOpenChange(false);
                       }}
                       className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-hover focus-visible:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
@@ -631,12 +721,17 @@ export function ComposerPlusMenu({
                         className={cn("mt-0.5 shrink-0", active ? "text-accent" : "text-muted")}
                       />
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-body font-medium text-fg">
-                          /{skill.name}
+                        <span className="flex items-baseline gap-1.5">
+                          <span className="truncate text-body font-medium text-fg">
+                            {item.title}
+                          </span>
+                          <span className="shrink-0 font-mono text-micro text-faint">
+                            /{item.slug}
+                          </span>
                         </span>
-                        {skill.description && (
+                        {item.summary && (
                           <span className="mt-0.5 block truncate text-caption text-faint">
-                            {skill.description}
+                            {item.summary}
                           </span>
                         )}
                       </span>

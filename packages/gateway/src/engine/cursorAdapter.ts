@@ -17,6 +17,12 @@ import { classifyRunError } from '../errorClassify.js'
 import { formatCursorCliFailureDetail, formatCursorCliFailureLog } from './cursorCliErrorSanitize.js'
 import { createLogger } from '../logger.js'
 import { type McpMemoryLaunch, resolveMcpMemoryLaunch } from '../mcpMemoryEntry.js'
+import {
+  OPENCLAUDE_REMOTE_MCP_SERVER_ID,
+  buildRemoteMcpBridgeEnv,
+  hasRemoteMcpBridgeEndpoint,
+  resolveMcpRemoteBridgeLaunch,
+} from '../mcpRemoteBridgeEntry.js'
 import { getPlatformPrompt } from '../platformPrompts.js'
 import {
   atomicWriteJsonFile, buildCursorEfficiencyHooks, isEfficiencyBrokerHookRequired,
@@ -159,7 +165,7 @@ function renderCursorPrompt(
 
 interface CursorMemoryMcpConfigInput {
   readOnly?: boolean; systemHelpContextFile?: string; identityCompat?: IdentityCompatRuntimeContext
-  launch: McpMemoryLaunch; tokenFile: string; delegateContextFile: string; agentId: string
+  launch: McpMemoryLaunch; claudeCodePath?: string; tokenFile: string; delegateContextFile: string; agentId: string
   projectId?: string; sessionKey: string; gatewayPort: number; delegationDepth: number
   skillEvalMode?: boolean; skillEvalExclude?: string; skillEvalDraft?: { name: string; dir: string }
   skillTrainRunId?: string
@@ -186,7 +192,24 @@ function buildCursorMemoryMcpConfig(input: CursorMemoryMcpConfigInput): Record<s
     ...(input.skillEvalDraft ? { OPENCLAUDE_SKILL_EVAL_DRAFT_NAME: input.skillEvalDraft.name, OPENCLAUDE_SKILL_EVAL_DRAFT_DIR: input.skillEvalDraft.dir } : {}),
     ...(input.skillTrainRunId ? { OPENCLAUDE_SKILL_TRAIN_RUN_ID: input.skillTrainRunId } : {}),
   }
-  return { mcpServers: { 'openclaude-memory': { command: input.launch.command, args: input.launch.args, env } } }
+  const mcpServers: Record<string, unknown> = {
+    'openclaude-memory': { command: input.launch.command, args: input.launch.args, env },
+  }
+  if (!input.readOnly && !input.skillEvalMode) {
+    const openclaudeHome = process.env.OPENCLAUDE_HOME?.trim() || paths.home
+    const probeEnv: NodeJS.ProcessEnv = { ...process.env, OPENCLAUDE_HOME: openclaudeHome }
+    if (hasRemoteMcpBridgeEndpoint(probeEnv)) {
+      const remoteLaunch = resolveMcpRemoteBridgeLaunch(input.claudeCodePath, { fallback: 'node-tsx' })
+      if (remoteLaunch) {
+        mcpServers[OPENCLAUDE_REMOTE_MCP_SERVER_ID] = {
+          command: remoteLaunch.command,
+          args: remoteLaunch.args,
+          env: buildRemoteMcpBridgeEnv({ openclaudeHome, env: probeEnv }),
+        }
+      }
+    }
+  }
+  return { mcpServers }
 }
 
 function buildCursorSpawnEnv(agentId: string, sessionKey: string): NodeJS.ProcessEnv {
@@ -491,7 +514,8 @@ function attachMcpTurnFiles(
   chmodSync(contextFile, 0o600)
   const mcpConfig = buildCursorMemoryMcpConfig({
     readOnly: input.params.readOnly, systemHelpContextFile: input.opts.systemHelpContextFile,
-    identityCompat: input.opts.identityCompat, launch: mcpLaunch, tokenFile, delegateContextFile: contextFile,
+    identityCompat: input.opts.identityCompat, launch: mcpLaunch, claudeCodePath: input.opts.config.auth.claudeCodePath,
+    tokenFile, delegateContextFile: contextFile,
     agentId: input.opts.agentId, projectId: input.opts.projectId, sessionKey: input.opts.sessionKey,
     gatewayPort: input.opts.config.gateway.port, delegationDepth: input.opts.delegationDepth ?? 0,
     skillEvalMode: input.opts.skillEvalMode, skillEvalExclude: input.opts.skillEvalExclude,

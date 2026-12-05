@@ -1,4 +1,4 @@
-import type { CollaborationMode, CursorContextTier, ServiceTier } from "@openclaude/protocol";
+import type { CollaborationMode, CursorContextTier, ExpertTeamPayload, ServiceTier } from "@openclaude/protocol";
 
 export const PROMPT_QUEUE_DISPATCH_REQUEST_TYPE = "outbound.prompt_queue.dispatch_request";
 export const PROMPT_QUEUE_DISPATCH_RESULT_TYPE = "outbound.prompt_queue.dispatch_result";
@@ -32,6 +32,7 @@ export interface PromptQueueDispatchRequest {
       collabMode?: CollaborationMode;
       advisorModel?: string;
       collabConfigVersion?: string;
+      expertTeam?: ExpertTeamPayload;
       contextTier?: CursorContextTier;
       serviceTier?: ServiceTier | null;
     };

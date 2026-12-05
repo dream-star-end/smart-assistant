@@ -38,7 +38,85 @@ export interface RemoteMcpCallOptions {
   timeoutMs?: number
 }
 
+/**
+ * Extended ConnectorError carrying sanitized Master error metadata (never raw secrets).
+ * Remains an `instanceof ConnectorError` for full backward compatibility.
+ */
+export class RemoteMcpProxyError extends ConnectorError {
+  readonly httpStatus?: number
+  readonly remoteCode?: string
+  readonly remoteMessage?: string
+
+  constructor(
+    code: string,
+    detail?: string,
+    meta?: { httpStatus?: number; remoteCode?: string; remoteMessage?: string },
+  ) {
+    super(code, detail)
+    this.name = 'RemoteMcpProxyError'
+    this.httpStatus = meta?.httpStatus
+    this.remoteCode = meta?.remoteCode
+    this.remoteMessage = meta?.remoteMessage
+  }
+}
+
 const DEFAULT_TIMEOUT_MS = 60_000
+const MAX_ERROR_BODY_CHARS = 4096
+const REMOTE_CODE_RE = /^[A-Z0-9_]{2,64}$/
+
+function redactContainerToken(text: string, token: string): string {
+  if (!text || !token || token.length < 8) return text
+  return text.includes(token) ? text.split(token).join('[REDACTED]') : text
+}
+
+async function parseMasterErrorPayload(
+  resp: Response,
+  containerToken: string,
+): Promise<{ remoteCode?: string; remoteMessage?: string }> {
+  let rawText = ''
+  try {
+    rawText = (await resp.text()).slice(0, MAX_ERROR_BODY_CHARS)
+  } catch {
+    return {}
+  }
+  if (!rawText.trim()) return {}
+  try {
+    const parsed = JSON.parse(rawText) as {
+      error?: { code?: unknown; message?: unknown }
+      code?: unknown
+      message?: unknown
+    }
+    const rawCode = parsed?.error?.code ?? parsed?.code
+    const rawMsg = parsed?.error?.message ?? parsed?.message
+    const remoteCode =
+      typeof rawCode === 'string' && REMOTE_CODE_RE.test(rawCode.trim())
+        ? rawCode.trim()
+        : undefined
+    const remoteMessage =
+      typeof rawMsg === 'string' && rawMsg.trim()
+        ? redactContainerToken(rawMsg.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 400), containerToken)
+        : undefined
+    return {
+      ...(remoteCode ? { remoteCode } : {}),
+      ...(remoteMessage ? { remoteMessage } : {}),
+    }
+  } catch {
+    return {}
+  }
+}
+
+/** Non-throwing check whether this container has a valid Master endpoint configured. */
+export function hasContainerRemoteMcpEndpoint(
+  env: NodeJS.ProcessEnv = process.env,
+  readFile?: (path: string, encoding: BufferEncoding) => string,
+): boolean {
+  try {
+    resolveConnectorEndpoint(env, readFile)
+    return true
+  } catch {
+    return false
+  }
+}
 
 async function fetchMasterJson<T>(
   path: string,
@@ -66,19 +144,24 @@ async function fetchMasterJson<T>(
   } catch (err) {
     const name = (err as { name?: string })?.name
     if (name === 'TimeoutError' || name === 'AbortError') {
-      throw new ConnectorError(CONNECTOR_RPC_TIMEOUT)
+      throw new RemoteMcpProxyError(CONNECTOR_RPC_TIMEOUT)
     }
-    throw new ConnectorError(CONNECTOR_RPC_NETWORK)
+    throw new RemoteMcpProxyError(CONNECTOR_RPC_NETWORK)
   }
 
   if (!resp.ok) {
-    throw new ConnectorError(CONNECTOR_RPC_HTTP, String(resp.status))
+    const meta = await parseMasterErrorPayload(resp, containerToken)
+    throw new RemoteMcpProxyError(
+      CONNECTOR_RPC_HTTP,
+      meta.remoteCode ? `${resp.status} ${meta.remoteCode}` : String(resp.status),
+      { httpStatus: resp.status, ...meta },
+    )
   }
 
   try {
     return (await resp.json()) as T
   } catch {
-    throw new ConnectorError(CONNECTOR_BAD_RESPONSE)
+    throw new RemoteMcpProxyError(CONNECTOR_BAD_RESPONSE)
   }
 }
 

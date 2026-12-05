@@ -30,6 +30,13 @@ import { type IdentityCompatRuntimeContext, identityCompatEnvironment } from '@o
 import { paths } from '@openclaude/storage'
 import { hashConsultTurnToken, issueConsultTurnToken, issueDelegateContextToken, issueParentCallerToken } from '../delegateContext.js'
 import { resolveMcpMemoryLaunch } from '../mcpMemoryEntry.js'
+import {
+  OPENCLAUDE_REMOTE_MCP_SERVER_ID,
+  OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC,
+  buildRemoteMcpBridgeEnv,
+  hasRemoteMcpBridgeEndpoint,
+  resolveMcpRemoteBridgeLaunch,
+} from '../mcpRemoteBridgeEntry.js'
 import { parseLocalSwarmConcurrencyCap } from './antigravitySwarmConcurrency.js'
 import { PLATFORM_MEMORY_MCP_TOOLS } from './platformMemoryMcpTools.js'
 import {
@@ -904,6 +911,20 @@ export function projectAntigravityPlatform(input: AntigravityPlatformInput): Ant
         readOnly, mcpBrokerEnv: turnHooks.mcpBrokerEnv, baselineSkillsDir,
       })
       advertisedMcpTools.push(...(readOnly ? ANTIGRAVITY_READ_ONLY_MCP_TOOLS : ANTIGRAVITY_MEMORY_MCP_TOOLS))
+      if (!readOnly && !input.skillEvalMode) {
+        const probeEnv: NodeJS.ProcessEnv = { ...process.env, OPENCLAUDE_HOME: openClaudeHome }
+        if (hasRemoteMcpBridgeEndpoint(probeEnv)) {
+          const remoteLaunch = resolveMcpRemoteBridgeLaunch(input.claudeCodePath, { fallback: 'node-tsx' })
+          if (remoteLaunch) {
+            servers[OPENCLAUDE_REMOTE_MCP_SERVER_ID] = {
+              command: remoteLaunch.command,
+              args: [...remoteLaunch.args],
+              timeoutSeconds: OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC,
+              env: buildRemoteMcpBridgeEnv({ openclaudeHome: openClaudeHome, env: probeEnv }),
+            }
+          }
+        }
+      }
     }
     writePrivate(join(configDir, 'mcp_config.json'), `${JSON.stringify({ mcpServers: servers }, null, 2)}\n`)
     const projection: AntigravityPlatformProjection = {

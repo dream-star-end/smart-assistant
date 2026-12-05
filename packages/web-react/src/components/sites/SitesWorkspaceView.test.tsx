@@ -573,9 +573,11 @@ describe("SitesWorkspaceView", () => {
       }),
     );
 
-    const commentBtn = await screen.findByRole("button", { name: "评论" });
-    await waitFor(() => expect(commentBtn).not.toBeDisabled());
-    fireEvent.click(commentBtn);
+    // Default mode is annotation ("标注"), so click-to-select overlay is immediately active on preview.ready
+    expect(
+      await screen.findByRole("application", { name: "网页画面，点按选择要修改的元素" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "标注" })).toHaveAttribute("aria-pressed", "true");
 
     window.dispatchEvent(
       new MessageEvent("message", {

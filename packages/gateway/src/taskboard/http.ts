@@ -117,6 +117,7 @@ import {
   type MoveStageRef,
   formatMoveComment,
   interpretMove,
+  isHumanReviewStage,
   listAllowedMoves,
   publicStageRef,
 } from './moveIntent.js'
@@ -1263,7 +1264,13 @@ function pickDefaultTicketType(db: TaskboardDb, projectId: string): TicketType {
 }
 
 function toMoveStageRef(stage: PipelineStage): MoveStageRef {
-  return { id: stage.id, name: stage.name, kind: stage.kind, ordinal: stage.ordinal }
+  return {
+    id: stage.id,
+    name: stage.name,
+    kind: stage.kind,
+    ordinal: stage.ordinal,
+    requireHumanAck: stage.requireHumanAck,
+  }
 }
 
 function decorateTicketMoves(
@@ -1589,7 +1596,9 @@ async function handleTicketAction(
   if (actor !== 'human' && action !== 'comment' && runningControl?.signal.aborted) return sendError(res, 409, '本次执行已停止', { code: 'USER_CANCELLED' })
   const cancelRunningRun = asBoolean(body.cancelRunningRun) ?? false
   const canStopBeforeAction =
-    actor === 'human' && (action === 'done' || action === 'cancel' || action === 'block') && cancelRunningRun
+    actor === 'human' &&
+    (action === 'done' || action === 'cancel' || action === 'block' || action === 'ready') &&
+    cancelRunningRun
   if (canStopBeforeAction && hasPendingTaskboardExecution(db, ticket.id)) {
     const expectedVersion = requireExpectedVersion(body)
     if (expectedVersion !== ticket.version) {
@@ -1751,6 +1760,9 @@ function handleMove(
   }
 
   if (intent.requiresConfirm && !confirmSkippedStages) {
+    const humanReviewSkippedStages = intent.skippedStages
+      .filter(isHumanReviewStage)
+      .map((s) => publicStageRef(s))
     throw new TaskboardMoveDenied(
       422,
       'confirm_required',
@@ -1761,6 +1773,8 @@ function handleMove(
         action: intent.action,
         skippedStages: intent.skippedStages.map((s) => publicStageRef(s)),
         abandonedStage: publicStageRef(intent.abandonedStage),
+        humanReviewSkippedStages,
+        warning: intent.warning,
       },
     )
   }

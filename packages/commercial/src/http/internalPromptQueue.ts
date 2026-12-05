@@ -26,6 +26,7 @@ import {
   isCollaborationMode,
   isCursorContextTier,
   isServiceTier,
+  sanitizeExpertTeamPayload,
 } from '@openclaude/protocol'
 
 export {
@@ -238,7 +239,7 @@ function validateMutation(value: unknown, owner: PromptQueueOwner): void {
       if (!isRecord(value.requestedExecution)) {
         throw new InvalidPromptQueueBodyError('requestedExecution object required')
       }
-      assertOnlyKeys(value.requestedExecution, ['model', 'effortLevel', 'teamMode', 'swarmMode', 'collabMode', 'advisorModel', 'collabConfigVersion', 'contextTier', 'serviceTier'])
+      assertOnlyKeys(value.requestedExecution, ['model', 'effortLevel', 'teamMode', 'swarmMode', 'collabMode', 'advisorModel', 'collabConfigVersion', 'expertTeam', 'contextTier', 'serviceTier'])
       assertOptionalString('model', value.requestedExecution.model, 256)
       assertOptionalString('effortLevel', value.requestedExecution.effortLevel, 64, true)
       if (value.requestedExecution.teamMode !== undefined && typeof value.requestedExecution.teamMode !== 'boolean') {
@@ -252,6 +253,12 @@ function validateMutation(value: unknown, owner: PromptQueueOwner): void {
       }
       assertOptionalString('advisorModel', value.requestedExecution.advisorModel, 128)
       assertOptionalString('collabConfigVersion', value.requestedExecution.collabConfigVersion, 128)
+      if (
+        value.requestedExecution.expertTeam !== undefined &&
+        sanitizeExpertTeamPayload(value.requestedExecution.expertTeam) === undefined
+      ) {
+        throw new InvalidPromptQueueBodyError('expertTeam invalid')
+      }
       if (
         value.requestedExecution.contextTier !== undefined &&
         !isCursorContextTier(value.requestedExecution.contextTier)

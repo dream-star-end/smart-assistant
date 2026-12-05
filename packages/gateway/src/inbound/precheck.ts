@@ -12,6 +12,7 @@ import {
   normalizeCollabMode,
   parseSessionWorkspaceMode,
   resolveIdentityCompat,
+  sanitizeExpertTeamPayload,
   type ModelAuthorityEngine,
   type OutboundMessage,
   type ServiceTier,
@@ -276,11 +277,16 @@ export function extractTurnOptions(
       ? frame.clientMessageId
       : undefined
   const safeWorkspaceMode = parseSessionWorkspaceMode(frame._workspaceMode) ?? undefined
-  const inboundCollabMode = normalizeCollabMode({
+  const safeExpertTeam = sanitizeExpertTeamPayload(frame.expertTeam)
+  const normalizedCollabMode = normalizeCollabMode({
     collabMode: frame.collabMode,
     teamMode: frame.teamMode === true,
     swarmMode: frame.swarmMode === true,
   })
+  const inboundCollabMode =
+    safeExpertTeam && normalizedCollabMode === 'solo' && frame.swarmMode !== true
+      ? 'team'
+      : normalizedCollabMode
   const authorityRef =
     turnAuthority !== undefined
       ? { canonicalModel: turnAuthority.canonicalModel, engine: turnAuthority.engine }
@@ -308,6 +314,7 @@ export function extractTurnOptions(
     safeWorkspaceMode,
     inboundCollabMode,
     swarmMode: collabModeToSwarmMode(inboundCollabMode),
+    safeExpertTeam,
     safeCodexRoute: routeBuilders.buildCodex({ ...baseRouteArgs, rawRoute: frame.__oc_codex_route }),
     safeGrokRoute: routeBuilders.buildGrok({ ...baseRouteArgs, rawRoute: frame.__oc_grok_route }),
     safeZcodeRoute: routeBuilders.buildZcode({ ...baseRouteArgs, rawRoute: frame.__oc_zcode_route }),

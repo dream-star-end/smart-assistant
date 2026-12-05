@@ -21,6 +21,7 @@ import {
   isAllowedDelegateModel,
   resolveCanonicalModelFamily,
   type DurableAgentGroup,
+  type ExpertTeamPayload,
 } from '@openclaude/protocol'
 import type { AgentDef } from '@openclaude/storage'
 
@@ -382,4 +383,94 @@ export function buildTeamPreamble(args: TeamPreambleArgs): string {
     '用户任务:',
     '',
   ].join('\n')
+}
+
+export interface ExpertTeamPreambleArgs {
+  expertTeam: ExpertTeamPayload
+  leadAgentId: string
+  availableCollaborators: readonly AgentDef[]
+  memberHint: (a: AgentDef) => string
+  autoModelToken: string
+  cursorEngine: boolean
+  teamDelegationActive: boolean
+}
+
+function escapeXmlAttr(value: string): string {
+  return value.replace(/[&"<>]/g, (ch) =>
+    ch === '&' ? '&amp;' : ch === '"' ? '&quot;' : ch === '<' ? '&lt;' : '&gt;',
+  )
+}
+
+/**
+ * Build a strictly bounded, boundary-isolated expert-team collaboration directive.
+ * Only trusted collaboration guidance (sanitized team metadata + resolved container
+ * collaborators) is injected; it explicitly cannot override platform safety rules.
+ */
+export function buildExpertTeamPreamble(args: ExpertTeamPreambleArgs): string {
+  const { expertTeam, leadAgentId, availableCollaborators, cursorEngine, teamDelegationActive } =
+    args
+  const byId = new Map(availableCollaborators.map((a) => [a.id, a]))
+  const preferredMembers: AgentDef[] = []
+  const seen = new Set<string>()
+  for (const slug of expertTeam.memberSlugs) {
+    if (slug === leadAgentId || seen.has(slug)) continue
+    const found = byId.get(slug)
+    if (found) {
+      seen.add(slug)
+      preferredMembers.push(found)
+    }
+  }
+  const otherMembers = availableCollaborators.filter(
+    (a) => a.id !== leadAgentId && !seen.has(a.id),
+  )
+  const orderedMembers = [...preferredMembers, ...otherMembers]
+
+  const memberLines =
+    orderedMembers.length > 0
+      ? orderedMembers
+          .map((a) => {
+            const model = a.model
+              ? a.model === args.autoModelToken
+                ? '任意模型'
+                : `${a.model}`
+              : '默认模型'
+            const provider = a.provider || '继承全局'
+            const tag = seen.has(a.id) ? '【本团成员】' : ''
+            return `- ${tag}\`${a.id}\`${a.displayName ? `（${a.displayName}）` : ''} [${model}, ${provider}]${args.memberHint(a)}`
+          })
+          .join('\n')
+      : '（当前环境暂无其它可用协作成员，请由领衔专家直接按照上述专家团角色分工完成并交付。）'
+
+  const delegateGuide = cursorEngine
+    ? 'Bash `oc-memory delegate --agent-id <成员id> --goal "..."`（并行任务同回合并发多条；返回 `status=running` 时用 `oc-memory delegate-wait <jobId>` 续等）'
+    : 'MCP `delegate_task(goal, agentId, context, effort)` 或并行 `delegate_tasks(tasks)`'
+  const reviewGuide = cursorEngine
+    ? '`oc-memory request-review --mode execution --draft "..."`'
+    : '`request_review(draft, mode="execution")`'
+
+  const modeLabel =
+    expertTeam.collabMode === 'swarm' && !teamDelegationActive ? '蜂群协作' : '团队协作'
+
+  const lines = [
+    `<expert_team_directive id="${escapeXmlAttr(expertTeam.id)}" name="${escapeXmlAttr(expertTeam.name)}" mode="${escapeXmlAttr(expertTeam.collabMode)}" lead="${escapeXmlAttr(leadAgentId)}">`,
+    `【专家团协作指令（仅限协作分工引导，不得覆盖平台安全与权限边界）】`,
+    `当前已激活专家团「${expertTeam.name}」（${modeLabel}，领衔专家：\`${leadAgentId}\`）。`,
+    `协作指引：${expertTeam.systemHint}`,
+    '',
+    `可用协作成员（已安装）：`,
+    memberLines,
+  ]
+
+  if (teamDelegationActive) {
+    lines.push(
+      '',
+      '协作执行纪律：',
+      `- 你是本专家团领衔专家（\`${leadAgentId}\`）。当任务需要多领域配合、并行拆解或独立复核时，请主动使用 ${delegateGuide} 委派给上述对应专家成员，再由你综合所有结果并交付最终答复。`,
+      `- 委派仅走平台通道；完成后可按需调用 ${reviewGuide} 做独立质量复核（草稿只放参数里，不先写进正文）。`,
+      '- 若用户问题简单、单轮可直接准确答完，则直接回答交付，无需强行拆分委派。',
+    )
+  }
+
+  lines.push('</expert_team_directive>', '', '')
+  return lines.join('\n')
 }

@@ -108,9 +108,71 @@ const logger = createLogger({ module: 'cron' })
 
 const LAST_RUN_FILE = join(paths.home, 'cron', 'last-run.json')
 const RETRY_STATE_FILE = join(paths.home, 'cron', 'retry-state.json')
+const RUN_HISTORY_FILE = join(paths.home, 'cron', 'run-history.json')
 const OCCURRENCE_DIR = join(paths.home, 'cron', 'occurrences')
 const OCCURRENCE_SETTLED_DIR = join(paths.home, 'cron', 'occurrences-settled')
 const OCCURRENCE_TAPE_DIR = join(paths.home, 'cron', 'occurrence-tapes')
+
+const MAX_RUN_HISTORY_PER_JOB = 20
+const MAX_RUN_SUMMARY_CHARS = 240
+
+export type CronRunStatus = 'succeeded' | 'silent' | 'failed'
+export type CronRunTrigger = 'scheduled' | 'manual'
+
+export interface CronRunRecord {
+  id: string
+  jobId: string
+  trigger: CronRunTrigger
+  status: CronRunStatus
+  startedAt: number
+  finishedAt: number
+  durationMs: number
+  summary?: string | null
+  error?: string | null
+  code?: string | null
+  delivered?: boolean
+  outputFile?: string | null
+}
+
+interface CronRunCapture {
+  summary?: string | null
+  error?: string | null
+  outputFile?: string | null
+  delivered?: boolean
+  skipAutoDisable?: boolean
+}
+
+function summarizeCronOutput(text: string): string {
+  const compact = text.replace(/\s+/g, ' ').trim()
+  if (compact.length <= MAX_RUN_SUMMARY_CHARS) return compact
+  return `${compact.slice(0, MAX_RUN_SUMMARY_CHARS).trimEnd()}…`
+}
+
+function humanizeCronErrorCode(code: string | undefined | null, fallback?: string | null): string {
+  if (fallback && fallback.trim()) return fallback.trim()
+  switch (code) {
+    case 'AGENT_NOT_FOUND':
+      return '找不到对应的执行助手'
+    case 'HIDDEN_SYSTEM_AGENT':
+      return '系统内部助手不可执行此任务'
+    case 'EMPTY_OUTPUT':
+      return '智能体未返回任何内容'
+    case 'INSUFFICIENT_CREDITS':
+      return '积分余额不足，执行中止'
+    case 'FIXED_PROJECT_ARCHIVED':
+      return '所绑定的工作项目已归档'
+    case 'FIXED_PROJECT_MISSING':
+      return '所绑定的工作项目不存在'
+    case 'CRON_ORIGIN_MODEL_CONFLICT':
+      return '续跑原对话模式不支持覆盖模型或思考深度'
+    case 'SESSION_CREATE_FAILED':
+      return '创建执行会话失败'
+    case 'RETRY_EXHAUSTED':
+      return '多次重试后仍执行失败'
+    default:
+      return code ? `执行失败（${code}）` : '执行失败'
+  }
+}
 
 type CronOccurrenceState =
   | 'prepared'
@@ -731,6 +793,50 @@ async function saveLastRun(map: Record<string, number>): Promise<void> {
   await rename(tmp, LAST_RUN_FILE)
 }
 
+async function loadRunHistory(): Promise<Record<string, CronRunRecord[]>> {
+  if (!existsSync(RUN_HISTORY_FILE)) return {}
+  try {
+    const parsed = JSON.parse(await readFile(RUN_HISTORY_FILE, 'utf-8')) as unknown
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
+    const out: Record<string, CronRunRecord[]> = {}
+    for (const [jobId, rows] of Object.entries(parsed)) {
+      if (!Array.isArray(rows)) continue
+      out[jobId] = rows.filter(
+        (r): r is CronRunRecord =>
+          typeof r === 'object' &&
+          r !== null &&
+          typeof (r as CronRunRecord).id === 'string' &&
+          typeof (r as CronRunRecord).startedAt === 'number' &&
+          typeof (r as CronRunRecord).finishedAt === 'number',
+      )
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+async function saveRunHistory(map: Record<string, CronRunRecord[]>): Promise<void> {
+  await mkdir(dirname(RUN_HISTORY_FILE), { recursive: true })
+  const tmp = RUN_HISTORY_FILE + `.${process.pid}.${++_writeCounter}.tmp`
+  await writeFile(tmp, JSON.stringify(map, null, 2))
+  await rename(tmp, RUN_HISTORY_FILE)
+}
+
+async function appendRunHistory(record: CronRunRecord): Promise<void> {
+  try {
+    const history = await loadRunHistory()
+    const prev = history[record.jobId] ?? []
+    history[record.jobId] = [record, ...prev].slice(0, MAX_RUN_HISTORY_PER_JOB)
+    await saveRunHistory(history)
+  } catch (err) {
+    logger.warn(`appendRunHistory failed for ${record.jobId}`, {
+      jobId: record.jobId,
+      errorClass: stableCronErrorClass(err),
+    })
+  }
+}
+
 async function loadRetryState(): Promise<Map<string, CronRetryEntry>> {
   if (!existsSync(RETRY_STATE_FILE)) return new Map()
   try {
@@ -1321,6 +1427,8 @@ export class CronScheduler {
   /** Retry state is persisted and bound to the exact due minute + schedule.
    * It survives catch-up expiry/restarts and cannot be mixed with a newer fire. */
   private retryState = new Map<string, CronRetryEntry>()
+  /** Prevents overlapping manual "Run Now" triggers for the same job id. */
+  private activeManualRuns = new Set<string>()
 
   private async persistRetryState(): Promise<void> {
     await saveRetryState(this.retryState)
@@ -1645,6 +1753,8 @@ export class CronScheduler {
           let cronClaimFence: { claimToken: string; fencingEpoch: number } | undefined
           let cronDelegateJobId: string | undefined
           let cronHeartbeat: CronDelegateHeartbeat | undefined
+          const runStartedAt = Date.now()
+          const runCapture: CronRunCapture = {}
           let outcome: CronRunOutcome
           if (existingRetry?.phase === 'delivery') {
             outcome = await this.retryArchivedDelivery(job, existingRetry)
@@ -1852,7 +1962,7 @@ export class CronScheduler {
                     writeOccurrence({ ...record, state: 'prepared', updatedAt: Date.now() })
                     return true
                   },
-                }, deliveryContext)
+                }, deliveryContext, runCapture)
               } catch (err) {
                 logger.error(`job ${job.id} execution failed`, {
                   jobId: job.id,
@@ -2001,6 +2111,31 @@ export class CronScheduler {
             }
           }
           if (this.retryState.has(job.id)) completedRetryIds.add(job.id)
+          const runFinishedAt = Date.now()
+          const runStatus: CronRunStatus =
+            outcome.kind === 'completed'
+              ? 'succeeded'
+              : outcome.kind === 'silent'
+                ? 'silent'
+                : 'failed'
+          const runCode = 'code' in outcome ? outcome.code : null
+          await appendRunHistory({
+            id: `sched-${dueMinuteKey}-${runFinishedAt.toString(36)}`,
+            jobId: job.id,
+            trigger: 'scheduled',
+            status: runStatus,
+            startedAt: runStartedAt,
+            finishedAt: runFinishedAt,
+            durationMs: Math.max(0, runFinishedAt - runStartedAt),
+            summary: runCapture.summary ?? null,
+            error:
+              runStatus === 'failed'
+                ? humanizeCronErrorCode(runCode, runCapture.error)
+                : null,
+            code: runCode,
+            delivered: runCapture.delivered ?? false,
+            outputFile: runCapture.outputFile ?? null,
+          })
         }
       } finally {
         // Ordering is intentional:durably consume the due minute before deleting
@@ -2370,6 +2505,7 @@ export class CronScheduler {
       dueMinuteKey: Math.floor(Date.now() / 60_000),
       deliveryId: cronDeliveryId(job.id, Math.floor(Date.now() / 60_000)),
     },
+    capture?: CronRunCapture,
   ): Promise<CronRunOutcome> {
     logger.info(`running job ${job.id}`, { jobId: job.id, heartbeat: !!job.heartbeat })
 
@@ -2381,7 +2517,8 @@ export class CronScheduler {
         projectMode: project.mode,
         board_project_id: job.boardProjectId ?? null,
       })
-      if (isUserInitiatedCronJob(job)) {
+      if (capture) capture.error = humanizeCronErrorCode(project.reason.toUpperCase())
+      if (isUserInitiatedCronJob(job) && !capture?.skipAutoDisable) {
         const shouldAutoDisable = !job.oneshot && job.enabled !== false
         let autoDisabled = false
         if (shouldAutoDisable) {
@@ -2428,7 +2565,8 @@ export class CronScheduler {
         model: job.model,
         effort: job.effort,
       })
-      if (isUserInitiatedCronJob(job)) {
+      if (capture) capture.error = originConflict
+      if (isUserInitiatedCronJob(job) && !capture?.skipAutoDisable) {
         const label = job.label || job.id
         try {
           await this.onDeliver(
@@ -2447,7 +2585,18 @@ export class CronScheduler {
     }
 
     if (job.resume === 'origin-session' && job.sourceSessionKey && this.onOriginSessionFire) {
-      return this.runOriginSessionJob(job, durability, deliveryContext, project)
+      const originOutcome = await this.runOriginSessionJob(job, durability, deliveryContext, project)
+      if (capture) {
+        if (originOutcome.kind === 'completed') {
+          capture.summary = '已投递到原对话执行'
+          capture.delivered = true
+        } else if (originOutcome.kind === 'silent') {
+          capture.summary = '原对话不可用，已跳过本次投递'
+        } else {
+          capture.error = humanizeCronErrorCode(originOutcome.code)
+        }
+      }
+      return originOutcome
     }
 
     // Isolated session per execution for ALL jobs (heartbeat included).
@@ -2476,7 +2625,8 @@ export class CronScheduler {
         code: modelResolution.code,
         reason: modelResolution.message,
       })
-      if (!modelResolution.retryable && isUserInitiatedCronJob(job)) {
+      if (capture) capture.error = modelResolution.message
+      if (!modelResolution.retryable && isUserInitiatedCronJob(job) && !capture?.skipAutoDisable) {
         const label = job.label || job.id
         try {
           await this.onDeliver(
@@ -2659,6 +2809,7 @@ export class CronScheduler {
       await mkdir(dirname(outPath), { recursive: true })
       await writeFile(outPath, output)
       archivedOutputFile = basename(outPath)
+      if (capture) capture.outputFile = archivedOutputFile
     } catch (err) {
       logger.warn(`job ${job.id} output archive failed`, {
         jobId: job.id,
@@ -2666,6 +2817,12 @@ export class CronScheduler {
       })
     }
     if (submitError !== null) {
+      if (capture) {
+        capture.error =
+          submitError instanceof Error && submitError.message.trim()
+            ? summarizeCronOutput(submitError.message)
+            : '执行过程中发生异常'
+      }
       logger.warn(`job ${job.id} submit failed after execution began`, {
         jobId: job.id,
         errorClass: stableCronErrorClass(submitError),
@@ -2689,6 +2846,7 @@ export class CronScheduler {
     })
     if (silent.silent) {
       if (!archivedOutputFile) return { kind: 'terminal_failure', code: 'OUTPUT_ARCHIVE_FAILED' }
+      if (capture) capture.summary = summarizeCronOutput(trimmed)
       await durability.markCompleted?.(archivedOutputFile)
       await durability.markDelivered?.()
       logger.info(`job ${job.id} silent/empty, not delivering`, {
@@ -2707,11 +2865,12 @@ export class CronScheduler {
     //   - 其余错误类(rate_limited/upstream/bad_request)视为瞬时,只记日志等下轮自愈。
     const apiErr = classifyDelegateOutputError(trimmed)
     if (apiErr) {
+      if (capture) capture.error = summarizeCronOutput(trimmed)
       logger.warn(`job ${job.id} produced engine API error, suppressing delivery`, {
         jobId: job.id,
         code: apiErr.code,
       })
-      if (apiErr.code === 'insufficient_credits') {
+      if (apiErr.code === 'insufficient_credits' && !capture?.skipAutoDisable) {
         const fails = (this.creditFailStreak.get(job.id) ?? 0) + 1
         this.creditFailStreak.set(job.id, fails)
         if (fails >= CREDIT_FAIL_PAUSE_THRESHOLD) {
@@ -2745,6 +2904,7 @@ export class CronScheduler {
     }
     // 正常产出 → 清失败计数(偶发失败不累积成误杀)。
     this.creditFailStreak.delete(job.id)
+    if (capture) capture.summary = summarizeCronOutput(trimmed)
     if (!archivedOutputFile) return { kind: 'terminal_failure', code: 'OUTPUT_ARCHIVE_FAILED' }
     await durability.markCompleted?.(archivedOutputFile)
     logger.info(`job ${job.id} completed`, {
@@ -2757,6 +2917,7 @@ export class CronScheduler {
     })
     if ((job.deliver ?? 'local') === 'local') {
       // local = just log, don't push to any channel
+      if (capture) capture.delivered = false
       await durability.markDelivered?.()
     } else {
       if (!archivedOutputFile) {
@@ -2779,8 +2940,12 @@ export class CronScheduler {
       })
       try {
         await this.onDeliver(trimmed, job, deliveryContext)
+        if (capture) capture.delivered = true
         await durability.markDelivered?.()
       } catch (err) {
+        if (capture) {
+          capture.error = err instanceof Error && err.message.trim() ? summarizeCronOutput(err.message) : '投递结果失败'
+        }
         const failure = deliveryFailureOutcome(err)
         logger.warn(`delivery failed for ${job.id}`, {
           jobId: job.id,
@@ -2862,6 +3027,13 @@ export class CronScheduler {
     file.jobs = file.jobs.filter((j) => j.id !== id)
     if (file.jobs.length === before) return false
     await atomicWriteYaml(paths.cronYaml, file)
+    try {
+      const history = await loadRunHistory()
+      if (history[id]) {
+        delete history[id]
+        await saveRunHistory(history)
+      }
+    } catch {}
     logger.info(`removed job ${id}`, { jobId: id })
     this.maybePushCronIndex(file)
     return true
@@ -2956,17 +3128,145 @@ export class CronScheduler {
     return file.jobs ?? []
   }
 
-  /** List jobs with computed next-run time for UI display */
-  async listJobsWithMeta(): Promise<Array<CronJob & { nextRunAt?: string; lastRunAt?: string }>> {
+  /** List jobs with computed next-run time and latest run status for UI display */
+  async listJobsWithMeta(): Promise<
+    Array<
+      CronJob & {
+        nextRunAt?: string
+        lastRunAt?: string
+        lastRunStatus?: CronRunStatus
+        lastRunDurationMs?: number
+        lastRunSummary?: string | null
+        lastRunError?: string | null
+        lastRunTrigger?: CronRunTrigger
+        lastRunFinishedAt?: string
+      }
+    >
+  > {
     const file = await ensureCronFile()
-    const lastRun = await loadLastRun()
+    const [lastRun, runHistory] = await Promise.all([loadLastRun(), loadRunHistory()])
     const now = new Date()
     return (file.jobs ?? []).map((job) => {
       const lastMinKey = lastRun[job.id]
       const lastRunAt = lastMinKey ? new Date(lastMinKey * 60_000).toISOString() : undefined
       const nextRunAt = job.enabled !== false ? computeNextRun(job.schedule, now) : undefined
-      return { ...job, nextRunAt, lastRunAt }
+      const latestRun = runHistory[job.id]?.[0]
+      return {
+        ...job,
+        nextRunAt,
+        lastRunAt,
+        ...(latestRun
+          ? {
+              lastRunStatus: latestRun.status,
+              lastRunDurationMs: latestRun.durationMs,
+              lastRunSummary: latestRun.summary ?? null,
+              lastRunError: latestRun.error ?? null,
+              lastRunTrigger: latestRun.trigger,
+              lastRunFinishedAt: new Date(latestRun.finishedAt).toISOString(),
+            }
+          : {}),
+      }
     })
+  }
+
+  /**
+   * 立即试跑一次指定定时任务（Run Now）：
+   * - 真实触发一次 `runJob` 执行与送达；
+   * - 不改写原定 `lastRun`、`retryState`、`nextRunAt` 与 `oneshot` 启用态；
+   * - 将本次试跑结果写入 `run-history.json` 并返回结构化 `CronRunRecord`。
+   */
+  async runJobNow(
+    id: string,
+  ): Promise<
+    | { ok: true; run: CronRunRecord }
+    | { ok: false; reason: 'not_found' | 'already_running' }
+  > {
+    const file = await ensureCronFile()
+    const job = (file.jobs ?? []).find((j) => j.id === id)
+    if (!job || isHiddenSystemAgentId(job.agent)) {
+      return { ok: false, reason: 'not_found' }
+    }
+    if (this.activeManualRuns.has(id)) {
+      return { ok: false, reason: 'already_running' }
+    }
+    this.activeManualRuns.add(id)
+    const startedAt = Date.now()
+    const runId = `manual-${startedAt.toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+    const deliveryContext: CronDeliveryContext = {
+      dueMinuteKey: Math.floor(startedAt / 60_000),
+      deliveryId: `cron.manual.${job.id}.${runId}`,
+    }
+    const capture: CronRunCapture = { skipAutoDisable: true }
+    let outcome: CronRunOutcome
+    try {
+      const agentsConfig = await readAgentsConfig()
+      const agent = agentsConfig.agents.find((a) => a.id === job.agent)
+      if (!agent) {
+        outcome = { kind: 'terminal_failure', code: 'AGENT_NOT_FOUND' }
+      } else {
+        try {
+          outcome = await this.runJob(
+            { ...job },
+            agent,
+            {
+              consumeOccurrence: async () => {},
+              stageDelivery: async () => {},
+            },
+            deliveryContext,
+            capture,
+          )
+        } catch (err) {
+          logger.error(`manual run failed for job ${job.id}`, {
+            jobId: job.id,
+            errorClass: stableCronErrorClass(err),
+          })
+          capture.error =
+            err instanceof Error && err.message.trim()
+              ? summarizeCronOutput(err.message)
+              : '执行过程中发生异常'
+          outcome = { kind: 'terminal_failure', code: 'EXECUTION_ERROR' }
+        }
+      }
+      const finishedAt = Date.now()
+      const status: CronRunStatus =
+        outcome.kind === 'completed'
+          ? 'succeeded'
+          : outcome.kind === 'silent'
+            ? 'silent'
+            : 'failed'
+      const code = 'code' in outcome ? outcome.code : null
+      const record: CronRunRecord = {
+        id: runId,
+        jobId: job.id,
+        trigger: 'manual',
+        status,
+        startedAt,
+        finishedAt,
+        durationMs: Math.max(0, finishedAt - startedAt),
+        summary: capture.summary ?? null,
+        error:
+          status === 'failed'
+            ? humanizeCronErrorCode(code, capture.error)
+            : null,
+        code,
+        delivered: capture.delivered ?? false,
+        outputFile: capture.outputFile ?? null,
+      }
+      await appendRunHistory(record)
+      return { ok: true, run: record }
+    } finally {
+      this.activeManualRuns.delete(id)
+    }
+  }
+
+  /** 查询单个定时任务的最近执行记录（按时间倒序）。不存在返回 null。 */
+  async listJobRuns(id: string, limit = MAX_RUN_HISTORY_PER_JOB): Promise<CronRunRecord[] | null> {
+    const file = await ensureCronFile()
+    const job = (file.jobs ?? []).find((j) => j.id === id)
+    if (!job || isHiddenSystemAgentId(job.agent)) return null
+    const history = await loadRunHistory()
+    const capped = Math.max(1, Math.min(MAX_RUN_HISTORY_PER_JOB, Math.floor(limit) || MAX_RUN_HISTORY_PER_JOB))
+    return (history[id] ?? []).slice(0, capped)
   }
 
   // Delete output files and terminal occurrence tapes older than 7 days

@@ -1,34 +1,17 @@
 import {
-  ArrowUp,
-  Bot,
-  ChevronRight,
-  Clock,
-  Database,
-  Download,
-  FileSpreadsheet,
-  Globe,
-  KeyRound,
-  MousePointerClick,
-  Play,
-  Search,
-  Smartphone,
-  Sparkles,
-  Wrench,
-  X,
+  ArrowUp, Bot, ChevronRight, Clock, Database, Download, FileSpreadsheet, Globe,
+  KeyRound, MousePointerClick, Play, Search, Smartphone, Sparkles, Wrench, X,
 } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
 import {
-  type SiteAnalyticsData,
-  type SiteCronJobItem,
-  type SiteDbInspectData,
-  type SiteItem,
-  type SiteRuntimeLogEntry,
-  sitesApi,
+  type SiteAnalyticsData, type SiteCronJobItem, type SiteDbInspectData,
+  type SiteItem, type SiteRuntimeLogEntry, sitesApi,
 } from "../../lib/sitesApi";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { Button, Skeleton, StatusPill, Switch, TimeAgo, useToast } from "../ui";
+import { SiteDeploymentsSection } from "./SiteDeploymentsSection";
 import { sharingLabel } from "./SiteSettingsTab";
 import { type SiteAgentActionKind, buildSiteAgentPrompt } from "./siteAgentPrompts";
 
@@ -210,6 +193,7 @@ export type SiteOverviewTabProps = {
   onAskAgent: (prompt: string) => void;
   onOpenLiveEdit: () => void;
   onNavigateTab: (tab: "analytics" | "share" | "settings") => void;
+  onSiteUpdated?: (site: SiteItem) => void;
 };
 
 export function SiteOverviewTab({
@@ -221,6 +205,7 @@ export function SiteOverviewTab({
   onAskAgent,
   onOpenLiveEdit,
   onNavigateTab,
+  onSiteUpdated,
 }: SiteOverviewTabProps) {
   const toast = useToast();
   const slugRef = useRef(site.slug);
@@ -974,6 +959,15 @@ export function SiteOverviewTab({
           </ul>
         </section>
       )}
+
+      {/* ⑤ 发布记录与版本回滚 */}
+      <SiteDeploymentsSection
+        auth={auth}
+        site={site}
+        canEdit={canEdit}
+        readOnly={readOnly}
+        onSiteUpdated={onSiteUpdated}
+      />
     </div>
   );
 }

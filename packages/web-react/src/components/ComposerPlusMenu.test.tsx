@@ -1,8 +1,13 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { ComposerPlusMenu, type ComposerRecentSession } from "./ComposerPlusMenu";
+import {
+  ComposerPlusMenu,
+  type ComposerActivePluginSummary,
+  type ComposerRecentSession,
+} from "./ComposerPlusMenu";
+import { notifySkillsCatalogChanged } from "./composer/composerSkillsHelper";
 
 afterEach(() => {
   cleanup();
@@ -14,11 +19,13 @@ function ControlledPlusMenu({
   onSelectSkill = vi.fn(),
   onSelectRecentSession = vi.fn(),
   onSelectLibraryFile = vi.fn(),
+  activePlugins,
 }: {
   recentSessions?: readonly ComposerRecentSession[];
-  onSelectSkill?: (skill: { name: string; description?: string }) => void;
+  onSelectSkill?: (skill: { name: string; displayName?: string; description?: string }) => void;
   onSelectRecentSession?: (session: ComposerRecentSession) => void;
   onSelectLibraryFile?: (file: { id: string; name: string }) => void;
+  activePlugins?: readonly ComposerActivePluginSummary[];
 }) {
   const [open, setOpen] = useState(true);
   return (
@@ -33,6 +40,7 @@ function ControlledPlusMenu({
       onSelectSkill={onSelectSkill}
       onSelectRecentSession={onSelectRecentSession}
       onSelectLibraryFile={onSelectLibraryFile}
+      activePlugins={activePlugins}
     />
   );
 }
@@ -178,5 +186,65 @@ describe("ComposerPlusMenu (OCV5-997 术语统一 / 暗色浮层 / 二级面板�
     expect(document.activeElement).toBe(a2);
     fireEvent.keyDown(a2, { key: "ArrowUp" });
     expect(document.activeElement).toBe(a1);
+  });
+
+  test("技能子面板展示中文友好名与 /slug 辅助、过滤已停用技能，并监听技能变更自动刷新", async () => {
+    let skillsPayload = [
+      { name: "office-suite", description: "一站式办公文档与汇报生成", agentIds: ["main"] },
+      { name: "disabled-one", description: "已停用技能", agentIds: [] },
+    ];
+    const fetchMock = vi.fn(async (url: string) => {
+      if (String(url).includes("/api/skills")) {
+        return {
+          ok: true,
+          json: async () => ({ skills: skillsPayload }),
+        } as Response;
+      }
+      return { ok: false, status: 404, json: async () => ({}) } as Response;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<ControlledPlusMenu />);
+    fireEvent.click(screen.getByTestId("composer-menu-skills"));
+
+    const officeOpt = await screen.findByTestId("composer-skill-option-office-suite");
+    expect(officeOpt).toHaveTextContent("全能办公套件");
+    expect(officeOpt).toHaveTextContent("/office-suite");
+    expect(screen.queryByTestId("composer-skill-option-disabled-one")).toBeNull();
+
+    // 模拟新安装技能并广播变更事件：已打开的技能面板自动热刷新
+    skillsPayload = [
+      ...skillsPayload,
+      { name: "weekly-report", description: "自动生成周报。按项目汇总进度。", agentIds: ["main"] },
+    ];
+    notifySkillsCatalogChanged();
+
+    const weeklyOpt = await screen.findByTestId("composer-skill-option-weekly-report");
+    expect(weeklyOpt).toHaveTextContent("自动生成周报");
+    expect(weeklyOpt).toHaveTextContent("/weekly-report");
+  });
+
+  test("activePlugins 区块在有数据时展示当前已启用插件/MCP 及状态点，未传时不渲染", () => {
+    const { rerender } = render(<ControlledPlusMenu />);
+    expect(screen.queryByTestId("composer-menu-active-plugins")).toBeNull();
+
+    rerender(
+      <ControlledPlusMenu
+        activePlugins={[
+          { id: "p1", name: "高德地图 MCP", kind: "mcp", status: "active", toolCount: 5 },
+          { id: "p2", name: "飞书连接器", kind: "connector", status: "degraded" },
+          { id: "p3", name: "自定义插件", kind: "plugin", status: "error", toolCount: 2 },
+        ]}
+      />,
+    );
+
+    const list = screen.getByTestId("composer-menu-active-plugins");
+    expect(list).toHaveTextContent("高德地图 MCP");
+    expect(list).toHaveTextContent("MCP");
+    expect(list).toHaveTextContent("5 工具");
+    expect(screen.getByTestId("composer-active-plugin-p1")).toHaveAttribute("data-plugin-status", "active");
+    expect(screen.getByTestId("composer-active-plugin-p2")).toHaveAttribute("data-plugin-status", "degraded");
+    expect(screen.getByTestId("composer-active-plugin-p3")).toHaveAttribute("data-plugin-status", "error");
+    void waitFor;
   });
 });

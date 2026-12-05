@@ -27,6 +27,7 @@ import {
   buildUserSkillStore,
   classifySkillTier,
   getLocalSkillUsageMap,
+  syncMarketplaceHub,
   validateSkillAgentScope,
   paths,
   loadSessionTurns,
@@ -200,7 +201,19 @@ export async function handleUserSkillsList(
   res: ServerResponse,
 ): Promise<void> {
   if (req.method !== 'GET') return this.sendError(res, 405, 'method not allowed')
-  await this.syncMarketplaceHubForManagement()
+  const url = new URL(req.url ?? '/', 'http://x')
+  const forceSync =
+    url.searchParams.get('sync') === '1' ||
+    url.searchParams.get('forceSync') === '1'
+  if (forceSync) {
+    try {
+      await syncMarketplaceHub({ timeoutMs: 4000, force: true })
+    } catch {
+      // Fail-soft: management reads must still work if marketplace sync is unavailable.
+    }
+  } else {
+    await this.syncMarketplaceHubForManagement()
+  }
   const store = buildUserSkillStore()
   // User-facing surface: never enumerate platform baseline/seed skills.
   const list = await enrichSkillsWithUsageMeta(await store.list({ includePlatform: false }))
@@ -989,8 +1002,8 @@ export async function _skillAutoRegressionTick(
         ? `自动回归运行失败:${run.error ?? '未知错误'}`
         : `断言通过率 ${pct(prevWith)} → ${pct(withRate)}${b?.verdict ? `(${b.verdict})` : ''}`,
       `本次回归消耗:输入 ${run.usage.inputTokens.toLocaleString()} / 输出 ${run.usage.outputTokens.toLocaleString()} tokens(${run.usage.turns} 轮,实际扣费以账单为准)`,
-      '建议:打开 管理中心 → 技能 → 该技能 → 训练优化,让 AI 基于失败结果起草改进(草稿经你确认才会合并)。',
-      '不再需要提醒可在 管理中心 → 技能 → 评测 里关闭「每日自动回归」。',
+      '建议:打开 工作台 → 技能 → 该技能 → 训练优化,让 AI 基于失败结果起草改进(草稿经你确认才会合并)。',
+      '不再需要提醒可在 工作台 → 技能 → 评测 里关闭「每日自动回归」。',
     ]
     await this.cron
       ?.deliverNotice(lines.join('\n'), {

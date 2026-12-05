@@ -1,7 +1,15 @@
 import * as RD from "@radix-ui/react-dialog";
 import { cva } from "class-variance-authority";
 import { X } from "lucide-react";
-import type { ReactNode } from "react";
+import {
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type TouchEvent as ReactTouchEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { cn } from "../../lib/utils";
 import { revealFocusedElement } from "./a11y";
 import { IconButton } from "./IconButton";
@@ -25,18 +33,69 @@ const sheetVariants = cva(
         right:
           "inset-y-0 right-0 w-[19rem] max-w-[84vw] border-l border-border pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] [--oc-sheet-safe-t:0px] data-[state=open]:oc-sheet-in-right data-[state=closed]:oc-sheet-out-right",
         // 贴底:高度按内容自适应到 85dvh 封顶(dvh 收口移动端动态工具栏);顶部圆角 22px(--radius-2xl),
-        // 底部补安全区,底色取 elevated + 雕塑感浮面顶缘高光区分浮层与画布。
+        // 底部补安全区并声明 --oc-sheet-safe-b:0px 防内部底栏重复叠加,底色取 elevated + 雕塑感浮面顶缘高光区分浮层与画布。
         bottom:
-          "oc-surface-popover inset-x-0 bottom-0 max-h-[85dvh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border-t border-border bg-elevated pb-[env(safe-area-inset-bottom)] data-[state=open]:oc-sheet-in-bottom data-[state=closed]:oc-sheet-out-bottom",
+          "oc-surface-popover inset-x-0 bottom-0 max-h-[85dvh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border-t border-border bg-elevated pb-[env(safe-area-inset-bottom)] [--oc-sheet-safe-b:0px] data-[state=open]:oc-sheet-in-bottom data-[state=closed]:oc-sheet-out-bottom",
       },
     },
     defaultVariants: { side: "left" },
   },
 );
 
+const DRAG_LOCK_SLOP_PX = 8;
+const DISMISS_DISTANCE_FALLBACK_PX = 88;
+const DISMISS_VELOCITY_PX_PER_MS = 0.5;
+const DISMISS_VELOCITY_MIN_OFFSET_PX = 32;
+const SNAP_BACK_MS = 220;
+
+function hasScrolledVerticalAncestor(target: EventTarget | null, boundary: HTMLElement | null): boolean {
+  let node: Element | null = target instanceof Element ? target : null;
+  while (node) {
+    if (node instanceof HTMLElement && node.scrollTop > 0) return true;
+    if (node === boundary) break;
+    node = node.parentElement;
+  }
+  return false;
+}
+
+function isInteractiveDragBlocker(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  return Boolean(
+    target.closest(
+      "input, textarea, select, [contenteditable='true'], [role='slider'], [data-sheet-no-drag]",
+    ),
+  );
+}
+
+type SwipeDragState = {
+  source: "pointer" | "touch";
+  id: number;
+  startX: number;
+  startY: number;
+  anchorY: number;
+  lastY: number;
+  lastTime: number;
+  velocityY: number;
+  fromHandle: boolean;
+  engaged: boolean;
+  target: EventTarget | null;
+};
+
+function findTouch(
+  list: TouchList | readonly { identifier?: number; clientX: number; clientY: number }[],
+  id: number,
+): { identifier?: number; clientX: number; clientY: number } | null {
+  for (let i = 0; i < list.length; i += 1) {
+    const t = list[i];
+    if (t && (t.identifier ?? 0) === id) return t;
+  }
+  return list.length === 1 ? (list[0] ?? null) : null;
+}
+
 /**
  * 侧边 / 贴底抽屉。基于 Radix Dialog,用于移动端导航、侧栏与贴底面板。
  * 替换 App.tsx 中手写的 mobileNavOpen 覆盖层(免费焦点陷阱 + Escape)。
+ * 贴底抽屉（side="bottom"）支持顶部抓握条及正文顶部平滑下滑关闭手势，且不与内部滚动冲突。
  */
 export function Sheet({
   open,
@@ -47,6 +106,8 @@ export function Sheet({
   overlayClassName,
   closeButton = false,
   closeLabel = "关闭",
+  swipeToDismiss,
+  hideHandle = false,
   children,
 }: {
   open: boolean;
@@ -64,8 +125,250 @@ export function Sheet({
    */
   closeButton?: boolean;
   closeLabel?: string;
+  /** 贴底抽屉是否启用下滑关闭手势（默认 side="bottom" 时开启）。 */
+  swipeToDismiss?: boolean;
+  /** 隐藏贴底抽屉顶部的视觉抓握条（如全屏展开态）。 */
+  hideHandle?: boolean;
   children?: ReactNode;
 }) {
+  const canSwipe = side === "bottom" && (swipeToDismiss ?? true);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<SwipeDragState | null>(null);
+  const cleanupListenersRef = useRef<(() => void) | null>(null);
+  const snapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+
+  const [dragOffsetY, setDragOffsetY] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const [snappingBack, setSnappingBack] = useState(false);
+
+  const clearSnapTimer = useCallback(() => {
+    if (snapTimerRef.current != null) {
+      clearTimeout(snapTimerRef.current);
+      snapTimerRef.current = null;
+    }
+  }, []);
+
+  const detachWindowListeners = useCallback(() => {
+    cleanupListenersRef.current?.();
+    cleanupListenersRef.current = null;
+  }, []);
+
+  const resetGesture = useCallback(
+    (animateSnapBack: boolean) => {
+      dragRef.current = null;
+      detachWindowListeners();
+      setDragging(false);
+      setDragOffsetY(0);
+      clearSnapTimer();
+      if (animateSnapBack) {
+        setSnappingBack(true);
+        snapTimerRef.current = setTimeout(() => {
+          snapTimerRef.current = null;
+          setSnappingBack(false);
+        }, SNAP_BACK_MS + 20);
+      } else {
+        setSnappingBack(false);
+      }
+    },
+    [clearSnapTimer, detachWindowListeners],
+  );
+
+  useEffect(() => {
+    if (!open || !canSwipe) {
+      resetGesture(false);
+    }
+  }, [open, canSwipe, resetGesture]);
+
+  useEffect(() => () => resetGesture(false), [resetGesture]);
+
+  const updateDragMove = useCallback(
+    (clientX: number, clientY: number, nativeEvent?: Event) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      const now = Date.now();
+      const dx = clientX - drag.startX;
+      const dy = clientY - drag.startY;
+
+      if (!drag.engaged) {
+        if (drag.fromHandle) {
+          if (dy <= 0) return;
+          drag.engaged = true;
+          drag.anchorY = drag.startY;
+          setDragging(true);
+        } else {
+          // 向上滑动或水平滑动优先归还内部正文滚动，避免冲突。
+          if (dy < -DRAG_LOCK_SLOP_PX || (Math.abs(dx) > DRAG_LOCK_SLOP_PX && Math.abs(dx) >= dy)) {
+            resetGesture(false);
+            return;
+          }
+          if (dy < DRAG_LOCK_SLOP_PX || dy <= Math.abs(dx) * 1.2) return;
+          if (hasScrolledVerticalAncestor(drag.target, contentRef.current)) {
+            resetGesture(false);
+            return;
+          }
+          drag.engaged = true;
+          drag.anchorY = clientY;
+          setDragging(true);
+        }
+      }
+
+      if (nativeEvent && nativeEvent.cancelable) {
+        nativeEvent.preventDefault();
+      }
+      const dt = Math.max(1, now - drag.lastTime);
+      drag.velocityY = (clientY - drag.lastY) / dt;
+      drag.lastY = clientY;
+      drag.lastTime = now;
+      const nextOffset = Math.max(0, Math.round(clientY - drag.anchorY));
+      setDragOffsetY(nextOffset);
+    },
+    [resetGesture],
+  );
+
+  const finishDrag = useCallback(
+    (clientY: number, cancelled: boolean) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      if (!drag.engaged || cancelled) {
+        resetGesture(drag.engaged);
+        return;
+      }
+      const offset = Math.max(0, clientY - drag.anchorY);
+      const rectHeight = contentRef.current?.getBoundingClientRect().height || contentRef.current?.offsetHeight || 0;
+      const threshold =
+        rectHeight > 0 ? Math.min(120, Math.max(72, Math.round(rectHeight * 0.22))) : DISMISS_DISTANCE_FALLBACK_PX;
+      const shouldDismiss =
+        offset >= threshold || (offset >= DISMISS_VELOCITY_MIN_OFFSET_PX && drag.velocityY >= DISMISS_VELOCITY_PX_PER_MS);
+      if (shouldDismiss) {
+        resetGesture(false);
+        onOpenChangeRef.current(false);
+      } else {
+        resetGesture(true);
+      }
+    },
+    [resetGesture],
+  );
+
+  const startDrag = useCallback(
+    (source: "pointer" | "touch", id: number, clientX: number, clientY: number, target: EventTarget | null) => {
+      if (!canSwipe || dragRef.current) return;
+      const fromHandle = Boolean(target instanceof Element && target.closest('[data-testid="sheet-drag-handle"]'));
+      if (!fromHandle) {
+        if (isInteractiveDragBlocker(target)) return;
+        if (hasScrolledVerticalAncestor(target, contentRef.current)) return;
+      }
+      clearSnapTimer();
+      setSnappingBack(false);
+      const now = Date.now();
+      dragRef.current = {
+        source,
+        id,
+        startX: clientX,
+        startY: clientY,
+        anchorY: clientY,
+        lastY: clientY,
+        lastTime: now,
+        velocityY: 0,
+        fromHandle,
+        engaged: fromHandle,
+        target,
+      };
+      if (fromHandle) {
+        setDragging(true);
+      }
+
+      detachWindowListeners();
+      if (source === "pointer") {
+        const onMove = (ev: PointerEvent) => {
+          const cur = dragRef.current;
+          if (!cur || cur.source !== "pointer" || (ev.pointerId ?? 0) !== cur.id) return;
+          updateDragMove(ev.clientX, ev.clientY, ev);
+        };
+        const onUp = (ev: PointerEvent) => {
+          const cur = dragRef.current;
+          if (!cur || cur.source !== "pointer" || (ev.pointerId ?? 0) !== cur.id) return;
+          finishDrag(ev.clientY, false);
+        };
+        const onCancel = (ev: PointerEvent) => {
+          const cur = dragRef.current;
+          if (!cur || cur.source !== "pointer" || (ev.pointerId ?? 0) !== cur.id) return;
+          finishDrag(ev.clientY, true);
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onCancel);
+        cleanupListenersRef.current = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onCancel);
+        };
+      } else {
+        const onMove = (ev: TouchEvent) => {
+          const cur = dragRef.current;
+          if (!cur || cur.source !== "touch") return;
+          const t = findTouch(ev.touches, cur.id);
+          if (!t) return;
+          updateDragMove(t.clientX, t.clientY, ev);
+        };
+        const onEnd = (ev: TouchEvent) => {
+          const cur = dragRef.current;
+          if (!cur || cur.source !== "touch") return;
+          const t = findTouch(ev.changedTouches, cur.id);
+          finishDrag(t ? t.clientY : cur.lastY, false);
+        };
+        const onCancel = (ev: TouchEvent) => {
+          const cur = dragRef.current;
+          if (!cur || cur.source !== "touch") return;
+          const t = findTouch(ev.changedTouches, cur.id);
+          finishDrag(t ? t.clientY : cur.lastY, true);
+        };
+        window.addEventListener("touchmove", onMove, { passive: false });
+        window.addEventListener("touchend", onEnd);
+        window.addEventListener("touchcancel", onCancel);
+        cleanupListenersRef.current = () => {
+          window.removeEventListener("touchmove", onMove);
+          window.removeEventListener("touchend", onEnd);
+          window.removeEventListener("touchcancel", onCancel);
+        };
+      }
+    },
+    [canSwipe, clearSnapTimer, detachWindowListeners, finishDrag, updateDragMove],
+  );
+
+  const handlePointerDown = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (!canSwipe) return;
+      if (typeof e.button === "number" && e.button !== 0) return;
+      const fromHandle = Boolean(e.target instanceof Element && e.target.closest('[data-testid="sheet-drag-handle"]'));
+      // 正文区域的触摸手势交由 touch 事件监听处理（支持非 passive touchmove 阻止橡皮筋且不被浏览器 pointercancel 打断）。
+      if (e.pointerType === "touch" && !fromHandle) return;
+      startDrag("pointer", e.pointerId ?? 0, e.clientX, e.clientY, e.target);
+    },
+    [canSwipe, startDrag],
+  );
+
+  const handleTouchStart = useCallback(
+    (e: ReactTouchEvent<HTMLDivElement>) => {
+      if (!canSwipe || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      if (!t) return;
+      startDrag("touch", t.identifier ?? 0, t.clientX, t.clientY, e.target);
+    },
+    [canSwipe, startDrag],
+  );
+
+  const dragStyle =
+    canSwipe && (dragging || dragOffsetY > 0 || snappingBack)
+      ? {
+          animation: "none",
+          transform: `translate3d(0, ${dragOffsetY}px, 0)`,
+          transition: dragging ? "none" : `transform ${SNAP_BACK_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`,
+          willChange: "transform" as const,
+        }
+      : undefined;
+
   return (
     <RD.Root open={open} onOpenChange={onOpenChange}>
       <RD.Portal>
@@ -76,11 +379,16 @@ export function Sheet({
           )}
         />
         <RD.Content
+          ref={contentRef}
           aria-describedby={undefined}
           // 抽屉常把 header 与列表放在同一个滚动容器里(MediaTaskCenter 直接给 Content 加 overflow-y-auto);
           // 列表滚到底后 Tab 回绕到 header 的按钮时,Radix 用 preventScroll 聚焦 → 焦点落在视口外
           // (a11y 走查 media#1 实测「刷新」rect.y = −432)。这里在 Content 上兜底:目标越出可视区就滚回来。
           onFocusCapture={revealFocusedElement}
+          onPointerDown={canSwipe ? handlePointerDown : undefined}
+          onTouchStart={canSwipe ? handleTouchStart : undefined}
+          style={dragStyle}
+          data-dragging={dragging ? "true" : undefined}
           className={cn(sheetVariants({ side }), className)}
         >
           <RD.Title className="sr-only text-ellipsis">{srTitle}</RD.Title>
@@ -99,13 +407,17 @@ export function Sheet({
               </IconButton>
             </RD.Close>
           )}
-          {side === "bottom" && (
-            // 纯视觉的抓握条(不可拖拽):贴底面板必须有这个"可以往下收"的可供性提示,
-            // 否则用户只会去找关闭按钮。aria-hidden —— 它对辅助技术没有信息量。
+          {side === "bottom" && !hideHandle && (
             <div
               aria-hidden
-              className="mx-auto mb-0.5 mt-2.5 h-1 w-10 shrink-0 rounded-full bg-border-strong/80"
-            />
+              data-testid="sheet-drag-handle"
+              className={cn(
+                "flex w-full shrink-0 items-center justify-center pt-2.5 pb-1.5",
+                canSwipe && "cursor-grab touch-none select-none active:cursor-grabbing",
+              )}
+            >
+              <span className="h-1 w-10 rounded-full bg-border-strong/80" />
+            </div>
           )}
           {children}
         </RD.Content>

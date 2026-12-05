@@ -306,19 +306,202 @@ describe("4 列拖拽与内部消化状态流转", () => {
     expect(await screen.findByText(/已被其他人更新|已被更新/)).toBeInTheDocument();
   });
 
-  test("运行中拖到排队中被标记为禁止落点，不会错误触发后端请求", async () => {
-    const running = sampleTicket({ id: "t-r", title: "运行中卡", status: "running", stageId: "s1" });
+  test("P1-7: 运行中拖到排队中允许落点，并统一弹出停止执行确认闭环", async () => {
+    const running = sampleTicket({ id: "t-r", title: "运行中卡", status: "running", stageId: "s1", version: 5 });
     stubFourColumnBoard([running]);
-    const moveSpy = vi.spyOn(taskboardApi, "moveTicket");
+    const detailSpy = vi.spyOn(taskboardApi, "getTicketDetail").mockResolvedValue({
+      ticket: running,
+      stage: sampleStage(),
+      execution: {
+        id: "run-q-1",
+        ticketId: "t-r",
+        stageId: "s1",
+        agentId: "main",
+        trigger: "manual",
+        status: "running",
+        summary: null,
+        outputMd: null,
+        error: null,
+        skipReason: null,
+        sessionKey: null,
+        tokensIn: 0,
+        tokensOut: 0,
+        costUsd: null,
+        startedAt: 1,
+        finishedAt: null,
+        durationMs: null,
+        leaseOwner: "agent:main",
+        leaseExpiresAt: Date.now() + 60_000,
+        createdAt: 1,
+      },
+    });
+    const stopSpy = vi.spyOn(taskboardApi, "stopRun").mockResolvedValue({
+      ok: true,
+      state: "terminal",
+      ticket: { ...running, status: "running", version: 6 },
+      run: {} as never,
+    });
+    const readySpy = vi.spyOn(taskboardApi, "ready").mockResolvedValue({
+      ok: true,
+      ticket: { ...running, status: "ready", version: 7 },
+    });
 
     renderBoard();
     const card = await screen.findByTestId("ticket-card");
     const dt = fakeDt();
     fireEvent.dragStart(card, { dataTransfer: dt });
-    expect(columnEl("queued")).toHaveAttribute("data-drop-disabled", "true");
+    expect(columnEl("queued")).toHaveAttribute("data-drop-allowed", "true");
     expect(columnEl("done")).toHaveAttribute("data-drop-allowed", "true");
-    fireEvent.drop(columnEl("queued"), { dataTransfer: dt });
-    expect(moveSpy).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.drop(columnEl("queued"), { dataTransfer: dt });
+    });
+
+    const dialog = await screen.findByRole("dialog", { name: "任务正在运行中" });
+    expect(readySpy).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "停止并移回排队中" }));
+    });
+    await waitFor(() => expect(detailSpy).toHaveBeenCalledWith(auth, "t-r"));
+    await waitFor(() => expect(stopSpy).toHaveBeenCalledWith(auth, "t-r", 5, "run-q-1"));
+    await waitFor(() => expect(readySpy).toHaveBeenCalledWith(auth, "t-r", 6));
+  });
+
+  test("P1-3: 抽屉在 ready 态去重只保留一个「立即开始」，顶部 4 步进度条禁用不可达终态节点", async () => {
+    const ready = sampleTicket({ id: "t-ready", identifier: "OCV5-10", title: "排队中任务", status: "ready", stageId: "s1", version: 2 });
+    const canceled = sampleTicket({ id: "t-canceled", identifier: "OCV5-11", title: "已取消任务", status: "canceled", stageId: "s1", version: 3 });
+    stubFourColumnBoard([ready, canceled]);
+    vi.spyOn(taskboardApi, "getTicketDetail").mockImplementation(async (_a, id) => ({
+      ticket: id === "OCV5-10" || id === "t-ready" ? ready : canceled,
+      stage: sampleStage(),
+      execution: null,
+    }));
+    vi.spyOn(taskboardApi, "listRuns").mockResolvedValue({ items: [], total: 0 });
+    vi.spyOn(taskboardApi, "listTimeline").mockResolvedValue([]);
+
+    const { rerender } = renderBoard({ ticketId: "OCV5-10" });
+    const drawer = await screen.findByRole("dialog");
+    await waitFor(() => expect(within(drawer).getByText("排队中任务")).toBeInTheDocument());
+    expect(within(drawer).getByTestId("ticket-start-now")).toHaveTextContent("立即开始");
+    expect(within(drawer).queryByTestId("ticket-drawer-patrol")).not.toBeInTheDocument();
+    expect(within(drawer).queryByTestId("ticket-drawer-retry")).not.toBeInTheDocument();
+
+    // 切换到已取消任务：顶部 4 步进度条仅开放待开始 / 排队中，运行中与已完成禁用并给出提示原因
+    rerender(
+      <ToastProvider>
+        <TooltipProvider>
+          <TaskboardView
+            auth={auth}
+            view="board"
+            ticketId="OCV5-11"
+            onViewChange={() => {}}
+            onOpenTicket={() => {}}
+            onOpenMobileNav={() => {}}
+          />
+        </TooltipProvider>
+      </ToastProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("ticket-step-done")).toBeDisabled());
+    expect(screen.getByTestId("ticket-step-running")).toBeDisabled();
+    expect(screen.getByTestId("ticket-step-done")).toHaveAttribute("title", expect.stringContaining("已取消"));
+    expect(screen.getByTestId("ticket-step-running")).toHaveAttribute("title", expect.stringContaining("重新打开"));
+    expect(screen.getByTestId("ticket-step-todo")).not.toBeDisabled();
+    expect(screen.getByTestId("ticket-step-queued")).not.toBeDisabled();
+  });
+
+  test("P1-8: confirm_required 命中中间人工审核阶段时不静默跳过，取消不重发且不误降级，确认后才带 confirmSkippedStages", async () => {
+    const done = sampleTicket({
+      id: "t-done",
+      title: "重开审查单",
+      status: "done",
+      stageId: "s3",
+      version: 4,
+      allowedMoves: [
+        {
+          toStageId: "s3",
+          action: "reopen",
+          label: "重开",
+          requiresReason: false,
+          requiresConfirm: true,
+        },
+      ],
+    });
+    stubFourColumnBoard([done]);
+    const readySpy = vi.spyOn(taskboardApi, "ready");
+    const moveSpy = vi
+      .spyOn(taskboardApi, "moveTicket")
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          message: "confirm required",
+          code: "confirm_required",
+          body: {
+            detail: {
+              action: "reopen",
+              skippedStages: [{ id: "s2", name: "人工复核", kind: "human", requireHumanAck: true }],
+              humanReviewSkippedStages: [
+                { id: "s2", name: "人工复核", kind: "human", requireHumanAck: true },
+              ],
+              abandonedStage: null,
+            },
+          },
+        }),
+      )
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          message: "confirm required",
+          code: "confirm_required",
+          body: {
+            detail: {
+              action: "reopen",
+              skippedStages: [{ id: "s2", name: "人工复核", kind: "human", requireHumanAck: true }],
+              humanReviewSkippedStages: [
+                { id: "s2", name: "人工复核", kind: "human", requireHumanAck: true },
+              ],
+              abandonedStage: null,
+            },
+          },
+        }),
+      )
+      .mockResolvedValueOnce({
+        ticket: { ...done, status: "ready", stageId: "s3", version: 5 },
+        move: { action: "reopen", label: "重开", fromStageId: "s3", toStageId: "s3" },
+      });
+
+    renderBoard();
+    const card = await screen.findByTestId("ticket-card");
+    const dt = fakeDt();
+
+    // 第一次拖到排队中：弹出人工审核跳过确认框；点取消后不会静默重发也不回退调用 ready
+    fireEvent.dragStart(card, { dataTransfer: dt });
+    await act(async () => {
+      fireEvent.drop(columnEl("queued"), { dataTransfer: dt });
+    });
+    const dialog1 = await screen.findByRole("dialog", { name: "确认跳过人工审核阶段？" });
+    expect(within(dialog1).getByText(/人工复核/)).toBeInTheDocument();
+    expect(moveSpy).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      fireEvent.click(within(dialog1).getByRole("button", { name: "先不跳过" }));
+    });
+    expect(moveSpy).toHaveBeenCalledTimes(1);
+    expect(readySpy).not.toHaveBeenCalled();
+
+    // 第二次拖到排队中：点确认后才带 confirmSkippedStages=true 重发
+    fireEvent.dragStart(card, { dataTransfer: dt });
+    await act(async () => {
+      fireEvent.drop(columnEl("queued"), { dataTransfer: dt });
+    });
+    const dialog2 = await screen.findByRole("dialog", { name: "确认跳过人工审核阶段？" });
+    await act(async () => {
+      fireEvent.click(within(dialog2).getByRole("button", { name: "确认跳过并继续" }));
+    });
+    await waitFor(() =>
+      expect(moveSpy).toHaveBeenLastCalledWith(
+        auth,
+        "t-done",
+        expect.objectContaining({ toStageId: "s3", confirmSkippedStages: true }),
+      ),
+    );
   });
 
   test("running_run_active 触发停止确认弹窗，确认后携带 cancelRunningRun=true 重试", async () => {

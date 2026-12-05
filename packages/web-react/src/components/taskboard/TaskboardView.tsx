@@ -63,6 +63,7 @@ import { ProjectSettings } from "./ProjectSettings";
 import { ScheduledTasksTab } from "./ScheduledTasksTab";
 import { TicketDrawer } from "./TicketDrawer";
 import { TicketListView } from "./TicketListView";
+import { type ConfirmSkipStageInfo, formatConfirmSkipMessage } from "./ticketMove";
 import { WeeklyReportView } from "./WeeklyReportView";
 import {
   type FourColumnId,
@@ -333,15 +334,31 @@ export function TaskboardView({
     ticket: Ticket,
     toStageId: string | null,
     extras: { reason?: string; confirmSkippedStages?: boolean; cancelRunningRun?: boolean } = {},
-  ): Promise<boolean> => {
+  ): Promise<"ok" | "cancelled" | "failed"> => {
     const outcome = await board.moveTicket(ticket, { toStageId, ...extras });
     if (outcome.ok) {
       toast(toStageId === null ? "已移回待开始" : "已更新任务状态", "success");
-      return true;
+      return "ok";
     }
     const code = outcome.code;
     if (code === "confirm_required") {
-      return runMoveInternal(ticket, toStageId, { ...extras, confirmSkippedStages: true });
+      const detail = (outcome.detail ?? {}) as {
+        skippedStages?: ConfirmSkipStageInfo[];
+        humanReviewSkippedStages?: ConfirmSkipStageInfo[];
+        abandonedStage?: ConfirmSkipStageInfo | null;
+      };
+      const promptCopy = formatConfirmSkipMessage(detail);
+      const ok = await confirm({
+        title: promptCopy.title,
+        body: promptCopy.body,
+        confirmText: promptCopy.hasHumanReview ? "确认跳过并继续" : "确认继续",
+        cancelText: "先不跳过",
+        danger: promptCopy.hasHumanReview,
+      });
+      if (ok) {
+        return runMoveInternal(ticket, toStageId, { ...extras, confirmSkippedStages: true });
+      }
+      return "cancelled";
     }
     if (code === "reason_required") {
       const reason = await askReason(
@@ -350,7 +367,7 @@ export function TaskboardView({
         "这条说明将作为补充意见交给智能体。",
       );
       if (reason) return runMoveInternal(ticket, toStageId, { ...extras, reason });
-      return false;
+      return "cancelled";
     }
     if (code === "running_run_active") {
       const ok = await confirm({
@@ -361,29 +378,30 @@ export function TaskboardView({
         danger: true,
       });
       if (ok) return runMoveInternal(ticket, toStageId, { ...extras, cancelRunningRun: true });
-      return false;
+      return "cancelled";
     }
     if (code === "stop_pending") {
       toast("已请求停止，收尾完成后请再移动任务。", "success");
       void board.refresh();
-      return false;
+      return "failed";
     }
     if (code === "version_conflict") {
       toast(taskboardErrorMessage(outcome.error, "任务已被更新，已刷新最新内容"), "error");
-      return false;
+      return "failed";
     }
     if (code === "forbidden") {
       toast("当前账号无权执行此操作", "error");
-      return false;
+      return "failed";
     }
     toast(taskboardErrorMessage(outcome.error, "调整任务状态失败，请稍后再试"), "error");
-    return false;
+    return "failed";
   };
 
   const handleRunningTargetAction = async (
     ticket: Ticket,
     target:
       | { kind: "stop_only" }
+      | { kind: "ready" }
       | { kind: "done" }
       | { kind: "cancel" }
       | { kind: "block"; reason: string },
@@ -395,24 +413,30 @@ export function TaskboardView({
             body: "停止后会保留当前已有输出并收尾，任务将转为暂缓中，随时可以恢复或重新运行。",
             confirmText: "确认停止",
           }
-        : target.kind === "done"
+        : target.kind === "ready"
           ? {
               title: "任务正在运行中",
-              body: `需要先停止当前执行，才能将「${ticket.title}」标记为已完成。确认停止本次执行？`,
-              confirmText: "停止并标记完成",
+              body: `需要先停止当前执行，才能将「${ticket.title}」移回排队中。确认停止本次执行？`,
+              confirmText: "停止并移回排队中",
             }
-          : target.kind === "cancel"
+          : target.kind === "done"
             ? {
-                title: `取消任务「${ticket.title}」？`,
-                body: "任务正在运行中，需要先停止当前执行再取消任务，取消后会归入「已完成」底部的已取消区。",
-                confirmText: "确认取消",
-                cancelText: "返回",
-              }
-            : {
                 title: "任务正在运行中",
-                body: `需要先停止当前执行，才能暂缓「${ticket.title}」。确认停止本次执行？`,
-                confirmText: "停止并暂缓",
-              };
+                body: `需要先停止当前执行，才能将「${ticket.title}」标记为已完成。确认停止本次执行？`,
+                confirmText: "停止并标记完成",
+              }
+            : target.kind === "cancel"
+              ? {
+                  title: `取消任务「${ticket.title}」？`,
+                  body: "任务正在运行中，需要先停止当前执行再取消任务，取消后会归入「已完成」底部的已取消区。",
+                  confirmText: "确认取消",
+                  cancelText: "返回",
+                }
+              : {
+                  title: "任务正在运行中",
+                  body: `需要先停止当前执行，才能暂缓「${ticket.title}」。确认停止本次执行？`,
+                  confirmText: "停止并暂缓",
+                };
     const ok = await confirm({
       title: copy.title,
       body: copy.body,
@@ -441,10 +465,13 @@ export function TaskboardView({
       case "resume_to_queue":
         await board.runAction(ticket, { kind: "ready" });
         return;
+      case "stop_to_queue":
+        await handleRunningTargetAction(ticket, { kind: "ready" });
+        return;
       case "reopen_to_queue": {
         if (plan.toStageId !== null) {
           const moved = await runMoveInternal(ticket, plan.toStageId);
-          if (moved) return;
+          if (moved === "ok" || moved === "cancelled") return;
         }
         await board.runAction(ticket, { kind: "ready" });
         return;

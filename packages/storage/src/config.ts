@@ -203,6 +203,7 @@ export interface AgentDef {
   toolsets?: ToolsetName[]
   // Persona display
   displayName?: string // 显示名称,如 "小克"
+  description?: string // 简短介绍（私用专家或本地展示元数据）
   avatarEmoji?: string // 头像 emoji,如 "🐱"
   greeting?: string // 新会话问候语
   // Per-agent provider & MCP overrides
@@ -210,10 +211,10 @@ export interface AgentDef {
   mcpServers?: McpServerConfig[] // agent 专属 MCP servers (合并到系统共享工具之上)
   updatedAt?: string // ISO timestamp of last config change
   // Provenance marker. 'marketplace' = installed from the AI market and managed by
-  // the container pull-sync (added/updated/removed automatically); absent =
-  // platform/user-authored (the sync never touches these). Used by the agents.yaml
-  // reconcile to scope its add/remove to market-managed entries only.
-  source?: 'marketplace'
+  // the container pull-sync (added/updated/removed automatically); 'private' = user-authored
+  // personal expert stored in the user's container (sync never touches it, editable/deletable);
+  // absent = main or legacy retired platform seed.
+  source?: 'marketplace' | 'private'
   // Codex runner mode: 'exec' = legacy per-turn `codex exec` spawn (default);
   // 'app-server' = long-lived `codex app-server --listen stdio://` JSON-RPC
   // process with token-streaming via item/agentMessage/delta. Only meaningful

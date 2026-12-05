@@ -4,8 +4,10 @@ import {
   CalendarClock,
   Clock,
   FileText,
+  History,
   MessageSquarePlus,
   Pencil,
+  Play,
   Plus,
   RotateCcw,
   Search,
@@ -19,12 +21,16 @@ import { cronHuman } from "../../lib/cron";
 import type { AuthSession, CronJob } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import {
+  CRON_RUN_STATUS_META,
   CronForm,
+  CronRunHistoryPanel,
   type CronProjectOption,
+  type CronRunHistoryState,
   FALLBACK_DELIVER_SELECT,
   NextRunMeta,
   deliverCopy,
   deliverLabel,
+  formatCronDuration,
   jobStatus,
   jobTitle,
   shortTitle,
@@ -151,6 +157,9 @@ export function ScheduledTasksTab({
   const [query, setQuery] = useState("");
   const [deliverSelect, setDeliverSelect] = useState(FALLBACK_DELIVER_SELECT);
   const [pendingIds, setPendingIds] = useState<string[]>([]);
+  const [runningIds, setRunningIds] = useState<string[]>([]);
+  const [openHistoryIds, setOpenHistoryIds] = useState<string[]>([]);
+  const [historyByJob, setHistoryByJob] = useState<Record<string, CronRunHistoryState>>({});
   const [modalState, setModalState] = useState<{
     open: boolean;
     job?: CronJob;
@@ -282,6 +291,88 @@ export function ScheduledTasksTab({
       commitJobs((cur) => cur?.map((j) => (j.id === id ? { ...j, ...patch } : j)) ?? cur);
     },
     [commitJobs],
+  );
+
+  const loadHistory = useCallback(
+    async (jobId: string) => {
+      setHistoryByJob((cur) => ({
+        ...cur,
+        [jobId]: { loading: true, error: null, runs: cur[jobId]?.runs ?? null },
+      }));
+      try {
+        const runs = await api.listCronRuns(auth, jobId);
+        if (!mounted.current) return;
+        setHistoryByJob((cur) => ({
+          ...cur,
+          [jobId]: { loading: false, error: null, runs },
+        }));
+      } catch (e) {
+        if (!mounted.current) return;
+        setHistoryByJob((cur) => ({
+          ...cur,
+          [jobId]: {
+            loading: false,
+            error: apiErrorMessage(e, "加载执行记录失败"),
+            runs: cur[jobId]?.runs ?? null,
+          },
+        }));
+      }
+    },
+    [auth],
+  );
+
+  const toggleHistory = useCallback(
+    (jobId: string) => {
+      const opening = !openHistoryIds.includes(jobId);
+      setOpenHistoryIds((cur) =>
+        opening ? [...cur, jobId] : cur.filter((x) => x !== jobId),
+      );
+      if (opening) void loadHistory(jobId);
+    },
+    [loadHistory, openHistoryIds],
+  );
+
+  const handleRunNow = useCallback(
+    async (job: CronJob) => {
+      if (runningIds.includes(job.id)) return;
+      const name = shortTitle(jobTitle(job));
+      setRunningIds((cur) => (cur.includes(job.id) ? cur : [...cur, job.id]));
+      try {
+        const res = await api.runCronNow(auth, job.id);
+        if (!mounted.current) return;
+        const run = res.run;
+        setHistoryByJob((cur) => {
+          const prev = cur[job.id]?.runs ?? [];
+          const merged = [run, ...prev.filter((r) => r.id !== run.id)].slice(0, 20);
+          return {
+            ...cur,
+            [job.id]: { loading: false, error: null, runs: merged },
+          };
+        });
+        setOpenHistoryIds((cur) => (cur.includes(job.id) ? cur : [...cur, job.id]));
+        patchJob(job.id, {
+          lastRunStatus: run.status,
+          lastRunDurationMs: run.durationMs,
+          lastRunSummary: run.summary ?? null,
+          lastRunError: run.error ?? null,
+          lastRunTrigger: run.trigger,
+          lastRunFinishedAt: new Date(run.finishedAt).toISOString(),
+        });
+        if (run.status === "failed") {
+          toast(`试跑「${name}」失败：${run.error || "请查看执行记录"}`, "error");
+        } else if (run.status === "silent") {
+          toast(`试跑「${name}」完成（无新内容需推送）`, "success");
+        } else {
+          toast(`试跑「${name}」完成`, "success");
+        }
+        void reconcile();
+      } catch (e) {
+        if (mounted.current) toast(apiErrorMessage(e, "立即试跑失败"), "error");
+      } finally {
+        if (mounted.current) setRunningIds((cur) => cur.filter((x) => x !== job.id));
+      }
+    },
+    [auth, patchJob, reconcile, runningIds, toast],
   );
 
   const handleToggle = useCallback(
@@ -527,6 +618,16 @@ export function ScheduledTasksTab({
                 const name = shortTitle(title);
                 const human = job.schedule ? cronHuman(job.schedule) : "";
                 const busy = pendingIds.includes(job.id);
+                const runningNow = runningIds.includes(job.id);
+                const historyOpen = openHistoryIds.includes(job.id);
+                const historyState: CronRunHistoryState = historyByJob[job.id] ?? {
+                  loading: false,
+                  error: null,
+                  runs: null,
+                };
+                const latestRunMeta = job.lastRunStatus
+                  ? CRON_RUN_STATUS_META[job.lastRunStatus]
+                  : null;
 
                 return (
                   <li
@@ -638,9 +739,49 @@ export function ScheduledTasksTab({
                             "尚未执行过"
                           )}
                         </span>
+                        {latestRunMeta && (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-hover px-2 py-0.5 font-medium text-muted">
+                            <StatusDot tone={latestRunMeta.tone} />
+                            <span>{latestRunMeta.shortLabel}</span>
+                            {job.lastRunDurationMs != null && (
+                              <span className="tabular-nums text-faint">
+                                {formatCronDuration(job.lastRunDurationMs)}
+                              </span>
+                            )}
+                          </span>
+                        )}
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-1">
+                      <div className="flex shrink-0 flex-wrap items-center gap-1">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          loading={runningNow}
+                          disabled={busy || runningNow}
+                          aria-label={`立即试跑「${name}」`}
+                          data-testid={`scheduled-run-now-${job.id}`}
+                          data-scheduled-run-now={job.id}
+                          onClick={() => void handleRunNow(job)}
+                          className="h-7 gap-1 rounded-lg px-2 text-caption [@media(hover:none)]:min-h-11"
+                        >
+                          {!runningNow && <Play size={11} strokeWidth={1.75} aria-hidden="true" />}
+                          {runningNow ? "试跑中…" : "立即试跑"}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          aria-expanded={historyOpen}
+                          aria-label={`查看「${name}」执行记录`}
+                          data-testid={`scheduled-history-toggle-${job.id}`}
+                          data-scheduled-history-toggle={job.id}
+                          onClick={() => toggleHistory(job.id)}
+                          className="h-7 gap-1 rounded-lg px-2 text-caption text-muted hover:text-fg [@media(hover:none)]:min-h-11"
+                        >
+                          <History size={12} strokeWidth={1.75} aria-hidden="true" />
+                          执行记录
+                        </Button>
                         <Button
                           type="button"
                           variant="ghost"
@@ -667,6 +808,14 @@ export function ScheduledTasksTab({
                         </Button>
                       </div>
                     </div>
+                    {historyOpen && (
+                      <CronRunHistoryPanel
+                        jobId={job.id}
+                        state={historyState}
+                        testId={`scheduled-history-${job.id}`}
+                        onRefresh={() => void loadHistory(job.id)}
+                      />
+                    )}
                   </li>
                 );
               })}

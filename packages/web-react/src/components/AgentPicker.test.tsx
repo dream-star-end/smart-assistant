@@ -13,6 +13,7 @@ vi.mock("../lib/api", () => ({
   },
 }));
 
+import { expertLocalApi } from "../lib/expertLocalApi";
 import { AgentPicker } from "./AgentPicker";
 
 afterEach(() => {
@@ -240,5 +241,33 @@ describe("AgentPicker 加载骨架", () => {
     fireEvent.click(fresh);
     expect(onPick).toHaveBeenCalledTimes(1);
     expect(onPick).toHaveBeenCalledWith(expect.objectContaining({ id: "code-agent" }));
+  });
+
+  it("合并展示 /api/agents 中的个人私用专家（source=private）并支持直接点选", async () => {
+    const onPick = vi.fn();
+    vi.spyOn(expertLocalApi, "listLocalAgents").mockResolvedValue([
+      {
+        id: "weekly-writer",
+        displayName: "周报写作官",
+        description: "把零散记录整理成结构化周报",
+        avatarEmoji: "📝",
+        source: "private",
+      },
+      {
+        id: "legacy-ghost",
+        displayName: "幽灵旧配置",
+      },
+    ]);
+    renderPicker(
+      { onPick },
+      [{ id: "main", slug: "main", name: "全能助手", description: "默认", isDefault: true, installed: true }],
+    );
+    const btn = await screen.findByRole("button", { name: /周报写作官/ });
+    expect(btn).toHaveTextContent("私用");
+    expect(screen.queryByRole("button", { name: /幽灵旧配置/ })).toBeNull();
+    fireEvent.click(btn);
+    expect(onPick).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "weekly-writer", name: "周报写作官" }),
+    );
   });
 });

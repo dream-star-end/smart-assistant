@@ -9,8 +9,10 @@ import {
   isCollaborationMode,
   isCursorContextTier,
   isServiceTier,
+  sanitizeExpertTeamPayload,
   type CollaborationMode,
   type CursorContextTier,
+  type ExpertTeamPayload,
   type ServiceTier,
   type PromptQueueMutationFrame,
   type PromptQueueSnapshot,
@@ -72,6 +74,7 @@ export interface PromptQueueDetail {
     collabMode?: CollaborationMode
     advisorModel?: string
     collabConfigVersion?: string
+    expertTeam?: ExpertTeamPayload
     contextTier?: CursorContextTier
     serviceTier?: ServiceTier | null
   }
@@ -492,7 +495,7 @@ function assertOwner(value: unknown, expected: PromptQueueWireOwner, userId: str
 
 function assertRequestedExecution(value: unknown, agentId: string): void {
   const execution = record(value, 'requestedExecution')
-  assertOnlyKeys(execution, ['agentId', 'model', 'modelSwitchId', 'modelSwitchConsent', 'effortLevel', 'teamMode', 'swarmMode', 'collabMode', 'advisorModel', 'collabConfigVersion', 'contextTier', 'serviceTier'], 'requestedExecution')
+  assertOnlyKeys(execution, ['agentId', 'model', 'modelSwitchId', 'modelSwitchConsent', 'effortLevel', 'teamMode', 'swarmMode', 'collabMode', 'advisorModel', 'collabConfigVersion', 'expertTeam', 'contextTier', 'serviceTier'], 'requestedExecution')
   if (execution.agentId !== agentId) invalidResponse('requestedExecution.agentId mismatch')
   if (execution.model !== undefined && typeof execution.model !== 'string')
     invalidResponse('requestedExecution.model invalid')
@@ -522,6 +525,9 @@ function assertRequestedExecution(value: unknown, agentId: string): void {
   }
   if (execution.collabConfigVersion !== undefined && typeof execution.collabConfigVersion !== 'string') {
     invalidResponse('requestedExecution.collabConfigVersion invalid')
+  }
+  if (execution.expertTeam !== undefined && sanitizeExpertTeamPayload(execution.expertTeam) === undefined) {
+    invalidResponse('requestedExecution.expertTeam invalid')
   }
   if (execution.contextTier !== undefined && !isCursorContextTier(execution.contextTier)) {
     invalidResponse('requestedExecution.contextTier invalid')

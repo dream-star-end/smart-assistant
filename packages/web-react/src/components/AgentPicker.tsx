@@ -2,6 +2,7 @@ import { Check, KeyRound, Users } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { type Agent, MAIN_AGENT, agentFromApiRow } from '../lib/agents'
 import { api } from '../lib/api'
+import { expertLocalApi, localPrivateAgentToAgent } from '../lib/expertLocalApi'
 import { PRODUCT_CAPABILITIES } from '../lib/productCapabilities'
 import type { AuthSession } from '../lib/types'
 import { cn } from '../lib/utils'
@@ -45,6 +46,7 @@ export function AgentPicker({
   const [agents, setAgents] = useState<Agent[]>(() =>
     knownAgents?.some((a) => !a.isDefault) ? [...knownAgents] : [MAIN_AGENT],
   )
+  const [privateIds, setPrivateIds] = useState<ReadonlySet<string>>(() => new Set())
   const [loading, setLoading] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
 
@@ -56,12 +58,21 @@ export function AgentPicker({
     if (!open || !auth || !loading) return
     let alive = true
     setLoadFailed(false)
-    api
-      .listMyAgents(auth)
-      .then((rows) => {
+    Promise.all([
+      api.listMyAgents(auth),
+      expertLocalApi.listLocalAgents(auth).catch(() => []),
+    ])
+      .then(([rows, localRows]) => {
         if (!alive) return
         const mapped = rows.map(agentFromApiRow)
-        setAgents(mapped.length > 0 ? mapped : [MAIN_AGENT])
+        const existingIds = new Set(mapped.map((a) => a.id))
+        const privateRows = localRows.filter(
+          (row) => row.source === 'private' && !existingIds.has(row.id),
+        )
+        const privateMapped = privateRows.map(localPrivateAgentToAgent)
+        setPrivateIds(new Set(privateRows.map((row) => row.id)))
+        const merged = [...mapped, ...privateMapped]
+        setAgents(merged.length > 0 ? merged : [MAIN_AGENT])
       })
       .catch(() => alive && setLoadFailed(true))
       .finally(() => alive && setLoading(false))
@@ -220,6 +231,7 @@ export function AgentPicker({
                 <span className="flex items-center gap-1.5">
                   <span className="text-title font-semibold text-fg">{a.name}</span>
                   {a.preset && <Badge tone="accent">预设</Badge>}
+                  {privateIds.has(a.id) && <Badge tone="info">私用</Badge>}
                   {active && <Check size={14} className="text-accent" />}
                 </span>
                 <span className="mt-0.5 line-clamp-2 text-meta leading-snug text-muted">

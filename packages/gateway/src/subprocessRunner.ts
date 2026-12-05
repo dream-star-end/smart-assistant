@@ -36,6 +36,12 @@ import { applyPromptFreeze, type FrozenPromptBuild, PROMPT_FREEZE_TOUCH_MS, type
 export { recordContextEvalEvent }
 import { boxAutoCompactWindowEnv } from './boxContextBudget.js'
 import { resolveMcpMemoryLaunch } from './mcpMemoryEntry.js'
+import {
+  OPENCLAUDE_REMOTE_MCP_SERVER_ID,
+  buildRemoteMcpBridgeEnv,
+  hasRemoteMcpBridgeEndpoint,
+  resolveMcpRemoteBridgeLaunch,
+} from './mcpRemoteBridgeEntry.js'
 import type { ExecutionTarget } from './remoteTarget.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
 import { type SpawnOpts, type TerminalBackend, createBackend } from './terminalBackend.js'
@@ -1796,8 +1802,10 @@ export class SubprocessRunner extends EventEmitter {
       }
       // Built-in 平台 MCP **总是豁免 toolset 过滤**(各自有独立 gating):
       //   - openclaude-memory:总开。
+      //   - openclaude-remote-mcp:仅在商业版容器配置了 Master 通道且非只读/eval 回合时注入。
       // (vision MCP 与 oc-vision CLI 均已在 OCV5-547 下线,不再作为内置 MCP 注入。)
       allowedMcpIds.add('openclaude-memory')
+      allowedMcpIds.add(OPENCLAUDE_REMOTE_MCP_SERVER_ID)
     }
     const availableMcpTools = new Set<string>()
     const addAvailableTools = (tools?: readonly string[]) => {
@@ -2051,6 +2059,36 @@ export class SubprocessRunner extends EventEmitter {
         runnerLog.warn('mcp-memory entry not found, skipping built-in MCP', {
           sessionKey: this.opts.sessionKey,
         })
+      }
+
+      // ── Built-in: openclaude-remote-mcp (credential-isolated Remote MCP bridge) ──
+      // Exposes the user's enabled Remote MCP servers (presets + custom) via Master `/v3/mcp/*`.
+      // Credentials never enter the container; omitted in readOnly/skillEval or non-commercial envs.
+      if (
+        !this.readOnlyTurn &&
+        !this.opts.skillEvalMode &&
+        hasRemoteMcpBridgeEndpoint(process.env)
+      ) {
+        try {
+          const remoteMcpLaunch = resolveMcpRemoteBridgeLaunch(
+            this.opts.config.auth.claudeCodePath,
+            { fallback: toolOnly ? 'node-tsx' : 'npx-tsx' },
+          )
+          if (remoteMcpLaunch) {
+            mcpServers[OPENCLAUDE_REMOTE_MCP_SERVER_ID] = {
+              type: 'stdio',
+              command: remoteMcpLaunch.command,
+              args: remoteMcpLaunch.args,
+              env: buildRemoteMcpBridgeEnv({ openclaudeHome: process.env.OPENCLAUDE_HOME }),
+            }
+          }
+        } catch (err) {
+          runnerLog.warn(
+            'failed to resolve remote MCP bridge launch, skipping',
+            { sessionKey: this.opts.sessionKey, agentId: this.opts.agentId },
+            err,
+          )
+        }
       }
 
       // ── MCP servers: three-layer merge + toolset filtering ──
