@@ -718,6 +718,7 @@ export function App() {
   const sessionNeedsYou = useSessionNeedsYou({ demo, chat, sessions });
   const unreadSessions = useUnreadSessions({
     sessions, activeId: activeId ?? null, userId: user?.id ?? null, auth: demo ? null : auth,
+    isSending: demo ? undefined : chat.isSending, liveTerminal: demo ? undefined : liveTerminal,
     sessionNeedsYou: demo ? undefined : sessionNeedsYou, metaVersion: chat.metaVersion ?? chat.version,
     onNotificationOpen: (id: string) => { setBoardOpen(false); selectSession(id); },
   });

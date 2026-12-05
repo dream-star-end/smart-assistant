@@ -1411,6 +1411,19 @@ describe("Sidebar 未读", () => {
     expect(onMarkRead).toHaveBeenCalledWith("s-alpha");
     expect(onSelect).toHaveBeenCalledWith("s-alpha");
   });
+
+  it("点击运行中的会话只切换选中、不提前触发 onMarkRead（避免水位早于 terminal_at）", () => {
+    const onMarkRead = vi.fn();
+    const onSelect = vi.fn();
+    renderSidebar({
+      sessions: [{ ...listSessions[0]!, runState: "running" }],
+      onMarkRead,
+      onSelect,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "季度复盘 Alpha" }));
+    expect(onSelect).toHaveBeenCalledWith("s-alpha");
+    expect(onMarkRead).not.toHaveBeenCalled();
+  });
 });
 
 describe("Sidebar 项目排序", () => {

@@ -219,7 +219,7 @@ export const SessionRow = memo(function SessionRow({
               swallowClickRef.current = false;
               return;
             }
-            onMarkRead?.(s.id);
+            if (!running) onMarkRead?.(s.id);
             onSelect(s.id);
           }}
           aria-current={active ? "true" : undefined}
