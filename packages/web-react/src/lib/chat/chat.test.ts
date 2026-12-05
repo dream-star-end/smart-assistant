@@ -10601,7 +10601,7 @@ describe("ChatSocket first-connect banner and visibility probe grace", () => {
     sock.stop();
   });
 
-  test("超过 grace 后 visibility 探活超时会 close(4000)", async () => {
+  test("超过 grace 后 visibility 探活超时会 close(4000) 并首连短抖动快恢复，后续失败回落标准退避", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
     const sock = makeSocket();
@@ -10614,6 +10614,17 @@ describe("ChatSocket first-connect banner and visibility probe grace", () => {
     await vi.advanceTimersByTimeAsync(PROBE_TIMEOUT_VISIBILITY_MS + 50);
     expect(ws.closed?.code).toBe(4000);
     expect(ws.closed?.reason).toBe("visibility ping timeout");
+    // 首连快恢复：[250, 600)ms 内即发起新 WS，无需干等 2-3s 退避
+    expect(FakeWS.instances.length).toBe(1);
+    await vi.advanceTimersByTimeAsync(650);
+    expect(FakeWS.instances.length).toBe(2);
+    // 若该次快恢复再失败，立即回落标准指数退避（attempts=1 → [4000, 5000)ms）
+    const ws2 = FakeWS.instances.at(-1)!;
+    ws2.close(1006, "");
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(FakeWS.instances.length).toBe(2);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(FakeWS.instances.length).toBe(3);
     sock.stop();
   });
 });

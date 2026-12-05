@@ -1,7 +1,9 @@
+import { AlertCircle } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
 import { Composer } from "../Composer";
 import { ModelSelector } from "../ModelSelector";
-import { Alert, Button, useToast } from "../ui";
+import { Button, useToast } from "../ui";
+import { ConnectionStatusBanner } from "./ConnectionStatusBanner";
 import { QueuedSendListLazy } from "./lazyTimelineCards";
 import { buildAppChatTrayItems, resolveAdvisorModelLabel } from "./composerTrayProviders";
 import type { AppChatViewportProps } from "./AppChatViewport";
@@ -44,24 +46,50 @@ function AppChatSecondaryBanners(props: {
     <>
       {showCollapseToggle && (
         <div className="mx-auto mb-2 max-w-3xl px-4">
-          <Alert tone="info" density="compact" live="off" data-testid={props.bannersExpanded ? "banner-stack-expanded" : "banner-stack-collapsed"}>
-            <div className="flex items-center justify-between gap-3">
-              <span>{props.bannersExpanded ? `已展开全部 ${props.totalCount} 条提示` : collapsedBannersLabel(props.hiddenCount)}</span>
-              <Button size="sm" variant="ghost" className="-my-1.5 -mr-1.5 shrink-0" aria-expanded={props.bannersExpanded} onClick={() => props.setBannersExpanded((v) => !v)}>
-                {props.bannersExpanded ? "收起" : "展开"}
-              </Button>
-            </div>
-          </Alert>
+          <div
+            data-testid={props.bannersExpanded ? "banner-stack-expanded" : "banner-stack-collapsed"}
+            className="oc-status-banner oc-status-banner-neutral flex items-center justify-between gap-3 rounded-2xl px-3.5 py-1.5 text-meta text-muted animate-in"
+          >
+            <span>{props.bannersExpanded ? `已展开全部 ${props.totalCount} 条提示` : collapsedBannersLabel(props.hiddenCount)}</span>
+            <Button
+              size="sm"
+              shape="pill"
+              variant="ghost"
+              className="-my-1 -mr-1 shrink-0 px-3 text-meta text-fg"
+              aria-expanded={props.bannersExpanded}
+              onClick={() => props.setBannersExpanded((v) => !v)}
+            >
+              {props.bannersExpanded ? "收起" : "展开"}
+            </Button>
+          </div>
         </div>
       )}
       {props.creditsDepleted && (
         <div className="mx-auto mb-2 max-w-3xl px-4">
-          <Alert tone="danger" density="compact" data-testid="credits-depleted-banner">
-            <div className="flex items-center justify-between gap-3">
-              <span>积分余额已耗尽，充值后可继续对话。</span>
-              <Button size="sm" variant="secondary" className="-my-1 shrink-0" onClick={props.onOpenTopUp}>去充值</Button>
+          <div
+            role="alert"
+            aria-live="assertive"
+            data-testid="credits-depleted-banner"
+            className="oc-status-banner oc-status-banner-danger flex items-center justify-between gap-3 rounded-2xl px-3.5 py-2 animate-in"
+          >
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span aria-hidden="true" className="oc-icon-badge oc-icon-badge-danger size-7 rounded-full">
+                <AlertCircle size={13.5} strokeWidth={1.9} />
+              </span>
+              <span className="min-w-0 text-body font-medium leading-snug text-fg">
+                积分余额已耗尽，充值后可继续对话。
+              </span>
             </div>
-          </Alert>
+            <Button
+              size="sm"
+              shape="pill"
+              variant="secondary"
+              className="shrink-0 px-3.5 text-meta font-medium text-danger"
+              onClick={props.onOpenTopUp}
+            >
+              去充值
+            </Button>
+          </div>
         </div>
       )}
       {!props.demo && !props.gated && props.queuedOutgoing.length > 0 && (
@@ -142,18 +170,11 @@ function AppChatBannerStack(props: AppChatViewportProps & { onOpenTopUp: () => v
       )}
       {showBanner("connection") && connBanner && (
         <div className="mx-auto mb-2 max-w-3xl px-4">
-          <Alert
-            tone={connBanner.tone}
-            action={
-              props.canRetryConnect ? (
-                <Button size="sm" variant="secondary" onClick={() => props.chat.retryConnectNow()}>
-                  立即重连
-                </Button>
-              ) : undefined
-            }
-          >
-            {connBanner.text}
-          </Alert>
+          <ConnectionStatusBanner
+            banner={connBanner}
+            canRetryConnect={props.canRetryConnect}
+            onRetryConnect={() => props.chat.retryConnectNow()}
+          />
         </div>
       )}
       {showBanner("update") && <views.UpdateBanner />}
@@ -263,18 +284,11 @@ function buildMobileConnBanner(props: AppChatViewportProps): ReactNode {
   if (props.gated || !props.connBanner || props.isMdViewport) return undefined;
   return (
     <div className="mb-2">
-      <Alert
-        tone={props.connBanner.tone}
-        action={
-          props.canRetryConnect ? (
-            <Button size="sm" variant="secondary" onClick={() => props.chat.retryConnectNow()}>
-              立即重连
-            </Button>
-          ) : undefined
-        }
-      >
-        {props.connBanner.text}
-      </Alert>
+      <ConnectionStatusBanner
+        banner={props.connBanner}
+        canRetryConnect={props.canRetryConnect}
+        onRetryConnect={() => props.chat.retryConnectNow()}
+      />
     </div>
   );
 }

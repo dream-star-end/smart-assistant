@@ -767,6 +767,17 @@ export function classifyClose(code: number, reason: unknown): CloseDecision {
       fastFirstReconnect: true,
     };
   }
+  // 4000 visibility ping timeout(移动端后台挂起后切回前台探活发现旧 TCP 已假死):
+  // 属于客户端切回恢复而非服务端过载,首次走短抖动快恢复,后续失败回落标准指数退避防风暴。
+  if (code === WS_CLOSE_CODE_STALLED && reason === "visibility ping timeout") {
+    return {
+      action: "reconnect",
+      serverHintedDelay: 0,
+      provisioning: false,
+      closeReasonLabel: "",
+      fastFirstReconnect: true,
+    };
+  }
 
   let serverHintedDelay = 0;
   let provisioning = false;

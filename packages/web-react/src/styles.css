@@ -279,6 +279,14 @@ body { background: var(--bg); color: var(--fg); font-family: var(--font-sans); f
   .oc-callout-danger { --_co: var(--danger); --_co-bg: 5%; --_co-bd: 22%; --_co-dbg: 9.5%; --_co-dbd: 26%; }
   .oc-callout-info, .oc-callout-success, .oc-callout-warning, .oc-callout-danger { background-color: color-mix(in srgb, var(--_co) var(--_co-bg), var(--surface)); border-color: color-mix(in srgb, var(--_co) var(--_co-bd), transparent); box-shadow: none; }
   .dark :is(.oc-callout-info, .oc-callout-success, .oc-callout-warning, .oc-callout-danger) { background-color: color-mix(in srgb, var(--_co) var(--_co-dbg), var(--surface)); border-color: color-mix(in srgb, var(--_co) var(--_co-dbd), transparent); box-shadow: none; }
+  /* 悬浮状态横幅 / 胶囊（连接中、断线重连、新版本刷新、余额提醒） */
+  .oc-status-banner { --_sb: var(--info); position: relative; background: linear-gradient(135deg, color-mix(in srgb, var(--_sb) 5%, var(--surface)) 0%, color-mix(in srgb, var(--surface) 97%, var(--bg)) 68%); border: 1px solid color-mix(in srgb, var(--_sb) 16%, var(--border)); box-shadow: var(--shadow-soft), 0 6px 16px -8px color-mix(in srgb, var(--_sb) 18%, transparent), inset 0 1px 0 color-mix(in srgb, var(--surface) 84%, transparent); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+  .dark .oc-status-banner { background: linear-gradient(135deg, color-mix(in srgb, var(--_sb) 11%, var(--elevated)) 0%, color-mix(in srgb, var(--elevated) 92%, var(--surface)) 72%); border-color: color-mix(in srgb, var(--_sb) 24%, var(--border)); box-shadow: var(--shadow-soft), inset 0 1px 0 color-mix(in srgb, var(--fg) 7%, transparent); }
+  .oc-status-banner-info { --_sb: var(--info); }
+  .oc-status-banner-warning { --_sb: var(--warning); }
+  .oc-status-banner-danger { --_sb: var(--danger); }
+  .oc-status-banner-neutral { --_sb: var(--fg); background: color-mix(in srgb, var(--surface) 92%, var(--bg)); border-color: var(--border); }
+  .dark .oc-status-banner-neutral { background: color-mix(in srgb, var(--elevated) 90%, var(--surface)); border-color: var(--border); }
   .oc-composer-tray{background:color-mix(in srgb,var(--fg) 2.4%,var(--bg));border:1px solid color-mix(in srgb,var(--fg) 7.5%,transparent);border-radius:22px;box-shadow:inset 0 1px 0 rgba(255,255,255,.72),0 6px 20px -10px rgba(0,0,0,.05)}
   .dark .oc-composer-tray{background:color-mix(in srgb,var(--fg) 3.8%,var(--sidebar));border-color:color-mix(in srgb,var(--fg) 9%,transparent);box-shadow:inset 0 1px 0 rgba(255,255,255,.045)}
   .oc-composer-tray[data-swarm="true"]{background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 6.5%,var(--surface)),color-mix(in srgb,var(--accent) 2.2%,var(--bg)));border-color:color-mix(in srgb,var(--accent) 20%,var(--border))}
