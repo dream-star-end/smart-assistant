@@ -12,13 +12,12 @@ import {
   Sparkles,
   Target,
 } from "lucide-react";
-import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, fetchJsonWithCredentials } from "../lib/api";
 import { goalNearBudget } from "../lib/goalPresentation";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
 import type { AuthSession, ProjectAsset, RepoSelection, SkillSummary } from "../lib/types";
 import { cn } from "../lib/utils";
-import { LibraryFileTile } from "./library/LibraryFileVisual";
 import { GithubMark } from "./github/RepoPill";
 import {
   DropdownMenu,
@@ -29,6 +28,10 @@ import {
   DropdownMenuTrigger,
 } from "./ui";
 import { AtelierIcon } from "./ui/AtelierIcons";
+
+const LibraryFileTileLazy = lazy(() =>
+  import("./library/LibraryFileVisual").then((m) => ({ default: m.LibraryFileTile })),
+);
 
 const CIRCLE_TRIGGER_CLASS =
   "oc-btn-tactile oc-spring-press relative inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-muted outline-none hover:border-border-strong hover:bg-hover hover:text-fg active:bg-active focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-11 [&_svg]:shrink-0";
@@ -114,6 +117,7 @@ export function ComposerPlusMenu({
   disabled,
   canGoal,
   visibleGoal,
+  goalDraftArmed = false,
   onOpenGoal,
   onOpenRepo,
   repoSelection,
@@ -135,6 +139,7 @@ export function ComposerPlusMenu({
   disabled?: boolean;
   canGoal: boolean;
   visibleGoal: GoalStateSnapshot | null;
+  goalDraftArmed?: boolean;
   onOpenGoal: () => void;
   onOpenRepo?: () => void;
   repoSelection?: RepoSelection | null;
@@ -194,6 +199,7 @@ export function ComposerPlusMenu({
   const loadAssets = useCallback(() => {
     const reqId = ++assetsReqIdRef.current;
     setAssetsStatus("loading");
+    void import("./library/LibraryFileVisual").catch(() => {});
     void fetchLibraryAssetsWithAuth(auth)
       .then((list) => {
         if (assetsReqIdRef.current !== reqId) return;
@@ -506,6 +512,7 @@ export function ComposerPlusMenu({
             {canGoal && (
               <DropdownMenuItem
                 data-product-feature={PRODUCT_CAPABILITIES.sessionGoal.id}
+                data-testid="composer-menu-goal"
                 onSelect={() => handoffToOverlay(onOpenGoal)}
                 className="gap-2.5 rounded-lg px-2.5 py-2"
               >
@@ -515,11 +522,15 @@ export function ComposerPlusMenu({
                   aria-hidden
                   className={cn(
                     "shrink-0",
-                    visibleGoal && goalNearBudget(visibleGoal) ? "text-warning" : "text-muted",
+                    visibleGoal && goalNearBudget(visibleGoal)
+                      ? "text-warning"
+                      : !visibleGoal && goalDraftArmed
+                        ? "text-accent"
+                        : "text-muted",
                   )}
                 />
-                <span className="flex-1 font-medium">{visibleGoal ? "目标" : "设定目标"}</span>
-                {visibleGoal && (
+                <span className="flex-1 font-medium">{visibleGoal ? "修改会话目标" : "会话目标"}</span>
+                {visibleGoal ? (
                   <span
                     aria-hidden
                     className={cn(
@@ -527,7 +538,9 @@ export function ComposerPlusMenu({
                       goalNearBudget(visibleGoal) ? "bg-warning" : "bg-accent",
                     )}
                   />
-                )}
+                ) : goalDraftArmed ? (
+                  <Check size={14} strokeWidth={2} aria-hidden className="shrink-0 text-accent" />
+                ) : null}
               </DropdownMenuItem>
             )}
 
@@ -738,7 +751,9 @@ export function ComposerPlusMenu({
                       }}
                       className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-hover focus-visible:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                     >
-                      <LibraryFileTile asset={asset} size="xs" showImageThumb className="mt-0.5" />
+                      <Suspense fallback={<span aria-hidden className="mt-0.5 size-6 shrink-0 rounded-md bg-hover" />}>
+                        <LibraryFileTileLazy asset={asset} size="xs" showImageThumb className="mt-0.5" />
+                      </Suspense>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-body font-medium text-fg">{asset.name}</span>
                         <span className="mt-0.5 flex items-center gap-1.5 text-micro text-faint">

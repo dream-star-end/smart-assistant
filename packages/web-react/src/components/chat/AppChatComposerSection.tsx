@@ -425,7 +425,8 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
         goal={activeSess?.goalState}
         sendKey={props.composerPrefs.sendKey}
         fontSize={props.composerPrefs.fontSize}
-        goalOpenRequest={props.goalOpenNonce}
+        goalIntentRequest={props.goalIntentNonce}
+        onConsumeGoalIntent={props.consumeGoalIntent}
         playbookOpenRequest={playbookOpenNonce}
         trayItems={trayItems}
         contextPressure={demo ? null : (activeSess?._contextPressure ?? null)}

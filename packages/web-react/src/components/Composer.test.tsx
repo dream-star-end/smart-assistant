@@ -2,9 +2,13 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { BRAND } from "../lib/brand";
+import { loadBeforeAll } from "../test/moduleLoad";
 import { COMPOSER_TRAY_PRIORITY } from "./chat/composerTray";
-import { Composer, ENV_PREP_EXPECTED_MS, SWARM_PLACEHOLDER, WEBSITE_MODE_PLACEHOLDER } from "./Composer";
+import { preloadSwarmViews } from "./chat/lazyTimelineCards";
+import { Composer, ENV_PREP_EXPECTED_MS, GOAL_DRAFT_PLACEHOLDER, SWARM_PLACEHOLDER, WEBSITE_MODE_PLACEHOLDER } from "./Composer";
 import { ToastProvider } from "./ui";
+
+loadBeforeAll(() => Promise.all([preloadSwarmViews(), import("./composer/ComposerGoalCard")]));
 
 afterEach(() => {
   cleanup();
@@ -484,17 +488,225 @@ describe("Composer 长文字数", () => {
   });
 });
 
-describe("Composer goalOpenRequest", () => {
-  test("nonce 变化打开 GoalDialog", async () => {
-    const { rerender } = render(
-      <Composer onSend={() => {}} onSetGoal={vi.fn()} onGoalAction={vi.fn()} />,
+describe("Composer goalIntentRequest 与输入框目标标签流（OCV5-1056）", () => {
+  const existingGoal = {
+    sessionId: "s-goal",
+    goalId: "11111111-1111-4111-8111-111111111111",
+    objective: "重构鉴权并补齐回归单测",
+    status: "active" as const,
+    tokenBudget: null,
+    creditBudget: null,
+    tokensUsed: 0,
+    creditsUsed: "0",
+    timeUsedSeconds: 0,
+    stateRevision: 2,
+    snapshotRevision: 2,
+    createdAt: "2026-07-16T00:00:00.000Z",
+    updatedAt: "2026-07-16T00:00:00.000Z",
+    statusChangedAt: "2026-07-16T00:00:00.000Z",
+  };
+
+  test("goalIntentRequest 点亮标签并消费 intent；重挂载 goalIntentRequest=0 绝不误触发", () => {
+    const onConsumeGoalIntent = vi.fn();
+    const { rerender, unmount } = render(
+      <ToastProvider>
+        <Composer
+          onSend={() => {}}
+          onSetGoal={vi.fn()}
+          onGoalAction={vi.fn()}
+          goalIntentRequest={0}
+          onConsumeGoalIntent={onConsumeGoalIntent}
+        />
+      </ToastProvider>,
     );
-    expect(screen.queryByPlaceholderText("这次会话要达成什么？")).toBeNull();
+    expect(screen.queryByTestId("composer-goal-draft-chip")).toBeNull();
+    expect(onConsumeGoalIntent).not.toHaveBeenCalled();
+
     rerender(
-      <Composer onSend={() => {}} onSetGoal={vi.fn()} onGoalAction={vi.fn()} goalOpenRequest={1} />,
+      <ToastProvider>
+        <Composer
+          onSend={() => {}}
+          onSetGoal={vi.fn()}
+          onGoalAction={vi.fn()}
+          goalIntentRequest={1}
+          onConsumeGoalIntent={onConsumeGoalIntent}
+        />
+      </ToastProvider>,
     );
-    expect(await screen.findByPlaceholderText("这次会话要达成什么？")).toBeInTheDocument();
-    expect(screen.getByText("会话目标")).toBeInTheDocument();
+    expect(screen.getByTestId("composer-goal-draft-chip")).toHaveTextContent("会话目标");
+    expect(screen.getByLabelText("消息输入框")).toHaveAttribute("placeholder", GOAL_DRAFT_PLACEHOLDER);
+    expect(onConsumeGoalIntent).toHaveBeenCalledTimes(1);
+
+    unmount();
+    render(
+      <ToastProvider>
+        <Composer
+          onSend={() => {}}
+          onSetGoal={vi.fn()}
+          onGoalAction={vi.fn()}
+          goalIntentRequest={0}
+          onConsumeGoalIntent={onConsumeGoalIntent}
+        />
+      </ToastProvider>,
+    );
+    expect(screen.queryByTestId("composer-goal-draft-chip")).toBeNull();
+    expect(onConsumeGoalIntent).toHaveBeenCalledTimes(1);
+  });
+
+  test("空输入框 Backspace 与点击 × 均可取消目标标签", () => {
+    const { rerender } = render(
+      <ToastProvider>
+        <Composer onSend={() => {}} onSetGoal={vi.fn()} onGoalAction={vi.fn()} goalIntentRequest={1} />
+      </ToastProvider>,
+    );
+    expect(screen.getByTestId("composer-goal-draft-chip")).toBeInTheDocument();
+    const textarea = screen.getByLabelText("消息输入框");
+    fireEvent.keyDown(textarea, { key: "Backspace" });
+    expect(screen.queryByTestId("composer-goal-draft-chip")).toBeNull();
+
+    rerender(
+      <ToastProvider>
+        <Composer onSend={() => {}} onSetGoal={vi.fn()} onGoalAction={vi.fn()} goalIntentRequest={2} />
+      </ToastProvider>,
+    );
+    expect(screen.getByTestId("composer-goal-draft-chip")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("composer-goal-draft-dismiss"));
+    expect(screen.queryByTestId("composer-goal-draft-chip")).toBeNull();
+  });
+
+  test("/goal 斜杠命令补全直接点亮标签；已有目标时切入卡片编辑态", async () => {
+    const { rerender } = render(
+      <ToastProvider>
+        <Composer onSend={() => {}} onSetGoal={vi.fn()} onGoalAction={vi.fn()} />
+      </ToastProvider>,
+    );
+    const textarea = screen.getByLabelText("消息输入框") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "/g" } });
+    expect(screen.getByTestId("composer-slash-menu")).toBeInTheDocument();
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(textarea.value).toBe("");
+    expect(screen.getByTestId("composer-goal-draft-chip")).toBeInTheDocument();
+
+    rerender(
+      <ToastProvider>
+        <Composer onSend={() => {}} goal={existingGoal} onSetGoal={vi.fn()} onGoalAction={vi.fn()} />
+      </ToastProvider>,
+    );
+    expect(screen.queryByTestId("composer-goal-draft-chip")).toBeNull();
+    const nextTextarea = screen.getByLabelText("消息输入框") as HTMLTextAreaElement;
+    fireEvent.change(nextTextarea, { target: { value: "/goal" } });
+    fireEvent.keyDown(nextTextarea, { key: "Enter" });
+    expect(nextTextarea.value).toBe("");
+    expect(await screen.findByTestId("composer-goal-edit-input", {}, { timeout: 5000 })).toBeInTheDocument();
+  });
+
+  test("带目标标签空闲发送依次调用 onSetGoal 与 onSend（携带附件）并清草稿", async () => {
+    const order: string[] = [];
+    const onUpload = vi.fn(async () => ({ kind: "file" as const, url: "/api/media/spec.pdf", filename: "spec.pdf" }));
+    const onSetGoal = vi.fn(async (input) => {
+      order.push(`set:${input.objective}`);
+      return { goal: { ...existingGoal, objective: input.objective }, sessionId: "s-new", projectId: "p-1" };
+    });
+    const onSend = vi.fn(async () => {
+      order.push("send");
+      return true;
+    });
+    render(
+      <ToastProvider>
+        <Composer
+          onSend={onSend}
+          onUpload={onUpload}
+          onSetGoal={onSetGoal}
+          onGoalAction={vi.fn()}
+          goalIntentRequest={1}
+          draftKey="new"
+        />
+      </ToastProvider>,
+    );
+    const fileInput = screen.getByLabelText("选择附件文件") as HTMLInputElement;
+    const file = new File(["pdf"], "spec.pdf", { type: "application/pdf" });
+    Object.defineProperty(fileInput, "files", { value: [file], configurable: true });
+    fireEvent.change(fileInput);
+    await waitFor(() => expect(onUpload).toHaveBeenCalledTimes(1));
+
+    const textarea = screen.getByLabelText("消息输入框");
+    fireEvent.change(textarea, { target: { value: "完成首版重构" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(order).toEqual(["set:完成首版重构", "send"]);
+    expect(onSetGoal).toHaveBeenCalledWith({
+      objective: "完成首版重构",
+      tokenBudget: null,
+      creditBudget: null,
+      expectedStateRevision: 0,
+    });
+    expect(onSend).toHaveBeenCalledWith(
+      "完成首版重构",
+      [{ kind: "file", url: "/api/media/spec.pdf", filename: "spec.pdf" }],
+      undefined,
+      { sessionId: "s-new", projectId: "p-1" },
+    );
+    expect(textarea).toHaveValue("");
+    expect(screen.queryByTestId("composer-goal-draft-chip")).toBeNull();
+  });
+
+  test("onSetGoal 失败阻断 onSend 并保留目标标签与草稿", async () => {
+    const onSetGoal = vi.fn(async () => {
+      throw new Error("保存失败：网络中断");
+    });
+    const onSend = vi.fn();
+    render(
+      <ToastProvider>
+        <Composer
+          onSend={onSend}
+          onSetGoal={onSetGoal}
+          onGoalAction={vi.fn()}
+          goalIntentRequest={1}
+        />
+      </ToastProvider>,
+    );
+    const textarea = screen.getByLabelText("消息输入框");
+    fireEvent.change(textarea, { target: { value: "需要保留的目标" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+
+    await waitFor(() => expect(onSetGoal).toHaveBeenCalledTimes(1));
+    expect(onSend).not.toHaveBeenCalled();
+    expect(textarea).toHaveValue("需要保留的目标");
+    expect(screen.getByTestId("composer-goal-draft-chip")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("保存失败：网络中断");
+  });
+
+  test("busy 运行中带目标标签发送仅调用 onSetGoal 不调用 onSend", async () => {
+    const onSetGoal = vi.fn(async () => undefined);
+    const onSend = vi.fn();
+    render(
+      <ToastProvider>
+        <Composer
+          busy
+          onSend={onSend}
+          onStop={vi.fn()}
+          onSetGoal={onSetGoal}
+          onGoalAction={vi.fn()}
+          goalIntentRequest={1}
+        />
+      </ToastProvider>,
+    );
+    const textarea = screen.getByLabelText("消息输入框");
+    fireEvent.change(textarea, { target: { value: "后续聚焦性能优化" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+
+    await waitFor(() => expect(onSetGoal).toHaveBeenCalledTimes(1));
+    expect(onSetGoal).toHaveBeenCalledWith({
+      objective: "后续聚焦性能优化",
+      tokenBudget: null,
+      creditBudget: null,
+      expectedStateRevision: 0,
+    });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(textarea).toHaveValue("");
+    expect(screen.queryByTestId("composer-goal-draft-chip")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("会话目标已更新，后续将按新目标推进");
   });
 });
 
@@ -851,7 +1063,7 @@ describe("OCV5-1044 通用输入托盘架构与可插拔功能条", () => {
         <Composer onSend={() => {}} swarmSupported swarmMode playbookOpenRequest={1} />
       </ToastProvider>,
     );
-    expect(await screen.findByTestId("swarm-playbook-popover")).toBeInTheDocument();
+    expect(await screen.findByTestId("swarm-playbook-popover", {}, { timeout: 5000 })).toBeInTheDocument();
   });
 });
 

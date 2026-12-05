@@ -227,7 +227,7 @@ export type AppDialogsProps = {
   liveTerminal?: (id: string) => { lastOutcome?: string | null; lastErrorCode?: string | null } | undefined;
   sessionNeedsYou?: (id: string) => SessionNeedsYouKind | null | undefined;
   unreadIds?: ReadonlySet<string>; swarmSessionIds?: ReadonlySet<string>; onMarkRead?: (id: string) => void;
-  onOpenQuickAsk?: () => void; onToggleSwarm?: () => void; swarmModeActive?: boolean; onOpenSwarmBoard?: () => void;
+  onOpenQuickAsk?: () => void; onOpenGoal?: () => void; onToggleSwarm?: () => void; swarmModeActive?: boolean; onOpenSwarmBoard?: () => void;
   contextHealthOpen?: boolean; onContextHealthOpenChange?: (open: boolean) => void; onCompactSession?: () => void;
 };
 
@@ -362,7 +362,7 @@ export function AppDialogs({
   selectModel,
   liveTerminal,
   sessionNeedsYou,
-  unreadIds, swarmSessionIds, onMarkRead, onOpenQuickAsk, onToggleSwarm, swarmModeActive, onOpenSwarmBoard,
+  unreadIds, swarmSessionIds, onMarkRead, onOpenQuickAsk, onOpenGoal, onToggleSwarm, swarmModeActive, onOpenSwarmBoard,
   contextHealthOpen, onContextHealthOpenChange, onCompactSession,
 }: AppDialogsProps) {
   const mediaAuthEpoch = auth?.snapshot().epoch;
@@ -570,7 +570,7 @@ export function AppDialogs({
             activeModelId={modelId}
             onSelectModel={selectModel}
             onOpenManage={demo ? undefined : (tab) => openManage(tab)}
-            onOpenQuickAsk={onOpenQuickAsk} onToggleSwarm={onToggleSwarm} swarmModeActive={swarmModeActive} onOpenSwarmBoard={onOpenSwarmBoard}
+            onOpenQuickAsk={onOpenQuickAsk} onOpenGoal={onOpenGoal} onToggleSwarm={onToggleSwarm} swarmModeActive={swarmModeActive} onOpenSwarmBoard={onOpenSwarmBoard}
             onCompactSession={demo ? undefined : onCompactSession}
             onOpenContextHealth={demo || !onContextHealthOpenChange ? undefined : () => onContextHealthOpenChange(true)}
           />

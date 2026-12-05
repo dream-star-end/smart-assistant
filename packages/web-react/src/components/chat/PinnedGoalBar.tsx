@@ -13,7 +13,7 @@ export function latestVisibleGoal(messages: ChatMessage[]): ChatMessage | null {
 }
 
 /**
- * 会话目标统一收敛到 Composer 的 `composer-goal-chip` 单入口，
+ * 会话目标统一收敛到 Composer 上方常驻 `ComposerGoalCard` 单入口，
  * 不再在 HUD 重复渲染只读目标条或暴露裸 token 预算。保留导出供懒加载壳兼容。
  */
 export function PinnedGoalBar(_props: { messages: ChatMessage[] }) {

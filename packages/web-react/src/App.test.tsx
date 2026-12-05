@@ -24,7 +24,7 @@ loadBeforeAll(() =>
     prefetchMarkdownImpl(),
     import('./lib/modelSwitchCostClient'),
     import('./components/AgentPicker'),
-    import('./components/GoalDialog'),
+    import('./components/composer/ComposerGoalCard'),
     import('./components/Landing'),
     import('./components/AuthGate'),
     import('./components/AccountSwitchNotice'),
@@ -816,17 +816,20 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     expect(modelTarget).toBeTruthy()
     fireEvent.click(modelTarget!)
     expect(modelTrigger.textContent).toContain('GPT-5.6-Terra')
-    // 目标入口已迁入输入框「+」选项菜单(07-17 boss 产品决策):先开菜单再点设定目标。
+    // 目标入口在输入框「+」选项菜单:点「会话目标」点亮输入框目标标签，在主输入框直接输入并发送即创建目标。
     // Radix DropdownMenu trigger 在 jsdom 下需要 pointerdown 序列才会开菜单。
     const plusTrigger = await screen.findByRole('button', { name: '更多选项' })
     fireEvent.pointerDown(plusTrigger, { button: 0, pointerType: 'mouse' })
     fireEvent.click(plusTrigger)
-    const goalItem = await screen.findByText('设定目标')
+    const goalItem = await screen.findByTestId('composer-menu-goal')
+    expect(goalItem).toHaveTextContent('会话目标')
     fireEvent.click(goalItem)
-    fireEvent.change(await screen.findByPlaceholderText('这次会话要达成什么？'), {
+    expect(await screen.findByTestId('composer-goal-draft-chip')).toBeInTheDocument()
+    const composerInput = screen.getByLabelText('消息输入框')
+    fireEvent.change(composerInput, {
       target: { value: '先设目标再执行' },
     })
-    fireEvent.click(screen.getByRole('button', { name: '设置并开始' }))
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
 
     await waitFor(() => expect(mutations).toContain('goal'))
     expect(mutations.indexOf('session')).toBeLessThan(mutations.indexOf('goal'))
@@ -835,12 +838,11 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     expect(screen.queryByText(/会话尚未创建成功/)).toBeNull()
 
     if (navigate) {
-      fireEvent.click(screen.getByRole('button', { name: '关闭' }))
       fireEvent.click(screen.getAllByRole('button', { name: /新建会话/ })[0]!)
       await act(async () => { releaseSave() })
     }
     // No extra "start" message is needed; the goal itself becomes the first prompt/title.
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(screen.queryByRole('dialog')).toBeNull()
     await waitFor(() => expect(
       patchBodies.some((body) => body.title === '先设目标再执行'),
     ).toBe(true))
@@ -859,8 +861,34 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     if (!navigate) {
       await waitFor(() => expect(screen.getAllByTestId('queued-send-row')).toHaveLength(1))
       expect(screen.getByTestId('queued-send-row').querySelector('p')?.textContent).toBe('先设目标再执行')
+      await waitFor(() => expect(screen.getByLabelText('消息输入框')).toHaveValue(''))
+      expect(screen.queryByTestId('composer-goal-draft-chip')).toBeNull()
     } else expect(screen.queryAllByTestId('queued-send-row')).toHaveLength(0)
     expect(screen.queryAllByTestId('user-row')).toHaveLength(0)
+  })
+
+  test('OCV5-1056: 设定长目标取消后切到资料库再返回对话，不误弹窗且不重现目标标签', async () => {
+    fetchMock = routedFetch()
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch)
+
+    render(<App />)
+    await loginViaUi()
+    fireEvent.click((await screen.findAllByRole('button', { name: /新建会话/ }))[0])
+
+    const starterGoalBtns = await screen.findAllByRole('button', { name: /设定长目标/ })
+    fireEvent.click(starterGoalBtns[0]!)
+    expect(await screen.findByTestId('composer-goal-draft-chip')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('composer-goal-draft-dismiss'))
+    expect(screen.queryByTestId('composer-goal-draft-chip')).toBeNull()
+
+    fireEvent.click(screen.getByTestId('library-nav'))
+    const backBtn = await screen.findByRole('button', { name: '返回对话' })
+    fireEvent.click(backBtn)
+
+    await screen.findByLabelText('消息输入框')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByTestId('composer-goal-draft-chip')).toBeNull()
   })
 
   test('team mode switch persists while reopening the agent picker', async () => {

@@ -176,7 +176,9 @@ function useComposerOverlayState() {
     [],
   );
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
-  const [goalOpenNonce, setGoalOpenNonce] = useState(0);
+  const [goalIntentNonce, setGoalIntentNonce] = useState(0);
+  const requestGoalIntent = useCallback(() => setGoalIntentNonce((n) => n + 1), []);
+  const consumeGoalIntent = useCallback(() => setGoalIntentNonce(0), []);
   const [messageReplyTarget, setMessageReplyTarget] = useState<{
     sessionId: string;
     quote: MessageReplyQuote;
@@ -186,7 +188,7 @@ function useComposerOverlayState() {
     composerPrefill, setComposerPrefill, appendToComposer,
     quickAskSeedRef, quickAsk, setQuickAsk, closeQuickAsk, onQuickAskSending,
     modelPickerOpen, setModelPickerOpen,
-    goalOpenNonce, setGoalOpenNonce,
+    goalIntentNonce, requestGoalIntent, consumeGoalIntent,
     messageReplyTarget, setMessageReplyTarget,
   };
 }
@@ -257,6 +259,7 @@ export function useCentersOverlayState(
   const resetForClearAuth = useCallback(
     (routingEnabled: boolean, clearLiveMediaJobs: () => void) => {
       composer.setQuickAsk({ open: false, mounted: false, sending: false, seed: null });
+      composer.consumeGoalIntent();
       panels.setContainerPreviewUrl(null);
       panels.setSettingsOpen(false);
       panels.setSubscribeOpenSignal(0);
@@ -267,7 +270,7 @@ export function useCentersOverlayState(
       tutorial.resetTutorialForClearAuth(routingEnabled);
     },
     [
-      composer.setQuickAsk, panels.setContainerPreviewUrl, panels.setSettingsOpen,
+      composer.setQuickAsk, composer.consumeGoalIntent, panels.setContainerPreviewUrl, panels.setSettingsOpen,
       panels.setSubscribeOpenSignal, panels.setMediaTasksOpen,
       panels.setManageAutoAuthorizePluginSlug, panels.setOrgOpen, tutorial.resetTutorialForClearAuth,
     ],
@@ -275,6 +278,7 @@ export function useCentersOverlayState(
 
   const resetForAccountSwitch = useCallback(
     (clearLiveMediaJobs: () => void) => {
+      composer.consumeGoalIntent();
       panels.setContainerPreviewUrl(null);
       panels.setSettingsOpen(false);
       panels.setSubscribeOpenSignal(0);
@@ -285,7 +289,7 @@ export function useCentersOverlayState(
       tutorial.setTutorialOpen(false);
     },
     [
-      panels.setContainerPreviewUrl, panels.setSettingsOpen, panels.setSubscribeOpenSignal,
+      composer.consumeGoalIntent, panels.setContainerPreviewUrl, panels.setSettingsOpen, panels.setSubscribeOpenSignal,
       panels.setMediaTasksOpen, panels.setManageAutoAuthorizePluginSlug, panels.setOrgOpen,
       tutorial.setTutorialOpen,
     ],

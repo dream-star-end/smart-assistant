@@ -38,13 +38,13 @@ import { completionFor, type InputPrediction } from "../lib/inputCompletion";
 import { findStarterPlaceholderRange } from "../lib/newSessionStarters";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
 import { useImageEditActions } from "./chat/imageEditActions";
-import {STATUS_LABEL,goalNearBudget,visibleGoalOf,type GoalSetInput} from '../lib/goalPresentation';
-import {LazyBoundary} from './ChunkErrorBoundary';
-import {DialogFallback} from './DialogFallback';
+import { visibleGoalOf, type GoalSaveResult, type GoalSetInput } from "../lib/goalPresentation";
+import { LazyBoundary } from "./ChunkErrorBoundary";
 import type { MediaRef } from "../lib/chat/frames";
 import type { SessionContextPressureState } from "../lib/chat/model";
 import type { RepoSelection } from "../lib/types";
 import { cn } from "../lib/utils";
+import type { ComposerGoalCardMode } from "./composer/ComposerGoalCard";
 import {
   ComposerPlusMenu,
   type ComposerAuthInput,
@@ -87,6 +87,11 @@ export type ComposerActiveExpert = {
 };
 
 export const WEBSITE_MODE_PLACEHOLDER = "描述你想构建的网站，功能、风格或参考…";
+export const GOAL_DRAFT_PLACEHOLDER = "描述这次会话要持续推进的目标，发送即生效…";
+const INLINE_GOAL_SLASH_RE = /^\/goal\s+([\s\S]+)$/i;
+const MAX_GOAL_OBJECTIVE_CHARS = 8000;
+const isNewDraftKey = (key: string | undefined) =>
+  key === "new" || (typeof key === "string" && key.endsWith(":new"));
 
 const composerActionsBarClass = (hasModelSlot: boolean) =>
   cn("ml-auto flex items-center gap-1 sm:gap-1.5", hasModelSlot ? "min-w-0" : "shrink-0");
@@ -116,7 +121,9 @@ export type Attach = {
 const MAX_ATTACH = MAX_ATTACHMENTS_PER_MESSAGE;
 
 const NoPrediction: typeof import("./ComposerPrediction").default = () => null;
-const GoalDialog=lazy(()=>import('./GoalDialog').then(module=>({default:module.GoalDialog})));
+const ComposerGoalCard = lazy(() =>
+  import("./composer/ComposerGoalCard").then((module) => ({ default: module.ComposerGoalCard })),
+);
 const AttachChip = lazy(() => import("./ComposerAttachChip").then((module) => ({ default: module.AttachChip })));
 const ComposerPrediction = lazy(() => import("./ComposerPrediction").catch(() => ({ default: NoPrediction })));
 const ComposerImageLightbox = lazy(() => import("./ComposerImageLightbox"));
@@ -228,7 +235,8 @@ export function Composer({
   fontSize = "default",
   lastUserText,
   draftKey,
-  goalOpenRequest,
+  goalIntentRequest,
+  onConsumeGoalIntent,
   playbookOpenRequest,
   trayItems,
   projectSlot,
@@ -251,8 +259,13 @@ export function Composer({
   onClickExpertPill,
   onClearExpert,
 }: {
-  /** 发送：当前正文 + 可选已上传媒体 + 可选精确引用快照。 */
-  onSend: (text: string, media?: MediaRef[], replyTo?: MessageReplyQuote) => unknown;
+  /** 发送：当前正文 + 可选已上传媒体 + 可选精确引用快照 + 可选物化目标会话。 */
+  onSend: (
+    text: string,
+    media?: MediaRef[],
+    replyTo?: MessageReplyQuote,
+    target?: { sessionId: string; projectId?: string | null },
+  ) => unknown;
   busy?: boolean;
   /** The same send/stop control is settling an acknowledged Stop. */
   stopping?: boolean;
@@ -272,10 +285,10 @@ export function Composer({
   repoSelection?: RepoSelection | null;
   /** 打开 GitHub 仓库绑定 modal（入口在底部左侧）。 */
   onOpenRepo?: () => void;
-  /** 当前会话目标快照（驱动「+」菜单里目标项的状态点；省略 onSetGoal/onGoalAction 则不渲染目标入口，如 demo）。 */
+  /** 当前会话目标快照（驱动「+」菜单角标与上方常驻目标卡片；省略 onSetGoal/onGoalAction 则不渲染目标入口，如 demo）。 */
   goal?: GoalStateSnapshot | null;
-  /** 设定/更新会话目标（入口从会话头部迁至「+」菜单）。 */
-  onSetGoal?: (input: GoalSetInput) => Promise<void>;
+  /** 设定/更新会话目标。 */
+  onSetGoal?: (input: GoalSetInput) => Promise<GoalSaveResult | void>;
   /** 目标状态流转（暂停/继续/完成/清除）。 */
   onGoalAction?: (action: "pause" | "resume" | "complete" | "clear") => Promise<void>;
   /** 当前会话 Composer 正在引用的精确消息快照。 */
@@ -292,8 +305,10 @@ export function Composer({
   lastUserText?: string;
   /** 会话级草稿键；切换时只还原该会话自己的草稿。 */
   draftKey?: string;
-  /** 外部请求打开目标对话框：nonce 变化即打开（与 prefill 同模式）。 */
-  goalOpenRequest?: number;
+  /** 外部一次性请求触发目标输入标签或展开卡片编辑：消费后回调 onConsumeGoalIntent 清零。 */
+  goalIntentRequest?: number;
+  /** 消费 goalIntentRequest 后立即通知外层归零，避免跨视图重挂载误重放。 */
+  onConsumeGoalIntent?: () => void;
   /** 外部请求打开蜂群剧本模板弹层：nonce 变化且 swarmSupported 时预热并打开。 */
   playbookOpenRequest?: number;
   /** 外部各功能模块声明的输入框上方托盘条目（与 Composer 内置条目按 id 合并、按 priority 排序；全空时托盘隐藏）。 */
@@ -413,12 +428,46 @@ export function Composer({
     });
   };
   const [preview, setPreview] = useState<{ url: string; name: string } | null>(null);
-  // 目标对话框开合:入口从会话头部迁至「+」菜单后,由 Composer 持有开合态(菜单项触发打开)。
-  const [goalOpen, setGoalOpen] = useState(false);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const canGoal = !!onSetGoal && !!onGoalAction;
+  const visibleGoal = visibleGoalOf(goal);
+  const [goalDraftArmed, setGoalDraftArmed] = useState(false);
+  const [goalCardMode, setGoalCardMode] = useState<ComposerGoalCardMode>("collapsed");
+  const [goalEditFocusNonce, setGoalEditFocusNonce] = useState(0);
+  const goalDraftActive = Boolean(goalDraftArmed && canGoal && !visibleGoal);
+
+  const triggerGoalIntent = useCallback(() => {
+    if (!canGoal || disabled) return;
+    if (visibleGoal) {
+      setGoalDraftArmed(false);
+      setGoalCardMode("edit");
+      setGoalEditFocusNonce((n) => n + 1);
+      return;
+    }
+    setGoalDraftArmed(true);
+    requestAnimationFrame(() => ref.current?.focus());
+  }, [canGoal, disabled, visibleGoal]);
+
+  const lastGoalIntentRef = useRef(0);
   useEffect(() => {
-    if (!goalOpenRequest) return;
-    setGoalOpen(true);
-  }, [goalOpenRequest]);
+    const req = goalIntentRequest ?? 0;
+    if (req <= 0) {
+      lastGoalIntentRef.current = 0;
+      return;
+    }
+    if (req === lastGoalIntentRef.current) return;
+    lastGoalIntentRef.current = req;
+    triggerGoalIntent();
+    onConsumeGoalIntent?.();
+  }, [goalIntentRequest, onConsumeGoalIntent, triggerGoalIntent]);
+
+  useEffect(() => {
+    if (visibleGoal) {
+      setGoalDraftArmed(false);
+    } else {
+      setGoalCardMode("collapsed");
+    }
+  }, [visibleGoal]);
   // 「+」菜单受控开合:附件项须在 onSelect 里 preventDefault 阻止 Radix 同步关菜单
   // (卸载会杀掉 label 的原生激活,见附件项注释),菜单关闭改由我们在宏任务里手动触发。
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
@@ -450,7 +499,6 @@ export function Composer({
   const [voiceMsg, setVoiceMsg] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const dragDepthRef = useRef(0);
-  const ref = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   // 附件 file input 的稳定 id：供工具条回形针 <label htmlFor> 原生激活。
   const fileInputId = useId();
@@ -479,7 +527,8 @@ export function Composer({
       prev === "new" || (typeof prev === "string" && prev.endsWith(":new"));
     setTotalLimitNotice(null);
     if (!isDraftMaterializing) {
-      setGoalOpen(false);
+      setGoalDraftArmed(false);
+      setGoalCardMode("collapsed");
       setInternalWebsiteMode(false);
       setSelectedSkills([]);
       setSelectedTasks([]);
@@ -503,7 +552,7 @@ export function Composer({
   const afterDelete = deletedTo !== null && deletedTo.key === draftKey && deletedTo.value === value;
   const nextPrediction = prediction?.next?.text ?? null;
   const ghostRest =
-    !prediction || disabled || composing || afterDelete || (value !== "" && !caretAtEnd)
+    !prediction || disabled || composing || afterDelete || goalDraftActive || (value !== "" && !caretAtEnd)
       ? null
       : value === ""
         ? !busy && attachments.length === 0 && !replyTo && nextPrediction && nextPrediction !== dismissedPrediction
@@ -689,9 +738,7 @@ export function Composer({
   const draftVolatile = !!draftKey && draftExceedsStorage(value);
 
   const canAttach = !!onUpload;
-  const canGoal = !!onSetGoal && !!onGoalAction;
   const hasBoundRepo = Boolean(onOpenRepo && repoSelection?.selected);
-  const visibleGoal = visibleGoalOf(goal);
 
   const removeAttach = useCallback(
     (id: string) => {
@@ -749,9 +796,26 @@ export function Composer({
   }
   const latestSubmitRef = useRef({ value, attachments, draftKey, replyTo, ownerKey: submitOwnerKey, revision: ownerRevision });
   latestSubmitRef.current = { value, attachments, draftKey, replyTo, ownerKey: submitOwnerKey, revision: ownerRevision };
+  const addSubmittingKey = (ownerKey: string) => {
+    setSubmittingKeys((prev) => {
+      if (prev.has(ownerKey)) return prev;
+      const next = new Set(prev);
+      next.add(ownerKey);
+      return next;
+    });
+  };
+  const makeResetSubmit = (ownerKey: string) => () => {
+    if (!submittingKeysRef.current.delete(ownerKey)) return;
+    setSubmittingKeys((prev) => {
+      if (!prev.has(ownerKey)) return prev;
+      const next = new Set(prev);
+      next.delete(ownerKey);
+      return next;
+    });
+  };
   // Keep the draft until asynchronous fee confirmation has accepted this send.
   // onAccepted runs only once onSend accepted it (a declined confirm returns false).
-  const submit = (sendPrediction = false, onAccepted?: () => void) => {
+  const submit = (sendPrediction = false, onAccepted?: () => void, goalOnly = false) => {
     const ownerKey = submitOwnerKey;
     if (disabled || !canSend || submittingKeysRef.current.has(ownerKey)) return;
     const typed = value.trim().length > 0 || doneMedia.length > 0 || hasMountedContext;
@@ -762,8 +826,24 @@ export function Composer({
       clearInput: () => setValue(""),
       onAttachmentBlocked: () => toast("快问小窗暂不支持携带附件，请先移除附件", "info"),
       onQuickAskCommand, onCompactCommand, onOpenContextHealth,
+      onGoalSlashCommand: canGoal ? triggerGoalIntent : undefined,
     });
     if (slashHandled) return;
+    const inlineGoalMatch =
+      typed && canGoal && !visibleGoal ? INLINE_GOAL_SLASH_RE.exec(rawText) : null;
+    const isGoalSubmit = Boolean((goalDraftActive || inlineGoalMatch) && canGoal && !visibleGoal);
+    const effectiveRawText = inlineGoalMatch ? inlineGoalMatch[1].trim() : rawText;
+    if (isGoalSubmit) {
+      if (!effectiveRawText) {
+        toast("请输入会话目标内容后再发送", "info");
+        requestAnimationFrame(() => ref.current?.focus());
+        return;
+      }
+      if (effectiveRawText.length > MAX_GOAL_OBJECTIVE_CHARS) {
+        toast("会话目标最多 8000 字，请精简后再发送", "info");
+        return;
+      }
+    }
     const contextLines: string[] = [];
     if (effectiveWebsiteMode) {
       contextLines.push("[网站构建模式] 请以可预览、可发布的现代 Web 站点方式设计与实现以下需求。");
@@ -787,57 +867,104 @@ export function Composer({
     }
     const text =
       contextLines.length > 0
-        ? rawText
-          ? `${contextLines.join("\n")}\n\n${rawText}`
+        ? effectiveRawText
+          ? `${contextLines.join("\n")}\n\n${effectiveRawText}`
           : contextLines.join("\n")
-        : rawText;
+        : effectiveRawText;
     const snapshot = latestSubmitRef.current;
     submittingKeysRef.current.add(ownerKey);
-    const resetSubmit = () => {
-      if (!submittingKeysRef.current.delete(ownerKey)) return;
-      setSubmittingKeys((prev) => {
-        if (!prev.has(ownerKey)) return prev;
-        const next = new Set(prev);
-        next.delete(ownerKey);
-        return next;
-      });
+    const resetSubmit = makeResetSubmit(ownerKey);
+    const clearSubmittedDraft = (clearContextAndMedia: boolean) => {
+      if (latestSubmitRef.current.draftKey !== snapshot.draftKey) {
+        const k = snapshot.draftKey;
+        if (k && readDraft(k) === snapshot.value) clearDraft(k);
+        if (clearContextAndMedia && k && attachmentCache.get(k) === snapshot.attachments) {
+          attachmentCache.set(k, []);
+          for (const a of snapshot.attachments) revoke(a.previewUrl);
+        }
+        const curKey = latestSubmitRef.current.draftKey;
+        if (
+          isNewDraftKey(k) &&
+          !isNewDraftKey(curKey) &&
+          latestSubmitRef.current.value === snapshot.value
+        ) {
+          if (curKey) clearDraft(curKey);
+          setValue("");
+          if (clearContextAndMedia) {
+            setSelectedSkills([]);
+            setSelectedTasks([]);
+            setSelectedLibraryFiles([]);
+            for (const a of latestSubmitRef.current.attachments) revoke(a.previewUrl);
+            setAttachments([]);
+            onCancelReply?.();
+          }
+        }
+        ownerRevisions.delete(ownerKey);
+        return;
+      }
+      if (latestSubmitRef.current.revision !== snapshot.revision) return;
+      if (clearContextAndMedia && !typed && sendablePrediction) setDismissedPrediction(sendablePrediction);
+      setValue("");
+      if (draftKey) clearDraft(draftKey);
+      if (clearContextAndMedia) {
+        setSelectedSkills([]);
+        setSelectedTasks([]);
+        setSelectedLibraryFiles([]);
+        for (const a of attachments) revoke(a.previewUrl);
+        setAttachments([]);
+        onCancelReply?.();
+      }
+      ownerRevisions.delete(ownerKey);
     };
     const finish = (sent: unknown) => {
       resetSubmit();
       if (sent === false) return;
       recordSubmittedSteering(snapshot.draftKey, text);
       onAccepted?.();
-      if (latestSubmitRef.current.draftKey !== snapshot.draftKey) {
-        const k = snapshot.draftKey;
-        if (k && readDraft(k) === snapshot.value) clearDraft(k);
-        if (k && attachmentCache.get(k) === snapshot.attachments) {
-          attachmentCache.set(k, []);
-          for (const a of snapshot.attachments) revoke(a.previewUrl);
-        }
-        ownerRevisions.delete(ownerKey);
-        return;
-      }
-      if (latestSubmitRef.current.revision !== snapshot.revision) return;
-      if (!typed && sendablePrediction) setDismissedPrediction(sendablePrediction);
-      setValue("");
-      setSelectedSkills([]);
-      setSelectedTasks([]);
-      setSelectedLibraryFiles([]);
-      if (draftKey) clearDraft(draftKey);
-      for (const a of attachments) revoke(a.previewUrl);
-      setAttachments([]);
-      ownerRevisions.delete(ownerKey);
-      onCancelReply?.();
+      clearSubmittedDraft(true);
     };
+    if (isGoalSubmit && onSetGoal) {
+      addSubmittingKey(ownerKey);
+      void (async () => {
+        let saved: GoalSaveResult | void;
+        try {
+          saved = await onSetGoal({
+            objective: effectiveRawText,
+            tokenBudget: null,
+            creditBudget: null,
+            expectedStateRevision: goal?.stateRevision ?? 0,
+          });
+        } catch (err) {
+          toast(apiErrorMessage(err, "保存会话目标失败"), "error");
+          resetSubmit();
+          return;
+        }
+        setGoalDraftArmed(false);
+        if (goalOnly) {
+          resetSubmit();
+          clearSubmittedDraft(false);
+          toast("会话目标已更新，后续将按新目标推进", "success");
+          return;
+        }
+        const sendTarget =
+          saved && typeof saved === "object" && "sessionId" in saved
+            ? { sessionId: saved.sessionId, projectId: saved.projectId }
+            : undefined;
+        try {
+          const sent = sendTarget
+            ? await onSend(text, doneMedia.length ? doneMedia : undefined, replyTo ?? undefined, sendTarget)
+            : await onSend(text, doneMedia.length ? doneMedia : undefined, replyTo ?? undefined);
+          finish(sent);
+        } catch {
+          resetSubmit();
+        }
+      })();
+      return;
+    }
     try {
       const sent = onSend(text, doneMedia.length ? doneMedia : undefined, replyTo ?? undefined);
       if (sent && typeof (sent as Promise<unknown>).then === "function") {
-        setSubmittingKeys((prev) => {
-          if (prev.has(ownerKey)) return prev;
-          const next = new Set(prev);
-          next.add(ownerKey);
-          return next;
-        });
+        addSubmittingKey(ownerKey);
         void (sent as Promise<unknown>).then(finish, resetSubmit);
       } else finish(sent);
     } catch {
@@ -855,7 +982,7 @@ export function Composer({
   /** 会话运行中发送内容统一进入待发送队列，由输入框上方 QueuedSendList 统一管理。 */
   const submitRunningQueue = () => {
     if (disabled || !canSend || stopping || !hasRunningDraft) return;
-    submit(false, () => toast("已加入队列，本轮结束后发送", "info"));
+    submit(false, () => toast("已加入队列，本轮结束后发送", "info"), true);
   };
 
   // 单文件上传（首传与「重试」共用）：置 uploading（清旧错误）→ onUpload → done / error。
@@ -961,12 +1088,19 @@ export function Composer({
           swarmSupported,
           hasCompact: Boolean(onCompactCommand),
           hasContextHealth: Boolean(onOpenContextHealth),
+          hasGoal: canGoal,
         }).filter((item) => item.cmd.startsWith(slashQuery))
       : [];
   const slashMenuOpen = slashMatches.length > 0;
   const activeSlashIndex = slashMenuOpen ? Math.min(slashIndex, slashMatches.length - 1) : 0;
 
   const applySlashCommand = (cmd: string) => {
+    if (cmd === "/goal") {
+      setValue("");
+      setSlashDismissedFor(null);
+      triggerGoalIntent();
+      return;
+    }
     const next = `${cmd} `;
     setValue(next);
     setSlashDismissedFor(null);
@@ -993,13 +1127,14 @@ export function Composer({
       <span className="text-faint">正在转写…</span>
     ) : null;
 
-  const effectivePlaceholder =
-    placeholder ??
-    (swarmMode
-      ? SWARM_PLACEHOLDER
-      : effectiveWebsiteMode
-        ? WEBSITE_MODE_PLACEHOLDER
-        : `给${BRAND.name}发消息…`);
+  const effectivePlaceholder = goalDraftActive
+    ? GOAL_DRAFT_PLACEHOLDER
+    : (placeholder ??
+      (swarmMode
+        ? SWARM_PLACEHOLDER
+        : effectiveWebsiteMode
+          ? WEBSITE_MODE_PLACEHOLDER
+          : `给${BRAND.name}发消息…`));
   const resolvedTrayItems = useMemo(() => {
     const builtinTrayItems: (ComposerTrayItem | null)[] = [
       effectiveWebsiteMode
@@ -1013,20 +1148,6 @@ export function Composer({
             onDismiss: handleToggleWebsiteMode,
             dismissLabel: "关闭网站构建模式",
             testId: "composer-website-mode-tray",
-          }
-        : null,
-      visibleGoal && canGoal
-        ? {
-            id: "goal",
-            priority: COMPOSER_TRAY_PRIORITY.GOAL,
-            tone: goalNearBudget(visibleGoal) ? "warning" : "accent",
-            icon: <Target size={13} strokeWidth={1.65} aria-hidden />,
-            label: visibleGoal.objective,
-            detail: STATUS_LABEL[visibleGoal.status],
-            ariaLabel: `会话目标：${visibleGoal.objective}`,
-            title: visibleGoal.objective,
-            onClick: () => setGoalOpen(true),
-            testId: "composer-goal-chip",
           }
         : null,
       projectSlot
@@ -1059,7 +1180,6 @@ export function Composer({
     ];
     return resolveComposerTrayItems(builtinTrayItems, trayItems);
   }, [
-    canGoal,
     effectiveWebsiteMode,
     handleToggleWebsiteMode,
     hasBoundRepo,
@@ -1067,10 +1187,11 @@ export function Composer({
     projectSlot,
     repoSelection,
     trayItems,
-    visibleGoal,
   ]);
-  const hasTray = resolvedTrayItems.length > 0;
-  const hasGuaranteedTray = resolvedTrayItems.some((item) => item.id !== "project");
+  const hasGoalCard = Boolean(visibleGoal && canGoal);
+  const hasTray = resolvedTrayItems.length > 0 || hasGoalCard;
+  const hasGuaranteedTrayItems = resolvedTrayItems.some((item) => item.id !== "project");
+  const hasGuaranteedTray = hasGoalCard || hasGuaranteedTrayItems;
 
   const shellDragProps = {
     onDragEnter: (e: DragEvent<HTMLDivElement>) => {
@@ -1261,51 +1382,76 @@ export function Composer({
         data-product-entry-scope="composer-primary"
         data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}
       >
-        {activeExpert && (
-          <div className="mb-2 flex items-center" data-testid="composer-expert-pill-row">
-            <span
-              data-testid="composer-expert-pill"
-              className="oc-composer-expert-pill inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/60 bg-hover/80 py-0.5 pl-1 pr-2 text-body font-medium text-fg transition-colors hover:border-border-strong hover:bg-hover"
-            >
-              <button
-                type="button"
-                data-testid="composer-expert-pill-trigger"
-                disabled={disabled}
-                onClick={onClickExpertPill}
-                aria-label={`当前专家：${activeExpert.name}，点击切换`}
-                title={`当前专家：${activeExpert.name}（点击切换）`}
-                className="inline-flex min-w-0 items-center gap-1.5 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60"
+        {(activeExpert || goalDraftActive) && (
+          <div className="mb-2 flex flex-wrap items-center gap-1.5" data-testid="composer-expert-pill-row">
+            {activeExpert && (
+              <span
+                data-testid="composer-expert-pill"
+                className="oc-composer-expert-pill inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/60 bg-hover/80 py-0.5 pl-1 pr-2 text-body font-medium text-fg transition-colors hover:border-border-strong hover:bg-hover"
               >
-                <ExpertAvatar
-                  slug={activeExpert.slug}
-                  name={activeExpert.name}
-                  avatarUrl={activeExpert.avatarUrl}
-                  fallbackEmoji={activeExpert.avatarEmoji}
-                  size={22}
-                  shape="circle"
-                  className="shrink-0 ring-1 ring-black/5 dark:ring-white/10"
-                />
-                <span className="max-w-[12rem] truncate text-[13px] font-medium leading-tight text-fg">
-                  {activeExpert.name}
-                </span>
-              </button>
-              {onClearExpert && (
                 <button
                   type="button"
-                  data-testid="composer-expert-pill-clear"
-                  aria-label={`取消专家 ${activeExpert.name}，切回全能助手`}
-                  title="切回全能助手"
+                  data-testid="composer-expert-pill-trigger"
                   disabled={disabled}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onClearExpert();
-                  }}
-                  className="oc-composer-expert-pill-close inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-fg/20 text-surface transition-colors hover:bg-fg/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-6"
+                  onClick={onClickExpertPill}
+                  aria-label={`当前专家：${activeExpert.name}，点击切换`}
+                  title={`当前专家：${activeExpert.name}（点击切换）`}
+                  className="inline-flex min-w-0 items-center gap-1.5 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60"
                 >
-                  <X size={10} strokeWidth={2.5} aria-hidden="true" />
+                  <ExpertAvatar
+                    slug={activeExpert.slug}
+                    name={activeExpert.name}
+                    avatarUrl={activeExpert.avatarUrl}
+                    fallbackEmoji={activeExpert.avatarEmoji}
+                    size={22}
+                    shape="circle"
+                    className="shrink-0 ring-1 ring-black/5 dark:ring-white/10"
+                  />
+                  <span className="max-w-[12rem] truncate text-[13px] font-medium leading-tight text-fg">
+                    {activeExpert.name}
+                  </span>
                 </button>
-              )}
-            </span>
+                {onClearExpert && (
+                  <button
+                    type="button"
+                    data-testid="composer-expert-pill-clear"
+                    aria-label={`取消专家 ${activeExpert.name}，切回全能助手`}
+                    title="切回全能助手"
+                    disabled={disabled}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onClearExpert();
+                    }}
+                    className="oc-composer-expert-pill-close inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-fg/20 text-surface transition-colors hover:bg-fg/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-6"
+                  >
+                    <X size={10} strokeWidth={2.5} aria-hidden="true" />
+                  </button>
+                )}
+              </span>
+            )}
+            {goalDraftActive && (
+              <span
+                data-testid="composer-goal-draft-chip"
+                className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-accent/25 bg-accent-soft/80 py-0.5 pl-2.5 pr-1 text-[13px] font-medium text-accent"
+              >
+                <Target size={13} strokeWidth={1.85} aria-hidden className="shrink-0" />
+                <span className="truncate leading-tight">会话目标</span>
+                <button
+                  type="button"
+                  data-testid="composer-goal-draft-dismiss"
+                  aria-label="取消会话目标"
+                  title="取消会话目标"
+                  disabled={disabled}
+                  onClick={() => {
+                    setGoalDraftArmed(false);
+                    requestAnimationFrame(() => ref.current?.focus());
+                  }}
+                  className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-accent/80 transition-colors hover:bg-accent/15 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-6"
+                >
+                  <X size={11} strokeWidth={2.25} aria-hidden="true" />
+                </button>
+              </span>
+            )}
           </div>
         )}
         <div className="relative flex" data-testid="composer-input-row">
@@ -1405,6 +1551,19 @@ export function Composer({
                 onCancelReply();
                 return;
               }
+              if (
+                e.key === "Backspace" &&
+                value === "" &&
+                goalDraftActive &&
+                !e.shiftKey &&
+                !e.altKey &&
+                !e.ctrlKey &&
+                !e.metaKey
+              ) {
+                e.preventDefault();
+                setGoalDraftArmed(false);
+                return;
+              }
               // Esc 收起整句预测(不在生成中才会显示,不和全局「停止生成」抢键)。空框按 Backspace 同样
               // 收起:浅色整句像一段删不掉的旧草稿(OCV5-642)。
               if ((e.key === "Escape" || e.key === "Backspace") && value === "" && ghostRest) {
@@ -1482,7 +1641,8 @@ export function Composer({
               disabled={disabled}
               canGoal={canGoal}
               visibleGoal={visibleGoal}
-              onOpenGoal={() => setGoalOpen(true)}
+              goalDraftArmed={goalDraftActive}
+              onOpenGoal={triggerGoalIntent}
               onOpenRepo={onOpenRepo}
               repoSelection={repoSelection}
               hasSwarmPlaybooks={Boolean(swarmSupported)}
@@ -1734,10 +1894,26 @@ export function Composer({
           )}
           {...shellDragProps}
         >
-          <ComposerTrayBar
-            items={resolvedTrayItems}
-            className={!hasGuaranteedTray ? "has-[[data-testid=composer-project-slot]:empty]:hidden" : undefined}
-          />
+          {resolvedTrayItems.length > 0 && (
+            <ComposerTrayBar
+              items={resolvedTrayItems}
+              className={!hasGuaranteedTrayItems ? "has-[[data-testid=composer-project-slot]:empty]:hidden" : undefined}
+            />
+          )}
+          {visibleGoal && onSetGoal && onGoalAction && (
+            <LazyBoundary fallback={<div className="min-h-8" aria-hidden />}>
+              <ComposerGoalCard
+                goal={visibleGoal}
+                mode={goalCardMode}
+                onModeChange={setGoalCardMode}
+                editFocusNonce={goalEditFocusNonce}
+                disabled={disabled}
+                onSet={onSetGoal}
+                onAction={onGoalAction}
+                className={resolvedTrayItems.length > 0 && hasGuaranteedTrayItems ? "border-t border-border/45" : undefined}
+              />
+            </LazyBoundary>
+          )}
           <div
             data-swarm={swarmMode ? "true" : undefined}
             className="oc-composer-dock rounded-[18px] bg-surface"
@@ -1789,13 +1965,6 @@ export function Composer({
       {preview && (
         <LazyBoundary fallback={null}>
           <ComposerImageLightbox preview={preview} onClose={() => setPreview(null)} />
-        </LazyBoundary>
-      )}
-
-      {/* 会话目标对话框:由「+」菜单里的目标项打开(入口自会话头部迁入,功能本身不变)。 */}
-      {canGoal && onSetGoal && onGoalAction && goalOpen && (
-        <LazyBoundary fallback={<DialogFallback />}>
-          <GoalDialog open={goalOpen} onOpenChange={setGoalOpen} goal={goal} onSet={onSetGoal} onAction={onGoalAction} />
         </LazyBoundary>
       )}
     </div>

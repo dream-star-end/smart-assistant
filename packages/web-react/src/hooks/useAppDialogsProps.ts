@@ -147,6 +147,12 @@ export function buildAppDialogsProps(input: AppDialogsPropsInput): AppDialogsPro
     onOpenQuickAsk: gated
       ? undefined
       : () => overlays.setQuickAsk((s) => ({ ...s, open: true, mounted: true })),
+    onOpenGoal: rest.demo
+      ? undefined
+      : () => {
+          rest.setBoardOpen(false);
+          overlays.requestGoalIntent();
+        },
     onCompactSession:
       rest.demo || gated || !rest.activeId ? undefined : () => void handleCompactSession(),
   };

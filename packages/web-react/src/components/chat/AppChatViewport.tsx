@@ -32,6 +32,7 @@ import type { MediaRef } from "../../lib/chat/frames";
 import type { ChatMessage, ChatSession } from "../../lib/chat/model";
 import type { ConnBanner } from "../../lib/chat/pure";
 import type { CollabMode, CollabUiState } from "../../lib/collaborationConfig";
+import type { GoalSaveResult, GoalSetInput } from "../../lib/goalPresentation";
 import type { PreferenceEffort } from "../../lib/modelPreferences";
 import type { SettingsDestinationSection } from "../../lib/productCapabilities";
 import type {
@@ -194,7 +195,12 @@ export type AppChatViewportProps = {
   updateBannerVisible: boolean;
   bannersExpanded: boolean;
   setBannersExpanded: React.Dispatch<React.SetStateAction<boolean>>;
-  guardAndSend: (text: string, media?: MediaRef[], replyTo?: MessageReplyQuote) => void;
+  guardAndSend: (
+    text: string,
+    media?: MediaRef[],
+    replyTo?: MessageReplyQuote,
+    target?: { sessionId: string; projectId?: string | null },
+  ) => unknown;
   retryErrorSend: (retryText: string) => void;
   uploadMedia: (file: File) => Promise<MediaRef>;
   composerPrefill: ComposerPrefillState | null;
@@ -203,16 +209,12 @@ export type AppChatViewportProps = {
   inputPrediction: ReturnType<typeof useSessionInputPrediction>;
   composerReplyTo: MessageReplyQuote | null;
   setMessageReplyTarget: React.Dispatch<React.SetStateAction<{ sessionId: string; quote: MessageReplyQuote } | null>>;
-  setSessionGoal: (input: {
-    objective: string;
-    tokenBudget: number | null;
-    creditBudget: string | null;
-    expectedStateRevision: number;
-  }) => Promise<void>;
+  setSessionGoal: (input: GoalSetInput) => Promise<GoalSaveResult | void>;
   transitionSessionGoal: (action: "pause" | "resume" | "complete" | "clear") => Promise<void>;
   composerPrefs: ReturnType<typeof useLocalComposerPrefs>;
-  goalOpenNonce: number;
-  setGoalOpenNonce: React.Dispatch<React.SetStateAction<number>>;
+  goalIntentNonce: number;
+  requestGoalIntent: () => void;
+  consumeGoalIntent: () => void;
   handleCompactSession: (instructions?: string) => Promise<void>;
   setContextHealthOpen: React.Dispatch<React.SetStateAction<boolean>>;
   modelPickerOpen: boolean;
@@ -264,7 +266,7 @@ function AppChatTimeline(
           user={props.demo ? null : props.user}
           onPrefill={props.onPrefillStarter}
           onChangeAgent={() => props.setPickerOpen(true)}
-          onOpenGoal={props.demo ? undefined : () => props.setGoalOpenNonce(Date.now())}
+          onOpenGoal={props.demo ? undefined : props.requestGoalIntent}
           desktopHideStarters={props.isCenteredEmpty}
         />
       </LazyBoundary>
@@ -366,7 +368,7 @@ export function AppChatViewport(props: AppChatViewportProps) {
   const onPrefillStarter = (text: string) => {
     props.setComposerPrefill({ text, nonce: Date.now(), selectPlaceholder: true });
   };
-  const onOpenGoal = demo ? undefined : () => props.setGoalOpenNonce(Date.now());
+  const onOpenGoal = demo ? undefined : props.requestGoalIntent;
   return (
     <>
       <AppChatHeaderBar {...props} onOpenTopUp={onOpenTopUp} />

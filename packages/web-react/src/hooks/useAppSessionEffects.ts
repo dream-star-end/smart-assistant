@@ -12,6 +12,7 @@ import { api } from "../lib/api";
 import type { ChatMessage, ChatSession } from "../lib/chat/model";
 import { deriveConnBanner } from "../lib/chat/pure";
 import type { CollabMode, CollabUiState } from "../lib/collaborationConfig";
+import type { GoalSaveResult, GoalSetInput } from "../lib/goalPresentation";
 import { createGoalStarter } from "../lib/goalStart";
 import { isDialogLayerOpen, resolveGlobalHotkey } from "../lib/hotkeys";
 import {
@@ -325,20 +326,18 @@ export function useSessionGoalController(input: {
 
   const goalStarterRef = useRef(createGoalStarter());
   const setSessionGoal = useCallback(
-    async (goalInput: {
-      objective: string;
-      tokenBudget: number | null;
-      creditBudget: string | null;
-      expectedStateRevision: number;
-    }) => {
+    async (
+      goalInput: GoalSetInput,
+      options?: { autoStart?: boolean },
+    ): Promise<GoalSaveResult> => {
       const auth = authRef.current;
       if (!auth) throw new Error("请先登录后再设置目标");
+      const projectId = draftProjectRef.current;
       const sessionId = activeId ?? ensureActiveSession();
       if (!sessionId) throw new Error("会话尚未就绪，请稍后重试");
       const sessionTitle =
         activeSessTitle ?? sessions.find((s) => s.id === sessionId)?.title ?? "新对话";
-      const projectId = draftProjectRef.current;
-      await goalStarterRef.current(sessionId, {
+      const savedGoal = await goalStarterRef.current(sessionId, {
         isBusy: () => !!sockRef.current?.isSending(sessionId),
         save: async () => {
           const ensured = await sockRef.current?.ensureServerSession(sessionId, agentId, sessionTitle);
@@ -346,6 +345,7 @@ export function useSessionGoalController(input: {
           return api.setSessionGoal(auth, sessionId, goalInput);
         },
         apply: (goal) => sockRef.current?.setGoalState(sessionId, goal),
+        autoStart: options?.autoStart ?? false,
         start: (goal) => {
           if (authRef.current !== auth || !sockRef.current?.getSession(sessionId)) {
             throw new Error("登录状态已变化或原会话已关闭");
@@ -353,6 +353,7 @@ export function useSessionGoalController(input: {
           return send(goal.objective, undefined, undefined, undefined, undefined, { sessionId, projectId });
         },
       });
+      return { goal: savedGoal, sessionId, projectId };
     },
     [activeId, activeSessTitle, agentId, authRef, draftProjectRef, ensureActiveSession, sessions, send, sockRef],
   );

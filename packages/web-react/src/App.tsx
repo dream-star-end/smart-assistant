@@ -927,7 +927,7 @@ export function App() {
       canRetryConnect={derivedChat.canRetryConnect} isMdViewport={isMdViewport}
       updateBannerVisible={updateBannerVisible} bannersExpanded={overlays.bannersExpanded}
       setBannersExpanded={overlays.setBannersExpanded}
-      guardAndSend={(text, media, replyTo) => { siteAuth.flushActiveReferral(authRef); return backgroundTurn.guardSend(text, media, () => composerSend.send(text, media, undefined, undefined, replyTo)); }}
+      guardAndSend={(text, media, replyTo, target) => { siteAuth.flushActiveReferral(authRef); return backgroundTurn.guardSend(text, media, () => composerSend.send(text, media, undefined, undefined, replyTo, target)); }}
       retryErrorSend={(t) => {
         if (activeId) void composerSend.send(t, undefined, undefined, undefined, undefined, { sessionId: activeId });
       }}
@@ -936,7 +936,8 @@ export function App() {
       inputPrediction={inputPrediction} composerReplyTo={derivedChat.composerReplyTo}
       setMessageReplyTarget={overlays.setMessageReplyTarget} setSessionGoal={setSessionGoal}
       transitionSessionGoal={transitionSessionGoal} composerPrefs={composerPrefs}
-      goalOpenNonce={overlays.goalOpenNonce} setGoalOpenNonce={overlays.setGoalOpenNonce}
+      goalIntentNonce={overlays.goalIntentNonce} requestGoalIntent={overlays.requestGoalIntent}
+      consumeGoalIntent={overlays.consumeGoalIntent}
       handleCompactSession={handleCompactSession} setContextHealthOpen={setContextHealthOpen}
       modelPickerOpen={overlays.modelPickerOpen} setModelPickerOpen={overlays.setModelPickerOpen}
     />

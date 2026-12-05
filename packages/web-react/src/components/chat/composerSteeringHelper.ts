@@ -168,6 +168,7 @@ export function tryRunLocalComposerSlashCommand(opts: {
   onQuickAskCommand?: (question: string) => void;
   onCompactCommand?: (instructions?: string) => void;
   onOpenContextHealth?: () => void;
+  onGoalSlashCommand?: (inlineObjective?: string) => void;
 }): boolean {
   if (!opts.typed) return false;
   const qa = opts.onQuickAskCommand ? parseQuickAskSlashCommand(opts.text) : null;
@@ -192,6 +193,12 @@ export function tryRunLocalComposerSlashCommand(opts: {
     opts.clearInput();
     if (opts.draftKey) clearDraft(opts.draftKey);
     opts.onOpenContextHealth();
+    return true;
+  }
+  if (opts.onGoalSlashCommand && /^\/goal\s*$/i.test(opts.text)) {
+    opts.clearInput();
+    if (opts.draftKey) clearDraft(opts.draftKey);
+    opts.onGoalSlashCommand();
     return true;
   }
   return false;
@@ -242,6 +249,7 @@ export function availableSlashCommands(opts: {
   swarmSupported: boolean;
   hasCompact: boolean;
   hasContextHealth: boolean;
+  hasGoal?: boolean;
 }): SlashCommandDef[] {
   const list: SlashCommandDef[] = [];
   if (opts.hasCompact) {
@@ -249,6 +257,9 @@ export function availableSlashCommands(opts: {
   }
   if (opts.hasContextHealth) {
     list.push({ cmd: "/context", label: "/context", desc: "查看当前对话空间使用情况" });
+  }
+  if (opts.hasGoal) {
+    list.push({ cmd: "/goal", label: "/goal", desc: "设定或编辑本次会话的长期目标" });
   }
   if (opts.hasQuickAsk) {
     list.push(

@@ -6,6 +6,12 @@ export type GoalSetInput = {
   expectedStateRevision: number
 }
 
+export type GoalSaveResult = {
+  goal: GoalStateSnapshot
+  sessionId: string
+  projectId?: string | null
+}
+
 export const STATUS_LABEL: Record<GoalStateSnapshot['status'], string> = {
   active: '已启用',
   paused: '已暂停',
