@@ -589,29 +589,29 @@ export function InboxDialog({
       onOpenChange={(o) => !o && onClose()}
       side="right"
       srTitle="站内信"
-      className="w-[100vw] max-w-[100vw] overflow-hidden bg-surface px-0 lg:inset-y-3 lg:right-3 lg:w-[min(940px,92vw)] lg:max-w-[940px] lg:rounded-2xl lg:border lg:border-border-strong lg:p-0 lg:shadow-float"
+      className="inset-0 w-full max-w-none overflow-hidden border-0 bg-surface px-0 lg:inset-y-3 lg:left-auto lg:right-3 lg:w-[min(940px,92vw)] lg:max-w-[940px] lg:rounded-2xl lg:border lg:border-border-strong lg:p-0 lg:shadow-float"
     >
       {/* 顶栏 + 筛选栏（移动端进入详情时隐藏，桌面端常驻） */}
       <div
         className={cn(
-          "shrink-0 bg-surface",
+          "min-w-0 shrink-0 bg-surface",
           showDetailOnMobile && "hidden lg:block",
         )}
       >
         {/* 顶栏 */}
-        <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-3 lg:flex-nowrap lg:gap-3 lg:px-4.5 lg:py-2.5">
-          <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 border-b border-border px-3.5 py-2.5 lg:flex-nowrap lg:gap-3 lg:px-4.5">
+          <div className="flex min-w-0 items-center gap-2 lg:gap-2.5">
             <span
               className="oc-icon-badge oc-icon-badge-accent hidden size-[30px] rounded-lg sm:inline-flex"
               aria-hidden
             >
               <Bell size={15} strokeWidth={2} />
             </span>
-            <span className="text-title font-bold tracking-tight text-fg">
+            <span className="shrink-0 text-title font-bold tracking-tight text-fg">
               站内信
             </span>
             {unreadCount > 0 && (
-              <span className="inline-flex items-center rounded-full bg-accent-soft px-2 py-0.5 text-caption font-semibold tabular-nums text-accent">
+              <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-accent-soft px-2 py-0.5 text-caption font-semibold tabular-nums text-accent">
                 {unreadCount} 未读
               </span>
             )}
@@ -664,7 +664,7 @@ export function InboxDialog({
           </div>
 
           {/* 右侧工具按钮 */}
-          <div className="ml-auto flex items-center gap-1.5">
+          <div className="ml-auto flex shrink-0 items-center gap-1 lg:gap-1.5">
             <IconButton
               variant="ghost"
               size="sm"
@@ -864,13 +864,13 @@ export function InboxDialog({
       {/* 主体：桌面双栏（左列表 + 右专注阅读）/ 移动端单栏切换 */}
       <div
         data-product-feature={PRODUCT_CAPABILITIES.inbox.id}
-        className="flex min-h-0 flex-1 overflow-hidden"
+        className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
       >
         {/* 左侧列表栏 */}
         <div
           aria-busy={loading || undefined}
           className={cn(
-            "min-h-0 flex-col overflow-y-auto bg-bg px-3 py-3 lg:w-[375px] lg:shrink-0 lg:border-r lg:border-border",
+            "min-h-0 min-w-0 flex-col overflow-x-hidden overflow-y-auto bg-bg px-3 py-3 lg:w-[375px] lg:shrink-0 lg:border-r lg:border-border",
             showDetailOnMobile ? "hidden lg:flex" : "flex flex-1 lg:flex-none",
           )}
         >
@@ -1092,8 +1092,9 @@ export function InboxDialog({
 
         {/* 右侧专注阅读栏 */}
         <div
+          data-inbox-detail-pane="true"
           className={cn(
-            "min-h-0 flex-1 flex-col bg-surface",
+            "min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface",
             showDetailOnMobile ? "flex" : "hidden lg:flex",
           )}
         >

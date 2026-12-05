@@ -615,6 +615,70 @@ describe("InboxDialog", () => {
 
     expect(await screen.findByText("×7 条同类合并")).toBeInTheDocument();
   });
+
+  test("移动端详情页长路径 KV 不撑爆宽度，且切换消息时滚动条复位到顶部（OCV5-1059）", async () => {
+    const longPath =
+      "/opt/openclaude/openclaude-v5-selfhost-releases/rel-1a9230577-20261204-222210";
+    listInboxMessages.mockResolvedValue({
+      messages: [
+        mk("watch-1", {
+          category: "operations",
+          level: "info",
+          read: true,
+          source_type: "selfhost-watch",
+          title: "[selfhost 看护] INFO autorecover_closed",
+          body_md: [
+            "**[selfhost 看护] INFO autorecover_closed**",
+            "",
+            "自动恢复事件 ar-20261204T223414Z 已结束:train:tr-20261204T222158Z-36073d61130c;动作 1 次",
+            "",
+            "- host: v3-dev-sg",
+            `- live: ${longPath}`,
+          ].join("\n"),
+        }),
+        mk("watch-2", {
+          category: "operations",
+          level: "warning",
+          read: true,
+          title: "第二条消息",
+          body_md: "第二条正文",
+        }),
+      ],
+      unread_count: 0,
+    });
+
+    render(<InboxDialog open auth={auth} onClose={() => {}} onUnreadChange={() => {}} />);
+
+    const dialog = await screen.findByRole("dialog", { name: "站内信" });
+    expect(dialog.className).toContain("inset-0");
+    expect(dialog.className).toContain("border-0");
+
+    fireEvent.click(await screen.findByRole("button", { name: /autorecover_closed/ }));
+
+    const detailPane = dialog.querySelector<HTMLElement>('[data-inbox-detail-pane="true"]');
+    const detailBody = dialog.querySelector<HTMLElement>('[data-inbox-detail-body="true"]');
+    const kvList = dialog.querySelector<HTMLElement>('[data-inbox-kv-list="true"]');
+    const footer = dialog.querySelector<HTMLElement>('[data-inbox-detail-footer="true"]');
+
+    expect(detailPane?.className).toContain("min-w-0");
+    expect(detailPane?.className).toContain("overflow-hidden");
+    expect(detailBody?.className).toContain("min-w-0");
+    expect(detailBody?.className).toContain("overflow-x-hidden");
+    expect(kvList?.className).toContain("min-w-0");
+    expect(footer?.className).toContain("min-w-0");
+
+    const liveValue = screen.getByTitle(longPath);
+    expect(liveValue.className).toContain("min-w-0");
+    expect(liveValue.className).toContain("break-all");
+    expect(liveValue.className).toContain("[overflow-wrap:anywhere]");
+
+    // 模拟滚动后再切换到另一条消息：详情正文滚动区应复位到顶部。
+    if (detailBody) {
+      detailBody.scrollTop = 120;
+    }
+    fireEvent.click(screen.getByRole("button", { name: /第二条消息/ }));
+    await waitFor(() => expect(detailBody?.scrollTop).toBe(0));
+  });
 });
 
 test("a committed-action revision refreshes the existing open list using reads without marking new arrivals", async () => {

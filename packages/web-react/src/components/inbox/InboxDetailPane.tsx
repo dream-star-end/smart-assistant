@@ -8,7 +8,7 @@ import {
   MessageSquare,
   Terminal,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, apiErrorMessage } from "../../lib/api";
 import {
   buildInboxAssistantPrompt,
@@ -72,6 +72,7 @@ export function InboxDetailPane({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [appealState, setAppealState] = useState<"idle" | "sending" | "sent">("idle");
   const [appealErr, setAppealErr] = useState<string | null>(null);
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
 
   const leadId = group?.lead.id ?? null;
 
@@ -88,6 +89,9 @@ export function InboxDetailPane({
     if (activeMessageId !== undefined) {
       setAppealState("idle");
       setAppealErr(null);
+    }
+    if (scrollBodyRef.current) {
+      scrollBodyRef.current.scrollTop = 0;
     }
   }, [activeMessageId]);
 
@@ -169,9 +173,9 @@ export function InboxDetailPane({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-surface">
+    <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-surface">
       {/* 详情顶部栏：移动端返回 + 桌面标签 + 标未读/标已读切换 */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-4 py-2.5 lg:px-6">
+      <div className="flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-4 py-2 lg:px-6 lg:py-2.5">
         <div className="flex min-w-0 items-center gap-2">
           {onBack && (
             <Button
@@ -233,9 +237,13 @@ export function InboxDetailPane({
       </div>
 
       {/* 专注阅读滚动正文 */}
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 lg:px-7 lg:py-6">
+      <div
+        ref={scrollBodyRef}
+        data-inbox-detail-body="true"
+        className="min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto px-4 py-4 lg:px-7 lg:py-6"
+      >
         {/* 头部信息区 */}
-        <div>
+        <div className="min-w-0">
           <div className="mb-2 flex flex-wrap items-center gap-1.5 lg:hidden">
             <span
               className={cn(
@@ -259,7 +267,7 @@ export function InboxDetailPane({
             )}
           </div>
 
-          <h2 className="text-base font-bold leading-snug tracking-tight text-fg lg:text-lg">
+          <h2 className="break-words [overflow-wrap:anywhere] text-base font-bold leading-snug tracking-tight text-fg lg:text-lg">
             {activeMessage.title || parsed.displayTitle}
           </h2>
 
@@ -272,7 +280,7 @@ export function InboxDetailPane({
             {parsed.sourceLabel && (
               <>
                 <span aria-hidden>·</span>
-                <span>来源：{parsed.sourceLabel}</span>
+                <span className="min-w-0 break-all">来源：{parsed.sourceLabel}</span>
               </>
             )}
           </div>
@@ -280,8 +288,8 @@ export function InboxDetailPane({
 
         {/* 结构化 1：磁盘指标双卡 */}
         {parsed.metric?.kind === "disk_usage" && metricPercent !== null && (
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <div className="rounded-xl border border-border bg-bg p-3">
+          <div className="grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div className="min-w-0 rounded-xl border border-border bg-bg p-3">
               <div className="text-caption text-faint">
                 当前{parsed.metric.mountPath ? ` (${parsed.metric.mountPath})` : ""}
                 使用率
@@ -315,7 +323,7 @@ export function InboxDetailPane({
               </div>
             </div>
 
-            <div className="rounded-xl border border-border bg-bg p-3">
+            <div className="min-w-0 rounded-xl border border-border bg-bg p-3">
               <div className="text-caption text-faint">告警阈值 / 建议</div>
               <div className="mt-1 flex items-baseline gap-2 tabular-nums">
                 <span className="text-lg font-bold text-fg">
@@ -329,7 +337,7 @@ export function InboxDetailPane({
                   </span>
                 )}
               </div>
-              <p className="mt-1.5 text-caption leading-relaxed text-muted">
+              <p className="mt-1.5 break-words text-caption leading-relaxed text-muted">
                 {parsed.metric.hint ?? "建议排查大文件、日志或镜像缓存占用"}
               </p>
             </div>
@@ -338,9 +346,9 @@ export function InboxDetailPane({
 
         {/* 结构化 2：诊断三栏卡 */}
         {parsed.diagItems.length > 0 && (
-          <div className="grid grid-cols-1 gap-3 rounded-xl border border-border bg-bg p-3.5 sm:grid-cols-3">
+          <div className="grid min-w-0 grid-cols-1 divide-y divide-border rounded-xl border border-border bg-bg px-3.5 py-1 sm:grid-cols-3 sm:gap-3 sm:divide-y-0 sm:p-3.5">
             {parsed.diagItems.map((item, idx) => (
-              <div key={`${item.label}-${idx}`} className="min-w-0">
+              <div key={`${item.label}-${idx}`} className="min-w-0 py-2.5 sm:py-0">
                 <div className="text-caption text-faint">{item.label}</div>
                 <div
                   className={cn(
@@ -351,30 +359,35 @@ export function InboxDetailPane({
                   {item.value}
                 </div>
                 {item.sub && (
-                  <div className="mt-0.5 text-caption text-muted">{item.sub}</div>
+                  <div className="mt-0.5 break-words text-caption text-muted">{item.sub}</div>
                 )}
               </div>
             ))}
           </div>
         )}
 
-        {/* 结构化 3：KV 信息表（支持一键复制） */}
+        {/* 结构化 3：KV 信息表（支持一键复制；移动端值自动换行不撑爆视口） */}
         {parsed.kvEntries.length > 0 && (
-          <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-bg">
+          <div
+            data-inbox-kv-list="true"
+            className="min-w-0 divide-y divide-border overflow-hidden rounded-xl border border-border bg-bg"
+          >
             {parsed.kvEntries.map((entry, idx) => {
               const key = `kv-${idx}`;
               const isCopied = copiedKey === key;
               return (
                 <div
                   key={`${entry.label}-${idx}`}
-                  className="flex items-center justify-between gap-3 px-3.5 py-2 text-meta"
+                  className="flex min-w-0 flex-col gap-1 px-3.5 py-2.5 text-meta sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:py-2"
                 >
-                  <span className="shrink-0 text-faint">{entry.label}</span>
-                  <span className="flex min-w-0 items-center gap-2">
+                  <span className="shrink-0 text-caption text-faint sm:text-meta">
+                    {entry.label}
+                  </span>
+                  <span className="flex w-full min-w-0 items-start justify-between gap-2 sm:w-auto sm:flex-1 sm:items-center sm:justify-end">
                     <span
                       className={cn(
-                        "truncate",
-                        entry.mono && "font-mono text-caption",
+                        "min-w-0 break-all [overflow-wrap:anywhere] sm:truncate sm:text-right",
+                        entry.mono && "font-mono text-caption leading-relaxed",
                         TONE_TEXT_CLASS[entry.tone ?? "default"],
                       )}
                       title={entry.copyValue ?? entry.value}
@@ -385,7 +398,7 @@ export function InboxDetailPane({
                       <button
                         type="button"
                         onClick={() => copyText(key, entry.copyValue!)}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-md bg-hover px-1.5 py-0.5 text-caption font-medium text-muted transition-colors hover:bg-active hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md bg-hover px-2 py-0.5 text-caption font-medium text-muted transition-colors hover:bg-active hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-1.5"
                       >
                         {isCopied ? (
                           <>
@@ -409,13 +422,13 @@ export function InboxDetailPane({
 
         {/* 结构化 4：配置变更 Diff 预览块 */}
         {parsed.diffPreview && parsed.diffPreview.lines.length > 0 && (
-          <div className="overflow-hidden rounded-xl border border-border bg-code">
+          <div className="min-w-0 max-w-full overflow-hidden rounded-xl border border-border bg-code">
             {parsed.diffPreview.title && (
               <div className="border-b border-border px-3.5 py-1.5 text-caption font-medium text-faint">
                 {parsed.diffPreview.title}
               </div>
             )}
-            <div className="space-y-0.5 overflow-x-auto px-3.5 py-2.5 font-mono text-caption leading-relaxed">
+            <div className="max-w-full space-y-0.5 overflow-x-auto px-3.5 py-2.5 font-mono text-caption leading-relaxed">
               {(() => {
                 let seq = 0;
                 return parsed.diffPreview.lines.map((line) => {
@@ -449,24 +462,24 @@ export function InboxDetailPane({
 
         {/* 结构化 5：推荐排查命令卡 */}
         {parsed.commandBlocks.length > 0 && (
-          <div className="space-y-2.5">
+          <div className="min-w-0 space-y-2.5">
             {parsed.commandBlocks.map((block, idx) => {
               const key = `cmd-${idx}`;
               const isCopied = copiedKey === key;
               return (
                 <div
                   key={`${block.label}-${idx}`}
-                  className="overflow-hidden rounded-xl border border-border bg-code"
+                  className="min-w-0 max-w-full overflow-hidden rounded-xl border border-border bg-code"
                 >
-                  <div className="flex items-center justify-between gap-2 border-b border-border px-3.5 py-2">
-                    <span className="inline-flex items-center gap-1.5 text-caption font-semibold text-faint">
-                      <Terminal size={12} strokeWidth={2} aria-hidden />
-                      {block.label}
+                  <div className="flex min-w-0 items-center justify-between gap-2 border-b border-border px-3.5 py-2">
+                    <span className="inline-flex min-w-0 items-center gap-1.5 text-caption font-semibold text-faint">
+                      <Terminal size={12} strokeWidth={2} aria-hidden className="shrink-0" />
+                      <span className="truncate">{block.label}</span>
                     </span>
                     <button
                       type="button"
                       onClick={() => copyText(key, block.commands.join("\n"))}
-                      className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-0.5 text-caption font-medium text-muted transition-colors hover:border-border-strong hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-surface px-2 py-0.5 text-caption font-medium text-muted transition-colors hover:border-border-strong hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       {isCopied ? (
                         <>
@@ -481,7 +494,7 @@ export function InboxDetailPane({
                       )}
                     </button>
                   </div>
-                  <pre className="overflow-x-auto px-3.5 py-2.5 font-mono text-caption leading-relaxed text-fg">
+                  <pre className="max-w-full overflow-x-auto px-3.5 py-2.5 font-mono text-caption leading-relaxed text-fg">
                     {block.commands.join("\n")}
                   </pre>
                 </div>
@@ -492,7 +505,7 @@ export function InboxDetailPane({
 
         {/* 同类告警时间线（可点选切换查看某一条原始正文） */}
         {group.totalCount > 1 && group.timeline.length > 1 && (
-          <div className="rounded-xl border border-border bg-bg p-3.5">
+          <div className="min-w-0 rounded-xl border border-border bg-bg p-3.5">
             <div className="mb-2.5 flex items-center justify-between gap-2">
               <span className="text-meta font-semibold text-fg">
                 同类告警记录 ({group.totalCount})
@@ -548,7 +561,7 @@ export function InboxDetailPane({
         {/* 完整 Markdown 渲染区（始终渲染以保证富文本/图片/图表与申诉流程完整可用） */}
         <div
           className={cn(
-            "min-w-0 overflow-hidden text-body leading-relaxed text-fg",
+            "min-w-0 max-w-full overflow-hidden [overflow-wrap:anywhere] text-body leading-relaxed text-fg",
             parsed.hasStructuredView &&
               "rounded-xl border border-border bg-surface p-4",
           )}
@@ -601,31 +614,32 @@ export function InboxDetailPane({
       </div>
 
       {/* 底部动作条 */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-bg/70 px-4 py-3 lg:px-6">
-        <div>
-          {group.unreadCount > 0 ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => onMarkGroupRead(group)}
-              className="gap-1.5"
-            >
-              <CheckCheck size={14} strokeWidth={2} aria-hidden />
-              {group.totalCount > 1 ? "整组标已读" : "标为已读"}
-            </Button>
-          ) : (
-            <span className="hidden text-caption text-faint sm:inline">
-              点开即已自动标为已读
-            </span>
-          )}
-        </div>
+      <div
+        data-inbox-detail-footer="true"
+        className="flex min-w-0 shrink-0 flex-col gap-2 border-t border-border bg-bg/70 px-4 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between lg:px-6"
+      >
+        {group.unreadCount > 0 ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => onMarkGroupRead(group)}
+            className="w-full gap-1.5 sm:w-auto"
+          >
+            <CheckCheck size={14} strokeWidth={2} aria-hidden />
+            {group.totalCount > 1 ? "整组标已读" : "标为已读"}
+          </Button>
+        ) : (
+          <span className="hidden text-caption text-faint sm:inline">
+            点开即已自动标为已读
+          </span>
+        )}
 
-        <div className="ml-auto flex items-center gap-2">
+        <div className="flex w-full min-w-0 items-center gap-2 sm:ml-auto sm:w-auto">
           <Button
             variant="secondary"
             size="sm"
             onClick={() => copyText("body", activeBody)}
-            className="gap-1.5"
+            className="shrink-0 gap-1.5"
           >
             {copiedKey === "body" ? (
               <>
@@ -643,10 +657,12 @@ export function InboxDetailPane({
             variant="primary"
             size="sm"
             onClick={handleAskAssistant}
-            className="gap-1.5"
+            className="min-w-0 flex-1 gap-1.5 sm:flex-none"
           >
             <MessageSquare size={14} strokeWidth={2} aria-hidden />
-            {copiedKey === "assistant" ? "已复制排查提示" : "带入对话让助手排查"}
+            <span className="truncate">
+              {copiedKey === "assistant" ? "已复制排查提示" : "带入对话让助手排查"}
+            </span>
           </Button>
         </div>
       </div>

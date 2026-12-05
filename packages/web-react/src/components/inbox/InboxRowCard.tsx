@@ -214,7 +214,7 @@ export function InboxRowCard({
           onClick={handleRowClick}
           aria-current={selected ? "true" : undefined}
           data-selected={selected ? "true" : undefined}
-          className="flex w-full items-start gap-2.5 px-3.5 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="flex w-full min-w-0 items-start gap-2.5 px-3.5 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           {/* 30px 语义图标徽章 */}
           <span
@@ -230,7 +230,7 @@ export function InboxRowCard({
           {/* 主体信息 */}
           <span className="flex min-w-0 flex-1 flex-col">
             {/* 标题行：未读点 + 标题 + 相对时间 */}
-            <span className="flex items-start justify-between gap-2">
+            <span className="flex min-w-0 items-start justify-between gap-2">
               <span className="flex min-w-0 flex-1 items-start gap-1.5">
                 {isUnread && (
                   <span
@@ -245,7 +245,7 @@ export function InboxRowCard({
                 )}
                 <span
                   className={cn(
-                    "min-w-0 flex-1 line-clamp-2 text-section leading-snug tracking-tight",
+                    "min-w-0 flex-1 line-clamp-2 break-words [overflow-wrap:anywhere] text-section leading-snug tracking-tight",
                     isUnread
                       ? "font-semibold text-fg"
                       : "font-medium text-muted",
@@ -264,7 +264,7 @@ export function InboxRowCard({
 
             {/* 2 行语义摘要（节点/路径/服务名等宽高亮） */}
             {parsed.summarySegments.length > 0 ? (
-              <span className="mt-1 line-clamp-2 text-meta leading-relaxed text-muted">
+              <span className="mt-1 min-w-0 line-clamp-2 break-words [overflow-wrap:anywhere] text-meta leading-relaxed text-muted">
                 {(() => {
                   let pos = 0;
                   return parsed.summarySegments.map((seg) => {
@@ -273,7 +273,7 @@ export function InboxRowCard({
                     return seg.mono ? (
                       <code
                         key={segKey}
-                        className="mx-0.5 rounded bg-code px-1 py-0.5 font-mono text-caption text-fg"
+                        className="mx-0.5 break-all rounded bg-code px-1 py-0.5 font-mono text-caption text-fg"
                       >
                         {seg.text}
                       </code>
@@ -284,14 +284,14 @@ export function InboxRowCard({
                 })()}
               </span>
             ) : parsed.summaryText ? (
-              <span className="mt-1 line-clamp-2 text-meta leading-relaxed text-muted">
+              <span className="mt-1 min-w-0 line-clamp-2 break-words [overflow-wrap:anywhere] text-meta leading-relaxed text-muted">
                 {parsed.summaryText}
               </span>
             ) : null}
 
             {/* 配置变更轻量 Diff 预览（最多 2 行） */}
             {previewDiffLines.length > 0 && (
-              <span className="mt-1.5 flex flex-col gap-0.5 rounded-lg border border-border bg-code px-2 py-1 font-mono text-caption">
+              <span className="mt-1.5 flex min-w-0 max-w-full flex-col gap-0.5 overflow-hidden rounded-lg border border-border bg-code px-2 py-1 font-mono text-caption">
                 {(() => {
                   let seq = 0;
                   return previewDiffLines.map((line) => {
@@ -388,7 +388,7 @@ export function InboxRowCard({
 
         {/* 桌面端悬浮/聚焦右下角快捷已读/未读胶囊 */}
         {showQuickToggle && (
-          <div className="pointer-events-none absolute right-2.5 bottom-2 z-10 flex items-center opacity-0 transition-opacity duration-150 group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100">
+          <div className="pointer-events-none absolute right-2.5 bottom-2 z-10 hidden items-center opacity-0 transition-opacity duration-150 group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 lg:flex">
             <button
               type="button"
               onClick={(e) => {
