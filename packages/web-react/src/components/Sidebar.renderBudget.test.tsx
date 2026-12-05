@@ -80,6 +80,7 @@ describe("Sidebar 渲染预算 (#1240)", () => {
     vi.useFakeTimers();
     const search = vi.fn(async (_q: string, _signal: AbortSignal) => [] as never[]);
     const { rerender } = render(frame(1, new Set(), { onSearchMessages: search }));
+    fireEvent.click(screen.getByTestId("sidebar-search-toggle"));
     fireEvent.change(screen.getByPlaceholderText("搜索标题或消息"), { target: { value: "京都" } });
     // 流式回合：每 50ms 一帧，每帧都是新的 onSearchMessages 闭包。
     for (let v = 2; v <= 12; v++) {

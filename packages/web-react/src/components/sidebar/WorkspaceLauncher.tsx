@@ -1,14 +1,14 @@
-import { ChevronDown, FolderOpen, Puzzle, Sparkles, Users } from "lucide-react";
+import { ChevronDown, LayoutGrid, Library, Users } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import { cn } from "../../lib/utils";
 import { AtelierIcon } from "../ui/AtelierIcons";
 
-export const SIDEBAR_WORKSPACE_COLLAPSED_STORAGE_KEY = "oc_v5_sidebar_workspace_collapsed_v1";
+export const SIDEBAR_WORKSPACE_COLLAPSED_STORAGE_KEY = "oc_v5_sidebar_more_tools_collapsed_v2";
 export const SIDEBAR_MOBILE_WORKSPACE_COLLAPSED_STORAGE_KEY =
-  "oc_v5_sidebar_workspace_collapsed_mobile_v1";
+  "oc_v5_sidebar_more_tools_collapsed_mobile_v2";
 
-type WorkspaceItemId = "library" | "tasks" | "sites" | "experts" | "skills" | "plugins";
+type WorkspaceItemId = "library" | "tasks" | "plugins-skills" | "sites" | "experts";
 
 type WorkspaceLauncherItem = {
   id: WorkspaceItemId;
@@ -35,6 +35,7 @@ export type WorkspaceLauncherProps = {
   isSkillsActive?: boolean;
   onOpenPlugins?: () => void;
   isPluginsActive?: boolean;
+  isPluginsSkillsActive?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
 };
 
@@ -44,11 +45,15 @@ function workspaceCollapsedStorageKey(isMobile: boolean): string {
     : SIDEBAR_WORKSPACE_COLLAPSED_STORAGE_KEY;
 }
 
+/**
+ * 低频入口轻分组默认折叠（方案 C）：
+ * 仅当用户显式写入 "0" 时展开，其余（未设置/"1"/非法值）一律回退折叠态。
+ */
 export function readWorkspaceCollapsed(isMobile: boolean): boolean {
   try {
-    return localStorage.getItem(workspaceCollapsedStorageKey(isMobile)) === "1";
+    return localStorage.getItem(workspaceCollapsedStorageKey(isMobile)) !== "0";
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -63,24 +68,56 @@ export function writeWorkspaceCollapsed(isMobile: boolean, collapsed: boolean): 
 function renderWorkspaceIcon(id: WorkspaceItemId, size: number): ReactNode {
   switch (id) {
     case "library":
-      return <FolderOpen size={size} strokeWidth={1.65} aria-hidden />;
+      return <Library size={size} strokeWidth={1.65} aria-hidden />;
     case "tasks":
       return <AtelierIcon name="tasks" size={size} />;
+    case "plugins-skills":
+      return <LayoutGrid size={size} strokeWidth={1.65} aria-hidden />;
     case "sites":
       return <AtelierIcon name="sites" size={size} />;
     case "experts":
       return <Users size={size} strokeWidth={1.65} aria-hidden />;
-    case "skills":
-      return <Sparkles size={size} strokeWidth={1.65} aria-hidden />;
-    case "plugins":
-      return <Puzzle size={size} strokeWidth={1.65} aria-hidden />;
   }
 }
 
+function WorkspaceNavRow({ item }: { item: WorkspaceLauncherItem }) {
+  return (
+    <button
+      type="button"
+      data-testid={item.testId}
+      data-product-feature={item.productFeature}
+      data-product-control={item.productControl ? true : undefined}
+      data-active={item.active ? "true" : undefined}
+      aria-label={item.fullName}
+      title={item.fullName}
+      aria-current={item.active ? item.activeAria : undefined}
+      onClick={item.onClick}
+      className={cn(
+        "oc-btn-tactile group flex h-9 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-section outline-none transition-colors duration-150 ease-standard focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
+        item.active
+          ? "bg-sidebar-active font-medium text-fg shadow-sidebar-active"
+          : "font-normal text-muted hover:bg-hover/75 hover:text-fg",
+      )}
+    >
+      <span
+        className={cn(
+          "flex size-4 shrink-0 items-center justify-center transition-colors duration-150",
+          item.active ? "text-fg" : "text-muted/85 group-hover:text-fg",
+        )}
+        aria-hidden="true"
+      >
+        {renderWorkspaceIcon(item.id, 16)}
+      </span>
+      <span className="truncate">{item.fullName}</span>
+    </button>
+  );
+}
+
 /**
- * 侧栏「工作台」入口区：
- * 与整栏单色克制语义完全统一（线性图标 + 透明扁平底 + hover/active 柔和层次），
- * 采用紧凑 2 列网格兼顾单步直达与纵向空间效率，支持点击标题按需收起。
+ * 侧栏 Manus 极简单列导航区（方案 C）：
+ * - 高频入口「资料库」「我的任务」直接与「新建会话」无缝衔接为单列无框行；
+ * - 低频入口「插件与技能（合并 1 行）」「网站」「专家」收进默认折叠的「更多工具」轻分组，
+ *   收起态保留当前页提示，最大化释放下方「最近 / 项目」会话列表空间。
  */
 export function WorkspaceLauncher({
   isMobile,
@@ -96,6 +133,7 @@ export function WorkspaceLauncher({
   isSkillsActive,
   onOpenPlugins,
   isPluginsActive,
+  isPluginsSkillsActive,
   onCollapsedChange,
 }: WorkspaceLauncherProps) {
   const [prevIsMobile, setPrevIsMobile] = useState(isMobile);
@@ -117,9 +155,9 @@ export function WorkspaceLauncher({
     }
   }, [collapsed, onCollapsedChange]);
 
-  const items: WorkspaceLauncherItem[] = [];
+  const primaryItems: WorkspaceLauncherItem[] = [];
   if (onOpenLibrary) {
-    items.push({
+    primaryItems.push({
       id: "library",
       testId: "library-nav",
       fullName: "资料库",
@@ -130,7 +168,7 @@ export function WorkspaceLauncher({
     });
   }
   if (onOpenBoard) {
-    items.push({
+    primaryItems.push({
       id: "tasks",
       testId: "taskboard-nav",
       fullName: "我的任务",
@@ -140,8 +178,24 @@ export function WorkspaceLauncher({
       active: Boolean(boardActive),
     });
   }
+
+  const secondaryItems: WorkspaceLauncherItem[] = [];
+  const openPluginsOrSkills = isSkillsActive
+    ? (onOpenSkills ?? onOpenPlugins)
+    : (onOpenPlugins ?? onOpenSkills);
+  if (openPluginsOrSkills) {
+    secondaryItems.push({
+      id: "plugins-skills",
+      testId: "plugins-skills-nav",
+      fullName: "插件与技能",
+      productFeature: PRODUCT_CAPABILITIES.connectors.id,
+      activeAria: "page",
+      onClick: openPluginsOrSkills,
+      active: Boolean(isPluginsActive || isSkillsActive || isPluginsSkillsActive),
+    });
+  }
   if (onOpenSites) {
-    items.push({
+    secondaryItems.push({
       id: "sites",
       testId: "sites-nav",
       fullName: "网站",
@@ -152,7 +206,7 @@ export function WorkspaceLauncher({
     });
   }
   if (onOpenExperts) {
-    items.push({
+    secondaryItems.push({
       id: "experts",
       testId: "experts-nav",
       fullName: "专家",
@@ -162,32 +216,10 @@ export function WorkspaceLauncher({
       active: Boolean(isExpertsActive),
     });
   }
-  if (onOpenSkills) {
-    items.push({
-      id: "skills",
-      testId: "skills-nav",
-      fullName: "技能",
-      productFeature: PRODUCT_CAPABILITIES.skills.id,
-      activeAria: "page",
-      onClick: onOpenSkills,
-      active: Boolean(isSkillsActive),
-    });
-  }
-  if (onOpenPlugins) {
-    items.push({
-      id: "plugins",
-      testId: "plugins-nav",
-      fullName: "插件",
-      productFeature: PRODUCT_CAPABILITIES.connectors.id,
-      activeAria: "page",
-      onClick: onOpenPlugins,
-      active: Boolean(isPluginsActive),
-    });
-  }
 
-  if (items.length === 0) return null;
+  if (primaryItems.length === 0 && secondaryItems.length === 0) return null;
 
-  const activeItem = items.find((item) => item.active);
+  const activeSecondary = secondaryItems.find((item) => item.active);
 
   const handleToggleCollapsed = () => {
     const next = !collapsed;
@@ -198,74 +230,51 @@ export function WorkspaceLauncher({
   };
 
   return (
-    <div
-      className="mt-2 flex flex-col gap-0.5"
-      data-testid="sidebar-group-workspace"
-      data-workspace-collapsed={collapsed ? "true" : "false"}
-    >
-      <button
-        type="button"
-        data-product-control
-        data-testid="workspace-section-toggle"
-        aria-expanded={!collapsed}
-        onClick={handleToggleCollapsed}
-        className="group/sec flex min-h-6 w-fit items-center gap-1 rounded-md pl-2.5 pr-1.5 text-left text-caption font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-9"
-      >
-        <span>工作台</span>
-        {collapsed && activeItem && (
-          <span className="text-micro font-normal text-muted">· {activeItem.fullName}</span>
-        )}
-        <ChevronDown
-          size={11}
-          strokeWidth={1.8}
-          aria-hidden
-          className={cn(
-            "shrink-0 opacity-70 transition-transform duration-150",
-            collapsed && "-rotate-90",
-          )}
-        />
-      </button>
+    <>
+      {primaryItems.map((item) => (
+        <WorkspaceNavRow key={item.id} item={item} />
+      ))}
 
-      {!collapsed && (
-        <div className="grid grid-cols-2 gap-x-1 gap-y-0.5">
-          {items.map((item, index) => {
-            const isOddLast = items.length % 2 === 1 && index === items.length - 1;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                data-testid={item.testId}
-                data-product-feature={item.productFeature}
-                data-product-control={item.productControl ? true : undefined}
-                data-active={item.active ? "true" : undefined}
-                data-span-full={isOddLast ? "true" : undefined}
-                aria-label={item.fullName}
-                title={item.fullName}
-                aria-current={item.active ? item.activeAria : undefined}
-                onClick={item.onClick}
-                className={cn(
-                  "oc-btn-tactile group flex h-8 min-w-0 items-center gap-2 rounded-lg px-2.5 text-left text-body outline-none transition-colors duration-150 ease-standard focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
-                  isOddLast && "col-span-2",
-                  item.active
-                    ? "bg-sidebar-active font-medium text-fg shadow-sidebar-active"
-                    : "font-normal text-muted hover:bg-hover/75 hover:text-fg",
-                )}
-              >
-                <span
-                  className={cn(
-                    "flex size-4 shrink-0 items-center justify-center transition-colors duration-150",
-                    item.active ? "text-fg" : "text-faint group-hover:text-fg",
-                  )}
-                  aria-hidden="true"
-                >
-                  {renderWorkspaceIcon(item.id, 15)}
-                </span>
-                <span className="truncate">{item.fullName}</span>
-              </button>
-            );
-          })}
+      {secondaryItems.length > 0 && (
+        <div
+          className={cn(primaryItems.length > 0 ? "mt-2" : "mt-1.5", "flex flex-col gap-0.5")}
+          data-testid="sidebar-group-workspace"
+          data-workspace-collapsed={collapsed ? "true" : "false"}
+        >
+          <button
+            type="button"
+            data-product-control
+            data-testid="workspace-section-toggle"
+            aria-expanded={!collapsed}
+            onClick={handleToggleCollapsed}
+            className="group/sec flex min-h-6 w-fit items-center gap-1 rounded-md px-2.5 text-left text-caption font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-9"
+          >
+            <span>更多工具</span>
+            {collapsed && activeSecondary && (
+              <span className="text-micro font-normal text-muted">
+                · {activeSecondary.fullName}
+              </span>
+            )}
+            <ChevronDown
+              size={11}
+              strokeWidth={1.8}
+              aria-hidden
+              className={cn(
+                "shrink-0 opacity-70 transition-transform duration-150",
+                collapsed && "-rotate-90",
+              )}
+            />
+          </button>
+
+          {!collapsed && (
+            <div className="flex flex-col gap-0.5">
+              {secondaryItems.map((item) => (
+                <WorkspaceNavRow key={item.id} item={item} />
+              ))}
+            </div>
+          )}
         </div>
       )}
-    </div>
+    </>
   );
 }

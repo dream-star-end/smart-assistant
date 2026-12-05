@@ -1310,6 +1310,7 @@ describe('Aurora v5 skeleton — demo mode (no network)', () => {
     render(<App />)
     fireEvent.click(screen.getAllByRole('button', { name: /^打开菜单/ })[0])
     const drawer = await screen.findByRole('dialog', { name: '会话导航' })
+    fireEvent.click(within(drawer).getByTestId('sidebar-search-toggle'))
     fireEvent.click(within(drawer).getByRole('button', { name: '搜索与跳转（项目、会话、文件）' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '会话导航' })).toBeNull())
     expect(await screen.findByTestId('command-palette')).toBeInTheDocument()
@@ -2275,11 +2276,14 @@ describe('经验分享入口跟随 feature_community_blog（OCV5-577）', () => 
     render(<App />)
   }
 
-  test('已登录（静默续期）且开关打开：经验分享收口至帮助与案例，侧栏一级导航平铺专家/技能/插件且不重复渲染 blog-nav', async () => {
+  test('已登录（静默续期）且开关打开：经验分享收口至帮助与案例，侧栏常驻核心入口且展开「更多工具」展示专家/插件与技能，不重复渲染 blog-nav', async () => {
     bootLoggedIn(true)
-    expect(await screen.findByTestId('experts-nav')).toBeInTheDocument()
-    expect(screen.getByTestId('skills-nav')).toBeInTheDocument()
-    expect(screen.getByTestId('plugins-nav')).toBeInTheDocument()
+    expect(await screen.findByTestId('library-nav')).toBeInTheDocument()
+    const moreToggle = screen.getByTestId('workspace-section-toggle')
+    expect(moreToggle).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(moreToggle)
+    expect(screen.getByTestId('experts-nav')).toBeInTheDocument()
+    expect(screen.getByTestId('plugins-skills-nav')).toBeInTheDocument()
     expect(screen.queryByTestId('manage-nav')).toBeNull()
     expect(screen.queryByTestId('marketplace-nav')).toBeNull()
     expect(screen.queryByTestId('blog-nav')).toBeNull()

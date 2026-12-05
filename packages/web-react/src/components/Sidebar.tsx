@@ -476,6 +476,21 @@ export const Sidebar = memo(function Sidebar({
   defaultViewMode = "recent",
 }: SidebarProps) {
   const [q, setQ] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchToggleRef = useRef<HTMLButtonElement | null>(null);
+  const isSearchVisible = searchOpen || q.length > 0;
+  const toggleSearchBar = () => {
+    if (isSearchVisible) {
+      setQ("");
+      setSearchOpen(false);
+    } else {
+      setSearchOpen(true);
+      window.requestAnimationFrame(() => {
+        searchInputRef.current?.focus();
+      });
+    }
+  };
   const [now, setNow] = useState(() => Date.now());
   const [dragOverProjectId, setDragOverProjectId] = useState<string | null>(null);
   const [archivedExpanded, setArchivedExpanded] = useState(() => readArchivedExpanded(user?.id));
@@ -526,7 +541,7 @@ export const Sidebar = memo(function Sidebar({
     const more = el.scrollHeight - el.clientHeight - el.scrollTop > 4;
     setPrimaryHasMoreBelow((prev) => (prev === more ? prev : more));
   };
-  // biome-ignore lint/correctness/useExhaustiveDependencies: navSectionsCollapsed 与工作台形态切换会改变顶部导航区内容高度
+  // biome-ignore lint/correctness/useExhaustiveDependencies: navSectionsCollapsed、搜索条展开与工作台折叠切换会改变顶部导航区内容高度
   useEffect(() => {
     syncPrimaryScrollHint();
     const el = primaryNavRef.current;
@@ -534,7 +549,7 @@ export const Sidebar = memo(function Sidebar({
     const ro = new ResizeObserver(syncPrimaryScrollHint);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [navSectionsCollapsed, workspaceModeTick]);
+  }, [navSectionsCollapsed, workspaceModeTick, isSearchVisible]);
   const coarse = useCoarsePointer();
   const userId = user?.id;
   const sessions = useMemo(
@@ -1251,6 +1266,9 @@ export const Sidebar = memo(function Sidebar({
     return null;
   };
 
+  const showViewBar =
+    showProjects && !searching && !(activeSessions.length === 0 && displayProjects.length === 0);
+
   return (
     <aside
       className={cn(
@@ -1285,10 +1303,10 @@ export const Sidebar = memo(function Sidebar({
       <div
         ref={primaryNavRef}
         onScroll={syncPrimaryScrollHint}
-        className="relative flex max-h-[62%] shrink-0 flex-col overflow-y-auto overscroll-contain border-b border-border/60 px-2.5 pb-2.5 [scrollbar-width:thin] sidebar-head-safe-t"
+        className="relative flex max-h-[62%] shrink-0 flex-col overflow-y-auto overscroll-contain px-2.5 pb-1.5 [scrollbar-width:thin] sidebar-head-safe-t"
         data-product-entry-scope="sidebar-primary"
       >
-        <div className="mb-2.5 flex h-9 items-center justify-between pl-1.5 pr-0.5">
+        <div className="mb-2 flex h-9 items-center justify-between pl-1.5 pr-0.5">
           <div className="flex min-w-0 items-center gap-2.5">
             <BrandMark
               className="size-[26px]"
@@ -1300,169 +1318,214 @@ export const Sidebar = memo(function Sidebar({
               {BRAND.name}
             </span>
           </div>
-          {onCollapse && (
-            <IconButton
-              data-product-control
-              onClick={onCollapse}
-              aria-label={collapseLabel}
-              title={collapseLabel}
-              variant="muted"
-              size="sm"
-              shape="square"
-              className="oc-btn-tactile rounded-lg"
-            >
-              <PanelLeftClose size={16} strokeWidth={1.65} />
-            </IconButton>
-          )}
-        </div>
-
-        {/* 主操作：Manus 2.0 风格新建会话行（36px 圆角 8px + 右侧快捷键角标；保持「新建会话」文案与用户契约门禁一致）；有智能体选择时右侧细线切出下拉。 */}
-        <div
-          data-sidebar-new
-          className="group/new oc-btn-tactile mb-2 flex h-9 w-full items-stretch rounded-lg border border-border/75 bg-surface text-section transition-colors duration-150 ease-standard hover:border-border-strong [@media(hover:none)]:h-[46px] max-sm:h-[46px]"
-        >
-          <button
-            type="button"
-            data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}
-            onClick={onNew}
-            className={cn(
-              "oc-icon-nudge flex min-w-0 flex-1 items-center gap-2.5 px-2.5 text-left font-medium text-fg outline-none transition-colors duration-150 hover:bg-hover/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-              onNewWithAgent ? "rounded-l-lg" : "rounded-lg",
-            )}
-          >
-            <AtelierIcon
-              name="newChat"
-              size={16}
-              className="shrink-0 text-fg"
-            />
-            <span className="truncate">新建会话</span>
-            <kbd
-              aria-hidden="true"
-              data-testid="sidebar-new-shortcut"
-              className="ml-auto shrink-0 font-mono text-micro font-normal tracking-tight text-faint [@media(hover:none)]:hidden"
-            >
-              {newTaskKeyLabel()}
-            </kbd>
-          </button>
-          {onNewWithAgent && (
-            <>
-              <span aria-hidden className="my-2 w-px shrink-0 bg-border/80" />
-              <button
-                type="button"
-                data-product-feature={PRODUCT_CAPABILITIES.agents.id}
-                aria-label="选择专家后新建"
-                title="选择专家后新建"
-                onClick={onNewWithAgent}
-                className="flex w-8 shrink-0 items-center justify-center rounded-r-lg text-faint outline-none transition-colors duration-150 hover:bg-hover/60 hover:text-fg focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [@media(hover:none)]:w-11 max-sm:w-11"
-              >
-                <ChevronDown size={14} strokeWidth={1.65} />
-              </button>
-            </>
-          )}
-        </div>
-
-        {/* 搜索条：轻柔微凹槽，图标与快捷键轻盈协调；使用 div 容器避免点右侧清除/命令面板/多选按钮时误触关联聚焦弹起软键盘。 */}
-        <div className="group/search flex h-9 min-w-0 items-center gap-2.5 rounded-lg border border-border/40 bg-fg/[0.045] pl-2.5 pr-1 text-muted transition-colors duration-150 hover:border-border/70 focus-within:border-border-strong focus-within:bg-surface [@media(hover:none)]:min-h-11">
-          <Search
-            size={15}
-            strokeWidth={1.65}
-            aria-hidden
-            className="size-4 shrink-0 text-faint transition-colors group-focus-within/search:text-fg"
-          />
-          <input
-            data-product-feature={PRODUCT_CAPABILITIES.sessions.id}
-            data-sidebar-search
-            aria-label="搜索标题或消息"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            onKeyDown={(e) => {
-              // Escape 一键清空，不必手动全选删除才能回到列表（S-07）。
-              if (e.key === "Escape" && q) {
-                e.preventDefault();
-                setQ("");
-              }
-            }}
-            placeholder="搜索标题或消息"
-            // 输入字号移动端保持 16px（iOS 输入框 <16px 聚焦会整页放大）；占位符单独取导航行字号，
-            // 静息态与下方「任务」同一视觉重量（iOS 缩放只看输入框本身字号，不看 placeholder）。
-            className="h-full w-full min-w-0 bg-transparent text-base text-fg outline-none placeholder:text-body placeholder:text-faint md:text-body"
-          />
-          {q && (
-            <IconButton
-              data-product-control
-              aria-label="清除搜索"
-              title="清除搜索"
-              variant="muted"
-              size="xs"
-              shape="round"
-              onClick={() => setQ("")}
-            >
-              <X size={13} strokeWidth={1.65} />
-            </IconButton>
-          )}
-          {onOpenPalette && !q && (
+          <div className="flex shrink-0 items-center gap-0.5">
             <button
+              ref={searchToggleRef}
               type="button"
               data-product-control
-              data-sidebar-palette
-              aria-label="搜索与跳转（项目、会话、文件）"
-              title={`搜索与跳转 (${paletteKeyLabel()})`}
-              onClick={(e) => {
-                e.preventDefault();
-                onOpenPalette();
-              }}
-              className="oc-btn-tactile flex h-6 shrink-0 items-center justify-center rounded-md px-0.5 text-faint outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11 [@media(hover:none)]:px-0"
+              data-testid="sidebar-search-toggle"
+              aria-label={isSearchVisible ? "收起搜索" : "搜索会话"}
+              title={isSearchVisible ? "收起搜索" : "搜索会话"}
+              aria-expanded={isSearchVisible}
+              onClick={toggleSearchBar}
+              className={cn(
+                "oc-btn-tactile flex size-8 items-center justify-center rounded-lg outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-10",
+                isSearchVisible
+                  ? "bg-hover/85 text-fg"
+                  : "text-muted hover:bg-hover/75 hover:text-fg",
+              )}
             >
-              <kbd className="oc-kbd [@media(hover:none)]:hidden">{paletteKeyLabel()}</kbd>
-              <Command size={15} strokeWidth={1.65} aria-hidden className="hidden [@media(hover:none)]:block" />
+              <Search size={16} strokeWidth={1.65} aria-hidden />
             </button>
-          )}
-          {onBatch && !multiSelect && (
-            <IconButton
-              data-product-control
-              data-sidebar-multiselect
-              aria-label="多选"
-              title="多选（批量归档 / 移动 / 删除）"
-              variant="muted"
-              size="xs"
-              shape="square"
-              className="oc-btn-tactile rounded-md"
-              onClick={() => setMultiSelect(true)}
-            >
-              <ListChecks size={15} strokeWidth={1.65} />
-            </IconButton>
-          )}
+            {!showViewBar && !isSearchVisible && onBatch && !multiSelect && (
+              <IconButton
+                data-product-control
+                data-sidebar-multiselect
+                aria-label="多选"
+                title="多选（批量归档 / 移动 / 删除）"
+                variant="muted"
+                size="sm"
+                shape="square"
+                className="oc-btn-tactile rounded-lg"
+                onClick={() => setMultiSelect(true)}
+              >
+                <ListChecks size={15} strokeWidth={1.65} />
+              </IconButton>
+            )}
+            {onCollapse && (
+              <IconButton
+                data-product-control
+                onClick={onCollapse}
+                aria-label={collapseLabel}
+                title={collapseLabel}
+                variant="muted"
+                size="sm"
+                shape="square"
+                className="oc-btn-tactile rounded-lg"
+              >
+                <PanelLeftClose size={16} strokeWidth={1.65} />
+              </IconButton>
+            )}
+          </div>
         </div>
 
-        {(() => {
-          const openSkills = onOpenSkills ?? (onOpenManage ? () => onOpenManage("skills") : undefined);
-          const openPlugins = onOpenPlugins ?? (onOpenManage ? () => onOpenManage("connectors") : undefined);
-          const skillsActive = Boolean(isSkillsActive);
-          const pluginsActive = Boolean(isPluginsActive ?? (!isSkillsActive && isPluginsSkillsActive));
-          return (
-            <WorkspaceLauncher
-              isMobile={isMobileNav}
-              onOpenLibrary={onOpenLibrary}
-              isLibraryActive={isLibraryActive}
-              onOpenBoard={onOpenBoard ? () => onOpenBoard() : undefined}
-              boardActive={boardActive}
-              onOpenSites={onOpenSites}
-              sitesActive={sitesActive}
-              onOpenExperts={onOpenExperts}
-              isExpertsActive={isExpertsActive}
-              onOpenSkills={openSkills}
-              isSkillsActive={skillsActive}
-              onOpenPlugins={openPlugins}
-              isPluginsActive={pluginsActive}
-              onCollapsedChange={() => setWorkspaceModeTick((t) => t + 1)}
+        {/* 按需展开的内联搜索条（Manus 极简顶栏：默认收成右上角放大镜，点击展开并聚焦）。 */}
+        {isSearchVisible && (
+          <div className="group/search mb-2 flex h-9 min-w-0 items-center gap-2 rounded-lg border border-border/55 bg-surface/85 pl-2.5 pr-1 text-muted transition-colors duration-150 hover:border-border/80 focus-within:border-border-strong focus-within:bg-surface [@media(hover:none)]:min-h-11">
+            <Search
+              size={15}
+              strokeWidth={1.65}
+              aria-hidden
+              className="size-4 shrink-0 text-faint transition-colors group-focus-within/search:text-fg"
             />
-          );
-        })()}
+            <input
+              ref={searchInputRef}
+              data-product-feature={PRODUCT_CAPABILITIES.sessions.id}
+              data-sidebar-search
+              aria-label="搜索标题或消息"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              onKeyDown={(e) => {
+                // Escape 有字先清空，已空再按收起搜索条并把焦点还给放大镜按钮（S-07）。
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  if (q) {
+                    setQ("");
+                  } else {
+                    setSearchOpen(false);
+                    searchToggleRef.current?.focus();
+                  }
+                }
+              }}
+              placeholder="搜索标题或消息"
+              // 输入字号移动端保持 16px（iOS 输入框 <16px 聚焦会整页放大）；占位符单独取导航行字号。
+              className="h-full w-full min-w-0 bg-transparent text-base text-fg outline-none placeholder:text-body placeholder:text-faint md:text-body"
+            />
+            {q && (
+              <IconButton
+                data-product-control
+                aria-label="清除搜索"
+                title="清除搜索"
+                variant="muted"
+                size="xs"
+                shape="round"
+                onClick={() => setQ("")}
+              >
+                <X size={13} strokeWidth={1.65} />
+              </IconButton>
+            )}
+            {onOpenPalette && !q && (
+              <button
+                type="button"
+                data-product-control
+                data-sidebar-palette
+                aria-label="搜索与跳转（项目、会话、文件）"
+                title={`搜索与跳转 (${paletteKeyLabel()})`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  onOpenPalette();
+                }}
+                className="oc-btn-tactile flex h-6 shrink-0 items-center justify-center rounded-md px-0.5 text-faint outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11 [@media(hover:none)]:px-0"
+              >
+                <kbd className="oc-kbd [@media(hover:none)]:hidden">{paletteKeyLabel()}</kbd>
+                <Command size={15} strokeWidth={1.65} aria-hidden className="hidden [@media(hover:none)]:block" />
+              </button>
+            )}
+            {!showViewBar && onBatch && !multiSelect && (
+              <IconButton
+                data-product-control
+                data-sidebar-multiselect
+                aria-label="多选"
+                title="多选（批量归档 / 移动 / 删除）"
+                variant="muted"
+                size="xs"
+                shape="square"
+                className="oc-btn-tactile rounded-md"
+                onClick={() => setMultiSelect(true)}
+              >
+                <ListChecks size={15} strokeWidth={1.65} />
+              </IconButton>
+            )}
+          </div>
+        )}
+
+        {/* 主导航单列流：Manus 无框扁平行（「新建会话」「资料库」「我的任务」常驻 + 「更多工具」默认折叠）。 */}
+        <div className="flex flex-col gap-0.5">
+          <div
+            data-sidebar-new
+            className="group/new oc-btn-tactile flex h-9 w-full items-stretch rounded-lg text-section transition-colors duration-150 ease-standard hover:bg-hover/75 [@media(hover:none)]:h-11 max-sm:h-11"
+          >
+            <button
+              type="button"
+              data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}
+              onClick={onNew}
+              className={cn(
+                "oc-icon-nudge flex min-w-0 flex-1 items-center gap-2.5 px-2.5 text-left font-medium text-fg outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                onNewWithAgent ? "rounded-l-lg" : "rounded-lg",
+              )}
+            >
+              <AtelierIcon
+                name="newChat"
+                size={16}
+                className="shrink-0 text-fg"
+              />
+              <span className="truncate">新建会话</span>
+              <kbd
+                aria-hidden="true"
+                data-testid="sidebar-new-shortcut"
+                className="ml-auto shrink-0 font-mono text-micro font-normal tracking-tight text-faint/80 transition-opacity group-hover/new:text-muted [@media(hover:none)]:hidden"
+              >
+                {newTaskKeyLabel()}
+              </kbd>
+            </button>
+            {onNewWithAgent && (
+              <>
+                <span aria-hidden className="my-2 w-px shrink-0 bg-transparent transition-colors duration-150 group-hover/new:bg-border/70" />
+                <button
+                  type="button"
+                  data-product-feature={PRODUCT_CAPABILITIES.agents.id}
+                  aria-label="选择专家后新建"
+                  title="选择专家后新建"
+                  onClick={onNewWithAgent}
+                  className="flex w-8 shrink-0 items-center justify-center rounded-r-lg text-faint/80 outline-none transition-colors duration-150 hover:text-fg focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [@media(hover:none)]:w-11 max-sm:w-11"
+                >
+                  <ChevronDown size={14} strokeWidth={1.65} />
+                </button>
+              </>
+            )}
+          </div>
+
+          {(() => {
+            const openSkills = onOpenSkills ?? (onOpenManage ? () => onOpenManage("skills") : undefined);
+            const openPlugins = onOpenPlugins ?? (onOpenManage ? () => onOpenManage("connectors") : undefined);
+            const skillsActive = Boolean(isSkillsActive);
+            const pluginsActive = Boolean(isPluginsActive ?? (!isSkillsActive && isPluginsSkillsActive));
+            return (
+              <WorkspaceLauncher
+                isMobile={isMobileNav}
+                onOpenLibrary={onOpenLibrary}
+                isLibraryActive={isLibraryActive}
+                onOpenBoard={onOpenBoard ? () => onOpenBoard() : undefined}
+                boardActive={boardActive}
+                onOpenSites={onOpenSites}
+                sitesActive={sitesActive}
+                onOpenExperts={onOpenExperts}
+                isExpertsActive={isExpertsActive}
+                onOpenSkills={openSkills}
+                isSkillsActive={skillsActive}
+                onOpenPlugins={openPlugins}
+                isPluginsActive={pluginsActive}
+                isPluginsSkillsActive={isPluginsSkillsActive}
+                onCollapsedChange={() => setWorkspaceModeTick((t) => t + 1)}
+              />
+            );
+          })()}
+        </div>
         {primaryHasMoreBelow && (
           <div
             aria-hidden="true"
             data-testid="sidebar-primary-scroll-hint"
-            className="pointer-events-none sticky bottom-0 -mx-2.5 -mb-2.5 -mt-5 h-5 shrink-0 bg-linear-to-t from-sidebar via-sidebar/85 to-transparent"
+            className="pointer-events-none sticky bottom-0 -mx-2.5 -mb-1.5 -mt-5 h-5 shrink-0 bg-linear-to-t from-sidebar via-sidebar/85 to-transparent"
           />
         )}
       </div>
@@ -1505,7 +1568,7 @@ export const Sidebar = memo(function Sidebar({
 
       {/* 会话列表导航语义:读屏用户按 landmark/region 快速跳到会话区(探针:工作区 nav=0)。 */}
       <nav aria-label="会话列表" className="flex min-h-0 flex-1 flex-col">
-        {showProjects && !searching && !(activeSessions.length === 0 && displayProjects.length === 0) && (
+        {showViewBar && (
           <div className="flex shrink-0 items-center justify-between gap-2 px-2.5 pb-1 pt-2" data-testid="sidebar-view-bar">
             <div role="tablist" aria-label="会话视图切换" className="oc-sb-seg-ctrl inline-flex items-center gap-0.5 rounded-lg p-[2.5px]">
               <button
@@ -1557,6 +1620,21 @@ export const Sidebar = memo(function Sidebar({
                   </IconButton>
                 );
               })()}
+              {onBatch && !multiSelect && (
+                <IconButton
+                  data-product-control
+                  data-sidebar-multiselect
+                  aria-label="多选"
+                  title="多选（批量归档 / 移动 / 删除）"
+                  variant="muted"
+                  size="xs"
+                  shape="square"
+                  className="oc-btn-tactile rounded-md"
+                  onClick={() => setMultiSelect(true)}
+                >
+                  <ListChecks size={14} strokeWidth={1.65} />
+                </IconButton>
+              )}
               {onCreateProject && (
                 <IconButton
                   aria-label="新建项目"

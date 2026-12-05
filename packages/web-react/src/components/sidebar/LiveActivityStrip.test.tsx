@@ -286,6 +286,7 @@ describe("LiveActivityStrip", () => {
     expect(onSelect).toHaveBeenCalledWith("s-live");
 
     // 搜索态下动态停留舱让位，避免挤占搜索结果
+    fireEvent.click(screen.getByTestId("sidebar-search-toggle"));
     fireEvent.change(screen.getByPlaceholderText("搜索标题或消息"), { target: { value: "内核" } });
     expect(screen.queryByTestId("sidebar-live-strip")).toBeNull();
   });
