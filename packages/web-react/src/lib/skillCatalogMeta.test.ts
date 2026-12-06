@@ -130,13 +130,68 @@ describe("skillCatalogMeta", () => {
     expect(rank26).toBeGreaterThan(hotOfficialUnranked);
     expect(rank5Official).toBeGreaterThan(rank5Plain);
 
-    // 验证 1..26 全序列严格单调递减
-    const scores = Array.from({ length: 26 }, (_, idx) =>
+    // 验证 1..48 全序列严格单调递减
+    const scores = Array.from({ length: 48 }, (_, idx) =>
       getSkillFeaturedWeight({ name: `seed-skill-${idx + 1}`, featuredRank: idx + 1, official: true }),
     );
     for (let i = 1; i < scores.length; i += 1) {
       expect(scores[i - 1]!).toBeGreaterThan(scores[i]!);
     }
+  });
+
+  test("22 个精选外部开源技能全部命中目录元数据，精确映射到 7 类商店分类、合法图标与 3 条非空示例句", () => {
+    const expectedCurated: ReadonlyArray<{
+      slug: string;
+      displayName: string;
+      category: (typeof SKILL_STORE_CATEGORIES)[number];
+      iconKey: (typeof SKILL_ICON_ASSET_KEYS)[number];
+      featuredWeight: number;
+    }> = [
+      { slug: "marketing-copywriting", displayName: "营销文案撰写", category: "内容创作", iconKey: "document-writing", featuredWeight: 68 },
+      { slug: "seo-audit", displayName: "SEO 深度诊断", category: "内容创作", iconKey: "web-context", featuredWeight: 67 },
+      { slug: "drawio-diagram", displayName: "Draw.io 架构与流程图", category: "办公文档", iconKey: "slides", featuredWeight: 66 },
+      { slug: "brainstorming", displayName: "结构化头脑风暴", category: "效率工具", iconKey: "skill-authoring", featuredWeight: 65 },
+      { slug: "writing-plans", displayName: "实施计划拆解", category: "研发编程", iconKey: "coding-suite", featuredWeight: 64 },
+      { slug: "react-best-practices", displayName: "React 性能最佳实践", category: "研发编程", iconKey: "site-design-craft", featuredWeight: 63 },
+      { slug: "web-design-guidelines", displayName: "Web 界面与无障碍审计", category: "研发编程", iconKey: "site-design-craft", featuredWeight: 62 },
+      { slug: "postgres-best-practices", displayName: "PostgreSQL 性能与调优", category: "研发编程", iconKey: "data-analysis", featuredWeight: 61 },
+      { slug: "exploratory-data-analysis", displayName: "探索性数据分析 (EDA)", category: "数据分析", iconKey: "data-analysis", featuredWeight: 60 },
+      { slug: "deliver-prd", displayName: "PRD 需求文档编写", category: "办公文档", iconKey: "document-writing", featuredWeight: 59 },
+      { slug: "mcp-builder", displayName: "MCP 服务构建指南", category: "自动化", iconKey: "coding-suite", featuredWeight: 58 },
+      { slug: "webapp-testing", displayName: "Web 应用自动化测试", category: "自动化", iconKey: "browser", featuredWeight: 57 },
+      { slug: "internal-comms", displayName: "内部沟通与周报公告", category: "办公文档", iconKey: "office-suite", featuredWeight: 56 },
+      { slug: "obsidian-markdown", displayName: "Obsidian 知识库规范", category: "效率工具", iconKey: "memory-management", featuredWeight: 55 },
+      { slug: "json-canvas", displayName: "JSON Canvas 可视化画布", category: "效率工具", iconKey: "slides", featuredWeight: 54 },
+      { slug: "owasp-security-code-review", displayName: "OWASP 安全代码审计", category: "研发编程", iconKey: "coding-suite", featuredWeight: 53 },
+      { slug: "using-git-worktrees", displayName: "Git Worktree 隔离开发", category: "研发编程", iconKey: "coding-suite", featuredWeight: 52 },
+      { slug: "ab-test-analysis", displayName: "A/B 测试与实验分析", category: "数据分析", iconKey: "data-analysis", featuredWeight: 51 },
+      { slug: "cohort-analysis", displayName: "留存队列与漏斗分析", category: "数据分析", iconKey: "office-spreadsheet", featuredWeight: 50 },
+      { slug: "discover-competitive-analysis", displayName: "竞品深度分析", category: "内容创作", iconKey: "deep-research", featuredWeight: 49 },
+      { slug: "launch-strategy", displayName: "产品发布策略", category: "内容创作", iconKey: "site-publishing", featuredWeight: 48 },
+      { slug: "mermaid-diagram", displayName: "Mermaid 多类型图表", category: "科研学术", iconKey: "slides", featuredWeight: 47 },
+    ];
+
+    expect(expectedCurated).toHaveLength(22);
+    const coveredCategories = new Set<string>();
+    for (const item of expectedCurated) {
+      const resolved = resolveSkillCatalogMeta({ slug: item.slug, name: item.slug });
+      expect(resolved.matchedCatalog).toBe(true);
+      expect(resolved.displayName).toBe(item.displayName);
+      expect(resolved.category).toBe(item.category);
+      expect(SKILL_STORE_CATEGORIES).toContain(resolved.category);
+      expect(resolved.iconKey).toBe(item.iconKey);
+      expect(SKILL_ICON_ASSET_KEYS).toContain(resolved.iconKey);
+      expect(resolved.iconUrl).toBe(`/assets/skills/${item.iconKey}.webp`);
+      expect(resolved.featuredWeight).toBe(item.featuredWeight);
+      expect(resolved.samplePrompts).toHaveLength(3);
+      for (const prompt of resolved.samplePrompts) {
+        expect(prompt.trim().length).toBeGreaterThan(0);
+      }
+      expect(new Set(resolved.samplePrompts).size).toBe(3);
+      coveredCategories.add(resolved.category);
+    }
+    // 22 个精选技能完整覆盖全部 7 大消费级商店分类
+    expect(coveredCategories.size).toBe(SKILL_STORE_CATEGORIES.length);
   });
 
   test("marketplaceCardToMetaInput 正确透传市场卡片元数据", () => {
