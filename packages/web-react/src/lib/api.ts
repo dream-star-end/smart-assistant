@@ -9,7 +9,6 @@ export interface WorkspaceDraftHint {
 }
 
 import type {
-  AgentStatus,
   AuthSession,
   LoginResult,
   Preferences,
@@ -32,7 +31,6 @@ import type {
 import { assertResolvedIdentity, captureIdentityAttempt, resolveIdentity, type ResolvedIdentity } from './resolvedIdentity';
 import type { TextPreviewResult } from "./projectAssetsTextPreview";
 import type { ContainerPreviewViewport } from "@openclaude/protocol/containerPreview";
-import type { ModelSwitchCostQuote, ModelSwitchCostRequest } from "@openclaude/protocol/browser";
 import {
   type RefreshSurface,
   refreshStates,
@@ -500,32 +498,8 @@ export async function fetchTextPreview(
   url: string,
   options?: AbortSignal | { signal?: AbortSignal; maxBytes?: number },
 ): Promise<TextPreviewResult> {
-  const {
-    buildTextPreviewRangeHeader,
-    DEFAULT_TEXT_PREVIEW_MAX_BYTES,
-    parseContentRange,
-    readTextPreviewResponse,
-    TextPreviewHttpError,
-  } = await import("./projectAssetsTextPreview");
-  const signal = options && "aborted" in options ? options : options?.signal;
-  const maxBytes =
-    options && !("aborted" in options) && typeof options.maxBytes === "number"
-      ? options.maxBytes
-      : DEFAULT_TEXT_PREVIEW_MAX_BYTES;
-
-  let res = await fetchWithExecutionGuard(url, {
-    signal,
-    headers: { Range: buildTextPreviewRangeHeader(maxBytes) },
-  });
-  if (res.status === 416) {
-    const contentRange = parseContentRange(res.headers?.get?.("content-range"));
-    if (contentRange?.total === 0) {
-      return { text: "", truncated: false, bytesRead: 0, totalBytes: 0 };
-    }
-    res = await fetchWithExecutionGuard(url, { signal });
-  }
-  if (!res.ok) throw new TextPreviewHttpError(res.status);
-  return readTextPreviewResponse(res, maxBytes);
+  const { fetchTextPreviewImpl } = await import("./projectAssetsTextPreview");
+  return fetchTextPreviewImpl(url, fetchWithExecutionGuard, options);
 }
 
 /** Fetch JSON with cookie credentials and optional static headers (e.g. ComposerPlusMenu fallback). */
@@ -624,6 +598,11 @@ const secondaryAccountApiProxy = createLazyApiDomain<SecondaryAccountApiImpl>(
     "patchSessionModel",
     "deleteSession",
     "getMediaCapabilities",
+    "getAgentStatus",
+    "getTapeRecordPayload",
+    "getUserMessagePayload",
+    "getChangelog",
+    "modelSwitchCost",
   ],
 );
 
@@ -828,12 +807,6 @@ export const api = {
 
   // ── 公开（匿名可读） ────────────────────────────────────────────────
 
-  /** 公开更新日志（GET /api/public/changelog，匿名可读）。 */
-  getChangelog: (): Promise<ChangelogResponse> =>
-    jsonOrThrow<ChangelogResponse>(
-      fetch("/api/public/changelog", { headers: { Accept: "application/json" } }),
-    ),
-
   /** 公开配置（GET /api/public/config）：Turnstile site key / 注册开关等。 */
   getPublicConfig: (): Promise<PublicConfig> =>
     jsonOrThrow<{
@@ -896,103 +869,6 @@ export const api = {
         ...(draft ? { 'Content-Type': 'application/json' } : {}) }, signal,
       ...(draft ? { body: JSON.stringify(draft) } : {}),
     }))),
-
-  /** Agent 订阅/容器状态（GET /api/agent/status，Bearer）。 */
-  getAgentStatus: (a: AuthSession): Promise<AgentStatus> =>
-    jsonOrThrow<{
-      runtime_ready: boolean;
-      ondemand?: boolean;
-      subscription: {
-        id: string;
-        plan: string;
-        status: string;
-        start_at: string;
-        end_at: string;
-        auto_renew: boolean;
-        last_renewed_at: string | null;
-      } | null;
-      container: {
-        id: string;
-        subscription_id: string | null;
-        docker_id: string | null;
-        docker_name: string | null;
-        image: string | null;
-        status: string;
-        last_started_at: string | null;
-        last_stopped_at: string | null;
-        volume_gc_at: string | null;
-        last_error: string | null;
-      } | null;
-    }>(
-      callWithRefresh(a, (t) =>
-        fetch("/api/agent/status", { credentials: "include", headers: bearerHeaders(t) }),
-      ),
-    ).then((b) => ({
-      runtimeReady: b.runtime_ready,
-      ondemand: Boolean(b.ondemand),
-      subscription: b.subscription
-        ? {
-            id: b.subscription.id,
-            plan: b.subscription.plan,
-            status: b.subscription.status,
-            startAt: b.subscription.start_at,
-            endAt: b.subscription.end_at,
-            autoRenew: b.subscription.auto_renew,
-            lastRenewedAt: b.subscription.last_renewed_at,
-          }
-        : null,
-      container: b.container
-        ? {
-            id: b.container.id,
-            subscriptionId: b.container.subscription_id,
-            dockerId: b.container.docker_id,
-            dockerName: b.container.docker_name,
-            image: b.container.image,
-            status: b.container.status,
-            lastStartedAt: b.container.last_started_at,
-            lastStoppedAt: b.container.last_stopped_at,
-            volumeGcAt: b.container.volume_gc_at,
-            lastError: b.container.last_error,
-          }
-        : null,
-    })),
-
-  async modelSwitchCost(
-    auth: AuthSession,
-    input: ModelSwitchCostRequest,
-    proof?: { consent?: string; quoteToken?: string },
-  ): Promise<ModelSwitchCostQuote> {
-    const ac = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        ac.abort();
-        reject(new ApiError({ status: 503, code: "MODEL_SWITCH_UNAVAILABLE", message: "费用确认暂不可用，请重试" }));
-      }, 5_000);
-    });
-    const work = jsonOrThrow<ModelSwitchCostQuote>(
-      callWithRefresh(auth, (token) =>
-        fetchWithExecutionGuard(`/api/me/sessions/${encodeURIComponent(input.sessionId)}/model-switch-estimate`, {
-          method: "POST",
-          credentials: "include",
-          signal: ac.signal,
-          headers: { ...bearerHeaders(token), "content-type": "application/json" },
-          body: JSON.stringify({ ...input, ...proof }),
-        }),
-      ),
-    );
-    void work.catch(() => {});
-    try {
-      return await Promise.race([work, timeout]);
-    } catch (err) {
-      if (ac.signal.aborted) {
-        throw new ApiError({ status: 503, code: "MODEL_SWITCH_UNAVAILABLE", message: "费用确认暂不可用，请重试" });
-      }
-      throw err;
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-    }
-  },
 
   // ── 会话历史（权威源 = gateway，camelCase wire；走 Bearer + callWithRefresh） ──
 
@@ -1244,36 +1120,6 @@ export const api = {
       clearTimeout(timeout);
       parent?.removeEventListener("abort", onParentAbort);
     });
-  },
-
-  /** 读取单条真实、脱敏后不可变 JSON；Range 分块，不发整条巨型响应。 */
-  getTapeRecordPayload: async (
-    a: AuthSession,
-    id: string,
-    tapeId: string,
-    recordOrdinal: number,
-    signal?: AbortSignal,
-  ): Promise<TapeRecordPayload> => {
-    return getExactDeferredPayload(
-      a,
-      `/api/sessions/${encodeURIComponent(id)}/tape/${encodeURIComponent(tapeId)}` +
-        `/records/${recordOrdinal}/payload`,
-      signal,
-    );
-  },
-
-  /** 超长 user 行的原始 JSON。与 tape payload 共用 Range + SHA 契约。 */
-  getUserMessagePayload: async (
-    a: AuthSession,
-    id: string,
-    messageId: string,
-    signal?: AbortSignal,
-  ): Promise<TapeRecordPayload> => {
-    return getExactDeferredPayload(
-      a,
-      `/api/sessions/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}/payload`,
-      signal,
-    );
   },
 
   /**

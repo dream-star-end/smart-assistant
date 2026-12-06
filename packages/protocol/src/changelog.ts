@@ -160,12 +160,21 @@ export function resolveReleaseChannel(
 }
 
 const ALLOWED_MEDIA_PREFIXES = ['/changelog/', '/tutorials/'] as const
-const UNSAFE_MEDIA_CHARS_RE = /[\u0000-\u0020\u007f\\:]/
 const ENCODED_TRAVERSAL_RE = /%2e|%2f|%5c/i
+
+function hasUnsafeMediaChars(input: string): boolean {
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i)
+    if (code <= 0x20 || code === 0x7f || code === 0x5c || code === 0x3a) {
+      return true
+    }
+  }
+  return false
+}
 
 export function isSafeChangelogMediaSrc(src: string): boolean {
   if (typeof src !== 'string' || src.length === 0) return false
-  if (UNSAFE_MEDIA_CHARS_RE.test(src)) return false
+  if (hasUnsafeMediaChars(src)) return false
   if (src.startsWith('//')) return false
   if (ENCODED_TRAVERSAL_RE.test(src)) return false
   if (src.includes('..')) return false

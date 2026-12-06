@@ -209,3 +209,28 @@ export async function readTextPreviewResponse(
     totalBytes: declaredTotal ?? encoded.byteLength,
   };
 }
+
+export async function fetchTextPreviewImpl(
+  url: string,
+  fetchFn: (input: RequestInfo | URL, init: RequestInit) => Promise<Response>,
+  options?: AbortSignal | { signal?: AbortSignal; maxBytes?: number },
+): Promise<TextPreviewResult> {
+  const signal = options && "aborted" in options ? options : options?.signal;
+  const maxBytes =
+    options && !("aborted" in options) && typeof options.maxBytes === "number"
+      ? options.maxBytes
+      : DEFAULT_TEXT_PREVIEW_MAX_BYTES;
+  let res = await fetchFn(url, {
+    signal,
+    headers: { Range: buildTextPreviewRangeHeader(maxBytes) },
+  });
+  if (res.status === 416) {
+    const contentRange = parseContentRange(res.headers?.get?.("content-range"));
+    if (contentRange?.total === 0) {
+      return { text: "", truncated: false, bytesRead: 0, totalBytes: 0 };
+    }
+    res = await fetchFn(url, { signal });
+  }
+  if (!res.ok) throw new TextPreviewHttpError(res.status);
+  return readTextPreviewResponse(res, maxBytes);
+}

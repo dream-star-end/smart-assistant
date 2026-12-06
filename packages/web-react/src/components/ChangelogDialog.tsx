@@ -51,11 +51,8 @@ function ChangelogMediaCard({
   compact?: boolean;
   onInspect: (media: ChangelogMedia) => void;
 }) {
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    setFailed(false);
-  }, [media.src]);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const failed = failedSrc === media.src;
 
   if (failed || !media.src.trim()) return null;
 
@@ -72,7 +69,7 @@ function ChangelogMediaCard({
             src={media.src}
             alt={media.alt}
             loading="lazy"
-            onError={() => setFailed(true)}
+            onError={() => setFailedSrc(media.src)}
             className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.02]"
           />
           <span
@@ -167,18 +164,23 @@ function ChangelogLightbox({
   if (typeof document === "undefined") return null;
 
   return createPortal(
-    <div
-      role="dialog"
+    <dialog
+      open
       aria-modal="true"
       aria-label={media.alt || "大图预览"}
       data-testid="changelog-lightbox"
-      onClick={onClose}
-      className="fixed inset-0 z-[var(--z-viewer)] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm sm:p-6"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          onClose();
+        }
+      }}
+      className="fixed inset-0 z-[var(--z-viewer)] m-0 flex h-full max-h-none w-full max-w-none items-center justify-center border-0 bg-black/80 p-4 backdrop-blur-sm sm:p-6"
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="relative flex max-h-full w-full max-w-5xl flex-col items-center gap-3"
-      >
+      <div className="relative flex max-h-full w-full max-w-5xl flex-col items-center gap-3">
         <div className="flex w-full justify-end">
           <button
             type="button"
@@ -200,7 +202,7 @@ function ChangelogLightbox({
           </p>
         )}
       </div>
-    </div>,
+    </dialog>,
     document.body,
   );
 }
@@ -307,10 +309,9 @@ export function ChangelogDialog({
   );
 
   const filterToolbar = (
-    <div
-      role="group"
+    <fieldset
       aria-label="按类别筛选更新内容"
-      className="flex items-center gap-1.5 overflow-x-auto py-0.5"
+      className="m-0 flex min-w-0 items-center gap-1.5 overflow-x-auto border-0 p-0 py-0.5"
     >
       {FILTER_OPTIONS.map((opt) => {
         const active = category === opt.id;
@@ -342,7 +343,7 @@ export function ChangelogDialog({
           </button>
         );
       })}
-    </div>
+    </fieldset>
   );
 
   return (

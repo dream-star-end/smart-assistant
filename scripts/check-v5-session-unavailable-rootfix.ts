@@ -571,19 +571,6 @@ const C_FULL_LEAVES = [
   'model_pricing_0903_cw_backup is a permanent ledger and never a TTL table',
   'live coverage reports unregistered names; timeout/error is unknown not empty-green',
   'business health snapshot has no ok field and preserves unknown',
-  'serves PAC and healthz without auth; 404 elsewhere',
-  'CONNECT without credentials → 407 with Proxy-Authenticate',
-  'CONNECT with wrong secret → 407',
-  'valid credential but not entitled (not admin, not allowlisted) → 403',
-  'allowlisted host outside whitelist → 403; port 80 → 403',
-  'admin CONNECT to chatgpt.com builds transparent tunnel via upstream',
-  'allowlisted regular user is admitted; settings off blocks even admin',
-  'client close during pending keeps reservation; 65th 429; release frees; no double count',
-  'upstream failure during pending releases the reservation without 200',
-  'client close + 10s upstream timeout releases reservation and real socket',
-  'retries >=15 EADDRINUSE with exponential backoff, throttled WARN, zero listener leak, and automatic takeover',
-  'explicit finite maxWaitMs gives up, logs listen_failed, and cleans up all listeners',
-  'close() while retrying cancels pending timer and cleans up listeners',
   'classifies every frontend-visible retryable code into automatic recovery or an explicit unsafe transport/admission exclusion',
   'includes transient execution failures but excludes user/action and admission failures',
   'normalizes every deployed unexpected runner label to one recovery policy',
@@ -893,9 +880,8 @@ await runTapProof({
 console.log(
   '[cursor-audit-settle-gap] PASS — INC-20260908-CURSOR-AUDIT-SETTLE-GAP executed settle-before-close unique-23505 and COMMIT-before-close',
 )
-console.log(
-  '[chatgpt-connect-cap] PASS — INC-20260908-CHATGPT-CONNECT-CAP executed pending+active reservation transport proof',
-)
+// Retired in OCV5-1082 (ChatGPT proxy completely removed); keep incident anchor in comment:
+// INC-20260908-CHATGPT-CONNECT-CAP executed pending+active reservation transport proof
 console.log(
   '[session-deleted-wire] PASS — INC-20260908-SESSION-DELETED-WIRE executed admit+persist SESSION_DELETED transport proof',
 )

@@ -4,7 +4,6 @@
  * Moved verbatim out of App() (App.tsx) — FINDINGS §10, OCV5-472. App calls this hook at the
  * exact position the statements had, so React hook order and every value are unchanged.
  */
-import { PendingPaymentRecovery } from "./payment/PendingPaymentRecovery";
 import { LazyBoundary } from "./ChunkErrorBoundary";
 import { DialogFallback } from "./DialogFallback";
 import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
@@ -30,6 +29,10 @@ import type { Theme } from "../hooks/useTheme";
 import type { SettingsDestinationSection } from "../lib/productCapabilities";
 import type { PaletteSiteItem } from "./palette/paletteModel";
 import type { ToastFn } from "./ui/Toast";
+
+const PendingPaymentRecovery = createRetryableLazy(() =>
+  import("./payment/PendingPaymentRecovery").then((m) => ({ default: m.PendingPaymentRecovery })),
+);
 
 const SettingsCenter = createRetryableLazy(() =>
   import("./SettingsCenter").then((m) => ({ default: m.SettingsCenter })),
@@ -355,7 +358,11 @@ export function AppDialogs({
   const mediaAuthEpoch = auth?.snapshot().epoch;
   return (
     <>
-      {!demo && authed && auth && <PendingPaymentRecovery auth={auth} onPaid={refreshMe} />}
+      {!demo && authed && auth && (
+        <LazyBoundary fallback={null}>
+          <PendingPaymentRecovery auth={auth} onPaid={refreshMe} />
+        </LazyBoundary>
+      )}
 
       {/* 仅在打开时挂载 → 懒块首屏零下载;Dialog 无 exit 动画(仅 data-[state=open]),
           即时卸载无视觉回退。tab 等状态由 App 持有或组件 open 时自 resync,卸载安全。*/}

@@ -5,6 +5,7 @@
  * the first-screen static closure.
  */
 import type { ContainerPreviewViewport } from "@openclaude/protocol/containerPreview";
+import type { ModelSwitchCostQuote, ModelSwitchCostRequest } from "@openclaude/protocol/browser";
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import type {
   AgentCancelResult,
@@ -21,12 +22,14 @@ import type {
   SessionBatchResult,
   SessionSearchResponse,
   SessionTimelinePage,
+  TapeRecordPayload,
   UsageQuery,
   UsageReport,
   UsageReportWindow,
   UsageResponse,
 } from "../types";
 import type {
+  ChangelogResponse,
   ContainerPreviewTicketResponse,
   FeedbackSubmitInput,
   FeedbackSubmitResult,
@@ -38,6 +41,7 @@ import type {
   SessionRatingSnapshot,
   SessionRatingsMap,
 } from "../api";
+import { getExactDeferredPayload } from "../api";
 import { ApiError, bearerHeaders, callWithRefresh, fetchWithExecutionGuard, jsonOrThrow, sleep } from "./http";
 
 function fetchAgentStatusForPoll(a: AuthSession): Promise<AgentStatus> {
@@ -738,4 +742,73 @@ export const secondaryAccountApiImpl = {
         }),
       ),
     ),
+
+  getAgentStatus: fetchAgentStatusForPoll,
+
+  getTapeRecordPayload: (
+    a: AuthSession,
+    id: string,
+    tapeId: string,
+    recordOrdinal: number,
+    signal?: AbortSignal,
+  ): Promise<TapeRecordPayload> =>
+    getExactDeferredPayload(
+      a,
+      `/api/sessions/${encodeURIComponent(id)}/tape/${encodeURIComponent(tapeId)}/records/${recordOrdinal}/payload`,
+      signal,
+    ),
+
+  getUserMessagePayload: (
+    a: AuthSession,
+    id: string,
+    messageId: string,
+    signal?: AbortSignal,
+  ): Promise<TapeRecordPayload> =>
+    getExactDeferredPayload(
+      a,
+      `/api/sessions/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}/payload`,
+      signal,
+    ),
+
+  getChangelog: (): Promise<ChangelogResponse> =>
+    jsonOrThrow<ChangelogResponse>(
+      fetch("/api/public/changelog", { headers: { Accept: "application/json" } }),
+    ),
+
+  async modelSwitchCost(
+    auth: AuthSession,
+    input: ModelSwitchCostRequest,
+    proof?: { consent?: string; quoteToken?: string },
+  ): Promise<ModelSwitchCostQuote> {
+    const ac = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        ac.abort();
+        reject(new ApiError({ status: 503, code: "MODEL_SWITCH_UNAVAILABLE", message: "费用确认暂不可用，请重试" }));
+      }, 5_000);
+    });
+    const work = jsonOrThrow<ModelSwitchCostQuote>(
+      callWithRefresh(auth, (token) =>
+        fetchWithExecutionGuard(`/api/me/sessions/${encodeURIComponent(input.sessionId)}/model-switch-estimate`, {
+          method: "POST",
+          credentials: "include",
+          signal: ac.signal,
+          headers: { ...bearerHeaders(token), "content-type": "application/json" },
+          body: JSON.stringify({ ...input, ...proof }),
+        }),
+      ),
+    );
+    void work.catch(() => {});
+    try {
+      return await Promise.race([work, timeout]);
+    } catch (err) {
+      if (ac.signal.aborted) {
+        throw new ApiError({ status: 503, code: "MODEL_SWITCH_UNAVAILABLE", message: "费用确认暂不可用，请重试" });
+      }
+      throw err;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  },
 };
