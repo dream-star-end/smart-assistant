@@ -408,4 +408,167 @@ describe("PluginsWorkspaceView", () => {
 
     expect(await screen.findByTestId("community-publish-modal-connector")).toBeInTheDocument();
   });
+
+  test("「我的插件」采用与「我的技能」一致的单层二级顶栏、按需展开移动端搜索与 5 栏筛选/来源小标/异常置顶", async () => {
+    vi.spyOn(api, "getPluginManagement").mockResolvedValue({
+      catalog: [
+        {
+          slug: "weibo",
+          label: "微博",
+          description: "阅读微博热搜与关注动态",
+          installed: true,
+          installedCurrent: true,
+          available: true,
+          updateAvailable: false,
+          versionId: "v-wb-1",
+          accountMode: "browser",
+          capabilitySummary: "只读",
+        } as never,
+      ],
+      accounts: [
+        {
+          id: "wb-acc-1",
+          provider: "weibo",
+          displayName: "测试微博",
+          accountHint: "@tester",
+          status: "error",
+          executable: false,
+          versionId: "v-wb-1",
+          createdAt: "2026-12-01T00:00:00.000Z",
+        } as never,
+      ],
+    });
+    vi.spyOn(api, "getLocalPlugins").mockResolvedValue({
+      plugins: [
+        {
+          name: "ths-stock",
+          displayName: "同花顺行情",
+          description: "A 股实时行情与基本面查询",
+          version: "1.0.0",
+          author: { name: "OpenClaude" },
+          enabled: true,
+        } as never,
+      ],
+    });
+    vi.spyOn(api, "getPreferences").mockResolvedValue({
+      prefs: { disabled_plugins: ["ths-stock"] },
+    });
+    vi.spyOn(remoteMcpApi, "listServers").mockResolvedValue({
+      servers: [
+        {
+          id: "srv-custom-1",
+          name: "内部工单 MCP",
+          slug: "internal-tickets",
+          url: "https://mcp.internal.example/sse",
+          transport: "streamable-http",
+          authType: "bearer",
+          hasCredentials: true,
+          headerKeys: [],
+          enabled: true,
+          tools: [{ name: "list_tickets", description: "查询内部工单" }],
+          toolCount: 1,
+          lastProbedAt: "2026-12-06T08:00:00.000Z",
+          lastProbeError: null,
+          createdAt: "2026-12-06T08:00:00.000Z",
+          updatedAt: "2026-12-06T08:00:00.000Z",
+        },
+      ],
+    });
+    vi.spyOn(api, "listMarketplaceMyPublishes").mockResolvedValue([
+      {
+        versionId: "ver-pub-1",
+        slug: "weather-pro",
+        kind: "connector",
+        version: "1.0.0",
+        name: "专业天气插件",
+        status: "pending",
+        reviewNote: null,
+        createdAt: "2026-12-06T08:00:00.000Z",
+        isCurrent: false,
+        listingState: "pending",
+      },
+    ]);
+
+    renderView();
+
+    // 1. 首页展示移动端常驻搜索框，进入「我的插件」后合并成单层顶栏
+    expect(await screen.findByLabelText("移动端搜索插件")).toBeInTheDocument();
+    fireEvent.click(await screen.findByTestId("my-plugins-entry-card"));
+
+    const header = await screen.findByTestId("my-plugins-header");
+    expect(within(header).getByRole("heading", { level: 1, name: "我的插件" })).toBeInTheDocument();
+    expect(within(header).getByTestId("my-plugins-header-count")).toHaveTextContent("4");
+    expect(screen.queryByRole("heading", { level: 1, name: "插件" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 2, name: "我的插件" })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "返回全部插件" })).toHaveLength(1);
+    expect(screen.queryByLabelText("移动端搜索插件")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("移动端搜索我的插件")).not.toBeInTheDocument();
+
+    // 2. 点击顶栏 🔍 才展开移动端搜索，清空搜索停留在「我的插件」
+    const expandSearchBtn = screen.getByRole("button", { name: "展开搜索" });
+    expect(expandSearchBtn).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(expandSearchBtn);
+    expect(expandSearchBtn).toHaveAttribute("aria-expanded", "true");
+    const mobileMineSearch = screen.getByLabelText("移动端搜索我的插件");
+    fireEvent.change(mobileMineSearch, { target: { value: "不存在的关键词" } });
+    expect(screen.getByText("没有找到匹配的插件")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "清除搜索" }));
+    expect(screen.getByTestId("my-plugins-view")).toBeInTheDocument();
+    expect(screen.getByTestId("my-plugins-header")).toBeInTheDocument();
+
+    // 3. 排序与来源小标：异常微博置顶，其次自定义、商店、内置
+    const grid = screen.getByTestId("plugins-workspace-grid");
+    const cardKeys = Array.from(grid.querySelectorAll("[data-plugin-card]")).map((el) =>
+      el.getAttribute("data-plugin-card"),
+    );
+    expect(cardKeys).toEqual(["weibo", "rmcp:srv-custom-1", "notion", "ths-stock"]);
+    expect(screen.getByTestId("my-plugin-source-weibo")).toHaveTextContent("商店");
+    expect(screen.getByTestId("my-plugin-source-rmcp:srv-custom-1")).toHaveTextContent("自定义");
+    expect(screen.getByTestId("my-plugin-source-notion")).toHaveTextContent("商店");
+    expect(screen.getByTestId("my-plugin-source-ths-stock")).toHaveTextContent("内置");
+
+    // 4. 5 栏横向筛选条：全部 / 自定义 / 商店安装 / 已停用 / 我发布的
+    const filterGroup = screen.getByTestId("my-plugins-filter-pills");
+    expect(screen.getByTestId("my-plugins-published-count")).toHaveTextContent("1");
+
+    fireEvent.click(within(filterGroup).getByRole("button", { name: "自定义" }));
+    expect(
+      Array.from(
+        screen.getByTestId("plugins-workspace-grid").querySelectorAll("[data-plugin-card]"),
+      ).map((el) => el.getAttribute("data-plugin-card")),
+    ).toEqual(["rmcp:srv-custom-1"]);
+
+    fireEvent.click(within(filterGroup).getByRole("button", { name: "商店安装" }));
+    expect(
+      Array.from(
+        screen.getByTestId("plugins-workspace-grid").querySelectorAll("[data-plugin-card]"),
+      ).map((el) => el.getAttribute("data-plugin-card")),
+    ).toEqual(["weibo", "notion"]);
+
+    fireEvent.click(within(filterGroup).getByRole("button", { name: "已停用" }));
+    expect(
+      Array.from(
+        screen.getByTestId("plugins-workspace-grid").querySelectorAll("[data-plugin-card]"),
+      ).map((el) => el.getAttribute("data-plugin-card")),
+    ).toEqual(["ths-stock"]);
+
+    fireEvent.click(within(filterGroup).getByTestId("my-plugins-published-filter-pill"));
+    expect(screen.queryByTestId("plugins-workspace-grid")).not.toBeInTheDocument();
+    expect(within(screen.getByTestId("my-plugins-publishes-section")).getByText("专业天气插件")).toBeInTheDocument();
+
+    // 5. 从「我的插件」进入详情后点返回，仍回到「我的插件」；点返回全部插件才回首页
+    fireEvent.click(within(filterGroup).getByRole("button", { name: "全部" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Notion：/ }));
+    expect(await screen.findByTestId("plugin-detail")).toBeInTheDocument();
+    fireEvent.click(
+      within(await screen.findByTestId("plugin-detail-header-back")).getByRole("button", {
+        name: "返回插件列表",
+      }),
+    );
+    expect(await screen.findByTestId("my-plugins-header")).toBeInTheDocument();
+
+    fireEvent.click(within(screen.getByTestId("my-plugins-header")).getByRole("button", { name: "返回全部插件" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "插件" })).toBeInTheDocument();
+    expect(screen.getByLabelText("移动端搜索插件")).toBeInTheDocument();
+  });
 });

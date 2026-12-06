@@ -47,7 +47,7 @@ import {
 import { type RemoteMcpServerView, remoteMcpApi } from "../../lib/remoteMcpApi";
 import { type RemoteMcpPreset, findMatchingServerForPreset } from "../../lib/remoteMcpPresets";
 import type { AuthSession, MarketplaceCard, MarketplaceMyPublish } from "../../lib/types";
-import { CommunityPublishModal, MyPublishesSection, useScopedPublishes } from "../publish";
+import { CommunityPublishModal, useScopedPublishes } from "../publish";
 import {
   Alert,
   Button,
@@ -100,6 +100,8 @@ export function ConnectorsTab({
   onExternalSearchChange,
   connectedOnly = false,
   onConnectedOnlyChange,
+  hideMyPluginsHeader = false,
+  onMyPluginsCountChange,
   onResetExternalFilters,
   aiAssistMode,
   onAiAssistModeChange,
@@ -127,6 +129,10 @@ export function ConnectorsTab({
   /** workspace 态仅查看「我的插件」二级视图 */
   connectedOnly?: boolean;
   onConnectedOnlyChange?: (next: boolean) => void;
+  /** 由外层 PluginsWorkspaceView 接管单层二级顶栏时隐藏内层重复顶栏 */
+  hideMyPluginsHeader?: boolean;
+  /** 向外层顶栏同步「我的插件」实时计数 */
+  onMyPluginsCountChange?: (count: number) => void;
   onResetExternalFilters?: () => void;
   /** 外部受控打开「AI 帮我接入 / 发布」轻弹窗 */
   aiAssistMode?: PluginAiAssistMode | null;
@@ -1365,6 +1371,16 @@ export function ConnectorsTab({
     onDetailOpenChange?.(isDetailOpen);
   }, [isDetailOpen, onDetailOpenChange]);
 
+  const myPluginsCount =
+    connectedCards.length +
+    localPlugins.length +
+    matchedServerByPresetSlug.size +
+    customRemoteServers.length;
+  useEffect(() => {
+    if (!isWorkspace || loading) return;
+    onMyPluginsCountChange?.(myPluginsCount);
+  }, [isWorkspace, loading, myPluginsCount, onMyPluginsCountChange]);
+
   // 社区插件静默安装并等待该次 reload 完成后，自动打开详情并拉起对应授权弹层；
   // reload 后仍未找到则清空状态并提示，公开免鉴权插件不再弹出授权弹层。
   useEffect(() => {
@@ -2085,6 +2101,7 @@ export function ConnectorsTab({
           broken: c.broken > 0,
           statusLabel: row.enabled ? row.status || "已连接" : "已停用",
           statusTone: row.enabled ? row.tone : "neutral",
+          sourceKind: "store",
           canToggle: true,
         };
       }),
@@ -2109,6 +2126,7 @@ export function ConnectorsTab({
           broken: false,
           statusLabel: row.enabled ? row.status || "可直接使用" : "已停用",
           statusTone: row.enabled ? row.tone : "neutral",
+          sourceKind: "builtin",
           canToggle: true,
         };
       }),
@@ -2142,6 +2160,7 @@ export function ConnectorsTab({
           broken: false,
           statusLabel: row.status || "未连接",
           statusTone: row.enabled ? row.tone : "neutral",
+          sourceKind: "store",
           canToggle: true,
         };
       }),
@@ -2175,6 +2194,7 @@ export function ConnectorsTab({
           broken,
           statusLabel: connected ? (broken ? "连接异常" : enabled ? "已连接" : "已停用") : "未连接",
           statusTone: broken ? "warning" : connected && enabled ? "success" : "neutral",
+          sourceKind: "store",
           canToggle: connected,
           installing: installingPresetSlug === preset.slug,
         };
@@ -2204,6 +2224,7 @@ export function ConnectorsTab({
           broken,
           statusLabel: broken ? "连接异常" : srv.enabled ? "已连接" : "已停用",
           statusTone: broken ? "warning" : srv.enabled ? "success" : "neutral",
+          sourceKind: "custom",
           canToggle: true,
         };
       }),
@@ -2229,6 +2250,7 @@ export function ConnectorsTab({
           broken: false,
           statusLabel: "可安装",
           statusTone: "neutral",
+          sourceKind: "store",
           canToggle: false,
           isCommunity: !card.official,
           installing: installingMarketSlug === card.slug,
@@ -2320,6 +2342,7 @@ export function ConnectorsTab({
           loading={loading}
           searchQuery={externalSearch ?? ""}
           installedOnly={connectedOnly}
+          hideMyPluginsHeader={hideMyPluginsHeader}
           activeSection={storeSection}
           onSectionChange={setStoreSection}
           onToggleInstalledOnly={(next) => {
@@ -2332,31 +2355,17 @@ export function ConnectorsTab({
             if (onConnectedOnlyChange) onConnectedOnlyChange(false);
             else onResetExternalFilters?.();
           }}
+          onClearSearch={() => onExternalSearchChange?.("")}
           onOpenDetail={(key) => setSelected(key)}
           onQuickConnect={handleStoreQuickConnect}
           onToggleEnabled={handleStoreToggleEnabled}
           onOpenAiAssist={() => setAiAssistMode("connect")}
           onOpenQuickMcp={openQuickMcpCreate}
           onOpenDeveloperDrawer={() => setDevDrawerOpen(true)}
+          publishes={publishes}
+          onPublishNew={handleOpenPublishNew}
+          onEditAndResubmit={handleOpenPublishRevision}
         />
-
-        {connectedOnly && !loading && (publishes.items.length > 0 || publishes.error) && (
-          <div data-testid="my-plugins-publishes-section">
-            <MyPublishesSection
-              kind="connector"
-              items={publishes.items}
-              loading={publishes.loading}
-              error={publishes.error}
-              busyVersionId={publishes.busyVersionId}
-              busySlug={publishes.busySlug}
-              onRefresh={() => void publishes.refresh()}
-              onPublishNew={handleOpenPublishNew}
-              onEditAndResubmit={handleOpenPublishRevision}
-              onWithdraw={(row) => void publishes.withdraw(row)}
-              onUnlist={(row) => void publishes.unlist(row)}
-            />
-          </div>
-        )}
 
         {dialogs}
       </div>
