@@ -1463,15 +1463,6 @@
    ],
    "note": "F0 zero-business-coupling UI design system primitives, cn() utilities & pure visual helpers"
   },
-  "web-legacy": {
-   "layer": "F1",
-   "match": [
-    "packages/web/src/**"
-   ],
-   "scope": [
-    "browser"
-   ]
-  },
   "platform-http": {
    "layer": "L1",
    "match": [
