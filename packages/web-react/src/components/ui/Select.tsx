@@ -82,10 +82,10 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
         ))}
       </select>
       <ChevronDown
-        size={15}
-        strokeWidth={2}
+        size={14}
+        strokeWidth={1.85}
         aria-hidden="true"
-        className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-faint transition-colors duration-150 peer-hover:text-muted peer-focus:text-accent peer-disabled:opacity-50"
+        className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-faint/85 transition-[color,opacity] duration-150 peer-hover:text-fg/75 peer-focus:text-accent peer-disabled:opacity-40"
       />
     </span>
   ),

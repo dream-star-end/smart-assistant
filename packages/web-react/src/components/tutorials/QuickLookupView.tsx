@@ -314,7 +314,7 @@ export function QuickLookupView({
           onChange={(event) => setQuery(event.target.value)}
           placeholder="搜功能、斜杠命令或场景词，如 /btw、/swarm、审批、建站、记忆、工作台…"
           aria-label="搜索功能、命令或场景"
-          className="oc-field-control min-h-11 w-full rounded-xl border border-border-control bg-surface py-2 pl-10 pr-10 text-base text-fg outline-none placeholder:text-faint hover:border-fg/45 focus:border-accent focus-visible:ring-2 focus-visible:ring-ring md:min-h-10 md:text-body"
+          className="oc-field-control min-h-11 w-full rounded-xl border border-border-control/30 py-2 pl-10 pr-10 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:min-h-10 md:text-body"
         />
         {trimmedQuery && (
           <button

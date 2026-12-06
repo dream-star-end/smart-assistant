@@ -77,7 +77,6 @@ export function MemoryAutomationModal({
   onOpenChange,
   auth,
   agentId,
-  agentName,
   files = [],
   onChanged,
   onOpenMemory,
@@ -210,11 +209,7 @@ export function MemoryAutomationModal({
             </span>
           </span>
         }
-        description={
-          agentName
-            ? `当前智能体：${agentName} · 管理自动学习开关、最近整理回执与已收纳记忆。`
-            : "管理自动学习开关、最近整理回执与已收纳记忆。"
-        }
+        description="管理自动学习开关、最近整理回执与已收纳记忆。"
       >
         <div className="flex flex-col gap-5" data-testid="memory-automation-modal">
           <AutoDreamToggleRow

@@ -260,9 +260,9 @@ export function ProjectSettingsDialog(props: {
       title={<span id={titleId}>{assetsOnly ? "未分类的文件" : "项目设置"}</span>}
       description={
         assetsOnly
-          ? "没放进项目的会话里上传的文件和智能体产出。"
+          ? "没放进项目的会话里上传的文件和专家产出。"
           : activeTab === "assets"
-            ? "这个项目的上传文件和智能体产出。"
+            ? "这个项目的上传文件和专家产出。"
             : "项目指令会在该项目下的会话里作为额外偏好生效，不会覆盖平台规则。"
       }
       size="lg"

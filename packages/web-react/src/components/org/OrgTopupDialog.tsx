@@ -200,7 +200,7 @@ export function OrgTopupDialog({
               >
                 充值金额（元）
               </label>
-              <div className="oc-field-control flex items-center gap-2 rounded-xl border border-border-control px-3.5 focus-within:border-accent focus-within:ring-2 focus-within:ring-ring">
+              <div className="oc-field-control flex items-center gap-2 rounded-xl border border-border-control/30 px-3.5 focus-within:border-accent focus-within:ring-2 focus-within:ring-ring/20">
                 <span className="text-lg font-semibold text-faint">¥</span>
                 <input
                   id="org-topup-amount"
@@ -214,7 +214,7 @@ export function OrgTopupDialog({
                     }
                   }}
                   placeholder="输入充值金额"
-                  className="h-11 w-full bg-transparent text-lg font-semibold tabular-nums text-fg outline-none placeholder:font-normal placeholder:text-faint"
+                  className="h-11 w-full bg-transparent text-lg font-semibold tabular-nums text-fg outline-none placeholder:font-normal placeholder:text-fg/40 placeholder:text-sm"
                 />
               </div>
               {amountCents && (

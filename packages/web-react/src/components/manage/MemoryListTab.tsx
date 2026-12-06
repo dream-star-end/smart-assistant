@@ -527,7 +527,7 @@ export function MemoryListTab({
         <div className="flex flex-col gap-3">
           {coldStart && (
             <Alert tone="info" density="compact" className="oc-callout oc-callout-info rounded-xl">
-              正在唤醒你的智能体，首次打开大约需要 10 秒。
+              正在唤醒你的专家，首次打开大约需要 10 秒。
             </Alert>
           )}
           <ListSkeleton rows={4} />
@@ -537,7 +537,7 @@ export function MemoryListTab({
           <EmptyState
             icon={Brain}
             title="还没有长期记忆"
-            hint="智能体会在对话中自动记住重要习惯与项目约定，你也可以现在手动添加一条。"
+            hint="专家会在对话中自动记住重要习惯与项目约定，你也可以现在手动添加一条。"
             action={
               <Button
                 variant="primary"

@@ -223,37 +223,42 @@ describe("MemoryWorkspaceView", () => {
     expect(onOpenHelp).toHaveBeenCalledWith(PRODUCT_CAPABILITIES.memory.id);
   });
 
-  test("切换「关于我」与「项目记忆」Tab 时隐藏智能体切换器并加载对应数据", async () => {
-    renderView();
+  test("多专家与非 main agentId 下不渲染切换器，长期记忆/关于我/项目记忆均统一读取 main 且页面零「智能体」残留", async () => {
+    const { container } = renderView({ agentId: "coder" });
 
-    const picker = await screen.findByLabelText("选择智能体");
-    expect(picker.closest(".oc-inline-select")).not.toBeNull();
     expect(await screen.findByText("深色模式偏好")).toBeInTheDocument();
-
-    fireEvent.change(picker, { target: { value: "coder" } });
-    await waitFor(() => expect(api.getMemoryIndex).toHaveBeenCalledWith(auth, "coder"));
+    expect(api.getMemoryIndex).toHaveBeenCalledWith(auth, "main");
+    expect(api.getMemoryIndex).not.toHaveBeenCalledWith(auth, "coder");
+    expect(screen.queryByLabelText("选择智能体")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("选择专家")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("memory-mobile-agent-bar")).not.toBeInTheDocument();
+    expect(container.textContent).not.toContain("智能体");
 
     // 切到「关于我」
     fireEvent.click(screen.getByRole("tab", { name: "关于我" }));
-    expect(screen.queryByLabelText("选择智能体")).not.toBeInTheDocument();
     expect(await screen.findByDisplayValue(/称呼：Alice/)).toBeInTheDocument();
+    expect(api.getMemory).toHaveBeenCalledWith(auth, "main", "user");
+    expect(screen.getByText("所有专家共享 · 已同步")).toBeInTheDocument();
+    expect(container.textContent).not.toContain("智能体");
 
     // 切到「项目记忆」
     fireEvent.click(screen.getByRole("tab", { name: "项目记忆" }));
-    expect(screen.queryByLabelText("选择智能体")).not.toBeInTheDocument();
     expect(await screen.findByText("pnpm-conventions")).toBeInTheDocument();
-    expect(screen.getByText(/智能体：coder/)).toBeInTheDocument();
+    expect(screen.getByText(/专家：coder/)).toBeInTheDocument();
+    expect(container.textContent).not.toContain("智能体");
     expectAriaControlsResolvable();
   });
 
-  test("单智能体时不显示智能体切换器", async () => {
-    renderView({ agents: [{ id: "main", name: "全能助手" }] });
+  test("单专家与未传 agents 时同样不显示切换器并统一请求 main", async () => {
+    renderView({ agentId: "coder", agents: [{ id: "main", name: "全能助手" }] });
     expect(await screen.findByText("深色模式偏好")).toBeInTheDocument();
+    expect(api.getMemoryIndex).toHaveBeenCalledWith(auth, "main");
     expect(screen.queryByLabelText("选择智能体")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("选择专家")).not.toBeInTheDocument();
   });
 
-  test("点击顶栏状态胶囊打开自动化与记忆回收站弹窗；⋯ 菜单打开命中统计与诊断（无运行手册）", async () => {
-    renderView();
+  test("点击顶栏状态胶囊打开自动化与记忆回收站弹窗；⋯ 菜单打开命中统计与诊断（无运行手册且固定读写 main）", async () => {
+    renderView({ agentId: "coder" });
     await screen.findByText("深色模式偏好");
 
     // 点击状态胶囊 → 打开 MemoryAutomationModal
@@ -261,7 +266,9 @@ describe("MemoryWorkspaceView", () => {
     const autoModal = await screen.findByTestId("memory-automation-modal");
     expect(within(autoModal).getByText("已收纳记忆回收站")).toBeInTheDocument();
     expect(api.getContextHealth).toHaveBeenCalledWith(auth, "main", { scope: "memory" });
+    expect(api.getAutoDreamReport).toHaveBeenCalledWith(auth, "main");
     expect(api.listArchivedSkills).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog").textContent).not.toContain("智能体");
 
     fireEvent.click(screen.getByRole("button", { name: "关闭" }));
     await waitFor(() => expect(screen.queryByTestId("memory-automation-modal")).not.toBeInTheDocument());
@@ -274,16 +281,19 @@ describe("MemoryWorkspaceView", () => {
     expect(within(usageDialog).getByText("命中统计与诊断")).toBeInTheDocument();
     expect(await within(usageDialog).findByText("核心检索")).toBeInTheDocument();
     expect(within(usageDialog).getByText("75%")).toBeInTheDocument();
+    expect(api.getMemoryUsage).toHaveBeenCalledWith(auth, "main", 30);
+    expect(usageDialog.textContent).not.toContain("智能体");
   });
 
-  test("点击顶栏「+ 记住」打开右侧新建抽屉，仅填内容即可保存（description 可留空）", async () => {
+  test("点击顶栏「+ 记住」打开右侧新建抽屉，仅填内容即可保存（description 可留空且固定写入 main）", async () => {
     const putSpy = vi.spyOn(api, "putMemoryFile").mockResolvedValue({ ok: true, version: "v2" });
-    renderView();
+    renderView({ agentId: "coder" });
     await screen.findByText("深色模式偏好");
 
     fireEvent.click(screen.getByTestId("memory-quick-add"));
     const drawer = await screen.findByTestId("memory-create-drawer");
-    const bodyInput = within(drawer).getByPlaceholderText(/写下希望智能体长期记住/);
+    expect(drawer.textContent).not.toContain("智能体");
+    const bodyInput = within(drawer).getByPlaceholderText(/写下希望专家长期记住/);
     fireEvent.change(bodyInput, { target: { value: "每次提交前运行 vitest 单元测试" } });
 
     const submitBtn = within(drawer).getByRole("button", { name: "记住" });
@@ -291,6 +301,7 @@ describe("MemoryWorkspaceView", () => {
     fireEvent.click(submitBtn);
 
     await waitFor(() => expect(putSpy).toHaveBeenCalledTimes(1));
+    expect(putSpy.mock.calls[0][1]).toBe("main");
     expect(putSpy.mock.calls[0][3]).toContain("每次提交前运行 vitest 单元测试");
   });
 
@@ -306,15 +317,14 @@ describe("MemoryWorkspaceView", () => {
     expect(screen.getByTestId("memory-quick-add")).toBeInTheDocument();
   });
 
-  test("窄屏（<sm）顶栏仅留精简操作，自动学习状态与帮助合入 ⋯ 菜单，智能体选择器下沉至工具条首行（OCV5-1095）", async () => {
+  test("窄屏（<sm）顶栏仅留精简操作，自动学习状态与帮助合入 ⋯ 菜单且不再渲染移动端切换条", async () => {
     const onOpenHelp = vi.fn();
     renderView({ onOpenHelp });
     expect(await screen.findByText("深色模式偏好")).toBeInTheDocument();
 
-    // 桌面端顶栏控件在 <sm 隐藏
-    const desktopPicker = screen.getByLabelText("选择智能体");
-    expect(desktopPicker.closest(".oc-inline-select")?.className).toContain("hidden");
-    expect(desktopPicker.closest(".oc-inline-select")?.className).toContain("sm:flex");
+    // 不再渲染桌面端或移动端切换器
+    expect(screen.queryByLabelText("选择智能体")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("memory-mobile-agent-bar")).not.toBeInTheDocument();
 
     const autoPill = screen.getByTestId("memory-automation-pill");
     expect(autoPill.className).toContain("hidden");
@@ -328,13 +338,6 @@ describe("MemoryWorkspaceView", () => {
     expect(screen.getByTestId("memory-quick-add").className).not.toContain("hidden");
     expect(screen.getByTestId("memory-more-trigger").className).not.toContain("hidden");
 
-    // 移动端智能体选择条（sm:hidden）可正常切换智能体并在切 Tab 后隐藏
-    const mobileBar = screen.getByTestId("memory-mobile-agent-bar");
-    expect(mobileBar.className).toContain("sm:hidden");
-    const mobilePicker = within(mobileBar).getByLabelText("当前智能体");
-    fireEvent.change(mobilePicker, { target: { value: "coder" } });
-    await waitFor(() => expect(api.getMemoryIndex).toHaveBeenCalledWith(auth, "coder"));
-
     // ⋯ 菜单包含自动学习状态指示与移动端「怎么用」入口
     await waitFor(() => expect(autoPill).toHaveTextContent("自动学习已开启"));
     openDropdown(screen.getByTestId("memory-more-trigger"));
@@ -346,9 +349,5 @@ describe("MemoryWorkspaceView", () => {
     expect(mobileHelpItem.className).toContain("sm:hidden");
     fireEvent.click(mobileHelpItem);
     expect(onOpenHelp).toHaveBeenCalledWith(PRODUCT_CAPABILITIES.memory.id);
-
-    // 切到「关于我」后移动端智能体选择条隐藏
-    fireEvent.click(screen.getByRole("tab", { name: "关于我" }));
-    expect(screen.queryByTestId("memory-mobile-agent-bar")).not.toBeInTheDocument();
   });
 });

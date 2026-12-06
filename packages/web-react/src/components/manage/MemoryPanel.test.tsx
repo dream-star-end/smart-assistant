@@ -167,6 +167,26 @@ describe("MemoryPanel · 长期记忆列表（常驻搜索、分类筛选、时�
     );
   });
 
+  test("即使传入多个专家与非 main agentId，也不渲染切换器、长期记忆固定请求 main 且零「智能体」文案", async () => {
+    const indexSpy = mockIndex([{ file: "shared.md", name: "共享记忆", type: "user" }]);
+    const { container } = renderPanel(
+      <MemoryPanel
+        auth={auth}
+        agentId="coder"
+        agents={[
+          { id: "main", name: "全能助手" },
+          { id: "coder", name: "编程专家" },
+        ]}
+      />,
+    );
+
+    expect(await screen.findByText("共享记忆")).toBeInTheDocument();
+    expect(indexSpy).toHaveBeenCalledWith(auth, "main");
+    expect(screen.queryByLabelText("选择智能体")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("选择专家")).not.toBeInTheDocument();
+    expect(container.textContent).not.toContain("智能体");
+  });
+
   test("空记忆走 EmptyState；加载失败给出重试出口且不并排渲染空列表", async () => {
     const indexSpy = vi
       .spyOn(api, "getMemoryIndex")
@@ -217,7 +237,7 @@ describe("MemoryPanel · 右侧详情抽屉（编辑 / 上下切换 / 409 冲突
       .mockResolvedValueOnce({
         ok: false,
         conflict: {
-          content: "---\nname: 第一条记忆\ndescription: 描述1\ntype: user\n---\n\n智能体新写入",
+          content: "---\nname: 第一条记忆\ndescription: 描述1\ntype: user\n---\n\n专家新写入",
           version: "v-remote",
         },
       })
@@ -246,7 +266,7 @@ describe("MemoryPanel · 右侧详情抽屉（编辑 / 上下切换 / 409 冲突
     fireEvent.click(within(drawer).getByRole("button", { name: "保存" }));
 
     expect(
-      await within(drawer).findByText("这条记忆在你编辑期间被智能体更新了"),
+      await within(drawer).findByText("这条记忆在你编辑期间被专家更新了"),
     ).toBeInTheDocument();
     fireEvent.click(within(drawer).getByRole("button", { name: "用我的版本覆盖" }));
     await waitFor(() => expect(putSpy).toHaveBeenCalledTimes(2));
@@ -298,7 +318,7 @@ describe("MemoryPanel · 关于我（结构化偏好 + 无损兼容旧 user.md�
     fireEvent.change(identityInput, { target: { value: "Alice，前端架构师" } });
     fireEvent.click(screen.getByRole("button", { name: "保存更改" }));
 
-    expect(await screen.findByText(/智能体在你编辑期间更新了这份背景信息/)).toBeInTheDocument();
+    expect(await screen.findByText(/专家在你编辑期间更新了这份背景信息/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "用我的版本覆盖" }));
 
     await waitFor(() => expect(putSpy).toHaveBeenCalledTimes(2));

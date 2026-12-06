@@ -56,7 +56,7 @@ export function WorkspaceSearchInput({
         placeholder={placeholder}
         aria-label={ariaLabel}
         className={cn(
-          "w-full rounded-full border border-border bg-surface text-fg outline-none transition-colors placeholder:text-faint hover:border-border-strong focus:border-border-strong focus-visible:ring-2 focus-visible:ring-ring",
+          "oc-field-control w-full rounded-full border border-border-control/30 text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20",
           isMobile ? "h-11 pl-10 pr-10 text-base" : "h-8 pl-8 pr-7 text-body",
         )}
       />

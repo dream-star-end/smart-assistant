@@ -181,7 +181,7 @@ function SwarmTerminateConfirmStrip({
         placeholder="可选：填写停止原因"
         aria-label="停止原因"
         data-testid="swarm-terminate-reason"
-        className="oc-field-control h-9 min-w-0 flex-1 rounded-lg border border-border-control bg-surface px-2.5 text-base text-fg outline-none placeholder:text-faint focus:border-accent md:h-8 md:text-sm"
+        className="oc-field-control h-9 min-w-0 flex-1 rounded-lg border border-border-control/30 px-2.5 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:h-8 md:text-sm"
       />
       <div className="flex shrink-0 items-center gap-1.5">
         <Button type="button" size="sm" variant="ghost" disabled={killing} onClick={onCancel} className="min-h-11 sm:min-h-8">
@@ -390,7 +390,7 @@ export function SwarmCommandBar({
           placeholder={
             canDispatch ? `向 @${target} 发送消息或指令…` : "仅在在线会话中支持发送指令"
           }
-          className="oc-field-control min-h-11 min-w-[9rem] flex-1 rounded-lg border border-border-control bg-surface px-3 text-base text-fg outline-none placeholder:text-faint focus:border-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 sm:min-h-9 md:h-8 md:text-sm"
+          className="oc-field-control min-h-11 min-w-[9rem] flex-1 rounded-lg border border-border-control/30 px-3 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 disabled:opacity-50 sm:min-h-9 md:h-8 md:text-sm"
         />
 
         <div className="ml-auto flex shrink-0 items-center gap-1.5 lg:ml-0">

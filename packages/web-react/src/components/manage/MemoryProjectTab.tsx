@@ -38,7 +38,7 @@ function ProjectMemoryProvenance({ item }: { item: ProjectMemoryItem }) {
       {item.sourceAgent && (
         <span className="inline-flex items-center gap-1">
           <Bot size={11} strokeWidth={1.8} aria-hidden="true" />
-          <span>智能体：{item.sourceAgent}</span>
+          <span>专家：{item.sourceAgent}</span>
         </span>
       )}
       {item.sourceSession && (
@@ -322,7 +322,7 @@ export function ProjectMemorySection({
 
 /**
  * 记忆中心「项目记忆」顶层 Tab：
- * 聚合所有项目的长期记忆，支持项目切换、来源（智能体/会话/工单）展示、采纳/忽略/废弃/恢复。
+ * 聚合所有项目的长期记忆，支持项目切换、来源（专家/会话/工单）展示、采纳/忽略/废弃/恢复。
  */
 export function MemoryProjectTab({
   auth,
@@ -390,7 +390,7 @@ export function MemoryProjectTab({
           <EmptyState
             icon={FolderKanban}
             title="还没有项目"
-            hint="创建项目后，智能体在各项目中沉淀的规则与待确认记忆会集中展示在这里。"
+            hint="创建项目后，专家在各项目中沉淀的规则与待确认记忆会集中展示在这里。"
           />
         </div>
       ) : (

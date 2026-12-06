@@ -519,7 +519,7 @@ export function ScheduledTasksTab({
               onChange={(e) => setQuery(e.target.value)}
               placeholder="搜索定时任务"
               aria-label="搜索定时任务"
-              className="h-9 w-full rounded-lg border border-border-control bg-surface pl-8 pr-7 text-base text-fg outline-none transition-colors placeholder:text-faint hover:border-border-strong focus:border-accent focus-visible:ring-2 focus-visible:ring-ring md:text-sm"
+              className="oc-field-control h-9 w-full rounded-lg border border-border-control/30 pl-8 pr-7 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-sm"
             />
             {query && (
               <button

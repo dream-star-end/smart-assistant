@@ -218,7 +218,7 @@ export function ProjectSkillOverlay({
                 const scopeText = s.agentIds?.length
                   ? agents
                     ? `适用 ${agentScopeLabels(s.agentIds, agents).join("、")}`
-                    : `已限定 ${s.agentIds.length} 个智能体`
+                    : `已限定 ${s.agentIds.length} 位专家`
                   : null;
                 return (
                   <li key={s.name} className={cn("flex items-center gap-3 py-2.5", blocked && "opacity-75")}>

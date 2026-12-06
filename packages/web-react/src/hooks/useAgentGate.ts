@@ -133,7 +133,7 @@ export function useAgentGate(auth: AuthSession | null, enabled: boolean): AgentG
         if (next.kind === "provisioning") void pollToReady(runId, ac);
       } catch (e) {
         if (runId !== runIdRef.current) return;
-        setPhase(toErrorPhase(e, "无法获取智能体状态，请稍后重试。"));
+        setPhase(toErrorPhase(e, "无法获取工作空间状态，请稍后重试。"));
       }
     })();
   }, [cancelInflight, pollToReady]);

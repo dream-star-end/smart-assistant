@@ -79,7 +79,7 @@ const DELIVER_OPTIONS = [
   {
     value: "local",
     label: "仅记录",
-    hint: "只写进智能体的记录，不会主动通知你。",
+    hint: "只写进专家的记录，不会主动通知你。",
     fallback: true,
   },
 ] as const;
@@ -912,7 +912,7 @@ export function CronPanel({ auth }: { auth: AuthSession }) {
       {confirmDialogEl}
       <PanelHeader
         title="定时任务"
-        hint="让智能体到点主动干活，并把结果按你选的方式推送。"
+        hint="让专家到点主动干活，并把结果按你选的方式推送。"
         action={
           cronBlocked ? undefined : (
             <Button
@@ -992,7 +992,7 @@ export function CronPanel({ auth }: { auth: AuthSession }) {
         <EmptyState
           icon={Clock}
           title="还没有定时任务"
-          hint="到点让智能体自动跑一件事，并把结果推给你。也可以在对话里直接说「每天 9 点推送…」。"
+          hint="到点让专家自动跑一件事，并把结果推给你。也可以在对话里直接说「每天 9 点推送…」。"
           action={
             <div className="flex flex-col items-start gap-3">
               <Button variant="primary" size="sm" onClick={() => startCreate()}>
@@ -1610,7 +1610,7 @@ export function CronForm({
             rows={3}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder="到点要智能体做什么，例如：汇总本周进展并推送给我"
+            placeholder="到点要专家做什么，例如：汇总本周进展并推送给我"
             className="resize-y"
           />
         </Field>

@@ -1164,7 +1164,7 @@ function AskUserQuestionModal({
                   // placeholder 不构成可访问名(探针 label=null),读屏需要显式名字。
                   aria-label="其他答案"
                   placeholder="输入你的答案…"
-                  className="oc-field-control w-full rounded-lg border border-border-control/70 bg-bg px-3 py-2 text-base text-fg outline-none transition-[border-color,box-shadow] focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-ring md:text-section"
+                  className="oc-field-control w-full rounded-lg border border-border-control/30 px-3 py-2 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-section"
                 />
               )}
               {hasPreview && preview && (

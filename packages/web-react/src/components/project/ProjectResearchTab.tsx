@@ -275,7 +275,7 @@ export function ProjectResearchTab({
           aria-label="粘贴 DOI、arXiv ID 或 BibTeX"
           data-testid="research-import-input"
           placeholder={"例如：\n10.1038/s41586-023-06291-2\narXiv:2307.09288\n或直接粘贴 @article{...} BibTeX 条目"}
-          className="oc-field-control w-full resize-y rounded-xl border border-border-control bg-surface px-3 py-2 text-base leading-relaxed text-fg outline-none placeholder:text-faint focus:border-accent focus-visible:ring-2 focus-visible:ring-ring md:text-sm"
+          className="oc-field-control w-full resize-y rounded-xl border border-border-control/30 px-3 py-2 text-base leading-relaxed text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-sm"
         />
 
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -399,7 +399,7 @@ export function ProjectResearchTab({
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="筛选标题或 docId…"
                 aria-label="筛选文献库"
-                className="oc-field-control h-8 w-full flex-1 rounded-lg border border-border-control bg-surface pl-8 pr-2.5 text-base text-fg outline-none placeholder:text-faint focus:border-accent sm:w-56 md:text-sm"
+                className="oc-field-control h-8 w-full flex-1 rounded-lg border border-border-control/30 pl-8 pr-2.5 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 sm:w-56 md:text-sm"
               />
             </label>
             <IconButton

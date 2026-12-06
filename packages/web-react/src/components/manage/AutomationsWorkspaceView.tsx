@@ -211,7 +211,7 @@ function AutomationOnboardingGallery({
           创建你的第一个自动化
         </h2>
         <p className="mt-2 text-body leading-relaxed text-muted">
-          用定时日程处理周期性工作、用周期监测追踪关键变化，或直接用自然语言描述条件，让智能体为你自动执行。
+          用定时日程处理周期性工作、用周期监测追踪关键变化，或直接用自然语言描述条件，让专家为你自动执行。
         </p>
       </div>
 
@@ -256,7 +256,7 @@ function AutomationOnboardingGallery({
             <div className="w-full max-w-[260px] rounded-xl border border-border bg-surface p-3 shadow-xs">
               <div className="flex items-center gap-1.5 text-caption font-semibold text-fg">
                 <Sparkles size={12} className="shrink-0 text-fg" aria-hidden="true" />
-                <span className="truncate">到达设定时间 — 智能体开始整理汇总</span>
+                <span className="truncate">到达设定时间 — 专家开始整理汇总</span>
               </div>
               <div className="mt-2 inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-bg/70 px-2 py-1 text-caption text-muted">
                 <FileText size={11} className="shrink-0 text-accent" aria-hidden="true" />
@@ -268,7 +268,7 @@ function AutomationOnboardingGallery({
           <div className="bg-surface px-5 py-4">
             <h3 className="text-section font-semibold text-fg">定时日程</h3>
             <p className="mt-1 text-meta leading-relaxed text-muted">
-              选定每天、每周或固定时刻，让智能体准时完成例行汇总与汇报。
+              选定每天、每周或固定时刻，让专家准时完成例行汇总与汇报。
             </p>
           </div>
         </button>
@@ -376,7 +376,7 @@ function AutomationOnboardingGallery({
               </span>
             </div>
             <p className="mt-1 text-meta leading-relaxed text-muted">
-              用日常白话说明何时触发、要做什么，智能体直接帮你配置完整任务。
+              用日常白话说明何时触发、要做什么，专家直接帮你配置完整任务。
             </p>
           </div>
         </button>
@@ -1062,7 +1062,7 @@ export function AutomationsWorkspaceView({
             if (!next) setModalState((cur) => ({ open: false, nonce: cur.nonce }));
           }}
           title={modalState.job ? "编辑自动化任务" : "新建自动化任务"}
-          description="配置执行时间、指令与送达方式，智能体将按计划自动运行。"
+          description="配置执行时间、指令与送达方式，专家将按计划自动运行。"
           size="lg"
           bodyClassName="p-0"
         >

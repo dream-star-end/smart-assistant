@@ -176,7 +176,7 @@ describe("CronPanel 空态与表单", () => {
     const title = await screen.findByPlaceholderText("周报提醒");
     expect(title.className).toContain("text-base");
     expect(title.className).toContain("md:text-sm");
-    const prompt = screen.getByPlaceholderText(/到点要智能体做什么/);
+    const prompt = screen.getByPlaceholderText(/到点要专家做什么/);
     expect(prompt.className).toContain("text-base");
     // 裸 <select> 已被 Select 原语取代,同样继承该字号。
     for (const el of document.querySelectorAll("select")) {
@@ -602,7 +602,7 @@ describe("CronPanel 行(OCV5-360:整行一个点按目标,开关是唯一行内�
     fireEvent.change(screen.getByTestId("cron-hourly-minute-input"), { target: { value: "15" } });
     expect(await screen.findByText("每 4 小时的第 15 分")).toBeInTheDocument();
 
-    fireEvent.change(screen.getByPlaceholderText(/到点要智能体做什么/), {
+    fireEvent.change(screen.getByPlaceholderText(/到点要专家做什么/), {
       target: { value: "每 4 小时检查一次服务健康状态" },
     });
     fireEvent.click(screen.getByRole("button", { name: "创建任务" }));

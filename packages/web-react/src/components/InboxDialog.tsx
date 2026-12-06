@@ -639,7 +639,7 @@ export function InboxDialog({
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="搜索标题、服务名或正文…"
               aria-label="搜索站内信"
-              className="h-8 w-full rounded-lg border border-border bg-bg pl-8 pr-8 text-base text-fg outline-none transition-colors placeholder:text-faint focus:border-accent focus:bg-surface md:text-meta"
+              className="oc-field-control h-8 w-full rounded-lg border border-border-control/30 pl-8 pr-8 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-meta"
             />
             {searchQuery ? (
               <button

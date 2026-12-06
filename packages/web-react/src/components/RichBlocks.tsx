@@ -1021,7 +1021,7 @@ function OptionsCardItem({ parsed, readOnly }: { parsed: ParsedOptionsItem; read
                   }
                 }}
                 placeholder="选填：输入补充要求，点上方选项将一并带出"
-                className="oc-surface-recessed min-w-0 flex-1 rounded-lg border border-border-control/70 bg-elevated px-3 py-1.5 text-base text-fg outline-none transition-[border-color,box-shadow] focus:border-accent focus-visible:ring-2 focus-visible:ring-ring md:text-meta"
+                className="oc-field-control min-w-0 flex-1 rounded-lg border border-border-control/30 px-3 py-1.5 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-meta"
               />
               {trimmedNote && (
                 <button

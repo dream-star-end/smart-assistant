@@ -973,7 +973,7 @@ function PaletteRow({
       if (item.agent.description) {
         sub = <span className="block truncate text-caption text-faint">{item.agent.description}</span>;
       }
-      trail = "智能体";
+      trail = "专家";
       break;
     case "action": {
       lead = (

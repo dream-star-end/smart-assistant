@@ -249,7 +249,7 @@ export function OptionsGroupFooter() {
           disabled={blockedByBusy}
           onChange={(e) => setGroupNote(e.target.value)}
           placeholder="选填：输入统一补充要求，随选择一并发出"
-          className="oc-surface-recessed w-full rounded-lg border border-border-control/70 bg-elevated px-3 py-1.5 text-base text-fg outline-none transition-[border-color,box-shadow] focus:border-accent focus-visible:ring-2 focus-visible:ring-ring md:text-meta"
+          className="oc-field-control w-full rounded-lg border border-border-control/30 px-3 py-1.5 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-meta"
         />
       )}
     </div>

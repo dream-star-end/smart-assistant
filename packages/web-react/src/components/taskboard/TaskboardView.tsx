@@ -1232,7 +1232,7 @@ export function TaskboardView({
                     placeholder="搜索任务"
                     aria-label="搜索任务"
                     data-testid="taskboard-search-input"
-                    className="h-8 w-full rounded-lg border border-border-control bg-surface pl-8 pr-7 text-body text-fg outline-none transition-colors placeholder:text-faint hover:border-border-strong focus:border-accent focus-visible:ring-2 focus-visible:ring-ring"
+                    className="oc-field-control h-8 w-full rounded-lg border border-border-control/30 pl-8 pr-7 text-body text-fg outline-none placeholder:text-fg/40 focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20"
                   />
                   {boardSearch && (
                     <button
@@ -1394,7 +1394,7 @@ export function TaskboardView({
               onChange={(e) => setBoardSearch(e.target.value)}
               placeholder="搜索任务名称或说明"
               aria-label="移动端搜索任务"
-              className="h-11 w-full rounded-xl border border-border-control bg-surface pl-9 pr-9 text-base text-fg outline-none transition-colors placeholder:text-faint focus:border-accent focus-visible:ring-2 focus-visible:ring-ring"
+              className="oc-field-control h-11 w-full rounded-xl border border-border-control/30 pl-9 pr-9 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20"
             />
             {boardSearch && (
               <button
@@ -1489,7 +1489,7 @@ export function TaskboardView({
                 aria-label="补充说明"
                 data-testid="ticket-create-body"
                 placeholder="补充上下文、具体目标或验收标准…"
-                className="oc-field-control min-h-24 w-full rounded-lg border border-border-control bg-surface px-3.5 py-2.5 text-base leading-relaxed text-fg outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-ring md:text-sm"
+                className="oc-field-control min-h-24 w-full rounded-lg border border-border-control/30 px-3.5 py-2.5 text-base leading-relaxed text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-sm"
                 value={draftBody}
                 onChange={(e) => setDraftBody(e.target.value)}
               />

@@ -511,7 +511,7 @@ describe("CommandPalette", () => {
     fireEvent.click(screen.getByRole("option", { name: /会话内查找/ }));
     expect(onFindInSession).toHaveBeenCalledTimes(1);
 
-    // `@` 仅滤模型与智能体
+    // `@` 仅滤模型与专家
     type(input, "@代码");
     expect(keys()).toEqual(["agent:coder"]);
     fireEvent.click(screen.getByRole("option", { name: /代码专家/ }));
@@ -552,7 +552,7 @@ describe("CommandPalette", () => {
     expect(keys()).toEqual(["action:open-library"]);
   });
 
-  it("OCV5-1086: P0 命令动作与站点/智能体行统一渲染 Solar 双色图标", () => {
+  it("OCV5-1086: P0 命令动作与站点/专家行统一渲染 Solar 双色图标", () => {
     const { input } = setup({
       onOpenLibrary: vi.fn(),
       onOpenBoard: vi.fn(),

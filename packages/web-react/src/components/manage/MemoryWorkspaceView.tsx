@@ -1,13 +1,12 @@
 import {
   BarChart3,
-  Bot,
   Brain,
   CircleHelp,
   MoreHorizontal,
   Plus,
   Sparkles,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { PRODUCT_CAPABILITIES, type ProductFeatureId } from "../../lib/productCapabilities";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
@@ -20,7 +19,6 @@ import {
   DropdownMenuTrigger,
   EmptyState,
   IconButton,
-  InlineSelect,
   Modal,
   StatusDot,
   type TabItem,
@@ -36,14 +34,17 @@ import { MemoryProjectTab } from "./MemoryProjectTab";
 import {
   type MemoryFileMetaExt,
   MemoryUsageSection,
+  UNIFIED_MEMORY_AGENT_ID,
 } from "./MemoryShared";
 
 export type MemoryWorkspaceTab = "long-term" | "about-me" | "projects";
 
 export interface MemoryWorkspaceViewProps {
   auth: AuthSession | null;
-  agentId: string;
-  agents: { id: string; name: string }[];
+  /** 保留向后兼容签名；长期记忆已取消专家区分，统一读写 `UNIFIED_MEMORY_AGENT_ID`。 */
+  agentId?: string;
+  /** 保留向后兼容签名；不再渲染切换器。 */
+  agents?: { id: string; name: string }[];
   /** 内嵌于设置中心弹窗时去掉 WorkspacePageShell 外框与重复顶栏，改用紧凑嵌入式顶栏。 */
   embedded?: boolean;
   /** 可选默认展示的一级 Tab（默认 long-term）。 */
@@ -58,14 +59,15 @@ export interface MemoryWorkspaceViewProps {
 
 const TAB_HINT: Record<MemoryWorkspaceTab, string> = {
   "long-term": "按需在对话中自动召回的长期记忆",
-  "about-me": "关于你的背景与偏好，所有智能体共享",
+  "about-me": "关于你的背景与偏好，所有专家共享",
   projects: "各项目中沉淀的规则与待确认记忆",
 };
 
 /**
  * 「记忆」全屏工作区（OCV5-1007 全面重构）：
  * - 顶层 3 个清晰互斥的一级 Tab：长期记忆（默认）| 关于我 | 项目记忆；
- * - 顶栏右侧：多智能体切换（仅长期记忆）+ 「● 自动学习已开启 / 已关闭」状态胶囊 + ⋯（命中统计与诊断）+ 「+ 记住」主按钮；
+ * - 长期记忆统一归属全局主库，不再按专家区分；
+ * - 顶栏右侧：「● 自动学习已开启 / 已关闭」状态胶囊 + ⋯（命中统计与诊断）+ 「+ 记住」主按钮；
  * - 彻底移除首屏运维卡片与非记忆域能力（技能清理、运行手册）。
  */
 export function MemoryWorkspaceView(props: MemoryWorkspaceViewProps) {
@@ -75,7 +77,7 @@ export function MemoryWorkspaceView(props: MemoryWorkspaceViewProps) {
         <EmptyState
           icon={Brain}
           title="登录后即可管理长期记忆"
-          hint="查看与编辑智能体的长期记忆、关于我偏好与项目记忆，都需要登录后才能访问。"
+          hint="查看与编辑专家共享的长期记忆、关于我偏好与项目记忆，都需要登录后才能访问。"
           action={
             props.onRequireLogin ? (
               <Button variant="primary" size="sm" onClick={props.onRequireLogin}>
@@ -133,8 +135,6 @@ export function MemoryWorkspaceView(props: MemoryWorkspaceViewProps) {
 
 function AuthenticatedMemoryWorkspace({
   auth,
-  agentId,
-  agents,
   embedded = false,
   initialTab,
   onOpenMobileNav,
@@ -143,9 +143,7 @@ function AuthenticatedMemoryWorkspace({
   sessionUnreadCount,
   onOpenHelp,
 }: Omit<MemoryWorkspaceViewProps, "auth"> & { auth: AuthSession }) {
-  const mobileAgentSelectId = useId();
   const [activeTab, setActiveTab] = useState<MemoryWorkspaceTab>(initialTab ?? "long-term");
-  const [selectedAgentId, setSelectedAgentId] = useState(agentId);
   const [automationOpen, setAutomationOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   const [createSignal, setCreateSignal] = useState(0);
@@ -156,22 +154,6 @@ function AuthenticatedMemoryWorkspace({
   useEffect(() => {
     if (initialTab) setActiveTab(initialTab);
   }, [initialTab]);
-
-  useEffect(() => {
-    setSelectedAgentId(agentId);
-  }, [agentId]);
-
-  const effectiveAgentId = agents.some((a) => a.id === selectedAgentId)
-    ? selectedAgentId
-    : agentId;
-  const activeAgentName =
-    agents.find((a) => a.id === effectiveAgentId)?.name ?? effectiveAgentId;
-  const showAgentPicker = agents.length > 1 && activeTab === "long-term";
-
-  // 切换智能体时清空旧计数
-  useEffect(() => {
-    setLoadedFiles(null);
-  }, [effectiveAgentId]);
 
   const autoDreamRunning = useAutoDreamRunning(auth);
 
@@ -203,17 +185,6 @@ function AuthenticatedMemoryWorkspace({
 
   const headerControls = (
     <>
-      {showAgentPicker && (
-        <InlineSelect
-          icon={Bot}
-          aria-label="选择智能体"
-          value={effectiveAgentId}
-          onValueChange={setSelectedAgentId}
-          options={agents.map((a) => ({ value: a.id, label: a.name }))}
-          className="hidden sm:flex"
-        />
-      )}
-
       {/* 轻量自动学习状态胶囊：桌面端直出，窄屏（<sm）收敛至 ⋯ 菜单保留状态指示 */}
       <button
         type="button"
@@ -323,26 +294,6 @@ function AuthenticatedMemoryWorkspace({
     </>
   );
 
-  const mobileAgentBar = showAgentPicker ? (
-    <div
-      data-testid="memory-mobile-agent-bar"
-      className={cn(
-        "flex min-w-0 items-center justify-between gap-2 rounded-xl border border-border/75 bg-surface px-3 py-0.5 sm:hidden",
-        embedded ? "mt-3" : "-mb-2",
-      )}
-    >
-      <InlineSelect
-        id={mobileAgentSelectId}
-        icon={Bot}
-        label="当前智能体"
-        value={effectiveAgentId}
-        onValueChange={setSelectedAgentId}
-        options={agents.map((a) => ({ value: a.id, label: a.name }))}
-        className="min-w-0 flex-1"
-      />
-    </div>
-  ) : null;
-
   const tabPanel = (
     <div
       role="tabpanel"
@@ -351,9 +302,9 @@ function AuthenticatedMemoryWorkspace({
     >
       {activeTab === "long-term" ? (
         <MemoryListTab
-          key={`long-term:${effectiveAgentId}`}
+          key={`long-term:${UNIFIED_MEMORY_AGENT_ID}`}
           auth={auth}
-          agentId={effectiveAgentId}
+          agentId={UNIFIED_MEMORY_AGENT_ID}
           createSignal={createSignal}
           openFileSignal={openFileSignal}
           refreshSignal={refreshSignal}
@@ -363,7 +314,7 @@ function AuthenticatedMemoryWorkspace({
         <MemoryAboutMeTab
           key="shared:about-me"
           auth={auth}
-          agentId={agentId}
+          agentId={UNIFIED_MEMORY_AGENT_ID}
         />
       ) : (
         <MemoryProjectTab
@@ -381,8 +332,7 @@ function AuthenticatedMemoryWorkspace({
         open={automationOpen}
         onOpenChange={setAutomationOpen}
         auth={auth}
-        agentId={effectiveAgentId}
-        agentName={agents.length > 1 ? activeAgentName : undefined}
+        agentId={UNIFIED_MEMORY_AGENT_ID}
         files={loadedFiles ?? []}
         onChanged={handleAutomationChanged}
         onOpenMemory={handleOpenMemoryFromReport}
@@ -393,19 +343,15 @@ function AuthenticatedMemoryWorkspace({
         open={usageOpen}
         onOpenChange={setUsageOpen}
         title="命中统计与诊断"
-        description={
-          agents.length > 1
-            ? `当前智能体：${activeAgentName}`
-            : "按记忆被检索、写入和注入的真实记录统计，以及高级索引诊断。"
-        }
+        description="按记忆被检索、写入和注入的真实记录统计，以及高级索引诊断。"
         size="lg"
         mobile="fullscreen"
         bodyClassName="p-0"
       >
         <MemoryUsageSection
-          key={`usage:${effectiveAgentId}`}
+          key={`usage:${UNIFIED_MEMORY_AGENT_ID}`}
           auth={auth}
-          agentId={effectiveAgentId}
+          agentId={UNIFIED_MEMORY_AGENT_ID}
           showDiagnostics
           className="px-5 pb-6 pt-4"
         />
@@ -436,7 +382,6 @@ function AuthenticatedMemoryWorkspace({
             {headerControls}
           </div>
         </div>
-        {mobileAgentBar}
         {tabPanel}
         {modals}
       </div>
@@ -473,7 +418,6 @@ function AuthenticatedMemoryWorkspace({
         </span>
       </div>
 
-      {mobileAgentBar}
       {tabPanel}
       {modals}
     </WorkspacePageShell>

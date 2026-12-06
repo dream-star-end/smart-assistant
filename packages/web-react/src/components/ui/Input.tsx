@@ -23,7 +23,7 @@ import { cn } from "../../lib/utils";
  *    `focus:border-accent` 保持 `focus:`(非环样式,鼠标点击时也应变色)。
  */
 export const controlSurfaceBaseClass =
-  "oc-field-control w-full rounded-lg border border-border-control bg-surface text-base md:text-sm text-fg outline-none placeholder:text-faint hover:border-fg/45 focus:border-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
+  "oc-field-control w-full rounded-lg border border-border-control/30 bg-transparent text-base md:text-sm text-fg outline-none transition-[border-color,box-shadow,background-color] duration-150 placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 disabled:cursor-not-allowed disabled:opacity-55";
 
 /** 单行控件(Input / Select):外观 + 粗指针下的 44px 触控靶。多行框用 controlSurfaceBaseClass。 */
 export const controlSurfaceClass = `${controlSurfaceBaseClass} [@media(hover:none)]:min-h-11`;

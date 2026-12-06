@@ -585,7 +585,7 @@ export function SwarmBoardDrawer({
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="搜索讨论、@成员或 #序号"
                   aria-label="搜索蜂群讨论"
-                  className="oc-field-control h-8 w-full rounded-lg border border-border-control/60 pl-8 pr-2.5 text-base text-fg outline-none transition-colors placeholder:text-faint focus:border-accent focus-visible:ring-2 focus-visible:ring-ring md:text-meta"
+                  className="oc-field-control h-8 w-full rounded-lg border border-border-control/30 pl-8 pr-2.5 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-meta"
                 />
               </div>
               <IconButton
@@ -714,7 +714,7 @@ export function SwarmBoardDrawer({
                   placeholder="搜索讨论、@成员或 #序号"
                   aria-label="输入关键词搜索讨论"
                   data-testid="swarm-mobile-search-input"
-                  className="oc-field-control h-9 w-full rounded-lg border border-border-control/60 pl-8 pr-2.5 text-base text-fg outline-none transition-colors placeholder:text-faint focus:border-accent focus-visible:ring-2 focus-visible:ring-ring"
+                  className="oc-field-control h-9 w-full rounded-lg border border-border-control/30 pl-8 pr-2.5 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20"
                 />
               </div>
               <button

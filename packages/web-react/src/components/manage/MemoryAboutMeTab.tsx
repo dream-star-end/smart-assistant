@@ -612,7 +612,7 @@ export function MemoryAboutMeTab({
       setBaseline({ text: res.conflict.text, version: res.conflict.version });
       setServerLatest(res.conflict.text);
       setNotice(
-        "智能体在你编辑期间更新了这份背景信息。再次保存将以你的版本为准；也可以放弃当前修改、载入最新内容。",
+        "专家在你编辑期间更新了这份背景信息。再次保存将以你的版本为准；也可以放弃当前修改、载入最新内容。",
       );
     } catch (e) {
       setErr(apiErrorMessage(e, "保存失败"));
@@ -663,7 +663,7 @@ export function MemoryAboutMeTab({
           {serverLatest !== null && (
             <>
               <Disclosure
-                label="查看智能体写入的最新内容"
+                label="查看专家写入的最新内容"
                 srLabel="服务端最新背景信息"
                 text={serverLatest || "（空）"}
               />
@@ -714,7 +714,7 @@ export function MemoryAboutMeTab({
             </Button>
           }
         >
-          {loadErr ?? "加载失败"}（可能是智能体正在启动）。为避免覆盖你已有的内容，加载成功前不能编辑。
+          {loadErr ?? "加载失败"}（可能是专家正在启动）。为避免覆盖你已有的内容，加载成功前不能编辑。
         </Alert>
       ) : (
         <div className="flex flex-col gap-4">
@@ -772,7 +772,7 @@ export function MemoryAboutMeTab({
                     ) : (
                       <>
                         <StatusDot tone="success" className="shrink-0" />
-                        <span>所有智能体共享 · 已同步</span>
+                        <span>所有专家共享 · 已同步</span>
                       </>
                     )}
                   </span>
@@ -820,7 +820,7 @@ export function MemoryAboutMeTab({
                       还没有告诉 AI 如何称呼你
                     </p>
                     <p className="mt-0.5 text-meta text-muted">
-                      填写下方名片与沟通偏好，所有智能体都会按你的背景与习惯来配合你。
+                      填写下方名片与沟通偏好，所有专家都会按你的背景与习惯来配合你。
                     </p>
                   </div>
                 )}
@@ -836,7 +836,7 @@ export function MemoryAboutMeTab({
                   身份与专业背景
                 </h3>
                 <p className="mt-0.5 text-meta text-muted">
-                  帮助智能体准确称呼你，并按你的专业语境与技术栈展开回答。
+                  帮助专家准确称呼你，并按你的专业语境与技术栈展开回答。
                 </p>
               </div>
             </div>
@@ -848,7 +848,6 @@ export function MemoryAboutMeTab({
                   onChange={(e) => updateField("identity", e.target.value)}
                   disabled={saving}
                   placeholder="例如：叫我 Alice，全栈工程师"
-                  className="oc-field-control"
                   autoComplete="off"
                 />
               </Field>
@@ -862,14 +861,14 @@ export function MemoryAboutMeTab({
                 </label>
                 <div
                   className={cn(
-                    "oc-field-control flex min-h-9 flex-wrap items-center gap-1.5 rounded-lg border border-border-control bg-surface px-2.5 py-1.5 transition-colors focus-within:border-border-strong focus-within:ring-2 focus-within:ring-ring/25",
+                    "oc-field-control flex min-h-10 flex-wrap items-center gap-1.5 rounded-lg border border-border-control/30 px-3 py-1.5 [@media(hover:none)]:min-h-11",
                     saving && "opacity-60",
                   )}
                 >
                   {stackTags.map((tag) => (
                     <span
                       key={tag}
-                      className="inline-flex max-w-full items-center gap-1 rounded-md border border-border/80 bg-bg px-2 py-0.5 text-caption font-medium text-fg"
+                      className="inline-flex max-w-full items-center gap-1 rounded-md border border-border/75 bg-surface px-2 py-0.5 text-caption font-medium text-fg shadow-xs"
                     >
                       <span className="truncate">{tag}</span>
                       <button
@@ -897,7 +896,7 @@ export function MemoryAboutMeTab({
                         : "继续添加…"
                     }
                     autoComplete="off"
-                    className="min-w-28 flex-1 bg-transparent text-base text-fg outline-none placeholder:text-body placeholder:text-faint md:text-body"
+                    className="min-w-28 flex-1 bg-transparent text-base text-fg outline-none placeholder:text-sm placeholder:text-fg/40 md:text-sm"
                   />
                 </div>
                 {remainingSuggestions.length > 0 && (
@@ -980,7 +979,6 @@ export function MemoryAboutMeTab({
                 onChange={(e) => handleCustomStyleChange(e.target.value)}
                 disabled={saving}
                 placeholder="例如：默认使用 pnpm、对比方案时给出推荐项"
-                className="oc-field-control"
                 autoComplete="off"
               />
             </div>
@@ -1004,7 +1002,7 @@ export function MemoryAboutMeTab({
               rows={5}
               aria-label="关于我自由补充"
               placeholder="例如：长期推进的研究方向、代码评审偏好、常用时区与工作节奏…"
-              className="oc-field-control min-h-28 resize-y rounded-lg"
+              className="min-h-28 resize-y"
             />
 
             {(separatedNotes.systemComments.length > 0 || serialized.trim().length > 0) && (

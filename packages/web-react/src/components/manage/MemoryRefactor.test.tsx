@@ -147,7 +147,7 @@ describe("MemoryAboutMeTab · 双向无损序列化", () => {
 });
 
 describe("MemoryProjectTab · 项目记忆收编与来源追溯", () => {
-  test("支持多项目切换、来源（智能体/会话/工单）展示，以及采纳/废弃操作", async () => {
+  test("支持多项目切换、来源（专家/会话/工单）展示，以及采纳/废弃操作", async () => {
     vi.spyOn(taskboardApi, "listProjects").mockResolvedValue([
       { id: "p1", key: "ALPHA", name: "Alpha 项目", archivedAt: null } as never,
       { id: "p2", key: "BETA", name: "Beta 项目", archivedAt: null } as never,
@@ -214,7 +214,7 @@ describe("MemoryProjectTab · 项目记忆收编与来源追溯", () => {
     );
 
     expect(await screen.findByText("deploy-rule")).toBeInTheDocument();
-    expect(screen.getByText(/智能体：devops/)).toBeInTheDocument();
+    expect(screen.getByText(/专家：devops/)).toBeInTheDocument();
     expect(screen.getByText(/会话：sess-alpha-1/)).toBeInTheDocument();
     expect(screen.getByText(/工单：ALPHA-42/)).toBeInTheDocument();
 

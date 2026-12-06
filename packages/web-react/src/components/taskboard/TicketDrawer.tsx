@@ -942,7 +942,7 @@ export function TicketDrawer({
                   <textarea
                     aria-label="任务说明"
                     placeholder="补充具体要求、验收标准或参考资料"
-                    className="oc-field-control min-h-28 w-full rounded-lg border border-border-control bg-surface px-3.5 py-2.5 text-base leading-relaxed text-fg outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-ring md:text-sm"
+                    className="oc-field-control min-h-28 w-full rounded-lg border border-border-control/30 px-3.5 py-2.5 text-base leading-relaxed text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-sm"
                     value={draftBody}
                     onChange={(e) => setDraftBody(e.target.value)}
                   />

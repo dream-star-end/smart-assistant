@@ -195,10 +195,13 @@ export async function loadWithColdStartRetry<T>(
   }
 }
 
+/** 长期记忆统一归属标识（取消按专家分库，所有专家共享同一长期记忆库）。 */
+export const UNIFIED_MEMORY_AGENT_ID = "main";
+
 /** 记忆来源枚举/原值 → 用户可读文案。 */
 export function formatMemorySource(source?: string | null): string {
   const s = (source ?? "").trim().toLowerCase();
-  if (!s) return "智能体记录";
+  if (!s) return "专家记录";
   if (s === "manual" || s === "ui" || s === "user") return "手动创建";
   if (s === "auto_dream" || s === "auto-dream" || s === "autodream" || s === "auto") return "自动学习";
   if (s === "chat" || s === "session" || s === "conversation") return "对话保存";
@@ -242,7 +245,7 @@ export function isMemoryExpiringSoon(file: MemoryFileMetaExt, nowMs = Date.now()
 }
 
 /**
- * 合并可见智能体列表与本实例已登记的运行手册资源。
+ * 合并可见专家列表与本实例已登记的运行手册资源。
  */
 export function mergeMemoryAgentResources(
   agents: { id: string; name: string }[],
@@ -507,7 +510,7 @@ export function MemoryContextDisclosure({ auth, agentId }: { auth: AuthSession; 
           aria-hidden="true"
           className={cn("transition-transform", open && "rotate-90")}
         />
-        智能体现在能用到哪些记忆
+        专家现在能用到哪些记忆
       </Button>
       {open && (
         <section
@@ -960,11 +963,11 @@ export function MemoryUsageSection({
         <div className="flex flex-col gap-2 border-t border-border/80 pt-4">
           <SectionHeading
             title="高级诊断"
-            hint="查看智能体当前读取的记忆索引与上下文策略。"
+            hint="查看专家当前读取的记忆索引与上下文策略。"
           />
           {indexText && (
             <Disclosure
-              label="智能体看到的记忆索引（只读）"
+              label="专家看到的记忆索引（只读）"
               srLabel="记忆索引原文"
               text={indexText}
             />

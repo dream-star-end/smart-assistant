@@ -361,7 +361,7 @@ export function PracticalGuideView({
                           onChange={(event) =>
                             handlePromptChange(scenario.id, event.target.value)
                           }
-                          className="w-full resize-y rounded-lg border border-border-control bg-surface px-3 py-2 text-base leading-relaxed text-fg outline-none placeholder:text-faint focus:border-accent focus-visible:ring-2 focus-visible:ring-ring md:text-body"
+                          className="oc-field-control w-full resize-y rounded-lg border border-border-control/30 px-3 py-2 text-base leading-relaxed text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-body"
                         />
                       </div>
 

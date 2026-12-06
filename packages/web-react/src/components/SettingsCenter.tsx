@@ -758,7 +758,7 @@ export function SettingsCenter({
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="搜索"
             aria-label="搜索"
-            className="h-8 w-full rounded-lg border border-border bg-surface/90 pl-8 pr-7 text-body text-fg placeholder:text-faint outline-none transition-colors focus:border-border-strong focus:bg-surface focus:ring-2 focus:ring-ring/30 [&::-webkit-search-cancel-button]:hidden"
+            className="oc-field-control h-8 w-full rounded-lg border border-border-control/30 pl-8 pr-7 text-body text-fg outline-none placeholder:text-fg/40 focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 [&::-webkit-search-cancel-button]:hidden"
           />
           {searchQuery && (
             <button

@@ -388,12 +388,6 @@ body { background: var(--bg); color: var(--fg); font-family: var(--font-sans); f
   .dark .oc-code-shell { border-color: color-mix(in srgb, var(--fg) 10%, transparent); box-shadow: var(--shadow-soft); }
   .oc-code-shell-header { background-color: color-mix(in srgb, var(--fg) 3%, var(--code)); border-bottom: 1px solid var(--border); }
   .dark .oc-code-shell-header { background-color: color-mix(in srgb, var(--fg) 4%, var(--code)); border-bottom-color: color-mix(in srgb, var(--fg) 9%, transparent); }
-  .oc-field-control { background-color: var(--surface); box-shadow: inset 0 1px 1.5px color-mix(in srgb, var(--fg) 3.5%, transparent); transition: border-color 150ms var(--ease-standard), box-shadow 180ms var(--ease-standard), background-color 150ms var(--ease-standard); }
-  .oc-field-control:focus { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 14%, transparent); }
-  .oc-field-control[aria-invalid="true"] { border-color: var(--danger); }
-  .oc-field-control[aria-invalid="true"]:focus { border-color: var(--danger); box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 15%, transparent); }
-  .dark .oc-field-control { background-color: color-mix(in srgb, var(--sidebar) 46%, var(--surface)); box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.36); }
-  .dark .oc-field-control:focus { background-color: color-mix(in srgb, var(--bg) 35%, var(--surface)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent); }
   .oc-badge-craft { box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 18%, transparent); }
   .dark .oc-badge-craft { box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 24%, transparent); }
   .oc-segmented-thumb { background-color: var(--surface); box-shadow: 0 1px 2px color-mix(in srgb, var(--fg) 8%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--fg) 7%, transparent); }
@@ -596,6 +590,13 @@ body { background: var(--bg); color: var(--fg); font-family: var(--font-sans); f
 @media (prefers-reduced-motion: reduce) {
   .tut-card:hover { transform: none; }
 }
+/* Clarvy Tactile Craft 输入框体系 */
+html{--f-bg:color-mix(in srgb,var(--fg) 3%,var(--bg));--f-bd:color-mix(in srgb,var(--border-control) 28%,transparent);--f-sh:inset 0 1px 1.5px color-mix(in srgb,var(--fg) 3.5%,transparent),0 1px 0 color-mix(in srgb,var(--surface) 70%,transparent);--f-hb:color-mix(in srgb,var(--fg) 1.6%,var(--surface));--f-hd:color-mix(in srgb,var(--fg) 22%,transparent);--f-fb:var(--surface);--f-fd:color-mix(in srgb,var(--accent) 78%,transparent);--f-fs:0 0 0 3px color-mix(in srgb,var(--accent) 13%,transparent),0 1px 2px color-mix(in srgb,var(--fg) 4%,transparent);--f-eb:color-mix(in srgb,var(--danger) 3.5%,var(--surface));--f-es:0 0 0 3px color-mix(in srgb,var(--danger) 14%,transparent);--f-db:color-mix(in srgb,var(--fg) 4.5%,var(--bg));--f-ph:color-mix(in srgb,var(--fg) 38%,transparent)}
+html.dark{--f-bg:color-mix(in srgb,var(--sidebar) 62%,var(--surface));--f-bd:color-mix(in srgb,var(--fg) 13%,transparent);--f-sh:inset 0 1px 2px rgba(0,0,0,.32),0 1px 0 rgba(255,255,255,.035);--f-hb:color-mix(in srgb,var(--sidebar) 46%,var(--surface));--f-fb:color-mix(in srgb,var(--elevated) 66%,var(--surface));--f-fs:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent),0 1px 2px rgba(0,0,0,.34);--f-eb:color-mix(in srgb,var(--danger) 8%,var(--surface));--f-es:0 0 0 3px color-mix(in srgb,var(--danger) 22%,transparent);--f-db:color-mix(in srgb,var(--sidebar) 76%,var(--surface));--f-ph:color-mix(in srgb,var(--fg) 36%,transparent)}
+.oc-field-control:where(:not(.border-transparent,.border-0,.border-none,.oc-surface-recessed)){background-color:var(--f-bg);border:1px solid var(--f-bd);box-shadow:var(--f-sh);transition:border-color .15s var(--ease-standard),box-shadow .18s var(--ease-standard),background-color .15s var(--ease-standard);&:is(:focus,:focus-within){background-color:var(--f-fb);border-color:var(--f-fd);box-shadow:var(--f-fs)}&[aria-invalid="true"]{background-color:var(--f-eb);border-color:color-mix(in srgb,var(--danger) 74%,transparent);&:is(:focus,:focus-within){background-color:var(--f-fb);border-color:var(--danger);box-shadow:var(--f-es)}}&:is(:disabled,[aria-disabled="true"]){background-color:var(--f-db);border-color:color-mix(in srgb,var(--fg) 9%,transparent);box-shadow:none;cursor:not-allowed}}
+@media (hover:hover){.oc-field-control:where(:not(.border-transparent,.border-0,.border-none,.oc-surface-recessed,:disabled,[aria-disabled="true"],:focus,:focus-within):hover){background-color:var(--f-hb);border-color:var(--f-hd)}}
+.oc-field-control::placeholder,.oc-field-control :where(input,textarea)::placeholder{color:var(--f-ph);font-size:.875rem;font-weight:400;opacity:1}
+:where(.oc-field-control) :where(input,textarea):not(.oc-field-control){background-color:transparent;box-shadow:none}
 .oc-manage-toolbar { border-bottom: 1px solid transparent; transition: border-color 120ms var(--ease-standard); }
 .oc-manage-toolbar[data-scrolled] { border-bottom-color: var(--color-border); }
 .oc-manage-panel select:not(form select):not(.oc-inline-select select) { height: 32px; border-color: transparent; background-color: var(--hover); padding-left: 10px; font-size: 13px; }

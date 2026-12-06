@@ -451,7 +451,7 @@ export function SeatPicker({
             onChange(Number.isFinite(n) ? n : lo);
           }}
           aria-label={label}
-          className="oc-field-control h-8 w-16 rounded-lg border border-border-control text-center text-title font-semibold tabular-nums text-fg outline-none [@media(hover:none)]:h-11"
+          className="oc-field-control h-8 w-16 rounded-lg border border-border-control/30 text-center text-title font-semibold tabular-nums text-fg outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 [@media(hover:none)]:h-11"
         />
         <button
           type="button"

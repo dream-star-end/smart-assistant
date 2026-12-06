@@ -226,7 +226,7 @@ function EditMemoryDrawer({
   const remove = useCallback(async () => {
     const ok = await confirm({
       title: `删除记忆「${title}」？`,
-      body: "删除后这条记忆将不再注入智能体上下文，且无法恢复。",
+      body: "删除后这条记忆将不再注入专家上下文，且无法恢复。",
       danger: true,
       confirmText: "确认删除",
     });
@@ -373,7 +373,7 @@ function EditMemoryDrawer({
                   </Button>
                 }
               >
-                {loadErr}（可能是智能体正在启动）。为避免覆盖服务端上的真实内容，加载成功前不能编辑。
+                {loadErr}（可能是专家正在启动）。为避免覆盖服务端上的真实内容，加载成功前不能编辑。
               </Alert>
             ) : (
               <div className="flex flex-col gap-4">
@@ -392,11 +392,11 @@ function EditMemoryDrawer({
                     tone="warning"
                     density="compact"
                     className="oc-callout oc-callout-warning rounded-xl"
-                    title="这条记忆在你编辑期间被智能体更新了"
+                    title="这条记忆在你编辑期间被专家更新了"
                   >
                     <p>你可以用自己的版本覆盖，或载入最新内容重新编辑。</p>
                     <Disclosure
-                      label="查看智能体写入的最新内容"
+                      label="查看专家写入的最新内容"
                       srLabel="服务端最新内容"
                       text={conflict.content}
                     />
@@ -454,7 +454,6 @@ function EditMemoryDrawer({
                         value={front.name}
                         onChange={(e) => setFront({ name: e.target.value })}
                         placeholder="例如：常用项目栈"
-                        className="oc-field-control"
                         autoComplete="off"
                       />
                     </Field>
@@ -464,8 +463,8 @@ function EditMemoryDrawer({
                         value={doc.body}
                         onChange={(e) => setBody(e.target.value)}
                         rows={8}
-                        placeholder="写下希望智能体长期记住的内容…"
-                        className="oc-field-control resize-y rounded-xl"
+                        placeholder="写下希望专家长期记住的内容…"
+                        className="resize-y"
                       />
                     </Field>
 
@@ -495,7 +494,6 @@ function EditMemoryDrawer({
                               value={front.description}
                               onChange={(e) => setFront({ description: e.target.value })}
                               placeholder="例如：涉及部署与代码规范时参考"
-                              className="oc-field-control"
                               autoComplete="off"
                             />
                           </Field>
@@ -798,7 +796,6 @@ function CreateMemoryDrawer({
                   value={front.name}
                   onChange={(e) => setFront({ name: e.target.value })}
                   placeholder="例如：常用部署与代码规范"
-                  className="oc-field-control"
                   autoComplete="off"
                 />
               </Field>
@@ -810,8 +807,8 @@ function CreateMemoryDrawer({
                   value={body}
                   onChange={(e) => setBody(e.target.value)}
                   rows={8}
-                  placeholder="写下希望智能体长期记住的习惯、规范或背景信息…"
-                  className="oc-field-control resize-y rounded-xl"
+                  placeholder="写下希望专家长期记住的习惯、规范或背景信息…"
+                  className="resize-y"
                 />
               </Field>
 
@@ -840,7 +837,6 @@ function CreateMemoryDrawer({
                         value={front.description}
                         onChange={(e) => setFront({ description: e.target.value })}
                         placeholder="例如：处理前端构建与测试时参考"
-                        className="oc-field-control"
                         autoComplete="off"
                       />
                     </Field>
@@ -874,7 +870,6 @@ function CreateMemoryDrawer({
                         value={customFile}
                         onChange={(e) => setCustomFile(e.target.value)}
                         placeholder="例如 user-preferences"
-                        className="oc-field-control"
                         autoComplete="off"
                         spellCheck={false}
                       />

@@ -109,12 +109,12 @@ export function formatSkillErrorMessage(
       return "技能正文或文件内容超出大小限制，请精简后重试。";
     }
 
-    // 8. 版本号与适用智能体
+    // 8. 版本号与适用专家
     if (/\binvalid version format\b/i.test(raw)) {
       return "版本号格式不正确，应为语义化版本（如 1.0.0）。";
     }
     if (/\bagentIds?\b/i.test(raw) && /\b(?:must|invalid|empty)\b/i.test(raw)) {
-      return "适用智能体配置无效，请重新选择后重试。";
+      return "适用专家配置无效，请重新选择后重试。";
     }
 
     // 9. 只读 / 平台内置保护

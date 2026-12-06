@@ -1,13 +1,13 @@
-import { Bot } from "lucide-react";
 import { useState } from "react";
 import type { AuthSession } from "../../lib/types";
-import { InlineSelect, PanelHeader, Tabs } from "../ui";
+import { PanelHeader, Tabs } from "../ui";
 import { IdentityManual, useIdentityManualAuthority } from "./IdentityManual";
 import { MemoryAboutMeTab } from "./MemoryAboutMeTab";
 import { MemoryListTab } from "./MemoryListTab";
 import {
   LeftoverBody,
   MemoryUsageSection,
+  UNIFIED_MEMORY_AGENT_ID,
   mergeMemoryAgentResources,
 } from "./MemoryShared";
 
@@ -52,35 +52,19 @@ export function UserProfileSection({
 export function MemoryPanel({
   auth,
   agentId,
-  agents,
 }: {
   auth: AuthSession;
   agentId: string;
-  agents: { id: string; name: string }[];
+  agents?: { id: string; name: string }[];
 }) {
-  const [selected, setSelected] = useState(agentId);
   const [tab, setTab] = useState<"core" | "profile" | "usage">("core");
   const manualAuthority = useIdentityManualAuthority(auth);
-  const resources = mergeMemoryAgentResources(agents, manualAuthority.projection?.profiles);
-  const effective = resources.some((a) => a.id === selected) ? selected : agentId;
-  const showPicker = resources.length > 1 && tab !== "profile";
 
   return (
     <div className="flex flex-col">
       <PanelHeader
         title="记忆"
-        hint="这些内容会作为智能体的长期记忆，在每次对话中生效。"
-        action={
-          showPicker ? (
-            <InlineSelect
-              icon={Bot}
-              aria-label="选择智能体"
-              value={effective}
-              onValueChange={setSelected}
-              options={resources.map((a) => ({ value: a.id, label: a.name }))}
-            />
-          ) : undefined
-        }
+        hint="这些内容会作为所有专家共享的长期记忆，在每次对话中生效。"
       />
       <div className="min-w-0 px-4 pt-1">
         <Tabs
@@ -107,15 +91,15 @@ export function MemoryPanel({
         {tab === "core" ? (
           <>
             <CoreMemorySection
-              key={`core:${effective}`}
+              key={`core:${UNIFIED_MEMORY_AGENT_ID}`}
               auth={auth}
-              agentId={effective}
+              agentId={UNIFIED_MEMORY_AGENT_ID}
               className="px-4"
             />
             <IdentityManual
-              key={`manual:${auth.snapshot().epoch}:${effective}`}
+              key={`manual:${auth.snapshot().epoch}:${agentId}`}
               auth={auth}
-              agentId={effective}
+              agentId={agentId}
               authority={manualAuthority}
             />
           </>
@@ -123,11 +107,15 @@ export function MemoryPanel({
           <UserProfileSection
             key="shared:user"
             auth={auth}
-            agentId={agentId}
+            agentId={UNIFIED_MEMORY_AGENT_ID}
             className="px-4"
           />
         ) : (
-          <MemoryUsageSection key={`usage:${effective}`} auth={auth} agentId={effective} />
+          <MemoryUsageSection
+            key={`usage:${UNIFIED_MEMORY_AGENT_ID}`}
+            auth={auth}
+            agentId={UNIFIED_MEMORY_AGENT_ID}
+          />
         )}
       </div>
     </div>

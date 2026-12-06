@@ -399,7 +399,7 @@ export function SkillsPanel({
           <EmptyState
             icon={Sparkles}
             title="还没有技能"
-            hint="技能是智能体可以反复用的做事方法。做完一件事后，对它说「把这个流程存成技能」就会自动存下来；也可以现在就在对话里做一个，或从市场装现成的。"
+            hint="技能是专家可以反复用的做事方法。做完一件事后，对它说「把这个流程存成技能」就会自动存下来；也可以现在就在对话里做一个，或从市场装现成的。"
             action={
               onAskInChat || onOpenMarketplace || isWorkspace ? (
                 <div className="flex flex-wrap items-center gap-2">

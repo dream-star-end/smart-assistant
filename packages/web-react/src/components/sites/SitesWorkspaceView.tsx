@@ -939,7 +939,7 @@ export function SitesWorkspaceView({
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="搜索网站…"
                 aria-label="搜索网站"
-                className="h-8 w-full rounded-lg border border-border bg-surface pl-8 pr-7 text-body text-fg outline-none transition-colors placeholder:text-faint hover:border-border-strong focus:border-border-strong focus-visible:ring-2 focus-visible:ring-ring"
+                className="oc-field-control h-8 w-full rounded-lg border border-border-control/30 pl-8 pr-7 text-body text-fg outline-none placeholder:text-fg/40 focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20"
               />
               {query && (
                 <button
@@ -1034,7 +1034,7 @@ export function SitesWorkspaceView({
               onChange={(e) => setQuery(e.target.value)}
               placeholder="搜索网站名称或域名…"
               aria-label="移动端搜索网站"
-              className="h-10 w-full rounded-xl border border-border bg-surface pl-9 pr-9 text-base text-fg outline-none transition-colors placeholder:text-faint focus:border-border-strong focus-visible:ring-2 focus-visible:ring-ring"
+              className="oc-field-control h-10 w-full rounded-xl border border-border-control/30 pl-9 pr-9 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20"
             />
             {query && (
               <button
