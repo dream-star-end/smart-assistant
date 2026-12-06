@@ -6,7 +6,6 @@ import {
   Plug,
   Plus,
   Rocket,
-  Search,
   SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
@@ -15,7 +14,6 @@ import {
   type ComponentType,
   useCallback,
   useEffect,
-  useRef,
   useState,
 } from "react";
 import type { PluginAiAssistMode } from "../../lib/chatCreateTemplates";
@@ -35,7 +33,9 @@ import {
   Tooltip,
   WorkspacePageShell,
 } from "../ui";
-import { WorkspaceActionMenuItem, WorkspaceSearchInput } from "./WorkspaceHeaderPrimitives";
+import { WorkspaceMobileSearchToggle, WorkspaceSearchBox } from "../ui/WorkspaceFilterBar";
+import { useWorkspaceSearchAndTabs } from "../ui/useWorkspaceSearchAndTabs";
+import { WorkspaceActionMenuItem } from "./WorkspaceHeaderPrimitives";
 
 const PLUGIN_WORKSPACE_AUTH_KEY = Symbol.for("openclaude.pluginsWorkspace.auth");
 
@@ -76,24 +76,29 @@ export function PluginsWorkspaceView({
   onRequireLogin,
   ConnectorsComponent,
 }: PluginsWorkspaceViewProps) {
-  const [search, setSearch] = useState("");
-  const [myPluginsView, setMyPluginsView] = useState(false);
+  const ws = useWorkspaceSearchAndTabs<string, "all">({
+    initialMineFilter: "all",
+    debounceMs: 0,
+  });
+  const myPluginsView = ws.subView === "mine";
   const [myPluginsCount, setMyPluginsCount] = useState(0);
-  const [mineSearchOpen, setMineSearchOpen] = useState(false);
-  const mineSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [aiAssistMode, setAiAssistMode] = useState<PluginAiAssistMode | null>(null);
   const [quickMcpModalOpen, setQuickMcpModalOpen] = useState(false);
   const [developerDrawerOpen, setDeveloperDrawerOpen] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
   const [detailHeaderSlot, setDetailHeaderSlot] = useState<HTMLDivElement | null>(null);
 
-  const handleMyPluginsViewChange = useCallback((next: boolean) => {
-    setMyPluginsView(next);
-    setMineSearchOpen(false);
-    if (!next) {
-      setSearch("");
-    }
-  }, []);
+  const handleMyPluginsViewChange = useCallback(
+    (next: boolean) => {
+      if (next) {
+        ws.setSubView("mine");
+        ws.closeMobileSearch();
+      } else {
+        ws.backToHome();
+      }
+    },
+    [ws.backToHome, ws.closeMobileSearch, ws.setSubView],
+  );
 
   const handleDetailHeaderSlotRef = useCallback(
     (node: HTMLDivElement | null) => {
@@ -225,35 +230,26 @@ export function PluginsWorkspaceView({
       headerRight={
         inMyPluginsHeader ? (
           <div className="flex items-center gap-2">
-            <WorkspaceSearchInput
-              value={search}
-              onChange={setSearch}
+            <WorkspaceSearchBox
+              value={ws.search}
+              onChange={ws.setSearch}
               placeholder="搜索我的插件"
               ariaLabel="搜索我的插件"
             />
             <div className="oc-skill-pill-bar">
               {renderAddMenu("mine")}
-              <span className="h-3.5 w-px bg-border sm:hidden" aria-hidden="true" />
-              <button
-                type="button"
-                aria-label="展开搜索"
-                aria-expanded={mineSearchOpen}
-                onClick={() => {
-                  setMineSearchOpen((v) => !v);
-                  setTimeout(() => mineSearchInputRef.current?.focus(), 0);
-                }}
-                className="inline-flex size-7 items-center justify-center rounded-full text-fg transition-colors hover:bg-hover sm:hidden"
-              >
-                <Search size={15} strokeWidth={1.9} aria-hidden="true" />
-              </button>
+              <WorkspaceMobileSearchToggle
+                open={ws.mobileSearchOpen}
+                onToggle={ws.toggleMobileSearch}
+              />
             </div>
           </div>
         ) : (
           <>
             {auth && (
-              <WorkspaceSearchInput
-                value={search}
-                onChange={setSearch}
+              <WorkspaceSearchBox
+                value={ws.search}
+                onChange={ws.setSearch}
                 placeholder="搜索插件"
                 ariaLabel="搜索插件"
               />
@@ -280,21 +276,21 @@ export function PluginsWorkspaceView({
     >
       {/* 移动端 <640px 独立全宽胶囊搜索框：首页常驻；「我的插件」按需点击 🔍 展开；详情态隐藏 */}
       {auth && !detailOpen && !myPluginsView && (
-        <WorkspaceSearchInput
+        <WorkspaceSearchBox
           variant="mobile"
-          value={search}
-          onChange={setSearch}
+          value={ws.search}
+          onChange={ws.setSearch}
           placeholder="搜索插件"
           ariaLabel="移动端搜索插件"
           clearAriaLabel="清空移动端搜索"
         />
       )}
-      {inMyPluginsHeader && mineSearchOpen && (
-        <WorkspaceSearchInput
+      {inMyPluginsHeader && ws.mobileSearchOpen && (
+        <WorkspaceSearchBox
           variant="mobile"
-          inputRef={mineSearchInputRef}
-          value={search}
-          onChange={setSearch}
+          inputRef={ws.mobileSearchInputRef}
+          value={ws.search}
+          onChange={ws.setSearch}
           placeholder="搜索我的插件"
           ariaLabel="移动端搜索我的插件"
           clearAriaLabel="清空移动端搜索"
@@ -321,17 +317,13 @@ export function PluginsWorkspaceView({
           <ConnectorsComponent
             auth={auth}
             layout="workspace"
-            externalSearch={search}
-            onExternalSearchChange={setSearch}
+            externalSearch={ws.search}
+            onExternalSearchChange={ws.setSearch}
             connectedOnly={myPluginsView}
             onConnectedOnlyChange={handleMyPluginsViewChange}
             hideMyPluginsHeader={true}
             onMyPluginsCountChange={setMyPluginsCount}
-            onResetExternalFilters={() => {
-              setSearch("");
-              setMineSearchOpen(false);
-              setMyPluginsView(false);
-            }}
+            onResetExternalFilters={ws.backToHome}
             autoAuthorizePluginSlug={autoAuthorizePluginSlug}
             onAutoAuthorizeConsumed={onAutoAuthorizeConsumed}
             onAskInChat={onAskInChat}
