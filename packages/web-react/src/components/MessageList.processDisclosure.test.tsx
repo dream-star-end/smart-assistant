@@ -3879,7 +3879,7 @@ describe("OCV5-1086 / OCV5-1092: 响应过程步骤条极简细线矢量图标",
       expect(svg?.innerHTML ?? "").not.toMatch(/#[0-9a-f]{3,6}/i);
     };
 
-    // 1) 运行态 running
+    // 1) 运行态 running（OCV5-1100：繁星闪烁星云动态星河粒子，零硬编码色值）
     renderList(
       [
         row("u-run", "user", "运行中任务", { status: "sent" }),
@@ -3894,9 +3894,15 @@ describe("OCV5-1086 / OCV5-1092: 响应过程步骤条极简细线矢量图标",
     );
     const liveGlyph = screen.getByTestId("process-glyph-live");
     const liveSvg = liveGlyph.querySelector('svg[data-solar-shell="running"]');
-    expectFineLineShellSvg(liveSvg, "running");
-    expect(liveSvg?.querySelector('circle[opacity="0.2"]')).not.toBeNull();
-    expect(liveSvg?.querySelector("path")).not.toBeNull();
+    expect(liveSvg).not.toBeNull();
+    expect(liveSvg?.getAttribute("data-galaxy-particles")).toBe("constellation");
+    expect(liveSvg?.getAttribute("class") ?? "").toContain("oc-shell-solar-icon");
+    expect(liveSvg?.getAttribute("class") ?? "").toContain("oc-shell-solar-running");
+    expect(liveSvg?.querySelector("linearGradient")).not.toBeNull();
+    expect(liveSvg?.querySelector("ellipse")).not.toBeNull();
+    expect(liveSvg?.querySelectorAll(".oc-gx-star")).toHaveLength(2);
+    expect(liveSvg?.querySelectorAll(".oc-gx-dot")).toHaveLength(8);
+    expect(liveSvg?.innerHTML ?? "").not.toMatch(/#[0-9a-f]{3,6}/i);
     cleanup();
 
     // 2) 完成态 done

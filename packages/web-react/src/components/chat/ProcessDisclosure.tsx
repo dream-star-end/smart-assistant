@@ -973,7 +973,7 @@ function ShellGlyph({ active, outcome }: { active: boolean; outcome: "done" | "s
   if (active) {
     return (
       <span aria-hidden data-testid="process-glyph-live" className="flex size-5 shrink-0 items-center justify-center">
-        <ProcessShellSolarIcon name="running" size={16} />
+        <ProcessShellSolarIcon name="running" size={18} />
       </span>
     );
   }

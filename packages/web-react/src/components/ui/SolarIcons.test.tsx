@@ -67,4 +67,11 @@ describe("SolarIcons (OCV5-1092 fine-line)", () => {
     expect(svg).toHaveClass("oc-solar-icon", "shrink-0", "custom-cls");
     expect(svg).not.toHaveClass("oc-solar-swarm");
   });
+
+  it("renders faceted geometric gem paths for subscription icon (OCV5-1100)", () => {
+    const { container } = render(<SolarIcon name="subscription" size={15} />);
+    const svg = container.querySelector('svg[data-solar-icon="subscription"]');
+    expect(svg).not.toBeNull();
+    expect(svg?.querySelectorAll("path")).toHaveLength(3);
+  });
 });

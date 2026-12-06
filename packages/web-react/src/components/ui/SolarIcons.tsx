@@ -78,8 +78,9 @@ const SOLAR_ICON_GLYPHS: Record<SolarIconName, ReactNode> = {
   experts: USERS_GLYPH,
   subscription: (
     <>
-      <path d="M5 16L3.5 7.5l4.8 3.9L12 5.5l3.7 5.9 4.8-3.9L19 16H5Z" />
-      <path d="M5.5 19.5h13" />
+      <path d="M6.6 4.8h10.8l3.1 4.7L12 19.6 3.5 9.5l3.1-4.7Z" />
+      <path d="M3.7 9.5h16.6" />
+      <path d="M9.4 9.5 12 19.6 14.6 9.5" strokeWidth="1.45" opacity="0.82" />
     </>
   ),
   quickAsk: (
