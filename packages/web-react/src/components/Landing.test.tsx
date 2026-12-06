@@ -107,7 +107,7 @@ describe('从简 Landing', () => {
       '产品演示',
       '核心能力',
       '工作场景',
-      '智能体',
+      '专家',
       '团队版',
     ])
 
@@ -256,7 +256,7 @@ describe('从简团队版', () => {
     expect(screen.getByText('成员与角色')).toBeInTheDocument()
     expect(screen.getByText('用量与发票')).toBeInTheDocument()
     expect(screen.getByText('组织级管理')).toBeInTheDocument()
-    expect(screen.getByText('增长项目 · 智能体协作')).toBeInTheDocument()
+    expect(screen.getByText('增长项目 · 专家协作')).toBeInTheDocument()
     expect(screen.queryByText(/折扣|优惠|9\s*折/)).toBeNull()
   })
 

@@ -21,7 +21,7 @@ describe("AgentScopePicker 幽灵 id", () => {
     const orphan = screen.getByTestId("agent-scope-orphan");
     expect(orphan).toHaveTextContent("已卸载 · ghost-ag…");
     expect(orphan.textContent).not.toContain("ghost-agent-removed");
-    fireEvent.click(screen.getByRole("button", { name: "移除已卸载的智能体 ghost-ag…" }));
+    fireEvent.click(screen.getByRole("button", { name: "移除已卸载的专家 ghost-ag…" }));
     expect(onChange).toHaveBeenCalledWith(["main"]);
     // 真实智能体照常可切换。
     expect(screen.getByRole("button", { name: /全能助手/ })).toHaveAttribute("aria-pressed", "true");

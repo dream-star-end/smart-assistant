@@ -6,7 +6,7 @@ import { createMemoryAuthSession } from "../lib/authSession";
 import type { AuthSession } from "../lib/types";
 import { CronPanel } from "./manage/CronPanel";
 import { UsageTab } from "./settings/UsageTab";
-import { ReviewPanel } from "./marketplace/ReviewPanel";
+import { ReviewPanel } from "../admin/pages/marketplace/ReviewPanel";
 
 const auth: AuthSession = createMemoryAuthSession(() => {}, "tok");
 

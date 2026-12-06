@@ -8,8 +8,7 @@ import { useEffect, useState } from 'react'
 import {
   AuthEpochStaleError,
   assertAuthResponseCurrent,
-  bearerHeaders,
-  callWithRefresh,
+  fetchAuthenticated,
 } from '../lib/api'
 import type { MediaKind, ProviderKindView, ProvidersView } from '../lib/studio/types'
 import type { AuthSession } from '../lib/types'
@@ -27,13 +26,7 @@ function cacheKey(auth: AuthSession): string {
 }
 
 async function fetchStudioProviders(auth: AuthSession): Promise<ProvidersView> {
-  const response = await callWithRefresh(auth, (token) =>
-    fetch('/api/studio/providers', {
-      credentials: 'include',
-      headers: bearerHeaders(token, false),
-    }),
-  )
-  assertAuthResponseCurrent(response)
+  const response = await fetchAuthenticated(auth, '/api/studio/providers')
   const value = (await response.json().catch(() => ({}))) as Record<string, unknown>
   assertAuthResponseCurrent(response)
   if (!response.ok) throw new Error(`HTTP ${response.status}`)

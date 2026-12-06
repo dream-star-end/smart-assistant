@@ -5,9 +5,7 @@ import {
   ApiError,
   api,
   apiErrorMessage,
-  bearerHeaders,
-  callWithRefresh,
-  jsonOrThrow,
+  fetchAuthenticatedJson,
 } from "../../lib/api";
 import type {
   ApiKeySummary,
@@ -97,11 +95,7 @@ type ApiKeyMessageAuditPage = {
  * 不必为一次性的查询在全局 api 对象上再挂两个方法。
  */
 async function getJson<T>(auth: AuthSession, path: string, signal?: AbortSignal): Promise<T> {
-  return jsonOrThrow<T>(
-    callWithRefresh(auth, (token) =>
-      fetch(path, { credentials: "include", headers: bearerHeaders(token), signal }),
-    ),
-  );
+  return fetchAuthenticatedJson<T>(auth, path, { signal });
 }
 
 /** 档位来源 → 中文(protocol 的 CursorEffortSource，含 0280 的 classifier)。 */

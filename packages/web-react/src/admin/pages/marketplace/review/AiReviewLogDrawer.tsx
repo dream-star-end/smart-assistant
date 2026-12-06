@@ -1,9 +1,9 @@
 import { ChevronRight, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
-import { api, apiErrorMessage } from "../../../lib/api";
-import type { AuthSession, MarketplaceAiReview } from "../../../lib/types";
-import { cn } from "../../../lib/utils";
-import { Alert, Badge, Button, Card, EmptyState, ListSkeleton, TimeAgo } from "../../ui";
+import { api, apiErrorMessage } from "../../../../lib/api";
+import type { AuthSession, MarketplaceAiReview } from "../../../../lib/types";
+import { cn } from "../../../../lib/utils";
+import { Alert, Badge, Button, Card, EmptyState, ListSkeleton, TimeAgo } from "../../../../components/ui";
 
 /**
  * AI 自动审批记录（默认折叠，展开时按需拉取）。

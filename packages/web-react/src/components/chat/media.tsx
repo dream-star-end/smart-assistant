@@ -9,6 +9,7 @@
 import { createContext, lazy, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, Download, FileText, PanelRightOpen, Pencil, RotateCcw, X } from "lucide-react";
 import type { MediaRef } from "../../lib/chat/frames";
+import { fetchSignedResource } from "../../lib/api/resourceFetch";
 import { classifyMediaRef, needsSignedSrc, type ResolvedMedia } from "../../lib/chat/media";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import { dispatchOpenInWorkbench } from "../../lib/workbenchOpen";
@@ -637,18 +638,9 @@ export function useSignedDownload(src: string | null, name: string) {
     setState({ phase: "downloading", loaded: 0, total: null });
     const sniff = fileCardSniffEnabled();
     try {
-      let url = await get();
-      if (!url) throw new Error("sign failed");
-      let res = await fetch(url, { signal: controller.signal });
-      let didResign = false;
-      if (res.status === 410 || res.status === 403) {
-        const resigned = await get({ forceResign: true });
-        if (resigned) {
-          didResign = true;
-          url = resigned;
-          res = await fetch(url, { signal: controller.signal });
-        }
-      }
+      const fetched = await fetchSignedResource(get, { signal: controller.signal });
+      if (!fetched) throw new Error("sign failed");
+      const { response: res, resigned: didResign, url } = fetched;
       if (sniff && didResign && res.ok) artifactDownloadFriction("RESIGN", "recovered", name);
       if (!res.ok) {
         if (sniff && didResign) artifactDownloadFriction("EXPIRED", "failed", name);

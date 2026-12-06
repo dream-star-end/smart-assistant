@@ -11,7 +11,7 @@ import type {
   MarketplaceRiskFlag,
   PublicModel,
 } from "../../lib/types";
-import { friendlyRiskFlags } from "../marketplace/riskFlags";
+import { friendlyRiskFlags } from "../../lib/riskFlags";
 import {
   Alert,
   Badge,

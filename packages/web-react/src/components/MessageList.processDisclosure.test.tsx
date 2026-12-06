@@ -3282,7 +3282,7 @@ test("U6 委派多子任务在过程总览、分组折叠行与 TeamPanel 步骤
   const step = screen.getAllByTestId("process-step-row").find((node) => (node.textContent ?? "").includes("委派给"))!;
   expect(step).toHaveTextContent("委派给 research-assistant（3 个子任务）");
   fireEvent.click(within(step).getAllByRole("button")[0]!);
-  expect(step).toHaveTextContent("3 个智能体");
+  expect(step).toHaveTextContent("3 个专家");
 
   const fanoutCall = row("df", "tool", "并行委派", {
     ...owner,

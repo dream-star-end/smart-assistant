@@ -10,7 +10,6 @@ import { CronPanel } from '../../src/components/manage/CronPanel'
 import { MemoryUsageSection } from '../../src/components/manage/MemoryShared'
 import { type MemoryWorkspaceTab, MemoryWorkspaceView } from '../../src/components/manage/MemoryWorkspaceView'
 import { PluginsWorkspaceView } from '../../src/components/manage/PluginsWorkspaceView'
-import { ProjectAssetsManagePanel } from '../../src/components/manage/ProjectAssetsManagePanel'
 import { SkillEditor, type WorkbenchTab } from '../../src/components/manage/SkillEditor'
 import { SkillsWorkspaceView } from '../../src/components/manage/SkillsWorkspaceView'
 import { ConnectorsTab } from '../../src/components/settings/ConnectorsTab'
@@ -1296,7 +1295,6 @@ export const manageAuditScenes: Scene[] = [
         BOARD_WORK,
         // 这两块在真实壳里挂在核心记忆列表之后（定高壳内要滚一屏才看得到），这里裸铺出来。
         <div className="mx-auto max-w-2xl bg-surface p-4 text-fg">
-          <ProjectAssetsManagePanel auth={auth} />
           <AgentProjectPreview auth={auth} agentId="main" />
         </div>,
       ),

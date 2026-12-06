@@ -1,7 +1,7 @@
 import { Check, X } from "lucide-react";
-import type { MarketplacePending } from "../../../lib/types";
-import { cn } from "../../../lib/utils";
-import { Badge, Button, Checkbox, TimeAgo } from "../../ui";
+import type { MarketplacePending } from "../../../../lib/types";
+import { cn } from "../../../../lib/utils";
+import { Badge, Button, Checkbox, TimeAgo } from "../../../../components/ui";
 import { kindLabel, queueStatusChip, waitedDays } from "./types";
 
 /**

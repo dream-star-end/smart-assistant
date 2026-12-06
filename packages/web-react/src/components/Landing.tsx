@@ -56,7 +56,7 @@ const NAV_LINKS = [
   { href: '#demo', label: '产品演示' },
   { href: '#capabilities', label: '核心能力' },
   { href: '#scenarios', label: '工作场景' },
-  { href: '#agents', label: '智能体' },
+  { href: '#agents', label: '专家' },
   { href: '#enterprise', label: '团队版' },
 ] as const
 
@@ -147,7 +147,7 @@ const WORKFLOW_STEPS = [
     n: '03',
     icon: Network,
     title: '调度执行',
-    body: '调用合适的模型、智能体、工具与浏览器持续推进。',
+    body: '调用合适的模型、专家、工具与浏览器持续推进。',
   },
   {
     n: '04',
@@ -162,7 +162,7 @@ const CAPABILITIES = [
     icon: Users,
     eyebrow: 'MULTI-AGENT',
     title: '一个人发令，整支团队协作',
-    body: '研究、写作、设计、开发等专业智能体按需协同。你只对目标负责，从简负责组织过程。',
+    body: '研究、写作、设计、开发等专家按需协同。你只对目标负责，从简负责组织过程。',
     tags: ['自动拆分', '并行执行', '结果汇总'],
   },
   {
@@ -327,7 +327,7 @@ function HeroPrompt({ onStart }: { onStart: (prompt?: string) => void }) {
           <span className="inline-flex min-w-0 items-center gap-1.5 truncate pl-2 text-[12px] text-faint">
             <Sparkles size={13} className="shrink-0 text-accent" aria-hidden />
             <span className="truncate">
-              自动选择模型与智能体<span className="hidden sm:inline"> · 登录后不会自动发送</span>
+              自动选择模型与专家<span className="hidden sm:inline"> · 登录后不会自动发送</span>
             </span>
           </span>
           <Button
@@ -412,7 +412,7 @@ function OrbitIllustration() {
           className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full border border-border-strong bg-elevated px-3 py-1 text-[12px] font-medium text-fg shadow-soft"
           style={{ left: `${n.x}%`, top: `${n.y}%` }}
         >
-          {n.label}智能体
+          {n.label}专家
         </span>
       ))}
     </div>
@@ -494,9 +494,9 @@ function EnterpriseSection({ onCreateOrg }: { onCreateOrg: () => void }) {
   }, [])
 
   const members = [
-    { name: '市场研究', role: '调研智能体', value: 78 },
-    { name: '产品方案', role: '产品智能体', value: 62 },
-    { name: '交付检查', role: '审查智能体', value: 46 },
+    { name: '市场研究', role: '调研专家', value: 78 },
+    { name: '产品方案', role: '产品专家', value: 62 },
+    { name: '交付检查', role: '审查专家', value: 46 },
   ] as const
 
   return (
@@ -554,7 +554,7 @@ function EnterpriseSection({ onCreateOrg }: { onCreateOrg: () => void }) {
                   Team workspace
                 </div>
                 <h3 className="mt-1 text-[18px] font-semibold text-fg">
-                  增长项目 · 智能体协作
+                  增长项目 · 专家协作
                 </h3>
               </div>
               <span className="rounded-full border border-accent/25 bg-accent-soft px-2.5 py-1 text-[11px] font-medium text-accent">
@@ -739,13 +739,13 @@ export function Landing(props: {
               让复杂，<span className="congjian-hero-word">从简。</span>
             </h1>
             <p className="mx-auto mt-6 max-w-2xl text-pretty text-[17px] leading-7 text-muted md:text-[19px] md:leading-8 animate-in">
-              说出你的目标。从简拆解任务、调动模型与智能体、用工具持续执行，直到交回能直接用的文档、表格、演示和代码。
+              说出你的目标。从简拆解任务、调动模型与专家、用工具持续执行，直到交回能直接用的文档、表格、演示和代码。
             </p>
 
             <HeroPrompt onStart={onStart} />
 
             <div className="mx-auto mt-8 flex max-w-3xl flex-wrap items-center justify-center gap-x-6 gap-y-2 text-[12.5px] text-faint">
-              {['多模型按任务切换', '智能体协同执行', '过程持续可追踪', '成果直接可使用'].map(
+              {['多模型按任务切换', '专家协同执行', '过程持续可追踪', '成果直接可使用'].map(
                 (item) => (
                   <span key={item} className="inline-flex items-center gap-1.5">
                     <Check size={13} className="text-accent" /> {item}
@@ -998,7 +998,7 @@ export function Landing(props: {
             <div className="grid gap-12 lg:grid-cols-[0.85fr_1.15fr] lg:items-center">
               <div>
                 <span className="congjian-kicker">
-                  <Puzzle size={14} /> 智能体与技能
+                  <Puzzle size={14} /> 专家与技能
                 </span>
                 <h2 className="mt-5 text-[34px] font-semibold leading-[1.12] tracking-[-0.02em] md:text-[50px]">
                   一个入口，
@@ -1006,7 +1006,7 @@ export function Landing(props: {
                   调动整支 AI 团队。
                 </h2>
                 <p className="mt-5 max-w-xl text-[16px] leading-7 text-muted">
-                  默认从一位全能助手开始。遇到专业任务，再从市场安装智能体与技能；每一种能力都围绕同一个目标协同，而不是散落在不同工具里。
+                  默认从一位全能助手开始。遇到专业任务，再从市场安装专家与技能；每一种能力都围绕同一个目标协同，而不是散落在不同工具里。
                 </p>
                 <Button
                   variant="secondary"

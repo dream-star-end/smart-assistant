@@ -279,7 +279,7 @@ export function PreferencesTab({
       : ''
   const effortDisabled = models.length > 0 && effortOptions.length === 0
   const modelOptions = [
-    { value: '', label: '跟随智能体默认' },
+    { value: '', label: '跟随专家默认' },
     ...(prefs.default_model && !models.some((m) => m.id === prefs.default_model)
       ? [{ value: prefs.default_model, label: prefs.default_model }]
       : []),

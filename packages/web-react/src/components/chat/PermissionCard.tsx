@@ -620,7 +620,7 @@ function PendingApprovalBar({
       data-request-id={requestId} className="cursor-pointer" onClick={onReopen}
       action={<Button size="sm" variant="secondary">打开</Button>}>
       {/* 正文不再重复按钮字样「· 打开」(PC-11)。 */}
-      {count > 1 ? `智能体在等你确认 · 共 ${count} 项待处理` : "智能体在等你确认"}
+      {count > 1 ? `专家在等你确认 · 共 ${count} 项待处理` : "专家在等你确认"}
     </Alert>
   );
   const slot = typeof document !== "undefined" ? document.getElementById("pending-approval-bar-slot") : null;
@@ -785,7 +785,7 @@ function GenericPermissionModal({
       onOpenChange={onOpenChange}
       mobile="sheet"
       title="工具权限请求"
-      description="智能体请求执行以下工具，请确认是否允许。"
+      description="专家请求执行以下工具，请确认是否允许。"
       footer={
         <>
           <Button

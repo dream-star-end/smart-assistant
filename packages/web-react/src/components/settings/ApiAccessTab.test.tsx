@@ -43,12 +43,14 @@ vi.mock("../../lib/api", () => {
       getPublicModels: vi.fn(),
     },
     apiErrorMessage: (_e: unknown, fallback: string) => fallback,
-    // 最近明细分页 / 请求审计走的是裸 fetch + 统一鉴权三件套(与 MediaTaskCenter 同一先例)。
+    // 最近明细分页 / 请求审计走统一 F1 fetchAuthenticatedJson。
     // 这里保留真实语义、只把身份围栏与刷新重放拿掉,断言才能落在**实际请求 URL** 上。
-    bearerHeaders: (t: string) => ({ Authorization: `Bearer ${t}` }),
-    callWithRefresh: (_a: unknown, make: (t: string) => Promise<Response>) => make("t"),
-    jsonOrThrow: async (p: Promise<Response> | Response) => {
-      const res = await p;
+    fetchAuthenticatedJson: async (_a: unknown, path: string, init?: RequestInit) => {
+      const res = await fetch(path, {
+        ...init,
+        credentials: "include",
+        headers: { Authorization: "Bearer t", ...init?.headers },
+      });
       if (!res.ok) throw new ApiError({ status: res.status, message: `HTTP ${res.status}` });
       return res.json();
     },

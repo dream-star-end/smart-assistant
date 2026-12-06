@@ -10,8 +10,8 @@ import {
   Users,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { FeaturedPanel } from "../../../components/marketplace/FeaturedPanel";
-import { ReviewPanel } from "../../../components/marketplace/ReviewPanel";
+import { FeaturedPanel } from "./FeaturedPanel";
+import { ReviewPanel } from "./ReviewPanel";
 import { Alert, Badge, Tabs } from "../../../components/ui";
 import { type Column, DataTable, PageHeader, SelectFilter, StatCard, StatCardRow } from "../../components";
 import { adminSession } from "../../auth";

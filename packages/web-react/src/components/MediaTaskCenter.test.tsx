@@ -5,9 +5,12 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { createMemoryAuthSession } from '../lib/authSession'
 
 vi.mock('../lib/api', () => ({
-  callWithRefresh: async (_auth: unknown, call: (token: string) => Promise<Response>) =>
-    call('token'),
-  bearerHeaders: () => ({ Authorization: 'Bearer token' }),
+  fetchAuthenticated: async (_auth: unknown, path: string, init?: RequestInit) =>
+    fetch(path, {
+      ...init,
+      credentials: 'include',
+      headers: { Authorization: 'Bearer token', ...init?.headers },
+    }),
   assertAuthResponseCurrent: () => {},
 }))
 

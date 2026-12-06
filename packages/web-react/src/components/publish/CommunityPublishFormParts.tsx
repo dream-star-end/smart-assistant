@@ -16,7 +16,7 @@ import {
   USE_CASE_MIN_LEN,
 } from "../../lib/marketplace";
 import type { MarketplaceKind, MarketplacePublishResult } from "../../lib/types";
-import type { FriendlyFlag } from "../marketplace/riskFlags";
+import type { FriendlyFlag } from "../../lib/riskFlags";
 import {
   Alert,
   Badge,

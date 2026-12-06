@@ -1,3 +1,4 @@
+import { fetchSignedResource } from "../../lib/api/resourceFetch";
 import type { ResolveSignedSrc } from "../../lib/chat/imageBytes";
 import type { ProjectAsset } from "../../lib/types";
 import { extOf, outputKind } from "./projectHomeModel";
@@ -160,16 +161,9 @@ export async function fetchSignedCapped(
   const { signal, truncate = false } = opts;
   const init: RequestInit = { signal };
   if (truncate) init.headers = { Range: `bytes=0-${cap - 1}` };
-  let url = await get();
-  if (!url) throw new Error("签名失败");
-  let res = await fetch(url, init);
-  if (res.status === 403 || res.status === 410) {
-    const resigned = await get({ forceResign: true });
-    if (resigned) {
-      url = resigned;
-      res = await fetch(url, init);
-    }
-  }
+  const fetched = await fetchSignedResource(get, init);
+  if (!fetched) throw new Error("签名失败");
+  const { response: res } = fetched;
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const type = res.headers.get("content-type") || "application/octet-stream";
   const declared = Number(res.headers.get("content-length")) || null;

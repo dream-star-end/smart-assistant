@@ -13,8 +13,8 @@ export const LEDGER_REASON_LABEL: Record<string, string> = {
   topup_test: "测试充值",
   // 写侧真实 reason(credit_ledger CHECK)。chat 是对话扣费的唯一写法(proxyBilling spendTwoBucket)。
   chat: "对话扣费",
-  agent_chat: "智能体对话扣费",
-  agent_subscription: "智能体订阅",
+  agent_chat: "专家对话扣费",
+  agent_subscription: "专家订阅",
   admin_adjust: "人工调整",
   minimax_media: "媒体生成",
   image_generation: "图片生成",
@@ -27,7 +27,7 @@ export const LEDGER_REASON_LABEL: Record<string, string> = {
   monthly_grant: "月度额度",
   subscription: "订阅额度到账",
   subscription_expire: "周期额度结清",
-  agent_open: "开通智能体",
+  agent_open: "开通专家",
   muse_media: "Muse 图片/视频",
 };
 

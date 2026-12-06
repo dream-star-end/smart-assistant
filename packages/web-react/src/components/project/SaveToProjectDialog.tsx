@@ -271,7 +271,7 @@ function SkillForm({ request, guard, onClose, onOutcome }: FormProps) {
               className="font-mono"
             />
           </Field>
-          <Field label="什么时候用" required hint="一句话说明，智能体靠它判断要不要用这个技能。" error={descriptionError ?? undefined}>
+          <Field label="什么时候用" required hint="一句话说明，专家靠它判断要不要用这个技能。" error={descriptionError ?? undefined}>
             <Input value={description} onChange={(e) => setDescription(e.target.value)} autoComplete="off" />
           </Field>
         </div>

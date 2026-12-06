@@ -1,8 +1,8 @@
 import { ShieldX } from "lucide-react";
 import { useEffect, useState } from "react";
-import { api, apiErrorMessage } from "../../../lib/api";
-import type { AuthSession, MarketplaceCard } from "../../../lib/types";
-import { Alert, Button, Field, Input, Modal, useConfirm } from "../../ui";
+import { api, apiErrorMessage } from "../../../../lib/api";
+import type { AuthSession, MarketplaceCard } from "../../../../lib/types";
+import { Alert, Button, Field, Input, Modal, useConfirm } from "../../../../components/ui";
 
 /**
  * 高危「紧急下架已上架条目（kill-switch）」独立安全确认弹窗：

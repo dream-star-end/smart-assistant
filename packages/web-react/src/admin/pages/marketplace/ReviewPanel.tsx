@@ -1,8 +1,8 @@
 import { Inbox, RefreshCw, Search, ShieldCheck, ShieldX } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, apiErrorMessage } from "../../lib/api";
-import type { AuthSession, MarketplacePending } from "../../lib/types";
-import { cn } from "../../lib/utils";
+import { api, apiErrorMessage } from "../../../lib/api";
+import type { AuthSession, MarketplacePending } from "../../../lib/types";
+import { cn } from "../../../lib/utils";
 import {
   Alert,
   Badge,
@@ -13,7 +13,7 @@ import {
   SegmentedControl,
   useConfirm,
   useToast,
-} from "../ui";
+} from "../../../components/ui";
 import { AiReviewLogDrawer } from "./review/AiReviewLogDrawer";
 import { EmergencyRevokeModal } from "./review/EmergencyRevokeModal";
 import { useRejectReasonPrompt } from "./review/RejectReasonModal";

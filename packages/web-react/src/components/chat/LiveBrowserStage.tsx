@@ -903,7 +903,7 @@ export function LiveBrowserStage({
         const reasonSuffix = state?.reason ? `（${state.reason}）` : "";
         toast(
           state?.agentBusy && !running
-            ? `同智能体其他后台任务正在使用浏览器，已自动切回观看模式${reasonSuffix}`
+            ? `同专家其他后台任务正在使用浏览器，已自动切回观看模式${reasonSuffix}`
             : `助手已接管浏览器，已自动切回观看模式${reasonSuffix}`,
           "info",
         );

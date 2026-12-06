@@ -1,4 +1,4 @@
-import type { MarketplaceRiskFlag } from "../../lib/types";
+import type { MarketplaceRiskFlag } from "./types";
 
 /**
  * 把后端静态扫描器(skillScanner)的 RiskFlag 翻译成用户能懂的中文提示。

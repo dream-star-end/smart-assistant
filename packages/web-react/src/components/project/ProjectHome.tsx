@@ -831,7 +831,7 @@ function OverviewTab({
           <Skeleton className="h-16 w-full rounded-2xl" />
         ) : latestOutputs.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-border/80 bg-surface/50 px-4 py-5 text-center text-meta text-muted">
-            还没有产出。智能体在这个项目的会话里生成的文件会出现在这里。
+            还没有产出。专家在这个项目的会话里生成的文件会出现在这里。
           </div>
         ) : (
           <div className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/75 bg-surface px-1.5 py-1">
@@ -1112,7 +1112,7 @@ function OutputsTab({
       <EmptyState
         icon={Sparkles}
         title="还没有产出"
-        hint="在这个项目的会话里让智能体写文档、做表格或生成图片，产出的文件会自动收在这里。"
+        hint="在这个项目的会话里让专家写文档、做表格或生成图片，产出的文件会自动收在这里。"
       />
     );
   }
