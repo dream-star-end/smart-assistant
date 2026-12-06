@@ -26,25 +26,39 @@
         // theme-color 两个分支都写,与 useTheme.ts 的 THEME_COLOR 取同一对值(useTheme.test 钉住):
         // 静态默认值是营销页黑 #090a08,原先只在 dark 时改写,浅色用户直接进工作区时状态栏先黑后白。
         var tc = document.querySelector('meta[name="theme-color"]');
-        if (tc) tc.setAttribute("content", dark ? "#0c0c11" : "#fafafb");
+        if (tc) tc.setAttribute("content", dark ? "#161618" : "#f8f8f7");
       } catch (e) {}
     </script>
-    <!-- OCV5-421 首屏占位:JS 还没下载完时(弱网实测 40KB/s 下 30 秒以上)#root 是空的,只有一片空白。
-         居中转圈;距导航开始满 4 秒才淡入「网络较慢，正在加载…」(见 #root 后的小脚本),正常网络下 React 挂载前看不到文字。
-         React 首次渲染会替换 #root 的内容;生产构建里 React 等主样式表就绪才挂载(OCV5-422),之前一直是这个占位。
-         占位只用这里的内联样式。颜色与 styles.css 的 --bg / --faint 一致。 -->
+    <!-- OCV5-421 / OCV5-1087 首屏占位:JS 与主样式表就绪前的零跳变静态启动页,与 React BootSplash 像素级对齐。
+         距导航开始满 4 秒淡入「网络较慢，正在加载…」(见 #root 后的小脚本),正常网络下不可见。 -->
     <style>
-      .oc-boot{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:#fafafb;color:#64646f;font:13px/1.5 system-ui,-apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif}
-      html.dark .oc-boot{background:#0c0c11;color:#92929b}
-      .oc-boot-spin{width:20px;height:20px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;opacity:.75;animation:oc-boot-spin .8s linear infinite}
-      .oc-boot-hint{margin:0;opacity:0;animation:oc-boot-in .4s ease 4s forwards}
-      @keyframes oc-boot-spin{to{transform:rotate(360deg)}}
+      .oc-boot{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:0 24px;background:#f8f8f7;color:#595957;user-select:none;-webkit-user-select:none;font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei","HarmonyOS Sans SC","Noto Sans SC",sans-serif;-webkit-font-smoothing:antialiased}
+      html.dark .oc-boot{background:#161618;color:#929290}
+      .oc-boot-core{display:flex;flex-direction:column;align-items:center;padding-bottom:6vh}
+      .oc-boot-emblem{display:grid;place-items:center;width:56px;height:56px;border-radius:16px;background:#0a0b09;color:#c7ff64;box-shadow:inset 0 0 0 1px rgba(255,255,255,.1),0 1px 2px rgba(26,26,26,.1),0 8px 20px -8px rgba(26,26,26,.22)}
+      html.dark .oc-boot-emblem{background:#1e1e21;border:1px solid rgba(255,255,255,.15);box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 10px 24px -10px rgba(0,0,0,.82)}
+      .oc-boot-svg{width:36px;height:36px;display:block}
+      .oc-boot-lockup{display:flex;flex-direction:column;align-items:center;margin-top:20px;text-align:center}
+      .oc-boot-name{font-size:18px;font-weight:600;line-height:1;letter-spacing:.16em;padding-left:.16em;color:#1a1a1a}
+      html.dark .oc-boot-name{color:#f5f5f4}
+      .oc-boot-en{margin-top:8px;font-size:10px;font-weight:500;line-height:1;letter-spacing:.32em;padding-left:.32em;text-transform:uppercase;color:#595957}
+      html.dark .oc-boot-en{color:#929290}
+      .oc-boot-track{position:relative;width:112px;height:2.5px;margin-top:28px;overflow:hidden;border-radius:999px;background:rgba(26,26,26,.1)}
+      html.dark .oc-boot-track{background:rgba(245,245,244,.12)}
+      .oc-boot-rail{position:absolute;inset-block:0;left:0;width:38%;border-radius:999px;background:rgba(26,26,26,.78);transform:translateX(0%);animation:oc-boot-rail-sweep 1.7s cubic-bezier(.65,0,.35,1) infinite}
+      html.dark .oc-boot-rail{background:rgba(245,245,244,.84)}
+      .oc-boot-slot{margin-top:16px;min-height:56px;display:flex;flex-direction:column;align-items:center}
+      .oc-boot-hint{margin:0;font-size:12px;line-height:1.5;color:#595957;opacity:0;animation:oc-boot-in .4s ease 4s forwards}
+      html.dark .oc-boot-hint{color:#929290}
+      .oc-boot-tag{position:absolute;left:0;right:0;bottom:max(2rem,calc(env(safe-area-inset-bottom,0px) + 1.25rem));margin:0;text-align:center;font-size:11px;line-height:1.45;letter-spacing:.2em;padding-left:.2em;color:#595957;opacity:.65;pointer-events:none}
+      html.dark .oc-boot-tag{color:#929290}
+      @keyframes oc-boot-rail-sweep{0%,100%{transform:translateX(0%) scaleX(.72);transform-origin:left center}25%{transform:translateX(76%) scaleX(1.12);transform-origin:center}50%{transform:translateX(163%) scaleX(.72);transform-origin:right center}75%{transform:translateX(76%) scaleX(1.12);transform-origin:center}}
       @keyframes oc-boot-in{to{opacity:1}}
-      @media (prefers-reduced-motion:reduce){.oc-boot-spin{animation-duration:2.4s}.oc-boot-hint{animation-duration:0s}}
+      @media (prefers-reduced-motion:reduce){.oc-boot-rail{animation:none;transform:translateX(82%)}.oc-boot-hint{animation-duration:0s}}
     </style>
   </head>
   <body>
-    <div id="root"><div class="oc-boot" role="status" aria-live="polite"><span class="oc-boot-spin" aria-hidden="true"></span><p class="oc-boot-hint">网络较慢，正在加载…</p></div></div>
+    <div id="root"><div class="oc-boot" role="status" aria-live="polite" aria-label="从简正在加载"><div class="oc-boot-core"><div class="oc-boot-emblem" aria-hidden="true"><svg class="oc-boot-svg" viewBox="48 48 416 416" fill="none" aria-hidden="true"><path d="M188 132c0 88-30 172-88 244" stroke="currentColor" stroke-width="48" stroke-linecap="round"/><path d="M278 132c0 92 44 176 134 244" stroke="currentColor" stroke-width="48" stroke-linecap="round"/><circle cx="246" cy="262" r="24" fill="currentColor"/></svg></div><div class="oc-boot-lockup"><span class="oc-boot-name">从简</span><span class="oc-boot-en">CLARVY</span></div><div class="oc-boot-track" aria-hidden="true"><span class="oc-boot-rail"></span></div><div class="oc-boot-slot"><p class="oc-boot-hint">网络较慢，正在加载…</p></div></div><p class="oc-boot-tag" aria-hidden="true">让复杂，从简。</p></div></div>
     <script>
       // 把提示的 4 秒延迟改成「距导航开始满 4 秒」,而不是从首次绘制算起。生产构建的主样式表已不阻塞绘制
       // (OCV5-422,vite.config.ts nonBlockingEntryCss),首帧通常就在 HTML 到达后;HTML 本身很慢时仍按导航算。

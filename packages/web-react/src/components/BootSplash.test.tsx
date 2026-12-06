@@ -55,3 +55,14 @@ test("OCV5-967: BootSplash 不渲染发光光球、漂浮动画、呼吸光晕�
   expect(container.querySelector(".oc-breathe-aura")).toBeNull();
   expect(container.querySelector(".oc-shimmer-sheen")).toBeNull();
 });
+
+test("OCV5-1087: BootSplash 采用无卡片品牌徽标与发丝进度轨，并保留品牌字标与落款", () => {
+  start = Date.now();
+  const { container } = render(<BootSplash />);
+  expect(container.querySelector(".oc-surface-card")).toBeNull();
+  expect(container.querySelector(".oc-boot-emblem svg")).not.toBeNull();
+  expect(container.querySelector(".oc-boot-track .oc-boot-rail")).not.toBeNull();
+  expect(screen.getByText("从简")).toBeInTheDocument();
+  expect(screen.getByText("Clarvy")).toBeInTheDocument();
+  expect(screen.getByText("让复杂，从简。")).toBeInTheDocument();
+});

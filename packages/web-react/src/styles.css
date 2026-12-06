@@ -401,6 +401,13 @@ body { background: var(--bg); color: var(--fg); font-family: var(--font-sans); f
   .oc-progress-fill { box-shadow: none; }
   .oc-indeterminate-bar { position: relative; overflow: hidden; background-color: color-mix(in srgb, var(--accent) 16%, transparent); }
   .oc-indeterminate-bar::after { content: ""; position: absolute; inset-block: 0; left: 0; width: 42%; border-radius: inherit; background: linear-gradient( 90deg, transparent 0%, color-mix(in srgb, var(--accent) 85%, transparent) 30%, var(--accent) 55%, color-mix(in srgb, var(--accent) 85%, transparent) 78%, transparent 100% ); transform: translateX(68%); pointer-events: none; }
+  /* OCV5-1087: 启动加载页（BootSplash）无卡片建筑感徽标与发丝进度轨（严格零裸色、零发光/漂浮/呼吸光晕） */
+  .oc-boot-emblem { background-color: var(--color-brand-fg); color: var(--color-brand); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--surface) 10%, transparent), 0 1px 2px color-mix(in srgb, var(--fg) 10%, transparent), 0 8px 20px -8px color-mix(in srgb, var(--fg) 22%, transparent); }
+  .dark .oc-boot-emblem { background-color: var(--surface); color: var(--color-brand); border: 1px solid var(--border-strong); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--fg) 7%, transparent), 0 10px 24px -10px color-mix(in srgb, var(--code) 82%, transparent); }
+  .oc-boot-track { position: relative; width: 7rem; height: 2.5px; overflow: hidden; border-radius: 999px; background-color: color-mix(in srgb, var(--fg) 10%, transparent); }
+  .dark .oc-boot-track { background-color: color-mix(in srgb, var(--fg) 12%, transparent); }
+  .oc-boot-rail { position: absolute; inset-block: 0; left: 0; width: 38%; border-radius: 999px; background-color: color-mix(in srgb, var(--fg) 78%, transparent); transform: translateX(82%); }
+  .dark .oc-boot-rail { background-color: color-mix(in srgb, var(--fg) 84%, transparent); }
   .oc-toast-card { box-shadow: var(--shadow-pop); }
   .dark .oc-toast-card { box-shadow: var(--shadow-pop); }
   .oc-switch-track { box-shadow: inset 0 1px 2px color-mix(in srgb, var(--fg) 14%, transparent); }
@@ -433,6 +440,7 @@ body { background: var(--bg); color: var(--fg); font-family: var(--font-sans); f
     .oc-stagger-in { animation: oc-stagger-up 220ms var(--ease-spring) both; animation-delay: calc(var(--stagger-i, 0) * 20ms); }
     .oc-theme-icon-swap { animation: oc-theme-spin-in 220ms var(--ease-spring) both; }
     .oc-indeterminate-bar::after { transform: translateX(-105%); animation: oc-indeterminate-slide 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+    .oc-boot-rail { transform: translateX(0%); animation: oc-boot-rail-sweep 1.7s cubic-bezier(0.65, 0, 0.35, 1) infinite; }
   }
   @media (prefers-reduced-motion: reduce) {
     .oc-surface-card-hover:hover, .oc-surface-card-hover:active, .oc-btn-tactile:active:not(:disabled):not([aria-disabled="true"]), .oc-icon-btn-tactile:active:not(:disabled), .oc-spring-press:active:not(:disabled):not([aria-disabled="true"]), .oc-hover-lift:hover, .oc-icon-nudge:hover svg, .group:hover .oc-skill-badge, .oc-plugin-installed-tile:hover, .oc-starter-chip:active, .oc-starter-mobile-card:active { transform: none; }
@@ -519,6 +527,7 @@ body { background: var(--bg); color: var(--fg); font-family: var(--font-sans); f
   @keyframes oc-check-pop { 0% { opacity: 0.4; transform: scale(0.55) rotate(-18deg); } 65% { opacity: 1; transform: scale(1.08) rotate(3deg); } 100% { opacity: 1; transform: scale(1) rotate(0deg); } }
   @keyframes oc-toast-out { from { opacity: 1; transform: translateY(0) scale(1); } to { opacity: 0; transform: translateY(-6px) scale(0.97); } }
   @keyframes oc-indeterminate-slide { 0% { transform: translateX(-105%) scaleX(0.85); } 50% { transform: translateX(75%) scaleX(1.15); } 100% { transform: translateX(250%) scaleX(0.85); } }
+  @keyframes oc-boot-rail-sweep { 0%, 100% { transform: translateX(0%) scaleX(0.72); transform-origin: left center; } 25% { transform: translateX(76%) scaleX(1.12); transform-origin: center; } 50% { transform: translateX(163%) scaleX(0.72); transform-origin: right center; } 75% { transform: translateX(76%) scaleX(1.12); transform-origin: center; } }
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 .spin { animation: spin 0.9s linear infinite; }

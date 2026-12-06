@@ -30,7 +30,7 @@ export function serverToUiTheme(raw: unknown): Theme | null {
  * shell 审计 S-11:原先内联脚本只在 dark 时改写、且写的是营销页黑 #090a08,浅色用户首帧状态栏
  * 先黑后白)。
  */
-export const THEME_COLOR = { dark: "#0c0c11", light: "#fafafb" } as const;
+export const THEME_COLOR = { dark: "#161618", light: "#f8f8f7" } as const;
 
 export function themeColorFor(dark: boolean): string {
   return dark ? THEME_COLOR.dark : THEME_COLOR.light;
