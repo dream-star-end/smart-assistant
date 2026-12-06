@@ -17,7 +17,7 @@ import type { ProductFeatureId } from "../lib/productCapabilities";
 import { readCollapsed, writeCollapsed } from "../lib/sidebarCollapsed";
 import type { TutorialCaseId } from "../lib/tutorialCaseCatalog";
 import type { AuthSession, ChatProject } from "../lib/types";
-import type { MessageReplyQuote } from "@openclaude/protocol/browser";
+import type { MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
 import type { BlogOpenTarget } from "./useChatCardActions";
 import {
   type PanelParam,
@@ -65,6 +65,7 @@ export type ComposerPrefillState = {
   mode?: "replace" | "append";
   selectPlaceholder?: boolean;
   libraryFiles?: ComposerLibraryFileRef[];
+  roundtableHandoff?: RoundtableHandoffPayload;
 };
 
 function useMountedOnceFlag(open: boolean): boolean {

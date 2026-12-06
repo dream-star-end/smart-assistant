@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { ModelSwitchCostRequest } from "@openclaude/protocol/browser";
+import type { ModelSwitchCostRequest, RoundtableHandoffPayload, SwarmSnapshot } from "@openclaude/protocol/browser";
 import { appUpdate } from "./lib/appUpdate";
 import {
   AccountSwitchNotice,
@@ -868,6 +868,68 @@ export function App() {
   const { contextHealthOpen, setContextHealthOpen, handleCompactSession } = useContextCompactAction({
     demo, activeId, wsSending, chat, toast,
   });
+  const handleRoundtableHandoff = useCallback(
+    (handoff: RoundtableHandoffPayload, targetMode: "swarm" | "solo") => {
+      modelCollab.setCollabMode(targetMode);
+      swarmUi.setBoardOpen(false);
+      void import("./components/chat/roundtableUtils").then(
+        ({ buildRoundtableHandoffDraftText, pickPreferredAntigravityModel, publicModelDisplayName }) => {
+          if (targetMode === "swarm" && !isAntigravityModelForUi(catalog.modelId, models)) {
+            const preferred = pickPreferredAntigravityModel(models);
+            if (preferred) {
+              modelCollab.selectModel(preferred.id);
+              toast(`已切换至 ${publicModelDisplayName(preferred)} 以支持蜂群并行执行`, "info");
+            } else {
+              toast("当前暂无可用的 Antigravity 模型，请先配置后再执行蜂群", "info");
+            }
+          }
+          overlays.setComposerPrefill({
+            text: buildRoundtableHandoffDraftText(handoff),
+            nonce: Date.now(),
+            mode: "replace",
+            roundtableHandoff: handoff,
+          });
+        },
+      );
+    },
+    [modelCollab.setCollabMode, modelCollab.selectModel, catalog.modelId, models, swarmUi.setBoardOpen, overlays.setComposerPrefill, toast],
+  );
+  const handleSaveRoundtableTicket = useCallback(
+    async (snapshot: SwarmSnapshot) => {
+      if (demo || !auth) {
+        toast("请先登录后再存为任务待办", "info");
+        return;
+      }
+      try {
+        const [{ taskboardApi }, { buildRoundtableTicketMarkdown }] = await Promise.all([
+          import("./lib/taskboard"),
+          import("./components/chat/roundtableUtils"),
+        ]);
+        let projectId = chipsBoardProjectId;
+        if (!projectId) {
+          const boardProjects = await taskboardApi.listProjects(auth);
+          projectId = boardProjects[0]?.id ?? null;
+        }
+        if (!projectId) {
+          toast("请先在任务面板创建项目后再存入待办", "info");
+          return;
+        }
+        const { title, body } = buildRoundtableTicketMarkdown(snapshot);
+        const created = await taskboardApi.createTicket(auth, {
+          projectId,
+          type: "feature",
+          title,
+          body,
+          originSessionKey: activeId ?? null,
+          status: "backlog",
+        });
+        toast(`已存为任务待办（${created.ticket.identifier}）`, "success");
+      } catch (err: unknown) {
+        toast(apiErrorMessage(err, "存为任务待办失败，请稍后重试"), "error");
+      }
+    },
+    [demo, auth, chipsBoardProjectId, activeId, toast],
+  );
   const cardActions = useChatCardActions({
     identity: resolvedIdentity, systemActions, activeId, agent, authRef, chat, chipsBoardProjectId,
     chipsProjectName, communityBlogEnabled: publicFlags.communityBlogEnabled, demo,
@@ -876,6 +938,8 @@ export function App() {
     messageFeedbackTriggerRef: overlays.messageFeedbackTriggerRef, newSession, openBlog,
     openManage: navActions.openManage, openPane: pane.openPane, openSettings: navActions.openSettings,
     onOpenSwarmBoard: swarmUi.openBoard, swarmMode, onExitSwarmMode: demo ? undefined : exitSwarmMode,
+    onRoundtableHandoff: demo ? undefined : handleRoundtableHandoff,
+    onSaveRoundtableTicket: demo ? undefined : handleSaveRoundtableTicket,
     regenerate: navActions.regenerate, send: composerSend.send,
     sendImplicitRatingRef, sending, setBoardOpen, setBoardTicketId, setBusy, setChatError,
     setCollapsed: overlays.setCollapsed, setComposerPrefill: overlays.setComposerPrefill,
@@ -1047,7 +1111,7 @@ export function App() {
       canRetryConnect={derivedChat.canRetryConnect} isMdViewport={isMdViewport}
       updateBannerVisible={updateBannerVisible} bannersExpanded={overlays.bannersExpanded}
       setBannersExpanded={overlays.setBannersExpanded}
-      guardAndSend={(text, media, replyTo, target) => { siteAuth.flushActiveReferral(authRef); return backgroundTurn.guardSend(text, media, () => composerSend.send(text, media, undefined, undefined, replyTo, target)); }}
+      guardAndSend={(text, media, replyTo, target, roundtableHandoff) => { siteAuth.flushActiveReferral(authRef); return backgroundTurn.guardSend(text, media, () => composerSend.send(text, media, undefined, undefined, replyTo, target, roundtableHandoff)); }}
       retryErrorSend={(t) => {
         if (activeId) void composerSend.send(t, undefined, undefined, undefined, undefined, { sessionId: activeId });
       }}
@@ -1187,7 +1251,7 @@ export function App() {
         quickAsk={overlays.quickAsk} inWorkspace={navActions.inWorkspace} gated={gated}
         closeQuickAsk={overlays.closeQuickAsk} onQuickAskSending={overlays.onQuickAskSending}
         appendToComposer={overlays.appendToComposer} sendKey={composerPrefs.sendKey}
-        chat={chat} auth={auth} authRef={authRef} user={user} demo={demo} agent={agent}
+        chat={chat} auth={auth} authRef={authRef} user={user} demo={demo} agent={agent} myAgents={myAgents}
         models={models} modelId={catalog.modelId} authorizeSwitch={authorizeSwitch}
         activeId={activeId} activeSess={activeSess} sessions={sessions} wsMessages={wsMessages}
         wsSending={wsSending} paneInline={paneSync.paneInline} paneWidthPx={pane.paneWidth.width}
@@ -1196,6 +1260,8 @@ export function App() {
         setProjectHome={setProjectHome} imageAnnotationSource={overlays.imageAnnotationSource}
         setImageAnnotationSource={overlays.setImageAnnotationSource}
         submitImageEdit={composerSend.submitImageEdit} swarmUi={swarmUi} swarmMode={swarmMode} onExitSwarmMode={demo ? undefined : exitSwarmMode}
+        onRoundtableHandoff={demo ? undefined : handleRoundtableHandoff}
+        onSaveRoundtableTicket={demo ? undefined : handleSaveRoundtableTicket}
         stopTurn={cardActions.stopTurn} containerPreviewUrl={overlays.containerPreviewUrl}
         setContainerPreviewUrl={overlays.setContainerPreviewUrl}
       />

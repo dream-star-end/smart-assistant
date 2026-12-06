@@ -26,6 +26,8 @@ import {
   remoteSwarmLocationForSession,
   resolveDefaultRemoteSwarmRuntime,
 } from '../remoteSwarmRuntime.js'
+import { tryHandleRoundtableSwarmCommand } from '../roundtable/commandHandler.js'
+import type { RoundtableManager } from '../roundtable/roundtableManager.js'
 import {
   createNativeSwarmWakeTarget,
   handleSwarmCommandRoute,
@@ -70,6 +72,7 @@ export interface InternalSwarmCommandDeps {
   ) => Promise<ResolvedSessionSwarmTarget | 'forbidden' | null>
   antigravityRootDir?: () => string
   getRemoteSwarmRuntime?: () => RemoteSwarmRuntime | null
+  getRoundtableManager?: () => RoundtableManager | null
   now?: () => number
 }
 
@@ -342,6 +345,16 @@ export async function handleInternalSwarmCommand(
     sendJson(res, 401, { ok: false, code: 'UNAUTHORIZED', error: 'missing internal user identity' })
     return
   }
+
+  // Roundtable Phase 1: intercept control commands for active or paused Roundtable sessions first.
+  const handledByRoundtable = await tryHandleRoundtableSwarmCommand({
+    sessionId,
+    userId,
+    rawBody,
+    res,
+    manager: deps.getRoundtableManager ? deps.getRoundtableManager() : undefined,
+  })
+  if (handledByRoundtable) return
 
   // B6: Resolve the authoritative target ONCE and share it across BOTH `steer` and `terminate`.
   // Only hydrate and dispatch to RemoteSwarmRuntime when the resolved binding is explicitly `remote`;

@@ -8,15 +8,17 @@
  *     严禁渲染可发送指令框或红色停止按钮。
  */
 import type { SwarmBoardPost, SwarmMemberSnapshot } from "@openclaude/protocol/browser";
-import { AlertTriangle, Check, ChevronDown, Lock, OctagonX, Quote, Send, ShieldAlert } from "lucide-react";
+import { AlertTriangle, Check, CheckCircle2, ChevronDown, Lock, OctagonX, Quote, RotateCcw, Send, ShieldAlert } from "lucide-react";
 import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
 import {
   type SwarmSteerSuccess,
   type SwarmTerminateSuccess,
   type SwarmWakeDelivery,
+  concludeRoundtable,
   requestSwarmTerminate,
   sendSwarmSteer,
+  triggerRoundtableNextRound,
 } from "../../lib/api/wave4Api";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
@@ -432,6 +434,232 @@ export function SwarmCommandBar({
               </Button>
             </>
           )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export type RoundtableCommandBarProps = {
+  sessionId?: string | null;
+  auth: AuthSession | null;
+  members: readonly SwarmMemberSnapshot[];
+  selectedMember?: string | null;
+  paused?: boolean;
+  onOptimisticSteer?: (post: SwarmBoardPost, wakeDelivery?: SwarmWakeDelivery) => void;
+};
+
+export function RoundtableCommandBar({
+  sessionId,
+  auth,
+  members,
+  selectedMember,
+  paused = false,
+  onOptimisticSteer,
+}: RoundtableCommandBarProps) {
+  const toast = useToast();
+  const targetOptions = useMemo(() => {
+    const out: { value: string; label: string }[] = [{ value: "all", label: "@all (全体席位)" }];
+    const seen = new Set<string>(["all"]);
+    for (const m of members) {
+      if (m.status === "killed") continue;
+      const key = m.name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const display = m.displayName?.trim();
+      out.push({
+        value: m.name,
+        label: display && display !== m.name ? `@${m.name} (${display})` : `@${m.name}`,
+      });
+    }
+    return out;
+  }, [members]);
+
+  const [target, setTarget] = useState<string>("all");
+  const [message, setMessage] = useState("");
+  const [sending, setSending] = useState(false);
+  const [nextRounding, setNextRounding] = useState(false);
+  const [concluding, setConcluding] = useState(false);
+
+  useEffect(() => {
+    if (!selectedMember) {
+      setTarget("all");
+      return;
+    }
+    const hit = targetOptions.find((opt) => opt.value.toLowerCase() === selectedMember.toLowerCase());
+    if (hit) setTarget(hit.value);
+  }, [selectedMember, targetOptions]);
+
+  const canDispatch = Boolean(auth && sessionId);
+  const currentOpt = targetOptions.find((o) => o.value === target) ?? targetOptions[0];
+
+  const handleSendSteer = async () => {
+    const trimmed = message.trim();
+    if (!trimmed || sending || !canDispatch || !auth || !sessionId) return;
+    setSending(true);
+    try {
+      const res = await sendSwarmSteer(auth, sessionId, {
+        target,
+        message: trimmed,
+        channel: "main",
+      });
+      setMessage("");
+      onOptimisticSteer?.(
+        {
+          seq: res.seq,
+          agent: res.agent || "user",
+          text: res.text || trimmed,
+          channel: res.channel || "main",
+          time: res.time || new Date().toISOString(),
+          mentions: res.mentions?.length ? res.mentions : [res.target],
+          tag: "user",
+        },
+        res.wakeDelivery,
+      );
+      toast(
+        target === "all"
+          ? `主席插话已广播至全体席位（#${res.seq}）`
+          : `已向 @${target} 发起追问（#${res.seq}）`,
+        "success",
+      );
+    } catch (err: unknown) {
+      toast(apiErrorMessage(err, "发送插话失败，请稍后重试"), "error");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleNextRound = async () => {
+    if (!canDispatch || !auth || !sessionId || nextRounding || concluding) return;
+    setNextRounding(true);
+    try {
+      const focus = message.trim() || undefined;
+      const res = await triggerRoundtableNextRound(auth, sessionId, focus ? { focus } : {});
+      if (focus) setMessage("");
+      toast(`已开启第 ${res.cycle} 周期 · 第 ${res.round} 轮讨论`, "success");
+    } catch (err: unknown) {
+      toast(apiErrorMessage(err, "启动下一轮讨论失败，请稍后重试"), "error");
+    } finally {
+      setNextRounding(false);
+    }
+  };
+
+  const handleConclude = async () => {
+    if (!canDispatch || !auth || !sessionId || concluding || nextRounding) return;
+    setConcluding(true);
+    try {
+      const note = message.trim() || undefined;
+      await concludeRoundtable(auth, sessionId, note ? { note } : {});
+      if (note) setMessage("");
+      toast("已拍板结案，正在生成决议纪要", "success");
+    } catch (err: unknown) {
+      toast(apiErrorMessage(err, "拍板结案失败，请稍后重试"), "error");
+    } finally {
+      setConcluding(false);
+    }
+  };
+
+  const onInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      void handleSendSteer();
+    }
+  };
+
+  return (
+    <div
+      className="border-t border-border bg-surface px-3.5 py-2.5"
+      data-testid="roundtable-command-bar"
+      data-paused={paused ? "true" : undefined}
+    >
+      <div className="flex flex-wrap items-center gap-1.5 lg:flex-nowrap lg:gap-2">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              aria-label="选择圆桌插话对象"
+              data-testid="roundtable-command-target"
+              data-target-value={currentOpt?.value ?? target}
+              className="oc-btn-tactile oc-btn-secondary-craft oc-spring-press inline-flex min-h-10 min-w-10 max-w-[11rem] shrink-0 items-center justify-center gap-1 rounded-full px-2.5 text-caption font-medium text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8 sm:min-w-0"
+            >
+              <span className="truncate font-mono">@{currentOpt?.value ?? target}</span>
+              <ChevronDown size={12} strokeWidth={1.85} aria-hidden className="shrink-0 text-faint" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" side="top" className="max-h-[min(45dvh,16rem)] min-w-[12.5rem] overflow-y-auto">
+            {targetOptions.map((opt) => {
+              const selected = opt.value === target;
+              return (
+                <DropdownMenuItem
+                  key={opt.value}
+                  data-testid={`roundtable-command-target-option-${opt.value}`}
+                  onSelect={() => setTarget(opt.value)}
+                >
+                  <span className="min-w-0 flex-1 truncate font-mono text-meta">{opt.label}</span>
+                  {selected && <Check size={13} strokeWidth={2.25} aria-hidden className="shrink-0 text-accent" />}
+                </DropdownMenuItem>
+              );
+            })}
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        <input
+          type="text"
+          value={message}
+          onChange={(e) => setMessage(e.target.value)}
+          onKeyDown={onInputKeyDown}
+          disabled={!canDispatch || sending}
+          aria-label="主席插话或追问内容"
+          data-testid="roundtable-command-input"
+          placeholder={
+            canDispatch
+              ? target === "all"
+                ? paused
+                  ? "输入主席指示、拍板补充，或直接点「再辩一轮」/「拍板结案」…"
+                  : "向全体席位插话引导，或点击席位胶囊 @点名追问…"
+                : `向 @${target} 发起针对性追问…`
+              : "仅在在线会话中支持主席插话"
+          }
+          className="oc-field-control min-h-10 min-w-[9rem] flex-1 rounded-lg border border-border-control/30 px-3 text-base text-fg outline-none placeholder:text-sm placeholder:text-fg/40 focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 disabled:opacity-50 sm:min-h-8 md:text-sm"
+        />
+
+        <div className="ml-auto flex shrink-0 flex-wrap items-center gap-1.5 lg:ml-0">
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={!canDispatch || !message.trim() || sending}
+            data-testid="roundtable-command-send"
+            onClick={() => void handleSendSteer()}
+            className="oc-spring-press min-h-10 sm:min-h-8"
+          >
+            {sending ? <Spinner size={12} /> : <Send size={12} aria-hidden />}
+            <span>插话</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={!canDispatch || nextRounding || concluding}
+            data-testid="roundtable-next-round-btn"
+            onClick={() => void handleNextRound()}
+            className="oc-spring-press min-h-10 sm:min-h-8"
+          >
+            {nextRounding ? <Spinner size={12} /> : <RotateCcw size={12} aria-hidden />}
+            <span>再辩一轮</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="accent"
+            disabled={!canDispatch || concluding || nextRounding}
+            data-testid="roundtable-conclude-btn"
+            onClick={() => void handleConclude()}
+            className="oc-spring-press min-h-10 sm:min-h-8"
+          >
+            {concluding ? <Spinner size={12} /> : <CheckCircle2 size={12} aria-hidden />}
+            <span>拍板结案</span>
+          </Button>
         </div>
       </div>
     </div>

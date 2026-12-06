@@ -59,19 +59,26 @@ function buildRunningSwarmTrayItem(
   swarm: SwarmSnapshot,
   onOpenSwarmBoard?: () => void,
 ): ComposerTrayItem {
+  const isRoundtable = swarm.boardMode === "roundtable";
   const liveMembers = swarm.members.filter((member) => member.status !== "killed").length;
   const title = swarm.title?.trim();
-  const detail = liveMembers > 0 ? `${liveMembers} 位成员协作中` : title || "正在编排成员";
+  const detail = isRoundtable
+    ? liveMembers > 0
+      ? `${liveMembers} 位席位讨论中`
+      : title || "正在组织圆桌议程"
+    : liveMembers > 0
+      ? `${liveMembers} 位成员协作中`
+      : title || "正在编排成员";
   return {
-    id: "swarm-mode",
+    id: isRoundtable ? "collab-mode" : "swarm-mode",
     priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE + 10,
     tone: "accent",
-    icon: <SolarIcon name="swarm" size={14} />,
-    label: "蜂群协作中",
+    icon: <SolarIcon name={isRoundtable ? "team" : "swarm"} size={14} />,
+    label: isRoundtable ? "圆桌讨论中" : "蜂群协作中",
     detail,
     action: onOpenSwarmBoard
       ? {
-          label: "打开看板",
+          label: isRoundtable ? "打开圆桌" : "打开看板",
           onClick: onOpenSwarmBoard,
           testId: "composer-tray-swarm-board-btn",
         }
@@ -137,15 +144,18 @@ export function buildCollabTrayItem(input: CollabTrayInput): ComposerTrayItem | 
   }
 
   if (input.collabMode === "team") {
+    if (isSwarmRunning && swarm && swarm.boardMode === "roundtable") {
+      return buildRunningSwarmTrayItem(swarm, input.onOpenSwarmBoard);
+    }
     return {
       id: "collab-mode",
       priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE - 2,
       tone: "accent",
       icon: <SolarIcon name="team" size={14} />,
-      label: "团队模式",
-      detail: "当前模型任队长，多专家协同",
+      label: "圆桌模式",
+      detail: "去中心化跨家族圆桌讨论",
       onDismiss: input.onExitCollabMode,
-      dismissLabel: "退出团队模式",
+      dismissLabel: "退出圆桌模式",
     };
   }
 

@@ -1,5 +1,5 @@
 import type { ComponentProps, ComponentType } from "react";
-import type { CursorContextTier, MessageReplyQuote, ServiceTier } from "@openclaude/protocol/browser";
+import type { CursorContextTier, MessageReplyQuote, RoundtableHandoffPayload, ServiceTier } from "@openclaude/protocol/browser";
 import type { AgentGate } from "../AgentGate";
 import type { IdentityRecoveryNotice } from "../AccountSwitchNotice";
 import { ChatHeader } from "../ChatHeader";
@@ -212,6 +212,7 @@ export type AppChatViewportProps = {
     media?: MediaRef[],
     replyTo?: MessageReplyQuote,
     target?: { sessionId: string; projectId?: string | null },
+    roundtableHandoff?: RoundtableHandoffPayload,
   ) => unknown;
   retryErrorSend: (retryText: string) => void;
   uploadMedia: (file: File) => Promise<MediaRef>;

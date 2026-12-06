@@ -24,9 +24,9 @@ import { SteppedLevelSlider, type SteppedLevelOption } from './ui/SteppedLevelSl
 import { SolarIcon } from './ui/SolarIcons'
 import { ModelFamilyIcon, type ModelFamilyKind, detectModelFamily } from './ui/ModelFamilyIcons'
 
-const TEAM_MODE_SUMMARY = '当前模型任队长，自动跨家族审议并委派已安装专家。'
+const TEAM_MODE_SUMMARY = '去中心化跨家族圆桌讨论，盲投交锋并由 Carbon 独立裁判收敛决议。'
 const TEAM_MODE_DETAIL =
-  '开启后以当前所选模型任队长，自动跨家族审议并按需委派已安装专家组队协作。每次委派按对应专家的模型计费。'
+  '开启后集结多位跨家族模型或已安装专家展开去中心化圆桌讨论：首轮独立盲投、多轮交锋辩论，并由 Carbon 独立裁判沉淀共识与分歧，结案后可一键转蜂群或单兵执行。各席位按实际调用模型计费。'
 const ADVISOR_MODE_SUMMARY = '顾问只出主意不改文件，主模型验证后交付，按实际顾问型号计费。'
 const ADVISOR_MODE_DETAIL =
   '顾问只出主意，不能改文件、跑命令或再派人。主模型必须用证据验证建议后再交付。用户说不要改文件时，这一轮主模型也不会写。此时只用只读工具验证并在回复中交付。咨询按实际顾问型号计费，不承诺更省。'
@@ -34,7 +34,7 @@ const ADVISOR_MODE_DETAIL =
 const COLLAB_MODE_LABELS: Record<CollabMode, string> = {
   solo: '单人',
   advisor: '顾问',
-  team: '团队',
+  team: '圆桌',
   swarm: '蜂群',
 }
 
@@ -436,7 +436,7 @@ function CollaborationExtrasSection({
             className={segBtnClass(mode === 'team')}
           >
             <SolarIcon name="team" size={12} tone={mode === 'team' ? 'inherit' : 'semantic'} />
-            <span className="truncate">团队</span>
+            <span className="truncate">圆桌</span>
           </button>
           <button
             type="button"
@@ -542,7 +542,7 @@ function CollaborationExtrasSection({
           <CollabModeHint
             summary={TEAM_MODE_SUMMARY}
             detail={TEAM_MODE_DETAIL}
-            detailLabel="查看团队模式详细说明"
+            detailLabel="查看圆桌模式详细说明"
           />
         )}
 
@@ -986,7 +986,7 @@ export function ModelSelectorExtras({
                     className="model-picker-tag-accent inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-px text-micro font-medium leading-tight"
                   >
                     <SolarIcon name="team" size={11} tone="inherit" />
-                    <span>团队</span>
+                    <span>圆桌</span>
                   </span>
                 )}
                 {collabMode === 'advisor' && (

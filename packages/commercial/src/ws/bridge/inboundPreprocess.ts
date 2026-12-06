@@ -10,6 +10,7 @@ import {
   newTraceId,
   parseTraceIdCandidate,
   sanitizeExpertTeamPayload,
+  sanitizeRoundtableHandoffPayload,
   type TraceIdIssue,
 } from "@openclaude/protocol";
 import { backfillDispatchTraceId } from "../../dispatch/turnDispatchStore.js";
@@ -91,11 +92,12 @@ function sanitizeInboundMessageObject(
 ): Record<string, unknown> {
   const dropClientTrace = rawClientTrace !== undefined && !clientHintOk;
   const hasExpertTeam = Object.prototype.hasOwnProperty.call(parsed, "expertTeam");
+  const hasRoundtableHandoff = Object.prototype.hasOwnProperty.call(parsed, "roundtableHandoff");
   const hasStripKey =
     Object.prototype.hasOwnProperty.call(parsed, "_creditBudget") ||
     CLIENT_STRIP_INBOUND_KEYS.some((k) => Object.prototype.hasOwnProperty.call(parsed, k));
   let sanitizedParsed = parsed;
-  if (dropClientTrace || hasStripKey || usedTeamLeaderFallback || hasExpertTeam) {
+  if (dropClientTrace || hasStripKey || usedTeamLeaderFallback || hasExpertTeam || hasRoundtableHandoff) {
     sanitizedParsed = { ...parsed };
     if (dropClientTrace) Reflect.deleteProperty(sanitizedParsed, "clientTraceId");
     if (hasExpertTeam) {
@@ -104,6 +106,14 @@ function sanitizeInboundMessageObject(
         sanitizedParsed.expertTeam = safeExpertTeam;
       } else {
         Reflect.deleteProperty(sanitizedParsed, "expertTeam");
+      }
+    }
+    if (hasRoundtableHandoff) {
+      const safeHandoff = sanitizeRoundtableHandoffPayload(sanitizedParsed.roundtableHandoff);
+      if (safeHandoff) {
+        sanitizedParsed.roundtableHandoff = safeHandoff;
+      } else {
+        Reflect.deleteProperty(sanitizedParsed, "roundtableHandoff");
       }
     }
     ctx.shared.adapters.stripClientCreditBudget(sanitizedParsed);

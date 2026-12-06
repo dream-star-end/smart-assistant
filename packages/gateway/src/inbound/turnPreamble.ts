@@ -13,8 +13,10 @@ import {
   isCursorEngineModel,
   isRemoteDriverExecutionBackend,
   parseSwarmSlashCommand,
+  sanitizeRoundtableHandoffPayload,
   type CollaborationMode as CollabMode,
   type ExpertTeamPayload,
+  type RoundtableHandoffPayload,
 } from '@openclaude/protocol'
 import { paths, type AgentDef, type AgentsConfig } from '@openclaude/storage'
 import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from '../agentVisibility.js'
@@ -27,6 +29,7 @@ import { isModelAuthorityRequired, type TurnExecutionDescriptor } from '../model
 import { getLocalCatalogView } from '../modelCatalogClient.js'
 import { buildRemoteInboundTurnPayload } from '../remotePool/remoteInboundMultimodal.js'
 import { prepareRemoteSwarmInboundTurn } from '../remoteSwarmLocal.js'
+import { resolveSafeWorkspaceArtifactPath } from '../roundtable/artifactWriter.js'
 import type { AgentSession } from '../sessionManager.js'
 import {
   buildExpertTeamPreamble,
@@ -42,6 +45,7 @@ export interface SwarmTurnContext {
   isAntigravityTurn: boolean
   isRemoteAntigravity: boolean
   boundSwarmConversationId: string | undefined
+  topLevelCollabEligible?: boolean
   effectiveSwarmMode: boolean
   swarmRequested: boolean
   isAntigravitySwarmActive: boolean
@@ -162,6 +166,7 @@ export function resolveSwarmTurnContext(opts: {
     isAntigravityTurn,
     isRemoteAntigravity,
     boundSwarmConversationId,
+    topLevelCollabEligible,
     effectiveSwarmMode,
     swarmRequested,
     isAntigravitySwarmActive,
@@ -394,6 +399,64 @@ export async function applyTeamModePreambleIfActive(opts: {
   }
 
   return opts.finalText
+}
+
+function escapeHandoffXmlAttr(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+/**
+ * Validates `roundtableHandoff` (defense-in-depth sanitize + strict containment of
+ * `resolutionPath` and optional `transcriptPath` inside `workspaceDir`) and appends
+ * `<roundtable_resolution_handoff>` strictly to the TAIL of the user message
+ * (never prepended to the system prompt prefix, preserving KV cache).
+ */
+export function appendRoundtableHandoffTailIfActive(opts: {
+  finalText: string
+  roundtableHandoff?: RoundtableHandoffPayload
+  workspaceDir: string
+  log?: { warn(msg: string, fields?: Record<string, unknown>): void }
+}): string {
+  const safe = sanitizeRoundtableHandoffPayload(opts.roundtableHandoff)
+  if (!safe) return opts.finalText
+
+  const safeResolutionPath = resolveSafeWorkspaceArtifactPath(safe.resolutionPath, opts.workspaceDir)
+  if (!safeResolutionPath) {
+    opts.log?.warn('roundtable_handoff_path_rejected', {
+      roundtableId: safe.roundtableId,
+      resolutionPath: safe.resolutionPath,
+      workspaceDir: opts.workspaceDir,
+    })
+    return opts.finalText
+  }
+
+  let safeTranscriptPath: string | null = null
+  if (safe.transcriptPath) {
+    safeTranscriptPath = resolveSafeWorkspaceArtifactPath(safe.transcriptPath, opts.workspaceDir)
+    if (!safeTranscriptPath) {
+      opts.log?.warn('roundtable_handoff_transcript_path_rejected', {
+        roundtableId: safe.roundtableId,
+        transcriptPath: safe.transcriptPath,
+        workspaceDir: opts.workspaceDir,
+      })
+      return opts.finalText
+    }
+  }
+
+  const lines: string[] = [
+    `<roundtable_resolution_handoff id="${escapeHandoffXmlAttr(safe.roundtableId)}" title="${escapeHandoffXmlAttr(safe.title)}" target_mode="${escapeHandoffXmlAttr(safe.targetMode)}">`,
+    `本轮执行承接圆桌讨论「${safe.title}」的最终决议：`,
+    `- 决议书路径（请先读取）：${safeResolutionPath}`,
+  ]
+  if (safeTranscriptPath) {
+    lines.push(`- 完整讨论纪要路径（按需查阅）：${safeTranscriptPath}`)
+  }
+  if (safe.summary) {
+    lines.push(`- 决议摘要：${safe.summary}`)
+  }
+  lines.push('</roundtable_resolution_handoff>')
+
+  return `${opts.finalText}\n\n${lines.join('\n')}`
 }
 
 export async function prepareSwarmAndTurnPayload(opts: {

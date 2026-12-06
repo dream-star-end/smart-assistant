@@ -28,6 +28,7 @@ import {
   isCursorContextTier,
   isServiceTier,
   sanitizeExpertTeamPayload,
+  sanitizeRoundtableHandoffPayload,
 } from '@openclaude/protocol'
 
 export {
@@ -240,7 +241,7 @@ function validateMutation(value: unknown, owner: PromptQueueOwner): void {
       if (!isRecord(value.requestedExecution)) {
         throw new InvalidPromptQueueBodyError('requestedExecution object required')
       }
-      assertOnlyKeys(value.requestedExecution, ['model', 'effortLevel', 'teamMode', 'swarmMode', 'collabMode', 'advisorModel', 'collabConfigVersion', 'expertTeam', 'contextTier', 'serviceTier'])
+      assertOnlyKeys(value.requestedExecution, ['model', 'effortLevel', 'teamMode', 'swarmMode', 'collabMode', 'advisorModel', 'collabConfigVersion', 'expertTeam', 'roundtableHandoff', 'contextTier', 'serviceTier'])
       assertOptionalString('model', value.requestedExecution.model, 256)
       assertOptionalString('effortLevel', value.requestedExecution.effortLevel, 64, true)
       if (value.requestedExecution.teamMode !== undefined && typeof value.requestedExecution.teamMode !== 'boolean') {
@@ -259,6 +260,12 @@ function validateMutation(value: unknown, owner: PromptQueueOwner): void {
         sanitizeExpertTeamPayload(value.requestedExecution.expertTeam) === undefined
       ) {
         throw new InvalidPromptQueueBodyError('expertTeam invalid')
+      }
+      if (
+        value.requestedExecution.roundtableHandoff !== undefined &&
+        sanitizeRoundtableHandoffPayload(value.requestedExecution.roundtableHandoff) === undefined
+      ) {
+        throw new InvalidPromptQueueBodyError('roundtableHandoff invalid')
       }
       if (
         value.requestedExecution.contextTier !== undefined &&

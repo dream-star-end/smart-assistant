@@ -961,7 +961,7 @@ export function ModelSelectorPanel({
                       className="model-picker-tag-accent inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-px text-micro font-medium leading-tight"
                     >
                       <SolarIcon name="team" size={11} tone="inherit" />
-                      <span>团队</span>
+                      <span>圆桌</span>
                     </span>
                   )}
                   {collabMode === 'advisor' && (

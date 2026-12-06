@@ -32,10 +32,10 @@ describe('ModelSelector 团队模式诚信显示', () => {
     render(<ModelSelector models={MODELS} selectedId="glm-5.2" onSelect={() => {}} />)
     const trigger = screen.getByRole('button', { name: '选择对话模型' })
     expect(trigger.textContent).toContain('GLM-5.2')
-    expect(trigger.textContent).not.toContain('团队模式')
+    expect(trigger.textContent).not.toContain('圆桌模式')
   })
 
-  it('团队态：触发器保持可用并展示当前模型与团队微标，允许自由切换模型作为队长(OCV5-1053)', async () => {
+  it('圆桌态：触发器保持可用并展示当前模型与圆桌微标，允许自由切换模型(OCV5-1053)', async () => {
     const modelsWithCost: PublicModel[] = [
       ...MODELS.slice(0, 3),
       { id: 'gpt-7-leader', display_name: 'GPT-7-Leader', cost_x: 4.5 },
@@ -54,7 +54,7 @@ describe('ModelSelector 团队模式诚信显示', () => {
     expect(trigger).not.toBeDisabled()
     expect(trigger.textContent).toContain('GLM-5.2')
     expect(trigger.textContent).not.toContain('队长引擎 · ')
-    expect(screen.getByTestId('model-trigger-collab-badge')).toHaveTextContent('团队')
+    expect(screen.getByTestId('model-trigger-collab-badge')).toHaveTextContent('圆桌')
     openMenu(trigger)
     const items = await screen.findAllByRole('menuitem')
     const target = items.find((i) => i.textContent?.includes('DeepSeek-V4'))
@@ -78,7 +78,7 @@ describe('ModelSelector 团队模式诚信显示', () => {
     expect(document.querySelector('[data-model-id="deepseek-v4"]')).toHaveTextContent('DeepSeek-V4')
   })
 
-  it('团队态保持模型选择器可用且展示「团队」微标，允许自由切换模型作为队长(OCV5-1053)', async () => {
+  it('圆桌态保持模型选择器可用且展示「圆桌」微标，允许自由切换模型(OCV5-1053)', async () => {
     const onSelect = vi.fn()
     const { rerender } = render(
       <ModelSelector
@@ -93,7 +93,7 @@ describe('ModelSelector 团队模式诚信显示', () => {
     expect(trigger).not.toBeDisabled()
     expect(trigger).toHaveAttribute('data-collab-mode', 'team')
     expect(trigger.textContent).toContain('GLM-5.2')
-    expect(screen.getByTestId('model-trigger-collab-badge')).toHaveTextContent('团队')
+    expect(screen.getByTestId('model-trigger-collab-badge')).toHaveTextContent('圆桌')
 
     openMenu(trigger)
     const items = await screen.findAllByRole('menuitem')
@@ -252,7 +252,7 @@ describe('ModelSelector Cursor 家族 + 思考档 + Fast', () => {
     expect(screen.getByTestId('model-trigger-tier')).toHaveTextContent(
       `· ${EFFORT_OPTIONS.find((o) => o.value === 'low')!.label}`,
     )
-    expect(screen.getByTestId('model-trigger-collab-badge')).toHaveTextContent('团队')
+    expect(screen.getByTestId('model-trigger-collab-badge')).toHaveTextContent('圆桌')
   })
 
   it('非 Cursor 模型按会话思考偏好显示档位;无偏好不显示', () => {
@@ -1111,7 +1111,7 @@ describe('ModelSelector OCV5-434 / OCV5-798 GPT 速度档位(turn 级 serviceTie
     )
     trigger = screen.getByRole('button', { name: '选择对话模型', hidden: true })
     expect(screen.getByTestId('model-trigger-tier').textContent).toContain('Ultrafast')
-    expect(screen.getByTestId('model-trigger-collab-badge')).toHaveTextContent('团队')
+    expect(screen.getByTestId('model-trigger-collab-badge')).toHaveTextContent('圆桌')
 
     view.rerender(
       <ModelSelector
@@ -1645,10 +1645,10 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     )
     expect(screen.getByRole('button', { name: '选择对话模型', hidden: true })).not.toHaveAttribute('data-swarm-active')
     expect(screen.queryByTestId('model-trigger-swarm-badge')).toBeNull()
-    expect(screen.getByTestId('model-trigger-collab-badge')).toHaveTextContent('团队')
+    expect(screen.getByTestId('model-trigger-collab-badge')).toHaveTextContent('圆桌')
   })
 
-  it('OCV5-1053: 统一四态协作方式（单人/顾问/团队/蜂群）、顾问型号内联选择与默认复选框、短屏 Tab 完整承载', async () => {
+  it('OCV5-1053: 统一四态协作方式（单人/顾问/圆桌/蜂群）、顾问型号内联选择与默认复选框、短屏 Tab 完整承载', async () => {
     const onSelectCollabMode = vi.fn()
     const onSelectAdvisorModel = vi.fn()
     const onCollabAsDefaultChange = vi.fn()
@@ -1712,7 +1712,7 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
         swarmSupported={false}
       />,
     )
-    expect(screen.getByText(/当前模型任队长，自动跨家族审议并委派已安装专家/)).toBeInTheDocument()
+    expect(screen.getByText(/去中心化跨家族圆桌讨论，盲投交锋并由 Carbon 独立裁判收敛决议/)).toBeInTheDocument()
     expect(screen.queryByText(/队长切换为 GPT-6\.2-Astra/)).toBeNull()
 
     // 切到顾问态且已配置顾问不在目录：警告并保持空选，不静默选第一项

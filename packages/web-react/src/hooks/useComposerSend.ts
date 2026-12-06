@@ -9,7 +9,7 @@ import {formatMessageReplyPrompt} from '@openclaude/protocol/browser';
  */
 import { useCallback, useState, useRef, useEffect, useMemo } from "react";
 import type { MediaRef, InboundMessage } from "../lib/chat/frames";
-import { type MessageReplyQuote, type ServiceTier, cursorModelSupportsContextTier, normalizeServiceTierForModel, isCodexEngineModel, parseSwarmSlashCommand } from "@openclaude/protocol/browser";
+import { type MessageReplyQuote, type RoundtableHandoffPayload, type ServiceTier, cursorModelSupportsContextTier, normalizeServiceTierForModel, isCodexEngineModel, parseSwarmSlashCommand } from "@openclaude/protocol/browser";
 import { isAntigravityModelForUi } from "../components/chat/swarmDetect";
 import { sessionTitleFromText } from "../lib/sessionTitle";
 import type { Message, Session } from "../lib/types";
@@ -199,6 +199,7 @@ export function useComposerSend({
       displayText?: string,
       replyTo?: MessageReplyQuote,
       target?: { sessionId: string; projectId?: string | null },
+      roundtableHandoff?: RoundtableHandoffPayload,
     ) => {
       setChatError(null);
       const visibleText = displayText ?? text;
@@ -476,6 +477,7 @@ export function useComposerSend({
         ...(effectiveSwarmMode ? { swarmMode: true } : {}),
         collabMode: effectiveCollabMode,
         ...(sendCollab.expertTeam ? { expertTeam: sendCollab.expertTeam } : {}),
+        ...(roundtableHandoff ? { roundtableHandoff } : {}),
         ...(effectiveCollabMode === "advisor"
           ? {
               advisorModel: sendCollab.advisorModel,

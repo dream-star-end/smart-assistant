@@ -1,0 +1,258 @@
+/**
+ * Prompt builders for Roundtable Phase 1:
+ * - Round 1 blind opening (no peer drafts visible)
+ * - Cross-exam incremental prompt (new members ONLY receive topic + latest whiteboard + last 1 round)
+ * - Chair steer response prompt
+ * - Independent Carbon judge prompt & final conclusion prompt
+ */
+import type { ExpertTeamPayload, RoundtableWhiteboard } from '@openclaude/protocol'
+import type { RoundtableMember, RoundtablePost } from './types.js'
+
+function formatWhiteboardSection(wb: RoundtableWhiteboard): string {
+  const lines: string[] = ['### 当前活体白板']
+  if (wb.summary) lines.push(`- **最新摘要**：${wb.summary}`)
+  if (wb.consensus.length > 0) {
+    lines.push('- **已达成共识**：')
+    for (const c of wb.consensus) lines.push(`  - ${c}`)
+  }
+  if (wb.conflicts.length > 0) {
+    lines.push('- **核心分歧**：')
+    for (const cf of wb.conflicts) {
+      const stances = cf.positions.map((p) => `${p.member}: ${p.stance}`).join('；')
+      lines.push(`  - [${cf.status}] ${cf.topic}${stances ? `（${stances}）` : ''}`)
+    }
+  }
+  if (wb.decisionsNeeded.length > 0) {
+    lines.push('- **待主席拍板**：')
+    for (const d of wb.decisionsNeeded) lines.push(`  - ${d}`)
+  }
+  if (wb.nextFocus.length > 0) {
+    lines.push('- **本周期聚焦问题**：')
+    for (const f of wb.nextFocus) lines.push(`  - ${f}`)
+  }
+  return lines.join('\n')
+}
+
+function formatPostsList(posts: readonly RoundtablePost[], memberNameMap: ReadonlyMap<string, string>): string {
+  if (posts.length === 0) return '（暂无发言）'
+  return posts
+    .map((p) => {
+      const label = memberNameMap.get(p.agent) ?? p.agent
+      return `#### [第 ${p.round} 轮 · ${p.tag}] ${label} (@${p.agent}, #${p.seq})\n${p.text}`
+    })
+    .join('\n\n')
+}
+
+export function buildBlindOpeningPrompt(opts: {
+  topic: string
+  member: Readonly<RoundtableMember>
+  expertTeam?: ExpertTeamPayload
+}): string {
+  const lines: string[] = [
+    '你正在参与一场多模型去中心化圆桌讨论（Roundtable）。',
+    `你的身份：${opts.member.displayName}（成员代号：\`${opts.member.name}\`）`,
+  ]
+  if (opts.member.stance) {
+    lines.push(`你的视角与职责：${opts.member.stance}`)
+  }
+  if (opts.expertTeam?.systemHint) {
+    lines.push(`专家团背景指引：${opts.expertTeam.systemHint}`)
+  }
+  lines.push(
+    '',
+    '### 讨论议题',
+    opts.topic,
+    '',
+    '### 第 1 轮规则（独立盲投）',
+    '1. 本轮为**独立盲投**，你看不到其他成员的观点，请完全独立地提出你的核心判断与方案。',
+    '2. 严禁修改工作区文件（本圆桌为只读讨论阶段，如需了解上下文仅可只读查阅）。',
+    '3. 请在回复最开头标注 `[tag: position]`，清晰阐述你的方案、关键理由、潜在风险与可落地建议，不做无谓客套。',
+  )
+  return lines.join('\n')
+}
+
+export function buildCrossExamPrompt(opts: {
+  topic: string
+  round: number
+  cycle: number
+  member: Readonly<RoundtableMember>
+  whiteboard: RoundtableWhiteboard
+  recentRoundPosts: readonly RoundtablePost[]
+  chairPostsSinceLastTurn: readonly RoundtablePost[]
+  memberNameMap: ReadonlyMap<string, string>
+  isNewlyJoined: boolean
+}): string {
+  const lines: string[] = [
+    `圆桌交锋第 ${opts.round} 轮（周期 ${opts.cycle}）。`,
+    `你的身份：${opts.member.displayName}（成员代号：\`${opts.member.name}\`）${opts.member.stance ? ` · 视角：${opts.member.stance}` : ''}`,
+  ]
+
+  if (opts.isNewlyJoined) {
+    // Contract §4.2.3: newly added members ONLY receive topic + latest whiteboard + last 1 round!
+    lines.push(
+      '',
+      '你是本轮**新受邀加入**的圆桌成员。为聚焦关键问题，以下是议题目标、最新活体白板与最近 1 轮讨论：',
+      '',
+      '### 议题目标',
+      opts.topic,
+      '',
+      formatWhiteboardSection(opts.whiteboard),
+    )
+  } else {
+    lines.push('', formatWhiteboardSection(opts.whiteboard))
+  }
+
+  lines.push(
+    '',
+    '### 最近一轮成员发言',
+    formatPostsList(opts.recentRoundPosts, opts.memberNameMap),
+  )
+
+  if (opts.chairPostsSinceLastTurn.length > 0) {
+    lines.push(
+      '',
+      '### 主席（用户）最新插话与指示',
+      formatPostsList(opts.chairPostsSinceLastTurn, opts.memberNameMap),
+    )
+  }
+
+  lines.push(
+    '',
+    '### 本轮交锋要求',
+    '1. 严禁修改工作区文件（只读圆桌讨论）。',
+    '2. 请在开头标注最贴切的观点标签：`[tag: challenge]`（质疑/挑刺）、`[tag: support]`（补充/强化）或 `[tag: synthesis]`（综合/收敛）。可用 `@成员代号` 直接回应具体观点。',
+    '3. 针对分歧点给出实质性论据或改进方案，避免重复已有共识。',
+    '4. **早停信号**：如果你认为当前方案已足够完整、你认同核心共识且没有实质性新反驳，请在回复末尾附上精确标记 `[已达成共识]`（如仍有质疑则不要加此标记）。',
+  )
+  return lines.join('\n')
+}
+
+export function buildSteerResponsePrompt(opts: {
+  topic: string
+  round: number
+  member: Readonly<RoundtableMember>
+  whiteboard: RoundtableWhiteboard
+  recentRoundPosts: readonly RoundtablePost[]
+  steerPost: RoundtablePost
+  memberNameMap: ReadonlyMap<string, string>
+  isNewlyJoined: boolean
+}): string {
+  const lines: string[] = [
+    `圆桌主席（用户）在暂停间隙向你发起追问/指示（当前第 ${opts.round} 轮）。`,
+    `你的身份：${opts.member.displayName}（成员代号：\`${opts.member.name}\`）${opts.member.stance ? ` · 视角：${opts.member.stance}` : ''}`,
+    '',
+    '### 议题目标',
+    opts.topic,
+    '',
+    formatWhiteboardSection(opts.whiteboard),
+  ]
+
+  if (opts.isNewlyJoined || opts.recentRoundPosts.length > 0) {
+    lines.push(
+      '',
+      '### 最近一轮讨论参考',
+      formatPostsList(opts.recentRoundPosts, opts.memberNameMap),
+    )
+  }
+
+  lines.push(
+    '',
+    '### 主席指示 / 追问',
+    opts.steerPost.text,
+    '',
+    '请以只读讨论方式直接回应主席的指示或问题，开头标注 `[tag: challenge]` / `[tag: support]` / `[tag: synthesis]` 或 `[tag: position]`。',
+  )
+  return lines.join('\n')
+}
+
+export function buildJudgePrompt(opts: {
+  topic: string
+  round: number
+  cycle: number
+  maxCycles: number
+  earlyStopTriggered: boolean
+  whiteboard: RoundtableWhiteboard
+  cyclePosts: readonly RoundtablePost[]
+  memberNameMap: ReadonlyMap<string, string>
+}): string {
+  const lines: string[] = [
+    '你是这场圆桌讨论的**独立中立裁判（Carbon Judge）**。你不持有先入为主的立场，只基于各方论据的严密性、可行性与风险覆盖度做客观裁决。',
+    '',
+    '### 讨论议题',
+    opts.topic,
+    '',
+    `### 当前进度：第 ${opts.cycle} 周期（上限 ${opts.maxCycles} 周期），已完成第 ${opts.round} 轮${opts.earlyStopTriggered ? '（全员已发出早停共识信号）' : ''}。`,
+    '',
+    formatWhiteboardSection(opts.whiteboard),
+    '',
+    '### 本周期完整发言',
+    formatPostsList(opts.cyclePosts, opts.memberNameMap),
+    '',
+    '### 裁决指令（必须严格输出单个 JSON 对象，不要附加解释性前后缀）',
+    '请选择以下三种 verdict 之一：',
+    '- `"CONVERGED"`：核心方案与关键取舍已充分收敛，无必须由用户拍板的根本性路线分歧，可直接结案生成 4 段式可执行决议书。',
+    '- `"CONTINUE_FOCUSED"`：仍有高价值技术/方案分歧可通过下一周期进一步辩论收敛；请锁定已达成共识，并在 `whiteboard.nextFocus` 给出 1~2 个聚焦问题。',
+    '- `"NEED_USER_DECISION"`：存在价值取向、预算/范围、产品路线等必须由用户（主席）拍板的分歧；请在 `whiteboard.decisionsNeeded` 清晰列出待拍板选项。',
+    '',
+    '严格 JSON 格式如下：',
+    '```json',
+    '{',
+    '  "verdict": "CONVERGED | CONTINUE_FOCUSED | NEED_USER_DECISION",',
+    '  "reason": "1~3 句简明裁决理由",',
+    '  "whiteboard": {',
+    '    "consensus": ["已达成共识要点1", "要点2"],',
+    '    "conflicts": [',
+    '      {',
+    '        "id": "c1",',
+    '        "topic": "分歧议题",',
+    '        "positions": [{ "member": "成员名", "stance": "立场摘要" }],',
+    '        "status": "open | resolved"',
+    '      }',
+    '    ],',
+    '    "decisionsNeeded": ["需要用户拍板的具体问题与选项"],',
+    '    "nextFocus": ["下一周期聚焦问题1"],',
+    '    "summary": "当前讨论状态与核心结论摘要"',
+    '  },',
+    '  "resolutionTitle": "简短决议标题（20字以内）",',
+    '  "resolutionSummary": "2~4句核心决议摘要",',
+    '  "resolutionSections": {',
+    '    "conclusion": "1. 核心决议与目标方案",',
+    '    "rationaleAndTradeoffs": "2. 关键取舍与分歧裁决依据",',
+    '    "actionPlan": "3. 可执行落地步骤与分工建议",',
+    '    "risksAndVerification": "4. 风险护栏与验收标准"',
+    '  }',
+    '}',
+    '```',
+  ]
+  return lines.join('\n')
+}
+
+export function buildConcludePrompt(opts: {
+  topic: string
+  round: number
+  cycle: number
+  whiteboard: RoundtableWhiteboard
+  recentPosts: readonly RoundtablePost[]
+  memberNameMap: ReadonlyMap<string, string>
+  userNote?: string
+}): string {
+  const lines: string[] = [
+    '圆桌主席（用户）已决定**立即结案**，请你作为独立中立裁判整合最终决议书。',
+    '',
+    '### 讨论议题',
+    opts.topic,
+    '',
+    formatWhiteboardSection(opts.whiteboard),
+    '',
+    '### 最近讨论发言',
+    formatPostsList(opts.recentPosts, opts.memberNameMap),
+  ]
+  if (opts.userNote) {
+    lines.push('', '### 主席最终拍板意见（最高优先级，必须忠实反映在决议中）', opts.userNote)
+  }
+  lines.push(
+    '',
+    '请严格输出单个 JSON 对象（`"verdict": "CONVERGED"`），包含更新后的 `whiteboard`、`resolutionTitle`、`resolutionSummary` 以及完整 4 段 `resolutionSections`（`conclusion`、`rationaleAndTradeoffs`、`actionPlan`、`risksAndVerification`）。',
+  )
+  return lines.join('\n')
+}

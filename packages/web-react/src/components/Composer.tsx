@@ -1,5 +1,5 @@
 import { MAX_ATTACHMENTS_PER_MESSAGE, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_TOTAL_BYTES, attachmentTotalLimitMessage, uploadFailureCanContinue, uploadFileLimitMessage } from "@openclaude/protocol/browser";
-import type { MessageReplyQuote } from "@openclaude/protocol/browser";
+import type { MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import {
   ArrowUp,
@@ -33,7 +33,7 @@ import { BRAND } from "../lib/brand";
 import { clearDraft, readDraft, draftExceedsStorage } from "../lib/composerDraft";
 import type { ExpertTeamPreset } from "../lib/expertCatalog";
 import { completionFor, type InputPrediction } from "../lib/inputCompletion";
-import { findStarterPlaceholderRange } from "../lib/newSessionStarters";
+import { findStarterPlaceholderRange } from "../lib/starterPlaceholder";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
 import { useImageEditActions } from "./chat/imageEditActions";
 import { visibleGoalOf, type GoalSaveResult, type GoalSetInput } from "../lib/goalPresentation";
@@ -141,6 +141,7 @@ export type ComposerPrefill = {
   mode?: "replace" | "append";
   selectPlaceholder?: boolean;
   libraryFiles?: ComposerLibraryFileRef[];
+  roundtableHandoff?: RoundtableHandoffPayload;
 };
 const appliedPrefills = new WeakSet<ComposerPrefill>();
 
@@ -273,12 +274,13 @@ export function Composer({
   onOpenExperts,
   onOpenPluginAuth,
 }: {
-  /** 发送：当前正文 + 可选已上传媒体 + 可选精确引用快照 + 可选物化目标会话。 */
+  /** 发送：当前正文 + 可选已上传媒体 + 可选精确引用快照 + 可选物化目标会话 + 可选圆桌决议转交元数据。 */
   onSend: (
     text: string,
     media?: MediaRef[],
     replyTo?: MessageReplyQuote,
     target?: { sessionId: string; projectId?: string | null },
+    roundtableHandoff?: RoundtableHandoffPayload,
   ) => unknown;
   busy?: boolean;
   /** The same send/stop control is settling an acknowledged Stop. */
@@ -391,6 +393,7 @@ export function Composer({
   const [selectedPlugins, setSelectedPlugins] = useState<ComposerActivePluginSummary[]>([]);
   const [selectedTasks, setSelectedTasks] = useState<ComposerRecentSession[]>([]);
   const [selectedLibraryFiles, setSelectedLibraryFiles] = useState<ComposerLibraryFileRef[]>([]);
+  const [roundtableHandoff, setRoundtableHandoff] = useState<RoundtableHandoffPayload | null>(null);
   const selectedSkillNames = useMemo(() => new Set(selectedSkills.map((s) => s.name)), [selectedSkills]);
   const selectedPluginIds = useMemo(() => new Set(selectedPlugins.map((p) => p.id)), [selectedPlugins]);
   const selectedTaskIds = useMemo(() => new Set(selectedTasks.map((t) => t.id)), [selectedTasks]);
@@ -556,6 +559,7 @@ export function Composer({
       setSelectedPlugins([]);
       setSelectedTasks([]);
       setSelectedLibraryFiles([]);
+      setRoundtableHandoff(null);
     }
     setPlusMenuOpen(false);
     setPreview(null);
@@ -647,6 +651,9 @@ export function Composer({
   useLayoutEffect(() => {
     if (!prefill || appliedPrefills.has(prefill)) return;
     appliedPrefills.add(prefill);
+    if (prefill.roundtableHandoff) {
+      setRoundtableHandoff(prefill.roundtableHandoff);
+    }
     if (prefill.libraryFiles?.length) {
       setSelectedLibraryFiles((prev) => {
         const existingIds = new Set(prev.map((f) => f.id));
@@ -933,6 +940,7 @@ export function Composer({
             setSelectedPlugins([]);
             setSelectedTasks([]);
             setSelectedLibraryFiles([]);
+            setRoundtableHandoff(null);
             for (const a of latestSubmitRef.current.attachments) revoke(a.previewUrl);
             setAttachments([]);
             onCancelReply?.();
@@ -950,6 +958,7 @@ export function Composer({
         setSelectedPlugins([]);
         setSelectedTasks([]);
         setSelectedLibraryFiles([]);
+        setRoundtableHandoff(null);
         for (const a of attachments) revoke(a.previewUrl);
         setAttachments([]);
         onCancelReply?.();
@@ -990,9 +999,13 @@ export function Composer({
             ? { sessionId: saved.sessionId, projectId: saved.projectId }
             : undefined;
         try {
-          const sent = sendTarget
-            ? await onSend(text, doneMedia.length ? doneMedia : undefined, replyTo ?? undefined, sendTarget)
-            : await onSend(text, doneMedia.length ? doneMedia : undefined, replyTo ?? undefined);
+          const mediaArg = doneMedia.length ? doneMedia : undefined;
+          const replyArg = replyTo ?? undefined;
+          const sent = roundtableHandoff
+            ? await onSend(text, mediaArg, replyArg, sendTarget, roundtableHandoff)
+            : sendTarget
+              ? await onSend(text, mediaArg, replyArg, sendTarget)
+              : await onSend(text, mediaArg, replyArg);
           finish(sent);
         } catch {
           resetSubmit();
@@ -1001,7 +1014,11 @@ export function Composer({
       return;
     }
     try {
-      const sent = onSend(text, doneMedia.length ? doneMedia : undefined, replyTo ?? undefined);
+      const mediaArg = doneMedia.length ? doneMedia : undefined;
+      const replyArg = replyTo ?? undefined;
+      const sent = roundtableHandoff
+        ? onSend(text, mediaArg, replyArg, undefined, roundtableHandoff)
+        : onSend(text, mediaArg, replyArg);
       if (sent && typeof (sent as Promise<unknown>).then === "function") {
         addSubmittingKey(ownerKey);
         void (sent as Promise<unknown>).then(finish, resetSubmit);
@@ -1556,7 +1573,7 @@ export function Composer({
         data-product-entry-scope="composer-primary"
         data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}
       >
-        {(activeExpert || goalDraftActive) && (
+        {(activeExpert || goalDraftActive || roundtableHandoff) && (
           <div className="mb-2 flex flex-wrap items-center gap-1.5" data-testid="composer-expert-pill-row">
             {activeExpert && (
               <span
@@ -1623,6 +1640,31 @@ export function Composer({
                     requestAnimationFrame(() => ref.current?.focus());
                   }}
                   className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-accent/80 transition-colors hover:bg-accent/15 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-6"
+                >
+                  <X size={11} strokeWidth={2.25} aria-hidden="true" />
+                </button>
+              </span>
+            )}
+            {roundtableHandoff && (
+              <span
+                data-testid="composer-roundtable-handoff-chip"
+                className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border-strong bg-surface py-0.5 pl-2.5 pr-1 text-[13px] font-medium text-fg shadow-xs"
+              >
+                <SolarIcon name="team" size={14} tone="semantic" />
+                <span className="max-w-[16rem] truncate leading-tight">
+                  引用决议：{roundtableHandoff.title}
+                </span>
+                <button
+                  type="button"
+                  data-testid="composer-roundtable-handoff-dismiss"
+                  aria-label="取消引用决议"
+                  title="取消引用决议"
+                  disabled={disabled}
+                  onClick={() => {
+                    setRoundtableHandoff(null);
+                    requestAnimationFrame(() => ref.current?.focus());
+                  }}
+                  className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-6"
                 >
                   <X size={11} strokeWidth={2.25} aria-hidden="true" />
                 </button>

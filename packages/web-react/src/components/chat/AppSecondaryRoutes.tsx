@@ -636,6 +636,10 @@ export function AppDynamicOverlaysContent(props: AppWorkspaceOverlaysProps) {
           onExitSwarmMode={props.onExitSwarmMode}
           onStopSwarm={props.wsSending ? props.stopTurn : undefined}
           onQuoteToComposer={props.appendToComposer}
+          myAgents={props.myAgents}
+          models={props.models}
+          onRoundtableHandoff={props.onRoundtableHandoff}
+          onSaveRoundtableTicket={props.onSaveRoundtableTicket}
         />
       )}
       {!props.isWideViewport && props.containerPreviewUrl && (

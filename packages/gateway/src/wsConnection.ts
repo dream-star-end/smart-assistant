@@ -1517,7 +1517,7 @@ export function deliver(
       typeof current !== 'string' &&
       Array.isArray(blocks) &&
       blocks.length > 0 &&
-      blocks.every((b) => b?.kind === 'delegate_progress')
+      blocks.every((b) => b?.kind === 'delegate_progress' || (b?.kind === 'swarm_snapshot' && (b as { snapshot?: { boardMode?: unknown } })?.snapshot?.boardMode === 'roundtable'))
     const rebound =
       isUnboundDelegateProgressOnly || isCronSideband
         ? undefined

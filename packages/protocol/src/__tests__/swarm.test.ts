@@ -16,6 +16,7 @@ import {
   isSwarmBriefPost,
   isSwarmSnapshot,
   mergeSwarmSnapshotsStrict,
+  normalizeSwarmBoardPost,
   parseSwarmSlashCommand,
   scanSwarmMentionSpans,
 } from '../swarm.js'
@@ -765,5 +766,251 @@ describe('swarmIdempotency (OCV5-945)', () => {
     assert.equal(extractSwarmSteerIdempotencyKey({ requestId: 'req-camel' }), 'req-camel')
     assert.equal(extractSwarmSteerIdempotencyKey({ request_id: 'req-snake' }), 'req-snake')
     assert.equal(extractSwarmSteerIdempotencyKey({}), undefined)
+  })
+})
+
+describe('OCV5-1113: Roundtable boardMode, snapshot merge, and byte-budget compaction', () => {
+  const makeRoundtableSnapshot = (overrides: Partial<SwarmSnapshot> = {}): SwarmSnapshot => ({
+    swarmId: 'rt-88888888-8888-4888-8888-888888888888',
+    title: '去中心化圆桌方案评审',
+    phase: 'running',
+    revision: 1,
+    updatedAt: 1_765_000_000_000,
+    startedAt: 1_765_000_000_000,
+    boardMode: 'roundtable',
+    roundtable: {
+      roundtableId: 'rt-88888888',
+      stage: 'opening',
+      round: 1,
+      cycle: 1,
+      roundsPerCycle: 3,
+      maxCycles: 3,
+      blindOpeningRevealed: false,
+      judgeModel: 'antigravity-gemini-4-carbon',
+      totalCostUsd: 0.08,
+      whiteboard: {
+        topic: '去中心化圆桌方案评审',
+        updatedAt: 1_765_000_000_000,
+        updatedByRound: 1,
+        consensus: ['首轮采用独立盲投避免锚定效应', '每三轮由独立裁判做收敛评估'],
+        conflicts: [
+          {
+            id: 'conf-1',
+            topic: '是否允许单贴超过 4000 字',
+            positions: [
+              { member: 'architect', stance: '保留完整深度论述不强截' },
+              { member: 'critic', stance: '超预算时优先裁旧轮次保留白板' },
+            ],
+            status: 'open',
+          },
+        ],
+        decisionsNeeded: ['确认默认周期上限为 3 周期'],
+        nextFocus: ['验证跨引擎只读委派与中断恢复'],
+        summary: '首轮盲投收集三方独立架构意见，重点讨论长文保真与白板收敛策略。',
+      },
+    },
+    members: [
+      {
+        name: 'architect',
+        displayName: '方案架构师',
+        agentId: 'coding-assistant',
+        family: 'google',
+        stance: '方案架构视角',
+        costUsd: 0.03,
+        role: 'worker',
+        status: 'waiting',
+        model: 'antigravity-gemini-4-neon',
+        stepCount: 1,
+        unreadCount: 0,
+      },
+      {
+        name: 'critic',
+        displayName: '风险审查官',
+        family: 'openai',
+        stance: '批判与风险审查视角',
+        costUsd: 0.05,
+        role: 'worker',
+        status: 'waiting',
+        model: 'gpt-6.2-astra',
+        stepCount: 1,
+        unreadCount: 0,
+      },
+    ],
+    channels: [{ name: 'roundtable', memberCount: 2, postCount: 2 }],
+    posts: [
+      {
+        seq: 1,
+        agent: 'architect',
+        text: '盲投观点 A',
+        mentions: [],
+        round: 1,
+        cycle: 1,
+        tag: 'position',
+        blindHidden: true,
+      },
+      {
+        seq: 2,
+        agent: 'critic',
+        text: '盲投观点 B',
+        mentions: [],
+        round: 1,
+        cycle: 1,
+        tag: 'challenge',
+        blindHidden: true,
+      },
+    ],
+    totalPosts: 2,
+    ...overrides,
+  })
+
+  it('validates boardMode/roundtable/post fields in isSwarmSnapshot and preserves post fields in normalizeSwarmBoardPost', () => {
+    const snap = makeRoundtableSnapshot()
+    assert.equal(isSwarmSnapshot(snap), true)
+    assert.equal(Value.Check(OutboundContentBlock, { kind: 'swarm_snapshot', blockId: 'rt-1', snapshot: snap }), true)
+
+    assert.equal(isSwarmSnapshot({ ...snap, boardMode: 'council' }), false)
+    assert.equal(isSwarmSnapshot({ ...snap, roundtable: { roundtableId: '', stage: 'opening' } }), false)
+    assert.equal(isSwarmSnapshot({ ...snap, roundtable: { roundtableId: 'rt-1', stage: 'invalid_stage' } }), false)
+    assert.equal(
+      isSwarmSnapshot({ ...snap, posts: [{ ...snap.posts[0]!, tag: 'invalid_tag' as unknown as 'position' }] }),
+      false,
+    )
+    assert.equal(
+      isSwarmSnapshot({ ...snap, posts: [{ ...snap.posts[0]!, blindHidden: 'yes' as unknown as boolean }] }),
+      false,
+    )
+
+    const norm = normalizeSwarmBoardPost({
+      seq: 1,
+      agent: 'architect',
+      text: '已亮牌',
+      mentions: [],
+      round: 0,
+      cycle: 1,
+      tag: 'synthesis',
+      blindHidden: false,
+    })
+    assert.equal(norm.round, 0)
+    assert.equal(norm.cycle, 1)
+    assert.equal(norm.tag, 'synthesis')
+    assert.equal(norm.blindHidden, false)
+  })
+
+  it('preserves boardMode, roundtable, and blind-opening reveal across mergeSwarmSnapshotsStrict', () => {
+    const opening = makeRoundtableSnapshot()
+    const revealDelta: SwarmSnapshot = {
+      ...opening,
+      revision: 2,
+      updatedAt: opening.updatedAt + 1000,
+      postsMode: 'delta',
+      deltaBaseSeq: 2,
+      roundtable: undefined,
+      boardMode: undefined,
+      posts: [
+        { seq: 1, agent: 'architect', text: '盲投观点 A', mentions: [], blindHidden: false },
+        { seq: 2, agent: 'critic', text: '盲投观点 B', mentions: [], blindHidden: false },
+        { seq: 3, agent: 'architect', text: '第 2 轮交锋回应', mentions: ['critic'], round: 2, cycle: 1, tag: 'support' },
+      ],
+      totalPosts: 3,
+    }
+
+    const merged = mergeSwarmSnapshotsStrict(opening, revealDelta)
+    assert.equal(merged.ok, true)
+    if (!merged.ok) return
+    assert.equal(merged.snapshot.boardMode, 'roundtable')
+    assert.deepEqual(merged.snapshot.roundtable, opening.roundtable)
+    assert.equal(merged.snapshot.posts[0]?.blindHidden, false)
+    assert.equal(merged.snapshot.posts[0]?.round, 1)
+    assert.equal(merged.snapshot.posts[0]?.tag, 'position')
+    assert.equal(merged.snapshot.posts[2]?.round, 2)
+    assert.equal(merged.snapshot.posts[2]?.tag, 'support')
+  })
+
+  it('keeps long roundtable posts untruncated and drops older posts before touching whiteboard under byte budget', () => {
+    // 6 posts x 3,000 ASCII chars each (~18KB total) + whiteboard (~1KB)
+    const longPosts = Array.from({ length: 6 }, (_, i) => ({
+      seq: i + 1,
+      agent: i % 2 === 0 ? 'architect' : 'critic',
+      text: `Round ${i + 1} full argument: ${'A'.repeat(2900)} [END-${i + 1}]`,
+      mentions: [],
+      round: i + 1,
+      cycle: Math.floor(i / 3) + 1,
+      tag: (i % 2 === 0 ? 'position' : 'challenge') as 'position' | 'challenge',
+      blindHidden: false,
+    }))
+    const fullSnap = makeRoundtableSnapshot({
+      revision: 6,
+      posts: longPosts,
+      totalPosts: 6,
+      roundtable: {
+        ...makeRoundtableSnapshot().roundtable!,
+        stage: 'cross_exam',
+        round: 6,
+        cycle: 2,
+        blindOpeningRevealed: true,
+      },
+    })
+
+    // Large enough budget keeps all 6 long (>2900 chars) posts completely untouched
+    const generous = compactSwarmSnapshotToByteBudget(fullSnap, 64_000)
+    assert.equal(generous.boardMode, 'roundtable')
+    assert.deepEqual(generous.roundtable, fullSnap.roundtable)
+    assert.equal(generous.posts.length, 6)
+    assert.equal(generous.posts[0]?.text, longPosts[0]?.text)
+
+    // 13KB budget: drops oldest posts first, keeps latest posts 100% untruncated + full roundtable whiteboard
+    const compacted = compactSwarmSnapshotToByteBudget(fullSnap, 13_000)
+    const compactedBytes = Buffer.byteLength(
+      JSON.stringify({ swarmId: compacted.swarmId, title: compacted.title, phase: compacted.phase, snapshot: compacted }),
+      'utf8',
+    )
+    assert.ok(compactedBytes <= 13_000, `expected <= 13000B, got ${compactedBytes}B`)
+    assert.equal(compacted.boardMode, 'roundtable')
+    assert.deepEqual(compacted.roundtable, fullSnap.roundtable)
+    assert.ok(compacted.posts.length >= 2 && compacted.posts.length < 6, `expected partial suffix, got ${compacted.posts.length}`)
+    assert.equal(compacted.truncatedPosts, 6 - compacted.posts.length)
+    for (const kept of compacted.posts) {
+      const original = longPosts.find((p) => p.seq === kept.seq)!
+      assert.equal(kept.text, original.text, `kept roundtable post #${kept.seq} must remain untruncated`)
+    }
+    assert.equal(isSwarmSnapshot(compacted), true)
+    assert.equal(Value.Check(OutboundContentBlock, { kind: 'swarm_snapshot', blockId: 'rt-6', snapshot: compacted }), true)
+
+    // Extreme tiny budget (minimal fallback): MUST still preserve boardMode and valid roundtable meta
+    const tiny = compactSwarmSnapshotToByteBudget(fullSnap, 650)
+    assert.equal(tiny.boardMode, 'roundtable')
+    assert.ok(tiny.roundtable, 'roundtable metadata must never be dropped in minimal fallback')
+    assert.equal(tiny.roundtable.roundtableId, 'rt-88888888')
+    assert.equal(tiny.roundtable.stage, 'cross_exam')
+    assert.equal(tiny.lastPostSeq, 6)
+    assert.equal(isSwarmSnapshot(tiny), true)
+    assert.equal(Value.Check(OutboundContentBlock, { kind: 'swarm_snapshot', blockId: 'rt-tiny', snapshot: tiny }), true)
+
+    // End-to-end liveUnits reduction + serveLiveUnits compaction preserves boardMode & roundtable
+    const reduced = reduceLiveFrames([
+      {
+        recordId: 'r-rt-1',
+        streamKey: 'dispatch:00000000-0000-4000-8000-000000000002:1',
+        clientMessageId: 'cm-rt-live',
+        payload: {
+          type: 'outbound.message',
+          sessionKey: 'agent:main:webchat:dm:sess-rt',
+          frameSeq: 1,
+          blocks: [{ kind: 'swarm_snapshot', blockId: 'rt-88888888', snapshot: fullSnap }],
+        },
+      },
+    ])
+    assert.equal(reduced.ok, true)
+    if (!reduced.ok) return
+    const page = serveLiveUnits(
+      reduced.state,
+      { streamClientMessageIds: ['cm-rt-live'], openDispatch: true, hasTapeProjection: false, tapeProjectionVersion: 0 },
+      { maxBytes: 13_000 },
+    )
+    const servedSnap = (page.units[0]?.inputJson as { snapshot?: SwarmSnapshot } | undefined)?.snapshot
+    assert.ok(servedSnap)
+    assert.equal(servedSnap.boardMode, 'roundtable')
+    assert.equal(servedSnap.roundtable?.roundtableId, 'rt-88888888')
+    assert.ok(servedSnap.roundtable?.whiteboard?.consensus.length)
   })
 })

@@ -351,14 +351,14 @@ export const ChatHeader = memo(function ChatHeader({
                 <button
                   type="button"
                   data-product-feature={PRODUCT_CAPABILITIES.teamMode.id}
-                  aria-label="团队模式已开启"
-                  title="团队模式已开启"
+                  aria-label="圆桌模式已开启"
+                  title="圆桌模式已开启"
                   className="oc-btn-tactile oc-spring-press group flex min-h-11 min-w-9 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg min-[430px]:min-w-11 sm:min-h-8 sm:min-w-0 [@media(hover:none)]:min-h-11"
                 >
                   <span className="oc-badge-craft flex items-center gap-1 rounded-full bg-accent-soft px-1.5 py-1 text-caption font-medium leading-none text-accent transition-colors group-hover:bg-accent/15 sm:px-2.5">
                     <SolarIcon name="team" size={13} tone="inherit" />
-                    <span className="sr-only min-[430px]:not-sr-only sm:hidden">团队</span>
-                    <span className="hidden sm:inline">团队模式</span>
+                    <span className="sr-only min-[430px]:not-sr-only sm:hidden">圆桌</span>
+                    <span className="hidden sm:inline">圆桌模式</span>
                   </span>
                 </button>
               </PopoverTrigger>
@@ -368,9 +368,9 @@ export const ChatHeader = memo(function ChatHeader({
                     <SolarIcon name="team" size={15} tone="semantic" />
                   </span>
                   <div className="min-w-0 flex-1">
-                    <p className="text-body font-semibold text-fg">团队模式已开启</p>
+                    <p className="text-body font-semibold text-fg">圆桌模式已开启</p>
                     <p className="mt-1 text-meta leading-relaxed text-muted">
-                      团队模式已开启：当前所选模型任队长，自动跨家族审议并按需委派已安装专家协作，每次委派按对应专家模型计费。
+                      圆桌模式已开启：去中心化跨家族圆桌讨论，首轮独立盲投、多轮交锋辩论并由 Carbon 独立裁判沉淀共识与分歧，各席位按实际调用模型计费。
                     </p>
                   </div>
                 </div>
@@ -385,7 +385,7 @@ export const ChatHeader = memo(function ChatHeader({
                       onDisableTeamMode();
                     }}
                   >
-                    关闭团队模式
+                    关闭圆桌模式
                   </Button>
                 )}
               </PopoverContent>

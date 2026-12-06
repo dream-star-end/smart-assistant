@@ -4,8 +4,7 @@ import {
   PROMPT_QUEUE_MAX_TOTAL_CONTENT_BYTES,
   isCollaborationMode,
   isCursorContextTier,
-  isServiceTier,
-  sanitizeExpertTeamPayload,
+  isServiceTier, sanitizeExpertTeamPayload, sanitizeRoundtableHandoffPayload,
   type CollaborationMode,
   type CursorContextTier,
   type ServiceTier,
@@ -1396,18 +1395,10 @@ function validateRequestedExecution(value: Record<string, unknown>): void {
   if (value.agentId !== undefined) assertBoundedId('requestedExecution.agentId', value.agentId, 64)
   assertOptionalString('requestedExecution.model', value.model, 256)
   assertOptionalString('requestedExecution.modelSwitchConsent',value.modelSwitchConsent,4096)
-  if (value.effortLevel !== null) {
-    assertOptionalString('requestedExecution.effortLevel', value.effortLevel, 64)
-  }
-  if (value.teamMode !== undefined && typeof value.teamMode !== 'boolean') {
-    throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.teamMode is invalid')
-  }
-  if (value.swarmMode !== undefined && typeof value.swarmMode !== 'boolean') {
-    throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.swarmMode is invalid')
-  }
-  if (value.collabMode !== undefined && !isCollaborationMode(value.collabMode)) {
-    throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.collabMode is invalid')
-  }
+  if (value.effortLevel !== null) assertOptionalString('requestedExecution.effortLevel', value.effortLevel, 64)
+  if (value.teamMode !== undefined && typeof value.teamMode !== 'boolean') throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.teamMode is invalid')
+  if (value.swarmMode !== undefined && typeof value.swarmMode !== 'boolean') throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.swarmMode is invalid')
+  if (value.collabMode !== undefined && !isCollaborationMode(value.collabMode)) throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.collabMode is invalid')
   assertOptionalString('requestedExecution.advisorModel', value.advisorModel, 128)
   assertOptionalString('requestedExecution.collabConfigVersion', value.collabConfigVersion, 128)
   if (value.contextTier !== undefined && !isCursorContextTier(value.contextTier)) {
@@ -1418,10 +1409,13 @@ function validateRequestedExecution(value: Record<string, unknown>): void {
   }
   if (value.expertTeam !== undefined) {
     const safeExpertTeam = sanitizeExpertTeamPayload(value.expertTeam)
-    if (!safeExpertTeam) {
-      throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.expertTeam is invalid')
-    }
+    if (!safeExpertTeam) throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.expertTeam is invalid')
     value.expertTeam = safeExpertTeam
+  }
+  if (value.roundtableHandoff !== undefined) {
+    const safeHandoff = sanitizeRoundtableHandoffPayload(value.roundtableHandoff)
+    if (!safeHandoff) throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.roundtableHandoff is invalid')
+    value.roundtableHandoff = safeHandoff
   }
 }
 

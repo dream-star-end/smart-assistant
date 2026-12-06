@@ -1,12 +1,16 @@
 /** Antigravity native swarm mode — pure zero-dependency types & helpers (OCV5-809). */
 import {
   SWARM_BOARD_TOOL_NAME, SWARM_MAX_CHANNELS, SWARM_MAX_MEMBERS, SWARM_MAX_POSTS, SWARM_MAX_POST_CHARS,
-  type SwarmBoardPost, type SwarmChannelSnapshot, type SwarmControlAction, type SwarmControlStatus,
-  type SwarmMemberRole, type SwarmMemberSnapshot, type SwarmMemberStatus, type SwarmPhase,
-  type SwarmPostControl, type SwarmPostKind, type SwarmPostsMode, type SwarmSnapshot,
+  type SwarmBoardMode, type SwarmBoardPost, type SwarmChannelSnapshot, type SwarmControlAction,
+  type SwarmControlStatus, type SwarmMemberRole, type SwarmMemberSnapshot, type SwarmMemberStatus,
+  type SwarmPhase, type SwarmPostControl, type SwarmPostKind, type SwarmPostsMode, type SwarmSnapshot,
   isSwarmBriefPost, isValidSnapshotLastPostSeq, normalizePreservedDirtyWorktrees,
   normalizeSwarmBoardPost, normalizeSwarmPostControl, resolveSnapshotLastPostSeq,
 } from './swarmCore.js'
+import {
+  type RoundtableSnapshotMeta, compactRoundtableSnapshotMeta, isRoundtablePostTag,
+  isRoundtableSnapshotMeta,
+} from './roundtable.js'
 import {
   SWARM_COMPACT_BRIEF_MAX_CHARS, type SwarmMentionSpan, clampSwarmMarkdownText, clampSwarmText,
   clampTextClosingCodeFence, collectSwarmCodeRanges, extractSwarmMentions, scanSwarmMentionSpans,
@@ -15,12 +19,13 @@ import {
 
 export {
   SWARM_BOARD_TOOL_NAME, SWARM_COMPACT_BRIEF_MAX_CHARS, SWARM_MAX_CHANNELS, SWARM_MAX_MEMBERS,
-  SWARM_MAX_POSTS, SWARM_MAX_POST_CHARS, type SwarmBoardPost, type SwarmChannelSnapshot,
-  type SwarmControlAction, type SwarmControlStatus, type SwarmMemberRole, type SwarmMemberSnapshot,
-  type SwarmMemberStatus, type SwarmMentionSpan, type SwarmPhase, type SwarmPostControl,
-  type SwarmPostKind, type SwarmPostsMode, type SwarmSnapshot, clampSwarmMarkdownText,
-  clampTextClosingCodeFence, collectSwarmCodeRanges, extractSwarmMentions, isSwarmBriefPost,
-  normalizeSwarmBoardPost, normalizeSwarmPostControl, scanSwarmMentionSpans, summarizeSwarmBriefText,
+  SWARM_MAX_POSTS, SWARM_MAX_POST_CHARS, type SwarmBoardMode, type SwarmBoardPost,
+  type SwarmChannelSnapshot, type SwarmControlAction, type SwarmControlStatus, type SwarmMemberRole,
+  type SwarmMemberSnapshot, type SwarmMemberStatus, type SwarmMentionSpan, type SwarmPhase,
+  type SwarmPostControl, type SwarmPostKind, type SwarmPostsMode, type SwarmSnapshot,
+  clampSwarmMarkdownText, clampTextClosingCodeFence, collectSwarmCodeRanges, extractSwarmMentions,
+  isSwarmBriefPost, normalizeSwarmBoardPost, normalizeSwarmPostControl, scanSwarmMentionSpans,
+  summarizeSwarmBriefText,
 }
 
 function isOptionalStringArray(value: unknown): boolean {
@@ -38,7 +43,19 @@ function isValidBoardPost(p: unknown): boolean {
   if (!p || typeof p !== 'object' || Array.isArray(p)) return false
   const r = p as Record<string, unknown>
   return typeof r.seq === 'number' && Number.isFinite(r.seq) && typeof r.agent === 'string' &&
-    typeof r.text === 'string' && Array.isArray(r.mentions) && isValidOptionalPostControl(r.control)
+    typeof r.text === 'string' && Array.isArray(r.mentions) && isValidOptionalPostControl(r.control) &&
+    (r.round === undefined || (typeof r.round === 'number' && Number.isFinite(r.round))) &&
+    (r.cycle === undefined || (typeof r.cycle === 'number' && Number.isFinite(r.cycle))) &&
+    (r.tag === undefined || isRoundtablePostTag(r.tag)) &&
+    (r.blindHidden === undefined || typeof r.blindHidden === 'boolean')
+}
+
+function isValidOptionalBoardMode(value: unknown): boolean {
+  return value === undefined || value === 'swarm' || value === 'roundtable'
+}
+
+function isValidOptionalRoundtable(value: unknown): boolean {
+  return value === undefined || isRoundtableSnapshotMeta(value)
 }
 
 const SWARM_PHASES: ReadonlySet<unknown> = new Set<SwarmPhase>([
@@ -55,7 +72,9 @@ export function isSwarmSnapshot(value: unknown): value is SwarmSnapshot {
     Array.isArray(obj.posts) && obj.posts.every(isValidBoardPost) &&
     typeof obj.totalPosts === 'number' &&
     isValidSnapshotLastPostSeq(obj.lastPostSeq, obj.totalPosts, obj.posts as SwarmBoardPost[]) &&
-    isOptionalStringArray(obj.preservedDirtyWorktrees)
+    isOptionalStringArray(obj.preservedDirtyWorktrees) &&
+    isValidOptionalBoardMode(obj.boardMode) &&
+    isValidOptionalRoundtable(obj.roundtable)
   )
 }
 
@@ -92,6 +111,12 @@ function mergeDeltaPostsMap(
       ...norm,
       ...(norm.kind === undefined && prevPost?.kind !== undefined ? { kind: prevPost.kind } : {}),
       ...(inheritedControl ? { control: inheritedControl } : {}),
+      ...(norm.round === undefined && prevPost?.round !== undefined ? { round: prevPost.round } : {}),
+      ...(norm.cycle === undefined && prevPost?.cycle !== undefined ? { cycle: prevPost.cycle } : {}),
+      ...(norm.tag === undefined && prevPost?.tag !== undefined ? { tag: prevPost.tag } : {}),
+      ...(norm.blindHidden === undefined && prevPost?.blindHidden !== undefined
+        ? { blindHidden: prevPost.blindHidden }
+        : {}),
     })
   }
   const sorted = [...bySeq.values()].sort((a, b) => a.seq - b.seq)
@@ -139,8 +164,12 @@ function resolveMergedOptionalFields(
   lastPostSeq: number | undefined,
 ): Partial<SwarmSnapshot> {
   const startedAt = incoming.startedAt ?? (sameSwarm ? prev?.startedAt : undefined)
+  const boardMode = incoming.boardMode ?? (sameSwarm ? prev?.boardMode : undefined)
+  const roundtable = incoming.roundtable ?? (sameSwarm ? prev?.roundtable : undefined)
   return {
     ...(startedAt !== undefined ? { startedAt } : {}),
+    ...(boardMode !== undefined ? { boardMode } : {}),
+    ...(roundtable !== undefined ? { roundtable } : {}),
     ...(truncatedPosts ? { truncatedPosts } : {}),
     ...(lastPostSeq !== undefined ? { lastPostSeq } : {}),
     ...resolveMergedDirtyState(sameSwarm, prev, incoming),
@@ -241,6 +270,8 @@ function compactMinimalSnapshotFallback(
 ): SwarmSnapshot {
   const minimalMembers: SwarmMemberSnapshot[] = baseMembers.map((m) => ({
     name: m.name, role: m.role, status: m.status,
+    ...(m.displayName ? { displayName: clampSwarmText(m.displayName, 40) } : {}),
+    ...(m.family ? { family: clampSwarmText(m.family, 24) } : {}),
     ...(m.workspace ? { workspace: clampSwarmText(m.workspace, 24) } : {}),
     stepCount: m.stepCount, unreadCount: m.unreadCount, ...(m.failed ? { failed: true } : {}),
   }))
@@ -249,13 +280,29 @@ function compactMinimalSnapshotFallback(
   }))
   const totalDirty = baseDirty?.length ?? 0
   const lastSeqField = trailingLastPostSeqField(resolveSnapshotLastPostSeq(cleanBase), [], cleanBase.totalPosts)
-  const buildMinimal = (mCap: number, cCap: number, dCap: number): SwarmSnapshot => {
+  const boardModeField = cleanBase.boardMode !== undefined ? { boardMode: cleanBase.boardMode } : {}
+  const roundtableVariants: ReadonlyArray<RoundtableSnapshotMeta | undefined> = cleanBase.roundtable
+    ? [
+        cleanBase.roundtable,
+        compactRoundtableSnapshotMeta(cleanBase.roundtable, 'slim'),
+        compactRoundtableSnapshotMeta(cleanBase.roundtable, 'minimal'),
+        compactRoundtableSnapshotMeta(cleanBase.roundtable, 'bare'),
+      ]
+    : [undefined]
+  const buildMinimal = (
+    mCap: number,
+    cCap: number,
+    dCap: number,
+    rtMeta: RoundtableSnapshotMeta | undefined,
+  ): SwarmSnapshot => {
     const slicedDirty = dCap > 0 && baseDirty ? baseDirty.slice(0, dCap) : undefined
     const omitted = prevOmitted + (totalDirty - dCap)
     return {
       swarmId: cleanBase.swarmId, title: clampSwarmText(cleanBase.title, 80), phase: cleanBase.phase,
       revision: cleanBase.revision, updatedAt: cleanBase.updatedAt,
       ...(cleanBase.startedAt !== undefined ? { startedAt: cleanBase.startedAt } : {}),
+      ...boardModeField,
+      ...(rtMeta !== undefined ? { roundtable: rtMeta } : {}),
       members: minimalMembers.slice(0, mCap), channels: minimalChannels.slice(0, cCap), posts: [],
       totalPosts: cleanBase.totalPosts, ...(cleanBase.totalPosts > 0 ? { truncatedPosts: cleanBase.totalPosts } : {}),
       ...lastSeqField,
@@ -267,14 +314,18 @@ function compactMinimalSnapshotFallback(
     minimalMembers.length > 0 || minimalChannels.length > 0
       ? [[minimalMembers.length, minimalChannels.length], [16, 8], [8, 4], [4, 2]]
       : []
-  const maxDirtyForTier = (mCap: number, cCap: number): number => {
-    if (!envelopeFits(buildMinimal(mCap, cCap, 0))) return -1
+  const maxDirtyForTier = (
+    mCap: number,
+    cCap: number,
+    rtMeta: RoundtableSnapshotMeta | undefined,
+  ): number => {
+    if (!envelopeFits(buildMinimal(mCap, cCap, 0, rtMeta))) return -1
     let lo = 1
     let hi = totalDirty - 1
     let best = 0
     while (lo <= hi) {
       const mid = (lo + hi) >> 1
-      if (envelopeFits(buildMinimal(mCap, cCap, mid))) {
+      if (envelopeFits(buildMinimal(mCap, cCap, mid, rtMeta))) {
         best = mid
         lo = mid + 1
       } else {
@@ -283,29 +334,101 @@ function compactMinimalSnapshotFallback(
     }
     return best
   }
-  const tryTierGroup = (tiers: ReadonlyArray<readonly [number, number]>): SwarmSnapshot | null => {
+  const tryTierGroup = (
+    tiers: ReadonlyArray<readonly [number, number]>,
+    rtMeta: RoundtableSnapshotMeta | undefined,
+  ): SwarmSnapshot | null => {
     for (const [mCap, cCap] of tiers) {
-      const cand = buildMinimal(mCap, cCap, totalDirty)
+      const cand = buildMinimal(mCap, cCap, totalDirty, rtMeta)
       if (envelopeFits(cand)) return cand
     }
     if (totalDirty > 0) {
       for (const [mCap, cCap] of tiers) {
-        const best = maxDirtyForTier(mCap, cCap)
-        if (best >= 0) return buildMinimal(mCap, cCap, best)
+        const best = maxDirtyForTier(mCap, cCap, rtMeta)
+        if (best >= 0) return buildMinimal(mCap, cCap, best, rtMeta)
       }
     }
     return null
   }
-  const fallbackHit = tryTierGroup(nonEmptyTiers) ?? tryTierGroup([[0, 0]])
-  if (fallbackHit) return fallbackHit
+  for (const rtMeta of roundtableVariants) {
+    const fallbackHit = tryTierGroup(nonEmptyTiers, rtMeta) ?? tryTierGroup([[0, 0]], rtMeta)
+    if (fallbackHit) return fallbackHit
+  }
   const finalOmitted = prevOmitted + totalDirty
+  const bareRoundtable = cleanBase.roundtable ? compactRoundtableSnapshotMeta(cleanBase.roundtable, 'bare') : undefined
   return {
     swarmId: cleanBase.swarmId, title: clampSwarmText(cleanBase.title, 32), phase: cleanBase.phase,
-    revision: cleanBase.revision, updatedAt: cleanBase.updatedAt, members: [], channels: [], posts: [],
+    revision: cleanBase.revision, updatedAt: cleanBase.updatedAt,
+    ...boardModeField,
+    ...(bareRoundtable !== undefined ? { roundtable: bareRoundtable } : {}),
+    members: [], channels: [], posts: [],
     totalPosts: cleanBase.totalPosts, ...(cleanBase.totalPosts > 0 ? { truncatedPosts: cleanBase.totalPosts } : {}),
     ...lastSeqField,
     ...(finalOmitted > 0 ? { preservedDirtyWorktreesOmitted: finalOmitted } : {}),
   }
+}
+
+function compactRoundtableToByteBudget(
+  cleanBase: SwarmSnapshot,
+  baseMembers: SwarmMemberSnapshot[],
+  baseChannels: SwarmChannelSnapshot[],
+  dirty: { preservedDirtyWorktrees?: string[]; preservedDirtyWorktreesOmitted?: number },
+  sourceLastSeq: number,
+  envelopeFits: (candidate: SwarmSnapshot) => boolean,
+): SwarmSnapshot | null {
+  const buildCandidate = (
+    posts: SwarmBoardPost[],
+    rtMeta: RoundtableSnapshotMeta | undefined,
+  ): SwarmSnapshot => {
+    const truncatedPosts = cleanBase.totalPosts > posts.length ? cleanBase.totalPosts - posts.length : undefined
+    return {
+      swarmId: cleanBase.swarmId, title: clampSwarmText(cleanBase.title, 120), phase: cleanBase.phase,
+      revision: cleanBase.revision, updatedAt: cleanBase.updatedAt,
+      ...(cleanBase.startedAt !== undefined ? { startedAt: cleanBase.startedAt } : {}),
+      ...(cleanBase.boardMode !== undefined ? { boardMode: cleanBase.boardMode } : {}),
+      ...(rtMeta !== undefined ? { roundtable: rtMeta } : {}),
+      members: baseMembers, channels: baseChannels, posts, totalPosts: cleanBase.totalPosts,
+      ...(truncatedPosts ? { truncatedPosts } : {}),
+      ...trailingLastPostSeqField(sourceLastSeq, posts, cleanBase.totalPosts),
+      ...dirty,
+    }
+  }
+  const fitNewestUntruncatedPosts = (rtMeta: RoundtableSnapshotMeta | undefined): SwarmSnapshot | null => {
+    const n = cleanBase.posts.length
+    if (n === 0) return null
+    if (!envelopeFits(buildCandidate(cleanBase.posts.slice(-1), rtMeta))) return null
+    let lo = 1
+    let hi = n
+    let best = 1
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      if (envelopeFits(buildCandidate(cleanBase.posts.slice(-mid), rtMeta))) {
+        best = mid
+        lo = mid + 1
+      } else {
+        hi = mid - 1
+      }
+    }
+    return buildCandidate(cleanBase.posts.slice(-best), rtMeta)
+  }
+
+  const fullRt = cleanBase.roundtable
+  const slimRt = fullRt ? compactRoundtableSnapshotMeta(fullRt, 'slim') : undefined
+  const minimalRt = fullRt ? compactRoundtableSnapshotMeta(fullRt, 'minimal') : undefined
+
+  const withFullRt = fitNewestUntruncatedPosts(fullRt)
+  if (withFullRt) return withFullRt
+
+  if (slimRt) {
+    const withSlimRt = fitNewestUntruncatedPosts(slimRt)
+    if (withSlimRt) return withSlimRt
+  }
+
+  for (const rtMeta of fullRt ? [fullRt, slimRt, minimalRt] : [undefined]) {
+    const noPostsCand = buildCandidate([], rtMeta)
+    if (envelopeFits(noPostsCand)) return noPostsCand
+  }
+  return null
 }
 
 /** Produce a UTF-8 byte-bounded copy of a SwarmSnapshot whose `{ swarmId, title, phase, snapshot }` envelope fits `<= maxBytes`. */
@@ -318,6 +441,8 @@ export function compactSwarmSnapshotToByteBudget(snap: SwarmSnapshot, maxBytes: 
   const cleanBase: SwarmSnapshot = {
     swarmId: snap.swarmId, title: snap.title, phase: snap.phase, revision: snap.revision, updatedAt: snap.updatedAt,
     ...(snap.startedAt !== undefined ? { startedAt: snap.startedAt } : {}),
+    ...(snap.boardMode !== undefined ? { boardMode: snap.boardMode } : {}),
+    ...(snap.roundtable !== undefined ? { roundtable: snap.roundtable } : {}),
     members: snap.members, channels: snap.channels, posts: cleanPosts,
     totalPosts: snap.totalPosts, ...(snap.truncatedPosts ? { truncatedPosts: snap.truncatedPosts } : {}),
     ...trailingLastPostSeqField(sourceLastSeq, cleanPosts, snap.totalPosts),
@@ -325,19 +450,29 @@ export function compactSwarmSnapshotToByteBudget(snap: SwarmSnapshot, maxBytes: 
   }
   if (envelopeFits(cleanBase)) return cleanBase
 
-  const briefFolded = foldBriefsInSnapshot(cleanBase)
-  if (briefFolded && envelopeFits(briefFolded)) return briefFolded
-
   const baseMembers = cleanBase.members.map((m) => ({
     ...m,
     ...(m.activity ? { activity: clampSwarmText(m.activity, 80) } : {}),
     ...(m.lastError ? { lastError: clampSwarmText(m.lastError, 120) } : {}),
     ...(m.workspaceBranch ? { workspaceBranch: clampSwarmText(m.workspaceBranch, 64) } : {}),
     ...(m.workspacePath ? { workspacePath: clampSwarmText(m.workspacePath, 80) } : {}),
+    ...(m.stance ? { stance: clampSwarmText(m.stance, 120) } : {}),
   }))
   const baseChannels = cleanBase.channels.map((c) => ({
     ...c, ...(c.topic ? { topic: clampSwarmText(c.topic, 80) } : {}),
   }))
+
+  if (cleanBase.boardMode === 'roundtable') {
+    const rtFit = compactRoundtableToByteBudget(cleanBase, baseMembers, baseChannels, dirty, sourceLastSeq, envelopeFits)
+    if (rtFit) return rtFit
+    return compactMinimalSnapshotFallback(
+      cleanBase, baseMembers, baseChannels, dirty.preservedDirtyWorktrees, dirty.preservedDirtyWorktreesOmitted ?? 0, envelopeFits,
+    )
+  }
+
+  const briefFolded = foldBriefsInSnapshot(cleanBase)
+  if (briefFolded && envelopeFits(briefFolded)) return briefFolded
+
   for (const [maxPosts, maxPostText] of [
     [80, 1200], [40, 600], [40, 320], [24, 220], [12, 160], [6, 120], [0, 0],
   ] as const) {
@@ -347,6 +482,8 @@ export function compactSwarmSnapshotToByteBudget(snap: SwarmSnapshot, maxBytes: 
       swarmId: cleanBase.swarmId, title: clampSwarmText(cleanBase.title, 120), phase: cleanBase.phase,
       revision: cleanBase.revision, updatedAt: cleanBase.updatedAt,
       ...(cleanBase.startedAt !== undefined ? { startedAt: cleanBase.startedAt } : {}),
+      ...(cleanBase.boardMode !== undefined ? { boardMode: cleanBase.boardMode } : {}),
+      ...(cleanBase.roundtable !== undefined ? { roundtable: cleanBase.roundtable } : {}),
       members: baseMembers, channels: baseChannels, posts, totalPosts: cleanBase.totalPosts,
       ...(truncatedPosts ? { truncatedPosts } : {}),
       ...trailingLastPostSeqField(sourceLastSeq, posts, cleanBase.totalPosts),

@@ -1,4 +1,5 @@
 import type { ComponentProps, ComponentType, ReactNode } from "react";
+import type { RoundtableHandoffPayload, SwarmSnapshot } from "@openclaude/protocol/browser";
 import type { AccountSwitchNotice } from "../AccountSwitchNotice";
 import type { AuthGate, AuthMode } from "../AuthGate";
 import type { BootSplash } from "../BootSplash";
@@ -431,6 +432,7 @@ export type AppWorkspaceOverlaysProps = {
   user: User | null;
   demo: boolean;
   agent: Agent;
+  myAgents?: readonly Agent[];
   models: PublicModel[];
   modelId: string | undefined;
   authorizeSwitch: ReturnType<typeof useModelSwitchCost>;
@@ -455,6 +457,8 @@ export type AppWorkspaceOverlaysProps = {
   swarmUi: ReturnType<typeof useSwarmBoard>;
   swarmMode?: boolean;
   onExitSwarmMode?: () => void;
+  onRoundtableHandoff?: (handoff: RoundtableHandoffPayload, targetMode: "swarm" | "solo") => void;
+  onSaveRoundtableTicket?: (snapshot: SwarmSnapshot) => Promise<void> | void;
   stopTurn: () => void;
   containerPreviewUrl: string | null;
   setContainerPreviewUrl: React.Dispatch<React.SetStateAction<string | null>>;

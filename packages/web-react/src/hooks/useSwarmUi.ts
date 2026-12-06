@@ -77,7 +77,11 @@ export function useSwarmMode(opts: UseSwarmModeOptions) {
     if (hasSessionSwarm) return true;
     if (!persistedId || !wsMessages?.length) return false;
     const card = latestSwarmCard(wsMessages);
-    return Boolean(card && (card.snapshot.phase === "starting" || card.snapshot.phase === "running"));
+    return Boolean(
+      card &&
+        card.snapshot.boardMode !== "roundtable" &&
+        (card.snapshot.phase === "starting" || card.snapshot.phase === "running"),
+    );
   }, [hasSessionSwarm, persistedId, wsMessages, messagesVersion]);
 
   useEffect(() => {

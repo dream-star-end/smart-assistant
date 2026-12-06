@@ -263,9 +263,11 @@ async function settleTimedOutSubmit(
 function buildDelegateSubmitOptions(
   session: AgentSession,
   routeBundle: DelegateRouteBundle,
+  input?: Pick<RunDelegateInput, 'readOnly'>,
 ) {
   return {
     platformGoal: session._platformGoal ?? null,
+    ...(input?.readOnly ? { readOnly: true } : {}),
     ...(routeBundle.remoteLaneLease ? { modelAuthority: routeBundle.remoteLaneLease.turnModelAuthority } : {}),
     ...(routeBundle.engineBillingAdmission?.grokExecutionDescriptor
       ? { grokExecutionDescriptor: routeBundle.engineBillingAdmission.grokExecutionDescriptor }
@@ -385,7 +387,7 @@ export async function executeDelegateTurn(
     submitRequestId,
     input.traceId,
     undefined,
-    buildDelegateSubmitOptions(session, routeBundle),
+    buildDelegateSubmitOptions(session, routeBundle, input),
   )
   try {
     await Promise.race([submitPromise, watchdog.timeoutPromise])

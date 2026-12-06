@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import {
   AUTOMATIC_TURN_RETRY_MAX, computeDispatchRequestHash, isClientMessageId, isCollaborationMode,
-  sanitizeExpertTeamPayload, turnRecoveryAttemptIdentity, type DispatchRequestContent,
+  sanitizeExpertTeamPayload, sanitizeRoundtableHandoffPayload, turnRecoveryAttemptIdentity, type DispatchRequestContent,
 } from '@openclaude/protocol'
 import type { MessageLike } from '@openclaude/storage'
 import { getDispatch, getDispatchForUpdate, type TurnDispatchRow } from './turnDispatchStore.js'
@@ -18,7 +18,7 @@ export const ADMISSION_RESTART_UNEXECUTED = 'admission_restart_unexecuted'
 const REQUEST_FIELDS = [
   'type', 'idempotencyKey', 'channel', 'peer', 'agentId', 'replyToId', 'effortLevel',
   'model', 'modelSwitchId', 'contextTier', 'serviceTier', 'teamMode', 'swarmMode', 'collabMode',
-  'advisorModel', 'collabConfigVersion', 'expertTeam', 'conversationMode', 'clientMessageId', 'ts',
+  'advisorModel', 'collabConfigVersion', 'expertTeam', 'roundtableHandoff', 'conversationMode', 'clientMessageId', 'ts',
 ] as const
 const CONTENT_FIELDS = ['text', 'displayText', 'media', 'replyTo', 'imageEdit'] as const
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -40,6 +40,11 @@ export function snapshotAdmissionRequest(frame: Record<string, unknown>): Admiss
     if (key === 'expertTeam') {
       const safeExpertTeam = sanitizeExpertTeamPayload(frame[key])
       if (safeExpertTeam) request[key] = safeExpertTeam
+      continue
+    }
+    if (key === 'roundtableHandoff') {
+      const safeHandoff = sanitizeRoundtableHandoffPayload(frame[key])
+      if (safeHandoff) request[key] = safeHandoff
       continue
     }
     request[key] = frame[key]

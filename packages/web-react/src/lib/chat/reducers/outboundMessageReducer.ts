@@ -198,8 +198,22 @@ function isStaleVsTrackerReset(sess: ChatSession, ts: number): boolean {
     : typeof sess._trackerResetAt === "number" && ts < sess._trackerResetAt;
 }
 
+function isRoundtableSnapshotFrame(frame: OutboundMessageWire): boolean {
+  if (!Array.isArray(frame.blocks) || frame.blocks.length === 0) return false;
+  return frame.blocks.some((b) => {
+    if (!b || (b as { kind?: unknown }).kind !== "swarm_snapshot") return false;
+    const snap = (b as { snapshot?: unknown }).snapshot;
+    return Boolean(
+      snap &&
+        typeof snap === "object" &&
+        (snap as { boardMode?: unknown }).boardMode === "roundtable",
+    );
+  });
+}
+
 function isStoppedTurnStreamSuppressed(sess: ChatSession, frame: OutboundMessageWire): boolean {
   if (frame.isFinal || frame.cronJob || !sess._stopSettlement) return false;
+  if (!frame.clientMessageId && isRoundtableSnapshotFrame(frame)) return false;
   return (
     !sess._stopSettlement.clientMessageId ||
     !frame.clientMessageId ||
@@ -220,9 +234,11 @@ function shouldDropStoppedOrStaleFrame(
   ) {
     return true;
   }
+  const isRoundtableSideband = !frame.clientMessageId && isRoundtableSnapshotFrame(frame);
   if (
     !frame.isFinal &&
     !frame.cronJob &&
+    !isRoundtableSideband &&
     !sess._sendingInFlight &&
     typeof sess._localTeardownAt === "number" &&
     Date.now() - sess._localTeardownAt < TEARDOWN_DROP_WINDOW_MS
@@ -233,6 +249,7 @@ function shouldDropStoppedOrStaleFrame(
     sess._agentSwitchedAt &&
       !sess._sendingInFlight &&
       !frame.isFinal &&
+      !isRoundtableSideband &&
       Date.now() - sess._agentSwitchedAt < 2000,
   );
 }
@@ -538,10 +555,19 @@ function finalizeOutboundTurn(
   flushPendingCostCreditsToTurnAssistant(sess);
 
   const clientMessageId = frame.clientMessageId ?? sess._activeClientMessageId;
-  clearActiveStreamAndInFlight(sess);
+  const isSidebandRoundtableFinal =
+    !frame.clientMessageId &&
+    isRoundtableSnapshotFrame(frame) &&
+    sess._sendingInFlight &&
+    Boolean(sess._activeClientMessageId);
+  if (!isSidebandRoundtableFinal) {
+    clearActiveStreamAndInFlight(sess);
+  }
   resolveGenPlaceholders(sess, extractImageEditJobId(frame));
   sess.messages = repairPostFinalProcessOrder(sess.messages);
-  effects.onFinal?.(sess, frame, isCronOrHeartbeat, clientMessageId);
+  if (!isSidebandRoundtableFinal) {
+    effects.onFinal?.(sess, frame, isCronOrHeartbeat, clientMessageId);
+  }
   if (frame.meta?.interrupted === "service_restart") {
     effects.scheduleAutomaticRecovery?.(sess.id, clientMessageId);
   }

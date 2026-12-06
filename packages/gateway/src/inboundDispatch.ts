@@ -65,6 +65,10 @@ import { contextRebuildsTotal } from './metrics.js'
 import { getTurnAuthority, isEngineLocalTurnExempt, stripModelAuthorityField } from './modelAuthority.js'
 import { _isBlockingUserInputTool, _permissionRequestExpiresAt } from './pendingPermissionSnapshot.js'
 import { resolveChatRunWorkspace } from './projectWorkspace.js'
+import {
+  executeRoundtableInboundTurn,
+  shouldInterceptRoundtableTurn,
+} from './roundtable/inboundBridge.js'
 import { createRunContextDescriptor, webchatRunId } from './runContextPersist.js'
 import {
   V3_QQBOT_OUTBOUND_ADAPTER_ID,
@@ -410,6 +414,33 @@ export async function dispatchInbound(
         isAntigravityAuthority: turnAuthority?.engine === 'antigravity',
         inboundCollabMode: turnOpts.inboundCollabMode, swarmMode: turnOpts.swarmMode, rawUserText,
       })
+      if (
+        shouldInterceptRoundtableTurn({
+          swarmCtx,
+          safeExpertTeam: turnOpts.safeExpertTeam,
+          adapter,
+        })
+      ) {
+        if (promptQueueLifecycle?.signal.aborted) {
+          extFrame.__oc_prompt_queue_preflight_rejection = { disposition: 'retryable', reasonCode: 'LEASE_LOST' }
+          return
+        }
+        await executeRoundtableInboundTurn({
+          host: this,
+          frame: extFrame,
+          agent,
+          session,
+          sessionKey,
+          finalText,
+          turnOpts,
+          turnExecutionModel,
+          chatProjectId: chatWorkspace.chatProjectId,
+          out,
+          promptQueueLifecycle,
+          promptQueueExecutionFence,
+        })
+        return
+      }
       const advisorRes = await preambleStage.applyAdvisorPreambleIfActive({
         host: this, frame: extFrame, adapter, agent, sessionKey, safeModelForRouting, turnAuthority,
         inboundCollabMode: swarmCtx.effectiveCollabMode, isAntigravitySwarmActive: swarmCtx.isAntigravitySwarmActive,
@@ -422,6 +453,12 @@ export async function dispatchInbound(
         expertTeam: turnOpts.safeExpertTeam, isAntigravitySwarmActive: swarmCtx.isAntigravitySwarmActive,
         finalText: advisorRes.finalText, requireLocalEngines: !isEngineLocalTurnExempt(process.env),
         listCollaboratorAgents,
+      })
+      finalText = preambleStage.appendRoundtableHandoffTailIfActive({
+        finalText,
+        roundtableHandoff: turnOpts.safeRoundtableHandoff,
+        workspaceDir: session.workspaceCwd || agent.cwd || process.cwd(),
+        log: this.log,
       })
       const swarmPayload = await preambleStage.prepareSwarmAndTurnPayload({
         host: this, frame: extFrame, agent, session, sessionKey, finalText, rawUserText,
