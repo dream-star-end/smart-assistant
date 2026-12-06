@@ -18,8 +18,8 @@
  * (strictly unexpired, at most 30 days out, no duplicate paths, and NO renewal of existing/expired entries).
  *
  * Usage:
- *   npx tsx scripts/check-file-size-ratchet.ts                                (full working-tree check)
- *   npx tsx scripts/check-file-size-ratchet.ts --base <git-ref> [--head <ref>] (diff + baseline/exception monotonic check)
+ *   npx tsx scripts/check-file-size-ratchet.ts [--enforce]                   (full working-tree check)
+ *   npx tsx scripts/check-file-size-ratchet.ts [--enforce] --base <git-ref> [--head <ref>] (diff + baseline/exception monotonic check)
  *   npx tsx scripts/check-file-size-ratchet.ts --update-baseline              (lowers only)
  * Exit: 0 ok, 1 violations, 2 usage/git error.
  */
@@ -645,7 +645,9 @@ function main(argv: string[]): number {
     } else if (argv[i]?.startsWith('--root=')) {
       rootOverride = argv[i]!.slice('--root='.length)
     } else if (argv[i] === '--update-baseline') update = true
-    else {
+    else if (argv[i] === '--enforce') {
+      // Compatibility no-op: aligns CLI contract with the other 4 ratchets (exits 1 on violations).
+    } else {
       console.error(`unknown arg: ${argv[i]}`)
       return 2
     }

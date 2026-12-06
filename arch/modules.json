@@ -559,7 +559,8 @@
   "connectors": {
    "layer": "L3",
    "match": [
-    "packages/commercial/src/connectors/**"
+    "packages/commercial/src/connectors/**",
+    "packages/commercial/src/mcp/**"
    ],
    "scope": [
     "master"
@@ -948,7 +949,8 @@
     "packages/commercial/src/system-assistant/browserHttp.ts",
     "packages/commercial/src/system-assistant/internalHttp.ts",
     "packages/commercial/src/system-assistant/assemble.ts",
-    "packages/commercial/src/tavily/webSearchProxy.ts"
+    "packages/commercial/src/tavily/webSearchProxy.ts",
+    "packages/commercial/src/mcp/http.ts"
    ],
    "scope": [
     "master"
@@ -968,7 +970,8 @@
       "packages/commercial/src/media-studio/**",
       "packages/commercial/src/sites/**",
       "packages/commercial/src/system-assistant/**",
-      "packages/commercial/src/tavily/**"
+      "packages/commercial/src/tavily/**",
+      "packages/commercial/src/mcp/**"
      ],
      "note": "Self-contained domain HTTP adapters; must not couple upward into http/router or sibling route groups"
     },
@@ -1353,9 +1356,7 @@
    "match": [
     "packages/web-react/src/components/computer/**",
     "packages/web-react/src/components/manage/**",
-    "packages/web-react/src/components/ManageCenter.tsx",
     "packages/web-react/src/components/marketplace/**",
-    "packages/web-react/src/components/MarketplaceCenter.tsx",
     "packages/web-react/src/components/publish/**",
     "packages/web-react/src/components/org/**",
     "packages/web-react/src/components/OrgCenter.tsx",

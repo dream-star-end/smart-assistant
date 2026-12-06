@@ -675,4 +675,34 @@ describe('check-debt-ttl: decay ratchet & auto Debt-First freeze', () => {
       fx.cleanup()
     }
   })
+
+  it('M2 truth fix: tags baseline-only source, supports live metrics, and marks onTrack=false when 14d rework > 40%', () => {
+    const fx = makeFixtureRepo({ violationsTotal: 3200, r2Total: 1100, redFiles: 9 })
+    try {
+      const highRework = makeCommitsForTwoWeeks('2026-12-06', { rework: 6, feat: 4 }, { rework: 6, feat: 4 })
+      const evBaseline = evaluateDebtTtlPolicy({
+        root: fx.dir,
+        policy: fx.policy,
+        today: '2026-12-06',
+        commits: highRework,
+      })
+      assert.equal(evBaseline.decay.source, 'baseline-only')
+      assert.equal(evBaseline.decay.baselineOnTrack, true)
+      assert.equal(evBaseline.decay.reworkOnTrack, false)
+      assert.equal(evBaseline.decay.allOnTrack, false)
+
+      const evLive = evaluateDebtTtlPolicy({
+        root: fx.dir,
+        policy: fx.policy,
+        today: '2026-12-06',
+        commits: [],
+        liveMetrics: { violationsTotal: 3600 },
+      })
+      assert.equal(evLive.decay.source, 'live')
+      assert.equal(evLive.decay.baselineOnTrack, false)
+      assert.equal(evLive.decay.allOnTrack, false)
+    } finally {
+      fx.cleanup()
+    }
+  })
 })
