@@ -4,14 +4,12 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { BRAND } from "../lib/brand";
 import { loadBeforeAll } from "../test/moduleLoad";
 import { COMPOSER_TRAY_PRIORITY } from "./chat/composerTray";
-import { preloadSwarmViews } from "./chat/lazyTimelineCards";
 import { Composer, ENV_PREP_EXPECTED_MS, GOAL_DRAFT_PLACEHOLDER, SWARM_PLACEHOLDER, WEBSITE_MODE_PLACEHOLDER } from "./Composer";
 import { preloadComposerPlusMenuContent } from "./ComposerPlusMenu";
 import { ToastProvider } from "./ui";
 
 loadBeforeAll(() =>
   Promise.all([
-    preloadSwarmViews(),
     preloadComposerPlusMenuContent(),
     import("./composer/ComposerGoalCard"),
   ]),
@@ -793,7 +791,7 @@ describe("OCV5-831 Composer 蜂群占位符单行化与视觉重心", () => {
     expect(screen.getByRole("button", { name: "停止" })).toHaveClass("oc-btn-primary-craft", "text-primary-fg");
   });
 
-  test("OCV5-838 / OCV5-843: 状态提示收敛至输入区上方轻提示条、桌面与移动统一在「+」菜单提供剧本模板、textarea 软键盘高度上限与 16px 守卫", () => {
+  test("OCV5-838 / OCV5-1106: 状态提示收敛至输入区上方轻提示条、「+」菜单不再展示蜂群剧本模板、textarea 软键盘高度上限与 16px 守卫", () => {
     render(
       <Composer
         onSend={() => {}}
@@ -817,9 +815,8 @@ describe("OCV5-831 Composer 蜂群占位符单行化与视觉重心", () => {
     const plusBtn = screen.getByRole("button", { name: "更多选项" });
     fireEvent.pointerDown(plusBtn, { button: 0, pointerType: "mouse" });
     fireEvent.click(plusBtn);
-    const playbookItem = screen.getByTestId("composer-menu-swarm-playbooks");
-    expect(playbookItem).toHaveTextContent("蜂群剧本模板");
-    expect(playbookItem.className).not.toContain("sm:hidden");
+    expect(screen.queryByTestId("composer-menu-swarm-playbooks")).toBeNull();
+    expect(screen.queryByText("蜂群剧本模板")).toBeNull();
   });
 
   test("OCV5-872: modelSlot 渲染在底栏右侧且位于语音与发送按钮左侧，并具窄屏弹性防溢出边界", () => {
@@ -1059,9 +1056,9 @@ describe("OCV5-1044 通用输入托盘架构与可插拔功能条", () => {
               id: "swarm-mode",
               priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE,
               tone: "accent",
-              label: "蜂群模式",
-              detail: "多成员并行协作",
-              action: { label: "剧本模板", onClick: onAction, testId: "tray-swarm-playbook" },
+              label: "蜂群协作中",
+              detail: "3 位成员协作中",
+              action: { label: "打开看板", onClick: onAction, testId: "tray-swarm-board" },
             },
             {
               id: "website-mode",
@@ -1079,9 +1076,9 @@ describe("OCV5-1044 通用输入托盘架构与可插拔功能条", () => {
 
     const shell = screen.getByTestId("composer-shell");
     expect(shell.className).toContain("oc-composer-tray");
-    // 优先级更高的蜂群模式位于主行，覆盖后的 website-mode 折叠在 +1 中
-    expect(screen.getByTestId("composer-tray-item-swarm-mode")).toHaveTextContent("蜂群模式");
-    fireEvent.click(screen.getByTestId("tray-swarm-playbook"));
+    // 优先级更高的蜂群协作位于主行，覆盖后的 website-mode 折叠在 +1 中
+    expect(screen.getByTestId("composer-tray-item-swarm-mode")).toHaveTextContent("蜂群协作中");
+    fireEvent.click(screen.getByTestId("tray-swarm-board"));
     expect(onAction).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByTestId("composer-tray-overflow-toggle"));
@@ -1112,20 +1109,45 @@ describe("OCV5-1044 通用输入托盘架构与可插拔功能条", () => {
     expect(onToggleWebsiteMode).toHaveBeenCalledTimes(1);
   });
 
-  test("playbookOpenRequest nonce 递增且 swarmSupported 时打开剧本模板弹层", async () => {
-    const { rerender } = render(
+  test("OCV5-1106: 斜杠建议保留 /swarm 且不再出现 /swarm-playbook，并通过「+ → 使用专家 → 专家团」原地选择专家团", async () => {
+    const onSelectExpertTeam = vi.fn();
+    render(
       <ToastProvider>
-        <Composer onSend={() => {}} swarmSupported swarmMode />
+        <Composer
+          onSend={() => {}}
+          swarmSupported
+          swarmMode
+          knownAgents={[
+            { id: "main", name: "全能助手", description: "默认助手", isDefault: true, ready: true },
+            { id: "coding-assistant", name: "编程专家", description: "代码实现", ready: true },
+            { id: "security-architect", name: "安全审计专家", description: "只读体检", ready: true },
+          ]}
+          currentAgentId="main"
+          onSelectExpert={vi.fn()}
+          onSelectExpertTeam={onSelectExpertTeam}
+        />
       </ToastProvider>,
     );
-    expect(screen.queryByTestId("swarm-playbook-popover")).toBeNull();
 
-    rerender(
-      <ToastProvider>
-        <Composer onSend={() => {}} swarmSupported swarmMode playbookOpenRequest={1} />
-      </ToastProvider>,
+    const ta = screen.getByLabelText("消息输入框");
+    fireEvent.change(ta, { target: { value: "/swarm" } });
+    const slashMenu = screen.getByTestId("composer-slash-menu");
+    expect(slashMenu.querySelector('[data-slash-cmd="/swarm"]')).not.toBeNull();
+    expect(slashMenu.querySelector('[data-slash-cmd="/swarm-playbook"]')).toBeNull();
+
+    const plusBtn = screen.getByRole("button", { name: "更多选项" });
+    fireEvent.pointerDown(plusBtn, { button: 0, pointerType: "mouse" });
+    fireEvent.click(plusBtn);
+    fireEvent.click(screen.getByTestId("composer-menu-experts"));
+    fireEvent.click(await screen.findByTestId("composer-experts-tab-teams"));
+    const engTeamOpt = await screen.findByTestId("composer-expert-team-option-team-engineering");
+    expect(engTeamOpt).toHaveTextContent("并行开发与验收团");
+    fireEvent.click(engTeamOpt);
+    expect(onSelectExpertTeam).toHaveBeenCalledTimes(1);
+    expect(onSelectExpertTeam).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "team-engineering" }),
+      expect.objectContaining({ id: "coding-assistant" }),
     );
-    expect(await screen.findByTestId("swarm-playbook-popover", {}, { timeout: 5000 })).toBeInTheDocument();
   });
 });
 

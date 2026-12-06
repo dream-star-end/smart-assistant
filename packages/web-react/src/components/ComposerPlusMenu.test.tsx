@@ -3,12 +3,15 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { useState } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { Agent } from "../lib/agents";
-import type { RepoSelection } from "../lib/types";
+import { api } from "../lib/api";
+import type { ExpertTeamPreset } from "../lib/expertCatalog";
+import type { AuthSession, RepoSelection } from "../lib/types";
 import { loadBeforeAll } from "../test/moduleLoad";
 import {
   ComposerPlusMenu,
   preloadComposerPlusMenuContent,
   type ComposerActivePluginSummary,
+  type ComposerAuthInput,
   type ComposerRecentSession,
 } from "./ComposerPlusMenu";
 import { notifySkillsCatalogChanged } from "./composer/composerSkillsHelper";
@@ -21,6 +24,7 @@ afterEach(() => {
 });
 
 function ControlledPlusMenu({
+  auth = { Authorization: "Bearer tok" },
   recentSessions = [],
   onSelectSkill = vi.fn(),
   onSelectPlugin = vi.fn(),
@@ -34,10 +38,14 @@ function ControlledPlusMenu({
   knownAgents,
   currentAgentId,
   activeExpertName,
+  activeExpertIsTeam,
+  activeExpertTeamId,
   onSelectExpert,
+  onSelectExpertTeam,
   onOpenExperts,
   onOpenPluginAuth,
 }: {
+  auth?: ComposerAuthInput;
   recentSessions?: readonly ComposerRecentSession[];
   onSelectSkill?: (skill: { name: string; displayName?: string; description?: string }) => void;
   onSelectPlugin?: (plugin: ComposerActivePluginSummary) => void;
@@ -51,7 +59,10 @@ function ControlledPlusMenu({
   knownAgents?: readonly Agent[];
   currentAgentId?: string;
   activeExpertName?: string | null;
+  activeExpertIsTeam?: boolean;
+  activeExpertTeamId?: string | null;
   onSelectExpert?: (agent: Agent) => void;
+  onSelectExpertTeam?: (team: ExpertTeamPreset, leadAgent?: Agent) => void;
   onOpenExperts?: () => void;
   onOpenPluginAuth?: (agent: Agent) => void;
 }) {
@@ -65,7 +76,7 @@ function ControlledPlusMenu({
       onOpenGoal={() => {}}
       onOpenRepo={onOpenRepo}
       repoSelection={repoSelection}
-      auth={{ Authorization: "Bearer tok" }}
+      auth={auth}
       recentSessions={recentSessions}
       onSelectSkill={onSelectSkill}
       onSelectPlugin={onSelectPlugin}
@@ -77,7 +88,10 @@ function ControlledPlusMenu({
       knownAgents={knownAgents}
       currentAgentId={currentAgentId}
       activeExpertName={activeExpertName}
+      activeExpertIsTeam={activeExpertIsTeam}
+      activeExpertTeamId={activeExpertTeamId}
       onSelectExpert={onSelectExpert}
+      onSelectExpertTeam={onSelectExpertTeam}
       onOpenExperts={onOpenExperts}
       onOpenPluginAuth={onOpenPluginAuth}
     />
@@ -486,7 +500,7 @@ describe("ComposerPlusMenu (OCV5-997 术语统一 / 暗色浮层 / 二级面板�
     expect(onOpenExperts).toHaveBeenCalledTimes(1);
   });
 
-  test("OCV5-1086: 一级菜单 8 个高频入口统一渲染 Solar 双色图标", () => {
+  test("OCV5-1086 / OCV5-1106: 一级菜单 7 个高频入口统一渲染 Solar 双色图标且不再展示蜂群剧本模板", () => {
     render(
       <ComposerPlusMenu
         open
@@ -494,8 +508,6 @@ describe("ComposerPlusMenu (OCV5-997 术语统一 / 暗色浮层 / 二级面板�
         canGoal
         visibleGoal={null}
         onOpenGoal={() => {}}
-        hasSwarmPlaybooks
-        onOpenSwarmPlaybooks={() => {}}
         onSelectSkill={() => {}}
         onSelectPlugin={() => {}}
         onSelectExpert={() => {}}
@@ -505,6 +517,9 @@ describe("ComposerPlusMenu (OCV5-997 术语统一 / 暗色浮层 / 二级面板�
       />,
     );
 
+    expect(screen.queryByTestId("composer-menu-swarm-playbooks")).toBeNull();
+    expect(screen.queryByText("蜂群剧本模板")).toBeNull();
+
     const expected: Array<[testId: string, icon: string]> = [
       ["composer-menu-skills", "skills"],
       ["composer-menu-plugins", "plugins"],
@@ -513,12 +528,166 @@ describe("ComposerPlusMenu (OCV5-997 术语统一 / 暗色浮层 / 二级面板�
       ["composer-menu-library", "library"],
       ["composer-menu-website-mode", "sites"],
       ["composer-menu-goal", "goal"],
-      ["composer-menu-swarm-playbooks", "swarm"],
     ];
     for (const [testId, icon] of expected) {
       const svg = screen.getByTestId(testId).querySelector(`svg[data-solar-icon="${icon}"]`);
       expect(svg).not.toBeNull();
       expect(svg).toHaveClass("oc-solar-icon", `oc-solar-${icon}`);
+    }
+  });
+
+  test("OCV5-1106: 使用专家二级面板支持 专家 | 专家团 切换、按名称/能力搜索、科研门控隐藏科研团与原地选中专家团", async () => {
+    const onSelectExpertTeam = vi.fn();
+    render(
+      <ControlledPlusMenu
+        auth={null}
+        knownAgents={[
+          { id: "main", name: "全能助手", description: "默认助手", isDefault: true, ready: true },
+          { id: "coding-assistant", name: "编程专家", description: "代码实现", ready: true },
+          { id: "security-architect", name: "架构与安全审计专家", description: "只读体检", ready: true },
+        ]}
+        currentAgentId="main"
+        onSelectExpert={vi.fn()}
+        onSelectExpertTeam={onSelectExpertTeam}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("composer-menu-experts"));
+    const singleTab = await screen.findByTestId("composer-experts-tab-single");
+    const teamsTab = screen.getByTestId("composer-experts-tab-teams");
+    expect(singleTab).toHaveAttribute("aria-selected", "true");
+    expect(teamsTab).toHaveAttribute("aria-selected", "false");
+
+    // 切换到「专家团」tab
+    fireEvent.click(teamsTab);
+    expect(teamsTab).toHaveAttribute("aria-selected", "true");
+
+    const engOpt = await screen.findByTestId("composer-expert-team-option-team-engineering");
+    expect(engOpt).toHaveTextContent("并行开发与验收团");
+    expect(engOpt).toHaveTextContent("并行蜂群");
+    expect(engOpt.textContent).not.toContain("剧本");
+
+    const reviewOpt = screen.getByTestId("composer-expert-team-option-team-review");
+    expect(reviewOpt).toHaveTextContent("架构与安全深度体检团");
+    expect(reviewOpt).toHaveTextContent("只读");
+
+    const councilOpt = screen.getByTestId("composer-expert-team-option-team-council-review");
+    expect(councilOpt).toHaveTextContent("圆桌会诊");
+
+    // 科研门控：缺少 research-assistant 时，4 套科研专家团均隐藏
+    expect(screen.queryByTestId("composer-expert-team-option-team-research")).toBeNull();
+    expect(screen.queryByTestId("composer-expert-team-option-team-paper-revise")).toBeNull();
+    expect(screen.queryByTestId("composer-expert-team-option-team-controlled-exp")).toBeNull();
+    expect(screen.queryByTestId("composer-expert-team-option-team-scientific-audit")).toBeNull();
+
+    // 按能力关键词搜索过滤
+    const search = screen.getByPlaceholderText("搜索专家团名称或能力…");
+    fireEvent.change(search, { target: { value: "安全漏洞" } });
+    expect(screen.queryByTestId("composer-expert-team-option-team-engineering")).toBeNull();
+    expect(screen.getByTestId("composer-expert-team-option-team-review")).toBeInTheDocument();
+
+    // 按名称搜索并选中
+    fireEvent.change(search, { target: { value: "并行开发" } });
+    fireEvent.click(screen.getByTestId("composer-expert-team-option-team-engineering"));
+    expect(onSelectExpertTeam).toHaveBeenCalledTimes(1);
+    expect(onSelectExpertTeam).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "team-engineering", name: "并行开发与验收团" }),
+      expect.objectContaining({ id: "coding-assistant" }),
+    );
+  });
+
+  test("OCV5-1106: 处于专家团模式时默认打开「专家团」tab 并回显激活对勾，且支持市场队长按需自动安装", async () => {
+    const fakeAuth = {
+      snapshot: () => ({ token: "tok", user: null, expiresAt: Date.now() + 60_000 }),
+    } as unknown as AuthSession;
+
+    const listMyAgentsSpy = vi.spyOn(api, "listMyAgents").mockResolvedValue([
+      { id: "main", name: "全能助手", isDefault: true, description: "默认助手" },
+      { id: "coding-assistant", name: "编程专家", description: "代码实现", capabilityReadiness: { ready: true } },
+    ] as Awaited<ReturnType<typeof api.listMyAgents>>);
+    const searchMarketSpy = vi.spyOn(api, "searchMarketplace").mockResolvedValue({
+      method: "all",
+      results: [
+        {
+          slug: "security-architect",
+          kind: "agent",
+          name: "架构与安全审计专家",
+          description: "只读安全与架构体检",
+          tags: [],
+        },
+      ],
+    });
+    const detailSpy = vi.spyOn(api, "getMarketplaceDetail").mockResolvedValue({
+      slug: "security-architect",
+      kind: "agent",
+      state: "published",
+      ownerUserId: "platform",
+      version: "1.0.0",
+      versionId: "ver-sec-1",
+      name: "架构与安全审计专家",
+      description: "只读安全与架构体检",
+      tags: [],
+      artifactHash: "hash",
+      rawArtifact: "{}",
+      installCount: 10,
+    });
+    const installSpy = vi.spyOn(api, "installMarketplace").mockResolvedValue({
+      ok: true,
+      slug: "security-architect",
+      kind: "agent",
+      version: "1.0.0",
+      note: "ok",
+      installedDeps: 0,
+      installedCapabilities: [],
+      skippedOptional: [],
+      ready: true,
+      needsAuthorization: [],
+    });
+
+    const onSelectExpertTeam = vi.fn();
+    try {
+      render(
+        <ControlledPlusMenu
+          auth={fakeAuth}
+          knownAgents={[
+            { id: "main", name: "全能助手", description: "默认助手", isDefault: true, ready: true },
+            { id: "coding-assistant", name: "编程专家", description: "代码实现", ready: true },
+          ]}
+          currentAgentId="coding-assistant"
+          activeExpertIsTeam
+          activeExpertTeamId="team-engineering"
+          onSelectExpert={vi.fn()}
+          onSelectExpertTeam={onSelectExpertTeam}
+        />,
+      );
+
+      fireEvent.click(screen.getByTestId("composer-menu-experts"));
+      const teamsTab = await screen.findByTestId("composer-experts-tab-teams");
+      expect(teamsTab).toHaveAttribute("aria-selected", "true");
+
+      // 当前激活专家团展示对勾与高亮
+      const activeEngOpt = await screen.findByTestId("composer-expert-team-option-team-engineering");
+      expect(activeEngOpt.className).toContain("bg-accent-soft/45");
+      expect(activeEngOpt.querySelector("svg")).not.toBeNull();
+
+      // 市场懒加载的未安装队长所在专家团也出现，点击自动安装后原地切换
+      const reviewOpt = await screen.findByTestId("composer-expert-team-option-team-review");
+      expect(searchMarketSpy).toHaveBeenCalledWith(fakeAuth, "", "agent", 50);
+      fireEvent.click(reviewOpt);
+
+      await waitFor(() => {
+        expect(detailSpy).toHaveBeenCalledWith(fakeAuth, "security-architect");
+        expect(installSpy).toHaveBeenCalledWith(fakeAuth, "ver-sec-1");
+        expect(onSelectExpertTeam).toHaveBeenCalledWith(
+          expect.objectContaining({ id: "team-review" }),
+          expect.objectContaining({ id: "security-architect", installed: true, ready: true }),
+        );
+      });
+    } finally {
+      listMyAgentsSpy.mockRestore();
+      searchMarketSpy.mockRestore();
+      detailSpy.mockRestore();
+      installSpy.mockRestore();
     }
   });
 });

@@ -262,8 +262,8 @@ describe("SwarmBoardDrawer · 遥测展示与交互式指挥操控台", () => {
   });
 });
 
-describe("Composer · 8 套剧本模板快选弹层（与专家团同源，不重复渲染左上角蜂群胶囊）", () => {
-  it("提供 8 套单源预设剧本（含 scientific-deep-audit 与 product-discovery-prd），展示护栏/模式微徽章，点击填充后自动聚焦并选中占位符", async () => {
+describe("Composer · 蜂群预设协议兼容与输入框去剧本入口收口（OCV5-1106）", () => {
+  it("保留 8 套单源预设协议目录与草稿构造兼容，且输入框「+」菜单不再渲染蜂群剧本模板或重复蜂群胶囊", async () => {
     expect(SWARM_PLAYBOOK_PRESETS).toHaveLength(8);
     expect(SWARM_PLAYBOOK_PRESETS.some((p) => p.id === "scientific-deep-audit")).toBe(true);
     expect(SWARM_PLAYBOOK_PRESETS.some((p) => p.id === "product-discovery-prd")).toBe(true);
@@ -280,6 +280,8 @@ describe("Composer · 8 套剧本模板快选弹层（与专家团同源，不�
             swarmSupported
             swarmMode={false}
             onToggleSwarmMode={onToggleSwarmMode}
+            onSelectExpert={() => {}}
+            onSelectExpertTeam={() => {}}
           />
         </ToastProvider>
       </TooltipProvider>,
@@ -291,31 +293,9 @@ describe("Composer · 8 套剧本模板快选弹层（与专家团同源，不�
     const plusBtn = screen.getByRole("button", { name: "更多选项" });
     fireEvent.pointerDown(plusBtn, { button: 0, pointerType: "mouse" });
     fireEvent.click(plusBtn);
-    fireEvent.click(await screen.findByTestId("composer-menu-swarm-playbooks"));
-    const popover = await screen.findByTestId("swarm-playbook-popover");
-    expect(popover).toHaveTextContent("与专家团同源");
-    expect(popover).toHaveTextContent("并行实现+验收");
-    expect(popover).toHaveTextContent("多源文献深研+核验");
-    expect(popover).toHaveTextContent("架构深度体检");
-    expect(popover).toHaveTextContent("多方案对抗与圆桌评审");
-    expect(popover).toHaveTextContent("论文写作+盲审+批判修订");
-    expect(popover).toHaveTextContent("受控实验循环（防刷分）");
-    expect(popover).toHaveTextContent("科研深度审计（四层正交+反例法庭）");
-    expect(popover).toHaveTextContent("新产品调研与 PRD 策划");
-    expect(popover).toHaveTextContent("圆桌会诊");
-    expect(popover).toHaveTextContent("只读守卫");
-    expect(screen.getByTestId("swarm-playbook-option-product-discovery-prd")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId("swarm-playbook-option-scientific-deep-audit"));
-
-    const input = screen.getByRole("textbox") as HTMLTextAreaElement;
-    expect(input.value).toContain("/swarm-playbook scientific-deep-audit [请填写待深审论文/代码路径、核心公式范围与放行基线]");
-    expect(onToggleSwarmMode).toHaveBeenCalledTimes(1);
-
-    // 等选完剧本后的 rAF 回焦输入框完成，并验证 [请填写...] 占位符已被精准选中以便直接键入覆盖
-    await waitFor(() => expect(document.activeElement).toBe(input));
-    const selectedSlice = input.value.slice(input.selectionStart, input.selectionEnd);
-    expect(selectedSlice).toBe("[请填写待深审论文/代码路径、核心公式范围与放行基线]");
+    expect(await screen.findByTestId("composer-menu-experts")).toBeInTheDocument();
+    expect(screen.queryByTestId("composer-menu-swarm-playbooks")).toBeNull();
+    expect(screen.queryByTestId("swarm-playbook-popover")).toBeNull();
 
     // swarmMode 开启后由底栏模型选择器承担蜂群状态外显，输入框左上角不再重复渲染蜂群胶囊或空上下文条
     rerender(
@@ -326,20 +306,14 @@ describe("Composer · 8 套剧本模板快选弹层（与专家团同源，不�
             swarmSupported
             swarmMode
             onToggleSwarmMode={onToggleSwarmMode}
+            onSelectExpert={() => {}}
+            onSelectExpertTeam={() => {}}
           />
         </ToastProvider>
       </TooltipProvider>,
     );
     expect(screen.queryByTestId("swarm-mode-pill")).toBeNull();
     expect(screen.queryByTestId("composer-context-bar")).toBeNull();
-
-    // OCV5-861 回归：chunk 预热后二次打开剧本弹层，即便触发器收到 focusin 也不得误关弹层。
-    fireEvent.pointerDown(plusBtn, { button: 0, pointerType: "mouse" });
-    fireEvent.click(plusBtn);
-    fireEvent.click(await screen.findByTestId("composer-menu-swarm-playbooks"));
-    const reopened = await screen.findByTestId("swarm-playbook-popover");
-    expect(screen.getByTestId("swarm-playbook-option-research-controlled-exp-loop")).toBeInTheDocument();
-    fireEvent.focus(plusBtn);
-    expect(screen.getByTestId("swarm-playbook-popover")).toBe(reopened);
+    expect(screen.queryByTestId("composer-menu-swarm-playbooks")).toBeNull();
   });
 });

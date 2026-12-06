@@ -12,13 +12,20 @@ import {
   useState,
 } from "react";
 import { type Agent, MAIN_AGENT, agentFromApiRow } from "../../lib/agents";
-import { api, fetchJsonWithCredentials } from "../../lib/api";
+import { api, apiErrorMessage, fetchJsonWithCredentials } from "../../lib/api";
+import {
+  EXPERT_TEAM_EXECUTION_MODE_LABELS,
+  type ExpertTeamPreset,
+  normalizeExpertCategory,
+  resolveAvailableExpertTeams,
+  resolveExpertMeta,
+} from "../../lib/expertCatalog";
 import {
   type LocalAgentRecord,
   expertLocalApi,
   localPrivateAgentToAgent,
 } from "../../lib/expertLocalApi";
-import type { AuthSession, ProjectAsset, SkillSummary } from "../../lib/types";
+import type { AuthSession, MarketplaceCard, ProjectAsset, SkillSummary } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import type {
   ComposerAuthInput,
@@ -146,7 +153,9 @@ export default function ComposerPlusAsyncPanels({
   knownAgents,
   currentAgentId,
   activeExpertIsTeam = false,
+  activeExpertTeamId,
   onSelectExpert,
+  onSelectExpertTeam,
   onOpenExperts,
   onOpenPluginAuth,
   handoffToOverlay,
@@ -165,7 +174,9 @@ export default function ComposerPlusAsyncPanels({
   knownAgents?: readonly Agent[];
   currentAgentId?: string;
   activeExpertIsTeam?: boolean;
+  activeExpertTeamId?: string | null;
   onSelectExpert?: (agent: Agent) => void;
+  onSelectExpertTeam?: (team: ExpertTeamPreset, leadAgent?: Agent) => void;
   onOpenExperts?: () => void;
   onOpenPluginAuth?: (agent: Agent) => void;
   handoffToOverlay?: (action: () => void, opts?: { close?: boolean }) => void;
@@ -193,6 +204,19 @@ export default function ComposerPlusAsyncPanels({
   const expertsHasDataRef = useRef(hasKnownAgents);
   expertsHasDataRef.current = experts.length > 0;
   const expertsReqIdRef = useRef(0);
+
+  const hasTeamsTab = Boolean(onSelectExpertTeam);
+  const [expertsTab, setExpertsTab] = useState<"experts" | "teams">(() =>
+    activeExpertIsTeam && hasTeamsTab ? "teams" : "experts",
+  );
+  const effectiveExpertsTab: "experts" | "teams" = hasTeamsTab ? expertsTab : "experts";
+  const [marketAgents, setMarketAgents] = useState<MarketplaceCard[]>([]);
+  const [marketAgentsStatus, setMarketAgentsStatus] = useState<"idle" | "loading" | "ready">("idle");
+  const marketFetchedAuthRef = useRef<AuthSession | null>(null);
+  const marketReqIdRef = useRef(0);
+  const [installingTeamId, setInstallingTeamId] = useState<string | null>(null);
+  const [teamInstallError, setTeamInstallError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
 
   const [assets, setAssets] = useState<ProjectAsset[]>([]);
   const [assetsStatus, setAssetsStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
@@ -283,14 +307,16 @@ export default function ComposerPlusAsyncPanels({
       });
   }, [auth]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
       skillsReqIdRef.current += 1;
       expertsReqIdRef.current += 1;
+      marketReqIdRef.current += 1;
       assetsReqIdRef.current += 1;
-    },
-    [],
-  );
+    };
+  }, []);
 
   useEffect(() => {
     if (panel === "skills") {
@@ -301,6 +327,24 @@ export default function ComposerPlusAsyncPanels({
       loadAssets();
     }
   }, [panel, assetsStatus, loadSkills, loadExperts, loadAssets]);
+
+  useEffect(() => {
+    if (panel !== "experts" || !hasTeamsTab) return;
+    if (effectiveExpertsTab !== "teams" && !activeExpertIsTeam) return;
+    if (!isAuthSession(auth)) return;
+    if (marketFetchedAuthRef.current === auth) return;
+    marketFetchedAuthRef.current = auth;
+    const reqId = ++marketReqIdRef.current;
+    setMarketAgentsStatus("loading");
+    void api
+      .searchMarketplace(auth, "", "agent", 50)
+      .catch(() => ({ results: [] as MarketplaceCard[] }))
+      .then((res) => {
+        if (!mountedRef.current || marketReqIdRef.current !== reqId) return;
+        setMarketAgents(Array.isArray(res?.results) ? res.results : []);
+        setMarketAgentsStatus("ready");
+      });
+  }, [panel, hasTeamsTab, effectiveExpertsTab, activeExpertIsTeam, auth]);
 
   useEffect(() => {
     if (panel !== "skills") return;
@@ -333,6 +377,137 @@ export default function ComposerPlusAsyncPanels({
       );
     });
   }, [experts, privateExpertIds, query]);
+
+  const expertsById = useMemo(() => new Map(experts.map((item) => [item.id, item])), [experts]);
+  const marketAgentsBySlug = useMemo(
+    () => new Map(marketAgents.map((card) => [card.slug, card])),
+    [marketAgents],
+  );
+
+  const availableTeams = useMemo(() => {
+    if (!hasTeamsTab) return [];
+    const availableSlugs = new Set<string>();
+    for (const item of experts) {
+      if (item.id) availableSlugs.add(item.id);
+    }
+    for (const card of marketAgents) {
+      if (card.slug) availableSlugs.add(card.slug);
+    }
+    return resolveAvailableExpertTeams(availableSlugs);
+  }, [hasTeamsTab, experts, marketAgents]);
+
+  const filteredTeams = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return availableTeams;
+    return availableTeams.filter((team) => {
+      const modeLabel = EXPERT_TEAM_EXECUTION_MODE_LABELS[team.executionMode] ?? "";
+      return (
+        team.name.toLowerCase().includes(q) ||
+        team.nickname.toLowerCase().includes(q) ||
+        team.id.toLowerCase().includes(q) ||
+        team.description.toLowerCase().includes(q) ||
+        team.capabilities.some((cap) => cap.toLowerCase().includes(q)) ||
+        modeLabel.toLowerCase().includes(q) ||
+        (Boolean(team.readOnly) && "只读".includes(q))
+      );
+    });
+  }, [availableTeams, query]);
+
+  const handleSelectTeam = useCallback(
+    async (team: ExpertTeamPreset) => {
+      if (installingTeamId) return;
+      setTeamInstallError(null);
+      const leadSlug = team.memberSlugs[0];
+      const installedLead = leadSlug ? expertsById.get(leadSlug) : undefined;
+
+      if (installedLead) {
+        if (installedLead.ready === false) {
+          if (onOpenPluginAuth) {
+            if (handoffToOverlay) {
+              handoffToOverlay(() => onOpenPluginAuth(installedLead), { close: true });
+            } else {
+              onClose();
+              onOpenPluginAuth(installedLead);
+            }
+          }
+          return;
+        }
+        onSelectExpertTeam?.(team, installedLead);
+        onClose();
+        return;
+      }
+
+      const marketLead = leadSlug ? marketAgentsBySlug.get(leadSlug) : undefined;
+      if (leadSlug && marketLead && isAuthSession(auth)) {
+        setInstallingTeamId(team.id);
+        try {
+          const detail = await api.getMarketplaceDetail(auth, leadSlug);
+          const installRes = await api.installMarketplace(auth, detail.versionId);
+          if (!mountedRef.current) return;
+          const meta = resolveExpertMeta(leadSlug, {
+            displayName: detail.name || marketLead.name,
+            description: detail.description || marketLead.description,
+            category: marketLead.category ? normalizeExpertCategory(marketLead.category) : undefined,
+          });
+          const installedAgent: Agent = {
+            id: leadSlug,
+            name: detail.name || marketLead.name || meta.displayName,
+            description: detail.description || marketLead.description || meta.description,
+            avatarUrl: meta.avatarUrl || null,
+            avatarEmoji: meta.avatarEmoji ?? null,
+            installed: true,
+            preset: marketLead.preset ?? detail.preset,
+            ready: installRes.ready,
+            needsAuthorization: installRes.needsAuthorization,
+          };
+          setExperts((prev) =>
+            ensureMainFirst(
+              prev.some((a) => a.id === installedAgent.id)
+                ? prev.map((a) => (a.id === installedAgent.id ? installedAgent : a))
+                : [...prev, installedAgent],
+            ),
+          );
+          if (installRes.ready === false || (installRes.needsAuthorization?.length ?? 0) > 0) {
+            if (onOpenPluginAuth) {
+              if (handoffToOverlay) {
+                handoffToOverlay(() => onOpenPluginAuth(installedAgent), { close: true });
+              } else {
+                onClose();
+                onOpenPluginAuth(installedAgent);
+              }
+            } else {
+              setTeamInstallError("该专家团队长需先完成插件授权后再使用");
+            }
+            return;
+          }
+          onSelectExpertTeam?.(team, installedAgent);
+          onClose();
+        } catch (err) {
+          if (mountedRef.current) {
+            setTeamInstallError(apiErrorMessage(err, "启用专家团失败，请稍后重试"));
+          }
+        } finally {
+          if (mountedRef.current) {
+            setInstallingTeamId(null);
+          }
+        }
+        return;
+      }
+
+      onSelectExpertTeam?.(team);
+      onClose();
+    },
+    [
+      auth,
+      expertsById,
+      handoffToOverlay,
+      installingTeamId,
+      marketAgentsBySlug,
+      onClose,
+      onOpenPluginAuth,
+      onSelectExpertTeam,
+    ],
+  );
 
   const filteredAssets = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -424,114 +599,259 @@ export default function ComposerPlusAsyncPanels({
   }
 
   if (panel === "experts") {
+    const teamsLoading =
+      (expertsStatus === "loading" || marketAgentsStatus === "loading") && availableTeams.length === 0;
     return (
       <div
         data-testid="composer-menu-experts-panel"
         onKeyDown={handleSubPanelKeyDown}
         className="flex flex-col"
       >
-        {renderSubPanelHeader("使用专家", "搜索已安装或私用专家…")}
+        {renderSubPanelHeader(
+          "使用专家",
+          effectiveExpertsTab === "teams" ? "搜索专家团名称或能力…" : "搜索已安装或私用专家…",
+        )}
+        {hasTeamsTab && (
+          <div
+            role="tablist"
+            aria-label="切换专家或专家团"
+            className="mb-1.5 grid grid-cols-2 gap-1 rounded-lg bg-bg/70 p-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveExpertsTab === "experts"}
+              data-testid="composer-experts-tab-single"
+              onClick={() => {
+                setExpertsTab("experts");
+                setTeamInstallError(null);
+              }}
+              className={cn(
+                "rounded-md px-2 py-1 text-caption font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                effectiveExpertsTab === "experts"
+                  ? "bg-surface text-fg shadow-xs"
+                  : "text-muted hover:text-fg",
+              )}
+            >
+              专家
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveExpertsTab === "teams"}
+              data-testid="composer-experts-tab-teams"
+              onClick={() => {
+                setExpertsTab("teams");
+                setTeamInstallError(null);
+              }}
+              className={cn(
+                "rounded-md px-2 py-1 text-caption font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                effectiveExpertsTab === "teams"
+                  ? "bg-surface text-fg shadow-xs"
+                  : "text-muted hover:text-fg",
+              )}
+            >
+              专家团
+            </button>
+          </div>
+        )}
         <div ref={subListRef} className="max-h-60 overflow-y-auto">
-          {expertsStatus === "loading" && experts.length === 0 && (
-            <div className="flex items-center justify-center gap-2 py-6 text-caption text-faint">
-              <Loader2 size={14} className="animate-spin" />
-              <span>正在加载专家…</span>
-            </div>
-          )}
-          {expertsStatus === "error" && experts.length === 0 && (
-            <div className="flex flex-col items-center gap-2 py-5 text-center text-caption text-faint">
-              <span>暂未获取到专家列表</span>
-              <button
-                type="button"
-                onClick={() => loadExperts({ silent: false })}
-                className="rounded-md px-2 py-1 text-caption font-medium text-accent hover:bg-hover"
-              >
-                重试
-              </button>
-            </div>
-          )}
-          {experts.length > 0 && filteredExperts.length === 0 && (
-            <div className="py-6 text-center text-caption text-faint">没有匹配的专家</div>
-          )}
-          {filteredExperts.map((item) => {
-            const isDefault = Boolean(item.isDefault || item.id === MAIN_AGENT.id);
-            const isPrivate = privateExpertIds.has(item.id);
-            const unavailable = item.ready === false;
-            const active =
-              !unavailable &&
-              !activeExpertIsTeam &&
-              (currentAgentId ? item.id === currentAgentId : isDefault);
-            return (
-              <button
-                key={item.id}
-                type="button"
-                data-plus-menu-option="true"
-                data-testid={`composer-expert-option-${item.id}`}
-                aria-disabled={unavailable && !onOpenPluginAuth ? true : undefined}
-                onClick={() => {
-                  if (unavailable) {
-                    if (onOpenPluginAuth) {
-                      if (handoffToOverlay) {
-                        handoffToOverlay(() => onOpenPluginAuth(item), { close: true });
-                      } else {
-                        onClose();
-                        onOpenPluginAuth(item);
-                      }
-                    }
-                    return;
-                  }
-                  onSelectExpert?.(item);
-                  onClose();
-                }}
-                className={cn(
-                  "flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                  unavailable && !onOpenPluginAuth
-                    ? "cursor-not-allowed opacity-60"
-                    : "hover:bg-hover focus-visible:bg-hover",
-                  active && "bg-accent-soft/45",
-                )}
-              >
-                <ExpertAvatar
-                  slug={item.id}
-                  name={item.name}
-                  avatarUrl={item.avatarUrl}
-                  fallbackEmoji={item.avatarEmoji}
-                  size={24}
-                  shape="circle"
-                  className="mt-0.5 shrink-0"
-                />
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center gap-1.5">
-                    <span className="truncate text-body font-medium text-fg">{item.name}</span>
-                    {isDefault && (
-                      <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-micro font-medium text-muted">
-                        默认
-                      </span>
+          {effectiveExpertsTab === "teams" ? (
+            <>
+              {teamInstallError && (
+                <div
+                  role="alert"
+                  data-testid="composer-expert-team-error"
+                  className="mb-1 rounded-lg bg-danger-soft px-2.5 py-1.5 text-caption text-danger"
+                >
+                  {teamInstallError}
+                </div>
+              )}
+              {teamsLoading && (
+                <div className="flex items-center justify-center gap-2 py-6 text-caption text-faint">
+                  <Loader2 size={14} className="animate-spin" />
+                  <span>正在加载专家团…</span>
+                </div>
+              )}
+              {!teamsLoading && availableTeams.length === 0 && (
+                <div className="py-6 text-center text-caption text-faint">暂无可用专家团</div>
+              )}
+              {!teamsLoading && availableTeams.length > 0 && filteredTeams.length === 0 && (
+                <div className="py-6 text-center text-caption text-faint">没有匹配的专家团</div>
+              )}
+              {filteredTeams.map((team) => {
+                const leadSlug = team.memberSlugs[0];
+                const installedLead = leadSlug ? expertsById.get(leadSlug) : undefined;
+                const unavailable = installedLead?.ready === false;
+                const isInstalling = installingTeamId === team.id;
+                const active = Boolean(activeExpertIsTeam && activeExpertTeamId === team.id);
+                const modeLabel = EXPERT_TEAM_EXECUTION_MODE_LABELS[team.executionMode];
+                return (
+                  <button
+                    key={team.id}
+                    type="button"
+                    data-plus-menu-option="true"
+                    data-testid={`composer-expert-team-option-${team.id}`}
+                    disabled={Boolean(installingTeamId) && !isInstalling}
+                    aria-busy={isInstalling || undefined}
+                    aria-disabled={unavailable && !onOpenPluginAuth ? true : undefined}
+                    onClick={() => {
+                      void handleSelectTeam(team);
+                    }}
+                    className={cn(
+                      "flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-60",
+                      unavailable && !onOpenPluginAuth
+                        ? "cursor-not-allowed opacity-60"
+                        : "hover:bg-hover focus-visible:bg-hover",
+                      active && "bg-accent-soft/45",
                     )}
-                    {isPrivate && (
-                      <span className="shrink-0 rounded bg-info-soft px-1.5 py-0.5 text-micro font-medium text-info">
-                        私用
+                  >
+                    <ExpertAvatar
+                      slug={team.id}
+                      name={team.name}
+                      avatarUrl={team.avatarUrl}
+                      fallbackEmoji={team.avatarEmoji}
+                      size={24}
+                      shape="circle"
+                      className="mt-0.5 shrink-0"
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5">
+                        <span className="truncate text-body font-medium text-fg">{team.name}</span>
+                        {modeLabel && (
+                          <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-micro font-medium text-muted">
+                            {modeLabel}
+                          </span>
+                        )}
+                        {team.readOnly && (
+                          <span className="shrink-0 rounded bg-info-soft px-1.5 py-0.5 text-micro font-medium text-info">
+                            只读
+                          </span>
+                        )}
+                        {unavailable && (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-warning-soft px-1.5 py-0.5 text-micro font-medium text-warning">
+                            <KeyRound size={10} strokeWidth={2} aria-hidden />
+                            <span>待授权</span>
+                          </span>
+                        )}
                       </span>
-                    )}
-                    {unavailable && (
-                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-warning-soft px-1.5 py-0.5 text-micro font-medium text-warning">
-                        <KeyRound size={10} strokeWidth={2} aria-hidden />
-                        <span>待授权</span>
+                      <span className="mt-0.5 block truncate text-caption text-faint">
+                        {team.description}
                       </span>
-                    )}
-                  </span>
-                  {item.description && (
-                    <span className="mt-0.5 block truncate text-caption text-faint">
-                      {item.description}
                     </span>
-                  )}
-                </span>
-                {active && (
-                  <Check size={14} strokeWidth={2} aria-hidden className="mt-0.5 shrink-0 text-accent" />
-                )}
-              </button>
-            );
-          })}
+                    {isInstalling ? (
+                      <Loader2 size={14} className="mt-0.5 shrink-0 animate-spin text-accent" aria-hidden />
+                    ) : active ? (
+                      <Check size={14} strokeWidth={2} aria-hidden className="mt-0.5 shrink-0 text-accent" />
+                    ) : null}
+                  </button>
+                );
+              })}
+            </>
+          ) : (
+            <>
+              {expertsStatus === "loading" && experts.length === 0 && (
+                <div className="flex items-center justify-center gap-2 py-6 text-caption text-faint">
+                  <Loader2 size={14} className="animate-spin" />
+                  <span>正在加载专家…</span>
+                </div>
+              )}
+              {expertsStatus === "error" && experts.length === 0 && (
+                <div className="flex flex-col items-center gap-2 py-5 text-center text-caption text-faint">
+                  <span>暂未获取到专家列表</span>
+                  <button
+                    type="button"
+                    onClick={() => loadExperts({ silent: false })}
+                    className="rounded-md px-2 py-1 text-caption font-medium text-accent hover:bg-hover"
+                  >
+                    重试
+                  </button>
+                </div>
+              )}
+              {experts.length > 0 && filteredExperts.length === 0 && (
+                <div className="py-6 text-center text-caption text-faint">没有匹配的专家</div>
+              )}
+              {filteredExperts.map((item) => {
+                const isDefault = Boolean(item.isDefault || item.id === MAIN_AGENT.id);
+                const isPrivate = privateExpertIds.has(item.id);
+                const unavailable = item.ready === false;
+                const active =
+                  !unavailable &&
+                  !activeExpertIsTeam &&
+                  (currentAgentId ? item.id === currentAgentId : isDefault);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-plus-menu-option="true"
+                    data-testid={`composer-expert-option-${item.id}`}
+                    aria-disabled={unavailable && !onOpenPluginAuth ? true : undefined}
+                    onClick={() => {
+                      if (unavailable) {
+                        if (onOpenPluginAuth) {
+                          if (handoffToOverlay) {
+                            handoffToOverlay(() => onOpenPluginAuth(item), { close: true });
+                          } else {
+                            onClose();
+                            onOpenPluginAuth(item);
+                          }
+                        }
+                        return;
+                      }
+                      onSelectExpert?.(item);
+                      onClose();
+                    }}
+                    className={cn(
+                      "flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                      unavailable && !onOpenPluginAuth
+                        ? "cursor-not-allowed opacity-60"
+                        : "hover:bg-hover focus-visible:bg-hover",
+                      active && "bg-accent-soft/45",
+                    )}
+                  >
+                    <ExpertAvatar
+                      slug={item.id}
+                      name={item.name}
+                      avatarUrl={item.avatarUrl}
+                      fallbackEmoji={item.avatarEmoji}
+                      size={24}
+                      shape="circle"
+                      className="mt-0.5 shrink-0"
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5">
+                        <span className="truncate text-body font-medium text-fg">{item.name}</span>
+                        {isDefault && (
+                          <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-micro font-medium text-muted">
+                            默认
+                          </span>
+                        )}
+                        {isPrivate && (
+                          <span className="shrink-0 rounded bg-info-soft px-1.5 py-0.5 text-micro font-medium text-info">
+                            私用
+                          </span>
+                        )}
+                        {unavailable && (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-warning-soft px-1.5 py-0.5 text-micro font-medium text-warning">
+                            <KeyRound size={10} strokeWidth={2} aria-hidden />
+                            <span>待授权</span>
+                          </span>
+                        )}
+                      </span>
+                      {item.description && (
+                        <span className="mt-0.5 block truncate text-caption text-faint">
+                          {item.description}
+                        </span>
+                      )}
+                    </span>
+                    {active && (
+                      <Check size={14} strokeWidth={2} aria-hidden className="mt-0.5 shrink-0 text-accent" />
+                    )}
+                  </button>
+                );
+              })}
+            </>
+          )}
         </div>
         {onOpenExperts && (
           <div className="mt-1 border-t border-border/60 pt-1">

@@ -720,6 +720,31 @@ export function App() {
     [activeId, agent.id, chat, demo, setBoardOpen],
   );
 
+  const handleSelectExpertTeamInPlace = useCallback(
+    (team: ExpertTeamPreset, leadAgent?: Agent) => {
+      const leadSlug = team.memberSlugs[0];
+      const nextLead =
+        leadAgent ??
+        (leadSlug ? myAgents.find((item) => item.id === leadSlug) : undefined) ??
+        DEFAULT_AGENT;
+      if (leadAgent) {
+        setMyAgents((current) =>
+          current.some((item) => item.id === leadAgent.id)
+            ? current.map((item) => (item.id === leadAgent.id ? leadAgent : item))
+            : [...current, leadAgent],
+        );
+      }
+      setActiveExpertTeam(team);
+      setAgent(nextLead);
+      setChatError(null);
+      setBoardOpen(false);
+      if (!demo && activeId && nextLead.id !== agent.id) {
+        chat.switchAgent(activeId, nextLead.id);
+      }
+    },
+    [activeId, agent.id, chat, demo, myAgents, setBoardOpen],
+  );
+
   const handleOpenPluginAuthForAgent = useCallback(
     (targetAgent: Agent) => {
       const firstSlug = targetAgent.needsAuthorization?.[0] ?? null;
@@ -975,6 +1000,7 @@ export function App() {
       authRecoveryAvailable={authRecoveryAvailable} retryBoot={retryBoot} user={user} agent={agent}
       myAgents={myAgents} activeExpertTeam={activeExpertTeam}
       onSelectExpert={demo ? undefined : handleSelectExpertInPlace}
+      onSelectExpertTeam={demo ? undefined : handleSelectExpertTeamInPlace}
       onClearExpert={handleClearExpert}
       openPluginsManage={demo ? undefined : openPluginsManage}
       onOpenPluginAuth={demo ? undefined : handleOpenPluginAuthForAgent}

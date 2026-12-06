@@ -94,6 +94,7 @@ export type AppChatViewportProps = {
   myAgents?: readonly Agent[];
   activeExpertTeam?: ExpertTeamPreset | null;
   onSelectExpert?: (agent: Agent) => void;
+  onSelectExpertTeam?: (team: ExpertTeamPreset, leadAgent?: Agent) => void;
   onClearExpert?: () => void;
   openPluginsManage?: () => void;
   onOpenPluginAuth?: (agent: Agent) => void;

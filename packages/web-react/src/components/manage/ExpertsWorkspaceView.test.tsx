@@ -241,7 +241,7 @@ describe("ExpertsWorkspaceView", () => {
     expect(await screen.findByTestId("expert-teams-grid")).toBeInTheDocument();
     expect(screen.getByTestId("expert-team-card-team-research")).toBeInTheDocument();
     expect(screen.getByTestId("expert-team-card-team-engineering")).toBeInTheDocument();
-    expect(screen.getByTestId("expert-team-mode-team-research")).toHaveTextContent("蜂群剧本");
+    expect(screen.getByTestId("expert-team-mode-team-research")).toHaveTextContent("并行蜂群");
     expect(screen.getByTestId("expert-team-mode-team-council-review")).toHaveTextContent("圆桌会诊");
     expect(screen.getByTestId("expert-team-mode-team-office")).toHaveTextContent("专家协作");
     expect(screen.queryByTestId("expert-category-office-docs")).not.toBeInTheDocument();
@@ -251,7 +251,7 @@ describe("ExpertsWorkspaceView", () => {
     expect(await screen.findByTestId("expert-detail-view")).toBeInTheDocument();
     expect(screen.getByText("专家团详情")).toBeInTheDocument();
     expect(screen.getByText("多源文献深研与核验团")).toBeInTheDocument();
-    expect(screen.getByTestId("expert-team-detail-mode-badge")).toHaveTextContent("蜂群剧本");
+    expect(screen.getByTestId("expert-team-detail-mode-badge")).toHaveTextContent("并行蜂群");
     expect(screen.getByTestId("expert-team-guardrail-card")).toBeInTheDocument();
     expect(screen.getByTestId("expert-team-roles-list")).toHaveTextContent("@fact-verifier");
 

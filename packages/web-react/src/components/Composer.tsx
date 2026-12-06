@@ -31,6 +31,7 @@ import { apiErrorMessage } from "../lib/api";
 import { appUpdate } from "../lib/appUpdate";
 import { BRAND } from "../lib/brand";
 import { clearDraft, readDraft, draftExceedsStorage } from "../lib/composerDraft";
+import type { ExpertTeamPreset } from "../lib/expertCatalog";
 import { completionFor, type InputPrediction } from "../lib/inputCompletion";
 import { findStarterPlaceholderRange } from "../lib/newSessionStarters";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
@@ -62,14 +63,12 @@ import {
 import {
   availableSlashCommands,
   clipboardFiles,
-  findPlaybookPlaceholderRange,
   finiteAttachmentBytes,
   isImeComposing,
   isVoiceRecordingSupported,
   mediaKindOf,
   tryRunLocalComposerSlashCommand,
 } from "./chat/composerSteeringHelper";
-import { preloadSwarmViews, SwarmPlaybookPopoverLazy } from "./chat/lazyTimelineCards";
 const RepoPill = lazy(() => import("./github/RepoPill").then((m) => ({ default: m.RepoPill })));
 import { IconButton, useToast } from "./ui";
 import { ExpertAvatar } from "./ui/ExpertAvatar";
@@ -235,7 +234,6 @@ export function Composer({
   draftKey,
   goalIntentRequest,
   onConsumeGoalIntent,
-  playbookOpenRequest,
   trayItems,
   projectSlot,
   modelSlot,
@@ -260,7 +258,9 @@ export function Composer({
   onOpenPluginsManage,
   knownAgents,
   currentAgentId,
+  activeExpertTeamId,
   onSelectExpert,
+  onSelectExpertTeam,
   onOpenExperts,
   onOpenPluginAuth,
 }: {
@@ -314,8 +314,6 @@ export function Composer({
   goalIntentRequest?: number;
   /** 消费 goalIntentRequest 后立即通知外层归零，避免跨视图重挂载误重放。 */
   onConsumeGoalIntent?: () => void;
-  /** 外部请求打开蜂群剧本模板弹层：nonce 变化且 swarmSupported 时预热并打开。 */
-  playbookOpenRequest?: number;
   /** 外部各功能模块声明的输入框上方托盘条目（与 Composer 内置条目按 id 合并、按 priority 排序；全空时托盘隐藏）。 */
   trayItems?: readonly (ComposerTrayItem | null | undefined | false)[];
   /** 项目标识(ComposerProjectPill)。统一进入输入舱上方通用托盘。 */
@@ -358,8 +356,12 @@ export function Composer({
   knownAgents?: readonly Agent[];
   /** 当前会话激活的专家 id。 */
   currentAgentId?: string;
+  /** 当前会话激活的专家团 id。 */
+  activeExpertTeamId?: string | null;
   /** 在「+」菜单「使用专家」选择专家后原地切换当前会话专家。 */
   onSelectExpert?: (agent: Agent) => void;
+  /** 在「+」菜单「使用专家」选择专家团后原地切换当前会话专家团。 */
+  onSelectExpertTeam?: (team: ExpertTeamPreset, leadAgent?: Agent) => void;
   /** 前往专家广场发现更多专家。 */
   onOpenExperts?: () => void;
   /** 未就绪专家引导前往插件授权页。 */
@@ -506,30 +508,6 @@ export function Composer({
   // 「+」菜单受控开合:附件项须在 onSelect 里 preventDefault 阻止 Radix 同步关菜单
   // (卸载会杀掉 label 的原生激活,见附件项注释),菜单关闭改由我们在宏任务里手动触发。
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
-  const [playbookOpen, setPlaybookOpen] = useState(false);
-  const lastPlaybookReqRef = useRef(0);
-  useEffect(() => {
-    const req = playbookOpenRequest ?? 0;
-    if (req <= 0 || req === lastPlaybookReqRef.current) return;
-    lastPlaybookReqRef.current = req;
-    if (!swarmSupported) return;
-    setPlusMenuOpen(false);
-    preloadSwarmViews().catch(() => {});
-    setPlaybookOpen(true);
-  }, [playbookOpenRequest, swarmSupported]);
-  const plusAnchorRef = useRef<HTMLSpanElement>(null);
-  const playbookOpenTimerRef = useRef<number | null>(null);
-  const playbookFocusRafRef = useRef<number | null>(null);
-  useEffect(() => () => {
-    if (playbookOpenTimerRef.current !== null) {
-      window.clearTimeout(playbookOpenTimerRef.current);
-      playbookOpenTimerRef.current = null;
-    }
-    if (playbookFocusRafRef.current !== null) {
-      window.cancelAnimationFrame(playbookFocusRafRef.current);
-      playbookFocusRafRef.current = null;
-    }
-  }, []);
   const toast = useToast();
   const [voiceMsg, setVoiceMsg] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
@@ -571,7 +549,6 @@ export function Composer({
       setSelectedLibraryFiles([]);
     }
     setPlusMenuOpen(false);
-    setPlaybookOpen(false);
     setPreview(null);
     setVoiceMsg(null);
     if (voiceMsgTimerRef.current !== null) {
@@ -1129,6 +1106,7 @@ export function Composer({
   void contextCompactBusy;
   void hasActiveSession;
   void onStartNewSession;
+  void onToggleSwarmMode;
 
   const slashQuery =
     !disabled && value.startsWith("/") && !value.includes("\n") && !/\s/.test(value) ? value.toLowerCase() : null;
@@ -1239,10 +1217,6 @@ export function Composer({
     const next = `${cmd} `;
     setValue(next);
     setSlashDismissedFor(null);
-    if (cmd === "/swarm-playbook" && swarmSupported) {
-      preloadSwarmViews().catch(() => {});
-      setPlaybookOpen(true);
-    }
     requestAnimationFrame(() => {
       const el = ref.current;
       if (!el) return;
@@ -1816,16 +1790,10 @@ export function Composer({
             aria-label="选择附件文件"
             onChange={(e) => onFiles(Array.from(e.currentTarget.files ?? []))}
           />
-          <span ref={plusAnchorRef} className="inline-flex shrink-0 items-center">
+          <span className="inline-flex shrink-0 items-center">
             <ComposerPlusMenu
               open={plusMenuOpen}
-              onOpenChange={(next) => {
-                setPlusMenuOpen(next);
-                if (next) {
-                  setPlaybookOpen(false);
-                  if (swarmSupported) preloadSwarmViews().catch(() => {});
-                }
-              }}
+              onOpenChange={setPlusMenuOpen}
               disabled={disabled}
               canGoal={canGoal}
               visibleGoal={visibleGoal}
@@ -1833,21 +1801,6 @@ export function Composer({
               onOpenGoal={triggerGoalIntent}
               onOpenRepo={onOpenRepo}
               repoSelection={repoSelection}
-              hasSwarmPlaybooks={Boolean(swarmSupported)}
-              onOpenSwarmPlaybooks={() => {
-                setPlusMenuOpen(false);
-                if (playbookFocusRafRef.current !== null) {
-                  window.cancelAnimationFrame(playbookFocusRafRef.current);
-                  playbookFocusRafRef.current = null;
-                }
-                if (playbookOpenTimerRef.current !== null) {
-                  window.clearTimeout(playbookOpenTimerRef.current);
-                }
-                playbookOpenTimerRef.current = window.setTimeout(() => {
-                  playbookOpenTimerRef.current = null;
-                  setPlaybookOpen(true);
-                }, 0);
-              }}
               auth={effectiveAuth}
               recentSessions={recentSessions}
               selectedSkillNames={selectedSkillNames}
@@ -1866,33 +1819,12 @@ export function Composer({
               currentAgentId={currentAgentId ?? activeExpert?.slug}
               activeExpertName={activeExpert?.name ?? null}
               activeExpertIsTeam={Boolean(activeExpert?.isTeam)}
+              activeExpertTeamId={activeExpertTeamId ?? (activeExpert?.isTeam ? activeExpert.slug : null)}
               onSelectExpert={onSelectExpert}
+              onSelectExpertTeam={onSelectExpertTeam}
               onOpenExperts={onOpenExperts}
               onOpenPluginAuth={onOpenPluginAuth}
             />
-            {swarmSupported && playbookOpen && (
-              <SwarmPlaybookPopoverLazy
-                disabled={disabled}
-                currentText={value}
-                open={playbookOpen}
-                onOpenChange={setPlaybookOpen}
-                anchorRef={plusAnchorRef}
-                onSelectPlaybook={(draft) => {
-                  setValue(draft);
-                  if (!swarmMode) onToggleSwarmMode?.();
-                  if (playbookFocusRafRef.current !== null) window.cancelAnimationFrame(playbookFocusRafRef.current);
-                  playbookFocusRafRef.current = window.requestAnimationFrame(() => {
-                    playbookFocusRafRef.current = null;
-                    const el = ref.current;
-                    if (!el) return;
-                    el.focus();
-                    const range = findPlaybookPlaceholderRange(draft);
-                    if (range) el.setSelectionRange(range[0], range[1]);
-                    else el.setSelectionRange(draft.length, draft.length);
-                  });
-                }}
-              />
-            )}
           </span>
           {canAttach && (
             // 键盘可达(C-03):<label> 默认不在 Tab 序列,纯键盘/读屏用户无法触达附件。加 tabIndex/role,
