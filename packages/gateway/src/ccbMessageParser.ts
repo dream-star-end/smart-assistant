@@ -272,6 +272,53 @@ function mergeTokenUsage(
   return merged
 }
 
+/**
+ * Detect stock official-cc (`claude` 2.1.x) startup bookkeeping result frames
+ * emitted when `--resume` cleans up an orphaned background task before reading
+ * the newly submitted user message from stdin (OCV5-1074):
+ *   type: 'result', subtype: 'success', is_error: false,
+ *   origin: { kind: 'task-notification' }, num_turns: 0,
+ *   duration_api_ms: 0, stop_reason: null, result: '', zero usage.
+ *
+ * Narrow fail-closed predicate: any error result, non-zero turns/API duration/
+ * usage, non-empty result text, structured output, or non-task-notification
+ * origin finalizes normally.
+ */
+export function isSyntheticTaskNotificationEmptyResult(msg: unknown): boolean {
+  if (!msg || typeof msg !== 'object') return false
+  const raw = msg as Record<string, unknown>
+  if (raw.type !== 'result') return false
+  if (raw.is_error === true) return false
+  if (raw.subtype !== undefined && raw.subtype !== 'success') return false
+  const origin = raw.origin
+  if (
+    !origin ||
+    typeof origin !== 'object' ||
+    (origin as { kind?: unknown }).kind !== 'task-notification'
+  ) {
+    return false
+  }
+  if (raw.num_turns !== 0) return false
+  if (raw.duration_api_ms !== undefined && raw.duration_api_ms !== 0) return false
+  if (raw.stop_reason !== undefined && raw.stop_reason !== null) return false
+  if (typeof raw.result === 'string' && raw.result.length > 0) return false
+  if (raw.result !== undefined && raw.result !== null && typeof raw.result !== 'string')
+    return false
+  if (Array.isArray(raw.errors) && raw.errors.length > 0) return false
+  if (
+    Object.prototype.hasOwnProperty.call(raw, 'structured_output') &&
+    raw.structured_output !== undefined
+  ) {
+    return false
+  }
+  const usagePatch = tokenUsagePatch(raw.usage)
+  if (usagePatch) {
+    const merged = mergeTokenUsage({ totalTokens: 0 }, usagePatch)
+    if (merged.totalTokens > 0) return false
+  }
+  return true
+}
+
 function addTokenUsage(
   left: TurnTokenUsageSnapshot,
   right: TurnTokenUsageSnapshot,
@@ -1517,6 +1564,13 @@ export class CcbMessageParser {
   }
 
   private _handleResult(msg: SdkMessage): void {
+    // OCV5-1074: official-cc `--resume` can emit a zero-turn synthetic
+    // `origin.kind === 'task-notification'` result while cleaning up an
+    // orphaned background task before consuming the stdin user turn. Ignore it
+    // so the active turn stays open for the real model reply and result.
+    if (isSyntheticTaskNotificationEmptyResult(msg)) {
+      return
+    }
     if (!this.capturedNativeCompaction) {
       const resultSummary = extractCcbNativeCompactionSummary({
         compact_summary: (msg as any).compact_summary,
