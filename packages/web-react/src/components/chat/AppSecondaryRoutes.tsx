@@ -347,7 +347,6 @@ export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
           onSummonExpert={(payload) => props.onSummonExpert?.(payload)}
           onAgentsChanged={props.onAgentsChanged}
           onOpenPluginAuth={props.onOpenPluginAuth}
-          onOpenPublish={(kind) => props.onOpenPublish?.(kind)}
           onAskInChat={(text) => {
             props.setBoardOpen(false);
             props.handleNew();
@@ -375,7 +374,6 @@ export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
           <views.SkillsWorkspaceView
             auth={auth}
             onAskInChat={askInChat}
-            onOpenPublish={(kind) => props.onOpenPublish?.(kind)}
             onOpenMobileNav={() => props.setMobileNavOpen(true)}
             sidebarCollapsed={props.collapsed}
             onExpandSidebar={() => props.setCollapsed(false)}
@@ -393,7 +391,6 @@ export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
           autoAuthorizePluginSlug={props.autoAuthorizePluginSlug}
           onAutoAuthorizeConsumed={props.onAutoAuthorizeConsumed}
           onAskInChat={askInChat}
-          onOpenPublish={(kind) => props.onOpenPublish?.(kind)}
           onOpenMobileNav={() => props.setMobileNavOpen(true)}
           sidebarCollapsed={props.collapsed}
           onExpandSidebar={() => props.setCollapsed(false)}
@@ -436,28 +433,6 @@ export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
           onExpandSidebar={() => props.setCollapsed(false)}
           sessionUnreadCount={props.unreadCount}
           onOpenHelp={props.onOpenHelp}
-          onRequireLogin={props.onRequireLogin}
-        />
-      </LazyBoundary>
-    );
-  }
-  if (props.marketOpen && !demo) {
-    return (
-      <LazyBoundary fallback={<views.SplashFallback />}>
-        <views.MarketplaceWorkspaceView
-          tab={props.marketTab ?? "browse"}
-          auth={auth}
-          isAdmin={Boolean(props.isAdmin)}
-          initialBrowseKind={props.marketBrowseKind}
-          onTabChange={(next) => props.onMarketTabChange?.(next)}
-          onOpenMobileNav={() => props.setMobileNavOpen(true)}
-          sidebarCollapsed={props.collapsed}
-          onExpandSidebar={() => props.setCollapsed(false)}
-          sessionUnreadCount={props.unreadCount}
-          onCreateInChat={props.onMarketCreateInChat}
-          onAskAiInChat={props.onMarketAskAiInChat}
-          onOpenConnectors={props.onMarketOpenConnectors}
-          onOpenPluginsSkills={props.onOpenPluginsSkills}
           onRequireLogin={props.onRequireLogin}
         />
       </LazyBoundary>

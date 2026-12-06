@@ -81,7 +81,6 @@ export function ConnectorsTab({
   auth,
   layout = "panel",
   onOpenMarketplace,
-  onOpenPublish,
   autoAuthorizePluginSlug,
   onAutoAuthorizeConsumed,
   onAskInChat,
@@ -102,8 +101,6 @@ export function ConnectorsTab({
   /** panel / settings = 设置中心抽屉紧凑列表态；workspace = 消费级插件商店全屏态 */
   layout?: "panel" | "workspace" | "settings";
   onOpenMarketplace?: () => void;
-  /** 打开发布插件到社区工坊（供开发者配置抽屉调用） */
-  onOpenPublish?: (kind: "connector") => void;
   autoAuthorizePluginSlug?: string | null;
   onAutoAuthorizeConsumed?: () => void;
   /** 在新对话里预填一句话（商店详情页「试试这样问我」/ 本机插件「在对话中登录」）。 */
@@ -1102,7 +1099,6 @@ export function ConnectorsTab({
         }}
         onConnectorPublished={retry}
         onAskInChat={onAskInChat}
-        onOpenPublish={onOpenPublish}
         initialAddOpen={remoteMcpCreateOpen}
         initialOpenApiOpen={openApiImportOpen}
         initialEditingServerId={editingRemoteServerId}

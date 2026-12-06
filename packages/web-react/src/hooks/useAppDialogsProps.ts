@@ -14,7 +14,7 @@ export type AppDialogsPropsInput = Pick<
   | "newSessionInProject" | "prepareProjectBoard" | "projects" | "refreshMe"
   | "repo" | "selectSession" | "sending" | "sessions" | "setAgent" | "setAuthMode" | "setBoardOpen"
   | "setBoardOpenState" | "setChatError" | "setDraftProject" | "setPendingRouteProject"
-  | "setProjectHome" | "setTheme" | "setView" | "sitesOpen" | "libraryOpen" | "expertsOpen" | "pluginsSkillsOpen" | "automationsOpen" | "memoryOpen" | "marketOpen" | "theme" | "toast" | "user" | "wsMessages"
+  | "setProjectHome" | "setTheme" | "setView" | "sitesOpen" | "libraryOpen" | "expertsOpen" | "pluginsSkillsOpen" | "automationsOpen" | "memoryOpen" | "theme" | "toast" | "user" | "wsMessages"
   | "liveTerminal" | "sessionNeedsYou" | "unreadIds" | "swarmSessionIds" | "onMarkRead"
   | "contextHealthOpen" | "onContextHealthOpenChange" | "onClearExpertTeam"
 > & {

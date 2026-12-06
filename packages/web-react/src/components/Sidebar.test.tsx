@@ -2537,7 +2537,6 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
       onOpenMemory: () => {},
       onOpenSites: () => {},
       onOpenBoard: () => {},
-      onOpenMarketplace: () => {},
       defaultViewMode: "projects",
     });
     expect(screen.getByTestId("sidebar-group-workspace")).toHaveAttribute("data-workspace-collapsed", "false");
@@ -2574,7 +2573,6 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
         onOpenSkills: () => {},
         onOpenAutomation: () => {},
         onOpenSites: () => {},
-        onOpenMarketplace: () => {},
       });
       expect(screen.getByTestId("sidebar-group-workspace")).toHaveAttribute("data-workspace-collapsed", "false");
       expect(screen.getByTestId("workspace-section-toggle")).toHaveAttribute("aria-expanded", "true");
@@ -2610,7 +2608,6 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
       renderSidebar({
         onOpenSkills: () => {},
         onOpenSites: () => {},
-        onOpenMarketplace: () => {},
       });
       expect(screen.getByTestId("sidebar-group-workspace")).toHaveAttribute("data-workspace-collapsed", "false");
       expect(screen.getByTestId("workspace-section-toggle")).toHaveAttribute("aria-expanded", "true");

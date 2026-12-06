@@ -3429,23 +3429,24 @@ describe("ConnectorsTab 消费级插件商店（OCV5-1036 + OCV5-1040）", () =>
     expect(within(ctaSection).getByRole("button", { name: "去使用" })).toBeInTheDocument();
   });
 
-  test("开发者配置抽屉支持发布插件到社区回调", async () => {
+  test("开发者配置抽屉保留对话创建自定义插件并移除旧社区发布按钮", async () => {
     mockedGetConnectors.mockResolvedValue(catalog());
-    const onOpenPublish = vi.fn();
+    const onAskInChat = vi.fn();
     render(
       <ToastProvider>
         <ConnectorsTab
           auth={auth}
           layout="workspace"
           developerDrawerOpen={true}
-          onOpenPublish={onOpenPublish}
+          onAskInChat={onAskInChat}
         />
       </ToastProvider>,
     );
 
-    const publishBtn = await screen.findByTestId("developer-drawer-publish-plugin");
-    fireEvent.click(publishBtn);
-    expect(onOpenPublish).toHaveBeenCalledWith("connector");
+    const chatCreateBtn = await screen.findByTestId("developer-drawer-chat-create");
+    expect(screen.queryByTestId("developer-drawer-publish-plugin")).not.toBeInTheDocument();
+    fireEvent.click(chatCreateBtn);
+    expect(onAskInChat).toHaveBeenCalledTimes(1);
   });
 
   test("P0-2：预设安装探测失败时停留弹窗展示错误且不弹绿色成功提示；改密钥重试走更新并成功", async () => {

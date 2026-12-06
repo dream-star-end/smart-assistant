@@ -10,7 +10,6 @@ export interface PluginsWorkspaceViewProps {
   autoAuthorizePluginSlug?: string | null;
   onAutoAuthorizeConsumed?: () => void;
   onAskInChat?: (text: string) => void;
-  onOpenPublish?: (kind: "connector") => void;
   onOpenMobileNav?: () => void;
   sidebarCollapsed?: boolean;
   onExpandSidebar?: () => void;
@@ -23,7 +22,7 @@ export interface PluginsWorkspaceViewProps {
 
 /**
  * 独立 `/plugins` 消费级插件商店全屏工作区（与「技能」「专家」视觉语言完全统一）：
- * - 顶栏：页面标题「插件」+ 胶囊搜索框 + 「开发者配置」按钮（Remote MCP / OpenAPI / 对话创建 / 发布插件）+ 帮助钮；
+ * - 顶栏：页面标题「插件」+ 胶囊搜索框 + 「开发者配置」按钮（Remote MCP / OpenAPI / 对话创建）+ 帮助钮；
  * - 主体：注入 `ConnectorsTab`（layout="workspace"），承载「我的插件」独立入口卡与二级视图、分类推荐流、社区插件一键直装及图 3 风格详情页。
  */
 export function PluginsWorkspaceView({
@@ -31,7 +30,6 @@ export function PluginsWorkspaceView({
   autoAuthorizePluginSlug,
   onAutoAuthorizeConsumed,
   onAskInChat,
-  onOpenPublish,
   onOpenMobileNav,
   sidebarCollapsed,
   onExpandSidebar,
@@ -179,7 +177,6 @@ export function PluginsWorkspaceView({
           autoAuthorizePluginSlug={autoAuthorizePluginSlug}
           onAutoAuthorizeConsumed={onAutoAuthorizeConsumed}
           onAskInChat={onAskInChat}
-          onOpenPublish={onOpenPublish}
           developerDrawerOpen={developerDrawerOpen}
           onDeveloperDrawerOpenChange={setDeveloperDrawerOpen}
           onDetailOpenChange={setDetailOpen}

@@ -15,7 +15,6 @@ import type { LockedSelectInfo } from "../components/ModelSelector";
 import { lockedModelUnlockNotice } from "../lib/cursorModelPicker";
 import type { PrefsView } from "../lib/modelPreferences";
 import { type ManageTab, normalizeManageTab } from "../lib/manageTabs";
-import type { MarketplaceTab, MarketplaceKind } from "../components/MarketplaceCenter";
 import type { OrgSection } from "../components/OrgCenter";
 import { type ProductFeatureId, type ProductCapability, PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
 import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
@@ -83,7 +82,6 @@ export type AppNavigationActionsInput = {
   openExperts?: () => void;
   openPluginsSkills: (tab?: PluginsSkillsRouteTab) => void;
   openAutomations: () => void;
-  openMarket: (tab?: MarketplaceTab, kind?: MarketplaceKind) => void;
   setMobileNavOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setModelPrefs: React.Dispatch<React.SetStateAction<PrefsView>>;
   setOrgOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -137,7 +135,6 @@ export function useAppNavigationActions({
   openExperts,
   openPluginsSkills,
   openAutomations,
-  openMarket,
   setMobileNavOpen,
   setModelPrefs,
   setOrgOpen,
@@ -316,32 +313,6 @@ export function useAppNavigationActions({
   );
   void openMemory;
 
-  // 打开能力发现或发布/审核工坊：
-  // - browse 态直接路由到对应一级独立工作区（agent→/experts、skill→/skills、connector→/plugins）；
-  // - publish / review / installed 继续进入 MarketplaceWorkspaceView（零功能丢失）。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: setMobileNavOpen, setOrgOpen, setSettingsOpen are App useState setters, stable
-  const openMarketplace = useCallback(
-    (tab: MarketplaceTab, kind: MarketplaceKind = "agent") => {
-      setMobileNavOpen(false);
-      setSettingsOpen(false);
-      setOrgOpen(false);
-      if (tab === "browse") {
-        if (kind === "skill") {
-          openPluginsSkills("skills");
-        } else if (kind === "connector") {
-          openPluginsSkills("plugins");
-        } else if (openExperts) {
-          openExperts();
-        } else {
-          openMarket(tab, kind);
-        }
-        return;
-      }
-      openMarket(tab, kind);
-    },
-    [openMarket, openExperts, openPluginsSkills],
-  );
-
   // 打开组织中心(企业版第四中心;仅 owner/admin 有入口)。顺带刷新余额/归属。
   // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setOrgOpen, setOrgSection are App useState setter/useRef passed in, stable
   const openOrg = useCallback((section: OrgSection = "overview") => {
@@ -445,8 +416,7 @@ export function useAppNavigationActions({
           focusProductFeature(destination.target);
           break;
         case "agent-picker":
-          if (openExperts) openExperts();
-          else openMarketplace("browse", "agent");
+          openExperts?.();
           break;
         case "settings":
           openSettings(destination.section);
@@ -455,7 +425,13 @@ export function useAppNavigationActions({
           openManage(destination.tab);
           break;
         case "market":
-          openMarketplace(destination.tab, destination.marketKind ?? "skill");
+          if (destination.marketKind === "agent") {
+            openExperts?.();
+          } else if (destination.marketKind === "connector") {
+            openPluginsSkills("plugins");
+          } else {
+            openPluginsSkills("skills");
+          }
           break;
         case "inbox":
           setInboxOpen(true);
@@ -481,7 +457,7 @@ export function useAppNavigationActions({
       openExperts,
       openSettings,
       openManage,
-      openMarketplace,
+      openPluginsSkills,
       openRepo,
       openOrg,
       setBoardOpen,
@@ -518,7 +494,6 @@ export function useAppNavigationActions({
     inWorkspace,
     loadExactUserMessage,
     openManage,
-    openMarketplace,
     openOrg,
     openRepo,
     openSettings,

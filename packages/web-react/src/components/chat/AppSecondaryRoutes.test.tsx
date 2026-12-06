@@ -139,7 +139,6 @@ function makeViews(overrides?: Partial<AppRouterViews>): AppRouterViews {
     )) as unknown as AppRouterViews["PluginsWorkspaceView"],
     AutomationsWorkspaceView: Stub,
     MemoryWorkspaceView: Stub,
-    MarketplaceWorkspaceView: Stub,
     ProjectHome: Stub,
     InspectorPanel: (() => <div data-testid="stub-inspector-panel">inspector</div>) as unknown as AppRouterViews["InspectorPanel"],
     InspectorPanelContent: (() => <div data-testid="stub-inspector-content">sheet</div>) as unknown as AppRouterViews["InspectorPanelContent"],

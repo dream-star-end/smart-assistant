@@ -311,10 +311,6 @@ export type SidebarProps = {
   isLibraryActive?: boolean;
   /** 移动端抽屉实例标识：显式启用移动端默认折叠分组与独立持久化键。 */
   mobile?: boolean;
-  /** @deprecated OCV5-1040 能力市场已拆解融入专家/技能/插件三大工作区，保留可选 prop 兼容旧调用方。 */
-  onOpenMarketplace?: () => void;
-  /** @deprecated OCV5-1040 保留可选 prop 兼容旧调用方。 */
-  isMarketActive?: boolean;
   onOpenTutorial?: () => void;
   /** @deprecated OCV5-843 已并入账号菜单「帮助与案例」，保留可选以向后兼容。 */
   onOpenBlog?: () => void;

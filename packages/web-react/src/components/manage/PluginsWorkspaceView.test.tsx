@@ -80,8 +80,7 @@ describe("PluginsWorkspaceView", () => {
 
   test("顶栏渲染标题「插件」、搜索、开发者配置与帮助按钮，支持进入「我的插件」二级视图", async () => {
     const onOpenHelp = vi.fn();
-    const onOpenPublish = vi.fn();
-    renderView({ onOpenHelp, onOpenPublish });
+    renderView({ onOpenHelp });
 
     expect(screen.getByRole("heading", { name: "插件" })).toBeInTheDocument();
     const myPluginsEntry = await screen.findByTestId("my-plugins-entry-card");
@@ -102,15 +101,14 @@ describe("PluginsWorkspaceView", () => {
     expect(await screen.findByTestId("my-plugins-view")).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "启用「Notion」" })).toBeChecked();
 
-    // 顶栏「开发者配置」打开抽屉并触发发布插件回调
-    fireEvent.click(screen.getByTestId("plugins-developer-settings-trigger"));
-    expect(await screen.findByTestId("plugin-developer-drawer")).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("developer-drawer-publish-plugin"));
-    expect(onOpenPublish).toHaveBeenCalledWith("connector");
-
     // 帮助按钮传入 connectors featureId
     fireEvent.click(screen.getByRole("button", { name: "怎么用" }));
     expect(onOpenHelp).toHaveBeenCalledWith(PRODUCT_CAPABILITIES.connectors.id);
+
+    // 顶栏「开发者配置」打开抽屉，不再暴露旧社区发布按钮
+    fireEvent.click(screen.getByTestId("plugins-developer-settings-trigger"));
+    expect(await screen.findByTestId("plugin-developer-drawer")).toBeInTheDocument();
+    expect(screen.queryByTestId("developer-drawer-publish-plugin")).not.toBeInTheDocument();
   });
 
   test("进入插件详情并点击示例句发回对话", async () => {

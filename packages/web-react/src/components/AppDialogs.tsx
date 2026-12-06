@@ -1,5 +1,5 @@
 /**
- * App-level dialogs and lazy panels (settings, feedback, palette, projects, inbox, media, share, repo, manage, marketplace, org, tutorial)
+ * App-level dialogs and lazy panels (settings, feedback, palette, projects, inbox, media, share, repo, manage, org, tutorial)
  *
  * Moved verbatim out of App() (App.tsx) — FINDINGS §10, OCV5-472. App calls this hook at the
  * exact position the statements had, so React hook order and every value are unchanged.
@@ -204,7 +204,6 @@ export type AppDialogsProps = {
   pluginsSkillsOpen?: boolean;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
-  marketOpen?: boolean;
   subscribeOpenSignal: number;
   theme: Theme;
   toast: ToastFn;
@@ -329,7 +328,6 @@ export function AppDialogs({
   pluginsSkillsOpen = false,
   automationsOpen = false,
   memoryOpen = false,
-  marketOpen = false,
   subscribeOpenSignal,
   preferencesRevision,
   inboxRevision,
@@ -437,7 +435,7 @@ export function AppDialogs({
             sessions={sessions}
             currentProjectId={
               homeProject?.id ??
-              (boardOpen || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || marketOpen
+              (boardOpen || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen
                 ? null
                 : ((chatViewActiveId ? sessions.find((x) => x.id === chatViewActiveId)?.projectId : null) ??
                   draftProjectId))

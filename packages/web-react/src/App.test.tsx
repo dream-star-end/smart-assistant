@@ -28,7 +28,6 @@ loadBeforeAll(() =>
     import('./components/AuthGate'),
     import('./components/AccountSwitchNotice'),
     import('./components/SettingsCenter'),
-    import('./components/MarketplaceCenter'),
     import('./components/OrgCenter'),
     import('./components/TutorialCenter'),
     import('./components/MediaTaskCenter'),

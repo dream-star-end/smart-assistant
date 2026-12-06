@@ -284,21 +284,17 @@ describe("SkillsWorkspaceView 技能商店首页（参考图 1）", () => {
     expect(screen.queryByText(/适用智能体/)).not.toBeInTheDocument();
   });
 
-  test("顶栏「新建」下拉支持对话引导创建、发布技能到社区与帮助按钮", async () => {
+  test("顶栏「新建」下拉支持对话引导创建与帮助按钮，不再暴露旧社区发布入口", async () => {
     const onAskInChat = vi.fn();
-    const onOpenPublish = vi.fn();
     const onOpenHelp = vi.fn();
-    renderWorkspace({ onAskInChat, onOpenPublish, onOpenHelp });
+    renderWorkspace({ onAskInChat, onOpenHelp });
 
     await screen.findByTestId("skills-recommended-list");
 
     openDropdown(screen.getByTestId("skills-create-manage-trigger"));
+    expect(screen.queryByRole("menuitem", { name: "发布技能到社区" })).not.toBeInTheDocument();
     fireEvent.click(await screen.findByRole("menuitem", { name: "对话引导创建" }));
     expect(onAskInChat).toHaveBeenCalledWith(CHAT_CREATE_TEMPLATES.skill);
-
-    openDropdown(screen.getByTestId("skills-create-manage-trigger"));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "发布技能到社区" }));
-    expect(onOpenPublish).toHaveBeenCalledWith("skill");
 
     fireEvent.click(screen.getByRole("button", { name: "怎么用" }));
     expect(onOpenHelp).toHaveBeenCalledWith(PRODUCT_CAPABILITIES.skills.id);

@@ -8,7 +8,6 @@ import {
   Plus,
   Search,
   Sparkles,
-  Upload,
   Users,
   X,
 } from "lucide-react";
@@ -74,7 +73,6 @@ export interface ExpertsWorkspaceViewProps {
   onSummonExpert: (payload: SummonExpertPayload) => void;
   onAgentsChanged?: () => void;
   onOpenPluginAuth?: (pluginSlug: string) => void;
-  onOpenPublish?: (kind: "agent") => void;
   onAskInChat?: (text: string) => void;
   onOpenMobileNav?: () => void;
   sidebarCollapsed?: boolean;
@@ -406,7 +404,6 @@ export function ExpertsWorkspaceView({
   onSummonExpert,
   onAgentsChanged,
   onOpenPluginAuth,
-  onOpenPublish,
   onAskInChat,
   onOpenMobileNav,
   sidebarCollapsed,
@@ -1152,7 +1149,7 @@ export function ExpertsWorkspaceView({
     }
   }
 
-  const showManageMenu = Boolean(auth && (onAskInChat || onOpenPublish));
+  const showManageMenu = Boolean(auth && onAskInChat);
   const showScenarioStrip = Boolean(
     auth && !trimmedQuery && !mineOnly && visibleScenarios.length > 0,
   );
@@ -1241,7 +1238,7 @@ export function ExpertsWorkspaceView({
                     data-testid="experts-manage-trigger"
                     className="shrink-0 gap-1"
                   >
-                    <span>管理 / 发布</span>
+                    <span>管理</span>
                     <ChevronDown size={13} strokeWidth={2} aria-hidden="true" />
                   </Button>
                 </DropdownMenuTrigger>
@@ -1256,12 +1253,6 @@ export function ExpertsWorkspaceView({
                     >
                       <MessageSquarePlus size={14} aria-hidden="true" />
                       <span>对话引导创建</span>
-                    </DropdownMenuItem>
-                  )}
-                  {onOpenPublish && (
-                    <DropdownMenuItem onSelect={() => onOpenPublish("agent")}>
-                      <Upload size={14} aria-hidden="true" />
-                      <span>发布专家到社区</span>
                     </DropdownMenuItem>
                   )}
                 </DropdownMenuContent>

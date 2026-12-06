@@ -206,7 +206,6 @@ const baseSidebarProps: SidebarProps = {
   onOpenAccount: noop,
   onOpenFeedback: noop,
   onOpenManage: noop,
-  onOpenMarketplace: noop,
   onOpenTutorial: noop,
   onOpenOrg: noop,
   onOpenBoard: noop,

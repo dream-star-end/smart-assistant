@@ -14,7 +14,6 @@ import {
   Plus,
   Search,
   SearchX,
-  Share2,
   Sparkles,
   Trash2,
   X,
@@ -83,7 +82,6 @@ const ContextArchiveDrawer = lazy(() =>
 export interface SkillsWorkspaceViewProps {
   auth: AuthSession | null;
   onAskInChat?: (text: string) => void;
-  onOpenPublish?: (kind: "skill") => void;
   onOpenMobileNav?: () => void;
   sidebarCollapsed?: boolean;
   onExpandSidebar?: () => void;
@@ -341,7 +339,6 @@ function toDetailSkillSummary(item: StoreSkillItem): SkillSummary {
 export function SkillsWorkspaceView({
   auth,
   onAskInChat,
-  onOpenPublish,
   onOpenMobileNav,
   sidebarCollapsed,
   onExpandSidebar,
@@ -1006,12 +1003,6 @@ export function SkillsWorkspaceView({
           <FilePlus2 size={14} aria-hidden="true" />
           <span>从零新建技能</span>
         </DropdownMenuItem>
-        {onOpenPublish && (
-          <DropdownMenuItem onSelect={() => onOpenPublish("skill")}>
-            <Share2 size={14} aria-hidden="true" />
-            <span>发布技能到社区</span>
-          </DropdownMenuItem>
-        )}
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => setArchiveOpen(true)}>
           <Archive size={14} aria-hidden="true" />

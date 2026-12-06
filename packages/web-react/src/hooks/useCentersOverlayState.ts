@@ -523,7 +523,6 @@ export function useDetailPaneSync(input: {
   pluginsSkillsOpen?: boolean;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
-  marketOpen?: boolean;
   projectHome: ProjectRoute | null;
   demo: boolean;
   auth: AuthSession | null;
@@ -545,7 +544,7 @@ export function useDetailPaneSync(input: {
   resolveRequestForSession: (req: PaneRequest | null, sid: string | undefined) => PaneRequest | null;
 }) {
   const {
-    activeId, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, marketOpen, projectHome, demo, auth, agentId, wsMessageCount,
+    activeId, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, projectHome, demo, auth, agentId, wsMessageCount,
     viewportClass, isWideViewport, paneOpen, paneSheetOpen, paneRequest,
     setPaneRequest, setPaneActive, setPaneSheetOpen, setPaneOpen, setCollapsed,
     closePaneSheet, openPane, paneToggleRef, resolveRequestForSession,
@@ -563,7 +562,6 @@ export function useDetailPaneSync(input: {
         pluginsSkillsOpen ||
         automationsOpen ||
         memoryOpen ||
-        marketOpen ||
         projectHome,
     );
     const keepForActiveSession =
@@ -580,7 +578,7 @@ export function useDetailPaneSync(input: {
     if (!keepForActiveSession) {
       setPaneSheetOpen(false);
     }
-  }, [activeId, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, marketOpen, projectHome, setPaneRequest, setPaneActive, setPaneSheetOpen]);
+  }, [activeId, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, projectHome, setPaneRequest, setPaneActive, setPaneSheetOpen]);
 
   const paneAvailable =
     !boardOpen &&
@@ -590,7 +588,6 @@ export function useDetailPaneSync(input: {
     !pluginsSkillsOpen &&
     !automationsOpen &&
     !memoryOpen &&
-    !marketOpen &&
     !projectHome &&
     (demo ? !!paneRequest?.message : (!!activeId && wsMessageCount > 0) || Boolean(auth && agentId));
   const paneRequestHere = resolveRequestForSession(paneRequest, activeId);

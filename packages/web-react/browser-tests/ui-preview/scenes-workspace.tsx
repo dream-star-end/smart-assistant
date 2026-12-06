@@ -52,7 +52,6 @@ function WorkspaceChat() {
         onRename={() => {}}
         onDelete={() => {}}
         onOpenManage={() => {}}
-        onOpenMarketplace={() => {}}
         onOpenTutorial={() => {}}
         onOpenOrg={() => {}}
         showAdmin

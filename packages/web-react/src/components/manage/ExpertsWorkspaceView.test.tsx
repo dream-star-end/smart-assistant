@@ -638,11 +638,10 @@ describe("ExpertsWorkspaceView", () => {
     );
   });
 
-  test("顶栏支持「我的专家」筛选、管理/发布菜单与帮助回调", async () => {
+  test("顶栏支持「我的专家」筛选、管理菜单与帮助回调", async () => {
     const onAskInChat = vi.fn();
-    const onOpenPublish = vi.fn();
     const onOpenHelp = vi.fn();
-    renderView({ onAskInChat, onOpenPublish, onOpenHelp });
+    renderView({ onAskInChat, onOpenHelp });
 
     expect(await screen.findByTestId("expert-card-job-advisor")).toBeInTheDocument();
 
@@ -656,12 +655,9 @@ describe("ExpertsWorkspaceView", () => {
     expect(onOpenHelp).toHaveBeenCalledWith(PRODUCT_CAPABILITIES.agents.id);
 
     openDropdown(screen.getByTestId("experts-manage-trigger"));
+    expect(screen.queryByRole("menuitem", { name: "发布专家到社区" })).not.toBeInTheDocument();
     fireEvent.click(await screen.findByRole("menuitem", { name: "对话引导创建" }));
     expect(onAskInChat).toHaveBeenCalledWith(CHAT_CREATE_TEMPLATES.agent);
-
-    openDropdown(screen.getByTestId("experts-manage-trigger"));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "发布专家到社区" }));
-    expect(onOpenPublish).toHaveBeenCalledWith("agent");
   });
 
   test("已就绪专家卡片渲染一键开聊按钮且无嵌套 button，点击直接触发 onSummonExpert 且不进详情页", async () => {

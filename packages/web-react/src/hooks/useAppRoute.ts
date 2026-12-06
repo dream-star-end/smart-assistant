@@ -50,7 +50,7 @@ export function parseSessionPath(pathname: string): string | null {
   return m ? m[1] : null
 }
 
-/** 工作区视图：对话主区 vs 任务面板全屏主区 vs 项目主页 vs 站点工作区 vs 资料库 vs 专家 vs 插件/技能 vs 自动化 vs 记忆 vs 发布/审核工坊。 */
+/** 工作区视图：对话主区 vs 任务面板全屏主区 vs 项目主页 vs 站点工作区 vs 资料库 vs 专家 vs 插件/技能 vs 自动化 vs 记忆。 */
 export type WorkspaceView =
   | 'chat'
   | 'board'
@@ -61,33 +61,8 @@ export type WorkspaceView =
   | 'plugins'
   | 'automations'
   | 'memory'
-  | 'market'
 
-export type MarketRouteTab = 'browse' | 'installed' | 'publish' | 'review'
 export type MarketRouteKind = 'skill' | 'agent' | 'connector'
-
-/** `/market` → 'browse'，`/market/installed|publish|review` → 对应分区；其余返回 null。 */
-export function parseMarketPath(pathname: string): MarketRouteTab | null {
-  if (pathname === '/market') return 'browse'
-  if (pathname === '/market/installed') return 'installed'
-  if (pathname === '/market/publish') return 'publish'
-  if (pathname === '/market/review') return 'review'
-  return null
-}
-
-/** 能力市场工作区路径（默认发现页为 `/market`）。 */
-export function marketPath(tab?: MarketRouteTab | null): string {
-  if (tab === 'installed') return '/market/installed'
-  if (tab === 'publish') return '/market/publish'
-  if (tab === 'review') return '/market/review'
-  return '/market'
-}
-
-/** 旧 `?panel=market&tab=` 参数归一化。 */
-export function parseLegacyMarketTab(raw: string | null): MarketRouteTab {
-  if (raw === 'installed' || raw === 'publish' || raw === 'review') return raw
-  return 'browse'
-}
 
 /** 旧 `?panel=market&kind=` 或 `/market?kind=` 类目参数解析。 */
 export function parseLegacyMarketKind(raw: string | null): MarketRouteKind | null {
@@ -102,23 +77,21 @@ export function parseExpertsPath(pathname: string): boolean {
 
 export type LegacyMarketRedirectTarget = 'experts' | 'skills' | 'plugins'
 
+function isLegacyMarketPath(pathname: string): boolean {
+  return pathname === '/market' || pathname.startsWith('/market/')
+}
+
 /**
- * 旧 `/market` 与 `?panel=market` 兼容重定向映射：
- * - `/market` 或 `/market?kind=agent` 或 `?panel=market&kind=agent` → `/experts`
- * - `/market?kind=skill` 或 `?panel=market&kind=skill` → `/skills`
- * - `/market?kind=connector` 或 `?panel=market&kind=connector` → `/plugins`
- * - `/market/publish`、`/market/review`、`/market/installed` 与对应 `?panel=market&tab=` 保持在能力发布/审核工坊。
+ * 旧 `/market`、`/market/*`（含 `/market/installed`、`/market/publish`、`/market/review`）与 `?panel=market*` 兼容重定向映射：
+ * - `?kind=skill` → `/skills`
+ * - `?kind=connector` → `/plugins`
+ * - 其余（含裸 `/market`、`/market/installed`、`/market/publish`、`/market/review`、`?kind=agent`）→ `/experts`
  */
 export function resolveLegacyMarketRedirect(
   pathname: string,
   params: URLSearchParams,
 ): LegacyMarketRedirectTarget | null {
-  const isBrowsePath = pathname === '/market'
-  const isLegacyPanelBrowse =
-    parseMarketPath(pathname) === null &&
-    parsePanelParam(params) === 'market' &&
-    parseLegacyMarketTab(params.get('tab')) === 'browse'
-  if (!isBrowsePath && !isLegacyPanelBrowse) return null
+  if (!isLegacyMarketPath(pathname) && parsePanelParam(params) !== 'market') return null
   const kind = parseLegacyMarketKind(params.get('kind'))
   if (kind === 'skill') return 'skills'
   if (kind === 'connector') return 'plugins'
@@ -224,7 +197,6 @@ export function workspaceWantPath(
   project?: ProjectRoute | null,
   siteSlug?: string | null,
   pluginsTab?: PluginsSkillsRouteTab | null,
-  marketTab?: MarketRouteTab | null,
 ): string {
   if (workspace === 'board') return '/board'
   if (workspace === 'sites') return sitesPath(siteSlug)
@@ -233,7 +205,6 @@ export function workspaceWantPath(
   if (workspace === 'plugins') return pluginsSkillsPath(pluginsTab)
   if (workspace === 'automations') return '/automations'
   if (workspace === 'memory') return '/memory'
-  if (workspace === 'market') return marketPath(marketTab)
   // project 工作区缺位置（不应发生）时按对话处理，不产出无效的 `/p/`。
   if (workspace === 'project' && project) return projectPath(project)
   return activeId && !isEmptyDraft ? `/s/${activeId}` : '/'
@@ -653,10 +624,6 @@ export type UseAppRouteOptions = {
   pluginsTab?: PluginsSkillsRouteTab | null
   /** 打开/切换插件与技能工作区（popstate 反灌）。 */
   onOpenPluginsSkills?: (tab: PluginsSkillsRouteTab) => void
-  /** market 工作区当前页签（`/market` | `/market/installed` | `/market/publish` | `/market/review`）。 */
-  marketTab?: MarketRouteTab | null
-  /** 打开/切换能力市场工作区（popstate 反灌或旧 `?panel=market` 归一化）。 */
-  onOpenMarket?: (tab: MarketRouteTab, kind?: MarketRouteKind) => void
   /** popstate 反灌 board 的 view/ticket/ticketType。 */
   onPopBoardParams?: (
     view: BoardViewParam,
@@ -684,11 +651,9 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
       const query = new URLSearchParams(location.search)
       const poppedPanel = parsePanelParam(query)
       const legacyMarketRedirect = resolveLegacyMarketRedirect(location.pathname, query)
-      const poppedMarketTab = legacyMarketRedirect ? null : parseMarketPath(location.pathname)
-      const legacyMarketPop = !legacyMarketRedirect && !poppedMarketTab && poppedPanel === 'market'
       const poppedSettingsSection = parseSettingsSection(query)
       cbRef.current.onPopPanel?.(
-        legacyMarketRedirect || legacyMarketPop || poppedPanel === 'market' ? null : poppedPanel,
+        legacyMarketRedirect || poppedPanel === 'market' ? null : poppedPanel,
         parseTutorialTopic(query),
         parseTutorialCase(query),
         parseTutorialCommunity(query),
@@ -720,26 +685,6 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
           '',
           legacyMarketRedirectPath(legacyMarketRedirect) + (q ? `?${q}` : '') + location.hash,
         )
-      } else if (legacyMarketPop) {
-        const legacyTab = parseLegacyMarketTab(query.get('tab'))
-        const legacyKind = parseLegacyMarketKind(query.get('kind')) ?? undefined
-        cbRef.current.onPopWorkspace?.('market')
-        cbRef.current.onOpenMarket?.(legacyTab, legacyKind)
-        const cleaned = new URLSearchParams(query)
-        cleaned.delete('panel')
-        cleaned.delete('tab')
-        cleaned.delete('kind')
-        const q = cleaned.toString()
-        history.replaceState({}, '', marketPath(legacyTab) + (q ? `?${q}` : '') + location.hash)
-      } else if (poppedMarketTab) {
-        cbRef.current.onPopWorkspace?.('market')
-        cbRef.current.onOpenMarket?.(poppedMarketTab)
-        if (poppedPanel === 'market') {
-          const cleaned = new URLSearchParams(query)
-          cleaned.delete('panel')
-          const q = cleaned.toString()
-          history.replaceState({}, '', location.pathname + (q ? `?${q}` : '') + location.hash)
-        }
       } else if (id) {
         cbRef.current.onPopWorkspace?.('chat')
         if (cbRef.current.sessions.some((s) => s.id === id)) {
@@ -835,7 +780,6 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
   const projectRoute = workspace === 'project' ? (opts.projectRoute ?? null) : null
   const siteSlug = workspace === 'sites' ? (opts.siteSlug ?? null) : null
   const pluginsTab = workspace === 'plugins' ? (opts.pluginsTab ?? 'plugins') : null
-  const marketTab = workspace === 'market' ? (opts.marketTab ?? 'browse') : null
   const wantPath = workspaceWantPath(
     workspace,
     activeId,
@@ -843,7 +787,6 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
     projectRoute,
     siteSlug,
     pluginsTab,
-    marketTab,
   )
   const routeProjectId = projectRoute?.projectId
   const prevIdRef = useRef<string | undefined>(undefined)
@@ -867,12 +810,12 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
     prevPluginsTabRef.current = pluginsTab
     if (location.pathname === wantPath) return // popstate 反灌/深链恢复:URL 已是权威
     let suffix = location.search + location.hash
-    if (location.pathname === '/market' && wantPath !== '/market') {
-      const cleaned = new URLSearchParams(location.search)
-      cleaned.delete('panel')
-      cleaned.delete('tab')
-      cleaned.delete('kind')
-      const q = cleaned.toString()
+    const currentSearch = new URLSearchParams(location.search)
+    if (isLegacyMarketPath(location.pathname) || currentSearch.get('panel') === 'market') {
+      currentSearch.delete('panel')
+      currentSearch.delete('tab')
+      currentSearch.delete('kind')
+      const q = currentSearch.toString()
       suffix = (q ? `?${q}` : '') + location.hash
     }
     // A-P1-4：/skills 与 /plugins 已是一级并列工作区，互切走 pushState，确保「专家 → 技能 → 插件」后退完全一致。
@@ -885,11 +828,6 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
       return
     }
     if (workspace === 'plugins' && prevWorkspace === 'plugins') {
-      history.replaceState({}, '', wantPath + suffix)
-      return
-    }
-    // 能力市场工作区内切换页签（/market ↔ /market/installed|publish|review）：同一工作区换视角，replace（不压栈）。
-    if (workspace === 'market' && prevWorkspace === 'market') {
       history.replaceState({}, '', wantPath + suffix)
       return
     }

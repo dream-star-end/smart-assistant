@@ -1,5 +1,4 @@
 import type { PaneRequest, PaneTab } from "../components/chat/inspectorState";
-import type { MarketplaceTab } from "../components/MarketplaceCenter";
 import type { PendingDecisionBrowserHandoffOpenOpts } from "../components/sidebar/PendingDecisionsDock";
 import type { ToolLike } from "../components/tool/format";
 import { DEFAULT_MANAGE_TAB, type ManageTab } from "../lib/manageTabs";
@@ -28,7 +27,6 @@ export type AppSidebarPropsInput = {
   pluginsSkillsTab?: PluginsSkillsRouteTab;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
-  marketOpen?: boolean;
   projects: ChatProject[];
   collapsedProjectIds: Set<string>;
   models: PublicModel[];
@@ -77,7 +75,6 @@ export type AppSidebarPropsInput = {
   setInboxOpen: React.Dispatch<React.SetStateAction<boolean>>;
   logout: () => void;
   openManage: (tab: ManageTab) => void;
-  openMarketplace: (tab: MarketplaceTab) => void;
   openTutorial: () => void;
   setMediaTasksOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setChatGptProxyOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -154,7 +151,6 @@ function buildSidebarNavCallbacks(input: AppSidebarPropsInput) {
           input.openMemory ? input.openMemory() : input.openManage("memory"),
         ),
     onOpenLibrary: demo || !input.openLibrary ? undefined : closeMobileThen(input.openLibrary),
-    onOpenMarketplace: demo ? undefined : closeMobileThen(() => input.openMarketplace("browse")),
     onOpenTutorial: demo ? undefined : closeMobileThen(() => input.openTutorial()),
     onOpenMediaTasks:
       demo || input.mediaTasksAvailable === false
@@ -217,7 +213,7 @@ function buildSidebarBoardOpener(input: AppSidebarPropsInput) {
 }
 
 export function buildAppSidebarProps(input: AppSidebarPropsInput) {
-  const { demo, homeProject, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, pluginsSkillsTab, automationsOpen, memoryOpen, marketOpen, setMobileNavOpen } = input;
+  const { demo, homeProject, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, pluginsSkillsTab, automationsOpen, memoryOpen, setMobileNavOpen } = input;
   const nav = buildSidebarNavCallbacks(input);
   const derivedPendingApprovalCount = demo
     ? 0
@@ -232,7 +228,7 @@ export function buildAppSidebarProps(input: AppSidebarPropsInput) {
     ...nav,
     sessions: input.sessions,
     activeId:
-      homeProject || boardOpen || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || marketOpen
+      homeProject || boardOpen || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen
         ? undefined
         : input.activeId,
     activeProjectId: homeProject ? homeProject.id : null,
@@ -295,7 +291,6 @@ export function buildAppSidebarProps(input: AppSidebarPropsInput) {
     isPluginsSkillsActive: Boolean(pluginsSkillsOpen),
     isAutomationsActive: Boolean(automationsOpen),
     isMemoryActive: Boolean(memoryOpen),
-    isMarketActive: Boolean(marketOpen),
     unreadIds: input.unreadIds,
     swarmSessionIds: input.swarmSessionIds,
     onMarkRead: input.onMarkRead,

@@ -13,7 +13,6 @@ import type { ExpertsWorkspaceView, SummonExpertPayload } from "../manage/Expert
 import type { MemoryWorkspaceView } from "../manage/MemoryWorkspaceView";
 import type { PluginsWorkspaceView } from "../manage/PluginsWorkspaceView";
 import type { SkillsWorkspaceView } from "../manage/SkillsWorkspaceView";
-import type { MarketplaceKind, MarketplaceTab, MarketplaceWorkspaceView } from "../MarketplaceCenter";
 import type { ProjectHome } from "../project/ProjectHome";
 import type { SitesWorkspaceView } from "../sites/SitesWorkspaceView";
 import type { StudioApp } from "../studio/StudioApp";
@@ -92,7 +91,6 @@ export type AppRouterViews = {
   >;
   AutomationsWorkspaceView: ComponentType<ComponentProps<typeof AutomationsWorkspaceView>>;
   MemoryWorkspaceView: ComponentType<ComponentProps<typeof MemoryWorkspaceView>>;
-  MarketplaceWorkspaceView: ComponentType<ComponentProps<typeof MarketplaceWorkspaceView>>;
   ProjectHome: ComponentType<ComponentProps<typeof ProjectHome>>;
   InspectorPanel: ComponentType<ComponentProps<typeof InspectorPanel>>;
   InspectorPanelContent: ComponentType<ComponentProps<typeof InspectorPanelContent>>;
@@ -308,25 +306,15 @@ export type AppWorkspaceMainBranchProps = {
   onSummonExpert?: (payload: SummonExpertPayload) => void;
   onAgentsChanged?: () => void;
   onOpenPluginAuth?: (pluginSlug: string) => void;
-  onOpenPublish?: (kind: "agent" | "skill" | "connector") => void;
   pluginsSkillsOpen?: boolean;
   pluginsSkillsTab?: PluginsSkillsRouteTab;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
-  marketOpen?: boolean;
-  marketTab?: MarketplaceTab;
-  marketBrowseKind?: MarketplaceKind;
-  isAdmin?: boolean;
-  onMarketTabChange?: (tab: MarketplaceTab) => void;
-  onMarketCreateInChat?: (kind: MarketplaceKind) => void;
-  onMarketAskAiInChat?: (text: string) => void;
-  onMarketOpenConnectors?: (pluginSlug?: string) => void;
   onOpenPluginsSkills?: (tab?: PluginsSkillsRouteTab) => void;
   agentId?: string;
   agents?: { id: string; name: string }[];
   autoAuthorizePluginSlug?: string | null;
   onAutoAuthorizeConsumed?: () => void;
-  onOpenMarketplace?: (kind: "skill" | "connector") => void;
   onOpenHelp?: (featureId: ProductFeatureId) => void;
   onRequireLogin?: () => void;
   homeProject: ChatProject | undefined;
@@ -372,7 +360,6 @@ export function AppWorkspaceMainBranch(props: AppWorkspaceMainBranchProps) {
     (Boolean(props.pluginsSkillsOpen) && !demo) ||
     (Boolean(props.automationsOpen) && !demo && Boolean(auth)) ||
     (Boolean(props.memoryOpen) && !demo && Boolean(auth)) ||
-    (Boolean(props.marketOpen) && !demo) ||
     Boolean(homeProject && projectHome);
 
   if (!hasSecondaryView) {
