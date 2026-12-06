@@ -777,7 +777,7 @@ export function ExpertDetailView({
                   team.guardrailBadges?.length,
               ) && (
                 <section
-                  aria-label="剧本编排与护栏红线"
+                  aria-label="协作编排与护栏红线"
                   data-testid="expert-team-guardrail-card"
                   className="flex flex-col gap-3.5 rounded-xl border border-border bg-surface p-4 shadow-soft"
                 >
@@ -863,7 +863,7 @@ export function ExpertDetailView({
                       )}
                       {team.playbookId && (
                         <p className="text-caption leading-relaxed text-faint">
-                          Antigravity 模型将自动启用原生并行蜂群与硬件级只读守卫；其他模型自动降级为多专家委派模式运行本剧本。
+                          Antigravity 模型将自动启用原生并行蜂群与硬件级只读守卫；其他模型自动降级为多专家委派模式执行该专家团编排。
                         </p>
                       )}
                     </div>

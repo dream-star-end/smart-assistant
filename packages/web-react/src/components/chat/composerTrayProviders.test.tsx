@@ -111,15 +111,13 @@ describe("buildSwarmTrayItem", () => {
     expect(buildSwarmTrayItem({ swarmSupported: true, swarmMode: false })).toBeNull();
   });
 
-  test("renders idle swarm mode with playbook action and dismiss callback", () => {
-    const onOpenPlaybooks = vi.fn();
+  test("renders idle swarm mode without playbook action and keeps dismiss callback", () => {
     const onExitSwarmMode = vi.fn();
 
     const item = buildSwarmTrayItem({
       swarmSupported: true,
       swarmMode: true,
       latestSwarm: makeSwarmSnapshot({ phase: "completed" }),
-      onOpenPlaybooks,
       onExitSwarmMode,
     });
 
@@ -129,24 +127,12 @@ describe("buildSwarmTrayItem", () => {
     expect(item?.tone).toBe("accent");
     expect(item?.label).toBe("蜂群模式");
     expect(item?.detail).toBe("多成员并行协作");
-    expect(item?.action?.label).toBe("剧本模板");
-    expect(item?.action?.testId).toBe("composer-tray-swarm-playbook-btn");
+    expect(item?.action).toBeUndefined();
     expect(item?.dismissLabel).toBe("关闭蜂群模式");
     expect(item?.icon).toBeTruthy();
 
-    item?.action?.onClick();
-    expect(onOpenPlaybooks).toHaveBeenCalledTimes(1);
-
     item?.onDismiss?.();
     expect(onExitSwarmMode).toHaveBeenCalledTimes(1);
-  });
-
-  test("omits playbook action when onOpenPlaybooks is not provided", () => {
-    const item = buildSwarmTrayItem({
-      swarmSupported: true,
-      swarmMode: true,
-    });
-    expect(item?.action).toBeUndefined();
   });
 
   test("renders running swarm with live member count, board action, and no dismiss button", () => {
@@ -265,7 +251,7 @@ describe("buildCollabTrayItem", () => {
     expect(defaultHint?.detail).toBe("主模型不变，附带顾问建议");
   });
 
-  test("renders swarm mode via unified buildCollabTrayItem (running board & idle playbook) and returns null for solo or demo", () => {
+  test("renders swarm mode via unified buildCollabTrayItem (running board & idle without playbook action) and returns null for solo or demo", () => {
     const onOpenSwarmBoard = vi.fn();
     const running = buildCollabTrayItem({
       demo: false,
@@ -279,19 +265,18 @@ describe("buildCollabTrayItem", () => {
     expect(running?.label).toBe("蜂群协作中");
     expect(running?.action?.label).toBe("打开看板");
 
-    const onOpenPlaybooks = vi.fn();
     const onExitCollabMode = vi.fn();
     const idle = buildCollabTrayItem({
       demo: false,
       isMainAgent: false,
       collabMode: "swarm",
       swarmSupported: true,
-      onOpenPlaybooks,
       onExitCollabMode,
     });
     expect(idle?.id).toBe("swarm-mode");
     expect(idle?.label).toBe("蜂群模式");
-    expect(idle?.action?.label).toBe("剧本模板");
+    expect(idle?.detail).toBe("多成员并行协作");
+    expect(idle?.action).toBeUndefined();
     idle?.onDismiss?.();
     expect(onExitCollabMode).toHaveBeenCalledTimes(1);
 

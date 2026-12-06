@@ -31,6 +31,7 @@ import { apiErrorMessage } from "../lib/api";
 import { appUpdate } from "../lib/appUpdate";
 import { BRAND } from "../lib/brand";
 import { clearDraft, readDraft, draftExceedsStorage } from "../lib/composerDraft";
+import type { ExpertTeamPreset } from "../lib/expertCatalog";
 import { completionFor, type InputPrediction } from "../lib/inputCompletion";
 import { findStarterPlaceholderRange } from "../lib/newSessionStarters";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
@@ -62,14 +63,12 @@ import {
 import {
   availableSlashCommands,
   clipboardFiles,
-  findPlaybookPlaceholderRange,
   finiteAttachmentBytes,
   isImeComposing,
   isVoiceRecordingSupported,
   mediaKindOf,
   tryRunLocalComposerSlashCommand,
 } from "./chat/composerSteeringHelper";
-import { preloadSwarmViews, SwarmPlaybookPopoverLazy } from "./chat/lazyTimelineCards";
 const RepoPill = lazy(() => import("./github/RepoPill").then((m) => ({ default: m.RepoPill })));
 import { IconButton, useToast } from "./ui";
 import { ExpertAvatar } from "./ui/ExpertAvatar";
@@ -91,10 +90,19 @@ const isNewDraftKey = (key: string | undefined) =>
   key === "new" || (typeof key === "string" && key.endsWith(":new"));
 
 const composerActionsBarClass = (hasModelSlot: boolean) =>
-  cn("ml-auto flex max-w-full items-center gap-1 sm:gap-1.5", hasModelSlot ? "min-w-0" : "shrink-0");
+  cn(
+    "ml-auto flex max-w-full items-center justify-end gap-1 sm:gap-1.5",
+    hasModelSlot ? "min-w-0 flex-1" : "shrink-0",
+  );
 
-const CIRCLE_TOOL_BTN_CLASS =
-  "oc-btn-tactile oc-spring-press inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-muted outline-none hover:border-border-strong hover:bg-hover hover:text-fg active:bg-active focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-11 [&_svg]:shrink-0";
+/** 触屏端使用透明伪元素扩充命中热区至 44×44px，保持底栏圆按钮视觉紧凑（36px）与模型胶囊同高且单行不折行。 */
+const COMPOSER_TOUCH_HIT_SLOP_CLASS =
+  "relative [@media(hover:none)]:before:absolute [@media(hover:none)]:before:-inset-1 [@media(hover:none)]:before:content-['']";
+
+const CIRCLE_TOOL_BTN_CLASS = cn(
+  "oc-btn-tactile oc-spring-press inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-muted outline-none hover:border-border-strong hover:bg-hover hover:text-fg active:bg-active focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-9 [&_svg]:shrink-0",
+  COMPOSER_TOUCH_HIT_SLOP_CLASS,
+);
 
 // Captured by one upload, not keyed by the reusable "new" draft name. Promotion
 // moves this exact attachment's owner without redirecting future new drafts.
@@ -235,7 +243,6 @@ export function Composer({
   draftKey,
   goalIntentRequest,
   onConsumeGoalIntent,
-  playbookOpenRequest,
   trayItems,
   projectSlot,
   modelSlot,
@@ -260,7 +267,9 @@ export function Composer({
   onOpenPluginsManage,
   knownAgents,
   currentAgentId,
+  activeExpertTeamId,
   onSelectExpert,
+  onSelectExpertTeam,
   onOpenExperts,
   onOpenPluginAuth,
 }: {
@@ -314,8 +323,6 @@ export function Composer({
   goalIntentRequest?: number;
   /** 消费 goalIntentRequest 后立即通知外层归零，避免跨视图重挂载误重放。 */
   onConsumeGoalIntent?: () => void;
-  /** 外部请求打开蜂群剧本模板弹层：nonce 变化且 swarmSupported 时预热并打开。 */
-  playbookOpenRequest?: number;
   /** 外部各功能模块声明的输入框上方托盘条目（与 Composer 内置条目按 id 合并、按 priority 排序；全空时托盘隐藏）。 */
   trayItems?: readonly (ComposerTrayItem | null | undefined | false)[];
   /** 项目标识(ComposerProjectPill)。统一进入输入舱上方通用托盘。 */
@@ -358,8 +365,12 @@ export function Composer({
   knownAgents?: readonly Agent[];
   /** 当前会话激活的专家 id。 */
   currentAgentId?: string;
+  /** 当前会话激活的专家团 id。 */
+  activeExpertTeamId?: string | null;
   /** 在「+」菜单「使用专家」选择专家后原地切换当前会话专家。 */
   onSelectExpert?: (agent: Agent) => void;
+  /** 在「+」菜单「使用专家」选择专家团后原地切换当前会话专家团。 */
+  onSelectExpertTeam?: (team: ExpertTeamPreset, leadAgent?: Agent) => void;
   /** 前往专家广场发现更多专家。 */
   onOpenExperts?: () => void;
   /** 未就绪专家引导前往插件授权页。 */
@@ -506,30 +517,6 @@ export function Composer({
   // 「+」菜单受控开合:附件项须在 onSelect 里 preventDefault 阻止 Radix 同步关菜单
   // (卸载会杀掉 label 的原生激活,见附件项注释),菜单关闭改由我们在宏任务里手动触发。
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
-  const [playbookOpen, setPlaybookOpen] = useState(false);
-  const lastPlaybookReqRef = useRef(0);
-  useEffect(() => {
-    const req = playbookOpenRequest ?? 0;
-    if (req <= 0 || req === lastPlaybookReqRef.current) return;
-    lastPlaybookReqRef.current = req;
-    if (!swarmSupported) return;
-    setPlusMenuOpen(false);
-    preloadSwarmViews().catch(() => {});
-    setPlaybookOpen(true);
-  }, [playbookOpenRequest, swarmSupported]);
-  const plusAnchorRef = useRef<HTMLSpanElement>(null);
-  const playbookOpenTimerRef = useRef<number | null>(null);
-  const playbookFocusRafRef = useRef<number | null>(null);
-  useEffect(() => () => {
-    if (playbookOpenTimerRef.current !== null) {
-      window.clearTimeout(playbookOpenTimerRef.current);
-      playbookOpenTimerRef.current = null;
-    }
-    if (playbookFocusRafRef.current !== null) {
-      window.cancelAnimationFrame(playbookFocusRafRef.current);
-      playbookFocusRafRef.current = null;
-    }
-  }, []);
   const toast = useToast();
   const [voiceMsg, setVoiceMsg] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
@@ -571,7 +558,6 @@ export function Composer({
       setSelectedLibraryFiles([]);
     }
     setPlusMenuOpen(false);
-    setPlaybookOpen(false);
     setPreview(null);
     setVoiceMsg(null);
     if (voiceMsgTimerRef.current !== null) {
@@ -1129,6 +1115,7 @@ export function Composer({
   void contextCompactBusy;
   void hasActiveSession;
   void onStartNewSession;
+  void onToggleSwarmMode;
 
   const slashQuery =
     !disabled && value.startsWith("/") && !value.includes("\n") && !/\s/.test(value) ? value.toLowerCase() : null;
@@ -1239,10 +1226,6 @@ export function Composer({
     const next = `${cmd} `;
     setValue(next);
     setSlashDismissedFor(null);
-    if (cmd === "/swarm-playbook" && swarmSupported) {
-      preloadSwarmViews().catch(() => {});
-      setPlaybookOpen(true);
-    }
     requestAnimationFrame(() => {
       const el = ref.current;
       if (!el) return;
@@ -1349,6 +1332,16 @@ export function Composer({
   const hasTray = resolvedTrayItems.length > 0 || hasGoalCard;
   const hasGuaranteedTrayItems = resolvedTrayItems.some((item) => item.id !== "project");
   const hasGuaranteedTray = hasGoalCard || hasGuaranteedTrayItems;
+  const [trayExpanded, setTrayExpanded] = useState(false);
+  const trayHiddenCount = Math.max(0, resolvedTrayItems.length - 1);
+  const trayStackDepth =
+    !trayExpanded && trayHiddenCount > 0 && hasGuaranteedTrayItems
+      ? Math.min(2, trayHiddenCount)
+      : 0;
+
+  useEffect(() => {
+    if (trayHiddenCount === 0 && trayExpanded) setTrayExpanded(false);
+  }, [trayHiddenCount, trayExpanded]);
 
   const shellDragProps = {
     onDragEnter: (e: DragEvent<HTMLDivElement>) => {
@@ -1388,14 +1381,14 @@ export function Composer({
       {totalLimitMessage && (
         <output
           data-testid="composer-upload-total-limit"
-          className="mx-4 mt-3 block text-caption text-danger"
+          className="mx-3 mt-3 block text-caption text-danger sm:mx-4"
           aria-live="polite"
         >
           {totalLimitMessage}
         </output>
       )}
       {replyTo && (
-        <div className="oc-surface-recessed mx-4 mt-3 flex items-start gap-2 rounded-xl px-3 py-2 text-left">
+        <div className="oc-surface-recessed mx-3 mt-3 flex items-start gap-2 rounded-xl px-3 py-2 text-left sm:mx-4">
           <div className="min-w-0 flex-1 border-l-2 border-accent pl-2.5">
             <div className="mb-0.5 text-caption font-semibold text-muted">
               正在引用 {replyTo.role === "assistant" ? BRAND.name : "你"}
@@ -1418,7 +1411,7 @@ export function Composer({
       )}
       {/* 附件 chips */}
       {attachments.length > 0 && (
-        <div className="flex flex-wrap gap-2 px-4 pt-3">
+        <div className="flex flex-wrap gap-2 px-3 pt-2.5 sm:px-4 sm:pt-3">
           <LazyBoundary
             fallback={attachments.map((a) => (
               <div
@@ -1465,7 +1458,7 @@ export function Composer({
       {hasMountedContext && (
         <div
           data-testid="composer-context-chips"
-          className="flex flex-wrap items-center gap-1.5 px-4 pt-3"
+          className="flex flex-wrap items-center gap-1.5 px-3 pt-2.5 sm:px-4 sm:pt-3"
         >
           {selectedSkills.map((skill) => (
             <span
@@ -1559,7 +1552,7 @@ export function Composer({
       />
       {/* 两行式布局(C-01/C-14):第一行 textarea 通栏,第二行工具行(左=「+」/附件,右=模型/排队/语音/圆形发送)。 */}
       <div
-        className="px-4 pb-2.5 pt-3.5"
+        className="px-3 pb-2.5 pt-3 sm:px-4 sm:pt-3.5"
         data-product-entry-scope="composer-primary"
         data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}
       >
@@ -1795,7 +1788,7 @@ export function Composer({
           )}
         </div>
         <div
-          className="mt-2.5 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1.5 sm:flex-nowrap sm:gap-1.5"
+          className="mt-2.5 flex min-w-0 flex-nowrap items-center gap-1 sm:gap-1.5"
           data-testid="composer-tool-row"
         >
           {/* file input 用 sr-only(视觉隐藏但非 display:none)+ tabindex=-1,配合工具条
@@ -1816,16 +1809,10 @@ export function Composer({
             aria-label="选择附件文件"
             onChange={(e) => onFiles(Array.from(e.currentTarget.files ?? []))}
           />
-          <span ref={plusAnchorRef} className="inline-flex shrink-0 items-center">
+          <span className="inline-flex shrink-0 items-center">
             <ComposerPlusMenu
               open={plusMenuOpen}
-              onOpenChange={(next) => {
-                setPlusMenuOpen(next);
-                if (next) {
-                  setPlaybookOpen(false);
-                  if (swarmSupported) preloadSwarmViews().catch(() => {});
-                }
-              }}
+              onOpenChange={setPlusMenuOpen}
               disabled={disabled}
               canGoal={canGoal}
               visibleGoal={visibleGoal}
@@ -1833,21 +1820,6 @@ export function Composer({
               onOpenGoal={triggerGoalIntent}
               onOpenRepo={onOpenRepo}
               repoSelection={repoSelection}
-              hasSwarmPlaybooks={Boolean(swarmSupported)}
-              onOpenSwarmPlaybooks={() => {
-                setPlusMenuOpen(false);
-                if (playbookFocusRafRef.current !== null) {
-                  window.cancelAnimationFrame(playbookFocusRafRef.current);
-                  playbookFocusRafRef.current = null;
-                }
-                if (playbookOpenTimerRef.current !== null) {
-                  window.clearTimeout(playbookOpenTimerRef.current);
-                }
-                playbookOpenTimerRef.current = window.setTimeout(() => {
-                  playbookOpenTimerRef.current = null;
-                  setPlaybookOpen(true);
-                }, 0);
-              }}
               auth={effectiveAuth}
               recentSessions={recentSessions}
               selectedSkillNames={selectedSkillNames}
@@ -1866,33 +1838,12 @@ export function Composer({
               currentAgentId={currentAgentId ?? activeExpert?.slug}
               activeExpertName={activeExpert?.name ?? null}
               activeExpertIsTeam={Boolean(activeExpert?.isTeam)}
+              activeExpertTeamId={activeExpertTeamId ?? (activeExpert?.isTeam ? activeExpert.slug : null)}
               onSelectExpert={onSelectExpert}
+              onSelectExpertTeam={onSelectExpertTeam}
               onOpenExperts={onOpenExperts}
               onOpenPluginAuth={onOpenPluginAuth}
             />
-            {swarmSupported && playbookOpen && (
-              <SwarmPlaybookPopoverLazy
-                disabled={disabled}
-                currentText={value}
-                open={playbookOpen}
-                onOpenChange={setPlaybookOpen}
-                anchorRef={plusAnchorRef}
-                onSelectPlaybook={(draft) => {
-                  setValue(draft);
-                  if (!swarmMode) onToggleSwarmMode?.();
-                  if (playbookFocusRafRef.current !== null) window.cancelAnimationFrame(playbookFocusRafRef.current);
-                  playbookFocusRafRef.current = window.requestAnimationFrame(() => {
-                    playbookFocusRafRef.current = null;
-                    const el = ref.current;
-                    if (!el) return;
-                    el.focus();
-                    const range = findPlaybookPlaceholderRange(draft);
-                    if (range) el.setSelectionRange(range[0], range[1]);
-                    else el.setSelectionRange(draft.length, draft.length);
-                  });
-                }}
-              />
-            )}
           </span>
           {canAttach && (
             // 键盘可达(C-03):<label> 默认不在 Tab 序列,纯键盘/读屏用户无法触达附件。加 tabIndex/role,
@@ -1941,7 +1892,8 @@ export function Composer({
               disabled={disabled || voiceState === "transcribing"}
               onClick={onVoiceClick}
               className={cn(
-                "oc-btn-tactile oc-spring-press size-8 shrink-0 rounded-full [@media(hover:none)]:size-11",
+                "oc-btn-tactile oc-spring-press size-8 shrink-0 rounded-full [@media(hover:none)]:size-9",
+                COMPOSER_TOUCH_HIT_SLOP_CLASS,
                 voiceState === "recording" && "oc-icon-badge-danger text-danger",
                 voiceUnavailableReason && "text-faint",
               )}
@@ -1962,7 +1914,10 @@ export function Composer({
                 aria-label="停止"
                 title="停止生成"
                 onClick={handleStopTurn}
-                className="oc-btn-tactile oc-spring-press inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-muted outline-none transition-colors hover:border-danger/35 hover:bg-danger-soft/80 hover:text-danger active:bg-danger-soft focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface [@media(hover:none)]:size-11"
+                className={cn(
+                  "oc-btn-tactile oc-spring-press inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-muted outline-none transition-colors hover:border-danger/35 hover:bg-danger-soft/80 hover:text-danger active:bg-danger-soft focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface [@media(hover:none)]:size-9",
+                  COMPOSER_TOUCH_HIT_SLOP_CLASS,
+                )}
               >
                 <Square size={10} strokeWidth={2} aria-hidden className="shrink-0 fill-current" />
               </button>
@@ -2002,7 +1957,8 @@ export function Composer({
               }}
               disabled={stopping || submitting || (!canSend && !showPrimaryStop) || disabled}
               className={cn(
-                "oc-btn-tactile oc-spring-press oc-icon-nudge flex size-8 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface [@media(hover:none)]:size-11",
+                "oc-btn-tactile oc-spring-press oc-icon-nudge flex size-8 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface [@media(hover:none)]:size-9",
+                COMPOSER_TOUCH_HIT_SLOP_CLASS,
                 showPrimaryStop || stopping
                   ? "oc-btn-primary-craft bg-primary text-primary-fg"
                   : canSend
@@ -2029,7 +1985,7 @@ export function Composer({
   );
 
   return (
-    <div className="mx-auto w-full max-w-3xl px-4">
+    <div className="mx-auto w-full max-w-3xl px-3 sm:px-4">
       {banner}
       <div className="relative">
       {slashMenuOpen && (
@@ -2135,41 +2091,68 @@ export function Composer({
       )}
       {hasTray ? (
         <div
-          data-testid="composer-shell"
-          data-swarm={swarmMode ? "true" : undefined}
           className={cn(
-            "oc-composer-tray rounded-[22px] p-1",
-            !hasGuaranteedTray &&
-              "has-[[data-testid=composer-project-slot]:empty]:border-transparent has-[[data-testid=composer-project-slot]:empty]:bg-transparent has-[[data-testid=composer-project-slot]:empty]:p-0 has-[[data-testid=composer-project-slot]:empty]:shadow-none",
-            dragActive && "ring-2 ring-ring",
+            "group/tray-stack relative isolate transition-[padding] duration-200 motion-reduce:transition-none",
+            trayStackDepth === 1 && "pt-[8px]",
+            trayStackDepth >= 2 && "pt-[14px]",
           )}
-          {...shellDragProps}
         >
-          {resolvedTrayItems.length > 0 && (
-            <ComposerTrayBar
-              items={resolvedTrayItems}
-              className={!hasGuaranteedTrayItems ? "has-[[data-testid=composer-project-slot]:empty]:hidden" : undefined}
+          {trayStackDepth >= 2 && (
+            <div
+              aria-hidden="true"
+              data-testid="composer-tray-peek-2"
+              className="pointer-events-none absolute left-1/2 top-[1px] z-0 h-[22px] w-[calc(100%-68px)] -translate-x-1/2 rounded-t-[15px] border border-b-0 border-fg/[0.09] bg-[color-mix(in_srgb,var(--fg)_8.8%,var(--bg))] shadow-[inset_0_1px_0_rgba(255,255,255,0.55)] transition-transform duration-200 ease-out motion-reduce:transition-none dark:border-fg/[0.105] dark:bg-[color-mix(in_srgb,var(--fg)_10.5%,var(--sidebar))] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] [@media(hover:hover)]:group-has-[[data-testid=composer-tray-header]:hover]/tray-stack:-translate-y-[4px]"
             />
           )}
-          {visibleGoal && onSetGoal && onGoalAction && (
-            <LazyBoundary fallback={<div className="min-h-8" aria-hidden />}>
-              <ComposerGoalCard
-                goal={visibleGoal}
-                mode={goalCardMode}
-                onModeChange={setGoalCardMode}
-                editFocusNonce={goalEditFocusNonce}
-                disabled={disabled}
-                onSet={onSetGoal}
-                onAction={onGoalAction}
-                className={resolvedTrayItems.length > 0 && hasGuaranteedTrayItems ? "border-t border-border/45" : undefined}
-              />
-            </LazyBoundary>
+          {trayStackDepth >= 1 && (
+            <div
+              aria-hidden="true"
+              data-testid="composer-tray-peek-1"
+              className={cn(
+                "pointer-events-none absolute left-1/2 z-[1] h-[26px] w-[calc(100%-34px)] -translate-x-1/2 rounded-t-[17px] border border-b-0 border-fg/[0.105] bg-[color-mix(in_srgb,var(--fg)_6%,var(--bg))] shadow-[0_-1px_4px_rgba(0,0,0,0.025),inset_0_1px_0_rgba(255,255,255,0.72)] transition-transform duration-200 ease-out motion-reduce:transition-none dark:border-fg/[0.13] dark:bg-[color-mix(in_srgb,var(--fg)_7.5%,var(--sidebar))] dark:shadow-[0_-1px_6px_rgba(0,0,0,0.22),inset_0_1px_0_rgba(255,255,255,0.08)] [@media(hover:hover)]:group-has-[[data-testid=composer-tray-header]:hover]/tray-stack:-translate-y-[2.5px]",
+                trayStackDepth >= 2 ? "top-[7px]" : "top-[1px]",
+              )}
+            />
           )}
           <div
+            data-testid="composer-shell"
             data-swarm={swarmMode ? "true" : undefined}
-            className="oc-composer-dock rounded-[18px] bg-surface"
+            className={cn(
+              "oc-composer-tray relative z-[2] rounded-[22px] p-1",
+              !hasGuaranteedTray &&
+                "has-[[data-testid=composer-project-slot]:empty]:border-transparent has-[[data-testid=composer-project-slot]:empty]:bg-transparent has-[[data-testid=composer-project-slot]:empty]:p-0 has-[[data-testid=composer-project-slot]:empty]:shadow-none",
+              dragActive && "ring-2 ring-ring",
+            )}
+            {...shellDragProps}
           >
-            {dockBody}
+            {resolvedTrayItems.length > 0 && (
+              <ComposerTrayBar
+                items={resolvedTrayItems}
+                expanded={trayExpanded}
+                onExpandedChange={setTrayExpanded}
+                className={!hasGuaranteedTrayItems ? "has-[[data-testid=composer-project-slot]:empty]:hidden" : undefined}
+              />
+            )}
+            {visibleGoal && onSetGoal && onGoalAction && (
+              <LazyBoundary fallback={<div className="min-h-8" aria-hidden />}>
+                <ComposerGoalCard
+                  goal={visibleGoal}
+                  mode={goalCardMode}
+                  onModeChange={setGoalCardMode}
+                  editFocusNonce={goalEditFocusNonce}
+                  disabled={disabled}
+                  onSet={onSetGoal}
+                  onAction={onGoalAction}
+                  className={resolvedTrayItems.length > 0 && hasGuaranteedTrayItems ? "border-t border-border/45" : undefined}
+                />
+              </LazyBoundary>
+            )}
+            <div
+              data-swarm={swarmMode ? "true" : undefined}
+              className="oc-composer-dock rounded-[18px] bg-surface"
+            >
+              {dockBody}
+            </div>
           </div>
         </div>
       ) : (

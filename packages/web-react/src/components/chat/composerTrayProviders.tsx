@@ -13,7 +13,6 @@ export type SwarmTrayInput = {
   swarmMode: boolean;
   latestSwarm?: SwarmSnapshot | null;
   onOpenSwarmBoard?: () => void;
-  onOpenPlaybooks?: () => void;
   onExitSwarmMode?: () => void;
 };
 
@@ -30,7 +29,6 @@ export type CollabTrayInput = {
   swarmMode?: boolean;
   latestSwarm?: SwarmSnapshot | null;
   onOpenSwarmBoard?: () => void;
-  onOpenPlaybooks?: () => void;
   onExitSwarmMode?: () => void;
 };
 
@@ -101,13 +99,6 @@ export function buildSwarmTrayItem(input: SwarmTrayInput): ComposerTrayItem | nu
     icon: <SolarIcon name="swarm" size={14} />,
     label: "蜂群模式",
     detail: "多成员并行协作",
-    action: input.onOpenPlaybooks
-      ? {
-          label: "剧本模板",
-          onClick: input.onOpenPlaybooks,
-          testId: "composer-tray-swarm-playbook-btn",
-        }
-      : undefined,
     onDismiss: input.onExitSwarmMode,
     dismissLabel: "关闭蜂群模式",
   };
@@ -117,7 +108,7 @@ export function buildSwarmTrayItem(input: SwarmTrayInput): ComposerTrayItem | nu
  * 统一协作模式（蜂群 / 团队 / 顾问）单一互斥托盘 Provider（OCV5-1053）：
  * - 对所有顶层专家生效（不再限制 main）；非演示模式生效；
  * - 同一时刻最多产出一条协作托盘（swarm / team / advisor 严格互斥）；
- * - 保留运行中蜂群「打开看板」、空闲蜂群「剧本模板」与一键退出协作模式按钮。
+ * - 保留运行中蜂群「打开看板」与一键退出协作模式按钮。
  */
 export function buildCollabTrayItem(input: CollabTrayInput): ComposerTrayItem | null {
   if (input.demo) return null;
@@ -140,13 +131,6 @@ export function buildCollabTrayItem(input: CollabTrayInput): ComposerTrayItem | 
       icon: <SolarIcon name="swarm" size={14} />,
       label: "蜂群模式",
       detail: "多成员并行协作",
-      action: input.onOpenPlaybooks
-        ? {
-            label: "剧本模板",
-            onClick: input.onOpenPlaybooks,
-            testId: "composer-tray-swarm-playbook-btn",
-          }
-        : undefined,
       onDismiss: input.onExitCollabMode ?? input.onExitSwarmMode,
       dismissLabel: "关闭蜂群模式",
     };

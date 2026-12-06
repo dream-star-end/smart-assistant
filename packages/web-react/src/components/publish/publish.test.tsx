@@ -368,6 +368,42 @@ describe("MyPublishesSection 状态区块", () => {
     fireEvent.click(screen.getByRole("button", { name: "发布专家" }));
     expect(onPublishNew).toHaveBeenCalledTimes(1);
   });
+
+  test("compact + onViewAll 模式折叠历史列表为单行概览条，点击「查看全部」触发回调", () => {
+    const onViewAll = vi.fn();
+    const items: MarketplaceMyPublish[] = [
+      row({
+        versionId: "301",
+        name: "线上专家",
+        slug: "active-a",
+        version: "1.2.0",
+        status: "approved",
+        isCurrent: true,
+        listingState: "active",
+        reviewNote: "历史通过说明",
+      }),
+      row({
+        versionId: "302",
+        name: "线上专家",
+        slug: "active-a",
+        version: "1.0.0",
+        status: "approved",
+        isCurrent: false,
+        listingState: "active",
+      }),
+    ];
+
+    render(
+      <MyPublishesSection kind="agent" variant="compact" items={items} onViewAll={onViewAll} />,
+    );
+
+    expect(screen.getByTestId("my-publishes-section-agent")).toHaveTextContent("已上架 1");
+    expect(screen.queryByTestId("my-publish-row-301")).not.toBeInTheDocument();
+    expect(screen.queryByText("历史通过说明")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("my-publishes-view-all-agent"));
+    expect(onViewAll).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("CommunityPublishModal 统一发布面板", () => {

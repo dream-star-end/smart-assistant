@@ -5,6 +5,7 @@ import {
   EXPERT_CATEGORIES,
   EXPERT_SCENARIOS,
   EXPERT_TEAMS,
+  EXPERT_TEAM_EXECUTION_MODE_LABELS,
   buildExpertTeamWirePayload,
   normalizeExpertCategory,
   resolveAvailableExpertTeams,
@@ -137,6 +138,18 @@ describe("expertCatalog", () => {
         ...(team.playbookId ? { playbookId: team.playbookId } : {}),
         executionMode: team.executionMode,
       });
+    }
+
+    expect(EXPERT_TEAM_EXECUTION_MODE_LABELS.swarm_playbook).toBe("并行蜂群");
+    for (const team of EXPERT_TEAMS) {
+      expect(team.name).not.toContain("剧本");
+      expect(team.nickname).not.toContain("剧本");
+      expect(team.description).not.toContain("剧本");
+      expect(team.guardrailSummary ?? "").not.toContain("剧本");
+      for (const badge of team.guardrailBadges ?? []) {
+        expect(badge).not.toContain("剧本");
+      }
+      expect(team.systemHint).not.toContain("剧本");
     }
   });
 

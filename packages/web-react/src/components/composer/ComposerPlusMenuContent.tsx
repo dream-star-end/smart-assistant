@@ -78,8 +78,6 @@ export function ComposerPlusMenuContent({
   onOpenGoal,
   onOpenRepo,
   repoSelection,
-  hasSwarmPlaybooks = false,
-  onOpenSwarmPlaybooks,
   auth,
   recentSessions = [],
   selectedSkillNames,
@@ -98,20 +96,21 @@ export function ComposerPlusMenuContent({
   currentAgentId,
   activeExpertName,
   activeExpertIsTeam = false,
+  activeExpertTeamId,
   onSelectExpert,
+  onSelectExpertTeam,
   onOpenExperts,
   onOpenPluginAuth,
 }: ComposerPlusMenuProps) {
   const hasBoundRepo = Boolean(onOpenRepo && repoSelection?.selected);
-  const showSwarmPlaybooks = Boolean(hasSwarmPlaybooks && onOpenSwarmPlaybooks);
   const showPluginsItem = Boolean(
     onSelectPlugin || onOpenRepo || onOpenPluginsManage || (activePlugins && activePlugins.length > 0),
   );
-  const showExpertsItem = Boolean(onSelectExpert || onOpenExperts);
-  const showWorkspaceEnhancements = Boolean(onToggleWebsiteMode || canGoal || showSwarmPlaybooks);
+  const showExpertsItem = Boolean(onSelectExpert || onSelectExpertTeam || onOpenExperts);
+  const showWorkspaceEnhancements = Boolean(onToggleWebsiteMode || canGoal);
   const enabledPluginBadgeCount = (activePlugins?.length ?? 0) + (hasBoundRepo ? 1 : 0);
 
-  // 选中会接管焦点的菜单项（剧本弹层 / 目标 / 仓库弹窗）时：
+  // 选中会接管焦点的菜单项（目标 / 仓库弹窗）时：
   // 1) 阻止菜单关闭把焦点抢回「+」按钮；
   // 2) 跳过 120ms 退场动画让菜单立刻卸载，避免退场期残留的 FocusScope 抢走新弹层焦点并触发 focusOutside 秒关（OCV5-861）。
   const suppressCloseFocusRef = useRef(false);
@@ -480,18 +479,6 @@ export function ComposerPlusMenuContent({
                 ) : null}
               </DropdownMenuItem>
             )}
-
-            {showSwarmPlaybooks && (
-              <DropdownMenuItem
-                data-product-control
-                data-testid="composer-menu-swarm-playbooks"
-                onSelect={() => handoffToOverlay(() => onOpenSwarmPlaybooks?.())}
-                className="gap-2.5 rounded-lg px-2.5 py-2"
-              >
-                <SolarIcon name="swarm" size={16} />
-                <span className="flex-1 font-medium">蜂群剧本模板</span>
-              </DropdownMenuItem>
-            )}
           </>
         )}
 
@@ -642,7 +629,9 @@ export function ComposerPlusMenuContent({
               knownAgents={knownAgents}
               currentAgentId={currentAgentId}
               activeExpertIsTeam={activeExpertIsTeam}
+              activeExpertTeamId={activeExpertTeamId}
               onSelectExpert={onSelectExpert}
+              onSelectExpertTeam={onSelectExpertTeam}
               onOpenExperts={onOpenExperts}
               onOpenPluginAuth={onOpenPluginAuth}
               handoffToOverlay={handoffToOverlay}

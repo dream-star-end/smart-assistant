@@ -1,6 +1,7 @@
 import {
   AlertCircle,
   ArrowDownToLine,
+  ChevronRight,
   PencilLine,
   RefreshCw,
   RotateCcw,
@@ -23,6 +24,7 @@ export interface MyPublishesSectionProps {
   onEditAndResubmit?: (row: MarketplaceMyPublish) => void;
   onWithdraw?: (row: MarketplaceMyPublish) => void;
   onUnlist?: (row: MarketplaceMyPublish) => void;
+  onViewAll?: () => void;
   variant?: "default" | "compact";
   className?: string;
 }
@@ -49,11 +51,13 @@ export function MyPublishesSection({
   onEditAndResubmit,
   onWithdraw,
   onUnlist,
+  onViewAll,
   variant = "default",
   className,
 }: MyPublishesSectionProps) {
   const kindMeta = PUBLISH_KIND_META[kind];
   const compact = variant === "compact";
+  const summaryOnly = compact && Boolean(onViewAll);
   const anyBusy = Boolean(busyVersionId || busySlug);
 
   let pendingCount = 0;
@@ -107,7 +111,7 @@ export function MyPublishesSection({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          {onRefresh && (
+          {!summaryOnly && onRefresh && (
             <Button
               type="button"
               variant="ghost"
@@ -125,9 +129,26 @@ export function MyPublishesSection({
             </Button>
           )}
           {onPublishNew && (
-            <Button type="button" variant="secondary" size="sm" onClick={onPublishNew}>
+            <Button
+              type="button"
+              variant={summaryOnly ? "ghost" : "secondary"}
+              size="sm"
+              onClick={onPublishNew}
+            >
               <Upload size={13} aria-hidden="true" />
               <span>{kindMeta.publishActionLabel}</span>
+            </Button>
+          )}
+          {summaryOnly && onViewAll && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              data-testid={`my-publishes-view-all-${kind}`}
+              onClick={onViewAll}
+            >
+              <span>查看全部</span>
+              <ChevronRight size={13} aria-hidden="true" />
             </Button>
           )}
         </div>
@@ -150,7 +171,7 @@ export function MyPublishesSection({
         </Alert>
       )}
 
-      {loading && items.length === 0 ? (
+      {summaryOnly ? null : loading && items.length === 0 ? (
         <div className="mt-3 flex items-center gap-2 py-4 text-meta text-muted">
           <Spinner size={14} />
           <span>正在加载发布记录…</span>

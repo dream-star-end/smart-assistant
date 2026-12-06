@@ -112,10 +112,7 @@ export function availableSlashCommands(opts: {
     );
   }
   if (opts.swarmSupported) {
-    list.push(
-      { cmd: "/swarm", label: "/swarm", desc: "以蜂群多智能体协作执行本轮" },
-      { cmd: "/swarm-playbook", label: "/swarm-playbook", desc: "选择蜂群高阶剧本模板（并行实现/科研深审等）" },
-    );
+    list.push({ cmd: "/swarm", label: "/swarm", desc: "以蜂群多智能体协作执行本轮" });
   }
   return list;
 }

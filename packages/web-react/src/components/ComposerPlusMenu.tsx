@@ -2,6 +2,7 @@ import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import { Plus } from "lucide-react";
 import { Suspense, lazy, useEffect, useState } from "react";
 import type { Agent } from "../lib/agents";
+import type { ExpertTeamPreset } from "../lib/expertCatalog";
 import { goalNearBudget } from "../lib/goalPresentation";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
 import type { AuthSession, RepoSelection } from "../lib/types";
@@ -29,7 +30,7 @@ const LazyComposerPlusMenuContent = lazy(() =>
 );
 
 const CIRCLE_TRIGGER_CLASS =
-  "oc-btn-tactile oc-spring-press relative inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-muted outline-none hover:border-border-strong hover:bg-hover hover:text-fg active:bg-active focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-11 [&_svg]:shrink-0";
+  "oc-btn-tactile oc-spring-press relative inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-muted outline-none hover:border-border-strong hover:bg-hover hover:text-fg active:bg-active focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-9 [@media(hover:none)]:before:absolute [@media(hover:none)]:before:-inset-1 [@media(hover:none)]:before:content-[''] [&_svg]:shrink-0";
 
 export type ComposerAuthInput = AuthSession | Record<string, string> | null | undefined;
 
@@ -79,9 +80,6 @@ export interface ComposerPlusMenuProps {
   onOpenGoal: () => void;
   onOpenRepo?: () => void;
   repoSelection?: RepoSelection | null;
-  /** OCV5-843: 桌面与移动端统一将蜂群剧本模板收敛进「+」菜单，仅支持蜂群的模型显示。 */
-  hasSwarmPlaybooks?: boolean;
-  onOpenSwarmPlaybooks?: () => void;
   auth?: ComposerAuthInput;
   recentSessions?: readonly ComposerRecentSession[];
   selectedSkillNames?: ReadonlySet<string>;
@@ -107,8 +105,12 @@ export interface ComposerPlusMenuProps {
   activeExpertName?: string | null;
   /** 当前是否处于专家团模式。 */
   activeExpertIsTeam?: boolean;
+  /** 当前激活的专家团 id。 */
+  activeExpertTeamId?: string | null;
   /** 在「使用专家」二级面板点选专家，原地切换当前会话专家。 */
   onSelectExpert?: (agent: Agent) => void;
+  /** 在「使用专家」二级面板点选专家团，原地切换当前会话专家团。 */
+  onSelectExpertTeam?: (team: ExpertTeamPreset, leadAgent?: Agent) => void;
   /** 前往专家广场发现与管理更多专家。 */
   onOpenExperts?: () => void;
   /** 未就绪专家引导前往插件授权页。 */

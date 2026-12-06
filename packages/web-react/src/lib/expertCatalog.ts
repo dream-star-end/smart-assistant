@@ -81,7 +81,7 @@ export interface ExpertCategoryMeta {
 export const EXPERT_TEAM_EXECUTION_MODE_LABELS: Readonly<
   Record<ExpertTeamExecutionMode, string>
 > = Object.freeze({
-  swarm_playbook: "蜂群剧本",
+  swarm_playbook: "并行蜂群",
   council: "圆桌会诊",
   team_crew: "专家协作",
 });
@@ -458,7 +458,7 @@ export const EXPERT_TEAMS: readonly ExpertTeamPreset[] = [
       "帮我对这个老旧模块做渐进式重构：拆分职责、补齐自动化测试，并逐项做上线前审查",
     ],
     systemHint:
-      "启用「并行开发与验收团」剧本协作：由编程专家统筹零冲突文件所有权拆解与核心实现，安全审计与 QA 专家并行把关风险与回归断言，P2P 直交验收闭环。",
+      "启用「并行开发与验收团」并行协作：由编程专家统筹零冲突文件所有权拆解与核心实现，安全审计与 QA 专家并行把关风险与回归断言，P2P 直交验收闭环。",
   },
   {
     id: "team-review",
@@ -478,7 +478,7 @@ export const EXPERT_TEAMS: readonly ExpertTeamPreset[] = [
       "体检核心热路径的并发安全、内存泄漏与慢查询风险，产出优先级整改路线图",
     ],
     systemHint:
-      "启用「架构与安全深度体检团」剧本协作：由安全审计专家牵头执行全员严格只读三线并行审计（边界、安全、性能），每条 P0/P1/P2 发现必须附文件路径与行号。",
+      "启用「架构与安全深度体检团」并行协作：由安全审计专家牵头执行全员严格只读三线并行审计（边界、安全、性能），每条 P0/P1/P2 发现必须附文件路径与行号。",
   },
   {
     id: "team-ship-site",
@@ -527,7 +527,7 @@ export const EXPERT_TEAMS: readonly ExpertTeamPreset[] = [
       "针对我的开题方向，并行梳理国内外研究现状、技术瓶颈与 3 个可验证创新切入点",
     ],
     systemHint:
-      "启用「多源文献深研与核验团」剧本协作：由科研专家统筹多源检索、Span 原文取证与 fail-closed 引用核验，遵循 quote-first 红线并显式标注未验证或撤稿文献。",
+      "启用「多源文献深研与核验团」并行协作：由科研专家统筹多源检索、Span 原文取证与 fail-closed 引用核验，遵循 quote-first 红线并显式标注未验证或撤稿文献。",
   },
   {
     id: "team-paper-revise",
@@ -548,7 +548,7 @@ export const EXPERT_TEAMS: readonly ExpertTeamPreset[] = [
       "将这组实验结果与文献笔记整理为完整论文草稿，再由独立只读盲审把关逻辑与表述",
     ],
     systemHint:
-      "启用「论文写作、盲审与修订团」剧本协作：由科研专家主导写稿与引用分级，盲审员严格只读独立挑刺，修订编辑按裁决账本输出干净版 + 标黄 Diff 双版并过风格门禁。",
+      "启用「论文写作、盲审与修订团」并行协作：由科研专家主导写稿与引用分级，盲审员严格只读独立挑刺，修订编辑按裁决账本输出干净版 + 标黄 Diff 双版并过风格门禁。",
   },
   {
     id: "team-controlled-exp",
@@ -569,7 +569,7 @@ export const EXPERT_TEAMS: readonly ExpertTeamPreset[] = [
       "规划完整的消融实验矩阵与统计显著性检验，输出可复现实验台账与结论图表",
     ],
     systemHint:
-      "启用「受控实验与消融循环团」剧本协作：严禁改动锁定评测脚本与测试集，每轮仅做单变量假设改动，须经独立只读守护员复现核验与消融归因。",
+      "启用「受控实验与消融循环团」并行协作：严禁改动锁定评测脚本与测试集，每轮仅做单变量假设改动，须经独立只读守护员复现核验与消融归因。",
   },
   {
     id: "team-scientific-audit",
@@ -590,7 +590,7 @@ export const EXPERT_TEAMS: readonly ExpertTeamPreset[] = [
       "审计这组算法改进是否存在隐蔽数据泄漏或评估口径偏差，输出可复现反例报告",
     ],
     systemHint:
-      "启用「科研零硬伤深度审计团」剧本协作：全体审计员严格只读，按净室确定性验证、正交切片、跨家族盲审与机器反例法庭闭环审计，零反例不立项。",
+      "启用「科研零硬伤深度审计团」并行协作：全体审计员严格只读，按净室确定性验证、正交切片、跨家族盲审与机器反例法庭闭环审计，零反例不立项。",
   },
   {
     id: "team-council-review",
@@ -660,7 +660,7 @@ export const EXPERT_TEAMS: readonly ExpertTeamPreset[] = [
       "验证这个 AI 工作流新场景的商业与交互可行性，给出首期功能边界与交互原型建议",
     ],
     systemHint:
-      "启用「新产品调研与 PRD 策划团」剧本协作：竞品侦察与可行性评估角色严格只读并标注数据来源与时间，由产品经理收敛输出结构化 PRD、竞品矩阵与分期路线图。",
+      "启用「新产品调研与 PRD 策划团」并行协作：竞品侦察与可行性评估角色严格只读并标注数据来源与时间，由产品经理收敛输出结构化 PRD、竞品矩阵与分期路线图。",
   },
   {
     id: "team-growth-launch",

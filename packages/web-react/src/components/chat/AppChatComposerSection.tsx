@@ -349,7 +349,6 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
   const [activePlugins, setActivePlugins] = useState<ActivePluginSummary[]>([]);
   const handlers = buildComposerHandlers(props);
   const environmentPreparing = !demo && chat.provisioning;
-  const [playbookOpenNonce, setPlaybookOpenNonce] = useState(0);
   const recentSessions = useMemo(
     () =>
       props.sessions
@@ -378,7 +377,6 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
                 blockId: latestSwarmBlockId,
               })
           : undefined,
-        onOpenPlaybooks: () => setPlaybookOpenNonce((n) => n + 1),
         onExitSwarmMode: () => setSwarmMode(false, { persistDefault: false }),
         collabMode: props.collabMode,
         advisorModelLabel,
@@ -442,7 +440,9 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
         onOpenPluginsManage={demo ? undefined : props.openPluginsManage}
         knownAgents={demo ? undefined : props.myAgents}
         currentAgentId={demo ? undefined : props.agent.id}
+        activeExpertTeamId={demo ? undefined : (props.activeExpertTeam?.id ?? null)}
         onSelectExpert={demo ? undefined : props.onSelectExpert}
+        onSelectExpertTeam={demo ? undefined : props.onSelectExpertTeam}
         onOpenExperts={demo ? undefined : props.openExperts}
         onOpenPluginAuth={demo ? undefined : props.onOpenPluginAuth}
         recentSessions={recentSessions}
@@ -480,7 +480,6 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
         fontSize={props.composerPrefs.fontSize}
         goalIntentRequest={props.goalIntentNonce}
         onConsumeGoalIntent={props.consumeGoalIntent}
-        playbookOpenRequest={playbookOpenNonce}
         trayItems={trayItems}
         contextPressure={demo ? null : (activeSess?._contextPressure ?? null)}
         contextCompactBusy={contextCompactBusy}
