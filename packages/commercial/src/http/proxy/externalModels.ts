@@ -1,57 +1,89 @@
 /**
- * `GET /api/anthropic/v1/models` — model discovery for the external API-key
- * surface (local Claude Code / CC Switch / any Anthropic-compatible client).
+ * Unified model discovery & resolution for the Developer API surface:
+ *   - `GET /api/me/api-keys/models` (JWT auth, rich catalog + pricing + endpoint metadata)
+ *   - `GET /api/v1/models`, `GET /api/v1/models/:id` (OpenAI + Anthropic dual shape)
+ *   - `GET /api/anthropic/v1/models` (Anthropic legacy alias)
+ *   - `GET /api/v1beta/models`, `GET /api/v1beta/models/:id` (Gemini shape; + `/api/gemini/v1beta/*`)
  *
- * Why a dedicated handler instead of reusing `/api/public/models`:
- *   - auth is the API key (`oc-cc.*`), not a browser JWT;
- *   - the response must be the Anthropic **and** OpenAI compatible list shape
- *     (`{ data: [{ id, … }] }`) that desktop tools such as CC Switch parse when
- *     the user clicks「获取模型」— they only read `data[].id`;
- *   - ids are the **public family** ids (`fable-5.1`, `grok-4.6-fast`), never
- *     the internal engine-prefixed catalog ids and never effort-suffixed. This
- *     surface never names the engine, and it never pins the thinking depth:
- *     the client (Claude Code `/effort`, `--effort`, `CLAUDE_CODE_EFFORT_LEVEL`)
- *     chooses effort per request and the proxy resolves family + effort to the
- *     internal variant (`resolveCursorPublicModel`). Effort-suffixed ids are
- *     still accepted on `/v1/messages` (pinned) but are not advertised here.
- *
- * Scope: exactly the model families this key's owner may run through the
- * external endpoint today — a family is listed when **at least one** of its
- * cursor-engine variants is enabled and passes `canUseModel` (role / grants /
- * min_plan / visibility / denials); a request for a disabled level clamps to
- * the nearest enabled one, so a partially enabled family is still callable.
- * Other catalog engines are deliberately excluded: they are not routable via
- * `/api/anthropic/v1/messages` on this deployment, and listing something the
- * client cannot call is worse than a shorter list.
- *
- * No User-Agent gate here (unlike `/v1/messages`): CC Switch fetches with its
- * own HTTP client and there is nothing to protect — the endpoint is read-only,
- * makes no upstream call and moves no credits. Auth failures still collapse to
- * the same generic 401 as the messages endpoint (anti-enumeration).
+ * Dynamically projects from `ModelCatalogSnapshot` (active rows) + `ModelPricing` + `canUseModel`,
+ * falling back cleanly to `PricingCache` when `modelCatalog` is not wired (e.g. unit tests).
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
+  ANTIGRAVITY_ENGINE_MODELS,
   CURSOR_ENGINE_MODEL_IDS,
+  STATIC_KEY_INBOUND_MODEL_IDS,
   cursorFamilyPublicLabel,
   cursorModelById,
+  findRouteProviderForModel,
+  isOpenCodeGoChatUpstream,
+  isOpenCodeGoResponsesUpstream,
+  modelReasoningPolicy,
   publicCursorFamilyModelId,
+  staticProviderSupportsVision,
 } from "@openclaude/protocol";
 import type { Logger } from "../../logging/logger.js";
 import { IdentityError, type ProxyIdentity } from "../../auth/proxyIdentity.js";
-import type { UserModelAuthzLoader } from "../../auth/userModelAuthz.js";
-import type { PricingCache } from "../../billing/pricing.js";
+import type { UserModelAuthz, UserModelAuthzLoader } from "../../auth/userModelAuthz.js";
+import type { ModelCatalogSnapshot, ModelEngine, UserModelScope } from "../../billing/modelCatalog.js";
+import type { ModelPricing, PricingCache } from "../../billing/pricing.js";
 import { canUseModel } from "../../billing/authzModels.js";
+import type { CatalogSource } from "../internalModelCatalog.js";
 import { ensureRequestId, REQUEST_ID_HEADER } from "../util.js";
 import { sendJsonError } from "./shared.js";
+import { GEMINI_GO_MODEL } from "./geminiGoBridge.js";
+
+export type DeveloperApiModelFamily = "gpt" | "gemini" | "claude" | "other";
+export type DeveloperApiNativeProtocol =
+  | "openai_chat"
+  | "openai_responses"
+  | "anthropic"
+  | "gemini";
+
+export interface DeveloperApiModelInfo {
+  id: string;
+  canonical_id: string;
+  aliases: string[];
+  display_name: string;
+  family: DeveloperApiModelFamily;
+  native_protocol: DeveloperApiNativeProtocol;
+  context_window: number | null;
+  supports_vision: boolean;
+  supports_thinking: boolean;
+  supports_tools: boolean;
+  reasoning_levels: string[];
+  pricing: {
+    input_per_mtok: number;
+    output_per_mtok: number;
+    cache_read_per_mtok: number;
+    cache_write_per_mtok: number;
+    multiplier: string;
+  };
+}
+
+export interface ExternalModelDescriptor {
+  info: DeveloperApiModelInfo;
+  engine: ModelEngine;
+  providerId: string | null;
+  upstreamModelId: string;
+  defaultEffort: string | null;
+  sortOrder: number;
+  pricingRow: ModelPricing;
+}
 
 export interface ExternalModelsHandlerDeps {
-  /** Shared with the messages strategy so "which key works" never diverges. */
+  /** Shared with the gateway strategy so "which key works" never diverges. */
   resolveIdentity: (req: IncomingMessage) => Promise<ProxyIdentity>;
   pricing: PricingCache;
+  modelCatalog?: CatalogSource;
   loadUserModelAuthz: UserModelAuthzLoader;
   /** `owned_by` value in the OpenAI-shaped rows (brand, not engine). */
   ownedBy: string;
+  /** Whether official `pool_api_keys(service='anthropic')` is configured. */
+  isAnthropicApiKeyConfigured?: () => boolean;
+  /** Whether legacy Cursor external relay is mounted. */
+  includeCursor?: boolean;
   logger?: Logger;
 }
 
@@ -59,11 +91,10 @@ export interface ExternalModelEntry {
   id: string;
   /** Anthropic models API discriminator. */
   type: "model";
-  /** OpenAI models API discriminator (CC Switch et al. parse the OpenAI shape). */
+  /** OpenAI models API discriminator. */
   object: "model";
   display_name: string;
   owned_by: string;
-  /** Unix seconds; the catalog has no per-model timestamp, so a stable epoch is used. */
   created: number;
   created_at: string;
 }
@@ -76,83 +107,673 @@ export interface ExternalModelsResponse {
   last_id: string | null;
 }
 
+export interface GeminiModelEntry {
+  name: string;
+  baseModelId: string;
+  version: string;
+  displayName: string;
+  description: string;
+  inputTokenLimit: number;
+  outputTokenLimit: number;
+  supportedGenerationMethods: string[];
+}
+
+export interface GeminiModelsResponse {
+  models: GeminiModelEntry[];
+}
+
 export type ExternalModelsHandler = (req: IncomingMessage, res: ServerResponse) => Promise<void>;
 
-/** Fixed `created` for all rows: Anthropic's shape requires one; ours has no meaning. */
 const CATALOG_EPOCH_ISO = "2026-09-01T00:00:00Z";
 const CATALOG_EPOCH_SECONDS = Math.floor(Date.parse(CATALOG_EPOCH_ISO) / 1000);
+const DEFAULT_GEMINI_INPUT_LIMIT = 1_048_576;
+const DEFAULT_GEMINI_OUTPUT_LIMIT = 65_536;
+
+export interface ProjectDeveloperApiModelsOptions {
+  pricing?: PricingCache;
+  catalogSnapshot?: ModelCatalogSnapshot | null;
+  authz: UserModelAuthz;
+  uid?: string | number | bigint | null;
+  /** True only when `pool_api_keys(service='anthropic')` is configured. */
+  anthropicApiKeyConfigured?: boolean;
+  /** Include cursor-engine models (default true for backward compatibility). */
+  includeCursor?: boolean;
+  /** Optional per-key allowed_models whitelist filter. */
+  allowedModels?: readonly string[] | null;
+}
+
+export function cleanPublicDisplayName(displayName: string): string {
+  return displayName
+    .replace(/\s*\(Antigravity\)\s*$/i, "")
+    .replace(/\s*\(Remote\)\s*$/i, "")
+    .trim();
+}
+
+export function derivePublicModelId(
+  canonicalId: string,
+  engine: ModelEngine,
+): { publicId: string; aliases: string[] } {
+  if (engine === "cursor") {
+    const publicId = publicCursorFamilyModelId(canonicalId);
+    return {
+      publicId,
+      aliases: publicId === canonicalId ? [] : [canonicalId],
+    };
+  }
+  if (canonicalId.startsWith("antigravity-")) {
+    const publicId = canonicalId.slice("antigravity-".length);
+    return { publicId, aliases: [canonicalId] };
+  }
+  if (canonicalId.endsWith("-remote")) {
+    const publicId = canonicalId.slice(0, -"-remote".length);
+    return { publicId, aliases: [canonicalId] };
+  }
+  return { publicId: canonicalId, aliases: [] };
+}
+
+export function inferModelFamily(
+  publicId: string,
+  engine: ModelEngine,
+): DeveloperApiModelFamily {
+  if (engine === "codex") return "gpt";
+  const lower = publicId.toLowerCase();
+  if (
+    lower.startsWith("gpt-") ||
+    lower.startsWith("opencode-gpt-") ||
+    /^o[134](?:-|$)/.test(lower) ||
+    lower.startsWith("codex-")
+  ) {
+    return "gpt";
+  }
+  if (lower.includes("gemini")) return "gemini";
+  if (
+    lower.includes("claude") ||
+    lower.includes("sonnet") ||
+    lower.includes("opus") ||
+    lower.includes("haiku") ||
+    lower.includes("fable")
+  ) {
+    return "claude";
+  }
+  return "other";
+}
+
+export function inferNativeProtocol(
+  engine: ModelEngine,
+  providerId: string | null,
+  upstreamModelId: string,
+): DeveloperApiNativeProtocol {
+  if (engine === "codex") return "openai_responses";
+  if (engine === "antigravity") return "gemini";
+  if (engine === "ccb" && providerId === "opencodego") {
+    if (upstreamModelId.toLowerCase() === GEMINI_GO_MODEL) return "gemini";
+    if (isOpenCodeGoResponsesUpstream(upstreamModelId)) return "openai_responses";
+    if (isOpenCodeGoChatUpstream(upstreamModelId)) return "openai_chat";
+    return "anthropic";
+  }
+  return "anthropic";
+}
+
+function isExcludedFromDeveloperApi(
+  canonicalId: string,
+  engine: ModelEngine,
+  providerId: string | null,
+  opts: { anthropicApiKeyConfigured?: boolean; includeCursor?: boolean },
+): boolean {
+  const lower = canonicalId.toLowerCase();
+  if (providerId === "box_cli" || lower.startsWith("box-") || lower.startsWith("cc5-")) {
+    return true;
+  }
+  if (engine === "zcode" || engine === "grok") {
+    return true;
+  }
+  if (engine === "antigravity" && lower.includes("orchestrator")) {
+    return true;
+  }
+  if (engine === "cursor" && opts.includeCursor === false) {
+    return true;
+  }
+  if (engine === "ccb" && providerId === "anthropic" && opts.anthropicApiKeyConfigured !== true) {
+    return true;
+  }
+  return false;
+}
+
+function enginePriority(engine: ModelEngine, isRemote: boolean): number {
+  const remotePenalty = isRemote ? 10 : 0;
+  switch (engine) {
+    case "codex":
+    case "antigravity":
+    case "ccb":
+      return 1 + remotePenalty;
+    case "cursor":
+      return 5 + remotePenalty;
+    default:
+      return 9 + remotePenalty;
+  }
+}
+
+function pricingToPublicJson(row: ModelPricing): DeveloperApiModelInfo["pricing"] {
+  return {
+    input_per_mtok: Number(row.input_per_mtok),
+    output_per_mtok: Number(row.output_per_mtok),
+    cache_read_per_mtok: Number(row.cache_read_per_mtok),
+    cache_write_per_mtok: Number(row.cache_write_per_mtok),
+    multiplier: row.multiplier,
+  };
+}
+
+function normalizeModelLookupKey(raw: string): string {
+  const trimmed = raw.trim();
+  const stripped = trimmed.startsWith("models/") ? trimmed.slice("models/".length) : trimmed;
+  return stripped.toLowerCase();
+}
+
+export function isModelAllowedByKeyWhitelist(
+  model: ExternalModelDescriptor,
+  allowedModels: readonly string[] | null | undefined,
+  requestedModel?: string,
+): boolean {
+  if (!allowedModels || allowedModels.length === 0) return true;
+  const allowSet = new Set(allowedModels.map(normalizeModelLookupKey));
+  if (allowSet.has(model.info.id.toLowerCase())) return true;
+  if (allowSet.has(model.info.canonical_id.toLowerCase())) return true;
+  for (const alias of model.info.aliases) {
+    if (allowSet.has(alias.toLowerCase())) return true;
+  }
+  if (requestedModel && allowSet.has(normalizeModelLookupKey(requestedModel))) return true;
+  return false;
+}
+
+export function toPublicDeveloperApiModel(desc: ExternalModelDescriptor): DeveloperApiModelInfo {
+  const { info } = desc;
+  return {
+    id: info.id,
+    canonical_id: info.canonical_id,
+    aliases: [...info.aliases],
+    display_name: info.display_name,
+    family: info.family,
+    native_protocol: info.native_protocol,
+    context_window: info.context_window,
+    supports_vision: info.supports_vision,
+    supports_thinking: info.supports_thinking,
+    supports_tools: info.supports_tools,
+    reasoning_levels: [...info.reasoning_levels],
+    pricing: { ...info.pricing },
+  };
+}
 
 /**
- * Pure projection: which cursor-engine model **families** may `uid`'s authz
- * run, as public rows — one row per family-level public id, present when at
- * least one variant is enabled + allowed. `display_name` is the family label
- * (`Fable 5.1`, `Grok 4.6 Fast`) rather than a variant's `Fable 5.1 High`;
- * families without an effort axis (`auto`, `composer-2.5`) keep their catalog
- * display name. Sort key is the smallest `sort_order` among the family's
- * listed variants. Exported for unit tests; the handler wraps it with auth + HTTP.
+ * Dynamic projection of all Developer-API-eligible models for a user.
+ * Prefers `catalogSnapshot` (active catalog rows + pricing + canUseModel); falls back to
+ * `pricing` when `catalogSnapshot` is absent (e.g. isolated unit tests).
+ */
+export function projectDeveloperApiModels(
+  opts: ProjectDeveloperApiModelsOptions,
+): ExternalModelDescriptor[] {
+  const uid = opts.uid ?? opts.authz.uid ?? 0;
+  const scope: UserModelScope = {
+    uid,
+    role: opts.authz.role,
+    grantedModelIds: opts.authz.grantedModelIds,
+    deniedModelIds: opts.authz.deniedModelIds,
+    userPlanTier: opts.authz.userPlanTier ?? null,
+    orgPlanCode: opts.authz.orgPlanCode ?? null,
+  };
+
+  const byPublicId = new Map<
+    string,
+    { desc: ExternalModelDescriptor; priority: number }
+  >();
+
+  const registerCandidate = (
+    desc: ExternalModelDescriptor,
+    isRemote: boolean,
+  ): void => {
+    const publicId = desc.info.id;
+    const prio = enginePriority(desc.engine, isRemote);
+    const existing = byPublicId.get(publicId);
+    if (!existing) {
+      byPublicId.set(publicId, { desc, priority: prio });
+      return;
+    }
+    // Merge aliases & keep lowest sort order.
+    const mergedAliases = new Set<string>([
+      ...existing.desc.info.aliases,
+      ...desc.info.aliases,
+    ]);
+    if (desc.info.canonical_id !== publicId) {
+      mergedAliases.add(desc.info.canonical_id);
+    }
+    if (existing.desc.info.canonical_id !== publicId) {
+      mergedAliases.add(existing.desc.info.canonical_id);
+    }
+    mergedAliases.delete(publicId);
+
+    const minSort = Math.min(existing.desc.sortOrder, desc.sortOrder);
+    if (prio < existing.priority) {
+      byPublicId.set(publicId, {
+        priority: prio,
+        desc: {
+          ...desc,
+          sortOrder: minSort,
+          info: { ...desc.info, aliases: [...mergedAliases].sort() },
+        },
+      });
+    } else {
+      existing.desc = {
+        ...existing.desc,
+        sortOrder: minSort,
+        info: { ...existing.desc.info, aliases: [...mergedAliases].sort() },
+      };
+    }
+  };
+
+  if (opts.catalogSnapshot) {
+    const snapshot = opts.catalogSnapshot;
+    const rows = snapshot.listForUser(scope);
+    const reverseAliases = new Map<string, string[]>();
+    const userAliases = snapshot.aliasesForUser(scope);
+    for (const [alias, canonical] of Object.entries(userAliases)) {
+      const list = reverseAliases.get(canonical) ?? [];
+      list.push(alias);
+      reverseAliases.set(canonical, list);
+    }
+
+    for (const row of rows) {
+      if (
+        isExcludedFromDeveloperApi(row.modelId, row.engine, row.providerId, {
+          anthropicApiKeyConfigured: opts.anthropicApiKeyConfigured,
+          includeCursor: opts.includeCursor,
+        })
+      ) {
+        continue;
+      }
+      const pricingRow = snapshot.billingPricingFor(row.modelId);
+      if (!pricingRow || !pricingRow.enabled) continue;
+
+      let resolvedExec: ReturnType<ModelCatalogSnapshot["resolve"]> = null;
+      try {
+        resolvedExec = snapshot.resolve(row.modelId);
+      } catch {
+        continue;
+      }
+      if (!resolvedExec) continue;
+
+      const { publicId, aliases: derivedAliases } = derivePublicModelId(
+        row.modelId,
+        row.engine,
+      );
+      const aliasSet = new Set<string>(derivedAliases);
+      for (const a of reverseAliases.get(row.modelId) ?? []) {
+        if (a !== publicId) aliasSet.add(a);
+      }
+      aliasSet.delete(publicId);
+
+      let displayName = cleanPublicDisplayName(row.displayName);
+      if (row.engine === "cursor") {
+        const cm = cursorModelById(row.modelId);
+        if (cm && cm.effort !== null) {
+          displayName = cursorFamilyPublicLabel(cm.family, cm.fast);
+        }
+      }
+
+      const reasoningLevels = [...row.supportedEfforts];
+      const supportsThinking =
+        row.supportsThinking || reasoningLevels.length > 0 || row.engine === "antigravity";
+
+      const desc: ExternalModelDescriptor = {
+        engine: row.engine,
+        providerId: row.providerId,
+        upstreamModelId: resolvedExec.upstreamModelId,
+        defaultEffort: row.defaultEffort,
+        sortOrder: row.sortOrder,
+        pricingRow,
+        info: {
+          id: publicId,
+          canonical_id: row.modelId,
+          aliases: [...aliasSet].sort(),
+          display_name: displayName,
+          family: inferModelFamily(publicId, row.engine),
+          native_protocol: inferNativeProtocol(
+            row.engine,
+            row.providerId,
+            resolvedExec.upstreamModelId,
+          ),
+          context_window: row.contextWindow,
+          supports_vision: row.supportsVision,
+          supports_thinking: supportsThinking,
+          supports_tools: true,
+          reasoning_levels: reasoningLevels,
+          pricing: pricingToPublicJson(pricingRow),
+        },
+      };
+
+      registerCandidate(desc, row.modelId.endsWith("-remote") || row.placement === "remote_pool");
+    }
+  } else if (opts.pricing) {
+    const pricing = opts.pricing;
+    // Collect known models from pricing cache (fallback path when catalog snapshot is absent).
+    const candidateIds = new Set<string>();
+    const maybeListAll = (pricing as unknown as { listAll?: () => ModelPricing[] }).listAll;
+    if (typeof maybeListAll === "function") {
+      for (const r of maybeListAll.call(pricing)) {
+        candidateIds.add(r.model_id);
+      }
+    } else {
+      for (const id of CURSOR_ENGINE_MODEL_IDS) candidateIds.add(id);
+      for (const m of ANTIGRAVITY_ENGINE_MODELS) candidateIds.add(m.id);
+      for (const id of STATIC_KEY_INBOUND_MODEL_IDS) candidateIds.add(id);
+      for (const id of [
+        "gpt-6.2-astra",
+        "gpt-6-astra",
+        "gpt-5.6-astra",
+        "gpt-5.4",
+        "gpt-5.3-codex",
+        "gpt-5.2-codex",
+        "claude-opus-4-7",
+        "claude-sonnet-4-6",
+      ]) {
+        candidateIds.add(id);
+      }
+    }
+
+    for (const modelId of candidateIds) {
+      const row = pricing.get(modelId);
+      if (!row || !row.enabled) continue;
+      const allowed = canUseModel(
+        { pricing },
+        {
+          uid,
+          role: opts.authz.role,
+          grantedModelIds: opts.authz.grantedModelIds,
+          deniedModelIds: opts.authz.deniedModelIds,
+          modelId,
+          userPlanTier: opts.authz.userPlanTier ?? null,
+          orgPlanCode: opts.authz.orgPlanCode ?? null,
+        },
+      );
+      if (!allowed) continue;
+
+      const staticSpec = findRouteProviderForModel(modelId);
+      const isCursor = cursorModelById(modelId) !== undefined;
+      const agEntry = ANTIGRAVITY_ENGINE_MODELS.find((m) => m.id === modelId);
+      const isCodex =
+        !staticSpec &&
+        !isCursor &&
+        !agEntry &&
+        /^(?:gpt-|o[134]-|codex-)/i.test(modelId);
+
+      const engine: ModelEngine = isCursor
+        ? "cursor"
+        : agEntry
+          ? "antigravity"
+          : isCodex
+            ? "codex"
+            : "ccb";
+      const providerId: string | null = staticSpec
+        ? staticSpec.id
+        : engine === "codex"
+          ? "codex"
+          : engine === "antigravity"
+            ? "antigravity"
+            : engine === "cursor"
+              ? "cursor"
+              : "anthropic";
+
+      if (
+        isExcludedFromDeveloperApi(modelId, engine, providerId, {
+          anthropicApiKeyConfigured: opts.anthropicApiKeyConfigured,
+          includeCursor: opts.includeCursor,
+        })
+      ) {
+        continue;
+      }
+
+      const upstreamModelId = staticSpec?.upstreamModelForRequest
+        ? staticSpec.upstreamModelForRequest(modelId)
+        : modelId;
+
+      const { publicId, aliases } = derivePublicModelId(modelId, engine);
+      let displayName = cleanPublicDisplayName(row.display_name);
+      if (isCursor) {
+        const cm = cursorModelById(modelId);
+        if (cm && cm.effort !== null) {
+          displayName = cursorFamilyPublicLabel(cm.family, cm.fast);
+        }
+      }
+
+      const reasoningLevels: string[] = agEntry
+        ? [...agEntry.efforts]
+        : [...modelReasoningPolicy(modelId).supported];
+      const supportsVision = staticSpec
+        ? staticProviderSupportsVision(staticSpec, upstreamModelId)
+        : engine === "antigravity" || engine === "codex" || engine === "cursor";
+      const supportsThinking =
+        reasoningLevels.length > 0 || engine === "antigravity" || engine === "codex";
+
+      const desc: ExternalModelDescriptor = {
+        engine,
+        providerId,
+        upstreamModelId,
+        defaultEffort: row.default_effort,
+        sortOrder: row.sort_order,
+        pricingRow: row,
+        info: {
+          id: publicId,
+          canonical_id: modelId,
+          aliases,
+          display_name: displayName,
+          family: inferModelFamily(publicId, engine),
+          native_protocol: inferNativeProtocol(engine, providerId, upstreamModelId),
+          context_window: staticSpec?.maxInputTokens ?? null,
+          supports_vision: supportsVision,
+          supports_thinking: supportsThinking,
+          supports_tools: true,
+          reasoning_levels: reasoningLevels,
+          pricing: pricingToPublicJson(row),
+        },
+      };
+
+      registerCandidate(desc, modelId.endsWith("-remote"));
+    }
+  }
+
+  let results = [...byPublicId.values()].map((v) => v.desc);
+  if (opts.allowedModels && opts.allowedModels.length > 0) {
+    results = results.filter((m) => isModelAllowedByKeyWhitelist(m, opts.allowedModels));
+  }
+  results.sort(
+    (a, b) => a.sortOrder - b.sortOrder || a.info.id.localeCompare(b.info.id),
+  );
+  return results;
+}
+
+export type ResolveExternalModelResult =
+  | { ok: true; model: ExternalModelDescriptor }
+  | { ok: false; reason: "MODEL_NOT_FOUND" }
+  | { ok: false; reason: "MODEL_NOT_ALLOWED_FOR_KEY"; model: ExternalModelDescriptor };
+
+/**
+ * Resolve a caller-supplied model ID against the user's authorized Developer API models.
+ * Supports:
+ *   - short public ID (`gemini-4-neon`, `gpt-6.2-astra`, `MiniMax-M4`)
+ *   - full canonical ID (`antigravity-gemini-4-neon`, `gpt-6.2-astra-remote`)
+ *   - catalog aliases
+ *   - Gemini `models/<id>` prefix
+ *   - per-key `allowedModels` whitelist enforcement
+ */
+export function resolveExternalModel(input: {
+  requestedModel: string;
+  models: readonly ExternalModelDescriptor[];
+  allowedModels?: readonly string[] | null;
+}): ResolveExternalModelResult {
+  const raw = input.requestedModel.trim();
+  if (!raw) return { ok: false, reason: "MODEL_NOT_FOUND" };
+
+  const stripped = raw.startsWith("models/") ? raw.slice("models/".length) : raw;
+  const lower = stripped.toLowerCase();
+
+  let matched: ExternalModelDescriptor | undefined;
+
+  // 1. Exact id match (case-sensitive then case-insensitive)
+  matched = input.models.find((m) => m.info.id === stripped);
+  if (!matched) {
+    matched = input.models.find((m) => m.info.id.toLowerCase() === lower);
+  }
+  // 2. Canonical ID match
+  if (!matched) {
+    matched = input.models.find(
+      (m) => m.info.canonical_id === stripped || m.info.canonical_id.toLowerCase() === lower,
+    );
+  }
+  // 3. Alias match
+  if (!matched) {
+    matched = input.models.find((m) =>
+      m.info.aliases.some((a) => a === stripped || a.toLowerCase() === lower),
+    );
+  }
+  // 4. Cursor effort-suffixed alias match (e.g., fable-5.1-high → fable-5.1)
+  if (!matched) {
+    const withoutEffort = lower.replace(/-(?:low|medium|high|xhigh|max)(-fast)?$/, "$1");
+    if (withoutEffort !== lower) {
+      matched = input.models.find(
+        (m) => m.engine === "cursor" && m.info.id.toLowerCase() === withoutEffort,
+      );
+    }
+  }
+
+  if (!matched) {
+    return { ok: false, reason: "MODEL_NOT_FOUND" };
+  }
+
+  if (!isModelAllowedByKeyWhitelist(matched, input.allowedModels, stripped)) {
+    return { ok: false, reason: "MODEL_NOT_ALLOWED_FOR_KEY", model: matched };
+  }
+
+  return { ok: true, model: matched };
+}
+
+export function descriptorToOpenAiEntry(
+  desc: ExternalModelDescriptor,
+  ownedBy: string,
+): ExternalModelEntry {
+  return {
+    id: desc.info.id,
+    type: "model",
+    object: "model",
+    display_name: desc.info.display_name,
+    owned_by: ownedBy,
+    created: CATALOG_EPOCH_SECONDS,
+    created_at: CATALOG_EPOCH_ISO,
+  };
+}
+
+export function descriptorToGeminiEntry(desc: ExternalModelDescriptor): GeminiModelEntry {
+  return {
+    name: `models/${desc.info.id}`,
+    baseModelId: desc.info.id,
+    version: "1.0",
+    displayName: desc.info.display_name,
+    description: desc.info.display_name,
+    inputTokenLimit: desc.info.context_window ?? DEFAULT_GEMINI_INPUT_LIMIT,
+    outputTokenLimit: DEFAULT_GEMINI_OUTPUT_LIMIT,
+    supportedGenerationMethods: ["generateContent", "streamGenerateContent", "countTokens"],
+  };
+}
+
+export function formatOpenAiModelsList(
+  models: readonly ExternalModelDescriptor[],
+  ownedBy: string,
+): ExternalModelsResponse {
+  const data = models.map((m) => descriptorToOpenAiEntry(m, ownedBy));
+  return {
+    object: "list",
+    data,
+    has_more: false,
+    first_id: data[0]?.id ?? null,
+    last_id: data[data.length - 1]?.id ?? null,
+  };
+}
+
+export function formatGeminiModelsList(
+  models: readonly ExternalModelDescriptor[],
+): GeminiModelsResponse {
+  return {
+    models: models.map(descriptorToGeminiEntry),
+  };
+}
+
+/**
+ * Pure projection helper (kept backward-compatible for unit tests; now projects all
+ * Developer-API-eligible models across catalog/pricing).
  */
 export function projectExternalModels(
   pricing: PricingCache,
   authz: Awaited<ReturnType<UserModelAuthzLoader>>,
   ownedBy: string,
   uid?: string | number | bigint | null,
+  opts?: {
+    catalogSnapshot?: ModelCatalogSnapshot | null;
+    anthropicApiKeyConfigured?: boolean;
+    includeCursor?: boolean;
+    allowedModels?: readonly string[] | null;
+  },
 ): ExternalModelEntry[] {
-  const families = new Map<string, { entry: ExternalModelEntry; sortOrder: number }>();
-  for (const internalId of CURSOR_ENGINE_MODEL_IDS) {
-    const row = pricing.get(internalId);
-    if (!row || !row.enabled) continue;
-    const allowed = canUseModel(
-      { pricing },
-      {
-        uid: uid ?? authz.uid,
-        role: authz.role,
-        grantedModelIds: authz.grantedModelIds,
-        deniedModelIds: authz.deniedModelIds,
-        modelId: internalId,
-        userPlanTier: authz.userPlanTier ?? null,
-        orgPlanCode: authz.orgPlanCode ?? null,
-      },
-    );
-    if (!allowed) continue;
-    const id = publicCursorFamilyModelId(internalId);
-    const existing = families.get(id);
-    if (existing) {
-      existing.sortOrder = Math.min(existing.sortOrder, row.sort_order);
-      continue;
+  const projected = projectDeveloperApiModels({
+    pricing,
+    catalogSnapshot: opts?.catalogSnapshot,
+    authz,
+    uid,
+    anthropicApiKeyConfigured: opts?.anthropicApiKeyConfigured,
+    includeCursor: opts?.includeCursor,
+    allowedModels: opts?.allowedModels,
+  });
+  return projected.map((m) => descriptorToOpenAiEntry(m, ownedBy));
+}
+
+function parseModelsPath(pathname: string): {
+  isGemini: boolean;
+  singleModelId: string | null;
+} {
+  const geminiPrefix = pathname.startsWith("/api/gemini/v1beta/models")
+    ? "/api/gemini/v1beta/models"
+    : pathname.startsWith("/api/v1beta/models")
+      ? "/api/v1beta/models"
+      : null;
+  if (geminiPrefix) {
+    const rest = pathname.slice(geminiPrefix.length);
+    if (rest === "" || rest === "/") {
+      return { isGemini: true, singleModelId: null };
     }
-    const model = cursorModelById(internalId);
-    const displayName =
-      model && model.effort !== null
-        ? cursorFamilyPublicLabel(model.family, model.fast)
-        : row.display_name;
-    families.set(id, {
-      sortOrder: row.sort_order,
-      entry: {
-        id,
-        type: "model",
-        object: "model",
-        display_name: displayName,
-        owned_by: ownedBy,
-        created: CATALOG_EPOCH_SECONDS,
-        created_at: CATALOG_EPOCH_ISO,
-      },
-    });
+    const id = decodeURIComponent(rest.replace(/^\/+/, ""));
+    return { isGemini: true, singleModelId: id || null };
   }
-  const rows = [...families.values()];
-  rows.sort((a, b) => a.sortOrder - b.sortOrder || a.entry.id.localeCompare(b.entry.id));
-  return rows.map((r) => r.entry);
+
+  const openaiPrefix = pathname.startsWith("/api/anthropic/v1/models")
+    ? "/api/anthropic/v1/models"
+    : "/api/v1/models";
+  const rest = pathname.startsWith(openaiPrefix) ? pathname.slice(openaiPrefix.length) : "";
+  if (rest === "" || rest === "/") {
+    return { isGemini: false, singleModelId: null };
+  }
+  const id = decodeURIComponent(rest.replace(/^\/+/, ""));
+  return { isGemini: false, singleModelId: id || null };
 }
 
 export function makeExternalModelsHandler(deps: ExternalModelsHandlerDeps): ExternalModelsHandler {
   return async (req, res) => {
     const requestId = ensureRequestId(req);
     res.setHeader(REQUEST_ID_HEADER, requestId);
-    const log = deps.logger?.child({ requestId, route: "__cc_external_models__" });
+    const log = deps.logger?.child({ requestId, route: "__external_models__" });
 
     if (req.method !== "GET") {
       sendJsonError(res, 405, "METHOD_NOT_ALLOWED", "use GET", requestId, { allow: "GET" });
       return;
     }
+
+    const parsedUrl = new URL(req.url ?? "/api/v1/models", `http://${req.headers.host ?? "x.invalid"}`);
+    const { isGemini, singleModelId } = parseModelsPath(parsedUrl.pathname);
 
     let identity: ProxyIdentity;
     try {
@@ -160,24 +781,98 @@ export function makeExternalModelsHandler(deps: ExternalModelsHandlerDeps): Exte
     } catch (err) {
       if (err instanceof IdentityError) {
         log?.warn("external_models_identity_failed", { errcode: err.code, detail: err.message });
-        // Same generic text as /v1/messages so the two endpoints leak nothing
-        // about *why* a key was refused (anti-enumeration).
-        sendJsonError(res, 401, "UNAUTHORIZED", "container identity verification failed", requestId);
+        if (isGemini) {
+          res.statusCode = 401;
+          res.setHeader("content-type", "application/json");
+          res.setHeader("cache-control", "no-store");
+          res.end(
+            JSON.stringify({
+              error: {
+                code: 401,
+                message: "API key verification failed",
+                status: "UNAUTHENTICATED",
+              },
+            }),
+          );
+          return;
+        }
+        sendJsonError(res, 401, "UNAUTHORIZED", "API key verification failed", requestId);
         return;
       }
       throw err;
     }
 
-    const authz = await deps.loadUserModelAuthz(identity.uid);
-    const data = projectExternalModels(deps.pricing, authz, deps.ownedBy, identity.uid);
-    const body: ExternalModelsResponse = {
-      object: "list",
-      data,
-      has_more: false,
-      first_id: data[0]?.id ?? null,
-      last_id: data[data.length - 1]?.id ?? null,
-    };
-    log?.info("external_models_listed", { uid: identity.uid.toString(), count: data.length });
+    let catalogSnapshot: ModelCatalogSnapshot | null = null;
+    if (deps.modelCatalog) {
+      try {
+        catalogSnapshot = deps.modelCatalog.assertFreshCached
+          ? await deps.modelCatalog.assertFreshCached(2_000)
+          : await deps.modelCatalog.assertFresh();
+      } catch (err) {
+        log?.warn("external_models_catalog_fallback", {
+          err: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    const authz = await deps.loadUserModelAuthz(identity.uid, catalogSnapshot?.securityEpoch);
+    const models = projectDeveloperApiModels({
+      pricing: deps.pricing,
+      catalogSnapshot,
+      authz,
+      uid: identity.uid,
+      anthropicApiKeyConfigured: deps.isAnthropicApiKeyConfigured?.() ?? false,
+      includeCursor: deps.includeCursor,
+      allowedModels: identity.apiKey?.allowedModels ?? null,
+    });
+
+    if (singleModelId !== null) {
+      const resolved = resolveExternalModel({
+        requestedModel: singleModelId,
+        models,
+        allowedModels: identity.apiKey?.allowedModels ?? null,
+      });
+      if (!resolved.ok) {
+        res.statusCode = 404;
+        res.setHeader("content-type", "application/json");
+        res.setHeader("cache-control", "no-store");
+        if (isGemini) {
+          res.end(
+            JSON.stringify({
+              error: {
+                code: 404,
+                message: `Model '${singleModelId}' not found`,
+                status: "NOT_FOUND",
+              },
+            }),
+          );
+        } else {
+          sendJsonError(res, 404, "MODEL_NOT_FOUND", `Model '${singleModelId}' not found`, requestId);
+        }
+        return;
+      }
+      res.statusCode = 200;
+      res.setHeader("content-type", "application/json");
+      res.setHeader("cache-control", "no-store");
+      res.end(
+        JSON.stringify(
+          isGemini
+            ? descriptorToGeminiEntry(resolved.model)
+            : descriptorToOpenAiEntry(resolved.model, deps.ownedBy),
+        ),
+      );
+      return;
+    }
+
+    const body = isGemini
+      ? formatGeminiModelsList(models)
+      : formatOpenAiModelsList(models, deps.ownedBy);
+
+    log?.info("external_models_listed", {
+      uid: identity.uid.toString(),
+      count: models.length,
+      format: isGemini ? "gemini" : "openai",
+    });
     res.statusCode = 200;
     res.setHeader("content-type", "application/json");
     res.setHeader("cache-control", "no-store");

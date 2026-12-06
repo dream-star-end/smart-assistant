@@ -46,6 +46,7 @@ import { createBoxFailureDiagnostics } from "./http/proxy/boxFailureDiagnostic.j
 import { containerLinkEnabled } from "./ws/containerLinkPolicy.js";
 import { configurePluginCatalog } from './plugins/catalogPolicy.js';
 import { configureModelAvailability } from './billing/modelAvailability.js';
+import { setRuntimeDeveloperApiFlavor } from './auth/developerApiPolicy.js';
 import { makeSystemRuntimeStatusRead } from './system-assistant/runtimeStatusRead.js';
 import { assembleSystemActions, type SystemSessionReadBackend } from './system-assistant/assemble.js';
 import { makePromptPrivacySupportResolver } from './user/promptPrivacySupport.js';
@@ -998,16 +999,24 @@ export async function registerCommercial(
     appendCostCredits: appendCostCreditsForUser,
   });
 
+  const isSelfhostV5 =
+    runtimeChannel === "v5" &&
+    flavorIdentity.status === "ok" &&
+    flavorIdentity.flavor === "selfhost";
+  setRuntimeDeveloperApiFlavor(isSelfhostV5);
+
   const {
     externalApiKeyProxy,
     externalApiKeyModels,
     externalApiKeyUsage,
+    externalDeveloperApi,
     cursorExternalRoute,
     cursorExternalOutbox,
   } = await bootstrapExternalApiKeyProxy({
     skipInternalProxy: options.skipInternalProxy,
     cfg,
     pricing,
+    modelCatalog: peekModelCatalogCache() ?? undefined,
     preCheckRedis,
     scheduler,
     healthTracker,
@@ -1279,10 +1288,7 @@ export async function registerCommercial(
     liveBrowserTickets,
     liveBrowserStreamAvailable: () => containerPreviewBridge !== undefined,
     directContainerPreview,
-    isSelfhostV5:
-      runtimeChannel === "v5" &&
-      flavorIdentity.status === "ok" &&
-      flavorIdentity.flavor === "selfhost",
+    isSelfhostV5,
     pluginRuntime: pluginFacade,
     knowledgePlanetSetup,
     weiboSetup,
@@ -1365,6 +1371,7 @@ export async function registerCommercial(
     externalApiKeyProxy,
     externalApiKeyModels,
     externalApiKeyUsage,
+    externalDeveloperApi,
   });
 
   // legacy /ws/agent(T-52 老 agent runtime WS 入口)已删除;v5 一律走 /ws/user-chat-bridge。

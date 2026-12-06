@@ -95,12 +95,51 @@ describe("apiKeyRepo.create — invariant #1 (no plaintext) + hash 同型契约"
     assert.ok(Buffer.isBuffer(bind[3]), "key_hash bind 必须是 Buffer");
     assert.equal((bind[3] as Buffer).length, 32, "SHA-256 = 32 bytes");
 
-    // plaintext 形如 oc-cc.<8 base36>.<48 hex>
-    assert.match(created.plaintext, /^oc-cc\.[0-9a-z]{8}\.[0-9a-f]{48}$/);
+    // plaintext 形如 sk-oc.<8 base36>.<48 hex>
+    assert.match(created.plaintext, /^sk-oc\.[0-9a-z]{8}\.[0-9a-f]{48}$/);
     assert.equal(created.id, 42n);
     assert.equal(created.label, "test key");
     assert.equal(created.keyPrefix, bind[2]);
     assert.equal(created.createdAt, fixedDate);
+    assert.equal(created.creditLimit, null);
+    assert.equal(created.expiresAt, null);
+    assert.equal(created.allowedModels, null);
+    assert.equal(created.rpmLimit, null);
+  });
+
+  test("create accepts optional creditLimit, expiresAt, allowedModels, rpmLimit and validates them", async () => {
+    const fixedDate = new Date("2026-05-18T00:00:00Z");
+    const expires = new Date("2027-01-01T00:00:00Z");
+    const { pool, calls } = makeMockPool([ok([{ id: "43", created_at: fixedDate }])]);
+    const repo = makePgApiKeyRepo(pool);
+
+    const created = await repo.create(100n, "scoped", {
+      creditLimit: 5000n,
+      expiresAt: expires,
+      allowedModels: ["gpt-6.2-astra", "gemini-4-neon", "gpt-6.2-astra"],
+      rpmLimit: 120,
+    });
+    assert.equal(created.creditLimit, 5000n);
+    assert.equal(created.expiresAt, expires);
+    assert.deepEqual(created.allowedModels, ["gpt-6.2-astra", "gemini-4-neon"]);
+    assert.equal(created.rpmLimit, 120);
+    assert.equal(calls[0]!.values[4], "5000");
+    assert.equal(calls[0]!.values[5], expires);
+    assert.deepEqual(calls[0]!.values[6], ["gpt-6.2-astra", "gemini-4-neon"]);
+    assert.equal(calls[0]!.values[7], 120);
+
+    await assert.rejects(
+      repo.create(100n, "bad-rpm", { rpmLimit: 0 }),
+      (e: unknown) => e instanceof ApiKeyRepoError && e.code === "RPM_LIMIT_INVALID",
+    );
+    await assert.rejects(
+      repo.create(100n, "bad-models", { allowedModels: [] }),
+      (e: unknown) => e instanceof ApiKeyRepoError && e.code === "ALLOWED_MODELS_INVALID",
+    );
+    await assert.rejects(
+      repo.create(100n, "bad-exp", { expiresAt: new Date("invalid") }),
+      (e: unknown) => e instanceof ApiKeyRepoError && e.code === "EXPIRES_INVALID",
+    );
   });
 
   test("bind 中无任何 secret 明文/hex 子串(invariant #1)", async () => {

@@ -102,7 +102,11 @@ export function projectExternalUsage(input: {
     key: {
       id: key.id.toString(),
       label: meta?.label ?? null,
-      key_prefix: meta ? `oc-cc.${meta.keyPrefix}` : null,
+      key_prefix: meta
+        ? meta.keyPrefix.includes(".")
+          ? meta.keyPrefix
+          : `sk-oc.${meta.keyPrefix}`
+        : null,
       spent_credits: key.spentCredits.toString(),
       credit_limit: key.creditLimit === null ? null : key.creditLimit.toString(),
       remaining_limit: remainingLimit === null ? null : remainingLimit.toString(),

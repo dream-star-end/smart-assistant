@@ -20,6 +20,7 @@ import type { AnthropicProxyHandler, FallbackRateLimiter as _FallbackType } from
 import { FallbackRateLimiter } from "../proxy/shared.js";
 import type { ExternalModelsHandler } from "../proxy/externalModels.js";
 import type { ExternalUsageHandler } from "../proxy/externalUsage.js";
+import type { ExternalDeveloperApiHandler } from "../proxy/externalGateway/handler.js";
 import type { ContainerPreviewTicketStore } from "../../ws/containerPreviewTickets.js";
 import type { DirectContainerPreviewService } from "../../ws/directContainerPreview.js";
 import type { LiveBrowserTicketStore } from "../../ws/liveBrowserTickets.js";
@@ -156,6 +157,7 @@ export interface CommercialHttpDeps {
   externalApiKeyProxy?: AnthropicProxyHandler;
   externalApiKeyModels?: ExternalModelsHandler;
   externalApiKeyUsage?: ExternalUsageHandler;
+  externalDeveloperApi?: ExternalDeveloperApiHandler;
 }
 
 export interface RequestContext {
