@@ -392,10 +392,8 @@ describe("delegate admit wiring", () => {
     let lookups = 0;
     let ctx: any = null;
     const runtime = createDelegateEngineBillingRuntime({
-      getPool: () => ({ async query(sql: string, params: unknown[]) {
-        assert.match(sql, /FROM grok_route_contexts/);
-        assert.deepEqual(params.slice(1), ["7", "42", "grok-build"]);
-        return { rows: [{ model_id: "grok-build" }], rowCount: 1 };
+      getPool: () => ({ async query() {
+        return { rows: [], rowCount: 0 };
       } }) as any,
       preCheckRedis: {} as any,
       pricing: { get() { return undefined; } } as any,
@@ -410,6 +408,12 @@ describe("delegate admit wiring", () => {
         ctx = next;
         return true;
       }) as any,
+      createCodexDelegateRoute: async () => ({
+        kind: "api_relay",
+        token: "r".repeat(64),
+        provider: "openai-relay",
+        model: "gpt-5.6-sol",
+      }) as any,
       getAgentCostMultiplierFn: async () => "1.000",
       attributeOpenTurnFn: async () => {
         lookups += 1;
@@ -420,9 +424,8 @@ describe("delegate admit wiring", () => {
       path: DELEGATE_ENGINE_BILLING_ADMIT_PATH,
       identity: { userId: 42, containerId: 7 },
       body: {
-        model: "grok-build",
-        engine: "grok",
-        grokRouteToken: "f".repeat(64),
+        model: "gpt-5.6-sol",
+        engine: "codex",
         agentId: "auditor",
         delegateAgentId: "auditor",
         sessionKey: "agent:auditor:delegate:main:1",
@@ -437,9 +440,8 @@ describe("delegate admit wiring", () => {
       path: DELEGATE_ENGINE_BILLING_ADMIT_PATH,
       identity: { userId: 42, containerId: 7 },
       body: {
-        model: "grok-build",
-        engine: "grok",
-        grokRouteToken: "f".repeat(64),
+        model: "gpt-5.6-sol",
+        engine: "codex",
         agentId: "auditor",
         delegateAgentId: "auditor",
         sessionKey: "agent:auditor:delegate:main:1",

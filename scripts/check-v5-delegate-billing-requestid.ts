@@ -514,13 +514,13 @@ async function runWaitCloseProof(candidateRoot: string, timeoutMs = 60_000,
   }
 }
 
-// INC-20261029-DELEGATE-CATALOG-ROUTE / OCV5-897: execute the actual prompt and billing truth table.
+// INC-20261029-DELEGATE-CATALOG-ROUTE / OCV5-897 / OCV5-1090: execute the actual prompt and billing truth table.
 {
   const { renderDelegateModelSection } = await import("../packages/gateway/src/delegateModelCatalogPrompt.js");
   const { decideLocalExecution } = await import("../packages/gateway/src/localExecution.js");
   const { parseCatalogResponse } = await import("../packages/gateway/src/modelCatalogClient.js");
   const models = [
-    ["deepseek-v4-flash", "ccb"], ["grok-build", "grok"], ["gpt-6-astra", "codex"],
+    ["MiniMax-M4", "ccb"], ["deepseek-v4-flash", "ccb"], ["grok-build", "grok"], ["gpt-6-astra", "codex"],
     ["antigravity-gemini-4-neon", "antigravity"], ["cursor-grok-4.6-high", "cursor"],
     ["zcode-glm-5.3", "zcode"], ["glm-5.3-flash-go", "ccb"],
     ["antigravity-claude-sonnet-5.5", "antigravity"],
@@ -533,16 +533,16 @@ async function runWaitCloseProof(candidateRoot: string, timeoutMs = 60_000,
   const text = renderDelegateModelSection(input, {});
   const advertised = [...text.matchAll(/^- [^:]+: (.+)$/gm)]
     .flatMap(line => [...line[1]!.matchAll(/`([^`]+)`/g)].map(match => match[1]!));
-  assert.deepEqual(advertised, ["deepseek-v4-flash", "gpt-6-astra", "grok-build", "antigravity-gemini-4-neon"]);
+  assert.deepEqual(advertised, ["MiniMax-M4", "deepseek-v4-flash", "gpt-6-astra", "antigravity-gemini-4-neon"]);
   for (const model of advertised) {
     assert.doesNotThrow(() => decideLocalExecution({ view, agent: { id: "member" },
       model, kind: "billed_delegate", env: {} }));
   }
   const personal = renderDelegateModelSection(input, { OC_SELFHOST_ENGINE_LOCAL_TURNS: "1" });
-  for (const model of ["deepseek-v4-flash", "grok-build", "gpt-6-astra", "antigravity-gemini-4-neon", "cursor-grok-4.6-high"]) {
+  for (const model of ["MiniMax-M4", "deepseek-v4-flash", "gpt-6-astra", "antigravity-gemini-4-neon"]) {
     assert.ok(personal.includes(model), model);
   }
-  for (const forbidden of ["zcode-glm-5.3", "glm-5.3-flash-go", "antigravity-claude-sonnet-5.5"]) {
+  for (const forbidden of ["grok-build", "cursor-grok-4.6-high", "zcode-glm-5.3", "glm-5.3-flash-go", "antigravity-claude-sonnet-5.5"]) {
     assert.ok(!text.includes(forbidden), `commercial must exclude ${forbidden}`);
     assert.ok(!personal.includes(forbidden), `selfhost must exclude ${forbidden}`);
     assert.throws(
@@ -550,7 +550,7 @@ async function runWaitCloseProof(candidateRoot: string, timeoutMs = 60_000,
       (err: unknown) => (err as { code?: string })?.code === "DELEGATE_MODEL_FAMILY_NOT_ALLOWED",
     );
   }
-  console.log("[delegate-catalog-route] PASS — commercial 4-family slugs (incl. Antigravity Gemini) execute under billed_delegate and non-4-family models are rejected");
+  console.log("[delegate-catalog-route] PASS — 4-family slugs (Gemini/GPT/MiniMax/DeepSeek) execute under billed_delegate and retired/non-4-family models are rejected");
 }
 
 await runWaitCloseProof(root);

@@ -60,16 +60,22 @@ describe('OCV5-1090 gateway Antigravity defaults & sticky failover', () => {
     const prevSelfhost = process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
     const prevVision = process.env.OPENCLAUDE_VISION_BACKEND
     try {
-      delete process.env.OPENCLAUDE_VISION_BACKEND
+      Reflect.deleteProperty(process.env, 'OPENCLAUDE_VISION_BACKEND')
       process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = '1'
       assert.equal(visionBackend(), 'minimax')
-      delete process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
+      Reflect.deleteProperty(process.env, 'OC_SELFHOST_ENGINE_LOCAL_TURNS')
       assert.equal(visionBackend(), 'grok')
     } finally {
-      if (prevSelfhost === undefined) delete process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
-      else process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = prevSelfhost
-      if (prevVision === undefined) delete process.env.OPENCLAUDE_VISION_BACKEND
-      else process.env.OPENCLAUDE_VISION_BACKEND = prevVision
+      if (prevSelfhost === undefined) {
+        Reflect.deleteProperty(process.env, 'OC_SELFHOST_ENGINE_LOCAL_TURNS')
+      } else {
+        process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = prevSelfhost
+      }
+      if (prevVision === undefined) {
+        Reflect.deleteProperty(process.env, 'OPENCLAUDE_VISION_BACKEND')
+      } else {
+        process.env.OPENCLAUDE_VISION_BACKEND = prevVision
+      }
     }
   })
 

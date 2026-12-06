@@ -558,7 +558,8 @@ describe("Swarm playbook templates & command parser", () => {
     assert.ok(expandedSci.prompt.includes("gpt-6.2-sol"));
     assert.ok(expandedSci.prompt.includes("antigravity-gemini-4-neon"));
     assert.ok(expandedSci.prompt.includes("antigravity-gemini-4-carbon"));
-    assert.ok(expandedSci.prompt.includes("grok-build"));
+    assert.ok(expandedSci.prompt.includes("MiniMax-M4"));
+    assert.ok(!expandedSci.prompt.includes("grok-build"));
     assert.ok(expandedSci.prompt.includes("deepseek-v4-flash"));
     assert.ok(expandedSci.prompt.includes("非四大家族与弱档/轻量档"));
     assert.ok(!expandedSci.prompt.includes("DeepSeek-MiniMax-Qwen"));

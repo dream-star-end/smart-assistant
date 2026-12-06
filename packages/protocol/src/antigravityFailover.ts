@@ -345,7 +345,7 @@ export class AntigravityFailoverController {
     let cooldownUntilMs = prev?.cooldownUntilMs ?? 0
     if (shouldTrip) {
       tripCount += 1
-      const factor = Math.pow(3, Math.min(tripCount - 1, 3))
+      const factor = 3 ** Math.min(tripCount - 1, 3)
       const cooldownMs = Math.min(this.maxCooldownMs, this.baseCooldownMs * factor)
       cooldownUntilMs = now + cooldownMs
     }
