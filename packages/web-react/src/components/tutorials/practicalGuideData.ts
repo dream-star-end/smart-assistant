@@ -1,4 +1,4 @@
-import type { AtelierIconName } from "../ui/AtelierIcons";
+import type { SolarIconName } from "../ui/SolarIcons";
 import type { ProductFeatureId } from "../../lib/productCapabilities";
 
 export type PracticalGuideCategory = "all" | "research" | "coding" | "office" | "web-auto";
@@ -12,7 +12,7 @@ export interface PracticalGuideBasicItem {
   id: string;
   title: string;
   description: string;
-  icon: AtelierIconName;
+  icon: SolarIconName;
 }
 
 export interface PracticalGuideScenario {
@@ -60,7 +60,7 @@ export const PRACTICAL_GUIDE_BASICS: readonly PracticalGuideBasicItem[] = [
     id: "approval-takeover",
     title: "关键动作会等你拍板",
     description: "高风险操作在对话内弹审批卡，云浏览器遇登录时右侧一键接管。",
-    icon: "shield",
+    icon: "advisor",
   },
 ] as const;
 

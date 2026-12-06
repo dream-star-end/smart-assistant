@@ -26,6 +26,7 @@ import { cn } from "../../lib/utils";
 import { Badge, Button, Spinner } from "../ui";
 import { AtelierIcon } from "../ui/AtelierIcons";
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
+import { SolarIcon } from "../ui/SolarIcons";
 import "./liveActivity.css";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import {
@@ -476,7 +477,7 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
               iconBadgeTone,
             )}
           >
-            <AtelierIcon name="swarm" size={15} />
+            <SolarIcon name="swarm" size={15} tone="inherit" />
           </span>
           <span className="min-w-0 flex-1 truncate text-section font-semibold tracking-[-0.01em] text-fg">
             {snapshot.title || "蜂群协作"}

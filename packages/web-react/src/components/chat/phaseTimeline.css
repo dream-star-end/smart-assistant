@@ -1,59 +1,17 @@
-/* Manus 2.0 通透无盒过程流样式，仅消费 design system --* tokens，字重严格离散 400/500/600。
-   OCV5-1076: 移除左侧 1px 导引竖线、整段左缩进以及废弃阶段筛选条样式。 */
-
-/* Manus 图 6 通透单行微列表节奏：28px 轻盈行高 + 柔和圆角悬停 + 精细 15px 图标对齐。 */
-.oc-codex-rail [data-testid="process-step-row"] > button,
-.oc-codex-rail [data-testid="process-explore-cluster"] > button,
-.oc-codex-rail [data-testid="process-prep"] > button,
-.oc-codex-rail [data-testid="process-detail-toggle"] {
-  min-height: 1.75rem;
-  border-radius: var(--radius-md);
-  padding-top: 0.25rem;
-  padding-bottom: 0.25rem;
-  transition:
-    background-color 140ms var(--ease-standard),
-    color 140ms var(--ease-standard);
-}
-
-.oc-codex-rail [data-testid="process-step-row"] > button:hover,
-.oc-codex-rail [data-testid="process-explore-cluster"] > button:hover,
-.oc-codex-rail [data-testid="process-prep"] > button:hover,
-.oc-codex-rail [data-testid="process-detail-toggle"]:hover {
-  background: var(--hover);
-}
-
-.oc-codex-rail [data-testid="process-step-node"] svg {
-  width: 15px;
-  height: 15px;
-  stroke-width: 1.65;
-}
-
-/* 助手中间旁白（commentary）自然呼吸呈现，无额外圆点与硬框。 */
-.oc-codex-commentary {
-  padding: 0.375rem 0;
-  color: var(--muted);
-}
-
-/* 运行中步骤的柔和线性微图标呼吸提示。 */
-.oc-codex-icon-live {
-  color: var(--accent);
-  animation: oc-phase-dot-pulse 2s ease-in-out infinite;
-}
-
-@keyframes oc-phase-dot-pulse {
-  0%,
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.42;
-    transform: scale(0.84);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .oc-codex-icon-live {
-    animation: none;
-  }
-}
+.oc-codex-rail :is([data-testid="process-step-row"]>button,[data-testid="process-explore-cluster"]>button,[data-testid="process-prep"]>button,[data-testid="process-detail-toggle"]){min-height:1.75rem;border-radius:var(--radius-md);padding-block:.25rem;transition:background-color 140ms var(--ease-standard),color 140ms var(--ease-standard);&:hover{background:var(--hover)}}
+.oc-codex-rail [data-testid="process-step-node"] svg{width:15px;height:15px}
+.oc-step-solar-icon{opacity:.9;transition:opacity 150ms var(--ease-standard),transform 150ms var(--ease-standard)}
+.oc-codex-rail button:hover .oc-step-solar-icon,.oc-codex-icon-live .oc-step-solar-icon{opacity:1}
+.oc-step-solar-search{color:#0c8599}
+.oc-step-solar-media{color:#d6336c}
+.oc-step-solar-memory{color:#6741d9}
+.oc-step-solar-tool{color:#5c6f82}
+.dark .oc-step-solar-search{color:#3bc9db}
+.dark .oc-step-solar-media{color:#f783ac}
+.dark .oc-step-solar-memory{color:#b197fc}
+.dark .oc-step-solar-tool{color:#8da2b8}
+.oc-codex-commentary{padding:.375rem 0;color:var(--muted)}
+.oc-codex-icon-live{animation:oc-phase-dot-pulse 2s ease-in-out infinite}
+.oc-codex-icon-live .oc-step-solar-icon{filter:drop-shadow(0 0 3px color-mix(in srgb,currentColor 32%,transparent))}
+@keyframes oc-phase-dot-pulse{0%,100%{opacity:1;transform:scale(1);filter:brightness(1.04)}50%{opacity:.62;transform:scale(.9);filter:brightness(.96)}}
+@media (prefers-reduced-motion:reduce){.oc-codex-icon-live{animation:none}}

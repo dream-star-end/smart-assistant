@@ -1925,4 +1925,65 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
       restore()
     }
   })
+
+  it('OCV5-1086: 触发器与协作模式分段/摘要标签统一使用 Solar 双色图标', async () => {
+    const { rerender } = render(
+      <ModelSelector
+        models={[
+          { id: 'claude-sonnet-4-6-antigravity', display_name: 'Claude 4.6 (Antigravity)', cost_x: 1 },
+          { id: 'gpt-6.2-sol', display_name: 'GPT-6.2-Sol', cost_x: 2 },
+        ]}
+        selectedId="claude-sonnet-4-6-antigravity"
+        onSelect={() => {}}
+        collabMode="swarm"
+        onSelectCollabMode={() => {}}
+        advisorModels={[{ id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', engine: 'codex' }]}
+        advisorModel="gpt-6.2-astra"
+        swarmSupported
+        swarmMode
+        open
+        onOpenChange={() => {}}
+      />,
+    )
+    expect(
+      screen.getByTestId('model-trigger-swarm-icon').querySelector('svg[data-solar-icon="swarm"]'),
+    ).toHaveClass('oc-solar-icon', 'oc-solar-swarm')
+
+    const collabSection = await screen.findByTestId('model-picker-collab-section')
+    expect(collabSection.querySelector('[data-collab-mode="advisor"] svg[data-solar-icon="advisor"]')).toHaveClass(
+      'oc-solar-advisor',
+    )
+    expect(collabSection.querySelector('[data-collab-mode="team"] svg[data-solar-icon="team"]')).toHaveClass(
+      'oc-solar-team',
+    )
+    const activeSwarmSegIcon = collabSection.querySelector('[data-collab-mode="swarm"] svg[data-solar-icon="swarm"]')
+    expect(activeSwarmSegIcon).toHaveClass('oc-solar-icon')
+    expect(activeSwarmSegIcon).not.toHaveClass('oc-solar-swarm')
+
+    rerender(
+      <ModelSelector
+        models={[{ id: 'gpt-6.2-sol', display_name: 'GPT-6.2-Sol', cost_x: 2 }]}
+        selectedId="gpt-6.2-sol"
+        onSelect={() => {}}
+        collabMode="team"
+        onSelectCollabMode={() => {}}
+      />,
+    )
+    expect(
+      screen.getByTestId('model-trigger-collab-icon').querySelector('svg[data-solar-icon="team"]'),
+    ).toHaveClass('oc-solar-icon', 'oc-solar-team')
+
+    rerender(
+      <ModelSelector
+        models={[{ id: 'gpt-6.2-sol', display_name: 'GPT-6.2-Sol', cost_x: 2 }]}
+        selectedId="gpt-6.2-sol"
+        onSelect={() => {}}
+        collabMode="advisor"
+        onSelectCollabMode={() => {}}
+      />,
+    )
+    expect(
+      screen.getByTestId('model-trigger-collab-icon').querySelector('svg[data-solar-icon="advisor"]'),
+    ).toHaveClass('oc-solar-icon', 'oc-solar-advisor')
+  })
 })

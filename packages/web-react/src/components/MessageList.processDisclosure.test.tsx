@@ -8,6 +8,7 @@ import type { ChatMessage } from "../lib/chat/model";
 import { canonicalTaskContinuationError, manualTaskContinuationSource } from "../lib/chat/manualTaskContinuation";
 import { MessageListSkeleton, PartialHistorySkeleton } from "./chat/HistorySkeleton";
 import { preloadPhaseTimelineSummary, turnOutcome, workSummary } from "./chat/ProcessDisclosure";
+import { resolveToolSolarKind } from "./chat/ProcessSolarIcons";
 import { collectPaneSteps } from "./chat/workPane";
 import { MessageList } from "./MessageRenderer";
 import { ArtifactInspectContext } from "./tool/context";
@@ -3863,4 +3864,295 @@ test("OCV5-1015: 非挂起错误后恢复子轮已开始跑工具时，旧错误
   expect(errText.closest("[data-testid=process-disclosure]")).toBe(shell);
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.queryByTestId("assistant-actions")).toBeNull();
+});
+
+describe("OCV5-1086: 响应过程步骤条 Solar 柔彩双色图标升级", () => {
+  test("外壳 ShellGlyph 四态（running / done / stopped / failed）渲染对应 Solar 柔彩双色图标且零硬编码色值", () => {
+    // 1) 运行态 running
+    renderList(
+      [
+        row("u-run", "user", "运行中任务", { status: "sent" }),
+        row("t-run", "tool", "终端", {
+          _clientMessageId: "u-run",
+          toolName: "Bash",
+          inputJson: { command: "pnpm test" },
+          _completed: false,
+        }),
+      ],
+      { sending: true },
+    );
+    const liveGlyph = screen.getByTestId("process-glyph-live");
+    const liveSvg = liveGlyph.querySelector('svg[data-solar-shell="running"]');
+    expect(liveSvg).not.toBeNull();
+    expect(liveSvg?.getAttribute("class") ?? "").toContain("oc-shell-solar-icon");
+    expect(liveSvg?.getAttribute("class") ?? "").toContain("oc-shell-solar-running");
+    expect(liveSvg?.querySelector('path[opacity="0.5"]')).not.toBeNull();
+    expect(liveSvg?.innerHTML ?? "").not.toMatch(/#[0-9a-f]{3,6}/i);
+    cleanup();
+
+    // 2) 完成态 done
+    renderList([
+      row("u-done", "user", "完成任务", { status: "replied" }),
+      row("t-done", "tool", "读取", {
+        _clientMessageId: "u-done",
+        toolName: "Read",
+        inputJson: { file_path: "src/app.ts" },
+        _completed: true,
+        output: "ok",
+      }),
+      row("a-done", "assistant", "已完成", { _clientMessageId: "u-done" }),
+    ]);
+    const doneGlyph = screen.getByTestId("process-glyph-done");
+    expect(doneGlyph).toHaveAttribute("data-outcome", "done");
+    const doneSvg = doneGlyph.querySelector('svg[data-solar-shell="done"]');
+    expect(doneSvg).not.toBeNull();
+    expect(doneSvg?.getAttribute("class") ?? "").toContain("oc-shell-solar-done");
+    expect(doneSvg?.querySelector('path[opacity="0.5"]')).not.toBeNull();
+    cleanup();
+
+    // 3) 停止态 stopped
+    renderList([
+      row("u-stop", "user", "停止任务", { status: "replied" }),
+      row("t-stop", "tool", "终端", {
+        _clientMessageId: "u-stop",
+        toolName: "Bash",
+        inputJson: { command: "echo hi" },
+        _completed: true,
+        output: "hi",
+      }),
+      row("a-stop", "assistant", "已停止", {
+        _clientMessageId: "u-stop",
+        _errorCode: "USER_CANCELLED",
+        _errorDetail: "本轮已由用户停止。",
+      }),
+    ]);
+    const stoppedGlyph = screen.getByTestId("process-glyph-done");
+    expect(stoppedGlyph).toHaveAttribute("data-outcome", "stopped");
+    const stoppedSvg = stoppedGlyph.querySelector('svg[data-solar-shell="stopped"]');
+    expect(stoppedSvg).not.toBeNull();
+    expect(stoppedSvg?.getAttribute("class") ?? "").toContain("oc-shell-solar-stopped");
+    cleanup();
+
+    // 4) 失败态 failed
+    renderList([
+      row("u-fail", "user", "失败任务", { status: "replied" }),
+      row("t-fail", "tool", "终端", {
+        _clientMessageId: "u-fail",
+        toolName: "Bash",
+        inputJson: { command: "exit 1" },
+        _completed: true,
+        output: "err",
+      }),
+      row("a-fail", "assistant", "出错了", {
+        _clientMessageId: "u-fail",
+        _errorCode: "engine_error",
+        _errorDetail: "boom",
+      }),
+    ]);
+    const failedGlyph = screen.getByTestId("process-glyph-done");
+    expect(failedGlyph).toHaveAttribute("data-outcome", "failed");
+    const failedSvg = failedGlyph.querySelector('svg[data-solar-shell="failed"]');
+    expect(failedSvg).not.toBeNull();
+    expect(failedSvg?.getAttribute("class") ?? "").toContain("oc-shell-solar-failed");
+  });
+
+  test("展开后步骤行、探索聚簇、准备工作行按语义渲染对应 Solar 柔彩双色图标", () => {
+    renderList([
+      row("u-steps", "user", "帮我重构并验证", { status: "replied" }),
+      row("think-1", "thinking", "先盘点结构", { _clientMessageId: "u-steps" }),
+      // 连续 3 条已完成只读探索触发 explore cluster
+      row("r1", "tool", "读取", {
+        _clientMessageId: "u-steps",
+        toolName: "Read",
+        inputJson: { file_path: "src/a.ts" },
+        _completed: true,
+        output: "a",
+      }),
+      row("r2", "tool", "读取", {
+        _clientMessageId: "u-steps",
+        toolName: "Read",
+        inputJson: { file_path: "src/b.ts" },
+        _completed: true,
+        output: "b",
+      }),
+      row("g1", "tool", "搜索", {
+        _clientMessageId: "u-steps",
+        toolName: "Grep",
+        inputJson: { pattern: "Solar" },
+        _completed: true,
+        output: "hit",
+      }),
+      row("e1", "tool", "编辑", {
+        _clientMessageId: "u-steps",
+        toolName: "Edit",
+        inputJson: { file_path: "src/a.ts" },
+        _completed: true,
+        output: "ok",
+      }),
+      row("b1", "tool", "终端", {
+        _clientMessageId: "u-steps",
+        toolName: "Bash",
+        inputJson: { command: "pnpm vitest run" },
+        _completed: true,
+        output: "pass",
+      }),
+      row("w1", "tool", "网页", {
+        _clientMessageId: "u-steps",
+        toolName: "WebSearch",
+        inputJson: { query: "solar icons" },
+        _completed: true,
+        output: "ok",
+      }),
+      row("m1", "tool", "图片", {
+        _clientMessageId: "u-steps",
+        toolName: "codex:imageGeneration",
+        inputJson: { type: "imageGeneration", prompt: "icon" },
+        _completed: true,
+        output: "ok",
+      }),
+      row("prep1", "tool", "查找工具", {
+        _clientMessageId: "u-steps",
+        toolName: "SearchExtraTools",
+        inputJson: { query: "task" },
+        _completed: true,
+        output: "ok",
+      }),
+      row("ans-steps", "assistant", "已完成升级", { _clientMessageId: "u-steps" }),
+    ]);
+
+    fireEvent.click(screen.getByTestId("process-toggle"));
+
+    // 探索聚簇使用 search Solar 图标
+    const cluster = screen.getByTestId("process-explore-cluster");
+    const clusterNode = within(cluster).getByTestId("process-step-node");
+    expect(clusterNode).toHaveAttribute("data-solar-step", "search");
+    expect(clusterNode).toHaveAttribute("data-tone", "idle");
+    expect(clusterNode.querySelector('svg[data-solar-step="search"].oc-step-solar-search')).not.toBeNull();
+
+    // 准备工作折叠使用 tool Solar 图标
+    const prep = screen.getByTestId("process-prep");
+    const prepNode = within(prep).getByTestId("process-step-node");
+    expect(prepNode).toHaveAttribute("data-solar-step", "tool");
+    expect(prepNode.querySelector('svg[data-solar-step="tool"].oc-step-solar-tool')).not.toBeNull();
+
+    // 各类步骤节点具备对应语义 data-solar-step
+    const stepKinds = screen
+      .getAllByTestId("process-step-node")
+      .map((node) => node.getAttribute("data-solar-step"));
+    expect(stepKinds).toContain("thinking");
+    expect(stepKinds).toContain("edit");
+    expect(stepKinds).toContain("command");
+    expect(stepKinds).toContain("web");
+    expect(stepKinds).toContain("media");
+    expect(stepKinds).toContain("search");
+    expect(stepKinds).toContain("tool");
+  });
+
+  test("等待尾行（等待模型响应 → thinking，蜂群等待 → swarm）渲染带 live 动效的 Solar 图标", () => {
+    const T0 = 1_700_000_100_000;
+    const u = row("u-wait", "user", "执行并汇总", { status: "sent", ts: T0 - 30_000 });
+    const mid = row("m-wait", "assistant", "正在核对", { _clientMessageId: u.id, ts: T0 - 10_000 });
+    const doneBash = row("t-wait-done", "tool", "终端", {
+      _clientMessageId: u.id,
+      toolName: "Bash",
+      inputJson: { command: "echo ok" },
+      _completed: true,
+      output: "ok",
+      ts: T0 - 20_000,
+      completedAt: T0 - 15_000,
+    });
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    try {
+      // 1) 等待模型响应 -> thinking + tone="live"
+      renderList([u, doneBash, mid], {
+        sending: true,
+        turnActivity: { startedAt: T0 - 30_000, lastFrameAt: T0 - 5_000, agentName: "助手" },
+      });
+      const waitTail = screen.getByTestId("process-live-tail");
+      const waitNode = within(waitTail).getByTestId("process-step-node");
+      expect(waitNode).toHaveAttribute("data-tone", "live");
+      expect(waitNode).toHaveAttribute("data-solar-step", "thinking");
+      expect(waitNode.className).toContain("oc-codex-icon-live");
+      expect(waitNode.querySelector('svg[data-solar-step="thinking"].oc-step-solar-thinking')).not.toBeNull();
+      cleanup();
+
+      // 2) 蜂群等待 -> swarm + tone="live"
+      const swarmBoardSnapshot: SwarmSnapshot = {
+        swarmId: "sw-solar",
+        title: "Solar 升级",
+        phase: "running",
+        revision: 2,
+        updatedAt: T0,
+        members: [
+          { name: "coordinator", role: "coordinator", status: "waiting", waitingOnBoard: true, stepCount: 1, unreadCount: 0 },
+          { name: "author", role: "worker", status: "working", waitingOnBoard: false, stepCount: 2, unreadCount: 0 },
+        ],
+        channels: [],
+        posts: [],
+        totalPosts: 0,
+      };
+      const boardRow = liveUnitToMessage({
+        id: "sw-board",
+        blockId: "agy-swarm-solar",
+        clientMessageId: u.id,
+        kind: "tool",
+        toolName: "SwarmBoard",
+        inputJson: { snapshot: swarmBoardSnapshot },
+        open: true,
+        seqFirst: 1,
+        seqLast: 5,
+        recordIdFirst: "r1",
+        recordIdLast: "r5",
+      });
+      const swarmWaitTool = row("sw-wait", "tool", "", {
+        _clientMessageId: u.id,
+        toolName: "SwarmWait",
+        _completed: true,
+        ts: T0 - 12_000,
+        completedAt: T0 - 10_000,
+      });
+      renderList([u, boardRow, swarmWaitTool], {
+        sending: true,
+        turnActivity: { startedAt: T0 - 30_000, lastFrameAt: T0, agentName: "助手" },
+      });
+      const swarmTail = screen.getByTestId("process-live-tail");
+      const swarmNode = within(swarmTail).getByTestId("process-step-node");
+      expect(swarmNode).toHaveAttribute("data-tone", "live");
+      expect(swarmNode).toHaveAttribute("data-solar-step", "swarm");
+      expect(swarmNode.className).toContain("oc-codex-icon-live");
+      expect(swarmNode.querySelector('svg[data-solar-step="swarm"].oc-step-solar-swarm')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("resolveToolSolarKind 覆盖所有 18 类工具与 CLI 的精准映射", () => {
+    expect(resolveToolSolarKind("Bash", { command: "git status" })).toBe("command");
+    expect(resolveToolSolarKind("Read", { file_path: "src/a.ts" })).toBe("read");
+    expect(resolveToolSolarKind("Edit", { file_path: "src/a.ts" })).toBe("edit");
+    expect(resolveToolSolarKind("Write", { file_path: "src/b.ts" })).toBe("edit");
+    expect(resolveToolSolarKind("Grep", { pattern: "foo" })).toBe("search");
+    expect(resolveToolSolarKind("Glob", { pattern: "*.ts" })).toBe("search");
+    expect(resolveToolSolarKind("WebFetch", { url: "https://example.com" })).toBe("web");
+    expect(resolveToolSolarKind("Bash", { command: "oc-browser open https://example.com" })).toBe("web");
+    expect(resolveToolSolarKind("TodoWrite", {})).toBe("plan");
+    expect(resolveToolSolarKind("Bash", { command: "oc-task list" })).toBe("plan");
+    expect(resolveToolSolarKind("GoalUpdate", {}, "更新目标")).toBe("goal");
+    expect(resolveToolSolarKind("Task", {})).toBe("subtask");
+    expect(resolveToolSolarKind("delegate_task", {})).toBe("subtask");
+    expect(resolveToolSolarKind("AskUserQuestion", {})).toBe("question");
+    expect(resolveToolSolarKind("mcp__openclaude-memory__present_task_approval", {})).toBe("permission");
+    expect(resolveToolSolarKind("SwarmManage", {})).toBe("swarm");
+    expect(resolveToolSolarKind("Bash", { command: "oc-minimax image -p cat" })).toBe("media");
+    expect(resolveToolSolarKind("Bash", { command: "oc-poster gen" })).toBe("media");
+    expect(resolveToolSolarKind("Bash", { command: "oc-memory core-search foo" })).toBe("memory");
+    expect(resolveToolSolarKind("Write", { file_path: "/home/agent/.openclaude/user.md" }, "记忆更新")).toBe("memory");
+    expect(resolveToolSolarKind("Bash", { command: "oc-plugin list" })).toBe("plugin");
+    expect(resolveToolSolarKind("use_tool", {})).toBe("plugin");
+    expect(resolveToolSolarKind("mcp__custom-server__ping", {})).toBe("plugin");
+    expect(resolveToolSolarKind("Skill", {})).toBe("skill");
+    expect(resolveToolSolarKind("Bash", { command: "oc-skill train" })).toBe("skill");
+    expect(resolveToolSolarKind("UnknownCustomOp", {})).toBe("tool");
+  });
 });

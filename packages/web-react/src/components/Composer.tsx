@@ -4,16 +4,10 @@ import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import {
   ArrowUp,
   Check,
-  FileText,
-  Globe,
-  History,
   Loader2,
   Mic,
   Paperclip,
-  Puzzle,
-  Sparkles,
   Square,
-  Target,
   X,
 } from "lucide-react";
 import {
@@ -79,6 +73,7 @@ import { preloadSwarmViews, SwarmPlaybookPopoverLazy } from "./chat/lazyTimeline
 const RepoPill = lazy(() => import("./github/RepoPill").then((m) => ({ default: m.RepoPill })));
 import { IconButton, useToast } from "./ui";
 import { ExpertAvatar } from "./ui/ExpertAvatar";
+import { SolarIcon } from "./ui/SolarIcons";
 
 export type ComposerActiveExpert = {
   slug: string;
@@ -1302,7 +1297,7 @@ export function Composer({
             id: "website-mode",
             priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE - 5,
             tone: "info",
-            icon: <Globe size={13} strokeWidth={1.75} aria-hidden />,
+            icon: <SolarIcon name="sites" size={14} />,
             label: "网站构建模式",
             detail: "按站点工程规范构建与预览",
             onDismiss: handleToggleWebsiteMode,
@@ -1478,7 +1473,7 @@ export function Composer({
               data-testid={`composer-skill-chip-${skill.name}`}
               className="inline-flex max-w-full items-center gap-1 rounded-full border border-accent/25 bg-accent-soft/70 py-0.5 pl-2.5 pr-1 text-caption font-medium text-accent"
             >
-              <Sparkles size={12} strokeWidth={1.75} aria-hidden className="shrink-0" />
+              <SolarIcon name="skills" size={13} tone="inherit" />
               <span className="truncate">
                 {skill.displayName && skill.displayName !== skill.name ? skill.displayName : `/${skill.name}`}
               </span>
@@ -1501,7 +1496,7 @@ export function Composer({
               data-testid={`composer-plugin-chip-${plugin.id}`}
               className="inline-flex max-w-[240px] items-center gap-1 rounded-full border border-info/25 bg-info-soft/70 py-0.5 pl-2.5 pr-1 text-caption font-medium text-info"
             >
-              <Puzzle size={12} strokeWidth={1.75} aria-hidden className="shrink-0" />
+              <SolarIcon name="plugins" size={13} tone="inherit" />
               <span className="truncate">{plugin.name}</span>
               <span className="shrink-0 text-micro opacity-75">
                 {formatPluginKindLabel(plugin.kind)}
@@ -1522,7 +1517,7 @@ export function Composer({
               data-testid={`composer-task-chip-${task.id}`}
               className="inline-flex max-w-[220px] items-center gap-1 rounded-full border border-border bg-bg py-0.5 pl-2.5 pr-1 text-caption font-medium text-fg"
             >
-              <History size={12} strokeWidth={1.75} aria-hidden className="shrink-0 text-muted" />
+              <SolarIcon name="recent" size={13} />
               <span className="truncate">{task.title || "未命名会话"}</span>
               <button
                 type="button"
@@ -1540,7 +1535,7 @@ export function Composer({
               data-testid={`composer-library-chip-${file.id}`}
               className="inline-flex max-w-[220px] items-center gap-1 rounded-full border border-border bg-bg py-0.5 pl-2.5 pr-1 text-caption font-medium text-fg"
             >
-              <FileText size={12} strokeWidth={1.75} aria-hidden className="shrink-0 text-muted" />
+              <SolarIcon name="library" size={13} />
               <span className="truncate">{file.name}</span>
               <button
                 type="button"
@@ -1622,7 +1617,7 @@ export function Composer({
                 data-testid="composer-goal-draft-chip"
                 className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-accent/25 bg-accent-soft/80 py-0.5 pl-2.5 pr-1 text-[13px] font-medium text-accent"
               >
-                <Target size={13} strokeWidth={1.85} aria-hidden className="shrink-0" />
+                <SolarIcon name="goal" size={14} tone="inherit" />
                 <span className="truncate leading-tight">会话目标</span>
                 <button
                   type="button"
@@ -2075,7 +2070,7 @@ export function Composer({
                       active && "oc-icon-badge-accent",
                     )}
                   >
-                    <Sparkles size={13} strokeWidth={1.75} />
+                    <SolarIcon name="skills" size={14} tone={active ? "inherit" : "semantic"} />
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="flex items-baseline gap-1.5">

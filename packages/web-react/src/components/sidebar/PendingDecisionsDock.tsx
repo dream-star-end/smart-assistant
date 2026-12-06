@@ -36,6 +36,7 @@ import {
 import type { AuthSession } from "../../lib/types";
 import { Alert, Badge, Button, IconButton, Spinner, useToast } from "../ui";
 import { AtelierIcon } from "../ui/AtelierIcons";
+import { SolarIcon } from "../ui/SolarIcons";
 import type { LiveActivityItem } from "./liveActivity";
 import "./pendingDecisions.css";
 
@@ -105,9 +106,9 @@ function sourceIcon(source: PendingDecisionSource) {
     case "connector_write":
       return <Plug size={11} aria-hidden />;
     case "taskboard":
-      return <AtelierIcon name="tasks" size={12} />;
+      return <SolarIcon name="tasks" size={12} />;
     case "browser_handoff":
-      return <AtelierIcon name="sites" size={12} />;
+      return <SolarIcon name="sites" size={12} />;
   }
 }
 

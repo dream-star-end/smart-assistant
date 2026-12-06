@@ -5,7 +5,7 @@ import type {
   PlatformReasoningEffort,
   ServiceTier,
 } from '@openclaude/protocol/browser'
-import { Info, Users, Zap } from 'lucide-react'
+import { Info, Zap } from 'lucide-react'
 import { type ReactNode, useId, useState } from 'react'
 import {
   ADVISOR_ENABLED_HINT,
@@ -34,7 +34,7 @@ import { cn } from '../lib/utils'
 import { EFFORT_OPTIONS } from './settings/effortOptions'
 import { Checkbox, Select, Tooltip } from './ui'
 import { SteppedLevelSlider, type SteppedLevelOption } from './ui/SteppedLevelSlider'
-import { AtelierIcon } from './ui/AtelierIcons'
+import { SolarIcon } from './ui/SolarIcons'
 import { ModelFamilyIcon, type ModelFamilyKind, detectModelFamily } from './ui/ModelFamilyIcons'
 
 const TEAM_MODE_SUMMARY = '当前模型任队长，自动跨家族审议并委派已安装专家。'
@@ -450,6 +450,7 @@ function CollaborationExtrasSection({
             }}
             className={segBtnClass(mode === 'advisor')}
           >
+            <SolarIcon name="advisor" size={12} tone={mode === 'advisor' ? 'inherit' : 'semantic'} />
             <span className="truncate">顾问</span>
           </button>
           <button
@@ -462,6 +463,7 @@ function CollaborationExtrasSection({
             onClick={() => onSelectCollabMode('team')}
             className={segBtnClass(mode === 'team')}
           >
+            <SolarIcon name="team" size={12} tone={mode === 'team' ? 'inherit' : 'semantic'} />
             <span className="truncate">团队</span>
           </button>
           <button
@@ -481,7 +483,7 @@ function CollaborationExtrasSection({
             }}
             className={segBtnClass(mode === 'swarm')}
           >
-            <AtelierIcon name="swarm" size={11} className="shrink-0" />
+            <SolarIcon name="swarm" size={12} tone={mode === 'swarm' ? 'inherit' : 'semantic'} />
             <span className="truncate">蜂群</span>
           </button>
         </fieldset>
@@ -609,7 +611,7 @@ function CollaborationExtrasSection({
         value: 'swarm',
         label: (
           <span className="inline-flex items-center gap-1">
-            <AtelierIcon name="swarm" size={12} className="shrink-0" />
+            <SolarIcon name="swarm" size={12} tone={swarmMode ? 'inherit' : 'semantic'} />
             <span>蜂群</span>
           </span>
         ),
@@ -978,7 +980,7 @@ export function ModelSelectorExtras({
                     data-testid="model-picker-extras-swarm-tag"
                     className="model-picker-tag-accent inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-px text-micro font-medium leading-tight"
                   >
-                    <AtelierIcon name="swarm" size={10} className="shrink-0" />
+                    <SolarIcon name="swarm" size={11} tone="inherit" />
                     <span>蜂群</span>
                   </span>
                 )}
@@ -987,7 +989,7 @@ export function ModelSelectorExtras({
                     data-testid="model-picker-extras-collab-tag"
                     className="model-picker-tag-accent inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-px text-micro font-medium leading-tight"
                   >
-                    <Users size={10} className="shrink-0" />
+                    <SolarIcon name="team" size={11} tone="inherit" />
                     <span>团队</span>
                   </span>
                 )}
@@ -996,7 +998,7 @@ export function ModelSelectorExtras({
                     data-testid="model-picker-extras-collab-tag"
                     className="model-picker-tag-info inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-px text-micro font-medium leading-tight"
                   >
-                    <AtelierIcon name="shield" size={10} className="shrink-0" />
+                    <SolarIcon name="advisor" size={11} tone="inherit" />
                     <span>顾问</span>
                   </span>
                 )}

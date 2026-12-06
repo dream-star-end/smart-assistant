@@ -13,7 +13,7 @@ import {
   serviceTierBillingMultiplierNumber,
   supportedServiceTiers,
 } from '@openclaude/protocol/browser'
-import { AlertTriangle, Check, ChevronDown, ChevronRight, Lock, Users } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, ChevronRight, Lock } from 'lucide-react'
 import { type CSSProperties, type ReactNode, useEffect, useState } from 'react'
 import type { AdvisorModelOption, CollabMode } from '../lib/collaborationConfig'
 import {
@@ -58,7 +58,7 @@ import {
   Sheet,
   useConfirm,
 } from './ui'
-import { AtelierIcon } from './ui/AtelierIcons'
+import { SolarIcon } from './ui/SolarIcons'
 import { ModelFamilyIcon, type ModelFamilyKind, detectModelFamily } from './ui/ModelFamilyIcons'
 import { isAntigravityModelForUi } from './chat/swarmDetect'
 
@@ -546,7 +546,7 @@ export function ModelSelectorPanel({
                   active && swarmMode ? 'text-accent' : 'text-accent/75',
                 )}
               >
-                <AtelierIcon name="swarm" size={12} className="shrink-0" />
+                <SolarIcon name="swarm" size={13} />
               </span>
             )}
             <CostMark model={m} />
@@ -951,7 +951,7 @@ export function ModelSelectorPanel({
                       data-testid="model-picker-sheet-swarm-tag"
                       className="model-picker-tag-accent inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-px text-micro font-medium leading-tight"
                     >
-                      <AtelierIcon name="swarm" size={10} className="shrink-0" />
+                      <SolarIcon name="swarm" size={11} tone="inherit" />
                       <span>蜂群</span>
                     </span>
                   )}
@@ -960,7 +960,7 @@ export function ModelSelectorPanel({
                       data-testid="model-picker-sheet-collab-tag"
                       className="model-picker-tag-accent inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-px text-micro font-medium leading-tight"
                     >
-                      <Users size={10} className="shrink-0" />
+                      <SolarIcon name="team" size={11} tone="inherit" />
                       <span>团队</span>
                     </span>
                   )}
@@ -969,7 +969,7 @@ export function ModelSelectorPanel({
                       data-testid="model-picker-sheet-collab-tag"
                       className="model-picker-tag-info inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-px text-micro font-medium leading-tight"
                     >
-                      <AtelierIcon name="shield" size={10} className="shrink-0" />
+                      <SolarIcon name="advisor" size={11} tone="inherit" />
                       <span>顾问</span>
                     </span>
                   )}

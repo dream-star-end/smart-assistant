@@ -31,7 +31,7 @@ import type { SwarmWakeDelivery } from "../../lib/api/wave4Api";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { Badge, Button, IconButton, Spinner, useToast } from "../ui";
-import { AtelierIcon } from "../ui/AtelierIcons";
+import { SolarIcon } from "../ui/SolarIcons";
 import { PostRow, RosterMemberRow } from "./SwarmBoardRows";
 import { scrollContainerTo, snapScrollToBottomOnce } from "./stickToBottom";
 import { SwarmCommandBar } from "./SwarmCommandBar";
@@ -532,7 +532,7 @@ export function SwarmBoardDrawer({
               data-testid="swarm-drawer-icon"
               className={cn("oc-icon-badge relative size-7 shrink-0 rounded-xl sm:size-8", drawerIconBadgeClass(active, snapshot.phase))}
             >
-              <AtelierIcon name="swarm" size={16} />
+              <SolarIcon name="swarm" size={16} tone="inherit" />
             </span>
 
             <div className="min-w-0 flex-1">
@@ -1002,7 +1002,7 @@ export function SwarmBoardDrawer({
                   {filteredPosts.length === 0 ? (
                     <div className="flex h-48 flex-col items-center justify-center gap-2 text-center">
                       <span className="oc-icon-badge oc-icon-badge-accent flex size-10 items-center justify-center rounded-2xl">
-                        <AtelierIcon name="swarm" size={20} />
+                        <SolarIcon name="swarm" size={20} tone="inherit" />
                       </span>
                       <p className="text-body font-medium text-fg">
                         {mergedPosts.length === 0

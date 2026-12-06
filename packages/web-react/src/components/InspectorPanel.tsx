@@ -93,7 +93,7 @@ import { resolveToolStatus } from "./tool/status";
 import { toneTileClass } from "./tool/tone";
 import { Badge, IconButton, Skeleton, Spinner, StatusPill, Tabs } from "./ui";
 import { LazyBoundary } from "./ChunkErrorBoundary";
-import { AtelierIcon } from "./ui/AtelierIcons";
+import { SolarIcon } from "./ui/SolarIcons";
 import { AtelierLazyIcon } from "./ui/AtelierLazyIcons";
 import { WorkbenchSheetContext } from "./chat/WorkbenchBottomBar";
 
@@ -906,7 +906,7 @@ export function InspectorPanelContent({
             value: "plan" as const,
             label: (
               <span className="inline-flex items-center gap-1.5">
-                <AtelierIcon name="tasks" size={14} />
+                <SolarIcon name="tasks" size={14} />
                 <span>计划</span>
               </span>
             ),

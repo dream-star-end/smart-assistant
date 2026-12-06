@@ -7,7 +7,7 @@ import {
   normalizeServiceTierForModel,
   serviceTierBillingMultiplierNumber,
 } from '@openclaude/protocol/browser'
-import { AlertTriangle, ChevronDown, Loader2, Users } from 'lucide-react'
+import { AlertTriangle, ChevronDown, Loader2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useShortViewport, useViewportClass } from '../hooks/useMdViewport'
 import type { AdvisorModelOption, CollabMode } from '../lib/collaborationConfig'
@@ -27,6 +27,7 @@ import { LazyModelSelectorPanel, preloadModelSelectorPanel } from './lazyModelSe
 import { EFFORT_OPTIONS } from './settings/effortOptions'
 import { Badge, DropdownMenu, DropdownMenuTrigger } from './ui'
 import { AtelierIcon } from './ui/AtelierIcons'
+import { SolarIcon } from './ui/SolarIcons'
 
 export { preloadModelSelectorPanel }
 
@@ -373,13 +374,15 @@ export function ModelSelector({
           className="relative inline-flex shrink-0 items-center justify-center"
           data-testid="model-trigger-swarm-icon"
         >
-          <AtelierIcon name="swarm" size={14} className="shrink-0 text-accent" />
+          <SolarIcon name="swarm" size={15} />
         </span>
       ) : teamActive && !selectedDegraded ? (
-        <Users size={14} strokeWidth={1.75} className="shrink-0 text-accent" data-testid="model-trigger-collab-icon" />
+        <span className="relative inline-flex shrink-0 items-center justify-center" data-testid="model-trigger-collab-icon">
+          <SolarIcon name="team" size={15} />
+        </span>
       ) : advisorActive && !selectedDegraded ? (
         <span className="relative inline-flex shrink-0 items-center justify-center" data-testid="model-trigger-collab-icon">
-          <AtelierIcon name="shield" size={14} className="shrink-0 text-accent" />
+          <SolarIcon name="advisor" size={15} />
         </span>
       ) : !selectedDegraded ? (
         <AtelierIcon name="sparkles" size={14} className="hidden shrink-0 text-accent/85 sm:block" />

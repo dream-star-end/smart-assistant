@@ -77,7 +77,7 @@ import {
   IconButton,
   StatusPill,
 } from "./ui";
-import { AtelierIcon } from "./ui/AtelierIcons";
+import { SolarIcon } from "./ui/SolarIcons";
 
 /** 多选批量条只在进入多选后出现，懒加载，不进首屏（UI-1 用它抵掉本片首屏增量）。 */
 const BatchBar = lazy(() => import("./sidebar/BatchBar").then((m) => ({ default: m.BatchBar })));
@@ -1055,7 +1055,7 @@ export const Sidebar = memo(function Sidebar({
             className="flex h-full flex-col items-center justify-center gap-3 px-4 text-center"
           >
             <span className="oc-icon-badge oc-icon-badge-accent size-10 rounded-xl">
-              <AtelierIcon name="newChat" size={18} />
+              <SolarIcon name="newChat" size={20} />
             </span>
             <div className="flex flex-col gap-1">
               <span className="text-body font-semibold text-fg">{item.text}</span>

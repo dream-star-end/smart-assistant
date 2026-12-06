@@ -24,6 +24,7 @@ import {
   type SessionMuseJobItem,
 } from "../../lib/chat/sessionBackgroundTasks";
 import { AtelierIcon } from "../ui/AtelierIcons";
+import { SolarIcon } from "../ui/SolarIcons";
 import {
   PinnedDelegateTrackerLazy,
   PinnedSwarmDock,
@@ -498,7 +499,7 @@ export default function LiveAgentCapsule({
   const renderPrimaryIcon = () => {
     switch (primaryKind) {
       case "swarm":
-        return <AtelierIcon name="swarm" size={12} className="oc-live-capsule-icon" />;
+        return <SolarIcon name="swarm" size={12} tone="inherit" className="oc-live-capsule-icon" />;
       case "delegate":
         return <AtelierIcon name="agent" size={12} className="oc-live-capsule-icon" />;
       case "bg_cmd":

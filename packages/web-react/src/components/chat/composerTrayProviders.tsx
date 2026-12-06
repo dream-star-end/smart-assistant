@@ -1,6 +1,7 @@
 import type { SwarmSnapshot } from "@openclaude/protocol/browser";
-import { Loader2, Network, ShieldCheck, Users } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import type { AdvisorModelOption, CollabMode } from "../../lib/collaborationConfig";
+import { SolarIcon } from "../ui/SolarIcons";
 import {
   COMPOSER_TRAY_PRIORITY,
   type ComposerTrayItem,
@@ -67,7 +68,7 @@ function buildRunningSwarmTrayItem(
     id: "swarm-mode",
     priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE + 10,
     tone: "accent",
-    icon: <Network size={13} strokeWidth={1.75} aria-hidden />,
+    icon: <SolarIcon name="swarm" size={14} />,
     label: "蜂群协作中",
     detail,
     action: onOpenSwarmBoard
@@ -97,7 +98,7 @@ export function buildSwarmTrayItem(input: SwarmTrayInput): ComposerTrayItem | nu
     id: "swarm-mode",
     priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE,
     tone: "accent",
-    icon: <Network size={13} strokeWidth={1.75} aria-hidden />,
+    icon: <SolarIcon name="swarm" size={14} />,
     label: "蜂群模式",
     detail: "多成员并行协作",
     action: input.onOpenPlaybooks
@@ -136,7 +137,7 @@ export function buildCollabTrayItem(input: CollabTrayInput): ComposerTrayItem | 
       id: "swarm-mode",
       priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE,
       tone: "accent",
-      icon: <Network size={13} strokeWidth={1.75} aria-hidden />,
+      icon: <SolarIcon name="swarm" size={14} />,
       label: "蜂群模式",
       detail: "多成员并行协作",
       action: input.onOpenPlaybooks
@@ -156,7 +157,7 @@ export function buildCollabTrayItem(input: CollabTrayInput): ComposerTrayItem | 
       id: "collab-mode",
       priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE - 2,
       tone: "accent",
-      icon: <Users size={13} strokeWidth={1.75} aria-hidden />,
+      icon: <SolarIcon name="team" size={14} />,
       label: "团队模式",
       detail: "当前模型任队长，多专家协同",
       onDismiss: input.onExitCollabMode,
@@ -172,7 +173,7 @@ export function buildCollabTrayItem(input: CollabTrayInput): ComposerTrayItem | 
       id: "collab-mode",
       priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE - 2,
       tone: "info",
-      icon: <ShieldCheck size={13} strokeWidth={1.75} aria-hidden />,
+      icon: <SolarIcon name="advisor" size={14} />,
       label: "顾问模式",
       detail: advisorLabel || "主模型不变，附带顾问建议",
       onDismiss: input.onExitCollabMode,

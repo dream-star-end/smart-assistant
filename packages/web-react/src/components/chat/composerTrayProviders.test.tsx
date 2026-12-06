@@ -1,5 +1,6 @@
 import type { SwarmMemberSnapshot, SwarmSnapshot } from "@openclaude/protocol/browser";
-import { describe, expect, test, vi } from "vitest";
+import { cleanup, render } from "@testing-library/react";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type { AdvisorModelOption } from "../../lib/collaborationConfig";
 import { COMPOSER_TRAY_PRIORITY } from "./composerTray";
 import {
@@ -335,5 +336,29 @@ describe("buildContextCareTrayItem", () => {
 
     item?.onClick?.();
     expect(onOpenContextHealth).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("OCV5-1086 composerTrayProviders Solar icons", () => {
+  afterEach(cleanup);
+
+  test("renders SolarIcon for swarm, team, and advisor trays", () => {
+    const swarmItem = buildCollabTrayItem({ demo: false, collabMode: "swarm", swarmSupported: true });
+    const teamItem = buildCollabTrayItem({ demo: false, collabMode: "team" });
+    const advisorItem = buildCollabTrayItem({ demo: false, collabMode: "advisor", advisorModel: "gpt-6.2-astra" });
+
+    for (const [item, expected] of [
+      [swarmItem, "swarm"],
+      [teamItem, "team"],
+      [advisorItem, "advisor"],
+    ] as const) {
+      expect(item?.icon).toBeTruthy();
+      const { container, unmount } = render(<>{item?.icon}</>);
+      const svg = container.querySelector(`svg[data-solar-icon="${expected}"]`);
+      expect(svg).not.toBeNull();
+      expect(svg?.classList.contains("oc-solar-icon")).toBe(true);
+      expect(svg?.classList.contains(`oc-solar-${expected}`)).toBe(true);
+      unmount();
+    }
   });
 });

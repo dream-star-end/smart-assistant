@@ -25,6 +25,7 @@ import { toolChangedFileCount } from "./workPane";
 import { ProcessStages } from "./lazyProcessStages";
 import { QUIET_TAIL_MS, RUNNING_META_MS, formatElapsed, swarmGapStatus, isSwarmWaitTool, type ProcessLiveStatus } from "./processWaitStatus";
 import type { PhaseKind } from "./phaseTimeline";
+import { ProcessShellSolarIcon } from "./ProcessShellSolarIcon";
 
 // 展开时间轴与阶段时间线懒块只从外壳拿这些符号。懒块若直接 import cards / meta / status,
 // rolldown 会把它们和 api+protocol 重新并进首屏 styles 块。
@@ -967,24 +968,23 @@ function stepLiveStatus(messages: readonly ChatMessage[]): ProcessLiveStatus {
 // 点开才看输出。「正在做什么」由外壳标题(动作 + 计时)和当前段节点的运行光晕表达。
 // 状态色只给运行中 / 未成功 / 受阻。
 
-/** 运行中的外壳标志:Manus 2.0 澄澈蓝 9px 光珠;结束后是状态表里这一结局的安静图标(勾 / 停止块 / 叹号)。 */
+/** 运行中的外壳标志:Solar 柔彩双色运行态图标(带柔和呼吸动效);结束后是对应结局的 Solar 柔彩双色状态图标(完成 / 已停止 / 失败)。 */
 function ShellGlyph({ active, outcome }: { active: boolean; outcome: "done" | "stopped" | "failed" }) {
   if (active) {
     return (
       <span aria-hidden data-testid="process-glyph-live" className="flex size-5 shrink-0 items-center justify-center">
-        <span className="oc-manus-orb" aria-hidden="true" />
+        <ProcessShellSolarIcon name="running" size={16} />
       </span>
     );
   }
-  const { icon: Icon, filled } = STATUS[outcome];
   return (
     <span
       aria-hidden
       data-testid="process-glyph-done"
       data-outcome={outcome}
-      className="flex size-5 shrink-0 items-center justify-center text-faint"
+      className="flex size-5 shrink-0 items-center justify-center"
     >
-      {Icon ? <Icon size={14} strokeWidth={1.75} fill={filled ? "currentColor" : "none"} /> : null}
+      <ProcessShellSolarIcon name={outcome} size={16} />
     </span>
   );
 }

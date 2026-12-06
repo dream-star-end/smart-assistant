@@ -485,4 +485,40 @@ describe("ComposerPlusMenu (OCV5-997 术语统一 / 暗色浮层 / 二级面板�
     fireEvent.click(await screen.findByTestId("composer-menu-open-experts"));
     expect(onOpenExperts).toHaveBeenCalledTimes(1);
   });
+
+  test("OCV5-1086: 一级菜单 8 个高频入口统一渲染 Solar 双色图标", () => {
+    render(
+      <ComposerPlusMenu
+        open
+        onOpenChange={() => {}}
+        canGoal
+        visibleGoal={null}
+        onOpenGoal={() => {}}
+        hasSwarmPlaybooks
+        onOpenSwarmPlaybooks={() => {}}
+        onSelectSkill={() => {}}
+        onSelectPlugin={() => {}}
+        onSelectExpert={() => {}}
+        onSelectRecentSession={() => {}}
+        onSelectLibraryFile={() => {}}
+        onToggleWebsiteMode={() => {}}
+      />,
+    );
+
+    const expected: Array<[testId: string, icon: string]> = [
+      ["composer-menu-skills", "skills"],
+      ["composer-menu-plugins", "plugins"],
+      ["composer-menu-experts", "experts"],
+      ["composer-menu-recent-tasks", "recent"],
+      ["composer-menu-library", "library"],
+      ["composer-menu-website-mode", "sites"],
+      ["composer-menu-goal", "goal"],
+      ["composer-menu-swarm-playbooks", "swarm"],
+    ];
+    for (const [testId, icon] of expected) {
+      const svg = screen.getByTestId(testId).querySelector(`svg[data-solar-icon="${icon}"]`);
+      expect(svg).not.toBeNull();
+      expect(svg).toHaveClass("oc-solar-icon", `oc-solar-${icon}`);
+    }
+  });
 });

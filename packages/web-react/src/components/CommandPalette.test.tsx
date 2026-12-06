@@ -551,4 +551,37 @@ describe("CommandPalette", () => {
     type(input, ">library");
     expect(keys()).toEqual(["action:open-library"]);
   });
+
+  it("OCV5-1086: P0 命令动作与站点/智能体行统一渲染 Solar 双色图标", () => {
+    const { input } = setup({
+      onOpenLibrary: vi.fn(),
+      onOpenBoard: vi.fn(),
+      onOpenSites: vi.fn(),
+      onOpenExperts: vi.fn(),
+      onOpenManage: vi.fn(),
+      onOpenQuickAsk: vi.fn(),
+      onTogglePane: vi.fn(),
+      onToggleSwarm: vi.fn(),
+      onOpenGoal: vi.fn(),
+      sites: [{ id: "st-demo", slug: "demo-site", title: "示例站点", visibility: "public" }],
+      agents: [{ id: "coder", name: "代码专家" }],
+      onSelectAgent: vi.fn(),
+    });
+
+    type(input, ">资料库");
+    const libRow = screen.getByRole("option", { name: /打开资料库/ });
+    expect(libRow.querySelector('svg[data-solar-icon="library"]')).toHaveClass("oc-solar-library");
+
+    type(input, ">蜂群");
+    const swarmRow = screen.getByRole("option", { name: /蜂群/ });
+    expect(swarmRow.querySelector('svg[data-solar-icon="swarm"]')).toHaveClass("oc-solar-swarm");
+
+    type(input, "示例站点");
+    const siteRow = document.querySelector('[data-palette-key="site:demo-site"]');
+    expect(siteRow?.querySelector('svg[data-solar-icon="sites"]')).toHaveClass("oc-solar-sites");
+
+    type(input, "@代码");
+    const agentRow = screen.getByRole("option", { name: /代码专家/ });
+    expect(agentRow.querySelector('svg[data-solar-icon="experts"]')).toHaveClass("oc-solar-experts");
+  });
 });

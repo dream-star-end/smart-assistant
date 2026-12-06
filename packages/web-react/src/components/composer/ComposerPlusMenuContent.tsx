@@ -3,15 +3,8 @@ import {
   ArrowLeft,
   Check,
   ChevronRight,
-  FolderOpen,
-  Globe,
-  History,
   Loader2,
-  Puzzle,
   Search,
-  Sparkles,
-  Target,
-  Users,
 } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -44,7 +37,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
 } from "../ui";
-import { AtelierIcon } from "../ui/AtelierIcons";
+import { SolarIcon } from "../ui/SolarIcons";
 
 const ComposerPlusAsyncPanelsLazy = lazy(() => import("./ComposerPlusAsyncPanels"));
 
@@ -321,7 +314,7 @@ export function ComposerPlusMenuContent({
                 }}
                 className="gap-2.5 rounded-lg px-2.5 py-2"
               >
-                <Sparkles size={15} strokeWidth={1.65} aria-hidden className="shrink-0 text-muted" />
+                <SolarIcon name="skills" size={16} />
                 <span className="flex-1 font-medium">使用技能</span>
                 {selectedSkillNames && selectedSkillNames.size > 0 && (
                   <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-medium text-accent">
@@ -341,7 +334,7 @@ export function ComposerPlusMenuContent({
                 }}
                 className="gap-2.5 rounded-lg px-2.5 py-2"
               >
-                <Puzzle size={15} strokeWidth={1.65} aria-hidden className="shrink-0 text-muted" />
+                <SolarIcon name="plugins" size={16} />
                 <span className="flex-1 font-medium">使用插件</span>
                 {selectedPluginIds && selectedPluginIds.size > 0 ? (
                   <span
@@ -371,7 +364,7 @@ export function ComposerPlusMenuContent({
                 }}
                 className="gap-2.5 rounded-lg px-2.5 py-2"
               >
-                <Users size={15} strokeWidth={1.65} aria-hidden className="shrink-0 text-muted" />
+                <SolarIcon name="experts" size={16} />
                 <span className="flex-1 font-medium">使用专家</span>
                 {activeExpertName && (
                   <span
@@ -394,7 +387,7 @@ export function ComposerPlusMenuContent({
                 }}
                 className="gap-2.5 rounded-lg px-2.5 py-2"
               >
-                <History size={15} strokeWidth={1.65} aria-hidden className="shrink-0 text-muted" />
+                <SolarIcon name="recent" size={16} />
                 <span className="flex-1 font-medium">最近会话</span>
                 {selectedTaskIds && selectedTaskIds.size > 0 && (
                   <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-medium text-accent">
@@ -414,7 +407,7 @@ export function ComposerPlusMenuContent({
                 }}
                 className="gap-2.5 rounded-lg px-2.5 py-2"
               >
-                <FolderOpen size={15} strokeWidth={1.65} aria-hidden className="shrink-0 text-muted" />
+                <SolarIcon name="library" size={16} />
                 <span className="flex-1 font-medium">资料库文件</span>
                 {selectedLibraryIds && selectedLibraryIds.size > 0 && (
                   <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-medium text-accent">
@@ -442,12 +435,7 @@ export function ComposerPlusMenuContent({
                 }}
                 className="gap-2.5 rounded-lg px-2.5 py-2"
               >
-                <Globe
-                  size={15}
-                  strokeWidth={1.65}
-                  aria-hidden
-                  className={cn("shrink-0", websiteMode ? "text-info" : "text-muted")}
-                />
+                <SolarIcon name="sites" size={16} />
                 <span className="flex-1 font-medium">网站构建模式</span>
                 {websiteMode && (
                   <Check size={14} strokeWidth={2} aria-hidden className="shrink-0 text-info" />
@@ -462,17 +450,20 @@ export function ComposerPlusMenuContent({
                 onSelect={() => handoffToOverlay(onOpenGoal)}
                 className="gap-2.5 rounded-lg px-2.5 py-2"
               >
-                <Target
-                  size={15}
-                  strokeWidth={1.65}
-                  aria-hidden
+                <SolarIcon
+                  name="goal"
+                  size={16}
+                  tone={
+                    (visibleGoal && goalNearBudget(visibleGoal)) || (!visibleGoal && goalDraftArmed)
+                      ? "inherit"
+                      : "semantic"
+                  }
                   className={cn(
-                    "shrink-0",
                     visibleGoal && goalNearBudget(visibleGoal)
                       ? "text-warning"
                       : !visibleGoal && goalDraftArmed
                         ? "text-accent"
-                        : "text-muted",
+                        : undefined,
                   )}
                 />
                 <span className="flex-1 font-medium">{visibleGoal ? "修改会话目标" : "会话目标"}</span>
@@ -497,9 +488,7 @@ export function ComposerPlusMenuContent({
                 onSelect={() => handoffToOverlay(() => onOpenSwarmPlaybooks?.())}
                 className="gap-2.5 rounded-lg px-2.5 py-2"
               >
-                <span aria-hidden className="inline-flex shrink-0 items-center text-muted">
-                  <AtelierIcon name="swarm" size={15} />
-                </span>
+                <SolarIcon name="swarm" size={16} />
                 <span className="flex-1 font-medium">蜂群剧本模板</span>
               </DropdownMenuItem>
             )}
@@ -693,11 +682,11 @@ export function ComposerPlusMenuContent({
                       }}
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-hover focus-visible:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                     >
-                      <History
+                      <SolarIcon
+                        name="recent"
                         size={14}
-                        strokeWidth={1.65}
-                        aria-hidden
-                        className={cn("shrink-0", active ? "text-accent" : "text-muted")}
+                        tone={active ? "inherit" : "semantic"}
+                        className={active ? "text-accent" : undefined}
                       />
                       <span className="min-w-0 flex-1 truncate text-body font-medium text-fg">
                         {sess.title || "未命名会话"}

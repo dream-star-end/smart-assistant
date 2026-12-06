@@ -518,4 +518,39 @@ describe("ChatHeader compact navigation (INC-20260908-CHAT-NAVIGATION / OCV5-106
     expect(row).not.toHaveClass("rounded-xl");
     expect(screen.queryByTestId("chat-agent-chip")).toBeNull();
   });
+
+  it("OCV5-1086: 顶栏订阅、快问、工作台与顾问/团队胶囊统一渲染 Solar 双色图标", () => {
+    renderHeader({
+      onOpenSubscription: vi.fn(),
+      subscriptionSummary: { paid: true, planName: "Pro" },
+      onToggleQuickAsk: vi.fn(),
+      quickAskOpen: false,
+      onTogglePane: vi.fn(),
+      paneOpen: true,
+      advisorModeActive: true,
+      teamModeActive: true,
+    });
+
+    const subIcon = screen.getByTestId("header-subscription-btn").querySelector("svg[data-solar-icon='subscription']");
+    expect(subIcon).toHaveClass("oc-solar-icon", "oc-solar-subscription");
+
+    const quickAskIcon = screen.getByTestId("quick-ask-toggle").querySelector("svg[data-solar-icon='quickAsk']");
+    expect(quickAskIcon).toHaveClass("oc-solar-icon", "oc-solar-quickAsk");
+
+    const workbenchIcon = screen.getByTestId("detail-pane-toggle").querySelector("svg[data-solar-icon='workbench']");
+    expect(workbenchIcon).toHaveClass("oc-solar-icon");
+    expect(workbenchIcon).not.toHaveClass("oc-solar-workbench");
+
+    const advisorIcon = screen
+      .getByRole("button", { name: "顾问模式已开启" })
+      .querySelector("svg[data-solar-icon='advisor']");
+    expect(advisorIcon).toHaveClass("oc-solar-icon");
+    expect(advisorIcon).not.toHaveClass("oc-solar-advisor");
+
+    const teamIcon = screen
+      .getByRole("button", { name: "团队模式已开启" })
+      .querySelector("svg[data-solar-icon='team']");
+    expect(teamIcon).toHaveClass("oc-solar-icon");
+    expect(teamIcon).not.toHaveClass("oc-solar-team");
+  });
 });

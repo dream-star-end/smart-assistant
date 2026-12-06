@@ -6,17 +6,14 @@ import {
   FileText,
   Folder,
   FolderInput,
-  FolderOpen,
   Gauge,
   House,
   MessageSquare,
   Minimize2,
   Moon,
-  Plug,
   Plus,
   Search,
   Share2,
-  Target,
 } from "lucide-react";
 import {
   type CSSProperties,
@@ -60,9 +57,9 @@ import {
 import "./palette/paletteUpgrade.css";
 import { HighlightedText } from "./sidebar/highlight";
 import { Badge, StatusPill, useToast } from "./ui";
-import { AtelierIcon } from "./ui/AtelierIcons";
 import { AtelierLazyIcon } from "./ui/AtelierLazyIcons";
 import { ModelFamilyIcon } from "./ui/ModelFamilyIcons";
+import { SolarIcon, type SolarIconName } from "./ui/SolarIcons";
 
 export const PALETTE_SEARCH_DEBOUNCE_MS = 200;
 const ASSET_SEARCH_LIMIT = 20;
@@ -697,16 +694,21 @@ function ProjectDot({ color }: { color?: string | null }) {
   return <span aria-hidden className={cn("inline-block size-2 shrink-0 rounded-full", cls)} />;
 }
 
-const ATELIER_ICON_BY_ACTION: Partial<Record<PaletteActionId, "tasks" | "sites" | "skills" | "sparkles" | "workbench" | "swarm" | "agent">> = {
+const SOLAR_ICON_BY_ACTION: Partial<Record<PaletteActionId, SolarIconName>> = {
+  "new-session": "newChat",
+  "new-in-project": "newChat",
+  "open-library": "library",
   "open-board": "tasks",
-  "open-sites": "sites",
-  "open-experts": "agent",
+  "open-connectors": "plugins",
   "open-skills": "skills",
-  "open-quick-ask": "sparkles",
+  "open-sites": "sites",
+  "open-experts": "experts",
+  "switch-agent": "experts",
+  "open-quick-ask": "quickAsk",
   "toggle-pane": "workbench",
   "toggle-swarm": "swarm",
   "open-swarm-board": "swarm",
-  "switch-agent": "agent",
+  "open-goal": "goal",
 };
 
 function when(at: number | undefined): string {
@@ -714,25 +716,22 @@ function when(at: number | undefined): string {
 }
 
 function renderActionIcon(id: PaletteActionId): ReactNode {
-  const atelier = ATELIER_ICON_BY_ACTION[id];
-  if (atelier) return <AtelierIcon name={atelier} size={15} />;
+  const solar = SOLAR_ICON_BY_ACTION[id];
+  if (solar) return <SolarIcon name={solar} size={16} />;
   switch (id) {
     case "new-project": return <Plus size={14} strokeWidth={1.75} />;
     case "move-session": return <FolderInput size={14} strokeWidth={1.75} />;
     case "open-home": return <House size={14} strokeWidth={1.75} />;
-    case "open-library": return <FolderOpen size={14} strokeWidth={1.75} />;
     case "open-memory": return <AtelierLazyIcon name="memory" size={15} />;
     case "open-cron": return <AtelierLazyIcon name="cron" size={15} />;
-    case "open-connectors": return <Plug size={14} strokeWidth={1.75} />;
     case "open-settings": return <AtelierLazyIcon name="settings" size={15} />;
     case "toggle-theme": return <Moon size={14} strokeWidth={1.75} />;
-    case "open-goal": return <Target size={14} strokeWidth={1.75} />;
     case "find-in-session": return <Search size={14} strokeWidth={1.75} />;
     case "share-session": return <Share2 size={14} strokeWidth={1.75} />;
     case "open-inbox": return <Bell size={14} strokeWidth={1.75} />;
     case "compact-session": return <Minimize2 size={14} strokeWidth={1.75} />;
     case "context-health": return <Gauge size={14} strokeWidth={1.75} />;
-    default: return <AtelierIcon name="newChat" size={15} />;
+    default: return <SolarIcon name="newChat" size={16} />;
   }
 }
 
@@ -883,7 +882,7 @@ function PaletteRow({
     case "site":
       lead = (
         <span aria-hidden className="oc-icon-badge oc-icon-badge-info size-7 rounded-sm">
-          <AtelierIcon name="sites" size={15} />
+          <SolarIcon name="sites" size={16} />
         </span>
       );
       body = (
@@ -955,7 +954,7 @@ function PaletteRow({
             item.isCurrent ? "oc-icon-badge-success" : "oc-icon-badge-accent",
           )}
         >
-          <AtelierIcon name="agent" size={15} />
+          <SolarIcon name="experts" size={16} />
         </span>
       );
       body = (

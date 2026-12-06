@@ -13,7 +13,7 @@ import {
 } from "../../lib/productCapabilities";
 import { TASKBOARD_ENABLED } from "../../lib/taskboardFeature";
 import { cn } from "../../lib/utils";
-import { AtelierIcon } from "../ui/AtelierIcons";
+import { SolarIcon } from "../ui/SolarIcons";
 import { Badge, Button } from "../ui";
 import {
   GUIDE_BASICS_STORAGE_KEY,
@@ -190,7 +190,7 @@ export function PracticalGuideView({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="oc-icon-badge oc-icon-badge-accent size-8 rounded-lg">
-                    <AtelierIcon name={item.icon} size={16} />
+                    <SolarIcon name={item.icon} size={16} />
                   </span>
                   <span className="font-mono text-caption tabular-nums text-faint">
                     0{idx + 1}

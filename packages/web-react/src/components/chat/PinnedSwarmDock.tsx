@@ -8,7 +8,7 @@ import { ArrowUpRight, MessageSquare } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { altKeyLabel } from "../ChatHeader";
 import { Badge, StatusPill } from "../ui";
-import { AtelierIcon } from "../ui/AtelierIcons";
+import { SolarIcon } from "../ui/SolarIcons";
 import "./liveActivity.css";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import {
@@ -51,7 +51,7 @@ export function PinnedSwarmDock({
           className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:rounded-lg"
         >
           <span className="oc-icon-badge oc-icon-badge-accent relative size-6 shrink-0 rounded-md">
-            <AtelierIcon name="swarm" size={14} />
+            <SolarIcon name="swarm" size={14} tone="inherit" />
           </span>
 
           <div className="min-w-0 flex-1 overflow-hidden">

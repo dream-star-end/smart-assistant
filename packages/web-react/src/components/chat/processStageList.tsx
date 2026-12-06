@@ -6,25 +6,7 @@ import { mcpOpName, normalizeSingleUnderscoreMcp } from "./processToolName";
  * 这一块只在外壳打开后才需要,按需加载,不进 index.html 的静态闭包
  * (first-screen-budget)。
  */
-import {
-  Bot,
-  Brain,
-  ChevronRight,
-  Circle,
-  FileText,
-  ListChecks,
-  ListTodo,
-  type LucideIcon,
-  MessageCircleQuestion,
-  Pencil,
-  Search,
-  ShieldCheck,
-  Target,
-  Terminal,
-  TriangleAlert,
-  Users,
-  Wrench,
-} from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { isServerAuthoredRow, type ChatMessage } from "../../lib/chat/model";
 import { agentTerminalStatus } from "../../lib/chat/render";
@@ -58,6 +40,11 @@ import {
   type ProcessSection,
   type ToolInput,
 } from "./ProcessDisclosure";
+import {
+  ProcessSolarIcon,
+  resolveToolSolarKind,
+  type ProcessSolarIconName,
+} from "./ProcessSolarIcons";
 import { classifyMessagePhase } from "./phaseTimeline";
 import "./phaseTimeline.css";
 
@@ -195,70 +182,93 @@ export function extractStepSubtitle(
 // 状态色只给运行中 / 未成功 / 受阻。
 type NodeTone = "live" | "warning" | "idle";
 
-const KIND_ICON: Record<string, LucideIcon> = {
-  命令: Terminal,
-  读取: FileText,
-  编辑: Pencil,
-  搜索: Search,
-  工具: Wrench,
-  思考: Brain,
-  计划: ListTodo,
-  目标: Target,
-  子任务: Bot,
-  问答: MessageCircleQuestion,
-  授权: ShieldCheck,
-  计划确认: ListChecks,
+const KIND_ICON: Record<string, ProcessSolarIconName> = {
+  命令: "command",
+  读取: "read",
+  编辑: "edit",
+  搜索: "search",
+  工具: "tool",
+  思考: "thinking",
+  计划: "plan",
+  目标: "goal",
+  子任务: "subtask",
+  问答: "question",
+  授权: "permission",
+  计划确认: "plan",
 };
 
 function firstCounted(messages: readonly ChatMessage[]): ChatMessage | undefined {
   return messages.find((message) => !isClearedGoalRecord(message) && countLabel(message));
 }
 
-/** 时间轴节点:图标跟着步骤种类走,颜色只跟状态走(运行中 / 未成功 / 受阻)。 */
-function stepNode(messages: readonly ChatMessage[], live: boolean): { Icon: LucideIcon; tone: NodeTone } {
+function messageSolarKind(message: ChatMessage): ProcessSolarIconName {
+  if (message.role === "tool") {
+    try {
+      const display = normalizeToolForDisplay(message);
+      const normalizedName = normalizeSingleUnderscoreMcp(display.name);
+      const meta = resolveToolMeta(normalizedName, display.input);
+      return resolveToolSolarKind(normalizedName, display.input, meta.label);
+    } catch {
+      return "tool";
+    }
+  }
+  if (message.role === "permission") {
+    return message.toolName === "AskUserQuestion" ? "question" : "permission";
+  }
+  if (isErroredAssistant(message)) return "warning";
+  if (message.role === "agent-group" || message.role === "delegate-progress") return "subtask";
+  if (message.role === "thinking") return "thinking";
+  return KIND_ICON[countLabel(message)] ?? "tool";
+}
+
+/** 时间轴节点:图标与柔彩语义双色跟着步骤种类走，运行态叠加呼吸动效，告警态用 warning 图标。 */
+function stepNode(messages: readonly ChatMessage[], live: boolean): { kind: ProcessSolarIconName; tone: NodeTone } {
   const head = firstCounted(messages) ?? messages[0];
-  if (!head) return { Icon: Circle, tone: "idle" };
+  if (!head) return { kind: "tool", tone: "idle" };
   if (head.role === "tool") {
     try {
       const display = normalizeToolForDisplay(head);
-      const meta = resolveToolMeta(normalizeSingleUnderscoreMcp(display.name), display.input);
+      const normalizedName = normalizeSingleUnderscoreMcp(display.name);
+      const meta = resolveToolMeta(normalizedName, display.input);
       const status = resolveToolStatus(display);
-      // OCV5-313: 过程里的单步未成功 / 受阻是正常工作流的一部分,节点不染红/黄,与其他步骤同色。
+      // OCV5-313: 过程里的单步未成功 / 受阻是正常工作流的一部分,节点不染红/黄,保持工具语义柔彩。
       const tone: NodeTone = status.isRunning && live ? "live" : "idle";
-      return { Icon: meta.icon, tone };
+      return { kind: resolveToolSolarKind(normalizedName, display.input, meta.label), tone };
     } catch {
-      return { Icon: Wrench, tone: "idle" };
+      return { kind: "tool", tone: "idle" };
     }
   }
   if (head.role === "permission") {
-    return { Icon: head.toolName === "AskUserQuestion" ? MessageCircleQuestion : ShieldCheck, tone: "idle" };
+    return { kind: head.toolName === "AskUserQuestion" ? "question" : "permission", tone: "idle" };
   }
-  if (isErroredAssistant(head)) return { Icon: TriangleAlert, tone: "warning" };
+  if (isErroredAssistant(head)) return { kind: "warning", tone: "warning" };
   if (head.role === "agent-group" || head.role === "delegate-progress") {
     const failed = hasErrorMark(head) || head._delegateStatus === "failed" || head._delegateStatus === "timeout";
     const done = head._completed === true || head._delegateStatus === "ok";
-    return { Icon: Bot, tone: live && !done && !failed ? "live" : "idle" };
+    return { kind: "subtask", tone: live && !done && !failed ? "live" : "idle" };
   }
-  if (head.role === "thinking") return { Icon: Brain, tone: live ? "live" : "idle" };
-  const Icon = KIND_ICON[countLabel(head)] ?? Circle;
-  return { Icon, tone: "idle" };
+  if (head.role === "thinking") return { kind: "thinking", tone: live ? "live" : "idle" };
+  const kind = KIND_ICON[countLabel(head)] ?? "tool";
+  return { kind, tone: "idle" };
 }
 
 const ICON_TONE: Record<NodeTone, string> = {
   live: "oc-codex-icon-live",
-  warning: "text-warning",
-  idle: "text-faint transition-colors group-hover/step:text-muted group-hover/sum:text-muted",
+  warning: "",
+  idle: "transition-opacity",
 };
 
-function StepIcon({ Icon, tone }: { Icon: LucideIcon; tone: NodeTone }) {
+function StepIcon({ kind, tone }: { kind: ProcessSolarIconName; tone: NodeTone }) {
+  const resolvedKind: ProcessSolarIconName = tone === "warning" ? "warning" : kind;
   return (
     <i
       aria-hidden
       data-testid="process-step-node"
       data-tone={tone}
+      data-solar-step={resolvedKind}
       className={`not-italic flex size-4 shrink-0 items-center justify-center ${ICON_TONE[tone]}`}
     >
-      <Icon size={14} strokeWidth={1.75} />
+      <ProcessSolarIcon name={resolvedKind} size={15} />
     </i>
   );
 }
@@ -372,18 +382,18 @@ function groupExploreRuns<T>(
 }
 
 /** 一段的节点:段里有在跑的就是运行态;图标取段内最多的那类。未成功在摘要行右侧单独标出,不把整段染红。 */
-function groupNode(messages: readonly ChatMessage[], current: boolean): { Icon: LucideIcon; tone: NodeTone } {
-  const counts = new Map<string, number>();
+function groupNode(messages: readonly ChatMessage[], current: boolean): { kind: ProcessSolarIconName; tone: NodeTone } {
+  const counts = new Map<ProcessSolarIconName, number>();
   for (const message of messages) {
     if (isClearedGoalRecord(message)) continue;
-    const label = countLabel(message);
-    if (label) counts.set(label, (counts.get(label) ?? 0) + 1);
+    if (!countLabel(message)) continue;
+    const kind = messageSolarKind(message);
+    counts.set(kind, (counts.get(kind) ?? 0) + 1);
   }
-  const top = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
-  const Icon = KIND_ICON[top] ?? Wrench;
+  const top = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "tool";
   const last = messages.at(-1);
   const live = current && (messages.some(toolStillRunning) || last?.role === "thinking");
-  return { Icon, tone: live ? "live" : "idle" };
+  return { kind: top, tone: live ? "live" : "idle" };
 }
 
 function StageText({ message, live = false, onFirstTextPaint }: {
@@ -413,7 +423,7 @@ function StageText({ message, live = false, onFirstTextPaint }: {
 function ProcessWaitTail({ live, waitingMs }: { live: ProcessLiveStatus; waitingMs: number }) {
   return (
   <div data-testid="process-live-tail" className="oc-step-enter flex min-h-8 items-center gap-2 py-1 [@media(hover:none)]:min-h-10">
-    <StepIcon Icon={live.kind === "swarm" ? Users : Brain} tone="live" />
+    <StepIcon kind={live.kind === "swarm" ? "swarm" : "thinking"} tone="live" />
     <span data-testid="process-step-live" data-live-pending="true" className="oc-live-status-shine min-w-0 truncate text-body text-muted">{live.text}</span>
     {live.kind !== "swarm" ? (
       <span aria-hidden className="shrink-0 whitespace-nowrap text-caption tabular-nums text-faint">
@@ -528,7 +538,7 @@ export function ProcessStageList<T>({
           // 完整命令、参数与输出在点开后的「技术详情」(原卡,原样)里。
           <Fold
             testId="process-step-row"
-            icon={<StepIcon Icon={node.Icon} tone={node.tone} />}
+            icon={<StepIcon kind={node.kind} tone={node.tone} />}
             head={
               <>
                 <span
@@ -601,7 +611,7 @@ export function ProcessStageList<T>({
             <div key={entry.key} className="min-w-0">
               <Fold
                 testId="process-explore-cluster"
-                icon={<StepIcon Icon={Search} tone="idle" />}
+                icon={<StepIcon kind="search" tone="idle" />}
                 head={<span className="min-w-0 truncate text-body text-muted">{clusterLabel}</span>}
                 meta={
                   clusterTiming?.ms !== undefined ? (
@@ -623,7 +633,7 @@ export function ProcessStageList<T>({
           <div className="min-w-0">
             <Fold
               testId="process-prep"
-              icon={<StepIcon Icon={Wrench} tone="idle" />}
+              icon={<StepIcon kind="tool" tone="idle" />}
               head={<span className="min-w-0 truncate text-body text-faint">{`准备工作 ${prep.length} 步`}</span>}
               showChevron
             >
@@ -698,7 +708,7 @@ export function ProcessStageList<T>({
                     data-testid="process-detail-toggle"
                     onClick={() => setDetailOpen(section.key, !details)}
                   >
-                    <StepIcon Icon={group.Icon} tone={group.tone} />
+                    <StepIcon kind={group.kind} tone={group.tone} />
                     <span
                       data-testid="process-group-summary"
                       data-live-working={working ? "true" : "false"}

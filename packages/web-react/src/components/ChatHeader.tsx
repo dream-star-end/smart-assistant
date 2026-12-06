@@ -1,12 +1,9 @@
 import type { CursorContextTier, ServiceTier } from "@openclaude/protocol/browser";
 import {
-  Crown,
   Loader2,
-  MessageCircleQuestion,
   MoreHorizontal,
   Search,
   Share2,
-  Users,
 } from "lucide-react";
 import { memo, useState } from "react";
 import type { SubscriptionSummary } from "../hooks/useSubscriptionSummary";
@@ -29,7 +26,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "./ui";
-import { AtelierIcon } from "./ui/AtelierIcons";
+import { SolarIcon } from "./ui/SolarIcons";
 import { WorkspaceShellHeader } from "./ui/WorkspaceShellHeader";
 
 /** 快捷键修饰键按平台显示:Mac 系 ⌘,其余 Ctrl(C-24:Windows/Linux 用户此前看到的是 Mac 符号)。 */
@@ -306,7 +303,7 @@ export const ChatHeader = memo(function ChatHeader({
                   className="oc-btn-tactile oc-spring-press group flex min-h-11 min-w-9 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg min-[430px]:min-w-11 sm:min-h-8 sm:min-w-0 [@media(hover:none)]:min-h-11"
                 >
                   <span className="oc-badge-craft flex items-center gap-1 rounded-full bg-accent-soft px-1.5 py-1 text-caption font-medium leading-none text-accent transition-colors group-hover:bg-accent/15 sm:px-2.5">
-                    <AtelierIcon name="shield" size={12} className="shrink-0" />
+                    <SolarIcon name="advisor" size={13} tone="inherit" />
                     <span className="sr-only min-[430px]:not-sr-only sm:hidden">顾问</span>
                     <span className="hidden sm:inline">顾问模式</span>
                     {advisorModelLabel ? (
@@ -320,7 +317,7 @@ export const ChatHeader = memo(function ChatHeader({
               <PopoverContent>
                 <div className="flex items-start gap-2.5">
                   <span aria-hidden className="oc-icon-badge oc-icon-badge-accent mt-0.5 size-7">
-                    <AtelierIcon name="shield" size={14} />
+                    <SolarIcon name="advisor" size={15} tone="semantic" />
                   </span>
                   <div className="min-w-0 flex-1">
                     <p className="text-body font-semibold text-fg">顾问模式已开启</p>
@@ -359,7 +356,7 @@ export const ChatHeader = memo(function ChatHeader({
                   className="oc-btn-tactile oc-spring-press group flex min-h-11 min-w-9 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg min-[430px]:min-w-11 sm:min-h-8 sm:min-w-0 [@media(hover:none)]:min-h-11"
                 >
                   <span className="oc-badge-craft flex items-center gap-1 rounded-full bg-accent-soft px-1.5 py-1 text-caption font-medium leading-none text-accent transition-colors group-hover:bg-accent/15 sm:px-2.5">
-                    <Users size={12} strokeWidth={1.65} className="shrink-0" />
+                    <SolarIcon name="team" size={13} tone="inherit" />
                     <span className="sr-only min-[430px]:not-sr-only sm:hidden">团队</span>
                     <span className="hidden sm:inline">团队模式</span>
                   </span>
@@ -368,7 +365,7 @@ export const ChatHeader = memo(function ChatHeader({
               <PopoverContent>
                 <div className="flex items-start gap-2.5">
                   <span aria-hidden className="oc-icon-badge oc-icon-badge-accent mt-0.5 size-7">
-                    <Users size={14} strokeWidth={1.65} />
+                    <SolarIcon name="team" size={15} tone="semantic" />
                   </span>
                   <div className="min-w-0 flex-1">
                     <p className="text-body font-semibold text-fg">团队模式已开启</p>
@@ -414,11 +411,10 @@ export const ChatHeader = memo(function ChatHeader({
                 : "border-border/70 bg-surface/80 text-muted hover:border-border-strong hover:bg-hover hover:text-fg",
             )}
           >
-            <Crown
-              size={14}
-              strokeWidth={1.65}
-              aria-hidden
-              className={cn("shrink-0", subscriptionMeta.paid ? "text-muted" : "text-faint")}
+            <SolarIcon
+              name="subscription"
+              size={15}
+              className={cn(!subscriptionMeta.paid && "opacity-75")}
             />
             <span className="hidden max-w-[5.5rem] truncate sm:inline">
               {subscriptionMeta.chipText}
@@ -453,7 +449,7 @@ export const ChatHeader = memo(function ChatHeader({
                 {quickAskSending && !quickAskOpen ? (
                   <Loader2 size={17} strokeWidth={1.65} className="animate-spin text-accent" />
                 ) : (
-                  <MessageCircleQuestion size={17} strokeWidth={1.65} />
+                  <SolarIcon name="quickAsk" size={17} tone={quickAskOpen ? "inherit" : "semantic"} />
                 )}
               </IconButton>
             )}
@@ -473,7 +469,7 @@ export const ChatHeader = memo(function ChatHeader({
                     : "text-muted hover:bg-hover hover:text-fg",
                 )}
               >
-                <AtelierIcon name="workbench" size={17} />
+                <SolarIcon name="workbench" size={17} tone={paneOpen ? "inherit" : "semantic"} />
               </IconButton>
             )}
           </div>
@@ -505,7 +501,7 @@ export const ChatHeader = memo(function ChatHeader({
                   {quickAskSending && !quickAskOpen ? (
                     <Loader2 size={15} strokeWidth={1.65} className="shrink-0 animate-spin text-accent" />
                   ) : (
-                    <MessageCircleQuestion size={15} strokeWidth={1.65} className="shrink-0 text-muted" />
+                    <SolarIcon name="quickAsk" size={15} />
                   )}
                   <span className="flex-1">{quickAskOpen ? "收起快问小窗" : "快问小窗"}</span>
                   {quickAskSending && !quickAskOpen && (
