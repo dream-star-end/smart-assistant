@@ -1,5 +1,6 @@
 import { availablePluginSlugs, isMarketplaceArtifactAvailable as isPluginArtifactAvailable, isPluginAvailable } from '../plugins/catalogPolicy.js'
 import { isPlatformPresetPaused, pausedPlatformPresetAgentSlugs } from './seedPlatformAgents.js'
+import { PLATFORM_OFFICIAL_SKILL_SLUGS } from './seedPlatformSkills.js'
 import {
   type MarketplaceCapabilityInstallOutcome,
   type MarketplaceCapabilityRef,
@@ -1084,6 +1085,7 @@ export async function approvePlatformVersion(
   slug: string,
   version: string,
   expectedArtifactHash: string,
+  expectedKind: 'agent' | 'skill' = 'agent',
 ): Promise<void> {
   const target = await query<{ id: string }>(
     'SELECT id::text FROM marketplace_skill_versions WHERE slug = $1 AND version = $2',
@@ -1098,13 +1100,15 @@ export async function approvePlatformVersion(
   await tx(async (c) => {
     const graph = await lockCapabilityApprovalGraph(c, versionId, discovered)
     const row = graph.rootVersion
-    // 只批准 agent 类(平台 seed 只产 agent)+ 内容必须与代码定义一致。否则可能把一个
+    // 只批准预期类型(agent 或 skill)+ 内容必须与代码定义一致。否则可能把一个
     // 早已存在的同名同版本(他人/历史/被拒)版本误批成「官方」——绝不批准外来内容。
-    if (graph.rootListing.kind !== 'agent')
+    if (graph.rootListing.kind !== expectedKind)
       throw new MarketplaceError(
         'KIND_MISMATCH',
-        `platform seed 期望 agent 类,实际 ${graph.rootListing.kind}(${slug}@${version})`,
+        `platform seed 期望 ${expectedKind} 类,实际 ${graph.rootListing.kind}(${slug}@${version})`,
       )
+    if (graph.rootListing.state === 'revoked')
+      throw new MarketplaceError('LISTING_REVOKED', `slug "${slug}" 已被平台下架`)
     if (row.slug !== slug || row.version !== version)
       throw new MarketplaceError('VERSION_NOT_FOUND', `version ${slug}@${version} 不存在`)
     if (row.artifactHash !== expectedArtifactHash)
@@ -1123,8 +1127,10 @@ export async function approvePlatformVersion(
     )
     await query(
       `UPDATE marketplace_skill_listings
-          SET current_approved_version_id = $2, updated_at = NOW()
-        WHERE slug = $1`,
+          SET current_approved_version_id = $2,
+              state = CASE WHEN state = 'unlisted' THEN 'active' ELSE state END,
+              updated_at = NOW()
+        WHERE slug = $1 AND state <> 'revoked'`,
       [slug, row.id],
       c,
     )
@@ -1569,6 +1575,10 @@ export async function listApprovedForSearch(
           execContractHash: verifiedRuntime?.execContractHash ?? null,
           reviewSource: x.review_source,
         }))
+    const officialPlatformSkill =
+      x.kind === 'skill' &&
+      x.review_source === 'platform' &&
+      PLATFORM_OFFICIAL_SKILL_SLUGS.has(x.slug)
     out.push({
       versionId: x.id,
       slug: x.slug,
@@ -1592,7 +1602,7 @@ export async function listApprovedForSearch(
         Number.parseInt(x.rating_up ?? '0', 10) || 0,
         Number.parseInt(x.rating_down ?? '0', 10) || 0,
       ),
-      ...(officialManagedBrowser ? { official: true } : {}),
+      ...(officialManagedBrowser || officialPlatformSkill ? { official: true } : {}),
     })
   }
   return out
@@ -1765,6 +1775,10 @@ export async function getListingDetail(
     }
   }
   const preinstalled = x.kind === 'connector' && isDefaultConnectorArtifact(x.slug, x.artifact_hash)
+  const officialPlatformSkill =
+    x.kind === 'skill' &&
+    x.review_source === 'platform' &&
+    PLATFORM_OFFICIAL_SKILL_SLUGS.has(x.slug)
   return {
     slug: x.slug,
     kind: x.kind as ArtifactKind,
@@ -1800,6 +1814,7 @@ export async function getListingDetail(
       Number.parseInt(x.rating_up ?? '0', 10) || 0,
       Number.parseInt(x.rating_down ?? '0', 10) || 0,
     ),
+    ...(officialPlatformSkill ? { official: true } : {}),
     ...(x.kind === 'connector'
       ? {
           official:

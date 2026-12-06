@@ -369,6 +369,7 @@ import {
   seedPlatformGeneralAgents,
   seedPlatformResearchAgents,
 } from "../marketplace/seedPlatformAgents.js";
+import { seedPlatformSkills } from "../marketplace/seedPlatformSkills.js";
 import {
   MEDIA_GENERATION_INTERNAL_PREFIX,
   makeMediaGenerationInternalHandler,
@@ -933,6 +934,12 @@ export async function bootstrapInternalProxyAndListeners(
             console.log("[commercial] platform general agents seed:", JSON.stringify(seeded));
           } catch (err) {
             console.error("[commercial] seedPlatformGeneralAgents failed:", err);
+          }
+          try {
+            const seeded = await seedPlatformSkills();
+            console.log("[commercial] platform skills seed:", JSON.stringify(seeded));
+          } catch (err) {
+            console.error("[commercial] seedPlatformSkills failed:", err);
           }
         });
       }
