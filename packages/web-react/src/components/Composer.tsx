@@ -1,4 +1,4 @@
-import type { MessageReplyQuote } from "@openclaude/protocol/browser";
+import type { MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import { Check, Paperclip } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -110,6 +110,7 @@ export type ComposerProps = {
     media?: MediaRef[],
     replyTo?: MessageReplyQuote,
     target?: { sessionId: string; projectId?: string | null },
+    roundtableHandoff?: RoundtableHandoffPayload,
   ) => unknown;
   busy?: boolean;
   /** The same send/stop control is settling an acknowledged Stop. */
@@ -273,6 +274,7 @@ export function Composer(props: ComposerProps) {
   const [mountedPlugins, setMountedPlugins] = useState<ComposerActivePluginSummary[]>([]);
   const [mountedTasks, setMountedTasks] = useState<ComposerRecentSession[]>([]);
   const [mountedLibraryFiles, setMountedLibraryFiles] = useState<ComposerLibraryFileRef[]>([]);
+  const [roundtableHandoff, setRoundtableHandoff] = useState<RoundtableHandoffPayload | null>(null);
   const skillNames = useMemo(() => new Set(mountedSkills.map((s) => s.name)), [mountedSkills]);
   const pluginIds = useMemo(() => new Set(mountedPlugins.map((p) => p.id)), [mountedPlugins]);
   const taskIds = useMemo(() => new Set(mountedTasks.map((t) => t.id)), [mountedTasks]);
@@ -306,6 +308,7 @@ export function Composer(props: ComposerProps) {
     setMountedPlugins([]);
     setMountedTasks([]);
     setMountedLibraryFiles([]);
+    setRoundtableHandoff(null);
   }, []);
 
   const [value, setValue] = useComposerDraft(draftKey);
@@ -415,7 +418,7 @@ export function Composer(props: ComposerProps) {
     ref, setValue, addSkill, triggerGoalIntent,
   );
   const [slashMenuId, , slashOpen, slashActiveIndex, setSlashIndex, setSlashDismissedFor] = slash;
-  useComposerPrefill(prefill, replyTo, ref, setValue, mergeLibraryFiles);
+  useComposerPrefill(prefill, replyTo, ref, setValue, mergeLibraryFiles, setRoundtableHandoff);
 
   const prevDraftKeyRef = useRef(draftKey);
   useEffect(() => {
@@ -511,12 +514,16 @@ export function Composer(props: ComposerProps) {
       addKey();
       void runGoalSubmitFlow(
         goal, replyTo, onSend, doneMedia, setGoalDraftArmed, onSetGoal,
-        effectiveRawText, text, goalOnly, toast, resetSubmit, clearSubmittedDraft, finish,
+        effectiveRawText, text, goalOnly, toast, resetSubmit, clearSubmittedDraft, finish, roundtableHandoff,
       );
       return;
     }
     try {
-      const sent = onSend(text, doneMedia.length ? doneMedia : undefined, replyTo ?? undefined);
+      const mediaArg = doneMedia.length ? doneMedia : undefined;
+      const replyArg = replyTo ?? undefined;
+      const sent = roundtableHandoff
+        ? onSend(text, mediaArg, replyArg, undefined, roundtableHandoff)
+        : onSend(text, mediaArg, replyArg);
       if (sent && typeof (sent as Promise<unknown>).then === "function") {
         addKey();
         void (sent as Promise<unknown>).then(finish, resetSubmit);
@@ -698,11 +705,16 @@ export function Composer(props: ComposerProps) {
         data-product-entry-scope="composer-primary"
         data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}
       >
-        {(activeExpert || goalDraftActive) &&
+        {(activeExpert || goalDraftActive || roundtableHandoff) &&
           renderExpertGoalRow(
             activeExpert, goalDraftActive, disabled, onClickExpertPill, onClearExpert,
             () => {
               setGoalDraftArmed(false);
+              requestAnimationFrame(() => ref.current?.focus());
+            },
+            roundtableHandoff,
+            () => {
+              setRoundtableHandoff(null);
               requestAnimationFrame(() => ref.current?.focus());
             },
           )}

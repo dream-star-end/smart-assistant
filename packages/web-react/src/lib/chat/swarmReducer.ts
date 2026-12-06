@@ -21,6 +21,14 @@ function extractExistingSwarmSnapshot(m: ChatMessage | null | undefined): SwarmS
   return null;
 }
 
+function canUpdateFrozenRoundtableRow(hit: ChatMessage, incoming: SwarmSnapshot): boolean {
+  if (incoming.boardMode !== "roundtable") return false;
+  const existingSnap = extractExistingSwarmSnapshot(hit);
+  if (!existingSnap || existingSnap.boardMode !== "roundtable") return false;
+  if (existingSnap.roundtable?.stage === "concluded") return false;
+  return incoming.revision > existingSnap.revision;
+}
+
 export function applySwarmSnapshotBlock(
   sess: ChatSession,
   block: { blockId?: string; snapshot?: unknown },
@@ -37,13 +45,14 @@ export function applySwarmSnapshotBlock(
 
   // 1. Exact blockId lookup across the session first: if an authoritative frozen/tape
   //    historical row already represents this exact blockId, ignore late/replayed frames
-  //    instead of mutating the immutable row or minting a duplicate card.
+  //    instead of mutating the immutable row or minting a duplicate card — except for
+  //    active/paused roundtables that advance strictly in revision before concluding.
   let existing: ChatMessage | null = null;
   if (sess._blockIdToMsgId?.has(blockId)) {
     const mid = sess._blockIdToMsgId.get(blockId);
     const hit = sess.messages.find((m) => m.id === mid && m.role === "tool") ?? null;
     if (hit) {
-      if (isFrozenRow(hit)) return "ignored";
+      if (isFrozenRow(hit) && !canUpdateFrozenRoundtableRow(hit, snap)) return "ignored";
       existing = hit;
     }
   }
@@ -51,7 +60,7 @@ export function applySwarmSnapshotBlock(
     for (let idx = sess.messages.length - 1; idx >= 0; idx -= 1) {
       const cand = sess.messages[idx];
       if (cand?.role === "tool" && cand.toolName === SWARM_BOARD_TOOL_NAME && cand.blockId === blockId) {
-        if (isFrozenRow(cand)) return "ignored";
+        if (isFrozenRow(cand) && !canUpdateFrozenRoundtableRow(cand, snap)) return "ignored";
         existing = cand;
         break;
       }
@@ -160,6 +169,13 @@ export function finalizeSwarmMessageOnTurnEnd(
     m.toolName !== SWARM_BOARD_TOOL_NAME ||
     !m._swarmSnapshot ||
     (m._swarmSnapshot.phase !== "running" && m._swarmSnapshot.phase !== "starting")
+  ) {
+    return;
+  }
+  if (
+    !interrupted &&
+    m._swarmSnapshot.boardMode === "roundtable" &&
+    m._swarmSnapshot.roundtable?.stage === "paused_for_user"
   ) {
     return;
   }

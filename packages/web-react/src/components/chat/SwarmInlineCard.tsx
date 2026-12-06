@@ -7,7 +7,13 @@
  * honest `interrupted` state, and smooth auto-collapse upon `completed` so the final answer
  * immediately owns the viewport.
  */
-import type { SwarmBoardPost, SwarmMemberSnapshot, SwarmPhase, SwarmSnapshot } from "@openclaude/protocol/browser";
+import type {
+  RoundtableHandoffPayload,
+  SwarmBoardPost,
+  SwarmMemberSnapshot,
+  SwarmPhase,
+  SwarmSnapshot,
+} from "@openclaude/protocol/browser";
 import {
   Activity,
   AlertTriangle,
@@ -28,6 +34,8 @@ import { AtelierIcon } from "../ui/AtelierIcons";
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
 import { SolarIcon } from "../ui/SolarIcons";
 import "./liveActivity.css";
+import { RoundtableInlineCard } from "./RoundtableInlineCard";
+import { isRoundtableSnapshot } from "./roundtableUtils";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import {
   classifySwarmPost,
@@ -328,6 +336,8 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
   onOpenBoard,
   swarmMode = false,
   onExitSwarmMode,
+  onRoundtableHandoff,
+  onSaveRoundtableTicket,
 }: {
   snapshot: SwarmSnapshot;
   cardId?: string;
@@ -335,9 +345,12 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
   onOpenBoard?: (req: SwarmOpenRequest) => void;
   swarmMode?: boolean;
   onExitSwarmMode?: () => void;
+  onRoundtableHandoff?: (handoff: RoundtableHandoffPayload, targetMode: "swarm" | "solo") => void;
+  onSaveRoundtableTicket?: (snapshot: SwarmSnapshot) => Promise<void> | void;
 }) {
   const openWith = (extra?: { focusMember?: string | null; focusChannel?: string | null; focusSeq?: number | null }) =>
     onOpenBoard?.({ snapshot, cardId, blockId, ...extra });
+  const isRoundtable = isRoundtableSnapshot(snapshot);
   const active = isSwarmActive(snapshot.phase);
   const phase = swarmPhaseMeta(snapshot.phase);
   const counts = summarizeSwarmCounts(snapshot.members);
@@ -447,6 +460,20 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
       </button>
     );
   };
+
+  if (isRoundtable) {
+    return (
+      <RoundtableInlineCard
+        snapshot={snapshot}
+        collapsed={collapsed}
+        onToggleCollapsed={() => setUserCollapsed(!collapsed)}
+        clickable={Boolean(onOpenBoard)}
+        onOpen={openWith}
+        onRoundtableHandoff={onRoundtableHandoff}
+        onSaveRoundtableTicket={onSaveRoundtableTicket}
+      />
+    );
+  }
 
   return (
     <div

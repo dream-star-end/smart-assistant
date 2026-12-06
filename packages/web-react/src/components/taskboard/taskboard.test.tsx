@@ -141,7 +141,7 @@ describe('任务列表移动端布局', () => {
     // 默认的「在途」状态不算用户加的筛选,只数 type + priority。
     fireEvent.click(screen.getByRole('button', { name: '筛选 2' }))
     expect(screen.getByTestId('ticket-list-advanced-filters')).toBeInTheDocument()
-    expect(screen.getByLabelText('按优先级筛选')).toHaveDisplayValue('紧急')
+    expect(screen.getByLabelText('按优先级筛选')).toHaveTextContent('紧急')
 
     fireEvent.click(screen.getByRole('button', { name: '清除筛选' }))
     expect(onQueryChange).toHaveBeenCalledWith({ q: '登录', status: ACTIVE_LIST_STATUSES })
@@ -1154,8 +1154,14 @@ describe('项目管理', () => {
     await screen.findByTestId('project-create')
     fireEvent.change(screen.getByTestId('project-key'), { target: { value: 'ocv5' } })
     fireEvent.change(screen.getByTestId('project-name'), { target: { value: 'V5 自用' } })
-    await screen.findByRole('option', { name: '主助手' })
-    fireEvent.change(screen.getByTestId('builtin-execution-agent'), { target: { value: 'main' } })
+    const builtinSelect = screen.getByTestId('builtin-execution-agent')
+    await waitFor(() => {
+      if (builtinSelect.getAttribute('aria-expanded') !== 'true') {
+        fireEvent.click(builtinSelect)
+      }
+      expect(screen.getByRole('option', { name: '主助手' })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('option', { name: '主助手' }))
     await act(async () => {
       fireEvent.click(screen.getByTestId('project-create-submit'))
     })
@@ -1201,7 +1207,12 @@ describe('项目管理', () => {
     renderBoard()
     const select = await screen.findByTestId('taskboard-project-select')
     await waitFor(() => {
-      const values = [...(select as HTMLSelectElement).options].map((o) => o.value)
+      if (select.getAttribute('aria-expanded') !== 'true') {
+        fireEvent.click(select)
+      }
+      const values = [...document.querySelectorAll('[role="option"]')].map((o) =>
+        o.getAttribute('data-value'),
+      )
       expect(values).toContain('p1')
       expect(values).toContain('p2')
       expect(values).not.toContain('p-arch')
@@ -1259,22 +1270,27 @@ describe('流水线 / 阶段配置', () => {
   test('阶段配置能加载模型下拉，留空表示用 agent 默认', async () => {
     mockStageApis({ model: null })
     await openStageEditor()
-    const modelSelect = screen.getByLabelText('模型覆盖') as HTMLSelectElement
-    const values = [...modelSelect.options].map((o) => o.value)
-    const labels = [...modelSelect.options].map((o) => o.textContent)
+    const modelSelect = screen.getByLabelText('模型覆盖')
+    fireEvent.click(modelSelect)
+    const optionEls = [...document.querySelectorAll('[role="option"]')]
+    const values = optionEls.map((o) => o.getAttribute('data-value'))
+    const labels = optionEls.map((o) => o.textContent)
     expect(values).toContain('')
     expect(values).toContain('glm-5.2')
     expect(values).toContain('deepseek-v4-pro')
     expect(labels.some((t) => t?.includes('留空'))).toBe(true)
-    expect(modelSelect.value).toBe('')
+    expect(modelSelect).toHaveAttribute('data-value', '')
     expect(api.getPublicModels).toHaveBeenCalled()
   })
 
   test('阶段配置能加载 agent 下拉，hidden agent 不出现', async () => {
     mockStageApis()
     await openStageEditor()
-    const agentSelect = screen.getByLabelText('绑定专家') as HTMLSelectElement
-    const values = [...agentSelect.options].map((o) => o.value)
+    const agentSelect = screen.getByLabelText('绑定专家')
+    fireEvent.click(agentSelect)
+    const values = [...document.querySelectorAll('[role="option"]')].map((o) =>
+      o.getAttribute('data-value'),
+    )
     expect(values).toContain('coding-assistant')
     expect(values).toContain('research')
     expect(values).not.toContain('hidden-reviewer')
@@ -1294,7 +1310,8 @@ describe('流水线 / 阶段配置', () => {
       }),
     })
     await openStageEditor()
-    fireEvent.change(screen.getByLabelText('绑定专家'), { target: { value: 'research' } })
+    fireEvent.click(screen.getByLabelText('绑定专家'))
+    fireEvent.click(document.querySelector('[role="option"][data-value="research"]')!)
     fireEvent.change(screen.getByLabelText('提示词模板'), { target: { value: '新提示词' } })
     fireEvent.change(screen.getByLabelText('自动调度表达式'), { target: { value: '0 10 * * 1-5' } })
     await act(async () => {
@@ -1322,7 +1339,8 @@ describe('流水线 / 阶段配置', () => {
       stage: sampleStage({ id: 's1', kind: 'human', patrolCron: null, patrolEnabled: false }),
     })
     await openStageEditor()
-    fireEvent.change(screen.getByLabelText('阶段类型'), { target: { value: 'human' } })
+    fireEvent.click(screen.getByLabelText('阶段类型'))
+    fireEvent.click(document.querySelector('[role="option"][data-value="human"]')!)
     expect(screen.getByLabelText('自动调度表达式')).toBeDisabled()
     expect(screen.getByLabelText('启用自动调度')).toBeDisabled()
     expect(screen.getByText(/人工阶段不参与自动调度/)).toBeInTheDocument()

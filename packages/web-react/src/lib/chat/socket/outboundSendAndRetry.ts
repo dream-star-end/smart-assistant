@@ -5,6 +5,7 @@ import {
   type CollaborationMode,
   type ExpertTeamPayload,
   type MessageReplyQuote,
+  type RoundtableHandoffPayload,
 } from "@openclaude/protocol/browser";
 import type { SwitchAuthorization } from "../../../hooks/useModelSwitchCost";
 import { ensureFirstTextPaintVisibilityTracking } from "../firstTextPaintVisibility";
@@ -46,6 +47,7 @@ export type SendMessageParams = {
   advisorModel?: string;
   collabConfigVersion?: string;
   expertTeam?: ExpertTeamPayload;
+  roundtableHandoff?: RoundtableHandoffPayload;
   contextTier?: InboundMessage["contextTier"];
   serviceTier?: InboundMessage["serviceTier"];
 };
@@ -169,6 +171,7 @@ function buildSendRoutingSnapshot(
     ...(p.advisorModel ? { advisorModel: p.advisorModel } : {}),
     ...(p.collabConfigVersion ? { collabConfigVersion: p.collabConfigVersion } : {}),
     ...(p.expertTeam ? { expertTeam: p.expertTeam } : {}),
+    ...(p.roundtableHandoff ? { roundtableHandoff: p.roundtableHandoff } : {}),
     effortLevel: p.effortLevel ?? null,
     ...(p.contextTier ? { contextTier: p.contextTier } : {}),
     ...(p.serviceTier ? { serviceTier: p.serviceTier } : {}),

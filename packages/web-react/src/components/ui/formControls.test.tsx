@@ -1,10 +1,13 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { Button } from "./Button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "./DropdownMenu";
 import { Field } from "./Field";
 import { IconButton } from "./IconButton";
 import { Input } from "./Input";
+import { Modal } from "./Modal";
 import { Select } from "./Select";
 import { Switch } from "./Switch";
 import { Textarea } from "./Textarea";
@@ -116,7 +119,7 @@ test("Switch 触控靶伪元素", () => {
   expect(cls).not.toContain("before:-inset-y-2.5");
 });
 
-test("Select: 受控 + placeholder + 选项 disabled + 与 Input 同构", () => {
+test("Select: 受控 + placeholder + 选项 disabled + 自定义浮层选择", () => {
   const onValueChange = vi.fn();
   render(
     <Select
@@ -124,6 +127,7 @@ test("Select: 受控 + placeholder + 选项 disabled + 与 Input 同构", () => 
       value=""
       onValueChange={onValueChange}
       placeholder="请选择"
+      name="model_id"
       options={[
         { value: "a", label: "甲" },
         { value: "b", label: "乙", disabled: true },
@@ -131,16 +135,197 @@ test("Select: 受控 + placeholder + 选项 disabled + 与 Input 同构", () => 
     />,
   );
   const el = screen.getByRole("combobox", { name: "模型" });
-  expect((el as HTMLSelectElement).value).toBe("");
-  expect(screen.getByRole("option", { name: "请选择" })).toBeDisabled();
-  expect(screen.getByRole("option", { name: "乙" })).toBeDisabled();
+  expect(el.tagName).toBe("BUTTON");
+  expect(el).toHaveAttribute("data-value", "");
+  expect(el).toHaveAttribute("aria-expanded", "false");
+  expect(el).toHaveTextContent("请选择");
   expect(el.className).toContain("border-border-control");
-  expect(el.className).toContain("appearance-none");
-  expect(el.className).toContain("pr-9");
   expect(el.className).toContain("h-10");
   expect(el.className).toContain("[@media(hover:none)]:min-h-11");
-  fireEvent.change(el, { target: { value: "a" } });
+  expect(document.querySelector('input[type="hidden"][name="model_id"]')).toHaveValue("");
+
+  // 点击展开浮层
+  fireEvent.click(el);
+  expect(el).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByRole("listbox", { name: "模型" })).toBeInTheDocument();
+  const disabledOpt = screen.getByRole("option", { name: "乙" });
+  expect(disabledOpt).toHaveAttribute("aria-disabled", "true");
+  fireEvent.click(disabledOpt);
+  expect(onValueChange).not.toHaveBeenCalled();
+
+  // 选择可用项后触发回调并收起
+  fireEvent.click(screen.getByRole("option", { name: "甲" }));
   expect(onValueChange).toHaveBeenCalledWith("a");
+  expect(el).toHaveAttribute("aria-expanded", "false");
+});
+
+test("Select: 完整键盘导航（↑↓ 跳过 disabled / Home / End / Enter / Esc 归还焦点 / type-ahead）", () => {
+  const onValueChange = vi.fn();
+  render(
+    <Select
+      aria-label="方向"
+      value="a"
+      onValueChange={onValueChange}
+      options={[
+        { value: "a", label: "Alpha" },
+        { value: "b", label: "Beta", disabled: true },
+        { value: "c", label: "Gamma" },
+        { value: "d", label: "Delta" },
+      ]}
+    />,
+  );
+  const trigger = screen.getByRole("combobox", { name: "方向" });
+  trigger.focus();
+
+  // 闭合态 ArrowDown 展开并高亮当前选中项 Alpha
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  expect(trigger).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByRole("option", { name: "Alpha" })).toHaveAttribute("data-highlighted", "true");
+
+  // ArrowDown 自动跳过 disabled 的 Beta，直接高亮 Gamma
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  expect(screen.getByRole("option", { name: "Gamma" })).toHaveAttribute("data-highlighted", "true");
+
+  // End 跳到最后一项 Delta，Home 回到第一项 Alpha
+  fireEvent.keyDown(trigger, { key: "End" });
+  expect(screen.getByRole("option", { name: "Delta" })).toHaveAttribute("data-highlighted", "true");
+  fireEvent.keyDown(trigger, { key: "Home" });
+  expect(screen.getByRole("option", { name: "Alpha" })).toHaveAttribute("data-highlighted", "true");
+
+  // 字符 type-ahead 定位 Gamma
+  fireEvent.keyDown(trigger, { key: "g" });
+  expect(screen.getByRole("option", { name: "Gamma" })).toHaveAttribute("data-highlighted", "true");
+
+  // Escape 关闭并归还焦点给触发器，不触发变更
+  fireEvent.keyDown(trigger, { key: "Escape" });
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+  expect(onValueChange).not.toHaveBeenCalled();
+
+  // 再次用 Space 展开、ArrowUp 循环跳到 Delta、Enter 确认选中
+  fireEvent.keyDown(trigger, { key: " " });
+  expect(trigger).toHaveAttribute("aria-expanded", "true");
+  fireEvent.keyDown(trigger, { key: "ArrowUp" });
+  expect(screen.getByRole("option", { name: "Delta" })).toHaveAttribute("data-highlighted", "true");
+  fireEvent.keyDown(trigger, { key: "Enter" });
+  expect(onValueChange).toHaveBeenCalledWith("d");
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+});
+
+test("Select: 支持富选项（icon / description / badge / group）与 ghost / subtle 变体", () => {
+  const { rerender } = render(
+    <Select
+      aria-label="顾问"
+      value="m1"
+      onValueChange={() => {}}
+      variant="subtle"
+      options={[
+        {
+          value: "m1",
+          label: "GPT-6.2-Astra",
+          description: "深度审校 · 严苛排错",
+          icon: <span data-testid="opt-icon-1">G</span>,
+          badge: <span data-testid="opt-badge-1">Codex</span>,
+          group: "推荐",
+        },
+        {
+          value: "m2",
+          label: "Gemini 4 Carbon",
+          description: "重架构方案 · 高阶推理",
+          group: "高阶",
+        },
+      ]}
+    />,
+  );
+  const trigger = screen.getByRole("combobox", { name: "顾问" });
+  expect(trigger).toHaveAttribute("data-variant", "subtle");
+  expect(screen.getByTestId("opt-icon-1")).toBeInTheDocument();
+
+  fireEvent.click(trigger);
+  expect(screen.getByText("推荐")).toBeInTheDocument();
+  expect(screen.getByText("高阶")).toBeInTheDocument();
+  expect(screen.getByText("深度审校 · 严苛排错")).toBeInTheDocument();
+  expect(screen.getByText("重架构方案 · 高阶推理")).toBeInTheDocument();
+  expect(screen.getAllByTestId("opt-badge-1").length).toBeGreaterThanOrEqual(1);
+  // 先关闭当前浮层，再切换为空列表验证 emptyText
+  fireEvent.keyDown(trigger, { key: "Escape" });
+
+  rerender(
+    <Select
+      aria-label="顾问"
+      value=""
+      onValueChange={() => {}}
+      variant="ghost"
+      emptyText="空空如也"
+      options={[]}
+    />,
+  );
+  const ghostTrigger = screen.getByRole("combobox", { name: "顾问" });
+  expect(ghostTrigger).toHaveAttribute("data-variant", "ghost");
+  fireEvent.click(ghostTrigger);
+  expect(screen.getByText("空空如也")).toBeInTheDocument();
+});
+
+test("Select 嵌套在 Modal 内点击选项不会误关弹窗", () => {
+  function ModalHarness() {
+    const [modalOpen, setModalOpen] = useState(true);
+    const [modalVal, setModalVal] = useState("a");
+    return (
+      <Modal open={modalOpen} onOpenChange={setModalOpen} title="设置弹窗">
+        <Select
+          aria-label="弹窗下拉"
+          value={modalVal}
+          onValueChange={setModalVal}
+          options={[
+            { value: "a", label: "选项A" },
+            { value: "b", label: "选项B" },
+          ]}
+        />
+      </Modal>
+    );
+  }
+
+  render(<ModalHarness />);
+  const modalSelect = screen.getByRole("combobox", { name: "弹窗下拉" });
+  fireEvent.click(modalSelect);
+  const optB = screen.getByRole("option", { name: "选项B" });
+  fireEvent.pointerDown(optB);
+  fireEvent.click(optB);
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+  expect(modalSelect).toHaveAttribute("data-value", "b");
+});
+
+test("Select 嵌套在 DropdownMenu 内点击选项不会误关外层菜单", () => {
+  function MenuHarness() {
+    const [menuOpen, setMenuOpen] = useState(true);
+    const [menuVal, setMenuVal] = useState("x");
+    return (
+      <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+        <DropdownMenuTrigger asChild>
+          <button type="button">打开菜单</button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <Select
+            aria-label="菜单内下拉"
+            value={menuVal}
+            onValueChange={setMenuVal}
+            options={[
+              { value: "x", label: "条目X" },
+              { value: "y", label: "条目Y" },
+            ]}
+          />
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  }
+
+  render(<MenuHarness />);
+  const menuSelect = screen.getByRole("combobox", { name: "菜单内下拉" });
+  fireEvent.click(menuSelect);
+  const optY = screen.getByRole("option", { name: "条目Y" });
+  fireEvent.pointerDown(optY);
+  fireEvent.click(optY);
+  expect(screen.getByRole("menu")).toBeInTheDocument();
+  expect(menuSelect).toHaveAttribute("data-value", "y");
 });
 
 test("Field 自动接 label / describedby / invalid / required", () => {
@@ -194,5 +379,7 @@ test("Field + Select 也能自动连线", () => {
       <Select id="ch" value="a" onValueChange={() => {}} options={[{ value: "a", label: "甲" }]} />
     </Field>,
   );
-  expect(screen.getByLabelText("通道").tagName).toBe("SELECT");
+  const control = screen.getByLabelText("通道");
+  expect(control).toHaveAttribute("role", "combobox");
+  expect(control).toHaveAttribute("id", "ch");
 });

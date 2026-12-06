@@ -5,6 +5,7 @@ import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { cn } from "../../lib/utils";
 import { revealFocusedElement, useScrollBodyTabbable } from "./a11y";
 import { IconButton } from "./IconButton";
+import { guardSelectPortalOutside, isWithinSelectPortalEvent } from "./selectPortal";
 
 /** 桌面宽度档。默认 md = 改造前的 max-w-lg。 */
 export type ModalSize = "sm" | "md" | "lg" | "xl";
@@ -199,6 +200,10 @@ export function Modal({
             : {})}
           onEscapeKeyDown={onEscapeKeyDown}
           onPointerDownOutside={(event) => {
+            if (isWithinSelectPortalEvent(event)) {
+              event.preventDefault();
+              return;
+            }
             if (
               !wasTopAtPointerDownRef.current ||
               openModalStack[openModalStack.length - 1] !== modalId
@@ -208,6 +213,8 @@ export function Modal({
             }
             onPointerDownOutside?.(event);
           }}
+          onFocusOutside={guardSelectPortalOutside()}
+          onInteractOutside={guardSelectPortalOutside()}
           onOpenAutoFocus={onOpenAutoFocus}
           onCloseAutoFocus={onCloseAutoFocus}
           // Tab 回绕时 Radix 用 preventScroll 聚焦,目标若滚出了弹层可视区要自己滚回来(a11y shell#8)。

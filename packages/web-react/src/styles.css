@@ -152,6 +152,7 @@
   --z-modal: 60;
   --z-viewer: 70;
   --z-popover-portal: 80;
+  --z-select-portal: 85;
   --z-tooltip: 90;
   --z-toast: 100;
 }
@@ -627,11 +628,10 @@ html.dark{--f-bg:color-mix(in srgb,var(--sidebar) 62%,var(--surface));--f-bd:col
 }
 .oc-field-control::placeholder,.oc-field-control :where(input,textarea)::placeholder{color:var(--f-ph);font-size:.875rem;font-weight:400;opacity:1}
 :where(.oc-field-control) :where(input,textarea):not(.oc-field-control){background-color:transparent;box-shadow:none}
-.oc-inline-select select{field-sizing:content;height:32px;max-width:100%;border-color:transparent;background-color:transparent;box-shadow:none;padding-left:6px;padding-right:22px;font-size:13px;font-weight:500;color:var(--fg);text-overflow:ellipsis}
-.oc-inline-select select:hover{background-color:var(--hover)}
-.oc-inline-select select:active{background-color:var(--active)}
-.oc-inline-select select + svg{right:4px;width:14px;height:14px}
-@media (max-width:767.98px){.oc-inline-select select{height:44px;font-size:16px}
+.oc-inline-select [data-oc-select-trigger]{height:32px;max-width:100%;border-color:transparent;background:transparent;box-shadow:none;padding:0 6px;font-size:13px;font-weight:500;color:var(--fg)}
+.oc-inline-select [data-oc-select-trigger]:hover{background:var(--hover)}
+.oc-inline-select [data-oc-select-trigger]:is(:active,[data-state="open"]){background:var(--active)}
+@media (max-width:767.98px){.oc-inline-select [data-oc-select-trigger]{height:44px;font-size:16px}
 }
 .oc-list>.oc-list-row + .oc-list-row{border-top:1px solid var(--color-border)}
 .oc-list-row[data-interactive]:hover{background:var(--hover)}

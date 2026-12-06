@@ -1302,6 +1302,8 @@
     "packages/web-react/src/components/taskboard/**",
     "packages/web-react/src/components/chat/Swarm*.tsx",
     "packages/web-react/src/components/chat/swarm*.ts",
+    "packages/web-react/src/components/chat/Roundtable*.tsx",
+    "packages/web-react/src/components/chat/roundtable*.ts",
     "packages/web-react/src/components/chat/PinnedSwarmDock.tsx",
     "packages/web-react/src/components/chat/TeamPanel.tsx",
     "packages/web-react/src/components/chat/AgentGroupCard.tsx",

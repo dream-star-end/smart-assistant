@@ -317,11 +317,18 @@ export function eventToHotkeyCombo(e: HotkeyEventLike): string | null {
 function isEditableTarget(el: EventTarget | null | undefined): boolean {
   if (!(el instanceof HTMLElement)) return false;
   const tag = el.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    el.isContentEditable ||
+    el.getAttribute("role") === "combobox" ||
+    el.hasAttribute("data-oc-select-trigger")
+  );
 }
 
-/** 弹层(Radix Dialog / AlertDialog / DropdownMenu)在 DOM 里的落点。Esc 归它们时全局不接管。 */
-export const DIALOG_LAYER_SELECTOR = '[role="dialog"],[role="alertdialog"],[role="menu"]';
+/** 弹层(Radix Dialog / AlertDialog / DropdownMenu / Select Listbox)在 DOM 里的落点。Esc 归它们时全局不接管。 */
+export const DIALOG_LAYER_SELECTOR = '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]';
 
 /** 此刻是否有弹层打开(Esc 的第一持有方)。SSR / 无 document 时视为没有。 */
 export function isDialogLayerOpen(

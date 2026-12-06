@@ -94,7 +94,7 @@ export function MyExpertsView({
       MY_EXPERT_FILTERS.map((pill) => ({
         id: pill.id,
         label: pill.label,
-        count: pill.id === "published" ? publishes.items.length : undefined,
+        count: pill.id === "published" ? publishes.publishedCount : undefined,
         countHighlight: pill.id === "published" && publishes.pendingCount > 0,
         countTestId: pill.id === "published" ? "my-experts-published-count" : undefined,
         testId:
@@ -102,7 +102,7 @@ export function MyExpertsView({
             ? "my-experts-published-filter-pill"
             : `my-experts-filter-${pill.id}`,
       })),
-    [publishes.items.length, publishes.pendingCount],
+    [publishes.publishedCount, publishes.pendingCount],
   );
 
   const emptyAction = needle ? (

@@ -16,6 +16,7 @@
  */
 import {
   SWARM_PLAYBOOK_CATALOG,
+  type SwarmMemberSnapshot,
   type SwarmPlaybookCategory,
   type SwarmPlaybookId,
 } from "@openclaude/protocol/browser";
@@ -563,6 +564,124 @@ export async function requestSwarmTerminate(
           action: "terminate",
           memberName: input.memberName,
           ...(input.reason?.trim() ? { reason: input.reason.trim() } : {}),
+        }),
+      }),
+    ),
+  );
+}
+
+export interface RoundtableAddMemberInput {
+  model: string;
+  name?: string;
+  displayName?: string;
+  agentId?: string;
+  stance?: string;
+  triggerTurn?: boolean;
+}
+
+export interface RoundtableAddMemberSuccess {
+  ok: true;
+  action: "add_member";
+  roundtableId: string;
+  member: SwarmMemberSnapshot;
+  triggeredTurn: boolean;
+}
+
+export interface RoundtableNextRoundInput {
+  focus?: string;
+  rounds?: number;
+}
+
+export interface RoundtableNextRoundSuccess {
+  ok: true;
+  action: "next_round";
+  roundtableId: string;
+  cycle: number;
+  round: number;
+}
+
+export interface RoundtableConcludeInput {
+  note?: string;
+}
+
+export interface RoundtableConcludeSuccess {
+  ok: true;
+  action: "conclude";
+  roundtableId: string;
+  resolutionPath?: string;
+}
+
+export async function addRoundtableMember(
+  auth: AuthSession,
+  sessionId: string,
+  input: RoundtableAddMemberInput,
+): Promise<RoundtableAddMemberSuccess> {
+  return jsonOrThrow<RoundtableAddMemberSuccess>(
+    callWithRefresh(auth, (t) =>
+      fetch(`/api/sessions/${encodeURIComponent(sessionId)}/swarm/command`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          ...bearerHeaders(t),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          action: "add_member",
+          model: input.model,
+          ...(input.name?.trim() ? { name: input.name.trim() } : {}),
+          ...(input.displayName?.trim() ? { displayName: input.displayName.trim() } : {}),
+          ...(input.agentId?.trim() ? { agentId: input.agentId.trim() } : {}),
+          ...(input.stance?.trim() ? { stance: input.stance.trim() } : {}),
+          ...(input.triggerTurn !== undefined ? { triggerTurn: input.triggerTurn } : {}),
+        }),
+      }),
+    ),
+  );
+}
+
+export async function triggerRoundtableNextRound(
+  auth: AuthSession,
+  sessionId: string,
+  input: RoundtableNextRoundInput = {},
+): Promise<RoundtableNextRoundSuccess> {
+  return jsonOrThrow<RoundtableNextRoundSuccess>(
+    callWithRefresh(auth, (t) =>
+      fetch(`/api/sessions/${encodeURIComponent(sessionId)}/swarm/command`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          ...bearerHeaders(t),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          action: "next_round",
+          ...(input.focus?.trim() ? { focus: input.focus.trim() } : {}),
+          ...(typeof input.rounds === "number" && Number.isFinite(input.rounds)
+            ? { rounds: input.rounds }
+            : {}),
+        }),
+      }),
+    ),
+  );
+}
+
+export async function concludeRoundtable(
+  auth: AuthSession,
+  sessionId: string,
+  input: RoundtableConcludeInput = {},
+): Promise<RoundtableConcludeSuccess> {
+  return jsonOrThrow<RoundtableConcludeSuccess>(
+    callWithRefresh(auth, (t) =>
+      fetch(`/api/sessions/${encodeURIComponent(sessionId)}/swarm/command`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          ...bearerHeaders(t),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          action: "conclude",
+          ...(input.note?.trim() ? { note: input.note.trim() } : {}),
         }),
       }),
     ),

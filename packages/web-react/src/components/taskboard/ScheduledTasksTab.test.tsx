@@ -146,15 +146,15 @@ describe("ScheduledTasksTab", () => {
 
     // 展开更多设置并切换为固定工作项目
     fireEvent.click(within(dialog).getByText("更多设置（归属项目）"));
-    const modeSelect = within(dialog).getByTestId("cron-project-mode-select") as HTMLSelectElement;
-    fireEvent.change(modeSelect, { target: { value: "fixed" } });
+    const modeSelect = within(dialog).getByTestId("cron-project-mode-select");
+    fireEvent.click(modeSelect);
+    fireEvent.click(document.querySelector('[role="option"][data-value="fixed"]')!);
 
-    const projectSelect = (await within(dialog).findByTestId(
-      "cron-fixed-project-select",
-    )) as HTMLSelectElement;
-    expect(projectSelect.value).toBe("p-board-1");
+    const projectSelect = await within(dialog).findByTestId("cron-fixed-project-select");
+    expect(projectSelect).toHaveAttribute("data-value", "p-board-1");
 
-    fireEvent.change(projectSelect, { target: { value: "p-board-2" } });
+    fireEvent.click(projectSelect);
+    fireEvent.click(document.querySelector('[role="option"][data-value="p-board-2"]')!);
     fireEvent.click(within(dialog).getByRole("button", { name: "创建任务" }));
 
     await waitFor(() =>
@@ -174,10 +174,11 @@ describe("ScheduledTasksTab", () => {
     fireEvent.click(await screen.findByTestId("scheduled-template-daily-brief"));
     const emptyDialog = await screen.findByRole("dialog", { name: "新建定时任务" });
     fireEvent.click(within(emptyDialog).getByText("更多设置（归属项目）"));
-    const disabledOpt = within(emptyDialog).getByRole("option", {
+    fireEvent.click(within(emptyDialog).getByTestId("cron-project-mode-select"));
+    const disabledOpt = screen.getByRole("option", {
       name: /固定工作项目（暂无可用项目）/,
-    }) as HTMLOptionElement;
-    expect(disabledOpt.disabled).toBe(true);
+    });
+    expect(disabledOpt).toHaveAttribute("aria-disabled", "true");
   });
 
   test("P1-4: 立即试跑触发真实执行并展示结果，展开执行记录展示历史时间、状态、耗时与摘要/错误", async () => {

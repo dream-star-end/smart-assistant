@@ -10,11 +10,14 @@ export { MyPublishesSection, type MyPublishesSectionProps } from "./MyPublishesS
 export {
   CONNECTOR_SPEC_TEMPLATE,
   bumpPatchVersion,
+  comparePublishCreatedAtDesc,
   extractPublishErrorDetail,
+  groupPublishesBySlug,
   normalizePublishSlug,
   parseCommaTags,
   parseLineList,
   resolvePublishStatusMeta,
+  type PublishSlugGroup,
   type PublishStatusMeta,
   type PublishStatusTone,
 } from "./publishHelpers";

@@ -35,6 +35,8 @@ export function ToolCardSlot({ message, tokenUsage }: ToolCardProps) {
         onOpenBoard={toolActions.onOpenSwarmBoard}
         swarmMode={toolActions.swarmMode}
         onExitSwarmMode={toolActions.onExitSwarmMode}
+        onRoundtableHandoff={toolActions.onRoundtableHandoff}
+        onSaveRoundtableTicket={toolActions.onSaveRoundtableTicket}
       />
     );
   }

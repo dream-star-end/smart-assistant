@@ -1,10 +1,17 @@
 /** Antigravity native swarm mode — core zero-dependency types, constants, and post/control normalization. */
+import {
+  type RoundtablePostTag,
+  type RoundtableSnapshotMeta,
+  isRoundtablePostTag,
+} from './roundtable.js'
+
 export const SWARM_BOARD_TOOL_NAME = 'SwarmBoard'
 export const SWARM_MAX_MEMBERS = 32
 export const SWARM_MAX_CHANNELS = 24
 export const SWARM_MAX_POSTS = 120
 export const SWARM_MAX_POST_CHARS = 4000
 
+export type SwarmBoardMode = 'swarm' | 'roundtable'
 export type SwarmMemberRole = 'coordinator' | 'worker' | 'verifier' | 'monitor' | 'narrator'
 export type SwarmMemberStatus = 'working' | 'waiting' | 'stopped' | 'killed'
 export type SwarmPhase = 'starting' | 'running' | 'completed' | 'interrupted' | 'error'
@@ -13,6 +20,11 @@ export interface SwarmMemberSnapshot {
   name: string
   role: SwarmMemberRole
   status: SwarmMemberStatus
+  displayName?: string
+  agentId?: string
+  family?: string
+  stance?: string
+  costUsd?: number
   model?: string
   channels?: string[]
   workspace?: string
@@ -69,6 +81,10 @@ export interface SwarmBoardPost {
   kind?: SwarmPostKind
   control?: SwarmPostControl
   mentions: string[]
+  round?: number
+  cycle?: number
+  tag?: RoundtablePostTag
+  blindHidden?: boolean
 }
 
 export type SwarmPostsMode = 'full' | 'delta'
@@ -80,6 +96,8 @@ export interface SwarmSnapshot {
   revision: number
   updatedAt: number
   startedAt?: number
+  boardMode?: SwarmBoardMode
+  roundtable?: RoundtableSnapshotMeta
   members: SwarmMemberSnapshot[]
   channels: SwarmChannelSnapshot[]
   posts: SwarmBoardPost[]
@@ -176,13 +194,25 @@ export function normalizeSwarmPostControl(raw: unknown): SwarmPostControl | unde
 export function normalizeSwarmBoardPost(post: SwarmBoardPost): SwarmBoardPost {
   const cleanKind = typeof post.kind === 'string' && post.kind.trim().length > 0 ? post.kind.trim() : undefined
   const cleanControl = normalizeSwarmPostControl(post.control)
-  const { kind: _k, control: _c, ...rest } = post
+  const cleanRound = typeof post.round === 'number' && Number.isFinite(post.round) ? post.round : undefined
+  const cleanCycle = typeof post.cycle === 'number' && Number.isFinite(post.cycle) ? post.cycle : undefined
+  const cleanTag = isRoundtablePostTag(post.tag) ? post.tag : undefined
+  const cleanBlindHidden = typeof post.blindHidden === 'boolean' ? post.blindHidden : undefined
+  const { kind: _k, control: _c, round: _r, cycle: _cy, tag: _t, blindHidden: _bh, ...rest } = post
   void _k
   void _c
+  void _r
+  void _cy
+  void _t
+  void _bh
   return {
     ...rest,
     ...(cleanKind ? { kind: cleanKind } : {}),
     ...(cleanControl ? { control: cleanControl } : {}),
+    ...(cleanRound !== undefined ? { round: cleanRound } : {}),
+    ...(cleanCycle !== undefined ? { cycle: cleanCycle } : {}),
+    ...(cleanTag !== undefined ? { tag: cleanTag } : {}),
+    ...(cleanBlindHidden !== undefined ? { blindHidden: cleanBlindHidden } : {}),
   }
 }
 

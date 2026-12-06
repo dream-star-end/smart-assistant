@@ -339,7 +339,7 @@ export function ModelSelector({
             : swarmActive
               ? `${label} · 蜂群模式已开启`
               : teamActive
-                ? `${label} · 团队模式已开启`
+                ? `${label} · 圆桌模式已开启`
                 : advisorActive
                   ? `${label} · 顾问模式已开启`
                   : hasCompactLabel
@@ -457,7 +457,7 @@ export function ModelSelector({
                 isComposer ? 'hidden sm:inline-flex' : 'inline-flex',
               )}
             >
-              团队
+              圆桌
             </span>
           )}
           {advisorActive && (

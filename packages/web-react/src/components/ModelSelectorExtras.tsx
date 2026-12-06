@@ -8,38 +8,25 @@ import type {
 import { Info, Zap } from 'lucide-react'
 import { type ReactNode, useId, useState } from 'react'
 import {
-  ADVISOR_ENABLED_HINT,
-  ADVISOR_PARENT_BLOCK_REASON,
-  ADVISOR_UNAVAILABLE_REASON,
-  SWARM_UNSUPPORTED_REASON,
-  advisorParentCapabilityAllowed,
-  type AdvisorModelOption,
-  type CollabMode,
-} from '../lib/collaborationConfig'
+  ADVISOR_ENABLED_HINT, ADVISOR_PARENT_BLOCK_REASON, ADVISOR_UNAVAILABLE_REASON, SWARM_UNSUPPORTED_REASON, advisorParentCapabilityAllowed, filterAllowedAdvisorModels, type AdvisorModelOption, type CollabMode, } from '../lib/collaborationConfig'
 import {
-  GROK_BUILD_FAST_MODEL_ID,
-  GROK_BUILD_MODEL_ID,
-  contextFamilyHasLong,
-  contextFamilyHasStandard,
-  cursorFamilyHasFast,
-  cursorFamilyHasStandard,
-  cursorPickerDef,
-  grokBuildFastSelected,
-  modelCostLabel,
-} from '../lib/cursorModelPicker'
+  GROK_BUILD_FAST_MODEL_ID, GROK_BUILD_MODEL_ID, contextFamilyHasLong, contextFamilyHasStandard, cursorFamilyHasFast, cursorFamilyHasStandard, cursorPickerDef, grokBuildFastSelected, modelCostLabel, } from '../lib/cursorModelPicker'
+import {
+  parseModelDisplayMeta, type ModelDisplayTag, type ParsedModelDisplay, } from '../lib/modelDisplayMeta'
 import type { PreferenceEffort } from '../lib/modelPreferences'
 import { PRODUCT_CAPABILITIES } from '../lib/productCapabilities'
 import type { PublicModel } from '../lib/types'
 import { cn } from '../lib/utils'
 import { EFFORT_OPTIONS } from './settings/effortOptions'
-import { Checkbox, Select, Tooltip } from './ui'
+import { Checkbox, Tooltip } from './ui'
+import { Select, type SelectOption } from './ui/Select'
 import { SteppedLevelSlider, type SteppedLevelOption } from './ui/SteppedLevelSlider'
 import { SolarIcon } from './ui/SolarIcons'
 import { ModelFamilyIcon, type ModelFamilyKind, detectModelFamily } from './ui/ModelFamilyIcons'
 
-const TEAM_MODE_SUMMARY = '当前模型任队长，自动跨家族审议并委派已安装专家。'
+const TEAM_MODE_SUMMARY = '去中心化跨家族圆桌讨论，盲投交锋并由 Carbon 独立裁判收敛决议。'
 const TEAM_MODE_DETAIL =
-  '开启后以当前所选模型任队长，自动跨家族审议并按需委派已安装专家组队协作。每次委派按对应专家的模型计费。'
+  '开启后集结多位跨家族模型或已安装专家展开去中心化圆桌讨论：首轮独立盲投、多轮交锋辩论，并由 Carbon 独立裁判沉淀共识与分歧，结案后可一键转蜂群或单兵执行。各席位按实际调用模型计费。'
 const ADVISOR_MODE_SUMMARY = '顾问只出主意不改文件，主模型验证后交付，按实际顾问型号计费。'
 const ADVISOR_MODE_DETAIL =
   '顾问只出主意，不能改文件、跑命令或再派人。主模型必须用证据验证建议后再交付。用户说不要改文件时，这一轮主模型也不会写。此时只用只读工具验证并在回复中交付。咨询按实际顾问型号计费，不承诺更省。'
@@ -47,8 +34,65 @@ const ADVISOR_MODE_DETAIL =
 const COLLAB_MODE_LABELS: Record<CollabMode, string> = {
   solo: '单人',
   advisor: '顾问',
-  team: '团队',
+  team: '圆桌',
   swarm: '蜂群',
+}
+
+type AdvisorModelPreset = {
+  label: string
+  description: string
+  engineLabel: string
+  family: ModelFamilyKind
+}
+
+const ADVISOR_MODEL_PRESETS: Record<string, AdvisorModelPreset> = {
+  'gpt-6.2-astra': {
+    label: 'GPT-6.2-Astra',
+    description: '深度审校 · 严苛排错',
+    engineLabel: 'Codex',
+    family: 'gpt',
+  },
+  'antigravity-gemini-4-neon': {
+    label: 'Gemini 4 Neon',
+    description: '综合主力 · 均衡建议',
+    engineLabel: 'Antigravity',
+    family: 'gemini',
+  },
+  'antigravity-gemini-4-carbon': {
+    label: 'Gemini 4 Carbon',
+    description: '重架构方案 · 高阶推理',
+    engineLabel: 'Antigravity',
+    family: 'gemini',
+  },
+}
+
+function buildAdvisorSelectOption(row: AdvisorModelOption): SelectOption {
+  const preset = ADVISOR_MODEL_PRESETS[row.id]
+  const family = preset?.family ?? detectModelFamily(`${row.id} ${row.label}`)
+  const label = preset?.label ?? parseModelDisplayMeta(row.label, row.id, family).cleanName
+  const engineLabel =
+    preset?.engineLabel ??
+    (row.engine.trim().toLowerCase() === 'codex'
+      ? 'Codex'
+      : row.engine.trim().toLowerCase() === 'antigravity'
+        ? 'Antigravity'
+        : row.engine.trim())
+
+  return {
+    value: row.id,
+    label,
+    description: preset?.description,
+    icon: (
+      <span className="inline-flex size-6 items-center justify-center rounded-md bg-fg/[0.045] text-fg/85 dark:bg-fg/[0.08]">
+        <ModelFamilyIcon family={family} size={15} />
+      </span>
+    ),
+    badge: engineLabel ? (
+      <span className="model-picker-tag-neutral inline-flex shrink-0 items-center rounded-full px-1.5 py-px text-micro font-medium leading-tight">
+        {engineLabel}
+      </span>
+    ) : undefined,
+  }
 }
 
 function CollabModeHint({
@@ -78,81 +122,7 @@ function CollabModeHint({
 
 export type ExtrasLayout = 'dock' | 'column' | 'tab'
 
-export type ModelDisplayTag = {
-  label: string
-  tone: 'info' | 'accent' | 'neutral'
-}
-
-export type ParsedModelDisplay = {
-  raw: string
-  cleanName: string
-  tags: ModelDisplayTag[]
-}
-
-const TRAILING_PAREN_RE = /\s*(?:\(([^()]+)\)|（([^（）]+)）)\s*$/
-const TRAILING_MODE_WORD_RE = /\s+(远端|编排)\s*$/
-
-/**
- * 清洗模型展示名中的高频冗余平台后缀（如 `(Antigravity)`）与末尾渠道/模式字样，
- * 提炼为干净主名 + 轻巧微标签；原始全名保留于 `raw` 供 `title` 与 `sr-only` 兼容检索。
- */
-export function parseModelDisplayMeta(
-  rawLabel: string,
-  modelId?: string,
-  familyHint?: ModelFamilyKind,
-): ParsedModelDisplay {
-  const raw = rawLabel
-  let text = rawLabel.trim()
-  const tags: ModelDisplayTag[] = []
-  const seen = new Set<string>()
-  const pushTag = (label: string, tone: ModelDisplayTag['tone']) => {
-    if (!label || seen.has(label)) return
-    seen.add(label)
-    tags.push({ label, tone })
-  }
-
-  for (let i = 0; i < 3; i += 1) {
-    const paren = TRAILING_PAREN_RE.exec(text)
-    if (paren) {
-      const inner = (paren[1] ?? paren[2] ?? '').trim()
-      const candidate = text.slice(0, paren.index).trim()
-      if (!candidate) break
-      text = candidate
-      const lower = inner.toLowerCase()
-      if (lower === 'antigravity') {
-        // 平台默认通道刷屏后缀直接静默清洗，不再重复渲染徽章
-      } else if (lower === 'remote' || inner === '远端') {
-        pushTag('远端', 'info')
-      } else if (lower === 'orchestrator' || inner === '编排') {
-        pushTag('编排', 'accent')
-      } else {
-        pushTag(inner, 'neutral')
-      }
-      continue
-    }
-    const modeWord = TRAILING_MODE_WORD_RE.exec(text)
-    if (modeWord) {
-      const candidate = text.slice(0, modeWord.index).trim()
-      if (!candidate) break
-      text = candidate
-      if (modeWord[1] === '远端') pushTag('远端', 'info')
-      else if (modeWord[1] === '编排') pushTag('编排', 'accent')
-      continue
-    }
-    break
-  }
-
-  const family = familyHint ?? detectModelFamily(`${modelId ?? ''} ${rawLabel}`)
-  if (family === 'orchestrator') {
-    pushTag('编排', 'accent')
-  }
-
-  return {
-    raw,
-    cleanName: text || rawLabel,
-    tags,
-  }
-}
+export { parseModelDisplayMeta, type ModelDisplayTag, type ParsedModelDisplay }
 
 export function ModelNameWithTags({
   rawLabel,
@@ -392,13 +362,15 @@ function CollaborationExtrasSection({
 
   if (showCollabMode && onSelectCollabMode) {
     const mode: CollabMode = collabMode ?? (swarmMode ? 'swarm' : 'solo')
+    const visibleAdvisorModels = filterAllowedAdvisorModels(advisorModels)
+    const advisorOptions = visibleAdvisorModels.map(buildAdvisorSelectOption)
     const advisorBlocked = !advisorParentCapabilityAllowed({
       parentEngine,
       advisorConsultParents,
       advisorConsultAllowed,
     })
     const advisorBlockReason = advisorConsultParentReason || ADVISOR_PARENT_BLOCK_REASON
-    const advisorDisabled = advisorBlocked || advisorModels.length === 0
+    const advisorDisabled = advisorBlocked || visibleAdvisorModels.length === 0
     const advisorDisabledReason = advisorBlocked
       ? advisorBlockReason
       : advisorUnavailableReason || ADVISOR_UNAVAILABLE_REASON
@@ -464,7 +436,7 @@ function CollaborationExtrasSection({
             className={segBtnClass(mode === 'team')}
           >
             <SolarIcon name="team" size={12} tone={mode === 'team' ? 'inherit' : 'semantic'} />
-            <span className="truncate">团队</span>
+            <span className="truncate">圆桌</span>
           </button>
           <button
             type="button"
@@ -496,39 +468,63 @@ function CollaborationExtrasSection({
 
         {mode === 'advisor' && (
           <div className="space-y-1.5" data-testid="model-picker-advisor-panel">
-            {advisorModels.length > 0 ? (
-              <label htmlFor={advisorSelectId} className="block px-1 text-caption leading-snug text-muted">
-                顾问型号
-                {advisorModel && !advisorModels.some((row) => row.id === advisorModel) ? (
-                  <span className="mt-1 block text-warning">
+            {visibleAdvisorModels.length > 0 ? (
+              <div className="space-y-1 px-1">
+                <label
+                  htmlFor={advisorSelectId}
+                  className="block text-caption font-medium leading-snug text-muted"
+                >
+                  顾问型号
+                </label>
+                {advisorModel && !visibleAdvisorModels.some((row) => row.id === advisorModel) ? (
+                  <span className="block text-caption leading-snug text-warning">
                     已配置的顾问 {advisorModel} 当前不可用，请重新选择。不会自动改成别的型号。
                   </span>
                 ) : null}
                 <Select
                   id={advisorSelectId}
-                  className="mt-1"
                   inputSize="sm"
+                  align="end"
+                  contentClassName="w-[min(19.5rem,calc(100vw-2rem))]"
                   value={
-                    advisorModel && advisorModels.some((row) => row.id === advisorModel)
+                    advisorModel && visibleAdvisorModels.some((row) => row.id === advisorModel)
                       ? advisorModel
                       : ''
                   }
                   placeholder={
-                    advisorModel && !advisorModels.some((row) => row.id === advisorModel)
+                    advisorModel && !visibleAdvisorModels.some((row) => row.id === advisorModel)
                       ? '请重新选择顾问型号'
                       : '选择顾问型号'
                   }
                   onValueChange={(id) => {
                     if (id) onSelectAdvisorModel?.(id)
                   }}
-                  options={advisorModels.map((row) => ({
-                    value: row.id,
-                    label: `${row.label}（${row.engine}）`,
-                  }))}
+                  options={advisorOptions}
+                  renderValue={(opt) => {
+                    if (!opt) {
+                      return (
+                        <span className="min-w-0 flex-1 truncate text-fg/45">
+                          {advisorModel && !visibleAdvisorModels.some((row) => row.id === advisorModel)
+                            ? '请重新选择顾问型号'
+                            : '选择顾问型号'}
+                        </span>
+                      )
+                    }
+                    const preset = ADVISOR_MODEL_PRESETS[opt.value]
+                    const family = preset?.family ?? detectModelFamily(`${opt.value} ${opt.label}`)
+                    return (
+                      <span className="flex min-w-0 flex-1 items-center gap-2">
+                        <ModelFamilyIcon family={family} size={15} className="shrink-0 text-fg/85" />
+                        <span className="min-w-0 flex-1 truncate font-medium text-fg">
+                          {opt.label}
+                        </span>
+                      </span>
+                    )
+                  }}
                   data-product-control
                   aria-label="选择顾问型号"
                 />
-              </label>
+              </div>
             ) : (
               <span className="block px-1 text-caption leading-snug text-warning">
                 {advisorUnavailableReason || ADVISOR_UNAVAILABLE_REASON}
@@ -546,7 +542,7 @@ function CollaborationExtrasSection({
           <CollabModeHint
             summary={TEAM_MODE_SUMMARY}
             detail={TEAM_MODE_DETAIL}
-            detailLabel="查看团队模式详细说明"
+            detailLabel="查看圆桌模式详细说明"
           />
         )}
 
@@ -990,7 +986,7 @@ export function ModelSelectorExtras({
                     className="model-picker-tag-accent inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-px text-micro font-medium leading-tight"
                   >
                     <SolarIcon name="team" size={11} tone="inherit" />
-                    <span>团队</span>
+                    <span>圆桌</span>
                   </span>
                 )}
                 {collabMode === 'advisor' && (

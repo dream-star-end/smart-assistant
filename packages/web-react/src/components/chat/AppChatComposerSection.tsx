@@ -460,7 +460,7 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
           props.activeExpertTeam
             ? props.activeExpertTeam.collabMode === "swarm" && props.swarmSupported
               ? `向「${props.activeExpertTeam.name}」布置蜂群协作任务…`
-              : `向「${props.activeExpertTeam.name}」布置团队协作任务…`
+              : `向「${props.activeExpertTeam.name}」发起圆桌讨论…`
             : props.swarmMode
               ? undefined
               : `和「${props.agent.name}」对话…`

@@ -345,6 +345,7 @@ export function routingWireFields(
   if (routing.advisorModel) out.advisorModel = routing.advisorModel;
   if (routing.collabConfigVersion) out.collabConfigVersion = routing.collabConfigVersion;
   if (routing.expertTeam) out.expertTeam = routing.expertTeam;
+  if (routing.roundtableHandoff) out.roundtableHandoff = routing.roundtableHandoff;
   if (routing.contextTier) out.contextTier = routing.contextTier;
   if (routing.serviceTier) out.serviceTier = routing.serviceTier;
   return out;

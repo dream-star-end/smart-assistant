@@ -288,10 +288,10 @@ export function decideLocalExecution(args: {
       return decorate({ canonicalModel, engine, supportsVision: descriptor.supportsVision, ...agentMark })
     }
     // These callers admit master billing before executing locally (OCV5-895: codex delegates
-    // also admit master billing + provider route via OCV5-729).
+    // also admit master billing + provider route via OCV5-729; OCV5-1112: antigravity advisors).
     if (
       (kind === 'billed_delegate' && isBilledDelegateMasterAdmittedEngine(engine)) ||
-      (kind === 'billed_advisor' && engine === 'codex')
+      (kind === 'billed_advisor' && (engine === 'codex' || engine === 'antigravity'))
     ) {
       return decorate({ canonicalModel, engine, supportsVision: descriptor.supportsVision, ...agentMark })
     }

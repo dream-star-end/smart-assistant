@@ -15,6 +15,7 @@ import type {
   CursorContextTier,
   ExpertTeamPayload,
   MessageReplyQuote,
+  RoundtableHandoffPayload,
   ServiceTier,
   SwarmSnapshot,
   UserError,
@@ -83,6 +84,7 @@ export type ChatRoutingSnapshot = {
   advisorModel?: string;
   collabConfigVersion?: string;
   expertTeam?: ExpertTeamPayload;
+  roundtableHandoff?: RoundtableHandoffPayload;
   effortLevel?: string | null;
   /** Cursor Opus/Fable 上下文档位(300k / 1m);非分档模型不带。重试/合成续写原样复用。 */
   contextTier?: CursorContextTier;

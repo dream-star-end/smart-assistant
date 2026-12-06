@@ -299,14 +299,14 @@ for (const registered of [true, false]) {
   test(`A4 F1 real prepareModelSwitch compacts then consumes one generation after queue release (registered=${registered})`, async () => {
     const { sm, session, key } = await completedQueueTurn('switch')
     const switchId = `identity-switch-${registered}`
-    const prepared = await sm.prepareModelSwitch(session, 'glm-5.2', 'glm-5.3-zai', switchId)
-    assert.deepEqual(prepared, { sourceModel: 'glm-5.2', targetModel: 'glm-5.3-zai' })
+    const prepared = await sm.prepareModelSwitch(session, 'glm-5.2', 'glm-5.3', switchId)
+    assert.deepEqual(prepared, { sourceModel: 'glm-5.2', targetModel: 'glm-5.3' })
     assert.equal(executed.length, 2, 'native compact must reach the evidence engine')
     assert.match(String(executed[1].input), /^\/compact preserve/)
     assert.equal(executed[1].key, key)
     assert.equal(executed[1].native, executed[0].native)
     assert.match(session._modelSwitchTransition!.summaryText!, /Native compact evidence/)
-    await sm.submit(session, 'first target turn', () => {}, undefined, 'glm-5.3-zai', undefined, undefined, undefined, { modelSwitchId: switchId })
+    await sm.submit(session, 'first target turn', () => {}, undefined, 'glm-5.3', undefined, undefined, undefined, { modelSwitchId: switchId })
     assert.equal(executed.length, 3)
     assert.equal(session._modelSwitchTransition, undefined, 'successful target turn consumes the generation')
     assert.equal(Object.hasOwn(session._identityCreationOpts!, 'modelSwitchId'), false, 'switch generation is not a reusable identity property')
@@ -321,7 +321,7 @@ for (const registered of [true, false]) {
     try {
       await assert.rejects(sm.submit(session, '/compact', () => {}), /PROMPT_QUEUE_EXECUTION_INVARIANT/)
       await assert.rejects(sm.submit(session, 'stale caller ticket', () => {}, undefined, undefined, undefined, undefined, undefined, { queueExecutionFence: stale }), /PROMPT_QUEUE_EXECUTION_INVARIANT/)
-      await assert.rejects(sm.prepareModelSwitch(session, 'glm-5.2', 'glm-5.3-zai', `blocked-switch-${registered}`), /PROMPT_QUEUE_EXECUTION_INVARIANT/)
+      await assert.rejects(sm.prepareModelSwitch(session, 'glm-5.2', 'glm-5.3', `blocked-switch-${registered}`), /PROMPT_QUEUE_EXECUTION_INVARIANT/)
       assert.equal(executed.length, 1, 'none of the unauthorized calls reaches the engine')
     } finally { owner.release() }
   })

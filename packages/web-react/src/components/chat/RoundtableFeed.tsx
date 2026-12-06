@@ -1,0 +1,392 @@
+/**
+ * RoundtableFeed — 按轮次分组折叠的圆桌讨论流（OCV5-1113 · Clarvy Atelier）。
+ *
+ * 支持：
+ *   - 按轮次分组与手动折叠/展开；
+ *   - 第 1 轮盲投等待遮罩态（`post.blindHidden && !blindOpeningRevealed`）与统一亮牌态；
+ *   - 观点标签徽章（立论 / 质疑 / 补充 / 综合 / 裁判 / 主席）；
+ *   - 单贴引用按钮、Markdown 富文本与 `@席位` / `#序号` 页内导航。
+ */
+import type { SwarmBoardPost, SwarmMemberSnapshot, SwarmSnapshot } from "@openclaude/protocol/browser";
+import { ChevronDown, Eye, EyeOff, Lock, Scale, User } from "lucide-react";
+import { memo, useEffect, useMemo, useState } from "react";
+import { cn } from "../../lib/utils";
+import { Markdown } from "../Markdown";
+import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
+import { SolarIcon } from "../ui/SolarIcons";
+import { hasRichMarkdown, linkifySwarmMarkdownTokens } from "./SwarmBoardRows";
+import { SwarmPostQuoteAction } from "./SwarmPostQuoteAction";
+import {
+  groupRoundtablePostsByRound,
+  roundtableMemberDisplayName,
+  roundtablePostTagMeta,
+} from "./roundtableUtils";
+import {
+  formatPostClock,
+  humanizeSwarmModel,
+  swarmMemberStyle,
+  tokenizeSwarmInlineText,
+} from "./swarmUtils";
+
+function RoundtablePostBody({
+  text,
+  onMention,
+  onJumpSeq,
+}: {
+  text: string;
+  onMention?: (name: string) => void;
+  onJumpSeq?: (seq: number) => void;
+}) {
+  const isRich = useMemo(() => hasRichMarkdown(text), [text]);
+  const linkified = useMemo(() => (isRich ? linkifySwarmMarkdownTokens(text) : text), [isRich, text]);
+  const keyedTokens = useMemo(() => {
+    if (isRich) return [];
+    let offset = 0;
+    return tokenizeSwarmInlineText(text).map((tok) => {
+      const key = `${tok.kind}-${offset}`;
+      offset += tok.value.length;
+      return { tok, key };
+    });
+  }, [isRich, text]);
+
+  const handleAnchorActivation = (target: EventTarget | null, preventDefault: () => void) => {
+    const anchor = (target as HTMLElement | null)?.closest("a");
+    if (!anchor) return;
+    const href = anchor.getAttribute("href") ?? "";
+    if (href.startsWith("#swarm-mention:")) {
+      preventDefault();
+      onMention?.(decodeURIComponent(href.slice("#swarm-mention:".length)));
+    } else if (href.startsWith("#swarm-seq:")) {
+      preventDefault();
+      const seq = Number.parseInt(href.slice("#swarm-seq:".length), 10);
+      if (Number.isFinite(seq) && seq > 0) onJumpSeq?.(seq);
+    }
+  };
+
+  if (isRich) {
+    return (
+      <div
+        className="prose-sm max-w-none break-words text-meta leading-relaxed text-fg/95"
+        onClick={(e) => handleAnchorActivation(e.target, () => e.preventDefault())}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            handleAnchorActivation(e.target, () => e.preventDefault());
+          }
+        }}
+      >
+        <Markdown>{linkified}</Markdown>
+      </div>
+    );
+  }
+
+  return (
+    <p className="whitespace-pre-wrap break-words text-meta leading-relaxed text-fg/95">
+      {keyedTokens.map(({ tok, key }) => {
+        if (tok.kind === "mention" && tok.target !== "all") {
+          return (
+            <button
+              key={key}
+              type="button"
+              onClick={() => onMention?.(tok.target)}
+              className="mx-0.5 inline-flex items-center rounded bg-accent-soft px-1 py-0 text-caption font-medium text-accent hover:bg-accent/20"
+            >
+              {tok.value}
+            </button>
+          );
+        }
+        if (tok.kind === "seq") {
+          return (
+            <button
+              key={key}
+              type="button"
+              onClick={() => onJumpSeq?.(tok.seq)}
+              className="mx-0.5 inline-flex items-center rounded bg-hover px-1 py-0 font-mono text-caption text-muted hover:text-fg"
+            >
+              {tok.value}
+            </button>
+          );
+        }
+        return <span key={key}>{tok.value}</span>;
+      })}
+    </p>
+  );
+}
+
+const RoundtablePostCard = memo(function RoundtablePostCard({
+  post,
+  member,
+  blindMasked,
+  highlighted,
+  onMention,
+  onJumpSeq,
+  onQuote,
+  registerRowRef,
+}: {
+  post: SwarmBoardPost;
+  member: SwarmMemberSnapshot | undefined;
+  blindMasked: boolean;
+  highlighted: boolean;
+  onMention?: (name: string) => void;
+  onJumpSeq?: (seq: number) => void;
+  onQuote?: (post: SwarmBoardPost) => void;
+  registerRowRef?: (seq: number, el: HTMLDivElement | null) => void;
+}) {
+  const isUser = post.tag === "user" || post.agent.toLowerCase() === "user";
+  const isJudge = post.tag === "judge" || post.agent.toLowerCase().includes("judge") || post.agent.toLowerCase() === "carbon-judge";
+  const speakerLabel = isUser
+    ? "主席（你）"
+    : isJudge
+      ? member?.displayName || "Carbon 裁判"
+      : member
+        ? roundtableMemberDisplayName(member)
+        : post.agent;
+  const tagMeta = roundtablePostTagMeta(post.tag);
+  const style = swarmMemberStyle(post.agent, member?.role);
+  const clock = formatPostClock(post.time);
+  const modelText = member?.model ? humanizeSwarmModel(member.model) : "";
+
+  return (
+    <div
+      ref={(el) => registerRowRef?.(post.seq, el)}
+      data-testid={`roundtable-post-${post.seq}`}
+      data-blind-hidden={blindMasked ? "true" : undefined}
+      data-post-tag={post.tag ?? undefined}
+      className={cn(
+        "rounded-xl border px-3 py-2.5 transition-colors",
+        highlighted
+          ? "border-accent bg-accent-soft/25 ring-2 ring-accent/25"
+          : isJudge
+            ? "border-accent/30 bg-surface"
+            : isUser
+              ? "border-border-strong bg-hover/40"
+              : "border-border/80 bg-surface",
+      )}
+    >
+      <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+        <span className="font-mono text-micro text-faint tabular-nums">#{post.seq}</span>
+
+        <button
+          type="button"
+          onClick={() => !isUser && !isJudge && onMention?.(post.agent)}
+          disabled={isUser || isJudge || !onMention}
+          className={cn(
+            "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-caption font-semibold",
+            isUser
+              ? "border-fg/20 bg-fg/[0.08] text-fg"
+              : isJudge
+                ? "border-accent/30 bg-accent-soft text-accent"
+                : style.badge,
+          )}
+        >
+          {isUser ? (
+            <User size={11} aria-hidden />
+          ) : isJudge ? (
+            <Scale size={11} aria-hidden />
+          ) : member?.model ? (
+            <ModelFamilyIcon model={member.model} size={11} className="shrink-0" />
+          ) : null}
+          <span>{speakerLabel}</span>
+        </button>
+
+        {tagMeta && (
+          <span
+            data-testid={`roundtable-post-tag-${post.seq}`}
+            className={cn(
+              "inline-flex items-center rounded-full border px-1.5 py-0 text-micro font-medium",
+              tagMeta.className,
+            )}
+          >
+            {tagMeta.label}
+          </span>
+        )}
+
+        {modelText && !isUser && (
+          <span className="hidden truncate text-micro text-faint sm:inline">{modelText}</span>
+        )}
+
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          {clock && (
+            <span className="font-mono text-micro text-faint tabular-nums">{clock}</span>
+          )}
+          {!blindMasked && onQuote && (
+            <SwarmPostQuoteAction post={post} onQuote={onQuote} />
+          )}
+        </div>
+      </div>
+
+      {blindMasked ? (
+        <div
+          data-testid={`roundtable-blind-placeholder-${post.seq}`}
+          className="flex items-center gap-2 rounded-lg border border-dashed border-border-strong/70 bg-bg/70 px-3 py-2 text-caption text-muted"
+        >
+          <Lock size={13} aria-hidden className="shrink-0 text-faint" />
+          <span>已提交独立盲投观点，等待第 1 轮全员完成后统一亮牌。</span>
+        </div>
+      ) : (
+        <RoundtablePostBody text={post.text} onMention={onMention} onJumpSeq={onJumpSeq} />
+      )}
+    </div>
+  );
+});
+
+export type RoundtableFeedProps = {
+  snapshot: SwarmSnapshot;
+  posts: readonly SwarmBoardPost[];
+  highlightedSeq?: number | null;
+  onMention?: (name: string) => void;
+  onJumpSeq?: (seq: number) => void;
+  onQuote?: (post: SwarmBoardPost) => void;
+  registerRowRef?: (seq: number, el: HTMLDivElement | null) => void;
+};
+
+export function RoundtableFeed({
+  snapshot,
+  posts,
+  highlightedSeq = null,
+  onMention,
+  onJumpSeq,
+  onQuote,
+  registerRowRef,
+}: RoundtableFeedProps) {
+  const blindOpeningRevealed = Boolean(snapshot.roundtable?.blindOpeningRevealed);
+  const groups = useMemo(() => groupRoundtablePostsByRound(posts), [posts]);
+  const [collapsedRounds, setCollapsedRounds] = useState<ReadonlySet<number>>(() => new Set());
+
+  const memberMap = useMemo(() => {
+    const map = new Map<string, SwarmMemberSnapshot>();
+    for (const m of snapshot.members) {
+      map.set(m.name.toLowerCase(), m);
+    }
+    return map;
+  }, [snapshot.members]);
+
+  // If a highlighted post sits inside a collapsed round, auto-expand that round.
+  useEffect(() => {
+    if (!highlightedSeq) return;
+    const hit = posts.find((p) => p.seq === highlightedSeq);
+    if (!hit) return;
+    const targetRound = typeof hit.round === "number" && hit.round > 0 ? hit.round : 1;
+    setCollapsedRounds((prev) => {
+      if (!prev.has(targetRound)) return prev;
+      const next = new Set(prev);
+      next.delete(targetRound);
+      return next;
+    });
+  }, [highlightedSeq, posts]);
+
+  const toggleRound = (round: number) => {
+    setCollapsedRounds((prev) => {
+      const next = new Set(prev);
+      if (next.has(round)) next.delete(round);
+      else next.add(round);
+      return next;
+    });
+  };
+
+  if (posts.length === 0) {
+    return (
+      <div
+        data-testid="roundtable-feed-empty"
+        className="flex h-48 flex-col items-center justify-center gap-2 text-center"
+      >
+        <span className="oc-icon-badge oc-icon-badge-accent flex size-10 items-center justify-center rounded-2xl">
+          <SolarIcon name="team" size={20} tone="inherit" />
+        </span>
+        <p className="text-body font-medium text-fg">
+          {snapshot.posts.length === 0 ? "圆桌席位正在独立思考" : "当前筛选条件下暂无匹配发言"}
+        </p>
+        <p className="text-caption text-faint">
+          {snapshot.posts.length === 0
+            ? "第 1 轮采用独立盲投，全员完成后将同步亮牌并进入交锋辩论"
+            : "尝试取消席位筛选或清空搜索关键词"}
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div data-testid="roundtable-feed" className="space-y-3">
+      {groups.map((group) => {
+        const isCollapsed = collapsedRounds.has(group.round);
+        const isBlindRound = group.round === 1;
+        const hasHiddenInGroup =
+          !blindOpeningRevealed && group.posts.some((p) => Boolean(p.blindHidden));
+
+        return (
+          <section
+            key={group.round}
+            data-testid={`roundtable-round-group-${group.round}`}
+            className="overflow-hidden rounded-2xl border border-border/75 bg-bg/55"
+          >
+            <button
+              type="button"
+              onClick={() => toggleRound(group.round)}
+              aria-expanded={!isCollapsed}
+              data-testid={`roundtable-round-toggle-${group.round}`}
+              className="flex w-full items-center gap-2 border-b border-border/60 bg-surface/85 px-3 py-2 text-left transition-colors hover:bg-hover/60"
+            >
+              <ChevronDown
+                size={14}
+                className={cn(
+                  "shrink-0 text-faint transition-transform duration-150",
+                  isCollapsed && "-rotate-90",
+                )}
+              />
+              <span className="text-caption font-semibold text-fg">
+                第 {group.round} 轮 · {isBlindRound ? "独立盲投" : "交锋辩论"}
+              </span>
+              <span className="font-mono text-micro text-faint tabular-nums">
+                周期 {group.cycle} · {group.posts.length} 条发言
+              </span>
+
+              {isBlindRound && (
+                <span
+                  data-testid="roundtable-blind-status-badge"
+                  className={cn(
+                    "ml-auto inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-micro font-medium",
+                    hasHiddenInGroup || !blindOpeningRevealed
+                      ? "border-warning/30 bg-warning-soft text-warning"
+                      : "border-success/30 bg-success-soft text-success",
+                  )}
+                >
+                  {hasHiddenInGroup || !blindOpeningRevealed ? (
+                    <>
+                      <EyeOff size={10} aria-hidden />
+                      <span>盲投进行中</span>
+                    </>
+                  ) : (
+                    <>
+                      <Eye size={10} aria-hidden />
+                      <span>已统一亮牌</span>
+                    </>
+                  )}
+                </span>
+              )}
+            </button>
+
+            {!isCollapsed && (
+              <div className="space-y-2 p-2.5">
+                {group.posts.map((post) => {
+                  const blindMasked = Boolean(post.blindHidden && !blindOpeningRevealed);
+                  return (
+                    <RoundtablePostCard
+                      key={post.seq}
+                      post={post}
+                      member={memberMap.get(post.agent.toLowerCase())}
+                      blindMasked={blindMasked}
+                      highlighted={highlightedSeq === post.seq}
+                      onMention={onMention}
+                      onJumpSeq={onJumpSeq}
+                      onQuote={onQuote}
+                      registerRowRef={registerRowRef}
+                    />
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
+}

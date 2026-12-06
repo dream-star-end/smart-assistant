@@ -114,6 +114,8 @@ export interface RunDelegateInput {
   isReview?: boolean
   /** 覆盖默认 `agent:<id>:delegate:...`。taskboard 巡检必须传入 buildPatrolSessionKey()。 */
   sessionKey?: string
+  /** Optional read-only guardrail propagated to `sessions.submit` (used by Roundtable). */
+  readOnly?: boolean
   projectId?: string
   workspaceCwd?: string
   runContext?: import('./runContextPersist.js').RunContextDescriptor

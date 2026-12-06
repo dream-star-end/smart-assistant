@@ -163,11 +163,11 @@ export function PluginStoreHome({
       MY_PLUGIN_FILTERS.map((pill) => ({
         id: pill.id,
         label: pill.label,
-        count: pill.id === "published" ? (publishes?.items.length ?? 0) : undefined,
+        count: pill.id === "published" ? (publishes?.publishedCount ?? 0) : undefined,
         countTestId: pill.id === "published" ? "my-plugins-published-count" : undefined,
         testId: pill.id === "published" ? "my-plugins-published-filter-pill" : undefined,
       })),
-    [publishes?.items.length],
+    [publishes?.publishedCount],
   );
 
   const filteredItems = useMemo(() => {

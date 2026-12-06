@@ -71,8 +71,8 @@ function catalogView() {
       available: true,
     },
     {
-      modelId: 'gpt-6-astra',
-      displayName: 'GPT-6-Astra',
+      modelId: 'gpt-6.2-astra',
+      displayName: 'GPT-6.2-Astra',
       engine: 'codex' as const,
       providerId: 'codex',
       contextWindow: 200000,
@@ -181,18 +181,18 @@ describe('Gateway HTTP collaboration-config ACCESS/default identity', () => {
       const putCfg = await json(base, 'PUT', '/api/collaboration-config', access, {
         sessionId: sid,
         mode: 'advisor',
-        advisorModel: 'gpt-6-astra',
+        advisorModel: 'gpt-6.2-astra',
         expectedRev: get1.body.rev,
       })
       assert.equal(putCfg.status, 200, JSON.stringify(putCfg.body))
       assert.equal(putCfg.body.session.mode, 'advisor')
-      assert.equal(putCfg.body.session.advisorModel, 'gpt-6-astra')
-      assert.match(String(putCfg.body.session.configVersion), /v1:advisor:gpt-6-astra/)
+      assert.equal(putCfg.body.session.advisorModel, 'gpt-6.2-astra')
+      assert.match(String(putCfg.body.session.configVersion), /v1:advisor:gpt-6.2-astra/)
 
       const get2 = await json(base, 'GET', `/api/collaboration-config?sessionId=${sid}`, access)
       assert.equal(get2.status, 200)
       assert.equal(get2.body.session.mode, 'advisor')
-      assert.equal(get2.body.session.advisorModel, 'gpt-6-astra')
+      assert.equal(get2.body.session.advisorModel, 'gpt-6.2-astra')
 
       const otherSid = 'collabjwt3'
       const jwtSess = await json(base, 'PUT', `/api/sessions/${otherSid}`, user3, {
@@ -261,7 +261,7 @@ describe('Gateway HTTP collaboration-config ACCESS/default identity', () => {
       assert.equal(reread.body.defaultMode, 'team')
       const swarmDefault = await json(base, 'PUT', '/api/collaboration-config', access, {
         mode: 'swarm',
-        advisorModel: 'gpt-6-astra',
+        advisorModel: 'gpt-6.2-astra',
         asDefault: true,
         expectedRev: reread.body.rev,
       })
@@ -288,7 +288,7 @@ describe('Gateway HTTP collaboration-config ACCESS/default identity', () => {
       const expertSwarm = await json(base, 'PUT', '/api/collaboration-config', access, {
         sessionId: 'collabcoder',
         mode: 'swarm',
-        advisorModel: 'gpt-6-astra',
+        advisorModel: 'gpt-6.2-astra',
         expectedRev: expertGet.body.rev,
       })
       assert.equal(expertSwarm.status, 200, JSON.stringify(expertSwarm.body))
@@ -298,12 +298,12 @@ describe('Gateway HTTP collaboration-config ACCESS/default identity', () => {
       const expertAdvisor = await json(base, 'PUT', '/api/collaboration-config', access, {
         sessionId: 'collabcoder',
         mode: 'advisor',
-        advisorModel: 'gpt-6-astra',
+        advisorModel: 'gpt-6.2-astra',
         expectedRev: expertSwarm.body.rev,
       })
       assert.equal(expertAdvisor.status, 200, JSON.stringify(expertAdvisor.body))
       assert.equal(expertAdvisor.body.session.mode, 'advisor')
-      assert.equal(expertAdvisor.body.session.advisorModel, 'gpt-6-astra')
+      assert.equal(expertAdvisor.body.session.advisorModel, 'gpt-6.2-astra')
 
       const badMode = await json(base, 'PUT', '/api/collaboration-config', access, {
         mode: 'invalid-mode',
@@ -317,12 +317,12 @@ describe('Gateway HTTP collaboration-config ACCESS/default identity', () => {
       await json(base, 'PUT', `/api/sessions/${sid}`, access, {
         agentId: 'main',
         title: 'ccb',
-        modelId: 'gpt-6-astra',
+        modelId: 'gpt-6.2-astra',
       })
       const unknownParent = await json(base, 'PUT', '/api/collaboration-config', access, {
         sessionId: sid,
         mode: 'advisor',
-        advisorModel: 'gpt-6-astra',
+        advisorModel: 'gpt-6.2-astra',
         expectedRev: 0,
       })
       assert.equal(unknownParent.status, 409, JSON.stringify(unknownParent.body))
@@ -357,7 +357,7 @@ describe('Gateway HTTP collaboration-config ACCESS/default identity', () => {
       const put = await json(base, 'PUT', '/api/collaboration-config', trusted, {
         sessionId: sid,
         mode: 'advisor',
-        advisorModel: 'gpt-6-astra',
+        advisorModel: 'gpt-6.2-astra',
         expectedRev: get.body.rev,
       })
       assert.equal(put.status, 200, JSON.stringify(put.body))

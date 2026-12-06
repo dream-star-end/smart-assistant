@@ -424,7 +424,8 @@ describe('handleDelegateTask model override', () => {
 
   it('flag-off explicit known slugs still spawn', async () => {
     assert.doesNotThrow(() => assertKnownExplicitDelegateModel('grok-build'))
-    assert.doesNotThrow(() => assertKnownExplicitDelegateModel('glm-5.3-zai'))
+    // Use static non-4-family slug `glm-5.3` (`glm-5.3-zai` retired with zai static provider in OCV5-1107 Phase 1).
+    assert.doesNotThrow(() => assertKnownExplicitDelegateModel('glm-5.3'))
     assert.doesNotThrow(() => assertKnownExplicitDelegateModel('MiniMax-M4'))
     const gw = makeGateway(false)
     // Probe CCB 4-family slugs here (xai/grok retired in OCV5-1090, replaced by MiniMax-M4).
@@ -446,7 +447,7 @@ describe('handleDelegateTask model override', () => {
       goal: '测',
       sourceAgent: 'main',
       parentSessionKey: PARENT_KEY,
-      model: 'glm-5.3-zai',
+      model: 'glm-5.3',
     })
     assert.equal(rejected.status, 400)
     assert.equal(rejected.body.code, 'DELEGATE_MODEL_FAMILY_NOT_ALLOWED')
@@ -476,7 +477,7 @@ describe('handleDelegateTask model override', () => {
         const r = await call(
           gw,
           'handleDelegateTask',
-          { goal: 'bad family async flag-off', model: 'glm-5.3-zai', async: true },
+          { goal: 'bad family async flag-off', model: 'glm-5.3', async: true },
           'coding-assistant',
           { [DELEGATE_CONTEXT_HEADER]: token },
         )

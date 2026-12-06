@@ -649,12 +649,17 @@ function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (target.getAttribute("role") === "combobox" || target.hasAttribute("data-oc-select-trigger")) {
+    return true;
+  }
   if (target.isContentEditable) return true;
   return Boolean(target.closest('[contenteditable="true"]'));
 }
 
 function hasOpenOverlay(): boolean {
-  return Boolean(document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]'));
+  return Boolean(
+    document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'),
+  );
 }
 
 function useLibraryKeyboardShortcuts(params: {

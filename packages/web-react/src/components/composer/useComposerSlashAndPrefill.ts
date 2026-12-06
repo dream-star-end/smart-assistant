@@ -1,4 +1,4 @@
-import type { MessageReplyQuote } from "@openclaude/protocol/browser";
+import type { MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
 import {
   useCallback,
   useEffect,
@@ -12,7 +12,7 @@ import {
   type SetStateAction,
 } from "react";
 import { completionFor, type InputPrediction } from "../../lib/inputCompletion";
-import { findStarterPlaceholderRange } from "../../lib/newSessionStarters";
+import { findStarterPlaceholderRange } from "../../lib/starterPlaceholder";
 import type { SkillSummary } from "../../lib/types";
 import type {
   ComposerAuthInput,
@@ -29,6 +29,7 @@ export type ComposerPrefill = {
   mode?: "replace" | "append";
   selectPlaceholder?: boolean;
   libraryFiles?: ComposerLibraryFileRef[];
+  roundtableHandoff?: RoundtableHandoffPayload;
 };
 
 const appliedPrefills = new WeakSet<ComposerPrefill>();
@@ -43,10 +44,12 @@ export function useComposerPrefill(
   textareaRef: RefObject<HTMLTextAreaElement | null>,
   setValue: (next: SetStateAction<string>) => void,
   onMergeLibraryFiles: (files: ComposerLibraryFileRef[]) => void,
+  onRoundtableHandoff?: (handoff: RoundtableHandoffPayload) => void,
 ) {
   useLayoutEffect(() => {
     if (!prefill || appliedPrefills.has(prefill)) return;
     appliedPrefills.add(prefill);
+    if (prefill.roundtableHandoff) onRoundtableHandoff?.(prefill.roundtableHandoff);
     if (prefill.libraryFiles?.length) onMergeLibraryFiles(prefill.libraryFiles);
     if (prefill.mode === "append") {
       if (prefill.text) setValue((cur) => (cur.trim() ? `${cur}\n\n${prefill.text}` : prefill.text));
@@ -63,7 +66,7 @@ export function useComposerPrefill(
         else el.setSelectionRange(el.value.length, el.value.length);
       }
     });
-  }, [prefill, setValue, onMergeLibraryFiles, textareaRef]);
+  }, [prefill, setValue, onMergeLibraryFiles, onRoundtableHandoff, textareaRef]);
 
   useEffect(() => {
     if (!replyTo) return;

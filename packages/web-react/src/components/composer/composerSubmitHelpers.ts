@@ -1,4 +1,4 @@
-import type { MessageReplyQuote } from "@openclaude/protocol/browser";
+import type { MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
 import type { MediaRef } from "@openclaude/protocol/frames";
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import type { RefObject, SetStateAction } from "react";
@@ -42,6 +42,7 @@ type GoalSendFn = (
   media?: MediaRef[],
   replyTo?: MessageReplyQuote,
   target?: { sessionId: string; projectId?: string | null },
+  roundtableHandoff?: RoundtableHandoffPayload,
 ) => unknown;
 
 export function buildComposerContextLines(
@@ -169,6 +170,7 @@ export async function runGoalSubmitFlow(
   saveGoal: (input: GoalSetInput) => Promise<unknown>, effectiveRawText: string, text: string,
   goalOnly: boolean, toast: GoalToastFn, resetSubmit: () => void,
   clearSubmittedDraft: (clearContextAndMedia: boolean) => void, finish: (sent: unknown) => void,
+  roundtableHandoff?: RoundtableHandoffPayload | null,
 ) {
   let saved: unknown;
   try {
@@ -198,9 +200,11 @@ export async function runGoalSubmitFlow(
     : undefined;
   try {
     const media = doneMedia.length ? doneMedia : undefined;
-    const sent = sendTarget
-      ? await onSend(text, media, replyTo ?? undefined, sendTarget)
-      : await onSend(text, media, replyTo ?? undefined);
+    const sent = roundtableHandoff
+      ? await onSend(text, media, replyTo ?? undefined, sendTarget, roundtableHandoff)
+      : sendTarget
+        ? await onSend(text, media, replyTo ?? undefined, sendTarget)
+        : await onSend(text, media, replyTo ?? undefined);
     finish(sent);
   } catch {
     resetSubmit();

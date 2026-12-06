@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
-import type { MessageReplyQuote } from "@openclaude/protocol/browser";
+import type { MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
 import type { ComposerLibraryFileRef } from "../components/ComposerPlusMenu";
 import type { ImageAnnotationSource } from "../components/ImageAnnotationEditor";
 import type { OrgSection } from "../components/OrgCenter";
@@ -66,6 +66,7 @@ export type ComposerPrefillState = {
   mode?: "replace" | "append";
   selectPlaceholder?: boolean;
   libraryFiles?: ComposerLibraryFileRef[];
+  roundtableHandoff?: RoundtableHandoffPayload;
 };
 
 export type CentersOverlayState = {

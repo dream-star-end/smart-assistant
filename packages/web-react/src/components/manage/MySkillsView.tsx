@@ -59,11 +59,11 @@ export function MySkillsView({
       MY_SKILL_FILTERS.map((pill) => ({
         id: pill.id,
         label: pill.label,
-        count: pill.id === "published" ? publishes.items.length : undefined,
+        count: pill.id === "published" ? publishes.publishedCount : undefined,
         countTestId: pill.id === "published" ? "my-skills-published-count" : undefined,
         testId: pill.id === "published" ? "my-skills-published-filter-pill" : undefined,
       })),
-    [publishes.items.length],
+    [publishes.publishedCount],
   );
 
   return (

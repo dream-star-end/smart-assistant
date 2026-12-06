@@ -2,8 +2,9 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, expect, test, vi } from 'vitest'
+import { InlineSelect } from './InlineSelect'
 import { PanelHeader } from './Panel'
-import { HeaderSlotProvider, InlineSelect, QuietSurface } from './Quiet'
+import { HeaderSlotProvider, QuietSurface } from './Quiet'
 
 afterEach(() => {
   cleanup()
@@ -82,7 +83,9 @@ test('InlineSelect：无框的行内取值，可见标签是真 <label>，切换
   )
   const select = screen.getByRole('combobox', { name: '智能体' })
   expect(select.closest('.oc-inline-select')).not.toBeNull()
+  expect(select).toHaveAttribute('data-variant', 'ghost')
   expect(select).toHaveAttribute('title', '全能助手')
-  fireEvent.change(select, { target: { value: 'xhs' } })
+  fireEvent.click(select)
+  fireEvent.click(screen.getByRole('option', { name: '小红书运营' }))
   expect(onValueChange).toHaveBeenCalledWith('xhs')
 })

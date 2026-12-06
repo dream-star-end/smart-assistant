@@ -14,6 +14,7 @@ import type {
   OutboundMessage,
   OutboundTurnStatus,
   OutboundTurnUsage,
+  RoundtableHandoffPayload,
   ServiceTier,
 } from '@openclaude/protocol'
 import type { AgentDef } from '@openclaude/storage'
@@ -39,6 +40,7 @@ export interface InboundDispatchHost {
   _promptQueueExecutionFenceByFrame: Gateway['_promptQueueExecutionFenceByFrame']
   _promptQueueLifecycleByFrame: Gateway['_promptQueueLifecycleByFrame']
   _recordRingEvictions: Gateway['_recordRingEvictions']
+  _runDelegateTask: Gateway['_runDelegateTask']
   _runLog: Gateway['_runLog']
   _runtimeRecycleDrainUntil: Gateway['_runtimeRecycleDrainUntil']
   _runtimeRecycleIngressActive: Gateway['_runtimeRecycleIngressActive']
@@ -107,6 +109,7 @@ export interface InboundFrameInternals {
   collabMode?: unknown
   advisorModel?: unknown
   expertTeam?: unknown
+  roundtableHandoff?: unknown
 }
 
 export type ExtendedInboundMessage = InboundMessageFrame & InboundFrameInternals
@@ -133,6 +136,7 @@ export interface ExtractedTurnOptions {
   inboundCollabMode: CollaborationMode
   swarmMode: boolean
   safeExpertTeam: ExpertTeamPayload | undefined
+  safeRoundtableHandoff: RoundtableHandoffPayload | undefined
   safeCodexRoute: CodexProviderConfigOverride | null
   safeGrokRoute: ReturnType<typeof import('../routeOverrides.js')._buildSafeGrokRouteOverride>
   safeZcodeRoute: ReturnType<typeof import('../routeOverrides.js')._buildSafeZcodeRouteOverride>

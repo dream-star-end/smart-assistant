@@ -68,6 +68,7 @@ import {
   MyPublishesSection,
   bumpPatchVersion,
   extractPublishErrorDetail,
+  groupPublishesBySlug,
   normalizePublishSlug,
   parseCommaTags,
   parseLineList,
@@ -404,6 +405,126 @@ describe("MyPublishesSection 状态区块", () => {
     fireEvent.click(screen.getByTestId("my-publishes-view-all-agent"));
     expect(onViewAll).toHaveBeenCalledTimes(1);
   });
+
+  test("按作品 slug 聚合多版本卡片：默认折叠历史版本与常规通过备注，展开后可查看详情", () => {
+    const items: MarketplaceMyPublish[] = [
+      row({
+        versionId: "v-102",
+        slug: "explorer",
+        name: "探索者 Explore",
+        version: "1.0.2",
+        status: "approved",
+        isCurrent: true,
+        listingState: "active",
+        reviewNote: "Switch default model from disabled argon to antigravity-gemini-4-hydrogen",
+        createdAt: "2026-11-14T10:00:00Z",
+      }),
+      row({
+        versionId: "v-101",
+        slug: "explorer",
+        name: "探索者 Explore",
+        version: "1.0.1",
+        status: "approved",
+        isCurrent: false,
+        listingState: "active",
+        reviewNote: "Migrate model from retired gpt-5.6-terra",
+        createdAt: "2026-11-07T10:00:00Z",
+      }),
+      row({
+        versionId: "v-100",
+        slug: "explorer",
+        name: "探索者 Explore",
+        version: "1.0.0",
+        status: "approved",
+        isCurrent: false,
+        listingState: "active",
+        reviewNote: null,
+        createdAt: "2026-08-14T10:00:00Z",
+      }),
+    ];
+
+    const groups = groupPublishesBySlug(items);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].primary.versionId).toBe("v-102");
+    expect(groups[0].inFlight).toHaveLength(0);
+    expect(groups[0].history.map((h) => h.versionId)).toEqual(["v-101", "v-100"]);
+
+    render(<MyPublishesSection kind="agent" items={items} />);
+
+    // 标题只渲染 1 张聚合作品卡，且不裸露已上架版本的内部审核备注
+    expect(screen.getByTestId("my-publish-group-explorer")).toBeInTheDocument();
+    expect(screen.getByTestId("my-publish-row-v-102")).toHaveTextContent("共 3 个版本");
+    expect(screen.queryByTestId("my-publish-row-v-101")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("my-publish-quiet-note-v-102")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Switch default model from disabled argon/),
+    ).not.toBeInTheDocument();
+
+    // 点击「审核记录」按需展开常规通过备注
+    fireEvent.click(screen.getByTestId("my-publish-note-toggle-v-102"));
+    expect(screen.getByTestId("my-publish-quiet-note-v-102")).toHaveTextContent(
+      "Switch default model from disabled argon",
+    );
+
+    // 点击「历史版本 (2)」按需展开旧版本时间线
+    const historyToggle = screen.getByTestId("my-publish-history-toggle-explorer");
+    expect(historyToggle).toHaveTextContent("历史版本 (2)");
+    fireEvent.click(historyToggle);
+    expect(screen.getByTestId("my-publish-row-v-101")).toHaveTextContent("v1.0.1");
+    expect(screen.getByTestId("my-publish-row-v-100")).toHaveTextContent("v1.0.0");
+  });
+
+  test("同作品同时存在已上架版本与待审/驳回新版本时，在途版本首屏可见并可直接操作", () => {
+    const onWithdraw = vi.fn();
+    const onUnlist = vi.fn();
+    const items: MarketplaceMyPublish[] = [
+      row({
+        versionId: "v-live",
+        slug: "auditor",
+        name: "审查员",
+        version: "1.0.1",
+        status: "approved",
+        isCurrent: true,
+        listingState: "active",
+        createdAt: "2026-09-05T10:00:00Z",
+      }),
+      row({
+        versionId: "v-next-pending",
+        slug: "auditor",
+        name: "审查员",
+        version: "1.0.2",
+        status: "pending",
+        createdAt: "2026-12-06T10:00:00Z",
+      }),
+      row({
+        versionId: "v-old",
+        slug: "auditor",
+        name: "审查员",
+        version: "1.0.0",
+        status: "approved",
+        isCurrent: false,
+        listingState: "active",
+        createdAt: "2026-08-14T10:00:00Z",
+      }),
+    ];
+
+    render(
+      <MyPublishesSection
+        kind="agent"
+        items={items}
+        onWithdraw={onWithdraw}
+        onUnlist={onUnlist}
+      />,
+    );
+
+    // 主行展示当前上架 v1.0.1，在途子条首屏展示待审 v1.0.2，旧版 v1.0.0 折叠
+    expect(screen.getByTestId("my-publish-row-v-live")).toHaveTextContent("v1.0.1");
+    expect(screen.getByTestId("my-publish-row-v-next-pending")).toHaveTextContent("v1.0.2");
+    expect(screen.queryByTestId("my-publish-row-v-old")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "撤回" }));
+    expect(onWithdraw).toHaveBeenCalledWith(items[1]);
+  });
 });
 
 describe("CommunityPublishModal 统一发布面板", () => {
@@ -443,13 +564,17 @@ describe("CommunityPublishModal 统一发布面板", () => {
     await waitFor(() => expect(getPublicModels).toHaveBeenCalled());
 
     const importSelect = screen.getByLabelText("从本地私用专家一键导入");
-    fireEvent.change(importSelect, { target: { value: "arch-reviewer" } });
+    fireEvent.click(importSelect);
+    fireEvent.click(document.querySelector('[role="option"][data-value="arch-reviewer"]')!);
 
     await waitFor(() => expect(getAgentPersona).toHaveBeenCalledWith(auth, "arch-reviewer"));
-    expect(screen.getByDisplayValue("1.0.3")).toBeInTheDocument();
-    expect(screen.getByDisplayValue("你是严谨的架构评审专家，输出结构化结论。")).toBeInTheDocument();
+    expect(await screen.findByDisplayValue("1.0.3")).toBeInTheDocument();
+    expect(
+      await screen.findByDisplayValue("你是严谨的架构评审专家，输出结构化结论。"),
+    ).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText("社区分类"), { target: { value: "coding-dev" } });
+    fireEvent.click(screen.getByLabelText("社区分类"));
+    fireEvent.click(document.querySelector('[role="option"][data-value="coding-dev"]')!);
     fireEvent.change(screen.getByLabelText(/适用场景/), {
       target: { value: "评审微服务拆分方案与数据库变更风险\n为重构 PR 提供架构边界检查清单" },
     });
@@ -518,13 +643,19 @@ describe("CommunityPublishModal 统一发布面板", () => {
       </ToastProvider>,
     );
 
-    const skillSelect = screen.getByLabelText("从本地自建技能一键导入") as HTMLSelectElement;
-    expect(Array.from(skillSelect.options).map((o) => o.value)).not.toContain("readonly-hub-skill");
+    const skillSelect = screen.getByLabelText("从本地自建技能一键导入");
+    fireEvent.click(skillSelect);
+    expect(
+      Array.from(document.querySelectorAll('[role="option"]')).map((o) =>
+        o.getAttribute("data-value"),
+      ),
+    ).not.toContain("readonly-hub-skill");
 
-    fireEvent.change(skillSelect, { target: { value: "weekly-digest" } });
+    fireEvent.click(document.querySelector('[role="option"][data-value="weekly-digest"]')!);
     await waitFor(() => expect(getSkill).toHaveBeenCalledWith(auth, "weekly-digest"));
 
-    fireEvent.change(screen.getByLabelText("社区分类"), { target: { value: "office-docs" } });
+    fireEvent.click(screen.getByLabelText("社区分类"));
+    fireEvent.click(document.querySelector('[role="option"][data-value="office-docs"]')!);
     fireEvent.change(screen.getByLabelText(/适用场景/), {
       target: { value: "将团队本周 Git 提交与会议要点整理为结构化周报" },
     });
@@ -600,7 +731,8 @@ describe("CommunityPublishModal 统一发布面板", () => {
     expect(manualDetails).toHaveAttribute("open");
 
     fireEvent.click(screen.getByRole("button", { name: "填入标准示例模板" }));
-    fireEvent.change(screen.getByLabelText("社区分类"), { target: { value: "daily-tools" } });
+    fireEvent.click(screen.getByLabelText("社区分类"));
+    fireEvent.click(document.querySelector('[role="option"][data-value="daily-tools"]')!);
     fireEvent.change(screen.getByLabelText(/适用场景/), {
       target: { value: "通过静态令牌对接公司内部 REST API 查询业务资源" },
     });

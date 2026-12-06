@@ -40,36 +40,36 @@ function openOverflowMenu() {
   return more;
 }
 
-describe("ChatHeader 团队模式与顾问模式指示 chip", () => {
+describe("ChatHeader 圆桌模式与顾问模式指示 chip", () => {
   it("teamModeActive=false 时不渲染 chip", () => {
     renderHeader();
-    expect(screen.queryByRole("button", { name: "团队模式已开启" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "圆桌模式已开启" })).toBeNull();
   });
 
-  it("teamModeActive=true 时渲染「团队模式」chip", () => {
+  it("teamModeActive=true 时渲染「圆桌模式」chip", () => {
     renderHeader({ teamModeActive: true, onDisableTeamMode: () => {} });
-    const chip = screen.getByRole("button", { name: "团队模式已开启" });
-    expect(chip.textContent).toContain("团队模式");
+    const chip = screen.getByRole("button", { name: "圆桌模式已开启" });
+    expect(chip.textContent).toContain("圆桌模式");
   });
 
-  it("窄屏 chip 另有「团队」文案，桌面全称仍在 DOM", () => {
+  it("窄屏 chip 另有「圆桌」文案，桌面全称仍在 DOM", () => {
     renderHeader({ teamModeActive: true, onDisableTeamMode: () => {} });
-    const chip = screen.getByRole("button", { name: "团队模式已开启" });
-    expect(chip.textContent).toContain("团队");
-    expect(chip.textContent).toContain("团队模式");
+    const chip = screen.getByRole("button", { name: "圆桌模式已开启" });
+    expect(chip.textContent).toContain("圆桌");
+    expect(chip.textContent).toContain("圆桌模式");
   });
 
-  it("点击 chip 弹出说明（当前模型任队长 + 计费告知）与关闭按钮；点击关闭翻转 flag", async () => {
+  it("点击 chip 弹出说明（去中心化圆桌 + 计费告知）与关闭按钮；点击关闭翻转 flag", async () => {
     const onDisableTeamMode = vi.fn();
     renderHeader({ teamModeActive: true, onDisableTeamMode });
 
-    fireEvent.click(screen.getByRole("button", { name: "团队模式已开启" }));
+    fireEvent.click(screen.getByRole("button", { name: "圆桌模式已开启" }));
 
-    const note = await screen.findByText(/当前所选模型任队长/);
-    expect(note.textContent).toContain("自动跨家族审议");
-    expect(note.textContent).toContain("按对应专家模型计费");
+    const note = await screen.findByText(/去中心化跨家族圆桌讨论/);
+    expect(note.textContent).toContain("Carbon 独立裁判");
+    expect(note.textContent).toContain("各席位按实际调用模型计费");
 
-    fireEvent.click(screen.getByRole("button", { name: "关闭团队模式" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭圆桌模式" }));
     expect(onDisableTeamMode).toHaveBeenCalledTimes(1);
   });
 
@@ -92,12 +92,12 @@ describe("ChatHeader 团队模式与顾问模式指示 chip", () => {
     expect(screen.queryByRole("button", { name: "选择对话模型" })).toBeNull();
   });
 
-  it("teamModeActive=true 时顶栏展示团队模式 chip 且位于主位（不再渲染顶栏专家选择按钮）", () => {
+  it("teamModeActive=true 时顶栏展示圆桌模式 chip 且位于主位（不再渲染顶栏专家选择按钮）", () => {
     renderHeader({ teamModeActive: true, onDisableTeamMode: () => {}, sessionTitle: "多专家调研" });
     const row = screen.getByTestId("chat-header-primary");
     expect(screen.queryByTestId("chat-agent-chip")).toBeNull();
     expect(row).toContainElement(screen.getByTestId("chat-session-title"));
-    expect(row).toContainElement(screen.getByRole("button", { name: "团队模式已开启" }));
+    expect(row).toContainElement(screen.getByRole("button", { name: "圆桌模式已开启" }));
     expect(screen.queryByRole("button", { name: "选择对话模型" })).toBeNull();
   });
 
@@ -548,7 +548,7 @@ describe("ChatHeader compact navigation (INC-20260908-CHAT-NAVIGATION / OCV5-106
     expect(advisorIcon).not.toHaveClass("oc-solar-advisor");
 
     const teamIcon = screen
-      .getByRole("button", { name: "团队模式已开启" })
+      .getByRole("button", { name: "圆桌模式已开启" })
       .querySelector("svg[data-solar-icon='team']");
     expect(teamIcon).toHaveClass("oc-solar-icon");
     expect(teamIcon).not.toHaveClass("oc-solar-team");

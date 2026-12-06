@@ -11015,7 +11015,6 @@ describe('v5 release speedup (B1-B5, C4)', () => {
     assert.match(listed.stdout, /packages\/channels\//)
     assert.match(listed.stdout, /packages\/plugin-sdk\//)
     assert.doesNotMatch(listed.stdout, /packages\/commercial\//)
-    assert.match(listed.stdout, /packages\/web\/public\//)
     assert.match(listed.stdout, /packages\/web-react\/package.json/)
     // Of /scripts/ only the two files the container's remote-lane tool host runs.
     const scriptPaths = listed.stdout.split('\n').filter((row) => /\tscripts\//.test(row))

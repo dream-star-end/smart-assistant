@@ -1,4 +1,4 @@
-import type { MessageReplyQuote } from "@openclaude/protocol/browser";
+import type { MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import { X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
@@ -287,6 +287,7 @@ export function renderExpertGoalRow(
   activeExpert: ComposerActiveExpert | null | undefined, goalDraftActive: boolean,
   disabled: boolean | undefined, onClickExpertPill: (() => void) | undefined,
   onClearExpert: (() => void) | undefined, onDismissGoalDraft: () => void,
+  roundtableHandoff?: RoundtableHandoffPayload | null, onDismissRoundtableHandoff?: () => void,
 ) {
   return (
     <div className="mb-2 flex flex-wrap items-center gap-1.5" data-testid="composer-expert-pill-row">
@@ -352,6 +353,28 @@ export function renderExpertGoalRow(
             disabled={disabled}
             onClick={onDismissGoalDraft}
             className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-accent/80 transition-colors hover:bg-accent/15 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-6"
+          >
+            <X size={11} strokeWidth={2.25} aria-hidden="true" />
+          </button>
+        </span>
+      )}
+      {roundtableHandoff && (
+        <span
+          data-testid="composer-roundtable-handoff-chip"
+          className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border-strong bg-surface py-0.5 pl-2.5 pr-1 text-[13px] font-medium text-fg shadow-xs"
+        >
+          <SolarIcon name="team" size={14} tone="semantic" />
+          <span className="max-w-[16rem] truncate leading-tight">
+            引用决议：{roundtableHandoff.title}
+          </span>
+          <button
+            type="button"
+            data-testid="composer-roundtable-handoff-dismiss"
+            aria-label="取消引用决议"
+            title="取消引用决议"
+            disabled={disabled}
+            onClick={onDismissRoundtableHandoff}
+            className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-6"
           >
             <X size={11} strokeWidth={2.25} aria-hidden="true" />
           </button>

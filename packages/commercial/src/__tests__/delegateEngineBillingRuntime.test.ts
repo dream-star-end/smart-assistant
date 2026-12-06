@@ -1265,6 +1265,58 @@ describe('delegate engine-billing admit uses one fenced snapshot', () => {
     assert.equal('route' in result, false)
   })
 
+  it('advisor antigravity consult admits with advisor sessionKey, settles, and abandons cleanly', async () => {
+    const parentTurnKey = 'c'.repeat(64)
+    const advisorSessionKey = `advisor:${parentTurnKey}:consult-agy-1`
+    const { runtime, journals, advisorRouteCalls, antigravityCalls } = makeRuntime({
+      advisorRoute: { kind: 'official_oauth', groupId: '9' },
+      antigravity: {
+        settle: async () => ({
+          settled: { settledCostCredits: 120n, ledgerId: 7001n, usageId: 8001n },
+        }),
+      },
+    })
+    const admitted = await runtime.handle({
+      path: DELEGATE_ENGINE_BILLING_ADMIT_PATH,
+      identity: IDENTITY,
+      body: {
+        model: AG_MODEL,
+        engine: 'antigravity',
+        agentId: 'advisor',
+        delegateAgentId: 'advisor',
+        sessionKey: advisorSessionKey,
+        parentSessionId: 'wsess-parent-1',
+        parentTurnKey,
+      },
+    })
+    assert.equal(admitted.requestId, REQUEST_ID)
+    assert.equal(advisorRouteCalls.length, 0)
+    assert.equal(journals.get(REQUEST_ID)?.ctx.source, 'delegate_antigravity')
+    assert.equal(journals.get(REQUEST_ID)?.ctx.delegateAgentId, 'advisor')
+
+    const settled = await runtime.handle({
+      path: DELEGATE_ENGINE_BILLING_SETTLE_PATH,
+      identity: IDENTITY,
+      body: {
+        requestId: REQUEST_ID,
+        engineSessionId: admitted.engineSessionId,
+        status: 'success',
+        durationMs: 250,
+        delegateAgentId: 'advisor',
+        parentSessionId: 'wsess-parent-1',
+        parentTurnKey,
+      },
+    })
+    assert.deepEqual(settled, { settled: true })
+    assert.equal(antigravityCalls.settle.length, 1)
+    assert.equal(
+      (antigravityCalls.settle[0] as { attribution?: { delegateAgentId?: string } }).attribution
+        ?.delegateAgentId,
+      'advisor',
+    )
+    assert.equal(antigravityCalls.finalize.length, 1)
+  })
+
   it('advisor official_oauth returns kind metadata without a hardcoded loopback URL', async () => {
     const { runtime, advisorRouteCalls, journalCalls } = makeRuntime({
       advisorRoute: { kind: 'official_oauth', groupId: '9' },

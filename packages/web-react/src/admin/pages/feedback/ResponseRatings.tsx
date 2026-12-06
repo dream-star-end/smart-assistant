@@ -1,6 +1,7 @@
 import { BarChart3, Link2, MessageSquare, ThumbsDown, ThumbsUp, TrendingUp, Users } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Badge, Button } from "../../../components/ui";
+import { Select } from "../../../components/ui/Select";
 import {
   type Column,
   ChartCard,
@@ -433,19 +434,24 @@ export function ResponseRatings() {
               : "显式点踩与行为弱信号"
         }
         action={
-          <select
+          <Select
             aria-label="差评来源"
+            variant="subtle"
+            inputSize="sm"
+            align="end"
+            className="w-auto min-w-[7.5rem]"
+            selectClassName="h-8 text-meta"
             value={source}
-            onChange={(event) => {
+            onValueChange={(next) => {
               requestSeqRef.current += 1;
-              setSource(event.target.value as DownRatingSource);
+              setSource(next as DownRatingSource);
             }}
-            className="oc-field-control h-8 rounded-lg border border-border px-2.5 text-meta text-fg outline-none"
-          >
-            <option value="explicit">用户主动点踩</option>
-            <option value="implicit">行为弱信号</option>
-            <option value="all">全部差评</option>
-          </select>
+            options={[
+              { value: "explicit", label: "用户主动点踩" },
+              { value: "implicit", label: "行为弱信号" },
+              { value: "all", label: "全部差评" },
+            ]}
+          />
         }
         bodyClassName="px-0 py-0"
       >

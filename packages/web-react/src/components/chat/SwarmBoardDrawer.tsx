@@ -11,7 +11,7 @@
  *    with unread counter, and active/read-only SwarmCommandBar
  */
 import * as RD from "@radix-ui/react-dialog";
-import type { SwarmBoardPost, SwarmSnapshot } from "@openclaude/protocol/browser";
+import type { RoundtableHandoffPayload, SwarmBoardPost, SwarmSnapshot } from "@openclaude/protocol/browser";
 import {
   Activity,
   AlertTriangle,
@@ -27,11 +27,14 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOptionalAuth } from "../../hooks/useProjectScope";
+import type { Agent } from "../../lib/agents";
 import type { SwarmWakeDelivery } from "../../lib/api/wave4Api";
-import type { AuthSession } from "../../lib/types";
+import type { AuthSession, PublicModel } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { Badge, Button, IconButton, Spinner, useToast } from "../ui";
 import { SolarIcon } from "../ui/SolarIcons";
+import { RoundtableDrawerContent } from "./RoundtableDrawerContent";
+import { isRoundtableSnapshot } from "./roundtableUtils";
 import { PostRow, RosterMemberRow } from "./SwarmBoardRows";
 import { scrollContainerTo, snapScrollToBottomOnce } from "./stickToBottom";
 import { SwarmCommandBar } from "./SwarmCommandBar";
@@ -143,12 +146,17 @@ export function SwarmBoardDrawer({
   open, onOpenChange, snapshot, sessionId = null, auth: authProp,
   initialFocusMember = null, initialFocusChannel = null, initialFocusSeq = null,
   syncStale = false, swarmMode = false, onExitSwarmMode, onStopSwarm, onQuoteToComposer,
+  myAgents, models, onRoundtableHandoff, onSaveRoundtableTicket,
 }: {
   open: boolean; onOpenChange: (open: boolean) => void; snapshot: SwarmSnapshot | null;
   sessionId?: string | null; auth?: AuthSession | null;
   initialFocusMember?: string | null; initialFocusChannel?: string | null; initialFocusSeq?: number | null;
   syncStale?: boolean; swarmMode?: boolean; onExitSwarmMode?: () => void;
   onStopSwarm?: () => void; onQuoteToComposer?: (text: string) => void;
+  myAgents?: readonly Agent[];
+  models?: readonly PublicModel[];
+  onRoundtableHandoff?: (handoff: RoundtableHandoffPayload, targetMode: "swarm" | "solo") => void;
+  onSaveRoundtableTicket?: (snapshot: SwarmSnapshot) => Promise<void> | void;
 }) {
   const ctxAuth = useOptionalAuth();
   const effectiveAuth = authProp !== undefined ? authProp : ctxAuth;
@@ -161,6 +169,7 @@ export function SwarmBoardDrawer({
   const [isNearBottom, setIsNearBottom] = useState(true);
   const [unreadNewCount, setUnreadNewCount] = useState(0);
   const [mobileTab, setMobileTab] = useState<"board" | "roster">("board");
+  const [rtMobileTab, setRtMobileTab] = useState<"feed" | "whiteboard">("feed");
   const [highlightedSeq, setHighlightedSeq] = useState<number | null>(null);
   const [confirmAbort, setConfirmAbort] = useState(false);
   const [optimisticPosts, setOptimisticPosts] = useState<SwarmBoardPost[]>([]);
@@ -205,6 +214,7 @@ export function SwarmBoardDrawer({
     setSearch("");
     setMobileSearchOpen(false);
     setMobileTab("board");
+    setRtMobileTab("feed");
     setUnreadNewCount(0);
     setShowKilledRoster(focusedIsKilled);
     lastSeenSeqRef.current = headSeq;
@@ -482,6 +492,87 @@ export function SwarmBoardDrawer({
   }, [snapshot, mergedPosts, localStopRequested]);
 
   if (!snapshot) return null;
+
+  if (isRoundtableSnapshot(snapshot)) {
+    return (
+      <RoundtableDrawerContent
+        open={open}
+        onOpenChange={onOpenChange}
+        snapshot={snapshot}
+        active={active}
+        syncStale={syncStale}
+        sessionId={sessionId}
+        auth={effectiveAuth}
+        contentRef={contentRef}
+        feedRef={feedRef}
+        mobileSearchInputRef={mobileSearchInputRef}
+        search={search}
+        onSearchChange={setSearch}
+        mobileSearchOpen={mobileSearchOpen}
+        onToggleMobileSearch={() => {
+          if (mobileSearchOpen) {
+            setSearch("");
+            setMobileSearchOpen(false);
+          } else {
+            setMobileSearchOpen(true);
+          }
+        }}
+        onCloseMobileSearch={() => {
+          setSearch("");
+          setMobileSearchOpen(false);
+        }}
+        confirmAbort={confirmAbort}
+        onToggleConfirmAbort={() => setConfirmAbort((v) => !v)}
+        onCancelConfirmAbort={() => setConfirmAbort(false)}
+        onStopSwarm={onStopSwarm}
+        selectedMember={selectedMember}
+        onSelectMember={setSelectedMember}
+        rtMobileTab={rtMobileTab}
+        onChangeRtMobileTab={setRtMobileTab}
+        filteredPosts={filteredPosts}
+        highlightedSeq={highlightedSeq}
+        isNearBottom={isNearBottom}
+        unreadNewCount={unreadNewCount}
+        onFeedScroll={(el) => {
+          const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+          if (programmaticScrollRef.current) {
+            if (nearBottom) {
+              programmaticScrollRef.current = false;
+              setIsNearBottom(true);
+              setUnreadNewCount(0);
+              lastSeenSeqRef.current = Math.max(lastSeenSeqRef.current, latestPostSeq);
+            }
+            return;
+          }
+          setIsNearBottom(nearBottom);
+          if (!nearBottom && followLatest) {
+            setFollowLatest(false);
+            lastSeenSeqRef.current = Math.max(lastSeenSeqRef.current, latestPostSeq);
+          } else if (nearBottom && !followLatest) {
+            setFollowLatest(true);
+            setUnreadNewCount(0);
+            lastSeenSeqRef.current = Math.max(lastSeenSeqRef.current, latestPostSeq);
+          }
+        }}
+        onJumpToBottom={() => {
+          setFollowLatest(true);
+          setIsNearBottom(true);
+          setUnreadNewCount(0);
+          lastSeenSeqRef.current = Math.max(lastSeenSeqRef.current, latestPostSeq);
+          scrollFeedToBottom(true);
+        }}
+        onJumpSeq={jumpToSeq}
+        onQuotePost={onQuoteToComposer ? quotePostToMainline : undefined}
+        onFollowUpSummary={onQuoteToComposer ? followUpSummaryToMainline : undefined}
+        onOptimisticSteer={handleOptimisticSteer}
+        registerRowRef={registerRowRef}
+        myAgents={myAgents}
+        models={models}
+        onRoundtableHandoff={onRoundtableHandoff}
+        onSaveRoundtableTicket={onSaveRoundtableTicket}
+      />
+    );
+  }
 
   const phase = swarmPhaseMeta(snapshot.phase);
   const counts = summarizeSwarmCounts(snapshot.members);

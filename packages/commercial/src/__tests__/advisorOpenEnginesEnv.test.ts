@@ -14,9 +14,14 @@ describe('advisorOpenEnginesEnv', () => {
     assert.equal(advisorOpenEnginesEnv(' , '), null)
   })
 
-  test('codex is forwarded, deduplicated', () => {
+  test('codex and antigravity are forwarded, deduplicated', () => {
     assert.equal(advisorOpenEnginesEnv('codex'), 'OC_ADVISOR_OPEN_ENGINES=codex')
     assert.equal(advisorOpenEnginesEnv(' codex,codex '), 'OC_ADVISOR_OPEN_ENGINES=codex')
+    assert.equal(advisorOpenEnginesEnv('antigravity'), 'OC_ADVISOR_OPEN_ENGINES=antigravity')
+    assert.equal(
+      advisorOpenEnginesEnv(' codex, antigravity, codex '),
+      'OC_ADVISOR_OPEN_ENGINES=codex,antigravity',
+    )
   })
 
   test('any unknown engine refuses the whole value (ccb advisors are per-model proven, not opened)', () => {

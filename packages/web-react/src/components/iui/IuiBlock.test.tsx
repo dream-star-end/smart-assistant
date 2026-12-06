@@ -238,7 +238,8 @@ describe("calculator", () => {
     expect(screen.getByText("1,500 g")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "增加人数" }));
     expect(screen.getByText("2.4 kg")).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("熟度"), { target: { value: "1.1" } });
+    fireEvent.click(screen.getByLabelText("熟度"));
+    fireEvent.click(document.querySelector('[role="option"][data-value="1.1"]')!);
     expect(screen.getByText("2.6 kg")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("switch", { name: "有小孩" }));
     expect(screen.getByText("2.4 kg")).toBeInTheDocument();

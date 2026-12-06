@@ -291,7 +291,21 @@ export default defineConfig(() => {
         // 用不到也整段保留,TypeBox 跟着进首屏(OCV5-376 P4)。声明 Type.* 为纯调用,配合
         // packages/protocol 的 "sideEffects": false(模块顶层只有常量/正则/schema,无注册类副作用),
         // 用不到的 schema 和模块就能摇掉:首屏 gzip 469.9KB → 460.6KB(预算 460.0KiB 不动)。
-        treeshake: { manualPureFunctions: ["Type"] },
+        treeshake: {
+          manualPureFunctions: ["Type"],
+          // ui/index.ts 及 Select / InlineSelect / ProjectScopeSelect 均为纯组件导出模块（无副作用），
+          // 显式声明 sideEffects: false 以便 Rolldown 在首屏摇掉未使用的 Select 浮层代码。
+          moduleSideEffects: [
+            {
+              test: /[\\/]src[\\/]components[\\/]ui[\\/](index\.ts|(?:Select|InlineSelect|ProjectScopeSelect)\.tsx)$/,
+              sideEffects: false,
+            },
+            {
+              test: /.*/,
+              sideEffects: true,
+            },
+          ],
+        },
         input: {
           main: fileURLToPath(new URL("./index.html", import.meta.url)),
           admin: fileURLToPath(new URL("./admin.html", import.meta.url)),

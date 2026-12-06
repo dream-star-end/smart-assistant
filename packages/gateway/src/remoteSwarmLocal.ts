@@ -23,6 +23,7 @@ import { resolveTurnPlaybookPolicy } from './engine/swarmPlaybookExpand.js'
 import { checkToken } from './auth.js'
 import { probeEnvFacts } from './envProbe.js'
 import { acquireDelegateRemoteLane, releaseDelegateRemoteLaneSession } from './delegateRemoteLane.js'
+import { getDefaultRoundtableManager } from './roundtable/roundtableManager.js'
 import type { RemoteSwarmWarmSessionProof } from './remoteSwarm/types.js'
 import {
   type ActiveLaneScopeStore,
@@ -468,13 +469,20 @@ export async function interruptGatewayRemoteSwarmSession(
   sessionKey: string,
   reason = 'user_stop',
 ): Promise<boolean> {
+  let roundtableInterrupted = false
+  try {
+    roundtableInterrupted =
+      (await getDefaultRoundtableManager()?.interruptSession(sessionKey, reason)) ?? false
+  } catch {
+    roundtableInterrupted = false
+  }
   const rt = runtime ?? lookupRemoteSwarmRuntimeForSession(sessionKey)
-  if (!rt) return false
+  if (!rt) return roundtableInterrupted
   try {
     const res = await rt.interruptSessionWorkers(sessionKey, reason)
-    return res.interrupted
+    return res.interrupted || roundtableInterrupted
   } catch {
-    return false
+    return roundtableInterrupted
   }
 }
 

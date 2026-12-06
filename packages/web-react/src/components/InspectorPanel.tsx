@@ -158,7 +158,14 @@ export function inspectorCopyText(display: DisplayTool): string {
 function isEditableTarget(node: EventTarget | null): boolean {
   if (!(node instanceof HTMLElement)) return false;
   const tag = node.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || node.isContentEditable;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    node.isContentEditable ||
+    node.getAttribute("role") === "combobox" ||
+    node.hasAttribute("data-oc-select-trigger")
+  );
 }
 
 function idOf(message: ToolLike | null | undefined): string | undefined {

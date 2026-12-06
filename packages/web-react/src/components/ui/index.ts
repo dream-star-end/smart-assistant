@@ -48,10 +48,10 @@ export { Pagination } from "./Pagination";
 export { EmptyState, Panel, PanelHeader } from "./Panel";
 export { Popover, PopoverContent, PopoverTrigger } from "./Popover";
 export { Progress, type ProgressProps } from "./Progress";
+export { InlineSelect } from "./InlineSelect";
 export {
   GroupHeading,
   HeaderSlotProvider,
-  InlineSelect,
   ListGroup,
   ListRow,
   MetaLine,
@@ -63,7 +63,12 @@ export {
 } from "./Quiet";
 export { SectionNav, type SectionNavItem } from "./SectionNav";
 export { StatusPill, type StatusPillProps } from "./StatusPill";
-export { Select, type SelectOption, type SelectProps } from "./Select";
+export {
+  Select,
+  type SelectOption,
+  type SelectProps,
+  type SelectVariant,
+} from "./Select";
 export { ProjectScopeSelect } from "./ProjectScopeSelect";
 export {
   SegmentedControl,

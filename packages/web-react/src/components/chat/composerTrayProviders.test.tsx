@@ -204,9 +204,9 @@ describe("buildCollabTrayItem", () => {
     expect(item?.id).toBe("collab-mode");
     expect(item?.priority).toBe(COMPOSER_TRAY_PRIORITY.ACTIVE_MODE - 2);
     expect(item?.tone).toBe("accent");
-    expect(item?.label).toBe("团队模式");
-    expect(item?.detail).toBe("当前模型任队长，多专家协同");
-    expect(item?.dismissLabel).toBe("退出团队模式");
+    expect(item?.label).toBe("圆桌模式");
+    expect(item?.detail).toBe("去中心化跨家族圆桌讨论");
+    expect(item?.dismissLabel).toBe("退出圆桌模式");
 
     item?.onDismiss?.();
     expect(onExitCollabMode).toHaveBeenCalledTimes(1);

@@ -243,6 +243,109 @@ export function resolvePublishStatusMeta(
   };
 }
 
+export interface PublishSlugGroup {
+  slug: string;
+  /** 主展示版本：优先当前上架版本，否则取最新提交。 */
+  primary: MarketplaceMyPublish;
+  /** 同作品下除主版本外仍在处理中的提交（如新待审/新驳回版本），保持首屏可见可操作。 */
+  inFlight: MarketplaceMyPublish[];
+  /** 同作品的历史版本（默认折叠在「历史版本」中，按需展开查看）。 */
+  history: MarketplaceMyPublish[];
+  /** 该作品全部发布记录数。 */
+  totalVersions: number;
+}
+
+export function comparePublishCreatedAtDesc(
+  a: Pick<MarketplaceMyPublish, "createdAt">,
+  b: Pick<MarketplaceMyPublish, "createdAt">,
+): number {
+  const ta = Date.parse(a.createdAt);
+  const tb = Date.parse(b.createdAt);
+  if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) {
+    return tb - ta;
+  }
+  return b.createdAt.localeCompare(a.createdAt);
+}
+
+/**
+ * 按作品 `slug` 聚合发布记录：
+ * - 每个作品保留 1 条主展示版本（优先当前已上架版本，否则最新提交）；
+ * - 若同作品同时存在进行中的待审版本或晚于当前上架版本的驳回记录，保留在 `inFlight` 直观提示；
+ * - 其余旧版本归入 `history` 折叠展示，避免历史版本流水账刷屏。
+ */
+export function groupPublishesBySlug(
+  items: readonly MarketplaceMyPublish[],
+): PublishSlugGroup[] {
+  const buckets = new Map<string, MarketplaceMyPublish[]>();
+  const slugOrder: string[] = [];
+
+  for (const row of items) {
+    const key = row.slug || row.versionId;
+    let list = buckets.get(key);
+    if (!list) {
+      list = [];
+      buckets.set(key, list);
+      slugOrder.push(key);
+    }
+    list.push(row);
+  }
+
+  return slugOrder.map((slug) => {
+    const rows = [...(buckets.get(slug) ?? [])].sort(comparePublishCreatedAtDesc);
+    const activeRow =
+      rows.find((r) => r.status === "approved" && r.isCurrent && r.listingState === "active") ??
+      null;
+
+    if (activeRow) {
+      const inFlight: MarketplaceMyPublish[] = [];
+      const history: MarketplaceMyPublish[] = [];
+      const activeTs = Date.parse(activeRow.createdAt);
+
+      for (const r of rows) {
+        if (r.versionId === activeRow.versionId) continue;
+        const meta = resolvePublishStatusMeta(r);
+        const rowTs = Date.parse(r.createdAt);
+        const isNewerOrEqual =
+          !Number.isNaN(rowTs) && !Number.isNaN(activeTs)
+            ? rowTs >= activeTs
+            : r.createdAt >= activeRow.createdAt;
+        if (r.status === "pending" || (meta.isRejected && isNewerOrEqual)) {
+          inFlight.push(r);
+        } else {
+          history.push(r);
+        }
+      }
+
+      return {
+        slug,
+        primary: activeRow,
+        inFlight,
+        history,
+        totalVersions: rows.length,
+      };
+    }
+
+    const [primary, ...rest] = rows;
+    const inFlight: MarketplaceMyPublish[] = [];
+    const history: MarketplaceMyPublish[] = [];
+    for (const r of rest) {
+      if (r.status === "pending") {
+        inFlight.push(r);
+      } else {
+        history.push(r);
+      }
+    }
+
+    return {
+      slug,
+      primary,
+      inFlight,
+      history,
+      totalVersions: rows.length,
+    };
+  });
+}
+
 /** 递增 semver patch 位：`1.0.0` → `1.0.1`；非合法版本号兜底为 `1.0.0`。 */
 export function bumpPatchVersion(version: string | null | undefined): string {
   const trimmed = (version ?? "").trim();
