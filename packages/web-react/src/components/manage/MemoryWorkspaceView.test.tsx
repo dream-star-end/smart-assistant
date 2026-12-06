@@ -305,4 +305,50 @@ describe("MemoryWorkspaceView", () => {
     expect(screen.getByTestId("memory-more-trigger")).toBeInTheDocument();
     expect(screen.getByTestId("memory-quick-add")).toBeInTheDocument();
   });
+
+  test("窄屏（<sm）顶栏仅留精简操作，自动学习状态与帮助合入 ⋯ 菜单，智能体选择器下沉至工具条首行（OCV5-1095）", async () => {
+    const onOpenHelp = vi.fn();
+    renderView({ onOpenHelp });
+    expect(await screen.findByText("深色模式偏好")).toBeInTheDocument();
+
+    // 桌面端顶栏控件在 <sm 隐藏
+    const desktopPicker = screen.getByLabelText("选择智能体");
+    expect(desktopPicker.closest(".oc-inline-select")?.className).toContain("hidden");
+    expect(desktopPicker.closest(".oc-inline-select")?.className).toContain("sm:flex");
+
+    const autoPill = screen.getByTestId("memory-automation-pill");
+    expect(autoPill.className).toContain("hidden");
+    expect(autoPill.className).toContain("sm:inline-flex");
+
+    const topHelpBtn = screen.getByRole("button", { name: "怎么用" });
+    expect(topHelpBtn.className).toContain("hidden");
+    expect(topHelpBtn.className).toContain("sm:inline-flex");
+
+    // 顶栏主按钮与 ⋯ 触发器在 <sm 保持可见
+    expect(screen.getByTestId("memory-quick-add").className).not.toContain("hidden");
+    expect(screen.getByTestId("memory-more-trigger").className).not.toContain("hidden");
+
+    // 移动端智能体选择条（sm:hidden）可正常切换智能体并在切 Tab 后隐藏
+    const mobileBar = screen.getByTestId("memory-mobile-agent-bar");
+    expect(mobileBar.className).toContain("sm:hidden");
+    const mobilePicker = within(mobileBar).getByLabelText("当前智能体");
+    fireEvent.change(mobilePicker, { target: { value: "coder" } });
+    await waitFor(() => expect(api.getMemoryIndex).toHaveBeenCalledWith(auth, "coder"));
+
+    // ⋯ 菜单包含自动学习状态指示与移动端「怎么用」入口
+    await waitFor(() => expect(autoPill).toHaveTextContent("自动学习已开启"));
+    openDropdown(screen.getByTestId("memory-more-trigger"));
+    const statusBadge = await screen.findByTestId("memory-more-automation-status");
+    expect(statusBadge.className).toContain("sm:hidden");
+    expect(statusBadge).toHaveTextContent("已开启");
+
+    const mobileHelpItem = screen.getByTestId("memory-more-help-item");
+    expect(mobileHelpItem.className).toContain("sm:hidden");
+    fireEvent.click(mobileHelpItem);
+    expect(onOpenHelp).toHaveBeenCalledWith(PRODUCT_CAPABILITIES.memory.id);
+
+    // 切到「关于我」后移动端智能体选择条隐藏
+    fireEvent.click(screen.getByRole("tab", { name: "关于我" }));
+    expect(screen.queryByTestId("memory-mobile-agent-bar")).not.toBeInTheDocument();
+  });
 });

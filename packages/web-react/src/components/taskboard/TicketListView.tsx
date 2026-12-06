@@ -419,7 +419,8 @@ export function TicketListView({
         <div ref={listScrollRef} className="min-h-0 flex-1 overflow-y-auto">
           {desktop ? (
             <div className="oc-surface-card overflow-hidden rounded-xl">
-              <table aria-rowcount={tickets.length + 1} className="w-full border-collapse text-left text-body">
+              <div className="overflow-x-auto">
+                <table aria-rowcount={tickets.length + 1} className="w-full border-collapse text-left text-body">
                 <thead className="sticky top-0 z-10 border-b border-border/80 bg-hover/80 text-caption font-medium text-faint backdrop-blur-sm">
                   <tr>
                     {batchEnabled && (
@@ -536,6 +537,7 @@ export function TicketListView({
                   })}
                 </tbody>
               </table>
+              </div>
             </div>
           ) : (
             <div className="flex flex-col gap-2.5" data-testid="ticket-list-cards">

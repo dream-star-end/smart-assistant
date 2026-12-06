@@ -323,7 +323,7 @@ export default function DashboardPage() {
               : '累计口径'}
         </span>
       </div>
-      <StatCardRow className="lg:grid-cols-6">
+      <StatCardRow cols={3} className="grid-cols-2 sm:grid-cols-3 xl:grid-cols-6">
         <StatCard
           label="累计用户"
           value={lifetime.data ? fmtInt(lifetime.data.total_users) : '—'}

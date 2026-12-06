@@ -431,4 +431,11 @@ describe('MusicPage (OCV5-593 FE-5)', () => {
     expect(screen.getByLabelText('入点')).toHaveValue('0')
     expect(screen.getByRole('button', { name: /保存剪辑/ })).toBeDisabled()
   })
+
+  test('AI tab preserves title and aria-label when unconfigured (OCV5-1095)', () => {
+    render(<MusicPage auth={auth} view={view()} providers={music(false)} onOpenShot={() => {}} />)
+    const aiTab = screen.getByRole('tab', { name: 'AI 生成（未配置）' })
+    expect(aiTab).toHaveAttribute('title', 'AI 生成（未配置）')
+    expect(aiTab.querySelector('.st-tab-off')).toHaveTextContent('未配置')
+  })
 })

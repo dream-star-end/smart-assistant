@@ -974,6 +974,9 @@ describe("Wave 2B P1-1 / P1-2 / P1-6 回归", () => {
       expect(await screen.findByText("待开始任务")).toBeInTheDocument();
       // 默认隐藏研发「类型」列，且状态/优先级均为自然语言
       const table = screen.getByRole("table");
+      // OCV5-1095: 窄桌面表格需由 overflow-x-auto 包裹并保留外层 oc-surface-card 圆角裁切
+      expect(table.parentElement).toHaveClass("overflow-x-auto");
+      expect(table.parentElement?.parentElement).toHaveClass("oc-surface-card", "overflow-hidden", "rounded-xl");
       expect(within(table).queryByRole("columnheader", { name: "类型" })).toBeNull();
       expect(within(table).getByText("紧急")).toBeInTheDocument();
       expect(within(table).getByText("高优")).toBeInTheDocument();

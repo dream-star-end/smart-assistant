@@ -353,7 +353,7 @@ export function ModelSelector({
       data-collab-mode={activeCollabBadgeMode ?? undefined}
       className={cn(
         isComposer
-          ? 'oc-btn-tactile oc-spring-press flex h-9 min-w-0 max-w-full items-center gap-1 rounded-full border border-border/70 bg-bg/70 px-2.5 text-caption font-medium text-fg outline-none sm:gap-1.5 sm:px-2.5 sm:text-meta [@media(hover:none)]:min-h-11 hover:border-border-strong hover:bg-surface hover:text-fg hover:shadow-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface'
+          ? 'oc-btn-tactile oc-spring-press flex h-9 min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-full border border-border/70 bg-bg/70 px-2 text-caption font-medium text-fg outline-none sm:gap-1.5 sm:px-2.5 sm:text-meta [@media(hover:none)]:min-h-11 hover:border-border-strong hover:bg-surface hover:text-fg hover:shadow-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface'
           : 'oc-btn-tactile oc-spring-press flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-surface/85 px-3 py-1 text-section font-medium text-fg shadow-xs outline-none sm:min-h-10 sm:rounded-lg sm:border-border/60 sm:bg-surface/65 sm:px-2.5 sm:py-1.5 [@media(hover:none)]:min-h-11 hover:border-border-strong hover:bg-surface hover:text-fg hover:shadow-soft focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg',
         'disabled:pointer-events-none disabled:opacity-50',
         sheetOpen && 'border-accent/45 bg-surface shadow-soft',
@@ -424,7 +424,10 @@ export function ModelSelector({
         </span>
       )}
       {loading && selected ? (
-        <span className="shrink-0 text-faint" data-testid="model-trigger-loading">
+        <span
+          className={cn('text-faint', isComposer ? 'hidden shrink-0 sm:inline' : 'shrink-0')}
+          data-testid="model-trigger-loading"
+        >
           · 切换中…
         </span>
       ) : (
@@ -437,7 +440,10 @@ export function ModelSelector({
           {swarmActive && (
             <span
               data-testid="model-trigger-swarm-badge"
-              className="oc-badge-craft inline-flex shrink-0 items-center rounded-full bg-accent/14 px-1.5 py-0.5 text-micro font-semibold leading-none text-accent"
+              className={cn(
+                'oc-badge-craft shrink-0 items-center rounded-full bg-accent/14 px-1.5 py-0.5 text-micro font-semibold leading-none text-accent',
+                isComposer ? 'hidden sm:inline-flex' : 'inline-flex',
+              )}
             >
               蜂群
             </span>
@@ -445,7 +451,10 @@ export function ModelSelector({
           {teamActive && (
             <span
               data-testid="model-trigger-collab-badge"
-              className="oc-badge-craft inline-flex shrink-0 items-center rounded-full bg-accent/14 px-1.5 py-0.5 text-micro font-semibold leading-none text-accent"
+              className={cn(
+                'oc-badge-craft shrink-0 items-center rounded-full bg-accent/14 px-1.5 py-0.5 text-micro font-semibold leading-none text-accent',
+                isComposer ? 'hidden sm:inline-flex' : 'inline-flex',
+              )}
             >
               团队
             </span>
@@ -453,7 +462,10 @@ export function ModelSelector({
           {advisorActive && (
             <span
               data-testid="model-trigger-collab-badge"
-              className="oc-badge-craft inline-flex shrink-0 items-center rounded-full bg-accent/14 px-1.5 py-0.5 text-micro font-semibold leading-none text-accent"
+              className={cn(
+                'oc-badge-craft shrink-0 items-center rounded-full bg-accent/14 px-1.5 py-0.5 text-micro font-semibold leading-none text-accent',
+                isComposer ? 'hidden sm:inline-flex' : 'inline-flex',
+              )}
             >
               顾问
             </span>
@@ -461,7 +473,10 @@ export function ModelSelector({
           {mobileSpeedBadge && (
             <span
               data-testid="model-trigger-speed-mobile"
-              className="oc-badge-craft inline-flex shrink-0 items-center rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-semibold tabular-nums text-accent sm:hidden"
+              className={cn(
+                'oc-badge-craft inline-flex shrink-0 items-center rounded-full bg-accent-soft py-0.5 text-micro font-semibold leading-none tabular-nums text-accent sm:hidden',
+                isComposer ? 'px-1' : 'px-1.5',
+              )}
             >
               {mobileSpeedBadge}
             </span>

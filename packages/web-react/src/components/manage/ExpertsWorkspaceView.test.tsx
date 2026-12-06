@@ -1263,4 +1263,121 @@ describe("ExpertsWorkspaceView", () => {
       expect(screen.getAllByDisplayValue("SQL 优化教练").length).toBeGreaterThanOrEqual(1);
     });
   });
+
+  test("窄屏（<sm）顶栏隐藏独立新建/帮助按钮、精简发布徽标为纯数字，并在管理菜单保留新建与帮助入口（OCV5-1095）", async () => {
+    const onOpenHelp = vi.fn();
+    vi.spyOn(api, "listMarketplaceMyPublishes").mockResolvedValue([
+      {
+        versionId: "ver-pending-mobile",
+        slug: "weekly-writer",
+        kind: "agent",
+        version: "1.0.0",
+        name: "周报整理专家",
+        status: "pending",
+        reviewNote: null,
+        createdAt: "2026-12-06T08:00:00Z",
+        isCurrent: false,
+        listingState: "active",
+      },
+    ]);
+
+    renderView({ onOpenHelp });
+    await screen.findByTestId("experts-grid");
+
+    // 独立「+ 新建私用专家」与顶栏「?」在 <sm 隐藏
+    const createBtn = screen.getByTestId("experts-create-private-btn");
+    expect(createBtn.className).toContain("hidden");
+    expect(createBtn.className).toContain("sm:inline-flex");
+
+    const topHelpBtn = screen.getByRole("button", { name: "怎么用" });
+    expect(topHelpBtn.className).toContain("hidden");
+    expect(topHelpBtn.className).toContain("sm:inline-flex");
+
+    // 徽标文字后缀用 hidden sm:inline 隐藏，保留数字与完整可访问/悬浮文案
+    const badge = await screen.findByTestId("experts-mine-publish-badge");
+    expect(badge).toHaveAttribute("title", "1 个待审核");
+    const suffix = badge.querySelector("span.hidden.sm\\:inline");
+    expect(suffix).not.toBeNull();
+    expect(suffix).toHaveTextContent("个待审核");
+
+    // 管理菜单始终保留「新建个人私用专家」与移动端「怎么用」入口
+    openDropdown(screen.getByTestId("experts-manage-trigger"));
+    const mobileHelpItem = await screen.findByTestId("experts-manage-help-item");
+    expect(mobileHelpItem.className).toContain("sm:hidden");
+    fireEvent.click(mobileHelpItem);
+    expect(onOpenHelp).toHaveBeenCalledWith(PRODUCT_CAPABILITIES.agents.id);
+
+    openDropdown(screen.getByTestId("experts-manage-trigger"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "新建个人私用专家" }));
+    expect(await screen.findByTestId("expert-private-form")).toBeInTheDocument();
+
+    // 未登录态无管理菜单时，顶栏帮助按钮保持全端可见
+    cleanup();
+    renderView({ auth: null, onOpenHelp });
+    const unauthHelpBtn = screen.getByRole("button", { name: "怎么用" });
+    expect(unauthHelpBtn.className).not.toContain("hidden");
+  });
+
+  test("私用专家详情页窄屏（<sm）用更多菜单收拢发布与删除，二次确认态折叠编辑按钮防止溢出（OCV5-1095）", async () => {
+    vi.spyOn(expertLocalApi, "listLocalAgents").mockResolvedValue([
+      {
+        id: "weekly-writer",
+        displayName: "周报整理专家",
+        description: "把零散记录整理成结构化周报",
+        avatarEmoji: "📝",
+        model: "glm-5.3-zai",
+        source: "private",
+      },
+    ]);
+    vi.spyOn(expertLocalApi, "getAgentPersona").mockResolvedValue({
+      text: "你是我的专属周报整理专家。",
+      path: "",
+    });
+    const deleteSpy = vi
+      .spyOn(expertLocalApi, "deletePrivateAgent")
+      .mockResolvedValue(undefined);
+
+    renderView();
+    fireEvent.click(await screen.findByTestId("expert-card-weekly-writer"));
+    expect(await screen.findByTestId("expert-detail-view")).toBeInTheDocument();
+
+    // 桌面端按钮在 <sm 隐藏，主按钮「编辑」与「⋯」菜单在 <sm 可见
+    expect(screen.getByTestId("expert-publish-community-button").className).toContain("hidden");
+    expect(screen.getByTestId("expert-publish-community-button").className).toContain("sm:inline-flex");
+    expect(screen.getByTestId("expert-delete-private-trigger").className).toContain("hidden");
+    expect(screen.getByTestId("expert-delete-private-trigger").className).toContain("sm:inline-flex");
+    expect(screen.getByTestId("expert-edit-private-button").className).not.toContain("hidden");
+
+    const moreTrigger = screen.getByTestId("expert-detail-mobile-more-trigger");
+    expect(moreTrigger).toHaveAttribute("aria-label", "更多专家操作");
+    expect(moreTrigger.className).toContain("sm:hidden");
+
+    // 菜单触发「发布到社区」
+    openDropdown(moreTrigger);
+    fireEvent.click(await screen.findByTestId("expert-detail-mobile-publish-item"));
+    expect(await screen.findByTestId("community-publish-modal-agent")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "关闭发布面板" }));
+    await waitFor(() =>
+      expect(screen.queryByTestId("community-publish-modal-agent")).not.toBeInTheDocument(),
+    );
+
+    // 菜单触发「删除」进入紧凑二次确认态：编辑按钮在 <sm 隐藏、⋯ 隐藏，仅留确认/取消
+    openDropdown(screen.getByTestId("expert-detail-mobile-more-trigger"));
+    fireEvent.click(await screen.findByTestId("expert-detail-mobile-delete-item"));
+    expect(screen.getByTestId("expert-delete-private-confirm")).toBeInTheDocument();
+    expect(screen.getByTestId("expert-edit-private-button").className).toContain("hidden");
+    expect(screen.getByTestId("expert-edit-private-button").className).toContain("sm:inline-flex");
+    expect(screen.queryByTestId("expert-detail-mobile-more-trigger")).not.toBeInTheDocument();
+
+    // 取消可恢复正常态
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(screen.getByTestId("expert-detail-mobile-more-trigger")).toBeInTheDocument();
+    expect(screen.getByTestId("expert-edit-private-button").className).not.toContain("hidden");
+
+    // 再次进入确认并删除
+    openDropdown(screen.getByTestId("expert-detail-mobile-more-trigger"));
+    fireEvent.click(await screen.findByTestId("expert-detail-mobile-delete-item"));
+    fireEvent.click(screen.getByTestId("expert-delete-private-confirm"));
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith(auth, "weekly-writer"));
+  });
 });

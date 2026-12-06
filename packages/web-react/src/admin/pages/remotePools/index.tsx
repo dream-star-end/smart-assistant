@@ -387,14 +387,14 @@ export default function RemotePoolsPage() {
         ) : (
           <div className="grid gap-3">
             {nodes.map((n) => (
-              <div key={n.id} className="oc-surface-card oc-surface-card-hover flex flex-col gap-3 rounded-xl p-4">
+              <div key={n.id} className="oc-surface-card oc-surface-card-hover flex min-w-0 flex-col gap-3 rounded-xl p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2.5">
                     <span className={cn("oc-icon-badge size-8 rounded-lg", n.status === "active" ? "oc-icon-badge-success" : "oc-icon-badge-warning")}>
                       <Server size={15} strokeWidth={1.9} />
                     </span>
                     <strong className="text-base font-semibold tracking-tight text-fg">{n.label}</strong>
-                    <code className={codeCls}>
+                    <code className={cn(codeCls, "break-all")}>
                       {n.ssh_user}@{n.ssh_host}:{n.ssh_port}
                     </code>
                     <Badge tone={n.status === "active" ? "success" : "warning"}>
@@ -421,12 +421,12 @@ export default function RemotePoolsPage() {
                   </div>
                 </div>
                 <div className="oc-code-shell flex flex-wrap items-center gap-2 px-3 py-2 text-xs text-muted">
-                  <span>
-                    HostKey: <code className="font-mono text-fg">{n.host_key_fp}</code>
+                  <span className="min-w-0 max-w-full">
+                    HostKey: <code className="break-all font-mono text-fg">{n.host_key_fp}</code>
                   </span>
                   <span className="text-faint">·</span>
                   <span>受限公钥一键部署命令：</span>
-                  <code className="max-w-[520px] truncate font-mono text-[11px] text-fg">
+                  <code className="min-w-0 max-w-full sm:max-w-[520px] truncate font-mono text-[11px] text-fg">
                     {n.install_command}
                   </code>
                   <Button

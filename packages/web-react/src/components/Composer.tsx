@@ -91,7 +91,7 @@ const isNewDraftKey = (key: string | undefined) =>
   key === "new" || (typeof key === "string" && key.endsWith(":new"));
 
 const composerActionsBarClass = (hasModelSlot: boolean) =>
-  cn("ml-auto flex items-center gap-1 sm:gap-1.5", hasModelSlot ? "min-w-0" : "shrink-0");
+  cn("ml-auto flex max-w-full items-center gap-1 sm:gap-1.5", hasModelSlot ? "min-w-0" : "shrink-0");
 
 const CIRCLE_TOOL_BTN_CLASS =
   "oc-btn-tactile oc-spring-press inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-muted outline-none hover:border-border-strong hover:bg-hover hover:text-fg active:bg-active focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-11 [&_svg]:shrink-0";
@@ -1795,7 +1795,7 @@ export function Composer({
           )}
         </div>
         <div
-          className="mt-2.5 flex min-w-0 items-center gap-1.5"
+          className="mt-2.5 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1.5 sm:flex-nowrap sm:gap-1.5"
           data-testid="composer-tool-row"
         >
           {/* file input 用 sr-only(视觉隐藏但非 display:none)+ tabindex=-1,配合工具条

@@ -897,4 +897,100 @@ describe("QuickAskWindow 并行问答与隔离行为", () => {
     fireEvent.click(screen.getByTestId("quick-ask-context-expand"));
     expect(screen.getByTestId("quick-ask-context-preview")).toHaveTextContent("目标：消除重复 refresh");
   });
+
+  test("OCV5-1095: 窄屏顶栏模型触发器限宽可收缩、次要动作收纳进更多菜单，消息流防横向溢出", async () => {
+    const { socket, ws } = createConnectedSocket();
+    const auth = createMemoryAuthSession(() => {}, "tok");
+    const onQuote = vi.fn();
+    const onPromote = vi.fn();
+    const deleteSpy = vi.spyOn(api, "deleteSession").mockResolvedValue({ ok: true } as never);
+    vi.spyOn(api, "patchSessionTitle").mockResolvedValue({ ok: true, updatedAt: 100 });
+
+    function MobileHeaderProbe() {
+      const bound = useBoundChatSocket(socket);
+      return (
+        <QuickAskWindow
+          open
+          onClose={vi.fn()}
+          seed={null}
+          chat={bound}
+          authRef={{ current: auth }}
+          user={USER}
+          demo={false}
+          agent={MAIN_AGENT}
+          models={[
+            { id: "claude-sonnet-4-6", display_name: "Claude Sonnet 4.6 Very Long Variant", cost_x: 3.2 },
+          ]}
+          mainlineSessionId="webmain-narrow-1"
+          mainlineModelId="claude-sonnet-4-6"
+          mainlineMessages={[]}
+          onQuoteToComposer={onQuote}
+          onPromoteSession={onPromote}
+        />
+      );
+    }
+
+    render(<MobileHeaderProbe />);
+
+    // 模型触发器具备 min-w-0 shrink overflow-hidden 及移动端 130px 上限
+    const trigger = screen.getByTestId("quick-ask-model-trigger");
+    expect(trigger).toHaveClass("min-w-0", "shrink", "overflow-hidden", "max-w-[130px]", "sm:max-w-[195px]");
+    const modelNameSpan = within(trigger).getByText("Claude Sonnet 4.6 Very Long Variant");
+    expect(modelNameSpan).toHaveClass("min-w-0", "truncate");
+
+    // 桌面内联按钮仅在 sm+ 显示，移动端收敛进「更多快问操作」菜单
+    expect(screen.getByRole("button", { name: "转为正式对话" })).toHaveClass("hidden", "sm:inline-flex");
+    expect(screen.getByRole("button", { name: "清空重问" })).toHaveClass("hidden", "sm:inline-flex");
+    const moreBtn = screen.getByTestId("quick-ask-more-menu");
+    expect(moreBtn).toHaveClass("sm:hidden");
+
+    // 消息滚动容器补齐 overflow-x-hidden
+    const section = screen.getByTestId("quick-ask-window");
+    const scrollBox = section.querySelector(".overflow-y-auto");
+    expect(scrollBox).not.toBeNull();
+    expect(scrollBox).toHaveClass("overflow-x-hidden");
+
+    // 发送一条消息并收到回答后，验证移动端更多菜单里的「引用」「转为正式对话」「清空重问」全部可用
+    const textarea = screen.getByLabelText("快问输入框");
+    fireEvent.change(textarea, { target: { value: "测试移动端更多菜单" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => {
+      const sent = ws.sent.map((x) => JSON.parse(x) as { type?: string }).filter((x) => x.type === "inbound.message");
+      expect(sent).toHaveLength(1);
+    });
+    const frame = ws.sent
+      .map((x) => JSON.parse(x) as { type?: string; peer?: { id?: string }; clientMessageId?: string })
+      .find((x) => x.type === "inbound.message")!;
+    act(() => {
+      ws.onmessage?.({
+        data: JSON.stringify({
+          type: "outbound.message",
+          sessionKey: `agent:main:webchat:dm:${frame.peer!.id}`,
+          channel: "webchat",
+          peer: { id: frame.peer!.id, kind: "dm" },
+          agentId: "main",
+          clientMessageId: frame.clientMessageId,
+          frameSeq: 1,
+          blocks: [{ kind: "text", text: "这是一条回答内容" }],
+          isFinal: true,
+          ts: Date.now(),
+        }),
+      });
+    });
+    await waitFor(() => expect(screen.getByText("这是一条回答内容")).toBeInTheDocument());
+    expect(screen.getByTestId("quick-ask-quote-mainline")).toHaveClass("hidden", "sm:inline-flex");
+
+    // 打开移动端更多菜单并点击引用
+    fireEvent.pointerDown(moreBtn, { button: 0, ctrlKey: false, pointerType: "mouse" });
+    const quoteItem = await screen.findByTestId("quick-ask-menu-quote");
+    expect(screen.getByTestId("quick-ask-menu-promote")).not.toHaveAttribute("data-disabled");
+    expect(screen.getByTestId("quick-ask-menu-clear")).toBeInTheDocument();
+    fireEvent.click(quoteItem);
+    expect(onQuote).toHaveBeenCalledTimes(1);
+
+    // 再次打开菜单触发清空重问
+    fireEvent.pointerDown(moreBtn, { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.click(await screen.findByTestId("quick-ask-menu-clear"));
+    expect(deleteSpy).toHaveBeenCalledWith(expect.anything(), frame.peer!.id);
+  });
 });

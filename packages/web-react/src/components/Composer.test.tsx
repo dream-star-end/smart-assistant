@@ -1240,4 +1240,30 @@ describe("OCV5-1048 Composer 预填占位符自动选中", () => {
       rafSpy.mockRestore();
     }
   });
+
+  test("OCV5-1095: 375px 窄屏触控态下 composer-tool-row 支持折行且右侧动作区带 max-w-full min-w-0，运行中含 inline-stop 与 modelSlot 也不裁切发送键", () => {
+    render(
+      <Composer
+        onSend={() => {}}
+        onUpload={async () => ({ kind: "file", url: "/x" })}
+        busy
+        onStop={vi.fn()}
+        modelSlot={<button type="button" data-testid="fake-model-trigger">Gemini 4 Neon</button>}
+      />,
+    );
+    const textarea = screen.getByLabelText("消息输入框");
+    fireEvent.change(textarea, { target: { value: "运行中追加一句" } });
+
+    const toolRow = screen.getByTestId("composer-tool-row");
+    const slot = screen.getByTestId("composer-model-slot");
+    const inlineStop = screen.getByTestId("composer-inline-stop-btn");
+    const sendBtn = screen.getByRole("button", { name: "发送" });
+    const actionsBar = slot.parentElement!;
+
+    expect(toolRow).toHaveClass("min-w-0", "flex-wrap", "sm:flex-nowrap");
+    expect(actionsBar).toHaveClass("max-w-full", "min-w-0");
+    expect(actionsBar).toContainElement(slot);
+    expect(actionsBar).toContainElement(inlineStop);
+    expect(actionsBar).toContainElement(sendBtn);
+  });
 });

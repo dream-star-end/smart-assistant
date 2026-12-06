@@ -6,6 +6,7 @@ import {
   Layers,
   Lightbulb,
   Lock,
+  MoreHorizontal,
   Pencil,
   Sparkles,
   Trash2,
@@ -30,7 +31,17 @@ import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import { isWorkScope } from "../../lib/projectScope";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
-import { Button, IconButton, Notice, WorkspacePageShell } from "../ui";
+import {
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  IconButton,
+  Notice,
+  WorkspacePageShell,
+} from "../ui";
 import { ExpertAvatar } from "../ui/ExpertAvatar";
 import { AgentProjectPreview } from "./AgentProjectPreview";
 import { ExpertManifestSection } from "./ExpertManifestSection";
@@ -389,6 +400,13 @@ export function ExpertDetailView({
 
   const headerRight = (() => {
     if (isPrivate && expert) {
+      const hasAnyPrivateAction = Boolean(
+        onPublishToCommunity || onEditPrivate || onDeletePrivate,
+      );
+      if (!hasAnyPrivateAction) return undefined;
+      const hasMobileOverflowActions = Boolean(
+        onPublishToCommunity || onDeletePrivate,
+      );
       return (
         <div className="flex items-center gap-1.5">
           {onPublishToCommunity && (
@@ -398,6 +416,7 @@ export function ExpertDetailView({
               disabled={busy}
               data-testid="expert-publish-community-button"
               onClick={() => onPublishToCommunity(expert)}
+              className="hidden sm:inline-flex"
             >
               <Upload size={13} aria-hidden="true" />
               发布到社区
@@ -410,6 +429,10 @@ export function ExpertDetailView({
               disabled={busy}
               data-testid="expert-edit-private-button"
               onClick={() => onEditPrivate(expert)}
+              className={cn(
+                "px-2.5 sm:px-3",
+                confirmDeletePrivate && "hidden sm:inline-flex",
+              )}
             >
               <Pencil size={13} aria-hidden="true" />
               编辑
@@ -417,13 +440,17 @@ export function ExpertDetailView({
           )}
           {onDeletePrivate &&
             (confirmDeletePrivate ? (
-              <div className="flex items-center gap-1">
+              <div
+                data-testid="expert-delete-private-confirm-group"
+                className="flex items-center gap-1"
+              >
                 <Button
                   size="sm"
                   variant="danger"
                   loading={uninstalling}
                   data-testid="expert-delete-private-confirm"
                   onClick={() => onDeletePrivate(expert)}
+                  className="px-2.5 sm:px-3"
                 >
                   确认删除
                 </Button>
@@ -432,6 +459,7 @@ export function ExpertDetailView({
                   variant="ghost"
                   disabled={uninstalling}
                   onClick={() => setConfirmDeletePrivateKey(null)}
+                  className="px-2 sm:px-3"
                 >
                   取消
                 </Button>
@@ -443,12 +471,55 @@ export function ExpertDetailView({
                 disabled={busy}
                 data-testid="expert-delete-private-trigger"
                 onClick={() => setConfirmDeletePrivateKey(targetKey)}
-                className="text-danger hover:bg-danger-soft/50 hover:text-danger"
+                className="hidden text-danger hover:bg-danger-soft/50 hover:text-danger sm:inline-flex"
               >
                 <Trash2 size={13} aria-hidden="true" />
                 删除
               </Button>
             ))}
+          {!confirmDeletePrivate && hasMobileOverflowActions && (
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger asChild>
+                <IconButton
+                  size="sm"
+                  shape="square"
+                  disabled={busy}
+                  aria-label="更多专家操作"
+                  title="更多操作"
+                  data-testid="expert-detail-mobile-more-trigger"
+                  className="size-8 shrink-0 rounded-lg text-muted hover:bg-hover hover:text-fg sm:hidden"
+                >
+                  <MoreHorizontal size={16} strokeWidth={1.75} aria-hidden="true" />
+                </IconButton>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-[11.5rem]">
+                {onPublishToCommunity && (
+                  <DropdownMenuItem
+                    disabled={busy}
+                    data-testid="expert-detail-mobile-publish-item"
+                    onSelect={() => onPublishToCommunity(expert)}
+                  >
+                    <Upload size={14} aria-hidden="true" />
+                    <span>发布到社区</span>
+                  </DropdownMenuItem>
+                )}
+                {onPublishToCommunity && onDeletePrivate && (
+                  <DropdownMenuSeparator />
+                )}
+                {onDeletePrivate && (
+                  <DropdownMenuItem
+                    destructive
+                    disabled={busy}
+                    data-testid="expert-detail-mobile-delete-item"
+                    onSelect={() => setConfirmDeletePrivateKey(targetKey)}
+                  >
+                    <Trash2 size={14} aria-hidden="true" />
+                    <span>删除</span>
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
         </div>
       );
     }

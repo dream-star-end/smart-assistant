@@ -352,7 +352,7 @@ export default function UsersPage() {
         </div>
         <RangePreset value={funnelDays} onChange={setFunnelDays} />
       </div>
-      <StatCardRow className="lg:grid-cols-8">
+      <StatCardRow className="grid-cols-2 sm:grid-cols-4 2xl:grid-cols-8">
         <FunnelKpi
           label="cohort 总数"
           value={funnel.data?.cohort_total}

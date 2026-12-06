@@ -1986,4 +1986,60 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
       screen.getByTestId('model-trigger-collab-icon').querySelector('svg[data-solar-icon="advisor"]'),
     ).toHaveClass('oc-solar-icon', 'oc-solar-advisor')
   })
+
+  it('OCV5-1095: placement="composer" 触发器具备窄屏收缩与防溢出约束，并收口 <sm 冗余协作文字徽标同时保留图标与速度徽标', () => {
+    const { rerender } = render(
+      <ModelSelector
+        placement="composer"
+        models={[
+          { id: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol (Antigravity)', engine: 'antigravity', cost_x: 1 },
+        ]}
+        selectedId="gpt-6.2-sol"
+        onSelect={() => {}}
+        serviceTier="ultrafast"
+        onSelectServiceTier={() => {}}
+        swarmSupported
+        swarmMode
+        onSelectSwarmMode={() => {}}
+      />,
+    )
+
+    const trigger = screen.getByRole('button', { name: '选择对话模型' })
+    expect(trigger).toHaveClass('min-w-0', 'max-w-full', 'overflow-hidden', 'px-2', 'sm:px-2.5')
+    expect(screen.getByTestId('model-trigger-swarm-icon')).toBeInTheDocument()
+    const swarmBadge = screen.getByTestId('model-trigger-swarm-badge')
+    expect(swarmBadge).toHaveClass('hidden', 'sm:inline-flex')
+    const speedBadge = screen.getByTestId('model-trigger-speed-mobile')
+    expect(speedBadge).toHaveTextContent('Ultra 6×')
+    expect(speedBadge).toHaveClass('px-1', 'sm:hidden')
+
+    rerender(
+      <ModelSelector
+        placement="composer"
+        models={[
+          { id: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', engine: 'codex', cost_x: 1 },
+        ]}
+        selectedId="gpt-6.2-sol"
+        onSelect={() => {}}
+        collabMode="team"
+        onSelectCollabMode={() => {}}
+      />,
+    )
+    expect(screen.getByTestId('model-trigger-collab-icon')).toBeInTheDocument()
+    expect(screen.getByTestId('model-trigger-collab-badge')).toHaveClass('hidden', 'sm:inline-flex')
+
+    rerender(
+      <ModelSelector
+        placement="composer"
+        models={[
+          { id: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', engine: 'codex', cost_x: 1 },
+        ]}
+        selectedId="gpt-6.2-sol"
+        onSelect={() => {}}
+        loading
+        onCancelSwitch={() => {}}
+      />,
+    )
+    expect(screen.getByTestId('model-trigger-loading')).toHaveClass('hidden', 'sm:inline')
+  })
 })

@@ -52,6 +52,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
   EmptyState,
   IconButton,
@@ -1294,16 +1295,20 @@ export function ExpertsWorkspaceView({
                 {publishes.pendingCount > 0 ? (
                   <span
                     data-testid="experts-mine-publish-badge"
-                    className="rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-medium text-accent"
+                    title={`${publishes.pendingCount} 个待审核`}
+                    className="inline-flex min-w-[1.125rem] items-center justify-center rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-medium tabular-nums text-accent"
                   >
-                    {publishes.pendingCount} 个待审核
+                    {publishes.pendingCount}
+                    <span className="hidden sm:inline">{" 个待审核"}</span>
                   </span>
                 ) : publishes.items.length > 0 ? (
                   <span
                     data-testid="experts-mine-publish-badge"
-                    className="rounded-full bg-hover px-1.5 py-0.5 text-micro font-medium text-muted"
+                    title={`${publishes.items.length} 个社区发布`}
+                    className="inline-flex min-w-[1.125rem] items-center justify-center rounded-full bg-hover px-1.5 py-0.5 text-micro font-medium tabular-nums text-muted"
                   >
-                    {publishes.items.length} 个社区发布
+                    {publishes.items.length}
+                    <span className="hidden sm:inline">{" 个社区发布"}</span>
                   </span>
                 ) : null}
               </Button>
@@ -1315,7 +1320,7 @@ export function ExpertsWorkspaceView({
                 size="sm"
                 data-testid="experts-create-private-btn"
                 onClick={openCreatePrivateModal}
-                className="shrink-0 gap-1"
+                className="hidden shrink-0 gap-1 sm:inline-flex"
               >
                 <Plus size={14} strokeWidth={2.1} aria-hidden="true" />
                 <span>新建私用专家</span>
@@ -1352,6 +1357,19 @@ export function ExpertsWorkspaceView({
                       <span>对话引导创建</span>
                     </DropdownMenuItem>
                   )}
+                  {onOpenHelp && (
+                    <>
+                      <DropdownMenuSeparator className="sm:hidden" />
+                      <DropdownMenuItem
+                        data-testid="experts-manage-help-item"
+                        onSelect={() => onOpenHelp(PRODUCT_CAPABILITIES.agents.id)}
+                        className="sm:hidden"
+                      >
+                        <CircleHelp size={14} aria-hidden="true" />
+                        <span>怎么用</span>
+                      </DropdownMenuItem>
+                    </>
+                  )}
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
@@ -1363,7 +1381,10 @@ export function ExpertsWorkspaceView({
                   shape="square"
                   aria-label="怎么用"
                   onClick={() => onOpenHelp(PRODUCT_CAPABILITIES.agents.id)}
-                  className="size-8 shrink-0 rounded-lg text-muted hover:bg-hover hover:text-fg"
+                  className={cn(
+                    "size-8 shrink-0 rounded-lg text-muted hover:bg-hover hover:text-fg",
+                    showManageMenu && "hidden sm:inline-flex",
+                  )}
                 >
                   <CircleHelp size={16} strokeWidth={1.65} aria-hidden="true" />
                 </IconButton>

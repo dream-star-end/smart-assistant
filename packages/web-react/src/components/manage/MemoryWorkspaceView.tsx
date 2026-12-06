@@ -7,7 +7,7 @@ import {
   Plus,
   Sparkles,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { PRODUCT_CAPABILITIES, type ProductFeatureId } from "../../lib/productCapabilities";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
@@ -16,6 +16,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
   EmptyState,
   IconButton,
@@ -142,6 +143,7 @@ function AuthenticatedMemoryWorkspace({
   sessionUnreadCount,
   onOpenHelp,
 }: Omit<MemoryWorkspaceViewProps, "auth"> & { auth: AuthSession }) {
+  const mobileAgentSelectId = useId();
   const [activeTab, setActiveTab] = useState<MemoryWorkspaceTab>(initialTab ?? "long-term");
   const [selectedAgentId, setSelectedAgentId] = useState(agentId);
   const [automationOpen, setAutomationOpen] = useState(false);
@@ -208,16 +210,17 @@ function AuthenticatedMemoryWorkspace({
           value={effectiveAgentId}
           onValueChange={setSelectedAgentId}
           options={agents.map((a) => ({ value: a.id, label: a.name }))}
+          className="hidden sm:flex"
         />
       )}
 
-      {/* 轻量自动学习状态胶囊：点击打开自动学习与记忆回收站弹窗 */}
+      {/* 轻量自动学习状态胶囊：桌面端直出，窄屏（<sm）收敛至 ⋯ 菜单保留状态指示 */}
       <button
         type="button"
         data-testid="memory-automation-pill"
         onClick={() => setAutomationOpen(true)}
         className={cn(
-          "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-caption font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
+          "hidden h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-caption font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring sm:inline-flex [@media(hover:none)]:min-h-11",
           autoDreamRunning === true
             ? "border-success/30 bg-success/10 text-fg hover:bg-success/15"
             : "border-border bg-surface text-muted hover:bg-hover hover:text-fg",
@@ -228,11 +231,8 @@ function AuthenticatedMemoryWorkspace({
           tone={autoDreamRunning === true ? "success" : "neutral"}
           className="shrink-0"
         />
-        <span className="max-sm:hidden">
+        <span>
           {autoDreamRunning === true ? "自动学习已开启" : "自动学习已关闭"}
-        </span>
-        <span className="sm:hidden">
-          {autoDreamRunning === true ? "自动学习" : "已关闭"}
         </span>
       </button>
 
@@ -254,10 +254,44 @@ function AuthenticatedMemoryWorkspace({
             <BarChart3 size={14} strokeWidth={1.75} aria-hidden="true" />
             <span>命中统计与诊断</span>
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => setAutomationOpen(true)}>
-            <Sparkles size={14} strokeWidth={1.75} aria-hidden="true" />
-            <span>自动学习与回收站</span>
+          <DropdownMenuItem
+            data-testid="memory-more-automation-item"
+            onSelect={() => setAutomationOpen(true)}
+            className="justify-between"
+          >
+            <span className="inline-flex items-center gap-2.5">
+              <Sparkles size={14} strokeWidth={1.75} aria-hidden="true" />
+              <span>自动学习与回收站</span>
+            </span>
+            <span
+              data-testid="memory-more-automation-status"
+              className={cn(
+                "ml-3 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-micro font-medium sm:hidden",
+                autoDreamRunning === true
+                  ? "bg-success/12 text-success"
+                  : "bg-hover text-muted",
+              )}
+            >
+              <StatusDot
+                tone={autoDreamRunning === true ? "success" : "neutral"}
+                className="shrink-0"
+              />
+              <span>{autoDreamRunning === true ? "已开启" : "已关闭"}</span>
+            </span>
           </DropdownMenuItem>
+          {onOpenHelp && (
+            <>
+              <DropdownMenuSeparator className="sm:hidden" />
+              <DropdownMenuItem
+                data-testid="memory-more-help-item"
+                onSelect={() => onOpenHelp(PRODUCT_CAPABILITIES.memory.id)}
+                className="sm:hidden"
+              >
+                <CircleHelp size={14} strokeWidth={1.75} aria-hidden="true" />
+                <span>怎么用</span>
+              </DropdownMenuItem>
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
 
@@ -280,7 +314,7 @@ function AuthenticatedMemoryWorkspace({
             shape="square"
             aria-label="怎么用"
             onClick={() => onOpenHelp(PRODUCT_CAPABILITIES.memory.id)}
-            className="size-8 shrink-0 rounded-lg text-muted hover:bg-hover hover:text-fg [@media(hover:none)]:size-11"
+            className="hidden size-8 shrink-0 rounded-lg text-muted hover:bg-hover hover:text-fg sm:inline-flex [@media(hover:none)]:size-11"
           >
             <CircleHelp size={16} strokeWidth={1.65} aria-hidden="true" />
           </IconButton>
@@ -288,6 +322,26 @@ function AuthenticatedMemoryWorkspace({
       )}
     </>
   );
+
+  const mobileAgentBar = showAgentPicker ? (
+    <div
+      data-testid="memory-mobile-agent-bar"
+      className={cn(
+        "flex min-w-0 items-center justify-between gap-2 rounded-xl border border-border/75 bg-surface px-3 py-0.5 sm:hidden",
+        embedded ? "mt-3" : "-mb-2",
+      )}
+    >
+      <InlineSelect
+        id={mobileAgentSelectId}
+        icon={Bot}
+        label="当前智能体"
+        value={effectiveAgentId}
+        onValueChange={setSelectedAgentId}
+        options={agents.map((a) => ({ value: a.id, label: a.name }))}
+        className="min-w-0 flex-1"
+      />
+    </div>
+  ) : null;
 
   const tabPanel = (
     <div
@@ -382,6 +436,7 @@ function AuthenticatedMemoryWorkspace({
             {headerControls}
           </div>
         </div>
+        {mobileAgentBar}
         {tabPanel}
         {modals}
       </div>
@@ -418,6 +473,7 @@ function AuthenticatedMemoryWorkspace({
         </span>
       </div>
 
+      {mobileAgentBar}
       {tabPanel}
       {modals}
     </WorkspacePageShell>
